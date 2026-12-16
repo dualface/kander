@@ -17,11 +17,19 @@ import (
 	"github.com/dualface/kander/v2/internal/testassert"
 )
 
+func TestMain(m *testing.M) {
+	_ = os.Setenv(config.EnvLang, "en")
+	_ = os.Setenv(config.EnvLangCLI, "1")
+	config.ApplyLanguageArgument([]string{"kander", "--lang", "en"})
+	os.Exit(m.Run())
+}
+
 func resetLang(t *testing.T) {
 	t.Helper()
 	t.Setenv(config.EnvLang, "cn")
 	t.Setenv(config.EnvLangCLI, "1")
 	config.ApplyLanguageArgument([]string{"kander", "--lang", "cn"})
+	t.Cleanup(func() { config.ApplyLanguageArgument([]string{"kander", "--lang", "en"}) })
 }
 
 func writeCompleteConfig(t *testing.T) {
@@ -35,14 +43,12 @@ func writeCompleteConfig(t *testing.T) {
 
 func tempBoard(t *testing.T) string {
 	t.Helper()
-	root := t.TempDir()
-	for _, state := range States {
-		testassert.NoErr(t, os.Mkdir(filepath.Join(root, state), 0o755))
-	}
+	base := t.TempDir()
+	root := filepath.Join(base, "board")
 	t.Setenv(EnvBoardDir, root)
-	t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))
+	t.Setenv(config.EnvConfig, filepath.Join(base, "config.json"))
 	writeCompleteConfig(t)
-	rules := filepath.Join(t.TempDir(), "KANDER-KANBAN-RULES.md")
+	rules := filepath.Join(base, "rules", "KANDER-KANBAN-RULES.md")
 	boardWritePath(t, rules, "# 全局文件看板规则\n")
 	installPathsFn = func() (config.InstallPaths, error) {
 		return config.InstallPaths{RulesDir: filepath.Dir(rules)}, nil
@@ -59,8 +65,10 @@ func capture(t *testing.T, fn func() int) (int, string, string) {
 	oldOut, oldErr := os.Stdout, os.Stderr
 	outR, outW, err := os.Pipe()
 	testassert.NoErr(t, err)
+
 	errR, errW, err := os.Pipe()
 	testassert.NoErr(t, err)
+
 	os.Stdout, os.Stderr = outW, errW
 	code := fn()
 	_ = outW.Close()
@@ -131,8 +139,10 @@ func TestSmallAndLargeLifecycle(t *testing.T) {
 
 	completed := boardReadPath(t, filepath.Join(root, "done", smallID, "spec.md"))
 	testassert.True(t, regexp.MustCompile(`(?m)^- FINISHED_AT: \d{4}-\d{2}-\d{2} \d{2}:\d{2}$`).MatchString(completed), "completion field: %s", completed)
+
 	out, _ := mustCmd(t, func() int { return checkBoardCmd(false) }, "check")
 	testassert.Eq(t, out, "通过: 0 个任务\n")
+
 	out, _ = mustCmd(t, func() int { return checkBoardCmd(true) }, "check --all")
 	testassert.Eq(t, out, "通过: 2 个任务\n")
 }
@@ -146,9 +156,11 @@ func TestPickAndReviewTransitions(t *testing.T) {
 	makeReady(t, task)
 	mustCmd(t, func() int { return pickCard(taskID) }, "pick")
 	testassert.NoErr(t, boardStatErr(filepath.Join(root, "todo", taskID, "spec.md")))
+
 	mustFailCmd(t, func() int { return pickCard(taskID) }, "不允许迁移: todo -> todo")
 	mustCmd(t, func() int { return moveCard(taskID, "backlog") }, "todo to backlog")
 	testassert.NoErr(t, boardStatErr(filepath.Join(root, "backlog", taskID, "spec.md")))
+
 	mustCmd(t, func() int { return pickCard(taskID) }, "repick after backlog")
 
 	mustFailCmd(t, func() int { return moveCard(taskID, "review") }, "todo -> review")
@@ -191,13 +203,16 @@ func TestCheckDependenciesAndScope(t *testing.T) {
 
 	board, err := Scan(root)
 	testassert.NoErr(t, err)
+
 	deps, err := TaskDependenciesOf(board.Entries[ids["dependency-source"]], board, nil)
 	testassert.NoErr(t, err)
 	testassert.Eq(t, strings.Join(deps.InternalTasks, ","), ids["dependency-internal"], "internal %+v", deps)
 	testassert.Eq(t, strings.Join(deps.ExternalTasks, ","), ids["dependency-external"], "external %+v", deps)
 	testassert.Eq(t, strings.Join(deps.TaskGroups, ","), "20260901-expanded-group", "groups %+v", deps)
+
 	wantExpanded := []string{ids["dependency-internal"], ids["dependency-external"], ids["dependency-group-first"], ids["dependency-group-second"]}
 	testassert.Eq(t, strings.Join(deps.ExpandedTaskIDs, ","), strings.Join(wantExpanded, ","), "expanded %+v want %v", deps.ExpandedTaskIDs, wantExpanded)
+
 	out, _ := mustCmd(t, func() int { return checkBoardCmd(false) }, "check deps")
 	testassert.Eq(t, out, "通过: 5 个任务\n")
 
@@ -262,6 +277,7 @@ func TestBoardRootRejectsSymlinkKanbanWithoutWalkingPast(t *testing.T) {
 	nested := filepath.Join(project, "src")
 	testassert.NoErr(t, os.MkdirAll(nested, 0o755))
 	testassert.NoErr(t, os.Symlink(t.TempDir(), filepath.Join(project, "kanban")))
+
 	rules := filepath.Join(t.TempDir(), "KANDER-KANBAN-RULES.md")
 	boardWritePath(t, rules, "# 全局文件看板规则\n")
 	installPathsFn = func() (config.InstallPaths, error) {

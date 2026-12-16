@@ -302,9 +302,7 @@ func modelReviewOps() []modelOp {
 		{name: "R.planChainedRequired", cli: "kander review plan: two batches named in advance, the second with PMQA required", shared: true, guard: allStarted,
 			apply: func(w *modelWorld, _ *modelMember, _ *modelFacts) error {
 				ids := w.memberIDs()
-				return w.createPlan(modelPlanID, ids, true,
-					modelPlanBatch("model-batch-1", "", ids, modelCommit(0), modelCommit(1), noReviewRequirements()),
-					modelPlanBatch("model-batch-2", "model-batch-1", ids, modelCommit(1), modelCommit(2), modelRequired()))
+				return w.createPlan(modelPlanID, ids, true, modelPlanBatch("model-batch-1", "", ids, modelCommit(0), modelCommit(1), noReviewRequirements()), modelPlanBatch("model-batch-2", "model-batch-1", ids, modelCommit(1), modelCommit(2), modelRequired()))
 			}},
 		{name: "R.planOpen", cli: "kander review plan: one unsealed batch", shared: true, guard: allStarted,
 			apply: func(w *modelWorld, _ *modelMember, _ *modelFacts) error {

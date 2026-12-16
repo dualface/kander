@@ -28,12 +28,14 @@ func requireCheckpointUnchanged(t *testing.T, root string, before CoordinatorChe
 }
 
 func TestCoordinatorClaimRefinesKernel(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	id := coordinatorCard(t, root, "claim").Entry.TaskID
 	r := CoordinatorClaim{GroupID: coordinatorGroup, Owner: "coordinator", Token: "session-one", Basis: "basis", Members: []string{id}}
 	g := newGroupKernel(CoordinatorCheckpoint{}, false, 1)
 	want, ok := g.step(g.claim(r, false, false, true, true))
 	testassert.True(t, ok, "the kernel refused the first claim")
+
 	c := mustClaim(t, root, r)
 	testassert.False(t, groupState(c) != want || c.Revision != 1 || c.Authority.Epoch != 1, "%+v want %+v", c, want)
 
@@ -45,17 +47,21 @@ func TestCoordinatorClaimRefinesKernel(t *testing.T) {
 	take := CoordinatorClaim{GroupID: coordinatorGroup, ExpectedRevision: c.Revision, ExpectedEpoch: c.Authority.Epoch, Owner: "successor", Token: "session-two", Basis: "basis", Members: []string{id}}
 	want, ok = g.step(g.claim(take, false, false, true, true))
 	testassert.True(t, ok, "the kernel refused the takeover")
+
 	next := mustClaim(t, root, take)
 	testassert.False(t, groupState(next) != want || next.Revision != 2 || next.Authority.Epoch != 2 || next.LastRequestHash != "", "%+v want %+v", next, want)
 }
 
 func TestCoordinatorClaimRefusals(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	id := coordinatorCard(t, root, "claim-refused").Entry.TaskID
 	first := CoordinatorClaim{GroupID: coordinatorGroup, ExpectedRevision: 1, Owner: "coordinator", Token: "session-one", Basis: "basis", Members: []string{id}}
 	testassert.ErrContains(t, testassert.ErrOf(ClaimCoordinator(t.Context(), root, first)), "claim CAS")
+
 	g := newGroupKernel(CoordinatorCheckpoint{}, false, 1)
 	testassert.False(t, testassert.OkOf(g.step(g.claim(first, false, false, true, true))), "the kernel took a first claim at revision 1")
+
 	first.ExpectedRevision = 0
 	c := mustClaim(t, root, first)
 	other := coordinatorCard(t, root, "claim-late").Entry.TaskID
@@ -76,18 +82,21 @@ func TestCoordinatorClaimRefusals(t *testing.T) {
 			r := good
 			tc.change(&r)
 			testassert.ErrContains(t, testassert.ErrOf(ClaimCoordinator(t.Context(), root, r)), tc.msg)
+
 			e := g.claim(r, false, r.Token == "session-one", true, true)
 			if tc.fact != nil {
 				tc.fact(&e)
 			}
 			next, ok := g.step(e)
 			testassert.False(t, ok || next != g.state, "the kernel took the claim: %+v", next)
+
 			requireCheckpointUnchanged(t, root, c)
 		})
 	}
 }
 
 func TestCoordinatorKernelLargeCounters(t *testing.T) {
+	t.Parallel()
 	for _, rev := range []uint64{1<<31 - 1, 1 << 31, 1 << 40, math.MaxUint64 - 1, math.MaxUint64} {
 		c := CoordinatorCheckpoint{Revision: rev, Authority: CoordinatorAuthority{Epoch: rev / 2, Token: "t"}, ClaimHash: "h", Members: map[string]CoordinatorMember{"a": {}}}
 		g := newGroupKernel(c, true, 1)
@@ -96,6 +105,7 @@ func TestCoordinatorKernelLargeCounters(t *testing.T) {
 		room := rev != math.MaxUint64
 		testassert.Eq(t, ok, room, "rev %d: accepted=%v want %v", rev, ok, room)
 		testassert.False(t, ok && (g.revOut(next.Rev) != rev+1 || g.epochOut(next.Epoch) != rev/2+1), "rev %d: %d %d", rev, g.revOut(next.Rev), g.epochOut(next.Epoch))
+
 		for _, wrong := range []uint64{0, rev - 1, rev + 1, math.MaxUint64 - 7, 1 << 63} {
 			if wrong == rev {
 				continue
@@ -114,7 +124,8 @@ func TestCoordinatorKernelLargeCounters(t *testing.T) {
 }
 
 func TestCoordinatorReconcileRefinesKernels(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	ids := []string{recoveryMember(t, root, "refine-a"), recoveryMember(t, root, "refine-b")}
 	c0 := coordinatorReconcile(t, root, coordinatorClaim(t, root, ids...))
 	staleReclaim(t, root, ids[0])
@@ -139,19 +150,22 @@ func TestCoordinatorReconcileRefinesKernels(t *testing.T) {
 	g = newGroupKernel(c1, true, 2)
 	unchanged, ok := g.step(g.reconcile(c1, coordinatorRequest(t, root, c1), reconcileFacts{membersOk: true, membership: true, recoveries: true, blockedAfter: 1}))
 	testassert.False(t, !ok || unchanged != g.state, "an unchanged reconcile wrote: %+v", unchanged)
+
 	listed := map[string]string{}
 	testassert.NoErr(t, ReadBlockedMembers(t.Context(), root, coordinatorGroup, listed))
 	testassert.MapLen(t, listed, int(groupState(c1).Blocked))
 }
 
 func TestCoordinatorReconcileRetryAndRefusals(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	ids := []string{recoveryMember(t, root, "retry-a"), recoveryMember(t, root, "retry-b")}
 	c0 := coordinatorReconcile(t, root, coordinatorClaim(t, root, ids...))
 	moveMember(t, root, ids[0], "review")
 	r := coordinatorRequest(t, root, c0)
 	c1 := mustReconcile(t, root, r, nil)
 	testassert.Eq(t, c1.Revision, c0.Revision+1)
+
 	g := newGroupKernel(c1, true, 2)
 	retryState, ok := g.step(g.reconcile(c1, r, reconcileFacts{membersOk: true, membership: true, recoveries: true}))
 	testassert.False(t, !ok || retryState != g.state, "the retry of the last request: %+v %v", retryState, ok)
@@ -176,6 +190,7 @@ func TestCoordinatorReconcileRetryAndRefusals(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			testassert.ErrContains(t, testassert.ErrOf(ReconcileCoordinator(t.Context(), root, tc.request, nil)), tc.msg)
+
 			requireCheckpointUnchanged(t, root, c1)
 			if strings.Contains(tc.msg, "authority") {
 				testassert.True(t, g.refuseAuthority(c1, tc.request), "the kernel took the authority")
@@ -192,11 +207,13 @@ func TestCoordinatorReconcileRetryAndRefusals(t *testing.T) {
 	late.Members[ids[1]] = CoordinatorObservation{Revision: late.Members[ids[1]].Revision - 1}
 	testassert.Err(t, testassert.ErrOf(ReconcileCoordinator(t.Context(), root, late, nil)), "a stale observation was a verdict")
 	testassert.True(t, newGroupKernel(c2, true, 2).refuseRequest(c2, late), "the kernel took a request with a request-level failure")
+
 	requireCheckpointUnchanged(t, root, c2)
 }
 
 func TestCoordinatorAllBlockedIsCommitted(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	id := recoveryMember(t, root, "all-blocked")
 	c := coordinatorReconcile(t, root, coordinatorClaim(t, root, id))
 	staleReclaim(t, root, id)
@@ -209,7 +226,8 @@ func TestCoordinatorAllBlockedIsCommitted(t *testing.T) {
 }
 
 func TestCoordinatorMemberRefusesRegression(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	ids := []string{recoveryMember(t, root, "regress-a"), recoveryMember(t, root, "regress-b")}
 	c := coordinatorReconcile(t, root, coordinatorClaim(t, root, ids...))
 	old := c.Members[ids[0]]
@@ -224,6 +242,7 @@ func TestCoordinatorMemberRefusesRegression(t *testing.T) {
 		testassert.ErrContains(t, e, "member revision or execution cycle changed")
 		return nil
 	}))
+
 	m := c.Members[ids[1]]
 	m.TransitionSeq = ledgerOf(t, root, ids[1]).end() + 3
 	testassert.ErrContains(t, testassert.ErrOf(coordinatorChainPosition(ledgerOf(t, root, ids[1]), m)), "execution chain regressed")
@@ -236,25 +255,29 @@ func TestCoordinatorMemberRefusesRegression(t *testing.T) {
 }
 
 func TestCoordinatorRecoverRefinesKernels(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	ids, c := blockedGroup(t, root)
 	s := transactionSnapshot(t, root, ids[0])
 	r := recoverRequest(c, ids[0])
 	g := newGroupKernel(c, true, 2)
 	want, ok := g.step(g.recoverEvent(r, c, true, true, true, true))
 	testassert.True(t, ok, "the kernel refused the recovery")
+
 	next, err := RecoverCoordinator(t.Context(), root, r, s.Revision)
 	testassert.False(t, err != nil || groupState(next) != want || next.Revision != c.Revision+1 || next.Authority.Epoch != c.Authority.Epoch || next.LastRequestHash != "", "%+v %v want %+v", groupState(next), err, want)
+
 	got := mirrorState(next.Members[ids[0]])
 	testassert.False(t, got.Blocked || got.Confirmed || got.Col != coordmember.ColWorking, "a reset leaves a blocked or confirmed member: %+v", got)
+
 	step, ok := newMirrorKernel(c.Members[ids[0]]).recoverReset(s, next.Members[ids[0]], true)
 	testassert.False(t, !ok || step != mirrorState(next.Members[ids[0]]), "%+v %v want %+v", step, ok, mirrorState(next.Members[ids[0]]))
-
 	testassert.Err(t, testassert.ErrOf(ReconcileCoordinator(t.Context(), root, coordinatorRequest(t, root, c), nil)), "a request that read the revision before the recovery was accepted")
 }
 
 func TestCoordinatorConfirmRefinesKernels(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	ids := []string{recoveryMember(t, root, "confirm-k-a"), recoveryMember(t, root, "confirm-k-b")}
 	c := coordinatorReconcile(t, root, coordinatorClaim(t, root, ids...))
 	gatePlan(t, root, ids, noReviewRequirements())
@@ -263,12 +286,15 @@ func TestCoordinatorConfirmRefinesKernels(t *testing.T) {
 	relocateCards(t, root, "done", ids[0])
 	c = coordinatorRequestAfter(t, root, c)
 	testassert.NotNil(t, c.Members[ids[0]].Blocked, "no block")
+
 	s := transactionSnapshot(t, root, ids[0])
 	r := recoverRequest(c, ids[0])
 	next, err := RecoverCoordinator(t.Context(), root, r, s.Revision)
 	testassert.NoErr(t, err)
+
 	want, ok := newGroupKernel(c, true, 2).step(newGroupKernel(c, true, 2).recoverEvent(r, c, true, true, true, true))
 	testassert.False(t, !ok || groupState(next) != want, "%+v %v", want, ok)
+
 	m := next.Members[ids[0]]
 	step, ok := newMirrorKernel(c.Members[ids[0]]).recoverConfirm(s, m, true, true)
 	testassert.False(t, !ok || step != mirrorState(m) || !step.Confirmed || step.Blocked || step.Col != coordmember.ColDone, "%+v %v want %+v", step, ok, mirrorState(m))
@@ -278,7 +304,8 @@ func TestCoordinatorConfirmRefinesKernels(t *testing.T) {
 }
 
 func TestCoordinatorRecoverKernelRefusals(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	ids, c := blockedGroup(t, root)
 	g := newGroupKernel(c, true, 2)
 	good := recoverRequest(c, ids[0])
@@ -290,10 +317,10 @@ func TestCoordinatorRecoverKernelRefusals(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			testassert.ErrContains(t, testassert.ErrOf(RecoverCoordinator(t.Context(), root, r, revision)), "recover CAS")
 			testassert.False(t, testassert.OkOf(g.probe().step(g.recoverEvent(r, c, true, true, true, true))), "the kernel took the recovery")
+
 			requireCheckpointUnchanged(t, root, c)
 		})
 	}
-
 	testassert.ErrContains(t, testassert.ErrOf(RecoverCoordinator(t.Context(), root, recoverRequest(c, ids[1]), transactionRevision(t, root, ids[1]))), ids[1])
 	testassert.False(t, !newMirrorKernel(c.Members[ids[1]]).refuseBlocked() || newMirrorKernel(c.Members[ids[0]]).refuseBlocked(), "the mirror kernel misjudged which member is blocked")
 	testassert.False(t, testassert.OkOf(g.step(g.recoverEvent(good, c, true, false, true, true))), "the kernel recovered a member that is not blocked")
@@ -301,20 +328,22 @@ func TestCoordinatorRecoverKernelRefusals(t *testing.T) {
 	k := newMirrorKernel(c.Members[ids[0]])
 	testassert.False(t, testassert.OkOf(k.step(coordmember.RecoverReset{CardCol: coordmember.ColEarly, NewRev: k.state.Rev, Ok: true})), "reset of an early column")
 	testassert.False(t, testassert.OkOf(k.step(coordmember.RecoverConfirm{CardCol: coordmember.ColEarly, NewRev: k.state.Rev})), "confirm of an early column")
-
 	testassert.False(t, testassert.OkOf(k.step(coordmember.RecoverReset{CardCol: coordmember.ColDone, NewRev: k.state.Rev, Ok: true})), "reset of a finished card")
 	testassert.False(t, testassert.OkOf(k.step(coordmember.RecoverConfirm{CardCol: coordmember.ColWorking, NewRev: k.state.Rev})), "confirm of a working card")
+
 	requireCheckpointUnchanged(t, root, c)
 }
 
 func TestCoordinatorWrapUpRefusalIsTheKernelQuery(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	ids, c := blockedGroup(t, root)
 	testassert.False(t, !wrapUpBlocked(c) || wrapUpBlocked(newGroupCheckpointWithoutBlocks(c)), "the wrap-up query misjudged the blocked members")
 	testassert.NoErr(t, WithTransaction(root, LockScope{Tasks: ids, Groups: []string{coordinatorGroup}, ReadOnly: true}, func(tx *Transaction) error {
 		testassert.ErrContains(t, refuseBlockedWrapUp(tx, DispatchInput{TaskID: ids[1], Evidence: DispatchEvidence{WrapUp: &DispatchWrapUpBinding{}}}), ids[0])
 		return nil
 	}))
+
 	next := recoverMember(t, root, c, ids[0])
 	testassert.False(t, wrapUpBlocked(next) || groupState(next).Blocked != 0, "%+v", groupState(next))
 }
@@ -330,34 +359,38 @@ func newGroupCheckpointWithoutBlocks(c CoordinatorCheckpoint) CoordinatorCheckpo
 }
 
 func TestWrapUpWitnessIsImmutable(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	id := coordinatorCard(t, root, "witness").Entry.TaskID
 	coordinatorClaim(t, root, id)
 	e := WrapUpGitEvidence{Schema: wrapUpEvidenceSchema, DispatchID: "wrap-immutable", TaskID: id, Epoch: 1, VerifiedBy: wrapUpVerifiedByCompletion, VerifiedAt: "2026-11-16T00:00:00Z"}
 	testassert.NoErr(t, WithTransaction(root, LockScope{Groups: []string{coordinatorGroup}}, func(tx *Transaction) error {
 		return putWrapUpEvidence(tx, coordinatorGroup, e)
 	}))
+
 	err := WithTransaction(root, LockScope{Groups: []string{coordinatorGroup}}, func(tx *Transaction) error {
 		return putWrapUpEvidence(tx, coordinatorGroup, e)
 	})
 	testassert.ErrContains(t, err, "immutable wrap-up Git evidence")
+
 	w := newWitnessKernel(false)
 	next, ok := w.step(wrapupwitness.Complete{EpochSame: true, Verified: true})
 	testassert.False(t, !ok || !next.Written, "%+v %v", next, ok)
 	testassert.False(t, testassert.OkOf(newWitnessKernel(true).step(wrapupwitness.Complete{EpochSame: true, Verified: true})), "the kernel wrote a witness twice")
 	testassert.False(t, testassert.OkOf(w.step(wrapupwitness.Complete{EpochSame: false, Verified: true})), "the kernel wrote a witness for a stale epoch")
-
 	testassert.True(t, testassert.OkOf(newWitnessKernel(true).step(wrapupwitness.Reconcile{Completed: true, Valid: true})), "a recorded wrap-up asked for Git")
 	testassert.False(t, testassert.OkOf(newWitnessKernel(true).step(wrapupwitness.Reconcile{Completed: true, Valid: false, Verified: true})), "an invalid record passed")
 }
 
 func TestCoordinatorAcceptedReconcileClearsTheBlock(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	id := recoveryMember(t, root, "clears")
 	other := recoveryMember(t, root, "clears-other")
 	c := coordinatorReconcile(t, root, coordinatorClaim(t, root, id, other))
 	blocked := blockStaleRound(t, root, c, id, nil)
 	testassert.False(t, !mirrorState(blocked.Members[id]).Blocked || groupState(blocked).Blocked != 1, "%+v", blocked.Members[id])
+
 	next := coordinatorReconcile(t, root, blocked)
 	step, ok := newMirrorKernel(blocked.Members[id]).accept(transactionSnapshot(t, root, id), blocked.Members[id], next.Members[id])
 	testassert.False(t, !ok || step.Blocked || step != mirrorState(next.Members[id]) || groupState(next).Blocked != 0, "%+v %v", step, ok)
@@ -369,7 +402,8 @@ func TestCoordinatorAcceptedReconcileClearsTheBlock(t *testing.T) {
 }
 
 func TestCoordinatorTerminalMemberRefinesKernel(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	a := coordinatorCard(t, root, "terminal-rounds").Entry.TaskID
 	b := coordinatorCard(t, root, "terminal-plain").Entry.TaskID
 

@@ -63,17 +63,21 @@ func items(texts ...string) []ResidualInput {
 }
 
 func TestResidualRecordReplacesAndKeepsSupersededItemsReadable(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	id := gateCard(t, root, "residual-replace")
 	first, err := recordResiduals(root, id, ResidualRecordInput{Items: items("真机未验证", "Windows 未验证"), RecordedBy: "codex"})
 	testassert.NoErr(t, err)
 	testassert.False(t, len(first) != 2 || first[0].ItemID != id+".001" || first[1].ItemID != id+".002" || first[0].GroupID != "20260907-evidence-group" || first[0].Seq >= first[1].Seq, "first record = %+v", first)
+
 	second, err := recordResiduals(root, id, ResidualRecordInput{Items: []ResidualInput{{Category: "known-defect", Text: "并发未覆盖", Hint: "可能由另一张卡覆盖"}}, RecordedBy: "codex"})
 	testassert.NoErr(t, err)
 	testassert.False(t, len(second) != 1 || second[0].ItemID != id+".003", "second record = %+v", second)
+
 	listed, err := ListResiduals(root, ResidualFilter{State: "all"})
 	testassert.NoErr(t, err)
 	testassert.False(t, len(listed) != 1 || listed[0].ItemID != id+".003" || listed[0].TaskState != "working" || listed[0].EffectiveState != ResidualStateOpen, "list shows replaced items: %+v", listed)
+
 	detail, err := ReadResidual(root, id+".001")
 	testassert.NoErr(t, err)
 	testassert.False(t, !detail.Item.Superseded || detail.Item.Text != "真机未验证" || len(detail.Records) != 0, "superseded detail = %+v", detail)
@@ -81,7 +85,8 @@ func TestResidualRecordReplacesAndKeepsSupersededItemsReadable(t *testing.T) {
 }
 
 func TestResidualRecordNoneAndInputRules(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	id := gateCard(t, root, "residual-none")
 	before := residualFiles(t, root)
 	for _, tc := range []struct {
@@ -107,13 +112,15 @@ func TestResidualRecordNoneAndInputRules(t *testing.T) {
 }
 
 func TestResidualRecordNeedsWorkingOrReview(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	s := transactionCard(t, root, "residual-backlog", false)
 	_, err := recordResiduals(root, s.Entry.TaskID, ResidualRecordInput{None: true})
 	requireBoardCode(t, err, "board.residual_card_state")
 }
 
 func TestResidualRecordAppendsUnderWrapUpGrant(t *testing.T) {
+	t.Parallel()
 	root, d, exit := wrapUpGrantFixture(t, true)
 	id := d.Input.TaskID
 	next, err := AuthorizeDispatchWrapUp(root, id, d.Input.ID, d.Revision, "coordinator", "原执行者退出，仅代收尾", exit)
@@ -121,20 +128,25 @@ func TestResidualRecordAppendsUnderWrapUpGrant(t *testing.T) {
 	testassert.NoErr(t, testassert.ErrOf(dispatchMove(t, root, next, "working")))
 	testassert.Err(t, testassert.ErrOf(recordResiduals(root, id, ResidualRecordInput{None: true})), "record without the dispatch authorization accepted on a bound card")
 	testassert.Err(t, testassert.ErrOf(recordResiduals(root, id, ResidualRecordInput{None: true, Authorization: d.Authorization})), "record with a stale epoch accepted")
+
 	got, err := recordResiduals(root, id, ResidualRecordInput{None: true, Authorization: next.Authorization})
 	testassert.False(t, err != nil || len(got) != 0, "grant none = %v %v", got, err)
 	testassert.NoErr(t, testassert.ErrOf(recordResiduals(root, id, ResidualRecordInput{Items: items("组级：真机未验证"), Authorization: next.Authorization})))
+
 	got, err = recordResiduals(root, id, ResidualRecordInput{Items: items("组级：清理待确认"), Authorization: next.Authorization})
 	testassert.False(t, err != nil || len(got) != 2, "append under grant replaced items: %v %v", got, err)
+
 	got, err = recordResiduals(root, id, ResidualRecordInput{None: true, Authorization: next.Authorization})
 	testassert.False(t, err != nil || len(got) != 2, "none under grant changed items: %v %v", got, err)
 }
 
 func TestResidualTriageProposalsDecisionsAndAccept(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	id := gateCard(t, root, "residual-triage")
 	other := gateCard(t, root, "residual-other")
 	testassert.NoErr(t, testassert.ErrOf(recordResiduals(root, id, ResidualRecordInput{Items: items("a", "b", "c")})))
+
 	a, b, c := id+".001", id+".002", id+".003"
 	before := residualFiles(t, root)
 	for _, tc := range []struct {
@@ -157,49 +169,51 @@ func TestResidualTriageProposalsDecisionsAndAccept(t *testing.T) {
 	} {
 		_, err := triageResiduals(root, tc.kind, "user", tc.dec, tc.entries...)
 		testassert.Err(t, err, "%s accepted", tc.name)
+
 		requireBoardCode(t, err, tc.code)
 	}
 	if after := residualFiles(t, root); strings.Join(after, "") != strings.Join(before, "") {
 		t.Fatal("refused triage changed the ledger")
 	}
-	testassert.NoErr(t, testassert.ErrOf(triageResiduals(root, ResidualAuthorAgent, "triage-agent", "",
-		ResidualTriageInput{ItemID: a, State: "covered", Ref: other, Evidence: "other card handles it"},
-		ResidualTriageInput{ItemID: b, State: "batched", Ref: "device-verification"},
-		ResidualTriageInput{ItemID: c, State: "duplicate", Ref: a})))
+	testassert.NoErr(t, testassert.ErrOf(triageResiduals(root, ResidualAuthorAgent, "triage-agent", "", ResidualTriageInput{ItemID: a, State: "covered", Ref: other, Evidence: "other card handles it"}, ResidualTriageInput{ItemID: b, State: "batched", Ref: "device-verification"}, ResidualTriageInput{ItemID: c, State: "duplicate", Ref: a})))
+
 	open, err := ListResiduals(root, ResidualFilter{})
 	testassert.NoErr(t, err)
 	testassert.False(t, len(open) != 3 || open[0].Proposal == nil || open[0].Proposal.Ref != other || open[0].EffectiveState != ResidualStateOpen, "proposals changed the effective state: %+v", open)
 	testassert.NoErr(t, testassert.ErrOf(triageResiduals(root, ResidualAuthorHuman, "user", "", ResidualTriageInput{ItemID: b, State: "no-action", Reason: "以后集中处理"})))
 	testassert.Err(t, testassert.ErrOf(acceptResiduals(root, ResidualAuthorLeader, "", ResidualFilter{})), "leader accept without a decision reference")
+
 	accepted, err := acceptResiduals(root, ResidualAuthorLeader, "user 2026-11-29: leader may triage", ResidualFilter{Categories: []string{"verification-gap"}, Task: id})
 	testassert.NoErr(t, err)
 	testassert.False(t, len(accepted) != 2 || accepted[0].ItemID != a || accepted[0].State != "covered" || accepted[0].AcceptedFrom == "" || accepted[1].ItemID != c || accepted[0].Decision == "", "accepted = %+v", accepted)
+
 	again, err := acceptResiduals(root, ResidualAuthorHuman, "", ResidualFilter{})
 	testassert.False(t, err != nil || len(again) != 0, "second accept = %v %v", again, err)
+
 	decided, err := ListResiduals(root, ResidualFilter{State: "decided"})
 	testassert.NoErr(t, err)
+
 	states := map[string]string{}
 	for _, v := range decided {
 		states[v.ItemID] = v.EffectiveState
 	}
 	testassert.False(t, states[a] != "covered" || states[b] != "no-action" || states[c] != "duplicate", "effective states = %v", states)
+
 	detail, err := ReadResidual(root, b)
 	testassert.NoErr(t, err)
 	testassert.False(t, len(detail.Records) != 2 || detail.Records[0].AuthorKind != ResidualAuthorAgent || detail.Records[1].AuthorKind != ResidualAuthorHuman || detail.Records[0].Seq >= detail.Records[1].Seq, "records out of order: %+v", detail.Records)
 }
 
 func TestResidualAcceptRefusesAProposalWhoseReferenceWasReplaced(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	first := gateCard(t, root, "residual-accept-a")
 	second := gateCard(t, root, "residual-accept-b")
 	testassert.NoErr(t, testassert.ErrOf(recordResiduals(root, first, ResidualRecordInput{Items: items("a", "c")})))
 	testassert.NoErr(t, testassert.ErrOf(recordResiduals(root, second, ResidualRecordInput{Items: items("b")})))
-	testassert.NoErr(t, testassert.ErrOf(triageResiduals(root, ResidualAuthorAgent, "triage-agent", "",
-		ResidualTriageInput{ItemID: first + ".001", State: "duplicate", Ref: second + ".001"},
-		ResidualTriageInput{ItemID: first + ".002", State: "batched", Ref: "device-verification"})))
-	testassert.NoErr(t, testassert.ErrOf(
-		// The executing agent of the second card replaces the item the duplicate names.
-		recordResiduals(root, second, ResidualRecordInput{None: true})))
+	testassert.NoErr(t, testassert.ErrOf(triageResiduals(root, ResidualAuthorAgent, "triage-agent", "", ResidualTriageInput{ItemID: first + ".001", State: "duplicate", Ref: second + ".001"}, ResidualTriageInput{ItemID: first + ".002", State: "batched", Ref: "device-verification"})))
+	testassert.NoErr(t, testassert.ErrOf(recordResiduals(root, second, ResidualRecordInput{None: true})))
+
 	before := residualFiles(t, root)
 	_, err := acceptResiduals(root, ResidualAuthorHuman, "", ResidualFilter{})
 	requireBoardCode(t, err, "board.residual_ref_invalid")
@@ -211,9 +225,11 @@ func TestResidualAcceptRefusesAProposalWhoseReferenceWasReplaced(t *testing.T) {
 }
 
 func TestResidualListFilters(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	id := gateCard(t, root, "residual-filter")
 	testassert.NoErr(t, testassert.ErrOf(recordResiduals(root, id, ResidualRecordInput{Items: []ResidualInput{{Category: "environment", Text: "e"}, {Category: "scope", Text: "s"}}})))
+
 	err := WithTransaction(root, LockScope{Groups: []string{ResidualControlGroup}}, func(tx *Transaction) error {
 		l := newResidualLedger(tx)
 		c, err := l.card(id)
@@ -226,10 +242,12 @@ func TestResidualListFilters(t *testing.T) {
 		return l.flush()
 	})
 	testassert.NoErr(t, err)
+
 	count := func(f ResidualFilter) int {
 		t.Helper()
 		got, err := ListResiduals(root, f)
 		testassert.NoErr(t, err)
+
 		return len(got)
 	}
 	for name, tc := range map[string]struct {
@@ -254,6 +272,7 @@ func TestResidualListFilters(t *testing.T) {
 }
 
 func TestResidualReviewCategoryRule(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		status, ground, want string
 	}{
@@ -278,13 +297,16 @@ func residualDoneCard(t *testing.T, root, slug, started string) string {
 	s := transactionSnapshot(t, root, id)
 	text, err := setMetadata(s.Text, FieldStartedAt, started)
 	testassert.NoErr(t, err)
+
 	text = strings.Replace(text, "## SUMMARY\n\n<FILL_IN>", "## SUMMARY\n\n完成", 1)
-	testassert.NoErr(t, WithTransaction(root, LockScope{Tasks: []string{id}}, func(tx *Transaction) error { return tx.Put(id, "spec.md", text) }))
+	testassert.NoErr(t, WithTransaction(root, LockScope{Tasks: []string{id}}, func(tx *Transaction) error {
+		return tx.Put(id, "spec.md", text)
+	}))
+
 	exemptReviewFixture(t, root, id)
 	return id
 }
 
-// moveDone completes a card with the activation the server would pass.
 func moveDone(t *testing.T, root, id, activation string) error {
 	t.Helper()
 	s := transactionSnapshot(t, root, id)
@@ -293,7 +315,8 @@ func moveDone(t *testing.T, root, id, activation string) error {
 }
 
 func TestResidualDoneGateFollowsActivation(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	const activation = "2026-11-29 10:00"
 	gated := residualDoneCard(t, root, "residual-gated", "2026-11-29 10:00")
 	err := moveDone(t, root, gated, activation)
@@ -301,21 +324,25 @@ func TestResidualDoneGateFollowsActivation(t *testing.T) {
 	testassert.Contains(t, err.Error(), "kander residual record "+gated, "refusal names no next step: %v", err)
 	testassert.NoErr(t, testassert.ErrOf(recordResiduals(root, gated, ResidualRecordInput{None: true})))
 	testassert.NoErr(t, moveDone(t, root, gated, activation))
+
 	for slug, started := range map[string]string{"residual-earlier": "2026-11-29 09:59", "residual-empty": "", "residual-unparsable": "yesterday"} {
 		testassert.NoErr(t, moveDone(t, root, residualDoneCard(t, root, slug, started), activation), "%s", slug)
 	}
 	testassert.NoErr(t, moveDone(t, root, residualDoneCard(t, root, "residual-no-activation", "2026-11-29 11:00"), ""), "a move without an activation checked the record")
+
 	requireBoardCode(t, moveDone(t, root, residualDoneCard(t, root, "residual-bad-activation", "2026-11-29 11:00"), "soon"), "board.residual_corrupt")
 }
 
 func TestResidualDoneSnapshotsSelectedReviewFindings(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	const activation = "2000-01-01 00:00"
 	id := gateCard(t, root, "residual-snapshot")
 	batch := "residual-batch"
 	plan := ReviewPlan{Schema: 1, Sealed: true, PlanID: "plan-residual", Author: "coordinator", Basis: "residual fixture", CWD: "/repo", ReportLanguage: "en", TaskIDs: []string{id},
 		Batches: []ReviewPlanBatch{{BatchID: batch, TaskIDs: []string{id}, Base: strings.Repeat("a", 40), TargetCommit: strings.Repeat("b", 40), Requirements: archiveRequirements()}}}
 	testassert.NoErr(t, CreateReviewPlan(root, plan))
+
 	input := archiveInput([]string{id}, "residual-run", "PMQA")
 	input.BatchID = batch
 	scope := ReviewFinding{ID: "PM-01", Tier: "medium", Text: "scope finding " + strings.Repeat("x", maxResidualText), Evidence: "a.go:1"}
@@ -331,49 +358,63 @@ func TestResidualDoneSnapshotsSelectedReviewFindings(t *testing.T) {
 	}
 	bad := ReviewDisposition{RecordID: "record-bad", RunID: run.RunID, FindingID: deferred.ID, BatchID: run.BatchID, TaskID: id, Author: "codex", ReportHash: run.Hashes["report.md"], Original: deferred.Text, Status: "deferred", Ground: DispositionGroundScope, Basis: "x"}
 	testassert.ErrContains(t, SubmitReviewDisposition(root, bad, transactionSnapshot(t, root, id).Revision), "ground", "ground on a deferred disposition")
+
 	bad.Status, bad.Ground = "rejected", "maybe"
 	testassert.ErrContains(t, SubmitReviewDisposition(root, bad, transactionSnapshot(t, root, id).Revision), "ground", "unknown ground")
+
 	submit(scope, "rejected", DispositionGroundScope)
 	submit(deferred, "deferred", "")
 	submit(factual, "rejected", DispositionGroundFactual)
 	v, err := ReadReviewBatchView(root, batch)
 	testassert.NoErr(t, err)
+
 	r := ReviewCloseRequest{BatchID: batch, ExpectedRevision: v.Batch.Revision, ViewHash: ReviewViewDigest(v), Author: "coordinator", Roles: map[string]ReviewRoleConclusion{"PMQA": passRole(run)}}
 	edges, _, err := ReviewClosureEdges(v, r)
 	testassert.NoErr(t, err)
 	testassert.NoErr(t, testassert.ErrOf(CloseReviewBatch(root, r, ReviewGitEvidence{CWD: "/repo", Head: v.Batch.TargetCommit, VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano), Edges: edges})))
+
 	s := transactionSnapshot(t, root, id)
 	updateSnapshot(t, root, s, strings.Replace(s.Text, "## SUMMARY\n\n<FILL_IN>", "## SUMMARY\n\n完成", 1))
 	testassert.NoErr(t, moveDone(t, root, id, activation))
+
 	all, err := ListResiduals(root, ResidualFilter{State: "all", IncludeDeferred: true})
 	testassert.NoErr(t, err)
-	testassert.False(t, len(all) != 2 || all[0].Source.FindingID != "PM-01" || all[0].Category != ResidualCategoryOutOfScopeFinding || all[0].Text != scope.Text || all[0].TaskState != "done" ||
-		all[1].Source.FindingID != "PM-02" || all[1].Category != ResidualCategoryReviewDeferred || all[1].Reason != "已核对" || all[1].Source.DispositionStatus != "deferred", "snapshot = %+v", all)
+	testassert.False(t, len(all) != 2 || all[0].Source.FindingID != "PM-01" || all[0].Category != ResidualCategoryOutOfScopeFinding || all[0].Text != scope.Text || all[0].TaskState != "done" || all[1].Source.FindingID != "PM-02" || all[1].Category != ResidualCategoryReviewDeferred || all[1].Reason != "已核对" || all[1].Source.DispositionStatus != "deferred", "snapshot = %+v", all)
+
 	err = WithTransaction(root, LockScope{Tasks: []string{id}, Groups: []string{ResidualControlGroup, reviewControlGroup}}, func(tx *Transaction) error {
 		return stageResidualCompletion(tx, id, "", activation)
 	})
 	testassert.NoErr(t, err)
+
 	if again, _ := ListResiduals(root, ResidualFilter{State: "all", IncludeDeferred: true}); len(again) != 2 {
 		t.Fatalf("second snapshot duplicated items: %+v", again)
 	}
 }
 
 func TestResidualLedgerSurvivesArchiveCleanup(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	id := residualDoneCard(t, root, "residual-archive", "")
 	testassert.NoErr(t, testassert.ErrOf(recordResiduals(root, id, ResidualRecordInput{Items: items("真机未验证")})))
 	testassert.NoErr(t, testassert.ErrOf(triageResiduals(root, ResidualAuthorHuman, "user", "", ResidualTriageInput{ItemID: id + ".001", State: "batched", Ref: "device-verification"})))
 	testassert.NoErr(t, moveDone(t, root, id, "2000-01-01 00:00"))
+
 	s := transactionSnapshot(t, root, id)
 	testassert.NoErr(t, testassert.ErrOf(MoveWithOptions(s.Entry, root, "archived", MoveOptions{Result: "completed", Reason: "done", Decision: "user"})))
-	if _, err := os.Stat(control(root, "groups", reviewControlGroup, "plans")); err == nil {
-		entries, _ := os.ReadDir(control(root, "groups", reviewControlGroup, "plans"))
-		for _, e := range entries {
-			testassert.NotContains(t, e.Name(), id, "review evidence was not cleaned")
-		}
+
+	var plans []string
+	testassert.NoErr(t, testStoreRead(root, func(r *ReadTx) error {
+		var e error
+		plans, e = r.ListGroupDocuments(reviewControlGroup, "plans/")
+		return e
+	}))
+
+	for _, name := range plans {
+		testassert.NotContains(t, name, id, "review evidence was not cleaned")
 	}
 	listed, err := ListResiduals(root, ResidualFilter{State: "all"})
 	testassert.False(t, err != nil || len(listed) != 1 || listed[0].EffectiveState != "batched" || listed[0].TaskState != "archived", "ledger after archive = %+v %v", listed, err)
+
 	if detail, err := ReadResidual(root, id+".001"); err != nil || len(detail.Records) != 1 {
 		t.Fatalf("detail after archive = %+v %v", detail, err)
 	}

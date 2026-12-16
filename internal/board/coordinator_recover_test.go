@@ -36,6 +36,7 @@ func recoverMember(t *testing.T, root string, c CoordinatorCheckpoint, id string
 	t.Helper()
 	next, err := RecoverCoordinator(t.Context(), root, recoverRequest(c, id), transactionRevision(t, root, id))
 	testassert.NoErr(t, err)
+
 	return next
 }
 
@@ -47,6 +48,7 @@ func blockStaleRound(t *testing.T, root string, c CoordinatorCheckpoint, id stri
 	r.Members[id] = o
 	next := mustReconcile(t, root, r, verify)
 	testassert.NotNil(t, next.Members[id].Blocked, "no block: %+v", next.Members[id])
+
 	return next
 }
 
@@ -59,7 +61,8 @@ func blockedGroup(t *testing.T, root string) (ids []string, c CoordinatorCheckpo
 }
 
 func TestReconcileJudgesEachMemberAlone(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	ids := []string{recoveryMember(t, root, "alone-a"), recoveryMember(t, root, "alone-b")}
 	before := coordinatorReconcile(t, root, coordinatorClaim(t, root, ids...))
 	staleReclaim(t, root, ids[0])
@@ -74,7 +77,8 @@ func TestReconcileJudgesEachMemberAlone(t *testing.T) {
 }
 
 func TestReconcileClearsABlockThatEnded(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	id := recoveryMember(t, root, "transient")
 	other := recoveryMember(t, root, "transient-other")
 	c := coordinatorReconcile(t, root, coordinatorClaim(t, root, id, other))
@@ -83,7 +87,8 @@ func TestReconcileClearsABlockThatEnded(t *testing.T) {
 }
 
 func TestReconcileReportsEveryMemberBlocked(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	id := recoveryMember(t, root, "only")
 	c := coordinatorReconcile(t, root, coordinatorClaim(t, root, id))
 	staleReclaim(t, root, id)
@@ -94,7 +99,8 @@ func TestReconcileReportsEveryMemberBlocked(t *testing.T) {
 }
 
 func TestReconcileStaleRevisionFailsTheWholeRequest(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	ids := []string{recoveryMember(t, root, "stale-a"), recoveryMember(t, root, "stale-b")}
 	c := coordinatorReconcile(t, root, coordinatorClaim(t, root, ids...))
 	r := coordinatorRequest(t, root, c)
@@ -104,7 +110,8 @@ func TestReconcileStaleRevisionFailsTheWholeRequest(t *testing.T) {
 }
 
 func TestBlockedMemberRefusesWrapUp(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	a := coordinatorCard(t, root, "wrap-a").Entry.TaskID
 	b := coordinatorCard(t, root, "wrap-b").Entry.TaskID
 	ids := []string{a, b}
@@ -122,12 +129,12 @@ func TestBlockedMemberRefusesWrapUp(t *testing.T) {
 	} {
 		testassert.ErrContains(t, err, a, "wrap-up passed a blocked member")
 	}
-
 	testassert.NoErr(t, testassert.ErrOf(PrepareDispatch(root, dispatchInput(transactionSnapshot(t, root, a), "sync-still-works"))))
 }
 
 func TestRecoverRefusals(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	ids, c := blockedGroup(t, root)
 	revision := transactionRevision(t, root, ids[0])
 	for name, change := range map[string]func(*CoordinatorRecover){
@@ -149,14 +156,16 @@ func TestRecoverRefusals(t *testing.T) {
 	}
 	testassert.ErrContains(t, testassert.ErrOf(RecoverCoordinator(t.Context(), root, recoverRequest(c, ids[1]), transactionRevision(t, root, ids[1]))), ids[1], "recovered a member that is not blocked")
 	testassert.Err(t, testassert.ErrOf(RecoverCoordinator(t.Context(), root, recoverRequest(c, ids[0]), revision-1)), "recovered a card the probe did not see")
+
 	stored := mustReadCheckpoint(t, root, c.GroupID)
 	testassert.False(t, stored.Revision != c.Revision || len(stored.Recoveries) != 0, "%+v", stored)
 }
 
 func TestRecoverRefusesBacklogAndTodo(t *testing.T) {
+	t.Parallel()
 	for _, state := range []string{"backlog", "todo"} {
 		t.Run(state, func(t *testing.T) {
-			root := tempBoard(t)
+			root := memBoard(t)
 			id := coordinatorTodo(t, root, "not-started").Entry.TaskID
 			other := recoveryMember(t, root, "other-started")
 			c := coordinatorReconcile(t, root, coordinatorClaim(t, root, id, other))
@@ -170,7 +179,8 @@ func TestRecoverRefusesBacklogAndTodo(t *testing.T) {
 }
 
 func TestRecoverResetRefusesABoundMember(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	ids, c := blockedGroup(t, root)
 	moveMember(t, root, ids[0], "review")
 	d := prepareTestDispatch(t, root, dispatchInput(transactionSnapshot(t, root, ids[0]), "bound-round"))
@@ -178,22 +188,26 @@ func TestRecoverResetRefusesABoundMember(t *testing.T) {
 }
 
 func TestRecoverResetRefusesAPendingStart(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	id := recoveryMember(t, root, "pending-reset")
 	other := recoveryMember(t, root, "pending-reset-other")
 	blocked := blockStaleRound(t, root, coordinatorReconcile(t, root, coordinatorClaim(t, root, id, other)), id, nil)
 	s := transactionSnapshot(t, root, id)
 	testassert.NoErr(t, testassert.ErrOf(BindExecutionCursor(root, s.Entry)))
 	testassert.NoErr(t, testassert.ErrOf(BeginTakeover(root, s.Entry, TakeoverInput{Owner: "codex", Session: "codex next", Decision: "user-decision"})))
+
 	_, err := RecoverCoordinator(t.Context(), root, recoverRequest(blocked, id), transactionRevision(t, root, id))
 	testassert.False(t, err == nil || !strings.Contains(err.Error(), "--adopt") || !strings.Contains(err.Error(), "--agent"), err)
+
 	record, _, err := CurrentExecution(root, id)
 	testassert.NoErr(t, err)
 	testassert.Eq(t, record.Status, ExecutionPending)
 }
 
 func TestRecoverConcurrentRequestsOneWins(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	ids, c := blockedGroup(t, root)
 	revision := transactionRevision(t, root, ids[0])
 	errs := make([]error, 4)
@@ -213,22 +227,27 @@ func TestRecoverConcurrentRequestsOneWins(t *testing.T) {
 }
 
 func TestRecoverResetStartsANewCycle(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	ids, c := blockedGroup(t, root)
 	id := ids[0]
 	moveMember(t, root, id, "review")
 	before := transactionSnapshot(t, root, id)
 	c = coordinatorRequestAfter(t, root, c)
 	testassert.NotNil(t, c.Members[id].Blocked, "the fixture stopped blocking")
+
 	next := recoverMember(t, root, c, id)
 	s := transactionSnapshot(t, root, id)
 	testassert.False(t, s.Entry.State != "working" || planCycle(s) == planCycle(before), "no new cycle: %s", s.Entry.State)
+
 	view, err := readExecutionView(t.Context(), root, id)
 	testassert.False(t, err != nil || view.Record.Kind != ExecutionRecover || !view.Record.SelfClaimed() || view.Record.Status != ExecutionRunning, "%+v %v", view, err)
+
 	m := next.Members[id]
 	record := next.Recoveries[0]
 	testassert.False(t, m.Blocked != nil || m.Cycle != planCycle(s) || m.Revision != s.Revision || m.DeliveryCommit != "" || m.Dispatch != nil || m.Review != nil, "mirror not rebound: %+v", m)
 	testassert.False(t, record.Mode != RecoverReset || record.Decision != "user-decision-1" || record.CheckpointRevision != c.Revision || record.CoordinatorEpoch != c.Authority.Epoch || record.ToCycle != m.Cycle || record.TransitionSeq != m.TransitionSeq || record.BlockedReason == "", "%+v", record)
+
 	var link ExecutionTransition
 	testassert.NoErr(t, WithTransaction(root, LockScope{Groups: []string{taskStartGroup}, Tasks: []string{id}, ReadOnly: true}, func(tx *Transaction) error {
 		l, e := readExecutionLedger(tx, s)
@@ -248,7 +267,8 @@ func coordinatorRequestAfter(t *testing.T, root string, c CoordinatorCheckpoint)
 }
 
 func TestRecoverRecordStaysOutOfUpdateAndCheckpointsMatchIt(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	ids, c := blockedGroup(t, root)
 	next := recoverMember(t, root, c, ids[0])
 	s := transactionSnapshot(t, root, ids[0])
@@ -261,10 +281,10 @@ func TestRecoverRecordStaysOutOfUpdateAndCheckpointsMatchIt(t *testing.T) {
 }
 
 func TestOldPlainReclaimCheckpointRecovers(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	ids, c := blockedGroup(t, root)
 	testassert.Contains(t, c.Members[ids[0]].Blocked.Reason, "without lifecycle handoff")
-
 	testassert.NoErr(t, WithTransaction(root, LockScope{Groups: []string{c.GroupID}}, func(tx *Transaction) error {
 		stored, _, e := readCheckpoint(tx, c.GroupID)
 		if e != nil {
@@ -276,6 +296,7 @@ func TestOldPlainReclaimCheckpointRecovers(t *testing.T) {
 		stored.Revision++
 		return putCheckpoint(tx, &stored)
 	}))
+
 	next := recoverMember(t, root, mustReadCheckpoint(t, root, c.GroupID), ids[0])
 	testassert.Eq(t, next.Schema, checkpointSchema)
 	testassert.Len(t, coordinatorReconcile(t, root, next).BlockedMembers(), 0)
@@ -289,6 +310,7 @@ func recoveredPlan(t *testing.T, root string) (ids []string, p ReviewPlan) {
 	run := gateRun(t, root, archiveInput(ids, "plan-pmqa", "PMQA"), emptyFindings())
 	assignGate(t, root, run, map[string][]string{})
 	testassert.NoErr(t, testassert.ErrOf(gateClose(t, root, map[string]ReviewRoleConclusion{"PMQA": passRole(run)})))
+
 	c = coordinatorReconcile(t, root, c)
 	staleReclaim(t, root, ids[0])
 	recoverMember(t, root, coordinatorRequestAfter(t, root, c), ids[0])
@@ -300,6 +322,7 @@ func appendBatch(t *testing.T, root string, p ReviewPlan, id, batch string, requ
 	last := p.Batches[len(p.Batches)-1]
 	b := ReviewPlanBatch{BatchID: batch, PreviousBatchID: last.BatchID, TaskIDs: []string{id}, Base: last.TargetCommit, TargetCommit: sha(string(rune('c' + len(p.Batches)))), Requirements: requirements}
 	testassert.NoErr(t, ExtendReviewPlan(root, ReviewPlanExtension{PlanID: p.PlanID, ExpectedRevision: p.Revision, Batch: &b, Author: "coordinator", Basis: "new cycle"}))
+
 	return mustReadPlan(t, root, p.PlanID)
 }
 
@@ -314,14 +337,19 @@ func closeActualBatch(t *testing.T, root string, p ReviewPlan, id, batch string)
 }
 
 func TestRecoveredMemberNeedsAnActualReview(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	ids, p := recoveredPlan(t, root)
 	testassert.Err(t, deadEndDone(t, root, ids[0]), "the old cycle's evidence passed the gate")
+
 	p = appendBatch(t, root, p, ids[0], "cycle-na", noReviewRequirements())
 	mustCloseNA(t, root, "cycle-na")
 	testassert.ErrContains(t, deadEndDone(t, root, ids[0]), "recovery-review:"+ids[0], "an N/A batch laundered the recovery")
+
 	progress := mustTaskProgress(t, root, ids[0])
-	testassert.True(t, slices.ContainsFunc(progress.NextActions, func(a ReviewNextAction) bool { return a.Action == "append-cycle-batch" && a.TaskID == ids[0] }), "%+v", progress)
+	testassert.True(t, slices.ContainsFunc(progress.NextActions, func(a ReviewNextAction) bool {
+		return a.Action == "append-cycle-batch" && a.TaskID == ids[0]
+	}), "%+v", progress)
 
 	p = appendBatch(t, root, p, ids[0], "cycle-real", archiveRequirements())
 	closeActualBatch(t, root, p, ids[0], "cycle-real")
@@ -333,24 +361,25 @@ func droppedTailPlan(t *testing.T, root string) (string, ReviewPlan) {
 	ids := []string{recoveryMember(t, root, "drop-a"), recoveryMember(t, root, "drop-b")}
 	c := coordinatorReconcile(t, root, coordinatorClaim(t, root, ids...))
 	b := sha("b")
-	plan := ReviewPlan{Schema: 1, Sealed: true, PlanID: "plan-drop", Author: "coordinator", Basis: "fixture", CWD: "/repo", ReportLanguage: "en", TaskIDs: ids, Batches: []ReviewPlanBatch{
-		{BatchID: "batch", TaskIDs: ids, Base: sha("a"), TargetCommit: b, Requirements: archiveRequirements()},
-		{BatchID: "tail", PreviousBatchID: "batch", TaskIDs: ids, Base: b, TargetCommit: sha("c"), Requirements: archiveRequirements()},
-	}}
+	plan := ReviewPlan{Schema: 1, Sealed: true, PlanID: "plan-drop", Author: "coordinator", Basis: "fixture", CWD: "/repo", ReportLanguage: "en", TaskIDs: ids, Batches: []ReviewPlanBatch{{BatchID: "batch", TaskIDs: ids, Base: sha("a"), TargetCommit: b, Requirements: archiveRequirements()}, {BatchID: "tail", PreviousBatchID: "batch", TaskIDs: ids, Base: b, TargetCommit: sha("c"), Requirements: archiveRequirements()}}}
 	testassert.NoErr(t, CreateReviewPlan(root, plan))
+
 	run := gateRun(t, root, archiveInput(ids, "drop-pmqa", "PMQA"), emptyFindings())
 	assignGate(t, root, run, map[string][]string{})
 	testassert.NoErr(t, testassert.ErrOf(gateClose(t, root, map[string]ReviewRoleConclusion{"PMQA": passRole(run)})))
+
 	staleReclaim(t, root, ids[0])
 	recoverMember(t, root, coordinatorRequestAfter(t, root, c), ids[0])
 	p := deadEndRebind(t, root, ids[0])
 	testassert.NoErr(t, ExtendReviewPlan(root, ReviewPlanExtension{PlanID: p.PlanID, ExpectedRevision: p.Revision, DropBatches: []string{"tail"}, Decision: "user-replaces-the-tail", Author: "coordinator", Basis: "replace the tail"}))
+
 	return ids[0], mustReadPlan(t, root, p.PlanID)
 }
 
 func TestDroppedTailReplacementDischargesOnlyWithActualReview(t *testing.T) {
+	t.Parallel()
 	t.Run("actual review", func(t *testing.T) {
-		root := tempBoard(t)
+		root := memBoard(t)
 		id, p := droppedTailPlan(t, root)
 		p = appendBatch(t, root, p, id, "cycle-real", archiveRequirements())
 		closeActualBatch(t, root, p, id, "cycle-real")
@@ -360,7 +389,7 @@ func TestDroppedTailReplacementDischargesOnlyWithActualReview(t *testing.T) {
 		testassert.NoErr(t, deadEndDone(t, root, id), "the review that replaced the tail did not count")
 	})
 	t.Run("NA batch stays owed", func(t *testing.T) {
-		root := tempBoard(t)
+		root := memBoard(t)
 		id, p := droppedTailPlan(t, root)
 		appendBatch(t, root, p, id, "cycle-na", noReviewRequirements())
 		mustCloseNA(t, root, "cycle-na")
@@ -369,9 +398,10 @@ func TestDroppedTailReplacementDischargesOnlyWithActualReview(t *testing.T) {
 }
 
 func TestReclaimAfterRecoveryReviewOwed(t *testing.T) {
+	t.Parallel()
 	for _, actualFirst := range []bool{false, true} {
 		t.Run(map[bool]string{false: "before actual review", true: "after actual review"}[actualFirst], func(t *testing.T) {
-			root := tempBoard(t)
+			root := memBoard(t)
 			ids, p := recoveredPlan(t, root)
 			if actualFirst {
 				p = appendBatch(t, root, p, ids[0], "cycle-real", archiveRequirements())
@@ -391,14 +421,16 @@ func TestReclaimAfterRecoveryReviewOwed(t *testing.T) {
 }
 
 func TestRoleOutsideThePlanUnionMayStayNA(t *testing.T) {
+	t.Parallel()
 	got := planRequiredRoles(ReviewPlan{Batches: []ReviewPlanBatch{{Requirements: noReviewRequirements()}, {Requirements: archiveRequirements()}, {Requirements: map[string]string{"PM": "required", "QA": "N/A: x", "CSA": "N/A: x", "Hacker": "N/A: x"}}}})
 	testassert.True(t, slices.Equal(got, []string{"PMQA"}), "union %v", got)
 }
 
 func TestRecoverConfirmLeavesTheCardAlone(t *testing.T) {
+	t.Parallel()
 	for _, state := range []string{"done", "archived", "trash"} {
 		t.Run(state, func(t *testing.T) {
-			root := tempBoard(t)
+			root := memBoard(t)
 			ids := []string{recoveryMember(t, root, "confirm-a"), recoveryMember(t, root, "confirm-b")}
 			c := coordinatorReconcile(t, root, coordinatorClaim(t, root, ids...))
 			gatePlan(t, root, ids, noReviewRequirements())
@@ -411,15 +443,19 @@ func TestRecoverConfirmLeavesTheCardAlone(t *testing.T) {
 			}
 			c = coordinatorRequestAfter(t, root, c)
 			testassert.NotNil(t, c.Members[ids[0]].Blocked, "%s reads without a block", state)
+
 			before := transactionSnapshot(t, root, ids[0])
 			view, err := readExecutionView(t.Context(), root, ids[0])
 			testassert.NoErr(t, err)
+
 			next := recoverMember(t, root, c, ids[0])
 			after := transactionSnapshot(t, root, ids[0])
 			testassert.False(t, after.Text != before.Text || after.Revision != before.Revision || planCycle(after) != planCycle(before), "confirmation wrote the card")
+
 			view2, e := readExecutionView(t.Context(), root, ids[0])
 			testassert.NoErr(t, e)
 			testassert.Eq(t, view2, view, "confirmation wrote the ledger")
+
 			r := next.Recoveries[0]
 			testassert.False(t, r.Mode != RecoverConfirm || r.FromCycle != r.ToCycle || r.FromState != state || next.Members[ids[0]].Confirmed == nil, "%+v", r)
 			testassert.Len(t, coordinatorReconcile(t, root, next).BlockedMembers(), 0)
@@ -428,20 +464,23 @@ func TestRecoverConfirmLeavesTheCardAlone(t *testing.T) {
 }
 
 func TestConfirmationSurvivesAnUnreadableLedger(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	ids := []string{recoveryMember(t, root, "damage-a"), recoveryMember(t, root, "damage-b")}
 	c := coordinatorReconcile(t, root, coordinatorClaim(t, root, ids...))
 	gatePlan(t, root, ids, noReviewRequirements())
 	mustCloseNA(t, root, "batch")
 	testassert.NoErr(t, deadEndDone(t, root, ids[0]))
 	testassert.NoErr(t, boardRemovePath(control(root, "groups", taskStartGroup, ids[0], "current.json")))
+
 	c = coordinatorRequestAfter(t, root, c)
 	testassert.NotNil(t, c.Members[ids[0]].Blocked, "%+v", c.Members[ids[0]])
 	testassert.Len(t, coordinatorReconcile(t, root, recoverMember(t, root, c, ids[0])).BlockedMembers(), 0)
 }
 
 func TestWrapUpEvidenceRecordsOnceAndStopsGit(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	a := coordinatorCard(t, root, "evidence-a").Entry.TaskID
 	b := coordinatorCard(t, root, "evidence-b").Entry.TaskID
 	ids := []string{a, b}
@@ -463,9 +502,11 @@ func TestWrapUpEvidenceRecordsOnceAndStopsGit(t *testing.T) {
 	calls = 0
 	reconcile()
 	testassert.Eq(t, calls, 1, "an old wrap-up verifies once, got %d", calls)
+
 	path := control(root, "groups", coordinatorGroup, wrapUpEvidenceName(d.Input.ID))
 	e := boardReadJSON[WrapUpGitEvidence](t, path)
 	testassert.False(t, e.VerifiedBy != wrapUpVerifiedByReconcile || e.DispatchID != d.Input.ID, "%+v", e)
+
 	verify = func(context.Context, CoordinatorGitFacts) error { t.Fatal("Git ran again"); return nil }
 	reconcile()
 	boardWritePath(t, path, strings.Replace(boardReadPath(t, path), d.Input.ID, "wrap-other", 1))
@@ -474,7 +515,8 @@ func TestWrapUpEvidenceRecordsOnceAndStopsGit(t *testing.T) {
 }
 
 func TestRejectedWrapUpGitBlocksOnlyThatMemberUntilConfirmed(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	a := coordinatorCard(t, root, "rejected-a").Entry.TaskID
 	b := coordinatorCard(t, root, "rejected-b").Entry.TaskID
 	ids := []string{a, b}
@@ -493,20 +535,24 @@ func TestRejectedWrapUpGitBlocksOnlyThatMemberUntilConfirmed(t *testing.T) {
 }
 
 func TestConfirmationCoversOneCycle(t *testing.T) {
+	t.Parallel()
 	s := Snapshot{Entry: Entry{TaskID: "x", State: "done"}, Text: "- STARTED_AT: now\n"}
 	m := CoordinatorMember{Confirmed: &CoordinatorConfirmation{RecoveryID: "r", Cycle: planCycle(s)}}
 	testassert.True(t, memberConfirmed(s, m), "confirmed cycle not accepted")
+
 	m.Confirmed.Cycle = "other"
 	testassert.False(t, memberConfirmed(s, m), "another cycle was accepted")
+
 	s.Entry.State = "working"
 	m.Confirmed.Cycle = planCycle(s)
 	testassert.False(t, memberConfirmed(s, m), "a live member was accepted")
 }
 
 func TestRecoveredMemberReachesDone(t *testing.T) {
+	t.Parallel()
 	for _, state := range []string{"working", "review"} {
 		t.Run(state, func(t *testing.T) {
-			root := tempBoard(t)
+			root := memBoard(t)
 			ids := []string{recoveryMember(t, root, "finish-a"), recoveryMember(t, root, "finish-b")}
 			id := ids[0]
 			c := coordinatorReconcile(t, root, coordinatorClaim(t, root, ids...))
@@ -514,6 +560,7 @@ func TestRecoveredMemberReachesDone(t *testing.T) {
 			run := gateRun(t, root, archiveInput(ids, "finish-pmqa", "PMQA"), emptyFindings())
 			assignGate(t, root, run, map[string][]string{})
 			testassert.NoErr(t, testassert.ErrOf(gateClose(t, root, map[string]ReviewRoleConclusion{"PMQA": passRole(run)})))
+
 			staleReclaim(t, root, id)
 			if state == "review" {
 				moveMember(t, root, id, "review")
@@ -521,11 +568,13 @@ func TestRecoveredMemberReachesDone(t *testing.T) {
 			c = coordinatorRequestAfter(t, root, c)
 			testassert.Eq(t, transactionSnapshot(t, root, id).Entry.State, state)
 			testassert.NotNil(t, c.Members[id].Blocked, "%+v", c.Members[id])
+
 			c = recoverMember(t, root, c, id)
 			s := transactionSnapshot(t, root, id)
 			testassert.NoErr(t, testassert.ErrOf(BindExecutionCursor(root, s.Entry)))
 			testassert.NoErr(t, testassert.ErrOf(BeginTakeover(root, s.Entry, TakeoverInput{Owner: "claude", Session: "claude new-session"})))
 			testassert.NoErr(t, ConfirmTaskStart(root, s.Entry))
+
 			p := appendBatch(t, root, deadEndRebind(t, root, id), id, "cycle-real", archiveRequirements())
 			closeActualBatch(t, root, p, id, "cycle-real")
 			testassert.NoErr(t, deadEndDone(t, root, id))

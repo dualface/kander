@@ -61,6 +61,7 @@ func deadEndExclusion(t *testing.T, root, id string) (e ReviewExclusion, exists 
 		return err
 	})
 	testassert.NoErr(t, err)
+
 	return e, exists
 }
 
@@ -74,24 +75,29 @@ func deadEndRebind(t *testing.T, root, id string) ReviewPlan {
 	t.Helper()
 	progress := mustTaskProgress(t, root, id)
 	testassert.NotEq(t, len(progress.RebindCycles), 0, "%+v", progress)
+
 	p := mustReadPlan(t, root, progress.PlanID)
 	testassert.NoErr(t, ExtendReviewPlan(root, ReviewPlanExtension{PlanID: p.PlanID, ExpectedRevision: p.Revision, RebindCycles: progress.RebindCycles, Author: "coordinator", Basis: "rebind"}))
+
 	return mustReadPlan(t, root, p.PlanID)
 }
 
 func TestReviewRunOutsidePlanRefusedBeforeTheBatchExists(t *testing.T) {
+	t.Parallel()
 	root, id, p := seedGateBoard(t, "stray-refused", archiveRequirements())
 	input := archiveInput([]string{id}, "stray-run", "PMQA")
 	input.BatchID = "stray"
 	_, _, err := PrepareReviewRun(root, input, archiveRequirements(), nil, archiveOriginals(), "test")
 	testassert.False(t, err == nil || !strings.Contains(err.Error(), "extend-plan") || !strings.Contains(err.Error(), p.PlanID), "stray batch: %v", err)
 	testassert.Err(t, testassert.ErrOf(ReadReviewBatch(root, "stray")), "refused run left a batch")
+
 	_, exists, err := LookupReviewRun(root, "stray-run")
 	testassert.NoErr(t, err)
 	testassert.False(t, exists, "refused run persisted")
 }
 
 func TestSupersedeRecordClosesTwoRootRuns(t *testing.T) {
+	t.Parallel()
 	root, id, _ := seedGateBoard(t, "two-roots", archiveRequirements())
 	old := archiveInput([]string{id}, "root-old", "PMQA")
 	first := gateRun(t, root, old, deadEndFindings())
@@ -102,15 +108,17 @@ func TestSupersedeRecordClosesTwoRootRuns(t *testing.T) {
 	assignGate(t, root, second, map[string][]string{})
 	roles := map[string]ReviewRoleConclusion{"PMQA": {RunID: second.RunID, PassedAt: second.Commit, Basis: "换 reviewer 后的结论"}}
 	entry := ReviewSupersededRun{Replacement: second.RunID, Basis: "reviewer 不再可用"}
-
 	testassert.Err(t, testassert.ErrOf(deadEndClose(t, root, "batch", roles, map[string]ReviewSupersededRun{first.RunID: entry})), "closed with an undisposed finding of a retired run")
+
 	s := transactionSnapshot(t, root, id)
 	d := ReviewDisposition{RecordID: "record-root", RunID: first.RunID, FindingID: "PMQA-01", BatchID: "batch", TaskID: id, Author: "codex", ReportHash: first.Hashes["report.md"], Original: "原始发现", Status: "rejected", Basis: "事实依据"}
 	testassert.NoErr(t, SubmitReviewDisposition(root, d, s.Revision))
 	testassert.ErrContains(t, testassert.ErrOf(deadEndClose(t, root, "batch", roles, map[string]ReviewSupersededRun{first.RunID: entry})), "parallel twin", "root run retired with no decision")
+
 	blank := entry
 	blank.Decision = "  "
 	testassert.Err(t, testassert.ErrOf(deadEndClose(t, root, "batch", roles, map[string]ReviewSupersededRun{first.RunID: blank})), "blank decision accepted")
+
 	entry.Decision = "user-decision-7"
 	closure, err := deadEndClose(t, root, "batch", roles, map[string]ReviewSupersededRun{first.RunID: entry})
 	testassert.NoErr(t, err)
@@ -119,6 +127,7 @@ func TestSupersedeRecordClosesTwoRootRuns(t *testing.T) {
 }
 
 func TestSupersedeDecisionCoversARootAndItsChainOnly(t *testing.T) {
+	t.Parallel()
 	chain := func(id, previous, commit string) ReviewRunView {
 		return ReviewRunView{Run: ReviewRun{ReviewInput: ReviewInput{RunID: id, PreviousRunID: previous, Commit: commit, Reviewer: "codex"}, ExecutionStatus: "ok"}}
 	}
@@ -136,7 +145,8 @@ func TestSupersedeDecisionCoversARootAndItsChainOnly(t *testing.T) {
 }
 
 func TestPlanRefusesAGapInTheBatchChain(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	id := gateCard(t, root, "chain-gap")
 	batch := func(name, previous, base, target string) ReviewPlanBatch {
 		return ReviewPlanBatch{BatchID: name, PreviousBatchID: previous, TaskIDs: []string{id}, Base: base, TargetCommit: target, Requirements: noReviewRequirements()}
@@ -144,12 +154,14 @@ func TestPlanRefusesAGapInTheBatchChain(t *testing.T) {
 	a, b, c := sha("a"), sha("b"), sha("c")
 	p := ReviewPlan{Schema: 1, Sealed: true, PlanID: "plan-gap", Author: "coordinator", Basis: "fixture", CWD: "/repo", ReportLanguage: "en", TaskIDs: []string{id}, Batches: []ReviewPlanBatch{batch("one", "", a, b), batch("two", "one", c, a)}}
 	testassert.ErrContains(t, CreateReviewPlan(root, p), "two", "gap accepted")
+
 	p.Batches[1] = batch("two", "one", b, c)
 	testassert.NoErr(t, CreateReviewPlan(root, p))
 }
 
 func TestAdvanceRefusesPlannedSuccessorAndDropBatchesLeavesOneWayOut(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	id := gateCard(t, root, "successor")
 	a, b, c, d := sha("a"), sha("b"), sha("c"), sha("d")
 	planned := func(name, previous, base, target string) ReviewPlanBatch {
@@ -157,11 +169,13 @@ func TestAdvanceRefusesPlannedSuccessorAndDropBatchesLeavesOneWayOut(t *testing.
 	}
 	p := ReviewPlan{Schema: 1, Sealed: true, PlanID: "plan-successor", Author: "coordinator", Basis: "fixture", CWD: "/repo", ReportLanguage: "en", TaskIDs: []string{id}, Batches: []ReviewPlanBatch{planned("first", "", a, b), planned("second", "first", b, c)}}
 	testassert.NoErr(t, CreateReviewPlan(root, p))
+
 	advance := ReviewBatchAdvance{BatchID: "first", ExpectedRevision: 1, Advance: ReviewAdvance{PreviousTarget: b, Target: d, Reason: "fix", Deliveries: map[string]string{d: id}}}
 	err := AdvanceReviewBatch(root, advance)
 	testassert.False(t, err == nil || !strings.Contains(err.Error(), "extend-plan") || !strings.Contains(err.Error(), "second"), "advance over a successor: %v", err)
 	testassert.Err(t, ExtendReviewPlan(root, ReviewPlanExtension{PlanID: p.PlanID, ExpectedRevision: 1, DropBatches: []string{"first"}, Author: "coordinator", Basis: "wrong batch"}), "a drop that is not the tail passed")
 	testassert.NoErr(t, ExtendReviewPlan(root, ReviewPlanExtension{PlanID: p.PlanID, ExpectedRevision: 1, DropBatches: []string{"second"}, Author: "coordinator", Basis: "replan"}))
+
 	stored := mustReadPlan(t, root, p.PlanID)
 	testassert.False(t, stored.Sealed || len(stored.Batches) != 1, "%+v", stored)
 	testassert.NoErr(t, AdvanceReviewBatch(root, advance))
@@ -171,7 +185,8 @@ func TestAdvanceRefusesPlannedSuccessorAndDropBatchesLeavesOneWayOut(t *testing.
 }
 
 func TestDropBatchesRefusesABatchThatRan(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	id := gateCard(t, root, "drop-ran")
 	base, target := archiveInput(nil, "", "PMQA").Base, archiveInput(nil, "", "PMQA").Commit
 	p := ReviewPlan{Schema: 1, Sealed: true, PlanID: "plan-drop-ran", Author: "coordinator", Basis: "fixture", CWD: "/repo", ReportLanguage: "en", TaskIDs: []string{id}, Batches: []ReviewPlanBatch{
@@ -179,17 +194,20 @@ func TestDropBatchesRefusesABatchThatRan(t *testing.T) {
 		{BatchID: "batch", PreviousBatchID: "keep", TaskIDs: []string{id}, Base: base, TargetCommit: target, Requirements: archiveRequirements()},
 	}}
 	testassert.NoErr(t, CreateReviewPlan(root, p))
+
 	mustCloseNA(t, root, "keep")
 	gateRun(t, root, archiveInput([]string{id}, "ran", "PMQA"), emptyFindings())
 	testassert.ErrContains(t, ExtendReviewPlan(root, ReviewPlanExtension{PlanID: p.PlanID, ExpectedRevision: 1, DropBatches: []string{"batch"}, Author: "coordinator", Basis: "drop"}), "no run", "dropped a batch with a run")
 }
 
 func TestMemberExclusionFollowsTheTerminalMove(t *testing.T) {
+	t.Parallel()
 	root, ids, _ := seedGateCards(t, noReviewRequirements(), "exclude-a", "exclude-b", "exclude-c", "exclude-d")
 	mustCloseNA(t, root, "batch")
 	deadEndExit(t, root, ids[0], "archived")
 	e, ok := deadEndExclusion(t, root, ids[0])
 	testassert.False(t, !ok || e.FromState != "working" || e.State != "archived" || e.Result != "cancelled" || e.Decision != "decision-1" || e.PlanID == "" || e.TaskGroup == "", "%+v %v", e, ok)
+
 	deadEndExit(t, root, ids[1], "trash")
 	e, ok = deadEndExclusion(t, root, ids[1])
 	testassert.False(t, !ok || e.Result != "trashed", "%+v %v", e, ok)
@@ -200,26 +218,34 @@ func TestMemberExclusionFollowsTheTerminalMove(t *testing.T) {
 	}
 	deadEndExit(t, root, ids[2], "archived")
 	testassert.False(t, testassert.OkOf(deadEndExclusion(t, root, ids[2])), "member archived after done excluded")
+
 	deadEndExit(t, root, ids[3], "trash")
 	e, ok = deadEndExclusion(t, root, ids[3])
 	testassert.False(t, !ok || e.FromState != "done", "%+v %v", e, ok)
 }
 
 func TestExclusionNeedsAPlanOrAGroup(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	s := transactionCard(t, root, "plain-card", false)
 	mustMove(t, root, s.Entry, "trash", MoveOptions{Result: "trashed", Reason: "清理", Decision: "decision"})
 	testassert.False(t, testassert.OkOf(deadEndExclusion(t, root, s.Entry.TaskID)), "a card of no plan and no group was excluded")
 }
 
 func TestPlanWritesSkipMembersThatLeft(t *testing.T) {
+	t.Parallel()
 	for _, state := range []string{"archived", "trash"} {
 		t.Run(state, func(t *testing.T) {
 			root, ids, _ := seedGateCards(t, noReviewRequirements(), "stays", "leaves")
 			deadEndExit(t, root, ids[1], state)
 			gone := transactionSnapshot(t, root, ids[1])
 			read := func() (copied string) {
-				testassert.NoErr(t, WithTransaction(root, reviewScope(ids, true), func(tx *Transaction) error { var e error; copied, e = tx.Read(ids[1], "reviews/plan.json"); return e }))
+				testassert.NoErr(t, WithTransaction(root, reviewScope(ids, true), func(tx *Transaction) error {
+					var e error
+					copied, e = tx.Read(ids[1], "reviews/plan.json")
+					return e
+				}))
+
 				return copied
 			}
 			old := read()
@@ -227,24 +253,27 @@ func TestPlanWritesSkipMembersThatLeft(t *testing.T) {
 			advance := ReviewBatchAdvance{BatchID: "batch", ExpectedRevision: 1, Advance: ReviewAdvance{PreviousTarget: sha("b"), Target: target, Reason: "fix", Deliveries: map[string]string{target: ids[0]}}}
 			testassert.NoErr(t, AdvanceReviewBatch(root, advance))
 			testassert.False(t, read() != old || transactionSnapshot(t, root, ids[1]).Revision != gone.Revision, "a plan write reached the member that left")
+
 			mustTaskProgress(t, root, ids[0])
 		})
 	}
 }
 
 func TestMemberArchivedAfterDoneKeepsThePlanWritable(t *testing.T) {
+	t.Parallel()
 	root, ids, p := seedGateCards(t, noReviewRequirements(), "late-stays", "late-done")
 	mustCloseNA(t, root, "batch")
 	testassert.NoErr(t, deadEndDone(t, root, ids[1]))
+
 	deadEndExit(t, root, ids[1], "archived")
 	deadEndReclaim(t, root, ids[0])
 	stored := deadEndRebind(t, root, ids[0])
 	testassert.False(t, stored.PlanID != p.PlanID || len(stored.CycleBatchFrom) != 1, "%+v", stored)
-
 	testassert.Eq(t, mustTaskProgress(t, root, ids[0]).Status, "pending")
 }
 
 func TestDoneGateCoversOnlyMembersNotExcluded(t *testing.T) {
+	t.Parallel()
 	for _, state := range []string{"archived", "trash"} {
 		t.Run(state, func(t *testing.T) {
 			root, ids, _ := seedGateCards(t, noReviewRequirements(), "survivor", "gone")
@@ -258,12 +287,14 @@ func TestDoneGateCoversOnlyMembersNotExcluded(t *testing.T) {
 }
 
 func TestRunNamesTheMembersThatRemain(t *testing.T) {
+	t.Parallel()
 	root, ids, _ := seedGateCards(t, archiveRequirements(), "run-stays", "run-leaves")
 	first := gateRun(t, root, archiveInput(ids, "run-both", "PMQA"), emptyFindings())
 	assignGate(t, root, first, map[string][]string{})
 	in := archiveInput(ids[:1], "run-early", "PMQA")
 	in.PreviousRunID, in.ReviewedCommit = first.RunID, first.Commit
 	testassert.Err(t, testassert.ErrOf3(PrepareReviewRun(root, in, nil, nil, archiveOriginals(), "test")), "a run dropped a member that still takes part")
+
 	deadEndExit(t, root, ids[1], "archived")
 	second := gateRun(t, root, archiveInput(ids[:1], "run-rest", "PMQA"), emptyFindings())
 	assignGate(t, root, second, map[string][]string{})
@@ -274,6 +305,7 @@ func TestRunNamesTheMembersThatRemain(t *testing.T) {
 }
 
 func TestIncrementalRunAfterAMemberLeft(t *testing.T) {
+	t.Parallel()
 	root, ids, _ := seedGateCards(t, archiveRequirements(), "next-stays", "next-leaves")
 	first := gateRun(t, root, archiveInput(ids, "next-first", "PMQA"), deadEndFindings())
 	assignGate(t, root, first, map[string][]string{"PMQA-01": {ids[1]}})
@@ -281,6 +313,7 @@ func TestIncrementalRunAfterAMemberLeft(t *testing.T) {
 	target := sha("f")
 	advance := ReviewBatchAdvance{BatchID: "batch", ExpectedRevision: 1, Advance: ReviewAdvance{PreviousTarget: first.Commit, Target: target, Reason: "fix", Deliveries: map[string]string{target: ids[0]}}}
 	testassert.NoErr(t, AdvanceReviewBatch(root, advance))
+
 	deadEndExit(t, root, ids[1], "trash")
 	in := archiveInput(ids[:1], "next-second", "PMQA")
 	in.Commit, in.PreviousRunID, in.ReviewedCommit = target, first.RunID, first.Commit
@@ -291,22 +324,26 @@ func TestIncrementalRunAfterAMemberLeft(t *testing.T) {
 }
 
 func TestIncrementalContextAfterAPublishedViewAndAnExit(t *testing.T) {
+	t.Parallel()
 	root, ids, _ := seedGateCards(t, archiveRequirements(), "view-stays", "view-leaves")
 	first := gateRun(t, root, archiveInput(ids, "view-first", "PMQA"), emptyFindings())
 	assignGate(t, root, first, map[string][]string{})
 	deadEndExit(t, root, ids[1], "trash")
 	testassert.NoErr(t, testassert.ErrOf(PublishReviewDisposition(root, "batch")))
 	testassert.NoErr(t, testassert.ErrOf(ReviewIncrementalContext(root, first.RunID)))
+
 	remaining, err := ReviewRemainingMembers(root, first.TaskIDs)
 	testassert.False(t, err != nil || !slices.Equal(remaining, ids[:1]), "%v %v", remaining, err)
 }
 
 func TestReplayFinishesARunAfterAMemberLeft(t *testing.T) {
+	t.Parallel()
 	root, ids, _ := seedGateCards(t, archiveRequirements(), "replay-stays", "replay-leaves")
 	in := archiveInput(ids, "replay-run", "PMQA")
 	_, fresh, err := PrepareReviewRun(root, in, nil, nil, archiveOriginals(), "test")
 	testassert.NoErr(t, err)
 	testassert.True(t, fresh)
+
 	deadEndExit(t, root, ids[1], "archived")
 	_, fresh, err = PrepareReviewRun(root, in, nil, nil, archiveOriginals(), "test")
 	testassert.NoErr(t, err)
@@ -314,11 +351,13 @@ func TestReplayFinishesARunAfterAMemberLeft(t *testing.T) {
 }
 
 func TestPublicationSkipsAMemberThatLeftDuringTheRun(t *testing.T) {
+	t.Parallel()
 	root, ids, _ := seedGateCards(t, archiveRequirements(), "pub-stays", "pub-leaves")
 	run := mustFinalizeRun(t, root, archiveInput(ids, "pub-run", "PMQA"), nil, nil, structuredReport(emptyFindings()))
 	deadEndExit(t, root, ids[1], "archived")
 	published := publishRun(t, root, run.RunID)
 	testassert.False(t, !allPublished(published) || !slices.Equal(published.SkippedMembers, ids[1:]), "%+v %v", published.Published, published.SkippedMembers)
+
 	requireNoReviewProblems(t, root, ids...)
 	assignGate(t, root, published, map[string][]string{})
 	testassert.NoErr(t, testassert.ErrOf(gateClose(t, root, map[string]ReviewRoleConclusion{"PMQA": {RunID: run.RunID, PassedAt: run.Commit, Basis: "结论"}})))
@@ -326,14 +365,13 @@ func TestPublicationSkipsAMemberThatLeftDuringTheRun(t *testing.T) {
 }
 
 func TestBatchWithNoMemberLeftNeitherWaitsNorBreaksTheChain(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	ids := []string{gateCard(t, root, "void-stays"), gateCard(t, root, "void-leaves")}
 	a, b, c := sha("a"), sha("b"), sha("c")
-	p := ReviewPlan{Schema: 1, Sealed: true, PlanID: "plan-void", Author: "coordinator", Basis: "fixture", CWD: "/repo", ReportLanguage: "en", TaskIDs: ids, Batches: []ReviewPlanBatch{
-		{BatchID: "void", TaskIDs: ids[1:], Base: a, TargetCommit: b, Requirements: archiveRequirements()},
-		{BatchID: "rest", PreviousBatchID: "void", TaskIDs: ids[:1], Base: b, TargetCommit: c, Requirements: noReviewRequirements()},
-	}}
+	p := ReviewPlan{Schema: 1, Sealed: true, PlanID: "plan-void", Author: "coordinator", Basis: "fixture", CWD: "/repo", ReportLanguage: "en", TaskIDs: ids, Batches: []ReviewPlanBatch{{BatchID: "void", TaskIDs: ids[1:], Base: a, TargetCommit: b, Requirements: archiveRequirements()}, {BatchID: "rest", PreviousBatchID: "void", TaskIDs: ids[:1], Base: b, TargetCommit: c, Requirements: noReviewRequirements()}}}
 	testassert.NoErr(t, CreateReviewPlan(root, p))
+
 	deadEndExit(t, root, ids[1], "trash")
 	mustCloseNA(t, root, "rest")
 	testassert.NoErr(t, deadEndDone(t, root, ids[0]))
@@ -344,6 +382,7 @@ func withdrawal(id string, run ReviewRun, exclusion string) ReviewDisposition {
 }
 
 func TestWithdrawnClosesTheFindingOfAnExcludedMember(t *testing.T) {
+	t.Parallel()
 	for _, state := range []string{"archived", "trash"} {
 		t.Run(state, func(t *testing.T) {
 			root, ids, _ := seedGateCards(t, archiveRequirements(), "author", "orphan")
@@ -351,19 +390,23 @@ func TestWithdrawnClosesTheFindingOfAnExcludedMember(t *testing.T) {
 			assignGate(t, root, run, map[string][]string{"PMQA-01": {ids[1]}})
 			live := transactionSnapshot(t, root, ids[1])
 			testassert.ErrContains(t, SubmitReviewDisposition(root, withdrawal(ids[1], run, "any"), live.Revision), "excluded member", "withdrawn on a live member")
+
 			deadEndExit(t, root, ids[1], state)
 			gone := transactionSnapshot(t, root, ids[1])
 			progress := mustTaskProgress(t, root, ids[1])
 			testassert.False(t, progress.Status != "excluded" || progress.Exclusion == nil || len(progress.Pending) != 1, "%+v", progress)
 			testassert.ErrContains(t, testassert.ErrOf(PublishReviewDisposition(root, "batch")), "withdrawn", "aggregate before the withdrawal")
 			testassert.Err(t, SubmitReviewDisposition(root, withdrawal(ids[1], run, "wrong"), gone.Revision), "wrong exclusion accepted")
+
 			noDecision := withdrawal(ids[1], run, progress.Exclusion.ExclusionID)
 			noDecision.Withdrawal.Decision = " "
 			testassert.Err(t, SubmitReviewDisposition(root, noDecision, gone.Revision), "blank decision accepted")
+
 			d := withdrawal(ids[1], run, progress.Exclusion.ExclusionID)
 			testassert.NoErr(t, SubmitReviewDisposition(root, d, gone.Revision))
 			testassert.NoErr(t, SubmitReviewDisposition(root, d, gone.Revision), "replay")
 			testassert.Eq(t, transactionSnapshot(t, root, ids[1]).Revision, gone.Revision, "the withdrawal wrote the card")
+
 			v, err := PublishReviewDisposition(root, "batch")
 			testassert.NoErr(t, err)
 			testassert.False(t, len(v.Runs) != 1 || len(v.Runs[0].Withdrawn) != 1 || v.Runs[0].Withdrawn[0].Status != "withdrawn", "%+v", v.Runs)
@@ -374,16 +417,19 @@ func TestWithdrawnClosesTheFindingOfAnExcludedMember(t *testing.T) {
 }
 
 func TestAssignmentRefusesAnExcludedMember(t *testing.T) {
+	t.Parallel()
 	root, ids, _ := seedGateCards(t, archiveRequirements(), "assign-stays", "assign-gone")
 	run := gateRun(t, root, archiveInput(ids, "assign-run", "PMQA"), deadEndFindings())
 	deadEndExit(t, root, ids[1], "trash")
 	a := ReviewAssignment{RunID: run.RunID, BatchID: run.BatchID, Author: "coordinator", Basis: "分配", Items: map[string][]string{"PMQA-01": {ids[1]}}}
 	testassert.ErrContains(t, AssignReviewFindings(root, a), ids[1], "assigned to an excluded member")
+
 	a.Items["PMQA-01"] = []string{ids[0]}
 	testassert.NoErr(t, AssignReviewFindings(root, a))
 }
 
 func TestReboundCycleNeedsABatchBeforeDone(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name  string
 		reqs  map[string]string
@@ -403,18 +449,24 @@ func TestReboundCycleNeedsABatchBeforeDone(t *testing.T) {
 			root, ids, _ := seedGateCards(t, noReviewRequirements(), "rebound", "delivered")
 			mustCloseNA(t, root, "batch")
 			testassert.NoErr(t, deadEndDone(t, root, ids[1]))
+
 			deadEndReclaim(t, root, ids[0])
 			p := deadEndRebind(t, root, ids[0])
 			err := deadEndDone(t, root, ids[0])
 			testassert.False(t, err == nil || !strings.Contains(err.Error(), "cycle-batch:"+ids[0]) || !strings.Contains(err.Error(), "extend-plan"), "rebind alone passed done: %v", err)
+
 			progress := mustTaskProgress(t, root, ids[0])
-			testassert.True(t, slices.ContainsFunc(progress.NextActions, func(a ReviewNextAction) bool { return a.Action == "append-cycle-batch" && a.TaskID == ids[0] }), "%+v", progress)
+			testassert.True(t, slices.ContainsFunc(progress.NextActions, func(a ReviewNextAction) bool {
+				return a.Action == "append-cycle-batch" && a.TaskID == ids[0]
+			}), "%+v", progress)
+
 			batch := ReviewPlanBatch{BatchID: "cycle", PreviousBatchID: "batch", TaskIDs: []string{ids[0]}, Base: p.Batches[0].TargetCommit, TargetCommit: sha("f"), Requirements: c.reqs}
 			foreign := batch
 			foreign.TaskIDs = ids[1:]
 			testassert.Err(t, ExtendReviewPlan(root, ReviewPlanExtension{PlanID: p.PlanID, ExpectedRevision: p.Revision, Batch: &foreign, Author: "coordinator", Basis: "wrong member"}), "a sealed plan took a batch no rebound cycle needs")
 			testassert.NoErr(t, ExtendReviewPlan(root, ReviewPlanExtension{PlanID: p.PlanID, ExpectedRevision: p.Revision, Batch: &batch, Author: "coordinator", Basis: "new cycle"}))
 			testassert.Eq(t, mustTaskProgress(t, root, ids[1]).Status, "closed", "the done member reads a later batch")
+
 			c.close(t, root, ids[0])
 			testassert.NoErr(t, deadEndDone(t, root, ids[0]))
 		})
@@ -422,7 +474,8 @@ func TestReboundCycleNeedsABatchBeforeDone(t *testing.T) {
 }
 
 func TestPlanInputCannotForgeCycleBatches(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	id := gateCard(t, root, "forged-from")
 	p := ReviewPlan{Schema: 1, Sealed: true, PlanID: "plan-forged", Author: "coordinator", Basis: "fixture", CWD: "/repo", ReportLanguage: "en", TaskIDs: []string{id}, CycleBatchFrom: map[string]int{id: 0}, Batches: []ReviewPlanBatch{{BatchID: "batch", TaskIDs: []string{id}, Base: sha("a"), TargetCommit: sha("b"), Requirements: noReviewRequirements()}}}
 	testassert.NoErr(t, CreateReviewPlan(root, p))
@@ -430,6 +483,7 @@ func TestPlanInputCannotForgeCycleBatches(t *testing.T) {
 }
 
 func TestSealedPlanTakesNoBatchWithoutAReboundCycle(t *testing.T) {
+	t.Parallel()
 	root, id, p := seedGateBoard(t, "sealed", noReviewRequirements())
 	mustCloseNA(t, root, "batch")
 	batch := ReviewPlanBatch{BatchID: "more", PreviousBatchID: "batch", TaskIDs: []string{id}, Base: p.Batches[0].TargetCommit, TargetCommit: sha("f"), Requirements: noReviewRequirements()}
@@ -437,14 +491,13 @@ func TestSealedPlanTakesNoBatchWithoutAReboundCycle(t *testing.T) {
 }
 
 func TestDroppingTheOpenBatchOfAReboundCycleOwesItAgain(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	id := gateCard(t, root, "drop-owed")
 	a, b, c := sha("a"), sha("b"), sha("c")
-	p := ReviewPlan{Schema: 1, Sealed: true, PlanID: "plan-drop-owed", Author: "coordinator", Basis: "fixture", CWD: "/repo", ReportLanguage: "en", TaskIDs: []string{id}, Batches: []ReviewPlanBatch{
-		{BatchID: "old", TaskIDs: []string{id}, Base: a, TargetCommit: b, Requirements: noReviewRequirements()},
-		{BatchID: "open", PreviousBatchID: "old", TaskIDs: []string{id}, Base: b, TargetCommit: c, Requirements: noReviewRequirements()},
-	}}
+	p := ReviewPlan{Schema: 1, Sealed: true, PlanID: "plan-drop-owed", Author: "coordinator", Basis: "fixture", CWD: "/repo", ReportLanguage: "en", TaskIDs: []string{id}, Batches: []ReviewPlanBatch{{BatchID: "old", TaskIDs: []string{id}, Base: a, TargetCommit: b, Requirements: noReviewRequirements()}, {BatchID: "open", PreviousBatchID: "old", TaskIDs: []string{id}, Base: b, TargetCommit: c, Requirements: noReviewRequirements()}}}
 	testassert.NoErr(t, CreateReviewPlan(root, p))
+
 	mustCloseNA(t, root, "old")
 	deadEndReclaim(t, root, id)
 	rebound := deadEndRebind(t, root, id)
@@ -454,7 +507,8 @@ func TestDroppingTheOpenBatchOfAReboundCycleOwesItAgain(t *testing.T) {
 }
 
 func TestReplacementBatchCoversACycleAfterADropOfSeveralBatches(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	ids := []string{gateCard(t, root, "several-a"), gateCard(t, root, "several-b")}
 	a, b, c, d := sha("a"), sha("b"), sha("c"), sha("d")
 	p := ReviewPlan{Schema: 1, Sealed: true, PlanID: "plan-several", Author: "coordinator", Basis: "fixture", CWD: "/repo", ReportLanguage: "en", TaskIDs: ids, Batches: []ReviewPlanBatch{
@@ -463,18 +517,22 @@ func TestReplacementBatchCoversACycleAfterADropOfSeveralBatches(t *testing.T) {
 		{BatchID: "only-a", PreviousBatchID: "only-b", TaskIDs: ids[:1], Base: c, TargetCommit: d, Requirements: noReviewRequirements()},
 	}}
 	testassert.NoErr(t, CreateReviewPlan(root, p))
+
 	mustCloseNA(t, root, "both")
 	deadEndReclaim(t, root, ids[0])
 	rebound := deadEndRebind(t, root, ids[0])
 	testassert.Eq(t, rebound.CycleBatchFrom[ids[0]], 2, "%+v", rebound.CycleBatchFrom)
 	testassert.NoErr(t, ExtendReviewPlan(root, ReviewPlanExtension{PlanID: p.PlanID, ExpectedRevision: rebound.Revision, DropBatches: []string{"only-b", "only-a"}, Author: "coordinator", Basis: "drop"}))
+
 	replacement := ReviewPlanBatch{BatchID: "replacement", PreviousBatchID: "both", TaskIDs: ids[:1], Base: b, TargetCommit: d, Requirements: noReviewRequirements()}
 	testassert.NoErr(t, ExtendReviewPlan(root, ReviewPlanExtension{PlanID: p.PlanID, ExpectedRevision: rebound.Revision + 1, Batch: &replacement, Seal: true, Author: "coordinator", Basis: "replace"}))
+
 	mustCloseNA(t, root, "replacement")
 	testassert.NoErr(t, deadEndDone(t, root, ids[0]))
 }
 
 func TestReboundWhileABatchIsOpenOwesNoNewBatch(t *testing.T) {
+	t.Parallel()
 	root, id, _ := seedGateBoard(t, "open-rebind", noReviewRequirements())
 	deadEndReclaim(t, root, id)
 	deadEndRebind(t, root, id)
@@ -483,10 +541,12 @@ func TestReboundWhileABatchIsOpenOwesNoNewBatch(t *testing.T) {
 }
 
 func TestPruneRemovesExclusionWithItsPlan(t *testing.T) {
+	t.Parallel()
 	root, ids, _ := seedGateCards(t, noReviewRequirements(), "prune-a", "prune-b")
 	name := func(id string) string { return control(root, "groups", reviewControlGroup, "exclusions", id+".json") }
 	deadEndExit(t, root, ids[0], "archived")
 	testassert.NoErr(t, boardStatErr(name(ids[0])), "exclusion removed with a live plan")
+
 	deadEndExit(t, root, ids[1], "archived")
 	for _, id := range ids {
 		requireNotExist(t, name(id), "exclusion kept")
@@ -506,7 +566,8 @@ func deadEndReconcile(t *testing.T, root string, c CoordinatorCheckpoint) error 
 }
 
 func TestCoordinatorTerminalBranchNeedsTheExclusionRecord(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	ids := []string{recoveryMember(t, root, "term-a"), recoveryMember(t, root, "term-b")}
 	c := mustReconcile(t, root, coordinatorRequest(t, root, coordinatorClaim(t, root, ids...)), nil)
 	deadEndExit(t, root, ids[1], "trash")
@@ -515,19 +576,23 @@ func TestCoordinatorTerminalBranchNeedsTheExclusionRecord(t *testing.T) {
 	e := boardReadJSON[ReviewExclusion](t, path)
 	testassert.NoErr(t, boardRemovePath(path))
 	testassert.ErrContains(t, deadEndReconcile(t, root, c), "no exclusion record", "missing exclusion passed")
+
 	e.Result = "cancelled"
 	boardWritePath(t, path, reviewJSON(e))
 	testassert.ErrContains(t, deadEndReconcile(t, root, c), "does not match", "forged exclusion passed")
+
 	boardWritePath(t, path, saved)
 	testassert.NoErr(t, deadEndReconcile(t, root, c))
 }
 
 func TestCoordinatorLegacyTerminalMemberKeepsResultOnlyCheck(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	id := coordinatorCard(t, root, "legacy-member").Entry.TaskID
 	coordinatorCard(t, root, "legacy-peer")
 	deadEndExit(t, root, id, "archived")
 	testassert.NoErr(t, boardRemovePath(control(root, "groups", reviewControlGroup, "exclusions", id+".json")))
+
 	s := transactionSnapshot(t, root, id)
 	testassert.NoErr(t, WithTransaction(root, LockScope{Groups: []string{reviewControlGroup, taskStartGroup}, Tasks: []string{id}, ReadOnly: true}, func(tx *Transaction) error {
 		return verifyTerminalExit(tx, s, executionLedger{task: id})
@@ -535,9 +600,11 @@ func TestCoordinatorLegacyTerminalMemberKeepsResultOnlyCheck(t *testing.T) {
 }
 
 func TestCoordinatorMemberArchivedAfterDoneNeedsNoExclusion(t *testing.T) {
+	t.Parallel()
 	root, id, _ := seedGateBoard(t, "after-done", noReviewRequirements())
 	mustCloseNA(t, root, "batch")
 	testassert.NoErr(t, deadEndDone(t, root, id))
+
 	deadEndExit(t, root, id, "archived")
 	s := transactionSnapshot(t, root, id)
 	check := func(l executionLedger) error {
@@ -547,6 +614,7 @@ func TestCoordinatorMemberArchivedAfterDoneNeedsNoExclusion(t *testing.T) {
 	}
 	stored := executionLedger{task: id, chain: []ExecutionTransition{{}}}
 	testassert.NoErr(t, check(stored))
+
 	s.Text = strings.Replace(s.Text, "- RESULT: completed", "- RESULT: cancelled", 1)
 	testassert.Err(t, check(stored), "a stored chain with no exclusion passed")
 }
@@ -571,6 +639,7 @@ func TestHintsNameTheRealWayOut(t *testing.T) {
 		id := archiveCard(t, root, "input-conflict")
 		in := archiveInput([]string{id}, "replay", "PMQA")
 		testassert.NoErr(t, testassert.ErrOf3(PrepareReviewRun(root, in, archiveRequirements(), nil, archiveOriginals(), "test")))
+
 		in.Model = "other"
 		_, _, err := PrepareReviewRun(root, in, archiveRequirements(), nil, archiveOriginals(), "test")
 		testassert.False(t, err == nil || !strings.Contains(err.Error(), "input conflict") || !strings.Contains(err.Error(), "--run-id"), "replay hint: %v", err)

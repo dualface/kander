@@ -67,20 +67,24 @@ func Read(root string, fn func(*board.ReadTx) error) error {
 	return s.Read(context.Background(), fn)
 }
 
-func InitStorage(root string) error {
-	_, err := StoreForRoot(root)
-	return err
+func readVal[T any](root string, fn func(*board.ReadTx) (T, error)) (T, error) {
+	var out T
+	err := Read(root, func(r *board.ReadTx) error { var e error; out, e = fn(r); return e })
+	return out, err
 }
 
+func writeVal[T any](root string, fn func(*board.Tx) (T, error)) (T, error) {
+	var out T
+	err := Write(root, func(tx *board.Tx) error { var e error; out, e = fn(tx); return e })
+	return out, err
+}
+
+func InitStorage(root string) error { _, err := StoreForRoot(root); return err }
+
 func NewTask(root, kind, slug, title, language string, large bool) (string, error) {
-	var id string
-	err := Write(root, func(tx *board.Tx) error {
+	id, err := writeVal(root, func(tx *board.Tx) (string, error) {
 		s, err := tx.NewTask(board.NewTaskInput{Kind: kind, Slug: slug, Title: title, Language: language, Large: large})
-		if err != nil {
-			return err
-		}
-		id = s.Entry.TaskID
-		return nil
+		return s.Entry.TaskID, err
 	})
 	if err != nil {
 		return "", err
@@ -89,25 +93,20 @@ func NewTask(root, kind, slug, title, language string, large bool) (string, erro
 }
 
 func ReadSnapshot(root, id string) (board.Snapshot, error) {
-	var out board.Snapshot
-	err := Read(root, func(r *board.ReadTx) error { var e error; out, e = r.Snapshot(id); return e })
-	return out, err
+	return readVal(root, func(r *board.ReadTx) (board.Snapshot, error) { return r.Snapshot(id) })
 }
 
 func ReadDocument(root, id, name string) (string, error) {
-	var out string
-	err := Read(root, func(r *board.ReadTx) error {
-		data, ok, e := r.ReadDocument(id, name)
-		if e != nil {
-			return e
+	return readVal(root, func(r *board.ReadTx) (string, error) {
+		data, ok, err := r.ReadDocument(id, name)
+		if err != nil {
+			return "", err
 		}
 		if !ok {
-			return os.ErrNotExist
+			return "", os.ErrNotExist
 		}
-		out = string(data)
-		return nil
+		return string(data), nil
 	})
-	return out, err
 }
 
 func PutDocumentRaw(root, id, name string, data []byte) error {
@@ -126,39 +125,38 @@ func DeleteTask(root, id string) error {
 		return err
 	}
 	defer db.Close()
-	if _, err := db.Exec(`PRAGMA foreign_keys = ON`); err != nil {
-		return err
+	for _, stmt := range []string{`PRAGMA foreign_keys = ON`, `DELETE FROM task_documents WHERE task_id = ?`, `DELETE FROM tasks WHERE task_id = ?`} {
+		var execErr error
+		if stmt[0] == 'P' {
+			_, execErr = db.Exec(stmt)
+		} else {
+			_, execErr = db.Exec(stmt, id)
+		}
+		if execErr != nil {
+			return execErr
+		}
 	}
-	if _, err := db.Exec(`DELETE FROM task_documents WHERE task_id = ?`, id); err != nil {
-		return err
-	}
-	_, err = db.Exec(`DELETE FROM tasks WHERE task_id = ?`, id)
-	return err
+	return nil
 }
 
 func Scan(root string) (board.Board, error) {
-	var out board.Board
-	err := Read(root, func(r *board.ReadTx) error { var e error; out, e = r.BoardView(); return e })
-	return out, err
+	return readVal(root, func(r *board.ReadTx) (board.Board, error) { return r.BoardView() })
 }
 
 func LoadBoard(root string) (board.Board, error) { return Scan(root) }
 
-func BoardPayloadContext(ctx context.Context, root string) (board.BoardView, error) {
-	var out board.BoardView
-	err := Read(root, func(r *board.ReadTx) error {
+func BoardPayloadContext(_ context.Context, root string) (board.BoardView, error) {
+	return readVal(root, func(r *board.ReadTx) (board.BoardView, error) {
 		rows, _, err := r.ListTasks(board.TaskListQuery{}, nil)
 		if err != nil {
-			return err
+			return board.BoardView{}, err
 		}
-		tasks := make([]board.TaskSummary, 0, len(rows))
-		for _, row := range rows {
-			tasks = append(tasks, row.Summary)
+		tasks := make([]board.TaskSummary, len(rows))
+		for i, row := range rows {
+			tasks[i] = row.Summary
 		}
-		out = board.BoardView{GeneratedAt: time.Now().UTC().Format(time.RFC3339), Root: root, Tasks: tasks}
-		return nil
+		return board.BoardView{GeneratedAt: time.Now().UTC().Format(time.RFC3339), Root: root, Tasks: tasks}, nil
 	})
-	return out, err
 }
 
 func UpdateDocument(root, id string, o board.UpdateOptions) error {
@@ -174,15 +172,11 @@ func MoveEntry(entry board.Entry, root, target string) (board.Entry, error) {
 }
 
 func MoveWithOptions(entry board.Entry, root, target string, options board.MoveOptions) (board.Entry, error) {
-	var out board.Entry
-	err := Write(root, func(tx *board.Tx) error { var e error; out, e = tx.MoveEntry(entry, target, options); return e })
-	return out, err
+	return writeVal(root, func(tx *board.Tx) (board.Entry, error) { return tx.MoveEntry(entry, target, options) })
 }
 
 func BeginTaskStart(entry board.Entry, root string, in board.TaskStartInput) (board.Entry, error) {
-	var out board.Entry
-	err := Write(root, func(tx *board.Tx) error { var e error; out, _, e = tx.BeginTaskStartEntry(entry, in); return e })
-	return out, err
+	return writeVal(root, func(tx *board.Tx) (board.Entry, error) { e, _, err := tx.BeginTaskStartEntry(entry, in); return e, err })
 }
 
 func ConfirmTaskStart(root string, entry board.Entry) error {
@@ -194,13 +188,9 @@ func ConfirmTaskStartSession(root string, entry board.Entry, before, after strin
 }
 
 func RecordExecutionWindow(root string, entry board.Entry, window, resolved string) (board.ExecutionResult, error) {
-	var out board.ExecutionResult
-	err := Write(root, func(tx *board.Tx) error {
-		var e error
-		out, e = tx.RecordExecutionWindowEntry(entry, window, resolved)
-		return e
+	return writeVal(root, func(tx *board.Tx) (board.ExecutionResult, error) {
+		return tx.RecordExecutionWindowEntry(entry, window, resolved)
 	})
-	return out, err
 }
 
 func CurrentExecution(root, task string) (board.ExecutionRecord, bool, error) {
@@ -256,27 +246,19 @@ func LookupReviewRun(root, id string) (board.ReviewRun, bool, error) {
 }
 
 func ReadReviewRun(root, id string) (board.ReviewRun, error) {
-	var out board.ReviewRun
-	err := Read(root, func(r *board.ReadTx) error { var e error; out, e = r.ReadReviewRun(id); return e })
-	return out, err
+	return readVal(root, func(r *board.ReadTx) (board.ReviewRun, error) { return r.ReadReviewRun(id) })
 }
 
 func ReadReviewBatch(root, id string) (board.ReviewBatch, error) {
-	var out board.ReviewBatch
-	err := Read(root, func(r *board.ReadTx) error { var e error; out, e = r.ReadReviewBatch(id); return e })
-	return out, err
+	return readVal(root, func(r *board.ReadTx) (board.ReviewBatch, error) { return r.ReadReviewBatch(id) })
 }
 
 func ReadReviewPlan(root, id string) (board.ReviewPlan, error) {
-	var out board.ReviewPlan
-	err := Read(root, func(r *board.ReadTx) error { var e error; out, e = r.ReadReviewPlan(id); return e })
-	return out, err
+	return readVal(root, func(r *board.ReadTx) (board.ReviewPlan, error) { return r.ReadReviewPlan(id) })
 }
 
 func ReadReviewBatchView(root, id string) (board.ReviewBatchView, error) {
-	var out board.ReviewBatchView
-	err := Read(root, func(r *board.ReadTx) error { var e error; out, e = r.ReadReviewBatchView(id); return e })
-	return out, err
+	return readVal(root, func(r *board.ReadTx) (board.ReviewBatchView, error) { return r.ReadReviewBatchView(id) })
 }
 
 func CreateReviewPlan(root string, p board.ReviewPlan) error {
@@ -292,16 +274,10 @@ func ExtendReviewPlan(root string, x board.ReviewPlanExtension) error {
 }
 
 func ReviewBatchResolutionEdges(root string, x board.ReviewPlanExtension) ([]board.ReviewGitEdge, error) {
-	var out []board.ReviewGitEdge
-	err := Read(root, func(r *board.ReadTx) error {
+	return readVal(root, func(r *board.ReadTx) ([]board.ReviewGitEdge, error) {
 		facts, err := r.ReviewBatchResolutionFacts(x)
-		if err != nil {
-			return err
-		}
-		out = facts.Edges
-		return nil
+		return facts.Edges, err
 	})
-	return out, err
 }
 
 func ResolveReviewBatch(root string, x board.ReviewPlanExtension, git board.ReviewResolutionGit) error {
@@ -328,56 +304,42 @@ func StoreReviewArtifact(root, id, name string, data []byte) error {
 }
 
 func FinalizeReviewRun(root string, run board.ReviewRun, report []byte) (board.ReviewRun, error) {
-	var out board.ReviewRun
-	err := Write(root, func(tx *board.Tx) error {
+	return writeVal(root, func(tx *board.Tx) (board.ReviewRun, error) {
 		files := map[string][]byte{}
 		if dir := filepath.Join(root, ".kander-staging", run.RunID); dir != "" {
 			if entries, err := os.ReadDir(dir); err == nil {
 				for _, e := range entries {
-					if e.IsDir() {
-						continue
-					}
-					if b, err := os.ReadFile(filepath.Join(dir, e.Name())); err == nil {
-						files[e.Name()] = b
+					if !e.IsDir() {
+						if b, err := os.ReadFile(filepath.Join(dir, e.Name())); err == nil {
+							files[e.Name()] = b
+						}
 					}
 				}
 			}
 		}
-		var e error
-		out, e = tx.FinalizeUploadedReview(run, report, files)
-		return e
+		return tx.FinalizeUploadedReview(run, report, files)
 	})
-	return out, err
 }
 
 func PublishReviewRun(root, id string) (board.ReviewRun, map[string]error, error) {
-	var out board.ReviewRun
-	err := Write(root, func(tx *board.Tx) error { var e error; out, e = tx.PublishReviewRunFull(id); return e })
+	out, err := writeVal(root, func(tx *board.Tx) (board.ReviewRun, error) { return tx.PublishReviewRunFull(id) })
 	return out, map[string]error{}, err
 }
 
 func ReadReviewOriginal(root, id, name string) ([]byte, error) {
-	var out []byte
-	err := Read(root, func(r *board.ReadTx) error { var e error; out, e = r.ReadReviewOriginalFull(id, name); return e })
-	return out, err
+	return readVal(root, func(r *board.ReadTx) ([]byte, error) { return r.ReadReviewOriginalFull(id, name) })
 }
 
 func ReadReviewInput(root, id, name string) ([]byte, error) {
-	var out []byte
-	err := Read(root, func(r *board.ReadTx) error { var e error; out, e = r.ReadReviewInputFull(id, name); return e })
-	return out, err
+	return readVal(root, func(r *board.ReadTx) ([]byte, error) { return r.ReadReviewInputFull(id, name) })
 }
 
 func ReviewIncrementalContext(root, id string) ([]byte, error) {
-	var out []byte
-	err := Read(root, func(r *board.ReadTx) error { var e error; out, e = r.ReviewIncrementalContext(id); return e })
-	return out, err
+	return readVal(root, func(r *board.ReadTx) ([]byte, error) { return r.ReviewIncrementalContext(id) })
 }
 
 func ReviewRemainingMembers(root string, ids []string) ([]string, error) {
-	var out []string
-	err := Read(root, func(r *board.ReadTx) error { var e error; out, e = r.ReviewRemainingMembers(ids); return e })
-	return out, err
+	return readVal(root, func(r *board.ReadTx) ([]string, error) { return r.ReviewRemainingMembers(ids) })
 }
 
 func ReviewPublicationComplete(root, id string) error {
@@ -385,19 +347,14 @@ func ReviewPublicationComplete(root, id string) error {
 }
 
 func ReviewNeedsInterpretation(root, id string) (bool, error) {
-	var out bool
-	err := Read(root, func(r *board.ReadTx) error { var e error; out, e = r.ReviewNeedsInterpretation(id); return e })
-	return out, err
+	return readVal(root, func(r *board.ReadTx) (bool, error) { return r.ReviewNeedsInterpretation(id) })
 }
 
 func ReviewRunCompacted(root, id string) (bool, error) {
-	var out bool
-	err := Read(root, func(r *board.ReadTx) error {
-		_, ok, e := r.ReadGroupDocument("00000000-prune-control", "compactions/"+id+".json")
-		out = ok
-		return e
+	return readVal(root, func(r *board.ReadTx) (bool, error) {
+		_, ok, err := r.ReadGroupDocument("00000000-prune-control", "compactions/"+id+".json")
+		return ok, err
 	})
-	return out, err
 }
 
 func AssignReviewFindings(root string, a board.ReviewAssignment) error {
@@ -409,9 +366,7 @@ func SubmitReviewDisposition(root string, d board.ReviewDisposition, expected ui
 }
 
 func PublishReviewDisposition(root, batchID string) (board.ReviewBatchView, error) {
-	var out board.ReviewBatchView
-	err := Write(root, func(tx *board.Tx) error { var e error; out, e = tx.PublishReviewDisposition(batchID); return e })
-	return out, err
+	return writeVal(root, func(tx *board.Tx) (board.ReviewBatchView, error) { return tx.PublishReviewDisposition(batchID) })
 }
 
 func MapLegacyReview(root string, m board.LegacyFindingMap) error {
@@ -427,46 +382,30 @@ func AdvanceReviewBatch(root string, x board.ReviewBatchAdvance) error {
 }
 
 func CloseReviewBatch(root string, req board.ReviewCloseRequest, ev board.ReviewGitEvidence) (board.ReviewClosure, error) {
-	var out board.ReviewClosure
-	err := Write(root, func(tx *board.Tx) error { var e error; out, e = tx.CloseReviewBatchFull(req, ev); return e })
-	return out, err
+	return writeVal(root, func(tx *board.Tx) (board.ReviewClosure, error) { return tx.CloseReviewBatchFull(req, ev) })
 }
 
 func ReviewTaskProgress(root, id string) (board.ReviewProgress, error) {
-	var out board.ReviewProgress
-	err := Read(root, func(r *board.ReadTx) error { var e error; out, e = r.ReviewTaskProgress(id); return e })
-	return out, err
+	return readVal(root, func(r *board.ReadTx) (board.ReviewProgress, error) { return r.ReviewTaskProgress(id) })
 }
 
 func CheckReviewGate(root string, ids []string) []board.Problem {
-	var out []board.Problem
-	_ = Read(root, func(r *board.ReadTx) error {
-		out = r.CheckReviewGate(ids)
-		return nil
-	})
+	out, _ := readVal(root, func(r *board.ReadTx) ([]board.Problem, error) { return r.CheckReviewGate(ids), nil })
 	return out
 }
 
 func PrepareDispatch(root string, in board.DispatchInput) (board.Dispatch, error) {
-	var out board.Dispatch
-	err := Write(root, func(tx *board.Tx) error { var e error; out, e = tx.PrepareDispatchFull(in); return e })
-	return out, err
+	return writeVal(root, func(tx *board.Tx) (board.Dispatch, error) { return tx.PrepareDispatchFull(in) })
 }
 
 func ReadDispatch(root, task, id string) (board.Dispatch, error) {
-	var out board.Dispatch
-	err := Read(root, func(r *board.ReadTx) error { var e error; out, e = r.ReadDispatchFull(task, id); return e })
-	return out, err
+	return readVal(root, func(r *board.ReadTx) (board.Dispatch, error) { return r.ReadDispatchFull(task, id) })
 }
 
 func BeginDispatchAttempt(root, task, id string, expected uint64, cardRev ...uint64) (board.Dispatch, error) {
-	var out board.Dispatch
-	err := Write(root, func(tx *board.Tx) error {
-		var e error
-		out, e = tx.BeginDispatchAttemptFull(task, id, expected, cardRev...)
-		return e
+	return writeVal(root, func(tx *board.Tx) (board.Dispatch, error) {
+		return tx.BeginDispatchAttemptFull(task, id, expected, cardRev...)
 	})
-	return out, err
 }
 
 func EndDispatch(root, task, id string, expected uint64, state board.DispatchState, reason string, decisions ...string) error {
@@ -474,19 +413,13 @@ func EndDispatch(root, task, id string, expected uint64, state board.DispatchSta
 }
 
 func ReauthorizeDispatch(root, task, id string, expected uint64, stopped ...board.WrapUpExitEvidence) (board.Dispatch, error) {
-	var out board.Dispatch
-	err := Write(root, func(tx *board.Tx) error {
-		var e error
-		out, e = tx.ReauthorizeDispatchFull(task, id, expected, stopped)
-		return e
+	return writeVal(root, func(tx *board.Tx) (board.Dispatch, error) {
+		return tx.ReauthorizeDispatchFull(task, id, expected, stopped)
 	})
-	return out, err
 }
 
 func ClaimCoordinator(_ context.Context, root string, r board.CoordinatorClaim) (board.CoordinatorCheckpoint, error) {
-	var out board.CoordinatorCheckpoint
-	err := Write(root, func(tx *board.Tx) error { var e error; out, e = tx.ClaimCoordinatorFull(r); return e })
-	return out, err
+	return writeVal(root, func(tx *board.Tx) (board.CoordinatorCheckpoint, error) { return tx.ClaimCoordinatorFull(r) })
 }
 
 func ReconcileCoordinator(_ context.Context, root string, r board.CoordinatorReconcile, verify func(context.Context, board.CoordinatorGitFacts) error) (board.CoordinatorCheckpoint, error) {
@@ -509,25 +442,20 @@ func ReconcileCoordinator(_ context.Context, root string, r board.CoordinatorRec
 }
 
 func RecoverCoordinator(_ context.Context, root string, r board.CoordinatorRecover, observed uint64) (board.CoordinatorCheckpoint, error) {
-	var out board.CoordinatorCheckpoint
-	err := Write(root, func(tx *board.Tx) error { var e error; out, e = tx.RecoverCoordinatorFull(r, observed); return e })
-	return out, err
+	return writeVal(root, func(tx *board.Tx) (board.CoordinatorCheckpoint, error) { return tx.RecoverCoordinatorFull(r, observed) })
 }
 
 func ReadCoordinatorCheckpoint(root, group string) (board.CoordinatorCheckpoint, error) {
-	var out board.CoordinatorCheckpoint
-	err := Read(root, func(r *board.ReadTx) error {
+	return readVal(root, func(r *board.ReadTx) (board.CoordinatorCheckpoint, error) {
 		c, found, err := r.LookupCoordinatorCheckpoint(group)
 		if err != nil {
-			return err
+			return board.CoordinatorCheckpoint{}, err
 		}
 		if !found {
-			return os.ErrNotExist
+			return board.CoordinatorCheckpoint{}, os.ErrNotExist
 		}
-		out = c
-		return nil
+		return c, nil
 	})
-	return out, err
 }
 
 func ReadCardFile(root string, entry board.Entry, name string) ([]byte, bool, error) {
@@ -547,6 +475,12 @@ func ExportV1Dir(ctx context.Context, root, outDir string) error {
 			return err
 		}
 	}
+	writeOut := func(dst string, dirMode os.FileMode, b []byte) error {
+		if err := os.MkdirAll(filepath.Dir(dst), dirMode); err != nil {
+			return err
+		}
+		return os.WriteFile(dst, b, 0o600)
+	}
 	return s.Read(ctx, func(r *board.ReadTx) error {
 		rows, _, err := r.ListTasks(board.TaskListQuery{}, nil)
 		if err != nil {
@@ -560,18 +494,13 @@ func ExportV1Dir(ctx context.Context, root, outDir string) error {
 			}
 			for _, doc := range docs {
 				b, ok, err := r.ReadDocument(id, doc)
-				if err != nil || !ok {
-					if err != nil {
+				if err != nil {
+					return err
+				}
+				if ok {
+					if err := writeOut(filepath.Join(outDir, row.Summary.State, id, filepath.FromSlash(doc)), 0o755, b); err != nil {
 						return err
 					}
-					continue
-				}
-				dst := filepath.Join(outDir, row.Summary.State, id, filepath.FromSlash(doc))
-				if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-					return err
-				}
-				if err := os.WriteFile(dst, b, 0o600); err != nil {
-					return err
 				}
 			}
 		}
@@ -582,18 +511,13 @@ func ExportV1Dir(ctx context.Context, root, outDir string) error {
 			}
 			for _, name := range names {
 				b, ok, err := r.ReadGroupDocument(groupID, name)
-				if err != nil || !ok {
-					if err != nil {
+				if err != nil {
+					return err
+				}
+				if ok {
+					if err := writeOut(filepath.Join(outDir, ".kander", "groups", groupID, filepath.FromSlash(name)), 0o700, b); err != nil {
 						return err
 					}
-					continue
-				}
-				dst := filepath.Join(outDir, ".kander", "groups", groupID, filepath.FromSlash(name))
-				if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
-					return err
-				}
-				if err := os.WriteFile(dst, b, 0o600); err != nil {
-					return err
 				}
 			}
 		}
@@ -602,16 +526,10 @@ func ExportV1Dir(ctx context.Context, root, outDir string) error {
 }
 
 func ReadExecutionView(root, task string) (board.ExecutionView, error) {
-	var out board.ExecutionView
-	err := Read(root, func(r *board.ReadTx) error {
+	return readVal(root, func(r *board.ReadTx) (board.ExecutionView, error) {
 		rec, exists, err := r.CurrentExecutionFull(task)
-		if err != nil {
-			return err
-		}
-		out = board.ExecutionView{Exists: exists, Stored: exists, Record: rec}
-		return nil
+		return board.ExecutionView{Exists: exists, Stored: exists, Record: rec}, err
 	})
-	return out, err
 }
 
 func RecordExecutionProcess(root, task string, process board.ExecutionProcess) error {
@@ -633,17 +551,16 @@ func RecordExecutionProcess(root, task string, process board.ExecutionProcess) e
 }
 
 func SortedTaskIDs(root string) ([]string, error) {
-	var ids []string
-	err := Read(root, func(r *board.ReadTx) error {
+	return readVal(root, func(r *board.ReadTx) ([]string, error) {
 		rows, _, err := r.ListTasks(board.TaskListQuery{}, nil)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		for _, row := range rows {
-			ids = append(ids, row.Summary.TaskID)
+		ids := make([]string, len(rows))
+		for i, row := range rows {
+			ids[i] = row.Summary.TaskID
 		}
 		slices.Sort(ids)
-		return nil
+		return ids, nil
 	})
-	return ids, err
 }

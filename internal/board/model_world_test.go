@@ -6,12 +6,12 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/dualface/kander/v2/internal/statemachine/reviewobligation"
 	"github.com/dualface/kander/v2/internal/testassert"
 )
 
@@ -65,6 +65,7 @@ type modelDebt struct {
 
 type modelWorld struct {
 	root    string
+	snap    []byte
 	group   bool
 	members []*modelMember
 	plans   []string
@@ -74,13 +75,44 @@ type modelWorld struct {
 	trace   []string
 }
 
-func (w *modelWorld) clone(root string) (*modelWorld, error) {
+func (w *modelWorld) freeze() error {
+	if w.snap != nil {
+		closeTestStoreForRoot(w.root)
+		return nil
+	}
+	s, err := testStoreForRoot(w.root)
+	if err != nil {
+		return modelInfra(err)
+	}
+	snap, err := snapshotModelStore(s)
+	if err != nil {
+		return modelInfra(err)
+	}
+	w.snap = snap
 	closeTestStoreForRoot(w.root)
-	if err := modelCopyTree(w.root, root); err != nil {
+	return nil
+}
+
+func (w *modelWorld) clone(root string) (*modelWorld, error) {
+	snap := w.snap
+	if snap == nil {
+		s, err := testStoreForRoot(w.root)
+		if err != nil {
+			return nil, modelInfra(err)
+		}
+		snap, err = snapshotModelStore(s)
+		if err != nil {
+			return nil, modelInfra(err)
+		}
+	}
+	clonedStore, err := restoreModelStore(snap)
+	if err != nil {
 		return nil, modelInfra(err)
 	}
+	registerTestStore(root, clonedStore)
 	c := *w
 	c.root = root
+	c.snap = nil
 	c.members = make([]*modelMember, len(w.members))
 	for i, m := range w.members {
 		copied := *m
@@ -94,39 +126,6 @@ func (w *modelWorld) clone(root string) (*modelWorld, error) {
 	c.plans = slices.Clone(w.plans)
 	c.trace = slices.Clone(w.trace)
 	return &c, nil
-}
-
-func modelCopyTree(src, dst string) error {
-	if err := os.MkdirAll(dst, 0o700); err != nil {
-		return err
-	}
-	entries, err := os.ReadDir(src)
-	if err != nil {
-		return err
-	}
-	for _, entry := range entries {
-		from, to := filepath.Join(src, entry.Name()), filepath.Join(dst, entry.Name())
-		if entry.IsDir() {
-			if entry.Name() == "locks" || entry.Name() == "committed" {
-				if err := os.Mkdir(to, 0o700); err != nil {
-					return err
-				}
-				continue
-			}
-			if err := modelCopyTree(from, to); err != nil {
-				return err
-			}
-			continue
-		}
-		data, err := os.ReadFile(from)
-		if err != nil {
-			return err
-		}
-		if err := os.WriteFile(to, data, 0o600); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func (w *modelWorld) snapshot(m *modelMember) (Snapshot, error) {
@@ -273,94 +272,157 @@ func (b modelBatchFacts) head(role string) (modelRunFacts, bool) {
 
 func (w *modelWorld) readReview() (facts modelReviewFacts, err error) {
 	err = WithTransaction(w.root, reviewLedgerScope(w.memberIDs(), true), func(tx *Transaction) error {
-		names := []string{}
-		for _, id := range w.memberIDs() {
-			var o RecoveryReview
-			ok, e := readReviewJSON(tx, recoveryReviewName(id), &o)
-			if e != nil {
-				return e
+		snaps := make(map[string]Snapshot, len(w.members))
+		exclMap := make(map[string]bool, len(w.members))
+		for _, m := range w.members {
+			if s, e := tx.Snapshot(m.id); e == nil {
+				snaps[m.id] = s
 			}
-			if ok && o.PlanID == "" {
-				facts.recoveries++
-			}
-		}
-		for _, id := range w.plans {
-			var p ReviewPlan
-			ok, e := readReviewJSON(tx, planName(id), &p)
-			if e != nil {
-				return e
-			}
-			if !ok {
-				continue
-			}
-			for _, b := range p.Batches {
-				names = append(names, b.BatchID)
-			}
-			for _, member := range p.TaskIDs {
-				gone, e := memberExcluded(tx, member)
-				if e != nil {
-					return e
-				}
-				if gone {
-					continue
-				}
-				if !slices.ContainsFunc(p.Batches, func(b ReviewPlanBatch) bool { return containsID(b.TaskIDs, member) }) {
-					facts.unassigned = append(facts.unassigned, member)
-				}
-				missing, e := cycleBatchMissing(tx, p, member)
-				if e != nil {
-					return e
-				}
-				if missing {
-					facts.cycleOwed = append(facts.cycleOwed, member)
-				}
-				_, owed, e := recoveryReviewOwed(tx, p, member)
-				if e != nil {
-					return e
-				}
-				if owed {
-					facts.reviewOwed = append(facts.reviewOwed, member)
-				}
-			}
-			owed, e := dropObligationsOwed(tx, p, true)
-			if e != nil {
-				return e
-			}
-			for _, item := range owed {
-				member, _, _ := strings.Cut(item, "/")
-				if !slices.Contains(facts.dropOwed, member) {
-					facts.dropOwed = append(facts.dropOwed, member)
-				}
-			}
-			if e := checkUnplannedReviewRuns(tx, p); e != nil {
-				facts.foreign = append(facts.foreign, e.Error())
-			}
-			facts.resolved += len(p.ResolvedBatches)
-		}
-		for _, id := range names {
-			batch, ok, e := modelReadBatch(tx, id)
-			if e != nil {
-				return e
-			}
-			if ok {
-				facts.batches = append(facts.batches, batch)
+			if gone, e := memberExcluded(tx, m.id); e == nil {
+				exclMap[m.id] = gone
 			}
 		}
-		return nil
+		var e error
+		facts, e = w.readReviewTx(tx, snaps, exclMap)
+		return e
 	})
 	return facts, modelInfra(err)
 }
 
-func modelReadBatch(tx *Transaction, id string) (facts modelBatchFacts, exists bool, err error) {
+func (w *modelWorld) readReviewTx(tx *Transaction, snaps map[string]Snapshot, exclMap map[string]bool) (facts modelReviewFacts, err error) {
+	isExcluded := func(id string) (bool, error) {
+		if exclMap != nil {
+			if gone, ok := exclMap[id]; ok {
+				return gone, nil
+			}
+		}
+		return memberExcluded(tx, id)
+	}
+	names := []string{}
+	plansMap := make(map[string]ReviewPlan, len(w.plans))
+	for _, id := range w.memberIDs() {
+		var o RecoveryReview
+		ok, e := readReviewJSON(tx, recoveryReviewName(id), &o)
+		if e != nil {
+			return facts, e
+		}
+		if ok && o.PlanID == "" {
+			facts.recoveries++
+		}
+	}
+	for _, id := range w.plans {
+		var p ReviewPlan
+		ok, e := readReviewJSON(tx, planName(id), &p)
+		if e != nil {
+			return facts, e
+		}
+		if !ok {
+			continue
+		}
+		plansMap[p.PlanID] = p
+		for _, b := range p.Batches {
+			names = append(names, b.BatchID)
+		}
+		bound := kernelBound(p)
+		kernels := make(map[string]*memberKernel, len(p.TaskIDs))
+		for _, member := range p.TaskIDs {
+			gone, e := isExcluded(member)
+			if e != nil {
+				return facts, e
+			}
+			if gone {
+				continue
+			}
+			if !slices.ContainsFunc(p.Batches, func(b ReviewPlanBatch) bool { return containsID(b.TaskIDs, member) }) {
+				facts.unassigned = append(facts.unassigned, member)
+			}
+			k, e := loadMemberKernel(tx, p, true, member, bound)
+			if e != nil {
+				return facts, e
+			}
+			kernels[member] = k
+			missing, e := queryKernel(k, reviewobligation.CycleMissing)
+			if e != nil {
+				return facts, e
+			}
+			if missing {
+				facts.cycleOwed = append(facts.cycleOwed, member)
+			}
+			owed, e := queryKernel(k, reviewobligation.RecoveryOwed)
+			if e != nil {
+				return facts, e
+			}
+			if owed {
+				facts.reviewOwed = append(facts.reviewOwed, member)
+			}
+		}
+		for _, o := range p.DropObligations {
+			for _, member := range o.TaskIDs {
+				gone, e := isExcluded(member)
+				if e != nil {
+					return facts, e
+				}
+				if gone {
+					continue
+				}
+				k := kernels[member]
+				if k == nil {
+					if k, e = loadMemberKernel(tx, p, true, member, bound); e != nil {
+						return facts, e
+					}
+					kernels[member] = k
+				}
+				roles, e := k.obligationOwed(o, true)
+				if e != nil {
+					return facts, e
+				}
+				for _, role := range o.Roles {
+					r, e := kernelRole(role)
+					if e != nil {
+						return facts, e
+					}
+					if roles.Has(r) && !slices.Contains(facts.dropOwed, member) {
+						facts.dropOwed = append(facts.dropOwed, member)
+					}
+				}
+			}
+		}
+		if e := checkUnplannedReviewRuns(tx, p); e != nil {
+			facts.foreign = append(facts.foreign, e.Error())
+		}
+		facts.resolved += len(p.ResolvedBatches)
+	}
+	for _, id := range names {
+		batch, ok, e := modelReadBatch(tx, id, snaps, exclMap, plansMap)
+		if e != nil {
+			return facts, e
+		}
+		if ok {
+			facts.batches = append(facts.batches, batch)
+		}
+	}
+	return facts, nil
+}
+
+func modelReadBatch(tx *Transaction, id string, snaps map[string]Snapshot, exclMap map[string]bool, plansMap map[string]ReviewPlan) (facts modelBatchFacts, exists bool, err error) {
 	var b ReviewBatch
 	if exists, err = readReviewJSON(tx, reviewBatchName(id), &b); err != nil || !exists {
 		return
 	}
 	facts = modelBatchFacts{id: id, plan: b.PlanID, base: b.Base, target: b.TargetCommit, advances: len(b.Advances), members: b.TaskIDs}
 	for _, member := range b.TaskIDs {
-		gone, e := memberExcluded(tx, member)
-		if e != nil {
-			return facts, true, e
+		var gone bool
+		if exclMap != nil {
+			if cached, ok := exclMap[member]; ok {
+				gone = cached
+			} else {
+				gone, err = memberExcluded(tx, member)
+			}
+		} else {
+			gone, err = memberExcluded(tx, member)
+		}
+		if err != nil {
+			return facts, true, err
 		}
 		if !gone {
 			facts.live = append(facts.live, member)
@@ -377,11 +439,15 @@ func modelReadBatch(tx *Transaction, id string) (facts modelBatchFacts, exists b
 	}
 	facts.superseded = closure.Request.SupersededRuns
 	if b.PlanID != "" {
-		var p ReviewPlan
-		if _, err = readReviewJSON(tx, planName(b.PlanID), &p); err != nil {
-			return
+		if p, ok := plansMap[b.PlanID]; ok {
+			facts.sealed = p.Sealed
+		} else {
+			var p ReviewPlan
+			if _, err = readReviewJSON(tx, planName(b.PlanID), &p); err != nil {
+				return
+			}
+			facts.sealed = p.Sealed
 		}
-		facts.sealed = p.Sealed
 	}
 	runs, err := batchRuns(tx, b)
 	if err != nil {
@@ -391,7 +457,18 @@ func modelReadBatch(tx *Transaction, id string) (facts modelBatchFacts, exists b
 	for _, run := range runs {
 		r := modelRunFacts{id: run.RunID, role: run.Role, commit: run.Commit, previous: run.PreviousRunID, report: run.Hashes["report.md"], current: true}
 		for _, member := range facts.live {
-			covers, e := runCoversCycle(tx, run, member)
+			var covers bool
+			var e error
+			if run.MemberCycles != nil && snaps != nil {
+				if s, ok := snaps[member]; ok {
+					recorded, listed := run.MemberCycles[member]
+					covers = listed && recorded == planCycle(s)
+				} else {
+					covers, e = runCoversCycle(tx, run, member)
+				}
+			} else {
+				covers, e = runCoversCycle(tx, run, member)
+			}
 			if e != nil {
 				return facts, true, e
 			}
@@ -419,64 +496,68 @@ func modelReadBatch(tx *Transaction, id string) (facts modelBatchFacts, exists b
 
 func (w *modelWorld) read() (*modelFacts, error) {
 	f := &modelFacts{world: w}
-	for _, m := range w.members {
-		s, err := w.snapshot(m)
-		if err != nil {
-			return nil, err
-		}
-		f.cards = append(f.cards, s)
-		var attempt ExecutionRecord
-		var ledger executionLedger
-		var rounds []Dispatch
-		err = WithTransaction(w.root, LockScope{Groups: []string{taskStartGroup}, Tasks: []string{m.id}, ReadOnly: true}, func(tx *Transaction) error {
-			var e error
-			if attempt, _, e = readExecutionRecord(tx, m.id); e != nil {
-				return e
+	err := testStoreRead(w.root, func(r *ReadTx) error {
+		return r.runBoardReadTx(func(tx *Transaction) error {
+			snaps := make(map[string]Snapshot, len(w.members))
+			exclMap := make(map[string]bool, len(w.members))
+			for _, m := range w.members {
+				s, err := tx.Snapshot(m.id)
+				if err != nil {
+					return err
+				}
+				snaps[m.id] = s
+				f.cards = append(f.cards, s)
+				attempt, _, err := readExecutionRecord(tx, m.id)
+				if err != nil {
+					return err
+				}
+				ledger, err := readExecutionLedger(tx, s)
+				if err != nil {
+					return err
+				}
+				rounds, err := dispatchRounds(tx, s)
+				if err != nil {
+					return err
+				}
+				excluded, err := memberExcluded(tx, m.id)
+				if err != nil {
+					return err
+				}
+				exclMap[m.id] = excluded
+				copied, err := tx.Read(m.id, "reviews/plan.json")
+				if err != nil && !errors.Is(err, os.ErrNotExist) {
+					return err
+				}
+				f.excluded = append(f.excluded, excluded)
+				f.copies = append(f.copies, copied)
+				f.attempts = append(f.attempts, attempt)
+				f.ledgers = append(f.ledgers, ledger)
+				f.rounds = append(f.rounds, rounds)
+				var bound *Dispatch
+				if a := authFrom(s.Text); a.DispatchID != "" {
+					d, err := r.ReadDispatchFull(m.id, a.DispatchID)
+					if err != nil {
+						return err
+					}
+					bound = &d
+				}
+				f.bound = append(f.bound, bound)
 			}
-			if ledger, e = readExecutionLedger(tx, s); e != nil {
-				return e
+			if w.group {
+				c, exists, err := readCheckpoint(tx, coordinatorGroup)
+				if err != nil {
+					return err
+				}
+				if exists {
+					f.ckpt = &c
+				}
 			}
-			rounds, e = dispatchRounds(tx, s)
-			return e
+			var err error
+			f.review, err = w.readReviewTx(tx, snaps, exclMap)
+			return err
 		})
-		if err != nil {
-			return nil, modelInfra(err)
-		}
-		excluded, copied := false, ""
-		err = WithTransaction(w.root, reviewScope([]string{m.id}, true), func(tx *Transaction) error {
-			var e error
-			if excluded, e = memberExcluded(tx, m.id); e != nil {
-				return e
-			}
-			if copied, e = tx.Read(m.id, "reviews/plan.json"); errors.Is(e, os.ErrNotExist) {
-				return nil
-			}
-			return e
-		})
-		if err != nil {
-			return nil, modelInfra(err)
-		}
-		f.excluded = append(f.excluded, excluded)
-		f.copies = append(f.copies, copied)
-		f.attempts = append(f.attempts, attempt)
-		f.ledgers = append(f.ledgers, ledger)
-		f.rounds = append(f.rounds, rounds)
-		var bound *Dispatch
-		if a := authFrom(s.Text); a.DispatchID != "" {
-			d, err := ReadDispatch(w.root, m.id, a.DispatchID)
-			if err != nil {
-				return nil, modelInfra(err)
-			}
-			bound = &d
-		}
-		f.bound = append(f.bound, bound)
-	}
-	var err error
-	if f.ckpt, err = w.checkpoint(); err != nil {
-		return nil, err
-	}
-	f.review, err = w.readReview()
-	return f, err
+	})
+	return f, modelInfra(err)
 }
 
 func (w *modelWorld) checkpoint() (*CoordinatorCheckpoint, error) {
@@ -662,16 +743,18 @@ func modelTodoCard(t *testing.T, root, slug, group string) Snapshot {
 	s := transactionCard(t, root, slug, false)
 	text, err := setMetadata(strings.ReplaceAll(readyText(s), "<FILL_IN>", "fixture"), FieldTaskGroup, group)
 	testassert.NoErr(t, err)
+
 	text = strings.Replace(text, "- TASK_BRANCH:", "- TASK_BRANCH: model-test", 1)
 	updateSnapshot(t, root, s, text)
 	s = transactionSnapshot(t, root, s.Entry.TaskID)
 	testassert.NoErr(t, testassert.ErrOf(MoveEntry(s.Entry, root, "todo")))
+
 	return transactionSnapshot(t, root, s.Entry.TaskID)
 }
 
 func modelInitial(t *testing.T, group bool, count int) *modelWorld {
 	t.Helper()
-	root := tempBoard(t)
+	root := memBoard(t)
 	w := &modelWorld{root: root, group: group}
 	name := ""
 	if group {

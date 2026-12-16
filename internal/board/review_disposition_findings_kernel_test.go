@@ -9,12 +9,11 @@ import (
 	"github.com/dualface/kander/v2/internal/testassert"
 )
 
-// pairStateOf is the kernel state of one finding and card as the ledger and the
-// closure record hold them.
 func pairStateOf(t *testing.T, root, runID, findingID, taskID string) reviewdisposition.State {
 	t.Helper()
 	run, err := ReadReviewRun(root, runID)
 	testassert.NoErr(t, err)
+
 	var st reviewdisposition.State
 	err = WithTransaction(root, reviewScope(run.TaskIDs, true), func(tx *Transaction) error {
 		var ledger dispositionLedger
@@ -35,14 +34,15 @@ func pairStateOf(t *testing.T, root, runID, findingID, taskID string) reviewdisp
 		return nil
 	})
 	testassert.NoErr(t, err)
+
 	return st
 }
 
-// ledgerRecords is the number of records the ledger of the run holds.
 func ledgerRecords(t *testing.T, root, runID string) int {
 	t.Helper()
 	run, err := ReadReviewRun(root, runID)
 	testassert.NoErr(t, err)
+
 	var n int
 	err = WithTransaction(root, reviewScope(run.TaskIDs, true), func(tx *Transaction) error {
 		var ledger dispositionLedger
@@ -53,50 +53,44 @@ func ledgerRecords(t *testing.T, root, runID string) int {
 		return nil
 	})
 	testassert.NoErr(t, err)
+
 	return n
 }
 
-// The invariant of formal/KanderFormal/Proofs/ReviewDisposition.lean: a pair has
-// records only when it is assigned.
 func pairInvariant(t *testing.T, st reviewdisposition.State) {
 	t.Helper()
 	testassert.False(t, st.Chain && !st.Assigned, "a record without an assignment: %+v", st)
 }
 
-// submitFacts is the kernel event of an author record with every fact holding but
-// the ones the caller changes.
 func submitFacts(status reviewdisposition.Status, gate, security bool, dup reviewdisposition.Dup, ref reviewdisposition.Ref) reviewdisposition.Submit {
 	return reviewdisposition.Submit{Status: status, Dup: dup, Ref: ref, Gate: gate, Security: security, Expect: true, Exec: true, Full: true,
 		Current: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true}
 }
 
 func withdrawFacts(dup reviewdisposition.Dup, ref reviewdisposition.Ref) reviewdisposition.Withdraw {
-	return reviewdisposition.Withdraw{Dup: dup, Ref: ref, Expect: true, Declared: true, Excluded: true, Named: true, Ledger: true,
-		Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true}
+	return reviewdisposition.Withdraw{Dup: dup, Ref: ref, Expect: true, Declared: true, Excluded: true, Named: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true}
 }
 
-// refinePair runs action, which must succeed, and asserts that the pair projects to
-// the kernel step of its projection from before.
 func refinePair(t *testing.T, root, runID, finding, task string, event reviewdisposition.Event, action func() error) {
 	t.Helper()
 	before := pairStateOf(t, root, runID, finding, task)
 	pairInvariant(t, before)
 	testassert.NoErr(t, action())
+
 	want, ok := stepPair(before, event)
 	testassert.True(t, ok, "the kernel refuses %+v on %+v", event, before)
+
 	after := pairStateOf(t, root, runID, finding, task)
 	pairInvariant(t, after)
 	testassert.Eq(t, after, want, "projection after %+v, kernel step %+v", after, want)
 }
 
-// refusePair runs action, which must fail with a message that contains want, and
-// asserts that the kernel refuses the event, the pair is unchanged, and the ledger
-// holds the same number of records.
 func refusePair(t *testing.T, root, runID, finding, task string, event reviewdisposition.Event, want string, action func() error) {
 	t.Helper()
 	before, records := pairStateOf(t, root, runID, finding, task), ledgerRecords(t, root, runID)
 	err := action()
 	testassert.ErrContains(t, err, want, "want an error with %q", want)
+
 	if next, ok := stepPair(before, event); ok || next != before {
 		t.Fatalf("the kernel accepts %+v on %+v", event, before)
 	}
@@ -113,7 +107,6 @@ type recordFixture struct {
 	nonGate ReviewFinding
 }
 
-// recordOf is an author record of the fixture's run by card id.
 func (f recordFixture) recordOf(record, id string, finding ReviewFinding, status string) ReviewDisposition {
 	return ReviewDisposition{RecordID: record, RunID: f.run.RunID, FindingID: finding.ID, BatchID: f.run.BatchID, TaskID: id, Author: "codex",
 		ReportHash: f.run.Hashes["report.md"], Original: finding.Text, Status: status, Basis: "verified against the original commit and tests"}
@@ -124,11 +117,9 @@ func (f recordFixture) submit(t *testing.T, d ReviewDisposition) error {
 	return SubmitReviewDisposition(f.root, d, transactionSnapshot(t, f.root, d.TaskID).Revision)
 }
 
-// newRecordFixture is a run with a gate finding (shared by cards a, b, and c) and a
-// finding below the gate (card a) whose assignment is not written yet.
 func newRecordFixture(t *testing.T, role string) recordFixture {
 	t.Helper()
-	root := tempBoard(t)
+	root := memBoard(t)
 	f := recordFixture{root: root, a: gateCard(t, root, "record-a"), b: gateCard(t, root, "record-b"), c: gateCard(t, root, "record-c")}
 	f.gate = ReviewFinding{ID: "PM-01", Tier: "medium", Text: "gate finding", Evidence: "x.go:1"}
 	f.nonGate = ReviewFinding{ID: "PM-02", Tier: "suggest", Text: "suggestion", Evidence: "x.go:2"}
@@ -151,13 +142,8 @@ func (f recordFixture) assign(t *testing.T) {
 	assignGate(t, f.root, f.run, map[string][]string{f.gate.ID: {f.a, f.b, f.c}, f.nonGate.ID: {f.a}})
 }
 
-// The author records of a pair refine the disposition kernel: a run without an
-// assignment and a card that was not assigned the finding take no record
-// (theorems 3 and 5); the status rules of the tier and the waiver role refuse
-// (theorem 5); a record names the last record of its chain, an identical record is
-// replayed without change, and a different record with a stored identifier
-// conflicts (theorem 6).
 func TestAuthorRecordsRefineDispositionKernel(t *testing.T) {
+	t.Parallel()
 	f := newRecordFixture(t, "PMQA")
 	one := f.recordOf("one", f.a, f.gate, "rejected")
 	noLedger := submitFacts(reviewdisposition.StatusRejected, true, false, reviewdisposition.DupNone, reviewdisposition.RefEmpty)
@@ -173,14 +159,13 @@ func TestAuthorRecordsRefineDispositionKernel(t *testing.T) {
 		event   reviewdisposition.Submit
 		want    string
 	}{
-		"gate deferred": {f.recordOf("deferred", f.a, f.gate, "deferred"), f.gate,
-			submitFacts(reviewdisposition.StatusDeferred, true, false, reviewdisposition.DupNone, reviewdisposition.RefEmpty), "must-fix cannot be deferred"},
-		"non-gate confirmed": {f.recordOf("confirmed", f.a, f.nonGate, "confirmed"), f.nonGate,
-			submitFacts(reviewdisposition.StatusConfirmed, false, false, reviewdisposition.DupNone, reviewdisposition.RefEmpty), "non-blocking status"},
-		"non-gate waived": {f.recordOf("waived", f.a, f.nonGate, "waived"), f.nonGate,
-			submitFacts(reviewdisposition.StatusWaived, false, false, reviewdisposition.DupNone, reviewdisposition.RefEmpty), "non-blocking status"},
-		"status outside the set": {f.recordOf("delegated", f.a, f.gate, "delegated"), f.gate,
-			submitFacts(reviewdisposition.StatusOther, true, false, reviewdisposition.DupNone, reviewdisposition.RefEmpty), "disposition status"},
+		"gate deferred": {f.recordOf("deferred", f.a, f.gate, "deferred"), f.gate, submitFacts(reviewdisposition.StatusDeferred, true, false, reviewdisposition.DupNone, reviewdisposition.RefEmpty), "must-fix cannot be deferred"},
+
+		"non-gate confirmed": {f.recordOf("confirmed", f.a, f.nonGate, "confirmed"), f.nonGate, submitFacts(reviewdisposition.StatusConfirmed, false, false, reviewdisposition.DupNone, reviewdisposition.RefEmpty), "non-blocking status"},
+
+		"non-gate waived": {f.recordOf("waived", f.a, f.nonGate, "waived"), f.nonGate, submitFacts(reviewdisposition.StatusWaived, false, false, reviewdisposition.DupNone, reviewdisposition.RefEmpty), "non-blocking status"},
+
+		"status outside the set": {f.recordOf("delegated", f.a, f.gate, "delegated"), f.gate, submitFacts(reviewdisposition.StatusOther, true, false, reviewdisposition.DupNone, reviewdisposition.RefEmpty), "disposition status"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			refusePair(t, f.root, f.run.RunID, c.finding.ID, f.a, c.event, c.want, func() error { return f.submit(t, c.record) })
@@ -190,7 +175,7 @@ func TestAuthorRecordsRefineDispositionKernel(t *testing.T) {
 	waiver.Waiver = &ReviewWaiver{Policy: "accepted-risk", Decision: "user decision"}
 	refusePair(t, f.root, f.run.RunID, f.gate.ID, f.a, submitFacts(reviewdisposition.StatusWaived, true, false, reviewdisposition.DupNone, reviewdisposition.RefEmpty),
 		"waiver only for applicable security role", func() error { return f.submit(t, waiver) })
-	// Theorem 6: the chain of the pair.
+
 	first := submitFacts(reviewdisposition.StatusRejected, true, false, reviewdisposition.DupNone, reviewdisposition.RefEmpty)
 	refinePair(t, f.root, f.run.RunID, f.gate.ID, f.a, first, func() error { return f.submit(t, one) })
 	replay := first
@@ -218,14 +203,14 @@ func TestAuthorRecordsRefineDispositionKernel(t *testing.T) {
 		"predecessor CAS conflict", func() error { return f.submit(t, wrongFirst) })
 	other := f.recordOf("other", f.b, f.gate, "rejected")
 	refinePair(t, f.root, f.run.RunID, f.gate.ID, f.b, first, func() error { return f.submit(t, other) })
-	// A record below the gate may be deferred, and a gate record may be fixed.
+
 	deferred := f.recordOf("below", f.a, f.nonGate, "deferred")
 	refinePair(t, f.root, f.run.RunID, f.nonGate.ID, f.a, submitFacts(reviewdisposition.StatusDeferred, false, false, reviewdisposition.DupNone, reviewdisposition.RefEmpty),
 		func() error { return f.submit(t, deferred) })
 }
 
-// A security role may waive a gate finding (theorem 5).
 func TestSecurityRoleWaiverRefinesDispositionKernel(t *testing.T) {
+	t.Parallel()
 	f := newRecordFixture(t, "Security")
 	f.assign(t)
 	waiver := f.recordOf("waiver", f.a, f.gate, "waived")
@@ -234,9 +219,8 @@ func TestSecurityRoleWaiverRefinesDispositionKernel(t *testing.T) {
 	refinePair(t, f.root, f.run.RunID, f.gate.ID, f.a, event, func() error { return f.submit(t, waiver) })
 }
 
-// The withdrawal of a finding needs the exclusion of its member (theorem 7), is
-// replayed without change, and goes through the same chain as author records.
 func TestWithdrawalRefinesDispositionKernel(t *testing.T) {
+	t.Parallel()
 	f := newRecordFixture(t, "PMQA")
 	f.assign(t)
 	withdrawn := func(record string) ReviewDisposition {
@@ -249,12 +233,13 @@ func TestWithdrawalRefinesDispositionKernel(t *testing.T) {
 	notExcluded := withdrawFacts(reviewdisposition.DupNone, reviewdisposition.RefEmpty)
 	notExcluded.Excluded = false
 	refusePair(t, f.root, f.run.RunID, f.gate.ID, f.c, notExcluded, "excluded member", func() error { return f.submit(t, live) })
-	// The status withdrawn is never an author record.
+
 	refusePair(t, f.root, f.run.RunID, f.gate.ID, f.c, submitFacts(reviewdisposition.StatusWithdrawn, true, false, reviewdisposition.DupNone, reviewdisposition.RefEmpty),
 		"excluded member", func() error { return f.submit(t, live) })
 	deadEndExit(t, f.root, f.c, "trash")
 	exclusion, ok := deadEndExclusion(t, f.root, f.c)
 	testassert.True(t, ok, "the exit wrote no exclusion")
+
 	wrong := withdrawn("withdrawn")
 	wrong.Withdrawal = &ReviewWithdrawal{ExclusionID: "wrong", Decision: "decision-2"}
 	unnamed := withdrawFacts(reviewdisposition.DupNone, reviewdisposition.RefEmpty)
@@ -281,9 +266,8 @@ func TestWithdrawalRefinesDispositionKernel(t *testing.T) {
 		func() error { return f.submit(t, again) })
 }
 
-// Once the batch is closed no author record is accepted (theorem 8), and a ledger
-// that repeats a record identifier is refused when it is read (theorem 6).
 func TestClosedBatchAndRepeatedRecordRefuseDispositions(t *testing.T) {
+	t.Parallel()
 	f := newRecordFixture(t, "PMQA")
 	f.assign(t)
 	ids := []string{f.a, f.b, f.c}
@@ -294,18 +278,21 @@ func TestClosedBatchAndRepeatedRecordRefuseDispositions(t *testing.T) {
 	last := f.recordOf("record-nongate", f.a, f.nonGate, "rejected")
 	refinePair(t, f.root, f.run.RunID, f.nonGate.ID, f.a, submitFacts(reviewdisposition.StatusRejected, false, false, reviewdisposition.DupNone, reviewdisposition.RefEmpty),
 		func() error { return f.submit(t, last) })
-	// A ledger that holds a record identifier twice is refused by the read.
+
 	run, err := ReadReviewRun(f.root, f.run.RunID)
 	testassert.NoErr(t, err)
+
 	var stored dispositionLedger
 	read := func(tx *Transaction) error { _, err := readReviewJSON(tx, ledgerName(run.RunID), &stored); return err }
 	testassert.NoErr(t, WithTransaction(f.root, reviewScope(run.TaskIDs, true), read))
+
 	tampered := stored
 	tampered.Records = append(append([]ReviewDisposition{}, stored.Records...), stored.Records[0])
 	testassert.NoErr(t, WithTransaction(f.root, reviewScope(run.TaskIDs, false), func(tx *Transaction) error {
 		return tx.PutGroup(reviewControlGroup, ledgerName(run.RunID), reviewJSON(tampered))
 	}))
 	testassert.ErrContains(t, testassert.ErrOf(PublishReviewDisposition(f.root, run.BatchID)), "author record lineage", "a repeated record identifier")
+
 	repeated := submitFacts(reviewdisposition.StatusRejected, true, false, reviewdisposition.DupConflict, reviewdisposition.RefLast)
 	if next, ok := stepPair(reviewdisposition.State{Assigned: true, Chain: true}, repeated); ok || next != (reviewdisposition.State{Assigned: true, Chain: true}) {
 		t.Fatal("the kernel accepts a repeated record identifier")
@@ -314,6 +301,7 @@ func TestClosedBatchAndRepeatedRecordRefuseDispositions(t *testing.T) {
 		return tx.PutGroup(reviewControlGroup, ledgerName(run.RunID), reviewJSON(stored))
 	}))
 	testassert.NoErr(t, testassert.ErrOf(gateClose(t, f.root, map[string]ReviewRoleConclusion{"PMQA": passRole(f.run)})))
+
 	if st := pairStateOf(t, f.root, f.run.RunID, f.gate.ID, f.a); !st.Closed {
 		t.Fatalf("closed batch: %+v", st)
 	}
@@ -324,12 +312,11 @@ func TestClosedBatchAndRepeatedRecordRefuseDispositions(t *testing.T) {
 	testassert.False(t, reflect.DeepEqual(stored, tampered), "the tampered ledger equals the stored one")
 }
 
-// findingsStateOf is the kernel state of one run as the persisted records hold
-// it, read the way the entrances project it.
 func findingsStateOf(t *testing.T, root, runID string) reviewfindings.State {
 	t.Helper()
 	run, err := ReadReviewRun(root, runID)
 	testassert.NoErr(t, err)
+
 	var st reviewfindings.State
 	err = WithTransaction(root, reviewScope(run.TaskIDs, true), func(tx *Transaction) error {
 		report, _, err := tx.ReadGroup(reviewControlGroup, "runs/"+runID+"/originals/report.md")
@@ -356,12 +343,10 @@ func findingsStateOf(t *testing.T, root, runID string) reviewfindings.State {
 		return nil
 	})
 	testassert.NoErr(t, err)
+
 	return st
 }
 
-// findingsInvariant is the invariant of formal/KanderFormal/Proofs/ReviewFindings.lean
-// that a projected state must satisfy, so a projection never leaves the states the
-// proofs cover.
 func findingsInvariant(t *testing.T, st reviewfindings.State) {
 	t.Helper()
 	available := reviewfindings.Available(st, findingsParams)
@@ -381,27 +366,26 @@ func findingsInvariant(t *testing.T, st reviewfindings.State) {
 	}
 }
 
-// refineFindings runs action, which must succeed, and asserts that the run now
-// projects to the kernel step of its projection from before.
 func refineFindings(t *testing.T, root, runID string, event reviewfindings.Event, action func() error) {
 	t.Helper()
 	before := findingsStateOf(t, root, runID)
 	findingsInvariant(t, before)
 	testassert.NoErr(t, action())
+
 	want, ok := stepFindings(before, event)
 	testassert.True(t, ok, "the kernel refuses %+v on %+v", event, before)
+
 	after := findingsStateOf(t, root, runID)
 	findingsInvariant(t, after)
 	testassert.Eq(t, after, want, "projection after %+v, kernel step %+v", after, want)
 }
 
-// refuseFindings runs action, which must fail with a message that contains want,
-// and asserts that the kernel refuses the event and the projection is unchanged.
 func refuseFindings(t *testing.T, root, runID string, event reviewfindings.Event, want string, action func() error) {
 	t.Helper()
 	before := findingsStateOf(t, root, runID)
 	err := action()
 	testassert.ErrContains(t, err, want, "want an error with %q", want)
+
 	if next, ok := stepFindings(before, event); ok || next != before {
 		t.Fatalf("the kernel accepts %+v on %+v", event, before)
 	}
@@ -423,16 +407,12 @@ func findingsAssignment(run ReviewRun, items map[string][]string) ReviewAssignme
 func legacyMap(run ReviewRun) LegacyFindingMap {
 	f := emptyFindings()
 	f.NonBlocking = []ReviewFinding{{ID: "OLD-01", Tier: "suggest", Text: "PASS", Evidence: "report.md:1"}}
-	return LegacyFindingMap{RunID: run.RunID, ReportHash: run.Hashes["report.md"], Author: "human", Basis: "mapping", Complete: true,
-		Findings: f, Locations: []LegacyFindingLocation{{FindingID: "OLD-01", StartLine: 1, EndLine: 1, Quote: "PASS"}}}
+	return LegacyFindingMap{RunID: run.RunID, ReportHash: run.Hashes["report.md"], Author: "human", Basis: "mapping", Complete: true, Findings: f, Locations: []LegacyFindingLocation{{FindingID: "OLD-01", StartLine: 1, EndLine: 1, Quote: "PASS"}}}
 }
 
-// A structured run takes its findings from the report: neither an interpretation
-// nor a legacy mapping can replace it (theorem 1), and its assignment refines the
-// kernel, is replayed without change, and conflicts with a different one when it
-// is already stored (theorems 2 and 4).
 func TestStructuredRunEntrancesRefineFindingsKernel(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	ids := []string{gateCard(t, root, "structured-a"), gateCard(t, root, "structured-b")}
 	gatePlan(t, root, ids, archiveRequirements())
 	f := ReviewFinding{ID: "PM-01", Tier: "medium", Text: "finding", Evidence: "x.go:1"}
@@ -475,10 +455,9 @@ func TestStructuredRunEntrancesRefineFindingsKernel(t *testing.T) {
 	refuseFindings(t, root, run.RunID, conflict, "immutable assignment conflict", func() error { return AssignReviewFindings(root, other) })
 }
 
-// A schema 1 report takes neither source, and its assignment still goes through
-// the kernel.
 func TestReportSchemaRunTakesNoSource(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	ids := []string{gateCard(t, root, "schema-one")}
 	gatePlan(t, root, ids, archiveRequirements())
 	input := archiveInput(ids, "schema-one", "PMQA")
@@ -486,6 +465,7 @@ func TestReportSchemaRunTakesNoSource(t *testing.T) {
 	run := gateRun(t, root, input, emptyFindings())
 	st := findingsStateOf(t, root, run.RunID)
 	testassert.False(t, st.Schema != reviewfindings.SchemaReport || !reviewfindings.Available(st, findingsParams), "%+v", st)
+
 	interpret, mapLegacy := okSource()
 	m := ReviewInterpretation{RunID: run.RunID, ReportHash: run.Hashes["report.md"], Author: "receiver", Basis: "reading", Complete: true, Findings: emptyFindings()}
 	refuseFindings(t, root, run.RunID, interpret, "provenance/completeness", func() error { return InterpretReview(root, m) })
@@ -493,24 +473,22 @@ func TestReportSchemaRunTakesNoSource(t *testing.T) {
 	refineFindings(t, root, run.RunID, okAssign(), func() error { return AssignReviewFindings(root, findingsAssignment(run, map[string][]string{})) })
 }
 
-// A receiver run whose report has no findings block waits for its interpretation:
-// it cannot be assigned (theorem 3), takes no legacy mapping (theorem 1), stores
-// one interpretation that a replay does not change and a different one cannot
-// replace (theorem 2), and after its batch closes only replays it (theorem 8).
 func TestPendingReceiverRunEntrancesRefineFindingsKernel(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	ids := []string{gateCard(t, root, "pending-a"), gateCard(t, root, "pending-b")}
 	gatePlan(t, root, ids, archiveRequirements())
 	run := receiverRun(t, root, archiveInput(ids, "pending", "PMQA"), "No findings in either section.\n")
 	st := findingsStateOf(t, root, run.RunID)
 	pending, err := ReviewNeedsInterpretation(root, run.RunID)
 	testassert.False(t, err != nil || !pending || !reviewfindings.Pending(st, findingsParams) || reviewfindings.Available(st, findingsParams), "pending %v %v %+v", pending, err, st)
+
 	interpret, mapLegacy := okSource()
-	// Theorem 3: a pending run takes no assignment.
+
 	refuseFindings(t, root, run.RunID, okAssign(), "needs review interpret", func() error {
 		return AssignReviewFindings(root, findingsAssignment(run, map[string][]string{}))
 	})
-	// Theorem 1: a receiver run takes no legacy mapping.
+
 	refuseFindings(t, root, run.RunID, mapLegacy, "cannot use legacy mapping", func() error { return MapLegacyReview(root, legacyMap(run)) })
 	bad := zeroInterpretation(run, ReviewReportQuote{StartLine: 1, EndLine: 1, Quote: "No findings in either section."})
 	bad.Complete = false
@@ -530,28 +508,27 @@ func TestPendingReceiverRunEntrancesRefineFindingsKernel(t *testing.T) {
 	refuseFindings(t, root, run.RunID, different, "immutable interpretation conflict", func() error { return InterpretReview(root, changed) })
 	refineFindings(t, root, run.RunID, okAssign(), func() error { return AssignReviewFindings(root, findingsAssignment(run, map[string][]string{})) })
 	testassert.NoErr(t, testassert.ErrOf(gateClose(t, root, map[string]ReviewRoleConclusion{"PMQA": passRole(run)})))
+
 	if st = findingsStateOf(t, root, run.RunID); !st.Closed {
 		t.Fatalf("closed batch: %+v", st)
 	}
-	// Theorem 8: the replay of the stored interpretation is accepted and changes
-	// nothing; the assignment, which is also stored, is refused.
+
 	refineFindings(t, root, run.RunID, interpret, func() error { return InterpretReview(root, m) })
 	refuseFindings(t, root, run.RunID, okAssign(), "batch already closed", func() error {
 		return AssignReviewFindings(root, findingsAssignment(run, map[string][]string{}))
 	})
 }
 
-// A receiver run whose report holds a findings block has its findings and takes no
-// interpretation (theorem 1): the kernel refuses a new interpretation for a
-// structured report.
 func TestStructuredReceiverRunTakesNoInterpretation(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	ids := []string{gateCard(t, root, "receiver-structured")}
 	gatePlan(t, root, ids, archiveRequirements())
 	report := "Review complete.\n```kander-findings\n{\"FINDINGS\":[],\"NON_BLOCKING\":[]}\n```\nNo findings in either section.\n"
 	run := receiverRun(t, root, archiveInput(ids, "receiver-structured", "PMQA"), report)
 	st := findingsStateOf(t, root, run.RunID)
 	testassert.False(t, st.Schema != reviewfindings.SchemaReceiver || !st.Structured || reviewfindings.Pending(st, findingsParams), "%+v", st)
+
 	interpret, _ := okSource()
 	m := zeroInterpretation(run, ReviewReportQuote{StartLine: 5, EndLine: 5, Quote: "No findings in either section."})
 	refuseFindings(t, root, run.RunID, interpret, "structured findings already available", func() error { return InterpretReview(root, m) })
@@ -561,11 +538,9 @@ func TestStructuredReceiverRunTakesNoInterpretation(t *testing.T) {
 	refineFindings(t, root, run.RunID, okAssign(), func() error { return AssignReviewFindings(root, findingsAssignment(run, map[string][]string{})) })
 }
 
-// A legacy run (schema 0) whose report has no findings block needs a mapping
-// before it can be assigned; it takes no interpretation, and the stored mapping
-// is replayed without change and cannot be replaced (theorems 1, 2, and 3).
 func TestLegacyRunEntrancesRefineFindingsKernel(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	id := gateCard(t, root, "legacy-kernel")
 	run := finalizedRun(t, root, archiveInput([]string{id}, "old", "PMQA"))
 	publishRun(t, root, run.RunID)
@@ -589,10 +564,9 @@ func TestLegacyRunEntrancesRefineFindingsKernel(t *testing.T) {
 	testassert.False(t, reflect.DeepEqual(findingsStateOf(t, root, run.RunID), reviewfindings.Initial(findingsParams)), "the run projects as unread")
 }
 
-// An assignment gives no finding to a member that left the batch or to a card
-// without an owner (theorem 4).
 func TestAssignmentFactsAreJudgedByTheKernel(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	ids := []string{gateCard(t, root, "facts-stays"), gateCard(t, root, "facts-gone"), archiveCard(t, root, "facts-ownerless")}
 	gatePlan(t, root, ids, archiveRequirements())
 	run := gateRun(t, root, archiveInput(ids, "facts-run", "PMQA"), deadEndFindings())

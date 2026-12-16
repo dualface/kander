@@ -23,6 +23,7 @@ func coordinatorCard(t *testing.T, root, slug string) Snapshot {
 		}
 		return tx.Put(s.Entry.TaskID, "spec.md", text)
 	}))
+
 	return transactionSnapshot(t, root, s.Entry.TaskID)
 }
 
@@ -57,6 +58,7 @@ func coordinatorReconcile(t *testing.T, root string, c CoordinatorCheckpoint) Co
 func coordinatorOnlyBlocked(t *testing.T, before, after CoordinatorCheckpoint) {
 	t.Helper()
 	testassert.NotEq(t, len(after.BlockedMembers()), 0, "no member blocked")
+
 	for id, m := range after.Members {
 		m.Blocked = nil
 		testassert.DeepEq(t, m, before.Members[id], "a failure moved the mirror of %s", id)
@@ -64,12 +66,11 @@ func coordinatorOnlyBlocked(t *testing.T, before, after CoordinatorCheckpoint) {
 }
 
 func TestCoordinatorConcurrentClaimAndFencing(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	s := coordinatorCard(t, root, "race")
-	requests := []CoordinatorClaim{
-		{GroupID: coordinatorGroup, Owner: "one", Token: "one", Basis: "授权", Members: []string{s.Entry.TaskID}},
-		{GroupID: coordinatorGroup, Owner: "two", Token: "two", Basis: "授权", Members: []string{s.Entry.TaskID}},
-	}
+	requests := []CoordinatorClaim{{GroupID: coordinatorGroup, Owner: "one", Token: "one", Basis: "授权", Members: []string{s.Entry.TaskID}}, {GroupID: coordinatorGroup, Owner: "two", Token: "two", Basis: "授权", Members: []string{s.Entry.TaskID}}}
+
 	var wg sync.WaitGroup
 	results := make(chan CoordinatorCheckpoint, 2)
 	for _, r := range requests {
@@ -88,6 +89,7 @@ func TestCoordinatorConcurrentClaimAndFencing(t *testing.T) {
 		count++
 	}
 	testassert.Eq(t, count, 1, "writers=%d", count)
+
 	oldRequest := coordinatorRequest(t, root, first)
 	r := CoordinatorClaim{GroupID: coordinatorGroup, ExpectedRevision: first.Revision, ExpectedEpoch: first.Authority.Epoch, Owner: "successor", Token: "new-session", Basis: "明确恢复同组", Members: []string{s.Entry.TaskID}}
 	next := mustClaim(t, root, r)
@@ -98,9 +100,10 @@ func TestCoordinatorConcurrentClaimAndFencing(t *testing.T) {
 }
 
 func TestCoordinatorRejectsUnprovenFactsWithoutWrites(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"wrong-id", "old-epoch", "old-base", "old-delivery", "unknown-member", "old-revision"} {
 		t.Run(kind, func(t *testing.T) {
-			root := tempBoard(t)
+			root := memBoard(t)
 			s := coordinatorCard(t, root, "invalid")
 			c := coordinatorClaim(t, root, s.Entry.TaskID)
 			d := prepareTestDispatch(t, root, dispatchInput(s, "round"))
@@ -125,10 +128,12 @@ func TestCoordinatorRejectsUnprovenFactsWithoutWrites(t *testing.T) {
 			}
 			r.Members[s.Entry.TaskID] = o
 			testassert.Err(t, testassert.ErrOf(ReconcileCoordinator(t.Context(), root, r, nil)), "invalid evidence accepted")
+
 			after := mustReadCheckpoint(t, root, c.GroupID)
 
 			if kind == "unknown-member" || kind == "old-revision" {
 				testassert.DeepEq(t, c, after, "a refused request changed the cursor")
+
 				return
 			}
 			coordinatorOnlyBlocked(t, c, after)
@@ -137,18 +142,21 @@ func TestCoordinatorRejectsUnprovenFactsWithoutWrites(t *testing.T) {
 }
 
 func TestCoordinatorMembershipAndCorruptionStop(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	s := coordinatorCard(t, root, "member")
 	c := coordinatorClaim(t, root, s.Entry.TaskID)
 	coordinatorCard(t, root, "added")
 	testassert.Err(t, testassert.ErrOf(ReconcileCoordinator(t.Context(), root, coordinatorRequest(t, root, c), nil)), "unknown group member silently omitted")
+
 	p := control(root, "groups", c.GroupID, "checkpoint.json")
 	boardWritePath(t, p, strings.Replace(boardReadPath(t, p), `"state": "review"`, `"state": "done"`, 1))
 	testassert.Err(t, testassert.ErrOf(ReadCoordinatorCheckpoint(root, c.GroupID)), "damaged checkpoint accepted")
 }
 
 func TestCoordinatorAdvancesOnlyFromPersistedRoundAndEpoch(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	s := coordinatorCard(t, root, "advance")
 	c := coordinatorClaim(t, root, s.Entry.TaskID)
 	d := prepareTestDispatch(t, root, dispatchInput(s, "first-round"))
@@ -160,52 +168,61 @@ func TestCoordinatorAdvancesOnlyFromPersistedRoundAndEpoch(t *testing.T) {
 	d = prepareTestDispatch(t, root, dispatchInput(transactionSnapshot(t, root, s.Entry.TaskID), "next-round"))
 	c = coordinatorReconcile(t, root, c)
 	testassert.Eq(t, c.Members[s.Entry.TaskID].Dispatch.ID, "next-round", "missed completion blocked legitimate successor")
+
 	next, e := ReauthorizeDispatch(root, s.Entry.TaskID, d.Input.ID, d.Revision)
 	testassert.NoErr(t, e)
+
 	c = coordinatorReconcile(t, root, c)
 	testassert.Eq(t, c.Members[s.Entry.TaskID].Dispatch.Epoch, next.Authorization.Epoch, "existing takeover original not consumed")
 	testassert.Err(t, testassert.ErrOf(dispatchMove(t, root, d, "working")), "old execution grant remained usable")
 
 	last, e := ReauthorizeDispatch(root, s.Entry.TaskID, next.Input.ID, next.Revision)
 	testassert.NoErr(t, e)
-	path := filepath.Join(transactionSnapshot(t, root, s.Entry.TaskID).Entry.Path, dispatchPath(last.Input.ID, "execution-"+strconv.FormatUint(next.Authorization.Epoch, 10)))
+
+	path := filepath.Join(root, transactionSnapshot(t, root, s.Entry.TaskID).Entry.Path, dispatchPath(last.Input.ID, "execution-"+strconv.FormatUint(next.Authorization.Epoch, 10)))
 	testassert.NoErr(t, boardRemovePath(path))
 	testassert.Err(t, testassert.ErrOf(ReconcileCoordinator(t.Context(), root, coordinatorRequest(t, root, c), nil)), "new epoch accepted without isolation original")
 }
 
 func TestReconcileReadsEveryRoundItMissed(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	id := coordinatorCard(t, root, "missed-rounds").Entry.TaskID
 	c := coordinatorClaim(t, root, id)
 	x := completedRound(t, root, id, "round-x")
 	c = coordinatorReconcile(t, root, c)
 	testassert.False(t, c.Members[id].Dispatch == nil || c.Members[id].Dispatch.ID != x.Input.ID, "mirror %+v", c.Members[id])
+
 	y := prepareTestDispatch(t, root, dispatchInput(transactionSnapshot(t, root, id), "round-y"))
 	testassert.NoErr(t, EndDispatch(root, id, y.Input.ID, y.Revision, DispatchCancelled, "drop"))
+
 	m := coordinatorReconcile(t, root, c).Members[id]
 	testassert.False(t, m.Dispatch != nil || m.DispatchSeq != 2 || len(m.ReleasedDispatches) != 1, "mirror %+v", m)
 }
 
 func TestReconcileAcceptsAChainOfUnobservedRecords(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	moved := startedCard(t, root, "unobserved-chain")
 	id := moved.TaskID
 	c := coordinatorClaim(t, root, id)
-
 	testassert.NoErr(t, testassert.ErrOf(RecordExecutionWindow(root, moved, "tmux:a:b:c", "")))
 	testassert.NoErr(t, testassert.ErrOf(UnresolveExecution(root, moved, "", "late failure")))
+
 	s := bound(t, root, id)
 	testassert.NoErr(t, testassert.ErrOf(BeginTakeover(root, s.Entry, TakeoverInput{Owner: "claude", Session: "claude next", Decision: "user"})))
 	testassert.NoErr(t, testassert.ErrOf(UnresolveExecution(root, s.Entry, "", "second failure")))
 	testassert.NoErr(t, testassert.ErrOf(AdoptExecution(root, bound(t, root, id), "user")))
+
 	m := coordinatorReconcile(t, root, c).Members[id]
 	testassert.False(t, m.AwaitingStart || m.Cycle != planCycle(transactionSnapshot(t, root, id)) || m.TransitionSeq != ledgerOf(t, root, id).end(), "mirror %+v", m)
 }
 
 func TestUnresolvedStartWaitsWithoutADispatch(t *testing.T) {
+	t.Parallel()
 	for _, status := range []string{ExecutionPending, ExecutionUnresolved} {
 		t.Run(status, func(t *testing.T) {
-			root := tempBoard(t)
+			root := memBoard(t)
 			moved := startedCard(t, root, "waiting-start")
 			id := moved.TaskID
 			if status == ExecutionUnresolved {
@@ -221,26 +238,30 @@ func TestUnresolvedStartWaitsWithoutADispatch(t *testing.T) {
 }
 
 func TestReconcileRejectsAChangeNoLinkRecords(t *testing.T) {
+	t.Parallel()
 	for name, field := range map[string]string{"owner": FieldOwner, "session": FieldSession, "window": FieldWindow, "cycle": FieldStartedAt} {
 		t.Run(name, func(t *testing.T) {
-			root := tempBoard(t)
+			root := memBoard(t)
 			moved := startedCard(t, root, "unrecorded-change")
 			id := moved.TaskID
 			testassert.NoErr(t, ConfirmTaskStart(root, moved))
+
 			c := coordinatorReconcile(t, root, coordinatorClaim(t, root, id))
 			s := transactionSnapshot(t, root, id)
 			text, err := setMetadata(s.Text, field, "forged")
 			testassert.NoErr(t, err)
 			testassert.NoErr(t, fixtureWrite(root, s.Entry, text))
+
 			requireBlockedErr(t, testassert.ErrOf(ReconcileCoordinator(t.Context(), root, coordinatorRequest(t, root, c), nil)), "without lifecycle handoff")
 		})
 	}
 }
 
 func TestTerminalMemberNeedsNoStartFacts(t *testing.T) {
+	t.Parallel()
 	for _, target := range []string{"archived", "trash"} {
 		t.Run(target, func(t *testing.T) {
-			root := tempBoard(t)
+			root := memBoard(t)
 			a := coordinatorTodo(t, root, "terminal-a")
 			b := coordinatorTodo(t, root, "terminal-b")
 			c := coordinatorClaim(t, root, a.Entry.TaskID, b.Entry.TaskID)
@@ -254,7 +275,8 @@ func TestTerminalMemberNeedsNoStartFacts(t *testing.T) {
 }
 
 func TestUpdateCannotMoveACardAcrossACheckpoint(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	member := coordinatorTodo(t, root, "frozen-member")
 	outsider := transactionCard(t, root, "late-member", false)
 	coordinatorClaim(t, root, member.Entry.TaskID)
@@ -262,6 +284,7 @@ func TestUpdateCannotMoveACardAcrossACheckpoint(t *testing.T) {
 		t.Helper()
 		text, err := setMetadata(s.Text, FieldTaskGroup, group)
 		testassert.NoErr(t, err)
+
 		requireBoardCode(t, UpdateDocument(root, s.Entry.TaskID, UpdateOptions{Document: "spec.md", Text: text, ExpectedRevision: s.Revision, ContractDecision: "user"}), "board.update_group_checkpointed")
 	}
 	refuse(outsider, coordinatorGroup)
@@ -269,6 +292,7 @@ func TestUpdateCannotMoveACardAcrossACheckpoint(t *testing.T) {
 }
 
 func TestFixRefusesFutureRunInPreparationAndReconcile(t *testing.T) {
+	t.Parallel()
 	useEnglish(t)
 	root, c, in, first, record := coordinatorAdvancedFix(t)
 	next := first.ReviewInput
@@ -285,10 +309,11 @@ func TestFixRefusesFutureRunInPreparationAndReconcile(t *testing.T) {
 	wantLines(t, testassert.ErrOf(PrepareDispatch(root, newRound)), "not at or after run commit", run.Commit)
 	after := transactionSnapshot(t, root, in.TaskID)
 	testassert.False(t, before.Revision != after.Revision || before.Text != after.Text, "rejected preparation changed its card")
-	requireNotExist(t, filepath.Join(after.Entry.Path, "dispatches", newRound.ID), "rejected preparation wrote a round")
+
+	requireNotExist(t, filepath.Join(root, after.Entry.Path, "dispatches", newRound.ID), "rejected preparation wrote a round")
 
 	for _, name := range []string{"intent", "state"} {
-		path := filepath.Join(after.Entry.Path, dispatchPath(in.ID, name))
+		path := filepath.Join(root, after.Entry.Path, dispatchPath(in.ID, name))
 		d := boardReadJSON[Dispatch](t, path)
 		d.Input.Evidence.Fix.Findings = []DispatchFindingReference{ref}
 		boardWritePath(t, path, reviewJSON(d))
@@ -302,6 +327,7 @@ func TestFixRefusesFutureRunInPreparationAndReconcile(t *testing.T) {
 }
 
 func TestFixRunChronologyWithRepeatedTargets(t *testing.T) {
+	t.Parallel()
 	useEnglish(t)
 	run := ReviewRun{ReviewInput: ReviewInput{RunID: "run", Commit: "r", TaskIDs: []string{"task"}}}
 	ref := DispatchFindingReference{FindingRef: FindingRef{RunID: "run", FindingID: "finding"}}
@@ -332,19 +358,22 @@ func coordinatorTodo(t *testing.T, root, slug string) Snapshot {
 	s := transactionCard(t, root, slug, false)
 	text, err := setMetadata(strings.ReplaceAll(readyText(s), "<FILL_IN>", "fixture"), "TASK_GROUP", coordinatorGroup)
 	testassert.NoErr(t, err)
+
 	text = strings.Replace(text, "- TASK_BRANCH:", "- TASK_BRANCH: coordinator-cycle-test", 1)
 	updateSnapshot(t, root, s, text)
 	return mustMoveID(t, root, s.Entry.TaskID, "todo")
 }
 
 func TestCoordinatorBindsFirstStartFromCompleteMemberSnapshot(t *testing.T) {
+	t.Parallel()
 	for _, fast := range []bool{false, true} {
 		t.Run(map[bool]string{false: "working", true: "missed-working"}[fast], func(t *testing.T) {
-			root := tempBoard(t)
+			root := memBoard(t)
 			a := coordinatorCard(t, root, "running")
 			b := coordinatorTodo(t, root, "waiting")
 			c := coordinatorClaim(t, root, a.Entry.TaskID, b.Entry.TaskID)
 			testassert.True(t, c.Members[b.Entry.TaskID].AwaitingStart, "todo member has no explicit waiting state")
+
 			history := control(root, "groups", c.GroupID, "checkpoints", "1.json")
 			original := boardReadPath(t, history)
 			mustMove(t, root, b.Entry, "working", MoveOptions{Owner: "codex"})
@@ -359,7 +388,6 @@ func TestCoordinatorBindsFirstStartFromCompleteMemberSnapshot(t *testing.T) {
 			testassert.False(t, next.Members[b.Entry.TaskID].AwaitingStart || next.Members[b.Entry.TaskID].Cycle != planCycle(started) || next.Revision != c.Revision+1 || !reflect.DeepEqual(next.Members[a.Entry.TaskID], c.Members[a.Entry.TaskID]), "first start did not bind exactly once")
 			testassert.DeepEq(t, mustReconcile(t, root, r, nil), next, "replay changed binding")
 			testassert.Eq(t, boardReadPath(t, history), original, "first start rewrote checkpoint history")
-
 			testassert.NoErr(t, WithTransaction(root, LockScope{Tasks: []string{b.Entry.TaskID}}, func(tx *Transaction) error {
 				text, e := setMetadata(started.Text, FieldStartedAt, "2000-01-01 00:00")
 				if e != nil {
@@ -367,6 +395,7 @@ func TestCoordinatorBindsFirstStartFromCompleteMemberSnapshot(t *testing.T) {
 				}
 				return tx.Put(b.Entry.TaskID, "spec.md", text)
 			}))
+
 			mustReconcile(t, root, coordinatorRequest(t, root, next), nil)
 			coordinatorOnlyBlocked(t, next, mustReadCheckpoint(t, root, c.GroupID))
 		})
@@ -374,9 +403,10 @@ func TestCoordinatorBindsFirstStartFromCompleteMemberSnapshot(t *testing.T) {
 }
 
 func TestCoordinatorFirstStartRequiresPersistentFactsAndCAS(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"missing-owner", "still-todo", "stale-revision", "stale-checkpoint"} {
 		t.Run(kind, func(t *testing.T) {
-			root := tempBoard(t)
+			root := memBoard(t)
 			s := coordinatorTodo(t, root, "invalid-start")
 			c := coordinatorClaim(t, root, s.Entry.TaskID)
 			mustMove(t, root, s.Entry, "working", MoveOptions{Owner: "codex"})
@@ -404,6 +434,7 @@ func TestCoordinatorFirstStartRequiresPersistentFactsAndCAS(t *testing.T) {
 				r.ExpectedRevision--
 			}
 			testassert.Err(t, testassert.ErrOf(ReconcileCoordinator(t.Context(), root, r, nil)), "unproven first start accepted")
+
 			after := mustReadCheckpoint(t, root, c.GroupID)
 			if kind != "stale-checkpoint" && kind != "stale-revision" {
 				coordinatorOnlyBlocked(t, c, after)
@@ -415,10 +446,10 @@ func TestCoordinatorFirstStartRequiresPersistentFactsAndCAS(t *testing.T) {
 }
 
 func TestCoordinatorLegacyWaitingCursorAndIncompleteLaunch(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	s := coordinatorTodo(t, root, "legacy-waiting")
 	c := coordinatorClaim(t, root, s.Entry.TaskID)
-
 	testassert.NoErr(t, WithTransaction(root, LockScope{Groups: []string{c.GroupID}}, func(tx *Transaction) error {
 		m := c.Members[s.Entry.TaskID]
 		m.AwaitingStart = false
@@ -426,13 +457,17 @@ func TestCoordinatorLegacyWaitingCursorAndIncompleteLaunch(t *testing.T) {
 		c.Revision++
 		return putCheckpoint(tx, &c)
 	}))
+
 	c = coordinatorReconcile(t, root, c)
 	testassert.True(t, c.Members[s.Entry.TaskID].AwaitingStart, "legacy waiting cursor not upgraded")
+
 	moved, err := BeginTaskStart(s.Entry, root, TaskStartInput{Owner: "codex"})
 	testassert.NoErr(t, err)
+
 	c = coordinatorReconcile(t, root, c)
 	testassert.True(t, c.Members[s.Entry.TaskID].AwaitingStart, "metadata alone confirmed the launcher")
 	testassert.NoErr(t, ConfirmTaskStart(root, moved))
+
 	c = coordinatorReconcile(t, root, c)
 	testassert.False(t, c.Members[s.Entry.TaskID].AwaitingStart, "first start remains pending")
 }

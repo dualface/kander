@@ -2,18 +2,14 @@ package board
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
@@ -45,58 +41,51 @@ type V1ImportResult struct {
 }
 
 var (
-	testStoreMu        sync.Mutex
-	testStoreCache     = map[string]*Store{}
-	testFastModelStore atomic.Bool
+	testStoreMu    sync.Mutex
+	testStoreCache = map[string]*Store{}
 )
 
-func testOpenFastStore(dbPath string) (*Store, error) {
-	absPath, err := filepath.Abs(dbPath)
-	if err != nil {
-		return nil, err
+func registerTestStore(root string, s *Store) {
+	key := filepath.Clean(root)
+	testStoreMu.Lock()
+	old := testStoreCache[key]
+	testStoreCache[key] = s
+	testStoreMu.Unlock()
+	if old != nil && old != s {
+		recycleTestStore(old)
 	}
-	if err := os.MkdirAll(filepath.Dir(absPath), 0o700); err != nil {
-		return nil, err
+}
+
+func recycleTestStore(s *Store) {
+	if s == nil {
+		return
 	}
-	info, statErr := os.Stat(absPath)
-	needsInit := os.IsNotExist(statErr) || (statErr == nil && info.Size() == 0)
-	u := url.URL{Scheme: "file", Path: filepath.ToSlash(absPath)}
-	dsn := u.String() + "?_pragma=journal_mode(MEMORY)&_pragma=synchronous(OFF)&_pragma=temp_store(MEMORY)&_pragma=locking_mode(EXCLUSIVE)&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"
-	db, err := sql.Open("sqlite", dsn)
-	if err != nil {
-		return nil, err
+	if recycleModelStore(s) {
+		return
 	}
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
-	if needsInit {
-		if err := initProjectStoreSchema(context.Background(), db); err != nil {
-			return nil, errors.Join(err, db.Close())
-		}
-	}
-	return &Store{writer: db, reader: db, path: absPath, memory: true, now: time.Now}, nil
+	_ = s.Close()
 }
 
 func testStoreForRoot(root string) (*Store, error) {
 	key := filepath.Clean(root)
 	testStoreMu.Lock()
-	defer testStoreMu.Unlock()
 	if s, ok := testStoreCache[key]; ok {
+		testStoreMu.Unlock()
 		return s, nil
 	}
-	dbPath := filepath.Join(key, ProjectStoreFilename)
-	var (
-		s   *Store
-		err error
-	)
-	if testFastModelStore.Load() {
-		s, err = testOpenFastStore(dbPath)
-	} else {
-		s, err = OpenStore(dbPath)
-	}
+	testStoreMu.Unlock()
+	s, err := OpenMemory()
 	if err != nil {
 		return nil, err
 	}
+	testStoreMu.Lock()
+	if existing, ok := testStoreCache[key]; ok {
+		testStoreMu.Unlock()
+		_ = s.Close()
+		return existing, nil
+	}
 	testStoreCache[key] = s
+	testStoreMu.Unlock()
 	return s, nil
 }
 
@@ -107,7 +96,7 @@ func closeTestStoreForRoot(root string) {
 	delete(testStoreCache, key)
 	testStoreMu.Unlock()
 	if ok && s != nil {
-		_ = s.Close()
+		recycleTestStore(s)
 	}
 }
 
@@ -125,6 +114,18 @@ func testStoreRead(root string, fn func(*ReadTx) error) error {
 		return err
 	}
 	return s.Read(context.Background(), fn)
+}
+
+func storeRead[T any](root string, fn func(*ReadTx) (T, error)) (T, error) {
+	var out T
+	err := testStoreRead(root, func(r *ReadTx) error { var e error; out, e = fn(r); return e })
+	return out, err
+}
+
+func storeWrite[T any](root string, fn func(*Tx) (T, error)) (T, error) {
+	var out T
+	err := testStoreWrite(root, func(tx *Tx) error { var e error; out, e = fn(tx); return e })
+	return out, err
 }
 
 func reviewScope(ids []string, readOnly bool) LockScope {
@@ -208,10 +209,8 @@ func (tx *Tx) PrepareReviewRun(input ReviewInput, originals map[string][]byte, v
 	if input.PreviousRunID != "" && input.ReviewedCommit == "" {
 		input.ReviewedCommit = input.Commit
 	}
-	norm := map[string][]byte{
-		"task-context.md":   []byte("task context\n"),
-		"review-context.md": []byte("review context\n"),
-	}
+	norm := map[string][]byte{"task-context.md": []byte("task context\n"), "review-context.md": []byte("review context\n")}
+
 	if b, ok := originals["task-context.md"]; ok {
 		norm["task-context.md"] = b
 	}
@@ -300,13 +299,7 @@ func (tx *Tx) PublishReviewRun(runID string) (ReviewRun, error) {
 		if _, hasLedger, lerr := tx.ReadGroupDocument(reviewControlGroup, ledgerName(run.RunID)); lerr == nil && !hasLedger {
 			if raw, ok, rerr := tx.ReadGroupDocument(reviewControlGroup, "runs/"+run.RunID+"/originals/report.md"); rerr == nil && ok {
 				if parsed, perr := ParseReviewFindings(raw); perr == nil && len(parsed.all()) == 0 {
-					_ = tx.AssignReviewFindings(ReviewAssignment{
-						RunID:   run.RunID,
-						BatchID: run.BatchID,
-						Author:  "coord",
-						Basis:   "clean report",
-						Items:   map[string][]string{},
-					})
+					_ = tx.AssignReviewFindings(ReviewAssignment{RunID: run.RunID, BatchID: run.BatchID, Author: "coord", Basis: "clean report", Items: map[string][]string{}})
 				}
 			}
 		}

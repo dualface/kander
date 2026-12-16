@@ -15,71 +15,37 @@ import (
 )
 
 func PrepareDispatch(root string, in DispatchInput) (Dispatch, error) {
-	var out Dispatch
-	err := testStoreWrite(root, func(tx *Tx) error { var e error; out, e = tx.PrepareDispatchFull(in); return e })
-	return out, err
+	return storeWrite(root, func(tx *Tx) (Dispatch, error) { return tx.PrepareDispatchFull(in) })
 }
-
 func ReadDispatch(root, task, id string) (Dispatch, error) {
-	var out Dispatch
-	err := testStoreRead(root, func(r *ReadTx) error { var e error; out, e = r.ReadDispatchFull(task, id); return e })
-	return out, err
+	return storeRead(root, func(r *ReadTx) (Dispatch, error) { return r.ReadDispatchFull(task, id) })
 }
-
 func BeginDispatchAttempt(root, task, id string, expected uint64, cardRev ...uint64) (Dispatch, error) {
-	var out Dispatch
-	err := testStoreWrite(root, func(tx *Tx) error {
-		var e error
-		out, e = tx.BeginDispatchAttemptFull(task, id, expected, cardRev...)
-		return e
-	})
-	return out, err
+	return storeWrite(root, func(tx *Tx) (Dispatch, error) { return tx.BeginDispatchAttemptFull(task, id, expected, cardRev...) })
 }
-
 func EndDispatch(root, task, id string, expected uint64, state DispatchState, reason string, decisions ...string) error {
 	return testStoreWrite(root, func(tx *Tx) error { return tx.EndDispatchFull(task, id, expected, state, reason, decisions...) })
 }
-
 func SettleDispatch(root, task, id string, expected uint64) error {
 	return testStoreWrite(root, func(tx *Tx) error { return tx.SettleDispatchFull(task, id, expected) })
 }
-
 func AuthorizeDispatchWrapUp(root, task, id string, expected uint64, author, reason string, exit WrapUpExitEvidence) (Dispatch, error) {
-	var out Dispatch
-	err := testStoreWrite(root, func(tx *Tx) error {
-		var e error
-		out, e = tx.AuthorizeDispatchWrapUpFull(task, id, expected, author, reason, exit)
-		return e
+	return storeWrite(root, func(tx *Tx) (Dispatch, error) {
+		return tx.AuthorizeDispatchWrapUpFull(task, id, expected, author, reason, exit)
 	})
-	return out, err
 }
-
 func ReauthorizeDispatch(root, task, id string, expected uint64, stopped ...WrapUpExitEvidence) (Dispatch, error) {
-	var out Dispatch
-	err := testStoreWrite(root, func(tx *Tx) error {
-		var e error
-		out, e = tx.ReauthorizeDispatchFull(task, id, expected, stopped)
-		return e
-	})
-	return out, err
+	return storeWrite(root, func(tx *Tx) (Dispatch, error) { return tx.ReauthorizeDispatchFull(task, id, expected, stopped) })
 }
-
 func ValidateDispatchEvidence(root, task, id string) error {
 	return testStoreRead(root, func(r *ReadTx) error { return r.ValidateDispatchEvidence(task, id) })
 }
-
 func DispatchReviewRange(root, task string) (ReviewGitEdge, error) {
-	var out ReviewGitEdge
-	err := testStoreRead(root, func(r *ReadTx) error { var e error; out, e = r.DispatchReviewRange(task); return e })
-	return out, err
+	return storeRead(root, func(r *ReadTx) (ReviewGitEdge, error) { return r.DispatchReviewRange(task) })
 }
-
 func ClaimCoordinator(_ context.Context, root string, r CoordinatorClaim) (CoordinatorCheckpoint, error) {
-	var out CoordinatorCheckpoint
-	err := testStoreWrite(root, func(tx *Tx) error { var e error; out, e = tx.ClaimCoordinatorFull(r); return e })
-	return out, err
+	return storeWrite(root, func(tx *Tx) (CoordinatorCheckpoint, error) { return tx.ClaimCoordinatorFull(r) })
 }
-
 func ReconcileCoordinator(ctx context.Context, root string, r CoordinatorReconcile, verify func(context.Context, CoordinatorGitFacts) error) (CoordinatorCheckpoint, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -122,14 +88,13 @@ func ReconcileCoordinator(ctx context.Context, root string, r CoordinatorReconci
 			return CoordinatorCheckpoint{}, err
 		}
 	}
-	var out CoordinatorCheckpoint
-	err := testStoreWrite(root, func(tx *Tx) error {
-		return tx.runBoardTx(func(btx *Transaction) error {
+	out, err := storeWrite(root, func(tx *Tx) (CoordinatorCheckpoint, error) {
+		var cp CoordinatorCheckpoint
+		err := tx.runBoardTx(func(btx *Transaction) error {
 			pass := &coordinatorPass{group: r.GroupID, verify: compare}
 			var changed bool
 			var e error
-			out, changed, e = reconcileCheckpoint(ctx, btx, r, ids, pass)
-			if e != nil {
+			if cp, changed, e = reconcileCheckpoint(ctx, btx, r, ids, pass); e != nil {
 				return e
 			}
 			for _, ev := range pass.evidence {
@@ -140,8 +105,9 @@ func ReconcileCoordinator(ctx context.Context, root string, r CoordinatorReconci
 			if !changed {
 				return nil
 			}
-			return putCheckpoint(btx, &out)
+			return putCheckpoint(btx, &cp)
 		})
+		return cp, err
 	})
 	if err != nil {
 		return out, err
@@ -151,23 +117,16 @@ func ReconcileCoordinator(ctx context.Context, root string, r CoordinatorReconci
 	}
 	return out, nil
 }
-
 func RecoverCoordinator(_ context.Context, root string, r CoordinatorRecover, observed uint64) (CoordinatorCheckpoint, error) {
-	var out CoordinatorCheckpoint
-	err := testStoreWrite(root, func(tx *Tx) error { var e error; out, e = tx.RecoverCoordinatorFull(r, observed); return e })
-	return out, err
+	return storeWrite(root, func(tx *Tx) (CoordinatorCheckpoint, error) { return tx.RecoverCoordinatorFull(r, observed) })
 }
-
 func RemoveCoordinatorMember(_ context.Context, root string, r CoordinatorRemoveMember) (CoordinatorCheckpoint, error) {
-	var out CoordinatorCheckpoint
-	err := testStoreWrite(root, func(tx *Tx) error { var e error; out, e = tx.RemoveCoordinatorMemberFull(r); return e })
-	return out, err
+	return storeWrite(root, func(tx *Tx) (CoordinatorCheckpoint, error) { return tx.RemoveCoordinatorMemberFull(r) })
 }
-
 func ReadCoordinatorCheckpoint(root, group string) (CoordinatorCheckpoint, error) {
-	var out CoordinatorCheckpoint
-	err := testStoreRead(root, func(r *ReadTx) error {
-		return r.runBoardReadTx(func(tx *Transaction) error {
+	return storeRead(root, func(r *ReadTx) (CoordinatorCheckpoint, error) {
+		var out CoordinatorCheckpoint
+		err := r.runBoardReadTx(func(tx *Transaction) error {
 			c, exists, e := readCheckpoint(tx, group)
 			if e != nil {
 				return e
@@ -178,99 +137,57 @@ func ReadCoordinatorCheckpoint(root, group string) (CoordinatorCheckpoint, error
 			out = c
 			return nil
 		})
+		return out, err
 	})
-	return out, err
 }
-
 func BeginTaskStart(entry Entry, root string, in TaskStartInput) (Entry, error) {
-	var out Entry
-	err := testStoreWrite(root, func(tx *Tx) error { var e error; out, _, e = tx.BeginTaskStartEntry(entry, in); return e })
-	return out, err
+	return storeWrite(root, func(tx *Tx) (Entry, error) { out, _, err := tx.BeginTaskStartEntry(entry, in); return out, err })
 }
-
 func ConfirmTaskStart(root string, entry Entry) error {
 	return testStoreWrite(root, func(tx *Tx) error { return tx.ConfirmTaskStartEntry(entry) })
 }
-
 func ConfirmTaskStartSession(root string, entry Entry, before, after string) error {
 	return testStoreWrite(root, func(tx *Tx) error { return tx.ConfirmTaskStartSessionEntry(entry, before, after) })
 }
-
 func BeginTakeover(root string, entry Entry, in TakeoverInput) (ExecutionResult, error) {
-	var out ExecutionResult
-	err := testStoreWrite(root, func(tx *Tx) error { var e error; out, _, e = tx.BeginTakeoverEntry(entry, in); return e })
-	return out, err
+	return storeWrite(root, func(tx *Tx) (ExecutionResult, error) {
+		out, _, err := tx.BeginTakeoverEntry(entry, in)
+		return out, err
+	})
 }
-
 func UnresolveExecution(root string, entry Entry, window, reason string) (ExecutionResult, error) {
-	var out ExecutionResult
-	err := testStoreWrite(root, func(tx *Tx) error { var e error; out, e = tx.UnresolveExecutionEntry(entry, window, reason); return e })
-	return out, err
+	return storeWrite(root, func(tx *Tx) (ExecutionResult, error) { return tx.UnresolveExecutionEntry(entry, window, reason) })
 }
-
 func AdoptExecution(root string, observed Snapshot, decision string) (ExecutionResult, error) {
-	var out ExecutionResult
-	err := testStoreWrite(root, func(tx *Tx) error { var e error; out, e = tx.AdoptExecutionEntry(observed, decision); return e })
-	return out, err
+	return storeWrite(root, func(tx *Tx) (ExecutionResult, error) { return tx.AdoptExecutionEntry(observed, decision) })
 }
-
 func RecordExecutionWindow(root string, entry Entry, window, resolved string) (ExecutionResult, error) {
-	var out ExecutionResult
-	err := testStoreWrite(root, func(tx *Tx) error {
-		var e error
-		out, e = tx.RecordExecutionWindowEntry(entry, window, resolved)
-		return e
-	})
-	return out, err
+	return storeWrite(root, func(tx *Tx) (ExecutionResult, error) { return tx.RecordExecutionWindowEntry(entry, window, resolved) })
 }
-
 func RecordExecutionSession(_ context.Context, root string, entry Entry, before, after string) (ExecutionResult, error) {
-	var out ExecutionResult
-	err := testStoreWrite(root, func(tx *Tx) error {
-		var e error
-		out, e = tx.RecordExecutionSessionEntry(entry, before, after)
-		return e
-	})
-	return out, err
+	return storeWrite(root, func(tx *Tx) (ExecutionResult, error) { return tx.RecordExecutionSessionEntry(entry, before, after) })
 }
-
 func ReadExecutionStanding(root string, entry Entry) (ExecutionStanding, error) {
-	var out ExecutionStanding
-	err := testStoreRead(root, func(r *ReadTx) error { var e error; out, e = r.ReadExecutionStandingEntry(entry); return e })
-	return out, err
+	return storeRead(root, func(r *ReadTx) (ExecutionStanding, error) { return r.ReadExecutionStandingEntry(entry) })
 }
-
 func BindExecutionCursor(root string, entry Entry) (ExecutionRecord, error) {
-	var out ExecutionRecord
-	err := testStoreRead(root, func(r *ReadTx) error { var e error; out, e = r.BindExecutionCursor(entry); return e })
-	return out, err
+	return storeRead(root, func(r *ReadTx) (ExecutionRecord, error) { return r.BindExecutionCursor(entry) })
 }
-
 func CurrentExecution(root, task string) (ExecutionRecord, bool, error) {
 	var rec ExecutionRecord
 	var ok bool
 	err := testStoreRead(root, func(r *ReadTx) error { var e error; rec, ok, e = r.CurrentExecutionFull(task); return e })
 	return rec, ok, err
 }
-
 func ListResiduals(root string, filter ResidualFilter) ([]ResidualView, error) {
-	var out []ResidualView
-	err := testStoreRead(root, func(r *ReadTx) error { var e error; out, e = r.ListResiduals(filter); return e })
-	return out, err
+	return storeRead(root, func(r *ReadTx) ([]ResidualView, error) { return r.ListResiduals(filter) })
 }
-
 func ReadResidual(root, itemID string) (ResidualDetail, error) {
-	var out ResidualDetail
-	err := testStoreRead(root, func(r *ReadTx) error { var e error; out, e = r.ReadResidual(itemID); return e })
-	return out, err
+	return storeRead(root, func(r *ReadTx) (ResidualDetail, error) { return r.ReadResidual(itemID) })
 }
-
 func GroupEvidenceSettled(_ context.Context, root, group string) (GroupEvidenceSettlement, error) {
-	var out GroupEvidenceSettlement
-	err := testStoreRead(root, func(r *ReadTx) error { var e error; out, e = r.GroupEvidenceSettlement(group); return e })
-	return out, err
+	return storeRead(root, func(r *ReadTx) (GroupEvidenceSettlement, error) { return r.GroupEvidenceSettlement(group) })
 }
-
 func CompactReviewRuns(root string, opts CompactionOptions) CompactionReport {
 	s, err := testStoreForRoot(root)
 	if err != nil {
@@ -279,19 +196,17 @@ func CompactReviewRuns(root string, opts CompactionOptions) CompactionReport {
 	rep, _ := s.CompactReviewRuns(context.Background(), opts)
 	return rep
 }
-
 func transactionCard(t *testing.T, root, slug string, large bool) Snapshot {
 	t.Helper()
 	path, err := NewTask(root, "chore", slug, "测试事务", "zh-CN", large)
 	testassert.NoErr(t, err)
+
 	return mustReadSnapshot(t, root, strings.TrimSuffix(filepath.Base(path), ".md"))
 }
-
 func transactionSnapshot(t *testing.T, root, id string) Snapshot {
 	t.Helper()
 	return mustReadSnapshot(t, root, id)
 }
-
 func readyText(s Snapshot) string {
 	text := s.Text
 	for _, h := range readySections {
@@ -302,42 +217,29 @@ func readyText(s Snapshot) string {
 		}
 		text = strings.Replace(text, body, value, 1)
 	}
-	text = strings.Replace(text, "## DISCUSSION", "## DISCUSSION\n\nSELF_REVIEW: 通过\nCARD_REVIEW: 通过", 1)
-	return text
+	return strings.Replace(text, "## DISCUSSION", "## DISCUSSION\n\nSELF_REVIEW: 通过\nCARD_REVIEW: 通过", 1)
 }
-
 func updateSnapshot(t *testing.T, root string, s Snapshot, text string) {
 	t.Helper()
 	testassert.NoErr(t, UpdateDocument(root, s.Entry.TaskID, UpdateOptions{Document: "spec.md", Text: text, ExpectedRevision: s.Revision}))
 }
-
 func parseBoardTestPath(path string) (root, kind, scope, state, rel string, ok bool) {
 	cleaned := filepath.ToSlash(filepath.Clean(path))
 	if idx := strings.Index(cleaned, "/.kander/groups/"); idx >= 0 {
 		root = filepath.FromSlash(cleaned[:idx])
-		rest := cleaned[idx+len("/.kander/groups/"):]
-		group, r, hasRel := strings.Cut(rest, "/")
-		if hasRel && group != "" && r != "" {
+		if group, r, hasRel := strings.Cut(cleaned[idx+len("/.kander/groups/"):], "/"); hasRel && group != "" && r != "" {
 			return root, "group", group, "", r, true
 		}
 	}
 	for _, st := range States {
-		needle := "/" + st + "/"
-		if idx := strings.LastIndex(cleaned, needle); idx >= 0 {
-			root = filepath.FromSlash(cleaned[:idx])
-			rest := cleaned[idx+len(needle):]
-			taskID, r, hasRel := strings.Cut(rest, "/")
-			if hasRel && taskIDRe.MatchString(taskID) && r != "" {
-				return root, "task", taskID, st, r, true
+		if idx := strings.LastIndex(cleaned, "/"+st+"/"); idx >= 0 {
+			if taskID, r, hasRel := strings.Cut(cleaned[idx+len(st)+2:], "/"); hasRel && taskIDRe.MatchString(taskID) && r != "" {
+				return filepath.FromSlash(cleaned[:idx]), "task", taskID, st, r, true
 			}
 		}
-		prefix := st + "/"
-		if strings.HasPrefix(cleaned, prefix) {
-			root = os.Getenv(EnvBoardDir)
-			if root != "" {
-				rest := cleaned[len(prefix):]
-				taskID, r, hasRel := strings.Cut(rest, "/")
-				if hasRel && taskIDRe.MatchString(taskID) && r != "" {
+		if rest, has := strings.CutPrefix(cleaned, st+"/"); has {
+			if root = os.Getenv(EnvBoardDir); root != "" {
+				if taskID, r, hasRel := strings.Cut(rest, "/"); hasRel && taskIDRe.MatchString(taskID) && r != "" {
 					return root, "task", taskID, st, r, true
 				}
 			}
@@ -345,21 +247,20 @@ func parseBoardTestPath(path string) (root, kind, scope, state, rel string, ok b
 	}
 	return "", "", "", "", "", false
 }
-
 func boardReadJSON[T any](t testing.TB, path string) T {
 	t.Helper()
 	var out T
 	testassert.NoErr(t, json.Unmarshal([]byte(boardReadPath(t, path)), &out), "decode %s", path)
+
 	return out
 }
-
 func boardWriteJSON(t testing.TB, path string, value any) {
 	t.Helper()
 	b, err := json.MarshalIndent(value, "", "  ")
 	testassert.NoErr(t, err)
+
 	boardWritePath(t, path, string(b)+"\n")
 }
-
 func boardStatErr(path string) error {
 	if _, _, _, _, _, ok := parseBoardTestPath(path); ok {
 		_, err := boardReadPathBytes(path)
@@ -368,7 +269,6 @@ func boardStatErr(path string) error {
 	_, err := os.Stat(path)
 	return err
 }
-
 func boardReadPathBytes(path string) ([]byte, error) {
 	if root, kind, scope, state, rel, ok := parseBoardTestPath(path); ok {
 		var data []byte
@@ -397,14 +297,13 @@ func boardReadPathBytes(path string) ([]byte, error) {
 	}
 	return os.ReadFile(path)
 }
-
 func boardReadPath(t testing.TB, path string) string {
 	t.Helper()
 	b, err := boardReadPathBytes(path)
 	testassert.NoErr(t, err, "read %s", path)
+
 	return string(b)
 }
-
 func boardWritePathBytes(path string, data []byte) error {
 	if root, kind, scope, state, rel, ok := parseBoardTestPath(path); ok {
 		return testStoreWrite(root, func(tx *Tx) error {
@@ -428,16 +327,13 @@ func boardWritePathBytes(path string, data []byte) error {
 	}
 	return os.WriteFile(path, data, 0o600)
 }
-
 func boardWritePath(t testing.TB, path, content string) {
 	t.Helper()
 	testassert.NoErr(t, boardWritePathBytes(path, []byte(content)), "write %s", path)
 }
-
 func boardWriteFile(path string, data []byte, _ os.FileMode) error {
 	return boardWritePathBytes(path, data)
 }
-
 func boardRemovePath(path string) error {
 	if root, kind, scope, _, rel, ok := parseBoardTestPath(path); ok {
 		return testStoreWrite(root, func(tx *Tx) error {
@@ -451,13 +347,11 @@ func boardRemovePath(path string) error {
 	}
 	return os.Remove(path)
 }
-
 func parseBoardTaskDirPath(path string) (root, state, taskID string, ok bool) {
 	cleaned := filepath.ToSlash(filepath.Clean(path))
 	for _, st := range States {
-		needle := "/" + st + "/"
-		if idx := strings.LastIndex(cleaned, needle); idx >= 0 {
-			rest := cleaned[idx+len(needle):]
+		if idx := strings.LastIndex(cleaned, "/"+st+"/"); idx >= 0 {
+			rest := cleaned[idx+len(st)+2:]
 			if !strings.Contains(rest, "/") && taskIDRe.MatchString(rest) {
 				return filepath.FromSlash(cleaned[:idx]), st, rest, true
 			}
@@ -465,7 +359,6 @@ func parseBoardTaskDirPath(path string) (root, state, taskID string, ok bool) {
 	}
 	return "", "", "", false
 }
-
 func boardRenamePath(oldPath, newPath string) error {
 	if r1, _, id1, ok1 := parseBoardTaskDirPath(oldPath); ok1 {
 		if r2, st2, id2, ok2 := parseBoardTaskDirPath(newPath); ok2 && r1 == r2 && id1 == id2 {
@@ -494,12 +387,7 @@ func boardRenamePath(oldPath, newPath string) error {
 	}
 	return boardRemovePath(oldPath)
 }
-
-func boardPathExists(path string) bool {
-	_, err := boardReadPathBytes(path)
-	return err == nil
-}
-
+func boardPathExists(path string) bool { _, err := boardReadPathBytes(path); return err == nil }
 func boardPathOrPrefixExists(path string) bool {
 	if root, kind, scope, _, rel, ok := parseBoardTestPath(path); ok {
 		if boardPathExists(path) {
@@ -515,9 +403,7 @@ func boardPathOrPrefixExists(path string) bool {
 			} else {
 				paths, err = r.ListDocumentsWithPrefix(scope, prefix)
 			}
-			if err == nil && len(paths) > 0 {
-				has = true
-			}
+			has = err == nil && len(paths) > 0
 			return nil
 		})
 		return has
@@ -525,11 +411,9 @@ func boardPathOrPrefixExists(path string) bool {
 	_, err := os.Lstat(path)
 	return err == nil
 }
-
 func ExportSnapshot(dbPath string, states []string, includeMeta bool) (BoardExportSnapshot, error) {
 	return ExportSnapshotContext(context.Background(), dbPath, states, includeMeta)
 }
-
 func WriteExportSnapshot(targetDir string, snap BoardExportSnapshot) error {
 	absDir, err := filepath.Abs(targetDir)
 	if err != nil {

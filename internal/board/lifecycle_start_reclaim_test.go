@@ -46,6 +46,7 @@ func observeKernelsAt(t *testing.T, root, id string, base *ledgerBase) (kernelVi
 		return nil
 	})
 	testassert.NoErr(t, err)
+
 	return v, used
 }
 
@@ -60,6 +61,7 @@ func lifecycleRefines(t *testing.T, root, id string, steps lifecycleSteps, accep
 	if !accepted {
 		testassert.Err(t, err, "refused entrance succeeded")
 		testassert.Eq(t, after, before, "refused entrance changed the projection: %+v -> %+v", before, after)
+
 		if len(card) > 0 {
 			if _, ok := lifecycleStep(before.card, card[0]); ok {
 				t.Fatalf("card kernel accepts %T on %+v", card[0], before.card)
@@ -74,6 +76,7 @@ func lifecycleRefines(t *testing.T, root, id string, steps lifecycleSteps, accep
 		return
 	}
 	testassert.NoErr(t, err)
+
 	want := before
 	for _, e := range card {
 		var ok bool
@@ -102,7 +105,8 @@ func moveSteps(to cardlifecycle.Column, col executionledger.Col) lifecycleSteps 
 }
 
 func TestLifecycleMovesRefineKernels(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	s := coordinatorTodo(t, root, "lifecycle-moves")
 	id := s.Entry.TaskID
 	move := func(state string, o MoveOptions) func() error {
@@ -142,7 +146,8 @@ func TestLifecycleMovesRefineKernels(t *testing.T) {
 }
 
 func TestContractUpdatesRefineKernels(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	s := coordinatorTodo(t, root, "lifecycle-contract")
 	id := s.Entry.TaskID
 	update := func(text, decision string) func() error {
@@ -168,12 +173,14 @@ func TestContractUpdatesRefineKernels(t *testing.T) {
 	}
 	lifecycleRefines(t, root, id, cardOnly(cardlifecycle.Update{Change: cardlifecycle.ChangeTicks}), false, update(strings.Replace(transactionSnapshot(t, root, id).Text, "- [ ] ", "- [x] ", 1), ""))
 	testassert.NoErr(t, testassert.ErrOf(MoveWithOptions(transactionSnapshot(t, root, id).Entry, root, "working", MoveOptions{Owner: "codex"})))
+
 	lifecycleRefines(t, root, id, write(cardlifecycle.ChangeTicks, false), true, update(strings.Replace(transactionSnapshot(t, root, id).Text, "- [ ] ", "- [x] ", 1), ""))
 	lifecycleRefines(t, root, id, write(cardlifecycle.ChangeNone, false), true, update(strings.Replace(transactionSnapshot(t, root, id).Text, "## IMPLEMENTATION\n\nfixture", "## IMPLEMENTATION\n\nfixture notes", 1), ""))
 }
 
 func TestStartAndTakeoverRefineKernels(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	s := coordinatorTodo(t, root, "lifecycle-start")
 	id := s.Entry.TaskID
 	var moved Entry
@@ -214,17 +221,18 @@ func TestStartAndTakeoverRefineKernels(t *testing.T) {
 		return nil, []executionledger.Event{executionledger.Field{Fence: v.ledger.Record - 1, Text: true}}
 	}, false, func() error { _, err := RecordExecutionWindow(root, moved, "tmux:s:w:q", ""); return err })
 	lifecycleRefines(t, root, id, func(v kernelView) ([]cardlifecycle.Event, []executionledger.Event) {
-		return nil, []executionledger.Event{executionledger.Rollback{Fence: v.ledger.Record, At: v.ledger.Rev, Launcher: true,
-			RestoredKind: executionledger.KindStart, RestoredStatus: executionledger.StatusRunning}}
+		return nil, []executionledger.Event{executionledger.Rollback{Fence: v.ledger.Record, At: v.ledger.Rev, Launcher: true, RestoredKind: executionledger.KindStart, RestoredStatus: executionledger.StatusRunning}}
 	}, true, func() error { return RollbackDocument(root, taker.Entry, original.Text, "") })
 }
 
 func TestStartRollbackRefinesKernels(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	s := coordinatorTodo(t, root, "lifecycle-rollback")
 	id := s.Entry.TaskID
 	moved, err := BeginTaskStart(s.Entry, root, TaskStartInput{Owner: "codex", Session: "codex"})
 	testassert.NoErr(t, err)
+
 	rollback := func(v kernelView) ([]cardlifecycle.Event, []executionledger.Event) {
 		return []cardlifecycle.Event{cardlifecycle.Rollback{ToTodo: true, Owns: true}},
 			[]executionledger.Event{executionledger.Rollback{Fence: v.ledger.Record, At: v.ledger.Rev, Launcher: true, ToTodo: true}}
@@ -234,11 +242,13 @@ func TestStartRollbackRefinesKernels(t *testing.T) {
 }
 
 func TestUnresolveAndAdoptRefineKernels(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	s := coordinatorTodo(t, root, "lifecycle-adopt")
 	id := s.Entry.TaskID
 	moved, err := BeginTaskStart(s.Entry, root, TaskStartInput{Owner: "codex", Session: "codex"})
 	testassert.NoErr(t, err)
+
 	lifecycleRefines(t, root, id, func(v kernelView) ([]cardlifecycle.Event, []executionledger.Event) {
 		return nil, []executionledger.Event{executionledger.Unresolve{Fence: v.ledger.Record, At: v.ledger.Rev, Launcher: true, Window: true}}
 	}, true, func() error { _, err := UnresolveExecution(root, moved, "tmux:s:w:p", "late step failed"); return err })
@@ -252,20 +262,24 @@ func TestUnresolveAndAdoptRefineKernels(t *testing.T) {
 }
 
 func TestWindowRestoreRefinesKernels(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	s := coordinatorTodo(t, root, "lifecycle-restore")
 	id := s.Entry.TaskID
 	testassert.NoErr(t, testassert.ErrOf(MoveWithOptions(s.Entry, root, "working", MoveOptions{Owner: "codex"})))
+
 	current := bound(t, root, id)
 	text, err := setExecutionField(current.Text, FieldWindow, FieldSession, "tmux:s:w:p")
 	testassert.NoErr(t, err)
+
 	lifecycleRefines(t, root, id, func(v kernelView) ([]cardlifecycle.Event, []executionledger.Event) {
 		return nil, []executionledger.Event{executionledger.Restore{At: v.ledger.Rev, Same: true, Changed: true}}
 	}, true, func() error { return RollbackDocument(root, current.Entry, text, "") })
 }
 
 func TestRecoverResetRefinesKernels(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	ids, c := blockedGroup(t, root)
 	lifecycleRefines(t, root, ids[0], func(v kernelView) ([]cardlifecycle.Event, []executionledger.Event) {
 		return []cardlifecycle.Event{cardlifecycle.Recover{Cas: true, Blocked: true, Unbound: true, Settled: true}},
@@ -277,10 +291,12 @@ func TestRecoverResetRefinesKernels(t *testing.T) {
 }
 
 func TestDispatchSameColumnMoveRefinesKernels(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	s := dispatchCard(t, root, "lifecycle-dispatch")
 	id := s.Entry.TaskID
 	testassert.NoErr(t, testassert.ErrOf(MoveEntry(s.Entry, root, "working")))
+
 	lifecycleRefines(t, root, id, cardOnly(cardlifecycle.Move{To: cardlifecycle.ColumnWorking}), false, func() error {
 		_, err := MoveEntry(transactionSnapshot(t, root, id).Entry, root, "working")
 		return err
@@ -292,11 +308,13 @@ func TestDispatchSameColumnMoveRefinesKernels(t *testing.T) {
 }
 
 func TestPlainConfirmRefinesKernels(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	s := coordinatorTodo(t, root, "lifecycle-confirm")
 	id := s.Entry.TaskID
 	moved, err := BeginTaskStart(s.Entry, root, TaskStartInput{Owner: "codex", Session: "codex"})
 	testassert.NoErr(t, err)
+
 	confirm := func(v kernelView) ([]cardlifecycle.Event, []executionledger.Event) {
 		return nil, []executionledger.Event{executionledger.Confirm{Fence: v.ledger.Record, Match: true}}
 	}
@@ -305,7 +323,8 @@ func TestPlainConfirmRefinesKernels(t *testing.T) {
 }
 
 func TestLegacyTakeoverFirstWriteRefinesKernels(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	s := legacyTakenOverCard(t, root, "lifecycle-legacy")
 	id := s.Entry.TaskID
 	lifecycleRefines(t, root, id, func(v kernelView) ([]cardlifecycle.Event, []executionledger.Event) {
@@ -317,6 +336,7 @@ func TestLegacyTakeoverFirstWriteRefinesKernels(t *testing.T) {
 }
 
 func TestLargeRevisionsKeepLedgerDecisions(t *testing.T) {
+	t.Parallel()
 	const rev = uint64(1) << 40
 	s := Snapshot{Entry: Entry{TaskID: "20261114-large-task", State: "working"}, Revision: rev, Text: "x"}
 	cur := ExecutionRecord{ID: "big", Cycle: planCycle(s), Kind: ExecutionStart, Status: ExecutionPending, Revision: rev - 3}
@@ -326,6 +346,7 @@ func TestLargeRevisionsKeepLedgerDecisions(t *testing.T) {
 	}
 	k, err := projectLedger(s, executionLedger{task: s.Entry.TaskID, current: &cur, chain: chain})
 	testassert.NoErr(t, err)
+
 	fence := k.fence(executionLedger{current: &cur}, s, ExecutionFence{RecordID: "big", Cycle: cur.Cycle})
 	for _, c := range []struct {
 		e    executionledger.Event
@@ -345,7 +366,8 @@ func TestLargeRevisionsKeepLedgerDecisions(t *testing.T) {
 }
 
 func TestLargeRevisionFieldWriteRefinesKernels(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	s := coordinatorTodo(t, root, "lifecycle-large")
 	id := s.Entry.TaskID
 	moved, err := BeginTaskStart(s.Entry, root, TaskStartInput{Owner: "codex", Session: "codex"})
@@ -361,6 +383,7 @@ func TestLargeRevisionFieldWriteRefinesKernels(t *testing.T) {
 		}
 		return tx.PutTaskRaw(id, row.Summary.State, 1<<40, row.OperationID, row.ContractFrozen, string(spec), row.ClaimJSON)
 	}))
+
 	cursor := transactionSnapshot(t, root, id).Entry
 	cursor.Version.fence = moved.Version.fence
 	lifecycleRefines(t, root, id, func(v kernelView) ([]cardlifecycle.Event, []executionledger.Event) {
@@ -383,6 +406,7 @@ func reviewedMember(t *testing.T, root, slug string) (string, CoordinatorCheckpo
 	s := coordinatorTodo(t, root, slug)
 	id := s.Entry.TaskID
 	testassert.NoErr(t, testassert.ErrOf(MoveWithOptions(s.Entry, root, "working", MoveOptions{Owner: "pi"})))
+
 	c := coordinatorReconcile(t, root, coordinatorClaim(t, root, id))
 	gatePlan(t, root, []string{id}, noReviewRequirements())
 	moveMember(t, root, id, "review")
@@ -393,13 +417,15 @@ func rebindPlan(t *testing.T, root, id string) {
 	t.Helper()
 	p, err := ReviewTaskProgress(root, id)
 	testassert.NoErr(t, err)
+
 	plan, err := ReadReviewPlan(root, p.PlanID)
 	testassert.NoErr(t, err)
 	testassert.NoErr(t, ExtendReviewPlan(root, ReviewPlanExtension{PlanID: plan.PlanID, ExpectedRevision: plan.Revision, RebindCycles: p.RebindCycles, Author: "coordinator", Basis: "reclaim 后重绑"}))
 }
 
 func TestReclaimFromReviewRequiresDecision(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	id, _ := reviewedMember(t, root, "needs-decision")
 	before := transactionSnapshot(t, root, id)
 	for _, decision := range []string{"", " "} {
@@ -410,10 +436,12 @@ func TestReclaimFromReviewRequiresDecision(t *testing.T) {
 }
 
 func TestReclaimWritesDispatchlessHandoff(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	id, c := reviewedMember(t, root, "dispatchless")
 	before := transactionSnapshot(t, root, id)
 	testassert.NoErr(t, reclaimMember(t, root, id, "user-ref"))
+
 	after := transactionSnapshot(t, root, id)
 	testassert.NoErr(t, WithTransaction(root, LockScope{Tasks: []string{id}, ReadOnly: true}, func(tx *Transaction) error {
 		chain, err := lifecycleHandoffs(tx, after, planCycle(before), nil)
@@ -424,6 +452,7 @@ func TestReclaimWritesDispatchlessHandoff(t *testing.T) {
 		testassert.False(t, len(chain) != 1 || chain[0] != want, "handoff chain: %+v", chain)
 		return nil
 	}))
+
 	rebindPlan(t, root, id)
 	c = coordinatorReconcile(t, root, c)
 	if got := c.Members[id]; got.Cycle != planCycle(after) || len(got.Handoffs) != 1 {
@@ -433,9 +462,11 @@ func TestReclaimWritesDispatchlessHandoff(t *testing.T) {
 	moveMember(t, root, id, "review")
 	c = coordinatorReconcile(t, root, c)
 	testassert.NoErr(t, testassert.ErrOf(gateClose(t, root, map[string]ReviewRoleConclusion{})))
+
 	d := prepareTestDispatch(t, root, coordinatorWrapInput(t, root, id, "wrap-reclaimed"))
 	verify := func(context.Context, CoordinatorGitFacts) error { return nil }
 	testassert.NoErr(t, testassert.ErrOf(ReconcileCoordinator(context.Background(), root, coordinatorRequest(t, root, c), verify)))
+
 	for _, state := range []string{"working", "done"} {
 		testassert.NoErr(t, testassert.ErrOf(dispatchMove(t, root, d, state)))
 	}
@@ -445,32 +476,39 @@ func TestReclaimWritesDispatchlessHandoff(t *testing.T) {
 }
 
 func TestReclaimRejectsUnreleasedBinding(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	id, _ := reviewedMember(t, root, "still-bound")
 	s := transactionSnapshot(t, root, id)
 	d := prepareTestDispatch(t, root, dispatchInput(s, "completed-sync"))
 	testassert.NoErr(t, testassert.ErrOf(dispatchMove(t, root, d, "working")))
 	testassert.NoErr(t, testassert.ErrOf(dispatchMove(t, root, d, "review")))
+
 	before := transactionSnapshot(t, root, id)
 	testassert.Err(t, reclaimMember(t, root, id, "user-ref"), "reclaim accepted while a completed dispatch is unreleased")
+
 	if after := transactionSnapshot(t, root, id); after.Revision != before.Revision || after.Entry.State != "review" {
 		t.Fatal("refused reclaim had a side effect")
 	}
 }
 
 func TestDispatchlessHandoffFollowsReleasedCycle(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	id, c := reviewedMember(t, root, "released-then-plain")
 	s := transactionSnapshot(t, root, id)
 	done := prepareTestDispatch(t, root, dispatchInput(s, "older-completed"))
 	testassert.NoErr(t, testassert.ErrOf(dispatchMove(t, root, done, "working")))
 	testassert.NoErr(t, testassert.ErrOf(dispatchMove(t, root, done, "review")))
+
 	s = transactionSnapshot(t, root, id)
 	cancelled := prepareTestDispatch(t, root, dispatchInput(s, "older-cancelled"))
 	testassert.NoErr(t, EndDispatch(root, id, cancelled.Input.ID, cancelled.Revision, DispatchCancelled, "释放绑定"))
 	testassert.NoErr(t, reclaimMember(t, root, id, "first-reclaim"))
+
 	moveMember(t, root, id, "review")
 	testassert.NoErr(t, reclaimMember(t, root, id, "second-reclaim"))
+
 	rebindPlan(t, root, id)
 	if got := coordinatorReconcile(t, root, c).Members[id]; len(got.Handoffs) != 2 {
 		t.Fatalf("handoff chain: %+v", got.Handoffs)
@@ -478,6 +516,7 @@ func TestDispatchlessHandoffFollowsReleasedCycle(t *testing.T) {
 }
 
 func TestLifecycleHandoffsRejectUnprovenDispatchlessRecords(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		prepare func(t *testing.T, root, id string)
@@ -498,7 +537,7 @@ func TestLifecycleHandoffsRejectUnprovenDispatchlessRecords(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			root := tempBoard(t)
+			root := memBoard(t)
 			id, _ := reviewedMember(t, root, "forged")
 			if tc.prepare != nil {
 				tc.prepare(t, root, id)
@@ -507,13 +546,17 @@ func TestLifecycleHandoffsRejectUnprovenDispatchlessRecords(t *testing.T) {
 			from := planCycle(s)
 			text, err := NewClaimMetadata(s.Text)
 			testassert.NoErr(t, err)
+
 			to := planCycle(Snapshot{Entry: s.Entry, Text: text})
 			h := lifecycleHandoff{Kind: "reclaim", OldCycle: from, NewCycle: to, Decision: "forged", Owner: "pi", CardRevision: s.Revision + 1}
 			if tc.change != nil {
 				tc.change(&h)
 			}
 			text = appendLifecycleRecord(text, "LIFECYCLE_DECISION", lifecycleJSON(h))
-			testassert.NoErr(t, WithTransaction(root, LockScope{Tasks: []string{id}}, func(tx *Transaction) error { return tx.Put(id, "spec.md", text) }))
+			testassert.NoErr(t, WithTransaction(root, LockScope{Tasks: []string{id}}, func(tx *Transaction) error {
+				return tx.Put(id, "spec.md", text)
+			}))
+
 			s = transactionSnapshot(t, root, id)
 			testassert.Err(t, WithTransaction(root, LockScope{Tasks: []string{id}, ReadOnly: true}, func(tx *Transaction) error {
 				_, e := lifecycleHandoffs(tx, s, from, nil)
@@ -527,11 +570,13 @@ func startAttemptFixture(t *testing.T, root string, original Snapshot) Entry {
 	t.Helper()
 	moved, err := BeginTaskStart(original.Entry, root, TaskStartInput{Owner: "codex"})
 	testassert.NoErr(t, err)
+
 	return moved
 }
 
 func TestStartResultsFenceRetryAndPreserveTaskRevision(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	original := coordinatorTodo(t, root, "attempt-fence")
 	first := startAttemptFixture(t, root, original)
 	firstCycle := planCycle(transactionSnapshot(t, root, original.Entry.TaskID))
@@ -540,9 +585,11 @@ func TestStartResultsFenceRetryAndPreserveTaskRevision(t *testing.T) {
 	c = coordinatorReconcile(t, root, c)
 	testassert.True(t, c.Members[original.Entry.TaskID].AwaitingStart, "mid-launch claim confirmed execution")
 	testassert.NoErr(t, RollbackDocument(root, first, original.Text, "todo"))
+
 	second := startAttemptFixture(t, root, transactionSnapshot(t, root, original.Entry.TaskID))
 	testassert.NotEq(t, firstCycle, planCycle(transactionSnapshot(t, root, original.Entry.TaskID)), "rollback retry reused execution cycle")
 	testassert.Err(t, ConfirmTaskStart(root, first), "stale launcher confirmed a same-minute retry")
+
 	c = coordinatorReconcile(t, root, c)
 	testassert.True(t, c.Members[original.Entry.TaskID].AwaitingStart, "retry confirmed without result")
 
@@ -550,10 +597,13 @@ func TestStartResultsFenceRetryAndPreserveTaskRevision(t *testing.T) {
 	updateSnapshot(t, root, s, s.Text+"\n新作者工作记录。\n")
 	s = transactionSnapshot(t, root, original.Entry.TaskID)
 	testassert.NoErr(t, testassert.ErrOf(MoveEntry(s.Entry, root, "review")))
+
 	before := transactionSnapshot(t, root, original.Entry.TaskID)
 	testassert.NoErr(t, ConfirmTaskStart(root, second))
+
 	after := transactionSnapshot(t, root, original.Entry.TaskID)
 	testassert.False(t, after.Revision != before.Revision || after.Text != before.Text || after.Entry.State != "review", "success overwrote fast executor work")
+
 	c = coordinatorReconcile(t, root, c)
 	testassert.False(t, c.Members[original.Entry.TaskID].AwaitingStart, "successful result not consumed")
 	testassert.NoErr(t, ConfirmTaskStart(root, second), "success replay failed")
@@ -562,27 +612,32 @@ func TestStartResultsFenceRetryAndPreserveTaskRevision(t *testing.T) {
 }
 
 func TestConfirmTaskStartAcceptsBoundDiscoveredSession(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	original := coordinatorTodo(t, root, "discovered-session")
 	moved, err := BeginTaskStart(original.Entry, root, TaskStartInput{Owner: "devin", Session: "devin"})
 	testassert.NoErr(t, err)
+
 	c := coordinatorClaim(t, root, original.Entry.TaskID)
 	c = coordinatorReconcile(t, root, c)
 	testassert.True(t, c.Members[original.Entry.TaskID].AwaitingStart, "pending start was treated as confirmed")
 	testassert.Err(t, ConfirmTaskStartSession(root, moved, "codex", "devin exact-session"), "mismatched pending session was accepted")
+
 	if got := MetadataFrom(transactionSnapshot(t, root, original.Entry.TaskID).Text, FieldSession); got != "devin" {
 		t.Fatalf("failed confirmation changed session to %q", got)
 	}
 	testassert.NoErr(t, ConfirmTaskStartSession(root, moved, "devin", "devin exact-session"))
 	testassert.Eq(t, MetadataFrom(transactionSnapshot(t, root, original.Entry.TaskID).Text, FieldSession), "devin exact-session", "confirmed session")
+
 	c = coordinatorReconcile(t, root, c)
 	testassert.False(t, c.Members[original.Entry.TaskID].AwaitingStart, "atomic session confirmation was not consumed")
 }
 
 func TestStartOriginalDamageStopsRecovery(t *testing.T) {
+	t.Parallel()
 	for _, damage := range []string{"pending", "rollback", "success", "current", "unobserved-current", "adopted-rollback"} {
 		t.Run(damage, func(t *testing.T) {
-			root := tempBoard(t)
+			root := memBoard(t)
 			original := coordinatorTodo(t, root, "damaged-start")
 			c := coordinatorClaim(t, root, original.Entry.TaskID)
 			first := startAttemptFixture(t, root, original)
@@ -593,6 +648,7 @@ func TestStartOriginalDamageStopsRecovery(t *testing.T) {
 			path := executionPath(original.Entry.TaskID, id, "pending")
 			if damage == "rollback" || damage == "adopted-rollback" {
 				testassert.NoErr(t, RollbackDocument(root, first, original.Text, "todo"))
+
 				startAttemptFixture(t, root, transactionSnapshot(t, root, original.Entry.TaskID))
 				path = executionPath(original.Entry.TaskID, id, "result")
 				if damage == "adopted-rollback" {
@@ -601,6 +657,7 @@ func TestStartOriginalDamageStopsRecovery(t *testing.T) {
 			}
 			if damage == "success" {
 				testassert.NoErr(t, ConfirmTaskStart(root, first))
+
 				path = executionPath(original.Entry.TaskID, id, "result")
 			}
 			if damage == "current" || damage == "unobserved-current" {
@@ -608,10 +665,13 @@ func TestStartOriginalDamageStopsRecovery(t *testing.T) {
 			}
 			testassert.NoErr(t, boardRemovePath(control(root, "groups", taskStartGroup, path)))
 			testassert.Err(t, testassert.ErrOf(ReconcileCoordinator(context.Background(), root, coordinatorRequest(t, root, c), nil)), "missing start original accepted")
+
 			after, err := ReadCoordinatorCheckpoint(root, c.GroupID)
 			testassert.NoErr(t, err)
+
 			m := after.Members[original.Entry.TaskID]
 			testassert.NotNil(t, m.Blocked, "damage left no reason")
+
 			m.Blocked = nil
 			if !reflect.DeepEqual(m, c.Members[original.Entry.TaskID]) {
 				t.Fatal("damage moved the mirror", err)
@@ -621,16 +681,20 @@ func TestStartOriginalDamageStopsRecovery(t *testing.T) {
 }
 
 func TestConfirmedStartCannotBeRolledBackOrSilentlyReplaced(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	original := coordinatorTodo(t, root, "confirmed-start")
 	moved := startAttemptFixture(t, root, original)
 	testassert.NoErr(t, ConfirmTaskStart(root, moved))
+
 	c := coordinatorClaim(t, root, original.Entry.TaskID)
 	c = coordinatorReconcile(t, root, c)
 	before := transactionSnapshot(t, root, original.Entry.TaskID)
 	testassert.Err(t, RollbackDocument(root, moved, original.Text, "todo"), "confirmed launcher rolled back")
+
 	after := transactionSnapshot(t, root, original.Entry.TaskID)
 	testassert.False(t, after.Text != before.Text || after.Revision != before.Revision, "rejected rollback changed task")
+
 	text, err := setMetadata(after.Text, FieldStartedAt, "2026-09-08 10:01")
 	testassert.NoErr(t, err)
 	testassert.NoErr(t, fixtureWrite(root, after.Entry, text))
@@ -638,36 +702,38 @@ func TestConfirmedStartCannotBeRolledBackOrSilentlyReplaced(t *testing.T) {
 }
 
 func TestStartRollbackProofRevokesPrematureCursorAndAllowsManualClaim(t *testing.T) {
+	t.Parallel()
 	for _, observedRollback := range []bool{true, false} {
 		t.Run(map[bool]string{true: "observed-rollback", false: "missed-rollback"}[observedRollback], func(t *testing.T) {
-			root := tempBoard(t)
+			root := memBoard(t)
 			original := coordinatorTodo(t, root, "premature")
 			c := coordinatorClaim(t, root, original.Entry.TaskID)
 			moved := startAttemptFixture(t, root, original)
 			s := transactionSnapshot(t, root, original.Entry.TaskID)
-
 			testassert.NoErr(t, WithTransaction(root, LockScope{Groups: []string{c.GroupID}}, func(tx *Transaction) error {
 				c.Members[original.Entry.TaskID] = CoordinatorMember{Revision: s.Revision, Cycle: planCycle(s), State: "working"}
 				c.Revision++
 				return putCheckpoint(tx, &c)
 			}))
 			testassert.NoErr(t, RollbackDocument(root, moved, original.Text, "todo"))
+
 			if observedRollback {
 				c = coordinatorReconcile(t, root, c)
 				testassert.True(t, c.Members[original.Entry.TaskID].AwaitingStart, "exact rollback proof did not revoke temporary binding")
 			}
 			s = transactionSnapshot(t, root, original.Entry.TaskID)
 			testassert.NoErr(t, testassert.ErrOf(MoveWithOptions(s.Entry, root, "working", MoveOptions{Owner: "codex"})))
+
 			c = coordinatorReconcile(t, root, c)
 			testassert.False(t, c.Members[original.Entry.TaskID].AwaitingStart, "explicit manual claim blocked")
 			testassert.DeepEq(t, coordinatorReconcile(t, root, c), c, "manual claim did not remain stable")
-
 		})
 	}
 }
 
 func TestStartSuccessAndRollbackHaveOneWinner(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	original := coordinatorTodo(t, root, "result-race")
 	c := coordinatorClaim(t, root, original.Entry.TaskID)
 	moved := startAttemptFixture(t, root, original)
@@ -684,6 +750,7 @@ func TestStartSuccessAndRollbackHaveOneWinner(t *testing.T) {
 		}
 	}
 	testassert.Eq(t, winners, 1, "start result winners=%d", winners)
+
 	c = coordinatorReconcile(t, root, c)
 	s := transactionSnapshot(t, root, original.Entry.TaskID)
 	testassert.Eq(t, c.Members[original.Entry.TaskID].AwaitingStart, (s.Entry.State == "todo"), "result disagrees with committed task")

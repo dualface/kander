@@ -2,7 +2,6 @@ package board
 
 import (
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -25,6 +24,7 @@ func archiveCard(t *testing.T, root, slug string) string {
 		return tx.Relocate(s.Entry.TaskID, "working")
 	})
 	testassert.NoErr(t, err)
+
 	return s.Entry.TaskID
 }
 func archiveInput(ids []string, run, role string) ReviewInput {
@@ -40,62 +40,74 @@ func finalizedRun(t *testing.T, root string, input ReviewInput) ReviewRun {
 	t.Helper()
 	run, fresh, err := PrepareReviewRun(root, input, archiveRequirements(), nil, archiveOriginals(), "test")
 	testassert.False(t, err != nil || !fresh, "prepare %v %v", fresh, err)
+
 	run.LaunchStatus = "started"
 	run.ExecutionStatus = "ok"
 	run.ExitCode = 0
 	run, err = FinalizeReviewRun(root, run, []byte("PASS\n"))
 	testassert.NoErr(t, err)
+
 	return run
 }
 func publishRun(t *testing.T, root, id string) ReviewRun {
 	t.Helper()
 	run, failures, err := PublishReviewRun(root, id)
 	testassert.False(t, err != nil || len(failures) > 0, "publish %v %v", err, failures)
+
 	return run
 }
 func TestReviewPublishFollowsMoveAndPreservesConcurrentBody(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	id := archiveCard(t, root, "archive-move")
 	run := finalizedRun(t, root, archiveInput([]string{id}, "pm-run", "PMQA"))
 	s := transactionSnapshot(t, root, id)
 	testassert.NoErr(t, testassert.ErrOf(MoveEntry(s.Entry, root, "review")))
+
 	s = transactionSnapshot(t, root, id)
 	updateSnapshot(t, root, s, s.Text+"\n## NOTE\n\n执行端新记录\n")
 	publishRun(t, root, run.RunID)
 	s = transactionSnapshot(t, root, id)
 	testassert.False(t, !strings.Contains(s.Text, "执行端新记录") || s.Entry.State != "review", s.Text)
-	if _, err := os.Stat(filepath.Join(root, "working", id)); !os.IsNotExist(err) {
-		t.Fatal("old card recreated")
-	}
+
+	requireNotExist(t, filepath.Join(root, "working", id, "spec.md"), "old card recreated")
 	testassert.NoErr(t, ReviewPublicationComplete(root, run.RunID))
+
 	problems, err := CheckReviewEvidence(root, []string{id})
 	testassert.False(t, err != nil || len(problems) > 0, "%v %v", problems, err)
+
 	indexes, err := ParseReviewIndexes(s.Text)
 	testassert.False(t, err != nil || len(indexes) != 1, "%v %v", indexes, err)
 }
 func TestReviewRunIdentityAndFrozenLanguage(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	id := archiveCard(t, root, "archive-identity")
 	input := archiveInput([]string{id, id}, "stable-run", "PMQA")
 	run := finalizedRun(t, root, input)
 	publishRun(t, root, run.RunID)
 	testassert.Eq(t, run.ReportLanguage, "zh-CN", run.ReportLanguage)
+
 	input.ReportLanguage = "ja"
 	retry, fresh, err := PrepareReviewRun(root, input, nil, nil, archiveOriginals(), "changed-version")
 	testassert.False(t, err != nil || fresh || retry.ReportLanguage != "zh-CN", "%v %v %+v", fresh, err, retry)
+
 	input.Commit = strings.Repeat("c", 40)
 	testassert.Err(t, testassert.ErrOf3(PrepareReviewRun(root, input, nil, nil, archiveOriginals(), "test")), "different target reused ID")
+
 	input.Commit = run.Commit
 	changed := archiveOriginals()
 	changed["task-context.md"] = []byte("changed")
 	testassert.Err(t, testassert.ErrOf3(PrepareReviewRun(root, input, nil, nil, changed, "test")), "different bytes reused ID")
+
 	publishRun(t, root, run.RunID)
 	s := transactionSnapshot(t, root, id)
 	indexes, _ := ParseReviewIndexes(s.Text)
 	testassert.Eq(t, len(indexes), 1, indexes)
 }
 func TestReviewParallelRolesAndSameRunPublication(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	id := archiveCard(t, root, "archive-parallel")
 	pm := finalizedRun(t, root, archiveInput([]string{id}, "pm", "PMQA"))
 	qa := finalizedRun(t, root, archiveInput([]string{id}, "qa", "PMQA"))
@@ -124,7 +136,8 @@ func TestReviewParallelRolesAndSameRunPublication(t *testing.T) {
 	testassert.False(t, err != nil || len(indexes) != 2, "%v %v", indexes, err)
 }
 func TestReviewBatchCASAndExplicitPredecessor(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	id := archiveCard(t, root, "archive-lineage")
 	original := archiveInput([]string{id}, "first", "PMQA")
 	run := finalizedRun(t, root, original)
@@ -136,29 +149,36 @@ func TestReviewBatchCASAndExplicitPredecessor(t *testing.T) {
 	next.PreviousRunID = run.RunID
 	advance := &ReviewAdvance{PreviousTarget: original.Commit, Target: next.Commit, Reason: "member fix", Deliveries: map[string]string{next.Commit: id}}
 	testassert.Err(t, testassert.ErrOf3(PrepareReviewRun(root, next, nil, nil, archiveOriginals(), "test")), "advance without CAS")
+
 	next.PreviousRunID = "missing"
 	testassert.Err(t, testassert.ErrOf3(PrepareReviewRun(root, next, nil, advance, archiveOriginals(), "test")), "missing predecessor")
+
 	next.PreviousRunID = run.RunID
 	fixed, _, err := PrepareReviewRun(root, next, nil, advance, archiveOriginals(), "test")
 	testassert.NoErr(t, err)
+
 	fixed.ExecutionStatus = "ok"
 	fixed.LaunchStatus = "started"
 	fixed, err = FinalizeReviewRun(root, fixed, []byte("PASS"))
 	testassert.NoErr(t, err)
+
 	publishRun(t, root, fixed.RunID)
 	problems, err := CheckReviewEvidence(root, []string{id})
 	testassert.False(t, err != nil || len(problems) > 0, "%v %v", problems, err)
+
 	third := next
 	third.RunID = "third"
 	third.Commit = strings.Repeat("d", 40)
 	testassert.Err(t, testassert.ErrOf3(PrepareReviewRun(root, third, nil, advance, archiveOriginals(), "test")), "stale CAS")
+
 	s := transactionSnapshot(t, root, id)
-	testassert.NoErr(t, boardWriteFile(filepath.Join(s.Entry.Path, "reviews", run.RunID, "report.md"), []byte("tampered prior report"), 0600))
+	testassert.NoErr(t, boardWriteFile(filepath.Join(root, s.Entry.Path, "reviews", run.RunID, "report.md"), []byte("tampered prior report"), 0600))
 	testassert.Err(t, ReviewPublicationComplete(root, fixed.RunID), "tampered predecessor accepted")
 }
 
 func TestEmptyForeignCommitsRetryPublishesInterruptedRun(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	id := archiveCard(t, root, "empty-foreign-commits")
 	first := finalizedRun(t, root, archiveInput([]string{id}, "first", "PMQA"))
 	publishRun(t, root, first.RunID)
@@ -168,27 +188,28 @@ func TestEmptyForeignCommitsRetryPublishesInterruptedRun(t *testing.T) {
 	input.Commit = strings.Repeat("c", 40)
 	input.ReviewedCommit = first.Commit
 	input.PreviousRunID = first.RunID
-	advance := &ReviewAdvance{
-		PreviousTarget: first.Commit,
-		Target:         input.Commit,
-		Reason:         "member fix",
-		Deliveries:     map[string]string{input.Commit: id},
-	}
+	advance := &ReviewAdvance{PreviousTarget: first.Commit, Target: input.Commit, Reason: "member fix", Deliveries: map[string]string{input.Commit: id}}
+
 	prepared, fresh, err := PrepareReviewRun(root, input, nil, advance, archiveOriginals(), "test")
 	testassert.False(t, err != nil || !fresh, "prepare: fresh=%v err=%v", fresh, err)
+
 	advance.ForeignCommits = map[string]string{}
 	changed := *advance
 	changed.Reason = "different fix"
 	testassert.ErrContains(t, testassert.ErrOf3(PrepareReviewRun(root, input, nil, &changed, archiveOriginals(), "test")), "input conflict", "changed input accepted")
+
 	retry, fresh, err := PrepareReviewRun(root, input, nil, advance, archiveOriginals(), "test")
 	testassert.False(t, err != nil || fresh || !reflect.DeepEqual(prepared.ReviewInput, retry.ReviewInput), "retry: fresh=%v err=%v", fresh, err)
+
 	retry.ExecutionStatus = "interrupted"
 	retry.ExitCode = 2
 	retry.FailureReason = "reviewer completion unconfirmed"
 	retry, err = FinalizeReviewRun(root, retry, nil)
 	testassert.NoErr(t, err)
+
 	publishRun(t, root, retry.RunID)
 	testassert.NoErr(t, ReviewPublicationComplete(root, retry.RunID))
+
 	if problems, err := CheckReviewEvidence(root, []string{id}); err != nil || len(problems) != 0 {
 		t.Fatalf("recovered run invalid: problems=%v err=%v", problems, err)
 	}
@@ -196,52 +217,60 @@ func TestEmptyForeignCommitsRetryPublishesInterruptedRun(t *testing.T) {
 	input.RunID = "new-review"
 	next, fresh, err := PrepareReviewRun(root, input, nil, nil, archiveOriginals(), "test")
 	testassert.False(t, err != nil || !fresh, "next run: fresh=%v err=%v", fresh, err)
+
 	next.LaunchStatus = "started"
 	next.ExecutionStatus = "ok"
 	next, err = FinalizeReviewRun(root, next, []byte("PASS\n"))
 	testassert.NoErr(t, err)
+
 	publishRun(t, root, next.RunID)
 	testassert.NoErr(t, ReviewPublicationComplete(root, next.RunID))
 }
 
 func TestReviewAdvanceAttributionValidation(t *testing.T) {
+	t.Parallel()
 	taskID := "20260907-archive-test-task"
 	delivery := strings.Repeat("a", 40)
 	foreign := strings.Repeat("b", 40)
-	valid := ReviewAdvance{
-		Deliveries:     map[string]string{delivery: taskID},
-		ForeignCommits: map[string]string{foreign: "concurrent delivery outside this batch"},
-	}
+	valid := ReviewAdvance{Deliveries: map[string]string{delivery: taskID}, ForeignCommits: map[string]string{foreign: "concurrent delivery outside this batch"}}
 	testassert.NoErr(t, validateReviewAdvanceAttribution(valid, []string{taskID}))
+
 	valid.ForeignCommits[delivery] = "duplicate"
 	testassert.ErrContains(t, validateReviewAdvanceAttribution(valid, []string{taskID}), "duplicate advance attribution", "duplicate attribution accepted")
+
 	delete(valid.ForeignCommits, delivery)
 	valid.ForeignCommits[foreign] = "\u0085\u00a0\u2003\u202f\u3000"
 	testassert.ErrContains(t, validateReviewAdvanceAttribution(valid, []string{taskID}), "invalid foreign commit attribution", "empty foreign reason accepted")
 }
 
 func TestReviewCheckDetectsTamperingAndIncompleteIntent(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	id := archiveCard(t, root, "archive-check")
 	input := archiveInput([]string{id}, "check-run", "PMQA")
 	run, _, err := PrepareReviewRun(root, input, archiveRequirements(), nil, archiveOriginals(), "test")
 	testassert.NoErr(t, err)
+
 	problems, err := CheckReviewEvidence(root, []string{id})
 	testassert.False(t, err != nil || len(problems) == 0, "%v %v", problems, err)
+
 	run.ExecutionStatus = "interrupted"
 	run.ExitCode = 2
 	run.FailureReason = "gate crashed"
 	run, err = FinalizeReviewRun(root, run, nil)
 	testassert.NoErr(t, err)
+
 	publishRun(t, root, run.RunID)
 	s := transactionSnapshot(t, root, id)
-	p := filepath.Join(s.Entry.Path, "reviews", run.RunID, "task-context.md")
+	p := filepath.Join(root, s.Entry.Path, "reviews", run.RunID, "task-context.md")
 	testassert.NoErr(t, boardWriteFile(p, []byte("tampered"), 0600))
+
 	problems, err = CheckReviewEvidence(root, []string{id})
 	testassert.False(t, err != nil || len(problems) == 0, "%v %v", problems, err)
 	testassert.Err(t, ReviewPublicationComplete(root, run.RunID), "tampered archive accepted")
 }
 func TestReviewIndexBeforeOtherSections(t *testing.T) {
+	t.Parallel()
 	text := "# card\n\n## REVIEWS\n\n## SUMMARY\n\nretain\n"
 	for _, id := range []string{"a", "b"} {
 		b, _ := json.Marshal(ReviewIndex{RunID: id, BatchID: "batch", Role: "PMQA"})
@@ -254,7 +283,8 @@ func TestReviewIndexBeforeOtherSections(t *testing.T) {
 }
 
 func TestReviewPublishRacesMoveAndControlledUpdate(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	id := archiveCard(t, root, "race-move-update")
 	finalizedRun(t, root, archiveInput([]string{id}, "race-pm", "PMQA"))
 	finalizedRun(t, root, archiveInput([]string{id}, "race-qa", "PMQA"))
@@ -323,13 +353,13 @@ func TestReviewPublishRacesMoveAndControlledUpdate(t *testing.T) {
 	s := transactionSnapshot(t, root, id)
 	indexes, err := ParseReviewIndexes(s.Text)
 	testassert.False(t, err != nil || len(indexes) != 2 || s.Entry.State != "review" || !strings.Contains(s.Text, "new owner record"), "%+v %v %s", indexes, err, s.Text)
-	if _, err = os.Stat(filepath.Join(root, "working", id)); !os.IsNotExist(err) {
-		t.Fatal("old root exists")
-	}
+
+	requireNotExist(t, filepath.Join(root, "working", id, "spec.md"), "old root exists")
 }
 
 func TestReviewRefusesChangedMembershipLanguageAndRequirements(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	a := archiveCard(t, root, "binding-a")
 	b := archiveCard(t, root, "binding-b")
 	original := archiveInput([]string{a, b}, "binding", "PMQA")
@@ -339,33 +369,40 @@ func TestReviewRefusesChangedMembershipLanguageAndRequirements(t *testing.T) {
 	changed.RunID = "wrong-members"
 	changed.TaskIDs = []string{a}
 	testassert.Err(t, testassert.ErrOf3(PrepareReviewRun(root, changed, nil, nil, archiveOriginals(), "test")), "changed batch membership")
+
 	changed = original
 	changed.RunID = "wrong-requirements"
 	requirements := archiveRequirements()
 	requirements["Security"] = "N/A: changed"
 	testassert.Err(t, testassert.ErrOf3(PrepareReviewRun(root, changed, requirements, nil, archiveOriginals(), "test")), "changed requirements")
+
 	s := transactionSnapshot(t, root, a)
 	testassert.NoErr(t, WithTransaction(root, LockScope{Tasks: []string{a}}, func(tx *Transaction) error {
 		return tx.Put(a, "spec.md", strings.Replace(s.Text, "- LANGUAGE: zh-CN", "- LANGUAGE: ja", 1))
 	}))
+
 	changed = original
 	changed.RunID = "wrong-language"
 	testassert.Err(t, testassert.ErrOf3(PrepareReviewRun(root, changed, nil, nil, archiveOriginals(), "test")), "mixed language")
+
 	problems, err := CheckReviewEvidence(root, []string{a})
 	testassert.False(t, err != nil || len(problems) == 0, "%v %v", problems, err)
 }
 
 func TestReviewBatchFreezesFallbackAcrossLaterRoles(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	id := archiveCard(t, root, "missing-language")
 	s := transactionSnapshot(t, root, id)
 	testassert.NoErr(t, WithTransaction(root, LockScope{Tasks: []string{id}}, func(tx *Transaction) error {
 		return tx.Put(id, "spec.md", strings.Replace(s.Text, "- LANGUAGE: zh-CN\n", "", 1))
 	}))
+
 	first := archiveInput([]string{id}, "fallback-pm", "PMQA")
 	run := finalizedRun(t, root, first)
 	publishRun(t, root, run.RunID)
 	testassert.Eq(t, run.ReportLanguage, "en", run.ReportLanguage)
+
 	next := archiveInput([]string{id}, "fallback-qa", "PMQA")
 	next.ReportLanguage = "ja"
 	run, _, err := PrepareReviewRun(root, next, nil, nil, archiveOriginals(), "test")

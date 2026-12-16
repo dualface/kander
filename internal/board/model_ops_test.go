@@ -17,23 +17,17 @@ const (
 	modelOwingOp  = "F.doneOwing"
 )
 
-// modelOp is one supported command or launcher step. cli names the command a
-// failure report points at. A shared op runs once per state; any other op runs
-// once per member. guard reads the facts of the state; apply runs on a private
-// copy, and an error means the command refused and the copy is discarded.
 type modelOp struct {
 	name     string
 	cli      string
 	shared   bool
-	abandons bool     // an archive or a trash gives the card up; it is never a way out
-	seedOnly bool     // a state only an old binary reaches; a seed may start there
-	narrows  []string // the only operations the search tries after this one
+	abandons bool
+	seedOnly bool
+	narrows  []string
 	guard    func(f *modelFacts, i int) bool
 	apply    func(w *modelWorld, m *modelMember, f *modelFacts) error
 }
 
-// modelAfterAbandon limits the search behind an archive or a trash. Every dead
-// end of a terminal member shows at the next tail or reconcile.
 var modelAfterAbandon = []string{modelTailOp, "C.reconcile", "T.archive", "T.trash", "R.withdraw", "H.recover"}
 
 func modelInState(states ...string) func(*modelFacts, int) bool {
@@ -52,10 +46,6 @@ func modelLive(f *modelFacts, i int) bool {
 	return m.executor || m.self
 }
 
-// modelLauncherFail is launchAgent's fail() and settleFailedLaunch: the launcher
-// judges first. A superseded launcher touches nothing. Evidence keeps the executor
-// and ends the attempt as unresolved. Without evidence the container closes and
-// the todo text comes back through the launcher's cursor.
 func modelLauncherFail(w *modelWorld, m *modelMember, cause string) error {
 	s, err := w.snapshot(m)
 	if err != nil {
@@ -89,13 +79,10 @@ func modelUnresolve(w *modelWorld, m *modelMember, entry Entry, cause string) er
 	return nil
 }
 
-// modelUnfinished reports a start attempt no launcher is left to finish.
 func modelUnfinished(f *modelFacts, i int) bool {
 	return f.world.members[i].launcher == nil && f.attempts[i].StartUnfinished()
 }
 
-// adoptable reports what kander resume --adopt accepts: a stopped executor reads
-// stopped and an unconfirmed one unknown, and both leave only a takeover.
 func (m *modelMember) adoptable() bool { return m.executor && !m.unproven }
 
 func modelAdopt(w *modelWorld, m *modelMember) error {
@@ -394,7 +381,6 @@ func modelLifecycleOps() []modelOp {
 	}
 }
 
-// modelRegroup moves the card to another group.
 func modelRegroup(w *modelWorld, m *modelMember, s Snapshot) error {
 	text, err := setMetadata(s.Text, FieldTaskGroup, "20261030-model-other-group")
 	if err != nil {
@@ -536,7 +522,6 @@ func (w *modelWorld) dispatchInput(m *modelMember, kind, base string) DispatchIn
 	return DispatchInput{ID: w.nextID("dispatch"), TaskID: m.id, Kind: kind, Message: "model dispatch", Base: base, CreatedAt: created, ConfirmBy: confirm}
 }
 
-// fixTarget finds the newest finding assigned to task in an open batch.
 func (r modelReviewFacts) fixTarget(task string) (modelBatchFacts, modelRunFacts, bool) {
 	for _, b := range r.batches {
 		if b.closed {
@@ -630,8 +615,6 @@ func (w *modelWorld) completeDispatch(m *modelMember, d *Dispatch) error {
 	return err
 }
 
-// plainDone completes an unbound card its owner holds: a single card, or a member
-// of a self-executed group.
 func (w *modelWorld) plainDone(m *modelMember) error {
 	if err := w.settleReview(m); err != nil {
 		return err
@@ -647,14 +630,13 @@ func (w *modelWorld) plainDone(m *modelMember) error {
 	return err
 }
 
-// nextRoundInput is the orchestrator's next dispatch for a card in review: a fix
-// round while the card owes a finding, otherwise wrap-up over a settled plan.
 func (w *modelWorld) nextRoundInput(m *modelMember) (DispatchInput, error) {
 	review, err := w.readReview()
 	if err != nil {
 		return DispatchInput{}, err
 	}
 	if b, ok := review.openFor(m.id); ok {
+		assignedAny := false
 		for _, r := range b.runs {
 			if r.assigned != nil {
 				continue
@@ -662,9 +644,12 @@ func (w *modelWorld) nextRoundInput(m *modelMember) (DispatchInput, error) {
 			if err := w.assign(r, b.id, m.id); err != nil {
 				return DispatchInput{}, err
 			}
+			assignedAny = true
 		}
-		if review, err = w.readReview(); err != nil {
-			return DispatchInput{}, err
+		if assignedAny {
+			if review, err = w.readReview(); err != nil {
+				return DispatchInput{}, err
+			}
 		}
 	}
 	if _, _, owes := review.fixTarget(m.id); owes {
@@ -688,49 +673,83 @@ func (w *modelWorld) writeSummary(m *modelMember) error {
 	return UpdateDocument(w.root, m.id, UpdateOptions{Document: "spec.md", Text: text, ExpectedRevision: s.Revision, Authorization: authFrom(s.Text)})
 }
 
-// modelRecoverable reports a blocked member a reset can take: the liveness probe
-// refuses a confirmed executor, and a reset refuses a binding and a start that has
-// not ended. A finished member has none of them.
 func modelRecoverable(f *modelFacts, i int) bool {
 	state := f.cards[i].Entry.State
 	live := state == "working" || state == "review"
 	return f.blocked(i) && (!live || f.bound[i] == nil && f.attempts[i].Status != ExecutionPending && !f.world.members[i].adoptable())
 }
 
-// unblock ends the block of a member. Most blocks end with the next reconcile.
-// One that stays takes the steps a user decides: stop the executor, end the
-// binding, recover.
+func (w *modelWorld) memberAttempt(m *modelMember) (ExecutionRecord, error) {
+	var rec ExecutionRecord
+	err := testStoreRead(w.root, func(r *ReadTx) error {
+		return r.runBoardReadTx(func(tx *Transaction) error {
+			var e error
+			rec, _, e = readExecutionRecord(tx, m.id)
+			return e
+		})
+	})
+	return rec, modelInfra(err)
+}
+
+func (w *modelWorld) memberLedger(s Snapshot) (executionLedger, error) {
+	var l executionLedger
+	err := testStoreRead(w.root, func(r *ReadTx) error {
+		return r.runBoardReadTx(func(tx *Transaction) error {
+			var e error
+			l, e = readExecutionLedger(tx, s)
+			return e
+		})
+	})
+	return l, modelInfra(err)
+}
+
 func (w *modelWorld) unblock(m *modelMember) error {
-	f, err := w.read()
-	if err != nil || !f.blocked(f.index(m)) {
+	if !w.group {
+		return nil
+	}
+	ckpt, err := w.checkpoint()
+	if err != nil || ckpt == nil || ckpt.Members[m.id].Blocked == nil {
 		return err
 	}
 	if err = w.reconcile(); err != nil {
 		return err
 	}
-	if f, err = w.read(); err != nil || !f.blocked(f.index(m)) {
+	ckpt, err = w.checkpoint()
+	if err != nil || ckpt == nil || ckpt.Members[m.id].Blocked == nil {
 		return err
 	}
-	i := f.index(m)
-	if d := f.bound[i]; d != nil && !modelTerminal(f.cards[i].Entry.State) {
-		if d.State == DispatchCompleted {
-			err = SettleDispatch(w.root, m.id, d.Input.ID, d.Revision)
-		} else {
-			err = EndDispatch(w.root, m.id, d.Input.ID, d.Revision, DispatchCancelled, "model", "model-decision")
+	s, err := w.snapshot(m)
+	if err != nil {
+		return err
+	}
+	if !modelTerminal(s.Entry.State) {
+		if a := authFrom(s.Text); a.DispatchID != "" {
+			d, err := ReadDispatch(w.root, m.id, a.DispatchID)
+			if err != nil {
+				return modelInfra(err)
+			}
+			if d.State == DispatchCompleted {
+				err = SettleDispatch(w.root, m.id, d.Input.ID, d.Revision)
+			} else {
+				err = EndDispatch(w.root, m.id, d.Input.ID, d.Revision, DispatchCancelled, "model", "model-decision")
+			}
+			if err != nil {
+				return err
+			}
 		}
+		attempt, err := w.memberAttempt(m)
 		if err != nil {
 			return err
 		}
-	}
-	if !modelTerminal(f.cards[i].Entry.State) && f.attempts[i].Status == ExecutionPending {
-		if err = modelTakeover(w, m); err != nil {
-			return err
+		if attempt.Status == ExecutionPending {
+			if err = modelTakeover(w, m); err != nil {
+				return err
+			}
 		}
 	}
 	return w.recoverMember(m)
 }
 
-// recoverMember is the request a user decides on. No executor runs after it.
 func (w *modelWorld) recoverMember(m *modelMember) error {
 	c, err := w.checkpoint()
 	if err != nil {
@@ -751,12 +770,11 @@ func (w *modelWorld) recoverMember(m *modelMember) error {
 	return nil
 }
 
-// planOf reads the plan of a member from the plans the model created.
 func (w *modelWorld) planOf(id string) (ReviewPlan, bool, error) {
 	for _, name := range w.plans {
 		p, err := ReadReviewPlan(w.root, name)
 		if err != nil {
-			continue // removed by archive cleanup
+			continue
 		}
 		if containsID(p.TaskIDs, id) {
 			return p, true, nil
@@ -773,9 +791,6 @@ func modelBatchIDs(batches []ReviewPlanBatch) []string {
 	return ids
 }
 
-// oweRecovery is the debt of a reset. A member with no plan owes it under any plan
-// that follows. A member with a plan owes it when that plan required a role, now or
-// in a dropped batch of this member, and a later reset moves an earlier debt on.
 func (w *modelWorld) oweRecovery(m *modelMember) error {
 	p, planned, err := w.planOf(m.id)
 	if err != nil {
@@ -793,10 +808,6 @@ func (w *modelWorld) oweRecovery(m *modelMember) error {
 	return nil
 }
 
-// doneOwing tries to complete a card the history says owes a review. Everything
-// else the gate reads may be open as well, so a refusal counts only when it names
-// the debt: a gate that stopped asking refuses for another reason, or passes and
-// fails I11. A rebind comes first, because the gate lists nothing before it.
 func (w *modelWorld) doneOwing(m *modelMember, owed []string) error {
 	p, err := ReviewTaskProgress(w.root, m.id)
 	if err != nil {
@@ -825,19 +836,15 @@ func (w *modelWorld) doneOwing(m *modelMember, owed []string) error {
 	return err
 }
 
-// oldReclaim writes what a reclaim of an old binary left: new move metadata and a
-// new column on the card, with no handoff and no link on the chain. On a card with
-// no stored link this is the shape the synthesized prefix must read.
 func (w *modelWorld) oldReclaim(m *modelMember) error {
 	s, err := w.snapshot(m)
 	if err != nil {
 		return err
 	}
-	f, err := w.read()
+	l, err := w.memberLedger(s)
 	if err != nil {
 		return err
 	}
-	l := f.ledgers[f.index(m)]
 	if err = writeOldReclaim(w.root, s, modelTaker); err != nil {
 		return modelInfra(err)
 	}
@@ -846,14 +853,11 @@ func (w *modelWorld) oldReclaim(m *modelMember) error {
 	return nil
 }
 
-// modelLegacyRunning reports a running card with no stored ledger link.
 func modelLegacyRunning(f *modelFacts, i int) bool {
 	state, l := f.cards[i].Entry.State, f.ledgers[i]
 	return (state == "working" || state == "review") && l.end() > 0 && l.synthesized == len(l.chain) && l.current.Status == ExecutionRunning
 }
 
-// oldStart writes what a start of 1.0.0 left: the card metadata and a succeeded
-// schema 1 attempt.
 func (w *modelWorld) oldStart(m *modelMember) error {
 	s, err := w.snapshot(m)
 	if err != nil {
@@ -892,11 +896,6 @@ func (w *modelWorld) firstWrite(m *modelMember, write func(Snapshot) error) erro
 	return write(s)
 }
 
-// finishMember is the completion tail of one card: claim an unstarted card, let
-// a running launcher confirm, take over a card with no live owner, then deliver.
-// A single card ends with a plain move done; a member goes through review and a
-// wrap-up dispatch. The tail uses ordinary commands only. A state it cannot
-// finish is left to the exit search, which puts other operations in front of it.
 func (w *modelWorld) finishMember(m *modelMember) error {
 	if err := w.settleStray(); err != nil {
 		return err
@@ -912,18 +911,18 @@ func (w *modelWorld) finishMember(m *modelMember) error {
 		if m.launcher != nil && !modelTerminal(s.Entry.State) {
 			entry := w.launcherEntry(m, s)
 			m.launcher = nil
-			// A launcher a takeover overtook ends here; the new execution goes on.
+
 			if err := ConfirmTaskStart(w.root, entry); err != nil && !errors.Is(err, ErrExecutionSuperseded) {
 				m.stranded = "confirm-binding"
 			}
 			continue
 		}
-		if !modelTerminal(s.Entry.State) {
-			f, err := w.read()
+		if !modelTerminal(s.Entry.State) && m.launcher == nil {
+			attempt, err := w.memberAttempt(m)
 			if err != nil {
 				return err
 			}
-			if modelUnfinished(f, f.index(m)) {
+			if attempt.StartUnfinished() {
 				if m.adoptable() {
 					err = modelAdopt(w, m)
 				} else {
@@ -980,7 +979,7 @@ func (w *modelWorld) finishMember(m *modelMember) error {
 			var in DispatchInput
 			if err = w.startGroupTodoSiblings(m); err == nil {
 				if in, err = w.nextRoundInput(m); err == nil {
-					// A rebind for the plan ended the block of a member on it.
+
 					if err = w.reconcile(); err == nil {
 						_, err = PrepareDispatch(w.root, in)
 					}

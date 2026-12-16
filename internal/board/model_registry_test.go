@@ -7,7 +7,6 @@ import (
 	"strings"
 )
 
-// modelInvariant is one row of the invariant table. Every row is enabled.
 type modelInvariant struct {
 	id         string
 	definition string
@@ -29,8 +28,6 @@ var modelInvariants = []modelInvariant{
 	{id: "I12", check: modelCheckI12, definition: "A card that 1.0.0 reclaimed with no handoff and no stored link stays on its chain: its current record has the cycle of the card and no reconcile blocks it for that reclaim. The world records the reclaim where it runs, so the check does not read the mark it proves."},
 }
 
-// modelCheckEach runs check for every member, and hands it the same member of the
-// state before, or nil for the first state of a search.
 func modelCheckEach(before, after *modelFacts, check func(i int, old *modelMemberFacts, now modelMemberFacts) error) error {
 	for i := range after.world.members {
 		var old *modelMemberFacts
@@ -85,7 +82,7 @@ func modelCheckI3(before, after *modelFacts) error {
 		if was != now && m.ledger.end() <= old.ledger.end() {
 			return fmt.Errorf("execution fields changed from %v to %v with no transition", was, now)
 		}
-		// A card an old binary changed stays off its chain until a recovery.
+
 		if old.ledger.assertCard(old.card) != nil {
 			return nil
 		}
@@ -169,8 +166,7 @@ func modelCheckI9(_, after *modelFacts) error {
 				return fmt.Errorf("recovery %s has mode %q", r.RecoveryID, r.Mode)
 			}
 		}
-		// A blocked mirror stays where the last good reconcile left it. A confirmed
-		// one names the card, and the checks above bound it to its record.
+
 		if c.Blocked != nil || c.Confirmed != nil {
 			return nil
 		}
@@ -206,7 +202,7 @@ func modelCheckI7(before, after *modelFacts) error {
 }
 
 func modelCheckI6(_, after *modelFacts) error {
-	// An old binary left the stray run; only a resolution clears it.
+
 	if len(after.review.foreign) > 0 && after.world.stray == "" {
 		return fmt.Errorf("runs outside the plan: %v", after.review.foreign)
 	}
@@ -246,7 +242,7 @@ func modelCheckI8(before, after *modelFacts) error {
 				return fmt.Errorf("%s: move %s to %s: exclusion record %v, want %v", m.label, was, now, after.excluded[i], wants)
 			}
 		}
-		// A copy can only disappear, with the archive cleanup.
+
 		if (before.excluded[i] || was == "archived") && after.copies[i] != "" && after.copies[i] != before.copies[i] {
 			return fmt.Errorf("%s: a plan write reached a member that left", m.label)
 		}
@@ -265,8 +261,6 @@ func modelCheckI8(before, after *modelFacts) error {
 	return nil
 }
 
-// modelCheckI10 reads the records itself and shares no check with the done gate, so
-// it still fails when the gate stops asking.
 func modelCheckI10(before, after *modelFacts) error {
 	if before == nil {
 		return nil
@@ -279,8 +273,6 @@ func modelCheckI10(before, after *modelFacts) error {
 	})
 }
 
-// modelCheckI11 reads only the history, so it still fails when a change stops writing
-// the record the gate and I10 read.
 func modelCheckI11(before, after *modelFacts) error {
 	if before == nil {
 		return nil
@@ -293,8 +285,6 @@ func modelCheckI11(before, after *modelFacts) error {
 	})
 }
 
-// modelCheckI12 ends at the first stored link: from there on a later old reclaim
-// or a recovery is a change this invariant says nothing about.
 func modelCheckI12(_, after *modelFacts) error {
 	return modelCheckEach(nil, after, func(i int, _ *modelMemberFacts, m modelMemberFacts) error {
 		if !after.world.members[i].oldReclaimed || !m.chained() || m.ledger.synthesized < len(m.ledger.chain) {
@@ -369,7 +359,6 @@ func modelReviewPaid(w *modelWorld, s Snapshot) error {
 	})
 }
 
-// modelCheckInvariants runs every enabled invariant over one transition.
 func modelCheckInvariants(before, after *modelFacts, op string) []string {
 	var violations []string
 	for _, inv := range modelInvariants {
@@ -383,29 +372,24 @@ func modelCheckInvariants(before, after *modelFacts, op string) []string {
 	return violations
 }
 
-// modelEvidenceClass says how the test knows a listed dead end still exists.
 type modelEvidenceClass string
 
 const (
-	modelReached  modelEvidenceClass = "model"    // the search reaches it
-	modelDirected modelEvidenceClass = "directed" // a directed test reproduces it
-	modelOutside  modelEvidenceClass = "outside"  // neither reproduces it
+	modelReached  modelEvidenceClass = "model"
+	modelDirected modelEvidenceClass = "directed"
+	modelOutside  modelEvidenceClass = "outside"
 )
 
 type modelDeadEnd struct {
 	id     string
 	owner  string
 	class  modelEvidenceClass
-	proof  string // the directed test, or the reason the dead end stays outside
+	proof  string
 	covers func(modelDiagnosis) bool
 }
 
-// modelDeadEnds is the allow list. Order matters: a state can show two causes,
-// and the first row that covers it names it. Each repair card removes its rows
-// and adds its transition to the operations.
 var modelDeadEnds = []modelDeadEnd{}
 
-// modelClassify names the dead end that covers a state, or "" for an unlisted one.
 func modelClassify(list []modelDeadEnd, d modelDiagnosis) string {
 	for _, entry := range list {
 		if entry.covers != nil && entry.covers(d) {

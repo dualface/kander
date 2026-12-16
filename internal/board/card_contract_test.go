@@ -1,7 +1,6 @@
 package board
 
 import (
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -35,14 +34,17 @@ func tryUpdate(root string, s Snapshot, text string) error {
 }
 
 func TestAcceptanceTicksAllowedWhileWorking(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	s := tickTodoCard(t, root, "tick-working")
 	working := mustMove(t, root, s.Entry, "working", MoveOptions{Owner: "codex"})
 	s = transactionSnapshot(t, root, working.TaskID)
 	testassert.NoErr(t, tryUpdate(root, s, tickFirst(s.Text)))
+
 	s = transactionSnapshot(t, root, working.TaskID)
 	testassert.False(t, !strings.Contains(s.Text, "- [x] 第一条") || strings.Contains(s.Text, "CONTRACT_DECISIONS"), "tick not published or recorded as a contract decision")
 	testassert.NoErr(t, tryUpdate(root, s, strings.Replace(s.Text, "- [x] 第一条", "- [ ] 第一条", 1)), "untick rejected")
+
 	s = transactionSnapshot(t, root, working.TaskID)
 	rejected := map[string]string{
 		"uppercase":   strings.Replace(s.Text, "- [ ] 第一条", "- [X] 第一条", 1),
@@ -54,23 +56,27 @@ func TestAcceptanceTicksAllowedWhileWorking(t *testing.T) {
 	}
 	for label, text := range rejected {
 		testassert.NotEq(t, text, s.Text, "%s: fixture did not change the card", label)
+
 		requireBoardCode(t, tryUpdate(root, s, text), "board.transaction_decision_required", label)
 	}
 }
 
 func TestAcceptanceTicksAllowedInReview(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	s := tickTodoCard(t, root, "tick-review")
 	working := mustMove(t, root, s.Entry, "working", MoveOptions{Owner: "codex"})
 	review := mustMoveEntry(t, root, working, "review")
 	s = transactionSnapshot(t, root, review.TaskID)
 	testassert.NoErr(t, tryUpdate(root, s, tickFirst(s.Text)))
+
 	s = transactionSnapshot(t, root, review.TaskID)
 	testassert.False(t, !strings.Contains(s.Text, "- [x] 第一条") || strings.Contains(s.Text, "CONTRACT_DECISIONS"), "tick not published or recorded as a contract decision")
 }
 
 func TestAcceptanceTicksFrozenOutsideExecution(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	s := tickTodoCard(t, root, "tick-todo")
 	requireBoardCode(t, tryUpdate(root, s, tickFirst(s.Text)), "board.transaction_decision_required", "todo")
 
@@ -90,6 +96,7 @@ func TestAcceptanceTicksFrozenOutsideExecution(t *testing.T) {
 }
 
 func TestPersonFieldValidation(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, value, want string
 		invalid           bool
@@ -113,11 +120,13 @@ func TestPersonFieldValidation(t *testing.T) {
 }
 
 func TestAssignmentPreservesOtherBytes(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	s := transactionCard(t, root, "assignment-crlf", false)
 	before := strings.Replace(s.Text, "- ASSIGNEE:\n", "- ASSIGNEE:\r\n", 1) + "\n- ASSIGNEE: body text, not metadata\n"
 	mustPutSpec(t, root, s.Entry.TaskID, before)
 	testassert.NoErr(t, Assign(root, s.Entry.TaskID, "Alice", nil, TransactionExtension{}))
+
 	want := strings.Replace(before, "- ASSIGNEE:\r\n", "- ASSIGNEE: Alice\r\n", 1)
 	testassert.Eq(t, transactionSnapshot(t, root, s.Entry.TaskID).Text, want, "assignment changed more than the header")
 }
@@ -168,11 +177,11 @@ func TestLargeCardRecordsAgentLanguage(t *testing.T) {
 }
 
 func TestMoveEntryRequiresConfirmationBeforeTodoGate(t *testing.T) {
-	root := tempBoard(t)
-	path, err := NewTaskWithTransaction(root, NewTaskInput{
-		Kind: "feature", Slug: "confirm", Title: "Request card", Description: "Original request",
-	})
+	t.Parallel()
+	root := memBoard(t)
+	path, err := NewTaskWithTransaction(root, NewTaskInput{Kind: "feature", Slug: "confirm", Title: "Request card", Description: "Original request"})
 	testassert.NoErr(t, err)
+
 	s := transactionSnapshot(t, root, filepath.Base(path))
 	requireBoardCode(t, testassert.ErrOf(MoveEntry(s.Entry, root, "todo")), "board.confirmation_required")
 	after := transactionSnapshot(t, root, s.Entry.TaskID)
@@ -198,8 +207,10 @@ func moveToTodo(t *testing.T, root, taskID string) error {
 	t.Helper()
 	loaded, err := LoadBoard(root)
 	testassert.NoErr(t, err)
+
 	entry, err := Locate(loaded, taskID)
 	testassert.NoErr(t, err)
+
 	_, err = MoveEntry(entry, root, "todo")
 	return err
 }
@@ -217,7 +228,6 @@ func TestTodoGate(t *testing.T) {
 
 	t.Run("self_review_record", func(t *testing.T) {
 		root, id, path := seed(t, "gate-self", "自审门禁", false)
-
 		testassert.ErrContains(t, moveToTodo(t, root, id), "自审", "expected self-review gate")
 
 		appendDiscussion(t, path, "SELF_REVIEW: 通过, 契约与用户目标一致")
@@ -229,6 +239,7 @@ func TestTodoGate(t *testing.T) {
 		setMeta(t, groupPath, "- TASK_GROUP:\n", "- TASK_GROUP: 20260906-demo-group\n")
 		appendDiscussion(t, groupPath, "SELF_REVIEW: 通过")
 		testassert.ErrContains(t, moveToTodo(t, root, groupID), MarkerCardReview, "group member card must require card review")
+
 		appendDiscussion(t, groupPath, "CARD_REVIEW: 独立复核通过")
 		testassert.NoErr(t, moveToTodo(t, root, groupID))
 
@@ -237,6 +248,7 @@ func TestTodoGate(t *testing.T) {
 		fillSections(t, largeSpec)
 		appendDiscussion(t, largeSpec, "SELF_REVIEW: 通过")
 		testassert.ErrContains(t, moveToTodo(t, root, largeID), MarkerCardReview, "large card must require card review")
+
 		appendDiscussion(t, largeSpec, "- CARD_REVIEW: 独立复核通过")
 		testassert.NoErr(t, moveToTodo(t, root, largeID))
 	})
@@ -271,27 +283,29 @@ func TestCheckFlagsContractDefectsForCommittedCards(t *testing.T) {
 	boardWritePath(t, filepath.Join(root, "working", badID, "spec.md"), bad)
 	code, out, errLines, err := CheckBoard(root, nil, false)
 	testassert.NoErr(t, err)
+
 	joined := strings.Join(errLines, "\n")
 	testassert.False(t, code != 1 || !strings.Contains(joined, badID) || !strings.Contains(joined, SectionGoal) || !strings.Contains(joined, "- [ ]"), "code=%d out=%q err=%q", code, out, joined)
 	testassert.NotContains(t, joined, "draft-card", "backlog draft must not be flagged: %s", joined)
 }
 
 func TestDecisionModeHeaderAndLegacyDefault(t *testing.T) {
-	for _, text := range []string{
-		renderContract("New card", "chore", "en", "Example", false, "small", nil),
-		renderImportedContract(ImportRequest{Title: "Imported card", Kind: "chore", Language: "en"}, "small", true),
-	} {
+	t.Parallel()
+	for _, text := range []string{renderContract("New card", "chore", "en", "Example", false, "small", nil), renderImportedContract(ImportRequest{Title: "Imported card", Kind: "chore", Language: "en"}, "small", true)} {
 		testassert.Eq(t, MetadataFrom(text, FieldDecisionMode), string(DecisionModeLeader), "template mode")
 	}
 	text := "# Historic card\n\n- SIZE: small\n\n## DISCUSSION\n\n- DECISION_MODE: assignee\n"
 	testassert.Eq(t, DecisionModeOf(text), DecisionModeLeader, "legacy mode")
+
 	text = strings.Replace(text, "- SIZE: small", "- SIZE: small\n- DECISION_MODE: assignee", 1)
 	testassert.Eq(t, DecisionModeOf(text), DecisionModeAssignee, "managed header mode")
 }
 
 func TestDecisionInputsBoundPayloadAndPreserveFreeText(t *testing.T) {
+	t.Parallel()
 	base := DecisionInput{Question: "What is the target?", Options: []DecisionOption{}, Answer: "Free text answer", Channel: "cli"}
 	testassert.NoErr(t, validateDecision(DecisionHuman, base))
+
 	for _, tc := range []struct {
 		name   string
 		change func(*DecisionInput)
@@ -315,6 +329,7 @@ func TestDecisionInputsBoundPayloadAndPreserveFreeText(t *testing.T) {
 }
 
 func TestNewTaskWithoutDescriptionKeepsTemplate(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		submitter string
@@ -324,18 +339,17 @@ func TestNewTaskWithoutDescriptionKeepsTemplate(t *testing.T) {
 		{name: "large", large: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			root := tempBoard(t)
-			target, err := NewTaskWithTransaction(root, NewTaskInput{
-				Kind: "feature", Slug: tc.name, Title: "An ordinary card", Language: "zh-CN",
-				Submitter: tc.submitter, Large: tc.large,
-			})
+			root := memBoard(t)
+			target, err := NewTaskWithTransaction(root, NewTaskInput{Kind: "feature", Slug: tc.name, Title: "An ordinary card", Language: "zh-CN", Submitter: tc.submitter, Large: tc.large})
 			testassert.NoErr(t, err)
+
 			snapshot := transactionSnapshot(t, root, filepath.Base(target))
 
 			want := boardReadJSON[string](t, filepath.Join("testdata", "request-record", tc.name+".json"))
 			stamp := MetadataFrom(snapshot.Text, FieldCreatedAt)
 			got := strings.Replace(snapshot.Text, "- CREATED_AT: "+stamp, "- CREATED_AT: 2026-11-26 12:00", 1)
 			testassert.Eq(t, got, want, "ordinary spec changed")
+
 			_, found, err := ReadCardFile(snapshot.Entry, requestDocument)
 			testassert.False(t, found || err != nil, "ordinary card has a request record or read failed: %t, %v", found, err)
 		})
@@ -344,12 +358,10 @@ func TestNewTaskWithoutDescriptionKeepsTemplate(t *testing.T) {
 
 func TestNewTaskRejectsInvalidUTF8Description(t *testing.T) {
 	root := tempBoard(t)
-	_, err := NewTaskWithTransaction(root, NewTaskInput{
-		Kind: "feature", Slug: "invalid", Title: "Invalid description", Language: "en", Description: "text\xff",
-	})
+	_, err := NewTaskWithTransaction(root, NewTaskInput{Kind: "feature", Slug: "invalid", Title: "Invalid description", Language: "en", Description: "text\xff"})
+
 	requireBoardCode(t, err, "board.request_description_invalid")
-	entries, err := os.ReadDir(filepath.Join(root, "backlog"))
-	testassert.False(t, err != nil || len(entries) != 0, "invalid description changed backlog: %v, %v", entries, err)
+	testassert.MapLen(t, mustScan(t, root).Entries, 0, "invalid description changed backlog")
 }
 
 const reportTemplateHeading = "# Kanban Task Completion Report"
@@ -358,6 +370,7 @@ func reportText(t *testing.T, state, body string) string {
 	t.Helper()
 	cfg, err := config.Load(false)
 	testassert.NoErr(t, err)
+
 	var out strings.Builder
 	_, _ = out.WriteString(CompletionReportSnapshot("20260101-report-task", state, body, "kanban/"+state+"/20260101-report-task", cfg, &out))
 	return out.String()
@@ -404,6 +417,7 @@ func TestCompletionReport(t *testing.T) {
 		tempBoard(t)
 		cfg, err := config.Load(false)
 		testassert.NoErr(t, err)
+
 		cfg.AgentLanguage = "ja"
 		var out strings.Builder
 		_, _ = out.WriteString(CompletionReportSnapshot("20260101-report-task", "done", strings.Replace(reportBody, "- LANGUAGE: zh-CN\n", "", 1), "kanban/done/20260101-report-task", cfg, &out))
@@ -418,10 +432,13 @@ func TestCompletionReport(t *testing.T) {
 }
 
 func TestReportTemplateMatchesReleasedRules(t *testing.T) {
+	t.Parallel()
 	data, err := rules.File("KANDER-REPORTING-RULES.md")
 	testassert.NoErr(t, err)
+
 	block := regexp.MustCompile("(?s)```markdown\n(.*?)```").FindSubmatch(data)
 	testassert.NotNil(t, block, "template block missing from KANDER-REPORTING-RULES.md")
+
 	rendered, err := rules.File("templates/report/completion.md")
 	testassert.NoErr(t, err)
 	testassert.Eq(t, strings.Join(templateLabels(string(rendered)), "|"), strings.Join(templateLabels(string(block[1])), "|"), "template drift")
@@ -442,6 +459,7 @@ func templateLabels(text string) []string {
 }
 
 func TestMoveResultPolicy(t *testing.T) {
+	t.Parallel()
 	const target = "20260101-original-task"
 	cases := []struct {
 		name, to string
@@ -461,23 +479,23 @@ func TestMoveResultPolicy(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			root := tempBoard(t)
+			root := memBoard(t)
 			before := transactionCard(t, root, "result", false)
 			_, err := MoveWithOptions(before.Entry, root, tc.to, tc.options)
 			after := transactionSnapshot(t, root, before.Entry.TaskID)
 			if tc.refusal != nil {
 				testassert.Eq(t, *testassert.ErrAs[*Error](t, err), *tc.refusal, "move refusal")
 				testassert.False(t, after.Entry.State != before.Entry.State || after.Revision != before.Revision || after.Text != before.Text, "refused move changed the card")
+
 				return
 			}
-			testassert.False(t, err != nil || after.Entry.State != tc.to || after.Revision != before.Revision+1 ||
-				resultFrom(after.Text) != tc.options.Result || !strings.Contains(after.Text, `"decision_reference":"decision"`),
-				"move returned %v, state %s, revision %d, result %q", err, after.Entry.State, after.Revision, resultFrom(after.Text))
+			testassert.False(t, err != nil || after.Entry.State != tc.to || after.Revision != before.Revision+1 || resultFrom(after.Text) != tc.options.Result || !strings.Contains(after.Text, `"decision_reference":"decision"`), "move returned %v, state %s, revision %d, result %q", err, after.Entry.State, after.Revision, resultFrom(after.Text))
 		})
 	}
 }
 
 func TestMoveInheritsStoredResult(t *testing.T) {
+	t.Parallel()
 	const id = "20260101-inherited-task"
 	const duplicate = "20260101-original-task"
 	for _, tc := range []struct {
@@ -494,26 +512,26 @@ func TestMoveInheritsStoredResult(t *testing.T) {
 		{"backlog", "trash", "duplicate", duplicate, "board.before_moving_to_trash_set_trashed"},
 	} {
 		t.Run(tc.from+"-"+tc.to+"-"+tc.result+"-"+tc.duplicateOf, func(t *testing.T) {
-			root := tempBoard(t)
+			root := memBoard(t)
 			writeGroupCard(t, root, tc.from, id, "- RESULT: "+tc.result, "")
 			before := transactionSnapshot(t, root, id)
-			_, err := MoveWithOptions(before.Entry, root, tc.to, MoveOptions{
-				Reason: "reason", Decision: "decision", DuplicateOf: tc.duplicateOf,
-			})
+			_, err := MoveWithOptions(before.Entry, root, tc.to, MoveOptions{Reason: "reason", Decision: "decision", DuplicateOf: tc.duplicateOf})
+
 			after := transactionSnapshot(t, root, id)
 			if tc.wantError != "" {
 				requireBoardCode(t, err, tc.wantError)
 				testassert.False(t, after.Revision != before.Revision || after.Text != before.Text || after.Entry.State != tc.from, "refused move changed the card")
+
 				return
 			}
-			testassert.False(t, err != nil || resultFrom(after.Text) != tc.result || after.Entry.State != tc.to || after.Revision != before.Revision+1,
-				"move returned %v, state %s, revision %d, result %q", err, after.Entry.State, after.Revision, resultFrom(after.Text))
+			testassert.False(t, err != nil || resultFrom(after.Text) != tc.result || after.Entry.State != tc.to || after.Revision != before.Revision+1, "move returned %v, state %s, revision %d, result %q", err, after.Entry.State, after.Revision, resultFrom(after.Text))
 		})
 	}
 }
 
 func TestOrdinaryMoveDecision(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	s := transactionCard(t, root, "reclaim-options", false)
 	for _, tc := range []struct {
 		name, from, to string
@@ -531,6 +549,7 @@ func TestOrdinaryMoveDecision(t *testing.T) {
 			text, err := moveMetadata(s.Text, tc.from, tc.to, tc.options)
 			if tc.allowed {
 				testassert.False(t, err != nil || MetadataFrom(text, FieldOwner) != tc.options.Owner, "move metadata returned %v, owner %q", err, MetadataFrom(text, FieldOwner))
+
 				return
 			}
 			testassert.Eq(t, *testassert.ErrAs[*Error](t, err), *kanbanError("board.transaction_invalid", "termination options"), "expected termination options refusal")

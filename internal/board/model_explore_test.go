@@ -5,8 +5,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -55,6 +53,8 @@ type modelSearch struct {
 	scratch    string
 	nextWorld  atomic.Int64
 	violations []string
+	pool       *modelWorkerPool
+	runID      int
 }
 
 type modelChild struct {
@@ -74,7 +74,7 @@ type modelExpansion struct {
 }
 
 func (s *modelSearch) worldRoot() string {
-	return filepath.Join(s.scratch, fmt.Sprintf("w%d", s.nextWorld.Add(1)))
+	return fmt.Sprintf("/mem-model/%s/w%d", s.scratch, s.nextWorld.Add(1))
 }
 
 func (s *modelSearch) goalReached(w *modelWorld, f *modelFacts) (bool, error) {
@@ -92,7 +92,7 @@ func (s *modelSearch) goalReached(w *modelWorld, f *modelFacts) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	defer func() { closeTestStoreForRoot(c.root); _ = os.RemoveAll(c.root) }()
+	defer closeTestStoreForRoot(c.root)
 	err = c.reconcileAll()
 	var infra modelInfraError
 	if errors.As(err, &infra) {
@@ -143,7 +143,7 @@ func (s *modelSearch) expand(n *modelNode, tailOnly bool) (x modelExpansion) {
 				}
 			}
 			if err = op.apply(c, m, n.facts); err != nil {
-				func() { closeTestStoreForRoot(c.root); _ = os.RemoveAll(c.root) }()
+				closeTestStoreForRoot(c.root)
 				var infra modelInfraError
 				if errors.As(err, &infra) {
 					x.err = fmt.Errorf("%s: %w", name, err)
@@ -157,22 +157,30 @@ func (s *modelSearch) expand(n *modelNode, tailOnly bool) (x modelExpansion) {
 			}
 			f, err := c.read()
 			if err != nil {
-				x.err = fmt.Errorf("%s: %w", name, err)
-				return x
-			}
-			finished, err := s.goalReached(c, f)
-			if err != nil {
+				closeTestStoreForRoot(c.root)
 				x.err = fmt.Errorf("%s: %w", name, err)
 				return x
 			}
 			x.violations = append(x.violations, modelCheckInvariants(n.facts, f, name)...)
-			child := modelChild{op: name, exit: !op.abandons, narrow: op.narrows, finished: finished, key: f.key(), world: c, facts: f}
+			key := f.key()
+			child := modelChild{op: name, exit: !op.abandons, narrow: op.narrows, key: key, world: c, facts: f}
 
-			if _, known := s.index[child.key]; known {
-				func() { closeTestStoreForRoot(c.root); _ = os.RemoveAll(c.root) }()
+			if _, known := s.index[key]; known {
+				closeTestStoreForRoot(c.root)
 				child.world, child.facts = nil, nil
 			} else {
-				closeTestStoreForRoot(c.root)
+				finished, err := s.goalReached(c, f)
+				if err != nil {
+					closeTestStoreForRoot(c.root)
+					x.err = fmt.Errorf("%s: %w", name, err)
+					return x
+				}
+				child.finished = finished
+				if err := c.freeze(); err != nil {
+					closeTestStoreForRoot(c.root)
+					x.err = fmt.Errorf("%s: %w", name, err)
+					return x
+				}
 			}
 			x.children = append(x.children, child)
 		}
@@ -199,8 +207,13 @@ func (s *modelSearch) expandAll(ids []int, tailOnly bool) ([]int, error) {
 }
 
 func (s *modelSearch) expandBatch(ids []int, tailOnly bool) ([]int, error) {
-	results := make([]modelExpansion, len(ids))
-	modelParallel(len(ids), func(at int) { results[at] = s.expand(s.nodes[ids[at]], tailOnly) })
+	var results []modelExpansion
+	if s.pool != nil {
+		results = s.pool.expandBatch(s, ids, tailOnly)
+	} else {
+		results = make([]modelExpansion, len(ids))
+		modelParallel(len(ids), func(at int) { results[at] = s.expand(s.nodes[ids[at]], tailOnly) })
+	}
 	var added, released []int
 	var discarded []string
 	for at, id := range ids {
@@ -229,19 +242,21 @@ func (s *modelSearch) expandBatch(ids []int, tailOnly bool) ([]int, error) {
 		}
 	}
 	s.release(released)
-	modelParallel(len(discarded), func(at int) { func() { closeTestStoreForRoot(discarded[at]); _ = os.RemoveAll(discarded[at]) }() })
+	for _, root := range discarded {
+		closeTestStoreForRoot(root)
+	}
 	return added, nil
 }
 
 func (s *modelSearch) release(ids []int) {
-	modelParallel(len(ids), func(at int) {
-		n := s.nodes[ids[at]]
+	for _, id := range ids {
+		n := s.nodes[id]
 		if n.world != nil {
-			func() { closeTestStoreForRoot(n.world.root); _ = os.RemoveAll(n.world.root) }()
+			closeTestStoreForRoot(n.world.root)
 			n.world = nil
 			n.facts = nil
 		}
-	})
+	}
 }
 
 func (s *modelSearch) run(seeds []modelSeed, start *modelWorld) error {
@@ -253,17 +268,25 @@ func (s *modelSearch) run(seeds []modelSeed, start *modelWorld) error {
 		}
 		f, err := w.read()
 		if err != nil {
+			closeTestStoreForRoot(w.root)
 			return err
 		}
 		key := f.key()
 		if _, seen := s.index[key]; seen {
-			func() { closeTestStoreForRoot(w.root); _ = os.RemoveAll(w.root) }()
+			closeTestStoreForRoot(w.root)
 			continue
 		}
-		id := s.add(w, f, key, 0, seed, w.trace)
-		if s.nodes[id].finished, err = s.goalReached(w, f); err != nil {
+		finished, err := s.goalReached(w, f)
+		if err != nil {
+			closeTestStoreForRoot(w.root)
 			return err
 		}
+		if err := w.freeze(); err != nil {
+			closeTestStoreForRoot(w.root)
+			return err
+		}
+		id := s.add(w, f, key, 0, seed, w.trace)
+		s.nodes[id].finished = finished
 		level = append(level, id)
 	}
 	var err error
@@ -330,7 +353,7 @@ func (s *modelSearch) demand() map[int]bool {
 func modelParallel(count int, task func(int)) {
 	work := make(chan int)
 	var wg sync.WaitGroup
-	for range min(runtime.GOMAXPROCS(0), 8) {
+	for range min(runtime.GOMAXPROCS(0), 2) {
 		wg.Go(func() {
 			for at := range work {
 				task(at)
@@ -460,7 +483,7 @@ func (s *modelSearch) diagnose(start *modelWorld, n *modelNode) (d modelDiagnosi
 	if err != nil {
 		return d, fmt.Errorf("replay %s: %w", strings.Join(n.trace, " -> "), err)
 	}
-	defer func() { closeTestStoreForRoot(w.root); _ = os.RemoveAll(w.root) }()
+	defer closeTestStoreForRoot(w.root)
 	if d.facts, err = w.read(); err != nil {
 		return d, err
 	}
@@ -498,17 +521,22 @@ type modelRun struct {
 }
 
 func modelExplore(t *testing.T, name string, start *modelWorld, seeds []modelSeed, bounds modelBounds, ops []modelOp) modelRun {
+	return modelExploreWithPool(t, name, start, seeds, bounds, ops, nil)
+}
+
+func modelExploreWithPool(t *testing.T, name string, start *modelWorld, seeds []modelSeed, bounds modelBounds, ops []modelOp, pool *modelWorkerPool) modelRun {
 	t.Helper()
-	prev := testFastModelStore.Swap(true)
-	defer testFastModelStore.Store(prev)
-	closeTestStoreForRoot(start.root)
+	testassert.NoErr(t, start.freeze())
+
 	begin := time.Now()
-	s := &modelSearch{bounds: bounds, ops: ops, index: map[string]int{}, scratch: t.TempDir()}
+	s := &modelSearch{bounds: bounds, ops: ops, index: map[string]int{}, scratch: fmt.Sprintf("%s-%d", name, memoryStoreSeq.Add(1)), pool: pool, runID: int(memoryStoreSeq.Add(1))}
 	testassert.NoErr(t, s.run(seeds, start))
+
 	r := modelRun{name: name, operations: len(ops), members: len(start.members), bounds: bounds, states: len(s.nodes), dead: s.deadStates(), violations: s.violations}
 	failures := make([]error, len(r.dead))
 	modelParallel(len(r.dead), func(at int) { r.dead[at].diagnosis, failures[at] = s.diagnose(start, r.dead[at]) })
 	testassert.NoErr(t, errors.Join(failures...))
+
 	for _, n := range s.nodes {
 		if n.expanded {
 			r.expanded++

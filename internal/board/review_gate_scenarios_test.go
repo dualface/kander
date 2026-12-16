@@ -24,6 +24,7 @@ func supersedeRequest(t *testing.T, root string, conclusion ReviewRun, supersede
 	t.Helper()
 	v, err := ReadReviewBatchView(root, "batch")
 	testassert.NoErr(t, err)
+
 	return v, ReviewCloseRequest{BatchID: "batch", ExpectedRevision: v.Batch.Revision, ViewHash: ReviewViewDigest(v), Author: "coordinator", Roles: map[string]ReviewRoleConclusion{"PMQA": passRole(conclusion)}, SupersededRuns: superseded}
 }
 
@@ -40,6 +41,7 @@ func closeWith(t *testing.T, root string, v ReviewBatchView, r ReviewCloseReques
 func advanceAndRun(t *testing.T, root, id string, previous ReviewRun, runID, target string, revision uint64) ReviewRun {
 	t.Helper()
 	testassert.NoErr(t, AdvanceReviewBatch(root, ReviewBatchAdvance{BatchID: "batch", ExpectedRevision: revision, Advance: ReviewAdvance{PreviousTarget: previous.Commit, Target: target, Reason: "member fix", Deliveries: map[string]string{target: id}}}))
+
 	return incrementalRun(t, root, id, previous, runID)
 }
 
@@ -47,6 +49,7 @@ func incrementalRun(t *testing.T, root, id string, previous ReviewRun, runID str
 	t.Helper()
 	v, err := ReadReviewBatchView(root, "batch")
 	testassert.NoErr(t, err)
+
 	input := archiveInput([]string{id}, runID, "PMQA")
 	input.PreviousRunID, input.ReviewedCommit, input.Commit = previous.RunID, previous.Commit, v.Batch.TargetCommit
 	run := gateRun(t, root, input, emptyFindings())
@@ -55,13 +58,15 @@ func incrementalRun(t *testing.T, root, id string, previous ReviewRun, runID str
 }
 
 func TestSupersededTwinRunClosesBatch(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	id := gateCard(t, root, "twin-close")
 	a, b := twinRuns(t, root, id)
 
 	v, r := supersedeRequest(t, root, a, nil)
 	_, _, err := ReviewClosureEdges(v, r)
 	testassert.Err(t, err, "unlinked twin closed without superseded_runs")
+
 	for _, want := range []string{b.RunID, a.RunID, "superseded_runs"} {
 		testassert.Contains(t, err.Error(), want, "close error lacks %q: %v", want, err)
 	}
@@ -71,27 +76,30 @@ func TestSupersededTwinRunClosesBatch(t *testing.T) {
 	_, edges, err := closeWith(t, root, v, r)
 	testassert.NoErr(t, err)
 	testassert.True(t, slices.Contains(edges, ReviewGitEdge{Ancestor: b.Commit, Descendant: c.Commit}), "superseded edge missing: %v", edges)
+
 	p, err := ReviewTaskProgress(root, id)
 	testassert.False(t, err != nil || p.Status != "closed", "progress after supersede close: %+v %v", p, err)
 }
 
 func TestSupersededRunsRejectInvalidEntries(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	id := gateCard(t, root, "twin-reject")
 	a, b := twinRuns(t, root, id)
 	other := gateCard(t, root, "twin-other")
 	p := ReviewPlan{Schema: 1, Sealed: true, PlanID: "plan-other", Author: "coordinator", Basis: "second batch fixture", CWD: "/repo", ReportLanguage: "en", TaskIDs: []string{other}, Batches: []ReviewPlanBatch{{BatchID: "other", TaskIDs: []string{other}, Base: strings.Repeat("a", 40), TargetCommit: strings.Repeat("b", 40), Requirements: archiveRequirements()}}}
 	testassert.NoErr(t, CreateReviewPlan(root, p))
+
 	foreignInput := archiveInput([]string{other}, "foreign", "PMQA")
 	foreignInput.BatchID = "other"
 	foreign := gateRun(t, root, foreignInput, emptyFindings())
 	failedInput := archiveInput([]string{id}, "failed", "PMQA")
 	failed, _, err := PrepareReviewRun(root, failedInput, nil, nil, archiveOriginals(), "test")
 	testassert.NoErr(t, err)
+
 	failed.LaunchStatus, failed.ExecutionStatus, failed.ExitCode, failed.FailureReason = "started", "failed", 1, "fixture failure"
-	if _, err = FinalizeReviewRun(root, failed, nil); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(FinalizeReviewRun(root, failed, nil)))
+
 	publishRun(t, root, failed.RunID)
 	third := gateRun(t, root, archiveInput([]string{id}, "twin-third", "PMQA"), emptyFindings())
 	assignGate(t, root, third, map[string][]string{})
@@ -115,7 +123,8 @@ func TestSupersededRunsRejectInvalidEntries(t *testing.T) {
 }
 
 func TestSupersededRunRejectsReviewerSwitch(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	id := gateCard(t, root, "twin-reviewer")
 	gatePlan(t, root, []string{id}, archiveRequirements())
 	a := gateRun(t, root, archiveInput([]string{id}, "pm-a", "PMQA"), emptyFindings())
@@ -129,7 +138,8 @@ func TestSupersededRunRejectsReviewerSwitch(t *testing.T) {
 }
 
 func TestSupersededRunRejectsCrossRoleReplacement(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	id := gateCard(t, root, "twin-role")
 	gatePlan(t, root, []string{id}, map[string]string{"PMQA": "required", "Security": "required"})
 	a := gateRun(t, root, archiveInput([]string{id}, "pm-a", "PMQA"), emptyFindings())
@@ -140,15 +150,18 @@ func TestSupersededRunRejectsCrossRoleReplacement(t *testing.T) {
 	assignGate(t, root, secTwin, map[string][]string{})
 	v, err := ReadReviewBatchView(root, "batch")
 	testassert.NoErr(t, err)
+
 	r := ReviewCloseRequest{BatchID: "batch", ExpectedRevision: v.Batch.Revision, ViewHash: ReviewViewDigest(v), Author: "coordinator", Roles: map[string]ReviewRoleConclusion{"PMQA": passRole(a), "Security": passRole(sec)}}
 	r.SupersededRuns = map[string]ReviewSupersededRun{secTwin.RunID: {Replacement: sec.RunID, Basis: "dup"}}
 	testassert.NoErr(t, testassert.ErrOf3(ReviewClosureEdges(v, r)), "same-role replacement rejected")
+
 	r.SupersededRuns = map[string]ReviewSupersededRun{secTwin.RunID: {Replacement: a.RunID, Basis: "dup"}}
 	testassert.ErrContains(t, testassert.ErrOf3(ReviewClosureEdges(v, r)), "replacement", "cross-role replacement accepted")
 }
 
 func TestSupersededBranchMustMatchConclusion(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	id := gateCard(t, root, "twin-branch")
 	a0, b0 := twinRuns(t, root, id)
 	a1 := advanceAndRun(t, root, id, a0, "a1", strings.Repeat("c", 40), 1)
@@ -156,6 +169,7 @@ func TestSupersededBranchMustMatchConclusion(t *testing.T) {
 	branch := map[string]ReviewSupersededRun{b0.RunID: {Replacement: a0.RunID, Basis: "dup"}, b1.RunID: {Replacement: a1.RunID, Basis: "dup"}}
 	v, r := supersedeRequest(t, root, a1, branch)
 	testassert.NoErr(t, testassert.ErrOf3(ReviewClosureEdges(v, r)), "branch at the conclusion's commit rejected")
+
 	a2 := advanceAndRun(t, root, id, a1, "a2", strings.Repeat("d", 40), 2)
 	branch[b1.RunID] = ReviewSupersededRun{Replacement: a2.RunID, Basis: "dup"}
 	v, r = supersedeRequest(t, root, a2, branch)
@@ -163,7 +177,8 @@ func TestSupersededBranchMustMatchConclusion(t *testing.T) {
 }
 
 func TestSupersededTwinWithFixedMustFixClosesThroughIncrementalRun(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	id := gateCard(t, root, "twin-fixed")
 	gatePlan(t, root, []string{id}, archiveRequirements())
 	a := gateRun(t, root, archiveInput([]string{id}, "twin-a", "PMQA"), emptyFindings())
@@ -179,6 +194,7 @@ func TestSupersededTwinWithFixedMustFixClosesThroughIncrementalRun(t *testing.T)
 	d := ReviewDisposition{RecordID: "fix", RunID: b.RunID, FindingID: f.ID, BatchID: "batch", TaskID: id, Author: "codex", ReportHash: b.Hashes["report.md"], Original: f.Text, Status: "fixed", Basis: "实际修复", FixCommit: fix, Verification: "复现测试通过"}
 	testassert.NoErr(t, SubmitReviewDisposition(root, d, transactionSnapshot(t, root, id).Revision))
 	testassert.NoErr(t, AdvanceReviewBatch(root, ReviewBatchAdvance{BatchID: "batch", ExpectedRevision: 1, Advance: ReviewAdvance{PreviousTarget: a.Commit, Target: fix, Reason: "member fix", Deliveries: map[string]string{fix: id}}}))
+
 	v, r := supersedeRequest(t, root, a, map[string]ReviewSupersededRun{b.RunID: {Replacement: a.RunID, Basis: "dup"}})
 
 	if edges, _, err := ReviewClosureEdges(v, r); err != nil || !slices.Contains(edges, ReviewGitEdge{Ancestor: fix, Descendant: a.Commit}) {
@@ -194,22 +210,27 @@ func TestSupersededTwinWithFixedMustFixClosesThroughIncrementalRun(t *testing.T)
 }
 
 func TestClosureWithoutSupersededRunsKeepsStoredBytes(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	id := gateCard(t, root, "closure-bytes")
 	gatePlan(t, root, []string{id}, archiveRequirements())
 	run := gateRun(t, root, archiveInput([]string{id}, "only", "PMQA"), emptyFindings())
 	assignGate(t, root, run, map[string][]string{})
 	testassert.NoErr(t, testassert.ErrOf(gateClose(t, root, map[string]ReviewRoleConclusion{"PMQA": passRole(run)})))
+
 	s := transactionSnapshot(t, root, id)
-	data, err := boardReadPathBytes(filepath.Join(s.Entry.Path, "reviews", "batches", "batch", "closed.json"))
+	data, err := boardReadPathBytes(filepath.Join(root, s.Entry.Path, "reviews", "batches", "batch", "closed.json"))
 	testassert.NoErr(t, err)
+
 	stored, err := readClosure(root, "batch")
 	testassert.NoErr(t, err)
+
 	if legacy := legacyClosureJSON(stored); string(data) != legacy {
 		t.Fatalf("closure bytes differ from the pre-superseded_runs format:\n%s\n%s", data, legacy)
 	}
 	p, err := ReviewTaskProgress(root, id)
 	testassert.False(t, err != nil || p.Status != "closed" || p.NextActions != nil, "progress %+v %v", p, err)
+
 	if problems := CheckReviewGate(root, []string{id}); len(problems) > 0 {
 		t.Fatalf("gate problems %v", problems)
 	}
@@ -219,15 +240,18 @@ func TestClosureWithoutSupersededRunsKeepsStoredBytes(t *testing.T) {
 }
 
 func TestProgressReportsDuplicateChainHeads(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	id := gateCard(t, root, "progress-heads")
 	gatePlan(t, root, []string{id}, archiveRequirements())
 	a := gateRun(t, root, archiveInput([]string{id}, "head-a", "PMQA"), emptyFindings())
 	p, err := ReviewTaskProgress(root, id)
 	testassert.False(t, err != nil || p.NextActions != nil, "single head reported: %+v %v", p, err)
+
 	b := gateRun(t, root, archiveInput([]string{id}, "head-b", "PMQA"), emptyFindings())
 	p, err = ReviewTaskProgress(root, id)
 	testassert.NoErr(t, err)
+
 	want := []ReviewNextAction{{Action: "supersede-duplicate-runs", BatchID: "batch", Role: "PMQA", RunIDs: []string{a.RunID, b.RunID}}}
 	testassert.DeepEq(t, p.NextActions, want, "next actions %+v", p.NextActions)
 }

@@ -10,19 +10,11 @@ import (
 	"github.com/dualface/kander/v2/internal/testassert"
 )
 
-// The wrap-up grant and the settlement of a completed binding are decided by the
-// generated kernel (formal/KanderFormal/Machines/Dispatch.lean). Each test runs
-// an entrance and asserts, through dispatchRefines, that the projection after it
-// is the kernel step from the projection before it, or that the entrance and the
-// kernel both refuse and the projection stays.
-
-// authorizeEvent is the grant of the card's round at the pair a, on a card in the
-// review column, with every fact holding but the ones adjust changes.
 func authorizeEvent(a ExecutionAuthorization, adjust func(*dispatchkernel.AuthorizeWrapUp)) func(*dispatchView) dispatchkernel.Event {
 	return func(v *dispatchView) dispatchkernel.Event {
 		round, epoch := v.pair(a)
-		e := dispatchkernel.AuthorizeWrapUp{AuthRound: round, AuthEpoch: epoch, Cas: true, Room: true, Col: dispatchkernel.ColReview,
-			Named: true, Cycle: true, Outcome: dispatchkernel.ExitStopped, Fresh: true, Evidence: true}
+		e := dispatchkernel.AuthorizeWrapUp{AuthRound: round, AuthEpoch: epoch, Cas: true, Room: true, Col: dispatchkernel.ColReview, Named: true, Cycle: true, Outcome: dispatchkernel.ExitStopped, Fresh: true, Evidence: true}
+
 		if adjust != nil {
 			adjust(&e)
 		}
@@ -37,10 +29,8 @@ func authorizeFn(root string, d Dispatch, author string, delta uint64, exit Wrap
 	}
 }
 
-// A grant is accepted for a wrap-up round whose executor stopped, and refused
-// when one fact fails: the dispatch revision, the author, the exit outcome or its
-// decision or freshness (theorem 1).
 func TestDispatchAuthorizeWrapUpRefinesKernel(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		exit   func(*WrapUpExitEvidence)
@@ -77,53 +67,48 @@ func TestDispatchAuthorizeWrapUpRefinesKernel(t *testing.T) {
 			dispatchRefines(t, root, id, rid, rid, 0, authorizeEvent(d.Authorization, tc.adjust), tc.ok, authorizeFn(root, d, tc.author, tc.delta, exit))
 			got, err := ReadDispatch(root, id, rid)
 			testassert.NoErr(t, err)
+
 			if !tc.ok {
 				testassert.False(t, got.WrapUpAuthority != nil || got.Authorization != d.Authorization, "refused grant changed the record %+v", got)
+
 				return
 			}
-			// The grant raises the epoch, returns the round to prepared, and leaves no receipt.
-			testassert.False(t, got.WrapUpAuthority == nil || got.Authorization.Epoch != d.Authorization.Epoch+1 || got.State != DispatchPrepared ||
-				got.Accepted != nil || got.Completed != nil || got.Attempts != 0, "granted %+v", got)
+			testassert.False(t, got.WrapUpAuthority == nil || got.Authorization.Epoch != d.Authorization.Epoch+1 || got.State != DispatchPrepared || got.Accepted != nil || got.Completed != nil || got.Attempts != 0, "granted %+v", got)
 		})
 	}
 }
 
-// A grant is refused on a round that already ended, holds a grant, or sits at the
-// last epoch, and the kernel refuses on a card outside working and review.
 func TestDispatchAuthorizeWrapUpRefusalsRefineKernel(t *testing.T) {
+	t.Parallel()
 	root, d, exit := wrapUpGrantFixture(t, true)
 	id, rid := d.Input.TaskID, d.Input.ID
-	// The round already ended: a legacy failed round keeps its binding.
+
 	ended := rewriteDispatch(t, root, d, func(d *Dispatch) { d.State, d.Reason = DispatchFailed, "legacy" })
 	dispatchRefines(t, root, id, rid, rid, 0, authorizeEvent(ended.Authorization, nil), false, authorizeFn(root, ended, "coordinator", 0, exit))
 
-	// The epoch cannot rise any more.
 	root, d, exit = wrapUpGrantFixture(t, true)
 	last := rewriteDispatch(t, root, d, func(d *Dispatch) { d.Authorization.Epoch = ^uint64(0) })
 	exit.CardRevision = transactionSnapshot(t, root, id).Revision
 	dispatchRefines(t, root, id, rid, rid, 0, authorizeEvent(last.Authorization, func(e *dispatchkernel.AuthorizeWrapUp) { e.Room = false }), false,
 		authorizeFn(root, last, "coordinator", 0, exit))
 
-	// A round of another kind takes no grant.
 	other := dispatchCard(t, root, "kernel-grant-kind")
 	sync := prepareTestDispatch(t, root, dispatchInput(other, "sync-round"))
 	oexit := stoppedDispatchFixture(transactionSnapshot(t, root, other.Entry.TaskID))
 	dispatchRefines(t, root, other.Entry.TaskID, "sync-round", "sync-round", 0, authorizeEvent(sync.Authorization, nil), false, authorizeFn(root, sync, "coordinator", 0, oexit))
 
-	// The kernel refuses the columns a bound round never has.
 	v := emptyDispatchView()
 	st := dispatchkernel.State{Round: 1, Epoch: 1, Bound: true, Phase: dispatchkernel.PhasePrepared, Kind: dispatchkernel.KindWrapUp}
 	testassert.False(t, testassert.OkOf(dispatchkernel.Step(st, authorizeEvent(ExecutionAuthorization{}, nil)(v), v.params)), "the kernel granted a card with an unbound pair")
+
 	for _, col := range []dispatchkernel.Col{dispatchkernel.ColWorking, dispatchkernel.ColReview, dispatchkernel.ColOther} {
-		_, ok := dispatchkernel.Step(st, dispatchkernel.AuthorizeWrapUp{AuthRound: 1, AuthEpoch: 1, Cas: true, Room: true, Col: col, Named: true,
-			Cycle: true, Outcome: dispatchkernel.ExitStopped, Fresh: true, Evidence: true}, v.params)
+		_, ok := dispatchkernel.Step(st, dispatchkernel.AuthorizeWrapUp{AuthRound: 1, AuthEpoch: 1, Cas: true, Room: true, Col: col, Named: true, Cycle: true, Outcome: dispatchkernel.ExitStopped, Fresh: true, Evidence: true}, v.params)
 		testassert.Eq(t, ok, (col != dispatchkernel.ColOther), "column %d: kernel accepted %t", col, ok)
 	}
 }
 
 func fullEvent(*dispatchView) dispatchkernel.Event { return dispatchkernel.Full{} }
 
-// requireFullFn runs the production check of a full-execution write on the card.
 func requireFullFn(root, id string) func() error {
 	return func() error {
 		return WithTransaction(root, LockScope{Tasks: []string{id}, ReadOnly: true}, func(tx *Transaction) error {
@@ -136,10 +121,9 @@ func requireFullFn(root, id string) func() error {
 	}
 }
 
-// A full-execution write is accepted on a card without a binding and on a card
-// bound to a round that holds no grant; the projection stays (theorem 2).
 func TestDispatchFullExecutionAcceptsRefineKernel(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	s := dispatchCard(t, root, "kernel-full-accepts")
 	id := s.Entry.TaskID
 	dispatchRefines(t, root, id, "", "", 0, fullEvent, true, requireFullFn(root, id))
@@ -151,14 +135,13 @@ func wrapUpWriteEvent(w dispatchkernel.WrapUpWrite) func(*dispatchView) dispatch
 	return func(*dispatchView) dispatchkernel.Event { return w }
 }
 
-// While the grant holds, a launch, a delivery, an upgrade, a second grant, a
-// full-execution write, and a write with a contract decision are refused; only a
-// record write is accepted, and the projection never changes (theorem 2).
 func TestDispatchGrantRefusesWritesAndRefinesKernel(t *testing.T) {
+	t.Parallel()
 	root, d, exit := wrapUpGrantFixture(t, true)
 	id, rid := d.Input.TaskID, d.Input.ID
 	next, err := AuthorizeDispatchWrapUp(root, id, rid, d.Revision, "coordinator", "原执行者退出，仅代收尾", exit)
 	testassert.NoErr(t, err)
+
 	if got := projectDispatchAt(t, root, id, rid, nil).state; !got.Grant || got.AcceptedReceipt || got.CompletedReceipt || got.Phase != dispatchkernel.PhasePrepared {
 		t.Fatalf("granted projection %+v", got)
 	}
@@ -173,7 +156,6 @@ func TestDispatchGrantRefusesWritesAndRefinesKernel(t *testing.T) {
 	again := stoppedDispatchFixture(transactionSnapshot(t, root, id))
 	dispatchRefines(t, root, id, rid, rid, 0, authorizeEvent(next.Authorization, nil), false, authorizeFn(root, next, "coordinator", 0, again))
 
-	// The executor starts, then writes records only.
 	dispatchRefines(t, root, id, rid, rid, 0, acceptEvent(next.Authorization, true, true), true, func() error {
 		_, err := dispatchMove(t, root, next, "working")
 		return err
@@ -210,13 +192,13 @@ func TestDispatchGrantRefusesWritesAndRefinesKernel(t *testing.T) {
 	dispatchRefines(t, root, id, rid, rid, 0, wrapUpWriteEvent(w(false, false, false, true, false)), false, update(UpdateOptions{Document: record, Text: "second"}))
 }
 
-// The previous epoch is fenced by the grant, and the round completes only into
-// done (theorem 3).
 func TestDispatchGrantFencesPreviousEpochRefinesKernel(t *testing.T) {
+	t.Parallel()
 	root, d, exit := wrapUpGrantFixture(t, true)
 	id, rid := d.Input.TaskID, d.Input.ID
 	next, err := AuthorizeDispatchWrapUp(root, id, rid, d.Revision, "coordinator", "原执行者退出，仅代收尾", exit)
 	testassert.NoErr(t, err)
+
 	dispatchRefines(t, root, id, rid, rid, 0, acceptEvent(d.Authorization, true, true), false, func() error {
 		_, err := dispatchMove(t, root, d, "working")
 		return err
@@ -256,12 +238,9 @@ func settleEvent(a ExecutionAuthorization, cas bool, col dispatchkernel.Col) fun
 	}
 }
 
-// SettleDispatch settles a completed binding once, in working or review, at its
-// revision; a round that did not complete, a stale revision, and a settled round
-// are refused; a settled round refuses the requests of its pair and ending
-// (theorems 4, 5, and 6).
 func TestDispatchSettleRefinesKernel(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	s := dispatchCard(t, root, "kernel-settle")
 	id := s.Entry.TaskID
 	settle := func(d Dispatch, delta uint64) func() error {
@@ -270,9 +249,10 @@ func TestDispatchSettleRefinesKernel(t *testing.T) {
 	open := prepareTestDispatch(t, root, dispatchInput(s, "open-round"))
 	dispatchRefines(t, root, id, "open-round", "open-round", 0, settleEvent(open.Authorization, true, dispatchkernel.ColReview), false, settle(open, 0))
 	testassert.NoErr(t, EndDispatch(root, id, "open-round", open.Revision, DispatchCancelled, "stop"))
-	// A released round is not settled.
+
 	released, err := ReadDispatch(root, id, "open-round")
 	testassert.NoErr(t, err)
+
 	dispatchRefines(t, root, id, "open-round", "open-round", 0, settleEvent(released.Authorization, true, dispatchkernel.ColReview), false, settle(released, 0))
 
 	d := completedRound(t, root, id, "settled-round")
@@ -281,7 +261,7 @@ func TestDispatchSettleRefinesKernel(t *testing.T) {
 	got, err := ReadDispatch(root, id, "settled-round")
 	testassert.NoErr(t, err)
 	testassert.False(t, got.State != DispatchCompleted || got.Settlement == nil || got.Release != nil, "settled %+v", got)
-	// The settled round settles no more, and its pair is fenced.
+
 	dispatchRefines(t, root, id, "settled-round", "settled-round", 0, settleEvent(got.Authorization, true, dispatchkernel.ColReview), false, settle(got, 0))
 	dispatchRefines(t, root, id, "settled-round", "settled-round", 0, acceptEvent(got.Authorization, true, true), false, func() error {
 		_, err := dispatchMove(t, root, got, "working")
@@ -303,20 +283,19 @@ func TestDispatchSettleRefinesKernel(t *testing.T) {
 	})
 }
 
-// A wrap-up round completes into done, which is outside working and review: its
-// binding is not settled by SettleDispatch there.
 func TestDispatchSettleRefusesACardInDone(t *testing.T) {
+	t.Parallel()
 	root, d, exit := wrapUpGrantFixture(t, true)
 	id, rid := d.Input.TaskID, d.Input.ID
 	next, err := AuthorizeDispatchWrapUp(root, id, rid, d.Revision, "coordinator", "原执行者退出，仅代收尾", exit)
 	testassert.NoErr(t, err)
+
 	for _, target := range []string{"working", "done"} {
-		if _, err = dispatchMove(t, root, next, target); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, testassert.ErrOf(dispatchMove(t, root, next, target)))
 	}
 	done, err := ReadDispatch(root, id, rid)
 	testassert.NoErr(t, err)
+
 	dispatchRefines(t, root, id, rid, rid, 0, settleEvent(done.Authorization, true, dispatchkernel.ColOther), false, func() error {
 		return SettleDispatch(root, id, rid, done.Revision)
 	})
@@ -328,10 +307,9 @@ func terminateEvent(reasoned, authOk, cycle bool) func(*dispatchView) dispatchke
 	}
 }
 
-// A move into archived or trash settles a completed binding, with a reason and a
-// decision, for the card's own authorization and its current cycle (theorem 4).
 func TestDispatchTerminationSettlesRefineKernel(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	for i, tc := range []struct {
 		name  string
 		move  MoveOptions
@@ -371,19 +349,19 @@ func takeoverSettleEvent(a ExecutionAuthorization, decided, rev bool) func(*disp
 	}
 }
 
-// A takeover that settles a completed round needs a decision and the revision it
-// inspected; an open round is not settled by it (theorem 4).
 func TestDispatchTakeoverSettlesRefineKernel(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	s := coordinatorCard(t, root, "kernel-takeover-settle")
 	id := s.Entry.TaskID
 	open := prepareTestDispatch(t, root, dispatchInput(s, "open"))
 	entry := transactionSnapshot(t, root, id).Entry
 	testassert.NoErr(t, testassert.ErrOf(BindExecutionCursor(root, entry)))
+
 	takeover := func(entry Entry, d Dispatch, revision uint64, decision string) func() error {
 		return func() error {
-			_, err := BeginTakeover(root, entry, TakeoverInput{Owner: "codex", Session: "next", Decision: decision,
-				Dispatch: &DispatchTakeover{Authorization: d.Authorization, Revision: revision, Mode: "settle-completed"}})
+			_, err := BeginTakeover(root, entry, TakeoverInput{Owner: "codex", Session: "next", Decision: decision, Dispatch: &DispatchTakeover{Authorization: d.Authorization, Revision: revision, Mode: "settle-completed"}})
+
 			return err
 		}
 	}
@@ -393,8 +371,10 @@ func TestDispatchTakeoverSettlesRefineKernel(t *testing.T) {
 	}
 	d, err := ReadDispatch(root, id, "open")
 	testassert.NoErr(t, err)
+
 	entry = transactionSnapshot(t, root, id).Entry
 	testassert.NoErr(t, testassert.ErrOf(BindExecutionCursor(root, entry)))
+
 	dispatchRefines(t, root, id, "open", "open", 0, takeoverSettleEvent(d.Authorization, true, false), false, takeover(entry, d, d.Revision+1, "user"))
 	dispatchRefines(t, root, id, "open", "open", 0, takeoverSettleEvent(d.Authorization, false, true), false, takeover(entry, d, d.Revision, ""))
 	dispatchRefines(t, root, id, "open", "open", 0, takeoverSettleEvent(d.Authorization, true, true), true, takeover(entry, d, d.Revision, "user"))
@@ -402,9 +382,6 @@ func TestDispatchTakeoverSettlesRefineKernel(t *testing.T) {
 	testassert.False(t, err != nil || got.State != DispatchCompleted || got.Settlement == nil || got.Settlement.Decision != "user", "settled %+v %v", got, err)
 }
 
-// requireError asserts the code of an error of the board and, for an evidence
-// error, the detail it names; the kernel decides, and the error of the first
-// refusal in the old order stays the one returned.
 func requireError(t *testing.T, err error, code, detail string) {
 	t.Helper()
 	var e *Error
@@ -417,9 +394,8 @@ const (
 	cycleCode    = "board.dispatch_cycle_changed"
 )
 
-// A request that fails several checks returns the error of the first one the
-// entrance has always made, and each entrance keeps the error of its own check.
 func TestDispatchGrantKeepsErrorOrder(t *testing.T) {
+	t.Parallel()
 	root, d, exit := wrapUpGrantFixture(t, true)
 	id, rid := d.Input.TaskID, d.Input.ID
 	stale := exit
@@ -437,6 +413,7 @@ func TestDispatchGrantKeepsErrorOrder(t *testing.T) {
 	next, err := AuthorizeDispatchWrapUp(root, id, rid, d.Revision, "coordinator", "reason", exit)
 	testassert.NoErr(t, err)
 	testassert.NoErr(t, testassert.ErrOf(dispatchMove(t, root, next, "working")))
+
 	if err = WithTransaction(root, LockScope{Tasks: []string{id}, ReadOnly: true}, func(tx *Transaction) error {
 		return tx.requireFullExecution(transactionSnapshot(t, root, id))
 	}); true {
@@ -449,9 +426,10 @@ func TestDispatchGrantKeepsErrorOrder(t *testing.T) {
 	requireError(t, write(UpdateOptions{Document: "spec.md", Text: "x", ContractDecision: "user"}), evidenceCode, "wrap-up cannot change contract")
 	requireError(t, write(UpdateOptions{Document: "spec.md", Text: "x"}), evidenceCode, "must append WRAP_UP_RECORDS")
 	requireError(t, write(UpdateOptions{Document: "notes.md", Text: "x"}), evidenceCode, "record path required")
-	// The grant is refused first, before the cycle and the revision.
+
 	next, err = ReadDispatch(root, id, rid)
 	testassert.NoErr(t, err)
+
 	next = rewriteDispatch(t, root, next, func(d *Dispatch) { d.Cycle = "stale-cycle" })
 	_, err = BeginDispatchAttempt(root, id, rid, next.Revision+1)
 	requireError(t, err, evidenceCode, "wrap-up-only grant cannot launch or deliver")
@@ -459,10 +437,9 @@ func TestDispatchGrantKeepsErrorOrder(t *testing.T) {
 	requireError(t, err, conflictCode, "")
 }
 
-// A settlement of a round of another cycle is refused with the cycle error, after
-// the revision and the phase checks.
 func TestDispatchSettleKeepsCycleError(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	s := dispatchCard(t, root, "kernel-settle-cycle")
 	id := s.Entry.TaskID
 	d := completedRound(t, root, id, "cycle-round")
