@@ -185,6 +185,26 @@ theorem neg_import_cross_route {r1 r2 : ImportRoute} (hne : r1 ≠ r2) (u v : Un
   have hRoute := congrArg BoardImportRecord.route hRec
   exact hne (hr1.symm.trans (hRoute.trans hr2))
 
+def BoardImportConflictOutcome (p : ProdState) (route : ImportRoute)
+    (tasks : List ImportCardEntry) (records : List ImportRecordEntry)
+    (expectedAdded : List ImportCardEntry) (expectedCopied : List ImportRecordEntry) : Prop :=
+  evalProdWrite witnessUnifiedConfig p (.core (.importBoard ⟨route, tasks, records, false⟩)) =
+    .rejected .invalidTransition p ∧
+  (∀ b cs rs, ¬ entryAllows (importRouteEntry route) (project p)
+    { project p with control := { (project p).control with
+      importCount := (project p).control.importCount + 1
+      lastImport := some ⟨route, tasks, records, b, false⟩
+      importedCards := cs
+      importedRecords := rs } }) ∧
+  (∃ q : ProdState,
+    evalProdWrite witnessUnifiedConfig p (.core (.importBoard ⟨route, tasks, records, true⟩)) = .accepted q ∧
+    ProdStep witnessUnifiedConfig p q ∧
+    ProdWellFormed witnessUnifiedConfig q ∧
+    (project q).control.importCount = (project p).control.importCount + 1 ∧
+    (project q).control.lastImport = some ⟨route, tasks, records, true, true⟩ ∧
+    (project q).control.importedCards = (project p).control.importedCards ++ expectedAdded ∧
+    (project q).control.importedRecords = (project p).control.importedRecords ++ expectedCopied)
+
 private theorem board_import_conflict_pair {p : ProdState}
     (hWF : ProdWellFormed witnessUnifiedConfig p)
     (hReady : BusinessReady (project p).control)
@@ -193,22 +213,7 @@ private theorem board_import_conflict_pair {p : ProdState}
     (hPlan : ∀ r s, boardImportPlan (boardImportTargetSnapshot (project p)) ⟨r, tasks, records, s⟩ =
       ⟨true, expectedAdded, expectedCopied⟩) :
     ∀ route : ImportRoute,
-      evalProdWrite witnessUnifiedConfig p (.core (.importBoard ⟨route, tasks, records, false⟩)) =
-        .rejected .invalidTransition p ∧
-      (∀ b cs rs, ¬ entryAllows (importRouteEntry route) (project p)
-        { project p with control := { (project p).control with
-          importCount := (project p).control.importCount + 1
-          lastImport := some ⟨route, tasks, records, b, false⟩
-          importedCards := cs
-          importedRecords := rs } }) ∧
-      (∃ q : ProdState,
-        evalProdWrite witnessUnifiedConfig p (.core (.importBoard ⟨route, tasks, records, true⟩)) = .accepted q ∧
-        ProdStep witnessUnifiedConfig p q ∧
-        ProdWellFormed witnessUnifiedConfig q ∧
-        (project q).control.importCount = (project p).control.importCount + 1 ∧
-        (project q).control.lastImport = some ⟨route, tasks, records, true, true⟩ ∧
-        (project q).control.importedCards = (project p).control.importedCards ++ expectedAdded ∧
-        (project q).control.importedRecords = (project p).control.importedRecords ++ expectedCopied) := by
+      BoardImportConflictOutcome p route tasks records expectedAdded expectedCopied := by
   intro route
   refine ⟨?_, ?_, ?_⟩
   · unfold evalProdWrite
@@ -268,23 +273,7 @@ theorem board_import_conflict_refused_without_skip_and_accepted_with_skip :
       WorkflowProgress.Path (UnifiedStep witnessUnifiedConfig) witnessInitialUnified (project p) ∧
       ProdWellFormed witnessUnifiedConfig p ∧
       (∀ route : ImportRoute,
-        let tasks : List ImportCardEntry := [⟨1, 99⟩]
-        evalProdWrite witnessUnifiedConfig p (.core (.importBoard ⟨route, tasks, [], false⟩)) =
-          .rejected .invalidTransition p ∧
-        (∀ b cs rs, ¬ entryAllows (importRouteEntry route) (project p)
-          { project p with control := { (project p).control with
-            importCount := (project p).control.importCount + 1
-            lastImport := some ⟨route, tasks, [], b, false⟩
-            importedCards := cs
-            importedRecords := rs } }) ∧
-        (∃ q : ProdState,
-          evalProdWrite witnessUnifiedConfig p (.core (.importBoard ⟨route, tasks, [], true⟩)) = .accepted q ∧
-          ProdStep witnessUnifiedConfig p q ∧
-          ProdWellFormed witnessUnifiedConfig q ∧
-          (project q).control.importCount = (project p).control.importCount + 1 ∧
-          (project q).control.lastImport = some ⟨route, tasks, [], true, true⟩ ∧
-          (project q).control.importedCards = (project p).control.importedCards ∧
-          (project q).control.importedRecords = (project p).control.importedRecords)) := by
+        BoardImportConflictOutcome p route [⟨1, 99⟩] [] [] []) := by
   let uServing : UnifiedState :=
     { witnessInitialUnified with
       control := servingControlPlane witnessUnifiedConfig.control 0 (fun _ => 10) }
@@ -299,53 +288,22 @@ theorem board_import_conflict_refused_without_skip_and_accepted_with_skip :
       (.stepControl (.startupLoad (.publishServerReady rfl rfl rfl rfl (by intro id h; cases h)))) h1).1
   let p := fromUnified uServing 0 (fun _ => 10)
   have hWF : ProdWellFormed witnessUnifiedConfig p := fromUnified_wf hInv 0 (fun _ => 10)
+  have hSnap : boardImportTargetSnapshot (project p) =
+      ⟨[⟨1, 1⟩, ⟨2, 1⟩, ⟨3, 1⟩, ⟨4, 1⟩], [], [], [], false⟩ := rfl
   have hPlan : ∀ r s, boardImportPlan (boardImportTargetSnapshot (project p)) ⟨r, [⟨1, 99⟩], [], s⟩ =
-      ⟨true, [], []⟩ := fun _ _ => rfl
-  refine ⟨p, hBoot, hWF, ?_⟩
-  simpa using board_import_conflict_pair hWF ⟨rfl, rfl⟩ [⟨1, 99⟩] [] [] [] hPlan
+      ⟨true, [], []⟩ := fun _ _ => by rw [hSnap]; rfl
+  exact ⟨p, hBoot, hWF, board_import_conflict_pair hWF ⟨rfl, rfl⟩ [⟨1, 99⟩] [] [] [] hPlan⟩
 
 theorem board_import_identical_card_record_conflict_refused_and_skipped :
     ∃ p : ProdState,
       WorkflowProgress.Path (UnifiedStep witnessUnifiedConfig) witnessInitialUnified (project p) ∧
       ProdWellFormed witnessUnifiedConfig p ∧
       (∀ route : ImportRoute,
-        let pureTasks : List ImportCardEntry := [⟨10, 1⟩]
-        let pureRecs : List ImportRecordEntry := [⟨.dispatch, 10, 2, [10]⟩]
-        (evalProdWrite witnessUnifiedConfig p (.core (.importBoard ⟨route, pureTasks, pureRecs, false⟩)) =
-          .rejected .invalidTransition p ∧
-        (∀ b cs rs, ¬ entryAllows (importRouteEntry route) (project p)
-          { project p with control := { (project p).control with
-            importCount := (project p).control.importCount + 1
-            lastImport := some ⟨route, pureTasks, pureRecs, b, false⟩
-            importedCards := cs
-            importedRecords := rs } }) ∧
-        (∃ q : ProdState,
-          evalProdWrite witnessUnifiedConfig p (.core (.importBoard ⟨route, pureTasks, pureRecs, true⟩)) = .accepted q ∧
-          ProdStep witnessUnifiedConfig p q ∧
-          ProdWellFormed witnessUnifiedConfig q ∧
-          (project q).control.importCount = (project p).control.importCount + 1 ∧
-          (project q).control.lastImport = some ⟨route, pureTasks, pureRecs, true, true⟩ ∧
-          (project q).control.importedCards = (project p).control.importedCards ∧
-          (project q).control.importedRecords = (project p).control.importedRecords)) ∧
-        let closureTasks : List ImportCardEntry := [⟨10, 1⟩, ⟨11, 1⟩, ⟨12, 1⟩]
-        let closureRecs : List ImportRecordEntry :=
-          [⟨.dispatch, 10, 2, [10]⟩, ⟨.reviewPlan, 20, 1, [10, 11]⟩, ⟨.dispatch, 11, 3, [10]⟩]
-        (evalProdWrite witnessUnifiedConfig p (.core (.importBoard ⟨route, closureTasks, closureRecs, false⟩)) =
-          .rejected .invalidTransition p ∧
-        (∀ b cs rs, ¬ entryAllows (importRouteEntry route) (project p)
-          { project p with control := { (project p).control with
-            importCount := (project p).control.importCount + 1
-            lastImport := some ⟨route, closureTasks, closureRecs, b, false⟩
-            importedCards := cs
-            importedRecords := rs } }) ∧
-        (∃ q : ProdState,
-          evalProdWrite witnessUnifiedConfig p (.core (.importBoard ⟨route, closureTasks, closureRecs, true⟩)) = .accepted q ∧
-          ProdStep witnessUnifiedConfig p q ∧
-          ProdWellFormed witnessUnifiedConfig q ∧
-          (project q).control.importCount = (project p).control.importCount + 1 ∧
-          (project q).control.lastImport = some ⟨route, closureTasks, closureRecs, true, true⟩ ∧
-          (project q).control.importedCards = (project p).control.importedCards ++ [⟨12, 1⟩] ∧
-          (project q).control.importedRecords = (project p).control.importedRecords))) := by
+        BoardImportConflictOutcome p route [⟨10, 1⟩] [⟨.dispatch, 10, [(0, 2)], [10]⟩] [] [] ∧
+        BoardImportConflictOutcome p route [⟨10, 1⟩, ⟨11, 1⟩, ⟨12, 1⟩]
+          [⟨.dispatch, 10, [(0, 2)], [10]⟩, ⟨.reviewPlan, 20, [(0, 1)], [10, 11]⟩, ⟨.dispatch, 11, [(0, 3)], [10]⟩]
+          [⟨12, 1⟩] [] ∧
+        BoardImportConflictOutcome p route [⟨10, 1⟩] [⟨.reviewTask, 10, [(0, 2)], [10]⟩] [] []) := by
   let uServing : UnifiedState :=
     { witnessInitialUnified with
       control := servingControlPlane witnessUnifiedConfig.control 0 (fun _ => 10) }
@@ -358,18 +316,22 @@ theorem board_import_identical_card_record_conflict_refused_and_skipped :
       (.stepControl (.startupLoad (.finishOpenLoad rfl rfl rfl rfl (by intro id h; cases h)))) h0).1
     exact (unified_step_preserves_inv
       (.stepControl (.startupLoad (.publishServerReady rfl rfl rfl rfl (by intro id h; cases h)))) h1).1
-  let seedReq : BoardImportInput := ⟨.server, [⟨10, 1⟩], [⟨.dispatch, 10, 1, [10]⟩], false⟩
+  let seedRecs : List ImportRecordEntry :=
+    [⟨.dispatch, 10, [(0, 1)], [10]⟩, ⟨.reviewTask, 10, [(0, 1)], [10]⟩]
+  let seedReq : BoardImportInput := ⟨.server, [⟨10, 1⟩], seedRecs, false⟩
+  have hSnap0 : boardImportTargetSnapshot uServing =
+      ⟨[⟨1, 1⟩, ⟨2, 1⟩, ⟨3, 1⟩, ⟨4, 1⟩], [], [], [], false⟩ := rfl
   have hSeedPlan : boardImportPlan (boardImportTargetSnapshot uServing) seedReq =
-      ⟨false, [⟨10, 1⟩], [⟨.dispatch, 10, 1, [10]⟩]⟩ := rfl
+      ⟨false, [⟨10, 1⟩], seedRecs⟩ := by rw [hSnap0]; rfl
   have hSeedMerge : BoardMergeAllowed (boardImportPlan (boardImportTargetSnapshot uServing) seedReq).hasConflicts false := by
     rw [hSeedPlan]
     rfl
   let uSeed : UnifiedState :=
     { uServing with control := { uServing.control with
       importCount := uServing.control.importCount + 1
-      lastImport := some ⟨.server, [⟨10, 1⟩], [⟨.dispatch, 10, 1, [10]⟩], false, false⟩
+      lastImport := some ⟨.server, [⟨10, 1⟩], seedRecs, false, false⟩
       importedCards := uServing.control.importedCards ++ [⟨10, 1⟩]
-      importedRecords := uServing.control.importedRecords ++ [⟨.dispatch, 10, 1, [10]⟩] } }
+      importedRecords := uServing.control.importedRecords ++ seedRecs } }
   have hSeedStep : UnifiedStep witnessUnifiedConfig uServing uSeed := by
     have hStep := UnifiedStep.stepControl (cfg := witnessUnifiedConfig)
       (.importBoard ⟨rfl, rfl⟩ (boardImportTargetSnapshot uServing) seedReq hSeedMerge)
@@ -381,18 +343,21 @@ theorem board_import_identical_card_record_conflict_refused_and_skipped :
     (unified_step_preserves_inv hSeedStep hInv0).1
   let p := fromUnified uSeed 0 (fun _ => 10)
   have hWF : ProdWellFormed witnessUnifiedConfig p := fromUnified_wf hInvSeed 0 (fun _ => 10)
+  have hSnap : boardImportTargetSnapshot (project p) =
+      ⟨[⟨1, 1⟩, ⟨2, 1⟩, ⟨3, 1⟩, ⟨4, 1⟩, ⟨10, 1⟩], [], [], seedRecs, false⟩ := rfl
   have hPurePlan : ∀ r s, boardImportPlan (boardImportTargetSnapshot (project p))
-      ⟨r, [⟨10, 1⟩], [⟨.dispatch, 10, 2, [10]⟩], s⟩ = ⟨true, [], []⟩ := fun _ _ => rfl
+      ⟨r, [⟨10, 1⟩], [⟨.dispatch, 10, [(0, 2)], [10]⟩], s⟩ = ⟨true, [], []⟩ := fun _ _ => by rw [hSnap]; rfl
   have hClosurePlan : ∀ r s, boardImportPlan (boardImportTargetSnapshot (project p))
       ⟨r, [⟨10, 1⟩, ⟨11, 1⟩, ⟨12, 1⟩],
-        [⟨.dispatch, 10, 2, [10]⟩, ⟨.reviewPlan, 20, 1, [10, 11]⟩, ⟨.dispatch, 11, 3, [10]⟩], s⟩ =
-      ⟨true, [⟨12, 1⟩], []⟩ := fun _ _ => rfl
-  refine ⟨p, hPath, hWF, fun route => ⟨?_, ?_⟩⟩
-  · simpa using board_import_conflict_pair hWF ⟨rfl, rfl⟩
-      [⟨10, 1⟩] [⟨.dispatch, 10, 2, [10]⟩] [] [] hPurePlan route
-  · simpa using board_import_conflict_pair hWF ⟨rfl, rfl⟩
-      [⟨10, 1⟩, ⟨11, 1⟩, ⟨12, 1⟩]
-      [⟨.dispatch, 10, 2, [10]⟩, ⟨.reviewPlan, 20, 1, [10, 11]⟩, ⟨.dispatch, 11, 3, [10]⟩]
-      [⟨12, 1⟩] [] hClosurePlan route
+        [⟨.dispatch, 10, [(0, 2)], [10]⟩, ⟨.reviewPlan, 20, [(0, 1)], [10, 11]⟩, ⟨.dispatch, 11, [(0, 3)], [10]⟩], s⟩ =
+      ⟨true, [⟨12, 1⟩], []⟩ := fun _ _ => by rw [hSnap]; rfl
+  have hExclPlan : ∀ r s, boardImportPlan (boardImportTargetSnapshot (project p))
+      ⟨r, [⟨10, 1⟩], [⟨.reviewTask, 10, [(0, 2)], [10]⟩], s⟩ = ⟨true, [], []⟩ := fun _ _ => by rw [hSnap]; rfl
+  exact ⟨p, hPath, hWF, fun route =>
+    ⟨board_import_conflict_pair hWF ⟨rfl, rfl⟩ [⟨10, 1⟩] [⟨.dispatch, 10, [(0, 2)], [10]⟩] [] [] hPurePlan route,
+     board_import_conflict_pair hWF ⟨rfl, rfl⟩ [⟨10, 1⟩, ⟨11, 1⟩, ⟨12, 1⟩]
+       [⟨.dispatch, 10, [(0, 2)], [10]⟩, ⟨.reviewPlan, 20, [(0, 1)], [10, 11]⟩, ⟨.dispatch, 11, [(0, 3)], [10]⟩]
+       [⟨12, 1⟩] [] hClosurePlan route,
+     board_import_conflict_pair hWF ⟨rfl, rfl⟩ [⟨10, 1⟩] [⟨.reviewTask, 10, [(0, 2)], [10]⟩] [] [] hExclPlan route⟩⟩
 
 end KanderFormal.Proofs.UnifiedWorkflowRefinement

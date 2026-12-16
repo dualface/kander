@@ -321,13 +321,18 @@ def CellEnabled (u : UnifiedState) : Shell → Prop
   | _ => LiveMember u.multiTakeover
 
 def boardImportTargetRecords (u : UnifiedState) : List ImportRecordEntry :=
-  (u.multiTakeover.members.filterMap (fun m =>
-    m.dispatchRecord.map (fun d => ⟨.dispatch, d.task, d.round, [d.task]⟩))) ++
+  (u.multiTakeover.members.flatMap (fun m =>
+    (match m.dispatchRecord with
+      | some d => [⟨.dispatch, d.task, [(0, d.round)], [d.task]⟩]
+      | none => []) ++
+    (match m.archivedRecord with
+      | some ar => [⟨.reviewTask, m.taskID, [(0, ar.column * 10 + (if ar.reason then 1 else 0))], [m.taskID]⟩]
+      | none => []))) ++
   (match u.roster with
-    | some r => [⟨.reviewPlan, r.window.revision, r.window.memberIDs.length, r.window.memberIDs⟩]
+    | some r => [⟨.reviewPlan, r.window.revision, [(0, r.window.memberIDs.length)], r.window.memberIDs⟩]
     | none => []) ++
   (match u.issueSys with
-    | some s => [⟨.issueResult, s.rev, s.rev, []⟩]
+    | some s => [⟨.issueResult, s.rev, [(0, s.rev)], []⟩]
     | none => []) ++
   u.control.importedRecords
 

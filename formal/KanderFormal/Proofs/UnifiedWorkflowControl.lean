@@ -104,7 +104,7 @@ inductive ImportRoute where
   deriving DecidableEq, Repr
 
 inductive ImportRecordKind where
-  | dispatch | execution | prune | reviewRun | reviewPlan | reviewBatch | group | issueResult
+  | dispatch | execution | prune | reviewRun | reviewPlan | reviewBatch | reviewTask | group | issueResult
   | version | operation | runtime
   deriving DecidableEq, Repr
 
@@ -120,7 +120,7 @@ structure ImportCardEntry where
 structure ImportRecordEntry where
   kind : ImportRecordKind
   recordID : Nat
-  content : Nat := 0
+  files : List (Nat × Nat) := []
   owners : List Nat := []
   deriving DecidableEq, Repr
 
@@ -154,9 +154,10 @@ structure BoardImportRecord where
   deriving DecidableEq, Repr
 
 def importRecordMatches (snap : ImportTargetSnapshot) (r : ImportRecordEntry) : Bool × Bool :=
-  match snap.records.find? (fun x => x.kind == r.kind && x.recordID == r.recordID) with
-  | none => (false, false)
-  | some x => (true, x.content == r.content)
+  let targetFiles := (snap.records.filter (fun x => x.kind == r.kind && x.recordID == r.recordID)).flatMap (·.files)
+  let present := r.files.any (fun (p, _) => targetFiles.any (·.1 == p))
+  let allSame := !r.files.isEmpty && r.files.all (fun f => targetFiles.contains f)
+  (present, present && allSame)
 
 def importDirectBlock (inSource : Nat → Bool) (ident : Nat → Bool)
     (owners : List Nat) (blk : Nat → Bool) : Nat → Bool :=
@@ -166,8 +167,8 @@ def importDirectBlock (inSource : Nat → Bool) (ident : Nat → Bool)
     fun x => if x == id then nb else acc x) blk
 
 def importSharedRound (inSource : Nat → Bool) (ident : Nat → Bool)
-    (activeRecs : List (ImportRecordEntry × Bool × Bool)) (blk : Nat → Bool) : (Nat → Bool) × Bool :=
-  activeRecs.foldl (fun (curBlk, curChg) (r, recSame, _) =>
+    (activeRecs : List (ImportRecordEntry × Bool × Bool × Bool × Bool)) (blk : Nat → Bool) : (Nat → Bool) × Bool :=
+  activeRecs.foldl (fun (curBlk, curChg) (r, recSame, _, _, _) =>
     let anyBlk := r.owners.any curBlk
     r.owners.foldl (fun (b, chg) id =>
       let nb := Proofs.BoardImport.boolField "cardBlocked" "propagateShared"
@@ -177,7 +178,7 @@ def importSharedRound (inSource : Nat → Bool) (ident : Nat → Bool)
       (fun x => if x == id then nb else b x, chg || sc)) (curBlk, curChg)) (blk, false)
 
 def importClosure (fuel : Nat) (inSource : Nat → Bool) (ident : Nat → Bool)
-    (activeRecs : List (ImportRecordEntry × Bool × Bool)) (blk : Nat → Bool) : Nat → Bool :=
+    (activeRecs : List (ImportRecordEntry × Bool × Bool × Bool × Bool)) (blk : Nat → Bool) : Nat → Bool :=
   match fuel with
   | 0 => blk
   | k + 1 =>
@@ -208,21 +209,18 @@ def boardImportPlan (snap : ImportTargetSnapshot) (req : BoardImportInput) : Boa
       let (present, sameContent) := importRecordMatches snap r
       let rSame := Proofs.BoardImport.boolField "recordSame" "classifyRecord" [present, sameContent]
       let rDiff := Proofs.BoardImport.boolField "recordDifferent" "classifyRecord" [present, sameContent]
-      (r, rSame, rDiff))
-    let recConflicts := activeRecs.any (fun r =>
-      let (present, sameContent) := importRecordMatches snap r
-      Proofs.BoardImport.boolField "conflictRecorded" "classifyRecord" [present, sameContent])
-    let directBlk := activeRecs.foldl (fun blk r =>
-      let (present, sameContent) := importRecordMatches snap r
-      if Proofs.BoardImport.boolField "propagateOwners" "classifyRecord" [present, sameContent] then
-        importDirectBlock inSource ident r.owners blk
-      else blk) initPair.2
+      let rConf := Proofs.BoardImport.boolField "conflictRecorded" "classifyRecord" [present, sameContent]
+      let rProp := Proofs.BoardImport.boolField "propagateOwners" "classifyRecord" [present, sameContent]
+      (r, rSame, rDiff, rConf, rProp))
+    let recConflicts := recInfo.any (fun (_, _, _, rConf, _) => rConf)
+    let directBlk := recInfo.foldl (fun blk (r, _, _, _, rProp) =>
+      if rProp then importDirectBlock inSource ident r.owners blk else blk) initPair.2
     let finalBlk := importClosure req.tasks.length inSource ident recInfo directBlk
     let cardConflicts := req.tasks.any (fun t =>
       Proofs.BoardImport.boolField "cardIsConflict" "cardConflict" [finalBlk t.taskID, ident t.taskID])
     let addedCards := req.tasks.filter (fun t =>
       Proofs.BoardImport.enumField "cardAction" "selectCard" [ident t.taskID, finalBlk t.taskID] == 2)
-    let copiedRecords := recInfo.filterMap (fun (r, rSame, rDiff) =>
+    let copiedRecords := recInfo.filterMap (fun (r, rSame, rDiff, _, _) =>
       let anyBlk := r.owners.any finalBlk
       let hasOwners := !r.owners.isEmpty
       let anyAddedOrAbsent := r.owners.any (fun id =>
