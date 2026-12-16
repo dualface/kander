@@ -202,6 +202,18 @@ func (p *project) idempotentAt(at receiptAt, scope receiptScope, operation strin
 	}
 }
 
+func (p *project) hasMatchingPendingReceipt(scope receiptScope, operation, digest string) bool {
+	if r, found, err := p.readReceipt(scope.receipt(operation).key()); err == nil && found &&
+		r.Status == receiptPending && r.Key == scope.key && r.Operation == operation && r.Digest == digest {
+		return true
+	}
+	if r, found, err := p.readReceipt(legacyReceipt(scope.key).key()); err == nil && found &&
+		r.Status == receiptPending && r.Key == scope.key && r.Operation == operation && r.Digest == digest {
+		return true
+	}
+	return false
+}
+
 func (p *project) applyRecoveredOutcome(state serverreceipt.State, at receiptAt, active receipt, out outcome) outcome {
 	if out.err != nil {
 		if code := asAPIError(out.err).Code; code == api.CodeIdempotencyMismatch || code == api.CodeEvidenceIncomplete {

@@ -389,6 +389,28 @@ func TestPolicyHistoricalAuditWithoutDigestRefusesWithEvidenceIncomplete(t *test
 	if _, found, rerr := p.readReceipt(scope.receipt(policyOperation).key()); rerr != nil || found {
 		t.Fatalf("evidence_incomplete poisoned receipt table: found=%v err=%v", found, rerr)
 	}
+
+	req := api.PolicyWrite{ExpectedRevision: 0, Values: policyValues("main-only"), Submitter: "Dev One"}
+	pendingRec := receipt{
+		Schema:    receiptSchema,
+		Key:       scope.key,
+		Operation: policyOperation,
+		Digest:    requestDigest(policyOperation, req),
+		Status:    receiptPending,
+		CreatedAt: written.UpdatedAt,
+	}
+	if err := p.writeReceipt(scope.receipt(policyOperation), pendingRec); err != nil {
+		t.Fatal(err)
+	}
+	_, mismatchErr := f.put(scope.key, 0, policyValues("main-develop"))
+	requireAPICode(t, mismatchErr, api.CodeIdempotencyMismatch, http.StatusUnprocessableEntity)
+	replayed, err := f.put(scope.key, 0, policyValues("main-only"))
+	if err != nil || replayed.Revision != written.Revision || !strings.Contains(string(replayed.Values), "main-only") {
+		t.Fatalf("pending-backed historical audit replay = (%+v, %v), want rev %d main-only", replayed, err, written.Revision)
+	}
+	if saved, found, rerr := p.readReceipt(scope.receipt(policyOperation).key()); rerr != nil || !found || saved.Status != receiptDone {
+		t.Fatalf("pending-backed replay did not finalize receipt: found=%v status=%q err=%v", found, saved.Status, rerr)
+	}
 }
 
 func TestPolicyCrashBeforeTheReplacementIsVoidedAndRunsAgain(t *testing.T) {

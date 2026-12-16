@@ -346,9 +346,10 @@ func (p *project) policyAppliedWithDigest(scope receiptScope, expected uint64, w
 	if len(scopedMatches) == 1 {
 		if wantDigest != "" {
 			if scopedMatches[0].Digest == "" {
-				return outcome{err: apiError(api.CodeEvidenceIncomplete, "historical project policy audit entry lacks request digest and cannot verify idempotency; inspect the current policy before retrying")}, true
-			}
-			if scopedMatches[0].Digest != wantDigest {
+				if !p.hasMatchingPendingReceipt(scope, policyOperation, wantDigest) {
+					return outcome{err: apiError(api.CodeEvidenceIncomplete, "historical project policy audit entry lacks request digest and cannot verify idempotency; inspect the current policy before retrying")}, true
+				}
+			} else if scopedMatches[0].Digest != wantDigest {
 				return outcome{err: &api.Error{Code: api.CodeIdempotencyMismatch, Message: "idempotency key reused with a different request"}}, true
 			}
 		}

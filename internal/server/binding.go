@@ -81,7 +81,7 @@ func (p *project) rebind(scope receiptScope, req api.ProjectBindingUpdate, clien
 				continue
 			}
 			if p.decideBindingApplied(r, voided[r.Attempt], r.Receipt == wantReceipt) {
-				return bindingAuditAppliedOutcome(r, wantDigest), true
+				return p.bindingAuditAppliedOutcome(scope, r, wantDigest), true
 			}
 		}
 		return outcome{}, false
@@ -89,9 +89,12 @@ func (p *project) rebind(scope receiptScope, req api.ProjectBindingUpdate, clien
 	return answerBindingWrite(p.idempotentChecked(scope, bindingOperation, req, check, run, applied))
 }
 
-func bindingAuditAppliedOutcome(r bindingAudit, wantDigest string) outcome {
+func (p *project) bindingAuditAppliedOutcome(scope receiptScope, r bindingAudit, wantDigest string) outcome {
 	if r.Digest == "" {
-		return outcome{err: apiError(api.CodeEvidenceIncomplete, "historical repository binding audit entry lacks request digest and cannot verify idempotency; inspect the current binding before retrying")}
+		if !p.hasMatchingPendingReceipt(scope, bindingOperation, wantDigest) {
+			return outcome{err: apiError(api.CodeEvidenceIncomplete, "historical repository binding audit entry lacks request digest and cannot verify idempotency; inspect the current binding before retrying")}
+		}
+		return outcome{status: http.StatusOK, body: r.Project}
 	}
 	if r.Digest != wantDigest {
 		return outcome{err: &api.Error{Code: api.CodeIdempotencyMismatch, Message: "idempotency key reused with a different request"}}

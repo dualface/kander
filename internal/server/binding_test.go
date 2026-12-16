@@ -301,9 +301,8 @@ func TestRebindCrashRecovery(t *testing.T) {
 			}
 			if stage == "registry-replaced" {
 				mismatchReq := api.ProjectBindingUpdate{ExpectedRemote: rebindOldRemote, Remote: "https://example.invalid/other"}
-				if _, err := f.project.Rebind(t.Context(), "crash-key", mismatchReq); !api.IsCode(err, api.CodeIdempotencyMismatch) {
-					t.Fatalf("different-body retry after crash = %v, want %s", err, api.CodeIdempotencyMismatch)
-				}
+				_, mismatchErr := f.project.Rebind(t.Context(), "crash-key", mismatchReq)
+				requireAPICode(t, mismatchErr, api.CodeIdempotencyMismatch, http.StatusUnprocessableEntity)
 			}
 			answer, err := f.project.Rebind(t.Context(), "crash-key", request)
 			if err != nil || answer.Remote != request.Remote {
@@ -401,5 +400,26 @@ func TestRebindHistoricalAuditWithoutDigestRefusesWithEvidenceIncomplete(t *test
 	}
 	if _, found, rerr := p.readReceipt(scope.receipt(bindingOperation).key()); rerr != nil || found {
 		t.Fatalf("evidence_incomplete poisoned receipt table: found=%v err=%v", found, rerr)
+	}
+
+	pendingRec := receipt{
+		Schema:    receiptSchema,
+		Key:       scope.key,
+		Operation: bindingOperation,
+		Digest:    requestDigest(bindingOperation, req),
+		Status:    receiptPending,
+		CreatedAt: p.server.now(),
+	}
+	if err := p.writeReceipt(scope.receipt(bindingOperation), pendingRec); err != nil {
+		t.Fatal(err)
+	}
+	_, mismatchErr := f.project.Rebind(t.Context(), scope.key, api.ProjectBindingUpdate{ExpectedRemote: rebindOldRemote, Remote: "https://example.invalid/other"})
+	requireAPICode(t, mismatchErr, api.CodeIdempotencyMismatch, http.StatusUnprocessableEntity)
+	replayed, err := f.project.Rebind(t.Context(), scope.key, req)
+	if err != nil || replayed.Remote != req.Remote {
+		t.Fatalf("pending-backed historical binding audit replay = (%+v, %v), want remote %s", replayed, err, req.Remote)
+	}
+	if saved, found, rerr := p.readReceipt(scope.receipt(bindingOperation).key()); rerr != nil || !found || saved.Status != receiptDone {
+		t.Fatalf("pending-backed binding replay did not finalize receipt: found=%v status=%q err=%v", found, saved.Status, rerr)
 	}
 }
