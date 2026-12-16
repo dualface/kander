@@ -610,16 +610,21 @@ theorem done_replay_and_mismatch_spec {p : Params} {x : RS} (hb : Bounds p x)
 
 theorem committed_receipt_precedence {p : Params} {x : RS} (hb : Bounds p x)
     (hp : x.phase = 2) (cm : Bool) (outKind : Nat) (ho : outKind < 3)
-    (hroom : 1 ≤ p "maxOps" ∧ (cm = true → x.domainCommitted = false → x.commitCount + 1 ≤ p "maxOps")) :
+    (hroom : cm = true →
+      (if replacingFn x then 1
+       else if x.domainCommitted then x.commitCount
+       else x.commitCount + 1) ≤ p "maxOps") :
     ∃ y, step M p (enc x) ⟨"finish", [boolV true, boolV cm, enumV outKind]⟩ = some (enc y) ∧
       y.phase = 0 ∧ y.slotStatus = 1 ∧ y.lastAction = (if cm then 4 else 2) := by
   refine ⟨nextFinish x true cm outKind, ?_, by simp [nextFinish, finishCommitsFn]⟩
   rw [step_finish p x hb]
   have hle : (if replacingFn x && finishCommitsFn true outKind then (if (!true && (outKind == 0)) || (true && cm) then 1 else 0)
       else if ((!true && (outKind == 0)) || (true && cm)) && !x.domainCommitted then x.commitCount + 1 else x.commitCount) ≤ p "maxOps" := by
-    cases hrep : replacingFn x <;> cases cm <;> cases hdc : x.domainCommitted <;>
-      simp [finishCommitsFn, hb.commits, hroom.1]
-    exact hroom.2 rfl hdc
+    cases cm
+    · cases hrep : replacingFn x <;> simp [finishCommitsFn, hb.commits]
+    · have hr := hroom rfl
+      cases hrep : replacingFn x <;> cases hdc : x.domainCommitted <;>
+        simp [finishCommitsFn, hrep, hdc] at hr ⊢ <;> exact hr
   rw [ite_eq_left_iff.mpr (fun h => absurd ⟨ho, hp, hle⟩ h)]
 
 theorem transient_error_non_poisoning {p : Params} {x : RS} (hb : Bounds p x)
