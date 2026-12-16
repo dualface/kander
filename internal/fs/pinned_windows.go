@@ -16,6 +16,15 @@ type PinnedDir struct {
 	id     Identity
 }
 
+func StatIdentity(path string) (Identity, error) {
+	h, err := createVolumeHandle(path, windows.FILE_READ_ATTRIBUTES, kindDirectory)
+	if err != nil {
+		return Identity{}, err
+	}
+	defer closeHandle(h)
+	return handleIdentity(h, path)
+}
+
 func OpenPinnedAnchor(anchor string) (*PinnedDir, error) {
 	abs, err := absolutePath(anchor)
 	if err != nil {

@@ -481,7 +481,7 @@ func snapshotAllFiles(snap board.BoardExportSnapshot) ([]board.ExportFile, error
 	return files, nil
 }
 
-func writeFilesIntoPinnedStage(stageDir *fs.PinnedDir, files []board.ExportFile) error {
+func writeFilesIntoPinnedStage(stageDir *fs.PinnedDir, absOut string, files []board.ExportFile) error {
 	sess := newPinnedTreeSession(stageDir, nil)
 	for _, f := range files {
 		dirRel := path.Dir(f.Path)
@@ -498,6 +498,11 @@ func writeFilesIntoPinnedStage(stageDir *fs.PinnedDir, files []board.ExportFile)
 		}
 		if writeErr != nil {
 			return writeErr
+		}
+		if afterExportStageFileHook != nil {
+			if hookErr := afterExportStageFileHook(absOut, f.Path); hookErr != nil {
+				return hookErr
+			}
 		}
 	}
 	return nil
@@ -600,45 +605,6 @@ func publishIntoPinnedDir(outDir *fs.PinnedDir, absOut string, manifest board.Ex
 	}
 	stageName := ".kander-export-stage-" + tok
 	backupName := ".kander-export-backup-" + tok
-	stageDir, err := outDir.CreatePrivateSubdir(stageName)
-	if err != nil {
-		return err
-	}
-	stageClosed := false
-	closeStage := func() {
-		if !stageClosed {
-			stageClosed = true
-			_ = stageDir.Close()
-		}
-	}
-	removeStage := true
-	defer func() {
-		closeStage()
-		if removeStage {
-			_ = outDir.RemovePrivateTreeIfExists(stageName)
-		}
-	}()
-	if err := writeFilesIntoPinnedStage(stageDir, files); err != nil {
-		return err
-	}
-	backupDir, err := outDir.CreatePrivateSubdir(backupName)
-	if err != nil {
-		return err
-	}
-	backupClosed := false
-	closeBackup := func() {
-		if !backupClosed {
-			backupClosed = true
-			_ = backupDir.Close()
-		}
-	}
-	removeBackup := true
-	defer func() {
-		closeBackup()
-		if removeBackup {
-			_ = outDir.RemovePrivateTreeIfExists(backupName)
-		}
-	}()
 
 	prevFiles := map[string]string{}
 	for rel, h := range plan.verifiedFiles {
@@ -665,12 +631,63 @@ func publishIntoPinnedDir(outDir *fs.PinnedDir, absOut string, manifest board.Ex
 		return err
 	}
 	txnTmp := ".kander-export-txn-tmp-" + tok
-	if err := stageDir.WritePrivateFileExclusive(txnTmp, append(txnBytes, '\n')); err != nil {
+	if err := outDir.WritePrivateFileExclusive(txnTmp, append(txnBytes, '\n')); err != nil {
 		return err
 	}
-	if err := stageDir.ReplaceRegularFile(txnTmp, outDir, exportTxnFile); err != nil {
+	if err := outDir.ReplaceRegularFile(txnTmp, outDir, exportTxnFile); err != nil {
+		_, _ = outDir.RemoveRegularFileIfExists(txnTmp)
 		return err
 	}
+	removeTxn := !plan.hadTxn
+	defer func() {
+		if removeTxn {
+			_, _ = outDir.RemoveRegularFileIfExists(exportTxnFile)
+		}
+	}()
+
+	stageDir, err := outDir.CreatePrivateSubdir(stageName)
+	if err != nil {
+		return err
+	}
+	stageClosed := false
+	closeStage := func() {
+		if !stageClosed {
+			stageClosed = true
+			_ = stageDir.Close()
+		}
+	}
+	removeStage := true
+	defer func() {
+		closeStage()
+		if removeStage {
+			_ = outDir.RemovePrivateTreeIfExists(stageName)
+		}
+	}()
+	if err := writeFilesIntoPinnedStage(stageDir, absOut, files); err != nil {
+		if afterExportStageFileHook != nil {
+			removeStage = false
+			removeTxn = false
+		}
+		return err
+	}
+	backupDir, err := outDir.CreatePrivateSubdir(backupName)
+	if err != nil {
+		return err
+	}
+	backupClosed := false
+	closeBackup := func() {
+		if !backupClosed {
+			backupClosed = true
+			_ = backupDir.Close()
+		}
+	}
+	removeBackup := true
+	defer func() {
+		closeBackup()
+		if removeBackup {
+			_ = outDir.RemovePrivateTreeIfExists(backupName)
+		}
+	}()
 
 	outSess := newPinnedTreeSession(outDir, plan.dirIDs)
 	stageSess := newPinnedTreeSession(stageDir, nil)
@@ -694,16 +711,22 @@ func publishIntoPinnedDir(outDir *fs.PinnedDir, absOut string, manifest board.Ex
 			_ = d.Close()
 		}
 	}
-	rollback := func() {
+	rollback := func(cause error) error {
+		var restoreErrs []error
 		for _, rel := range installed {
 			dirRel := path.Dir(rel)
 			if dirRel == "." {
 				dirRel = ""
 			}
-			if d, owned, e := outSess.openFreshDir(dirRel); e == nil {
-				_, _ = d.RemoveRegularFileIfExists(path.Base(rel))
-				closeIf(d, owned)
+			d, owned, e := outSess.openFreshDir(dirRel)
+			if e != nil {
+				restoreErrs = append(restoreErrs, e)
+				continue
 			}
+			if _, remErr := d.RemoveRegularFileIfExists(path.Base(rel)); remErr != nil {
+				restoreErrs = append(restoreErrs, remErr)
+			}
+			closeIf(d, owned)
 		}
 		for i := len(createdDirs) - 1; i >= 0; i-- {
 			dirRel := createdDirs[i]
@@ -723,15 +746,25 @@ func publishIntoPinnedDir(outDir *fs.PinnedDir, absOut string, manifest board.Ex
 			}
 			srcParent, srcOwned, e1 := backupSess.openFreshDir(dirRel)
 			dstParent, dstOwned, e2 := outSess.ensureFreshPrivateDir(dirRel, nil, false)
-			if e1 == nil && e2 == nil {
-				_ = srcParent.MoveFileNoReplace(path.Base(rel), dstParent, path.Base(rel))
+			if e1 != nil || e2 != nil {
+				closeIf(srcParent, srcOwned)
+				closeIf(dstParent, dstOwned)
+				restoreErrs = append(restoreErrs, errors.Join(e1, e2))
+				continue
 			}
+			moveErr := srcParent.MoveFileNoReplace(path.Base(rel), dstParent, path.Base(rel))
 			closeIf(srcParent, srcOwned)
 			closeIf(dstParent, dstOwned)
+			if moveErr != nil {
+				restoreErrs = append(restoreErrs, moveErr)
+			}
 		}
-		if !plan.hadTxn {
-			_, _ = outDir.RemoveRegularFileIfExists(exportTxnFile)
+		if len(restoreErrs) > 0 {
+			removeBackup = false
+			removeTxn = false
+			return errors.Join(cause, fmt.Errorf("rollback incomplete (backup %s preserved): %w", backupName, errors.Join(restoreErrs...)))
 		}
+		return cause
 	}
 
 	for _, rel := range verifiedList {
@@ -741,21 +774,18 @@ func publishIntoPinnedDir(outDir *fs.PinnedDir, absOut string, manifest board.Ex
 		}
 		srcParent, srcOwned, err := outSess.openFreshDir(dirRel)
 		if err != nil {
-			rollback()
-			return err
+			return rollback(err)
 		}
 		dstParent, dstOwned, err := backupSess.ensureFreshPrivateDir(dirRel, nil, false)
 		if err != nil {
 			closeIf(srcParent, srcOwned)
-			rollback()
-			return err
+			return rollback(err)
 		}
 		moveErr := srcParent.MoveFileNoReplace(path.Base(rel), dstParent, path.Base(rel))
 		closeIf(srcParent, srcOwned)
 		closeIf(dstParent, dstOwned)
 		if moveErr != nil {
-			rollback()
-			return mapPinnedStepError(filepath.Join(absOut, filepath.FromSlash(rel)), moveErr)
+			return rollback(mapPinnedStepError(filepath.Join(absOut, filepath.FromSlash(rel)), moveErr))
 		}
 		backedUp = append(backedUp, rel)
 	}
@@ -764,8 +794,7 @@ func publishIntoPinnedDir(outDir *fs.PinnedDir, absOut string, manifest board.Ex
 		d, owned, err := outSess.ensureFreshPrivateDir(st, &createdDirs, true)
 		closeIf(d, owned)
 		if err != nil {
-			rollback()
-			return err
+			return rollback(err)
 		}
 	}
 
@@ -781,27 +810,25 @@ func publishIntoPinnedDir(outDir *fs.PinnedDir, absOut string, manifest board.Ex
 		}
 		srcParent, srcOwned, err := stageSess.openFreshDir(dirRel)
 		if err != nil {
-			rollback()
-			return err
+			return rollback(err)
 		}
 		dstParent, dstOwned, err := outSess.ensureFreshPrivateDir(dirRel, &createdDirs, true)
 		if err != nil {
 			closeIf(srcParent, srcOwned)
-			rollback()
-			return err
+			return rollback(err)
 		}
 		moveErr := srcParent.MoveFileNoReplace(path.Base(f.Path), dstParent, path.Base(f.Path))
 		closeIf(srcParent, srcOwned)
 		closeIf(dstParent, dstOwned)
 		if moveErr != nil {
-			rollback()
-			return mapPinnedStepError(filepath.Join(absOut, filepath.FromSlash(f.Path)), moveErr)
+			return rollback(mapPinnedStepError(filepath.Join(absOut, filepath.FromSlash(f.Path)), moveErr))
 		}
 		installed = append(installed, f.Path)
 		if afterExportInstallFileHook != nil {
 			if crashErr := afterExportInstallFileHook(absOut, f.Path); crashErr != nil {
 				removeStage = false
 				removeBackup = false
+				removeTxn = false
 				return crashErr
 			}
 		}
@@ -852,6 +879,7 @@ func publishIntoPinnedDir(outDir *fs.PinnedDir, absOut string, manifest board.Ex
 			return err
 		}
 	}
+	removeTxn = false
 	_, err = outDir.RemoveRegularFileIfExists(exportTxnFile)
 	return err
 }

@@ -1,9 +1,11 @@
 package server
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/testassert"
 )
 
@@ -208,13 +211,16 @@ func TestExportProjectMidPublishSubdirSymlinkSwapRefused(t *testing.T) {
 	testassert.NoErr(t, os.MkdirAll(decoyDir, 0o700))
 
 	targetRel := "todo/" + t2ID + "/spec.md"
+	cardDir := filepath.Join(outDir, "todo", t2ID)
 	var swapped atomic.Bool
+	var resolvedTarget string
+	var resolveErr error
 	prevHook := beforeExportInstallFileHook
 	beforeExportInstallFileHook = func(dir, rel string) {
 		if dir == outDir && rel == targetRel && swapped.CompareAndSwap(false, true) {
-			cardDir := filepath.Join(outDir, "todo", t2ID)
 			_ = os.RemoveAll(cardDir)
 			_ = os.Symlink(filepath.Join("..", "notes-decoy"), cardDir)
+			resolvedTarget, resolveErr = filepath.EvalSymlinks(cardDir)
 		}
 	}
 	defer func() { beforeExportInstallFileHook = prevHook }()
@@ -222,6 +228,8 @@ func TestExportProjectMidPublishSubdirSymlinkSwapRefused(t *testing.T) {
 	_, err = ExportProject(t.Context(), ExportOptions{DataDir: dataDir, Project: proj.Name, Out: outDir, Overwrite: true})
 	testassert.Err(t, err, "in-root relative subdir symlink swap during publish must be refused")
 	testassert.True(t, swapped.Load(), "swap hook must have fired")
+	testassert.NoErr(t, resolveErr)
+	testassert.Eq(t, resolvedTarget, decoyDir, "relative symlink must resolve to real notes-decoy directory")
 
 	decoyEntries, readErr := os.ReadDir(decoyDir)
 	testassert.NoErr(t, readErr)
@@ -301,4 +309,132 @@ func TestExportProjectInterruptedOverwriteRecoversOnRetry(t *testing.T) {
 	imported, err := srv2.Import("recovered-roundtrip", "", outDir)
 	testassert.NoErr(t, err)
 	testassert.Eq(t, imported.Tasks, 2)
+}
+
+func TestExportProjectRollbackFailurePreservesBackupAndTxn(t *testing.T) {
+	dataDir, srv, _, proj, _, t2ID := seedExportServer(t)
+	defer func() { _ = srv.Close() }()
+
+	outDir := filepath.Join(realTempDir(t), "rollback-preserve")
+	_, err := ExportProject(t.Context(), ExportOptions{DataDir: dataDir, Project: proj.Name, Out: outDir})
+	testassert.NoErr(t, err)
+	origBytes, err := os.ReadFile(filepath.Join(outDir, "todo", t2ID, "spec.md"))
+	testassert.NoErr(t, err)
+
+	targetRel := "todo/" + t2ID + "/spec.md"
+	cardDir := filepath.Join(outDir, "todo", t2ID)
+	var swapped atomic.Bool
+	prevHook := beforeExportInstallFileHook
+	beforeExportInstallFileHook = func(dir, rel string) {
+		if dir == outDir && rel == targetRel && swapped.CompareAndSwap(false, true) {
+			replacementDir := filepath.Join(outDir, "todo", "replacement-"+t2ID)
+			_ = os.Mkdir(replacementDir, 0o700)
+			_ = os.RemoveAll(cardDir)
+			_ = os.Rename(replacementDir, cardDir)
+		}
+	}
+	_, err = ExportProject(t.Context(), ExportOptions{DataDir: dataDir, Project: proj.Name, Out: outDir, Overwrite: true})
+	beforeExportInstallFileHook = prevHook
+	testassert.Err(t, err, "replaced card directory must fail install and preserve backup")
+	testassert.True(t, swapped.Load())
+
+	txnBytes, err := os.ReadFile(filepath.Join(outDir, exportTxnFile))
+	testassert.NoErr(t, err, "publish journal must be preserved when rollback is incomplete")
+	var txn exportPublishTxn
+	testassert.NoErr(t, json.Unmarshal(txnBytes, &txn))
+	testassert.True(t, txn.BackupDir != "", "backup dir must be recorded in preserved journal")
+
+	backedCard, err := os.ReadFile(filepath.Join(outDir, txn.BackupDir, "todo", t2ID, "spec.md"))
+	testassert.NoErr(t, err, "unrestored original card must remain intact inside preserved backup directory")
+	testassert.Eq(t, string(backedCard), string(origBytes))
+
+	testassert.NoErr(t, os.Remove(cardDir))
+	res, err := ExportProject(t.Context(), ExportOptions{DataDir: dataDir, Project: proj.Name, Out: outDir, Overwrite: true})
+	testassert.NoErr(t, err)
+	testassert.Eq(t, res.TaskCount, 2)
+	entries, err := os.ReadDir(outDir)
+	testassert.NoErr(t, err)
+	for _, e := range entries {
+		testassert.False(t, strings.HasPrefix(e.Name(), ".kander-export-"), "leftover %q after recovery", e.Name())
+	}
+}
+
+func TestExportProjectInterruptedStagingRecoversOnRetry(t *testing.T) {
+	dataDir, srv, _, proj, _, t2ID := seedExportServer(t)
+	defer func() { _ = srv.Close() }()
+
+	outDir := filepath.Join(realTempDir(t), "interrupted-staging")
+	_, err := ExportProject(t.Context(), ExportOptions{DataDir: dataDir, Project: proj.Name, Out: outDir})
+	testassert.NoErr(t, err)
+	origCard, err := os.ReadFile(filepath.Join(outDir, "todo", t2ID, "spec.md"))
+	testassert.NoErr(t, err)
+
+	var crashed atomic.Bool
+	prevHook := afterExportStageFileHook
+	afterExportStageFileHook = func(dir, rel string) error {
+		if dir == outDir && crashed.CompareAndSwap(false, true) {
+			return fmt.Errorf("simulated crash while staging %s", rel)
+		}
+		return nil
+	}
+	_, err = ExportProject(t.Context(), ExportOptions{DataDir: dataDir, Project: proj.Name, Out: outDir, Overwrite: true})
+	afterExportStageFileHook = prevHook
+	testassert.Err(t, err)
+	testassert.True(t, crashed.Load())
+
+	txnBytes, err := os.ReadFile(filepath.Join(outDir, exportTxnFile))
+	testassert.NoErr(t, err, "publish journal must exist before staging begins")
+	var txn exportPublishTxn
+	testassert.NoErr(t, json.Unmarshal(txnBytes, &txn))
+	_, err = os.Stat(filepath.Join(outDir, txn.StageDir))
+	testassert.NoErr(t, err, "interrupted stage dir must exist")
+	gotCard, err := os.ReadFile(filepath.Join(outDir, "todo", t2ID, "spec.md"))
+	testassert.NoErr(t, err)
+	testassert.Eq(t, string(gotCard), string(origCard))
+
+	res, err := ExportProject(t.Context(), ExportOptions{DataDir: dataDir, Project: proj.Name, Out: outDir, Overwrite: true})
+	testassert.NoErr(t, err)
+	testassert.Eq(t, res.TaskCount, 2)
+	entries, err := os.ReadDir(outDir)
+	testassert.NoErr(t, err)
+	for _, e := range entries {
+		testassert.False(t, strings.HasPrefix(e.Name(), ".kander-export-"), "leftover %q after staging recovery", e.Name())
+	}
+	recomputed, fileCount := recomputeExportDigest(t, outDir)
+	testassert.Eq(t, recomputed, res.Digest)
+	testassert.Eq(t, fileCount, res.FileCount)
+}
+
+func TestExportProjectTraverseOnlySourceDataAncestor(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("non-root POSIX 0111 traverse-only ancestor test")
+	}
+	base := realTempDir(t)
+	gate := filepath.Join(base, "traverse-only")
+	dataDir := filepath.Join(gate, "data")
+	testassert.NoErr(t, os.MkdirAll(dataDir, 0o700))
+
+	srv, err := Open(Options{DataDir: dataDir, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	testassert.NoErr(t, err)
+	defer func() { _ = srv.Close() }()
+	hs := httptest.NewServer(srv.Handler())
+	defer hs.Close()
+	c, err := client.New(hs.URL, "export-traverse-host")
+	testassert.NoErr(t, err)
+	proj, err := c.Register(t.Context(), "demo", "git@example.invalid:demo.git")
+	testassert.NoErr(t, err)
+	p := c.Project(proj.ID)
+	_, err = p.NewTask(t.Context(), "", api.NewTask{Type: "chore", Slug: "trav-one", Title: "Traverse one", Language: "en"})
+	testassert.NoErr(t, err)
+
+	testassert.NoErr(t, os.Chmod(gate, 0o111))
+	t.Cleanup(func() { _ = os.Chmod(gate, 0o700) })
+
+	outDir := filepath.Join(realTempDir(t), "traverse-out")
+	res, err := ExportProject(t.Context(), ExportOptions{DataDir: dataDir, Project: proj.Name, Out: outDir})
+	testassert.NoErr(t, err)
+	testassert.Eq(t, res.TaskCount, 1)
+
+	_, err = ExportProject(t.Context(), ExportOptions{DataDir: dataDir, Project: proj.Name, Out: filepath.Join(dataDir, "nested"), Overwrite: true})
+	testassert.Err(t, err, "overlap inside data dir must still be refused under 0111 ancestor")
 }

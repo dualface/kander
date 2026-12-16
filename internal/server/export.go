@@ -22,6 +22,7 @@ import (
 const exportTxnFile = ".kander-export-txn.json"
 
 var (
+	afterExportStageFileHook    func(outDir, rel string) error
 	beforeExportInstallFileHook func(outDir, rel string)
 	afterExportInstallFileHook  func(outDir, rel string) error
 )
@@ -251,22 +252,22 @@ func resolveSourceDataDir(dir string) (string, string, fs.Identity, map[fs.Ident
 		return "", "", fs.Identity{}, nil, &api.Error{Code: api.CodeInvalidRequest, Message: config.Text("server.export_data_missing", dir)}
 	}
 	anchor, parts := pathComponents(resolved)
-	cur, err := fs.OpenPinnedAnchor(anchor)
+	ancestors := map[fs.Identity]bool{}
+	cur := anchor
+	if id, err := fs.StatIdentity(cur); err == nil {
+		ancestors[id] = true
+	}
+	for _, part := range parts {
+		cur = filepath.Join(cur, part)
+		if id, err := fs.StatIdentity(cur); err == nil {
+			ancestors[id] = true
+		}
+	}
+	dataID, err := fs.StatIdentity(resolved)
 	if err != nil {
 		return "", "", fs.Identity{}, nil, &api.Error{Code: api.CodeInvalidRequest, Message: config.Text("server.export_data_missing", dir)}
 	}
-	ancestors := map[fs.Identity]bool{cur.Identity(): true}
-	for _, part := range parts {
-		next, err := cur.OpenSubdir(part)
-		_ = cur.Close()
-		if err != nil {
-			return "", "", fs.Identity{}, nil, &api.Error{Code: api.CodeInvalidRequest, Message: config.Text("server.export_data_missing", dir)}
-		}
-		cur = next
-		ancestors[cur.Identity()] = true
-	}
-	dataID := cur.Identity()
-	_ = cur.Close()
+	ancestors[dataID] = true
 	return absData, resolved, dataID, ancestors, nil
 }
 

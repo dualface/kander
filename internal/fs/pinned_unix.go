@@ -16,6 +16,14 @@ type PinnedDir struct {
 	id   Identity
 }
 
+func StatIdentity(path string) (Identity, error) {
+	var st unix.Stat_t
+	if err := unix.Stat(path, &st); err != nil {
+		return Identity{}, wrap("stat", path, err)
+	}
+	return Identity{Dev: uint64(st.Dev), Ino: uint64(st.Ino)}, nil
+}
+
 func OpenPinnedAnchor(anchor string) (*PinnedDir, error) {
 	abs, err := absolutePath(anchor)
 	if err != nil {
@@ -211,11 +219,14 @@ func (d *PinnedDir) MoveFileNoReplace(srcName string, dstDir *PinnedDir, dstName
 	if err == unix.EEXIST {
 		return existError("rename", dstPath, "rename target already exists")
 	}
-	if err == unix.EPERM || err == unix.EOPNOTSUPP || err == unix.EXDEV {
-		if err := unix.Renameat(d.fd, srcName, dstDir.fd, dstName); err != nil {
-			return mapOpenErr("rename", dstPath, err)
+	if err == unix.EPERM || err == unix.EOPNOTSUPP {
+		if rerr := renameNoReplaceAt(d.fd, srcName, dstDir.fd, dstName); rerr == nil {
+			return nil
+		} else if rerr == unix.EEXIST {
+			return existError("rename", dstPath, "rename target already exists")
+		} else {
+			return mapOpenErr("rename", dstPath, rerr)
 		}
-		return nil
 	}
 	return mapOpenErr("link", dstPath, err)
 }
