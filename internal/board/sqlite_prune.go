@@ -346,6 +346,7 @@ func (tx *Tx) PruneArchived() (PruneReport, error) {
 		if _, err := tx.DeleteGroupDocument(pruneControlGroup, p); err != nil {
 			return report, err
 		}
+		report.Tasks = append(report.Tasks, intent.TaskID)
 	}
 	slices.Sort(report.Tasks)
 	report.Tasks = slices.Compact(report.Tasks)

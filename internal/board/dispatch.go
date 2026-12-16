@@ -340,7 +340,7 @@ func (tx *Transaction) prepareDispatch(in DispatchInput, d *Dispatch) error {
 		return dispatchError(in.ID)
 	}
 	if in.CreatedAt.IsZero() {
-		in.CreatedAt = time.Now().UTC()
+		in.CreatedAt = tx.nowTime()
 	}
 	if in.ConfirmBy.IsZero() {
 		in.ConfirmBy = in.CreatedAt.Add(120 * time.Second)
@@ -453,7 +453,7 @@ func (tx *Tx) ReauthorizeDispatchFull(task, id string, expected uint64, stopped 
 		if !v.allows(v.state, reauthorize(cycleErr == nil, true, true)) {
 			return cycleErr
 		}
-		now := time.Now().UTC()
+		now := tx.nowTime()
 		execution := DispatchExecution{Epoch: d.Authorization.Epoch + 1, IssuedAt: now, ConfirmBy: d.AcceptBefore()}
 		fresh := len(stopped) == 1 && stopped[0].Outcome == "stopped" && validDispatchExit(s, stopped[0], now)
 		if _, ok := v.next(reauthorize(true, fresh, now.Before(execution.ConfirmBy))); !ok {

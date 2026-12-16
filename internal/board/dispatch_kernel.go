@@ -1,8 +1,6 @@
 package board
 
 import (
-	"time"
-
 	dispatchkernel "github.com/dualface/kander/v2/internal/statemachine/dispatch"
 )
 
@@ -120,4 +118,4 @@ func dispatchRetryAllowed(same bool) bool {
 	return ok
 }
 
-func dispatchBefore(_ *Transaction, d Dispatch) bool { return time.Now().Before(d.AcceptBefore()) }
+func dispatchBefore(tx *Transaction, d Dispatch) bool { return tx.nowTime().Before(d.AcceptBefore()) }
