@@ -10,7 +10,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/dualface/kander/v2/internal/fs"
-	"github.com/dualface/kander/v2/internal/statemachine/journaldecode"
 )
 
 type importHeldLock struct {
@@ -81,18 +80,17 @@ func importJournalFilesIn(root string, partitions ...string) ([]importJournalFil
 			isTemp := isReg && isAtomicTempName(entry.Name)
 			nameValid := isReg && !isTemp && importJournalName.MatchString(entry.Name)
 			dup := nameValid && seen[strings.ToLower(entry.Name)]
-			next, _ := journaldecode.Step(journaldecode.State{}, journaldecode.EntryClassify{
-				InRoot: partition == "", IsPartitionDir: isPartDir, IsRegularFile: isReg,
-				IsTempFile: isTemp, NameValid: nameValid, Duplicate: dup,
-			}, journaldecode.Params{})
-			switch next.Action {
-			case journaldecode.EntryActionSkipPartitionDir, journaldecode.EntryActionSkipTemp:
-			case journaldecode.EntryActionAllow:
-				seen[strings.ToLower(entry.Name)] = true
-				files = append(files, importJournalFile{name: entry.Name, partition: partition})
-			default:
+			if partition == "" && isPartDir && !isReg {
+				continue
+			}
+			if isReg && isTemp {
+				continue
+			}
+			if !isReg || !nameValid || dup {
 				return nil, kanbanError("board.transaction_invalid", entry.Name)
 			}
+			seen[strings.ToLower(entry.Name)] = true
+			files = append(files, importJournalFile{name: entry.Name, partition: partition})
 		}
 	}
 	return files, nil
@@ -106,22 +104,9 @@ func decodeImportJournalRecord(root string, file importJournalFile) (r Operation
 	if err = json.Unmarshal(data, &r); err != nil {
 		return r, err
 	}
-	phase := journaldecode.RecordPhaseOther
-	if r.Phase == "prepared" {
-		phase = journaldecode.RecordPhasePrepared
-	} else if r.Phase == "committed" {
-		phase = journaldecode.RecordPhaseCommitted
-	}
-	part := journaldecode.PartitionKindCommitted
-	if file.partition == "" {
-		part = journaldecode.PartitionKindLegacy
-	} else if file.partition == "pending" {
-		part = journaldecode.PartitionKindPending
-	}
-	next, _ := journaldecode.Step(journaldecode.State{}, journaldecode.DecodeRecord{
-		SchemaOk: r.Schema == 1, NameMatches: r.ID+".json" == file.name, Phase: phase, Partition: part,
-	}, journaldecode.Params{})
-	if next.Action != journaldecode.EntryActionAllow {
+	validPhase := r.Phase == "prepared" || r.Phase == "committed"
+	committedPart := file.partition != "" && file.partition != "pending"
+	if r.Schema != 1 || r.ID+".json" != file.name || !validPhase || (committedPart && r.Phase != "committed") {
 		return r, kanbanError("board.transaction_invalid", file.name)
 	}
 	return r, nil

@@ -38,7 +38,6 @@ type project struct {
 	releaseRemarks                                  func()
 	residualActivation                              string
 	receiptReadFault                                func(string) error
-	recoverySettle, recoveryLeasePending            bool
 	startupLeaseFloor                               time.Time
 	policy                                          atomic.Pointer[api.ProjectPolicy]
 	bindingBroken                                   bool
@@ -501,7 +500,7 @@ func (p *project) claim(scope receiptScope, id string, req api.ClaimRequest) out
 		return outcome{err: err}
 	}
 	defer p.unlockBoard()
-	check := func() error { return p.checkClaimAdmission(id, revision, branchMode) }
+	check := func() error { return p.checkSnapshotClaim(p.taskClaimCreatesSnapshot(id), revision, branchMode) }
 	run := func() outcome {
 		var r claimRecord
 		var moved board.Entry
@@ -800,7 +799,7 @@ func (p *project) takeover(scope receiptScope, id string, req api.ClaimRequest, 
 		g.Token = ""
 		return outcome{status: http.StatusOK, body: g}, true
 	}
-	return p.withToken(p.idempotentChecked(scope, "takeover:"+id, req, p.requireRecoveryLeasesReady, run, applied))
+	return p.withToken(p.idempotentChecked(scope, "takeover:"+id, req, nil, run, applied))
 }
 
 func (p *project) reclaim(scope receiptScope, id string, req api.ClaimRequest) outcome {
@@ -929,5 +928,5 @@ func (p *project) reclaim(scope receiptScope, id string, req api.ClaimRequest) o
 		g.Token = ""
 		return outcome{status: http.StatusOK, body: g}
 	}
-	return p.withToken(p.idempotentChecked(scope, "reclaim:"+id, req, p.requireRecoveryLeasesReady, run, func() (outcome, bool) { return outcome{}, false }))
+	return p.withToken(p.idempotentChecked(scope, "reclaim:"+id, req, nil, run, func() (outcome, bool) { return outcome{}, false }))
 }

@@ -135,7 +135,7 @@ func (p *project) claimIntegration(scope receiptScope, id string, input api.Inte
 		return outcome{err: apiError(api.CodeInvalidRequest, "integration must bind a registered common remote and target")}
 	}
 	operation := "integration-claim:" + id
-	out := p.idempotentChecked(scope, operation, input, p.requireRecoveryLeasesReady, func() outcome {
+	out := p.idempotentChecked(scope, operation, input, nil, func() outcome {
 		var grant api.IntegrationGrant
 		var next integrationRecord
 		err := p.writeTx(context.Background(), func(tx *board.Tx) error {

@@ -1,10 +1,8 @@
 import KanderFormal.Alphabets.ReviewMechanical
 import KanderFormal.Alphabets.BoardImport
-import KanderFormal.Alphabets.ImportPublication
 import KanderFormal.Alphabets.ServerReceipt
 import KanderFormal.Alphabets.CardManagement
 import KanderFormal.Alphabets.CompletionEvidence
-import KanderFormal.Alphabets.JournalReplay
 import KanderFormal.Alphabets.JournalRecovery
 import KanderFormal.Alphabets.RosterAssembly
 import KanderFormal.Alphabets.CoordinatorEvidence
@@ -55,17 +53,10 @@ import KanderFormal.Alphabets.ClientLaunchReceipt
 import KanderFormal.Alphabets.ClientPublicationRoute
 import KanderFormal.Alphabets.PruneCompactionGC
 
-/-
-The registry of machines: what the generator emits, the bounds of the
-differential vectors, and the theorems the axiom audit checks. A new machine is
-added here (see docs/formal-verification.md).
--/
 namespace KanderFormal.Registry
 
 open Lean (Name)
 
-/-- Theorems that hold for every machine (`Semantics.lean`, `Typing.lean`,
-`Obligations.lean`). -/
 def genericTheorems : List Name := [
   ``KanderFormal.run_refused_unchanged,
   ``KanderFormal.run_accepted_iff,
@@ -81,11 +72,8 @@ def genericTheorems : List Name := [
   ``KanderFormal.reachable_conforms
 ]
 
-/-- Role sets of the production roles (PMQA, Security). -/
 def roles (pmqa security : Bool) : Val := .set [pmqa, security]
 
-/-- The obligation vector alphabet: the events with the argument values that
-reach every expression form within the depth. -/
 def obligationEvents : List Event := [
   ⟨"create", []⟩,
   ⟨"addBatch", [boolV true, roles true false]⟩,
@@ -108,8 +96,6 @@ def obligationEvents : List Event := [
   ⟨"done", [boolV false]⟩
 ]
 
-/-- The plan vector alphabet: each event with every fact holding, and with one
-fact failing for the events whose facts the integrity theorem covers. -/
 def planEvents : List Event :=
   let t := boolV true
   let x := boolV false
@@ -156,9 +142,6 @@ def planEvents : List Event :=
     ⟨"close", [natV 1, t, t, t, t, t, t, t]⟩,
     ⟨"close", [natV 0, t, x, t, t, t, t, t]⟩ ]
 
-/-- The card lifecycle vector alphabet: every target column, the member flag
-where it writes an exclusion, both outcomes of each integrity fact, and each
-kind of contract change with and without a decision. -/
 def cardEvents : List Event :=
   let t := boolV true
   let x := boolV false
@@ -169,9 +152,6 @@ def cardEvents : List Event :=
     ⟨"recover", [t, t, t, t]⟩, ⟨"recover", [t, t, t, x]⟩,
     ⟨"update", [enumV 0, x]⟩, ⟨"update", [enumV 1, x]⟩, ⟨"update", [enumV 2, x]⟩, ⟨"update", [enumV 2, t]⟩ ]
 
-/-- The execution ledger vector alphabet: each entrance at the revisions and
-fences its first writes hold, with a stale revision or fence and a failing fact
-for the theorems' refusals. -/
 def ledgerEvents : List Event :=
   let t := boolV true
   let x := boolV false
@@ -187,11 +167,6 @@ def ledgerEvents : List Event :=
     ⟨"rollback", [natV 2, natV 2, t, x, enumV 2, enumV 2]⟩,
     ⟨"field", [natV 1, t]⟩, ⟨"field", [natV 2, x]⟩, ⟨"restore", [natV 1, t, t]⟩, ⟨"restore", [natV 1, x, t]⟩ ]
 
-/-- The server request vector alphabet. Holder requests are `(holder, cgen, answer, expected, sameNote, window,
-card)` for the claim generations 1 and 2; the answers are `accepted`, `done`, `rejected`, and the two statuses that are
-no answers (`open`, `superseded`). Creations try a plain request and a proposal at the first generations and
-revisions, a proposal flag that disagrees with its revision, a card outside `working` and `review`, and
-a target generation without standing. -/
 def requestEvents : List Event :=
   let t := boolV true
   let x := boolV false
@@ -219,8 +194,6 @@ def requestEvents : List Event :=
     ⟨"complete", [t, t, t, n 1]⟩, ⟨"complete", [x, t, t, n 1]⟩, ⟨"complete", [t, x, t, n 1]⟩,
     ⟨"complete", [t, t, x, n 1]⟩, ⟨"complete", [t, t, t, n 2]⟩ ]
 
-/-- The server delivery vector alphabet. Publishes are `(holder, exec, baseline, gen, cgen, rev, card)` for the
-first generations and revisions, with every fact failing in turn; guards are `(holder, exec, cgen, card)`. -/
 def deliveryEvents : List Event :=
   let t := boolV true
   let x := boolV false
@@ -234,10 +207,6 @@ def deliveryEvents : List Event :=
     ⟨"guard", [t, t, n 1, n 1]⟩, ⟨"guard", [t, t, n 2, n 1]⟩, ⟨"guard", [t, t, n 1, n 2]⟩,
     ⟨"guard", [t, t, n 2, n 2]⟩, ⟨"guard", [x, t, n 1, n 1]⟩, ⟨"guard", [t, x, n 1, n 1]⟩ ]
 
-/-- The dispatch vector alphabet. Authorization pairs: `(1, 1)` is the first
-round at its first epoch, `(1, 2)` its reauthorization, `(2, 1)` the next round,
-and `(0, 0)` the empty pair. Each event is tried with every fact holding and with
-one fact failing; the enum arguments try a working, a review, and another column. -/
 def dispatchEvents : List Event :=
   let t := boolV true
   let x := boolV false
@@ -262,9 +231,6 @@ def dispatchEvents : List Event :=
     ⟨"retain", a 1 1 ++ [t, t, t, t]⟩, ⟨"retain", a 1 2 ++ [t, t, t, t]⟩, ⟨"retain", a 1 1 ++ [x, t, t, t]⟩,
     ⟨"exec", a 1 1 ++ [t, t, x]⟩, ⟨"exec", a 1 1 ++ [t, t, t]⟩, ⟨"exec", a 1 1 ++ [t, x, x]⟩,
     ⟨"exec", a 0 0 ++ [t, t, x]⟩, ⟨"exec", a 1 2 ++ [t, t, x]⟩,
-    -- The wrap-up grant: a stopped, a reclaimed with and without a decision, and
-    -- another exit, in a working and another column, with a stale exit, a stale
-    -- revision, a failed integrity fact, and the epoch the grant raises to.
     ⟨"authorizeWrapUp", a 1 1 ++ [t, t, enumV 0, t, t, enumV 0, x, t, t]⟩,
     ⟨"authorizeWrapUp", a 1 1 ++ [t, t, enumV 2, t, t, enumV 0, x, t, t]⟩,
     ⟨"authorizeWrapUp", a 1 1 ++ [t, t, enumV 0, t, t, enumV 1, t, t, t]⟩,
@@ -275,21 +241,13 @@ def dispatchEvents : List Event :=
     ⟨"authorizeWrapUp", a 1 1 ++ [t, t, enumV 0, t, t, enumV 0, x, t, x]⟩,
     ⟨"authorizeWrapUp", a 1 2 ++ [t, t, enumV 0, t, t, enumV 0, x, t, t]⟩,
     ⟨"attempt", a 1 2 ++ [t, t, t, t]⟩,
-    -- The full-execution write and the record writes: a contract decision, a spec
-    -- append that does and does not append, and a record path that is and is not
-    -- free of other content.
     ⟨"full", []⟩,
     ⟨"wrapUpWrite", [t, t, t, x, x]⟩, ⟨"wrapUpWrite", [x, t, t, x, x]⟩, ⟨"wrapUpWrite", [x, t, x, t, t]⟩,
     ⟨"wrapUpWrite", [x, x, x, t, t]⟩, ⟨"wrapUpWrite", [x, x, x, x, t]⟩,
-    -- The settlement of a completed binding from the three sources.
     ⟨"settle", a 1 1 ++ [t, enumV 0, t]⟩, ⟨"settle", a 1 1 ++ [t, enumV 1, t]⟩, ⟨"settle", a 1 1 ++ [t, enumV 2, t]⟩,
     ⟨"terminateSettle", [t, t, t]⟩, ⟨"terminateSettle", [x, t, t]⟩,
     ⟨"takeoverSettle", a 1 1 ++ [t, t, t, t]⟩, ⟨"takeoverSettle", a 1 2 ++ [t, t, t, t]⟩ ]
 
-/-- The review findings vector alphabet: a read-in of every schema with a
-structured, an unstructured, a block-marked, and an unconsumable report, the
-close of the batch, and each source and assignment event with every fact holding
-and with one fact failing. -/
 def findingsEvents : List Event :=
   let t := boolV true
   let x := boolV false
@@ -303,15 +261,9 @@ def findingsEvents : List Event :=
     ⟨"assign", [t, t, x, t, t, t, t]⟩, ⟨"assign", [t, t, t, x, t, t, t]⟩, ⟨"assign", [t, t, t, t, x, t, t]⟩,
     ⟨"assign", [t, t, t, t, t, x, t]⟩, ⟨"assign", [t, t, t, t, t, t, x]⟩ ]
 
-/-- The facts of a record event with the fact at `i` (or none) failing. -/
 def factsWith (n : Nat) (i : Option Nat) : List Val :=
   (List.range n).map fun k => boolV (i != some k)
 
-/-- The review disposition vector alphabet: the assignment and the close, a
-submission with every status for a gate and another tier, with a waiver for and
-against a security role, with every relation of the record to the chain, and
-with each fact failing; and a withdrawal with every relation to the chain and
-each fact failing. -/
 def dispositionEvents : List Event :=
   let sub (st du rf : Nat) (g se : Bool) (i : Option Nat) : Event :=
     ⟨"submit", [enumV st, enumV du, enumV rf, boolV g, boolV se] ++ factsWith 12 i⟩
@@ -327,22 +279,11 @@ def dispositionEvents : List Event :=
   (List.range 12).map (fun i => wd 0 0 (some i))
 
 
-/-- Every resolution argument tuple is checked separately from the
-depth-four chain exploration. Read-only events leave every pair unchanged. -/
 def resolutionTraces : List (List Event) :=
   Machines.ReviewDisposition.resolutionChecks.flatMap fun ev =>
     (Gen.argTuples Machines.ReviewDisposition.reviewDispositionMachine [] ev.args).map fun args =>
       [⟨ev.name, args⟩]
 
-/-- The coordinator checkpoint vector alphabet. Revisions and epochs are 0 to 2;
-each event is tried with every fact holding and with one fact failing: a claim
-of a new checkpoint, of an existing one at the right and at wrong revisions, with
-the same token, without room, with other members, and as a replay; a reconcile
-that changed and one that did not, with each count of blocked members, at the
-right and at the previous revision as a retry, with a wrong authority, a
-request-level failure, and each shell fact failing; a recovery with each
-fact failing; and a removal at the right and at wrong revisions and epochs, with
-each fact failing, and with each blocked count. -/
 def coordinatorEvents : List Event :=
   let claim (er ee : Nat) (sm ts rm mo mb : Bool) : Event :=
     ⟨"claim", [natV er, natV ee, boolV sm, boolV ts, boolV rm, boolV mo, boolV mb]⟩
@@ -372,11 +313,6 @@ def coordinatorEvents : List Event :=
     rmv 1 1 true true false true true true 0, rmv 1 1 true true true false true true 0, rmv 1 1 true true true true false true 0,
     rmv 1 1 true true true true true false 0, rmv 1 1 true true true true true true 1, rmv 1 1 true true true true true true 2 ]
 
-/-- The coordinator member vector alphabet. Columns: 0 early, 1 working, 2 review,
-3 done, 4 archived, 5 trash. The walking events are tried with the revision and
-the chain position kept, advanced, and moved back, in a column of each kind, with
-and without the confirmed cycle, a failing fact, and a missing handoff; the
-recoveries with a card in every kind of column. -/
 def memberEvents : List Event :=
   let acc (nc nr nt nd : Nat) (cs ok mi : Bool) : Event :=
     ⟨"accept", [enumV nc, natV nr, natV nt, natV nd, boolV cs, boolV ok, boolV mi]⟩
@@ -399,7 +335,7 @@ def memberEvents : List Event :=
     rcf 3 2 true 2 true 1, rcf 4 3 false 0 false 0, rcf 5 3 true 2 false 1, rcf 1 2 true 2 true 1,
     rcf 0 2 true 2 true 1 ]
 
-def entries : List Entry := serverReceiptEntries ++ cardManagementEntries ++ boardImportEntries ++ importPublicationEntries ++ journalReplayEntries ++ journalRecoveryEntries ++ rosterAssemblyEntries ++ completionEvidenceEntries ++ coordinatorEvidenceEntries ++ planEvidenceEntries ++ reviewMechanicalEntries ++ memberDeliveryEntries ++ issueAssessmentEntries ++ issueResultEntries ++ hostRegistryEntries ++ issueImportEntries ++ residualEntries ++ reviewPublicationEntries ++ projectPolicyEntries ++ projectBindingEntries ++ integrationClientEntries ++ workerClientRecoveryEntries ++ clientAdoptionEntries ++ clientTransportEntries ++ clientLaunchReceiptEntries ++ clientPublicationEntries ++ pruneCompactionGCEntries ++ [
+def entries : List Entry := serverReceiptEntries ++ cardManagementEntries ++ boardImportEntries ++ journalRecoveryEntries ++ rosterAssemblyEntries ++ completionEvidenceEntries ++ coordinatorEvidenceEntries ++ planEvidenceEntries ++ reviewMechanicalEntries ++ memberDeliveryEntries ++ issueAssessmentEntries ++ issueResultEntries ++ hostRegistryEntries ++ issueImportEntries ++ residualEntries ++ reviewPublicationEntries ++ projectPolicyEntries ++ projectBindingEntries ++ integrationClientEntries ++ workerClientRecoveryEntries ++ clientAdoptionEntries ++ clientTransportEntries ++ clientLaunchReceiptEntries ++ clientPublicationEntries ++ pruneCompactionGCEntries ++ [
   { machine := Machines.ReviewCycle.machine, source := "KanderFormal/Machines/ReviewCycle.lean"
     vectors := { depth := 2, paramSets := [[]], natDomain := [] }, theorems := Proofs.ReviewCycle.audited },
   { machine := Machines.ReviewConclusion.machine, source := "KanderFormal/Machines/ReviewConclusion.lean"

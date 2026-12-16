@@ -289,7 +289,7 @@ var workflowSites = []workflowSite{
 		"groups/claim/new": {`call p.claimGroup`},
 	}},
 
-	{"group_leases.go", `claimGroup`, 12, 0, map[string][]string{
+	{"group_leases.go", `claimGroup`, 11, 0, map[string][]string{
 		"groups/claim/new": {
 			`!api.ValidIdentity(input.ExecutionID) || !api.ValidIdentity(client) || input.Request.GroupID != group`,
 			`!found`,

@@ -8,40 +8,11 @@ import KanderFormal.Proofs.UnifiedWorkflowReworkWitness
 import KanderFormal.Proofs.UnifiedWorkflowResidualWitness
 import KanderFormal.Proofs.UnifiedWorkflowDeliveryWitness
 
-/-! End-to-end non-empty 4-member witness (`unified_rework_residual_takeover_to_issue_witness`
-exercising real single-state `u.residual.core` review clearance + 2 consecutive
-lapsed target lease takeovers + mid-push withdrawal + atomic residual gate +
-`IssueProviderProgress`), cross-subsystem negative controls, and the `audited`
-theorem list for `formal/Audit.lean`. -/
 namespace KanderFormal.Proofs.UnifiedWorkflow
 
 open KanderFormal
 
-/-! ## Concrete non-empty end-to-end witness across ALL subsystems -/
-
 private def defaultParams : Params := fun _ => 16
-
-private def witnessImportIntent : ImportPublicationRecovery.IntentRecord :=
-  ⟨.schema2, .valid 1, .valid 0, .valid 0, .valid 1, true, true⟩
-
-private def witnessMaintJournal : JournalPrefix.Journal Nat :=
-  ⟨[], [], [], "op-unified"⟩
-
-private def witnessMaintLayout : JournalDisk.Layout witnessMaintJournal where
-  file := Fin.elim0
-  create := Fin.elim0
-  move := Fin.elim0
-  doc := Fin.elim0
-  key := Fin.elim0
-  index := fun _ => none
-  lookup := fun i => Fin.elim0 i
-  named := fun _ i => Fin.elim0 i
-
-private def witnessMaintD0 : JournalDisk.Storage Nat :=
-  ⟨fun _ => none, fun _ => none, false⟩
-
-private def witnessMaintMigSpec : FormMigration.MigrationPathSpec :=
-  ⟨true, true, true, true, true, true⟩
 
 private def witnessControlParams : ControlPlaneParams where
   cardMgmt := defaultParams
@@ -50,29 +21,9 @@ private def witnessControlParams : ControlPlaneParams where
   binding := defaultParams
   hostMaxR := 8
   issueImport := defaultParams
-  archivePrune := defaultParams
   reviewCompaction := defaultParams
-  serverGC := defaultParams
-  serverGCRoster := defaultParams
   clientGC := defaultParams
   startupTTL := 10
-  importIntent := witnessImportIntent
-  importTargetDigest := 0
-  importSourceDigest := 1
-  maintJournal := witnessMaintJournal
-  maintLayout := witnessMaintLayout
-  maintD0 := witnessMaintD0
-  maintMigSpec := witnessMaintMigSpec
-  maintBefore := ['a']
-  maintAfter := ['b']
-  maintOpID := "op-unified"
-  maintModTime := 100
-  maintLegacy := false
-  maintStaged := false
-  maintHistory0 := []
-  maintMode := true
-  maintActiveCards := false
-  maintRetention := 1
 
 private def witnessRewriteTCB : TargetRewriteProgress.ExternalTCB Nat where
   Anc a b := a ≤ b
@@ -264,9 +215,6 @@ private theorem no_done_before_records {a b : MultiTakeoverModel.MultiState}
     obtain ⟨old, mem, _, was⟩ := edge.2 m hm done
     exact start old mem was
 
-/-- Execution from an open finding through a dispatched fix, follow-up review,
-competing takeover pushes, author records, completion, both triage decisions
-and durable publication for exactly the three delivered members. -/
 theorem unified_rework_residual_takeover_to_issue_witness :
     ∃ (v : UnifiedState) (sysEnd : IssueProviderModel.Sys),
       WorkflowProgress.Path (UnifiedStep witnessUnifiedConfig) witnessInitialUnified v ∧
@@ -447,11 +395,6 @@ theorem unified_rework_residual_takeover_to_issue_witness :
     ⟨closedCards, pClosed, (unified_safety_invariants pClosed hInv0).1, rfl, rfl, hEnd, rd⟩,
     ⟨one, pOne, ⟨_,rfl,rfl⟩, rfl, second, swapped⟩, rfl, rfl, rfl, hOut5, hC3, hT4, hCom3, hCom4, hRef1, hAdv1, rfl, hSat, hRB, hWsEnd⟩
 
-/-! ## Direct Cross-Subsystem Negative Controls (on single `u.residual.core`!) -/
-
-/-- Negative control 1: a missing residual completion gate (`cardOutcomes = none`)
-blocks `unifiedOutcomes`, blocks `admitFromUnified`, and prevents `UnifiedStep`
-from admitting any `issueSys`. -/
 theorem neg_missing_residual_blocks_done_and_issue
     (cfg : UnifiedConfig) (u : UnifiedState) (gs : List WorkflowProgress.Goal)
     (ev : IssueProviderJoint.GroupWorkEvidence)
@@ -471,9 +414,6 @@ theorem neg_missing_residual_blocks_done_and_issue
   | stepIssueProvider hSome _ _ => rw [hNoIss] at hSome; cases hSome
   | _ => exact hNoIss
 
-/-- Negative control 2: an unclosed scheduled review batch in `u.residual.core`
-blocks `clearReviewGate` AND prevents `multiTakeover` from sealing review in
-ANY `UnifiedStep`. -/
 theorem neg_unclosed_review_batch_blocks_delivery
     (cfg : UnifiedConfig) (u : UnifiedState)
     (plan : ReviewBatchDispositions.Plan) (completed : List ReviewBatchSchedule.Slot)
@@ -498,9 +438,6 @@ theorem neg_unclosed_review_batch_blocks_delivery
   | executeTaskWrite => unfold ExecutionCommit.apply; split <;> exact ⟨hUnset, hIntake⟩
   | _ => exact ⟨hUnset, hIntake⟩
 
-/-- Negative control 3: a Wave 0 prepared-but-unaccepted fix dispatch in
-`u.residual.core` (`dp.ph = 1`) blocks `clearReviewGate` AND prevents
-`multiTakeover` from sealing review in ANY `UnifiedStep`. -/
 theorem neg_unaccepted_fix_dispatch_blocks_clear_and_delivery
     (cfg : UnifiedConfig) (u : UnifiedState)
     (plan : ReviewBatchDispositions.Plan) (completed : List ReviewBatchSchedule.Slot)
@@ -528,9 +465,6 @@ theorem neg_unaccepted_fix_dispatch_blocks_clear_and_delivery
   | executeTaskWrite => unfold ExecutionCommit.apply; split <;> exact ⟨hUnset, hIntake⟩
   | _ => exact ⟨hUnset, hIntake⟩
 
-/-- Negative control 4: a Wave 0 expired fix dispatch (`beforeDeadline = false`
-in `u.residual.core = .jointReview (.rework ...)`) blocks `clearReviewGate` AND
-blocks `acceptFixDispatch` at the `Dispatch` kernel level. -/
 theorem neg_expired_fix_dispatch_blocks_clear_and_delivery
     (cfg : UnifiedConfig) (u : UnifiedState)
     (plan : ReviewBatchDispositions.Plan) (completed : List ReviewBatchSchedule.Slot)
@@ -557,8 +491,6 @@ theorem neg_expired_fix_dispatch_blocks_clear_and_delivery
     | clearReviewGate _ hClr _ _ => rw [hRew] at hClr; exact absurd hClr id
     | _ => exact hUnset
 
-/-- Negative control 5: a lapsed/stale coordinator generation inside `UnifiedState`
-prevents target confirmation across EVERY `UnifiedStep`. -/
 theorem neg_stale_generation_blocks_unified_write_and_confirm
     (cfg : UnifiedConfig) (u : UnifiedState)
     (hMt : u.multiTakeover =
@@ -582,9 +514,6 @@ theorem neg_stale_generation_blocks_unified_write_and_confirm
     try dsimp only [applyTxn, OrderTxn.board, restartOrder, withoutPeer, detachGroup]
     rw [hMt]; exact ⟨(by intro h; cases h), rfl⟩
 
-/-- Negative control 6: even after unified board completion (`unifiedOutcomes = some [.deliver, .deliver]`),
-a large delivered sibling lacking `report.md` (`report = none`) causes
-`admitFromUnified` to return `none` and blocks `UnifiedStep.admitIssueResult`. -/
 theorem neg_missing_large_report_blocks_admitFromUnified
     (cfg : UnifiedConfig) (u : UnifiedState)
     (hNoIss : u.issueSys = none)
@@ -610,8 +539,6 @@ theorem neg_missing_large_report_blocks_admitFromUnified
   | stepIssueProvider hSome _ _ => rw [hNoIss] at hSome; cases hSome
   | _ => exact hNoIss
 
-/-- Negative control 7: cross-group evidence (a sibling whose `anchorTaskID ≠ u.anchorEvidence.taskID`)
-or forged `ev` causes `admitFromUnified` to return `none`. -/
 theorem neg_cross_group_evidence_blocks_admitFromUnified
     (u : UnifiedState)
     (hOut : unifiedOutcomes u = some [.deliver, .deliver])
@@ -629,9 +556,6 @@ theorem neg_cross_group_evidence_blocks_admitFromUnified
     simp [hAnc, hSib, IssueProviderJoint.deliveredSiblings, hAllF]
   · simp [hEv]
 
-/-- Negative control 8 (`PMQA-002`): once `u.residual.core` enters `.delivery`,
-attempting ANY `UnifiedStep.stepResidual` (including wrap-up or `done`) BEFORE
-`MultiTakeover` confirms delivery (`committedExecs` empty) is strictly REFUSED! -/
 theorem neg_unconfirmed_multi_takeover_blocks_residual_done
     (cfg : UnifiedConfig) (u : UnifiedState)
     (hIn : InDeliveryCore u.residual.core)
@@ -658,11 +582,8 @@ theorem neg_unconfirmed_multi_takeover_blocks_residual_done
     have hEq : res' = u.residual := congrArg UnifiedState.residual hv
     exact hNe hEq.symm
 
-/-! ## Audit registry for `formal/Audit.lean` -/
-
 def audited : List Lean.Name :=
   [ ``initialControlPlane_inv,
-    ``controlPlaneInv_maint_converges,
     ``unifiedStep_startup_publish_protects_leases,
     ``reviewPubStep_preserves_inv,
     ``preExistingStep_preserves_goals,

@@ -422,7 +422,7 @@ func (s *Server) load() error {
 		} else {
 			params := boardrecovery.Params{}
 			next, ok := boardrecovery.Step(openState, boardrecovery.OpenSucceed{}, params)
-			if !ok || !boardrecovery.ServesRequests(next, params) || !next.IndexValid || !boardrecovery.LeasesReady(next, params) {
+			if !ok || !boardrecovery.ServesRequests(next, params) {
 				return fmt.Errorf("board recovery kernel refused opening project %s", info.Name)
 			}
 		}
@@ -709,4 +709,32 @@ func (s *Server) projectByName(name string) (api.Project, error) {
 		return api.Project{}, apiError(api.CodeNotFound, "project "+name+" is not registered")
 	}
 	return s.projects[id].view(), nil
+}
+
+func (p *project) lockBoard() error {
+	return p.lockBoardOnWait(nil)
+}
+
+func (p *project) lockBoardOnWait(onWait func()) error {
+	if p.server.closing.Load() {
+		return closingError()
+	}
+	if !p.mu.TryLock() {
+		if onWait != nil {
+			onWait()
+		}
+		p.mu.Lock()
+	}
+	if p.server.closing.Load() {
+		p.mu.Unlock()
+		return closingError()
+	}
+	return nil
+}
+
+func (p *project) unlockBoard() {
+	if p.outboxPending && p.store != nil {
+		p.drainOutbox()
+	}
+	p.mu.Unlock()
 }

@@ -517,12 +517,11 @@ func TestWorkflowCoverageASTGate(t *testing.T) {
 			funcName string
 		}
 		astLoops := []loopSpec{
-			{"../internal/server/board_recovery.go", "board_recovery.go", "recoverBoardTransactions"},
 			{"../internal/worker/worker.go", filepath.Join("..", "worker", "worker.go"), "Serve"},
 			{"../internal/worker/reclaim.go", filepath.Join("..", "worker", "reclaim.go"), "startReclaim"},
 			{"../internal/remote/integrate.go", filepath.Join("..", "remote", "integrate.go"), "Integrate"},
 			{"../internal/remote/gc.go", filepath.Join("..", "remote", "gc.go"), "Session.CollectGarbage"},
-			{"../internal/board/prune.go", filepath.Join("..", "board", "prune.go"), "PruneArchived"},
+			{"../internal/board/compaction.go", filepath.Join("..", "board", "compaction.go"), "CompactReviewRuns"},
 			{"../internal/server/start_orders.go", "start_orders.go", "runStartOrderSweeps"},
 			{"../internal/worker/host.go", filepath.Join("..", "worker", "host.go"), "supervise"},
 			{"../internal/issue/result_sync.go", filepath.Join("..", "issue", "result_sync.go"), "InspectResult"},
@@ -532,7 +531,6 @@ func TestWorkflowCoverageASTGate(t *testing.T) {
 			{"../internal/servicectl/logcap.go", filepath.Join("..", "servicectl", "logcap.go"), "LogCapper.Run"},
 			{"../internal/server/events.go", "events.go", "Server.runEventRetention"},
 			{"../internal/server/event_hooks.go", "event_hooks.go", "Server.runHookDispatcher"},
-			{"../internal/server/task_index.go", "task_index.go", "tryIndexRebuild"},
 			{"../internal/server/project_reopen.go", "project_reopen.go", "reopenProject"},
 		}
 		codeLoopLinks := make(map[string]bool, len(astLoops))

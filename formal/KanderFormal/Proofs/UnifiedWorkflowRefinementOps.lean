@@ -2,21 +2,9 @@ import KanderFormal.Proofs.MultiTakeoverWitnesses
 import KanderFormal.Proofs.UnifiedWorkflowProdEval
 import KanderFormal.Proofs.UnifiedWorkflowProdViews
 
-/-! Operational production read/write refinement lemmas (`UnifiedWorkflowRefinementOps`):
-1. `lift_unified_terminal_path` & `readOnlyQuery_preserves_state`;
-2. Structural `concreteOutcomes_eq_unifiedOutcomes` & `readView_agrees_with_project`;
-3. `prod_step_refines_unified`;
-4. `evalProdWrite_rejected_preserves_readView` & universal
-   `evalProdWrite_accepted_refines_prodStep` covering all six `ProdWriteRequest`
-   constructors (`.core`, `.memberRenew`, `.targetConfirm`, `.indexedListQuery`,
-   `.issueAdmit`, `.routeDispatch`);
-5. `clock_advance_flips_visibleClaim_lapsed` & live-renewal theorem
-   `renew_refreshes_claimExpiresAt_and_keeps_visibleClaim_live`. -/
 namespace KanderFormal.Proofs.UnifiedWorkflowRefinement
 
 open KanderFormal UnifiedWorkflow
-
-/-! ## 1. General transfer theorem & read-only query preservation -/
 
 theorem lift_unified_terminal_path {σ V : Type} {cfg : UnifiedConfig}
     (inv : σ → Prop)
@@ -52,8 +40,6 @@ theorem readOnlyQuery_preserves_state (entry : ProdReadEntry) (p : ProdState) (r
     project (readOnlyQuery entry p req).1 = project p ∧
     readView (readOnlyQuery entry p req).1 = readView p :=
   ⟨rfl, rfl, rfl⟩
-
-/-! ## 2. Structural concrete read-view agreement -/
 
 private theorem collectMemberGoals_eq_mapM (s : MultiTakeoverModel.MultiState)
     (ms : List MultiTakeoverModel.MemberSlot) :
@@ -107,8 +93,6 @@ private theorem collectResidualTerminals_eq_mapM (slots : List ResidualProgress.
           · simp only [Option.map]; cases rest.mapM slotTerminalFn <;> rfl
           · rfl
 
-/-- Structural proof (not `rfl`) that concrete board+control terminal scan
-`concreteOutcomes` equals `unifiedOutcomes (project p)`. -/
 theorem concreteOutcomes_eq_unifiedOutcomes (p : ProdState) :
     concreteOutcomes p.boardFiles p.controlFiles = unifiedOutcomes (project p) := by
   unfold concreteOutcomes unifiedOutcomes MultiTakeoverModel.multiOutcomes
@@ -161,18 +145,13 @@ theorem concreteOutcomes_eq_unifiedOutcomes (p : ProdState) :
 theorem readView_agrees_with_project {cfg : UnifiedConfig} {p : ProdState}
     (hWF : ProdWellFormed cfg p) :
     readView p = abstractReadViews (project p) p.controlFiles.claimExpiresAt
-      p.taskIndex.rebuilding p.env.now
+      p.env.now
       p.controlFiles.groupBranchSnapshot p.localJournals.eventLogCursor
       p.localJournals.eventRetentionFloor p.boardFiles.compactionWarning (readMetadata p) := by
   unfold readView abstractReadViews
   have hOut := concreteOutcomes_eq_unifiedOutcomes p
-  cases hReb : p.taskIndex.rebuilding with
-  | true => simp [hOut, project, readMetadata]
-  | false =>
-    have hSync := hWF.indexSynced hReb
-    simp [hSync, hOut, project, readMetadata]
-
-/-! ## 3. Shared helpers for constructor-category `entryAllows` -/
+  have hSync := hWF.indexSynced
+  simp [hSync, hOut, project, readMetadata]
 
 theorem memberSlotsRel_setSlot {u : UnifiedState} {idx : Nat}
     {m m' : MultiTakeoverModel.MemberSlot}
@@ -215,8 +194,6 @@ theorem replaceSlot_doneCommitted_ne
   have hAt := congrArg (fun xs => xs[before.length]?) hEq
   simp [ResidualProgress.replaceSlot, hOld, hNew] at hAt
 
-/-! ## 4. Forward step refinement & universal operational `evalProdWrite` theorems -/
-
 theorem passive_projection {p : ProdState} {u : UnifiedState} {deadline : Nat}
     (event : PassiveExpiry p u deadline) (delta : Nat) :
     project (clockCut p u delta) = u ∧
@@ -247,33 +224,15 @@ theorem prod_step_refines_unified {cfg : UnifiedConfig} {p q : ProdState}
   | execUnified _ _ hU _ _ _ =>
     have hInv' := (unified_step_preserves_inv hU hWF.unifiedInv).1
     refine ⟨?_, .inr hU⟩
-    refine ⟨by simpa [project_applyUnifiedToProd] using hInv', ?_, ?_⟩
-    · intro hReb
-      simp only [applyUnifiedToProd] at hReb ⊢
-      split at hReb
-      · contradiction
-      rename_i noReplay
-      simp only [noReplay]
-      cases hOld : p.taskIndex.rebuilding with
-      | true => simp [hOld] at hReb
-      | false => simp
-    · simp only [applyUnifiedToProd]; have := hWF.eventBounds; split <;> first | omega | split <;> omega
-  | markImportBroken => exact ⟨⟨hWF.unifiedInv, hWF.indexSynced, hWF.eventBounds⟩, .inl rfl⟩
-  | invalidateIndex =>
-    exact ⟨⟨hWF.unifiedInv, fun h => Bool.noConfusion h, hWF.eventBounds⟩, .inl rfl⟩
-  | recovery _ action =>
-    cases action with
-    | publish => exact ⟨⟨hWF.unifiedInv, fun _ => rfl, hWF.eventBounds⟩, .inl rfl⟩
-    | replay | partition | settle =>
-      exact ⟨⟨hWF.unifiedInv, fun h => Bool.noConfusion h, Nat.le_refl 0⟩, .inl rfl⟩
-    | _ => exact ⟨⟨hWF.unifiedInv, fun h => Bool.noConfusion h, hWF.eventBounds⟩, .inl rfl⟩
+    refine ⟨by simpa [project_applyUnifiedToProd] using hInv', rfl, ?_⟩
+    simp only [applyUnifiedToProd]; have := hWF.eventBounds; split <;> first | omega | split <;> omega
   | trimEventLog newFloor _ hCur =>
     exact ⟨⟨hWF.unifiedInv, hWF.indexSynced, hCur⟩, .inl rfl⟩
   | tickClock delta cut =>
     cases cut with
-    | expire event _ transition _ =>
+    | expire event _ transition =>
       obtain ⟨projection, rows⟩ := passive_projection event delta
-      refine ⟨⟨?_, fun h => (hWF.indexSynced h).trans rows.symm, hWF.eventBounds⟩, .inr ?_⟩
+      refine ⟨⟨?_, hWF.indexSynced.trans rows.symm, hWF.eventBounds⟩, .inr ?_⟩
       · rw [projection]
         exact (unified_step_preserves_inv transition hWF.unifiedInv).1
       · rw [projection]
@@ -289,7 +248,7 @@ theorem evalProdWrite_rejected_preserves_readView {cfg : UnifiedConfig} {p q : P
   | core request =>
     dsimp only at hRef
     split at hRef
-    · split at hRef <;> cases hRef; exact ⟨rfl,rfl,rfl⟩
+    · cases hRef; exact ⟨rfl,rfl,rfl⟩
     split at hRef
     · cases hRef
     split at hRef
@@ -334,11 +293,6 @@ theorem evalProdWrite_rejected_preserves_readView {cfg : UnifiedConfig} {p q : P
                 boolV true, boolV true, boolV true, boolV true]⟩ <;>
           simp [hC, hG, hK] at hRef
           all_goals (obtain ⟨_, rfl⟩ := hRef; exact ⟨rfl, rfl, rfl⟩)
-  | indexedListQuery =>
-    dsimp only at hRef
-    cases hReb : p.taskIndex.rebuilding with
-    | true => simp [hReb] at hRef; obtain ⟨_, rfl⟩ := hRef; exact ⟨rfl, rfl, rfl⟩
-    | false => simp [hReb] at hRef
   | issueAdmit gs ev =>
     dsimp only at hRef
     split at hRef
@@ -358,19 +312,13 @@ theorem evalProdWrite_rejected_preserves_readView {cfg : UnifiedConfig} {p q : P
     dsimp only at hRef
     letI := Classical.propDecidable
     split at hRef
-    · split at hRef <;> cases hRef; exact ⟨rfl,rfl,rfl⟩
+    · cases hRef; exact ⟨rfl,rfl,rfl⟩
     split at hRef
     · cases hRef
     · split at hRef
       · cases hRef; exact ⟨rfl, rfl, rfl⟩
       · cases hRef; exact ⟨rfl, rfl, rfl⟩
 
-/-- Universal refinement theorem for `evalProdWrite`: EVERY accepted request
-(across all constructors of `ProdWriteRequest` — `.core`, `.memberRenew`,
-`.targetConfirm`, `.indexedListQuery`, `.issueAdmit`, `.routeDispatch`) either
-stutters (indexed query or matching immutable receipt) or strictly executes a
-valid constrained `ProdStep cfg p q`, preserving `ProdWellFormed cfg q` and
-refining to stuttering or `UnifiedStep cfg (project p) (project q)`! -/
 theorem evalProdWrite_accepted_refines_prodStep {cfg : UnifiedConfig} {p q : ProdState}
     {req : ProdWriteRequest}
     (hWF : ProdWellFormed cfg p)
@@ -388,7 +336,7 @@ theorem evalProdWrite_accepted_refines_prodStep {cfg : UnifiedConfig} {p q : Pro
   | core request =>
     dsimp only at hAcc
     split at hAcc
-    · split at hAcc <;> cases hAcc
+    · cases hAcc
     split at hAcc
     · rename_i hit
       cases hAcc
@@ -620,14 +568,6 @@ theorem evalProdWrite_accepted_refines_prodStep {cfg : UnifiedConfig} {p q : Pro
                       intro m _
                       simp only [Function.comp_def]
                       split <;> rfl)))
-  | indexedListQuery =>
-    dsimp only at hAcc
-    cases hReb : p.taskIndex.rebuilding with
-    | true => simp [hReb] at hAcc
-    | false =>
-      simp only [hReb, Bool.false_eq_true, ↓reduceIte, ProdWriteOutcome.accepted.injEq] at hAcc
-      subst hAcc
-      exact ⟨.inl ⟨rfl,trivial⟩, hWF, .inl rfl⟩
   | issueAdmit gs ev =>
     dsimp only at hAcc
     split at hAcc
@@ -658,14 +598,12 @@ theorem evalProdWrite_accepted_refines_prodStep {cfg : UnifiedConfig} {p q : Pro
     dsimp only at hAcc
     letI := Classical.propDecidable
     split at hAcc
-    · split at hAcc <;> cases hAcc
+    · cases hAcc
     split at hAcc
     · rename_i hAll
       cases hAcc
       exact hFromStep (.execUnified entry renewTask hAll.1 hAll.2.1 hAll.2.2.1 hAll.2.2.2.1 hAll.2.2.2.2)
     · split at hAcc <;> cases hAcc
-
-/-! ## 5. Clock-driven lease lapse & live `postTaskRenew` expiry-refresh theorems -/
 
 def lapseMember (p : ProdState) (i : Nat) (m : MultiTakeoverModel.MemberSlot) : UnifiedState :=
   { project p with multiTakeover := { (project p).multiTakeover with
@@ -676,7 +614,6 @@ theorem expire_at_deadline {cfg : UnifiedConfig} {p : ProdState} {i delta : Nat}
     {m : MultiTakeoverModel.MemberSlot}
     (slot : p.controlFiles.multiTakeover.members[i]? = some m)
     (live : m.claim.live = true) (due : p.controlFiles.claimExpiresAt m.taskID ≤ p.env.now + delta)
-    (published : p.controlFiles.recoveryLeasePending = false)
     (noIssue : p.boardFiles.issueSys = none) (gate : p.boardFiles.reviewGateCleared = true)
     (ready : WritesReady (project p).control) :
     ProdStep cfg p (clockCut p (lapseMember p i m) delta) ∧
@@ -700,7 +637,7 @@ theorem expire_at_deadline {cfg : UnifiedConfig} {p : ProdState} {i delta : Nat}
       · contradiction
     · exact ⟨n,List.mem_of_getElem? hj,rfl,done⟩
   refine ⟨.tickClock _ (.expire (.member slot expires) due
-    (.stepMultiTakeover noIssue (fun _ => gate) (.expireMember slot expires) recorded ready (.expire slot)) published), ?_⟩
+    (.stepMultiTakeover noIssue (fun _ => gate) (.expireMember slot expires) recorded ready (.expire slot))), ?_⟩
   obtain ⟨hi, _⟩ := List.getElem?_eq_some_iff.mp slot
   simp [clockCut, lapseMember, project, MultiTakeoverModel.setSlot, hi]
 
@@ -714,9 +651,7 @@ theorem clock_advance_flips_visibleClaim_lapsed {cfg : UnifiedConfig} {p : ProdS
     (hNoIss : p.boardFiles.issueSys = none)
     (hGate : p.boardFiles.reviewGateCleared = true)
     (ready : WritesReady (project p).control)
-    (pub : p.controlFiles.recoveryLeasePending = false)
     (hSolo : p.boardFiles.roster = none)
-    (hNoReb : p.taskIndex.rebuilding = false)
     (hNow : p.env.now = 100)
     (hExp : p.controlFiles.claimExpiresAt 1 = 130)
     (hMem : p.controlFiles.multiTakeover.members = [MultiTakeoverProgress.readySlot 1 .deliver]) :
@@ -730,33 +665,24 @@ theorem clock_advance_flips_visibleClaim_lapsed {cfg : UnifiedConfig} {p : ProdS
   intro q
   have hStep : ProdStep cfg p q := (expire_at_deadline (i := 0)
     (m := MultiTakeoverProgress.readySlot 1 .deliver) (by simp [hMem]) rfl
-    (by change p.controlFiles.claimExpiresAt 1 ≤ _; omega) pub hNoIss hGate ready).1
+    (by change p.controlFiles.claimExpiresAt 1 ≤ _; omega) hNoIss hGate ready).1
   have hWFq := (prod_step_refines_unified hWF hStep).1
   have hRows : p.taskIndex.rows = [⟨1, 3, true, 1, 2, 130, 2⟩] := by
-    have hSync := hWF.indexSynced hNoReb
+    have hSync := hWF.indexSynced
     simp [hSync, projectTasks, hSolo, authoritativeTaskRows, authoritativeRowOfSlot, hMem,
       MultiTakeoverProgress.readySlot, MultiTakeoverProgress.reviewSlot, hExp]
   have hListP : (readView p).taskList = some [⟨1, 3, 1, false, 2⟩] := by
-    simp [readView, hNoReb, hRows, renderVisibleList, hNow]
+    simp [readView, hRows, renderVisibleList, hNow]
   have hListQ : (readView q).taskList = some [⟨1, 3, 1, true, 2⟩] := by
-    simp [q, clockCut, readView, hNoReb, hRows, renderVisibleList, hNow]
+    simp [q, clockCut, readView, hRows, renderVisibleList, hNow]
   exact ⟨hStep, hWFq, hExp, rfl, hListP, hListQ⟩
 
-/-- Live heartbeat renewal theorem (`PMQA-001` item 2):
-with two held & live members (task 1 and task 2, both expiring at `130`),
-ticking `+20` (`now = 120`), calling `evalProdWrite cfg p1 (.memberRenew 0 1 1)`
-on task 1 (which is ALREADY `live = true` and keeps `gen = 1`!) genuinely
-refreshes persisted `claimExpiresAt 1 := 150` while leaving sibling task 2 at
-`130`; then ticking another `+20` (`now = 140 > 130`), `GET .../tasks` renders
-task 1 as `lapsed = false` and sibling task 2 as `lapsed = true`! -/
 theorem renew_refreshes_claimExpiresAt_and_keeps_visibleClaim_live
     {cfg : UnifiedConfig} {p : ProdState}
     (hWF : ProdWellFormed cfg p)
     (hNoIss : p.boardFiles.issueSys = none)
     (hGate : p.boardFiles.reviewGateCleared = true)
-    (pub : p.controlFiles.recoveryLeasePending = false)
     (hSolo : p.boardFiles.roster = none)
-    (hNoReb : p.taskIndex.rebuilding = false)
     (ready : WritesReady (project p).control)
     (hNow : p.env.now = 100)
     (hTTL : p.env.leaseTTL = 30)
@@ -816,8 +742,6 @@ theorem renew_refreshes_claimExpiresAt_and_keeps_visibleClaim_live
   have hE2' : p2.controlFiles.claimExpiresAt 2 = 130 := by
     simp [p2, p1, mt2, m1', applyUnifiedToProd, updateClaimExpiry, projectTasks, project, hSolo, hMt, hExp2, leaseRefresh, recoveryCut,
       MultiTakeoverModel.setSlot, MultiTakeoverProgress.readySlot, MultiTakeoverProgress.reviewSlot]
-  have hNoReb2 : p2.taskIndex.rebuilding = false := by
-    simp [p2, p1, applyUnifiedToProd, markReplay, hNoReb]
   have hMems2 : p2.controlFiles.multiTakeover.members =
       [MultiTakeoverProgress.readySlot 1 .deliver, MultiTakeoverProgress.readySlot 2 .deliver] := by
     simp [p2, p1, mt2, m1', applyUnifiedToProd, hMt, MultiTakeoverModel.setSlot,
@@ -831,19 +755,19 @@ theorem renew_refreshes_claimExpiresAt_and_keeps_visibleClaim_live
     simp [p2, p1, applyUnifiedToProd, hNow]
   have hS3 : ProdStep cfg p2 p3 := (expire_at_deadline (i := 1) (p := p2)
     (m := MultiTakeoverProgress.readySlot 2 .deliver) (by simp [hMems2]) rfl
-    (by change p2.controlFiles.claimExpiresAt 2 ≤ _; omega) (by simpa [p2,p1,applyUnifiedToProd,markReplay,journalAfterWrite,ControlFileSurface.recoveryLeasePending,RecoveryPlan.pending,RecoveryPlan.retry] using pub) hNoIss hGate ready).1
+    (by change p2.controlFiles.claimExpiresAt 2 ≤ _; omega) hNoIss hGate ready).1
   have hRows2 : p2.taskIndex.rows = [⟨1, 3, true, 1, 2, 150, 2⟩, ⟨2, 3, true, 1, 2, 130, 2⟩] := by
-    have hSync := hWF2.indexSynced hNoReb2
+    have hSync := hWF2.indexSynced
     have hSolo : p2.boardFiles.roster = none := hSolo
     simp [hSync, projectTasks, hSolo, authoritativeTaskRows, authoritativeRowOfSlot, hMems2,
       MultiTakeoverProgress.readySlot, MultiTakeoverProgress.reviewSlot, hE1', hE2']
   have hList0 : (readView p).taskList = some [⟨1, 3, 1, false, 2⟩, ⟨2, 3, 1, false, 2⟩] := by
-    have hSync := hWF.indexSynced hNoReb
-    simp [readView, hNoReb, hSync, projectTasks, hSolo, authoritativeTaskRows, authoritativeRowOfSlot, hMt,
+    have hSync := hWF.indexSynced
+    simp [readView, hSync, projectTasks, hSolo, authoritativeTaskRows, authoritativeRowOfSlot, hMt,
       MultiTakeoverProgress.readySlot, MultiTakeoverProgress.reviewSlot, hExp1, hExp2,
       renderVisibleList, hNow]
   have hList3 : (readView p3).taskList = some [⟨1, 3, 1, false, 2⟩, ⟨2, 3, 1, true, 2⟩] := by
-    simp [p3, clockCut, readView, hNoReb2, hRows2, renderVisibleList, hNow2]
+    simp [p3, clockCut, readView, hRows2, renderVisibleList, hNow2]
   exact ⟨p1, p2, p3, hS1, hAcc2, hS2, hS3, hE1', hE2', hList0, hList3⟩
 
 end KanderFormal.Proofs.UnifiedWorkflowRefinement

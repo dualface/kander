@@ -1,32 +1,27 @@
 import KanderFormal.Proofs.UnifiedWorkflowSpecReceipts
 
-/-! Startup, shutdown and import failures surrounding a retry on a real
-project. HTTP admission precedes both positive and negative receipts. -/
 namespace KanderFormal.Proofs.UnifiedWorkflowRefinement.HTTPAdmission
 open KanderFormal UnifiedWorkflow MultiTakeoverModel CoreExamples WorkflowProgress
 
 theorem unavailable (cfg : UnifiedConfig) (s : SpecHTTP.Service)
-    (blocked : httpReady s.prod = false) (done : boardWaiting s.prod = false) (q : SpecEdit) (n : NoteInput) :
+    (blocked : httpReady s.prod = false) (q : SpecEdit) (n : NoteInput) :
     SpecHTTP.evalSpec cfg s q = (s,.error .unavailable) ∧
     SpecHTTP.Failure.unavailable.status = some 503 ∧
     evalSpec cfg s.prod q = (.rejected .notReady s.prod,none) ∧
     evalNote cfg s.prod n = (.rejected .notReady s.prod,none) := by
   simp [SpecHTTP.evalSpec, SpecHTTP.Failure.status, evalNote, evalSpec, evalProdWrite,
-    receiptRouteReady, blocked, done]
+    receiptRouteReady, blocked]
 
 theorem dispatch_blocked (cfg : UnifiedConfig) (s : ProdState)
-    (blocked : httpReady s = false) (done : boardWaiting s = false) (next : UnifiedState) :
+    (blocked : httpReady s = false) (next : UnifiedState) :
     ProdRefused cfg s (.routeDispatch .putTaskDocument none next) .notReady s ∧
     ProdRefused cfg s (.routeDispatch .postTaskRequests none next) .notReady s ∧
     ProdRefused cfg s (.routeDispatch .postTaskRequestAnswer none next) .notReady s := by
-  simp [ProdRefused,evalProdWrite,blocked,done]
+  simp [ProdRefused,evalProdWrite,blocked]
 
-/-- In a queued request the route lookup may already have succeeded.
-Neither that result nor an old receipt authorizes bypassing lockBoard. -/
 theorem lock_blocks (s : ProdState)
-    (stop : s.controlFiles.control.startupLease.closing = true ∨
-      s.controlFiles.importBroken = true) : httpReady s = false := by
-  rcases stop with h | h <;> simp [httpReady, boardLockReady, h]
+    (stop : s.controlFiles.control.startupLease.closing = true) : httpReady s = false := by
+  simp [httpReady, boardLockReady, stop]
 
 theorem route_blocks (s : ProdState)
     (stop : s.controlFiles.control.startupLease.serving = false ∨ s.controlFiles.projectOpen = false) :
@@ -92,62 +87,29 @@ private theorem startup_step (p : ProdState) (sl : StartupLeaseRecovery.MultiPro
 private def stopping := {saved with
   prod := startup saved.prod {saved.prod.controlFiles.control.startupLease with closing := true}}
 
-def importing : SpecHTTP.Service :=
-  let c := saved.prod.controlFiles.control
-  let cp := cfg.control
-  let u := {project saved.prod with control := {c with
-    importLeasePause := true
-    importPub := ImportPublicationRecovery.preparedFS cp.importTargetDigest cp.importSourceDigest}}
-  {saved with prod := applyUnifiedToProd saved.prod none u .postProjectImport}
-
 def Refuses (s : SpecHTTP.Service) :=
   SpecHTTP.evalSpec cfg s edit = (s,.error .unavailable) ∧
   SpecHTTP.evalSpec cfg s stale = (s,.error .unavailable) ∧
   evalNote cfg s.prod firstInput = (.rejected .notReady s.prod,none) ∧
   SpecHTTP.evalSpec cfg s {edit with expected := 3} = (s,.error .unavailable)
 
-private theorem refuses (s : SpecHTTP.Service) (no : httpReady s.prod = false)
-    (done : boardWaiting s.prod = false := by rfl) : Refuses s :=
-  ⟨(unavailable cfg s no done edit firstInput).1,(unavailable cfg s no done stale firstInput).1,
-    (unavailable cfg s no done edit firstInput).2.2.2,
-    (unavailable cfg s no done {edit with expected := 3} firstInput).1⟩
+private theorem refuses (s : SpecHTTP.Service) (no : httpReady s.prod = false) : Refuses s :=
+  ⟨(unavailable cfg s no edit firstInput).1,(unavailable cfg s no stale firstInput).1,
+    (unavailable cfg s no edit firstInput).2.2.2,
+    (unavailable cfg s no {edit with expected := 3} firstInput).1⟩
 
-theorem closing_and_import :
+theorem closing_refuses :
     Replies saved ∧ routeReady saved.prod = true ∧ boardLockReady saved.prod = true ∧
     ProdStep cfg saved.prod stopping.prod ∧ routeReady stopping.prod = false ∧
-    boardLockReady stopping.prod = false ∧ Refuses stopping ∧
-    ProdStep cfg saved.prod importing.prod ∧ routeReady importing.prod = true ∧
-    boardWaiting importing.prod = true ∧ SpecHTTP.evalSpec cfg importing edit = (importing,.waiting edit) := by
-  have begin : ProdStep cfg saved.prod importing.prod :=
-    .execUnified (request := none) .postProjectImport none
-      (.stepControl (.beginImport published_submission.2.1 false false rfl))
-      rfl ⟨(fun h => by cases h),(fun _ h => by cases h)⟩ (.unchanged rfl rfl)
-  exact ⟨written.2.2.2.2.2.2.2,rfl,rfl,startup_step _ _ .beginClosing,rfl,rfl,refuses _ rfl,
-    begin,rfl,rfl,rfl⟩
+    boardLockReady stopping.prod = false ∧ Refuses stopping :=
+  ⟨written.2.2.2.2.2.2.2,rfl,rfl,startup_step _ _ .beginClosing,rfl,rfl,refuses _ rfl⟩
 
-def broken (s : SpecHTTP.Service) : SpecHTTP.Service :=
-  {s with prod := {s.prod with controlFiles := {s.prod.controlFiles with importBroken := true}}}
-
-/-- An unreadable intent and an unsuccessful recovery both mark the
-project broken. The first case needs no readable publication record. -/
-theorem failed_import :
-    ProdStep cfg saved.prod (broken saved).prod ∧
-    (broken saved).prod.controlFiles.control.importPub.intentPresent = false ∧
-    routeReady (broken saved).prod = true ∧ Refuses (broken saved) ∧
-    ProdStep cfg saved.prod importing.prod ∧
-    ProdStep cfg importing.prod (broken importing).prod ∧ Refuses (broken importing) :=
-  ⟨.markImportBroken true false rfl rfl rfl rfl,rfl,rfl,refuses _ rfl,
-    closing_and_import.2.2.2.2.2.2.2.1,.markImportBroken false true rfl rfl rfl rfl,refuses _ rfl⟩
-
-/-- Closing is terminal for one server. A fresh process starts from the
-same durable state and has no published project until the startup kernel
-publishes it. No old-process transition clears its closing flag. -/
 def boot (s : SpecHTTP.Service) : SpecHTTP.Service :=
   let p := s.prod
   let c := p.controlFiles.control
   let sl := StartupLeaseRecovery.initialMultiProjectState c.startupLease.now c.startupLease.leaseExp
   {s with prod := {p with controlFiles := {p.controlFiles with
-    projectOpen := false, importBroken := false, control := {c with startupLease := sl}}}}
+    projectOpen := false, control := {c with startupLease := sl}}}}
 
 theorem boot_preserves (s : SpecHTTP.Service) (wf : ProdWellFormed cfg s.prod) :
     ProdWellFormed cfg (boot s).prod ∧
@@ -206,13 +168,10 @@ theorem recovered :
 private def waiting : SpecHTTP.Service :=
   let sl := loading.prod.controlFiles.control.startupLease
   {loading with prod := startup loading.prod {sl with
-    br := StartupLeaseRecovery.updateFn sl.br "project"
-      {sl.br "project" with phase := 2, leases := true, idxValid := true}
+    br := StartupLeaseRecovery.updateFn sl.br "project" ⟨2⟩
     leaseExp := StartupLeaseRecovery.updateFn sl.leaseExp "project"
       (StartupLeaseOpen.extendStartupLease sl.now cfg.control.startupTTL (sl.leaseExp "project"))}}
 
-/-- Opening the project cannot, by itself, enable replay before the
-process publishes readiness. -/
 theorem open_before_serving :
     ProdStep cfg loading.prod waiting.prod ∧ waiting.prod.controlFiles.projectOpen = true ∧
     boardLockReady waiting.prod = true ∧ Refuses waiting :=
@@ -220,6 +179,6 @@ theorem open_before_serving :
     (by rw [BoardRecovery.step_openSucceed]; rfl)),rfl,rfl,refuses _ rfl⟩
 
 def audited : List Lean.Name := [``unavailable,``dispatch_blocked,``lock_blocks,``route_blocks,
-  ``written,``closing_and_import,``failed_import,``boot_preserves,``recovered,``open_before_serving]
+  ``written,``closing_refuses,``boot_preserves,``recovered,``open_before_serving]
 
 end KanderFormal.Proofs.UnifiedWorkflowRefinement.HTTPAdmission

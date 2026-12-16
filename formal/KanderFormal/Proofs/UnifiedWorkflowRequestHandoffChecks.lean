@@ -17,7 +17,6 @@ theorem retired_survives {cfg p q key id r}
     apply ih
     cases edge with
     | execUnified => simp [applyUnifiedToProd,stageSupersedeRequests,saved]
-    | recovery _ action => cases action <;> exact saved
     | _ => exact saved
 
 theorem retired_refuses_answer {cfg : UnifiedConfig} {p : ProdState} {v : UnifiedState}
@@ -94,7 +93,7 @@ theorem mixed_takeover :
     listAt gone 2 [view second,view follow accepted.req,view other (closedNote 3).req] ∧
     evalProdWrite config gone (.core (.takeover 1 (LostHost.req false))) = .accepted taken ∧
     ProdStep config gone taken ∧ listAt taken 1 [view firstInput] ∧ listAt taken 2 rows := by
-  have clock := LostHost.deadline (c:=config) (p:=staged) rfl rfl (Nat.le_refl 130) rfl rfl OrderProgressChecks.live
+  have clock := LostHost.deadline (c:=config) (p:=staged) rfl rfl (Nat.le_refl 130) rfl OrderProgressChecks.live
   have claim : evalProdWrite config gone (.core (.takeover 1 (LostHost.req false))) = .accepted taken := rfl
   obtain ⟨sc,ec⟩ := core_write_refines claim
   obtain ⟨path,wf,steps⟩ := staged_reached
@@ -134,7 +133,6 @@ theorem local_cleanup_quiet (p : ProdState) (v : UnifiedState) :
     q.taskIndex.indexVersion = p.taskIndex.indexVersion := by
   intro q
   simp [q,applyUnifiedToProd,retryPrepare,recoveryCut]
-  split <;> first | rfl | split <;> rfl
 
 private def lone := fromUnified (publishProject config (Prefix.plain witnessUnifiedConfig true)) 100 (fun _ => 130)
 private def waiting := after lone (.note firstInput)
@@ -169,7 +167,7 @@ theorem unbound_takeover :
     change n ∈ [expired] at mem
     obtain rfl := List.mem_singleton.mp mem; cases hd
   have clock : ProdStep config waiting lapse :=
-    .tickClock 30 (.expire (.member slot expires) (Nat.le_refl 130) x rfl)
+    .tickClock 30 (.expire (.member slot expires) (Nat.le_refl 130) x)
   have take : UnifiedStep config (project lapse) nextState := by
     refine .stepMultiTakeover rfl (by intro h; cases h)
       (.takeoverMember (idx := 0) (m := expired) (cl' := successor.claim) 1 0 0 false rfl
@@ -208,7 +206,7 @@ theorem superseded_then_publish :
       AllOrdersDrained u v ∧ AllRequestsDrained u v := by
   intro cfg u
   have a : evalProdWrite cfg solo (.core (.note CoreExamples.second)) = .accepted notified := rfl
-  have b := LostHost.deadline (c := cfg) (p := notified) rfl rfl (Nat.le_refl 130) rfl rfl live
+  have b := LostHost.deadline (c := cfg) (p := notified) rfl rfl (Nat.le_refl 130) rfl live
   have c : evalProdWrite cfg (LostHost.expire notified) (.core (.takeover 1 (LostHost.req true))) =
       .accepted replacement := rfl
   have d : evalProdWrite cfg replacement (.core confirm) = .accepted confirmed := rfl

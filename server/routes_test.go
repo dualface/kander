@@ -405,15 +405,15 @@ func TestWorkflowEntryCoverageMatchesLean(t *testing.T) {
 	_, table, _ := strings.Cut(string(doc), "\n| Starting point |")
 	table, _, _ = strings.Cut(table, "\n\n")
 	loops := map[string]string{
-		"[Board recovery]": "BoardRecovery", "[Worker worktree reclamation]": "WorkerReclaim",
-		"[Session.CollectGarbage]": "ClientGC", "[Worker Serve]": "WorkerServe",
+		"[Worker worktree reclamation]": "WorkerReclaim",
+		"[Session.CollectGarbage]":      "ClientGC", "[Worker Serve]": "WorkerServe",
 		"[Session.Integrate]": "SessionIntegrate", "[Archive cleanup]": "ArchiveCleanupCompaction",
 		"[start-order sweeper]": "StartOrderSweeper", "[Worker host agent]": "WorkerHostAgent",
 		"[Issue result submission, launch, and decision]": "IssueResultClient",
 		"[OfflineGC.Run]": "OfflineGC", "[Server.gcRoute]": "", "[servicectl.LogCapper.Run]": "",
 		"[Server.runEventRetention]": "",
 		"[Server.runHookDispatcher]": "",
-		"[offline command]":          "OfflineImport", "[The rebuild worker]": "RebuildWorkerRecovery", "[project.open]": "StartupOpenReopen",
+		"[offline command]":          "OfflineImport", "[project.open]": "StartupOpenReopen",
 	}
 	for line := range strings.SplitSeq(table, "\n") {
 		if !strings.HasPrefix(line, "| ") || strings.HasPrefix(line, "| ---") {

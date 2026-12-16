@@ -4,14 +4,10 @@ import KanderFormal.Proofs.UnifiedWorkflowMembership
 import KanderFormal.Proofs.UnifiedWorkflowProdClock
 import KanderFormal.Proofs.UnifiedWorkflow
 
-/-! Operational routes from real reachable prefixes. In addition to refusing
-malformed requests, the route relation rejects legitimate transitions that
-belong to other handlers. -/
 namespace KanderFormal.Proofs.UnifiedWorkflowRefinement
 
 open KanderFormal UnifiedWorkflow MultiTakeoverModel
 
-/-- Fresh operational writes commit. Replaying a note reads its receipt. -/
 theorem core_write_refines {cfg : UnifiedConfig} {p q : ProdState} {req : CoreWrite}
     (ok : evalProdWrite cfg p (.core req) = .accepted q)
     (fresh : (replayReceipt p req).isSome = false := by rfl) :
@@ -19,7 +15,7 @@ theorem core_write_refines {cfg : UnifiedConfig} {p q : ProdState} {req : CoreWr
   unfold evalProdWrite at ok
   dsimp only at ok
   split at ok
-  · split at ok <;> cases ok
+  · cases ok
   rw [fresh] at ok
   simp only [Bool.false_eq_true, ↓reduceIte] at ok
   split at ok
@@ -51,8 +47,6 @@ theorem removal_requires_unstarted {u v : UnifiedState} (h : entryAllows .postGr
   obtain ⟨_, _, m, _, _, _, _, mem, gen, col, _, i, get, rfl⟩ := h
   exact ⟨⟨m, mem, gen, col⟩, i, m, get, rfl⟩
 
-/-- Ordered IDs ensure erasing a peer removes its only occurrence. The result
-is independent of its position, even after earlier removals shifted indices. -/
 theorem detach_removes_id {mt : MultiState} {i : Nat} {m : MemberSlot}
     (inv : MultiTakeoverProgress.MultiInv mt) (slot : mt.members[i]? = some m) :
     m.taskID ∉ (detachGroup mt i).members.map MemberSlot.taskID := by
@@ -75,9 +69,6 @@ private theorem cleanup_excludes_missing {mt : MultiState} {id : Nat}
   · exact ⟨skip _, skip _⟩
   · simp
 
-/-- A production remove transfers the selected card out of every future
-group lookup. This covers the slot required by claim and completion, the
-delivery route, both reservation views and the two cleanup lists. -/
 theorem removed_peer_excluded {cfg : UnifiedConfig} {u v : UnifiedState}
     (inv : UnifiedInv cfg u) (remove : entryAllows .postGroupRemoveMember u v) :
     ∃ m ∈ u.multiTakeover.members, ∃ r card,
@@ -309,8 +300,6 @@ def removal (claimed : Bool) : CoreWrite :=
   .removeMember 1 ⟨true, 1, 1, false, 0⟩ 1 1 3
     ⟨1, 1, 0, 4, claimed, true, true, true, true, true⟩
 
-/-- The fourth group member is an unplanned peer. Only the review window
-differs from the four-member witness, preserving all residual slot facts. -/
 private def window := { Rework.witnessSealWindow with
   memberIDs := [1, 2, 3]
   peers := [⟨1, true, false⟩, ⟨2, true, false⟩, ⟨3, false, true⟩, ⟨4, false, false⟩] }
@@ -370,8 +359,6 @@ theorem only_unstarted_peers_detach :
     ⟨_, success, (core_write_refines success).1, rfl, rfl⟩, rfl, reached, blocked,
     refuse_wrong_handler submit (blocked _)⟩
 
-/- The path chooses both the task and the document. A missing report,
-an unsafe path, and a missing task all fail. -/
 set_option maxRecDepth 10000 in
 set_option maxHeartbeats 3000000 in
 theorem task_path_selection :
@@ -390,7 +377,6 @@ theorem task_path_selection :
     execRead .getTaskDocument holder {taskID := 1, path := "../spec.md"} = .getTaskDocument .invalidPath :=
   ⟨only_unstarted_peers_detach.2.1, rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl⟩
 
-/-- Even a well-formed second checkpoint claim cannot replace a live holder. -/
 theorem live_holder_fences_checkpoint :
     WorkflowProgress.Path (UnifiedStep witnessUnifiedConfig) groupSeed leased ∧
     CheckpointClaim leased.multiTakeover
@@ -419,15 +405,12 @@ private def twoTodo : UnifiedState :=
       members := [Prefix.todoAt 1, Prefix.todoAt 2, initSlot 3 .cancel, initSlot 4 .deliver] }
     workerReq := { WorkerRequestProgress.initJoint with claim := Prefix.claimed.claim } }
 
-/-- A server can serve other projects while this one is still closed.
-Publish this project with the startup kernel before the first HTTP write. -/
 def publishProject (cfg : UnifiedConfig) (u : UnifiedState) : UnifiedState :=
   let c := u.control
   let sl := c.startupLease
   let id := "project"
   {u with control := {c with startupLease := {sl with
-    br := StartupLeaseRecovery.updateFn sl.br id
-      {sl.br id with phase := 2, leases := true, idxValid := true}
+    br := StartupLeaseRecovery.updateFn sl.br id ⟨2⟩
     leaseExp := StartupLeaseRecovery.updateFn sl.leaseExp id
       (StartupLeaseOpen.extendStartupLease sl.now cfg.control.startupTTL (sl.leaseExp id)) }}}
 
@@ -530,8 +513,6 @@ theorem rollback_isolated :
   exact ⟨pair_reached.1, pair_reached.2, rfl,
     rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
-/- The child could legally roll back in isolation. The generic worker
-route cannot take this cut with the authoritative record still pending. -/
 set_option maxRecDepth 8000 in
 theorem order_only_rollback_refused :
     let u := project started
@@ -813,8 +794,6 @@ private def differentBranch :=
 private def differentLease :=
   { differentBranch with multiTakeover := { differentBranch.multiTakeover with coord := ⟨1,1,true⟩ } }
 
-/- Identical task ID, generation, revision and commit, different submitted
-branch. A successful check on the old branch cannot authorize this write. -/
 set_option maxRecDepth 12000 in
 set_option maxHeartbeats 6000000 in
 theorem stale_branch_blocks_delivery :

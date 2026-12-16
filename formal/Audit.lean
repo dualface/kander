@@ -1,20 +1,10 @@
 import Lean
 import KanderFormal
 
-/-
-Axiom audit, run by scripts/formal-check.sh as `lake env lean Audit.lean`.
-
-It fails when a registered theorem is missing, or when any declaration of a
-KanderFormal module depends on an axiom other than propext, Classical.choice,
-and Quot.sound. A `sorry` shows up as the axiom sorryAx and fails the audit; so
-does a custom axiom or native_decide (Lean.ofReduceBool).
--/
 open Lean Elab Command
 
 def allowedAxioms : List Name := [``propext, ``Classical.choice, ``Quot.sound]
 
-/-- Follow the relation itself, including constructors, without importing
-coverage through theorem proofs, witness lists or the registry. -/
 def transitionDependencies (env : Environment) : NameSet := Id.run do
   let mut todo := [``KanderFormal.Proofs.UnifiedWorkflow.UnifiedStep]
   let mut seen : NameSet := {}
@@ -62,9 +52,6 @@ def transitionDependencies (env : Environment) : NameSet := Id.run do
     KanderFormal.Proofs.IssueProviderSafety.audited ++
     KanderFormal.Proofs.IssueProviderProgress.audited ++
     KanderFormal.Proofs.IssueProviderJoint.audited ++
-    KanderFormal.Proofs.ImportPublicationRecovery.audited ++
-    KanderFormal.Proofs.JournalMaintenanceRecovery.audited ++
-    KanderFormal.Proofs.JournalMaintenanceRecovery.batchAudited ++
     KanderFormal.Proofs.StartupLeaseRecovery.audited ++
     KanderFormal.Proofs.ResidualLedgerModel.audited ++
     KanderFormal.Proofs.ResidualLedgerWitnesses.audited ++
@@ -88,7 +75,6 @@ def transitionDependencies (env : Environment) : NameSet := Id.run do
     KanderFormal.Proofs.UnifiedWorkflowRefinement.EditReplayChecks.audited ++
     KanderFormal.Proofs.UnifiedWorkflowRefinement.SpecHTTP.audited ++
     KanderFormal.Proofs.UnifiedWorkflowRefinement.HTTPAdmission.audited ++
-    KanderFormal.Proofs.UnifiedWorkflowRefinement.HTTPAdmission.waitAudited ++
     KanderFormal.Proofs.UnifiedWorkflowRefinement.CoreExamples.noteAudited ++
     KanderFormal.Proofs.UnifiedWorkflowRefinement.RequestHandoffChecks.audited ++
     KanderFormal.Proofs.UnifiedWorkflowRefinement.LostReplayChecks.audited ++

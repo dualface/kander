@@ -1,33 +1,32 @@
 import KanderFormal.Proofs.UnifiedWorkflowModel
 
-/-! Refusals derived by inversion of the full transition relation. The
-guards apply at every reachable prefix, independently of the scheduler. -/
 namespace KanderFormal.Proofs.UnifiedWorkflow
 
 variable {cfg : UnifiedConfig} {u v : UnifiedState}
 
-/-- Even a different constructor cannot smuggle a board update through
-during import or before publication. Control-plane recovery can continue. -/
 theorem offline_preserves_business_state (h : UnifiedStep cfg u v)
-    (down : u.control.startupLease.serving = false ∨ u.control.importLeasePause = true) :
+    (down : u.control.startupLease.serving = false ∨ u.control.startupLease.closing = true) :
     v = { u with control := v.control } := by
   have blocked : WritesReady u.control → False := by
-    rintro ⟨⟨on, _, _, resume⟩, _⟩
-    rcases down with off | paused <;> simp_all
+    rintro ⟨⟨on, openNow⟩, _⟩
+    rcases down with off | closed <;> simp_all
   cases h with
   | stepControl | forgetLost => rfl
   | _ => exact False.elim (blocked (by assumption))
 
-/-- The pause is reached through the production merge decision. -/
-theorem reachable_import_pause_blocks_writes (cfg : UnifiedConfig) (u : UnifiedState)
-    (on : BusinessReady u.control) :
-    ∃ v, UnifiedStep cfg u v ∧ v.control.importLeasePause = true ∧
-      ∀ t, UnifiedStep cfg v t → t = { v with control := t.control } := by
-  have admit : let m := Machines.BoardImport.boardImportMachine
-               (step m cfg.control.issueImport (initial m cfg.control.issueImport)
-                 ⟨"admitMerge", [boolV false, boolV false]⟩).isSome = true := by rfl
-  exact ⟨_, .stepControl (.beginImport on false false admit), rfl,
+theorem reachable_closing_blocks_writes (cfg : UnifiedConfig) (u : UnifiedState)
+    (_on : BusinessReady u.control) :
+    ∃ v, UnifiedStep cfg u v ∧ v.control.startupLease.closing = true ∧
+      ∀ t, UnifiedStep cfg v t → t = { v with control := t.control } :=
+  ⟨_, .stepControl (.startupLoad .beginClosing), rfl,
     fun _ h => offline_preserves_business_state h (.inr rfl)⟩
+
+theorem reachable_board_import_checks_merge (cfg : UnifiedConfig) (u : UnifiedState)
+    (on : BusinessReady u.control) :
+    ∃ v, UnifiedStep cfg u v ∧ v.control.importCount = u.control.importCount + 1 ∧
+      BoardMergeAllowed true true ∧ ¬BoardMergeAllowed true false :=
+  ⟨_, .stepControl (.importBoard on false false rfl), rfl, refuse_unsafe_maintenance.1,
+    refuse_unsafe_maintenance.2.1⟩
 
 theorem pending_dispatch_blocks_clear (pending : ¬ DispatchClear u.preDispatch)
     (h : UnifiedStep cfg u v) : v.reviewGateCleared = u.reviewGateCleared := by
@@ -97,8 +96,6 @@ theorem foreign_roster_refused (h : UnifiedStep cfg u v) (changed : v.dynReopen 
   | stepDynamicReopen _ _ bound _ => cases obs; exact bound
   | _ => exact False.elim (changed rfl)
 
-/-- Both ways to publish must consult the group's authoritative card
-versions. An atomic add consumes the approval on its pre-state. -/
 theorem publication_checks_main_cards (h : UnifiedStep cfg u v)
     (changed : v.reviewPub ≠ u.reviewPub) :
     PublicationBound u.multiTakeover v.reviewPub ∨
@@ -111,8 +108,6 @@ theorem publication_checks_main_cards (h : UnifiedStep cfg u v)
     | remove => exact False.elim (changed rfl)
   | _ => exact False.elim (changed rfl)
 
-/-- A newly completed delivery must resolve to the completing service
-member's own key, even if every other ledger entry has been recorded. -/
 theorem own_record_at_finish {r : ResidualProgress.UnifiedState} {a b : MultiTakeoverModel.MultiState}
     (gate : FinishRecorded r a b) {i : Nat} {m : MultiTakeoverModel.MemberSlot}
     {sl : ResidualProgress.MemberSlot} (member : b.members[i]? = some m)
@@ -133,8 +128,6 @@ theorem own_record_at_finish {r : ResidualProgress.UnifiedState} {a b : MultiTak
     cases pos
     exact ⟨key, c, key ▸ rec⟩
 
-/-- The position used here is the stable alignment of the Nat-valued
-service ID and the String-valued ledger key. No sibling can pay this debt. -/
 theorem missing_record_refuses_finish (h : UnifiedStep cfg u v)
     (i : Nat) (m : MultiTakeoverModel.MemberSlot) (sl : ResidualProgress.MemberSlot)
     (member : v.multiTakeover.members[i]? = some m)
@@ -166,7 +159,8 @@ def causalAudited : List Lean.Name := [
   ``roster_publication,
   ``window_preserves_slots,
   ``offline_preserves_business_state,
-  ``reachable_import_pause_blocks_writes,
+  ``reachable_closing_blocks_writes,
+  ``reachable_board_import_checks_merge,
   ``pending_dispatch_blocks_clear,
   ``stale_target_snapshot_refused, ``stale_target_input_refused,
   ``stale_start_order_refused,

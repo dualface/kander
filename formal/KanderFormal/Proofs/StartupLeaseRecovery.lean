@@ -13,61 +13,6 @@ open KanderFormal.Proofs.StartupLeaseOpen
 
 private abbrev p0 : Params := fun _ => 0
 
-theorem prepared_vs_unpartitioned_settlement_split (x : BR) (hp : x.phase < 5)
-    (hph : x.phase = 3 ∨ (x.phase = 2 ∧ (x.settle = true ∨ x.leases = false))) (hw : x.worker = true) :
-    (x.prepared = true →
-      step Machines.BoardRecovery.boardRecoveryMachine p0 (enc x)
-        ⟨"replayStep", [boolV true, boolV false, boolV false, boolV x.unpart]⟩ =
-        some (enc { x with prepared := false, settle := true, leases := false })) ∧
-    (x.prepared = false → x.unpart = true → x.settle = false →
-      step Machines.BoardRecovery.boardRecoveryMachine p0 (enc x)
-        ⟨"replayStep", [boolV false, boolV false, boolV true, boolV false]⟩ =
-        some (enc { x with unpart := false, settle := false, leases := x.leases })) := by
-  refine ⟨?_, ?_⟩
-  · intro hprep
-    rw [step_replayStep p0 x hp]
-    cases hu : x.unpart <;> simp [ReplayGuard, hph, hw, hprep, hu]
-  · intro hnp hu hns
-    rw [step_replayStep p0 x hp]
-    rcases hph with h3 | ⟨h2, hpend⟩
-    · simp [ReplayGuard, h3, hw, hnp, hu, hns]
-    · rcases hpend with hs | hnl
-      · simp [hns] at hs
-      · simp [ReplayGuard, h2, hnl, hw, hnp, hu, hns]
-
-theorem two_tier_settlement_preconditions (x : BR) (hp : x.phase < 5)
-    (hph : x.phase = 3 ∨ x.phase = 2) (hw : x.worker = true)
-    (hnp : x.prepared = false) (hunp : x.unpart = true)
-    (hset : x.settle = true) (hnl : x.leases = false) :
-    let x1 : BR := { x with settle := false }
-    let x2 : BR := { x1 with unpart := false }
-    let x3 : BR := { x2 with leases := true }
-    step Machines.BoardRecovery.boardRecoveryMachine p0 (enc x) ⟨"settleClaims", []⟩ = some (enc x1) ∧
-    step Machines.BoardRecovery.boardRecoveryMachine p0 (enc x1) ⟨"finishIndexRebuild", []⟩ = none ∧
-    evalQuery Machines.BoardRecovery.boardRecoveryMachine p0 (enc x1)
-      Machines.BoardRecovery.leasesReadyQuery = some (boolV false) ∧
-    (x.phase = 3 →
-      step Machines.BoardRecovery.boardRecoveryMachine p0 (enc x1)
-        ⟨"replayStep", [boolV false, boolV false, boolV true, boolV false]⟩ = some (enc x2) ∧
-      step Machines.BoardRecovery.boardRecoveryMachine p0 (enc x2) ⟨"finishIndexRebuild", []⟩ = none ∧
-      step Machines.BoardRecovery.boardRecoveryMachine p0 (enc x2) ⟨"confirmRecoveryLeases", []⟩ = some (enc x3) ∧
-      step Machines.BoardRecovery.boardRecoveryMachine p0 (enc x3) ⟨"finishIndexRebuild", []⟩ =
-        some (enc { x3 with phase := 2, idxValid := true, worker := false })) := by
-  refine ⟨?_, ?_, ?_, ?_⟩
-  · exact (unpartitioned_blocks_rebuild_not_settle p0 x hp hph hw hnp hunp hset).1
-  · exact (unpartitioned_blocks_rebuild_not_settle p0 x hp hph hw hnp hunp hset).2.1
-  · rw [query_leasesReady]; simp [hnl]
-  · intro h3
-    refine ⟨?_, ?_, ?_, ?_⟩
-    · have hstep := step_replayStep p0 { x with settle := false } hp false false true false
-      simpa [ReplayGuard, h3, hw, hnp, hunp] using hstep
-    · have hstep := step_finishIndexRebuild p0 { x with unpart := false, settle := false } hp
-      simpa [hnl] using hstep
-    · have hstep := step_confirmRecoveryLeases p0 { x with unpart := false, settle := false } hp
-      simpa [h3, hw, hnp, hnl] using hstep
-    · have hstep := step_finishIndexRebuild p0 { x with unpart := false, settle := false, leases := true } hp
-      simpa [h3, hw, hnp] using hstep
-
 def healthyAt (now ttl expiresAt : Nat) : Bool :=
   decide (now + ttl / 2 < expiresAt)
 
@@ -96,7 +41,7 @@ structure MultiProjectState where
   offlineFailed : Bool
 
 def initialMultiProjectState (t0 : Nat) (exp0 : String → Nat) : MultiProjectState :=
-  { br := fun _ => ⟨0, false, false, false, false, false, false⟩
+  { br := fun _ => ⟨0⟩
     leaseExp := exp0
     now := t0
     opened := false
@@ -112,20 +57,20 @@ inductive ServerLoadStep (ttl : Nat) : MultiProjectState → MultiProjectState �
   | loadOpenSucceed {s : MultiProjectState} (id : String) (dOpen dRefresh : Nat)
       (hnot : s.opened = false) (hns : s.serving = false) (hnc : s.closing = false) (hnof : s.offlineFailed = false)
       (hstep : step Machines.BoardRecovery.boardRecoveryMachine p0 (enc (s.br id)) ⟨"openSucceed", []⟩ =
-        some (enc { s.br id with phase := 2, leases := true, idxValid := true })) :
+        some (enc ⟨2⟩)) :
       ServerLoadStep ttl s
         { s with
-          br := updateFn s.br id { s.br id with phase := 2, leases := true, idxValid := true }
+          br := updateFn s.br id ⟨2⟩
           leaseExp := updateFn s.leaseExp id (extendStartupLease (s.now + dOpen) ttl (s.leaseExp id))
           now := s.now + dOpen + dRefresh }
   | loadOpenFail {s : MultiProjectState} (id : String) (offlineTarget : Bool) (d : Nat)
       (hnot : s.opened = false) (hns : s.serving = false) (hnc : s.closing = false) (hnof : s.offlineFailed = false)
       (hstep : step Machines.BoardRecovery.boardRecoveryMachine p0 (enc (s.br id))
         ⟨"openFail", [boolV offlineTarget]⟩ =
-        some (enc { s.br id with phase := if offlineTarget then 1 else 0 })) :
+        some (enc ⟨if offlineTarget then 1 else 0⟩)) :
       ServerLoadStep ttl s
         { s with
-          br := updateFn s.br id { s.br id with phase := if offlineTarget then 1 else 0 }
+          br := updateFn s.br id ⟨if offlineTarget then 1 else 0⟩
           now := s.now + d
           offlineFailed := offlineTarget }
   | refreshProjectLease {s : MultiProjectState} (id : String) (dIO : Nat)
@@ -141,7 +86,7 @@ inductive ServerLoadStep (ttl : Nat) : MultiProjectState → MultiProjectState �
       (hunhealthy : healthyAt s.now ttl (s.leaseExp id) = false) :
       ServerLoadStep ttl s
         { s with
-          br := updateFn s.br id { s.br id with phase := 0, leases := false, idxValid := false } }
+          br := updateFn s.br id ⟨0⟩ }
   | finishOpenLoad {s : MultiProjectState}
       (hno : s.opened = false) (hns : s.serving = false) (hnc : s.closing = false) (hnof : s.offlineFailed = false)
       (hallHealthy : ∀ id, (s.br id).phase = 2 → healthyAt s.now ttl (s.leaseExp id) = true) :
@@ -166,17 +111,10 @@ inductive ServerLoadStep (ttl : Nat) : MultiProjectState → MultiProjectState �
         healthyAt (s.now + dOpen + dRefresh) ttl (extendStartupLease (s.now + dOpen) ttl (s.leaseExp id)) = true)
       (hstep : step Machines.BoardRecovery.boardRecoveryMachine p0 (enc (s.br id))
         ⟨"reopenPublish", [boolV s.closing]⟩ =
-        some (enc { s.br id with
-          phase := if s.closing then 0 else 2,
-          leases := if s.closing then (s.br id).leases else true,
-          idxValid := if s.closing then (s.br id).idxValid else true })) :
+        some (enc ⟨if s.closing then 0 else 2⟩)) :
       ServerLoadStep ttl s
         { s with
-          br := updateFn s.br id
-            { s.br id with
-              phase := if s.closing then 0 else 2,
-              leases := if s.closing then (s.br id).leases else true,
-              idxValid := if s.closing then (s.br id).idxValid else true }
+          br := updateFn s.br id ⟨if s.closing then 0 else 2⟩
           leaseExp := if s.closing then s.leaseExp
             else updateFn s.leaseExp id (extendStartupLease (s.now + dOpen) ttl (s.leaseExp id))
           now := s.now + dOpen + dRefresh }
@@ -306,34 +244,34 @@ theorem multi_project_load_and_reopen_trajectory
       ∀ sNext : MultiProjectState, ServerLoadStep ttl sOff sNext → sNext.serving = false) := by
   intro s0
   have hok0 : step Machines.BoardRecovery.boardRecoveryMachine p0 (enc (s0.br ok)) ⟨"openSucceed", []⟩ =
-      some (enc { s0.br ok with phase := 2, leases := true, idxValid := true }) := by
+      some (enc ⟨2⟩) := by
     rw [step_openSucceed]; rfl
   have hstep1 := ServerLoadStep.loadOpenSucceed (ttl := ttl) (s := s0) ok dOk dOkRef rfl rfl rfl rfl hok0
   let s1 : MultiProjectState :=
     { s0 with
-      br := updateFn s0.br ok { s0.br ok with phase := 2, leases := true, idxValid := true }
+      br := updateFn s0.br ok ⟨2⟩
       leaseExp := updateFn s0.leaseExp ok (extendStartupLease (s0.now + dOk) ttl (s0.leaseExp ok))
       now := s0.now + dOk + dOkRef }
-  have hsib1_eq : s1.br sib = ⟨0, false, false, false, false, false, false⟩ := by
+  have hsib1_eq : s1.br sib = ⟨0⟩ := by
     simp [s1, updateFn, hne1, s0, initialMultiProjectState]
   have hsib0 : step Machines.BoardRecovery.boardRecoveryMachine p0 (enc (s1.br sib)) ⟨"openSucceed", []⟩ =
-      some (enc { s1.br sib with phase := 2, leases := true, idxValid := true }) := by
+      some (enc ⟨2⟩) := by
     rw [hsib1_eq, step_openSucceed]; rfl
   have hstep2 := ServerLoadStep.loadOpenSucceed (ttl := ttl) (s := s1) sib dSib dSibRef rfl rfl rfl rfl hsib0
   let s2 : MultiProjectState :=
     { s1 with
-      br := updateFn s1.br sib { s1.br sib with phase := 2, leases := true, idxValid := true }
+      br := updateFn s1.br sib ⟨2⟩
       leaseExp := updateFn s1.leaseExp sib (extendStartupLease (s1.now + dSib) ttl (s1.leaseExp sib))
       now := s1.now + dSib + dSibRef }
-  have hbad2_eq : s2.br bad = ⟨0, false, false, false, false, false, false⟩ := by
+  have hbad2_eq : s2.br bad = ⟨0⟩ := by
     simp [s2, s1, updateFn, hne2, hne3, s0, initialMultiProjectState]
   have hbadFail : step Machines.BoardRecovery.boardRecoveryMachine p0 (enc (s2.br bad))
-      ⟨"openFail", [boolV false]⟩ = some (enc { s2.br bad with phase := 0 }) := by
+      ⟨"openFail", [boolV false]⟩ = some (enc ⟨0⟩) := by
     rw [hbad2_eq, step_openFail]; rfl
   have hstep3 := ServerLoadStep.loadOpenFail (ttl := ttl) (s := s2) bad false dBad rfl rfl rfl rfl hbadFail
   let s3 : MultiProjectState :=
     { s2 with
-      br := updateFn s2.br bad { s2.br bad with phase := 0 }
+      br := updateFn s2.br bad ⟨0⟩
       now := s2.now + dBad
       offlineFailed := false }
   have hokPh3 : (s3.br ok).phase = 2 := by
@@ -460,7 +398,7 @@ theorem multi_project_load_and_reopen_trajectory
     StepTrace.cons hstepS3a (StepTrace.cons hstepS3b (StepTrace.single hstepPub3))
   have hstepIso1 := ServerLoadStep.isolateLapsedProject (ttl := ttl) (s := sPass1) sib rfl rfl rfl hsibPh3 hsibUnhealthy1
   let sIso1 : MultiProjectState :=
-    { sPass1 with br := updateFn sPass1.br sib { sPass1.br sib with phase := 0, leases := false, idxValid := false } }
+    { sPass1 with br := updateFn sPass1.br sib ⟨0⟩ }
   have hokPhIso : (sIso1.br ok).phase = 2 := by
     have h1' : ok ≠ sib := hne1.symm; simpa [sIso1, updateFn, h1'] using hokPh3
   have hstepIso2 := ServerLoadStep.refreshProjectLease (ttl := ttl) (s := sIso1) ok dOkFast rfl rfl rfl hokPhIso
@@ -516,10 +454,7 @@ theorem multi_project_load_and_reopen_trajectory
       have hbadMid : (sMid.br bad).phase = 0 := by rw [hbrMid]; exact hbadPhase
       have hpub : step Machines.BoardRecovery.boardRecoveryMachine p0 (enc (sMid.br bad))
           ⟨"reopenPublish", [boolV sMid.closing]⟩ =
-          some (enc { sMid.br bad with
-            phase := if sMid.closing then 0 else 2,
-            leases := if sMid.closing then (sMid.br bad).leases else true,
-            idxValid := if sMid.closing then (sMid.br bad).idxValid else true }) := by
+          some (enc ⟨if sMid.closing then 0 else 2⟩) := by
         have h := step_reopenPublish p0 (sMid.br bad) sMid.closing
         simpa [hbadMid, hncMid] using h
       have hgateReopen : sMid.closing = false →
@@ -530,11 +465,7 @@ theorem multi_project_load_and_reopen_trajectory
         bad dReopen dReopenRef hservMid hgateReopen hpub
       let sDone : MultiProjectState :=
         { sMid with
-          br := updateFn sMid.br bad
-            { sMid.br bad with
-              phase := if sMid.closing then 0 else 2,
-              leases := if sMid.closing then (sMid.br bad).leases else true,
-              idxValid := if sMid.closing then (sMid.br bad).idxValid else true }
+          br := updateFn sMid.br bad ⟨if sMid.closing then 0 else 2⟩
           leaseExp := if sMid.closing then sMid.leaseExp
             else updateFn sMid.leaseExp bad (extendStartupLease (sMid.now + dReopen) ttl (sMid.leaseExp bad))
           now := sMid.now + dReopen + dReopenRef }
@@ -550,29 +481,18 @@ theorem multi_project_load_and_reopen_trajectory
       let sC1 : MultiProjectState := { sReady with closing := true }
       have hpubC : step Machines.BoardRecovery.boardRecoveryMachine p0 (enc (sC1.br bad))
           ⟨"reopenPublish", [boolV sC1.closing]⟩ =
-          some (enc { sC1.br bad with
-            phase := if sC1.closing then 0 else 2,
-            leases := if sC1.closing then (sC1.br bad).leases else true,
-            idxValid := if sC1.closing then (sC1.br bad).idxValid else true }) := by
-        have hbr0 : { sC1.br bad with
-            phase := if sC1.closing then 0 else 2,
-            leases := if sC1.closing then (sC1.br bad).leases else true,
-            idxValid := if sC1.closing then (sC1.br bad).idxValid else true } = sC1.br bad := by
-          cases h : sC1.br bad
-          have hp : (sC1.br bad).phase = 0 := by simpa [sC1] using hbadPhase
-          rw [h] at hp; simp only at hp; simp [sC1, hp]
-        rw [hbr0]
-        have h := step_reopenPublish p0 (sC1.br bad) sC1.closing
-        simpa [sC1, hbadPhase] using h
+          some (enc ⟨if sC1.closing then 0 else 2⟩) := by
+        have hbr0 : sC1.br bad = ⟨0⟩ := by
+          cases h : sC1.br bad with
+          | mk ph =>
+            have hp : (sC1.br bad).phase = 0 := by simpa [sC1] using hbadPhase
+            rw [h] at hp; simp only at hp; subst hp; rfl
+        rw [hbr0, step_reopenPublish]; rfl
       have hstepDisc := ServerLoadStep.reopenRetryPublish (ttl := ttl) (s := sC1)
         bad dReopen dReopenRef rfl (by intro h; simp [sC1] at h) hpubC
       let sClosed : MultiProjectState :=
         { sC1 with
-          br := updateFn sC1.br bad
-            { sC1.br bad with
-              phase := if sC1.closing then 0 else 2,
-              leases := if sC1.closing then (sC1.br bad).leases else true,
-              idxValid := if sC1.closing then (sC1.br bad).idxValid else true }
+          br := updateFn sC1.br bad ⟨if sC1.closing then 0 else 2⟩
           leaseExp := if sC1.closing then sC1.leaseExp
             else updateFn sC1.leaseExp bad (extendStartupLease (sC1.now + dReopen) ttl (sC1.leaseExp bad))
           now := sC1.now + dReopen + dReopenRef }
@@ -580,7 +500,7 @@ theorem multi_project_load_and_reopen_trajectory
       refine ⟨sClosed, StepTrace.cons hstepClose (StepTrace.single hstepDisc), rfl, hbadDisc, ?_⟩
       rw [query_servesRequests p0 _ (by omega)]; simp [hbadDisc]
   · have hbadOff : step Machines.BoardRecovery.boardRecoveryMachine p0 (enc (s0.br bad))
-        ⟨"openFail", [boolV true]⟩ = some (enc { s0.br bad with phase := 1 }) := by
+        ⟨"openFail", [boolV true]⟩ = some (enc ⟨1⟩) := by
       rw [step_openFail]; rfl
     have hstepOff := ServerLoadStep.loadOpenFail (ttl := ttl) (s := s0) bad true dBad rfl rfl rfl rfl hbadOff
     refine ⟨_, hstepOff, rfl, by simp [updateFn], ?_⟩
@@ -634,7 +554,7 @@ theorem finite_registry_sweep (ttl deadline : Nat) (cost : String → Nat)
     have hz := fresh i (by simp)
     obtain ⟨hi, hp⟩ := List.nodup_cons.mp unique
     let u : MultiProjectState := { s with
-      br := updateFn s.br i { s.br i with phase := 2, leases := true, idxValid := true }
+      br := updateFn s.br i ⟨2⟩
       leaseExp := updateFn s.leaseExp i (extendStartupLease s.now ttl (s.leaseExp i))
       now := s.now + cost i }
     have ext : deadline + ttl / 2 < u.leaseExp i := by
@@ -684,11 +604,11 @@ private theorem isolate_registry (ttl : Nat) (ps : List String) (s : MultiProjec
     have hz := h i (by simp)
     have he := ServerLoadStep.loadOpenFail (ttl := ttl) (s := s) i false 0 ho hs hc hf
       (by rw [step_openFail, ite_eq_left hz])
-    have hu : updateFn s.br i { s.br i with phase := 0 } = s.br := by
+    have hu : updateFn s.br i ⟨0⟩ = s.br := by
       funext k; by_cases eq : k = i
-      · subst k; simp [updateFn, ← hz]
+      · subst k; simp [updateFn]; cases hbr : s.br i; simp_all
       simp [updateFn, eq]
-    change ServerLoadStep ttl s {s with br := updateFn s.br i {s.br i with phase := 0}, offlineFailed := false} at he
+    change ServerLoadStep ttl s {s with br := updateFn s.br i ⟨0⟩, offlineFailed := false} at he
     rw [hu, ← hf] at he
     exact .cons he (ih (fun k hk => h k (by simp [hk])))
 
@@ -742,8 +662,6 @@ theorem finite_registry_load_reopen (ready retry : List String)
 
 def audited : List Lean.Name := [
   ``finite_registry_sweep, ``finite_registry_load_reopen,
-  ``prepared_vs_unpartitioned_settlement_split,
-  ``two_tier_settlement_preconditions,
   ``StartupLeaseOpen.liveAt_extendStartupLease,
   ``StartupLeaseOpen.publication_boundary_startup_leases_prevent_takeover,
   ``StartupLeaseOpen.project_open_strict_stage_order_and_ready_leases,

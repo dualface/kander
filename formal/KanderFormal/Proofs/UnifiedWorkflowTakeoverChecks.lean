@@ -25,7 +25,6 @@ theorem deadline {c : UnifiedConfig} {p : ProdState}
     (slot : p.controlFiles.multiTakeover.members[1]? = some second)
     (review : p.controlFiles.multiTakeover.review = .intake)
     (due : p.controlFiles.claimExpiresAt second.taskID ≤ p.env.now + 30)
-    (published : p.controlFiles.recoveryLeasePending = false)
     (clear : p.boardFiles.issueSys = none) (ready : WritesReady (project p).control) :
     ProdStep c p (expire p) ∧ UnifiedStep c (project p) (project (expire p)) := by
   have expires : step ServerClaim.M (project p).multiTakeover.bounds.claimParams
@@ -42,7 +41,7 @@ theorem deadline {c : UnifiedConfig} {p : ProdState}
   have step : UnifiedStep c (project p) (lapseMember p 1 second) :=
     .stepMultiTakeover clear (fun h => (by change p.controlFiles.multiTakeover.review = .reviewed at h; rw [review] at h; cases h))
       (.expireMember slot expires) recorded ready (.expire slot)
-  exact ⟨.tickClock 30 (.expire (.member slot expires) due step published),step⟩
+  exact ⟨.tickClock 30 (.expire (.member slot expires) due step),step⟩
 
 private def snapshot (p : ProdState) (orderID : Nat) :=
   match execRead .getStartOrder p {orderID}, execRead .getTaskExecutionRecord p {taskID := 2} with
@@ -74,7 +73,7 @@ theorem lost_host_takeover :
     evalProdWrite {cfg with stopVerified := fun _ _ _ _ _ => False} (expire solo)
       (.core (.takeover 1 (req true))) = .accepted successor := by
   have wf : ProdWellFormed cfg solo := fromUnified_wf (unified_safety_invariants bound witnessInitialUnified_inv).1 _ _
-  have clock := deadline (c := cfg) (p := solo) rfl rfl (Nat.le_refl 130) rfl rfl live
+  have clock := deadline (c := cfg) (p := solo) rfl rfl (Nat.le_refl 130) rfl live
   have ok : evalProdWrite cfg (expire solo) (.core (.takeover 1 (req true))) = .accepted successor := rfl
   have edge := (core_write_refines ok).1
   exact ⟨bound,wf,rfl,⟨rfl,by decide⟩,clock.1,ok,edge,
@@ -99,7 +98,7 @@ theorem sibling_order_untouched :
     execRead .getStartOrder t {orderID := 101} = execRead .getStartOrder pair {orderID := 101} := by
   intro q t
   obtain ⟨path,wf⟩ := CoreExamples.pair_reached
-  have clock := deadline (c := pairCfg) (p := pair) rfl rfl (Nat.le_refl 130) rfl rfl live
+  have clock := deadline (c := pairCfg) (p := pair) rfl rfl (Nat.le_refl 130) rfl live
   have ok : evalProdWrite pairCfg q (.core (.takeover 1 (req false))) = .accepted t := rfl
   have edge := (core_write_refines ok).1
   exact ⟨path,wf,rfl,rfl,clock.1,ok,edge,
@@ -110,8 +109,6 @@ theorem sibling_order_untouched :
 private def refuse (p : ProdState) (i : Nat) (q : TakeoverInput) :=
   ProdRefused cfg p (.core (.takeover i q)) .invalidTransition p
 
-/-- Reachable failures are evaluated from a live member, the timed-out
-member and its successor, with the entire original state on rejection. -/
 theorem takeover_refusals :
     let q := req true
     let p := expire solo
@@ -144,7 +141,7 @@ theorem takeover_confirm :
 
 theorem reached :
     WorkflowProgress.Path (UnifiedStep cfg) witnessInitialUnified (project confirmed) := by
-  have clock := deadline (c := cfg) (p := solo) rfl rfl (Nat.le_refl 130) rfl rfl live
+  have clock := deadline (c := cfg) (p := solo) rfl rfl (Nat.le_refl 130) rfl live
   have ok : evalProdWrite cfg (expire solo) (.core (.takeover 1 (req true))) = .accepted successor := rfl
   exact bound.append (.cons clock.2 (.cons (core_write_refines ok).2
     (.cons (core_write_refines takeover_confirm.1).2 (.nil _))))
@@ -195,9 +192,6 @@ theorem takeover_then_publish :
       (fun _ eq => by cases eq)
   exact ⟨reached,v,sys,path,done,issue,sat,orders⟩
 
-/-- Every atomic takeover is fenced by the prior execution, the inspected
-revision and an expired active holder. The supplied decision cannot turn
-a live lease into a lost-host takeover. -/
 theorem takeover_contract {lp pm auth mt c f id changes}
     (x : OrderTxn lp pm auth mt c f id) (kind : x.kind = .takeover changes) :
     x.before.claim.live = false ∧ x.after.claim.gen = x.before.claim.gen + 1 ∧

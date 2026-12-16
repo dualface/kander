@@ -1,10 +1,6 @@
 import KanderFormal.Proofs.UnifiedWorkflowOrderBinding
 import KanderFormal.Proofs.UnifiedWorkflowNegatives
 
-/-! Reachable counterexamples to dropping the cross-subsystem checks. A
-single-member service starts, both local protocols bind generation one, the
-service takes over at generation two, and the old snapshots try to write.
-The local steps are legal in isolation. -/
 namespace KanderFormal.Proofs.UnifiedWorkflow.Prefix
 
 open KanderFormal MultiTakeoverModel WorkflowProgress
@@ -228,8 +224,6 @@ private theorem stale : ¬ ShellClaim (atMember successor) first := by
     obtain rfl := List.mem_singleton.mp mem
     cases same
 
-/-- The exact local receipt and lease transitions are executable while the
-first lease is current, then refused after the second claim. -/
 theorem old_lease_blocks_both_clients (cfg : UnifiedConfig) :
     let live := running cfg false boundMember
     let old := settled cfg false successor
@@ -286,8 +280,6 @@ theorem pending_proposal_blocks_review (cfg : UnifiedConfig) :
   · intro h
     cases pending_dispatch_blocks_clear (by exact fun x => x) h
 
-/-- The same pending proposal, once aligned to the live card, cannot be
-cleaned using the previous generation after takeover. -/
 theorem takeover_freezes_pending_projection (cfg : UnifiedConfig) :
     let u := settled cfg true successor
     Path (UnifiedStep (config cfg)) (seed cfg true) u ∧ UnifiedInv (config cfg) u ∧
@@ -304,23 +296,20 @@ theorem takeover_freezes_pending_projection (cfg : UnifiedConfig) :
   | stepDetach _ _ _ _ _ _ _ idle => exact False.elim idle
   | _ => rfl
 
-/-- The same report write is blocked before startup and after the board
-import starts, and succeeds between these two cuts. -/
 theorem startup_and_import_fence (cfg : UnifiedConfig) :
     let a := seed cfg false
     let b := serving cfg false
     let write := fun u : UnifiedState => { u with anchorEvidence := { u.anchorEvidence with report := some "ready" } }
     ¬ UnifiedStep (config cfg) a (write a) ∧
     Path (UnifiedStep (config cfg)) a b ∧ UnifiedStep (config cfg) b (write b) ∧
-    ∃ d, Path (UnifiedStep (config cfg)) a d ∧ d.control.importLeasePause = true ∧
+    ∃ d, Path (UnifiedStep (config cfg)) a d ∧ d.control.startupLease.closing = true ∧
       ¬ UnifiedStep (config cfg) d (write d) := by
   let v := serving cfg false
   let d := { v with control := { v.control with
-    importLeasePause := true
-    importPub := ImportPublicationRecovery.preparedFS cfg.control.importTargetDigest cfg.control.importSourceDigest } }
-  have pause : UnifiedStep (config cfg) v d := .stepControl (.beginImport (on cfg false).1 false false rfl)
+    startupLease := { v.control.startupLease with closing := true } } }
+  have stop : UnifiedStep (config cfg) v d := .stepControl (.startupLoad .beginClosing)
   refine ⟨?_, boot cfg false, .attachAnchorReport _ rfl (on cfg false),
-    d, (boot cfg false).append (.cons pause (.nil _)), rfl, ?_⟩
+    d, (boot cfg false).append (.cons stop (.nil _)), rfl, ?_⟩
   · intro h
     cases congrArg (fun x => x.anchorEvidence.report) (offline_preserves_business_state h (.inl rfl))
   · intro h
@@ -381,8 +370,6 @@ theorem conflicting_member_blocks_publication (cfg : UnifiedConfig) :
 private def advanced : TargetRewriteProgress.World Nat :=
   { rewrite with targetHead := 1, foreignCommits := [1, 0], rewritesLeft := 0 }
 
-/-- An external advance is legal in the rewrite machine, but does not
-change the group head by itself. -/
 theorem rewrite_head_mismatch (cfg : UnifiedConfig) :
     let u := settled cfg false successor
     Path (UnifiedStep (config cfg)) (seed cfg false) u ∧
@@ -418,9 +405,6 @@ private def detachedPlan : PlanRoster :=
     window := DynamicRosterProgress.removePeerWindow window 1
     detached := [detachedWrite successor successor.card] }
 
-/-- A request with all positive client bits could pass the plan kernel on
-its own. It cannot attach an outsider, re-add task one, or detach the
-already running holder. The plan and review are open throughout. -/
 theorem live_roster_refusals (cfg : UnifiedConfig) :
     let u := settled cfg false successor
     Path (UnifiedStep (config cfg)) (seed cfg false) u ∧ WritesReady u.control ∧

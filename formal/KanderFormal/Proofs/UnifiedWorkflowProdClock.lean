@@ -10,38 +10,32 @@ def fromUnified (u : UnifiedState) (now : Nat) (exp : Nat → Nat) : ProdState w
   controlFiles := ⟨u.multiTakeover, exp, u.targetRewrite, u.control, none,
     if u.multiTakeover.coord.live then now + 90 else 0,
     if u.multiTakeover.target.live then now + 90 else 0,
-    "project", (u.control.startupLease.br "project").phase == 2, {},
-    syncOrders [] u.multiTakeover u.control u.startOrder, initialRetired, false⟩
-  taskIndex := ⟨authoritativeTaskRows exp (projectTasks u.multiTakeover u.roster), false, 0⟩
+    "project", (u.control.startupLease.br "project").phase == 2,
+    syncOrders [] u.multiTakeover u.control u.startOrder, initialRetired⟩
+  taskIndex := ⟨authoritativeTaskRows exp (projectTasks u.multiTakeover u.roster), 0⟩
   localJournals := ⟨u.startOrder, u.workerReq, 0, 0, 0, fun _ => .postProjects⟩
   env := ⟨now, true, 90⟩
 
 theorem fromUnified_wf {cfg : UnifiedConfig} {u : UnifiedState} (inv : UnifiedInv cfg u)
     (now : Nat) (exp : Nat → Nat) : ProdWellFormed cfg (fromUnified u now exp) :=
-  ⟨inv, fun _ => rfl, Nat.le_refl _⟩
+  ⟨inv, rfl, Nat.le_refl _⟩
 
-/-- The well-formed index and the current claim agree at each live slot.
-The index stores a deadline, so this invariant survives time changes without
-rewriting SQLite. -/
 theorem ProdWellFormed.clockAgreement {cfg : UnifiedConfig} {p : ProdState}
-    (wf : ProdWellFormed cfg p) (indexed : p.taskIndex.rebuilding = false)
+    (wf : ProdWellFormed cfg p)
     {i : Nat} {m : MultiTakeoverModel.MemberSlot}
     (slot : p.controlFiles.multiTakeover.members[i]? = some m)
     (held : m.claim.held = true) (active : m.claim.st = 2) :
     ((readView p).taskList.bind (fun rows => rows[i]?)).map (fun row => row.lapsed) =
       some (!(observedClaim p m).live) := by
   have hi := (List.getElem?_eq_some_iff.mp slot).1
-  simp only [projectTasks, List.getElem?_append_left hi, readView, indexed,
-    wf.indexSynced indexed, authoritativeTaskRows, renderVisibleList, Bool.false_eq_true,
-    ↓reduceIte, Option.bind_some, List.getElem?_map, slot]
+  simp only [projectTasks, List.getElem?_append_left hi, readView,
+    wf.indexSynced, authoritativeTaskRows, renderVisibleList,
+    Option.bind_some, List.getElem?_map, slot]
   simp [authoritativeRowOfSlot, observedClaim, held, active]
   by_cases h : p.env.now < p.controlFiles.claimExpiresAt m.taskID
   · simp [h, Nat.not_le.mpr h]
   · simp [h, Nat.le_of_not_lt h]
 
-/-- At a live first claim reached by real startup and claim steps, no clock
-cut can expire the member one tick early. At the boundary, the generated
-transition changes the live bit without writing a new card or index. -/
 theorem reachable_expiry_boundary (cfg : UnifiedConfig) :
     let u := Prefix.running cfg true Prefix.boundMember
     let p := fromUnified u 100 (fun _ => 130)
@@ -75,19 +69,17 @@ theorem reachable_expiry_boundary (cfg : UnifiedConfig) :
     contradiction
   generalize hv : v = w at h
   cases h with
-  | before | sealed | waitForProtection | recovering => exact live (congrArg (fun s => s.multiTakeover.members) hv.symm)
-  | expire event due _ _ =>
+  | before | sealed | waitForProtection => exact live (congrArg (fun s => s.multiTakeover.members) hv.symm)
+  | expire event due _ =>
     cases event with
     | member => exact absurd due (by change ¬ 130 ≤ 129; decide)
     | _ => exact live (congrArg (fun s => s.multiTakeover.members) hv.symm)
 
-/-- The first active claim can lapse at the clock boundary, but neither
-recovery nor an execution, observation or renewal request owns this step. -/
 theorem passive_expiry_not_a_write (cfg : UnifiedConfig) :
     let u := Prefix.running cfg true Prefix.boundMember
     let p := fromUnified u 100 (fun _ => 130)
     let v := lapseMember p 0 Prefix.boundMember
-    ¬entryAllows .loopBoardRecovery u v ∧ ¬entryAllows .postTaskObservation u v ∧
+    ¬entryAllows .loopStartupOpenReopen u v ∧ ¬entryAllows .postTaskObservation u v ∧
     ¬entryAllows .postTaskRenew u v ∧ ¬entryAllows .postTaskExecution u v := by
   intro u p v
   have diff : v.multiTakeover.members ≠ u.multiTakeover.members := by

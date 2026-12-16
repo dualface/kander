@@ -1,29 +1,12 @@
 package board
 
 import (
-	"context"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/dualface/kander/v2/internal/statemachine/reviewcompaction"
 )
-
-func (s *Store) CompactReviewRuns(ctx context.Context, options CompactionOptions) (report CompactionReport, err error) {
-	defer func() { report.Err = err }()
-	if !compactionPreflightAllowed(options.OlderThan > 0, false) {
-		return report, reviewError("compaction retention must be positive")
-	}
-	if options.Now.IsZero() {
-		options.Now = s.nowUTC()
-	}
-	if options.DryRun {
-		err = s.Read(ctx, func(r *ReadTx) error { var e error; report, e = planAndDryRunCompactionTx(r, options); return e })
-		return report, err
-	}
-	err = s.Write(ctx, func(tx *Tx) error { var e error; report, e = tx.CompactReviewRuns(options); return e })
-	return report, err
-}
 
 type sqliteCompactionTarget struct {
 	location, name, taskID, groupDoc string

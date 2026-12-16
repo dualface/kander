@@ -8,7 +8,7 @@ import (
 	"github.com/dualface/kander/v2/internal/statemachine/vectortest"
 )
 
-var projectPhaseNames = [ProjectPhaseCount]string{"unopened", "openFailed", "ready", "rebuilding", "broken"}
+var projectPhaseNames = [ProjectPhaseCount]string{"unopened", "openFailed", "ready"}
 
 var vectorParams = []Params{
 	{},
@@ -16,12 +16,6 @@ var vectorParams = []Params{
 
 var vectorEvents = []Event{
 	OpenSucceed{}, OpenFail{OfflineTarget: true}, OpenFail{}, ReopenPublish{Closing: true}, ReopenPublish{},
-	FaultPrepared{WithWorker: true}, FaultPrepared{}, FaultUnpartitioned{}, HandOff{}, StartWorker{},
-	StartWorker{Closing: true}, ReplayStep{PreparedDeparted: true},
-	ReplayStep{PreparedDeparted: true, PreparedRemain: true},
-	ReplayStep{PreparedDeparted: true, UnpartitionedRemain: true}, ReplayStep{UnpartitionedDeparted: true},
-	FullImportReconciled{}, SettleClaims{}, ConfirmRecoveryLeases{}, FinishIndexRebuild{}, MarkImportBroken{},
-	WorkerExit{}, WorkerExit{Closing: true},
 }
 
 func encodeParams(p Params) string {
@@ -31,12 +25,6 @@ func encodeParams(p Params) string {
 func encodeState(s State) string {
 	return vectortest.Object(
 		"phase", vectortest.Str(projectPhaseNames[s.Phase]),
-		"prepared", vectortest.Bool(s.Prepared),
-		"unpartitioned", vectortest.Bool(s.Unpartitioned),
-		"recoverySettle", vectortest.Bool(s.RecoverySettle),
-		"leasesSettled", vectortest.Bool(s.LeasesSettled),
-		"indexValid", vectortest.Bool(s.IndexValid),
-		"workerActive", vectortest.Bool(s.WorkerActive),
 	)
 }
 
@@ -48,39 +36,13 @@ func encodeEvent(e Event) string {
 		return vectortest.Event("openFail", "offlineTarget", vectortest.Bool(ev.OfflineTarget))
 	case ReopenPublish:
 		return vectortest.Event("reopenPublish", "closing", vectortest.Bool(ev.Closing))
-	case FaultPrepared:
-		return vectortest.Event("faultPrepared", "withWorker", vectortest.Bool(ev.WithWorker))
-	case FaultUnpartitioned:
-		return vectortest.Event("faultUnpartitioned")
-	case HandOff:
-		return vectortest.Event("handOff")
-	case StartWorker:
-		return vectortest.Event("startWorker", "closing", vectortest.Bool(ev.Closing))
-	case ReplayStep:
-		return vectortest.Event("replayStep", "preparedDeparted", vectortest.Bool(ev.PreparedDeparted), "preparedRemain", vectortest.Bool(ev.PreparedRemain), "unpartitionedDeparted", vectortest.Bool(ev.UnpartitionedDeparted), "unpartitionedRemain", vectortest.Bool(ev.UnpartitionedRemain))
-	case FullImportReconciled:
-		return vectortest.Event("fullImportReconciled")
-	case SettleClaims:
-		return vectortest.Event("settleClaims")
-	case ConfirmRecoveryLeases:
-		return vectortest.Event("confirmRecoveryLeases")
-	case FinishIndexRebuild:
-		return vectortest.Event("finishIndexRebuild")
-	case MarkImportBroken:
-		return vectortest.Event("markImportBroken")
-	case WorkerExit:
-		return vectortest.Event("workerExit", "closing", vectortest.Bool(ev.Closing))
 	}
 	return "null"
 }
 
 func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
-		"canSettleClaims", vectortest.Bool(CanSettleClaims(s, p)),
-		"canReconcileIndex", vectortest.Bool(CanReconcileIndex(s, p)),
-		"canStartWorker", vectortest.Bool(CanStartWorker(s, p)),
 		"servesRequests", vectortest.Bool(ServesRequests(s, p)),
-		"leasesReady", vectortest.Bool(LeasesReady(s, p)),
 	)
 }
 

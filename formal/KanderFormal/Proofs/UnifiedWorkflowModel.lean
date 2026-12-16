@@ -12,18 +12,9 @@ import KanderFormal.Proofs.IssueProviderJoint
 import KanderFormal.Proofs.StartOrderWorkerProgress
 import KanderFormal.Proofs.WorkerRequestProgress
 
-/-! Top-level unified workflow state, transition relation (`UnifiedStep`),
-control-plane & maintenance recovery invariant (`ControlPlaneInv`, directly
-composing `JournalMaintenanceRecovery` and `StartupLeaseRecovery`), single
-unified review+residual state (`u.residual.core` without a decoupled second
-review copy), semantic `unifiedOutcomes`, direct issue-provider admission gate
-(`admitFromUnified`), and unified safety invariants covering ALL Wave 0–3
-subsystems and `MultiTakeoverProgress`. -/
 namespace KanderFormal.Proofs.UnifiedWorkflow
 
 open KanderFormal
-
-/-! ## `PreExistingDispatchProgress` goal preservation -/
 
 theorem preExistingStep_preserves_goals {dpP rqP : Params}
     {p p' : PreExistingDispatchProgress.PreExistingJointState}
@@ -39,8 +30,6 @@ theorem preExistingStep_preserves_goals {dpP rqP : Params}
   | cleanupProposal _ _ _ _ => rfl
   | enterJointRework _ => rfl
   | jointStep hj => exact (JointReviewProgress.step_preserves_intent hj).symm
-
-/-! ## Unified configuration and top-level state (single review+residual state!) -/
 
 structure UnifiedConfig where
   control : ControlPlaneParams
@@ -61,13 +50,10 @@ structure UnifiedConfig where
   issueBody : String
   stopVerified : Nat → Nat → Nat → State → StopTicket → Prop := fun _ _ _ _ _ => False
 
-/-- Review-stage clearance predicate on `JointReviewProgress.JointState`. -/
 def ReviewFlowCleared : JointReviewProgress.JointState → Prop
   | .deliveryReady .. | .pagedUpload .. | .delivery _ => True
   | .rework .. | .schedule .. | .sealed .. => False
 
-/-- Review-stage clearance predicate evaluated directly on `ResidualProgress.FlowCore`
-(eliminating any decoupled second review state copy!). -/
 def ReviewFlowClearedCore : ResidualProgress.FlowCore → Prop
   | .jointReview j => ReviewFlowCleared j
   | .singleBatch (.transfer ..) | .singleBatch (.wrap ..)
@@ -76,11 +62,6 @@ def ReviewFlowClearedCore : ResidualProgress.FlowCore → Prop
   | .singleBatch (.intake ..) | .singleBatch (.review ..)
   | .singleBatch (.uploading ..) => False
 
-/-- Top-level unified workflow state directly composing ALL Wave 0–3
-subsystems and generalized `MultiTakeoverProgress`. Notice there is ONE single
-authoritative review+residual flow (`residual : ResidualProgress.UnifiedState`,
-whose `residual.core` holds the `JointReviewProgress.JointState`) — NO decoupled
-second `reviewFlow` copy! -/
 structure UnifiedState where
   multiTakeover : MultiTakeoverModel.MultiState
   reviewPub : ReviewPublicationProgress.MultiPubState
@@ -98,12 +79,6 @@ structure UnifiedState where
   siblingEvidences : List IssueProviderJoint.MemberEvidence
   issueSys : Option IssueProviderModel.Sys
 
-/-- Unified terminal board outcomes: succeeds (`some gs`) ONLY when ALL THREE
-cross-subsystem gates hold simultaneously on the single coupled state:
-1. Review & Wave 0 fix-dispatch gate cleared on `u.residual.core` (`reviewGateCleared = true`),
-2. Generalized multi-takeover delivery reached `multiOutcomes = some gs`, AND
-3. Atomic residual ledger completion gate (`ResidualProgress.cardOutcomes u.residual`)
-   completed every card with matching goal vector `gs`. -/
 def unifiedOutcomes (u : UnifiedState) : Option (List WorkflowProgress.Goal) :=
   if u.reviewGateCleared then
     match MultiTakeoverModel.multiOutcomes u.multiTakeover,
@@ -118,11 +93,6 @@ def unifiedOutcomes (u : UnifiedState) : Option (List WorkflowProgress.Goal) :=
   else
     none
 
-/-- Direct issue-provider admission gate from `UnifiedState`: consumes
-`unifiedOutcomes u` directly, projects ONLY `.deliver` siblings via
-`IssueProviderJoint.deliveredSiblings`, checks `IssueWorkAdmission.ready`,
-`IssueAssessment.accepts "workAdmission"`, anchor `IssueAssessment.accepts "report"`,
-and per-delivered-sibling `IssueProviderJoint.allMembersAdmitted`. -/
 def admitFromUnified (gs : List WorkflowProgress.Goal) (u : UnifiedState)
     (ev : IssueProviderJoint.GroupWorkEvidence) : Option IssueProviderModel.Sys :=
   match unifiedOutcomes u with
@@ -166,15 +136,9 @@ theorem initForWork_ws_inv (p : Params) (body : String) (w : Nat)
   closedDecisions h := by cases h
   existingNonMatch _ hc := by cases hc
 
-/-! ## Unified transition relation (`UnifiedStep`) -/
-
 def MultiStepRespectsReviewGate (cleared : Bool) (_s s' : MultiTakeoverModel.MultiState) : Prop :=
   s'.review = .reviewed → cleared = true
 
-/-- True once `residual.core` has crossed the review/seal gate into delivery
-transfer (`JointReviewProgress.JointState.delivery` or single-batch post-review
-delivery), after which any further `stepResidual` wrap-up or `done` move MUST
-be backed by a confirmed `MultiTakeover` integration. -/
 def InDeliveryCore : ResidualProgress.FlowCore → Prop
   | .jointReview (.delivery _) => True
   | .singleBatch (.transfer ..) | .singleBatch (.wrap ..)
@@ -182,15 +146,6 @@ def InDeliveryCore : ResidualProgress.FlowCore → Prop
   | .singleBatch (.replacement ..) => True
   | _ => False
 
-/-- Causal delivery confirmation prerequisite (`PMQA-002`): every deliverable
-member in `mt` has been confirmed in an immutable committed integration
-execution (`committedExecs rg = some ce` with `ce.memberGens m.taskID = some m.claim.gen`,
-`remote.reviewed = true`, `remote.advances = remote.ref`, and `0 < remote.ref`),
-and every `.cancel` member holds zero receipt. Note on advancement scope
-(`PMQA-N09`): `remote.advances = remote.ref` holds across arbitrary cumulative
-Git CAS paths (at most one CAS advance per expected base ref), while a clean
-untainted delivery from `remote.reviewed = false` advances the remote at most
-once globally (`advances = 1`, proved in `multi_takeover_reachable_progress`). -/
 def MultiTakeoverDeliveryConfirmed (mt : MultiTakeoverModel.MultiState) : Prop :=
   (∀ m ∈ mt.members, m.goal = .deliver →
     ∃ rg ce, mt.committedExecs rg = some ce ∧
@@ -201,19 +156,14 @@ def MultiTakeoverDeliveryConfirmed (mt : MultiTakeoverModel.MultiState) : Prop :
 def WritesReady (c : ControlPlaneState) : Prop :=
   BusinessReady c ∧ PolicyBindingReady c
 
-/-- Pending pre-existing proposals must be resolved before clearing review. -/
 def DispatchClear : Option PreExistingDispatchProgress.PreExistingJointState → Prop
   | some (.preRework ..) => False
   | _ => True
 
-/-- Once the whole group is terminal, the local shells can still drain
-outstanding notifications. During execution the lease must match. -/
 inductive ShellClaim (mt : MultiTakeoverModel.MultiState) (c : ServerClaim.Cl) (id : Nat := 1) : Prop where
   | terminal (done : ∃ gs, MultiTakeoverModel.multiOutcomes mt = some gs)
   | current (bound : ∃ m ∈ mt.members, m.taskID = id ∧ m.inGroup = true ∧ m.claim = c)
 
-/-- A local drain cannot create a request. A new post observes the claim
-of the named card even if its journal was empty. -/
 inductive RequestBinding (u : UnifiedState) (id : Nat) (s t : WorkerRequestProgress.JointState) : Prop where
   | localStep (bound : ShellClaim u.multiTakeover s.claim id)
       (existing : s.req.st ≠ 0 ∨ t.req.st = 0)
@@ -226,8 +176,6 @@ def RequestPrefix (cfg : UnifiedConfig) (s : WorkerRequestProgress.JointState) :
   WorkerRequestProgress.Path (WorkerRequestProgress.JointStep cfg.wrClP cfg.wrRqP cfg.wrWdP cfg.wrWrP)
     WorkerRequestProgress.initJoint s
 
-/-- The service uses numeric IDs in the takeover kernel and text keys in
-the residual ledger. Both use the same canonical identity. -/
 abbrev memberKey (m : MultiTakeoverModel.MemberSlot) := "t" ++ toString m.taskID
 
 theorem step_keys {a b : MultiTakeoverModel.MultiState}
@@ -237,7 +185,6 @@ theorem step_keys {a b : MultiTakeoverModel.MultiState}
   simpa only [List.map_map, Function.comp_def] using
     congrArg (List.map fun id : Nat => "t" ++ toString id) e
 
-/-- Do not confuse an ordinary member transition with newly reaching done. -/
 inductive FinishRecorded (r : ResidualProgress.UnifiedState) (a b : MultiTakeoverModel.MultiState) : Prop where
   | inl (unchanged : ∀ m ∈ b.members, m.card.col = 4 →
       ∃ n ∈ a.members, n.taskID = m.taskID ∧ n.card.col = 4)
@@ -249,8 +196,6 @@ inductive FinishRecorded (r : ResidualProgress.UnifiedState) (a b : MultiTakeove
       ∃ (sl : ResidualProgress.MemberSlot), ∃ c, r.slots[i]? = some sl ∧ sl.taskID = memberKey m ∧
         r.ledger.cards sl.taskID = some c ∧ c.recorded = true)
 
-/-- Read the very plan and seal window that the next review step uses.
-A new group can first attach its coordinator snapshot here. -/
 def ActivePlan (u : UnifiedState) (r : PlanRoster) : Prop :=
   (u.roster = some r ∨ (u.roster = none ∧ r.detached = [])) ∧
   match u.residual.core with
@@ -294,9 +239,6 @@ theorem ActivePlan.count {u : UnifiedState} {r} (h : ActivePlan u r) :
   · simp [detachedCount, a]
   · simp [detachedCount, a, b]
 
-/-- A rewrite client can advance the shared server generation, reserved
-roster, receipt map or Git ref only via the corresponding business step.
-The revision/ref test excludes unrelated writes and passive clock cuts. -/
 structure RewriteWriteback (u : UnifiedState) (mt : MultiTakeoverModel.MultiState)
     (w w' : TargetRewriteProgress.World Nat) : Prop where
   observed : u.targetRewrite = some w
@@ -309,8 +251,6 @@ structure RewriteWriteback (u : UnifiedState) (mt : MultiTakeoverModel.MultiStat
   recorded : FinishRecorded u.residual u.multiTakeover mt
   noIssue : u.issueSys = none
 
-/-- The delivery endpoint records evidence for the current version. A later
-move into review is a different operation with a different card revision. -/
 structure Attestation where
   index : Nat
   taskID : Nat
@@ -369,7 +309,6 @@ theorem Attestation.Valid.recorded {a : Attestation} {m : MemberSlot} {mt : Mult
 def LiveMember (mt : MultiState) : Prop :=
   ∃ m ∈ mt.members, m.inGroup = true ∧ m.claim.held = true ∧ m.claim.live = true
 
-/-- Local execution is authorized by the owning workflow snapshot. -/
 def CellEnabled (u : UnifiedState) : Shell → Prop
   | .clientRequestReceipt => u.workerReq.req.st ≠ 0
   | .clientGCAdmission => ∃ m ∈ u.multiTakeover.members, m.card.col ≥ 4
@@ -384,8 +323,6 @@ def CellEnabled (u : UnifiedState) : Shell → Prop
 def ProtocolBound (u : UnifiedState) (c : ControlPlaneState) : Prop :=
   ∀ k, c.shell k ≠ u.control.shell k → CellEnabled u k
 
-/-- Resolve the active plan against the authoritative joint-review window.
-A stale cached roster cannot reopen a sealed or replaced batch. -/
 def runtimeRoster (u : UnifiedState) : Option PlanRoster := do
   let r ← u.roster
   match u.residual.core with
@@ -394,8 +331,6 @@ def runtimeRoster (u : UnifiedState) : Option PlanRoster := do
     return { r with window := w, plan := p }
   | _ => none
 
-/-- A joint plan can already own the requested card before the first
-coordinator snapshot is attached, and after the open runtime window closes. -/
 def prepareFor (u : UnifiedState) (q : PrepareRequest) : Option PreparedRun := do
   let planned := match u.residual.core with
     | .jointReview (.schedule _ _ _ w ..) | .jointReview (.rework _ _ _ _ _ _ _ w ..)
@@ -437,9 +372,6 @@ def restartOrder (u : UnifiedState) (id : Nat) :=
   let t := retryState (taskOrder u.control u.startOrder id)
   { u with control := putOrder u.control id t, startOrder := putFocus u.control u.startOrder id t }
 
-/-- Once the order has bound a generation, only the atomic task
-transaction may confirm or roll back its bound order. Local receipt writes
-and terminal cleanup remain possible. -/
 def OrderWritable (u : UnifiedState) (next : StartOrderWorkerProgress.JointState) : Prop :=
   OrderFrame u.startOrder next
 
@@ -450,16 +382,11 @@ def applyTxn {lp pm auth} (u : UnifiedState) (id : Nat)
     control := x.store u.control
     startOrder := putFocus u.control u.startOrder id x.next }
 
-/-- An external ticket is checked at the transaction against this exact
-holder, card version and execution ledger. A release consumes the binding. -/
 def StopVerified {lp pm auth mt c f id} (cfg : UnifiedConfig)
     (x : OrderTxn lp pm auth mt c f id) : Prop :=
   x.kind = .release → ∃ ticket, x.record.released = some ticket ∧
     cfg.stopVerified id x.before.claim.gen x.before.cardRev x.record.ledger ticket
 
-/-- Top-level unified workflow transition relation coupling ALL Wave 0–3
-subsystems, `MultiTakeoverProgress`, atomic review+residual completion gates,
-control-plane/maintenance recovery kernels, and `admitFromUnified` → `IssueProviderProgress`. -/
 inductive UnifiedStep (cfg : UnifiedConfig) : UnifiedState → UnifiedState → Prop where
   | orderTxn {u : UnifiedState} (id : Nat)
       (txn : OrderTxn cfg.control.ledgerParams cfg.startOrderParams cfg.startOrderAuth
@@ -535,16 +462,11 @@ inductive UnifiedStep (cfg : UnifiedConfig) : UnifiedState → UnifiedState → 
       (bound : PublicationBound u.multiTakeover rp')
       (ready : WritesReady u.control) :
       UnifiedStep cfg u { u with reviewPub := rp' }
-  /-- Cross-subsystem review → delivery gate evaluated directly on the single
-  authoritative `u.residual.core` (no second decoupled review copy!). -/
   | clearReviewGate {u : UnifiedState}
       (hUnset : u.reviewGateCleared = false)
       (hCleared : ReviewFlowClearedCore u.residual.core) (dispatch : DispatchClear u.preDispatch)
       (ready : WritesReady u.control) :
       UnifiedStep cfg u { u with reviewGateCleared := true }
-  /-- Generalized multi-takeover step (all 9 production Lean kernels): cannot
-  seal review until `u.reviewGateCleared = true`, and once `issueSys` is
-  admitted cannot mutate board outcomes. -/
   | stepMultiTakeover {u : UnifiedState} {mt' : MultiTakeoverModel.MultiState}
       (hNoIssue : u.issueSys = none)
       (hGate : MultiStepRespectsReviewGate u.reviewGateCleared u.multiTakeover mt')
@@ -565,14 +487,6 @@ inductive UnifiedStep (cfg : UnifiedConfig) : UnifiedState → UnifiedState → 
       (client : TargetRewriteProgress.JointStep cfg.targetRewriteTCB cfg.targetRewriteBounds stable w w')
       (write : RewriteWriteback u mt w w') (ready : WritesReady u.control) :
       UnifiedStep cfg u { u with multiTakeover := mt, targetRewrite := some w' }
-  /-- Single authoritative multi-batch rework + Wave 0 fix-dispatch + atomic
-  residual ledger completion step (`ResidualProgress.UnifiedStep`):
-  once `reviewGateCleared = true`, cannot regress `residual.core` out of
-  `ReviewFlowClearedCore`; once `InDeliveryCore u.residual.core` holds,
-  cannot advance delivery transfer, wrap-up, or `done` until
-  `MultiTakeoverDeliveryConfirmed u.multiTakeover` holds.
-  The two projections share goal and task identity vectors. The ledger transfer
-  step runs after `multiTakeover` settles `mt.remote` without re-driving `mt.remote`. -/
   | stepResidual {u : UnifiedState} {res' : ResidualProgress.UnifiedState}
       (hNoIssue : u.issueSys = none)
       (hKeepCleared : u.reviewGateCleared = true → ReviewFlowClearedCore res'.core)
@@ -637,8 +551,6 @@ inductive UnifiedStep (cfg : UnifiedConfig) : UnifiedState → UnifiedState → 
       (ready : WritesReady u.control) :
       UnifiedStep cfg u { u with issueSys := some sys' }
 
-/-! ## Top-level Unified Invariant covering EVERY subsystem -/
-
 structure UnifiedInv (cfg : UnifiedConfig) (u : UnifiedState) : Prop where
   multiInv : MultiTakeoverProgress.MultiInv u.multiTakeover
   reviewPubInv : ReviewPubInv u.reviewPub
@@ -691,9 +603,6 @@ theorem admitFromUnified_implies_outcomes {gs : List WorkflowProgress.Goal} {u :
           exact ⟨rfl, IssueProviderJoint.deliveredSiblings tl u.siblingEvidences, rfl, hEq.symm⟩
         · cases hAdm
 
-/-- Every single `UnifiedStep` invokes the genuine preservation lemma of its
-owning subsystem, preserving `UnifiedInv` and goal-vector alignment across
-`multiTakeover`, `residual`, and `preDispatch`. -/
 theorem unified_step_preserves_inv {cfg : UnifiedConfig} {u v : UnifiedState}
     (hStep : UnifiedStep cfg u v) (hInv : UnifiedInv cfg u) :
     UnifiedInv cfg v ∧
@@ -932,9 +841,6 @@ theorem unified_step_preserves_inv {cfg : UnifiedConfig} {u v : UnifiedState}
         simp only [Option.some.injEq] at hEq; subst hEq
         exact ⟨hOut, IssueProviderInvariant.step_preserves_inv hSysInv hs⟩ }, .refl _, .refl _⟩
 
-/-- Any `UnifiedStep` that activates `startupLease.serving` (`false → true`)
-guarantees every ready project holds strictly more than `ttl / 2` lease reserve
-and all three lease kernels refuse competing claims within `ttl / 2`. -/
 theorem unifiedStep_startup_publish_protects_leases {cfg : UnifiedConfig} {u v : UnifiedState}
     (hStep : UnifiedStep cfg u v) (p : Params)
     (hBefore : u.control.startupLease.serving = false)
@@ -953,13 +859,6 @@ theorem unifiedStep_startup_publish_protects_leases {cfg : UnifiedConfig} {u v :
   | stepDetach => simp [withoutPeer, hBefore] at hAfter
   | _ => simp [forgetReplays, postRequest, putRequest, applyTxn, OrderTxn.store, restartOrder, ExecutionCommit.apply, ExecutionCommit.store, putOrder, publishRun, hBefore] at hAfter
 
-/-- Path-level unified safety invariants across ANY finite `UnifiedStep` path.
-Per-base Git CAS maintains `remote.advances = remote.ref` and
-`remote.reviewed = true ↔ 0 < remote.ref` globally across arbitrary cumulative
-pushes (an untainted delivery from `remote.reviewed = false` achieves global
-single-advance `advances = if reviewed then 1 else 0` in
-`multi_takeover_reachable_progress`, while any tainted remote permanently blocks
-confirmation in `tainted_remote_permanently_blocks_confirm`). -/
 theorem unified_safety_invariants {cfg : UnifiedConfig} {u v : UnifiedState}
     (p : WorkflowProgress.Path (UnifiedStep cfg) u v) (hInv : UnifiedInv cfg u) :
     UnifiedInv cfg v ∧

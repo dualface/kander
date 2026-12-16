@@ -4,11 +4,6 @@ namespace KanderFormal.Proofs.UnifiedWorkflowRefinement
 
 open KanderFormal UnifiedWorkflow
 
-/-! ## Production Read Views (`ReadViews`) — computed independently from concrete files -/
-
-/-- Rendered `visibleClaim` on `GET .../tasks` and `server.TaskAccess`:
-clock-driven `lapsed` when `now ≥ claimExpiresAt` (persisted in SQLite),
-omitting `claimPending` and NOT inheriting group `BranchSnapshot`. -/
 structure VisibleTaskListItem where
   taskID : Nat
   col : Nat
@@ -17,8 +12,6 @@ structure VisibleTaskListItem where
   cardRev : Nat
   deriving DecidableEq, Repr
 
-/-- Rendered `claimView` on `GET .../tasks/{task}`: DOES resolve group
-`BranchSnapshot` alongside authoritative claim generation & revision. -/
 structure TaskDetailView where
   taskID : Nat
   col : Nat
@@ -30,8 +23,6 @@ structure TaskDetailView where
   claimExpiresAt : Nat
   deriving DecidableEq, Repr
 
-/-- Rendered `GET .../tasks/{task}/execution` view: monotonic standing
-evidence + 30-second service-clock `ObservationTicket` + integration applicability. -/
 structure ExecutionView where
   taskID : Nat
   standingGen : Nat
@@ -39,8 +30,6 @@ structure ExecutionView where
   integrationApplicable : Bool
   deriving DecidableEq, Repr
 
-/-- The numeric epoch stands for the service's fresh nonce. Missing and
-malformed wire cursors both decode to none. -/
 structure EventCursor where
   epoch : Nat
   seq : Nat
@@ -70,8 +59,6 @@ structure EventPage where
   events : List EventHint
   deriving DecidableEq, Repr
 
-/-- History queries return persisted events with their epoch, retention floor,
-and head sequence, without a stream reset flag. -/
 structure EventHistoryPage where
   epoch : Nat
   prunedThrough : Nat
@@ -79,8 +66,6 @@ structure EventHistoryPage where
   events : List EventHint
   deriving DecidableEq, Repr
 
-/-- HTTP returns the entire retained suffix, in sequence order. A cursor
-outside the current window returns only a reset at the current head. -/
 def EventsView.page (v : EventsView) (request : Option EventCursor) : EventPage :=
   match request with
   | none => ⟨v.cursor, true, []⟩
@@ -91,8 +76,6 @@ def EventsView.page (v : EventsView) (request : Option EventCursor) : EventPage 
       ⟨v.cursor, false, (List.range' (c.seq + 1) (v.cursor.seq - c.seq)).map
         fun i => ⟨⟨v.cursor.epoch, i⟩, v.eventAt i⟩⟩
 
-/-- History queries return the retained persisted events directly without
-resetting on an omitted cursor. -/
 def EventsView.history (v : EventsView) : EventHistoryPage :=
   ⟨v.cursor.epoch, v.retentionFloor, v.cursor.seq,
     (List.range' (v.retentionFloor + 1) (v.cursor.seq - v.retentionFloor)).map
@@ -103,14 +86,10 @@ inductive Notification where
   | change (hint : EventHint)
   deriving DecidableEq, Repr
 
-/-- Subscribe starts from the HTTP page under the event lock. Its initial
-64-entry channel cannot take an oversized backlog and is reset instead. -/
 def EventPage.subscribe (page : EventPage) : List Notification :=
   if page.reset || page.events.length > 64 then [.reset page.cursor]
   else page.events.map Notification.change
 
-/-- A concrete board is scoped to a single registration. Registry name,
-availability and control-file clock metadata are not part of UnifiedState. -/
 structure ReadMetadata where
   name : String
   opened : Bool
@@ -133,16 +112,12 @@ inductive ProjectResponse where
   | notFound
   | notReady
 
-/-- Rendered `GET .../residuals` view distinguishing default hiding of
-`review-deferred` vs `include_deferred=true` or explicit `category=review-deferred`. -/
 structure ResidualListView where
   defaultItems : List String
   withDeferredItems : List String
   categoryDeferredItems : List String
   deriving DecidableEq, Repr
 
-/-- The joint core retains open-run originals and copies while rework is in
-progress. Once closed, the schedule retains its immutable batch receipts. -/
 structure ReviewRead where
   plan : Option ReviewBatchDispositions.Plan := none
   slots : List ReviewBatchSchedule.Slot := []
@@ -169,8 +144,6 @@ def renderReview (core : ResidualProgress.FlowCore) (roster : Option PlanRoster)
   | _ => {plan := roster.map (·.plan), window := roster.map (·.window),
           sealedPlan := roster.any (·.plan.sealed)}
 
-/-- A fix binding must still identify a current run on the active head.
-Closing the batch or replacing the assignment invalidates old evidence. -/
 def ReviewRead.validFix (r : ReviewRead) (task round epoch : Nat) : Bool :=
   match r.active, r.fixes with
   | some batch, some ex =>
@@ -187,7 +160,6 @@ def ReviewRead.dispatchRange (r : ReviewRead) : Option (String × String) := do
   guard (r.sealedPlan && r.slots.all (·.stored))
   let first ← r.slots.head?
   let last ← r.slots.getLast?
-  -- Completed slots are stored newest first.
   pure (last.batch.base, first.batch.target)
 
 structure CleanupRead where
@@ -207,8 +179,6 @@ def renderCleanup (mt : MultiTakeoverModel.MultiState) : CleanupRead :=
     if ready then terminated.map (·.taskID) else [],
     if ready then mt.committedExecs else fun _ => none⟩
 
-/-- Member receipts are visible only if the matching committed execution
-records the current generation. Withdrawn members have no receipt. -/
 def memberIntegration (mt : MultiTakeoverModel.MultiState) (m : MultiTakeoverModel.MemberSlot) :
     Option MultiTakeoverModel.CommittedExec := do
   guard (m.goal == .deliver && m.receiptMemberGen == some m.claim.gen)
@@ -217,7 +187,6 @@ def memberIntegration (mt : MultiTakeoverModel.MultiState) (m : MultiTakeoverMod
   guard (ce.record.gen == gen && ce.memberGens m.taskID == some m.claim.gen)
   pure ce
 
-/-- Project task rows are keyed by the task ID from the request path. -/
 structure TaskReads where
   edits : List (Nat × Nat × String × String)
   decisions : List (Nat × Nat)
@@ -269,9 +238,6 @@ def renderResidualItem (ledger : ResidualLedgerModel.ProjectLedger)
   pure ⟨item, card.triage.filter (·.itemID == id), ResidualLedgerModel.pendingProposalRec card id,
     ResidualLedgerModel.itemEffectiveState card id⟩
 
-/-- Full production read-view bundle covering all 39 state-sensitive GET
-routes, 5 read-only POST queries, and embedded `server.TaskAccess`,
-`server.Subscribe`, and `server.SubscribeAll`. -/
 structure ReadViews where
   metadata : ReadMetadata
   tasks : TaskReads
@@ -336,8 +302,6 @@ def renderExecutions (now : Nat) (mt : MultiTakeoverModel.MultiState) : List Exe
   mt.members.map fun m =>
     ⟨m.taskID, m.claim.gen, now + 30, m.inGroup && decide (m.goal = .deliver)⟩
 
-/-- The index enumerates tasks, while the response enumerates active item IDs.
-Category 6 is review-deferred (see ResidualLedgerModel.reviewCategoryOf). -/
 def residualItems (res : ResidualProgress.UnifiedState) : List ResidualLedgerModel.LedgerItem :=
   res.ledger.taskIndex.flatMap fun tid =>
     match res.ledger.cards tid with
@@ -380,9 +344,6 @@ def collectResidualTerminals :
         else none
       | _, _ => none
 
-/-- Concrete board+control terminal outcome calculation directly scanning
-concrete `BoardFileSurface` slots and `ControlFileSurface` member slots WITHOUT
-invoking `project` or `unifiedOutcomes`. -/
 def concreteOutcomes (bf : BoardFileSurface) (cf : ControlFileSurface) :
     Option (List WorkflowProgress.Goal) :=
   if bf.reviewGateCleared then
@@ -404,10 +365,6 @@ def currentDocuments (mt : MultiTakeoverModel.MultiState) (docs : List IssueProv
     | some digest => {d with specDigest := digest}
     | none => d
 
-/-- Concrete production read-view function `readView : ProdState → ReadViews`.
-Reads `taskList` from `p.taskIndex` (failing closed with `none` when
-`rebuilding = true`) and computes every other view directly from concrete files
-(`boardFiles`, `controlFiles`, `localJournals`, `env`) WITHOUT calling `project`! -/
 def readView (p : ProdState) : ReadViews where
   metadata := readMetadata p
   tasks := renderTaskReads p.env.now (projectTasks p.controlFiles.multiTakeover p.boardFiles.roster) p.controlFiles.claimExpiresAt
@@ -440,9 +397,7 @@ def readView (p : ProdState) : ReadViews where
   reviewGoals := p.boardFiles.residual.core.goals
   groupLease := observedCoordinator p.env.now p.controlFiles.coordExpiresAt p.controlFiles.multiTakeover.coord
   memberOutcomes := MultiTakeoverModel.multiOutcomes p.controlFiles.multiTakeover
-  taskList :=
-    if p.taskIndex.rebuilding then none
-    else some (renderVisibleList p.env.now p.taskIndex.rows)
+  taskList := some (renderVisibleList p.env.now p.taskIndex.rows)
   taskDetails := renderTaskDetails p.env.now p.controlFiles.claimExpiresAt p.controlFiles.groupBranchSnapshot (projectTasks p.controlFiles.multiTakeover p.boardFiles.roster)
   executions := renderExecutions p.env.now (projectTasks p.controlFiles.multiTakeover p.boardFiles.roster)
   coordGen := p.controlFiles.multiTakeover.coord.gen
@@ -463,9 +418,7 @@ def readView (p : ProdState) : ReadViews where
   outcomes := concreteOutcomes p.boardFiles p.controlFiles
   issueSys := p.boardFiles.issueSys
 
-/-- Abstract specification of the exact expected `ReadViews` derived from
-`u : UnifiedState`, persisted `expMap`, and environment/presentation metadata. -/
-def abstractReadViews (u : UnifiedState) (expMap : Nat → Nat) (rebuilding : Bool) (now : Nat)
+def abstractReadViews (u : UnifiedState) (expMap : Nat → Nat) (now : Nat)
     (snap : Option String) (cursor floor : Nat)
     (compWarn : Option String) (info : ReadMetadata) : ReadViews where
   metadata := info
@@ -499,9 +452,7 @@ def abstractReadViews (u : UnifiedState) (expMap : Nat → Nat) (rebuilding : Bo
   reviewGoals := u.residual.core.goals
   groupLease := observedCoordinator now info.coordDeadline u.multiTakeover.coord
   memberOutcomes := MultiTakeoverModel.multiOutcomes u.multiTakeover
-  taskList :=
-    if rebuilding then none
-    else some (renderVisibleList now (authoritativeTaskRows expMap (projectTasks u.multiTakeover u.roster)))
+  taskList := some (renderVisibleList now (authoritativeTaskRows expMap (projectTasks u.multiTakeover u.roster)))
   taskDetails := renderTaskDetails now expMap snap (projectTasks u.multiTakeover u.roster)
   executions := renderExecutions now (projectTasks u.multiTakeover u.roster)
   coordGen := u.multiTakeover.coord.gen
@@ -519,8 +470,6 @@ def abstractReadViews (u : UnifiedState) (expMap : Nat → Nat) (rebuilding : Bo
   events := ⟨⟨info.epoch, cursor⟩, floor, info.hint, u.control.policy⟩
   outcomes := unifiedOutcomes u
   issueSys := u.issueSys
-
-/-! ## Explicit Read-Only Query Semantics (`execRead`, `readOnlyQuery`) -/
 
 inductive TaskResponse (α : Type) where
   | found (value : α)
@@ -569,8 +518,6 @@ def ReadViews.document (rv : ReadViews) (req : ReadSelection) : TaskResponse Doc
       | none => .notFound
       | some text => found (.text text)
 
-/-- Typed output returned by executing any of the 47 read-only entries
-(`39 GET + 5 read-only POST + 3 embedded Go APIs`). -/
 inductive ProdReadOutput where
   | getProjects (value : ProjectResponse)
   | getProject (value : State × State)
@@ -637,8 +584,6 @@ def ReadViews.lookupTask (rv : ReadViews) (req : ReadSelection)
     | none => .notFound
     | some x => .found x
 
-/-- The old host's order may be terminal while its replacement is
-pending. Read the current launcher status from the task ledger. -/
 def executionStatus (x : ExecutionRecord) : StartOrderWorkerProgress.ExecRecordStatus :=
   if x.released.isSome then .ended else
   match lookup "status" x.ledger with
@@ -646,7 +591,6 @@ def executionStatus (x : ExecutionRecord) : StartOrderWorkerProgress.ExecRecordS
   | some (.scalar (.enum 2)) => .confirmed
   | _ => .ended
 
-/-- Pure read-only dispatch across all 47 endpoints. -/
 def selectRead (rv : ReadViews) (req : ReadSelection) : ProdReadEntry → ProdReadOutput
   | .getProjects => .getProjects (rv.projectByName req.name)
   | .getProject => .getProject (rv.bindingState, rv.policyState)
@@ -715,8 +659,6 @@ def selectRead (rv : ReadViews) (req : ReadSelection) : ProdReadEntry → ProdRe
 def execRead (entry : ProdReadEntry) (p : ProdState) (req : ReadSelection := {}) : ProdReadOutput :=
   selectRead (readView p) req entry
 
-/-- Read-only execution step for all 47 read entries: strictly returns `(p, out)`
-with ZERO mutation to any storage surface. -/
 def readOnlyQuery (entry : ProdReadEntry) (p : ProdState) (req : ReadSelection := {}) : ProdState × ProdReadOutput :=
   (p, execRead entry p req)
 

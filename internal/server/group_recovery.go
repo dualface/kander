@@ -91,7 +91,7 @@ func (p *project) recoverLostMember(ctx context.Context, scope receiptScope, inp
 	}
 	defer p.unlockBoard()
 	operation := "group-recover:" + input.Request.GroupID
-	return p.idempotentChecked(scope, operation, input, p.requireRecoveryLeasesReady, func() outcome {
+	return p.idempotentChecked(scope, operation, input, nil, func() outcome {
 		var checkpoint board.CoordinatorCheckpoint
 		var orders orderChanges
 		err := p.writeTx(ctx, func(tx *board.Tx) error {

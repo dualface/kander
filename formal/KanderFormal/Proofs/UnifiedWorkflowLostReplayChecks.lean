@@ -5,8 +5,6 @@ open KanderFormal UnifiedWorkflow WorkerRequestProgress CoreExamples RequestHand
 set_option maxRecDepth 24000
 set_option maxHeartbeats 950000
 
-/-- The reserved focus slot cannot be populated by an ordinary POST or
-by a local worker. Every new notification uses the named directory. -/
 theorem empty_focus {cfg u v}
     (path : WorkflowProgress.Path (UnifiedStep cfg) u v) (empty : u.workerReq.req.st = 0) :
     v.workerReq.req.st = 0 := by
@@ -41,12 +39,9 @@ theorem flush_exact {cfg p} (wf : ProdWellFormed cfg p) (key : RequestKey) (gen 
   unfold flushLost applyUnifiedToProd
   dsimp only
   rw [stable]
-  cases rb : p.taskIndex.rebuilding with
-  | true => rfl
-  | false =>
-    have rows := wf.indexSynced rb
-    simp only [flushState,project,markReplay,↓reduceIte,Bool.false_eq_true,ite_eq_left (show (ProdWriteEntry.loopWorkerServe == ProdWriteEntry.loopWorkerServe) = true from rfl),← rows]
-    rw [← rb]; rfl
+  have rows := wf.indexSynced
+  simp only [flushState,project,ite_eq_left (show (ProdWriteEntry.loopWorkerServe == ProdWriteEntry.loopWorkerServe) = true from rfl),← rows]
+  rfl
 
 theorem flush_requests (prior : RetiredRequests) (c : ControlPlaneState) (focus : JointState)
     (pre : Option PreExistingDispatchProgress.PreExistingJointState) (task gen : Nat) :
@@ -217,7 +212,7 @@ theorem pending_takeover :
     push_step (p := first2) (key := firstInput.address) (t := queued) (s := prompted) (by decide) (by decide) rfl
       (.current ⟨Prefix.boundMember,List.mem_cons_self,rfl,rfl,rfl⟩)
       OrderProgressChecks.live queue_steps.2.2.1 (by decide) .loopWorkerServe (.inl ⟨rfl,rfl⟩)
-  have clock := LostHost.deadline (c:=config) (p:=first3) rfl rfl (Nat.le_refl 130) rfl rfl OrderProgressChecks.live
+  have clock := LostHost.deadline (c:=config) (p:=first3) rfl rfl (Nat.le_refl 130) rfl OrderProgressChecks.live
   have claim : evalProdWrite config timed (.core (.takeover 1 (LostHost.req false))) = .accepted next := rfl
   exact ⟨.cons efollow1 (.cons efollow2 (.cons efollow3 (.cons efollow4 (.cons esecond0 (.cons esecond1 (.cons esecond2 (.cons esecond3 (.cons efirst0 (.cons efirst1 (.cons efirst2 (.cons efirst3 (.nil _)))))))))))),
     clock.1,claim,(core_write_refines claim).1,rfl,rfl,rfl,⟨rfl,by decide,rfl,rfl⟩,rfl⟩
@@ -309,72 +304,14 @@ theorem closing_cleanup :
   exact ⟨.execUnified (request := none) .loopStartupOpenReopen none
     (.stepControl (.startupLoad .beginClosing)) rfl
     ⟨(by intro h; cases h),(by intro i h; cases h)⟩ (.unchanged rfl rfl),
-    (fun h => by cases h.1.2.1),rfl,flush_step (key := second.address) (gen := 1) rfl⟩
+    (fun h => by cases h.1.2),rfl,flush_step (key := second.address) (gen := 1) rfl⟩
 
-private def inputs : RecoveryInputs config.control where
-  good := by constructor <;> intro i <;> exact Fin.elim0 i
-  owners := by constructor <;> intro i <;> exact Fin.elim0 i
-  names := by
-    refine ⟨Fin.elim0,fun _ => false,?_,?_,?_,?_,?_,?_,?_⟩ <;> intro i <;> exact Fin.elim0 i
-  old := fun i => Fin.elim0 i
-  pending := rfl
-  admitted := rfl
-  valid := by intro e h; cases h
-  sorted := .nil
-  fresh := by intro e h; cases h
-  window := .inl rfl
-
-def Recovered (a : ProdState) :=
-  ∃ q, WorkflowProgress.Path (ProdStep config) a q ∧
-    q.taskIndex.rebuilding = false ∧ q.taskIndex.indexVersion = a.taskIndex.indexVersion + 1 ∧
-    q.controlFiles.recoveryLeasePending = false ∧
-    scopePending (journal q follow) = false ∧ scopePending (journal q second) = false ∧
-    journal q firstInput = journal a firstInput ∧
-    q.controlFiles.retiredRequests 2 (.journal follow.key) = some ⟨5,4,1,false,0⟩ ∧
-    ProdRefused config q (.forgetLost follow.address 1) .invalidTransition q
-
-private theorem recover {a} (good : ProdWellFormed config a)
-    (lost : lostScope (project a).multiTakeover (project a).control follow.address 1 = true)
-    (sameTask : ownsReplay a.controlFiles.control 2 1 second.address = true)
-    (saved : a.controlFiles.retiredRequests 2 (.journal follow.key) = some ⟨5,4,1,false,0⟩) :
-    Recovered a := by
-  let p := invalidate a
-  let f := flushLost p follow.address 1
-  have hidden : ProdStep config a p := .invalidateIndex
-  have wf := (prod_step_refines_unified good hidden).1
-  have forget : ProdStep config p f := flush_step (key := follow.address) (gen := 1) lost
-  have precise := flush_exact wf follow.address 1
-  have wf' := (prod_step_refines_unified wf forget).1
-  obtain ⟨q,box,path,same,_,_,done,visible,version⟩ :=
-    recovery_worker_progress inputs wf' (by unfold f;rw [precise];rfl)
-  have trace := WorkflowProgress.Path.cons hidden (.cons forget path)
-  have retired := retired_survives trace saved
-  have control : q.controlFiles.control = (withJournal (project f) box).control := by
-    exact congrArg UnifiedState.control same
-  have own : ownsReplay a.controlFiles.control 2 1 follow.address = true :=
-    by simp only [lostScope, Bool.and_eq_true] at lost; exact lost.1.1
-  have cleared : scopePending (journal q follow) = false := by
-    unfold journal; rw [control]
-    exact (forget_scope a.controlFiles.control 2 1 follow.address).1 own
-  refine ⟨q,trace,visible,version,done,cleared,?_,?_,retired,?_⟩
-  · unfold journal; rw [control]
-    exact (forget_scope a.controlFiles.control 2 1 second.address).1 sameTask
-  · unfold journal; rw [control]
-    exact (forget_scope a.controlFiles.control 2 1 firstInput.address).2 (by simp [ownsReplay,firstInput,NoteInput.address])
-  have no : lostScope (project q).multiTakeover (project q).control follow.address 1 = false := by
-    change scopePending (q.controlFiles.control.otherRequests follow.address) = false at cleared
-    simp [lostScope,project,cleared]
-  simp [ProdRefused,evalProdWrite,no]
-
-theorem recover_after_cleanup : Recovered next := recover lost_reachable.2.1 rfl rfl rfl
-/-- No subsequent cleanup, service recovery or control-plane action can
-turn the lost response into a fresh server write. -/
 theorem refuse_late_replay {q v}
     (later : WorkflowProgress.Path (ProdStep config) next q)
     (answer : AnswerAt (project q) v follow.address) :
     let req := ProdWriteRequest.routeDispatch .postTaskRequestAnswer none v
     evalProdWrite config q req = if httpReady q then .rejected .invalidTransition q
-      else if boardWaiting q then .waiting req q else .rejected .notReady q := by
+      else .rejected .notReady q := by
   intro req
   unfold req
   have saved : next.controlFiles.retiredRequests 2 (.journal follow.key) = some ⟨5,4,1,false,0⟩ := rfl
@@ -382,11 +319,10 @@ theorem refuse_late_replay {q v}
   | true => exact (retired_refuses_answer (cfg := config) (retired_survives later saved) answer ready).2
   | false => simp [evalProdWrite,boardDispatchReady,ready]
 
-
 def audited : List Lean.Name := [
   ``closeReplay_step, ``forget_row, ``forget_scope, ``forget_finite, ``flush_not_answer, ``flush_step,
   ``empty_focus, ``credential_fence, ``flush_exact, ``flush_requests, ``flush_readView, ``flush_ready, ``staged_reached,
   ``pending_takeover, ``lost_reachable, ``nonterminal_cleanup, ``refuse_foreign_cleanup,
-  ``closing_cleanup, ``refuse_late_replay, ``recover_after_cleanup]
+  ``closing_cleanup, ``refuse_late_replay]
 
 end KanderFormal.Proofs.UnifiedWorkflowRefinement.LostReplayChecks

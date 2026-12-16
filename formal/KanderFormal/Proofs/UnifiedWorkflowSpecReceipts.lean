@@ -1,7 +1,5 @@
 import KanderFormal.Proofs.UnifiedWorkflowProdRequests
 
-/-! HTTP owns the negative receipts. The successful PUT receipt is staged
-with the card itself. A deterministic refusal changes only the outer store. -/
 namespace KanderFormal.Proofs.UnifiedWorkflowRefinement.SpecHTTP
 open KanderFormal UnifiedWorkflow MultiTakeoverModel CoreExamples WorkflowProgress
 
@@ -35,8 +33,6 @@ private instance (c : ControlPlaneState) : Decidable (WritesReady c) := by
   unfold WritesReady BusinessReady PolicyBindingReady
   infer_instance
 
-/-- The holder check precedes Transaction.Expect. Keep the actual revision
-observed by the failed request, even if the card is edited again later. -/
 def refusalBody (p : ProdState) (q : SpecEdit) : Failure :=
   let mt := p.controlFiles.multiTakeover
   match mt.members.find? (·.taskID == q.taskID) with
@@ -51,15 +47,11 @@ def refusalBody (p : ProdState) (q : SpecEdit) : Failure :=
 inductive Response where
   | ok (value : SpecResponse)
   | error (failure : Failure)
-  | waiting (request : SpecEdit)
 
-/-- Digest validation happens before idempotentAt. A lookup conflict never
-overwrites an existing success or refusal. Transient unavailability does
-not create a done slot. The service models successful receipt I/O. -/
 noncomputable def evalSpec (cfg : UnifiedConfig) (s : Service) (q : SpecEdit) :
     Service × Response :=
   if !httpReady s.prod then
-    if boardWaiting s.prod then (s,.waiting q) else (s,.error .unavailable)
+    (s,.error .unavailable)
   else if q.digest ≠ q.received then (s,.error .invalidDigest)
   else if q.key = 0 then (s,.error .invalidKey)
   else match refusalAt s q.scopedKey with
@@ -75,7 +67,6 @@ noncomputable def evalSpec (cfg : UnifiedConfig) (s : Service) (q : SpecEdit) :
           let body := refusalBody s.prod q
           (s.save q body,.error body)
         else (s,.error .unavailable)
-      | (.waiting ..,_) => (s,.waiting q)
       | _ => (s,.error .unavailable)
 
 theorem refusal_preserves_production (cfg : UnifiedConfig) (s t : Service) (q : SpecEdit)
@@ -101,7 +92,7 @@ theorem preserves_prior_refusals (cfg : UnifiedConfig) (s : Service) (q : SpecEd
     refusalAt (evalSpec cfg s q).1 k = some r := by
   unfold evalSpec
   split
-  · split <;> exact hit
+  · exact hit
   split
   · exact hit
   split
@@ -120,7 +111,6 @@ theorem preserves_prior_refusals (cfg : UnifiedConfig) (s : Service) (q : SpecEd
     · unfold refusalAt at hit
       simp [refusalAt, Service.save, ne, hit]
     · exact hit
-  · exact hit
   · exact hit
 
 theorem recorded (s : Service) (q : SpecEdit) (body : Failure) :
@@ -172,8 +162,6 @@ theorem conflict_saved :
     fromUnified_wf (unified_safety_invariants published_submission.1 (Prefix.seed_inv _ _)).1 _ _
   exact ⟨published_submission.1,wf,rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl⟩
 
-/-- Once revision 3 exists, re-executing the original request would
-succeed. The HTTP entry point must still return its original conflict. -/
 theorem conflict_after_revision_catches_up :
     Path (UnifiedStep cfg) (Prefix.seed witnessUnifiedConfig true) (project latest.prod) ∧
     ProdWellFormed cfg latest.prod ∧ ProdStep cfg saved.prod current.prod ∧

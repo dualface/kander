@@ -11,9 +11,6 @@ theorem renewBinding_request_target {u u' : UnifiedState} {r : RenewRequest} {ti
   cases eq
   exact ⟨id, m, get, task.trans id⟩
 
-/-- The same-state case is genuinely possible for two live tasks with identical
-generations. Neither a swapped expiry target nor a forged slot-to-task binding
-can be justified by that equality. -/
 theorem neg_live_renewal_sibling (u : UnifiedState) :
     let mt := { MultiTakeoverModel.initialState MultiTakeoverProgress.witnessBounds [.deliver, .deliver] 1
       with members := [MultiTakeoverProgress.readySlot 1 .deliver, MultiTakeoverProgress.readySlot 2 .deliver] }
@@ -35,8 +32,6 @@ theorem neg_live_renewal_sibling (u : UnifiedState) :
     cases get
     cases task
 
-/-- The generic path carries no addressed credentials. Even a proposed valid
-renewal with the right target must use the concrete memberRenew evaluator. -/
 theorem neg_dispatch_renewal (cfg : UnifiedConfig) (p : ProdState)
     (tid : Option Nat) (v : UnifiedState) :
     ∃ err, ProdRefused cfg p (.routeDispatch .postTaskRenew tid v) err p := by
@@ -67,8 +62,6 @@ theorem renderResidualList_nodup (res : ResidualProgress.UnifiedState) :
     (renderResidualList res).categoryDeferredItems.Nodup := by
   exact ⟨distinct_ids _, (distinct_ids _).filter _, distinct_ids _⟩
 
-/-- Regression with a repeated task index and an ordinary/deferred item pair.
-The result contains item IDs, never a task ID or a second copy of a deferred ID. -/
 theorem neg_duplicate_deferred (res : ResidualProgress.UnifiedState) :
     let item : ResidualLedgerModel.LedgerItem :=
       ⟨"item-open-1", "task", "", .record, 1, "open", "", "", "author", false, 1⟩
@@ -81,27 +74,20 @@ theorem neg_duplicate_deferred (res : ResidualProgress.UnifiedState) :
       ⟨["item-open-1"], ["item-open-1", "item-def-1"], ["item-def-1"]⟩ := by
   rfl
 
-/-- No route name can be used as a back door to a credential-free refresh. -/
 theorem neg_dispatch_expiry_override (cfg : UnifiedConfig) (p : ProdState)
     (entry : ProdWriteEntry) (tid : Nat) (v : UnifiedState) :
-    (∃ err, ProdRefused cfg p (.routeDispatch entry (some tid) v) err p) ∨
-    evalProdWrite cfg p (.routeDispatch entry (some tid) v) =
-      .waiting (.routeDispatch entry (some tid) v) p := by
+    ∃ err, ProdRefused cfg p (.routeDispatch entry (some tid) v) err p := by
   have noRequest : ¬ RenewBinding entry (some tid) (project p) v := by
     intro h
     obtain ⟨_, _, _, eq, _⟩ := h.2 tid rfl
     cases eq
   simp only [ProdRefused, evalProdWrite]
   split
-  · split
-    · exact .inr rfl
-    · exact .inl ⟨_,rfl⟩
-  left
+  · exact ⟨_, rfl⟩
   split
   · rename_i h; exact (noRequest h.2.2.1).elim
   · split <;> exact ⟨_, rfl⟩
 
-/-- Even a live-bit change cannot implicitly extend a held sibling's lease. -/
 theorem held_sibling_expiry_unchanged {now id : Nat} {refresh : Option Nat}
     {oldExp : Nat → Nat} {before after : List MultiTakeoverModel.MemberSlot}
     {x y : MultiTakeoverModel.MemberSlot}
@@ -115,13 +101,11 @@ theorem held_sibling_expiry_unchanged {now id : Nat} {refresh : Option Nat}
 theorem execRead_agrees_with_project {cfg : UnifiedConfig} {p : ProdState}
     (wf : ProdWellFormed cfg p) (entry : ProdReadEntry) (req : ReadSelection) :
     execRead entry p req = selectRead (abstractReadViews (project p) p.controlFiles.claimExpiresAt
-      p.taskIndex.rebuilding p.env.now p.controlFiles.groupBranchSnapshot
+      p.env.now p.controlFiles.groupBranchSnapshot
       p.localJournals.eventLogCursor p.localJournals.eventRetentionFloor
       p.boardFiles.compactionWarning (readMetadata p)) req entry := by
   rw [execRead, readView_agrees_with_project wf]
 
-/-- Each read route returns its own result type. This discriminant also catches
-accidental swaps between branches with coincidentally identical payload types. -/
 def outputRoute : ProdReadOutput → ProdReadEntry
   | .getProjects _ => .getProjects
   | .getProject _ => .getProject

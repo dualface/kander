@@ -5,19 +5,10 @@ namespace KanderFormal.Proofs.UnifiedWorkflowRefinement
 
 open KanderFormal UnifiedWorkflow
 
-/-! ## Concrete Operational Request Evaluator (`evalProdWrite`) & Non-Tautological `ProdRefused` -/
-
 inductive ProdWriteError where
-  | staleMemberClaim | staleTargetIntegration | indexRebuilding
+  | staleMemberClaim | staleTargetIntegration
   | notReady | admissionBlocked | routeDisallowed | invalidTransition | idempotencyMismatch
   deriving DecidableEq, Repr
-
-/-! ## Executable write protocols
-
-The inputs describe requests, never a proposed successor. The production
-interpreter computes the new state. Each success carries erased evidence
-for the exact transition and the route that owns it. No classical decision
-procedure is used by this interpreter. -/
 
 open MultiTakeoverModel DynamicRosterProgress
 
@@ -32,8 +23,6 @@ inductive CoreWrite where
   | prepare (request : PrepareRequest)
   | deliver (a : Attestation)
   | policy (e : Event)
-  | serverGC (e : Event)
-  | serverGCRoster (e : Event)
   | importIssues (e : Event)
   | heartbeat (input : HostRegistry.HeartbeatInput)
   | removeMember (planID : Nat) (coordinator : Coordinator.Gp) (generation tokenGen index : Nat)
@@ -80,8 +69,6 @@ def checkDelivery (cfg : UnifiedConfig) (u : UnifiedState) (ready : WritesReady 
           ⟨a, m, valid, rfl⟩, by decide, by decide⟩
       else none
 
-/-- Materialize an as-yet unattached plan from the active review. The
-coordinator snapshot and request are checked by the coordinator CAS. -/
 private def attachPlan (u : UnifiedState) (id : Nat) (z : Coordinator.Gp) :
     Option { r : PlanRoster // ActivePlan u r } := by
   cases hr : u.roster with
@@ -148,8 +135,6 @@ private def detach (cfg : UnifiedConfig) (u : UnifiedState) (ready : WritesReady
       else none
     else none
 
-/-- Projecting an active task into a new worker journal does not assume
-reachability. Claim, expiry and takeover construct every bounded generation. -/
 theorem active_claim_reachable (p : Params) (g : Nat) (live : Bool)
     (positive : 0 < g) (bounded : g ≤ p "maxGen") :
     Reachable ServerClaim.M p (ServerClaim.enc ⟨true,2,g,live⟩) := by
@@ -206,8 +191,6 @@ private def postNote (cfg : UnifiedConfig) (u : UnifiedState) (ready : WritesRea
       else none
     else none
 
-/-- Board normalization is recomputed from the current card. Only the
-received bytes participate in the HTTP request digest. -/
 def sameSpecRequest (q stored : SpecEdit) : Bool :=
   decide ({q with generation := stored.generation, body := stored.body} = stored)
 
@@ -216,29 +199,14 @@ def specReplay (s : MultiState) (q : SpecEdit) : Option MemberSlot := do
   guard (q.key ≠ 0 ∧ q.digest = q.received ∧ sameSpecRequest q stored = true)
   return result
 
-/-- domainWithBodyLimit checks ready before project lookup. The lock
-holder checks closing and the outcome of import failure settlement
-after queuing. A durable publication intent is not a lock state. -/
 def routeReady (p : ProdState) : Bool :=
   let server := p.controlFiles.control.startupLease
-  -- ServerLoadStep preserves serving during shutdown. Close clears
-  -- the HTTP ready flag as it sets closing.
   server.serving && !server.closing && p.controlFiles.projectOpen
 
 def boardLockReady (p : ProdState) : Bool :=
-  !p.controlFiles.control.startupLease.closing && !p.controlFiles.importBroken
+  !p.controlFiles.control.startupLease.closing
 
-/-- The online importer owns the mutex through publication AND lease
-settlement. markImportBroken models failure settlement and unlock.
-An already queued request observes shutdown only when the mutex is free. -/
-def boardHeld (p : ProdState) : Bool :=
-  p.controlFiles.control.importLeasePause && !p.controlFiles.importBroken
-
-/-- Only an admitted request can join the queue. A continuation has
-already passed the HTTP gate and observes boardHeld directly. -/
-def boardWaiting (p : ProdState) : Bool := routeReady p && boardHeld p
-
-def httpReady (p : ProdState) : Bool := routeReady p && !boardWaiting p && boardLockReady p
+def httpReady (p : ProdState) : Bool := routeReady p && boardLockReady p
 
 @[simp] def boardDispatchReady (p : ProdState) : ProdWriteEntry → Bool
   | .putTaskDocument | .postTaskRequests | .postTaskRequestAnswer => httpReady p
@@ -261,8 +229,6 @@ def coreFailure (p : ProdState) : CoreWrite → ProdWriteError
     else .invalidTransition
   | _ => .invalidTransition
 
-/-- Resolve the row by task ID before checking the submitted revision,
-holder credentials, document digest, dispatch authorization and contract. -/
 def editReviewSpec (cfg : UnifiedConfig) (u : UnifiedState) (ready : WritesReady u.control)
     (q : SpecEdit) : Option (CoreMutation cfg u) :=
   let mt := u.multiTakeover
@@ -362,14 +328,6 @@ def executeCore (cfg : UnifiedConfig) (u : UnifiedState) (req : CoreWrite) :
       match h : step ProjectPolicy.M cp.policy c.policy e with
       | none => none
       | some _ => some ⟨.putProjectPolicy, _, .stepControl (.policy ready h), rfl, by decide, by decide⟩
-    | .serverGC e =>
-      match h : step Machines.ServerGCReceipt.serverGCReceiptMachine cp.serverGC c.serverGC e with
-      | none => none
-      | some _ => some ⟨.postServerGC, _, .stepControl (.serverGC ready h), rfl, by decide, by decide⟩
-    | .serverGCRoster e =>
-      match h : step Machines.ServerGCRoster.serverGCRosterMachine cp.serverGCRoster c.serverGCRoster e with
-      | none => none
-      | some _ => some ⟨.postServerGC, _, .stepControl (.serverGCRoster ready h), rfl, by decide, by decide⟩
     | .importIssues e =>
       match h : step IssueImport.M cp.issueImport c.issueImport e with
       | none => none
@@ -396,26 +354,18 @@ inductive ProdWriteRequest where
   | forgetLost (key : RequestKey) (gen : Nat)
   | memberRenew (idx : Nat) (presGen presTokGen : Nat)
   | targetConfirm (reqGen reqCoordGen reqRev : Nat)
-  | indexedListQuery
   | issueAdmit (gs : List WorkflowProgress.Goal) (ev : IssueProviderJoint.GroupWorkEvidence)
   | routeDispatch (entry : ProdWriteEntry) (renewTask : Option Nat) (uNext : UnifiedState)
 
 inductive ProdWriteOutcome where
   | accepted (next : ProdState)
   | rejected (err : ProdWriteError) (next : ProdState)
-  | waiting (request : ProdWriteRequest) (unchanged : ProdState)
 
-/-- Request evaluator (`PMQA-001(d)`): the concrete operational constructors
-(`core`, `forgetLost`, `memberRenew`, `targetConfirm`, `indexedListQuery`, `issueAdmit`) execute the
-production Lean kernels/evaluators directly, while the generic specification-level
-`routeDispatch` constructor decides `UnifiedStep ∧ entryAllows ∧ RenewBinding` via
-`Classical.propDecidable`. Every accepted branch refines to `ProdStep`, and every
-rejected branch returns `.rejected err p` preserving `p` and `readView p`. -/
 noncomputable def evalProdWrite (cfg : UnifiedConfig) (p : ProdState) :
     ProdWriteRequest → ProdWriteOutcome
   | .core request =>
     if !receiptRouteReady p request then
-      if boardWaiting p then .waiting (.core request) p else .rejected .notReady p
+      .rejected .notReady p
     else
     if (replayReceipt p request).isSome then .accepted p else
     match executeCore cfg (project p) request with
@@ -472,8 +422,6 @@ noncomputable def evalProdWrite (cfg : UnifiedConfig) (p : ProdState) :
             members := MultiTakeoverModel.attachReceipts it'.gen cmap mt.members }
         .accepted (applyUnifiedToProd p none { project p with multiTakeover := mt' } .postIntegrationAction)
       | _, _, _ => .rejected .staleTargetIntegration p
-  | .indexedListQuery =>
-    if p.taskIndex.rebuilding then .rejected .indexRebuilding p else .accepted p
   | .issueAdmit gs ev =>
     letI : Decidable (¬ WritesReady (project p).control) := Classical.propDecidable _
     if ¬ WritesReady (project p).control then .rejected .admissionBlocked p
@@ -489,7 +437,7 @@ noncomputable def evalProdWrite (cfg : UnifiedConfig) (p : ProdState) :
   | .routeDispatch entry renewTask uNext =>
     letI := Classical.propDecidable
     if !boardDispatchReady p entry then
-      if boardWaiting p then .waiting (.routeDispatch entry renewTask uNext) p else .rejected .notReady p
+      .rejected .notReady p
     else
     if UnifiedStep cfg (project p) uNext ∧ entryAllows entry (project p) uNext ∧
         RenewBinding entry renewTask (project p) uNext ∧ LeaseWriteReady p uNext ∧ AnswerGate p entry uNext then
@@ -499,8 +447,6 @@ noncomputable def evalProdWrite (cfg : UnifiedConfig) (p : ProdState) :
     else
       .rejected .invalidTransition p
 
-/-- A completed document transaction freezes the resulting task with
-its HTTP status. A later retry never rebuilds it from the current card. -/
 structure SpecResponse where
   status : Nat
   task : MemberSlot
@@ -510,7 +456,7 @@ noncomputable def evalSpec (cfg : UnifiedConfig) (p : ProdState) (q : SpecEdit) 
   let result := evalProdWrite cfg p (.core (.editSpec q))
   match result with
   | .accepted s => (result, (specReplay s.controlFiles.multiTakeover q).map (SpecResponse.mk 200))
-  | .rejected .. | .waiting .. => (result, none)
+  | .rejected .. => (result, none)
 
 structure NoteResponse where
   status : Nat
@@ -519,17 +465,14 @@ structure NoteResponse where
 
 def responseOf (r : NoteReceipt) : NoteResponse := ⟨r.status, r.input.visible, r.original⟩
 
-/-- HTTP response and state are read from the same committed operation.
-An exact retry returns the frozen response rather than today's journal. -/
 noncomputable def evalNote (cfg : UnifiedConfig) (p : ProdState) (n : NoteInput) :
     ProdWriteOutcome × Option NoteResponse :=
   let result := evalProdWrite cfg p (.core (.note n))
   match result with
   | .accepted s => (result, (noteReplay s.controlFiles.control n).map responseOf)
-  | .rejected .. | .waiting .. => (result, none)
+  | .rejected .. => (result, none)
 
 def StutteringRead (p : ProdState) : ProdWriteRequest → Prop
-  | .indexedListQuery => True
   | .core r => (replayReceipt p r).isSome = true
   | _ => False
 

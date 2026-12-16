@@ -1,7 +1,6 @@
 import KanderFormal.Proofs.UnifiedWorkflow
 import KanderFormal.Proofs.UnifiedWorkflowProdClock
 
-/-! Nonempty production triage paths and cross-route refusal controls. -/
 namespace KanderFormal.Proofs.UnifiedWorkflowRefinement
 
 open KanderFormal UnifiedWorkflow ResidualLedgerModel
@@ -27,7 +26,6 @@ theorem leaderAccept : ResidualProgress.LabeledStep .acceptLeader (board human.1
   .acceptProposalsLeader (recs := leader.2) "leader" "decision-2" [] (some "t2") id (fun _ => false) rfl rfl rfl
 
 
-/-- A particular route changes the ledger, preserving a well-formed concrete state. -/
 def Write (e : ProdWriteEntry) (p q : ProdState) : Prop :=
   entryAllows e (project p) (project q) ∧ ProdStep witnessUnifiedConfig p q ∧
   (project p).residual.ledger.seq < (project q).residual.ledger.seq ∧
@@ -95,8 +93,6 @@ theorem human_leader_triage_prod_paths :
 
 theorem prodWriteEntry_nodup : ProdWriteEntry.all.Nodup := by decide
 
-/-- Changing generation cannot be renewal. Creating a request and accepting
-an order each rule out the other mutations of that same server object. -/
 theorem neg_cross_route_actions (u v : UnifiedState) :
     (v.multiTakeover.coord.gen ≠ u.multiTakeover.coord.gen → ¬ entryAllows .postGroupRenew u v) ∧
     (entryAllows .postTaskRequests u v → ¬ entryAllows .postTaskRequestAnswer u v) ∧
@@ -165,7 +161,7 @@ theorem neg_target_action_arbitrary_members (u v : UnifiedState)
 theorem neg_gc_cross_surface (u v : UnifiedState) :
     (u.control.clientGC ≠ v.control.clientGC →
       ¬ entryAllows .loopArchiveCleanupCompaction u v ∧ ¬ entryAllows .loopOfflineGC u v) ∧
-    (u.control.serverGC ≠ v.control.serverGC →
+    (u.control.reviewCompaction ≠ v.control.reviewCompaction →
       ¬ entryAllows .loopClientGC u v ∧ ¬ entryAllows .loopWorkerReclaim u v) := by
   constructor
   · intro ne
@@ -174,8 +170,8 @@ theorem neg_gc_cross_surface (u v : UnifiedState) :
     · exact fun h => ne (congrArg (fun x => x.control.clientGC) h).symm
   · intro ne
     constructor
-    · rintro (h | ⟨k, s, _, h⟩) <;> exact ne (congrArg (fun x => x.control.serverGC) h).symm
+    · rintro (h | ⟨k, s, _, h⟩) <;> exact ne (congrArg (fun x => x.control.reviewCompaction) h).symm
     · rintro ⟨_, _, _, _, _, _, h⟩
-      exact ne (congrArg (fun x => x.control.serverGC) h).symm
+      exact ne (congrArg (fun x => x.control.reviewCompaction) h).symm
 
 end KanderFormal.Proofs.UnifiedWorkflowRefinement
