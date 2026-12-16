@@ -125,7 +125,7 @@ func TestPreExistingDispatchAllSixPhasesUnbindAndNegativeControls(t *testing.T) 
 			t.Fatalf("attempt: %+v %v", round, err)
 		}
 
-		now := time.Now().UTC()
+		now := m.f.clock.now()
 		patchDispatchFiles(t, m.f, m.holder.ID(), m.task, "review", round.Input.ID, true, func(d *board.Dispatch) {
 			d.Input.CreatedAt = now.Add(-2 * time.Minute)
 			d.Input.ConfirmBy = now.Add(-time.Minute)
@@ -230,7 +230,7 @@ func TestPreExistingDispatchAllSixPhasesUnbindAndNegativeControls(t *testing.T) 
 			t.Fatal(err)
 		}
 		exit := board.WrapUpExitEvidence{
-			Outcome: "stopped", CardRevision: card.Revision, ObservedAt: time.Now().UTC(),
+			Outcome: "stopped", CardRevision: card.Revision, ObservedAt: f.clock.now(),
 			Session: board.MetadataFrom(card.Text, board.FieldSession), Window: board.MetadataFrom(card.Text, board.FieldWindow),
 			Owner: board.MetadataFrom(card.Text, board.FieldOwner), StartedAt: board.MetadataFrom(card.Text, board.FieldStartedAt),
 		}

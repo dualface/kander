@@ -1,6 +1,7 @@
 import json
 import os
 import pathlib
+import shutil
 import sqlite3
 import stat
 import subprocess
@@ -201,6 +202,60 @@ class CollectTest(unittest.TestCase):
                 os.chmod(data_dir, 0o700)
                 os.chmod(proj_dir, 0o700)
                 os.chmod(db_path, 0o600)
+
+    def test_zero_write_wal_without_shm_on_readonly_production_dir(self):
+        if os.name == "nt":
+            self.skipTest("POSIX chmod 0500 read-only test")
+        with tempfile.TemporaryDirectory() as tmp:
+            live_db = os.path.join(tmp, "live", "project.sqlite")
+            os.makedirs(os.path.dirname(live_db), exist_ok=True)
+            conn = sqlite3.connect(live_db)
+            try:
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("PRAGMA wal_autocheckpoint=0")
+                conn.execute("CREATE TABLE tasks (task_id TEXT PRIMARY KEY, state TEXT NOT NULL)")
+                conn.execute("CREATE TABLE task_documents (task_id TEXT NOT NULL, path TEXT NOT NULL, content BLOB NOT NULL, PRIMARY KEY (task_id, path))")
+                conn.execute("INSERT INTO tasks (task_id, state) VALUES (?, ?)", ("20261202-beta-task", "done"))
+                conn.execute("INSERT INTO task_documents (task_id, path, content) VALUES (?, ?, ?)", ("20261202-beta-task", "spec.md", SPEC_B.encode("utf-8")))
+                conn.commit()
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                conn.execute("INSERT INTO tasks (task_id, state) VALUES (?, ?)", ("20261201-alpha-task", "done"))
+                conn.execute("INSERT INTO task_documents (task_id, path, content) VALUES (?, ?, ?)", ("20261201-alpha-task", "spec.md", SPEC_A.encode("utf-8")))
+                conn.commit()
+
+                data_dir = os.path.join(tmp, "crash-server")
+                proj_dir = os.path.join(data_dir, "projects", "moved-abc123")
+                os.makedirs(proj_dir, exist_ok=True)
+                with open(os.path.join(data_dir, "projects.json"), "w", encoding="utf-8") as f:
+                    json.dump({"projects": [{"name": "demo", "id": "p-abc123"}]}, f)
+                crash_db = os.path.join(proj_dir, "project.sqlite")
+                shutil.copyfile(live_db, crash_db)
+                shutil.copyfile(live_db + "-wal", crash_db + "-wal")
+                self.assertGreater(os.path.getsize(crash_db + "-wal"), 0)
+                self.assertFalse(os.path.exists(crash_db + "-shm"))
+            finally:
+                conn.close()
+
+            before = sorted(os.listdir(proj_dir))
+            self.assertEqual(before, ["project.sqlite", "project.sqlite-wal"])
+            os.chmod(crash_db, stat.S_IRUSR)
+            os.chmod(crash_db + "-wal", stat.S_IRUSR)
+            os.chmod(proj_dir, stat.S_IRUSR | stat.S_IXUSR)
+            os.chmod(data_dir, stat.S_IRUSR | stat.S_IXUSR)
+            try:
+                out_path = os.path.join(tmp, "wal-ro.json")
+                res = subprocess.run([sys.executable, "-I", str(SCRIPT), "--out", out_path, "--server", data_dir, "--project", "demo"], capture_output=True, text=True)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                after = sorted(os.listdir(proj_dir))
+                self.assertEqual(after, before)
+                with open(out_path, encoding="utf-8") as f:
+                    parsed = json.load(f)
+                self.assertEqual(sorted(parsed["projects"]["demo"]["cards"].keys()), ["20261201-alpha-task", "20261202-beta-task"])
+            finally:
+                os.chmod(data_dir, 0o700)
+                os.chmod(proj_dir, 0o700)
+                os.chmod(crash_db, 0o600)
+                os.chmod(crash_db + "-wal", 0o600)
 
     def test_help_prints_usage(self):
         res = subprocess.run([sys.executable, "-I", str(SCRIPT), "--help"], capture_output=True, text=True)

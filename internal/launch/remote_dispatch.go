@@ -358,13 +358,56 @@ func authorizeRemoteWrapUp(ctx context.Context, session *remote.Session, cwd str
 			return value, err
 		}
 	}
-	snapshot := board.Snapshot{Entry: board.Entry{TaskID: current.TaskID, State: current.State}, Text: current.Text, Revision: current.Revision}
-	exit, err := observedDispatchExit(ctx, snapshot, input.DispatchID)
+	state, err := session.Project.ExecutionState(ctx, input.TaskID, *credential.Claim())
+	if err != nil {
+		return value, err
+	}
+	if state.Task.TaskID != current.TaskID || state.Task.Revision != current.Revision {
+		return value, errors.New(config.Text("remote.wrap_up_decision_conflict"))
+	}
+	snapshot := board.Snapshot{Entry: board.Entry{TaskID: state.Task.TaskID, State: state.Task.State}, Text: state.Task.Text, Revision: state.Task.Revision}
+	view := wrapUpExecutionView(snapshot, state.Record, credential, *current.Claim)
+	obsCtx := liveness.WithExecutionReader(ctx, func(_ context.Context, entry board.Entry) (board.ExecutionView, error) {
+		if entry.TaskID != snapshot.Entry.TaskID {
+			return board.ExecutionView{}, nil
+		}
+		return view, nil
+	})
+	exit, err := observedDispatchExit(obsCtx, snapshot, input.DispatchID)
 	if err != nil {
 		return value, err
 	}
 	if input.ReclaimDecision != "" {
 		exit.Outcome, exit.Decision = "reclaimed", input.ReclaimDecision
 	}
-	return session.Project.DispatchAction(ctx, client.NewKey(), input.TaskID, "authorize-wrap-up", api.DispatchCommand{DispatchID: input.DispatchID, Revision: input.ExpectedRevision, CardRevision: current.Revision, Author: input.Author, Reason: input.Reason, Exit: &exit}, *credential.Claim())
+	return session.Project.DispatchAction(ctx, client.NewKey(), input.TaskID, "authorize-wrap-up", api.DispatchCommand{DispatchID: input.DispatchID, Revision: input.ExpectedRevision, CardRevision: state.Task.Revision, Author: input.Author, Reason: input.Reason, Exit: &exit}, *credential.Claim())
+}
+
+func wrapUpExecutionView(snapshot board.Snapshot, record board.ExecutionRecord, credential remote.Credential, claim api.ClaimView) board.ExecutionView {
+	view := board.ExecutionView{Exists: record.ID != "", Stored: record.ID != "", Record: record}
+	if view.Record.Process != nil {
+		return view
+	}
+	if credential.AgentPID <= 0 || credential.AgentStart == "" || credential.BootID == "" {
+		return view
+	}
+	if credential.TaskID != snapshot.Entry.TaskID || credential.Generation != claim.Generation || credential.ExecutionID != claim.ExecutionID {
+		return view
+	}
+	if !view.Exists {
+		view.Exists = true
+		view.Stored = true
+		view.Record.TaskID = snapshot.Entry.TaskID
+		view.Record.Owner = board.MetadataFrom(snapshot.Text, board.FieldOwner)
+		view.Record.Cycle = board.ExecutionCycle(snapshot.Entry, snapshot.Text)
+		view.Record.Window = board.MetadataFrom(snapshot.Text, board.FieldWindow)
+		view.Record.Session = board.MetadataFrom(snapshot.Text, board.FieldSession)
+	}
+	view.Record.Process = &board.ExecutionProcess{
+		Launcher:   board.MetadataFrom(snapshot.Text, board.FieldWindow),
+		BootID:     credential.BootID,
+		AgentPID:   credential.AgentPID,
+		AgentStart: credential.AgentStart,
+	}
+	return view
 }

@@ -7,12 +7,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"time"
-
-	"github.com/dualface/kander/v2/internal/fs"
 )
 
 const ExportManifestSchemaVersion = 1
@@ -33,13 +29,10 @@ type ExportManifest struct {
 }
 
 type BoardExportSnapshot struct {
-	Manifest  ExportManifest
-	TaskFiles []ExportFile
-	MetaFiles []ExportFile
-}
-
-func ExportSnapshot(dbPath string, states []string, includeMeta bool) (BoardExportSnapshot, error) {
-	return ExportSnapshotContext(context.Background(), dbPath, states, includeMeta)
+	Manifest    ExportManifest
+	TaskFiles   []ExportFile
+	SharedFiles []ExportFile
+	MetaFiles   []ExportFile
 }
 
 func ExportSnapshotContext(ctx context.Context, dbPath string, states []string, includeMeta bool) (BoardExportSnapshot, error) {
@@ -51,7 +44,6 @@ func ExportSnapshotContext(ctx context.Context, dbPath string, states []string, 
 	for _, st := range selectedStates {
 		stateFilter[st] = true
 	}
-
 	var out BoardExportSnapshot
 	err = WithReadOnlySnapshotContext(ctx, dbPath, func(r *ReadTx) error {
 		var attempt BoardExportSnapshot
@@ -62,15 +54,15 @@ func ExportSnapshotContext(ctx context.Context, dbPath string, states []string, 
 		var taskIDs []string
 		taskState := map[string]string{}
 		for _, row := range rows {
-			if !stateFilter[row.Summary.State] {
-				continue
+			if stateFilter[row.Summary.State] {
+				taskIDs = append(taskIDs, row.Summary.TaskID)
+				taskState[row.Summary.TaskID] = row.Summary.State
 			}
-			taskIDs = append(taskIDs, row.Summary.TaskID)
-			taskState[row.Summary.TaskID] = row.Summary.State
 		}
 		slices.Sort(taskIDs)
-
+		taskSet, groupSet := make(map[string]bool, len(taskIDs)), map[string]bool{}
 		for _, id := range taskIDs {
+			taskSet[id] = true
 			docs, err := r.ListDocuments(id)
 			if err != nil {
 				return err
@@ -79,23 +71,25 @@ func ExportSnapshotContext(ctx context.Context, dbPath string, states []string, 
 				if content, found, err := r.ReadDocument(id, docPath); err != nil {
 					return err
 				} else if found {
+					if docPath == "spec.md" {
+						if g := TaskGroupFrom(string(content)); g != "" {
+							groupSet[g] = true
+						}
+					}
 					attempt.TaskFiles = append(attempt.TaskFiles, ExportFile{Path: taskState[id] + "/" + id + "/" + docPath, Content: slices.Clone(content)})
 				}
 			}
 		}
-		if includeMeta {
-			metaFiles, err := collectExportMeta(r)
-			if err != nil {
-				return err
-			}
-			attempt.MetaFiles = metaFiles
+		if attempt.SharedFiles, err = collectExportShared(r, len(selectedStates) == len(States), taskSet, groupSet); err != nil {
+			return err
 		}
-		slices.SortFunc(attempt.TaskFiles, func(a, b ExportFile) int { return cmp.Compare(a.Path, b.Path) })
-		slices.SortFunc(attempt.MetaFiles, func(a, b ExportFile) int { return cmp.Compare(a.Path, b.Path) })
-
+		if includeMeta {
+			attempt.MetaFiles = collectExportMeta(r)
+		}
 		h := sha256.New()
-		for _, list := range [][]ExportFile{attempt.TaskFiles, attempt.MetaFiles} {
-			for _, f := range list {
+		for _, list := range []*[]ExportFile{&attempt.TaskFiles, &attempt.SharedFiles, &attempt.MetaFiles} {
+			slices.SortFunc(*list, func(a, b ExportFile) int { return cmp.Compare(a.Path, b.Path) })
+			for _, f := range *list {
 				fmt.Fprintf(h, "%s\x00%x\n", f.Path, sha256.Sum256(f.Content))
 			}
 		}
@@ -105,24 +99,20 @@ func ExportSnapshotContext(ctx context.Context, dbPath string, states []string, 
 			States:        selectedStates,
 			IncludeMeta:   includeMeta,
 			TaskCount:     len(taskIDs),
-			FileCount:     len(attempt.TaskFiles) + len(attempt.MetaFiles),
+			FileCount:     len(attempt.TaskFiles) + len(attempt.SharedFiles) + len(attempt.MetaFiles),
 			Digest:        hex.EncodeToString(h.Sum(nil)),
 		}
 		out = attempt
 		return nil
 	})
-	if err != nil {
-		return BoardExportSnapshot{}, err
-	}
-	return out, nil
+	return out, err
 }
 
 func normalizeExportStates(states []string) ([]string, error) {
 	if len(states) == 0 {
 		return slices.Clone(States), nil
 	}
-	out := make([]string, 0, len(states))
-	seen := map[string]bool{}
+	out, seen := make([]string, 0, len(states)), map[string]bool{}
 	for _, st := range states {
 		if _, ok := stateSet[st]; !ok {
 			return nil, kanbanError("board.unknown_state", st)
@@ -135,7 +125,60 @@ func normalizeExportStates(states []string) ([]string, error) {
 	return out, nil
 }
 
-func collectExportMeta(r *ReadTx) ([]ExportFile, error) {
+func collectExportShared(r *ReadTx, allStates bool, taskSet, groupSet map[string]bool) ([]ExportFile, error) {
+	groups, err := r.ListGroupIDs()
+	if err != nil {
+		return nil, err
+	}
+	records, fileData := map[ImportRecordKey][]ExportFile{}, map[string][]byte{}
+	for _, g := range groups {
+		docs, err := r.ListGroupDocuments(g, "")
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range docs {
+			rel := ".kander/groups/" + g + "/" + p
+			if g == V1IssueResultsGroup {
+				rel = ".kander/issue-results/v1/" + p
+			}
+			key := ImportRecord(rel)
+			if key == (ImportRecordKey{}) || key.Kind == "runtime" || key.Kind == "operation" {
+				continue
+			}
+			if data, found, err := r.ReadGroupDocument(g, p); err != nil {
+				return nil, err
+			} else if found {
+				cloned := slices.Clone(data)
+				records[key] = append(records[key], ExportFile{Path: rel, Content: cloned})
+				fileData[rel] = cloned
+			}
+		}
+	}
+	var out []ExportFile
+	for key, files := range records {
+		if allStates || exportRecordSelected(key, files, fileData, taskSet, groupSet) {
+			out = append(out, files...)
+		}
+	}
+	return out, nil
+}
+
+func exportRecordSelected(key ImportRecordKey, files []ExportFile, fileData map[string][]byte, taskSet, groupSet map[string]bool) bool {
+	if key.Kind == "execution" || key.Kind == "prune" || key.Kind == "review-task" {
+		return taskSet[key.ID]
+	}
+	if key.Kind == "group" {
+		return groupSet[key.ID]
+	}
+	rels := make([]string, len(files))
+	for i, f := range files {
+		rels[i] = f.Path
+	}
+	owners, err := v1OwnersForKey(key, rels, fileData, nil, nil)
+	return err == nil && slices.ContainsFunc(owners, func(id string) bool { return taskSet[id] })
+}
+
+func collectExportMeta(r *ReadTx) []ExportFile {
 	var files []ExportFile
 	addJSON := func(path string, v any) {
 		if data, err := json.MarshalIndent(v, "", "  "); err == nil {
@@ -163,56 +206,5 @@ func collectExportMeta(r *ReadTx) ([]ExportFile, error) {
 			files = append(files, ExportFile{Path: "meta/start-orders/" + o.OrderID + ".json", Content: slices.Clone(o.Payload)})
 		}
 	}
-	groups, err := r.ListGroupIDs()
-	if err != nil {
-		return nil, err
-	}
-	for _, g := range groups {
-		docs, err := r.ListGroupDocuments(g, "")
-		if err != nil {
-			return nil, err
-		}
-		for _, p := range docs {
-			if data, found, err := r.ReadGroupDocument(g, p); err != nil {
-				return nil, err
-			} else if found {
-				files = append(files, ExportFile{Path: "meta/groups/" + g + "/" + p, Content: slices.Clone(data)})
-			}
-		}
-	}
-	return files, nil
-}
-
-func WriteExportSnapshot(targetDir string, snap BoardExportSnapshot) error {
-	absDir, err := filepath.Abs(targetDir)
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(absDir, 0o700); err != nil {
-		return err
-	}
-	if fs.IsReparsePoint(absDir) {
-		return kanbanError("board.board_path_component_must_not_be_a_symlink_reparse", absDir)
-	}
-	for _, st := range States {
-		if err := fs.EnsurePrivateDirectory(absDir, filepath.Join(absDir, st), true); err != nil {
-			return err
-		}
-	}
-	for _, list := range [][]ExportFile{snap.TaskFiles, snap.MetaFiles} {
-		for _, f := range list {
-			dst := filepath.Join(absDir, filepath.FromSlash(f.Path))
-			if err := fs.EnsurePrivateDirectory(absDir, filepath.Dir(dst), true); err != nil {
-				return err
-			}
-			if err := fs.WriteBytesAtomicInherited(absDir, dst, f.Content, true); err != nil {
-				return err
-			}
-		}
-	}
-	manifestBytes, err := json.MarshalIndent(snap.Manifest, "", "  ")
-	if err != nil {
-		return err
-	}
-	return fs.WriteBytesAtomicInherited(absDir, filepath.Join(absDir, "export-manifest.json"), append(manifestBytes, '\n'), true)
+	return files
 }

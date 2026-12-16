@@ -39,8 +39,6 @@ func publishAssigned(t *testing.T, w *coordWorld, run board.ReviewRun, items map
 	}
 }
 
-// An assigned finding requires a holder decision. Bind the correction, delivery
-// and new review to the original run before either member can finish.
 func reviewFixAndResubmit(t *testing.T, w *coordWorld, batch string) api.ReviewPrepare {
 	t.Helper()
 	request := w.prepareRequest("first-pmqa", batch, 0, required())
@@ -125,12 +123,6 @@ func requireBoardError(t *testing.T, err error, wantCode, wantBoardCode string) 
 	}
 }
 
-// setupTwoMemberCrossRoundConfirmed sets up a two-member group with shared
-// finding PM-01 on batch target A: member 0 submits a fix at target B and
-// returns to review, member 1 enters working, records a confirmed disposition,
-// and returns to review (no bound dispatch) so the coordinator can advance the
-// batch from A to B, and reusing stale base A for a new fix dispatch is
-// confirmed refused.
 func setupTwoMemberCrossRoundConfirmed(t *testing.T) crossRoundPreparedFixture {
 	t.Helper()
 	ctx := t.Context()
@@ -249,7 +241,7 @@ func (fx crossRoundPreparedFixture) fixInput(dispatchID string, expired bool) bo
 		}},
 	}
 	if expired {
-		in.CreatedAt = time.Now().UTC().Add(-10 * time.Minute)
+		in.CreatedAt = fx.w.f.clock.now().Add(-10 * time.Minute)
 		in.ConfirmBy = in.CreatedAt.Add(5 * time.Minute)
 	}
 	return in
@@ -295,8 +287,6 @@ func TestTwoMemberCrossRoundPreparedFixDispatchWindowAndExpiry(t *testing.T) {
 			t.Fatalf("expected prepared dispatch before accept, got %+v", roundW)
 		}
 
-		// In working + DispatchPrepared, direct disposition hits tx.requireExecution
-		// and fails with board.dispatch_conflict while preserving state and revision.
 		beforeCard := w.show(m1)
 		if beforeCard.State != "working" {
 			t.Fatalf("expected member 1 in working, got %s", beforeCard.State)
@@ -315,8 +305,6 @@ func TestTwoMemberCrossRoundPreparedFixDispatchWindowAndExpiry(t *testing.T) {
 			t.Fatalf("refused disposition mutated dispatch: %+v, %v", afterRefusalDisp, err)
 		}
 
-		// Within deadline, same-column Move(working) accepts the original prepared
-		// round without re-preparing, allowing linked fixed disposition submission.
 		if _, err := host1.Move(ctx, "", m1, api.Move{State: "working", Authorization: roundW.Authorization}, &holder1); err != nil {
 			t.Fatal(err)
 		}
@@ -388,8 +376,6 @@ func TestTwoMemberCrossRoundPreparedFixDispatchWindowAndExpiry(t *testing.T) {
 			t.Fatalf("expected prepared dispatch before accept, got %+v", roundR)
 		}
 
-		// In review + DispatchPrepared, direct disposition hits tx.Expect(..., "working", ...)
-		// and returns CodeRevisionConflict (board.transaction_conflict) without mutating card or dispatch.
 		beforeCard := w.show(m1)
 		if beforeCard.State != "review" {
 			t.Fatalf("expected member 1 in review, got %s", beforeCard.State)
@@ -408,9 +394,6 @@ func TestTwoMemberCrossRoundPreparedFixDispatchWindowAndExpiry(t *testing.T) {
 			t.Fatalf("refused disposition mutated dispatch: %+v, %v", afterRefusalDisp, err)
 		}
 
-		// Within deadline, cross-column Move(working) accepts the original prepared
-		// round without re-preparing, submits fixed with PreviousRecordID, and completes
-		// group delivery with one shared final receipt.
 		if _, err := host1.Move(ctx, "", m1, api.Move{State: "working", Authorization: roundR.Authorization}, &holder1); err != nil {
 			t.Fatal(err)
 		}

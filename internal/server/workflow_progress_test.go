@@ -188,7 +188,7 @@ func TestExpiredWrapUpCanFinishAgainstOriginalReceipt(t *testing.T) {
 	}
 
 	late := wrapUpRound(t, host, member, receipt, "expired-round")
-	late.CreatedAt = time.Now().UTC().Add(-time.Minute)
+	late.CreatedAt = f.clock.now().Add(-time.Minute)
 	late.ConfirmBy = late.CreatedAt.Add(time.Second)
 	expired := prepare(late)
 	_, err = host.Move(ctx, "", id, api.Move{State: "working", Authorization: expired.Authorization}, &proof)

@@ -83,7 +83,7 @@ func classifyProcess(ctx context.Context, entry board.Entry, text string, sessio
 	if agent.Start != recorded.AgentStart {
 		return done(Stopped, t("liveness.process_pid_reused", strconv.Itoa(recorded.AgentPID)))
 	}
-	if agent.Executable != recorded.Executable {
+	if recorded.Executable != "" && agent.Executable != recorded.Executable {
 		return done(IdentityMismatch, t("liveness.process_executable_mismatch", recorded.Executable, agent.Executable))
 	}
 	if view.Record.Owner != board.MetadataFrom(text, board.FieldOwner) || view.Record.Cycle != board.ExecutionCycle(entry, text) {

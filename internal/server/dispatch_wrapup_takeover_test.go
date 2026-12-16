@@ -10,9 +10,6 @@ import (
 	"github.com/dualface/kander/v2/internal/client"
 )
 
-// retainedWrapUp is a card whose wrap-up round was accepted by generation 1
-// against that generation's integration, then handed to generation 2 with the
-// round retained.
 type retainedWrapUp struct {
 	f           *fixture
 	a, b        *client.Project
@@ -25,8 +22,6 @@ type retainedWrapUp struct {
 	round       board.Dispatch
 }
 
-// The audited HTTP fixture compares the whole index after the restricted
-// wrap-up grant writes the new execution epoch.
 func TestTaskIndexAfterDispatchWrapUpGrant(t *testing.T) {
 	f := newFixture(t)
 	p := f.project("host-a")
@@ -44,7 +39,7 @@ func TestTaskIndexAfterDispatchWrapUpGrant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	exit := board.WrapUpExitEvidence{Outcome: "stopped", CardRevision: card.Revision, ObservedAt: time.Now().UTC(),
+	exit := board.WrapUpExitEvidence{Outcome: "stopped", CardRevision: card.Revision, ObservedAt: f.clock.now(),
 		Session: board.MetadataFrom(card.Text, board.FieldSession), Window: board.MetadataFrom(card.Text, board.FieldWindow),
 		Owner: board.MetadataFrom(card.Text, board.FieldOwner), StartedAt: board.MetadataFrom(card.Text, board.FieldStartedAt)}
 	restricted, err := p.DispatchAction(t.Context(), "", member.TaskID, "authorize-wrap-up", api.DispatchCommand{
@@ -68,8 +63,6 @@ func wrapUpRound(t *testing.T, p *client.Project, member api.IntegrationMember, 
 	return board.DispatchInput{ID: id, TaskID: member.TaskID, Kind: "wrap-up", Message: "Record completion and clean the execution workspace", Base: integration.Request.Commit, Evidence: board.DispatchEvidence{WrapUp: &binding}}
 }
 
-// integrate publishes the final integration of one generation through the
-// push path and returns the integrated record.
 func integrate(t *testing.T, p *client.Project, input api.IntegrationRequest, key string, owner client.Claim) api.Integration {
 	t.Helper()
 	grant, err := p.ClaimIntegration(t.Context(), key+"-claim", input, owner)
@@ -187,8 +180,7 @@ func TestSuccessorGenerationFinishesWrapUpAfterEndingRetainedRound(t *testing.T)
 		t.Fatalf("successor could not return the card to review: %v", err)
 	}
 	member := api.IntegrationMember{TaskID: r.task, Revision: reviewed.Revision, Generation: r.newGrant.Claim.Generation, DeliveryCommit: commit}
-	// The first generation already pushed the delivery, so the successor only
-	// reconciles the target that contains it.
+
 	request := integrationInput(t, r.b, member, r.newGrant.Claim.ExecutionID, "successor-integration")
 	request.ExpectedTarget, request.BaseCommit, request.AlreadyContained = commit, commit, true
 	request.Edges = []api.IntegrationEdge{{Ancestor: commit, Descendant: commit}}
@@ -218,10 +210,6 @@ func TestSuccessorGenerationFinishesWrapUpAfterEndingRetainedRound(t *testing.T)
 	}
 }
 
-// A wrap-up completion that names the card's own final commit, or that passes
-// the integration file as a disposition, is refused through the move path with
-// the board code and a message that names the source_commit to use; the round
-// then completes with that commit and no disposition.
 func TestWrapUpCompletionRefusalNamesSourceCommit(t *testing.T) {
 	f := newFixture(t)
 	p := f.project("host-a")
@@ -263,8 +251,6 @@ func TestWrapUpCompletionRefusalNamesSourceCommit(t *testing.T) {
 	}
 }
 
-// The relaxation for done members applies only to a group delivery: a request
-// for a done standalone card still needs its frozen delivery.
 func TestIntegrationFactsRefuseADoneStandaloneCardWithoutDelivery(t *testing.T) {
 	f := newFixture(t)
 	p := f.project("host-a")
@@ -293,5 +279,85 @@ func TestIntegrationFactsRefuseADoneStandaloneCardWithoutDelivery(t *testing.T) 
 	err = f.srv.IntegrationFacts(p.ID(), request)
 	if !api.IsCode(err, api.CodeEvidenceIncomplete) || !strings.Contains(err.Error(), "a remaining member has no frozen delivery") {
 		t.Fatalf("service refusal: %v", err)
+	}
+}
+
+func TestDispatchClockBoundaryMatchesServerOptionsNow(t *testing.T) {
+	f := newFixture(t)
+	p := f.project("host-a")
+	ctx := t.Context()
+	member, grant := integrationTaskPlan(t, f, p, "host-a", "clock-boundary", strings.Repeat("b", 40), strings.Repeat("b", 40), true,
+		api.StartInput{Session: "claude clock-boundary", Window: "tmux:$1:@1:%1"})
+	proof := client.Claim{Token: grant.Token, Generation: grant.Claim.Generation}
+	integ := integrate(t, p, integrationInput(t, p, member, grant.Claim.ExecutionID, "clock-integ"), "clock-integ", proof)
+
+	syncIn1 := board.DispatchInput{
+		ID:        "clock-sync-expired",
+		TaskID:    member.TaskID,
+		Kind:      "sync",
+		Message:   "Sync at exact injected server clock deadline",
+		Base:      member.DeliveryCommit,
+		CreatedAt: f.clock.now(),
+		ConfirmBy: f.clock.now().Add(120 * time.Second),
+	}
+	round1, err := p.DispatchAction(ctx, "clock-prep-1", member.TaskID, "prepare", api.DispatchCommand{Input: &syncIn1, CardRevision: member.Revision}, proof)
+	if err != nil {
+		t.Fatalf("prepare sync 1: %v", err)
+	}
+	f.clock.advance(120 * time.Second)
+	_, err = p.Move(ctx, "clock-accept-at-deadline", member.TaskID, api.Move{State: "working", Authorization: round1.Authorization}, &proof)
+	if e := apiError(t, err); e.Code != api.CodeBoardRejected || e.BoardCode != "board.dispatch_conflict" {
+		t.Fatalf("expected exact-deadline refusal at t+120s, got %+v", e)
+	}
+	if _, err := p.DispatchAction(ctx, "clock-end-1", member.TaskID, "end", api.DispatchCommand{
+		DispatchID: syncIn1.ID, Revision: round1.Revision, State: board.DispatchFailed, Reason: "expired at boundary",
+	}, proof); err != nil {
+		t.Fatal(err)
+	}
+
+	card2, err := p.Show(ctx, member.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrapIn := wrapUpRound(t, p, member, integ, "clock-wrap-1")
+	wrapRound, err := p.DispatchAction(ctx, "clock-prep-wrap", member.TaskID, "prepare", api.DispatchCommand{Input: &wrapIn, CardRevision: card2.Revision}, proof)
+	if err != nil {
+		t.Fatal(err)
+	}
+	card3, err := p.Show(ctx, member.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	staleExit := board.WrapUpExitEvidence{
+		Outcome: "stopped", CardRevision: card3.Revision, ObservedAt: f.clock.now().Add(-31 * time.Second),
+		Session: board.MetadataFrom(card3.Text, board.FieldSession), Window: board.MetadataFrom(card3.Text, board.FieldWindow),
+		Owner: board.MetadataFrom(card3.Text, board.FieldOwner), StartedAt: board.MetadataFrom(card3.Text, board.FieldStartedAt),
+	}
+	if _, err := p.DispatchAction(ctx, "clock-wrap-stale", member.TaskID, "authorize-wrap-up", api.DispatchCommand{
+		DispatchID: wrapIn.ID, Revision: wrapRound.Revision, Exit: &staleExit, Author: "coordinator", Reason: "stale",
+	}, proof); !api.IsCode(err, api.CodeBoardRejected) {
+		t.Fatalf("expected stale exit relative to server clock refused, got %v", err)
+	}
+	futureExit := staleExit
+	futureExit.ObservedAt = f.clock.now().Add(time.Second)
+	if _, err := p.DispatchAction(ctx, "clock-wrap-future", member.TaskID, "authorize-wrap-up", api.DispatchCommand{
+		DispatchID: wrapIn.ID, Revision: wrapRound.Revision, Exit: &futureExit, Author: "coordinator", Reason: "future",
+	}, proof); !api.IsCode(err, api.CodeBoardRejected) {
+		t.Fatalf("expected future exit relative to server clock refused, got %v", err)
+	}
+	freshExit := staleExit
+	freshExit.ObservedAt = f.clock.now()
+	granted, err := p.DispatchAction(ctx, "clock-wrap-fresh", member.TaskID, "authorize-wrap-up", api.DispatchCommand{
+		DispatchID: wrapIn.ID, Revision: wrapRound.Revision, Exit: &freshExit, Author: "coordinator", Reason: "fresh",
+	}, proof)
+	if err != nil || granted.WrapUpAuthority == nil {
+		t.Fatalf("expected fresh exit relative to server clock accepted: %+v %v", granted, err)
+	}
+	if !granted.WrapUpAuthority.ConfirmBy.Equal(f.clock.now().Add(120 * time.Second)) {
+		t.Fatalf("expected wrap-up authority ConfirmBy on server clock, got %v want %v", granted.WrapUpAuthority.ConfirmBy, f.clock.now().Add(120*time.Second))
+	}
+	f.clock.advance(119 * time.Second)
+	if _, err := p.Move(ctx, "clock-accept-before-deadline", member.TaskID, api.Move{State: "working", Authorization: granted.Authorization}, &proof); err != nil {
+		t.Fatalf("expected accept at t+119s before ConfirmBy to succeed: %v", err)
 	}
 }

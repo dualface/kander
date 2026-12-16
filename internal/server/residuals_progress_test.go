@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
@@ -229,7 +228,7 @@ func TestResidualWrapUpGrantNoneAndAppendHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	exit := board.WrapUpExitEvidence{
-		Outcome: "stopped", CardRevision: card.Revision, ObservedAt: time.Now().UTC(),
+		Outcome: "stopped", CardRevision: card.Revision, ObservedAt: f.clock.now(),
 		Session: board.MetadataFrom(card.Text, board.FieldSession), Window: board.MetadataFrom(card.Text, board.FieldWindow),
 		Owner: board.MetadataFrom(card.Text, board.FieldOwner), StartedAt: board.MetadataFrom(card.Text, board.FieldStartedAt),
 	}

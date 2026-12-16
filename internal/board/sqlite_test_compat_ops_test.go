@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/testassert"
 )
 
@@ -523,4 +524,42 @@ func boardPathOrPrefixExists(path string) bool {
 	}
 	_, err := os.Lstat(path)
 	return err == nil
+}
+
+func ExportSnapshot(dbPath string, states []string, includeMeta bool) (BoardExportSnapshot, error) {
+	return ExportSnapshotContext(context.Background(), dbPath, states, includeMeta)
+}
+
+func WriteExportSnapshot(targetDir string, snap BoardExportSnapshot) error {
+	absDir, err := filepath.Abs(targetDir)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(absDir, 0o700); err != nil {
+		return err
+	}
+	if fs.IsReparsePoint(absDir) {
+		return kanbanError("board.board_path_component_must_not_be_a_symlink_reparse", absDir)
+	}
+	for _, st := range States {
+		if err := fs.EnsurePrivateDirectory(absDir, filepath.Join(absDir, st), true); err != nil {
+			return err
+		}
+	}
+	for _, list := range [][]ExportFile{snap.TaskFiles, snap.SharedFiles, snap.MetaFiles} {
+		for _, f := range list {
+			dst := filepath.Join(absDir, filepath.FromSlash(f.Path))
+			if err := fs.EnsurePrivateDirectory(absDir, filepath.Dir(dst), true); err != nil {
+				return err
+			}
+			if err := fs.WriteBytesAtomicInherited(absDir, dst, f.Content, true); err != nil {
+				return err
+			}
+		}
+	}
+	manifestBytes, err := json.MarshalIndent(snap.Manifest, "", "  ")
+	if err != nil {
+		return err
+	}
+	return fs.WriteBytesAtomicInherited(absDir, filepath.Join(absDir, "export-manifest.json"), append(manifestBytes, '\n'), true)
 }

@@ -731,8 +731,8 @@ func TestSQLiteExportRetryIsolationAndSpecialFilenameVFS(t *testing.T) {
 	}
 
 	var hookCalls atomic.Int32
-	prevHook := afterBoardSnapshotCallbackHook
-	afterBoardSnapshotCallbackHook = func() {
+	prevHook := AfterBoardSnapshotCallbackHook
+	AfterBoardSnapshotCallbackHook = func() {
 		if hookCalls.Add(1) == 1 {
 			_ = store.Write(ctx, func(tx *Tx) error {
 				_, err := tx.MoveTask(taskID, "working", MoveOptions{Owner: "agent-retry"})
@@ -740,7 +740,7 @@ func TestSQLiteExportRetryIsolationAndSpecialFilenameVFS(t *testing.T) {
 			})
 		}
 	}
-	defer func() { afterBoardSnapshotCallbackHook = prevHook }()
+	defer func() { AfterBoardSnapshotCallbackHook = prevHook }()
 
 	exported, err := ExportSnapshot(dbPath, nil, true)
 	if err != nil {

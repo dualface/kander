@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 import argparse
+import contextlib
 import datetime
 import glob
 import json
 import os
 import pathlib
 import re
+import shutil
 import sqlite3
 import sys
+import tempfile
 
 DESCRIPTION = (
     "Collect read-only facts from the done cards of one or more Kander boards.\n\n"
@@ -235,17 +238,57 @@ def collect_project_dir(done, cutoff):
     return {"cards": cards, "runs": runs, "batches": batches, "dispositions": list(dispositions.values())}
 
 
-def open_sqlite_readonly(db_path):
-    uri = pathlib.Path(db_path).resolve().as_uri() + "?mode=ro"
+def sqlite_file_stamp(db_path):
+    stamps = []
+    for suffix in ("", "-wal", "-journal"):
+        p = db_path + suffix
+        try:
+            st = os.stat(p)
+            stamps.append((suffix, True, st.st_size, st.st_mtime_ns))
+        except FileNotFoundError:
+            stamps.append((suffix, False, 0, 0))
+    return tuple(stamps)
+
+
+@contextlib.contextmanager
+def open_sqlite_snapshot(db_path):
     if not os.path.exists(db_path + "-wal") and not os.path.exists(db_path + "-journal"):
-        uri += "&immutable=1"
-    return sqlite3.connect(uri, uri=True)
+        uri = pathlib.Path(db_path).resolve().as_uri() + "?mode=ro&immutable=1"
+        conn = sqlite3.connect(uri, uri=True)
+        try:
+            yield conn
+        finally:
+            conn.close()
+        return
+    with tempfile.TemporaryDirectory(prefix="kander-stats-snap-") as tmp_dir:
+        tmp_db = os.path.join(tmp_dir, "project.sqlite")
+        stable = False
+        for _ in range(6):
+            pre = sqlite_file_stamp(db_path)
+            for suffix in ("", "-wal", "-journal", "-shm"):
+                dst = tmp_db + suffix
+                if os.path.exists(dst):
+                    os.remove(dst)
+            shutil.copyfile(db_path, tmp_db)
+            for suffix in ("-wal", "-journal"):
+                src = db_path + suffix
+                if os.path.exists(src):
+                    shutil.copyfile(src, tmp_db + suffix)
+            if sqlite_file_stamp(db_path) == pre:
+                stable = True
+                break
+        if not stable:
+            raise RuntimeError("sqlite database changed continuously during snapshot copy: " + db_path)
+        conn = sqlite3.connect(tmp_db)
+        try:
+            yield conn
+        finally:
+            conn.close()
 
 
 def collect_project_sqlite(db_path, cutoff):
     cards, runs, batches, dispositions = {}, {}, {}, {}
-    conn = open_sqlite_readonly(db_path)
-    try:
+    with open_sqlite_snapshot(db_path) as conn:
         cur = conn.cursor()
         task_rows = cur.execute("SELECT task_id FROM tasks WHERE state = 'done' ORDER BY task_id").fetchall()
         for (task_id,) in task_rows:
@@ -259,8 +302,6 @@ def collect_project_sqlite(db_path, cutoff):
             h = parse_header_text(decode_text(spec_raw))
             record_card(cards, task_id, h, "reviews/plan.json" in docs)
             collect_card_reviews_docs(docs, runs, batches, dispositions)
-    finally:
-        conn.close()
     return {"cards": cards, "runs": runs, "batches": batches, "dispositions": list(dispositions.values())}
 
 

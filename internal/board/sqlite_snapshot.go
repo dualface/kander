@@ -36,7 +36,7 @@ var boardRollbackJournalMagic = [8]byte{0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63
 
 var (
 	beforeBoardOverlayWALOpenHook  func()
-	afterBoardSnapshotCallbackHook func()
+	AfterBoardSnapshotCallbackHook func()
 )
 
 func WithReadOnlySnapshot(dbPath string, fn func(*ReadTx) error) error {
@@ -116,8 +116,8 @@ func runCheckedReadOnlyDB(ctx context.Context, absDir, path string, pre boardDBS
 	fnErr := fn(tx)
 	_ = tx.Rollback()
 	closeErr := db.Close()
-	if afterBoardSnapshotCallbackHook != nil {
-		afterBoardSnapshotCallbackHook()
+	if AfterBoardSnapshotCallbackHook != nil {
+		AfterBoardSnapshotCallbackHook()
 	}
 	post, postErr := captureBoardDBStamp(absDir, path)
 	if postErr != nil {
