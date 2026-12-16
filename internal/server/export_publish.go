@@ -32,6 +32,55 @@ func isExportTempDirName(name string) bool {
 	return strings.HasPrefix(lower, ".kander-export-stage-") || strings.HasPrefix(lower, ".kander-export-backup-")
 }
 
+func isExportTxnTempName(name string) bool {
+	return strings.HasPrefix(strings.ToLower(name), exportTxnTempPrefix)
+}
+
+func verifyExportTxnTempFile(outDir *fs.PinnedDir, name, absOut string, prevManifest *board.ExportManifest, allowedManifestDigests map[string]bool) (bool, error) {
+	raw, err := outDir.ReadRegularFile(name)
+	if err != nil {
+		return false, mapPinnedStepError(filepath.Join(absOut, name), err)
+	}
+	suffix := strings.TrimPrefix(name, exportTxnTempPrefix)
+	var txn exportPublishTxn
+	if err := json.Unmarshal(raw, &txn); err != nil || txn.SchemaVersion != 1 {
+		return false, nil
+	}
+	if txn.StageDir != ".kander-export-stage-"+suffix {
+		return false, nil
+	}
+	if txn.BackupDir != "" && txn.BackupDir != ".kander-export-backup-"+suffix {
+		return false, nil
+	}
+	if err := validateExportManifest(txn.NewManifest, absOut); err != nil {
+		return false, nil
+	}
+	if txn.PrevManifest != nil {
+		if err := validateExportManifest(*txn.PrevManifest, absOut); err != nil {
+			return false, nil
+		}
+		if !allowedManifestDigests[txn.PrevManifest.Digest] {
+			return false, nil
+		}
+	} else if prevManifest != nil {
+		return false, nil
+	}
+	for rel, h := range txn.PrevFiles {
+		if !validExportManifestPath(rel) || len(h) != 64 {
+			return false, nil
+		}
+		if _, err := hex.DecodeString(h); err != nil || h != strings.ToLower(h) {
+			return false, nil
+		}
+	}
+	for _, st := range txn.StaleTemps {
+		if !validExportTempName(st, ".kander-export-stage-") && !validExportTempName(st, ".kander-export-backup-") {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 func validExportTempName(name, prefix string) bool {
 	if !strings.HasPrefix(name, prefix) {
 		return false
@@ -165,6 +214,7 @@ func inspectExistingExportDir(outDir *fs.PinnedDir, absOut string, overwrite boo
 		dirIDs:        map[string]fs.Identity{"": outDir.Identity()},
 		verifiedFiles: map[string]string{},
 		staleTemps:    map[string]bool{},
+		staleTxnTmps:  map[string]bool{},
 	}
 	if err := walkPinnedTreeNoFollow(outDir, "", &plan); err != nil {
 		return existingExportPlan{}, err
@@ -265,6 +315,19 @@ func inspectExistingExportDir(outDir *fs.PinnedDir, absOut string, overwrite boo
 		manifestVerified = true
 	}
 
+	for rel := range plan.files {
+		if strings.Contains(rel, "/") || !validExportTempName(rel, exportTxnTempPrefix) {
+			continue
+		}
+		ok, err := verifyExportTxnTempFile(outDir, rel, absOut, plan.prevManifest, allowedManifestDigests)
+		if err != nil {
+			return existingExportPlan{}, err
+		}
+		if ok {
+			plan.staleTxnTmps[rel] = true
+		}
+	}
+
 	if plan.files["export-manifest.json"] && manifestVerified {
 		raw, err := outDir.ReadRegularFile("export-manifest.json")
 		if err != nil {
@@ -334,14 +397,14 @@ func inspectExistingExportDir(outDir *fs.PinnedDir, absOut string, overwrite boo
 	}
 
 	for rel := range plan.files {
-		if pathInsideAnyDir(rel, plan.staleTemps) {
+		if pathInsideAnyDir(rel, plan.staleTemps) || plan.staleTxnTmps[rel] {
 			continue
 		}
 		if _, verified := plan.verifiedFiles[rel]; verified {
 			continue
 		}
 		top, _, _ := strings.Cut(rel, "/")
-		if isRecognizedExportEntry(top) || isExportTempDirName(top) || newPathsLower[strings.ToLower(rel)] {
+		if isRecognizedExportEntry(top) || isExportTempDirName(top) || isExportTxnTempName(top) || newPathsLower[strings.ToLower(rel)] {
 			return existingExportPlan{}, &api.Error{Code: api.CodeInvalidRequest, Message: fmt.Sprintf("refusing --overwrite on %s: unverified file %q inside export path", absOut, rel)}
 		}
 	}
@@ -353,7 +416,7 @@ func inspectExistingExportDir(outDir *fs.PinnedDir, absOut string, overwrite boo
 			continue
 		}
 		top, _, _ := strings.Cut(rel, "/")
-		if isRecognizedExportEntry(top) || isExportTempDirName(top) || newPathsLower[strings.ToLower(rel)] {
+		if isRecognizedExportEntry(top) || isExportTempDirName(top) || isExportTxnTempName(top) || newPathsLower[strings.ToLower(rel)] {
 			return existingExportPlan{}, &api.Error{Code: api.CodeInvalidRequest, Message: fmt.Sprintf("refusing --overwrite on %s: unverified directory %q inside export path", absOut, rel)}
 		}
 	}
@@ -585,6 +648,7 @@ func publishNewExportTarget(target *exportTarget, manifest board.ExportManifest,
 		dirIDs:        map[string]fs.Identity{"": outDir.Identity()},
 		verifiedFiles: map[string]string{},
 		staleTemps:    map[string]bool{},
+		staleTxnTmps:  map[string]bool{},
 	}
 	pubErr := publishIntoPinnedDir(outDir, target.absOut, manifest, files, emptyPlan)
 	_ = outDir.Close()
@@ -630,9 +694,14 @@ func publishIntoPinnedDir(outDir *fs.PinnedDir, absOut string, manifest board.Ex
 	if err != nil {
 		return err
 	}
-	txnTmp := ".kander-export-txn-tmp-" + tok
+	txnTmp := exportTxnTempPrefix + tok
 	if err := outDir.WritePrivateFileExclusive(txnTmp, append(txnBytes, '\n')); err != nil {
 		return err
+	}
+	if afterExportWriteTxnTempHook != nil {
+		if crashErr := afterExportWriteTxnTempHook(absOut, txnTmp); crashErr != nil {
+			return crashErr
+		}
 	}
 	if err := outDir.ReplaceRegularFile(txnTmp, outDir, exportTxnFile); err != nil {
 		_, _ = outDir.RemoveRegularFileIfExists(txnTmp)
@@ -660,7 +729,9 @@ func publishIntoPinnedDir(outDir *fs.PinnedDir, absOut string, manifest board.Ex
 	defer func() {
 		closeStage()
 		if removeStage {
-			_ = outDir.RemovePrivateTreeIfExists(stageName)
+			if remErr := outDir.RemovePrivateTreeIfExists(stageName); remErr != nil {
+				removeTxn = false
+			}
 		}
 	}()
 	if err := writeFilesIntoPinnedStage(stageDir, absOut, files); err != nil {
@@ -685,7 +756,9 @@ func publishIntoPinnedDir(outDir *fs.PinnedDir, absOut string, manifest board.Ex
 	defer func() {
 		closeBackup()
 		if removeBackup {
-			_ = outDir.RemovePrivateTreeIfExists(backupName)
+			if remErr := outDir.RemovePrivateTreeIfExists(backupName); remErr != nil {
+				removeTxn = false
+			}
 		}
 	}()
 
@@ -866,20 +939,31 @@ func publishIntoPinnedDir(outDir *fs.PinnedDir, absOut string, manifest board.Ex
 	closeBackup()
 	closeStage()
 
+	removeTxn = false
+	removeBackup = false
+	removeStage = false
+
 	if err := outDir.RemovePrivateTreeIfExists(backupName); err != nil {
 		return err
 	}
-	removeBackup = false
 	if err := outDir.RemovePrivateTreeIfExists(stageName); err != nil {
 		return err
 	}
-	removeStage = false
-	for stale := range plan.staleTemps {
+	for _, stale := range staleList {
 		if err := outDir.RemovePrivateTreeIfExists(stale); err != nil {
 			return err
 		}
 	}
-	removeTxn = false
+	var staleTxnList []string
+	for staleTxn := range plan.staleTxnTmps {
+		staleTxnList = append(staleTxnList, staleTxn)
+	}
+	slices.Sort(staleTxnList)
+	for _, staleTxn := range staleTxnList {
+		if _, err := outDir.RemoveRegularFileIfExists(staleTxn); err != nil {
+			return err
+		}
+	}
 	_, err = outDir.RemoveRegularFileIfExists(exportTxnFile)
 	return err
 }

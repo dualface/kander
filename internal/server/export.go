@@ -19,9 +19,13 @@ import (
 	"github.com/dualface/kander/v2/internal/fs"
 )
 
-const exportTxnFile = ".kander-export-txn.json"
+const (
+	exportTxnFile       = ".kander-export-txn.json"
+	exportTxnTempPrefix = ".kander-export-txn-tmp-"
+)
 
 var (
+	afterExportWriteTxnTempHook func(outDir, name string) error
 	afterExportStageFileHook    func(outDir, rel string) error
 	beforeExportInstallFileHook func(outDir, rel string)
 	afterExportInstallFileHook  func(outDir, rel string) error
@@ -151,6 +155,7 @@ type existingExportPlan struct {
 	verifiedFiles  map[string]string
 	prevManifest   *board.ExportManifest
 	staleTemps     map[string]bool
+	staleTxnTmps   map[string]bool
 	staleEmptyDirs []string
 	hadTxn         bool
 }

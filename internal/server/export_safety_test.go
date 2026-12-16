@@ -438,3 +438,152 @@ func TestExportProjectTraverseOnlySourceDataAncestor(t *testing.T) {
 	_, err = ExportProject(t.Context(), ExportOptions{DataDir: dataDir, Project: proj.Name, Out: filepath.Join(dataDir, "nested"), Overwrite: true})
 	testassert.Err(t, err, "overlap inside data dir must still be refused under 0111 ancestor")
 }
+
+func TestExportProjectPostPublishCleanupFailureRecoversOnRetry(t *testing.T) {
+	if runtime.GOOS != "windows" && os.Geteuid() == 0 {
+		t.Skip("non-root POSIX permission block test")
+	}
+	dataDir, srv, _, proj, _, _ := seedExportServer(t)
+	defer func() { _ = srv.Close() }()
+
+	outDir := filepath.Join(realTempDir(t), "cleanup-fail-retry")
+	_, err := ExportProject(t.Context(), ExportOptions{DataDir: dataDir, Project: proj.Name, Out: outDir})
+	testassert.NoErr(t, err)
+
+	var blockedPath string
+	var lockedFile *os.File
+	var hooked atomic.Bool
+	prevHook := afterExportInstallFileHook
+	afterExportInstallFileHook = func(dir, rel string) error {
+		if dir == outDir && rel == "export-manifest.json" && hooked.CompareAndSwap(false, true) {
+			entries, readErr := os.ReadDir(outDir)
+			if readErr != nil {
+				return readErr
+			}
+			for _, e := range entries {
+				if strings.HasPrefix(e.Name(), ".kander-export-backup-") {
+					backupPath := filepath.Join(outDir, e.Name())
+					if runtime.GOOS == "windows" {
+						f, openErr := os.Open(filepath.Join(backupPath, "export-manifest.json"))
+						if openErr != nil {
+							return openErr
+						}
+						lockedFile = f
+						blockedPath = backupPath
+					} else {
+						todoDir := filepath.Join(backupPath, "todo")
+						if chmodErr := os.Chmod(todoDir, 0o500); chmodErr != nil {
+							return chmodErr
+						}
+						blockedPath = todoDir
+					}
+					break
+				}
+			}
+		}
+		return nil
+	}
+	t.Cleanup(func() {
+		if lockedFile != nil {
+			_ = lockedFile.Close()
+		}
+		if runtime.GOOS != "windows" && blockedPath != "" {
+			_ = os.Chmod(blockedPath, 0o700)
+		}
+	})
+	_, err = ExportProject(t.Context(), ExportOptions{DataDir: dataDir, Project: proj.Name, Out: outDir, Overwrite: true})
+	afterExportInstallFileHook = prevHook
+	testassert.Err(t, err, "blocked backup cleanup must report an error")
+	testassert.True(t, hooked.Load())
+	testassert.True(t, blockedPath != "", "backup directory must have been located and blocked")
+
+	txnBytes, err := os.ReadFile(filepath.Join(outDir, exportTxnFile))
+	testassert.NoErr(t, err, "publish journal must be retained when post-publish cleanup fails")
+	var txn exportPublishTxn
+	testassert.NoErr(t, json.Unmarshal(txnBytes, &txn))
+	testassert.True(t, txn.BackupDir != "", "backup dir must remain recorded in journal")
+	_, err = os.Stat(filepath.Join(outDir, txn.BackupDir))
+	testassert.NoErr(t, err, "blocked backup dir must still exist before retry")
+
+	if lockedFile != nil {
+		testassert.NoErr(t, lockedFile.Close())
+		lockedFile = nil
+	} else {
+		testassert.NoErr(t, os.Chmod(blockedPath, 0o700))
+		blockedPath = ""
+	}
+
+	res, err := ExportProject(t.Context(), ExportOptions{DataDir: dataDir, Project: proj.Name, Out: outDir, Overwrite: true})
+	testassert.NoErr(t, err)
+	testassert.Eq(t, res.TaskCount, 2)
+	entries, err := os.ReadDir(outDir)
+	testassert.NoErr(t, err)
+	for _, e := range entries {
+		testassert.False(t, strings.HasPrefix(e.Name(), ".kander-export-"), "leftover %q after cleanup recovery", e.Name())
+	}
+	recomputed, fileCount := recomputeExportDigest(t, outDir)
+	testassert.Eq(t, recomputed, res.Digest)
+	testassert.Eq(t, fileCount, res.FileCount)
+}
+
+func TestExportProjectInterruptedTxnTempFileRecoveredAndUserFilePreserved(t *testing.T) {
+	dataDir, srv, _, proj, _, t2ID := seedExportServer(t)
+	defer func() { _ = srv.Close() }()
+
+	outDir := filepath.Join(realTempDir(t), "interrupted-txn-tmp")
+	_, err := ExportProject(t.Context(), ExportOptions{DataDir: dataDir, Project: proj.Name, Out: outDir})
+	testassert.NoErr(t, err)
+
+	userNotePath := filepath.Join(outDir, "notes.md")
+	testassert.NoErr(t, os.WriteFile(userNotePath, []byte("keep user note\n"), 0o600))
+	origCard, err := os.ReadFile(filepath.Join(outDir, "todo", t2ID, "spec.md"))
+	testassert.NoErr(t, err)
+
+	var leftTxnTmp string
+	var crashed atomic.Bool
+	prevHook := afterExportWriteTxnTempHook
+	afterExportWriteTxnTempHook = func(dir, name string) error {
+		if dir == outDir && crashed.CompareAndSwap(false, true) {
+			leftTxnTmp = name
+			return fmt.Errorf("simulated crash before renaming %s", name)
+		}
+		return nil
+	}
+	_, err = ExportProject(t.Context(), ExportOptions{DataDir: dataDir, Project: proj.Name, Out: outDir, Overwrite: true})
+	afterExportWriteTxnTempHook = prevHook
+	testassert.Err(t, err)
+	testassert.True(t, crashed.Load())
+	testassert.True(t, strings.HasPrefix(leftTxnTmp, exportTxnTempPrefix))
+	_, err = os.Stat(filepath.Join(outDir, leftTxnTmp))
+	testassert.NoErr(t, err, "interrupted txn temp file must exist")
+	_, err = os.Stat(filepath.Join(outDir, exportTxnFile))
+	testassert.True(t, os.IsNotExist(err), "active publish journal must not exist yet")
+
+	unverifiedTmp := filepath.Join(outDir, exportTxnTempPrefix+"0123456789abcdef")
+	testassert.NoErr(t, os.WriteFile(unverifiedTmp, []byte("user-owned content\n"), 0o600))
+	_, err = ExportProject(t.Context(), ExportOptions{DataDir: dataDir, Project: proj.Name, Out: outDir, Overwrite: true})
+	testassert.Err(t, err, "unverified txn-tmp-like user file must be refused and preserved")
+	kept, err := os.ReadFile(unverifiedTmp)
+	testassert.NoErr(t, err)
+	testassert.Eq(t, string(kept), "user-owned content\n")
+	testassert.NoErr(t, os.Remove(unverifiedTmp))
+
+	res, err := ExportProject(t.Context(), ExportOptions{DataDir: dataDir, Project: proj.Name, Out: outDir, Overwrite: true})
+	testassert.NoErr(t, err)
+	testassert.Eq(t, res.TaskCount, 2)
+	entries, err := os.ReadDir(outDir)
+	testassert.NoErr(t, err)
+	for _, e := range entries {
+		testassert.False(t, strings.HasPrefix(e.Name(), ".kander-export-"), "leftover %q after txn-tmp recovery", e.Name())
+	}
+	gotNote, err := os.ReadFile(userNotePath)
+	testassert.NoErr(t, err)
+	testassert.Eq(t, string(gotNote), "keep user note\n")
+	testassert.NoErr(t, os.Remove(userNotePath))
+	gotCard, err := os.ReadFile(filepath.Join(outDir, "todo", t2ID, "spec.md"))
+	testassert.NoErr(t, err)
+	testassert.Eq(t, string(gotCard), string(origCard))
+	recomputed, fileCount := recomputeExportDigest(t, outDir)
+	testassert.Eq(t, recomputed, res.Digest)
+	testassert.Eq(t, fileCount, res.FileCount)
+}
