@@ -9,13 +9,6 @@ import (
 	"github.com/dualface/kander/v2/internal/statemachine/serverreceipt"
 )
 
-// The idempotency receipt lifecycle, liveness slot overwrite boundary,
-// confirmation publication replay gate, and observation input checks are
-// decided by the generated kernel in internal/statemachine/serverreceipt
-// (formal/KanderFormal/Machines/ServerReceipt.lean). This file projects
-// persisted receipt slots and request inputs into kernel states and runs
-// staged kernel events. See docs/formal-verification.md.
-
 var receiptKernelParams = serverreceipt.Params{MaxOps: 4}
 
 func receiptSlotMode(at receiptAt) serverreceipt.SlotMode {
@@ -26,46 +19,25 @@ func receiptSlotMode(at receiptAt) serverreceipt.SlotMode {
 }
 
 func receiptSlotStatus(found bool, status string) serverreceipt.SlotStatus {
-	if !found {
-		return serverreceipt.SlotStatusNone
-	}
-	if status == receiptDone {
+	if found && status == receiptDone {
 		return serverreceipt.SlotStatusDone
 	}
-	return serverreceipt.SlotStatusPending
-}
-
-func receiptLegacyStatus(found bool, status string) serverreceipt.LegacyStatus {
-	if !found {
-		return serverreceipt.LegacyStatusLegacyNone
-	}
-	if status == receiptDone {
-		return serverreceipt.LegacyStatusLegacyDone
-	}
-	return serverreceipt.LegacyStatusLegacyPending
+	return serverreceipt.SlotStatusNone
 }
 
 func isConfirm200Receipt(r receipt) bool {
 	return strings.HasPrefix(r.Operation, confirmOperation) && r.HTTP == http.StatusOK
 }
 
-// projectReceiptSlot projects the persisted slot receipt into a serverreceipt
-// kernel state at PhaseIdle before Lookup runs.
 func projectReceiptSlot(mode serverreceipt.SlotMode, found bool, r receipt, key, operation, digest string) serverreceipt.State {
 	s := serverreceipt.Initial(receiptKernelParams)
-	if !found {
+	if !found || r.Status != receiptDone {
 		return s
 	}
 	s.SlotMode = mode
 	s.SlotStatus = receiptSlotStatus(true, r.Status)
 	s.SlotKeyMatch = r.Key == key
 	s.SlotOpDigestMatch = r.Operation == operation && r.Digest == digest
-	s.SlotSchemaCurrent = r.Schema == receiptSchema
-	s.SlotIsNew = r.Operation == "new"
-	s.SlotIsConfirm200 = isConfirm200Receipt(r)
-	if s.SlotStatus == serverreceipt.SlotStatusDone {
-		s.ConfirmPublished = true
-	}
 	return s
 }
 

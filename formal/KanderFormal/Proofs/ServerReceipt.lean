@@ -1,711 +1,556 @@
-import KanderFormal.Proofs.ServerReceiptStepsA
-import KanderFormal.Proofs.ServerReceiptStepsB
+import KanderFormal.Obligations
+import KanderFormal.Proofs.Scalar
+import KanderFormal.Machines.ServerReceipt
 
-/-! Safety invariant, `SafetyCert`, and core safety theorems for
-`Machines.ServerReceipt` (E6).
-
-Trusted computing base (TCB) assumptions outside these theorems:
-1. The Lean 4 kernel and the three standard axioms (`propext`, `Classical.choice`,
-   `Quot.sound`).
-2. The unverified Go/vector emitters in `formal/KanderFormal/Gen/`, compensated
-   by differential vector replay (`depth >= 4`) and source SHA-256 checks in
-   `scripts/formal-check.sh`.
-3. Single-project mutex serialization (`p.lockBoard`), atomic JSON replacement
-   (`writeJSON`), SHA-256 collision resistance for receipt keys/scopes/digests,
-   and accurate shell callbacks (`RequireNoPendingFor`, `applied`,
-   `requirePublishedConfirmation`). -/
 namespace KanderFormal.Proofs.ServerReceipt
 
 open KanderFormal KanderFormal.Machines.ServerReceipt KanderFormal.Proofs.Scalar
 
-/-! ## Inductive safety invariant and `SafetyCert` -/
+abbrev M := serverReceiptMachine
+
+theorem wellTyped : M.wellTyped = true := by decide
+
+structure RS where
+  slotMode : Nat
+  slotStatus : Nat
+  slotKeyMatch : Bool
+  slotOpDigestMatch : Bool
+  slotOverwritten : Bool
+  phase : Nat
+  lastAction : Nat
+  otherScopeWrites : Nat
+  domainCommitted : Bool
+  commitCount : Nat
+  postCommitRuns : Nat
+  deriving DecidableEq, Repr
+
+def enc (x : RS) : State := [
+  ("slotMode", enumV x.slotMode),
+  ("slotStatus", enumV x.slotStatus),
+  ("slotKeyMatch", boolV x.slotKeyMatch),
+  ("slotOpDigestMatch", boolV x.slotOpDigestMatch),
+  ("slotOverwritten", boolV x.slotOverwritten),
+  ("phase", enumV x.phase),
+  ("lastAction", enumV x.lastAction),
+  ("otherScopeWrites", natV x.otherScopeWrites),
+  ("domainCommitted", boolV x.domainCommitted),
+  ("commitCount", natV x.commitCount),
+  ("postCommitRuns", natV x.postCommitRuns)
+]
+
+def initRS : RS where
+  slotMode := 0
+  slotStatus := 0
+  slotKeyMatch := false
+  slotOpDigestMatch := false
+  slotOverwritten := false
+  phase := 0
+  lastAction := 0
+  otherScopeWrites := 0
+  domainCommitted := false
+  commitCount := 0
+  postCommitRuns := 0
+
+theorem initial_eq_enc (p : Params) : initial M p = enc initRS := rfl
+
+theorem enc_inj {x y : RS} (h : enc x = enc y) : x = y := by
+  cases x; cases y
+  simp [enc, enumV, boolV, natV] at h
+  obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ := h
+  rfl
+
+structure Bounds (p : Params) (x : RS) : Prop where
+  mode : x.slotMode < 2
+  status : x.slotStatus < 2
+  phase : x.phase < 3
+  act : x.lastAction < 9
+  other : x.otherScopeWrites ≤ p "maxOps"
+  commits : x.commitCount ≤ p "maxOps"
+  postRuns : x.postCommitRuns ≤ p "maxOps"
+
+theorem shape {p : Params} {s : State} (h : M.StateConforms p s) :
+    ∃ x, s = enc x ∧ Bounds p x := by
+  obtain ⟨hn, hc⟩ := h
+  match s, hn with
+  | [(_, v1), (_, v2), (_, v3), (_, v4), (_, v5), (_, v6), (_, v7), (_, v8),
+     (_, v9), (_, v10), (_, v11)], hn =>
+    simp [M, serverReceiptMachine] at hn
+    obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ := hn
+    obtain ⟨t1, ht1, c1⟩ := hc "slotMode" v1 (by simp [lookup])
+    obtain ⟨t2, ht2, c2⟩ := hc "slotStatus" v2 (by simp [lookup])
+    obtain ⟨t3, ht3, c3⟩ := hc "slotKeyMatch" v3 (by simp [lookup])
+    obtain ⟨t4, ht4, c4⟩ := hc "slotOpDigestMatch" v4 (by simp [lookup])
+    obtain ⟨t5, ht5, c5⟩ := hc "slotOverwritten" v5 (by simp [lookup])
+    obtain ⟨t6, ht6, c6⟩ := hc "phase" v6 (by simp [lookup])
+    obtain ⟨t7, ht7, c7⟩ := hc "lastAction" v7 (by simp [lookup])
+    obtain ⟨t8, ht8, c8⟩ := hc "otherScopeWrites" v8 (by simp [lookup])
+    obtain ⟨t9, ht9, c9⟩ := hc "domainCommitted" v9 (by simp [lookup])
+    obtain ⟨t10, ht10, c10⟩ := hc "commitCount" v10 (by simp [lookup])
+    obtain ⟨t11, ht11, c11⟩ := hc "postCommitRuns" v11 (by simp [lookup])
+    cases (rfl : M.fieldTy "slotMode" = some (.scalar (.enum "slotMode"))).symm.trans ht1
+    cases (rfl : M.fieldTy "slotStatus" = some (.scalar (.enum "slotStatus"))).symm.trans ht2
+    cases (rfl : M.fieldTy "slotKeyMatch" = some (.scalar .bool)).symm.trans ht3
+    cases (rfl : M.fieldTy "slotOpDigestMatch" = some (.scalar .bool)).symm.trans ht4
+    cases (rfl : M.fieldTy "slotOverwritten" = some (.scalar .bool)).symm.trans ht5
+    cases (rfl : M.fieldTy "phase" = some (.scalar (.enum "phase"))).symm.trans ht6
+    cases (rfl : M.fieldTy "lastAction" = some (.scalar (.enum "action"))).symm.trans ht7
+    cases (rfl : M.fieldTy "otherScopeWrites" = some (.scalar (.nat "maxOps"))).symm.trans ht8
+    cases (rfl : M.fieldTy "domainCommitted" = some (.scalar .bool)).symm.trans ht9
+    cases (rfl : M.fieldTy "commitCount" = some (.scalar (.nat "maxOps"))).symm.trans ht10
+    cases (rfl : M.fieldTy "postCommitRuns" = some (.scalar (.nat "maxOps"))).symm.trans ht11
+    obtain ⟨m1, rfl, hm1⟩ := conforms_enum (rfl : M.enumSize "slotMode" = some 2) c1
+    obtain ⟨m2, rfl, hm2⟩ := conforms_enum (rfl : M.enumSize "slotStatus" = some 2) c2
+    obtain ⟨b3, rfl⟩ := conforms_bool c3
+    obtain ⟨b4, rfl⟩ := conforms_bool c4
+    obtain ⟨b5, rfl⟩ := conforms_bool c5
+    obtain ⟨m6, rfl, hm6⟩ := conforms_enum (rfl : M.enumSize "phase" = some 3) c6
+    obtain ⟨m7, rfl, hm7⟩ := conforms_enum (rfl : M.enumSize "action" = some 9) c7
+    obtain ⟨n8, rfl, hn8⟩ := conforms_nat c8
+    obtain ⟨b9, rfl⟩ := conforms_bool c9
+    obtain ⟨n10, rfl, hn10⟩ := conforms_nat c10
+    obtain ⟨n11, rfl, hn11⟩ := conforms_nat c11
+    exact ⟨⟨m1, m2, b3, b4, b5, m6, m7, n8, b9, n10, n11⟩, rfl, ⟨hm1, hm2, hm6, hm7, hn8, hn10, hn11⟩⟩
+
+private theorem eval_ite_b {env : Env} {c t e : Expr} {b b1 b2 : Bool}
+    (hc : eval env c = some (boolV b)) (ht : eval env t = some (boolV b1)) (he : eval env e = some (boolV b2)) :
+    eval env (.ite c t e) = some (boolV (if b then b1 else b2)) := by
+  simp only [eval, hc, boolV, Option.bind_some]; cases b <;> simpa [boolV] using (by first | exact ht | exact he)
+
+private theorem eval_ite_e {env : Env} {c t e : Expr} {b : Bool} {i1 i2 : Nat}
+    (hc : eval env c = some (boolV b)) (ht : eval env t = some (enumV i1)) (he : eval env e = some (enumV i2)) :
+    eval env (.ite c t e) = some (enumV (if b then i1 else i2)) := by
+  simp only [eval, hc, boolV, Option.bind_some]; cases b <;> simpa [enumV] using (by first | exact ht | exact he)
+
+private theorem eval_ite_n {env : Env} {c t e : Expr} {b : Bool} {n1 n2 : Nat}
+    (hc : eval env c = some (boolV b)) (ht : eval env t = some (natV n1)) (he : eval env e = some (natV n2)) :
+    eval env (.ite c t e) = some (natV (if b then n1 else n2)) := by
+  simp only [eval, hc, boolV, Option.bind_some]; cases b <;> simpa [natV] using (by first | exact ht | exact he)
+
+private theorem eval_and_b {env : Env} {x y : Expr} {a b : Bool}
+    (hx : eval env x = some (boolV a)) (hy : eval env y = some (boolV b)) :
+    eval env (andE x y) = some (boolV (a && b)) := by
+  simp [andE, eval, hx, hy, boolAnd, boolV]
+
+private theorem eval_or_b {env : Env} {x y : Expr} {a b : Bool}
+    (hx : eval env x = some (boolV a)) (hy : eval env y = some (boolV b)) :
+    eval env (orE x y) = some (boolV (a || b)) := by
+  simp [orE, eval, hx, hy, boolOr, boolV]
+
+private theorem eval_not_b {env : Env} {x : Expr} {a : Bool}
+    (hx : eval env x = some (boolV a)) :
+    eval env (notE x) = some (boolV (!a)) := by
+  simp [notE, eval, hx, boolNot, boolV]
+
+private theorem eval_eq_e {env : Env} {x y : Expr} {i j : Nat}
+    (hx : eval env x = some (enumV i)) (hy : eval env y = some (enumV j)) :
+    eval env (.cmp .eq x y) = some (boolV (i == j)) := by
+  simp only [eval, hx, hy, evalCmp, enumV, Option.bind_some]
+  by_cases h : i = j
+  · subst h; simp
+  · simp [h, beq_eq_false_iff_ne.mpr h]
+
+private theorem eval_add_n {env : Env} {x y : Expr} {i j : Nat}
+    (hx : eval env x = some (natV i)) (hy : eval env y = some (natV j)) :
+    eval env (.add x y) = some (natV (i + j)) := by
+  simp [eval, hx, hy, natAdd, natV]
+
+private theorem cond_lt {c : Bool} {a b k : Nat} (ha : a < k) (hb : b < k) :
+    (if c then a else b) < k := by cases c <;> assumption
+
+def slotHitFn (x : RS) (mode : Nat) (slotKeyMatch : Bool) : Bool :=
+  (x.slotStatus == 1) && ((mode == 0) || slotKeyMatch)
+
+def nextLookup (x : RS) (mode : Nat) (keyValid slotKeyMatch opDigestMatch : Bool) : RS :=
+  let sh := slotHitFn x mode slotKeyMatch
+  { x with
+    slotMode := if keyValid then mode else x.slotMode
+    slotKeyMatch := if !keyValid then x.slotKeyMatch else sh
+    slotOpDigestMatch := if !keyValid then x.slotOpDigestMatch else if sh then opDigestMatch else x.slotOpDigestMatch
+    phase := if !keyValid then 0 else if sh then 0 else 1
+    lastAction := if !keyValid then 1 else if sh then (if opDigestMatch then 4 else 2) else 5 }
+
+def nextGateCheck (x : RS) (checkOk : Bool) : RS :=
+  let tk := checkOk && (x.slotMode == 1) && (x.slotStatus == 1)
+  { x with
+    slotOverwritten := if tk then true else x.slotOverwritten
+    slotStatus := if tk then 0 else x.slotStatus
+    slotKeyMatch := if checkOk then true else x.slotKeyMatch
+    slotOpDigestMatch := if checkOk then true else x.slotOpDigestMatch
+    domainCommitted := if tk then false else x.domainCommitted
+    commitCount := if tk then 0 else x.commitCount
+    postCommitRuns := if tk then 0 else if checkOk && x.domainCommitted then x.postCommitRuns + 1 else x.postCommitRuns
+    phase := if checkOk then 2 else 0
+    lastAction := if checkOk then 6 else 3 }
+
+def nextFinish (x : RS) (committedDone committedMatch : Bool) (outKind : Nat) : RS :=
+  let willOk := (!committedDone && (outKind == 0)) || (committedDone && committedMatch)
+  { x with
+    phase := 0
+    lastAction := if committedDone then (if committedMatch then 4 else 2) else if outKind == 2 then 7 else 8
+    slotStatus := if committedDone then 1 else if outKind == 2 then x.slotStatus else 1
+    slotOpDigestMatch := if committedDone then committedMatch else x.slotOpDigestMatch
+    domainCommitted := if willOk then true else x.domainCommitted
+    commitCount := if willOk && !x.domainCommitted then x.commitCount + 1 else x.commitCount }
+
+private theorem findEvent_lookup : M.findEvent "lookup" = some lookupEvent := rfl
+private theorem findEvent_gateCheck : M.findEvent "gateCheck" = some gateCheckEvent := rfl
+private theorem findEvent_otherScopeWrite : M.findEvent "otherScopeWrite" = some otherScopeWriteEvent := rfl
+private theorem findEvent_finish : M.findEvent "finish" = some finishEvent := rfl
+private theorem findEvent_checkObservation : M.findEvent "checkObservation" = some checkObservationEvent := rfl
+
+private theorem enumSize_slotMode : M.enumSize "slotMode" = some 2 := rfl
+private theorem enumSize_slotStatus : M.enumSize "slotStatus" = some 2 := rfl
+private theorem enumSize_phase : M.enumSize "phase" = some 3 := rfl
+private theorem enumSize_outKind : M.enumSize "outKind" = some 3 := rfl
+private theorem enumSize_action : M.enumSize "action" = some 9 := rfl
+
+private theorem fieldTy_slotMode : M.fieldTy "slotMode" = some (.scalar (.enum "slotMode")) := rfl
+private theorem fieldTy_slotStatus : M.fieldTy "slotStatus" = some (.scalar (.enum "slotStatus")) := rfl
+private theorem fieldTy_slotKeyMatch : M.fieldTy "slotKeyMatch" = some (.scalar .bool) := rfl
+private theorem fieldTy_slotOpDigestMatch : M.fieldTy "slotOpDigestMatch" = some (.scalar .bool) := rfl
+private theorem fieldTy_slotOverwritten : M.fieldTy "slotOverwritten" = some (.scalar .bool) := rfl
+private theorem fieldTy_phase : M.fieldTy "phase" = some (.scalar (.enum "phase")) := rfl
+private theorem fieldTy_lastAction : M.fieldTy "lastAction" = some (.scalar (.enum "action")) := rfl
+private theorem fieldTy_otherScopeWrites : M.fieldTy "otherScopeWrites" = some (.scalar (.nat "maxOps")) := rfl
+private theorem fieldTy_domainCommitted : M.fieldTy "domainCommitted" = some (.scalar .bool) := rfl
+private theorem fieldTy_commitCount : M.fieldTy "commitCount" = some (.scalar (.nat "maxOps")) := rfl
+private theorem fieldTy_postCommitRuns : M.fieldTy "postCommitRuns" = some (.scalar (.nat "maxOps")) := rfl
+
+theorem step_lookup (p : Params) (x : RS) (hb : Bounds p x) (mode : Nat) (kv skm odm : Bool) :
+    step M p (enc x) ⟨"lookup", [enumV mode, boolV kv, boolV skm, boolV odm]⟩ =
+    if mode < 2 ∧ x.phase = 0 ∧ ((x.slotStatus = 0 ∧ x.slotOverwritten = false) ∨ x.slotMode = mode) then
+      some (enc (nextLookup x mode kv skm odm))
+    else none := by
+  let args : List (String × Val) := [("mode", enumV mode), ("keyValid", boolV kv), ("slotKeyMatch", boolV skm), ("opDigestMatch", boolV odm)]
+  let env : Env := ⟨M, p, enc x, args, []⟩
+  by_cases hmode : mode < 2
+  · have hbind : bindArgs M p lookupEvent.args [enumV mode, boolV kv, boolV skm, boolV odm] = some args := by
+      simp [lookupEvent, bindArgs, flag, Ty.conforms, STy.conforms, enumSize_slotMode, enumV, boolV, hmode, args]
+    have hg : eval env lookupEvent.guard = some (boolV ((x.phase == 0) && (((x.slotStatus == 0) && !x.slotOverwritten) || (x.slotMode == mode)))) :=
+      eval_and_b (eval_eq_e (by rfl) (by rfl)) (eval_or_b (eval_and_b (eval_eq_e (by rfl) (by rfl)) (eval_not_b (by rfl))) (eval_eq_e (by rfl) (by rfl)))
+    have hsh : eval env slotHitExpr = some (boolV (slotHitFn x mode skm)) :=
+      eval_and_b (eval_eq_e (by rfl) (by rfl)) (eval_or_b (eval_eq_e (by rfl) (by rfl)) (by rfl))
+    have e1 : eval env (.ite (a "keyValid") (a "mode") (f "slotMode")) = some (enumV (if kv then mode else x.slotMode)) :=
+      eval_ite_e (by rfl) (by rfl) (by rfl)
+    have e2a : eval env (.ite slotHitExpr tt ff) = some (boolV (if slotHitFn x mode skm then true else false)) :=
+      eval_ite_b hsh (by rfl) (by rfl)
+    have e2 : eval env (.ite (notE (a "keyValid")) (f "slotKeyMatch") (.ite slotHitExpr tt ff)) =
+        some (boolV (if !kv then x.slotKeyMatch else slotHitFn x mode skm)) := by
+      simpa using eval_ite_b (eval_not_b (by rfl)) (by rfl) e2a
+    have e3 : eval env (.ite (notE (a "keyValid")) (f "slotOpDigestMatch") (.ite slotHitExpr (a "opDigestMatch") (f "slotOpDigestMatch"))) =
+        some (boolV (if !kv then x.slotOpDigestMatch else if slotHitFn x mode skm then odm else x.slotOpDigestMatch)) :=
+      eval_ite_b (eval_not_b (by rfl)) (by rfl) (eval_ite_b hsh (by rfl) (by rfl))
+    have e4 : eval env (.ite (notE (a "keyValid")) (phaseLit "idle") (.ite slotHitExpr (phaseLit "idle") (phaseLit "needCheck"))) =
+        some (enumV (if !kv then 0 else if slotHitFn x mode skm then 0 else 1)) :=
+      eval_ite_e (eval_not_b (by rfl)) (by rfl) (eval_ite_e hsh (by rfl) (by rfl))
+    have e5 : eval env (.ite (notE (a "keyValid")) (actLit "refuseInvalidKey")
+        (.ite slotHitExpr (.ite (a "opDigestMatch") (actLit "replay") (actLit "refuseMismatch")) (actLit "checkGate"))) =
+        some (enumV (if !kv then 1 else if slotHitFn x mode skm then (if odm then 4 else 2) else 5)) :=
+      eval_ite_e (eval_not_b (by rfl)) (by rfl) (eval_ite_e hsh (eval_ite_e (by rfl) (by rfl) (by rfl)) (by rfl))
+    have hgc : ((x.phase == 0) && (((x.slotStatus == 0) && !x.slotOverwritten) || (x.slotMode == mode))) = true ↔
+        (x.phase = 0 ∧ ((x.slotStatus = 0 ∧ x.slotOverwritten = false) ∨ x.slotMode = mode)) := by
+      simp [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq]
+    by_cases hcond : x.phase = 0 ∧ ((x.slotStatus = 0 ∧ x.slotOverwritten = false) ∨ x.slotMode = mode)
+    · have hgt : eval env lookupEvent.guard = some (boolV true) := by rw [hg, hgc.mpr hcond]
+      have hm1 : (if kv then mode else x.slotMode) < 2 := cond_lt hmode hb.mode
+      have hp1 : (if !kv then 0 else if slotHitFn x mode skm then 0 else 1) < 3 :=
+        cond_lt (by decide) (cond_lt (by decide) (by decide))
+      have ha1 : (if !kv then 1 else if slotHitFn x mode skm then (if odm then 4 else 2) else 5) < 9 :=
+        cond_lt (by decide) (cond_lt (cond_lt (by decide) (by decide)) (by decide))
+      have hm : env.m = M := rfl
+      have hp : env.params = p := rfl
+      rw [ite_eq_left_iff.mpr (fun h => absurd ⟨hmode, hcond⟩ h)]
+      rw [step, findEvent_lookup, Option.bind_some, hbind, Option.bind_some]
+      change (eval env lookupEvent.guard).bind (fun g => if g = boolV true then (evalAssigns env lookupEvent.assigns).map (applyUpdates (enc x)) else none) = _
+      rw [hgt, Option.bind_some, ite_eq_left_iff.mpr (fun h => absurd rfl h)]
+      simp only [lookupEvent, evalAssigns, e1, e2, e3, e4, e5, hm, hp, Option.bind_some, Option.map_some,
+        fieldTy_slotMode, fieldTy_slotKeyMatch, fieldTy_slotOpDigestMatch, fieldTy_phase, fieldTy_lastAction,
+        Ty.conforms, STy.conforms, enumSize_slotMode, enumSize_phase, enumSize_action,
+        enumV, boolV, hm1, hp1, ha1, decide_true, ↓reduceIte, applyUpdates, enc, nextLookup, lookup]
+      rfl
+    · have hgf : eval env lookupEvent.guard = some (boolV false) := by
+        rw [hg]; cases hb' : ((x.phase == 0) && (((x.slotStatus == 0) && !x.slotOverwritten) || (x.slotMode == mode)))
+        · rfl
+        · exact absurd (hgc.mp hb') hcond
+      rw [ite_eq_right_iff.mpr (fun h => absurd h.2 hcond)]
+      rw [step, findEvent_lookup, Option.bind_some, hbind, Option.bind_some]
+      change (eval env lookupEvent.guard).bind _ = _
+      rw [hgf]; rfl
+  · rw [ite_eq_right_iff.mpr (fun h => absurd h.1 hmode)]
+    simp [step, findEvent_lookup, lookupEvent, bindArgs, Ty.conforms, STy.conforms, enumSize_slotMode, enumV, hmode]
+
+theorem step_gateCheck (p : Params) (x : RS) (hb : Bounds p x) (ck : Bool) :
+    step M p (enc x) ⟨"gateCheck", [boolV ck]⟩ =
+    if x.phase = 1 ∧
+        ((!(ck && (x.slotMode == 1) && (x.slotStatus == 1)) && (ck && x.domainCommitted)) = true →
+          x.postCommitRuns + 1 ≤ p "maxOps") then
+      some (enc (nextGateCheck x ck))
+    else none := by
+  let args : List (String × Val) := [("checkOk", boolV ck)]
+  let env : Env := ⟨M, p, enc x, args, []⟩
+  have hbind : bindArgs M p gateCheckEvent.args [boolV ck] = some args := by
+    simp [gateCheckEvent, bindArgs, flag, Ty.conforms, STy.conforms, boolV, args]
+  have hg : eval env gateCheckEvent.guard = some (boolV (x.phase == 1)) := eval_eq_e (by rfl) (by rfl)
+  by_cases hp1 : x.phase = 1
+  · have hgt : eval env gateCheckEvent.guard = some (boolV true) := by rw [hg, hp1]; rfl
+    have htk : eval env takeoverExpr = some (boolV (ck && ((x.slotMode == 1) && (x.slotStatus == 1)))) :=
+      eval_and_b (by rfl) (eval_and_b (eval_eq_e (by rfl) (by rfl)) (eval_eq_e (by rfl) (by rfl)))
+    have htk' : (ck && ((x.slotMode == 1) && (x.slotStatus == 1))) = (ck && (x.slotMode == 1) && (x.slotStatus == 1)) := by
+      cases ck <;> simp
+    rw [htk'] at htk
+    let tk := ck && (x.slotMode == 1) && (x.slotStatus == 1)
+    have e1 : eval env (.ite takeoverExpr tt (f "slotOverwritten")) = some (boolV (if tk then true else x.slotOverwritten)) :=
+      eval_ite_b htk (by rfl) (by rfl)
+    have e2 : eval env (.ite takeoverExpr (.enumLit "slotStatus" "none") (f "slotStatus")) = some (enumV (if tk then 0 else x.slotStatus)) :=
+      eval_ite_e htk (by rfl) (by rfl)
+    have e3 : eval env (.ite (a "checkOk") tt (f "slotKeyMatch")) = some (boolV (if ck then true else x.slotKeyMatch)) :=
+      eval_ite_b (by rfl) (by rfl) (by rfl)
+    have e4 : eval env (.ite (a "checkOk") tt (f "slotOpDigestMatch")) = some (boolV (if ck then true else x.slotOpDigestMatch)) :=
+      eval_ite_b (by rfl) (by rfl) (by rfl)
+    have e5 : eval env (.ite takeoverExpr ff (f "domainCommitted")) = some (boolV (if tk then false else x.domainCommitted)) :=
+      eval_ite_b htk (by rfl) (by rfl)
+    have e6 : eval env (.ite takeoverExpr (.natLit 0) (f "commitCount")) = some (natV (if tk then 0 else x.commitCount)) :=
+      eval_ite_n htk (by rfl) (by rfl)
+    have e7 : eval env (.ite takeoverExpr (.natLit 0) (.ite (andE (a "checkOk") (f "domainCommitted")) (incNat "postCommitRuns") (f "postCommitRuns"))) =
+        some (natV (if tk then 0 else if ck && x.domainCommitted then x.postCommitRuns + 1 else x.postCommitRuns)) :=
+      eval_ite_n htk (by rfl) (eval_ite_n (eval_and_b (by rfl) (by rfl)) (eval_add_n (by rfl) (by rfl)) (by rfl))
+    have e8 : eval env (.ite (a "checkOk") (phaseLit "running") (phaseLit "idle")) = some (enumV (if ck then 2 else 0)) :=
+      eval_ite_e (by rfl) (by rfl) (by rfl)
+    have e9 : eval env (.ite (a "checkOk") (actLit "runDomain") (actLit "refuseCheck")) = some (enumV (if ck then 6 else 3)) :=
+      eval_ite_e (by rfl) (by rfl) (by rfl)
+    have hs1 : (if tk then 0 else x.slotStatus) < 2 := cond_lt (by decide) hb.status
+    have hcc1 : (if tk then 0 else x.commitCount) ≤ p "maxOps" := by cases tk <;> simp [hb.commits]
+    have hp2 : (if ck then 2 else 0) < 3 := cond_lt (by decide) (by decide)
+    have ha2 : (if ck then 6 else 3) < 9 := cond_lt (by decide) (by decide)
+    have hstep_eq : step M p (enc x) ⟨"gateCheck", [boolV ck]⟩ =
+        if (if tk then 0 else if ck && x.domainCommitted then x.postCommitRuns + 1 else x.postCommitRuns) ≤ p "maxOps" then
+          some (enc (nextGateCheck x ck))
+        else none := by
+      have hm : env.m = M := rfl
+      have hp : env.params = p := rfl
+      rw [step, findEvent_gateCheck, Option.bind_some, hbind, Option.bind_some]
+      change (eval env gateCheckEvent.guard).bind (fun g => if g = boolV true then (evalAssigns env gateCheckEvent.assigns).map (applyUpdates (enc x)) else none) = _
+      rw [hgt, Option.bind_some, ite_eq_left_iff.mpr (fun h => absurd rfl h)]
+      simp only [gateCheckEvent, evalAssigns, e1, e2, e3, e4, e5, e6, e7, e8, e9, hm, hp, Option.bind_some, Option.map_some,
+        fieldTy_slotOverwritten, fieldTy_slotStatus, fieldTy_slotKeyMatch, fieldTy_slotOpDigestMatch,
+        fieldTy_domainCommitted, fieldTy_commitCount, fieldTy_postCommitRuns, fieldTy_phase, fieldTy_lastAction,
+        Ty.conforms, STy.conforms, enumSize_slotStatus, enumSize_phase, enumSize_action,
+        enumV, boolV, natV, hs1, hcc1, hp2, ha2, decide_true, ↓reduceIte]
+      simp [applyUpdates, enc, nextGateCheck, tk, lookup, enumV, boolV, natV]
+    rw [hstep_eq]
+    cases htkv : tk <;> cases hcd : (ck && x.domainCommitted) <;> simp [tk, htkv, hp1, hb.postRuns]
+  · have hgf : eval env gateCheckEvent.guard = some (boolV false) := by
+      rw [hg, beq_eq_false_iff_ne.mpr hp1]
+    rw [ite_eq_right_iff.mpr (fun h => absurd h.1 hp1)]
+    rw [step, findEvent_gateCheck, Option.bind_some, hbind, Option.bind_some]
+    change (eval env gateCheckEvent.guard).bind _ = _
+    rw [hgf]; rfl
+
+theorem step_otherScopeWrite (p : Params) (x : RS) :
+    step M p (enc x) ⟨"otherScopeWrite", []⟩ =
+    if x.otherScopeWrites + 1 ≤ p "maxOps" then
+      some (enc { x with otherScopeWrites := x.otherScopeWrites + 1 })
+    else none := by
+  by_cases ho : x.otherScopeWrites + 1 ≤ p "maxOps" <;>
+    simp [step, findEvent_otherScopeWrite, otherScopeWriteEvent, bindArgs, tt, incNat, f, eval, lookup,
+      natAdd, evalAssigns, applyUpdates, Ty.conforms, STy.conforms, fieldTy_otherScopeWrites,
+      enc, natV, boolV, ho]
+
+theorem step_finish (p : Params) (x : RS) (hb : Bounds p x) (cd cm : Bool) (ok : Nat) :
+    step M p (enc x) ⟨"finish", [boolV cd, boolV cm, enumV ok]⟩ =
+    if ok < 3 ∧ x.phase = 2 ∧
+        ((((!cd && (ok == 0)) || (cd && cm)) && !x.domainCommitted) = true →
+          x.commitCount + 1 ≤ p "maxOps") then
+      some (enc (nextFinish x cd cm ok))
+    else none := by
+  let args : List (String × Val) := [("committedDone", boolV cd), ("committedMatch", boolV cm), ("outKind", enumV ok)]
+  let env : Env := ⟨M, p, enc x, args, []⟩
+  by_cases hok : ok < 3
+  · have hbind : bindArgs M p finishEvent.args [boolV cd, boolV cm, enumV ok] = some args := by
+      simp [finishEvent, bindArgs, flag, Ty.conforms, STy.conforms, enumSize_outKind, enumV, boolV, hok, args]
+    have hg : eval env finishEvent.guard = some (boolV (x.phase == 2)) := eval_eq_e (by rfl) (by rfl)
+    by_cases hp2 : x.phase = 2
+    · have hgt : eval env finishEvent.guard = some (boolV true) := by rw [hg, hp2]; rfl
+      let willOk := (!cd && (ok == 0)) || (cd && cm)
+      have hwo : eval env finishWillOkExpr = some (boolV willOk) :=
+        eval_or_b (eval_and_b (eval_not_b (by rfl)) (eval_eq_e (by rfl) (by rfl))) (eval_and_b (by rfl) (by rfl))
+      have e1 : eval env (phaseLit "idle") = some (enumV 0) := rfl
+      have e2 : eval env (.ite (a "committedDone") (.ite (a "committedMatch") (actLit "replay") (actLit "refuseMismatch"))
+          (.ite (outIs "transient") (actLit "dropTransient") (actLit "commitDone"))) =
+          some (enumV (if cd then (if cm then 4 else 2) else if ok == 2 then 7 else 8)) :=
+        eval_ite_e (by rfl) (eval_ite_e (by rfl) (by rfl) (by rfl)) (eval_ite_e (eval_eq_e (by rfl) (by rfl)) (by rfl) (by rfl))
+      have e3 : eval env (.ite (a "committedDone") (.enumLit "slotStatus" "done")
+          (.ite (outIs "transient") (f "slotStatus") (.enumLit "slotStatus" "done"))) =
+          some (enumV (if cd then 1 else if ok == 2 then x.slotStatus else 1)) :=
+        eval_ite_e (by rfl) (by rfl) (eval_ite_e (eval_eq_e (by rfl) (by rfl)) (by rfl) (by rfl))
+      have e4 : eval env (.ite (a "committedDone") (a "committedMatch") (f "slotOpDigestMatch")) =
+          some (boolV (if cd then cm else x.slotOpDigestMatch)) :=
+        eval_ite_b (by rfl) (by rfl) (by rfl)
+      have e5 : eval env (.ite finishWillOkExpr tt (f "domainCommitted")) =
+          some (boolV (if willOk then true else x.domainCommitted)) :=
+        eval_ite_b hwo (by rfl) (by rfl)
+      have e6 : eval env (.ite (andE finishWillOkExpr (notE (f "domainCommitted"))) (incNat "commitCount") (f "commitCount")) =
+          some (natV (if willOk && !x.domainCommitted then x.commitCount + 1 else x.commitCount)) :=
+        eval_ite_n (eval_and_b hwo (eval_not_b (by rfl))) (eval_add_n (by rfl) (by rfl)) (by rfl)
+      have ha1 : (if cd then (if cm then 4 else 2) else if ok == 2 then 7 else 8) < 9 :=
+        cond_lt (cond_lt (by decide) (by decide)) (cond_lt (by decide) (by decide))
+      have hs1 : (if cd then 1 else if ok == 2 then x.slotStatus else 1) < 2 :=
+        cond_lt (by decide) (cond_lt hb.status (by decide))
+      have hstep_eq : step M p (enc x) ⟨"finish", [boolV cd, boolV cm, enumV ok]⟩ =
+          if (if willOk && !x.domainCommitted then x.commitCount + 1 else x.commitCount) ≤ p "maxOps" then
+            some (enc (nextFinish x cd cm ok))
+          else none := by
+        have hm : env.m = M := rfl
+        have hp : env.params = p := rfl
+        rw [step, findEvent_finish, Option.bind_some, hbind, Option.bind_some]
+        change (eval env finishEvent.guard).bind (fun g => if g = boolV true then (evalAssigns env finishEvent.assigns).map (applyUpdates (enc x)) else none) = _
+        rw [hgt, Option.bind_some, ite_eq_left_iff.mpr (fun h => absurd rfl h)]
+        simp only [finishEvent, evalAssigns, e1, e2, e3, e4, e5, e6, hm, hp, Option.bind_some, Option.map_some,
+          fieldTy_phase, fieldTy_lastAction, fieldTy_slotStatus, fieldTy_slotOpDigestMatch,
+          fieldTy_domainCommitted, fieldTy_commitCount,
+          Ty.conforms, STy.conforms, enumSize_phase, enumSize_action, enumSize_slotStatus,
+          enumV, boolV, natV, ha1, hs1, decide_true, ↓reduceIte]
+        simp [applyUpdates, enc, nextFinish, willOk, lookup, enumV, boolV, natV]
+      rw [hstep_eq]
+      cases hinc : (willOk && !x.domainCommitted) <;> simp [hok, hp2, hb.commits]
+    · have hgf : eval env finishEvent.guard = some (boolV false) := by
+        rw [hg, beq_eq_false_iff_ne.mpr hp2]
+      rw [ite_eq_right_iff.mpr (fun h => absurd h.2.1 hp2)]
+      rw [step, findEvent_finish, Option.bind_some, hbind, Option.bind_some]
+      change (eval env finishEvent.guard).bind _ = _
+      rw [hgf]; rfl
+  · rw [ite_eq_right_iff.mpr (fun h => absurd h.1 hok)]
+    simp [step, findEvent_finish, finishEvent, bindArgs, flag, Ty.conforms, STy.conforms, enumSize_outKind, enumV, boolV, hok]
+
+theorem step_checkObservation (p : Params) (x : RS) (sv ro rto sc : Bool) :
+    step M p (enc x) ⟨"checkObservation", [boolV sv, boolV ro, boolV rto, boolV sc]⟩ =
+    if sv = true ∧ ro = true ∧ rto = true ∧ sc = true then some (enc x) else none := by
+  cases sv <;> cases ro <;> cases rto <;> cases sc <;> rfl
+
+private theorem accepted_cases {p : Params} {s s' : State} {e : Event}
+    (h : step M p s e = some s') :
+    (∃ mode kv skm odm, e = ⟨"lookup", [enumV mode, boolV kv, boolV skm, boolV odm]⟩) ∨
+    (∃ ck, e = ⟨"gateCheck", [boolV ck]⟩) ∨
+    (e = ⟨"otherScopeWrite", []⟩) ∨
+    (∃ cd cm ok, e = ⟨"finish", [boolV cd, boolV cm, enumV ok]⟩) ∨
+    (∃ sv ro rto sc, e = ⟨"checkObservation", [boolV sv, boolV ro, boolV rto, boolV sc]⟩) := by
+  obtain ⟨ev, args, hev, hname, hargs⟩ := accepted_event h
+  cases e with | mk en ea =>
+  simp only at hname; subst hname
+  have hevs : ev = lookupEvent ∨ ev = gateCheckEvent ∨ ev = otherScopeWriteEvent ∨
+      ev = finishEvent ∨ ev = checkObservationEvent := by
+    simpa [M, serverReceiptMachine] using hev
+  rcases hevs with rfl | rfl | rfl | rfl | rfl
+  · obtain ⟨v1, vs1, _, rfl, c1, h1, -⟩ := bindArgs_cons hargs
+    obtain ⟨v2, vs2, _, rfl, c2, h2, -⟩ := bindArgs_cons h1
+    obtain ⟨v3, vs3, _, rfl, c3, h3, -⟩ := bindArgs_cons h2
+    obtain ⟨v4, vs4, _, rfl, c4, h4, -⟩ := bindArgs_cons h3
+    obtain ⟨rfl, -⟩ := bindArgs_nil h4
+    obtain ⟨m, rfl, -⟩ := conforms_enum enumSize_slotMode c1
+    obtain ⟨kv, rfl⟩ := conforms_bool c2
+    obtain ⟨skm, rfl⟩ := conforms_bool c3
+    obtain ⟨odm, rfl⟩ := conforms_bool c4
+    exact .inl ⟨m, kv, skm, odm, rfl⟩
+  · obtain ⟨ck, rfl⟩ := args_b hargs
+    exact .inr (.inl ⟨ck, rfl⟩)
+  · obtain ⟨rfl, -⟩ := bindArgs_nil hargs
+    exact .inr (.inr (.inl rfl))
+  · obtain ⟨v1, vs1, _, rfl, c1, h1, -⟩ := bindArgs_cons hargs
+    obtain ⟨v2, vs2, _, rfl, c2, h2, -⟩ := bindArgs_cons h1
+    obtain ⟨v3, vs3, _, rfl, c3, h3, -⟩ := bindArgs_cons h2
+    obtain ⟨rfl, -⟩ := bindArgs_nil h3
+    obtain ⟨cd, rfl⟩ := conforms_bool c1
+    obtain ⟨cm, rfl⟩ := conforms_bool c2
+    obtain ⟨ok, rfl, -⟩ := conforms_enum enumSize_outKind c3
+    exact .inr (.inr (.inr (.inl ⟨cd, cm, ok, rfl⟩)))
+  · obtain ⟨bs, rfl, hlen⟩ := args_bools (by intro d hd; simp [checkObservationEvent, flag] at hd; rcases hd with rfl | rfl | rfl | rfl <;> rfl) hargs
+    match bs, hlen with
+    | [b1, b2, b3, b4], _ => exact .inr (.inr (.inr (.inr ⟨b1, b2, b3, b4, rfl⟩)))
 
 structure Props (x : RS) : Prop where
   scopedNeverOverwritten : x.slotMode = 0 → x.slotOverwritten = false
-  emptyNeverOverwritten : x.slotStatus = 0 → x.slotOverwritten = false
-  liveNoLegacy : x.slotMode = 1 → x.legacyActive = false
-  currentKeyCount :
-    x.commitCount = (if x.domainCommitted then 1 else 0) ∧ x.postCommitRuns = 0
-  needCheckPendingUncommitted : x.phase = 3 → x.domainCommitted = false
-  emptyUncommitted : x.slotStatus = 0 → x.legacyActive = false →
-    x.domainCommitted = false ∧ x.hasPreparedServiceTx = false
-  needCheckNewClean : x.phase = 4 →
-    (x.slotMode = 0 → x.slotStatus = 0 ∧ x.legacyActive = false ∧ x.domainCommitted = false) ∧
-    (x.slotMode = 1 → x.slotStatus = 0 → x.domainCommitted = false)
-  needSlotTxClean : x.phase = 5 →
-    x.slotMode = 1 ∧ (x.slotStatus = 0 → x.domainCommitted = false)
-  pendingPhaseBacked : (x.phase = 1 ∨ x.phase = 2 ∨ x.phase = 3) →
-    x.slotStatus = 1 ∨ x.legacyActive = true
-  preparedBlocksProgress : x.hasPreparedServiceTx = true →
-    x.phase ≠ 2 ∧ x.phase ≠ 3 ∧ x.phase ≠ 6 ∧
-    x.committedDone = false ∧ x.domainCommitted = false ∧
-    (x.slotStatus = 1 ∨ x.legacyActive = true)
-  committedIsDone : x.committedDone = true → x.slotStatus = 2
-  pendingSchemaCurrent : x.slotStatus = 1 → x.slotSchemaCurrent = true
-  runningAction : x.phase = 6 → (x.lastAction = 13 ∧ x.domainCommitted = true) ∨ x.lastAction = 14
-  runDomainUncommitted : x.phase = 6 → x.lastAction = 14 → x.committedDone = false →
-    x.domainCommitted = false
-  runningBacked : x.phase = 6 → x.committedDone = false →
-    x.slotStatus = 1 ∨ x.legacyActive = true
+  emptyUncommitted : x.slotStatus = 0 → x.domainCommitted = false
+  needCheckScopedEmpty : x.phase = 1 → x.slotMode = 0 → x.slotStatus = 0
+  runningClean : x.phase = 2 → x.slotStatus = 0 ∧ x.domainCommitted = false
+  currentKeyCount : x.commitCount = (if x.domainCommitted then 1 else 0) ∧ x.postCommitRuns = 0
 
 def Inv (p : Params) (s : State) : Prop :=
   M.StateConforms p s ∧ ∀ x, s = enc x → Props x
 
 theorem init (p : Params) : Inv p (initial M p) := by
-  refine ⟨initial_conforms wellTyped p, ?_⟩
-  intro x hx
-  have h0 : x = initRS := enc_inj (hx.symm.trans (initial_eq_enc p))
-  subst h0
-  exact {
-    scopedNeverOverwritten := by simp [initRS]
-    emptyNeverOverwritten := by simp [initRS]
-    liveNoLegacy := by simp [initRS]
-    currentKeyCount := by simp [initRS]
-    needCheckPendingUncommitted := by simp [initRS]
-    emptyUncommitted := by simp [initRS]
-    needCheckNewClean := by simp [initRS]
-    needSlotTxClean := by simp [initRS]
-    pendingPhaseBacked := by simp [initRS]
-    preparedBlocksProgress := by simp [initRS]
-    committedIsDone := by simp [initRS]
-    pendingSchemaCurrent := by simp [initRS]
-    runningAction := by simp [initRS]
-    runDomainUncommitted := by simp [initRS]
-    runningBacked := by simp [initRS]
-  }
-
-private theorem props_lookup {p : Params} {x : RS} (P : Props x) (hb : Bounds p x)
-    {mode : Nat} {kv skm : Bool} {ls : Nat} {lm odm inew sc c200 cp : Bool}
-    (hg : mode < 2 ∧ ls < 3 ∧ x.phase = 0 ∧ ((x.slotStatus = 0 ∧ x.legacyActive = false) ∨ x.slotMode = mode)) :
-    Props (nextLookup x mode kv skm ls lm odm inew sc c200 cp) := by
-  rcases hg with ⟨hm, hls, hp0, hmode⟩
-  have hstat : x.slotStatus = 0 ∨ x.slotStatus = 1 ∨ x.slotStatus = 2 := by have := hb.status; omega
-  cases kv
-  · simp only [nextLookup, Bool.false_eq_true, ↓reduceIte, Bool.not_false, Bool.false_and]
-    exact {
-      scopedNeverOverwritten := P.scopedNeverOverwritten
-      emptyNeverOverwritten := P.emptyNeverOverwritten
-      liveNoLegacy := P.liveNoLegacy
-      currentKeyCount := P.currentKeyCount
-      needCheckPendingUncommitted := by simp
-      emptyUncommitted := P.emptyUncommitted
-      needCheckNewClean := by simp
-      needSlotTxClean := by simp
-      pendingPhaseBacked := by simp
-      preparedBlocksProgress := fun h => by
-        obtain ⟨_, _, _, h1, h2, h3⟩ := P.preparedBlocksProgress h
-        exact ⟨by simp, by simp, by simp, h1, h2, h3⟩
-      committedIsDone := P.committedIsDone
-      pendingSchemaCurrent := P.pendingSchemaCurrent
-      runningAction := by simp
-      runDomainUncommitted := by simp
-      runningBacked := by simp
-    }
-  · let sh := slotHitFn x mode skm
-    let ldh := legacyDoneHitFn x mode skm ls lm
-    let lph := legacyPendingHitFn x mode skm ls lm
-    have hsm : mode = 0 → x.slotOverwritten = false := by
-      intro hm0
-      rcases hmode with ⟨hs0, _⟩ | hme
-      · exact P.emptyNeverOverwritten hs0
-      · rw [← hme] at hm0; exact P.scopedNeverOverwritten hm0
-    have hlph_mode : lph = true → mode = 0 := by
-      intro h; simp only [lph, legacyPendingHitFn, Bool.and_eq_true, beq_iff_eq] at h; exact h.1.2
-    have hlive : mode = 1 → (if lph = true then true else x.legacyActive) = false := by
-      intro hm1
-      have hlf : lph = false := by
-        cases hl : lph
-        · rfl
-        · have := hlph_mode hl; omega
-      simp only [hlf, Bool.false_eq_true, ↓reduceIte]
-      rcases hmode with ⟨_, hla⟩ | hme
-      · exact hla
-      · rw [← hme] at hm1; exact P.liveNoLegacy hm1
-    have hph_cases : ∀ (y : RS), y = nextLookup x mode true skm ls lm odm inew sc c200 cp →
-        y.phase = 0 ∨ y.phase = 1 ∨ y.phase = 4 := by
-      intro y hy; subst hy; dsimp [nextLookup]
-      cases slotHitFn x mode skm <;> cases odm <;> cases (x.slotStatus == 2) <;>
-        cases legacyDoneHitFn x mode skm ls lm <;> cases legacyPendingHitFn x mode skm ls lm <;> simp
-    refine {
-      scopedNeverOverwritten := by simpa [nextLookup] using hsm
-      emptyNeverOverwritten := by simpa [nextLookup] using P.emptyNeverOverwritten
-      liveNoLegacy := by simpa [nextLookup, lph] using hlive
-      currentKeyCount := by simpa [nextLookup] using P.currentKeyCount
-      needCheckPendingUncommitted := fun h => by
-        rcases hph_cases _ rfl with h0 | h1 | h4 <;> omega
-      emptyUncommitted := fun hs0 hla => by
-        simp only [nextLookup] at hs0 hla
-        have hla' : x.legacyActive = false := by
-          cases hx : x.legacyActive
-          · rfl
-          · simp [hx] at hla
-        exact P.emptyUncommitted hs0 hla'
-      needCheckNewClean := fun h4 => by
-        simp only [nextLookup, ↓reduceIte, Bool.not_true, Bool.true_and] at h4 ⊢
-        have hshF : sh = false := by
-          cases hs : sh
-          · rfl
-          · have hs' : slotHitFn x mode skm = true := hs
-            cases odm <;> simp [hs'] at h4
-            split at h4 <;> omega
-        have hldhF : ldh = false := by
-          cases hd : ldh
-          · rfl
-          · have hs' : slotHitFn x mode skm = false := hshF
-            have hd' : legacyDoneHitFn x mode skm ls lm = true := hd
-            simp [hs', hd'] at h4
-        have hlphF : lph = false := by
-          cases hp : lph
-          · rfl
-          · have hs' : slotHitFn x mode skm = false := hshF
-            have hd' : legacyDoneHitFn x mode skm ls lm = false := hldhF
-            have hp' : legacyPendingHitFn x mode skm ls lm = true := hp
-            simp [hs', hd', hp'] at h4
-        simp only [lph, hlphF, Bool.false_eq_true, ↓reduceIte]
-        constructor
-        · intro hm0
-          have hs0 : x.slotStatus = 0 := by
-            simp only [sh, slotHitFn, hm0, beq_self_eq_true, Bool.true_or, Bool.and_true,
-              bne_eq_false_iff_eq] at hshF
-            exact hshF
-          have hla : x.legacyActive = false := by
-            cases hx : x.legacyActive
-            · rfl
-            · have hs' : slotHitFn x mode skm = false := hshF
-              simp [lph, legacyPendingHitFn, hm0, hx] at hlphF
-              rw [hm0] at hs'; rw [hs'] at hlphF; cases hlphF
-          exact ⟨hs0, hla, (P.emptyUncommitted hs0 hla).1⟩
-        · intro hm1 hs0
-          have hla : x.legacyActive = false := by
-            have := hlive hm1; simp [lph, hlphF] at this; exact this
-          exact (P.emptyUncommitted hs0 hla).1
-      needSlotTxClean := fun h5 => by
-        rcases hph_cases _ rfl with h0 | h1 | h4 <;> omega
-      pendingPhaseBacked := fun h => by
-        have h1 : (nextLookup x mode true skm ls lm odm inew sc c200 cp).phase = 1 := by
-          rcases hph_cases _ rfl with h0 | h1 | h4
-          · rcases h with h | h | h <;> omega
-          · exact h1
-          · rcases h with h | h | h <;> omega
-        simp only [nextLookup, ↓reduceIte, Bool.not_true, Bool.true_and] at h1 ⊢
-        cases hs : sh
-        · cases hd : ldh
-          · cases hp : lph
-            · simp [sh, hs, ldh, hd, lph, hp] at h1
-            · right; simp [lph, hp]
-          · simp [sh, hs, ldh, hd] at h1
-        · cases odm
-          · simp [sh, hs] at h1
-          · rcases hstat with h0 | h1s | h2
-            · simp [sh, slotHitFn, h0] at hs
-            · left; exact h1s
-            · simp [sh, hs, h2] at h1
-      preparedBlocksProgress := fun h => by
-        obtain ⟨_, _, _, h1, h2, h3⟩ := P.preparedBlocksProgress h
-        have hpc := hph_cases _ rfl
-        refine ⟨?_, ?_, ?_, h1, h2, ?_⟩
-        · rcases hpc with h0 | h1p | h4p <;> omega
-        · rcases hpc with h0 | h1p | h4p <;> omega
-        · rcases hpc with h0 | h1p | h4p <;> omega
-        · simp only [nextLookup, ↓reduceIte, Bool.true_and]
-          rcases h3 with hs1 | hla
-          · left; exact hs1
-          · right; simp [hla]
-      committedIsDone := by simpa [nextLookup] using P.committedIsDone
-      pendingSchemaCurrent := fun hs1 => by
-        simp only [nextLookup, ↓reduceIte, Bool.not_true] at hs1 ⊢
-        have hpc := P.pendingSchemaCurrent hs1
-        cases hs : sh
-        · cases hp : lph
-          · simp [sh, hs, lph, hp, hpc]
-          · exfalso
-            have hm0 := hlph_mode hp
-            simp [sh, slotHitFn, hs1, hm0] at hs
-        · have hs' : slotHitFn x mode skm = true := hs
-          have hlpF : legacyPendingHitFn x mode skm ls lm = false := by simp [legacyPendingHitFn, hs']
-          cases odm <;> simp [hs', hlpF, hs1, hpc]
-      runningAction := fun h6 => by rcases hph_cases _ rfl with h0 | h1 | h4 <;> omega
-      runDomainUncommitted := fun h6 => by rcases hph_cases _ rfl with h0 | h1 | h4 <;> omega
-      runningBacked := fun h6 => by rcases hph_cases _ rfl with h0 | h1 | h4 <;> omega
-    }
-
-private theorem props_pendingTxCheck {x : RS} (P : Props x) (hp : x.phase = 1) (argPrepared : Bool) :
-    Props (nextPendingTxCheck x argPrepared) := by
-  have hbacked : x.slotStatus = 1 ∨ x.legacyActive = true := P.pendingPhaseBacked (.inl hp)
-  dsimp only [nextPendingTxCheck]
-  refine {
-    scopedNeverOverwritten := P.scopedNeverOverwritten
-    emptyNeverOverwritten := P.emptyNeverOverwritten
-    liveNoLegacy := P.liveNoLegacy
-    currentKeyCount := P.currentKeyCount
-    needCheckPendingUncommitted := fun h => by
-      cases h1 : (x.hasPreparedServiceTx || argPrepared) <;>
-        cases h2 : (x.slotIsNew && !x.slotSchemaCurrent) <;> simp [h1, h2] at h
-    emptyUncommitted := P.emptyUncommitted
-    needCheckNewClean := fun h => by
-      cases h1 : (x.hasPreparedServiceTx || argPrepared) <;>
-        cases h2 : (x.slotIsNew && !x.slotSchemaCurrent) <;> simp [h1, h2] at h
-    needSlotTxClean := fun h => by
-      cases h1 : (x.hasPreparedServiceTx || argPrepared) <;>
-        cases h2 : (x.slotIsNew && !x.slotSchemaCurrent) <;> simp [h1, h2] at h
-    pendingPhaseBacked := fun _ => hbacked
-    preparedBlocksProgress := fun h => by
-      obtain ⟨_, _, _, h1, h2, h3⟩ := P.preparedBlocksProgress h
-      have hT : x.hasPreparedServiceTx = true := h
-      simp only [hT, Bool.true_or, ↓reduceIte]
-      exact ⟨by simp, by simp, by simp, h1, h2, h3⟩
-    committedIsDone := P.committedIsDone
-    pendingSchemaCurrent := P.pendingSchemaCurrent
-    runningAction := fun h => by
-      cases h1 : (x.hasPreparedServiceTx || argPrepared) <;>
-        cases h2 : (x.slotIsNew && !x.slotSchemaCurrent) <;> simp [h1, h2] at h
-    runDomainUncommitted := fun h => by
-      cases h1 : (x.hasPreparedServiceTx || argPrepared) <;>
-        cases h2 : (x.slotIsNew && !x.slotSchemaCurrent) <;> simp [h1, h2] at h
-    runningBacked := fun h => by
-      cases h1 : (x.hasPreparedServiceTx || argPrepared) <;>
-        cases h2 : (x.slotIsNew && !x.slotSchemaCurrent) <;> simp [h1, h2] at h
-  }
-
-private theorem props_inspectApplied {x : RS} (P : Props x) (hp : x.phase = 2) (appliedOk : Bool) :
-    Props (nextInspectApplied x appliedOk) := by
-  have hbacked : x.slotStatus = 1 ∨ x.legacyActive = true := P.pendingPhaseBacked (.inr (.inl hp))
-  have hnoprep : x.hasPreparedServiceTx = false := by
-    cases h : x.hasPreparedServiceTx
-    · rfl
-    · exact absurd hp (P.preparedBlocksProgress h).1
-  dsimp only [nextInspectApplied]
-  refine {
-    scopedNeverOverwritten := P.scopedNeverOverwritten
-    emptyNeverOverwritten := P.emptyNeverOverwritten
-    liveNoLegacy := P.liveNoLegacy
-    currentKeyCount := by
-      obtain ⟨hcc, hpr⟩ := P.currentKeyCount
-      cases hdc : x.domainCommitted <;> cases appliedOk <;> simp [hdc, hcc, hpr]
-    needCheckPendingUncommitted := fun h => by
-      cases hdc : x.domainCommitted <;> cases appliedOk <;> simp [hdc] at h ⊢
-    emptyUncommitted := fun hs0 hla => by rcases hbacked with hs1 | hla1 <;> simp_all
-    needCheckNewClean := fun h => by cases h1 : (x.domainCommitted || appliedOk) <;> simp [h1] at h
-    needSlotTxClean := fun h => by cases h1 : (x.domainCommitted || appliedOk) <;> simp [h1] at h
-    pendingPhaseBacked := fun _ => hbacked
-    preparedBlocksProgress := fun h => by simp [hnoprep] at h
-    committedIsDone := P.committedIsDone
-    pendingSchemaCurrent := P.pendingSchemaCurrent
-    runningAction := fun h => by
-      cases he : (x.domainCommitted || appliedOk)
-      · simp [he] at h
-      · left; simp
-    runDomainUncommitted := fun h ha => by
-      cases he : (x.domainCommitted || appliedOk)
-      · simp [he] at h
-      · simp [he] at ha
-    runningBacked := fun _ _ => hbacked
-  }
-
-private theorem props_gateCheckPending {x : RS} (P : Props x) (hp : x.phase = 3) (checkOk : Bool) :
-    Props (nextGateCheckPending x checkOk) := by
-  have hbacked : x.slotStatus = 1 ∨ x.legacyActive = true := P.pendingPhaseBacked (.inr (.inr hp))
-  have huncomm : x.domainCommitted = false := P.needCheckPendingUncommitted hp
-  have hnoprep : x.hasPreparedServiceTx = false := by
-    cases h : x.hasPreparedServiceTx
-    · rfl
-    · exact absurd hp (P.preparedBlocksProgress h).2.1
-  dsimp only [nextGateCheckPending]
-  refine {
-    scopedNeverOverwritten := P.scopedNeverOverwritten
-    emptyNeverOverwritten := P.emptyNeverOverwritten
-    liveNoLegacy := P.liveNoLegacy
-    currentKeyCount := by
-      obtain ⟨hcc, hpr⟩ := P.currentKeyCount
-      simp [huncomm, hcc, hpr]
-    needCheckPendingUncommitted := fun h => by cases checkOk <;> simp at h
-    emptyUncommitted := fun hs0 hla => by rcases hbacked with hs1 | hla1 <;> simp_all
-    needCheckNewClean := fun h => by cases checkOk <;> simp at h
-    needSlotTxClean := fun h => by cases checkOk <;> simp at h
-    pendingPhaseBacked := fun h => by cases checkOk <;> simp at h
-    preparedBlocksProgress := fun h => by simp [hnoprep] at h
-    committedIsDone := P.committedIsDone
-    pendingSchemaCurrent := P.pendingSchemaCurrent
-    runningAction := fun h => by cases checkOk <;> simp at h ⊢
-    runDomainUncommitted := fun _ _ _ => huncomm
-    runningBacked := fun _ _ => hbacked
-  }
-
-private theorem props_gateCheckNew {p : Params} {x : RS} (P : Props x) (hb : Bounds p x)
-    (hp : x.phase = 4) (checkOk : Bool) :
-    Props (nextGateCheckNew x checkOk) := by
-  obtain ⟨hnc0, hnc1⟩ := P.needCheckNewClean hp
-  have hm01 : x.slotMode = 0 ∨ x.slotMode = 1 := by have := hb.mode; omega
-  dsimp only [nextGateCheckNew]
-  cases checkOk
-  · simp only [Bool.false_and, Bool.false_eq_true, ↓reduceIte, Bool.not_false]
-    exact {
-      scopedNeverOverwritten := P.scopedNeverOverwritten
-      emptyNeverOverwritten := P.emptyNeverOverwritten
-      liveNoLegacy := P.liveNoLegacy
-      currentKeyCount := P.currentKeyCount
-      needCheckPendingUncommitted := by simp
-      emptyUncommitted := P.emptyUncommitted
-      needCheckNewClean := by simp
-      needSlotTxClean := by simp
-      pendingPhaseBacked := by simp
-      preparedBlocksProgress := fun h => by
-        obtain ⟨_, _, _, h1, h2, h3⟩ := P.preparedBlocksProgress h
-        exact ⟨by simp, by simp, by simp, h1, h2, h3⟩
-      committedIsDone := P.committedIsDone
-      pendingSchemaCurrent := P.pendingSchemaCurrent
-      runningAction := by simp
-      runDomainUncommitted := by simp
-      runningBacked := by simp
-    }
-  · rcases hm01 with hm0 | hm1
-    · obtain ⟨hs0, hla, hdc⟩ := hnc0 hm0
-      have hnoprep : x.hasPreparedServiceTx = false := (P.emptyUncommitted hs0 hla).2
-      simp only [hm0, beq_self_eq_true, Bool.and_true, ↓reduceIte, Bool.not_true,
-        Nat.reduceBEq, Bool.false_eq_true, hdc, Bool.and_false]
-      exact {
-        scopedNeverOverwritten := fun _ => P.scopedNeverOverwritten hm0
-        emptyNeverOverwritten := by simp
-        liveNoLegacy := fun h => by simp at h
-        currentKeyCount := by simpa [hdc] using P.currentKeyCount
-        needCheckPendingUncommitted := by simp
-        emptyUncommitted := by simp
-        needCheckNewClean := by simp
-        needSlotTxClean := by simp
-        pendingPhaseBacked := by simp
-        preparedBlocksProgress := fun h => by simp [hnoprep] at h
-        committedIsDone := by simp
-        pendingSchemaCurrent := by simp
-        runningAction := by simp
-        runDomainUncommitted := fun _ _ _ => rfl
-        runningBacked := by simp
-      }
-    · simp only [hm1, Nat.reduceBEq, Bool.and_false, Bool.false_eq_true, ↓reduceIte,
-        Bool.not_true, beq_self_eq_true]
-      exact {
-        scopedNeverOverwritten := fun h => by simp at h
-        emptyNeverOverwritten := P.emptyNeverOverwritten
-        liveNoLegacy := fun _ => P.liveNoLegacy hm1
-        currentKeyCount := P.currentKeyCount
-        needCheckPendingUncommitted := by simp
-        emptyUncommitted := P.emptyUncommitted
-        needCheckNewClean := by simp
-        needSlotTxClean := fun _ => ⟨rfl, hnc1 hm1⟩
-        pendingPhaseBacked := by simp
-        preparedBlocksProgress := fun h => by
-          obtain ⟨_, _, _, h1, h2, h3⟩ := P.preparedBlocksProgress h
-          exact ⟨by simp, by simp, by simp, h1, h2, h3⟩
-        committedIsDone := P.committedIsDone
-        pendingSchemaCurrent := P.pendingSchemaCurrent
-        runningAction := by simp
-        runDomainUncommitted := by simp
-        runningBacked := by simp
-      }
-
-private theorem props_slotPendingTxCheck {x : RS} (P : Props x) (hp : x.phase = 5) (argPrepared : Bool) :
-    Props (nextSlotPendingTxCheck x argPrepared) := by
-  obtain ⟨hm1, hs0dc⟩ := P.needSlotTxClean hp
-  dsimp only [nextSlotPendingTxCheck]
-  cases heff : (x.hasPreparedServiceTx || argPrepared)
-  · have hnoprep : x.hasPreparedServiceTx = false := by
-      cases hx : x.hasPreparedServiceTx
-      · rfl
-      · simp [hx] at heff
-    simp only [Bool.not_false, ↓reduceIte, Bool.true_and, Bool.false_eq_true]
-    cases hs0 : (x.slotStatus == 0)
-    · have hne0 : (x.slotStatus != 0) = true := by simp [bne, hs0]
-      simp only [hne0, Bool.or_true, ↓reduceIte]
-      exact {
-        scopedNeverOverwritten := fun h => by simp [hm1] at h
-        emptyNeverOverwritten := by simp
-        liveNoLegacy := P.liveNoLegacy
-        currentKeyCount := by simp
-        needCheckPendingUncommitted := by simp
-        emptyUncommitted := by simp
-        needCheckNewClean := by simp
-        needSlotTxClean := by simp
-        pendingPhaseBacked := by simp
-        preparedBlocksProgress := fun h => by simp [hnoprep] at h
-        committedIsDone := by simp
-        pendingSchemaCurrent := by simp
-        runningAction := by simp
-        runDomainUncommitted := by simp
-        runningBacked := by simp
-      }
-    · have hs0eq : x.slotStatus = 0 := by simpa using hs0
-      have hne0 : (x.slotStatus != 0) = false := by simp [hs0eq]
-      have hdc : x.domainCommitted = false := hs0dc hs0eq
-      simp only [hne0, Bool.or_false, Bool.false_eq_true, ↓reduceIte, hdc, Bool.and_false]
-      exact {
-        scopedNeverOverwritten := fun h => by simp [hm1] at h
-        emptyNeverOverwritten := by simp
-        liveNoLegacy := P.liveNoLegacy
-        currentKeyCount := by simpa [hdc] using P.currentKeyCount
-        needCheckPendingUncommitted := by simp
-        emptyUncommitted := by simp
-        needCheckNewClean := by simp
-        needSlotTxClean := by simp
-        pendingPhaseBacked := by simp
-        preparedBlocksProgress := fun h => by simp [hnoprep] at h
-        committedIsDone := by simp
-        pendingSchemaCurrent := by simp
-        runningAction := by simp
-        runDomainUncommitted := fun _ _ _ => rfl
-        runningBacked := by simp
-      }
-  · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.false_and]
-    exact {
-      scopedNeverOverwritten := P.scopedNeverOverwritten
-      emptyNeverOverwritten := P.emptyNeverOverwritten
-      liveNoLegacy := P.liveNoLegacy
-      currentKeyCount := P.currentKeyCount
-      needCheckPendingUncommitted := by simp
-      emptyUncommitted := P.emptyUncommitted
-      needCheckNewClean := by simp
-      needSlotTxClean := by simp
-      pendingPhaseBacked := by simp
-      preparedBlocksProgress := fun h => by
-        obtain ⟨_, _, _, h1, h2, h3⟩ := P.preparedBlocksProgress h
-        exact ⟨by simp, by simp, by simp, h1, h2, h3⟩
-      committedIsDone := P.committedIsDone
-      pendingSchemaCurrent := P.pendingSchemaCurrent
-      runningAction := by simp
-      runDomainUncommitted := by simp
-      runningBacked := by simp
-    }
-
-private theorem props_stageTxCommit {x : RS} (P : Props x)
-    (hp : x.phase = 6) (ha : x.lastAction = 14)
-    (hnp : x.hasPreparedServiceTx = false) (hncd : x.committedDone = false)
-    (cm c200 pub : Bool) :
-    Props (nextStageTxCommit x cm c200 pub) := by
-  have hdc : x.domainCommitted = false := P.runDomainUncommitted hp ha hncd
-  dsimp only [nextStageTxCommit]
-  exact {
-    scopedNeverOverwritten := P.scopedNeverOverwritten
-    emptyNeverOverwritten := by simp
-    liveNoLegacy := P.liveNoLegacy
-    currentKeyCount := by
-      obtain ⟨hcc, hpr⟩ := P.currentKeyCount
-      cases cm <;> simp [hdc, hcc, hpr]
-    needCheckPendingUncommitted := by simp [hp]
-    emptyUncommitted := by simp
-    needCheckNewClean := by simp [hp]
-    needSlotTxClean := by simp [hp]
-    pendingPhaseBacked := by simp [hp]
-    preparedBlocksProgress := fun h => by simp [hnp] at h
-    committedIsDone := by simp
-    pendingSchemaCurrent := by simp
-    runningAction := fun _ => .inr ha
-    runDomainUncommitted := by simp
-    runningBacked := by simp
-  }
-
-private theorem props_crashInRunning {x : RS} (P : Props x) (hp : x.phase = 6)
-    (da sp c200 : Bool) (hnotboth : !(da && sp) = true) :
-    Props (nextCrashInRunning x da sp c200) := by
-  have hnoprep : x.hasPreparedServiceTx = false := by
-    cases h : x.hasPreparedServiceTx
-    · rfl
-    · exact absurd hp (P.preparedBlocksProgress h).2.2.1
-  dsimp only [nextCrashInRunning]
-  refine {
-    scopedNeverOverwritten := P.scopedNeverOverwritten
-    emptyNeverOverwritten := P.emptyNeverOverwritten
-    liveNoLegacy := P.liveNoLegacy
-    currentKeyCount := by
-      obtain ⟨hcc, hpr⟩ := P.currentKeyCount
-      cases hcd : x.committedDone <;> cases hact : (x.lastAction == 14) <;> cases da <;>
-        cases hdc : x.domainCommitted <;> simp [hdc, hcc, hpr]
-    needCheckPendingUncommitted := by simp
-    emptyUncommitted := fun hs0 hla => by
-      dsimp only at hs0 hla
-      cases hcd : x.committedDone
-      · rcases P.runningBacked hp hcd with hs1 | hla1 <;> simp_all
-      · have hs2 := P.committedIsDone hcd; omega
-    needCheckNewClean := by simp
-    needSlotTxClean := by simp
-    pendingPhaseBacked := by simp
-    preparedBlocksProgress := fun h => by
-      simp only [hnoprep] at h
-      split at h
-      · rename_i hprep
-        simp only [Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq] at hprep
-        obtain ⟨⟨hcdF, ha14⟩, hspT⟩ := hprep
-        have hdaF : da = false := by cases da <;> simp [hspT] at hnotboth ⊢
-        have hdcF : x.domainCommitted = false := P.runDomainUncommitted hp ha14 hcdF
-        exact ⟨by simp, by simp, by simp, hcdF, by simp [hdaF, hdcF], P.runningBacked hp hcdF⟩
-      · cases h
-    committedIsDone := P.committedIsDone
-    pendingSchemaCurrent := P.pendingSchemaCurrent
-    runningAction := by simp
-    runDomainUncommitted := by simp
-    runningBacked := by simp
-  }
-
-private theorem props_recoverBoardTx {x : RS} (P : Props x) (hp : x.phase = 0) :
-    Props (nextRecoverBoardTx x) := by
-  dsimp only [nextRecoverBoardTx]
-  exact {
-    scopedNeverOverwritten := P.scopedNeverOverwritten
-    emptyNeverOverwritten := by simp
-    liveNoLegacy := P.liveNoLegacy
-    currentKeyCount := by
-      obtain ⟨hcc, hpr⟩ := P.currentKeyCount
-      cases hdc : x.domainCommitted <;> simp [hdc, hcc, hpr]
-    needCheckPendingUncommitted := by simp [hp]
-    emptyUncommitted := by simp
-    needCheckNewClean := by simp [hp]
-    needSlotTxClean := by simp [hp]
-    pendingPhaseBacked := by simp [hp]
-    preparedBlocksProgress := by simp
-    committedIsDone := by simp
-    pendingSchemaCurrent := by simp
-    runningAction := by simp [hp]
-    runDomainUncommitted := by simp [hp]
-    runningBacked := by simp [hp]
-  }
-
-private theorem props_finish {x : RS} (P : Props x) (hp : x.phase = 6)
-    (cd cm : Bool) (ok : Nat) (c200 cp : Bool) :
-    Props (nextFinish x cd cm ok c200 cp) := by
-  have hnoprep : x.hasPreparedServiceTx = false := by
-    cases h : x.hasPreparedServiceTx
-    · rfl
-    · exact absurd hp (P.preparedBlocksProgress h).2.2.1
-  dsimp only [nextFinish]
-  refine {
-    scopedNeverOverwritten := P.scopedNeverOverwritten
-    emptyNeverOverwritten := fun hs0 => by
-      have hx0 : x.slotStatus = 0 := by
-        split at hs0
-        · cases hs0
-        · split at hs0
-          · exact hs0
-          · cases hs0
-      exact P.emptyNeverOverwritten hx0
-    liveNoLegacy := P.liveNoLegacy
-    currentKeyCount := by
-      obtain ⟨hcc, hpr⟩ := P.currentKeyCount
-      cases hok : ((!(x.committedDone || cd) && (ok == 0)) ||
-          ((x.committedDone || cd) && (if x.committedDone then x.committedMatch else cm))) <;>
-        cases hdc : x.domainCommitted <;> simp [hdc, hcc, hpr]
-    needCheckPendingUncommitted := by simp
-    emptyUncommitted := fun hs0 hla => by
-      have hx0 : x.slotStatus = 0 := by
-        split at hs0
-        · cases hs0
-        · split at hs0
-          · exact hs0
-          · cases hs0
-      cases hcd : x.committedDone
-      · rcases P.runningBacked hp hcd with hs1 | hla1 <;> simp_all
-      · have hs2 := P.committedIsDone hcd; omega
-    needCheckNewClean := by simp
-    needSlotTxClean := by simp
-    pendingPhaseBacked := by simp
-    preparedBlocksProgress := fun h => by simp [hnoprep] at h
-    committedIsDone := fun h => by dsimp only at h ⊢; simp only [h, ↓reduceIte]
-    pendingSchemaCurrent := fun hs1 => by
-      split at hs1
-      · cases hs1
-      · split at hs1
-        · exact P.pendingSchemaCurrent hs1
-        · cases hs1
-    runningAction := by simp
-    runDomainUncommitted := by simp
-    runningBacked := by simp
-  }
+  refine ⟨initial_conforms wellTyped p, fun x hx => ?_⟩
+  cases enc_inj (hx.symm.trans (initial_eq_enc p))
+  exact ⟨by simp [initRS], by simp [initRS], by simp [initRS], by simp [initRS], by simp [initRS]⟩
 
 theorem step_inv (p : Params) (s s' : State) (e : Event) (hi : Inv p s)
-    (h : KanderFormal.step M p s e = some s') : Inv p s' := by
+    (h : step M p s e = some s') : Inv p s' := by
   obtain ⟨hc, hp⟩ := hi
   refine ⟨step_preserves_conforms hc h, ?_⟩
   obtain ⟨x, rfl, hb⟩ := shape hc
   have P := hp x rfl
   intro y hy
   rcases accepted_cases h with
-    ⟨mode, kv, skm, ls, lm, odm, inew, sc, c200, cp, rfl⟩ |
-    ⟨pr, rfl⟩ | ⟨ap, rfl⟩ | ⟨ck, rfl⟩ | ⟨ck, rfl⟩ | ⟨pr, rfl⟩ | rfl |
-    ⟨cm, c200, pub, rfl⟩ | ⟨da, sp, c200, rfl⟩ | rfl |
-    ⟨cd, cm, ok, c200, cp, rfl⟩ | ⟨c200, cp, rfl⟩ | ⟨sv, ro, rto, sc, rfl⟩
+    ⟨mode, kv, skm, odm, rfl⟩ | ⟨ck, rfl⟩ | rfl | ⟨cd, cm, ok, rfl⟩ | ⟨sv, ro, rto, sc, rfl⟩
   · rw [step_lookup p x hb] at h; split at h
-    · rename_i hg; cases h; cases enc_inj hy; exact props_lookup P hb hg
+    · rename_i hg; cases h; cases enc_inj hy
+      rcases hg with ⟨_, _, hmode⟩
+      cases kv
+      · simp only [nextLookup, Bool.false_eq_true, ↓reduceIte, Bool.not_false]
+        exact ⟨P.scopedNeverOverwritten, P.emptyUncommitted, by simp, by simp, P.currentKeyCount⟩
+      · refine ⟨fun hm0 => ?_, P.emptyUncommitted, fun h1 hm0 => ?_, fun h2 => ?_, P.currentKeyCount⟩
+        · simp only [nextLookup, ↓reduceIte] at hm0
+          rcases hmode with ⟨_, hsow⟩ | hme
+          · exact hsow
+          · rw [← hme] at hm0; exact P.scopedNeverOverwritten hm0
+        · simp only [nextLookup, ↓reduceIte, Bool.not_true] at h1 hm0 ⊢
+          have hs := hb.status
+          cases hsh : slotHitFn x mode skm
+          · simp [slotHitFn, hm0, beq_eq_false_iff_ne] at hsh; omega
+          · simp [hsh] at h1
+        · simp only [nextLookup, ↓reduceIte, Bool.not_true] at h2
+          cases hsh : slotHitFn x mode skm <;> simp [hsh] at h2
     · cases h
-  · rw [step_pendingTxCheck] at h; split at h
-    · rename_i hg; cases h; cases enc_inj hy; exact props_pendingTxCheck P hg pr
-    · cases h
-  · rw [step_inspectApplied p x hb] at h; split at h
-    · rename_i hg; cases h; cases enc_inj hy; exact props_inspectApplied P hg.1 ap
-    · cases h
-  · rw [step_gateCheckPending p x hb] at h; split at h
-    · rename_i hg; cases h; cases enc_inj hy; exact props_gateCheckPending P hg.1 ck
-    · cases h
-  · rw [step_gateCheckNew p x hb] at h; split at h
-    · rename_i hg; cases h; cases enc_inj hy; exact props_gateCheckNew P hb hg.1 ck
-    · cases h
-  · rw [step_slotPendingTxCheck p x hb] at h; split at h
-    · rename_i hg; cases h; cases enc_inj hy; exact props_slotPendingTxCheck P hg.1 pr
+  · rw [step_gateCheck p x hb] at h; split at h
+    · rename_i hg; cases h; cases enc_inj hy
+      cases ck
+      · simp only [nextGateCheck, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+        exact ⟨P.scopedNeverOverwritten, P.emptyUncommitted, by simp, by simp, P.currentKeyCount⟩
+      · have hm := hb.mode; have hs := hb.status
+        rcases (by omega : x.slotMode = 0 ∨ x.slotMode = 1) with hm0 | hm1
+        · have hs0 : x.slotStatus = 0 := P.needCheckScopedEmpty hg.1 hm0
+          have hdc : x.domainCommitted = false := P.emptyUncommitted hs0
+          simp only [nextGateCheck, hm0, hs0, Nat.reduceBEq, Bool.and_false, Bool.false_eq_true,
+            ↓reduceIte, hdc]
+          exact ⟨fun _ => P.scopedNeverOverwritten hm0, fun _ => rfl, by simp,
+            fun _ => ⟨rfl, rfl⟩, by simpa [hdc] using P.currentKeyCount⟩
+        · rcases (by omega : x.slotStatus = 0 ∨ x.slotStatus = 1) with hs0 | hs1
+          · have hdc : x.domainCommitted = false := P.emptyUncommitted hs0
+            simp only [nextGateCheck, hm1, hs0, beq_self_eq_true, Nat.reduceBEq, Bool.and_true,
+              Bool.and_false, Bool.false_eq_true, ↓reduceIte, hdc]
+            exact ⟨fun h => by simp at h, fun _ => rfl, by simp,
+              fun _ => ⟨rfl, rfl⟩, by simpa [hdc] using P.currentKeyCount⟩
+          · simp only [nextGateCheck, hm1, hs1, beq_self_eq_true, Bool.and_true, ↓reduceIte]
+            exact ⟨fun h => by simp at h, fun _ => rfl, by simp, fun _ => ⟨rfl, rfl⟩, by simp⟩
     · cases h
   · rw [step_otherScopeWrite] at h; split at h
     · cases h; cases enc_inj hy
-      exact {
-        scopedNeverOverwritten := P.scopedNeverOverwritten
-        emptyNeverOverwritten := P.emptyNeverOverwritten
-        liveNoLegacy := P.liveNoLegacy
-        currentKeyCount := P.currentKeyCount
-        needCheckPendingUncommitted := P.needCheckPendingUncommitted
-        emptyUncommitted := P.emptyUncommitted
-        needCheckNewClean := P.needCheckNewClean
-        needSlotTxClean := P.needSlotTxClean
-        pendingPhaseBacked := P.pendingPhaseBacked
-        preparedBlocksProgress := P.preparedBlocksProgress
-        committedIsDone := P.committedIsDone
-        pendingSchemaCurrent := P.pendingSchemaCurrent
-        runningAction := P.runningAction
-        runDomainUncommitted := P.runDomainUncommitted
-        runningBacked := P.runningBacked
-      }
+      exact ⟨P.scopedNeverOverwritten, P.emptyUncommitted, P.needCheckScopedEmpty, P.runningClean, P.currentKeyCount⟩
     · cases h
-  · rw [step_stageTxCommit p x hb] at h; split at h
+  · rw [step_finish p x hb] at h; split at h
     · rename_i hg; cases h; cases enc_inj hy
-      exact props_stageTxCommit P hg.1 hg.2.1 hg.2.2.1 hg.2.2.2.1 cm c200 pub
-    · cases h
-  · rw [step_crashInRunning p x hb] at h; split at h
-    · rename_i hg; cases h; cases enc_inj hy
-      exact props_crashInRunning P hg.1 da sp c200 hg.2.1
-    · cases h
-  · rw [step_recoverBoardTx p x hb] at h; split at h
-    · rename_i hg; cases h; cases enc_inj hy; exact props_recoverBoardTx P hg.1
-    · cases h
-  · rw [step_finish p x hb] at h; dsimp only at h
-    by_cases hcond : ok < 3 ∧ x.phase = 6 ∧
-        ((((!(x.committedDone || cd) && (ok == 0)) ||
-          ((x.committedDone || cd) && (if x.committedDone then x.committedMatch else cm))) &&
-          !x.domainCommitted = true) → x.commitCount + 1 ≤ p "maxOps")
-    · rw [ite_eq_left_of_eq_true _ _ (eq_true hcond)] at h
-      cases h; cases enc_inj hy
-      exact props_finish P hcond.2.1 cd cm ok c200 cp
-    · rw [ite_eq_right_of_eq_false _ _ (eq_false hcond)] at h; cases h
-  · rw [step_replay] at h; split at h
-    · rename_i hg; cases h; cases enc_inj hy
-      exact {
-        scopedNeverOverwritten := P.scopedNeverOverwritten
-        emptyNeverOverwritten := P.emptyNeverOverwritten
-        liveNoLegacy := P.liveNoLegacy
-        currentKeyCount := P.currentKeyCount
-        needCheckPendingUncommitted := P.needCheckPendingUncommitted
-        emptyUncommitted := P.emptyUncommitted
-        needCheckNewClean := P.needCheckNewClean
-        needSlotTxClean := P.needSlotTxClean
-        pendingPhaseBacked := P.pendingPhaseBacked
-        preparedBlocksProgress := P.preparedBlocksProgress
-        committedIsDone := P.committedIsDone
-        pendingSchemaCurrent := P.pendingSchemaCurrent
-        runningAction := fun h6 => by simp [nextReplay, hg.1] at h6
-        runDomainUncommitted := fun h6 => by simp [nextReplay, hg.1] at h6
-        runningBacked := fun h6 => by simp [nextReplay, hg.1] at h6
-      }
+      obtain ⟨hs0, hdc⟩ := P.runningClean hg.2.1
+      obtain ⟨hcc, hpr⟩ := P.currentKeyCount
+      simp only [hdc, Bool.false_eq_true, ↓reduceIte] at hcc
+      refine ⟨P.scopedNeverOverwritten, fun hs' => ?_, by simp [nextFinish], by simp [nextFinish], ?_⟩
+      · simp only [nextFinish] at hs' ⊢
+        cases cd
+        · cases hok2 : (ok == 2)
+          · simp [hok2] at hs'
+          · have h2 : ok = 2 := by simpa using hok2
+            simp [h2, hdc]
+        · simp at hs'
+      · simp only [nextFinish, hdc, hcc, hpr, Bool.not_false, Bool.and_true]
+        cases ((!cd && (ok == 0)) || (cd && cm)) <;> simp
     · cases h
   · rw [step_checkObservation] at h; split at h
     · cases h; cases enc_inj hy; exact P
@@ -719,18 +564,8 @@ def cert : SafetyCert M where
 theorem reachable_inv {p : Params} {s : State} (h : Reachable M p s) : Inv p s :=
   cert.reachable h
 
-/-! ## Core safety theorems -/
-
-/-- No double domain effect for EVERY currently occupying key:
-1. A `scoped` receipt is never overwritten by another key (`slotOverwritten = false`),
-   so `commitCount ≤ 1` and `postCommitRuns = 0` hold permanently.
-2. In `liveSlot` mode, each key occupying the slot (initial key A, subsequent key B,
-   key C, ...) starts with `commitCount = 0` and `postCommitRuns = 0` on slot takeover
-   and satisfies `commitCount ≤ 1` and `postCommitRuns = 0` unconditionally across all
-   reachable states until a later key takes over the slot. -/
 theorem no_double_domain_effect {p : Params} {x : RS} (hr : Reachable M p (enc x)) :
-    (x.slotMode = 0 → x.slotOverwritten = false) ∧
-    x.commitCount ≤ 1 ∧ x.postCommitRuns = 0 := by
+    (x.slotMode = 0 → x.slotOverwritten = false) ∧ x.commitCount ≤ 1 ∧ x.postCommitRuns = 0 := by
   have P := (reachable_inv hr).2 x rfl
   obtain ⟨hcc, hpr⟩ := P.currentKeyCount
   refine ⟨P.scopedNeverOverwritten, ?_, hpr⟩
@@ -742,196 +577,107 @@ theorem scoped_no_double_domain_effect {p : Params} {x : RS}
   obtain ⟨h1, h2, h3⟩ := no_double_domain_effect hr
   exact ⟨h1 hscoped, h2, h3⟩
 
-/-- A prepared `serviceGroup` board transaction blocks both pending inspection
-(`pendingTxCheck`) and `liveSlot` overwrite (`slotPendingTxCheck`), leaving the
-slot status unchanged and never advancing into `pendingTxCleared`,
-`needCheckPending`, or `running`. -/
-theorem prepared_tx_blocks_inspection_and_slot_overwrite {p : Params} {x : RS} (hb : Bounds p x) :
-    (∀ argPrepared, x.phase = 1 → (x.hasPreparedServiceTx || argPrepared) = true →
-      ∃ y, step M p (enc x) ⟨"pendingTxCheck", [boolV argPrepared]⟩ = some (enc y) ∧
-        y.phase = 0 ∧ y.lastAction = 3 ∧ y.slotStatus = x.slotStatus) ∧
-    (∀ argPrepared, x.phase = 5 → (x.hasPreparedServiceTx || argPrepared) = true →
-      ∃ y, step M p (enc x) ⟨"slotPendingTxCheck", [boolV argPrepared]⟩ = some (enc y) ∧
-        y.phase = 0 ∧ y.lastAction = 3 ∧ y.slotStatus = x.slotStatus ∧
-        y.slotOverwritten = x.slotOverwritten) := by
-  constructor
-  · intro argPrepared hp heff
-    refine ⟨nextPendingTxCheck x argPrepared, by rw [step_pendingTxCheck, ite_eq_left_of_eq_true _ _ (eq_true hp)], ?_⟩
-    simp [nextPendingTxCheck, heff]
-  · intro argPrepared hp heff
-    refine ⟨nextSlotPendingTxCheck x argPrepared, ?_, ?_⟩
-    · rw [step_slotPendingTxCheck p x hb, ite_eq_left_of_eq_true _ _ (eq_true ⟨hp, by simp [heff]⟩)]
-    · simp [nextSlotPendingTxCheck, heff]
-
-/-- Scope isolation and non-preemption:
-1. `otherScopeWrite` strictly preserves every receipt field of the target scope.
-2. `gateCheckNew(false)` returns `refuseCheck` (`5`) to `idle` and preserves
-   `slotStatus` (leaving an empty slot at `none` and preserving an existing
-   `liveSlot` receipt). -/
 theorem scope_isolation_and_non_preemption {p : Params} {x : RS} (hb : Bounds p x) :
     (x.otherScopeWrites + 1 ≤ p "maxOps" →
       step M p (enc x) ⟨"otherScopeWrite", []⟩ =
         some (enc { x with otherScopeWrites := x.otherScopeWrites + 1 })) ∧
-    (x.phase = 4 →
-      ∃ y, step M p (enc x) ⟨"gateCheckNew", [boolV false]⟩ = some (enc y) ∧
-        y.phase = 0 ∧ y.lastAction = 5 ∧ y.slotStatus = x.slotStatus) := by
+    (x.phase = 1 →
+      ∃ y, step M p (enc x) ⟨"gateCheck", [boolV false]⟩ = some (enc y) ∧
+        y.phase = 0 ∧ y.lastAction = 3 ∧ y.slotStatus = x.slotStatus ∧ y.slotOverwritten = x.slotOverwritten) := by
   constructor
-  · intro ho; rw [step_otherScopeWrite, ite_eq_left_of_eq_true _ _ (eq_true ho)]
+  · intro ho; rw [step_otherScopeWrite, ite_eq_left_iff.mpr (fun h => absurd ho h)]
   · intro hp
-    refine ⟨nextGateCheckNew x false, by rw [step_gateCheckNew p x hb, ite_eq_left_of_eq_true _ _ (eq_true ⟨hp, by simp⟩)], ?_⟩
-    simp [nextGateCheckNew]
+    refine ⟨nextGateCheck x false, ?_, by simp [nextGateCheck]⟩
+    rw [step_gateCheck p x hb, ite_eq_left_iff.mpr (fun h => absurd ⟨hp, by simp⟩ h)]
 
-/-- An `applied()` hit in `inspectApplied` jumps directly to `running` with
-`finishApplied` (`13`), skipping `needCheckPending`/`check()` and `runDomain`
-without incrementing `postCommitRuns`. -/
-theorem applied_hit_skips_check_and_run {p : Params} {x : RS} (hb : Bounds p x)
-    (hp : x.phase = 2) (appliedOk : Bool)
-    (heff : (x.domainCommitted || appliedOk) = true)
-    (hroom : x.domainCommitted = false → x.commitCount + 1 ≤ p "maxOps") :
-    ∃ y, step M p (enc x) ⟨"inspectApplied", [boolV appliedOk]⟩ = some (enc y) ∧
-      y.phase = 6 ∧ y.lastAction = 13 ∧ y.postCommitRuns = x.postCommitRuns := by
-  refine ⟨nextInspectApplied x appliedOk, ?_, ?_⟩
-  · have hstep : x.phase = 2 ∧ ((x.domainCommitted || appliedOk) && !x.domainCommitted = true →
-        x.commitCount + 1 ≤ p "maxOps") := by
-      refine ⟨hp, fun hc => ?_⟩
-      cases hdc : x.domainCommitted
-      · exact hroom hdc
-      · simp [hdc] at hc
-    rw [step_inspectApplied p x hb, ite_eq_left_of_eq_true _ _ (eq_true hstep)]
-  · simp [nextInspectApplied, heff]
+theorem lookup_invalid_key_refused {p : Params} {x : RS} (hb : Bounds p x)
+    (mode : Nat) (hm : mode < 2) (skm odm : Bool)
+    (hp : x.phase = 0) (hmode : (x.slotStatus = 0 ∧ x.slotOverwritten = false) ∨ x.slotMode = mode) :
+    ∃ y, step M p (enc x) ⟨"lookup", [enumV mode, boolV false, boolV skm, boolV odm]⟩ = some (enc y) ∧
+      y.phase = 0 ∧ y.lastAction = 1 ∧ y.slotStatus = x.slotStatus ∧ y.slotMode = x.slotMode := by
+  refine ⟨nextLookup x mode false skm odm, ?_, by simp [nextLookup]⟩
+  rw [step_lookup p x hb, ite_eq_left_iff.mpr (fun h => absurd ⟨hm, hp, hmode⟩ h)]
 
-/-- Committed receipt precedence in `finish`: when a `done` receipt is already
-committed (`x.committedDone || argCommittedDone = true`), `finish` never
-overwrites it with `outKind` (`ok`, `apiErr`, or `transient`):
-- mismatch -> `refuseMismatch` (`2`),
-- match with unpublished `confirm:` 200 OK -> `refuseConfirmUnpublished` (`6`)
-  preserving `slotStatus = done`,
-- match and publishable -> `replay` (`7`) preserving `slotStatus = done`. -/
+theorem done_replay_and_mismatch_spec {p : Params} {x : RS} (hb : Bounds p x)
+    (mode : Nat) (hm : mode < 2) (skm odm : Bool)
+    (hp : x.phase = 0) (hs : x.slotStatus = 1) (hmode : x.slotMode = mode)
+    (hkey : mode = 0 ∨ skm = true) :
+    ∃ y, step M p (enc x) ⟨"lookup", [enumV mode, boolV true, boolV skm, boolV odm]⟩ = some (enc y) ∧
+      y.phase = 0 ∧ y.slotStatus = 1 ∧ y.lastAction = (if odm then 4 else 2) := by
+  refine ⟨nextLookup x mode true skm odm, ?_, ?_⟩
+  · rw [step_lookup p x hb, ite_eq_left_iff.mpr (fun h => absurd ⟨hm, hp, .inr hmode⟩ h)]
+  · have hsh : slotHitFn x mode skm = true := by rcases hkey with rfl | rfl <;> simp [slotHitFn, hs]
+    simp [nextLookup, hsh, hs]
+
 theorem committed_receipt_precedence {p : Params} {x : RS} (hb : Bounds p x)
-    (hp : x.phase = 6) (cd cm : Bool) (outKind : Nat) (ho : outKind < 3)
-    (c200 cp : Bool) (hcd : (x.committedDone || cd) = true)
-    (hroom : (if x.committedDone then x.committedMatch else cm) = true →
-      x.domainCommitted = false → x.commitCount + 1 ≤ p "maxOps") :
-    let effCM := if x.committedDone then x.committedMatch else cm
-    let effC200 := if x.committedDone then x.slotIsConfirm200 || c200 else c200
-    let effCPub := if x.committedDone then (!x.slotIsConfirm200 || x.confirmPublished) && cp else cp
-    ∃ y, step M p (enc x) ⟨"finish", [boolV cd, boolV cm, enumV outKind, boolV c200, boolV cp]⟩ =
-        some (enc y) ∧
-      y.phase = 0 ∧ y.slotStatus = 2 ∧
-      y.lastAction = (if !effCM then 2 else if effC200 && !effCPub then 6 else 7) := by
-  dsimp only
-  refine ⟨nextFinish x cd cm outKind c200 cp, ?_, ?_⟩
-  · rw [step_finish p x hb]
-    have hcond : outKind < 3 ∧ x.phase = 6 ∧
-        (((!(x.committedDone || cd) && (outKind == 0)) ||
-          ((x.committedDone || cd) && (if x.committedDone then x.committedMatch else cm))) &&
-          !x.domainCommitted = true → x.commitCount + 1 ≤ p "maxOps") := by
-      refine ⟨ho, hp, fun hc => ?_⟩
-      simp only [hcd, Bool.not_true, Bool.false_and, Bool.false_or, Bool.true_and,
-        Bool.and_eq_true, Bool.not_eq_true'] at hc
-      exact hroom hc.1 hc.2
-    dsimp only
-    rw [ite_eq_left_of_eq_true _ _ (eq_true hcond)]
-  · simp [nextFinish, hcd]
+    (hp : x.phase = 2) (cm : Bool) (outKind : Nat) (ho : outKind < 3)
+    (hroom : cm = true → x.domainCommitted = false → x.commitCount + 1 ≤ p "maxOps") :
+    ∃ y, step M p (enc x) ⟨"finish", [boolV true, boolV cm, enumV outKind]⟩ = some (enc y) ∧
+      y.phase = 0 ∧ y.slotStatus = 1 ∧ y.lastAction = (if cm then 4 else 2) := by
+  refine ⟨nextFinish x true cm outKind, ?_, by simp [nextFinish]⟩
+  rw [step_finish p x hb]
+  have hg : outKind < 3 ∧ x.phase = 2 ∧
+      ((((!true && (outKind == 0)) || (true && cm)) && !x.domainCommitted) = true →
+        x.commitCount + 1 ≤ p "maxOps") := by
+    refine ⟨ho, hp, fun hc => ?_⟩
+    simp only [Bool.not_true, Bool.false_and, Bool.false_or, Bool.true_and, Bool.and_eq_true, Bool.not_eq_true'] at hc
+    exact hroom hc.1 hc.2
+  rw [ite_eq_left_iff.mpr (fun h => absurd hg h)]
 
-/-- Transient errors (`Internal`/`NotReady`, `outKind = 2`) in `finish` without
-a committed receipt preserve `slotStatus` (`pending` stays `pending`, never
-`done`) and emit `keepPending` (`15`). -/
-theorem transient_error_preserves_pending {p : Params} {x : RS} (hb : Bounds p x)
-    (hp : x.phase = 6) (hncd : x.committedDone = false) (cm c200 cp : Bool) :
-    ∃ y, step M p (enc x) ⟨"finish", [boolV false, boolV cm, enumV 2, boolV c200, boolV cp]⟩ =
-        some (enc y) ∧
-      y.phase = 0 ∧ y.lastAction = 15 ∧ y.slotStatus = x.slotStatus := by
-  refine ⟨nextFinish x false cm 2 c200 cp, ?_, ?_⟩
-  · rw [step_finish p x hb]; dsimp only
-    rw [ite_eq_left_of_eq_true _ _ (eq_true ⟨by decide, hp, by simp [hncd]⟩)]
-  · simp [nextFinish, hncd]
+theorem transient_error_non_poisoning {p : Params} {x : RS} (hb : Bounds p x)
+    (hp : x.phase = 2) (cm : Bool) :
+    ∃ y, step M p (enc x) ⟨"finish", [boolV false, boolV cm, enumV 2]⟩ = some (enc y) ∧
+      y.phase = 0 ∧ y.lastAction = 7 ∧ y.slotStatus = x.slotStatus ∧ y.domainCommitted = x.domainCommitted := by
+  refine ⟨nextFinish x false cm 2, ?_, by simp [nextFinish]⟩
+  rw [step_finish p x hb, ite_eq_left_iff.mpr (fun h => absurd ⟨by decide, hp, by simp⟩ h)]
 
-/-- A legacy schema-0 pending `new` receipt (`slotIsNew = true ∧ slotSchemaCurrent = false`)
-is conservatively refused by `pendingTxCheck` (`refuseLegacyNew = 4`) and never
-advances to `inspectApplied` or `running`. -/
-theorem legacy_new_pending_refused {p : Params} {x : RS}
-    (hp : x.phase = 1) (hnp : x.hasPreparedServiceTx = false)
-    (hnew : x.slotIsNew = true) (hsch : x.slotSchemaCurrent = false) :
-    ∃ y, step M p (enc x) ⟨"pendingTxCheck", [boolV false]⟩ = some (enc y) ∧
-      y.phase = 0 ∧ y.lastAction = 4 ∧ y.slotStatus = x.slotStatus := by
-  refine ⟨nextPendingTxCheck x false, by rw [step_pendingTxCheck, ite_eq_left_of_eq_true _ _ (eq_true hp)], ?_⟩
-  simp [nextPendingTxCheck, hnp, hnew, hsch]
+theorem live_slot_takeover_resets_counters {p : Params} {x : RS} (hb : Bounds p x)
+    (hp : x.phase = 1) (hm : x.slotMode = 1) (hs : x.slotStatus = 1) :
+    ∃ y, step M p (enc x) ⟨"gateCheck", [boolV true]⟩ = some (enc y) ∧
+      y.phase = 2 ∧ y.lastAction = 6 ∧ y.slotOverwritten = true ∧ y.slotStatus = 0 ∧
+      y.domainCommitted = false ∧ y.commitCount = 0 ∧ y.postCommitRuns = 0 := by
+  refine ⟨nextGateCheck x true, ?_, by simp [nextGateCheck, hm, hs]⟩
+  rw [step_gateCheck p x hb, ite_eq_left_iff.mpr (fun h => absurd ⟨hp, by simp [hm, hs]⟩ h)]
 
-/-- Across all three replay paths (`lookup` on `slotDone`, `lookup` on
-`legacyDone`, `finish` on `committedDone`, and explicit `replay`), a `confirm:`
-200 OK receipt with `confirmPublished = false` is always refused with
-`refuseConfirmUnpublished` (`6`) and never replayed (`7`). -/
-theorem confirm_replay_requires_published_op {p : Params} {x : RS} (hb : Bounds p x) :
-    (∀ mode skm ls lm inew sc,
-      mode < 2 → ls < 3 → x.phase = 0 → x.slotStatus = 2 → x.slotMode = mode →
-      (mode = 0 ∨ skm = true) →
-      ∃ y, step M p (enc x) ⟨"lookup", [enumV mode, boolV true, boolV skm, enumV ls,
-        boolV lm, boolV true, boolV inew, boolV sc, boolV true, boolV false]⟩ = some (enc y) ∧
-        y.lastAction = 6 ∧ y.phase = 0) ∧
-    (∀ mode skm inew sc,
-      mode < 2 → x.phase = 0 → x.slotStatus = 0 → x.legacyActive = false →
-      ∃ y, step M p (enc x) ⟨"lookup", [enumV mode, boolV true, boolV skm, enumV 2,
-        boolV true, boolV true, boolV inew, boolV sc, boolV true, boolV false]⟩ = some (enc y) ∧
-        y.lastAction = 6 ∧ y.phase = 0) ∧
-    (∀ cd outKind,
-      x.phase = 6 → outKind < 3 → (x.committedDone || cd) = true →
-      (if x.committedDone then x.committedMatch else true) = true →
-      (x.domainCommitted = false → x.commitCount + 1 ≤ p "maxOps") →
-      ∃ y, step M p (enc x) ⟨"finish", [boolV cd, boolV true, enumV outKind,
-        boolV true, boolV false]⟩ = some (enc y) ∧
-        y.lastAction = 6 ∧ y.slotStatus = 2 ∧ y.phase = 0) ∧
-    (x.phase = 0 → x.slotStatus = 2 →
-      ∃ y, step M p (enc x) ⟨"replay", [boolV true, boolV false]⟩ = some (enc y) ∧
-        y.lastAction = 6 ∧ y.slotStatus = 2) := by
-  refine ⟨?_, ?_, ?_, ?_⟩
-  · intro mode skm ls lm inew sc hm hls hp hs2 hmode hkey
-    refine ⟨nextLookup x mode true skm ls lm true inew sc true false,
-      by rw [step_lookup p x hb, ite_eq_left_of_eq_true _ _ (eq_true ⟨hm, hls, hp, .inr hmode⟩)], ?_⟩
-    have hsh : slotHitFn x mode skm = true := by
-      rcases hkey with rfl | rfl <;> simp [slotHitFn, hs2]
-    simp [nextLookup, hsh, hs2, slotConfirmBlockedFn]
-  · intro mode skm inew sc hm hp hs0 hla
-    refine ⟨nextLookup x mode true skm 2 true true inew sc true false,
-      by rw [step_lookup p x hb, ite_eq_left_of_eq_true _ _ (eq_true ⟨hm, by decide, hp, .inl ⟨hs0, hla⟩⟩)], ?_⟩
-    simp [nextLookup, slotHitFn, legacyDoneHitFn, hs0, hla]
-  · intro cd ok hp ho hcd hcm hroom
-    obtain ⟨y, hy, hp', hs', ha'⟩ :=
-      committed_receipt_precedence hb hp cd true ok ho true false hcd (fun _ hdc => hroom hdc)
-    refine ⟨y, hy, ?_, hs', hp'⟩
-    have hc200 : (if x.committedDone then x.slotIsConfirm200 || true else true) = true := by
-      cases x.committedDone <;> simp
-    have hcp : (if x.committedDone then (!x.slotIsConfirm200 || x.confirmPublished) && false else false) = false := by
-      cases x.committedDone <;> simp
-    simpa [hcm, hc200, hcp] using ha'
-  · intro hp hs2
-    refine ⟨nextReplay x true false, by rw [step_replay, ite_eq_left_of_eq_true _ _ (eq_true ⟨hp, hs2⟩)], ?_⟩
-    simp [nextReplay, slotConfirmBlockedFn, hs2]
-
-/-- Lazy lookup independence justifying the Go shell's short-circuit I/O:
-1. An invalid key always returns `refuseInvalidKey` (`1`) independently of disk
-   observations.
-2. On a slot hit (`slotStatus != 0` and `scoped ∨ slotKeyMatch`), the lookup
-   decision is completely independent of `legacyStatus` and `legacyMatch`. -/
-theorem lookup_lazy_independence (x : RS) :
-    (∀ mode skm ls lm odm inew sc c200 cp,
-      (nextLookup x mode false skm ls lm odm inew sc c200 cp).lastAction = 1 ∧
-      (nextLookup x mode false skm ls lm odm inew sc c200 cp).phase = 0) ∧
-    (∀ mode skm ls1 lm1 ls2 lm2 odm inew sc c200 cp,
-      slotHitFn x mode skm = true →
-      nextLookup x mode true skm ls1 lm1 odm inew sc c200 cp =
-      nextLookup x mode true skm ls2 lm2 odm inew sc c200 cp) := by
-  constructor
-  · intro mode skm ls lm odm inew sc c200 cp; simp [nextLookup]
-  · intro mode skm ls1 lm1 ls2 lm2 odm inew sc c200 cp hsh
-    simp [nextLookup, legacyDoneHitFn, legacyPendingHitFn, hsh]
-
-/-- Pure observation input and task claimed-state guard specification. -/
 theorem observation_guard_spec (p : Params) (x : RS) (sv ro rto sc : Bool) :
     (step M p (enc x) ⟨"checkObservation", [boolV sv, boolV ro, boolV rto, boolV sc]⟩).isSome ↔
       (sv = true ∧ ro = true ∧ rto = true ∧ sc = true) := by
   rw [step_checkObservation]
   by_cases h : sv = true ∧ ro = true ∧ rto = true ∧ sc = true <;> simp [h]
+
+theorem witness_scoped_and_live_slot_lifecycle (p : Params) (hp : 1 ≤ p "maxOps") :
+    (∃ s1 s2, Reachable M p s1 ∧ Reachable M p s2 ∧
+      lookup "slotStatus" s1 = some (enumV 1) ∧ lookup "lastAction" s2 = some (enumV 4)) ∧
+    (∃ s3 s4, Reachable M p s3 ∧ Reachable M p s4 ∧
+      lookup "slotOverwritten" s3 = some (boolV true) ∧ lookup "lastAction" s4 = some (enumV 4)) := by
+  have hz : Reachable M p (enc initRS) := .init
+  have ha1 : Reachable M p (enc ⟨0, 0, false, false, false, 1, 5, 0, false, 0, 0⟩) :=
+    .step ⟨"lookup", [enumV 0, boolV true, boolV false, boolV true]⟩ hz rfl
+  have ha2 : Reachable M p (enc ⟨0, 0, true, true, false, 2, 6, 0, false, 0, 0⟩) :=
+    .step ⟨"gateCheck", [boolV true]⟩ ha1
+      (by rw [step_gateCheck p _ ⟨by decide, by decide, by decide, by decide, Nat.zero_le _, Nat.zero_le _, Nat.zero_le _⟩]; rfl)
+  have ha3 : Reachable M p (enc ⟨0, 1, true, true, false, 0, 8, 0, true, 1, 0⟩) :=
+    .step ⟨"finish", [boolV false, boolV true, enumV 0]⟩ ha2
+      (by rw [step_finish p _ ⟨by decide, by decide, by decide, by decide, Nat.zero_le _, Nat.zero_le _, Nat.zero_le _⟩]; simp [nextFinish, hp])
+  have ha4 : Reachable M p (enc ⟨0, 1, true, true, false, 0, 4, 0, true, 1, 0⟩) :=
+    .step ⟨"lookup", [enumV 0, boolV true, boolV true, boolV true]⟩ ha3 rfl
+  have hb1 : Reachable M p (enc ⟨1, 0, false, false, false, 1, 5, 0, false, 0, 0⟩) :=
+    .step ⟨"lookup", [enumV 1, boolV true, boolV false, boolV true]⟩ hz rfl
+  have hb2 : Reachable M p (enc ⟨1, 0, true, true, false, 2, 6, 0, false, 0, 0⟩) :=
+    .step ⟨"gateCheck", [boolV true]⟩ hb1
+      (by rw [step_gateCheck p _ ⟨by decide, by decide, by decide, by decide, Nat.zero_le _, Nat.zero_le _, Nat.zero_le _⟩]; rfl)
+  have hb3 : Reachable M p (enc ⟨1, 1, true, true, false, 0, 8, 0, true, 1, 0⟩) :=
+    .step ⟨"finish", [boolV false, boolV true, enumV 0]⟩ hb2
+      (by rw [step_finish p _ ⟨by decide, by decide, by decide, by decide, Nat.zero_le _, Nat.zero_le _, Nat.zero_le _⟩]; simp [nextFinish, hp])
+  have hb4 : Reachable M p (enc ⟨1, 1, false, true, false, 1, 5, 0, true, 1, 0⟩) :=
+    .step ⟨"lookup", [enumV 1, boolV true, boolV false, boolV true]⟩ hb3 rfl
+  have hb5 : Reachable M p (enc ⟨1, 0, true, true, true, 2, 6, 0, false, 0, 0⟩) :=
+    .step ⟨"gateCheck", [boolV true]⟩ hb4
+      (by rw [step_gateCheck p _ ⟨by decide, by decide, by decide, by decide, Nat.zero_le _, hp, Nat.zero_le _⟩]; rfl)
+  have hb6 : Reachable M p (enc ⟨1, 1, true, true, true, 0, 4, 0, true, 1, 0⟩) :=
+    .step ⟨"finish", [boolV true, boolV true, enumV 2]⟩ hb5
+      (by rw [step_finish p _ ⟨by decide, by decide, by decide, by decide, Nat.zero_le _, Nat.zero_le _, Nat.zero_le _⟩]; simp [nextFinish, hp])
+  exact ⟨⟨_, _, ha3, ha4, rfl, rfl⟩, ⟨_, _, hb5, hb6, rfl, rfl⟩⟩
 
 def audited : List Lean.Name := [
   ``wellTyped,
@@ -940,15 +686,14 @@ def audited : List Lean.Name := [
   ``reachable_inv,
   ``no_double_domain_effect,
   ``scoped_no_double_domain_effect,
-  ``prepared_tx_blocks_inspection_and_slot_overwrite,
   ``scope_isolation_and_non_preemption,
-  ``applied_hit_skips_check_and_run,
+  ``lookup_invalid_key_refused,
+  ``done_replay_and_mismatch_spec,
   ``committed_receipt_precedence,
-  ``transient_error_preserves_pending,
-  ``legacy_new_pending_refused,
-  ``confirm_replay_requires_published_op,
-  ``lookup_lazy_independence,
-  ``observation_guard_spec
+  ``transient_error_non_poisoning,
+  ``live_slot_takeover_resets_counters,
+  ``observation_guard_spec,
+  ``witness_scoped_and_live_slot_lifecycle
 ]
 
 end KanderFormal.Proofs.ServerReceipt

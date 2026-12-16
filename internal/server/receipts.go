@@ -142,38 +142,32 @@ func (p *project) idempotentAt(at receiptAt, scope receiptScope, operation strin
 	}
 	slotKeyMatch := found && slotReceipt.Key == key
 	slotHit := found && (!at.slot || slotKeyMatch)
-	var legacy receipt
-	legacyStatus, legacyMatch := serverreceipt.LegacyStatusLegacyNone, false
+	if slotHit && slotReceipt.Status == receiptPending {
+		if slotReceipt.Operation != operation || slotReceipt.Digest != digest {
+			return outcome{err: &api.Error{Code: api.CodeIdempotencyMismatch, Message: "idempotency key reused with a different request"}}
+		}
+		return p.runPendingReceipt(mode, at, slotReceipt, check, run, applied)
+	}
 	if !slotHit {
-		var ok bool
-		if legacy, ok, err = p.readReceipt(legacyReceipt(key).key()); err != nil {
+		legacy, ok, err := p.readReceipt(legacyReceipt(key).key())
+		if err != nil {
 			return outcome{err: err}
 		}
-		if ok {
-			legacyStatus = receiptLegacyStatus(true, legacy.Status)
-			legacyMatch = legacy.Key == key && legacy.Operation == operation && legacy.Digest == digest
+		if ok && legacy.Key == key && legacy.Operation == operation && legacy.Digest == digest {
+			if legacy.Status == receiptDone {
+				return p.replayReceipt(legacy)
+			}
+			if !at.slot && legacy.Status == receiptPending {
+				return p.runPendingReceipt(mode, at, legacy, check, run, applied)
+			}
 		}
 	}
-	opDigestMatch, schemaCurrent, isConfirm200, confirmPublished := true, true, false, true
-	var confirmErr error
-	var active receipt
-	switch {
-	case slotHit:
-		active = slotReceipt
+	opDigestMatch := true
+	if slotHit {
 		opDigestMatch = slotReceipt.Operation == operation && slotReceipt.Digest == digest
-		schemaCurrent = slotReceipt.Schema == receiptSchema
-		if opDigestMatch && slotReceipt.Status == receiptDone {
-			isConfirm200, confirmPublished, confirmErr = p.checkConfirmPublication(slotReceipt)
-		}
-	case legacyStatus == serverreceipt.LegacyStatusLegacyDone && legacyMatch:
-		active, schemaCurrent = legacy, legacy.Schema == receiptSchema
-		isConfirm200, confirmPublished, confirmErr = p.checkConfirmPublication(legacy)
-	case !at.slot && legacyStatus == serverreceipt.LegacyStatusLegacyPending && legacyMatch:
-		active, schemaCurrent = legacy, legacy.Schema == receiptSchema
 	}
 	state, ok := serverreceipt.Step(projectReceiptSlot(mode, found, slotReceipt, key, operation, digest), serverreceipt.Lookup{
-		Mode: mode, KeyValid: true, SlotKeyMatch: slotKeyMatch, LegacyStatus: legacyStatus, LegacyMatch: legacyMatch,
-		OpDigestMatch: opDigestMatch, IsNew: operation == "new", SchemaCurrent: schemaCurrent, IsConfirm200: isConfirm200, ConfirmPublished: confirmPublished,
+		Mode: mode, KeyValid: true, SlotKeyMatch: slotKeyMatch, OpDigestMatch: opDigestMatch,
 	}, receiptKernelParams)
 	if !ok {
 		return outcome{err: apiError(api.CodeInternal, "receipt kernel refused lookup")}
@@ -183,58 +177,28 @@ func (p *project) idempotentAt(at receiptAt, scope receiptScope, operation strin
 		return outcome{err: &api.Error{Code: api.CodeInvalidRequest, Message: "Idempotency-Key header is required and must be an identity"}}
 	case serverreceipt.ActionRefuseMismatch:
 		return outcome{err: &api.Error{Code: api.CodeIdempotencyMismatch, Message: "idempotency key reused with a different request"}}
-	case serverreceipt.ActionRefuseConfirmUnpublished:
-		return outcome{err: confirmErr}
 	case serverreceipt.ActionReplay:
-		return outcome{status: active.HTTP, body: active.Body}
-	case serverreceipt.ActionCheckPendingTx:
-		if state, ok = serverreceipt.Step(state, serverreceipt.PendingTxCheck{HasPreparedServiceTx: false}, receiptKernelParams); !ok {
-			return outcome{err: apiError(api.CodeInternal, "receipt kernel refused pending tx check")}
-		}
-		switch state.LastAction {
-		case serverreceipt.ActionRefuseLegacyNew:
-			return outcome{err: apiError(api.CodeEvidenceIncomplete, "legacy pending creation has no atomic result; inspect the original operation before retrying")}
-		case serverreceipt.ActionCheckApplied:
-			out, wasApplied := applied()
-			if state, ok = serverreceipt.Step(state, serverreceipt.InspectApplied{AppliedOk: wasApplied}, receiptKernelParams); !ok {
-				return outcome{err: apiError(api.CodeInternal, "receipt kernel refused applied inspection")}
-			}
-			if state.LastAction == serverreceipt.ActionFinishApplied {
+		return p.replayReceipt(slotReceipt)
+	case serverreceipt.ActionCheckGate:
+		active := receipt{Schema: receiptSchema, Key: key, Operation: operation, Digest: digest, Status: receiptDone, CreatedAt: p.server.now()}
+		if (operation == policyOperation || operation == bindingOperation) && applied != nil {
+			if out, wasApplied := applied(); wasApplied {
+				state, ok = serverreceipt.Step(state, serverreceipt.GateCheck{CheckOk: true}, receiptKernelParams)
+				if !ok {
+					return outcome{err: apiError(api.CodeInternal, "receipt kernel refused gate check")}
+				}
 				return p.finishWithState(state, at, active, out)
 			}
-			var checkErr error
-			if check != nil {
-				checkErr = check()
-			}
-			if state, ok = serverreceipt.Step(state, serverreceipt.GateCheckPending{CheckOk: checkErr == nil}, receiptKernelParams); !ok {
-				return outcome{err: apiError(api.CodeInternal, "receipt kernel refused pending check gate")}
-			}
-			if state.LastAction == serverreceipt.ActionRefuseCheck {
-				return outcome{err: checkErr}
-			}
-			return p.finishWithState(state, at, active, run())
-		default:
-			return outcome{err: apiError(api.CodeInternal, "unexpected receipt kernel action after pending tx check")}
 		}
-	case serverreceipt.ActionCheckGateNew:
 		var checkErr error
 		if check != nil {
 			checkErr = check()
 		}
-		if state, ok = serverreceipt.Step(state, serverreceipt.GateCheckNew{CheckOk: checkErr == nil}, receiptKernelParams); !ok {
-			return outcome{err: apiError(api.CodeInternal, "receipt kernel refused new check gate")}
+		if state, ok = serverreceipt.Step(state, serverreceipt.GateCheck{CheckOk: checkErr == nil}, receiptKernelParams); !ok {
+			return outcome{err: apiError(api.CodeInternal, "receipt kernel refused gate check")}
 		}
 		if state.LastAction == serverreceipt.ActionRefuseCheck {
 			return outcome{err: checkErr}
-		}
-		if state.LastAction == serverreceipt.ActionCheckSlotPendingTx {
-			if state, ok = serverreceipt.Step(state, serverreceipt.SlotPendingTxCheck{HasPreparedServiceTx: false}, receiptKernelParams); !ok {
-				return outcome{err: apiError(api.CodeInternal, "receipt kernel refused slot pending tx check")}
-			}
-		}
-		active = receipt{Schema: receiptSchema, Key: key, Operation: operation, Digest: digest, Status: receiptPending, CreatedAt: p.server.now()}
-		if err := p.writeReceipt(at, active); err != nil {
-			return outcome{err: err}
 		}
 		return p.finishWithState(state, at, active, run())
 	default:
@@ -242,10 +206,39 @@ func (p *project) idempotentAt(at receiptAt, scope receiptScope, operation strin
 	}
 }
 
+func (p *project) runPendingReceipt(mode serverreceipt.SlotMode, at receiptAt, active receipt, check func() error, run func() outcome, applied func() (outcome, bool)) outcome {
+	state, ok := serverreceipt.Step(serverreceipt.Initial(receiptKernelParams), serverreceipt.Lookup{
+		Mode: mode, KeyValid: true,
+	}, receiptKernelParams)
+	if !ok {
+		return outcome{err: apiError(api.CodeInternal, "receipt kernel refused lookup")}
+	}
+	if applied != nil {
+		if out, wasApplied := applied(); wasApplied {
+			state, ok = serverreceipt.Step(state, serverreceipt.GateCheck{CheckOk: true}, receiptKernelParams)
+			if !ok {
+				return outcome{err: apiError(api.CodeInternal, "receipt kernel refused gate check")}
+			}
+			return p.finishWithState(state, at, active, out)
+		}
+	}
+	var checkErr error
+	if check != nil {
+		checkErr = check()
+	}
+	if state, ok = serverreceipt.Step(state, serverreceipt.GateCheck{CheckOk: checkErr == nil}, receiptKernelParams); !ok {
+		return outcome{err: apiError(api.CodeInternal, "receipt kernel refused gate check")}
+	}
+	if state.LastAction == serverreceipt.ActionRefuseCheck {
+		return outcome{err: checkErr}
+	}
+	return p.finishWithState(state, at, active, run())
+}
+
 func (p *project) finish(at receiptAt, r receipt, out outcome) outcome {
 	state := serverreceipt.Initial(receiptKernelParams)
-	state.SlotStatus, state.SlotKeyMatch, state.SlotOpDigestMatch = serverreceipt.SlotStatusPending, true, true
-	state.SlotSchemaCurrent, state.SlotIsNew = r.Schema == receiptSchema, r.Operation == "new"
+	state.SlotMode = receiptSlotMode(at)
+	state.SlotKeyMatch, state.SlotOpDigestMatch = true, true
 	state.Phase, state.LastAction = serverreceipt.PhaseRunning, serverreceipt.ActionRunDomain
 	return p.finishWithState(state, at, r, out)
 }
@@ -256,16 +249,10 @@ func (p *project) finishWithState(state serverreceipt.State, at receiptAt, r rec
 	if err != nil {
 		return outcome{err: err}
 	}
-	committedDone := found && committed.Status == receiptDone
+	committedDone := found && committed.Status == receiptDone && (!at.slot || committed.Key == r.Key)
 	committedMatch := committedDone && committed.Operation == r.Operation && committed.Digest == r.Digest
-	isConfirm200, confirmPublished := false, true
-	var confirmErr error
-	if committedDone && committedMatch {
-		isConfirm200, confirmPublished, confirmErr = p.checkConfirmPublication(committed)
-	}
 	next, ok := serverreceipt.Step(state, serverreceipt.Finish{
 		CommittedDone: committedDone, CommittedMatch: committedMatch, OutKind: receiptOutKind(out),
-		IsConfirm200: isConfirm200, ConfirmPublished: confirmPublished,
 	}, receiptKernelParams)
 	if !ok {
 		return outcome{err: apiError(api.CodeInternal, "receipt kernel refused finish")}
@@ -273,11 +260,9 @@ func (p *project) finishWithState(state serverreceipt.State, at receiptAt, r rec
 	switch next.LastAction {
 	case serverreceipt.ActionRefuseMismatch:
 		return outcome{err: apiError(api.CodeIdempotencyMismatch, "receipt changed during its operation")}
-	case serverreceipt.ActionRefuseConfirmUnpublished:
-		return outcome{err: confirmErr}
 	case serverreceipt.ActionReplay:
-		return outcome{status: committed.HTTP, body: committed.Body}
-	case serverreceipt.ActionKeepPending:
+		return p.replayReceipt(committed)
+	case serverreceipt.ActionDropTransient:
 		return out
 	case serverreceipt.ActionCommitDone:
 		status, body := out.status, out.body
@@ -314,11 +299,7 @@ func (p *project) readReceiptAfterOperation(key string, target *receipt) (bool, 
 }
 
 func (p *project) replayReceipt(r receipt) outcome {
-	isConfirm200, confirmPublished, confirmErr := p.checkConfirmPublication(r)
-	next, ok := serverreceipt.Step(projectReceiptSlot(serverreceipt.SlotModeScoped, true, r, r.Key, r.Operation, r.Digest), serverreceipt.Replay{
-		IsConfirm200: isConfirm200, ConfirmPublished: confirmPublished,
-	}, receiptKernelParams)
-	if !ok || next.LastAction == serverreceipt.ActionRefuseConfirmUnpublished {
+	if _, published, confirmErr := p.checkConfirmPublication(r); !published {
 		return outcome{err: confirmErr}
 	}
 	return outcome{status: r.HTTP, body: r.Body}

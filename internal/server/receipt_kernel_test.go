@@ -35,24 +35,23 @@ func stepReceiptSeq(t *testing.T, s serverreceipt.State, events ...serverreceipt
 
 func assertReceiptSlotMatches(t *testing.T, label string, got, want serverreceipt.State) {
 	t.Helper()
+	if got.SlotStatus != want.SlotStatus {
+		t.Fatalf("%s: persisted slot status = %d, want %d", label, got.SlotStatus, want.SlotStatus)
+	}
+	if want.SlotStatus == serverreceipt.SlotStatusNone {
+		return
+	}
 	if got.SlotMode != want.SlotMode ||
-		got.SlotStatus != want.SlotStatus ||
 		got.SlotKeyMatch != want.SlotKeyMatch ||
-		got.SlotOpDigestMatch != want.SlotOpDigestMatch ||
-		got.SlotSchemaCurrent != want.SlotSchemaCurrent ||
-		got.SlotIsNew != want.SlotIsNew {
-		t.Fatalf("%s: persisted slot projection = {Mode:%d Status:%d KeyMatch:%v OpDigestMatch:%v Schema:%v IsNew:%v}, want {Mode:%d Status:%d KeyMatch:%v OpDigestMatch:%v Schema:%v IsNew:%v}",
+		got.SlotOpDigestMatch != want.SlotOpDigestMatch {
+		t.Fatalf("%s: persisted slot projection = {Mode:%d Status:%d KeyMatch:%v OpDigestMatch:%v}, want {Mode:%d Status:%d KeyMatch:%v OpDigestMatch:%v}",
 			label,
-			got.SlotMode, got.SlotStatus, got.SlotKeyMatch, got.SlotOpDigestMatch, got.SlotSchemaCurrent, got.SlotIsNew,
-			want.SlotMode, want.SlotStatus, want.SlotKeyMatch, want.SlotOpDigestMatch, want.SlotSchemaCurrent, want.SlotIsNew)
+			got.SlotMode, got.SlotStatus, got.SlotKeyMatch, got.SlotOpDigestMatch,
+			want.SlotMode, want.SlotStatus, want.SlotKeyMatch, want.SlotOpDigestMatch)
 	}
 }
 
-func writePreparedServiceGroupTx(t *testing.T, _ *project, _ string) { t.Helper() }
-
-func removePreparedServiceGroupTx(t *testing.T, _ *project, _ string) { t.Helper() }
-
-func TestServerReceiptScopedLifecycleAndLazyShortCircuitRefinement(t *testing.T) {
+func TestServerReceiptScopedLifecycleAndReplayRefinement(t *testing.T) {
 	f := newLiveFixture(t)
 	p := f.proj
 	scope := receiptScope{key: "op-scoped-1", holder: "holder-a", caller: "alice"}
@@ -75,12 +74,9 @@ func TestServerReceiptScopedLifecycleAndLazyShortCircuitRefinement(t *testing.T)
 		t.Fatalf("fresh write callbacks: checks=%d runs=%d applied=%d, want 1/1/0", checks, runs, appliedCalls)
 	}
 	want := stepReceiptSeq(t, before,
-		serverreceipt.Lookup{
-			Mode: serverreceipt.SlotModeScoped, KeyValid: true, OpDigestMatch: true,
-			SchemaCurrent: true, ConfirmPublished: true,
-		},
-		serverreceipt.GateCheckNew{CheckOk: true},
-		serverreceipt.Finish{OutKind: serverreceipt.OutKindOk, ConfirmPublished: true},
+		serverreceipt.Lookup{Mode: serverreceipt.SlotModeScoped, KeyValid: true, OpDigestMatch: true},
+		serverreceipt.GateCheck{CheckOk: true},
+		serverreceipt.Finish{OutKind: serverreceipt.OutKindOk},
 	)
 	after := readReceiptSlotProjection(t, p, at, scope.key, op, dig)
 	assertReceiptSlotMatches(t, "fresh scoped write", after, want)
@@ -126,7 +122,7 @@ func TestServerReceiptScopedLifecycleAndLazyShortCircuitRefinement(t *testing.T)
 	assertReceiptSlotMatches(t, "other scope write isolation", afterOther, wantOther)
 }
 
-func TestServerReceiptCheckFailureNonPreemptionAndTransientPending(t *testing.T) {
+func TestServerReceiptCheckFailureNonPreemptionAndTransientNonPoisoning(t *testing.T) {
 	f := newLiveFixture(t)
 	p := f.proj
 	scope := receiptScope{key: "op-check-fail", holder: "holder-a"}
@@ -145,13 +141,13 @@ func TestServerReceiptCheckFailureNonPreemptionAndTransientPending(t *testing.T)
 		t.Fatalf("check failure err = %v, want %s", out.err, api.CodeRevisionConflict)
 	}
 	wantEmpty := stepReceiptSeq(t, before,
-		serverreceipt.Lookup{Mode: serverreceipt.SlotModeScoped, KeyValid: true, OpDigestMatch: true, SchemaCurrent: true, ConfirmPublished: true},
-		serverreceipt.GateCheckNew{CheckOk: false},
+		serverreceipt.Lookup{Mode: serverreceipt.SlotModeScoped, KeyValid: true, OpDigestMatch: true},
+		serverreceipt.GateCheck{CheckOk: false},
 	)
 	afterRefusal := readReceiptSlotProjection(t, p, at, scope.key, op, dig)
-	assertReceiptSlotMatches(t, "gateCheckNew(false) leaves empty slot", afterRefusal, wantEmpty)
-	if afterRefusal.SlotStatus != serverreceipt.SlotStatusNone {
-		t.Fatalf("slot status = %d, want none", afterRefusal.SlotStatus)
+	assertReceiptSlotMatches(t, "gateCheck(false) leaves empty slot", afterRefusal, wantEmpty)
+	if _, found, err := p.readReceipt(at.key()); err != nil || found {
+		t.Fatalf("gateCheck(false) persisted row: found=%v err=%v", found, err)
 	}
 
 	for _, code := range []string{api.CodeInternal, api.CodeNotReady} {
@@ -166,70 +162,27 @@ func TestServerReceiptCheckFailureNonPreemptionAndTransientPending(t *testing.T)
 			t.Fatalf("transient %s err = %v", code, tOut.err)
 		}
 		tWant := stepReceiptSeq(t, tBefore,
-			serverreceipt.Lookup{Mode: serverreceipt.SlotModeScoped, KeyValid: true, OpDigestMatch: true, SchemaCurrent: true, ConfirmPublished: true},
-			serverreceipt.GateCheckNew{CheckOk: true},
-			serverreceipt.Finish{OutKind: serverreceipt.OutKindTransient, ConfirmPublished: true},
+			serverreceipt.Lookup{Mode: serverreceipt.SlotModeScoped, KeyValid: true, OpDigestMatch: true},
+			serverreceipt.GateCheck{CheckOk: true},
+			serverreceipt.Finish{OutKind: serverreceipt.OutKindTransient},
 		)
 		tAfter := readReceiptSlotProjection(t, p, tAt, tScope.key, op, dig)
-		assertReceiptSlotMatches(t, "transient "+code+" keeps pending", tAfter, tWant)
-		if tAfter.SlotStatus != serverreceipt.SlotStatusPending {
-			t.Fatalf("transient %s slot status = %d, want pending", code, tAfter.SlotStatus)
+		assertReceiptSlotMatches(t, "transient "+code+" leaves slot empty", tAfter, tWant)
+		if _, found, err := p.readReceipt(tAt.key()); err != nil || found {
+			t.Fatalf("transient %s poisoned receipt table: found=%v err=%v", code, found, err)
 		}
-	}
-}
 
-func TestServerReceiptPendingInspectionPreparedTxLegacyNewAndAppliedHit(t *testing.T) {
-	f := newLiveFixture(t)
-	p := f.proj
-
-	scope := receiptScope{key: "op-pending-tx", holder: "holder-a"}
-	op := "assign:" + f.task
-	req := api.Assign{Assignee: "alice"}
-	at := scope.receipt(op)
-	dig := requestDigest(op, req)
-	pending := receipt{Schema: receiptSchema, Key: scope.key, Operation: op, Digest: dig, Status: receiptPending, CreatedAt: time.Now().UTC()}
-	if err := p.writeReceipt(at, pending); err != nil {
-		t.Fatal(err)
-	}
-
-	before := readReceiptSlotProjection(t, p, at, scope.key, op, dig)
-	appliedCalls := 0
-	out := p.idempotentChecked(scope, op, req,
-		func() error { t.Fatal("check must be skipped when applied() hits"); return nil },
-		func() outcome { t.Fatal("run must be skipped when applied() hits"); return outcome{} },
-		func() (outcome, bool) {
-			appliedCalls++
-			return outcome{status: http.StatusOK, body: map[string]string{"applied": "yes"}}, true
-		},
-	)
-	if out.err != nil || out.status != http.StatusOK || appliedCalls != 1 {
-		t.Fatalf("applied hit failed: status=%d err=%v appliedCalls=%d", out.status, out.err, appliedCalls)
-	}
-	wantDone := stepReceiptSeq(t, before,
-		serverreceipt.Lookup{Mode: serverreceipt.SlotModeScoped, KeyValid: true, SlotKeyMatch: true, OpDigestMatch: true, SchemaCurrent: true, ConfirmPublished: true},
-		serverreceipt.PendingTxCheck{HasPreparedServiceTx: false},
-		serverreceipt.InspectApplied{AppliedOk: true},
-		serverreceipt.Finish{OutKind: serverreceipt.OutKindOk, ConfirmPublished: true},
-	)
-	assertReceiptSlotMatches(t, "applied hit finishes done", readReceiptSlotProjection(t, p, at, scope.key, op, dig), wantDone)
-
-	newScope := receiptScope{key: "op-legacy-new-0"}
-	newReq := api.NewTask{Type: "chore", Slug: "legacy-new", Title: "Legacy", Language: "en"}
-	newAt := newScope.receipt("new")
-	newDig := requestDigest("new", newReq)
-	legacyPendingNew := receipt{Schema: 0, Key: newScope.key, Operation: "new", Digest: newDig, Status: receiptPending, CreatedAt: time.Now().UTC()}
-	if err := p.writeReceipt(newAt, legacyPendingNew); err != nil {
-		t.Fatal(err)
-	}
-	newOut := p.idempotent(newScope, "new", newReq,
-		func() outcome { t.Fatal("run must not execute on legacy schema-0 pending new"); return outcome{} },
-		func() (outcome, bool) {
-			t.Fatal("applied must not execute on legacy schema-0 pending new")
-			return outcome{}, false
-		},
-	)
-	if newOut.err == nil || asAPIError(newOut.err).Code != api.CodeEvidenceIncomplete {
-		t.Fatalf("legacy schema-0 new err = %v, want %s", newOut.err, api.CodeEvidenceIncomplete)
+		retryRuns := 0
+		retryOut := p.idempotent(tScope, op, req,
+			func() outcome {
+				retryRuns++
+				return outcome{status: http.StatusOK, body: map[string]string{"recovered": code}}
+			},
+			func() (outcome, bool) { return outcome{}, false },
+		)
+		if retryOut.err != nil || retryOut.status != http.StatusOK || retryRuns != 1 {
+			t.Fatalf("retry after transient %s = (%d, %v, runs=%d)", code, retryOut.status, retryOut.err, retryRuns)
+		}
 	}
 }
 
@@ -242,13 +195,6 @@ func TestServerReceiptFinishCommittedPrecedenceAndConfirmPublishGate(t *testing.
 	at := scope.receipt(op)
 	dig := requestDigest(op, req)
 
-	pendingConfirm := receipt{
-		Schema: receiptSchema, Key: scope.key, Operation: op, Digest: dig,
-		Status: receiptPending, CreatedAt: time.Now().UTC(),
-	}
-	if err := p.writeReceipt(at, pendingConfirm); err != nil {
-		t.Fatal(err)
-	}
 	const opID = "0123456789abcdef0123456789abcde3"
 	body, _ := json.Marshal(api.Task{TaskID: f.task, OperationID: opID})
 	out := p.idempotent(scope, op, req,
@@ -355,7 +301,7 @@ func TestServerReceiptLiveSlotSemanticsAndObservationSchema(t *testing.T) {
 	}
 	checkFail := p.idempotentAt(slot, receiptScope{key: legacyKey}, legacyOp, legacyReq,
 		func() error { return apiError(api.CodeRevisionConflict, "precheck refused") },
-		func() outcome { t.Fatal("run must not execute after gateCheckNew(false)"); return outcome{} },
+		func() outcome { t.Fatal("run must not execute after gateCheck(false)"); return outcome{} },
 		func() (outcome, bool) { t.Fatal("liveSlot must never continue legacyPending"); return outcome{}, true },
 	)
 	if checkFail.err == nil || asAPIError(checkFail.err).Code != api.CodeRevisionConflict {
@@ -382,82 +328,54 @@ func TestServerReceiptLiveSlotSemanticsAndObservationSchema(t *testing.T) {
 func TestServerReceiptKernelNegativeControls(t *testing.T) {
 	p := receiptKernelParams
 
-	s := stepReceiptSeq(t, serverreceipt.Initial(p),
-		serverreceipt.Lookup{Mode: serverreceipt.SlotModeScoped, KeyValid: true, OpDigestMatch: true, SchemaCurrent: true, ConfirmPublished: true},
-		serverreceipt.GateCheckNew{CheckOk: true},
-		serverreceipt.CrashInRunning{StagedPrepared: true},
-		serverreceipt.Lookup{Mode: serverreceipt.SlotModeScoped, KeyValid: true, SlotKeyMatch: true, OpDigestMatch: true, SchemaCurrent: true, ConfirmPublished: true},
-	)
-	afterPrep := stepReceiptSeq(t, s, serverreceipt.PendingTxCheck{HasPreparedServiceTx: false})
-	if afterPrep.LastAction != serverreceipt.ActionRefusePendingTx || afterPrep.Phase != serverreceipt.PhaseIdle {
-		t.Fatalf("negative control 1: prepared tx was not blocked: action=%d phase=%d", afterPrep.LastAction, afterPrep.Phase)
-	}
-
 	sRun := stepReceiptSeq(t, serverreceipt.Initial(p),
-		serverreceipt.Lookup{Mode: serverreceipt.SlotModeScoped, KeyValid: true, OpDigestMatch: true, SchemaCurrent: true, ConfirmPublished: true},
-		serverreceipt.GateCheckNew{CheckOk: true},
+		serverreceipt.Lookup{Mode: serverreceipt.SlotModeScoped, KeyValid: true, OpDigestMatch: true},
+		serverreceipt.GateCheck{CheckOk: true},
 	)
 	afterFin := stepReceiptSeq(t, sRun, serverreceipt.Finish{
-		CommittedDone: true, CommittedMatch: true, OutKind: serverreceipt.OutKindTransient, ConfirmPublished: true,
+		CommittedDone: true, CommittedMatch: true, OutKind: serverreceipt.OutKindTransient,
 	})
 	if afterFin.LastAction != serverreceipt.ActionReplay || afterFin.SlotStatus != serverreceipt.SlotStatusDone {
-		t.Fatalf("negative control 2: committed done lost precedence: action=%d status=%d", afterFin.LastAction, afterFin.SlotStatus)
+		t.Fatalf("negative control 1: committed done lost precedence: action=%d status=%d", afterFin.LastAction, afterFin.SlotStatus)
 	}
 
-	sUnpub := stepReceiptSeq(t, sRun,
-		serverreceipt.StageTxCommit{CommittedMatch: true, IsConfirm200: true, Published: false},
-		serverreceipt.Finish{CommittedDone: false, CommittedMatch: true, OutKind: serverreceipt.OutKindOk, IsConfirm200: true, ConfirmPublished: false},
-	)
-	if sUnpub.LastAction != serverreceipt.ActionRefuseConfirmUnpublished || sUnpub.SlotStatus != serverreceipt.SlotStatusDone {
-		t.Fatalf("negative control 3a (finish): action=%d status=%d", sUnpub.LastAction, sUnpub.SlotStatus)
-	}
-	afterReplay := stepReceiptSeq(t, sUnpub, serverreceipt.Replay{IsConfirm200: true, ConfirmPublished: false})
-	if afterReplay.LastAction != serverreceipt.ActionRefuseConfirmUnpublished {
-		t.Fatalf("negative control 3b (replay): action=%d, want RefuseConfirmUnpublished", afterReplay.LastAction)
-	}
-	afterLookup := stepReceiptSeq(t, sUnpub, serverreceipt.Lookup{
-		Mode: serverreceipt.SlotModeScoped, KeyValid: true, SlotKeyMatch: true,
-		OpDigestMatch: true, SchemaCurrent: true, IsConfirm200: true, ConfirmPublished: false,
-	})
-	if afterLookup.LastAction != serverreceipt.ActionRefuseConfirmUnpublished {
-		t.Fatalf("negative control 3c (lookup): action=%d, want RefuseConfirmUnpublished", afterLookup.LastAction)
+	sTrans := stepReceiptSeq(t, sRun, serverreceipt.Finish{OutKind: serverreceipt.OutKindTransient})
+	if sTrans.LastAction != serverreceipt.ActionDropTransient || sTrans.SlotStatus != serverreceipt.SlotStatusNone || sTrans.DomainCommitted {
+		t.Fatalf("negative control 2: transient error poisoned slot: %+v", sTrans)
 	}
 
 	sLive := stepReceiptSeq(t, serverreceipt.Initial(p),
-		serverreceipt.Lookup{Mode: serverreceipt.SlotModeLiveSlot, KeyValid: true, OpDigestMatch: true, SchemaCurrent: true, ConfirmPublished: true},
-		serverreceipt.GateCheckNew{CheckOk: true},
-		serverreceipt.SlotPendingTxCheck{HasPreparedServiceTx: false},
-		serverreceipt.Finish{OutKind: serverreceipt.OutKindOk, ConfirmPublished: true},
-		serverreceipt.Lookup{Mode: serverreceipt.SlotModeLiveSlot, KeyValid: true, SlotKeyMatch: false, OpDigestMatch: true, SchemaCurrent: true, ConfirmPublished: true},
-		serverreceipt.GateCheckNew{CheckOk: false},
+		serverreceipt.Lookup{Mode: serverreceipt.SlotModeLiveSlot, KeyValid: true, OpDigestMatch: true},
+		serverreceipt.GateCheck{CheckOk: true},
+		serverreceipt.Finish{OutKind: serverreceipt.OutKindOk},
+		serverreceipt.Lookup{Mode: serverreceipt.SlotModeLiveSlot, KeyValid: true, SlotKeyMatch: false, OpDigestMatch: true},
+		serverreceipt.GateCheck{CheckOk: false},
 	)
 	if sLive.SlotStatus != serverreceipt.SlotStatusDone || sLive.SlotOverwritten || sLive.LastAction != serverreceipt.ActionRefuseCheck {
-		t.Fatalf("negative control 4: liveSlot corrupted on GateCheckNew(false): %+v", sLive)
+		t.Fatalf("negative control 3: liveSlot corrupted on GateCheck(false): %+v", sLive)
 	}
 
 	sKeyB := stepReceiptSeq(t, sLive,
-		serverreceipt.Lookup{Mode: serverreceipt.SlotModeLiveSlot, KeyValid: true, SlotKeyMatch: false, OpDigestMatch: true, SchemaCurrent: true, ConfirmPublished: true},
-		serverreceipt.GateCheckNew{CheckOk: true},
-		serverreceipt.SlotPendingTxCheck{HasPreparedServiceTx: false},
+		serverreceipt.Lookup{Mode: serverreceipt.SlotModeLiveSlot, KeyValid: true, SlotKeyMatch: false, OpDigestMatch: true},
+		serverreceipt.GateCheck{CheckOk: true},
 	)
-	if !sKeyB.SlotOverwritten || sKeyB.CommitCount != 0 || sKeyB.PostCommitRuns != 0 {
-		t.Fatalf("negative control 5a: Key B takeover did not reset per-key counters: %+v", sKeyB)
+	if !sKeyB.SlotOverwritten || sKeyB.SlotStatus != serverreceipt.SlotStatusNone || sKeyB.CommitCount != 0 || sKeyB.PostCommitRuns != 0 {
+		t.Fatalf("negative control 4a: Key B takeover did not reset per-key counters: %+v", sKeyB)
 	}
-	sKeyBCrash := stepReceiptSeq(t, sKeyB,
-		serverreceipt.CrashInRunning{DomainApplied: true},
-		serverreceipt.Lookup{Mode: serverreceipt.SlotModeLiveSlot, KeyValid: true, SlotKeyMatch: true, OpDigestMatch: true, SchemaCurrent: true, ConfirmPublished: true},
-		serverreceipt.PendingTxCheck{HasPreparedServiceTx: false},
-		serverreceipt.InspectApplied{AppliedOk: true},
-		serverreceipt.Finish{OutKind: serverreceipt.OutKindOk, ConfirmPublished: true},
-		serverreceipt.Lookup{Mode: serverreceipt.SlotModeLiveSlot, KeyValid: true, SlotKeyMatch: true, OpDigestMatch: true, SchemaCurrent: true, ConfirmPublished: true},
+	sKeyBRetry := stepReceiptSeq(t, sKeyB,
+		serverreceipt.Finish{OutKind: serverreceipt.OutKindTransient},
+		serverreceipt.Lookup{Mode: serverreceipt.SlotModeLiveSlot, KeyValid: true, SlotKeyMatch: false, OpDigestMatch: true},
+		serverreceipt.GateCheck{CheckOk: true},
+		serverreceipt.Finish{OutKind: serverreceipt.OutKindOk},
+		serverreceipt.Lookup{Mode: serverreceipt.SlotModeLiveSlot, KeyValid: true, SlotKeyMatch: true, OpDigestMatch: true},
 	)
-	if sKeyBCrash.SlotStatus != serverreceipt.SlotStatusDone || sKeyBCrash.LastAction != serverreceipt.ActionReplay ||
-		sKeyBCrash.CommitCount != 1 || sKeyBCrash.PostCommitRuns != 0 {
-		t.Fatalf("negative control 5b: Key B crash-retry failed to converge cleanly: %+v", sKeyBCrash)
+	if sKeyBRetry.SlotStatus != serverreceipt.SlotStatusDone || sKeyBRetry.LastAction != serverreceipt.ActionReplay ||
+		sKeyBRetry.CommitCount != 1 || sKeyBRetry.PostCommitRuns != 0 {
+		t.Fatalf("negative control 4b: Key B transient-retry failed to converge cleanly: %+v", sKeyBRetry)
 	}
 }
 
-func TestServerReceiptLiveSlotKeyBCrashRetryRefinement(t *testing.T) {
+func TestServerReceiptLiveSlotKeyBTransientRetryRefinement(t *testing.T) {
 	f := newLiveFixture(t)
 	p := f.proj
 	op := "observation:" + f.task
@@ -475,25 +393,26 @@ func TestServerReceiptLiveSlotKeyBCrashRetryRefinement(t *testing.T) {
 	outB1 := p.idempotentAt(slot, receiptScope{key: "obs-key-b"}, op, alive("b"), nil,
 		func() outcome {
 			runsB++
-			return outcome{err: apiError(api.CodeInternal, "crashed after apply")}
+			return outcome{err: apiError(api.CodeInternal, "transient failure before commit")}
 		},
 		func() (outcome, bool) { return outcome{}, false },
 	)
 	if outB1.err == nil || runsB != 1 {
 		t.Fatalf("Key B initial attempt = (%v, runs=%d), want transient error and runs=1", outB1.err, runsB)
 	}
+	if stillA, ok, err := p.readReceipt(slot.key()); err != nil || !ok || stillA.Key != "obs-key-a" {
+		t.Fatalf("Key B transient error clobbered Key A slot: ok=%v err=%v key=%q", ok, err, stillA.Key)
+	}
 
-	var appliedB int
-	outB2 := p.idempotentAt(slot, receiptScope{key: "obs-key-b"}, op, alive("b"),
-		func() error { t.Fatal("check must be skipped when Key B applied() hits"); return nil },
-		func() outcome { t.Fatal("run must not re-execute on Key B retry"); return outcome{} },
-		func() (outcome, bool) {
-			appliedB++
-			return outcome{status: http.StatusOK, body: map[string]string{"key": "b"}}, true
+	outB2 := p.idempotentAt(slot, receiptScope{key: "obs-key-b"}, op, alive("b"), nil,
+		func() outcome {
+			runsB++
+			return outcome{status: http.StatusOK, body: map[string]string{"key": "b"}}
 		},
+		func() (outcome, bool) { return outcome{}, false },
 	)
-	if outB2.err != nil || outB2.status != http.StatusOK || appliedB != 1 || runsB != 1 {
-		t.Fatalf("Key B crash retry = (%+v, applied=%d, runs=%d)", outB2, appliedB, runsB)
+	if outB2.err != nil || outB2.status != http.StatusOK || runsB != 2 {
+		t.Fatalf("Key B retry after transient = (%+v, runs=%d)", outB2, runsB)
 	}
 
 	outB3 := p.idempotentAt(slot, receiptScope{key: "obs-key-b"}, op, alive("b"),

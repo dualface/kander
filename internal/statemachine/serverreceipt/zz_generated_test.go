@@ -10,42 +10,27 @@ import (
 
 var slotModeNames = [SlotModeCount]string{"scoped", "liveSlot"}
 
-var slotStatusNames = [SlotStatusCount]string{"none", "pending", "done"}
+var slotStatusNames = [SlotStatusCount]string{"none", "done"}
 
-var legacyStatusNames = [LegacyStatusCount]string{"legacyNone", "legacyPending", "legacyDone"}
-
-var phaseNames = [PhaseCount]string{"idle", "foundPending", "pendingTxCleared", "needCheckPending", "needCheckNew", "needSlotTxCheck", "running"}
+var phaseNames = [PhaseCount]string{"idle", "needCheck", "running"}
 
 var outKindNames = [OutKindCount]string{"ok", "apiErr", "transient"}
 
-var actionNames = [ActionCount]string{"none", "refuseInvalidKey", "refuseMismatch", "refusePendingTx", "refuseLegacyNew", "refuseCheck", "refuseConfirmUnpublished", "replay", "checkPendingTx", "checkApplied", "checkGatePending", "checkGateNew", "checkSlotPendingTx", "finishApplied", "runDomain", "keepPending", "commitDone"}
+var actionNames = [ActionCount]string{"none", "refuseInvalidKey", "refuseMismatch", "refuseCheck", "replay", "checkGate", "runDomain", "dropTransient", "commitDone"}
 
 var vectorParams = []Params{
 	{MaxOps: 2},
 }
 
 var vectorEvents = []Event{
-	Lookup{KeyValid: true, SlotKeyMatch: true, OpDigestMatch: true, SchemaCurrent: true, ConfirmPublished: true},
-	Lookup{OpDigestMatch: true, SchemaCurrent: true, ConfirmPublished: true},
-	Lookup{KeyValid: true, SlotKeyMatch: true, SchemaCurrent: true, ConfirmPublished: true},
-	Lookup{KeyValid: true, LegacyStatus: LegacyStatusLegacyDone, LegacyMatch: true, OpDigestMatch: true, SchemaCurrent: true, ConfirmPublished: true},
-	Lookup{KeyValid: true, LegacyStatus: LegacyStatusLegacyDone, LegacyMatch: true, OpDigestMatch: true, SchemaCurrent: true, IsConfirm200: true},
-	Lookup{KeyValid: true, LegacyStatus: LegacyStatusLegacyPending, LegacyMatch: true, OpDigestMatch: true, SchemaCurrent: true, ConfirmPublished: true},
-	Lookup{KeyValid: true, LegacyStatus: LegacyStatusLegacyPending, LegacyMatch: true, OpDigestMatch: true, IsNew: true, ConfirmPublished: true},
-	Lookup{KeyValid: true, SlotKeyMatch: true, OpDigestMatch: true, SchemaCurrent: true, IsConfirm200: true},
-	Lookup{Mode: SlotModeLiveSlot, KeyValid: true, SlotKeyMatch: true, OpDigestMatch: true, SchemaCurrent: true, ConfirmPublished: true},
-	Lookup{Mode: SlotModeLiveSlot, KeyValid: true, OpDigestMatch: true, SchemaCurrent: true, ConfirmPublished: true},
-	PendingTxCheck{}, PendingTxCheck{HasPreparedServiceTx: true}, InspectApplied{}, InspectApplied{AppliedOk: true},
-	GateCheckPending{CheckOk: true}, GateCheckPending{}, GateCheckNew{CheckOk: true}, GateCheckNew{}, SlotPendingTxCheck{},
-	SlotPendingTxCheck{HasPreparedServiceTx: true}, OtherScopeWrite{},
-	StageTxCommit{CommittedMatch: true, Published: true}, StageTxCommit{CommittedMatch: true, IsConfirm200: true},
-	StageTxCommit{Published: true}, CrashInRunning{}, CrashInRunning{DomainApplied: true},
-	CrashInRunning{StagedPrepared: true}, RecoverBoardTx{}, Finish{CommittedMatch: true, ConfirmPublished: true},
-	Finish{CommittedMatch: true, OutKind: OutKindApiErr, ConfirmPublished: true},
-	Finish{CommittedMatch: true, OutKind: OutKindTransient, ConfirmPublished: true},
-	Finish{CommittedDone: true, ConfirmPublished: true},
-	Finish{CommittedDone: true, CommittedMatch: true, OutKind: OutKindTransient, IsConfirm200: true},
-	Replay{ConfirmPublished: true}, Replay{IsConfirm200: true},
+	Lookup{KeyValid: true, SlotKeyMatch: true, OpDigestMatch: true}, Lookup{OpDigestMatch: true},
+	Lookup{KeyValid: true, SlotKeyMatch: true},
+	Lookup{Mode: SlotModeLiveSlot, KeyValid: true, SlotKeyMatch: true, OpDigestMatch: true},
+	Lookup{Mode: SlotModeLiveSlot, KeyValid: true, OpDigestMatch: true},
+	Lookup{Mode: SlotModeLiveSlot, KeyValid: true, SlotKeyMatch: true}, GateCheck{CheckOk: true}, GateCheck{},
+	OtherScopeWrite{}, Finish{CommittedMatch: true}, Finish{CommittedMatch: true, OutKind: OutKindApiErr},
+	Finish{CommittedMatch: true, OutKind: OutKindTransient},
+	Finish{CommittedDone: true, CommittedMatch: true, OutKind: OutKindTransient}, Finish{CommittedDone: true},
 	CheckObservation{StatusValid: true, ReasonOk: true, RuntimeOk: true, StateClaimed: true},
 	CheckObservation{StatusValid: true, RuntimeOk: true, StateClaimed: true},
 }
@@ -62,14 +47,6 @@ func encodeState(s State) string {
 		"slotStatus", vectortest.Str(slotStatusNames[s.SlotStatus]),
 		"slotKeyMatch", vectortest.Bool(s.SlotKeyMatch),
 		"slotOpDigestMatch", vectortest.Bool(s.SlotOpDigestMatch),
-		"slotSchemaCurrent", vectortest.Bool(s.SlotSchemaCurrent),
-		"slotIsNew", vectortest.Bool(s.SlotIsNew),
-		"slotIsConfirm200", vectortest.Bool(s.SlotIsConfirm200),
-		"committedDone", vectortest.Bool(s.CommittedDone),
-		"committedMatch", vectortest.Bool(s.CommittedMatch),
-		"hasPreparedServiceTx", vectortest.Bool(s.HasPreparedServiceTx),
-		"confirmPublished", vectortest.Bool(s.ConfirmPublished),
-		"legacyActive", vectortest.Bool(s.LegacyActive),
 		"slotOverwritten", vectortest.Bool(s.SlotOverwritten),
 		"phase", vectortest.Str(phaseNames[s.Phase]),
 		"lastAction", vectortest.Str(actionNames[s.LastAction]),
@@ -83,29 +60,13 @@ func encodeState(s State) string {
 func encodeEvent(e Event) string {
 	switch ev := e.(type) {
 	case Lookup:
-		return vectortest.Event("lookup", "mode", vectortest.Str(slotModeNames[ev.Mode]), "keyValid", vectortest.Bool(ev.KeyValid), "slotKeyMatch", vectortest.Bool(ev.SlotKeyMatch), "legacyStatus", vectortest.Str(legacyStatusNames[ev.LegacyStatus]), "legacyMatch", vectortest.Bool(ev.LegacyMatch), "opDigestMatch", vectortest.Bool(ev.OpDigestMatch), "isNew", vectortest.Bool(ev.IsNew), "schemaCurrent", vectortest.Bool(ev.SchemaCurrent), "isConfirm200", vectortest.Bool(ev.IsConfirm200), "confirmPublished", vectortest.Bool(ev.ConfirmPublished))
-	case PendingTxCheck:
-		return vectortest.Event("pendingTxCheck", "hasPreparedServiceTx", vectortest.Bool(ev.HasPreparedServiceTx))
-	case InspectApplied:
-		return vectortest.Event("inspectApplied", "appliedOk", vectortest.Bool(ev.AppliedOk))
-	case GateCheckPending:
-		return vectortest.Event("gateCheckPending", "checkOk", vectortest.Bool(ev.CheckOk))
-	case GateCheckNew:
-		return vectortest.Event("gateCheckNew", "checkOk", vectortest.Bool(ev.CheckOk))
-	case SlotPendingTxCheck:
-		return vectortest.Event("slotPendingTxCheck", "hasPreparedServiceTx", vectortest.Bool(ev.HasPreparedServiceTx))
+		return vectortest.Event("lookup", "mode", vectortest.Str(slotModeNames[ev.Mode]), "keyValid", vectortest.Bool(ev.KeyValid), "slotKeyMatch", vectortest.Bool(ev.SlotKeyMatch), "opDigestMatch", vectortest.Bool(ev.OpDigestMatch))
+	case GateCheck:
+		return vectortest.Event("gateCheck", "checkOk", vectortest.Bool(ev.CheckOk))
 	case OtherScopeWrite:
 		return vectortest.Event("otherScopeWrite")
-	case StageTxCommit:
-		return vectortest.Event("stageTxCommit", "committedMatch", vectortest.Bool(ev.CommittedMatch), "isConfirm200", vectortest.Bool(ev.IsConfirm200), "published", vectortest.Bool(ev.Published))
-	case CrashInRunning:
-		return vectortest.Event("crashInRunning", "domainApplied", vectortest.Bool(ev.DomainApplied), "stagedPrepared", vectortest.Bool(ev.StagedPrepared), "isConfirm200", vectortest.Bool(ev.IsConfirm200))
-	case RecoverBoardTx:
-		return vectortest.Event("recoverBoardTx")
 	case Finish:
-		return vectortest.Event("finish", "committedDone", vectortest.Bool(ev.CommittedDone), "committedMatch", vectortest.Bool(ev.CommittedMatch), "outKind", vectortest.Str(outKindNames[ev.OutKind]), "isConfirm200", vectortest.Bool(ev.IsConfirm200), "confirmPublished", vectortest.Bool(ev.ConfirmPublished))
-	case Replay:
-		return vectortest.Event("replay", "isConfirm200", vectortest.Bool(ev.IsConfirm200), "confirmPublished", vectortest.Bool(ev.ConfirmPublished))
+		return vectortest.Event("finish", "committedDone", vectortest.Bool(ev.CommittedDone), "committedMatch", vectortest.Bool(ev.CommittedMatch), "outKind", vectortest.Str(outKindNames[ev.OutKind]))
 	case CheckObservation:
 		return vectortest.Event("checkObservation", "statusValid", vectortest.Bool(ev.StatusValid), "reasonOk", vectortest.Bool(ev.ReasonOk), "runtimeOk", vectortest.Bool(ev.RuntimeOk), "stateClaimed", vectortest.Bool(ev.StateClaimed))
 	}
@@ -115,7 +76,6 @@ func encodeEvent(e Event) string {
 func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
 		"isDone", vectortest.Bool(IsDone(s, p)),
-		"isPending", vectortest.Bool(IsPending(s, p)),
 		"inFlight", vectortest.Bool(InFlight(s, p)),
 		"isLiveSlot", vectortest.Bool(IsLiveSlot(s, p)),
 	)
