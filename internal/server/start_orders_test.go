@@ -7,9 +7,9 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/client"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
-// orderHost is a host of the start order tests: its client and its heartbeat.
 type orderHost struct {
 	t  *testing.T
 	c  *client.Client
@@ -43,12 +43,9 @@ func (h *orderHost) project(id string) *client.Project { return h.c.Project(id) 
 func newOrder(t *testing.T, p *client.Project, task, host string) api.StartOrder {
 	t.Helper()
 	o, err := p.CreateStartOrder(t.Context(), "", api.NewStartOrder{TaskID: task, Host: host})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if o.State != api.StartOrderPending || o.TargetHost != host || o.TaskID != task {
-		t.Fatalf("new order = %+v", o)
-	}
+	testassert.NoErr(t, err)
+	testassert.False(t, o.State != api.StartOrderPending || o.TargetHost != host || o.TaskID != task, "new order = %+v", o)
+
 	return o
 }
 
@@ -60,63 +57,49 @@ func orderClaim(t *testing.T, p *client.Project, task, clientID, order string) (
 func orderState(t *testing.T, p *client.Project, id string) api.StartOrder {
 	t.Helper()
 	o, err := p.StartOrder(t.Context(), id)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	return o
 }
 
 func TestHostHeartbeatListsOnlineHostsAndConflicts(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	b := f.host("c-000000000001-hostb", "hostb")
 	result := b.beat()
-	if !result.Host.Online || result.Host.Name != "hostb" || len(result.Orders) != 0 {
-		t.Fatalf("heartbeat = %+v", result)
-	}
-	list, err := b.c.Hosts(t.Context())
-	if err != nil || len(list.Hosts) != 1 || !list.Hosts[0].Online || list.Hosts[0].Projects[0].Project != "demo" {
-		t.Fatalf("hosts = %+v %v", list, err)
-	}
+	testassert.False(t, !result.Host.Online || result.Host.Name != "hostb" || len(result.Orders) != 0, "heartbeat = %+v", result)
 
-	// Another client ID may not take the name.
+	list, err := b.c.Hosts(t.Context())
+	testassert.False(t, err != nil || len(list.Hosts) != 1 || !list.Hosts[0].Online || list.Hosts[0].Projects[0].Project != "demo", "hosts = %+v %v", list, err)
+
 	other := f.host("c-000000000002-hostb", "hostb")
 	_, err = other.c.Heartbeat(t.Context(), other.hb, 0)
 	expectCode(t, err, api.CodeHostNameConflict)
 
-	// A second worker ID replaces the first; the first one sending a heartbeat
-	// again within the online window means two workers run at once.
 	second := *b
 	second.hb.WorkerID = "w-second"
 	second.beat()
 	list, _ = b.c.Hosts(t.Context())
-	if list.Hosts[0].Conflict != "" {
-		t.Fatalf("a replacing worker reported as a conflict: %+v", list.Hosts[0])
-	}
+	testassert.Eq(t, list.Hosts[0].Conflict, "", "a replacing worker reported as a conflict: %+v", list.Hosts[0])
+
 	b.beat()
 	list, _ = b.c.Hosts(t.Context())
-	if list.Hosts[0].Conflict != api.ConflictClientID {
-		t.Fatalf("conflict not reported: %+v", list.Hosts[0])
-	}
+	testassert.Eq(t, list.Hosts[0].Conflict, api.ConflictClientID, "conflict not reported: %+v", list.Hosts[0])
 
-	// The server clock decides when a host is offline, and the conflict passes with it.
 	f.clock.advance(api.HostOnlineWindow + time.Second)
 	list, _ = b.c.Hosts(t.Context())
-	if list.Hosts[0].Online || list.Hosts[0].Conflict != "" {
-		t.Fatalf("host after the window = %+v", list.Hosts[0])
-	}
+	testassert.False(t, list.Hosts[0].Online || list.Hosts[0].Conflict != "", "host after the window = %+v", list.Hosts[0])
 
-	// The registry survives a restart.
 	dir, clock := f.dir, f.clock
 	f.stop()
 	f = start(t, dir, clock)
 	again := f.host("c-000000000001-hostb", "hostb")
 	list, err = again.c.Hosts(t.Context())
-	if err != nil || len(list.Hosts) != 1 || list.Hosts[0].Name != "hostb" {
-		t.Fatalf("hosts after restart = %+v %v", list, err)
-	}
+	testassert.False(t, err != nil || len(list.Hosts) != 1 || list.Hosts[0].Name != "hostb", "hosts after restart = %+v %v", list, err)
 }
 
 func TestStartOrderCreationRefusals(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	a := f.project("c-00000000000a-hosta")
 	task := todoTask(t, a, "refusals")
@@ -144,33 +127,27 @@ func TestStartOrderCreationRefusals(t *testing.T) {
 	old.beat()
 	refuse(api.NewStartOrder{TaskID: task.TaskID, Host: "hoste"}, api.CodeHostUnsupported)
 
-	// One open order per card; a retry of the same request returns it.
 	const key = "order-key-1"
 	first, err := a.CreateStartOrder(t.Context(), key, api.NewStartOrder{TaskID: task.TaskID, Host: "hostb", Agent: "codex"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	again, err := a.CreateStartOrder(t.Context(), key, api.NewStartOrder{TaskID: task.TaskID, Host: "hostb", Agent: "codex"})
-	if err != nil || again.ID != first.ID {
-		t.Fatalf("retry = %+v %v, want %s", again, err, first.ID)
-	}
+	testassert.False(t, err != nil || again.ID != first.ID, "retry = %+v %v, want %s", again, err, first.ID)
+
 	refuse(api.NewStartOrder{TaskID: task.TaskID, Host: "hostb"}, api.CodeStartOrderOpen)
 
 	backlog, err := a.NewTask(t.Context(), "", api.NewTask{Type: "feature", Slug: "backlog", Title: "Backlog", Language: "en"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	refuse(api.NewStartOrder{TaskID: backlog.TaskID, Host: "hostb"}, api.CodeTaskNotTodo)
 
 	f.clock.advance(api.HostOnlineWindow)
 	refuse(api.NewStartOrder{TaskID: todoTask(t, a, "offline").TaskID, Host: "hostb"}, api.CodeHostOffline)
 
-	// A project without a Git remote takes no order.
 	c, _ := client.New(f.http.URL, "c-00000000000a-hosta")
 	info, err := c.Register(t.Context(), "noremote", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	b.hb.Projects = append(b.hb.Projects, api.HostProject{Project: "noremote", Agents: []string{"claude"}, Launchers: []string{}})
 	b.beat()
 	noRemote := c.Project(info.ID)
@@ -180,6 +157,7 @@ func TestStartOrderCreationRefusals(t *testing.T) {
 }
 
 func TestStartOrderStartsThroughItsClaimAndConfirmation(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	a := f.project("c-00000000000a-hosta")
 	task := todoTask(t, a, "lifecycle")
@@ -191,11 +169,8 @@ func TestStartOrderStartsThroughItsClaimAndConfirmation(t *testing.T) {
 	}
 	o := newOrder(t, a, task.TaskID, "hostb")
 	orders := b.beat().Orders
-	if len(orders) != 1 || orders[0].ID != o.ID || orders[0].State != api.StartOrderPending {
-		t.Fatalf("heartbeat orders = %+v", orders)
-	}
+	testassert.False(t, len(orders) != 1 || orders[0].ID != o.ID || orders[0].State != api.StartOrderPending, "heartbeat orders = %+v", orders)
 
-	// Only the target host takes the order, and a claim needs it taken.
 	_, err := a.AcceptStartOrder(t.Context(), "", o.ID)
 	expectCode(t, err, api.CodeStartOrderRefused)
 	bp := b.project(a.ID())
@@ -207,62 +182,51 @@ func TestStartOrderStartsThroughItsClaimAndConfirmation(t *testing.T) {
 	if again, err := bp.AcceptStartOrder(t.Context(), "", o.ID); err != nil || again.State != api.StartOrderAccepted {
 		t.Fatalf("repeated accept = %+v %v", again, err)
 	}
-	// Another client cannot claim with the order.
+
 	_, err = orderClaim(t, a, task.TaskID, "c-00000000000a-hosta", o.ID)
 	expectCode(t, err, api.CodeStartOrderRefused)
 
 	grant, err := orderClaim(t, bp, task.TaskID, "c-00000000000b-hostb", o.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	if o = orderState(t, a, o.ID); o.State != api.StartOrderAccepted || o.Generation != grant.Claim.Generation {
 		t.Fatalf("bound order = %+v", o)
 	}
-	// Another accept must not signal the host that it may launch a second
-	// time once the first claim has bound the order.
+
 	_, err = bp.AcceptStartOrder(t.Context(), "accept-after-claim", o.ID)
 	expectCode(t, err, api.CodeStartOrderRefused)
 	if after := orderState(t, a, o.ID); after.Generation != grant.Claim.Generation || !after.UpdatedAt.Equal(o.UpdatedAt) {
 		t.Fatalf("bound order changed: %+v", after)
 	}
-	// A bound order cannot be cancelled.
+
 	_, err = a.CancelStartOrder(t.Context(), "", o.ID)
 	expectCode(t, err, api.CodeStartOrderRefused)
 
 	proof := client.Claim{Token: grant.Token, Generation: grant.Claim.Generation}
-	if _, err := bp.Execution(t.Context(), "", task.TaskID, api.ExecutionUpdate{Action: api.ExecutionWindow, Window: "tmux-session:$1:@1:%1"}, proof); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := bp.Execution(t.Context(), "", task.TaskID, api.ExecutionUpdate{Action: api.ExecutionConfirm}, proof); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(bp.Execution(t.Context(), "", task.TaskID, api.ExecutionUpdate{Action: api.ExecutionWindow, Window: "tmux-session:$1:@1:%1"}, proof)))
+	testassert.NoErr(t, testassert.ErrOf(bp.Execution(t.Context(), "", task.TaskID, api.ExecutionUpdate{Action: api.ExecutionConfirm}, proof)))
+
 	o = orderState(t, a, o.ID)
-	if o.State != api.StartOrderStarted || o.Window != "tmux-session:$1:@1:%1" || o.Generation != grant.Claim.Generation {
-		t.Fatalf("started order = %+v", o)
-	}
-	if len(b.beat().Orders) != 0 {
-		t.Fatal("a started order is still listed for its host")
-	}
-	// A final order takes no further transition.
+	testassert.False(t, o.State != api.StartOrderStarted || o.Window != "tmux-session:$1:@1:%1" || o.Generation != grant.Claim.Generation, "started order = %+v", o)
+	testassert.Eq(t, len(b.beat().Orders), 0, "a started order is still listed for its host")
+
 	_, err = a.CancelStartOrder(t.Context(), "", o.ID)
 	expectCode(t, err, api.CodeStartOrderRefused)
 
 	page, err := a.Events(t.Context(), cursor, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	var states []string
 	for _, e := range page.Events {
 		if e.Kind == api.EventStartOrderChanged && e.OrderID == o.ID {
 			states = append(states, e.State)
 		}
 	}
-	if !slices.Equal(states, []string{api.StartOrderPending, api.StartOrderAccepted, api.StartOrderAccepted, api.StartOrderStarted}) {
-		t.Fatalf("order events = %v", states)
-	}
+	testassert.True(t, slices.Equal(states, []string{api.StartOrderPending, api.StartOrderAccepted, api.StartOrderAccepted, api.StartOrderStarted}), "order events = %v", states)
 }
 
 func TestStartOrderEndsWithItsGeneration(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	a := f.project("c-00000000000a-hosta")
 	b := f.host("c-00000000000b-hostb", "hostb")
@@ -271,75 +235,61 @@ func TestStartOrderEndsWithItsGeneration(t *testing.T) {
 	bound := func(slug string) (api.Task, api.StartOrder, api.ClaimGrant) {
 		task := todoTask(t, a, slug)
 		o := newOrder(t, a, task.TaskID, "hostb")
-		if _, err := bp.AcceptStartOrder(t.Context(), "", o.ID); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, testassert.ErrOf(bp.AcceptStartOrder(t.Context(), "", o.ID)))
+
 		grant, err := orderClaim(t, bp, task.TaskID, "c-00000000000b-hostb", o.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		return task, o, grant
 	}
 
-	// A rolled back launch fails its order.
 	task, o, grant := bound("rollback")
-	if _, err := bp.Execution(t.Context(), "", task.TaskID, api.ExecutionUpdate{Action: api.ExecutionRollback}, client.Claim{Token: grant.Token, Generation: grant.Claim.Generation}); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(bp.Execution(t.Context(), "", task.TaskID, api.ExecutionUpdate{Action: api.ExecutionRollback}, client.Claim{Token: grant.Token, Generation: grant.Claim.Generation})))
+
 	if o = orderState(t, a, o.ID); o.State != api.StartOrderFailed || o.Reason == nil || o.Reason.Code != api.OrderReasonRolledBack {
 		t.Fatalf("rolled back order = %+v", o)
 	}
-	// The card is back in todo and can take a new order.
+
 	newOrder(t, a, task.TaskID, "hostb")
 
-	// A takeover of the unconfirmed generation supersedes its order.
 	task, o, grant = bound("takeover")
 	f.clock.advance(91 * time.Second)
 	b.beat()
 	shown, err := a.Show(t.Context(), task.TaskID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := a.Takeover(t.Context(), "", task.TaskID, api.ClaimRequest{BranchMode: "main-develop", ClientID: "c-00000000000a-hosta", ExecutionID: "exec-takeover", Owner: "claude", Decision: "user:takeover", ExpectedGeneration: grant.Claim.Generation, ExpectedRevision: shown.Revision}); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, testassert.ErrOf(a.Takeover(t.Context(), "", task.TaskID, api.ClaimRequest{BranchMode: "main-develop", ClientID: "c-00000000000a-hosta", ExecutionID: "exec-takeover", Owner: "claude", Decision: "user:takeover", ExpectedGeneration: grant.Claim.Generation, ExpectedRevision: shown.Revision})))
+
 	if o = orderState(t, a, o.ID); o.State != api.StartOrderFailed || o.Reason == nil || o.Reason.Code != api.OrderReasonSuperseded {
 		t.Fatalf("superseded order = %+v", o)
 	}
-	// A late claim of a final order is refused.
+
 	_, err = orderClaim(t, bp, todoTask(t, a, "late").TaskID, "c-00000000000b-hostb", o.ID)
 	expectCode(t, err, api.CodeStartOrderRefused)
 }
 
 func TestStartOrderPreemptExpireHostLostAndCancel(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	a := f.project("c-00000000000a-hosta")
 	b := f.host("c-00000000000b-hostb", "hostb")
 	b.beat()
 	bp := b.project(a.ID())
 
-	// A direct claim on any host takes the card: the open order fails and its
-	// own claim is refused later.
 	task := todoTask(t, a, "preempt")
 	o := newOrder(t, a, task.TaskID, "hostb")
-	if _, err := bp.AcceptStartOrder(t.Context(), "", o.ID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := claim(t, a, task.TaskID, "c-00000000000a-hosta"); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(bp.AcceptStartOrder(t.Context(), "", o.ID)))
+	testassert.NoErr(t, testassert.ErrOf(claim(t, a, task.TaskID, "c-00000000000a-hosta")))
+
 	if o = orderState(t, a, o.ID); o.State != api.StartOrderFailed || o.Reason.Code != api.OrderReasonAlreadyClaimed {
 		t.Fatalf("preempted order = %+v", o)
 	}
 	_, err := orderClaim(t, bp, task.TaskID, "c-00000000000b-hostb", o.ID)
 	expectCode(t, err, api.CodeHeldByOther)
 
-	// An order nobody takes expires on the server clock.
 	pending := newOrder(t, a, todoTask(t, a, "expire").TaskID, "hostb")
 	f.srv.SweepStartOrders()
-	if orderState(t, a, pending.ID).State != api.StartOrderPending {
-		t.Fatal("the sweep expired an order inside its window")
-	}
+	testassert.Eq(t, orderState(t, a, pending.ID).State, api.StartOrderPending, "the sweep expired an order inside its window")
+
 	f.clock.advance(api.StartOrderAcceptWindow)
 	b.beat()
 	f.srv.SweepStartOrders()
@@ -349,18 +299,15 @@ func TestStartOrderPreemptExpireHostLostAndCancel(t *testing.T) {
 	_, err = bp.AcceptStartOrder(t.Context(), "", pending.ID)
 	expectCode(t, err, api.CodeStartOrderRefused)
 
-	// An accepted order fails when its host goes silent before any claim.
 	accepted := newOrder(t, a, todoTask(t, a, "lost").TaskID, "hostb")
-	if _, err := bp.AcceptStartOrder(t.Context(), "", accepted.ID); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(bp.AcceptStartOrder(t.Context(), "", accepted.ID)))
+
 	f.clock.advance(api.HostOnlineWindow)
 	f.srv.SweepStartOrders()
 	if o = orderState(t, a, accepted.ID); o.State != api.StartOrderFailed || o.Reason.Code != api.OrderReasonHostLost {
 		t.Fatalf("host lost order = %+v", o)
 	}
 
-	// A pending order and an accepted one no claim took can be cancelled.
 	b.beat()
 	cancelled := newOrder(t, a, todoTask(t, a, "cancel").TaskID, "hostb")
 	if o, err = a.CancelStartOrder(t.Context(), "", cancelled.ID); err != nil || o.State != api.StartOrderCancelled {
@@ -370,11 +317,10 @@ func TestStartOrderPreemptExpireHostLostAndCancel(t *testing.T) {
 	if retry, err := bp.CancelStartOrder(t.Context(), "retry-cancel", cancelled.ID); err != nil || retry.State != o.State || !retry.UpdatedAt.Equal(o.UpdatedAt) || retry.Reason == nil || *retry.Reason != *o.Reason {
 		t.Fatalf("cancel replay must preserve its first reason and timestamp: %+v %v", retry, err)
 	}
-	// The worker reports a failure before any claim.
+
 	failing := newOrder(t, a, todoTask(t, a, "fail").TaskID, "hostb")
-	if _, err := bp.AcceptStartOrder(t.Context(), "", failing.ID); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(bp.AcceptStartOrder(t.Context(), "", failing.ID)))
+
 	_, err = a.FailStartOrder(t.Context(), "", failing.ID, api.StartOrderFailure{Code: "registration_invalid", Message: "x"})
 	expectCode(t, err, api.CodeStartOrderRefused)
 	if o, err = bp.FailStartOrder(t.Context(), "", failing.ID, api.StartOrderFailure{Code: "registration_invalid", Message: "no\ncheckout"}); err != nil || o.State != api.StartOrderFailed || o.Reason.Message != "no checkout" {
@@ -383,6 +329,7 @@ func TestStartOrderPreemptExpireHostLostAndCancel(t *testing.T) {
 }
 
 func TestHeartbeatWakesOnANewOrder(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	a := f.project("c-00000000000a-hosta")
 	task := todoTask(t, a, "wake")
@@ -391,18 +338,16 @@ func TestHeartbeatWakesOnANewOrder(t *testing.T) {
 	done := make(chan api.HostHeartbeatResult, 1)
 	go func() {
 		result, err := b.c.Heartbeat(t.Context(), b.hb, 20*time.Second)
-		if err != nil {
-			t.Error(err)
-		}
+		testassert.CheckNoErr(t, err)
+
 		done <- result
 	}()
 	time.Sleep(100 * time.Millisecond)
 	o := newOrder(t, a, task.TaskID, "hostb")
 	select {
 	case result := <-done:
-		if len(result.Orders) != 1 || result.Orders[0].ID != o.ID {
-			t.Fatalf("woken heartbeat = %+v", result)
-		}
+		testassert.False(t, len(result.Orders) != 1 || result.Orders[0].ID != o.ID, "woken heartbeat = %+v", result)
+
 	case <-time.After(5 * time.Second):
 		t.Fatal("the heartbeat did not return for the new order")
 	}

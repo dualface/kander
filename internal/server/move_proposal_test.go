@@ -11,6 +11,7 @@ import (
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/server"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 type reviewMember struct {
@@ -31,18 +32,16 @@ func newReviewMember(t *testing.T, slug string, group ...string) *reviewMember {
 	card := todoTask(t, m.holder, slug, group...)
 	text := strings.Replace(card.Text, "- TASK_BRANCH:", "- TASK_BRANCH: task/"+slug, 1)
 	card, err := m.holder.PutDocument(t.Context(), "", card.TaskID, api.Document{Path: "spec.md", Text: text, ExpectedRevision: card.Revision}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	if m.grant, err = claim(t, m.holder, card.TaskID, "host-a"); err != nil {
 		t.Fatal(err)
 	}
 	m.proof = client.Claim{Token: m.grant.Token, Generation: m.grant.Claim.Generation}
 	m.task = card.TaskID
 	commit := strings.Repeat("b", 40)
-	if _, err := m.holder.PublishDelivery(t.Context(), "", api.DeliveryEvidence{Purpose: "delivery", TaskID: m.task, ExecutionID: m.grant.Claim.ExecutionID, Generation: m.grant.Claim.Generation, CardRevision: m.grant.Task.Revision, Commit: commit, Ref: api.DeliveryRef(m.holder.ID(), m.task, m.grant.Claim.Generation, commit), Remote: "git@example.invalid:demo.git", ObservedAt: f.clock.now()}, m.proof); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(m.holder.PublishDelivery(t.Context(), "", api.DeliveryEvidence{Purpose: "delivery", TaskID: m.task, ExecutionID: m.grant.Claim.ExecutionID, Generation: m.grant.Claim.Generation, CardRevision: m.grant.Task.Revision, Commit: commit, Ref: api.DeliveryRef(m.holder.ID(), m.task, m.grant.Claim.Generation, commit), Remote: "git@example.invalid:demo.git", ObservedAt: f.clock.now()}, m.proof)))
+
 	if m.card, err = m.holder.Move(t.Context(), "", m.task, api.Move{State: "review", DeliveryCommit: commit}, &m.proof); err != nil {
 		t.Fatal(err)
 	}
@@ -53,25 +52,21 @@ func (m *reviewMember) propose(t *testing.T, kind, key, dispatchID string) api.C
 	t.Helper()
 	input := board.DispatchInput{ID: dispatchID, TaskID: m.task, Kind: kind, Message: "Rework the delivered card", Base: strings.Repeat("a", 40)}
 	request, err := m.sender.CreateRequest(t.Context(), key, m.task, api.NewCollabRequest{Kind: kind, Message: input.Message, Dispatch: &input, CardRevision: m.card.Revision, TargetGeneration: m.grant.Claim.Generation, AcceptWithin: api.DurationOf(120 * time.Second)})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	return request
 }
 
 func (m *reviewMember) answer(t *testing.T, key, id, status string) {
 	t.Helper()
-	if _, err := m.holder.AnswerRequest(t.Context(), key, m.task, id, api.CollabAnswer{Status: status}, m.proof); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(m.holder.AnswerRequest(t.Context(), key, m.task, id, api.CollabAnswer{Status: status}, m.proof)))
 }
 
 func (m *reviewMember) request(t *testing.T, id string) api.CollabRequest {
 	t.Helper()
 	requests, err := m.holder.Requests(t.Context(), m.task)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	for _, r := range requests {
 		if r.ID == id {
 			return r
@@ -89,28 +84,23 @@ func (m *reviewMember) seed(t *testing.T, request api.CollabRequest, change func
 	t.Helper()
 	change(&request)
 	request.Revision++
-	if err := m.f.srv.SeedRequest(m.holder.ID(), request); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, m.f.srv.SeedRequest(m.holder.ID(), request))
+
 	return request
 }
 
 func (m *reviewMember) requireRefusal(t *testing.T, before []api.CollabRequest, requests []api.CollabRequest, err error) {
 	t.Helper()
 	refusal := apiError(t, err)
-	if refusal.Code != api.CodeEvidenceIncomplete {
-		t.Fatalf("refusal %+v", refusal)
-	}
+	testassert.Eq(t, refusal.Code, api.CodeEvidenceIncomplete, "refusal %+v", refusal)
+
 	for _, request := range requests {
 		for _, want := range []string{request.ID, request.Dispatch.ID} {
-			if !strings.Contains(refusal.Message, want) {
-				t.Fatalf("refusal lacks %q:\n%s", want, refusal.Message)
-			}
+			testassert.Contains(t, refusal.Message, want, "refusal lacks %q:\n%s", want, refusal.Message)
 		}
 	}
-	if !strings.Contains(refusal.Message, "kander dispatch prepare") {
-		t.Fatalf("refusal lacks the preparation:\n%s", refusal.Message)
-	}
+	testassert.Contains(t, refusal.Message, "kander dispatch prepare", "refusal lacks the preparation:\n%s", refusal.Message)
+
 	for _, request := range requests {
 		m.requireCommandLine(t, refusal.Message, request.ID)
 	}
@@ -120,37 +110,30 @@ func (m *reviewMember) requireRefusal(t *testing.T, before []api.CollabRequest, 
 func (m *reviewMember) requireCommandLine(t *testing.T, message, id string) {
 	t.Helper()
 	want := "kander request answer " + m.task + " " + id + " rejected"
-	if !slices.Contains(strings.Split(message, "\n"), want) {
-		t.Fatalf("refusal has no line %q:\n%s", want, message)
-	}
+	testassert.True(t, slices.Contains(strings.Split(message, "\n"), want), "refusal has no line %q:\n%s", want, message)
 }
 
 func (m *reviewMember) requireKept(t *testing.T, before []api.CollabRequest) {
 	t.Helper()
 	current, err := m.holder.Show(t.Context(), m.task)
-	if err != nil || current.State != "review" || current.Revision != m.card.Revision {
-		t.Fatalf("card after the refusal: %+v %v, want review at revision %d", current, err, m.card.Revision)
-	}
+	testassert.False(t, err != nil || current.State != "review" || current.Revision != m.card.Revision, "card after the refusal: %+v %v, want review at revision %d", current, err, m.card.Revision)
+
 	after, err := m.holder.Requests(t.Context(), m.task)
-	if err != nil || !reflect.DeepEqual(after, before) {
-		t.Fatalf("requests after the refusal: %+v %v, want %+v", after, err, before)
-	}
+	testassert.False(t, err != nil || !reflect.DeepEqual(after, before), "requests after the refusal: %+v %v, want %+v", after, err, before)
 }
 
 func (m *reviewMember) requests(t *testing.T) []api.CollabRequest {
 	t.Helper()
 	requests, err := m.holder.Requests(t.Context(), m.task)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	return requests
 }
 
 func (m *reviewMember) requireMoved(t *testing.T, before []api.CollabRequest, moved api.Task, err error) {
 	t.Helper()
-	if err != nil || moved.State != "working" {
-		t.Fatalf("bare move: %+v %v", moved, err)
-	}
+	testassert.False(t, err != nil || moved.State != "working", "bare move: %+v %v", moved, err)
+
 	if after := m.requests(t); !reflect.DeepEqual(after, before) {
 		t.Fatalf("requests after the move: %+v, want %+v", after, before)
 	}
@@ -197,18 +180,14 @@ func TestBareMoveIsRefusedForAProposalWithAnInvalidDispatchID(t *testing.T) {
 	before := m.requests(t)
 	_, err := m.bareMove("bare")
 	refusal := apiError(t, err)
-	if refusal.Code != api.CodeEvidenceIncomplete {
-		t.Fatalf("refusal %+v", refusal)
-	}
+	testassert.Eq(t, refusal.Code, api.CodeEvidenceIncomplete, "refusal %+v", refusal)
+
 	for _, want := range []string{proposal.ID, "Not A Dispatch ID", "propose again with a valid dispatch ID"} {
-		if !strings.Contains(refusal.Message, want) {
-			t.Fatalf("refusal lacks %q:\n%s", want, refusal.Message)
-		}
+		testassert.Contains(t, refusal.Message, want, "refusal lacks %q:\n%s", want, refusal.Message)
 	}
 	m.requireCommandLine(t, refusal.Message, proposal.ID)
-	if strings.Contains(refusal.Message, "kander dispatch prepare") {
-		t.Fatalf("the refusal sends the holder to a preparation that fails:\n%s", refusal.Message)
-	}
+	testassert.NotContains(t, refusal.Message, "kander dispatch prepare", "the refusal sends the holder to a preparation that fails:\n%s", refusal.Message)
+
 	m.requireKept(t, before)
 }
 
@@ -220,13 +199,10 @@ func TestBareMoveRefusalSeparatesAnUnusableProposalFromAPreparableOne(t *testing
 	before := m.requests(t)
 	_, err := m.bareMove("bare")
 	refusal := apiError(t, err)
-	if refusal.Code != api.CodeEvidenceIncomplete {
-		t.Fatalf("refusal %+v", refusal)
-	}
+	testassert.Eq(t, refusal.Code, api.CodeEvidenceIncomplete, "refusal %+v", refusal)
+
 	for _, want := range []string{bad.ID, good.ID, "kander dispatch prepare", "propose again with a valid dispatch ID"} {
-		if !strings.Contains(refusal.Message, want) {
-			t.Fatalf("refusal lacks %q:\n%s", want, refusal.Message)
-		}
+		testassert.Contains(t, refusal.Message, want, "refusal lacks %q:\n%s", want, refusal.Message)
 	}
 	m.requireCommandLine(t, refusal.Message, bad.ID)
 	m.requireCommandLine(t, refusal.Message, good.ID)
@@ -265,9 +241,8 @@ func TestBareMoveKeepsItsBehaviorWithoutAPreparableProposal(t *testing.T) {
 		m.propose(t, api.RequestFix, "proposal", "window-fix")
 
 		m.f.clock.advance(61 * time.Second)
-		if _, err := m.holder.Renew(t.Context(), m.task, m.proof); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, testassert.ErrOf(m.holder.Renew(t.Context(), m.task, m.proof)))
+
 		m.f.clock.advance(60 * time.Second)
 		before := m.requests(t)
 		moved, err := m.bareMove("bare")
@@ -277,9 +252,8 @@ func TestBareMoveKeepsItsBehaviorWithoutAPreparableProposal(t *testing.T) {
 		m := newReviewMember(t, "card-changed", group)
 		m.propose(t, api.RequestFix, "proposal", "card-fix")
 		changed, err := m.holder.PutDocument(t.Context(), "progress", m.task, api.Document{Path: "progress.md", Text: "later content", ExpectedRevision: m.card.Revision}, &m.proof)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		m.card = changed
 		before := m.requests(t)
 		moved, err := m.bareMove("bare")
@@ -292,9 +266,8 @@ func TestBareMoveKeepsItsBehaviorWithoutAPreparableProposal(t *testing.T) {
 	})
 	t.Run("note-request", func(t *testing.T) {
 		m := newReviewMember(t, "note-request", group)
-		if _, err := m.sender.CreateRequest(t.Context(), "note", m.task, api.NewCollabRequest{Kind: api.RequestNote, Message: "a remark", TargetGeneration: m.grant.Claim.Generation}); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, testassert.ErrOf(m.sender.CreateRequest(t.Context(), "note", m.task, api.NewCollabRequest{Kind: api.RequestNote, Message: "a remark", TargetGeneration: m.grant.Claim.Generation})))
+
 		before := m.requests(t)
 		moved, err := m.bareMove("bare")
 		m.requireMoved(t, before, moved, err)
@@ -330,32 +303,26 @@ func TestBareMoveGuardLeavesDispatchBoundMovesAlone(t *testing.T) {
 		m.propose(t, api.RequestSync, "proposal", "pending-sync")
 		input := board.DispatchInput{ID: "authorized-sync", TaskID: m.task, Kind: "sync", Message: "Synchronize the verified target commit", Base: strings.Repeat("a", 40)}
 		prepared, err := m.holder.DispatchAction(t.Context(), "prepare", m.task, "prepare", api.DispatchCommand{Input: &input, CardRevision: m.card.Revision}, m.proof)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		moved, err := m.holder.Move(t.Context(), "authorized-move", m.task, api.Move{State: "working", Authorization: prepared.Authorization}, &m.proof)
-		if err != nil || moved.State != "working" {
-			t.Fatalf("authorized move: %+v %v", moved, err)
-		}
+		testassert.False(t, err != nil || moved.State != "working", "authorized move: %+v %v", moved, err)
 	})
 	t.Run("bound-card", func(t *testing.T) {
 		m := newReviewMember(t, "bound", group)
 		first := m.propose(t, api.RequestSync, "first", "bound-first")
 		input := *first.Dispatch
-		if _, err := m.holder.DispatchAction(t.Context(), "prepare", m.task, "prepare", api.DispatchCommand{Input: &input, CardRevision: m.card.Revision}, m.proof); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, testassert.ErrOf(m.holder.DispatchAction(t.Context(), "prepare", m.task, "prepare", api.DispatchCommand{Input: &input, CardRevision: m.card.Revision}, m.proof)))
+
 		bound, err := m.holder.Show(t.Context(), m.task)
-		if err != nil || !strings.Contains(bound.Text, "DISPATCH_ID: bound-first") {
-			t.Fatalf("the card is not bound: %v\n%s", err, bound.Text)
-		}
+		testassert.False(t, err != nil || !strings.Contains(bound.Text, "DISPATCH_ID: bound-first"), "the card is not bound: %v\n%s", err, bound.Text)
+
 		m.card = bound
 		m.propose(t, api.RequestSync, "second", "bound-second")
 		_, err = m.bareMove("bare")
 		refusal := apiError(t, err)
-		if refusal.Code != api.CodeBoardRejected || refusal.BoardCode != "board.dispatch_conflict" {
-			t.Fatalf("the refusal of a bound card is not the dispatch receipt's: %+v", refusal)
-		}
+		testassert.False(t, refusal.Code != api.CodeBoardRejected || refusal.BoardCode != "board.dispatch_conflict", "the refusal of a bound card is not the dispatch receipt's: %+v", refusal)
+
 		if current, err := m.holder.Show(t.Context(), m.task); err != nil || current.State != "review" {
 			t.Fatalf("card after the refusal: %+v %v", current, err)
 		}

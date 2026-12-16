@@ -20,12 +20,13 @@ import (
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/server/eventstore"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 func pendingControlFiles(t *testing.T, p *project) []string {
 	t.Helper()
 	var names []string
-	if err := p.readTx(t.Context(), func(r *board.ReadTx) error {
+	testassert.NoErr(t, p.readTx(t.Context(), func(r *board.ReadTx) error {
 		ctrl, err := r.ListPendingControlEvents()
 		if err != nil {
 			return err
@@ -41,9 +42,8 @@ func pendingControlFiles(t *testing.T, p *project) []string {
 			names = append(names, o.OpID)
 		}
 		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
+
 	slices.Sort(names)
 	return names
 }
@@ -55,41 +55,33 @@ func readProjectEventsHTTP(t *testing.T, baseURL, projectID, after string) api.E
 		endpoint += "&cursor=" + after
 	}
 	req, err := http.NewRequest(http.MethodGet, endpoint, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	req.Header.Set(api.HeaderProtocol, strconv.Itoa(api.ProtocolVersion))
 	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET %s status = %d, want 200", endpoint, resp.StatusCode)
-	}
+	testassert.Eq(t, resp.StatusCode, http.StatusOK, "GET %s status = %d, want 200", endpoint, resp.StatusCode)
+
 	var page api.EventPage
-	if err := json.NewDecoder(resp.Body).Decode(&page); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, json.NewDecoder(resp.Body).Decode(&page))
+
 	return page
 }
 
 func readProjectHistory(t *testing.T, s *Server, projectID string) []api.Event {
 	t.Helper()
-	page, err := s.events.store.QueryHistory(t.Context(), eventstore.HistoryRequest{
-		Projects: []string{projectID},
-		Order:    "asc",
-		Limit:    200,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	page, err := s.events.store.QueryHistory(t.Context(), eventstore.HistoryRequest{Projects: []string{projectID}, Order: "asc", Limit: 200})
+	testassert.NoErr(t, err)
+
 	return page.Events
 }
 
 func TestPMQA001ImportPendingRetainedUntilResetRecorded(t *testing.T) {
+	t.Parallel()
 	t.Run("crash at recorded checkpoint preserves metadata and recovers reset on restart", func(t *testing.T) {
-		dir := t.TempDir()
+		dir := FastTempDir(t)
 		source := v1Board(t)
 		s, err := Open(Options{
 			DataDir: dir,
@@ -98,28 +90,20 @@ func TestPMQA001ImportPendingRetainedUntilResetRecorded(t *testing.T) {
 				Attribution: func(context.Context) (string, bool) { return "import-admin", true },
 			},
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		h := httptest.NewServer(s.Handler())
 		c, err := client.New(h.URL, "host-a")
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		infoA, err := c.Register(t.Context(), "proj-a", "")
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		infoB, err := c.Register(t.Context(), "proj-b", "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := c.Project(infoA.ID).NewTask(t.Context(), "seed-a", api.NewTask{Type: "feature", Slug: "seed-a", Title: "Seed A"}); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := c.Project(infoB.ID).NewTask(t.Context(), "seed-b", api.NewTask{Type: "feature", Slug: "seed-b", Title: "Seed B"}); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+		testassert.NoErr(t, testassert.ErrOf(c.Project(infoA.ID).NewTask(t.Context(), "seed-a", api.NewTask{Type: "feature", Slug: "seed-a", Title: "Seed A"})))
+		testassert.NoErr(t, testassert.ErrOf(c.Project(infoB.ID).NewTask(t.Context(), "seed-b", api.NewTask{Type: "feature", Slug: "seed-b", Title: "Seed B"})))
+
 		cursorBefore := mustHeadCursor(t, s.events)
 
 		s.publicationFault = func(stage string) error {
@@ -128,38 +112,31 @@ func TestPMQA001ImportPendingRetainedUntilResetRecorded(t *testing.T) {
 			}
 			return nil
 		}
-		if _, err := uploadTestBoard(t, h.URL, api.ImportRequest{Project: "proj-a", From: source}); err != nil {
-			t.Fatalf("upload import failed: %v", err)
-		}
+		testassert.NoErr(t, testassert.ErrOf(uploadTestBoard(t, h.URL, api.ImportRequest{Project: "proj-a", From: source})), "upload import failed")
+
 		projA, err := s.project(infoA.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		if left := outboxFiles(t, projA); len(left) == 0 {
 			t.Fatalf("expected undrained import outbox row in SQLite")
 		}
 		h.Close()
-		if err := s.Close(); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, s.Close())
 
 		s2, h2 := openTest(t, dir, nil)
 		defer func() { h2.Close(); _ = s2.Close() }()
 		projA2, err := s2.project(infoA.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		if left := outboxFiles(t, projA2); len(left) != 0 {
 			t.Fatalf("outbox not drained after restart: %v", left)
 		}
 		pageA := readProjectEventsHTTP(t, h2.URL, infoA.ID, cursorBefore)
-		if !pageA.Reset {
-			t.Fatalf("imported project A old cursor did not receive reset: %+v", pageA)
-		}
+		testassert.True(t, pageA.Reset, "imported project A old cursor did not receive reset: %+v", pageA)
+
 		pageB := readProjectEventsHTTP(t, h2.URL, infoB.ID, cursorBefore)
-		if pageB.Reset {
-			t.Fatalf("unrelated project B cursor unexpectedly reset: %+v", pageB)
-		}
+		testassert.False(t, pageB.Reset, "unrelated project B cursor unexpectedly reset: %+v", pageB)
+
 		allA := readProjectHistory(t, s2, infoA.ID)
 		var imported []api.Event
 		for _, ev := range allA {
@@ -167,16 +144,10 @@ func TestPMQA001ImportPendingRetainedUntilResetRecorded(t *testing.T) {
 				imported = append(imported, ev)
 			}
 		}
-		if len(imported) != 1 {
-			t.Fatalf("project.imported count = %d, want 1 (%+v)", len(imported), imported)
-		}
-		if imported[0].Actor != "import-admin" {
-			t.Fatalf("recovered project.imported actor = %q, want import-admin", imported[0].Actor)
-		}
+		testassert.Eq(t, len(imported), 1, "project.imported count = %d, want 1 (%+v)", len(imported), imported)
+		testassert.Eq(t, imported[0].Actor, "import-admin", "recovered project.imported actor = %q, want import-admin", imported[0].Actor)
+		testassert.NoErr(t, testassert.ErrOf(s2.Import("proj-a", "", source)))
 
-		if _, err := s2.Import("proj-a", "", source); err != nil {
-			t.Fatal(err)
-		}
 		allAAfter := readProjectHistory(t, s2, infoA.ID)
 		importedCount := 0
 		for _, ev := range allAAfter {
@@ -184,23 +155,19 @@ func TestPMQA001ImportPendingRetainedUntilResetRecorded(t *testing.T) {
 				importedCount++
 			}
 		}
-		if importedCount != 1 {
-			t.Fatalf("same-snapshot replay duplicated project.imported: count = %d", importedCount)
-		}
+		testassert.Eq(t, importedCount, 1, "same-snapshot replay duplicated project.imported: count = %d", importedCount)
 	})
 
 	t.Run("crash at event-recorded checkpoint removes intent idempotently on restart", func(t *testing.T) {
-		dir := t.TempDir()
+		dir := FastTempDir(t)
 		source := v1Board(t)
 		s, h := openTest(t, dir, nil)
 		c, err := client.New(h.URL, "host-a")
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		infoA, err := c.Register(t.Context(), "proj-evrec", "")
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		cursorBefore := mustHeadCursor(t, s.events)
 
 		s.publicationFault = func(stage string) error {
@@ -209,34 +176,28 @@ func TestPMQA001ImportPendingRetainedUntilResetRecorded(t *testing.T) {
 			}
 			return nil
 		}
-		if _, err := s.Import("proj-evrec", "", source); err != nil {
-			t.Fatalf("import failed: %v", err)
-		}
+		testassert.NoErr(t, testassert.ErrOf(s.Import("proj-evrec", "", source)), "import failed")
+
 		projA, err := s.project(infoA.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		if left := outboxFiles(t, projA); len(left) == 0 {
 			t.Fatalf("expected undrained import outbox row in SQLite")
 		}
 		h.Close()
-		if err := s.Close(); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, s.Close())
 
 		s2, h2 := openTest(t, dir, nil)
 		defer func() { h2.Close(); _ = s2.Close() }()
 		projA2, err := s2.project(infoA.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		if left := outboxFiles(t, projA2); len(left) != 0 {
 			t.Fatalf("outbox not drained on restart: %v", left)
 		}
 		pageA := readProjectEventsHTTP(t, h2.URL, infoA.ID, cursorBefore)
-		if !pageA.Reset {
-			t.Fatalf("expected reset for old cursor after event-recorded recovery: %+v", pageA)
-		}
+		testassert.True(t, pageA.Reset, "expected reset for old cursor after event-recorded recovery: %+v", pageA)
+
 		all := readProjectHistory(t, s2, infoA.ID)
 		count := 0
 		for _, ev := range all {
@@ -244,23 +205,19 @@ func TestPMQA001ImportPendingRetainedUntilResetRecorded(t *testing.T) {
 				count++
 			}
 		}
-		if count != 1 {
-			t.Fatalf("event-recorded crash recovery duplicated project.imported: count = %d", count)
-		}
+		testassert.Eq(t, count, 1, "event-recorded crash recovery duplicated project.imported: count = %d", count)
 	})
 
 	t.Run("sqlite error during RecordProjectReset retains intent until restart", func(t *testing.T) {
-		dir := t.TempDir()
+		dir := FastTempDir(t)
 		source := v1Board(t)
 		s, h := openTest(t, dir, nil)
 		c, err := client.New(h.URL, "host-a")
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		infoA, err := c.Register(t.Context(), "proj-sqlerr", "")
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		cursorBefore := mustHeadCursor(t, s.events)
 
 		s.importFault = func(step string) error {
@@ -269,13 +226,11 @@ func TestPMQA001ImportPendingRetainedUntilResetRecorded(t *testing.T) {
 			}
 			return nil
 		}
-		if _, err := s.Import("proj-sqlerr", "", source); err != nil {
-			t.Fatalf("import commit failed: %v", err)
-		}
+		testassert.NoErr(t, testassert.ErrOf(s.Import("proj-sqlerr", "", source)), "import commit failed")
+
 		projA, err := s.project(infoA.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		if left := outboxFiles(t, projA); len(left) == 0 {
 			t.Fatal("import outbox row was deleted despite RecordProjectReset failure")
 		}
@@ -285,20 +240,18 @@ func TestPMQA001ImportPendingRetainedUntilResetRecorded(t *testing.T) {
 		s2, h2 := openTest(t, dir, nil)
 		defer func() { h2.Close(); _ = s2.Close() }()
 		projA2, err := s2.project(infoA.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		if left := outboxFiles(t, projA2); len(left) != 0 {
 			t.Fatalf("import outbox row not cleaned after restart recovery: %v", left)
 		}
 		pageA := readProjectEventsHTTP(t, h2.URL, infoA.ID, cursorBefore)
-		if !pageA.Reset {
-			t.Fatalf("old cursor was not reset after restart recovery: %+v", pageA)
-		}
+		testassert.True(t, pageA.Reset, "old cursor was not reset after restart recovery: %+v", pageA)
 	})
 }
 
 func TestPMQA002ControlEventsWriteAheadAndMultiOpQueue(t *testing.T) {
+	t.Parallel()
 	t.Run("policy commit cutpoint recovers event and aborted cutpoint emits zero", func(t *testing.T) {
 		f := newPolicyFixture(t, Hooks{})
 		cursor := mustHeadCursor(t, f.srv.events)
@@ -318,9 +271,7 @@ func TestPMQA002ControlEventsWriteAheadAndMultiOpQueue(t *testing.T) {
 		f.restart()
 		page := mustReadEvents(t, f.srv.events, f.info.ID, cursor, 0)
 		for _, ev := range page.Events {
-			if ev.Type == api.EventTypeProjectPolicyUpdated {
-				t.Fatalf("aborted policy attempt leaked event: %+v", ev)
-			}
+			testassert.NotEq(t, ev.Type, api.EventTypeProjectPolicyUpdated, "aborted policy attempt leaked event: %+v", ev)
 		}
 		if left := pendingControlFiles(t, f.policyProject()); len(left) != 0 {
 			t.Fatalf("aborted pending control files not discarded on startup: %v", left)
@@ -344,13 +295,9 @@ func TestPMQA002ControlEventsWriteAheadAndMultiOpQueue(t *testing.T) {
 				policyEvs = append(policyEvs, ev)
 			}
 		}
-		if len(policyEvs) != 1 || policyEvs[0].Revision != 1 {
-			t.Fatalf("policy events after policy-replaced crash = %+v, want 1 rev=1", policyEvs)
-		}
+		testassert.False(t, len(policyEvs) != 1 || policyEvs[0].Revision != 1, "policy events after policy-replaced crash = %+v, want 1 rev=1", policyEvs)
+		testassert.NoErr(t, testassert.ErrOf(f.put("pol-commit", 0, policyValues("main-only"))))
 
-		if _, err := f.put("pol-commit", 0, policyValues("main-only")); err != nil {
-			t.Fatal(err)
-		}
 		page = mustReadEvents(t, f.srv.events, f.info.ID, cursor, 0)
 		count := 0
 		for _, ev := range page.Events {
@@ -358,9 +305,7 @@ func TestPMQA002ControlEventsWriteAheadAndMultiOpQueue(t *testing.T) {
 				count++
 			}
 		}
-		if count != 1 {
-			t.Fatalf("policy retry duplicated event: count = %d", count)
-		}
+		testassert.Eq(t, count, 1, "policy retry duplicated event: count = %d", count)
 	})
 
 	t.Run("two consecutive policy updates during drain failure do not overwrite each other", func(t *testing.T) {
@@ -372,16 +317,12 @@ func TestPMQA002ControlEventsWriteAheadAndMultiOpQueue(t *testing.T) {
 			}
 			return nil
 		}
-		if _, err := f.put("pol-1", 0, policyValues("main-only")); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := f.put("pol-2", 1, policyValues("main-develop")); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, testassert.ErrOf(f.put("pol-1", 0, policyValues("main-only"))))
+		testassert.NoErr(t, testassert.ErrOf(f.put("pol-2", 1, policyValues("main-develop"))))
+
 		queued := pendingControlFiles(t, f.policyProject())
-		if len(queued) != 2 {
-			t.Fatalf("queued pending control files = %v, want 2 distinct files", queued)
-		}
+		testassert.Eq(t, len(queued), 2, "queued pending control files = %v, want 2 distinct files", queued)
+
 		if page := mustReadEvents(t, f.srv.events, f.info.ID, cursor, 0); len(page.Events) != 0 {
 			t.Fatalf("expected 0 drained events during outage, got %+v", page.Events)
 		}
@@ -394,9 +335,8 @@ func TestPMQA002ControlEventsWriteAheadAndMultiOpQueue(t *testing.T) {
 				revs = append(revs, ev.Revision)
 			}
 		}
-		if !slices.Equal(revs, []uint64{1, 2}) {
-			t.Fatalf("drained policy revisions = %v, want [1 2]", revs)
-		}
+		testassert.True(t, slices.Equal(revs, []uint64{1, 2}), "drained policy revisions = %v, want [1 2]", revs)
+
 		if left := pendingControlFiles(t, f.policyProject()); len(left) != 0 {
 			t.Fatalf("leftover pending control files after drain: %v", left)
 		}
@@ -413,10 +353,8 @@ func TestPMQA002ControlEventsWriteAheadAndMultiOpQueue(t *testing.T) {
 				panic("simulated crash after staging binding intent")
 			}
 		}
-		_, _ = f.project.Rebind(t.Context(), "bind-abort", api.ProjectBindingUpdate{
-			ExpectedRemote: rebindOldRemote,
-			Remote:         "https://example.com/team/golf-aborted.git",
-		})
+		_, _ = f.project.Rebind(t.Context(), "bind-abort", api.ProjectBindingUpdate{ExpectedRemote: rebindOldRemote, Remote: "https://example.com/team/golf-aborted.git"})
+
 		f.http.Close()
 		if staged := pendingControlFiles(t, p); len(staged) != 1 {
 			t.Fatalf("expected 1 staged binding intent before restart, got %v", staged)
@@ -424,9 +362,7 @@ func TestPMQA002ControlEventsWriteAheadAndMultiOpQueue(t *testing.T) {
 		f.restart()
 		page := mustReadEvents(t, f.srv.events, f.info.ID, cursor, 0)
 		for _, ev := range page.Events {
-			if ev.Type == api.EventTypeProjectRebound {
-				t.Fatalf("aborted rebind leaked event: %+v", ev)
-			}
+			testassert.NotEq(t, ev.Type, api.EventTypeProjectRebound, "aborted rebind leaked event: %+v", ev)
 		}
 		if left := pendingControlFiles(t, f.policyProject()); len(left) != 0 {
 			t.Fatalf("aborted binding intent not discarded on startup: %v", left)
@@ -440,10 +376,7 @@ func TestPMQA002ControlEventsWriteAheadAndMultiOpQueue(t *testing.T) {
 		}
 		func() {
 			defer func() { _ = recover() }()
-			_, _ = f.project.Rebind(t.Context(), "bind-commit", api.ProjectBindingUpdate{
-				ExpectedRemote: rebindOldRemote,
-				Remote:         "https://example.com/team/golf-rebound.git",
-			})
+			_, _ = f.project.Rebind(t.Context(), "bind-commit", api.ProjectBindingUpdate{ExpectedRemote: rebindOldRemote, Remote: "https://example.com/team/golf-rebound.git"})
 		}()
 		f.restart()
 		page = mustReadEvents(t, f.srv.events, f.info.ID, cursor, 0)
@@ -453,55 +386,35 @@ func TestPMQA002ControlEventsWriteAheadAndMultiOpQueue(t *testing.T) {
 				rebound = append(rebound, ev)
 			}
 		}
-		if len(rebound) != 1 {
-			t.Fatalf("project.rebound events after registry-replaced crash = %+v, want 1", rebound)
-		}
+		testassert.Eq(t, len(rebound), 1, "project.rebound events after registry-replaced crash = %+v, want 1", rebound)
+
 		var data struct {
 			BindingRevision uint64 `json:"binding_revision"`
 			Remote          string `json:"remote"`
 		}
-		if err := json.Unmarshal(rebound[0].Data, &data); err != nil {
-			t.Fatal(err)
-		}
-		if data.BindingRevision != 1 || data.Remote != "https://example.com/team/golf-rebound.git" {
-			t.Fatalf("rebound event data = %+v", data)
-		}
+		testassert.NoErr(t, json.Unmarshal(rebound[0].Data, &data))
+		testassert.False(t, data.BindingRevision != 1 || data.Remote != "https://example.com/team/golf-rebound.git", "rebound event data = %+v", data)
 	})
 }
 
 func TestPMQA003RollbackEventSharesRedactedBoundedReason(t *testing.T) {
-	dir := t.TempDir()
+	t.Parallel()
+	dir := FastTempDir(t)
 	s, h := openTest(t, dir, nil)
 	defer func() { h.Close(); _ = s.Close() }()
 	p, id := prepareTodo(t, h.URL)
-	grant, err := p.Claim(t.Context(), "claim-rb", id, api.ClaimRequest{
-		Owner:       "claude",
-		ClientID:    "host-a",
-		ExecutionID: "exec-rb-1",
-		BranchMode:  "main-develop",
-		Start:       &api.StartInput{Session: "s1", Window: "w1", ExecResolved: "claude"},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	grant, err := p.Claim(t.Context(), "claim-rb", id, api.ClaimRequest{Owner: "claude", ClientID: "host-a", ExecutionID: "exec-rb-1", BranchMode: "main-develop", Start: &api.StartInput{Session: "s1", Window: "w1", ExecResolved: "claude"}})
+	testassert.NoErr(t, err)
+
 	cursor := mustHeadCursor(t, s.events)
 
 	secretReason := "launch failed: Authorization: Bearer super-secret-token-xyz token=ghp_1234567890abcdefghijklmnop " + strings.Repeat("diagnostic-detail ", 30)
 	claim := client.Claim{Token: grant.Token, Generation: grant.Claim.Generation}
-	if _, err := p.Execution(t.Context(), "exec-rb", id, api.ExecutionUpdate{
-		Action: api.ExecutionRollback,
-		Reason: secretReason,
-	}, claim); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(p.Execution(t.Context(), "exec-rb", id, api.ExecutionUpdate{Action: api.ExecutionRollback, Reason: secretReason}, claim)))
 
 	rec, err := p.ExecutionRecord(t.Context(), id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(rec.Failure, "super-secret-token-xyz") || strings.Contains(rec.Failure, "ghp_1234567890abcdefghijklmnop") {
-		t.Fatalf("board execution record leaked secret: %q", rec.Failure)
-	}
+	testassert.NoErr(t, err)
+	testassert.False(t, strings.Contains(rec.Failure, "super-secret-token-xyz") || strings.Contains(rec.Failure, "ghp_1234567890abcdefghijklmnop"), "board execution record leaked secret: %q", rec.Failure)
 
 	page := readProjectEventsHTTP(t, h.URL, p.ID(), cursor)
 	var released *api.Event
@@ -511,44 +424,29 @@ func TestPMQA003RollbackEventSharesRedactedBoundedReason(t *testing.T) {
 			break
 		}
 	}
-	if released == nil {
-		t.Fatalf("expected claim.released event, got %+v", page.Events)
-	}
+	testassert.NotNil(t, released, "expected claim.released event, got %+v", page.Events)
+
 	var payload struct {
 		Reason string `json:"reason"`
 	}
-	if err := json.Unmarshal(released.Data, &payload); err != nil {
-		t.Fatal(err)
-	}
-	if payload.Reason == "" {
-		t.Fatal("claim.released reason is empty")
-	}
-	if len(payload.Reason) > 300 {
-		t.Fatalf("claim.released reason length = %d, want <= 300", len(payload.Reason))
-	}
-	if strings.Contains(payload.Reason, "super-secret-token-xyz") || strings.Contains(payload.Reason, "ghp_1234567890abcdefghijklmnop") {
-		t.Fatalf("claim.released event leaked secret: %q", payload.Reason)
-	}
-	if !strings.Contains(payload.Reason, "[REDACTED]") {
-		t.Fatalf("expected redacted marker in event reason, got %q", payload.Reason)
-	}
-	if payload.Reason != rec.Failure {
-		t.Fatalf("event reason %q != board execution failure %q", payload.Reason, rec.Failure)
-	}
+	testassert.NoErr(t, json.Unmarshal(released.Data, &payload))
+	testassert.NotEq(t, payload.Reason, "", "claim.released reason is empty")
+	testassert.False(t, len(payload.Reason) > 300, "claim.released reason length = %d, want <= 300", len(payload.Reason))
+	testassert.False(t, strings.Contains(payload.Reason, "super-secret-token-xyz") || strings.Contains(payload.Reason, "ghp_1234567890abcdefghijklmnop"), "claim.released event leaked secret: %q", payload.Reason)
+	testassert.Contains(t, payload.Reason, "[REDACTED]", "expected redacted marker in event reason, got %q", payload.Reason)
+	testassert.Eq(t, payload.Reason, rec.Failure, "event reason %q != board execution failure %q", payload.Reason, rec.Failure)
 }
 
 func TestPMQA004SubscribeAndHTTPConcurrentlyWithClose(t *testing.T) {
+	t.Parallel()
 	for iter := range 10 {
-		dir := t.TempDir()
+		dir := FastTempDir(t)
 		s, h := openTest(t, dir, nil)
 		c, err := client.New(h.URL, "host-a")
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		info, err := c.Register(t.Context(), "race-close", "")
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
 
 		start := make(chan struct{})
 		var wg sync.WaitGroup
@@ -586,32 +484,29 @@ func TestPMQA004SubscribeAndHTTPConcurrentlyWithClose(t *testing.T) {
 
 		close(start)
 		wg.Wait()
-		if s.events == nil {
-			t.Fatal("Close cleared s.events pointer to nil")
-		}
-		if _, err := subscribeEvents(s.events, info.ID, context.Background(), context.Background(), "", func(ev api.Event, _ string, _ bool) api.Event {
+		testassert.NotNil(t, s.events, "Close cleared s.events pointer to nil")
+
+		expectCode(t, testassert.ErrOf(subscribeEvents(s.events, info.ID, context.Background(), context.Background(), "", func(ev api.Event, _ string, _ bool) api.Event {
 			return ev
-		}); !api.IsCode(err, api.CodeNotReady) {
-			t.Fatalf("subscribeEvents after Close = %v, want not_ready", err)
-		}
+		})), api.CodeNotReady)
+
 		h.Close()
 		_ = iter
 	}
 }
 
 func TestPMQA005OutboxBacklogDrainsInCommitOrder(t *testing.T) {
-	dir := t.TempDir()
+	t.Parallel()
+	dir := FastTempDir(t)
 	s, h := openTest(t, dir, nil)
 	defer func() { h.Close(); _ = s.Close() }()
 	p, id := prepareTodo(t, h.URL)
 	proj, err := s.project(p.ID())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	shown, err := p.Show(t.Context(), id)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	cursor := mustHeadCursor(t, s.events)
 
 	s.publicationFault = func(stage string) error {
@@ -623,22 +518,15 @@ func TestPMQA005OutboxBacklogDrainsInCommitOrder(t *testing.T) {
 	rev := shown.Revision
 	wantRevs := make([]uint64, 0, 6)
 	for i := 1; i <= 6; i++ {
-		updated, err := p.PutDocument(t.Context(), fmt.Sprintf("backlog-%d", i), id, api.Document{
-			Path:             "notes.md",
-			Text:             fmt.Sprintf("revision write %d\n", i),
-			ExpectedRevision: rev,
-		}, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
+		updated, err := p.PutDocument(t.Context(), fmt.Sprintf("backlog-%d", i), id, api.Document{Path: "notes.md", Text: fmt.Sprintf("revision write %d\n", i), ExpectedRevision: rev}, nil)
+		testassert.NoErr(t, err)
+
 		rev = updated.Revision
 		wantRevs = append(wantRevs, rev)
 	}
 
 	files := outboxFiles(t, proj)
-	if len(files) != 6 {
-		t.Fatalf("backlogged outbox rows = %v, want 6", files)
-	}
+	testassert.Eq(t, len(files), 6, "backlogged outbox rows = %v, want 6", files)
 
 	s.publicationFault = nil
 	proj.mu.Lock()
@@ -650,41 +538,31 @@ func TestPMQA005OutboxBacklogDrainsInCommitOrder(t *testing.T) {
 	var prevSeq uint64
 	for _, ev := range page.Events {
 		if ev.Type == api.EventTypeTaskDocumentUpdated && ev.TaskID == id {
-			if ev.Seq <= prevSeq {
-				t.Fatalf("event seq did not increase: prev=%d cur=%d", prevSeq, ev.Seq)
-			}
+			testassert.False(t, ev.Seq <= prevSeq, "event seq did not increase: prev=%d cur=%d", prevSeq, ev.Seq)
+
 			prevSeq = ev.Seq
 			gotRevs = append(gotRevs, ev.Revision)
 		}
 	}
-	if !slices.Equal(gotRevs, wantRevs) {
-		t.Fatalf("drained revisions = %v, want %v", gotRevs, wantRevs)
-	}
+	testassert.True(t, slices.Equal(gotRevs, wantRevs), "drained revisions = %v, want %v", gotRevs, wantRevs)
+
 	if left := outboxFiles(t, proj); len(left) != 0 {
 		t.Fatalf("outbox files remained after drain: %v", left)
 	}
 }
 
 func TestPMQA006LongMoveReasonBoundedUTF8AndSucceeds(t *testing.T) {
-	dir := t.TempDir()
+	t.Parallel()
+	dir := FastTempDir(t)
 	s, h := openTest(t, dir, nil)
 	defer func() { h.Close(); _ = s.Close() }()
 	p, id := prepareTodo(t, h.URL)
 	cursor := mustHeadCursor(t, s.events)
 
 	longReason := strings.Repeat("排查记录<detail>&\"说明\" ", 800)
-	moved, err := p.Move(t.Context(), "archive-long-reason", id, api.Move{
-		State:    "archived",
-		Result:   "cancelled",
-		Reason:   longReason,
-		Decision: "user 2026-12-15: archive with detailed diagnostics",
-	}, nil)
-	if err != nil {
-		t.Fatalf("archive with long reason failed: %v", err)
-	}
-	if moved.State != "archived" {
-		t.Fatalf("task state = %q, want archived", moved.State)
-	}
+	moved, err := p.Move(t.Context(), "archive-long-reason", id, api.Move{State: "archived", Result: "cancelled", Reason: longReason, Decision: "user 2026-12-15: archive with detailed diagnostics"}, nil)
+	testassert.NoErr(t, err, "archive with long reason failed")
+	testassert.Eq(t, moved.State, "archived", "task state = %q, want archived", moved.State)
 
 	page := mustReadEvents(t, s.events, p.ID(), cursor, 0)
 	var moveEv *api.Event
@@ -694,64 +572,48 @@ func TestPMQA006LongMoveReasonBoundedUTF8AndSucceeds(t *testing.T) {
 			break
 		}
 	}
-	if moveEv == nil {
-		t.Fatalf("expected task.moved event, got %+v", page.Events)
-	}
-	if len(moveEv.Data) > api.MaxEventDataBytes {
-		t.Fatalf("task.moved data size = %d > %d", len(moveEv.Data), api.MaxEventDataBytes)
-	}
+	testassert.NotNil(t, moveEv, "expected task.moved event, got %+v", page.Events)
+	testassert.False(t, len(moveEv.Data) > api.MaxEventDataBytes, "task.moved data size = %d > %d", len(moveEv.Data), api.MaxEventDataBytes)
+
 	var payload struct {
 		Result string `json:"result"`
 		Reason string `json:"reason"`
 	}
-	if err := json.Unmarshal(moveEv.Data, &payload); err != nil {
-		t.Fatal(err)
-	}
-	if !utf8.ValidString(payload.Reason) {
-		t.Fatalf("truncated reason is not valid UTF-8: %q", payload.Reason)
-	}
-	if len(payload.Reason) > maxEventTextBytes || !strings.HasSuffix(payload.Reason, "...") {
-		t.Fatalf("reason was not bounded cleanly: len=%d suffix=%q", len(payload.Reason), payload.Reason[max(0, len(payload.Reason)-10):])
-	}
+	testassert.NoErr(t, json.Unmarshal(moveEv.Data, &payload))
+	testassert.True(t, utf8.ValidString(payload.Reason), "truncated reason is not valid UTF-8: %q", payload.Reason)
+	testassert.False(t, len(payload.Reason) > maxEventTextBytes || !strings.HasSuffix(payload.Reason, "..."), "reason was not bounded cleanly: len=%d suffix=%q", len(payload.Reason), payload.Reason[max(0, len(payload.Reason)-10):])
 }
 
 func TestPMQA007ActorValidationAndUploadRegistrationAttribution(t *testing.T) {
+	t.Parallel()
 	t.Run("direct register rejects invalid Client-Id as event actor", func(t *testing.T) {
-		dir := t.TempDir()
+		dir := FastTempDir(t)
 		s, h := openTest(t, dir, nil)
 		defer func() { h.Close(); _ = s.Close() }()
 
 		body := bytes.NewBufferString(`{"name":"invalid-actor-proj"}`)
 		req, err := http.NewRequest(http.MethodPost, h.URL+"/api/v1/projects", body)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set(api.HeaderProtocol, strconv.Itoa(api.ProtocolVersion))
 		req.Header.Set(api.HeaderClientID, "bad client id!")
 		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		defer func() { _ = resp.Body.Close() }()
-		if resp.StatusCode != http.StatusCreated {
-			t.Fatalf("register status = %d, want 201", resp.StatusCode)
-		}
+		testassert.Eq(t, resp.StatusCode, http.StatusCreated, "register status = %d, want 201", resp.StatusCode)
+
 		var info api.Project
-		if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, json.NewDecoder(resp.Body).Decode(&info))
+
 		events := readProjectHistory(t, s, info.ID)
-		if len(events) != 1 || events[0].Type != api.EventTypeProjectRegistered {
-			t.Fatalf("events = %+v, want 1 project.registered", events)
-		}
-		if events[0].Actor != "" {
-			t.Fatalf("invalid Client-Id leaked into actor: %q", events[0].Actor)
-		}
+		testassert.False(t, len(events) != 1 || events[0].Type != api.EventTypeProjectRegistered, "events = %+v, want 1 project.registered", events)
+		testassert.Eq(t, events[0].Actor, "", "invalid Client-Id leaked into actor: %q", events[0].Actor)
 	})
 
 	t.Run("upload import creating new project preserves Hooks.Attribution on register and import", func(t *testing.T) {
-		dir := t.TempDir()
+		dir := FastTempDir(t)
 		source := v1Board(t)
 		s, err := Open(Options{
 			DataDir: dir,
@@ -760,54 +622,41 @@ func TestPMQA007ActorValidationAndUploadRegistrationAttribution(t *testing.T) {
 				Attribution: func(context.Context) (string, bool) { return "host-user-alice", true },
 			},
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		h := httptest.NewServer(s.Handler())
 		defer func() { h.Close(); _ = s.Close() }()
 
 		res, err := uploadTestBoard(t, h.URL, api.ImportRequest{Project: "upload-new-proj", From: source})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		events := readProjectHistory(t, s, res.Project.ID)
 		var sawRegistered, sawImported bool
 		for _, ev := range events {
 			switch ev.Type {
 			case api.EventTypeProjectRegistered:
 				sawRegistered = true
-				if ev.Actor != "host-user-alice" {
-					t.Fatalf("project.registered actor = %q, want host-user-alice", ev.Actor)
-				}
+				testassert.Eq(t, ev.Actor, "host-user-alice", "project.registered actor = %q, want host-user-alice", ev.Actor)
+
 			case api.EventTypeProjectImported:
 				sawImported = true
-				if ev.Actor != "host-user-alice" {
-					t.Fatalf("project.imported actor = %q, want host-user-alice", ev.Actor)
-				}
+				testassert.Eq(t, ev.Actor, "host-user-alice", "project.imported actor = %q, want host-user-alice", ev.Actor)
 			}
 		}
-		if !sawRegistered || !sawImported {
-			t.Fatalf("missing events: registered=%v imported=%v (%+v)", sawRegistered, sawImported, events)
-		}
+		testassert.False(t, !sawRegistered || !sawImported, "missing events: registered=%v imported=%v (%+v)", sawRegistered, sawImported, events)
 	})
 }
 
 func TestPMQA008ReviewFindingUpdatedTruncatesLargeMemberList(t *testing.T) {
+	t.Parallel()
 	ids := make([]string, 70)
 	for i := range ids {
 		ids[i] = fmt.Sprintf("20261215-member-%03d-task", 70-i)
 	}
-	ev, err := newReviewFindingUpdatedEvent(
-		api.Project{ID: "p-test", Name: "test"},
-		"assign", "batch-1", "run-1", "20261215-large-group", ids, 3, 0,
-		defaultAPIOrigin, "coordinator", time.Now().UTC(),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if ev.GroupID != "20261215-large-group" || ev.TaskID != "" {
-		t.Fatalf("unexpected scope: group=%q task=%q", ev.GroupID, ev.TaskID)
-	}
+	ev, err := newReviewFindingUpdatedEvent(api.Project{ID: "p-test", Name: "test"}, "assign", "batch-1", "run-1", "20261215-large-group", ids, 3, 0, defaultAPIOrigin, "coordinator", time.Now().UTC())
+	testassert.NoErr(t, err)
+	testassert.False(t, ev.GroupID != "20261215-large-group" || ev.TaskID != "", "unexpected scope: group=%q task=%q", ev.GroupID, ev.TaskID)
+
 	var payload struct {
 		Action             string   `json:"action"`
 		Count              int      `json:"count"`
@@ -815,20 +664,15 @@ func TestPMQA008ReviewFindingUpdatedTruncatesLargeMemberList(t *testing.T) {
 		MemberIDs          []string `json:"member_ids"`
 		MemberIDsTruncated bool     `json:"member_ids_truncated"`
 	}
-	if err := json.Unmarshal(ev.Data, &payload); err != nil {
-		t.Fatal(err)
-	}
-	if payload.MemberCount != 70 || len(payload.MemberIDs) != api.MaxEventMemberIDs || !payload.MemberIDsTruncated {
-		t.Fatalf("unexpected member aggregation payload: %+v", payload)
-	}
-	if !slices.IsSorted(payload.MemberIDs) {
-		t.Fatalf("member_ids not sorted: %v", payload.MemberIDs)
-	}
+	testassert.NoErr(t, json.Unmarshal(ev.Data, &payload))
+	testassert.False(t, payload.MemberCount != 70 || len(payload.MemberIDs) != api.MaxEventMemberIDs || !payload.MemberIDsTruncated, "unexpected member aggregation payload: %+v", payload)
+	testassert.True(t, slices.IsSorted(payload.MemberIDs), "member_ids not sorted: %v", payload.MemberIDs)
 }
 
 func TestPMQA009HostOfflineOnlineSerializedAndNoDroppedOffline(t *testing.T) {
+	t.Parallel()
 	t.Run("returning heartbeat after HostOnlineWindow before sweep emits offline then online", func(t *testing.T) {
-		dir := t.TempDir()
+		dir := FastTempDir(t)
 		var clockMu sync.Mutex
 		now := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
 		s, err := Open(Options{
@@ -840,15 +684,13 @@ func TestPMQA009HostOfflineOnlineSerializedAndNoDroppedOffline(t *testing.T) {
 				return now
 			},
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		defer func() { _ = s.Close() }()
 
 		hb := api.HostHeartbeat{ClientID: "host-gap", Name: "host-gap", WorkerID: "w-1"}
-		if _, err := s.recordHeartbeat(hb); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, testassert.ErrOf(s.recordHeartbeat(hb)))
+
 		cursor := mustHeadCursor(t, s.events)
 
 		clockMu.Lock()
@@ -856,9 +698,8 @@ func TestPMQA009HostOfflineOnlineSerializedAndNoDroppedOffline(t *testing.T) {
 		clockMu.Unlock()
 
 		hb.WorkerID = "w-2"
-		if _, err := s.recordHeartbeat(hb); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, testassert.ErrOf(s.recordHeartbeat(hb)))
+
 		page := mustReadEvents(t, s.events, "", cursor, 0)
 		var types []string
 		for _, ev := range page.Events {
@@ -866,13 +707,11 @@ func TestPMQA009HostOfflineOnlineSerializedAndNoDroppedOffline(t *testing.T) {
 				types = append(types, ev.Type)
 			}
 		}
-		if !slices.Equal(types, []string{api.EventTypeHostOffline, api.EventTypeHostOnline}) {
-			t.Fatalf("events on returning heartbeat after window = %v, want [host.offline host.online]", types)
-		}
+		testassert.True(t, slices.Equal(types, []string{api.EventTypeHostOffline, api.EventTypeHostOnline}), "events on returning heartbeat after window = %v, want [host.offline host.online]", types)
 	})
 
 	t.Run("barrier interleaving keeps sweep host.offline strictly before concurrent returning host.online", func(t *testing.T) {
-		dir := t.TempDir()
+		dir := FastTempDir(t)
 		var clockMu sync.Mutex
 		now := time.Date(2026, 12, 15, 11, 0, 0, 0, time.UTC)
 		s, err := Open(Options{
@@ -884,15 +723,13 @@ func TestPMQA009HostOfflineOnlineSerializedAndNoDroppedOffline(t *testing.T) {
 				return now
 			},
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		defer func() { _ = s.Close() }()
 
 		hb := api.HostHeartbeat{ClientID: "host-race", Name: "host-race", WorkerID: "w-1"}
-		if _, err := s.recordHeartbeat(hb); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, testassert.ErrOf(s.recordHeartbeat(hb)))
+
 		cursor := mustHeadCursor(t, s.events)
 
 		clockMu.Lock()
@@ -934,9 +771,7 @@ func TestPMQA009HostOfflineOnlineSerializedAndNoDroppedOffline(t *testing.T) {
 
 		close(release)
 		wg.Wait()
-		if err := <-hbDone; err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, <-hbDone)
 
 		page := mustReadEvents(t, s.events, "", cursor, 0)
 		var hostEvs []api.Event
@@ -945,8 +780,6 @@ func TestPMQA009HostOfflineOnlineSerializedAndNoDroppedOffline(t *testing.T) {
 				hostEvs = append(hostEvs, ev)
 			}
 		}
-		if len(hostEvs) != 2 || hostEvs[0].Type != api.EventTypeHostOffline || hostEvs[1].Type != api.EventTypeHostOnline || hostEvs[0].Seq >= hostEvs[1].Seq {
-			t.Fatalf("host transition order = %+v, want host.offline (lower seq) then host.online", hostEvs)
-		}
+		testassert.False(t, len(hostEvs) != 2 || hostEvs[0].Type != api.EventTypeHostOffline || hostEvs[1].Type != api.EventTypeHostOnline || hostEvs[0].Seq >= hostEvs[1].Seq, "host transition order = %+v, want host.offline (lower seq) then host.online", hostEvs)
 	})
 }

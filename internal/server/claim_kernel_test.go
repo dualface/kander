@@ -9,6 +9,7 @@ import (
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/statemachine/serverclaim"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 type claimProbe struct {
@@ -73,10 +74,11 @@ func (c claimProbe) refines(id string, e serverclaim.Event, accepted bool, fn fu
 }
 
 func TestClaimEntrancesRefineTheKernel(t *testing.T) {
+	t.Parallel()
 	var at atomic.Int64
 	at.Store(time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC).UnixNano())
 	now := func() time.Time { return time.Unix(0, at.Load()) }
-	s, h := openTest(t, t.TempDir(), now)
+	s, h := openTest(t, FastTempDir(t), now)
 	defer s.Close()
 	defer h.Close()
 	p, id := prepareTodo(t, h.URL)
@@ -133,9 +135,7 @@ func TestClaimEntrancesRefineTheKernel(t *testing.T) {
 		next, err = p.Takeover(ctx, "", id, takeover)
 		return err
 	})
-	if next.Claim.Generation != 2 {
-		t.Fatalf("takeover granted generation %d", next.Claim.Generation)
-	}
+	testassert.Eq(t, next.Claim.Generation, 2, "takeover granted generation %d", next.Claim.Generation)
 
 	c.refines(id, serverclaim.Write{G: 3, Tg: 3}, false, func() error {
 		_, err := p.PutDocument(ctx, "", id, api.Document{Path: "report.md", Text: "late", ExpectedRevision: next.Task.Revision}, &own)
@@ -154,24 +154,22 @@ func TestClaimEntrancesRefineTheKernel(t *testing.T) {
 }
 
 func TestAdoptionRefinesTheKernel(t *testing.T) {
-	s, h := openTest(t, t.TempDir(), nil)
+	t.Parallel()
+	s, h := openTest(t, FastTempDir(t), nil)
 	defer s.Close()
 	defer h.Close()
 	p, id := prepareTodo(t, h.URL)
 	c := claimProbe{t: t, s: s, p: p}
 	ctx := t.Context()
 	g, err := p.Claim(ctx, "", id, api.ClaimRequest{BranchMode: "main-develop", ClientID: "host-a", ExecutionID: "exec-start", Owner: "claude", Start: &api.StartInput{Session: "claude pending"}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	own := client.Claim{Token: g.Token, Generation: 1}
-	if _, err := p.Execution(ctx, "", id, api.ExecutionUpdate{Action: api.ExecutionUnresolve, Reason: "late step failed"}, own); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(p.Execution(ctx, "", id, api.ExecutionUpdate{Action: api.ExecutionUnresolve, Reason: "late step failed"}, own)))
+
 	state, err := p.ExecutionState(ctx, id, own)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	adopt := api.ExecutionUpdate{Action: api.ExecutionAdopt, Decision: "user:adopt", ExpectedRevision: state.Task.Revision, ObservationTicket: state.ObservationTicket, Presence: &api.AgentObservation{Status: "alive", ObservedAt: time.Now()}}
 	c.refines(id, serverclaim.Write{G: 1, Tg: 1}, true, func() error { _, err := p.Execution(ctx, "", id, adopt, own); return err })
 	if state, err = p.ExecutionState(ctx, id, own); err != nil || state.Record.Status != board.ExecutionRunning {
@@ -180,12 +178,13 @@ func TestAdoptionRefinesTheKernel(t *testing.T) {
 }
 
 func TestLargeGenerationKeepsDecisions(t *testing.T) {
+	t.Parallel()
 	for _, gen := range []uint64{1 << 31, 1 << 40, ^uint64(0) - 2} {
-		dir := t.TempDir()
+		dir := FastTempDir(t)
 		s, h := openTest(t, dir, nil)
 		p, id := prepareTodo(t, h.URL)
 		proj, _ := s.project(p.ID())
-		if err := proj.writeTx(t.Context(), func(tx *board.Tx) error {
+		testassert.NoErr(t, proj.writeTx(t.Context(), func(tx *board.Tx) error {
 			view, err := tx.BoardView()
 			if err != nil {
 				return err
@@ -196,18 +195,16 @@ func TestLargeGenerationKeepsDecisions(t *testing.T) {
 			}
 			_, err = tx.MoveEntry(entry, "working", board.MoveOptions{Owner: "claude"})
 			return err
-		}); err != nil {
-			t.Fatal(err)
-		}
+		}))
+
 		var at atomic.Int64
 		at.Store(time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC).UnixNano())
 		now := func() time.Time { return time.Unix(0, at.Load()) }
 		r := claimRecord{TaskID: id, ClientID: "host-a", ExecutionID: "exec-big", Owner: "claude", Generation: gen, Status: api.ClaimActive, ExpiresAt: now().Add(time.Hour)}
 		token := s.token(proj.info.ID, id, r.ExecutionID, gen)
 		r.TokenHash = tokenHash(token)
-		if err := proj.writeClaim(r); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, proj.writeClaim(r))
+
 		h.Close()
 		s.Close()
 		s, h = openTest(t, dir, now)
@@ -218,9 +215,8 @@ func TestLargeGenerationKeepsDecisions(t *testing.T) {
 		c.refines(id, serverclaim.Renew{G: 1, Tg: 1}, true, func() error { _, err := p.Renew(t.Context(), id, own); return err })
 		c.refines(id, serverclaim.Renew{G: 2, Tg: 1}, false, func() error {
 			_, err := p.Renew(t.Context(), id, client.Claim{Token: token, Generation: gen - 1})
-			if !api.IsCode(err, api.CodeLeaseInvalid) {
-				t.Fatalf("generation %d: an older header: %v", gen, err)
-			}
+			expectCode(t, err, api.CodeLeaseInvalid)
+
 			return err
 		})
 		at.Add(int64(2 * time.Hour))
@@ -230,25 +226,24 @@ func TestLargeGenerationKeepsDecisions(t *testing.T) {
 			next, err = p.Takeover(t.Context(), "", id, takeover)
 			return err
 		})
-		if next.Claim.Generation != gen+1 {
-			t.Fatalf("generation %d: takeover granted %d", gen, next.Claim.Generation)
-		}
+		testassert.Eq(t, next.Claim.Generation, gen+1, "generation %d: takeover granted %d", gen, next.Claim.Generation)
+
 		h.Close()
 		s.Close()
 	}
 }
 
 func TestReleaseRollbackAndTerminationRefineTheKernel(t *testing.T) {
-	s, h := openTest(t, t.TempDir(), nil)
+	t.Parallel()
+	s, h := openTest(t, FastTempDir(t), nil)
 	defer s.Close()
 	defer h.Close()
 	p, id := prepareTodo(t, h.URL)
 	c := claimProbe{t: t, s: s, p: p}
 	ctx := t.Context()
 	g, err := p.Claim(ctx, "", id, api.ClaimRequest{BranchMode: "main-develop", ClientID: "host-a", ExecutionID: "exec-start", Owner: "claude", Start: &api.StartInput{Session: "claude pending"}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	own := client.Claim{Token: g.Token, Generation: 1}
 	c.refines(id, serverclaim.Rollback{G: 1, Tg: 1}, true, func() error {
 		_, err := p.Execution(ctx, "", id, api.ExecutionUpdate{Action: api.ExecutionRollback}, own)
@@ -266,9 +261,8 @@ func TestReleaseRollbackAndTerminationRefineTheKernel(t *testing.T) {
 	})
 	proof := client.Claim{Token: second.Token, Generation: 2}
 	state, err := p.ExecutionState(ctx, id, proof)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	release := api.ExecutionUpdate{Action: api.ExecutionRelease, ExpectedRevision: state.Task.Revision, ObservationTicket: state.ObservationTicket, Decision: "user:release", Presence: &api.AgentObservation{Status: "stopped"}}
 	c.refines(id, serverclaim.Release{G: 2, Tg: 2}, true, func() error {
 		_, err := p.Execution(ctx, "", id, release, proof)
@@ -282,15 +276,14 @@ func TestReleaseRollbackAndTerminationRefineTheKernel(t *testing.T) {
 }
 
 func TestReconcileRefinesTheKernel(t *testing.T) {
-	dir := t.TempDir()
+	t.Parallel()
+	dir := FastTempDir(t)
 	s, h := openTest(t, dir, nil)
 	p, id := prepareTodo(t, h.URL)
 	proj, _ := s.project(p.ID())
 	r := claimRecord{TaskID: id, ClientID: "host-a", ExecutionID: "exec-1", Owner: "claude", Generation: 1, Status: claimPending}
-	if err := proj.writeClaim(r); err != nil {
-		t.Fatal(err)
-	}
-	if err := proj.writeTx(t.Context(), func(tx *board.Tx) error {
+	testassert.NoErr(t, proj.writeClaim(r))
+	testassert.NoErr(t, proj.writeTx(t.Context(), func(tx *board.Tx) error {
 		view, err := tx.BoardView()
 		if err != nil {
 			return err
@@ -301,9 +294,8 @@ func TestReconcileRefinesTheKernel(t *testing.T) {
 		}
 		_, err = tx.MoveEntry(entry, "working", board.MoveOptions{Owner: "claude"})
 		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
+
 	before := claimProbe{t: t, s: s, p: p}.state(id)
 	h.Close()
 	s.Close()
@@ -313,7 +305,5 @@ func TestReconcileRefinesTheKernel(t *testing.T) {
 	defer h.Close()
 	after := claimProbe{t: t, s: s, p: p}.state(id)
 	want, ok := serverclaim.Step(before, serverclaim.Reconcile{Owner: true}, serverclaim.Params{MaxGen: 2})
-	if !ok || after != want || after.Status != serverclaim.StatusActive {
-		t.Fatalf("reconcile: %+v, kernel %+v (%v)", after, want, ok)
-	}
+	testassert.False(t, !ok || after != want || after.Status != serverclaim.StatusActive, "reconcile: %+v, kernel %+v (%v)", after, want, ok)
 }

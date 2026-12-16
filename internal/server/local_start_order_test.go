@@ -8,22 +8,22 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 func TestLocalStartOrderHostRestriction(t *testing.T) {
-	for _, target := range []struct{ host, client, code string }{
-		{"bound", "bound-client", ""}, {"other", "other-client", api.CodeRemoteRequired}, {"unknown", "", api.CodeHostUnknown},
-	} {
+	t.Parallel()
+	for _, target := range []struct {
+		host, client, code string
+	}{{"bound", "bound-client", ""}, {"other", "other-client", api.CodeRemoteRequired}, {"unknown", "", api.CodeHostUnknown}} {
 		t.Run(target.host, func(t *testing.T) {
 			f := newFixture(t)
 			c, err := client.New(f.http.URL, "requester")
-			if err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, err)
+
 			info, err := c.RegisterBinding(t.Context(), api.RegisterProject{Name: "demo", Local: api.LocalRemote("bound-client", strings.Repeat("a", 64))})
-			if err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, err)
+
 			p := c.Project(info.ID)
 			task := todoTask(t, p, "local-host")
 			if target.client != "" {
@@ -36,8 +36,8 @@ func TestLocalStartOrderHostRestriction(t *testing.T) {
 				if after := localOrderRecords(t, info.BoardPath); !maps.Equal(before, after) {
 					t.Fatal("refusal wrote service records")
 				}
-			} else if err != nil {
-				t.Fatal(err)
+			} else {
+				testassert.NoErr(t, err)
 			}
 		})
 	}
@@ -46,7 +46,7 @@ func TestLocalStartOrderHostRestriction(t *testing.T) {
 func localOrderRecords(t *testing.T, boardPath string) map[string]string {
 	t.Helper()
 	records := map[string]string{}
-	if err := board.WithReadOnlySnapshot(boardPath, func(r *board.ReadTx) error {
+	testassert.NoErr(t, board.WithReadOnlySnapshot(boardPath, func(r *board.ReadTx) error {
 		orders, err := r.ListStartOrders("", "")
 		if err != nil {
 			return err
@@ -68,8 +68,7 @@ func localOrderRecords(t *testing.T, boardPath string) map[string]string {
 			}
 		}
 		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
+
 	return records
 }

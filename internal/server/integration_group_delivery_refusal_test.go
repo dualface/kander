@@ -4,13 +4,14 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
-	"strings"
+
 	"testing"
 	"time"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 type groupDeliveryMember struct {
@@ -31,69 +32,43 @@ func startGroupMember(t *testing.T, f *fixture, p *client.Project, hostID, slug,
 	t.Helper()
 	task := todoTask(t, p, slug, group)
 	task = withTaskBranch(t, p, task)
-	req := api.ClaimRequest{
-		BranchMode:  "main-develop",
-		ClientID:    hostID,
-		ExecutionID: "exec-" + slug,
-		Owner:       "codex",
-	}
+	req := api.ClaimRequest{BranchMode: "main-develop", ClientID: hostID, ExecutionID: "exec-" + slug, Owner: "codex"}
+
 	kind := "claim"
 	if launcher {
 		kind = "launcher"
 		req.Start = &api.StartInput{Session: "codex session-" + slug}
 	}
 	grant, err := p.Claim(t.Context(), "", task.TaskID, req)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	own := client.Claim{Token: grant.Token, Generation: grant.Claim.Generation}
 	recordNoResiduals(t, p, task.TaskID, own)
 	if launcher {
 		grant.Task, err = p.Execution(t.Context(), "", task.TaskID, api.ExecutionUpdate{Action: api.ExecutionConfirm}, own)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
 	}
 	stageDelivery(t, p, grant, commit)
-	if _, err = p.Move(t.Context(), "", task.TaskID, api.Move{State: "review", DeliveryCommit: commit}, &own); err != nil {
-		t.Fatal(err)
-	}
-	return groupDeliveryMember{
-		host:     p,
-		hostID:   hostID,
-		taskID:   task.TaskID,
-		grant:    grant,
-		delivery: commit,
-		execKind: kind,
-	}
+	testassert.NoErr(t, testassert.ErrOf(p.Move(t.Context(), "", task.TaskID, api.Move{State: "review", DeliveryCommit: commit}, &own)))
+
+	return groupDeliveryMember{host: p, hostID: hostID, taskID: task.TaskID, grant: grant, delivery: commit, execKind: kind}
 }
 
 func claimGroupCoordinator(t *testing.T, coordinator *client.Project, group string, taskIDs []string) (api.GroupClaim, api.GroupGrant) {
 	t.Helper()
-	req := api.GroupClaim{
-		BranchMode:  "main-develop",
-		ExecutionID: "coord-" + group,
-		Request: board.CoordinatorClaim{
-			GroupID: group,
-			Owner:   "codex",
-			Token:   "public-coord-session",
-			Basis:   "group delivery refusal fixture",
-			Members: taskIDs,
-		},
-	}
+	req := api.GroupClaim{BranchMode: "main-develop", ExecutionID: "coord-" + group, Request: board.CoordinatorClaim{GroupID: group, Owner: "codex", Token: "public-coord-session", Basis: "group delivery refusal fixture", Members: taskIDs}}
+
 	lease, err := coordinator.ClaimGroup(t.Context(), "", group, req, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	return req, lease
 }
 
 func createAndCloseHistoricalPlanOffline(t *testing.T, dbPath string, plan board.ReviewPlan, batchID, cwd, target string) {
 	t.Helper()
 	store, err := board.OpenStore(dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	if err := store.Write(t.Context(), func(tx *board.Tx) error {
 		if err := tx.CreateHistoricalReviewPlan(plan); err != nil {
 			return err
@@ -102,82 +77,51 @@ func createAndCloseHistoricalPlanOffline(t *testing.T, dbPath string, plan board
 		if err != nil {
 			return err
 		}
-		req := board.ReviewCloseRequest{
-			BatchID:          v.Batch.BatchID,
-			ExpectedRevision: v.Batch.Revision,
-			ViewHash:         board.ReviewViewDigest(v),
-			Author:           "coordinator",
-			Roles:            map[string]board.ReviewRoleConclusion{},
-		}
+		req := board.ReviewCloseRequest{BatchID: v.Batch.BatchID, ExpectedRevision: v.Batch.Revision, ViewHash: board.ReviewViewDigest(v), Author: "coordinator", Roles: map[string]board.ReviewRoleConclusion{}}
+
 		edges, _, err := board.ReviewClosureEdges(v, req)
 		if err != nil {
 			return err
 		}
-		_, err = tx.CloseReviewBatchFull(req, board.ReviewGitEvidence{
-			CWD:        cwd,
-			Head:       target,
-			VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano),
-			Edges:      edges,
-		})
+		_, err = tx.CloseReviewBatchFull(req, board.ReviewGitEvidence{CWD: cwd, Head: target, VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano), Edges: edges})
+
 		return err
 	}); err != nil {
 		_ = store.Close()
 		t.Fatal(err)
 	}
-	if err := store.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, store.Close())
 }
 
 func closeNABatchOverHTTP(t *testing.T, p *client.Project, batchID, cwd, target string, proof *client.Claim) {
 	t.Helper()
 	raw, err := p.ReviewBatchView(t.Context(), batchID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	var view board.ReviewBatchView
-	if err := json.Unmarshal(raw, &view); err != nil {
-		t.Fatal(err)
-	}
-	req := board.ReviewCloseRequest{
-		BatchID:          view.Batch.BatchID,
-		ExpectedRevision: view.Batch.Revision,
-		ViewHash:         board.ReviewViewDigest(view),
-		Author:           "coordinator",
-		Roles:            map[string]board.ReviewRoleConclusion{},
-	}
+	testassert.NoErr(t, json.Unmarshal(raw, &view))
+
+	req := board.ReviewCloseRequest{BatchID: view.Batch.BatchID, ExpectedRevision: view.Batch.Revision, ViewHash: board.ReviewViewDigest(view), Author: "coordinator", Roles: map[string]board.ReviewRoleConclusion{}}
+
 	edges, _, err := board.ReviewClosureEdges(view, req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	body := map[string]any{
-		"request": req,
-		"evidence": board.ReviewGitEvidence{
-			CWD:        cwd,
-			Head:       target,
-			VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano),
-			Edges:      edges,
-		},
-	}
-	if _, err := p.ReviewClose(t.Context(), "", body, proof); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
+	body := map[string]any{"request": req, "evidence": board.ReviewGitEvidence{CWD: cwd, Head: target, VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano), Edges: edges}}
+	testassert.NoErr(t, testassert.ErrOf(p.ReviewClose(t.Context(), "", body, proof)))
 }
 
 func groupDeliverInput(t *testing.T, coordinator *client.Project, group, actorExec, executionID, base, commit string, members []groupDeliveryMember) api.IntegrationRequest {
 	t.Helper()
 	target := "refs/heads/v2"
 	obs, err := coordinator.IntegrationObservation(t.Context(), api.IntegrationID(target))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	edges := []api.IntegrationEdge{{Ancestor: base, Descendant: commit}, {Ancestor: commit, Descendant: commit}}
 	apiMembers := make([]api.IntegrationMember, 0, len(members))
 	for _, m := range members {
 		shown, err := coordinator.Show(t.Context(), m.taskID)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		var gen uint64
 		if shown.Claim != nil {
 			gen = shown.Claim.Generation
@@ -214,31 +158,20 @@ func groupDeliverInput(t *testing.T, coordinator *client.Project, group, actorEx
 func confirmGroupIntegration(t *testing.T, f *fixture, coordinator *client.Project, grant api.IntegrationGrant, base, target string) {
 	t.Helper()
 	cmd, proof := groupConfirmCommand(t, f, coordinator, grant, base, target), client.Claim{Token: grant.Token, Generation: grant.Integration.Generation}
-	if _, err := coordinator.IntegrationAction(t.Context(), "", grant.Integration.ID, cmd, proof); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(coordinator.IntegrationAction(t.Context(), "", grant.Integration.ID, cmd, proof)))
 }
 
 func groupConfirmCommand(t *testing.T, f *fixture, coordinator *client.Project, grant api.IntegrationGrant, base, target string) api.IntegrationCommand {
 	t.Helper()
 	intProof := client.Claim{Token: grant.Token, Generation: grant.Integration.Generation}
 	obs, err := coordinator.IntegrationObservation(t.Context(), grant.Integration.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := coordinator.IntegrationAction(t.Context(), "", grant.Integration.ID, api.IntegrationCommand{
-		Action: "pushing", ExpectedRevision: grant.Integration.Revision, ObservedTarget: base, ObservationTicket: obs.Ticket,
-	}, intProof); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, testassert.ErrOf(coordinator.IntegrationAction(t.Context(), "", grant.Integration.ID, api.IntegrationCommand{Action: "pushing", ExpectedRevision: grant.Integration.Revision, ObservedTarget: base, ObservationTicket: obs.Ticket}, intProof)))
+
 	obs, err = coordinator.IntegrationObservation(t.Context(), grant.Integration.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return api.IntegrationCommand{
-		Action: "confirm", ExpectedRevision: grant.Integration.Revision + 1, ObservedTarget: target, ObservedAt: f.clock.now(),
-		ObservationTicket: obs.Ticket, Edges: []api.IntegrationEdge{{Ancestor: target, Descendant: target}},
-	}
+	testassert.NoErr(t, err)
+
+	return api.IntegrationCommand{Action: "confirm", ExpectedRevision: grant.Integration.Revision + 1, ObservedTarget: target, ObservedAt: f.clock.now(), ObservationTicket: obs.Ticket, Edges: []api.IntegrationEdge{{Ancestor: target, Descendant: target}}}
 }
 
 func coordBasis(t *testing.T, p *client.Project, ids ...string) api.CoordinatorBasis {
@@ -246,9 +179,8 @@ func coordBasis(t *testing.T, p *client.Project, ids ...string) api.CoordinatorB
 	basis := make(api.CoordinatorBasis, 0, len(ids))
 	for _, id := range ids {
 		card, err := p.Show(t.Context(), id)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		var gen uint64
 		if card.Claim != nil {
 			gen = card.Claim.Generation
@@ -263,18 +195,15 @@ func requireMessageParts(t *testing.T, err error, wantCode string, want, forbid 
 	expectCode(t, err, wantCode)
 	msg := err.Error()
 	for _, s := range want {
-		if !strings.Contains(msg, s) {
-			t.Fatalf("message missing %q:\n%s", s, msg)
-		}
+		testassert.Contains(t, msg, s, "message missing %q:\n%s", s, msg)
 	}
 	for _, s := range forbid {
-		if strings.Contains(msg, s) {
-			t.Fatalf("message must not contain %q:\n%s", s, msg)
-		}
+		testassert.NotContains(t, msg, s, "message must not contain %q:\n%s", s, msg)
 	}
 }
 
 func TestGroupDeliveryRefusalGolfScenarioWithoutFreezingWorker(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	coordinator := f.project("coordinator")
 	host1, host2, host3 := f.project("host-1"), f.project("host-2"), f.project("host-3")
@@ -326,19 +255,12 @@ func TestGroupDeliveryRefusalGolfScenarioWithoutFreezingWorker(t *testing.T) {
 			"archive the member under a user decision",
 			"holding execution on the holding host",
 			"snippets/failure-recovery.md",
-		},
-		[]string{
-			"plan-group",
-			"review status",
-			"worker",
-			"kill -STOP",
-			"current cycle",
-			"当前周期内完成",
-		},
+		}, []string{"plan-group", "review status", "worker", "kill -STOP", "current cycle", "当前周期内完成"},
 	)
 }
 
 func TestGroupDeliveryRefusalReasonA1PlanNotClosed(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	coordinator := f.project("coordinator")
 	host1, host2 := f.project("host-1"), f.project("host-2")
@@ -360,73 +282,45 @@ func TestGroupDeliveryRefusalReasonA1PlanNotClosed(t *testing.T) {
 		Batches: []board.ReviewPlanBatch{{BatchID: "batch-a1", TaskIDs: []string{m1.taskID, m2.taskID}, Base: base, TargetCommit: first, Requirements: naReqs}},
 	}
 	coordProof := &client.Claim{Token: lease.Token, Generation: lease.Claim.Generation, CoordinatorBasis: coordBasis(t, coordinator, m1.taskID, m2.taskID)}
-	if _, err := coordinator.ReviewPlan(t.Context(), "a1-plan", plan, coordProof); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(coordinator.ReviewPlan(t.Context(), "a1-plan", plan, coordProof)))
+
 	coordProof.CoordinatorBasis = coordBasis(t, coordinator, m1.taskID, m2.taskID)
 	closeNABatchOverHTTP(t, coordinator, "batch-a1", cwd, first, coordProof)
 
 	initDeliver := groupDeliverInput(t, coordinator, group, coordReq.ExecutionID, "a1-deliver-1", base, first, []groupDeliveryMember{m1, m2})
 	grant, err := coordinator.ClaimIntegration(t.Context(), "a1-deliver-1", initDeliver, client.Claim{Token: lease.Token, Generation: lease.Claim.Generation})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	confirmGroupIntegration(t, f, coordinator, grant, base, first)
 	m1Claim := m1.claim()
-	if _, err := host1.Move(t.Context(), "a1-m1-done", m1.taskID, api.Move{State: "done", Result: "completed"}, &m1Claim); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(host1.Move(t.Context(), "a1-m1-done", m1.taskID, api.Move{State: "done", Result: "completed"}, &m1Claim)))
+
 	m1.done = true
 
 	m2Claim := m2.claim()
 	execState, err := host2.ExecutionState(t.Context(), m2.taskID, m2Claim)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := host2.Execution(t.Context(), "a1-release-m2", m2.taskID, api.ExecutionUpdate{
-		Action: api.ExecutionRelease, ExpectedRevision: execState.Task.Revision,
-		ObservationTicket: execState.ObservationTicket, Decision: "user:reopen-m2",
-		Presence: &api.AgentObservation{Status: "stopped"},
-	}, m2Claim); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, testassert.ErrOf(host2.Execution(t.Context(), "a1-release-m2", m2.taskID, api.ExecutionUpdate{Action: api.ExecutionRelease, ExpectedRevision: execState.Task.Revision, ObservationTicket: execState.ObservationTicket, Decision: "user:reopen-m2", Presence: &api.AgentObservation{Status: "stopped"}}, m2Claim)))
+
 	m2AfterRelease, err := host2.Show(t.Context(), m2.taskID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	reclaimed, err := host2.Reclaim(t.Context(), "a1-reclaim-m2", m2.taskID, api.ClaimRequest{
-		BranchMode: "main-develop", ClientID: "host-2", ExecutionID: "exec-a1-c2-gen2", Owner: "codex", Decision: "user:reopen-m2", ExpectedRevision: m2AfterRelease.Revision, ExpectedGeneration: m2AfterRelease.Claim.Generation,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
+	reclaimed, err := host2.Reclaim(t.Context(), "a1-reclaim-m2", m2.taskID, api.ClaimRequest{BranchMode: "main-develop", ClientID: "host-2", ExecutionID: "exec-a1-c2-gen2", Owner: "codex", Decision: "user:reopen-m2", ExpectedRevision: m2AfterRelease.Revision, ExpectedGeneration: m2AfterRelease.Claim.Generation})
+	testassert.NoErr(t, err)
+
 	m2.grant = reclaimed
 	m2.delivery = second
 	stageDelivery(t, host2, reclaimed, second)
 	m2Claim = m2.claim()
-	if _, err := host2.Move(t.Context(), "a1-m2-review", m2.taskID, api.Move{State: "review", DeliveryCommit: second}, &m2Claim); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(host2.Move(t.Context(), "a1-m2-review", m2.taskID, api.Move{State: "review", DeliveryCommit: second}, &m2Claim)))
 
 	input := groupDeliverInput(t, coordinator, group, coordReq.ExecutionID, "a1-deliver-2", first, second, []groupDeliveryMember{m1, m2})
 	_, err = coordinator.ClaimIntegration(t.Context(), "a1-deliver-2", input, client.Claim{Token: lease.Token, Generation: lease.Claim.Generation})
-	requireMessageParts(t, err, api.CodeEvidenceIncomplete,
-		[]string{
-			"(review status requirements-needed)",
-			"review plan plan-a1",
-			m1.taskID,
-			m2.taskID,
-			"closed target: " + first,
-			"rebind with `rebind_cycles` from `kander review progress`",
-		},
-		[]string{
-			"kander resume",
-			"archive the member",
-		},
-	)
+	requireMessageParts(t, err, api.CodeEvidenceIncomplete, []string{"(review status requirements-needed)", "review plan plan-a1", m1.taskID, m2.taskID, "closed target: " + first, "rebind with `rebind_cycles` from `kander review progress`"}, []string{"kander resume", "archive the member"})
 }
 
 func TestGroupDeliveryRefusalReasonA2AndA3(t *testing.T) {
+	t.Parallel()
 	setupClosedGroup := func(t *testing.T, group, slugPrefix, closedTarget, requestedCommit string) (error, string, []string) {
 		t.Helper()
 		f := newFixture(t)
@@ -445,9 +339,8 @@ func TestGroupDeliveryRefusalReasonA2AndA3(t *testing.T) {
 			Batches: []board.ReviewPlanBatch{{BatchID: "batch-" + slugPrefix, TaskIDs: []string{m1.taskID, m2.taskID}, Base: base, TargetCommit: closedTarget, Requirements: naReqs}},
 		}
 		proof := &client.Claim{Token: lease.Token, Generation: lease.Claim.Generation, CoordinatorBasis: coordBasis(t, coordinator, m1.taskID, m2.taskID)}
-		if _, err := coordinator.ReviewPlan(t.Context(), slugPrefix+"-plan", plan, proof); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, testassert.ErrOf(coordinator.ReviewPlan(t.Context(), slugPrefix+"-plan", plan, proof)))
+
 		proof.CoordinatorBasis = coordBasis(t, coordinator, m1.taskID, m2.taskID)
 		closeNABatchOverHTTP(t, coordinator, "batch-"+slugPrefix, cwd, closedTarget, proof)
 
@@ -495,6 +388,7 @@ func TestGroupDeliveryRefusalReasonA2AndA3(t *testing.T) {
 }
 
 func TestGroupDeliveryRefusalReasonBByExecutionKind(t *testing.T) {
+	t.Parallel()
 	for _, launcher := range []bool{true, false} {
 		name := "claim-execution"
 		if launcher {
@@ -550,18 +444,15 @@ func TestGroupDeliveryRefusalReasonBByExecutionKind(t *testing.T) {
 				"holding execution on the holding host",
 				"snippets/failure-recovery.md",
 			}
-			forbid := []string{
-				"plan-other-" + name,
-				"review status",
-				"current cycle",
-				"当前周期内完成",
-			}
+			forbid := []string{"plan-other-" + name, "review status", "current cycle", "当前周期内完成"}
+
 			requireMessageParts(t, err, api.CodeEvidenceIncomplete, want, forbid)
 		})
 	}
 }
 
 func TestGroupPlanGolfPreventionOverHTTP(t *testing.T) {
+	t.Parallel()
 	t.Run("card2_first_all_three_seal_entrances_refused", func(t *testing.T) {
 		f := newFixture(t)
 		host1, host2, host3 := f.project("host-1"), f.project("host-2"), f.project("host-3")
@@ -585,47 +476,33 @@ func TestGroupPlanGolfPreventionOverHTTP(t *testing.T) {
 		}
 		_, err := host2.ReviewPlan(t.Context(), "hg1-e1", sealedCreate, &m2Claim)
 		var apiErr *api.Error
-		if !errors.As(err, &apiErr) || apiErr.Code != api.CodeBoardRejected || apiErr.BoardCode != "board.review_evidence_invalid" {
-			t.Fatalf("entrance 1 refusal code mismatch: %v", err)
-		}
+		testassert.False(t, !errors.As(err, &apiErr) || apiErr.Code != api.CodeBoardRejected || apiErr.BoardCode != "board.review_evidence_invalid", "entrance 1 refusal code mismatch: %v", err)
+
 		for _, part := range []string{m1.taskID, m3.taskID, "add_members", "coordinator remove-member"} {
-			if !strings.Contains(apiErr.Message, part) {
-				t.Fatalf("entrance 1 missing %q in %q", part, apiErr.Message)
-			}
+			testassert.Contains(t, apiErr.Message, part, "entrance 1 missing %q in %q", part, apiErr.Message)
 		}
 
 		openCreate := sealedCreate
 		openCreate.PlanID, openCreate.Sealed = "plan-hg1-open", false
 		openCreate.Batches[0].BatchID = "b-hg1-open-1"
-		if _, err := host2.ReviewPlan(t.Context(), "hg1-open", openCreate, &m2Claim); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, testassert.ErrOf(host2.ReviewPlan(t.Context(), "hg1-open", openCreate, &m2Claim)))
+
 		closeNABatchOverHTTP(t, host2, "b-hg1-open-1", cwd, c1, &m2Claim)
 		stored := readPlan(t, host2, openCreate.PlanID)
 
-		_, err = host2.ReviewAction(t.Context(), "hg1-e2", "extend-plan", board.ReviewPlanExtension{
-			PlanID: stored.PlanID, ExpectedRevision: stored.Revision, Seal: true, Author: "codex", Basis: "seal card2 alone",
-		}, &m2Claim)
-		if !errors.As(err, &apiErr) || apiErr.Code != api.CodeBoardRejected || apiErr.BoardCode != "board.review_evidence_invalid" {
-			t.Fatalf("entrance 2 refusal code mismatch: %v", err)
-		}
+		_, err = host2.ReviewAction(t.Context(), "hg1-e2", "extend-plan", board.ReviewPlanExtension{PlanID: stored.PlanID, ExpectedRevision: stored.Revision, Seal: true, Author: "codex", Basis: "seal card2 alone"}, &m2Claim)
+		testassert.False(t, !errors.As(err, &apiErr) || apiErr.Code != api.CodeBoardRejected || apiErr.BoardCode != "board.review_evidence_invalid", "entrance 2 refusal code mismatch: %v", err)
+
 		for _, part := range []string{m1.taskID, m3.taskID, "add_members", "coordinator remove-member"} {
-			if !strings.Contains(apiErr.Message, part) {
-				t.Fatalf("entrance 2 missing %q in %q", part, apiErr.Message)
-			}
+			testassert.Contains(t, apiErr.Message, part, "entrance 2 missing %q in %q", part, apiErr.Message)
 		}
 
 		nextBatch := board.ReviewPlanBatch{BatchID: "b-hg1-open-2", PreviousBatchID: "b-hg1-open-1", TaskIDs: []string{m2.taskID}, Base: c1, TargetCommit: c2, Requirements: naReqs}
-		_, err = host2.ReviewAction(t.Context(), "hg1-e3", "extend-plan", board.ReviewPlanExtension{
-			PlanID: stored.PlanID, ExpectedRevision: stored.Revision, Batch: &nextBatch, Seal: true, Author: "codex", Basis: "batch+seal card2 alone",
-		}, &m2Claim)
-		if !errors.As(err, &apiErr) || apiErr.Code != api.CodeBoardRejected || apiErr.BoardCode != "board.review_evidence_invalid" {
-			t.Fatalf("entrance 3 refusal code mismatch: %v", err)
-		}
+		_, err = host2.ReviewAction(t.Context(), "hg1-e3", "extend-plan", board.ReviewPlanExtension{PlanID: stored.PlanID, ExpectedRevision: stored.Revision, Batch: &nextBatch, Seal: true, Author: "codex", Basis: "batch+seal card2 alone"}, &m2Claim)
+		testassert.False(t, !errors.As(err, &apiErr) || apiErr.Code != api.CodeBoardRejected || apiErr.BoardCode != "board.review_evidence_invalid", "entrance 3 refusal code mismatch: %v", err)
+
 		for _, part := range []string{m1.taskID, m3.taskID, "add_members", "coordinator remove-member"} {
-			if !strings.Contains(apiErr.Message, part) {
-				t.Fatalf("entrance 3 missing %q in %q", part, apiErr.Message)
-			}
+			testassert.Contains(t, apiErr.Message, part, "entrance 3 missing %q in %q", part, apiErr.Message)
 		}
 	})
 
@@ -651,9 +528,7 @@ func TestGroupPlanGolfPreventionOverHTTP(t *testing.T) {
 			Batches: []board.ReviewPlanBatch{{BatchID: "b-hg2-group", TaskIDs: []string{m1.taskID, m3.taskID}, Base: base, TargetCommit: c1, Requirements: naReqs}},
 		}
 		coordProof := &client.Claim{Token: lease.Token, Generation: lease.Claim.Generation, CoordinatorBasis: coordBasis(t, coordinator, m1.taskID, m3.taskID)}
-		if _, err := coordinator.ReviewPlan(t.Context(), "hg2-group-plan", groupPlan, coordProof); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, testassert.ErrOf(coordinator.ReviewPlan(t.Context(), "hg2-group-plan", groupPlan, coordProof)))
 
 		m2Claim := m2.claim()
 		card2Plan := board.ReviewPlan{
@@ -663,13 +538,10 @@ func TestGroupPlanGolfPreventionOverHTTP(t *testing.T) {
 		}
 		_, err := host2.ReviewPlan(t.Context(), "hg2-card2-plan", card2Plan, &m2Claim)
 		var apiErr *api.Error
-		if !errors.As(err, &apiErr) || apiErr.Code != api.CodeBoardRejected || apiErr.BoardCode != "board.review_evidence_invalid" {
-			t.Fatalf("parallel plan refusal code mismatch: %v", err)
-		}
+		testassert.False(t, !errors.As(err, &apiErr) || apiErr.Code != api.CodeBoardRejected || apiErr.BoardCode != "board.review_evidence_invalid", "parallel plan refusal code mismatch: %v", err)
+
 		for _, part := range []string{"plan-hg2-group", "add_members"} {
-			if !strings.Contains(apiErr.Message, part) {
-				t.Fatalf("parallel plan refusal missing %q in %q", part, apiErr.Message)
-			}
+			testassert.Contains(t, apiErr.Message, part, "parallel plan refusal missing %q in %q", part, apiErr.Message)
 		}
 	})
 }

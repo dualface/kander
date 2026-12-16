@@ -8,10 +8,9 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/statemachine/serverdelivery"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
-// deliveryProbe projects the delivery record of a commit before and after an
-// entrance and compares it with the kernel step.
 type deliveryProbe struct {
 	t    *testing.T
 	f    *fixture
@@ -30,9 +29,6 @@ func (d deliveryProbe) state(commit string, gen, card uint64) serverdelivery.Sta
 	return st
 }
 
-// refines runs fn and asserts projection(after) = Step(projection(before), e),
-// with the generation and the card revision of the operation, when code is
-// empty, or the error code, a kernel refusal, and an unchanged projection.
 func (d deliveryProbe) refines(commit string, gen, card uint64, e serverdelivery.Event, code string, fn func() error) {
 	d.t.Helper()
 	before := d.state(commit, gen, card)
@@ -53,14 +49,12 @@ func (d deliveryProbe) refines(commit string, gen, card uint64, e serverdelivery
 	}
 }
 
-// withTaskBranch records the task branch a card needs before it moves to review.
 func withTaskBranch(t *testing.T, p *client.Project, card api.Task) api.Task {
 	t.Helper()
 	text := strings.Replace(card.Text, "- TASK_BRANCH:", "- TASK_BRANCH: task/"+card.TaskID, 1)
 	card, err := p.PutDocument(t.Context(), "", card.TaskID, api.Document{Path: "spec.md", Text: text, ExpectedRevision: card.Revision}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	return card
 }
 
@@ -69,19 +63,14 @@ func (d deliveryProbe) evidence(grant api.ClaimGrant, commit string, revision ui
 		Ref: api.DeliveryRef(d.p.ID(), d.task, grant.Claim.Generation, commit), Remote: "git@example.invalid:demo.git", ObservedAt: d.f.clock.now()}
 }
 
-// Publishing and guarding deliveries refine the kernel: the holder publishes
-// evidence of its own execution and generation for the card's current revision,
-// a commit keeps the previous version of its record, the latest index follows
-// the last publish, and the guard of a move to review accepts only a delivery of
-// the holder for the card's current revision, never a baseline.
 func TestDeliveryEntrancesRefineTheKernel(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	a := f.project("host-a")
 	card := withTaskBranch(t, a, todoTask(t, a, "delivery-kernel"))
 	grant, err := claim(t, a, card.TaskID, "host-a")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	proof := client.Claim{Token: grant.Token, Generation: grant.Claim.Generation}
 	d := deliveryProbe{t: t, f: f, p: a, task: card.TaskID}
 	ctx := t.Context()
@@ -96,7 +85,7 @@ func TestDeliveryEntrancesRefineTheKernel(t *testing.T) {
 	}
 
 	d.refines(commitA, gen, first, publish, "", send("publish-a", d.evidence(grant, commitA, first)))
-	// The baseline of another commit is the latest now, and commit A is not.
+
 	baseline := publish
 	baseline.Baseline = true
 	beforeA := d.state(commitA, gen, first)
@@ -108,8 +97,6 @@ func TestDeliveryEntrancesRefineTheKernel(t *testing.T) {
 		t.Fatalf("commit A after baseline of commit B: projection %+v, kernel %+v", afterA, want)
 	}
 
-	// Every fact of a publish decides: another execution, another generation, and
-	// another card revision are refused and leave no record.
 	foreign := d.evidence(grant, commitC, first)
 	foreign.ExecutionID = "another-execution"
 	exec := publish
@@ -125,12 +112,9 @@ func TestDeliveryEntrancesRefineTheKernel(t *testing.T) {
 	moved.Rev = 2
 	d.refines(commitC, gen, first, moved, api.CodeRevisionConflict, send("stale", stale))
 
-	// The card changes: the earlier delivery no longer passes the guard, and the
-	// baseline never does.
 	next, err := a.PutDocument(ctx, "progress", card.TaskID, api.Document{Path: "progress.md", Text: "later content", ExpectedRevision: first}, &proof)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	guard := serverdelivery.Guard{Holder: true, Exec: true, Cgen: 1, Card: 1}
 	d.refines(commitA, gen, next.Revision, guard, api.CodeEvidenceIncomplete, func() error {
 		_, err := a.Move(ctx, "stale-delivery", card.TaskID, api.Move{State: "review", DeliveryCommit: commitA}, &proof)
@@ -141,14 +125,11 @@ func TestDeliveryEntrancesRefineTheKernel(t *testing.T) {
 		return err
 	})
 
-	// A record of the holder's generation and the card's revision that names
-	// another execution does not pass the guard either.
 	commitD := strings.Repeat("d", 40)
 	elsewhere := d.evidence(grant, commitD, next.Revision)
 	elsewhere.ExecutionID = "another-execution"
-	if err := f.srv.SeedDelivery(a.ID(), elsewhere); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, f.srv.SeedDelivery(a.ID(), elsewhere))
+
 	foreignGuard := guard
 	foreignGuard.Exec = false
 	d.refines(commitD, gen, next.Revision, foreignGuard, api.CodeEvidenceIncomplete, func() error {
@@ -156,8 +137,6 @@ func TestDeliveryEntrancesRefineTheKernel(t *testing.T) {
 		return err
 	})
 
-	// Publishing commit A again replaces its record and keeps the previous
-	// version in the history; the delivery then passes the guard.
 	if count, err := f.srv.DeliveryHistory(a.ID(), card.TaskID); err != nil || count != 0 {
 		t.Fatalf("history before the republish: %d %v", count, err)
 	}
@@ -171,27 +150,23 @@ func TestDeliveryEntrancesRefineTheKernel(t *testing.T) {
 	})
 }
 
-// A successor does not pass the guard with the evidence of its predecessor's
-// execution, although the generation of the record is the one it replaced.
 func TestDeliveryGuardRefusesAnotherExecutionThroughTheKernel(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	a, b := f.project("host-a"), f.project("host-b")
 	card := withTaskBranch(t, a, todoTask(t, a, "delivery-kernel-successor"))
 	grant, err := claim(t, a, card.TaskID, "host-a")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	d := deliveryProbe{t: t, f: f, p: a, task: card.TaskID}
 	commit := strings.Repeat("d", 40)
 	value := d.evidence(grant, commit, grant.Task.Revision)
-	if _, err := a.PublishDelivery(t.Context(), "publish", value, client.Claim{Token: grant.Token, Generation: grant.Claim.Generation}); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(a.PublishDelivery(t.Context(), "publish", value, client.Claim{Token: grant.Token, Generation: grant.Claim.Generation})))
+
 	f.clock.advance(91 * time.Second)
 	successor, err := b.Takeover(t.Context(), "", card.TaskID, api.ClaimRequest{BranchMode: "main-develop", ClientID: "host-b", ExecutionID: "successor", Owner: "codex", Decision: "explicit takeover", ExpectedGeneration: grant.Claim.Generation})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	proof := client.Claim{Token: successor.Token, Generation: successor.Claim.Generation}
 	d.refines(commit, successor.Claim.Generation, successor.Task.Revision, serverdelivery.Guard{Holder: true, Exec: false, Cgen: 1, Card: 1}, api.CodeEvidenceIncomplete, func() error {
 		_, err := b.Move(t.Context(), "old-execution", card.TaskID, api.Move{State: "review", DeliveryCommit: commit}, &proof)
@@ -199,9 +174,8 @@ func TestDeliveryGuardRefusesAnotherExecutionThroughTheKernel(t *testing.T) {
 	})
 }
 
-// Monotonic everDelivered refines the kernel across same-SHA baseline
-// overwrites, different-SHA baseline publishes, and baseline-only tasks.
 func TestDeliveryMonotonicEverDeliveredRefinesTheKernel(t *testing.T) {
+	t.Parallel()
 	commitA := strings.Repeat("a", 40)
 	commitB := strings.Repeat("b", 40)
 
@@ -211,22 +185,17 @@ func TestDeliveryMonotonicEverDeliveredRefinesTheKernel(t *testing.T) {
 		a, b := f.project("host-a"), f.project("host-b")
 		card := withTaskBranch(t, a, todoTask(t, a, slug))
 		grant, err := claim(t, a, card.TaskID, "host-a")
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		proof := client.Claim{Token: grant.Token, Generation: grant.Claim.Generation}
 		return f, a, b, deliveryProbe{t: t, f: f, p: a, task: card.TaskID}, grant, proof
 	}
 	takeover := func(t *testing.T, f *fixture, b *client.Project, taskID string, expectedGen uint64) (api.ClaimGrant, client.Claim) {
 		t.Helper()
 		f.clock.advance(91 * time.Second)
-		grant, err := b.Takeover(t.Context(), "", taskID, api.ClaimRequest{
-			BranchMode: "main-develop", ClientID: "host-b", ExecutionID: "successor",
-			Owner: "codex", Decision: "explicit takeover", ExpectedGeneration: expectedGen,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		grant, err := b.Takeover(t.Context(), "", taskID, api.ClaimRequest{BranchMode: "main-develop", ClientID: "host-b", ExecutionID: "successor", Owner: "codex", Decision: "explicit takeover", ExpectedGeneration: expectedGen})
+		testassert.NoErr(t, err)
+
 		return grant, client.Claim{Token: grant.Token, Generation: grant.Claim.Generation}
 	}
 
@@ -247,9 +216,7 @@ func TestDeliveryMonotonicEverDeliveredRefinesTheKernel(t *testing.T) {
 			return err
 		})
 		got := d.state(commitA, g2.Claim.Generation, g2.Task.Revision)
-		if got.Rec != serverdelivery.RecBaseline || got.Latest != serverdelivery.LatestHere || !got.EverDelivered || !serverdelivery.HasDelivery(got, deliveryParams) {
-			t.Fatalf("after same-SHA baseline overwrite: %+v", got)
-		}
+		testassert.False(t, got.Rec != serverdelivery.RecBaseline || got.Latest != serverdelivery.LatestHere || !got.EverDelivered || !serverdelivery.HasDelivery(got, deliveryParams), "after same-SHA baseline overwrite: %+v", got)
 	})
 
 	t.Run("real_delivery_then_different_sha_baseline", func(t *testing.T) {
@@ -296,7 +263,7 @@ func TestDeliveryMonotonicEverDeliveredRefinesTheKernel(t *testing.T) {
 		if want, _ := serverdelivery.Step(beforeA, serverdelivery.Other{Baseline: true}, deliveryParams); afterA != want || afterA.EverDelivered || serverdelivery.HasDelivery(afterA, deliveryParams) {
 			t.Fatalf("commit A after baseline-only other publish: projection %+v, kernel %+v", afterA, want)
 		}
-		// A real delivery on commitB flips everDelivered for commitA via Other{Baseline: false}.
+
 		delivB := d.evidence(g2, commitB, g2.Task.Revision)
 		delivB.Purpose = "delivery"
 		d.refines(commitB, g2.Claim.Generation, g2.Task.Revision, serverdelivery.Publish{Holder: true, Exec: true, Gen: 1, Cgen: 1, Rev: 1, Card: 1}, "", func() error {

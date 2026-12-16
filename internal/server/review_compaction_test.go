@@ -9,25 +9,22 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 func markCompacted(t *testing.T, u unpublished, name string) {
 	t.Helper()
 	root, err := u.f.srv.BoardRoot(u.p.ID())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	st, err := board.OpenStore(root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	defer st.Close()
 	receipt := map[string]any{"schema": 1, "run_id": u.run.RunID, "task_ids": u.run.TaskIDs, "files": []map[string]any{{"location": "inputs", "name": "*", "bytes": 1}, {"location": "originals", "name": name, "bytes": 1}}, "compacted_at": "2026-11-27T00:00:00Z", "kander_version": "test"}
 	data, err := json.Marshal(receipt)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := st.Write(t.Context(), func(tx *board.Tx) error {
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, st.Write(t.Context(), func(tx *board.Tx) error {
 		if err := tx.PutGroupDocument("00000000-prune-group", "compactions/"+u.run.RunID+".json", data); err != nil {
 			return err
 		}
@@ -36,17 +33,14 @@ func markCompacted(t *testing.T, u unpublished, name string) {
 		}
 		_, _, err := tx.DeleteGroupPrefix("00000000-review-archive-group", "runs/"+u.run.RunID+"/inputs/")
 		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 }
 
 func compactionState(t *testing.T, p *client.Project, run string) bool {
 	t.Helper()
 	raw, err := p.ReviewResource(t.Context(), "runs", run)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	var value api.ReviewRunState
 	if err = json.Unmarshal(raw, &value); err != nil || value.RunID != run {
 		t.Fatalf("run resource: %+v %v", value.ReviewRun, err)
@@ -55,16 +49,14 @@ func compactionState(t *testing.T, p *client.Project, run string) bool {
 }
 
 func TestCompactedRunReadsAndPublicationsCarryTheState(t *testing.T) {
+	t.Parallel()
 	u := finalizedUnpublished(t)
 	payload, err := json.Marshal(u.run.RunID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	members := []api.PublicationMember{{TaskID: u.grant.Task.TaskID, Revision: u.grant.Task.Revision, Generation: u.grant.Claim.Generation}}
 	prepared, err := u.p.PreparePublication(t.Context(), api.PublicationPrepare{ID: "compaction-publish", Operation: "review-publish:" + u.run.RunID, Payload: payload, Members: members})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 
 	nested := map[string]string{
 		"review-close:runtime-batch": `{"request":{"batch_id":"runtime-batch","roles":{"PMQA":{"run_id":"` + u.run.RunID + `","passed_at":"b","basis":"x"}}},"evidence":{}}`,
@@ -75,39 +67,31 @@ func TestCompactedRunReadsAndPublicationsCarryTheState(t *testing.T) {
 	var nestedIDs []string
 	for operation, material := range nested {
 		p, err := u.p.PreparePublication(t.Context(), api.PublicationPrepare{ID: "compaction-" + strings.NewReplacer(":", "-").Replace(operation), Operation: operation, Payload: json.RawMessage(material), Members: members})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		nestedIDs = append(nestedIDs, p.ID)
 	}
 	_, err = u.p.ReviewEvidence(t.Context(), u.run.RunID, "input", "evidence.txt")
-	if err == nil || api.IsCode(err, api.CodeReviewCompacted) {
-		t.Fatalf("an uncompacted stored input: %v", err)
-	}
+	testassert.False(t, err == nil || api.IsCode(err, api.CodeReviewCompacted), "an uncompacted stored input: %v", err)
+
 	before, err := u.p.Publication(t.Context(), prepared.ID)
-	if err != nil || before.CompactedRuns != nil || compactionState(t, u.p, u.run.RunID) {
-		t.Fatalf("an uncompacted run is marked: %+v %v", before.CompactedRuns, err)
-	}
+	testassert.False(t, err != nil || before.CompactedRuns != nil || compactionState(t, u.p, u.run.RunID), "an uncompacted run is marked: %+v %v", before.CompactedRuns, err)
+
 	if raw, err := json.Marshal(before); err != nil || strings.Contains(string(raw), "compacted_runs") {
 		t.Fatalf("an uncompacted publication names the field: %s %v", raw, err)
 	}
 
 	markCompacted(t, u, "error.log")
-	if !compactionState(t, u.p, u.run.RunID) {
-		t.Fatal("the compacted run is not reported")
-	}
+	testassert.True(t, compactionState(t, u.p, u.run.RunID), "the compacted run is not reported")
+
 	_, err = u.p.ReviewEvidence(t.Context(), u.run.RunID, "original", "error.log")
 	expectCode(t, err, api.CodeReviewCompacted)
-	if _, err = u.p.ReviewEvidence(t.Context(), u.run.RunID, "original", "stdout.log"); err != nil {
-		t.Fatalf("an unlisted original: %v", err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(u.p.ReviewEvidence(t.Context(), u.run.RunID, "original", "stdout.log")), "an unlisted original")
+
 	after, err := u.p.Publication(t.Context(), prepared.ID)
-	if err != nil || !slices.Equal(after.CompactedRuns, []string{u.run.RunID}) {
-		t.Fatalf("publication state: %+v %v", after.CompactedRuns, err)
-	}
-	if after.Digest != before.Digest {
-		t.Fatal("the compaction state changed the material")
-	}
+	testassert.False(t, err != nil || !slices.Equal(after.CompactedRuns, []string{u.run.RunID}), "publication state: %+v %v", after.CompactedRuns, err)
+	testassert.Eq(t, after.Digest, before.Digest, "the compaction state changed the material")
+
 	for _, id := range nestedIDs {
 		if got, err := u.p.Publication(t.Context(), id); err != nil || !slices.Equal(got.CompactedRuns, []string{u.run.RunID}) {
 			t.Fatalf("%s: %+v %v", id, got.CompactedRuns, err)
@@ -120,18 +104,17 @@ func TestCompactedRunReadsAndPublicationsCarryTheState(t *testing.T) {
 }
 
 func TestRunResourceKeepsMetadataWhenTheReceiptIsInvalid(t *testing.T) {
+	t.Parallel()
 	u := finalizedUnpublished(t)
 	markCompacted(t, u, "error.log")
 	root, err := u.f.srv.BoardRoot(u.p.ID())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	st, err := board.OpenStore(root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	defer st.Close()
-	if err := st.Write(t.Context(), func(tx *board.Tx) error {
+	testassert.NoErr(t, st.Write(t.Context(), func(tx *board.Tx) error {
 		data, found, err := tx.ReadGroupDocument("00000000-prune-group", "compactions/"+u.run.RunID+".json")
 		if err != nil || !found {
 			t.Fatalf("compaction receipt: found=%v err=%v", found, err)
@@ -146,32 +129,23 @@ func TestRunResourceKeepsMetadataWhenTheReceiptIsInvalid(t *testing.T) {
 			return err
 		}
 		return tx.PutGroupDocument("00000000-prune-group", "compactions/"+u.run.RunID+".json", updated)
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
+
 	raw, err := u.p.ReviewResource(t.Context(), "runs", u.run.RunID)
-	if err != nil {
-		t.Fatalf("an invalid receipt hid the run: %v", err)
-	}
+	testassert.NoErr(t, err, "an invalid receipt hid the run")
+
 	var value api.ReviewRunState
 	if err = json.Unmarshal(raw, &value); err != nil || value.RunID != u.run.RunID || value.Phase != u.run.Phase {
 		t.Fatalf("run metadata: %+v %v", value.ReviewRun, err)
 	}
-	if value.Compacted || !strings.Contains(value.CompactionError, "invalid compaction receipt") {
-		t.Fatalf("compaction state: compacted=%v error=%q", value.Compacted, value.CompactionError)
-	}
+	testassert.False(t, value.Compacted || !strings.Contains(value.CompactionError, "invalid compaction receipt"), "compaction state: compacted=%v error=%q", value.Compacted, value.CompactionError)
 
 	material := `{"request":{"batch_id":"failed-batch","resolved_failures":{"` + u.run.RunID + `":"runtime-replacement"}},"evidence":{}}`
 	members := []api.PublicationMember{{TaskID: u.grant.Task.TaskID, Revision: u.grant.Task.Revision, Generation: u.grant.Claim.Generation}}
 	prepared, err := u.p.PreparePublication(t.Context(), api.PublicationPrepare{ID: "compaction-invalid-close", Operation: "review-close:failed-batch", Payload: json.RawMessage(material), Members: members})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	got, err := u.p.Publication(t.Context(), prepared.ID)
-	if err != nil {
-		t.Fatalf("an invalid receipt hid the publication: %v", err)
-	}
-	if got.Digest != prepared.Digest || len(got.CompactedRuns) != 0 || !strings.Contains(got.CompactionErrors[u.run.RunID], "invalid compaction receipt") {
-		t.Fatalf("publication: digest %s, compacted %v, errors %v", got.Digest, got.CompactedRuns, got.CompactionErrors)
-	}
+	testassert.NoErr(t, err, "an invalid receipt hid the publication")
+	testassert.False(t, got.Digest != prepared.Digest || len(got.CompactedRuns) != 0 || !strings.Contains(got.CompactionErrors[u.run.RunID], "invalid compaction receipt"), "publication: digest %s, compacted %v, errors %v", got.Digest, got.CompactedRuns, got.CompactionErrors)
 }

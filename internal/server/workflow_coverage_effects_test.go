@@ -7,8 +7,6 @@ import (
 	"strings"
 )
 
-// Include the receiving assignment or return, not just the callee. A closure
-// is inspected with its own path, so don't duplicate its body in the parent.
 func effectText(n ast.Node) string {
 	if n == nil {
 		return ""
@@ -45,7 +43,7 @@ func workflowPath(stack []ast.Node) string {
 			}
 			result = nil
 		case *ast.BlockStmt:
-			// Preserve position relative to early exits and preceding decisions.
+
 			guards := 0
 			for _, st := range x.List {
 				if st == child {

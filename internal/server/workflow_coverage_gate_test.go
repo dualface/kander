@@ -1,6 +1,7 @@
 package server_test
 
 import (
+	"github.com/dualface/kander/v2/internal/testassert"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -19,36 +20,30 @@ func parseASTFile(t *testing.T, relPath string) (*token.FileSet, *ast.File) {
 	t.Helper()
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, relPath, nil, 0)
-	if err != nil {
-		t.Fatalf("parse %s: %v", relPath, err)
-	}
+	testassert.NoErr(t, err, "parse %s: %v", relPath, err)
+
 	return fset, file
 }
 
 func extractDocSubTableKeys(t *testing.T, doc, headerPrefix string) []string {
 	t.Helper()
 	_, after, ok := strings.Cut(doc, headerPrefix)
-	if !ok {
-		t.Fatalf("missing table %q in docs/workflow-entry-coverage.md", headerPrefix)
-	}
+	testassert.True(t, ok, "missing table %q in docs/workflow-entry-coverage.md", headerPrefix)
+
 	table, _, _ := strings.Cut(after, "\n\n")
 	seen := make(map[string]bool)
 	var keys []string
 	for line := range strings.SplitSeq(table, "\n") {
 		row, ok := strings.CutPrefix(line, "| `")
 		if !ok {
-			if strings.HasPrefix(line, "|") && !strings.HasPrefix(line, "| ---") {
-				t.Fatalf("unkeyed row under %q: %s", headerPrefix, line)
-			}
+			testassert.False(t, strings.HasPrefix(line, "|") && !strings.HasPrefix(line, "| ---"), "unkeyed row under %q: %s", headerPrefix, line)
+
 			continue
 		}
 		key, rest, ok := strings.Cut(row, "` |")
-		if !ok || strings.Trim(strings.TrimSpace(rest), " |") == "" {
-			t.Fatalf("malformed row under %q: %s", headerPrefix, line)
-		}
-		if seen[key] {
-			t.Fatalf("duplicate key %q under %q", key, headerPrefix)
-		}
+		testassert.False(t, !ok || strings.Trim(strings.TrimSpace(rest), " |") == "", "malformed row under %q: %s", headerPrefix, line)
+		testassert.False(t, seen[key], "duplicate key %q under %q", key, headerPrefix)
+
 		seen[key] = true
 		keys = append(keys, key)
 	}
@@ -60,31 +55,27 @@ func assertKeySetsEqual(t *testing.T, label string, codeKeys, docKeys []string) 
 	t.Helper()
 	slices.Sort(codeKeys)
 	slices.Sort(docKeys)
-	if !slices.Equal(codeKeys, docKeys) {
-		t.Errorf("%s mismatch:\n  AST code keys: %v\n  doc table keys: %v", label, codeKeys, docKeys)
-	}
+	testassert.CheckTrue(t, slices.Equal(codeKeys, docKeys), "%s mismatch:\n  AST code keys: %v\n  doc table keys: %v", label, codeKeys, docKeys)
 }
 
 func resolveActionValue(t *testing.T, fset *token.FileSet, context string, expr ast.Expr, apiConsts map[string]string) string {
 	t.Helper()
 	if lit, ok := expr.(*ast.BasicLit); ok && lit.Kind == token.STRING {
 		s, err := strconv.Unquote(lit.Value)
-		if err != nil {
-			t.Fatalf("%s (%s): unquote %s: %v", context, fset.Position(expr.Pos()), lit.Value, err)
-		}
+		testassert.NoErr(t, err, "%s (%s): unquote %s: %v", context, fset.Position(expr.Pos()), lit.Value, err)
+
 		return s
 	}
 	if apiConsts != nil {
 		if se, ok := expr.(*ast.SelectorExpr); ok && exprMatchesIdent(se.X, "api") {
 			val, found := apiConsts[se.Sel.Name]
-			if !found {
-				t.Fatalf("%s (%s): unknown api constant api.%s", context, fset.Position(expr.Pos()), se.Sel.Name)
-			}
+			testassert.True(t, found, "%s (%s): unknown api constant api.%s", context, fset.Position(expr.Pos()), se.Sel.Name)
+
 			return val
 		}
 	}
-	t.Fatalf("%s (%s): non-literal or unresolved action expression %T (must use string literal or registered api constant)",
-		context, fset.Position(expr.Pos()), expr)
+	t.Fatalf("%s (%s): non-literal or unresolved action expression %T (must use string literal or registered api constant)", context, fset.Position(expr.Pos()), expr)
+
 	return ""
 }
 
@@ -139,9 +130,8 @@ func extractActionDispatchKeys(t *testing.T, fset *token.FileSet, file *ast.File
 		}
 		return true
 	})
-	if !matchedAny {
-		t.Fatalf("%s: failed to locate target action dispatch in AST", label)
-	}
+	testassert.True(t, matchedAny, "%s: failed to locate target action dispatch in AST", label)
+
 	return slices.Sorted(maps.Keys(found))
 }
 
@@ -163,9 +153,8 @@ func loadAPIStringConstants(t *testing.T, relPath string) map[string]string {
 				if i < len(vs.Values) {
 					if lit, ok := vs.Values[i].(*ast.BasicLit); ok && lit.Kind == token.STRING {
 						s, err := strconv.Unquote(lit.Value)
-						if err != nil {
-							t.Fatalf("unquote api const %s: %v", name.Name, err)
-						}
+						testassert.NoErr(t, err, "unquote api const %s: %v", name.Name, err)
+
 						consts[name.Name] = s
 					}
 				}
@@ -272,10 +261,8 @@ func isPureErrorGuardIf(st *ast.IfStmt) bool {
 	if !ok {
 		return false
 	}
-	pureErrConstructors := map[string]bool{
-		"apiError":                   true,
-		"errOwnedRecoveryNotStopped": true,
-	}
+	pureErrConstructors := map[string]bool{"apiError": true, "errOwnedRecoveryNotStopped": true}
+
 	if !pureErrConstructors[fnIdent.Name] {
 		return false
 	}
@@ -322,10 +309,10 @@ func waitGroupGoBodyLabel(arg ast.Expr) string {
 }
 
 func TestWorkflowCoverageASTGate(t *testing.T) {
+	t.Parallel()
 	docBytes, err := os.ReadFile(filepath.Join("..", "..", "docs", "workflow-entry-coverage.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	doc := string(docBytes)
 	t.Run("http_business_modes", func(t *testing.T) { checkHTTPModes(t, doc) })
 
@@ -367,15 +354,8 @@ func TestWorkflowCoverageASTGate(t *testing.T) {
 
 	t.Run("review_plan_extension_fields", func(t *testing.T) {
 		_, f := parseASTFile(t, filepath.Join("..", "board", "review_plan_extend.go"))
-		nonOpWhitelist := map[string]bool{
-			"plan_id":           true,
-			"expected_revision": true,
-			"author":            true,
-			"basis":             true,
-			"decision":          true,
-			"policy_revision":   true,
-			"resolve_batch":     true,
-		}
+		nonOpWhitelist := map[string]bool{"plan_id": true, "expected_revision": true, "author": true, "basis": true, "decision": true, "policy_revision": true, "resolve_batch": true}
+
 		var opFields []string
 		seenWhitelist := make(map[string]bool)
 		foundStruct := false
@@ -390,13 +370,11 @@ func TestWorkflowCoverageASTGate(t *testing.T) {
 			}
 			foundStruct = true
 			for _, field := range st.Fields.List {
-				if field.Tag == nil {
-					t.Fatalf("ReviewPlanExtension field %v missing json tag", field.Names)
-				}
+				testassert.NotNil(t, field.Tag, "ReviewPlanExtension field %v missing json tag", field.Names)
+
 				tagStr, err := strconv.Unquote(field.Tag.Value)
-				if err != nil {
-					t.Fatal(err)
-				}
+				testassert.NoErr(t, err)
+
 				jsonTag := reflect.StructTag(tagStr).Get("json")
 				jsonName, _, _ := strings.Cut(jsonTag, ",")
 				if jsonName == "" || jsonName == "-" {
@@ -410,13 +388,10 @@ func TestWorkflowCoverageASTGate(t *testing.T) {
 			}
 			return false
 		})
-		if !foundStruct {
-			t.Fatal("ReviewPlanExtension struct not found in internal/board/review_plan_extend.go")
-		}
+		testassert.True(t, foundStruct, "ReviewPlanExtension struct not found in internal/board/review_plan_extend.go")
+
 		for k := range nonOpWhitelist {
-			if !seenWhitelist[k] {
-				t.Errorf("whitelisted non-op field %q no longer exists in ReviewPlanExtension", k)
-			}
+			testassert.CheckTrue(t, seenWhitelist[k], "whitelisted non-op field %q no longer exists in ReviewPlanExtension", k)
 		}
 		docKeys := extractDocSubTableKeys(t, doc, "\n| Extension field |")
 		assertKeySetsEqual(t, "ReviewPlanExtension operation fields", opFields, docKeys)
@@ -453,15 +428,12 @@ func TestWorkflowCoverageASTGate(t *testing.T) {
 				return true
 			}
 			fnLit, ok := call.Args[1].(*ast.FuncLit)
-			if !ok {
-				t.Fatalf("groups.go /recover handler is not a FuncLit: %T", call.Args[1])
-			}
+			testassert.True(t, ok, "groups.go /recover handler is not a FuncLit: %T", call.Args[1])
+
 			handlerBody = fnLit.Body
 			return false
 		})
-		if handlerBody == nil {
-			t.Fatal("failed to locate POST /recover handler in groups.go")
-		}
+		testassert.NotNil(t, handlerBody, "failed to locate POST /recover handler in groups.go")
 
 		var codeKeys []string
 		for _, stmt := range handlerBody.List {
@@ -469,9 +441,8 @@ func TestWorkflowCoverageASTGate(t *testing.T) {
 			case *ast.SwitchStmt, *ast.TypeSwitchStmt:
 				t.Fatalf("groups.go /recover (%s): unexpected switch statement; register new mode in AST gate and docs", fset.Position(st.Pos()))
 			case *ast.IfStmt:
-				if st.Else != nil {
-					t.Fatalf("groups.go /recover (%s): unexpected else branch; classify explicitly", fset.Position(st.Pos()))
-				}
+				testassert.Nil(t, st.Else, "groups.go /recover (%s): unexpected else branch; classify explicitly", fset.Position(st.Pos()))
+
 				if isPureErrorGuardIf(st) {
 					continue
 				}
@@ -484,9 +455,8 @@ func TestWorkflowCoverageASTGate(t *testing.T) {
 						}
 						return true
 					})
-					if !hasLostCall {
-						t.Fatalf("groups.go /recover (%s): input.Lost != nil branch does not call p.recoverLostMember", fset.Position(st.Pos()))
-					}
+					testassert.True(t, hasLostCall, "groups.go /recover (%s): input.Lost != nil branch does not call p.recoverLostMember", fset.Position(st.Pos()))
+
 					codeKeys = append(codeKeys, "lost")
 				} else {
 					t.Fatalf("groups.go /recover (%s): unregistered recovery mode branch in /recover handler", fset.Position(st.Pos()))
@@ -536,27 +506,23 @@ func TestWorkflowCoverageASTGate(t *testing.T) {
 		codeLoopLinks := make(map[string]bool, len(astLoops))
 		for _, ls := range astLoops {
 			_, f := parseASTFile(t, ls.srcPath)
-			if !hasFuncDecl(f, ls.funcName) {
-				t.Fatalf("background loop entrypoint %s missing from AST of %s", ls.funcName, ls.srcPath)
-			}
+			testassert.True(t, hasFuncDecl(f, ls.funcName), "background loop entrypoint %s missing from AST of %s", ls.funcName, ls.srcPath)
+
 			key := ls.docLink
 			if strings.Contains(ls.funcName, ".") {
 				key += "#" + ls.funcName
 			}
-			if codeLoopLinks[key] {
-				t.Fatalf("duplicate loop key %s", key)
-			}
+			testassert.False(t, codeLoopLinks[key], "duplicate loop key %s", key)
+
 			codeLoopLinks[key] = true
 		}
 
 		_, section, ok := strings.Cut(doc, "## Execution outside HTTP")
-		if !ok {
-			t.Fatal("missing `## Execution outside HTTP` section in docs/workflow-entry-coverage.md")
-		}
+		testassert.True(t, ok, "missing `## Execution outside HTTP` section in docs/workflow-entry-coverage.md")
+
 		_, table, ok := strings.Cut(section, "\n| Starting point |")
-		if !ok {
-			t.Fatal("missing `| Starting point |` table under `## Execution outside HTTP`")
-		}
+		testassert.True(t, ok, "missing `| Starting point |` table under `## Execution outside HTTP`")
+
 		table, _, _ = strings.Cut(table, "\n\n")
 		linkRE := regexp.MustCompile(`\[([^\]]+)\]\(([^)#]+)`)
 		docLoopLinks := make(map[string]bool)
@@ -566,12 +532,9 @@ func TestWorkflowCoverageASTGate(t *testing.T) {
 				continue
 			}
 			cols := strings.Split(strings.Trim(line, "|"), "|")
-			if len(cols) != 4 {
-				t.Fatalf("Execution outside HTTP malformed row (want 4 cols, got %d): %s", len(cols), line)
-			}
-			if strings.TrimSpace(cols[1]) == "" || strings.TrimSpace(cols[2]) == "" || strings.TrimSpace(cols[3]) == "" {
-				t.Fatalf("Execution outside HTTP row has empty evidence/boundary column: %s", line)
-			}
+			testassert.Eq(t, len(cols), 4, "Execution outside HTTP malformed row (want 4 cols, got %d): %s", len(cols), line)
+			testassert.False(t, strings.TrimSpace(cols[1]) == "" || strings.TrimSpace(cols[2]) == "" || strings.TrimSpace(cols[3]) == "", "Execution outside HTTP row has empty evidence/boundary column: %s", line)
+
 			rowCount++
 			rowMatched := false
 			for _, m := range linkRE.FindAllStringSubmatch(cols[0], -1) {
@@ -584,23 +547,17 @@ func TestWorkflowCoverageASTGate(t *testing.T) {
 					target = key
 				}
 				if codeLoopLinks[target] {
-					if strings.Contains(target, "#") && docLoopLinks[target] {
-						t.Errorf("duplicate entrypoint %s", target)
-					}
+					testassert.CheckFalse(t, strings.Contains(target, "#") && docLoopLinks[target], "duplicate entrypoint %s", target)
+
 					docLoopLinks[target] = true
 					rowMatched = true
 				}
 			}
-			if !rowMatched {
-				t.Errorf("Execution outside HTTP row %d starting point links do not match any AST-verified loop: %s", rowCount, cols[0])
-			}
+			testassert.CheckTrue(t, rowMatched, "Execution outside HTTP row %d starting point links do not match any AST-verified loop: %s", rowCount, cols[0])
 		}
-		if rowCount != len(astLoops) {
-			t.Errorf("Execution outside HTTP row count = %d, want %d", rowCount, len(astLoops))
-		}
-		assertKeySetsEqual(t, "Execution outside HTTP AST loops vs doc table",
-			slices.Sorted(maps.Keys(codeLoopLinks)),
-			slices.Sorted(maps.Keys(docLoopLinks)))
+		testassert.CheckEq(t, rowCount, len(astLoops), "Execution outside HTTP row count = %d, want %d", rowCount, len(astLoops))
+
+		assertKeySetsEqual(t, "Execution outside HTTP AST loops vs doc table", slices.Sorted(maps.Keys(codeLoopLinks)), slices.Sorted(maps.Keys(docLoopLinks)))
 
 		expectedLaunches := map[string]launchSpec{
 			"server.go:Open:go:s.runStartOrderSweeps":                                                         {count: 1, docLink: "../internal/server/start_orders.go"},
@@ -632,21 +589,18 @@ func workerLaunches(t *testing.T, doc string) map[string]launchSpec {
 	t.Helper()
 	const header = "### Worker goroutine launches\n\n| Launch site | Count | Lifetime |\n| --- | --- | --- |\n"
 	_, table, ok := strings.Cut(doc, header)
-	if !ok {
-		t.Fatal("missing worker goroutine inventory")
-	}
+	testassert.True(t, ok, "missing worker goroutine inventory")
+
 	table, _, _ = strings.Cut(table, "\n\n")
 	launches := map[string]launchSpec{}
 	for row := range strings.SplitSeq(table, "\n") {
 		cols := strings.Split(strings.Trim(row, "|"), "|")
-		if len(cols) != 3 || strings.TrimSpace(cols[2]) == "" {
-			t.Fatalf("invalid worker launch row %q", row)
-		}
+		testassert.False(t, len(cols) != 3 || strings.TrimSpace(cols[2]) == "", "invalid worker launch row %q", row)
+
 		key := strings.Trim(strings.TrimSpace(cols[0]), "`")
 		count, err := strconv.Atoi(strings.TrimSpace(cols[1]))
-		if err != nil || count < 1 || launches[key].count != 0 {
-			t.Fatalf("invalid count or duplicate worker launch %q", row)
-		}
+		testassert.False(t, err != nil || count < 1 || launches[key].count != 0, "invalid count or duplicate worker launch %q", row)
+
 		launches[key] = launchSpec{count: count}
 	}
 	return launches
@@ -656,9 +610,8 @@ func checkLaunches(t *testing.T, dir string, expectedLaunches map[string]launchS
 	t.Helper()
 	actualLaunches := make(map[string]int)
 	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	for _, ent := range entries {
 		name := ent.Name()
 		if ent.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
@@ -680,8 +633,7 @@ func checkLaunches(t *testing.T, dir string, expectedLaunches map[string]launchS
 					key := name + ":" + enclosing + ":go:" + callee
 					actualLaunches[key]++
 					if _, ok := expectedLaunches[key]; !ok {
-						t.Errorf("undocumented goroutine launch %q (%s): register in Execution outside HTTP and AST gate",
-							key, fset.Position(node.Pos()))
+						t.Errorf("undocumented goroutine launch %q (%s): register in Execution outside HTTP and AST gate", key, fset.Position(node.Pos()))
 					}
 				case *ast.CallExpr:
 					se, ok := ast.Unparen(node.Fun).(*ast.SelectorExpr)
@@ -689,8 +641,7 @@ func checkLaunches(t *testing.T, dir string, expectedLaunches map[string]launchS
 						key := name + ":" + enclosing + ":wg.Go:" + callTargetLabel(se) + "(" + waitGroupGoBodyLabel(node.Args[0]) + ")"
 						actualLaunches[key]++
 						if _, ok := expectedLaunches[key]; !ok {
-							t.Errorf("undocumented WaitGroup.Go launch %q (%s): register in Execution outside HTTP and AST gate",
-								key, fset.Position(node.Pos()))
+							t.Errorf("undocumented WaitGroup.Go launch %q (%s): register in Execution outside HTTP and AST gate", key, fset.Position(node.Pos()))
 						}
 					}
 				}
@@ -700,12 +651,8 @@ func checkLaunches(t *testing.T, dir string, expectedLaunches map[string]launchS
 	}
 	for key, spec := range expectedLaunches {
 		if got := actualLaunches[key]; got != spec.count {
-			t.Errorf("goroutine launch %q count = %d, want %d (update AST gate and Execution outside HTTP if changed)",
-				key, got, spec.count)
+			t.Errorf("goroutine launch %q count = %d, want %d (update AST gate and Execution outside HTTP if changed)", key, got, spec.count)
 		}
-		if spec.docLink != "" && !docLoopLinks[spec.docLink] {
-			t.Errorf("AST-discovered background loop %q expects %q in Execution outside HTTP doc table",
-				key, spec.docLink)
-		}
+		testassert.CheckFalse(t, spec.docLink != "" && !docLoopLinks[spec.docLink], "AST-discovered background loop %q expects %q in Execution outside HTTP doc table", key, spec.docLink)
 	}
 }

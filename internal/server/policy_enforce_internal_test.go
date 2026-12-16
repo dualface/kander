@@ -9,6 +9,7 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 func (f *policyFixture) todo(slug string) string {
@@ -32,13 +33,11 @@ func (f *policyFixture) todo(slug string) string {
 }
 
 func TestPendingClaimReceiptAcceptsAResendWithANewerPolicyRevision(t *testing.T) {
+	t.Parallel()
 	f := newPolicyFixture(t, Hooks{})
-	if _, err := f.put("policy-1", 0, policyValues("main-only")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.put("policy-2", 1, policyValues("main-only")); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(f.put("policy-1", 0, policyValues("main-only"))))
+	testassert.NoErr(t, testassert.ErrOf(f.put("policy-2", 1, policyValues("main-only"))))
+
 	id := f.todo("pending-claim")
 	p := f.policyProject()
 	key := "crashed-claim"
@@ -46,9 +45,7 @@ func TestPendingClaimReceiptAcceptsAResendWithANewerPolicyRevision(t *testing.T)
 	operation := "claim:" + id
 	at := receiptScope{key: key}.receipt(operation)
 	pending := receipt{Schema: receiptSchema, Key: key, Operation: operation, Digest: requestDigest(operation, request), Status: receiptPending, CreatedAt: time.Now().UTC()}
-	if err := p.writeReceipt(at, pending); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, p.writeReceipt(at, pending))
 
 	stale := request
 	stale.PolicyRevision, stale.BranchMode = 1, "main-develop"
@@ -61,51 +58,35 @@ func TestPendingClaimReceiptAcceptsAResendWithANewerPolicyRevision(t *testing.T)
 	current := request
 	current.PolicyRevision, current.BranchMode = 2, "main-develop"
 	out = p.claim(receiptScope{key: key}, id, current)
-	if out.err != nil || out.status != http.StatusOK {
-		t.Fatalf("resend with the current revision: %d %v", out.status, out.err)
-	}
+	testassert.False(t, out.err != nil || out.status != http.StatusOK, "resend with the current revision: %d %v", out.status, out.err)
+
 	record, found, err := p.readClaim(id)
-	if err != nil || !found || record.BranchSnapshot == nil || record.BranchSnapshot.BranchMode != "main-only" || record.BranchSnapshot.PolicyRevision != 2 {
-		t.Fatalf("claim record: %+v %v", record, err)
-	}
+	testassert.False(t, err != nil || !found || record.BranchSnapshot == nil || record.BranchSnapshot.BranchMode != "main-only" || record.BranchSnapshot.PolicyRevision != 2, "claim record: %+v %v", record, err)
 }
 
 func TestClaimsOfCardsAndGroupsClaimedBeforeSnapshotsCreateNone(t *testing.T) {
+	t.Parallel()
 	f := newPolicyFixture(t, Hooks{})
-	if _, err := f.put("policy-1", 0, policyValues("main-only")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.put("policy-2", 1, policyValues("main-only")); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(f.put("policy-1", 0, policyValues("main-only"))))
+	testassert.NoErr(t, testassert.ErrOf(f.put("policy-2", 1, policyValues("main-only"))))
+
 	id := f.todo("legacy-claim")
 	p := f.policyProject()
 	now := p.server.now()
-	if err := p.writeClaim(claimRecord{TaskID: id, ClientID: "old-client", ExecutionID: "exec-old", Owner: "claude", Generation: 1, Status: api.ClaimReleased, RenewedAt: now, ExpiresAt: now}); err != nil {
-		t.Fatal(err)
-	}
-	if p.taskClaimCreatesSnapshot(id) {
-		t.Fatal("a card with a claim record would get a snapshot")
-	}
-	if err := p.checkSnapshotClaim(p.taskClaimCreatesSnapshot(id), 1, "main-develop"); err != nil {
-		t.Fatalf("an old card is checked: %v", err)
-	}
+	testassert.NoErr(t, p.writeClaim(claimRecord{TaskID: id, ClientID: "old-client", ExecutionID: "exec-old", Owner: "claude", Generation: 1, Status: api.ClaimReleased, RenewedAt: now, ExpiresAt: now}))
+	testassert.False(t, p.taskClaimCreatesSnapshot(id), "a card with a claim record would get a snapshot")
+	testassert.NoErr(t, p.checkSnapshotClaim(p.taskClaimCreatesSnapshot(id), 1, "main-develop"), "an old card is checked")
+
 	out := p.claim(receiptScope{key: "legacy-claim"}, id, api.ClaimRequest{ClientID: "policy-client", ExecutionID: "exec-new", Owner: "claude", PolicyRevision: 1, BranchMode: "main-develop"})
-	if out.err != nil {
-		t.Fatalf("claim of an old card with an old revision: %v", out.err)
-	}
+	testassert.Nil(t, out.err, "claim of an old card with an old revision: %v", out.err)
+
 	record, _, err := p.readClaim(id)
-	if err != nil || record.Generation != 2 || record.BranchSnapshot != nil {
-		t.Fatalf("old card record: %+v %v", record, err)
-	}
+	testassert.False(t, err != nil || record.Generation != 2 || record.BranchSnapshot != nil, "old card record: %+v %v", record, err)
 
 	group := "20261127-legacy-group"
-	if err := stageGroupClaimFile(p, claimRecord{TaskID: group, ClientID: "old-client", ExecutionID: "old-coordinator", Owner: "claude", Generation: 1, Status: api.ClaimReleased, RenewedAt: now, ExpiresAt: now}); err != nil {
-		t.Fatal(err)
-	}
-	if p.groupClaimCreatesSnapshot(group) {
-		t.Fatal("a group with a group claim record would get a snapshot")
-	}
+	testassert.NoErr(t, stageGroupClaimFile(p, claimRecord{TaskID: group, ClientID: "old-client", ExecutionID: "old-coordinator", Owner: "claude", Generation: 1, Status: api.ClaimReleased, RenewedAt: now, ExpiresAt: now}))
+	testassert.False(t, p.groupClaimCreatesSnapshot(group), "a group with a group claim record would get a snapshot")
+
 	if snapshot := p.effectiveSnapshot(nil, "# Member\n\n- TYPE: Feature\n- TASK_GROUP: "+group+"\n"); snapshot != nil {
 		t.Fatalf("member of an old group: %+v", snapshot)
 	}
@@ -118,21 +99,19 @@ func stageGroupClaimFile(p *project, r claimRecord) error {
 }
 
 func TestMixedSizeBatchUsesTheLargeStages(t *testing.T) {
+	t.Parallel()
 	f := newPolicyFixture(t, Hooks{})
 	written, err := f.put("policy-1", 0, policyValues("main-develop"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	small, other := f.todo("mixed-small"), f.todo("mixed-other")
 	large, err := f.project.NewTask(t.Context(), "", api.NewTask{Type: "feature", Slug: "mixed-large", Title: "Demo mixed-large", Language: "en", Large: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	p := f.policyProject()
 	requirements := map[string]string{"PMQA": "N/A: small cards only", "Security": "required"}
-	if _, err := p.checkNewReviewBatches(written.Revision, []newReviewBatch{{id: "small-batch", taskIDs: []string{small, other}, requirements: requirements}}); err != nil {
-		t.Fatalf("a batch of small cards under the small stages: %v", err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(p.checkNewReviewBatches(written.Revision, []newReviewBatch{{id: "small-batch", taskIDs: []string{small, other}, requirements: requirements}})), "a batch of small cards under the small stages")
+
 	_, err = p.checkNewReviewBatches(written.Revision, []newReviewBatch{{id: "mixed-batch", taskIDs: []string{small, large.TaskID}, requirements: requirements}})
 	if e := requireAPICode(t, err, api.CodePolicyRequirementUnmet, http.StatusBadRequest); !strings.Contains(e.Message, "requires PMQA for large tasks") {
 		t.Fatalf("mixed batch refusal: %v", e)

@@ -13,29 +13,27 @@ import (
 	"testing"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 func TestEveryRegisteredRoutePassesAuthorizationExceptProbes(t *testing.T) {
+	t.Parallel()
 	var calls []Request
 	s, err := Open(Options{
-		DataDir: t.TempDir(), Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		DataDir: FastTempDir(t), Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Hooks: Hooks{Authorize: func(_ context.Context, r Request) error {
 			calls = append(calls, r)
 			return errors.New("private policy reason")
 		}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	t.Cleanup(func() {
-		if err := s.Close(); err != nil {
-			t.Error(err)
-		}
+		testassert.CheckNoErr(t, s.Close())
 	})
 	project, _, err := s.register(api.RegisterProject{Name: "route-test"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	handler := s.Handler()
 	const task, group = "20261125-route-test-task", "20261125-route-test-group"
 	for _, route := range Routes() {
@@ -59,7 +57,7 @@ func TestEveryRegisteredRoutePassesAuthorizationExceptProbes(t *testing.T) {
 					want.Group, part = group, group
 				default:
 					if strings.HasPrefix(part, "{") {
-						// Use a value distinct from any literal sibling of this wildcard.
+
 						part = "test-" + strings.Trim(part, "{}")
 					}
 				}
@@ -74,50 +72,40 @@ func TestEveryRegisteredRoutePassesAuthorizationExceptProbes(t *testing.T) {
 			r.Header.Set(api.HeaderProtocol, strconv.Itoa(api.ProtocolVersion))
 			w := httptest.NewRecorder()
 			handler.ServeHTTP(w, r)
-			if r.Pattern != route.Pattern {
-				t.Fatalf("request matched %q instead of %q", r.Pattern, route.Pattern)
-			}
+			testassert.Eq(t, r.Pattern, route.Pattern, "request matched %q instead of %q", r.Pattern, route.Pattern)
+
 			if !route.Authorized {
-				if w.Code != http.StatusOK || len(calls) != 0 {
-					t.Fatalf("probe response = %d, authorization calls = %v", w.Code, calls)
-				}
+				testassert.False(t, w.Code != http.StatusOK || len(calls) != 0, "probe response = %d, authorization calls = %v", w.Code, calls)
+
 				return
 			}
 			var denied api.Error
 			err := json.NewDecoder(w.Body).Decode(&denied)
-			if w.Code != http.StatusForbidden || err != nil || denied.Code != api.CodeForbidden || strings.Contains(denied.Message, "private policy reason") {
-				t.Fatalf("status = %d, denial = %+v, decode = %v", w.Code, denied, err)
-			}
-			if len(calls) != 1 || calls[0] != want {
-				t.Fatalf("authorization calls = %+v, want one %+v", calls, want)
-			}
+			testassert.False(t, w.Code != http.StatusForbidden || err != nil || denied.Code != api.CodeForbidden || strings.Contains(denied.Message, "private policy reason"), "status = %d, denial = %+v, decode = %v", w.Code, denied, err)
+			testassert.False(t, len(calls) != 1 || calls[0] != want, "authorization calls = %+v, want one %+v", calls, want)
 		})
 	}
-	if s.shutdown.Err() != nil {
-		t.Fatalf("denied shutdown = %v", s.shutdown.Err())
-	}
+	testassert.Nil(t, s.shutdown.Err(), "denied shutdown = %v", s.shutdown.Err())
 }
 
 func TestRouteInventoryMatchesHandlerRegistrations(t *testing.T) {
+	t.Parallel()
 	registered := make(map[string]bool)
 	for _, r := range (&Server{}).routes() {
-		if registered[r.pattern] {
-			t.Fatalf("duplicate registration %q", r.pattern)
-		}
+		testassert.False(t, registered[r.pattern], "duplicate registration %q", r.pattern)
+
 		registered[r.pattern] = true
 	}
 	for _, route := range Routes() {
-		if !registered[route.Pattern] {
-			t.Fatalf("unregistered or duplicate inventory pattern %q", route.Pattern)
-		}
+		testassert.True(t, registered[route.Pattern], "unregistered or duplicate inventory pattern %q", route.Pattern)
+
 		delete(registered, route.Pattern)
 	}
-	if len(registered) != 0 {
-		t.Errorf("registrations missing from the inventory: %v", registered)
-	}
+	testassert.CheckEq(t, len(registered), 0, "registrations missing from the inventory: %v", registered)
 }
 
 func TestAttributionSelectsHostOrClientWithoutFallback(t *testing.T) {
+	t.Parallel()
 	type callerKey struct{}
 	for _, tc := range []struct {
 		name string
@@ -139,12 +127,8 @@ func TestAttributionSelectsHostOrClientWithoutFallback(t *testing.T) {
 			ctx := context.WithValue(t.Context(), callerKey{}, "authenticated")
 			r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/projects", nil)
 			got, err := attribution(s.withAttribution(r), "reported")
-			if got != tc.want || (tc.code == "" && err != nil) || (tc.code != "" && !api.IsCode(err, tc.code)) {
-				t.Fatalf("attribution = %q, %v, want %q, %q", got, err, tc.want, tc.code)
-			}
-			if tc.code != "" && asAPIError(err).Status != http.StatusForbidden {
-				t.Fatalf("missing caller has status %d", asAPIError(err).Status)
-			}
+			testassert.False(t, got != tc.want || (tc.code == "" && err != nil) || (tc.code != "" && !api.IsCode(err, tc.code)), "attribution = %q, %v, want %q, %q", got, err, tc.want, tc.code)
+			testassert.False(t, tc.code != "" && asAPIError(err).Status != http.StatusForbidden, "missing caller has status %d", asAPIError(err).Status)
 		})
 	}
 }

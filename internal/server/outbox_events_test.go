@@ -26,21 +26,21 @@ import (
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/issue"
 	"github.com/dualface/kander/v2/internal/server/eventstore"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 func countEventRows(t *testing.T, s *Server) uint64 {
 	t.Helper()
 	_, seq, err := s.events.headCursor(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	return seq
 }
 
 func outboxFiles(t *testing.T, p *project) []string {
 	t.Helper()
 	var names []string
-	if err := p.readTx(t.Context(), func(r *board.ReadTx) error {
+	testassert.NoErr(t, p.readTx(t.Context(), func(r *board.ReadTx) error {
 		rows, err := r.ListOutbox(0)
 		if err != nil {
 			return err
@@ -49,25 +49,23 @@ func outboxFiles(t *testing.T, p *project) []string {
 			names = append(names, row.OpID)
 		}
 		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
+
 	return names
 }
 
 func TestOutboxCrashZeroLossAndIdempotency(t *testing.T) {
+	t.Parallel()
 	t.Run("fault before outbox drain replays on restart", func(t *testing.T) {
-		dir := t.TempDir()
+		dir := FastTempDir(t)
 		s, h := openTest(t, dir, nil)
 		p, id := prepareTodo(t, h.URL)
 		proj, err := s.project(p.ID())
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		shown, err := p.Show(t.Context(), id)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		cursor := mustHeadCursor(t, s.events)
 
 		s.publicationFault = func(stage string) error {
@@ -77,49 +75,41 @@ func TestOutboxCrashZeroLossAndIdempotency(t *testing.T) {
 			return nil
 		}
 		c, err := client.New(h.URL, "host-a")
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		c.Retries = 0
 		doc := api.Document{Path: "notes.md", Text: "crash before drain\n", ExpectedRevision: shown.Revision}
-		if _, err := c.Project(p.ID()).PutDocument(t.Context(), "crash-pre-drain", id, doc, nil); err != nil {
-			t.Fatalf("put document failed: %v", err)
-		}
+		testassert.NoErr(t, testassert.ErrOf(c.Project(p.ID()).PutDocument(t.Context(), "crash-pre-drain", id, doc, nil)), "put document failed")
+
 		if page := mustReadEvents(t, s.events, proj.info.ID, cursor, 0); page.Reset || len(page.Events) != 0 {
 			t.Fatalf("undrained transaction leaked events: %+v", page)
 		}
 		h.Close()
-		if err := s.Close(); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, s.Close())
 
 		s2, h2 := openTest(t, dir, nil)
 		defer func() { h2.Close(); _ = s2.Close() }()
 		proj2, err := s2.project(p.ID())
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		page := mustReadEvents(t, s2.events, proj2.info.ID, cursor, 0)
-		if page.Reset || len(page.Events) != 1 || page.Events[0].Type != api.EventTypeTaskDocumentUpdated || page.Events[0].TaskID != id {
-			t.Fatalf("events after restart recovery = %+v, want 1 task.document_updated", page)
-		}
+		testassert.False(t, page.Reset || len(page.Events) != 1 || page.Events[0].Type != api.EventTypeTaskDocumentUpdated || page.Events[0].TaskID != id, "events after restart recovery = %+v, want 1 task.document_updated", page)
+
 		if left := outboxFiles(t, proj2); len(left) != 0 {
 			t.Fatalf("leftover outbox files after restart drain: %v", left)
 		}
 	})
 
 	t.Run("fault after commit before outbox drain recovers on restart", func(t *testing.T) {
-		dir := t.TempDir()
+		dir := FastTempDir(t)
 		s, h := openTest(t, dir, nil)
 		p, id := prepareTodo(t, h.URL)
 		proj, err := s.project(p.ID())
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		shown, err := p.Show(t.Context(), id)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		cursor := mustHeadCursor(t, s.events)
 
 		s.publicationFault = func(stage string) error {
@@ -128,11 +118,8 @@ func TestOutboxCrashZeroLossAndIdempotency(t *testing.T) {
 			}
 			return nil
 		}
-		if _, err := p.PutDocument(t.Context(), "crash-before-drain", id, api.Document{
-			Path: "notes.md", Text: "committed before drain\n", ExpectedRevision: shown.Revision,
-		}, nil); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, testassert.ErrOf(p.PutDocument(t.Context(), "crash-before-drain", id, api.Document{Path: "notes.md", Text: "committed before drain\n", ExpectedRevision: shown.Revision}, nil)))
+
 		if page := mustReadEvents(t, s.events, proj.info.ID, cursor, 0); page.Reset || len(page.Events) != 0 {
 			t.Fatalf("events before drain should be empty: %+v", page)
 		}
@@ -140,37 +127,31 @@ func TestOutboxCrashZeroLossAndIdempotency(t *testing.T) {
 			t.Fatalf("expected 1 undrained outbox file, got %v", left)
 		}
 		h.Close()
-		if err := s.Close(); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, s.Close())
 
 		s2, h2 := openTest(t, dir, nil)
 		defer func() { h2.Close(); _ = s2.Close() }()
 		proj2, err := s2.project(p.ID())
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		page := mustReadEvents(t, s2.events, proj2.info.ID, cursor, 0)
-		if page.Reset || len(page.Events) != 1 || page.Events[0].Type != api.EventTypeTaskDocumentUpdated {
-			t.Fatalf("events after restart drain = %+v, want 1 task.document_updated", page)
-		}
+		testassert.False(t, page.Reset || len(page.Events) != 1 || page.Events[0].Type != api.EventTypeTaskDocumentUpdated, "events after restart drain = %+v, want 1 task.document_updated", page)
+
 		if left := outboxFiles(t, proj2); len(left) != 0 {
 			t.Fatalf("leftover outbox files after restart drain: %v", left)
 		}
 	})
 
 	t.Run("fault after sqlite insert before unlink produces zero duplicates", func(t *testing.T) {
-		dir := t.TempDir()
+		dir := FastTempDir(t)
 		s, h := openTest(t, dir, nil)
 		p, id := prepareTodo(t, h.URL)
 		proj, err := s.project(p.ID())
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		shown, err := p.Show(t.Context(), id)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		cursor := mustHeadCursor(t, s.events)
 
 		s.publicationFault = func(stage string) error {
@@ -179,63 +160,49 @@ func TestOutboxCrashZeroLossAndIdempotency(t *testing.T) {
 			}
 			return nil
 		}
-		if _, err := p.PutDocument(t.Context(), "crash-before-unlink", id, api.Document{
-			Path: "notes.md", Text: "inserted before unlink\n", ExpectedRevision: shown.Revision,
-		}, nil); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, testassert.ErrOf(p.PutDocument(t.Context(), "crash-before-unlink", id, api.Document{Path: "notes.md", Text: "inserted before unlink\n", ExpectedRevision: shown.Revision}, nil)))
+
 		if left := outboxFiles(t, proj); len(left) != 1 {
 			t.Fatalf("expected 1 outbox file left before unlink, got %v", left)
 		}
 		firstPage := mustReadEvents(t, s.events, proj.info.ID, cursor, 0)
-		if firstPage.Reset || len(firstPage.Events) != 1 {
-			t.Fatalf("events after insert before unlink = %+v, want 1", firstPage)
-		}
+		testassert.False(t, firstPage.Reset || len(firstPage.Events) != 1, "events after insert before unlink = %+v, want 1", firstPage)
+
 		h.Close()
-		if err := s.Close(); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, s.Close())
 
 		s2, h2 := openTest(t, dir, nil)
 		defer func() { h2.Close(); _ = s2.Close() }()
 		proj2, err := s2.project(p.ID())
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		if left := outboxFiles(t, proj2); len(left) != 0 {
 			t.Fatalf("leftover outbox files after deduplicated restart drain: %v", left)
 		}
 		afterPage := mustReadEvents(t, s2.events, proj2.info.ID, cursor, 0)
-		if afterPage.Reset || len(afterPage.Events) != 1 || afterPage.Events[0].EventID != firstPage.Events[0].EventID {
-			t.Fatalf("duplicate event emitted on retry: before=%+v after=%+v", firstPage, afterPage)
-		}
+		testassert.False(t, afterPage.Reset || len(afterPage.Events) != 1 || afterPage.Events[0].EventID != firstPage.Events[0].EventID, "duplicate event emitted on retry: before=%+v after=%+v", firstPage, afterPage)
 	})
 }
 
 func TestImportCrashRecoveryResetsOnlyImportedProject(t *testing.T) {
-	dir := t.TempDir()
+	t.Parallel()
+	dir := FastTempDir(t)
 	source := v1Board(t)
 	s, h := openTest(t, dir, nil)
 	c, err := client.New(h.URL, "host-a")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	infoA, err := c.Register(t.Context(), "proj-a", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	infoB, err := c.Register(t.Context(), "proj-b", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	pA := c.Project(infoA.ID)
 	pB := c.Project(infoB.ID)
-	if _, err := pA.NewTask(t.Context(), "seed-a", api.NewTask{Type: "feature", Slug: "seed-a", Title: "Seed A"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pB.NewTask(t.Context(), "seed-b", api.NewTask{Type: "feature", Slug: "seed-b", Title: "Seed B"}); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(pA.NewTask(t.Context(), "seed-a", api.NewTask{Type: "feature", Slug: "seed-a", Title: "Seed A"})))
+	testassert.NoErr(t, testassert.ErrOf(pB.NewTask(t.Context(), "seed-b", api.NewTask{Type: "feature", Slug: "seed-b", Title: "Seed B"})))
+
 	cursorA := mustHeadCursor(t, s.events)
 	cursorB := cursorA
 	epochBefore := s.events.epoch()
@@ -246,65 +213,50 @@ func TestImportCrashRecoveryResetsOnlyImportedProject(t *testing.T) {
 		}
 		return nil
 	}
-	if _, err := s.Import("proj-a", "", source); err != nil {
-		t.Fatalf("import failed: %v", err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(s.Import("proj-a", "", source)), "import failed")
+
 	h.Close()
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, s.Close())
 
 	s2, h2 := openTest(t, dir, nil)
 	defer func() { h2.Close(); _ = s2.Close() }()
-	if s2.events.epoch() != epochBefore {
-		t.Fatalf("global epoch changed across import recovery: %q -> %q", epochBefore, s2.events.epoch())
-	}
+	testassert.Eq(t, s2.events.epoch(), epochBefore, "global epoch changed across import recovery: %q -> %q", epochBefore, s2.events.epoch())
+
 	c2, err := client.New(h2.URL, "host-a")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	pA2 := c2.Project(infoA.ID)
 	pB2 := c2.Project(infoB.ID)
 
 	pageA, err := pA2.Events(t.Context(), cursorA, 0)
-	if err != nil || !pageA.Reset {
-		t.Fatalf("project A pre-import cursor did not reset: %+v, err=%v", pageA, err)
-	}
+	testassert.False(t, err != nil || !pageA.Reset, "project A pre-import cursor did not reset: %+v, err=%v", pageA, err)
 
 	allAfter, err := s2.events.store.ReadPage(t.Context(), eventstore.ReadPageRequest{Cursor: cursorA, ProjectID: ""})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	foundImport := false
 	for _, ev := range allAfter.Events {
 		if ev.Type == api.EventTypeProjectImported && ev.ProjectID == infoA.ID {
 			foundImport = true
 		}
 	}
-	if !foundImport {
-		t.Fatalf("project.imported marker missing from events.sqlite: %+v", allAfter.Events)
-	}
+	testassert.True(t, foundImport, "project.imported marker missing from events.sqlite: %+v", allAfter.Events)
+	testassert.NoErr(t, testassert.ErrOf(pB2.NewTask(t.Context(), "after-import-b", api.NewTask{Type: "feature", Slug: "after-b", Title: "After B"})))
 
-	if _, err := pB2.NewTask(t.Context(), "after-import-b", api.NewTask{Type: "feature", Slug: "after-b", Title: "After B"}); err != nil {
-		t.Fatal(err)
-	}
 	pageB, err := pB2.Events(t.Context(), cursorB, 0)
-	if err != nil || pageB.Reset || len(pageB.Events) != 1 || pageB.Events[0].Type != api.EventTypeTaskCreated {
-		t.Fatalf("project B cursor broke on project A import: %+v, err=%v", pageB, err)
-	}
+	testassert.False(t, err != nil || pageB.Reset || len(pageB.Events) != 1 || pageB.Events[0].Type != api.EventTypeTaskCreated, "project B cursor broke on project A import: %+v, err=%v", pageB, err)
 }
 
 func TestIdempotencyReplayEmitsZeroDuplicateEvents(t *testing.T) {
-	s, h := openTest(t, t.TempDir(), nil)
+	t.Parallel()
+	s, h := openTest(t, FastTempDir(t), nil)
 	defer func() { h.Close(); _ = s.Close() }()
 	c, err := client.New(h.URL, "host-idem")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	info, err := c.Register(t.Context(), "idem-proj", "https://example.invalid/idem.git")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	p := c.Project(info.ID)
 	ctx := t.Context()
 
@@ -315,9 +267,8 @@ func TestIdempotencyReplayEmitsZeroDuplicateEvents(t *testing.T) {
 			t.Fatalf("%s first call: %v", name, err)
 		}
 		afterFirst := countEventRows(t, s)
-		if afterFirst <= before {
-			t.Fatalf("%s first call emitted 0 events (before=%d after=%d)", name, before, afterFirst)
-		}
+		testassert.False(t, afterFirst <= before, "%s first call emitted 0 events (before=%d after=%d)", name, before, afterFirst)
+
 		if err := op(); err != nil {
 			t.Fatalf("%s replay call: %v", name, err)
 		}
@@ -327,19 +278,16 @@ func TestIdempotencyReplayEmitsZeroDuplicateEvents(t *testing.T) {
 	}
 
 	assertReplaySilent("Rebind", func() error {
-		_, err := p.Rebind(ctx, "idem-rebind", api.ProjectBindingUpdate{
-			ExpectedRemote: "https://example.invalid/idem.git",
-			Remote:         "https://example.invalid/idem-rebound.git",
-		})
+		_, err := p.Rebind(ctx, "idem-rebind", api.ProjectBindingUpdate{ExpectedRemote: "https://example.invalid/idem.git", Remote: "https://example.invalid/idem-rebound.git"})
+
 		return err
 	})
 
 	var card api.Task
 	assertReplaySilent("NewTask", func() error {
 		var err error
-		card, err = p.NewTask(ctx, "idem-new-task", api.NewTask{
-			Type: "feature", Slug: "idem", Title: "Idem task", Submitter: "alice",
-		})
+		card, err = p.NewTask(ctx, "idem-new-task", api.NewTask{Type: "feature", Slug: "idem", Title: "Idem task", Submitter: "alice"})
+
 		return err
 	})
 
@@ -347,9 +295,7 @@ func TestIdempotencyReplayEmitsZeroDuplicateEvents(t *testing.T) {
 	text = strings.Replace(text, "- SIZE: small\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: small\n- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n", 1)
 	text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: PASS\n\nCARD_REVIEW: PASS\n", 1)
 	card, err = p.PutDocument(ctx, "idem-fill-spec", card.TaskID, api.Document{Path: "spec.md", Text: text, ExpectedRevision: card.Revision}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 
 	var moved api.Task
 	assertReplaySilent("Move", func() error {
@@ -361,29 +307,20 @@ func TestIdempotencyReplayEmitsZeroDuplicateEvents(t *testing.T) {
 	var grant api.ClaimGrant
 	assertReplaySilent("Claim", func() error {
 		var err error
-		grant, err = p.Claim(ctx, "idem-claim", moved.TaskID, api.ClaimRequest{
-			BranchMode: "main-develop", ClientID: "host-idem", ExecutionID: "exec-idem-1", Owner: "codex",
-		})
+		grant, err = p.Claim(ctx, "idem-claim", moved.TaskID, api.ClaimRequest{BranchMode: "main-develop", ClientID: "host-idem", ExecutionID: "exec-idem-1", Owner: "codex"})
+
 		return err
 	})
 	proof := client.Claim{Token: grant.Token, Generation: grant.Claim.Generation}
 
 	assertReplaySilent("Decision", func() error {
-		_, err := p.RecordDecision(ctx, "idem-decision", moved.TaskID, board.DecisionHuman, api.DecisionInput{
-			Question:   "Proceed with deployment?",
-			Options:    []board.DecisionOption{{Key: "A", Label: "Proceed"}, {Key: "B", Label: "Hold"}},
-			Answer:     "A",
-			RecordedBy: "alice",
-			Channel:    "cli",
-		})
+		_, err := p.RecordDecision(ctx, "idem-decision", moved.TaskID, board.DecisionHuman, api.DecisionInput{Question: "Proceed with deployment?", Options: []board.DecisionOption{{Key: "A", Label: "Proceed"}, {Key: "B", Label: "Hold"}}, Answer: "A", RecordedBy: "alice", Channel: "cli"})
 		return err
 	})
 
 	assertReplaySilent("Residual", func() error {
-		_, err := p.RecordResiduals(ctx, "idem-residual", moved.TaskID, api.ResidualRecord{
-			None:       true,
-			RecordedBy: "alice",
-		}, &proof)
+		_, err := p.RecordResiduals(ctx, "idem-residual", moved.TaskID, api.ResidualRecord{None: true, RecordedBy: "alice"}, &proof)
+
 		return err
 	})
 
@@ -396,13 +333,7 @@ func TestIdempotencyReplayEmitsZeroDuplicateEvents(t *testing.T) {
 		CWD:            "project:" + info.ID,
 		ReportLanguage: "en",
 		TaskIDs:        []string{moved.TaskID},
-		Batches: []board.ReviewPlanBatch{{
-			BatchID:      "idem-batch",
-			TaskIDs:      []string{moved.TaskID},
-			Base:         "N/A",
-			TargetCommit: "N/A",
-			Requirements: map[string]string{"PMQA": "N/A: test", "Security": "N/A: repo policy"},
-		}},
+		Batches:        []board.ReviewPlanBatch{{BatchID: "idem-batch", TaskIDs: []string{moved.TaskID}, Base: "N/A", TargetCommit: "N/A", Requirements: map[string]string{"PMQA": "N/A: test", "Security": "N/A: repo policy"}}},
 	}
 	assertReplaySilent("ReviewPlan", func() error {
 		_, err := p.ReviewPlan(ctx, "idem-review-plan", plan, &proof)
@@ -410,32 +341,27 @@ func TestIdempotencyReplayEmitsZeroDuplicateEvents(t *testing.T) {
 	})
 
 	pol, err := p.Policy(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	assertReplaySilent("PutPolicy", func() error {
-		_, err := p.PutPolicy(ctx, "idem-policy", api.PolicyWrite{
-			ExpectedRevision: pol.Revision,
-			Values:           policyValues("main-develop"),
-			Submitter:        "alice",
-		})
+		_, err := p.PutPolicy(ctx, "idem-policy", api.PolicyWrite{ExpectedRevision: pol.Revision, Values: policyValues("main-develop"), Submitter: "alice"})
+
 		return err
 	})
 }
 
 func TestSilentWriteRoutesEmitZeroEvents(t *testing.T) {
+	t.Parallel()
 	var clock indexTestClock
 	clock.seconds.Store(time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC).Unix())
-	s, h := openTest(t, t.TempDir(), clock.now)
+	s, h := openTest(t, FastTempDir(t), clock.now)
 	defer func() { h.Close(); _ = s.Close() }()
 	c, err := client.New(h.URL, "host-silent")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	info, err := c.Register(t.Context(), "silent-proj", "https://example.invalid/silent.git")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	p := c.Project(info.ID)
 	ctx := t.Context()
 
@@ -451,26 +377,20 @@ func TestSilentWriteRoutesEmitZeroEvents(t *testing.T) {
 	}
 
 	card, err := p.NewTask(ctx, "s-new", api.NewTask{Type: "feature", Slug: "silent", Title: "Silent task"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	text := strings.ReplaceAll(card.Text, "<FILL_IN>", "filled")
 	text = strings.Replace(text, "- SIZE: small\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: small\n- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n", 1)
 	text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: PASS\n\nCARD_REVIEW: PASS\n", 1)
 	card, err = p.PutDocument(ctx, "s-fill", card.TaskID, api.Document{Path: "spec.md", Text: text, ExpectedRevision: card.Revision}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	card, err = p.Move(ctx, "s-todo", card.TaskID, api.Move{State: "todo", ExpectedRevision: &card.Revision}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	grant, err := p.Claim(ctx, "s-claim", card.TaskID, api.ClaimRequest{
-		BranchMode: "main-develop", ClientID: "host-silent", ExecutionID: "exec-silent", Owner: "codex",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
+	grant, err := p.Claim(ctx, "s-claim", card.TaskID, api.ClaimRequest{BranchMode: "main-develop", ClientID: "host-silent", ExecutionID: "exec-silent", Owner: "codex"})
+	testassert.NoErr(t, err)
+
 	proof := client.Claim{Token: grant.Token, Generation: grant.Claim.Generation}
 
 	assertZeroEvents("task renew", func() error {
@@ -479,9 +399,8 @@ func TestSilentWriteRoutesEmitZeroEvents(t *testing.T) {
 	})
 
 	obs := api.AgentObservation{Status: "alive", RuntimeState: "running", Reason: "ok", ObservedAt: clock.now()}
-	if _, err := p.ObserveAgent(ctx, "obs-1", card.TaskID, obs, proof); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(p.ObserveAgent(ctx, "obs-1", card.TaskID, obs, proof)))
+
 	assertZeroEvents("unchanged task observation", func() error {
 		_, err := p.ObserveAgent(ctx, "obs-2", card.TaskID, obs, proof)
 		return err
@@ -489,85 +408,55 @@ func TestSilentWriteRoutesEmitZeroEvents(t *testing.T) {
 
 	const groupID = "20261215-silent-group"
 	gCard, err := p.NewTask(ctx, "g-member-new", api.NewTask{Type: "feature", Slug: "g-member", Title: "Group member"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	gText := strings.Replace(gCard.Text, "- TASK_GROUP:\n", "- TASK_GROUP: "+groupID+"\n", 1)
 	gCard, err = p.PutDocument(ctx, "g-member-set", gCard.TaskID, api.Document{Path: "spec.md", Text: gText, ExpectedRevision: gCard.Revision}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	gGrant, err := p.ClaimGroup(ctx, "g-claim", groupID, api.GroupClaim{
-		ExecutionID: "coord-silent",
-		BranchMode:  "main-develop",
-		Request: board.CoordinatorClaim{
-			GroupID: groupID,
-			Owner:   "coordinator",
-			Token:   "coord-tok-silent",
-			Basis:   "silent-fixture",
-			Members: []string{gCard.TaskID},
-		},
-	}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
+	gGrant, err := p.ClaimGroup(ctx, "g-claim", groupID, api.GroupClaim{ExecutionID: "coord-silent", BranchMode: "main-develop", Request: board.CoordinatorClaim{GroupID: groupID, Owner: "coordinator", Token: "coord-tok-silent", Basis: "silent-fixture", Members: []string{gCard.TaskID}}}, nil)
+	testassert.NoErr(t, err)
+
 	gProof := client.Claim{Token: gGrant.Token, Generation: gGrant.Claim.Generation}
 	assertZeroEvents("group renew", func() error {
 		_, err := p.RenewGroup(ctx, groupID, gProof)
 		return err
 	})
-	if _, err := p.ObserveGroup(ctx, "g-obs-1", groupID, obs, gProof); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(p.ObserveGroup(ctx, "g-obs-1", groupID, obs, gProof)))
+
 	assertZeroEvents("unchanged group observation", func() error {
 		_, err := p.ObserveGroup(ctx, "g-obs-2", groupID, obs, gProof)
 		return err
 	})
 
-	hb := api.HostHeartbeat{
-		ClientID: "host-silent", Name: "silent-box", WorkerID: "worker-silent", Version: "v2.0.0-test",
-		Accepting: true, OrderProtocol: api.StartOrderProtocol,
-		Projects: []api.HostProject{{Project: info.Name}},
-	}
-	if _, err := c.Heartbeat(ctx, hb, 0); err != nil {
-		t.Fatal(err)
-	}
+	hb := api.HostHeartbeat{ClientID: "host-silent", Name: "silent-box", WorkerID: "worker-silent", Version: "v2.0.0-test", Accepting: true, OrderProtocol: api.StartOrderProtocol, Projects: []api.HostProject{{Project: info.Name}}}
+	testassert.NoErr(t, testassert.ErrOf(c.Heartbeat(ctx, hb, 0)))
+
 	assertZeroEvents("steady host heartbeat", func() error {
 		_, err := c.Heartbeat(ctx, hb, 0)
 		return err
 	})
 
 	assertZeroEvents("no-op rebind", func() error {
-		_, err := p.Rebind(ctx, "noop-rebind", api.ProjectBindingUpdate{
-			ExpectedRemote: "https://example.invalid/silent.git",
-			Remote:         "https://example.invalid/silent.git",
-		})
+		_, err := p.Rebind(ctx, "noop-rebind", api.ProjectBindingUpdate{ExpectedRemote: "https://example.invalid/silent.git", Remote: "https://example.invalid/silent.git"})
+
 		return err
 	})
 
 	assertZeroEvents("0-record residuals accept", func() error {
-		_, err := p.AcceptResidualProposals(ctx, "accept-empty", api.ResidualAuthorHuman, api.ResidualAcceptRequest{
-			RecordedBy: "alice",
-		})
+		_, err := p.AcceptResidualProposals(ctx, "accept-empty", api.ResidualAuthorHuman, api.ResidualAcceptRequest{RecordedBy: "alice"})
+
 		return err
 	})
 
 	repo := issue.Repository{Host: "github.com", Owner: "test", Name: "silent", URL: "https://github.com/test/silent"}
-	snap, err := issue.BuildImportSnapshot(issue.IssueSnapshot{
-		Repository: repo, Number: 9, Title: "Silent issue",
-		URL: "https://github.com/test/silent/issues/9", State: "open",
-		CreatedAt: clock.now(), UpdatedAt: clock.now(), FetchedAt: clock.now(),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	snap, err := issue.BuildImportSnapshot(issue.IssueSnapshot{Repository: repo, Number: 9, Title: "Silent issue", URL: "https://github.com/test/silent/issues/9", State: "open", CreatedAt: clock.now(), UpdatedAt: clock.now(), FetchedAt: clock.now()})
+	testassert.NoErr(t, err)
+
 	enc, err := issue.MarshalImportSnapshot(snap)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := p.ImportIssue(ctx, "iss-1", api.IssueImport{Snapshot: enc, Language: "en"}); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, testassert.ErrOf(p.ImportIssue(ctx, "iss-1", api.IssueImport{Snapshot: enc, Language: "en"})))
+
 	assertZeroEvents("reused issue import", func() error {
 		_, err := p.ImportIssue(ctx, "iss-2", api.IssueImport{Snapshot: enc, Language: "en"})
 		return err
@@ -595,9 +484,10 @@ func TestSilentWriteRoutesEmitZeroEvents(t *testing.T) {
 }
 
 func TestEventProvenanceHopCircuitBreakerAndActorAttribution(t *testing.T) {
+	t.Parallel()
 	const attributedCaller = "verified-alice"
 	s, err := Open(Options{
-		DataDir: t.TempDir(),
+		DataDir: FastTempDir(t),
 		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Hooks: Hooks{
 			Attribution: func(context.Context) (string, bool) {
@@ -605,111 +495,81 @@ func TestEventProvenanceHopCircuitBreakerAndActorAttribution(t *testing.T) {
 			},
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	h := httptest.NewServer(s.Handler())
 	defer func() { h.Close(); _ = s.Close() }()
 
 	post := func(path string, body string, headers map[string]string) (*http.Response, []byte) {
 		t.Helper()
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, h.URL+path, strings.NewReader(body))
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set(api.HeaderProtocol, "11")
 		for k, v := range headers {
 			req.Header.Set(k, v)
 		}
 		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		raw, err := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		return resp, raw
 	}
 
 	resp, raw := post("/api/v1/projects", `{"name":"prov-proj"}`, nil)
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("register = %d %s", resp.StatusCode, raw)
-	}
+	testassert.Eq(t, resp.StatusCode, http.StatusCreated, "register = %d %s", resp.StatusCode, raw)
+
 	var proj api.Project
-	if err := json.Unmarshal(raw, &proj); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, json.Unmarshal(raw, &proj))
+
 	tasksPath := "/api/v1/projects/" + proj.ID + "/tasks"
 
 	for _, badSource := range []string{"bad source!", "../escape", "has/slash"} {
-		r, b := post(tasksPath, `{"type":"feature","slug":"bad-src","title":"Bad"}`, map[string]string{
-			api.HeaderEventSource: badSource,
-		})
+		r, b := post(tasksPath, `{"type":"feature","slug":"bad-src","title":"Bad"}`, map[string]string{api.HeaderEventSource: badSource})
+
 		var apiErr api.Error
-		if r.StatusCode != http.StatusBadRequest || json.Unmarshal(b, &apiErr) != nil || apiErr.Code != api.CodeInvalidRequest {
-			t.Fatalf("source %q = %d %s, want 400 invalid_request", badSource, r.StatusCode, b)
-		}
+		testassert.False(t, r.StatusCode != http.StatusBadRequest || json.Unmarshal(b, &apiErr) != nil || apiErr.Code != api.CodeInvalidRequest, "source %q = %d %s, want 400 invalid_request", badSource, r.StatusCode, b)
 	}
 
 	for _, badHop := range []string{"-1", "01", "abc", "+2"} {
-		r, b := post(tasksPath, `{"type":"feature","slug":"bad-hop","title":"Bad"}`, map[string]string{
-			api.HeaderEventHop: badHop,
-		})
+		r, b := post(tasksPath, `{"type":"feature","slug":"bad-hop","title":"Bad"}`, map[string]string{api.HeaderEventHop: badHop})
+
 		var apiErr api.Error
-		if r.StatusCode != http.StatusBadRequest || json.Unmarshal(b, &apiErr) != nil || apiErr.Code != api.CodeInvalidRequest {
-			t.Fatalf("hop %q = %d %s, want 400 invalid_request", badHop, r.StatusCode, b)
-		}
+		testassert.False(t, r.StatusCode != http.StatusBadRequest || json.Unmarshal(b, &apiErr) != nil || apiErr.Code != api.CodeInvalidRequest, "hop %q = %d %s, want 400 invalid_request", badHop, r.StatusCode, b)
 	}
 
 	seqBefore := countEventRows(t, s)
-	r17, b17 := post(tasksPath, `{"type":"feature","slug":"hop17","title":"Hop 17"}`, map[string]string{
-		api.HeaderEventSource: "webhook-loop",
-		api.HeaderEventHop:    "17",
-	})
+	r17, b17 := post(tasksPath, `{"type":"feature","slug":"hop17","title":"Hop 17"}`, map[string]string{api.HeaderEventSource: "webhook-loop", api.HeaderEventHop: "17"})
+
 	var hopErr api.Error
-	if r17.StatusCode != http.StatusBadRequest || json.Unmarshal(b17, &hopErr) != nil || hopErr.Code != api.CodeEventHopLimit {
-		t.Fatalf("hop=17 = %d %s, want 400 %s", r17.StatusCode, b17, api.CodeEventHopLimit)
-	}
-	if countEventRows(t, s) != seqBefore {
-		t.Fatal("hop=17 mutated events.sqlite")
-	}
+	testassert.False(t, r17.StatusCode != http.StatusBadRequest || json.Unmarshal(b17, &hopErr) != nil || hopErr.Code != api.CodeEventHopLimit, "hop=17 = %d %s, want 400 %s", r17.StatusCode, b17, api.CodeEventHopLimit)
+	testassert.Eq(t, countEventRows(t, s), seqBefore, "hop=17 mutated events.sqlite")
 
 	cursor := mustHeadCursor(t, s.events)
-	r16, b16 := post(tasksPath, `{"type":"feature","slug":"hop16","title":"Hop 16","submitter":"spoofed-bob"}`, map[string]string{
-		api.HeaderIdempotencyKey: "hop16-create-key",
-		api.HeaderEventSource:    "automation-bot",
-		api.HeaderEventHop:       "16",
-	})
-	if r16.StatusCode != http.StatusCreated {
-		t.Fatalf("hop=16 = %d %s, want 201", r16.StatusCode, b16)
-	}
+	r16, b16 := post(tasksPath, `{"type":"feature","slug":"hop16","title":"Hop 16","submitter":"spoofed-bob"}`, map[string]string{api.HeaderIdempotencyKey: "hop16-create-key", api.HeaderEventSource: "automation-bot", api.HeaderEventHop: "16"})
+	testassert.Eq(t, r16.StatusCode, http.StatusCreated, "hop=16 = %d %s, want 201", r16.StatusCode, b16)
+
 	var created api.Task
-	if err := json.Unmarshal(b16, &created); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, json.Unmarshal(b16, &created))
+
 	page := mustReadEvents(t, s.events, proj.ID, cursor, 0)
-	if len(page.Events) != 1 {
-		t.Fatalf("expected 1 event for hop=16, got %+v", page.Events)
-	}
+	testassert.Eq(t, len(page.Events), 1, "expected 1 event for hop=16, got %+v", page.Events)
+
 	ev := page.Events[0]
-	if ev.Source != "automation-bot" || ev.Hop != 16 || ev.Actor != attributedCaller {
-		t.Fatalf("provenance/actor mismatch: source=%q hop=%d actor=%q (want automation-bot/16/%s)", ev.Source, ev.Hop, ev.Actor, attributedCaller)
-	}
+	testassert.False(t, ev.Source != "automation-bot" || ev.Hop != 16 || ev.Actor != attributedCaller, "provenance/actor mismatch: source=%q hop=%d actor=%q (want automation-bot/16/%s)", ev.Source, ev.Hop, ev.Actor, attributedCaller)
 
 	cursor = mustHeadCursor(t, s.events)
 	decResp, decBody := post("/api/v1/projects/"+proj.ID+"/tasks/"+created.TaskID+"/decisions/human",
 		`{"question":"Approve?","options":[{"key":"A","label":"Yes"},{"key":"B","label":"No"}],"answer":"A","recorded_by":"spoofed-charlie","channel":"cli"}`,
 		map[string]string{api.HeaderIdempotencyKey: "hop16-decision-key"})
-	if decResp.StatusCode != http.StatusCreated {
-		t.Fatalf("decision = %d %s", decResp.StatusCode, decBody)
-	}
+	testassert.Eq(t, decResp.StatusCode, http.StatusCreated, "decision = %d %s", decResp.StatusCode, decBody)
+
 	decPage := mustReadEvents(t, s.events, proj.ID, cursor, 0)
-	if len(decPage.Events) != 1 || decPage.Events[0].Actor != attributedCaller {
-		t.Fatalf("decision actor was spoofed: %+v", decPage.Events)
-	}
+	testassert.False(t, len(decPage.Events) != 1 || decPage.Events[0].Actor != attributedCaller, "decision actor was spoofed: %+v", decPage.Events)
 
 	highHop := map[string]string{api.HeaderEventHop: "99"}
 	for _, tc := range []struct {
@@ -726,101 +586,72 @@ func TestEventProvenanceHopCircuitBreakerAndActorAttribution(t *testing.T) {
 	} {
 		resp, body := post(tc.path, tc.body, tc.headers)
 		var apiErr api.Error
-		if json.Unmarshal(body, &apiErr) == nil && apiErr.Code == api.CodeEventHopLimit {
-			t.Fatalf("non-mutating/admin route %s was wrongly gated by hop limit: %d %s", tc.name, resp.StatusCode, body)
-		}
+		testassert.False(t, json.Unmarshal(body, &apiErr) == nil && apiErr.Code == api.CodeEventHopLimit, "non-mutating/admin route %s was wrongly gated by hop limit: %d %s", tc.name, resp.StatusCode, body)
 	}
 }
 
 func TestLargeGroupReviewEventTruncatesMemberIDsAt64(t *testing.T) {
+	t.Parallel()
 	ids := make([]string, 70)
 	for i := range 70 {
 		ids[i] = fmt.Sprintf("20261215-member-%03d-task", 70-i)
 	}
 	info := api.Project{ID: "p-large", Name: "large"}
 	ev, err := newReviewPlanUpdatedEvent(info, "plan", "plan-70", "batch-70", true, "20261215-big-group", ids, 0, defaultAPIOrigin, "coordinator", time.Now().UTC())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if ev.Kind != api.EventTaskChanged || ev.Type != api.EventTypeReviewPlanUpdated || ev.GroupID != "20261215-big-group" || ev.TaskID != "" {
-		t.Fatalf("unexpected envelope: %+v", ev)
-	}
-	if len(ev.Data) > api.MaxEventDataBytes {
-		t.Fatalf("event data size %d exceeds %d", len(ev.Data), api.MaxEventDataBytes)
-	}
+	testassert.NoErr(t, err)
+	testassert.False(t, ev.Kind != api.EventTaskChanged || ev.Type != api.EventTypeReviewPlanUpdated || ev.GroupID != "20261215-big-group" || ev.TaskID != "", "unexpected envelope: %+v", ev)
+	testassert.False(t, len(ev.Data) > api.MaxEventDataBytes, "event data size %d exceeds %d", len(ev.Data), api.MaxEventDataBytes)
+
 	var payload struct {
 		MemberCount        int      `json:"member_count"`
 		MemberIDs          []string `json:"member_ids"`
 		MemberIDsTruncated bool     `json:"member_ids_truncated"`
 	}
-	if err := json.Unmarshal(ev.Data, &payload); err != nil {
-		t.Fatal(err)
-	}
-	if payload.MemberCount != 70 || len(payload.MemberIDs) != api.MaxEventMemberIDs || !payload.MemberIDsTruncated {
-		t.Fatalf("unexpected group aggregation payload: %+v", payload)
-	}
-	if !slices.IsSorted(payload.MemberIDs) || payload.MemberIDs[0] != "20261215-member-001-task" || payload.MemberIDs[63] != "20261215-member-064-task" {
-		t.Fatalf("member_ids not sorted/truncated properly: first=%q last=%q", payload.MemberIDs[0], payload.MemberIDs[len(payload.MemberIDs)-1])
-	}
+	testassert.NoErr(t, json.Unmarshal(ev.Data, &payload))
+	testassert.False(t, payload.MemberCount != 70 || len(payload.MemberIDs) != api.MaxEventMemberIDs || !payload.MemberIDsTruncated, "unexpected group aggregation payload: %+v", payload)
+	testassert.False(t, !slices.IsSorted(payload.MemberIDs) || payload.MemberIDs[0] != "20261215-member-001-task" || payload.MemberIDs[63] != "20261215-member-064-task", "member_ids not sorted/truncated properly: first=%q last=%q", payload.MemberIDs[0], payload.MemberIDs[len(payload.MemberIDs)-1])
 }
 
 func TestHostOnlineOfflineTransitionsAndLateFirstBindingEvent(t *testing.T) {
+	t.Parallel()
 	var clock indexTestClock
 	clock.seconds.Store(time.Date(2026, 12, 15, 15, 0, 0, 0, time.UTC).Unix())
-	s, h := openTest(t, t.TempDir(), clock.now)
+	s, h := openTest(t, FastTempDir(t), clock.now)
 	defer func() { h.Close(); _ = s.Close() }()
 	c, err := client.New(h.URL, "host-life")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	ctx := t.Context()
 
 	cursor := mustHeadCursor(t, s.events)
 	info, err := c.Register(ctx, "late-bind", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	page := mustReadEvents(t, s.events, info.ID, cursor, 0)
-	if len(page.Events) != 1 || page.Events[0].Type != api.EventTypeProjectRegistered {
-		t.Fatalf("register events = %+v, want 1 project.registered", page.Events)
-	}
+	testassert.False(t, len(page.Events) != 1 || page.Events[0].Type != api.EventTypeProjectRegistered, "register events = %+v, want 1 project.registered", page.Events)
 
 	cursor = mustHeadCursor(t, s.events)
 	bound, err := c.Register(ctx, "late-bind", "https://example.invalid/late-bind.git")
-	if err != nil || bound.Remote != "https://example.invalid/late-bind.git" {
-		t.Fatalf("late first bind: %+v %v", bound, err)
-	}
+	testassert.False(t, err != nil || bound.Remote != "https://example.invalid/late-bind.git", "late first bind: %+v %v", bound, err)
+
 	page = mustReadEvents(t, s.events, info.ID, cursor, 0)
-	if len(page.Events) != 1 || page.Events[0].Type != api.EventTypeProjectRebound {
-		t.Fatalf("late first-binding events = %+v, want 1 project.rebound", page.Events)
-	}
+	testassert.False(t, len(page.Events) != 1 || page.Events[0].Type != api.EventTypeProjectRebound, "late first-binding events = %+v, want 1 project.rebound", page.Events)
+
 	var bindData map[string]any
-	if err := json.Unmarshal(page.Events[0].Data, &bindData); err != nil {
-		t.Fatal(err)
-	}
-	if bindData["prev_remote"] != "" || bindData["remote"] != "https://example.invalid/late-bind.git" || bindData["prev_kind"] != "none" || bindData["kind"] != "origin" {
-		t.Fatalf("unexpected late first-binding data: %v", bindData)
-	}
+	testassert.NoErr(t, json.Unmarshal(page.Events[0].Data, &bindData))
+	testassert.False(t, bindData["prev_remote"] != "" || bindData["remote"] != "https://example.invalid/late-bind.git" || bindData["prev_kind"] != "none" || bindData["kind"] != "origin", "unexpected late first-binding data: %v", bindData)
 
 	cursor = mustHeadCursor(t, s.events)
-	hb := api.HostHeartbeat{
-		ClientID: "host-life", Name: "life-box", WorkerID: "worker-life", Version: "v2.0.0-test",
-		Accepting: true, OrderProtocol: api.StartOrderProtocol,
-		Projects: []api.HostProject{{Project: info.Name}},
-	}
-	if _, err := c.Heartbeat(ctx, hb, 0); err != nil {
-		t.Fatal(err)
-	}
+	hb := api.HostHeartbeat{ClientID: "host-life", Name: "life-box", WorkerID: "worker-life", Version: "v2.0.0-test", Accepting: true, OrderProtocol: api.StartOrderProtocol, Projects: []api.HostProject{{Project: info.Name}}}
+	testassert.NoErr(t, testassert.ErrOf(c.Heartbeat(ctx, hb, 0)))
+
 	onlinePage, err := s.events.store.ReadPage(ctx, eventstore.ReadPageRequest{Cursor: cursor})
-	if err != nil || len(onlinePage.Events) != 1 || onlinePage.Events[0].Type != api.EventTypeHostOnline || onlinePage.Events[0].SubjectID != "host-life" {
-		t.Fatalf("host online events = %+v, err=%v", onlinePage, err)
-	}
+	testassert.False(t, err != nil || len(onlinePage.Events) != 1 || onlinePage.Events[0].Type != api.EventTypeHostOnline || onlinePage.Events[0].SubjectID != "host-life", "host online events = %+v, err=%v", onlinePage, err)
 
 	cursor = onlinePage.Cursor
 	clock.seconds.Add(5)
-	if _, err := c.Heartbeat(ctx, hb, 0); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(c.Heartbeat(ctx, hb, 0)))
+
 	if steady, err := s.events.store.ReadPage(ctx, eventstore.ReadPageRequest{Cursor: cursor}); err != nil || len(steady.Events) != 0 {
 		t.Fatalf("steady heartbeat emitted events: %+v, err=%v", steady, err)
 	}
@@ -828,9 +659,8 @@ func TestHostOnlineOfflineTransitionsAndLateFirstBindingEvent(t *testing.T) {
 	clock.seconds.Add(int64(api.HostOnlineWindow/time.Second) + 10)
 	s.sweepStartOrders()
 	offlinePage, err := s.events.store.ReadPage(ctx, eventstore.ReadPageRequest{Cursor: cursor})
-	if err != nil || len(offlinePage.Events) != 1 || offlinePage.Events[0].Type != api.EventTypeHostOffline || offlinePage.Events[0].Source != "server" {
-		t.Fatalf("host offline events = %+v, err=%v", offlinePage, err)
-	}
+	testassert.False(t, err != nil || len(offlinePage.Events) != 1 || offlinePage.Events[0].Type != api.EventTypeHostOffline || offlinePage.Events[0].Source != "server", "host offline events = %+v, err=%v", offlinePage, err)
+
 	var offData map[string]string
 	if err := json.Unmarshal(offlinePage.Events[0].Data, &offData); err != nil || offData["reason"] != "expired" {
 		t.Fatalf("host offline data = %s (err=%v), want reason=expired", offlinePage.Events[0].Data, err)
@@ -841,22 +671,18 @@ func TestHostOnlineOfflineTransitionsAndLateFirstBindingEvent(t *testing.T) {
 	if again, err := s.events.store.ReadPage(ctx, eventstore.ReadPageRequest{Cursor: cursor}); err != nil || len(again.Events) != 0 {
 		t.Fatalf("repeated offline sweep emitted duplicate events: %+v, err=%v", again, err)
 	}
+	testassert.NoErr(t, testassert.ErrOf(c.Heartbeat(ctx, hb, 0)))
 
-	if _, err := c.Heartbeat(ctx, hb, 0); err != nil {
-		t.Fatal(err)
-	}
 	backPage, err := s.events.store.ReadPage(ctx, eventstore.ReadPageRequest{Cursor: cursor})
-	if err != nil || len(backPage.Events) != 1 || backPage.Events[0].Type != api.EventTypeHostOnline {
-		t.Fatalf("returning host online events = %+v, err=%v", backPage, err)
-	}
+	testassert.False(t, err != nil || len(backPage.Events) != 1 || backPage.Events[0].Type != api.EventTypeHostOnline, "returning host online events = %+v, err=%v", backPage, err)
 }
 
 func TestEventStoreFailFastAndServerCloseSubscriberRace(t *testing.T) {
+	t.Parallel()
 	t.Run("corrupt sqlite fails fast on Open", func(t *testing.T) {
-		dir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(dir, "events.sqlite"), []byte("not-a-valid-sqlite-database"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		dir := FastTempDir(t)
+		testassert.NoErr(t, os.WriteFile(filepath.Join(dir, "events.sqlite"), []byte("not-a-valid-sqlite-database"), 0o600))
+
 		if s, err := Open(Options{DataDir: dir, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}); err == nil {
 			_ = s.Close()
 			t.Fatal("Open succeeded on corrupt events.sqlite")
@@ -864,25 +690,20 @@ func TestEventStoreFailFastAndServerCloseSubscriberRace(t *testing.T) {
 	})
 
 	t.Run("unsupported higher schema version fails fast on Open", func(t *testing.T) {
-		dir := t.TempDir()
+		dir := FastTempDir(t)
 		s, err := Open(Options{DataDir: dir, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := s.Close(); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+		testassert.NoErr(t, s.Close())
+
 		db, err := sql.Open("sqlite", filepath.Join(dir, "events.sqlite"))
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		if _, err := db.Exec("UPDATE event_meta SET schema_version = 99 WHERE id = 1"); err != nil {
 			_ = db.Close()
 			t.Fatal(err)
 		}
-		if err := db.Close(); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, db.Close())
+
 		if s2, err := Open(Options{DataDir: dir, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}); err == nil {
 			_ = s2.Close()
 			t.Fatal("Open succeeded on unsupported higher schema version")
@@ -890,16 +711,14 @@ func TestEventStoreFailFastAndServerCloseSubscriberRace(t *testing.T) {
 	})
 
 	t.Run("concurrent subscribe cancel publish and Server.Close under race", func(t *testing.T) {
-		s, h := openTest(t, t.TempDir(), nil)
+		s, h := openTest(t, FastTempDir(t), nil)
 		defer h.Close()
 		c, err := client.New(h.URL, "host-race")
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		info, err := c.Register(t.Context(), "race-proj", "")
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		cursor := mustHeadCursor(t, s.events)
 
 		const subCount = 16
@@ -912,9 +731,8 @@ func TestEventStoreFailFastAndServerCloseSubscriberRace(t *testing.T) {
 			ch, err := Subscribe(subCtx, s, info.ID, cursor, func(ev api.Event, cur string, reset bool) testNotification {
 				return testNotification{Event: ev, Cursor: cur, Reset: reset}
 			})
-			if err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, err)
+
 			channels[i] = ch
 			wg.Go(func() {
 				for range ch {
@@ -926,14 +744,7 @@ func TestEventStoreFailFastAndServerCloseSubscriberRace(t *testing.T) {
 		for i := range 8 {
 			idx := i
 			writers.Go(func() {
-				_, _ = s.events.appendBatch(context.Background(), []eventstore.Record{{
-					OutboxID: fmt.Sprintf("race-write-%d", idx),
-					Event: api.Event{
-						Kind:      api.EventTaskChanged,
-						Type:      api.EventTypeTaskDocumentUpdated,
-						ProjectID: info.ID,
-					},
-				}})
+				_, _ = s.events.appendBatch(context.Background(), []eventstore.Record{{OutboxID: fmt.Sprintf("race-write-%d", idx), Event: api.Event{Kind: api.EventTaskChanged, Type: api.EventTypeTaskDocumentUpdated, ProjectID: info.ID}}})
 			})
 		}
 		for i := range subCount / 2 {
@@ -947,9 +758,8 @@ func TestEventStoreFailFastAndServerCloseSubscriberRace(t *testing.T) {
 			cancels[i]()
 		}
 		writers.Wait()
-		if err := <-closeDone; err != nil {
-			t.Fatalf("Server.Close returned error: %v", err)
-		}
+		testassert.NoErr(t, <-closeDone, "Server.Close returned error")
+
 		wg.Wait()
 	})
 }

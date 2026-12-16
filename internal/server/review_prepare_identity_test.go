@@ -11,6 +11,7 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 type preparedIdentity struct {
@@ -26,9 +27,8 @@ func newPrepareIdentity(t *testing.T, version string) preparedIdentity {
 	p := f.project("host-a")
 	task := todoTask(t, p, "identity-version")
 	grant, err := claim(t, p, task.TaskID, "host-a")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	secret := strings.Repeat("a", 64)
 	proof := client.Claim{Token: grant.Token, Generation: grant.Claim.Generation, ReviewWriter: secret}
 	request := api.ReviewPrepare{
@@ -45,13 +45,13 @@ func prepareWithVersion(t *testing.T, version string) preparedIdentity {
 	t.Helper()
 	s := newPrepareIdentity(t, version)
 	prepared, err := s.retry(t, "prepare", s.request, s.proof)
-	if err != nil || !prepared.Fresh {
-		t.Fatalf("first prepare: %+v %v", prepared, err)
-	}
+	testassert.False(t, err != nil || !prepared.Fresh, "first prepare: %+v %v", prepared, err)
+
 	return s
 }
 
 func TestPrepareRetryConcurrentSameKey(t *testing.T) {
+	t.Parallel()
 	s := newPrepareIdentity(t, "test")
 	type result struct {
 		prepared board.ReviewPreparation
@@ -71,16 +71,13 @@ func TestPrepareRetryConcurrentSameKey(t *testing.T) {
 	fresh := 0
 	for range attempts {
 		r := <-results
-		if r.err != nil || r.prepared.Run.RunID != s.request.Input.RunID {
-			t.Errorf("concurrent prepare: %+v %v", r.prepared, r.err)
-		}
+		testassert.CheckFalse(t, r.err != nil || r.prepared.Run.RunID != s.request.Input.RunID, "concurrent prepare: %+v %v", r.prepared, r.err)
+
 		if r.prepared.Fresh {
 			fresh++
 		}
 	}
-	if fresh != 1 {
-		t.Fatalf("fresh authorizations = %d, want one", fresh)
-	}
+	testassert.Eq(t, fresh, 1, "fresh authorizations = %d, want one", fresh)
 }
 
 func (s preparedIdentity) retry(t *testing.T, key string, request api.ReviewPrepare, proof client.Claim) (board.ReviewPreparation, error) {
@@ -96,10 +93,8 @@ func (s preparedIdentity) retry(t *testing.T, key string, request api.ReviewPrep
 func (s preparedIdentity) records(t *testing.T) (run, writer []byte) {
 	t.Helper()
 	root, err := s.f.srv.BoardRoot(s.p.ID())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := board.WithReadOnlySnapshot(root, func(r *board.ReadTx) error {
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, board.WithReadOnlySnapshot(root, func(r *board.ReadTx) error {
 		var ok bool
 		var e error
 		run, ok, e = r.ReadGroupDocument("00000000-review-archive-group", "runs/identity-run/run.json")
@@ -111,29 +106,25 @@ func (s preparedIdentity) records(t *testing.T) (run, writer []byte) {
 			t.Fatalf("record review-writers/identity-run.json not found: ok=%v err=%v", ok, e)
 		}
 		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
+
 	return run, writer
 }
 
 func TestPrepareRetryIgnoresRequestVersion(t *testing.T) {
+	t.Parallel()
 	s := prepareWithVersion(t, "v-a")
 	runBefore, writerBefore := s.records(t)
 
 	again := s.request
 	again.Version = "v-b"
 	prepared, err := s.retry(t, "retry-b", again, s.proof)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if prepared.Fresh || prepared.Run.KanderVersion != "v-a" {
-		t.Fatalf("retry from another version: %+v", prepared)
-	}
+	testassert.NoErr(t, err)
+	testassert.False(t, prepared.Fresh || prepared.Run.KanderVersion != "v-a", "retry from another version: %+v", prepared)
+
 	runAfter, writerAfter := s.records(t)
-	if string(runBefore) != string(runAfter) || string(writerBefore) != string(writerAfter) {
-		t.Fatal("a retry from another version rewrote the run or its writer record")
-	}
+	testassert.False(t, string(runBefore) != string(runAfter) || string(writerBefore) != string(writerAfter), "a retry from another version rewrote the run or its writer record")
+
 	var run board.ReviewRun
 	if err := json.Unmarshal(runAfter, &run); err != nil || run.KanderVersion != "v-a" {
 		t.Fatalf("recorded version changed: %+v %v", run, err)
@@ -141,6 +132,7 @@ func TestPrepareRetryIgnoresRequestVersion(t *testing.T) {
 }
 
 func TestPrepareRetryStillRejectsChangedInput(t *testing.T) {
+	t.Parallel()
 	cases := map[string]func(*api.ReviewPrepare){
 		"originals": func(r *api.ReviewPrepare) {
 			r.Originals = map[string][]byte{"task-context.md": []byte("changed intent"), "review-context.md": []byte("context")}
@@ -166,14 +158,13 @@ func TestPrepareRetryStillRejectsChangedInput(t *testing.T) {
 			_, err := s.retry(t, "changed-"+name, request, s.proof)
 			expectCode(t, err, api.CodeIdempotencyMismatch)
 			runAfter, writerAfter := s.records(t)
-			if string(runBefore) != string(runAfter) || string(writerBefore) != string(writerAfter) {
-				t.Fatal("a rejected retry rewrote the run or its writer record")
-			}
+			testassert.False(t, string(runBefore) != string(runAfter) || string(writerBefore) != string(writerAfter), "a rejected retry rewrote the run or its writer record")
 		})
 	}
 }
 
 func TestPrepareRetryKeepsWriterBinding(t *testing.T) {
+	t.Parallel()
 	s := prepareWithVersion(t, "v-a")
 
 	mismatched := s.request
@@ -181,9 +172,7 @@ func TestPrepareRetryKeepsWriterBinding(t *testing.T) {
 	mismatched.WriterHash = board.ReviewDigest([]byte(strings.Repeat("b", 64)))
 	prepared, err := s.retry(t, "hash-mismatch", mismatched, s.proof)
 	expectCode(t, err, api.CodeInvalidRequest)
-	if prepared.Run.RunID != "" {
-		t.Fatalf("a mismatched writer hash returned the run: %+v", prepared)
-	}
+	testassert.Eq(t, prepared.Run.RunID, "", "a mismatched writer hash returned the run: %+v", prepared)
 
 	foreign := s.proof
 	foreign.ReviewWriter = strings.Repeat("b", 64)
@@ -192,12 +181,11 @@ func TestPrepareRetryKeepsWriterBinding(t *testing.T) {
 	other.WriterHash = board.ReviewDigest([]byte(foreign.ReviewWriter))
 	prepared, err = s.retry(t, "foreign-secret", other, foreign)
 	expectCode(t, err, api.CodeHeldByOther)
-	if prepared.Run.RunID != "" {
-		t.Fatalf("a foreign writer secret returned the run: %+v", prepared)
-	}
+	testassert.Eq(t, prepared.Run.RunID, "", "a foreign writer secret returned the run: %+v", prepared)
 }
 
 func TestPrepareRetryAcceptsDigestWrittenByOlderBinary(t *testing.T) {
+	t.Parallel()
 	const older = "v2.0.0-dev+a658b2c"
 	s := prepareWithVersion(t, older)
 	_, writerRecord := s.records(t)
@@ -205,9 +193,8 @@ func TestPrepareRetryAcceptsDigestWrittenByOlderBinary(t *testing.T) {
 	legacy := s.request
 	legacy.Input.CWD = "project:" + s.p.ID()
 	data, err := json.Marshal(legacy)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	sum := sha256.Sum256(append([]byte("review-prepare\n"), data...))
 	var writer struct {
 		PrepareDigest string `json:"prepare_digest"`
@@ -219,30 +206,27 @@ func TestPrepareRetryAcceptsDigestWrittenByOlderBinary(t *testing.T) {
 	again := s.request
 	again.Version = "v2.0.0-dev+07e79ad"
 	prepared, err := s.retry(t, "retry-newer", again, s.proof)
-	if err != nil || prepared.Fresh {
-		t.Fatalf("retry of a run an older binary prepared: %+v %v", prepared, err)
-	}
+	testassert.False(t, err != nil || prepared.Fresh, "retry of a run an older binary prepared: %+v %v", prepared, err)
 }
 
 func TestPrepareRetryRevalidatesBoard(t *testing.T) {
-	for _, test := range []struct{ name, reason string }{
-		{"missing-batch", "missing batch"}, {"requirements", "requirements conflict"}, {"card", "report_language"},
-	} {
+	t.Parallel()
+	for _, test := range []struct {
+		name, reason string
+	}{{"missing-batch", "missing batch"}, {"requirements", "requirements conflict"}, {"card", "report_language"}} {
 		t.Run(test.name, func(t *testing.T) {
 			s := prepareWithVersion(t, "test")
 			before, writer := s.records(t)
 			root, err := s.f.srv.BoardRoot(s.p.ID())
-			if err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, err)
+
 			taskID := s.request.Input.TaskIDs[0]
 			batchDoc := "batches/" + s.request.Input.BatchID + ".json"
 			var savedSpec string
 			var savedBatch []byte
 			store, err := board.OpenStore(root)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, err)
+
 			if err := store.Write(t.Context(), func(tx *board.Tx) error {
 				switch test.name {
 				case "card":
@@ -293,13 +277,11 @@ func TestPrepareRetryRevalidatesBoard(t *testing.T) {
 				}
 			}
 			after, writerAfter := s.records(t)
-			if string(before) != string(after) || string(writer) != string(writerAfter) {
-				t.Fatal("refusal changed prepared records")
-			}
+			testassert.False(t, string(before) != string(after) || string(writer) != string(writerAfter), "refusal changed prepared records")
+
 			store, err = board.OpenStore(root)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, err)
+
 			if err := store.Write(t.Context(), func(tx *board.Tx) error {
 				if test.name == "card" {
 					return tx.PutDocumentNoBump(taskID, "spec.md", []byte(savedSpec))

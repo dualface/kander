@@ -21,6 +21,7 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 type reopenLog struct {
@@ -43,9 +44,8 @@ func (l *reopenLog) records(t *testing.T) []map[string]any {
 			continue
 		}
 		var r map[string]any
-		if err := json.Unmarshal([]byte(line), &r); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, json.Unmarshal([]byte(line), &r))
+
 		records = append(records, r)
 	}
 	return records
@@ -62,13 +62,12 @@ type reopenFixture struct {
 
 func newReopenFixture(t *testing.T, conflict bool) *reopenFixture {
 	t.Helper()
-	f := &reopenFixture{data: t.TempDir(), clock: &gcClock{}, log: &reopenLog{}}
+	f := &reopenFixture{data: FastTempDir(t), clock: &gcClock{}, log: &reopenLog{}}
 	f.clock.at.Store(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC).UnixNano())
 	f.options = Options{DataDir: f.data, Now: f.clock.now, Logger: slog.New(slog.NewJSONHandler(f.log, &slog.HandlerOptions{Level: slog.LevelDebug}))}
 	s, err := Open(f.options)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	h := httptest.NewServer(s.Handler())
 	defer h.Close()
 	defer s.Close()
@@ -76,9 +75,8 @@ func newReopenFixture(t *testing.T, conflict bool) *reopenFixture {
 	c.Retries = 0
 	for _, name := range []string{"alpha", "beta"} {
 		info, err := c.Register(t.Context(), name, "https://example.com/"+name+".git")
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		task := gcTodoTask(t, c.Project(info.ID), name, "")
 		if name == "alpha" {
 			f.alpha = info
@@ -91,17 +89,13 @@ func newReopenFixture(t *testing.T, conflict bool) *reopenFixture {
 	s.bindingRevisions[f.alpha.ID] = 7
 	err = s.writeRegistry()
 	s.mu.Unlock()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, s.Close())
+
 	if conflict {
 		f.conflict = filepath.Join(projectRoot(f.data, "alpha"), "open-conflict.flag")
-		if err := os.WriteFile(f.conflict, []byte("conflict"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, os.WriteFile(f.conflict, []byte("conflict"), 0o600))
+
 		f.options.openFault = func(p *project) error {
 			if p.info.Name != "alpha" {
 				return nil
@@ -126,16 +120,13 @@ func waitReopen(t *testing.T, done <-chan struct{}) {
 func assertUnopened(t *testing.T, err error) {
 	t.Helper()
 	var e *api.Error
-	if !errors.As(err, &e) || e.Code != api.CodeNotReady || !strings.Contains(e.Message, "alpha") || strings.Contains(e.Message, "transaction_conflict") || strings.Contains(e.Message, "/projects/") || e.BoardCode != "" {
-		t.Fatalf("unopened project answer: %v", err)
-	}
+	testassert.False(t, !errors.As(err, &e) || e.Code != api.CodeNotReady || !strings.Contains(e.Message, "alpha") || strings.Contains(e.Message, "transaction_conflict") || strings.Contains(e.Message, "/projects/") || e.BoardCode != "", "unopened project answer: %v", err)
 }
 func (f *reopenFixture) registry(t *testing.T) registry {
 	t.Helper()
 	var reg registry
-	if _, err := readJSON(f.data, "projects.json", &reg); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(readJSON(f.data, "projects.json", &reg)))
+
 	return reg
 }
 func registeredAlpha(t *testing.T, reg registry) api.Project {
@@ -150,6 +141,7 @@ func registeredAlpha(t *testing.T, reg registry) api.Project {
 }
 
 func TestProjectOpenIsolation(t *testing.T) {
+	t.Parallel()
 	f := newReopenFixture(t, true)
 	first, third, releaseFirst, releaseThird := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
 	defer close(releaseThird)
@@ -176,34 +168,28 @@ func TestProjectOpenIsolation(t *testing.T) {
 	regBefore := f.registry(t)
 	close(releaseFirst)
 	waitReopen(t, third)
-	if !maps.Equal(before, dataFiles(t, projectRoot(f.data, "alpha"))) {
-		t.Fatal("failed open retries modified alpha's tree")
-	}
+	testassert.True(t, maps.Equal(before, dataFiles(t, projectRoot(f.data, "alpha"))), "failed open retries modified alpha's tree")
+
 	h := httptest.NewServer(s.Handler())
 	defer h.Close()
 	c, _ := client.New(h.URL, "gc-host")
 	c.Retries = 0
 	beta := c.Project(api.ProjectID("beta"))
 	task, err := beta.NewTask(t.Context(), "", api.NewTask{Type: "feature", Slug: "healthy", Title: "Healthy", Language: "en"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	for _, path := range []string{"/api/v1/projects/" + api.ProjectID("beta") + "/tasks", "/api/v1/projects/" + api.ProjectID("beta") + "/tasks/" + task.TaskID} {
 		status, body := requestOnce(t, s.Handler(), http.MethodGet, path, "", nil)
-		if status != 200 {
-			t.Fatalf("healthy beta: %d %s", status, body)
-		}
+		testassert.Eq(t, status, 200, "healthy beta: %d %s", status, body)
 	}
-	if _, err := c.Heartbeat(t.Context(), api.HostHeartbeat{ClientID: "gc-host", Name: "host", WorkerID: "worker", Version: "test", Accepting: true, OrderProtocol: api.StartOrderProtocol}, 0); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(c.Heartbeat(t.Context(), api.HostHeartbeat{ClientID: "gc-host", Name: "host", WorkerID: "worker", Version: "test", Accepting: true, OrderProtocol: api.StartOrderProtocol}, 0)))
+
 	for _, path := range []string{"/api/v1/projects/" + f.alpha.ID, "/api/v1/projects/" + f.alpha.ID + "/events", "/api/v1/projects?name=alpha"} {
 		status, body := requestOnce(t, s.Handler(), http.MethodGet, path, "", nil)
 		var e api.Error
 		_ = json.Unmarshal(body, &e)
-		if status != 503 {
-			t.Fatalf("%s: %d %s", path, status, body)
-		}
+		testassert.Eq(t, status, 503, "%s: %d %s", path, status, body)
+
 		assertUnopened(t, &e)
 	}
 	_, _, err = s.register(api.RegisterProject{Name: "alpha"})
@@ -211,15 +197,12 @@ func TestProjectOpenIsolation(t *testing.T) {
 	status, body := requestOnce(t, s.Handler(), http.MethodPost, "/api/v1/projects", "", api.RegisterProject{Name: "alpha"})
 	var e api.Error
 	_ = json.Unmarshal(body, &e)
-	if status != 503 {
-		t.Fatalf("register: %d %s", status, body)
-	}
+	testassert.Eq(t, status, 503, "register: %d %s", status, body)
+
 	assertUnopened(t, &e)
 	_, err = s.Import("alpha", "", v1Board(t))
 	assertUnopened(t, err)
-	if !maps.Equal(before, dataFiles(t, projectRoot(f.data, "alpha"))) {
-		t.Fatal("refused import modified alpha")
-	}
+	testassert.True(t, maps.Equal(before, dataFiles(t, projectRoot(f.data, "alpha"))), "refused import modified alpha")
 
 	_, err = s.TaskAccess(t.Context(), f.alpha.ID, "irrelevant")
 	assertUnopened(t, err)
@@ -228,13 +211,11 @@ func TestProjectOpenIsolation(t *testing.T) {
 	_, err = c.ServerGC(t.Context(), s.adminToken, api.ServerGCRequest{Project: "alpha", OlderThan: "1h", LogKeep: 1 << 20, DryRun: true})
 	assertUnopened(t, err)
 	_, err = c.Register(t.Context(), "gamma", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	regAfter := f.registry(t)
-	if len(regAfter.Projects) != 3 || !reflect.DeepEqual(registeredAlpha(t, regBefore), registeredAlpha(t, regAfter)) || regAfter.BindingRevisions[f.alpha.ID] != 7 {
-		t.Fatalf("registry changed alpha: %+v", regAfter)
-	}
+	testassert.False(t, len(regAfter.Projects) != 3 || !reflect.DeepEqual(registeredAlpha(t, regBefore), registeredAlpha(t, regAfter)) || regAfter.BindingRevisions[f.alpha.ID] != 7, "registry changed alpha: %+v", regAfter)
+
 	errors, ready := 0, false
 	for _, r := range f.log.records(t) {
 		if r["msg"] == "unfinished board transaction cannot be replayed; the service operator must inspect the evidence" && r["project"] == f.alpha.ID && r["level"] == "ERROR" {
@@ -244,12 +225,11 @@ func TestProjectOpenIsolation(t *testing.T) {
 			ready = true
 		}
 	}
-	if errors != 1 || !ready {
-		t.Fatalf("isolation logs: errors=%d ready=%v", errors, ready)
-	}
+	testassert.False(t, errors != 1 || !ready, "isolation logs: errors=%d ready=%v", errors, ready)
 }
 
 func TestProjectReopensWithoutServerRestart(t *testing.T) {
+	t.Parallel()
 	f := newReopenFixture(t, true)
 	failed, release := make(chan struct{}), make(chan struct{})
 	f.options.openRetryDelay = func(attempt int, _ time.Duration) time.Duration {
@@ -278,29 +258,27 @@ func TestProjectReopensWithoutServerRestart(t *testing.T) {
 		if status == 200 {
 			break
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("project did not reopen")
-		}
+		testassert.False(t, time.Now().After(deadline), "project did not reopen")
+
 		time.Sleep(time.Millisecond)
 	}
 
 	for {
 		for _, r := range f.log.records(t) {
 			if r["msg"] == "project opened" && r["project"] == f.alpha.ID {
-				if r["attempts"].(float64) < 2 || r["failing_since"] != since.UTC().Format(time.RFC3339) {
-					t.Fatalf("success log: %+v", r)
-				}
+				testassert.False(t, r["attempts"].(float64) < 2 || r["failing_since"] != since.UTC().Format(time.RFC3339), "success log: %+v", r)
+
 				return
 			}
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("no success log")
-		}
+		testassert.False(t, time.Now().After(deadline), "no success log")
+
 		time.Sleep(time.Millisecond)
 	}
 }
 
 func TestProjectReopenLogBounds(t *testing.T) {
+	t.Parallel()
 	f := newReopenFixture(t, false)
 	var attempts atomic.Int32
 	f.options.openFault = func(p *project) error {
@@ -318,43 +296,36 @@ func TestProjectReopenLogBounds(t *testing.T) {
 	}
 	f.options.openRetryDelay = func(_ int, _ time.Duration) time.Duration { f.clock.advance(time.Minute); return time.Millisecond }
 	s, err := Open(f.options)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	defer s.Close()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		if _, err := s.projectByName("alpha"); err == nil {
 			break
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("project did not open")
-		}
+		testassert.False(t, time.Now().After(deadline), "project did not open")
+
 		time.Sleep(time.Millisecond)
 	}
+	testassert.NoErr(t, s.Close())
 
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
 	counts := map[string]int{}
 	for _, r := range f.log.records(t) {
 		msg, _ := r["msg"].(string)
 		if strings.HasPrefix(msg, "project ") && r["project"] == f.alpha.ID {
 			counts[msg]++
-			if msg == "project opened" && (r["attempts"] != float64(38) || r["failing_since"] != time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC).Format(time.RFC3339)) {
-				t.Fatalf("success summary: %+v", r)
-			}
+			testassert.False(t, msg == "project opened" && (r["attempts"] != float64(38) || r["failing_since"] != time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC).Format(time.RFC3339)), "success summary: %+v", r)
 		}
 	}
 
 	for msg, want := range map[string]int{"project failed to open": 2, "project still failing to open": 3, "project open retry failed": 32, "project opened": 1} {
-		if counts[msg] != want {
-			t.Errorf("%s: got %d want %d", msg, counts[msg], want)
-		}
+		testassert.CheckEq(t, counts[msg], want, "%s: got %d want %d", msg, counts[msg], want)
 	}
 }
 
 func TestProjectReopenBackoff(t *testing.T) {
+	t.Parallel()
 	f := newReopenFixture(t, false)
 	var attempts atomic.Int32
 	var mu sync.Mutex
@@ -380,18 +351,16 @@ func TestProjectReopenBackoff(t *testing.T) {
 		return time.Millisecond
 	}
 	s, err := Open(f.options)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	defer s.Close()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		if _, err := s.projectByName("alpha"); err == nil {
 			break
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("project did not open")
-		}
+		testassert.False(t, time.Now().After(deadline), "project did not open")
+
 		time.Sleep(time.Millisecond)
 	}
 	s.Close()
@@ -401,21 +370,19 @@ func TestProjectReopenBackoff(t *testing.T) {
 	for i := range want {
 		want[i] *= time.Second
 	}
-	if !reflect.DeepEqual(delays, want) {
-		t.Fatalf("delays = %v; want %v", delays, want)
-	}
+	testassert.DeepEq(t, delays, want, "delays = %v; want %v", delays, want)
+
 	found := false
 	for _, r := range f.log.records(t) {
 		if r["msg"] == "project opened" && r["attempts"] == float64(16) {
 			found = true
 		}
 	}
-	if !found {
-		t.Fatal("missing 16-attempt success summary")
-	}
+	testassert.True(t, found, "missing 16-attempt success summary")
 }
 
 func TestProjectReopenClose(t *testing.T) {
+	t.Parallel()
 	for _, inFlight := range []bool{false, true} {
 		name := "waiting"
 		if inFlight {
@@ -444,9 +411,8 @@ func TestProjectReopenClose(t *testing.T) {
 				return time.Hour
 			}
 			s, err := Open(f.options)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, err)
+
 			if inFlight {
 				waitReopen(t, entered)
 			}
@@ -469,33 +435,27 @@ func TestProjectReopenClose(t *testing.T) {
 			}
 			n := attempts.Load()
 			time.Sleep(10 * time.Millisecond)
-			if attempts.Load() != n {
-				t.Fatal("attempt after Close")
-			}
+			testassert.Eq(t, attempts.Load(), n, "attempt after Close")
+
 			next, err := Open(Options{DataDir: f.data, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
-			if err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, err)
+
 			next.Close()
 		})
 	}
 }
 
 func TestProjectOpenOfflineMaintenanceIsolation(t *testing.T) {
+	t.Parallel()
 	f := newReopenFixture(t, true)
 	var calls atomic.Int32
 	f.options.openRetryDelay = func(_ int, _ time.Duration) time.Duration { calls.Add(1); return time.Millisecond }
-	if _, err := Maintain(f.options, "beta", false); err != nil {
-		t.Fatalf("healthy target: %v", err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(Maintain(f.options, "beta", false)), "healthy target")
+
 	_, err := Maintain(f.options, "alpha", false)
 	var e *board.Error
-	if !errors.As(err, &e) || e.Code != "board.transaction_conflict" {
-		t.Fatalf("failed target: %v", err)
-	}
-	if calls.Load() != 0 {
-		t.Fatal("offline maintenance started reopen workers")
-	}
+	testassert.False(t, !errors.As(err, &e) || e.Code != "board.transaction_conflict", "failed target: %v", err)
+	testassert.Eq(t, calls.Load(), 0, "offline maintenance started reopen workers")
 }
 
 func TestProjectOpenOfflineImportIsolation(t *testing.T) {
@@ -517,26 +477,17 @@ func TestProjectOpenOfflineImportIsolation(t *testing.T) {
 			remote = "https://example.com/beta.git"
 		}
 		_, online, err := importBoard(t.Context(), "http://127.0.0.1:1", f.data, api.ImportRequest{Project: name, Remote: remote, From: source}, importRun{logger: f.options.Logger})
-		if err != nil || online {
-			t.Fatalf("offline import %s: online=%v %v", name, online, err)
-		}
+		testassert.False(t, err != nil || online, "offline import %s: online=%v %v", name, online, err)
 	}
 	after := f.registry(t)
-	if len(after.Projects) != 3 || !reflect.DeepEqual(registeredAlpha(t, before), registeredAlpha(t, after)) || after.BindingRevisions[f.alpha.ID] != 7 {
-		t.Fatalf("offline import changed alpha: %+v", after)
-	}
+	testassert.False(t, len(after.Projects) != 3 || !reflect.DeepEqual(registeredAlpha(t, before), registeredAlpha(t, after)) || after.BindingRevisions[f.alpha.ID] != 7, "offline import changed alpha: %+v", after)
+
 	tree := dataFiles(t, projectRoot(f.data, "alpha"))
 	_, _, err := importBoard(t.Context(), "http://127.0.0.1:1", f.data, api.ImportRequest{Project: "alpha", From: source}, importRun{logger: f.options.Logger})
 	var e *board.Error
-	if !errors.As(err, &e) || e.Code != "board.transaction_conflict" || api.IsCode(err, api.CodeNotReady) {
-		t.Fatalf("offline target did not retain original error: %v", err)
-	}
-	if !maps.Equal(tree, dataFiles(t, projectRoot(f.data, "alpha"))) {
-		t.Fatal("failed offline target modified alpha")
-	}
-	if calls.Load() != 0 {
-		t.Fatal("offline import started reopen workers")
-	}
+	testassert.False(t, !errors.As(err, &e) || e.Code != "board.transaction_conflict" || api.IsCode(err, api.CodeNotReady), "offline target did not retain original error: %v", err)
+	testassert.True(t, maps.Equal(tree, dataFiles(t, projectRoot(f.data, "alpha"))), "failed offline target modified alpha")
+	testassert.Eq(t, calls.Load(), 0, "offline import started reopen workers")
 }
 
 func waitForUnopenedRetry(t *testing.T, o Options, name string) *Server {
@@ -550,13 +501,11 @@ func waitForUnopenedRetry(t *testing.T, o Options, name string) *Server {
 		return time.Millisecond
 	}
 	s, err := Open(o)
-	if err != nil {
-		t.Fatalf("one project failure refused the server: %v", err)
-	}
+	testassert.NoErr(t, err, "one project failure refused the server")
+
 	t.Cleanup(func() { s.Close() })
 	waitReopen(t, retried)
-	if _, err := s.projectByName(name); !api.IsCode(err, api.CodeNotReady) {
-		t.Fatalf("unopened project %s: %v", name, err)
-	}
+	expectCode(t, testassert.ErrOf(s.projectByName(name)), api.CodeNotReady)
+
 	return s
 }

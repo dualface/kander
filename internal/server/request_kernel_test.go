@@ -10,10 +10,9 @@ import (
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/server"
 	"github.com/dualface/kander/v2/internal/statemachine/serverrequest"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
-// requestProbe projects the requests of one task before and after an entrance
-// and compares them with the kernel step.
 type requestProbe struct {
 	t    *testing.T
 	f    *fixture
@@ -21,7 +20,6 @@ type requestProbe struct {
 	task string
 }
 
-// revision is the revision of request id, or 0 when it does not exist.
 func (r requestProbe) revision(id string) uint64 {
 	r.t.Helper()
 	requests, err := r.p.Requests(r.t.Context(), r.task)
@@ -36,8 +34,6 @@ func (r requestProbe) revision(id string) uint64 {
 	return 0
 }
 
-// state projects request id with the frame of an operation that compares
-// requests with generation gen and proposals with card revision card.
 func (r requestProbe) state(id string, gen, card, rev uint64) (serverrequest.State, serverrequest.Params) {
 	r.t.Helper()
 	st, params, err := r.f.srv.RequestState(r.p.ID(), r.task, id, server.NewRequestFrame(gen, card, rev))
@@ -47,9 +43,6 @@ func (r requestProbe) state(id string, gen, card, rev uint64) (serverrequest.Sta
 	return st, params
 }
 
-// refines runs fn and asserts projection(after) = Step(projection(before), e),
-// with the generation and the card revision of the operation, when code is
-// empty, or the error code, a kernel refusal, and an unchanged projection.
 func (r requestProbe) refines(id string, gen, card uint64, e serverrequest.Event, code string, fn func() error) {
 	r.t.Helper()
 	rev := r.revision(id)
@@ -71,9 +64,6 @@ func (r requestProbe) refines(id string, gen, card uint64, e serverrequest.Event
 	}
 }
 
-// unchanged runs fn, which the entrance accepts although the kernel refuses e
-// (the replay of a completion whose request is settled), and asserts the
-// projection is kept.
 func (r requestProbe) unchanged(id string, gen, card uint64, e serverrequest.Event, fn func() error) {
 	r.t.Helper()
 	rev := r.revision(id)
@@ -85,9 +75,6 @@ func (r requestProbe) unchanged(id string, gen, card uint64, e serverrequest.Eve
 	}
 }
 
-// shellRefuses runs fn, which the kernel accepts as e but the shell refuses
-// before it writes: the error has the given code, the projection is kept, and no
-// request exists.
 func (r requestProbe) shellRefuses(id string, gen, card uint64, e serverrequest.Event, code string, fn func() error) {
 	r.t.Helper()
 	before, params := r.state(id, gen, card, 0)
@@ -98,9 +85,6 @@ func (r requestProbe) shellRefuses(id string, gen, card uint64, e serverrequest.
 	}
 }
 
-// returns runs fn, which the kernel accepts as e without changing the request
-// (a repeated answer, a second creation), and asserts the projection is kept
-// and the entrance returned the request.
 func (r requestProbe) returns(id string, gen, card uint64, e serverrequest.Event, fn func() (api.CollabRequest, error)) {
 	r.t.Helper()
 	rev := r.revision(id)
@@ -113,7 +97,6 @@ func (r requestProbe) returns(id string, gen, card uint64, e serverrequest.Event
 	}
 }
 
-// kernelFixture is a claimed task with a sender and a holder.
 type kernelFixture struct {
 	f              *fixture
 	holder, sender *client.Project
@@ -145,9 +128,8 @@ func newKernelFixtureWith(t *testing.T, slug string, start *api.StartInput) *ker
 func (k *kernelFixture) create(t *testing.T, key string, input api.NewCollabRequest) api.CollabRequest {
 	t.Helper()
 	request, err := k.sender.CreateRequest(t.Context(), key, k.task, input)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	return request
 }
 
@@ -155,13 +137,8 @@ func (k *kernelFixture) answer(key, id string, answer api.CollabAnswer) (api.Col
 	return k.holder.AnswerRequest(k.f.t.Context(), key, k.task, id, answer, k.proof)
 }
 
-// Creating a request refines the kernel: a plain request and a proposal are
-// created open at revision 1 for the holder's generation, and every missing
-// claim fact, another generation, an expired lease, and a proposal that does not
-// bind the inspected card version is refused and leaves no request. A second
-// creation of a proposal returns it; only the client, the window, or the
-// material makes it a mismatch.
 func TestRequestCreationRefinesTheKernel(t *testing.T) {
+	t.Parallel()
 	k := newKernelFixture(t, "request-kernel-create")
 	gen, card := k.grant.Claim.Generation, k.grant.Task.Revision
 	claimed := serverrequest.Create{Held: true, Standing: true, Target: 1}
@@ -178,7 +155,6 @@ func TestRequestCreationRefinesTheKernel(t *testing.T) {
 		return err
 	})
 
-	// A card nobody holds has no claim record at all.
 	idle := todoTask(t, k.holder, "request-kernel-idle")
 	idleProbe := requestProbe{t: t, f: k.f, p: k.holder, task: idle.TaskID}
 	idleProbe.refines(api.CollaborationRequestID("idle"), 0, 0, serverrequest.Create{Target: 2}, api.CodeClaimRequired, func() error {
@@ -214,7 +190,7 @@ func TestRequestCreationRefinesTheKernel(t *testing.T) {
 	k.probe.returns(proposalID, gen, card, same, func() (api.CollabRequest, error) {
 		return k.sender.CreateRequest(t.Context(), "proposal-retry", k.task, proposal)
 	})
-	// Only the kind of the visible request differs; the proposal is the same.
+
 	otherKind := proposal
 	otherKind.Kind = api.RequestFix
 	k.probe.returns(proposalID, gen, card, same, func() (api.CollabRequest, error) {
@@ -235,8 +211,6 @@ func TestRequestCreationRefinesTheKernel(t *testing.T) {
 		})
 	}
 
-	// A lapsed lease keeps the claim's standing: a creation for its generation
-	// is accepted, and one for another generation is still refused.
 	k.f.clock.advance(91 * time.Second)
 	k.probe.refines(api.CollaborationRequestID("other"), gen, 0, serverrequest.Create{Held: true, Target: 2}, api.CodeLeaseInvalid, func() error {
 		_, err := k.sender.CreateRequest(t.Context(), "other", k.task, api.NewCollabRequest{Kind: api.RequestFix, Message: "fix", TargetGeneration: gen + 1})
@@ -251,12 +225,8 @@ func TestRequestCreationRefinesTheKernel(t *testing.T) {
 	}
 }
 
-// Answering a request refines the kernel: the answers advance a request one
-// revision at a time, a repeated answer returns the request unchanged, a
-// settled request cannot change its answer, an expected revision must be the
-// request's, and a superseded request, or one of another generation, cannot be
-// answered.
 func TestRequestAnswersRefineTheKernel(t *testing.T) {
+	t.Parallel()
 	k := newKernelFixture(t, "request-kernel-answer")
 	gen := k.grant.Claim.Generation
 	first := k.create(t, "first", api.NewCollabRequest{Kind: api.RequestFix, Message: "fix the failing case", TargetGeneration: gen})
@@ -271,7 +241,7 @@ func TestRequestAnswersRefineTheKernel(t *testing.T) {
 	answer := func(key string, status, note string, expected uint64) func() error {
 		return on(id, key, status, note, expected)
 	}
-	// An expected revision other than the request's is a conflict.
+
 	stale := holder
 	stale.Ans, stale.Expected = serverrequest.StatusDone, 2
 	k.probe.refines(id, gen, 0, stale, api.CodeRevisionConflict, answer("stale", api.RequestDone, "", 7))
@@ -287,8 +257,7 @@ func TestRequestAnswersRefineTheKernel(t *testing.T) {
 	done := holder
 	done.Ans = serverrequest.StatusDone
 	k.probe.refines(id, gen, 0, done, "", answer("done", api.RequestDone, "done", 0))
-	// A settled request keeps its answer and its note; only the same answer
-	// returns it.
+
 	reopen := holder
 	reopen.Ans, reopen.SameNote = serverrequest.StatusRejected, true
 	k.probe.refines(id, gen, 0, reopen, api.CodeRevisionConflict, answer("reject", api.RequestRejected, "done", 0))
@@ -300,7 +269,6 @@ func TestRequestAnswersRefineTheKernel(t *testing.T) {
 	rename := done
 	k.probe.refines(id, gen, 0, rename, api.CodeRevisionConflict, answer("rename", api.RequestDone, "other note", 0))
 
-	// Without the holder nothing is answered, and nothing changes.
 	intruder := holder
 	intruder.Holder = false
 	fresh := k.create(t, "intruder", api.NewCollabRequest{Kind: api.RequestFix, Message: "not for strangers", TargetGeneration: gen})
@@ -309,13 +277,10 @@ func TestRequestAnswersRefineTheKernel(t *testing.T) {
 		return err
 	})
 
-	// The request revision is shifted into the kernel's range like a generation:
-	// large revisions answer like small ones, one revision at a time.
 	for i, rev := range []uint64{1 << 31, 1 << 40, ^uint64(0) - 1} {
 		big := api.CollabRequest{Revision: rev, ID: "req-big-" + string(rune('a'+i)), TaskID: k.task, Kind: api.RequestFix, Message: "big", FromClient: "host-b", TargetGeneration: gen, Status: api.RequestOpen, CreatedAt: k.f.clock.now(), UpdatedAt: k.f.clock.now()}
-		if err := k.f.srv.SeedRequest(k.holder.ID(), big); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, k.f.srv.SeedRequest(k.holder.ID(), big))
+
 		expected := serverrequest.Answer{Holder: true, Cgen: 1, Ans: serverrequest.StatusDone, Expected: 1, Window: true}
 		k.probe.refines(big.ID, gen, 0, expected, "", on(big.ID, "answer-"+big.ID, api.RequestDone, "", rev))
 		wrong := expected
@@ -323,31 +288,24 @@ func TestRequestAnswersRefineTheKernel(t *testing.T) {
 		k.probe.refines(big.ID, gen, 0, wrong, api.CodeRevisionConflict, on(big.ID, "wrong-"+big.ID, api.RequestRejected, "", rev-1))
 	}
 
-	// A request that targets another generation without being superseded (the
-	// claim moved without a handoff of requests) cannot be answered.
 	old := api.CollabRequest{Revision: 1, ID: "req-old-generation", TaskID: k.task, Kind: api.RequestFix, Message: "old", FromClient: "host-b", TargetGeneration: 0, Status: api.RequestOpen, CreatedAt: k.f.clock.now(), UpdatedAt: k.f.clock.now()}
-	if err := k.f.srv.SeedRequest(k.holder.ID(), old); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, k.f.srv.SeedRequest(k.holder.ID(), old))
+
 	k.probe.refines(old.ID, gen, 0, holder, api.CodeLeaseInvalid, func() error {
 		_, err := k.answer("old-generation", old.ID, api.CollabAnswer{Status: api.RequestAccepted})
 		return err
 	})
 }
 
-// A handoff refines the kernel: the takeover supersedes the open and accepted
-// requests of the older generation in its own transaction and leaves the
-// settled ones; the successor cannot answer a superseded request.
 func TestHandoffSupersedesRequestsThroughTheKernel(t *testing.T) {
+	t.Parallel()
 	k := newKernelFixture(t, "request-kernel-handoff")
 	gen := k.grant.Claim.Generation
 	open := k.create(t, "open", api.NewCollabRequest{Kind: api.RequestFix, Message: "open one", TargetGeneration: gen})
 	accepted := k.create(t, "accepted", api.NewCollabRequest{Kind: api.RequestSync, Message: "accepted one", TargetGeneration: gen})
 	settled := k.create(t, "settled", api.NewCollabRequest{Kind: api.RequestReview, Message: "settled one", TargetGeneration: gen})
 	for id, status := range map[string]string{accepted.ID: api.RequestAccepted, settled.ID: api.RequestRejected} {
-		if _, err := k.answer("answer-"+id, id, api.CollabAnswer{Status: status}); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, testassert.ErrOf(k.answer("answer-"+id, id, api.CollabAnswer{Status: status})))
 	}
 	next := gen + 1
 	type frozen struct {
@@ -364,12 +322,9 @@ func TestHandoffSupersedesRequestsThroughTheKernel(t *testing.T) {
 	}
 	k.f.clock.advance(91 * time.Second)
 	successor, err := k.sender.Takeover(t.Context(), "", k.task, api.ClaimRequest{BranchMode: "main-develop", ClientID: "host-b", ExecutionID: "successor", Owner: "codex", Decision: "test explicit handoff", ExpectedGeneration: gen})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if successor.Claim.Generation != next {
-		t.Fatalf("successor generation %d, want %d", successor.Claim.Generation, next)
-	}
+	testassert.NoErr(t, err)
+	testassert.Eq(t, successor.Claim.Generation, next, "successor generation %d, want %d", successor.Claim.Generation, next)
+
 	for i, want := range []bool{true, true, false} {
 		b := before[i]
 		after, _ := k.probe.state(b.id, next, 0, b.rev)
@@ -381,8 +336,7 @@ func TestHandoffSupersedesRequestsThroughTheKernel(t *testing.T) {
 			t.Fatalf("request %d: projection %+v, kernel %+v", i, after, stepped)
 		}
 	}
-	// The successor answers neither the superseded requests nor a request of the
-	// settled generation that the handoff left alone.
+
 	successorProof := client.Claim{Token: successor.Token, Generation: next}
 	successorAnswer := serverrequest.Answer{Holder: true, Cgen: 1, Ans: serverrequest.StatusAccepted}
 	for _, id := range []string{open.ID, accepted.ID} {

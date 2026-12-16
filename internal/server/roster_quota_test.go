@@ -13,14 +13,14 @@ import (
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/statemachine/rosterassembly"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 func postPublicationRosterHTTP(t *testing.T, s *Server, projectID, pubID, clientID string, part api.PublicationRosterPart) (int, api.Error) {
 	t.Helper()
 	body, err := json.Marshal(part)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/projects/"+projectID+"/publications/"+pubID+"/roster-parts", bytes.NewReader(body))
 	req.Header.Set(api.HeaderProtocol, "8")
 	req.Header.Set(api.HeaderClientID, clientID)
@@ -39,9 +39,8 @@ func postPublicationRosterHTTP(t *testing.T, s *Server, projectID, pubID, client
 func postIntegrationRosterHTTP(t *testing.T, s *Server, projectID, targetID, digest, clientID string, lease api.GroupGrant, part api.IntegrationRosterPart) (int, api.Error) {
 	t.Helper()
 	body, err := json.Marshal(part)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/projects/"+projectID+"/integrations/"+targetID+"/rosters/"+digest+"/parts", bytes.NewReader(body))
 	req.Header.Set(api.HeaderProtocol, "8")
 	req.Header.Set(api.HeaderClientID, clientID)
@@ -62,35 +61,17 @@ func postIntegrationRosterHTTP(t *testing.T, s *Server, projectID, targetID, dig
 func claimQuotaTask(t *testing.T, proj *client.Project, slug, group string) api.ClaimGrant {
 	t.Helper()
 	task := gcTodoTask(t, proj, slug, group)
-	grant, err := proj.Claim(t.Context(), "", task.TaskID, api.ClaimRequest{
-		ClientID:         "gc-host",
-		Owner:            "codex",
-		ExecutionID:      "exec-" + slug,
-		ExpectedRevision: task.Revision,
-		BranchMode:       "main-only",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	grant, err := proj.Claim(t.Context(), "", task.TaskID, api.ClaimRequest{ClientID: "gc-host", Owner: "codex", ExecutionID: "exec-" + slug, ExpectedRevision: task.Revision, BranchMode: "main-only"})
+	testassert.NoErr(t, err)
+
 	return grant
 }
 
 func claimQuotaGroup(t *testing.T, proj *client.Project, group string, taskIDs []string) api.GroupGrant {
 	t.Helper()
-	grant, err := proj.ClaimGroup(t.Context(), "", group, api.GroupClaim{
-		ExecutionID: "coord-" + group,
-		BranchMode:  "main-only",
-		Request: board.CoordinatorClaim{
-			GroupID: group,
-			Owner:   "codex",
-			Token:   "quota-coord-session",
-			Basis:   "quota test fixture",
-			Members: taskIDs,
-		},
-	}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	grant, err := proj.ClaimGroup(t.Context(), "", group, api.GroupClaim{ExecutionID: "coord-" + group, BranchMode: "main-only", Request: board.CoordinatorClaim{GroupID: group, Owner: "codex", Token: "quota-coord-session", Basis: "quota test fixture", Members: taskIDs}}, nil)
+	testassert.NoErr(t, err)
+
 	return grant
 }
 
@@ -133,20 +114,15 @@ func TestRosterQuotaPartCountRejectedBeforeProjectLock(t *testing.T) {
 	defer p.mu.Unlock()
 
 	status, apiErr := postPublicationRosterHTTP(t, f.s, a.ID(), "pub-over-count", "gc-host", pubPart)
-	if status != http.StatusRequestEntityTooLarge || apiErr.Code != api.CodeQuotaExceeded {
-		t.Fatalf("publication oversized Count: HTTP %d (%s), want 413 %s", status, apiErr.Code, api.CodeQuotaExceeded)
-	}
+	testassert.False(t, status != http.StatusRequestEntityTooLarge || apiErr.Code != api.CodeQuotaExceeded, "publication oversized Count: HTTP %d (%s), want 413 %s", status, apiErr.Code, api.CodeQuotaExceeded)
+
 	status, apiErr = postIntegrationRosterHTTP(t, f.s, a.ID(), targetID, rosterDigestHex('b'), "gc-host", lease, intPart)
-	if status != http.StatusRequestEntityTooLarge || apiErr.Code != api.CodeQuotaExceeded {
-		t.Fatalf("integration oversized Count: HTTP %d (%s), want 413 %s", status, apiErr.Code, api.CodeQuotaExceeded)
-	}
+	testassert.False(t, status != http.StatusRequestEntityTooLarge || apiErr.Code != api.CodeQuotaExceeded, "integration oversized Count: HTTP %d (%s), want 413 %s", status, apiErr.Code, api.CodeQuotaExceeded)
 
 	zeroInt := intPart
 	zeroInt.Count = 0
 	status, apiErr = postIntegrationRosterHTTP(t, f.s, a.ID(), targetID, rosterDigestHex('b'), "gc-host", lease, zeroInt)
-	if status != http.StatusBadRequest || apiErr.Code != api.CodeInvalidRequest {
-		t.Fatalf("integration zero Count: HTTP %d (%s), want 400 %s", status, apiErr.Code, api.CodeInvalidRequest)
-	}
+	testassert.False(t, status != http.StatusBadRequest || apiErr.Code != api.CodeInvalidRequest, "integration zero Count: HTTP %d (%s), want 400 %s", status, apiErr.Code, api.CodeInvalidRequest)
 }
 
 func TestRosterQuotaProjectDirsAndIdempotentReplay(t *testing.T) {
@@ -165,15 +141,10 @@ func TestRosterQuotaProjectDirsAndIdempotentReplay(t *testing.T) {
 	maxRosterProjectDirs = 2
 	t.Cleanup(func() { maxRosterProjectDirs = prevDirs })
 
-	pubPart1 := api.PublicationRosterPart{
-		PublicationRosterBinding: api.PublicationRosterBinding{Digest: rosterDigestHex('1'), Count: 1},
-		Index:                    0,
-		Members:                  []api.PublicationMember{{TaskID: g1.Task.TaskID, Revision: g1.Task.Revision, Generation: g1.Claim.Generation}},
-	}
+	pubPart1 := api.PublicationRosterPart{PublicationRosterBinding: api.PublicationRosterBinding{Digest: rosterDigestHex('1'), Count: 1}, Index: 0, Members: []api.PublicationMember{{TaskID: g1.Task.TaskID, Revision: g1.Task.Revision, Generation: g1.Claim.Generation}}}
+
 	status, apiErr := postPublicationRosterHTTP(t, f.s, a.ID(), "pub-1", "gc-host", pubPart1)
-	if status != http.StatusOK {
-		t.Fatalf("pub-1 part 0: HTTP %d %+v", status, apiErr)
-	}
+	testassert.Eq(t, status, http.StatusOK, "pub-1 part 0: HTTP %d %+v", status, apiErr)
 
 	targetID := api.IntegrationID("refs/heads/v2")
 	intPart0 := api.IntegrationRosterPart{
@@ -188,35 +159,25 @@ func TestRosterQuotaProjectDirsAndIdempotentReplay(t *testing.T) {
 	intPart1.Index = 1
 	intPart1.Members = []api.IntegrationMember{{TaskID: g2.Task.TaskID, DeliveryCommit: rosterCommitHex('b'), Revision: g2.Task.Revision, Generation: g2.Claim.Generation}}
 	status, apiErr = postIntegrationRosterHTTP(t, f.s, a.ID(), targetID, rosterDigestHex('2'), "gc-host", lease, intPart0)
-	if status != http.StatusOK {
-		t.Fatalf("integration part 0: HTTP %d %+v", status, apiErr)
-	}
+	testassert.Eq(t, status, http.StatusOK, "integration part 0: HTTP %d %+v", status, apiErr)
 
 	pubPart2 := pubPart1
 	pubPart2.Digest = rosterDigestHex('3')
 	status, apiErr = postPublicationRosterHTTP(t, f.s, a.ID(), "pub-2", "gc-host", pubPart2)
-	if status != http.StatusRequestEntityTooLarge || apiErr.Code != api.CodeQuotaExceeded {
-		t.Fatalf("3rd publication dir: HTTP %d (%s), want 413 %s", status, apiErr.Code, api.CodeQuotaExceeded)
-	}
+	testassert.False(t, status != http.StatusRequestEntityTooLarge || apiErr.Code != api.CodeQuotaExceeded, "3rd publication dir: HTTP %d (%s), want 413 %s", status, apiErr.Code, api.CodeQuotaExceeded)
+
 	status, apiErr = postIntegrationRosterHTTP(t, f.s, a.ID(), targetID, rosterDigestHex('4'), "gc-host", lease, intPart0)
-	if status != http.StatusRequestEntityTooLarge || apiErr.Code != api.CodeQuotaExceeded {
-		t.Fatalf("3rd integration dir: HTTP %d (%s), want 413 %s", status, apiErr.Code, api.CodeQuotaExceeded)
-	}
+	testassert.False(t, status != http.StatusRequestEntityTooLarge || apiErr.Code != api.CodeQuotaExceeded, "3rd integration dir: HTTP %d (%s), want 413 %s", status, apiErr.Code, api.CodeQuotaExceeded)
 
 	status, apiErr = postIntegrationRosterHTTP(t, f.s, a.ID(), targetID, rosterDigestHex('2'), "gc-host", lease, intPart1)
-	if status != http.StatusOK {
-		t.Fatalf("existing integration dir part 1: HTTP %d %+v", status, apiErr)
-	}
+	testassert.Eq(t, status, http.StatusOK, "existing integration dir part 1: HTTP %d %+v", status, apiErr)
 
 	maxRosterProjectDirs = 1
 	status, apiErr = postPublicationRosterHTTP(t, f.s, a.ID(), "pub-1", "gc-host", pubPart1)
-	if status != http.StatusOK {
-		t.Fatalf("publication idempotent replay over quota: HTTP %d %+v", status, apiErr)
-	}
+	testassert.Eq(t, status, http.StatusOK, "publication idempotent replay over quota: HTTP %d %+v", status, apiErr)
+
 	status, apiErr = postIntegrationRosterHTTP(t, f.s, a.ID(), targetID, rosterDigestHex('2'), "gc-host", lease, intPart0)
-	if status != http.StatusOK {
-		t.Fatalf("integration idempotent replay over quota: HTTP %d %+v", status, apiErr)
-	}
+	testassert.Eq(t, status, http.StatusOK, "integration idempotent replay over quota: HTTP %d %+v", status, apiErr)
 
 	var dirs int64
 	if err := p.readTx(t.Context(), func(rd *board.ReadTx) error {
@@ -243,34 +204,24 @@ func TestRosterQuotaProjectBytesAndFailClosedEntries(t *testing.T) {
 	prevBytes := maxRosterProjectBytes
 	t.Cleanup(func() { maxRosterProjectBytes = prevBytes })
 
-	pubPart := api.PublicationRosterPart{
-		PublicationRosterBinding: api.PublicationRosterBinding{Digest: rosterDigestHex('c'), Count: 1},
-		Index:                    0,
-		Members:                  []api.PublicationMember{{TaskID: g1.Task.TaskID, Revision: g1.Task.Revision, Generation: g1.Claim.Generation}},
-	}
+	pubPart := api.PublicationRosterPart{PublicationRosterBinding: api.PublicationRosterBinding{Digest: rosterDigestHex('c'), Count: 1}, Index: 0, Members: []api.PublicationMember{{TaskID: g1.Task.TaskID, Revision: g1.Task.Revision, Generation: g1.Claim.Generation}}}
+
 	pubRaw, err := marshalRosterJSON(pubPart)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	pubBytes := int64(len(pubRaw))
 
 	maxRosterProjectBytes = pubBytes - 1
 	status, apiErr := postPublicationRosterHTTP(t, f.s, a.ID(), "pub-bytes-1", "gc-host", pubPart)
-	if status != http.StatusRequestEntityTooLarge || apiErr.Code != api.CodeQuotaExceeded {
-		t.Fatalf("pub over byte cap: HTTP %d (%s), want 413 %s", status, apiErr.Code, api.CodeQuotaExceeded)
-	}
+	testassert.False(t, status != http.StatusRequestEntityTooLarge || apiErr.Code != api.CodeQuotaExceeded, "pub over byte cap: HTTP %d (%s), want 413 %s", status, apiErr.Code, api.CodeQuotaExceeded)
 
 	maxRosterProjectBytes = pubBytes
 	status, apiErr = postPublicationRosterHTTP(t, f.s, a.ID(), "pub-bytes-1", "gc-host", pubPart)
-	if status != http.StatusOK {
-		t.Fatalf("pub exact byte fit: HTTP %d %+v", status, apiErr)
-	}
+	testassert.Eq(t, status, http.StatusOK, "pub exact byte fit: HTTP %d %+v", status, apiErr)
 
 	maxRosterProjectBytes = 1
 	status, apiErr = postPublicationRosterHTTP(t, f.s, a.ID(), "pub-bytes-1", "gc-host", pubPart)
-	if status != http.StatusOK {
-		t.Fatalf("pub replay over byte cap: HTTP %d %+v", status, apiErr)
-	}
+	testassert.Eq(t, status, http.StatusOK, "pub replay over byte cap: HTTP %d %+v", status, apiErr)
 
 	targetID := api.IntegrationID("refs/heads/v2")
 	intPart0 := api.IntegrationRosterPart{
@@ -287,31 +238,25 @@ func TestRosterQuotaProjectBytesAndFailClosedEntries(t *testing.T) {
 
 	maxRosterProjectBytes = 64 << 20
 	status, apiErr = postIntegrationRosterHTTP(t, f.s, a.ID(), targetID, rosterDigestHex('f'), "gc-host", lease, intPart0)
-	if status != http.StatusOK {
-		t.Fatalf("integration part 0: HTTP %d %+v", status, apiErr)
-	}
+	testassert.Eq(t, status, http.StatusOK, "integration part 0: HTTP %d %+v", status, apiErr)
+
 	var usageAfterPart0 int64
-	if err := p.readTx(t.Context(), func(rd *board.ReadTx) error {
+	testassert.NoErr(t, p.readTx(t.Context(), func(rd *board.ReadTx) error {
 		u, e := rd.RosterQuotaUsage(rosterKindIntegration, "")
 		usageAfterPart0 = u.ProjectBytes
 		return e
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
+
 	part1Raw, err := marshalRosterJSON(intPart1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	part1Bytes := int64(len(part1Raw))
 	maxRosterProjectBytes = usageAfterPart0 + part1Bytes - 10
 	status, apiErr = postIntegrationRosterHTTP(t, f.s, a.ID(), targetID, rosterDigestHex('f'), "gc-host", lease, intPart1)
-	if status != http.StatusRequestEntityTooLarge || apiErr.Code != api.CodeQuotaExceeded {
-		t.Fatalf("integration part 1 over byte cap: HTTP %d (%s), want 413 %s", status, apiErr.Code, api.CodeQuotaExceeded)
-	}
+	testassert.False(t, status != http.StatusRequestEntityTooLarge || apiErr.Code != api.CodeQuotaExceeded, "integration part 1 over byte cap: HTTP %d (%s), want 413 %s", status, apiErr.Code, api.CodeQuotaExceeded)
+
 	status, apiErr = postIntegrationRosterHTTP(t, f.s, a.ID(), targetID, rosterDigestHex('f'), "gc-host", lease, intPart0)
-	if status != http.StatusOK {
-		t.Fatalf("integration part 0 replay over byte cap: HTTP %d %+v", status, apiErr)
-	}
+	testassert.Eq(t, status, http.StatusOK, "integration part 0 replay over byte cap: HTTP %d %+v", status, apiErr)
 }
 
 func TestRosterQuotaKernelNegativeControl(t *testing.T) {
@@ -337,9 +282,7 @@ func TestRosterQuotaKernelNegativeControl(t *testing.T) {
 	t.Cleanup(func() { rosterStepFunc = prevStep })
 
 	status, apiErr := postPublicationRosterHTTP(t, f.s, a.ID(), "pub-neg-refuse", "gc-host", pubPart)
-	if status != http.StatusRequestEntityTooLarge || apiErr.Code != api.CodeQuotaExceeded || sawQuota == 0 {
-		t.Fatalf("refused Quota kernel must reject with 413 quota_exceeded: HTTP %d (%s) sawQuota=%d", status, apiErr.Code, sawQuota)
-	}
+	testassert.False(t, status != http.StatusRequestEntityTooLarge || apiErr.Code != api.CodeQuotaExceeded || sawQuota == 0, "refused Quota kernel must reject with 413 quota_exceeded: HTTP %d (%s) sawQuota=%d", status, apiErr.Code, sawQuota)
 
 	prevDirs := maxRosterProjectDirs
 	maxRosterProjectDirs = 0
@@ -352,9 +295,8 @@ func TestRosterQuotaKernelNegativeControl(t *testing.T) {
 		return prevStep(s, e, p)
 	}
 	status, apiErr = postPublicationRosterHTTP(t, f.s, a.ID(), "pub-neg-dirs", "gc-host", pubPart)
-	if status != http.StatusOK {
-		t.Fatalf("negative control: mutating Quota.DirsInBound did not admit write: HTTP %d %+v", status, apiErr)
-	}
+	testassert.Eq(t, status, http.StatusOK, "negative control: mutating Quota.DirsInBound did not admit write: HTTP %d %+v", status, apiErr)
+
 	maxRosterProjectDirs = prevDirs
 
 	prevParts := maxRosterParts
@@ -372,9 +314,8 @@ func TestRosterQuotaKernelNegativeControl(t *testing.T) {
 		return prevStep(s, e, p)
 	}
 	status, apiErr = postPublicationRosterHTTP(t, f.s, a.ID(), "pub-neg-parts", "gc-host", overParts)
-	if status != http.StatusOK {
-		t.Fatalf("negative control: mutating Quota.PartsInBound did not admit write: HTTP %d %+v", status, apiErr)
-	}
+	testassert.Eq(t, status, http.StatusOK, "negative control: mutating Quota.PartsInBound did not admit write: HTTP %d %+v", status, apiErr)
+
 	maxRosterParts = prevParts
 
 	prevBytes := maxRosterProjectBytes
@@ -390,7 +331,5 @@ func TestRosterQuotaKernelNegativeControl(t *testing.T) {
 		return prevStep(s, e, p)
 	}
 	status, apiErr = postPublicationRosterHTTP(t, f.s, a.ID(), "pub-neg-bytes", "gc-host", overBytes)
-	if status != http.StatusOK {
-		t.Fatalf("negative control: mutating Quota.BytesInBound did not admit write: HTTP %d %+v", status, apiErr)
-	}
+	testassert.Eq(t, status, http.StatusOK, "negative control: mutating Quota.BytesInBound did not admit write: HTTP %d %+v", status, apiErr)
 }

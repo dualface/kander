@@ -13,20 +13,20 @@ import (
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/issue"
 	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 func TestRemoteIssueImportIsAtomicAndUniqueAcrossClients(t *testing.T) {
+	t.Parallel()
 	fixture := newFixture(t)
 	a, b := fixture.project("host-a"), fixture.project("host-b")
 	repository := issue.Repository{Host: "github.com", Owner: "test", Name: "repo", URL: "https://github.com/test/repo"}
 	snapshot, err := issue.BuildImportSnapshot(issue.IssueSnapshot{Repository: repository, Number: 42, Title: "Title\n## GOAL\nforged", Body: "untrusted body", State: "open", CreatedAt: time.Now(), UpdatedAt: time.Now(), FetchedAt: time.Now()})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	raw, err := issue.MarshalImportSnapshot(snapshot)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	request := api.IssueImport{Snapshot: raw, Language: "en"}
 	results := make(chan issue.ImportResult, 2)
 	failures := make(chan error, 2)
@@ -56,119 +56,83 @@ func TestRemoteIssueImportIsAtomicAndUniqueAcrossClients(t *testing.T) {
 	}
 	var id string
 	for result := range results {
-		if id != "" && id != result.TaskID {
-			t.Fatal("same issue created two anchors")
-		}
+		testassert.False(t, id != "" && id != result.TaskID, "same issue created two anchors")
+
 		id = result.TaskID
-		if strings.Contains(result.Path, fixture.dir) {
-			t.Fatal("server filesystem path leaked to the client")
-		}
+		testassert.NotContains(t, result.Path, fixture.dir, "server filesystem path leaked to the client")
 	}
 	list, err := a.List(t.Context(), "")
-	if err != nil || len(list.Tasks) != 1 {
-		t.Fatalf("one published card expected: %+v %v", list, err)
-	}
+	testassert.False(t, err != nil || len(list.Tasks) != 1, "one published card expected: %+v %v", list, err)
+
 	for _, name := range []string{issue.SourceFileName, issue.SourceMarkdownName} {
 		if _, err := b.Document(t.Context(), id, name); err != nil {
 			t.Fatalf("published card lacks source %s: %v", name, err)
 		}
 	}
 	shown, err := b.Show(t.Context(), id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Count(shown.Text, "\n## GOAL\n") != 1 || strings.Contains(shown.Text, "untrusted body") {
-		t.Fatal("remote source rewrote the card contract")
-	}
+	testassert.NoErr(t, err)
+	testassert.False(t, strings.Count(shown.Text, "\n## GOAL\n") != 1 || strings.Contains(shown.Text, "untrusted body"), "remote source rewrote the card contract")
 }
 
 func TestRemoteIssueImportReusesFutureSchemaVersionCard(t *testing.T) {
+	t.Parallel()
 	fixture := newFixture(t)
 	proj := fixture.project("host-a")
 	repository := issue.Repository{Host: "github.com", Owner: "test", Name: "repo", URL: "https://github.com/test/repo"}
 	now := fixture.clock.now()
-	snapshot, err := issue.BuildImportSnapshot(issue.IssueSnapshot{
-		Repository: repository, Number: 42, Title: "Future schema card", State: "open",
-		CreatedAt: now, UpdatedAt: now, FetchedAt: now,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	snapshot, err := issue.BuildImportSnapshot(issue.IssueSnapshot{Repository: repository, Number: 42, Title: "Future schema card", State: "open", CreatedAt: now, UpdatedAt: now, FetchedAt: now})
+	testassert.NoErr(t, err)
+
 	raw, err := issue.MarshalImportSnapshot(snapshot)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	firstRaw, err := proj.ImportIssue(t.Context(), "import-v1", api.IssueImport{Snapshot: raw, Language: "en"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	var first issue.ImportResult
-	if err := json.Unmarshal(firstRaw, &first); err != nil {
-		t.Fatal(err)
-	}
-	if first.Existing {
-		t.Fatalf("first import reported existing: %+v", first)
-	}
+	testassert.NoErr(t, json.Unmarshal(firstRaw, &first))
+	testassert.False(t, first.Existing, "first import reported existing: %+v", first)
 
 	v2 := snapshot
 	v2.SchemaVersion = issue.ImportSchema + 1
 	rawV2, err := json.Marshal(v2)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	st, err := board.OpenStore(filepath.Join(fixture.dir, "projects", api.ProjectDirName("demo"), board.ProjectStoreFilename))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	defer st.Close()
-	if err := st.Write(t.Context(), func(tx *board.Tx) error {
+	testassert.NoErr(t, st.Write(t.Context(), func(tx *board.Tx) error {
 		return tx.PutDocumentNoBump(first.TaskID, "source/github-issue.json", rawV2)
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 
 	indexRaw, err := proj.IssueIndex(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	var idx issue.Index
-	if err := json.Unmarshal(indexRaw, &idx); err != nil {
-		t.Fatal(err)
-	}
-	if len(idx) != 0 {
-		t.Fatalf("index included unknown schema version: %+v", idx)
-	}
+	testassert.NoErr(t, json.Unmarshal(indexRaw, &idx))
+	testassert.Eq(t, len(idx), 0, "index included unknown schema version: %+v", idx)
 
 	secondRaw, err := proj.ImportIssue(t.Context(), "import-v2-retry", api.IssueImport{Snapshot: raw, Language: "en"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	var second issue.ImportResult
-	if err := json.Unmarshal(secondRaw, &second); err != nil {
-		t.Fatal(err)
-	}
-	if !second.Existing || second.TaskID != first.TaskID {
-		t.Fatalf("repeat import on v2 card = %+v, want existing %s", second, first.TaskID)
-	}
+	testassert.NoErr(t, json.Unmarshal(secondRaw, &second))
+	testassert.False(t, !second.Existing || second.TaskID != first.TaskID, "repeat import on v2 card = %+v, want existing %s", second, first.TaskID)
+
 	list, err := proj.List(t.Context(), "")
-	if err != nil || len(list.Tasks) != 1 {
-		t.Fatalf("expected 1 task after v2 reuse, got %+v %v", list, err)
-	}
+	testassert.False(t, err != nil || len(list.Tasks) != 1, "expected 1 task after v2 reuse, got %+v %v", list, err)
 }
 
 func TestRemoteIssueImportRefusesCorruptAttachmentAndIdentityMismatch(t *testing.T) {
+	t.Parallel()
 	t.Run("identity_mismatch", func(t *testing.T) {
 		fixture := newFixture(t)
 		proj := fixture.project("host-a")
 		repository := issue.Repository{Host: "github.com", Owner: "test", Name: "repo", URL: "https://github.com/test/repo"}
 		now := fixture.clock.now()
-		base, err := issue.BuildImportSnapshot(issue.IssueSnapshot{
-			Repository: repository, Number: 99, Title: "Identity check", State: "open",
-			CreatedAt: now, UpdatedAt: now, FetchedAt: now,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		base, err := issue.BuildImportSnapshot(issue.IssueSnapshot{Repository: repository, Number: 99, Title: "Identity check", State: "open", CreatedAt: now, UpdatedAt: now, FetchedAt: now})
+		testassert.NoErr(t, err)
 
 		for _, tc := range []struct {
 			name   string
@@ -180,18 +144,13 @@ func TestRemoteIssueImportRefusesCorruptAttachmentAndIdentityMismatch(t *testing
 			bad := base
 			tc.mutate(&bad)
 			raw, err := json.Marshal(bad)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, err)
+
 			_, err = proj.ImportIssue(t.Context(), "bad-"+tc.name, api.IssueImport{Snapshot: raw, Language: "en"})
-			if !api.IsCode(err, api.CodeInvalidRequest) {
-				t.Fatalf("%s: expected CodeInvalidRequest, got %v", tc.name, err)
-			}
+			expectCode(t, err, api.CodeInvalidRequest)
 		}
 		list, err := proj.List(t.Context(), "")
-		if err != nil || len(list.Tasks) != 0 {
-			t.Fatalf("identity mismatch created cards: %+v %v", list, err)
-		}
+		testassert.False(t, err != nil || len(list.Tasks) != 0, "identity mismatch created cards: %+v %v", list, err)
 	})
 
 	t.Run("corrupt_attachment", func(t *testing.T) {
@@ -199,51 +158,35 @@ func TestRemoteIssueImportRefusesCorruptAttachmentAndIdentityMismatch(t *testing
 		proj := fixture.project("host-a")
 		repository := issue.Repository{Host: "github.com", Owner: "test", Name: "repo", URL: "https://github.com/test/repo"}
 		now := fixture.clock.now()
-		snap42, err := issue.BuildImportSnapshot(issue.IssueSnapshot{
-			Repository: repository, Number: 42, Title: "Existing", State: "open",
-			CreatedAt: now, UpdatedAt: now, FetchedAt: now,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		snap42, err := issue.BuildImportSnapshot(issue.IssueSnapshot{Repository: repository, Number: 42, Title: "Existing", State: "open", CreatedAt: now, UpdatedAt: now, FetchedAt: now})
+		testassert.NoErr(t, err)
+
 		raw42, err := issue.MarshalImportSnapshot(snap42)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		firstRaw, err := proj.ImportIssue(t.Context(), "seed-42", api.IssueImport{Snapshot: raw42, Language: "en"})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		var first issue.ImportResult
-		if err := json.Unmarshal(firstRaw, &first); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, json.Unmarshal(firstRaw, &first))
 
 		st, err := board.OpenStore(filepath.Join(fixture.dir, "projects", api.ProjectDirName("demo"), board.ProjectStoreFilename))
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		defer st.Close()
 		writeSource := func(data []byte) {
-			if err := st.Write(t.Context(), func(tx *board.Tx) error {
+			testassert.NoErr(t, st.Write(t.Context(), func(tx *board.Tx) error {
 				return tx.PutDocumentNoBump(first.TaskID, "source/github-issue.json", data)
-			}); err != nil {
-				t.Fatal(err)
-			}
+			}))
 		}
 		writeSource([]byte("{broken"))
+		expectCode(t, testassert.ErrOf(proj.ImportIssue(t.Context(), "retry-42-corrupt", api.IssueImport{Snapshot: raw42, Language: "en"})), api.CodeInvalidRequest)
 
-		if _, err := proj.ImportIssue(t.Context(), "retry-42-corrupt", api.IssueImport{Snapshot: raw42, Language: "en"}); !api.IsCode(err, api.CodeInvalidRequest) {
-			t.Fatalf("expected CodeInvalidRequest on corrupt board, got %v", err)
-		}
 		writeSource([]byte(`{"schema_version":2}` + "\n"))
-		if _, err := proj.ImportIssue(t.Context(), "retry-42-missing-key", api.IssueImport{Snapshot: raw42, Language: "en"}); !api.IsCode(err, api.CodeInvalidRequest) {
-			t.Fatalf("expected CodeInvalidRequest on missing source_key, got %v", err)
-		}
+		expectCode(t, testassert.ErrOf(proj.ImportIssue(t.Context(), "retry-42-missing-key", api.IssueImport{Snapshot: raw42, Language: "en"})), api.CodeInvalidRequest)
+
 		list, err := proj.List(t.Context(), "")
-		if err != nil || len(list.Tasks) != 1 {
-			t.Fatalf("corrupt attachment created extra cards: %+v %v", list, err)
-		}
+		testassert.False(t, err != nil || len(list.Tasks) != 1, "corrupt attachment created extra cards: %+v %v", list, err)
 	})
 }
 
@@ -267,42 +210,28 @@ func (p *countingIssueProvider) GetIssue(_ context.Context, _ issue.Repository, 
 }
 
 func TestRemoteIssueImportFastPathAndServerFallback(t *testing.T) {
+	t.Parallel()
 	fixture := newFixture(t)
 	proj := fixture.project("host-a")
 	session := &remote.Session{Project: proj}
 	repository := issue.Repository{Host: "github.com", Owner: "test", Name: "repo", URL: "https://github.com/test/repo"}
 	now := fixture.clock.now()
-	provider := &countingIssueProvider{
-		repo: repository,
-		snapshot: issue.IssueSnapshot{
-			Repository: repository, Number: 42, Title: "Remote fast-path check", State: "open",
-			CreatedAt: now, UpdatedAt: now, FetchedAt: now,
-		},
-	}
+	provider := &countingIssueProvider{repo: repository, snapshot: issue.IssueSnapshot{Repository: repository, Number: 42, Title: "Remote fast-path check", State: "open", CreatedAt: now, UpdatedAt: now, FetchedAt: now}}
 
 	first, err := issue.ImportRemote(t.Context(), session, provider, repository, 42, issue.ImportOptions{Language: "en"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if first.Existing || provider.calls != 1 {
-		t.Fatalf("first ImportRemote = %+v, calls=%d", first, provider.calls)
-	}
+	testassert.NoErr(t, err)
+	testassert.False(t, first.Existing || provider.calls != 1, "first ImportRemote = %+v, calls=%d", first, provider.calls)
 
 	second, err := issue.ImportRemote(t.Context(), session, provider, repository, 42, issue.ImportOptions{Language: "en"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !second.Existing || second.TaskID != first.TaskID || provider.calls != 1 {
-		t.Fatalf("fast-path ImportRemote = %+v, calls=%d, want existing %s with 1 call", second, provider.calls, first.TaskID)
-	}
+	testassert.NoErr(t, err)
+	testassert.False(t, !second.Existing || second.TaskID != first.TaskID || provider.calls != 1, "fast-path ImportRemote = %+v, calls=%d, want existing %s with 1 call", second, provider.calls, first.TaskID)
 
 	st, err := board.OpenStore(filepath.Join(fixture.dir, "projects", api.ProjectDirName("demo"), board.ProjectStoreFilename))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	defer st.Close()
 	var rawV1 []byte
-	if err := st.Read(t.Context(), func(r *board.ReadTx) error {
+	testassert.NoErr(t, st.Read(t.Context(), func(r *board.ReadTx) error {
 		var found bool
 		var e error
 		rawV1, found, e = r.ReadDocument(first.TaskID, "source/github-issue.json")
@@ -310,33 +239,22 @@ func TestRemoteIssueImportFastPathAndServerFallback(t *testing.T) {
 			t.Fatal("source/github-issue.json missing")
 		}
 		return e
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
+
 	var snap issue.ImportSnapshot
-	if err := json.Unmarshal(rawV1, &snap); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, json.Unmarshal(rawV1, &snap))
+
 	snap.SchemaVersion = issue.ImportSchema + 1
 	rawV2, err := json.Marshal(snap)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := st.Write(t.Context(), func(tx *board.Tx) error {
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, st.Write(t.Context(), func(tx *board.Tx) error {
 		return tx.PutDocumentNoBump(first.TaskID, "source/github-issue.json", rawV2)
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 
 	third, err := issue.ImportRemote(t.Context(), session, provider, repository, 42, issue.ImportOptions{Language: "en"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !third.Existing || third.TaskID != first.TaskID || provider.calls != 2 {
-		t.Fatalf("v2 fallback ImportRemote = %+v, calls=%d, want existing %s with 2 calls", third, provider.calls, first.TaskID)
-	}
+	testassert.NoErr(t, err)
+	testassert.False(t, !third.Existing || third.TaskID != first.TaskID || provider.calls != 2, "v2 fallback ImportRemote = %+v, calls=%d, want existing %s with 2 calls", third, provider.calls, first.TaskID)
+
 	list, err := proj.List(t.Context(), "")
-	if err != nil || len(list.Tasks) != 1 {
-		t.Fatalf("expected 1 task after remote fast-path & fallback, got %+v %v", list, err)
-	}
+	testassert.False(t, err != nil || len(list.Tasks) != 1, "expected 1 task after remote fast-path & fallback, got %+v %v", list, err)
 }

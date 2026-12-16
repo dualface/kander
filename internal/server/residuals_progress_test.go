@@ -14,20 +14,19 @@ import (
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/server"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 func boardSnapshotFiles(t *testing.T, dir, sub string) []string {
 	t.Helper()
 	dbs, err := filepath.Glob(filepath.Join(dir, "projects", "*", board.ProjectStoreFilename))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	var out []string
 	for _, db := range dbs {
 		st, err := board.OpenStore(db)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		_ = st.Read(t.Context(), func(r *board.ReadTx) error {
 			paths, err := r.ListGroupDocuments(sub, "")
 			if err != nil {
@@ -50,15 +49,13 @@ func boardSnapshotFiles(t *testing.T, dir, sub string) []string {
 func assertRefusedReceipt(t *testing.T, dir, key, wantOp, wantBoardCode string) {
 	t.Helper()
 	dbs, err := filepath.Glob(filepath.Join(dir, "projects", "*", board.ProjectStoreFilename))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	var found int
 	for _, db := range dbs {
 		st, err := board.OpenStore(db)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		err = st.Read(t.Context(), func(rd *board.ReadTx) error {
 			recs, err := rd.ListReceipts()
 			if err != nil {
@@ -79,32 +76,24 @@ func assertRefusedReceipt(t *testing.T, dir, key, wantOp, wantBoardCode string) 
 					continue
 				}
 				found++
-				if r.Operation != wantOp || r.Status != "done" || r.HTTP != http.StatusUnprocessableEntity {
-					t.Fatalf("refused receipt %s for key %s = {op:%q status:%q http:%d}, want {op:%q status:\"done\" http:%d}: %s",
-						rec.ReceiptKey, key, r.Operation, r.Status, r.HTTP, wantOp, http.StatusUnprocessableEntity, string(rec.Payload))
-				}
+				testassert.False(t, r.Operation != wantOp || r.Status != "done" || r.HTTP != http.StatusUnprocessableEntity, "refused receipt %s for key %s = {op:%q status:%q http:%d}, want {op:%q status:\"done\" http:%d}: %s", rec.ReceiptKey, key, r.Operation, r.Status, r.HTTP, wantOp, http.StatusUnprocessableEntity, string(rec.Payload))
+
 				var bodyErr api.Error
 				if err := json.Unmarshal(r.Body, &bodyErr); err != nil {
 					t.Fatalf("decode refused receipt body %s: %v", string(r.Body), err)
 				}
-				if bodyErr.Code != api.CodeBoardRejected || bodyErr.BoardCode != wantBoardCode {
-					t.Fatalf("refused receipt body = {code:%q board_code:%q}, want {%q %q}",
-						bodyErr.Code, bodyErr.BoardCode, api.CodeBoardRejected, wantBoardCode)
-				}
+				testassert.False(t, bodyErr.Code != api.CodeBoardRejected || bodyErr.BoardCode != wantBoardCode, "refused receipt body = {code:%q board_code:%q}, want {%q %q}", bodyErr.Code, bodyErr.BoardCode, api.CodeBoardRejected, wantBoardCode)
 			}
 			return nil
 		})
 		_ = st.Close()
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
 	}
-	if found != 1 {
-		t.Fatalf("expected exactly 1 persisted refusal receipt for key %s under %v, found %d", key, dbs, found)
-	}
+	testassert.Eq(t, found, 1, "expected exactly 1 persisted refusal receipt for key %s under %v, found %d", key, dbs, found)
 }
 
 func TestResidualWorkflowProgressDonePendingProposalAndCancel(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	var extra api.Task
 	w := newCoordWorld(t, func(s *worldSpec) {
@@ -115,24 +104,17 @@ func TestResidualWorkflowProgressDonePendingProposalAndCancel(t *testing.T) {
 		}
 	})
 	extraGrant, err := claim(t, w.f.project("host-c"), extra.TaskID, "host-c")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	extraProof := client.Claim{Token: extraGrant.Token, Generation: extraGrant.Claim.Generation}
 
 	recordNoResiduals(t, w.hosts[0], w.tasks[0], w.holder(0))
 	rec1, err := w.hosts[1].RecordResiduals(ctx, "", w.tasks[1], residualRecord("device check deferred"), func() *client.Claim { h := w.holder(1); return &h }())
-	if err != nil || len(rec1.Items) != 1 {
-		t.Fatalf("member 1 record = %+v, %v", rec1, err)
-	}
+	testassert.False(t, err != nil || len(rec1.Items) != 1, "member 1 record = %+v, %v", rec1, err)
+
 	item1 := rec1.Items[0].ItemID
-	propRes, err := w.hosts[1].TriageResiduals(ctx, "", api.ResidualAuthorAgent, api.ResidualTriageRequest{
-		Records:    []api.ResidualTriageInput{{ItemID: item1, State: "batched", Ref: "device-run"}},
-		RecordedBy: "triage-agent",
-	})
-	if err != nil || len(propRes.Records) != 1 || propRes.Records[0].AuthorKind != api.ResidualAuthorAgent {
-		t.Fatalf("agent proposal = %+v, %v", propRes, err)
-	}
+	propRes, err := w.hosts[1].TriageResiduals(ctx, "", api.ResidualAuthorAgent, api.ResidualTriageRequest{Records: []api.ResidualTriageInput{{ItemID: item1, State: "batched", Ref: "device-run"}}, RecordedBy: "triage-agent"})
+	testassert.False(t, err != nil || len(propRes.Records) != 1 || propRes.Records[0].AuthorKind != api.ResidualAuthorAgent, "agent proposal = %+v, %v", propRes, err)
 
 	var members []groupDeliveryMember
 	for i, id := range w.tasks {
@@ -142,9 +124,8 @@ func TestResidualWorkflowProgressDonePendingProposalAndCancel(t *testing.T) {
 	}
 	plan := w.plan("residual-progress-plan", required(), coordBase, coordTarget)
 	plan.Sealed = false
-	if err := w.writePlan(plan, "residual-progress-plan", w.proof()); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, w.writePlan(plan, "residual-progress-plan", w.proof()))
+
 	withdrawWorkingMember(t, w, extra.TaskID, extraProof)
 	members = append(members, groupDeliveryMember{taskID: extra.TaskID, done: true})
 
@@ -154,9 +135,7 @@ func TestResidualWorkflowProgressDonePendingProposalAndCancel(t *testing.T) {
 	publishAssigned(t, w, run, map[string][]string{})
 	w.closeBatch(batch, map[string]board.ReviewRoleConclusion{"PMQA": {RunID: run.RunID, PassedAt: coordTarget, Basis: "clean review"}})
 	seal := board.ReviewPlanExtension{PlanID: plan.PlanID, ExpectedRevision: readPlan(t, w.coordinator, plan.PlanID).Revision, Seal: true, Author: "coordinator", Basis: "review complete"}
-	if _, err := w.coordinator.ReviewAction(ctx, "", "extend-plan", seal, w.proof()); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(w.coordinator.ReviewAction(ctx, "", "extend-plan", seal, w.proof())))
 
 	input := groupDeliverInput(t, w.coordinator, coordGroup, w.request.ExecutionID, "residual-delivery", coordBase, coordTarget, members)
 	input.Containment = api.IntegrationFastForward
@@ -171,100 +150,73 @@ func TestResidualWorkflowProgressDonePendingProposalAndCancel(t *testing.T) {
 
 	for _, id := range w.tasks {
 		card := w.show(id)
-		if card.State != "done" || !strings.Contains(card.Text, "- RESULT: completed") {
-			t.Fatalf("deliver card %s not done: state=%s text=%s", id, card.State, card.Text)
-		}
+		testassert.False(t, card.State != "done" || !strings.Contains(card.Text, "- RESULT: completed"), "deliver card %s not done: state=%s text=%s", id, card.State, card.Text)
+
 		if _, err := w.coordinator.TaskIntegration(ctx, id); err != nil {
 			t.Fatalf("missing integration receipt for %s: %v", id, err)
 		}
 	}
 	cancelled := w.show(extra.TaskID)
-	if cancelled.State != "archived" || !strings.Contains(cancelled.Text, "- RESULT: cancelled") ||
-		!strings.Contains(cancelled.Text, "## LIFECYCLE_DECISION") ||
-		!strings.Contains(cancelled.Text, `"decision_reference":"fixture"`) {
-		t.Fatalf("cancelled card missing archived/result/decision: state=%s text=%s", cancelled.State, cancelled.Text)
-	}
+	testassert.False(t, cancelled.State != "archived" || !strings.Contains(cancelled.Text, "- RESULT: cancelled") || !strings.Contains(cancelled.Text, "## LIFECYCLE_DECISION") || !strings.Contains(cancelled.Text, `"decision_reference":"fixture"`), "cancelled card missing archived/result/decision: state=%s text=%s", cancelled.State, cancelled.Text)
+
 	_, err = w.coordinator.TaskIntegration(ctx, extra.TaskID)
 	expectCode(t, err, api.CodeNotFound)
 
 	detail, err := w.coordinator.Residual(ctx, item1)
-	if err != nil || detail.Item.Superseded || detail.Item.TaskState != "done" || detail.Item.EffectiveState != board.ResidualStateOpen || detail.Item.Proposal == nil || detail.Item.Decision != nil {
-		t.Fatalf("pending proposal after card done = %+v, %v", detail, err)
-	}
+	testassert.False(t, err != nil || detail.Item.Superseded || detail.Item.TaskState != "done" || detail.Item.EffectiveState != board.ResidualStateOpen || detail.Item.Proposal == nil || detail.Item.Decision != nil, "pending proposal after card done = %+v, %v", detail, err)
 
 	acc, err := w.coordinator.AcceptResidualProposals(ctx, "", api.ResidualAuthorHuman, api.ResidualAcceptRequest{RecordedBy: "human-user"})
-	if err != nil || len(acc.Records) != 1 || acc.Records[0].State != "batched" {
-		t.Fatalf("post-done human accept = %+v, %v", acc, err)
-	}
+	testassert.False(t, err != nil || len(acc.Records) != 1 || acc.Records[0].State != "batched", "post-done human accept = %+v, %v", acc, err)
+
 	afterDetail, err := w.coordinator.Residual(ctx, item1)
-	if err != nil || afterDetail.Item.EffectiveState != "batched" || afterDetail.Item.Proposal != nil || afterDetail.Item.Decision == nil {
-		t.Fatalf("detail after post-done accept = %+v, %v", afterDetail, err)
-	}
+	testassert.False(t, err != nil || afterDetail.Item.EffectiveState != "batched" || afterDetail.Item.Proposal != nil || afterDetail.Item.Decision == nil, "detail after post-done accept = %+v, %v", afterDetail, err)
 }
 
 func TestResidualWrapUpGrantNoneAndAppendHTTP(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	p := f.project("host-a")
 	ctx := t.Context()
 	commit := strings.Repeat("c", 40)
-	member, grant := integrationTaskPlan(t, f, p, "host-a", "grant-residual", commit, commit, true,
-		api.StartInput{Session: "claude grant-residual", Window: "tmux:$1:@1:%1"})
+	member, grant := integrationTaskPlan(t, f, p, "host-a", "grant-residual", commit, commit, true, api.StartInput{Session: "claude grant-residual", Window: "tmux:$1:@1:%1"})
+
 	proof := client.Claim{Token: grant.Token, Generation: grant.Claim.Generation}
 
 	initRec, err := p.RecordResiduals(ctx, "", member.TaskID, residualRecord("pre-wrap item"), &proof)
-	if err != nil || len(initRec.Items) != 1 {
-		t.Fatalf("initial record = %+v, %v", initRec, err)
-	}
+	testassert.False(t, err != nil || len(initRec.Items) != 1, "initial record = %+v, %v", initRec, err)
+
 	item1 := initRec.Items[0].ItemID
 
 	integration := integrate(t, p, integrationInput(t, p, member, grant.Claim.ExecutionID, "grant-residual-int"), "grant-int", proof)
 	input := wrapUpRound(t, p, member, integration, "grant-wrap")
 	round, err := p.DispatchAction(ctx, "", member.TaskID, "prepare", api.DispatchCommand{Input: &input, CardRevision: member.Revision}, proof)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	card, err := p.Show(ctx, member.TaskID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	exit := board.WrapUpExitEvidence{
 		Outcome: "stopped", CardRevision: card.Revision, ObservedAt: f.clock.now(),
 		Session: board.MetadataFrom(card.Text, board.FieldSession), Window: board.MetadataFrom(card.Text, board.FieldWindow),
 		Owner: board.MetadataFrom(card.Text, board.FieldOwner), StartedAt: board.MetadataFrom(card.Text, board.FieldStartedAt),
 	}
-	restricted, err := p.DispatchAction(ctx, "", member.TaskID, "authorize-wrap-up", api.DispatchCommand{
-		DispatchID: input.ID, Revision: round.Revision, Exit: &exit, Author: "coordinator", Reason: "executor stopped",
-	}, proof)
-	if err != nil || restricted.WrapUpAuthority == nil {
-		t.Fatalf("authorize-wrap-up = %+v, %v", restricted, err)
-	}
-	if _, err := p.Move(ctx, "", member.TaskID, api.Move{State: "working", Authorization: restricted.Authorization}, &proof); err != nil {
-		t.Fatal(err)
-	}
+	restricted, err := p.DispatchAction(ctx, "", member.TaskID, "authorize-wrap-up", api.DispatchCommand{DispatchID: input.ID, Revision: round.Revision, Exit: &exit, Author: "coordinator", Reason: "executor stopped"}, proof)
+	testassert.False(t, err != nil || restricted.WrapUpAuthority == nil, "authorize-wrap-up = %+v, %v", restricted, err)
+	testassert.NoErr(t, testassert.ErrOf(p.Move(ctx, "", member.TaskID, api.Move{State: "working", Authorization: restricted.Authorization}, &proof)))
 
 	noneRes, err := p.RecordResiduals(ctx, "", member.TaskID, api.ResidualRecord{None: true, RecordedBy: "agent", Authorization: restricted.Authorization}, &proof)
-	if err != nil || len(noneRes.Items) != 1 || noneRes.Items[0].ItemID != item1 {
-		t.Fatalf("wrap-up grant --none = %+v, %v", noneRes, err)
-	}
+	testassert.False(t, err != nil || len(noneRes.Items) != 1 || noneRes.Items[0].ItemID != item1, "wrap-up grant --none = %+v, %v", noneRes, err)
 
-	appRes, err := p.RecordResiduals(ctx, "", member.TaskID, api.ResidualRecord{
-		Items:         []api.ResidualInput{{Category: "scope", Text: "wrap-up appended item"}},
-		RecordedBy:    "agent",
-		Authorization: restricted.Authorization,
-	}, &proof)
-	if err != nil || len(appRes.Items) != 2 || appRes.Items[0].ItemID != item1 {
-		t.Fatalf("wrap-up grant append = %+v, %v", appRes, err)
-	}
+	appRes, err := p.RecordResiduals(ctx, "", member.TaskID, api.ResidualRecord{Items: []api.ResidualInput{{Category: "scope", Text: "wrap-up appended item"}}, RecordedBy: "agent", Authorization: restricted.Authorization}, &proof)
+	testassert.False(t, err != nil || len(appRes.Items) != 2 || appRes.Items[0].ItemID != item1, "wrap-up grant append = %+v, %v", appRes, err)
+
 	detail1, err := p.Residual(ctx, item1)
-	if err != nil || detail1.Item.Superseded {
-		t.Fatalf("item1 superseded under wrap-up grant: %+v, %v", detail1, err)
-	}
-	if _, err := p.Move(ctx, "", member.TaskID, api.Move{State: "done", Result: "completed", DeliveryCommit: integration.Request.Commit, Authorization: restricted.Authorization}, &proof); err != nil {
-		t.Fatal(err)
-	}
+	testassert.False(t, err != nil || detail1.Item.Superseded, "item1 superseded under wrap-up grant: %+v, %v", detail1, err)
+	testassert.NoErr(t, testassert.ErrOf(p.Move(ctx, "", member.TaskID, api.Move{State: "done", Result: "completed", DeliveryCommit: integration.Request.Commit, Authorization: restricted.Authorization}, &proof)))
 }
 
 func TestResidualCrossCardStaleRefAndTargetDeletionHTTP(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	p := f.project("host-a")
 	ctx := t.Context()
@@ -272,157 +224,98 @@ func TestResidualCrossCardStaleRefAndTargetDeletionHTTP(t *testing.T) {
 	cardA, proofA := residualCard(t, p, "stale-http-a", "host-a")
 	cardB, proofB := residualCard(t, p, "stale-http-b", "host-a")
 	cardC := todoTask(t, p, "stale-http-c")
+	testassert.NoErr(t, testassert.ErrOf(p.RecordResiduals(ctx, "", cardA, residualRecord("a1", "a2"), proofA)))
+	testassert.NoErr(t, testassert.ErrOf(p.RecordResiduals(ctx, "", cardB, residualRecord("b1"), proofB)))
+	testassert.NoErr(t, testassert.ErrOf(p.TriageResiduals(ctx, "", api.ResidualAuthorAgent, api.ResidualTriageRequest{Records: []api.ResidualTriageInput{{ItemID: cardA + ".001", State: "duplicate", Ref: cardB + ".001"}, {ItemID: cardA + ".002", State: "batched", Ref: "device-run"}}, RecordedBy: "triage-agent"})))
+	testassert.NoErr(t, testassert.ErrOf(p.RecordResiduals(ctx, "", cardB, api.ResidualRecord{None: true, RecordedBy: "agent"}, proofB)))
 
-	if _, err := p.RecordResiduals(ctx, "", cardA, residualRecord("a1", "a2"), proofA); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := p.RecordResiduals(ctx, "", cardB, residualRecord("b1"), proofB); err != nil {
-		t.Fatal(err)
-	}
-
-	if _, err := p.TriageResiduals(ctx, "", api.ResidualAuthorAgent, api.ResidualTriageRequest{
-		Records: []api.ResidualTriageInput{
-			{ItemID: cardA + ".001", State: "duplicate", Ref: cardB + ".001"},
-			{ItemID: cardA + ".002", State: "batched", Ref: "device-run"},
-		},
-		RecordedBy: "triage-agent",
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	if _, err := p.RecordResiduals(ctx, "", cardB, api.ResidualRecord{None: true, RecordedBy: "agent"}, proofB); err != nil {
-		t.Fatal(err)
-	}
 	ledgerBefore := boardSnapshotFiles(t, f.dir, board.ResidualControlGroup)
 	failKey := client.NewKey()
 	_, err := p.AcceptResidualProposals(ctx, failKey, api.ResidualAuthorHuman, api.ResidualAcceptRequest{RecordedBy: "human-user"})
 	expectCode(t, err, api.CodeBoardRejected)
-	if !slices.Equal(boardSnapshotFiles(t, f.dir, board.ResidualControlGroup), ledgerBefore) {
-		t.Fatal("refused cross-card stale accept mutated ledger files")
-	}
+	testassert.True(t, slices.Equal(boardSnapshotFiles(t, f.dir, board.ResidualControlGroup), ledgerBefore), "refused cross-card stale accept mutated ledger files")
+
 	assertRefusedReceipt(t, f.dir, failKey, "residual-accept-"+api.ResidualAuthorHuman, "board.residual_ref_invalid")
 
 	_, err = p.AcceptResidualProposals(ctx, failKey, api.ResidualAuthorHuman, api.ResidualAcceptRequest{RecordedBy: "human-user"})
 	expectCode(t, err, api.CodeBoardRejected)
-	if !slices.Equal(boardSnapshotFiles(t, f.dir, board.ResidualControlGroup), ledgerBefore) {
-		t.Fatal("replayed refused cross-card stale accept mutated ledger files")
-	}
-	listA, err := p.Residuals(ctx, client.ResidualFilter{Task: cardA})
-	if err != nil || len(listA.Items) != 2 || listA.Items[0].Decision != nil || listA.Items[1].Decision != nil {
-		t.Fatalf("refused cross-card stale accept wrote partial decisions: %+v, %v", listA, err)
-	}
+	testassert.True(t, slices.Equal(boardSnapshotFiles(t, f.dir, board.ResidualControlGroup), ledgerBefore), "replayed refused cross-card stale accept mutated ledger files")
 
-	if _, err := p.TriageResiduals(ctx, "", api.ResidualAuthorAgent, api.ResidualTriageRequest{
-		Records:    []api.ResidualTriageInput{{ItemID: cardA + ".001", State: "covered", Ref: cardC.TaskID}},
-		RecordedBy: "triage-agent",
-	}); err != nil {
-		t.Fatal(err)
-	}
+	listA, err := p.Residuals(ctx, client.ResidualFilter{Task: cardA})
+	testassert.False(t, err != nil || len(listA.Items) != 2 || listA.Items[0].Decision != nil || listA.Items[1].Decision != nil, "refused cross-card stale accept wrote partial decisions: %+v, %v", listA, err)
+	testassert.NoErr(t, testassert.ErrOf(p.TriageResiduals(ctx, "", api.ResidualAuthorAgent, api.ResidualTriageRequest{Records: []api.ResidualTriageInput{{ItemID: cardA + ".001", State: "covered", Ref: cardC.TaskID}}, RecordedBy: "triage-agent"})))
+
 	f.stop()
 	dbs, err := filepath.Glob(filepath.Join(f.dir, "projects", "*", board.ProjectStoreFilename))
-	if err != nil || len(dbs) != 1 {
-		t.Fatalf("locate project.sqlite: %v, %v", dbs, err)
-	}
+	testassert.False(t, err != nil || len(dbs) != 1, "locate project.sqlite: %v, %v", dbs, err)
+
 	rawDB, err := sql.Open("sqlite", dbs[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := rawDB.ExecContext(ctx, `DELETE FROM task_documents WHERE task_id = ?`, cardC.TaskID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := rawDB.ExecContext(ctx, `DELETE FROM tasks WHERE task_id = ?`, cardC.TaskID); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, testassert.ErrOf(rawDB.ExecContext(ctx, `DELETE FROM task_documents WHERE task_id = ?`, cardC.TaskID)))
+	testassert.NoErr(t, testassert.ErrOf(rawDB.ExecContext(ctx, `DELETE FROM tasks WHERE task_id = ?`, cardC.TaskID)))
+
 	_ = rawDB.Close()
 	f = start(t, f.dir, f.clock)
 	p = f.project("host-a")
 	ledgerBefore = boardSnapshotFiles(t, f.dir, board.ResidualControlGroup)
 	delFailKey := client.NewKey()
-	_, err = p.AcceptResidualProposals(ctx, delFailKey, api.ResidualAuthorLeader, api.ResidualAcceptRequest{
-		Decision:   "user 2026-12-10: accept proposals",
-		RecordedBy: "leader",
-	})
+	_, err = p.AcceptResidualProposals(ctx, delFailKey, api.ResidualAuthorLeader, api.ResidualAcceptRequest{Decision: "user 2026-12-10: accept proposals", RecordedBy: "leader"})
+
 	expectCode(t, err, api.CodeBoardRejected)
-	if !slices.Equal(boardSnapshotFiles(t, f.dir, board.ResidualControlGroup), ledgerBefore) {
-		t.Fatal("refused deleted-target accept mutated ledger files")
-	}
+	testassert.True(t, slices.Equal(boardSnapshotFiles(t, f.dir, board.ResidualControlGroup), ledgerBefore), "refused deleted-target accept mutated ledger files")
+
 	assertRefusedReceipt(t, f.dir, delFailKey, "residual-accept-"+api.ResidualAuthorLeader, "board.residual_ref_invalid")
 
-	_, err = p.AcceptResidualProposals(ctx, delFailKey, api.ResidualAuthorLeader, api.ResidualAcceptRequest{
-		Decision:   "user 2026-12-10: accept proposals",
-		RecordedBy: "leader",
-	})
-	expectCode(t, err, api.CodeBoardRejected)
-	if !slices.Equal(boardSnapshotFiles(t, f.dir, board.ResidualControlGroup), ledgerBefore) {
-		t.Fatal("replayed refused deleted-target accept mutated ledger files")
-	}
-	listA, err = p.Residuals(ctx, client.ResidualFilter{Task: cardA})
-	if err != nil || len(listA.Items) != 2 || listA.Items[0].Decision != nil || listA.Items[1].Decision != nil {
-		t.Fatalf("refused deleted-target accept wrote partial decisions: %+v, %v", listA, err)
-	}
+	_, err = p.AcceptResidualProposals(ctx, delFailKey, api.ResidualAuthorLeader, api.ResidualAcceptRequest{Decision: "user 2026-12-10: accept proposals", RecordedBy: "leader"})
 
-	if _, err := p.TriageResiduals(ctx, "", api.ResidualAuthorAgent, api.ResidualTriageRequest{
-		Records:    []api.ResidualTriageInput{{ItemID: cardA + ".001", State: "no-action", Reason: "cardC removed"}},
-		RecordedBy: "triage-agent",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	okAcc, err := p.AcceptResidualProposals(ctx, client.NewKey(), api.ResidualAuthorLeader, api.ResidualAcceptRequest{
-		Decision:   "user 2026-12-10: accept refreshed proposals",
-		RecordedBy: "leader",
-	})
-	if err != nil || len(okAcc.Records) != 2 {
-		t.Fatalf("recovery accept = %+v, %v", okAcc, err)
-	}
+	expectCode(t, err, api.CodeBoardRejected)
+	testassert.True(t, slices.Equal(boardSnapshotFiles(t, f.dir, board.ResidualControlGroup), ledgerBefore), "replayed refused deleted-target accept mutated ledger files")
+
+	listA, err = p.Residuals(ctx, client.ResidualFilter{Task: cardA})
+	testassert.False(t, err != nil || len(listA.Items) != 2 || listA.Items[0].Decision != nil || listA.Items[1].Decision != nil, "refused deleted-target accept wrote partial decisions: %+v, %v", listA, err)
+	testassert.NoErr(t, testassert.ErrOf(p.TriageResiduals(ctx, "", api.ResidualAuthorAgent, api.ResidualTriageRequest{Records: []api.ResidualTriageInput{{ItemID: cardA + ".001", State: "no-action", Reason: "cardC removed"}}, RecordedBy: "triage-agent"})))
+
+	okAcc, err := p.AcceptResidualProposals(ctx, client.NewKey(), api.ResidualAuthorLeader, api.ResidualAcceptRequest{Decision: "user 2026-12-10: accept refreshed proposals", RecordedBy: "leader"})
+	testassert.False(t, err != nil || len(okAcc.Records) != 2, "recovery accept = %+v, %v", okAcc, err)
 
 	repeat, err := p.AcceptResidualProposals(ctx, client.NewKey(), api.ResidualAuthorHuman, api.ResidualAcceptRequest{RecordedBy: "human-user"})
-	if err != nil || len(repeat.Records) != 0 {
-		t.Fatalf("repeat accept = %+v, %v", repeat, err)
-	}
+	testassert.False(t, err != nil || len(repeat.Records) != 0, "repeat accept = %+v, %v", repeat, err)
 
 	_, err = p.AcceptResidualProposals(ctx, client.NewKey(), api.ResidualAuthorAgent, api.ResidualAcceptRequest{RecordedBy: "agent"})
-	if err == nil {
-		t.Fatal("agent accept-proposed succeeded")
-	}
+	testassert.Err(t, err, "agent accept-proposed succeeded")
 }
 
 func TestResidualActivationDamagedAndAttributionKernelHTTP(t *testing.T) {
+	t.Parallel()
 	t.Run("damaged activation refuses project open without overwriting", func(t *testing.T) {
 		f := newFixture(t)
 		p := f.project("host-a")
 		projID := p.ID()
-		if _, err := p.Residuals(t.Context(), client.ResidualFilter{}); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, testassert.ErrOf(p.Residuals(t.Context(), client.ResidualFilter{})))
+
 		dbPath, err := f.srv.BoardRoot(projID)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		f.stop()
 		damaged := `{"schema":1,"activated_at":"not-a-timestamp"}`
 		st, err := board.OpenStore(dbPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := st.Write(t.Context(), func(tx *board.Tx) error {
+		testassert.NoErr(t, err)
+		testassert.NoErr(t, st.Write(t.Context(), func(tx *board.Tx) error {
 			return tx.SetMeta("residual_activation", damaged)
-		}); err != nil {
-			t.Fatal(err)
-		}
+		}))
+
 		_ = st.Close()
 		reopened := start(t, f.dir, f.clock)
 		c, err := client.New(reopened.http.URL, "host-a")
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		_, err = c.Register(t.Context(), "demo", "git@example.invalid:demo.git")
 		expectCode(t, err, api.CodeNotReady)
 		_, err = c.Project(projID).Residuals(t.Context(), client.ResidualFilter{})
 		expectCode(t, err, api.CodeNotReady)
 		st2, err := board.OpenStore(dbPath)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		var after string
 		if err := st2.Read(t.Context(), func(r *board.ReadTx) error {
 			after, _, err = r.GetMeta("residual_activation")
@@ -446,23 +339,19 @@ func TestResidualActivationDamagedAndAttributionKernelHTTP(t *testing.T) {
 				f := newFixture(t)
 				p := f.project("host-a")
 				id, proof := residualCard(t, p, "attr-hook", "host-a")
-				if _, err := p.RecordResiduals(t.Context(), "", id, residualRecord("item"), proof); err != nil {
-					t.Fatal(err)
-				}
+				testassert.NoErr(t, testassert.ErrOf(p.RecordResiduals(t.Context(), "", id, residualRecord("item"), proof)))
+
 				f.stop()
 				p = startWithHooks(t, f.dir, f.clock, server.Hooks{
 					Attribution: func(context.Context) (string, bool) { return tc.value, tc.found },
 				}).project("host-a")
 				_, err := p.RecordResiduals(t.Context(), "", id, residualRecord("forged"), proof)
 				expectCode(t, err, api.CodeAttributionRequired)
-				_, err = p.TriageResiduals(t.Context(), "", api.ResidualAuthorHuman, api.ResidualTriageRequest{
-					Records:    []api.ResidualTriageInput{{ItemID: id + ".001", State: "batched", Ref: "run"}},
-					RecordedBy: "ClientFallback",
-				})
+				_, err = p.TriageResiduals(t.Context(), "", api.ResidualAuthorHuman, api.ResidualTriageRequest{Records: []api.ResidualTriageInput{{ItemID: id + ".001", State: "batched", Ref: "run"}}, RecordedBy: "ClientFallback"})
+
 				expectCode(t, err, api.CodeAttributionRequired)
-				_, err = p.AcceptResidualProposals(t.Context(), "", api.ResidualAuthorHuman, api.ResidualAcceptRequest{
-					RecordedBy: "ClientFallback",
-				})
+				_, err = p.AcceptResidualProposals(t.Context(), "", api.ResidualAuthorHuman, api.ResidualAcceptRequest{RecordedBy: "ClientFallback"})
+
 				expectCode(t, err, api.CodeAttributionRequired)
 			})
 		}
@@ -470,23 +359,21 @@ func TestResidualActivationDamagedAndAttributionKernelHTTP(t *testing.T) {
 }
 
 func TestResidualReviewDeferredHTTPListVsAccept(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	p := f.project("host-a")
 	ctx := t.Context()
 	id, proof := residualCard(t, p, "deferred-http", "host-a")
-	if _, err := p.RecordResiduals(ctx, "", id, residualRecord("ordinary"), proof); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(p.RecordResiduals(ctx, "", id, residualRecord("ordinary"), proof)))
+
 	dbPath, err := f.srv.BoardRoot(p.ID())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	st, err := board.OpenStore(dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	defer st.Close()
-	if err := st.Write(ctx, func(tx *board.Tx) error {
+	testassert.NoErr(t, st.Write(ctx, func(tx *board.Tx) error {
 		raw, found, err := tx.ReadGroupDocument(board.ResidualControlGroup, "cards/"+id+".json")
 		if err != nil || !found {
 			t.Fatalf("card ledger doc: found=%v err=%v", found, err)
@@ -496,16 +383,7 @@ func TestResidualReviewDeferredHTTPListVsAccept(t *testing.T) {
 			return err
 		}
 		itemsSlice := cardDoc["items"].([]any)
-		itemsSlice = append(itemsSlice, map[string]any{
-			"item_id":     id + ".002",
-			"task_id":     id,
-			"source":      map[string]any{"kind": board.ResidualSourceReview, "run_id": "r1", "finding_id": "PM-02"},
-			"category":    board.ResidualCategoryReviewDeferred,
-			"text":        "deferred finding",
-			"superseded":  false,
-			"recorded_at": "2026-12-09T10:00:00Z",
-			"seq":         10,
-		})
+		itemsSlice = append(itemsSlice, map[string]any{"item_id": id + ".002", "task_id": id, "source": map[string]any{"kind": board.ResidualSourceReview, "run_id": "r1", "finding_id": "PM-02"}, "category": board.ResidualCategoryReviewDeferred, "text": "deferred finding", "superseded": false, "recorded_at": "2026-12-09T10:00:00Z", "seq": 10})
 		cardDoc["items"] = itemsSlice
 		cardDoc["next"] = 3
 		updated, err := json.MarshalIndent(cardDoc, "", "  ")
@@ -513,29 +391,15 @@ func TestResidualReviewDeferredHTTPListVsAccept(t *testing.T) {
 			return err
 		}
 		return tx.PutGroupDocument(board.ResidualControlGroup, "cards/"+id+".json", append(updated, '\n'))
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	if _, err := p.TriageResiduals(ctx, "", api.ResidualAuthorAgent, api.ResidualTriageRequest{
-		Records:    []api.ResidualTriageInput{{ItemID: id + ".002", State: "no-action", Reason: "deferred"}},
-		RecordedBy: "agent",
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
+	testassert.NoErr(t, testassert.ErrOf(p.TriageResiduals(ctx, "", api.ResidualAuthorAgent, api.ResidualTriageRequest{Records: []api.ResidualTriageInput{{ItemID: id + ".002", State: "no-action", Reason: "deferred"}}, RecordedBy: "agent"})))
 
 	defList, err := p.Residuals(ctx, client.ResidualFilter{})
-	if err != nil || len(defList.Items) != 1 || defList.Items[0].ItemID != id+".001" {
-		t.Fatalf("default GET /residuals = %+v, %v", defList, err)
-	}
+	testassert.False(t, err != nil || len(defList.Items) != 1 || defList.Items[0].ItemID != id+".001", "default GET /residuals = %+v, %v", defList, err)
 
 	incList, err := p.Residuals(ctx, client.ResidualFilter{IncludeDeferred: true})
-	if err != nil || len(incList.Items) != 2 {
-		t.Fatalf("include_deferred GET /residuals = %+v, %v", incList, err)
-	}
+	testassert.False(t, err != nil || len(incList.Items) != 2, "include_deferred GET /residuals = %+v, %v", incList, err)
 
 	acc, err := p.AcceptResidualProposals(ctx, "", api.ResidualAuthorHuman, api.ResidualAcceptRequest{RecordedBy: "human"})
-	if err != nil || len(acc.Records) != 1 || acc.Records[0].ItemID != id+".002" || acc.Records[0].State != "no-action" {
-		t.Fatalf("POST /residuals/accept/human = %+v, %v", acc, err)
-	}
+	testassert.False(t, err != nil || len(acc.Records) != 1 || acc.Records[0].ItemID != id+".002" || acc.Records[0].State != "no-action", "POST /residuals/accept/human = %+v, %v", acc, err)
 }

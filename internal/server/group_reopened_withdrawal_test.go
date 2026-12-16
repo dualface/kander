@@ -9,9 +9,11 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 func TestGroupCanDeliverAfterReopeningPrunedWithdrawal(t *testing.T) {
+	t.Parallel()
 	for _, cut := range []string{"unplanned", "retired plan pointer and marker", "retired marker only", "legacy partial cleanup", "reuse retired plan ID", "reuse with retired pointer", "parallel after reuse"} {
 		t.Run(cut, func(t *testing.T) { checkReopenedGroupDelivery(t, cut) })
 	}
@@ -36,13 +38,11 @@ func checkReopenedGroupDelivery(t *testing.T, cut string) {
 		ids := []string{oldID}
 		plan := board.ReviewPlan{Schema: 1, PlanID: "retired-plan", Author: "member", Basis: "prior review",
 			CWD: "project:" + p.ID(), ReportLanguage: "en", TaskIDs: ids, Batches: []board.ReviewPlanBatch{{BatchID: "retired-batch", TaskIDs: ids, Base: coordBase, TargetCommit: coordTarget, Requirements: notApplicable()}}}
-		if _, err := p.ReviewPlan(ctx, "", plan, claim); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, testassert.ErrOf(p.ReviewPlan(ctx, "", plan, claim)))
+
 		root, err := f.srv.BoardRoot(p.ID())
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		dirs := []string{"tracked-cycles"}
 		if cut == "reuse retired plan ID" {
 			dirs = nil
@@ -51,7 +51,7 @@ func checkReopenedGroupDelivery(t *testing.T, cut string) {
 			dirs = append(dirs, "task-plans")
 		}
 		if len(dirs) > 0 {
-			if err := board.WithReadOnlySnapshot(root, func(r *board.ReadTx) error {
+			testassert.NoErr(t, board.WithReadOnlySnapshot(root, func(r *board.ReadTx) error {
 				for _, dir := range dirs {
 					docPath := dir + "/" + oldID + ".json"
 					data, ok, err := r.ReadGroupDocument("00000000-review-archive-group", docPath)
@@ -64,26 +64,21 @@ func checkReopenedGroupDelivery(t *testing.T, cut string) {
 					interruptedDocs[docPath] = data
 				}
 				return nil
-			}); err != nil {
-				t.Fatal(err)
-			}
+			}))
 		}
 	}
 	exit, err := p.Move(ctx, "", oldID, api.Move{State: "archived", Result: "cancelled", Reason: "withdraw scope", Decision: "withdraw-old"}, claim)
-	if err != nil || exit.State != "archived" || board.MetadataFrom(exit.Text, board.FieldResult) != "cancelled" {
-		t.Fatalf("authorized withdrawal: %+v %v", exit, err)
-	}
+	testassert.False(t, err != nil || exit.State != "archived" || board.MetadataFrom(exit.Text, board.FieldResult) != "cancelled", "authorized withdrawal: %+v %v", exit, err)
+
 	peer := startGroupMember(t, f, p, "member", "new-member", group, coordTarget, false)
 	root, err := f.srv.BoardRoot(p.ID())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	f.stop()
 	if cut == "legacy partial cleanup" || len(interruptedDocs) > 0 {
 		store, err := board.OpenStore(root)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		if err := store.Write(ctx, func(tx *board.Tx) error {
 			if cut == "legacy partial cleanup" {
 				raw, ok, err := tx.ReadGroupDocument("00000000-prune-group", "receipts/"+oldID+".json")
@@ -121,40 +116,31 @@ func checkReopenedGroupDelivery(t *testing.T, cut string) {
 			_ = store.Close()
 			t.Fatal(err)
 		}
-		if err := store.Close(); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, store.Close())
 	}
 	f = start(t, f.dir, f.clock)
 	p = f.project("member")
 	raw, err := p.ReviewProgress(ctx, oldID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	var progress board.ReviewProgress
-	if err = json.Unmarshal(raw, &progress); err != nil {
-		t.Fatal(err)
-	}
-	if progress.Status != "excluded" || progress.Exclusion == nil || progress.Exclusion.Decision != "withdraw-old" {
-		t.Fatalf("lost authorized withdrawal: %+v", progress)
-	}
+	testassert.NoErr(t, json.Unmarshal(raw, &progress))
+	testassert.False(t, progress.Status != "excluded" || progress.Exclusion == nil || progress.Exclusion.Decision != "withdraw-old", "lost authorized withdrawal: %+v", progress)
+
 	remaining, err := p.ReviewRemaining(ctx, []string{oldID, peer.taskID})
-	if err != nil || !slices.Equal(remaining, []string{peer.taskID}) {
-		t.Fatalf("remaining: %v %v", remaining, err)
-	}
+	testassert.False(t, err != nil || !slices.Equal(remaining, []string{peer.taskID}), "remaining: %v %v", remaining, err)
+
 	members := []string{peer.taskID}
 	cwd, holder := "project:"+p.ID(), peer.claim()
 	plan := board.ReviewPlan{Schema: 1, PlanID: "reopened-plan", Sealed: !parallel, Author: "codex", Basis: "review contributor", CWD: cwd, ReportLanguage: "en", TaskIDs: members, Batches: []board.ReviewPlanBatch{{BatchID: "reopened-batch", TaskIDs: members, Base: coordBase, TargetCommit: coordTarget, Requirements: map[string]string{"PMQA": "N/A: fixture", "Security": "N/A: repository"}}}}
 	if cut == "reuse retired plan ID" || cut == "reuse with retired pointer" || parallel {
 		plan.PlanID = "retired-plan"
 	}
-	if _, err = p.ReviewPlan(ctx, "", plan, &holder); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(p.ReviewPlan(ctx, "", plan, &holder)))
+
 	if parallel {
-		if oldID >= peer.taskID {
-			t.Fatal("the retired pointer must be visited before the live plan")
-		}
+		testassert.False(t, oldID >= peer.taskID, "the retired pointer must be visited before the live plan")
+
 		next := startGroupMember(t, f, p, "member", "third-member", group, coordTarget, false)
 		c := next.claim()
 		plan.PlanID = "parallel-plan"
@@ -164,16 +150,15 @@ func checkReopenedGroupDelivery(t *testing.T, cut string) {
 		if _, err = p.ReviewPlan(ctx, "", plan, &c); err == nil || !strings.Contains(err.Error(), "retired-plan") {
 			t.Fatalf("expected refusal naming the live unsealed plan, got %v", err)
 		}
-		if err := board.WithReadOnlySnapshot(root, func(r *board.ReadTx) error {
+		testassert.NoErr(t, board.WithReadOnlySnapshot(root, func(r *board.ReadTx) error {
 			for _, name := range []string{"plans/parallel-plan", "batches/parallel-batch", "task-plans/" + next.taskID} {
 				if _, exists, err := r.ReadGroupDocument("00000000-review-archive-group", name+".json"); err != nil || exists {
 					t.Fatalf("refused plan left %s: exists=%v err=%v", name, exists, err)
 				}
 			}
 			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
+		}))
+
 		return
 	}
 	closeNABatchOverHTTP(t, p, "reopened-batch", cwd, coordTarget, &holder)
@@ -184,26 +169,20 @@ func checkReopenedGroupDelivery(t *testing.T, cut string) {
 		slices.Reverse(in.Members)
 	}
 	grant, err := p.ClaimIntegration(ctx, "reopen", in, client.Claim{Generation: lease.Claim.Generation, Token: lease.Token})
-	if err != nil {
-		t.Fatalf("cannot deliver reopened group: %v", err)
-	}
+	testassert.NoErr(t, err, "cannot deliver reopened group")
+
 	confirmGroupIntegration(t, f, p, grant, coordBase, coordTarget)
 	receipt, err := p.TaskIntegration(ctx, peer.taskID)
-	if err != nil || receipt.Phase != "integrated" {
-		t.Fatalf("missing receipt: %s %v", receipt.Phase, err)
-	}
+	testassert.False(t, err != nil || receipt.Phase != "integrated", "missing receipt: %s %v", receipt.Phase, err)
+
 	wrap := wrapUpRound(t, p, contributor, receipt, "reopened-wrap")
 	prepared, err := p.DispatchAction(ctx, "", peer.taskID, "prepare", api.DispatchCommand{Input: &wrap, CardRevision: contributor.Revision}, holder)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = p.Move(ctx, "", peer.taskID, api.Move{State: "working", Authorization: prepared.Authorization}, &holder); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, testassert.ErrOf(p.Move(ctx, "", peer.taskID, api.Move{State: "working", Authorization: prepared.Authorization}, &holder)))
+
 	done, err := p.Move(ctx, "", peer.taskID, api.Move{State: "done", Result: "completed", DeliveryCommit: coordTarget, Authorization: prepared.Authorization}, &holder)
-	if err != nil || done.State != "done" {
-		t.Fatalf("completion: %s %v", done.State, err)
-	}
+	testassert.False(t, err != nil || done.State != "done", "completion: %s %v", done.State, err)
+
 	original, err := p.Show(ctx, oldID)
 	if err != nil || original.State != "archived" || original.Revision != exit.Revision || original.Text != exit.Text {
 		t.Fatal("group delivery changed the cancelled card", err)

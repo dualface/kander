@@ -18,9 +18,9 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/client"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
-// logBuffer collects the lines of a server log.
 type logBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
@@ -38,7 +38,6 @@ func (b *logBuffer) reset() {
 	b.buf.Reset()
 }
 
-// requests returns the level of each request line by method and path.
 func (b *logBuffer) requests(t *testing.T) map[string]string {
 	t.Helper()
 	b.mu.Lock()
@@ -47,9 +46,8 @@ func (b *logBuffer) requests(t *testing.T) map[string]string {
 	scanner := bufio.NewScanner(bytes.NewReader(b.buf.Bytes()))
 	for scanner.Scan() {
 		var line struct{ Level, Msg, Method, Path string }
-		if err := json.Unmarshal(scanner.Bytes(), &line); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, json.Unmarshal(scanner.Bytes(), &line))
+
 		if line.Msg == "request" {
 			out[line.Method+" "+line.Path] = line.Level
 		}
@@ -57,7 +55,6 @@ func (b *logBuffer) requests(t *testing.T) map[string]string {
 	return out
 }
 
-// logFixture serves one project with a claimed card, logging to log at level.
 type logFixture struct {
 	s     *Server
 	p     *client.Project
@@ -70,42 +67,35 @@ type logFixture struct {
 func newLogFixture(t *testing.T, level slog.Level) *logFixture {
 	t.Helper()
 	f := &logFixture{log: &logBuffer{}}
-	s, err := Open(Options{DataDir: t.TempDir(), Version: "test", Logger: slog.New(slog.NewJSONHandler(f.log, &slog.HandlerOptions{Level: level}))})
-	if err != nil {
-		t.Fatal(err)
-	}
+	s, err := Open(Options{DataDir: FastTempDir(t), Version: "test", Logger: slog.New(slog.NewJSONHandler(f.log, &slog.HandlerOptions{Level: level}))})
+	testassert.NoErr(t, err)
+
 	h := httptest.NewServer(s.Handler())
 	t.Cleanup(func() { h.Close(); s.Close() })
 	f.s = s
 	c, err := client.New(h.URL, "log-host")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	info, err := c.Register(t.Context(), "demo", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	p := c.Project(info.ID)
 	f.id, f.p = info.ID, p
 	f.task = gcTodoTask(t, p, "alpha", "").TaskID
 	grant, err := p.Claim(t.Context(), "", f.task, api.ClaimRequest{BranchMode: "main-develop", ClientID: "log-host", ExecutionID: "exec-a", Owner: "claude"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	f.proof = client.Claim{Token: grant.Token, Generation: grant.Claim.Generation}
 	return f
 }
 
-// call serves one request in process, so its log line is written when call
-// returns.
 func (f *logFixture) call(t *testing.T, method, path, key string, body any, claim *client.Claim) int {
 	t.Helper()
 	var reader io.Reader
 	if body != nil {
 		data, err := json.Marshal(body)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		reader = bytes.NewReader(data)
 	}
 	r := httptest.NewRequest(method, path, reader)
@@ -128,7 +118,6 @@ func (f *logFixture) call(t *testing.T, method, path, key string, body any, clai
 
 func (f *logFixture) path(rest string) string { return "/api/v1/projects/" + f.id + rest }
 
-// polls sends one successful request of each polling route of a card.
 func (f *logFixture) polls(t *testing.T, wait string) []string {
 	t.Helper()
 	cursor := mustHeadCursor(t, f.s.events)
@@ -160,19 +149,16 @@ func (f *logFixture) polls(t *testing.T, wait string) []string {
 }
 
 func TestSuccessfulQuickPollingRequestsLogAtDebug(t *testing.T) {
+	t.Parallel()
 	f := newLogFixture(t, slog.LevelDebug)
 	f.log.reset()
-	// An event poll that waits a second for nothing is still quick: the wait is
-	// what it asked for.
+
 	lines := f.polls(t, "1")
 	got := f.log.requests(t)
 	for _, line := range lines {
-		if got[line] != "DEBUG" {
-			t.Fatalf("%s logged at %q, want DEBUG: %v", line, got[line], got)
-		}
+		testassert.Eq(t, got[line], "DEBUG", "%s logged at %q, want DEBUG: %v", line, got[line], got)
 	}
 
-	// The default level drops them.
 	quiet := newLogFixture(t, slog.LevelInfo)
 	quiet.log.reset()
 	quiet.polls(t, "0")
@@ -196,11 +182,8 @@ func TestFailedSlowAndOtherRequestsKeepTheirLevel(t *testing.T) {
 		t.Fatalf("a malformed global event poll = %d", code)
 	}
 	got := f.log.requests(t)
-	if got["POST "+renew] != "INFO" || got["GET "+f.path("/events")] != "INFO" || got["GET /api/v1/events"] != "INFO" {
-		t.Fatalf("failed polls must keep INFO: %v", got)
-	}
+	testassert.False(t, got["POST "+renew] != "INFO" || got["GET "+f.path("/events")] != "INFO" || got["GET /api/v1/events"] != "INFO", "failed polls must keep INFO: %v", got)
 
-	// Slow polls keep INFO; the threshold is replaced to make every poll slow.
 	f.log.reset()
 	previous := slowRequest
 	slowRequest = 0
@@ -208,12 +191,9 @@ func TestFailedSlowAndOtherRequestsKeepTheirLevel(t *testing.T) {
 	slowRequest = previous
 	got = f.log.requests(t)
 	for _, line := range lines {
-		if got[line] != "INFO" {
-			t.Fatalf("slow %s logged at %q, want INFO: %v", line, got[line], got)
-		}
+		testassert.Eq(t, got[line], "INFO", "slow %s logged at %q, want INFO: %v", line, got[line], got)
 	}
 
-	// The observation ticket of an integration is not a polling request.
 	f.log.reset()
 	ticket := f.path("/integrations/" + api.IntegrationID("refs/heads/main") + "/observation")
 	if code := f.call(t, http.MethodGet, ticket, "", nil, nil); code != http.StatusOK {
@@ -223,12 +203,10 @@ func TestFailedSlowAndOtherRequestsKeepTheirLevel(t *testing.T) {
 		t.Fatalf("a successful integration observation must keep INFO: %v", got)
 	}
 
-	// Other requests are logged as before, however quick.
 	ctx := t.Context()
 	card, err := f.p.Show(ctx, f.task)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	withdraw := gcTodoTask(t, f.p, "beta", "").TaskID
 	open := gcTodoTask(t, f.p, "gamma", "").TaskID
 	notes := "notes\n"
@@ -252,27 +230,23 @@ func TestFailedSlowAndOtherRequestsKeepTheirLevel(t *testing.T) {
 	}
 	got = f.log.requests(t)
 	for _, line := range []string{"PUT " + doc, "POST " + move, "POST " + claim} {
-		if got[line] != "INFO" {
-			t.Fatalf("%s logged at %q, want INFO: %v", line, got[line], got)
-		}
+		testassert.Eq(t, got[line], "INFO", "%s logged at %q, want INFO: %v", line, got[line], got)
 	}
 }
 
 func TestPollingRoutesAreRegistered(t *testing.T) {
+	t.Parallel()
 	registered := map[string]bool{}
 	for _, r := range Routes() {
 		registered[r.Pattern] = true
 	}
 	for pattern := range pollingRoutes {
-		if !registered[pattern] {
-			t.Errorf("polling route %q is not a registered route", pattern)
-		}
+		testassert.CheckTrue(t, registered[pattern], "polling route %q is not a registered route", pattern)
 	}
 }
 
-// The wait an event poll asks for, at most 60 seconds, is taken off its
-// duration before the threshold applies; nothing else is.
 func TestEventWaitIsNotSlowness(t *testing.T) {
+	t.Parallel()
 	events := func(query string) *http.Request {
 		r := httptest.NewRequest(http.MethodGet, "/api/v1/projects/p/events"+query, nil)
 		r.Pattern = projectEvents

@@ -7,13 +7,12 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/client"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
-// containmentCase builds a delivery request whose reviewed commit differs from
-// the member delivery, as it does after a target-side merge.
 type containmentCase struct {
 	name string
-	// deliveryIsReviewed makes the member delivery the reviewed commit itself.
+
 	deliveryIsReviewed bool
 	build              func(r *api.IntegrationRequest, sha func(string) string)
 	reject             string
@@ -22,9 +21,9 @@ type containmentCase struct {
 func edge(a, d string) api.IntegrationEdge { return api.IntegrationEdge{Ancestor: a, Descendant: d} }
 
 func TestIntegrationContainmentKindsNeedExactEdges(t *testing.T) {
+	t.Parallel()
 	sha := func(c string) string { return strings.Repeat(c, 40) }
-	// T is the observed target a, C the reviewed commit c, D the delivery d,
-	// V the carrier e, R the last replayed commit f.
+
 	cases := []containmentCase{
 		{name: "fast-forward with the delivery below the reviewed commit", build: func(r *api.IntegrationRequest, s func(string) string) {
 			r.Containment = api.IntegrationFastForward
@@ -180,9 +179,8 @@ func TestIntegrationContainmentKindsNeedExactEdges(t *testing.T) {
 			c.build(&input, sha)
 			_, err := p.ClaimIntegration(t.Context(), "", input, client.Claim{Token: grant.Token, Generation: grant.Claim.Generation})
 			if c.reject == "" {
-				if err != nil {
-					t.Fatalf("exact request refused: %v", err)
-				}
+				testassert.NoErr(t, err, "exact request refused")
+
 				return
 			}
 			expectCode(t, err, c.reject)
@@ -191,6 +189,7 @@ func TestIntegrationContainmentKindsNeedExactEdges(t *testing.T) {
 }
 
 func TestIntegrationContainmentIsDeliveryOnly(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	p := f.project("host-a")
 	member, grant := integrationTask(t, f, p, "host-a", "contain-purpose")
@@ -203,6 +202,7 @@ func TestIntegrationContainmentIsDeliveryOnly(t *testing.T) {
 }
 
 func TestIntegrationGeneratedMergeIsDeliveryOnly(t *testing.T) {
+	t.Parallel()
 	for name, set := range map[string]func(*api.IntegrationRequest){
 		"generated merge": func(r *api.IntegrationRequest) { r.ViaAutoMerge = true },
 		"via source":      func(r *api.IntegrationRequest) { r.ViaSource = strings.Repeat("9", 40) },
@@ -222,6 +222,7 @@ func TestIntegrationGeneratedMergeIsDeliveryOnly(t *testing.T) {
 }
 
 func TestIntegrationConfirmUsesTheReplayedTail(t *testing.T) {
+	t.Parallel()
 	sha := func(c string) string { return strings.Repeat(c, 40) }
 	f := newFixture(t)
 	p := f.project("host-a")
@@ -232,24 +233,19 @@ func TestIntegrationConfirmUsesTheReplayedTail(t *testing.T) {
 	input.Replay = &api.IntegrationReplay{ReviewBase: sha("1"), ReviewTarget: sha("c"), ReplayBase: sha("2"), ReplayTarget: sha("f")}
 	input.Edges = []api.IntegrationEdge{edge(sha("f"), sha("a")), edge(sha("d"), sha("a"))}
 	grant, err := p.ClaimIntegration(t.Context(), "", input, client.Claim{Token: taskGrant.Token, Generation: taskGrant.Claim.Generation})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	proof := client.Claim{Token: grant.Token, Generation: grant.Integration.Generation}
 	observation, err := p.IntegrationObservation(t.Context(), grant.Integration.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	confirm := func(ancestor string) error {
 		_, err := p.IntegrationAction(t.Context(), "", grant.Integration.ID, api.IntegrationCommand{Action: "confirm", ExpectedRevision: grant.Integration.Revision, ObservedTarget: sha("a"), ObservedAt: time.Now().UTC(), ObservationTicket: observation.Ticket, Edges: []api.IntegrationEdge{edge(ancestor, sha("a"))}}, proof)
 		return err
 	}
 	expectCode(t, confirm(sha("c")), api.CodeEvidenceIncomplete)
-	if err := confirm(sha("f")); err != nil {
-		t.Fatalf("replayed confirmation: %v", err)
-	}
+	testassert.NoErr(t, confirm(sha("f")), "replayed confirmation")
+
 	done, err := p.Integration(t.Context(), grant.Integration.ID)
-	if err != nil || done.Phase != "integrated" || done.Request.Commit != sha("c") || done.Request.Replay == nil {
-		t.Fatalf("receipt: %+v %v", done, err)
-	}
+	testassert.False(t, err != nil || done.Phase != "integrated" || done.Request.Commit != sha("c") || done.Request.Replay == nil, "receipt: %+v %v", done, err)
 }

@@ -16,7 +16,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"reflect"
+
 	"slices"
 	"strconv"
 	"strings"
@@ -30,6 +30,7 @@ import (
 	"github.com/dualface/kander/v2/internal/command/commandtest"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 func uploadTestBoard(t *testing.T, url string, req api.ImportRequest) (api.ImportResult, error) {
@@ -40,13 +41,11 @@ func uploadTestBoard(t *testing.T, url string, req api.ImportRequest) (api.Impor
 func assertUploadClean(t *testing.T, data, project string) {
 	t.Helper()
 	matches, err := filepath.Glob(filepath.Join(projectRoot(data, project), uploadPrefix+"*"))
-	if err != nil || len(matches) != 0 {
-		t.Fatalf("upload staging remains: %v (%v)", matches, err)
-	}
+	testassert.False(t, err != nil || len(matches) != 0, "upload staging remains: %v (%v)", matches, err)
 }
 
 func TestRemoteImportCommandUsesOnlyTheBoundServer(t *testing.T) {
-	s, httpServer := openTest(t, t.TempDir(), nil)
+	s, httpServer := openTest(t, FastTempDir(t), nil)
 	defer s.Close()
 	defer httpServer.Close()
 	source := v1Board(t)
@@ -59,19 +58,18 @@ func TestRemoteImportCommandUsesOnlyTheBoundServer(t *testing.T) {
 	defer transport.CloseIdleConnections()
 	client.SetDefaultTransport(transport)
 	t.Cleanup(func() { client.SetDefaultTransport(nil) })
-	t.Chdir(t.TempDir())
-	configPath := filepath.Join(t.TempDir(), "config.json")
-	if _, err := config.UpdateAt(configPath, func(cfg *config.Config) error {
+	t.Chdir(FastTempDir(t))
+	configPath := filepath.Join(FastTempDir(t), "config.json")
+	testassert.NoErr(t, testassert.ErrOf(config.UpdateAt(configPath, func(cfg *config.Config) error {
 		cfg.Server.URL = "http://boards.example.invalid"
 		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	})))
+
 	t.Setenv("KANDER_CONFIG", configPath)
 	prevTarget := importTarget
 	importTarget = configuredImportTarget
 	t.Cleanup(func() { importTarget = prevTarget })
-	xdg := t.TempDir()
+	xdg := FastTempDir(t)
 	t.Setenv("XDG_DATA_HOME", xdg)
 	prev := importOpen
 	importOpen = func(Options) (*Server, error) {
@@ -87,95 +85,81 @@ func TestRemoteImportCommandUsesOnlyTheBoundServer(t *testing.T) {
 	}
 	for _, value := range []string{"", filepath.Join(xdg, "explicit")} {
 		code, stdout, stderr := run("--data=" + value)
-		if code != 2 || stdout != "" || requests.Load() != 0 || !strings.Contains(stderr, "--data") {
-			t.Fatalf("--data refusal: code=%d requests=%d stdout=%q stderr=%q", code, requests.Load(), stdout, stderr)
-		}
+		testassert.False(t, code != 2 || stdout != "" || requests.Load() != 0 || !strings.Contains(stderr, "--data"), "--data refusal: code=%d requests=%d stdout=%q stderr=%q", code, requests.Load(), stdout, stderr)
 	}
 	code, stdout, stderr := run()
 	var out api.ImportResult
 	if err := json.Unmarshal([]byte(stdout), &out); code != 0 || err != nil || out.Source != source || out.Tasks != 2 || out.Project.BoardPath != "" {
 		t.Fatalf("remote import: code=%d, result=%+v, stdout=%q, stderr=%q, err=%v", code, out, stdout, stderr, err)
 	}
-	if requests.Load() == 0 || !strings.Contains(stderr, config.Text("server.import_progress_upload", "0 B", formatImportBytes(scanImportTestTree(t, source).bytes))) {
-		t.Fatalf("no request or progress: %d, %q", requests.Load(), stderr)
-	}
+	testassert.False(t, requests.Load() == 0 || !strings.Contains(stderr, config.Text("server.import_progress_upload", "0 B", formatImportBytes(scanImportTestTree(t, source).bytes))), "no request or progress: %d, %q", requests.Load(), stderr)
+
 	entries, err := os.ReadDir(xdg)
-	if err != nil || len(entries) != 0 {
-		t.Fatalf("remote import touched the local data directory: %v %v", entries, err)
-	}
+	testassert.False(t, err != nil || len(entries) != 0, "remote import touched the local data directory: %v %v", entries, err)
+
 	assertUploadClean(t, s.data, "demo")
 }
 
 func sameImportOutcome(t *testing.T, local, uploaded api.ImportResult) {
 	t.Helper()
 	local.Project, uploaded.Project = api.Project{}, api.Project{}
-	if !reflect.DeepEqual(local, uploaded) {
-		t.Fatalf("local result differs from upload:\nlocal  %+v\nupload %+v", local, uploaded)
-	}
+	testassert.DeepEq(t, local, uploaded, "local result differs from upload:\nlocal  %+v\nupload %+v", local, uploaded)
 }
 
 func TestUploadEmptyProjectMatchesLocalImportAndReplays(t *testing.T) {
+	t.Parallel()
 	source := v1Board(t)
 	defaults := stripSize(t, source)
 	closed := addClosedCard(t, source, "done", "history", true)
-	dotFiles := map[string]string{
-		"backlog/.gitkeep": "",
-		".gitignore":       "/local-cache/\n",
-		"done/.DS_Store":   "historical Finder metadata",
-	}
+	dotFiles := map[string]string{"backlog/.gitkeep": "", ".gitignore": "/local-cache/\n", "done/.DS_Store": "historical Finder metadata"}
+
 	for path, contents := range dotFiles {
 		writeImportFixture(t, source, path, contents)
 	}
-	local, localHTTP := openTest(t, t.TempDir(), nil)
+	local, localHTTP := openTest(t, FastTempDir(t), nil)
 	defer local.Close()
 	defer localHTTP.Close()
-	s, h := openTest(t, t.TempDir(), nil)
+	s, h := openTest(t, FastTempDir(t), nil)
 	defer s.Close()
 	defer h.Close()
 	expected, err := local.Import("demo", "", source)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	req := api.ImportRequest{Project: "demo", From: source}
 	got, err := uploadTestBoard(t, h.URL, req)
-	if err != nil || got.Project.BoardPath != "" || !slices.Equal(got.DefaultedSize, defaults) ||
-		len(got.Warnings) != 1 || !slices.Contains(got.Warnings[0].TaskIDs, closed) {
-		t.Fatalf("upload result: %+v %v", got, err)
-	}
+	testassert.False(t, err != nil || got.Project.BoardPath != "" || !slices.Equal(got.DefaultedSize, defaults) || len(got.Warnings) != 1 || !slices.Contains(got.Warnings[0].TaskIDs, closed), "upload result: %+v %v", got, err)
+
 	sameImportOutcome(t, expected, got)
 	again, err := uploadTestBoard(t, h.URL, req)
-	if err != nil || !again.Existing {
-		t.Fatalf("repeated upload: %+v %v", again, err)
-	}
+	testassert.False(t, err != nil || !again.Existing, "repeated upload: %+v %v", again, err)
+
 	got.Existing = true
 	sameImportOutcome(t, got, again)
 	p, err := s.project(got.Project.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	if view := loadProjectBoard(t, p); len(view.Entries) != 3 {
 		t.Fatalf("imported entries = %d, want 3", len(view.Entries))
 	}
 	record, err := p.readImportRecord(got.Snapshot)
-	if err != nil || record.Source != source || record.Snapshot != got.Snapshot {
-		t.Fatalf("import record: %+v %v", record, err)
-	}
+	testassert.False(t, err != nil || record.Source != source || record.Snapshot != got.Snapshot, "import record: %+v %v", record, err)
+
 	assertUploadClean(t, s.data, "demo")
 }
 
 func TestUploadMergeMatchesLocalIncludingConflicts(t *testing.T) {
+	t.Parallel()
 	initial, conflict := newImportFixture(t, "conflict")
 	same := addImportTask(t, initial, "same")
-	source := filepath.Join(t.TempDir(), "kanban")
-	if err := os.CopyFS(source, os.DirFS(initial)); err != nil {
-		t.Fatal(err)
-	}
+	source := filepath.Join(FastTempDir(t), "kanban")
+	testassert.NoErr(t, os.CopyFS(source, os.DirFS(initial)))
+
 	editSpec(t, source, "backlog", conflict, func(text string) string { return text + "\nchanged\n" })
 	addImportTask(t, source, "new")
-	local, localHTTP := openTest(t, t.TempDir(), nil)
+	local, localHTTP := openTest(t, FastTempDir(t), nil)
 	defer local.Close()
 	defer localHTTP.Close()
-	s, h := openTest(t, t.TempDir(), nil)
+	s, h := openTest(t, FastTempDir(t), nil)
 	defer s.Close()
 	defer h.Close()
 	importProject(t, local, initial)
@@ -184,21 +168,16 @@ func TestUploadMergeMatchesLocalIncludingConflicts(t *testing.T) {
 	req := api.ImportRequest{Project: "demo", From: source}
 	_, wantErr := local.Import("demo", "", source)
 	_, gotErr := uploadTestBoard(t, h.URL, req)
-	if !api.IsCode(gotErr, api.CodeBoardRejected) || wantErr == nil || wantErr.Error() != gotErr.Error() {
-		t.Fatalf("conflict: local=%v upload=%v", wantErr, gotErr)
-	}
-	if afterDigest := projectSnapshotDigest(t, target); afterDigest != beforeDigest {
-		t.Fatal("rejected upload changed the destination")
-	}
+	testassert.False(t, !api.IsCode(gotErr, api.CodeBoardRejected) || wantErr == nil || wantErr.Error() != gotErr.Error(), "conflict: local=%v upload=%v", wantErr, gotErr)
+	testassert.Eq(t, projectSnapshotDigest(t, target), beforeDigest, "rejected upload changed the destination")
+
 	req.SkipConflicts = true
 	want, err := local.importV1Board(t.Context(), req, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	got, err := uploadTestBoard(t, h.URL, req)
-	if err != nil || !slices.Equal(got.ExistingTasks, []string{same}) || !slices.Equal(got.SkippedConflicts, []api.ImportConflict{{Kind: "task", ID: conflict}}) || got.AddedTasks != 1 {
-		t.Fatalf("merge upload: %+v %v", got, err)
-	}
+	testassert.False(t, err != nil || !slices.Equal(got.ExistingTasks, []string{same}) || !slices.Equal(got.SkippedConflicts, []api.ImportConflict{{Kind: "task", ID: conflict}}) || got.AddedTasks != 1, "merge upload: %+v %v", got, err)
+
 	sameImportOutcome(t, want, got)
 	if _, found := readProjectDoc(t, target, conflict, "spec.md"); !found {
 		t.Fatal("existing conflict task missing after skip-conflicts merge")
@@ -213,9 +192,8 @@ func (*uploadResponseRecorder) SetReadDeadline(time.Time) error { return nil }
 func uploadRequest(t *testing.T, url string, body io.Reader) *http.Request {
 	t.Helper()
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, url+"/api/v1/projects/demo/import", body)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	req.Header.Set("Content-Type", api.ImportUploadType)
 	req.Header.Set(api.HeaderProtocol, strconv.Itoa(api.ProtocolVersion))
 	return req
@@ -224,9 +202,8 @@ func uploadRequest(t *testing.T, url string, body io.Reader) *http.Request {
 func packUpload(t *testing.T, manifest any, rest string) []byte {
 	t.Helper()
 	data, err := json.Marshal(manifest)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	wire := binary.BigEndian.AppendUint32(nil, uint32(len(data)))
 	wire = append(wire, data...)
 	return append(wire, rest...)
@@ -245,7 +222,8 @@ func uploadFixtureManifest(path, contents string) api.ImportUploadManifest {
 }
 
 func TestUploadRejectsInvalidArchivesWithoutPublishing(t *testing.T) {
-	s, h := openTest(t, t.TempDir(), nil)
+	t.Parallel()
+	s, h := openTest(t, FastTempDir(t), nil)
 	defer s.Close()
 	defer h.Close()
 
@@ -287,9 +265,8 @@ func TestUploadRejectsInvalidArchivesWithoutPublishing(t *testing.T) {
 		cases[rel] = reject(uploadFixtureManifest(rel, "abc"), "abc"+marker)
 	}
 	manifestBytes, err := json.Marshal(m)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	dirs := len(m.Directories)
 	for name, limit := range map[string]struct {
 		set     func(*uploadLimits)
@@ -301,8 +278,7 @@ func TestUploadRejectsInvalidArchivesWithoutPublishing(t *testing.T) {
 		"file bytes":     {func(l *uploadLimits) { l.fileBytes = 2 }, "the file bytes limit: declared 3, limit 2"},
 		"manifest bytes": {func(l *uploadLimits) { l.manifest = 3 }, fmt.Sprintf("the manifest bytes limit: declared %d, limit 3", len(manifestBytes))},
 	} {
-		cases[name] = caseData{body: packUpload(t, m, "abc"+marker), code: api.CodeInvalidRequest, status: http.StatusRequestEntityTooLarge, limited: limit.set,
-			message: "board upload exceeds " + limit.message}
+		cases[name] = caseData{body: packUpload(t, m, "abc"+marker), code: api.CodeInvalidRequest, status: http.StatusRequestEntityTooLarge, limited: limit.set, message: "board upload exceeds " + limit.message}
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -315,27 +291,24 @@ func TestUploadRejectsInvalidArchivesWithoutPublishing(t *testing.T) {
 			} else {
 				s.Handler().ServeHTTP(out, request)
 			}
-			if out.Code != tc.status || !containsErrorCode(out.ResponseRecorder, tc.code) || strings.Contains(out.Body.String(), s.data) ||
-				!strings.Contains(out.Body.String(), tc.message) {
-				t.Fatalf("upload refusal = %d %s", out.Code, out.Body)
-			}
-			if _, err := s.projectByName("demo"); !api.IsCode(err, api.CodeNotFound) {
-				t.Fatalf("refused upload registered a project: %v", err)
-			}
+			testassert.False(t, out.Code != tc.status || !containsErrorCode(out.ResponseRecorder, tc.code) || strings.Contains(out.Body.String(), s.data) || !strings.Contains(out.Body.String(), tc.message), "upload refusal = %d %s", out.Code, out.Body)
+
+			expectCode(t, testassert.ErrOf(s.projectByName("demo")), api.CodeNotFound)
+
 			assertUploadClean(t, s.data, "demo")
 		})
 	}
 }
 
 func TestUploadRouteIsAReadyAuthorizedDomainRoute(t *testing.T) {
+	t.Parallel()
 	var log bytes.Buffer
 	var scopes []Request
-	s, err := Open(Options{DataDir: t.TempDir(), Logger: slog.New(slog.NewJSONHandler(&log, nil)), Hooks: Hooks{
+	s, err := Open(Options{DataDir: FastTempDir(t), Logger: slog.New(slog.NewJSONHandler(&log, nil)), Hooks: Hooks{
 		Authorize: func(_ context.Context, scope Request) error { scopes = append(scopes, scope); return nil },
 	}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	defer s.Close()
 	m := uploadFixtureManifest("backlog/fixture.md", "private-text")
 	payload := packUpload(t, m, "private-text-bad")
@@ -353,24 +326,18 @@ func TestUploadRouteIsAReadyAuthorizedDomainRoute(t *testing.T) {
 		r.Header.Set(api.HeaderProtocol, tc.protocol)
 		out := &uploadResponseRecorder{httptest.NewRecorder()}
 		s.Handler().ServeHTTP(out, r)
-		if out.Code != tc.status || strings.Contains(out.Body.String(), "private-text") {
-			t.Fatalf("status=%d body=%s", out.Code, out.Body)
-		}
+		testassert.False(t, out.Code != tc.status || strings.Contains(out.Body.String(), "private-text"), "status=%d body=%s", out.Code, out.Body)
 	}
-	if len(scopes) != 1 || scopes[0].Project != "demo" || scopes[0].ProjectID != api.ProjectID("demo") {
-		t.Fatalf("authorization scopes: %+v", scopes)
-	}
-	if strings.Count(log.String(), `"path":"/api/v1/projects/demo/import"`) != 3 || strings.Contains(log.String(), "private-text") {
-		t.Fatalf("unexpected access log: %s", log.String())
-	}
+	testassert.False(t, len(scopes) != 1 || scopes[0].Project != "demo" || scopes[0].ProjectID != api.ProjectID("demo"), "authorization scopes: %+v", scopes)
+	testassert.False(t, strings.Count(log.String(), `"path":"/api/v1/projects/demo/import"`) != 3 || strings.Contains(log.String(), "private-text"), "unexpected access log: %s", log.String())
 }
 
 func TestUploadValidationRefusalDoesNotExposeBoardContent(t *testing.T) {
+	t.Parallel()
 	source := v1Board(t)
 	snap, err := board.ReadV1Directory(t.Context(), source, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	for id, card := range snap.Cards {
 		if card.State == "working" {
 			editSpec(t, source, card.State, id, func(text string) string {
@@ -379,23 +346,18 @@ func TestUploadValidationRefusalDoesNotExposeBoardContent(t *testing.T) {
 		}
 	}
 	var log bytes.Buffer
-	s, err := Open(Options{DataDir: t.TempDir(), Logger: slog.New(slog.NewJSONHandler(&log, nil))})
-	if err != nil {
-		t.Fatal(err)
-	}
+	s, err := Open(Options{DataDir: FastTempDir(t), Logger: slog.New(slog.NewJSONHandler(&log, nil))})
+	testassert.NoErr(t, err)
+
 	defer s.Close()
 	h := httptest.NewServer(s.Handler())
 	defer h.Close()
 	_, err = uploadTestBoard(t, h.URL, api.ImportRequest{Project: "demo", From: source})
-	if !api.IsCode(err, api.CodeBoardRejected) || !strings.Contains(err.Error(), quotedPath(source)) ||
-		strings.Contains(err.Error(), s.data) || strings.Contains(err.Error(), "private-invalid-target") {
-		t.Fatalf("validation refusal: %v", err)
-	}
+	testassert.False(t, !api.IsCode(err, api.CodeBoardRejected) || !strings.Contains(err.Error(), quotedPath(source)) || strings.Contains(err.Error(), s.data) || strings.Contains(err.Error(), "private-invalid-target"), "validation refusal: %v", err)
 
 	h.Close()
-	if strings.Contains(log.String(), "private-invalid-target") {
-		t.Fatal("source text in server logs")
-	}
+	testassert.NotContains(t, log.String(), "private-invalid-target", "source text in server logs")
+
 	assertUploadClean(t, s.data, "demo")
 	if _, err := os.Stat(filepath.Join(projectRoot(s.data, "demo"), "board.import")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("merge staging after refusal: %v", err)
@@ -403,11 +365,11 @@ func TestUploadValidationRefusalDoesNotExposeBoardContent(t *testing.T) {
 }
 
 func TestUploadDisconnectBeforeEOFDoesNotPublishAndCanRetry(t *testing.T) {
+	t.Parallel()
 	source := v1Board(t)
-	s, err := Open(Options{DataDir: t.TempDir(), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
-	if err != nil {
-		t.Fatal(err)
-	}
+	s, err := Open(Options{DataDir: FastTempDir(t), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	testassert.NoErr(t, err)
+
 	defer s.Close()
 	done := make(chan struct{}, 1)
 	h := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -417,9 +379,8 @@ func TestUploadDisconnectBeforeEOFDoesNotPublishAndCanRetry(t *testing.T) {
 	defer h.Close()
 	var archive bytes.Buffer
 	request := api.ImportRequest{Project: "demo", From: source}
-	if err := writeBoardUpload(t.Context(), &archive, request, nil, nil); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, writeBoardUpload(t.Context(), &archive, request, nil, nil))
+
 	reader, writer := io.Pipe()
 	defer reader.Close()
 	defer writer.Close()
@@ -431,9 +392,7 @@ func TestUploadDisconnectBeforeEOFDoesNotPublishAndCanRetry(t *testing.T) {
 		_, err := peer.UploadImport(ctx, "demo", reader, nil, nil)
 		result <- err
 	}()
-	if _, err := writer.Write(archive.Bytes()); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(writer.Write(archive.Bytes())))
 
 	deadline := time.Now().Add(5 * time.Second)
 	for {
@@ -441,19 +400,16 @@ func TestUploadDisconnectBeforeEOFDoesNotPublishAndCanRetry(t *testing.T) {
 		if len(matches) != 0 {
 			break
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("upload never entered staging")
-		}
+		testassert.False(t, time.Now().After(deadline), "upload never entered staging")
+
 		time.Sleep(time.Millisecond)
 	}
 	cancel()
-	if err := waitFor(t, result, "upload cancellation"); err == nil {
-		t.Fatal("interrupted upload got a result")
-	}
+	testassert.Err(t, waitFor(t, result, "upload cancellation"), "interrupted upload got a result")
+
 	waitFor(t, done, "staging cleanup")
-	if _, err := s.projectByName("demo"); !api.IsCode(err, api.CodeNotFound) {
-		t.Fatalf("partial upload registered a project: %v", err)
-	}
+	expectCode(t, testassert.ErrOf(s.projectByName("demo")), api.CodeNotFound)
+
 	assertUploadClean(t, s.data, "demo")
 	if out, err := uploadTestBoard(t, h.URL, request); err != nil || out.Existing || out.Tasks != 2 {
 		t.Fatalf("retry: %+v %v", out, err)
@@ -463,45 +419,39 @@ func TestUploadDisconnectBeforeEOFDoesNotPublishAndCanRetry(t *testing.T) {
 }
 
 func TestServerStartupRemovesAbandonedUploads(t *testing.T) {
-	data := t.TempDir()
+	t.Parallel()
+	data := FastTempDir(t)
 	stage := filepath.Join(projectRoot(data, "abandoned"), uploadPrefix+"crashed")
-	if err := os.MkdirAll(stage, 0700); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.MkdirAll(stage, 0700))
+
 	writeImportFixture(t, stage, "backlog/discard.md", "unfinished")
 	s, h := openTest(t, data, nil)
 	defer s.Close()
 	defer h.Close()
 	assertUploadClean(t, data, "abandoned")
-	if _, err := s.projectByName("abandoned"); !api.IsCode(err, api.CodeNotFound) {
-		t.Fatalf("abandoned staging was registered: %v", err)
-	}
+	expectCode(t, testassert.ErrOf(s.projectByName("abandoned")), api.CodeNotFound)
 }
 
 func TestUploadOldServerReportsUpgrade(t *testing.T) {
+	t.Parallel()
 	source := v1Board(t)
 	for _, status := range []int{http.StatusNotFound, http.StatusMethodNotAllowed} {
 		h := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path != "/api/v1/projects/demo/import" {
-				t.Errorf("unexpected path %s", r.URL.Path)
-			}
+			testassert.CheckEq(t, r.URL.Path, "/api/v1/projects/demo/import", "unexpected path %s", r.URL.Path)
+
 			writeJSONResponse(w, status, api.Error{Code: api.CodeNotFound})
 		}))
 		_, err := uploadTestBoard(t, h.URL, api.ImportRequest{Project: "demo", From: source})
 		h.Close()
-		if err == nil || err.Error() != config.Text("server.import_upload_unsupported", h.URL) {
-			t.Fatalf("status %d: %v", status, err)
-		}
+		testassert.False(t, err == nil || err.Error() != config.Text("server.import_upload_unsupported", h.URL), "status %d: %v", status, err)
 	}
 }
 
 func bareV1Source(t *testing.T) string {
 	t.Helper()
-	root := filepath.Join(t.TempDir(), "bare-v1")
+	root := filepath.Join(FastTempDir(t), "bare-v1")
 	for _, st := range board.States {
-		if err := os.MkdirAll(filepath.Join(root, st), 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, os.MkdirAll(filepath.Join(root, st), 0o700))
 	}
 	spec := strings.Join([]string{
 		"# Bare card",
@@ -536,47 +486,38 @@ func bareV1Source(t *testing.T) string {
 		"",
 	}, "\n")
 	cardDir := filepath.Join(root, "backlog", "20261215-bare-card-task")
-	if err := os.MkdirAll(cardDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(cardDir, "spec.md"), []byte(spec), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.MkdirAll(cardDir, 0o700))
+	testassert.NoErr(t, os.WriteFile(filepath.Join(cardDir, "spec.md"), []byte(spec), 0o600))
+
 	return root
 }
 
 func TestImportDoesNotModifyV1SourceAndRejectsPendingInSnapshot(t *testing.T) {
+	t.Parallel()
 	t.Run("uninitialized source never writes lock files", func(t *testing.T) {
 		source := bareV1Source(t)
 		pendingPath := filepath.Join(source, ".kander", "operations", "pending", "op-pending.json")
-		if err := os.MkdirAll(filepath.Dir(pendingPath), 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, os.MkdirAll(filepath.Dir(pendingPath), 0o700))
+
 		pendingBytes := []byte(`{"id":"op-pending","phase":"recording"}`)
-		if err := os.WriteFile(pendingPath, pendingBytes, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, os.WriteFile(pendingPath, pendingBytes, 0o600))
+
 		locksDir := filepath.Join(source, ".kander", "locks")
-		s, h := openTest(t, t.TempDir(), nil)
+		s, h := openTest(t, FastTempDir(t), nil)
 		defer h.Close()
 		defer s.Close()
+		testassert.Err(t, testassert.ErrOf(s.Import("bare-local", "", source)), "local import with pending op must fail closed")
 
-		if _, err := s.Import("bare-local", "", source); err == nil {
-			t.Fatal("local import with pending op must fail closed")
-		}
 		if _, err := os.Stat(locksDir); !os.IsNotExist(err) {
 			t.Fatalf("local import must not create .kander/locks on source: %v", err)
 		}
-		if _, err := uploadTestBoard(t, h.URL, api.ImportRequest{Project: "bare-upload", From: source}); err == nil {
-			t.Fatal("upload import with pending op must fail closed")
-		}
+		testassert.Err(t, testassert.ErrOf(uploadTestBoard(t, h.URL, api.ImportRequest{Project: "bare-upload", From: source})), "upload import with pending op must fail closed")
+
 		if _, err := os.Stat(locksDir); !os.IsNotExist(err) {
 			t.Fatalf("upload import must not create .kander/locks on source: %v", err)
 		}
+		testassert.NoErr(t, os.RemoveAll(filepath.Join(source, ".kander")))
 
-		if err := os.RemoveAll(filepath.Join(source, ".kander")); err != nil {
-			t.Fatal(err)
-		}
 		if res, err := s.Import("bare-clean-local", "", source); err != nil || res.Tasks != 1 {
 			t.Fatalf("clean bare local import: %+v %v", res, err)
 		}
@@ -598,14 +539,13 @@ func TestImportDoesNotModifyV1SourceAndRejectsPendingInSnapshot(t *testing.T) {
 			pendingPath := filepath.Join(source, ".kander", "operations", "pending", "op-late.json")
 			pendingBytes := []byte(`{"id":"op-late","phase":"` + phase + `"}`)
 
-			s, h := openTest(t, t.TempDir(), nil)
+			s, h := openTest(t, FastTempDir(t), nil)
 			defer h.Close()
 			defer s.Close()
 
 			lockFile, err := fs.OpenExistingLockFile(source, lockPath)
-			if err != nil || lockFile == nil {
-				t.Fatalf("open board.lock: file=%v err=%v", lockFile, err)
-			}
+			testassert.False(t, err != nil || lockFile == nil, "open board.lock: file=%v err=%v", lockFile, err)
+
 			held, err := fs.LockExclusive(lockFile)
 			if err != nil {
 				_ = lockFile.Close()
@@ -642,21 +582,16 @@ func TestImportDoesNotModifyV1SourceAndRejectsPendingInSnapshot(t *testing.T) {
 			}
 			_ = lockFile.Close()
 			s.importFault = nil
+			testassert.Err(t, <-localErr, "local import must reject %s pending op appearing after precheck", phase)
 
-			if err := <-localErr; err == nil {
-				t.Fatalf("local import must reject %s pending op appearing after precheck", phase)
-			}
 			if raw, err := os.ReadFile(pendingPath); err != nil || !bytes.Equal(raw, pendingBytes) {
 				t.Fatalf("local import mutated pending op: err=%v raw=%q", err, raw)
 			}
+			testassert.NoErr(t, os.Remove(pendingPath))
 
-			if err := os.Remove(pendingPath); err != nil {
-				t.Fatal(err)
-			}
 			lockFile2, err := fs.OpenExistingLockFile(source, lockPath)
-			if err != nil || lockFile2 == nil {
-				t.Fatalf("reopen board.lock: file=%v err=%v", lockFile2, err)
-			}
+			testassert.False(t, err != nil || lockFile2 == nil, "reopen board.lock: file=%v err=%v", lockFile2, err)
+
 			held2, err := fs.LockExclusive(lockFile2)
 			if err != nil {
 				_ = lockFile2.Close()
@@ -688,10 +623,8 @@ func TestImportDoesNotModifyV1SourceAndRejectsPendingInSnapshot(t *testing.T) {
 				t.Fatal(err)
 			}
 			_ = lockFile2.Close()
+			testassert.Err(t, <-uploadErr, "upload import must reject %s pending op appearing after lock phase began", phase)
 
-			if err := <-uploadErr; err == nil {
-				t.Fatalf("upload import must reject %s pending op appearing after lock phase began", phase)
-			}
 			if raw, err := os.ReadFile(pendingPath); err != nil || !bytes.Equal(raw, pendingBytes) {
 				t.Fatalf("upload import mutated pending op: err=%v raw=%q", err, raw)
 			}
@@ -700,75 +633,49 @@ func TestImportDoesNotModifyV1SourceAndRejectsPendingInSnapshot(t *testing.T) {
 }
 
 func TestImportRejectionDoesNotPersistProjectOrBinding(t *testing.T) {
+	t.Parallel()
 	t.Run("new_project_local_and_loopback", func(t *testing.T) {
 		source := v1Board(t)
 		pendingPath := filepath.Join(source, ".kander", "operations", "pending", "op-block.json")
-		if err := os.MkdirAll(filepath.Dir(pendingPath), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(pendingPath, []byte(`{"id":"op-block","phase":"recording"}`), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		s, h := openTest(t, t.TempDir(), nil)
+		testassert.NoErr(t, os.MkdirAll(filepath.Dir(pendingPath), 0o700))
+		testassert.NoErr(t, os.WriteFile(pendingPath, []byte(`{"id":"op-block","phase":"recording"}`), 0o600))
+
+		s, h := openTest(t, FastTempDir(t), nil)
 		defer h.Close()
 		defer s.Close()
+		testassert.Err(t, testassert.ErrOf(s.Import("new-local", "git@example.invalid:first.git", source)), "expected pending source rejection for new local project")
 
-		if _, err := s.Import("new-local", "git@example.invalid:first.git", source); err == nil {
-			t.Fatal("expected pending source rejection for new local project")
-		}
-		if _, err := s.projectByName("new-local"); !api.IsCode(err, api.CodeNotFound) {
-			t.Fatalf("rejected import persisted new project: %v", err)
-		}
+		expectCode(t, testassert.ErrOf(s.projectByName("new-local")), api.CodeNotFound)
+
 		if projects, err := readRegistry(s.data); err != nil || len(projects) != 0 {
 			t.Fatalf("rejected import wrote projects.json: %+v err=%v", projects, err)
 		}
+		testassert.Err(t, testassert.ErrOf(onlineImport(t, s, h.URL, api.ImportRequest{Project: "new-loopback", Remote: "git@example.invalid:first.git", From: source})), "expected pending source rejection for loopback import")
 
-		if _, err := onlineImport(t, s, h.URL, api.ImportRequest{Project: "new-loopback", Remote: "git@example.invalid:first.git", From: source}); err == nil {
-			t.Fatal("expected pending source rejection for loopback import")
-		}
-		if _, err := s.projectByName("new-loopback"); !api.IsCode(err, api.CodeNotFound) {
-			t.Fatalf("rejected loopback import persisted new project: %v", err)
-		}
+		expectCode(t, testassert.ErrOf(s.projectByName("new-loopback")), api.CodeNotFound)
+		testassert.NoErr(t, os.Remove(pendingPath))
 
-		if err := os.Remove(pendingPath); err != nil {
-			t.Fatal(err)
-		}
 		res, err := s.Import("new-local", "git@example.invalid:second.git", source)
-		if err != nil || res.Project.Remote != "git@example.invalid:second.git" || res.Tasks != 2 {
-			t.Fatalf("retry with different origin after fixing source must succeed: %+v err=%v", res, err)
-		}
+		testassert.False(t, err != nil || res.Project.Remote != "git@example.invalid:second.git" || res.Tasks != 2, "retry with different origin after fixing source must succeed: %+v err=%v", res, err)
 	})
 
 	t.Run("existing_unbound_project_keeps_unbound_remote", func(t *testing.T) {
 		source := v1Board(t)
 		pendingPath := filepath.Join(source, ".kander", "operations", "pending", "op-block.json")
-		if err := os.MkdirAll(filepath.Dir(pendingPath), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(pendingPath, []byte(`{"id":"op-block","phase":"prepared"}`), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		s, h := openTest(t, t.TempDir(), nil)
+		testassert.NoErr(t, os.MkdirAll(filepath.Dir(pendingPath), 0o700))
+		testassert.NoErr(t, os.WriteFile(pendingPath, []byte(`{"id":"op-block","phase":"prepared"}`), 0o600))
+
+		s, h := openTest(t, FastTempDir(t), nil)
 		defer h.Close()
 		defer s.Close()
+		testassert.NoErr(t, testassert.ErrOf3(s.register(api.RegisterProject{Name: "unbound"})))
+		testassert.Err(t, testassert.ErrOf(s.Import("unbound", "git@example.invalid:first.git", source)), "expected pending source rejection for existing unbound project")
 
-		if _, _, err := s.register(api.RegisterProject{Name: "unbound"}); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := s.Import("unbound", "git@example.invalid:first.git", source); err == nil {
-			t.Fatal("expected pending source rejection for existing unbound project")
-		}
 		info, err := s.projectByName("unbound")
-		if err != nil || info.Remote != "" {
-			t.Fatalf("rejected import persisted first binding: info=%+v err=%v", info, err)
-		}
+		testassert.False(t, err != nil || info.Remote != "", "rejected import persisted first binding: info=%+v err=%v", info, err)
+		testassert.NoErr(t, os.Remove(pendingPath))
 
-		if err := os.Remove(pendingPath); err != nil {
-			t.Fatal(err)
-		}
 		res, err := s.Import("unbound", "git@example.invalid:second.git", source)
-		if err != nil || res.Project.Remote != "git@example.invalid:second.git" || res.Tasks != 2 {
-			t.Fatalf("retry with different origin on unbound project must succeed: %+v err=%v", res, err)
-		}
+		testassert.False(t, err != nil || res.Project.Remote != "git@example.invalid:second.git" || res.Tasks != 2, "retry with different origin on unbound project must succeed: %+v err=%v", res, err)
 	})
 }

@@ -9,18 +9,17 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 func patchDispatchFiles(t *testing.T, f *fixture, projectID, taskID, _ string, dispatchID string, includeIntent bool, mutate func(*board.Dispatch)) {
 	t.Helper()
 	root, err := f.srv.BoardRoot(projectID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	store, err := board.OpenStore(root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	names := []string{"state.json"}
 	if includeIntent {
 		names = append(names, "intent.json")
@@ -50,37 +49,25 @@ func patchDispatchFiles(t *testing.T, f *fixture, projectID, taskID, _ string, d
 		_ = store.Close()
 		t.Fatal(err)
 	}
-	if err := store.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, store.Close())
 }
 
 func requireUnboundAndReusable(t *testing.T, p *client.Project, taskID string, proof client.Claim) {
 	t.Helper()
 	card, err := p.Show(t.Context(), taskID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	if strings.Contains(card.Text, "DISPATCH_ID: ") {
 		lines := strings.Split(card.Text, "\n")
 		for _, line := range lines {
-			if strings.HasPrefix(line, "- DISPATCH_ID:") && strings.TrimSpace(strings.TrimPrefix(line, "- DISPATCH_ID:")) != "" {
-				t.Fatalf("expected card %s to be unbound, found %q", taskID, line)
-			}
+			testassert.False(t, strings.HasPrefix(line, "- DISPATCH_ID:") && strings.TrimSpace(strings.TrimPrefix(line, "- DISPATCH_ID:")) != "", "expected card %s to be unbound, found %q", taskID, line)
 		}
 	}
 
-	fresh := board.DispatchInput{
-		ID:      "post-cleanup-sync",
-		TaskID:  taskID,
-		Kind:    "sync",
-		Message: "Follow-up sync after pre-existing cleanup",
-		Base:    strings.Repeat("a", 40),
-	}
+	fresh := board.DispatchInput{ID: "post-cleanup-sync", TaskID: taskID, Kind: "sync", Message: "Follow-up sync after pre-existing cleanup", Base: strings.Repeat("a", 40)}
+
 	next, err := p.DispatchAction(t.Context(), "prepare-after-cleanup", taskID, "prepare", api.DispatchCommand{Input: &fresh, CardRevision: card.Revision}, proof)
-	if err != nil || next.State != board.DispatchPrepared {
-		t.Fatalf("expected fresh prepare after cleanup, got %+v %v", next, err)
-	}
+	testassert.False(t, err != nil || next.State != board.DispatchPrepared, "expected fresh prepare after cleanup, got %+v %v", next, err)
 }
 
 func TestPreExistingDispatchAllSixPhasesUnbindAndNegativeControls(t *testing.T) {
@@ -88,24 +75,18 @@ func TestPreExistingDispatchAllSixPhasesUnbindAndNegativeControls(t *testing.T) 
 		m := newReviewMember(t, "pre-prepared", "20261211-d1-prep")
 		in := board.DispatchInput{ID: "pre-sync-1", TaskID: m.task, Kind: "sync", Message: "Pre-existing sync", Base: strings.Repeat("a", 40)}
 		round, err := m.holder.DispatchAction(t.Context(), "prep-1", m.task, "prepare", api.DispatchCommand{Input: &in, CardRevision: m.card.Revision}, m.proof)
-		if err != nil || round.State != board.DispatchPrepared {
-			t.Fatalf("prepare: %+v %v", round, err)
-		}
+		testassert.False(t, err != nil || round.State != board.DispatchPrepared, "prepare: %+v %v", round, err)
 
 		cur, err := m.holder.Show(t.Context(), m.task)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		second := board.DispatchInput{ID: "pre-sync-2", TaskID: m.task, Kind: "sync", Message: "Competing round", Base: strings.Repeat("a", 40)}
 		_, err = m.holder.DispatchAction(t.Context(), "prep-2", m.task, "prepare", api.DispatchCommand{Input: &second, CardRevision: cur.Revision}, m.proof)
 		expectCode(t, err, api.CodeBoardRejected)
 
-		ended, err := m.holder.DispatchAction(t.Context(), "end-prep", m.task, "end", api.DispatchCommand{
-			DispatchID: round.Input.ID, Revision: round.Revision, State: board.DispatchFailed, Reason: "cleanup pre-existing prepared round",
-		}, m.proof)
-		if err != nil || ended.State != board.DispatchFailed {
-			t.Fatalf("end prepared: %+v %v", ended, err)
-		}
+		ended, err := m.holder.DispatchAction(t.Context(), "end-prep", m.task, "end", api.DispatchCommand{DispatchID: round.Input.ID, Revision: round.Revision, State: board.DispatchFailed, Reason: "cleanup pre-existing prepared round"}, m.proof)
+		testassert.False(t, err != nil || ended.State != board.DispatchFailed, "end prepared: %+v %v", ended, err)
+
 		requireUnboundAndReusable(t, m.holder, m.task, m.proof)
 	})
 
@@ -113,17 +94,13 @@ func TestPreExistingDispatchAllSixPhasesUnbindAndNegativeControls(t *testing.T) 
 		m := newReviewMember(t, "pre-unknown", "20261211-d1-unk")
 		in := board.DispatchInput{ID: "pre-unk-1", TaskID: m.task, Kind: "sync", Message: "Pre-existing unknown sync", Base: strings.Repeat("a", 40)}
 		round, err := m.holder.DispatchAction(t.Context(), "prep-unk", m.task, "prepare", api.DispatchCommand{Input: &in, CardRevision: m.card.Revision}, m.proof)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		cur, err := m.holder.Show(t.Context(), m.task)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		round, err = m.holder.DispatchAction(t.Context(), "att-unk", m.task, "attempt", api.DispatchCommand{DispatchID: round.Input.ID, Revision: round.Revision, CardRevision: cur.Revision}, m.proof)
-		if err != nil || round.State != board.DispatchUnknown {
-			t.Fatalf("attempt: %+v %v", round, err)
-		}
+		testassert.False(t, err != nil || round.State != board.DispatchUnknown, "attempt: %+v %v", round, err)
 
 		now := m.f.clock.now()
 		patchDispatchFiles(t, m.f, m.holder.ID(), m.task, "review", round.Input.ID, true, func(d *board.Dispatch) {
@@ -134,12 +111,9 @@ func TestPreExistingDispatchAllSixPhasesUnbindAndNegativeControls(t *testing.T) 
 		_, err = m.holder.Move(t.Context(), "accept-expired", m.task, api.Move{State: "working", Authorization: round.Authorization}, &m.proof)
 		expectCode(t, err, api.CodeBoardRejected)
 
-		ended, err := m.holder.DispatchAction(t.Context(), "end-expired", m.task, "end", api.DispatchCommand{
-			DispatchID: round.Input.ID, Revision: round.Revision, State: board.DispatchFailed, Reason: "expired pending round",
-		}, m.proof)
-		if err != nil || ended.State != board.DispatchFailed {
-			t.Fatalf("end expired unknown: %+v %v", ended, err)
-		}
+		ended, err := m.holder.DispatchAction(t.Context(), "end-expired", m.task, "end", api.DispatchCommand{DispatchID: round.Input.ID, Revision: round.Revision, State: board.DispatchFailed, Reason: "expired pending round"}, m.proof)
+		testassert.False(t, err != nil || ended.State != board.DispatchFailed, "end expired unknown: %+v %v", ended, err)
+
 		requireUnboundAndReusable(t, m.holder, m.task, m.proof)
 	})
 
@@ -148,67 +122,42 @@ func TestPreExistingDispatchAllSixPhasesUnbindAndNegativeControls(t *testing.T) 
 		m := newReviewMember(t, "pre-acc-end", "20261211-d1-acc")
 		in := board.DispatchInput{ID: "pre-acc-1", TaskID: m.task, Kind: "sync", Message: "Accepted round", Base: strings.Repeat("a", 40)}
 		round, err := m.holder.DispatchAction(t.Context(), "prep-acc", m.task, "prepare", api.DispatchCommand{Input: &in, CardRevision: m.card.Revision}, m.proof)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := m.holder.Move(t.Context(), "acc-move", m.task, api.Move{State: "working", Authorization: round.Authorization}, &m.proof); err != nil {
-			t.Fatal(err)
-		}
-		accepted, err := m.holder.Dispatch(t.Context(), m.task, in.ID)
-		if err != nil || accepted.State != board.DispatchAccepted {
-			t.Fatalf("accepted: %+v %v", accepted, err)
-		}
+		testassert.NoErr(t, err)
+		testassert.NoErr(t, testassert.ErrOf(m.holder.Move(t.Context(), "acc-move", m.task, api.Move{State: "working", Authorization: round.Authorization}, &m.proof)))
 
-		_, err = m.holder.DispatchAction(t.Context(), "end-no-dec", m.task, "end", api.DispatchCommand{
-			DispatchID: in.ID, Revision: accepted.Revision, State: board.DispatchFailed, Reason: "missing decision",
-		}, m.proof)
+		accepted, err := m.holder.Dispatch(t.Context(), m.task, in.ID)
+		testassert.False(t, err != nil || accepted.State != board.DispatchAccepted, "accepted: %+v %v", accepted, err)
+
+		_, err = m.holder.DispatchAction(t.Context(), "end-no-dec", m.task, "end", api.DispatchCommand{DispatchID: in.ID, Revision: accepted.Revision, State: board.DispatchFailed, Reason: "missing decision"}, m.proof)
+
 		expectCode(t, err, api.CodeBoardRejected)
 
-		ended, err := m.holder.DispatchAction(t.Context(), "end-with-dec", m.task, "end", api.DispatchCommand{
-			DispatchID: in.ID, Revision: accepted.Revision, State: board.DispatchFailed, Reason: "authorized reset", Decision: "user-decision-acc",
-		}, m.proof)
-		if err != nil || ended.State != board.DispatchFailed {
-			t.Fatalf("decided end: %+v %v", ended, err)
-		}
+		ended, err := m.holder.DispatchAction(t.Context(), "end-with-dec", m.task, "end", api.DispatchCommand{DispatchID: in.ID, Revision: accepted.Revision, State: board.DispatchFailed, Reason: "authorized reset", Decision: "user-decision-acc"}, m.proof)
+		testassert.False(t, err != nil || ended.State != board.DispatchFailed, "decided end: %+v %v", ended, err)
+
 		requireUnboundAndReusable(t, m.holder, m.task, m.proof)
 
 		m2 := newReviewMember(t, "pre-cmp-settle", "20261211-d1-cmp")
 		in2 := board.DispatchInput{ID: "pre-cmp-1", TaskID: m2.task, Kind: "sync", Message: "Complete then settle", Base: strings.Repeat("a", 40)}
 		r2, err := m2.holder.DispatchAction(t.Context(), "prep-cmp", m2.task, "prepare", api.DispatchCommand{Input: &in2, CardRevision: m2.card.Revision}, m2.proof)
-		if err != nil {
-			t.Fatal(err)
-		}
-		working, err := m2.holder.Move(t.Context(), "acc-cmp", m2.task, api.Move{State: "working", Authorization: r2.Authorization}, &m2.proof)
-		if err != nil {
-			t.Fatal(err)
-		}
-		commit2 := strings.Repeat("c", 40)
-		if _, err := m2.holder.PublishDelivery(t.Context(), "del-cmp", api.DeliveryEvidence{
-			Purpose: "delivery", TaskID: m2.task, ExecutionID: m2.grant.Claim.ExecutionID, Generation: m2.grant.Claim.Generation,
-			CardRevision: working.Revision, Commit: commit2, Ref: api.DeliveryRef(m2.holder.ID(), m2.task, m2.grant.Claim.Generation, commit2),
-			Remote: "git@example.invalid:demo.git", ObservedAt: m2.f.clock.now(),
-		}, m2.proof); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := m2.holder.Move(t.Context(), "complete-cmp", m2.task, api.Move{State: "review", DeliveryCommit: commit2, Authorization: r2.Authorization}, &m2.proof); err != nil {
-			t.Fatal(err)
-		}
-		completed, err := m2.holder.Dispatch(t.Context(), m2.task, in2.ID)
-		if err != nil || completed.State != board.DispatchCompleted {
-			t.Fatalf("completed: %+v %v", completed, err)
-		}
+		testassert.NoErr(t, err)
 
-		_, err = m2.holder.DispatchAction(t.Context(), "end-completed", m2.task, "end", api.DispatchCommand{
-			DispatchID: in2.ID, Revision: completed.Revision, State: board.DispatchFailed, Reason: "cannot end completed", Decision: "user-decision-cmp",
-		}, m2.proof)
+		working, err := m2.holder.Move(t.Context(), "acc-cmp", m2.task, api.Move{State: "working", Authorization: r2.Authorization}, &m2.proof)
+		testassert.NoErr(t, err)
+
+		commit2 := strings.Repeat("c", 40)
+		testassert.NoErr(t, testassert.ErrOf(m2.holder.PublishDelivery(t.Context(), "del-cmp", api.DeliveryEvidence{Purpose: "delivery", TaskID: m2.task, ExecutionID: m2.grant.Claim.ExecutionID, Generation: m2.grant.Claim.Generation, CardRevision: working.Revision, Commit: commit2, Ref: api.DeliveryRef(m2.holder.ID(), m2.task, m2.grant.Claim.Generation, commit2), Remote: "git@example.invalid:demo.git", ObservedAt: m2.f.clock.now()}, m2.proof)))
+		testassert.NoErr(t, testassert.ErrOf(m2.holder.Move(t.Context(), "complete-cmp", m2.task, api.Move{State: "review", DeliveryCommit: commit2, Authorization: r2.Authorization}, &m2.proof)))
+
+		completed, err := m2.holder.Dispatch(t.Context(), m2.task, in2.ID)
+		testassert.False(t, err != nil || completed.State != board.DispatchCompleted, "completed: %+v %v", completed, err)
+
+		_, err = m2.holder.DispatchAction(t.Context(), "end-completed", m2.task, "end", api.DispatchCommand{DispatchID: in2.ID, Revision: completed.Revision, State: board.DispatchFailed, Reason: "cannot end completed", Decision: "user-decision-cmp"}, m2.proof)
 		expectCode(t, err, api.CodeBoardRejected)
 
-		settled, err := m2.holder.DispatchAction(t.Context(), "settle-cmp", m2.task, "settle", api.DispatchCommand{
-			DispatchID: in2.ID, Revision: completed.Revision,
-		}, m2.proof)
-		if err != nil || settled.Settlement == nil {
-			t.Fatalf("settle: %+v %v", settled, err)
-		}
+		settled, err := m2.holder.DispatchAction(t.Context(), "settle-cmp", m2.task, "settle", api.DispatchCommand{DispatchID: in2.ID, Revision: completed.Revision}, m2.proof)
+		testassert.False(t, err != nil || settled.Settlement == nil, "settle: %+v %v", settled, err)
+
 		requireUnboundAndReusable(t, m2.holder, m2.task, m2.proof)
 	})
 
@@ -216,57 +165,40 @@ func TestPreExistingDispatchAllSixPhasesUnbindAndNegativeControls(t *testing.T) 
 		f := newFixture(t)
 		p := f.project("host-a")
 		commit := strings.Repeat("b", 40)
-		member, grant := integrationTaskPlan(t, f, p, "host-a", "pre-wrapup", commit, commit, true,
-			api.StartInput{Session: "claude pre-wrapup", Window: "tmux:$1:@1:%1"})
+		member, grant := integrationTaskPlan(t, f, p, "host-a", "pre-wrapup", commit, commit, true, api.StartInput{Session: "claude pre-wrapup", Window: "tmux:$1:@1:%1"})
+
 		proof := client.Claim{Token: grant.Token, Generation: grant.Claim.Generation}
 		integ := integrate(t, p, integrationInput(t, p, member, grant.Claim.ExecutionID, "pre-wrap-integ"), "pre-wrap", proof)
 		input := wrapUpRound(t, p, member, integ, "pre-wrap-1")
 		round, err := p.DispatchAction(t.Context(), "prep-wrap", member.TaskID, "prepare", api.DispatchCommand{Input: &input, CardRevision: member.Revision}, proof)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		card, err := p.Show(t.Context(), member.TaskID)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		exit := board.WrapUpExitEvidence{
 			Outcome: "stopped", CardRevision: card.Revision, ObservedAt: f.clock.now(),
 			Session: board.MetadataFrom(card.Text, board.FieldSession), Window: board.MetadataFrom(card.Text, board.FieldWindow),
 			Owner: board.MetadataFrom(card.Text, board.FieldOwner), StartedAt: board.MetadataFrom(card.Text, board.FieldStartedAt),
 		}
-		granted, err := p.DispatchAction(t.Context(), "auth-wrap", member.TaskID, "authorize-wrap-up", api.DispatchCommand{
-			DispatchID: input.ID, Revision: round.Revision, Exit: &exit, Author: "coordinator", Reason: "executor stopped",
-		}, proof)
-		if err != nil || granted.WrapUpAuthority == nil {
-			t.Fatalf("authorize-wrap-up: %+v %v", granted, err)
-		}
+		granted, err := p.DispatchAction(t.Context(), "auth-wrap", member.TaskID, "authorize-wrap-up", api.DispatchCommand{DispatchID: input.ID, Revision: round.Revision, Exit: &exit, Author: "coordinator", Reason: "executor stopped"}, proof)
+		testassert.False(t, err != nil || granted.WrapUpAuthority == nil, "authorize-wrap-up: %+v %v", granted, err)
 
 		working, err := p.Move(t.Context(), "acc-wrap", member.TaskID, api.Move{State: "working", Authorization: granted.Authorization}, &proof)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		accepted, err := p.Dispatch(t.Context(), member.TaskID, input.ID)
-		if err != nil || accepted.State != board.DispatchAccepted {
-			t.Fatalf("accepted wrap-up: %+v %v", accepted, err)
-		}
+		testassert.False(t, err != nil || accepted.State != board.DispatchAccepted, "accepted wrap-up: %+v %v", accepted, err)
 
 		commit3 := strings.Repeat("d", 40)
-		if _, err := p.PublishDelivery(t.Context(), "del-wrap", api.DeliveryEvidence{
-			Purpose: "delivery", TaskID: member.TaskID, ExecutionID: grant.Claim.ExecutionID, Generation: grant.Claim.Generation,
-			CardRevision: working.Revision, Commit: commit3, Ref: api.DeliveryRef(p.ID(), member.TaskID, grant.Claim.Generation, commit3),
-			Remote: "git@example.invalid:demo.git", ObservedAt: f.clock.now(),
-		}, proof); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, testassert.ErrOf(p.PublishDelivery(t.Context(), "del-wrap", api.DeliveryEvidence{Purpose: "delivery", TaskID: member.TaskID, ExecutionID: grant.Claim.ExecutionID, Generation: grant.Claim.Generation, CardRevision: working.Revision, Commit: commit3, Ref: api.DeliveryRef(p.ID(), member.TaskID, grant.Claim.Generation, commit3), Remote: "git@example.invalid:demo.git", ObservedAt: f.clock.now()}, proof)))
+
 		_, err = p.Move(t.Context(), "wrap-to-review", member.TaskID, api.Move{State: "review", DeliveryCommit: commit3, Authorization: granted.Authorization}, &proof)
 		expectCode(t, err, api.CodeBoardRejected)
 
-		ended, err := p.DispatchAction(t.Context(), "end-wrap", member.TaskID, "end", api.DispatchCommand{
-			DispatchID: input.ID, Revision: accepted.Revision, State: board.DispatchCancelled, Reason: "reopen before wrap-up", Decision: "user-decision-wrap",
-		}, proof)
-		if err != nil || ended.State != board.DispatchCancelled {
-			t.Fatalf("end wrap-up: %+v %v", ended, err)
-		}
+		ended, err := p.DispatchAction(t.Context(), "end-wrap", member.TaskID, "end", api.DispatchCommand{DispatchID: input.ID, Revision: accepted.Revision, State: board.DispatchCancelled, Reason: "reopen before wrap-up", Decision: "user-decision-wrap"}, proof)
+		testassert.False(t, err != nil || ended.State != board.DispatchCancelled, "end wrap-up: %+v %v", ended, err)
+
 		requireUnboundAndReusable(t, p, member.TaskID, proof)
 	})
 
@@ -275,21 +207,16 @@ func TestPreExistingDispatchAllSixPhasesUnbindAndNegativeControls(t *testing.T) 
 			m := newReviewMember(t, "pre-leg-"+string(legacyState), "20261211-d1-leg")
 			in := board.DispatchInput{ID: "pre-leg-" + string(legacyState), TaskID: m.task, Kind: "sync", Message: "Legacy bound round", Base: strings.Repeat("a", 40)}
 			round, err := m.holder.DispatchAction(t.Context(), "prep-leg", m.task, "prepare", api.DispatchCommand{Input: &in, CardRevision: m.card.Revision}, m.proof)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, err)
 
 			patchDispatchFiles(t, m.f, m.holder.ID(), m.task, "review", in.ID, false, func(d *board.Dispatch) {
 				d.State = legacyState
 				d.Release = nil
 			})
 
-			ended, err := m.holder.DispatchAction(t.Context(), "end-leg", m.task, "end", api.DispatchCommand{
-				DispatchID: in.ID, Revision: round.Revision, State: legacyState, Reason: "release legacy bound dispatch", Decision: "user-decision-legacy",
-			}, m.proof)
-			if err != nil || ended.State != legacyState || ended.Release == nil {
-				t.Fatalf("legacy end: %+v %v", ended, err)
-			}
+			ended, err := m.holder.DispatchAction(t.Context(), "end-leg", m.task, "end", api.DispatchCommand{DispatchID: in.ID, Revision: round.Revision, State: legacyState, Reason: "release legacy bound dispatch", Decision: "user-decision-legacy"}, m.proof)
+			testassert.False(t, err != nil || ended.State != legacyState || ended.Release == nil, "legacy end: %+v %v", ended, err)
+
 			requireUnboundAndReusable(t, m.holder, m.task, m.proof)
 		})
 	}
@@ -297,19 +224,13 @@ func TestPreExistingDispatchAllSixPhasesUnbindAndNegativeControls(t *testing.T) 
 	t.Run("cancel_exit_terminates_open_and_completed_bound_dispatches", func(t *testing.T) {
 		m := newReviewMember(t, "pre-cancel-open", "20261211-d1-cancel")
 		in := board.DispatchInput{ID: "pre-can-1", TaskID: m.task, Kind: "sync", Message: "Open round cancelled by user", Base: strings.Repeat("a", 40)}
-		if _, err := m.holder.DispatchAction(t.Context(), "prep-can", m.task, "prepare", api.DispatchCommand{Input: &in, CardRevision: m.card.Revision}, m.proof); err != nil {
-			t.Fatal(err)
-		}
-		archived, err := m.holder.Move(t.Context(), "archive-open", m.task, api.Move{
-			State: "archived", Result: "cancelled", Reason: "scope dropped", Decision: "user-cancel-open",
-		}, &m.proof)
-		if err != nil || archived.State != "archived" {
-			t.Fatalf("cancel open dispatch: %+v %v", archived, err)
-		}
+		testassert.NoErr(t, testassert.ErrOf(m.holder.DispatchAction(t.Context(), "prep-can", m.task, "prepare", api.DispatchCommand{Input: &in, CardRevision: m.card.Revision}, m.proof)))
+
+		archived, err := m.holder.Move(t.Context(), "archive-open", m.task, api.Move{State: "archived", Result: "cancelled", Reason: "scope dropped", Decision: "user-cancel-open"}, &m.proof)
+		testassert.False(t, err != nil || archived.State != "archived", "cancel open dispatch: %+v %v", archived, err)
+
 		disp, err := m.holder.Dispatch(t.Context(), m.task, in.ID)
-		if err != nil || disp.State != board.DispatchCancelled {
-			t.Fatalf("expected cancelled dispatch after archive, got %+v %v", disp, err)
-		}
+		testassert.False(t, err != nil || disp.State != board.DispatchCancelled, "expected cancelled dispatch after archive, got %+v %v", disp, err)
 	})
 }
 
@@ -334,9 +255,7 @@ func TestBlockingProposalsMultiAndInvalidIDUnblockAndStageCompleted(t *testing.T
 
 		m.answer(t, "reject-bad", bad.ID, api.RequestRejected)
 		moved, err := m.bareMove("unblocked-move")
-		if err != nil || moved.State != "working" {
-			t.Fatalf("expected bare move to succeed after rejecting all blocking proposals, got %+v %v", moved, err)
-		}
+		testassert.False(t, err != nil || moved.State != "working", "expected bare move to succeed after rejecting all blocking proposals, got %+v %v", moved, err)
 	})
 
 	t.Run("prepare_usable_proposal_invalidates_sibling_and_completes_to_done", func(t *testing.T) {
@@ -345,48 +264,32 @@ func TestBlockingProposalsMultiAndInvalidIDUnblockAndStageCompleted(t *testing.T
 		f := start(t, t.TempDir(), c)
 		holder, sender := f.project("host-a"), f.project("host-b")
 		commit := strings.Repeat("b", 40)
-		member, grant := integrationTaskPlan(t, f, holder, "host-a", "prop-prepare-wrapup", commit, commit, true,
-			api.StartInput{Session: "claude prop-wrap", Window: "tmux:$1:@1:%1"})
+		member, grant := integrationTaskPlan(t, f, holder, "host-a", "prop-prepare-wrapup", commit, commit, true, api.StartInput{Session: "claude prop-wrap", Window: "tmux:$1:@1:%1"})
+
 		proof := client.Claim{Token: grant.Token, Generation: grant.Claim.Generation}
 		integ := integrate(t, holder, integrationInput(t, holder, member, grant.Claim.ExecutionID, "prop-wrap-integ"), "prop-wrap-integ", proof)
-		if _, err := holder.RecordResiduals(t.Context(), "res-prop", member.TaskID, api.ResidualRecord{None: true}, &proof); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, testassert.ErrOf(holder.RecordResiduals(t.Context(), "res-prop", member.TaskID, api.ResidualRecord{None: true}, &proof)))
+
 		revCard, err := holder.Show(t.Context(), member.TaskID)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
 
 		wrap1 := wrapUpRound(t, holder, member, integ, "prop-wrap-1")
-		first, err := sender.CreateRequest(t.Context(), "first-prop", revCard.TaskID, api.NewCollabRequest{
-			Kind: api.RequestWrapUp, Message: wrap1.Message, Dispatch: &wrap1, CardRevision: revCard.Revision,
-			TargetGeneration: grant.Claim.Generation, AcceptWithin: api.DurationOf(120 * time.Second),
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		first, err := sender.CreateRequest(t.Context(), "first-prop", revCard.TaskID, api.NewCollabRequest{Kind: api.RequestWrapUp, Message: wrap1.Message, Dispatch: &wrap1, CardRevision: revCard.Revision, TargetGeneration: grant.Claim.Generation, AcceptWithin: api.DurationOf(120 * time.Second)})
+		testassert.NoErr(t, err)
+
 		wrap2 := wrapUpRound(t, holder, member, integ, "prop-wrap-2")
-		second, err := sender.CreateRequest(t.Context(), "second-prop", revCard.TaskID, api.NewCollabRequest{
-			Kind: api.RequestWrapUp, Message: wrap2.Message, Dispatch: &wrap2, CardRevision: revCard.Revision,
-			TargetGeneration: grant.Claim.Generation, AcceptWithin: api.DurationOf(120 * time.Second),
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		second, err := sender.CreateRequest(t.Context(), "second-prop", revCard.TaskID, api.NewCollabRequest{Kind: api.RequestWrapUp, Message: wrap2.Message, Dispatch: &wrap2, CardRevision: revCard.Revision, TargetGeneration: grant.Claim.Generation, AcceptWithin: api.DurationOf(120 * time.Second)})
+		testassert.NoErr(t, err)
 
 		input := *first.Dispatch
-		prepared, err := holder.DispatchAction(t.Context(), "prep-prop", revCard.TaskID, "prepare", api.DispatchCommand{
-			Input: &input, CardRevision: revCard.Revision,
-		}, proof)
-		if err != nil || prepared.State != board.DispatchPrepared {
-			t.Fatalf("prepare proposal: %+v %v", prepared, err)
-		}
+		prepared, err := holder.DispatchAction(t.Context(), "prep-prop", revCard.TaskID, "prepare", api.DispatchCommand{Input: &input, CardRevision: revCard.Revision}, proof)
+		testassert.False(t, err != nil || prepared.State != board.DispatchPrepared, "prepare proposal: %+v %v", prepared, err)
+
 		listReq := func(id string) api.CollabRequest {
 			t.Helper()
 			listed, err := holder.Requests(t.Context(), revCard.TaskID)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, err)
+
 			for _, r := range listed {
 				if r.ID == id {
 					return r
@@ -402,16 +305,11 @@ func TestBlockingProposalsMultiAndInvalidIDUnblockAndStageCompleted(t *testing.T
 			t.Fatalf("expected sibling proposal left behind on old revision, got %+v", got)
 		}
 		working, err := holder.Move(t.Context(), "accept-prop", revCard.TaskID, api.Move{State: "working", Authorization: prepared.Authorization}, &proof)
-		if err != nil || working.State != "working" {
-			t.Fatalf("accept prepared proposal: %+v %v", working, err)
-		}
+		testassert.False(t, err != nil || working.State != "working", "accept prepared proposal: %+v %v", working, err)
 
-		doneCard, err := holder.Move(t.Context(), "complete-prop", revCard.TaskID, api.Move{
-			State: "done", Result: "completed", DeliveryCommit: member.DeliveryCommit, Authorization: prepared.Authorization,
-		}, &proof)
-		if err != nil || doneCard.State != "done" {
-			t.Fatalf("complete wrap-up proposal: %+v %v", doneCard, err)
-		}
+		doneCard, err := holder.Move(t.Context(), "complete-prop", revCard.TaskID, api.Move{State: "done", Result: "completed", DeliveryCommit: member.DeliveryCommit, Authorization: prepared.Authorization}, &proof)
+		testassert.False(t, err != nil || doneCard.State != "done", "complete wrap-up proposal: %+v %v", doneCard, err)
+
 		if got := listReq(first.ID); got.Status != api.RequestDone {
 			t.Fatalf("expected proposal settled to done on dispatch completion, got %+v", got)
 		}

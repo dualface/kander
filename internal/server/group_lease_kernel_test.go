@@ -12,10 +12,9 @@ import (
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/statemachine/serverclaim"
 	"github.com/dualface/kander/v2/internal/statemachine/servergrouplease"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
-// leaseProbe projects the lease record of one group before and after an
-// entrance and compares it with the kernel step.
 type leaseProbe struct {
 	t     *testing.T
 	f     *fixture
@@ -32,9 +31,6 @@ func (l leaseProbe) state(base *uint64) (servergrouplease.State, uint64) {
 	return st, used
 }
 
-// refines runs fn and asserts projection(after) = Step(projection(before), e),
-// both with the generation base fixed before fn, when code is empty, or the
-// error code, a kernel refusal, and an unchanged projection.
 func (l leaseProbe) refines(e servergrouplease.Event, code string, fn func() error) {
 	l.t.Helper()
 	before, base := l.state(nil)
@@ -55,10 +51,6 @@ func (l leaseProbe) refines(e servergrouplease.Event, code string, fn func() err
 	}
 }
 
-// stays runs fn, which the group kernel accepts as e without changing the
-// lease, but which the entrance refuses with code because of a fact outside the
-// lease (a member claim, a card revision), or accepts it as a whole when code is
-// empty: the projection equals the kernel step and the error is code.
 func (l leaseProbe) stays(e servergrouplease.Event, code string, fn func() error) {
 	l.t.Helper()
 	before, base := l.state(nil)
@@ -70,14 +62,8 @@ func (l leaseProbe) stays(e servergrouplease.Event, code string, fn func() error
 	}
 }
 
-// Every lease entrance of the server refines the group kernel: a claim, the
-// reuse of an active lease (also after it lapsed), a renewal, observations, a
-// takeover, and a release. The refusals cover theorems 1 to 4: a forged token,
-// a second claim of a valid lease, a claim of the lease's own execution
-// identity by another client, a takeover without a decision or with a stale
-// observed generation, and every request of a taken-over, lost, or released
-// lease.
 func TestGroupLeaseEntrancesRefineTheKernel(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	a, b := f.project("host-a"), f.project("host-b")
 	request := groupRequest(t, a)
@@ -103,7 +89,7 @@ func TestGroupLeaseEntrancesRefineTheKernel(t *testing.T) {
 		_, err := b.ClaimGroup(ctx, "", group, own, nil)
 		return err
 	})
-	// The reuse by the same client with the current proof keeps the record.
+
 	l.refines(servergrouplease.Claim{Hdr: true, G: 1, Tg: 1, SameExec: true, SameClient: true, Expected: 2, Room: true}, "", func() error {
 		_, err := a.ClaimGroup(ctx, "", group, request, &proof)
 		return err
@@ -128,13 +114,12 @@ func TestGroupLeaseEntrancesRefineTheKernel(t *testing.T) {
 		_, err := a.ObserveGroup(ctx, "", group, api.AgentObservation{Status: "stopped"}, proof)
 		return err
 	})
-	// A lost lease ends the holder: it cannot renew, and the view shows it.
+
 	l.refines(servergrouplease.Renew{Hdr: true, G: 1, Tg: 1}, api.CodeLeaseInvalid, func() error { _, err := a.RenewGroup(ctx, group, proof); return err })
 	if view, err := b.Group(ctx, group); err != nil || view.Claim.Status != api.ClaimLost {
 		t.Fatalf("view of a lost lease: %+v %v", view.Claim, err)
 	}
 
-	// A takeover needs the observed generation and a decision, and takes the next.
 	take := other
 	take.Request.ExpectedRevision, take.Request.ExpectedEpoch = first.Checkpoint.Revision, first.Checkpoint.Authority.Epoch
 	noDecision := take
@@ -154,13 +139,11 @@ func TestGroupLeaseEntrancesRefineTheKernel(t *testing.T) {
 		second, err = b.ClaimGroup(ctx, "", group, take, nil)
 		return err
 	})
-	if second.Claim.Generation != 2 {
-		t.Fatalf("takeover granted generation %d", second.Claim.Generation)
-	}
+	testassert.Eq(t, second.Claim.Generation, 2, "takeover granted generation %d", second.Claim.Generation)
+
 	l.refines(servergrouplease.Renew{Hdr: true, G: 3, Tg: 3}, api.CodeTakenOver, func() error { _, err := a.RenewGroup(ctx, group, proof); return err })
 	next := client.Claim{Token: second.Token, Generation: 2}
-	// A release is refused like a renewal: for a forged token and for the token
-	// of the current lease presented with an older generation.
+
 	release := api.GroupRelease{GroupID: group, Reason: "handoff", Decision: "user:release"}
 	l.refines(servergrouplease.Release{Hdr: true, G: 2, Tg: 3}, api.CodeHeldByOther, func() error {
 		_, err := b.ReleaseGroup(ctx, "", group, release, client.Claim{Token: "forged", Generation: 2})
@@ -176,7 +159,6 @@ func TestGroupLeaseEntrancesRefineTheKernel(t *testing.T) {
 	})
 	l.refines(servergrouplease.Renew{Hdr: true, G: 2, Tg: 2}, api.CodeLeaseInvalid, func() error { _, err := b.RenewGroup(ctx, group, next); return err })
 
-	// A lease that expired keeps its record and its execution.
 	third := take
 	third.ExecutionID, third.ExpectedGeneration, third.Request.ExpectedRevision = "third-coordinator", 2, second.Checkpoint.Revision
 	third.Request.ExpectedEpoch = second.Checkpoint.Authority.Epoch
@@ -193,8 +175,7 @@ func TestGroupLeaseEntrancesRefineTheKernel(t *testing.T) {
 	if view, err := a.Group(ctx, group); err != nil || view.Claim.Status != api.ClaimLapsed || servergrouplease.Shown(func() servergrouplease.State { st, _ := l.state(nil); return st }(), servergrouplease.Params{MaxGen: 4}) != servergrouplease.StatusLapsed {
 		t.Fatalf("view of an expired lease: %+v %v", view.Claim, err)
 	}
-	// A lapsed lease keeps its holder: the same execution reuses it at the same
-	// generation.
+
 	reuse := client.Claim{Token: grant.Token, Generation: 3}
 	l.refines(servergrouplease.Claim{Hdr: true, G: 3, Tg: 3, SameExec: true, SameClient: true, Expected: 4, Room: true}, "", func() error {
 		_, err := b.ClaimGroup(ctx, "", group, third, &reuse)
@@ -205,10 +186,8 @@ func TestGroupLeaseEntrancesRefineTheKernel(t *testing.T) {
 	}
 }
 
-// A generation beyond the kernel's uint32 parameters keeps every decision: the
-// holder renews, an older header is refused, a takeover after expiry takes the
-// next generation, and the last uint64 generation takes no successor.
 func TestLargeGroupGenerationKeepsDecisions(t *testing.T) {
+	t.Parallel()
 	for _, gen := range []uint64{1 << 31, 1 << 40, math.MaxUint64 - 2, math.MaxUint64} {
 		f := newFixture(t)
 		a := f.project("host-a")
@@ -216,9 +195,8 @@ func TestLargeGroupGenerationKeepsDecisions(t *testing.T) {
 		group := request.Request.GroupID
 		l := leaseProbe{t: t, f: f, p: a, group: group}
 		token, err := f.srv.SeedGroupLease(a.ID(), group, "host-a", "exec-big", gen, f.clock.now().Add(time.Hour))
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		own := client.Claim{Token: token, Generation: gen}
 		l.refines(servergrouplease.Renew{Hdr: true, G: 1, Tg: 1}, "", func() error { _, err := a.RenewGroup(t.Context(), group, own); return err })
 		l.refines(servergrouplease.Renew{Hdr: true, G: 2, Tg: 1}, api.CodeLeaseInvalid, func() error {
@@ -240,13 +218,10 @@ func TestLargeGroupGenerationKeepsDecisions(t *testing.T) {
 			grant, err = a.ClaimGroup(t.Context(), "", group, take, nil)
 			return err
 		})
-		if grant.Claim.Generation != gen+1 {
-			t.Fatalf("generation %d: takeover granted %d", gen, grant.Claim.Generation)
-		}
+		testassert.Eq(t, grant.Claim.Generation, gen+1, "generation %d: takeover granted %d", gen, grant.Claim.Generation)
 	}
 }
 
-// memberProbe projects the claim record of one claimed task.
 type memberProbe struct {
 	t    *testing.T
 	f    *fixture
@@ -263,11 +238,8 @@ func (m memberProbe) state(base *uint64) (serverclaim.State, uint64) {
 	return st, used
 }
 
-// A lost member recovery refines both kernels: the group's recoverLost event
-// and the member claim's audit event. The refusals cover theorem 7: a live
-// member, a stale observed generation, a reused execution identity, a stale
-// card revision, an observation that is not unknown, and a missing decision.
 func TestLostMemberRecoveryRefinesTheKernels(t *testing.T) {
+	t.Parallel()
 	r := newLostRecoveryFixture(t)
 	group, task := r.input.Request.GroupID, r.task.TaskID
 	l := leaseProbe{t: t, f: r.fixture, p: r.coordinator, group: group}
@@ -280,8 +252,7 @@ func TestLostMemberRecoveryRefinesTheKernels(t *testing.T) {
 	}
 	lost := servergrouplease.RecoverLost{Hdr: true, G: 1, Tg: 1, Decision: true, Unknown: true, ExecOk: true}
 	gen := r.taskGrant.Claim.Generation
-	// refused runs a recovery the group kernel accepts and the member claim
-	// kernel refuses: the member claim stays as it is.
+
 	refused := func(audit serverclaim.Audit, code string, input api.GroupRecover) {
 		t.Helper()
 		before, _ := m.state(nil)
@@ -314,27 +285,18 @@ func TestLostMemberRecoveryRefinesTheKernels(t *testing.T) {
 	stopped.Observation.Status = "stopped"
 	l.refines(servergrouplease.RecoverLost{Hdr: true, G: 1, Tg: 1, Decision: true, ExecOk: true}, api.CodeInvalidRequest, recover(stopped))
 
-	// The accepted recovery moves the member claim to an audit generation: one
-	// above the observed one, released, and without a lease.
 	before, base := m.state(nil)
 	want, ok := serverclaim.Step(before, serverclaim.Audit{Expected: gen, Fresh: true}, serverclaim.Params{MaxGen: uint32(before.Gen + 1)})
-	if !ok {
-		t.Fatalf("the claim kernel refused the audit of an expired lease: %+v", before)
-	}
+	testassert.True(t, ok, "the claim kernel refused the audit of an expired lease: %+v", before)
+
 	l.stays(lost, "", recover(r.input))
 	if got, _ := m.state(&base); got != want || got.Status != serverclaim.StatusReleased || got.Gen != before.Gen+1 || got.Live {
 		t.Fatalf("audit generation: %+v, kernel %+v", got, want)
 	}
 }
 
-// An owned recovery refines the group kernel's recoverOwned event: a member
-// card in working or review needs its holder and a fresh observation ticket.
-// The kernel also refuses every state when the observation is not `stopped`
-// and a start is unfinished; those cases are asserted on the kernel only. The
-// check after a write, which refuses a transaction whose member cards lack a
-// holder (theorems 5 and 6), runs through groupWrite in
-// TestGroupWriteAfterRefusesChangedMembersWithoutHolder.
 func TestOwnedRecoveryRefinesTheKernel(t *testing.T) {
+	t.Parallel()
 	r := newLostRecoveryFixture(t, true)
 	group := r.input.Request.GroupID
 	l := leaseProbe{t: t, f: r.fixture, p: r.coordinator, group: group}
@@ -359,13 +321,11 @@ func TestOwnedRecoveryRefinesTheKernel(t *testing.T) {
 		return err
 	})
 	state, err := r.owner.ExecutionState(t.Context(), r.task.TaskID, client.Claim{Token: r.taskGrant.Token, Generation: r.taskGrant.Claim.Generation})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	input.ObservationTicket = state.ObservationTicket
 	l.refines(facts, "", recover)
 
-	// The kernel side of the other refusals, on the lease the server holds.
 	st, _ := l.state(nil)
 	params := servergrouplease.Params{MaxGen: uint32(st.Gen + 1)}
 	for name, event := range map[string]servergrouplease.Event{
@@ -383,18 +343,16 @@ func TestOwnedRecoveryRefinesTheKernel(t *testing.T) {
 	}
 }
 
-// A group write refines the require event before and inside its transaction
-// and refuses a request of an older or foreign coordinator before any change.
 func TestGroupWriteRefinesTheKernel(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	a, b := f.project("host-a"), f.project("host-b")
 	request := groupRequest(t, a)
 	group := request.Request.GroupID
 	l := leaseProbe{t: t, f: f, p: a, group: group}
 	first, err := a.ClaimGroup(t.Context(), "", group, request, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	proof := client.Claim{Token: first.Token, Generation: 1}
 	reconcile := board.CoordinatorReconcile{GroupID: group, ExpectedRevision: first.Checkpoint.Revision, Authority: first.Checkpoint.Authority, Members: map[string]board.CoordinatorObservation{}}
 	for id, member := range first.Checkpoint.Members {
@@ -417,13 +375,8 @@ func TestGroupWriteRefinesTheKernel(t *testing.T) {
 	})
 }
 
-// The check after a group write refuses a transaction that changed a member
-// card without its holder, and the transaction is rolled back (theorems 5 and
-// 6). The recover route stops such a request earlier, in its readiness check,
-// so the request goes through the guard of the group write alone: the group
-// lease holds, the member card was in working before the transaction, and the
-// member's proof is forged.
 func TestGroupWriteAfterRefusesChangedMembersWithoutHolder(t *testing.T) {
+	t.Parallel()
 	r := newLostRecoveryFixture(t, true)
 	group := r.input.Request.GroupID
 	l := leaseProbe{t: t, f: r.fixture, p: r.coordinator, group: group}
@@ -441,13 +394,11 @@ func TestGroupWriteAfterRefusesChangedMembersWithoutHolder(t *testing.T) {
 	snapshot := func() (api.Task, api.GroupView) {
 		t.Helper()
 		task, err := r.coordinator.Show(t.Context(), member)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		view, err := r.coordinator.Group(t.Context(), group)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		return task, view
 	}
 	if task, _ := snapshot(); task.State != "working" {
@@ -455,17 +406,11 @@ func TestGroupWriteAfterRefusesChangedMembersWithoutHolder(t *testing.T) {
 	}
 	taskBefore, viewBefore := snapshot()
 
-	// The group holder is checked first and passes; the member check refuses.
 	l.refines(servergrouplease.WriteAfter{Hdr: true, G: 1, Tg: 1}, api.CodeHeldByOther, write("after-guard-forged", forged))
 	taskAfter, viewAfter := snapshot()
-	if !reflect.DeepEqual(taskBefore, taskAfter) || !reflect.DeepEqual(viewBefore, viewAfter) {
-		t.Fatalf("the refused transaction committed: card %+v -> %+v, group %+v -> %+v", taskBefore, taskAfter, viewBefore, viewAfter)
-	}
-	if len(viewAfter.Checkpoint.Recoveries) != 0 {
-		t.Fatalf("the refused transaction recorded a recovery: %+v", viewAfter.Checkpoint.Recoveries)
-	}
+	testassert.False(t, !reflect.DeepEqual(taskBefore, taskAfter) || !reflect.DeepEqual(viewBefore, viewAfter), "the refused transaction committed: card %+v -> %+v, group %+v -> %+v", taskBefore, taskAfter, viewBefore, viewAfter)
+	testassert.Eq(t, len(viewAfter.Checkpoint.Recoveries), 0, "the refused transaction recorded a recovery: %+v", viewAfter.Checkpoint.Recoveries)
 
-	// The same request with the member's holder passes the check and commits.
 	l.refines(servergrouplease.WriteAfter{Hdr: true, G: 1, Tg: 1, Members: true}, "", write("after-guard-valid", valid))
 	if _, view := snapshot(); len(view.Checkpoint.Recoveries) != 1 {
 		t.Fatalf("the accepted transaction recorded %d recoveries", len(view.Checkpoint.Recoveries))

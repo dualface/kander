@@ -18,35 +18,34 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/server/eventstore"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 func doEventHTTP(t *testing.T, baseURL, path string, protocol int) (int, []byte) {
 	t.Helper()
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, baseURL+path, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	req.Header.Set(api.HeaderProtocol, strconv.Itoa(protocol))
 	req.Header.Set(api.HeaderClientID, "event-test-client")
 	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	return resp.StatusCode, body
 }
 
 func TestEventRoutesAuthorization(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var seen []Request
 	deny := false
 
 	s, err := Open(Options{
-		DataDir: t.TempDir(),
+		DataDir: FastTempDir(t),
 		Version: "test",
 		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Hooks: Hooks{
@@ -61,20 +60,16 @@ func TestEventRoutesAuthorization(t *testing.T) {
 			},
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	h := httptest.NewServer(s.Handler())
 	t.Cleanup(func() { h.Close(); s.Close() })
 
 	c, err := client.New(h.URL, "auth-client")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	info, err := c.Register(t.Context(), "alpha", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 
 	mu.Lock()
 	seen = nil
@@ -93,137 +88,87 @@ func TestEventRoutesAuthorization(t *testing.T) {
 	}
 	for _, tc := range cases {
 		code, body := doEventHTTP(t, h.URL, tc.path, api.ProtocolVersion)
-		if code != http.StatusForbidden {
-			t.Fatalf("GET %s = %d (%s), want 403", tc.path, code, string(body))
-		}
+		testassert.Eq(t, code, http.StatusForbidden, "GET %s = %d (%s), want 403", tc.path, code, string(body))
+
 		var apiErr api.Error
 		if err := json.Unmarshal(body, &apiErr); err != nil {
 			t.Fatalf("decode error body %q: %v", string(body), err)
 		}
-		if apiErr.Code != api.CodeForbidden {
-			t.Fatalf("GET %s error code = %q, want %q", tc.path, apiErr.Code, api.CodeForbidden)
-		}
+		testassert.Eq(t, apiErr.Code, api.CodeForbidden, "GET %s error code = %q, want %q", tc.path, apiErr.Code, api.CodeForbidden)
 	}
 
 	mu.Lock()
 	gotSeen := append([]Request(nil), seen...)
 	mu.Unlock()
-	if len(gotSeen) != len(cases) {
-		t.Fatalf("Authorize called %d times, want %d: %+v", len(gotSeen), len(cases), gotSeen)
-	}
+	testassert.Eq(t, len(gotSeen), len(cases), "Authorize called %d times, want %d: %+v", len(gotSeen), len(cases), gotSeen)
+
 	for i, tc := range cases {
-		if gotSeen[i].Pattern != tc.pattern || gotSeen[i].ProjectID != tc.projectID || gotSeen[i].Project != tc.project {
-			t.Fatalf("case %d Authorize request = %+v, want pattern=%q projectID=%q project=%q", i, gotSeen[i], tc.pattern, tc.projectID, tc.project)
-		}
+		testassert.False(t, gotSeen[i].Pattern != tc.pattern || gotSeen[i].ProjectID != tc.projectID || gotSeen[i].Project != tc.project, "case %d Authorize request = %+v, want pattern=%q projectID=%q project=%q", i, gotSeen[i], tc.pattern, tc.projectID, tc.project)
 	}
 }
 
 func TestProjectEventsStreamFilterLimitAndCompat(t *testing.T) {
-	s, err := Open(Options{
-		DataDir: t.TempDir(),
-		Version: "test",
-		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	t.Parallel()
+	s, err := Open(Options{DataDir: FastTempDir(t), Version: "test", Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	testassert.NoErr(t, err)
+
 	h := httptest.NewServer(s.Handler())
 	t.Cleanup(func() { h.Close(); s.Close() })
 
 	c, err := client.New(h.URL, "stream-client")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	info, err := c.Register(t.Context(), "alpha", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	p := c.Project(info.ID)
 	startCursor := mustHeadCursor(t, s.events)
 
-	// Generate distinct event types: task.created, task.updated, task.moved.
 	task1 := gcTodoTask(t, p, "one", "")
 	task2 := gcTodoTask(t, p, "two", "")
-	if _, err := p.Claim(t.Context(), "", task1.TaskID, api.ClaimRequest{BranchMode: "main-only", ClientID: "stream-client", ExecutionID: "exec-1", Owner: "claude"}); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(p.Claim(t.Context(), "", task1.TaskID, api.ClaimRequest{BranchMode: "main-only", ClientID: "stream-client", ExecutionID: "exec-1", Owner: "claude"})))
 
-	// Protocol 10 backward compatibility: omitting limit/types returns all <= 256 events without has_more.
 	code, body := doEventHTTP(t, h.URL, "/api/v1/projects/"+info.ID+"/events?cursor="+startCursor+"&wait=0", 10)
-	if code != http.StatusOK {
-		t.Fatalf("proto 10 events = %d (%s)", code, string(body))
-	}
-	if strings.Contains(string(body), `"has_more"`) {
-		t.Fatalf("proto 10 compat response unexpectedly included has_more: %s", string(body))
-	}
-	var allPage api.EventPage
-	if err := json.Unmarshal(body, &allPage); err != nil {
-		t.Fatal(err)
-	}
-	if allPage.Reset || len(allPage.Events) < 6 {
-		t.Fatalf("unexpected proto 10 event page: reset=%v count=%d", allPage.Reset, len(allPage.Events))
-	}
+	testassert.Eq(t, code, http.StatusOK, "proto 10 events = %d (%s)", code, string(body))
+	testassert.NotContains(t, string(body), `"has_more"`, "proto 10 compat response unexpectedly included has_more: %s", string(body))
 
-	// Paginated read with limit=2 and has_more chaining.
+	var allPage api.EventPage
+	testassert.NoErr(t, json.Unmarshal(body, &allPage))
+	testassert.False(t, allPage.Reset || len(allPage.Events) < 6, "unexpected proto 10 event page: reset=%v count=%d", allPage.Reset, len(allPage.Events))
+
 	var collected []api.Event
 	cur := startCursor
 	for {
 		page, err := p.EventsWithOptions(t.Context(), api.EventStreamOptions{Cursor: cur, Limit: 2})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if page.Reset {
-			t.Fatalf("unexpected reset while paging from %s", cur)
-		}
-		if len(page.Events) > 2 {
-			t.Fatalf("limit=2 returned %d events", len(page.Events))
-		}
+		testassert.NoErr(t, err)
+		testassert.False(t, page.Reset, "unexpected reset while paging from %s", cur)
+		testassert.False(t, len(page.Events) > 2, "limit=2 returned %d events", len(page.Events))
+
 		collected = append(collected, page.Events...)
 		cur = page.Cursor
 		if !page.HasMore {
 			break
 		}
 	}
-	if len(collected) != len(allPage.Events) {
-		t.Fatalf("paged events count = %d, want %d", len(collected), len(allPage.Events))
-	}
+	testassert.Eq(t, len(collected), len(allPage.Events), "paged events count = %d, want %d", len(collected), len(allPage.Events))
 
-	// Exact type filter.
-	movedPage, err := p.EventsWithOptions(t.Context(), api.EventStreamOptions{
-		Cursor: startCursor,
-		Types:  []string{api.EventTypeTaskMoved},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(movedPage.Events) != 2 {
-		t.Fatalf("task.moved count = %d, want 2: %+v", len(movedPage.Events), movedPage.Events)
-	}
+	movedPage, err := p.EventsWithOptions(t.Context(), api.EventStreamOptions{Cursor: startCursor, Types: []string{api.EventTypeTaskMoved}})
+	testassert.NoErr(t, err)
+	testassert.Eq(t, len(movedPage.Events), 2, "task.moved count = %d, want 2: %+v", len(movedPage.Events), movedPage.Events)
+
 	for _, ev := range movedPage.Events {
-		if ev.Type != api.EventTypeTaskMoved {
-			t.Fatalf("unexpected event type %q in task.moved filter", ev.Type)
-		}
+		testassert.Eq(t, ev.Type, api.EventTypeTaskMoved, "unexpected event type %q in task.moved filter", ev.Type)
 	}
 
-	// Domain wildcard filter: claim.*
-	claimPage, err := p.EventsWithOptions(t.Context(), api.EventStreamOptions{
-		Cursor: startCursor,
-		Types:  []string{"claim.*"},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(claimPage.Events) == 0 {
-		t.Fatal("claim.* filter returned no events")
-	}
+	claimPage, err := p.EventsWithOptions(t.Context(), api.EventStreamOptions{Cursor: startCursor, Types: []string{"claim.*"}})
+	testassert.NoErr(t, err)
+	testassert.NotEq(t, len(claimPage.Events), 0, "claim.* filter returned no events")
+
 	for _, ev := range claimPage.Events {
-		if !strings.HasPrefix(ev.Type, "claim.") {
-			t.Fatalf("unexpected event type %q in claim.* filter", ev.Type)
-		}
+		testassert.True(t, strings.HasPrefix(ev.Type, "claim."), "unexpected event type %q in claim.* filter", ev.Type)
 	}
 	_ = task2
 
-	// Invalid query parameters return HTTP 400.
 	manyTypes := make([]string, api.MaxEventTypeFilters+1)
 	for i := range manyTypes {
 		manyTypes[i] = api.EventTypeTaskCreated
@@ -237,95 +182,58 @@ func TestProjectEventsStreamFilterLimitAndCompat(t *testing.T) {
 		"/api/v1/projects/" + info.ID + "/events?wait=0&types=" + strings.Join(manyTypes, ","),
 	} {
 		code, body := doEventHTTP(t, h.URL, bad, api.ProtocolVersion)
-		if code != http.StatusBadRequest {
-			t.Fatalf("GET %s = %d (%s), want 400", bad, code, string(body))
-		}
+		testassert.Eq(t, code, http.StatusBadRequest, "GET %s = %d (%s), want 400", bad, code, string(body))
 	}
 }
 
 func TestAllEventsStreamMultiProjectFilterAndImportIsolation(t *testing.T) {
-	s, err := Open(Options{
-		DataDir: t.TempDir(),
-		Version: "test",
-		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	t.Parallel()
+	s, err := Open(Options{DataDir: FastTempDir(t), Version: "test", Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	testassert.NoErr(t, err)
+
 	h := httptest.NewServer(s.Handler())
 	t.Cleanup(func() { h.Close(); s.Close() })
 
 	c, err := client.New(h.URL, "global-client")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	alphaInfo, err := c.Register(t.Context(), "alpha", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	betaInfo, err := c.Register(t.Context(), "beta", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	startCursor := mustHeadCursor(t, s.events)
+	testassert.NoErr(t, testassert.ErrOf(c.Project(alphaInfo.ID).NewTask(t.Context(), "", api.NewTask{Type: "feature", Slug: "a1", Title: "Alpha One"})))
+	testassert.NoErr(t, testassert.ErrOf(c.Project(betaInfo.ID).NewTask(t.Context(), "", api.NewTask{Type: "feature", Slug: "b1", Title: "Beta One"})))
 
-	if _, err := c.Project(alphaInfo.ID).NewTask(t.Context(), "", api.NewTask{Type: "feature", Slug: "a1", Title: "Alpha One"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := c.Project(betaInfo.ID).NewTask(t.Context(), "", api.NewTask{Type: "feature", Slug: "b1", Title: "Beta One"}); err != nil {
-		t.Fatal(err)
-	}
-
-	// Unfiltered global stream returns both projects in monotonic seq order and omits policy metadata.
 	page, err := c.Events(t.Context(), api.EventStreamOptions{Cursor: startCursor})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if page.Reset || len(page.Events) != 2 {
-		t.Fatalf("global stream = %+v, want 2 events without reset", page)
-	}
-	if page.PolicyEpoch != "" || page.PolicyRevision != 0 {
-		t.Fatalf("global stream must omit policy fields, got epoch=%q rev=%d", page.PolicyEpoch, page.PolicyRevision)
-	}
-	if page.Events[0].Seq >= page.Events[1].Seq {
-		t.Fatalf("non-monotonic seqs: %d >= %d", page.Events[0].Seq, page.Events[1].Seq)
-	}
+	testassert.NoErr(t, err)
+	testassert.False(t, page.Reset || len(page.Events) != 2, "global stream = %+v, want 2 events without reset", page)
+	testassert.False(t, page.PolicyEpoch != "" || page.PolicyRevision != 0, "global stream must omit policy fields, got epoch=%q rev=%d", page.PolicyEpoch, page.PolicyRevision)
+	testassert.False(t, page.Events[0].Seq >= page.Events[1].Seq, "non-monotonic seqs: %d >= %d", page.Events[0].Seq, page.Events[1].Seq)
 
-	// Filter by project ID and by registered project name.
 	byID, err := c.Events(t.Context(), api.EventStreamOptions{Cursor: startCursor, Projects: []string{alphaInfo.ID}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(byID.Events) != 1 || byID.Events[0].ProjectID != alphaInfo.ID {
-		t.Fatalf("projects by ID = %+v", byID.Events)
-	}
-	byName, err := c.Events(t.Context(), api.EventStreamOptions{Cursor: startCursor, Projects: []string{"beta"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(byName.Events) != 1 || byName.Events[0].ProjectID != betaInfo.ID {
-		t.Fatalf("projects by name = %+v", byName.Events)
-	}
+	testassert.NoErr(t, err)
+	testassert.False(t, len(byID.Events) != 1 || byID.Events[0].ProjectID != alphaInfo.ID, "projects by ID = %+v", byID.Events)
 
-	// Unknown project returns 404; invalid or >64 projects return 400.
+	byName, err := c.Events(t.Context(), api.EventStreamOptions{Cursor: startCursor, Projects: []string{"beta"}})
+	testassert.NoErr(t, err)
+	testassert.False(t, len(byName.Events) != 1 || byName.Events[0].ProjectID != betaInfo.ID, "projects by name = %+v", byName.Events)
+
 	code, _ := doEventHTTP(t, h.URL, "/api/v1/events?wait=0&projects=no-such-proj", api.ProtocolVersion)
-	if code != http.StatusNotFound {
-		t.Fatalf("unknown project = %d, want 404", code)
-	}
+	testassert.Eq(t, code, http.StatusNotFound, "unknown project = %d, want 404", code)
+
 	code, _ = doEventHTTP(t, h.URL, "/api/v1/events?wait=0&projects=bad/name", api.ProtocolVersion)
-	if code != http.StatusBadRequest {
-		t.Fatalf("invalid project = %d, want 400", code)
-	}
+	testassert.Eq(t, code, http.StatusBadRequest, "invalid project = %d, want 400", code)
+
 	manyProjs := make([]string, api.MaxEventProjectFilters+1)
 	for i := range manyProjs {
 		manyProjs[i] = alphaInfo.ID
 	}
 	code, _ = doEventHTTP(t, h.URL, "/api/v1/events?wait=0&projects="+strings.Join(manyProjs, ","), api.ProtocolVersion)
-	if code != http.StatusBadRequest {
-		t.Fatalf("too many projects = %d, want 400", code)
-	}
+	testassert.Eq(t, code, http.StatusBadRequest, "too many projects = %d, want 400", code)
 
-	// Long-poll wakes promptly when a new event is appended.
 	tipCursor := page.Cursor
 	waitDone := make(chan api.EventPage, 1)
 	waitErr := make(chan error, 1)
@@ -339,81 +247,51 @@ func TestAllEventsStreamMultiProjectFilterAndImportIsolation(t *testing.T) {
 		waitDone <- got
 	})
 	time.Sleep(30 * time.Millisecond)
-	if _, err := c.Project(betaInfo.ID).NewTask(t.Context(), "", api.NewTask{Type: "feature", Slug: "b2", Title: "Beta Two"}); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(c.Project(betaInfo.ID).NewTask(t.Context(), "", api.NewTask{Type: "feature", Slug: "b2", Title: "Beta Two"})))
+
 	select {
 	case err := <-waitErr:
 		t.Fatal(err)
 	case woken := <-waitDone:
-		if woken.Reset || len(woken.Events) != 1 || woken.Events[0].ProjectID != betaInfo.ID {
-			t.Fatalf("long-poll woken page = %+v", woken)
-		}
+		testassert.False(t, woken.Reset || len(woken.Events) != 1 || woken.Events[0].ProjectID != betaInfo.ID, "long-poll woken page = %+v", woken)
+
 		tipCursor = woken.Cursor
 	case <-time.After(2 * time.Second):
 		t.Fatal("global long-poll did not wake up on new event")
 	}
 	wg.Wait()
+	testassert.NoErr(t, testassert.ErrOf(s.events.recordProjectReset(t.Context(), alphaInfo.ID, eventstore.Record{OutboxID: "import-test-1", Event: api.Event{Kind: "project_imported", Type: api.EventTypeProjectImported, ProjectID: alphaInfo.ID, ProjectName: "alpha", At: time.Now().UTC(), Source: "import"}})))
 
-	// Single-project reset resets project stream for alpha without resetting global stream.
-	if _, err := s.events.recordProjectReset(t.Context(), alphaInfo.ID, eventstore.Record{
-		OutboxID: "import-test-1",
-		Event: api.Event{
-			Kind:        "project_imported",
-			Type:        api.EventTypeProjectImported,
-			ProjectID:   alphaInfo.ID,
-			ProjectName: "alpha",
-			At:          time.Now().UTC(),
-			Source:      "import",
-		},
-	}); err != nil {
-		t.Fatal(err)
-	}
 	projAfterReset, err := c.Project(alphaInfo.ID).Events(t.Context(), tipCursor, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !projAfterReset.Reset {
-		t.Fatalf("expected project stream reset after recordProjectReset, got %+v", projAfterReset)
-	}
+	testassert.NoErr(t, err)
+	testassert.True(t, projAfterReset.Reset, "expected project stream reset after recordProjectReset, got %+v", projAfterReset)
+
 	globalAfterReset, err := c.Events(t.Context(), api.EventStreamOptions{Cursor: tipCursor})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if globalAfterReset.Reset || len(globalAfterReset.Events) != 1 || globalAfterReset.Events[0].Type != api.EventTypeProjectImported {
-		t.Fatalf("global stream must emit project.imported without reset: %+v", globalAfterReset)
-	}
+	testassert.NoErr(t, err)
+	testassert.False(t, globalAfterReset.Reset || len(globalAfterReset.Events) != 1 || globalAfterReset.Events[0].Type != api.EventTypeProjectImported, "global stream must emit project.imported without reset: %+v", globalAfterReset)
 }
 
 func TestEventsHistoryQueriesPaginationFiltersAndNoBoardLock(t *testing.T) {
+	t.Parallel()
 	clock := &gcClock{}
 	baseTime := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	clock.at.Store(baseTime.UnixNano())
 
-	s, err := Open(Options{
-		DataDir: t.TempDir(),
-		Now:     clock.now,
-		Version: "test",
-		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	s, err := Open(Options{DataDir: FastTempDir(t), Now: clock.now, Version: "test", Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	testassert.NoErr(t, err)
+
 	h := httptest.NewServer(s.Handler())
 	t.Cleanup(func() { h.Close(); s.Close() })
 
 	c, err := client.New(h.URL, "hist-client")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	alphaInfo, err := c.Register(t.Context(), "alpha", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	betaInfo, err := c.Register(t.Context(), "beta", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	alpha := c.Project(alphaInfo.ID)
 	beta := c.Project(betaInfo.ID)
 
@@ -424,136 +302,81 @@ func TestEventsHistoryQueriesPaginationFiltersAndNoBoardLock(t *testing.T) {
 	clock.advance(time.Minute)
 	tBeta := gcTodoTask(t, beta, "beta-card", "")
 
-	// Default order is desc; paginate through all history via next_before_seq.
 	var descAll []api.Event
 	var before uint64
 	for {
 		page, err := c.EventsHistory(t.Context(), api.EventHistoryOptions{Limit: 2, BeforeSeq: before})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if page.Epoch == "" || page.HeadSeq == 0 {
-			t.Fatalf("missing epoch/head_seq in history page: %+v", page)
-		}
+		testassert.NoErr(t, err)
+		testassert.False(t, page.Epoch == "" || page.HeadSeq == 0, "missing epoch/head_seq in history page: %+v", page)
+
 		descAll = append(descAll, page.Events...)
 		if !page.HasMore {
 			break
 		}
-		if page.NextBeforeSeq == 0 {
-			t.Fatalf("has_more=true without next_before_seq: %+v", page)
-		}
+		testassert.NotEq(t, page.NextBeforeSeq, 0, "has_more=true without next_before_seq: %+v", page)
+
 		before = page.NextBeforeSeq
 	}
 	for i := 1; i < len(descAll); i++ {
-		if descAll[i-1].Seq <= descAll[i].Seq {
-			t.Fatalf("desc history not strictly descending at %d: %d <= %d", i, descAll[i-1].Seq, descAll[i].Seq)
-		}
+		testassert.False(t, descAll[i-1].Seq <= descAll[i].Seq, "desc history not strictly descending at %d: %d <= %d", i, descAll[i-1].Seq, descAll[i].Seq)
 	}
 
-	// Asc order pagination via next_after_seq matches reversed desc.
 	var ascAll []api.Event
 	var after uint64
 	for {
 		page, err := c.EventsHistory(t.Context(), api.EventHistoryOptions{Order: "asc", Limit: 2, AfterSeq: after})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		ascAll = append(ascAll, page.Events...)
 		if !page.HasMore {
 			break
 		}
-		if page.NextAfterSeq == 0 {
-			t.Fatalf("has_more=true without next_after_seq: %+v", page)
-		}
+		testassert.NotEq(t, page.NextAfterSeq, 0, "has_more=true without next_after_seq: %+v", page)
+
 		after = page.NextAfterSeq
 	}
-	if len(ascAll) != len(descAll) || len(ascAll) == 0 {
-		t.Fatalf("asc count = %d, desc count = %d", len(ascAll), len(descAll))
-	}
-	if ascAll[0].Seq != descAll[len(descAll)-1].Seq {
-		t.Fatalf("asc/desc endpoints mismatch: %d vs %d", ascAll[0].Seq, descAll[len(descAll)-1].Seq)
-	}
+	testassert.False(t, len(ascAll) != len(descAll) || len(ascAll) == 0, "asc count = %d, desc count = %d", len(ascAll), len(descAll))
+	testassert.Eq(t, ascAll[0].Seq, descAll[len(descAll)-1].Seq, "asc/desc endpoints mismatch: %d vs %d", ascAll[0].Seq, descAll[len(descAll)-1].Seq)
 
-	// Filters: task_id, group_id, types, since/until, projects.
 	byTask, err := alpha.EventsHistory(t.Context(), api.EventHistoryOptions{TaskID: tAlpha.TaskID})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(byTask.Events) == 0 {
-		t.Fatal("project history by task_id returned empty")
-	}
+	testassert.NoErr(t, err)
+	testassert.NotEq(t, len(byTask.Events), 0, "project history by task_id returned empty")
+
 	for _, ev := range byTask.Events {
-		if ev.TaskID != tAlpha.TaskID || ev.ProjectID != alphaInfo.ID {
-			t.Fatalf("unexpected event in task_id filter: %+v", ev)
-		}
+		testassert.False(t, ev.TaskID != tAlpha.TaskID || ev.ProjectID != alphaInfo.ID, "unexpected event in task_id filter: %+v", ev)
 	}
 
 	byGroup, err := c.EventsHistory(t.Context(), api.EventHistoryOptions{GroupID: "20261201-grp-group"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(byGroup.Events) == 0 {
-		t.Fatal("global history by group_id returned empty")
-	}
+	testassert.NoErr(t, err)
+	testassert.NotEq(t, len(byGroup.Events), 0, "global history by group_id returned empty")
+
 	for _, ev := range byGroup.Events {
-		if ev.GroupID != "20261201-grp-group" {
-			t.Fatalf("unexpected event in group_id filter: %+v", ev)
-		}
+		testassert.Eq(t, ev.GroupID, "20261201-grp-group", "unexpected event in group_id filter: %+v", ev)
 	}
 
-	sincePage, err := c.EventsHistory(t.Context(), api.EventHistoryOptions{
-		Since:    &midTime,
-		Projects: []string{"beta"},
-		Types:    []string{api.EventTypeTaskCreated},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(sincePage.Events) != 1 || sincePage.Events[0].TaskID != tBeta.TaskID {
-		t.Fatalf("since+projects+types = %+v", sincePage.Events)
-	}
+	sincePage, err := c.EventsHistory(t.Context(), api.EventHistoryOptions{Since: &midTime, Projects: []string{"beta"}, Types: []string{api.EventTypeTaskCreated}})
+	testassert.NoErr(t, err)
+	testassert.False(t, len(sincePage.Events) != 1 || sincePage.Events[0].TaskID != tBeta.TaskID, "since+projects+types = %+v", sincePage.Events)
 
-	// Out-of-int64-nanosecond-range valid RFC3339 sentinels must not wrap around.
-	for _, route := range []string{
-		"/api/v1/events/history",
-		"/api/v1/projects/" + alphaInfo.ID + "/events/history",
-	} {
-		for _, q := range []string{
-			"?until=9999-12-31T00:00:00Z",
-			"?since=0001-01-01T00:00:00Z",
-			"?since=0001-01-01T00:00:00Z&until=9999-12-31T00:00:00Z",
-		} {
+	for _, route := range []string{"/api/v1/events/history", "/api/v1/projects/" + alphaInfo.ID + "/events/history"} {
+		for _, q := range []string{"?until=9999-12-31T00:00:00Z", "?since=0001-01-01T00:00:00Z", "?since=0001-01-01T00:00:00Z&until=9999-12-31T00:00:00Z"} {
 			code, body := doEventHTTP(t, h.URL, route+q, api.ProtocolVersion)
-			if code != http.StatusOK {
-				t.Fatalf("GET %s%s = %d (%s), want 200", route, q, code, string(body))
-			}
+			testassert.Eq(t, code, http.StatusOK, "GET %s%s = %d (%s), want 200", route, q, code, string(body))
+
 			var page api.EventHistoryPage
-			if err := json.Unmarshal(body, &page); err != nil {
-				t.Fatal(err)
-			}
-			if len(page.Events) == 0 {
-				t.Fatalf("GET %s%s returned empty history (nanosecond wrap-around): %s", route, q, string(body))
-			}
+			testassert.NoErr(t, json.Unmarshal(body, &page))
+			testassert.NotEq(t, len(page.Events), 0, "GET %s%s returned empty history (nanosecond wrap-around): %s", route, q, string(body))
 		}
-		for _, q := range []string{
-			"?since=9999-12-31T00:00:00Z",
-			"?until=0001-01-01T00:00:00Z",
-		} {
+		for _, q := range []string{"?since=9999-12-31T00:00:00Z", "?until=0001-01-01T00:00:00Z"} {
 			code, body := doEventHTTP(t, h.URL, route+q, api.ProtocolVersion)
-			if code != http.StatusOK {
-				t.Fatalf("GET %s%s = %d (%s), want 200", route, q, code, string(body))
-			}
+			testassert.Eq(t, code, http.StatusOK, "GET %s%s = %d (%s), want 200", route, q, code, string(body))
+
 			var page api.EventHistoryPage
-			if err := json.Unmarshal(body, &page); err != nil {
-				t.Fatal(err)
-			}
-			if len(page.Events) != 0 {
-				t.Fatalf("GET %s%s = %d events, want 0", route, q, len(page.Events))
-			}
+			testassert.NoErr(t, json.Unmarshal(body, &page))
+			testassert.Eq(t, len(page.Events), 0, "GET %s%s = %d events, want 0", route, q, len(page.Events))
 		}
 	}
 
-	// Invalid history query parameters return HTTP 400.
 	for _, bad := range []string{
 		"/api/v1/events/history?wait=1",
 		"/api/v1/projects/" + alphaInfo.ID + "/events/history?wait=0",
@@ -570,16 +393,12 @@ func TestEventsHistoryQueriesPaginationFiltersAndNoBoardLock(t *testing.T) {
 		"/api/v1/events/history?limit=1001",
 	} {
 		code, body := doEventHTTP(t, h.URL, bad, api.ProtocolVersion)
-		if code != http.StatusBadRequest {
-			t.Fatalf("GET %s = %d (%s), want 400", bad, code, string(body))
-		}
+		testassert.Eq(t, code, http.StatusBadRequest, "GET %s = %d (%s), want 400", bad, code, string(body))
 	}
 
-	// Concurrency proof: GET /projects/{project}/events/history does NOT acquire p.lockBoard().
 	proj, err := s.project(alphaInfo.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	proj.lockBoard()
 	done := make(chan error, 1)
 	go func() {
@@ -599,9 +418,8 @@ func TestEventsHistoryQueriesPaginationFiltersAndNoBoardLock(t *testing.T) {
 	select {
 	case err := <-done:
 		proj.unlockBoard()
-		if err != nil {
-			t.Fatalf("history query failed while board lock held: %v", err)
-		}
+		testassert.NoErr(t, err, "history query failed while board lock held")
+
 	case <-time.After(time.Second):
 		proj.unlockBoard()
 		t.Fatal("GET /projects/{project}/events/history blocked on p.lockBoard()")

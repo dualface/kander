@@ -18,14 +18,14 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 func onlineImport(t *testing.T, s *Server, url string, req api.ImportRequest) (api.ImportResult, error) {
 	t.Helper()
 	c, err := client.New(url, "host-admin")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	return c.Import(t.Context(), s.adminToken, req)
 }
 
@@ -65,9 +65,8 @@ func waitFor[T any](t *testing.T, ch <-chan T, what string) T {
 func rawRead(t *testing.T, method, url string) int {
 	t.Helper()
 	req, err := http.NewRequestWithContext(t.Context(), method, url, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	req.Header.Set(api.HeaderProtocol, strconv.Itoa(api.ProtocolVersion))
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -79,22 +78,19 @@ func rawRead(t *testing.T, method, url string) int {
 }
 
 func TestOnlineImportKeepsOtherProjectsServing(t *testing.T) {
+	t.Parallel()
 	source := v1Board(t)
-	s, h := openTest(t, t.TempDir(), nil)
+	s, h := openTest(t, FastTempDir(t), nil)
 	defer h.Close()
 	defer s.Close()
 	c, _ := client.New(h.URL, "host-a")
 	demo, err := c.Register(t.Context(), "demo", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := c.Project(demo.ID).NewTask(t.Context(), "", api.NewTask{Type: "feature", Slug: "already-there", Title: "Already there", Language: "en"}); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, testassert.ErrOf(c.Project(demo.ID).NewTask(t.Context(), "", api.NewTask{Type: "feature", Slug: "already-there", Title: "Already there", Language: "en"})))
+
 	other, err := c.Register(t.Context(), "other", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	reached, release := pauseImport(t, s, "copied")
 
 	defer release()
@@ -119,43 +115,33 @@ func TestOnlineImportKeepsOtherProjectsServing(t *testing.T) {
 		}
 		served <- err
 	}()
-	if err := waitFor(t, served, "other project requests"); err != nil {
-		t.Fatalf("other project during import: %v", err)
-	}
+	testassert.NoErr(t, waitFor(t, served, "other project requests"), "other project during import")
+
 	release()
-	if err := waitFor(t, done, "online import"); err != nil {
-		t.Fatal(err)
-	}
-	if result.Tasks != 2 || result.AddedTasks != 2 || result.Existing || result.Source != source || result.Project.Name != "demo" {
-		t.Fatalf("result=%+v", result)
-	}
-	if !s.ready.Load() {
-		t.Fatal("server left the ready state")
-	}
+	testassert.NoErr(t, waitFor(t, done, "online import"))
+	testassert.False(t, result.Tasks != 2 || result.AddedTasks != 2 || result.Existing || result.Source != source || result.Project.Name != "demo", "result=%+v", result)
+	testassert.True(t, s.ready.Load(), "server left the ready state")
+
 	list, err := c.Project(result.Project.ID).List(t.Context(), "")
-	if err != nil || len(list.Tasks) != 3 {
-		t.Fatalf("imported tasks: %+v %v", list.Tasks, err)
-	}
+	testassert.False(t, err != nil || len(list.Tasks) != 3, "imported tasks: %+v %v", list.Tasks, err)
 }
 
 func TestOnlineImportReadsWaitForPublicationAndEventsReset(t *testing.T) {
+	t.Parallel()
 	source := v1Board(t)
-	s, h := openTest(t, t.TempDir(), nil)
+	s, h := openTest(t, FastTempDir(t), nil)
 	defer h.Close()
 	defer s.Close()
 	c, _ := client.New(h.URL, "host-a")
 	info, err := c.Register(t.Context(), "demo", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	p := c.Project(info.ID)
-	if _, err := p.NewTask(t.Context(), "", api.NewTask{Type: "feature", Slug: "original", Title: "Original", Language: "en"}); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(p.NewTask(t.Context(), "", api.NewTask{Type: "feature", Slug: "original", Title: "Original", Language: "en"})))
+
 	before, err := p.List(t.Context(), "")
-	if err != nil || len(before.Tasks) != 1 {
-		t.Fatalf("non-empty project: %+v %v", before, err)
-	}
+	testassert.False(t, err != nil || len(before.Tasks) != 1, "non-empty project: %+v %v", before, err)
+
 	polled := make(chan api.EventPage, 1)
 	go func() {
 		page, _ := p.Events(t.Context(), before.Cursor, 50*time.Second)
@@ -172,9 +158,8 @@ func TestOnlineImportReadsWaitForPublicationAndEventsReset(t *testing.T) {
 	}()
 	waitFor(t, reached, "publication window")
 	project, err := s.project(info.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	read := make(chan api.TaskList, 1)
 	go func() {
 		list, _ := p.List(t.Context(), "")
@@ -195,15 +180,13 @@ func TestOnlineImportReadsWaitForPublicationAndEventsReset(t *testing.T) {
 	}
 	published := time.Now()
 	release()
-	if err := waitFor(t, done, "online import"); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, waitFor(t, done, "online import"))
+
 	if list := waitFor(t, read, "queued read"); len(list.Tasks) != 3 {
 		t.Fatalf("queued read: %+v", list)
 	}
-	if err := project.checkIndex(t.Context()); err != nil {
-		t.Fatalf("index after online import: %v", err)
-	}
+	testassert.NoErr(t, project.checkIndex(t.Context()), "index after online import")
+
 	if status := waitFor(t, head, "queued HEAD"); status != http.StatusOK {
 		t.Fatalf("queued HEAD: %d", status)
 	}
@@ -217,8 +200,9 @@ func TestOnlineImportReadsWaitForPublicationAndEventsReset(t *testing.T) {
 }
 
 func TestOnlineImportFailureRollsBackAndKeepsProjectServing(t *testing.T) {
+	t.Parallel()
 	source := v1Board(t)
-	s, h := openTest(t, t.TempDir(), nil)
+	s, h := openTest(t, FastTempDir(t), nil)
 	defer h.Close()
 	defer s.Close()
 	failed := false
@@ -229,69 +213,58 @@ func TestOnlineImportFailureRollsBackAndKeepsProjectServing(t *testing.T) {
 		}
 		return nil
 	}
-	if _, err := onlineImport(t, s, h.URL, api.ImportRequest{Project: "demo", From: source}); err == nil {
-		t.Fatal("the failure must still be reported")
-	}
+	testassert.Err(t, testassert.ErrOf(onlineImport(t, s, h.URL, api.ImportRequest{Project: "demo", From: source})), "the failure must still be reported")
+
 	again, err := onlineImport(t, s, h.URL, api.ImportRequest{Project: "demo", From: source})
-	if err != nil || again.Existing || again.Tasks != 2 {
-		t.Fatalf("retry after rollback: %+v %v", again, err)
-	}
+	testassert.False(t, err != nil || again.Existing || again.Tasks != 2, "retry after rollback: %+v %v", again, err)
 }
 
 func TestImportRecognizesMultipleSnapshotReceiptsInSQLite(t *testing.T) {
+	t.Parallel()
 	source := v1Board(t)
-	s, err := Open(Options{DataDir: t.TempDir()})
-	if err != nil {
-		t.Fatal(err)
-	}
+	s, err := Open(Options{DataDir: FastTempDir(t)})
+	testassert.NoErr(t, err)
+
 	defer s.Close()
 	first, err := s.Import("demo", "", source)
-	if err != nil {
-		t.Fatal(err)
-	}
-	moved := filepath.Join(t.TempDir(), "kanban")
-	if err := os.CopyFS(moved, os.DirFS(source)); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
+	moved := filepath.Join(FastTempDir(t), "kanban")
+	testassert.NoErr(t, os.CopyFS(moved, os.DirFS(source)))
+
 	v1NewTask(t, moved, "chore", "later", "Later", "en", false)
 	second, err := s.Import("demo", "", moved)
-	if err != nil || second.AddedTasks != 1 || second.Snapshot == first.Snapshot {
-		t.Fatalf("changed snapshot: %+v %v", second, err)
-	}
-	otherPath := filepath.Join(t.TempDir(), "kanban")
-	if err := os.CopyFS(otherPath, os.DirFS(source)); err != nil {
-		t.Fatal(err)
-	}
+	testassert.False(t, err != nil || second.AddedTasks != 1 || second.Snapshot == first.Snapshot, "changed snapshot: %+v %v", second, err)
+
+	otherPath := filepath.Join(FastTempDir(t), "kanban")
+	testassert.NoErr(t, os.CopyFS(otherPath, os.DirFS(source)))
+
 	again, err := s.Import("demo", "", otherPath)
-	if err != nil || !again.Existing || again.Source != otherPath || again.Snapshot != first.Snapshot {
-		t.Fatalf("earlier snapshot elsewhere: %+v %v", again, err)
-	}
+	testassert.False(t, err != nil || !again.Existing || again.Source != otherPath || again.Snapshot != first.Snapshot, "earlier snapshot elsewhere: %+v %v", again, err)
 }
 
 func TestImportAfterAnEmptyBoardImportKeepsTheFullFlow(t *testing.T) {
-	empty := filepath.Join(t.TempDir(), "kanban")
+	t.Parallel()
+	empty := filepath.Join(FastTempDir(t), "kanban")
 	v1InitDir(t, empty)
-	s, err := Open(Options{DataDir: t.TempDir()})
-	if err != nil {
-		t.Fatal(err)
-	}
+	s, err := Open(Options{DataDir: FastTempDir(t)})
+	testassert.NoErr(t, err)
+
 	defer s.Close()
 	if result, err := s.Import("demo", "", empty); err != nil || result.Tasks != 0 {
 		t.Fatalf("empty import: %+v %v", result, err)
 	}
 	source := v1Board(t)
 	result, err := s.Import("demo", "", source)
-	if err != nil || result.Existing || result.Tasks != 2 || result.Source != source {
-		t.Fatalf("second import: %+v %v", result, err)
-	}
+	testassert.False(t, err != nil || result.Existing || result.Tasks != 2 || result.Source != source, "second import: %+v %v", result, err)
 }
 
 func TestImportRouteAuthenticationAndHandshake(t *testing.T) {
+	t.Parallel()
 	var log bytes.Buffer
-	s, err := Open(Options{DataDir: t.TempDir(), Logger: slog.New(slog.NewJSONHandler(&log, nil))})
-	if err != nil {
-		t.Fatal(err)
-	}
+	s, err := Open(Options{DataDir: FastTempDir(t), Logger: slog.New(slog.NewJSONHandler(&log, nil))})
+	testassert.NoErr(t, err)
+
 	defer s.Close()
 	handler := s.Handler()
 	send := func(peer, token, protocol, body string) *httptest.ResponseRecorder {
@@ -306,12 +279,10 @@ func TestImportRouteAuthenticationAndHandshake(t *testing.T) {
 		return out
 	}
 	protocol := strconv.Itoa(api.ProtocolVersion)
-	body := `{"project":"demo","from":"` + filepath.ToSlash(t.TempDir()) + `"}`
+	body := `{"project":"demo","from":"` + filepath.ToSlash(FastTempDir(t)) + `"}`
 	for _, tc := range []struct{ peer, token string }{{"192.0.2.1:4567", s.adminToken}, {"127.0.0.1:4567", ""}, {"127.0.0.1:4567", strings.Repeat("a", 64)}} {
 		out := send(tc.peer, tc.token, protocol, body)
-		if out.Code != http.StatusForbidden || strings.Contains(out.Body.String(), s.adminToken) {
-			t.Fatalf("refusal %s=%d %s", tc.peer, out.Code, out.Body.String())
-		}
+		testassert.False(t, out.Code != http.StatusForbidden || strings.Contains(out.Body.String(), s.adminToken), "refusal %s=%d %s", tc.peer, out.Code, out.Body.String())
 	}
 	if out := send("127.0.0.1:4567", s.adminToken, "", body); out.Code != http.StatusPreconditionFailed || !strings.Contains(out.Body.String(), api.CodeProtocolIncompatible) {
 		t.Fatalf("handshake=%d %s", out.Code, out.Body.String())
@@ -319,38 +290,30 @@ func TestImportRouteAuthenticationAndHandshake(t *testing.T) {
 	if out := send("127.0.0.1:4567", s.adminToken, protocol, `{"project":"demo","from":"kanban"}`); out.Code != http.StatusBadRequest {
 		t.Fatalf("relative source=%d %s", out.Code, out.Body.String())
 	}
-	if strings.Contains(log.String(), s.adminToken) {
-		t.Fatal("token logged")
-	}
-	if _, err := s.projectByName("demo"); err == nil {
-		t.Fatal("a refused import registered a project")
-	}
+	testassert.NotContains(t, log.String(), s.adminToken, "token logged")
+	testassert.Err(t, testassert.ErrOf(s.projectByName("demo")), "a refused import registered a project")
 }
 
 func TestImportCommandUsesTheServingInstance(t *testing.T) {
+	t.Parallel()
 	source := v1Board(t)
-	dir := t.TempDir()
+	dir := FastTempDir(t)
 	s, h := openTest(t, dir, nil)
 	defer h.Close()
 	defer s.Close()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	result, _, err := importBoard(t.Context(), h.URL, dir, api.ImportRequest{Project: "demo", From: source}, importRun{logger: logger})
-	if err != nil || result.Tasks != 2 || result.Source != source {
-		t.Fatalf("online command: %+v %v", result, err)
-	}
-	if _, err := s.projectByName("demo"); err != nil {
-		t.Fatalf("the serving instance did not import: %v", err)
-	}
+	testassert.False(t, err != nil || result.Tasks != 2 || result.Source != source, "online command: %+v %v", result, err)
+	testassert.NoErr(t, testassert.ErrOf(s.projectByName("demo")), "the serving instance did not import")
 }
 
 func TestImportCommandExplainsWhyItCannotImportOnline(t *testing.T) {
 	source := v1Board(t)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	locked := t.TempDir()
+	locked := FastTempDir(t)
 	holder, err := Open(Options{DataDir: locked})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	defer holder.Close()
 
 	closed := httptest.NewServer(http.NotFoundHandler())
@@ -364,15 +327,13 @@ func TestImportCommandExplainsWhyItCannotImportOnline(t *testing.T) {
 		t.Fatalf("non-loopback local control: %v", err)
 	}
 
-	serving, h := openTest(t, t.TempDir(), nil)
+	serving, h := openTest(t, FastTempDir(t), nil)
 	defer h.Close()
 	defer serving.Close()
 	if _, _, err := importBoard(t.Context(), h.URL, locked, api.ImportRequest{Project: "demo", From: source}, importRun{logger: logger}); err == nil || !strings.Contains(err.Error(), locked) || !strings.Contains(err.Error(), serving.data) {
 		t.Fatalf("other data directory: %v", err)
 	}
-	if _, err := serving.projectByName("demo"); err == nil {
-		t.Fatal("a mismatched server imported")
-	}
+	testassert.Err(t, testassert.ErrOf(serving.projectByName("demo")), "a mismatched server imported")
 
 	old := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v1/server" {
@@ -396,26 +357,23 @@ func useImportTarget(t *testing.T, url string) {
 
 func TestImportSourceLocation(t *testing.T) {
 	t.Setenv(board.EnvBoardDir, "")
-	repo := t.TempDir()
+	repo := FastTempDir(t)
 	if out, err := exec.Command("git", "-C", repo, "init", "-q").CombinedOutput(); err != nil {
 		t.Skipf("git unavailable: %v %s", err, out)
 	}
 	kanban := filepath.Join(repo, "kanban")
 	v1InitDir(t, kanban)
 	sub := filepath.Join(repo, "nested", "dir")
-	if err := os.MkdirAll(sub, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.MkdirAll(sub, 0o700))
+
 	want, err := filepath.EvalSymlinks(kanban)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	for _, cwd := range []string{repo, sub} {
 		t.Chdir(cwd)
 		got, err := importSource("")
-		if err != nil {
-			t.Fatalf("%s: %v", cwd, err)
-		}
+		testassert.NoErr(t, err, "%s: %v", cwd, err)
+
 		if resolved, _ := filepath.EvalSymlinks(got); resolved != want {
 			t.Fatalf("%s: located %s, want %s", cwd, got, want)
 		}
@@ -425,34 +383,34 @@ func TestImportSourceLocation(t *testing.T) {
 		t.Fatalf("relative --from: %s %v", got, err)
 	}
 
-	explicit := filepath.Join(t.TempDir(), "kanban")
+	explicit := filepath.Join(FastTempDir(t), "kanban")
 	v1InitDir(t, explicit)
 	t.Setenv(board.EnvBoardDir, explicit)
 	if got, err := importSource(""); err != nil || got != explicit {
 		t.Fatalf("KANBAN_DIR: %s %v", got, err)
 	}
-	missing := filepath.Join(t.TempDir(), "missing")
+	missing := filepath.Join(FastTempDir(t), "missing")
 	t.Setenv(board.EnvBoardDir, missing)
 	if _, err := importSource(""); err == nil || !strings.Contains(err.Error(), missing) || !strings.Contains(err.Error(), "--from") {
 		t.Fatalf("missing KANBAN_DIR: %v", err)
 	}
 
 	t.Setenv(board.EnvBoardDir, "")
-	t.Chdir(t.TempDir())
+	t.Chdir(FastTempDir(t))
 	if _, err := importSource(""); err == nil || !strings.Contains(err.Error(), "--from") {
 		t.Fatalf("no board anywhere: %v", err)
 	}
 }
 
 func TestDocumentReplayDuringOnlineImport(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"success", "shutdown"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()
 			closing := mode == "shutdown"
-			s, err := Open(Options{DataDir: t.TempDir(), Logger: quietIndexLogger()})
-			if err != nil {
-				t.Fatal(err)
-			}
+			s, err := Open(Options{DataDir: FastTempDir(t), Logger: quietIndexLogger()})
+			testassert.NoErr(t, err)
+
 			defer s.Close()
 			contended := make(chan struct{}, 1)
 			publishing := make(chan struct{})
@@ -466,25 +424,20 @@ func TestDocumentReplayDuringOnlineImport(t *testing.T) {
 			h := httptest.NewServer(s.Handler())
 			defer h.Close()
 			c, err := client.New(h.URL, "host-a")
-			if err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, err)
+
 			c.Retries = 0
 			info, err := c.Register(ctx, "demo", "")
-			if err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, err)
+
 			p := c.Project(info.ID)
 			task, err := p.NewTask(ctx, "", api.NewTask{Type: "feature", Slug: "receipt", Title: "Receipt", Language: "en"})
-			if err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, err)
+
 			doc := api.Document{Path: "spec.md", Text: task.Text, ExpectedRevision: task.Revision}
 			put := func() (api.Task, error) { return p.PutDocument(ctx, "original", task.TaskID, doc, nil) }
 			first, err := put()
-			if err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, err)
 
 			source := v1Board(t)
 			paused, release := pauseImport(t, s, "prepared")
@@ -528,8 +481,8 @@ func TestDocumentReplayDuringOnlineImport(t *testing.T) {
 			got := waitFor(t, done, "queued PUT")
 			if closing {
 				requireImportUnavailable(t, got.err)
-			} else if got.err != nil || got.task.Revision != first.Revision || got.task.Text != first.Text {
-				t.Fatalf("want original revision %d, got %d, err=%v", first.Revision, got.task.Revision, got.err)
+			} else {
+				testassert.False(t, got.err != nil || got.task.Revision != first.Revision || got.task.Text != first.Text, "want original revision %d, got %d, err=%v", first.Revision, got.task.Revision, got.err)
 			}
 		})
 	}
@@ -538,7 +491,5 @@ func TestDocumentReplayDuringOnlineImport(t *testing.T) {
 func requireImportUnavailable(t *testing.T, err error) {
 	t.Helper()
 	var failure *api.Error
-	if !errors.As(err, &failure) || failure.Code != api.CodeNotReady || failure.Status != http.StatusServiceUnavailable {
-		t.Fatalf("want 503 not_ready, got %v", err)
-	}
+	testassert.False(t, !errors.As(err, &failure) || failure.Code != api.CodeNotReady || failure.Status != http.StatusServiceUnavailable, "want 503 not_ready, got %v", err)
 }

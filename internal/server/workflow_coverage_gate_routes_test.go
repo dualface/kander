@@ -2,6 +2,7 @@ package server_test
 
 import (
 	"fmt"
+	"github.com/dualface/kander/v2/internal/testassert"
 	"go/ast"
 	"go/format"
 	"go/parser"
@@ -182,13 +183,11 @@ func checkHTTPModes(t *testing.T, doc string) {
 				}
 				return true
 			})
-			if !delegated {
-				t.Error("reviewWriteChecked does not reach its locked continuation")
-			}
+			testassert.CheckTrue(t, delegated, "reviewWriteChecked does not reach its locked continuation")
+
 			locked, err := workflowBody(file, "reviewWriteCheckedLocked")
-			if err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, err)
+
 			root = &ast.BlockStmt{List: []ast.Stmt{root.(*ast.BlockStmt), locked.(*ast.BlockStmt)}}
 		}
 		if err := checkWorkflowSite(site, root, workflowEffectPaths[site.file+" "+site.target]); err != nil {
@@ -205,14 +204,14 @@ func checkHTTPModes(t *testing.T, doc string) {
 	}
 	assertKeySetsEqual(t, "HTTP business modes", slices.Sorted(maps.Keys(httpKeys)), extractDocSubTableKeys(t, doc, "\n| HTTP mode |"))
 	actions, err := collaborationActions(files["requests.go"])
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	assertKeySetsEqual(t, "Collaboration handlers", actions, slices.Sorted(maps.Keys(collab)))
 	assertKeySetsEqual(t, "Collaboration actions", actions, extractDocSubTableKeys(t, doc, "\n| Collaboration action |"))
 }
 
 func TestWorkflowModeDrift(t *testing.T) {
+	t.Parallel()
 	site := workflowSite{file: "fixture.go", target: "routeHandler", modes: map[string][]string{"accept": {"req.Accept", "call p.accept", "else", "call p.deferRequest"}}}
 	for _, tc := range []struct {
 		name, body string
@@ -230,13 +229,11 @@ func TestWorkflowModeDrift(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, err := parser.ParseFile(token.NewFileSet(), site.file, "package fixture; func routeHandler(){"+tc.body+"}", 0)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, err)
+
 			root, err := workflowBody(f, site.target)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, err)
+
 			want := []string{"call p.accept @ if req.Accept / p.accept()", "call p.deferRequest @ else req.Accept / p.deferRequest()"}
 			if err := checkWorkflowSite(site, root, want); (err == nil) != tc.valid {
 				t.Fatalf("want valid=%t, got %v", tc.valid, err)
@@ -284,9 +281,8 @@ func checkGCEntrypoints(t *testing.T) {
 	} {
 		_, f := parseASTFile(t, check.file)
 		root, err := workflowBody(f, check.fn)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		count := 0
 		countCalls := func(n ast.Node) bool {
 			if call, ok := n.(*ast.CallExpr); ok && workflowExpr(call) == check.call {
@@ -305,9 +301,7 @@ func checkGCEntrypoints(t *testing.T) {
 		} else {
 			ast.Inspect(root, countCalls)
 		}
-		if count != 1 {
-			t.Errorf("%s %s: found %d calls to %s", check.file, check.fn, count, check.call)
-		}
+		testassert.CheckEq(t, count, 1, "%s %s: found %d calls to %s", check.file, check.fn, count, check.call)
 	}
 	checkGCCompactionDispatch(t)
 }
@@ -316,13 +310,11 @@ func checkGCCompactionDispatch(t *testing.T) {
 	t.Helper()
 	_, gcFile := parseASTFile(t, "gc.go")
 	bodyNode, err := workflowBody(gcFile, "compactStore")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	body, ok := bodyNode.(*ast.BlockStmt)
-	if !ok {
-		t.Fatalf("gc.go compactStore: expected block body, got %T", bodyNode)
-	}
+	testassert.True(t, ok, "gc.go compactStore: expected block body, got %T", bodyNode)
+
 	var writeBranchCalls, writeBranchDryCalls, dryBranchCalls, dryBranchWriteCalls int
 	var foundTxIf, writeBranchReturns bool
 	countIn := func(n ast.Node, target string) int {
@@ -353,15 +345,11 @@ func checkGCCompactionDispatch(t *testing.T) {
 		dryBranchCalls += countIn(stmt, "r.DryRunCompactReviewRuns(compOpts)")
 		dryBranchWriteCalls += countIn(stmt, "tx.CompactReviewRuns(compOpts)")
 	}
-	if !foundTxIf || !writeBranchReturns || writeBranchCalls != 1 || writeBranchDryCalls != 0 || dryBranchCalls != 1 || dryBranchWriteCalls != 0 {
-		t.Errorf("gc.go compactStore branch dispatch drift: txIf=%v returns=%v write=(%d,%d) dry=(%d,%d)",
-			foundTxIf, writeBranchReturns, writeBranchCalls, writeBranchDryCalls, dryBranchCalls, dryBranchWriteCalls)
-	}
+	testassert.CheckFalse(t, !foundTxIf || !writeBranchReturns || writeBranchCalls != 1 || writeBranchDryCalls != 0 || dryBranchCalls != 1 || dryBranchWriteCalls != 0, "gc.go compactStore branch dispatch drift: txIf=%v returns=%v write=(%d,%d) dry=(%d,%d)", foundTxIf, writeBranchReturns, writeBranchCalls, writeBranchDryCalls, dryBranchCalls, dryBranchWriteCalls)
+
 	_, compFile := parseASTFile(t, filepath.Join("..", "board", "sqlite_compaction.go"))
 	for _, decl := range []string{"Tx.CompactReviewRuns", "ReadTx.DryRunCompactReviewRuns"} {
-		if !hasFuncDecl(compFile, decl) {
-			t.Errorf("board/sqlite_compaction.go missing expected compaction method %s", decl)
-		}
+		testassert.CheckTrue(t, hasFuncDecl(compFile, decl), "board/sqlite_compaction.go missing expected compaction method %s", decl)
 	}
 }
 
@@ -404,32 +392,27 @@ func collaborationActions(file *ast.File) ([]string, error) {
 }
 
 func TestWorkflowCollaborationDrift(t *testing.T) {
+	t.Parallel()
 	_, f := parseASTFile(t, "requests.go")
-	if _, err := collaborationActions(f); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(collaborationActions(f)))
+
 	added, err := parser.ParseFile(token.NewFileSet(), "new.go", "package server;func extra(){ k.step(newAction) }", 0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	f.Decls = append(f.Decls, added.Decls...)
-	if _, err := collaborationActions(f); err == nil {
-		t.Fatal("unregistered kernel action was accepted")
-	}
+	testassert.Err(t, testassert.ErrOf(collaborationActions(f)), "unregistered kernel action was accepted")
+
 	f.Decls = slices.DeleteFunc(f.Decls, func(d ast.Decl) bool {
 		fn, ok := d.(*ast.FuncDecl)
 		return ok && (fn.Name.Name == "extra" || fn.Name.Name == "answerRequest")
 	})
-	if _, err := collaborationActions(f); err == nil {
-		t.Fatal("deleted answer dispatch was accepted")
-	}
+	testassert.Err(t, testassert.ErrOf(collaborationActions(f)), "deleted answer dispatch was accepted")
 }
 
 func TestWorkflowSwitchEffectDrift(t *testing.T) {
-	site := workflowSite{file: "fixture.go", target: "handler", modes: map[string][]string{
-		"accept": {"switch mode", "case 1", "call p.accept"},
-		"defer":  {"case 2", "call p.deferRequest"},
-	}}
+	t.Parallel()
+	site := workflowSite{file: "fixture.go", target: "handler", modes: map[string][]string{"accept": {"switch mode", "case 1", "call p.accept"}, "defer": {"case 2", "call p.deferRequest"}}}
+
 	want := []string{"call p.accept @ switch mode / case 1 / return p.accept(req)", "call p.deferRequest @ switch mode / case 2 / return p.deferRequest(req)"}
 	for _, tc := range []struct {
 		name, first, second string
@@ -442,13 +425,11 @@ func TestWorkflowSwitchEffectDrift(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, err := parser.ParseFile(token.NewFileSet(), site.file, "package fixture;func handler()error{switch mode{case 1:"+tc.first+";case 2:"+tc.second+"};return nil}", 0)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, err)
+
 			root, err := workflowBody(f, site.target)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, err)
+
 			if err := checkWorkflowSite(site, root, want); (err == nil) != tc.valid {
 				t.Fatalf("want valid=%t, got %v", tc.valid, err)
 			}

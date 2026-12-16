@@ -13,6 +13,7 @@ import (
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/server/eventstore"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 var independentStates = []string{"backlog", "todo", "working", "review", "done", "archived", "trash"}
@@ -84,7 +85,7 @@ func independentScanTasks(t *testing.T, p *project, opts api.TaskListOptions, no
 	for i, s := range independentStates {
 		stateRankMap[s] = i
 	}
-	if err := p.readTx(t.Context(), func(r *board.ReadTx) error {
+	testassert.NoErr(t, p.readTx(t.Context(), func(r *board.ReadTx) error {
 		view, err := r.BoardView()
 		if err != nil {
 			return err
@@ -115,30 +116,7 @@ func independentScanTasks(t *testing.T, p *project, opts api.TaskListOptions, no
 			if err != nil {
 				t.Fatalf("independent GetTaskRow (%s): %v", taskID, err)
 			}
-			summary := api.TaskSummary{
-				TaskID:       taskID,
-				Revision:     taskRow.Revision,
-				Title:        title,
-				State:        entry.State,
-				Kind:         kind,
-				Difficulty:   fields["DIFFICULTY"],
-				Risk:         fields["RISK"],
-				Scale:        fields["SCALE"],
-				Type:         taskType,
-				Session:      fields["SESSION"],
-				Window:       fields["WINDOW"],
-				TaskGroup:    fields["TASK_GROUP"],
-				Owner:        fields["OWNER"],
-				Submitter:    fields["SUBMITTER"],
-				Request:      strings.EqualFold(fields["TYPE"], "request"),
-				Assignee:     fields["ASSIGNEE"],
-				DecisionMode: mode,
-				CreatedAt:    fields["CREATED_AT"],
-				StartedAt:    fields["STARTED_AT"],
-				CompletedAt:  fields["FINISHED_AT"],
-				Time:         independentDisplayTime(entry.State, fields),
-				Result:       fields["RESULT"],
-			}
+			summary := api.TaskSummary{TaskID: taskID, Revision: taskRow.Revision, Title: title, State: entry.State, Kind: kind, Difficulty: fields["DIFFICULTY"], Risk: fields["RISK"], Scale: fields["SCALE"], Type: taskType, Session: fields["SESSION"], Window: fields["WINDOW"], TaskGroup: fields["TASK_GROUP"], Owner: fields["OWNER"], Submitter: fields["SUBMITTER"], Request: strings.EqualFold(fields["TYPE"], "request"), Assignee: fields["ASSIGNEE"], DecisionMode: mode, CreatedAt: fields["CREATED_AT"], StartedAt: fields["STARTED_AT"], CompletedAt: fields["FINISHED_AT"], Time: independentDisplayTime(entry.State, fields), Result: fields["RESULT"]}
 			if rec, hasClaim, err := p.readClaimTx(r, taskID); err != nil {
 				return err
 			} else if hasClaim {
@@ -146,17 +124,7 @@ func independentScanTasks(t *testing.T, p *project, opts api.TaskListOptions, no
 				if status == api.ClaimActive && !now.Before(rec.ExpiresAt) {
 					status = api.ClaimLapsed
 				}
-				summary.Claim = &api.ClaimView{
-					Observation:    rec.Observation,
-					ClientID:       rec.ClientID,
-					ExecutionID:    rec.ExecutionID,
-					Owner:          rec.Owner,
-					Generation:     rec.Generation,
-					Status:         status,
-					ExpiresAt:      rec.ExpiresAt,
-					RenewedAt:      rec.RenewedAt,
-					BranchSnapshot: rec.BranchSnapshot,
-				}
+				summary.Claim = &api.ClaimView{Observation: rec.Observation, ClientID: rec.ClientID, ExecutionID: rec.ExecutionID, Owner: rec.Owner, Generation: rec.Generation, Status: status, ExpiresAt: rec.ExpiresAt, RenewedAt: rec.RenewedAt, BranchSnapshot: rec.BranchSnapshot}
 			}
 			if opts.State != "" && summary.State != opts.State {
 				continue
@@ -179,9 +147,7 @@ func independentScanTasks(t *testing.T, p *project, opts api.TaskListOptions, no
 			rows = append(rows, row{stateRank: rank, summary: summary})
 		}
 		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 
 	slices.SortFunc(rows, func(a, b row) int {
 		if c := cmp.Compare(a.stateRank, b.stateRank); c != 0 {
@@ -202,36 +168,30 @@ func independentScanTasks(t *testing.T, p *project, opts api.TaskListOptions, no
 func assertListMatchesFileScan(t *testing.T, label string, projClient *client.Project, proj *project, opts api.TaskListOptions, now time.Time) api.TaskList {
 	t.Helper()
 	got, err := projClient.ListWithOptions(t.Context(), opts)
-	if err != nil {
-		t.Fatalf("%s: ListWithOptions(%+v): %v", label, opts, err)
-	}
+	testassert.NoErr(t, err, "%s: ListWithOptions(%+v): %v", label, opts, err)
+
 	want := independentScanTasks(t, proj, opts, now)
-	if !reflect.DeepEqual(got.Tasks, want) {
-		t.Fatalf("%s: SQLite list != independent disk scan for %+v:\n got (%d): %+v\nwant (%d): %+v",
-			label, opts, len(got.Tasks), got.Tasks, len(want), want)
-	}
+	testassert.DeepEq(t, got.Tasks, want, "%s: SQLite list != independent disk scan for %+v:\n got (%d): %+v\nwant (%d): %+v", label, opts, len(got.Tasks), got.Tasks, len(want), want)
+
 	return got
 }
 
 func TestTaskIndexRefinementFiltersSearchPaginationAndClock(t *testing.T) {
+	t.Parallel()
 	var clock indexTestClock
 	clock.seconds.Store(time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC).Unix())
 
-	s, h := openTest(t, t.TempDir(), clock.now)
+	s, h := openTest(t, FastTempDir(t), clock.now)
 	t.Cleanup(func() { h.Close(); _ = s.Close() })
 	c, err := client.New(h.URL, "host-refine")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	info, err := c.Register(t.Context(), "demo-idx", "git@example.invalid:demo-idx.git")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	pc := c.Project(info.ID)
 	proj, err := s.project(info.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 
 	type seedSpec struct {
 		slug      string
@@ -260,33 +220,20 @@ func TestTaskIndexRefinementFiltersSearchPaginationAndClock(t *testing.T) {
 	for i, sp := range seeds {
 
 		clock.seconds.Add(5)
-		task, err := pc.NewTask(t.Context(), "", api.NewTask{
-			Type:      "chore",
-			Slug:      sp.slug,
-			Title:     sp.title,
-			Submitter: sp.submitter,
-		})
-		if err != nil {
-			t.Fatalf("seed[%d] NewTask: %v", i, err)
-		}
+		task, err := pc.NewTask(t.Context(), "", api.NewTask{Type: "chore", Slug: sp.slug, Title: sp.title, Submitter: sp.submitter})
+		testassert.NoErr(t, err, "seed[%d] NewTask: %v", i, err)
+
 		text := strings.ReplaceAll(task.Text, "<FILL_IN>", "filled")
 		text = strings.Replace(text, "- SIZE: small\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: small\n- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n", 1)
 		text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: PASS\n\nCARD_REVIEW: PASS\n", 1)
 		if sp.group != "" {
-			if !strings.Contains(text, "- TASK_GROUP:\n") {
-				t.Fatalf("seed[%d] spec.md missing empty TASK_GROUP header line:\n%s", i, text)
-			}
+			testassert.Contains(t, text, "- TASK_GROUP:\n", "seed[%d] spec.md missing empty TASK_GROUP header line:\n%s", i, text)
+
 			text = strings.Replace(text, "- TASK_GROUP:\n", "- TASK_GROUP: "+sp.group+"\n", 1)
 		}
 		if text != task.Text {
-			task, err = pc.PutDocument(t.Context(), "", task.TaskID, api.Document{
-				Path:             "spec.md",
-				Text:             text,
-				ExpectedRevision: task.Revision,
-			}, nil)
-			if err != nil {
-				t.Fatalf("seed[%d] update spec.md: %v", i, err)
-			}
+			task, err = pc.PutDocument(t.Context(), "", task.TaskID, api.Document{Path: "spec.md", Text: text, ExpectedRevision: task.Revision}, nil)
+			testassert.NoErr(t, err, "seed[%d] update spec.md: %v", i, err)
 		}
 		if sp.group != "" {
 			if _, gotFields := parseSpecMarkdown(task.Text); gotFields["TASK_GROUP"] != sp.group {
@@ -295,42 +242,28 @@ func TestTaskIndexRefinementFiltersSearchPaginationAndClock(t *testing.T) {
 		}
 		if sp.assignee != "" {
 			task, err = pc.Assign(t.Context(), "", task.TaskID, api.Assign{Assignee: sp.assignee, ExpectedRevision: &task.Revision})
-			if err != nil {
-				t.Fatalf("seed[%d] Assign: %v", i, err)
-			}
+			testassert.NoErr(t, err, "seed[%d] Assign: %v", i, err)
 		}
 		if sp.mode == api.DecisionModeAssignee {
 			res, err := pc.SetDecisionMode(t.Context(), "", task.TaskID, api.SetDecisionMode{Mode: api.DecisionModeAssignee})
-			if err != nil {
-				t.Fatalf("seed[%d] SetDecisionMode: %v", i, err)
-			}
+			testassert.NoErr(t, err, "seed[%d] SetDecisionMode: %v", i, err)
+
 			task.Revision = res.Revision
 		}
 		if sp.toTodo {
 			task, err = pc.Move(t.Context(), "", task.TaskID, api.Move{State: "todo"}, nil)
-			if err != nil {
-				t.Fatalf("seed[%d] move todo: %v", i, err)
-			}
+			testassert.NoErr(t, err, "seed[%d] move todo: %v", i, err)
 		}
 		if sp.claim {
-			grant, err := pc.Claim(t.Context(), "", task.TaskID, api.ClaimRequest{
-				BranchMode:  "main-develop",
-				ClientID:    "host-refine",
-				ExecutionID: "exec-idx-1",
-				Owner:       "codex",
-			})
-			if err != nil {
-				t.Fatalf("seed[%d] Claim: %v", i, err)
-			}
+			grant, err := pc.Claim(t.Context(), "", task.TaskID, api.ClaimRequest{BranchMode: "main-develop", ClientID: "host-refine", ExecutionID: "exec-idx-1", Owner: "codex"})
+			testassert.NoErr(t, err, "seed[%d] Claim: %v", i, err)
+
 			claimedID = task.TaskID
 			claimedExp = grant.Claim.ExpiresAt
 		}
 		createdIDs = append(createdIDs, task.TaskID)
 	}
-
-	if err := proj.checkIndex(t.Context()); err != nil {
-		t.Fatalf("initial checkIndex: %v", err)
-	}
+	testassert.NoErr(t, proj.checkIndex(t.Context()), "initial checkIndex")
 
 	filterCases := []struct {
 		name    string
@@ -355,9 +288,7 @@ func TestTaskIndexRefinementFiltersSearchPaginationAndClock(t *testing.T) {
 	}
 	for _, tc := range filterCases {
 		got := assertListMatchesFileScan(t, tc.name, pc, proj, tc.opts, clock.now())
-		if len(got.Tasks) != tc.wantLen || len(got.Tasks) == 0 {
-			t.Fatalf("%s: got %d tasks, want exact non-zero count %d: %+v", tc.name, len(got.Tasks), tc.wantLen, got.Tasks)
-		}
+		testassert.False(t, len(got.Tasks) != tc.wantLen || len(got.Tasks) == 0, "%s: got %d tasks, want exact non-zero count %d: %+v", tc.name, len(got.Tasks), tc.wantLen, got.Tasks)
 	}
 
 	likeCases := []struct {
@@ -373,9 +304,7 @@ func TestTaskIndexRefinementFiltersSearchPaginationAndClock(t *testing.T) {
 	}
 	for _, lc := range likeCases {
 		res := assertListMatchesFileScan(t, "search="+lc.query, pc, proj, api.TaskListOptions{Search: lc.query}, clock.now())
-		if len(res.Tasks) != lc.wantLen {
-			t.Fatalf("search %q returned %d tasks, want %d: %+v", lc.query, len(res.Tasks), lc.wantLen, res.Tasks)
-		}
+		testassert.Eq(t, len(res.Tasks), lc.wantLen, "search %q returned %d tasks, want %d: %+v", lc.query, len(res.Tasks), lc.wantLen, res.Tasks)
 	}
 
 	ftsCases := []struct {
@@ -392,9 +321,7 @@ func TestTaskIndexRefinementFiltersSearchPaginationAndClock(t *testing.T) {
 	}
 	for _, fc := range ftsCases {
 		res := assertListMatchesFileScan(t, "fts="+fc.query, pc, proj, api.TaskListOptions{Search: fc.query}, clock.now())
-		if len(res.Tasks) != fc.wantLen {
-			t.Fatalf("FTS search %q returned %d tasks, want %d: %+v", fc.query, len(res.Tasks), fc.wantLen, res.Tasks)
-		}
+		testassert.Eq(t, len(res.Tasks), fc.wantLen, "FTS search %q returned %d tasks, want %d: %+v", fc.query, len(res.Tasks), fc.wantLen, res.Tasks)
 	}
 
 	var paged []api.TaskSummary
@@ -402,12 +329,9 @@ func TestTaskIndexRefinementFiltersSearchPaginationAndClock(t *testing.T) {
 	cursor := ""
 	for page := 0; ; page++ {
 		res, err := pc.ListWithOptions(t.Context(), api.TaskListOptions{Limit: 2, Cursor: cursor})
-		if err != nil {
-			t.Fatalf("page %d: %v", page, err)
-		}
-		if len(res.Tasks) > 2 {
-			t.Fatalf("page %d exceeded limit 2: got %d", page, len(res.Tasks))
-		}
+		testassert.NoErr(t, err, "page %d: %v", page, err)
+		testassert.False(t, len(res.Tasks) > 2, "page %d exceeded limit 2: got %d", page, len(res.Tasks))
+
 		paged = append(paged, res.Tasks...)
 		if page == 0 {
 			firstCursor = res.NextCursor
@@ -416,17 +340,11 @@ func TestTaskIndexRefinementFiltersSearchPaginationAndClock(t *testing.T) {
 			break
 		}
 		cursor = res.NextCursor
-		if page > 10 {
-			t.Fatal("pagination did not terminate")
-		}
+		testassert.False(t, page > 10, "pagination did not terminate")
 	}
 	wantAll := independentScanTasks(t, proj, api.TaskListOptions{}, clock.now())
-	if !reflect.DeepEqual(paged, wantAll) {
-		t.Fatalf("concatenated paged list != independent disk scan:\n got: %+v\nwant: %+v", paged, wantAll)
-	}
-	if firstCursor == "" {
-		t.Fatal("expected non-empty first page cursor for 7 tasks with limit=2")
-	}
+	testassert.DeepEq(t, paged, wantAll, "concatenated paged list != independent disk scan:\n got: %+v\nwant: %+v", paged, wantAll)
+	testassert.NotEq(t, firstCursor, "", "expected non-empty first page cursor for 7 tasks with limit=2")
 
 	for name, wrongOpts := range map[string]api.TaskListOptions{
 		"different state":   {State: "todo", Limit: 2, Cursor: firstCursor},
@@ -435,9 +353,9 @@ func TestTaskIndexRefinementFiltersSearchPaginationAndClock(t *testing.T) {
 		"different mode":    {DecisionMode: api.DecisionModeAssignee, Limit: 2, Cursor: firstCursor},
 		"different creator": {Submitter: "alice", Limit: 2, Cursor: firstCursor},
 	} {
-		if _, err := pc.ListWithOptions(t.Context(), wrongOpts); !api.IsCode(err, api.CodeInvalidRequest) {
-			t.Fatalf("cross-scope cursor (%s) must return %s, got: %v", name, api.CodeInvalidRequest, err)
-		}
+		t.Run(name, func(t *testing.T) {
+			expectCode(t, testassert.ErrOf(pc.ListWithOptions(t.Context(), wrongOpts)), api.CodeInvalidRequest)
+		})
 	}
 
 	byID := make(map[string]api.TaskSummary, len(wantAll))
@@ -447,85 +365,57 @@ func TestTaskIndexRefinementFiltersSearchPaginationAndClock(t *testing.T) {
 	for _, id := range createdIDs {
 		meta := byID[id]
 		acc, err := s.TaskAccess(t.Context(), info.ID, id)
-		if err != nil {
-			t.Fatalf("TaskAccess(%s): %v", id, err)
-		}
-		wantAcc := api.TaskAccess{
-			Submitter:    meta.Submitter,
-			Request:      meta.Request,
-			Assignee:     meta.Assignee,
-			DecisionMode: meta.DecisionMode,
-			State:        meta.State,
-			Revision:     meta.Revision,
-		}
-		if acc != wantAcc {
-			t.Fatalf("TaskAccess(%s) = %+v, want %+v", id, acc, wantAcc)
-		}
+		testassert.NoErr(t, err, "TaskAccess(%s): %v", id, err)
+
+		wantAcc := api.TaskAccess{Submitter: meta.Submitter, Request: meta.Request, Assignee: meta.Assignee, DecisionMode: meta.DecisionMode, State: meta.State, Revision: meta.Revision}
+		testassert.Eq(t, acc, wantAcc, "TaskAccess(%s) = %+v, want %+v", id, acc, wantAcc)
 	}
 
 	beforeExpiry := assertListMatchesFileScan(t, "before expiry", pc, proj, api.TaskListOptions{State: "working"}, clock.now())
-	if len(beforeExpiry.Tasks) != 1 || beforeExpiry.Tasks[0].TaskID != claimedID || beforeExpiry.Tasks[0].Claim == nil || beforeExpiry.Tasks[0].Claim.Status != api.ClaimActive {
-		t.Fatalf("expected active claim before expiry: %+v", beforeExpiry.Tasks)
-	}
+	testassert.False(t, len(beforeExpiry.Tasks) != 1 || beforeExpiry.Tasks[0].TaskID != claimedID || beforeExpiry.Tasks[0].Claim == nil || beforeExpiry.Tasks[0].Claim.Status != api.ClaimActive, "expected active claim before expiry: %+v", beforeExpiry.Tasks)
+
 	clock.seconds.Store(claimedExp.Unix())
 	afterExpiry := assertListMatchesFileScan(t, "at expiry", pc, proj, api.TaskListOptions{State: "working"}, clock.now())
-	if len(afterExpiry.Tasks) != 1 || afterExpiry.Tasks[0].Claim == nil || afterExpiry.Tasks[0].Claim.Status != api.ClaimLapsed {
-		t.Fatalf("expected lapsed claim at ExpiresAt: %+v", afterExpiry.Tasks)
-	}
+	testassert.False(t, len(afterExpiry.Tasks) != 1 || afterExpiry.Tasks[0].Claim == nil || afterExpiry.Tasks[0].Claim.Status != api.ClaimLapsed, "expected lapsed claim at ExpiresAt: %+v", afterExpiry.Tasks)
 }
 
 func TestWorkflowReadWriteEventRetentionOverflowAndSubscribe(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	var clock indexTestClock
 	clock.seconds.Store(time.Date(2026, 12, 11, 14, 0, 0, 0, time.UTC).Unix())
 
-	s, h := openTest(t, t.TempDir(), clock.now)
+	s, h := openTest(t, FastTempDir(t), clock.now)
 	t.Cleanup(func() { h.Close(); _ = s.Close() })
 	c, err := client.New(h.URL, "host-ev-ring")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	info, err := c.Register(ctx, "demo-ev-ring", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	pc := c.Project(info.ID)
 
 	page0, err := pc.Events(ctx, "", 0)
-	if err != nil || !strings.Contains(page0.Cursor, ":") {
-		t.Fatalf("initial GET /events cursor: %+v %v", page0, err)
-	}
+	testassert.False(t, err != nil || !strings.Contains(page0.Cursor, ":"), "initial GET /events cursor: %+v %v", page0, err)
+
 	validBeforeOverflow := page0.Cursor
 	initialEpoch, _, _ := strings.Cut(validBeforeOverflow, ":")
 
 	const total = 40
 	var nearTipCursor string
 	for i := 1; i <= total; i++ {
-		if _, err := s.events.appendBatch(ctx, []eventstore.Record{{
-			OutboxID: fmt.Sprintf("ring-policy-%d", i),
-			Event: api.Event{
-				Kind:      api.EventProjectPolicyChanged,
-				Type:      api.EventTypeProjectPolicyUpdated,
-				ProjectID: info.ID,
-				Revision:  uint64(i),
-				At:        clock.now(),
-			},
-		}}); err != nil {
+		if _, err := s.events.appendBatch(ctx, []eventstore.Record{{OutboxID: fmt.Sprintf("ring-policy-%d", i), Event: api.Event{Kind: api.EventProjectPolicyChanged, Type: api.EventTypeProjectPolicyUpdated, ProjectID: info.ID, Revision: uint64(i), At: clock.now()}}}); err != nil {
 			t.Fatalf("append event %d: %v", i, err)
 		}
 		if i == total-5 {
 			nearTipCursor = mustHeadCursor(t, s.events)
 		}
 	}
-	if _, err := s.events.store.Prune(ctx, eventstore.PruneRequest{MaxRows: 10}); err != nil {
-		t.Fatalf("prune events: %v", err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(s.events.store.Prune(ctx, eventstore.PruneRequest{MaxRows: 10})), "prune events")
 
 	tipCursor := mustHeadCursor(t, s.events)
 	tipEpoch, _, _ := strings.Cut(tipCursor, ":")
-	if tipEpoch != initialEpoch {
-		t.Fatalf("eventStore epoch unexpectedly changed (%q -> %q)", initialEpoch, tipEpoch)
-	}
+	testassert.Eq(t, tipEpoch, initialEpoch, "eventStore epoch unexpectedly changed (%q -> %q)", initialEpoch, tipEpoch)
 
 	type subItem struct {
 		event  api.Event
@@ -536,59 +426,45 @@ func TestWorkflowReadWriteEventRetentionOverflowAndSubscribe(t *testing.T) {
 		ch, err := Subscribe(ctx, s, info.ID, cursor, func(ev api.Event, cur string, reset bool) subItem {
 			return subItem{event: ev, cursor: cur, reset: reset}
 		})
-		if err != nil {
-			t.Fatalf("Subscribe(%q): %v", cursor, err)
-		}
+		testassert.NoErr(t, err, "Subscribe(%q): %v", cursor, err)
+
 		return ch
 	}
 
 	agedPage, err := pc.Events(ctx, validBeforeOverflow, 0)
-	if err != nil || !agedPage.Reset || agedPage.Cursor != tipCursor {
-		t.Fatalf("aged same-epoch cursor %q HTTP GET /events = %+v (want Reset=true, cursor=%q) err=%v",
-			validBeforeOverflow, agedPage, tipCursor, err)
-	}
+	testassert.False(t, err != nil || !agedPage.Reset || agedPage.Cursor != tipCursor, "aged same-epoch cursor %q HTTP GET /events = %+v (want Reset=true, cursor=%q) err=%v", validBeforeOverflow, agedPage, tipCursor, err)
+
 	agedSub := mkSub(validBeforeOverflow)
 	select {
 	case got := <-agedSub:
-		if !got.reset || got.cursor != agedPage.Cursor {
-			t.Fatalf("aged same-epoch cursor %q Subscribe = %+v, want reset=true cursor=%q",
-				validBeforeOverflow, got, agedPage.Cursor)
-		}
+		testassert.False(t, !got.reset || got.cursor != agedPage.Cursor, "aged same-epoch cursor %q Subscribe = %+v, want reset=true cursor=%q", validBeforeOverflow, got, agedPage.Cursor)
+
 	case <-time.After(3 * time.Second):
 		t.Fatal("aged same-epoch Subscribe did not emit reset")
 	}
 
 	tailPage, err := pc.Events(ctx, nearTipCursor, 0)
-	if err != nil || tailPage.Reset || len(tailPage.Events) != 5 || tailPage.Cursor != agedPage.Cursor {
-		t.Fatalf("near-tip cursor %q HTTP GET /events = %+v (want Reset=false, 5 events, cursor=%q) err=%v",
-			nearTipCursor, tailPage, agedPage.Cursor, err)
-	}
+	testassert.False(t, err != nil || tailPage.Reset || len(tailPage.Events) != 5 || tailPage.Cursor != agedPage.Cursor, "near-tip cursor %q HTTP GET /events = %+v (want Reset=false, 5 events, cursor=%q) err=%v", nearTipCursor, tailPage, agedPage.Cursor, err)
+
 	tailSub := mkSub(nearTipCursor)
 	subEvents := make([]api.Event, 0, 5)
 	var subLastCursor string
 	for range 5 {
 		select {
 		case got := <-tailSub:
-			if got.reset {
-				t.Fatalf("near-tip Subscribe unexpectedly reset: %+v", got)
-			}
+			testassert.False(t, got.reset, "near-tip Subscribe unexpectedly reset: %+v", got)
+
 			subEvents = append(subEvents, got.event)
 			subLastCursor = got.cursor
 		case <-time.After(3 * time.Second):
 			t.Fatalf("near-tip Subscribe timed out after %d events", len(subEvents))
 		}
 	}
-	if !reflect.DeepEqual(subEvents, tailPage.Events) || subLastCursor != tailPage.Cursor {
-		t.Fatalf("near-tip Subscribe != HTTP GET /events:\n sub: %+v (cur=%q)\nhttp: %+v (cur=%q)",
-			subEvents, subLastCursor, tailPage.Events, tailPage.Cursor)
-	}
+	testassert.False(t, !reflect.DeepEqual(subEvents, tailPage.Events) || subLastCursor != tailPage.Cursor, "near-tip Subscribe != HTTP GET /events:\n sub: %+v (cur=%q)\nhttp: %+v (cur=%q)", subEvents, subLastCursor, tailPage.Events, tailPage.Cursor)
+
 	for i, ev := range tailPage.Events {
 		wantRev := uint64(total - 4 + i)
-		if ev.Revision != wantRev {
-			t.Fatalf("tail event[%d] revision = %d, want %d", i, ev.Revision, wantRev)
-		}
-		if i > 0 && ev.Seq <= tailPage.Events[i-1].Seq {
-			t.Fatalf("tail event seq not strictly increasing: %+v", tailPage.Events)
-		}
+		testassert.Eq(t, ev.Revision, wantRev, "tail event[%d] revision = %d, want %d", i, ev.Revision, wantRev)
+		testassert.False(t, i > 0 && ev.Seq <= tailPage.Events[i-1].Seq, "tail event seq not strictly increasing: %+v", tailPage.Events)
 	}
 }

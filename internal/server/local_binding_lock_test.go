@@ -14,11 +14,9 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
-// bindingGate stops a registration at the local-scan stage of bindRepository
-// until the test releases it, and records whether Server.mu was free at the
-// local-scan stage and held at the local-write stage.
 type bindingGate struct {
 	arrived    chan struct{}
 	release    chan struct{}
@@ -27,16 +25,13 @@ type bindingGate struct {
 	writeHeld  chan bool
 }
 
-// installBindingGate sets the hook once, before the test sends any request:
-// the hook field has no lock, so it never changes while the server runs.
 func installBindingGate(f *policyFixture) *bindingGate {
 	g := &bindingGate{arrived: make(chan struct{}, 1), release: make(chan struct{}), scanFree: make(chan bool, 1), writeHeld: make(chan bool, 1)}
 	s := f.srv
 	f.policyProject().bindingFaultHook = func(stage string) {
 		switch stage {
 		case "local-scan":
-			// Background work such as the start order sweep holds Server.mu
-			// briefly; retry before deciding the scan runs under it.
+
 			free := false
 			for range 50 {
 				if s.mu.TryLock() {
@@ -57,8 +52,6 @@ func installBindingGate(f *policyFixture) *bindingGate {
 			}
 			record(g.writeHeld, true)
 		}
-		// Other stages, such as the audit-appended and registry-replaced
-		// stages of a rebind, pass without blocking.
 	}
 	f.t.Cleanup(g.open)
 	return g
@@ -90,9 +83,8 @@ type bindingAnswer struct {
 
 func (a bindingAnswer) project(t *testing.T) api.Project {
 	t.Helper()
-	if a.err != nil {
-		t.Fatal(a.err)
-	}
+	testassert.Nil(t, a.err, a.err)
+
 	var info api.Project
 	if err := json.Unmarshal(a.body, &info); err != nil {
 		t.Fatalf("decode %s: %v", a.body, err)
@@ -100,7 +92,6 @@ func (a bindingAnswer) project(t *testing.T) api.Project {
 	return info
 }
 
-// bindingCall sends one raw request so the test sees the HTTP status.
 func bindingCall(f *policyFixture, timeout time.Duration, method, path string, body any, key string) bindingAnswer {
 	var payload []byte
 	if body != nil {
@@ -157,9 +148,8 @@ func registerLocal(f *policyFixture, req api.RegisterProject) chan bindingAnswer
 func bindingRegistryBytes(t *testing.T, f *policyFixture) []byte {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(f.data, "projects.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	return data
 }
 
@@ -170,17 +160,13 @@ func TestLocalBindingScanReleasesServerLock(t *testing.T) {
 	g.waitScan(t)
 	g.open()
 	answer := awaitBinding(t, done)
-	if answer.status != http.StatusOK || answer.project(t).Remote != bindingLocal() {
-		t.Fatalf("registration: %d %s", answer.status, answer.body)
-	}
-	if !<-g.scanFree {
-		t.Fatal("the in-flight work scan ran under Server.mu")
-	}
+	testassert.False(t, answer.status != http.StatusOK || answer.project(t).Remote != bindingLocal(), "registration: %d %s", answer.status, answer.body)
+	testassert.True(t, <-g.scanFree, "the in-flight work scan ran under Server.mu")
+
 	select {
 	case held := <-g.writeHeld:
-		if !held {
-			t.Fatal("the binding write ran without Server.mu")
-		}
+		testassert.True(t, held, "the binding write ran without Server.mu")
+
 	default:
 		t.Fatal("the binding write never reached the local-write stage")
 	}
@@ -191,19 +177,15 @@ func TestLocalBindingWriteRacesNoRegistryReader(t *testing.T) {
 	g := installBindingGate(f)
 	done := registerLocal(f, api.RegisterProject{Name: "golf", Local: bindingLocal()})
 	g.waitScan(t)
-	// A scan under Server.mu would block the reader below until the release
-	// it waits for; fail at once instead (the gate cleanup releases the scan).
-	if !<-g.scanFree {
-		t.Fatal("the in-flight work scan ran under Server.mu")
-	}
+	testassert.True(t, <-g.scanFree, "the in-flight work scan ran under Server.mu")
+
 	stop := make(chan struct{})
 	started := make(chan struct{})
 	reader := make(chan struct{})
 	go func() {
 		defer close(reader)
 		for reads := 0; ; reads++ {
-			// Read once before checking stop, so the reader covers the
-			// whole span from the release to the answer.
+
 			for _, info := range f.srv.projectInfos() {
 				_ = info.Remote
 			}
@@ -222,7 +204,7 @@ func TestLocalBindingWriteRacesNoRegistryReader(t *testing.T) {
 		stopOnce.Do(func() { close(stop) })
 		<-reader
 	}
-	// Release the scan before waiting for the reader: it may wait for Server.mu.
+
 	t.Cleanup(func() {
 		g.open()
 		stopReader()
@@ -235,38 +217,29 @@ func TestLocalBindingWriteRacesNoRegistryReader(t *testing.T) {
 	g.open()
 	answer := awaitBinding(t, done)
 	stopReader()
-	if answer.status != http.StatusOK || answer.project(t).Remote != bindingLocal() {
-		t.Fatalf("registration: %d %s", answer.status, answer.body)
-	}
+	testassert.False(t, answer.status != http.StatusOK || answer.project(t).Remote != bindingLocal(), "registration: %d %s", answer.status, answer.body)
 }
 
 func TestLocalBindingScanDoesNotBlockOtherProjects(t *testing.T) {
 	f := newPolicyFixture(t, Hooks{})
 	id := f.todo("binding-busy")
-	if _, err := f.project.Claim(t.Context(), "", id, api.ClaimRequest{BranchMode: "main-only", ClientID: "policy-client", ExecutionID: "exec-local", Owner: "codex"}); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(f.project.Claim(t.Context(), "", id, api.ClaimRequest{BranchMode: "main-only", ClientID: "policy-client", ExecutionID: "exec-local", Owner: "codex"})))
+
 	other, err := f.client.Register(t.Context(), "hotel", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	before := bindingRegistryBytes(t, f)
 	g := installBindingGate(f)
-	// Rule 7: no origin and no mode keeps a busy project unbound.
+
 	done := registerLocal(f, api.RegisterProject{Name: "golf", Local: bindingLocal()})
 	g.waitScan(t)
 	read := bindingCall(f, 2*time.Second, http.MethodGet, "/api/v1/projects/"+other.ID, nil, "")
-	if read.err != nil || read.status != http.StatusOK {
-		t.Fatalf("other project during the scan: %d %v", read.status, read.err)
-	}
+	testassert.False(t, read.err != nil || read.status != http.StatusOK, "other project during the scan: %d %v", read.status, read.err)
+
 	g.open()
 	answer := awaitBinding(t, done)
-	if answer.status != http.StatusOK || answer.project(t).Remote != "" {
-		t.Fatalf("busy registration: %d %s", answer.status, answer.body)
-	}
-	if !bytes.Equal(before, bindingRegistryBytes(t, f)) {
-		t.Fatal("a deferred binding changed projects.json")
-	}
+	testassert.False(t, answer.status != http.StatusOK || answer.project(t).Remote != "", "busy registration: %d %s", answer.status, answer.body)
+	testassert.True(t, bytes.Equal(before, bindingRegistryBytes(t, f)), "a deferred binding changed projects.json")
 }
 
 func TestLocalBindingScanAllowsNewProjectRegistration(t *testing.T) {
@@ -275,18 +248,15 @@ func TestLocalBindingScanAllowsNewProjectRegistration(t *testing.T) {
 	done := registerLocal(f, api.RegisterProject{Name: "golf", Local: bindingLocal()})
 	g.waitScan(t)
 	created := bindingCall(f, 2*time.Second, http.MethodPost, "/api/v1/projects", api.RegisterProject{Name: "india"}, "")
-	if created.err != nil || created.status != http.StatusCreated {
-		t.Fatalf("new project during the scan: %d %s %v", created.status, created.body, created.err)
-	}
+	testassert.False(t, created.err != nil || created.status != http.StatusCreated, "new project during the scan: %d %s %v", created.status, created.body, created.err)
+
 	g.open()
 	answer := awaitBinding(t, done)
-	if answer.status != http.StatusOK || answer.project(t).Remote != bindingLocal() {
-		t.Fatalf("registration: %d %s", answer.status, answer.body)
-	}
+	testassert.False(t, answer.status != http.StatusOK || answer.project(t).Remote != bindingLocal(), "registration: %d %s", answer.status, answer.body)
+
 	var reg registry
-	if err := json.Unmarshal(bindingRegistryBytes(t, f), &reg); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, json.Unmarshal(bindingRegistryBytes(t, f), &reg))
+
 	remotes := map[string]string{}
 	for _, p := range reg.Projects {
 		remotes[p.Name] = p.Remote
@@ -294,14 +264,11 @@ func TestLocalBindingScanAllowsNewProjectRegistration(t *testing.T) {
 	if remote, ok := remotes["india"]; !ok || remote != "" {
 		t.Fatalf("projects.json lost the concurrent registration: %+v", reg.Projects)
 	}
-	if remotes["golf"] != bindingLocal() {
-		t.Fatalf("projects.json lost the binding: %+v", reg.Projects)
-	}
+	testassert.Eq(t, remotes["golf"], bindingLocal(), "projects.json lost the binding: %+v", reg.Projects)
 }
 
 func TestLocalBindingScanSerializesRebind(t *testing.T) {
-	// Authorize runs in the server before the rebind takes the project lock,
-	// so its signal proves the rebind reached the server during the scan.
+
 	rebindArrived := make(chan struct{}, 1)
 	f := newPolicyFixture(t, Hooks{Authorize: func(_ context.Context, r Request) error {
 		if r.Method == http.MethodPost && strings.HasSuffix(r.Pattern, "/binding") {
@@ -333,9 +300,7 @@ func TestLocalBindingScanSerializesRebind(t *testing.T) {
 		t.Fatalf("registration: %d %s", answer.status, answer.body)
 	}
 	answer := awaitBinding(t, rebound)
-	if answer.status != http.StatusOK || answer.project(t).Remote != target {
-		t.Fatalf("rebind: %d %s", answer.status, answer.body)
-	}
+	testassert.False(t, answer.status != http.StatusOK || answer.project(t).Remote != target, "rebind: %d %s", answer.status, answer.body)
 }
 
 func TestLocalBindingShutdownDuringScan(t *testing.T) {
@@ -344,14 +309,14 @@ func TestLocalBindingShutdownDuringScan(t *testing.T) {
 	s := f.srv
 	type result struct{ err error }
 	registered := make(chan result, 1)
-	// Call register directly so HTTP shutdown does not interfere.
+
 	go func() {
 		_, _, err := s.register(api.RegisterProject{Name: "golf", Local: bindingLocal()})
 		registered <- result{err}
 	}()
 	g.waitScan(t)
 	closed := make(chan error, 1)
-	// One deadline from the start of Close bounds the whole shutdown.
+
 	limit := time.NewTimer(10 * time.Second)
 	defer limit.Stop()
 	go func() { closed <- s.Close() }()
@@ -365,27 +330,22 @@ func TestLocalBindingShutdownDuringScan(t *testing.T) {
 	g.open()
 	select {
 	case r := <-registered:
-		if !api.IsCode(r.err, api.CodeNotReady) {
-			t.Fatalf("registration during shutdown: %v", r.err)
-		}
+		expectCode(t, r.err, api.CodeNotReady)
+
 	case <-limit.C:
 		t.Fatal("registration did not return")
 	}
 	select {
 	case err := <-closed:
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 	case <-limit.C:
 		t.Fatal("shutdown did not finish within 10 seconds")
 	}
 	var reg registry
-	if err := json.Unmarshal(bindingRegistryBytes(t, f), &reg); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, json.Unmarshal(bindingRegistryBytes(t, f), &reg))
+
 	for _, p := range reg.Projects {
-		if p.Name == "golf" && p.Remote != "" {
-			t.Fatalf("shutdown let the binding through: %+v", p)
-		}
+		testassert.False(t, p.Name == "golf" && p.Remote != "", "shutdown let the binding through: %+v", p)
 	}
 }

@@ -23,6 +23,7 @@ import (
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/hooks"
 	"github.com/dualface/kander/v2/internal/server/eventstore"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 func TestServerHookExecHelperProcess(t *testing.T) {
@@ -61,17 +62,14 @@ func TestServerHookExecHelperProcess(t *testing.T) {
 
 func writeHookJSONFile(t *testing.T, dir, name string, def any) string {
 	t.Helper()
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.MkdirAll(dir, 0o700))
+
 	raw, err := json.MarshalIndent(def, "", "  ")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	path := filepath.Join(dir, name+".json")
-	if err := os.WriteFile(path, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.WriteFile(path, raw, 0o600))
+
 	return path
 }
 
@@ -92,24 +90,14 @@ func registerProjectAndCreateTask(t *testing.T, s *Server, projectName, slug str
 	ts := httptest.NewServer(s.Handler())
 	defer ts.Close()
 	cl, err := client.New(ts.URL, "c-hook-test")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	info, err := cl.Register(t.Context(), projectName, "")
-	if err != nil {
-		t.Fatalf("register project: %v", err)
-	}
-	task, err := cl.Project(info.ID).NewTask(t.Context(), client.NewKey(), api.NewTask{
-		Type:       "feature",
-		Slug:       slug,
-		Title:      "Hook test " + slug,
-		Difficulty: "routine",
-		Risk:       "low",
-		Scale:      "S",
-	})
-	if err != nil {
-		t.Fatalf("newTask: %v", err)
-	}
+	testassert.NoErr(t, err, "register project")
+
+	task, err := cl.Project(info.ID).NewTask(t.Context(), client.NewKey(), api.NewTask{Type: "feature", Slug: slug, Title: "Hook test " + slug, Difficulty: "routine", Risk: "low", Scale: "S"})
+	testassert.NoErr(t, err, "newTask")
+
 	return info, task
 }
 
@@ -118,27 +106,19 @@ func moveTaskToTodo(t *testing.T, s *Server, projectID, taskID string) api.Task 
 	ts := httptest.NewServer(s.Handler())
 	defer ts.Close()
 	cl, err := client.New(ts.URL, "c-hook-test")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	proj := cl.Project(projectID)
 	spec, err := proj.Document(t.Context(), taskID, "spec.md")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	body := strings.ReplaceAll(spec.Text, "<FILL_IN>", "filled value")
 	body = strings.Replace(body, "## DISCUSSION\n", "## DISCUSSION\n\n- SELF_REVIEW: ok\n- CARD_REVIEW: PASS\n", 1)
-	if _, err := proj.PutDocument(t.Context(), client.NewKey(), taskID, api.Document{
-		Path:             "spec.md",
-		Text:             body,
-		ExpectedRevision: spec.ExpectedRevision,
-	}, nil); err != nil {
-		t.Fatalf("putDocument: %v", err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(proj.PutDocument(t.Context(), client.NewKey(), taskID, api.Document{Path: "spec.md", Text: body, ExpectedRevision: spec.ExpectedRevision}, nil)), "putDocument")
+
 	task, err := proj.Move(t.Context(), client.NewKey(), taskID, api.Move{State: "todo"}, nil)
-	if err != nil {
-		t.Fatalf("move to todo: %v", err)
-	}
+	testassert.NoErr(t, err, "move to todo")
+
 	return task
 }
 
@@ -147,9 +127,8 @@ func adminRequest(t *testing.T, handler http.Handler, method, path, peer, token 
 	var reader io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		reader = bytes.NewReader(raw)
 	}
 	req := httptest.NewRequest(method, path, reader)
@@ -166,17 +145,14 @@ func adminRequest(t *testing.T, handler http.Handler, method, path, peer, token 
 }
 
 func TestServerEventHooksWebhookAndExecEndToEnd(t *testing.T) {
-	dataDir := t.TempDir()
+	t.Parallel()
+	dataDir := FastTempDir(t)
 	hooksDir := filepath.Join(dataDir, hooks.HooksDirName)
-	if err := os.MkdirAll(hooksDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.MkdirAll(hooksDir, 0o700))
 
 	const webhookSecret = "super-secret-signing-key"
 	secretPath := filepath.Join(hooksDir, "webhook.secret")
-	if err := os.WriteFile(secretPath, []byte(webhookSecret+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.WriteFile(secretPath, []byte(webhookSecret+"\n"), 0o600))
 
 	var (
 		whMu      sync.Mutex
@@ -199,51 +175,27 @@ func TestServerEventHooksWebhookAndExecEndToEnd(t *testing.T) {
 		"schema_version": 1,
 		"name":           "move-webhook",
 		"mode":           "webhook",
-		"match": map[string]any{
-			"events": []string{"task.moved"},
-		},
-		"webhook": map[string]any{
-			"url": whServer.URL + "/hook",
-			"signing": map[string]any{
-				"algorithm":   "hmac-sha256",
-				"secret_file": "{def_dir}/webhook.secret",
-			},
-		},
+		"match":          map[string]any{"events": []string{"task.moved"}},
+
+		"webhook": map[string]any{"url": whServer.URL + "/hook", "signing": map[string]any{"algorithm": "hmac-sha256", "secret_file": "{def_dir}/webhook.secret"}},
 	})
 
 	execBin, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	execOutPath := filepath.Join(t.TempDir(), "exec-capture.json")
+	testassert.NoErr(t, err)
+
+	execOutPath := filepath.Join(FastTempDir(t), "exec-capture.json")
 	writeHookJSONFile(t, hooksDir, "move-exec", map[string]any{
 		"schema_version": 1,
 		"name":           "move-exec",
 		"mode":           "exec",
-		"match": map[string]any{
-			"events": []string{"task.moved"},
-		},
-		"exec": map[string]any{
-			"command": []string{execBin, "-test.run=^TestServerHookExecHelperProcess$", "--", execOutPath, "{task_id}", "{state}"},
-			"env": map[string]string{
-				"KANDER_SERVER_HOOK_HELPER": "1",
-			},
-		},
+		"match":          map[string]any{"events": []string{"task.moved"}},
+
+		"exec": map[string]any{"command": []string{execBin, "-test.run=^TestServerHookExecHelperProcess$", "--", execOutPath, "{task_id}", "{state}"}, "env": map[string]string{"KANDER_SERVER_HOOK_HELPER": "1"}},
 	})
 
-	s, err := Open(Options{
-		DataDir: dataDir,
-		Version: "test-v2",
-		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
-		HooksPolicy: ServerHooksPolicy{
-			Enabled:                    true,
-			AllowExecHooks:             true,
-			AllowPrivateWebhookTargets: true,
-		},
-	})
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
+	s, err := Open(Options{DataDir: dataDir, Version: "test-v2", Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), HooksPolicy: ServerHooksPolicy{Enabled: true, AllowExecHooks: true, AllowPrivateWebhookTargets: true}})
+	testassert.NoErr(t, err, "Open")
+
 	defer s.Close()
 
 	proj, task := registerProjectAndCreateTask(t, s, "hook-demo", "e2e-move")
@@ -261,16 +213,10 @@ func TestServerEventHooksWebhookAndExecEndToEnd(t *testing.T) {
 	gotHeaders := whHeaders.Clone()
 	gotBody := append([]byte(nil), whBody...)
 	whMu.Unlock()
+	testassert.NotEq(t, gotHeaders.Get(hooks.HeaderHookEventID), "", "missing %s header", hooks.HeaderHookEventID)
+	testassert.Eq(t, gotHeaders.Get(api.HeaderEventSource), "hook:move-webhook", "event source header = %q, want hook:move-webhook", gotHeaders.Get(api.HeaderEventSource))
+	testassert.Eq(t, gotHeaders.Get(api.HeaderEventHop), "1", "event hop header = %q, want 1", gotHeaders.Get(api.HeaderEventHop))
 
-	if gotHeaders.Get(hooks.HeaderHookEventID) == "" {
-		t.Fatalf("missing %s header", hooks.HeaderHookEventID)
-	}
-	if gotHeaders.Get(api.HeaderEventSource) != "hook:move-webhook" {
-		t.Fatalf("event source header = %q, want hook:move-webhook", gotHeaders.Get(api.HeaderEventSource))
-	}
-	if gotHeaders.Get(api.HeaderEventHop) != "1" {
-		t.Fatalf("event hop header = %q, want 1", gotHeaders.Get(api.HeaderEventHop))
-	}
 	ts := gotHeaders.Get(hooks.HeaderWebhookTimestamp)
 	sig := gotHeaders.Get(hooks.HeaderWebhookSignature)
 	mac := hmac.New(sha256.New, []byte(webhookSecret))
@@ -278,28 +224,19 @@ func TestServerEventHooksWebhookAndExecEndToEnd(t *testing.T) {
 	mac.Write([]byte("."))
 	mac.Write(gotBody)
 	wantSig := "sha256=" + hex.EncodeToString(mac.Sum(nil))
-	if sig != wantSig {
-		t.Fatalf("webhook signature = %q, want %q", sig, wantSig)
-	}
+	testassert.Eq(t, sig, wantSig, "webhook signature = %q, want %q", sig, wantSig)
 
 	rawCapture, err := os.ReadFile(execOutPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	var capData struct {
 		Args  []string          `json:"args"`
 		Stdin string            `json:"stdin"`
 		Env   map[string]string `json:"env"`
 	}
-	if err := json.Unmarshal(rawCapture, &capData); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(capData.Args, []string{task.TaskID, "todo"}) {
-		t.Fatalf("exec args = %v, want [%s todo]", capData.Args, task.TaskID)
-	}
-	if capData.Env["KANDER_EVENT_SOURCE"] != "hook:move-exec" || capData.Env["KANDER_EVENT_HOP"] != "1" {
-		t.Fatalf("unexpected exec loop env: source=%q hop=%q", capData.Env["KANDER_EVENT_SOURCE"], capData.Env["KANDER_EVENT_HOP"])
-	}
+	testassert.NoErr(t, json.Unmarshal(rawCapture, &capData))
+	testassert.True(t, slices.Equal(capData.Args, []string{task.TaskID, "todo"}), "exec args = %v, want [%s todo]", capData.Args, task.TaskID)
+	testassert.False(t, capData.Env["KANDER_EVENT_SOURCE"] != "hook:move-exec" || capData.Env["KANDER_EVENT_HOP"] != "1", "unexpected exec loop env: source=%q hop=%q", capData.Env["KANDER_EVENT_SOURCE"], capData.Env["KANDER_EVENT_HOP"])
 
 	handler := s.Handler()
 	waitForHookCondition(t, 10*time.Second, "both deliveries settled succeeded", func() bool {
@@ -316,46 +253,24 @@ func TestServerEventHooksWebhookAndExecEndToEnd(t *testing.T) {
 }
 
 func TestServerEventHooksMinPinnedEventSeqAndExpiry(t *testing.T) {
-	dataDir := t.TempDir()
+	t.Parallel()
+	dataDir := FastTempDir(t)
 	hooksDir := filepath.Join(dataDir, hooks.HooksDirName)
 
 	whServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer whServer.Close()
-
-	writeHookJSONFile(t, hooksDir, "pin-hook", map[string]any{
-		"schema_version": 1,
-		"name":           "pin-hook",
-		"mode":           "webhook",
-		"match": map[string]any{
-			"events": []string{"task.*"},
-		},
-		"webhook": map[string]any{
-			"url": whServer.URL,
-		},
-	})
+	writeHookJSONFile(t, hooksDir, "pin-hook", map[string]any{"schema_version": 1, "name": "pin-hook", "mode": "webhook", "match": map[string]any{"events": []string{"task.*"}}, "webhook": map[string]any{"url": whServer.URL}})
 
 	baseTime := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	var nowNS atomic.Int64
 	nowNS.Store(baseTime.UnixNano())
 	clock := func() time.Time { return time.Unix(0, nowNS.Load()).UTC() }
 
-	s, err := Open(Options{
-		DataDir:     dataDir,
-		Version:     "test-v2",
-		Now:         clock,
-		EventMaxAge: time.Hour,
-		Logger:      slog.New(slog.NewTextHandler(io.Discard, nil)),
-		HooksPolicy: ServerHooksPolicy{
-			Enabled:                    true,
-			AllowPrivateWebhookTargets: true,
-			PinMaxAge:                  7 * 24 * time.Hour,
-		},
-	})
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
+	s, err := Open(Options{DataDir: dataDir, Version: "test-v2", Now: clock, EventMaxAge: time.Hour, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), HooksPolicy: ServerHooksPolicy{Enabled: true, AllowPrivateWebhookTargets: true, PinMaxAge: 7 * 24 * time.Hour}})
+	testassert.NoErr(t, err, "Open")
+
 	defer s.Close()
 
 	proj, _ := registerProjectAndCreateTask(t, s, "pin-proj", "t1")
@@ -364,29 +279,23 @@ func TestServerEventHooksMinPinnedEventSeqAndExpiry(t *testing.T) {
 	}
 
 	_, headSeq, err := s.events.headCursor(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	waitForHookCondition(t, 5*time.Second, "hook cursor reaches head", func() bool {
 		cur, found, getErr := s.eventHooks.Store().GetCursor(t.Context(), serverHookKey, "pin-hook")
 		return getErr == nil && found && cur.LastSeq >= headSeq
 	})
 
 	pinSeq := headSeq - 2
-	if _, err := s.eventHooks.Store().RecordCursorReset(t.Context(), serverHookKey, "pin-hook", s.events.epoch(), pinSeq); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(s.eventHooks.Store().RecordCursorReset(t.Context(), serverHookKey, "pin-hook", s.events.epoch(), pinSeq)))
 
 	nowNS.Store(baseTime.Add(2 * time.Hour).UnixNano())
 	s.pruneEventsOnce(t.Context())
 
 	histAfterPin, err := s.events.queryHistory(t.Context(), eventstore.HistoryRequest{Order: "asc", Limit: 100})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if histAfterPin.PrunedThrough >= pinSeq {
-		t.Fatalf("pruned_through_seq=%d should stay below pinned seq %d", histAfterPin.PrunedThrough, pinSeq)
-	}
+	testassert.NoErr(t, err)
+	testassert.False(t, histAfterPin.PrunedThrough >= pinSeq, "pruned_through_seq=%d should stay below pinned seq %d", histAfterPin.PrunedThrough, pinSeq)
+
 	foundPinned := false
 	for _, ev := range histAfterPin.Events {
 		if ev.Seq == pinSeq {
@@ -394,24 +303,19 @@ func TestServerEventHooksMinPinnedEventSeqAndExpiry(t *testing.T) {
 			break
 		}
 	}
-	if !foundPinned {
-		t.Fatalf("expected event seq %d to remain protected by MinPinnedEventSeq", pinSeq)
-	}
+	testassert.True(t, foundPinned, "expected event seq %d to remain protected by MinPinnedEventSeq", pinSeq)
 
 	nowNS.Store(baseTime.Add(7*24*time.Hour + 2*time.Hour).UnixNano())
 	s.pruneEventsOnce(t.Context())
 
 	histAfterExpiry, err := s.events.queryHistory(t.Context(), eventstore.HistoryRequest{Order: "asc", Limit: 100})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if histAfterExpiry.PrunedThrough < headSeq {
-		t.Fatalf("expected expired hook pin to allow pruning through %d, got pruned_through=%d", headSeq, histAfterExpiry.PrunedThrough)
-	}
+	testassert.NoErr(t, err)
+	testassert.False(t, histAfterExpiry.PrunedThrough < headSeq, "expected expired hook pin to allow pruning through %d, got pruned_through=%d", headSeq, histAfterExpiry.PrunedThrough)
 }
 
 func TestServerEventHooksAdminRoutesAuthAndOperations(t *testing.T) {
-	dataDir := t.TempDir()
+	t.Parallel()
+	dataDir := FastTempDir(t)
 	hooksDir := filepath.Join(dataDir, hooks.HooksDirName)
 
 	var (
@@ -429,33 +333,11 @@ func TestServerEventHooksAdminRoutesAuthAndOperations(t *testing.T) {
 	}))
 	defer whServer.Close()
 
-	writeHookJSONFile(t, hooksDir, "retry-hook", map[string]any{
-		"schema_version": 1,
-		"name":           "retry-hook",
-		"mode":           "webhook",
-		"match": map[string]any{
-			"events": []string{"task.created"},
-		},
-		"webhook": map[string]any{
-			"url": whServer.URL,
-		},
-		"retry": map[string]any{
-			"max_attempts": 1,
-		},
-	})
+	writeHookJSONFile(t, hooksDir, "retry-hook", map[string]any{"schema_version": 1, "name": "retry-hook", "mode": "webhook", "match": map[string]any{"events": []string{"task.created"}}, "webhook": map[string]any{"url": whServer.URL}, "retry": map[string]any{"max_attempts": 1}})
 
-	s, err := Open(Options{
-		DataDir: dataDir,
-		Version: "test-v2",
-		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
-		HooksPolicy: ServerHooksPolicy{
-			Enabled:                    true,
-			AllowPrivateWebhookTargets: true,
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	s, err := Open(Options{DataDir: dataDir, Version: "test-v2", Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), HooksPolicy: ServerHooksPolicy{Enabled: true, AllowPrivateWebhookTargets: true}})
+	testassert.NoErr(t, err)
+
 	defer s.Close()
 	handler := s.Handler()
 
@@ -470,18 +352,12 @@ func TestServerEventHooksAdminRoutesAuthAndOperations(t *testing.T) {
 		{http.MethodPost, api.ServerHookReloadRoute, nil},
 	}
 	for _, rt := range routes {
-		for _, tc := range []struct{ peer, token string }{
-			{"192.0.2.1:4567", s.adminToken},
-			{"127.0.0.1:4567", ""},
-			{"127.0.0.1:4567", strings.Repeat("b", 64)},
-		} {
+		for _, tc := range []struct {
+			peer, token string
+		}{{"192.0.2.1:4567", s.adminToken}, {"127.0.0.1:4567", ""}, {"127.0.0.1:4567", strings.Repeat("b", 64)}} {
 			rec := adminRequest(t, handler, rt.method, rt.path, tc.peer, tc.token, rt.body)
-			if rec.Code != http.StatusForbidden {
-				t.Fatalf("%s %s peer=%s tokenLen=%d: status=%d want 403 body=%s", rt.method, rt.path, tc.peer, len(tc.token), rec.Code, rec.Body.String())
-			}
-			if strings.Contains(rec.Body.String(), s.adminToken) {
-				t.Fatalf("admin token leaked in 403 response")
-			}
+			testassert.Eq(t, rec.Code, http.StatusForbidden, "%s %s peer=%s tokenLen=%d: status=%d want 403 body=%s", rt.method, rt.path, tc.peer, len(tc.token), rec.Code, rec.Body.String())
+			testassert.NotContains(t, rec.Body.String(), s.adminToken, "admin token leaked in 403 response")
 		}
 	}
 
@@ -505,40 +381,25 @@ func TestServerEventHooksAdminRoutesAuthAndOperations(t *testing.T) {
 	})
 
 	badStatus := adminRequest(t, handler, http.MethodGet, api.ServerHookDeliveriesRoute+"?status=invalid", "127.0.0.1:4567", s.adminToken, nil)
-	if badStatus.Code != http.StatusBadRequest {
-		t.Fatalf("invalid status code = %d, want 400", badStatus.Code)
-	}
+	testassert.Eq(t, badStatus.Code, http.StatusBadRequest, "invalid status code = %d, want 400", badStatus.Code)
+
 	badRetry := adminRequest(t, handler, http.MethodPost, api.ServerHookRetryRoute, "127.0.0.1:4567", s.adminToken, api.ServerHookRetryRequest{})
-	if badRetry.Code != http.StatusBadRequest {
-		t.Fatalf("empty retry code = %d, want 400", badRetry.Code)
-	}
+	testassert.Eq(t, badRetry.Code, http.StatusBadRequest, "empty retry code = %d, want 400", badRetry.Code)
 
 	listRec := adminRequest(t, handler, http.MethodGet, api.ServerHooksRoute, "[::1]:4567", s.adminToken, nil)
-	if listRec.Code != http.StatusOK {
-		t.Fatalf("GET /server/hooks status=%d body=%s", listRec.Code, listRec.Body.String())
-	}
+	testassert.Eq(t, listRec.Code, http.StatusOK, "GET /server/hooks status=%d body=%s", listRec.Code, listRec.Body.String())
+
 	var list api.ServerHookList
-	if err := json.Unmarshal(listRec.Body.Bytes(), &list); err != nil {
-		t.Fatal(err)
-	}
-	if len(list.Hooks) != 1 || list.Hooks[0].Name != "retry-hook" || list.Hooks[0].DeadCount != 1 {
-		t.Fatalf("unexpected hook list: %+v", list)
-	}
+	testassert.NoErr(t, json.Unmarshal(listRec.Body.Bytes(), &list))
+	testassert.False(t, len(list.Hooks) != 1 || list.Hooks[0].Name != "retry-hook" || list.Hooks[0].DeadCount != 1, "unexpected hook list: %+v", list)
 
 	failWebhook.Store(false)
-	retryRec := adminRequest(t, handler, http.MethodPost, api.ServerHookRetryRoute, "127.0.0.1:4567", s.adminToken, api.ServerHookRetryRequest{
-		DeliveryIDs: []int64{deadID},
-	})
-	if retryRec.Code != http.StatusOK {
-		t.Fatalf("POST /server/hooks/retry status=%d body=%s", retryRec.Code, retryRec.Body.String())
-	}
+	retryRec := adminRequest(t, handler, http.MethodPost, api.ServerHookRetryRoute, "127.0.0.1:4567", s.adminToken, api.ServerHookRetryRequest{DeliveryIDs: []int64{deadID}})
+	testassert.Eq(t, retryRec.Code, http.StatusOK, "POST /server/hooks/retry status=%d body=%s", retryRec.Code, retryRec.Body.String())
+
 	var retryRes api.ServerHookRetryResult
-	if err := json.Unmarshal(retryRec.Body.Bytes(), &retryRes); err != nil {
-		t.Fatal(err)
-	}
-	if retryRes.Requeued != 1 || !slices.Equal(retryRes.DeliveryIDs, []int64{deadID}) {
-		t.Fatalf("unexpected retry result: %+v", retryRes)
-	}
+	testassert.NoErr(t, json.Unmarshal(retryRec.Body.Bytes(), &retryRes))
+	testassert.False(t, retryRes.Requeued != 1 || !slices.Equal(retryRes.DeliveryIDs, []int64{deadID}), "unexpected retry result: %+v", retryRes)
 
 	waitForHookCondition(t, 10*time.Second, "retried delivery succeeded", func() bool {
 		rec := adminRequest(t, handler, http.MethodGet, api.ServerHookDeliveriesRoute+"?hook=retry-hook&status=succeeded", "127.0.0.1:4567", s.adminToken, nil)
@@ -555,33 +416,15 @@ func TestServerEventHooksAdminRoutesAuthAndOperations(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer wh2.Close()
-
-	writeHookJSONFile(t, hooksDir, "hot-hook", map[string]any{
-		"schema_version": 1,
-		"name":           "hot-hook",
-		"mode":           "webhook",
-		"match": map[string]any{
-			"events": []string{"task.created"},
-		},
-		"webhook": map[string]any{
-			"url": wh2.URL,
-		},
-	})
-	if err := os.WriteFile(filepath.Join(hooksDir, "broken.json"), []byte(`{"schema_version":99}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeHookJSONFile(t, hooksDir, "hot-hook", map[string]any{"schema_version": 1, "name": "hot-hook", "mode": "webhook", "match": map[string]any{"events": []string{"task.created"}}, "webhook": map[string]any{"url": wh2.URL}})
+	testassert.NoErr(t, os.WriteFile(filepath.Join(hooksDir, "broken.json"), []byte(`{"schema_version":99}`), 0o600))
 
 	reloadRec := adminRequest(t, handler, http.MethodPost, api.ServerHookReloadRoute, "127.0.0.1:4567", s.adminToken, nil)
-	if reloadRec.Code != http.StatusOK {
-		t.Fatalf("POST /server/hooks/reload status=%d body=%s", reloadRec.Code, reloadRec.Body.String())
-	}
+	testassert.Eq(t, reloadRec.Code, http.StatusOK, "POST /server/hooks/reload status=%d body=%s", reloadRec.Code, reloadRec.Body.String())
+
 	var reloadRes api.ServerHookReloadResult
-	if err := json.Unmarshal(reloadRec.Body.Bytes(), &reloadRes); err != nil {
-		t.Fatal(err)
-	}
-	if reloadRes.Loaded != 2 || reloadRes.Failed != 1 {
-		t.Fatalf("unexpected reload result: %+v", reloadRes)
-	}
+	testassert.NoErr(t, json.Unmarshal(reloadRec.Body.Bytes(), &reloadRes))
+	testassert.False(t, reloadRes.Loaded != 2 || reloadRes.Failed != 1, "unexpected reload result: %+v", reloadRes)
 
 	registerProjectAndCreateTask(t, s, "admin-proj", "after-reload")
 	waitForHookCondition(t, 10*time.Second, "hot-reloaded hook receives event", func() bool {
@@ -590,7 +433,8 @@ func TestServerEventHooksAdminRoutesAuthAndOperations(t *testing.T) {
 }
 
 func TestServerEventHooksGracefulShutdownAndCleanClose(t *testing.T) {
-	dataDir := t.TempDir()
+	t.Parallel()
+	dataDir := FastTempDir(t)
 	hooksDir := filepath.Join(dataDir, hooks.HooksDirName)
 
 	var hits atomic.Int32
@@ -599,67 +443,35 @@ func TestServerEventHooksGracefulShutdownAndCleanClose(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer whServer.Close()
+	writeHookJSONFile(t, hooksDir, "close-hook", map[string]any{"schema_version": 1, "name": "close-hook", "mode": "webhook", "match": map[string]any{"events": []string{"task.created"}}, "webhook": map[string]any{"url": whServer.URL}})
 
-	writeHookJSONFile(t, hooksDir, "close-hook", map[string]any{
-		"schema_version": 1,
-		"name":           "close-hook",
-		"mode":           "webhook",
-		"match": map[string]any{
-			"events": []string{"task.created"},
-		},
-		"webhook": map[string]any{
-			"url": whServer.URL,
-		},
-	})
-
-	s, err := Open(Options{
-		DataDir: dataDir,
-		Version: "test-v2",
-		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
-		HooksPolicy: ServerHooksPolicy{
-			Enabled:                    true,
-			AllowPrivateWebhookTargets: true,
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	s, err := Open(Options{DataDir: dataDir, Version: "test-v2", Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), HooksPolicy: ServerHooksPolicy{Enabled: true, AllowPrivateWebhookTargets: true}})
+	testassert.NoErr(t, err)
 
 	registerProjectAndCreateTask(t, s, "shutdown-proj", "clean-1")
 	waitForHookCondition(t, 10*time.Second, "delivery completed before close", func() bool {
 		return hits.Load() >= 1
 	})
-
-	if err := s.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
+	testassert.NoErr(t, s.Close(), "Close")
 
 	reopened, err := hooks.OpenStore(filepath.Join(dataDir, hooks.DispatchDBName), nil)
-	if err != nil {
-		t.Fatalf("reopen dispatch.sqlite after Close: %v", err)
-	}
+	testassert.NoErr(t, err, "reopen dispatch.sqlite after Close")
+
 	defer reopened.Close()
 	cursors, err := reopened.ListCursors(t.Context(), serverHookKey)
-	if err != nil || len(cursors) != 1 || cursors[0].LastSeq == 0 {
-		t.Fatalf("expected persisted cursor after clean shutdown, got cursors=%+v err=%v", cursors, err)
-	}
+	testassert.False(t, err != nil || len(cursors) != 1 || cursors[0].LastSeq == 0, "expected persisted cursor after clean shutdown, got cursors=%+v err=%v", cursors, err)
+
 	_, pinnedSeq, err := loadOfflineEventRetention(t.Context(), dataDir, time.Now().UTC())
-	if err != nil {
-		t.Fatalf("loadOfflineEventRetention after clean shutdown: %v", err)
-	}
-	if pinnedSeq != cursors[0].LastSeq {
-		t.Fatalf("saved clean-shutdown pinned_seq = %d, want %d", pinnedSeq, cursors[0].LastSeq)
-	}
+	testassert.NoErr(t, err, "loadOfflineEventRetention after clean shutdown")
+	testassert.Eq(t, pinnedSeq, cursors[0].LastSeq, "saved clean-shutdown pinned_seq = %d, want %d", pinnedSeq, cursors[0].LastSeq)
+
 	_, expiredPin, err := loadOfflineEventRetention(t.Context(), dataDir, time.Now().UTC().Add(hooks.DefaultPinMaxAge+time.Hour))
-	if err != nil {
-		t.Fatalf("loadOfflineEventRetention after pin_max_age: %v", err)
-	}
-	if expiredPin != 0 {
-		t.Fatalf("offline pinned_seq after pin_max_age = %d, want 0", expiredPin)
-	}
+	testassert.NoErr(t, err, "loadOfflineEventRetention after pin_max_age")
+	testassert.Eq(t, expiredPin, 0, "offline pinned_seq after pin_max_age = %d, want 0", expiredPin)
 }
 
 func TestServerEventHooksOfflineGCRetentionAndExpiry(t *testing.T) {
+	t.Parallel()
 	t.Run("standalone_no_hooks_unclean_shutdown_allows_offline_prune", func(t *testing.T) {
 		base := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 		var clockMu sync.Mutex
@@ -675,55 +487,24 @@ func TestServerEventHooksOfflineGCRetentionAndExpiry(t *testing.T) {
 			clockMu.Unlock()
 		}
 
-		dataDir := t.TempDir()
-		s, err := Open(Options{
-			DataDir: dataDir,
-			Version: "test-v2",
-			Now:     clock,
-			Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
-			HooksPolicy: ServerHooksPolicy{
-				Enabled:                    true,
-				AllowExecHooks:             true,
-				AllowPrivateWebhookTargets: true,
-			},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		registerProjectAndCreateTask(t, s, "gc-nohook", "t1")
-		if err := s.Close(); err != nil {
-			t.Fatal(err)
-		}
+		dataDir := FastTempDir(t)
+		s, err := Open(Options{DataDir: dataDir, Version: "test-v2", Now: clock, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), HooksPolicy: ServerHooksPolicy{Enabled: true, AllowExecHooks: true, AllowPrivateWebhookTargets: true}})
+		testassert.NoErr(t, err)
 
-		if err := writeEventRetentionPolicy(dataDir, eventRetentionPolicy{
-			Schema:          1,
-			MaxRows:         DefaultEventMaxRows,
-			CleanShutdown:   false,
-			HooksEnabled:    true,
-			HooksAllowExec:  true,
-			HookPinMaxAgeNS: int64(hooks.DefaultPinMaxAge),
-		}); err != nil {
-			t.Fatal(err)
-		}
+		registerProjectAndCreateTask(t, s, "gc-nohook", "t1")
+		testassert.NoErr(t, s.Close())
+		testassert.NoErr(t, writeEventRetentionPolicy(dataDir, eventRetentionPolicy{Schema: 1, MaxRows: DefaultEventMaxRows, CleanShutdown: false, HooksEnabled: true, HooksAllowExec: true, HookPinMaxAgeNS: int64(hooks.DefaultPinMaxAge)}))
 
 		advance(10 * 24 * time.Hour)
 		offline, err := OpenOfflineGC(dataDir, "test-v2")
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		offline.run.now = clock
-		rep, err := offline.Run(t.Context(), api.ServerGCRequest{
-			DryRun:    false,
-			OlderThan: (24 * time.Hour).String(),
-			LogKeep:   64 << 20,
-		})
+		rep, err := offline.Run(t.Context(), api.ServerGCRequest{DryRun: false, OlderThan: (24 * time.Hour).String(), LogKeep: 64 << 20})
+
 		_ = offline.Close()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if rep.Events == nil || len(rep.Events.Kept) > 0 || rep.Events.Pruned == 0 {
-			t.Fatalf("standalone no-hooks unclean offline GC should prune events, got %+v", rep.Events)
-		}
+		testassert.NoErr(t, err)
+		testassert.False(t, rep.Events == nil || len(rep.Events.Kept) > 0 || rep.Events.Pruned == 0, "standalone no-hooks unclean offline GC should prune events, got %+v", rep.Events)
 	})
 
 	t.Run("active_hook_unclean_protected_then_expires_offline", func(t *testing.T) {
@@ -741,34 +522,16 @@ func TestServerEventHooksOfflineGCRetentionAndExpiry(t *testing.T) {
 			clockMu.Unlock()
 		}
 
-		dataDir := t.TempDir()
+		dataDir := FastTempDir(t)
 		hooksDir := filepath.Join(dataDir, hooks.HooksDirName)
 		wh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusOK)
 		}))
 		defer wh.Close()
-		writeHookJSONFile(t, hooksDir, "offline-pin", map[string]any{
-			"schema_version": 1,
-			"name":           "offline-pin",
-			"mode":           "webhook",
-			"match":          map[string]any{"events": []string{"task.created"}},
-			"webhook":        map[string]any{"url": wh.URL},
-		})
+		writeHookJSONFile(t, hooksDir, "offline-pin", map[string]any{"schema_version": 1, "name": "offline-pin", "mode": "webhook", "match": map[string]any{"events": []string{"task.created"}}, "webhook": map[string]any{"url": wh.URL}})
 
-		s, err := Open(Options{
-			DataDir: dataDir,
-			Version: "test-v2",
-			Now:     clock,
-			Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
-			HooksPolicy: ServerHooksPolicy{
-				Enabled:                    true,
-				AllowPrivateWebhookTargets: true,
-				PinMaxAge:                  7 * 24 * time.Hour,
-			},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		s, err := Open(Options{DataDir: dataDir, Version: "test-v2", Now: clock, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), HooksPolicy: ServerHooksPolicy{Enabled: true, AllowPrivateWebhookTargets: true, PinMaxAge: 7 * 24 * time.Hour}})
+		testassert.NoErr(t, err)
 
 		pin0 := s.minPinnedEventSeq()
 		if pin0 != 1 {
@@ -780,14 +543,11 @@ func TestServerEventHooksOfflineGCRetentionAndExpiry(t *testing.T) {
 		waitForHookCondition(t, 10*time.Second, "cursor advanced past first task", func() bool {
 			return s.minPinnedEventSeq() >= 2
 		})
-		if err := s.Close(); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, s.Close())
 
 		st, err := hooks.OpenStore(filepath.Join(dataDir, hooks.DispatchDBName), clock)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		ep, found, err := eventstore.ReadEpochReadOnly(t.Context(), dataDir)
 		if err != nil || !found {
 			_ = st.Close()
@@ -797,61 +557,34 @@ func TestServerEventHooksOfflineGCRetentionAndExpiry(t *testing.T) {
 			_ = st.Close()
 			t.Fatal(err)
 		}
-		if err := st.Close(); err != nil {
-			t.Fatal(err)
-		}
-
-		if err := writeEventRetentionPolicy(dataDir, eventRetentionPolicy{
-			Schema:          1,
-			MaxRows:         DefaultEventMaxRows,
-			CleanShutdown:   false,
-			HooksEnabled:    true,
-			HookPinMaxAgeNS: int64(7 * 24 * time.Hour),
-		}); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, st.Close())
+		testassert.NoErr(t, writeEventRetentionPolicy(dataDir, eventRetentionPolicy{Schema: 1, MaxRows: DefaultEventMaxRows, CleanShutdown: false, HooksEnabled: true, HookPinMaxAgeNS: int64(7 * 24 * time.Hour)}))
 
 		advance(3 * 24 * time.Hour)
 		offline1, err := OpenOfflineGC(dataDir, "test-v2")
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		offline1.run.now = clock
-		dryRep, err := offline1.Run(t.Context(), api.ServerGCRequest{
-			DryRun:    true,
-			OlderThan: (24 * time.Hour).String(),
-			LogKeep:   64 << 20,
-		})
+		dryRep, err := offline1.Run(t.Context(), api.ServerGCRequest{DryRun: true, OlderThan: (24 * time.Hour).String(), LogKeep: 64 << 20})
+
 		_ = offline1.Close()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if dryRep.Events == nil || len(dryRep.Events.Kept) > 0 || dryRep.Events.Pruned != 0 {
-			t.Fatalf("offline dry-run within pin_max_age must protect pinned events, got %+v", dryRep.Events)
-		}
+		testassert.NoErr(t, err)
+		testassert.False(t, dryRep.Events == nil || len(dryRep.Events.Kept) > 0 || dryRep.Events.Pruned != 0, "offline dry-run within pin_max_age must protect pinned events, got %+v", dryRep.Events)
 
 		advance(5 * 24 * time.Hour)
 		offline2, err := OpenOfflineGC(dataDir, "test-v2")
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		offline2.run.now = clock
-		expRep, err := offline2.Run(t.Context(), api.ServerGCRequest{
-			DryRun:    false,
-			OlderThan: (24 * time.Hour).String(),
-			LogKeep:   64 << 20,
-		})
+		expRep, err := offline2.Run(t.Context(), api.ServerGCRequest{DryRun: false, OlderThan: (24 * time.Hour).String(), LogKeep: 64 << 20})
+
 		_ = offline2.Close()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if expRep.Events == nil || len(expRep.Events.Kept) > 0 || expRep.Events.Pruned == 0 {
-			t.Fatalf("offline GC after pin_max_age must expire hook pin and prune events, got %+v", expRep.Events)
-		}
+		testassert.NoErr(t, err)
+		testassert.False(t, expRep.Events == nil || len(expRep.Events.Kept) > 0 || expRep.Events.Pruned == 0, "offline GC after pin_max_age must expire hook pin and prune events, got %+v", expRep.Events)
 	})
 
 	t.Run("embedded_host_callback_unclean_still_refused", func(t *testing.T) {
-		dataDir := t.TempDir()
+		dataDir := FastTempDir(t)
 		s, err := Open(Options{
 			DataDir: dataDir,
 			Version: "test-v2",
@@ -859,42 +592,21 @@ func TestServerEventHooksOfflineGCRetentionAndExpiry(t *testing.T) {
 			MinPinnedEventSeq: func() uint64 {
 				return 1
 			},
-			HooksPolicy: ServerHooksPolicy{
-				Enabled: true,
-			},
+			HooksPolicy: ServerHooksPolicy{Enabled: true},
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		registerProjectAndCreateTask(t, s, "gc-embed", "t1")
-		if err := s.Close(); err != nil {
-			t.Fatal(err)
-		}
-		if err := writeEventRetentionPolicy(dataDir, eventRetentionPolicy{
-			Schema:            1,
-			MaxRows:           DefaultEventMaxRows,
-			HasPinnedCallback: true,
-			CleanShutdown:     false,
-			HooksEnabled:      true,
-			HookPinMaxAgeNS:   int64(hooks.DefaultPinMaxAge),
-		}); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, s.Close())
+		testassert.NoErr(t, writeEventRetentionPolicy(dataDir, eventRetentionPolicy{Schema: 1, MaxRows: DefaultEventMaxRows, HasPinnedCallback: true, CleanShutdown: false, HooksEnabled: true, HookPinMaxAgeNS: int64(hooks.DefaultPinMaxAge)}))
+
 		offline, err := OpenOfflineGC(dataDir, "test-v2")
-		if err != nil {
-			t.Fatal(err)
-		}
-		rep, err := offline.Run(t.Context(), api.ServerGCRequest{
-			DryRun:    false,
-			OlderThan: time.Hour.String(),
-			LogKeep:   64 << 20,
-		})
+		testassert.NoErr(t, err)
+
+		rep, err := offline.Run(t.Context(), api.ServerGCRequest{DryRun: false, OlderThan: time.Hour.String(), LogKeep: 64 << 20})
+
 		_ = offline.Close()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if rep.Events == nil || len(rep.Events.Kept) == 0 || rep.Events.Pruned != 0 {
-			t.Fatalf("embedded host callback after unclean shutdown must still refuse offline prune, got %+v", rep.Events)
-		}
+		testassert.NoErr(t, err)
+		testassert.False(t, rep.Events == nil || len(rep.Events.Kept) == 0 || rep.Events.Pruned != 0, "embedded host callback after unclean shutdown must still refuse offline prune, got %+v", rep.Events)
 	})
 }

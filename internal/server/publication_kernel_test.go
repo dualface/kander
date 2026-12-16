@@ -16,6 +16,7 @@ import (
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/server"
 	"github.com/dualface/kander/v2/internal/statemachine/reviewpublication"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 type pubProbe struct {
@@ -47,15 +48,6 @@ func (p *pubProbe) state(pubID, member string) reviewpublication.State {
 	return st
 }
 
-// refines runs fn and verifies THREE properties:
-//  1. The production server actually routed its business decision through the
-//     generated reviewpublication.Step kernel with the expected event and
-//     returned the matching decision (removing a production kernel call fails
-//     this assertion).
-//  2. The HTTP outcome matches the kernel decision (exact api.Code* on refusal,
-//     nil on acceptance).
-//  3. The persisted state projection equals Step(before, ev) on acceptance, or
-//     remains unchanged across every member on refusal.
 func (p *pubProbe) refines(pubID, viewed string, allMembers []string, ev reviewpublication.Event, code string, fn func() error) {
 	p.t.Helper()
 	beforeViewed := p.state(pubID, viewed)
@@ -105,60 +97,37 @@ func (p *pubProbe) refines(pubID, viewed string, allMembers []string, ev reviewp
 }
 
 func confirmEv(dm, mm, rm, ho, gm, rrm, rs, sa bool) reviewpublication.Confirm {
-	return reviewpublication.Confirm{
-		DigestMatch:    dm,
-		MemberMatch:    mm,
-		RevMatch:       rm,
-		HolderOk:       ho,
-		GenMatch:       gm,
-		RosterRevMatch: rrm,
-		RosterStanding: rs,
-		SameApproval:   sa,
-	}
+	return reviewpublication.Confirm{DigestMatch: dm, MemberMatch: mm, RevMatch: rm, HolderOk: ho, GenMatch: gm, RosterRevMatch: rrm, RosterStanding: rs, SameApproval: sa}
 }
 
-// TestReviewPublicationEntrancesRefineKernel verifies shell-to-kernel refinement
-// across prepare, repeated prepare (idempotent replay and mismatch on payload,
-// operation, and members), single-member confirm (replay, conflict, wrong digest,
-// wrong version/member, drift, takeover), partial-confirmation refusal, commit,
-// published replay, and restart recovery.
 func TestReviewPublicationEntrancesRefineKernel(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	ctx := t.Context()
 	a, b := f.project("host-a"), f.project("host-b")
 	first := todoTask(t, a, "pub-kernel-one", "20261210-pub-group")
 	second := todoTask(t, b, "pub-kernel-two", "20261210-pub-group")
 	one, err := a.Claim(ctx, "", first.TaskID, api.ClaimRequest{BranchMode: "main-develop", ClientID: "host-a", ExecutionID: "exec-1", Owner: "codex"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	two, err := b.Claim(ctx, "", second.TaskID, api.ClaimRequest{BranchMode: "main-develop", ClientID: "host-b", ExecutionID: "exec-2", Owner: "codex"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	members := []api.PublicationMember{
-		{TaskID: first.TaskID, Revision: one.Task.Revision, Generation: one.Claim.Generation},
-		{TaskID: second.TaskID, Revision: two.Task.Revision, Generation: two.Claim.Generation},
-	}
+	testassert.NoErr(t, err)
+
+	members := []api.PublicationMember{{TaskID: first.TaskID, Revision: one.Task.Revision, Generation: one.Claim.Generation}, {TaskID: second.TaskID, Revision: two.Task.Revision, Generation: two.Claim.Generation}}
+
 	ids := []string{first.TaskID, second.TaskID}
 	plan := board.ReviewPlan{
 		Schema: 1, PlanID: "kernel-plan", Author: "coordinator", Basis: "publication kernel test",
 		CWD: "project:" + a.ID(), ReportLanguage: "en", TaskIDs: ids,
-		Batches: []board.ReviewPlanBatch{{
-			BatchID: "kernel-batch", TaskIDs: ids, Base: "N/A", TargetCommit: "N/A",
-			Requirements: map[string]string{"PMQA": "N/A: fixture", "Security": "N/A: repository policy"},
-		}},
+		Batches: []board.ReviewPlanBatch{{BatchID: "kernel-batch", TaskIDs: ids, Base: "N/A", TargetCommit: "N/A", Requirements: map[string]string{"PMQA": "N/A: fixture", "Security": "N/A: repository policy"}}},
 	}
 	payload, err := json.Marshal(plan)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	probe := newPubProbe(t, f, a.ID())
 	pubID := "pub-kernel-main"
 	req := api.PublicationPrepare{ID: pubID, Operation: "review-plan", Payload: payload, Members: members}
 
-	// Prepare refusals before creation: invalid operation prefix, duplicate member,
-	// stale revision, and wrong generation (not standing).
 	badOp := req
 	badOp.Operation = "not-a-review-op"
 	probe.refines(pubID, ids[0], ids, reviewpublication.Prepare{Valid: false, RosterOk: true, MembersValid: true, MembersRevMatch: true, MembersStanding: true}, api.CodeInvalidRequest, func() error {
@@ -184,7 +153,6 @@ func TestReviewPublicationEntrancesRefineKernel(t *testing.T) {
 		return err
 	})
 
-	// Legitimate prepare transitions none -> prepared (unapproved for every member).
 	var pub api.Publication
 	probe.refines(pubID, ids[0], ids, reviewpublication.Prepare{Valid: true, RosterOk: true, MembersValid: true, MembersRevMatch: true, MembersStanding: true}, "", func() error {
 		var e error
@@ -195,13 +163,10 @@ func TestReviewPublicationEntrancesRefineKernel(t *testing.T) {
 		t.Fatalf("second member state after prepare = %+v", st)
 	}
 
-	// PrepareRetry in prepared: exact full request replays unchanged; changing
-	// Payload, Operation, or ordered Members returns CodeIdempotencyMismatch.
 	probe.refines(pubID, ids[0], ids, reviewpublication.PrepareRetry{SameMaterial: true}, "", func() error {
 		got, err := a.PreparePublication(ctx, req)
-		if err == nil && (got.Status != "prepared" || got.Digest != pub.Digest) {
-			t.Fatalf("prepare retry mismatch: %+v", got)
-		}
+		testassert.False(t, err == nil && (got.Status != "prepared" || got.Digest != pub.Digest), "prepare retry mismatch: %+v", got)
+
 		return err
 	})
 	diffOp := req
@@ -223,7 +188,6 @@ func TestReviewPublicationEntrancesRefineKernel(t *testing.T) {
 		return err
 	})
 
-	// Confirm refusals: wrong material digest, wrong member/revision/generation, wrong holder.
 	claimA := client.Claim{Token: one.Token, Generation: one.Claim.Generation}
 	claimB := client.Claim{Token: two.Token, Generation: two.Claim.Generation}
 	probe.refines(pubID, ids[0], ids, confirmEv(false, true, true, true, true, true, true, true), api.CodeRevisionConflict, func() error {
@@ -239,7 +203,6 @@ func TestReviewPublicationEntrancesRefineKernel(t *testing.T) {
 		return err
 	})
 
-	// First member confirms; duplicate confirm replays idempotently without rewriting ConfirmedAt.
 	var firstAck api.Publication
 	probe.refines(pubID, ids[0], ids, confirmEv(true, true, true, true, true, true, true, false), "", func() error {
 		var e error
@@ -250,14 +213,11 @@ func TestReviewPublicationEntrancesRefineKernel(t *testing.T) {
 	f.clock.advance(5 * time.Second)
 	probe.refines(pubID, ids[0], ids, confirmEv(true, true, true, true, true, true, true, true), "", func() error {
 		again, err := a.ConfirmPublication(ctx, pubID, api.PublicationApproval{TaskID: ids[0], Revision: members[0].Revision, Generation: members[0].Generation, Digest: pub.Digest}, claimA)
-		if err == nil && !again.Approvals[ids[0]].ConfirmedAt.Equal(firstConfirmedAt) {
-			t.Fatalf("idempotent confirm rewrote ConfirmedAt: %v -> %v", firstConfirmedAt, again.Approvals[ids[0]].ConfirmedAt)
-		}
+		testassert.False(t, err == nil && !again.Approvals[ids[0]].ConfirmedAt.Equal(firstConfirmedAt), "idempotent confirm rewrote ConfirmedAt: %v -> %v", firstConfirmedAt, again.Approvals[ids[0]].ConfirmedAt)
+
 		return err
 	})
 
-	// Attempting to publish while second member is unconfirmed fails ValidateMember
-	// and Commit, leaving Status=prepared and both card revisions unchanged.
 	probe.refines(pubID, ids[1], ids, reviewpublication.ValidateMember{RevMatch: true, Standing: true, ApprovalMatch: false}, api.CodeEvidenceIncomplete, func() error {
 		_, err := a.ReviewPlan(ctx, "missing-second", plan, &client.Claim{PublicationID: pubID})
 		return err
@@ -266,7 +226,6 @@ func TestReviewPublicationEntrancesRefineKernel(t *testing.T) {
 		t.Fatal("kernel accepted Commit for an unapproved member")
 	}
 
-	// Tampered material digest or changed member set is refused by BindPrepared.
 	tamperedPlan := plan
 	tamperedPlan.Basis = "tampered material"
 	probe.refines(pubID, ids[0], ids, reviewpublication.BindPrepared{OpMatch: true, DigestMatch: false, MembersMatch: true}, api.CodeEvidenceIncomplete, func() error {
@@ -274,14 +233,12 @@ func TestReviewPublicationEntrancesRefineKernel(t *testing.T) {
 		return err
 	})
 
-	// Second member confirms even after lease lapses (standing holds without live lease).
 	f.clock.advance(95 * time.Second)
 	probe.refines(pubID, ids[1], ids, confirmEv(true, true, true, true, true, true, true, false), "", func() error {
 		_, err := b.ConfirmPublication(ctx, pubID, api.PublicationApproval{TaskID: ids[1], Revision: members[1].Revision, Generation: members[1].Generation, Digest: pub.Digest}, claimB)
 		return err
 	})
 
-	// Restart preserves both approvals, then ReviewPlan commits atomically on both members.
 	dir, clock := f.dir, f.clock
 	f.stop()
 	f = start(t, dir, clock)
@@ -293,20 +250,13 @@ func TestReviewPublicationEntrancesRefineKernel(t *testing.T) {
 	})
 	for _, id := range ids {
 		st := probe.state(pubID, id)
-		if st.Status != reviewpublication.StatusPublished || !st.Approved {
-			t.Fatalf("post-commit state for %s = %+v", id, st)
-		}
+		testassert.False(t, st.Status != reviewpublication.StatusPublished || !st.Approved, "post-commit state for %s = %+v", id, st)
 	}
 
-	// Published terminal behavior:
-	// - PrepareRetry replays unchanged on exact match, refuses mismatch.
-	// - Confirm is refused with CodeRevisionConflict.
-	// - ReplayPublished succeeds on matching material and refuses tampered material.
 	probe.refines(pubID, ids[0], ids, reviewpublication.PrepareRetry{SameMaterial: true}, "", func() error {
 		got, err := a.PreparePublication(ctx, req)
-		if err == nil && got.Status != "published" {
-			t.Fatalf("published prepare retry status = %q", got.Status)
-		}
+		testassert.False(t, err == nil && got.Status != "published", "published prepare retry status = %q", got.Status)
+
 		return err
 	})
 	probe.refines(pubID, ids[0], ids, reviewpublication.PrepareRetry{SameMaterial: false}, api.CodeIdempotencyMismatch, func() error {
@@ -327,11 +277,8 @@ func TestReviewPublicationEntrancesRefineKernel(t *testing.T) {
 	})
 }
 
-// TestReviewPublicationConfirmRejectsPeerDrift verifies that once ANY member's
-// card revision or standing execution drifts (e.g. revision update or takeover
-// on member A), an untouched peer member B is refused on both first confirm and
-// idempotent confirm replay, while preserving confirmer-first error priority.
 func TestReviewPublicationConfirmRejectsPeerDrift(t *testing.T) {
+	t.Parallel()
 	for _, drift := range []string{"revision", "takeover"} {
 		t.Run(drift+"_blocks_fresh_confirm_and_preserves_confirmer_priority", func(t *testing.T) {
 			j := prepareJointReview(t)
@@ -347,30 +294,24 @@ func TestReviewPublicationConfirmRejectsPeerDrift(t *testing.T) {
 			switch drift {
 			case "revision":
 				ownA := client.Claim{Token: firstGrant.Token, Generation: firstGrant.Claim.Generation}
-				if _, err := j.first.PutDocument(ctx, "", firstID, api.Document{Path: "notes.md", Text: "member A changed", ExpectedRevision: firstGrant.Task.Revision}, &ownA); err != nil {
-					t.Fatal(err)
-				}
+				testassert.NoErr(t, testassert.ErrOf(j.first.PutDocument(ctx, "", firstID, api.Document{Path: "notes.md", Text: "member A changed", ExpectedRevision: firstGrant.Task.Revision}, &ownA)))
+
 				wantCode = api.CodeRevisionConflict
 				wantEv = confirmEv(true, true, true, true, true, false, true, true)
 			case "takeover":
 				j.fixture.clock.advance(45 * time.Second)
-				if _, err := j.second.Renew(ctx, secondID, claimB); err != nil {
-					t.Fatal(err)
-				}
+				testassert.NoErr(t, testassert.ErrOf(j.second.Renew(ctx, secondID, claimB)))
+
 				j.fixture.clock.advance(46 * time.Second)
 				successor := j.fixture.project("host-c")
-				if _, err := successor.Takeover(ctx, "", firstID, api.ClaimRequest{
-					BranchMode: "main-develop", ClientID: "host-c", ExecutionID: "exec-successor",
-					Owner: "codex", ExpectedGeneration: firstGrant.Claim.Generation, Decision: "explicit takeover test",
-				}); err != nil {
-					t.Fatal(err)
-				}
+				testassert.NoErr(t, testassert.ErrOf(successor.Takeover(ctx, "", firstID, api.ClaimRequest{BranchMode: "main-develop", ClientID: "host-c", ExecutionID: "exec-successor", Owner: "codex", ExpectedGeneration: firstGrant.Claim.Generation, Decision: "explicit takeover test"})))
+
 				wantCode = api.CodeLeaseInvalid
 				wantEv = confirmEv(true, true, true, true, true, true, false, true)
 			}
 
 			probe := newPubProbe(t, j.fixture, j.first.ID())
-			// Confirmer-side errors still take precedence over peer drift.
+
 			probe.refines(j.publication.ID, secondID, ids, confirmEv(false, true, true, true, true, true, true, true), api.CodeRevisionConflict, func() error {
 				_, err := j.second.ConfirmPublication(ctx, j.publication.ID, api.PublicationApproval{TaskID: secondID, Revision: memberB.Revision, Generation: memberB.Generation, Digest: strings.Repeat("0", 64)}, claimB)
 				return err
@@ -384,19 +325,13 @@ func TestReviewPublicationConfirmRejectsPeerDrift(t *testing.T) {
 				return err
 			})
 
-			// Valid confirm from untouched peer B is rejected by RosterRevMatch / RosterStanding
-			// without writing B's approval.
 			probe.refines(j.publication.ID, secondID, ids, wantEv, wantCode, func() error {
 				_, err := j.second.ConfirmPublication(ctx, j.publication.ID, api.PublicationApproval{TaskID: secondID, Revision: memberB.Revision, Generation: memberB.Generation, Digest: j.publication.Digest}, claimB)
 				return err
 			})
 			stored, err := j.second.Publication(ctx, j.publication.ID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(stored.Approvals) != 0 {
-				t.Fatalf("stale publication recorded peer approval after %s drift: %+v", drift, stored.Approvals)
-			}
+			testassert.NoErr(t, err)
+			testassert.Eq(t, len(stored.Approvals), 0, "stale publication recorded peer approval after %s drift: %+v", drift, stored.Approvals)
 		})
 
 		t.Run(drift+"_blocks_confirm_replay", func(t *testing.T) {
@@ -407,7 +342,7 @@ func TestReviewPublicationConfirmRejectsPeerDrift(t *testing.T) {
 			firstGrant, secondGrant := j.grants[firstID], j.grants[secondID]
 			claimB := client.Claim{Token: secondGrant.Token, Generation: secondGrant.Claim.Generation}
 			memberB := j.publication.Members[1]
-			// B confirms while both members are still fresh.
+
 			j.confirm(t, 1)
 
 			var wantCode string
@@ -415,24 +350,18 @@ func TestReviewPublicationConfirmRejectsPeerDrift(t *testing.T) {
 			switch drift {
 			case "revision":
 				ownA := client.Claim{Token: firstGrant.Token, Generation: firstGrant.Claim.Generation}
-				if _, err := j.first.PutDocument(ctx, "", firstID, api.Document{Path: "notes.md", Text: "member A changed later", ExpectedRevision: firstGrant.Task.Revision}, &ownA); err != nil {
-					t.Fatal(err)
-				}
+				testassert.NoErr(t, testassert.ErrOf(j.first.PutDocument(ctx, "", firstID, api.Document{Path: "notes.md", Text: "member A changed later", ExpectedRevision: firstGrant.Task.Revision}, &ownA)))
+
 				wantCode = api.CodeRevisionConflict
 				wantEv = confirmEv(true, true, true, true, true, false, true, true)
 			case "takeover":
 				j.fixture.clock.advance(45 * time.Second)
-				if _, err := j.second.Renew(ctx, secondID, claimB); err != nil {
-					t.Fatal(err)
-				}
+				testassert.NoErr(t, testassert.ErrOf(j.second.Renew(ctx, secondID, claimB)))
+
 				j.fixture.clock.advance(46 * time.Second)
 				successor := j.fixture.project("host-c")
-				if _, err := successor.Takeover(ctx, "", firstID, api.ClaimRequest{
-					BranchMode: "main-develop", ClientID: "host-c", ExecutionID: "exec-successor-replay",
-					Owner: "codex", ExpectedGeneration: firstGrant.Claim.Generation, Decision: "explicit takeover replay test",
-				}); err != nil {
-					t.Fatal(err)
-				}
+				testassert.NoErr(t, testassert.ErrOf(successor.Takeover(ctx, "", firstID, api.ClaimRequest{BranchMode: "main-develop", ClientID: "host-c", ExecutionID: "exec-successor-replay", Owner: "codex", ExpectedGeneration: firstGrant.Claim.Generation, Decision: "explicit takeover replay test"})))
+
 				wantCode = api.CodeLeaseInvalid
 				wantEv = confirmEv(true, true, true, true, true, true, false, true)
 			}
@@ -446,33 +375,21 @@ func TestReviewPublicationConfirmRejectsPeerDrift(t *testing.T) {
 	}
 }
 
-// TestReviewPublicationDefendsCorruptEmptyConflictAndOutOfScope verifies defensive
-// boundaries required by the ReviewPublication kernel:
-//   - unknown persisted Status projects to StatusOther (never StatusNone) and is
-//     refused by prepareRetry, confirm, and publication consumption;
-//   - empty Members on a prepared record is refused rather than vacuously validated;
-//   - nil Approvals map on disk initializes cleanly during confirm;
-//   - conflicting stored approval for an already-approved member returns
-//     CodeRevisionConflict without overwriting;
-//   - writing a claimed card outside publication.Members is refused via Commit(ScopeOk=false).
 func TestReviewPublicationDefendsCorruptEmptyConflictAndOutOfScope(t *testing.T) {
+	t.Parallel()
 	t.Run("unknown_status_projects_to_other_and_refuses_all", func(t *testing.T) {
 		j := prepareJointReview(t)
 		ctx := t.Context()
 		ids := j.plan.TaskIDs
-		if err := j.fixture.srv.MutatePublication(j.first.ID(), j.publication.ID, func(pub *api.Publication) {
+		testassert.NoErr(t, j.fixture.srv.MutatePublication(j.first.ID(), j.publication.ID, func(pub *api.Publication) {
 			pub.Status = "corrupt-status"
-		}); err != nil {
-			t.Fatal(err)
-		}
+		}))
+
 		probe := newPubProbe(t, j.fixture, j.first.ID())
 		st := probe.state(j.publication.ID, ids[0])
-		if st.Status != reviewpublication.StatusOther {
-			t.Fatalf("unknown persisted status projected to %v, want StatusOther", st.Status)
-		}
-		if reviewpublication.Exists(st, reviewpublication.Params{}) {
-			t.Fatal("StatusOther reported Exists=true")
-		}
+		testassert.Eq(t, st.Status, reviewpublication.StatusOther, "unknown persisted status projected to %v, want StatusOther", st.Status)
+		testassert.False(t, reviewpublication.Exists(st, reviewpublication.Params{}), "StatusOther reported Exists=true")
+
 		probe.refines(j.publication.ID, ids[0], ids, reviewpublication.PrepareRetry{SameMaterial: true}, api.CodeRevisionConflict, func() error {
 			_, err := j.first.PreparePublication(ctx, j.publication.PublicationPrepare)
 			return err
@@ -492,17 +409,14 @@ func TestReviewPublicationDefendsCorruptEmptyConflictAndOutOfScope(t *testing.T)
 	t.Run("empty_members_refused_without_vacuous_validation", func(t *testing.T) {
 		j := prepareJointReview(t)
 		ctx := t.Context()
-		if err := j.fixture.srv.MutatePublication(j.first.ID(), j.publication.ID, func(pub *api.Publication) {
+		testassert.NoErr(t, j.fixture.srv.MutatePublication(j.first.ID(), j.publication.ID, func(pub *api.Publication) {
 			pub.Members = nil
-		}); err != nil {
-			t.Fatal(err)
-		}
+		}))
+
 		_, err := j.first.ReviewPlan(ctx, "empty-members", j.plan, &client.Claim{PublicationID: j.publication.ID})
 		expectCode(t, err, api.CodeEvidenceIncomplete)
 		stored, err := j.first.Publication(ctx, j.publication.ID)
-		if err != nil || stored.Status != "prepared" {
-			t.Fatalf("empty-members publication changed state: %+v %v", stored, err)
-		}
+		testassert.False(t, err != nil || stored.Status != "prepared", "empty-members publication changed state: %+v %v", stored, err)
 	})
 
 	t.Run("nil_approvals_initializes_and_conflicting_approval_refused", func(t *testing.T) {
@@ -511,34 +425,27 @@ func TestReviewPublicationDefendsCorruptEmptyConflictAndOutOfScope(t *testing.T)
 		ids := j.plan.TaskIDs
 		m := j.publication.Members[0]
 		g := j.grants[m.TaskID]
-		// Seed nil Approvals map on disk: confirm must initialize it without panicking.
-		if err := j.fixture.srv.MutatePublication(j.first.ID(), j.publication.ID, func(pub *api.Publication) {
+		testassert.NoErr(t, j.fixture.srv.MutatePublication(j.first.ID(), j.publication.ID, func(pub *api.Publication) {
 			pub.Approvals = nil
-		}); err != nil {
-			t.Fatal(err)
-		}
+		}))
+
 		probe := newPubProbe(t, j.fixture, j.first.ID())
 		probe.refines(j.publication.ID, m.TaskID, ids, confirmEv(true, true, true, true, true, true, true, false), "", func() error {
 			_, err := j.first.ConfirmPublication(ctx, j.publication.ID, api.PublicationApproval{TaskID: m.TaskID, Revision: m.Revision, Generation: m.Generation, Digest: j.publication.Digest}, client.Claim{Token: g.Token, Generation: g.Claim.Generation})
 			return err
 		})
-		// Seed a conflicting approval (different ExecutionID) for the already-approved member:
-		// confirm must refuse with CodeRevisionConflict and leave disk unchanged.
-		if err := j.fixture.srv.MutatePublication(j.first.ID(), j.publication.ID, func(pub *api.Publication) {
+		testassert.NoErr(t, j.fixture.srv.MutatePublication(j.first.ID(), j.publication.ID, func(pub *api.Publication) {
 			a := pub.Approvals[m.TaskID]
 			a.ExecutionID = "conflicting-execution"
 			pub.Approvals[m.TaskID] = a
-		}); err != nil {
-			t.Fatal(err)
-		}
+		}))
+
 		probe.refines(j.publication.ID, m.TaskID, ids, confirmEv(true, true, true, true, true, true, true, false), api.CodeRevisionConflict, func() error {
 			_, err := j.first.ConfirmPublication(ctx, j.publication.ID, api.PublicationApproval{TaskID: m.TaskID, Revision: m.Revision, Generation: m.Generation, Digest: j.publication.Digest}, client.Claim{Token: g.Token, Generation: g.Claim.Generation})
 			return err
 		})
 		stored, err := j.first.Publication(ctx, j.publication.ID)
-		if err != nil || stored.Approvals[m.TaskID].ExecutionID != "conflicting-execution" {
-			t.Fatalf("conflicting confirm overwrote stored approval: %+v %v", stored, err)
-		}
+		testassert.False(t, err != nil || stored.Approvals[m.TaskID].ExecutionID != "conflicting-execution", "conflicting confirm overwrote stored approval: %+v %v", stored, err)
 	})
 
 	t.Run("outside_scope_claimed_card_write_refused", func(t *testing.T) {
@@ -549,22 +456,18 @@ func TestReviewPublicationDefendsCorruptEmptyConflictAndOutOfScope(t *testing.T)
 		outsiderProject := j.fixture.project("host-outsider")
 		outsider := todoTask(t, outsiderProject, "pub-outsider", "20261210-joint-group")
 		outGrant, err := outsiderProject.Claim(ctx, "", outsider.TaskID, api.ClaimRequest{BranchMode: "main-develop", ClientID: "host-outsider", ExecutionID: "outsider-exec", Owner: "codex"})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		probe := newPubProbe(t, j.fixture, j.first.ID())
 		ids := j.plan.TaskIDs
 		probe.refines(j.publication.ID, ids[0], ids, reviewpublication.Commit{AllValidated: true, ScopeOk: false, HasResult: false}, api.CodeEvidenceIncomplete, func() error {
 			return j.fixture.srv.ReviewWriteOutOfScope(j.first.ID(), "out-of-scope", j.publication.ID, "review-plan", j.plan, ids, outsider.TaskID)
 		})
 		afterOutsider, err := outsiderProject.Show(ctx, outsider.TaskID)
-		if err != nil || afterOutsider.Revision != outGrant.Task.Revision {
-			t.Fatalf("out-of-scope write mutated outsider card: %+v %v", afterOutsider, err)
-		}
+		testassert.False(t, err != nil || afterOutsider.Revision != outGrant.Task.Revision, "out-of-scope write mutated outsider card: %+v %v", afterOutsider, err)
+
 		stored, err := j.first.Publication(ctx, j.publication.ID)
-		if err != nil || stored.Status != "prepared" {
-			t.Fatalf("out-of-scope write mutated publication status: %+v %v", stored, err)
-		}
+		testassert.False(t, err != nil || stored.Status != "prepared", "out-of-scope write mutated publication status: %+v %v", stored, err)
 	})
 
 	t.Run("member_set_mismatch_refused_by_bind_prepared", func(t *testing.T) {
@@ -574,27 +477,18 @@ func TestReviewPublicationDefendsCorruptEmptyConflictAndOutOfScope(t *testing.T)
 		j.confirm(t, 1)
 		outsiderProject := j.fixture.project("host-c")
 		extra := todoTask(t, outsiderProject, "pub-extra", "20261210-joint-group")
-		if _, err := outsiderProject.Claim(ctx, "", extra.TaskID, api.ClaimRequest{BranchMode: "main-develop", ClientID: "host-c", ExecutionID: "extra-exec", Owner: "codex"}); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, testassert.ErrOf(outsiderProject.Claim(ctx, "", extra.TaskID, api.ClaimRequest{BranchMode: "main-develop", ClientID: "host-c", ExecutionID: "extra-exec", Owner: "codex"})))
+
 		expanded := j.plan
 		expanded.TaskIDs = append(slices.Clone(j.plan.TaskIDs), extra.TaskID)
-		expanded.Batches = []board.ReviewPlanBatch{{
-			BatchID: "joint-batch", TaskIDs: expanded.TaskIDs, Base: "N/A", TargetCommit: "N/A",
-			Requirements: map[string]string{"PMQA": "N/A: publication fixture", "Security": "N/A: repository policy"},
-		}}
+		expanded.Batches = []board.ReviewPlanBatch{{BatchID: "joint-batch", TaskIDs: expanded.TaskIDs, Base: "N/A", TargetCommit: "N/A", Requirements: map[string]string{"PMQA": "N/A: publication fixture", "Security": "N/A: repository policy"}}}
+
 		payload, err := json.Marshal(expanded)
-		if err != nil {
-			t.Fatal(err)
-		}
-		// Prepare with only the first two members while the plan payload names three:
-		// publicationBinding must refuse with CodeEvidenceIncomplete via BindPrepared(MembersMatch=false).
-		pub, err := j.first.PreparePublication(ctx, api.PublicationPrepare{
-			ID: "mismatch-members", Operation: "review-plan", Payload: payload, Members: j.publication.Members,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
+		pub, err := j.first.PreparePublication(ctx, api.PublicationPrepare{ID: "mismatch-members", Operation: "review-plan", Payload: payload, Members: j.publication.Members})
+		testassert.NoErr(t, err)
+
 		probe := newPubProbe(t, j.fixture, j.first.ID())
 		probe.refines(pub.ID, j.plan.TaskIDs[0], j.plan.TaskIDs, reviewpublication.BindPrepared{OpMatch: true, DigestMatch: true, MembersMatch: false}, api.CodeEvidenceIncomplete, func() error {
 			_, err := j.first.ReviewPlan(ctx, "expanded-plan", expanded, &client.Claim{PublicationID: pub.ID})
@@ -609,41 +503,38 @@ func TestReviewPublicationDefendsCorruptEmptyConflictAndOutOfScope(t *testing.T)
 		in := j.publication.PublicationPrepare
 		in.ID = "paged-kernel-pub"
 		digest, err := api.PublicationRosterDigest(in)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		binding := api.PublicationRosterBinding{Digest: digest, Count: 1}
 		part := api.PublicationRosterPart{PublicationRosterBinding: binding, Members: in.Members}
 		pagedReq := in
 		pagedReq.Members = nil
 		pagedReq.Roster = &binding
 		probe := newPubProbe(t, j.fixture, j.first.ID())
-		// Missing roster parts: RosterOk=false refused before creating any publication.
+
 		probe.refines(in.ID, ids[0], ids, reviewpublication.Prepare{Valid: true, RosterOk: false, MembersValid: true, MembersRevMatch: true, MembersStanding: true}, api.CodeRosterIncomplete, func() error {
 			_, err := j.first.PreparePublication(ctx, pagedReq)
 			return err
 		})
-		// Upload roster part, then prepare with mismatched operation: RosterOk=false refused.
+
 		rawPart, err := json.Marshal(part)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		httpReq := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/projects/"+j.first.ID()+"/publications/"+in.ID+"/roster-parts", bytes.NewReader(rawPart))
 		httpReq.Header.Set(api.HeaderProtocol, "8")
 		httpReq.Header.Set(api.HeaderClientID, "host-a")
 		httpReq.Header.Set(api.HeaderIdempotencyKey, client.NewKey())
 		rw := httptest.NewRecorder()
 		j.fixture.http.Config.Handler.ServeHTTP(rw, httpReq)
-		if rw.Code != http.StatusOK {
-			t.Fatalf("upload roster part: status %d, body %s", rw.Code, rw.Body.String())
-		}
+		testassert.Eq(t, rw.Code, http.StatusOK, "upload roster part: status %d, body %s", rw.Code, rw.Body.String())
+
 		badOp := pagedReq
 		badOp.Operation = "review-close:wrong"
 		probe.refines(in.ID, ids[0], ids, reviewpublication.Prepare{Valid: true, RosterOk: false, MembersValid: true, MembersRevMatch: true, MembersStanding: true}, api.CodeEvidenceIncomplete, func() error {
 			_, err := j.first.PreparePublication(ctx, badOp)
 			return err
 		})
-		// Matching paged roster prepares cleanly via Prepare(RosterOk=true).
+
 		probe.refines(in.ID, ids[0], ids, reviewpublication.Prepare{Valid: true, RosterOk: true, MembersValid: true, MembersRevMatch: true, MembersStanding: true}, "", func() error {
 			_, err := j.first.PreparePublication(ctx, pagedReq)
 			return err

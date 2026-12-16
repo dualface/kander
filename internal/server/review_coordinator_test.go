@@ -19,6 +19,7 @@ import (
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/server"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 type lockedBuffer struct {
@@ -41,14 +42,10 @@ func (l *lockedBuffer) String() string {
 func startLogged(t *testing.T, c *clock) (*fixture, *lockedBuffer) {
 	t.Helper()
 	logs := &lockedBuffer{}
-	dir := t.TempDir()
-	s, err := server.Open(server.Options{
-		DataDir: dir, TTL: 90 * time.Second, RenewInterval: 15 * time.Second, Now: c.now,
-		Logger: slog.New(slog.NewTextHandler(logs, nil)), Version: "test",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	dir := server.FastTempDir(t)
+	s, err := server.Open(server.Options{DataDir: dir, TTL: 90 * time.Second, RenewInterval: 15 * time.Second, Now: c.now, Logger: slog.New(slog.NewTextHandler(logs, nil)), Version: "test"})
+	testassert.NoErr(t, err)
+
 	f := &fixture{t: t, dir: dir, clock: c, srv: s, http: httptest.NewServer(s.IndexDifferentialHandler(t))}
 	t.Cleanup(f.stop)
 	return f, logs
@@ -111,15 +108,13 @@ func newCoordWorld(t *testing.T, mutate ...func(*worldSpec)) *coordWorld {
 	}
 	w.request = api.GroupClaim{BranchMode: "main-develop", ExecutionID: "coordinator-execution", Request: board.CoordinatorClaim{GroupID: coordGroup, Owner: "codex", Token: "public-session", Basis: "coordinated review fixture", Members: grouped}}
 	lease, err := w.coordinator.ClaimGroup(t.Context(), "", coordGroup, w.request, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	w.lease = lease
 	for i := range w.tasks {
 		grant, err := claim(t, w.hosts[i], w.tasks[i], []string{"host-a", "host-b"}[i])
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		w.grants[i] = grant
 		if !spec.working[i] {
 			w.toReview(i)
@@ -227,17 +222,16 @@ func (w *coordWorld) refused(code string, proof *client.Claim) {
 }
 
 func TestCoordinatorReviewWritesPlanWithoutConfirmation(t *testing.T) {
+	t.Parallel()
 	w := newCoordWorld(t)
 	before := w.revisions()
 	plan := w.plan("coordinator-plan", notApplicable(), "N/A", "N/A")
-	if err := w.writePlan(plan, "coordinator-plan", w.proof()); err != nil {
-		t.Fatalf("the coordinator write was refused: %v", err)
-	}
+	testassert.NoErr(t, w.writePlan(plan, "coordinator-plan", w.proof()), "the coordinator write was refused")
+
 	for _, id := range w.tasks {
 		current := w.show(id)
-		if current.Revision != before[id]+1 {
-			t.Fatalf("%s was not written once: %d -> %d", id, before[id], current.Revision)
-		}
+		testassert.Eq(t, current.Revision, before[id]+1, "%s was not written once: %d -> %d", id, before[id], current.Revision)
+
 		if copied, err := w.coordinator.Document(t.Context(), id, "reviews/plan.json"); err != nil || !strings.Contains(copied.Text, plan.PlanID) {
 			t.Fatalf("%s has no review copy of the plan: %v", id, err)
 		}
@@ -245,9 +239,7 @@ func TestCoordinatorReviewWritesPlanWithoutConfirmation(t *testing.T) {
 	if stored := readPlan(t, w.coordinator, plan.PlanID); stored.PlanID != plan.PlanID || len(stored.TaskIDs) != 2 {
 		t.Fatalf("plan: %+v", stored)
 	}
-	if w.requests() != 0 {
-		t.Fatal("the coordinator write created collaboration requests")
-	}
+	testassert.Eq(t, w.requests(), 0, "the coordinator write created collaboration requests")
 }
 
 func (w *coordWorld) dispatchTo(i int, state board.DispatchState) {
@@ -309,6 +301,7 @@ func (w *coordWorld) takeOverLease() api.GroupGrant {
 }
 
 func TestCoordinatorReviewRefusesWithoutAuthority(t *testing.T) {
+	t.Parallel()
 	t.Run("no group lease proof", func(t *testing.T) {
 		w := newCoordWorld(t)
 		w.refused(api.CodeLeaseInvalid, &client.Claim{CoordinatorBasis: w.basis()})
@@ -333,30 +326,27 @@ func TestCoordinatorReviewRefusesWithoutAuthority(t *testing.T) {
 		w.refused(api.CodeTakenOver, old)
 
 		fresh := &client.Claim{Token: successor.Token, Generation: successor.Claim.Generation, CoordinatorBasis: w.basis()}
-		if err := w.writePlan(w.plan("successor-plan", notApplicable(), "N/A", "N/A"), "successor", fresh); err != nil {
-			t.Fatalf("the successor was refused: %v", err)
-		}
+		testassert.NoErr(t, w.writePlan(w.plan("successor-plan", notApplicable(), "N/A", "N/A"), "successor", fresh), "the successor was refused")
 	})
 	t.Run("the lease was released", func(t *testing.T) {
 		w := newCoordWorld(t)
 		proof := w.proof()
 		release := api.GroupRelease{GroupID: coordGroup, Reason: "done", Decision: "user-decision-release"}
-		if _, err := w.coordinator.ReleaseGroup(t.Context(), "", coordGroup, release, client.Claim{Token: w.lease.Token, Generation: w.lease.Claim.Generation}); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, testassert.ErrOf(w.coordinator.ReleaseGroup(t.Context(), "", coordGroup, release, client.Claim{Token: w.lease.Token, Generation: w.lease.Claim.Generation})))
+
 		w.refused(api.CodeLeaseInvalid, proof)
 	})
 	t.Run("the lease was lost", func(t *testing.T) {
 		w := newCoordWorld(t)
 		proof := w.proof()
-		if _, err := w.coordinator.ObserveGroup(t.Context(), "", coordGroup, api.AgentObservation{Status: "stopped"}, client.Claim{Token: w.lease.Token, Generation: w.lease.Claim.Generation}); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, testassert.ErrOf(w.coordinator.ObserveGroup(t.Context(), "", coordGroup, api.AgentObservation{Status: "stopped"}, client.Claim{Token: w.lease.Token, Generation: w.lease.Claim.Generation})))
+
 		w.refused(api.CodeLeaseInvalid, proof)
 	})
 }
 
 func TestCoordinatorReviewRefusesMembersThatDoNotQualify(t *testing.T) {
+	t.Parallel()
 	t.Run("a member without a task group", func(t *testing.T) {
 		w := newCoordWorld(t, func(s *worldSpec) { s.groups[1] = "" })
 		w.refused(api.CodeHeldByOther, w.proof())
@@ -386,12 +376,9 @@ func TestCoordinatorReviewRefusesMembersThatDoNotQualify(t *testing.T) {
 		card := w.show(w.tasks[1])
 		holder := w.holder(1)
 		d, err := w.hosts[1].Dispatch(t.Context(), card.TaskID, "coord-round")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := w.hosts[1].Move(t.Context(), "accept", card.TaskID, api.Move{State: "working", Authorization: d.Authorization}, &holder); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+		testassert.NoErr(t, testassert.ErrOf(w.hosts[1].Move(t.Context(), "accept", card.TaskID, api.Move{State: "working", Authorization: d.Authorization}, &holder)))
+
 		if got, err := w.hosts[1].Dispatch(t.Context(), card.TaskID, "coord-round"); err != nil || got.State != board.DispatchAccepted {
 			t.Fatalf("dispatch: %+v %v", got.State, err)
 		}
@@ -411,13 +398,12 @@ func TestCoordinatorReviewRefusesMembersThatDoNotQualify(t *testing.T) {
 				t.Fatalf("%s counts as in progress: %v", state, err)
 			}
 		}
-		if err := server.OpenDispatchRefusal("task", "- TASK_GROUP: "+coordGroup+"\n", reads(board.DispatchAccepted, nil)); err != nil {
-			t.Fatalf("a card without a binding counts as in progress: %v", err)
-		}
+		testassert.NoErr(t, server.OpenDispatchRefusal("task", "- TASK_GROUP: "+coordGroup+"\n", reads(board.DispatchAccepted, nil)), "a card without a binding counts as in progress")
 	})
 }
 
 func TestCoordinatorReviewRefusesAStaleBasis(t *testing.T) {
+	t.Parallel()
 	t.Run("a stale revision", func(t *testing.T) {
 		w := newCoordWorld(t)
 		proof := w.proof()
@@ -429,18 +415,15 @@ func TestCoordinatorReviewRefusesAStaleBasis(t *testing.T) {
 		proof := w.proof()
 		holder := w.holder(0)
 		card := w.show(w.tasks[0])
-		if _, err := w.hosts[0].PutDocument(t.Context(), "later", card.TaskID, api.Document{Path: "progress.md", Text: "later content", ExpectedRevision: card.Revision}, &holder); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, testassert.ErrOf(w.hosts[0].PutDocument(t.Context(), "later", card.TaskID, api.Document{Path: "progress.md", Text: "later content", ExpectedRevision: card.Revision}, &holder)))
+
 		w.refused(api.CodeRevisionConflict, proof)
 	})
 	t.Run("a member was taken over", func(t *testing.T) {
 		w := newCoordWorld(t)
 		old := w.proof(w.tasks[0])
 		w.f.clock.advance(91 * time.Second)
-		if _, err := w.f.project("host-c").Takeover(t.Context(), "", w.tasks[0], api.ClaimRequest{BranchMode: "main-develop", ClientID: "host-c", ExecutionID: "successor", Owner: "codex", Decision: "explicit takeover fixture", ExpectedGeneration: w.grants[0].Claim.Generation}); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, testassert.ErrOf(w.f.project("host-c").Takeover(t.Context(), "", w.tasks[0], api.ClaimRequest{BranchMode: "main-develop", ClientID: "host-c", ExecutionID: "successor", Owner: "codex", Decision: "explicit takeover fixture", ExpectedGeneration: w.grants[0].Claim.Generation})))
 
 		basis := w.basis()
 		basis[0].Generation = old.CoordinatorBasis[0].Generation
@@ -455,9 +438,7 @@ func TestCoordinatorReviewRefusesAStaleBasis(t *testing.T) {
 		before := w.revisions()
 		plan := w.plan("narrow-plan", notApplicable(), "N/A", "N/A", w.tasks[0])
 		expectCode(t, w.writePlan(plan, "narrow", w.proof()), api.CodeEvidenceIncomplete)
-		if !reflect.DeepEqual(before, w.revisions()) {
-			t.Fatal("a refused write changed the members")
-		}
+		testassert.DeepEq(t, before, w.revisions(), "a refused write changed the members")
 	})
 }
 
@@ -497,6 +478,7 @@ func mixedProofs() map[string]func(w *coordWorld) *client.Claim {
 }
 
 func TestCoordinatorReviewRefusesMixedOrMalformedProofs(t *testing.T) {
+	t.Parallel()
 	for name, build := range mixedProofs() {
 		t.Run(name, func(t *testing.T) {
 			w := newCoordWorld(t)
@@ -506,18 +488,18 @@ func TestCoordinatorReviewRefusesMixedOrMalformedProofs(t *testing.T) {
 }
 
 func TestCoordinatorReviewLeavesTheDispositionToTheHolder(t *testing.T) {
+	t.Parallel()
 	w := newCoordWorld(t)
 	before := w.revisions()
 	proof := w.proof(w.tasks[0])
 	submission := server.ReviewDispositionSubmission{Disposition: board.ReviewDisposition{TaskID: w.tasks[0], RunID: "any-run", RecordID: "any-record"}, ExpectedRevision: before[w.tasks[0]]}
 	_, err := w.coordinator.ReviewAction(t.Context(), "coordinator-disposition", "disposition", submission, proof)
 	expectCode(t, err, api.CodeHeldByOther)
-	if !reflect.DeepEqual(before, w.revisions()) {
-		t.Fatal("a refused disposition changed a member")
-	}
+	testassert.DeepEq(t, before, w.revisions(), "a refused disposition changed a member")
 }
 
 func TestCoordinatorReviewAllowsACompletedDispatchAndAnExpiredLease(t *testing.T) {
+	t.Parallel()
 	t.Run("a dispatch that completed and was not settled", func(t *testing.T) {
 		w := newCoordWorld(t)
 		w.dispatchTo(1, board.DispatchCompleted)
@@ -525,78 +507,63 @@ func TestCoordinatorReviewAllowsACompletedDispatchAndAnExpiredLease(t *testing.T
 		if d, err := w.hosts[1].Dispatch(t.Context(), card.TaskID, "coord-round"); err != nil || d.State != board.DispatchCompleted || card.State != "review" {
 			t.Fatalf("fixture: %s %+v %v", card.State, d.State, err)
 		}
-		if err := w.writePlan(w.plan("completed-plan", notApplicable(), "N/A", "N/A"), "completed-dispatch", w.proof()); err != nil {
-			t.Fatalf("a completed dispatch blocked the write: %v", err)
-		}
+		testassert.NoErr(t, w.writePlan(w.plan("completed-plan", notApplicable(), "N/A", "N/A"), "completed-dispatch", w.proof()), "a completed dispatch blocked the write")
 	})
 	t.Run("a lease that expired and was not taken over", func(t *testing.T) {
 		w := newCoordWorld(t)
 		proof := w.proof()
 		w.f.clock.advance(10 * time.Minute)
-		if err := w.writePlan(w.plan("lapsed-plan", notApplicable(), "N/A", "N/A"), "lapsed-lease", proof); err != nil {
-			t.Fatalf("an expired lease that nobody took over was refused: %v", err)
-		}
+		testassert.NoErr(t, w.writePlan(w.plan("lapsed-plan", notApplicable(), "N/A", "N/A"), "lapsed-lease", proof), "an expired lease that nobody took over was refused")
 	})
 }
 
 func TestCoordinatorReviewWriteReplaysItsReceipt(t *testing.T) {
+	t.Parallel()
 	w := newCoordWorld(t)
 	plan := w.plan("replay-plan", notApplicable(), "N/A", "N/A")
-	if err := w.writePlan(plan, "replayed", w.proof()); err != nil {
-		t.Fatal(err)
-	}
-	after := w.revisions()
+	testassert.NoErr(t, w.writePlan(plan, "replayed", w.proof()))
 
-	if err := w.writePlan(plan, "replayed", w.proof()); err != nil {
-		t.Fatalf("the retry was refused: %v", err)
-	}
-	if !reflect.DeepEqual(after, w.revisions()) {
-		t.Fatal("the retry wrote again")
-	}
+	after := w.revisions()
+	testassert.NoErr(t, w.writePlan(plan, "replayed", w.proof()), "the retry was refused")
+	testassert.DeepEq(t, after, w.revisions(), "the retry wrote again")
 }
 
 func TestCoordinatorReviewWriteEmitsGroupAggregateEventWithoutAGeneration(t *testing.T) {
+	t.Parallel()
 	w := newCoordWorld(t)
 	page, err := w.coordinator.Events(t.Context(), "", 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := w.writePlan(w.plan("event-plan", notApplicable(), "N/A", "N/A"), "events", w.proof()); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, w.writePlan(w.plan("event-plan", notApplicable(), "N/A", "N/A"), "events", w.proof()))
+
 	next, err := w.coordinator.Events(t.Context(), page.Cursor, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	var matched []api.Event
 	for _, e := range next.Events {
 		if e.Type == api.EventTypeReviewPlanUpdated {
 			matched = append(matched, e)
 		}
 	}
-	if len(matched) != 1 {
-		t.Fatalf("expected 1 aggregate review.plan_updated event, got %d: %+v", len(matched), next.Events)
-	}
+	testassert.Eq(t, len(matched), 1, "expected 1 aggregate review.plan_updated event, got %d: %+v", len(matched), next.Events)
+
 	ev := matched[0]
-	if ev.Kind != api.EventTaskChanged || ev.GroupID != coordGroup || ev.TaskID != "" || ev.Generation != 0 {
-		t.Fatalf("aggregate review event = %+v, want task_changed for %s with no task/generation", ev, coordGroup)
-	}
+	testassert.False(t, ev.Kind != api.EventTaskChanged || ev.GroupID != coordGroup || ev.TaskID != "" || ev.Generation != 0, "aggregate review event = %+v, want task_changed for %s with no task/generation", ev, coordGroup)
+
 	var data map[string]any
-	if err := json.Unmarshal(ev.Data, &data); err != nil {
-		t.Fatalf("unmarshal event data: %v", err)
-	}
+	testassert.NoErr(t, json.Unmarshal(ev.Data, &data), "unmarshal event data")
+
 	if got := int(data["member_count"].(float64)); got != len(w.tasks) {
 		t.Fatalf("member_count = %d, want %d (data=%v)", got, len(w.tasks), data)
 	}
 }
 
 func TestCoordinatorReviewWriteLogsOneRecordWithoutTokens(t *testing.T) {
+	t.Parallel()
 	w := newCoordWorld(t)
 	proof := w.proof()
 	before := strings.Count(w.logs.String(), "review write by group coordinator")
-	if err := w.writePlan(w.plan("log-plan", notApplicable(), "N/A", "N/A"), "logged", proof); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, w.writePlan(w.plan("log-plan", notApplicable(), "N/A", "N/A"), "logged", proof))
+
 	text := w.logs.String()
 	if got := strings.Count(text, "review write by group coordinator") - before; got != 1 {
 		t.Fatalf("%d records:\n%s", got, text)
@@ -608,21 +575,15 @@ func TestCoordinatorReviewWriteLogsOneRecordWithoutTokens(t *testing.T) {
 		}
 	}
 	for _, want := range []string{"operation=review-plan", "group=" + coordGroup, "generation=" + "1", w.tasks[0], w.tasks[1]} {
-		if !strings.Contains(line, want) {
-			t.Fatalf("the record lacks %q: %s", want, line)
-		}
+		testassert.Contains(t, line, want, "the record lacks %q: %s", want, line)
 	}
 	for _, secret := range []string{w.lease.Token, w.grants[0].Token, w.grants[1].Token} {
-		if strings.Contains(text, secret) {
-			t.Fatal("the server log holds a token")
-		}
+		testassert.NotContains(t, text, secret, "the server log holds a token")
 	}
 
 	count := strings.Count(w.logs.String(), "review write by group coordinator")
 	w.refused(api.CodeRevisionConflict, func() *client.Claim { p := w.proof(); p.CoordinatorBasis[0].Revision--; return p }())
-	if strings.Count(w.logs.String(), "review write by group coordinator") != count {
-		t.Fatal("a refused write was logged as a coordinator write")
-	}
+	testassert.Eq(t, strings.Count(w.logs.String(), "review write by group coordinator"), count, "a refused write was logged as a coordinator write")
 }
 
 const coordWriter = "coordinator-review-writer-secret-0123456789abcdef0123456789abcdef0123"
@@ -685,15 +646,12 @@ func required() map[string]string {
 }
 
 func TestCoordinatorReviewWritesEveryOperation(t *testing.T) {
+	t.Parallel()
 
 	ok := func(t *testing.T, w *coordWorld, what string, err error) {
 		t.Helper()
-		if err != nil {
-			t.Fatalf("%s: the coordinator write was refused: %v", what, err)
-		}
-		if w.requests() != 0 {
-			t.Fatalf("%s created collaboration requests", what)
-		}
+		testassert.NoErr(t, err, "%s: the coordinator write was refused: %v", what, err)
+		testassert.Eq(t, w.requests(), 0, "%s created collaboration requests", what)
 	}
 	ctx := func(t *testing.T) context.Context { return t.Context() }
 
@@ -728,9 +686,8 @@ func TestCoordinatorReviewWritesEveryOperation(t *testing.T) {
 		request := board.ReviewCloseRequest{BatchID: batch, ExpectedRevision: view.Batch.Revision, ViewHash: board.ReviewViewDigest(view), Author: "coordinator",
 			Roles: map[string]board.ReviewRoleConclusion{}, ResolvedFailures: map[string]string{}, Opinions: []board.ReviewOpinion{}}
 		edges, _, err := board.ReviewClosureEdges(view, request)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		evidence := board.ReviewGitEvidence{CWD: "project:" + w.coordinator.ID(), Head: "N/A", NotApplicable: "coordinator fixture", VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano), Edges: edges}
 		_, err = w.coordinator.ReviewClose(ctx(t), "close", map[string]any{"request": request, "evidence": evidence}, w.proof())
 		ok(t, w, "close", err)
@@ -751,9 +708,7 @@ func TestCoordinatorReviewWritesEveryOperation(t *testing.T) {
 		ok(t, w, "publish", w.publish(run))
 		for _, id := range w.tasks {
 			indexes, err := board.ParseReviewIndexes(w.show(id).Text)
-			if err != nil || len(indexes) != 1 {
-				t.Fatalf("%s: run was not published once: %+v %v", id, indexes, err)
-			}
+			testassert.False(t, err != nil || len(indexes) != 1, "%s: run was not published once: %+v %v", id, indexes, err)
 		}
 	})
 	t.Run("review-abandon", func(t *testing.T) {
@@ -803,8 +758,8 @@ func (w *coordWorld) closeBatch(batch string, roles map[string]board.ReviewRoleC
 		w.t.Fatal(err)
 	}
 	view := w.batchView(batch)
-	request := board.ReviewCloseRequest{BatchID: batch, ExpectedRevision: view.Batch.Revision, ViewHash: board.ReviewViewDigest(view), Author: "coordinator",
-		Roles: roles, ResolvedFailures: map[string]string{}, Opinions: []board.ReviewOpinion{}}
+	request := board.ReviewCloseRequest{BatchID: batch, ExpectedRevision: view.Batch.Revision, ViewHash: board.ReviewViewDigest(view), Author: "coordinator", Roles: roles, ResolvedFailures: map[string]string{}, Opinions: []board.ReviewOpinion{}}
+
 	edges, _, err := board.ReviewClosureEdges(view, request)
 	if err != nil {
 		w.t.Fatal(err)
@@ -873,52 +828,44 @@ func (w *coordWorld) hidePlanPointers(fn func()) {
 }
 
 func TestCoordinatorReviewResolvesAnUnplannedBatch(t *testing.T) {
+	t.Parallel()
 	w := newCoordWorld(t)
 	clean := "PASS\n```kander-findings\n{\"FINDINGS\":[],\"NON_BLOCKING\":[]}\n```\n"
 	plan := w.plan("resolve-plan", required(), coordBase, coordTarget)
 	cover := plan.PlanID + "-batch"
-	if err := w.writePlan(plan, "resolve-plan", w.proof()); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, w.writePlan(plan, "resolve-plan", w.proof()))
+
 	run := w.finalize(w.prepareRun("cover-run", cover, 0, required()), clean)
-	if err := w.publish(run); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, w.publish(run))
+
 	assignment := board.ReviewAssignment{RunID: run.RunID, BatchID: cover, Author: "coordinator", Basis: "no findings", Items: map[string][]string{}}
-	if _, err := w.coordinator.ReviewAction(t.Context(), "assign-cover", "assign", assignment, w.proof()); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(w.coordinator.ReviewAction(t.Context(), "assign-cover", "assign", assignment, w.proof())))
+
 	w.closeBatch(cover, map[string]board.ReviewRoleConclusion{"PMQA": {RunID: run.RunID, PassedAt: run.Commit, Basis: "independently checked"}})
 	w.hidePlanPointers(func() {
 		stray := w.finalize(w.prepareRun("stray-run", "stray-batch", 0, required()), clean)
-		if err := w.publish(stray); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, w.publish(stray))
 	})
 	stored := readPlan(t, w.coordinator, plan.PlanID)
 	extension := board.ReviewPlanExtension{PlanID: plan.PlanID, ExpectedRevision: stored.Revision, Author: "coordinator", Basis: "the closed batch covers the stray one",
 		ResolveBatch: &board.ReviewBatchResolutionRequest{BatchID: "stray-batch", CoveringBatchID: cover, Findings: []board.ReviewResolvedFinding{}}}
 	raw, err := w.coordinator.ReviewAction(t.Context(), "resolution-facts", "resolution-facts", extension, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	var facts board.ReviewResolutionFacts
-	if err := json.Unmarshal(raw, &facts); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, json.Unmarshal(raw, &facts))
+
 	resolution := api.ReviewResolution{Extension: extension, Facts: facts, Git: board.ReviewResolutionGit{CWD: facts.CWD, VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano), Edges: facts.Edges}}
-	if _, err := w.coordinator.ReviewAction(t.Context(), "resolve", "resolve-batch", resolution, w.proof()); err != nil {
-		t.Fatalf("the coordinator resolution was refused: %v", err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(w.coordinator.ReviewAction(t.Context(), "resolve", "resolve-batch", resolution, w.proof())), "the coordinator resolution was refused")
+
 	if got := readPlan(t, w.coordinator, plan.PlanID); len(got.ResolvedBatches) != 1 || got.Revision != stored.Revision+1 {
 		t.Fatalf("plan: %+v", got)
 	}
-	if w.requests() != 0 {
-		t.Fatal("the resolution created collaboration requests")
-	}
+	testassert.Eq(t, w.requests(), 0, "the resolution created collaboration requests")
 }
 
 func TestCoordinatorReviewRefusesMixedProofsWhenRecoveringAPreparedRun(t *testing.T) {
+	t.Parallel()
 	for name, build := range mixedProofs() {
 		t.Run(name, func(t *testing.T) {
 			w := newCoordWorld(t)
@@ -929,9 +876,7 @@ func TestCoordinatorReviewRefusesMixedProofsWhenRecoveringAPreparedRun(t *testin
 			request := w.prepareRequest("recover-run", "recover-batch", 0, required())
 			_, err := w.coordinator.ReviewRuntime(t.Context(), client.NewKey(), "recover-run", "prepare", request, proof)
 			expectCode(t, err, api.CodeInvalidRequest)
-			if !reflect.DeepEqual(before, w.revisions()) {
-				t.Fatal("a refused recovery changed the members")
-			}
+			testassert.DeepEq(t, before, w.revisions(), "a refused recovery changed the members")
 		})
 	}
 }
@@ -961,14 +906,9 @@ func TestReviewPlanWithUnorderedMembersReplays(t *testing.T) {
 	slices.Reverse(ids)
 	plan := w.plan("unordered-plan", notApplicable(), "N/A", "N/A", ids...)
 	first, err := coordinator.ReviewPlan(t.Context(), "unordered-plan", plan, w.proof())
-	if err != nil {
-		t.Fatalf("the plan was refused: %v", err)
-	}
+	testassert.NoErr(t, err, "the plan was refused")
+
 	again, err := coordinator.ReviewPlan(t.Context(), "unordered-plan", plan, w.proof())
-	if err != nil || !bytes.Equal(first, again) {
-		t.Fatalf("replay: %s %v, first %s", again, err, first)
-	}
-	if !slices.Equal(recorder.statuses, []int{http.StatusOK, http.StatusOK}) {
-		t.Fatalf("statuses %v", recorder.statuses)
-	}
+	testassert.False(t, err != nil || !bytes.Equal(first, again), "replay: %s %v, first %s", again, err, first)
+	testassert.True(t, slices.Equal(recorder.statuses, []int{http.StatusOK, http.StatusOK}), "statuses %v", recorder.statuses)
 }

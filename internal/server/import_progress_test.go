@@ -20,39 +20,31 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 func editSpec(t *testing.T, source, state, id string, edit func(string) string) {
 	t.Helper()
 	path := filepath.Join(source, state, id, "spec.md")
 	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(edit(string(data))), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, os.WriteFile(path, []byte(edit(string(data))), 0o600))
 }
 
 func stripSize(t *testing.T, source string) []string {
 	t.Helper()
 	var ids []string
 	specs, err := filepath.Glob(filepath.Join(source, "*", "*", "spec.md"))
-	if err != nil || len(specs) == 0 {
-		t.Fatalf("fixture cards: %v %v", specs, err)
-	}
+	testassert.False(t, err != nil || len(specs) == 0, "fixture cards: %v %v", specs, err)
+
 	for _, spec := range specs {
 		data, err := os.ReadFile(spec)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		out := strings.Replace(string(data), "- SIZE: small\n", "", 1)
-		if out == string(data) {
-			t.Fatalf("%s has no small SIZE line", spec)
-		}
-		if err := os.WriteFile(spec, []byte(out), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NotEq(t, out, string(data), "%s has no small SIZE line", spec)
+		testassert.NoErr(t, os.WriteFile(spec, []byte(out), 0o600))
+
 		ids = append(ids, filepath.Base(filepath.Dir(spec)))
 	}
 	slices.Sort(ids)
@@ -74,9 +66,8 @@ func addClosedCard(t *testing.T, source, state, slug string, bad bool) string {
 		}
 		return text
 	})
-	if err := os.Rename(filepath.Join(source, "backlog", id), filepath.Join(source, state, id)); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.Rename(filepath.Join(source, "backlog", id), filepath.Join(source, state, id)))
+
 	return id
 }
 
@@ -98,15 +89,15 @@ func phasesOf(progress []api.ImportProgress) []string {
 var allImportPhases = []string{api.ImportPhaseLock, api.ImportPhaseScan, api.ImportPhaseCopy, api.ImportPhaseVerify, api.ImportPhaseCheck, api.ImportPhasePublish}
 
 func TestImportReportsEveryPhaseInOrder(t *testing.T) {
+	t.Parallel()
 	source := v1Board(t)
-	s, h := openTest(t, t.TempDir(), nil)
+	s, h := openTest(t, FastTempDir(t), nil)
 	defer h.Close()
 	defer s.Close()
 	report, got := collectProgress()
 	result, err := s.ImportWithProgress(t.Context(), "demo", "", source, report)
-	if err != nil || result.Tasks != 2 {
-		t.Fatalf("import: %+v %v", result, err)
-	}
+	testassert.False(t, err != nil || result.Tasks != 2, "import: %+v %v", result, err)
+
 	if phases := phasesOf(*got); !slices.Equal(phases, allImportPhases) {
 		t.Fatalf("phases %v, want %v", phases, allImportPhases)
 	}
@@ -116,17 +107,13 @@ func TestImportReportsEveryPhaseInOrder(t *testing.T) {
 			copying = append(copying, p)
 		}
 	}
-	if len(copying) < 2 || copying[0].Done != 0 || copying[0].Total != result.Files || copying[0].TotalBytes == 0 {
-		t.Fatalf("copy start: %+v", copying)
-	}
+	testassert.False(t, len(copying) < 2 || copying[0].Done != 0 || copying[0].Total != result.Files || copying[0].TotalBytes == 0, "copy start: %+v", copying)
+
 	last := copying[len(copying)-1]
-	if last.Done != last.Total || last.Bytes != last.TotalBytes {
-		t.Fatalf("copy end: %+v", last)
-	}
+	testassert.False(t, last.Done != last.Total || last.Bytes != last.TotalBytes, "copy end: %+v", last)
+
 	for i := 1; i < len(copying); i++ {
-		if copying[i].Done < copying[i-1].Done || copying[i].Bytes < copying[i-1].Bytes {
-			t.Fatalf("copy counts went back: %+v then %+v", copying[i-1], copying[i])
-		}
+		testassert.False(t, copying[i].Done < copying[i-1].Done || copying[i].Bytes < copying[i-1].Bytes, "copy counts went back: %+v then %+v", copying[i-1], copying[i])
 	}
 
 	again, got2 := collectProgress()
@@ -139,52 +126,40 @@ func TestImportReportsEveryPhaseInOrder(t *testing.T) {
 }
 
 func TestImportDefaultsAMissingSizeAndKeepsTheSource(t *testing.T) {
+	t.Parallel()
 	source := v1Board(t)
 	ids := stripSize(t, source)
 	_, before, err := snapshotTree(source)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s, h := openTest(t, t.TempDir(), nil)
+	testassert.NoErr(t, err)
+
+	s, h := openTest(t, FastTempDir(t), nil)
 	defer h.Close()
 	defer s.Close()
 	result, err := s.Import("demo", "", source)
-	if err != nil || result.Tasks != 2 || result.Existing || len(result.Warnings) != 0 {
-		t.Fatalf("import: %+v %v", result, err)
-	}
-	if !slices.Equal(result.DefaultedSize, ids) {
-		t.Fatalf("defaulted %v, want %v", result.DefaultedSize, ids)
-	}
+	testassert.False(t, err != nil || result.Tasks != 2 || result.Existing || len(result.Warnings) != 0, "import: %+v %v", result, err)
+	testassert.True(t, slices.Equal(result.DefaultedSize, ids), "defaulted %v, want %v", result.DefaultedSize, ids)
+
 	if _, after, _ := snapshotTree(source); after != before || result.Snapshot != before {
 		t.Fatal("the source board must stay byte-identical and the snapshot is the source digest")
 	}
 	p, err := s.project(result.Project.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	for _, id := range ids {
 		state := filepath.Base(filepath.Dir(filepath.Dir(mustFind(t, source, id))))
 		original, err := os.ReadFile(filepath.Join(source, state, id, "spec.md"))
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		published, found := readProjectDoc(t, p, id, "spec.md")
-		if !found {
-			t.Fatalf("%s: spec.md missing", id)
-		}
-		if string(published) != board.DefaultedSizeText(string(original)) || strings.Count(string(published), "- SIZE: large\n") != 1 || len(published) != len(original)+len("- SIZE: large\n") {
-			t.Fatalf("%s: published text differs from the source by more than one SIZE line", id)
-		}
+		testassert.True(t, found, "%s: spec.md missing", id)
+		testassert.False(t, string(published) != board.DefaultedSizeText(string(original)) || strings.Count(string(published), "- SIZE: large\n") != 1 || len(published) != len(original)+len("- SIZE: large\n"), "%s: published text differs from the source by more than one SIZE line", id)
 	}
 	again, err := s.Import("demo", "", source)
-	if err != nil || !again.Existing || !slices.Equal(again.DefaultedSize, ids) || again.Snapshot != result.Snapshot {
-		t.Fatalf("the same snapshot answers with the same defaults: %+v %v", again, err)
-	}
+	testassert.False(t, err != nil || !again.Existing || !slices.Equal(again.DefaultedSize, ids) || again.Snapshot != result.Snapshot, "the same snapshot answers with the same defaults: %+v %v", again, err)
 
-	moved := filepath.Join(t.TempDir(), "kanban")
-	if err := os.CopyFS(moved, os.DirFS(source)); err != nil {
-		t.Fatal(err)
-	}
+	moved := filepath.Join(FastTempDir(t), "kanban")
+	testassert.NoErr(t, os.CopyFS(moved, os.DirFS(source)))
+
 	if elsewhere, err := s.Import("demo", "", moved); err != nil || !elsewhere.Existing || !slices.Equal(elsewhere.DefaultedSize, ids) {
 		t.Fatalf("copy of the source: %+v %v", elsewhere, err)
 	}
@@ -193,59 +168,52 @@ func TestImportDefaultsAMissingSizeAndKeepsTheSource(t *testing.T) {
 func mustFind(t *testing.T, source, id string) string {
 	t.Helper()
 	matches, _ := filepath.Glob(filepath.Join(source, "*", id, "spec.md"))
-	if len(matches) != 1 {
-		t.Fatalf("card %s: %v", id, matches)
-	}
+	testassert.Eq(t, len(matches), 1, "card %s: %v", id, matches)
+
 	return matches[0]
 }
 
 func TestImportAcceptsProblemsOfClosedCardsAsWarnings(t *testing.T) {
+	t.Parallel()
 	for _, state := range []string{"done", "archived", "trash"} {
 		t.Run(state, func(t *testing.T) {
 			source := v1Board(t)
 			closed := addClosedCard(t, source, state, "history", true)
-			s, h := openTest(t, t.TempDir(), nil)
+			s, h := openTest(t, FastTempDir(t), nil)
 			defer h.Close()
 			defer s.Close()
 			result, err := s.Import("demo", "", source)
-			if err != nil || result.Tasks != 3 || len(result.Warnings) != 1 {
-				t.Fatalf("import: %+v %v", result, err)
-			}
+			testassert.False(t, err != nil || result.Tasks != 3 || len(result.Warnings) != 1, "import: %+v %v", result, err)
+
 			w := result.Warnings[0]
-			if !slices.Equal(w.TaskIDs, []string{closed}) || !strings.Contains(w.Message, closed) {
-				t.Fatalf("warning: %+v", w)
-			}
+			testassert.False(t, !slices.Equal(w.TaskIDs, []string{closed}) || !strings.Contains(w.Message, closed), "warning: %+v", w)
+
 			again, err := s.Import("demo", "", source)
-			if err != nil || !again.Existing || len(again.Warnings) != 1 || again.Warnings[0].Message != w.Message {
-				t.Fatalf("the same snapshot answers with the same warnings: %+v %v", again, err)
-			}
+			testassert.False(t, err != nil || !again.Existing || len(again.Warnings) != 1 || again.Warnings[0].Message != w.Message, "the same snapshot answers with the same warnings: %+v %v", again, err)
+
 			p, _ := s.project(result.Project.ID)
 			published, found := readProjectDoc(t, p, closed, "spec.md")
 			original, err := os.ReadFile(filepath.Join(source, state, closed, "spec.md"))
-			if err != nil || !found || !bytes.Equal(published, original) {
-				t.Fatalf("a warned card is imported as it is: found=%v err=%v", found, err)
-			}
+			testassert.False(t, err != nil || !found || !bytes.Equal(published, original), "a warned card is imported as it is: found=%v err=%v", found, err)
 		})
 	}
 }
 
 func TestImportRejectsTheSameProblemOnAnActiveCard(t *testing.T) {
+	t.Parallel()
 	for _, state := range []string{"backlog", "working"} {
 		t.Run(state, func(t *testing.T) {
 			source := v1Board(t)
 			active := addClosedCard(t, source, "done", "history", true)
 			ids, _ := filepath.Glob(filepath.Join(source, state, "*"))
 			editSpec(t, source, state, filepath.Base(ids[0]), badPrerequisites)
-			s, h := openTest(t, t.TempDir(), nil)
+			s, h := openTest(t, FastTempDir(t), nil)
 			defer h.Close()
 			defer s.Close()
 			result, err := s.Import("demo", "", source)
-			if err == nil || !strings.Contains(err.Error(), "staged board fails check; nothing was published") || !strings.Contains(err.Error(), filepath.Base(ids[0])) {
-				t.Fatalf("an active card with the problem must be refused: %+v %v", result, err)
-			}
-			if strings.Contains(err.Error(), active) {
-				t.Fatalf("the refusal lists only blocking problems: %v", err)
-			}
+			testassert.False(t, err == nil || !strings.Contains(err.Error(), "staged board fails check; nothing was published") || !strings.Contains(err.Error(), filepath.Base(ids[0])), "an active card with the problem must be refused: %+v %v", result, err)
+			testassert.NotContains(t, err.Error(), active, "the refusal lists only blocking problems: %v", err)
+
 			p, _ := s.project(mustProject(t, s, "demo"))
 			if view := loadProjectBoard(t, p); len(view.Entries) != 0 {
 				t.Fatalf("nothing is published: %+v", view.Entries)
@@ -260,22 +228,21 @@ func TestImportRejectsTheSameProblemOnAnActiveCard(t *testing.T) {
 func mustProject(t *testing.T, s *Server, name string) string {
 	t.Helper()
 	info, err := s.projectByName(name)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	return info.ID
 }
 
 func TestImportFaultRollsBackSQLiteTransactionCleanly(t *testing.T) {
+	t.Parallel()
 	for _, step := range []string{"copying", "copied", "prepared"} {
 		t.Run(step, func(t *testing.T) {
 			source := v1Board(t)
 			stripSize(t, source)
-			data := t.TempDir()
+			data := FastTempDir(t)
 			srv, err := Open(Options{DataDir: data})
-			if err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, err)
+
 			interrupted := fmt.Errorf("interrupted at %s", step)
 			srv.importFault = func(current string) error {
 				if current == step {
@@ -287,17 +254,15 @@ func TestImportFaultRollsBackSQLiteTransactionCleanly(t *testing.T) {
 				t.Fatalf("boundary %s: %v", step, err)
 			}
 			p, err := srv.project(mustProject(t, srv, "rolledback"))
-			if err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, err)
+
 			if view := loadProjectBoard(t, p); len(view.Entries) != 0 {
 				t.Fatalf("rolled back import left tasks: %+v", view.Entries)
 			}
 			srv.importFault = nil
 			res, err := srv.Import("rolledback", "", source)
-			if err != nil || res.Existing || res.Tasks != 2 || len(res.DefaultedSize) != 2 {
-				t.Fatalf("retry after rollback: %+v %v", res, err)
-			}
+			testassert.False(t, err != nil || res.Existing || res.Tasks != 2 || len(res.DefaultedSize) != 2, "retry after rollback: %+v %v", res, err)
+
 			_ = srv.Close()
 		})
 	}
@@ -306,16 +271,14 @@ func TestImportFaultRollsBackSQLiteTransactionCleanly(t *testing.T) {
 func streamImport(t *testing.T, url, token, body string) (int, string, []api.ImportStreamLine, string) {
 	t.Helper()
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, url+"/api/v1/server/import", strings.NewReader(body))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	req.Header.Set(api.HeaderProtocol, strconv.Itoa(api.ProtocolVersion))
 	req.Header.Set(api.HeaderAdminToken, token)
 	req.Header.Set("Accept", api.ImportStreamType)
 	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	defer resp.Body.Close()
 	var raw bytes.Buffer
 	var lines []api.ImportStreamLine
@@ -333,67 +296,57 @@ func streamImport(t *testing.T, url, token, body string) (int, string, []api.Imp
 }
 
 func TestImportRouteStreamsProgressThenTheResult(t *testing.T) {
+	t.Parallel()
 	source := v1Board(t)
-	s, h := openTest(t, t.TempDir(), nil)
+	s, h := openTest(t, FastTempDir(t), nil)
 	defer h.Close()
 	defer s.Close()
 	body := fmt.Sprintf(`{"project":"demo","from":%q}`, source)
 	status, contentType, lines, raw := streamImport(t, h.URL, s.adminToken, body)
-	if status != http.StatusOK || contentType != api.ImportStreamType {
-		t.Fatalf("status=%d type=%q", status, contentType)
-	}
-	if strings.Contains(raw, s.adminToken) {
-		t.Fatal("the stream carries the administration token")
-	}
+	testassert.False(t, status != http.StatusOK || contentType != api.ImportStreamType, "status=%d type=%q", status, contentType)
+	testassert.NotContains(t, raw, s.adminToken, "the stream carries the administration token")
+
 	var progress []api.ImportProgress
 	for i, line := range lines[:len(lines)-1] {
-		if line.Progress == nil || line.Result != nil || line.Error != nil {
-			t.Fatalf("line %d is not a progress line: %+v", i, line)
-		}
+		testassert.False(t, line.Progress == nil || line.Result != nil || line.Error != nil, "line %d is not a progress line: %+v", i, line)
+
 		progress = append(progress, *line.Progress)
 	}
 	if phases := phasesOf(progress); !slices.Equal(phases, allImportPhases) {
 		t.Fatalf("streamed phases %v, want %v", phases, allImportPhases)
 	}
 	last := lines[len(lines)-1]
-	if last.Result == nil || last.Result.Tasks != 2 || last.Error != nil {
-		t.Fatalf("last line: %+v", last)
-	}
-	if _, err := s.projectByName("demo"); err != nil {
-		t.Fatal(err)
-	}
+	testassert.False(t, last.Result == nil || last.Result.Tasks != 2 || last.Error != nil, "last line: %+v", last)
+	testassert.NoErr(t, testassert.ErrOf(s.projectByName("demo")))
 }
 
 func TestImportRouteStreamsAnErrorWithItsStatus(t *testing.T) {
+	t.Parallel()
 	source := v1Board(t)
-	s, h := openTest(t, t.TempDir(), nil)
+	s, h := openTest(t, FastTempDir(t), nil)
 	defer h.Close()
 	defer s.Close()
-	if _, err := s.Import("demo", "", source); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(s.Import("demo", "", source)))
+
 	snap, err := board.ReadV1Directory(t.Context(), source, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	for id, card := range snap.Cards {
 		editSpec(t, source, card.State, id, func(text string) string { return text + "\nconflict\n" })
 	}
 	status, _, lines, _ := streamImport(t, h.URL, s.adminToken, fmt.Sprintf(`{"project":"demo","from":%q}`, source))
 	last := lines[len(lines)-1]
-	if status != http.StatusOK || last.Error == nil || last.Error.Code != api.CodeBoardRejected || last.Status != http.StatusUnprocessableEntity {
-		t.Fatalf("status=%d last=%+v", status, last)
-	}
+	testassert.False(t, status != http.StatusOK || last.Error == nil || last.Error.Code != api.CodeBoardRejected || last.Status != http.StatusUnprocessableEntity, "status=%d last=%+v", status, last)
+
 	c, _ := client.New(h.URL, "host-b")
 	_, err = c.ImportWithProgress(t.Context(), s.adminToken, api.ImportRequest{Project: "demo", From: source}, func(api.ImportProgress) {})
 	var apiErr *api.Error
-	if !errors.As(err, &apiErr) || apiErr.Code != api.CodeBoardRejected || apiErr.Status != http.StatusUnprocessableEntity {
-		t.Fatalf("the client restores the status of a streamed error: %v", err)
-	}
+	testassert.False(t, !errors.As(err, &apiErr) || apiErr.Code != api.CodeBoardRejected || apiErr.Status != http.StatusUnprocessableEntity, "the client restores the status of a streamed error: %v", err)
 }
 
 func TestImportRouteRefusesBeforeItStreams(t *testing.T) {
-	s, h := openTest(t, t.TempDir(), nil)
+	t.Parallel()
+	s, h := openTest(t, FastTempDir(t), nil)
 	defer h.Close()
 	defer s.Close()
 	for name, tc := range map[string]struct {
@@ -406,24 +359,21 @@ func TestImportRouteRefusesBeforeItStreams(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			status, contentType, lines, raw := streamImport(t, h.URL, tc.token, tc.body)
-			if status != tc.status || !strings.HasPrefix(contentType, "application/json") || len(lines) != 1 || lines[0].Progress != nil {
-				t.Fatalf("status=%d type=%q body=%s", status, contentType, raw)
-			}
+			testassert.False(t, status != tc.status || !strings.HasPrefix(contentType, "application/json") || len(lines) != 1 || lines[0].Progress != nil, "status=%d type=%q body=%s", status, contentType, raw)
 		})
 	}
 }
 
 func TestImportRouteWithoutAcceptAnswersWithOneJSON(t *testing.T) {
+	t.Parallel()
 	source := v1Board(t)
 	stripSize(t, source)
-	s, h := openTest(t, t.TempDir(), nil)
+	s, h := openTest(t, FastTempDir(t), nil)
 	defer h.Close()
 	defer s.Close()
 	c, _ := client.New(h.URL, "host-b")
 	result, err := c.Import(t.Context(), s.adminToken, api.ImportRequest{Project: "demo", From: source})
-	if err != nil || result.Tasks != 2 || len(result.DefaultedSize) != 2 {
-		t.Fatalf("single response: %+v %v", result, err)
-	}
+	testassert.False(t, err != nil || result.Tasks != 2 || len(result.DefaultedSize) != 2, "single response: %+v %v", result, err)
 }
 
 func TestImportRepeatsTheLatestReportWhileOneStepRunsLong(t *testing.T) {
@@ -431,7 +381,7 @@ func TestImportRepeatsTheLatestReportWhileOneStepRunsLong(t *testing.T) {
 	importProgressInterval = 20 * time.Millisecond
 	t.Cleanup(func() { importProgressInterval = previous })
 	source := v1Board(t)
-	s, h := openTest(t, t.TempDir(), nil)
+	s, h := openTest(t, FastTempDir(t), nil)
 	defer h.Close()
 	defer s.Close()
 	var mu sync.Mutex
@@ -476,9 +426,7 @@ func TestImportRepeatsTheLatestReportWhileOneStepRunsLong(t *testing.T) {
 			held++
 		}
 	}
-	if held < 3 {
-		t.Fatalf("the unchanged count was repeated %d times: %+v", held, copies)
-	}
+	testassert.False(t, held < 3, "the unchanged count was repeated %d times: %+v", held, copies)
 }
 
 func TestImportRepeatsTheNewestCountsWhileTheNextFileRunsLong(t *testing.T) {
@@ -486,7 +434,7 @@ func TestImportRepeatsTheNewestCountsWhileTheNextFileRunsLong(t *testing.T) {
 	importProgressInterval = 50 * time.Millisecond
 	t.Cleanup(func() { importProgressInterval = previous })
 	source := v1Board(t)
-	s, h := openTest(t, t.TempDir(), nil)
+	s, h := openTest(t, FastTempDir(t), nil)
 	defer h.Close()
 	defer s.Close()
 	var mu sync.Mutex
@@ -530,9 +478,8 @@ func TestImportRepeatsTheNewestCountsWhileTheNextFileRunsLong(t *testing.T) {
 	if result, err := s.ImportWithProgress(t.Context(), "demo", "", source, report); err != nil || result.Tasks != 2 {
 		t.Fatalf("import: %+v %v", result, err)
 	}
-	if files < 2 {
-		t.Fatalf("copying checkpoint hit %d times, want >= 2", files)
-	}
+	testassert.False(t, files < 2, "copying checkpoint hit %d times, want >= 2", files)
+
 	mu.Lock()
 	defer mu.Unlock()
 	sawNonZeroIntermediate := false
@@ -542,14 +489,13 @@ func TestImportRepeatsTheNewestCountsWhileTheNextFileRunsLong(t *testing.T) {
 			break
 		}
 	}
-	if !sawNonZeroIntermediate {
-		t.Fatalf("expected non-zero intermediate byte progress during copying, got %+v", copies)
-	}
+	testassert.True(t, sawNonZeroIntermediate, "expected non-zero intermediate byte progress during copying, got %+v", copies)
 }
 
 func TestImportCancelAtPreparedRollsBackEverything(t *testing.T) {
+	t.Parallel()
 	source := v1Board(t)
-	s, h := openTest(t, t.TempDir(), nil)
+	s, h := openTest(t, FastTempDir(t), nil)
 	defer h.Close()
 	defer s.Close()
 
@@ -566,10 +512,8 @@ func TestImportCancelAtPreparedRollsBackEverything(t *testing.T) {
 	s.importFault = nil
 
 	p, err := s.project(mustProject(t, s, "demo"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := p.readTx(t.Context(), func(r *board.ReadTx) error {
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, p.readTx(t.Context(), func(r *board.ReadTx) error {
 		v, err := r.BoardView()
 		if err != nil {
 			return err
@@ -592,35 +536,27 @@ func TestImportCancelAtPreparedRollsBackEverything(t *testing.T) {
 			t.Fatalf("rolled back import left %d outbox entries", len(outbox))
 		}
 		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 
 	res, err := s.Import("demo", "", source)
-	if err != nil || res.Existing || res.Tasks != 2 {
-		t.Fatalf("clean rerun after prepared rollback: %+v %v", res, err)
-	}
+	testassert.False(t, err != nil || res.Existing || res.Tasks != 2, "clean rerun after prepared rollback: %+v %v", res, err)
 }
 
 func TestImportCopyProgressIsMonotonicAndBoundedWithoutSize(t *testing.T) {
-	source := filepath.Join(t.TempDir(), "bare-no-size")
+	t.Parallel()
+	source := filepath.Join(FastTempDir(t), "bare-no-size")
 	for _, st := range board.States {
-		if err := os.MkdirAll(filepath.Join(source, st), 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, os.MkdirAll(filepath.Join(source, st), 0o700))
 	}
 	for _, id := range []string{"20261215-first-nosize-task", "20261215-second-nosize-task"} {
 		dir := filepath.Join(source, "backlog", id)
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, os.MkdirAll(dir, 0o700))
+
 		spec := "# " + id + "\n\n- TYPE: chore\n- LANGUAGE: en\n- TASK_GROUP:\n- OWNER:\n- RESULT:\n\n## GOAL\nTest monotonic copy progress.\n\n## EXPECTED_OUTCOME\nBounded bytes.\n\n## ACCEPTANCE_CRITERIA\n- [ ] Pass.\n\n## OUT_OF_SCOPE\n- None.\n\n## DISCUSSION\n\n## IMPLEMENTATION\n\n## SUMMARY\n"
-		if err := os.WriteFile(filepath.Join(dir, "spec.md"), []byte(spec), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, os.WriteFile(filepath.Join(dir, "spec.md"), []byte(spec), 0o600))
 	}
 
-	s, h := openTest(t, t.TempDir(), nil)
+	s, h := openTest(t, FastTempDir(t), nil)
 	defer h.Close()
 	defer s.Close()
 
@@ -630,28 +566,18 @@ func TestImportCopyProgressIsMonotonicAndBoundedWithoutSize(t *testing.T) {
 			copies = append(copies, p)
 		}
 	})
-	if err != nil || res.Tasks != 2 || len(res.DefaultedSize) != 2 {
-		t.Fatalf("import: %+v err=%v", res, err)
-	}
-	if len(copies) < 3 {
-		t.Fatalf("expected >= 3 copy progress reports, got %+v", copies)
-	}
+	testassert.False(t, err != nil || res.Tasks != 2 || len(res.DefaultedSize) != 2, "import: %+v err=%v", res, err)
+	testassert.False(t, len(copies) < 3, "expected >= 3 copy progress reports, got %+v", copies)
+
 	prevDone := -1
 	var prevBytes int64 = -1
 	for i, p := range copies {
-		if p.Total != res.Files || p.TotalBytes <= 0 {
-			t.Fatalf("copy[%d] invalid totals: %+v (res.Files=%d)", i, p, res.Files)
-		}
-		if p.Done < 0 || p.Done > p.Total || p.Bytes < 0 || p.Bytes > p.TotalBytes {
-			t.Fatalf("copy[%d] out of bounds: %+v", i, p)
-		}
-		if p.Done < prevDone || p.Bytes < prevBytes {
-			t.Fatalf("copy[%d] regressed: prev=(%d,%d) cur=(%d,%d) all=%+v", i, prevDone, prevBytes, p.Done, p.Bytes, copies)
-		}
+		testassert.False(t, p.Total != res.Files || p.TotalBytes <= 0, "copy[%d] invalid totals: %+v (res.Files=%d)", i, p, res.Files)
+		testassert.False(t, p.Done < 0 || p.Done > p.Total || p.Bytes < 0 || p.Bytes > p.TotalBytes, "copy[%d] out of bounds: %+v", i, p)
+		testassert.False(t, p.Done < prevDone || p.Bytes < prevBytes, "copy[%d] regressed: prev=(%d,%d) cur=(%d,%d) all=%+v", i, prevDone, prevBytes, p.Done, p.Bytes, copies)
+
 		prevDone, prevBytes = p.Done, p.Bytes
 	}
 	last := copies[len(copies)-1]
-	if last.Done != last.Total || last.Bytes != last.TotalBytes {
-		t.Fatalf("final copy progress did not reach total: %+v", last)
-	}
+	testassert.False(t, last.Done != last.Total || last.Bytes != last.TotalBytes, "final copy progress did not reach total: %+v", last)
 }

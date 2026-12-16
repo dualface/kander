@@ -11,6 +11,7 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 const testServiceGroup = "00000000-service-group"
@@ -18,9 +19,8 @@ const testServiceGroup = "00000000-service-group"
 func serviceStorePath(t *testing.T, f *fixture, projectID string) string {
 	t.Helper()
 	boardRoot, err := f.srv.BoardRoot(projectID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	return boardRoot
 }
 
@@ -28,39 +28,34 @@ func readServiceDoc(t *testing.T, dbPath, docPath string) ([]byte, bool) {
 	t.Helper()
 	var data []byte
 	var ok bool
-	if err := board.WithReadOnlySnapshot(dbPath, func(r *board.ReadTx) error {
+	testassert.NoErr(t, board.WithReadOnlySnapshot(dbPath, func(r *board.ReadTx) error {
 		var e error
 		data, ok, e = r.ReadGroupDocument(testServiceGroup, docPath)
 		return e
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
+
 	return data, ok
 }
 
 func writeServiceDoc(t *testing.T, dbPath, docPath string, data []byte) {
 	t.Helper()
 	store, err := board.OpenStore(dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	if err := store.Write(t.Context(), func(tx *board.Tx) error {
 		return tx.PutGroupDocument(testServiceGroup, docPath, data)
 	}); err != nil {
 		_ = store.Close()
 		t.Fatal(err)
 	}
-	if err := store.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, store.Close())
 }
 
 func deleteServiceDoc(t *testing.T, dbPath, docPath string) {
 	t.Helper()
 	store, err := board.OpenStore(dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	var existed bool
 	if err := store.Write(t.Context(), func(tx *board.Tx) error {
 		var e error
@@ -70,33 +65,27 @@ func deleteServiceDoc(t *testing.T, dbPath, docPath string) {
 		_ = store.Close()
 		t.Fatal(err)
 	}
-	if err := store.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if !existed {
-		t.Fatalf("expected service doc %s to exist before delete", docPath)
-	}
+	testassert.NoErr(t, store.Close())
+	testassert.True(t, existed, "expected service doc %s to exist before delete", docPath)
 }
 
 func listServiceDocs(t *testing.T, dbPath, prefix string) []string {
 	t.Helper()
 	var docs []string
-	if err := board.WithReadOnlySnapshot(dbPath, func(r *board.ReadTx) error {
+	testassert.NoErr(t, board.WithReadOnlySnapshot(dbPath, func(r *board.ReadTx) error {
 		var e error
 		docs, e = r.ListGroupDocuments(testServiceGroup, prefix)
 		return e
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
+
 	return docs
 }
 
 func publishEvidence(t *testing.T, p *client.Project, grant api.ClaimGrant, commit, purpose, key string) api.DeliveryEvidence {
 	t.Helper()
 	card, err := p.Show(t.Context(), grant.Task.TaskID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	value := api.DeliveryEvidence{
 		Purpose:      purpose,
 		TaskID:       card.TaskID,
@@ -109,9 +98,8 @@ func publishEvidence(t *testing.T, p *client.Project, grant api.ClaimGrant, comm
 		ObservedAt:   time.Now().UTC(),
 	}
 	out, err := p.PublishDelivery(t.Context(), key, value, client.Claim{Token: grant.Token, Generation: grant.Claim.Generation})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	return out
 }
 
@@ -128,23 +116,16 @@ func closeNoDeliveryPlan(t *testing.T, p *client.Project, grant api.ClaimGrant, 
 		"schema": 1, "sealed": true, "plan_id": "plan-" + grant.Task.TaskID,
 		"author": "claude", "basis": "no-delivery test", "cwd": cwd, "report_language": "en",
 		"task_ids": []string{grant.Task.TaskID},
-		"batches": []map[string]any{{
-			"batch_id": "batch-" + grant.Task.TaskID, "task_ids": []string{grant.Task.TaskID},
-			"base": base, "target_commit": target,
-			"requirements": map[string]string{"PMQA": "N/A: test", "Security": "N/A: test"},
-		}},
+		"batches":  []map[string]any{{"batch_id": "batch-" + grant.Task.TaskID, "task_ids": []string{grant.Task.TaskID}, "base": base, "target_commit": target, "requirements": map[string]string{"PMQA": "N/A: test", "Security": "N/A: test"}}},
 	}
-	if _, err := p.ReviewPlan(ctx, "", plan, own); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(p.ReviewPlan(ctx, "", plan, own)))
+
 	raw, err := p.ReviewAggregate(ctx, "", "batch-"+grant.Task.TaskID, own)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	var view board.ReviewBatchView
-	if err := json.Unmarshal(raw, &view); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, json.Unmarshal(raw, &view))
+
 	request := board.ReviewCloseRequest{
 		BatchID: view.Batch.BatchID, ExpectedRevision: view.Batch.Revision,
 		ViewHash: board.ReviewViewDigest(view), Author: "claude",
@@ -152,21 +133,17 @@ func closeNoDeliveryPlan(t *testing.T, p *client.Project, grant api.ClaimGrant, 
 		Opinions: []board.ReviewOpinion{},
 	}
 	edges, _, err := board.ReviewClosureEdges(view, request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	evidence := board.ReviewGitEvidence{
-		CWD: cwd, Head: target, VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano), Edges: edges,
-	}
+	testassert.NoErr(t, err)
+
+	evidence := board.ReviewGitEvidence{CWD: cwd, Head: target, VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano), Edges: edges}
+
 	if sameSHABase != "" {
 		evidence.NoDelivery = true
 		evidence.ObservedHead = strings.Repeat("f", 40)
 	} else {
 		evidence.NotApplicable = "test"
 	}
-	if _, err := p.ReviewClose(ctx, "", map[string]any{"request": request, "evidence": evidence}, own); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(p.ReviewClose(ctx, "", map[string]any{"request": request, "evidence": evidence}, own)))
 }
 
 func prepareCompletableCard(t *testing.T, p *client.Project, grant api.ClaimGrant) {
@@ -174,39 +151,30 @@ func prepareCompletableCard(t *testing.T, p *client.Project, grant api.ClaimGran
 	ctx := t.Context()
 	own := &client.Claim{Token: grant.Token, Generation: grant.Claim.Generation}
 	card, err := p.Show(ctx, grant.Task.TaskID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	text := strings.ReplaceAll(card.Text, "- [ ]", "- [x]")
-	if _, err := p.PutDocument(ctx, "", card.TaskID, api.Document{Path: "spec.md", Text: text, ExpectedRevision: card.Revision}, own); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := p.RecordResiduals(ctx, "", card.TaskID, api.ResidualRecord{None: true}, own); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(p.PutDocument(ctx, "", card.TaskID, api.Document{Path: "spec.md", Text: text, ExpectedRevision: card.Revision}, own)))
+	testassert.NoErr(t, testassert.ErrOf(p.RecordResiduals(ctx, "", card.TaskID, api.ResidualRecord{None: true}, own)))
 }
 
 func takeoverTask(t *testing.T, f *fixture, p *client.Project, taskID string, expectedGen uint64, execID string) api.ClaimGrant {
 	t.Helper()
 	f.clock.advance(91 * time.Second)
-	grant, err := p.Takeover(t.Context(), "", taskID, api.ClaimRequest{
-		BranchMode: "main-develop", ClientID: "host-b", ExecutionID: execID,
-		Owner: "codex", Decision: "explicit takeover", ExpectedGeneration: expectedGen,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	grant, err := p.Takeover(t.Context(), "", taskID, api.ClaimRequest{BranchMode: "main-develop", ClientID: "host-b", ExecutionID: execID, Owner: "codex", Decision: "explicit takeover", ExpectedGeneration: expectedGen})
+	testassert.NoErr(t, err)
+
 	return grant
 }
 
 func TestPublishDeliveryMaintainsMonotonicDeliveredIndex(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	a, b := f.project("host-a"), f.project("host-b")
 	card := todoTask(t, a, "monotonic-index")
 	g1, err := claim(t, a, card.TaskID, "host-a")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	commitA := strings.Repeat("a", 40)
 	commitB := strings.Repeat("b", 40)
 	dbPath := serviceStorePath(t, f, a.ID())
@@ -217,40 +185,28 @@ func TestPublishDeliveryMaintainsMonotonicDeliveredIndex(t *testing.T) {
 		t.Fatalf("baseline publish created delivered index")
 	}
 	shown, err := a.Show(t.Context(), card.TaskID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if shown.Delivery == nil || shown.Delivery.Purpose != "baseline" || shown.Delivery.Commit != commitA {
-		t.Fatalf("task delivery after baseline: %+v", shown.Delivery)
-	}
+	testassert.NoErr(t, err)
+	testassert.False(t, shown.Delivery == nil || shown.Delivery.Purpose != "baseline" || shown.Delivery.Commit != commitA, "task delivery after baseline: %+v", shown.Delivery)
 
 	publishEvidence(t, a, g1, commitA, "delivery", "g1-deliv")
 	deliveredBytes, ok := readServiceDoc(t, dbPath, deliveredDoc)
-	if !ok {
-		t.Fatalf("real delivery did not write delivered index")
-	}
+	testassert.True(t, ok, "real delivery did not write delivered index")
 
 	g2 := takeoverTask(t, f, b, card.TaskID, g1.Claim.Generation, "exec-g2")
 	publishEvidence(t, b, g2, commitB, "baseline", "g2-base-diff")
 	publishEvidence(t, b, g2, commitA, "baseline", "g2-base-same")
 
 	afterBytes, ok := readServiceDoc(t, dbPath, deliveredDoc)
-	if !ok {
-		t.Fatal("delivered index disappeared")
-	}
-	if !bytes.Equal(afterBytes, deliveredBytes) {
-		t.Fatalf("baseline publish modified delivered index:\nbefore:\n%s\nafter:\n%s", deliveredBytes, afterBytes)
-	}
+	testassert.True(t, ok, "delivered index disappeared")
+	testassert.True(t, bytes.Equal(afterBytes, deliveredBytes), "baseline publish modified delivered index:\nbefore:\n%s\nafter:\n%s", deliveredBytes, afterBytes)
+
 	shown, err = b.Show(t.Context(), card.TaskID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if shown.Delivery == nil || shown.Delivery.Purpose != "baseline" || shown.Delivery.Commit != commitA || shown.Delivery.Generation != g2.Claim.Generation {
-		t.Fatalf("latest delivery should still point at gen 2 baseline: %+v", shown.Delivery)
-	}
+	testassert.NoErr(t, err)
+	testassert.False(t, shown.Delivery == nil || shown.Delivery.Purpose != "baseline" || shown.Delivery.Commit != commitA || shown.Delivery.Generation != g2.Claim.Generation, "latest delivery should still point at gen 2 baseline: %+v", shown.Delivery)
 }
 
 func TestBaselineAfterPriorDeliveryBlocksNoDeliveryCompletion(t *testing.T) {
+	t.Parallel()
 	commitA := strings.Repeat("a", 40)
 	commitB := strings.Repeat("b", 40)
 
@@ -273,18 +229,15 @@ func TestBaselineAfterPriorDeliveryBlocksNoDeliveryCompletion(t *testing.T) {
 			a, b := f.project("host-a"), f.project("host-b")
 			card := todoTask(t, a, strings.ReplaceAll(tc.name, "_", "-"))
 			g1, err := claim(t, a, card.TaskID, "host-a")
-			if err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, err)
+
 			publishEvidence(t, a, g1, commitA, tc.firstPurpose, "g1-delivery")
 
 			g2 := takeoverTask(t, f, b, card.TaskID, g1.Claim.Generation, "exec-g2")
 			publishEvidence(t, b, g2, tc.secondCommit, "baseline", "g2-baseline")
 			if tc.secondCommit == commitA {
 				count, err := f.srv.DeliveryHistory(a.ID(), card.TaskID)
-				if err != nil || count != 1 {
-					t.Fatalf("same-SHA baseline should archive prior delivery in history: count=%d err=%v", count, err)
-				}
+				testassert.False(t, err != nil || count != 1, "same-SHA baseline should archive prior delivery in history: count=%d err=%v", count, err)
 			}
 			prepareCompletableCard(t, b, g2)
 			closeNoDeliveryPlan(t, b, g2, tc.sameSHABase)
@@ -294,24 +247,18 @@ func TestBaselineAfterPriorDeliveryBlocksNoDeliveryCompletion(t *testing.T) {
 				t.Fatalf("taskIntegration should refuse not-applicable: view=%+v err=%v", view, err)
 			}
 			p2 := &client.Claim{Token: g2.Token, Generation: g2.Claim.Generation}
-			if _, err := b.Move(ctx, "done-without-receipt", card.TaskID, api.Move{State: "done", Result: "completed"}, p2); !api.IsCode(err, api.CodeNotFound) {
-				t.Fatalf("move done without receipt should be refused with not_found, got %v", err)
-			}
+			expectCode(t, testassert.ErrOf(b.Move(ctx, "done-without-receipt", card.TaskID, api.Move{State: "done", Result: "completed"}, p2)), api.CodeNotFound)
+
 			shown, err := b.Show(ctx, card.TaskID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if shown.State != "working" {
-				t.Fatalf("card should stay working, got %q", shown.State)
-			}
-			if shown.Delivery == nil || shown.Delivery.Purpose != "baseline" || shown.Delivery.Commit != tc.secondCommit {
-				t.Fatalf("latest delivery should remain gen 2 baseline: %+v", shown.Delivery)
-			}
+			testassert.NoErr(t, err)
+			testassert.Eq(t, shown.State, "working", "card should stay working, got %q", shown.State)
+			testassert.False(t, shown.Delivery == nil || shown.Delivery.Purpose != "baseline" || shown.Delivery.Commit != tc.secondCommit, "latest delivery should remain gen 2 baseline: %+v", shown.Delivery)
 		})
 	}
 }
 
 func TestLegacyDiskWithoutDeliveredIndexBlocksNoDeliveryCompletion(t *testing.T) {
+	t.Parallel()
 	commitA := strings.Repeat("a", 40)
 	commitB := strings.Repeat("b", 40)
 
@@ -335,9 +282,8 @@ func TestLegacyDiskWithoutDeliveredIndexBlocksNoDeliveryCompletion(t *testing.T)
 			a, b := f.project("host-a"), f.project("host-b")
 			card := todoTask(t, a, strings.ReplaceAll(tc.name, "_", "-"))
 			g1, err := claim(t, a, card.TaskID, "host-a")
-			if err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, err)
+
 			publishEvidence(t, a, g1, commitA, tc.firstPurpose, "g1-delivery")
 
 			activeProject, activeGrant := a, g1
@@ -356,24 +302,20 @@ func TestLegacyDiskWithoutDeliveredIndexBlocksNoDeliveryCompletion(t *testing.T)
 				if tc.explicitEmptyField {
 					latestDoc := "deliveries/" + card.TaskID + "/latest.json"
 					raw, ok := readServiceDoc(t, dbPath, latestDoc)
-					if !ok {
-						t.Fatal("missing latest.json")
-					}
+					testassert.True(t, ok, "missing latest.json")
+
 					var obj map[string]any
-					if err := json.Unmarshal(raw, &obj); err != nil {
-						t.Fatal(err)
-					}
+					testassert.NoErr(t, json.Unmarshal(raw, &obj))
+
 					obj["purpose"] = ""
 					updated, err := json.MarshalIndent(obj, "", "  ")
-					if err != nil {
-						t.Fatal(err)
-					}
+					testassert.NoErr(t, err)
+
 					writeServiceDoc(t, dbPath, latestDoc, append(updated, '\n'))
 				}
 				entries := listServiceDocs(t, dbPath, "deliveries/"+card.TaskID+"/")
-				if len(entries) != 1 || entries[0] != "deliveries/"+card.TaskID+"/latest.json" {
-					t.Fatalf("expected latest.json as sole doc in deliveries/%s, got %v", card.TaskID, entries)
-				}
+				testassert.False(t, len(entries) != 1 || entries[0] != "deliveries/"+card.TaskID+"/latest.json", "expected latest.json as sole doc in deliveries/%s, got %v", card.TaskID, entries)
+
 				if hist := listServiceDocs(t, dbPath, "delivery-history/"+card.TaskID+"/"); len(hist) != 0 {
 					t.Fatalf("expected no delivery-history for latest-only isolation, got %v", hist)
 				}
@@ -384,58 +326,43 @@ func TestLegacyDiskWithoutDeliveredIndexBlocksNoDeliveryCompletion(t *testing.T)
 				t.Fatalf("legacy disk taskIntegration: view=%+v err=%v", view, err)
 			}
 			proof := &client.Claim{Token: activeGrant.Token, Generation: activeGrant.Claim.Generation}
-			if _, err := activeProject.Move(ctx, "legacy-done", card.TaskID, api.Move{State: "done", Result: "completed"}, proof); !api.IsCode(err, api.CodeNotFound) {
-				t.Fatalf("legacy disk move done should require receipt, got %v", err)
-			}
+			expectCode(t, testassert.ErrOf(activeProject.Move(ctx, "legacy-done", card.TaskID, api.Move{State: "done", Result: "completed"}, proof)), api.CodeNotFound)
 		})
 	}
 }
 
 func TestHasPublishedDeliveryFailsClosedOnInvalidOrDamagedRecords(t *testing.T) {
+	t.Parallel()
 	commitA := strings.Repeat("a", 40)
 	commitB := strings.Repeat("b", 40)
 
 	validBaseline := func(projectID, taskID, commit string, gen uint64) api.DeliveryEvidence {
-		return api.DeliveryEvidence{
-			Purpose:      "baseline",
-			TaskID:       taskID,
-			ExecutionID:  "exec-host-a",
-			Generation:   gen,
-			CardRevision: 1,
-			Commit:       commit,
-			Ref:          api.DeliveryRef(projectID, taskID, gen, commit),
-			Remote:       "git@example.invalid:demo.git",
-			ObservedAt:   time.Now().UTC(),
-		}
+		return api.DeliveryEvidence{Purpose: "baseline", TaskID: taskID, ExecutionID: "exec-host-a", Generation: gen, CardRevision: 1, Commit: commit, Ref: api.DeliveryRef(projectID, taskID, gen, commit), Remote: "git@example.invalid:demo.git", ObservedAt: time.Now().UTC()}
 	}
 	writeRaw := func(t *testing.T, fullPath string, data []byte) {
 		t.Helper()
 		dbPath, docPath, ok := strings.Cut(filepath.ToSlash(fullPath), "::")
-		if !ok {
-			t.Fatalf("invalid sqlite service doc key %q", fullPath)
-		}
+		testassert.True(t, ok, "invalid sqlite service doc key %q", fullPath)
+
 		writeServiceDoc(t, dbPath, strings.TrimPrefix(docPath, "/"), data)
 	}
 	marshalJSON := func(t *testing.T, v api.DeliveryEvidence) []byte {
 		t.Helper()
 		raw, err := json.Marshal(v)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		return raw
 	}
 	marshalNullPurpose := func(t *testing.T, v api.DeliveryEvidence) []byte {
 		t.Helper()
 		raw := marshalJSON(t, v)
 		var obj map[string]any
-		if err := json.Unmarshal(raw, &obj); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, json.Unmarshal(raw, &obj))
+
 		obj["purpose"] = nil
 		out, err := json.Marshal(obj)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		return out
 	}
 
@@ -443,9 +370,8 @@ func TestHasPublishedDeliveryFailsClosedOnInvalidOrDamagedRecords(t *testing.T) 
 		t.Helper()
 		v.Purpose = ""
 		raw := marshalJSON(t, v)
-		if len(raw) < 2 || raw[0] != '{' {
-			t.Fatalf("unexpected JSON object: %s", raw)
-		}
+		testassert.False(t, len(raw) < 2 || raw[0] != '{', "unexpected JSON object: %s", raw)
+
 		return append([]byte("{"+prefix+","), raw[1:]...)
 	}
 
@@ -639,9 +565,8 @@ func TestHasPublishedDeliveryFailsClosedOnInvalidOrDamagedRecords(t *testing.T) 
 			a := f.project("host-a")
 			card := todoTask(t, a, strings.ReplaceAll(tc.name, "_", "-"))
 			g1, err := claim(t, a, card.TaskID, "host-a")
-			if err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, err)
+
 			publishEvidence(t, a, g1, commitA, "baseline", "g1-base")
 			prepareCompletableCard(t, a, g1)
 			closeNoDeliveryPlan(t, a, g1, commitA)
@@ -655,20 +580,22 @@ func TestHasPublishedDeliveryFailsClosedOnInvalidOrDamagedRecords(t *testing.T) 
 			}
 			if _, err := f.srv.CompletionEvidence(a.ID(), card.TaskID, g1.Claim.Generation); err == nil {
 				t.Fatal("completionIntegration must fail closed on damaged evidence")
-			} else if tc.wantCode != "" && !api.IsCode(err, tc.wantCode) {
-				t.Fatalf("completionIntegration error = %v, want code %s", err, tc.wantCode)
+			} else {
+				testassert.False(t, tc.wantCode != "" && !api.IsCode(err, tc.wantCode), "completionIntegration error = %v, want code %s", err, tc.wantCode)
 			}
+
 			proof := &client.Claim{Token: g1.Token, Generation: g1.Claim.Generation}
 			if _, err := a.Move(ctx, "damaged-done", card.TaskID, api.Move{State: "done", Result: "completed"}, proof); err == nil {
 				t.Fatal("move done must refuse damaged delivery evidence")
-			} else if tc.wantCode != "" && !api.IsCode(err, tc.wantCode) {
-				t.Fatalf("move done error = %v, want code %s", err, tc.wantCode)
+			} else {
+				testassert.False(t, tc.wantCode != "" && !api.IsCode(err, tc.wantCode), "move done error = %v, want code %s", err, tc.wantCode)
 			}
 		})
 	}
 }
 
 func TestNoDeliveryAndBaselineOnlyStillCompleteWithoutReceipt(t *testing.T) {
+	t.Parallel()
 	commitA := strings.Repeat("a", 40)
 	commitB := strings.Repeat("b", 40)
 
@@ -692,9 +619,8 @@ func TestNoDeliveryAndBaselineOnlyStillCompleteWithoutReceipt(t *testing.T) {
 			card := todoTask(t, a, strings.ReplaceAll(tc.name, "_", "-"))
 			activeProject := a
 			activeGrant, err := claim(t, a, card.TaskID, "host-a")
-			if err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, err)
+
 			for i, sha := range tc.baselines {
 				if i == 1 {
 					activeGrant = takeoverTask(t, f, b, card.TaskID, activeGrant.Claim.Generation, "exec-g2")
@@ -707,26 +633,19 @@ func TestNoDeliveryAndBaselineOnlyStillCompleteWithoutReceipt(t *testing.T) {
 			if len(tc.baselines) > 0 {
 				wantCommit := tc.baselines[len(tc.baselines)-1]
 				shown, err := activeProject.Show(ctx, card.TaskID)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if shown.Delivery == nil || shown.Delivery.Purpose != "baseline" || shown.Delivery.Commit != wantCommit {
-					t.Fatalf("task.Delivery should point at latest baseline %s, got %+v", wantCommit, shown.Delivery)
-				}
+				testassert.NoErr(t, err)
+				testassert.False(t, shown.Delivery == nil || shown.Delivery.Purpose != "baseline" || shown.Delivery.Commit != wantCommit, "task.Delivery should point at latest baseline %s, got %+v", wantCommit, shown.Delivery)
 			}
 
 			prepareCompletableCard(t, activeProject, activeGrant)
 			closeNoDeliveryPlan(t, activeProject, activeGrant, tc.sameSHABase)
 
 			view, err := activeProject.TaskIntegration(ctx, card.TaskID)
-			if err != nil || view.Phase != "not-applicable" {
-				t.Fatalf("taskIntegration should return not-applicable: view=%+v err=%v", view, err)
-			}
+			testassert.False(t, err != nil || view.Phase != "not-applicable", "taskIntegration should return not-applicable: view=%+v err=%v", view, err)
+
 			proof := &client.Claim{Token: activeGrant.Token, Generation: activeGrant.Claim.Generation}
 			done, err := activeProject.Move(ctx, "complete-no-delivery", card.TaskID, api.Move{State: "done", Result: "completed"}, proof)
-			if err != nil || done.State != "done" {
-				t.Fatalf("move done should succeed without receipt: done=%+v err=%v", done, err)
-			}
+			testassert.False(t, err != nil || done.State != "done", "move done should succeed without receipt: done=%+v err=%v", done, err)
 		})
 	}
 }

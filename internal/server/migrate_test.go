@@ -1,13 +1,17 @@
 package server
 
 import (
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
+	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 func v1Board(t *testing.T) string {
@@ -17,7 +21,7 @@ func v1Board(t *testing.T) string {
 
 func v1BoardWithTarget(t *testing.T, integrationTarget string) string {
 	t.Helper()
-	root := filepath.Join(t.TempDir(), "kanban")
+	root := filepath.Join(FastTempDir(t), "kanban")
 	v1WithStore(t, root, func(tx *board.Tx) error {
 		if _, err := tx.NewTask(board.NewTaskInput{Kind: "feature", Slug: "idle", Title: "Idle", Language: "en"}); err != nil {
 			return err
@@ -47,33 +51,29 @@ func v1BoardWithTarget(t *testing.T, integrationTarget string) string {
 }
 
 func TestImportFillsAnEmptyProjectAndKeepsTheSource(t *testing.T) {
+	t.Parallel()
 	source := v1BoardWithTarget(t, "release/v2")
 	_, before, err := snapshotTree(source)
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := t.TempDir()
+	testassert.NoErr(t, err)
+
+	dir := FastTempDir(t)
 	s, h := openTest(t, dir, nil)
 	defer h.Close()
 	defer s.Close()
 	result, err := s.Import("demo", "git@example.invalid:demo.git", source)
-	if err != nil || result.Tasks != 2 || result.Existing {
-		t.Fatalf("import: %+v %v", result, err)
-	}
+	testassert.False(t, err != nil || result.Tasks != 2 || result.Existing, "import: %+v %v", result, err)
+
 	if _, after, _ := snapshotTree(source); after != before {
 		t.Fatal("the source board must stay byte-identical")
 	}
 	again, err := s.Import("demo", "git@example.invalid:demo.git", source)
-	if err != nil || !again.Existing || again.Snapshot != result.Snapshot {
-		t.Fatalf("the same snapshot imports once: %+v %v", again, err)
-	}
+	testassert.False(t, err != nil || !again.Existing || again.Snapshot != result.Snapshot, "the same snapshot imports once: %+v %v", again, err)
 
 	c, _ := client.New(h.URL, "host-b")
 	p := c.Project(result.Project.ID)
 	list, err := p.List(t.Context(), "")
-	if err != nil || len(list.Tasks) != 2 {
-		t.Fatalf("imported tasks: %+v %v", list, err)
-	}
+	testassert.False(t, err != nil || len(list.Tasks) != 2, "imported tasks: %+v %v", list, err)
+
 	var busy string
 	for _, task := range list.Tasks {
 		if task.State == "working" {
@@ -81,33 +81,61 @@ func TestImportFillsAnEmptyProjectAndKeepsTheSource(t *testing.T) {
 		}
 	}
 	shown, err := p.Show(t.Context(), busy)
-	if err != nil || shown.Claim != nil {
-		t.Fatalf("an imported working card has no claim: %+v %v", shown.Claim, err)
-	}
+	testassert.False(t, err != nil || shown.Claim != nil, "an imported working card has no claim: %+v %v", shown.Claim, err)
+
 	if target, err := board.IntegrationTargetOf(shown.Text); err != nil || target != "release/v2" {
 		t.Fatalf("imported card target = %q: %v", target, err)
 	}
 	_, err = p.Move(t.Context(), "", busy, api.Move{State: "done", Result: "completed"}, nil)
 	expectServerCode(t, err, api.CodeLeaseInvalid)
 	g, err := p.Takeover(t.Context(), "", busy, api.ClaimRequest{BranchMode: "main-develop", ClientID: "host-b", ExecutionID: "exec-b", Owner: "codex", Decision: "user:migration"})
-	if err != nil || g.Claim.Generation != 1 {
-		t.Fatalf("an imported working card is taken over from generation 0: %+v %v", g.Claim, err)
-	}
+	testassert.False(t, err != nil || g.Claim.Generation != 1, "an imported working card is taken over from generation 0: %+v %v", g.Claim, err)
 }
 
 func TestImportRefusesASecondInstance(t *testing.T) {
-	dir := t.TempDir()
+	t.Parallel()
+	dir := FastTempDir(t)
 	s, h := openTest(t, dir, nil)
 	defer h.Close()
 	defer s.Close()
-	if _, err := Open(Options{DataDir: dir}); err == nil {
-		t.Fatal("an import must not run beside a serving instance")
-	}
+	testassert.Err(t, testassert.ErrOf(Open(Options{DataDir: dir})), "an import must not run beside a serving instance")
 }
 
 func expectServerCode(t *testing.T, err error, code string) {
 	t.Helper()
-	if !api.IsCode(err, code) {
-		t.Fatalf("want %s, got %v", code, err)
+	expectCode(t, err, code)
+}
+
+func TestImportSnapshotPreservesFilesWhileTheSourceLockIsHeld(t *testing.T) {
+	t.Parallel()
+	root := FastTempDir(t)
+	v1InitDir(t, root)
+	lockDir := filepath.Join(root, ".kander", "locks")
+	testassert.NoErr(t, os.MkdirAll(lockDir, 0o700))
+
+	boardLockPath := filepath.Join(lockDir, "board.lock")
+	testassert.NoErr(t, os.WriteFile(boardLockPath, nil, 0o600))
+
+	const other = ".kander/locks/evidence.lock"
+	testassert.NoErr(t, fs.WriteTextAtomic(root, filepath.Join(root, filepath.FromSlash(other)), "original bytes\n", false))
+
+	before, digest, err := snapshotTree(root)
+	testassert.NoErr(t, err)
+
+	f, err := fs.OpenLockFile(root, boardLockPath)
+	testassert.NoErr(t, err)
+
+	defer func() { _ = f.Close() }()
+	lock, err := fs.LockExclusive(f)
+	testassert.NoErr(t, err)
+
+	defer func() { _ = lock.Unlock() }()
+	after, actual, err := snapshotTree(root)
+	testassert.NoErr(t, err)
+	testassert.False(t, actual != digest || !slices.Equal(after, before) || !slices.Contains(after, ".kander/locks/board.lock"), "locked snapshot lost a file or changed its digest: %v", after)
+
+	for rel, expected := range map[string]string{".kander/locks/board.lock": "", other: "original bytes\n"} {
+		data, err := fs.ReadRegularFile(root, filepath.Join(root, filepath.FromSlash(rel)))
+		testassert.False(t, err != nil || string(data) != expected, "copy %s while locked: %q %v", rel, data, err)
 	}
 }
