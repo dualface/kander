@@ -21,7 +21,12 @@ func v1Board(t *testing.T) string {
 
 func v1BoardWithTarget(t *testing.T, integrationTarget string) string {
 	t.Helper()
-	root := filepath.Join(FastTempDir(t), "kanban")
+	return v1BoardIn(t, FastTempDir(t), integrationTarget)
+}
+
+func v1BoardIn(t *testing.T, base, integrationTarget string) string {
+	t.Helper()
+	root := filepath.Join(base, "kanban")
 	v1WithStore(t, root, func(tx *board.Tx) error {
 		if _, err := tx.NewTask(board.NewTaskInput{Kind: "feature", Slug: "idle", Title: "Idle", Language: "en"}); err != nil {
 			return err

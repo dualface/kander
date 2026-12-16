@@ -161,6 +161,7 @@ type modelFacts struct {
 	bound    []*Dispatch
 	ckpt     *CoordinatorCheckpoint
 	review   modelReviewFacts
+	rebind   []bool
 	excluded []bool
 	copies   []string
 }
@@ -207,14 +208,15 @@ type modelRunFacts struct {
 }
 
 type modelReviewFacts struct {
-	batches    []modelBatchFacts
-	cycleOwed  []string
-	reviewOwed []string
-	dropOwed   []string
-	unassigned []string
-	recoveries int
-	foreign    []string
-	resolved   int
+	batches       []modelBatchFacts
+	cycleOwed     []string
+	reviewOwed    []string
+	dropOwed      []string
+	unassigned    []string
+	recoveries    int
+	foreign       []string
+	resolved      int
+	cycleMismatch bool
 }
 
 func (f *modelFacts) owed(i int) []string {
@@ -332,6 +334,9 @@ func (w *modelWorld) readReviewTx(tx *Transaction, snaps map[string]Snapshot, ex
 			}
 			if gone {
 				continue
+			}
+			if s, ok := snaps[member]; !ok || p.Cycles[member] != planCycle(s) {
+				facts.cycleMismatch = true
 			}
 			if !slices.ContainsFunc(p.Batches, func(b ReviewPlanBatch) bool { return containsID(b.TaskIDs, member) }) {
 				facts.unassigned = append(facts.unassigned, member)
@@ -554,7 +559,27 @@ func (w *modelWorld) read() (*modelFacts, error) {
 			}
 			var err error
 			f.review, err = w.readReviewTx(tx, snaps, exclMap)
-			return err
+			if err != nil {
+				return err
+			}
+			f.rebind = make([]bool, len(w.members))
+			if f.review.cycleMismatch {
+				for i, m := range w.members {
+					if modelTerminal(f.cards[i].Entry.State) {
+						continue
+					}
+					p, err := validateTaskReview(tx, m.id, false)
+					if err != nil {
+						var be *Error
+						if errors.As(err, &be) {
+							continue
+						}
+						return err
+					}
+					f.rebind[i] = len(p.RebindCycles) > 0
+				}
+			}
+			return nil
 		})
 	})
 	return f, modelInfra(err)
@@ -669,11 +694,7 @@ func (f *modelFacts) key() string {
 }
 
 func (f *modelFacts) rebindNeeded(i int) bool {
-	if modelTerminal(f.cards[i].Entry.State) {
-		return false
-	}
-	p, err := ReviewTaskProgress(f.world.root, f.world.members[i].id)
-	return err == nil && len(p.RebindCycles) > 0
+	return i < len(f.rebind) && f.rebind[i]
 }
 
 func (w *modelWorld) reconcile() error {

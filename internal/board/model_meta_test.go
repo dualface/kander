@@ -292,3 +292,28 @@ func TestModelConfirmsIssue20ClosedItsDeadEnds(t *testing.T) {
 		modelAllDone(t, w)
 	})
 }
+
+func TestModelFrozenExpandRunsRebind(t *testing.T) {
+	t.Parallel()
+	start := modelInitial(t, true, 2)
+	s := &modelSearch{ops: modelOps(), index: map[string]int{}, scratch: t.TempDir()}
+	w := modelWalk(t, s, start, "A:H.claim", "B:H.claim", "C.reconcile", "R.planNA", "A:X.review", "C.reconcile", "A:H.reclaimDecision")
+	f, err := w.read()
+	testassert.NoErr(t, err)
+	testassert.True(t, f.rebindNeeded(0), "expected rebind fact after reclaim")
+	testassert.NoErr(t, w.freeze())
+	x := s.expand(&modelNode{world: w, facts: f}, false)
+	testassert.NoErr(t, x.err)
+	testassert.Eq(t, len(x.violations), 0, "unexpected violations: %v", x.violations)
+	var rebound *modelFacts
+	for _, ch := range x.children {
+		if ch.op == "R.rebind" {
+			rebound = ch.facts
+		}
+		if ch.world != nil {
+			closeTestStoreForRoot(ch.world.root)
+		}
+	}
+	testassert.NotNil(t, rebound, "R.rebind did not run on frozen expand")
+	testassert.False(t, rebound.rebindNeeded(0), "rebind fact still set after R.rebind")
+}

@@ -27,7 +27,12 @@ const overBudgetFiles = 5000
 
 func boardWithAttachments(t *testing.T, n int) string {
 	t.Helper()
-	source := v1Board(t)
+	return boardWithAttachmentsIn(t, FastTempDir(t), n)
+}
+
+func boardWithAttachmentsIn(t *testing.T, base string, n int) string {
+	t.Helper()
+	source := v1BoardIn(t, base, "")
 	dir := filepath.Join(source, filepath.FromSlash(idleCardDir(t, source)), "attachments")
 	testassert.NoErr(t, os.MkdirAll(dir, 0o700))
 
@@ -282,11 +287,11 @@ func TestUploadOfMoreFilesThanTheOldDefaultLimit(t *testing.T) {
 		t.Skip("creates more than 100,000 files")
 	}
 	const oldLimit = 100_000
-	source := boardWithAttachments(t, oldLimit+1)
-	local, h := openTest(t, FastTempDir(t), nil)
+	source := boardWithAttachmentsIn(t, t.TempDir(), oldLimit+1)
+	local, h := openTest(t, t.TempDir(), nil)
 	defer h.Close()
 	defer local.Close()
-	s, url, _, _ := openLogged(t, FastTempDir(t))
+	s, url, _, _ := openLogged(t, t.TempDir())
 
 	var (
 		expected, uploaded api.ImportResult
