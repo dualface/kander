@@ -22,15 +22,15 @@ theorem reachable_closing_blocks_writes (cfg : UnifiedConfig) (u : UnifiedState)
     fun _ h => offline_preserves_business_state h (.inr rfl)⟩
 
 theorem board_import_conflict_blocks_step {cfg : UnifiedConfig} {u v : UnifiedState}
-    (route : ImportRoute) (tasks : List ImportSourceTask) (hConf : Bool)
-    (conflict : boardImportHasConflicts (existingBoardTaskIDs u) tasks = true)
+    (route : ImportRoute) (tasks : List ImportCardEntry) (records : List ImportRecordEntry) (hConf : Bool)
+    (conflict : (boardImportPlan (boardImportTargetSnapshot u) ⟨route, tasks, records, false⟩).hasConflicts = true)
     (changed : v.control.importCount ≠ u.control.importCount)
-    (recorded : v.control.lastImport = some ⟨route, tasks, hConf, false⟩) :
+    (recorded : v.control.lastImport = some ⟨route, tasks, records, hConf, false⟩) :
     ¬ UnifiedStep cfg u v := by
   intro h
   cases h with
   | stepControl _ scope =>
-    obtain ⟨rec, hLast, hMatch, hMerge⟩ := scope.2 changed
+    obtain ⟨rec, hLast, hMatch, hMerge, _, _⟩ := scope.2 changed
     have hEq := Option.some.inj (hLast.symm.trans recorded)
     subst hEq
     rw [conflict] at hMatch
@@ -39,21 +39,25 @@ theorem board_import_conflict_blocks_step {cfg : UnifiedConfig} {u v : UnifiedSt
   | _ => exact changed rfl
 
 theorem reachable_board_import_checks_merge (cfg : UnifiedConfig) (u : UnifiedState)
-    (on : BusinessReady u.control) (route : ImportRoute) (tasks : List ImportSourceTask)
-    (conflict : boardImportHasConflicts (existingBoardTaskIDs u) tasks = true) :
+    (on : BusinessReady u.control) (route : ImportRoute)
+    (tasks : List ImportCardEntry) (records : List ImportRecordEntry)
+    (conflict : (boardImportPlan (boardImportTargetSnapshot u) ⟨route, tasks, records, false⟩).hasConflicts = true) :
     (∃ v, UnifiedStep cfg u v ∧
       v.control.importCount = u.control.importCount + 1 ∧
-      v.control.lastImport = some ⟨route, tasks, true, true⟩) ∧
+      v.control.lastImport = some ⟨route, tasks, records, true, true⟩) ∧
     (∀ v hConf, v.control.importCount ≠ u.control.importCount →
-      v.control.lastImport = some ⟨route, tasks, hConf, false⟩ →
+      v.control.lastImport = some ⟨route, tasks, records, hConf, false⟩ →
       ¬ UnifiedStep cfg u v) := by
-  have hMerge : BoardMergeAllowed (boardImportHasConflicts (existingBoardTaskIDs u) tasks) true := by
-    rw [conflict]
+  have hConfSkip : (boardImportPlan (boardImportTargetSnapshot u) ⟨route, tasks, records, true⟩).hasConflicts = true :=
+    conflict
+  have hMerge : BoardMergeAllowed
+      (boardImportPlan (boardImportTargetSnapshot u) ⟨route, tasks, records, true⟩).hasConflicts true := by
+    rw [hConfSkip]
     exact refuse_unsafe_maintenance.1
-  refine ⟨⟨_, .stepControl (.importBoard on (existingBoardTaskIDs u) ⟨route, tasks, true⟩ hMerge)
-      ⟨fun _ diff => (diff rfl).elim, fun _ => ⟨_, rfl, rfl, hMerge⟩⟩,
-    rfl, by simp [conflict]⟩,
-    fun v hConf changed recorded => board_import_conflict_blocks_step route tasks hConf conflict changed recorded⟩
+  refine ⟨⟨_, .stepControl (.importBoard on (boardImportTargetSnapshot u) ⟨route, tasks, records, true⟩ hMerge)
+      ⟨fun _ diff => (diff rfl).elim, fun _ => ⟨_, rfl, rfl, hMerge, rfl, rfl⟩⟩,
+    rfl, by simp [hConfSkip]⟩,
+    fun v hConf changed recorded => board_import_conflict_blocks_step route tasks records hConf conflict changed recorded⟩
 
 theorem pending_dispatch_blocks_clear (pending : ¬ DispatchClear u.preDispatch)
     (h : UnifiedStep cfg u v) : v.reviewGateCleared = u.reviewGateCleared := by

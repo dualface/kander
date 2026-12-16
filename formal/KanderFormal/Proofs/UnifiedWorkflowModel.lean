@@ -320,15 +320,34 @@ def CellEnabled (u : UnifiedState) : Shell → Prop
     (∃ r, ActivePlan u r) ∨ LiveMember u.multiTakeover
   | _ => LiveMember u.multiTakeover
 
-def existingBoardTaskIDs (u : UnifiedState) : List Nat :=
-  u.multiTakeover.members.map (·.taskID)
+def boardImportTargetRecords (u : UnifiedState) : List ImportRecordEntry :=
+  (u.multiTakeover.members.filterMap (fun m =>
+    m.dispatchRecord.map (fun d => ⟨.dispatch, d.task, d.round, [d.task]⟩))) ++
+  (match u.roster with
+    | some r => [⟨.reviewPlan, r.window.revision, r.window.memberIDs.length, r.window.memberIDs⟩]
+    | none => []) ++
+  (match u.issueSys with
+    | some s => [⟨.issueResult, s.rev, s.rev, []⟩]
+    | none => []) ++
+  u.control.importedRecords
+
+def boardImportTargetSnapshot (u : UnifiedState) : ImportTargetSnapshot where
+  cards := u.multiTakeover.members.map (fun m => ⟨m.taskID, m.cardRev⟩) ++ u.control.importedCards
+  claimedTaskIDs := (u.multiTakeover.members.filter (fun m => m.claim.held)).map (·.taskID)
+  blockedTaskIDs := []
+  records := boardImportTargetRecords u
+  hasProblems := false
 
 def ProtocolBound (u : UnifiedState) (c : ControlPlaneState) : Prop :=
   (∀ k, c.shell k ≠ u.control.shell k → CellEnabled u k) ∧
   (c.importCount ≠ u.control.importCount →
     ∃ rec, c.lastImport = some rec ∧
-      rec.hasConflicts = boardImportHasConflicts (existingBoardTaskIDs u) rec.tasks ∧
-      BoardMergeAllowed rec.hasConflicts rec.skipConflicts)
+      let plan := boardImportPlan (boardImportTargetSnapshot u)
+        ⟨rec.route, rec.tasks, rec.records, rec.skipConflicts⟩
+      rec.hasConflicts = plan.hasConflicts ∧
+      BoardMergeAllowed rec.hasConflicts rec.skipConflicts ∧
+      c.importedCards = u.control.importedCards ++ plan.addedCards ∧
+      c.importedRecords = u.control.importedRecords ++ plan.copiedRecords)
 
 def runtimeRoster (u : UnifiedState) : Option PlanRoster := do
   let r ← u.roster

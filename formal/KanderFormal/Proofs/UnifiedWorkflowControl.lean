@@ -5,6 +5,7 @@ import KanderFormal.Proofs.WorkflowProgress
 import KanderFormal.Proofs.StartupLeaseRecovery
 import KanderFormal.Proofs.ProjectPolicyRecovery
 import KanderFormal.Proofs.ProjectBindingRecovery
+import KanderFormal.Proofs.BoardImportModel
 
 namespace KanderFormal.Proofs.UnifiedWorkflow
 open KanderFormal
@@ -102,26 +103,135 @@ inductive ImportRoute where
   | project | server | offline
   deriving DecidableEq, Repr
 
-structure ImportSourceTask where
+inductive ImportRecordKind where
+  | dispatch | execution | prune | reviewRun | reviewPlan | reviewBatch | group | issueResult
+  | version | operation | runtime
+  deriving DecidableEq, Repr
+
+def isSkippedImportRecordKind : ImportRecordKind → Bool
+  | .version | .operation | .runtime => true
+  | _ => false
+
+structure ImportCardEntry where
   taskID : Nat
-  identical : Bool := false
+  content : Nat := 0
+  deriving DecidableEq, Repr
+
+structure ImportRecordEntry where
+  kind : ImportRecordKind
+  recordID : Nat
+  content : Nat := 0
+  owners : List Nat := []
+  deriving DecidableEq, Repr
+
+structure ImportTargetSnapshot where
+  cards : List ImportCardEntry
+  claimedTaskIDs : List Nat
+  blockedTaskIDs : List Nat
+  records : List ImportRecordEntry
+  hasProblems : Bool := false
   deriving DecidableEq, Repr
 
 structure BoardImportInput where
   route : ImportRoute
-  tasks : List ImportSourceTask
+  tasks : List ImportCardEntry
+  records : List ImportRecordEntry := []
   skipConflicts : Bool
   deriving DecidableEq, Repr
 
-def boardImportHasConflicts (existingTaskIDs : List Nat) (tasks : List ImportSourceTask) : Bool :=
-  tasks.any (fun t => existingTaskIDs.contains t.taskID && !t.identical)
+structure BoardImportPlan where
+  hasConflicts : Bool
+  addedCards : List ImportCardEntry
+  copiedRecords : List ImportRecordEntry
+  deriving DecidableEq, Repr
 
 structure BoardImportRecord where
   route : ImportRoute
-  tasks : List ImportSourceTask
+  tasks : List ImportCardEntry
+  records : List ImportRecordEntry
   hasConflicts : Bool
   skipConflicts : Bool
   deriving DecidableEq, Repr
+
+def importRecordMatches (snap : ImportTargetSnapshot) (r : ImportRecordEntry) : Bool × Bool :=
+  match snap.records.find? (fun x => x.kind == r.kind && x.recordID == r.recordID) with
+  | none => (false, false)
+  | some x => (true, x.content == r.content)
+
+def importDirectBlock (inSource : Nat → Bool) (ident : Nat → Bool)
+    (owners : List Nat) (blk : Nat → Bool) : Nat → Bool :=
+  owners.foldl (fun acc id =>
+    let nb := Proofs.BoardImport.boolField "cardBlocked" "propagateDirectConflict"
+      [inSource id, ident id, acc id]
+    fun x => if x == id then nb else acc x) blk
+
+def importSharedRound (inSource : Nat → Bool) (ident : Nat → Bool)
+    (activeRecs : List (ImportRecordEntry × Bool × Bool)) (blk : Nat → Bool) : (Nat → Bool) × Bool :=
+  activeRecs.foldl (fun (curBlk, curChg) (r, recSame, _) =>
+    let anyBlk := r.owners.any curBlk
+    r.owners.foldl (fun (b, chg) id =>
+      let nb := Proofs.BoardImport.boolField "cardBlocked" "propagateShared"
+        [recSame, r.kind == .operation, anyBlk, inSource id, ident id, b id]
+      let sc := Proofs.BoardImport.boolField "changed" "propagateShared"
+        [recSame, r.kind == .operation, anyBlk, inSource id, ident id, b id]
+      (fun x => if x == id then nb else b x, chg || sc)) (curBlk, curChg)) (blk, false)
+
+def importClosure (fuel : Nat) (inSource : Nat → Bool) (ident : Nat → Bool)
+    (activeRecs : List (ImportRecordEntry × Bool × Bool)) (blk : Nat → Bool) : Nat → Bool :=
+  match fuel with
+  | 0 => blk
+  | k + 1 =>
+    let res := importSharedRound inSource ident activeRecs blk
+    if res.2 then importClosure k inSource ident activeRecs res.1 else res.1
+
+def boardImportPlan (snap : ImportTargetSnapshot) (req : BoardImportInput) : BoardImportPlan :=
+  let activeRecs := req.records.filter (fun r => !isSkippedImportRecordKind r.kind)
+  let hasPersistent := !snap.claimedTaskIDs.isEmpty || !snap.records.isEmpty
+  let mode := Proofs.BoardImport.enumField "mode" "chooseImportMode"
+    [!snap.cards.isEmpty, snap.hasProblems, hasPersistent]
+  if mode == 0 then
+    ⟨false, req.tasks, activeRecs⟩
+  else
+    let inSource : Nat → Bool := fun id => req.tasks.any (·.taskID == id)
+    let initPair : (Nat → Bool) × (Nat → Bool) := req.tasks.foldl (fun (idF, blkF) t =>
+      let targetCard := snap.cards.find? (·.taskID == t.taskID)
+      let inTarget := targetCard.isSome
+      let filesSame := targetCard.any (·.content == t.content)
+      let ci := Proofs.BoardImport.boolField "cardIdentical" "classifyCard"
+        [inTarget, filesSame, snap.claimedTaskIDs.contains t.taskID, snap.blockedTaskIDs.contains t.taskID]
+      let cb := Proofs.BoardImport.boolField "cardBlocked" "classifyCard"
+        [inTarget, filesSame, snap.claimedTaskIDs.contains t.taskID, snap.blockedTaskIDs.contains t.taskID]
+      (fun x => if x == t.taskID then ci else idF x,
+       fun x => if x == t.taskID then cb else blkF x)) (fun _ => false, fun _ => false)
+    let ident := initPair.1
+    let recInfo := activeRecs.map (fun r =>
+      let (present, sameContent) := importRecordMatches snap r
+      let rSame := Proofs.BoardImport.boolField "recordSame" "classifyRecord" [present, sameContent]
+      let rDiff := Proofs.BoardImport.boolField "recordDifferent" "classifyRecord" [present, sameContent]
+      (r, rSame, rDiff))
+    let recConflicts := activeRecs.any (fun r =>
+      let (present, sameContent) := importRecordMatches snap r
+      Proofs.BoardImport.boolField "conflictRecorded" "classifyRecord" [present, sameContent])
+    let directBlk := activeRecs.foldl (fun blk r =>
+      let (present, sameContent) := importRecordMatches snap r
+      if Proofs.BoardImport.boolField "propagateOwners" "classifyRecord" [present, sameContent] then
+        importDirectBlock inSource ident r.owners blk
+      else blk) initPair.2
+    let finalBlk := importClosure req.tasks.length inSource ident recInfo directBlk
+    let cardConflicts := req.tasks.any (fun t =>
+      Proofs.BoardImport.boolField "cardIsConflict" "cardConflict" [finalBlk t.taskID, ident t.taskID])
+    let addedCards := req.tasks.filter (fun t =>
+      Proofs.BoardImport.enumField "cardAction" "selectCard" [ident t.taskID, finalBlk t.taskID] == 2)
+    let copiedRecords := recInfo.filterMap (fun (r, rSame, rDiff) =>
+      let anyBlk := r.owners.any finalBlk
+      let hasOwners := !r.owners.isEmpty
+      let anyAddedOrAbsent := r.owners.any (fun id =>
+        addedCards.any (·.taskID == id) || (!inSource id && !(snap.cards.any (·.taskID == id))))
+      if Proofs.BoardImport.enumField "recordAction" "selectRecord"
+          [rSame, rDiff, r.kind == .operation, anyBlk, hasOwners, anyAddedOrAbsent] == 0 then
+        some r
+      else none)
+    ⟨recConflicts || cardConflicts, addedCards, copiedRecords⟩
 
 structure ControlPlaneState where
   cardMgmt : State
@@ -135,6 +245,8 @@ structure ControlPlaneState where
   startupLease : StartupLeaseRecovery.MultiProjectState
   importCount : Nat := 0
   lastImport : Option BoardImportRecord := none
+  importedCards : List ImportCardEntry := []
+  importedRecords : List ImportRecordEntry := []
   requestTask : RequestKey := (1,0)
   notes : List NoteReceipt := []
   otherRequests : RequestKey → WorkerRequestProgress.JointState := fun _ => WorkerRequestProgress.initJoint
@@ -347,13 +459,15 @@ inductive ControlPlaneStep (cp : ControlPlaneParams) : ControlPlaneState → Con
       (h : StartupLeaseRecovery.ServerLoadStep cp.startupTTL c.startupLease sl') :
       ControlPlaneStep cp c { c with startupLease := sl' }
   | importBoard {c : ControlPlaneState} (ready : BusinessReady c)
-      (existingTaskIDs : List Nat) (req : BoardImportInput)
-      (merge : BoardMergeAllowed (boardImportHasConflicts existingTaskIDs req.tasks) req.skipConflicts) :
+      (snap : ImportTargetSnapshot) (req : BoardImportInput)
+      (merge : BoardMergeAllowed (boardImportPlan snap req).hasConflicts req.skipConflicts) :
       ControlPlaneStep cp c
         { c with
           importCount := c.importCount + 1
-          lastImport := some ⟨req.route, req.tasks,
-            boardImportHasConflicts existingTaskIDs req.tasks, req.skipConflicts⟩ }
+          lastImport := some ⟨req.route, req.tasks, req.records,
+            (boardImportPlan snap req).hasConflicts, req.skipConflicts⟩
+          importedCards := c.importedCards ++ (boardImportPlan snap req).addedCards
+          importedRecords := c.importedRecords ++ (boardImportPlan snap req).copiedRecords }
 
 theorem controlPlaneStep_preserves_inv {cp : ControlPlaneParams} {c c' : ControlPlaneState}
     (h : ControlPlaneStep cp c c') (hInv : ControlPlaneInv cp c) :

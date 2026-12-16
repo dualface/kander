@@ -265,11 +265,13 @@ def importRouteEntry : ImportRoute → ProdWriteEntry
 def OnlyBoardImport (route : ImportRoute) (u u' : UnifiedState) : Prop :=
   ∃ req : BoardImportInput,
     req.route = route ∧
-    BoardMergeAllowed (boardImportHasConflicts (existingBoardTaskIDs u) req.tasks) req.skipConflicts ∧
+    let plan := boardImportPlan (boardImportTargetSnapshot u) req
+    BoardMergeAllowed plan.hasConflicts req.skipConflicts ∧
     u' = { u with control := { u.control with
       importCount := u.control.importCount + 1
-      lastImport := some ⟨req.route, req.tasks,
-        boardImportHasConflicts (existingBoardTaskIDs u) req.tasks, req.skipConflicts⟩ } }
+      lastImport := some ⟨req.route, req.tasks, req.records, plan.hasConflicts, req.skipConflicts⟩
+      importedCards := u.control.importedCards ++ plan.addedCards
+      importedRecords := u.control.importedRecords ++ plan.copiedRecords } }
 def OnlyReviewCompaction (u u' : UnifiedState) : Prop :=
   u' = { u with control := { u.control with reviewCompaction := u'.control.reviewCompaction } }
 def OnlyClientGC (u u' : UnifiedState) : Prop :=

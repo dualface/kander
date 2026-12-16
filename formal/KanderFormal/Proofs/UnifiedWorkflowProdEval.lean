@@ -330,12 +330,13 @@ def executeCore (cfg : UnifiedConfig) (u : UnifiedState) (req : CoreWrite) :
       | none => none
       | some _ => some ⟨.putProjectPolicy, _, .stepControl (.policy ready h), rfl, by decide, by decide⟩
     | .importBoard req =>
-      let existing := existingBoardTaskIDs u
-      if h : BoardMergeAllowed (boardImportHasConflicts existing req.tasks) req.skipConflicts then
+      let snap := boardImportTargetSnapshot u
+      let plan := boardImportPlan snap req
+      if h : BoardMergeAllowed plan.hasConflicts req.skipConflicts then
         some ⟨importRouteEntry req.route, _,
-          .stepControl (.importBoard ready existing req h)
-            ⟨fun _ diff => (diff rfl).elim, fun _ => ⟨_, rfl, rfl, h⟩⟩,
-          by cases hr : req.route <;> exact ⟨req, hr, h, by simp [hr, existing]⟩,
+          .stepControl (.importBoard ready snap req h)
+            ⟨fun _ diff => (diff rfl).elim, fun _ => ⟨_, rfl, rfl, h, rfl, rfl⟩⟩,
+          by cases hr : req.route <;> exact ⟨req, hr, h, by simp [hr, snap]⟩,
           by cases req.route <;> decide,
           by cases req.route <;> decide⟩
       else none
