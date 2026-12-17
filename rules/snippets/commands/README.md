@@ -1,8 +1,8 @@
 # Commands
 
-Before the first use of a command, read its contract file up to `## Output`.
+Before a command's first use, read its contract file up to `## Output`, unless your snippet replaces it.
 
-`kander help --json [<command>]` prints JSON help.
+JSON help: `kander help --json [<command>]`.
 Global flags: `--lang`, `--json`.
 
 | Command | Purpose | Users | Contract |

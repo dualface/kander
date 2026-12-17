@@ -77,7 +77,7 @@ uses the existing task route and host hooks.
 
 Before the submitter confirms a request card, an agent completes it: it
 writes the contract, the plan, and the card review records. The released
-rules define this flow in `rules/snippets/card-content.md` "Request Cards".
+rules define this flow in `rules/snippets/request-cards.md`.
 
 - Who: the Leader assigns the completion to a drafter without a separate
   user instruction, or any agent that the user instructs completes it. The

@@ -1,6 +1,6 @@
 # Review Runtime Isolation
 
-How `kander review` keeps a reviewer read-only and how the review runtime is protected. The released rules (`rules/KANDER-REVIEW-RULES.md` "Reviewer Isolation") state only the posture an agent must know; the mechanics below are implementation contracts for this repository, verified by the tests of `internal/review`, `internal/process`, and `internal/fs`.
+How `kander review` keeps a reviewer read-only and how the review runtime is protected. The released rules (`rules/snippets/reviewer-isolation.md`) state only the posture an agent must know; the mechanics below are implementation contracts for this repository, verified by the tests of `internal/review`, `internal/process`, and `internal/fs`.
 
 ## Reviewer Entry
 
