@@ -30,20 +30,11 @@ const (
 
 var rollbackJournalMagic = [8]byte{0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7}
 
-// Test hook for deterministic checkpoint interleaving tests (nil in production).
-var beforeOverlayWALOpenHook func()
+var (
+	beforeOverlayWALOpenHook     func()
+	onWALCommittedPruneVisitHook func()
+)
 
-// withReadOnlySnapshot runs fn against a read-only view of events.sqlite that
-// never creates temporary files and never writes to, checkpoints, or opens/creates
-// -shm or other sidecars in absDir.
-//
-// When neither -wal nor -journal exists, path is opened directly with
-// mode=ro&immutable=1. When -wal or -journal is present (whether an active WAL
-// database, an offline crash copy retaining -shm, or a database with a hot
-// rollback journal), a pure-Go read-only SQLite VFS overlays rollback-journal
-// pages and committed WAL frames directly over read-only file handles without
-// ever opening -shm. Both paths verify pre/post file stability and return
-// ErrSnapshotChanged if the underlying database or sidecars mutated while read.
 func withReadOnlySnapshot(ctx context.Context, absDir, path string, files dbFilePresence, fn func(q queryRunner) error) error {
 	if !files.wal && !files.journal {
 		return withImmutableReadSnapshot(ctx, absDir, path, fn)
@@ -131,8 +122,6 @@ func withOverlayReadSnapshot(ctx context.Context, absDir, path string, fn func(q
 		defer journalFile.Close()
 	}
 
-	// Verify stability immediately after opening main and sidecar files so a
-	// checkpoint or rollback between opens is caught before querying.
 	mid, err := captureDBStamp(absDir, path)
 	if err != nil {
 		return err
@@ -306,8 +295,6 @@ func buildSnapshotOverlayFS(mainFile, walFile, journalFile *os.File) (*snapshotO
 	pageSize := mainPageSize
 	pages := make(map[uint32]overlayPage)
 
-	// Apply any hot rollback journal first to undo uncommitted pages that may
-	// have spilled into the main database file prior to an unclean exit.
 	if journalFile != nil {
 		journalInfo, err := journalFile.Stat()
 		if err != nil {
@@ -326,8 +313,6 @@ func buildSnapshotOverlayFS(mainFile, walFile, journalFile *os.File) (*snapshotO
 		}
 	}
 
-	// If the main database is still 0 bytes with an uncheckpointed WAL, learn
-	// the page size from the WAL header.
 	if pageSize == 0 && mainSize == 0 && walFile != nil {
 		var walHdr [walHeaderSize]byte
 		if _, err := walFile.ReadAt(walHdr[:], 0); err == nil {
@@ -343,7 +328,6 @@ func buildSnapshotOverlayFS(mainFile, walFile, journalFile *os.File) (*snapshotO
 	}
 	overlay.pageSize = pageSize
 
-	// Overlay committed WAL frames on top of the main/rolled-back pages.
 	if walFile != nil {
 		walInfo, err := walFile.Stat()
 		if err != nil {
@@ -365,9 +349,6 @@ func buildSnapshotOverlayFS(mainFile, walFile, journalFile *os.File) (*snapshotO
 	}
 	overlay.pages = pages
 
-	// Determine the effective page-1 header after journal/WAL overlay; only
-	// convert WAL format markers (2, 2) to rollback markers (1, 1) in memory
-	// so the read-only iVersion=1 VFS reads the overlaid view without -shm.
 	if overlay.totalSize >= sqliteHeaderSize {
 		var page1Hdr [20]byte
 		if src, ok := overlay.pages[1]; ok {
@@ -381,10 +362,6 @@ func buildSnapshotOverlayFS(mainFile, walFile, journalFile *os.File) (*snapshotO
 	return overlay, nil
 }
 
-// parseHotRollbackJournal parses a SQLite hot rollback journal in read-only
-// mode, following SQLite's hot-journal playback semantics (magic, header fields,
-// truncation size from the first header, checksum validation, and sector-aligned
-// segments). Cold/zeroed or incomplete headers are ignored.
 func parseHotRollbackJournal(journalFile *os.File, journalSize, mainPageSize int64) (map[uint32]int64, uint32, bool, int64, error) {
 	if journalSize < journalHeaderMinSize {
 		return nil, 0, false, mainPageSize, nil
@@ -584,12 +561,21 @@ func parseCommittedWALFrames(walFile *os.File, walSize, pageSize int64) (map[uin
 
 		pending[pgno] = offset + walFrameHdrSize
 		if dbSize > 0 {
-			maps.Copy(committed, pending)
+			for k, v := range pending {
+				if k <= dbSize {
+					committed[k] = v
+				}
+			}
 			clear(pending)
+			if dbSize < committedDBPages {
+				maps.DeleteFunc(committed, func(k uint32, _ int64) bool {
+					if onWALCommittedPruneVisitHook != nil {
+						onWALCommittedPruneVisitHook()
+					}
+					return k > dbSize
+				})
+			}
 			committedDBPages = dbSize
-			maps.DeleteFunc(committed, func(k uint32, _ int64) bool {
-				return k > dbSize
-			})
 		}
 	}
 	return committed, committedDBPages, nil
