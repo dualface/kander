@@ -12,6 +12,7 @@ kander residual list [--state open|decided|all] [--task <task-id>] [--group <gro
 kander residual show <item-id>
 kander residual triage --file <JSON> (--proposal | --kind human | --kind leader --decision <reference>)
 kander residual triage --accept-proposed (--kind human | --kind leader --decision <reference>) [--category <category>]... [--task <task-id>]
+kander residual <record|triage> --schema
 ```
 
 ## Arguments
@@ -19,7 +20,8 @@ kander residual triage --accept-proposed (--kind human | --kind leader --decisio
 - `task-id`: the card.
 - `--task`: only the items of this card.
 - `item-id`: an item, `<task-id>.<number>` with at least three digits.
-- `--file`: for `record`, a path to one UTF-8 JSON object `{"items": [...]}`; for `triage`, a path to a JSON array of triage records. At most 1 MiB, no unknown field. An item has `category`, `text`, and optional `impact`, `reason`, `evidence`, and `hint` (the executing agent's triage hint). A triage record has `item_id`, `state`, and optional `ref`, `reason`, and `evidence`.
+- `--file`: for `record`, a path to one UTF-8 JSON object `{"items": [...]}`; for `triage`, a path to a JSON array of triage records. Accepts `-` to read from standard input. At most 1 MiB, no unknown field. An item has `category`, `text`, and optional `impact`, `reason`, `evidence`, and `hint` (the executing agent's triage hint). A triage record has `item_id`, `state`, and optional `ref`, `reason`, and `evidence`.
+- `--schema`: print the JSON input schema of `record` or `triage` without requiring a project binding; mutually exclusive with positional arguments and other flags.
 - `--none`: record that the card has no unresolved items.
 - `--dispatch-id`, `--execution-epoch`: required on a card that carries a `DISPATCH_ID`, as for `kander update`.
 - `--state`: `open` (the default) lists items whose effective state is `open`; `decided` lists the others; `all` lists both.
@@ -69,8 +71,8 @@ kander residual triage --accept-proposed --kind human --category environment
 
 ## Output
 
-- Without `--json`, `record` prints one line per current item (ID, category, first line of text) or a line saying the card has no unresolved items; `list` prints each card (ID, state, title) followed by its items (ID, category, effective state, first line of text) and a line for a pending proposal; `show` prints the item and its triage records in write order; `triage` prints one line per written record.
-- With `--json`, `record` prints `task_id` and `items`; `list` prints `items`, each item with `task_state`, `task_title`, `effective_state`, and when present `decision` and `proposal`; `show` prints `item` and `records`; `triage` prints `records`. The repository document `docs/json-output.md` lists the fields.
+- Without `--json`, `record` prints one line per current item (ID, category, first line of text) or a line saying the card has no unresolved items; `list` prints each card (ID, state, title) followed by its items (ID, category, effective state, first line of text) and a line for a pending proposal; `show` prints the item and its triage records in write order; `triage` prints one line per written record; `--schema` prints the field table.
+- With `--json`, `record` prints `task_id` and `items`; `list` prints `items`, each item with `task_state`, `task_title`, `effective_state`, and when present `decision` and `proposal`; `show` prints `item` and `records`; `triage` prints `records`; `--schema` prints `{schema_version, command, root_type, fields}`. The repository document `docs/json-output.md` lists the fields.
 
 ## Rejections
 

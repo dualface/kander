@@ -553,6 +553,45 @@ func TestFreeTextThatStartsWithADashParses(t *testing.T) {
 	}
 }
 
+func TestStdinDashParsesThroughPflag(t *testing.T) {
+	for _, line := range []string{
+		"new --description-file - chore slug A title",
+		"update " + sampleTask + " --document spec.md --file - --expect-revision 1",
+		"update " + sampleTask + " --document spec.md --file /abs/spec.md --contract-decision-file - --expect-revision 1",
+		"decision record " + sampleTask + " --kind human --file -",
+		"residual record " + sampleTask + " --file -",
+		"residual triage --file - --proposal",
+		"orchestrate --message-file - " + sampleTask,
+		"notify --message-file - " + sampleTask,
+		"notify --message hi --evidence-file - " + sampleTask,
+		"resume --message-file - " + sampleTask,
+		"resume --message hi --evidence-file - " + sampleTask,
+		"dispatch prepare -",
+		"dispatch authorize-wrap-up -",
+		"coordinator claim -",
+		"coordinator reconcile -",
+		"coordinator recover -",
+		"coordinator remove-member -",
+		"coordinator release --end-execution -",
+		"coordinator integrate -",
+		"review --task " + sampleTask + " --batch-id b1 --requirements-file - /abs/repo base head PMQA goal",
+		"review --task " + sampleTask + " --batch-id b1 --advance-file - /abs/repo base head PMQA goal",
+		"review plan /abs/repo -",
+		"review extend-plan /abs/repo -",
+		"review assign /abs/repo -",
+		"review disposition /abs/repo - 3",
+		"review interpret /abs/repo -",
+		"review map-legacy /abs/repo -",
+		"review abandon /abs/repo -",
+		"review advance /abs/repo -",
+		"review close /abs/repo -",
+		"issue result 42 --card " + sampleTask + " --action apply --file -",
+		"hook test myhook --event-file -",
+	} {
+		assertParses(t, strings.Fields(line))
+	}
+}
+
 func assertParses(t *testing.T, args []string) {
 	t.Helper()
 	if code, _, stderr := runStubbed(t, args...); code != 0 {

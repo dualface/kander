@@ -27,7 +27,7 @@ kander new [--large] [--difficulty <routine|standard|hard|frontier>] [--risk <lo
 - `--risk <low|medium|high|critical>`: initial `RISK` header value (`snippets/card-assessment.md`); given at most once.
 - `--scale <S|M|L>`: initial `SCALE` header value (`snippets/card-assessment.md`); given at most once. Also selects whether the initial template includes `IMPLEMENTATION` and `SUMMARY` (`S` includes them; `M` and `L` omit them).
 - `--language <agent language>`: the card `LANGUAGE`; default is the configured `agent_language`.
-- `--description-file <UTF8-file>`: read the submitter's description from this file, at most once. The file must contain non-blank UTF-8 text and be at most 131072 bytes before normalization.
+- `--description-file <UTF8-file>`: read the submitter's description from this file (or `-` to read from standard input), at most once. The input must contain non-blank UTF-8 text and be at most 128 KiB (131072 bytes) before normalization.
 - `title...`: the words of the title, joined by single spaces. A word that starts with `-` must come after `--`, as in `kander new chore slug -- -dash title`.
 
 ## Examples

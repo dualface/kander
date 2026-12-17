@@ -15,7 +15,7 @@ kander orchestrate [--agent <configured-agent>] [--launcher <launcher>] (--messa
 ## Arguments
 
 - `task-id|task-group-id...`: the cards and groups in plan order; a group ID expands to its current members.
-- `--message TEXT | --message-file FILE`: exactly one; the plan notes (order, parallel cards, groups and their merge-back steps, user decisions).
+- `--message TEXT | --message-file FILE`: exactly one; the plan notes (order, parallel cards, groups and their merge-back steps, user decisions). `FILE` accepts `-` to read from standard input (at most 1 MiB; symlinks and reparse points are rejected for file paths).
 - `--agent`, `--launcher`: as for `start`, except that the default agent is `kanban_agents.hard`, whatever the assessment of the cards. For `--launcher`, follow `snippets/commands/start.md` "Choosing the Launcher".
 - `--operation-id <stable-id>`: identifies an intentionally new confirmed orchestration; reuse its value when retrying.
 

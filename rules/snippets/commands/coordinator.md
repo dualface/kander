@@ -17,18 +17,20 @@ kander coordinator claim <absolute-claim.json>
 kander coordinator reconcile <absolute-observations.json>
 kander coordinator recover <absolute-request.json>
 kander coordinator remove-member <absolute-request.json>
+kander coordinator <claim|reconcile|recover|remove-member|release|integrate> --schema
 ```
 
 ## Arguments
 
 - `show <group-id>`: print the committed checkpoint.
-- `claim <absolute-claim.json>`: group_id, expected_revision, expected_epoch, owner, unique token, basis, and the complete member list.
-- `reconcile <absolute-observations.json>`: group_id, expected_revision, the authority from the claim, a members object keyed by task ID (each with its card revision and, when bound, dispatch_id, epoch, base, and completed delivery_commit), and an optional absolute `cwd` for read-only Git verification.
-- `recover <absolute-request.json>`: group_id, member, expected_revision, expected_epoch, decision (free text that cites the user's decision; not the ID of a `kander decision` record), and reason. All six are required. The member's column selects the mode.
-- `remove-member <absolute-request.json>`: the same six fields. `member` is the card that leaves the group.
-- `release --end-execution <absolute-release.json>`: `group_id`, `reason`, and `decision`. `--end-execution` confirms that the release is final for this coordinator execution; it belongs to `release` only and comes before the path.
-- `integrate <absolute-integration.json>`: integrate a reviewed commit into its target branch; the input fields and the containment rules are under "Additional Syntax".
+- `claim <absolute-claim.json>`: group_id, expected_revision, expected_epoch, owner, unique token, basis, and the complete member list. Accepts `-` to read from standard input (at most 1 MiB).
+- `reconcile <absolute-observations.json>`: group_id, expected_revision, the authority from the claim, a members object keyed by task ID (each with its card revision and, when bound, dispatch_id, epoch, base, and completed delivery_commit), and an optional absolute `cwd` for read-only Git verification. Accepts `-` to read from standard input (at most 1 MiB).
+- `recover <absolute-request.json>`: group_id, member, expected_revision, expected_epoch, decision (free text that cites the user's decision; not the ID of a `kander decision` record), and reason. All six are required. The member's column selects the mode. Accepts `-` to read from standard input (at most 1 MiB).
+- `remove-member <absolute-request.json>`: the same six fields. `member` is the card that leaves the group. Accepts `-` to read from standard input (at most 1 MiB).
+- `release --end-execution <absolute-release.json>`: `group_id`, `reason`, and `decision`. `--end-execution` confirms that the release is final for this coordinator execution; it belongs to `release` only and comes before the path. Accepts `-` to read from standard input (at most 1 MiB).
+- `integrate <absolute-integration.json>`: integrate a reviewed commit into its target branch; the input fields and the containment rules are under "Additional Syntax". Accepts `-` to read from standard input (at most 64 KiB).
 - `integration-show <target-ref>`: print the public integration record of a target; `<target-ref>` is a full branch ref such as `refs/heads/develop`.
+- `--schema`: print the JSON input schema of `claim`, `reconcile`, `recover`, `remove-member`, `release`, or `integrate` without requiring a project binding; mutually exclusive with positional arguments and other flags (including `--end-execution`).
 
 ## Examples
 
@@ -96,7 +98,7 @@ kander coordinator integration-show refs/heads/develop
 - `release`: one JSON object `{claim}`, the group claim after the release (`execution_id`, `generation`, `status`, `owner`, `client_id`, `renewed_at`, `expires_at`). With `--json` the notice `coordinator_release_final` carries the execution ID, the group ID, and the generation. A `release` without `--end-execution`, or with the flag after the path, is a `usage` failure (exit 2) before any request; the message holds the consequences and the confirmed syntax.
 - `integrate`, `integration-show`: one JSON object, the public integration record (`id`, `status`, `phase`, `generation`, `request`, `observed_target`, `renewed_at`, `expires_at`); `integrate` prints it when the operation ended.
 - `reconcile`: the same object plus `result`. Exit 0 with `complete`: no member is blocked. Exit 3 with `partial`: the checkpoint is committed and some members are blocked. Exit 1 with `failed`: the checkpoint is committed and every member is blocked. Exit 1 with no JSON: the request was refused and the checkpoint is unchanged.
-- With and without `--json` the objects are the same. With `--json`, a `reconcile` that blocked every member also reports the blocking error as a notice with the code `reconcile_blocked`; its exit status stays 1 and `result` is `failed`.
+- With and without `--json` the objects are the same. With `--json`, a `reconcile` that blocked every member also reports the blocking error as a notice with the code `reconcile_blocked`; its exit status stays 1 and `result` is `failed`. `--schema` prints the field table, or with `--json` `{schema_version, command, root_type, fields}`.
 
 - `integrate` and `integration-show` keep `source_ref` as the service's logical evidence ref. Only a local-bound project also prints `local_source_ref`, the physical `refs/kander/evidence/` ref that can be inspected in the shared repository until completion cleanup removes it. The API integration resource and protocol version do not change.
 

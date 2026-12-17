@@ -13,6 +13,7 @@ kander hook list [--scope worker|server|all] [--data DIR]
 kander hook show <name> [--scope worker|server] [--data DIR]
 kander hook check [<name>] [--scope worker|server|all] [--data DIR]
 kander hook test <name> [--scope worker|server] [--data DIR] [--event-file FILE | --type TYPE [--project NAME] [--task ID] [--state STATE] [--prev-state STATE]] [--fire]
+kander hook test --schema
 kander hook deliveries [<name>] [--scope worker|server|all] [--data DIR] [--status pending|running|retry_wait|succeeded|dead] [--limit N]
 kander hook retry (<delivery-id> | --hook <name> --dead) [--scope worker|server] [--data DIR]
 kander hook replay <name> (--event-id ID | --since TIME [--until TIME]) [--limit N] [--scope worker|server] [--server URL] [--data DIR]
@@ -31,7 +32,8 @@ kander hook reload [--scope worker|server|all] [--data DIR]
 - `reload`: reload running server hooks online or run an immediate validation pass for worker and offline server scopes.
 - `--scope worker|server|all`: select workstation worker hooks, local server hooks, or both (`list`, `check`, `deliveries`, `reload` default to `all`; `show`, `test`, `retry`, `replay` accept `worker` or `server`).
 - `--data DIR`: server data directory override for server-scope operations; defaults to the configured local server data directory.
-- `--event-file FILE`: read a JSON event payload from `FILE` for `test`; mutually exclusive with `--type` and inline event fields.
+- `--event-file FILE`: read a JSON event payload from `FILE` (or `-` to read from standard input, at most 1 MiB) for `test`; mutually exclusive with `--type` and inline event fields.
+- `--schema`: with `test`, print the JSON input schema of `--event-file`; mutually exclusive with positional arguments and other flags.
 - `--type TYPE`: synthetic event type for `test`.
 - `--project NAME`: synthetic event project name for `test`.
 - `--task ID`: synthetic event task ID for `test`.
@@ -94,7 +96,7 @@ kander hook reload --scope server
 ## Output
 
 - Human-readable lines for each subcommand with all `${ENV_VAR}` secrets and signing values redacted.
-- With `--json`: `list` returns `hooks`; `show` returns `scope`, `online`, `name`, `display_name`, `path`, `mode`, `enabled`, `active`, `error`, `definition`, `cursors`, and `counts`; `check` returns `ok`, `checked`, `errors`, `warnings`, `results`, and `warnings_list` (exit 1 when `errors > 0`); `test` returns `scope`, `hook`, `mode`, `matched`, `reason`, `fired`, `event`, optional `webhook`/`exec` preview, and optional `delivery` (exit 1 if `--fire` fails); `deliveries` returns `deliveries`; `retry` returns `scope`, `online`, `requeued`, and `delivery_ids`; `replay` returns `scope`, `hook`, `enqueued`, and `delivery_ids`; `reload` returns `scopes` (exit 1 when any scope has failed hooks).
+- With `--json`: `list` returns `hooks`; `show` returns `scope`, `online`, `name`, `display_name`, `path`, `mode`, `enabled`, `active`, `error`, `definition`, `cursors`, and `counts`; `check` returns `ok`, `checked`, `errors`, `warnings`, `results`, and `warnings_list` (exit 1 when `errors > 0`); `test` returns `scope`, `hook`, `mode`, `matched`, `reason`, `fired`, `event`, optional `webhook`/`exec` preview, and optional `delivery` (exit 1 if `--fire` fails); `test --schema` prints the field table, or with `--json` `{schema_version, command, root_type, fields}`; `deliveries` returns `deliveries`; `retry` returns `scope`, `online`, `requeued`, and `delivery_ids`; `replay` returns `scope`, `hook`, `enqueued`, and `delivery_ids`; `reload` returns `scopes` (exit 1 when any scope has failed hooks).
 
 ## Rejections
 

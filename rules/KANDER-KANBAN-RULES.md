@@ -51,6 +51,7 @@ kander hook list [--scope worker|server|all] [--data DIR]
 kander hook show <name> [--scope worker|server] [--data DIR]
 kander hook check [<name>] [--scope worker|server|all] [--data DIR]
 kander hook test <name> [--scope worker|server] [--data DIR] [--event-file FILE | --type TYPE [--project NAME] [--task ID] [--state STATE] [--prev-state STATE]] [--fire]
+kander hook test --schema
 kander hook deliveries [<name>] [--scope worker|server|all] [--data DIR] [--status pending|running|retry_wait|succeeded|dead] [--limit N]
 kander hook retry (<delivery-id> | --hook <name> --dead) [--scope worker|server] [--data DIR]
 kander hook replay <name> (--event-id ID | --since TIME [--until TIME]) [--limit N] [--scope worker|server] [--server URL] [--data DIR]
@@ -68,6 +69,7 @@ kander show [--document <relative-path>] <task-id>
 kander new [--large] [--difficulty <routine|standard|hard|frontier>] [--risk <low|medium|high|critical>] [--scale <S|M|L>] [--language <agent language>] <feature|bug|chore|research> <slug> <title...>
 kander assign <task-id> [<assignee>] [--expect-revision <revision>]
 kander decision record <task-id> --kind <human|leader> --file <JSON>
+kander decision record --schema
 kander decision list <task-id>
 kander decision mode <task-id> <leader|assignee>
 kander residual record <task-id> (--file <JSON> | --none) [--dispatch-id <id> --execution-epoch <epoch>]
@@ -75,6 +77,7 @@ kander residual list [--state open|decided|all] [--task <task-id>] [--group <gro
 kander residual show <item-id>
 kander residual triage --file <JSON> (--proposal | --kind human | --kind leader --decision <reference>)
 kander residual triage --accept-proposed (--kind human | --kind leader --decision <reference>) [--category <category>]... [--task <task-id>]
+kander residual <record|triage> --schema
 kander move <task-id> <backlog|todo|working|review|done|archived|trash> [--owner <agent> [--decision <reference>]] [--result <result>] [--reason <reason> --decision <reference>] [--duplicate-of <task-id>] [--expect-revision <revision>] [--dispatch-id <id> --execution-epoch <epoch>] [--delivery-commit <full-SHA>] [--disposition <card-relative-path>]
 kander pick [task-id]
 kander confirm <task-id> --expect-revision <revision>
@@ -84,12 +87,15 @@ kander start --host <host> [--agent <configured-agent>] [--launcher <launcher>] 
 kander orchestrate [--agent <configured-agent>] [--launcher <launcher>] (--message TEXT | --message-file FILE) <task-id|task-group-id>...
 kander resume [--agent <configured-agent>] [--decision <reference>] [--timeout SECONDS] (--message TEXT | --message-file FILE) [--launcher <launcher>] [--dispatch-id <id>] [--kind fix|sync|wrap-up] [--base <full-SHA>] [--evidence-file <JSON>] <task-id>
 kander resume --adopt --decision <reference> <task-id>
+kander resume --schema
 kander notify [--pane PANE] [--timeout SECONDS] (--message TEXT | --message-file FILE) [--dispatch-id <id>] [--kind fix|sync|wrap-up] [--base <full-SHA>] [--evidence-file <JSON>] <task-id>
+kander notify --schema
 kander dispatch prepare <absolute-UTF8-intent.json>
 kander dispatch authorize-wrap-up <absolute-UTF8-request.json>
 kander dispatch show <task-id> <dispatch-id>
 kander dispatch fail|cancel <task-id> <dispatch-id> <dispatch-revision> <reason> [--decision <reference>]
 kander dispatch settle <task-id> <dispatch-id> <dispatch-revision>
+kander dispatch <prepare|authorize-wrap-up> --schema
 kander dismiss [--timeout SECONDS] <task-id>
 kander check [--all] [task-id ...]
 kander check delivery --base <ref> [--commit <ref>]
@@ -101,6 +107,7 @@ kander coordinator claim <absolute-claim.json>
 kander coordinator reconcile <absolute-observations.json>
 kander coordinator recover <absolute-request.json>
 kander coordinator remove-member <absolute-request.json>
+kander coordinator <claim|reconcile|recover|remove-member|release|integrate> --schema
 kander review [agent] [--task <id>]... [--run-id <id>] [--batch-id <id>] [--previous-run-id <id>] [--requirements-file <JSON>] [--requirement-decision <ROLE>=<decision-id>]... [--advance-file <JSON>] <CWD> <base-commit> <commit> <role> <task-goal|absolute-spec-path> [review-context] [reviewed-commit]
 kander review plan <absolute-CWD> <absolute-plan.json>
 kander review extend-plan <absolute-CWD> <absolute-extension.json>
@@ -114,13 +121,15 @@ kander review advance <absolute-CWD> <absolute-advance-request.json>
 kander review close <absolute-CWD> <absolute-close-request.json>
 kander review progress <absolute-CWD> <task-id>
 kander review publication <absolute-CWD> <publication-id>
-kander review <plan|extend-plan|assign|disposition|interpret|advance|close|abandon> --schema
+kander review --schema
+kander review <plan|extend-plan|assign|disposition|interpret|map-legacy|advance|close|abandon> --schema
 kander issue repo [--repo HOST/OWNER/REPO]
 kander issue list [--repo HOST/OWNER/REPO] [--state open|closed|all] [--label NAME] [--search TEXT] [--limit N]
 kander issue show NUMBER [--repo HOST/OWNER/REPO] [--comments]
 kander issue import NUMBER [--repo HOST/OWNER/REPO] [--comments] [--type feature|bug|chore|research] [--large] [--difficulty <routine|standard|hard|frontier>] [--risk <low|medium|high|critical>] [--scale <S|M|L>] [--language LANG]
 kander issue triage NUMBER [--card TASK_ID] [--repo HOST/OWNER/REPO] [--agent NAME] [--launcher NAME]
 kander issue result NUMBER --card TASK_ID [--repo HOST/OWNER/REPO] [--agent NAME] [--launcher NAME] [--action start|inspect|apply|decide] [--file JSON]
+kander issue result [--action apply|decide] --schema
 kander web [--listen ADDR] [--no-open]
 ```
 
