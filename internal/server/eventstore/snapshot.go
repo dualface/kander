@@ -30,7 +30,10 @@ const (
 
 var rollbackJournalMagic = [8]byte{0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7}
 
-var beforeOverlayWALOpenHook func()
+var (
+	beforeOverlayWALOpenHook func()
+	onWALCommittedPruneHook  func()
+)
 
 func withReadOnlySnapshot(ctx context.Context, absDir, path string, files dbFilePresence, fn func(q queryRunner) error) error {
 	if !files.wal && !files.journal {
@@ -565,6 +568,9 @@ func parseCommittedWALFrames(walFile *os.File, walSize, pageSize int64) (map[uin
 			}
 			clear(pending)
 			if dbSize < committedDBPages {
+				if onWALCommittedPruneHook != nil {
+					onWALCommittedPruneHook()
+				}
 				maps.DeleteFunc(committed, func(k uint32, _ int64) bool {
 					return k > dbSize
 				})

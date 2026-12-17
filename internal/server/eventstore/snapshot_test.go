@@ -69,6 +69,11 @@ func TestParseCommittedWALFramesGrowthShrinkAndOutOfRange(t *testing.T) {
 	const pageSize int64 = 4096
 
 	t.Run("growing_commits_filter_out_of_range_pending_frames", func(t *testing.T) {
+		pruneScans := 0
+		origHook := onWALCommittedPruneHook
+		t.Cleanup(func() { onWALCommittedPruneHook = origHook })
+		onWALCommittedPruneHook = func() { pruneScans++ }
+
 		frames := []syntheticWALFrame{
 			{pgno: 1, dbSize: 0, tag: 1},
 			{pgno: 2, dbSize: 0, tag: 2},
@@ -98,6 +103,9 @@ func TestParseCommittedWALFramesGrowthShrinkAndOutOfRange(t *testing.T) {
 		if dbPages != 6 {
 			t.Fatalf("committedDBPages = %d; want 6", dbPages)
 		}
+		if pruneScans != 0 {
+			t.Fatalf("growing WAL commits triggered %d full-map prune scans; want 0", pruneScans)
+		}
 		want := map[uint32]int64{
 			1: offsets[0],
 			2: offsets[4],
@@ -116,6 +124,11 @@ func TestParseCommittedWALFramesGrowthShrinkAndOutOfRange(t *testing.T) {
 	})
 
 	t.Run("shrinking_commit_prunes_truncated_pages", func(t *testing.T) {
+		pruneScans := 0
+		origHook := onWALCommittedPruneHook
+		t.Cleanup(func() { onWALCommittedPruneHook = origHook })
+		onWALCommittedPruneHook = func() { pruneScans++ }
+
 		frames := []syntheticWALFrame{
 			{pgno: 1, dbSize: 0, tag: 1},
 			{pgno: 2, dbSize: 0, tag: 2},
@@ -142,6 +155,9 @@ func TestParseCommittedWALFramesGrowthShrinkAndOutOfRange(t *testing.T) {
 		}
 		if dbPages != 3 {
 			t.Fatalf("committedDBPages = %d; want 3", dbPages)
+		}
+		if pruneScans != 1 {
+			t.Fatalf("shrinking WAL commit triggered %d full-map prune scans; want 1", pruneScans)
 		}
 		want := map[uint32]int64{
 			1: offsets[4],
@@ -213,10 +229,18 @@ func TestPruneDryRunMultiCommitGrowingAndShrinkingWAL(t *testing.T) {
 			t.Fatal(err)
 		}
 
+		pruneScans := 0
+		origHook := onWALCommittedPruneHook
+		t.Cleanup(func() { onWALCommittedPruneHook = origHook })
+		onWALCommittedPruneHook = func() { pruneScans++ }
+
 		before := snapshotDir(t, offlineDir)
 		plan, err := PruneDryRun(t.Context(), offlineDir, PruneRequest{MaxAge: 24 * time.Hour, Now: now})
 		if err != nil || plan.Pruned != 7 || plan.PrunedThrough != 7 {
 			t.Fatalf("PruneDryRun(growing WAL) = %+v, err=%v; want (7, 7)", plan, err)
+		}
+		if pruneScans != 0 {
+			t.Fatalf("PruneDryRun(growing WAL) triggered %d full-map prune scans; want 0", pruneScans)
 		}
 		after := snapshotDir(t, offlineDir)
 		if !slices.Equal(before, after) {
@@ -308,10 +332,18 @@ func TestPruneDryRunMultiCommitGrowingAndShrinkingWAL(t *testing.T) {
 			t.Fatalf("expected shrinking WAL commits (lastDBPages < maxDBPages), got last=%d max=%d", lastDBPages, maxDBPages)
 		}
 
+		pruneScans := 0
+		origHook := onWALCommittedPruneHook
+		t.Cleanup(func() { onWALCommittedPruneHook = origHook })
+		onWALCommittedPruneHook = func() { pruneScans++ }
+
 		before := snapshotDir(t, offlineDir)
 		plan, err := PruneDryRun(t.Context(), offlineDir, PruneRequest{MaxRows: 1, Now: now})
 		if err != nil || plan.Pruned != 1 || plan.PrunedThrough != 19 {
 			t.Fatalf("PruneDryRun(shrinking WAL) = %+v, err=%v; want (1, 19)", plan, err)
+		}
+		if pruneScans == 0 {
+			t.Fatalf("PruneDryRun(shrinking WAL) triggered 0 full-map prune scans; want >= 1")
 		}
 		after := snapshotDir(t, offlineDir)
 		if !slices.Equal(before, after) {
