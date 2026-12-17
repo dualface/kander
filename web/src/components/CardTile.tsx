@@ -3,11 +3,19 @@ import { useI18n } from "../i18n";
 import type { Card } from "../types";
 import { AssessmentBadges, ExecutionLine } from "./Badges";
 
-export function CardTile({ card, active }: { card: Card; active: boolean }) {
+export function CardTile({ card, active, selected = false, onSelect }: { card: Card; active: boolean; selected?: boolean; onSelect?: (id: string) => void }) {
   const { t } = useI18n();
+  const className = ["card-tile", active ? "is-active" : "", selected ? "is-selected" : ""].filter(Boolean).join(" ");
   return (
     <li className="card-item">
-      <a className={active ? "card-tile is-active" : "card-tile"} href={taskHash(card.task_id)} aria-current={active ? "true" : undefined}>
+      <a
+        className={className}
+        href={taskHash(card.task_id)}
+        aria-current={active ? "true" : undefined}
+        data-selected={selected ? "true" : undefined}
+        data-task-id={card.task_id}
+        onClick={() => onSelect?.(card.task_id)}
+      >
         <span className="card-title">{card.title}</span>
         <span className="card-id">{card.task_id}</span>
         <span className="card-meta">

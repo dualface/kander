@@ -15,6 +15,8 @@ interface TaskDetailPanelProps {
   tick: number;
   capabilities: Record<string, boolean>;
   busyAction: ActionName | null;
+  readOnly?: boolean;
+  focusActionsTick?: number;
   onAction: (action: ActionName) => void;
   onRetry: () => void;
   onClose: () => void;
@@ -52,7 +54,7 @@ export function TaskDetailPanel(props: TaskDetailPanelProps) {
               ))}
             </ul>
           )}
-          <ActionBar detail={detail} capabilities={props.capabilities} busy={props.busyAction} onAction={props.onAction} />
+          <ActionBar detail={detail} capabilities={props.capabilities} busy={props.busyAction} readOnly={props.readOnly} focusTick={props.focusActionsTick} onAction={props.onAction} />
           <DetailMeta detail={detail} />
           <DetailTabs key={detail.task_id} api={props.api} project={props.project} detail={detail} tick={props.tick} historyEnabled={props.capabilities.history !== false} />
         </div>

@@ -4,10 +4,13 @@ import { ActionLayer } from "./components/ActionLayer";
 import type { ActionContext, DialogState } from "./components/actionContext";
 import { AgentsView } from "./components/agents/AgentsView";
 import { Board } from "./components/Board";
+import { allGroupKeys, moveBoardSelection } from "./components/boardModel";
 import { Dialog } from "./components/Dialog";
 import { DoctorView } from "./components/doctor/DoctorView";
 import { HooksView } from "./components/hooks/HooksView";
+import { IssuesView } from "./components/issues/IssuesView";
 import { OptionsView } from "./components/options/OptionsView";
+import { ShortcutsModal } from "./components/ShortcutsModal";
 import { TaskDetailPanel } from "./components/TaskDetailPanel";
 import { Toast, type ToastMessage } from "./components/Toast";
 import { Toolbar } from "./components/Toolbar";
@@ -15,10 +18,11 @@ import { useBoard } from "./hooks/useBoard";
 import { useDebounced } from "./hooks/useDebounced";
 import { useDebouncedRefresh } from "./hooks/useDebouncedRefresh";
 import { useEventStream } from "./hooks/useEventStream";
-import { closeTaskRoute, navigateView, useAppView, useTaskRoute } from "./hooks/useHashRoute";
+import { closeTaskRoute, navigateTask, navigateView, useAppView, useTaskRoute } from "./hooks/useHashRoute";
+import { useShortcuts } from "./hooks/useShortcuts";
 import { useTaskDetail } from "./hooks/useTaskDetail";
 import { useI18n } from "./i18n";
-import type { ActionName, Meta, ThemeChoice } from "./types";
+import type { ActionName, Meta, ProjectEntry, ThemeChoice } from "./types";
 import type { AppView } from "./typesM2";
 
 interface WorkspaceProps {
@@ -30,9 +34,26 @@ interface WorkspaceProps {
   sessionLost: boolean;
 }
 
+function nextTheme(current: ThemeChoice): ThemeChoice {
+  if (current === "auto") {
+    return "light";
+  }
+  if (current === "light") {
+    return "dark";
+  }
+  return "auto";
+}
+
 export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }: WorkspaceProps) {
   const { t, language } = useI18n();
-  const project = meta.active_project.name;
+  const projects = useMemo<ProjectEntry[]>(
+    () => (meta.projects && meta.projects.length > 0 ? meta.projects : [{ id: meta.active_project.id, name: meta.active_project.name, is_local_cwd: true }]),
+    [meta.active_project.id, meta.active_project.name, meta.projects],
+  );
+  const [selectedProjectId, setSelectedProjectId] = useState(meta.active_project.id);
+  const currentProject = projects.find((item) => item.id === selectedProjectId) ?? projects[0];
+  const project = currentProject.name;
+  const isReadOnly = !currentProject.is_local_cwd;
   const capabilities = meta.capabilities;
   const [search, setSearch] = useState("");
   const query = useDebounced(search.trim(), 300);
@@ -41,6 +62,12 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
   const view = useAppView();
   const taskId = useTaskRoute();
   const [tick, setTick] = useState(0);
+  const [viewRefreshTick, setViewRefreshTick] = useState(0);
+  const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
+  const [folded, setFolded] = useState<ReadonlySet<string>>(new Set());
+  const [focusActionsTick, setFocusActionsTick] = useState(0);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const detail = useTaskDetail(api, project, view === "board" ? taskId : null, language, tick);
   const [dialog, setDialog] = useState<DialogState | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
@@ -49,16 +76,47 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
   const [pendingView, setPendingView] = useState<AppView | null>(null);
   const reloadBoard = board.reload;
 
-  const requestViewChange = (next: AppView) => {
-    if (next === view) {
+  const requestViewChange = useCallback(
+    (next: AppView) => {
+      if (next === view) {
+        return;
+      }
+      if (next === "issues" && isReadOnly) {
+        return;
+      }
+      if (view === "options" && optionsDirty) {
+        setPendingView(next);
+        return;
+      }
+      navigateView(next);
+    },
+    [view, isReadOnly, optionsDirty],
+  );
+
+  const handleProjectChange = (nextId: string) => {
+    if (nextId === selectedProjectId) {
       return;
     }
-    if (view === "options" && optionsDirty) {
-      setPendingView(next);
-      return;
+    setSelectedProjectId(nextId);
+    setSelectedCardId(null);
+    setFolded(new Set());
+    setDialog(null);
+    if (taskId !== null) {
+      closeTaskRoute();
     }
-    navigateView(next);
   };
+
+  const toggleGroup = useCallback((key: string) => {
+    setFolded((current) => {
+      const next = new Set(current);
+      if (next.has(key)) {
+        next.delete(key);
+      } else {
+        next.add(key);
+      }
+      return next;
+    });
+  }, []);
 
   const latest = useRef({ taskId, detail: detail.detail, cards: board.data?.tasks });
   useEffect(() => {
@@ -80,6 +138,7 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
 
   const connection = useEventStream({
     enabled: capabilities.events !== false && board.data !== null,
+    streamKey: project,
     startCursor: board.data?.cursor ?? "",
     url: (cursor) => api.eventsUrl(project, cursor),
     onEvents: scheduleRefresh,
@@ -112,6 +171,9 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
   );
 
   const runFocus = async (id: string) => {
+    if (isReadOnly) {
+      return;
+    }
     setBusyAction("focus");
     try {
       const result = await api.focus(project, id);
@@ -124,6 +186,9 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
   };
 
   const onAction = (action: ActionName) => {
+    if (isReadOnly) {
+      return;
+    }
     const current = detail.detail;
     if (!current) {
       return;
@@ -158,22 +223,153 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
     }
   };
 
+  const toggleFoldShortcut = () => {
+    if (!board.data) {
+      return;
+    }
+    const targetId = selectedCardId ?? taskId;
+    const card = targetId ? board.data.tasks.find((item) => item.task_id === targetId) : undefined;
+    if (card && card.task_group) {
+      toggleGroup(`${card.state}|${card.task_group}`);
+      return;
+    }
+    const allKeys = allGroupKeys(board.data);
+    if (allKeys.length === 0) {
+      return;
+    }
+    setFolded((current) => {
+      const allFolded = allKeys.every((key) => current.has(key));
+      return allFolded ? new Set() : new Set(allKeys);
+    });
+  };
+
+  const copySelectedTaskId = () => {
+    const targetId = selectedCardId ?? taskId;
+    if (!targetId) {
+      return;
+    }
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(targetId).catch(() => undefined);
+    }
+    setToast({ kind: "success", text: t("web.copied_task_id", targetId) });
+  };
+
+  useShortcuts({
+    hasOpenModal: shortcutsOpen || dialog !== null || pendingView !== null,
+    onBoard: view === "board",
+    onNavigate: (direction) => {
+      if (!board.data) {
+        return;
+      }
+      const nextId = moveBoardSelection(board.data, folded, selectedCardId ?? taskId, direction);
+      if (nextId !== null) {
+        setSelectedCardId(nextId);
+      }
+    },
+    onOpenSelected: () => {
+      const targetId = selectedCardId ?? taskId;
+      if (targetId) {
+        navigateTask(targetId);
+      }
+    },
+    onFocusSearch: () => {
+      if (view !== "board") {
+        requestViewChange("board");
+        requestAnimationFrame(() => searchInputRef.current?.focus());
+      } else {
+        searchInputRef.current?.focus();
+      }
+    },
+    onOpenActions: () => {
+      const targetId = selectedCardId ?? taskId;
+      if (!targetId || isReadOnly) {
+        return;
+      }
+      if (taskId !== targetId) {
+        navigateTask(targetId);
+      }
+      setFocusActionsTick((value) => value + 1);
+    },
+    onOpenIssues: () => {
+      if (!isReadOnly) {
+        requestViewChange("issues");
+      }
+    },
+    onOpenChat: () => {
+      if (!isReadOnly && capabilities.chat !== false) {
+        setDialog({ kind: "chat", draft: "" });
+      }
+    },
+    onOpenOptions: () => {
+      requestViewChange("options");
+    },
+    onToggleArchived: () => {
+      setIncludeArchived((value) => !value);
+    },
+    onToggleFold: toggleFoldShortcut,
+    onRefresh: () => {
+      if (view === "board") {
+        refreshAll();
+      } else {
+        setViewRefreshTick((value) => value + 1);
+      }
+    },
+    onCycleTheme: () => {
+      onTheme(nextTheme(theme));
+    },
+    onCopyTaskId: copySelectedTaskId,
+    onToggleHelp: () => {
+      setShortcutsOpen((value) => !value);
+    },
+    onEscape: () => {
+      if (shortcutsOpen) {
+        setShortcutsOpen(false);
+        return;
+      }
+      if (pendingView !== null) {
+        setPendingView(null);
+        return;
+      }
+      if (dialog !== null) {
+        setDialog(null);
+        return;
+      }
+      if (taskId !== null) {
+        closeTaskRoute();
+        return;
+      }
+      if (view !== "board") {
+        requestViewChange("board");
+      }
+    },
+  });
+
   const warnings = board.data?.warnings ?? [];
   return (
     <div className="app">
       <Toolbar
         project={project}
+        projects={projects}
+        selectedProjectId={currentProject.id}
+        onProjectChange={handleProjectChange}
+        readOnly={isReadOnly}
         view={view}
         onView={requestViewChange}
         search={search}
         onSearch={setSearch}
+        searchRef={searchInputRef}
         includeArchived={includeArchived}
         onIncludeArchived={setIncludeArchived}
         board={board.data}
         loading={board.loading}
         connection={capabilities.events === false ? null : connection}
         chatEnabled={capabilities.chat !== false}
-        onChat={() => setDialog({ kind: "chat", draft: "" })}
+        onChat={() => {
+          if (!isReadOnly) {
+            setDialog({ kind: "chat", draft: "" });
+          }
+        }}
+        onShowShortcuts={() => setShortcutsOpen(true)}
         theme={theme}
         onTheme={onTheme}
         language={meta.language}
@@ -183,6 +379,11 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
       {sessionLost && (
         <div className="banner banner-error" role="alert">
           {t("web.session_lost")}
+        </div>
+      )}
+      {isReadOnly && (
+        <div className="banner banner-info" role="status">
+          {t("web.readonly_banner", project)}
         </div>
       )}
       {view === "board" && warnings.length > 0 && (
@@ -205,7 +406,17 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
               </div>
             )}
             {board.data === null && board.error === "" && <p className="muted state-box">{t("web.board_loading")}</p>}
-            {board.data !== null && <Board data={board.data} query={query} activeId={taskId} />}
+            {board.data !== null && (
+              <Board
+                data={board.data}
+                query={query}
+                activeId={taskId}
+                selectedId={selectedCardId}
+                folded={folded}
+                onSelect={setSelectedCardId}
+                onToggleGroup={toggleGroup}
+              />
+            )}
           </section>
           {taskId !== null && (
             <TaskDetailPanel
@@ -218,6 +429,8 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
               tick={tick}
               capabilities={capabilities}
               busyAction={busyAction}
+              readOnly={isReadOnly}
+              focusActionsTick={focusActionsTick}
               onAction={onAction}
               onRetry={() => setTick((value) => value + 1)}
               onClose={closeTaskRoute}
@@ -225,10 +438,16 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
           )}
         </main>
       )}
-      {view === "options" && <OptionsView api={api} project={project} onDirtyChange={setOptionsDirty} onToast={setToast} />}
+      {view === "issues" && (
+        <IssuesView api={api} project={project} readOnly={isReadOnly} refreshTick={viewRefreshTick} onToast={setToast} onBoardChanged={refreshAll} />
+      )}
+      {view === "options" && (
+        <OptionsView api={api} project={project} readOnly={isReadOnly} refreshTick={viewRefreshTick} onDirtyChange={setOptionsDirty} onToast={setToast} />
+      )}
       {view === "doctor" && <DoctorView api={api} />}
       {view === "agents" && <AgentsView api={api} onToast={setToast} />}
       {view === "hooks" && <HooksView api={api} onToast={setToast} />}
+      {shortcutsOpen && <ShortcutsModal onClose={() => setShortcutsOpen(false)} />}
       {pendingView !== null && (
         <Dialog
           title={t("web.opt_unsaved_title")}

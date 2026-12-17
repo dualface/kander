@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { useI18n } from "../i18n";
 import type { ActionName, TaskDetail } from "../types";
 
@@ -21,12 +22,22 @@ interface ActionBarProps {
   detail: TaskDetail;
   capabilities: Record<string, boolean>;
   busy: ActionName | null;
+  readOnly?: boolean;
+  focusTick?: number;
   onAction: (action: ActionName) => void;
 }
 
-export function ActionBar({ detail, capabilities, busy, onAction }: ActionBarProps) {
+export function ActionBar({ detail, capabilities, busy, readOnly = false, focusTick = 0, onAction }: ActionBarProps) {
   const { t } = useI18n();
   const actions = visibleActions(detail, capabilities);
+  const groupRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (focusTick > 0 && !readOnly) {
+      groupRef.current?.querySelector<HTMLButtonElement>("button:not([disabled])")?.focus();
+    }
+  }, [focusTick, detail.task_id, readOnly]);
+
   return (
     <div className="actions-wrap">
       {detail.start_problem && (
@@ -37,9 +48,9 @@ export function ActionBar({ detail, capabilities, busy, onAction }: ActionBarPro
       {actions.length === 0 ? (
         <p className="muted">{t("actions.none")}</p>
       ) : (
-        <div className="actions" role="group" aria-label={t("actions.menu")}>
+        <div ref={groupRef} className="actions" role="group" aria-label={t("actions.menu")}>
           {actions.map((name) => (
-            <button key={name} type="button" className={name === "start" ? "button button-primary" : "button"} disabled={busy !== null} aria-busy={busy === name} onClick={() => onAction(name)}>
+            <button key={name} type="button" className={name === "start" ? "button button-primary" : "button"} disabled={readOnly || busy !== null} aria-busy={busy === name} onClick={() => onAction(name)}>
               {t(name === "talk" ? "web.action_talk" : `actions.${name}`)}
             </button>
           ))}

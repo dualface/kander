@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId } from "react";
 import { useI18n } from "../i18n";
 import type { BoardResponse, Card } from "../types";
 import { buildBlocks, cardsByState, columnStates } from "./boardModel";
@@ -10,10 +10,12 @@ interface GroupProps {
   cards: Card[];
   open: boolean;
   activeId: string | null;
+  selectedId: string | null;
+  onSelect: (id: string) => void;
   onToggle: () => void;
 }
 
-function Group({ id, group, cards, open, activeId, onToggle }: GroupProps) {
+function Group({ id, group, cards, open, activeId, selectedId, onSelect, onToggle }: GroupProps) {
   const { t } = useI18n();
   return (
     <li className="group">
@@ -27,7 +29,7 @@ function Group({ id, group, cards, open, activeId, onToggle }: GroupProps) {
       {open && (
         <ul id={id} className="card-list">
           {cards.map((card) => (
-            <CardTile key={card.task_id} card={card} active={card.task_id === activeId} />
+            <CardTile key={card.task_id} card={card} active={card.task_id === activeId} selected={card.task_id === selectedId} onSelect={onSelect} />
           ))}
         </ul>
       )}
@@ -39,11 +41,13 @@ interface ColumnProps {
   state: string;
   cards: Card[];
   activeId: string | null;
+  selectedId: string | null;
   folded: ReadonlySet<string>;
+  onSelect: (id: string) => void;
   onToggle: (key: string) => void;
 }
 
-function Column({ state, cards, activeId, folded, onToggle }: ColumnProps) {
+function Column({ state, cards, activeId, selectedId, folded, onSelect, onToggle }: ColumnProps) {
   const { t } = useI18n();
   const base = useId();
   const headingId = `${base}-heading`;
@@ -59,10 +63,22 @@ function Column({ state, cards, activeId, folded, onToggle }: ColumnProps) {
         <ul className="card-list">
           {buildBlocks(cards).map((block) => {
             if (block.kind === "card") {
-              return <CardTile key={block.card.task_id} card={block.card} active={block.card.task_id === activeId} />;
+              return <CardTile key={block.card.task_id} card={block.card} active={block.card.task_id === activeId} selected={block.card.task_id === selectedId} onSelect={onSelect} />;
             }
             const key = `${state}|${block.group}`;
-            return <Group key={key} id={`${base}-${block.group}`} group={block.group} cards={block.cards} open={!folded.has(key)} activeId={activeId} onToggle={() => onToggle(key)} />;
+            return (
+              <Group
+                key={key}
+                id={`${base}-${block.group}`}
+                group={block.group}
+                cards={block.cards}
+                open={!folded.has(key)}
+                activeId={activeId}
+                selectedId={selectedId}
+                onSelect={onSelect}
+                onToggle={() => onToggle(key)}
+              />
+            );
           })}
         </ul>
       )}
@@ -74,21 +90,14 @@ interface BoardProps {
   data: BoardResponse;
   query: string;
   activeId: string | null;
+  selectedId: string | null;
+  folded: ReadonlySet<string>;
+  onSelect: (id: string) => void;
+  onToggleGroup: (key: string) => void;
 }
 
-export function Board({ data, query, activeId }: BoardProps) {
+export function Board({ data, query, activeId, selectedId, folded, onSelect, onToggleGroup }: BoardProps) {
   const { t } = useI18n();
-  const [folded, setFolded] = useState<ReadonlySet<string>>(new Set());
-  const toggle = (key: string) =>
-    setFolded((current) => {
-      const next = new Set(current);
-      if (next.has(key)) {
-        next.delete(key);
-      } else {
-        next.add(key);
-      }
-      return next;
-    });
   const grouped = cardsByState(data.tasks);
   return (
     <div className="board-wrap">
@@ -99,7 +108,7 @@ export function Board({ data, query, activeId }: BoardProps) {
       )}
       <div className="board" role="group" aria-label={t("web.board_title")}>
         {columnStates(data.include_archived).map((state) => (
-          <Column key={state} state={state} cards={grouped.get(state) ?? []} activeId={activeId} folded={folded} onToggle={toggle} />
+          <Column key={state} state={state} cards={grouped.get(state) ?? []} activeId={activeId} selectedId={selectedId} folded={folded} onSelect={onSelect} onToggle={onToggleGroup} />
         ))}
       </div>
     </div>

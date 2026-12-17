@@ -40,6 +40,15 @@ import type {
   OptionsWriteResponse,
   ValidationIssue,
 } from "./typesM2";
+import type {
+  IssueActionRequest,
+  IssueActionResponse,
+  IssueDetailResponse,
+  IssueImportRequest,
+  IssueImportResponse,
+  IssueStateFilter,
+  IssuesListResponse,
+} from "./typesM3";
 
 export class ApiError extends Error {
   readonly status: number;
@@ -257,5 +266,52 @@ export class ApiClient {
 
   reloadHooks(scope: HookScope): Promise<HookReloadResponse> {
     return this.request("POST", "/api/hooks/reload", { scope });
+  }
+
+  issues(
+    project: string,
+    params: { state?: IssueStateFilter; labels?: string[]; q?: string; limit?: number } = {},
+    signal?: AbortSignal,
+  ): Promise<IssuesListResponse> {
+    const search = new URLSearchParams();
+    if (params.state) {
+      search.set("state", params.state);
+    }
+    if (params.labels) {
+      for (const label of params.labels) {
+        const trimmed = label.trim();
+        if (trimmed !== "") {
+          search.append("label", trimmed);
+        }
+      }
+    }
+    if (params.q && params.q.trim() !== "") {
+      search.set("q", params.q.trim());
+    }
+    if (params.limit !== undefined) {
+      search.set("limit", String(params.limit));
+    }
+    const qs = search.toString();
+    return this.request("GET", `${this.project(project)}/issues${qs === "" ? "" : `?${qs}`}`, undefined, signal);
+  }
+
+  issue(project: string, number: number, signal?: AbortSignal): Promise<IssueDetailResponse> {
+    return this.request("GET", `${this.project(project)}/issues/${number}`, undefined, signal);
+  }
+
+  importIssue(project: string, number: number, body: IssueImportRequest): Promise<IssueImportResponse> {
+    return this.request("POST", `${this.project(project)}/issues/${number}/import`, body);
+  }
+
+  takeoverIssue(project: string, number: number, body: IssueActionRequest): Promise<IssueActionResponse> {
+    return this.request("POST", `${this.project(project)}/issues/${number}/takeover`, body);
+  }
+
+  refineIssue(project: string, number: number, body: IssueActionRequest): Promise<IssueActionResponse> {
+    return this.request("POST", `${this.project(project)}/issues/${number}/refine`, body);
+  }
+
+  resultIssue(project: string, number: number, body: IssueActionRequest): Promise<IssueActionResponse> {
+    return this.request("POST", `${this.project(project)}/issues/${number}/result`, body);
   }
 }

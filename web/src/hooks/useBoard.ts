@@ -13,6 +13,7 @@ export function useBoard(api: ApiClient, project: string, includeArchived: boole
   const sequence = useRef(0);
   const controller = useRef<AbortController | null>(null);
   const filters = useRef({ includeArchived, query });
+  const loadedProject = useRef(project);
   filters.current = { includeArchived, query };
 
   const reload = useCallback(async (): Promise<BoardResponse | null> => {
@@ -20,7 +21,9 @@ export function useBoard(api: ApiClient, project: string, includeArchived: boole
     const current = new AbortController();
     controller.current = current;
     const id = ++sequence.current;
-    setState((previous) => ({ ...previous, loading: true }));
+    const switched = loadedProject.current !== project;
+    loadedProject.current = project;
+    setState((previous) => (switched ? { data: null, loading: true, error: "" } : { ...previous, loading: true }));
     try {
       const data = await api.board(project, filters.current.includeArchived, filters.current.query, current.signal);
       if (id !== sequence.current) {

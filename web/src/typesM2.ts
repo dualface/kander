@@ -1,4 +1,4 @@
-export type AppView = "board" | "options" | "doctor" | "agents" | "hooks";
+export type AppView = "board" | "issues" | "options" | "doctor" | "agents" | "hooks";
 
 export type OptionScope = "global" | "project";
 export type OptionFieldType = "enum" | "bool" | "string" | "int";

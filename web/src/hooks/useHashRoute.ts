@@ -23,6 +23,9 @@ export function taskHash(id: string): string {
 }
 
 export function parseViewHash(hash: string): AppView {
+  if (hash === "#/issues" || hash.startsWith("#/issues/")) {
+    return "issues";
+  }
   if (hash === "#/options" || hash.startsWith("#/options/")) {
     return "options";
   }
@@ -59,6 +62,10 @@ export function useAppView(): AppView {
 
 export function navigateView(view: AppView): void {
   window.location.hash = viewHash(view);
+}
+
+export function navigateTask(id: string): void {
+  window.location.hash = taskHash(id);
 }
 
 export function closeTaskRoute(): void {

@@ -12,8 +12,15 @@ export interface ProjectMeta {
   root: string;
 }
 
+export interface ProjectEntry {
+  id: string;
+  name: string;
+  is_local_cwd: boolean;
+}
+
 export interface Meta {
   active_project: ProjectMeta;
+  projects?: ProjectEntry[];
   server_url: string;
   language: string;
   supported_languages: string[];

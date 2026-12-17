@@ -10,6 +10,8 @@ import { WorkflowFlowPanel } from "./WorkflowFlowPanel";
 interface OptionsViewProps {
   api: ApiClient;
   project: string;
+  readOnly?: boolean;
+  refreshTick?: number;
   onDirtyChange: (dirty: boolean) => void;
   onToast: (toast: ToastMessage) => void;
 }
@@ -27,9 +29,9 @@ function fieldMap(catalog: OptionsCatalog | null): Map<string, OptionField> {
   return map;
 }
 
-export function OptionsView({ api, project, onDirtyChange, onToast }: OptionsViewProps) {
+export function OptionsView({ api, project, readOnly = false, refreshTick = 0, onDirtyChange, onToast }: OptionsViewProps) {
   const { t } = useI18n();
-  const [scope, setScope] = useState<OptionScope>("project");
+  const [scope, setScope] = useState<OptionScope>(readOnly ? "global" : "project");
   const [sectionId, setSectionId] = useState<string>("interface");
   const [catalog, setCatalog] = useState<OptionsCatalog | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string | boolean | number>>({});
@@ -86,10 +88,17 @@ export function OptionsView({ api, project, onDirtyChange, onToast }: OptionsVie
   );
 
   useEffect(() => {
+    if (readOnly && scope === "project") {
+      setDrafts({});
+      setScope("global");
+    }
+  }, [readOnly, scope]);
+
+  useEffect(() => {
     const controller = new AbortController();
     void loadCatalog(scope, controller.signal);
     return () => controller.abort();
-  }, [scope, reloadTick, loadCatalog]);
+  }, [scope, reloadTick, refreshTick, loadCatalog]);
 
   const requestScopeChange = (next: OptionScope) => {
     if (next === scope) {
@@ -186,6 +195,7 @@ export function OptionsView({ api, project, onDirtyChange, onToast }: OptionsVie
                 type="button"
                 role="tab"
                 aria-selected={scope === item}
+                disabled={item === "project" && readOnly}
                 className={scope === item ? "segment segment-active" : "segment"}
                 onClick={() => requestScopeChange(item)}
               >
@@ -194,11 +204,11 @@ export function OptionsView({ api, project, onDirtyChange, onToast }: OptionsVie
             ))}
           </div>
           {scope === "project" && (
-            <button type="button" className="button" disabled={saving || loading} onClick={() => setResetSection("")}>
+            <button type="button" className="button" disabled={readOnly || saving || loading} onClick={() => setResetSection("")}>
               {t("web.opt_reset_all")}
             </button>
           )}
-          <button type="button" className="button button-primary" disabled={!isDirty || saving} aria-busy={saving} onClick={() => void save()}>
+          <button type="button" className="button button-primary" disabled={(scope === "project" && readOnly) || !isDirty || saving} aria-busy={saving} onClick={() => void save()}>
             {saving ? t("actions.running") : t("web.opt_save")}
           </button>
         </div>

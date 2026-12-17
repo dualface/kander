@@ -3,6 +3,7 @@ import type { ConnectionState, EventsFrame } from "../types";
 
 interface Options {
   enabled: boolean;
+  streamKey?: string;
   startCursor: string;
   url: (cursor: string) => string;
   onEvents: (frame: EventsFrame) => void;
@@ -18,12 +19,13 @@ export function useEventStream(options: Options): ConnectionState {
   useLayoutEffect(() => {
     latest.current = options;
   });
-  const { enabled } = options;
+  const { enabled, streamKey } = options;
 
   useEffect(() => {
     if (!enabled) {
       return undefined;
     }
+    setState("connecting");
     let closed = false;
     let delay = MIN_DELAY;
     let cursor = latest.current.startCursor;
@@ -112,7 +114,7 @@ export function useEventStream(options: Options): ConnectionState {
       clearTimeout(timer);
       source?.close();
     };
-  }, [enabled]);
+  }, [enabled, streamKey]);
 
   return state;
 }
