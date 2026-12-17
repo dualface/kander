@@ -111,8 +111,9 @@ The [service](distributed-issue-results.md) stores the result as
 `issue-results/<sha256 canonical source key>.json` under `00000000-service-group`
 in the `group_documents` table of `project.sqlite` in the server project
 directory. When no central record exists it reads and validates the imported v1
-history. Include `project.sqlite` in backups. Deleting it destroys protection
-against repeating an uncertain write.
+history. Back up `project.sqlite` using a consistent SQLite backup (or copy the
+database after stopping the server cleanly) so WAL-mode writes are not lost.
+Deleting it destroys protection against repeating an uncertain write.
 
 Each save rechecks the result revision and work digest under the project lock.
 Concurrent clients sharing the same project must record their intent through
