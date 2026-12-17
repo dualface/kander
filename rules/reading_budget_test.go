@@ -7,9 +7,18 @@ import (
 
 func requiredReading(t *testing.T, name string) int {
 	t.Helper()
+	name, section, partial := strings.Cut(name, "#")
 	data, err := File(name)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if partial {
+		_, rest, found := strings.Cut(string(data), "\n## "+section+"\n")
+		if !found {
+			t.Fatalf("%s has no section %s", name, section)
+		}
+		body, _, _ := strings.Cut(rest, "\n## ")
+		return len("## "+section+"\n") + len(body)
 	}
 	if strings.HasPrefix(name, "snippets/commands/") && name != "snippets/commands/README.md" {
 		before, _, found := strings.Cut(string(data), "\n## Output\n")
@@ -81,8 +90,9 @@ func TestRequiredReadingPerRoleStaysInBudget(t *testing.T) {
 		files []string
 	}{
 		{"every session", 12_000, every},
-		{"standalone card creator and starter", 121_000, join(every, contracts("new", "update", "show", "list", "pick", "start"), []string{
+		{"standalone card creator and starter", 125_000, join(every, contracts("new", "update", "show", "list", "pick", "start"), []string{
 			"snippets/commands/README.md", "KANDER-COLLABORATION-RULES.md", "KANDER-TASK-INTAKE-RULES.md",
+			"KANDER-TASK-GROUP-RULES.md#Task Splitting and Task Groups",
 			"KANDER-KANBAN-RULES.md", "snippets/card-content.md", "snippets/card-assessment.md",
 		})},
 		{"reviewed card", 310_000, join(work, card, contracts("review"), []string{
