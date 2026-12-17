@@ -81,9 +81,9 @@ func TestRequiredReadingPerRoleStaysInBudget(t *testing.T) {
 		files []string
 	}{
 		{"every session", 12_000, every},
-		{"card creator and starter", 133_000, join(every, contracts("new", "update", "move", "start", "list", "show"), []string{
-			"snippets/commands/README.md", "KANDER-TASK-INTAKE-RULES.md", "KANDER-TASK-GROUP-RULES.md",
-			"KANDER-KANBAN-RULES.md", "snippets/card-content.md",
+		{"standalone card creator and starter", 121_000, join(every, contracts("new", "update", "show", "list", "pick", "start"), []string{
+			"snippets/commands/README.md", "KANDER-COLLABORATION-RULES.md", "KANDER-TASK-INTAKE-RULES.md",
+			"KANDER-KANBAN-RULES.md", "snippets/card-content.md", "snippets/card-assessment.md",
 		})},
 		{"reviewed card", 310_000, join(work, card, contracts("review"), []string{
 			"KANDER-TASK-INTAKE-RULES.md", "KANDER-TASK-GROUP-RULES.md", "snippets/card-content.md",
