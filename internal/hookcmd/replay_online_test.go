@@ -663,17 +663,30 @@ func TestHookReplayOmittedScopeDetectsCustomServerHooksDirConflict(t *testing.T)
 func TestHookTestWorkerPreservesCallingServerContextOnMismatch(t *testing.T) {
 	cases := []struct {
 		name         string
+		writeConfig  bool
 		serverURL    string
+		matchServer  string
 		wantInjected string
 	}{
 		{
 			name:         "empty_config",
+			writeConfig:  false,
 			serverURL:    "",
+			matchServer:  "https://prod.example.com",
+			wantInjected: "",
+		},
+		{
+			name:         "valid_config_empty_server_url_default_loopback",
+			writeConfig:  true,
+			serverURL:    "",
+			matchServer:  config.DefaultServerURL,
 			wantInjected: "",
 		},
 		{
 			name:         "mismatched_server_url",
+			writeConfig:  true,
 			serverURL:    "http://127.0.0.1:7979",
+			matchServer:  "https://prod.example.com",
 			wantInjected: "http://127.0.0.1:7979",
 		},
 	}
@@ -684,7 +697,7 @@ func TestHookTestWorkerPreservesCallingServerContextOnMismatch(t *testing.T) {
 			t.Chdir(t.TempDir())
 			cfgPath := filepath.Join(t.TempDir(), "config.json")
 			t.Setenv(config.EnvConfig, cfgPath)
-			if tc.serverURL != "" {
+			if tc.writeConfig {
 				cfg := config.DefaultConfig()
 				cfg.Server.URL = tc.serverURL
 				if _, err := config.Save(cfg); err != nil {
@@ -695,7 +708,7 @@ func TestHookTestWorkerPreservesCallingServerContextOnMismatch(t *testing.T) {
   "schema_version": 1,
   "name": "prod-only",
   "mode": "exec",
-  "match": {"events": ["task.moved"], "servers": ["https://prod.example.com"]},
+  "match": {"events": ["task.moved"], "servers": ["`+tc.matchServer+`"]},
   "exec": {"command": [`+testExecPathJSON(t)+`]}
 }`)
 
@@ -710,8 +723,8 @@ func TestHookTestWorkerPreservesCallingServerContextOnMismatch(t *testing.T) {
 			if res.Matched {
 				t.Fatalf("expected matched=false when calling server does not match match.servers, got %+v", res)
 			}
-			if res.Exec != nil && res.Exec.InjectedEnv["KANDER_SERVER_URL"] == "https://prod.example.com" {
-				t.Fatalf("unexpectedly fabricated prod server URL in KANDER_SERVER_URL: %+v", res.Exec.InjectedEnv)
+			if res.Exec != nil && res.Exec.InjectedEnv["KANDER_SERVER_URL"] == tc.matchServer {
+				t.Fatalf("unexpectedly fabricated matched server URL in KANDER_SERVER_URL: %+v", res.Exec.InjectedEnv)
 			}
 			if res.Exec != nil && res.Exec.InjectedEnv["KANDER_SERVER_URL"] != tc.wantInjected {
 				t.Fatalf("KANDER_SERVER_URL = %q, want %q", res.Exec.InjectedEnv["KANDER_SERVER_URL"], tc.wantInjected)
