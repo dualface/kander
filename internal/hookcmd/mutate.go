@@ -259,9 +259,10 @@ type replayResult struct {
 	DeliveryIDs []int64 `json:"delivery_ids"`
 }
 
-func directoryLoadError(reports []hooks.LoadReport) error {
+func directoryLoadError(reports []hooks.LoadReport, hooksDir string) error {
+	cleanDir := filepath.Clean(hooksDir)
 	for _, rep := range reports {
-		if rep.Name == "" && rep.Err != nil {
+		if rep.Name == "" && rep.Err != nil && filepath.Clean(rep.Path) == cleanDir {
 			return rep.Err
 		}
 	}
@@ -297,8 +298,8 @@ func resolveReplayScope(ctx context.Context, name, scope, dataDir string) (strin
 		if online {
 			sOK = foundOnline
 		} else {
-			serverReps, _, offlineErr := loadOfflineServerReports(dataDir)
-			if offlineErr != nil || directoryLoadError(serverReps) != nil {
+			serverReps, hooksDir, offlineErr := loadOfflineServerReports(dataDir)
+			if offlineErr != nil || directoryLoadError(serverReps, hooksDir) != nil {
 				return "", hooks.LoadReport{}, usageErrorf("hook.replay_scope_ambiguous_server_unknown", name)
 			}
 			_, sOK = findReport(serverReps, name)
@@ -378,11 +379,11 @@ func runServerOfflineReplay(ctx context.Context, dataDir string, opts replayOpti
 	}
 	defer func() { _ = unlock() }()
 
-	serverReps, _, err := loadOfflineServerReports(dataDir)
+	serverReps, hooksDir, err := loadOfflineServerReports(dataDir)
 	if err != nil {
 		return nil, err
 	}
-	if dirErr := directoryLoadError(serverReps); dirErr != nil {
+	if dirErr := directoryLoadError(serverReps, hooksDir); dirErr != nil {
 		return nil, dirErr
 	}
 	rep, ok := findReport(serverReps, opts.name)
