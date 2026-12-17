@@ -198,6 +198,11 @@ type harness struct {
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
+	return newHarnessWrapped(t, func(backend *fakeBackend) Backend { return backend })
+}
+
+func newHarnessWrapped(t *testing.T, wrap func(*fakeBackend) Backend) *harness {
+	t.Helper()
 	backend := newFakeBackend()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -209,7 +214,7 @@ func newHarness(t *testing.T) *harness {
 	httpServer.Start()
 	t.Cleanup(httpServer.Close)
 	bound := netip.MustParseAddrPort(httpServer.Listener.Addr().String())
-	handler, err := newGuardedHandler(ctx, bound, backend, "en", assets)
+	handler, err := newGuardedHandler(ctx, bound, wrap(backend), "en", assets)
 	if err != nil {
 		t.Fatal(err)
 	}

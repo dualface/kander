@@ -76,26 +76,17 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("POST /api/projects/{project}/tasks/{id}/focus", s.project(s.handleFocus))
 	mux.HandleFunc("GET /api/projects/{project}/chat/preview", s.project(s.handleChatPreview))
 	mux.HandleFunc("POST /api/projects/{project}/chat/start", s.project(s.handleChatStart))
+	for _, register := range routeRegistrars {
+		register(s, mux)
+	}
 	mux.Handle("/", s.assets)
 	return mux
 }
 
 func (s *server) project(next func(http.ResponseWriter, *http.Request)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		name := r.PathValue("project")
-		active := s.backend.Project().Name
-		if name != active {
-			ctx, cancel := context.WithTimeout(r.Context(), readTimeout)
-			known, err := s.backend.KnownProject(ctx, name)
-			cancel()
-			switch {
-			case err != nil:
-				writeError(w, err)
-			case !known:
-				writeJSONError(w, http.StatusNotFound, "not_found", "unknown project")
-			default:
-				writeJSONError(w, http.StatusForbidden, "readonly_project", "only the active project of this directory is available")
-			}
+		if err := s.requireActiveProject(r.Context(), r.PathValue("project")); err != nil {
+			writeError(w, err)
 			return
 		}
 		next(w, r)
