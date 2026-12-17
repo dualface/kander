@@ -9,9 +9,6 @@ import (
 	"github.com/dualface/kander/v2/internal/issue"
 )
 
-// boardCodes maps board message keys to stable API codes. A board key not
-// listed here is a domain rejection (CodeBoardRejected); the client renders
-// it from BoardCode with the same localized text as the v1 command.
 var boardCodes = map[string]string{
 	"board.transaction_conflict":        api.CodeRevisionConflict,
 	"board.transaction_pending":         api.CodeNotReady,
@@ -34,6 +31,8 @@ var codeStatus = map[string]int{
 	api.CodeForbidden:                http.StatusForbidden,
 	api.CodeAttributionRequired:      http.StatusForbidden,
 	api.CodeNotFound:                 http.StatusNotFound,
+	api.CodeRouteNotFound:            http.StatusNotFound,
+	api.CodeMethodNotAllowed:         http.StatusMethodNotAllowed,
 	api.CodeRevisionConflict:         http.StatusConflict,
 	api.CodeDecisionReserved:         http.StatusConflict,
 	api.CodeConfirmationRequired:     http.StatusConflict,
@@ -79,8 +78,6 @@ func apiError(code, message string) *api.Error {
 	return &api.Error{Code: code, Message: message, Status: codeStatus[code]}
 }
 
-// asAPIError classifies any failure. Unknown errors are internal; their text
-// stays in the server log and the response carries a generic message.
 func asAPIError(err error) *api.Error {
 	var e *api.Error
 	if errors.As(err, &e) {

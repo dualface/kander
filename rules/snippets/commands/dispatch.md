@@ -14,15 +14,17 @@ kander dispatch authorize-wrap-up <absolute-UTF8-request.json>
 kander dispatch show <task-id> <dispatch-id>
 kander dispatch fail|cancel <task-id> <dispatch-id> <dispatch-revision> <reason> [--decision <reference>]
 kander dispatch settle <task-id> <dispatch-id> <dispatch-revision>
+kander dispatch <prepare|authorize-wrap-up> --schema
 ```
 
 ## Arguments
 
-- `prepare <absolute-UTF8-intent.json>`: create an intent without sending, or check a candidate with the read-only `kind: check-integration` input below. Use `notify` for a wrap-up dispatch.
-- `authorize-wrap-up <absolute-UTF8-request.json>`: the on-behalf wrap-up grant.
+- `prepare <absolute-UTF8-intent.json>`: create an intent without sending, or check a candidate with the read-only `kind: check-integration` input below. Accepts `-` to read from standard input (at most 1 MiB). Use `notify` for a wrap-up dispatch.
+- `authorize-wrap-up <absolute-UTF8-request.json>`: the on-behalf wrap-up grant. Accepts `-` to read from standard input (at most 1 MiB).
 - `show <task-id> <dispatch-id>`: print the dispatch and its receipts.
 - `fail|cancel <task-id> <dispatch-id> <dispatch-revision> <reason> [--decision <reference>]`: record the terminal decision and release the binding. An accepted round requires `--decision`. `--decision <reference>` is free text that cites the user's decision: who decided, when, and the words. Kander stores it without checking it; it is not the ID of a `kander decision` record.
 - `settle <task-id> <dispatch-id> <dispatch-revision>`: end the binding of a completed round of the current execution cycle.
+- `--schema`: print the JSON input schema of `prepare` or `authorize-wrap-up` without requiring a project binding; mutually exclusive with positional arguments and other flags.
 
 ## Examples
 
@@ -188,7 +190,7 @@ kander dispatch settle 20261118-example-task dispatch-1 3
 - A successful preflight prints one JSON object with `task_id`, `review_base`, `review_target`, `source_commit`, `target_commit`, `target_ref`, and `rebased_base` when supplied. A refusal prints no result object.
 
 - One JSON object describing the dispatch and its receipts on standard output.
-- With and without `--json` the object is the same.
+- With and without `--json` the object is the same. `--schema` prints the field table, or with `--json` `{schema_version, command, root_type, fields}`.
 
 ## Rejections
 

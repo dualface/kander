@@ -294,5 +294,7 @@
   "server.export_out_overlap": "エクスポート出力ディレクトリ {{.V0}} はサーバーデータディレクトリ {{.V1}} と重複できません",
   "server.export_out_not_empty": "エクスポート出力ディレクトリ {{.V0}} は空ではありません。書き込むには --overwrite を指定してください",
   "server.export_out_not_dir": "エクスポート出力パス {{.V0}} はディレクトリではありません",
-  "server.export_invalid_state": "無効な状態 {{.V0}} です。backlog, todo, working, review, done, archived, trash のいずれかを指定してください"
+  "server.export_invalid_state": "無効な状態 {{.V0}} です。backlog, todo, working, review, done, archived, trash のいずれかを指定してください",
+  "server.maintain_reset_events_project_conflict": "--reset-events と --project は同時に指定できません",
+  "server.maintain_reset_events_requires_maintenance": "--reset-events には --maintenance が必要です"
 }

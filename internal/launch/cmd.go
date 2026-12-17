@@ -151,11 +151,26 @@ func NewStartCommand() *cobra.Command {
 func NewResumeCommand() *cobra.Command {
 	var o resumeOptions
 	c := command.RequireProject(&cobra.Command{
-		Use:  "resume <task-id>",
-		Args: command.Args(1, 1),
-	})
-	c.PreRunE = func(_ *cobra.Command, args []string) error { return o.validate(c, args[0]) }
-	c.RunE = func(_ *cobra.Command, args []string) error { return command.Exit(runResume(c, args[0], o)) }
+		Use: "resume <task-id>",
+		Args: func(c *cobra.Command, args []string) error {
+			if o.schema {
+				return command.SchemaUsage(c, args)
+			}
+			return command.Args(1, 1)(c, args)
+		},
+	}, "schema")
+	c.PreRunE = func(c *cobra.Command, args []string) error {
+		if o.schema {
+			return command.SchemaUsage(c, args)
+		}
+		return o.validate(c, args[0])
+	}
+	c.RunE = func(_ *cobra.Command, args []string) error {
+		if o.schema {
+			return command.Exit(PrintSchema("resume"))
+		}
+		return command.Exit(runResume(c, args[0], o))
+	}
 	flags := c.Flags()
 	flags.StringVar(&o.message, "message", "", "")
 	flags.StringVar(&o.messageFile, "message-file", "", "")
@@ -163,6 +178,7 @@ func NewResumeCommand() *cobra.Command {
 	flags.BoolVar(&o.adopt, "adopt", false, "")
 	flags.BoolVar(&o.release, "release", false, "")
 	flags.StringVar(&o.decision, "decision", "", "")
+	flags.BoolVar(&o.schema, "schema", false, "")
 	AddAgentFlags(c, &o.agent, &o.launcher)
 	AddDispatchFlags(c, &o.dispatch)
 	return c
@@ -171,7 +187,7 @@ func NewResumeCommand() *cobra.Command {
 type resumeOptions struct {
 	message, messageFile, decision, agent, launcher string
 	timeout                                         float64
-	adopt, release                                  bool
+	adopt, release, schema                          bool
 	dispatch                                        DispatchOptions
 }
 
@@ -180,7 +196,10 @@ func (o resumeOptions) validate(c *cobra.Command, task string) error {
 		return command.Usage("remote.release_takes_only_a_decision")
 	}
 	if !o.release && !o.adopt {
-		return RequireMessage(c, "resume")
+		return command.First(
+			RequireMessage(c, "resume"),
+			command.ValidateSingleStdin(o.messageFile, o.dispatch.EvidenceFile),
+		)
 	}
 	for _, name := range []string{"agent", "message", "message-file", "launcher", "timeout", "dispatch-id", "kind", "base", "evidence-file"} {
 		if c.Flags().Changed(name) {

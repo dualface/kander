@@ -37,7 +37,6 @@ func TestClientEventStreamAndHistory(t *testing.T) {
 	}
 	p := c.Project(info.ID)
 
-	// Unchanged legacy Project.Events signature still works.
 	initPage, err := p.Events(ctx, "", 0)
 	if err != nil {
 		t.Fatal(err)
@@ -46,9 +45,14 @@ func TestClientEventStreamAndHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	otherTask, err := p.NewTask(ctx, "", api.NewTask{Type: "feature", Slug: "sdk-2", Title: "SDK 2"})
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	projStream, err := p.EventsWithOptions(ctx, api.EventStreamOptions{
 		Cursor: initPage.Cursor,
+		TaskID: task.TaskID,
 		Types:  []string{api.EventTypeTaskCreated},
 		Limit:  10,
 	})
@@ -62,14 +66,27 @@ func TestClientEventStreamAndHistory(t *testing.T) {
 	globalStream, err := c.Events(ctx, api.EventStreamOptions{
 		Cursor:   initPage.Cursor,
 		Projects: []string{"demo"},
+		TaskID:   otherTask.TaskID,
 		Types:    []string{"task.*"},
 		Limit:    10,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(globalStream.Events) != 1 || globalStream.Events[0].TaskID != task.TaskID {
+	if len(globalStream.Events) != 1 || globalStream.Events[0].TaskID != otherTask.TaskID {
 		t.Fatalf("Client.Events = %+v", globalStream)
+	}
+
+	emptyGroupStream, err := c.Events(ctx, api.EventStreamOptions{
+		Cursor:  initPage.Cursor,
+		GroupID: "20261217-nonexistent-group",
+		Limit:   10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(emptyGroupStream.Events) != 0 {
+		t.Fatalf("Client.Events(GroupID) = %+v, want empty", emptyGroupStream)
 	}
 
 	projHist, err := p.EventsHistory(ctx, api.EventHistoryOptions{TaskID: task.TaskID, Order: "asc", Limit: 10})
@@ -84,7 +101,7 @@ func TestClientEventStreamAndHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(globalHist.Events) == 0 || globalHist.Events[0].TaskID != task.TaskID {
+	if len(globalHist.Events) == 0 || globalHist.Events[0].TaskID != otherTask.TaskID {
 		t.Fatalf("Client.EventsHistory = %+v", globalHist)
 	}
 }
@@ -117,12 +134,10 @@ func TestClientEventMethodsRequireProtocol11(t *testing.T) {
 	ctx := t.Context()
 	p := c.Project("p-0123456789abcdef")
 
-	// Legacy Project.Events remains compatible with Protocol 10.
 	if _, err := p.Events(ctx, "", 0); err != nil {
 		t.Fatalf("legacy Project.Events failed against proto 10 server: %v", err)
 	}
 
-	// All 4 Protocol 11 methods fail locally with protocol_incompatible without sending the request.
 	checkIncompatible := func(name string, err error) {
 		t.Helper()
 		if !api.IsCode(err, api.CodeProtocolIncompatible) {

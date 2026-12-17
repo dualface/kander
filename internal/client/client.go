@@ -416,6 +416,12 @@ func encodeEventStreamQuery(opts api.EventStreamOptions, includeProjects bool) u
 	if includeProjects && len(opts.Projects) > 0 {
 		q.Set("projects", strings.Join(opts.Projects, ","))
 	}
+	if opts.TaskID != "" {
+		q.Set("task_id", opts.TaskID)
+	}
+	if opts.GroupID != "" {
+		q.Set("group_id", opts.GroupID)
+	}
 	if len(opts.Types) > 0 {
 		q.Set("types", strings.Join(opts.Types, ","))
 	}

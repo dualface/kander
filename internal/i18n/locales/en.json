@@ -178,6 +178,7 @@
   "cli.error_flag_required": "option {{.V0}} is required",
   "cli.error_json_unsupported": "--json does not apply to this command",
   "cli.error_absolute_path": "{{.V0}} must be an absolute path",
+  "cli.error_multiple_stdin": "at most one input option may read from standard input (-)",
   "remote.worktree_kept": "kept task worktree {{.V0}}: {{.V1}}",
   "remote.worktree_reclaim_failed": "task worktrees of {{.V0}} could not all be removed: {{.V1}}",
   "remote.worktree_reclaim_no_identity": "this client home has no client identity: {{.V0}}",

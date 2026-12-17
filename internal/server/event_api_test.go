@@ -425,3 +425,150 @@ func TestEventsHistoryQueriesPaginationFiltersAndNoBoardLock(t *testing.T) {
 		t.Fatal("GET /projects/{project}/events/history blocked on p.lockBoard()")
 	}
 }
+
+func TestEventStreamTaskAndGroupFiltersAndLongPollCursorAdvance(t *testing.T) {
+	t.Parallel()
+	s, err := Open(Options{DataDir: FastTempDir(t), Version: "test", Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	testassert.NoErr(t, err)
+
+	h := httptest.NewServer(s.Handler())
+	t.Cleanup(func() { h.Close(); s.Close() })
+
+	c, err := client.New(h.URL, "filter-stream-client")
+	testassert.NoErr(t, err)
+
+	alphaInfo, err := c.Register(t.Context(), "alpha", "")
+	testassert.NoErr(t, err)
+	betaInfo, err := c.Register(t.Context(), "beta", "")
+	testassert.NoErr(t, err)
+
+	alpha := c.Project(alphaInfo.ID)
+	beta := c.Project(betaInfo.ID)
+	startCursor := mustHeadCursor(t, s.events)
+
+	t1 := gcTodoTask(t, alpha, "task-one", "20261217-grp-a-group")
+	t2 := gcTodoTask(t, alpha, "task-two", "20261217-grp-b-group")
+	t3 := gcTodoTask(t, beta, "task-three", "20261217-grp-a-group")
+
+	byTask, err := alpha.EventsWithOptions(t.Context(), api.EventStreamOptions{Cursor: startCursor, TaskID: t1.TaskID})
+	testassert.NoErr(t, err)
+	testassert.NotEq(t, len(byTask.Events), 0, "project stream task_id filter returned empty")
+	for _, ev := range byTask.Events {
+		testassert.Eq(t, ev.TaskID, t1.TaskID)
+		testassert.Eq(t, ev.ProjectID, alphaInfo.ID)
+	}
+
+	byGroupProj, err := alpha.EventsWithOptions(t.Context(), api.EventStreamOptions{Cursor: startCursor, GroupID: "20261217-grp-b-group"})
+	testassert.NoErr(t, err)
+	testassert.NotEq(t, len(byGroupProj.Events), 0, "project stream group_id filter returned empty")
+	for _, ev := range byGroupProj.Events {
+		testassert.Eq(t, ev.GroupID, "20261217-grp-b-group")
+		testassert.Eq(t, ev.TaskID, t2.TaskID)
+	}
+
+	byGroupGlobal, err := c.Events(t.Context(), api.EventStreamOptions{Cursor: startCursor, GroupID: "20261217-grp-a-group", Types: []string{api.EventTypeTaskMoved}})
+	testassert.NoErr(t, err)
+	testassert.Eq(t, len(byGroupGlobal.Events), 2, "global group_id stream = %+v", byGroupGlobal.Events)
+	for _, ev := range byGroupGlobal.Events {
+		testassert.Eq(t, ev.GroupID, "20261217-grp-a-group")
+	}
+
+	byTaskGlobal, err := c.Events(t.Context(), api.EventStreamOptions{Cursor: startCursor, TaskID: t3.TaskID})
+	testassert.NoErr(t, err)
+	testassert.NotEq(t, len(byTaskGlobal.Events), 0)
+	for _, ev := range byTaskGlobal.Events {
+		testassert.Eq(t, ev.TaskID, t3.TaskID)
+		testassert.Eq(t, ev.ProjectID, betaInfo.ID)
+	}
+
+	tipCursor := byTask.Cursor
+	waitDone := make(chan api.EventPage, 1)
+	waitErr := make(chan error, 1)
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		got, err := alpha.EventsWithOptions(t.Context(), api.EventStreamOptions{
+			Cursor: tipCursor,
+			TaskID: t1.TaskID,
+			Wait:   3 * time.Second,
+		})
+		if err != nil {
+			waitErr <- err
+			return
+		}
+		waitDone <- got
+	})
+
+	time.Sleep(30 * time.Millisecond)
+	testassert.NoErr(t, testassert.ErrOf(alpha.Assign(t.Context(), "", t2.TaskID, api.Assign{Assignee: "alice"})))
+	testassert.NoErr(t, testassert.ErrOf(beta.Assign(t.Context(), "", t3.TaskID, api.Assign{Assignee: "bob"})))
+	time.Sleep(30 * time.Millisecond)
+
+	select {
+	case err := <-waitErr:
+		t.Fatalf("filtered long-poll failed on unrelated writes: %v", err)
+	case early := <-waitDone:
+		t.Fatalf("filtered long-poll woke early on unrelated writes: %+v", early)
+	default:
+	}
+
+	testassert.NoErr(t, testassert.ErrOf(alpha.Assign(t.Context(), "", t1.TaskID, api.Assign{Assignee: "carol"})))
+
+	select {
+	case err := <-waitErr:
+		t.Fatal(err)
+	case woken := <-waitDone:
+		testassert.False(t, woken.Reset || len(woken.Events) != 1, "filtered long-poll page = %+v", woken)
+		testassert.Eq(t, woken.Events[0].TaskID, t1.TaskID)
+		testassert.Eq(t, woken.Events[0].Type, api.EventTypeTaskAssigned)
+	case <-time.After(2 * time.Second):
+		t.Fatal("filtered long-poll did not wake on matching event")
+	}
+	wg.Wait()
+
+	beforeTimeoutCursor := mustHeadCursor(t, s.events)
+	var timeoutWg sync.WaitGroup
+	timeoutDone := make(chan api.EventPage, 1)
+	timeoutErr := make(chan error, 1)
+	timeoutWg.Go(func() {
+		got, err := alpha.EventsWithOptions(t.Context(), api.EventStreamOptions{
+			Cursor: beforeTimeoutCursor,
+			TaskID: t1.TaskID,
+			Wait:   1 * time.Second,
+		})
+		if err != nil {
+			timeoutErr <- err
+			return
+		}
+		timeoutDone <- got
+	})
+	time.Sleep(30 * time.Millisecond)
+	testassert.NoErr(t, testassert.ErrOf(alpha.Assign(t.Context(), "", t2.TaskID, api.Assign{Assignee: "dave"})))
+	select {
+	case err := <-timeoutErr:
+		t.Fatal(err)
+	case page := <-timeoutDone:
+		testassert.False(t, page.Reset || len(page.Events) != 0, "expected empty timeout page, got %+v", page)
+		testassert.NotEq(t, page.Cursor, beforeTimeoutCursor, "timeout cursor must advance past skipped unrelated writes")
+	case <-time.After(3 * time.Second):
+		t.Fatal("filtered long-poll did not time out")
+	}
+	timeoutWg.Wait()
+
+	tooLong := strings.Repeat("a", 257)
+	for _, bad := range []string{
+		"/api/v1/events?wait=0&task_id=a&task_id=b",
+		"/api/v1/events?wait=0&group_id=g1&group_id=g2",
+		"/api/v1/events?wait=0&task_id=" + tooLong,
+		"/api/v1/events?wait=0&group_id=" + tooLong,
+		"/api/v1/events?wait=0&task_id=bad%00id",
+		"/api/v1/events?wait=0&group_id=bad%00id",
+		"/api/v1/events?wait=0&task_id=%ff",
+		"/api/v1/projects/" + alphaInfo.ID + "/events?wait=0&projects=" + betaInfo.ID,
+		"/api/v1/projects/" + alphaInfo.ID + "/events?wait=0&task_id=a&task_id=b",
+		"/api/v1/projects/" + alphaInfo.ID + "/events?wait=0&group_id=" + tooLong,
+		"/api/v1/projects/" + alphaInfo.ID + "/events?wait=0&group_id=bad%00id",
+	} {
+		code, body := doEventHTTP(t, h.URL, bad, api.ProtocolVersion)
+		testassert.Eq(t, code, http.StatusBadRequest, "GET %s = %d (%s), want 400", bad, code, string(body))
+	}
+}

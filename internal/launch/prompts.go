@@ -1,8 +1,8 @@
 package launch
 
 import (
+	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -10,7 +10,6 @@ import (
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
-	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/issue"
 	"github.com/dualface/kander/v2/internal/process"
 )
@@ -283,20 +282,20 @@ func takeoverAgentPrompt(taskID, message string, paths config.InstallPaths, prev
 	return render(paths, "takeover.md", data)
 }
 
-func readTaskMessage(message string, messageSet bool, messageFile string, command string) (string, error) {
+func readTaskMessage(message string, messageSet bool, messageFile string, name string) (string, error) {
 	if messageSet == (messageFile != "") {
 		return "", launchError(
-			"launch.requires_exactly_one_of_message_or_message_file", command,
+			"launch.requires_exactly_one_of_message_or_message_file", name,
 		)
 	}
 	text := message
 	if messageFile != "" {
-		if fs.IsReparsePoint(messageFile) {
+		data, err := command.ReadNoSymlinkInput(messageFile, command.MaxJSONInputBytes)
+		if errors.Is(err, command.ErrInputSymlink) {
 			return "", launchError(
 				"launch.message_file_must_not_be_a_symlink_reparse_point", messageFile,
 			)
 		}
-		data, err := os.ReadFile(messageFile)
 		if err != nil {
 			return "", launchError("launch.failed_to_read_message_file", err.Error())
 		}
@@ -304,7 +303,7 @@ func readTaskMessage(message string, messageSet bool, messageFile string, comman
 	}
 	text = strings.TrimSpace(text)
 	if text == "" {
-		return "", launchError("launch.message_must_not_be_empty", command)
+		return "", launchError("launch.message_must_not_be_empty", name)
 	}
 	return text, nil
 }

@@ -16,11 +16,26 @@ func NewCommand() *cobra.Command { return newCommand(runReview) }
 
 func newCommand(run func(options archiveOptions, args []string) int) *cobra.Command {
 	var flags archiveFlags
+	var schema bool
 	c := command.RequireProject(&cobra.Command{
-		Use:  "review [agent] <CWD> <base-commit> <commit> <role> <task-goal|absolute-spec-path> [review-context] [reviewed-commit]",
-		Args: reviewArgs,
-	})
+		Use: "review [agent] <CWD> <base-commit> <commit> <role> <task-goal|absolute-spec-path> [review-context] [reviewed-commit]",
+		Args: func(c *cobra.Command, args []string) error {
+			if schema {
+				return command.SchemaUsage(c, args)
+			}
+			return reviewArgs(c, args)
+		},
+		PreRunE: func(c *cobra.Command, args []string) error {
+			if schema {
+				return command.SchemaUsage(c, args)
+			}
+			return command.ValidateSingleStdin(flags.requirementsFile, flags.advanceFile)
+		},
+	}, "schema")
 	c.RunE = func(c *cobra.Command, args []string) error {
+		if schema {
+			return command.Exit(printReviewRootSchema())
+		}
 		resetJSONRun()
 		if _, err := config.Load(false); err != nil {
 			userError(err.Error())
@@ -42,6 +57,7 @@ func newCommand(run func(options archiveOptions, args []string) int) *cobra.Comm
 		return command.Exit(reviewExit(run(options, args)))
 	}
 	flags.register(c)
+	c.Flags().BoolVar(&schema, "schema", false, "")
 	c.AddCommand(
 		newJobBootstrapCommand(),
 		newEvidenceCommand("plan", "<absolute-CWD> <absolute-plan.json>", 2),
@@ -89,9 +105,15 @@ func newEvidenceCommand(name, use string, arity int) *cobra.Command {
 	}
 	c.Args = func(c *cobra.Command, args []string) error {
 		if schema {
-			return command.Args(0, 0)(c, args)
+			return command.SchemaUsage(c, args)
 		}
 		return command.Args(arity, arity)(c, args)
+	}
+	c.PreRunE = func(c *cobra.Command, args []string) error {
+		if schema {
+			return command.SchemaUsage(c, args)
+		}
+		return nil
 	}
 	c.RunE = func(_ *cobra.Command, args []string) error {
 		if schema {

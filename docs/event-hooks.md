@@ -200,6 +200,24 @@ kander hook replay desktop-alert --scope worker --event-id 'ep-example:42'
 kander hook reload --scope server
 ```
 
+## Inspecting Events (`kander events`)
+
+Use the read-only `kander events` command group to query historical Protocol 11 events or follow live events without triggering project registration, service startup, or version refresh:
+
+```sh
+# Query recent historical events for the bound project
+kander events list --type 'task.*' --limit 20
+
+# Follow live events across all projects as NDJSON
+kander events tail --all-projects --json
+
+# Pipe a single persisted event history page directly into hook dry-run testing via stdin
+kander events list --limit 1 --json | kander hook test slack-notify --scope server --event-file -
+
+# Or pipe the first live matching event directly from tail
+kander events tail --type task.moved --limit 1 --json | kander hook test slack-notify --scope server --event-file -
+```
+
 ## Diagnostics (`kander doctor`)
 
 `kander doctor` validates workstation hooks (`~/.local/share/kander/hooks/*.json`) and local server hooks (`<data-dir>/hooks/*.json`, when present) through its standard `ReportLine` channel without changing the `doctor --json` schema (`{healthy, lines, files}`). When enabled workstation hooks are present on a host without `NoWorkerService` and without an installed worker service, both `kander doctor` and `kander hook check` advise running `kander service install worker`.

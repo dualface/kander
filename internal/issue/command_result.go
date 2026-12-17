@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"os"
 	"unicode/utf8"
 
 	"github.com/spf13/cobra"
@@ -16,14 +15,31 @@ import (
 
 type resultOptions struct {
 	repository, card, agent, launcher, action, file, operationID string
-	hasRepo                                                      bool
+	hasRepo, schema                                              bool
 	number                                                       int
 }
 
 func newResultCommand(factory func() IssueProvider, stdout, stderr io.Writer) *cobra.Command {
 	options := resultOptions{action: "start"}
-	c := &cobra.Command{Use: "result NUMBER", Args: numberArgs}
-	c.PreRunE = func(*cobra.Command, []string) error {
+	c := &cobra.Command{
+		Use: "result NUMBER",
+		Args: func(c *cobra.Command, args []string) error {
+			if options.schema {
+				return command.SchemaUsage(c, args, "action")
+			}
+			return numberArgs(c, args)
+		},
+	}
+	c.PreRunE = func(c *cobra.Command, args []string) error {
+		if options.schema {
+			if err := command.SchemaUsage(c, args, "action"); err != nil {
+				return err
+			}
+			if c.Flags().Changed("action") && options.action != "apply" && options.action != "decide" {
+				return command.Usage("cli.error_flags_exclusive", "--schema, --action "+options.action)
+			}
+			return nil
+		}
 		if err := command.Required(c, "card"); err != nil {
 			return err
 		}
@@ -32,7 +48,13 @@ func newResultCommand(factory func() IssueProvider, stdout, stderr io.Writer) *c
 		}
 		return refuseIgnoredResultOptions(c, options.action)
 	}
-	c.RunE = func(_ *cobra.Command, args []string) error {
+	c.RunE = func(c *cobra.Command, args []string) error {
+		if options.schema {
+			if c.Flags().Changed("action") {
+				return command.Exit(printIssueResultActionSchema(options.action, stdout))
+			}
+			return command.Exit(printIssueResultSchema(stdout))
+		}
 		options.hasRepo, options.number = c.Flags().Changed("repo"), issueNumber(args)
 		return command.Exit(runResult(factory, options, stdout, stderr))
 	}
@@ -53,12 +75,10 @@ func newResultCommand(factory func() IssueProvider, stdout, stderr io.Writer) *c
 		}
 		return nil
 	})
+	c.Flags().BoolVar(&options.schema, "schema", false, "")
 	return c
 }
 
-// refuseIgnoredResultOptions refuses, before the project binding is checked, every option the
-// selected action would not read, and a missing --file for the actions that read one: an agent
-// must not believe a value took effect when the action silently dropped it.
 func refuseIgnoredResultOptions(c *cobra.Command, action string) error {
 	readsFile := action == "apply" || action == "decide"
 	switch given := c.Flags().Changed("file"); {
@@ -77,12 +97,29 @@ func refuseIgnoredResultOptions(c *cobra.Command, action string) error {
 	return nil
 }
 
-// runResult exposes the controlled inspection, assessment and decision protocol.
-// No raw gh write command is part of the agent workflow.
+func readResultFile(path string) ([]byte, error) {
+	data, err := command.ReadInput(path, command.MaxSmallJSONInputBytes)
+	if errors.Is(err, command.ErrInputTooLarge) {
+		return nil, resultError("input exceeds 64 KiB")
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !utf8.Valid(data) {
+		return nil, resultError("input is not valid UTF-8")
+	}
+	return data, nil
+}
+
 func runResult(factory func() IssueProvider, options resultOptions, stdout, stderr io.Writer) int {
 	action, number := options.action, options.number
 	if action == "start" {
 		if err := gateLauncher(options.launcher); err != nil {
+			return failTriage(stderr, err, 1)
+		}
+	}
+	if (action == "apply" || action == "decide") && command.IsStdinPath(options.file) {
+		if _, err := readResultFile(options.file); err != nil {
 			return failTriage(stderr, err, 1)
 		}
 	}
@@ -110,16 +147,9 @@ func runResult(factory func() IssueProvider, options resultOptions, stdout, stde
 		out, err = InspectResult(ctx, writer, root, repository, number, options.card)
 	case "apply", "decide":
 		var data []byte
-		var file *os.File
-		file, err = os.Open(options.file)
+		data, err = readResultFile(options.file)
 		if err == nil {
-			data, err = io.ReadAll(io.LimitReader(file, 65537))
-			err = errors.Join(err, file.Close())
-		}
-		if err == nil {
-			if len(data) > 65536 || !utf8.Valid(data) {
-				err = resultError("input exceeds 64 KiB")
-			} else if action == "apply" {
+			if action == "apply" {
 				var proposal ResultProposal
 				err = board.DecodeReviewJSON(data, &proposal)
 				if err == nil {

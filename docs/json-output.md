@@ -1,15 +1,15 @@
 # Structured JSON output
 
-Every command except the bare `kander` and the internal `worker` accepts the global flag `--json`. It is declared once, on the root command, next to `--lang`; no command declares it again and no Syntax line of a contract lists it. The result of a command with `--json` is for an agent or a program to parse, never for a person to read. Non-exempt commands bind the configured language before startup notices and their command body. Argument errors occur before that binding and keep their existing flag/environment language; `version`, `help`, `install`, `uninstall`, `worker`, `host forget`, `guard-write` and foreground server commands keep their existing language handling.
+Every command except the bare `kander`, `web`, and the internal `worker` accepts the global flag `--json`. It is declared once, on the root command, next to `--lang`; no command declares it again and no Syntax line of a contract lists it. The result of a command with `--json` is for an agent or a program to parse, never for a person to read. Non-exempt commands bind the configured language before startup notices and their command body. Argument errors occur before that binding and keep their existing flag/environment language; `version`, `help`, `install`, `uninstall`, `worker`, `host forget`, `guard-write` and foreground server commands keep their existing language handling.
 
 ## Output convention
 
 - **Success.** Standard output holds one JSON object and a newline: the result object of the command form. Standard error is empty. Field names are `snake_case`. There is no common wrapper, so the object is the object the contract `## Output` section of the command describes.
 - **Failure.** Standard output is empty. Standard error holds one object and a newline: `{"error":{"code":"...","message":"..."}}`. The exit status is the same as without `--json`. `code` is a stable English value from the table below. `message` is the localized text of the failure and follows the interface language (`--lang`, then the valid initialized configuration's `language`, then the environment locale); the service text of a board rejection is the one exception, see "Code priority".
 - **Notices.** A command that prints a remark on standard error without `--json` puts it in the result object as `notices`, an array of `{"code":"...","message":"..."}` (the field is left out when there is no remark). A failure that came with remarks carries them as `notices` beside `error`. `move` puts the completion report template in the field `completion_report` instead.
-- **One shape.** The forms that always print JSON (`dispatch`, `coordinator`, `notify`, bound `move`, `request show`, `subscribe`) print the same object with and without `--json`; only the place of the notices differs.
-- **A finished analysis is a result.** A command whose contract ties an exit status to a completed analysis writes the result object to standard output and exits with that status. Standard error stays empty. These are `check` (exit 1 for findings), `check delivery` and `check overlap` (exit 1), `coordinator reconcile` (exit 1 or 3), `doctor` (exit 1 for an unhealthy installation), `terminal list` and `terminal test` (exit 1), `agent list` and `agent check` (exit 1), `server gc` (exit 1 when a candidate was kept or a category failed), `gc` (exit 1 when a candidate was kept, a client project directory was unverified, the server part was refused or failed, or a category failed), `host forget` (exit 1 when any item was kept or a deletion failed), `start --host` (the start order object: exit 1 for a final state other than `started`, exit 3 when `--timeout` passed while the order was open), and a `review` run whose evidence reached every card (the exit status of the run). A check that could not finish is a failure.
-- **Not in scope.** The bare `kander` (the board) and `worker` reject `--json` as an argument error. Help is out of scope here: `--help` and `kander help` are described in [Command help](command-help.md).
+- **One shape.** The forms that always print JSON (`dispatch`, `coordinator`, `notify`, bound `move`, `request show`, `subscribe`, `issue result`) print the same object with and without `--json`; only the place of the notices differs.
+- **A finished analysis is a result.** A command whose contract ties an exit status to a completed analysis writes the result object to standard output and exits with that status. Standard error stays empty. These are `check` (exit 1 for findings), `check delivery` and `check overlap` (exit 1), `coordinator reconcile` (exit 1 or 3), `doctor` (exit 1 for an unhealthy installation), `terminal list` and `terminal test` (exit 1), `agent list` and `agent check` (exit 1), `hook check`, `hook test --fire`, and `hook reload` (exit 1), `server gc` (exit 1 when a candidate was kept or a category failed), `gc` (exit 1 when a candidate was kept, a client project directory was unverified, the server part was refused or failed, or a category failed), `host forget` (exit 1 when any item was kept or a deletion failed), `start --host` (the start order object: exit 1 for a final state other than `started`, exit 3 when `--timeout` passed while the order was open), and a `review` run whose evidence reached every card (the exit status of the run). A check that could not finish is a failure.
+- **Not in scope.** The bare `kander` (the board), `web`, and `worker` reject `--json` as an argument error. Help is out of scope here: `--help` and `kander help` are described in [Command help](command-help.md).
 
 ## Launch diagnostics notices
 
@@ -21,12 +21,12 @@ A failed remote `start` or takeover `resume` adds notice `launch_diagnostics` wi
 
 | `code` | Exit | Meaning |
 | --- | --- | --- |
-| `usage` | 2 | An argument error: an unknown option, an option without a value, a wrong number or value of arguments, a combination the contract refuses. It also reports an argument error found by a command after parsing, and `--json` given to `kander` or `worker` |
+| `usage` | 2 | An argument error: an unknown option, an option without a value, a wrong number or value of arguments, passing `-` to more than one input flag, a combination the contract refuses. It also reports an argument error found by a command after parsing, and `--json` given to `kander`, `web`, or `worker` |
 | `interactive_required` | 2 | The form needs a terminal; see "Interactive forms" |
 | `not_configured` | 1 | The checkout is not bound to a service project (`kander init`) |
 | `unreachable` | 1 | The service did not answer |
-| the service code | 1 | A service rejection: `invalid_request`, `not_found`, `revision_conflict`, `policy_revision_conflict`, `policy_revision_stale` (after the one automatic retry), `policy_requirement_unmet`, `held_by_other`, `lease_invalid`, `lease_active`, `taken_over`, `claim_required`, `evidence_incomplete`, `protocol_incompatible`, `idempotency_mismatch`, `project_mismatch`, `binding_busy`, `project_not_empty`, `board_rejected`, `not_ready`, `index_rebuilding`, `decision_reserved`, `gc_running`, `import_canceled`, the start order codes `remote_required`, `task_not_todo`, `host_unknown`, `host_offline`, `host_unsupported`, `host_project_missing`, `host_agent_unavailable`, `host_launcher_unavailable`, `start_order_open`, `start_order_refused`, `internal`, or the embedding codes `forbidden` and `attribution_required` |
-| the board code | 1 | A board rejection, for example `board.document_not_found` or `board.transaction_conflict`; the message keys of `internal/i18n` are the values |
+| the service code | 1 (or 2 for `review` evidence subcommands) | A service rejection: `invalid_request`, `route_not_found`, `method_not_allowed`, `not_found`, `revision_conflict`, `policy_revision_conflict`, `policy_revision_stale` (after the one automatic retry), `policy_requirement_unmet`, `held_by_other`, `lease_invalid`, `lease_active`, `taken_over`, `claim_required`, `evidence_incomplete`, `protocol_incompatible`, `idempotency_mismatch`, `project_mismatch`, `binding_busy`, `project_not_empty`, `board_rejected`, `not_ready`, `index_rebuilding`, `decision_reserved`, `confirmation_required`, `roster_observation_expired`, `roster_incomplete`, `quota_exceeded`, `review_compacted`, `event_hop_limit`, `host_name_conflict`, `gc_running`, `import_canceled`, the start order codes `remote_required`, `task_not_todo`, `host_unknown`, `host_offline`, `host_unsupported`, `host_project_missing`, `host_agent_unavailable`, `host_launcher_unavailable`, `start_order_open`, `start_order_refused`, `internal`, or the embedding codes `forbidden` and `attribution_required` |
+| the board code | 1 (or 2 for `review` evidence subcommands) | A board rejection, for example `board.document_not_found` or `board.transaction_conflict`; the message keys of `internal/i18n` are the values |
 | `issue_<kind>` | 1 | A failure of the GitHub provider: `issue_invalid_query`, `issue_not_repository`, `issue_no_remote`, `issue_ambiguous_remotes`, `issue_cli_unavailable`, `issue_unauthenticated`, `issue_not_found`, `issue_rate_limited`, `issue_timeout`, and the other kinds of `internal/issue` with `-` written as `_` |
 | `check_<kind>` | 2 or 3 | An analysis of `check delivery` or `check overlap` that could not finish: `check_invalid_ref`, `check_not_ancestor`, `check_not_repository`, `check_git_unavailable`, `check_no_merge_base`, `check_output_limit`, `check_parse`, `check_internal` |
 | `review_failed` | 1, 2 | A review that failed before it published evidence; the message holds the messages of the run |
@@ -38,15 +38,22 @@ A failed remote `start` or takeover `resume` adds notice `launch_diagnostics` wi
 | `server_configured` | 1 | `host forget`: the target is the current directory's effective configured server |
 | `start_order_unsupported` | 1 | `start --host`, `host list`, `order show`, `order cancel`: the server has no host and start order routes; upgrade the server |
 | `server_not_running` | 1 | `server status` found no server |
-| `cancelled` | 130, 128 + signal, 1 | `server import` was interrupted (130); `start` or a `resume` that starts a new execution was cancelled by a signal before the delivery point (128 plus the signal number: 130 SIGINT, 143 SIGTERM, 129 SIGHUP); `host forget` was cancelled during a probe or the confirmation (1), nothing is removed |
+| `server_in_use` | 1 | Offline `hook replay --scope server` or `server` maintenance while `kander server` holds `server.lock` |
+| `service_foreign_definition` | 1 | `service install` or `service uninstall`: an existing service unit is managed outside Kander |
+| `reconcile_verify_interrupted` | 1 | `coordinator reconcile`: local Git verification exceeded its deadline or was interrupted before sending the reconcile request |
+| `reconcile_not_sent` | 1 | `coordinator reconcile`: the command was cancelled before sending the reconcile request |
+| `reconcile_result_unknown` | 1 | `coordinator reconcile`: the reconcile request timed out without an answer; rerun the same request to settle |
+| `cancelled` | 130, 128 + signal, 1 | `server import` was interrupted (130); `start` or a `resume` that starts a new execution was cancelled by a signal before the delivery point (128 plus the signal number: 130 SIGINT, 143 SIGTERM, 129 SIGHUP); `host forget` or `server gc` was cancelled (1), nothing is removed |
 | `gc_timeout` | 1 | The `server gc` call timed out; the server may still run the gc |
 | the service code | 2 | `server gc` refused by the service: `invalid_request`, `not_found`, `gc_running`, or the refused administration check (HTTP 403, code `invalid_request`) |
 | `policy_unsupported` | 1 | `policy`: the server keeps no project policies |
 | `policy_already_set` | 1 | `policy init`: the project already has a policy; use `policy set` |
-| `local_binding_deferred` | `init` | Automatic local binding was deferred because the unbound project has in-flight work or the board scan was incomplete |
 | `project_policy_unset` | 1 | `policy set`: the project has no policy yet; use `policy init` |
 | `integration_target_checkout_blocked` | 1 | Local target advancement is blocked by its checked-out worktree; preserve changes and resolve the obstruction before retrying the same integration operation |
-| `failed` | 1 | A failure without a more specific class |
+| `timeout` | 3 | `events tail`: `--timeout` expired before `--limit` matching events were received |
+| `failed` | 1 (or 2 for `review` evidence subcommands) | A failure without a more specific class |
+
+`review` evidence subcommands (`plan`, `extend-plan`, `assign`, `disposition`, `interpret`, `map-legacy`, `abandon`, `aggregate`, `advance`, `close`, `progress`, `publication`, `confirm`) report runtime and service failures with exit status `2` by contract (`dispositionFailure`), while still emitting the classified error code in the JSON error object.
 
 `binding_busy` is HTTP 409 for a repository binding blocked by in-flight work. The existing error envelope has no extra blocker field: `message` contains `<category> [<ID>, ...]: <action>`, with populated categories separated by semicolons. Categories are cards, integrations, group leases, start orders, and groups; IDs within a category are sorted. Each category includes an action to end its work. It follows the ordinary service-code priority below.
 
@@ -54,7 +61,7 @@ A failed remote `start` or takeover `resume` adds notice `launch_diagnostics` wi
 
 The code of a failure is the first of these that applies:
 
-1. The code the command gave it: `usage`, `interactive_required`, `launch_unresolved`, `rules_reference_missing`, `main_worktree_missing`, `start_order_unsupported`, `check_<kind>`, `review_failed`, `server_not_running`, `server_reachable`, `server_configured`, `cancelled`, `gc_timeout`, `integration_target_checkout_blocked`.
+1. The code the command gave it: `usage`, `interactive_required`, `launch_unresolved`, `rules_reference_missing`, `main_worktree_missing`, `start_order_unsupported`, `check_<kind>`, `review_failed`, `server_not_running`, `server_reachable`, `server_configured`, `cancelled`, `gc_timeout`, `integration_target_checkout_blocked`, `timeout`.
 2. A service error: the board code when the service reports one, otherwise the service code. The message of a service error that carries a board code is the text the service sent; its language is decided by the service, not by `--lang`. Any other service error has a message of the client (`--lang`) followed by the service text.
 3. An unreachable service: `unreachable`.
 4. A checkout without a binding: `not_configured`.
@@ -78,6 +85,8 @@ The repository rebinding route uses `revision_conflict` (HTTP 409) when `expecte
 | `project_policy_ignored` | `config`, `policy show`, any command that opens the service | A key of the project policy that this version does not know is ignored |
 | `project_policy_override` | `config`, `doctor` | A configuration file value differs from the project policy, which applies |
 | `project_policy_cache_failed` | `policy`, any command that opens the service | The project policy cache could not be written |
+| `project_policy_refresh_failed` | `doctor`, startup refresh | Refreshing the cached project policy failed |
+| `local_binding_deferred` | `init` | Automatic local binding was deferred because the unbound project has in-flight work or the board scan was incomplete |
 | `binding_change` | `init --rebind` | The current and target repository bindings of the requested change |
 | `binding_sync_missing`, `binding_sync_unchecked` | `init --rebind` | A mainline branch lacks commits in the stated direction, or comparison is unavailable; warnings do not block a confirmed change |
 | `project_policy_init_failed` | `init` | The policy step of `init` failed; the binding stands |
@@ -89,6 +98,7 @@ The repository rebinding route uses `revision_conflict` (HTTP 409) when `expecte
 | `project_rules_import_inactive` | `init` | Warning: the `AGENTS.md` that `CLAUDE.md` imports has no active reference or was not written, so `CLAUDE.md` keeps its own reference; the binding stands |
 | `project_rules_duplicate_left` | `init` | Warning: `CLAUDE.md` imports `AGENTS.md` and still mentions the entry in a sentence, so the rules may load twice; remove that sentence by hand; the binding stands |
 | `launch_blocked_dialog` | failed `start` or takeover `resume` | A failure screen matches a startup dialog rule; gives its reason and outcome-specific next step, even if the diagnostic cannot be saved |
+| `launch_diagnostics` | failed `start` or takeover `resume` | Stable launch failure code and absolute path of the host-private diagnostic file |
 | `project_rules_check_skipped` | `start` | The executing agent is not checked for the project reference: it is not a built-in agent with a project rules file |
 | `project_install_retired` | every command except `version`, `help`, `install`, `uninstall`, `worker`, the foreground server, and `guard-write` | The binary runs from a retired project install; it uses the global paths, and `kander doctor` cleans up |
 | `check_diagnostic` | `check` | A diagnostic line of the structural check |
@@ -103,17 +113,25 @@ The repository rebinding route uses `revision_conflict` (HTTP 409) when `expecte
 | `reconcile_blocked` | `coordinator reconcile` | Every member was blocked; the text is the error |
 | `review_archive_identity`, `review_card_published`, `review_interpretation_pending`, `review_process_evidence`, `review_output`, `review_error` | `review` | The remarks of a review run |
 | `review_delivery_stats` | `review plan`, `review extend-plan` | Delivery size (`delivery_stats`) was not measured for a new Git batch (measurement failed, timed out, or server protocol is older than 9); the plan was still created or extended |
+| `version_refreshed`, `version_refresh_failed`, `version_refresh_skipped` | startup version refresh | Status of automatic rules-root refresh when running a newer global `kander` |
+| `server_self_started` | any command opening a local loopback server | Local `kander server` was started automatically in the background |
+| `worker_version_warning` | `move --owner`, `coordinator claim`, `start`, `resume` | The running background worker is a different `kander` version |
+| `evidence_cleanup` | `move done`, `coordinator reconcile` | Completion cleanup of Git evidence refs reported a warning |
+| `worktree_kept`, `worktree_reclaim_failed`, `worktree_reclaim_pending` | `move done` | Automatic local task worktree cleanup kept, deferred, or failed to remove entries |
+| `gc_close`, `gc_journal` | `gc`, `server gc` | Closing the offline GC target failed, or a launch-failure diagnostic journal entry was handled |
+| `contract_missing`, `contract_outdated` | `help`, `--help` | The installed command contract file is missing or differs from the embedded copy |
+| `event_stream_reset` | `events tail` | The server reset the event stream cursor (epoch change, pruning, or project reset); tail continues from the new cursor |
 
 A command that makes a remark has to put it through the notice function of `internal/command`; it never writes to standard error itself.
 
 ## Streaming commands
 
-`subscribe --follow` and `server start` (the foreground form) keep running after they started to write. Their standard output is not buffered.
+`subscribe --follow`, `events tail`, and `server start` (the foreground form) keep running after they started to write. Their standard output is not buffered.
 
 - A failure before the first line leaves standard output empty and writes one error object to standard error.
 - A failure after output started keeps the lines already written and ends standard error with one error object. The exit status is the same as without `--json`.
 - Every other line on standard error is one JSON object: `{"notice":{"code":"...","message":"..."}}`. `server start --foreground` is the exception for its logs, which were JSON lines already.
-- `server start --foreground --json` writes one line to standard output as soon as the server can serve: `listen`, `data_dir`, `pid`, `version`. `subscribe` writes its event lines as described in its contract.
+- `server start --foreground --json` writes one line to standard output as soon as the server can serve: `listen`, `data_dir`, `pid`, `version`. `subscribe` writes its event lines as described in its contract. `events tail --json` writes one raw `api.Event` object per line (NDJSON) as described in `rules/snippets/commands/events.md`.
 
 ## Interactive forms
 
@@ -125,6 +143,9 @@ A form that needs an answer in a terminal, or hands the terminal to an agent, is
 | --- | --- |
 | `install` | The wizard asks questions |
 | `kander init --rebind` without `--yes`, when the target differs | Confirms changing the trusted repository; `--yes` only confirms this change and leaves policy initialization independent |
+| `policy init` without `--yes` | Confirms uploading the initial project policy |
+| `gc` and `server gc` without `--yes` or `--dry-run` | Confirms reclaiming storage |
+| `host forget` without `--yes` or `--dry-run` | Confirms removing a host's local server records |
 | `uninstall` without `--yes` | It asks for a confirmation (with `--yes` the result lists the items) |
 | `pick` and `start` without a task ID | They ask which card |
 | `start`, `resume` (a takeover or a continuation), `orchestrate`, `issue triage`, `issue result --action start` with the `foreground` or `console` launcher | The agent takes the terminal, or a console window, of the person who ran the command |
@@ -151,13 +172,21 @@ Each command contract describes the result object of every command form in its `
 
 | Command | Contract |
 | --- | --- |
+| `agent` | `rules/snippets/commands/agent.md` (`list`: `{"definitions": [...]}`, exit 1 if any invalid; `show`: `{"source", "path", "resolved_executable", "definition"}`; `check`: `{"agent", "passed", "error", "steps", "preview"}`, exit 1 when `passed` is false) |
+| `assign` | `rules/snippets/commands/assign.md` |
 | `check` | `rules/snippets/commands/check.md` |
 | `config` | `rules/snippets/commands/config.md` |
+| `confirm` | `rules/snippets/commands/confirm.md` |
 | `coordinator` | `rules/snippets/commands/coordinator.md` |
+| `decision` | `rules/snippets/commands/decision.md` |
 | `dismiss` | `rules/snippets/commands/dismiss.md` |
 | `dispatch` | `rules/snippets/commands/dispatch.md` |
 | `doctor` | `rules/snippets/commands/doctor.md` |
+| `events` | `rules/snippets/commands/events.md` |
+| `gc` | `rules/snippets/commands/gc.md` |
 | `guard-write` | `rules/snippets/commands/guard-write.md` |
+| `hook` | `rules/snippets/commands/hook.md` |
+| `host` | `rules/snippets/commands/host.md` |
 | `init` | `rules/snippets/commands/init.md` |
 | `install` | `rules/snippets/commands/install.md` |
 | `issue` | `rules/snippets/commands/issue.md` |
@@ -166,17 +195,18 @@ Each command contract describes the result object of every command form in its `
 | `new` | `rules/snippets/commands/new.md` |
 | `notify`, `request` | `rules/snippets/commands/notify.md` |
 | `orchestrate` | `rules/snippets/commands/orchestrate.md` |
+| `order` | `rules/snippets/commands/order.md` |
 | `pick` | `rules/snippets/commands/pick.md` |
 | `policy` | `rules/snippets/commands/policy.md` |
 | `residual` | `rules/snippets/commands/residual.md`, [Residual ledger objects](#residual-ledger-objects) |
 | `resume` | `rules/snippets/commands/resume.md` |
 | `review` | `rules/snippets/commands/review.md` |
 | `server` | `rules/snippets/commands/server.md` |
+| `service` | `rules/snippets/commands/service.md` |
 | `show` | `rules/snippets/commands/show.md` |
 | `start` | `rules/snippets/commands/start.md` |
 | `subscribe` | `rules/snippets/commands/subscribe.md` |
 | `terminal` | `rules/snippets/commands/terminal.md` |
-| `agent` | `rules/snippets/commands/agent.md` (`list`: `{"definitions": [...]}`, exit 1 if any invalid; `show`: `{"source", "path", "resolved_executable", "definition"}`; `check`: `{"agent", "passed", "error", "steps", "preview"}`, exit 1 when `passed` is false) |
 | `uninstall` | `rules/snippets/commands/uninstall.md` |
 | `update` | `rules/snippets/commands/update.md` |
 | `version` | `rules/snippets/commands/version.md` |

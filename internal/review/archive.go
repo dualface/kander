@@ -201,10 +201,10 @@ func archiveInvocation(ctx *reviewContext, options archiveOptions, arguments []s
 }
 
 func readArchiveJSON(path string, value any) error {
-	if !filepath.IsAbs(path) {
+	if !command.IsStdinPath(path) && !filepath.IsAbs(path) {
 		return archiveError("absolute JSON file path required")
 	}
-	data, err := os.ReadFile(path)
+	data, err := command.ReadInput(path, command.MaxJSONInputBytes)
 	if err != nil {
 		return err
 	}

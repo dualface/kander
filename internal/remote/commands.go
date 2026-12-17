@@ -333,19 +333,15 @@ func NewNewCommand() *cobra.Command {
 }
 
 func readDescriptionFile(path string) (string, error) {
-
-	const maxBytes = 131072
-	f, err := os.Open(path)
+	data, err := command.ReadInput(path, command.MaxDescriptionInputBytes)
+	if errors.Is(err, command.ErrInputTooLarge) {
+		return "", errors.New(config.Text("remote.request_description_file_invalid", command.MaxDescriptionInputBytes))
+	}
 	if err != nil {
 		return "", errors.New(config.Text("remote.request_description_file_read"))
 	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
-	if err != nil {
-		return "", errors.New(config.Text("remote.request_description_file_read"))
-	}
-	if len(data) > maxBytes || !utf8.Valid(data) || len(bytes.TrimSpace(data)) == 0 {
-		return "", errors.New(config.Text("remote.request_description_file_invalid", maxBytes))
+	if !utf8.Valid(data) || len(bytes.TrimSpace(data)) == 0 {
+		return "", errors.New(config.Text("remote.request_description_file_invalid", command.MaxDescriptionInputBytes))
 	}
 	return string(data), nil
 }
@@ -394,6 +390,7 @@ func NewUpdateCommand() *cobra.Command {
 			return command.First(
 				command.Required(c, "document", "file", "expect-revision"),
 				command.Together(c, "dispatch-id", "execution-epoch"),
+				command.ValidateSingleStdin(o.file, o.decisionFile),
 			)
 		},
 		RunE: func(_ *cobra.Command, args []string) error { return runUpdate(args[0], o) },
@@ -417,13 +414,13 @@ func runUpdate(task string, o updateOptions) error {
 	if authErr != nil {
 		return command.UsageText(authErr.Error())
 	}
-	text, err := readUTF8(o.file)
+	text, err := readUTF8(o.file, command.MaxDocumentInputBytes)
 	if err != nil {
 		return fail(err)
 	}
 	decision := ""
 	if path := o.decisionFile; path != "" {
-		if decision, err = readUTF8(path); err != nil {
+		if decision, err = readUTF8(path, command.MaxJSONInputBytes); err != nil {
 			return fail(err)
 		}
 	}
@@ -440,8 +437,8 @@ func runUpdate(task string, o updateOptions) error {
 	})
 }
 
-func readUTF8(path string) (string, error) {
-	data, err := os.ReadFile(path)
+func readUTF8(path string, maxBytes int64) (string, error) {
+	data, err := command.ReadInput(path, maxBytes)
 	if err != nil {
 		return "", err
 	}

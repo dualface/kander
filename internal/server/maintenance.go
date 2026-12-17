@@ -747,11 +747,11 @@ func NewMaintainCommand() *cobra.Command {
 			hasProject := cmd.Flags().Changed("project") || strings.TrimSpace(project) != ""
 			switch {
 			case resetEvents && hasProject:
-				return command.UsageText("--reset-events and --project cannot be used together")
+				return command.Usage("server.maintain_reset_events_project_conflict")
 			case !resetEvents && !hasProject:
 				return command.Required(cmd, "project")
 			case resetEvents && !maintenance:
-				return command.UsageText("--reset-events requires --maintenance")
+				return command.Usage("server.maintain_reset_events_requires_maintenance")
 			}
 			return nil
 		},

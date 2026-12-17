@@ -16,9 +16,9 @@ kander update <task-id> --document <relative-path> --file <UTF8-input> --expect-
 
 - `task-id`: the card.
 - `--document <relative-path>`: `spec.md` for the body, or another canonical relative path without traversal, symlinks, or reparse points.
-- `--file <UTF8-input>`: the replacement content, prepared in a separate UTF-8 file.
+- `--file <UTF8-input>`: the replacement content, prepared in a separate UTF-8 file or `-` to read from standard input (at most 4 MiB).
 - `--expect-revision <revision>`: the revision read from `kander show --json`.
-- `--contract-decision-file <UTF8-decision>`: a user-authorized contract change after `todo/`; Kander records the decision and the old and new frozen fields in `CONTRACT_DECISIONS`.
+- `--contract-decision-file <UTF8-decision>`: a user-authorized contract change after `todo/` (file path or `-` to read from standard input, at most 1 MiB; at most one input option may be `-`); Kander records the decision and the old and new frozen fields in `CONTRACT_DECISIONS`.
 - `--dispatch-id <id> --execution-epoch <epoch>`: required on a card that carries a `DISPATCH_ID`.
 
 ## Examples
@@ -54,4 +54,4 @@ kander update 20261118-example-task --document spec.md --file /tmp/spec.md --exp
 - Invalid assessment lines (only some of the three lines, a duplicate line, an unknown value, or removing an existing assessment line), an explicit `SIZE` that disagrees with the derived `SIZE`, or lowering `DIFFICULTY`, `RISK`, or `SCALE` after `todo/` (also with a contract decision).
 - A frozen-field change without a decision file, a managed path, a non-canonical path, an archived card, or a bound card without the grant.
 - A rejected managed field or section, managed path, duplicate field or section, or frozen-contract change adds a localized next step on the following line: keep the line or section exactly as `kander show` prints it and use the command that writes it, merge duplicates into one place, or write execution records into `DISCUSSION` or `IMPLEMENTATION`. Follow that step instead of retrying the same content.
-- A missing task ID, an option without a value, or an unknown option is a usage error.
+- A missing task ID, an option without a value, passing `-` to both `--file` and `--contract-decision-file`, or an unknown option is a usage error.

@@ -3,7 +3,6 @@ package launch
 import (
 	"context"
 	"fmt"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -24,7 +23,7 @@ func readDispatchEvidence(path string) (board.DispatchEvidence, error) {
 	if path == "" {
 		return evidence, nil
 	}
-	data, err := os.ReadFile(path)
+	data, err := command.ReadInput(path, command.MaxJSONInputBytes)
 	if err != nil {
 		return evidence, err
 	}
@@ -219,14 +218,41 @@ func NewDispatchCommand() *cobra.Command {
 		name, _, _ := strings.Cut(use, " ")
 		return command.RequireProject(&cobra.Command{Use: use, Args: command.Args(args, args), RunE: run(name)})
 	}
+	subSchema := func(use string) *cobra.Command {
+		name, _, _ := strings.Cut(use, " ")
+		var schema bool
+		c := command.RequireProject(&cobra.Command{
+			Use: use,
+			Args: func(c *cobra.Command, args []string) error {
+				if schema {
+					return command.SchemaUsage(c, args)
+				}
+				return command.Args(1, 1)(c, args)
+			},
+			PreRunE: func(c *cobra.Command, args []string) error {
+				if schema {
+					return command.SchemaUsage(c, args)
+				}
+				return nil
+			},
+			RunE: func(c *cobra.Command, args []string) error {
+				if schema {
+					return command.Exit(PrintSchema("dispatch " + name))
+				}
+				return run(name)(c, args)
+			},
+		}, "schema")
+		c.Flags().BoolVar(&schema, "schema", false, "")
+		return c
+	}
 	end := func(use string) *cobra.Command {
 		c := sub(use+" <task-id> <dispatch-id> <dispatch-revision> <reason>", 4)
 		c.Flags().StringVar(&decision, "decision", "", "")
 		return c
 	}
 	return command.Group("dispatch",
-		sub("prepare <intent.json>", 1),
-		sub("authorize-wrap-up <request.json>", 1),
+		subSchema("prepare <intent.json>"),
+		subSchema("authorize-wrap-up <request.json>"),
 		sub("show <task-id> <dispatch-id>", 2),
 		end("fail"),
 		end("cancel"),

@@ -54,7 +54,7 @@ kander policy set review_stages.large.Security required
 ## Rejections
 
 - An unknown subcommand, a wrong number of arguments, an unknown option, or a `set` key outside the list above (a `rules.<module>` key included) is a usage error, exit 2.
-- `init` without `--yes` when the call is not from a terminal (including every `--json` call) is a usage error, exit 2, before anything is read or written.
+- `init` without `--yes` when the call is not from a terminal (including every `--json` call) fails with `interactive_required` (exit 2) before anything is read or written.
 - `init` when the policy already has a revision above 0 fails with `policy_already_set`; use `set`. `set` while the project has no policy fails with `project_policy_unset`; use `init`.
 - A write whose revision is no longer the current one fails with `policy_revision_conflict` (HTTP 409) and changes nothing; read the policy again and repeat the change.
 - Values the server refuses (a missing value, a key it does not know, a value outside the configuration rules) fail with `invalid_request` (HTTP 400) and change nothing.

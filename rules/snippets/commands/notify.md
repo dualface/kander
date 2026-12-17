@@ -10,15 +10,17 @@ Dispatches items back to the original executing agent. It is the single interfac
 
 ```text
 kander notify [--pane PANE] [--timeout SECONDS] (--message TEXT | --message-file FILE) [--dispatch-id <id>] [--kind fix|sync|wrap-up] [--base <full-SHA>] [--evidence-file <JSON>] <task-id>
+kander notify --schema
 ```
 
 ## Arguments
 
 - `task-id`: the card.
-- `--message TEXT | --message-file FILE`: exactly one, non-empty, written in the card's `LANGUAGE`.
+- `--message TEXT | --message-file FILE`: exactly one, non-empty, written in the card's `LANGUAGE`. `FILE` accepts `-` to read from standard input (at most 1 MiB raw, 64 KiB trimmed; at most one input option may be `-`).
 - `--timeout SECONDS`: for a durable dispatch (any of `--dispatch-id`, `--kind`, `--base`, `--evidence-file`), how long the executing agent has to accept the round, in seconds. The value must be more than 60 and at most 86400; default 120. It is not a delivery wait: the command returns once the request is queued, and a plain message only checks the value.
 - `--pane PANE`: the pane address that this host recorded for the card's current execution: the pane of its `WINDOW`, or the launcher's opaque address. The command only checks it and refuses a pane of another execution or host; it is not sent with the request and does not choose the target, which the worker resolves from the card `WINDOW` (see "Probe Classification").
-- `--dispatch-id`, `--kind fix|sync|wrap-up`, `--evidence-file <JSON>`: select durable dispatch (`snippets/commands/dispatch.md`).
+- `--dispatch-id`, `--kind fix|sync|wrap-up`, `--evidence-file <JSON>`: select durable dispatch (`snippets/commands/dispatch.md`). `--evidence-file` accepts `-` to read from standard input (at most 1 MiB; at most one input option may be `-`).
+- `--schema`: print the JSON input schema of `--evidence-file` without requiring a project binding; mutually exclusive with positional arguments and other flags.
 - `--base <full-SHA>`: the full commit SHA that the dispatched round is bound to: for `fix`, the current target of the review batch; for `sync`, the commit the round starts from, such as the card's current delivery commit for a correction of author records (`snippets/orchestrate-review.md`); for `wrap-up`, the `source_commit` of the wrap-up evidence. Without it, Kander uses the `HEAD` of the task worktree that this host records for the card, otherwise the `HEAD` of the current directory; pass it explicitly. It is not the `--base <ref>` of `kander check delivery`.
 - `fix|sync|review|stop|note`: with `request`, the kind of work the proposal asks for; `note` carries a message and asks for no work. A request is a proposal that the holder answers, not a durable dispatch: `kander request <task-id> fix` is not `kander notify --kind fix`.
 - `message...`: with `request`, the text of the proposal.
@@ -73,7 +75,7 @@ kander request answer 20261118-example-task request-1 done "Fixed in the latest 
 
 ## Output
 
-- The queued request, not a delivery result: its `status` and `note` tell the delivery later (see "Distributed requests"), and a dispatch ID that Kander generated is in `dispatch`. The object is the collaboration request (`id`, `task_id`, `kind`, `message`, `status`, `target_generation`, `revision`, `created_at`, `updated_at`, and when present `note`, `dispatch`, `card_revision`), with and without `--json`.
+- The queued request, not a delivery result: its `status` and `note` tell the delivery later (see "Distributed requests"), and a dispatch ID that Kander generated is in `dispatch`. The object is the collaboration request (`id`, `task_id`, `kind`, `message`, `status`, `target_generation`, `revision`, `created_at`, `updated_at`, and when present `note`, `dispatch`, `card_revision`), with and without `--json`. `--schema` prints the field table, or with `--json` `{schema_version, command, root_type, fields}`.
 
 ## Rejections
 
@@ -82,7 +84,7 @@ kander request answer 20261118-example-task request-1 done "Fixed in the latest 
 - A new dispatch round whose evidence does not match its effective kind: refused before anything is sent, with `board.dispatch_evidence_invalid` (see "Distributed requests").
 - Dispatch conflicts per `snippets/commands/dispatch.md`. A target that cannot be resolved is not a refusal: the request is queued.
 - A card in `review/` that belongs to a task group or carries a binding, with no dispatch option: the error gives the `--kind` usage. `notify` never turns such a message into a fix dispatch.
-- A missing or doubled message, a timeout of 60 seconds or less, a missing task ID, or an unknown option is a usage error.
+- A missing or doubled message, passing `-` to both `--message-file` and `--evidence-file`, a timeout of 60 seconds or less, a missing task ID, or an unknown option is a usage error.
 
 ## Distributed requests
 

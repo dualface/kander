@@ -17,14 +17,23 @@ import (
 	"github.com/dualface/kander/v2/internal/probe"
 )
 
-const maxDecisionInput = 1 << 20
+const maxDecisionInput = command.MaxJSONInputBytes
 
 func NewDecisionCommand() *cobra.Command {
 	var kind, file string
+	var schema bool
 	record := &cobra.Command{
-		Use:  "record <task-id>",
-		Args: command.Args(1, 1),
-		PreRunE: func(c *cobra.Command, _ []string) error {
+		Use: "record <task-id>",
+		Args: func(c *cobra.Command, args []string) error {
+			if schema {
+				return command.SchemaUsage(c, args)
+			}
+			return command.Args(1, 1)(c, args)
+		},
+		PreRunE: func(c *cobra.Command, args []string) error {
+			if schema {
+				return command.SchemaUsage(c, args)
+			}
 			if err := command.Required(c, "kind", "file"); err != nil {
 				return err
 			}
@@ -34,11 +43,15 @@ func NewDecisionCommand() *cobra.Command {
 			return nil
 		},
 		RunE: func(_ *cobra.Command, args []string) error {
+			if schema {
+				return command.Exit(printRemoteSchema("decision record"))
+			}
 			return runDecisionRecord(args[0], api.DecisionKind(kind), file)
 		},
 	}
 	command.OnceNonEmpty(record.Flags(), &kind, "kind", "")
 	command.OnceNonEmpty(record.Flags(), &file, "file", "")
+	record.Flags().BoolVar(&schema, "schema", false, "")
 	list := &cobra.Command{
 		Use:  "list <task-id>",
 		Args: command.Args(1, 1),
@@ -59,7 +72,7 @@ func NewDecisionCommand() *cobra.Command {
 			return runDecisionMode(args[0], api.DecisionMode(args[1]))
 		},
 	}
-	return command.Group("decision", command.RequireProject(record), command.RequireProject(list), command.RequireProject(mode))
+	return command.Group("decision", command.RequireProject(record, "schema"), command.RequireProject(list), command.RequireProject(mode))
 }
 
 func readDecisionInput(path string) (api.DecisionInput, error) {

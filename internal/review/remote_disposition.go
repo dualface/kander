@@ -32,6 +32,11 @@ func runRemoteDisposition(cfg *config.Config, args []string) int {
 		return dispositionFailure(archiveError("absolute CWD required"))
 	}
 	cwd = canonicalEvidenceCWD(cwd)
+	if schemaCommand(action) && command.IsStdinPath(input) {
+		if _, err := command.ReadInput(input, command.MaxJSONInputBytes); err != nil {
+			return dispositionFailure(err)
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	if action == "publication" {

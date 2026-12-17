@@ -15,6 +15,7 @@ kander issue show NUMBER [--repo HOST/OWNER/REPO] [--comments]
 kander issue import NUMBER [--repo HOST/OWNER/REPO] [--comments] [--type feature|bug|chore|research] [--large] [--difficulty <routine|standard|hard|frontier>] [--risk <low|medium|high|critical>] [--scale <S|M|L>] [--language LANG]
 kander issue triage NUMBER [--card TASK_ID] [--repo HOST/OWNER/REPO] [--agent NAME] [--launcher NAME]
 kander issue result NUMBER --card TASK_ID [--repo HOST/OWNER/REPO] [--agent NAME] [--launcher NAME] [--action start|inspect|apply|decide] [--file JSON]
+kander issue result [--action apply|decide] --schema
 ```
 
 ## Arguments
@@ -24,7 +25,8 @@ kander issue result NUMBER --card TASK_ID [--repo HOST/OWNER/REPO] [--agent NAME
 - `show NUMBER [--repo ...] [--comments]`: print one issue.
 - `import NUMBER [--repo ...] [--comments] [--type feature|bug|chore|research] [--large] [--difficulty <routine|standard|hard|frontier>] [--risk <low|medium|high|critical>] [--scale <S|M|L>] [--language LANG]`: create a card from an issue. `--comments` also reads the issue comments. Without `--type`, the type comes from the issue labels. `--large`, `--difficulty`, `--risk`, `--scale`, and `--language` work as for `kander new`.
 - `triage NUMBER [--card TASK_ID] [--repo ...] [--agent NAME] [--launcher NAME]`: start a triage session.
-- `result NUMBER --card TASK_ID [--repo ...] [--agent NAME] [--launcher NAME] [--action start|inspect|apply|decide] [--file JSON]`: reconcile the completed result of the issue's work set (the anchor card plus its `SOURCE_ISSUE` siblings, `KANDER-ISSUE-RULES.md` "Completed Result Reconciliation"). `--card` is always the anchor card. `--action` defaults to `start`. `--file JSON` is the required input of `apply` and `decide`, at most 64 KiB; with `start` or `inspect` it is refused.
+- `result NUMBER --card TASK_ID [--repo ...] [--agent NAME] [--launcher NAME] [--action start|inspect|apply|decide] [--file JSON]`: reconcile the completed result of the issue's work set (the anchor card plus its `SOURCE_ISSUE` siblings, `KANDER-ISSUE-RULES.md` "Completed Result Reconciliation"). `--card` is always the anchor card. `--action` defaults to `start`. `--file JSON` is the required input of `apply` and `decide` (file path or `-` to read from standard input, at most 64 KiB UTF-8); with `start` or `inspect` it is refused.
+- `--schema`: with `result`, print the JSON input schema for `apply` and `decide` (or for the selected `--action apply|decide`) without requiring a project binding; mutually exclusive with positional arguments, `--action start|inspect`, and other flags.
 - `--agent NAME`: for `triage` and `result`, a configured execution agent; default `kanban_agents.standard`. With `result` it applies only to `--action start`; the other actions refuse it.
 - `--launcher NAME`: for `triage` and `result`; default the configured `launcher`. With `result` it applies only to `--action start`; the other actions refuse it. Follow `snippets/commands/start.md` "Choosing the Launcher".
 - `--operation-id <stable-id>`: with `result` and `--action start` (the default), distinguishes an intentionally new result session; see "Additional Syntax".
@@ -68,7 +70,7 @@ Human-readable lines. With `--json`, one object:
 - `show`: `repository` and `issue` (`number`, `title`, `state`, `body`, `author`, `url`, `labels`, `assignees`, `created_at`, `updated_at`, `fetched_at`, `comments_loaded`, and with comments `comments`, an array of `author`, `body`, `created_at`, `url`).
 - `import`: `task_id`, `state`, `path`, `existing` (boolean), `source_key`, `source_url`, `comments_loaded`.
 - `triage`: `agent`, `launcher`, `issue` (`OWNER/REPO#NUMBER`), `address` (the container address, empty without one). Launch warnings are `notices` with the code `launch_warning`.
-- `result`: the object of the action, with and without `--json`.
+- `result`: the object of the action, with and without `--json`. `result --schema` prints the field table, or with `--json` `{schema_version, command, inputs}` (when `--action` is omitted) or `{schema_version, command, root_type, fields}` (when `--action apply|decide` is given).
 
 ## Rejections
 

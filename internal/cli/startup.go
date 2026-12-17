@@ -37,15 +37,36 @@ func startupMaintenance(c *cobra.Command) {
 }
 
 func skipsVersionRefresh(c *cobra.Command) bool {
+	switch topCommandName(c) {
+	case "agent", "hook", "events":
+		return true
+	}
+	return false
+}
+
+func topCommandName(c *cobra.Command) string {
 	top := c
 	for top.HasParent() && top.Parent().HasParent() {
 		top = top.Parent()
 	}
-	switch top.Name() {
-	case "agent", "hook":
-		return true
+	return top.Name()
+}
+
+func preserveEmptyOverlayForReadOnlyCommands(root *cobra.Command) {
+	var walk func(c *cobra.Command)
+	walk = func(c *cobra.Command) {
+		if run := c.RunE; run != nil && topCommandName(c) == "events" {
+			c.RunE = func(c *cobra.Command, args []string) error {
+				restore := config.KeepEmptyOverlay()
+				defer restore()
+				return run(c, args)
+			}
+		}
+		for _, child := range c.Commands() {
+			walk(child)
+		}
 	}
-	return false
+	walk(root)
 }
 
 func startupExempt(c *cobra.Command) bool {

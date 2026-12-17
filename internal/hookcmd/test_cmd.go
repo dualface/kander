@@ -1,13 +1,13 @@
 package hookcmd
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
-	"os"
 	"slices"
 	"strings"
 
@@ -29,6 +29,7 @@ type testOptions struct {
 	state          string
 	prevState      string
 	fire           bool
+	schema         bool
 	hasEventFile   bool
 	hasType        bool
 	hasEventFields bool
@@ -283,13 +284,13 @@ func runTest(opts testOptions, out, diagnostics io.Writer) error {
 
 func buildTestEvent(opts testOptions, def hooks.Definition) (api.Event, error) {
 	if opts.hasEventFile {
-		data, err := os.ReadFile(opts.eventFile)
+		data, err := command.ReadInput(opts.eventFile, command.MaxJSONInputBytes)
 		if err != nil {
 			return api.Event{}, err
 		}
-		var ev api.Event
-		if err := json.Unmarshal(data, &ev); err != nil {
-			return api.Event{}, fmt.Errorf("parse event file %q: %w", opts.eventFile, err)
+		ev, err := decodeTestEvent(data, opts.eventFile)
+		if err != nil {
+			return api.Event{}, err
 		}
 		if ev.EventID == "" {
 			ev.EventID = "test:0"
@@ -331,6 +332,37 @@ func buildTestEvent(opts testOptions, def hooks.Definition) (api.Event, error) {
 		Source:      "hook-test",
 		Hop:         0,
 	}, nil
+}
+
+func decodeTestEvent(data []byte, source string) (api.Event, error) {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return api.Event{}, fmt.Errorf("parse event file %q: %w", source, err)
+	}
+	if raw == nil {
+		return api.Event{}, fmt.Errorf("parse event file %q: event JSON must be an object", source)
+	}
+	if rawEvents, ok := raw["events"]; ok {
+		if bytes.Equal(bytes.TrimSpace(rawEvents), []byte("null")) {
+			return api.Event{}, fmt.Errorf("parse event file %q: event history page contains no events", source)
+		}
+		var events []api.Event
+		if err := json.Unmarshal(rawEvents, &events); err != nil {
+			return api.Event{}, fmt.Errorf("parse event file %q: %w", source, err)
+		}
+		if len(events) == 0 {
+			return api.Event{}, fmt.Errorf("parse event file %q: event history page contains no events", source)
+		}
+		if len(events) > 1 {
+			return api.Event{}, fmt.Errorf("parse event file %q: event history page contains %d events; pass a single event (for example with --limit 1)", source, len(events))
+		}
+		return events[0], nil
+	}
+	var ev api.Event
+	if err := json.Unmarshal(data, &ev); err != nil {
+		return api.Event{}, fmt.Errorf("parse event file %q: %w", source, err)
+	}
+	return ev, nil
 }
 
 func sampleEventTypeForHook(patterns []string) string {

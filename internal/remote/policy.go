@@ -112,7 +112,7 @@ func NewPolicyCommand() *cobra.Command {
 		RunE: func(*cobra.Command, []string) error {
 
 			if !yes && !policyInteractive() {
-				return command.Usage("policy.init_needs_yes")
+				return fail(command.Interactive(config.Text("policy.init_needs_yes")))
 			}
 			return runPolicyInit(yes)
 		},

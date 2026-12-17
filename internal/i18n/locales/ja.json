@@ -178,6 +178,7 @@
   "cli.error_flag_required": "オプション {{.V0}} は必須です",
   "cli.error_json_unsupported": "--json はこのコマンドには使えません",
   "cli.error_absolute_path": "{{.V0}} は絶対パスである必要があります",
+  "cli.error_multiple_stdin": "標準入力 (-) を指定できる入力オプションは 1 つまでです",
   "remote.worktree_kept": "タスク worktree {{.V0}} を保持します：{{.V1}}",
   "remote.worktree_reclaim_failed": "{{.V0}} のタスク worktree をすべて削除できませんでした：{{.V1}}",
   "remote.worktree_reclaim_no_identity": "この client ディレクトリにはクライアント ID がありません：{{.V0}}",

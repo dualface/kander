@@ -11,25 +11,23 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/dualface/kander/v2/api"
 )
 
 const selectEventColumns = `seq, at, project_id, project_name, kind, type, subject_kind, subject_id, task_id, group_id, state, prev_state, revision, generation, request_id, order_id, actor, source, hop, data`
 
-// ReadPageRequest configures a cursor-based incremental read.
-// Setting ProjectID selects a single-project stream and applies its
-// project_resets watermark; leaving ProjectID empty reads the server-wide
-// stream (optionally filtered by Projects) and ignores per-project resets.
 type ReadPageRequest struct {
 	Cursor    string
 	ProjectID string
 	Projects  []string
+	TaskID    string
+	GroupID   string
 	Types     []string
 	Limit     int
 }
 
-// HistoryRequest configures a keyset-paginated historical event query.
 type HistoryRequest struct {
 	ProjectID string
 	Projects  []string
@@ -40,17 +38,19 @@ type HistoryRequest struct {
 	Until     *time.Time
 	AfterSeq  uint64
 	BeforeSeq uint64
-	Order     string // "asc" or "desc" (default "desc")
-	Limit     int    // default api.DefaultEventHistoryLimit (100), max api.MaxEventLimit (1000)
+	Order     string
+	Limit     int
 }
 
-// ReadPage reads one incremental page from a single read-only WAL snapshot.
 func (s *Store) ReadPage(ctx context.Context, req ReadPageRequest) (api.EventPage, error) {
 	limit, err := normalizeLimit(req.Limit, api.DefaultEventLimit)
 	if err != nil {
 		return api.EventPage{}, err
 	}
 	if err := validateCommonFilters(req.Projects, req.Types); err != nil {
+		return api.EventPage{}, err
+	}
+	if err := validateEntityFilters(req.TaskID, req.GroupID); err != nil {
 		return api.EventPage{}, err
 	}
 	if s.closed.Load() {
@@ -107,6 +107,7 @@ func (s *Store) ReadPage(ctx context.Context, req ReadPageRequest) (api.EventPag
 	conditions := []string{"seq > ?", "seq <= ?"}
 	args := []any{int64(curSeq), int64(headSeq)}
 	conditions, args = appendProjectAndTypePredicates(conditions, args, req.ProjectID, req.Projects, req.Types)
+	conditions, args = appendEntityPredicates(conditions, args, req.TaskID, req.GroupID)
 
 	query := "SELECT " + selectEventColumns + " FROM events WHERE " + strings.Join(conditions, " AND ") + " ORDER BY seq ASC LIMIT ?"
 	args = append(args, limit+1)
@@ -129,8 +130,6 @@ func (s *Store) ReadPage(ctx context.Context, req ReadPageRequest) (api.EventPag
 	}, nil
 }
 
-// QueryHistory executes a keyset-paginated historical query inside a single
-// read-only WAL snapshot transaction.
 func (s *Store) QueryHistory(ctx context.Context, req HistoryRequest) (api.EventHistoryPage, error) {
 	order := cmp.Or(req.Order, "desc")
 	if order != "asc" && order != "desc" {
@@ -150,6 +149,9 @@ func (s *Store) QueryHistory(ctx context.Context, req HistoryRequest) (api.Event
 		return api.EventHistoryPage{}, err
 	}
 	if err := validateCommonFilters(req.Projects, req.Types); err != nil {
+		return api.EventHistoryPage{}, err
+	}
+	if err := validateEntityFilters(req.TaskID, req.GroupID); err != nil {
 		return api.EventHistoryPage{}, err
 	}
 	if s.closed.Load() {
@@ -186,14 +188,7 @@ func (s *Store) QueryHistory(ctx context.Context, req HistoryRequest) (api.Event
 	conditions := []string{"seq <= ?"}
 	args := []any{int64(headSeq)}
 	conditions, args = appendProjectAndTypePredicates(conditions, args, req.ProjectID, req.Projects, req.Types)
-	if req.TaskID != "" {
-		conditions = append(conditions, "task_id = ?")
-		args = append(args, req.TaskID)
-	}
-	if req.GroupID != "" {
-		conditions = append(conditions, "group_id = ?")
-		args = append(args, req.GroupID)
-	}
+	conditions, args = appendEntityPredicates(conditions, args, req.TaskID, req.GroupID)
 	if req.Since != nil && !req.Since.Before(minTimestampNS) {
 		conditions = append(conditions, "at_ns >= ?")
 		args = append(args, req.Since.UTC().UnixNano())
@@ -246,8 +241,6 @@ func (s *Store) QueryHistory(ctx context.Context, req HistoryRequest) (api.Event
 	}, nil
 }
 
-// minTimestampNS and maxTimestampNS bracket the exact UTC timestamps that fit
-// without overflow in SQLite's signed 64-bit integer nanosecond column at_ns.
 var (
 	minTimestampNS = time.Unix(0, math.MinInt64).UTC()
 	maxTimestampNS = time.Unix(0, math.MaxInt64).UTC()
@@ -285,6 +278,32 @@ func validateCommonFilters(projects, types []string) error {
 		}
 	}
 	return nil
+}
+
+func validateEntityFilters(taskID, groupID string) error {
+	if err := validateEntityFilter("task_id", taskID); err != nil {
+		return err
+	}
+	return validateEntityFilter("group_id", groupID)
+}
+
+func validateEntityFilter(name, value string) error {
+	if len(value) > 256 || !utf8.ValidString(value) || strings.ContainsRune(value, 0) {
+		return fmt.Errorf("%w: invalid %s filter", ErrInvalidQuery, name)
+	}
+	return nil
+}
+
+func appendEntityPredicates(conditions []string, args []any, taskID, groupID string) ([]string, []any) {
+	if taskID != "" {
+		conditions = append(conditions, "task_id = ?")
+		args = append(args, taskID)
+	}
+	if groupID != "" {
+		conditions = append(conditions, "group_id = ?")
+		args = append(args, groupID)
+	}
+	return conditions, args
 }
 
 func appendProjectAndTypePredicates(conditions []string, args []any, projectID string, projects, types []string) ([]string, []any) {
@@ -336,8 +355,6 @@ func appendProjectAndTypePredicates(conditions []string, args []any, projectID s
 			clauses = append(clauses, "type IN ("+strings.Join(placeholders, ", ")+")")
 		}
 		for _, d := range domains {
-			// ASCII '/' immediately follows '.' (0x2E -> 0x2F), so (d+".", d+"/")
-			// matches every "<d>.<verb>" cleanly under SQLite BINARY collation.
 			clauses = append(clauses, "(type > ? AND type < ?)")
 			args = append(args, d+".", d+"/")
 		}

@@ -113,9 +113,23 @@ func newCommand(out, diagnostics io.Writer) *cobra.Command {
 		testOpts testOptions
 	)
 	testCmd := &cobra.Command{
-		Use:  "test <name>",
-		Args: command.Args(1, 1),
+		Use: "test <name>",
+		Args: func(c *cobra.Command, args []string) error {
+			if testOpts.schema {
+				return command.SchemaUsage(c, args)
+			}
+			return command.Args(1, 1)(c, args)
+		},
+		PreRunE: func(c *cobra.Command, args []string) error {
+			if testOpts.schema {
+				return command.SchemaUsage(c, args)
+			}
+			return nil
+		},
 		RunE: func(c *cobra.Command, args []string) error {
+			if testOpts.schema {
+				return command.Exit(printHookTestSchema(out))
+			}
 			scope, err := parseOptionalSingleScope(testOpts.scope)
 			if err != nil {
 				return err
@@ -140,6 +154,7 @@ func newCommand(out, diagnostics io.Writer) *cobra.Command {
 	testCmd.Flags().StringVar(&testOpts.state, "state", "", "")
 	testCmd.Flags().StringVar(&testOpts.prevState, "prev-state", "", "")
 	testCmd.Flags().BoolVar(&testOpts.fire, "fire", false, "")
+	testCmd.Flags().BoolVar(&testOpts.schema, "schema", false, "")
 
 	var (
 		delScope  string

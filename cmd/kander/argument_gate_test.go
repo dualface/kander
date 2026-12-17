@@ -10,13 +10,12 @@ import (
 
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/cli"
+	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
 )
 
 func unboundCheckout(t *testing.T) { checkout(t, "") }
 
-// boundCheckout is a checkout bound to a project of a service that is not there: a command line
-// that is accepted ends in a connection failure, so a usage error is only the argument check.
 func boundCheckout(t *testing.T) { checkout(t, "demo") }
 
 func checkout(t *testing.T, project string) {
@@ -32,8 +31,6 @@ func checkout(t *testing.T, project string) {
 	}
 }
 
-// A value the contract enumerates, and a required or exclusive option, is an argument error:
-// text on stderr and exit 2, and the usage code with --json, in a bound checkout or not.
 func TestContractEnumerationsAndRequirementsAreArgumentErrors(t *testing.T) {
 	unboundCheckout(t)
 	for _, args := range [][]string{
@@ -48,12 +45,16 @@ func TestContractEnumerationsAndRequirementsAreArgumentErrors(t *testing.T) {
 		{"request", "answer", sampleTask, "request-1", "nonsense"},
 		{"notify", sampleTask},
 		{"notify", sampleTask, "--message", "a", "--message-file", "/abs/b.md"},
+		{"notify", sampleTask, "--message-file", "-", "--evidence-file", "-"},
 		{"resume", sampleTask},
 		{"resume", sampleTask, "--message", "a", "--message-file", "/abs/b.md"},
+		{"resume", sampleTask, "--message-file", "-", "--evidence-file", "-"},
+		{"update", sampleTask, "--document", "spec.md", "--file", "-", "--contract-decision-file", "-", "--expect-revision", "1"},
 		{"orchestrate", sampleTask},
 		{"orchestrate", sampleTask, "--message", "a", "--message-file", "/abs/b.md"},
 		{"review", "/abs", "base", "head", "Nobody", "goal"},
 		{"review", "codex", "/abs", "base", "head", "Nobody", "goal"},
+		{"review", "--task", sampleTask, "--batch-id", "b1", "--requirements-file", "-", "--advance-file", "-", "/abs", "base", "head", "PMQA", "goal"},
 	} {
 		result := runKander(t, args...)
 		if result.code != 2 {
@@ -63,12 +64,12 @@ func TestContractEnumerationsAndRequirementsAreArgumentErrors(t *testing.T) {
 			t.Errorf("%v: the binding was checked before the arguments: %s", args, result.stderr)
 		}
 	}
-	// With --json the error object carries the usage code.
 	for _, args := range [][]string{
 		{"--json", "list", "wokring"},
 		{"--json", "new", "nonsense", "slug", "title"},
 		{"--json", "notify", sampleTask},
 		{"--json", "review", "/abs", "base", "head", "Nobody", "goal"},
+		{"--json", "update", sampleTask, "--document", "spec.md", "--file", "-", "--contract-decision-file", "-", "--expect-revision", "1"},
 	} {
 		result := runKander(t, args...)
 		var body struct {
@@ -80,21 +81,18 @@ func TestContractEnumerationsAndRequirementsAreArgumentErrors(t *testing.T) {
 	}
 }
 
-// An empty --message or --message-file, or a blank inline message, is refused with the arguments
-// of notify, resume and orchestrate: usage and exit 2 whether or not the checkout is bound,
-// where the command body would only reject it after the binding or the service.
 func TestEmptyMessageOptionsAreArgumentErrors(t *testing.T) {
 	for name, setup := range map[string]func(*testing.T){"unbound": unboundCheckout, "bound": boundCheckout} {
 		t.Run(name, func(t *testing.T) {
 			setup(t)
-			for _, command := range []string{"notify", "resume", "orchestrate"} {
+			for _, cmdName := range []string{"notify", "resume", "orchestrate"} {
 				for _, option := range [][]string{
 					{"--message-file="},
 					{"--message-file", ""},
 					{"--message="},
 					{"--message", "   "},
 				} {
-					args := append([]string{"--json", command, sampleTask}, option...)
+					args := append([]string{"--json", cmdName, sampleTask}, option...)
 					result := runKander(t, args...)
 					var body struct {
 						Error struct{ Code string }
@@ -108,8 +106,6 @@ func TestEmptyMessageOptionsAreArgumentErrors(t *testing.T) {
 	}
 }
 
-// The project binding is checked after the arguments and before anything the command does: a
-// missing option wins over the missing binding, and a missing input file does not.
 func TestProjectGateStandsBehindArgumentsAndBeforeTheWork(t *testing.T) {
 	unboundCheckout(t)
 	missing := runKander(t, "issue", "result", "42")
@@ -126,41 +122,60 @@ func TestProjectGateStandsBehindArgumentsAndBeforeTheWork(t *testing.T) {
 			t.Errorf("%v: exit=%d stderr=%s", args, result.code, result.stderr)
 		}
 	}
-	// guard-write needs no binding (B1 and B13 of 20261205-guard-write-fail-open-v2-task): an
-	// unbound checkout allows the write, and an argument error still exits 2 before the body.
 	if result := runKander(t, "guard-write", "somewhere"); result.code != 0 {
 		t.Errorf("unbound guard-write: exit=%d stderr=%s", result.code, result.stderr)
 	}
 	if result := runKander(t, "guard-write"); result.code != 2 {
 		t.Errorf("guard-write without a path: exit=%d stderr=%s", result.code, result.stderr)
 	}
-	// A schema is static text: it needs no binding, and an explicit false does not lift it. Every
-	// review subcommand that has a schema is read from the tree, so a new one is covered too and
-	// the exemption of any of them cannot be dropped unnoticed.
-	var withSchema []string
-	arguments := map[string]int{}
+	var allSchemaLeaves []leafCommand
 	for _, leaf := range commandLeaves(cli.NewRoot()) {
-		if strings.HasPrefix(leaf.path, "review ") && leaf.Flags().Lookup("schema") != nil {
-			name := strings.TrimPrefix(leaf.path, "review ")
-			withSchema = append(withSchema, name)
-			arguments[name] = strings.Count(leaf.Use, "<")
+		if leaf.Flags().Lookup("schema") != nil {
+			allSchemaLeaves = append(allSchemaLeaves, leaf)
 		}
 	}
-	if !slices.Contains(withSchema, "abandon") || !slices.Contains(withSchema, "plan") {
-		t.Fatalf("review subcommands with a schema: %v", withSchema)
+	if len(allSchemaLeaves) != 25 {
+		paths := make([]string, 0, len(allSchemaLeaves))
+		for _, leaf := range allSchemaLeaves {
+			paths = append(paths, leaf.path)
+		}
+		t.Fatalf("expected 25 commands with --schema, got %d: %v", len(allSchemaLeaves), paths)
 	}
-	for _, name := range withSchema {
-		result := runKander(t, "review", name, "--schema", "--json")
+	for _, leaf := range allSchemaLeaves {
+		cmdArgs := append(strings.Fields(leaf.path), "--schema", "--json")
+		result := runKander(t, cmdArgs...)
 		var body map[string]any
-		if result.code != 0 || result.stderr != "" || json.Unmarshal([]byte(result.stdout), &body) != nil || body["command"] != name || body["schema"] == nil {
-			t.Errorf("review %s --schema --json: exit=%d stderr=%q stdout=%q", name, result.code, result.stderr, result.stdout)
+		if result.code != 0 || result.stderr != "" || json.Unmarshal([]byte(result.stdout), &body) != nil {
+			t.Errorf("%s --schema --json: exit=%d stderr=%q stdout=%q", leaf.path, result.code, result.stderr, result.stdout)
+			continue
 		}
-		args := append([]string{"review", name, "--schema=false"}, slices.Repeat([]string{"/abs"}, arguments[name])...)
-		if result := runKander(t, args...); result.code != 1 || !strings.Contains(result.stderr, config.Text("remote.not_configured")) {
-			t.Errorf("review %s --schema=false: exit=%d stderr=%s", name, result.code, result.stderr)
+		if body["schema_version"] != float64(command.SchemaVersion) {
+			t.Errorf("%s --schema --json: schema_version=%v", leaf.path, body["schema_version"])
+		}
+		if strings.HasPrefix(leaf.path, "review ") {
+			name := strings.TrimPrefix(leaf.path, "review ")
+			if body["command"] != name || body["schema"] == nil {
+				t.Errorf("review %s --schema --json: command=%v schema=%v", name, body["command"], body["schema"])
+			}
+			args := append([]string{"review", name, "--schema=false"}, slices.Repeat([]string{"/abs"}, strings.Count(leaf.Use, "<"))...)
+			if res := runKander(t, args...); res.code != 1 || !strings.Contains(res.stderr, config.Text("remote.not_configured")) {
+				t.Errorf("review %s --schema=false: exit=%d stderr=%s", name, res.code, res.stderr)
+			}
+		} else if leaf.Annotations[command.NeedsProject] == "true" {
+			args := append(strings.Fields(leaf.path), "--schema=false")
+			if leaf.path == "coordinator release" {
+				args = append(args, "--end-execution")
+			}
+			args = append(append(args, requiredArguments(leaf, "")...), sampleArguments(t, leaf)...)
+			if res := runKander(t, args...); res.code != 1 || !strings.Contains(res.stderr, config.Text("remote.not_configured")) {
+				t.Errorf("%s --schema=false: exit=%d stderr=%s", leaf.path, res.code, res.stderr)
+			}
+		}
+		conflict := append(strings.Fields(leaf.path), "--schema", "unexpected-arg")
+		if res := runKander(t, conflict...); res.code != 2 {
+			t.Errorf("%s --schema unexpected-arg: exit=%d stderr=%s", leaf.path, res.code, res.stderr)
 		}
 	}
-	// Choosing from a list needs a terminal, with or without a binding.
 	for _, args := range [][]string{{"--json", "pick"}, {"--json", "start"}} {
 		if result := runKander(t, args...); result.code != 2 {
 			t.Errorf("%v: exit=%d stderr=%s", args, result.code, result.stderr)
@@ -168,9 +183,6 @@ func TestProjectGateStandsBehindArgumentsAndBeforeTheWork(t *testing.T) {
 	}
 }
 
-// issue result refuses with its arguments every option the chosen action would not read, and a
-// missing --file for the actions that read one, so the refusal stands before the project binding;
-// the combinations each action reads pass the arguments and reach the binding check.
 func TestIssueResultRefusesOptionsTheActionIgnores(t *testing.T) {
 	unboundCheckout(t)
 	input := filepath.Join(t.TempDir(), "input.json")
@@ -207,6 +219,7 @@ func TestIssueResultRefusesOptionsTheActionIgnores(t *testing.T) {
 	for _, accepted := range [][]string{
 		{"--action", "apply", "--file", input},
 		{"--action", "decide", "--file", input},
+		{"--action", "apply", "--file", "-"},
 		{"--action", "inspect"},
 		{"--action", "start", "--agent", "claude", "--launcher", "tmux"},
 		{"--action", "start", "--operation-id", "op-1"},
@@ -218,9 +231,6 @@ func TestIssueResultRefusesOptionsTheActionIgnores(t *testing.T) {
 	}
 }
 
-// move refuses --owner outside a claim into working, and a claim with an option it would drop,
-// with its arguments, so the refusal is exit 2 with the Syntax lines in an unbound checkout too;
-// the combinations a claim and an archive read reach the binding check.
 func TestMoveRefusesClaimOptionsBeforeTheProjectBinding(t *testing.T) {
 	unboundCheckout(t)
 	for _, extra := range [][]string{

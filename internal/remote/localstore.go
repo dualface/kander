@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/fs"
 )
 
@@ -149,16 +150,14 @@ func decodeJSONUseNumber[T any](raw []byte) (T, error) {
 
 func decodeStrictJSONFile[T any](path string, limit int64, invalid error) (T, error) {
 	var zero T
-	f, err := os.Open(path)
+	data, err := command.ReadInput(path, limit)
+	if errors.Is(err, command.ErrInputTooLarge) {
+		return zero, invalid
+	}
 	if err != nil {
 		return zero, err
 	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, limit+1))
-	if err != nil {
-		return zero, err
-	}
-	if int64(len(data)) > limit || !utf8.Valid(data) {
+	if !utf8.Valid(data) {
 		return zero, invalid
 	}
 	d := json.NewDecoder(bytes.NewReader(data))
