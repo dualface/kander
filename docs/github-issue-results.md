@@ -107,11 +107,12 @@ new consent, never a silently refreshed token. An already closed issue needs no 
 
 ## Durability and failure boundaries
 
-The [service](distributed-issue-results.md) stores the result under
-`board/.kander/groups/00000000-service-group/issue-results/<sha256 canonical source key>.json`
-in the server project directory. When no central record exists it reads and validates
-the imported v1 history. Include this durable evidence in backups. Deleting it
-destroys protection against repeating an uncertain write.
+The [service](distributed-issue-results.md) stores the result as
+`issue-results/<sha256 canonical source key>.json` under `00000000-service-group`
+in the `group_documents` table of `project.sqlite` in the server project
+directory. When no central record exists it reads and validates the imported v1
+history. Include `project.sqlite` in backups. Deleting it destroys protection
+against repeating an uncertain write.
 
 Each save rechecks the result revision and work digest under the project lock.
 Concurrent clients sharing the same project must record their intent through
