@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -41,58 +40,19 @@ type checkResult struct {
 }
 
 func runCheck(name string, probeDiscovery bool, out, diagnostics io.Writer) error {
-	if bad, found := invalidGlobalForName(name); found {
-		return fail(diagnostics, fmt.Errorf("%s", config.Text("agent.override_invalid", name, bad.Path, bad.Err.Error())))
-	}
-	def, source, defPath, ok := config.LookupAgentEntry(name)
-	if !ok {
-		return fail(diagnostics, fmt.Errorf("%s", config.Text("agent.unknown", name)))
-	}
-
-	cwd, err := os.Getwd()
+	result, err := evaluateCheck(name, probeDiscovery)
 	if err != nil {
-		cwd = "."
+		return fail(diagnostics, fmt.Errorf("%s", config.Text(err.messageID, err.args...)))
 	}
-
-	steps := make([]checkStep, 0, 4)
-	var firstErr string
-	record := func(step checkStep) {
-		steps = append(steps, step)
-		if step.Status == "fail" && firstErr == "" {
-			firstErr = step.Detail
-		}
-	}
-
-	// Step 1: Schema v2 integrity and {def_dir} boundary verification.
-	record(checkDefinitionStep(def, source, defPath))
-
-	// Step 2: Executable resolution (main, review, allocate/discovery helpers).
-	execStep, agentProg := checkExecutablesStep(def)
-	record(execStep)
-
-	// Step 3: Template expansion preview with fixed sample values.
-	tmplStep, preview := checkTemplatesStep(def, cwd, agentProg)
-	record(tmplStep)
-
-	// Step 4 (optional): Read-only discovery snapshot probe.
-	if probeDiscovery {
-		record(checkDiscoveryProbeStep(def, cwd, agentProg))
-	}
-
-	passed := firstErr == ""
+	passed := result.Passed
 	statusCode := 0
 	if !passed {
 		statusCode = 1
 	}
+	steps, preview := result.Steps, result.Preview
 
 	if command.JSON() {
-		return command.Exit(command.ResultStatus(checkResult{
-			Agent:   name,
-			Passed:  passed,
-			Error:   firstErr,
-			Steps:   steps,
-			Preview: preview,
-		}, statusCode))
+		return command.Exit(command.ResultStatus(result, statusCode))
 	}
 
 	for _, step := range steps {
