@@ -196,7 +196,9 @@ func TestBacklogStartUsesControlledGate(t *testing.T) {
 	testassert.NoErr(t, err)
 	request := startRequest{service: session, StartPreview: launch.StartPreview{TaskID: before.TaskID, State: "backlog", Agent: "claude", Launcher: "herdr"}}
 	_, err = runTaskStart(request)
-	testassert.Err(t, err, "incomplete backlog contract accepted")
+	apiErr := testassert.ErrAs[*api.Error](t, err, "incomplete backlog contract must return api.Error")
+	testassert.Eq(t, apiErr.Code, api.CodeBoardRejected, "unexpected api error: %+v", apiErr)
+	testassert.Eq(t, apiErr.BoardCode, "board.task_does_not_meet_todo_requirements", "unexpected board code: %+v", apiErr)
 	after, e := session.Project.Show(t.Context(), before.TaskID)
 	testassert.Nil(t, e, e)
 	testassert.False(t, after.State != "backlog" || after.Revision != before.Revision || after.Text != before.Text, "failed gate changed card")

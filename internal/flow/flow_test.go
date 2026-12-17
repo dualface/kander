@@ -1,10 +1,13 @@
 package flow
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 func TestBuildChartPerScale(t *testing.T) {
@@ -91,7 +94,6 @@ func TestBuildChartReviewModes(t *testing.T) {
 			cfg := config.DefaultConfig()
 			cfg.ReviewStages = tc.modes
 			got := BuildChart(cfg, "large")
-			// Both stages stay in place so a skipped stage one never shifts stage two.
 			if len(got.Stages) != 2 || got.Stages[0].Name != StagePrimary || got.Stages[1].Name != StageSecurity {
 				t.Fatalf("stages=%+v", got.Stages)
 			}
@@ -156,12 +158,57 @@ func TestBuildChartCombinedReview(t *testing.T) {
 	if len(stages) != 1 || len(stages[0].Nodes) != 1 || stages[0].Nodes[0] != want {
 		t.Fatalf("combined preview = %+v, want %+v", stages, want)
 	}
+	shareDir := t.TempDir()
+	agentsDir := filepath.Join(shareDir, config.AgentDefinitionsDirName)
+	if err := os.MkdirAll(agentsDir, 0o755); err != nil {
+		t.Fatalf("mkdir agents dir: %v", err)
+	}
+	testkit.WriteConfig(t, filepath.Join(agentsDir, "revieweffort.json"), map[string]any{
+		"schema_version": 2,
+		"name":           "revieweffort",
+		"display_name":   "Review Effort",
+		"path":           "revieweffort-bin",
+		"args": map[string]any{
+			"start":  []string{"--model", "{model}"},
+			"resume": []string{"--resume", "{session}"},
+			"review": []string{"--review", "--model", "{model}", "--effort", "{effort}", "{instruction}"},
+		},
+		"session": map[string]any{"mode": "generated"},
+		"review": map[string]any{
+			"cwd":         "root",
+			"output_name": "out.txt",
+			"stdin":       "none",
+			"output":      map[string]any{"source": "stdout", "parse": "raw"},
+		},
+	})
+	prevAgentDirs := config.AgentDefinitionDirs
+	config.AgentDefinitionDirs = func() []config.AgentDefinitionDir {
+		return []config.AgentDefinitionDir{{Source: config.AgentSourceGlobal, Root: shareDir, Path: agentsDir}}
+	}
+	config.ReloadAgentDefinitions()
+	t.Cleanup(func() {
+		config.AgentDefinitionDirs = prevAgentDirs
+		config.ReloadAgentDefinitions()
+	})
+	if config.AgentSupportsEffort("revieweffort") {
+		t.Fatal("revieweffort must not report execution effort support")
+	}
+	reviewOnly := base()
+	delete(reviewOnly.Models.Review, "revieweffort")
+	reviewOnly.Reviewers["large"]["Security"] = "grok"
+	reviewOnly.CombinedReview = map[string]map[string]string{
+		"large": {"agent": "revieweffort", "model": "review-only-model", "effort": "high"},
+	}
+	reviewOnlyStages := BuildChart(reviewOnly, "large").Stages
+	wantReviewOnly := Node{Role: CombinedRole, Mode: "required", Model: "review-only-model", Effort: "high"}
+	if len(reviewOnlyStages) != 1 || len(reviewOnlyStages[0].Nodes) != 1 || reviewOnlyStages[0].Nodes[0] != wantReviewOnly {
+		t.Fatalf("review-only effort combined preview = %+v, want %+v", reviewOnlyStages, wantReviewOnly)
+	}
 	auto := base()
 	auto.ReviewStages["large"]["Security"] = "auto"
 	if node := BuildChart(auto, "large").Stages[0].Nodes[0]; node.Mode != "auto" {
 		t.Fatalf("auto node=%+v", node)
 	}
-	// The small scale keeps its separate stages.
 	if small := BuildChart(base(), "small"); len(small.Stages) != 2 {
 		t.Fatalf("small stages=%+v", small.Stages)
 	}
