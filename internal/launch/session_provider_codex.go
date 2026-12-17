@@ -57,8 +57,12 @@ func (s codexScanner) Candidates(ctx context.Context) ([]string, error) {
 	previous := s.reason
 	ids, err := s.candidates(ctx, nowFn())
 	if err != nil {
-		s.reason = previous
-		if !errors.Is(err, context.DeadlineExceeded) || previous == rolloutIgnored {
+		if !errors.Is(err, context.DeadlineExceeded) {
+			s.reason = previous
+			return nil, err
+		}
+		s.reason = max(previous, s.reason)
+		if s.reason == rolloutIgnored {
 			return nil, err
 		}
 	}

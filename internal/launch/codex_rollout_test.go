@@ -157,3 +157,35 @@ func TestCodexExtendedScanExcludesLaterConversation(t *testing.T) {
 		t.Fatalf("lookup=%v err=%v", ids, err)
 	}
 }
+
+type deadlineAfterRolloutLimit struct {
+	context.Context
+	scan *codexRolloutScan
+}
+
+func (c deadlineAfterRolloutLimit) Err() error {
+	if c.scan.reason == rolloutLimit {
+		return context.DeadlineExceeded
+	}
+	return c.Context.Err()
+}
+
+func TestCodexDeadlineAfterNewLimit(t *testing.T) {
+	root, cwd := codexScanFixture(t)
+	start := time.Now()
+	file := codexRolloutAt(t, "task", "first", "first", "unrelated", start)
+	scan := codexScanner{newCodexRolloutScan(root, codexPromptPrefixes("task"), start, cwd)}
+	if _, err := scan.Candidates(t.Context()); err == nil || err.Error() != config.Text("launch.codex_rollout_prompt_mismatch") {
+		t.Fatalf("initial scan: %v", err)
+	}
+	insertCodexContext(t, file.Path, strings.Repeat("{\"type\":\"world_state\"}\n", codexMaxRecords))
+	codexRolloutAt(t, "task", "second", "second", "", start)
+	ctx := deadlineAfterRolloutLimit{t.Context(), scan.codexRolloutScan}
+	ids, err := scan.Candidates(ctx)
+	if len(ids) != 0 || err == nil || err.Error() != config.Text("launch.codex_rollout_limit", codexMaxBytes>>20, codexMaxRecords) {
+		t.Fatalf("ids=%v err=%v", ids, err)
+	}
+	if ids, err := scan.Candidates(t.Context()); err != nil || len(ids) != 1 || ids[0] != "second" {
+		t.Fatalf("retry=%v err=%v", ids, err)
+	}
+}
