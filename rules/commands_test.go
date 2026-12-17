@@ -85,20 +85,31 @@ func TestEveryContractIsWellFormed(t *testing.T) {
 func TestCommandTableIsSingleSource(t *testing.T) {
 	readme, _ := File("snippets/commands/README.md")
 	table := tableBlock(t, string(readme), "README")
-	for _, name := range []string{"KANDER-AGENTS.md", "KANDER-BASE-RULES.md", "KANDER-LOADING-RULES.md", "KANDER-KANBAN-RULES.md"} {
-		data, err := File(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if regexp.MustCompile("(?m)^```text\n(?:kander .*\n)+```").Match(data) {
-			t.Fatalf("%s repeats the command table of snippets/commands/README.md", name)
-		}
-	}
 	lines := strings.Split(table, "\n")
 	lines = lines[1 : len(lines)-1]
 	inTable := map[string]bool{}
 	for _, line := range lines {
 		inTable[line] = true
+	}
+	for _, name := range Names() {
+		if name == "snippets/commands/README.md" {
+			continue
+		}
+		data, err := File(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		repeated := map[string]bool{}
+		for line := range strings.SplitSeq(string(data), "\n") {
+			if line = strings.Trim(line, " \t`-"); inTable[line] {
+				repeated[strings.Fields(line)[1]] = true
+			}
+		}
+		if len(repeated) > 3 {
+			t.Errorf("%s repeats the command table of snippets/commands/README.md: %d commands", name, len(repeated))
+		}
+	}
+	for _, line := range lines {
 		cmd := strings.Fields(line)[1]
 		data, err := File("snippets/commands/" + cmd + ".md")
 		if err != nil {

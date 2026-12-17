@@ -70,7 +70,7 @@ This is a standing rule: it needs no delegation, and it covers the items that ot
 No orchestrator, supervising session, or recommended option decides these. Except for a decision mode change, a delegation covers one only when its verbatim wording names the action and the target.
 
 - Publishing a release, pushing or moving a tag, or advancing `main` in `main-develop` mode.
-- Force pushes, and deleting remote branches or remote data, outside the sync and cleanup steps the Git and task group rules prescribe for a task's own branches.
+- Force pushes, and deleting remote branches or remote data. No recommended option authorizes one, an option that names a rule step included. This item does not restrict a step that the Git and task group rules already assign to the acting agent for a task's own branches, under the conditions stated there: `--force-with-lease` after a rebase of its own task branch, the orchestrator's pre-plan sync, and the remote branch cleanup after a verified integration.
 - Writes to external services, including comments on or closure of a GitHub issue. One exception: with `issue.result_on_done` set to `auto`, completing the work set authorizes the one result comment of `KANDER-ISSUE-RULES.md` "Completion Handoff". Closing the issue stays with the user.
 - Credentials, logins, payment, or other authorization dialogs.
 - Installation of an environment or tool outside the worktree.

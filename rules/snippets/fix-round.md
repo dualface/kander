@@ -6,7 +6,10 @@ A standalone card has no dispatch and no group branch. For it:
 
 - Skip "Starting a Dispatched Round", every sync with the group branch, and the `move review` that ends a round. The card stays in `working/`.
 - Submit dispositions without `authorization`.
-- After the fixes are committed and every finding has a disposition, run the incremental re-review yourself, or the mechanical-only advance and closure.
+- Once every finding and non-blocking item has a disposition, the next step follows from what changed since the role's last reviewed commit:
+  - No commit (every item is `deferred`, `rejected`, or `waived`): the run and its commit stand. Run `review aggregate` again and close the batch on the unchanged target, with `passed_at` the commit of that run. No reviewer runs again.
+  - Only qualifying mechanical fixes: run the mechanical-only `review advance`, then aggregate and close with the mechanical assessments.
+  - Any other commit: run the incremental re-review, then handle its report the same way.
 
 A self-executed group follows `snippets/self-executed-group.md` "Self-Executed Groups".
 
