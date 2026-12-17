@@ -57,6 +57,10 @@ kander events tail --all-projects --since 2026-12-17T00:00:00Z --limit 5 --timeo
 - Single-project targets (default bound project or one `--project`) derive the project ID locally and call `/api/v1/projects/{id}/events*` to respect per-project embedder authorization. Multiple `--project` values or `--all-projects` call `/api/v1/events*`.
 - On `tail`, omitting both `--cursor` and `--since` anchors to the live head without emitting `event_stream_reset`. Subsequent server cursor resets emit an `event_stream_reset` notice and continue from the new cursor. Transient transport errors reconnect silently with bounded exponential backoff (`250ms` to `5s`). `--task`, `--group`, and `--type` are sent to the server and also defensively filtered client-side.
 
+## Distributed project
+
+`kander events` reads the server's durable Protocol 11 event store directly over `/api/v1/projects/{id}/events*` or `/api/v1/events*` using a static read-only client identity without writing host-private state.
+
 ## Output
 
 - `list`: prints a compact table (`SEQ`, `AT`, `TYPE`, `PROJECT`, `SUBJECT`, `ACTOR`, `SOURCE`) plus a pagination hint when more pages exist, or a localized empty message. With `--json`, prints one `api.EventHistoryPage` object (`epoch`, `pruned_through_seq`, `head_seq`, optional `has_more`, `next_after_seq`, `next_before_seq`, and `events`); a single-event page (such as `--limit 1 --json`) can be piped directly into `kander hook test <name> --event-file -`.
@@ -68,7 +72,3 @@ kander events tail --all-projects --since 2026-12-17T00:00:00Z --limit 5 --timeo
 - Invalid flag values (`--server`, `--project`, `--type`, `--since`, `--until`, `--after-seq`, `--before-seq`, `--order`, `--limit`, `--cursor`, `--timeout`), too many filter values, conflicting combinations (`--project` with `--all-projects`, `--after-seq` with `--before-seq`, `--after-seq` with `--order desc`, `--before-seq` with `--order asc`, `--since` after `--until`, `--cursor` with `--since`), duplicate once-only flags, or unexpected positional arguments exit `2` (`usage`).
 - Omitting both `--project` and `--all-projects` in an unbound checkout exits `1` (`not_configured`).
 - Servers below Protocol 11 exit `1` (`protocol_incompatible`); unreachable servers or authorization errors exit `1` with the corresponding classified code.
-
-## Distributed project
-
-`kander events` reads the server's durable Protocol 11 event store directly over `/api/v1/projects/{id}/events*` or `/api/v1/events*` using a static read-only client identity without writing host-private state.

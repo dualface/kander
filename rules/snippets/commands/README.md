@@ -1,6 +1,6 @@
 # Commands
 
-Before the first use of a command, read its contract file.
+Before the first use of a command, read its contract file up to `## Output`.
 
 `kander help --json [<command>]` prints JSON help.
 Global flags: `--lang`, `--json`.

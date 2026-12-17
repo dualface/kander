@@ -334,8 +334,8 @@ func TestRequestHasItsOwnSection(t *testing.T) {
 	data, _ := File("snippets/commands/notify.md")
 	text := string(data)
 	idx := strings.Index(text, "\n## Request command\n")
-	if idx < 0 || idx < strings.Index(text, "\n## Rejections\n") {
-		t.Fatal("notify.md has no Request command section after the fixed sections")
+	if idx < 0 || idx < strings.Index(text, "\n## Effects\n") || idx > strings.Index(text, "\n## Output\n") {
+		t.Fatal("notify.md has no Request command section between Effects and Output")
 	}
 	request, notify := parsedContracts(t)["request"], parsedContracts(t)["notify"]
 	if request.Summary == notify.Summary || !strings.HasPrefix(request.Summary, "Proposes") && !strings.Contains(request.Summary, "request") {

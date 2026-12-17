@@ -12,6 +12,9 @@ var phaseSnippets = []string{
 	"snippets/coordinator-checkpoints.md", "snippets/review-evidence-gate.md", "snippets/git-sync.md",
 	"snippets/git-integrate.md", "snippets/report-orchestration.md",
 	"snippets/execute-group-member.md", "snippets/orchestrate-start.md", "snippets/orchestrate-review.md",
+	"snippets/review-run.md", "snippets/review-batches.md", "snippets/review-not-applicable.md",
+	"snippets/review-mechanical.md", "snippets/review-recovery.md", "snippets/reviewer-isolation.md",
+	"snippets/request-cards.md", "snippets/verify-kander-server.md",
 	"snippets/orchestrate-integrate.md", "snippets/self-executed-group.md", "snippets/fix-round.md", "snippets/wrap-up.md",
 }
 

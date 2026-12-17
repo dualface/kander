@@ -36,15 +36,6 @@ kander orchestrate --agent claude --launcher tmux --message "Run the cards in or
 
 - Launches the orchestrator session with the cards and notes. Writes no board state; the orchestrator advances cards with `pick` and `start`. The creating session then stops following the plan.
 
-## Output
-
-- On success the agent, launcher, and container address. With `foreground` the command returns only after the orchestrator exits. With `--json`: `agent`, `launcher`, `address` (empty without a container), and `tasks` (the task IDs); a `foreground` or `console` launcher is refused with `interactive_required` and exit status 2 before any container or agent exists; when the service project lookup that precedes the refusal gets no answer, the call ends with that error (`unreachable` or `not_ready`, exit status 1) instead, still before any container or agent exists, and repeating it once the service answers gives the refusal. Launch warnings are notices with the code `launch_warning`.
-
-## Rejections
-
-- A launch failure changes no card. It closes the container it created, removes the task file, and allows the same request again only when session rename moved the instruction to pane delivery, sending was never attempted, the delivery outcome is known, and that container was successfully closed. Every other failure keeps any created container, the task file, and the launch receipt; repeating the same request starts no agent (see Distributed launch receipts).
-- A missing message, both message forms, no task IDs, or an unknown option is a usage error.
-
 ## Additional Syntax
 
 ```text
@@ -56,3 +47,12 @@ kander orchestrate --operation-id <stable-id> [--agent <configured-agent>] [--la
 With a configured server, the client records a private launch intent and fixed execution identity before any terminal effect. A repeat of a completed logical request returns the saved result. An interrupted or uncertain launch retains its task file, local process/window/session facts and private receipt; repeating the request does not launch another agent. Inspect the actual execution before recovery.
 
 The supplemental `--operation-id <stable-id>` option identifies an intentionally new confirmed orchestration. Reuse its value when retrying. Choosing a new value does not settle an older uncertain launch; reconcile that execution first. This option never grants task or coordinator authority by itself.
+
+## Output
+
+- On success the agent, launcher, and container address. With `foreground` the command returns only after the orchestrator exits. With `--json`: `agent`, `launcher`, `address` (empty without a container), and `tasks` (the task IDs); a `foreground` or `console` launcher is refused with `interactive_required` and exit status 2 before any container or agent exists; when the service project lookup that precedes the refusal gets no answer, the call ends with that error (`unreachable` or `not_ready`, exit status 1) instead, still before any container or agent exists, and repeating it once the service answers gives the refusal. Launch warnings are notices with the code `launch_warning`.
+
+## Rejections
+
+- A launch failure changes no card. It closes the container it created, removes the task file, and allows the same request again only when session rename moved the instruction to pane delivery, sending was never attempted, the delivery outcome is known, and that container was successfully closed. Every other failure keeps any created container, the task file, and the launch receipt; repeating the same request starts no agent (see Distributed launch receipts).
+- A missing message, both message forms, no task IDs, or an unknown option is a usage error.

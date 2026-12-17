@@ -1,10 +1,10 @@
 # Kander Rule Loading
 
-This file says where Kander is installed, which rule files exist, and when each one is read. Every session reads it.
+Every session reads this file.
 
 ## Scope
 
-Kander is installed globally, once per user; there is no project install. The rules root is the directory containing `KANDER-AGENTS.md`:
+The rules root is the directory containing `KANDER-AGENTS.md`:
 
 | Logical name    | Path                                       |
 | --------------- | ------------------------------------------ |
@@ -14,10 +14,9 @@ Kander is installed globally, once per user; there is no project install. The ru
 | Share dir       | `~/.local/share/kander`                    |
 | Project overlay | `<main worktree>/.kander-config.json`      |
 
-- Effective configuration = project overlay > scope `config.json` (or `KANDER_CONFIG`) > defaults. The overlay is merged at read time and is never copied into the scope file.
+- Effective configuration = project overlay > scope `config.json` (or `KANDER_CONFIG`) > defaults.
 - The overlay selects agents, models, and the service; trust it like the repository's own code. Its `agents` keys have no effect: `config_dir` and `executor_code_mode` come only from the scope `config.json`, and executable paths and argv templates only from agent definitions (`snippets/commands/agent.md`).
-- The Kander rules apply in a project whose committed project rules files (`AGENTS.md`, and `CLAUDE.md` for Claude when the project has one; without a `CLAUDE.md` Claude reads `AGENTS.md`) reference the rules entry `~/.agents/kander/KANDER-AGENTS.md`. `kander init` writes that reference; Kander writes no files into any agent's global configuration directory (`~/.agents/kander/` is the only global location Kander writes on the agent side).
-- In every rule file, `kander` means the global `kander` on PATH.
+- The Kander rules apply in a project whose committed project rules files (`AGENTS.md`, and `CLAUDE.md` for Claude when the project has one; without a `CLAUDE.md` Claude reads `AGENTS.md`) reference the rules entry `~/.agents/kander/KANDER-AGENTS.md`. `kander init` writes that reference.
 
 ## Language Details
 
@@ -40,8 +39,8 @@ Every rule file applies to every project. Read each one when its trigger arrives
 | `KANDER-REVIEW-RULES.md`        | To decide review triggers and execution                                       |
 | `KANDER-REPORTING-RULES.md`     | When reporting at the end of a task                                           |
 | `KANDER-KANBAN-RULES.md`        | Whenever kanban commands are used                                             |
-| `KANDER-ISSUE-RULES.md`         | Whenever a GitHub issue is imported, investigated, or taken over, including a session started by `kander issue triage` or the issues overlay |
-| `leader/leader.md`              | When the user assigns project-wide leadership responsibility, or when continuing an existing leader role as feedback arrives or a patrol runs |
+| `KANDER-ISSUE-RULES.md`         | Whenever a GitHub issue is imported, investigated, or taken over |
+| `leader/leader.md`              | When the user assigns project-wide leadership, or you continue a leader role |
 
 ## Phase Snippets
 
@@ -55,13 +54,21 @@ Phase rules live in `snippets/`; prompts and rule references name what to read. 
 | `snippets/orchestrate-sessions.md` | Orchestrating; a blocked executing agent |
 | `snippets/failure-recovery.md` | Terminating a card; a stopped or lost executing agent |
 | `snippets/coordinator-checkpoints.md` | Task group checkpoints |
-| `snippets/review-evidence-gate.md` | Before `move done`; review plans, batches, closures |
+| `snippets/review-not-applicable.md` | No review role applies to a card or group |
+| `snippets/review-run.md` | Before `kander review` runs a reviewer |
+| `snippets/review-batches.md` | A review role runs: plan, assign, dispose, close |
+| `snippets/review-evidence-gate.md` | A review role runs: the gate of `move done` |
+| `snippets/review-mechanical.md` | A mechanical must-fix finding |
+| `snippets/review-recovery.md` | An evidence command refuses, or `next_actions` is not empty |
+| `snippets/reviewer-isolation.md` | Defining a custom reviewer |
+| `snippets/request-cards.md` | A card with a `REQUEST` line |
+| `snippets/verify-kander-server.md` | A verification starts a Kander server or worker |
 | `snippets/git-sync.md` | Around work items, before review and delivery (Git rules) |
 | `snippets/git-integrate.md` | Integrating a branch into its target (Git rules) |
 | `snippets/report-orchestration.md` | The orchestration summary (reporting rules) |
 | `snippets/execute-group-member.md` | Executing a task group member (start, resume, takeover, sync) |
 | `snippets/orchestrate-start.md` | Orchestrating a task group: start entry to receiving deliveries |
-| `snippets/orchestrate-review.md` | Review batches, dispatch-back, batch closure |
+| `snippets/orchestrate-review.md` | Reviewing a task group: batches, dispatch-back |
 | `snippets/orchestrate-integrate.md` | Group merge-back, wrap-up, cleanup failures |
 | `snippets/self-executed-group.md` | One session orchestrates and executes the members |
 | `snippets/fix-round.md` | A `notify --kind fix` dispatch arrives, or the review of a card you execute reports findings |

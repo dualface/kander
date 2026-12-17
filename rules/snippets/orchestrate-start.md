@@ -80,7 +80,7 @@ This snippet extends `snippets/orchestrate-sessions.md`, which holds the rules e
 - First confirm that the card's latest delivery commit is in the actual local or remote group branch. Also confirm that the group worktree is synced to that head. Only then does the orchestrator add the card to the pending review set or release its direct successors. If publication, local sync, or verification fails, keep `review/` and the working state and release nothing. If the group branch shows unexpected changes or divergence, report and never overwrite the remote or rewrite reviewed history.
 - Receive deliveries serially, by fast-forward or verified merge. Use the resulting group HEAD as the review target.
 - When review applies, receive and review alternate:
-  - Until the first batch opens, receive deliveries freely in dependency order. The plan may be created once the members that are ready for review have started, and a group member that starts later joins it with `add_members` before the seal (`snippets/orchestrate-review.md` "extend-plan").
+  - Until the first batch opens, receive deliveries freely in dependency order. The plan may be created once the members that are ready for review have started, and a group member that starts later joins it with `add_members` before the seal (`snippets/review-batches.md` "extend-plan").
   - `snippets/orchestrate-review.md` "Review Batches and Dispatch-Back" says when a batch opens and what it covers.
   - While a batch is open, receive nothing but its fixes, after the reviewer exits, and then re-review them. Other `review/` cards queue until the batch closes, because closing needs the worktree clean at the batch's final target.
 - Without review, receive directly in dependency order.

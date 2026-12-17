@@ -47,6 +47,10 @@ kander check overlap --source origin/develop --json
 - No arguments and `--all` probe all `working/` cards; targeted checks probe only the specified `working/` cards, never `review/`. Before the summary line, a liveness section is printed, with a reason for each card. `alive`: agent and available session identity match, or a foreground or console process identity matches completely; presence only, not readiness or progress. `alive-orphaned`: the agent of a `foreground` card runs, but the Kander process that started it is gone. `stopped`: pane gone or mismatched and a valid reverse lookup found nothing, or the recorded process exited, its ID was reused, or the system restarted. `drifted`: uniquely reverse looked up to a new pane, attached as the new address. `identity-mismatch`: a process holds the recorded ID and start time but runs another executable, or the card moved to another execution; never treat it as alive. `unprobeable`: the platform has no process identity, or it refused the probe. `unknown`: invalid session/window, a foreground or console card without a process identity, probe failure, lookup error, timeout, or multiple matches; it does not prove the session stopped. `unprobeable` and `unknown` never read as alive. Next steps: for `alive-orphaned`, adoption or a takeover; for `stopped`, a takeover; for `identity-mismatch`, `unprobeable`, and `unknown`, verify by hand. Probe errors count as `unknown` (a refused probe as `unprobeable`), write no card, and do not affect the exit code. Probes share a bounded per-card and batch budget; unfinished cards keep an `unknown` reason.
 - `kander check delivery` and `kander check overlap` are board-free, read-only Git analyzers. They do not locate a kanban directory, do not fetch or write refs, and invoke Git through a process argv with no shell. `delivery` defaults `--commit` to `HEAD`, requires `--base`, rejects a non-ancestor base, and reports `git diff --check` plus physical line-count candidates. `overlap` defaults `--head` to `HEAD`, requires `--source`, and reports the path intersection of both sides of the merge base, including rename and copy old and new paths. Never substitute `comm`, `git diff --name-only` pipelines, or other shell pipelines for these commands.
 
+## Distributed project
+
+In a distributed project, the ordinary check runs structural and review-evidence validation on the server, then displays generation-bound worker observations. It does not scan a local board or probe another host's terminal address. Delivery and overlap remain local, board-free Git checks.
+
 ## Output
 
 - `check`: diagnostics per card, the liveness section, and a summary line. With `--json`: `exit_code` (integer, the exit status), `output` (string, the structural report), and `liveness` (array, one entry per `working` card: `task_id`, `agent`, `status`, `channel`, `container`, `detail`, `new_window`, `observed_at`, `runtime_state`, `observation_valid`). Diagnostics are `notices` with the code `check_diagnostic`. The exit status is the exit status of the analysis, not a failure.
@@ -56,7 +60,3 @@ kander check overlap --source origin/develop --json
 ## Rejections
 
 - An unknown option, a duplicate flag, a missing `--base` or `--source`, or an unexpected argument is a usage error (exit 2 for `delivery` and `overlap`).
-
-## Distributed project
-
-In a distributed project, the ordinary check runs structural and review-evidence validation on the server, then displays generation-bound worker observations. It does not scan a local board or probe another host's terminal address. Delivery and overlap remain local, board-free Git checks.

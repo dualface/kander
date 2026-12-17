@@ -334,7 +334,7 @@ const (
 
 func CommandReadSentence(rulesRoot string) string {
 	return "Before running any `kander` command in this session, read `" + rulesRoot + "/" + commandContractsDir +
-		"/README.md` once. Before the first use of a command, read its contract file."
+		"/README.md` once. Before the first use of a command, read its contract file up to `## Output`; read that section when you use the output, and `## Rejections` when the command refuses or fails."
 }
 
 func ContractRoot() (shown, dir string) {

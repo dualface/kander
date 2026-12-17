@@ -76,6 +76,14 @@ A subscription is a `kander subscribe` process plus a file, run as the wait loop
 - `policy-change` says the project policy changed on the server. It carries the common fields above and `policy_revision`, the new policy revision; its task values are the facts of the same refresh. The subscription writes it after it read the policy again, which already updated the local policy cache, when the server announced a newer policy version or after a cursor reset that changed it; when that read fails, it still writes the line with the revision the server announced and puts a remark on standard error. Handle it by running `kander config --json` again and continuing with its review stages: a new review batch follows the new stages. The branch snapshot of a card or group already claimed does not change (`snippets/commands/show.md`); the new `git.branch_mode` reaches only cards and groups claimed afterwards. A card that is executing reads the new values at its own next `kander config --json`; never interrupt it with `notify` for a policy change.
 - Output is bounded; overflow, oversized lines, broken pipes, or write timeouts terminate the subscription with an explicit error. Consumers discard partial terminal lines and reconcile a new snapshot after reconnecting. Ctrl+C, termination signals, and caller cancellation stop all owned work. A `--follow` subscription does not exit when all cards are done; a default subscription exits after its first wake-up event, and no option exits because all cards are done.
 
+## Distributed project
+
+In a distributed project, membership, revisions, dispatches and blocked members come from the service snapshot. The client resumes the service event cursor and performs no local board scan. Worker observations describe agent presence; an expired lease alone does not prove the agent stopped. A cursor reset emits `snapshot-reset` after a complete refresh, and generation or status changes emit `claim-change`. A state change of a start order of a monitored card (`kander start --host`) emits `start-order-change`: `start_orders` lists each change with `order_id`, `task_id`, and `state`, and `updated` names the cards; read the order with `kander order show` before acting on it. A start order change while no subscription ran writes no event. These schema-1 events include the service cursor and public claims.
+
+Distributed subscriptions also emit `coordinator-change` with the selected groups' checkpoint revisions, authority epochs and public lease generations. Coordinator renewal timestamps alone do not emit a change.
+
+`snapshot-reset`, `coordinator-change`, `claim-change`, `policy-change`, and `start-order-change` are wake-up events: each asks the consumer to compare the new facts or read the policy again, so a default subscription exits after the refresh that wrote one.
+
 ## Output
 
 - One JSON object per line on standard output, as described above. Standard error carries diagnostics only. With `--json` the lines are the same and every diagnostic on standard error is one JSON line: `{"notice":{"code":...,"message":...}}` for a remark, `{"error":{"code":...,"message":...}}` for a failure. A failure before the first line leaves standard output empty and writes one error object. A failure after output started keeps the lines already written and ends standard error with one error object; the exit status is the same as without `--json`.
@@ -84,11 +92,3 @@ A subscription is a `kander subscribe` process plus a file, run as the wait loop
 
 - A nonexistent or empty target, a duplicate member, overlapping expansions, or an ownership mismatch fails before subscribing.
 - A missing group or member list without `--watch`, a missing `--watch` value, or an unknown option is a usage error.
-
-## Distributed project
-
-In a distributed project, membership, revisions, dispatches and blocked members come from the service snapshot. The client resumes the service event cursor and performs no local board scan. Worker observations describe agent presence; an expired lease alone does not prove the agent stopped. A cursor reset emits `snapshot-reset` after a complete refresh, and generation or status changes emit `claim-change`. A state change of a start order of a monitored card (`kander start --host`) emits `start-order-change`: `start_orders` lists each change with `order_id`, `task_id`, and `state`, and `updated` names the cards; read the order with `kander order show` before acting on it. A start order change while no subscription ran writes no event. These schema-1 events include the service cursor and public claims.
-
-Distributed subscriptions also emit `coordinator-change` with the selected groups' checkpoint revisions, authority epochs and public lease generations. Coordinator renewal timestamps alone do not emit a change.
-
-`snapshot-reset`, `coordinator-change`, `claim-change`, `policy-change`, and `start-order-change` are wake-up events: each asks the consumer to compare the new facts or read the policy again, so a default subscription exits after the refresh that wrote one.

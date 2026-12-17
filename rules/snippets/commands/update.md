@@ -30,7 +30,7 @@ kander update 20261118-example-task --document spec.md --file /tmp/spec.md --exp
 
 - Obtain the revision from `kander show --json <task-id>` first; prepare the replacement in a separate file.
 - After `todo/`, the frozen fields (`GOAL`, `USER_DECISIONS`, `EXPECTED_OUTCOME`, `ACCEPTANCE_CRITERIA`, `OUT_OF_SCOPE`, `SIZE`, `DIFFICULTY`, `RISK`, `SCALE`, task group relations, `INTEGRATION_TARGET`) change only with `--contract-decision-file`. For `DIFFICULTY`, `RISK`, and `SCALE`, a contract decision may only raise a field; lowering is refused (`snippets/card-assessment.md`). One exception: in `working/` or `review/`, an update whose only frozen difference toggles line-start markers of top-level acceptance items between `- [ ] ` and `- [x] ` needs no decision file and records no `CONTRACT_DECISIONS` entry.
-- A contract change on a card that has a review plan needs a new batch in the same, still unsealed plan (`KANDER-REVIEW-RULES.md` "Carrying Conclusions Forward"). A sealed plan takes no new batch: before deciding such a change, check `sealed` in `reviews/plan.json` (`kander show <task-id> --document reviews/plan.json`), and when it is sealed, leave this card's contract unchanged and carry the new requirement in a new card with its own plan.
+- A contract change on a card that has a review plan needs a new batch in the same, still unsealed plan (`snippets/review-run.md` "Carrying Conclusions Forward"). A sealed plan takes no new batch: before deciding such a change, check `sealed` in `reviews/plan.json` (`kander show <task-id> --document reviews/plan.json`), and when it is sealed, leave this card's contract unchanged and carry the new requirement in a new card with its own plan.
 
 ## Effects
 
