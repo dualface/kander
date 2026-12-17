@@ -153,6 +153,33 @@ func TestReviewEvidenceCatalogKeys(t *testing.T) {
 	}
 }
 
+func TestBoardDocumentGateMessagesOmitSizeLabels(t *testing.T) {
+	checks := []struct {
+		key  string
+		want string
+	}{
+		{key: "board.cannot_read_large_task_report_md", want: "report.md"},
+		{key: "board.complete_report_md_before_moving_a_large_task_to", want: "report.md"},
+		{key: "board.complete_the_summary_before_moving_a_small_task_to", want: "SUMMARY"},
+		{key: "board.large_task_report_md_is_not_valid_utf_8", want: "report.md"},
+	}
+	forbidden := []string{"large", "Large", "small", "Small", "大任务", "小任务", "大規模", "小規模"}
+	for _, lang := range []string{"en", "zh-CN", "ja"} {
+		messages := readCatalog(t, lang)
+		for _, tc := range checks {
+			msg := messages[tc.key]
+			if !strings.Contains(msg, tc.want) {
+				t.Errorf("%s/%s = %q, want substring %q", lang, tc.key, msg, tc.want)
+			}
+			for _, bad := range forbidden {
+				if strings.Contains(msg, bad) {
+					t.Errorf("%s/%s = %q, must not contain size label %q", lang, tc.key, msg, bad)
+				}
+			}
+		}
+	}
+}
+
 func TestLaunchPromptsDoNotInlineDeliveryPolicy(t *testing.T) {
 	message, err := os.ReadFile(filepath.Join("..", "..", "rules", "templates", "prompt", "start.md"))
 	if err != nil {

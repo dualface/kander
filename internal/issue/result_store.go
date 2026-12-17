@@ -116,7 +116,7 @@ func resultEvidence(snapshot board.Snapshot, key string, repository Repository, 
 		return ResultCard{}, err
 	}
 	if !assessmentAccepts(assessment.Report{Large: board.UsesReport(snapshot.Entry.Kind, snapshot.Text), Found: hasReport, Nonblank: strings.TrimSpace(string(report)) != ""}) {
-		return ResultCard{}, resultError("card " + taskID + " is missing report.md")
+		return ResultCard{}, resultError("card " + taskID + " requires a non-empty report.md")
 	}
 	summary, _ := board.SectionBody(snapshot.Text, "SUMMARY")
 	acceptance, _ := board.SectionBody(snapshot.Text, "ACCEPTANCE_CRITERIA")
