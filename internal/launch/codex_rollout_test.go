@@ -131,8 +131,10 @@ func TestCodexByteBudget(t *testing.T) {
 	file := codexRolloutAt(t, "task", "large", "large", "", start)
 	insertCodexContext(t, file.Path, `{"type":"world_state","payload":{"context":"`+strings.Repeat("x", codexMaxBytes)+`"}}`+"\n")
 	scan := codexScanner{newCodexRolloutScan(root, codexPromptPrefixes("task"), start, cwd)}
-	for range 2 {
-		ids, err := scan.Candidates(t.Context())
+	expired, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	for _, ctx := range []context.Context{t.Context(), t.Context(), expired} {
+		ids, err := scan.Candidates(ctx)
 		if len(ids) != 0 || err == nil || err.Error() != config.Text("launch.codex_rollout_limit", codexMaxBytes>>20, codexMaxRecords) {
 			t.Fatalf("ids=%v err=%v", ids, err)
 		}

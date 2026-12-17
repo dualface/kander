@@ -54,9 +54,16 @@ func (codexSessionProvider) Scan(l sessionLaunch, _ map[string]struct{}) (sessio
 type codexScanner struct{ *codexRolloutScan }
 
 func (s codexScanner) Candidates(ctx context.Context) ([]string, error) {
+	previous := s.reason
 	ids, err := s.candidates(ctx, nowFn())
-	if err != nil || len(ids) > 0 {
-		return ids, err
+	if err != nil {
+		s.reason = previous
+		if !errors.Is(err, context.DeadlineExceeded) || previous == rolloutIgnored {
+			return nil, err
+		}
+	}
+	if len(ids) > 0 {
+		return ids, nil
 	}
 	switch s.reason {
 	case rolloutLimit:
