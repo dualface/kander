@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.6.5 — 2026-12-17
+
+- Fixed a problem where Codex started successfully but Kander could not identify the session because a large startup context pushed the task prompt past the first 1 MiB or 64 records. Kander now scans up to 8 MiB or 512 records per rollout file, whichever comes first. Session lookup, adoption and repair use the same limits.
+- When Kander cannot identify a new Codex session, it now reports whether the scan reached its limit, the working directory differed, the task prompt did not match, or no new session appeared. If the final scan times out, Kander preserves the most specific reason it found.
+
 ## v1.6.4 — 2026-12-14
 
 - Fixed conflicting instructions that could leave a single card unable to finish when all review roles were explicitly marked N/A. Create that plan sealed. When a reviewer runs, keep the plan open until the last batch closes.
