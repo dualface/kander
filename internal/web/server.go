@@ -65,11 +65,11 @@ func (s *server) release(key string) {
 func (s *server) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/meta", s.handleMeta)
-	mux.HandleFunc("GET /api/projects/{project}/board", s.project(s.handleBoard))
-	mux.HandleFunc("GET /api/projects/{project}/tasks/{id}", s.project(s.handleTask))
-	mux.HandleFunc("GET /api/projects/{project}/tasks/{id}/documents/{path...}", s.project(s.handleDocument))
-	mux.HandleFunc("GET /api/projects/{project}/events", s.project(s.handleEvents))
-	mux.HandleFunc("GET /api/projects/{project}/events/history", s.project(s.handleHistory))
+	mux.HandleFunc("GET /api/projects/{project}/board", s.readProject(s.handleBoard))
+	mux.HandleFunc("GET /api/projects/{project}/tasks/{id}", s.readProject(s.handleTask))
+	mux.HandleFunc("GET /api/projects/{project}/tasks/{id}/documents/{path...}", s.readProject(s.handleDocument))
+	mux.HandleFunc("GET /api/projects/{project}/events", s.readProject(s.handleEvents))
+	mux.HandleFunc("GET /api/projects/{project}/events/history", s.readProject(s.handleHistory))
 	mux.HandleFunc("GET /api/projects/{project}/tasks/{id}/start-preview", s.project(s.handleStartPreview))
 	mux.HandleFunc("POST /api/projects/{project}/tasks/{id}/start", s.project(s.handleStart))
 	mux.HandleFunc("POST /api/projects/{project}/tasks/{id}/move", s.project(s.handleMove))
@@ -116,6 +116,7 @@ type ProjectMeta struct {
 
 type MetaResponse struct {
 	ActiveProject      ProjectMeta       `json:"active_project"`
+	Projects           []ProjectOption   `json:"projects"`
 	ServerURL          string            `json:"server_url"`
 	Language           string            `json:"language"`
 	SupportedLanguages []string          `json:"supported_languages"`
@@ -134,19 +135,19 @@ func (s *server) handleMeta(w http.ResponseWriter, r *http.Request) {
 	}
 	info := s.backend.Project()
 	writeJSON(w, http.StatusOK, MetaResponse{
-		ActiveProject: ProjectMeta{Name: info.Name, ID: info.ID, Root: info.Root}, ServerURL: info.ServerURL, Language: lang,
+		ActiveProject: ProjectMeta{Name: info.Name, ID: info.ID, Root: info.Root}, Projects: s.listProjects(r.Context()), ServerURL: info.ServerURL, Language: lang,
 		SupportedLanguages: supportedLanguages, CSRFToken: s.csrfToken, ThemeDefault: "auto", I18n: messages,
-		Capabilities: map[string]bool{"events": true, "start": true, "move": true, "focus": true, "chat": true, "history": true},
+		Capabilities: map[string]bool{"events": true, "start": true, "move": true, "focus": true, "chat": true, "history": true, "issues": true, "multiproject": true},
 	})
 }
 
-func (s *server) handleBoard(w http.ResponseWriter, r *http.Request) {
+func (s *server) handleBoard(w http.ResponseWriter, r *http.Request, reader ReadOnlyProject, isLocal bool) {
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
 	if utf8.RuneCountInString(query) > 200 {
 		writeJSONError(w, http.StatusBadRequest, "invalid_request", "search text too long")
 		return
 	}
-	response, err := s.buildBoard(r.Context(), parseBool(r.URL.Query().Get("include_archived")), query)
+	response, err := s.buildBoard(r.Context(), reader, isLocal, parseBool(r.URL.Query().Get("include_archived")), query)
 	if err != nil {
 		writeError(w, err)
 		return

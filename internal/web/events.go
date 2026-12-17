@@ -35,10 +35,10 @@ func writeSSE(w http.ResponseWriter, flusher http.Flusher, event string, value a
 	return nil
 }
 
-func (s *server) pollEvents(ctx context.Context, cursor string, types []string, out chan<- streamItem) {
+func (s *server) pollEvents(ctx context.Context, reader ReadOnlyProject, cursor string, types []string, out chan<- streamItem) {
 	defer close(out)
 	for ctx.Err() == nil {
-		page, err := s.backend.EventStream(ctx, api.EventStreamOptions{Cursor: cursor, Wait: eventWait, Limit: eventPageLimit, Types: types})
+		page, err := reader.EventStream(ctx, api.EventStreamOptions{Cursor: cursor, Wait: eventWait, Limit: eventPageLimit, Types: types})
 		if ctx.Err() != nil {
 			return
 		}
@@ -69,7 +69,7 @@ func (s *server) pollEvents(ctx context.Context, cursor string, types []string, 
 	}
 }
 
-func (s *server) handleEvents(w http.ResponseWriter, r *http.Request) {
+func (s *server) handleEvents(w http.ResponseWriter, r *http.Request, reader ReadOnlyProject, _ bool) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeJSONError(w, http.StatusInternalServerError, "internal", "streaming unsupported")
@@ -104,7 +104,7 @@ func (s *server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	flusher.Flush()
 	items := make(chan streamItem)
-	go s.pollEvents(ctx, cursor, types, items)
+	go s.pollEvents(ctx, reader, cursor, types, items)
 	ticker := time.NewTicker(heartbeat)
 	defer ticker.Stop()
 	for {
@@ -140,7 +140,7 @@ func (s *server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *server) handleHistory(w http.ResponseWriter, r *http.Request) {
+func (s *server) handleHistory(w http.ResponseWriter, r *http.Request, reader ReadOnlyProject, _ bool) {
 	query := r.URL.Query()
 	options := api.EventHistoryOptions{Order: "desc", Limit: defaultHistoryLimit}
 	if raw := query.Get("task"); raw != "" {
@@ -169,7 +169,7 @@ func (s *server) handleHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), readTimeout)
 	defer cancel()
-	page, err := s.backend.EventHistory(ctx, options)
+	page, err := reader.EventHistory(ctx, options)
 	if err != nil {
 		writeError(w, err)
 		return

@@ -12,8 +12,16 @@ var routeRegistrars []routeRegistrar
 func registerRoutes(register routeRegistrar) { routeRegistrars = append(routeRegistrars, register) }
 
 func (s *server) requireActiveProject(ctx context.Context, name string) error {
-	if name == s.backend.Project().Name {
+	if matchesActiveProject(s.backend.Project(), name) {
 		return nil
+	}
+	if pb, ok := s.backend.(projectsBackend); ok {
+		resolveCtx, cancel := context.WithTimeout(ctx, readTimeout)
+		_, found, err := pb.OpenReadOnlyProject(resolveCtx, name)
+		cancel()
+		if err == nil && found {
+			return newStatusError(http.StatusForbidden, "readonly_project", "only the active project of this directory is available")
+		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, readTimeout)
 	defer cancel()

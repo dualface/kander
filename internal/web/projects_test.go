@@ -1,0 +1,362 @@
+package web
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/client"
+	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/menu"
+	"github.com/dualface/kander/v2/internal/remote"
+)
+
+type fakeReadOnlyProject struct {
+	info      ProjectInfo
+	list      api.TaskList
+	tasks     map[string]api.Task
+	documents map[string]api.Document
+	decisions api.DecisionList
+	pages     chan api.EventPage
+	history   api.EventHistoryPage
+}
+
+func (p *fakeReadOnlyProject) Info() ProjectInfo { return p.info }
+func (p *fakeReadOnlyProject) List(context.Context, string) (api.TaskList, error) {
+	return p.list, nil
+}
+func (p *fakeReadOnlyProject) Task(_ context.Context, id string) (api.Task, error) {
+	task, ok := p.tasks[id]
+	if !ok {
+		return api.Task{}, &api.Error{Code: api.CodeNotFound, Message: "missing " + id}
+	}
+	return task, nil
+}
+func (p *fakeReadOnlyProject) Decisions(context.Context, string) (api.DecisionList, error) {
+	return p.decisions, nil
+}
+func (p *fakeReadOnlyProject) Document(_ context.Context, id, path string) (api.Document, error) {
+	doc, ok := p.documents[id+"/"+path]
+	if !ok {
+		return api.Document{}, &api.Error{Code: api.CodeNotFound, Message: "missing " + path}
+	}
+	return doc, nil
+}
+func (p *fakeReadOnlyProject) EventStream(ctx context.Context, _ api.EventStreamOptions) (api.EventPage, error) {
+	select {
+	case page := <-p.pages:
+		return page, nil
+	case <-ctx.Done():
+		return api.EventPage{}, ctx.Err()
+	}
+}
+func (p *fakeReadOnlyProject) EventHistory(context.Context, api.EventHistoryOptions) (api.EventHistoryPage, error) {
+	return p.history, nil
+}
+
+type fakeMultiProjectBackend struct {
+	*fakeBackend
+	projects []ProjectOption
+	readonly map[string]*fakeReadOnlyProject
+}
+
+func (b *fakeMultiProjectBackend) ListProjects(context.Context) []ProjectOption {
+	return b.projects
+}
+
+func (b *fakeMultiProjectBackend) OpenReadOnlyProject(_ context.Context, ref string) (ReadOnlyProject, bool, error) {
+	for _, ro := range b.readonly {
+		if ro.info.ID == ref || ro.info.Name == ref {
+			return ro, true, nil
+		}
+	}
+	return nil, false, nil
+}
+
+func (b *fakeMultiProjectBackend) OpenOptionsSession() (*menu.Session, error) {
+	return nil, newStatusError(http.StatusInternalServerError, "unexpected", "options session must not open for readonly project")
+}
+func (b *fakeMultiProjectBackend) OptionsPolicy(context.Context) (config.PolicySnapshot, error) {
+	return config.PolicySnapshot{}, nil
+}
+func (b *fakeMultiProjectBackend) WriteOptionsPolicy(context.Context, uint64, json.RawMessage) (config.PolicySnapshot, error) {
+	return config.PolicySnapshot{}, nil
+}
+
+func TestSessionBackendProjectsDiscoveryViaHostRecord(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects" {
+			switch r.URL.Query().Get("name") {
+			case "demo":
+				writeJSON(w, http.StatusOK, api.Project{ID: "p-demo", Name: "demo"})
+			case "alpha":
+				writeJSON(w, http.StatusOK, api.Project{ID: "p-alpha", Name: "alpha"})
+			case "beta":
+				writeJSON(w, http.StatusOK, api.Project{ID: "p-beta", Name: "beta"})
+			default:
+				writeJSON(w, http.StatusNotFound, api.Error{Code: api.CodeNotFound, Message: "missing"})
+			}
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/p-alpha/tasks" {
+			writeJSON(w, http.StatusOK, api.TaskList{Cursor: "c-alpha", Tasks: []api.TaskSummary{{TaskID: "20261217-alpha-task", Title: "Alpha card", State: "todo"}}})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer server.Close()
+
+	home := t.TempDir()
+	now := time.Now().UTC()
+	for _, entry := range []struct {
+		url, name, root string
+	}{
+		{server.URL, "demo", "/repo/demo"},
+		{strings.ToUpper(server.URL) + "/", "alpha", "/repo/alpha"},
+		{server.URL, "beta", "/repo/beta"},
+		{server.URL, "deleted-proj", "/repo/deleted"},
+		{"http://127.0.0.1:9999", "other-server", "/repo/other"},
+	} {
+		if _, err := remote.RegisterProject(home, entry.url, entry.name, entry.root, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cli, err := client.New(server.URL, testClientID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess := &remote.Session{
+		ServerURL: server.URL,
+		Client:    cli,
+		Project:   cli.Project("p-demo"),
+		Info:      api.Project{ID: "p-demo", Name: "demo"},
+		Home:      home,
+	}
+	sb := NewSessionBackend(sess, "/repo/demo").(*sessionBackend)
+
+	projects := sb.ListProjects(t.Context())
+	if len(projects) != 3 {
+		t.Fatalf("projects = %+v", projects)
+	}
+	if projects[0] != (ProjectOption{ID: "p-demo", Name: "demo", IsLocalCWD: true}) {
+		t.Fatalf("first project must be active cwd: %+v", projects[0])
+	}
+	if projects[1].Name != "alpha" || projects[1].ID != "p-alpha" || projects[1].IsLocalCWD {
+		t.Fatalf("second project = %+v", projects[1])
+	}
+	if projects[2].Name != "beta" || projects[2].ID != "p-beta" || projects[2].IsLocalCWD {
+		t.Fatalf("third project = %+v", projects[2])
+	}
+
+	ro, found, err := sb.OpenReadOnlyProject(t.Context(), "p-alpha")
+	if err != nil || !found || ro.Info().Name != "alpha" {
+		t.Fatalf("open by id = %v %v %v", ro, found, err)
+	}
+	list, err := ro.List(t.Context(), "")
+	if err != nil || len(list.Tasks) != 1 || list.Tasks[0].TaskID != "20261217-alpha-task" {
+		t.Fatalf("readonly list = %+v %v", list, err)
+	}
+	if _, found, err := sb.OpenReadOnlyProject(t.Context(), "other-server"); err != nil || found {
+		t.Fatalf("other-server must not open: found=%v err=%v", found, err)
+	}
+}
+
+func TestReadOnlyProjectReadsAndNeverObservesLocalAgents(t *testing.T) {
+	now := time.Now().UTC()
+	ro := &fakeReadOnlyProject{
+		info: ProjectInfo{ID: "p-alpha", Name: "alpha", ServerURL: "http://127.0.0.1:7979"},
+		list: api.TaskList{
+			ObservedAt: now,
+			Cursor:     "ro-cur-1",
+			Tasks: []api.TaskSummary{
+				{
+					TaskID: "20261217-ro-task", Title: "RO working", State: "working", Revision: 4,
+					Owner: "codex", Window: "herdr-core:t8", Session: "codex s1",
+					Claim: &api.ClaimView{
+						ClientID: testClientID, Owner: "codex", Status: api.ClaimActive,
+						Observation: &api.AgentObservation{Status: "alive", RuntimeState: "working", Reason: "remote obs", ObservedAt: now},
+					},
+				},
+			},
+		},
+		tasks: map[string]api.Task{
+			"20261217-ro-task": {
+				TaskID: "20261217-ro-task", State: "backlog", Revision: 4, ObservedAt: now,
+				Text:  "# RO Card\n\n- TYPE: Feature\n- SIZE: small\n- WINDOW: herdr-core:t8\n\n## GOAL\n\nRead only.",
+				Claim: &api.ClaimView{ClientID: testClientID, Owner: "codex", Status: api.ClaimActive},
+			},
+		},
+		documents: map[string]api.Document{
+			"20261217-ro-task/plan.md": {Path: "plan.md", Text: "# RO Plan", SHA256: "deadbeef", ExpectedRevision: 4},
+		},
+		decisions: api.DecisionList{Decisions: []api.DecisionRecord{{ID: "d-ro", Kind: api.DecisionLeader}}},
+		pages:     make(chan api.EventPage, 4),
+		history:   api.EventHistoryPage{HeadSeq: 12, Events: []api.Event{{Seq: 12, Type: "task.moved", TaskID: "20261217-ro-task"}}},
+	}
+
+	h := newHarnessWrapped(t, func(fb *fakeBackend) Backend {
+		fb.local["20261217-ro-task"] = true
+		return &fakeMultiProjectBackend{
+			fakeBackend: fb,
+			projects: []ProjectOption{
+				{ID: fb.project.ID, Name: fb.project.Name, IsLocalCWD: true},
+				{ID: ro.info.ID, Name: ro.info.Name, IsLocalCWD: false},
+			},
+			readonly: map[string]*fakeReadOnlyProject{ro.info.ID: ro},
+		}
+	})
+	h.login()
+
+	var meta MetaResponse
+	getJSON(t, h, "/api/meta", &meta)
+	if len(meta.Projects) != 2 || !meta.Projects[0].IsLocalCWD || meta.Projects[1].ID != "p-alpha" || meta.Projects[1].IsLocalCWD {
+		t.Fatalf("meta projects = %+v", meta.Projects)
+	}
+
+	for _, ref := range []string{"alpha", "p-alpha"} {
+		var board BoardResponse
+		resp := getJSON(t, h, "/api/projects/"+ref+"/board", &board)
+		if resp.StatusCode != http.StatusOK || board.Project != "alpha" || len(board.Tasks) != 1 {
+			t.Fatalf("ro board (%s) = %d %+v", ref, resp.StatusCode, board)
+		}
+		card := board.Tasks[0]
+		if card.Local || card.AgentStatus == nil || card.AgentStatus.Class != "working" || card.AgentStatus.Reason != "remote obs" {
+			t.Fatalf("ro card = %+v status=%+v", card, card.AgentStatus)
+		}
+	}
+	if len(h.backend.observeSeen) != 0 {
+		t.Fatalf("ObserveAgents must never be called for read-only project: %+v", h.backend.observeSeen)
+	}
+
+	resp := h.do(http.MethodGet, "/api/projects/p-alpha/tasks/20261217-ro-task", "", nil)
+	raw, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("ro detail status = %d", resp.StatusCode)
+	}
+	var detail TaskDetail
+	if err := json.Unmarshal(raw, &detail); err != nil {
+		t.Fatal(err)
+	}
+	if detail.Local || len(detail.AvailableActions) != 0 || !strings.Contains(string(raw), `"available_actions":[]`) || detail.StartProblem != "" || detail.TalkPrompt != "" {
+		t.Fatalf("ro detail = %+v raw=%s", detail, raw)
+	}
+	if len(detail.Decisions) != 1 || detail.Decisions[0].ID != "d-ro" || len(detail.Documents) != 2 {
+		t.Fatalf("ro detail docs/decisions = %+v %+v", detail.Documents, detail.Decisions)
+	}
+
+	var doc DocumentResponse
+	if r := getJSON(t, h, "/api/projects/p-alpha/tasks/20261217-ro-task/documents/plan.md", &doc); r.StatusCode != http.StatusOK || doc.Text != "# RO Plan" {
+		t.Fatalf("ro doc = %d %+v", r.StatusCode, doc)
+	}
+
+	var history api.EventHistoryPage
+	if r := getJSON(t, h, "/api/projects/alpha/events/history", &history); r.StatusCode != http.StatusOK || len(history.Events) != 1 || history.Events[0].Seq != 12 {
+		t.Fatalf("ro history = %d %+v", r.StatusCode, history)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, h.server.URL+"/api/projects/p-alpha/events", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sseResp, err := (&http.Client{Jar: h.client.Jar}).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sseResp.Body.Close()
+	if sseResp.StatusCode != http.StatusOK {
+		t.Fatalf("ro sse status = %d", sseResp.StatusCode)
+	}
+	ro.pages <- api.EventPage{Cursor: "ro-c2", Events: []api.Event{{Seq: 13, Type: "task.moved", TaskID: "20261217-ro-task"}}}
+	reader := &sseReader{scanner: bufio.NewScanner(sseResp.Body)}
+	ev, data := reader.next(t)
+	if ev != "events" || !strings.Contains(data, "20261217-ro-task") {
+		t.Fatalf("ro sse event = %s %s", ev, data)
+	}
+
+	var activeByID BoardResponse
+	if r := getJSON(t, h, "/api/projects/p-demo/board", &activeByID); r.StatusCode != http.StatusOK || activeByID.Project != "demo" {
+		t.Fatalf("active by id = %d %+v", r.StatusCode, activeByID)
+	}
+
+	for _, suffix := range []string{"/board", "/tasks/20261217-ro-task", "/tasks/20261217-ro-task/documents/plan.md", "/events/history", "/events"} {
+		unknown := h.do(http.MethodGet, "/api/projects/ghost"+suffix, "", nil)
+		if unknown.StatusCode != http.StatusNotFound || errorCode(t, unknown) != "not_found" {
+			t.Errorf("unknown read %s status = %d", suffix, unknown.StatusCode)
+		}
+	}
+}
+
+func TestReadOnlyProjectRefusesAllLocalWriteRoutes(t *testing.T) {
+	ro := &fakeReadOnlyProject{info: ProjectInfo{ID: "p-alpha", Name: "alpha", ServerURL: "http://127.0.0.1:7979"}}
+	h := newHarnessWrapped(t, func(fb *fakeBackend) Backend {
+		return &fakeMultiProjectBackend{
+			fakeBackend: fb,
+			projects: []ProjectOption{
+				{ID: fb.project.ID, Name: fb.project.Name, IsLocalCWD: true},
+				{ID: ro.info.ID, Name: ro.info.Name, IsLocalCWD: false},
+			},
+			readonly: map[string]*fakeReadOnlyProject{ro.info.ID: ro},
+		}
+	})
+	h.login()
+
+	type checkCase struct {
+		method string
+		path   func(project string) string
+		body   string
+	}
+	cases := []checkCase{
+		{http.MethodGet, func(p string) string { return "/api/projects/" + p + "/tasks/20261217-a-task/start-preview" }, ""},
+		{http.MethodPost, func(p string) string { return "/api/projects/" + p + "/tasks/20261217-a-task/start" }, `{"expected_revision":1}`},
+		{http.MethodPost, func(p string) string { return "/api/projects/" + p + "/tasks/20261217-a-task/move" }, `{"action":"pick","expected_revision":1}`},
+		{http.MethodPost, func(p string) string { return "/api/projects/" + p + "/tasks/20261217-a-task/focus" }, `{}`},
+		{http.MethodGet, func(p string) string { return "/api/projects/" + p + "/chat/preview" }, ""},
+		{http.MethodPost, func(p string) string { return "/api/projects/" + p + "/chat/start" }, `{"message":"hi"}`},
+		{http.MethodGet, func(p string) string { return "/api/projects/" + p + "/issues" }, ""},
+		{http.MethodGet, func(p string) string { return "/api/projects/" + p + "/issues/42" }, ""},
+		{http.MethodPost, func(p string) string { return "/api/projects/" + p + "/issues/42/import" }, `{}`},
+		{http.MethodPost, func(p string) string { return "/api/projects/" + p + "/issues/42/takeover" }, `{}`},
+		{http.MethodPost, func(p string) string { return "/api/projects/" + p + "/issues/42/refine" }, `{}`},
+		{http.MethodPost, func(p string) string { return "/api/projects/" + p + "/issues/42/result" }, `{}`},
+		{http.MethodGet, func(p string) string { return "/api/options?scope=project&project=" + p }, ""},
+		{http.MethodPut, func(p string) string { return "/api/options" }, `{"scope":"project","project":"PROJECT","changes":[{"id":"general.language","value":"en"}]}`},
+		{http.MethodPost, func(p string) string { return "/api/options/reset-project" }, `{"project":"PROJECT"}`},
+	}
+
+	send := func(method, path, body string) *http.Response {
+		if method == http.MethodGet {
+			return h.do(http.MethodGet, path, "", nil)
+		}
+		return h.do(method, path, body, map[string]string{
+			"Content-Type": "application/json",
+			csrfHeader:     h.guard.csrfToken,
+			"Origin":       h.server.URL,
+		})
+	}
+
+	for _, c := range cases {
+		for _, roRef := range []string{"alpha", "p-alpha"} {
+			body := strings.ReplaceAll(c.body, "PROJECT", roRef)
+			resp := send(c.method, c.path(roRef), body)
+			if resp.StatusCode != http.StatusForbidden || errorCode(t, resp) != "readonly_project" {
+				t.Errorf("readonly %s %s (%s): status = %d", c.method, c.path(roRef), roRef, resp.StatusCode)
+			}
+		}
+		body := strings.ReplaceAll(c.body, "PROJECT", "ghost")
+		resp := send(c.method, c.path("ghost"), body)
+		if resp.StatusCode != http.StatusNotFound || errorCode(t, resp) != "not_found" {
+			t.Errorf("unknown %s %s: status = %d", c.method, c.path("ghost"), resp.StatusCode)
+		}
+	}
+}

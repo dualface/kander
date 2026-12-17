@@ -153,16 +153,16 @@ func claimStatus(claim *api.ClaimView, observedAt, now time.Time) *AgentStatus {
 	return &AgentStatus{Class: class, Status: agent.Status, RuntimeState: agent.RuntimeState, Reason: plainLine(agent.Reason), ObservedAt: agent.ObservedAt, Valid: agent.Valid}
 }
 
-func (s *server) buildBoard(ctx context.Context, includeArchived bool, query string) (BoardResponse, error) {
+func (s *server) buildBoard(ctx context.Context, reader ReadOnlyProject, isLocal, includeArchived bool, query string) (BoardResponse, error) {
 	ctx, cancel := context.WithTimeout(ctx, readTimeout)
 	defer cancel()
-	list, err := s.backend.List(ctx, query)
+	list, err := reader.List(ctx, query)
 	if err != nil {
 		return BoardResponse{}, err
 	}
 	now := s.now()
 	response := BoardResponse{
-		Project: s.backend.Project().Name, Cursor: list.Cursor, ObservedAt: list.ObservedAt.Format(time.RFC3339),
+		Project: reader.Info().Name, Cursor: list.Cursor, ObservedAt: list.ObservedAt.Format(time.RFC3339),
 		Warnings: list.Warnings, Query: query, IncludeArchived: includeArchived, Tasks: []Card{},
 	}
 	var inputs []liveness.AgentStatusInput
@@ -178,15 +178,15 @@ func (s *server) buildBoard(ctx context.Context, includeArchived bool, query str
 				continue
 			}
 		}
-		local := item.Claim != nil && s.backend.SceneIsLocal(item.TaskID, item.Claim, item.Window, item.Session)
+		local := isLocal && item.Claim != nil && s.backend.SceneIsLocal(item.TaskID, item.Claim, item.Window, item.Session)
 		card := cardOf(item, local, list.ObservedAt, now)
-		if local && agentObservable(item) && (card.Claim == nil || card.Claim.Status != api.ClaimLost) {
+		if isLocal && local && agentObservable(item) && (card.Claim == nil || card.Claim.Status != api.ClaimLost) {
 			inputs = append(inputs, liveness.AgentStatusInput{TaskID: item.TaskID, Session: item.Session, Window: item.Window})
 			indexes = append(indexes, len(response.Tasks))
 		}
 		response.Tasks = append(response.Tasks, card)
 	}
-	if len(inputs) > 0 {
+	if isLocal && len(inputs) > 0 {
 		observeCtx, observeCancel := context.WithTimeout(ctx, observeTimeout)
 		reports := s.backend.ObserveAgents(observeCtx, inputs)
 		observeCancel()

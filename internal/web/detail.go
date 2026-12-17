@@ -67,35 +67,36 @@ func cardOfTask(task api.Task, local bool, now time.Time) Card {
 	return cardOf(item, local, task.ObservedAt, now)
 }
 
-func (s *server) buildDetail(ctx context.Context, id, lang string) (TaskDetail, error) {
+func (s *server) buildDetail(ctx context.Context, reader ReadOnlyProject, isLocal bool, id, lang string) (TaskDetail, error) {
 	ctx, cancel := context.WithTimeout(ctx, readTimeout)
 	defer cancel()
-	task, err := s.backend.Task(ctx, id)
+	task, err := reader.Task(ctx, id)
 	if err != nil {
 		return TaskDetail{}, err
 	}
 	window := board.MetadataFrom(task.Text, board.FieldWindow)
 	session := board.MetadataFrom(task.Text, board.FieldSession)
-	local := task.Claim != nil && s.backend.SceneIsLocal(task.TaskID, task.Claim, window, session)
+	local := isLocal && task.Claim != nil && s.backend.SceneIsLocal(task.TaskID, task.Claim, window, session)
 	card := cardOfTask(task, local, s.now())
-	detail := TaskDetail{Card: card, HTML: RenderMarkdown(task.Text), Text: task.Text, Documents: []DocumentRef{{Path: "spec.md", Label: "spec.md"}}, Decisions: []api.DecisionRecord{}}
-	var problem error
-	if task.State == "backlog" {
-		problem = s.backend.StartProblem(task)
-	}
-	detail.AvailableActions = boardActions(task, local, window, problem)
-	if detail.AvailableActions == nil {
-		detail.AvailableActions = []string{}
-	}
-	if problem != nil {
-		detail.StartProblem = problem.Error()
-		detail.TalkPrompt = i18n.Text(lang, "actions.talk_prompt", task.TaskID, s.backend.Location(task.TaskID), problem.Error())
+	detail := TaskDetail{Card: card, HTML: RenderMarkdown(task.Text), Text: task.Text, Documents: []DocumentRef{{Path: "spec.md", Label: "spec.md"}}, Decisions: []api.DecisionRecord{}, AvailableActions: []string{}}
+	if isLocal {
+		var problem error
+		if task.State == "backlog" {
+			problem = s.backend.StartProblem(task)
+		}
+		detail.AvailableActions = boardActions(task, local, window, problem)
+		if detail.AvailableActions == nil {
+			detail.AvailableActions = []string{}
+		}
+		if problem != nil {
+			detail.StartProblem = problem.Error()
+			detail.TalkPrompt = i18n.Text(lang, "actions.talk_prompt", task.TaskID, s.backend.Location(task.TaskID), problem.Error())
+		}
 	}
 	var wait sync.WaitGroup
 	var mu sync.Mutex
 	probe := func(path string) {
-		defer wait.Done()
-		_, err := s.backend.Document(ctx, id, path)
+		_, err := reader.Document(ctx, id, path)
 		mu.Lock()
 		defer mu.Unlock()
 		switch {
@@ -109,11 +110,10 @@ func (s *server) buildDetail(ctx context.Context, id, lang string) (TaskDetail, 
 	if card.Request {
 		paths = append([]string{"request.md"}, paths...)
 	}
-	wait.Add(len(paths))
 	for _, path := range paths {
-		go probe(path)
+		wait.Go(func() { probe(path) })
 	}
-	decisions, decisionErr := s.backend.Decisions(ctx, id)
+	decisions, decisionErr := reader.Decisions(ctx, id)
 	wait.Wait()
 	if decisionErr != nil && !api.IsCode(decisionErr, api.CodeNotFound) {
 		detail.Warnings = append(detail.Warnings, decisionErr.Error())
@@ -124,13 +124,13 @@ func (s *server) buildDetail(ctx context.Context, id, lang string) (TaskDetail, 
 	return detail, nil
 }
 
-func (s *server) handleTask(w http.ResponseWriter, r *http.Request) {
+func (s *server) handleTask(w http.ResponseWriter, r *http.Request, reader ReadOnlyProject, isLocal bool) {
 	id, err := taskID(r)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	detail, err := s.buildDetail(r.Context(), id, s.requestLanguage(r))
+	detail, err := s.buildDetail(r.Context(), reader, isLocal, id, s.requestLanguage(r))
 	if err != nil {
 		writeError(w, err)
 		return
@@ -138,7 +138,7 @@ func (s *server) handleTask(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, detail)
 }
 
-func (s *server) handleDocument(w http.ResponseWriter, r *http.Request) {
+func (s *server) handleDocument(w http.ResponseWriter, r *http.Request, reader ReadOnlyProject, _ bool) {
 	id, err := taskID(r)
 	if err != nil {
 		writeError(w, err)
@@ -153,14 +153,14 @@ func (s *server) handleDocument(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	var document api.Document
 	if path == "spec.md" {
-		task, taskErr := s.backend.Task(ctx, id)
+		task, taskErr := reader.Task(ctx, id)
 		if taskErr != nil {
 			writeError(w, taskErr)
 			return
 		}
 		document = api.Document{Path: "spec.md", Text: task.Text, ExpectedRevision: task.Revision}
 	} else {
-		document, err = s.backend.Document(ctx, id, path)
+		document, err = reader.Document(ctx, id, path)
 		if err != nil {
 			writeError(w, err)
 			return
