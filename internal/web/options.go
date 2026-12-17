@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"slices"
 	"sync"
@@ -111,6 +112,30 @@ type optionsWriteResponse struct {
 	PolicyWritten bool     `json:"policy_written"`
 }
 
+type optionsPartialSaveError struct {
+	status        int
+	code          string
+	message       string
+	policyWritten bool
+}
+
+func (e *optionsPartialSaveError) Error() string { return e.message }
+
+func writeOptionsError(w http.ResponseWriter, err error) {
+	var partial *optionsPartialSaveError
+	if errors.As(err, &partial) {
+		writeJSON(w, partial.status, map[string]any{
+			"error": map[string]any{
+				"code":           partial.code,
+				"message":        partial.message,
+				"policy_written": partial.policyWritten,
+			},
+		})
+		return
+	}
+	writeError(w, err)
+}
+
 func (s *server) handleOptionsPut(w http.ResponseWriter, r *http.Request) {
 	var request optionsPutRequest
 	backend, err := s.optionsBackend()
@@ -133,7 +158,7 @@ func (s *server) handleOptionsPut(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	response, err := s.applyOptions(ctx, backend, request)
 	if err != nil {
-		writeError(w, err)
+		writeOptionsError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, response)
@@ -190,16 +215,20 @@ func (s *server) applyOptions(ctx context.Context, backend optionsBackend, reque
 			return optionsWriteResponse{}, optionInvalidValue(change.ID, err.Error())
 		}
 	}
-	response := optionsWriteResponse{SavedFiles: []string{}}
-	if err := saveOptionFiles(session, &response); err != nil {
-		return optionsWriteResponse{}, err
-	}
-	if session.PolicyDirty() {
-		expected, values, err := session.PolicyWrite()
+	var (
+		policyExpected uint64
+		policyValues   json.RawMessage
+		policyDirty    = session.PolicyDirty()
+	)
+	if policyDirty {
+		policyExpected, policyValues, err = session.PolicyWrite()
 		if err != nil {
 			return optionsWriteResponse{}, newStatusError(http.StatusBadRequest, "invalid_value", "the policy values cannot be written: "+err.Error())
 		}
-		written, err := backend.WriteOptionsPolicy(ctx, expected, values)
+	}
+	response := optionsWriteResponse{SavedFiles: []string{}}
+	if policyDirty {
+		written, err := backend.WriteOptionsPolicy(ctx, policyExpected, policyValues)
 		if api.IsCode(err, api.CodePolicyRevisionConflict) {
 			return optionsWriteResponse{}, policyConflict()
 		}
@@ -209,6 +238,18 @@ func (s *server) applyOptions(ctx context.Context, backend optionsBackend, reque
 		session.AcceptPolicyWrite(written)
 		opened.snapshot = written
 		response.PolicyWritten = true
+	}
+	if err := saveOptionFiles(session, &response); err != nil {
+		if response.PolicyWritten {
+			status, code, message := classify(err)
+			return optionsWriteResponse{}, &optionsPartialSaveError{
+				status:        status,
+				code:          code,
+				message:       "server project policy was saved, but saving local option files failed: " + message,
+				policyWritten: true,
+			}
+		}
+		return optionsWriteResponse{}, err
 	}
 	response.optionsCatalog = opened.catalog(request.Scope, s.backend.Project().Name)
 	return response, nil

@@ -73,9 +73,7 @@ export function OptionsView({ api, project, readOnly = false, refreshTick = 0, o
         const data = await api.options(targetScope, project, signal);
         setCatalog(data);
         setDrafts({});
-        if (data.sections.length > 0 && !data.sections.some((sec) => sec.id === sectionId)) {
-          setSectionId(data.sections[0].id);
-        }
+        setSectionId((current) => (data.sections.length > 0 && !data.sections.some((sec) => sec.id === current) ? data.sections[0].id : current));
         setLoading(false);
       } catch (failure) {
         if (!isAbort(failure)) {
@@ -84,7 +82,7 @@ export function OptionsView({ api, project, readOnly = false, refreshTick = 0, o
         }
       }
     },
-    [api, project, sectionId],
+    [api, project],
   );
 
   useEffect(() => {

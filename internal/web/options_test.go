@@ -1,6 +1,7 @@
 package web
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -426,6 +427,88 @@ func TestOptionsPutPolicyWriteAndConflict(t *testing.T) {
 	}`)
 	if raceResp.StatusCode != http.StatusConflict || errorCode(t, raceResp) != "policy_revision_conflict" {
 		t.Fatalf("server conflict status = %d", raceResp.StatusCode)
+	}
+}
+
+func TestOptionsPutMixedPolicyConflictLeavesLocalDiskUntouched(t *testing.T) {
+	env := setupOptionsEnv(t, baseGlobalConfigJSON(t), "", samplePolicySnapshot())
+	beforeGlobal, err := os.ReadFile(env.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	env.opts.writeErr = &api.Error{Status: http.StatusConflict, Code: api.CodePolicyRevisionConflict, Message: "concurrent update"}
+	resp := env.put(`{
+		"scope": "global",
+		"expected_policy_revision": 3,
+		"changes": [
+			{"id": "language", "value": "cn"},
+			{"id": "git.branch_mode", "value": "main-develop"}
+		]
+	}`)
+	if resp.StatusCode != http.StatusConflict || errorCode(t, resp) != "policy_revision_conflict" {
+		t.Fatalf("mixed policy conflict status = %d", resp.StatusCode)
+	}
+	if env.opts.writeCalls != 1 {
+		t.Fatalf("writeCalls = %d, want 1", env.opts.writeCalls)
+	}
+	afterGlobal, err := os.ReadFile(env.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(beforeGlobal, afterGlobal) {
+		t.Fatalf("local config file was modified on policy conflict")
+	}
+}
+
+func TestOptionsPutMixedPartialFailureReportsPolicyWritten(t *testing.T) {
+	env := setupOptionsEnv(t, baseGlobalConfigJSON(t), "", samplePolicySnapshot())
+	env.opts.onWrite = func() {
+		raw, err := os.ReadFile(env.configPath)
+		if err != nil {
+			t.Errorf("read config during onWrite: %v", err)
+			return
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Errorf("unmarshal config during onWrite: %v", err)
+			return
+		}
+		doc["launcher"] = "auto"
+		updated, err := json.MarshalIndent(doc, "", "  ")
+		if err != nil {
+			t.Errorf("marshal config during onWrite: %v", err)
+			return
+		}
+		if err := os.WriteFile(env.configPath, updated, 0o600); err != nil {
+			t.Errorf("write config during onWrite: %v", err)
+		}
+	}
+
+	resp := env.put(`{
+		"scope": "global",
+		"expected_policy_revision": 3,
+		"changes": [
+			{"id": "language", "value": "cn"},
+			{"id": "git.branch_mode", "value": "main-develop"}
+		]
+	}`)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("partial save status = %d, want 409", resp.StatusCode)
+	}
+	var payload struct {
+		Error struct {
+			Code          string `json:"code"`
+			Message       string `json:"message"`
+			PolicyWritten bool   `json:"policy_written"`
+		} `json:"error"`
+	}
+	if err := decodeJSON(resp, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.Error.Code != "config_changed" || !payload.Error.PolicyWritten || !strings.Contains(payload.Error.Message, "server project policy was saved") {
+		t.Fatalf("unexpected partial save error payload: %+v", payload.Error)
 	}
 }
 

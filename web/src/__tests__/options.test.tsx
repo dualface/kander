@@ -150,8 +150,51 @@ describe("options and workflow flow view", () => {
     await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent(/server project policy changed/i);
+    expect(screen.getByLabelText("agent_language")).toHaveValue("ja");
+    expect(screen.getByText("1 unsaved change(s).")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Reload options" }));
     await waitFor(() => expect(server.callsTo("GET", "/api/options").length).toBeGreaterThanOrEqual(2));
+  });
+
+  it("preserves unsaved drafts across section switches and submits them in one PUT", async () => {
+    const server = defaultServer();
+    server.on("GET", "/api/options", { body: makeCatalog() });
+    server.on("GET", "/api/workflow/flow", { body: { charts: [makeFlow("large")] } });
+    server.on("PUT", "/api/options", () => ({
+      body: { ...makeCatalog(), saved_files: ["project"], policy_written: false },
+    }));
+
+    await renderApp(server, "#/options", false);
+    const languageSelect = await screen.findByLabelText("language");
+    await userEvent.selectOptions(languageSelect, "cn");
+    expect(screen.getByText("1 unsaved change(s).")).toBeInTheDocument();
+
+    const nav = screen.getByRole("navigation", { name: "Option sections" });
+    await userEvent.click(within(nav).getByRole("button", { name: /Execution/ }));
+
+    const timeoutToggle = await screen.findByLabelText("extended_launch_timeouts");
+    await userEvent.click(timeoutToggle);
+    expect(screen.getByText("2 unsaved change(s).")).toBeInTheDocument();
+
+    await userEvent.click(within(nav).getByRole("button", { name: /Interface/ }));
+    expect(await screen.findByLabelText("language")).toHaveValue("cn");
+    expect(screen.getByText("2 unsaved change(s).")).toBeInTheDocument();
+    expect(server.callsTo("GET", "/api/options")).toHaveLength(1);
+
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await screen.findByText("Options saved.");
+
+    const putCalls = server.callsTo("PUT", "/api/options");
+    expect(putCalls).toHaveLength(1);
+    expect(putCalls[0].headers).toMatchObject(CSRF_HEADER);
+    expect(putCalls[0].body).toEqual({
+      scope: "project",
+      project: PROJECT,
+      changes: [
+        { id: "language", value: "cn" },
+        { id: "extended_launch_timeouts", value: true },
+      ],
+    });
   });
 
   it("resets project overrides and switches workflow flow chart between large and small", async () => {
