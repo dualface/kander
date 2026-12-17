@@ -22,8 +22,8 @@
 
 **Task Branches**
 
-- File-changing tasks use a dedicated task branch and worktree at `<repo-root>/worktrees/<task-name>/`, where `<task-name>` is the branch name, a short kebab-case string. Never carry a task on `main`, `develop`, or a detached `HEAD`. Reuse the branch and worktree when already on this task's own.
-- On the remote path: fetch, then create the task branch from the latest `origin/<integration target>`; if the fetch fails, stop and report. On the local path: create from the local integration target and report that the remote is not synced.
+- File-changing tasks use a dedicated task branch and worktree, never `main`, `develop`, or a detached `HEAD`. `kander start` prepares both (below); work there. A card this session claimed itself and work without a card create `<repo-root>/worktrees/<task-name>/`, where `<task-name>` is the branch name, a short kebab-case string. Reuse this task's own.
+- When you create it, on the remote path: fetch, then create the task branch from the latest `origin/<integration target>`; if the fetch fails, stop and report. On the local path: create from the local integration target and report that the remote is not synced.
 - These points apply to single cards. For a task group, the group branch `group/<group-id>` (worktree named by the group ID) starts from the integration target and in-group task branches from it; see `snippets/orchestrate-start.md` "Group Integration Branch".
 - `kander start` creates `<repo-root>/worktrees/<task-id>/g<generation>` from the main worktree, adding `/worktrees/` to `info/exclude`; bare repositories are refused. `TASK_BRANCH` is `kander-task/<project-id>/<task-id>/g<generation>`. Delivery and integration need no task-branch push. On the remote path push only for a `via_commit`, a required PR, or a user request, using `TASK_BRANCH`, including after a rebase (`--force-with-lease`). Never edit evidence below `refs/heads/kander/` or `refs/kander/evidence/`; Kander deletes it. Legacy task names follow `snippets/commands/start.md` "Legacy task branch pushes".
 

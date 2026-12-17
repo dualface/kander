@@ -1,8 +1,19 @@
 # Review Fix Round
 
-Source: moved from `KANDER-REVIEW-RULES.md` "Main Agent Verification Duty" and the executing agent's part of "Verification Split Between Orchestrator and Executing Agent"; `KANDER-TASK-GROUP-RULES.md` "Dispatching Findings Back" (the executing agent's part).
+Read this file when a `notify --kind fix` dispatch arrives, or when the review of a card you execute reports findings. It holds the executing agent's duties for a review fix round.
 
-This snippet is read when a `notify --kind fix` dispatch arrives: it holds the executing agent's duties for a review fix round.
+A standalone card has no dispatch and no group branch. For it:
+
+- Skip "Starting a Dispatched Round", every sync with the group branch, and the `move review` that ends a round. The card stays in `working/`.
+- Submit dispositions without `authorization`.
+- After the fixes are committed and every finding has a disposition, run the incremental re-review yourself, or the mechanical-only advance and closure.
+
+A self-executed group follows `snippets/self-executed-group.md` "Self-Executed Groups".
+
+## Starting a Dispatched Round
+
+1. Before any work, take the holder steps of `snippets/commands/notify.md` "Holder steps for a proposal": read the request, write its `dispatch` object unchanged to an intent file, and run `kander dispatch prepare` on it. The steps have a deadline, the proposal's `confirm_by` (by default 120 seconds after its creation), which never renews.
+2. Run the ID/epoch-bound `kander move <task-id> working --dispatch-id <id> --execution-epoch <epoch>` with the ID and epoch of the prepare output. Start the work only when the move reports `replayed=false`.
 
 ## Main Agent Verification Duty
 
@@ -32,8 +43,4 @@ This snippet is read when a `notify --kind fix` dispatch arrives: it holds the e
 **Verification Split Between Orchestrator and Executing Agent**
 
 - In a mechanical-only round, whose confirmed must-fix items are all mechanical, either record non-blocking items as `deferred` or treat the round as requiring incremental re-review. Keep the repair range from the role's last reviewed commit to `passed_at` free of changes other than qualifying mechanical fixes when seeking closure on mechanical evidence alone. A non-blocking fix that changes production logic needs incremental re-review by the role that reported it; a disposition-only round on the unchanged delivery SHA does not. Apply the coverage evidence requirements in `KANDER-REVIEW-RULES.md` "Preconditions and Execution" before deleting tests.
-- The executing agent bears the "Main Agent Verification Duty". Verify item by item. Apply the fixes selected under the role's disposition rules on the card's task branch, commit, sync overlapping changes with the latest group branch, re-verify, and update the task branch per the Git rule file by committing in the worktree, because the move into `review/` publishes the delivery and nothing is pushed. Write the basis for rejected or unverifiable items. Never update the group branch. Submit each conclusion through `review disposition`. Submit the dispositions after the last rebase of the round. When a rebase follows the submission, first append the correction records of `snippets/execute-group-member.md` "Author Records After a Rebase". Write into `IMPLEMENTATION` one entry with the counts per status, the card-relative paths of the disposition records, and the full SHA of the latest delivery (never the finding list itself, per `snippets/card-content.md` "Contract and Records"). Then `move review` and end the turn. The orchestrator receives the fix delivery by fast-forward or verified merge, then triggers incremental re-review.
-
-**Dispatching Findings Back**
-
-- On receiving the notice, the original executing agent first prepares the proposal: it reads the request, writes its `dispatch` object unchanged to an intent file, and runs `kander dispatch prepare` on it (`snippets/commands/notify.md` "Holder steps for a proposal"). It then moves back to `working/` with the ID/epoch-bound move command, using the ID and epoch of the prepare output, and starts the work only when the move reports `replayed=false`. It then verifies each finding, fixes, commits, syncs overlapping changes with the group branch and re-verifies, updates the task branch by committing in the worktree (because the move into `review/` publishes the delivery), and submits the dispositions through `review disposition` after the last rebase of the round. When a rebase follows the submission, it first appends the correction records of `snippets/execute-group-member.md` "Author Records After a Rebase". It writes in `IMPLEMENTATION` one entry with the counts per status, the card-relative record paths, and the latest delivery SHA (never the finding list itself). Then it runs `move review` and ends the turn.
+- The executing agent bears the "Main Agent Verification Duty". Verify item by item. Apply the fixes selected under the role's disposition rules on the card's task branch, commit, sync overlapping changes with the latest group branch, re-verify, and update the task branch per the Git rule file by committing in the worktree, because the move into `review/` publishes the delivery and nothing is pushed. Write the basis for rejected or unverifiable items. Never update the group branch. Submit each conclusion through `review disposition`. Submit the dispositions after the last rebase of the round. When a rebase follows the submission, first append the correction records of `snippets/execute-group-member.md` "Author Records After a Rebase". Write into `IMPLEMENTATION` one entry with the counts per status, the card-relative paths of the disposition records, and the full SHA of the latest delivery (never the finding list itself, per `snippets/card-content.md` "Contract and Records"). Then run `move review` and end the turn. The orchestrator receives the fix delivery by fast-forward or verified merge, then triggers incremental re-review.

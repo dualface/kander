@@ -1,7 +1,5 @@
 # kander events
 
-Source: new in this file
-
 ## Purpose and users
 
 Queries persisted Protocol 11 event history and tails live server event streams read-only. Used by users, scripts, and integrations without triggering project registration or service startup.

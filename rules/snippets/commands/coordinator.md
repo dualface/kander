@@ -1,7 +1,5 @@
 # kander coordinator
 
-Source: moved from `KANDER-KANBAN-RULES.md` "Command Contract" (syntax) and `KANDER-KANBAN-RULES.md` "Coordinator Checkpoints" (semantics)
-
 ## Purpose and users
 
 Keeps durable group checkpoints for the orchestrator: `claim` fences one coordinator, `reconcile` records every observation, `show` reads the committed checkpoint. `recover` is the audited last resort for a blocked member; it runs only on an explicit user decision. `remove-member` takes one unstarted member out of the group on an explicit user decision. The JSON shapes and the recovery protocol are in `snippets/coordinator-checkpoints.md` "Coordinator Checkpoints" and `snippets/orchestrate-start.md` "Durable Coordinator Recovery".
@@ -25,7 +23,7 @@ kander coordinator <claim|reconcile|recover|remove-member|release|integrate> --s
 - `show <group-id>`: print the committed checkpoint.
 - `claim <absolute-claim.json>`: group_id, expected_revision, expected_epoch, owner, unique token, basis, and the complete member list. Accepts `-` to read from standard input (at most 1 MiB).
 - `reconcile <absolute-observations.json>`: group_id, expected_revision, the authority from the claim, a members object keyed by task ID (each with its card revision and, when bound, dispatch_id, epoch, base, and completed delivery_commit), and an optional absolute `cwd` for read-only Git verification. Accepts `-` to read from standard input (at most 1 MiB).
-- `recover <absolute-request.json>`: group_id, member, expected_revision, expected_epoch, decision (free text that cites the user's decision; not the ID of a `kander decision` record), and reason. All six are required. The member's column selects the mode. Accepts `-` to read from standard input (at most 1 MiB).
+- `recover <absolute-request.json>`: group_id, member, expected_revision, expected_epoch, decision (free text that cites the user decision, `KANDER-LOADING-RULES.md` "Rule Wording"; never only the ID of a `kander decision` record), and reason. All six are required. The member's column selects the mode. Accepts `-` to read from standard input (at most 1 MiB).
 - `remove-member <absolute-request.json>`: the same six fields. `member` is the card that leaves the group. Accepts `-` to read from standard input (at most 1 MiB).
 - `release --end-execution <absolute-release.json>`: `group_id`, `reason`, and `decision`. `--end-execution` confirms that the release is final for this coordinator execution; it belongs to `release` only and comes before the path. Accepts `-` to read from standard input (at most 1 MiB).
 - `integrate <absolute-integration.json>`: integrate a reviewed commit into its target branch; the input fields and the containment rules are under "Additional Syntax". Accepts `-` to read from standard input (at most 64 KiB).

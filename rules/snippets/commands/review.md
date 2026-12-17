@@ -1,7 +1,5 @@
 # kander review
 
-Source: moved from `KANDER-BASE-RULES.md` "Single Review"; the evidence subcommands are specified in `snippets/review-evidence-gate.md` "Review Evidence Completion Gate"
-
 ## Purpose and users
 
 Runs one reviewer role on a commit range and publishes the evidence, and manages review plans, assignments, dispositions, and closures. The single review entry can be invoked explicitly by any agent; the full review workflow is `KANDER-REVIEW-RULES.md`.

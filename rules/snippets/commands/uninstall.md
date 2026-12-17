@@ -1,7 +1,5 @@
 # kander uninstall
 
-Source: new in this file
-
 ## Purpose and users
 
 Removes the global Kander install of this host and stops its local server and background processes; the data directories stay. It unregisters the services of `kander service install`, stops the local server and the worker, removes what Kander wrote for the agents (the Kander load commands earlier releases wrote into the agents' global rules files, the agent rules extensions, and the managed `kander-leader` skill), deletes the rule files and state files of the rules root, and deletes the global `kander` binary last. A new install continues with the kept directories. Used by the user.

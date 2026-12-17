@@ -1,7 +1,5 @@
 # kander orchestrate
 
-Source: moved from `KANDER-KANBAN-RULES.md` "Command Contract" (syntax) and `KANDER-KANBAN-RULES.md` "Orchestrator Sessions" (preconditions)
-
 ## Purpose and users
 
 Hands a confirmed plan to a separate orchestrator session. The plan has two or more cards, or at least one task group; the session advances and reports them in its own window. Used by the card creator under intake option 2; a plan of exactly one standalone card uses `start` instead.

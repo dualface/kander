@@ -1,7 +1,5 @@
 # kander terminal
 
-Source: new in this file; the rule files did not describe this command beyond its syntax line
-
 ## Purpose and users
 
 Lists the available terminal launchers (built-in and loaded definitions) and tests one of them. Used by the user when setting up herdr, tmux, luvus, or dsh.

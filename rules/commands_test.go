@@ -84,10 +84,15 @@ func TestEveryContractIsWellFormed(t *testing.T) {
 
 func TestCommandTableIsSingleSource(t *testing.T) {
 	readme, _ := File("snippets/commands/README.md")
-	kanban, _ := File("KANDER-KANBAN-RULES.md")
 	table := tableBlock(t, string(readme), "README")
-	if table != tableBlock(t, string(kanban), "KANDER-KANBAN-RULES.md") {
-		t.Fatal("the command table in README and in KANDER-KANBAN-RULES.md differ")
+	for _, name := range []string{"KANDER-AGENTS.md", "KANDER-BASE-RULES.md", "KANDER-LOADING-RULES.md", "KANDER-KANBAN-RULES.md"} {
+		data, err := File(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if regexp.MustCompile("(?m)^```text\n(?:kander .*\n)+```").Match(data) {
+			t.Fatalf("%s repeats the command table of snippets/commands/README.md", name)
+		}
 	}
 	lines := strings.Split(table, "\n")
 	lines = lines[1 : len(lines)-1]
@@ -120,7 +125,6 @@ func TestCommandTableIsSingleSource(t *testing.T) {
 }
 
 func TestCommandIndexWordLimits(t *testing.T) {
-
 	readme, _ := File("snippets/commands/README.md")
 	if n := len(strings.Fields(string(readme))); n > 1300 {
 		t.Fatalf("README has %d words, limit 1300", n)
@@ -132,8 +136,12 @@ func TestCommandIndexWordLimits(t *testing.T) {
 	if start < 0 || end < 0 {
 		t.Fatal("Command Contract section not found")
 	}
-	if n := len(strings.Fields(text[start : start+1+end])); n > 990 {
-		t.Fatalf("Command Contract has %d words, limit 990", n)
+	section := text[start : start+1+end]
+	if n := len(strings.Fields(section)); n > 120 {
+		t.Fatalf("Command Contract has %d words, limit 120", n)
+	}
+	if !strings.Contains(section, "`snippets/commands/README.md`") {
+		t.Fatal("Command Contract does not point to snippets/commands/README.md")
 	}
 	for _, title := range []string{"**Durable Dispatch**", "**Launchers**", "**Reading the event stream**", "**Subscription Events**", "**Card Pins**", "**Check and Liveness Classification**"} {
 		if strings.Contains(text, title) {

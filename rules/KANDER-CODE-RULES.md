@@ -30,11 +30,13 @@ Before a card moves to `review/`, or a single card requests review, run this che
 6. The touched modules compile, and the targeted tests for the changed behavior ran at the final delivery commit; cite that commit next to the result. Evidence produced before the last code change is stale and must be rerun.
 7. A claim of "all tests pass" names the command, the commit, and the count; without all three it is treated as not executed.
 
-Items 1, 2 and 6 come from commands, not from reading. In the task worktree, with `BASE` the source-branch SHA the branch is currently based on:
+Items 1, 2 and 6 come from commands, not from reading. In the task worktree, with the local or `origin/` ref of the source branch:
 
 ```sh
-kander check delivery --base BASE --json
+kander check delivery --base "$(git merge-base <source-branch-ref> HEAD)" --json
 ```
+
+Never pass the source branch itself: once it advances it is no ancestor of `HEAD`, and the command refuses the base.
 
 Exit 0 means items 1 and 2 passed. Exit 1 with `status` `fail` means item 1 found whitespace or leftover conflict-marker diagnostics; fix them. Exit 1 with `status` `review-required` (or `fail` that also lists line-count candidates) means item 2 produced candidates: record every `added_over_limit` and `crossed_limit` entry with an explicit disposition (generated file, acceptable exception, or must-split). Kander does not classify source versus generated files. Exit 2 or 3 means the check did not finish; never record PASS.
 

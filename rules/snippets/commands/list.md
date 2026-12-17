@@ -1,7 +1,5 @@
 # kander list
 
-Source: new in this file; the rule files did not describe this command beyond its syntax line
-
 ## Purpose and users
 
 Lists cards, optionally filtered, searched by title, or paginated. Used by card creators and the user; orchestrators monitor through `subscribe`, never by polling `list`. `--json` is the machine-readable board snapshot for external interfaces, such as an editor or a host view that polls the board.

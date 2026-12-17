@@ -8,20 +8,14 @@ import (
 	"testing"
 )
 
-// Cross references inside the published files take two forms: a rule file name followed by
-// one or more quoted section names, and a relative path below templates/ or snippets/. Both
-// must resolve, or an agent sent to a section or a snippet finds nothing there. A referable
-// name is a Markdown heading, a bold title line, or the label of a `- Label: ...` bullet.
 var (
 	sectionReference = regexp.MustCompile("`(KANDER-[A-Z-]+\\.md)`((?:,? ?(?:and |or )?\"[^\"]+\")+)")
 	quotedName       = regexp.MustCompile(`"([^"]+)"`)
 	pathReference    = regexp.MustCompile(`(?:snippets|templates|leader)/[A-Za-z0-9_./-]+\.md`)
 	pathSection      = regexp.MustCompile("`?((?:snippets|templates|leader)/[A-Za-z0-9_./-]+\\.md)`?((?:,? ?(?:and |or )?\"[^\"]+\")+)")
-	sourceLine       = regexp.MustCompile(`(?m)^Source: moved from .*$`)
 	headingLine      = regexp.MustCompile(`(?m)^(?:#{2,6}\s+(.+?)\s*|\*\*(.+?)\*\*\s*|- ([A-Z][^:\n]{2,60}):.*)$`)
 )
 
-// headings returns every referable name of one embedded file.
 func headings(t *testing.T, name string) map[string]bool {
 	t.Helper()
 	data, err := File(name)
@@ -51,8 +45,6 @@ func brokenReferences(t *testing.T, files map[string]string) []string {
 	headingCache := map[string]map[string]bool{}
 	var broken []string
 	for name, text := range files {
-		// A moved snippet records where its text came from; that section no longer exists there.
-		text = sourceLine.ReplaceAllString(text, "")
 		for _, match := range sectionReference.FindAllStringSubmatch(text, -1) {
 			target := match[1]
 			if !exists[target] {
@@ -69,7 +61,6 @@ func brokenReferences(t *testing.T, files map[string]string) []string {
 			}
 		}
 		for _, line := range strings.Split(text, "\n") {
-			// A "(pending)" row announces a snippet a later card adds; it is not a reference yet.
 			if strings.Contains(line, "(pending)") {
 				continue
 			}

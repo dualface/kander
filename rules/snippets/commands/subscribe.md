@@ -1,7 +1,5 @@
 # kander subscribe
 
-Source: moved from `KANDER-KANBAN-RULES.md` "Command Contract" ("Reading the event stream", "Subscription Events")
-
 ## Purpose and users
 
 Streams board events for a task group and its watched external cards or groups as one JSON object per line. Used by the orchestrator as its only periodic view of the executing agents; it never polls the board with `list`, `check`, or card reads.

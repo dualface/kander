@@ -1,7 +1,5 @@
 # kander dismiss
 
-Source: moved from `KANDER-KANBAN-RULES.md` "Command Contract" ("Dismissal and Terminal Cleanup")
-
 ## Purpose and users
 
 Exits the executing agent of a finished card and closes its container. Used by the orchestrator after the user confirmed the dismiss question, and by the user.

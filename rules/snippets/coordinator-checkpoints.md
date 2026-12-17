@@ -1,7 +1,5 @@
 # Coordinator Checkpoints
 
-Source: moved from `KANDER-KANBAN-RULES.md` "Coordinator Checkpoints".
-
 ## Coordinator Checkpoints
 
 ```text
@@ -54,6 +52,6 @@ Reconcile judges each member alone. A member that fails stays at its last mirror
 
 A wrap-up that completed is verified against Git once, when its `move done` runs, and that result is immutable evidence. Reconcile then checks only the structure of the evidence. A wrap-up without Git verification evidence (because the service runs no Git, or from an older binary) is verified by the next reconcile; a failure blocks the member until a confirmation. That reconcile still reads the deliveries and integration sources of the group, so their evidence refs stay until every member is finished and every completed wrap-up has its record; run `kander coordinator reconcile` once after the last member finishes, and its completion cleanup deletes them. To re-check a completed delivery by hand, use `kander check delivery`.
 
-`kander coordinator recover` is the last resort. Never run it on your own judgment or to get past a failure: report the blocked member, its reason, and the mode to the user, and run it only with the user's decision reference. See `snippets/failure-recovery.md` "Blocked Group Members".
+`kander coordinator recover` is the last resort. Never run it on your own judgment or to get past a failure: report the blocked member, its reason, and the mode to the user, and run it only on a user decision (`KANDER-LOADING-RULES.md` "Rule Wording"). See `snippets/failure-recovery.md` "Blocked Group Members".
 
-`kander coordinator remove-member` takes one unstarted member out of a group that has a checkpoint, so the others go on without waiting for it. Its request names group_id, member, expected_revision, expected_epoch, decision, and reason, all required. Run it only with the user's decision reference. The member must be in `backlog/` or `todo/` with no start, claim, dispatch, or review of any kind, at least one other member must stay, and no remaining member may list it in `PREREQUISITES`. The card becomes a standalone card (`TASK_GROUP` empty, with the decision recorded in its `CONTRACT_DECISIONS`); the checkpoint revision rises by one and the epoch stays. Read the new member set with `show` and keep reconciling with it; a new claim names only the remaining members. A started member and a new member of a checkpointed group are not supported.
+`kander coordinator remove-member` takes one unstarted member out of a group that has a checkpoint, so the others go on without waiting for it. Its request names group_id, member, expected_revision, expected_epoch, decision, and reason, all required. Run it only on a user decision, as for `recover`. The member must be in `backlog/` or `todo/` with no start, claim, dispatch, or review of any kind, at least one other member must stay, and no remaining member may list it in `PREREQUISITES`. The card becomes a standalone card (`TASK_GROUP` empty, with the decision recorded in its `CONTRACT_DECISIONS`); the checkpoint revision rises by one and the epoch stays. Read the new member set with `show` and keep reconciling with it; a new claim names only the remaining members. A started member and a new member of a checkpointed group are not supported.

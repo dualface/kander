@@ -1,7 +1,5 @@
 # kander start
 
-Source: moved from `KANDER-KANBAN-RULES.md` "Command Contract" ("Configured Execution Agents", "Start Parameters and Metadata", "Card Pins", "Launchers")
-
 ## Purpose and users
 
 Launches an executing agent on a `todo/` card in its own container and writes the session identity to the card. Used by the card creator (intake option 2, single card) and by the orchestrator; a session that executes a card itself claims with `kander move <task-id> working --owner <agent>` instead.
@@ -82,8 +80,6 @@ kander start --host build-b 20261118-example-task
 - If the user names a launcher after the failure, the agent may pass that value (for example, `--launcher herdr` or `--launcher luvus`) only for the launches the user's words cover.
 
 **Choosing the Card and Coordinating After Launch**
-
-Source: moved from `KANDER-KANBAN-RULES.md` "Claiming, Starting, and Coordination".
 
 - When no task is specified and `todo/` has several cards, list the candidates for the user; task groups are ordered by confirmed dependencies, not asked card by card. When a specified card belongs to a task group, inspect the group and its prerequisites before claiming and use the member-card start entry in `snippets/orchestrate-start.md` "Task Orchestration". If that makes the current agent the orchestrator, advance the group in dependency order instead of claiming the requested card early. For other unmet start conditions, only report the gap; never claim or move back to `backlog/`.
 

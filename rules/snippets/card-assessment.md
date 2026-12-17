@@ -1,7 +1,5 @@
 # Card Assessment
 
-Source: moved from `KANDER-KANBAN-RULES.md` "Task Scale and Grouping".
-
 Read this file when you create a card, complete or review its contract, or raise an assessment field. It defines the fields `DIFFICULTY`, `RISK`, and `SCALE`, the `SIZE` that Kander derives from them, and the gates and documents they select. Card content stays in `snippets/card-content.md`.
 
 ### Assessment Fields
@@ -38,7 +36,7 @@ The amount of work and coordination. It selects the card documents.
   - The change spans two or more modules, and a later step needs the result of an earlier step. A module is a top-level component of the project: a group of packages, a library, a service, or an application. A single package is not a module by itself. Documentation, the changelog, and the tests of a changed module are not another module.
   - The change migrates existing data, configuration, or a storage format.
   - Verification needs more than one platform, more than one device, or a manual step.
-- `L`: the work has phases, or it carries a release or rollback plan. Such work is normally a task group (`KANDER-TASK-GROUP-RULES.md` "Task Splitting and Task Groups"). A card that stays one `L` card states the reason in `plan.md`, and its independent card review must accept that reason.
+- `L`: the work has phases, or it carries a release or rollback plan. First check whether the phases are goals the user can accept on their own, and split those that are (`KANDER-TASK-GROUP-RULES.md` "Task Splitting and Task Groups"). Work with one goal stays one `L` card, however large. The card states that reason in `plan.md`, and its independent card review must accept that reason.
 
 ### Derived SIZE, Card Review, and Documents
 

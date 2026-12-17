@@ -1,7 +1,5 @@
 # kander init
 
-Source: moved from `KANDER-KANBAN-RULES.md` "Command Contract" ("Initializing the Board")
-
 ## Purpose and users
 
 Binds a checkout to a service project and writes the project reference to the Kander rules into its project rules files. Used by the user when configuring a client. Normal clients never open local board storage.

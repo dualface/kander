@@ -1,7 +1,5 @@
 # kander update
 
-Source: moved from `KANDER-KANBAN-RULES.md` "Command Contract" and `KANDER-KANBAN-RULES.md` "Entries and Documents"
-
 ## Purpose and users
 
 Publishes a card document (the body `spec.md`, `plan.md`, `report.md`, or an ordinary attachment) under compare-and-swap. The only way an agent edits a card; direct file writes are forbidden.

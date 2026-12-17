@@ -1,7 +1,5 @@
 # kander new
 
-Source: moved from `KANDER-KANBAN-RULES.md` "Command Contract" and `KANDER-KANBAN-RULES.md` "Task Scale and Grouping"
-
 ## Purpose and users
 
 Creates a card in `backlog/` from the template. Used by the card creator; cards are created only through `new`, never by writing files.

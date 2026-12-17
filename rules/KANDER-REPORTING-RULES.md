@@ -2,7 +2,7 @@
 
 This file defines the reporting format only; it adds no Git, review, or task group gates. Write N/A for steps that do not apply.
 
-- When a non-kanban task ends, give one sentence with the goal, completion status, actual commit state, and branch; for non-Git tasks write "No commit, branch not applicable".
+- When a non-kanban task ends, start with one sentence: the goal, completion status, actual commit state, and branch; for non-Git tasks write "No commit, branch not applicable". Then add what another rule requires of this task, and nothing else: the delivery evidence (verification, review result or skip notice, integration) and the unresolved items. "Report Wording" applies.
 
 ## Completion Report
 

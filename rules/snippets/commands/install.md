@@ -1,7 +1,5 @@
 # kander install
 
-Source: new in this file; the rule files did not describe this command beyond its syntax line
-
 ## Purpose and users
 
 Runs the interactive installer. It only informs, asks, and confirms; after the confirmation it copies the binary and runs the install steps `kander doctor` runs (`snippets/commands/doctor.md` "Install Steps"), with the language and server chosen here. Kander is installed globally only and writes no files into agent configuration directories (`~/.agents/kander/` is the only agent-side global location): `kander init` writes the project reference that makes a project load the rules. Used by the user; bare `kander` enters the same flow at startup when the install steps of the running version have not completed.

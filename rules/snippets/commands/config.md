@@ -1,7 +1,5 @@
 # kander config
 
-Source: moved from `KANDER-KANBAN-RULES.md` "Command Contract"
-
 ## Purpose and users
 
 Prints the merged effective configuration of the current scope. Every agent runs `kander config --json` at session start per `KANDER-AGENTS.md` "Every Session" and before each round of Kander work.

@@ -1,7 +1,5 @@
 # kander show
 
-Source: moved from `KANDER-KANBAN-RULES.md` "Command Contract"
-
 ## Purpose and users
 
 Prints one card, or with `--document` one document of it. Every agent that edits a card first obtains its current revision here (`KANDER-KANBAN-RULES.md` "Entries and Documents"). It is also the only way to read a card document other than `spec.md`.

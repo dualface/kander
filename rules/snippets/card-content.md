@@ -1,7 +1,5 @@
 # Card Content
 
-Source: moved from `KANDER-KANBAN-RULES.md` "Entries and Documents" and "Post-Creation Self-Review", with content requirements from the review, intake, task group, and issue rules.
-
 Read this file before creating, completing, updating, or reviewing a card. It defines the card template, contract content, saved plans, and creation checks in one place. Workflow rules reference these definitions and retain their applicability, authorization, and operational rules. Storage and controlled publication remain in `KANDER-KANBAN-RULES.md` "Entries and Documents". Apply conditional requirements only when their stated workflow applies.
 
 ### Small Task Template (`<task-id>/spec.md`)

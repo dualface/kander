@@ -1,7 +1,5 @@
 # kander issue
 
-Source: new in this file; the issue workflow is `KANDER-ISSUE-RULES.md`
-
 ## Purpose and users
 
 Reads GitHub issues and turns them into cards or triage sessions. Used by the user and by issue sessions; `KANDER-ISSUE-RULES.md` binds whenever an issue is imported, investigated, or taken over.

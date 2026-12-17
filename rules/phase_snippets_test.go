@@ -6,7 +6,6 @@ import (
 	"testing"
 )
 
-// The phase snippets this card moved out of the kanban and git rules.
 var phaseSnippets = []string{
 	"snippets/card-assessment.md",
 	"snippets/execute-single.md", "snippets/orchestrate-sessions.md", "snippets/failure-recovery.md",
@@ -25,7 +24,7 @@ func words(t *testing.T, name string) int {
 	return len(strings.Fields(string(data)))
 }
 
-func TestPhaseSnippetsExistWithSource(t *testing.T) {
+func TestPhaseSnippetsStartWithAHeading(t *testing.T) {
 	for _, name := range phaseSnippets {
 		data, err := File(name)
 		if err != nil {
@@ -35,8 +34,17 @@ func TestPhaseSnippetsExistWithSource(t *testing.T) {
 		if !strings.HasPrefix(lines[0], "# ") {
 			t.Fatalf("%s must start with a level-one heading: %q", name, lines[0])
 		}
-		if !regexp.MustCompile("(?m)^Source: moved from `KANDER-[A-Z-]+\\.md` \"[^\"]+\"").MatchString(string(data)) {
-			t.Fatalf("%s lacks a Source line naming the file and section it came from", name)
+	}
+}
+
+func TestPublishedFilesCarryNoSourceLine(t *testing.T) {
+	for _, name := range Names() {
+		data, err := File(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if regexp.MustCompile(`(?m)^Source: `).Match(data) {
+			t.Errorf("%s says where its text came from; the Git history holds that", name)
 		}
 	}
 }

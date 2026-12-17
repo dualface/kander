@@ -1,7 +1,5 @@
 # kander check
 
-Source: moved from `KANDER-KANBAN-RULES.md` "Command Contract" ("Check and Liveness Classification")
-
 ## Purpose and users
 
 Validates cards and probes executing agents (`check`), and analyzes a Git delivery (`check delivery`) or the overlap between two branches (`check overlap`). Used by every executing agent for its own card and delivery self-check, and by the orchestrator for the group.

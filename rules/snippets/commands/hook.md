@@ -1,7 +1,5 @@
 # kander hook
 
-Source: new in this file
-
 ## Purpose and users
 
 Lists, inspects, validates, tests, retries, replays, and reloads local and server event hooks. Used by the user to operate event hooks.

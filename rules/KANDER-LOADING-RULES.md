@@ -1,6 +1,6 @@
 # Kander Rule Loading
 
-This file says where Kander is installed, which rule files exist, and when each one is read. `KANDER-AGENTS.md` sends every session here after the configuration and `KANDER-BASE-RULES.md`. This file is read in every session.
+This file says where Kander is installed, which rule files exist, and when each one is read. Every session reads it.
 
 ## Scope
 
@@ -21,7 +21,7 @@ Kander is installed globally, once per user; there is no project install. The ru
 
 ## Language Details
 
-- `agent_language` governs all user-facing replies, card titles and bodies, execution records, completion and review reports, and `notify`/`resume` messages; if missing or empty, use the user's language.
+- `agent_language` governs all user-facing replies, card titles and bodies, execution records, completion and review reports, and `notify`/`resume` messages; if missing or empty, use the language the user writes in.
 - Card `LANGUAGE` overrides configuration; `kander new` freezes it at creation. Cards without it use configuration. New and imported cards state this hard requirement for every related conversation. Task files supply it for old cards; delivery lines need no language suffix.
 - Commit messages, comments, and identifiers follow project conventions.
 - `language` selects only Kander's interface language.
@@ -33,7 +33,7 @@ Every rule file applies to every project. Read each one when its trigger arrives
 | Rule file                       | When to read                                                                  |
 | ------------------------------- | ----------------------------------------------------------------------------- |
 | `KANDER-CODE-RULES.md`          | Before changing code or verifying                                             |
-| `KANDER-COLLABORATION-RULES.md` | When starting a collaborative task                                            |
+| `KANDER-COLLABORATION-RULES.md` | Before the first task of a session that changes files, asks the user to choose, or touches credentials |
 | `KANDER-GIT-RULES.md`           | Before a branch, commit, or integration                                       |
 | `KANDER-TASK-INTAKE-RULES.md`   | Before the first code write of a request expected to change code; also for a new bug or feature request |
 | `KANDER-TASK-GROUP-RULES.md`    | When planning or running a task group                                         |
@@ -45,7 +45,7 @@ Every rule file applies to every project. Read each one when its trigger arrives
 
 ## Phase Snippets
 
-Phase rules live in `snippets/`; prompts and rule references name what to read. Every applicable rule binds whether read or not. Command contracts: `snippets/commands/`.
+Phase rules live in `snippets/`; prompts and rule references name what to read. Read a file when its trigger in this table or in "Rule Files" arrives, before you act. After a missed trigger, read it and fix what does not comply. Command contracts: `snippets/commands/`.
 
 | Snippet | Read when |
 | --- | --- |
@@ -64,13 +64,15 @@ Phase rules live in `snippets/`; prompts and rule references name what to read. 
 | `snippets/orchestrate-review.md` | Review batches, dispatch-back, batch closure |
 | `snippets/orchestrate-integrate.md` | Group merge-back, wrap-up, cleanup failures |
 | `snippets/self-executed-group.md` | One session orchestrates and executes the members |
-| `snippets/fix-round.md` | A `notify --kind fix` dispatch arrives |
+| `snippets/fix-round.md` | A `notify --kind fix` dispatch arrives, or the review of a card you execute reports findings |
 | `snippets/wrap-up.md` | A `notify --kind wrap-up` dispatch arrives |
 | `snippets/residual-triage.md` | Triaging the residual ledger |
 
 ## Rule Wording
 
 In a sentence that directs the agent, `must` marks an obligation, `never` marks a prohibition, and `may` marks a permission. A plain imperative sentence is an obligation. A sentence that describes the behaviour of a tool, the system, or a card uses these words in their ordinary sense, and `can` states a capability.
+
+**User decision.** Where a rule or command needs a user decision, its quote, or its reference, either the user's own decision or a recorded Leader decision satisfies it, the latter only within `snippets/orchestrate-sessions.md` "Adopting a Recommended Option" or "Delegated Decisions". Never present a Leader decision as the user's words. The asking agent never adopts its own recommendation.
 
 ## Rule Precedence
 

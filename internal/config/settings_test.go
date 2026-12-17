@@ -101,8 +101,6 @@ func TestExecutorCodeMode(t *testing.T) {
 		testassert.True(t, slices.Contains(lines, Text("config.executor_code_mode")+": "+FormatSwitch(true)), "kander config does not show the switch: %q", lines)
 	})
 
-	// The key on another agent's entry is ignored with a notice that names its JSON
-	// path; the agent stays usable and a save writes the value back.
 	t.Run("ignored on another agent and preserved on save", func(t *testing.T) {
 		setupHome(t)
 		doc := scopeDocument(t)
@@ -136,7 +134,6 @@ func TestExecutorCodeMode(t *testing.T) {
 	t.Run("save keeps true and omits false", func(t *testing.T) {
 		setupHome(t)
 		doc := scopeDocument(t)
-		// An absolute path of this platform: Windows does not take /opt/claude as one.
 		claudePath := filepath.Join(t.TempDir(), "claude")
 		doc["agents"] = map[string]any{"claude": map[string]any{"executor_code_mode": true, "path": claudePath}}
 		path := writeScope(t, doc)
@@ -377,11 +374,15 @@ func TestChatSettings(t *testing.T) {
 	})
 }
 
-func TestReadSentenceCopiesMatch(t *testing.T) {
+func TestReadSentenceIsOnlyInTheRulesEntry(t *testing.T) {
 	want := CommandReadSentence("<rules root>")
-	for _, name := range []string{"snippets/commands/README.md", "KANDER-KANBAN-RULES.md", "KANDER-AGENTS.md", "KANDER-BASE-RULES.md"} {
+	for _, name := range rules.Names() {
 		data, err := rules.File(name)
 		testassert.NoErr(t, err)
-		testassert.Contains(t, string(data), want, "%s does not carry the conditional read sentence verbatim", name)
+		count := 0
+		if name == "KANDER-AGENTS.md" {
+			count = 1
+		}
+		testassert.Eq(t, strings.Count(string(data), want), count, "%s: conditional read sentence", name)
 	}
 }

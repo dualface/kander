@@ -1,7 +1,5 @@
 # kander policy
 
-Source: new in this file
-
 ## Purpose and users
 
 Shows, initializes, and changes the project policy: the four configuration values the server keeps per project for every client. They are `git.branch_mode`, `review_stages` (`large` and `small`, each with `PMQA` and `Security`), `agent_language`, and `issue.result_on_done`. Every other key stays host configuration. Used by the user; any client bound to the project may change the policy.

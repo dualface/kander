@@ -1,7 +1,5 @@
 # kander doctor
 
-Source: new in this file; the rule files did not describe this command beyond its syntax line
-
 ## Purpose and users
 
 Runs the install steps without a confirmation, then checks the environment. The install steps are the ones `kander install` runs after its confirmation and the version refresh runs without services; a direct doctor run uses the configured language and the server of `config.json`'s `server.url`. The checks cover the binary, terminal tools, agents, the host, and the configuration. Run by the user, also after every upgrade.

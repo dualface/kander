@@ -1,7 +1,5 @@
 # kander dispatch
 
-Source: moved from `KANDER-KANBAN-RULES.md` "Command Contract" ("Durable Dispatch")
-
 ## Purpose and users
 
 Inspects and ends durable dispatches: the receipts behind `notify` and `resume` rounds. Used by the orchestrator to reconcile uncertainty (`show`), to prepare an explicit intent or check a Git integration candidate (`prepare`), to obtain the on-behalf wrap-up grant (`authorize-wrap-up`), to record a terminal decision (`fail`, `cancel`), and to give a completed binding a direct exit (`settle`). Executing agents consume dispatches through the ID/epoch-bound forms of `move` and `update`.

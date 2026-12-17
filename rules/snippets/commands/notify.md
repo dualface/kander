@@ -1,7 +1,5 @@
 # kander notify
 
-Source: moved from `KANDER-KANBAN-RULES.md` "Command Contract" ("Notify and Recovery" and the probe classification)
-
 ## Purpose and users
 
 Dispatches items back to the original executing agent. It is the single interface the orchestrator uses for review findings (`--kind fix`), task branch synchronization (`--kind sync`), and post-integration wrap-up (`--kind wrap-up`). It queues a request that the worker of the host holding the execution delivers; it starts and recovers no agent. A stopped executor continues only through `kander resume`.

@@ -1,7 +1,5 @@
 # kander web
 
-Source: new in this file
-
 ## Purpose and users
 
 Serves the browser board of the bound project on a loopback address, a local copy of the terminal kanban. Run by the user in a bound checkout, never by agents.

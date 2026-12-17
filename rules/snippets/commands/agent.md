@@ -1,7 +1,5 @@
 # kander agent
 
-Source: new in this file
-
 ## Purpose and users
 
 Lists, inspects, checks, and migrates agent definitions (built-in and global). Used by the user when authoring, diagnosing, or upgrading agent plugins.

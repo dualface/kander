@@ -1,7 +1,5 @@
 # kander pick
 
-Source: moved from `KANDER-KANBAN-RULES.md` "Command Contract"
-
 ## Purpose and users
 
 Moves a `backlog/` card into `todo/`. Used by the card creator right after the card checks, and by the orchestrator just before each `start`.

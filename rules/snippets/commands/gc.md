@@ -1,7 +1,5 @@
 # kander gc
 
-Source: new in this file
-
 ## Purpose and users
 
 Reclaims the local client data that finished cards left on this host. That is their task worktrees and task branches, the review runtime copies of finished review runs, finished journal records, and the evidence refs left on the common remote. When the bound server runs on this host and its administration key is readable, it also runs `kander server gc` in the same plan and confirmation. Used by the user.

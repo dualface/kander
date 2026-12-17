@@ -1,7 +1,5 @@
 # kander guard-write
 
-Source: moved from `KANDER-KANBAN-RULES.md` "Command Contract"
-
 ## Purpose and users
 
 Runs the advisory pre-write check that agent hooks call before writing a path. Agents edit cards through `update`, never through this command.
