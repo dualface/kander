@@ -29,6 +29,15 @@ Pure Q&A, read-only investigation, and minor documentation or configuration twea
 4. Confirm the plan and skip the board (this session executes and integrates the work without cards)
 ```
 
+**Quick-start shorthands.** A user may select an intake option directly with an unambiguous shorthand—upfront with the request, when confirming a plan, or in reply to the numbered options—without waiting for or repeating the 1–4 question. Every shorthand carries that option's full workflow and authorization, including planning the split, checking work in flight, and completing all card and group checks before starting:
+
+- **Option 2** (create the cards and hand them off to a separate executing agent or orchestrator): `"create and start"`, `"card and start"`, `"create card(s) and launch"`, `"建卡启动"`, `"建卡并启动"`, `"建卡派发"`, or an explicit instruction to create cards and hand them off to an executing agent or orchestrator.
+- **Option 1** (create the cards and execute them in this session): `"create and execute"`, `"card and execute"`, `"create card(s) and run here"`, `"建卡执行"`, `"建卡并执行"`, `"建卡自己执行"`, or an explicit instruction to create cards and execute them in the current session.
+- **Option 3** (create the cards only, leave them in `backlog/`): `"create card(s) only"`, `"backlog only"`, `"只建卡"`, `"仅建卡"`.
+- **Option 4** (skip the board and execute directly in this session): `"skip the board"`, `"no card"`, `"不建卡"`, `"不建卡直接改"`, `"不建卡直接执行"`.
+
+Bare or ambiguous phrases—such as `"start"`, `"go ahead"`, `"do it"`, `"fix this"`, `"实现吧"`, `"开始吧"`, or `"直接改"` without explicitly skipping the board—do not match a quick-start shorthand and leave intake pending (a later start instruction for cards already left in `backlog/` under option 3 still follows option 3 below).
+
 - For options 1, 2, and 3, card content follows `snippets/card-content.md`.
 
 - **Option 1** authorizes the plan, the development, and the kanban flow at once, including the merge-back steps the plan states, for every standalone card and task group it names; never ask again before starting or integrating. Choosing it is the explicit request for the current agent to execute the cards itself per `snippets/execute-single.md` "Claiming, Starting, and Coordination": each card is claimed with `kander move <task-id> working --owner <agent>` and no separate executing agent is launched. For a standalone card, this covers integration into the mainline branch and cleanup under the conditions in `snippets/git-integrate.md` "Integration and Cleanup"; the completion flow is `snippets/execute-single.md` "Execution and Completion".
