@@ -93,6 +93,7 @@ func (s *Server) wrapHandler(mux http.Handler) http.Handler {
 		s.activateServing()
 		started := time.Now()
 		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set(api.HeaderProtocol, strconv.Itoa(api.ProtocolVersion))
 		ew := newEnvelopeWriter(w)
 		defer func() {
 			if rec := recover(); rec != nil {
@@ -111,7 +112,6 @@ func (s *Server) wrapHandler(mux http.Handler) http.Handler {
 		}()
 		mux.ServeHTTP(ew, r)
 		if !ew.matched && !ew.wroteHeader {
-			w.Header().Set(api.HeaderProtocol, strconv.Itoa(api.ProtocolVersion))
 			status := ew.muxStatus
 			var body api.Error
 			switch status {

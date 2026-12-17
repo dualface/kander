@@ -336,7 +336,7 @@ The server and client protocol ranges must overlap; protocol 6 and 7 clients omi
 
 ### JSON error envelope and HTTP consistency
 
-Every HTTP response served by `kander server` sets `X-Content-Type-Options: nosniff`. Every non-2xx route response — including router fallbacks and handler panics — returns `Content-Type: application/json; charset=utf-8`, the `Kander-Protocol` header, and a JSON `api.Error` object `{code, message, board_code}`:
+Every HTTP response served by `kander server` — including the unauthenticated `/api/v1/health`, `/api/v1/ready`, and `/api/v1/version` probes — sets `X-Content-Type-Options: nosniff` and `Kander-Protocol`. Every non-2xx route response — including router fallbacks and handler panics — returns `Content-Type: application/json; charset=utf-8` and a JSON `api.Error` object `{code, message, board_code}`, except `GET /api/v1/ready`, which returns HTTP `503` with an `api.Health` payload (`{"status":"starting","ready":false}`) while the server is starting:
 
 - Unmatched paths return HTTP `404` with `code: "route_not_found"`.
 - Registered paths called with an unsupported HTTP method return HTTP `405` with the `Allow` header preserved and `code: "method_not_allowed"`.

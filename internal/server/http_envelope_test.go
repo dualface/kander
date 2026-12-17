@@ -97,12 +97,58 @@ func TestHTTPEnvelopeFallbackRoutesHeadersAndPathValues(t *testing.T) {
 	testassert.Eq(t, authSeen[0].ProjectID, info.ID)
 	testassert.Eq(t, authSeen[0].Task, task.TaskID)
 
-	for _, probe := range []string{"/api/v1/health", "/api/v1/ready", "/api/v1/version"} {
-		rec = httptest.NewRecorder()
-		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, probe, nil))
-		testassert.Eq(t, rec.Code, http.StatusOK, "probe %s", probe)
-		testassert.Eq(t, rec.Header().Get("X-Content-Type-Options"), "nosniff", "probe %s nosniff", probe)
-	}
+	authSeen = nil
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/health", nil))
+	testassert.Eq(t, rec.Code, http.StatusOK)
+	testassert.Eq(t, rec.Header().Get("Content-Type"), "application/json; charset=utf-8")
+	testassert.Eq(t, rec.Header().Get("X-Content-Type-Options"), "nosniff")
+	testassert.Eq(t, rec.Header().Get(api.HeaderProtocol), strconv.Itoa(api.ProtocolVersion))
+	var health api.Health
+	testassert.NoErr(t, json.Unmarshal(rec.Body.Bytes(), &health))
+	testassert.Eq(t, health, api.Health{Status: "alive", Ready: true})
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/ready", nil))
+	testassert.Eq(t, rec.Code, http.StatusOK)
+	testassert.Eq(t, rec.Header().Get("Content-Type"), "application/json; charset=utf-8")
+	testassert.Eq(t, rec.Header().Get("X-Content-Type-Options"), "nosniff")
+	testassert.Eq(t, rec.Header().Get(api.HeaderProtocol), strconv.Itoa(api.ProtocolVersion))
+	var ready api.Health
+	testassert.NoErr(t, json.Unmarshal(rec.Body.Bytes(), &ready))
+	testassert.Eq(t, ready, api.Health{Status: "ready", Ready: true})
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/version", nil))
+	testassert.Eq(t, rec.Code, http.StatusOK)
+	testassert.Eq(t, rec.Header().Get("Content-Type"), "application/json; charset=utf-8")
+	testassert.Eq(t, rec.Header().Get("X-Content-Type-Options"), "nosniff")
+	testassert.Eq(t, rec.Header().Get(api.HeaderProtocol), strconv.Itoa(api.ProtocolVersion))
+	var version api.VersionInfo
+	testassert.NoErr(t, json.Unmarshal(rec.Body.Bytes(), &version))
+	testassert.Eq(t, version, api.VersionInfo{Protocol: api.ProtocolVersion, MinProtocol: api.MinProtocolVersion, ServerVersion: "test"})
+
+	s.ready.Store(false)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/ready", nil))
+	testassert.Eq(t, rec.Code, http.StatusServiceUnavailable)
+	testassert.Eq(t, rec.Header().Get("Content-Type"), "application/json; charset=utf-8")
+	testassert.Eq(t, rec.Header().Get("X-Content-Type-Options"), "nosniff")
+	testassert.Eq(t, rec.Header().Get(api.HeaderProtocol), strconv.Itoa(api.ProtocolVersion))
+	var starting api.Health
+	testassert.NoErr(t, json.Unmarshal(rec.Body.Bytes(), &starting))
+	testassert.Eq(t, starting, api.Health{Status: "starting", Ready: false})
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/health", nil))
+	testassert.Eq(t, rec.Code, http.StatusOK)
+	testassert.Eq(t, rec.Header().Get("X-Content-Type-Options"), "nosniff")
+	testassert.Eq(t, rec.Header().Get(api.HeaderProtocol), strconv.Itoa(api.ProtocolVersion))
+	var aliveStarting api.Health
+	testassert.NoErr(t, json.Unmarshal(rec.Body.Bytes(), &aliveStarting))
+	testassert.Eq(t, aliveStarting, api.Health{Status: "alive", Ready: false})
+	s.ready.Store(true)
+	testassert.Eq(t, len(authSeen), 0)
 
 	logs.reset()
 	rec = httptest.NewRecorder()
