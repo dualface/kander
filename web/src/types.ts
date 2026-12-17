@@ -1,0 +1,193 @@
+export const BOARD_STATES = ["backlog", "todo", "working", "review", "done"] as const;
+export const ARCHIVE_STATES = ["archived", "trash"] as const;
+
+export type Language = "cn" | "en" | "ja";
+export type ThemeChoice = "light" | "dark" | "auto";
+export type ConnectionState = "connecting" | "live" | "reconnecting";
+export type ActionName = "start" | "talk" | "focus" | "pick" | "backlog" | "archive" | "trash";
+
+export interface ProjectMeta {
+  name: string;
+  id: string;
+  root: string;
+}
+
+export interface Meta {
+  active_project: ProjectMeta;
+  server_url: string;
+  language: string;
+  supported_languages: string[];
+  csrf_token: string;
+  theme_default: string;
+  i18n: Record<string, string>;
+  capabilities: Record<string, boolean>;
+}
+
+export interface ClaimInfo {
+  status: string;
+  client_id: string;
+  host: string;
+  owner: string;
+  generation: number;
+  expires_at?: string;
+}
+
+export interface AgentStatus {
+  class: string;
+  status: string;
+  runtime_state: string;
+  reason: string;
+  observed_at?: string;
+  valid: boolean;
+}
+
+export interface Card {
+  task_id: string;
+  title: string;
+  state: string;
+  revision: number;
+  kind?: string;
+  type?: string;
+  difficulty?: string;
+  risk?: string;
+  scale?: string;
+  task_group?: string;
+  owner?: string;
+  submitter?: string;
+  assignee?: string;
+  request?: boolean;
+  decision_mode?: string;
+  created_at?: string;
+  started_at?: string;
+  completed_at?: string;
+  time?: string;
+  result?: string;
+  execution_label?: string;
+  claim?: ClaimInfo;
+  agent_status?: AgentStatus;
+  local?: boolean;
+}
+
+export interface BoardResponse {
+  project: string;
+  cursor: string;
+  observed_at?: string;
+  warnings?: string[];
+  query?: string;
+  include_archived: boolean;
+  trash_count: number;
+  archived_count: number;
+  tasks: Card[];
+}
+
+export interface DocumentRef {
+  path: string;
+  label: string;
+}
+
+export type DecisionRecord = Record<string, unknown>;
+
+export interface TaskDetail extends Card {
+  html: string;
+  text: string;
+  documents: DocumentRef[];
+  decisions: DecisionRecord[];
+  available_actions: string[];
+  start_problem?: string;
+  talk_prompt?: string;
+  warnings?: string[];
+}
+
+export interface DocumentResponse {
+  path: string;
+  text: string;
+  html?: string;
+  sha256?: string;
+  revision?: number;
+}
+
+export interface EventRecord {
+  seq: number;
+  kind?: string;
+  type: string;
+  task_id?: string;
+  state?: string;
+  revision?: number;
+  at?: string;
+  actor?: string;
+  data?: Record<string, unknown>;
+}
+
+export interface EventsFrame {
+  cursor?: string;
+  events: EventRecord[];
+  has_more?: boolean;
+}
+
+export interface HistoryResponse {
+  epoch?: string;
+  pruned_through_seq?: number;
+  head_seq?: number;
+  has_more: boolean;
+  next_before_seq?: number;
+  events: EventRecord[];
+}
+
+export interface StartPreview {
+  task_id: string;
+  state: string;
+  size?: string;
+  tier?: string;
+  agent: string;
+  launcher: string;
+  container_supported: boolean;
+  startable: boolean;
+  warnings?: string[];
+}
+
+export interface StartRequest {
+  agent?: string;
+  launcher?: string;
+  expected_revision: number;
+}
+
+export interface StartResult {
+  task_id: string;
+  agent: string;
+  launcher: string;
+  address?: string;
+  superseded?: boolean;
+  warnings?: string[];
+}
+
+export interface MoveRequest {
+  action: "pick" | "backlog" | "archive" | "trash";
+  expected_revision: number;
+  result?: string;
+  reason?: string;
+  decision?: string;
+  duplicate_of?: string;
+}
+
+export interface MoveResult {
+  task_id: string;
+  state: string;
+  revision: number;
+}
+
+export interface FocusResult {
+  message?: string;
+}
+
+export interface ChatPreview {
+  agent: string;
+  launcher: string;
+  container_supported: boolean;
+}
+
+export interface ChatResult {
+  agent: string;
+  launcher: string;
+  address?: string;
+  warnings?: string[];
+}

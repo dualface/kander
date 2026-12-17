@@ -1,0 +1,244 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--bg-page);
+  color: var(--text-primary);
+  font-family: var(--system-font-sans);
+  font-size: 14px;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+  -webkit-text-size-adjust: 100%;
+}
+
+h1,
+h2,
+h3,
+p,
+ul,
+ol,
+dl,
+dd {
+  margin: 0;
+  padding: 0;
+}
+
+ul,
+ol {
+  list-style: none;
+}
+
+a {
+  color: var(--accent);
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.muted {
+  color: var(--text-secondary);
+}
+
+.bootstrap {
+  padding: var(--space-28);
+  color: var(--text-secondary);
+}
+
+.button {
+  min-height: var(--size-control);
+  padding: 0 var(--space-16);
+  border: 1px solid var(--separator-strong);
+  border-radius: var(--radius-segment);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font: inherit;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.button:hover:not(:disabled) {
+  background: var(--fill-secondary);
+}
+
+.button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.button-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--text-on-fill);
+}
+
+.button-primary:hover:not(:disabled) {
+  background: var(--accent);
+  filter: brightness(1.08);
+}
+
+.button-quiet {
+  min-height: var(--size-control-sm);
+  border-color: transparent;
+  background: transparent;
+}
+
+input[type="text"],
+input[type="search"],
+select,
+textarea {
+  min-height: var(--size-control-sm);
+  padding: var(--space-6) var(--space-10);
+  border: 1px solid var(--separator-strong);
+  border-radius: var(--radius-segment);
+  background: var(--fill-field);
+  color: var(--text-primary);
+  font: inherit;
+}
+
+textarea {
+  width: 100%;
+  resize: vertical;
+}
+
+[aria-invalid="true"] {
+  border-color: var(--status-failed);
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 var(--space-8);
+  border-radius: var(--radius-badge);
+  background: var(--fill-tertiary);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 20px;
+}
+
+.count {
+  display: inline-block;
+  min-width: 20px;
+  padding: 0 var(--space-6);
+  border-radius: var(--radius-pill);
+  background: var(--fill-tertiary);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 20px;
+  text-align: center;
+}
+
+.banner {
+  margin: 0 var(--space-16);
+  padding: var(--space-8) var(--space-12);
+  border-radius: var(--radius-segment);
+}
+
+.banner-error {
+  background: var(--status-failed-soft);
+  color: var(--status-failed);
+}
+
+.banner-warning {
+  background: var(--status-attention-soft);
+  color: var(--status-attention);
+}
+
+.toast {
+  display: flex;
+  align-items: center;
+  gap: var(--space-12);
+  margin: var(--space-8) var(--space-16) 0;
+  padding: var(--space-4) var(--space-12);
+  border-radius: var(--radius-segment);
+  box-shadow: var(--elevation-1);
+}
+
+.toast-success {
+  background: var(--status-online-soft);
+  color: var(--status-online);
+}
+
+.toast-error {
+  background: var(--status-failed-soft);
+  color: var(--status-failed);
+}
+
+.toast-text {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.state-box {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-12);
+  padding: var(--space-20);
+}
+
+.inline-error,
+.field-error {
+  color: var(--status-failed);
+}
+
+.warnings {
+  padding: var(--space-8) var(--space-12);
+  border-radius: var(--radius-segment);
+  background: var(--status-attention-soft);
+  color: var(--status-attention);
+}
+
+.kv {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.kv-row {
+  display: grid;
+  grid-template-columns: minmax(96px, 30%) 1fr;
+  gap: var(--space-8);
+}
+
+.kv dt {
+  color: var(--text-secondary);
+}
+
+.kv dd {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

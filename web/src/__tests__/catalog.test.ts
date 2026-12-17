@@ -1,0 +1,83 @@
+import { describe, expect, it } from "vitest";
+import actionsEn from "../../../internal/i18n/locales/actions/en.json";
+import webCn from "../../../internal/i18n/locales/web/zh-CN.json";
+import webEn from "../../../internal/i18n/locales/web/en.json";
+import webJa from "../../../internal/i18n/locales/web/ja.json";
+
+const sources = import.meta.glob("../**/*.{ts,tsx}", { query: "?raw", import: "default", eager: true }) as Record<string, string>;
+const productionSources = Object.entries(sources).filter(([path]) => !path.includes("__tests__") && !path.includes("/test/"));
+
+function placeholders(text: string): string[] {
+  return [...text.matchAll(/\{\{\.V\d+\}\}/g)].map((match) => match[0]).sort();
+}
+
+describe("web catalogs", () => {
+  it("have identical keys, non-empty values and identical placeholders", () => {
+    const keys = Object.keys(webEn).sort();
+    expect(Object.keys(webCn).sort()).toEqual(keys);
+    expect(Object.keys(webJa).sort()).toEqual(keys);
+    for (const key of keys) {
+      for (const catalog of [webEn, webCn, webJa] as Record<string, string>[]) {
+        expect(catalog[key].trim(), key).not.toBe("");
+        expect(placeholders(catalog[key]), key).toEqual(placeholders((webEn as Record<string, string>)[key]));
+      }
+    }
+  });
+
+  it("only define web.* keys", () => {
+    for (const key of Object.keys(webEn)) {
+      expect(key.startsWith("web.")).toBe(true);
+    }
+  });
+
+  it("define every key the sources use literally", () => {
+    const known = new Set([...Object.keys(webEn), ...Object.keys(actionsEn)]);
+    const used = new Set<string>();
+    for (const [, text] of productionSources) {
+      for (const match of text.matchAll(/["'`]((?:web|actions)\.[a-z_]+)["'`]/g)) {
+        used.add(match[1]);
+      }
+    }
+    expect(used.size).toBeGreaterThan(40);
+    for (const key of used) {
+      expect(known.has(key), key).toBe(true);
+    }
+  });
+
+  it("define every dynamically built key", () => {
+    const known = new Set([...Object.keys(webEn), ...Object.keys(actionsEn)]);
+    const expected = [
+      ...["backlog", "todo", "working", "review", "done", "archived", "trash"].map((name) => `web.col_${name}`),
+      ...["working", "blocked", "waiting", "lost", "unreported", "unknown"].map((name) => `web.agent_${name}`),
+      ...["difficulty", "risk", "scale"].map((name) => `web.badge_${name}`),
+      ...["lapsed", "lost", "released"].map((name) => `web.claim_${name}`),
+      ...["connecting", "live", "reconnecting"].map((name) => `web.conn_${name}`),
+      ...["cn", "en", "ja"].map((name) => `web.lang_${name}`),
+      ...["light", "dark", "auto"].map((name) => `web.theme_${name}`),
+      ...["start", "focus", "pick", "backlog", "archive", "trash", "cancelled", "duplicate", "wontfix"].map((name) => `actions.${name}`),
+    ];
+    for (const key of expected) {
+      expect(known.has(key), key).toBe(true);
+    }
+  });
+});
+
+const styles = import.meta.glob("../styles/*.css", { query: "?raw", import: "default", eager: true }) as Record<string, string>;
+
+describe("source hygiene", () => {
+  it("keeps stylesheets free of comments", () => {
+    expect(Object.keys(styles).length).toBeGreaterThanOrEqual(6);
+    for (const [path, text] of Object.entries(styles)) {
+      expect(text, path).not.toMatch(/\/\*/);
+      expect(text.split("\n").length, path).toBeLessThan(1000);
+    }
+  });
+
+  it("keeps hand-written files under 1000 lines and free of comments", () => {
+    for (const [path, text] of Object.entries(sources)) {
+      expect(text.split("\n").length, path).toBeLessThan(1000);
+      expect(text, path).not.toMatch(/^\s*\/\//m);
+      expect(text, path).not.toMatch(/\/\*/);
+    }
+  });
+});

@@ -18,6 +18,7 @@ Thumbs.db
 /worktrees/
 /tmp/
 /kanban/
+/web/node_modules/
 
 .*
 !.gitattributes

@@ -1,0 +1,235 @@
+.detail {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 min(560px, 42vw);
+  min-width: 0;
+  overflow: auto;
+  border-left: 1px solid var(--separator);
+  background: var(--bg-content);
+}
+
+.detail-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-12);
+  padding: var(--space-16);
+  border-bottom: 1px solid var(--separator);
+}
+
+.detail-heading {
+  display: grid;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.detail-title {
+  font-size: 18px;
+  overflow-wrap: anywhere;
+}
+
+.detail-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-16);
+  padding: var(--space-16);
+}
+
+.actions-wrap {
+  display: grid;
+  gap: var(--space-8);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-8);
+}
+
+.start-problem {
+  padding: var(--space-8) var(--space-12);
+  border-radius: var(--radius-segment);
+  background: var(--status-attention-soft);
+  color: var(--status-attention);
+  overflow-wrap: anywhere;
+}
+
+.detail-meta {
+  display: grid;
+  gap: var(--space-10);
+}
+
+.tablist {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  padding: var(--space-4);
+  border-radius: var(--radius-track);
+  background: var(--fill-field);
+}
+
+.tab {
+  min-height: var(--size-control-sm);
+  padding: 0 var(--space-12);
+  border: 0;
+  border-radius: var(--radius-segment);
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.tab[aria-selected="true"] {
+  background: var(--fill-segment-selected);
+  color: var(--text-primary);
+  box-shadow: var(--elevation-1);
+}
+
+.tabpanel {
+  margin-top: var(--space-12);
+  min-height: 120px;
+}
+
+.prose {
+  min-width: 0;
+  color: var(--text-prose);
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}
+
+.prose h1,
+.prose h2,
+.prose h3,
+.prose h4 {
+  margin: var(--space-16) 0 var(--space-8);
+  line-height: 1.3;
+}
+
+.prose p,
+.prose ul,
+.prose ol,
+.prose pre,
+.prose table,
+.prose blockquote {
+  margin: 0 0 var(--space-12);
+}
+
+.prose ul {
+  list-style: disc;
+  padding-left: var(--space-20);
+}
+
+.prose ol {
+  list-style: decimal;
+  padding-left: var(--space-20);
+}
+
+.prose code {
+  padding: 0 var(--space-4);
+  border-radius: var(--radius-badge);
+  background: var(--bg-code);
+  font-family: var(--system-font-mono);
+  font-size: 0.92em;
+}
+
+.prose pre {
+  overflow: auto;
+  padding: var(--space-12);
+  border-radius: var(--radius-tile);
+  background: var(--bg-code);
+}
+
+.prose pre code {
+  padding: 0;
+  background: transparent;
+}
+
+.prose blockquote {
+  padding-left: var(--space-12);
+  border-left: 3px solid var(--separator-strong);
+  color: var(--text-secondary);
+}
+
+.prose table {
+  display: block;
+  overflow: auto;
+  border-collapse: collapse;
+}
+
+.prose th,
+.prose td {
+  padding: var(--space-4) var(--space-10);
+  border: 1px solid var(--separator-strong);
+}
+
+.prose img {
+  max-width: 100%;
+}
+
+.plain-text {
+  margin: 0;
+  overflow: auto;
+  padding: var(--space-12);
+  border-radius: var(--radius-tile);
+  background: var(--bg-code);
+  font-family: var(--system-font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.decisions,
+.timeline {
+  display: grid;
+  gap: var(--space-10);
+}
+
+.decision {
+  display: grid;
+  gap: var(--space-6);
+  padding: var(--space-10) var(--space-12);
+  border-radius: var(--radius-tile);
+  background: var(--fill-secondary);
+}
+
+.decision-head,
+.timeline-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-8);
+}
+
+.decision-id,
+.timeline-type {
+  font-family: var(--system-font-mono);
+  font-size: 12px;
+}
+
+.timeline-item {
+  padding: var(--space-6) 0;
+  border-bottom: 1px solid var(--separator);
+}
+
+.timeline-rev,
+.timeline-actor,
+.timeline-item time {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.timeline-wrap {
+  display: grid;
+  gap: var(--space-12);
+  justify-items: start;
+}
+
+@media (max-width: 960px) {
+  .workspace.has-detail .board-area {
+    display: none;
+  }
+
+  .detail {
+    flex-basis: 100%;
+    border-left: 0;
+  }
+}

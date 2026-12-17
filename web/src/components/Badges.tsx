@@ -1,0 +1,72 @@
+import { useI18n } from "../i18n";
+import type { AgentStatus, Card } from "../types";
+
+const GLYPHS: Record<string, string> = {
+  working: "◐",
+  blocked: "!",
+  waiting: "○",
+  lost: "×",
+  unreported: "◌",
+  unknown: "?",
+};
+
+export function agentClass(status: AgentStatus): string {
+  return status.class in GLYPHS ? status.class : "unknown";
+}
+
+export function AgentStatusView({ status }: { status: AgentStatus }) {
+  const { t } = useI18n();
+  const name = agentClass(status);
+  return (
+    <span className={`agent-status agent-${name}`} title={status.reason || undefined}>
+      <span className="agent-glyph" aria-hidden="true">
+        {GLYPHS[name]}
+      </span>
+      <span className="visually-hidden">{t("web.agent_status_label")}: </span>
+      {t(`web.agent_${name}`)}
+    </span>
+  );
+}
+
+const ASSESSMENTS = ["difficulty", "risk", "scale"] as const;
+
+function slug(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+}
+
+export function AssessmentBadges({ card }: { card: Card }) {
+  const { t } = useI18n();
+  const items = ASSESSMENTS.filter((key) => card[key]);
+  if (items.length === 0) {
+    return null;
+  }
+  return (
+    <ul className="badges" aria-label={t("web.badge_assessment")}>
+      {items.map((key) => (
+        <li key={key} className={`badge badge-${key} badge-${key}-${slug(card[key] as string)}`} title={t(`web.badge_${key}`)}>
+          <span className="visually-hidden">{t(`web.badge_${key}`)}: </span>
+          {card[key]}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+export function ExecutionLine({ card }: { card: Card }) {
+  const { t } = useI18n();
+  const claimStatus = card.claim && card.claim.status !== "active" ? card.claim.status : "";
+  if (!card.execution_label && !card.agent_status && !claimStatus) {
+    return null;
+  }
+  return (
+    <span className="execution">
+      {card.execution_label && (
+        <span className="execution-label" title={t("web.execution_label")}>
+          {card.execution_label}
+        </span>
+      )}
+      {card.agent_status && <AgentStatusView status={card.agent_status} />}
+      {claimStatus && <span className="claim-status">{t(`web.claim_${claimStatus}`)}</span>}
+    </span>
+  );
+}

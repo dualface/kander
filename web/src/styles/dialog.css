@@ -1,0 +1,78 @@
+.dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  display: grid;
+  place-items: center;
+  padding: var(--space-16);
+  background: rgba(0, 0, 0, 0.4);
+}
+
+.dialog {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+  width: min(560px, 100%);
+  max-height: 100%;
+  overflow: auto;
+  padding: var(--space-20);
+  border-radius: var(--radius-card);
+  background: var(--bg-surface);
+  box-shadow: var(--elevation-1);
+}
+
+.dialog:focus {
+  outline: none;
+}
+
+.dialog-title {
+  font-size: 17px;
+  overflow-wrap: anywhere;
+}
+
+.dialog-body {
+  display: grid;
+  gap: var(--space-12);
+}
+
+.dialog-error {
+  padding: var(--space-8) var(--space-12);
+  border-radius: var(--radius-segment);
+  background: var(--status-failed-soft);
+  color: var(--status-failed);
+  overflow-wrap: anywhere;
+}
+
+.dialog-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-8);
+}
+
+.form-field {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.form-field label {
+  color: var(--text-secondary);
+}
+
+.form-field input,
+.form-field select {
+  min-height: var(--size-control);
+  width: 100%;
+}
+
+.warning-note {
+  padding: var(--space-8) var(--space-12);
+  border-radius: var(--radius-segment);
+  background: var(--status-attention-soft);
+  color: var(--status-attention);
+}
+
+.preview {
+  display: grid;
+  gap: var(--space-8);
+  min-height: 96px;
+}
