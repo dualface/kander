@@ -604,3 +604,69 @@ func TestTailTransientRecoveryInAnchorAndHistory(t *testing.T) {
 		}
 	})
 }
+
+func TestTailUntrustedTLSFailsImmediatelyWithDiagnostic(t *testing.T) {
+	setupIsolatedEnv(t)
+	oldInit, oldMax := initialReconnectBackoff, maxReconnectBackoff
+	initialReconnectBackoff = 10 * time.Millisecond
+	maxReconnectBackoff = 40 * time.Millisecond
+	t.Cleanup(func() {
+		initialReconnectBackoff = oldInit
+		maxReconnectBackoff = oldMax
+	})
+
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeJSONResponse(w, http.StatusOK, api.VersionInfo{Protocol: 11, MinProtocol: 5, ServerVersion: "test"})
+	}))
+	defer tlsSrv.Close()
+
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{
+			name: "initial anchor without timeout",
+			args: []string{"tail", "--server", tlsSrv.URL, "--all-projects", "--json"},
+		},
+		{
+			name: "initial anchor with timeout only",
+			args: []string{"tail", "--server", tlsSrv.URL, "--all-projects", "--timeout", "5", "--json"},
+		},
+		{
+			name: "since replay with timeout only",
+			args: []string{"tail", "--server", tlsSrv.URL, "--all-projects", "--since", "2026-12-17T09:00:00Z", "--timeout", "5", "--json"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			started := time.Now()
+			code, stdout, stderr := runEvents(t, tc.args...)
+			elapsed := time.Since(started)
+			if code != 1 {
+				t.Fatalf("code=%d, want 1; stdout=%q stderr=%q", code, stdout, stderr)
+			}
+			if stdout != "" {
+				t.Fatalf("unexpected stdout=%q", stdout)
+			}
+			if elapsed >= 3*time.Second {
+				t.Fatalf("expected immediate TLS failure, took %v", elapsed)
+			}
+			var payload struct {
+				Error struct {
+					Code    string `json:"code"`
+					Message string `json:"message"`
+				} `json:"error"`
+			}
+			if err := json.Unmarshal([]byte(strings.TrimSpace(stderr)), &payload); err != nil {
+				t.Fatalf("invalid json error %q: %v", stderr, err)
+			}
+			if payload.Error.Code != "unreachable" {
+				t.Fatalf("error.code=%q, want unreachable; stderr=%q", payload.Error.Code, stderr)
+			}
+			if !strings.Contains(payload.Error.Message, "certificate") && !strings.Contains(payload.Error.Message, "x509") {
+				t.Fatalf("expected TLS certificate diagnostic in message, got %q", payload.Error.Message)
+			}
+		})
+	}
+}

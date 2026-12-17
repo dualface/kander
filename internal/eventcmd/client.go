@@ -2,6 +2,8 @@ package eventcmd
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"net"
 	"net/http"
@@ -114,7 +116,33 @@ func openReadOnlyScope(serverFlag string, projects []string, allProjects bool) (
 	return eventScope{client: c, projectID: api.ProjectID(cfg.Project.Name)}, nil
 }
 
+func isNonTransientTransportError(err error) bool {
+	var (
+		certVerifyErr *tls.CertificateVerificationError
+		recordHdrErr  tls.RecordHeaderError
+		unknownAuth   x509.UnknownAuthorityError
+		certInvalid   x509.CertificateInvalidError
+		hostnameErr   x509.HostnameError
+		sysRootsErr   x509.SystemRootsError
+		unhandledExt  x509.UnhandledCriticalExtension
+		constraintErr x509.ConstraintViolationError
+		insecureAlg   x509.InsecureAlgorithmError
+	)
+	return errors.As(err, &certVerifyErr) ||
+		errors.As(err, &recordHdrErr) ||
+		errors.As(err, &unknownAuth) ||
+		errors.As(err, &certInvalid) ||
+		errors.As(err, &hostnameErr) ||
+		errors.As(err, &sysRootsErr) ||
+		errors.As(err, &unhandledExt) ||
+		errors.As(err, &constraintErr) ||
+		errors.As(err, &insecureAlg)
+}
+
 func isTransientStreamError(err error) bool {
+	if isNonTransientTransportError(err) {
+		return false
+	}
 	if client.IsUnreachable(err) {
 		return true
 	}
