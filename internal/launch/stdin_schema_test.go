@@ -1,19 +1,26 @@
 package launch
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
+	"bytes"
 	"encoding/json"
+	"io"
+	"net/http"
+	"os"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/spf13/cobra"
 
+	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/command/commandtest"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 func TestLaunchSchemasCompleteAndCLICoverage(t *testing.T) {
@@ -115,8 +122,96 @@ func TestRemoteIntegrationPreservesNotConfiguredCode(t *testing.T) {
 	testassert.Eq(t, envelope.Error.Code, remote.CodeNotConfigured)
 }
 
-func TestNotifyStdinEvidenceDigestDiffersPerPayload(t *testing.T) {
-	a := sha256.Sum256([]byte(`{"fix":{"batch_id":"b1"}}`))
-	b := sha256.Sum256([]byte(`{"fix":{"batch_id":"b2"}}`))
-	testassert.False(t, hex.EncodeToString(a[:]) == hex.EncodeToString(b[:]), "expected distinct digests")
+type losingRequestsTransport struct {
+	next     http.RoundTripper
+	lose     *atomic.Bool
+	creating *atomic.Int32
+}
+
+func (l losingRequestsTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	isRequests := strings.HasSuffix(r.URL.Path, "/requests")
+	if isRequests && r.Method == http.MethodPost {
+		l.creating.Add(1)
+	}
+	if isRequests && l.lose.Load() {
+		if r.Method == http.MethodPost {
+			resp, err := l.next.RoundTrip(r)
+			if err == nil {
+				_, _ = io.Copy(io.Discard, resp.Body)
+				_ = resp.Body.Close()
+			}
+		}
+		body := `{"code":"internal","message":"injected lost response"}`
+		header := make(http.Header)
+		header.Set(api.HeaderProtocol, strconv.Itoa(api.ProtocolVersion))
+		header.Set("Content-Type", "application/json")
+		return &http.Response{
+			StatusCode: http.StatusInternalServerError,
+			Status:     "500 Internal Server Error",
+			Header:     header,
+			Body:       io.NopCloser(strings.NewReader(body)),
+			Request:    r,
+		}, nil
+	}
+	return l.next.RoundTrip(r)
+}
+
+func TestNotifyStdinEvidenceRecoveryKeySeparationAndRetry(t *testing.T) {
+	f := newRequestKindFixture(t, "notify-stdin-recovery")
+	var lose atomic.Bool
+	var creating atomic.Int32
+	saved := http.DefaultTransport
+	http.DefaultTransport = losingRequestsTransport{next: saved, lose: &lose, creating: &creating}
+	t.Cleanup(func() { http.DefaultTransport = saved })
+
+	payloadA, err := os.ReadFile(f.evidence)
+	testassert.NoErr(t, err)
+	payloadB := testkit.MarshalJSON(t, board.DispatchEvidence{
+		Fix: &board.DispatchFixBinding{
+			BatchID: f.reviewed.BatchID,
+			Findings: []board.DispatchFindingReference{{
+				FindingRef: board.FindingRef{RunID: f.reviewed.RunID, FindingID: f.reviewed.FindingID},
+				Section:    "FINDINGS",
+			}},
+		},
+	})
+	testassert.False(t, bytes.Equal(payloadA, payloadB), "expected distinct stdin payloads")
+
+	runNotify := func(payload []byte) (api.CollabRequest, error) {
+		t.Helper()
+		restore := command.SetStdin(bytes.NewReader(payload))
+		defer restore()
+		var got api.CollabRequest
+		var callErr error
+		c := &cobra.Command{Use: "probe", RunE: func(*cobra.Command, []string) error {
+			got, callErr = NotifyRemote(f.task, "Fix stdin finding", "", "", true, 120, DispatchOptions{
+				Kind:         "fix",
+				Base:         f.reviewed.Commit,
+				EvidenceFile: "-",
+			})
+			return nil
+		}}
+		code, _, stderr := commandtest.Capture(func() int { return commandtest.Run(c) })
+		testassert.Eq(t, code, 0, "stderr=%q", stderr)
+		return got, callErr
+	}
+
+	lose.Store(true)
+	_, err = runNotify(payloadA)
+	testassert.Err(t, err, "lost response must fail so the pending receipt stays open for recovery")
+	lose.Store(false)
+
+	committed := f.requests(t)
+	testassert.Eq(t, len(committed), 1)
+	testassert.Eq(t, creating.Load(), int32(1))
+
+	reqB, err := runNotify(payloadB)
+	testassert.NoErr(t, err)
+	testassert.NotEq(t, reqB.ID, committed[0].ID, "distinct stdin payload must not collide with payloadA's pending recovery key")
+	testassert.Eq(t, creating.Load(), int32(2))
+
+	reqA, err := runNotify(payloadA)
+	testassert.NoErr(t, err)
+	testassert.Eq(t, reqA.ID, committed[0].ID, "retrying payloadA must recover its pending committed request")
+	testassert.Eq(t, creating.Load(), int32(2), "recovery of payloadA must not POST again")
 }
