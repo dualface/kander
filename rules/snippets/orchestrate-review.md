@@ -4,7 +4,7 @@ Source: moved from `KANDER-TASK-GROUP-RULES.md` "Review Batches and Dispatch-Bac
 
 ### Review Batches and Dispatch-Back
 
-- Bind each role invocation to all batch members with repeated `--task` flags. Keep one batch ID across its fix rounds, distinct run IDs per role and invocation, and explicit predecessor run IDs for incremental re-review. Follow the minimal tool protocol for fixed requirements, CAS target advancement, and same-run publication recovery.
+- Bind each role invocation to all batch members with repeated `--task` flags. Keep one batch ID across its fix rounds, distinct run IDs per role and invocation, and explicit predecessor run IDs for incremental re-review. Follow `snippets/commands/review.md` for fixed requirements, CAS target advancement, and same-run publication recovery.
 - A finalized run that can never be published is retired with `review abandon` and a user decision reference; a new run then satisfies the role. A run with no member in working or review needs one member moved back to working first, then the abandon.
 - Before treating a role report as available, confirm all its card publications are complete. Execution success alone is not semantic PASS; failed or interrupted evidence and incomplete publication cannot close a batch.
 - This section runs only when review applies. A dispatch-back solely for task branch sync or integration conflicts is handled per `snippets/orchestrate-start.md` "Group Integration Branch" and does not start a review.
@@ -76,7 +76,7 @@ Kanban task groups (`snippets/orchestrate-start.md` "Task Orchestration") are no
 
 ## Evidence Command JSON
 
-`kander review <plan|extend-plan|assign|disposition|interpret|advance|close|abandon> --schema` prints every accepted JSON field of that command, including nested fields, whether it is required, its type, closed values, and a description in the interface language. It takes no CWD and no JSON file, does not locate a board, and writes nothing. Field names in that output stay English. `map-legacy`, `aggregate`, `progress`, and a normal review run have no schema output.
+`kander review <plan|extend-plan|assign|disposition|interpret|map-legacy|advance|close|abandon> --schema` prints every accepted JSON field of that command, including nested fields, whether it is required, its type, closed values, and a description in the interface language. It takes no CWD and no JSON file, does not locate a board, and writes nothing. Field names in that output stay English. `kander review --schema` covers the JSON files of a normal review run. `aggregate`, `progress`, `publication`, and `confirm` have no schema output.
 
 The decoder rejects unknown fields. An ID starts with a lowercase letter or digit and then contains at most 63 more characters from `[a-z0-9-]`. A commit is 40 or 64 lowercase hex characters, never a timestamp. `cycles`, `owners`, `recorded_at`, `revision`, and `submitted_revision` may be sent and are replaced by the command.
 
@@ -123,7 +123,7 @@ Required: `plan_id`, `expected_revision`, `author`, and `basis`. Send exactly on
     "previous_batch_id": "batch-one",
     "task_ids": ["20260907-example-task"],
     "base": "0123456789abcdef0123456789abcdef01234567",
-    "target_commit": "89abcdef0123456789abcdef0123456789abcdef01",
+    "target_commit": "89abcdef0123456789abcdef0123456789abcdef",
     "requirements": {
       "PMQA": "required",
       "Security": "N/A: security-role exception in this repository's AGENTS.md"
@@ -162,7 +162,7 @@ Required: `record_id`, `run_id`, `finding_id`, `batch_id`, `task_id`, `author`, 
   "original": "original text identical to the finding text",
   "status": "fixed",
   "basis": "the cited path now matches the contract",
-  "fix_commit": "89abcdef0123456789abcdef0123456789abcdef01",
+  "fix_commit": "89abcdef0123456789abcdef0123456789abcdef",
   "verification": "go test ./internal/review",
   "mechanical": "documentation"
 }
@@ -178,10 +178,10 @@ Required: `batch_id`, `expected_revision`, and `advance`. `advance` requires `pr
   "expected_revision": 2,
   "advance": {
     "previous_target": "0123456789abcdef0123456789abcdef01234567",
-    "target": "89abcdef0123456789abcdef0123456789abcdef01",
+    "target": "89abcdef0123456789abcdef0123456789abcdef",
     "reason": "mechanical documentation fix",
     "deliveries": {
-      "89abcdef0123456789abcdef0123456789abcdef01": "20260907-example-task"
+      "89abcdef0123456789abcdef0123456789abcdef": "20260907-example-task"
     }
   }
 }
@@ -216,7 +216,7 @@ A refusal that opens with `Git ancestry` is a different case: before it checks a
   "roles": {
     "PMQA": {
       "run_id": "pmqa-1",
-      "passed_at": "89abcdef0123456789abcdef0123456789abcdef01",
+      "passed_at": "89abcdef0123456789abcdef0123456789abcdef",
       "basis": "the mechanical documentation fix matches the finding"
     }
   },
@@ -230,7 +230,7 @@ A refusal that opens with `Git ancestry` is a different case: before it checks a
     "category": "documentation",
     "reported_category": "documentation",
     "report_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-    "fix_commit": "89abcdef0123456789abcdef0123456789abcdef01",
+    "fix_commit": "89abcdef0123456789abcdef0123456789abcdef",
     "basis": "comment text only",
     "facts": "the diff contains no code change",
     "paths": ["docs/example.md"],

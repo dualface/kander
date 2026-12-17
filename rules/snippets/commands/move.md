@@ -51,7 +51,7 @@ kander move 20261118-example-task archived --result cancelled --reason "Cancelle
 
 ## Effects
 
-- Moves the whole entry; the task ID never changes. Only `kander` moves cards: `mv`, `cp`, or a file manager is forbidden.
+- Moves the whole card with its documents; the task ID never changes. Only `kander` moves cards.
 - Manual claiming writes `OWNER` and `STARTED_AT`; `start` and `resume` own `SESSION` and `WINDOW`; dispatch-back moves to `working/` keep the existing owner.
 - Completion writes `RESULT` and `FINISHED_AT` in one transaction. A bound completion commits its receipt atomically with the move.
 - A move into `archived/` or `trash/` of a card whose dispatch completed settles that binding in the same transaction (`snippets/commands/dispatch.md`).

@@ -72,7 +72,7 @@ kander residual triage --accept-proposed --kind human --category environment
 ## Output
 
 - Without `--json`, `record` prints one line per current item (ID, category, first line of text) or a line saying the card has no unresolved items; `list` prints each card (ID, state, title) followed by its items (ID, category, effective state, first line of text) and a line for a pending proposal; `show` prints the item and its triage records in write order; `triage` prints one line per written record; `--schema` prints the field table.
-- With `--json`, `record` prints `task_id` and `items`; `list` prints `items`, each item with `task_state`, `task_title`, `effective_state`, and when present `decision` and `proposal`; `show` prints `item` and `records`; `triage` prints `records`; `--schema` prints `{schema_version, command, root_type, fields}`. The repository document `docs/json-output.md` lists the fields.
+- With `--json`, `record` prints `task_id` and `items`; `list` prints `items`, each item with `task_state`, `task_title`, `effective_state`, and when present `decision` and `proposal`; `show` prints `item` and `records`; `triage` prints `records`; `--schema` prints `{schema_version, command, root_type, fields}`. The Kander source repository lists the fields in `docs/json-output.md`, which is not installed with the rules.
 
 ## Rejections
 

@@ -15,7 +15,7 @@ kander update <task-id> --document <relative-path> --file <UTF8-input> --expect-
 ## Arguments
 
 - `task-id`: the card.
-- `--document <relative-path>`: `spec.md` for the body, or another canonical relative path without traversal, symlinks, or reparse points.
+- `--document <relative-path>`: `spec.md` for the body, or another canonical relative path without traversal.
 - `--file <UTF8-input>`: the replacement content, prepared in a separate UTF-8 file or `-` to read from standard input (at most 4 MiB).
 - `--expect-revision <revision>`: the revision read from `kander show --json`.
 - `--contract-decision-file <UTF8-decision>`: a user-authorized contract change after `todo/` (file path or `-` to read from standard input, at most 1 MiB; at most one input option may be `-`); Kander records the decision and the old and new frozen fields in `CONTRACT_DECISIONS`.

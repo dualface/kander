@@ -44,7 +44,7 @@ Source: moved from `KANDER-KANBAN-RULES.md` "Termination and Cleanup" and "Failu
     - For a `claim`, `reclaim`, or legacy launcherless `takeover` execution of a group member: declared-stop release does not apply, and `kander coordinator recover` requires the holding host's probe to read `stopped` and refuses a legacy `pending` record. When no new execution cycle is needed, a successor session of the same configured agent continues on the holding host under the recorded `OWNER`. When a new execution cycle is needed, this version has no release path: terminate the card under a user decision (while the lease is active, only the holding execution on the holding host can archive it).
 - A blocked group member follows "Blocked Group Members" below.
 - A completed binding that needs no further round ends with `dispatch settle`, not with a dispatch prepared only to be cancelled. Ending an accepted round with `dispatch fail|cancel` needs `--decision`.
-- On duplicate IDs, cross-state copies, a file and a directory with the same ID, a directory card missing `spec.md`, conflicting targets, or missing or unwritable state directories, stop the affected operation and preserve the working state. Never bypass the error by deleting, renaming, or moving.
+- When a command reports duplicate task IDs, a card without `spec.md`, or conflicting targets, stop the affected operation and preserve the working state. Never bypass the error by deleting, renaming, or moving cards.
 - The board has no Git history; on accidental deletion, check `trash/` and local backups first and never fabricate content.
 
 ## Blocked Group Members

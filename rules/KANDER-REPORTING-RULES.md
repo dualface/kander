@@ -8,7 +8,7 @@ This file defines the reporting format only; it adds no Git, review, or task gro
 
 - When a task card enters `done/`, `archived/`, or `trash/`, or stays blocked in `working/` or `review/` and is handed back to the user, report once with the template below. Never report while work is in progress, and never as free-form text or a one-line done/blocked message.
 - Keep all 8 fields, in order, with `None` or `N/A` where there is no content. `Unresolved issues` lists one item per sub-line; each item follows "Report Wording". `Summary` carries two sub-lines, `Code branch` and `Final card state`; the last line is `Final card state`: `done`, `archived (<result>)`, `trash`, `working (blocked)`, or `review (blocked)`.
-- If the card did not enter `done/`, `Task` gives the absolute path of the card under its current state directory. In that case, `Delivery`, `Acceptance`, `Verification`, `Review`, and `Wrap-up` list only what was actually completed and write `Not executed` with the reason for the rest. A blocked report lists under `Unresolved issues`, item by item, the remaining work, the blocking reason, and the unblocking condition, and states that the branch and worktree are preserved. A termination report adds the user-authorized conclusion (`cancelled`, `duplicate`, `wontfix`) and the reason; `duplicate` points to the replacement card.
+- `Task` links the card's service location as `kander show` prints it, never a file path. If the card did not enter `done/`, `Delivery`, `Acceptance`, `Verification`, `Review`, and `Wrap-up` list only what was actually completed and write `Not executed` with the reason for the rest. A blocked report lists under `Unresolved issues`, item by item, the remaining work, the blocking reason, and the unblocking condition, and states that the branch and worktree are preserved. A termination report adds the user-authorized conclusion (`cancelled`, `duplicate`, `wontfix`) and the reason; `duplicate` points to the replacement card.
 - `Acceptance` counts the ticked `- [x]` items of `ACCEPTANCE_CRITERIA` as `<completed>` and all top-level items as `<total>`.
 - Whoever ends the task reports; a session switch or takeover does not exempt this, and the orchestration summary does not replace the per-card report.
 - Verification records actual results only; failures, unexecuted steps, and environment blocks are never written as passed. Use the full 40-character SHA for the final commit. Write "all completed" for wrap-up only when every applicable step succeeded; otherwise describe each exception.
@@ -18,7 +18,7 @@ This file defines the reporting format only; it adds no Git, review, or task gro
 ```markdown
 # Kanban Task Completion Report
 
-- Task: [<task-id> - <title>](<absolute path of the task entry under its final state directory>)
+- Task: [<task-id> - <title>](kander-server:<project>/<task-id>)
 - Delivery: <user-observable outcome and key changes>
 - Acceptance: <completed>/<total>; <per-item self-check conclusion or user-accepted exceptions>
 - Verification: <actual commands and results; for failed or unexecuted items, the reason, impact, and substitute evidence>

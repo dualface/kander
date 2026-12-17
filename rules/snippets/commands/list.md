@@ -64,7 +64,7 @@ kander list --json --agent-status
   - `agent`: `status`, `runtime_state`, `reason`, `observed_at` (strings), `valid` (boolean). `status` is one of `alive`, `stopped`, `drifted`, `unknown`, `alive-orphaned`, `identity-mismatch`, `unprobeable`. `runtime_state` is one of `idle`, `working`, `blocked`, `done`, `unreported`, `stopped`, `unknown`. Without `--agent-status`, only lost or lapsed claims get an agent object. With it, available worker observations are also shown and eligible local probes take precedence. Otherwise `agent` is `null`. Lease expiry alone does not prove that an agent stopped.
   - `change_token` covers the returned task rows, including their revisions. It excludes lease renewal and expiry timestamps, observation timestamps, and top-level fields such as cursors and generation time.
   - Both views use board state order, then newest display time (`STARTED_AT` for `working` and `review`, `FINISHED_AT` with a file modification time fallback for `done`, `CREATED_AT` otherwise), then task ID descending.
-- The full contract is in the repository document `docs/board-snapshot.md`.
+- The Kander source repository documents every field in `docs/board-snapshot.md`, which is not installed with the rules.
 
 ## Rejections
 

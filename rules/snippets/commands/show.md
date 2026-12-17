@@ -38,12 +38,12 @@ kander show --document plan.md 20261118-example-task
 ## Effects
 
 - Read-only. The server reads the card revision before the document, so a document that changes in between moves the revision and `kander update --expect-revision` rejects the stale one.
-- Reads only regular files inside the card directory. A symlink or reparse point, as the file or as any parent directory, is rejected and never followed.
+- Reads only documents stored with the card on the server.
 
 ## Output
 
-- `kander show` prints the current state and absolute path before the card body.
-- With `--document`, `kander show` prints only the document text, byte for byte, without the state and path header. The text of `spec.md` equals the `text` of `kander show --json`.
+- `kander show` prints the current state and the service location (`kander-server:<project>/<task-id>`, not a file path) before the card body.
+- With `--document`, `kander show` prints only the document text, byte for byte, without the state and location header. The text of `spec.md` equals the `text` of `kander show --json`.
 - With `--json`: one object. Without `--document`: `task_id`, `state`, `revision` (the card revision `kander update --expect-revision` expects), `operation_id`, `text` (the body), `observed_at` (RFC 3339), and, when present, `claim` (the claim view), `move_receipt`, and `delivery`.
 - `claim.branch_snapshot` (object, omitted when absent): the branch model the server fixed at the first claim, `{branch_mode, policy_revision, scope}`; `scope` is `task` for the card's own snapshot or `group` for its task group's. The card's mainline branch comes from it (`main` for `main-only`, `develop` otherwise), not from `kander config --json` (`snippets/git-integrate.md` "Integration Target"). A card or group claimed before snapshots existed has none.
 - With `--json` and `--document`: `path` (the requested relative path), `text`, `sha256` (the hex digest of `text`), and `expected_revision` (the card revision).
@@ -52,4 +52,4 @@ kander show --document plan.md 20261118-example-task
 
 - A missing task ID, a task ID that is an option, more than one task ID, a `--document` without a value, or a repeated `--document` is a usage error; an unknown card is an error.
 - A path that is not canonical, or a hidden, absolute, or traversing path, is rejected by the server.
-- A missing document fails with a not-found error that names the path. A directory, a symlink, or a document that is not valid UTF-8 fails; nothing is printed.
+- A missing document fails with a not-found error that names the path. A document that is not valid UTF-8 fails; nothing is printed.

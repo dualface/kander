@@ -135,14 +135,14 @@ kander issue result [--action apply|decide] --schema
 kander web [--listen ADDR] [--no-open]
 ```
 
-A group coordinator writes review evidence without confirmation when the review command contract's conditions hold; otherwise, for distributed holder confirmation, read the material with `kander review publication <absolute-CWD> <publication-id>`, then use `kander review confirm <absolute-CWD> <publication-id> <task-id>` as described in the review command contract.
+The block omits the forms under "Additional Syntax" in the contracts, including `kander request`, `review confirm`, `coordinator release|integrate|integration-show`, and `resume --release`. For holder confirmation, see `snippets/commands/review.md` "Distributed holder confirmation (v2)".
 
 
 - Commands only do structural and mechanical validation; the agent judges authorization, dependencies, and termination reasons per this file.
 
 ## State Model
 
-The directory is the single source of truth for state; the card body has no `status` field.
+The state the service stores is the single source of truth; the card body has no `status` field.
 
 - `backlog/`: recorded but not yet committed to execution.
 - `todo/`: confirmed by the user, contract complete, not yet claimed. For request cards, only the submitter's `kander confirm` provides this confirmation and admits the card to `todo/`.
@@ -170,7 +170,6 @@ any state except archived and trash -> trash          only on explicit user requ
 ```
 
 - Entering `todo/` requires complete `GOAL`, `EXPECTED_OUTCOME`, `ACCEPTANCE_CRITERIA` (at least one top-level `- [ ]` item that can be judged), and `OUT_OF_SCOPE`. It also requires no `<FILL_IN>` placeholders in those four sections, and the `SELF_REVIEW:` line of "Post-Creation Self-Review" (and the `CARD_REVIEW:` line when `snippets/card-assessment.md` requires it); a card with the assessment lines also needs a value in each of them. Entering `review/` requires `TASK_BRANCH`. The `done/` gate is in `snippets/execute-single.md` "Execution and Completion" with `snippets/review-evidence-gate.md` "Review Evidence Completion Gate"; the rest in `snippets/failure-recovery.md` "Termination and Cleanup".
-- The service keeps the state directories of a project. When it opens the project (at startup, when it retries a project that failed to open, and in offline `kander server maintain`), it creates each missing state directory, including the `review/` that an older board lacks. A state path occupied by a file, a symlink, or another reparse point always fails: the project does not open and its requests return `not_ready`, or the board operation fails. When a command reports a missing state directory or a state path that is not a directory, stop the affected board operations and report it to the service operator; never create, delete, or move a state directory yourself. The service operator fixes the path and restarts the server while no agent runs (`kander server restart`), so the service opens the project again.
 
 ## Entries and Documents
 
@@ -179,21 +178,21 @@ Before creating, completing, updating, or reviewing card content, read `snippets
 ### Invariants
 
 - Every new card is a directory `YYYYMMDD-short-slug-task/` containing a regular `spec.md`; `SIZE: small|large` immediately follows TYPE, and the assessment lines `DIFFICULTY`, `RISK`, and `SCALE` follow `SIZE` (`snippets/card-assessment.md`); none of them depends on directory form. Legacy `<task-id>.md` entries stay readable until explicit migration. `short-slug` contains only lowercase ASCII letters, digits, and hyphens; the entry name without extension is the task ID.
-- Task IDs are unique across the board: never repeated across states, never both file and directory. A move moves the whole entry; the name never changes after creation, is never copied then deleted, and leaves no copies. Card directories use only relative links.
-- The card path changes with state moves. Before editing, obtain `kander show --json <task-id>`, prepare the replacement in a separate UTF-8 input file, and publish with `kander update` using that revision; never write a cached path directly. A revision conflict requires reading and reconciling the current document before retrying. New cards are created only through `kander new`; missing cards are never recreated by update or rollback.
+- Task IDs are unique across the board: never repeated across states. A move changes the state of the whole card with all its documents; the name never changes after creation. Card documents use only relative links.
+- Before editing, obtain `kander show --json <task-id>`, prepare the replacement in a separate UTF-8 input file, and publish with `kander update` using that revision. A revision conflict requires reading and reconciling the current document before retrying. New cards are created only through `kander new`; missing cards are never recreated by update or rollback.
 - Never put tokens, credentials, sensitive service addresses, or personal data that should not stay on this machine in a card.
 
 ### Controlled Documents and Recovery
 
-- Read a card document only through `kander show`: `kander show <task-id>` for `spec.md`, and `kander show --document <relative-path> <task-id>` for `plan.md`, `report.md`, an ordinary attachment, or a read-only file below `reviews/` or `dispatches/`. Never read any document by the `Path` that `show` prints: that path locates the card and is not a way to read a document, and the board may live on another host. Write the ordinary documents (`spec.md`, `plan.md`, `report.md`, ordinary attachments) only with `kander update`.
+- Read a card document only through `kander show`: `kander show <task-id>` for `spec.md`, and `kander show --document <relative-path> <task-id>` for `plan.md`, `report.md`, an ordinary attachment, or a read-only file below `reviews/` or `dispatches/`. The location that `show` prints (`kander-server:<project>/<task-id>`) identifies the card; it is not a file path. Write the ordinary documents (`spec.md`, `plan.md`, `report.md`, ordinary attachments) only with `kander update`.
 - Use `update --document spec.md` for every card body. Both scales accept `plan.md`, `report.md`, and ordinary attachments, including relative subdirectories. Legacy file cards are read-only: mutation commands fail before side effects and direct the caller to offline `kander server maintain --project NAME`; never bypass this with an older binary or direct editing.
-- Paths must be canonical, relative, and free of traversal, symlinks, and reparse points. Never edit managed `reviews/`, `decisions/`, `dispatches/`, manifests, indexes, or control records through update; dedicated producers own them.
+- Document paths must be canonical, relative, and free of traversal. Never edit managed `reviews/`, `decisions/`, `dispatches/`, manifests, indexes, or control records through update; dedicated producers own them.
 - A request card's `request.md` is managed and cannot be written through `update`, even with a contract decision. On an ordinary card, `request.md` remains an ordinary attachment.
 - Full-body replacements preserve `LANGUAGE`, `SUBMITTER`, `REQUEST`, `ASSIGNEE`, `DECISION_MODE`, `OWNER`, `SESSION`, `WINDOW`, creation/start/completion timestamps, `RESULT`, execution metadata, and managed sections such as `REVIEWS`, `DECISIONS`, `DISPATCHES`, `REVIEW_DISPOSITIONS`, `CONTRACT_DECISIONS`, `CONFIRMATIONS`, and `LIFECYCLE_DECISION`. Keep `TASK_BRANCH` and ordinary implementation and summary records current through update.
 - Manual claiming uses `kander move <task-id> working --owner <agent>`, writing `OWNER` and `STARTED_AT` with the transition; `start` and `resume` own session and window metadata; dispatch-back moves to working keep the existing owner.
 - Completion uses `kander move <task-id> done --result completed`, with validation, `RESULT`, and `FINISHED_AT` in one transaction, after the summary or report was written through update. Termination uses `move <task-id> archived --result cancelled|duplicate|wontfix --reason <reason> --decision <user-decision-reference>` (`--duplicate-of <replacement-id>` for duplicate); archiving a completed card uses `--result completed` with reason and decision reference; trash uses `move <task-id> trash --result trashed --reason <reason> --decision <user-decision-reference>`. These references record the authorization basis; the tool does not verify user intent. `--expect-revision` is available on move when the transition must match a previously read snapshot.
 - After a card enters todo, its contract stays frozen even if withdrawn to backlog. A user-authorized contract change uses update with `--contract-decision-file <UTF8-decision>` and the expected revision; Kander records the decision and old/new frozen fields in the protected `CONTRACT_DECISIONS` section. This never authorizes changing managed metadata or language.
-- If publication leaves an unfinished board transaction, the running server completes it once the cause of the write failure is fixed. The server also replays unfinished transactions at startup. Readers report the error and do not repair it. Retry the read once after a delay. If it is still pending, report it and direct the service operator to `server.log`. If the log reports that the transaction cannot be replayed, the service operator inspects the preserved evidence. Never guess a primary copy or delete one. Only an interrupted card migration uses offline `kander server maintain --project NAME --maintenance` for recovery. Transactions protect commands and agents that follow this protocol, not arbitrary local processes editing files directly.
+- The server commits each board write in one database transaction, so an interrupted write leaves no partial card and nothing to repair. After a lost response, read the card again and repeat the command only when its effect is missing. `not_ready` means that the server is starting or stopping, or that the project is not open: retry once after a delay, then stop the affected board operations, report it, and direct the service operator to `server.log`. When the message names `kander server maintain`, the service operator runs it while the server is stopped; agents never do.
 
 ## Decision Records
 
@@ -203,10 +202,10 @@ Before creating, completing, updating, or reviewing card content, read `snippets
 
 ## Archived Review Evidence
 
-- Task-bound `kander review` uses repeated `--task` flags before positional arguments; its run/batch and retry protocol is in the minimal tool protocol, and using the command does not require the optional review workflow.
-- Each directory card retains immutable `reviews/<run_id>/` originals, sidecar, and manifest. REVIEWS is a machine-owned section with one JSON line per run (run/batch/role/execution status/base/commit/predecessor and a relative report path). `update` cannot modify it or its attachments; reports move with the card; never reconstruct an old state path or replace originals with summaries.
+- Task-bound `kander review` uses repeated `--task` flags before positional arguments; its run/batch and retry protocol is in `snippets/commands/review.md`, and using the command does not require the optional review workflow.
+- Each directory card retains immutable `reviews/<run_id>/` originals, sidecar, and manifest. REVIEWS is a machine-owned section with one JSON line per run (run/batch/role/execution status/base/commit/predecessor and a relative report path). `update` cannot modify it or its attachments; never replace originals with summaries.
 - Archiving cleans up automatically. After a move into `archived/` commits, Kander deletes the review runs, batches, plans, closures, dispositions, start and dispatch records, task-group checkpoints, and card `reviews/` copies whose cards are all archived. This happens once every member of each card's task group is archived or in trash (a task-group checkpoint also needs every member it lists to be archived). Anything still shared with another card stays until that card is archived too. The card body and its `REVIEWS` index stay, a per-card receipt lets `check` tell removed evidence from damage, and `move` reports what was removed. A cleanup that fails never undoes the archive; the next archive resumes it.
-- `check` reports missing or conflicting intents, incomplete publication, index/manifest/hash mismatches, language or member conflicts, and broken predecessor chains; it never infers PASS from prose. A failed run with complete evidence stays a recorded failure. An interrupted publication requires explicit service recovery, then a retry with the same run ID, which never reruns the reviewer.
+- `check` reports missing or conflicting intents, incomplete publication, index/manifest/hash mismatches, language or member conflicts, and broken predecessor chains; it never infers PASS from prose. A failed run with complete evidence stays a recorded failure. After an interrupted publication, retry with the same run ID; the retry never reruns the reviewer.
 
 ## Task Scale and Grouping
 

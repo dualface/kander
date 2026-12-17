@@ -15,7 +15,7 @@ Kander is installed globally, once per user; there is no project install. The ru
 | Project overlay | `<main worktree>/.kander-config.json`      |
 
 - Effective configuration = project overlay > scope `config.json` (or `KANDER_CONFIG`) > defaults. The overlay is merged at read time and is never copied into the scope file.
-- The overlay may set `agents` executable paths and argv templates; trust it like the repository's own code.
+- The overlay selects agents, models, and the service; trust it like the repository's own code. Its `agents` keys have no effect: `config_dir` and `executor_code_mode` come only from the scope `config.json`, and executable paths and argv templates only from agent definitions (`snippets/commands/agent.md`).
 - The Kander rules apply in a project whose committed project rules files (`AGENTS.md`, and `CLAUDE.md` for Claude when the project has one; without a `CLAUDE.md` Claude reads `AGENTS.md`) reference the rules entry `~/.agents/kander/KANDER-AGENTS.md`. `kander init` writes that reference; Kander writes no files into any agent's global configuration directory (`~/.agents/kander/` is the only global location Kander writes on the agent side).
 - In every rule file, `kander` means the global `kander` on PATH.
 

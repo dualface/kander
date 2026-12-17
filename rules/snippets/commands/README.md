@@ -1,6 +1,6 @@
 # Commands
 
-Before running any `kander` command in this session, read `<rules root>/snippets/commands/README.md` once. Before the first use of a command, read its contract file.
+Before the first use of a command, read its contract file.
 
 `kander help --json [<command>]` prints JSON help.
 Global flags: `--lang`, `--json`.
@@ -47,6 +47,8 @@ Global flags: `--lang`, `--json`.
 | `review` | Evidence | main agent, orchestrator | `snippets/commands/review.md` |
 | `issue` | Issues | user, issue session | `snippets/commands/issue.md` |
 | `web` | Browser board | user | `snippets/commands/web.md` |
+
+The block omits the contracts' "Additional Syntax" forms (such as `request`, `review confirm`, `coordinator integrate`).
 
 ```text
 kander config

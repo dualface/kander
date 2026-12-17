@@ -101,7 +101,7 @@ kander server gc --yes --older-than 14d --log-keep 128MiB
 
 ## Effects
 
-The running server completes unfinished board transactions in a project once the cause of the failed write is fixed. It replays them as at startup, then settles claims and reconciles the task index. Affected requests return `not_ready` and affected lists return `index_rebuilding` during recovery. No server stop or maintenance command is needed for an ordinary interrupted write. If `server.log` reports that a transaction cannot be replayed, the service operator inspects the preserved evidence. Offline `maintain --maintenance` is only for card migration when used for recovery of an interrupted transaction.
+Each board write is one `project.sqlite` transaction. An interrupted write leaves no partial state and needs no restart or maintenance command. Requests return `not_ready` while the server starts or stops, and for a project that is not open. When one project fails to open, the server keeps serving the others, logs the cause in `server.log`, and retries with a growing delay of at most 10 minutes. A project that still uses the v2-beta file layout opens only after the offline `maintain --project NAME --maintenance` migration.
 
 With the server service of the client home installed (`snippets/commands/service.md`), `start`, `stop`, and `restart` ask the service manager instead and use the options of the service definition; on Windows `stop` stays the authenticated stop and `restart` stops that way and runs the task. `start --foreground`, which the service runs, and a process with `KANDER_MANAGED=1` never do.
 
