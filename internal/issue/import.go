@@ -25,14 +25,16 @@ var importTemplates = template.Must(
 )
 
 type importContractTemplateData struct {
-	Number    int
-	Owner     string
-	Name      string
-	SourceKey string
-	SourceURL string
-	FetchedAt string
-	Comments  string
-	TypeNote  string
+	Number        int
+	Owner         string
+	Name          string
+	SourceKey     string
+	SourceURL     string
+	FetchedAt     string
+	Comments      string
+	TypeNote      string
+	UsesReport    bool
+	HasAssessment bool
 }
 
 func renderImportContractTemplate(name string, data importContractTemplateData) string {
@@ -275,7 +277,20 @@ func fastPathIndexMatch(index Index, sourceKey string) (LocalCard, bool) {
 	return local, reuse
 }
 
-func BuildImportContract(record ImportSnapshot, requestedType string, large bool) board.ImportContract {
+func importUsesReport(large bool, assessment *board.Assessment) bool {
+	if assessment == nil {
+		return large
+	}
+	if assessment.Scale != "" {
+		return assessment.Scale != "S"
+	}
+	if derived, decided := board.DeriveSize(assessment.Difficulty, assessment.Scale); decided {
+		return derived == "large"
+	}
+	return large
+}
+
+func BuildImportContract(record ImportSnapshot, requestedType string, large bool, assessment *board.Assessment) board.ImportContract {
 	typeNote := "The labels did not match a task type, so TYPE defaults to feature; correct it if that is wrong."
 	for _, label := range record.Issue.Labels {
 		if kind, ok := kindFromLabel(label); ok {
@@ -294,6 +309,7 @@ func BuildImportContract(record ImportSnapshot, requestedType string, large bool
 		Number: record.Issue.Number, Owner: record.Repository.Owner, Name: record.Repository.Name,
 		SourceKey: record.SourceKey, SourceURL: record.SourceURL, FetchedAt: record.FetchedAt,
 		Comments: comments, TypeNote: typeNote,
+		UsesReport: importUsesReport(large, assessment), HasAssessment: assessment != nil,
 	}
 	return board.ImportContract{
 		Goal:               renderImportContractTemplate("goal", data),

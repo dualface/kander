@@ -158,7 +158,7 @@ func PublishImportStore(ctx context.Context, store *board.Store, record ImportSn
 			Submitter:  options.Submitter,
 			Large:      options.Large,
 			Assessment: assess,
-			Contract:   BuildImportContract(record, requestedType, options.Large),
+			Contract:   BuildImportContract(record, requestedType, options.Large, assess),
 			Files: []board.ImportFile{
 				{Name: SourceFileName, Data: encoded},
 				{Name: SourceMarkdownName, Data: []byte(RenderImportMarkdown(record))},
