@@ -141,3 +141,44 @@ jobs:
             echo "::error::scripts/sync-winget.sh accepted the 1.x tag v1.2.3" >&2
             exit 1
           fi
+          mkdir -p "$work/mock-bin"
+          cat > "$work/mock-bin/gh" <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          printf '%s\n' "$*" >> "$GH_MOCK_LOG"
+          case "${1:-} ${2:-}" in
+          "auth status")
+            exit 0
+            ;;
+          "api repos/microsoft/winget-pkgs/pulls?state=open&head=dualface:Dualface.Kander-2.1.0")
+            printf 'https://github.com/microsoft/winget-pkgs/pull/12345\n'
+            exit 0
+            ;;
+          "api repos/microsoft/winget-pkgs/pulls?state=open&head=dualface:Dualface.Kander.Beta-2.1.0-beta.3")
+            printf 'https://github.com/microsoft/winget-pkgs/pull/12346\n'
+            exit 0
+            ;;
+          *)
+            printf 'unexpected gh invocation: %s\n' "$*" >&2
+            exit 99
+            ;;
+          esac
+          EOF
+          chmod +x "$work/mock-bin/gh"
+          for pair in \
+            'v2.1.0|Dualface.Kander|2.1.0|https://github.com/microsoft/winget-pkgs/pull/12345' \
+            'v2.1.0-beta.3|Dualface.Kander.Beta|2.1.0-beta.3|https://github.com/microsoft/winget-pkgs/pull/12346'; do
+            IFS='|' read -r tag pkg ver url <<< "$pair"
+            log="$work/gh-calls-${tag}.log"
+            : > "$log"
+            rerun_err="$(PATH="$work/mock-bin:$PATH" GH_MOCK_LOG="$log" \
+              ./scripts/sync-winget.sh --checksums "$work/checksums.txt" --release-date 2026-01-01 "$tag" 2>&1 >/dev/null)"
+            grep -qF "a pull request for ${pkg} ${ver} is already open: ${url}" <<< "$rerun_err" \
+              || { echo "::error::$tag rerun stderr missed open PR message: $rerun_err" >&2; exit 1; }
+            grep -qxF 'auth status' "$log"
+            grep -qxF "api repos/microsoft/winget-pkgs/pulls?state=open&head=dualface:${pkg}-${ver} --jq .[0].html_url // empty" "$log"
+            if [ "$(wc -l < "$log")" -ne 2 ] || grep -Eq '^(repo|pr) ' "$log"; then
+              echo "::error::$tag rerun unexpectedly invoked extra gh commands: $(cat "$log")" >&2
+              exit 1
+            fi
+          done
