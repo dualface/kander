@@ -69,8 +69,16 @@ type testResult struct {
 	Delivery *testFireResult       `json:"delivery,omitempty"`
 }
 
+func configuredServerURL() string {
+	cfg, err := config.Load(false)
+	if err != nil || cfg == nil {
+		return ""
+	}
+	return strings.TrimSpace(cfg.Server.URL)
+}
+
 func resolveWorkerTarget(def hooks.Definition, ev api.Event) (serverURL string, projectRoot string, err error) {
-	fallback := fallbackServerURL()
+	fallback := configuredServerURL()
 	home, err := clientHomeDir()
 	if err != nil {
 		return "", "", err
@@ -113,9 +121,6 @@ func resolveWorkerTarget(def hooks.Definition, ev api.Event) (serverURL string, 
 	}
 
 	selectedURL := fallback
-	if selectedURL == "" && len(def.Match.Servers) > 0 {
-		selectedURL = def.Match.Servers[0]
-	}
 	if def.Mode == hooks.ModeExec && def.Exec != nil && def.Exec.EffectiveCWD() == hooks.CWDProject {
 		projLabel := ev.ProjectName
 		if projLabel == "" {

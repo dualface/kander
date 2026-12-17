@@ -133,6 +133,7 @@ func setupBoard(t *testing.T) (root, home, fakeBin string) {
 	resetLang(t)
 	disableBuiltinRename(t)
 	root = t.TempDir()
+	boardtest.BindCleanup(t, root)
 	for _, state := range board.States {
 		testassert.NoErr(t, os.Mkdir(filepath.Join(root, state), 0o755))
 	}

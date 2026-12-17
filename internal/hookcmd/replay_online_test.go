@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/hooks"
 	"github.com/dualface/kander/v2/internal/remote"
@@ -660,28 +661,75 @@ func TestHookReplayOmittedScopeDetectsCustomServerHooksDirConflict(t *testing.T)
 }
 
 func TestHookTestWorkerPreservesCallingServerContextOnMismatch(t *testing.T) {
-	userDir, dataDir, _ := setupHookDirs(t)
-	writeHookFile(t, userDir, "prod-only", `{
+	cases := []struct {
+		name         string
+		writeConfig  bool
+		serverURL    string
+		matchServer  string
+		wantInjected string
+	}{
+		{
+			name:         "empty_config",
+			writeConfig:  false,
+			serverURL:    "",
+			matchServer:  "https://prod.example.com",
+			wantInjected: "",
+		},
+		{
+			name:         "valid_config_empty_server_url_default_loopback",
+			writeConfig:  true,
+			serverURL:    "",
+			matchServer:  config.DefaultServerURL,
+			wantInjected: "",
+		},
+		{
+			name:         "mismatched_server_url",
+			writeConfig:  true,
+			serverURL:    "http://127.0.0.1:7979",
+			matchServer:  "https://prod.example.com",
+			wantInjected: "http://127.0.0.1:7979",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			userDir, dataDir, _ := setupHookDirs(t)
+			t.Chdir(t.TempDir())
+			cfgPath := filepath.Join(t.TempDir(), "config.json")
+			t.Setenv(config.EnvConfig, cfgPath)
+			if tc.writeConfig {
+				cfg := config.DefaultConfig()
+				cfg.Server.URL = tc.serverURL
+				if _, err := config.Save(cfg); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeHookFile(t, userDir, "prod-only", `{
   "schema_version": 1,
   "name": "prod-only",
   "mode": "exec",
-  "match": {"events": ["task.moved"], "servers": ["https://prod.example.com"]},
+  "match": {"events": ["task.moved"], "servers": ["`+tc.matchServer+`"]},
   "exec": {"command": [`+testExecPathJSON(t)+`]}
 }`)
 
-	code, stdout, stderr := runHookCmd(t, "test", "prod-only", "--scope", "worker", "--data", dataDir, "--type", "task.moved", "--json")
-	if code != 0 {
-		t.Fatalf("prod-only test exit=%d stderr=%q stdout=%q", code, stderr, stdout)
-	}
-	var res testResult
-	if err := json.Unmarshal([]byte(stdout), &res); err != nil {
-		t.Fatalf("unmarshal testResult: %v", err)
-	}
-	if res.Matched {
-		t.Fatalf("expected matched=false when calling server does not match match.servers, got %+v", res)
-	}
-	if res.Exec != nil && res.Exec.InjectedEnv["KANDER_SERVER_URL"] == "https://prod.example.com" {
-		t.Fatalf("unexpectedly fabricated prod server URL in KANDER_SERVER_URL: %+v", res.Exec.InjectedEnv)
+			code, stdout, stderr := runHookCmd(t, "test", "prod-only", "--scope", "worker", "--data", dataDir, "--type", "task.moved", "--json")
+			if code != 0 {
+				t.Fatalf("prod-only test exit=%d stderr=%q stdout=%q", code, stderr, stdout)
+			}
+			var res testResult
+			if err := json.Unmarshal([]byte(stdout), &res); err != nil {
+				t.Fatalf("unmarshal testResult: %v", err)
+			}
+			if res.Matched {
+				t.Fatalf("expected matched=false when calling server does not match match.servers, got %+v", res)
+			}
+			if res.Exec != nil && res.Exec.InjectedEnv["KANDER_SERVER_URL"] == tc.matchServer {
+				t.Fatalf("unexpectedly fabricated matched server URL in KANDER_SERVER_URL: %+v", res.Exec.InjectedEnv)
+			}
+			if res.Exec != nil && res.Exec.InjectedEnv["KANDER_SERVER_URL"] != tc.wantInjected {
+				t.Fatalf("KANDER_SERVER_URL = %q, want %q", res.Exec.InjectedEnv["KANDER_SERVER_URL"], tc.wantInjected)
+			}
+		})
 	}
 }
 
@@ -782,11 +830,20 @@ func TestHookReplayOfflinePersistedCustomHooksDirDisambiguation(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("expected exit 1 on explicit offline server replay with unreadable persisted hooks_dir: code=%d stderr=%q", code, stderr)
 	}
-	if strings.Contains(stderr, "not found") {
-		t.Fatalf("explicit offline server replay misreported directory read error as not found: %q", stderr)
+	var errResp struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
 	}
-	if !strings.Contains(stderr, checkRes.Results[0].Detail) {
-		t.Fatalf("expected explicit offline server replay error %q to contain directory error %q", stderr, checkRes.Results[0].Detail)
+	if err := json.Unmarshal([]byte(stderr), &errResp); err != nil {
+		t.Fatalf("unmarshal explicit offline server replay error json: %v (stderr=%q)", err, stderr)
+	}
+	if strings.Contains(errResp.Error.Message, "not found") {
+		t.Fatalf("explicit offline server replay misreported directory read error as not found: %q", errResp.Error.Message)
+	}
+	if !strings.Contains(errResp.Error.Message, checkRes.Results[0].Detail) {
+		t.Fatalf("expected explicit offline server replay error %q to contain directory error %q", errResp.Error.Message, checkRes.Results[0].Detail)
 	}
 	if _, err := os.Stat(filepath.Join(dataDir, "events.sqlite")); !os.IsNotExist(err) {
 		t.Fatalf("explicit offline server replay with unreadable hooks_dir touched events.sqlite: %v", err)

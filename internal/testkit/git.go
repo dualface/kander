@@ -29,7 +29,6 @@ type gitTemplates struct {
 
 var loadGitTemplates = sync.OnceValues(buildGitTemplates)
 
-// GitOption customizes InitGitRepo.
 type GitOption func(*gitOpts)
 
 type gitOpts struct {
@@ -41,22 +40,18 @@ type gitOpts struct {
 	files         map[string]string
 }
 
-// WithDir places the initialized repository at dir instead of a new tb.TempDir.
 func WithDir(dir string) GitOption {
 	return func(o *gitOpts) { o.dir = dir }
 }
 
-// WithBranch sets the repository's initial branch name (default "main").
 func WithBranch(branch string) GitOption {
 	return func(o *gitOpts) { o.branch = branch }
 }
 
-// WithBare initializes a bare repository.
 func WithBare() GitOption {
 	return func(o *gitOpts) { o.bare = true }
 }
 
-// WithInitialCommit creates an initial commit (default message "init").
 func WithInitialCommit(message ...string) GitOption {
 	return func(o *gitOpts) {
 		o.initialCommit = true
@@ -66,13 +61,10 @@ func WithInitialCommit(message ...string) GitOption {
 	}
 }
 
-// WithFiles writes files relative to the repository root before any initial commit.
 func WithFiles(files map[string]string) GitOption {
 	return func(o *gitOpts) { o.files = files }
 }
 
-// InitGitRepo creates an isolated Git repository by materializing a once-built
-// in-memory Git template, avoiding repeated git-init subprocess overhead.
 func InitGitRepo(tb testing.TB, opts ...GitOption) string {
 	tb.Helper()
 	o := gitOpts{branch: "main"}
@@ -134,8 +126,6 @@ func InitGitRepo(tb testing.TB, opts ...GitOption) string {
 	return o.dir
 }
 
-// RunGit runs git -C dir args... in an isolated Git environment, fails the test
-// on error, and returns the trimmed stdout.
 func RunGit(tb testing.TB, dir string, args ...string) string {
 	tb.Helper()
 	cmd := exec.CommandContext(tb.Context(), "git", append([]string{"-C", dir}, args...)...)
@@ -145,9 +135,6 @@ func RunGit(tb testing.TB, dir string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// GitEnv returns a copy of baseEnv with host Git config, dates, and ambient
-// repository variables stripped and deterministic test author/committer
-// identities set.
 func GitEnv(baseEnv []string) []string {
 	env := make([]string, 0, len(baseEnv)+8)
 	for _, kv := range baseEnv {
@@ -221,6 +208,8 @@ func buildGitTemplates() (gitTemplates, error) {
 		{"user.name", "Kander Test"},
 		{"user.email", "kander@example.com"},
 		{"commit.gpgsign", "false"},
+		{"gc.auto", "0"},
+		{"maintenance.auto", "false"},
 	} {
 		if err := run(repo, "config", "--file", repoConfig, kv[0], kv[1]); err != nil {
 			return gitTemplates{}, err
@@ -230,7 +219,7 @@ func buildGitTemplates() (gitTemplates, error) {
 	if err != nil {
 		return gitTemplates{}, err
 	}
-	if err := run(repo, "commit", "--allow-empty", "-q", "-m", "init"); err != nil {
+	if err := run(repo, "-c", "gc.auto=0", "-c", "maintenance.auto=false", "commit", "--allow-empty", "-q", "-m", "init"); err != nil {
 		return gitTemplates{}, err
 	}
 	committedSnap, err := snapshotDir(filepath.Join(repo, ".git"))
@@ -245,6 +234,15 @@ func buildGitTemplates() (gitTemplates, error) {
 	if err := run(bare, "init", "-q", "--bare", "--template="+emptyHookTpl, "-b", "main"); err != nil {
 		return gitTemplates{}, err
 	}
+	bareConfig := filepath.Join(bare, "config")
+	for _, kv := range [][2]string{
+		{"gc.auto", "0"},
+		{"maintenance.auto", "false"},
+	} {
+		if err := run(bare, "config", "--file", bareConfig, kv[0], kv[1]); err != nil {
+			return gitTemplates{}, err
+		}
+	}
 	bareSnap, err := snapshotDir(bare)
 	if err != nil {
 		return gitTemplates{}, err
@@ -253,20 +251,15 @@ func buildGitTemplates() (gitTemplates, error) {
 	return gitTemplates{empty: emptySnap, committed: committedSnap, bare: bareSnap}, nil
 }
 
-// DirSnapshot holds an in-memory snapshot of a directory tree for fast
-// repeated materialization across tests.
 type DirSnapshot struct {
 	entries []gitEntry
 }
 
-// SnapshotDir captures root into an in-memory DirSnapshot.
 func SnapshotDir(root string) (DirSnapshot, error) {
 	entries, err := snapshotDir(root)
 	return DirSnapshot{entries: entries}, err
 }
 
-// Materialize writes the snapshot into dst, replacing any old/new path pairs in
-// .git/config files so cloned repositories point at the new bare path.
 func (s DirSnapshot) Materialize(tb testing.TB, dst string, oldPath, newPath string) {
 	tb.Helper()
 	testassert.NoErr(tb, os.MkdirAll(dst, 0o755), "mkdir %s", dst)
@@ -312,7 +305,6 @@ func snapshotDir(root string) ([]gitEntry, error) {
 		if err != nil {
 			return err
 		}
-		// Keep object files writable so TempDir cleanup succeeds on Windows.
 		entries = append(entries, gitEntry{rel: rel, mode: info.Mode().Perm() | 0o200, data: data})
 		return nil
 	})

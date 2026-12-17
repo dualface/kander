@@ -61,6 +61,8 @@ func TestBuildGitTemplatesIsolatesExternalConfigAndDates(t *testing.T) {
 	testassert.Eq(t, RunGit(t, repo, "config", "--file", repoCfg, "--get", "user.name"), "Kander Test")
 	testassert.Eq(t, RunGit(t, repo, "config", "--file", repoCfg, "--get", "user.email"), "kander@example.com")
 	testassert.Eq(t, RunGit(t, repo, "config", "--file", repoCfg, "--get", "commit.gpgsign"), "false")
+	testassert.Eq(t, RunGit(t, repo, "config", "--file", repoCfg, "--get", "gc.auto"), "0")
+	testassert.Eq(t, RunGit(t, repo, "config", "--file", repoCfg, "--get", "maintenance.auto"), "false")
 
 	meta := strings.Split(RunGit(t, repo, "log", "-1", "--format=%an|%ae|%cn|%ce|%at|%ct|%aI|%cI"), "|")
 	testassert.Len(t, meta, 8)

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"testing"
 	"time"
 
 	"github.com/dualface/kander/v2/internal/board"
@@ -16,55 +17,102 @@ import (
 
 var (
 	storeMu    sync.Mutex
+	boundRoots = map[string]int{}
 	storeCache = map[string]*board.Store{}
+	rootLockMu sync.Mutex
+	rootLocks  = map[string]*sync.Mutex{}
 	runLockMu  sync.Mutex
 	runLocks   = map[string]*sync.Mutex{}
 	lockedRuns = map[string]bool{}
 )
 
-func StoreForRoot(root string) (*board.Store, error) {
+func lockRoot(root string) func() {
+	key := filepath.Clean(root)
+	rootLockMu.Lock()
+	mu := rootLocks[key]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		rootLocks[key] = mu
+	}
+	rootLockMu.Unlock()
+	mu.Lock()
+	return mu.Unlock
+}
+
+func BindCleanup(tb testing.TB, root string) {
+	tb.Helper()
 	key := filepath.Clean(root)
 	storeMu.Lock()
-	defer storeMu.Unlock()
-	if s, ok := storeCache[key]; ok {
-		return s, nil
-	}
+	boundRoots[key]++
+	storeMu.Unlock()
+	tb.Cleanup(func() {
+		unlock := lockRoot(key)
+		defer unlock()
+		storeMu.Lock()
+		boundRoots[key]--
+		var s *board.Store
+		if boundRoots[key] <= 0 {
+			delete(boundRoots, key)
+			s = storeCache[key]
+			delete(storeCache, key)
+		}
+		storeMu.Unlock()
+		if s != nil {
+			_ = s.Close()
+		}
+	})
+}
+
+func StoreForRoot(root string) (*board.Store, error) {
+	key := filepath.Clean(root)
 	if err := os.MkdirAll(key, 0o755); err != nil {
 		return nil, err
 	}
-	s, err := board.OpenStore(filepath.Join(key, board.ProjectStoreFilename))
-	if err != nil {
-		return nil, err
-	}
-	storeCache[key] = s
-	return s, nil
+	return board.OpenStore(filepath.Join(key, board.ProjectStoreFilename))
 }
 
-func CloseRoot(root string) {
+func withRootStore(root string, fn func(*board.Store) error) error {
 	key := filepath.Clean(root)
+	unlock := lockRoot(key)
+	defer unlock()
 	storeMu.Lock()
-	s, ok := storeCache[key]
-	delete(storeCache, key)
+	bound := boundRoots[key] > 0
+	cached := storeCache[key]
 	storeMu.Unlock()
-	if ok && s != nil {
-		_ = s.Close()
+	if cached != nil {
+		return fn(cached)
 	}
+	s, err := StoreForRoot(key)
+	if err != nil {
+		return err
+	}
+	if bound {
+		storeMu.Lock()
+		if boundRoots[key] > 0 {
+			storeCache[key] = s
+			storeMu.Unlock()
+			return fn(s)
+		}
+		storeMu.Unlock()
+	}
+	runErr := fn(s)
+	closeErr := s.Close()
+	if runErr != nil {
+		return runErr
+	}
+	return closeErr
 }
 
 func Write(root string, fn func(*board.Tx) error) error {
-	s, err := StoreForRoot(root)
-	if err != nil {
-		return err
-	}
-	return s.Write(context.Background(), fn)
+	return withRootStore(root, func(s *board.Store) error {
+		return s.Write(context.Background(), fn)
+	})
 }
 
 func Read(root string, fn func(*board.ReadTx) error) error {
-	s, err := StoreForRoot(root)
-	if err != nil {
-		return err
-	}
-	return s.Read(context.Background(), fn)
+	return withRootStore(root, func(s *board.Store) error {
+		return s.Read(context.Background(), fn)
+	})
 }
 
 func readVal[T any](root string, fn func(*board.ReadTx) (T, error)) (T, error) {
@@ -79,7 +127,9 @@ func writeVal[T any](root string, fn func(*board.Tx) (T, error)) (T, error) {
 	return out, err
 }
 
-func InitStorage(root string) error { _, err := StoreForRoot(root); return err }
+func InitStorage(root string) error {
+	return withRootStore(root, func(*board.Store) error { return nil })
+}
 
 func NewTask(root, kind, slug, title, language string, large bool) (string, error) {
 	id, err := writeVal(root, func(tx *board.Tx) (string, error) {
@@ -120,6 +170,8 @@ func PutTaskRaw(root, id, state, spec string) error {
 }
 
 func DeleteTask(root, id string) error {
+	unlock := lockRoot(root)
+	defer unlock()
 	db, err := sql.Open("sqlite", filepath.Join(root, board.ProjectStoreFilename))
 	if err != nil {
 		return err
@@ -466,10 +518,6 @@ func ReadCardFile(root string, entry board.Entry, name string) ([]byte, bool, er
 }
 
 func ExportV1Dir(ctx context.Context, root, outDir string) error {
-	s, err := StoreForRoot(root)
-	if err != nil {
-		return err
-	}
 	for _, st := range board.States {
 		if err := os.MkdirAll(filepath.Join(outDir, st), 0o755); err != nil {
 			return err
@@ -481,47 +529,49 @@ func ExportV1Dir(ctx context.Context, root, outDir string) error {
 		}
 		return os.WriteFile(dst, b, 0o600)
 	}
-	return s.Read(ctx, func(r *board.ReadTx) error {
-		rows, _, err := r.ListTasks(board.TaskListQuery{}, nil)
-		if err != nil {
-			return err
-		}
-		for _, row := range rows {
-			id := row.Summary.TaskID
-			docs, err := r.ListDocuments(id)
+	return withRootStore(root, func(s *board.Store) error {
+		return s.Read(ctx, func(r *board.ReadTx) error {
+			rows, _, err := r.ListTasks(board.TaskListQuery{}, nil)
 			if err != nil {
 				return err
 			}
-			for _, doc := range docs {
-				b, ok, err := r.ReadDocument(id, doc)
+			for _, row := range rows {
+				id := row.Summary.TaskID
+				docs, err := r.ListDocuments(id)
 				if err != nil {
 					return err
 				}
-				if ok {
-					if err := writeOut(filepath.Join(outDir, row.Summary.State, id, filepath.FromSlash(doc)), 0o755, b); err != nil {
+				for _, doc := range docs {
+					b, ok, err := r.ReadDocument(id, doc)
+					if err != nil {
 						return err
+					}
+					if ok {
+						if err := writeOut(filepath.Join(outDir, row.Summary.State, id, filepath.FromSlash(doc)), 0o755, b); err != nil {
+							return err
+						}
 					}
 				}
 			}
-		}
-		for _, groupID := range []string{"00000000-review-archive-group", "00000000-prune-group", "00000000-start-group", "00000000-dispatch-group", "00000000-coordinator-group"} {
-			names, err := r.ListGroupDocuments(groupID, "")
-			if err != nil {
-				return err
-			}
-			for _, name := range names {
-				b, ok, err := r.ReadGroupDocument(groupID, name)
+			for _, groupID := range []string{"00000000-review-archive-group", "00000000-prune-group", "00000000-start-group", "00000000-dispatch-group", "00000000-coordinator-group"} {
+				names, err := r.ListGroupDocuments(groupID, "")
 				if err != nil {
 					return err
 				}
-				if ok {
-					if err := writeOut(filepath.Join(outDir, ".kander", "groups", groupID, filepath.FromSlash(name)), 0o700, b); err != nil {
+				for _, name := range names {
+					b, ok, err := r.ReadGroupDocument(groupID, name)
+					if err != nil {
 						return err
+					}
+					if ok {
+						if err := writeOut(filepath.Join(outDir, ".kander", "groups", groupID, filepath.FromSlash(name)), 0o700, b); err != nil {
+							return err
+						}
 					}
 				}
 			}
-		}
-		return nil
+			return nil
+		})
 	})
 }
 

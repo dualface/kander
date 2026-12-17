@@ -366,6 +366,7 @@ func TestIssuesImportSharesTheCLIService(t *testing.T) {
 	app.Width, app.Height = 120, 30
 	store, err := boardtest.StoreForRoot(root)
 	testassert.NoErr(t, err)
+	defer store.Close()
 	importViaStore := func(ctx context.Context, repository issue.Repository, number int, options issue.ImportOptions) (issue.ImportResult, error) {
 		index, err := issue.LoadIndexStore(ctx, store)
 		if err != nil {

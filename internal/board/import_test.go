@@ -1,6 +1,7 @@
 package board
 
 import (
+	"path"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -62,7 +63,7 @@ func TestImportTaskPublishesOneBacklogCard(t *testing.T) {
 
 	want := todayPrefix() + "-gh-acme-tool-7-task"
 	testassert.False(t, result.TaskID != want || result.State != "backlog" || result.Existing, "result %+v", result)
-	testassert.Eq(t, result.Path, filepath.Join("backlog", want), "path %s", result.Path)
+	testassert.Eq(t, result.Path, path.Join("backlog", want), "path %s", result.Path)
 
 	text := importCardText(t, root, "backlog", want)
 	testassert.Contains(t, text, "\n\n## IMPLEMENTATION\n", "the small-task skeleton is not separated from the contract:\n%s", text)

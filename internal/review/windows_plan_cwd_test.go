@@ -40,6 +40,7 @@ func windowsCWDSpellings(dir string) (slash, lower, trailing string) {
 func TestWindowsReviewEvidenceAcceptsCWDSpellings(t *testing.T) {
 	h := newWindowsHarness(t, "codex")
 	root := filepath.Join(h.root, "board")
+	boardtest.BindCleanup(t, root)
 	for _, state := range board.States {
 		testassert.NoErr(t, os.MkdirAll(filepath.Join(root, state), 0o700))
 	}

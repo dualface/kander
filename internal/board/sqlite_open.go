@@ -281,7 +281,7 @@ func inspectStoreFiles(absDir, path string) (storeFilePresence, error) {
 }
 
 func storeRegularFileSize(absDir, path string) (int64, error) {
-	f, err := fs.OpenRegularFileIfExists(absDir, path)
+	f, err := fs.OpenSharedRegularFileIfExists(absDir, path)
 	if err != nil || f == nil {
 		return 0, err
 	}
@@ -320,12 +320,45 @@ func openStoreReaderDB(path string, immutable bool) (*sql.DB, error) {
 }
 
 func probeExistingProjectStore(ctx context.Context, absDir, path string, files storeFilePresence) error {
-	return withBoardReadOnlySnapshotOnce(ctx, absDir, path, files, func(q storeQueryRunner) error {
-		if err := checkStoreQuickCheck(ctx, q, path); err != nil {
+	var lastErr error
+	for attempt := range snapshotMaxAttempts {
+		if err := ctx.Err(); err != nil {
 			return err
 		}
-		return verifyProjectStoreSchema(ctx, q, path)
-	})
+		if attempt > 0 {
+			var err error
+			files, err = inspectStoreFiles(absDir, path)
+			if err != nil {
+				return err
+			}
+			if !files.main {
+				if files.anySidecar() {
+					return storeCorruptError(path, "database file is missing while SQLite sidecar files exist")
+				}
+				return os.ErrNotExist
+			}
+		}
+		err := withBoardReadOnlySnapshotOnce(ctx, absDir, path, files, func(q storeQueryRunner) error {
+			if err := checkStoreQuickCheck(ctx, q, path); err != nil {
+				return err
+			}
+			return verifyProjectStoreSchema(ctx, q, path)
+		})
+		if err == nil || !errors.Is(err, ErrSnapshotChanged) {
+			return err
+		}
+		lastErr = err
+		if attempt+1 < snapshotMaxAttempts {
+			timer := time.NewTimer(time.Duration(attempt+1) * 10 * time.Millisecond)
+			select {
+			case <-timer.C:
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			}
+		}
+	}
+	return lastErr
 }
 
 func checkStoreQuickCheck(ctx context.Context, q storeQueryRunner, path string) error {

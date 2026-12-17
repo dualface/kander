@@ -26,6 +26,7 @@ func archiveHarness(t *testing.T) (*reviewHarness, string, []string) {
 func archiveHarnessFor(t *testing.T, h *reviewHarness, agent string) (*reviewHarness, string, []string) {
 	t.Helper()
 	root := filepath.Join(h.root, "board")
+	boardtest.BindCleanup(t, root)
 	for _, state := range board.States {
 		testassert.NoErr(t, os.MkdirAll(filepath.Join(root, state), 0700))
 	}

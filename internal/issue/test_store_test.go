@@ -26,6 +26,7 @@ func init() {
 		if err != nil {
 			return ResultWork{}, err
 		}
+		defer store.Close()
 		return ReadResultWorkStore(ctx, store, repository, number, cardID)
 	}
 	withResultStoreFn = func(ctx context.Context, root string, repository Repository, number int, cardID string, fn func(*resultStore, func() error) error) error {
@@ -43,6 +44,7 @@ func init() {
 		if err != nil {
 			return err
 		}
+		defer store.Close()
 		lockKey := filepath.Clean(root) + "::" + key
 		testResultLockMu.Lock()
 		mu := testResultLocks[lockKey]
@@ -75,6 +77,7 @@ func LoadIndex(root string) (Index, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer store.Close()
 	return LoadIndexStore(context.Background(), store)
 }
 
@@ -83,6 +86,7 @@ func LoadWorkSets(root string) (map[string]WorkSet, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer store.Close()
 	var out map[string]WorkSet
 	err = store.Read(context.Background(), func(r *board.ReadTx) error {
 		view, e := r.BoardView()
@@ -100,6 +104,7 @@ func PublishImport(root string, record ImportSnapshot, options ImportOptions) (I
 	if err != nil {
 		return ImportResult{}, err
 	}
+	defer store.Close()
 	res, err := PublishImportStore(context.Background(), store, record, options)
 	if err != nil {
 		return res, err
@@ -152,6 +157,7 @@ func ReadResultWork(root string, repository Repository, number int, cardID strin
 	if err != nil {
 		return ResultWork{}, err
 	}
+	defer store.Close()
 	return ReadResultWorkStore(context.Background(), store, repository, number, cardID)
 }
 
@@ -160,6 +166,7 @@ func scanImportedCardRoot(root, sourceKey string) (board.Entry, issueimport.Stat
 	if err != nil {
 		return board.Entry{}, issueimport.State{}, err
 	}
+	defer store.Close()
 	var entry board.Entry
 	var st issueimport.State
 	err = store.Read(context.Background(), func(r *board.ReadTx) error {

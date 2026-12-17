@@ -173,6 +173,7 @@ func TestPMQA011AbortedRegisterIntentDiscardedOnRetryWithDifferentCaller(t *test
 			},
 		})
 		testassert.NoErr(t, err)
+		defer s1.Close()
 
 		s1.controlStageHook = func(kind string) {
 			if kind == "register" {
@@ -237,6 +238,7 @@ func TestPMQA011AbortedRegisterIntentDiscardedOnRetryWithDifferentCaller(t *test
 			},
 		})
 		testassert.NoErr(t, err)
+		defer s1.Close()
 
 		s1.publicationFault = func(stage string) error {
 			if stage == "outbox-before-drain" {
@@ -245,6 +247,7 @@ func TestPMQA011AbortedRegisterIntentDiscardedOnRetryWithDifferentCaller(t *test
 			return nil
 		}
 		h1 := httptest.NewServer(s1.Handler())
+		defer h1.Close()
 		c1, err := client.New(h1.URL, "host-carol")
 		testassert.NoErr(t, err)
 
@@ -269,6 +272,7 @@ func TestPMQA012StagedUncommittedIntentsDiscardedOnRecovery(t *testing.T) {
 	t.Run("first-bind staged intent before writeRegistry is discarded on restart", func(t *testing.T) {
 		dir := FastTempDir(t)
 		s1, h1 := openTest(t, dir, nil)
+		defer func() { h1.Close(); _ = s1.Close() }()
 		c1, err := client.New(h1.URL, "host-a")
 		testassert.NoErr(t, err)
 
