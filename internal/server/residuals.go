@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/url"
 	"strconv"
 
 	"github.com/dualface/kander/v2/api"
@@ -66,7 +65,7 @@ func (s *Server) registerResidualRoutes(mux *routeTable, task string) {
 		return p.recordResiduals(scopeOf(r), r.PathValue("task"), input, holderOf(r))
 	})
 	s.projectRoute(mux, "GET "+residualsRoute, func(p *project, r *http.Request) outcome {
-		filter, err := parseResidualFilter(r.URL.Query())
+		filter, err := parseResidualFilter(r.URL.RawQuery)
 		if err != nil {
 			return outcome{err: err}
 		}
@@ -128,11 +127,35 @@ func residualActor(r *http.Request, client string) (string, error) {
 	return decideResidualActor(r, client)
 }
 
-func parseResidualFilter(q url.Values) (board.ResidualFilter, error) {
-	f := board.ResidualFilter{State: q.Get("state"), Task: q.Get("task"), Group: q.Get("group"), Categories: q["category"], Source: q.Get("source")}
-	if value := q.Get("include_deferred"); value != "" {
-		include, err := strconv.ParseBool(value)
-		if err != nil {
+func parseResidualFilter(rawQuery string) (board.ResidualFilter, error) {
+	q, queryErr := parseQueryValues(rawQuery)
+	if queryErr != nil {
+		return board.ResidualFilter{}, queryErr
+	}
+	state, err := singleQueryParam(q, "state")
+	if err != nil {
+		return board.ResidualFilter{}, err
+	}
+	task, err := singleQueryParam(q, "task")
+	if err != nil {
+		return board.ResidualFilter{}, err
+	}
+	group, err := singleQueryParam(q, "group")
+	if err != nil {
+		return board.ResidualFilter{}, err
+	}
+	source, err := singleQueryParam(q, "source")
+	if err != nil {
+		return board.ResidualFilter{}, err
+	}
+	includeDeferred, err := singleQueryParam(q, "include_deferred")
+	if err != nil {
+		return board.ResidualFilter{}, err
+	}
+	f := board.ResidualFilter{State: state, Task: task, Group: group, Categories: q["category"], Source: source}
+	if includeDeferred != "" {
+		include, parseErr := strconv.ParseBool(includeDeferred)
+		if parseErr != nil {
 			return f, apiError(api.CodeInvalidRequest, config.Text("server.residual_include_deferred_invalid"))
 		}
 		f.IncludeDeferred = include

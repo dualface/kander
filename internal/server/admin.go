@@ -5,11 +5,13 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
+	"time"
 
 	"github.com/dualface/kander/v2/api"
 )
@@ -63,11 +65,53 @@ func (s *Server) adminRoutes(mux *routeTable) {
 	mux.HandleFunc("POST "+api.ServerHookReloadRoute, s.administratorFirst("server hooks refused", s.authorizedAdmin(s.serverHookReloadRoute)))
 }
 
+type statusCaptureWriter struct {
+	http.ResponseWriter
+	status      int
+	wroteHeader bool
+}
+
+func (w *statusCaptureWriter) WriteHeader(code int) {
+	if code >= 100 && code <= 199 && code != http.StatusSwitchingProtocols {
+		w.ResponseWriter.WriteHeader(code)
+		return
+	}
+	if !w.wroteHeader {
+		w.wroteHeader = true
+		w.status = code
+		w.ResponseWriter.WriteHeader(code)
+	}
+}
+
+func (w *statusCaptureWriter) Write(b []byte) (int, error) {
+	if !w.wroteHeader {
+		w.wroteHeader = true
+		w.status = http.StatusOK
+	}
+	return w.ResponseWriter.Write(b)
+}
+
+func (w *statusCaptureWriter) Flush() {
+	if !w.wroteHeader {
+		w.wroteHeader = true
+		w.status = http.StatusOK
+	}
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (w *statusCaptureWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
 func (s *Server) administratorFirst(refusal string, fn http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		started := time.Now()
 		if !s.administrator(r) {
 			w.Header().Set(api.HeaderProtocol, strconv.Itoa(api.ProtocolVersion))
 			writeJSONResponse(w, http.StatusForbidden, api.Error{Code: api.CodeInvalidRequest, Message: refusal})
+			s.logRequest(r, slog.LevelInfo, http.StatusForbidden, time.Since(started))
 			return
 		}
 		fn(w, r)
@@ -76,11 +120,20 @@ func (s *Server) administratorFirst(refusal string, fn http.HandlerFunc) http.Ha
 
 func (s *Server) authorizedAdmin(fn http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		started := time.Now()
+		w.Header().Set(api.HeaderProtocol, strconv.Itoa(api.ProtocolVersion))
 		if _, err := s.authorize(r); err != nil {
 			writeJSONResponse(w, err.Status, err)
+			s.logRequest(r, slog.LevelInfo, err.Status, time.Since(started))
 			return
 		}
-		fn(w, s.withAttribution(r))
+		sw := &statusCaptureWriter{ResponseWriter: w}
+		fn(sw, s.withAttribution(r))
+		status := sw.status
+		if status == 0 {
+			status = http.StatusOK
+		}
+		s.logRequest(r, slog.LevelInfo, status, time.Since(started))
 	}
 }
 

@@ -41,7 +41,6 @@ func TestImportReportsAServerWithoutTheRoute(t *testing.T) {
 	}
 }
 
-// streamServer answers every import request with the given lines.
 func streamServer(t *testing.T, contentType string, status int, lines ...string) *Client {
 	t.Helper()
 	h := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -118,4 +117,90 @@ func TestImportAgainstAServerWithoutTheStream(t *testing.T) {
 	if _, err := c.Import(t.Context(), strings.Repeat("b", 64), api.ImportRequest{Project: "demo", From: "/kanban"}); err != nil || accept != "" {
 		t.Fatalf("Import without a callback never asks for the stream: %v accept=%q", err, accept)
 	}
+}
+
+func TestDecodeAdminErrorAndDoJSONEnvelopeCodes(t *testing.T) {
+	t.Run("decodeAdminError matrix", func(t *testing.T) {
+		for _, tc := range []struct {
+			name          string
+			status        int
+			body          string
+			wantUnsupport bool
+			wantCode      string
+		}{
+			{"json route_not_found", http.StatusNotFound, `{"code":"route_not_found","message":"route not found"}`, true, ""},
+			{"json method_not_allowed", http.StatusMethodNotAllowed, `{"code":"method_not_allowed","message":"method not allowed"}`, true, ""},
+			{"legacy plain 404", http.StatusNotFound, "404 page not found\n", true, ""},
+			{"legacy plain 405", http.StatusMethodNotAllowed, "method not allowed\n", true, ""},
+			{"domain 404 not_found", http.StatusNotFound, `{"code":"not_found","message":"project demo is not registered"}`, false, api.CodeNotFound},
+			{"domain 405 invalid_request", http.StatusMethodNotAllowed, `{"code":"invalid_request","message":"custom"}`, false, api.CodeInvalidRequest},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				err := decodeAdminError(tc.status, []byte(tc.body), ErrGCUnsupported)
+				if tc.wantUnsupport {
+					if !errors.Is(err, ErrGCUnsupported) {
+						t.Fatalf("decodeAdminError = %v, want ErrGCUnsupported", err)
+					}
+					return
+				}
+				if errors.Is(err, ErrGCUnsupported) {
+					t.Fatalf("decodeAdminError unexpectedly mapped domain error to ErrGCUnsupported")
+				}
+				var apiErr *api.Error
+				if !errors.As(err, &apiErr) || apiErr.Code != tc.wantCode || apiErr.Status != tc.status {
+					t.Fatalf("decodeAdminError = %#v, want code=%q status=%d", err, tc.wantCode, tc.status)
+				}
+			})
+		}
+	})
+
+	t.Run("admin calls and doJSON preserve codes", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			switch r.URL.Path {
+			case "/api/v1/server/import":
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"code":"route_not_found","message":"route not found"}`))
+			case "/api/v1/server/gc":
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"code":"not_found","message":"project missing is not registered"}`))
+			case api.ServerHooksRoute:
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				_, _ = w.Write([]byte(`{"code":"method_not_allowed","message":"method not allowed"}`))
+			case "/api/v1/projects/demo/import":
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"code":"route_not_found","message":"route not found"}`))
+			case "/api/v1/projects":
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				_, _ = w.Write([]byte(`{"code":"method_not_allowed","message":"method not allowed"}`))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"code":"route_not_found","message":"route not found"}`))
+			}
+		}))
+		defer srv.Close()
+
+		c, err := New(srv.URL, "host-a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Import(t.Context(), "tok", api.ImportRequest{Project: "demo", From: "/kanban"}); !errors.Is(err, ErrImportUnsupported) {
+			t.Fatalf("Import route_not_found = %v, want ErrImportUnsupported", err)
+		}
+		if _, err := c.ServerGC(t.Context(), "tok", api.ServerGCRequest{Project: "missing"}); !api.IsCode(err, api.CodeNotFound) || errors.Is(err, ErrGCUnsupported) {
+			t.Fatalf("ServerGC domain not_found = %v, want *api.Error(not_found)", err)
+		}
+		if _, err := c.ServerHooks(t.Context(), "tok"); !errors.Is(err, ErrHooksUnsupported) {
+			t.Fatalf("ServerHooks method_not_allowed = %v, want ErrHooksUnsupported", err)
+		}
+		if _, err := c.UploadImport(t.Context(), "demo", io.NopCloser(strings.NewReader("")), nil, nil); !errors.Is(err, ErrImportUnsupported) {
+			t.Fatalf("UploadImport route_not_found = %v, want ErrImportUnsupported", err)
+		}
+		if _, err := c.ProjectByName(t.Context(), "demo"); !api.IsCode(err, api.CodeMethodNotAllowed) {
+			t.Fatalf("doJSON method_not_allowed = %v, want method_not_allowed", err)
+		}
+		if _, err := c.Health(t.Context()); !api.IsCode(err, api.CodeRouteNotFound) {
+			t.Fatalf("doJSON route_not_found = %v, want route_not_found", err)
+		}
+	})
 }

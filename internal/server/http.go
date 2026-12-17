@@ -1,9 +1,11 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -22,11 +24,126 @@ const maxBody = 32 << 20
 const maxWait = 60 * time.Second
 
 func (s *Server) Handler() http.Handler {
-	h := s.routes().handler()
+	return s.wrapHandler(s.routes().handler())
+}
+
+type envelopeWriter struct {
+	w           http.ResponseWriter
+	matched     bool
+	wroteHeader bool
+	muxStatus   int
+	muxHeaders  http.Header
+}
+
+func newEnvelopeWriter(w http.ResponseWriter) *envelopeWriter {
+	return &envelopeWriter{w: w, muxHeaders: make(http.Header)}
+}
+
+func (e *envelopeWriter) Header() http.Header {
+	if !e.matched {
+		return e.muxHeaders
+	}
+	return e.w.Header()
+}
+
+func (e *envelopeWriter) WriteHeader(code int) {
+	if !e.matched {
+		if e.muxStatus == 0 {
+			e.muxStatus = code
+		}
+		return
+	}
+	if code >= 100 && code <= 199 && code != http.StatusSwitchingProtocols {
+		e.w.WriteHeader(code)
+		return
+	}
+	if !e.wroteHeader {
+		e.wroteHeader = true
+		e.w.WriteHeader(code)
+	}
+}
+
+func (e *envelopeWriter) Write(b []byte) (int, error) {
+	if !e.matched {
+		if e.muxStatus == 0 {
+			e.muxStatus = http.StatusOK
+		}
+		return len(b), nil
+	}
+	e.wroteHeader = true
+	return e.w.Write(b)
+}
+
+func (e *envelopeWriter) Flush() {
+	if !e.matched {
+		return
+	}
+	e.wroteHeader = true
+	if f, ok := e.w.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (e *envelopeWriter) Unwrap() http.ResponseWriter {
+	return e.w
+}
+
+func (s *Server) wrapHandler(mux http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.activateServing()
-		h.ServeHTTP(w, r)
+		started := time.Now()
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		ew := newEnvelopeWriter(w)
+		defer func() {
+			if rec := recover(); rec != nil {
+				if rec == http.ErrAbortHandler {
+					panic(rec)
+				}
+				if s.log != nil {
+					s.log.Error("request panic", "method", r.Method, "path", r.URL.Path, "panic", rec)
+				}
+				if !ew.wroteHeader {
+					w.Header().Set(api.HeaderProtocol, strconv.Itoa(api.ProtocolVersion))
+					writeJSONResponse(w, http.StatusInternalServerError, api.Error{Code: api.CodeInternal, Message: "internal server error"})
+					s.logRequest(r, slog.LevelInfo, http.StatusInternalServerError, time.Since(started))
+				}
+			}
+		}()
+		mux.ServeHTTP(ew, r)
+		if !ew.matched && !ew.wroteHeader {
+			w.Header().Set(api.HeaderProtocol, strconv.Itoa(api.ProtocolVersion))
+			status := ew.muxStatus
+			var body api.Error
+			switch status {
+			case http.StatusMethodNotAllowed:
+				for _, v := range ew.muxHeaders.Values("Allow") {
+					w.Header().Add("Allow", v)
+				}
+				body = api.Error{Code: api.CodeMethodNotAllowed, Message: "method not allowed"}
+			case http.StatusMovedPermanently, http.StatusTemporaryRedirect:
+				for _, v := range ew.muxHeaders.Values("Location") {
+					w.Header().Add("Location", v)
+				}
+				body = api.Error{Code: api.CodeInvalidRequest, Message: "redirect to canonical path"}
+			case http.StatusBadRequest:
+				body = api.Error{Code: api.CodeInvalidRequest, Message: "invalid request path"}
+			default:
+				status = http.StatusNotFound
+				body = api.Error{Code: api.CodeRouteNotFound, Message: "route not found"}
+			}
+			writeJSONResponse(w, status, body)
+			s.logRequest(r, slog.LevelInfo, status, time.Since(started))
+		}
 	})
+}
+
+func (s *Server) logRequest(r *http.Request, level slog.Level, status int, elapsed time.Duration) {
+	if s.log == nil {
+		return
+	}
+	s.log.Log(r.Context(), level, "request", "method", r.Method, "path", r.URL.Path, "status", status,
+		"client", r.Header.Get(api.HeaderClientID), "group", r.PathValue("group"), "operation", r.Header.Get(api.HeaderOperationID),
+		"generation", r.Header.Get(api.HeaderClaimGen), "duration_ms", elapsed.Milliseconds())
 }
 
 type route struct {
@@ -48,7 +165,12 @@ func (t *routeTable) probe(pattern string, handler http.HandlerFunc) {
 func (t routeTable) handler() http.Handler {
 	mux := http.NewServeMux()
 	for _, route := range t {
-		mux.HandleFunc(route.pattern, route.handler)
+		mux.HandleFunc(route.pattern, func(w http.ResponseWriter, r *http.Request) {
+			if ew, ok := w.(*envelopeWriter); ok {
+				ew.matched = true
+			}
+			route.handler(w, r)
+		})
 	}
 	return mux
 }
@@ -90,7 +212,15 @@ func (s *Server) registerRoutes(mux *routeTable) {
 		writeJSONResponse(w, http.StatusOK, api.VersionInfo{Protocol: api.ProtocolVersion, MinProtocol: api.MinProtocolVersion, ServerVersion: s.version})
 	})
 	mux.HandleFunc("GET /api/v1/projects", s.domain(func(r *http.Request) outcome {
-		info, err := s.projectByName(r.URL.Query().Get("name"))
+		q, queryErr := parseQueryValues(r.URL.RawQuery)
+		if queryErr != nil {
+			return outcome{err: queryErr}
+		}
+		name, paramErr := singleQueryParam(q, "name")
+		if paramErr != nil {
+			return outcome{err: paramErr}
+		}
+		info, err := s.projectByName(name)
 		if err != nil {
 			return outcome{err: err}
 		}
@@ -361,9 +491,7 @@ func (s *Server) domainWithBodyLimit(bodyLimit int64, fn func(*http.Request) out
 			writeJSONResponse(w, status, out.body)
 		}
 		elapsed := time.Since(started)
-		s.log.Log(r.Context(), requestLevel(r, status, elapsed), "request", "method", r.Method, "path", r.URL.Path, "status", status,
-			"client", r.Header.Get(api.HeaderClientID), "group", r.PathValue("group"), "operation", r.Header.Get(api.HeaderOperationID),
-			"generation", r.Header.Get(api.HeaderClaimGen), "duration_ms", elapsed.Milliseconds())
+		s.logRequest(r, requestLevel(r, status, elapsed), status, elapsed)
 	}
 }
 
@@ -399,15 +527,15 @@ func requestLevel(r *http.Request, status int, elapsed time.Duration) slog.Level
 }
 
 func eventWait(r *http.Request) (time.Duration, error) {
-	raw := r.URL.Query().Get("wait")
-	if raw == "" {
-		return 0, nil
+	q, queryErr := parseQueryValues(r.URL.RawQuery)
+	if queryErr != nil {
+		return 0, queryErr
 	}
-	seconds, err := strconv.Atoi(raw)
-	if err != nil || seconds < 0 {
-		return 0, apiError(api.CodeInvalidRequest, "wait must be a non-negative number of seconds")
+	wait, waitErr := parseEventWait(q)
+	if waitErr != nil {
+		return 0, waitErr
 	}
-	return min(time.Duration(seconds)*time.Second, maxWait), nil
+	return wait, nil
 }
 
 func (s *Server) failure(r *http.Request, err error) *api.Error {
@@ -419,7 +547,6 @@ func (s *Server) failure(r *http.Request, err error) *api.Error {
 }
 
 func decodeNewTask(r *http.Request) (api.NewTask, error) {
-
 	var wire struct {
 		api.NewTask
 		Description json.RawMessage `json:"description"`
@@ -433,7 +560,7 @@ func decodeNewTask(r *http.Request) (api.NewTask, error) {
 			return api.NewTask{}, apiError(api.CodeInvalidRequest, i18n.Text("en", "board.request_description_invalid", reason))
 		}
 		if err := json.Unmarshal(wire.Description, &wire.NewTask.Description); err != nil {
-			return api.NewTask{}, apiError(api.CodeInvalidRequest, "malformed request body")
+			return api.NewTask{}, apiError(api.CodeInvalidRequest, formatJSONDecodeError(err, "description"))
 		}
 	}
 	return wire.NewTask, nil
@@ -445,14 +572,40 @@ func decode(r *http.Request, value any) error {
 	if err := dec.Decode(value); err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
-			return apiError(api.CodeInvalidRequest, "request body is too large")
+			return &api.Error{Code: api.CodeInvalidRequest, Message: "request body is too large", Status: http.StatusRequestEntityTooLarge}
 		}
-		return apiError(api.CodeInvalidRequest, "malformed request body")
+		return apiError(api.CodeInvalidRequest, formatJSONDecodeError(err, ""))
 	}
 	if _, err := dec.Token(); err != io.EOF {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			return &api.Error{Code: api.CodeInvalidRequest, Message: "request body is too large", Status: http.StatusRequestEntityTooLarge}
+		}
 		return apiError(api.CodeInvalidRequest, "trailing data after the request body")
 	}
 	return nil
+}
+
+func formatJSONDecodeError(err error, fallbackField string) string {
+	var syntaxErr *json.SyntaxError
+	if errors.As(err, &syntaxErr) {
+		return fmt.Sprintf("malformed request body: syntax error at byte offset %d", syntaxErr.Offset)
+	}
+	var typeErr *json.UnmarshalTypeError
+	if errors.As(err, &typeErr) {
+		field := cmp.Or(typeErr.Field, fallbackField)
+		if field != "" {
+			return "malformed request body: invalid type for field " + field
+		}
+		return "malformed request body: invalid value type"
+	}
+	if field, ok := strings.CutPrefix(err.Error(), "json: unknown field "); ok {
+		return "malformed request body: unknown field " + field
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return "malformed request body: unexpected end of JSON input"
+	}
+	return "malformed request body"
 }
 
 func writeJSONResponse(w http.ResponseWriter, status int, body any) {

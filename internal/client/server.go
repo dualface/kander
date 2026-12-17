@@ -70,6 +70,10 @@ func (c *Client) setBaseHeaders(req *http.Request) {
 func decodeAdminError(status int, data []byte, unsupportedErr error) error {
 	e := &api.Error{Status: status}
 	if json.Unmarshal(data, e) == nil && e.Code != "" {
+		if (status == http.StatusNotFound && e.Code == api.CodeRouteNotFound) ||
+			(status == http.StatusMethodNotAllowed && e.Code == api.CodeMethodNotAllowed) {
+			return unsupportedErr
+		}
 		return e
 	}
 	if status == http.StatusNotFound || status == http.StatusMethodNotAllowed {
