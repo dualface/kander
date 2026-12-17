@@ -91,11 +91,43 @@ func matchesClientFilters(ev api.Event, opts tailOptions) bool {
 	return true
 }
 
+func retryTransient[T any](ctx context.Context, deadline time.Time, finishOnContext func() error, call func() (T, error)) (T, bool, error) {
+	backoff := initialReconnectBackoff
+	for {
+		if ctx.Err() != nil || (!deadline.IsZero() && !time.Now().Before(deadline)) {
+			var zero T
+			return zero, false, finishOnContext()
+		}
+		res, err := call()
+		if err == nil {
+			return res, true, nil
+		}
+		if ctx.Err() != nil || (!deadline.IsZero() && !time.Now().Before(deadline)) {
+			var zero T
+			return zero, false, finishOnContext()
+		}
+		if !isTransientStreamError(err) {
+			var zero T
+			return zero, false, command.Exit(command.Fail(err))
+		}
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			var zero T
+			return zero, false, finishOnContext()
+		case <-timer.C:
+		}
+		backoff = min(backoff*2, maxReconnectBackoff)
+	}
+}
+
 func runTail(_ *cobra.Command, opts tailOptions) error {
 	scope, err := openReadOnlyScope(opts.server, opts.projects, opts.allProjects)
 	if err != nil {
 		return command.Exit(command.Fail(err))
 	}
+	scope.client.Retries = 0
 
 	sigCtx, stopSig := tailSignalContext()
 	defer stopSig()
@@ -120,7 +152,7 @@ func runTail(_ *cobra.Command, opts tailOptions) error {
 		if sigCtx.Err() != nil {
 			return nil
 		}
-		if opts.timeout > 0 && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		if opts.timeout > 0 && (errors.Is(ctx.Err(), context.DeadlineExceeded) || !time.Now().Before(deadline)) {
 			if opts.limit > 0 && emitted < opts.limit {
 				return command.Exit(command.FailStatus(3, command.Coded("timeout", errors.New(config.Text("events.tail_timeout", opts.timeout, emitted, opts.limit)))))
 			}
@@ -158,30 +190,29 @@ func runTail(_ *cobra.Command, opts tailOptions) error {
 		var afterSeq uint64
 		var handoffHeadSeq uint64
 		for {
-			if ctx.Err() != nil {
-				return finishOnContext()
-			}
-			page, err := scope.history(ctx, api.EventHistoryOptions{
-				TaskID:   opts.task,
-				GroupID:  opts.group,
-				Types:    opts.types,
-				Since:    opts.since,
-				AfterSeq: afterSeq,
-				Order:    "asc",
-				Limit:    api.MaxEventLimit,
+			page, ok, callErr := retryTransient(ctx, deadline, finishOnContext, func() (api.EventHistoryPage, error) {
+				return scope.history(ctx, api.EventHistoryOptions{
+					TaskID:   opts.task,
+					GroupID:  opts.group,
+					Types:    opts.types,
+					Since:    opts.since,
+					AfterSeq: afterSeq,
+					Order:    "asc",
+					Limit:    api.MaxEventLimit,
+				})
 			})
-			if err != nil {
-				if ctx.Err() != nil {
-					return finishOnContext()
-				}
-				return command.Exit(command.Fail(err))
+			if !ok {
+				return callErr
 			}
 			if epoch == "" {
 				epoch = page.Epoch
 			} else if page.Epoch != "" && page.Epoch != epoch {
 				epoch = page.Epoch
 				lastEmittedSeq = 0
-				command.Notify("event_stream_reset", config.Text("events.stream_reset", eventstore.FormatCursor(page.Epoch, page.HeadSeq)))
+				afterSeq = 0
+				handoffHeadSeq = 0
+				command.Notify("event_stream_reset", config.Text("events.stream_reset", eventstore.FormatCursor(page.Epoch, 0)))
+				continue
 			}
 			for _, ev := range page.Events {
 				done, emitErr := emitEvent(ev)
@@ -202,19 +233,18 @@ func runTail(_ *cobra.Command, opts tailOptions) error {
 			cursor = eventstore.FormatCursor(epoch, handoffHeadSeq)
 		}
 	default:
-		page, err := scope.stream(ctx, api.EventStreamOptions{
-			Cursor:  "",
-			Wait:    0,
-			Limit:   1,
-			TaskID:  opts.task,
-			GroupID: opts.group,
-			Types:   opts.types,
+		page, ok, callErr := retryTransient(ctx, deadline, finishOnContext, func() (api.EventPage, error) {
+			return scope.stream(ctx, api.EventStreamOptions{
+				Cursor:  "",
+				Wait:    0,
+				Limit:   1,
+				TaskID:  opts.task,
+				GroupID: opts.group,
+				Types:   opts.types,
+			})
 		})
-		if err != nil {
-			if ctx.Err() != nil {
-				return finishOnContext()
-			}
-			return command.Exit(command.Fail(err))
+		if !ok {
+			return callErr
 		}
 		cursor = page.Cursor
 		epoch, lastEmittedSeq, _ = eventstore.ParseCursor(cursor)
@@ -231,48 +261,29 @@ func runTail(_ *cobra.Command, opts tailOptions) error {
 		}
 	}
 
-	scope.client.Retries = 0
-	backoff := initialReconnectBackoff
-
 	for {
-		if ctx.Err() != nil {
-			return finishOnContext()
-		}
-		wait := livePollWait
-		if opts.timeout > 0 {
-			rem := time.Until(deadline)
-			if rem <= 0 {
-				return finishOnContext()
-			}
-			secs := max(int(rem/time.Second), 1)
-			wait = min(wait, time.Duration(secs)*time.Second)
-		}
-		page, err := scope.stream(ctx, api.EventStreamOptions{
-			Cursor:  cursor,
-			Wait:    wait,
-			Limit:   api.DefaultEventLimit,
-			TaskID:  opts.task,
-			GroupID: opts.group,
-			Types:   opts.types,
-		})
-		if err != nil {
-			if ctx.Err() != nil {
-				return finishOnContext()
-			}
-			if isTransientStreamError(err) {
-				timer := time.NewTimer(backoff)
-				select {
-				case <-ctx.Done():
-					timer.Stop()
-					return finishOnContext()
-				case <-timer.C:
+		page, ok, callErr := retryTransient(ctx, deadline, finishOnContext, func() (api.EventPage, error) {
+			wait := livePollWait
+			if opts.timeout > 0 {
+				rem := time.Until(deadline)
+				if rem <= 0 {
+					return api.EventPage{}, context.DeadlineExceeded
 				}
-				backoff = min(backoff*2, maxReconnectBackoff)
-				continue
+				secs := max(int(rem/time.Second), 1)
+				wait = min(wait, time.Duration(secs)*time.Second)
 			}
-			return command.Exit(command.Fail(err))
+			return scope.stream(ctx, api.EventStreamOptions{
+				Cursor:  cursor,
+				Wait:    wait,
+				Limit:   api.DefaultEventLimit,
+				TaskID:  opts.task,
+				GroupID: opts.group,
+				Types:   opts.types,
+			})
+		})
+		if !ok {
+			return callErr
 		}
-		backoff = initialReconnectBackoff
 		if page.Reset {
 			if page.Cursor != "" {
 				cursor = page.Cursor

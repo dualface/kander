@@ -567,15 +567,28 @@ func TestTailSinceHandoffDedupAndEmptyHeadAndMidReplayEpochChange(t *testing.T) 
 		}
 	})
 
-	t.Run("mid-replay epoch change emits reset notice", func(t *testing.T) {
-		var histCalls atomic.Int32
+	t.Run("mid-replay epoch change resets after_seq and replays new epoch", func(t *testing.T) {
+		var (
+			mu            sync.Mutex
+			histCalls     int
+			observedAfter []string
+			observedSince []string
+		)
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/api/v1/version" {
 				writeJSONResponse(w, http.StatusOK, api.VersionInfo{Protocol: 11, MinProtocol: 5, ServerVersion: "test"})
 				return
 			}
 			if r.URL.Path == "/api/v1/events/history" {
-				if histCalls.Add(1) == 1 {
+				mu.Lock()
+				histCalls++
+				callNum := histCalls
+				afterParam := r.URL.Query().Get("after_seq")
+				observedAfter = append(observedAfter, afterParam)
+				observedSince = append(observedSince, r.URL.Query().Get("since"))
+				mu.Unlock()
+				switch callNum {
+				case 1:
 					writeJSONResponse(w, http.StatusOK, api.EventHistoryPage{
 						Epoch:        "ep-old",
 						HeadSeq:      10,
@@ -584,27 +597,60 @@ func TestTailSinceHandoffDedupAndEmptyHeadAndMidReplayEpochChange(t *testing.T) 
 						Events:       []api.Event{{Seq: 5, At: t0, EventID: "ep-old:5", Kind: api.EventTaskChanged, Type: api.EventTypeTaskCreated}},
 					})
 					return
+				case 2:
+					if afterParam != "5" {
+						t.Errorf("call 2 after_seq=%q, want 5", afterParam)
+					}
+					writeJSONResponse(w, http.StatusOK, api.EventHistoryPage{
+						Epoch:   "ep-new",
+						HeadSeq: 2,
+						Events:  []api.Event{},
+					})
+					return
+				default:
+					if afterParam != "" {
+						t.Errorf("call %d after_seq=%q, want empty after epoch reset", callNum, afterParam)
+					}
+					writeJSONResponse(w, http.StatusOK, api.EventHistoryPage{
+						Epoch:   "ep-new",
+						HeadSeq: 2,
+						Events: []api.Event{
+							{Seq: 1, At: t0.Add(time.Second), EventID: "ep-new:1", Kind: api.EventTaskChanged, Type: api.EventTypeTaskCreated},
+							{Seq: 2, At: t0.Add(2 * time.Second), EventID: "ep-new:2", Kind: api.EventTaskChanged, Type: api.EventTypeTaskMoved},
+						},
+					})
+					return
 				}
-				writeJSONResponse(w, http.StatusOK, api.EventHistoryPage{
-					Epoch:   "ep-new",
-					HeadSeq: 1,
-					Events:  []api.Event{{Seq: 1, At: t0.Add(time.Second), EventID: "ep-new:1", Kind: api.EventTaskChanged, Type: api.EventTypeTaskMoved}},
-				})
-				return
 			}
-			writeJSONResponse(w, http.StatusOK, api.EventPage{Cursor: "ep-new:1", Events: []api.Event{}})
+			writeJSONResponse(w, http.StatusOK, api.EventPage{Cursor: "ep-new:2", Events: []api.Event{}})
 		}))
 		defer srv.Close()
 
-		code, stdout, stderr := runEvents(t, "tail", "--server", srv.URL, "--all-projects", "--since", "2026-12-17T09:00:00Z", "--limit", "2", "--json")
+		code, stdout, stderr := runEvents(t, "tail", "--server", srv.URL, "--all-projects", "--since", "2026-12-17T09:00:00Z", "--limit", "3", "--json")
 		if code != 0 {
 			t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout, stderr)
 		}
 		if !strings.Contains(stderr, `"event_stream_reset"`) {
 			t.Fatalf("expected event_stream_reset notice in stderr=%q", stderr)
 		}
-		if !strings.Contains(stdout, `"ep-old:5"`) || !strings.Contains(stdout, `"ep-new:1"`) {
-			t.Fatalf("stdout=%q", stdout)
+		mu.Lock()
+		gotAfter := slices.Clone(observedAfter)
+		gotSince := slices.Clone(observedSince)
+		mu.Unlock()
+		if !slices.Equal(gotAfter, []string{"", "5", ""}) {
+			t.Fatalf("observed after_seq=%v, want [\"\" \"5\" \"\"]", gotAfter)
+		}
+		for i, s := range gotSince {
+			if s != "2026-12-17T09:00:00Z" {
+				t.Fatalf("call %d since=%q, want 2026-12-17T09:00:00Z", i+1, s)
+			}
+		}
+		lines := strings.Split(strings.TrimSpace(stdout), "\n")
+		if len(lines) != 3 {
+			t.Fatalf("want 3 events, got %d: %q", len(lines), stdout)
+		}
+		if !strings.Contains(lines[0], `"ep-old:5"`) || !strings.Contains(lines[1], `"ep-new:1"`) || !strings.Contains(lines[2], `"ep-new:2"`) {
+			t.Fatalf("unexpected event order/content:\n%s", stdout)
 		}
 	})
 }
@@ -771,4 +817,194 @@ func TestTailTimeoutAndSignalCancellation(t *testing.T) {
 			t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout, stderr)
 		}
 	})
+}
+
+func TestTailTransientRecoveryInAnchorAndHistory(t *testing.T) {
+	setupIsolatedEnv(t)
+	oldInit, oldMax := initialReconnectBackoff, maxReconnectBackoff
+	initialReconnectBackoff = 10 * time.Millisecond
+	maxReconnectBackoff = 40 * time.Millisecond
+	t.Cleanup(func() {
+		initialReconnectBackoff = oldInit
+		maxReconnectBackoff = oldMax
+	})
+
+	t0 := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+
+	t.Run("initial live head anchor recovers from transient errors", func(t *testing.T) {
+		var (
+			mu          sync.Mutex
+			anchorTries int
+			seenParams  []string
+		)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/v1/version" {
+				writeJSONResponse(w, http.StatusOK, api.VersionInfo{Protocol: 11, MinProtocol: 5, ServerVersion: "test"})
+				return
+			}
+			cur := r.URL.Query().Get("cursor")
+			if cur == "" {
+				mu.Lock()
+				anchorTries++
+				tryNum := anchorTries
+				seenParams = append(seenParams, r.URL.RawQuery)
+				mu.Unlock()
+				if tryNum <= 2 {
+					writeJSONResponse(w, http.StatusServiceUnavailable, api.Error{Code: api.CodeNotReady, Message: "recovering"})
+					return
+				}
+				writeJSONResponse(w, http.StatusOK, api.EventPage{Cursor: "ep-a:5", Reset: true, Events: []api.Event{}})
+				return
+			}
+			if cur != "ep-a:5" {
+				t.Errorf("live cursor=%q, want ep-a:5", cur)
+			}
+			writeJSONResponse(w, http.StatusOK, api.EventPage{
+				Cursor: "ep-a:6",
+				Events: []api.Event{{Seq: 6, At: t0, EventID: "ep-a:6", Kind: api.EventTaskChanged, Type: api.EventTypeTaskMoved, TaskID: "t-anchor"}},
+			})
+		}))
+		defer srv.Close()
+
+		code, stdout, stderr := runEvents(t, "tail", "--server", srv.URL, "--all-projects", "--task", "t-anchor", "--type", "task.moved", "--limit", "1", "--json")
+		if code != 0 || stderr != "" {
+			t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout, stderr)
+		}
+		if !strings.Contains(stdout, `"ep-a:6"`) {
+			t.Fatalf("stdout=%q", stdout)
+		}
+		mu.Lock()
+		tries := anchorTries
+		params := slices.Clone(seenParams)
+		mu.Unlock()
+		if tries != 3 {
+			t.Fatalf("anchorTries=%d, want 3", tries)
+		}
+		for i, q := range params {
+			if !strings.Contains(q, "task_id=t-anchor") || !strings.Contains(q, "types=task.moved") || !strings.Contains(q, "limit=1") {
+				t.Fatalf("anchor retry %d lost params: %q", i+1, q)
+			}
+		}
+	})
+
+	t.Run("since history pages recover from transient errors preserving params", func(t *testing.T) {
+		var (
+			mu          sync.Mutex
+			page1Tries  int
+			page2Tries  int
+			page2Params []string
+		)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/v1/version" {
+				writeJSONResponse(w, http.StatusOK, api.VersionInfo{Protocol: 11, MinProtocol: 5, ServerVersion: "test"})
+				return
+			}
+			if r.URL.Path == "/api/v1/events/history" {
+				after := r.URL.Query().Get("after_seq")
+				if after == "" {
+					mu.Lock()
+					page1Tries++
+					tryNum := page1Tries
+					mu.Unlock()
+					if tryNum == 1 {
+						w.WriteHeader(http.StatusBadGateway)
+						return
+					}
+					writeJSONResponse(w, http.StatusOK, api.EventHistoryPage{
+						Epoch:        "ep-h",
+						HeadSeq:      10,
+						HasMore:      true,
+						NextAfterSeq: 5,
+						Events:       []api.Event{{Seq: 5, At: t0, EventID: "ep-h:5", Kind: api.EventTaskChanged, Type: api.EventTypeTaskCreated, TaskID: "t-hist"}},
+					})
+					return
+				}
+				mu.Lock()
+				page2Tries++
+				tryNum := page2Tries
+				page2Params = append(page2Params, r.URL.RawQuery)
+				mu.Unlock()
+				if tryNum <= 2 {
+					if hj, ok := w.(http.Hijacker); ok {
+						conn, _, err := hj.Hijack()
+						if err == nil {
+							_ = conn.Close()
+							return
+						}
+					}
+					w.WriteHeader(http.StatusGatewayTimeout)
+					return
+				}
+				writeJSONResponse(w, http.StatusOK, api.EventHistoryPage{
+					Epoch:   "ep-h",
+					HeadSeq: 10,
+					Events:  []api.Event{{Seq: 10, At: t0.Add(time.Second), EventID: "ep-h:10", Kind: api.EventTaskChanged, Type: api.EventTypeTaskMoved, TaskID: "t-hist"}},
+				})
+				return
+			}
+			writeJSONResponse(w, http.StatusOK, api.EventPage{
+				Cursor: "ep-h:11",
+				Events: []api.Event{{Seq: 11, At: t0.Add(2 * time.Second), EventID: "ep-h:11", Kind: api.EventTaskChanged, Type: api.EventTypeTaskAssigned, TaskID: "t-hist"}},
+			})
+		}))
+		defer srv.Close()
+
+		code, stdout, stderr := runEvents(t, "tail", "--server", srv.URL, "--all-projects", "--since", "2026-12-17T09:00:00Z", "--task", "t-hist", "--type", "task.*", "--limit", "3", "--json")
+		if code != 0 || stderr != "" {
+			t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout, stderr)
+		}
+		lines := strings.Split(strings.TrimSpace(stdout), "\n")
+		if len(lines) != 3 || !strings.Contains(lines[0], `"ep-h:5"`) || !strings.Contains(lines[1], `"ep-h:10"`) || !strings.Contains(lines[2], `"ep-h:11"`) {
+			t.Fatalf("unexpected events:\n%s", stdout)
+		}
+		mu.Lock()
+		p1, p2, params := page1Tries, page2Tries, slices.Clone(page2Params)
+		mu.Unlock()
+		if p1 != 2 || p2 != 3 {
+			t.Fatalf("page1Tries=%d page2Tries=%d, want 2 and 3", p1, p2)
+		}
+		for i, q := range params {
+			if !strings.Contains(q, "after_seq=5") || !strings.Contains(q, "since=2026-12-17T09%3A00%3A00Z") || !strings.Contains(q, "task_id=t-hist") {
+				t.Fatalf("page2 retry %d lost params: %q", i+1, q)
+			}
+		}
+	})
+}
+
+func TestEventsPreservesEmptyOverlay(t *testing.T) {
+	setupIsolatedEnv(t)
+	dir := t.TempDir()
+	t.Chdir(dir)
+	overlayPath := filepath.Join(dir, config.OverlayFilename)
+	const wantContent = "{}\n"
+	if err := os.WriteFile(overlayPath, []byte(wantContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/version" {
+			writeJSONResponse(w, http.StatusOK, api.VersionInfo{Protocol: 11, MinProtocol: 5, ServerVersion: "test"})
+			return
+		}
+		writeJSONResponse(w, http.StatusOK, api.EventHistoryPage{Epoch: "ep-ov", HeadSeq: 0, Events: []api.Event{}})
+	}))
+	defer srv.Close()
+
+	cfg := config.DefaultConfig()
+	cfg.Server.URL = srv.URL
+	if _, err := config.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	code, _, stderr := runEvents(t, "list", "--all-projects", "--json")
+	if code != 0 || stderr != "" {
+		t.Fatalf("code=%d stderr=%q", code, stderr)
+	}
+	got, err := os.ReadFile(overlayPath)
+	if err != nil {
+		t.Fatalf("empty overlay was removed or unreadable: %v", err)
+	}
+	if string(got) != wantContent {
+		t.Fatalf("overlay content=%q, want %q", string(got), wantContent)
+	}
 }
