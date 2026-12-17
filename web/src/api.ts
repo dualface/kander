@@ -13,16 +13,45 @@ import type {
   StartResult,
   TaskDetail,
 } from "./types";
+import type {
+  AgentCheckResponse,
+  AgentDeleteResponse,
+  AgentDetailResponse,
+  AgentPutResponse,
+  AgentsListResponse,
+  DoctorRunResponse,
+  FlowResponse,
+  FlowScale,
+  HookDeleteResponse,
+  HookDeliveriesResponse,
+  HookDetailResponse,
+  HookPutResponse,
+  HookReloadResponse,
+  HookRetryRequest,
+  HookRetryResponse,
+  HookScope,
+  HookScopeFilter,
+  HooksListResponse,
+  HookTestResponse,
+  OptionScope,
+  OptionsCatalog,
+  OptionsResetRequest,
+  OptionsWriteRequest,
+  OptionsWriteResponse,
+  ValidationIssue,
+} from "./typesM2";
 
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
+  readonly details: ValidationIssue[];
 
-  constructor(status: number, code: string, message: string) {
+  constructor(status: number, code: string, message: string, details: ValidationIssue[] = []) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
+    this.details = details;
   }
 }
 
@@ -56,7 +85,7 @@ export class ApiClient {
   csrf = "";
   onUnauthorized: () => void = () => undefined;
 
-  async request<T>(method: "GET" | "POST", path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  async request<T>(method: "GET" | "POST" | "PUT" | "DELETE", path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
     const headers: Record<string, string> = { Accept: "application/json" };
     const init: RequestInit = { method, headers, credentials: "same-origin", signal };
     if (method !== "GET") {
@@ -83,11 +112,21 @@ export class ApiClient {
       }
     }
     if (!response.ok) {
-      const failure = (payload as { error?: { code?: string; message?: string } } | null)?.error;
+      const failure = (
+        payload as {
+          error?: {
+            code?: string;
+            message?: string;
+            errors?: ValidationIssue[];
+            details?: ValidationIssue[];
+          };
+        } | null
+      )?.error;
       if (response.status === 401) {
         this.onUnauthorized();
       }
-      throw new ApiError(response.status, failure?.code ?? "http_error", failure?.message ?? `HTTP ${response.status}`);
+      const details = Array.isArray(failure?.errors) ? failure.errors : Array.isArray(failure?.details) ? failure.details : [];
+      throw new ApiError(response.status, failure?.code ?? "http_error", failure?.message ?? `HTTP ${response.status}`, details);
     }
     return payload as T;
   }
@@ -142,5 +181,81 @@ export class ApiClient {
 
   chatStart(project: string, message: string): Promise<ChatResult> {
     return this.request("POST", `${this.project(project)}/chat/start`, { message });
+  }
+
+  options(scope: OptionScope, project?: string, signal?: AbortSignal): Promise<OptionsCatalog> {
+    return this.request("GET", `/api/options${query({ scope, project: scope === "project" ? project : undefined })}`, undefined, signal);
+  }
+
+  saveOptions(body: OptionsWriteRequest): Promise<OptionsWriteResponse> {
+    return this.request("PUT", "/api/options", body);
+  }
+
+  resetProjectOptions(body: OptionsResetRequest): Promise<OptionsWriteResponse> {
+    return this.request("POST", "/api/options/reset-project", body);
+  }
+
+  workflowFlow(scale?: FlowScale, signal?: AbortSignal): Promise<FlowResponse> {
+    return this.request("GET", `/api/workflow/flow${query({ scale })}`, undefined, signal);
+  }
+
+  doctorRun(): Promise<DoctorRunResponse> {
+    return this.request("POST", "/api/doctor/run", {});
+  }
+
+  doctorStreamUrl(runId: string): string {
+    return `/api/doctor/stream/${encodeURIComponent(runId)}`;
+  }
+
+  agents(signal?: AbortSignal): Promise<AgentsListResponse> {
+    return this.request("GET", "/api/agents", undefined, signal);
+  }
+
+  agent(name: string, builtin = false, signal?: AbortSignal): Promise<AgentDetailResponse> {
+    return this.request("GET", `/api/agents/${encodeURIComponent(name)}${query({ builtin: builtin ? true : undefined })}`, undefined, signal);
+  }
+
+  saveAgent(name: string, definition: Record<string, unknown>): Promise<AgentPutResponse> {
+    return this.request("PUT", `/api/agents/${encodeURIComponent(name)}`, definition);
+  }
+
+  deleteAgent(name: string): Promise<AgentDeleteResponse> {
+    return this.request("DELETE", `/api/agents/${encodeURIComponent(name)}`, {});
+  }
+
+  checkAgent(name: string, probeDiscovery = false): Promise<AgentCheckResponse> {
+    return this.request("POST", `/api/agents/${encodeURIComponent(name)}/check${query({ probe_discovery: probeDiscovery ? true : undefined })}`, {});
+  }
+
+  hooks(scope: HookScopeFilter = "all", signal?: AbortSignal): Promise<HooksListResponse> {
+    return this.request("GET", `/api/hooks${query({ scope })}`, undefined, signal);
+  }
+
+  hook(scope: HookScope, name: string, signal?: AbortSignal): Promise<HookDetailResponse> {
+    return this.request("GET", `/api/hooks/${encodeURIComponent(scope)}/${encodeURIComponent(name)}`, undefined, signal);
+  }
+
+  saveHook(scope: HookScope, name: string, definition: Record<string, unknown>): Promise<HookPutResponse> {
+    return this.request("PUT", `/api/hooks/${encodeURIComponent(scope)}/${encodeURIComponent(name)}`, { definition });
+  }
+
+  deleteHook(scope: HookScope, name: string): Promise<HookDeleteResponse> {
+    return this.request("DELETE", `/api/hooks/${encodeURIComponent(scope)}/${encodeURIComponent(name)}`, {});
+  }
+
+  testHook(scope: HookScope, name: string, event?: Record<string, unknown>): Promise<HookTestResponse> {
+    return this.request("POST", `/api/hooks/${encodeURIComponent(scope)}/${encodeURIComponent(name)}/test`, event ? { event } : {});
+  }
+
+  hookDeliveries(params: { scope?: HookScopeFilter; hook?: string; status?: string; limit?: number } = {}, signal?: AbortSignal): Promise<HookDeliveriesResponse> {
+    return this.request("GET", `/api/hooks/deliveries${query(params)}`, undefined, signal);
+  }
+
+  retryHooks(body: HookRetryRequest): Promise<HookRetryResponse> {
+    return this.request("POST", "/api/hooks/retry", body);
+  }
+
+  reloadHooks(scope: HookScope): Promise<HookReloadResponse> {
+    return this.request("POST", "/api/hooks/reload", { scope });
   }
 }

@@ -2,7 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { errorMessage, type ApiClient } from "./api";
 import { ActionLayer } from "./components/ActionLayer";
 import type { ActionContext, DialogState } from "./components/actionContext";
+import { AgentsView } from "./components/agents/AgentsView";
 import { Board } from "./components/Board";
+import { Dialog } from "./components/Dialog";
+import { DoctorView } from "./components/doctor/DoctorView";
+import { HooksView } from "./components/hooks/HooksView";
+import { OptionsView } from "./components/options/OptionsView";
 import { TaskDetailPanel } from "./components/TaskDetailPanel";
 import { Toast, type ToastMessage } from "./components/Toast";
 import { Toolbar } from "./components/Toolbar";
@@ -10,10 +15,11 @@ import { useBoard } from "./hooks/useBoard";
 import { useDebounced } from "./hooks/useDebounced";
 import { useDebouncedRefresh } from "./hooks/useDebouncedRefresh";
 import { useEventStream } from "./hooks/useEventStream";
-import { closeTaskRoute, useTaskRoute } from "./hooks/useHashRoute";
+import { closeTaskRoute, navigateView, useAppView, useTaskRoute } from "./hooks/useHashRoute";
 import { useTaskDetail } from "./hooks/useTaskDetail";
 import { useI18n } from "./i18n";
 import type { ActionName, Meta, ThemeChoice } from "./types";
+import type { AppView } from "./typesM2";
 
 interface WorkspaceProps {
   api: ApiClient;
@@ -32,13 +38,27 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
   const query = useDebounced(search.trim(), 300);
   const [includeArchived, setIncludeArchived] = useState(false);
   const board = useBoard(api, project, includeArchived, query);
+  const view = useAppView();
   const taskId = useTaskRoute();
   const [tick, setTick] = useState(0);
-  const detail = useTaskDetail(api, project, taskId, language, tick);
+  const detail = useTaskDetail(api, project, view === "board" ? taskId : null, language, tick);
   const [dialog, setDialog] = useState<DialogState | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [busyAction, setBusyAction] = useState<ActionName | null>(null);
+  const [optionsDirty, setOptionsDirty] = useState(false);
+  const [pendingView, setPendingView] = useState<AppView | null>(null);
   const reloadBoard = board.reload;
+
+  const requestViewChange = (next: AppView) => {
+    if (next === view) {
+      return;
+    }
+    if (view === "options" && optionsDirty) {
+      setPendingView(next);
+      return;
+    }
+    navigateView(next);
+  };
 
   const latest = useRef({ taskId, detail: detail.detail, cards: board.data?.tasks });
   useEffect(() => {
@@ -143,6 +163,8 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
     <div className="app">
       <Toolbar
         project={project}
+        view={view}
+        onView={requestViewChange}
         search={search}
         onSearch={setSearch}
         includeArchived={includeArchived}
@@ -163,7 +185,7 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
           {t("web.session_lost")}
         </div>
       )}
-      {warnings.length > 0 && (
+      {view === "board" && warnings.length > 0 && (
         <ul className="banner banner-warning" aria-label={t("web.warnings_title")}>
           {warnings.map((warning) => (
             <li key={warning}>{warning}</li>
@@ -171,36 +193,57 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
         </ul>
       )}
       <Toast toast={toast} onDismiss={() => setToast(null)} />
-      <main className={taskId === null ? "workspace" : "workspace has-detail"}>
-        <section className="board-area" aria-busy={board.loading}>
-          {board.error !== "" && (
-            <div className="state-box" role="alert">
-              <p>{t("web.board_error", board.error)}</p>
-              <button type="button" className="button" onClick={() => void reloadBoard()}>
-                {t("web.retry")}
-              </button>
-            </div>
+      {view === "board" && (
+        <main className={taskId === null ? "workspace" : "workspace has-detail"}>
+          <section className="board-area" aria-busy={board.loading}>
+            {board.error !== "" && (
+              <div className="state-box" role="alert">
+                <p>{t("web.board_error", board.error)}</p>
+                <button type="button" className="button" onClick={() => void reloadBoard()}>
+                  {t("web.retry")}
+                </button>
+              </div>
+            )}
+            {board.data === null && board.error === "" && <p className="muted state-box">{t("web.board_loading")}</p>}
+            {board.data !== null && <Board data={board.data} query={query} activeId={taskId} />}
+          </section>
+          {taskId !== null && (
+            <TaskDetailPanel
+              api={api}
+              project={project}
+              taskId={taskId}
+              detail={detail.detail}
+              loading={detail.loading}
+              error={detail.error}
+              tick={tick}
+              capabilities={capabilities}
+              busyAction={busyAction}
+              onAction={onAction}
+              onRetry={() => setTick((value) => value + 1)}
+              onClose={closeTaskRoute}
+            />
           )}
-          {board.data === null && board.error === "" && <p className="muted state-box">{t("web.board_loading")}</p>}
-          {board.data !== null && <Board data={board.data} query={query} activeId={taskId} />}
-        </section>
-        {taskId !== null && (
-          <TaskDetailPanel
-            api={api}
-            project={project}
-            taskId={taskId}
-            detail={detail.detail}
-            loading={detail.loading}
-            error={detail.error}
-            tick={tick}
-            capabilities={capabilities}
-            busyAction={busyAction}
-            onAction={onAction}
-            onRetry={() => setTick((value) => value + 1)}
-            onClose={closeTaskRoute}
-          />
-        )}
-      </main>
+        </main>
+      )}
+      {view === "options" && <OptionsView api={api} project={project} onDirtyChange={setOptionsDirty} onToast={setToast} />}
+      {view === "doctor" && <DoctorView api={api} />}
+      {view === "agents" && <AgentsView api={api} onToast={setToast} />}
+      {view === "hooks" && <HooksView api={api} onToast={setToast} />}
+      {pendingView !== null && (
+        <Dialog
+          title={t("web.opt_unsaved_title")}
+          submitLabel={t("web.opt_discard_switch")}
+          onClose={() => setPendingView(null)}
+          onSubmit={() => {
+            const next = pendingView;
+            setPendingView(null);
+            setOptionsDirty(false);
+            navigateView(next);
+          }}
+        >
+          <p>{t("web.opt_unsaved_body")}</p>
+        </Dialog>
+      )}
       <ActionLayer ctx={ctx} dialog={dialog} onClose={() => setDialog(null)} />
     </div>
   );

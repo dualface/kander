@@ -7,6 +7,7 @@ import "./styles/toolbar.css";
 import "./styles/board.css";
 import "./styles/detail.css";
 import "./styles/dialog.css";
+import "./styles/m2.css";
 
 const root = document.getElementById("root");
 if (root) {

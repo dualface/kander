@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import type { AppView } from "../typesM2";
 
 const PREFIX = "#/task/";
 
@@ -21,6 +22,26 @@ export function taskHash(id: string): string {
   return `${PREFIX}${encodeURIComponent(id)}`;
 }
 
+export function parseViewHash(hash: string): AppView {
+  if (hash === "#/options" || hash.startsWith("#/options/")) {
+    return "options";
+  }
+  if (hash === "#/doctor" || hash.startsWith("#/doctor/")) {
+    return "doctor";
+  }
+  if (hash === "#/agents" || hash.startsWith("#/agents/")) {
+    return "agents";
+  }
+  if (hash === "#/hooks" || hash.startsWith("#/hooks/")) {
+    return "hooks";
+  }
+  return "board";
+}
+
+export function viewHash(view: AppView): string {
+  return view === "board" ? "#/" : `#/${view}`;
+}
+
 function subscribe(callback: () => void): () => void {
   window.addEventListener("hashchange", callback);
   return () => window.removeEventListener("hashchange", callback);
@@ -29,6 +50,15 @@ function subscribe(callback: () => void): () => void {
 export function useTaskRoute(): string | null {
   const hash = useSyncExternalStore(subscribe, () => window.location.hash);
   return parseTaskHash(hash);
+}
+
+export function useAppView(): AppView {
+  const hash = useSyncExternalStore(subscribe, () => window.location.hash);
+  return parseViewHash(hash);
+}
+
+export function navigateView(view: AppView): void {
+  window.location.hash = viewHash(view);
 }
 
 export function closeTaskRoute(): void {

@@ -54,6 +54,14 @@ describe("web catalogs", () => {
       ...["connecting", "live", "reconnecting"].map((name) => `web.conn_${name}`),
       ...["cn", "en", "ja"].map((name) => `web.lang_${name}`),
       ...["light", "dark", "auto"].map((name) => `web.theme_${name}`),
+      ...["board", "options", "doctor", "agents", "hooks"].map((name) => `web.nav_${name}`),
+      ...["global", "project"].map((name) => `web.opt_scope_${name}`),
+      ...["interface", "execution", "review", "review_stages", "workflow"].map((name) => `web.opt_sec_${name}`),
+      ...["global", "project", "inherited", "policy"].map((name) => `web.opt_source_${name}`),
+      ...["large", "small"].map((name) => `web.flow_scale_${name}`),
+      ...["ok", "warn", "error", "action", "note", "info"].map((name) => `web.doc_lvl_${name}`),
+      ...["embedded", "global", "global_overrides_embedded"].map((name) => `web.agents_src_${name}`),
+      ...["all", "worker", "server"].map((name) => `web.hooks_scope_${name}`),
       ...["start", "focus", "pick", "backlog", "archive", "trash", "cancelled", "duplicate", "wontfix"].map((name) => `actions.${name}`),
     ];
     for (const key of expected) {

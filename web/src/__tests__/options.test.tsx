@@ -1,0 +1,180 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it } from "vitest";
+import type { FlowChart, OptionsCatalog } from "../typesM2";
+import { PROJECT } from "../test/fixtures";
+import { CSRF_HEADER, defaultServer, failure } from "../test/mocks";
+import { renderApp } from "../test/render";
+
+function makeCatalog(overrides: Partial<OptionsCatalog> = {}): OptionsCatalog {
+  return {
+    scope: "project",
+    project: PROJECT,
+    policy_backed: true,
+    policy_revision: 3,
+    policy: { bound: true, backed: true, revision: 3 },
+    files: { global: "/home/u/.config/kander/config.json", project: "/work/kander/.kander-config.json", project_exists: true },
+    sections: [
+      {
+        id: "interface",
+        has_overrides: false,
+        fields: [
+          {
+            id: "language",
+            section: "interface",
+            type: "enum",
+            value: "en",
+            choices: [
+              { value: "en", label: "English" },
+              { value: "cn", label: "中文" },
+            ],
+            source: "inherited",
+            policy_backed: false,
+            overridden: false,
+          },
+          {
+            id: "agent_language",
+            section: "interface",
+            type: "enum",
+            value: "en",
+            choices: [
+              { value: "en", label: "English" },
+              { value: "ja", label: "日本語" },
+            ],
+            source: "policy",
+            policy_backed: true,
+            overridden: false,
+          },
+        ],
+      },
+      {
+        id: "execution",
+        has_overrides: true,
+        fields: [
+          {
+            id: "extended_launch_timeouts",
+            section: "execution",
+            type: "bool",
+            value: false,
+            source: "project",
+            policy_backed: false,
+            overridden: true,
+          },
+        ],
+      },
+    ],
+    warnings: [],
+    ignored: [{ path: "future_key", kind: "unknown_key" }],
+    ...overrides,
+  };
+}
+
+function makeFlow(scale: "large" | "small"): FlowChart {
+  return {
+    scale,
+    executions:
+      scale === "large"
+        ? [
+            { tier: "frontier", agent: "claude", model: "opus", effort: "high" },
+            { tier: "standard", agent: "codex", model: "gpt-5.4", effort: "medium" },
+          ]
+        : [{ tier: "standard", agent: "codex", model: "gpt-5.4", effort: "medium" }],
+    stages: [{ name: "primary", nodes: [{ role: "PMQA", mode: "required", agent: "codex", model: "gpt-5.4", effort: "high" }] }],
+    steps: [
+      { kind: "plan" },
+      { kind: "execute" },
+      { kind: "review", stage: "primary", role: "PMQA", mode: "required", agent: "codex", model: "gpt-5.4", effort: "high", loop: { condition: "needs_fix", fix: "fix" } },
+      { kind: "integrate" },
+      { kind: "done" },
+    ],
+  };
+}
+
+describe("options and workflow flow view", () => {
+  it("loads options, shows ignored keys, saves with expected_policy_revision and refreshes flow", async () => {
+    const server = defaultServer();
+    server.on("GET", "/api/options", (call) => ({ body: makeCatalog({ scope: (call.search.get("scope") as "global" | "project") ?? "project" }) }));
+    server.on("GET", "/api/workflow/flow", (call) => ({ body: { charts: [makeFlow((call.search.get("scale") as "large" | "small") ?? "large")] } }));
+    server.on("PUT", "/api/options", () => ({
+      body: { ...makeCatalog({ policy_revision: 4 }), saved_files: [], policy_written: true },
+    }));
+
+    await renderApp(server, "#/options", false);
+    expect(await screen.findByText(/future_key/)).toBeInTheDocument();
+    expect(screen.getByText("Options & Workflow")).toBeInTheDocument();
+    expect(screen.getByText("Server Policy (rev 3)")).toBeInTheDocument();
+
+    const select = screen.getByLabelText("agent_language");
+    await userEvent.selectOptions(select, "ja");
+    expect(screen.getByText("1 unsaved change(s).")).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await screen.findByText("Options and server project policy saved.");
+
+    const putCall = server.callsTo("PUT", "/api/options")[0];
+    expect(putCall.headers).toMatchObject(CSRF_HEADER);
+    expect(putCall.body).toEqual({
+      scope: "project",
+      project: PROJECT,
+      expected_policy_revision: 3,
+      changes: [{ id: "agent_language", value: "ja" }],
+    });
+    expect(server.callsTo("GET", "/api/workflow/flow").length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("warns on unsaved changes before switching scope tab", async () => {
+    const server = defaultServer();
+    server.on("GET", "/api/options", (call) => ({ body: makeCatalog({ scope: (call.search.get("scope") as "global" | "project") ?? "project" }) }));
+    server.on("GET", "/api/workflow/flow", { body: { charts: [makeFlow("large")] } });
+
+    await renderApp(server, "#/options", false);
+    await screen.findByLabelText("language");
+    await userEvent.selectOptions(screen.getByLabelText("language"), "cn");
+
+    await userEvent.click(screen.getByRole("tab", { name: "Global" }));
+    const dialog = await screen.findByRole("dialog", { name: "Discard unsaved changes?" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Discard & continue" }));
+
+    await waitFor(() => expect(server.callsTo("GET", "/api/options").at(-1)?.search.get("scope")).toBe("global"));
+  });
+
+  it("displays 409 policy_revision_conflict with reload button", async () => {
+    const server = defaultServer();
+    server.on("GET", "/api/options", { body: makeCatalog() });
+    server.on("GET", "/api/workflow/flow", { body: { charts: [makeFlow("large")] } });
+    server.on("PUT", "/api/options", failure(409, "policy_revision_conflict", "revision mismatch"));
+
+    await renderApp(server, "#/options", false);
+    await screen.findByLabelText("agent_language");
+    await userEvent.selectOptions(screen.getByLabelText("agent_language"), "ja");
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/server project policy changed/i);
+    await userEvent.click(screen.getByRole("button", { name: "Reload options" }));
+    await waitFor(() => expect(server.callsTo("GET", "/api/options").length).toBeGreaterThanOrEqual(2));
+  });
+
+  it("resets project overrides and switches workflow flow chart between large and small", async () => {
+    const server = defaultServer();
+    server.on("GET", "/api/options", { body: makeCatalog() });
+    server.on("GET", "/api/workflow/flow", (call) => ({ body: { charts: [makeFlow((call.search.get("scale") as "large" | "small") ?? "large")] } }));
+    server.on("POST", "/api/options/reset-project", { body: { ...makeCatalog(), saved_files: ["project"], policy_written: false } });
+
+    await renderApp(server, "#/options", false);
+    expect(await screen.findByRole("img", { name: "Workflow diagram for large scale" })).toBeInTheDocument();
+    expect(screen.getByText("frontier")).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Small" }));
+    expect(await screen.findByRole("img", { name: "Workflow diagram for small scale" })).toBeInTheDocument();
+    expect(screen.queryByText("frontier")).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Reset project overrides" }));
+    const dialog = await screen.findByRole("dialog", { name: "Reset project overrides?" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Reset overrides" }));
+    await screen.findByText("Project overrides cleared.");
+
+    const resetCall = server.callsTo("POST", "/api/options/reset-project")[0];
+    expect(resetCall.headers).toMatchObject(CSRF_HEADER);
+    expect(resetCall.body).toEqual({ project: PROJECT });
+  });
+});
