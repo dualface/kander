@@ -3,6 +3,7 @@ package web
 import (
 	"bufio"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -109,7 +110,7 @@ func TestServeRunsOneSessionAndStopsOnCancel(t *testing.T) {
 	opened := make(chan string, 1)
 	done := make(chan int, 1)
 	go func() {
-		done <- serve(ctx, listener, backend, "en", writer, io.Discard, func(target string) error { opened <- target; return nil })
+		done <- serve(ctx, listener, backend, "en", writer, io.Discard, func(target string, _ func(error)) error { opened <- target; return nil })
 		writer.Close()
 	}()
 	lines := bufio.NewScanner(reader)
@@ -189,7 +190,7 @@ func TestServeReportsOpenFailureWithoutFailing(t *testing.T) {
 	var errOut lockedBuffer
 	done := make(chan int, 1)
 	go func() {
-		done <- serve(ctx, listener, newFakeBackend(), "en", io.Discard, &errOut, func(string) error { return os.ErrNotExist })
+		done <- serve(ctx, listener, newFakeBackend(), "en", io.Discard, &errOut, func(string, func(error)) error { return os.ErrNotExist })
 	}()
 	deadline := time.Now().Add(5 * time.Second)
 	for errOut.String() == "" && time.Now().Before(deadline) {
@@ -197,6 +198,34 @@ func TestServeReportsOpenFailureWithoutFailing(t *testing.T) {
 	}
 	cancel()
 	if code := <-done; code != 0 || !strings.Contains(errOut.String(), os.ErrNotExist.Error()) {
+		t.Fatalf("exit = %d, stderr = %q", code, errOut.String())
+	}
+}
+
+func TestServeReportsAsyncOpenFailureWithoutFailing(t *testing.T) {
+	listener, err := newLoopbackListener()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	var errOut lockedBuffer
+	done := make(chan int, 1)
+	asyncErr := errors.New("exit status 3")
+	go func() {
+		done <- serve(ctx, listener, newFakeBackend(), "en", io.Discard, &errOut, func(_ string, onExit func(error)) error {
+			go func() {
+				time.Sleep(10 * time.Millisecond)
+				onExit(asyncErr)
+			}()
+			return nil
+		})
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(errOut.String(), asyncErr.Error()) && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	if code := <-done; code != 0 || !strings.Contains(errOut.String(), asyncErr.Error()) {
 		t.Fatalf("exit = %d, stderr = %q", code, errOut.String())
 	}
 }

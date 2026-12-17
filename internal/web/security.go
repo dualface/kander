@@ -15,10 +15,10 @@ import (
 )
 
 const (
-	sessionCookie  = "kander_web_session"
-	csrfHeader     = "X-Kander-CSRF"
-	maxRequestBody = 1 << 20
-	contentPolicy  = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+	sessionCookiePrefix = "kander_web_session_"
+	csrfHeader          = "X-Kander-CSRF"
+	maxRequestBody      = 1 << 20
+	contentPolicy       = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
 )
 
 func ParseListen(raw string) (string, error) {
@@ -61,6 +61,7 @@ func allowedHosts(bound netip.AddrPort) map[string]bool {
 
 type guard struct {
 	hosts        map[string]bool
+	cookieName   string
 	launchToken  string
 	sessionValue string
 	csrfToken    string
@@ -81,7 +82,15 @@ func newGuard(bound netip.AddrPort, next http.Handler) (*guard, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &guard{hosts: allowedHosts(bound), launchToken: launch, sessionValue: session, csrfToken: csrf, next: next}, nil
+	cookieName := sessionCookiePrefix + strconv.Itoa(int(bound.Port()))
+	if bound.Port() == 0 {
+		suffix, err := randomToken()
+		if err != nil {
+			return nil, err
+		}
+		cookieName = sessionCookiePrefix + suffix[:16]
+	}
+	return &guard{hosts: allowedHosts(bound), cookieName: cookieName, launchToken: launch, sessionValue: session, csrfToken: csrf, next: next}, nil
 }
 
 func randomToken() (string, error) {
@@ -130,12 +139,12 @@ func (g *guard) handshake(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid or used launch token", http.StatusUnauthorized)
 		return
 	}
-	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: g.sessionValue, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
+	http.SetCookie(w, &http.Cookie{Name: g.cookieName, Value: g.sessionValue, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
 func (g *guard) authenticated(r *http.Request) bool {
-	cookie, err := r.Cookie(sessionCookie)
+	cookie, err := r.Cookie(g.cookieName)
 	return err == nil && equalSecret(cookie.Value, g.sessionValue)
 }
 

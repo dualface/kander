@@ -105,16 +105,10 @@ func (s *server) handleStartPreview(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), readTimeout)
 	defer cancel()
-	preview, err := s.backend.PreviewStart(ctx, id)
+	preview, err := s.backend.PreviewStart(ctx, id, agent, launcher)
 	if err != nil {
 		writeError(w, err)
 		return
-	}
-	if agent != "" {
-		preview.Agent = agent
-	}
-	if launcher != "" {
-		preview.Launcher = launcher
 	}
 	writeJSON(w, http.StatusOK, StartPreviewResponse{
 		TaskID: preview.TaskID, State: preview.State, Size: preview.Size, Tier: preview.Tier, Agent: preview.Agent, Launcher: preview.Launcher,
@@ -155,6 +149,10 @@ func (s *server) handleStart(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	if task.Revision != *body.ExpectedRevision {
+		writeJSONError(w, http.StatusConflict, api.CodeRevisionConflict, "card changed since it was loaded; reload and try again")
+		return
+	}
 	if !startable(task.State) {
 		writeJSONError(w, http.StatusConflict, "invalid_state", "only backlog and todo cards can be started")
 		return
@@ -163,26 +161,25 @@ func (s *server) handleStart(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusConflict, api.CodeConfirmationRequired, "a request card must be confirmed before it can start")
 		return
 	}
-	preview, err := s.backend.PreviewStart(ctx, id)
+	preview, err := s.backend.PreviewStart(ctx, id, body.Agent, body.Launcher)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	launcher := body.Launcher
-	if launcher == "" {
-		launcher = preview.Launcher
-	}
-	if !s.backend.ContainerLauncher(launcher) {
-		writeJSONError(w, http.StatusConflict, "launcher_not_supported", "launcher "+launcher+" cannot start an agent without a terminal; use kander start in a terminal")
+	if !s.backend.ContainerLauncher(preview.Launcher) {
+		writeJSONError(w, http.StatusConflict, "launcher_not_supported", "launcher "+preview.Launcher+" cannot start an agent without a terminal; use kander start in a terminal")
 		return
 	}
+	expectedRev := *body.ExpectedRevision
 	if task.State == "backlog" {
-		if _, err := s.backend.Move(ctx, id, api.Move{State: "todo", ExpectedRevision: body.ExpectedRevision}); err != nil {
+		moved, err := s.backend.Move(ctx, id, api.Move{State: "todo", ExpectedRevision: body.ExpectedRevision})
+		if err != nil {
 			writeError(w, err)
 			return
 		}
+		expectedRev = moved.Revision
 	}
-	result, err := s.backend.Start(s.ctx, body.Agent, body.Launcher, id)
+	result, err := s.backend.Start(s.ctx, body.Agent, body.Launcher, id, &expectedRev)
 	if err != nil {
 		var unresolved *launch.UnresolvedError
 		if errors.As(err, &unresolved) {

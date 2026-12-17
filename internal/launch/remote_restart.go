@@ -17,6 +17,7 @@ type remoteLaunchInput struct {
 	Agent, Launcher, TaskID, Message, Decision, Base, PendingRequest string
 	Takeover, Native                                                 bool
 	StartOrder                                                       string           `json:",omitempty"`
+	ExpectedRevision                                                 *uint64          `json:",omitempty"`
 	SessionChecked                                                   bool             `json:"-"`
 	Interrupt                                                        *launchInterrupt `json:"-"`
 }

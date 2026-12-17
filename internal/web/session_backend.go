@@ -108,16 +108,16 @@ func (b *sessionBackend) StartProblem(task api.Task) error {
 	return launch.StartProblem(entry, task.Text)
 }
 
-func (b *sessionBackend) PreviewStart(ctx context.Context, id string) (launch.StartPreview, error) {
-	return launch.PreviewRemoteStart(ctx, b.session, id)
+func (b *sessionBackend) PreviewStart(ctx context.Context, id, agent, launcher string) (launch.StartPreview, error) {
+	return launch.PreviewRemoteStartWithOptions(ctx, b.session, id, agent, launcher)
 }
 
 func (b *sessionBackend) ContainerLauncher(name string) bool {
 	return terminal.HasCapability(name, func(c terminal.Capabilities) bool { return c.Container })
 }
 
-func (b *sessionBackend) Start(_ context.Context, agent, launcher, id string) (launch.StartResult, error) {
-	return launch.StartRemote(agent, launcher, id)
+func (b *sessionBackend) Start(_ context.Context, agent, launcher, id string, expectedRevision *uint64) (launch.StartResult, error) {
+	return launch.StartRemoteWithExpectedRevision(agent, launcher, id, expectedRevision)
 }
 
 func (b *sessionBackend) Move(ctx context.Context, id string, request api.Move) (api.Task, error) {

@@ -754,3 +754,73 @@ func TestDetailEncodesEmptyListsAsArrays(t *testing.T) {
 		}
 	}
 }
+
+func TestStartAndPreviewPassOverridesWhenAutoFails(t *testing.T) {
+	h := newHarness(t)
+	h.login()
+	seedTask(h, "20261217-t-task", "todo", "")
+	h.backend.startResult = launch.StartResult{TaskID: "20261217-t-task", Agent: "codex", Plan: launch.LaunchPlan{Launcher: "tmux"}}
+	h.backend.previewFn = func(_ context.Context, id, agent, launcher string) (launch.StartPreview, error) {
+		if launcher == "" {
+			return launch.StartPreview{}, fmt.Errorf("auto launcher cannot be resolved")
+		}
+		resolvedAgent := agent
+		if resolvedAgent == "" {
+			resolvedAgent = "claude"
+		}
+		return launch.StartPreview{TaskID: id, State: "todo", Size: "large", Tier: "frontier", Agent: resolvedAgent, Launcher: launcher}, nil
+	}
+
+	autoPreview := h.do(http.MethodGet, "/api/projects/demo/tasks/20261217-t-task/start-preview", "", nil)
+	autoPreview.Body.Close()
+	if autoPreview.StatusCode == http.StatusOK {
+		t.Fatal("preview with unresolved auto launcher unexpectedly succeeded")
+	}
+
+	var overridden StartPreviewResponse
+	resp := getJSON(t, h, "/api/projects/demo/tasks/20261217-t-task/start-preview?agent=codex&launcher=tmux", &overridden)
+	if resp.StatusCode != http.StatusOK || overridden.Launcher != "tmux" || overridden.Agent != "codex" || !overridden.ContainerSupported {
+		t.Fatalf("overridden preview = %d %+v", resp.StatusCode, overridden)
+	}
+
+	autoStart := h.post("/api/projects/demo/tasks/20261217-t-task/start", `{"expected_revision":11}`)
+	autoStart.Body.Close()
+	if autoStart.StatusCode == http.StatusOK || len(h.backend.startCalls) != 0 {
+		t.Fatalf("start with unresolved auto launcher status = %d calls = %v", autoStart.StatusCode, h.backend.startCalls)
+	}
+
+	ok := h.post("/api/projects/demo/tasks/20261217-t-task/start", `{"agent":"codex","launcher":"tmux","expected_revision":11}`)
+	var started StartResponse
+	if ok.StatusCode != http.StatusOK || decodeJSON(ok, &started) != nil || started.Launcher != "tmux" || started.Agent != "codex" {
+		t.Fatalf("overridden start = %d %+v", ok.StatusCode, started)
+	}
+	if len(h.backend.startCalls) != 1 || h.backend.startCalls[0] != "codex|tmux|20261217-t-task" {
+		t.Fatalf("start calls = %v", h.backend.startCalls)
+	}
+}
+
+func TestStartRejectsStaleExpectedRevisionAndForwardsPostMoveRevision(t *testing.T) {
+	h := newHarness(t)
+	h.login()
+	h.backend.preview = launch.StartPreview{Launcher: "tmux", Agent: "claude"}
+	h.backend.startResult = launch.StartResult{TaskID: "20261217-t-task", Agent: "claude", Plan: launch.LaunchPlan{Launcher: "tmux"}}
+	seedTask(h, "20261217-t-task", "todo", "")
+	seedTask(h, "20261217-b-task", "backlog", "")
+
+	stale := h.post("/api/projects/demo/tasks/20261217-t-task/start", `{"expected_revision":10}`)
+	if stale.StatusCode != http.StatusConflict || errorCode(t, stale) != api.CodeRevisionConflict || len(h.backend.startCalls) != 0 || len(h.backend.moves) != 0 {
+		t.Fatalf("stale todo start = %d, calls = %v, moves = %v", stale.StatusCode, h.backend.startCalls, h.backend.moves)
+	}
+
+	okTodo := h.post("/api/projects/demo/tasks/20261217-t-task/start", `{"expected_revision":11}`)
+	okTodo.Body.Close()
+	if okTodo.StatusCode != http.StatusOK || len(h.backend.startRevs) != 1 || h.backend.startRevs[0] == nil || *h.backend.startRevs[0] != 11 {
+		t.Fatalf("todo start status = %d revs = %+v", okTodo.StatusCode, h.backend.startRevs)
+	}
+
+	okBacklog := h.post("/api/projects/demo/tasks/20261217-b-task/start", `{"expected_revision":11}`)
+	okBacklog.Body.Close()
+	if okBacklog.StatusCode != http.StatusOK || len(h.backend.moves) != 1 || len(h.backend.startRevs) != 2 || h.backend.startRevs[1] == nil || *h.backend.startRevs[1] != 12 {
+		t.Fatalf("backlog start status = %d moves = %+v revs = %+v", okBacklog.StatusCode, h.backend.moves, h.backend.startRevs)
+	}
+}

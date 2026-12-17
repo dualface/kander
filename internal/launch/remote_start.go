@@ -22,7 +22,11 @@ import (
 const remoteCall = 30 * time.Second
 
 func StartRemote(agentOverride, launcherOverride, taskID string) (StartResult, error) {
-	return launchRemote(remoteLaunchInput{Agent: agentOverride, Launcher: launcherOverride, TaskID: taskID})
+	return StartRemoteWithExpectedRevision(agentOverride, launcherOverride, taskID, nil)
+}
+
+func StartRemoteWithExpectedRevision(agentOverride, launcherOverride, taskID string, expectedRevision *uint64) (StartResult, error) {
+	return launchRemote(remoteLaunchInput{Agent: agentOverride, Launcher: launcherOverride, TaskID: taskID, ExpectedRevision: expectedRevision})
 }
 
 type launchReceiptInput struct {
@@ -67,6 +71,9 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 	cancel()
 	if err != nil {
 		return result, err
+	}
+	if input.ExpectedRevision != nil && task.Revision != *input.ExpectedRevision {
+		return result, &api.Error{Code: api.CodeRevisionConflict, Message: t("remote.delivery_card_changed")}
 	}
 	retryFailed := !input.Native
 	journal, _, err := beginGatedAction(session, cfg, launcherOverride, "task-launch", launchReceiptInput{task.TaskID, input}, retryFailed)
@@ -366,7 +373,11 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		cancel()
 		return result, err
 	}
-	request := api.ClaimRequest{ClientID: session.Client.ClientID(), ExecutionID: execution, Owner: agentName, ExpectedRevision: task.Revision, Start: &api.StartInput{Session: initialSession, Window: window, ExecResolved: choice.record}, PolicyRevision: session.PolicyRevision(), BranchMode: session.BranchMode(), StartOrderID: input.StartOrder}
+	expectedRevision := task.Revision
+	if input.ExpectedRevision != nil {
+		expectedRevision = *input.ExpectedRevision
+	}
+	request := api.ClaimRequest{ClientID: session.Client.ClientID(), ExecutionID: execution, Owner: agentName, ExpectedRevision: expectedRevision, Start: &api.StartInput{Session: initialSession, Window: window, ExecResolved: choice.record}, PolicyRevision: session.PolicyRevision(), BranchMode: session.BranchMode(), StartOrderID: input.StartOrder}
 	var grant api.ClaimGrant
 	if input.Takeover {
 		request.Decision, request.Dispatch, request.ExpectedGeneration = restart.Request.Decision, restart.Request.Dispatch, restart.Request.ExpectedGeneration
@@ -787,6 +798,10 @@ func withInvocationEnvironment(plan LaunchPlan, inv process.ProcessInvocation, v
 }
 
 func PreviewRemoteStart(ctx context.Context, session *remote.Session, taskID string) (StartPreview, error) {
+	return PreviewRemoteStartWithOptions(ctx, session, taskID, "", "")
+}
+
+func PreviewRemoteStartWithOptions(ctx context.Context, session *remote.Session, taskID, agentOverride, launcherOverride string) (StartPreview, error) {
 	task, err := session.Project.Show(ctx, taskID)
 	if err != nil {
 		return StartPreview{}, err
@@ -800,11 +815,15 @@ func PreviewRemoteStart(ctx context.Context, session *remote.Session, taskID str
 		return StartPreview{}, err
 	}
 	tier := executionTier(size, task.Text)
-	choice, err := resolveExecution(cfg, task.Text, tier, "", execStart)
+	choice, err := resolveExecution(cfg, task.Text, tier, agentOverride, execStart)
 	if err != nil {
 		return StartPreview{}, err
 	}
-	launcher, err := resolveStartLauncher(cfg.Launcher)
+	launcherName := launcherOverride
+	if launcherName == "" {
+		launcherName = cfg.Launcher
+	}
+	launcher, err := resolveStartLauncher(launcherName)
 	if err != nil {
 		return StartPreview{}, err
 	}

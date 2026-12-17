@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"runtime"
+	"sync"
 	"syscall"
 	"time"
 
@@ -92,7 +93,7 @@ func run(parent context.Context, listen string, noOpen bool) int {
 	return serve(ctx, listener, NewSessionBackend(session, cwd), defaultLanguage(), os.Stdout, os.Stderr, opener)
 }
 
-func serve(ctx context.Context, listener net.Listener, backend Backend, language string, out, errOut io.Writer, opener func(string) error) int {
+func serve(ctx context.Context, listener net.Listener, backend Backend, language string, out, errOut io.Writer, opener func(string, func(error)) error) int {
 	defer listener.Close()
 	bound, err := netip.ParseAddrPort(listener.Addr().String())
 	if err != nil {
@@ -115,9 +116,18 @@ func serve(ctx context.Context, listener net.Listener, backend Backend, language
 	httpServer.RegisterOnShutdown(cancel)
 	launchURL := (&url.URL{Scheme: "http", Host: listener.Addr().String(), Path: "/", RawQuery: url.Values{"token": {handler.guard.launchToken}}.Encode()}).String()
 	fmt.Fprintln(out, config.Text("web.srv_listening", launchURL))
+	var errMu sync.Mutex
+	warnOpen := func(openErr error) {
+		if openErr == nil {
+			return
+		}
+		errMu.Lock()
+		defer errMu.Unlock()
+		fmt.Fprintln(errOut, config.Text("web.srv_open_failed", openErr.Error()))
+	}
 	if opener != nil {
-		if err := opener(launchURL); err != nil {
-			fmt.Fprintln(errOut, config.Text("web.srv_open_failed", err.Error()))
+		if err := opener(launchURL, warnOpen); err != nil {
+			warnOpen(err)
 		}
 	}
 	failed := make(chan error, 1)
@@ -152,7 +162,7 @@ func newGuardedHandler(ctx context.Context, bound netip.AddrPort, backend Backen
 	return guardedHandler{server: s, guard: g}, nil
 }
 
-func openBrowser(target string) error {
+func openBrowser(target string, onExit func(error)) error {
 	var name string
 	var args []string
 	switch runtime.GOOS {
@@ -171,6 +181,10 @@ func openBrowser(target string) error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	go func() { _ = cmd.Wait() }()
+	go func() {
+		if err := cmd.Wait(); err != nil && onExit != nil {
+			onExit(err)
+		}
+	}()
 	return nil
 }

@@ -68,7 +68,7 @@ func TestHostWhitelistRefusesRebinding(t *testing.T) {
 	for _, host := range []string{"evil.example:" + portOnly, "evil.example", "127.0.0.1:1", "localhost", "[::1]:" + portOnly + "0"} {
 		request, _ := http.NewRequest(http.MethodGet, h.server.URL+"/api/meta", nil)
 		request.Host = host
-		request.AddCookie(&http.Cookie{Name: sessionCookie, Value: h.guard.sessionValue})
+		request.AddCookie(&http.Cookie{Name: h.guard.cookieName, Value: h.guard.sessionValue})
 		response, err := h.client.Do(request)
 		if err != nil {
 			t.Fatal(err)
@@ -80,7 +80,7 @@ func TestHostWhitelistRefusesRebinding(t *testing.T) {
 	}
 	request, _ := http.NewRequest(http.MethodGet, h.server.URL+"/api/meta", nil)
 	request.Host = "localhost:" + portOnly
-	request.AddCookie(&http.Cookie{Name: sessionCookie, Value: h.guard.sessionValue})
+	request.AddCookie(&http.Cookie{Name: h.guard.cookieName, Value: h.guard.sessionValue})
 	response, err := h.client.Do(request)
 	if err != nil {
 		t.Fatal(err)
@@ -111,7 +111,7 @@ func TestLaunchTokenIsOneTimeAndIssuesStrictCookie(t *testing.T) {
 	}
 	var cookie *http.Cookie
 	for _, c := range response.Cookies() {
-		if c.Name == sessionCookie {
+		if c.Name == h.guard.cookieName {
 			cookie = c
 		}
 	}
@@ -146,7 +146,7 @@ func TestUnauthenticatedRequestsAreRefused(t *testing.T) {
 	if page.StatusCode != http.StatusUnauthorized || !strings.Contains(string(data), "launch URL") {
 		t.Fatalf("page status = %d, body = %q", page.StatusCode, data)
 	}
-	forged := h.do(http.MethodGet, "/api/meta", "", map[string]string{"Cookie": sessionCookie + "=forged"})
+	forged := h.do(http.MethodGet, "/api/meta", "", map[string]string{"Cookie": h.guard.cookieName + "=forged"})
 	forged.Body.Close()
 	if forged.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("forged cookie status = %d", forged.StatusCode)
@@ -273,5 +273,33 @@ func TestAssetRoutingAndFallback(t *testing.T) {
 	}
 	if validAssetPath("../x") || validAssetPath("") || validAssetPath(strings.Repeat("a/", 600)) || !validAssetPath("assets/app.js") {
 		t.Fatal("validAssetPath boundaries are wrong")
+	}
+}
+
+func TestConcurrentInstancesIsolateSessionCookies(t *testing.T) {
+	first := newHarness(t)
+	second := newHarness(t)
+	second.client.Jar = first.client.Jar
+	if first.guard.cookieName == second.guard.cookieName {
+		t.Fatalf("instances share cookie name %q", first.guard.cookieName)
+	}
+	first.login()
+	second.login()
+	first.backend.chatPreview.Launcher = "tmux"
+	second.backend.chatPreview.Launcher = "tmux"
+	for label, instance := range map[string]*harness{"first": first, "second": second} {
+		meta := instance.do(http.MethodGet, "/api/meta", "", nil)
+		meta.Body.Close()
+		if meta.StatusCode != http.StatusOK {
+			t.Fatalf("%s /api/meta status = %d, want 200", label, meta.StatusCode)
+		}
+		write := instance.post("/api/projects/demo/chat/start", `{"message":"hello"}`)
+		write.Body.Close()
+		if write.StatusCode != http.StatusOK {
+			t.Fatalf("%s POST chat/start status = %d, want 200", label, write.StatusCode)
+		}
+		if len(instance.backend.chatCalls) != 1 {
+			t.Fatalf("%s chat calls = %v, want 1", label, instance.backend.chatCalls)
+		}
 	}
 }

@@ -33,10 +33,12 @@ type fakeBackend struct {
 	problem     error
 	preview     launch.StartPreview
 	previewErr  error
+	previewFn   func(ctx context.Context, id, agent, launcher string) (launch.StartPreview, error)
 	containers  map[string]bool
 	startResult launch.StartResult
 	startErr    error
 	startCalls  []string
+	startRevs   []*uint64
 	startGate   chan struct{}
 	moves       []api.Move
 	moveErr     error
@@ -139,15 +141,34 @@ func (f *fakeBackend) ObserveAgents(_ context.Context, inputs []liveness.AgentSt
 
 func (f *fakeBackend) StartProblem(api.Task) error { return f.problem }
 
-func (f *fakeBackend) PreviewStart(context.Context, string) (launch.StartPreview, error) {
-	return f.preview, f.previewErr
+func (f *fakeBackend) PreviewStart(ctx context.Context, id, agent, launcher string) (launch.StartPreview, error) {
+	if f.previewFn != nil {
+		return f.previewFn(ctx, id, agent, launcher)
+	}
+	if f.previewErr != nil {
+		return launch.StartPreview{}, f.previewErr
+	}
+	preview := f.preview
+	if agent != "" {
+		preview.Agent = agent
+	}
+	if launcher != "" {
+		preview.Launcher = launcher
+	}
+	return preview, nil
 }
 
 func (f *fakeBackend) ContainerLauncher(name string) bool { return f.containers[name] }
 
-func (f *fakeBackend) Start(_ context.Context, agent, launcher, id string) (launch.StartResult, error) {
+func (f *fakeBackend) Start(_ context.Context, agent, launcher, id string, expectedRevision *uint64) (launch.StartResult, error) {
 	f.mu.Lock()
 	f.startCalls = append(f.startCalls, agent+"|"+launcher+"|"+id)
+	var revCopy *uint64
+	if expectedRevision != nil {
+		v := *expectedRevision
+		revCopy = &v
+	}
+	f.startRevs = append(f.startRevs, revCopy)
 	gate := f.startGate
 	f.mu.Unlock()
 	if gate != nil {

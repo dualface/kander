@@ -29,9 +29,9 @@ type Backend interface {
 	SceneIsLocal(task string, claim *api.ClaimView, window, session string) bool
 	ObserveAgents(ctx context.Context, inputs []liveness.AgentStatusInput) []liveness.Report
 	StartProblem(task api.Task) error
-	PreviewStart(ctx context.Context, id string) (launch.StartPreview, error)
+	PreviewStart(ctx context.Context, id, agent, launcher string) (launch.StartPreview, error)
 	ContainerLauncher(name string) bool
-	Start(ctx context.Context, agent, launcher, id string) (launch.StartResult, error)
+	Start(ctx context.Context, agent, launcher, id string, expectedRevision *uint64) (launch.StartResult, error)
 	Move(ctx context.Context, id string, request api.Move) (api.Task, error)
 	Focus(ctx context.Context, window string) (bool, string)
 	PreviewChat() (launch.ChatPreview, error)
