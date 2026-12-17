@@ -237,7 +237,7 @@ describe("options and workflow flow view", () => {
               message: "server project policy was saved, but saving local option files failed: changed",
               policy_written: true,
               policy_revision: 4,
-              policy_values: { "git.branch_mode": "main-only" },
+              policy_values: { agent_language: "ja" },
             },
           },
         };
@@ -254,17 +254,16 @@ describe("options and workflow flow view", () => {
     await renderApp(server, "#/options", false);
     const langSelect = await screen.findByLabelText("language");
     await userEvent.selectOptions(langSelect, "cn");
-
-    const nav = screen.getByRole("navigation", { name: "Option sections" });
-    await userEvent.click(within(nav).getByRole("button", { name: /Workflow/ }));
-    const branchSelect = await screen.findByLabelText("git.branch_mode");
-    await userEvent.selectOptions(branchSelect, "main-only");
+    const agentLangSelect = await screen.findByLabelText("agent_language");
+    await userEvent.selectOptions(agentLangSelect, "ja");
     expect(screen.getByText("2 unsaved change(s).")).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
     expect(await screen.findByText(/server project policy was saved/)).toBeInTheDocument();
     expect(screen.getByText("1 unsaved change(s).")).toBeInTheDocument();
     expect(screen.getByText("Server Policy (rev 4)")).toBeInTheDocument();
+    expect(await screen.findByLabelText("agent_language")).toHaveValue("ja");
+    expect(await screen.findByLabelText("language")).toHaveValue("cn");
 
     await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await screen.findByText("Options saved.");
