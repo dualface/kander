@@ -23,8 +23,6 @@ import (
 
 func init() { board.SetWrapUpGitVerifier(verifyWrapUpCompletion) }
 
-// verifyWrapUpGit proves the integration of a wrap-up and its closed batches. cwd
-// replaces the recorded worktree when it is set.
 func verifyWrapUpGit(ctx context.Context, cwd string, facts board.CoordinatorGitFacts) error {
 	g := facts.Integration
 	if cwd != "" {
@@ -41,11 +39,6 @@ func verifyWrapUpGit(ctx context.Context, cwd string, facts board.CoordinatorGit
 	return verifyIntegrationTarget(ctx, g, facts.IntegrationTarget)
 }
 
-// verifyWrapUpCompletion runs for kander move done. Cleanup may already have
-// removed the recorded worktree, and a board set by KANBAN_DIR can live outside the
-// repository, so it looks for any checkout that holds the same objects. With none
-// in reach it refuses: a completion without its evidence would hand a later rewrite
-// of the history back to reconcile.
 func verifyWrapUpCompletion(ctx context.Context, root string, facts board.CoordinatorGitFacts) error {
 	working, err := os.Getwd()
 	if err != nil {
@@ -59,25 +52,19 @@ func verifyWrapUpCompletion(ctx context.Context, root string, facts board.Coordi
 	return launchError("launch.wrap_up_needs_checkout", facts.Integration.TaskID, facts.Integration.TargetCommit)
 }
 
-// reconcileExitPartial is the exit status of a reconcile that blocked some
-// members. The checkpoint is committed; a script must read its blocked fields.
 const reconcileExitPartial = 3
 
-// Reconcile outcomes in the JSON output.
 const (
 	reconcileComplete = "complete"
 	reconcilePartial  = "partial"
 	reconcileFailed   = "failed"
 )
 
-// reconcileOutput is the checkpoint plus the outcome of this reconcile.
 type reconcileOutput struct {
 	board.CoordinatorCheckpoint
 	Result string `json:"result"`
 }
 
-// finishReconcile prints the outcome of a reconcile and returns its exit status. A
-// refused request has no checkpoint to print and ends as any other failure.
 func finishReconcile(c board.CoordinatorCheckpoint, err error) int {
 	var blocked *board.CoordinatorBlockedError
 	output, status := reconcileOutput{CoordinatorCheckpoint: c, Result: reconcileComplete}, 0
@@ -97,14 +84,8 @@ func finishReconcile(c board.CoordinatorCheckpoint, err error) int {
 	return command.ObjectStatus(output, status)
 }
 
-// releaseSyntax is the confirmed form of the release command. It is not part of the localized
-// text, so a translation cannot change the syntax, and it does not come from the installed
-// contract, which stays old until the rules are refreshed.
 const releaseSyntax = "kander coordinator release --end-execution <absolute-release.json>"
 
-// leadingFlag is a switch that must come before the positional arguments of its command: a
-// positional argument already read makes it a usage error. flags is the set the flag is
-// registered on, whose Args holds the positional arguments read so far.
 type leadingFlag struct {
 	flags *pflag.FlagSet
 	given bool
@@ -125,9 +106,6 @@ func (f *leadingFlag) Set(value string) error {
 	return nil
 }
 
-// NewCoordinatorCommand builds kander coordinator: checkpoint operations and explicitly
-// requested, leased Git integration against the server. Subscription events remain read-only
-// wakeups.
 func NewCoordinatorCommand() *cobra.Command {
 	sub := func(action, argument string, valid func(string) error) *cobra.Command {
 		return command.RequireProject(&cobra.Command{
@@ -143,18 +121,42 @@ func NewCoordinatorCommand() *cobra.Command {
 	}
 	anything := func(string) error { return nil }
 	absolute := func(path string) error {
-		if !filepath.IsAbs(path) {
+		if !command.IsStdinPath(path) && !filepath.IsAbs(path) {
 			return command.Usage("cli.error_absolute_path", path)
 		}
 		return nil
 	}
-	// Release ends the calling execution for good, so it takes an explicit confirmation. The
-	// flag stands directly after the subcommand and before the path; after the path it is a
-	// usage error. Without it nothing runs and no request is sent, and the message spells
-	// the confirmed syntax for a coordinator that still reads an older copy of the rules. The
-	// check is an argument check, so it runs before the project binding.
+	subSchema := func(action, argument string, valid func(string) error) *cobra.Command {
+		var schema bool
+		c := command.RequireProject(&cobra.Command{
+			Use: action + " " + argument,
+			Args: func(c *cobra.Command, args []string) error {
+				if schema {
+					return command.SchemaUsage(c, args)
+				}
+				if err := command.Args(1, 1)(c, args); err != nil {
+					return err
+				}
+				return valid(args[0])
+			},
+			PreRunE: func(c *cobra.Command, args []string) error {
+				if schema {
+					return command.SchemaUsage(c, args)
+				}
+				return nil
+			},
+			RunE: func(_ *cobra.Command, args []string) error {
+				if schema {
+					return command.Exit(PrintSchema("coordinator " + action))
+				}
+				return command.Exit(runCoordinator(action, args[0]))
+			},
+		}, "schema")
+		c.Flags().BoolVar(&schema, "schema", false, "")
+		return c
+	}
 	var endExecution leadingFlag
-	release := sub("release", "<release.json>", func(path string) error {
+	release := subSchema("release", "<release.json>", func(path string) error {
 		if !endExecution.given {
 			return command.UsageText(config.Text("remote.coordinator_release_needs_end_execution") + "\n" + releaseSyntax)
 		}
@@ -165,12 +167,12 @@ func NewCoordinatorCommand() *cobra.Command {
 	release.Flags().Lookup("end-execution").NoOptDefVal = "true"
 	return command.Group("coordinator",
 		sub("show", "<group-id>", anything),
-		sub("claim", "<claim.json>", absolute),
-		sub("reconcile", "<observations.json>", absolute),
-		sub("recover", "<request.json>", absolute),
-		sub("remove-member", "<request.json>", absolute),
+		subSchema("claim", "<claim.json>", absolute),
+		subSchema("reconcile", "<observations.json>", absolute),
+		subSchema("recover", "<request.json>", absolute),
+		subSchema("remove-member", "<request.json>", absolute),
 		release,
-		sub("integrate", "<integration.json>", absolute),
+		subSchema("integrate", "<integration.json>", absolute),
 		sub("integration-show", "<target-ref>", func(ref string) error {
 			if !api.IntegrationTarget(ref) {
 				return command.Usage("cli.error_invalid_value", "<target-ref>", ref)

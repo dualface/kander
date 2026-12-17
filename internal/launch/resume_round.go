@@ -7,12 +7,11 @@ import (
 	"unicode/utf8"
 
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/terminal"
 )
 
-// checkResumeRound checks command input only, before a handoff or pending receipt.
-// Replays keep their frozen proposal and do not pass through this check.
 func checkResumeRound(options DispatchOptions, message, messageFile string, timeout float64) error {
 	if timeout > 86400 {
 		return launchError("remote.request_timeout_bound")
@@ -33,15 +32,11 @@ func checkResumeRound(options DispatchOptions, message, messageFile string, time
 		if options.Kind == "" {
 			key = "remote.resume_round_default_fix"
 		}
-		// The board error gives the JSON code notify gives for the same input; the message
-		// stays the resume text, so the plain output does not change.
 		return &board.Error{Code: "board.dispatch_evidence_invalid", Message: t(key)}
 	}
 	return nil
 }
 
-// resumeRoundFailure records the inputs needed to recover a round whose launch
-// ended, but whose proposal was not confirmed queued for the successor.
 type resumeRoundFailure struct {
 	RequestID   string
 	Options     DispatchOptions
@@ -73,8 +68,9 @@ func (r *resumeRoundFailure) nextSteps(e *UnresolvedError) []string {
 	if r.Options.EvidenceFile != "" {
 		args = append(args, "--evidence-file", t("remote.resume_round_evidence_file"))
 	}
+	hasMessageFile := r.MessageFile != "" && !command.IsStdinPath(r.MessageFile)
 	messageFile := t("remote.resume_round_message_file")
-	if r.MessageFile != "" {
+	if hasMessageFile {
 		messageFile = posixQuote(r.MessageFile)
 		if runtimeWindows() {
 			messageFile = terminal.PowerShellQuote(r.MessageFile)
@@ -87,7 +83,7 @@ func (r *resumeRoundFailure) nextSteps(e *UnresolvedError) []string {
 	steps := []string{t("remote.resume_round_waiting", e.Window, r.RequestID),
 		fmt.Sprintf("%s request show %s %s", e.Command, e.TaskID, r.RequestID),
 		t("remote.resume_round_inspect"), t("remote.resume_round_resend"), strings.Join(args, " ")}
-	if r.MessageFile == "" {
+	if !hasMessageFile {
 		steps = append(steps, t("remote.resume_round_save_message"))
 	}
 	return steps

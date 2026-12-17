@@ -45,7 +45,6 @@ func TestBuiltinReviewDefinitionsMatchPrevious(t *testing.T) {
 		"claude": {
 			cwd: "runtime", output: "output.json", homeEnv: "CLAUDE_CONFIG_DIR", snapshot: true,
 			inspection: "Use only read-only inspection: read, search, and shell commands that do not write. Never create, modify, or delete any file; the review gate fails if HEAD moves or the worktree is dirty.",
-			// No env: the reviewer inherits the caller's CLAUDE_CONFIG_DIR, if any, so Claude keeps its default config files.
 		},
 		"cursor": {
 			cwd: "runtime", output: "output.json", homeEnv: "CURSOR_CONFIG_DIR", helpers: true, snapshot: true,
@@ -197,8 +196,6 @@ func TestParseReviewOutputSuccessBeforeExtract(t *testing.T) {
 	}
 }
 
-// Devin print mode never reads a prompt from stdin, so its definition is the
-// one built-in that passes the instruction through argv after a literal "--".
 func TestDevinReviewDefinitionUsesArgvInstruction(t *testing.T) {
 	t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "missing.json"))
 	t.Setenv("HOME", filepath.Join(t.TempDir(), "home"))
@@ -225,9 +222,6 @@ func TestDevinReviewDefinitionUsesArgvInstruction(t *testing.T) {
 	}
 }
 
-// OpenCode reviews run `opencode run` non-interactively: the instruction is an
-// argv positional, stdin stays unused, and OPENCODE_PERMISSION denies everything
-// except reading, searching, and bash, which the reviewer needs for read-only Git.
 func TestOpenCodeReviewDefinitionUsesArgvInstruction(t *testing.T) {
 	t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "missing.json"))
 	t.Setenv("HOME", filepath.Join(t.TempDir(), "home"))
@@ -260,10 +254,6 @@ func TestOpenCodeReviewDefinitionUsesArgvInstruction(t *testing.T) {
 	testassert.True(t, maps.Equal(permission, wantPermission), "OPENCODE_PERMISSION=%v, want %v", permission, wantPermission)
 }
 
-// Kimi reviews run `kimi --prompt ... --output-format stream-json` under an
-// agent file rendered into the private runtime. Non-interactive --prompt already
-// approves tool calls and refuses --auto/--yolo, so the run carries neither, and
-// it never guesses a model.
 func TestKimiReviewDefinitionUsesAgentFile(t *testing.T) {
 	t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "missing.json"))
 	t.Setenv("HOME", filepath.Join(t.TempDir(), "home"))
@@ -298,9 +288,6 @@ func TestKimiReviewDefinitionUsesAgentFile(t *testing.T) {
 	}
 }
 
-// Droid reviews run `droid exec`, whose default autonomy is read-only: a write
-// ends the run with is_error, so the run must never raise autonomy or skip
-// permission checks.
 func TestDroidReviewDefinitionStaysReadOnly(t *testing.T) {
 	t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "missing.json"))
 	t.Setenv("HOME", filepath.Join(t.TempDir(), "home"))
@@ -323,9 +310,6 @@ func TestDroidReviewDefinitionStaysReadOnly(t *testing.T) {
 	testassert.True(t, config.ReviewLastMessageReport("droid"), "droid exec reports its final message")
 }
 
-// Antigravity reviews run in plan mode with write, shell, MCP, and network tools
-// denied by --settings. The installed rules directory is added to the workspace
-// only when it exists.
 func TestAgyReviewDefinitionStaysReadOnly(t *testing.T) {
 	t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "missing.json"))
 	t.Setenv("HOME", filepath.Join(t.TempDir(), "home"))
@@ -359,8 +343,6 @@ func TestAgyReviewDefinitionStaysReadOnly(t *testing.T) {
 	if err := json.Unmarshal([]byte(args[i+1]), &policy); err != nil {
 		t.Fatalf("--settings is not JSON: %q: %v", args[i+1], err)
 	}
-	// Headless agy soft-denies a command it cannot get approval for, so the
-	// review allows commands explicitly; writes stay denied (deny beats allow).
 	want := []string{"command(*)"}
 	testassert.True(t, slices.Equal(policy.Permissions.Allow, want), "allow rules %v, want %v", policy.Permissions.Allow, want)
 	wantDeny := []string{"write_file(*)", "mcp(*)", "read_url(*)", "execute_url(*)"}
@@ -415,8 +397,6 @@ func TestReviewOutputParsingUsesProcessEntry(t *testing.T) {
 	testassert.True(t, found, "review parsing must use the review-subset entry")
 }
 
-// assertKimiReviewerAllowsShell checks that the kimi reviewer agent file lets the
-// reviewer run Bash for read-only Git while it still forbids file changes.
 func assertKimiReviewerAllowsShell(t *testing.T, template string) {
 	t.Helper()
 	for line := range strings.SplitSeq(template, "\n") {
@@ -676,7 +656,7 @@ func TestEvidenceSchemaPrintsEveryField(t *testing.T) {
 	code, out, _ := captureRun(t, []string{"plan", "--schema", dir})
 	testassert.False(t, code == 0 || out != "", "extra argument: code %d stdout %q", code, out)
 	code, out, _ = captureRun(t, []string{"map-legacy", "--schema"})
-	testassert.False(t, code == 0 || strings.Contains(out, "command: map-legacy"), "map-legacy schema: code %d stdout %q", code, out)
+	testassert.False(t, code != 0 || !strings.Contains(out, "command: map-legacy") || !strings.Contains(out, "field: locations[].quote\n"), "map-legacy schema: code %d stdout %q", code, out)
 }
 
 func TestEvidenceSchemaUsesInterfaceLanguage(t *testing.T) {

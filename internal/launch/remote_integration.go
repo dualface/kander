@@ -3,7 +3,6 @@ package launch
 import (
 	"context"
 	"errors"
-	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -27,9 +26,28 @@ func integrationResult(session *remote.Session, value api.Integration) integrati
 	return integrationOutput{Integration: value, LocalSourceRef: session.LocalEvidenceRef(value.SourceRef)}
 }
 
+func readIntegrationInput(path string) ([]byte, int) {
+	data, err := command.ReadInput(path, command.MaxSmallJSONInputBytes)
+	if errors.Is(err, command.ErrInputTooLarge) {
+		return nil, command.FailStatus(2, command.Coded(command.CodeUsage, errors.New(t("remote.integration_input_invalid"))))
+	}
+	if err != nil {
+		return nil, fail(err)
+	}
+	if !utf8.Valid(data) {
+		return nil, command.FailStatus(2, command.Coded(command.CodeUsage, errors.New(t("remote.integration_input_invalid"))))
+	}
+	return data, 0
+}
+
 func runRemoteIntegration(ctx context.Context, cfg *config.Config, args []string) int {
 	if err := remote.RequireBinding(cfg); err != nil {
-		return fail(errors.New(config.Text("remote.not_configured")))
+		return fail(err)
+	}
+	if args[0] != "integration-show" && command.IsStdinPath(args[1]) {
+		if _, code := readIntegrationInput(args[1]); code != 0 {
+			return code
+		}
 	}
 	ctx, session, cwd, finishOperation, err := openRemoteOperation(ctx, cfg)
 	if err != nil {
@@ -43,17 +61,9 @@ func runRemoteIntegration(ctx context.Context, cfg *config.Config, args []string
 		}
 		return command.Object(integrationResult(session, value))
 	}
-	file, err := os.Open(args[1])
-	if err != nil {
-		return fail(err)
-	}
-	data, err := io.ReadAll(io.LimitReader(file, 65537))
-	err = errors.Join(err, file.Close())
-	if err != nil {
-		return fail(err)
-	}
-	if len(data) > 65536 || !utf8.Valid(data) {
-		return command.FailStatus(2, command.Coded(command.CodeUsage, errors.New(t("remote.integration_input_invalid"))))
+	data, code := readIntegrationInput(args[1])
+	if code != 0 {
+		return code
 	}
 	var options remote.IntegrationOptions
 	if err := board.DecodeReviewJSON(data, &options); err != nil {
@@ -70,7 +80,7 @@ func runRemoteIntegration(ctx context.Context, cfg *config.Config, args []string
 }
 
 func runIntegrationPreflight(ctx context.Context, cfg *config.Config, path string, input board.DispatchInput) int {
-	if !filepath.IsAbs(path) {
+	if !command.IsStdinPath(path) && !filepath.IsAbs(path) {
 		return fail(launchError("board.dispatch_evidence_invalid", config.Text("launch.integration_preflight_path")))
 	}
 	if input.Evidence.WrapUp == nil || input.Evidence.WrapUp.Git == (board.DispatchIntegration{}) {

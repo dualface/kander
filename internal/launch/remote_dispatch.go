@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -68,7 +67,7 @@ func runRemoteDispatch(a dispatchArguments, cfg *config.Config) int {
 	defer cancel()
 	var input board.DispatchInput
 	if a.action == "prepare" {
-		data, err := os.ReadFile(a.args[0])
+		data, err := command.ReadInput(a.args[0], command.MaxJSONInputBytes)
 		if err != nil {
 			return fail(err)
 		}
@@ -77,6 +76,11 @@ func runRemoteDispatch(a dispatchArguments, cfg *config.Config) int {
 		}
 		if input.Kind == "check-integration" {
 			return runIntegrationPreflight(ctx, cfg, a.args[0], input)
+		}
+	}
+	if a.action == "authorize-wrap-up" && command.IsStdinPath(a.args[0]) {
+		if _, err := command.ReadInput(a.args[0], command.MaxJSONInputBytes); err != nil {
+			return fail(err)
 		}
 	}
 	ctx, session, cwd, finishOperation, err := openRemoteOperation(ctx, cfg)
@@ -129,7 +133,7 @@ func runRemoteDispatch(a dispatchArguments, cfg *config.Config) int {
 			return fail(err)
 		}
 	case "authorize-wrap-up":
-		data, err := os.ReadFile(args[0])
+		data, err := command.ReadInput(args[0], command.MaxJSONInputBytes)
 		if err != nil {
 			return fail(err)
 		}

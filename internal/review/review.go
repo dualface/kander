@@ -9,6 +9,7 @@ import (
 	"syscall"
 
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/remote"
 )
@@ -54,6 +55,18 @@ func runReview(options archiveOptions, args []string) (exitCode int) {
 	applyUmask()
 	config.BindEffectiveLanguage()
 	resetJSONRun()
+	if command.IsStdinPath(options.requirementsFile) {
+		if _, err := command.ReadInput(options.requirementsFile, command.MaxJSONInputBytes); err != nil {
+			userError(err.Error())
+			return 2
+		}
+	}
+	if command.IsStdinPath(options.advanceFile) {
+		if _, err := command.ReadInput(options.advanceFile, command.MaxJSONInputBytes); err != nil {
+			userError(err.Error())
+			return 2
+		}
+	}
 	agent, rest, _ := splitAgentArgs(args)
 	if role, _ := parseReviewRole(rest[3]); role == combinedReviewRole {
 		return runCombinedReview(options, agent, rest)

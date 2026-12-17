@@ -3,6 +3,8 @@ package launch
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"reflect"
 	"time"
 	"unicode/utf8"
@@ -10,6 +12,7 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
+	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/terminal"
@@ -51,6 +54,15 @@ func notifyRemoteRequest(task, message, messageFile, pane string, messageSet boo
 	if err := remote.CheckRequestMessage(message); err != nil {
 		return out, err
 	}
+	logicalOptions := options
+	if command.IsStdinPath(options.EvidenceFile) {
+		raw, err := command.ReadInput(options.EvidenceFile, command.MaxJSONInputBytes)
+		if err != nil {
+			return out, err
+		}
+		digest := sha256.Sum256(raw)
+		logicalOptions.EvidenceFile = "stdin:" + hex.EncodeToString(digest[:])
+	}
 	cfg, err := loadEffective()
 	if err != nil {
 		return out, err
@@ -69,7 +81,7 @@ func notifyRemoteRequest(task, message, messageFile, pane string, messageSet boo
 	logical := struct {
 		Task, Message, Pane string
 		Options             DispatchOptions
-	}{Task: card.TaskID, Message: message, Pane: pane, Options: options}
+	}{Task: card.TaskID, Message: message, Pane: pane, Options: logicalOptions}
 	if expectedExecution != "" {
 		if card.Claim == nil || card.Claim.ExecutionID != expectedExecution || !api.ClaimStands(card.Claim.Status) {
 			return out, &api.Error{Code: api.CodeLeaseInvalid, Message: config.Text("remote.git_owner_changed")}

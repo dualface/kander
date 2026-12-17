@@ -22,6 +22,11 @@ func runRemoteResume(cfg *config.Config, agent *string, launcher, task, message,
 	if err != nil {
 		return fail(err)
 	}
+	if command.IsStdinPath(options.EvidenceFile) {
+		if _, err := command.ReadInput(options.EvidenceFile, command.MaxJSONInputBytes); err != nil {
+			return fail(err)
+		}
+	}
 	implicit := resumeAllows(clientresume.Implicit{Agent: agent != nil, Decision: options.Decision != ""})
 	if !implicit {
 

@@ -14,7 +14,7 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 )
 
-const maxResidualInput = 1 << 20
+const maxResidualInput = command.MaxJSONInputBytes
 
 type residualService interface {
 	RecordResiduals(context.Context, string, string, api.ResidualRecord, *client.Claim) (api.ResidualRecordResult, error)
@@ -28,33 +28,47 @@ var _ residualService = (*client.Project)(nil)
 
 type residualRecordOptions struct {
 	file, dispatchID string
-	none             bool
+	none, schema     bool
 	epoch            uint64
 }
 
 type residualTriageOptions struct {
 	file, kind, decision, task string
-	proposal, accept           bool
+	proposal, accept, schema   bool
 	categories                 []string
 }
 
 func NewResidualCommand() *cobra.Command {
 	var ro residualRecordOptions
 	record := &cobra.Command{
-		Use:  "record <task-id>",
-		Args: command.Args(1, 1),
-		PreRunE: func(c *cobra.Command, _ []string) error {
+		Use: "record <task-id>",
+		Args: func(c *cobra.Command, args []string) error {
+			if ro.schema {
+				return command.SchemaUsage(c, args)
+			}
+			return command.Args(1, 1)(c, args)
+		},
+		PreRunE: func(c *cobra.Command, args []string) error {
+			if ro.schema {
+				return command.SchemaUsage(c, args)
+			}
 			if c.Flags().Changed("file") == ro.none {
 				return command.Usage("cli.error_flags_exclusive", "--file, --none")
 			}
 			return command.Together(c, "dispatch-id", "execution-epoch")
 		},
-		RunE: func(_ *cobra.Command, args []string) error { return runResidualRecord(args[0], ro) },
+		RunE: func(_ *cobra.Command, args []string) error {
+			if ro.schema {
+				return command.Exit(printRemoteSchema("residual record"))
+			}
+			return runResidualRecord(args[0], ro)
+		},
 	}
 	command.OnceNonEmpty(record.Flags(), &ro.file, "file", "")
 	record.Flags().BoolVar(&ro.none, "none", false, "")
 	command.Once(record.Flags(), &ro.dispatchID, "dispatch-id", "")
 	record.Flags().Uint64Var(&ro.epoch, "execution-epoch", 0, "")
+	record.Flags().BoolVar(&ro.schema, "schema", false, "")
 
 	var filter client.ResidualFilter
 	list := &cobra.Command{
@@ -77,10 +91,25 @@ func NewResidualCommand() *cobra.Command {
 
 	var to residualTriageOptions
 	triage := &cobra.Command{
-		Use:     "triage",
-		Args:    command.Args(0, 0),
-		PreRunE: func(c *cobra.Command, _ []string) error { return residualTriageUsage(c, to) },
-		RunE:    func(_ *cobra.Command, _ []string) error { return runResidualTriage(to) },
+		Use: "triage",
+		Args: func(c *cobra.Command, args []string) error {
+			if to.schema {
+				return command.SchemaUsage(c, args)
+			}
+			return command.Args(0, 0)(c, args)
+		},
+		PreRunE: func(c *cobra.Command, args []string) error {
+			if to.schema {
+				return command.SchemaUsage(c, args)
+			}
+			return residualTriageUsage(c, to)
+		},
+		RunE: func(_ *cobra.Command, _ []string) error {
+			if to.schema {
+				return command.Exit(printRemoteSchema("residual triage"))
+			}
+			return runResidualTriage(to)
+		},
 	}
 	command.OnceNonEmpty(triage.Flags(), &to.file, "file", "")
 	triage.Flags().BoolVar(&to.proposal, "proposal", false, "")
@@ -89,7 +118,8 @@ func NewResidualCommand() *cobra.Command {
 	triage.Flags().BoolVar(&to.accept, "accept-proposed", false, "")
 	triage.Flags().StringArrayVar(&to.categories, "category", nil, "")
 	command.Once(triage.Flags(), &to.task, "task", "")
-	return command.Group("residual", command.RequireProject(record), command.RequireProject(list), command.RequireProject(show), command.RequireProject(triage))
+	triage.Flags().BoolVar(&to.schema, "schema", false, "")
+	return command.Group("residual", command.RequireProject(record, "schema"), command.RequireProject(list), command.RequireProject(show), command.RequireProject(triage, "schema"))
 }
 
 func residualTriageUsage(c *cobra.Command, o residualTriageOptions) error {

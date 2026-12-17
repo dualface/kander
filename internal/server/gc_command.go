@@ -23,40 +23,26 @@ import (
 	"github.com/dualface/kander/v2/internal/version"
 )
 
-// gcFlags are the flags of `kander server gc`.
 type gcFlags struct {
 	data, project, olderThan, logKeep string
 	dryRun, yes                       bool
 }
 
-// The prompt streams and the terminal test of `kander server gc`; tests replace them.
 var (
 	gcPromptIn  io.Reader = os.Stdin
 	gcPromptOut io.Writer = os.Stderr
 	gcTerminal            = func() bool {
 		return term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stderr.Fd()))
 	}
-	// gcServerURL returns the configured server URL, like importTarget.
-	gcServerURL = func() (string, error) { return importTarget() }
-	// gcProbe finds the loopback server at a URL that serves a data directory.
-	gcProbe = servicectl.ServerFor
-	// gcDiscoverPatience bounds how long a held data directory lock is
-	// taken for a server still starting: it recovers its projects before it
-	// listens and records its address.
+	gcServerURL        = func() (string, error) { return importTarget() }
+	gcProbe            = servicectl.ServerFor
 	gcDiscoverPatience = 30 * time.Second
-	// gcProbeTimeout bounds one probe of one address. An address that takes
-	// the connection but never answers HTTP would otherwise hold the command
-	// until the client timeout, and the other address would not be asked.
-	gcProbeTimeout = 3 * time.Second
-	// gcInterrupt is the context an interrupt cancels.
-	gcInterrupt = func() (context.Context, context.CancelFunc) {
+	gcProbeTimeout     = 3 * time.Second
+	gcInterrupt        = func() (context.Context, context.CancelFunc) {
 		return signal.NotifyContext(context.Background(), os.Interrupt)
 	}
 )
 
-// NewGCCommand builds `kander server gc`. It plans, asks, and then reclaims
-// server data: through the running server's administration route, or offline
-// under the data directory lock when no server runs.
 func NewGCCommand() *cobra.Command {
 	o := gcFlags{olderThan: "7d", logKeep: "64MiB"}
 	c := &cobra.Command{
@@ -85,7 +71,6 @@ func NewGCCommand() *cobra.Command {
 	return c
 }
 
-// gcExecutor plans (dryRun) or runs one gc.
 type gcExecutor func(ctx context.Context, dryRun bool) (api.ServerGCReport, error)
 
 func runGC(o gcFlags, stdout io.Writer) int {
@@ -129,8 +114,6 @@ func runGC(o gcFlags, stdout io.Writer) int {
 	if o.dryRun {
 		return gcOutput(stdout, plan)
 	}
-	// Text output shows the plan before anything changes, with --yes too;
-	// JSON output stays one object, the result.
 	if !command.JSON() {
 		printGCReport(stdout, plan)
 		if gcEmpty(plan) {
@@ -148,8 +131,7 @@ func runGC(o gcFlags, stdout io.Writer) int {
 		}
 	}
 	if ctx.Err() != nil {
-		fmt.Fprintln(os.Stderr, config.Text("gc.cancelled"))
-		return 1
+		return command.Fail(command.Coded("cancelled", errors.New(config.Text("gc.cancelled"))))
 	}
 	result, err := execute(ctx, false)
 	if err != nil {
@@ -158,9 +140,6 @@ func runGC(o gcFlags, stdout io.Writer) int {
 	return gcOutput(stdout, result)
 }
 
-// gcExecutorFor picks where the gc runs: the loopback server that serves dir,
-// else this process under the data directory lock. A lock that turns out to
-// be held means a server is starting or running, so the server is asked again.
 func gcExecutorFor(ctx context.Context, dir string, request api.ServerGCRequest) (gcExecutor, func() error, error) {
 	target, err := gcServerURL()
 	if err != nil {
@@ -190,13 +169,6 @@ func gcExecutorFor(ctx context.Context, dir string, request api.ServerGCRequest)
 	if !errors.Is(err, ErrDataDirInUse) {
 		return nil, nil, err
 	}
-	// A server holds the lock, perhaps one still starting. Until
-	// gcDiscoverPatience ends, ask the configured URL and the address the
-	// server of dir recorded (read again each time, since a starting server
-	// writes it once it listens, and it differs with another --listen).
-	// Only the probes run under the deadline: the waits between rounds
-	// follow ctx, so an interrupt still ends the command with ctx.Err(), while
-	// the end of the patience is the loop condition, not a cancellation.
 	deadline := time.Now().Add(gcDiscoverPatience)
 	probes, stop := context.WithDeadline(ctx, deadline)
 	defer stop()
@@ -239,14 +211,8 @@ func gcExecutorFor(ctx context.Context, dir string, request api.ServerGCRequest)
 	return nil, nil, last
 }
 
-// errGCProbeTimeout marks a probe that gcProbeTimeout or the discovery
-// deadline ended before the address answered.
 var errGCProbeTimeout = errors.New("server probe timed out")
 
-// gcProbeOnce probes one address within gcProbeTimeout. A probe that its own
-// deadline or a transport timeout ended reports errGCProbeTimeout, so an
-// address that took the connection but never answered is not reported as no
-// server.
 func gcProbeOnce(parent context.Context, target, dir string) (api.ServerInfo, error) {
 	ctx, cancel := context.WithTimeout(parent, gcProbeTimeout)
 	defer cancel()
@@ -257,9 +223,6 @@ func gcProbeOnce(parent context.Context, target, dir string) (api.ServerInfo, er
 	return info, err
 }
 
-// gcFailure reports a failed plan or gc. A refused request (bad value, unknown
-// project, failed administration check, a gc already running) exits 2; any
-// other failure exits 1.
 func gcFailure(err error) int {
 	var apiErr *api.Error
 	if errors.As(err, &apiErr) && (apiErr.Status == http.StatusForbidden || apiErr.Code == api.CodeGCRunning || apiErr.Code == api.CodeInvalidRequest || apiErr.Code == api.CodeNotFound) {
@@ -279,7 +242,6 @@ func gcFailure(err error) int {
 	return command.Fail(err)
 }
 
-// gcStatus is 1 when a candidate was kept or an error happened, else 0.
 func gcStatus(r api.ServerGCReport) int {
 	if r.Incomplete() {
 		return 1
@@ -287,7 +249,6 @@ func gcStatus(r api.ServerGCReport) int {
 	return 0
 }
 
-// gcEmpty reports a plan with nothing to reclaim or recover.
 func gcEmpty(r api.ServerGCReport) bool {
 	if r.Log != nil && (r.Log.Bytes > 0 || r.Log.Recovered > 0) {
 		return false
@@ -369,12 +330,8 @@ func printGCReport(w io.Writer, r api.ServerGCReport) {
 	}
 }
 
-// oneLine keeps a server-provided reason on one visible line.
 func oneLine(text string) string { return command.Escape(strings.TrimSpace(text)) }
 
-// askGC asks y/N on stderr; anything but y or yes, including EOF, is no. An
-// interrupt while it waits is no as well: the read is left behind, and the
-// caller exits instead of holding the data directory lock.
 func askGC(ctx context.Context) (bool, error) {
 	fmt.Fprint(gcPromptOut, config.Text("gc.question"))
 	type answer struct {

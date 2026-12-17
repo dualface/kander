@@ -101,6 +101,39 @@ func evidenceSchemaDocs() map[string]map[string]schemaMeta {
 	abandon := map[string]schemaMeta{}
 	addReq(abandon, "run_id", "decision", "reason")
 
+	mapLegacy := map[string]schemaMeta{
+		"run_id":                                     {required: true, description: "Review run ID of the legacy unstructured report being mapped."},
+		"report_hash":                                {required: true, description: "SHA-256 hex digest of the stored review report."},
+		"author":                                     {required: true, description: "Human or orchestrator identity attesting the mapping."},
+		"basis":                                      {required: true, description: "Explanation and basis for mapping the legacy report."},
+		"complete":                                   {required: true, values: "true", description: "Attestation that every finding in the legacy report is mapped."},
+		"findings":                                   {required: true, description: "Structured findings mapped from the legacy report."},
+		"findings.FINDINGS":                          {required: true, description: "Blocking, high, and medium findings mapped from the report."},
+		"findings.FINDINGS[].id":                     {required: true, description: "Unique finding identifier within the run."},
+		"findings.FINDINGS[].tier":                   {required: true, values: "blocking | high | medium", description: "Severity tier of the finding."},
+		"findings.FINDINGS[].text":                   {required: true, description: "Summary text of the finding."},
+		"findings.FINDINGS[].evidence":               {required: true, description: "Evidence or file/line reference supporting the finding."},
+		"findings.FINDINGS[].mechanical":             {values: "documentation | dead-code | redundant-test", description: "Optional mechanical category when applicable."},
+		"findings.FINDINGS[].lineage":                {description: "Optional link to a predecessor finding in an earlier run."},
+		"findings.FINDINGS[].lineage.run_id":         {required: true, description: "Predecessor review run ID."},
+		"findings.FINDINGS[].lineage.finding_id":     {required: true, description: "Finding identifier in the predecessor run."},
+		"findings.NON_BLOCKING":                      {required: true, description: "Low, recommend, and suggest findings mapped from the report."},
+		"findings.NON_BLOCKING[].id":                 {required: true, description: "Unique non-blocking finding identifier within the run."},
+		"findings.NON_BLOCKING[].tier":               {required: true, values: "low | recommend | suggest", description: "Severity tier of the non-blocking finding."},
+		"findings.NON_BLOCKING[].text":               {required: true, description: "Summary text of the non-blocking finding."},
+		"findings.NON_BLOCKING[].evidence":           {required: true, description: "Evidence or file/line reference supporting the non-blocking finding."},
+		"findings.NON_BLOCKING[].mechanical":         {values: "omit", description: "Must be omitted for non-blocking findings."},
+		"findings.NON_BLOCKING[].lineage":            {description: "Optional link to a predecessor finding in an earlier run."},
+		"findings.NON_BLOCKING[].lineage.run_id":     {required: true, description: "Predecessor review run ID."},
+		"findings.NON_BLOCKING[].lineage.finding_id": {required: true, description: "Finding identifier in the predecessor run."},
+		"locations":                                  {required: true, description: "Line-range citations locating each mapped finding in the report."},
+		"locations[].finding_id":                     {required: true, description: "Finding identifier referenced by this location."},
+		"locations[].start_line":                     {required: true, description: "1-based starting line number in the report."},
+		"locations[].end_line":                       {required: true, description: "1-based ending line number in the report."},
+		"locations[].quote":                          {required: true, description: "Verbatim excerpt from the cited line range."},
+		"recorded_at":                                {description: "Optional RFC 3339 timestamp; server assigns when omitted."},
+	}
+
 	assign := map[string]schemaMeta{}
 	addReq(assign, "run_id", "batch_id", "author", "basis", "items")
 	addOpt(assign, "owners", "recorded_at")
@@ -148,12 +181,13 @@ func evidenceSchemaDocs() map[string]map[string]schemaMeta {
 		"advance":     advance,
 		"close":       closeDoc,
 	}
-	for command, fields := range docs {
+	for cmdName, fields := range docs {
 		for path, meta := range fields {
-			meta.textID = schemaTextID(command, path)
+			meta.textID = schemaTextID(cmdName, path)
 			fields[path] = meta
 		}
 	}
+	docs["map-legacy"] = mapLegacy
 	return docs
 }
 

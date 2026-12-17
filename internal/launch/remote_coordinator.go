@@ -35,6 +35,11 @@ func openRemoteOperation(ctx context.Context, cfg *config.Config) (context.Conte
 }
 
 func runRemoteCoordinator(parent context.Context, cfg *config.Config, args []string) int {
+	if args[0] != "show" && command.IsStdinPath(args[1]) {
+		if _, err := command.ReadInput(args[1], command.MaxJSONInputBytes); err != nil {
+			return fail(err)
+		}
+	}
 	ctx, cancel := context.WithTimeout(parent, coordinatorTimeout)
 	defer cancel()
 	ctx, session, cwd, finishOperation, err := openRemoteOperation(ctx, cfg)
@@ -52,7 +57,7 @@ func runRemoteCoordinator(parent context.Context, cfg *config.Config, args []str
 		}
 		return command.Object(coordinatorShowResult{CoordinatorCheckpoint: *view.Checkpoint, BranchSnapshot: groupSnapshot(view)})
 	}
-	data, err := os.ReadFile(args[1])
+	data, err := command.ReadInput(args[1], command.MaxJSONInputBytes)
 	if err != nil {
 		return fail(err)
 	}

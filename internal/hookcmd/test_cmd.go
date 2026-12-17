@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"os"
 	"slices"
 	"strings"
 
@@ -29,6 +28,7 @@ type testOptions struct {
 	state          string
 	prevState      string
 	fire           bool
+	schema         bool
 	hasEventFile   bool
 	hasType        bool
 	hasEventFields bool
@@ -283,7 +283,7 @@ func runTest(opts testOptions, out, diagnostics io.Writer) error {
 
 func buildTestEvent(opts testOptions, def hooks.Definition) (api.Event, error) {
 	if opts.hasEventFile {
-		data, err := os.ReadFile(opts.eventFile)
+		data, err := command.ReadInput(opts.eventFile, command.MaxJSONInputBytes)
 		if err != nil {
 			return api.Event{}, err
 		}

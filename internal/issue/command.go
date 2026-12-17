@@ -97,7 +97,7 @@ func newCommand(factory func() IssueProvider, stdout, stderr io.Writer) *cobra.C
 		newListCommand(factory, stdout, stderr),
 		newShowCommand(factory, stdout, stderr),
 		command.RequireProject(newImportCommand(factory, stdout, stderr)),
-		command.RequireProject(newResultCommand(factory, stdout, stderr)),
+		command.RequireProject(newResultCommand(factory, stdout, stderr), "schema"),
 		command.RequireProject(newTriageCommand(factory, stdout, stderr)),
 	)
 }
