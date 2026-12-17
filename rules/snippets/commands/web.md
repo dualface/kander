@@ -29,7 +29,7 @@ kander web --listen 127.0.0.1:7881 --no-open
 
 ## Preconditions
 
-- A checkout bound to a service project with `kander init`, and a reachable service. The command uses the project of the current directory and serves no other project.
+- A checkout bound to a service project with `kander init`, and a reachable service. The command binds local actions to the project of the current directory; other projects registered on this host for the same service can be viewed read-only.
 - A host that has a browser for the automatic open; otherwise use `--no-open`.
 
 ## Effects
@@ -38,7 +38,7 @@ kander web --listen 127.0.0.1:7881 --no-open
 - The server listens on one loopback address only and answers only the `Host` values of that address and port, which stops DNS rebinding. Every write needs the session cookie, a same-origin `Origin` or `Sec-Fetch-Site`, the `X-Kander-CSRF` header the page reads from `/api/meta`, and a `application/json` body of at most 1 MiB. Pages and assets carry a strict offline content security policy; the page loads no external script, font, or image.
 - It serves the board of the active project: five columns with an `archived` and `trash` view, task group folding, title search, the assessment badges, the `agent@host` label and agent status of running cards, and a card page with sanitized Markdown, the known card documents, decisions, and the activity timeline. The board refreshes from the Protocol 11 event stream of the service and reconnects from its last cursor.
 - Card actions run on this host with the same code as the terminal board: `start` (a container launcher only; a `backlog` card moves to `todo` first), `talk` (a chat session about a card that cannot start), `focus` (only for an execution that runs on this host), `pick`, `backlog`, `archive`, `trash`, and the `chat` box without a card. Interface language and theme are `cn`, `en`, `ja` and light, dark, auto.
-- It never changes the service routes of `kander server`, the card format, or any configuration.
+- It never changes the service routes of `kander server` or the card format; local configuration, server project policy, user agent definitions, and hooks change only when explicitly saved through the Options, Agents, or Hooks panels.
 
 ## Output
 
