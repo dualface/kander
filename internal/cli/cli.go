@@ -1,6 +1,3 @@
-// Package cli assembles the single kander cobra command tree: implementation packages
-// register their commands here, and Run parses the global --lang, executes the tree, and
-// returns the process exit code. The binary main.go remains a single call to Run.
 package cli
 
 import (
@@ -23,16 +20,10 @@ import (
 	"github.com/dualface/kander/v2/internal/version"
 )
 
-// builders construct the top-level commands. A tree is built for every Run, so no flag state
-// survives from one run to the next.
 var builders []func() *cobra.Command
 
-// Register adds the top-level command build returns to the tree. Implementation packages call
-// it from init; registering one name twice is a programming error that NewRoot reports.
 func Register(build func() *cobra.Command) { builders = append(builders, build) }
 
-// DefaultRunner is what runs without a subcommand. internal/tui sets it on registration,
-// so a bare kander opens the alt-screen board; when nil, the usage text is printed.
 var DefaultRunner func() int
 
 func init() {
@@ -77,8 +68,11 @@ func newVersionCommand() *cobra.Command {
 	}
 }
 
-// NewRoot builds the command tree of every registered command.
-func NewRoot() *cobra.Command {
+type RootOptions struct{ NoWeb bool }
+
+func NewRoot() *cobra.Command { return NewRootWithOptions(RootOptions{}) }
+
+func NewRootWithOptions(options RootOptions) *cobra.Command {
 	root := command.NewRoot()
 	root.PersistentFlags().Var(languageValue{}, "lang", "")
 	root.RunE = func(*cobra.Command, []string) error {
@@ -93,6 +87,9 @@ func NewRoot() *cobra.Command {
 	seen := map[string]bool{}
 	for _, build := range builders {
 		c := build()
+		if options.NoWeb && c.Name() == "web" {
+			continue
+		}
 		if seen[c.Name()] {
 			panic("cli: command registered twice: " + c.Name())
 		}
@@ -104,7 +101,6 @@ func NewRoot() *cobra.Command {
 	return root
 }
 
-// languageValue is the --lang flag; the value itself is applied before the tree runs.
 type languageValue struct{}
 
 func (languageValue) String() string { return "" }
@@ -116,13 +112,10 @@ func (languageValue) Set(raw string) error {
 	return nil
 }
 
-// Run executes os.Args-shaped arguments and returns the process exit code.
 func Run(arguments []string) int {
 	return Execute(NewRoot(), arguments)
 }
 
-// Execute runs the supplied root with os.Args-shaped arguments and returns
-// the process exit code.
 func Execute(root *cobra.Command, arguments []string) int {
 	args := arguments
 	if len(args) > 0 {
@@ -132,11 +125,6 @@ func Execute(root *cobra.Command, arguments []string) int {
 	return command.Execute(root, args)
 }
 
-// languageArguments is the --lang selection of args as a synthetic argument list for
-// config.ApplyLanguageArgument, empty when args select none. The selection is read with the flag
-// definitions of the command the arguments name, so a word that is the value of another flag
-// (`notify TASK --message --lang=ja`) is not mistaken for the global option. A command that takes
-// its arguments verbatim selects nothing.
 func languageArguments(root *cobra.Command, args []string) []string {
 	target, _, err := root.Find(args)
 	if err != nil || target.DisableFlagParsing {
@@ -161,7 +149,7 @@ func languageArguments(root *cobra.Command, args []string) []string {
 	}
 	target.LocalFlags().VisitAll(add)
 	target.InheritedFlags().VisitAll(add)
-	// cobra adds the help flag only when it runs the command.
+
 	if flags.Lookup("help") == nil {
 		flags.BoolP("help", "h", false, "")
 	}
@@ -172,7 +160,6 @@ func languageArguments(root *cobra.Command, args []string) []string {
 	return []string{"kander", "--lang", selected}
 }
 
-// scanValue is a flag value that only notes what was given.
 type scanValue struct {
 	kind     string
 	selected *string

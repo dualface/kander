@@ -4,7 +4,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/remote"
 )
 
@@ -30,19 +29,7 @@ func orUnassigned(value, fallback string) string {
 
 func (a *App) executionLabel(task Task) string {
 	owner := orUnassigned(task.Owner, a.Context.Unassigned)
-	if task.ClaimClientID == "" {
-		return owner
-	}
-	switch task.ClaimStatus {
-	case api.ClaimActive, api.ClaimLapsed, api.ClaimLost:
-	default:
-		return owner
-	}
-	host := remote.ClientHost(task.ClaimClientID)
-	if host == "" {
-		host = task.ClaimClientID
-	}
-	return owner + "@" + host
+	return remote.ExecutionLabel(owner, task.ClaimClientID, task.ClaimStatus)
 }
 
 func (a *App) showJournalWarnings(warnings []string) {

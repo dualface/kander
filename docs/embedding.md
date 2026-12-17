@@ -136,7 +136,7 @@ if err != nil {
 exitCode := cli.Execute(root, os.Args)
 ```
 
-`NewRoot` reports a name or alias collision with existing or additional commands. Leaving `Transport` nil preserves the process default. Alternatively, install the transport separately and use `cli.Run(os.Args)` for the unextended tree. Both execution entry points return an exit code.
+`NewRoot` reports a name or alias collision with existing or additional commands. The standard tree includes the built-in `kander web` command, the local browser board. Set `Options.NoWeb` to omit it before the collision check, so a host can register its own `web` command; the global registration is never changed, and a nil-error `NewRoot` is the only call that applies the other process-wide controls. Leaving `Transport` nil preserves the process default. Alternatively, install the transport separately and use `cli.Run(os.Args)` for the unextended tree. Both execution entry points return an exit code.
 
 Transport configuration is process-local. Kander can start the same executable as `kander worker` and for other subprocesses. The embedding binary must install its transport on every process entry, including those paths, before Kander constructs a client.
 

@@ -68,20 +68,8 @@ type taskActionResult struct {
 
 func availableTaskActions(state, window string, startBlocked bool) []taskAction {
 	var actions []taskAction
-	switch state {
-	case "backlog":
-		first := actionStart
-		if startBlocked {
-			first = actionTalk
-		}
-		actions = []taskAction{first, actionPick, actionArchive, actionTrash}
-	case "todo":
-		actions = []taskAction{actionStart, actionBacklog, actionArchive, actionTrash}
-	case "done":
-		actions = []taskAction{actionArchive}
-	}
-	if strings.TrimSpace(window) != "" {
-		actions = append(actions, actionFocus)
+	for _, name := range board.AvailableTaskActions(state, window, startBlocked) {
+		actions = append(actions, taskAction(name))
 	}
 	return actions
 }
