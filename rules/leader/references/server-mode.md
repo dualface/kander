@@ -1,6 +1,6 @@
 # Kander v2 server projects
 
-Use the deployed scope's distributed command contracts and `snippets/git-integrate.md` for exact arguments and recovery steps. This reference covers decisions that differ from a local board.
+Use the deployed scope's command contracts and `snippets/git-integrate.md` for exact arguments and recovery steps. This reference covers leader decisions for server-backed projects.
 
 ## Board and ownership
 

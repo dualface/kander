@@ -136,18 +136,18 @@ The directory is the single source of truth for state; the card body has no `sta
 - `backlog/`: recorded but not yet committed to execution.
 - `todo/`: confirmed by the user, contract complete, not yet claimed. For request cards, only the submitter's `kander confirm` provides this confirmation and admits the card to `todo/`.
 - `working/`: claimed and being implemented, verified, reviewed, or integrated; task group cards also return here during fix rounds and post-integration wrap-up.
-- `review/`: used by task group cards and, in distributed mode, by a single card that publishes its delivery for integration (`snippets/execute-single.md` "Distributed Mode"; the local board keeps a single card in `working/`). For a task group member, development, verification, and the task branch delivery record are complete, waiting for the orchestrator to integrate that delivery into the group branch and arrange applicable review and final integration. The state itself does not guarantee the delivery is on the group branch; the orchestrator verifies before releasing in-group dependencies. After moving in, a task group member's executing agent ends this round of response and keeps the interactive CLI session. Fixes, syncs, or wrap-up are dispatched back via `notify`. A distributed single card continues at once with its integration and completes from `review/`. The executing agent first runs the ID/epoch-bound `kander move <task-id> working --dispatch-id <id> --execution-epoch <epoch>` from the dispatch prompt, then handles them. Members of a self-executed group (`snippets/self-executed-group.md` "Self-Executed Groups") are received, moved back, and completed by the same session with plain moves.
+- `review/`: used by task group cards and by a single card that publishes its delivery for integration (`snippets/execute-single.md` "Distributed Mode"). For a task group member, development, verification, and the task branch delivery record are complete, waiting for the orchestrator to integrate that delivery into the group branch and arrange applicable review and final integration. The state itself does not guarantee the delivery is on the group branch; the orchestrator verifies before releasing in-group dependencies. After moving in, a task group member's executing agent ends this round of response and keeps the interactive CLI session. Fixes, syncs, or wrap-up are dispatched back via `notify`. A single card continues at once with its integration and completes from `review/`. The executing agent first runs the ID/epoch-bound `kander move <task-id> working --dispatch-id <id> --execution-epoch <epoch>` from the dispatch prompt, then handles them. Members of a self-executed group (`snippets/self-executed-group.md` "Self-Executed Groups") are received, moved back, and completed by the same session with plain moves.
 - `done/`: recent tasks that satisfied the completion gate.
 - `archived/`: completed, cancelled, duplicate, or wontfix records off the active board. Archived is final: no move leaves it, and no command writes the card again (body, attachments, review evidence, dispositions, dispatch or session records). Read commands and `dismiss` still work, and an `archived/` card with `RESULT: completed` still satisfies dependencies.
 - `trash/`: entries the user explicitly asked to delete but not yet permanently cleaned; not a task state.
 
 ```text
-backlog <-> todo -> working -> done -> archived        (single-card flow)
+backlog <-> todo -> working -> done -> archived        (no-delivery single card)
                       |  ^
                       v  |  fix rounds and wrap-up move back to working with the ID/epoch-bound move
                     review -> working -> done         (task group flow; the orchestrator's wrap-up on behalf
                                                        takes the same path under its fenced grant)
-working -> review -> done                             (distributed single card: review/ publishes the delivery that
+working -> review -> done                             (single card with delivery: review/ publishes the delivery that
                                                        coordinator integrate needs; a plain move returns it to working)
 
 backlog -> todo                                       request card: kander confirm only
