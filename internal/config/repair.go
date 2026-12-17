@@ -202,11 +202,25 @@ func keepSharedKanbanModels(root, provided map[string]any) {
 	for agent, raw := range saved {
 		entry, _ := asObject(raw)
 		target, ok := asObject(repaired[agent])
-
 		if _, shared := defaults[agent]["model"]; !ok || !shared {
 			continue
 		}
-		for _, key := range sharedOnlyModelKeys(entry) {
+		sharedModel, _ := target["model"].(string)
+		if sharedModel == "" {
+			continue
+		}
+		effective := map[string]any{"model": sharedModel}
+		for key, val := range entry {
+			if key == "model" {
+				continue
+			}
+			if str, ok := val.(string); ok {
+				if targetStr, ok := target[key].(string); ok && targetStr == str {
+					effective[key] = str
+				}
+			}
+		}
+		for _, key := range sharedOnlyModelKeys(effective) {
 			target[key] = ""
 		}
 	}
