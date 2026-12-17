@@ -102,6 +102,9 @@ func (h *eventHub) read(ctx context.Context, req eventstore.ReadPageRequest, wai
 		if err != nil || page.Reset || len(page.Events) > 0 || wait <= 0 {
 			return page, err
 		}
+		if page.Cursor != "" {
+			req.Cursor = page.Cursor
+		}
 		select {
 		case <-changed:
 		case <-timeout:
@@ -237,6 +240,22 @@ func (s *Server) readStreamRoute(r *http.Request, projectID string, withProjects
 		if projects, projErr = s.resolveEventProjects(rawProjects); projErr != nil {
 			return api.EventPage{}, projErr
 		}
+	} else if q.Has("projects") {
+		return api.EventPage{}, apiError(api.CodeInvalidRequest, "projects filter is only valid on /api/v1/events")
+	}
+	taskID, err := singleQueryParam(q, "task_id")
+	if err != nil {
+		return api.EventPage{}, err
+	}
+	if err := validateEventEntityFilter("task_id", taskID); err != nil {
+		return api.EventPage{}, err
+	}
+	groupID, err := singleQueryParam(q, "group_id")
+	if err != nil {
+		return api.EventPage{}, err
+	}
+	if err := validateEventEntityFilter("group_id", groupID); err != nil {
+		return api.EventPage{}, err
 	}
 	cursor, err := singleQueryParam(q, "cursor")
 	if err != nil {
@@ -246,7 +265,7 @@ func (s *Server) readStreamRoute(r *http.Request, projectID string, withProjects
 	stop := context.AfterFunc(s.shutdown, cancel)
 	defer stop()
 	defer cancel()
-	page, readErr := s.events.read(ctx, eventstore.ReadPageRequest{Cursor: cursor, ProjectID: projectID, Projects: projects, Types: types, Limit: limit}, wait)
+	page, readErr := s.events.read(ctx, eventstore.ReadPageRequest{Cursor: cursor, ProjectID: projectID, Projects: projects, TaskID: taskID, GroupID: groupID, Types: types, Limit: limit}, wait)
 	if readErr != nil {
 		return api.EventPage{}, mapEventStoreError(readErr)
 	}
@@ -458,14 +477,15 @@ func (s *Server) parseEventHistoryRequest(rawQuery string, allowProjects bool) (
 	if err != nil {
 		return eventstore.HistoryRequest{}, err
 	}
+	if err := validateEventEntityFilter("task_id", taskID); err != nil {
+		return eventstore.HistoryRequest{}, err
+	}
 	groupID, err := singleQueryParam(q, "group_id")
 	if err != nil {
 		return eventstore.HistoryRequest{}, err
 	}
-	for _, value := range []string{taskID, groupID} {
-		if len(value) > 256 || !utf8.ValidString(value) || strings.ContainsRune(value, 0) {
-			return eventstore.HistoryRequest{}, apiError(api.CodeInvalidRequest, "invalid event history filter")
-		}
+	if err := validateEventEntityFilter("group_id", groupID); err != nil {
+		return eventstore.HistoryRequest{}, err
 	}
 	since, err := parseEventTimeParam(q, "since")
 	if err != nil {
@@ -510,6 +530,13 @@ func (s *Server) parseEventHistoryRequest(rawQuery string, allowProjects bool) (
 		Projects: projects, TaskID: taskID, GroupID: groupID, Types: types,
 		Since: since, Until: until, AfterSeq: afterSeq, BeforeSeq: beforeSeq, Order: order, Limit: limit,
 	}, nil
+}
+
+func validateEventEntityFilter(name, value string) *api.Error {
+	if len(value) > 256 || !utf8.ValidString(value) || strings.ContainsRune(value, 0) {
+		return apiError(api.CodeInvalidRequest, "invalid "+name+" filter")
+	}
+	return nil
 }
 
 func parseEventTimeParam(q url.Values, name string) (*time.Time, *api.Error) {

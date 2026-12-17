@@ -5,15 +5,12 @@ import (
 	"time"
 )
 
-// Canonical Protocol 11 <domain>.<verb> event types (41 types across 13 domains).
 const (
-	// Project & Policy (4)
 	EventTypeProjectRegistered    = "project.registered"
 	EventTypeProjectRebound       = "project.rebound"
 	EventTypeProjectPolicyUpdated = "project.policy_updated"
 	EventTypeProjectImported      = "project.imported"
 
-	// Task (7)
 	EventTypeTaskCreated             = "task.created"
 	EventTypeTaskMoved               = "task.moved"
 	EventTypeTaskConfirmed           = "task.confirmed"
@@ -22,7 +19,6 @@ const (
 	EventTypeTaskDecisionRecorded    = "task.decision_recorded"
 	EventTypeTaskDecisionModeChanged = "task.decision_mode_changed"
 
-	// Claim & Execution (6)
 	EventTypeClaimAcquired           = "claim.acquired"
 	EventTypeClaimTakenOver          = "claim.taken_over"
 	EventTypeClaimConfirmed          = "claim.confirmed"
@@ -30,13 +26,11 @@ const (
 	EventTypeClaimUpdated            = "claim.updated"
 	EventTypeClaimObservationChanged = "claim.observation_changed"
 
-	// Request & Dispatch (4)
 	EventTypeRequestCreated    = "request.created"
 	EventTypeRequestAnswered   = "request.answered"
 	EventTypeRequestSuperseded = "request.superseded"
 	EventTypeDispatchChanged   = "dispatch.changed"
 
-	// Delivery, Review, Integration & Issue (8)
 	EventTypeDeliveryRecorded     = "delivery.recorded"
 	EventTypeReviewPlanUpdated    = "review.plan_updated"
 	EventTypeReviewRunChanged     = "review.run_changed"
@@ -46,19 +40,16 @@ const (
 	EventTypeIntegrationConfirmed = "integration.confirmed"
 	EventTypeIssueResultSaved     = "issue.result_saved"
 
-	// Residual (3)
 	EventTypeResidualRecorded = "residual.recorded"
 	EventTypeResidualTriaged  = "residual.triaged"
 	EventTypeResidualAccepted = "residual.accepted"
 
-	// Group (5)
 	EventTypeGroupClaimed            = "group.claimed"
 	EventTypeGroupReleased           = "group.released"
 	EventTypeGroupReconciled         = "group.reconciled"
 	EventTypeGroupMemberRemoved      = "group.member_removed"
 	EventTypeGroupObservationChanged = "group.observation_changed"
 
-	// Host & Start Order (4)
 	EventTypeHostOnline        = "host.online"
 	EventTypeHostOffline       = "host.offline"
 	EventTypeStartOrderCreated = "start_order.created"
@@ -125,15 +116,11 @@ var canonicalEventDomains = map[string]struct{}{
 	"start_order": {},
 }
 
-// ValidEventType reports whether t is one of the 41 canonical Protocol 11
-// <domain>.<verb> event types.
 func ValidEventType(t string) bool {
 	_, ok := canonicalEventTypes[t]
 	return ok
 }
 
-// ValidEventTypeFilter reports whether pattern is either a canonical event type
-// or a domain wildcard <domain>.* for one of the 13 canonical domains.
 func ValidEventTypeFilter(pattern string) bool {
 	if ValidEventType(pattern) {
 		return true
@@ -146,9 +133,6 @@ func ValidEventTypeFilter(pattern string) bool {
 	return ok
 }
 
-// MatchEventType reports whether eventType matches filters. An empty filter
-// slice matches every event type; otherwise any exact type or <domain>.*
-// prefix match succeeds.
 func MatchEventType(eventType string, filters []string) bool {
 	if len(filters) == 0 {
 		return true
@@ -170,7 +154,6 @@ func MatchEventType(eventType string, filters []string) bool {
 	return false
 }
 
-// EventHistoryPage is the keyset-paginated response of GET .../events/history.
 type EventHistoryPage struct {
 	Epoch         string  `json:"epoch"`
 	PrunedThrough uint64  `json:"pruned_through_seq"`
@@ -181,16 +164,16 @@ type EventHistoryPage struct {
 	Events        []Event `json:"events"`
 }
 
-// EventStreamOptions selects incremental cursor-based event reads.
 type EventStreamOptions struct {
 	Cursor   string
 	Wait     time.Duration
 	Limit    int
 	Projects []string
+	TaskID   string
+	GroupID  string
 	Types    []string
 }
 
-// EventHistoryOptions selects keyset-paginated historical event reads.
 type EventHistoryOptions struct {
 	Projects  []string
 	TaskID    string
@@ -200,6 +183,6 @@ type EventHistoryOptions struct {
 	Until     *time.Time
 	AfterSeq  uint64
 	BeforeSeq uint64
-	Order     string // "asc" or "desc"
+	Order     string
 	Limit     int
 }
