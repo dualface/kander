@@ -191,6 +191,46 @@ func TestScanJSONDoesNotMisreadValueFlagArgument(t *testing.T) {
 	}
 }
 
+func TestScanJSONDefersOtherFlagValidationAndPreservesBoolContract(t *testing.T) {
+	makeGC := func() *cobra.Command {
+		var yes bool
+		var data string
+		c := &cobra.Command{Use: "gc", RunE: func(*cobra.Command, []string) error { return nil }}
+		c.Flags().BoolVar(&yes, "yes", false, "")
+		c.Flags().StringVar(&data, "data", "", "")
+		return c
+	}
+
+	for _, args := range [][]string{
+		{"--yes=maybe", "--json"},
+		{"--json", "--yes=maybe"},
+		{"--help=maybe", "--json"},
+		{"--data", "/tmp/d", "--yes=maybe", "--json"},
+	} {
+		code, stdout, stderr := run(makeGC(), args...)
+		if code != 2 || stdout != "" {
+			t.Fatalf("%v: code=%d stdout=%q stderr=%q", args, code, stdout, stderr)
+		}
+		if got := object(t, stderr)["error"].(map[string]any); got["code"] != command.CodeUsage {
+			t.Fatalf("%v: expected JSON usage error, got %v", args, got)
+		}
+	}
+
+	for _, args := range [][]string{
+		{"--yes=maybe", "--json=false"},
+		{"--json", "--yes=maybe", "--json=false"},
+		{"--json=maybe"},
+	} {
+		code, stdout, stderr := run(makeGC(), args...)
+		if code != 2 || stdout != "" {
+			t.Fatalf("%v: code=%d stdout=%q stderr=%q", args, code, stdout, stderr)
+		}
+		if strings.HasPrefix(strings.TrimSpace(stderr), "{") {
+			t.Fatalf("%v: expected plain text usage error, got JSON %q", args, stderr)
+		}
+	}
+}
+
 func TestWriteResultMergesExistingNoticesWithoutDuplicateKeys(t *testing.T) {
 	c := &cobra.Command{Use: "probe", RunE: func(*cobra.Command, []string) error {
 		command.Notify("extra", "second remark")

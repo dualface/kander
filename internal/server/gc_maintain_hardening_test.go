@@ -37,6 +37,24 @@ func TestServerGCJSONCancelledEmitsStructuredError(t *testing.T) {
 	testassert.Eq(t, envelope.Error.Code, "cancelled")
 }
 
+func TestServerGCInvalidBoolBeforeJSONEmitsJSONUsage(t *testing.T) {
+	for _, args := range [][]string{
+		{"--yes=maybe", "--json"},
+		{"--json", "--yes=maybe"},
+	} {
+		code, stdout, stderr := commandtest.Capture(func() int {
+			return commandtest.Run(NewGCCommand(), args...)
+		})
+		testassert.Eq(t, code, 2, "args=%v stderr=%q", args, stderr)
+		testassert.Eq(t, stdout, "")
+		var envelope struct {
+			Error command.Notice `json:"error"`
+		}
+		testassert.NoErr(t, json.Unmarshal([]byte(stderr), &envelope), "args=%v stderr=%q", args, stderr)
+		testassert.Eq(t, envelope.Error.Code, command.CodeUsage)
+	}
+}
+
 func TestMaintainUsageErrorsAreLocalized(t *testing.T) {
 	t.Setenv(config.EnvLang, "cn")
 	config.BindEffectiveLanguage()
