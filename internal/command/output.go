@@ -194,16 +194,23 @@ func scanJSON(root *cobra.Command, args []string) bool {
 		copyScanFlags(&flags, target)
 	}
 	if flags.Lookup("help") == nil {
+		short := ""
 		if flags.ShorthandLookup("h") == nil {
-			flags.BoolP("help", "h", false, "")
-		} else {
-			flags.Bool("help", false, "")
+			short = "h"
 		}
+		helpFlag := flags.VarPF(scanDiscardValue{}, "help", short, "")
+		helpFlag.NoOptDefVal = "true"
 	}
 	value := flags.Bool("json", false, "")
 	_ = flags.Parse(args)
 	return *value
 }
+
+type scanDiscardValue struct{}
+
+func (scanDiscardValue) String() string   { return "" }
+func (scanDiscardValue) Set(string) error { return nil }
+func (scanDiscardValue) Type() string     { return "string" }
 
 func copyScanFlags(dst *pflag.FlagSet, target *cobra.Command) {
 	add := func(src *pflag.FlagSet) {
@@ -218,11 +225,10 @@ func copyScanFlags(dst *pflag.FlagSet, target *cobra.Command) {
 			if short != "" && dst.ShorthandLookup(short) != nil {
 				short = ""
 			}
+			copied := dst.VarPF(scanDiscardValue{}, f.Name, short, "")
 			if f.NoOptDefVal != "" {
-				dst.BoolP(f.Name, short, false, "")
-				return
+				copied.NoOptDefVal = f.NoOptDefVal
 			}
-			dst.StringP(f.Name, short, "", "")
 		})
 	}
 	add(target.LocalNonPersistentFlags())
@@ -524,6 +530,12 @@ func begin(root *cobra.Command, args []string) {
 	config.ForgetServerPolicies()
 	current.mu.Lock()
 	current.provisional = scanJSON(root, args)
+	current.mu.Unlock()
+}
+
+func useProvisionalJSON() {
+	current.mu.Lock()
+	current.json = current.provisional
 	current.mu.Unlock()
 }
 

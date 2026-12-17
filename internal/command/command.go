@@ -66,7 +66,10 @@ func NewRoot() *cobra.Command {
 	}
 	root.CompletionOptions.DisableDefaultCmd = true
 	addJSONFlag(root)
-	root.SetFlagErrorFunc(flagError)
+	root.SetFlagErrorFunc(func(c *cobra.Command, err error) error {
+		useProvisionalJSON()
+		return flagError(c, err)
+	})
 	root.SetUsageFunc(func(c *cobra.Command) error {
 		_, err := fmt.Fprint(c.ErrOrStderr(), usageText(c))
 		return err
