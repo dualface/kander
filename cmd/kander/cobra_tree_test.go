@@ -158,6 +158,7 @@ var samplePositionals = map[string][]string{
 	"uninstall":                    {},
 	"update":                       {sampleTask},
 	"version":                      {},
+	"web":                          {},
 	"worker":                       {},
 }
 

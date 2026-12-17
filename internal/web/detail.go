@@ -1,0 +1,177 @@
+package web
+
+import (
+	"context"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/i18n"
+)
+
+type DocumentRef struct {
+	Path  string `json:"path"`
+	Label string `json:"label"`
+}
+
+type TaskDetail struct {
+	Card
+	HTML             string               `json:"html"`
+	Text             string               `json:"text"`
+	Documents        []DocumentRef        `json:"documents"`
+	Decisions        []api.DecisionRecord `json:"decisions"`
+	AvailableActions []string             `json:"available_actions"`
+	StartProblem     string               `json:"start_problem,omitempty"`
+	TalkPrompt       string               `json:"talk_prompt,omitempty"`
+	Warnings         []string             `json:"warnings,omitempty"`
+}
+
+type DocumentResponse struct {
+	Path     string `json:"path"`
+	Text     string `json:"text"`
+	HTML     string `json:"html,omitempty"`
+	SHA256   string `json:"sha256"`
+	Revision uint64 `json:"revision"`
+}
+
+var documentOrder = map[string]int{"spec.md": 0, "plan.md": 1, "report.md": 2, "request.md": 3, "source/github-issue.md": 4, "source/github-issue.json": 5}
+
+var knownDocuments = []string{"plan.md", "report.md", "source/github-issue.md", "source/github-issue.json"}
+
+func documentPathValid(name string) bool {
+	if name == "" || strings.ContainsAny(name, "\\:\x00") || strings.HasPrefix(name, "/") {
+		return false
+	}
+	for _, part := range strings.Split(name, "/") {
+		if part == "" || part == "." || part == ".." || strings.HasPrefix(part, ".") || strings.TrimRight(part, " .") != part {
+			return false
+		}
+	}
+	return true
+}
+
+func cardOfTask(task api.Task, local bool, now time.Time) Card {
+	entry := board.Entry{TaskID: task.TaskID, State: task.State, Kind: board.MetadataFrom(task.Text, board.FieldSize)}
+	summary := board.TaskSummaryOf(entry, task.Text)
+	item := api.TaskSummary{
+		Revision: task.Revision, TaskID: task.TaskID, Title: summary.Title, State: task.State, Kind: summary.Kind, Type: summary.Type,
+		Difficulty: summary.Difficulty, Risk: summary.Risk, Scale: summary.Scale, TaskGroup: summary.TaskGroup, Owner: summary.Owner,
+		Submitter: summary.Submitter, Request: summary.Request, Assignee: summary.Assignee, DecisionMode: summary.DecisionMode,
+		CreatedAt: summary.CreatedAt, StartedAt: summary.StartedAt, CompletedAt: summary.CompletedAt, Time: summary.Time, Result: summary.Result,
+		Claim: task.Claim,
+	}
+	return cardOf(item, local, task.ObservedAt, now)
+}
+
+func (s *server) buildDetail(ctx context.Context, id, lang string) (TaskDetail, error) {
+	ctx, cancel := context.WithTimeout(ctx, readTimeout)
+	defer cancel()
+	task, err := s.backend.Task(ctx, id)
+	if err != nil {
+		return TaskDetail{}, err
+	}
+	window := board.MetadataFrom(task.Text, board.FieldWindow)
+	session := board.MetadataFrom(task.Text, board.FieldSession)
+	local := task.Claim != nil && s.backend.SceneIsLocal(task.TaskID, task.Claim, window, session)
+	card := cardOfTask(task, local, s.now())
+	detail := TaskDetail{Card: card, HTML: RenderMarkdown(task.Text), Text: task.Text, Documents: []DocumentRef{{Path: "spec.md", Label: "spec.md"}}, Decisions: []api.DecisionRecord{}}
+	var problem error
+	if task.State == "backlog" {
+		problem = s.backend.StartProblem(task)
+	}
+	detail.AvailableActions = boardActions(task, local, window, problem)
+	if detail.AvailableActions == nil {
+		detail.AvailableActions = []string{}
+	}
+	if problem != nil {
+		detail.StartProblem = problem.Error()
+		detail.TalkPrompt = i18n.Text(lang, "actions.talk_prompt", task.TaskID, s.backend.Location(task.TaskID), problem.Error())
+	}
+	var wait sync.WaitGroup
+	var mu sync.Mutex
+	probe := func(path string) {
+		defer wait.Done()
+		_, err := s.backend.Document(ctx, id, path)
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case err == nil:
+			detail.Documents = append(detail.Documents, DocumentRef{Path: path, Label: path})
+		case !api.IsCode(err, api.CodeNotFound):
+			detail.Warnings = append(detail.Warnings, err.Error())
+		}
+	}
+	paths := append([]string(nil), knownDocuments...)
+	if card.Request {
+		paths = append([]string{"request.md"}, paths...)
+	}
+	wait.Add(len(paths))
+	for _, path := range paths {
+		go probe(path)
+	}
+	decisions, decisionErr := s.backend.Decisions(ctx, id)
+	wait.Wait()
+	if decisionErr != nil && !api.IsCode(decisionErr, api.CodeNotFound) {
+		detail.Warnings = append(detail.Warnings, decisionErr.Error())
+	} else if decisionErr == nil && decisions.Decisions != nil {
+		detail.Decisions = decisions.Decisions
+	}
+	slices.SortFunc(detail.Documents, func(a, b DocumentRef) int { return documentOrder[a.Path] - documentOrder[b.Path] })
+	return detail, nil
+}
+
+func (s *server) handleTask(w http.ResponseWriter, r *http.Request) {
+	id, err := taskID(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	detail, err := s.buildDetail(r.Context(), id, s.requestLanguage(r))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, detail)
+}
+
+func (s *server) handleDocument(w http.ResponseWriter, r *http.Request) {
+	id, err := taskID(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	path := r.PathValue("path")
+	if !documentPathValid(path) {
+		writeError(w, newStatusError(http.StatusBadRequest, "invalid_path", "document path is not canonical"))
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), readTimeout)
+	defer cancel()
+	var document api.Document
+	if path == "spec.md" {
+		task, taskErr := s.backend.Task(ctx, id)
+		if taskErr != nil {
+			writeError(w, taskErr)
+			return
+		}
+		document = api.Document{Path: "spec.md", Text: task.Text, ExpectedRevision: task.Revision}
+	} else {
+		document, err = s.backend.Document(ctx, id, path)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+	}
+	response := DocumentResponse{Path: document.Path, Text: document.Text, SHA256: document.SHA256, Revision: document.ExpectedRevision}
+	if response.Path == "" {
+		response.Path = path
+	}
+	if strings.HasSuffix(path, ".md") {
+		response.HTML = RenderMarkdown(document.Text)
+	}
+	writeJSON(w, http.StatusOK, response)
+}

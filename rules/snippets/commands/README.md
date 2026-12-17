@@ -45,6 +45,7 @@ Global flags: `--lang`, `--json`.
 | `coordinator` | Checkpoints | orchestrator | `snippets/commands/coordinator.md` |
 | `review` | Evidence | main agent, orchestrator | `snippets/commands/review.md` |
 | `issue` | Issues | user, issue session | `snippets/commands/issue.md` |
+| `web` | Browser board | user | `snippets/commands/web.md` |
 
 ```text
 kander config
@@ -147,4 +148,5 @@ kander issue show NUMBER [--repo HOST/OWNER/REPO] [--comments]
 kander issue import NUMBER [--repo HOST/OWNER/REPO] [--comments] [--type feature|bug|chore|research] [--large] [--difficulty <routine|standard|hard|frontier>] [--risk <low|medium|high|critical>] [--scale <S|M|L>] [--language LANG]
 kander issue triage NUMBER [--card TASK_ID] [--repo HOST/OWNER/REPO] [--agent NAME] [--launcher NAME]
 kander issue result NUMBER --card TASK_ID [--repo HOST/OWNER/REPO] [--agent NAME] [--launcher NAME] [--action start|inspect|apply|decide] [--file JSON]
+kander web [--listen ADDR] [--no-open]
 ```

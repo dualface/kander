@@ -2,6 +2,7 @@ package i18n
 
 import (
 	"embed"
+	"encoding/json"
 	"fmt"
 
 	goi18n "github.com/nicksnyder/go-i18n/v2/i18n"
@@ -73,6 +74,7 @@ var catalogFiles = []string{
 	"locales/reviewmode/en.json", "locales/reviewmode/zh-CN.json", "locales/reviewmode/ja.json",
 	"locales/launchsignal/en.json", "locales/launchsignal/zh-CN.json", "locales/launchsignal/ja.json",
 	"locales/hook/en.json", "locales/hook/zh-CN.json", "locales/hook/ja.json",
+	"locales/web/en.json", "locales/web/zh-CN.json", "locales/web/ja.json",
 }
 
 var localizers = loadLocalizers()
@@ -111,6 +113,22 @@ func Text(lang, id string, args ...any) string {
 		return id
 	}
 	return text
+}
+
+func Messages(dir, lang string) (map[string]string, error) {
+	file := lang
+	if lang == "cn" {
+		file = "zh-CN"
+	}
+	data, err := catalogs.ReadFile("locales/" + dir + "/" + file + ".json")
+	if err != nil {
+		return nil, err
+	}
+	messages := map[string]string{}
+	if err := json.Unmarshal(data, &messages); err != nil {
+		return nil, fmt.Errorf("decode %s catalog %s: %w", dir, file, err)
+	}
+	return messages, nil
 }
 
 func Has(id string) bool {

@@ -1,4 +1,3 @@
-// Package commands wires the CLI's implementation packages into one tree.
 package commands
 
 import (
@@ -9,4 +8,5 @@ import (
 	_ "github.com/dualface/kander/v2/internal/review"
 	_ "github.com/dualface/kander/v2/internal/takeover"
 	_ "github.com/dualface/kander/v2/internal/tui"
+	_ "github.com/dualface/kander/v2/internal/web"
 )
