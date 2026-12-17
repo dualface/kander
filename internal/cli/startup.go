@@ -42,7 +42,7 @@ func skipsVersionRefresh(c *cobra.Command) bool {
 		top = top.Parent()
 	}
 	switch top.Name() {
-	case "agent", "hook":
+	case "agent", "hook", "events":
 		return true
 	}
 	return false

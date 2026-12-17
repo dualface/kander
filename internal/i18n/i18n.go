@@ -74,6 +74,7 @@ var catalogFiles = []string{
 	"locales/reviewmode/en.json", "locales/reviewmode/zh-CN.json", "locales/reviewmode/ja.json",
 	"locales/launchsignal/en.json", "locales/launchsignal/zh-CN.json", "locales/launchsignal/ja.json",
 	"locales/hook/en.json", "locales/hook/zh-CN.json", "locales/hook/ja.json",
+	"locales/events/en.json", "locales/events/zh-CN.json", "locales/events/ja.json",
 	"locales/web/en.json", "locales/web/zh-CN.json", "locales/web/ja.json",
 }
 
