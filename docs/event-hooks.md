@@ -211,8 +211,8 @@ kander events list --type 'task.*' --limit 20
 # Follow live events across all projects as NDJSON
 kander events tail --all-projects --json
 
-# Pipe a real persisted event directly into hook dry-run testing via stdin
-kander events list --limit 1 --json | jq '.events[0]' | kander hook test slack-notify --scope server --event-file -
+# Pipe a single persisted event history page directly into hook dry-run testing via stdin
+kander events list --limit 1 --json | kander hook test slack-notify --scope server --event-file -
 
 # Or pipe the first live matching event directly from tail
 kander events tail --type task.moved --limit 1 --json | kander hook test slack-notify --scope server --event-file -

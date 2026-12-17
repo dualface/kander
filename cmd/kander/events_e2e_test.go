@@ -75,13 +75,28 @@ func TestEventsEndToEndAndHookTestPipe(t *testing.T) {
 	clientHome := filepath.Join(home, "fresh-client-home")
 	unboundDir := t.TempDir()
 	t.Chdir(unboundDir)
+	emptyOverlayPath := filepath.Join(unboundDir, config.OverlayFilename)
+	const emptyOverlayBytes = "{}\n"
+	if err := os.WriteFile(emptyOverlayPath, []byte(emptyOverlayBytes), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	assertEmptyOverlayIntact := func(step string) {
+		t.Helper()
+		data, err := os.ReadFile(emptyOverlayPath)
+		if err != nil {
+			t.Fatalf("%s removed or corrupted empty overlay %s: %v", step, emptyOverlayPath, err)
+		}
+		if string(data) != emptyOverlayBytes {
+			t.Fatalf("%s modified empty overlay: got %q, want %q", step, string(data), emptyOverlayBytes)
+		}
+	}
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
 	t.Setenv(config.EnvConfig, filepath.Join(home, "config.json"))
 	t.Setenv(remote.EnvClientHome, clientHome)
-	t.Setenv(config.EnvLang, "en")
-	t.Setenv(config.EnvLangCLI, "en")
+	t.Setenv(config.EnvLang, "")
+	t.Setenv(config.EnvLangCLI, "")
 
 	cfg := config.DefaultConfig()
 	cfg.WelcomeComplete = true
@@ -95,11 +110,13 @@ func TestEventsEndToEndAndHookTestPipe(t *testing.T) {
 	if unboundRes.code != 1 || !strings.Contains(unboundRes.stderr, `"code":"not_configured"`) {
 		t.Fatalf("unbound events list without flags: code=%d stderr=%q", unboundRes.code, unboundRes.stderr)
 	}
+	assertEmptyOverlayIntact("unbound default-scope events list")
 
 	listRes := runKander(t, "events", "list", "--all-projects", "--type", "task.*", "--order", "asc", "--json")
 	if listRes.code != 0 || listRes.stderr != "" {
 		t.Fatalf("events list --all-projects: code=%d stdout=%q stderr=%q", listRes.code, listRes.stdout, listRes.stderr)
 	}
+	assertEmptyOverlayIntact("explicit global events list")
 	var page api.EventHistoryPage
 	if err := json.Unmarshal([]byte(listRes.stdout), &page); err != nil {
 		t.Fatalf("unmarshal list page: %v\n%s", err, listRes.stdout)
@@ -176,6 +193,7 @@ func TestEventsEndToEndAndHookTestPipe(t *testing.T) {
 	if liveEv.Type != api.EventTypeTaskAssigned || liveEv.TaskID != task.TaskID {
 		t.Fatalf("unexpected live event: %+v", liveEv)
 	}
+	assertEmptyOverlayIntact("after events tail runs")
 
 	hookDataDir := filepath.Join(t.TempDir(), "hook-server-data")
 	serverHooks := filepath.Join(hookDataDir, "hooks")
@@ -193,36 +211,40 @@ func TestEventsEndToEndAndHookTestPipe(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	listEvJSON, err := json.Marshal(page.Events[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	restoreListStdin := command.SetStdin(strings.NewReader(string(listEvJSON)))
+	restoreListStdin := command.SetStdin(strings.NewReader(page1Res.stdout))
 	pipeListRes := runKander(t, "hook", "test", "pipe-hook", "--scope", "server", "--data", hookDataDir, "--event-file", "-", "--json")
 	restoreListStdin()
 	if pipeListRes.code != 0 || pipeListRes.stderr != "" {
-		t.Fatalf("hook test piped from events list: code=%d stdout=%q stderr=%q", pipeListRes.code, pipeListRes.stdout, pipeListRes.stderr)
+		t.Fatalf("hook test piped from raw events list --limit 1 --json: code=%d stdout=%q stderr=%q", pipeListRes.code, pipeListRes.stdout, pipeListRes.stderr)
 	}
 	var hookOut struct {
-		Matched bool   `json:"matched"`
-		Hook    string `json:"hook"`
+		Matched bool      `json:"matched"`
+		Hook    string    `json:"hook"`
+		Event   api.Event `json:"event"`
 	}
 	if err := json.Unmarshal([]byte(pipeListRes.stdout), &hookOut); err != nil || !hookOut.Matched || hookOut.Hook != "pipe-hook" {
-		t.Fatalf("unexpected hook test result from list: %q err=%v", pipeListRes.stdout, err)
+		t.Fatalf("unexpected hook test result from raw list stdout: %q err=%v", pipeListRes.stdout, err)
+	}
+	if hookOut.Event.EventID != p1.Events[0].EventID || hookOut.Event.Type != p1.Events[0].Type || hookOut.Event.TaskID != task.TaskID {
+		t.Fatalf("hook test event mismatch from raw list stdout: got %+v, want %+v", hookOut.Event, p1.Events[0])
 	}
 
 	restoreTailStdin := command.SetStdin(strings.NewReader(strings.TrimSpace(liveRes.stdout)))
 	pipeTailRes := runKander(t, "hook", "test", "pipe-hook", "--scope", "server", "--data", hookDataDir, "--event-file", "-", "--json")
 	restoreTailStdin()
 	if pipeTailRes.code != 0 || pipeTailRes.stderr != "" {
-		t.Fatalf("hook test piped from events tail: code=%d stdout=%q stderr=%q", pipeTailRes.code, pipeTailRes.stdout, pipeTailRes.stderr)
+		t.Fatalf("hook test piped from raw events tail --limit 1 --json: code=%d stdout=%q stderr=%q", pipeTailRes.code, pipeTailRes.stdout, pipeTailRes.stderr)
 	}
 	hookOut = struct {
-		Matched bool   `json:"matched"`
-		Hook    string `json:"hook"`
+		Matched bool      `json:"matched"`
+		Hook    string    `json:"hook"`
+		Event   api.Event `json:"event"`
 	}{}
 	if err := json.Unmarshal([]byte(pipeTailRes.stdout), &hookOut); err != nil || !hookOut.Matched || hookOut.Hook != "pipe-hook" {
-		t.Fatalf("unexpected hook test result from tail: %q err=%v", pipeTailRes.stdout, err)
+		t.Fatalf("unexpected hook test result from raw tail stdout: %q err=%v", pipeTailRes.stdout, err)
+	}
+	if hookOut.Event.EventID != liveEv.EventID || hookOut.Event.Type != liveEv.Type || hookOut.Event.TaskID != task.TaskID {
+		t.Fatalf("hook test event mismatch from raw tail stdout: got %+v, want %+v", hookOut.Event, liveEv)
 	}
 
 	if _, err := os.Stat(clientHome); !os.IsNotExist(err) {
