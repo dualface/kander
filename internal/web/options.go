@@ -113,10 +113,12 @@ type optionsWriteResponse struct {
 }
 
 type optionsPartialSaveError struct {
-	status        int
-	code          string
-	message       string
-	policyWritten bool
+	status         int
+	code           string
+	message        string
+	policyWritten  bool
+	policyRevision uint64
+	policyValues   map[string]any
 }
 
 func (e *optionsPartialSaveError) Error() string { return e.message }
@@ -126,9 +128,11 @@ func writeOptionsError(w http.ResponseWriter, err error) {
 	if errors.As(err, &partial) {
 		writeJSON(w, partial.status, map[string]any{
 			"error": map[string]any{
-				"code":           partial.code,
-				"message":        partial.message,
-				"policy_written": partial.policyWritten,
+				"code":            partial.code,
+				"message":         partial.message,
+				"policy_written":  partial.policyWritten,
+				"policy_revision": partial.policyRevision,
+				"policy_values":   partial.policyValues,
 			},
 		})
 		return
@@ -242,11 +246,22 @@ func (s *server) applyOptions(ctx context.Context, backend optionsBackend, reque
 	if err := saveOptionFiles(session, &response); err != nil {
 		if response.PolicyWritten {
 			status, code, message := classify(err)
+			refreshed := opened.catalog(request.Scope, s.backend.Project().Name)
+			appliedPolicy := map[string]any{}
+			for _, section := range refreshed.Sections {
+				for _, field := range section.Fields {
+					if field.PolicyBacked {
+						appliedPolicy[field.ID] = field.Value
+					}
+				}
+			}
 			return optionsWriteResponse{}, &optionsPartialSaveError{
-				status:        status,
-				code:          code,
-				message:       "server project policy was saved, but saving local option files failed: " + message,
-				policyWritten: true,
+				status:         status,
+				code:           code,
+				message:        "server project policy was saved, but saving local option files failed: " + message,
+				policyWritten:  true,
+				policyRevision: refreshed.PolicyRevision,
+				policyValues:   appliedPolicy,
 			}
 		}
 		return optionsWriteResponse{}, err

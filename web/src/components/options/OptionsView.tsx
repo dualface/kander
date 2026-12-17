@@ -145,6 +145,37 @@ export function OptionsView({ api, project, readOnly = false, refreshTick = 0, o
       if (failure instanceof ApiError && failure.code === "policy_revision_conflict") {
         setPolicyConflict(true);
         setError(t("web.opt_policy_conflict"));
+      } else if (failure instanceof ApiError && failure.policyWritten) {
+        const appliedValues = failure.policyValues ?? {};
+        const nextRevision = failure.policyRevision ?? catalog.policy_revision;
+        setCatalog((current) => {
+          if (!current) {
+            return current;
+          }
+          return {
+            ...current,
+            policy_revision: nextRevision,
+            sections: current.sections.map((section) => ({
+              ...section,
+              fields: section.fields.map((field) =>
+                field.policy_backed && Object.prototype.hasOwnProperty.call(appliedValues, field.id)
+                  ? { ...field, value: appliedValues[field.id] }
+                  : field,
+              ),
+            })),
+          };
+        });
+        setDrafts((current) => {
+          const next = { ...current };
+          for (const id of Object.keys(next)) {
+            if (fieldsById.get(id)?.policy_backed) {
+              delete next[id];
+            }
+          }
+          return next;
+        });
+        setFlowTick((value) => value + 1);
+        setError(errorMessage(failure));
       } else {
         setError(errorMessage(failure));
       }

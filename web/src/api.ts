@@ -50,17 +50,29 @@ import type {
   IssuesListResponse,
 } from "./typesM3";
 
+export interface ApiErrorMeta {
+  policyWritten?: boolean;
+  policyRevision?: number;
+  policyValues?: Record<string, string | boolean | number>;
+}
+
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
   readonly details: ValidationIssue[];
+  readonly policyWritten: boolean;
+  readonly policyRevision?: number;
+  readonly policyValues?: Record<string, string | boolean | number>;
 
-  constructor(status: number, code: string, message: string, details: ValidationIssue[] = []) {
+  constructor(status: number, code: string, message: string, details: ValidationIssue[] = [], meta?: ApiErrorMeta) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
     this.details = details;
+    this.policyWritten = Boolean(meta?.policyWritten);
+    this.policyRevision = meta?.policyRevision;
+    this.policyValues = meta?.policyValues;
   }
 }
 
@@ -128,6 +140,9 @@ export class ApiClient {
             message?: string;
             errors?: ValidationIssue[];
             details?: ValidationIssue[];
+            policy_written?: boolean;
+            policy_revision?: number;
+            policy_values?: Record<string, string | boolean | number>;
           };
         } | null
       )?.error;
@@ -135,7 +150,14 @@ export class ApiClient {
         this.onUnauthorized();
       }
       const details = Array.isArray(failure?.errors) ? failure.errors : Array.isArray(failure?.details) ? failure.details : [];
-      throw new ApiError(response.status, failure?.code ?? "http_error", failure?.message ?? `HTTP ${response.status}`, details);
+      const meta: ApiErrorMeta | undefined = failure?.policy_written
+        ? {
+            policyWritten: true,
+            policyRevision: typeof failure.policy_revision === "number" ? failure.policy_revision : undefined,
+            policyValues: failure.policy_values && typeof failure.policy_values === "object" ? failure.policy_values : undefined,
+          }
+        : undefined;
+      throw new ApiError(response.status, failure?.code ?? "http_error", failure?.message ?? `HTTP ${response.status}`, details, meta);
     }
     return payload as T;
   }

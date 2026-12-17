@@ -220,4 +220,61 @@ describe("options and workflow flow view", () => {
     expect(resetCall.headers).toMatchObject(CSRF_HEADER);
     expect(resetCall.body).toEqual({ project: PROJECT });
   });
+
+  it("updates confirmed policy state and keeps only local drafts after a partial save failure", async () => {
+    const server = defaultServer();
+    server.on("GET", "/api/options", { body: makeCatalog() });
+    server.on("GET", "/api/workflow/flow", { body: { charts: [makeFlow("large")] } });
+    let putCount = 0;
+    server.on("PUT", "/api/options", () => {
+      putCount += 1;
+      if (putCount === 1) {
+        return {
+          status: 409,
+          body: {
+            error: {
+              code: "config_changed",
+              message: "server project policy was saved, but saving local option files failed: changed",
+              policy_written: true,
+              policy_revision: 4,
+              policy_values: { "git.branch_mode": "main-only" },
+            },
+          },
+        };
+      }
+      return {
+        body: {
+          ...makeCatalog({ policy_revision: 4 }),
+          saved_files: ["project"],
+          policy_written: false,
+        },
+      };
+    });
+
+    await renderApp(server, "#/options", false);
+    const langSelect = await screen.findByLabelText("language");
+    await userEvent.selectOptions(langSelect, "cn");
+
+    const nav = screen.getByRole("navigation", { name: "Option sections" });
+    await userEvent.click(within(nav).getByRole("button", { name: /Workflow/ }));
+    const branchSelect = await screen.findByLabelText("git.branch_mode");
+    await userEvent.selectOptions(branchSelect, "main-only");
+    expect(screen.getByText("2 unsaved change(s).")).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(await screen.findByText(/server project policy was saved/)).toBeInTheDocument();
+    expect(screen.getByText("1 unsaved change(s).")).toBeInTheDocument();
+    expect(screen.getByText("Server Policy (rev 4)")).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await screen.findByText("Options saved.");
+
+    const putCalls = server.callsTo("PUT", "/api/options");
+    expect(putCalls).toHaveLength(2);
+    expect(putCalls[1].body).toEqual({
+      scope: "project",
+      project: PROJECT,
+      changes: [{ id: "language", value: "cn" }],
+    });
+  });
 });

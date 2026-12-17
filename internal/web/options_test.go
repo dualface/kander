@@ -499,15 +499,17 @@ func TestOptionsPutMixedPartialFailureReportsPolicyWritten(t *testing.T) {
 	}
 	var payload struct {
 		Error struct {
-			Code          string `json:"code"`
-			Message       string `json:"message"`
-			PolicyWritten bool   `json:"policy_written"`
+			Code           string         `json:"code"`
+			Message        string         `json:"message"`
+			PolicyWritten  bool           `json:"policy_written"`
+			PolicyRevision uint64         `json:"policy_revision"`
+			PolicyValues   map[string]any `json:"policy_values"`
 		} `json:"error"`
 	}
 	if err := decodeJSON(resp, &payload); err != nil {
 		t.Fatal(err)
 	}
-	if payload.Error.Code != "config_changed" || !payload.Error.PolicyWritten || !strings.Contains(payload.Error.Message, "server project policy was saved") {
+	if payload.Error.Code != "config_changed" || !payload.Error.PolicyWritten || payload.Error.PolicyRevision != 4 || payload.Error.PolicyValues["git.branch_mode"] != "main-develop" || !strings.Contains(payload.Error.Message, "server project policy was saved") {
 		t.Fatalf("unexpected partial save error payload: %+v", payload.Error)
 	}
 }
