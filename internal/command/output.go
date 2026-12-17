@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,23 +18,17 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 )
 
-// Stable error codes that the output layer itself assigns. Packages add the codes of their own
-// failures through classifiers; docs/json-output.md lists every value.
 const (
 	CodeUsage       = "usage"
 	CodeInteractive = "interactive_required"
 	CodeFailed      = "failed"
 )
 
-// Notice is a remark of a command that is not an error: the text a command prints on stderr
-// without --json, and an entry of the notices field of the result object with --json.
 type Notice struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
 }
 
-// Failure is a failure with a stable code and its own exit status. Err is the cause; Message is
-// the text shown to the user, which defaults to the text of Err.
 type Failure struct {
 	Code    string
 	Status  int
@@ -53,18 +48,12 @@ func (f *Failure) Error() string {
 
 func (f *Failure) Unwrap() error { return f.Err }
 
-// Coded wraps err with a stable code. The exit status is the one the command reports the
-// failure with.
 func Coded(code string, err error) error { return &Failure{Code: code, Err: err} }
 
-// Interactive is the error of a command form that needs a terminal when --json was given.
-// reason names what would have been asked.
 func Interactive(reason string) error {
 	return &Failure{Code: CodeInteractive, Status: 2, Message: reason}
 }
 
-// Classifier maps an error to the stable code and the localized message it is reported with.
-// ok is false when the classifier does not know the error.
 type Classifier func(err error) (code, message string, ok bool)
 
 var (
@@ -72,15 +61,12 @@ var (
 	classifiers   []Classifier
 )
 
-// RegisterClassifier adds a classifier. Packages call it from init; classifiers run in
-// registration order and the first that knows the error wins.
 func RegisterClassifier(c Classifier) {
 	classifiersMu.Lock()
 	defer classifiersMu.Unlock()
 	classifiers = append(classifiers, c)
 }
 
-// Describe returns the stable code and the message err is reported with.
 func Describe(err error) (code, message string) {
 	var failure *Failure
 	if errors.As(err, &failure) && failure.Code != "" {
@@ -91,7 +77,7 @@ func Describe(err error) (code, message string) {
 		return CodeUsage, usage.Message
 	}
 	classifiersMu.Lock()
-	known := append([]Classifier(nil), classifiers...)
+	known := slices.Clone(classifiers)
 	classifiersMu.Unlock()
 	for _, classify := range known {
 		if code, message, ok := classify(err); ok {
@@ -101,8 +87,6 @@ func Describe(err error) (code, message string) {
 	return CodeFailed, err.Error()
 }
 
-// describeMessage is the message of a failure: its own text, else the classified text of its
-// cause.
 func describeMessage(f *Failure) string {
 	if f.Message != "" || f.Err == nil {
 		return f.Error()
@@ -111,8 +95,6 @@ func describeMessage(f *Failure) string {
 	return message
 }
 
-// marshal encodes v as compact JSON without the HTML escapes of encoding/json, so that a message
-// that holds <name> stays readable.
 func marshal(v any) ([]byte, error) {
 	var buf bytes.Buffer
 	encoder := json.NewEncoder(&buf)
@@ -123,21 +105,22 @@ func marshal(v any) ([]byte, error) {
 	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
 }
 
-// session is the output state of the one command a process runs. Execute resets it for every
-// run, so tests that run several commands in one process do not see each other.
 type session struct {
-	mu          sync.Mutex
-	json        bool
-	provisional bool
-	streaming   bool
-	started     bool // a streaming command wrote its first stdout event
-	result      []byte
-	status      int
-	notices     []Notice
-	failure     error
-	reported    bool
-	// remarked holds the keys FirstRemark has seen in this run.
-	remarked map[string]bool
+	mu             sync.Mutex
+	json           bool
+	provisional    bool
+	streaming      bool
+	started        bool
+	result         []byte
+	status         int
+	notices        []Notice
+	failure        error
+	reported       bool
+	remarked       map[string]bool
+	stdinConsumed  bool
+	stdinData      []byte
+	stdinErr       error
+	stdinTruncated bool
 }
 
 var current session
@@ -148,11 +131,9 @@ func (s *session) reset() {
 	s.json, s.provisional, s.streaming, s.started = false, false, false, false
 	s.result, s.status, s.notices, s.failure, s.reported = nil, 0, nil, nil, false
 	s.remarked = nil
+	s.stdinConsumed, s.stdinData, s.stdinErr, s.stdinTruncated = false, nil, nil, false
 }
 
-// FirstRemark reports whether key is new in the running command and records it, for a remark
-// that a command must make once although several of its steps reach it (one per opened service
-// session, for example).
 func FirstRemark(key string) bool {
 	current.mu.Lock()
 	defer current.mu.Unlock()
@@ -166,14 +147,12 @@ func FirstRemark(key string) bool {
 	return true
 }
 
-// JSON reports whether the running command was given --json.
 func JSON() bool {
 	current.mu.Lock()
 	defer current.mu.Unlock()
 	return current.json
 }
 
-// jsonFlag is the global --json flag. It records the parsed value in the output session.
 type jsonFlag struct{}
 
 func (jsonFlag) String() string { return "false" }
@@ -194,22 +173,64 @@ func addJSONFlag(root *cobra.Command) {
 	f.NoOptDefVal = "true"
 }
 
-// scanJSON reports whether args name --json. It only decides the shape of the error of a
-// command line that did not parse; a parsed command line answers through JSON.
-func scanJSON(args []string) bool {
+func scanJSON(root *cobra.Command, args []string) bool {
+	var target *cobra.Command
+	if root != nil {
+		if found, _, err := root.Find(args); err == nil && found != nil {
+			target = found
+		} else {
+			target = root
+		}
+		if target.DisableFlagParsing {
+			return false
+		}
+	}
 	var flags pflag.FlagSet
 	flags.Init("json", pflag.ContinueOnError)
 	flags.SetInterspersed(true)
 	flags.SetOutput(io.Discard)
 	flags.ParseErrorsAllowlist.UnknownFlags = true
-	flags.BoolP("help", "h", false, "")
+	if target != nil {
+		copyScanFlags(&flags, target)
+	}
+	if flags.Lookup("help") == nil {
+		if flags.ShorthandLookup("h") == nil {
+			flags.BoolP("help", "h", false, "")
+		} else {
+			flags.Bool("help", false, "")
+		}
+	}
 	value := flags.Bool("json", false, "")
 	_ = flags.Parse(args)
 	return *value
 }
 
-// NoJSON is the argument error of a command that has no JSON form: the bare command and the
-// internal worker. It returns nil without --json.
+func copyScanFlags(dst *pflag.FlagSet, target *cobra.Command) {
+	add := func(src *pflag.FlagSet) {
+		if src == nil {
+			return
+		}
+		src.VisitAll(func(f *pflag.Flag) {
+			if f.Name == "json" || dst.Lookup(f.Name) != nil {
+				return
+			}
+			short := f.Shorthand
+			if short != "" && dst.ShorthandLookup(short) != nil {
+				short = ""
+			}
+			if f.NoOptDefVal != "" {
+				dst.BoolP(f.Name, short, false, "")
+				return
+			}
+			dst.StringP(f.Name, short, "", "")
+		})
+	}
+	add(target.LocalNonPersistentFlags())
+	for c := target; c != nil; c = c.Parent() {
+		add(c.PersistentFlags())
+	}
+}
+
 func NoJSON() error {
 	if JSON() {
 		return Usage("cli.error_json_unsupported")
@@ -217,8 +238,6 @@ func NoJSON() error {
 	return nil
 }
 
-// Streaming marks c as a command that keeps running and writes as it goes: its stdout is not
-// buffered, and a failure after output started adds an error object to stderr.
 func Streaming(c *cobra.Command) *cobra.Command {
 	if c.Annotations == nil {
 		c.Annotations = map[string]string{}
@@ -229,14 +248,8 @@ func Streaming(c *cobra.Command) *cobra.Command {
 
 const streamingAnnotation = "kander/streaming"
 
-// Result records the result object of the running command. The object is written to stdout when
-// the command ends, so a command that fails after calling Result writes nothing. v must encode
-// as a JSON object. It returns the exit status a RunE passes to Exit.
 func Result(v any) int { return ResultStatus(v, 0) }
 
-// ResultStatus is Result for a command whose contract ties an exit status to a finished
-// analysis (check, coordinator reconcile): the object is the result, the status is not a
-// failure.
 func ResultStatus(v any, status int) int {
 	data, err := marshal(v)
 	if err == nil && !bytes.HasPrefix(data, []byte("{")) {
@@ -251,11 +264,8 @@ func ResultStatus(v any, status int) int {
 	return status
 }
 
-// Object writes the object a command always prints: with --json it is the result, without it
-// one JSON line on stdout.
 func Object(v any) int { return ObjectStatus(v, 0) }
 
-// ObjectStatus is Object for a command whose contract ties an exit status to the object.
 func ObjectStatus(v any, status int) int {
 	if JSON() {
 		return ResultStatus(v, status)
@@ -266,8 +276,6 @@ func ObjectStatus(v any, status int) int {
 	return status
 }
 
-// Emit writes one JSON object line to stdout at once. A streaming command uses it for what it
-// has to say while it runs: the lines of a stream, the object of the moment it can serve.
 func Emit(v any) int {
 	data, err := marshal(v)
 	if err != nil {
@@ -280,9 +288,6 @@ func Emit(v any) int {
 	return 0
 }
 
-// StreamStarted records that a streaming command wrote its first event to stdout. The remarks
-// made before that moment stayed with the command, so that a failure before the first event is
-// one error object that holds them; from now on they are lines of their own on stderr.
 func StreamStarted() {
 	current.mu.Lock()
 	if !current.json || !current.streaming || current.started {
@@ -298,16 +303,11 @@ func StreamStarted() {
 	}
 }
 
-// streamLineWriter writes one line of a stream to stderr. A command whose stderr can be the
-// full, non-blocking pipe it shares with stdout replaces it with a bounded writer, so a remark
-// is not lost to a would-block error.
 var streamLineWriter = func(line string) error {
 	_, err := os.Stderr.WriteString(line + "\n")
 	return err
 }
 
-// SetStreamLineWriter replaces the writer of the notice lines of a streaming command, and
-// returns the function that puts the previous one back.
 func SetStreamLineWriter(w func(line string) error) (restore func()) {
 	current.mu.Lock()
 	previous := streamLineWriter
@@ -331,9 +331,6 @@ func streamNotice(notice Notice) {
 	_ = write(string(data))
 }
 
-// Notify reports a remark of the running command. Without --json, text is written to stderr as
-// given (a trailing newline is added when it has none); with --json the remark joins the
-// notices of the result object, or on a streaming command becomes a line of its own.
 func Notify(code, text string) {
 	if !JSON() {
 		fmt.Fprint(os.Stderr, withNewline(text))
@@ -351,8 +348,6 @@ func Notify(code, text string) {
 	}
 }
 
-// NoticeWriter returns a writer for code that prints its remarks to a writer: each Write
-// becomes one Notify with the given code.
 func NoticeWriter(code string) io.Writer { return noticeWriter(code) }
 
 type noticeWriter string
@@ -369,10 +364,8 @@ func withNewline(text string) string {
 	return text + "\n"
 }
 
-// Fail reports err as the failure of the running command and returns exit status 1.
 func Fail(err error) int { return FailStatus(1, err) }
 
-// FailStatus is Fail with an exit status of the command's own.
 func FailStatus(status int, err error) int {
 	var failure *Failure
 	if errors.As(err, &failure) && failure.Status != 0 {
@@ -391,9 +384,6 @@ func FailStatus(status int, err error) int {
 	return status
 }
 
-// ErrorLine is the line a failure is reported with: with --json the error object, otherwise
-// the text "kander: message". Commands that write their own diagnostics (a stream that must
-// not block on a full pipe) write it themselves and then call FailReported.
 func ErrorLine(err error) string {
 	code, message := Describe(err)
 	if !JSON() {
@@ -409,8 +399,6 @@ func ErrorLine(err error) string {
 	return string(data)
 }
 
-// FailReported records err as the failure of the running command like Fail, for a command that
-// has written the failure itself: nothing more is printed. It returns exit status 1.
 func FailReported(err error) int {
 	current.mu.Lock()
 	if current.failure == nil {
@@ -421,9 +409,6 @@ func FailReported(err error) int {
 	return 1
 }
 
-// finish ends the run of c and returns the process exit code. Without --json it prints what the
-// error of the command needs; with --json it writes the result object to stdout, or the error
-// object to stderr.
 func finish(c *cobra.Command, err error) int {
 	current.mu.Lock()
 	jsonMode := current.json || (current.provisional && err != nil && isUsage(err))
@@ -441,7 +426,6 @@ func finish(c *cobra.Command, err error) int {
 				return writeFailed(werr)
 			}
 		} else {
-			// A stream that ended before its first event: its remarks are still lines.
 			for _, notice := range notices {
 				streamNotice(notice)
 			}
@@ -490,26 +474,44 @@ func isUsage(err error) bool {
 	return errors.As(err, &usage)
 }
 
-// writeResult writes the result object with the notices spliced in as a last field.
 func writeResult(result []byte, notices []Notice) error {
 	if len(result) == 0 {
 		result = []byte("{}")
 	}
 	if len(notices) > 0 {
-		extra, _ := marshal(notices)
-		body := bytes.TrimSuffix(result, []byte("}"))
-		if len(bytes.TrimSpace(body)) > 1 {
-			body = append(body, ',')
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(result, &fields); err == nil && fields != nil {
+			if raw, exists := fields["notices"]; exists {
+				var merged []Notice
+				_ = json.Unmarshal(raw, &merged)
+				merged = append(merged, notices...)
+				extra, err := marshal(merged)
+				if err != nil {
+					return err
+				}
+				fields["notices"] = extra
+				encoded, err := marshal(fields)
+				if err != nil {
+					return err
+				}
+				result = encoded
+			} else {
+				extra, err := marshal(notices)
+				if err != nil {
+					return err
+				}
+				body := bytes.TrimSuffix(result, []byte("}"))
+				if len(bytes.TrimSpace(body)) > 1 {
+					body = append(body, ',')
+				}
+				result = append(append(append(body, []byte(`"notices":`)...), extra...), '}')
+			}
 		}
-		result = append(append(append(body, []byte(`"notices":`)...), extra...), '}')
 	}
 	_, err := os.Stdout.Write(append(result, '\n'))
 	return err
 }
 
-// writeFailed reports that the result could not be written to stdout. The exit status is 1
-// whatever the status of the command was: a caller that reads the result must not take a
-// truncated or missing object for it.
 func writeFailed(err error) int {
 	code, message := Describe(err)
 	data, _ := marshal(map[string]any{"error": Notice{Code: code, Message: message}})
@@ -517,17 +519,14 @@ func writeFailed(err error) int {
 	return 1
 }
 
-// begin resets the session for a run of args.
-func begin(args []string) {
+func begin(root *cobra.Command, args []string) {
 	current.reset()
-	// The policy answers a server gave apply to the command that read them, never to the next.
 	config.ForgetServerPolicies()
 	current.mu.Lock()
-	current.provisional = scanJSON(args)
+	current.provisional = scanJSON(root, args)
 	current.mu.Unlock()
 }
 
-// markStreaming records that the command about to run keeps writing as it goes.
 func markStreaming(c *cobra.Command) {
 	if c.Annotations[streamingAnnotation] == "true" {
 		current.mu.Lock()

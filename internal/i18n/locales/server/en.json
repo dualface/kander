@@ -294,5 +294,7 @@
   "server.export_out_overlap": "export output directory {{.V0}} must not overlap server data directory {{.V1}}",
   "server.export_out_not_empty": "export output directory {{.V0}} is not empty; pass --overwrite to write into it",
   "server.export_out_not_dir": "export output path {{.V0}} is not a directory",
-  "server.export_invalid_state": "invalid state {{.V0}}; expected one of backlog, todo, working, review, done, archived, trash"
+  "server.export_invalid_state": "invalid state {{.V0}}; expected one of backlog, todo, working, review, done, archived, trash",
+  "server.maintain_reset_events_project_conflict": "--reset-events and --project cannot be used together",
+  "server.maintain_reset_events_requires_maintenance": "--reset-events requires --maintenance"
 }

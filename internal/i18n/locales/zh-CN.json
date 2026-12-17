@@ -178,6 +178,7 @@
   "cli.error_flag_required": "必须给出选项 {{.V0}}",
   "cli.error_json_unsupported": "--json 不适用于此命令",
   "cli.error_absolute_path": "{{.V0}} 必须是绝对路径",
+  "cli.error_multiple_stdin": "同一命令至多允许一个输入参数使用标准输入 (-)",
   "remote.worktree_kept": "保留任务 worktree {{.V0}}：{{.V1}}",
   "remote.worktree_reclaim_failed": "{{.V0}} 的任务 worktree 未能全部删除：{{.V1}}",
   "remote.worktree_reclaim_no_identity": "该 client 目录没有客户端身份：{{.V0}}",

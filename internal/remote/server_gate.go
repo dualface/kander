@@ -51,7 +51,7 @@ func interactiveSession(isTerminal func() bool) bool {
 }
 
 func serverInteractive() bool {
-	return !serverQuestionsSuspended.Load() && interactiveSession(serverTerminal)
+	return !serverQuestionsSuspended.Load() && !command.StdinConsumed() && interactiveSession(serverTerminal)
 }
 
 func confirmServer(message string) bool {

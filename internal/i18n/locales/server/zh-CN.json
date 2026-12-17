@@ -294,5 +294,7 @@
   "server.export_out_overlap": "导出输出目录 {{.V0}} 不能与服务端数据目录 {{.V1}} 重叠",
   "server.export_out_not_empty": "导出输出目录 {{.V0}} 非空；请传入 --overwrite 允许写入",
   "server.export_out_not_dir": "导出输出路径 {{.V0}} 不是目录",
-  "server.export_invalid_state": "无效状态 {{.V0}}；可选值：backlog, todo, working, review, done, archived, trash"
+  "server.export_invalid_state": "无效状态 {{.V0}}；可选值：backlog, todo, working, review, done, archived, trash",
+  "server.maintain_reset_events_project_conflict": "--reset-events 不能与 --project 同时使用",
+  "server.maintain_reset_events_requires_maintenance": "--reset-events 需要配合 --maintenance 使用"
 }
