@@ -3,12 +3,12 @@ package web
 import (
 	"bufio"
 	"context"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
 	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -202,30 +202,56 @@ func TestServeReportsOpenFailureWithoutFailing(t *testing.T) {
 	}
 }
 
+func TestHelperOpenBrowserFail(t *testing.T) {
+	if os.Getenv("KANDER_WEB_HELPER_FAIL") != "1" {
+		return
+	}
+	os.Exit(3)
+}
+
 func TestServeReportsAsyncOpenFailureWithoutFailing(t *testing.T) {
+	prev := browserCommand
+	browserCommand = func(string) (*exec.Cmd, error) {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestHelperOpenBrowserFail$")
+		cmd.Env = append(os.Environ(), "KANDER_WEB_HELPER_FAIL=1")
+		return cmd, nil
+	}
+	t.Cleanup(func() { browserCommand = prev })
+
 	listener, err := newLoopbackListener()
 	if err != nil {
 		t.Fatal(err)
 	}
+	addr := listener.Addr().String()
 	ctx, cancel := context.WithCancel(context.Background())
 	var errOut lockedBuffer
 	done := make(chan int, 1)
-	asyncErr := errors.New("exit status 3")
 	go func() {
-		done <- serve(ctx, listener, newFakeBackend(), "en", io.Discard, &errOut, func(_ string, onExit func(error)) error {
-			go func() {
-				time.Sleep(10 * time.Millisecond)
-				onExit(asyncErr)
-			}()
-			return nil
-		})
+		done <- serve(ctx, listener, newFakeBackend(), "en", io.Discard, &errOut, openBrowser)
 	}()
 	deadline := time.Now().Add(5 * time.Second)
-	for !strings.Contains(errOut.String(), asyncErr.Error()) && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
+	for !strings.Contains(errOut.String(), "exit status 3") && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !strings.Contains(errOut.String(), "exit status 3") {
+		cancel()
+		<-done
+		t.Fatalf("stderr = %q, want async exit status 3 warning", errOut.String())
+	}
+	resp, err := http.Get("http://" + addr + "/")
+	if err != nil {
+		cancel()
+		<-done
+		t.Fatalf("server stopped after browser open failure: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		cancel()
+		<-done
+		t.Fatalf("server status = %d, want 401", resp.StatusCode)
 	}
 	cancel()
-	if code := <-done; code != 0 || !strings.Contains(errOut.String(), asyncErr.Error()) {
+	if code := <-done; code != 0 {
 		t.Fatalf("exit = %d, stderr = %q", code, errOut.String())
 	}
 }

@@ -162,7 +162,9 @@ func newGuardedHandler(ctx context.Context, bound netip.AddrPort, backend Backen
 	return guardedHandler{server: s, guard: g}, nil
 }
 
-func openBrowser(target string, onExit func(error)) error {
+var browserCommand = defaultBrowserCommand
+
+func defaultBrowserCommand(target string) (*exec.Cmd, error) {
 	var name string
 	var args []string
 	switch runtime.GOOS {
@@ -175,9 +177,16 @@ func openBrowser(target string, onExit func(error)) error {
 	}
 	path, err := exec.LookPath(name)
 	if err != nil {
+		return nil, err
+	}
+	return exec.Command(path, args...), nil
+}
+
+func openBrowser(target string, onExit func(error)) error {
+	cmd, err := browserCommand(target)
+	if err != nil {
 		return err
 	}
-	cmd := exec.Command(path, args...)
 	if err := cmd.Start(); err != nil {
 		return err
 	}
