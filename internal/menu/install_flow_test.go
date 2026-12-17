@@ -23,16 +23,13 @@ import (
 	"github.com/dualface/kander/v2/internal/testkit"
 )
 
-// scriptUI answers the wizard from a script and records what it showed, in order.
 type scriptUI struct {
-	t       *testing.T
-	answers []string
-	shown   []string
-	// defaults records the default of every Select and Input by title.
+	t        *testing.T
+	answers  []string
+	shown    []string
 	defaults map[string]string
 	bodies   map[string]string
-	// options records the option values of every Select by title.
-	options map[string][]string
+	options  map[string][]string
 }
 
 func newScriptUI(t *testing.T, answers ...string) *scriptUI {
@@ -76,8 +73,6 @@ func (u *scriptUI) Input(title, body, value string, validate func(string) error)
 	return answer, nil
 }
 
-// flowSeams replaces the copy, the doctor, the report, and the handoff of the install flow and
-// records their order.
 func flowSeams(t *testing.T) *[]string {
 	t.Helper()
 	order := &[]string{}
@@ -91,7 +86,6 @@ func flowSeams(t *testing.T) *[]string {
 	installDoctor = func(run doctorRun, show func(ReportLine)) doctorOutcome {
 		*order = append(*order, "steps")
 		testassert.Eq(t, run.Source, SetupInstall, "source")
-		// doctor shows its report while it runs, before it returns.
 		show(ReportLine{Level: LevelOK, Text: "line"})
 		*order = append(*order, "steps-end")
 		return doctorOutcome{Healthy: true}
@@ -106,14 +100,11 @@ func flowSeams(t *testing.T) *[]string {
 	return order
 }
 
-// quietWizardLanguage keeps the process language while the wizard runs.
 func quietWizardLanguage(t *testing.T) {
 	t.Helper()
 	install.SetWizardLanguageForTest(t, func(string) {})
 }
 
-// The language question comes before the notice, and the notice lists a worker the steps will
-// restart.
 func TestWizardLanguageComesFirstAndTheNoticeListsTheUpgrade(t *testing.T) {
 	newSetupEnv(t)
 	quietWizardLanguage(t)
@@ -127,7 +118,6 @@ func TestWizardLanguageComesFirstAndTheNoticeListsTheUpgrade(t *testing.T) {
 	testassert.Contains(t, body, "343061")
 }
 
-// Cancelling on the confirmation page writes nothing into the home.
 func TestWizardCancelWritesNothing(t *testing.T) {
 	env := newSetupEnv(t)
 	quietWizardLanguage(t)
@@ -140,6 +130,78 @@ func TestWizardCancelWritesNothing(t *testing.T) {
 	testassert.Len(t, *order, 0)
 	testassert.True(t, slices.Equal(before, snapshotTree(t, env.home)), "the home changed")
 	assertNotExists(t, env.client, "the client home was created")
+}
+
+func TestInstallFlowOutcomeStderr(t *testing.T) {
+	upgradeServices := map[svcinstall.Kind]bool{
+		svcinstall.KindWorker: true,
+		svcinstall.KindServer: true,
+	}
+	for _, tc := range []struct {
+		name          string
+		defined       map[svcinstall.Kind]bool
+		answers       []string
+		wantCode      int
+		wantConfirmed bool
+		wantStderr    string
+		forbidStderr  string
+	}{
+		{
+			name:          "install cancelled",
+			answers:       []string{"", "local", "", "cancel"},
+			wantCode:      1,
+			wantConfirmed: false,
+			wantStderr:    "setup.install_cancelled",
+			forbidStderr:  "setup.upgrade_cancelled",
+		},
+		{
+			name:          "upgrade cancelled",
+			defined:       upgradeServices,
+			answers:       []string{"", "cancel"},
+			wantCode:      1,
+			wantConfirmed: false,
+			wantStderr:    "setup.upgrade_cancelled",
+			forbidStderr:  "setup.install_cancelled",
+		},
+		{
+			name:          "install completed",
+			answers:       []string{"", "local", "", ""},
+			wantCode:      0,
+			wantConfirmed: true,
+			wantStderr:    "install.installed",
+			forbidStderr:  "install.upgraded",
+		},
+		{
+			name:          "upgrade completed",
+			defined:       upgradeServices,
+			answers:       []string{"", ""},
+			wantCode:      0,
+			wantConfirmed: true,
+			wantStderr:    "install.upgraded",
+			forbidStderr:  "install.installed",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			newSetupEnv(t)
+			quietWizardLanguage(t)
+			stubServices(t, &fakeServices{defined: tc.defined})
+			order := flowSeams(t)
+			var code int
+			var confirmed bool
+			_, stderr := captureProcessOutput(t, func() {
+				code, confirmed = runInstallFlow(newScriptUI(t, tc.answers...), false)
+			})
+			testassert.Eq(t, code, tc.wantCode, "exit code")
+			testassert.Eq(t, confirmed, tc.wantConfirmed, "confirmed")
+			if tc.wantConfirmed {
+				testassert.NotEq(t, len(*order), 0, "order empty")
+			} else {
+				testassert.Len(t, *order, 0)
+			}
+			testassert.Contains(t, stderr, config.Text(tc.wantStderr))
+			testassert.NotContains(t, stderr, config.Text(tc.forbidStderr))
+		})
+	}
 }
 
 func snapshotTree(t *testing.T, root string) []string {
@@ -160,8 +222,6 @@ func snapshotTree(t *testing.T, root string) []string {
 	return out
 }
 
-// An unreachable server shows the reason and offers another try; the wizard never reaches the
-// confirmation page with it.
 func TestWizardRefusesAnUnreachableServer(t *testing.T) {
 	newSetupEnv(t)
 	quietWizardLanguage(t)
@@ -178,7 +238,6 @@ func TestWizardRefusesAnUnreachableServer(t *testing.T) {
 	testassert.False(t, slices.Contains(ui.shown, "select:"+config.Text("setup.wizard_confirm")), "reached the confirmation: %v", ui.shown)
 }
 
-// A reachable server leads to the confirmation page.
 func TestWizardConfirmsAReachableServer(t *testing.T) {
 	newSetupEnv(t)
 	quietWizardLanguage(t)
@@ -194,9 +253,6 @@ func TestWizardConfirmsAReachableServer(t *testing.T) {
 	testassert.NotEq(t, len(*order), 0, "order empty")
 }
 
-// The listen scope question offers 127.0.0.1:7878 and [::]:7878 with this host as the default,
-// also when a server service without a worker service listens elsewhere, and warns against public
-// servers; the accepted default is the listen address the steps get.
 func TestWizardListenScope(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -229,7 +285,6 @@ func TestWizardListenScope(t *testing.T) {
 	}
 }
 
-// Choosing every interface listens on [::] and repeats the warning on the confirmation page.
 func TestWizardLANListenWarnsOnTheConfirmation(t *testing.T) {
 	newSetupEnv(t)
 	quietWizardLanguage(t)
@@ -246,7 +301,6 @@ func TestWizardLANListenWarnsOnTheConfirmation(t *testing.T) {
 	testassert.NotContains(t, loopback.bodies[config.Text("setup.wizard_confirm")], config.Text("setup.wizard_listen_lan_warning"), "a loopback listen shows the warning")
 }
 
-// The services of this host decide whether the wizard asks for the server mode.
 func TestWizardServerPlanFollowsTheServicesOfThisHost(t *testing.T) {
 	mode := "select:" + config.Text("setup.wizard_server_mode")
 	scope := "select:" + config.Text("setup.wizard_listen_scope")
@@ -285,7 +339,6 @@ func TestWizardServerPlanFollowsTheServicesOfThisHost(t *testing.T) {
 				testassert.False(t, slices.Contains(ui.shown, q), "asked %s: shown=%v", q, ui.shown)
 			}
 			testassert.True(t, slices.Contains(ui.shown, "select:"+config.Text("install.choose_language")), "no language question: %v", ui.shown)
-			// A defined service makes the wizard upgrade an earlier install.
 			title := config.Text("setup.wizard_confirm")
 			if tc.worker || tc.server {
 				title = config.Text("setup.wizard_confirm_upgrade")
@@ -297,8 +350,6 @@ func TestWizardServerPlanFollowsTheServicesOfThisHost(t *testing.T) {
 	}
 }
 
-// When the configured server of a host with a worker service fails its test, the wizard offers
-// another try with an editable address.
 func TestWizardRetriesAFailingConfiguredServer(t *testing.T) {
 	newSetupEnv(t)
 	quietWizardLanguage(t)
@@ -321,8 +372,6 @@ func TestWizardRetriesAFailingConfiguredServer(t *testing.T) {
 	testassert.Contains(t, ui.bodies[config.Text("setup.wizard_confirm_upgrade")], "192.0.2.11", "confirmation")
 }
 
-// After the confirmation the flow copies, runs the steps, which print the report while they
-// run, and hands off, in that order.
 func TestInstallFlowOrder(t *testing.T) {
 	newSetupEnv(t)
 	quietWizardLanguage(t)
@@ -334,8 +383,6 @@ func TestInstallFlowOrder(t *testing.T) {
 	testassert.True(t, slices.Equal(*order, []string{"copy", "steps", "report", "steps-end", "handoff"}), "order=%v", *order)
 }
 
-// The wizard upgrades when host.json records an install, a Kander service is defined, or a
-// local process runs an older version; otherwise it installs.
 func TestWizardInputUpgradeFollowsAnEarlierInstall(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -367,11 +414,6 @@ func hasWarning(lines []ReportLine) bool {
 	return slices.ContainsFunc(lines, func(l ReportLine) bool { return l.Level == LevelWarning })
 }
 
-// TestGlobalOperationsNeverWriteOutsideAllowedDirectories verifies the global write boundary:
-// after pre-creating ~/.claude/, ~/.codex/, and ~/.pi/agent/ in an isolated HOME, running
-// install.Perform, doctor repair, version refresh, legacy cleanup, and Options Finish/Save
-// creates or modifies paths only under ~/.agents/kander/, ~/.config/kander/,
-// ~/.local/share/kander/, or ~/.local/bin/.
 func TestGlobalOperationsNeverWriteOutsideAllowedDirectories(t *testing.T) {
 	isolateOverlay(t)
 	home := t.TempDir()
@@ -396,13 +438,10 @@ func TestGlobalOperationsNeverWriteOutsideAllowedDirectories(t *testing.T) {
 	for _, dir := range preCreated {
 		testassert.NoErr(t, os.MkdirAll(dir, 0o755))
 	}
-	// 1. install.Perform
 	testassert.NoErr(t, testassert.ErrOf(install.Perform(install.Request{})), "install.Perform")
 
-	// 2. doctor (with repair)
 	collectDoctorReport(TerminalTools{})
 
-	// 3. version refresh
 	stubRunningVersion(t, "2.99.0")
 	versionRefreshInjected.Store(true)
 	oldGlobal := runningFromGlobalEntry
@@ -413,19 +452,15 @@ func TestGlobalOperationsNeverWriteOutsideAllowedDirectories(t *testing.T) {
 	})
 	testassert.Eq(t, RefreshForVersion().Status, VersionRefreshDone)
 
-	// 4. shared legacy cleanup
 	paths, err := config.GlobalInstallPaths()
 	testassert.NoErr(t, err)
 	testassert.NoErr(t, install.CleanLegacy(paths).Err, "CleanLegacy")
 
-	// 5. Options session Finish + SaveAllDirty
 	session := mustSession(t, mustLoadScope(t, false))
 	session.SetTUIField("theme", "dark")
 	testassert.NoErr(t, testassert.ErrOf(session.Finish()), "session.Finish")
 	testassert.NoErr(t, testassert.ErrOf(session.SaveAllDirty()), "session.SaveAllDirty")
 
-	// Walk the entire temporary HOME and assert every path is either a pre-created agent dir
-	// (still completely empty) or inside the four allowed Kander directories (and their ancestors).
 	allowedRoots := []string{
 		filepath.Join(home, ".agents", "kander"),
 		filepath.Join(home, ".config", "kander"),
@@ -463,9 +498,6 @@ func TestGlobalOperationsNeverWriteOutsideAllowedDirectories(t *testing.T) {
 	}
 }
 
-// hideHostHomebrew keeps the Homebrew and WinGet kander of the host away from every test of this
-// package, in doctor and in the global entry; a test of the warning replaces runningOtherBinary for
-// itself.
 func hideHostHomebrew() {
 	install.HideBrewKanderForTests()
 	install.HideWingetKanderForTests()
