@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -294,12 +295,16 @@ func TestOptionsGetGlobalAndProjectCatalog(t *testing.T) {
 func TestOptionsPutGlobalProjectAndForwardCompat(t *testing.T) {
 	overlay := `{"future_overlay_key": "preserve-overlay"}`
 	env := setupOptionsEnv(t, baseGlobalConfigJSON(t), overlay, config.PolicySnapshot{})
+	wantLauncher := "auto"
+	if runtime.GOOS == "windows" {
+		wantLauncher = "console"
+	}
 
 	resp := env.put(`{
 		"scope": "global",
 		"changes": [
 			{"id": "language", "value": "cn"},
-			{"id": "launcher", "value": "auto"},
+			{"id": "launcher", "value": "` + wantLauncher + `"},
 			{"id": "extended_launch_timeouts", "value": true},
 			{"id": "executor_code_mode", "value": true},
 			{"id": "execution.agent.hard", "value": "codex"},
@@ -328,7 +333,7 @@ func TestOptionsPutGlobalProjectAndForwardCompat(t *testing.T) {
 	if err := json.Unmarshal(rawGlobal, &diskGlobal); err != nil {
 		t.Fatal(err)
 	}
-	if diskGlobal["language"] != "cn" || diskGlobal["launcher"] != "auto" || diskGlobal["extended_launch_timeouts"] != true {
+	if diskGlobal["language"] != "cn" || diskGlobal["launcher"] != wantLauncher || diskGlobal["extended_launch_timeouts"] != true {
 		t.Fatalf("disk global did not save updates: %v", diskGlobal)
 	}
 	future, ok := diskGlobal["future_feature"].(map[string]any)

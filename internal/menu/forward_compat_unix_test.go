@@ -16,13 +16,10 @@ import (
 	"github.com/dualface/kander/v2/internal/testkit"
 )
 
-// Content only a newer version writes, in the three kinds the loader reports: unknown keys
-// (including one in the v2-only server section), an agents entry this version cannot use, and
-// roles that name an agent it does not know.
 const (
-	ignoredFieldCount = 5 // future_top, tui.future, server.token, agents.badagent.path, agents.badagent.dialect
-	ignoredAgentCount = 1 // models.kanban.newagent
-	unknownRefCount   = 5 // kanban_agent, kanban_agents.frontier, kanban_agents.hard, chat_agent, reviewers.large.PMQA
+	ignoredFieldCount = 5
+	ignoredAgentCount = 1
+	unknownRefCount   = 5
 )
 
 var forwardCompatExpectedTerms = []string{
@@ -47,7 +44,6 @@ func forwardCompatDocument(t *testing.T, withRefs bool) map[string]any {
 	return doc
 }
 
-// cleanTwin is the same configuration without the content of a newer version.
 func cleanTwin(t *testing.T) map[string]any {
 	t.Helper()
 	doc := forwardCompatDocument(t, false)
@@ -86,8 +82,6 @@ func TestConfigJSONReportsIgnoredContentAsNotices(t *testing.T) {
 		counts[notice.Code]++
 		b.WriteString(notice.Code + " " + notice.Message + "\n")
 	}
-	// Every item is one notice: an unknown agent reference is agent_unusable,
-	// every other ignored item is config_ignored.
 	testassert.Eq(t, counts["config_ignored"], ignoredFieldCount+ignoredAgentCount, "notices=%+v", result.Notices)
 	testassert.Eq(t, counts["agent_unusable"], unknownRefCount, "notices=%+v", result.Notices)
 	for _, want := range forwardCompatExpectedTerms {
@@ -102,7 +96,6 @@ func withReviewers(t *testing.T, reviewers map[string]any) map[string]any {
 	return doc
 }
 
-// withClaudeMirror sets kanban_agent to claude and leaves the scales to derive from it.
 func withClaudeMirror(t *testing.T) map[string]any {
 	t.Helper()
 	doc := cleanTwin(t)
@@ -118,30 +111,20 @@ func withSmallAgent(t *testing.T, agent string) map[string]any {
 	return doc
 }
 
-// With ignored content the output of kander config is the output of the same configuration
-// without that content, apart from the notices: unknown keys, an unusable custom agent, an
-// unusable built-in agent (whose models stay in the output), and roles that name unknown agents
-// (which show the value they have without the key).
 func TestConfigOutputEqualsThatWithoutTheIgnoredContent(t *testing.T) {
 	for _, tc := range []struct {
-		name         string
-		dirty, clean func(t *testing.T) map[string]any
-		notices      int
-		// The project overlay of each side; nil means the file is absent. The twins of a case
-		// with an overlay both have one, so the printed overlay path is the same.
+		name                       string
+		dirty, clean               func(t *testing.T) map[string]any
+		notices                    int
 		dirtyOverlay, cleanOverlay map[string]any
 	}{
 		{name: "unknown keys", dirty: func(t *testing.T) map[string]any { return forwardCompatDocument(t, false) }, clean: cleanTwin, notices: ignoredFieldCount + ignoredAgentCount},
 		{name: "unknown agent references and the rest", dirty: func(t *testing.T) map[string]any { return forwardCompatDocument(t, true) }, clean: cleanTwin, notices: ignoredFieldCount + ignoredAgentCount + unknownRefCount},
-		// A scope reviewers object that holds only roles of a newer version stays a reviewers
-		// object: the twin has empty role objects.
 		{name: "reviewers with only roles of a newer version", notices: 1,
 			dirty: func(t *testing.T) map[string]any {
 				return withReviewers(t, map[string]any{"large": map[string]any{"FutureRole": "codex"}})
 			},
 			clean: func(t *testing.T) map[string]any { return withReviewers(t, map[string]any{"large": map[string]any{}}) }},
-		// A section that holds only unknown keys is the same as no section; the required tui
-		// section cannot stay as an empty object.
 		{name: "a tui section of only unknown keys", notices: 1,
 			dirty: func(t *testing.T) map[string]any {
 				doc := cleanTwin(t)
@@ -149,21 +132,16 @@ func TestConfigOutputEqualsThatWithoutTheIgnoredContent(t *testing.T) {
 				return doc
 			},
 			clean: func(t *testing.T) map[string]any { doc := cleanTwin(t); delete(doc, "tui"); return doc }},
-		// The overlay names an unknown agent for the legacy mirror kanban_agent while the scope
-		// sets none for the tiers: all tiers show what the scope gives, not a default.
 		{name: "an unknown kanban_agent in the project overlay", notices: 5,
 			dirty:        withClaudeMirror,
 			clean:        withClaudeMirror,
 			dirtyOverlay: map[string]any{"kanban_agent": "futureagent", "tui": map[string]any{"refresh": 45}},
 			cleanOverlay: map[string]any{"tui": map[string]any{"refresh": 45}}},
-		// A legacy flat reviewers object names the unknown agent under PM, which folds into PMQA.
 		{name: "an unknown agent under a legacy reviewer role", notices: 2,
 			dirty: func(t *testing.T) map[string]any {
 				return withReviewers(t, map[string]any{"PM": "futureagent", "QA": "codex"})
 			},
 			clean: func(t *testing.T) map[string]any { return withReviewers(t, map[string]any{"QA": "codex"}) }},
-		// Two removals in one scope file need opposite treatment of the emptied parent: the
-		// optional tui section disappears, the required reviewers object stays.
 		{name: "a legacy reviewer and a tui section of only unknown keys", notices: 3,
 			dirty: func(t *testing.T) map[string]any {
 				doc := withReviewers(t, map[string]any{"PM": "futureagent"})
@@ -175,8 +153,6 @@ func TestConfigOutputEqualsThatWithoutTheIgnoredContent(t *testing.T) {
 				delete(doc, "tui")
 				return doc
 			}},
-		// Both layers name an unknown agent for small; the overlay's wins, and removing it must
-		// not show the scope's.
 		{name: "unknown agents in both layers", notices: 2,
 			dirty: func(t *testing.T) map[string]any { return withSmallAgent(t, "oldfuture") },
 			clean: func(t *testing.T) map[string]any {
@@ -186,16 +162,11 @@ func TestConfigOutputEqualsThatWithoutTheIgnoredContent(t *testing.T) {
 			},
 			dirtyOverlay: map[string]any{"kanban_agents": map[string]any{"small": "futureagent"}, "tui": map[string]any{"refresh": 45}},
 			cleanOverlay: map[string]any{"tui": map[string]any{"refresh": 45}}},
-		// The project overlay moves small to an agent this version does not know: the output shows
-		// what the scope gives small, as the twin without that overlay value does.
 		{name: "an unknown agent in the project overlay", notices: 2,
 			dirty:        func(t *testing.T) map[string]any { return withSmallAgent(t, "claude") },
 			clean:        func(t *testing.T) map[string]any { return withSmallAgent(t, "claude") },
 			dirtyOverlay: map[string]any{"kanban_agents": map[string]any{"small": "futureagent"}, "tui": map[string]any{"refresh": 45}},
 			cleanOverlay: map[string]any{"tui": map[string]any{"refresh": 45}}},
-		// The scope's tui holds only an unknown key and an unknown agent stands in for small; the
-		// overlay's empty tui is no part of the reference once the scope has none either, so both
-		// reference layers omit tui and the output shows the default tui. The agent is not shown.
 		{name: "an unknown tui key and an unknown small agent under an empty overlay tui", notices: 3,
 			dirty: func(t *testing.T) map[string]any {
 				doc := withSmallAgent(t, "futureagent")
@@ -210,7 +181,6 @@ func TestConfigOutputEqualsThatWithoutTheIgnoredContent(t *testing.T) {
 			},
 			dirtyOverlay: map[string]any{"tui": map[string]any{}, "language": "en"},
 			cleanOverlay: map[string]any{"language": "en"}},
-		// A built-in agent entry of only unknown keys is no entry of its layer.
 		{name: "a built-in agents entry of only unknown keys", notices: 1,
 			dirty: func(t *testing.T) map[string]any {
 				doc := cleanTwin(t)
@@ -238,7 +208,6 @@ func TestConfigOutputEqualsThatWithoutTheIgnoredContent(t *testing.T) {
 			for name, run := range map[string]configRun{"dirty --json": dirtyJSON, "clean --json": cleanJSON, "clean": cleanText, "dirty": dirtyText} {
 				testassert.Eq(t, run.code, 0, "%s: stderr=%q", name, run.stderr)
 			}
-			// With --json the notices are a field of the result and stderr stays empty.
 			testassert.Eq(t, dirtyJSON.stderr, "")
 			testassert.Eq(t, cleanJSON.stderr, "")
 			var dirtyObject, cleanObject map[string]any
@@ -249,7 +218,6 @@ func TestConfigOutputEqualsThatWithoutTheIgnoredContent(t *testing.T) {
 			testassert.Len(t, notices, tc.notices, "stdout=%s", dirtyJSON.stdout)
 			delete(dirtyObject, "notices")
 			testassert.True(t, jsonEqual(t, dirtyObject, cleanObject), "stdout differs apart from notices:\n%s\n%s", dirtyJSON.stdout, cleanJSON.stdout)
-			// Without --json the same lines go to stderr and stdout is unchanged.
 			testassert.Eq(t, dirtyText.stdout, cleanText.stdout)
 			testassert.Eq(t, cleanText.stderr, "")
 			testassert.Len(t, strings.Split(strings.TrimSpace(dirtyText.stderr), "\n"), tc.notices, "stderr:\n%s", dirtyText.stderr)
@@ -298,8 +266,6 @@ func doctorText(run doctorJSONRun) string {
 
 func TestDoctorListsIgnoredContentAndStaysHealthy(t *testing.T) {
 	h := newHarness(t)
-	// A fixed probe environment: the three agents of the fake directory are installed and are the
-	// only ones PATH reaches, so the verdict does not depend on the machine.
 	h.installFake(false)
 	t.Setenv("PATH", h.fakeBin)
 	doc := forwardCompatDocument(t, true)
@@ -310,9 +276,6 @@ func TestDoctorListsIgnoredContentAndStaysHealthy(t *testing.T) {
 	for _, want := range forwardCompatExpectedTerms {
 		testassert.Contains(t, joined, want)
 	}
-	// Ignored content never makes the installation unhealthy. In the fixed probe environment the
-	// control (the same configuration without the ignored keys and the unusable entry, which
-	// keeps the unknown references) and the configuration under test must both be healthy.
 	twin := cleanTwin(t)
 	twin["launcher"] = "foreground"
 	twin["kanban_agent"], twin["chat_agent"] = "newagent", "newagent"
@@ -321,7 +284,6 @@ func TestDoctorListsIgnoredContentAndStaysHealthy(t *testing.T) {
 	twinRun := runDoctorWith(t, h, twin)
 	testassert.True(t, twinRun.healthy, "probe environment unhealthy without ignored content: code=%d\n%s", twinRun.code, doctorText(twinRun))
 	testassert.True(t, dirty.healthy && dirty.code == 0, "ignored content made installation unhealthy: code=%d\n%s", dirty.code, joined)
-	// Unknown keys are info lines, an unusable agent and unknown references are warnings.
 	levels := map[string]string{}
 	for _, line := range dirty.lines {
 		for _, key := range []string{"future_top", "agents.badagent", "reviewers.large.PMQA"} {
@@ -353,8 +315,9 @@ func TestDoctorTextListsIgnoredContent(t *testing.T) {
 func TestDoctorAggregatesLegacyAgentMigrationHintAsInfo(t *testing.T) {
 	preserveBoundLanguage(t)
 	h := newHarness(t)
+	h.installFake(false)
+	t.Setenv("PATH", h.fakeBin)
 
-	// Legacy inline agent keys trigger an aggregated LevelInfo migration hint without making doctor unhealthy.
 	doc := cleanTwin(t)
 	doc["launcher"] = "foreground"
 	config.OverlaySet(doc, map[string]any{"dialect": "agy", "path": "/custom/agy-1"}, "agents", "agy-1")
@@ -368,15 +331,12 @@ func TestDoctorAggregatesLegacyAgentMigrationHintAsInfo(t *testing.T) {
 	testassert.Eq(t, run.lines[idx].Level, LevelInfo)
 	testassert.NotContains(t, run.lines[idx].Message, "claude")
 
-	// Future unknown keys alone must not trigger the legacy migration hint.
 	futureOnly := cleanTwin(t)
 	futureOnly["launcher"] = "foreground"
 	config.OverlaySet(futureOnly, map[string]any{"future_flag": true}, "agents", "claude")
 	testassert.NotContains(t, doctorText(runDoctorWith(t, h, futureOnly)), "kander agent migrate --dry-run")
 }
 
-// Before the welcome completes, opening Options picks installed agents for the roles that name
-// one that is missing, but a role that names an agent only a newer version knows stays as it is.
 func TestOptionsBeforeWelcomeKeepsUnknownAgentReferences(t *testing.T) {
 	isolateOverlay(t)
 	h := newHarness(t)
@@ -405,9 +365,6 @@ func TestOptionsBeforeWelcomeKeepsUnknownAgentReferences(t *testing.T) {
 	testassert.Eq(t, cfg.Reviewers["small"]["Security"], "newagent")
 }
 
-// A task scale that has to fall back before the welcome completes takes an agent that is
-// installed, never the unknown agent kept for kanban_agent: the legacy mirror is not a usable
-// choice, and the saved file must start small tasks.
 func TestOptionsBeforeWelcomeFallsBackToAnInstalledAgentAndKeepsTheUnknownMirror(t *testing.T) {
 	isolateOverlay(t)
 	h := newHarness(t)
@@ -416,7 +373,6 @@ func TestOptionsBeforeWelcomeFallsBackToAnInstalledAgentAndKeepsTheUnknownMirror
 		testkit.WriteExecutable(t, h.fakeBin, name, "#!/bin/sh\necho fixture\n")
 	}
 	t.Setenv(config.EnvConfig, h.configPath)
-	// large is installed; small names a built-in agent this machine lacks.
 	h.writeDefault(map[string]any{
 		"welcome_complete": false, "kanban_agent": "futureagent", "launcher": "foreground", "language": "en",
 		"kanban_agents": map[string]any{"large": "codex", "small": "claude"},
@@ -434,9 +390,6 @@ func TestOptionsBeforeWelcomeFallsBackToAnInstalledAgentAndKeepsTheUnknownMirror
 	}
 }
 
-// The product opens its session through NewSession and Session.prepare, which
-// probe the agent executables. The probe runs against a PATH that holds only the
-// harness's fake agents, so no real agent CLI is started.
 func init() {
 	extraOpeners = append(extraOpeners, sessionOpener{
 		name: "NewSession",
@@ -453,8 +406,6 @@ func init() {
 	})
 }
 
-// kander config --json shows agents.claude.executor_code_mode whether the file
-// sets it or not.
 func TestConfigJSONShowsExecutorCodeMode(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

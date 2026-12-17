@@ -258,7 +258,7 @@ func importSettled(p *project) <-chan struct{} {
 func TestImportCommandTellsAnInterruptedOnlineImportToCheckTheResult(t *testing.T) {
 	source := v1Board(t)
 	dir := FastTempDir(t)
-	s, _, _ := onlineServer(t, dir)
+	s, _, requestContext := onlineServer(t, dir)
 	reached, release := pauseImport(t, s, "prepared")
 	defer release()
 	signals := make(chan os.Signal, 1)
@@ -271,6 +271,7 @@ func TestImportCommandTellsAnInterruptedOnlineImportToCheckTheResult(t *testing.
 	code := runImportCommandForTest(importOptions{data: dir, name: "demo", from: source}, stdout, stderr, false, signals)
 	testassert.False(t, code != 130 || stdout.String() != "" || !strings.Contains(stderr.String(), config.Text("server.import_cancelled_late")), "exit %d stdout %q\n%s", code, stdout.String(), stderr.String())
 
+	waitFor(t, requestContext().Done(), "the server to observe request cancellation")
 	release()
 	p, _ := s.project(mustProject(t, s, "demo"))
 	waitFor(t, importSettled(p), "the server to settle the canceled import")
