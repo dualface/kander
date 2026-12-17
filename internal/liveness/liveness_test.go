@@ -61,6 +61,7 @@ func tempBoard(t *testing.T) string {
 	t.Helper()
 	resetLang(t)
 	root := t.TempDir()
+	boardtest.BindCleanup(t, root)
 	for _, state := range board.States {
 		testassert.NoErr(t, os.Mkdir(filepath.Join(root, state), 0o755))
 	}

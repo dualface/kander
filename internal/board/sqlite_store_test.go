@@ -488,3 +488,45 @@ func TestSQLiteOperationalTablesAndRosterQuota(t *testing.T) {
 	}), "ListGroupIDs")
 	testassert.Eq(t, count, 2, "want 2 groups, got %d", count)
 }
+
+func TestSQLiteOpenStoreWhileAnotherStoreHoldsLiveHandle(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, ProjectStoreFilename)
+
+	first, err := OpenStore(dbPath)
+	testassert.NoErr(t, err, "OpenStore first")
+	defer first.Close()
+
+	taskID := "20261218-live-open-task"
+	testassert.NoErr(t, first.Write(ctx, func(tx *Tx) error {
+		return tx.PutTaskRaw(taskID, "todo", 1, "op-live-1", false, testCardSpec("Live Handle Task", ""), "null")
+	}), "Write via first")
+
+	second, err := OpenStore(dbPath)
+	testassert.NoErr(t, err, "OpenStore second while first is active")
+	defer second.Close()
+
+	var gotTitle string
+	testassert.NoErr(t, second.Read(ctx, func(r *ReadTx) error {
+		snap, err := r.Snapshot(taskID)
+		if err != nil {
+			return err
+		}
+		gotTitle = TitleFrom(snap.Text)
+		return nil
+	}), "Read via second")
+	testassert.Eq(t, gotTitle, "Live Handle Task")
+
+	var snapTitle string
+	testassert.NoErr(t, WithReadOnlySnapshotContext(ctx, dbPath, func(r *ReadTx) error {
+		snap, err := r.Snapshot(taskID)
+		if err != nil {
+			return err
+		}
+		snapTitle = TitleFrom(snap.Text)
+		return nil
+	}), "WithReadOnlySnapshotContext while two stores are active")
+	testassert.Eq(t, snapTitle, "Live Handle Task")
+}

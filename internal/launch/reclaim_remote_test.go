@@ -265,6 +265,7 @@ func TestRefinementLaunchUsesCardLanguageAndLimitedAuthority(t *testing.T) {
 	testassert.NoErr(t, err)
 	store, err := boardtest.StoreForRoot(root)
 	testassert.NoErr(t, err)
+	defer store.Close()
 	imported, err := issue.PublishImportStore(t.Context(), store, snapRecord, issue.ImportOptions{Language: "ja", Comments: true})
 	testassert.NoErr(t, err)
 	snapshot, err := boardtest.ReadSnapshot(root, imported.TaskID)
