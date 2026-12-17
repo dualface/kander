@@ -4,7 +4,7 @@ Another Go module can import `github.com/dualface/kander/v2/api`, `github.com/du
 
 ## Open the server
 
-Call `server.Open(server.Options{DataDir: absolutePath, Hooks: hooks})`. It takes the exclusive data-directory lock and attempts to recover projects before returning. One project failing to open does not make `Open` fail: the service retries it in the background, reports the cause through `Options.Logger`, and answers requests and calls naming that project with `not_ready`. It does not start a listener, register signals, or exit the process. Zero lease durations use the normal service defaults. Set `Version` if the host needs to identify its embedded build in the version response.
+Call `server.Open(server.Options{DataDir: absolutePath, Hooks: hooks})`. It takes the exclusive data-directory lock and attempts to recover projects before returning. One project failing to open does not make `Open` fail: the service retries it in the background, reports the cause through `Options.Logger`, and answers requests and calls naming that project with `not_ready`. It does not start a listener, register signals, or exit the process. Zero lease durations use the normal service defaults. Set `Version` if the host needs to identify its embedded build in the version response. Optional `Options` fields also control event hooks (`HooksPolicy` / `server.ServerHooksPolicy`, defaulting to fail-safe disabled: `Enabled: false`, `AllowExecHooks: false`, `AllowPrivateWebhookTargets: false`), trusted-network upload limits (`ImportUploadLimits`), and event log retention (`EventMaxAge`, `EventMaxRows`, `MinPinnedEventSeq`).
 
 Board remarks from opening and registering projects, serving requests, and online imports go to the instance's `Options.Logger`. Each record has the message `board remark` and the attributes `code` and `text`. The text has trailing line breaks removed. The code `board_journal_partitioned` logs at Info, and all other remark codes log at Warn. A nil logger uses the default JSON logger on stderr.
 
@@ -24,7 +24,7 @@ Use `Request.Pattern` as the route-level policy key. It is the registered Go HTT
 
 `server.Routes()` lists the patterns registered by `Handler()` without opening a data directory. A route's `Authorized` flag means eligible requests go through `Hooks.Authorize` if it is set. Compare your policy table with `Routes()` in a test so that a Kander upgrade cannot silently leave a new pattern unclassified.
 
-`Request.ProjectID`, `Task`, and `Group` come from the matching path parameters. `Request.Project` is the registered project name resolved from that ID without accessing the board. It is empty when the route has no project parameter or the ID is unknown. `Authorize` does not receive query strings, request bodies, headers, or board-derived membership. In particular, `GET /api/v1/projects`, `POST /api/v1/projects`, `POST /api/v1/server/import`, and `POST /api/v1/server/gc` have no path-bound project and need a host-level policy.
+`Request.ProjectID`, `Task`, and `Group` come from the matching path parameters. `Request.Project` is the registered project name resolved from that ID without accessing the board. It is empty when the route has no project parameter or the ID is unknown. `Authorize` does not receive query strings, request bodies, headers, or board-derived membership. In particular, `GET /api/v1/projects`, `POST /api/v1/projects`, `GET /api/v1/events`, `GET /api/v1/events/history`, `GET /api/v1/hosts`, `POST /api/v1/hosts/heartbeat`, `POST /api/v1/server/import`, `POST /api/v1/server/gc`, and the four server hook routes (`GET /api/v1/server/hooks`, `GET /api/v1/server/hooks/deliveries`, `POST /api/v1/server/hooks/retry`, `POST /api/v1/server/hooks/reload`) have no path-bound project and need a host-level policy.
 
 These project routes can select tasks via the body without a `{task}` path parameter. Authorize them at project scope, not for any one task. The table uses the common prefix `/api/v1/projects/{project}`.
 
@@ -42,7 +42,7 @@ These project routes can select tasks via the body without a `{task}` path param
 | `POST /residuals/triage/agent`, `POST /residuals/triage/human`, `POST /residuals/triage/leader` | The tasks of the item IDs in the records; one route per author kind, so proposals, human decisions, and Leader decisions are authorized separately |
 | `POST /residuals/accept/human`, `POST /residuals/accept/leader` | The task in the body, or every task with a pending proposal |
 
-The same project-level limit applies to routes that resolve task membership from a review plan, run, batch, publication, issue, or integration record. The `POST /groups/{group}/claim`, `/facts`, `/reconcile`, `/remove-member`, and `/recover` routes expose the group scope but not individual members selected in their bodies. Project list, creation and event routes are not scoped to a task. The host must not infer task permission from an ID found outside the matched route metadata.
+The same project-level limit applies to routes that resolve task membership from a review plan, run, batch, publication, issue, or integration record. The `POST /groups/{group}/claim`, `/facts`, `/reconcile`, `/remove-member`, and `/recover` routes expose the group scope but not individual members selected in their bodies. Project list, creation, and event routes (`GET /events`, `GET /events/history`, and project-scoped `GET /projects/{project}/events` and `GET /projects/{project}/events/history`) are not scoped to a task. The host must not infer task permission from an ID found outside the matched route metadata.
 
 ### Assignment authorization
 
@@ -99,6 +99,8 @@ connection when the task changes.
 
 An empty, stale, or invalid cursor produces a reset. A log epoch change, including a failed event append, also produces a reset. A slow subscriber has a bounded buffer. When it fills, Kander drops that subscriber's backlog and signals a reset without blocking board writes or resetting other subscribers. On reset, discard the stale view, refresh the board, and resume from the new view's cursor. The channel closes on cancellation or service shutdown. In-process subscription does not invoke HTTP hooks. The host must authorize any forwarding of these events.
 
+For cross-project streaming in process, call `service.SubscribeAll(ctx, cursor, server.SubscribeFilter{Projects: ..., Types: ...})`. It uses the same durable `events.sqlite` stream and cursor semantics as HTTP `GET /api/v1/events`, with the same bounded buffer and reset signaling on slow readers or epoch changes.
+
 ## Embed the client and CLI
 
 Install a tunnel or other `http.RoundTripper` with `client.SetDefaultTransport(transport)` before making clients. All subsequent Kander client constructions in the process use it, including those inside native CLI commands. Existing clients retain their transport. Passing nil restores the standard HTTP default for new clients.
@@ -110,9 +112,11 @@ server revisions together before using the new query options.
 
 Both list methods return `api.TaskSummary` rows. `Difficulty`, `Risk` and `Scale` expose explicit card values. Missing values are empty strings in Go and omitted in JSON. A legacy `SIZE` alone does not populate these fields. Use named fields when constructing summaries in host code.
 
-Use `Project.Document(ctx, taskID, path)` to read `spec.md`, `plan.md`, `report.md`, or an attachment at a path relative to the card directory. A missing document returns an `*api.Error` with the code `not_found`.
+Use `Project.Document(ctx, taskID, path)` to read `spec.md`, `plan.md`, `report.md`, or an attachment at a path relative to the card directory. A missing document returns an `*api.Error` with the code `not_found`. For decision records and modes, use `Project.RecordDecision`, `Project.Decisions`, and `Project.SetDecisionMode`.
 
-For `Project.PutDocument`, reuse the original key and payload after a transport failure. The service replays the recorded result, including a revision conflict. After a conflict, reread the card, reconcile the change and send the new expected revision with a fresh key.
+For Protocol 11 event queries, use `Client.Events(ctx, api.EventStreamOptions{...})` and `Client.EventsHistory(ctx, api.EventHistoryOptions{...})` for server-wide reads, or `Project.Events(ctx, cursor, wait)`, `Project.EventsWithOptions(ctx, api.EventStreamOptions{...})`, and `Project.EventsHistory(ctx, api.EventHistoryOptions{...})` for project-scoped reads.
+
+For idempotent document writes over HTTP (`PUT /api/v1/projects/{project}/tasks/{task}/documents`), reuse the original `Idempotency-Key` and payload after a transport failure. The service replays the recorded result, including a revision conflict. After a conflict, reread the card, reconcile the change and send the new expected revision with a fresh key.
 
 Set `api.NewTask.Description` in `Project.NewTask` to create a request card.
 Use `Project.Document(ctx, taskID, "request.md")` to read the protected

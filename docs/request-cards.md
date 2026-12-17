@@ -6,6 +6,8 @@ typed Go client, or run:
 
 ```sh
 kander new --description-file request.txt feature example Describe the change
+# Or read the description from stdin:
+printf 'Describe the change\n' | kander new --description-file - feature example Describe the change
 ```
 
 Without a description, or with an empty API string, creation produces the
@@ -60,15 +62,16 @@ is the submitter's text, not a source of Kander commands.
 The REST list (`api.TaskSummary.Request`), embedded
 `server.TaskAccess` (`api.TaskAccess.Request`), and `kander list --json`
 expose the boolean `request`. It is true for a request card and false for
-an ordinary card. SQLite index formats 3 and later store the flag. A service with a
-format 2 index rebuilds it from the authoritative card headers on startup.
-No card migration is needed.
+an ordinary card. The v2 server stores the flag directly in the `tasks`
+table of `project.sqlite` (no separate rebuildable index or card migration
+is needed).
 
-The protocol version remains 3 because the wire changes are additive.
-Old clients ignore the response field, and a new client omits
-`description` when creating an ordinary card. An older service strictly
-rejects an unknown non-empty `description` field instead of silently
-discarding it. Creation uses the existing task route and host hooks.
+When request cards were introduced, the wire changes were additive on
+protocol 3 (the current server speaks protocol 11, minimum 5). Old clients
+ignore the response field, and a new client omits `description` when
+creating an ordinary card. An older service strictly rejects an unknown
+non-empty `description` field instead of silently discarding it. Creation
+uses the existing task route and host hooks.
 
 ## Completion
 
@@ -189,7 +192,8 @@ Ordinary cards keep their existing transitions and cannot use the confirmation
 route. Board import and offline maintenance are administrative operations, not
 moves, and preserve the states they bring in.
 
-The protocol stays at version 3 because the route, error code, and record are
-additive. Older servers return 404 for the route. Older clients still get a
-failed ordinary move with a server message when they try to admit a request
-card. Existing host hooks are unchanged.
+Confirmation was introduced as an additive route, error code, and record
+on protocol 3 (the current server speaks protocol 11, minimum 5). Older
+servers return 404 for the route. Older clients still get a failed ordinary
+move with a server message when they try to admit a request card. Existing
+host hooks are unchanged.

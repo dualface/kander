@@ -19,8 +19,9 @@ Kander 严格且仅通过 `internal/terminal` 包访问终端会话（如 `herdr
                          |
        +-----------------+-----------------+
        |                                   |
-[ 声明式后端 Declarative ]          [ 直接后端 Direct ]
- (herdr, luvus, tmux, tmux-session) (foreground, console)
+[ 声明式后端 Declarative ]              [ 直接后端 Direct ]
+ (herdr-core, herdr, luvus, tmux,       (foreground, console)
+  tmux-session, dsh)
 ```
 
 1. **禁止直接拼装终端命令**：调用者（`launch`、`liveness`、`notify`、`takeover`、`focus`、`tui` 等）**绝不**构建命令参数列表，**绝不**直接调用终端二进制可执行文件。统一通过 `terminal.Lookup`、`terminal.ParseWindow`、`terminal.ResolveAuto` 获取后端实例并调用其接口方法。
@@ -33,9 +34,10 @@ Kander 严格且仅通过 `internal/terminal` 包访问终端会话（如 `herdr
 
 | 包路径 | 核心职责 |
 |---|---|
-| `internal/terminal` | 定义 `Backend` 接口、`Address`、`Target`、`PaneFacts`、`Topology` 及 `DeclarativeBackend` 引擎。 |
-| `internal/terminal/builtin` | 注册内置声明式定义（`definitions/herdr.json`、`luvus.json`、`tmux.json`）与核心 Go 钩子。 |
+| `internal/terminal` | 定义 `Backend` 接口、`Address`、`Target`、`PaneFacts`、`Topology`、可选扩展（`ProcessInspector`、`AgentLister`、`ContainerPlacer`、`PaneDirectoryReader`、`BackgroundLaunchers`）及 `DeclarativeBackend` 引擎。 |
+| `internal/terminal/builtin` | 注册内置声明式定义（`definitions/herdr-core.json`、`herdr.json`、`luvus.json`、`tmux.json`、`dsh.json`）与核心 Go 钩子。 |
 | `internal/terminal/herdr` | 承载 herdr 套接字会话握手与面板聚焦专用钩子。两者按 `HERDR_SOCKET_PATH` 拨同一个控制通道：POSIX 为 unix socket，Windows 为命名管道 `\\.\pipe\` 加该路径。 |
+| `internal/terminal/herdrcore` | 承载 `herdr-core` 的 `place_container` 钩子：在调用方所在 Herdr App space 末尾为新终端创建命名标签页。 |
 | `internal/terminal/direct` | 承载无容器后端（`foreground`、`console`）。所有容器分配方法均返回 `terminal.ErrUnsupported`。 |
 | `internal/terminal/terminaltest`| 将测试二进制作为 Fake 终端的测试夹具。 |
 
@@ -51,7 +53,9 @@ $$\text{WINDOW} = \langle\text{launcher}\rangle{:}\langle\text{opaque}\rangle$$
 
 | 启动器 | 不透明格式 | 解析后的 `Address` 结构体 |
 |---|---|---|
+| `herdr-core` | `<terminal-id>` | `Container` = `Pane` = herdr-core 终端 ID（如 `t7`） |
 | `herdr` | `<tab-id>:<pane-id>` | `Container` = 标签页 (`w0:...`), `Pane` = 面板 |
+| `dsh` | `<pane-id>` | `Container` = `Pane` = dsh 面板 ID（由 `kander-dsh` 插件驱动，不参与 `auto`） |
 | `luvus` | `<pane-id>:<pane-id>` | `Container` = `Pane` = luvus pane id (`7`) |
 | `tmux` | `<session-id>:<window-id>:<pane-id>` | `Session` = `$0`, `Container` = `@1`, `Pane` = `%1` |
 | `tmux-session` | `<session-name>:<window-id>:<pane-id>` | `Session` = 会话名, `Container` = `@1`, `Pane` = `%1` |
@@ -139,4 +143,11 @@ $$\text{WINDOW} = \langle\text{launcher}\rangle{:}\langle\text{opaque}\rangle$$
 - **目录校验**:旧版 CLI 会静默忽略 `--cwd`,旧版 server 会忽略新 CLI 传来的目录;两种情况下 split 都成功,但新 pane 开在锚 pane 的目录。因此 `create_container` 用 `agent get` 读回新 pane(在目录上报前短暂轮询),只有上报目录等于请求目录或其解析符号链接后的形式时才接受。否则关闭新 pane 并以升级提示失败,`start` 把卡片回滚到 `todo/`,不启动 agent。
 - **session 身份**:luvus 通过自己的集成 hook 上报 agent 的 session。每个 agent 执行一次 `luvus integration install <agent>`,`pane_facts` 和反查才能拿到 session id。Kander 不绑定自己的 session hook。
 - **已知限制**:新 pane 移到新 tab 时调用方 pane 会短暂失去焦点。没有 luvus 集成 hook 的 agent(如 cursor、pi)不上报 session:liveness 仍能确认记录的 pane 中的 agent 与状态,但 `notify` 无法直接投递,pane 地址变化后的反查保持未完成(`unknown`),不会判为 `stopped`。普通 shell pane 的 agent 字段是 shell 名。tmux 与 luvus 嵌套时,`auto` 按上述优先级选择。
-- 全局或项目 share 目录中名为 `luvus.json` 的用户定义会整体替换这个内嵌定义;要使用内置定义,请删除旧的手写副本。
+- 全局 share 目录（`~/.local/share/kander/terminals/luvus.json`）中名为 `luvus.json` 的用户定义会整体替换这个内嵌定义；要使用内置定义，请删除旧的手写副本。
+
+---
+
+## 9. 内置 `herdr-core` 与 `dsh` 启动器
+
+- **`herdr-core`**（[`herdr-core.json`](../internal/terminal/builtin/definitions/herdr-core.json)）：驱动 Herdr App 背后的 `hc` 终端内核，支持 POSIX 与原生 Windows x64。`HC_TERMINAL_ID` 非空时 `auto` 优先级为 250（高于 `herdr` 200、`luvus` 150、`tmux` 100）。通过 OSC 7501（Program Status Protocol）识别支持上报的 Agent 状态；对不上报 OSC 7501 的 Agent 同样可直接运行，凭 `kander.session` 标签识别并显示为 `unreported`。新终端通过 `internal/terminal/herdrcore` 钩子在调用方所在 Herdr App space 末尾打开带标题的独立标签页；批量观察通过 `hc connect --json` 读取完整列表，并通过可选 `ProcessInspector` 暴露 `get.foreground`。完整细节见英文权威文档 [Terminal backends](terminal-backend.md#9-the-built-in-herdr-core-launcher)。
+- **`dsh`**（[`dsh.json`](../internal/terminal/builtin/definitions/dsh.json)）：通过 `kander-dsh` 插件套接字驱动，显式 `--launcher dsh` 使用，不参与 `auto` 自动选择；详见 [dsh launcher](dsh-launcher.md)。

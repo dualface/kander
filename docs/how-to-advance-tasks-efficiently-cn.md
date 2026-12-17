@@ -38,7 +38,7 @@
 ## 任务卡如何执行?
 
 - Agent 会根据规则, 使用 `kander start` 命令开启一个 Agent 来执行任务卡中描述的任务.
-- 用户可以使用 `kander` 命令启动 TUI 界面, 查看所有任务的状态.
+- 用户可以使用 `kander` 命令启动 TUI 界面（或运行 `kander web` 打开本地 Web 界面）, 查看所有任务的状态.
 
 ## TUI
 
@@ -56,7 +56,7 @@ kander list --json | jq '.tasks | group_by(.state) | map({key: .[0].state, value
 
 ## 调整执行任务的 Agent
 
-- 为不同规模的任务指派不同的 Agent 和模型.
+- 按四个 `DIFFICULTY` 档位（`routine` / `standard` / `hard` / `frontier`）为任务指派不同的 Agent 和模型.
 - 平衡质量和成本.
 
 ![执行 Agent 与模型设置: 大任务和小任务分别指定 Agent、模型和推理档位](images/how-to-advance-tasks/execution-agents.png)

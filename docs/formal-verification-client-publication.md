@@ -1,6 +1,6 @@
 # Client review publication
 
-[ReviewAuthority](../internal/remote/publication.go) obtains a proof for one review operation. The [Lean model](../formal/KanderFormal/Machines/ClientPublicationRoute.lean) separates the ordered attempt from the observations made during that attempt. [The Go adapter](../internal/remote/publication_kernel.go) rejects a refused step without changing the current route.
+[ReviewAuthority](../internal/remote/publication.go) obtains a proof for one review operation. The [Lean model](../formal/KanderFormal/Machines/ClientPublicationRoute.lean) separates the ordered attempt from the observations made during that attempt. [The Go adapter](../internal/remote/publication.go) rejects a refused step without changing the current route.
 
 ## Authority and confirmation
 
@@ -14,8 +14,8 @@ A joint attempt freezes the material and records its ID before preparing the pub
 
 | Last successful effect | Behavior on retry |
 | --- | --- |
-| [Frozen material](../internal/remote/publication_material.go) | The lock on `review-material/<sha256>.json` protects the first bytes. Equivalent verification material reuses them. A mismatch fails without replacement. The key includes the operation and the ordered, versioned members. |
-| [Recorded ID](../internal/remote/publication_replay.go) | The lock on `review-operations/<sha256>.json` serializes reads and appends. A duplicate succeeds at 256 entries. An extra ID, an invalid record or a count above 256 cannot trigger a write. |
+| [Frozen material](../internal/remote/publication.go) | The lock on `review-material/<sha256>.json` protects the first bytes. Equivalent verification material reuses them. A mismatch fails without replacement. The key includes the operation and the ordered, versioned members. |
+| [Recorded ID](../internal/remote/publication.go) | The lock on `review-operations/<sha256>.json` serializes reads and appends. A duplicate succeeds at 256 entries. An extra ID, an invalid record or a count above 256 cannot trigger a write. |
 | Prepared publication or sent request | The immutable ID identifies the same preparation. Rechecking approvals and outstanding requests resumes the confirmation pass. |
 | Published result | The newest matching published result is returned. A missing server record is skipped. An operation or material conflict stops replay. A prepare miss with a recorded binary version can consult the older version-keyed history. The legacy lock is released before migrating a hit to the current key. |
 
@@ -30,6 +30,6 @@ The verification key retains the binary version. Only prepare replay drops it. R
 | `clientpublicationroute` | 130 state-event rows for 13 representative events through depth five |
 | `clientpublicationchecks` | 176 rows for all Boolean inputs and ledger counts 0, 1, 255, 256 and 257 |
 
-[Negative controls](../internal/remote/publication_kernel_test.go) exercise two writers competing for the last slot, invalid history, conflicting material, terminal route refusals and a stale approval followed by a valid one. [Upgrade tests](../internal/remote/prepare_replay_test.go) and [request tests](../internal/remote/publication_request_test.go) cover migration and localized retries.
+[Negative controls and upgrade/request tests](../internal/remote/publication_material_test.go) and [single-member review tests](../internal/remote/single_member_review_test.go) exercise two writers competing for the last slot, invalid history, conflicting material, terminal route refusals, stale approvals followed by valid ones, migration, and localized retries.
 
 The model assumes correct credential lookup, membership enumeration, payload normalization, hashing, file locking and atomic replacement. The service supplies immutable publications and enforces claim and coordinator authority. Recovery requires successful subsequent reads and writes. Deduplication depends on the requests visible to the client and server idempotency for concurrent identical keys.

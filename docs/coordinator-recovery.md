@@ -26,7 +26,13 @@ kander coordinator claim /absolute/claim.json
 kander coordinator reconcile /absolute/observations.json
 kander coordinator recover /absolute/request.json
 kander coordinator remove-member /absolute/request.json
+kander coordinator release --end-execution /absolute/release.json
+kander coordinator integrate /absolute/integration.json
+kander coordinator integration-show <target-ref>
+kander coordinator <claim|reconcile|recover|remove-member|release|integrate> --schema
 ```
+
+Every coordinator command that takes a JSON file (`claim`, `reconcile`, `recover`, `remove-member`, `release`, `integrate`) also accepts `-` to read bounded JSON from `stdin` and exposes board-free `--schema` discovery (structured JSON with `--json`).
 
 First-claim example:
 
@@ -101,7 +107,7 @@ Wrap-up on behalf can only consume the dispatch's dedicated wrap-up-only authori
 
 ## Failure and Platform Boundaries
 
-The CLI uses a 30-second context, bounding the lock contention of both locked steps, both member loops, and the unlocked Git verification. Underlying OS opens/reads and the publish after the redo is committed still follow the existing transaction boundaries; the entire command cannot claim a hard wall-clock upper bound. Cancellation leaves no background workers waiting on locks; once publishing has begun, recoverable artifacts are kept, with no mid-way rollback guessing.
+The CLI uses a 30-second context, bounding the lock contention of both locked steps, both member loops, and the unlocked Git verification. Underlying OS opens/reads and the `project.sqlite` WAL commit still follow the existing transaction boundaries; the entire command cannot claim a hard wall-clock upper bound. Cancellation leaves no background workers waiting on locks; once publishing has begun, recoverable artifacts are kept, with no mid-way rollback guessing.
 
 When the "Exit" judgment of `snippets/commands/subscribe.md` classes the end of the subscription as a failure (a terminal event, a nonzero exit, an EOF, a status-0 exit with no wake-up event, or an output error), re-reconcile the current facts once; when the facts are valid, rebuild the subscription only once. An end it classes as the wake-up continues the wait loop, and a deliberate stop ends it; neither is a failure. If the server returns `not_ready` with board code `board.transaction_pending`, wait and read once more. Agents do not repair the transaction. If it persists, report it and direct the service operator to `server.log`. For duplicates, reparse points, actual corruption, or unknown artifacts, preserve evidence immediately. Do not delete or rename it or retry indefinitely. Lock-deadline exhaustion is a temporary inability to observe, not a task failure.
 

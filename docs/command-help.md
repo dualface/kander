@@ -117,3 +117,7 @@ The index:
 - `rules/commands_test.go` checks the contract parts: the fixed section order with `## Examples` after `## Arguments`, the summary (one sentence, at most 25 words), the argument entries, `None.`, that every long flag of a Syntax line is the name of an argument entry, the examples, and the `## Request command` section.
 - `cmd/kander/help_contract_e2e_test.go` checks the output for every command path: the text format and its section order, the JSON schema, the equality of the forms of one request, that `--lang` changes nothing, the notices, and that every example parses against the command tree and every command path has one.
 - `cmd/kander/cobra_tree_test.go` checks that the flags a command registers are the flags its Syntax lines name.
+
+## Companion input discovery (`--schema` and `-`)
+
+Commands that consume JSON input files also expose `--schema` (board-free, with structured JSON output under `--json`) and `-` `stdin` input on single-file flags and positional file arguments; see [Structured JSON output](json-output.md#input-schemas---schema-and-stdin--).

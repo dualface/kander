@@ -143,4 +143,4 @@ large card -> Claude Code (Opus) -> Cursor Grok-4.7 PMQA  -> Devin SWE-2-max Sec
 - 지적과 처리별로 증거를 영구 저장합니다.
 - 의견 차이는 객관적 검증으로 해결합니다.
 
-실제 설정에는 `kanban_agents`, `reviewers`, `models.kanban`, `models.review`, `models.review_roles`를 사용합니다. [사용자 정의 에이전트와 리뷰 템플릿](agent-definitions.md)
+실제 설정에는 `kanban_agents`, `reviewers`, `review_mode`, `combined_review`, `models.kanban`, `models.review`, `models.review_roles`를 사용합니다. [사용자 정의 에이전트와 리뷰 템플릿](agent-definitions.md)

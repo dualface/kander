@@ -61,7 +61,7 @@ A failed remote `start` or takeover `resume` adds notice `launch_diagnostics` wi
 
 The code of a failure is the first of these that applies:
 
-1. The code the command gave it: `usage`, `interactive_required`, `launch_unresolved`, `rules_reference_missing`, `main_worktree_missing`, `start_order_unsupported`, `check_<kind>`, `review_failed`, `server_not_running`, `server_reachable`, `server_configured`, `cancelled`, `gc_timeout`, `integration_target_checkout_blocked`, `timeout`.
+1. The code the command gave it: `usage`, `interactive_required`, `launch_unresolved`, `rules_reference_missing`, `main_worktree_missing`, `start_order_unsupported`, `check_<kind>`, `review_failed`, `server_not_running`, `server_reachable`, `server_configured`, `server_in_use`, `service_foreign_definition`, `reconcile_verify_interrupted`, `reconcile_not_sent`, `reconcile_result_unknown`, `policy_unsupported`, `policy_already_set`, `project_policy_unset`, `cancelled`, `gc_timeout`, `integration_target_checkout_blocked`, `timeout`.
 2. A service error: the board code when the service reports one, otherwise the service code. The message of a service error that carries a board code is the text the service sent; its language is decided by the service, not by `--lang`. Any other service error has a message of the client (`--lang`) followed by the service text.
 3. An unreachable service: `unreachable`.
 4. A checkout without a binding: `not_configured`.
@@ -100,7 +100,7 @@ The repository rebinding route uses `revision_conflict` (HTTP 409) when `expecte
 | `launch_blocked_dialog` | failed `start` or takeover `resume` | A failure screen matches a startup dialog rule; gives its reason and outcome-specific next step, even if the diagnostic cannot be saved |
 | `launch_diagnostics` | failed `start` or takeover `resume` | Stable launch failure code and absolute path of the host-private diagnostic file |
 | `project_rules_check_skipped` | `start` | The executing agent is not checked for the project reference: it is not a built-in agent with a project rules file |
-| `project_install_retired` | every command except `version`, `help`, `install`, `uninstall`, `worker`, the foreground server, and `guard-write` | The binary runs from a retired project install; it uses the global paths, and `kander doctor` cleans up |
+| `project_install_retired` | every command except `version`, `help`, `install`, `uninstall`, `worker`, `host forget`, the foreground server, and `guard-write` | The binary runs from a retired project install; it uses the global paths, and `kander doctor` cleans up |
 | `check_diagnostic` | `check` | A diagnostic line of the structural check |
 | `launch_warning` | `start`, `resume`, `orchestrate`, `issue triage` | A warning of the launch |
 | `host_registration_skipped` | `init` | The directory is not in a Git checkout, so this host registers no project directory for starts other hosts direct here |
@@ -144,6 +144,7 @@ A form that needs an answer in a terminal, or hands the terminal to an agent, is
 | `install` | The wizard asks questions |
 | `kander init --rebind` without `--yes`, when the target differs | Confirms changing the trusted repository; `--yes` only confirms this change and leaves policy initialization independent |
 | `policy init` without `--yes` | Confirms uploading the initial project policy |
+| `agent migrate` without `--yes` or `--dry-run` | Confirms migrating legacy `config.json` agent definitions into Schema v2 files |
 | `gc` and `server gc` without `--yes` or `--dry-run` | Confirms reclaiming storage |
 | `host forget` without `--yes` or `--dry-run` | Confirms removing a host's local server records |
 | `uninstall` without `--yes` | It asks for a confirmation (with `--yes` the result lists the items) |
@@ -166,13 +167,18 @@ The question a command asks before it starts the local service is not asked with
 
 A run refused because an interactive doctor would ask something has neither: it is the `interactive_required` error above.
 
+## Input schemas (`--schema`) and `stdin` (`-`)
+
+- **Input schema discovery (`--schema`)**: All 25 JSON-input command forms (covering 27 JSON input payloads: `decision record`, `residual record|triage`, `dispatch prepare|authorize-wrap-up`, `coordinator claim|reconcile|recover|remove-member|release|integrate`, `notify`, `resume`, `review` and its 9 evidence subcommands `plan|extend-plan|assign|disposition|interpret|map-legacy|abandon|advance|close`, `issue result`, and `hook test`) accept `--schema` without requiring a project binding. With `--json`, single-payload commands return a `SchemaDocument` (`schema_version: 1`, `command`, `root_type`, `fields[]`; `review` evidence subcommands also preserve the plain-text `schema` field), and dual-payload commands (`review` root and `issue result` without `--action`) return a `MultiSchemaDocument` (`schema_version: 1`, `command`, `inputs`).
+- **Bounded `stdin` input (`-`)**: All 32 single-file CLI input flags and positional file arguments (except `review`'s free-text `<task-goal|absolute-spec-path>`) accept `-` to read from `stdin` once under explicit size bounds (`new --description-file` 128 KiB; `coordinator integrate` and `issue result --file` 64 KiB; `update --file` 4 MiB; other JSON and message files 1 MiB, with `notify`/`resume` also enforcing `api.MaxRequestMessage` after trimming). At most one file input per invocation may be `-`; passing two or more `-` inputs fails argument validation with `usage` (exit 2).
+
 ## Where the result objects are
 
 Each command contract describes the result object of every command form in its `## Output` section:
 
 | Command | Contract |
 | --- | --- |
-| `agent` | `rules/snippets/commands/agent.md` (`list`: `{"definitions": [...]}`, exit 1 if any invalid; `show`: `{"source", "path", "resolved_executable", "definition"}`; `check`: `{"agent", "passed", "error", "steps", "preview"}`, exit 1 when `passed` is false) |
+| `agent` | `rules/snippets/commands/agent.md` (`list`: `{"definitions": [...]}`, exit 1 if any invalid; `show`: `{"source", "path", "resolved_executable", "definition"}`; `check`: `{"agent", "passed", "error", "steps", "preview"}`, exit 1 when `passed` is false; `migrate`: migration summary object, exit 1 on failure) |
 | `assign` | `rules/snippets/commands/assign.md` |
 | `check` | `rules/snippets/commands/check.md` |
 | `config` | `rules/snippets/commands/config.md` |

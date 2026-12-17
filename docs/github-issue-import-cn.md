@@ -48,7 +48,7 @@ and reopening the overlay; separate TUI processes do not share a session lock.
 github://HOST/OWNER/REPO/issues/NUMBER
 ```
 
-- **原子唯一性检查**：在 `board.lock` 独占事务内部校验。
+- **原子唯一性检查**：在 `project.sqlite` 独占写事务（`BEGIN IMMEDIATE`）内部校验。
 - **并发导入**　如果服务端已有绑定，客户端直接复用。多个客户端同时查到尚未绑定时，可能各自拉取一次 Issue。服务端只创建一张锚点卡，其他请求返回同一张卡并标记 `existing: true`。
 - **ID 冲突处理**：若可读任务 ID 发生重名碰撞，自动追加 source_key 哈希的前 8 位十六进制字符。
 
@@ -56,10 +56,10 @@ github://HOST/OWNER/REPO/issues/NUMBER
 
 ## 3. 卡片附件与安全清洗边界
 
-服务端在项目目录中将两份附件与 `spec.md` 一起保存。客户端看到的逻辑路径形如 `kander-server:<project>/<task-id>`。
+服务端在 `project.sqlite`（`task_documents` 表）中按卡片相对路径将两份附件与 `spec.md` 一起保存。客户端看到的逻辑路径形如 `kander-server:<project>/<task-id>`。
 
 ```text
-board/backlog/<task-id>/
+<task-id>/（project.sqlite task_documents）
   ├── spec.md
   └── source/
       ├── github-issue.json    (机器可读的带版本快照)

@@ -48,7 +48,7 @@ and reopening the overlay; separate TUI processes do not share a session lock.
 github://HOST/OWNER/REPO/issues/NUMBER
 ```
 
-- **アトミックな一意性確認**：排他的な `board.lock` トランザクション内で検証。
+- **アトミックな一意性確認**：排他的な `project.sqlite` 書き込みトランザクション（`BEGIN IMMEDIATE`）内で検証。
 - **並行取り込み**　既存の紐付けがあれば取得を省略します。複数のクライアントが同時に未登録と判断すると、それぞれが Issue を取得する場合があります。サーバーが作る起点カードは 1 枚で、後続の呼び出しには同じカードと `existing: true` を返します。
 - **ID 衝突回避**：可読 ID が重複した場合は、source_key ハッシュの先頭 8 文字を自動付加。
 
@@ -56,10 +56,10 @@ github://HOST/OWNER/REPO/issues/NUMBER
 
 ## 3. 添付ファイルとセキュリティサニタイズ境界
 
-サーバーはプロジェクト内で `spec.md` と 2 つの添付ファイルを保存します。クライアントには `kander-server:<project>/<task-id>` の形式で論理パスを返します。
+サーバーは `project.sqlite`（`task_documents` テーブル）内に、カード相対パスで `spec.md` と 2 つの添付ファイルを保存します。クライアントには `kander-server:<project>/<task-id>` の形式で論理パスを返します。
 
 ```text
-board/backlog/<task-id>/
+<task-id>/（project.sqlite task_documents）
   ├── spec.md
   └── source/
       ├── github-issue.json    (スキーマ版数付きの機械可読スナップショット)

@@ -20,7 +20,7 @@ For every card the no-mode form selects (`backlog/`, `todo/`, `working/`, `revie
 
 ## Full-board review gate
 
-The review gate checks all selected cards in one read-only transaction. It holds shared locks on the review control group, the selected cards, and the other members their plans name. Each card is checked with its original lock scope. The gate scans `runs/` at most once per transaction and reuses the results across cards and batches. If the combined transaction cannot run, the gate checks each card in a separate transaction and reports the same problems.
+The review gate checks all selected cards in one read-only `project.sqlite` WAL snapshot (`ReadTx`). It reads the review control group (`00000000-review-archive-group` in `group_documents`), the selected cards, and the other members their plans name from that single consistent snapshot, caching loaded review runs across cards and batches.
 
 ## Liveness results
 

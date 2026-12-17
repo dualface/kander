@@ -143,4 +143,4 @@ large card -> Claude Code (Opus) -> Cursor Grok-4.7 PMQA  -> Devin SWE-2-max Sec
 - 指摘と処置ごとに証拠を永続化する。
 - 意見の相違を客観的な検証で解決する。
 
-具体的な設定には `kanban_agents`、`reviewers`、`models.kanban`、`models.review`、`models.review_roles` を使います。[カスタムエージェントとレビューテンプレート](agent-definitions.md)
+具体的な設定には `kanban_agents`、`reviewers`、`review_mode`、`combined_review`、`models.kanban`、`models.review`、`models.review_roles` を使います。[カスタムエージェントとレビューテンプレート](agent-definitions.md)

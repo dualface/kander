@@ -29,19 +29,22 @@
 
 ### 主な機能
 
-- **2 段階の独立レビューゲート**：実装とレビューを物理分離。PMQA が潜在的な仕様不整合やステートマシン欠陥を検知し、誤ったテスト通過（false-green）を阻止。
-- **コンフリクト検知スケジューリング**：Git ブランチの重複や変更ファイル境界を静的解析し、書き込み衝突のない安全な並行実行を実現。
-- **端末とワークスペースの完全分離**：Git Worktree と tmux/herdr コンテナを活用し、複数 Agent の完全並行実行を分離。
-- **設定不要の GitHub 連携**：ローカルの `gh` 認証情報をそのまま利用。ボード内から Issue 閲覧、タスクカードへのワンクリック取り込み、進捗同期が可能。
+- **独立レビューゲートと統合レビューモード**：実装とレビューを物理分離。個別（`PMQA` / `Security`）に加え初回統合レビュー（`review_mode: combined`）に対応し、PMQA が仕様不整合やステートマシン欠陥、誤ったテスト通過（false-green）を阻止。
+- **4 段階難易度ルーティングとコンフリクト検知**：3 軸評価（`DIFFICULTY` / `RISK` / `SCALE`）に基づく 4 段階の実行ルーティングと Git ブランチ重複の静的解析で安全な並行実行を実現。
+- **端末・ワークスペース分離とローカル Web UI**：Git Worktree と `herdr-core` / `herdr` / `luvus` / `tmux` / `dsh` による並行分離に加え、ターミナルカンバン（`kander`）とローカルブラウザ UI（`kander web`）の両方を提供。
+- **拡張可能なプラグイン・イベント基盤**：宣言的 Schema v2 Agent プラグインとラッパースクリプト（`kander agent`）、永続 Protocol 11 SQLite イベントログ（`kander events`）、サーバー/ワーカー両対応の Webhook・Exec CLI フック（`kander hook`）、CLI の `--json` / `-` `stdin` / `--schema` および HTTP `/api/v1` JSON API を完備。
+- **SQLite 分散サーバーと設定不要の GitHub 連携**：`kander server`（`project.sqlite` + `events.sqlite`）と `kander worker` が複数ホストの実行を調停し、ローカル `gh` 認証で Issue の閲覧・取り込み・進捗同期に対応。
 
 ## 1. クイックスタート
 
-実行には Git と、Codex、Claude、Grok、Cursor、Pi のうち少なくとも 1 つが必要です。
+実行には Git と、組み込み Agent（`Codex`、`Claude`、`Grok`、`Cursor`、`Pi`、`Devin`、`OpenCode`、`Kimi`、`Droid`、`Antigravity (agy)`）またはカスタム Schema v2 Agent プラグインのうち少なくとも 1 つが必要です。
 
-**macOS** — Homebrew でインストールします：
+**macOS** — Homebrew でインストールします（v2 プレリリースは `kander-beta`）：
 
 ```sh
 brew install dualface/tap/kander
+# v2 プレリリースを使う場合:
+# brew install dualface/tap/kander-beta
 
 kander
 ```
@@ -55,7 +58,7 @@ curl -fsSL "https://github.com/dualface/kander/releases/latest/download/kander-l
 ./kander
 ```
 
-**Windows** — [Releases](https://github.com/dualface/kander/releases) から `kander-windows-amd64.zip` をダウンロードし、展開して `kander.exe` を実行してください。
+**Windows** — WinGet（`winget install Dualface.Kander` または `Dualface.Kander.Beta`）でインストールするか、[Releases](https://github.com/dualface/kander/releases) から `kander-windows-amd64.zip` をダウンロードし、展開して `kander.exe` を実行してください。
 
 初回起動時にまだインストールされていなければ対話ウィザードが始まります。インストールが完了すればすぐに使えます。
 
@@ -78,7 +81,8 @@ kander
 
 | キー              | 説明                                                     |
 | ----------------- | -------------------------------------------------------- |
-| `Space` / `Enter` | タスク詳細の表示（Vim スタイルの移動に対応）             |
+| `Enter`           | タスク詳細の表示（Vim スタイルの移動に対応）             |
+| `Space`           | タスクグループ見出しの折りたたみ／展開                   |
 | `m`               | タスク操作メニュー（開始、移動、アーカイブ）             |
 | `g`               | GitHub Issues オーバーレイ（閲覧・ワンクリック取り込み） |
 | `c`               | 独立した Chat セッション起動（タスク化前の簡易相談）     |
@@ -86,13 +90,18 @@ kander
 | `/`               | タスクカードのフィルタ・検索                             |
 | `r`               | カンバンデータの最新化                                   |
 
-さらに詳しく: [タスクを効率的に進める方法](docs/how-to-advance-tasks-efficiently-ja.md) ([PDF スライド](docs/how-to-advance-tasks-efficiently-ja.pdf)) を参照してください。
+さらに詳しく: [Kander v2 入門](docs/getting-started-ja.md) | [タスクを効率的に進める方法](docs/how-to-advance-tasks-efficiently-ja.md) ([PDF スライド](docs/how-to-advance-tasks-efficiently-ja.pdf)) を参照してください。
 
 ## 2. 主なコマンド
 
 - `kander`：対話型ターミナルカンバンを開く。
-- `kander doctor`：環境依存、Agent の利用可否、ランチャー、ルール設定の診断と修復。
-- `kander agent <list|show|check>`：組み込みおよびグローバルの Agent 定義の一覧表示、Schema v2 定義のエクスポート（`show [--builtin] <name>`）、定義の検証および任意の読み取り専用検出プローブ（`check [--probe-discovery] <name>`）。
+- `kander web [--listen ADDR] [--no-open]`：ループバック専用のローカル Web UI（ボード、GitHub Issues、設定、ワークフロー、Doctor、Agents、Hooks 管理）を起動。
+- `kander doctor`：環境依存、Agent・Hook 定義、ランチャー、サービス、ルール設定の診断と修復。
+- `kander agent <list|show|check|migrate>`：組み込みおよびグローバルの Schema v2 Agent 定義の一覧表示、正規 JSON の出力（`show [--builtin] <name>`）、検証と任意の検出プローブ（`check [--probe-discovery] <name>`）、旧 `config.json` 設定の移行（`migrate`）。
+- `kander hook <list|show|check|test|deliveries|retry|replay|reload>`：`kander server` / `kander worker` のイベント駆動 Webhook・Exec CLI フックを管理し、配信履歴の確認、テスト実行（`test --event-file -` / `--schema` 対応）、過去イベントの再送を行う。
+- `kander events <list|tail>`：Protocol 11 の過去イベント検索（`list`）およびライブイベントのテキスト／NDJSON ストリーミング（`tail`）を、プロジェクト登録やサービス自動起動なしで読み取り専用実行。
+- `kander server <start|stop|restart|status|import|export|maintain|projects|gc>`：分散 SQLite ボードサーバー（`project.sqlite` / `events.sqlite`）の運用、v1 取り込み、読み取り専用エクスポート、オフライン保守。
+- **自動化とスクリプト連携**：単体 `kander`、`web`、`worker` を除く全コマンドがグローバル `--json` 出力に対応。32 箇所の単一ファイル入力すべてで `-` による有界 `stdin` をサポートし、25 個の JSON 入力コマンドすべてがプロジェクト未バインドで使える `--schema` 自己記述を提供。
 
 ## 3. GitHub 連携
 
@@ -119,10 +128,14 @@ kander
 - [Kander v2 入門](docs/getting-started-ja.md)
 - [開発者 1 人と 6 つのエージェント](docs/one-developer-six-agents-ja.md)
 - [モデルの振り分け](docs/multi-model-routing-ja.md)
+- [ローカル Web UI（`kander web`）](docs/web-ui.md)
+- [Agent 定義とプラグイン](docs/agent-definitions.md)
+- [イベント駆動フックとイベントストリーム（`kander hook` / `kander events`）](docs/event-hooks.md)
+- [構造化 JSON 出力・`stdin`・`--schema`](docs/json-output.md)
+- [分散サーバーと HTTP `/api/v1`](docs/distributed-server.md)
 - [レビュー機構と完了ゲート](docs/review-disposition-ja.md)
 - [カードトランザクションと障害復旧](docs/card-transactions-ja.md)
 - [ターミナルバックエンドとコンテナ定義](docs/terminal-backend-ja.md)
-- [Agent 定義とプラグイン](docs/agent-definitions.md)
 - [タスク永続化ディスパッチプロトコル](docs/durable-dispatch-ja.md)
 - [GitHub Issue 取り込みと結果プロトコル](docs/github-issue-import-ja.md)
 

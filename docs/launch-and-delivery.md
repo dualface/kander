@@ -143,7 +143,7 @@ unchanged, including the existing pane-prompt behavior of Droid and Kimi.
 
 ## Startup Directory
 
-The startup directory is the parent of the board root. Every launch through `launchAgent` uses it: `start`, `resume`, takeover, triage, chat and orchestrate.
+In v2, the startup directory is the task worktree (for `start` / `resume` / takeover) or the project main worktree (for `triage`, `chat`, and `orchestrate`). Every launch through `launchAgent` uses it.
 
 - A container launcher validates the directory before `CreateContainer`. A missing path, a path that is not a directory, or a path with a line break or NUL fails the launch and creates no container. tmux gives no such failure itself: `new-window -c` with a bad directory exits 0 and the pane opens in `$HOME`.
 - `foreground` and `console` skip this check. Their process spawn reports a bad directory directly.

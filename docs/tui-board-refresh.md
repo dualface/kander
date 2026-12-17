@@ -31,7 +31,7 @@ Keyboard, mouse, and resize continue to flow through `Update` while a read is in
 
 For a remote execution the board uses the worker observation carried by the claim. A stale cached board suppresses local routing and marks any stored observation unknown. See [Claim and agent](board-snapshot.md#claim-and-agent) for the local identity and lease checks.
 
-For local observations, the board marks each `working/` or `review/` card whose `WINDOW` names an `AgentIdentity` terminal (herdr, luvus) with the state of its executing agent. Summaries carry the raw `SESSION` and `WINDOW` values, so the TUI still parses no card file.
+For local observations, the board marks each `working/` or `review/` card whose `WINDOW` names an `AgentIdentity` terminal (`herdr-core`, `herdr`, `luvus`) with the state of its executing agent. Summaries carry the raw `SESSION` and `WINDOW` values, so the TUI still parses no card file.
 
 - One observation calls `liveness.ObserveAgentStatus` for every such card. It lists each backend that declares `agent_list` once, probes `PaneFacts` only for a pane missing from that list or a backend without it, and never runs a reverse lookup. A failed list marks only that backend's cards unknown.
 - The classification follows `kander check`: a gone pane, another agent or a different session is lost; an undecidable session or an unclassifiable status is unknown; a pane without a reported session shows its status. `working` shows working, `blocked` blocked, and `idle` or `done` (the agent finished its turn) waiting for input. An agent that does not report OSC 7501 on herdr-core, proved by its session marker, has the runtime state `unreported` and shows its own mark `◌` (no status reports) instead of the unknown mark `?`; it never counts as blocked.

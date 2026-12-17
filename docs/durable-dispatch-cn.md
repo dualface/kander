@@ -38,16 +38,22 @@ notify --kind fix|sync|wrap-up   /   dispatch prepare (非持有者)
 每次派发必须声明其类别（`kind`）并附带语义证据：
 
 ```sh
-# 发起修复派发
+# 发起修复派发（--evidence-file 与 --message-file 均支持传 - 从 stdin 读取，单次至多一个 -）
 kander notify <task-id> --kind fix --base <40位-SHA> \
   --evidence-file <证据文件.json> --message-file <UTF8-消息文件>
 
 # 恢复未确认接收的派发
 kander resume <task-id> --dispatch-id <id> --message-file <UTF8-消息文件>
 
-# 检查派发状态
+# 检查派发状态或查看 JSON 输入字段结构（无项目绑定也可执行）
 kander dispatch show <task-id> <id>
+kander notify --schema
+kander resume --schema
+kander dispatch prepare --schema
+kander dispatch authorize-wrap-up --schema
 ```
+
+（`kander dispatch prepare`、`kander dispatch authorize-wrap-up`、`kander update --file` / `--contract-decision-file`、`kander notify` 与 `kander resume` 均支持传入 `-` 从 `stdin` 有界读取，单次调用至多一个 `-`。）
 
 | 派发类别 | 目标流转 | 必须绑定的语义证据 |
 |---|---|---|

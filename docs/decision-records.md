@@ -80,13 +80,13 @@ is one of `web`, `cli`, `pane`, or `notify`.
 ## Storage and CLI
 
 The card revision, `decisions/<id>.json`, its index entry in `DECISIONS`,
-and the completed receipt publish in one board transaction. The write emits
-`task_changed` and updates the rebuildable task index. Ordinary document
+and the completed receipt publish in one `project.sqlite` board transaction. The write emits
+`task.decision_recorded` and updates `tasks` and `tasks_fts` in the same SQLite transaction. Ordinary document
 writes cannot add or change these managed fields, sections, or paths.
 Archive cleanup leaves the decision files and index intact. Archived and
 trashed cards reject decision writes and mode changes.
 
-Use `kander decision record`, `kander decision list`, and
+Use `kander decision record` (supports `--file -` for bounded `stdin` input and board-free `kander decision record --schema`), `kander decision list`, and
 `kander decision mode`. See the [command contract](../rules/snippets/commands/decision.md)
 for syntax. `kander show --document decisions/<id>.json <task-id>`
 returns an individual record, including after archive.

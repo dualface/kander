@@ -33,7 +33,7 @@
 
 ## 작업은 어떻게 실행되나요?
 
-에이전트는 규칙에 따라 `kander start`로 실행 담당 에이전트를 띄웁니다. 담당자는 카드에 적힌 작업을 수행합니다. 사용자는 `kander`를 실행해 TUI에서 모든 작업의 상태를 볼 수 있습니다.
+에이전트는 규칙에 따라 `kander start`로 실행 담당 에이전트를 띄웁니다. 담당자는 카드에 적힌 작업을 수행합니다. 사용자는 `kander`를 실행해 TUI에서(또는 `kander web`으로 로컬 웹 UI에서) 모든 작업의 상태를 볼 수 있습니다.
 
 ## 터미널 보드
 
@@ -51,7 +51,7 @@ kander list --json | jq '.tasks | group_by(.state) | map({key: .[0].state, value
 
 ## 실행 에이전트 설정하기
 
-작업 규모에 따라 에이전트와 모델을 다르게 지정해 품질과 비용의 균형을 맞춥니다.
+4단계 `DIFFICULTY`(`routine`, `standard`, `hard`, `frontier`)에 따라 에이전트와 모델을 다르게 지정해 품질과 비용의 균형을 맞춥니다.
 
 ![대형과 소형 작업별 실행 에이전트, 모델, 추론 수준](images/how-to-advance-tasks/execution-agents.png)
 

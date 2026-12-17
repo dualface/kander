@@ -19,8 +19,9 @@ Kander は、`internal/terminal` パッケージを通じてのみ端末セッ�
                          |
        +-----------------+-----------------+
        |                                   |
-[ 宣言型バックエンド Declarative ]   [ 直接バックエンド Direct ]
- (herdr, luvus, tmux, tmux-session) (foreground, console)
+[ 宣言型バックエンド Declarative ]       [ 直接バックエンド Direct ]
+ (herdr-core, herdr, luvus, tmux,       (foreground, console)
+  tmux-session, dsh)
 ```
 
 1. **生のコマンドライン構築の禁止**：呼び出し側（`launch`, `liveness`, `notify`, `takeover`, `focus`, `tui` 等）は、コマンドライン引数を自前で組み立てたり、端末のバイナリを直接実行したり**しません**。`terminal.Lookup` 等を通じてバックエンドを取得し、インターフェース経由で呼び出します。
@@ -33,9 +34,10 @@ Kander は、`internal/terminal` パッケージを通じてのみ端末セッ�
 
 | パッケージ | 役割 |
 |---|---|
-| `internal/terminal` | `Backend` インターフェース、`Address`, `Target`, `PaneFacts`, `Topology`, `DeclarativeBackend` の定義。 |
-| `internal/terminal/builtin` | 組み込みの宣言的定義（`herdr.json`, `luvus.json`, `tmux.json`）と Go フックの登録。 |
+| `internal/terminal` | `Backend` インターフェース、`Address`, `Target`, `PaneFacts`, `Topology`、拡張機能（`ProcessInspector`, `AgentLister`, `ContainerPlacer`, `PaneDirectoryReader`, `BackgroundLaunchers`）、`DeclarativeBackend` の定義。 |
+| `internal/terminal/builtin` | 組み込みの宣言的定義（`herdr-core.json`, `herdr.json`, `luvus.json`, `tmux.json`, `dsh.json`）と Go フックの登録。 |
 | `internal/terminal/herdr` | herdr ソケット通信とペインフォーカス用のフック実装。どちらも `HERDR_SOCKET_PATH` から同じ制御チャネルに接続します。POSIX では unix socket、Windows では名前付きパイプ `\\.\pipe\` にそのパスを付けたものです。 |
+| `internal/terminal/herdrcore` | `herdr-core` の `place_container` フック実装。呼び出し元の Herdr App space 末尾にタイトル付きの新規タブを配置します。 |
 | `internal/terminal/direct` | コンテナを持たないバックエンド（`foreground`, `console`）。コンテナ系メソッドは `terminal.ErrUnsupported` を返却。 |
 | `internal/terminal/terminaltest`| テスト用モックターミナル。 |
 
@@ -51,7 +53,9 @@ opaque（不透明部分）のエンコードおよびデコードは、対応�
 
 | ランチャー | 不透明部分の形式 | パース後の `Address` 構造 |
 |---|---|---|
+| `herdr-core` | `<terminal-id>` | `Container` = `Pane` = herdr-core 端末 ID（例: `t7`） |
 | `herdr` | `<tab-id>:<pane-id>` | `Container` = タブ (`w0:...`), `Pane` = ペイン |
+| `dsh` | `<pane-id>` | `Container` = `Pane` = dsh ペイン ID（`kander-dsh` プラグイン駆動、`auto` 対象外） |
 | `luvus` | `<pane-id>:<pane-id>` | `Container` = `Pane` = luvus の pane id (`7`) |
 | `tmux` | `<session-id>:<window-id>:<pane-id>` | `Session` = `$0`, `Container` = `@1`, `Pane` = `%1` |
 | `tmux-session` | `<session-name>:<window-id>:<pane-id>` | `Session` = セッション名, `Container` = `@1`, `Pane` = `%1` |
@@ -139,4 +143,11 @@ opaque（不透明部分）のエンコードおよびデコードは、対応�
 - **ディレクトリ検証**: 古い CLI は `--cwd` を黙って無視し、古い server は新しい CLI が送るディレクトリを無視します。どちらでも split は成功し、新しい pane は基点 pane のディレクトリで開きます。そのため `create_container` は `agent get` で新しい pane を読み戻し(ディレクトリが報告されるまで短くポーリング)、報告されたディレクトリが要求したもの、またはシンボリックリンクを解決した形と一致するときだけ受け入れます。一致しなければ新しい pane を閉じて更新を促すメッセージで失敗し、`start` はカードを `todo/` に戻し、agent は起動しません。
 - **セッション ID**: luvus は自身の連携 hook で agent のセッションを報告します。agent ごとに一度 `luvus integration install <agent>` を実行すると、`pane_facts` と逆引きがセッション ID を得られます。Kander 独自のセッション hook はありません。
 - **既知の制限**: 新しい pane を新しい tab へ移す間、呼び出し元 pane のフォーカスが一瞬外れます。luvus 連携 hook のない agent(cursor や pi など)はセッションを報告しません。liveness は記録された pane の agent と状態を確認できますが、`notify` の直接配信は使えず、pane のアドレスが変わった後の逆引きは未完了(`unknown`)のままで、`stopped` にはなりません。通常の shell pane は agent としてシェル名を報告します。tmux と luvus を入れ子にした場合、`auto` は上記の優先度に従います。
-- グローバルまたはプロジェクトの share ディレクトリにある `luvus.json` という名前のユーザー定義は、この埋め込み定義を丸ごと置き換えます。組み込み定義を使うには、古い手書きのコピーを削除してください。
+- グローバル share ディレクトリ（`~/.local/share/kander/terminals/luvus.json`）にある `luvus.json` という名前のユーザー定義は、この埋め込み定義を丸ごと置き換えます。組み込み定義を使うには、古い手書きのコピーを削除してください。
+
+---
+
+## 9. 組み込み `herdr-core` と `dsh` ランチャー
+
+- **`herdr-core`**（[`herdr-core.json`](../internal/terminal/builtin/definitions/herdr-core.json)）：Herdr App のバックエンドである `hc` を駆動し、POSIX およびネイティブ Windows x64 に対応します。`HC_TERMINAL_ID` が非空の場合、`auto` の優先度は 250（`herdr` 200、`luvus` 150、`tmux` 100 より上位）です。OSC 7501（Program Status Protocol）による状態報告に対応し、OSC 7501 を報告しない Agent も `kander.session` ラベルで識別して `unreported` 状態で実行できます。新規端末は `internal/terminal/herdrcore` フックにより呼び出し元の Herdr App space 末尾にタイトル付きタブとして配置されます。詳細は英語版 [Terminal backends](terminal-backend.md#9-the-built-in-herdr-core-launcher) を参照してください。
+- **`dsh`**（[`dsh.json`](../internal/terminal/builtin/definitions/dsh.json)）：`kander-dsh` プラグインソケットを駆動します。明示的な `--launcher dsh` 指定時のみ使用され、`auto` には参加しません。詳細は [dsh launcher](dsh-launcher.md) を参照してください。

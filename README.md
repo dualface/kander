@@ -29,19 +29,22 @@ Strict rule-driven multi-agent parallel development with built-in independent re
 
 ### Key Features
 
-- **Two-Stage Independent Review Gates**: Physical isolation between execution and review. PMQA catches semantic and state-machine bugs, blocking false-green tests.
-- **Conflict-Aware Scheduling**: Static analysis of Git branch overlaps and file modification boundaries ensures controlled concurrency without write conflicts.
-- **Terminal and Workspace Isolation**: Isolated parallel agent execution powered by Git Worktrees and tmux/herdr containers.
-- **Zero-Token GitHub Integration**: Seamlessly reuses local `gh` credentials to browse issues, import task cards, and sync progress directly from the board.
+- **Independent Review Gates & Combined Mode**: Physical isolation between execution and review with separate (`PMQA` / `Security`) or first-round combined (`review_mode: combined`) review. PMQA catches semantic and state-machine bugs, blocking false-green tests.
+- **Four-Tier Routing & Conflict-Aware Scheduling**: 3-axis card assessment (`DIFFICULTY`, `RISK`, `SCALE`) routes execution across four difficulty tiers, while static Git overlap analysis enforces safe parallel execution.
+- **Terminal, Workspace & Browser UI**: Isolated parallel agent execution via Git Worktrees and `herdr-core` / `herdr` / `luvus` / `tmux` / `dsh` containers, paired with both the terminal kanban (`kander`) and the local browser UI (`kander web`).
+- **Extensible Plugin & Event Architecture**: Declarative Schema v2 Agent plugins with wrapper scripts (`kander agent`), persistent Protocol 11 SQLite event logs (`kander events`), dual-host Webhook and Exec CLI event hooks (`kander hook`), and full CLI `--json`, `-` `stdin`, `--schema`, and HTTP `/api/v1` JSON interfaces.
+- **SQLite Distributed Server & Zero-Token GitHub Integration**: `kander server` (`project.sqlite` + `events.sqlite`) and `kander worker` coordinate multi-host execution; GitHub integration reuses local `gh` credentials to browse, import, and sync issues directly from the board.
 
 ## 1. Quick Start
 
-Running requires Git, plus at least one of Codex, Claude, Grok, Cursor, or Pi.
+Running requires Git, plus at least one built-in agent (`Codex`, `Claude`, `Grok`, `Cursor`, `Pi`, `Devin`, `OpenCode`, `Kimi`, `Droid`, or `Antigravity (agy)`) or a custom Schema v2 agent plugin.
 
-**macOS** — install with Homebrew:
+**macOS** — install with Homebrew (`kander-beta` for v2 prereleases):
 
 ```sh
 brew install dualface/tap/kander
+# Or for v2 prereleases:
+# brew install dualface/tap/kander-beta
 
 kander
 ```
@@ -55,7 +58,7 @@ curl -fsSL "https://github.com/dualface/kander/releases/latest/download/kander-l
 ./kander
 ```
 
-**Windows** — download `kander-windows-amd64.zip` from [Releases](https://github.com/dualface/kander/releases), unzip it, and run `kander.exe`.
+**Windows** — install with WinGet (`winget install Dualface.Kander` or `Dualface.Kander.Beta`) or download `kander-windows-amd64.zip` from [Releases](https://github.com/dualface/kander/releases), unzip it, and run `kander.exe`.
 
 On first launch, if not yet installed, an interactive wizard starts. Once installation finishes, it is ready to use.
 
@@ -78,7 +81,8 @@ kander
 
 | Key               | Description                                                             |
 | ----------------- | ----------------------------------------------------------------------- |
-| `Space` / `Enter` | View task details with Vim-style navigation                             |
+| `Enter`           | View task details with Vim-style navigation                             |
+| `Space`           | Collapse or expand a task group header                                  |
 | `m`               | Task action menu (start, move, archive)                                 |
 | `g`               | Open GitHub Issues overlay (browse and one-click import)                |
 | `c`               | Open standalone Chat session (quick discussion without creating a card) |
@@ -91,8 +95,13 @@ Further reading: [How to Advance Tasks Efficiently](docs/how-to-advance-tasks-ef
 ## 2. Key Commands
 
 - `kander`: Open the interactive terminal kanban board.
-- `kander doctor`: Check and repair environment dependencies, agent availability, launchers, and rules configuration.
-- `kander agent <list|show|check>`: List built-in and global agent definitions, export a Schema v2 definition (`show [--builtin] <name>`), or validate an agent definition and optionally probe discovery (`check [--probe-discovery] <name>`).
+- `kander web [--listen ADDR] [--no-open]`: Start the loopback-only local Web UI (board, GitHub issues, options, workflow flow, doctor, agents, and hooks).
+- `kander doctor`: Check and repair environment dependencies, agent and hook definitions, launchers, services, and rules configuration.
+- `kander agent <list|show|check|migrate>`: Inspect built-in and global Schema v2 agent plugins, export canonical JSON (`show [--builtin] <name>`), validate definitions and probe discovery (`check [--probe-discovery] <name>`), or migrate legacy `config.json` agent entries (`migrate`).
+- `kander hook <list|show|check|test|deliveries|retry|replay|reload>`: Manage event-driven Webhook and Exec CLI hooks across `kander server` and `kander worker`, inspect deliveries, dry-run/fire tests (`test --event-file -` / `--schema`), and replay historical events.
+- `kander events <list|tail>`: Query Protocol 11 historical events (`list`) or stream live events as text or NDJSON (`tail`) without triggering project registration or service startup.
+- `kander server <start|stop|restart|status|import|export|maintain|projects|gc>`: Operate the distributed SQLite board server (`project.sqlite` and `events.sqlite`), import v1 boards, export read-only snapshots, and run offline maintenance.
+- **Automation & Scripting**: Every command (except bare `kander`, `web`, and `worker`) supports global `--json` output; all 32 single-file CLI inputs accept `-` for bounded `stdin`; and all 25 JSON-input commands support board-free `--schema` self-discovery.
 
 ## 3. GitHub Integration
 
@@ -116,10 +125,15 @@ On the terminal board, press `g` to open the GitHub issue list in an overlay.
 
 ## 5. Advanced Documentation
 
+- [Multi-Model Routing](docs/multi-model-routing.md)
+- [Local Web UI (`kander web`)](docs/web-ui.md)
+- [Agent Definitions & Plugins](docs/agent-definitions.md)
+- [Event-Driven Hooks & Event Stream](docs/event-hooks.md)
+- [Structured JSON Output, Stdin & Schema](docs/json-output.md)
+- [Distributed Server & HTTP `/api/v1`](docs/distributed-server.md)
 - [Review Disposition & Completion Gate](docs/review-disposition.md)
 - [Card Transactions & Crash Recovery](docs/card-transactions.md)
 - [Terminal Backends & Container Definitions](docs/terminal-backend.md)
-- [Agent Definitions & Plugins](docs/agent-definitions.md)
 - [Durable Dispatch Protocol](docs/durable-dispatch.md)
 - [GitHub Issue Import & Result Protocol](docs/github-issue-import.md)
 

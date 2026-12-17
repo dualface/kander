@@ -382,8 +382,10 @@ kander review advance <絶対作業ディレクトリ> <前進リクエスト.js
 直前のラウンドを指定して増分レビューを実行します：
 
 ```sh
-kander review run --task <task-id> --previous-run-id <run-id>
+kander review [agent] --task <task-id> --batch-id <batch-id> --previous-run-id <run-id> <CWD> <base-commit> <commit> <role> <task-context>
 ```
+
+注：`kander review --schema` および `kander review <plan|extend-plan|assign|disposition|interpret|map-legacy|advance|close|abandon> --schema` はプロジェクト未バインドでも入力スキーマを確認できます（`--json` で構造化出力）。各 JSON ファイル引数では `-` による `stdin` からの有界読み込みにも対応します（1 回の呼び出しにつき `-` は最大 1 つ）。
 
 Reviewer のプロンプトには、前回のレポート、改ざん防止された処置記録、集約ビューが自動的に注入されます。
 

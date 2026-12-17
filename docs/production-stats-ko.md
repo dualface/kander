@@ -25,7 +25,7 @@
 
 ### 집계 방법
 
-- 로컬 서버의 등록 목록에서 프로젝트별로 `GET /api/v1/projects/{project}/tasks`를 필터 없이 호출했습니다. 상태별 작업 ID가 서버의 각 보드에 있는 카드 파일과 일치했습니다. 프로젝트 이름은 서버 등록명을 사용했습니다. [프로젝트와 카드 조회](distributed-server.md#listing-projects-and-task-cards)
+- 로컬 서버의 등록 목록에서 프로젝트별로 `GET /api/v1/projects/{project}/tasks`를 필터 없이 호출했습니다. 상태별 작업 ID가 서버의 각 보드에 있는 카드 파일과 일치했습니다(`2.0.0-beta.17` 집계 당시에는 파일 기반 보드를 사용했으며 이후 버전에서 `project.sqlite`로 이전했습니다). 프로젝트 이름은 서버 등록명을 사용했습니다. [프로젝트와 카드 조회](distributed-server.md#listing-projects-and-task-cards)
 - 완료율은 결과가 `completed`인 카드 수를 미완료, 보관, 휴지통까지 포함한 전체 카드 수로 나눈 값입니다. 이번 집계의 완료 카드는 모두 `done`에 있었습니다. 빈 보드의 완료율은 ‘—’로 표시합니다.
 - `completed_at`을 싱가포르 시간으로 변환했습니다. 7일 집계는 12월 8일, 30일 집계는 11월 15일부터 각각 12월 14일 오전 집계 시점까지입니다. `quicktui`의 완료 카드 6장은 완료 날짜가 없어 누적 완료량에만 포함했습니다.
 

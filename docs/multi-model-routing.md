@@ -134,7 +134,7 @@ Kander has no arbitration stage today: an `unverifiable` must-fix item goes to t
 
 ## Per-Card Overrides
 
-Routing by tier and scale fits most cards. When one card needs a specific harness or model regardless of the configuration, pin it in the card header: `EXEC_AGENT`/`EXEC_MODEL`/`EXEC_EFFORT` for the executor and `REVIEW_PMQA_*`/`REVIEW_SECURITY_*` for reviewers (see `rules/snippets/commands/start.md` "Card Pins"). A pinned card records how each stage was actually chosen in `EXEC_RESOLVED` and `REVIEW_<ROLE>_RESOLVED`, marking every value `forced`, `cli`, or `config:<tier>` for the executor (`config:<large|small>` for reviewers), so a later reader can tell a deliberate override from the routing default. Pins freeze with the card contract; use them for user decisions about one card, not as a substitute for a routing profile.
+Routing by tier and scale fits most cards. When one card needs a specific harness or model regardless of the configuration, pin it in the card header: `EXEC_AGENT`/`EXEC_MODEL`/`EXEC_EFFORT` for the executor and `REVIEW_PMQA_*`/`REVIEW_SECURITY_*` for reviewers (see [Card Pins](../rules/snippets/commands/start.md)). A pinned card records how each stage was actually chosen in `EXEC_RESOLVED` and `REVIEW_<ROLE>_RESOLVED`, marking every value `forced`, `cli`, or `config:<tier>` for the executor (`config:<large|small>` for reviewers), so a later reader can tell a deliberate override from the routing default. Pins freeze with the card contract; use them for user decisions about one card, not as a substitute for a routing profile.
 
 ## What Not to Hard-Code
 
@@ -149,4 +149,4 @@ The stable Kander concepts are:
 - preserve durable evidence for every finding and disposition;
 - use objective verification to resolve model disagreement.
 
-Configure concrete agents and model names through Kander's existing `kanban_agents`, `reviewers`, `models.kanban`, `models.review`, and `models.review_roles` settings. See [Custom Execution Agents](agent-definitions.md) for the configuration and review-template contract.
+Configure concrete agents and model names through Kander's existing `kanban_agents`, `reviewers`, `review_mode`, `combined_review`, `models.kanban`, `models.review`, and `models.review_roles` settings. See [Custom Execution Agents](agent-definitions.md) for the configuration and review-template contract.

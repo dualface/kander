@@ -48,7 +48,7 @@ The unique identity binding of an imported card is its canonical source key:
 github://HOST/OWNER/REPO/issues/NUMBER
 ```
 
-- **Atomic Uniqueness Check**: Checked inside an exclusive `board.lock` transaction.
+- **Atomic Uniqueness Check**: Checked inside an exclusive `project.sqlite` (`BEGIN IMMEDIATE`) write transaction.
 - **Concurrent imports** — A known binding skips the provider fetch. Concurrent clients that both see a missing binding may each fetch the issue. The server creates one anchor and returns that card to the other caller with `existing: true`.
 - **Readable Collision Resolution**: If a slug collision occurs, `-<8-hex-digits>` of the source key hash is appended to the task ID.
 
@@ -56,10 +56,10 @@ github://HOST/OWNER/REPO/issues/NUMBER
 
 ## 3. Attachments & Security Sanitization
 
-The server stores both attachments alongside `spec.md` under its project directory. The client sees a logical path such as `kander-server:<project>/<task-id>`.
+The server stores `spec.md` and both attachments inside `project.sqlite` (`task_documents` rows keyed by logical card-relative paths). The client sees a logical path such as `kander-server:<project>/<task-id>`.
 
 ```text
-board/backlog/<task-id>/
+<task-id>/ (in project.sqlite task_documents)
   ├── spec.md
   └── source/
       ├── github-issue.json    (Schema-versioned machine snapshot)

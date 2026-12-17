@@ -25,7 +25,7 @@ On 2026-12-14 at 10:02 Singapore time (UTC+8), one Kander v2 server (`2.0.0-beta
 
 ### Snapshot method
 
-- Read the local server's project registry and fetched an unfiltered task list for each project through `GET /api/v1/projects/{project}/tasks`. The task IDs in each state matched the card files in the corresponding server board. Project names are registry names. See [Listing projects and task cards](distributed-server.md#listing-projects-and-task-cards).
+- Read the local server's project registry and fetched an unfiltered task list for each project through `GET /api/v1/projects/{project}/tasks`. The task IDs in each state matched the card files in the corresponding server board (at the time of the `2.0.0-beta.17` snapshot, boards used per-project card files before migrating to `project.sqlite`). Project names are registry names. See [Listing projects and task cards](distributed-server.md#listing-projects-and-task-cards).
 - Completion rate divides cards with result `completed` by the full card count, including open, archived, and trashed cards. Every completed card in this snapshot was in `done`. For an empty board, the completion rate is undefined.
 - The date windows use `completed_at` from December 8 and November 15, respectively, through the December 14 morning snapshot in Singapore time. Six completed cards on `quicktui` lack a completion date. They contribute to the cumulative count and are excluded from both date windows.
 
@@ -49,7 +49,7 @@ One developer, 6 agents, 90 days, 5 projects, **2,477 task cards**. 1,727 of the
 | **Total** | | **90 days** | **2,477** | **1,504** | **773 (51%)** | **2,865** | **2,182** |
 
 - About 28 cards per day. Across the 2,469 cards with start and finish times, the median card took 57 minutes.
-- About half of all review batches found must-fix issues. Each issue is verified first, then fixed, rejected (with evidence), or deferred; all of them must be handled before delivery. 78% of the final dispositions are fixes.
+- About half of all review batches found must-fix issues. Each finding is verified first, then fixed, rejected (with evidence), or deferred (defer applies only to non-blocking items); all of them must be handled before delivery. 78% of the final dispositions are fixes.
 
 ### About the Projects
 

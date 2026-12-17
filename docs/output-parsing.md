@@ -38,8 +38,8 @@ is no shell interpolation.
   rule: `json_field` in `parse` and in conditions, and, in terminal
   definitions, `json_regex:<path>:<pattern>`, `json_array:<path>`, `poll.until`
   and the `stdout_json`/`stderr_json` error rules. Terminal definitions and
-  executing-agent definitions (the embedded ones and a user's `agents.<name>`
-  overrides) use the same splitter. In a JSON definition file the backslash is
+  executing-agent definitions (embedded and user Schema v2 definitions under
+  `~/.local/share/kander/agents/<name>.json`) use the same splitter. In a JSON definition file the backslash is
   itself escaped, so the path `labels.kander\.session`, which selects the key
   `kander.session` inside `labels`, is written
   `"json_field:labels.kander\\.session"`.

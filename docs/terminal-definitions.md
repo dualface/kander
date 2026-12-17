@@ -22,7 +22,7 @@ These points are the contract and are not extended:
 - The file name without `.json` must equal `name`. Files are read without following symbolic links or reparse points; a link, a non-regular file, invalid JSON or a failed validation is reported and ignored, and the lower-precedence definition (or the built-in launcher) stays in force.
 - A launcher name must be unique: it may not be `auto`, a Go launcher (`foreground`, `console`), or a launcher of another definition.
 - User definitions are loaded on first use and their launcher names join configuration validation, so `launcher` in `config.json` and `kander start --launcher` accept them. `kander doctor` lists every user definition file with its launchers, a replaced file, or the validation error with the file path.
-- A definition runs its programs as the current user, at the same trust level as `agents.<name>.path` and the project `.kander-config.json`. It holds no credentials.
+- A definition runs its programs as the current user, at the same trust level as standalone Schema v2 agent definitions under `~/.local/share/kander/agents/<name>.json` and the project `.kander-config.json`. It holds no credentials.
 
 ## Versioning
 
@@ -315,7 +315,7 @@ A complete third-party definition with a fake terminal runs the full start, chec
 
 ## Submitting a new terminal definition
 
-Run `kander terminal list` to inspect the embedded, global and project sources,
+Run `kander terminal list` to inspect the embedded and global sources,
 active launchers, overridden definitions and validation errors. `doctor` consumes
 this same inventory and reports the same rejection diagnostic. List exits nonzero
 when any definition is invalid. An invalid override is still visible even when
@@ -329,8 +329,8 @@ kander terminal test <name>
 
 Attach the **complete output**, terminal version, operating system and definition
 file to the contribution. `<name>` can identify a definition or one of its
-launchers. Definitions are tried in inventory order (embedded, then global,
-then project); within each definition a matching launcher name is tried before
+launchers. Definitions are tried in inventory order (embedded, then global);
+within each definition a matching launcher name is tried before
 the definition name, and a definition-name match uses its first launcher in
 sorted order. The first match wins, so an earlier definition named `<name>` is
 selected before a later definition that provides a launcher `<name>`. For tmux, run `terminal test tmux` inside tmux;

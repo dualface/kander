@@ -38,16 +38,22 @@ notify --kind fix|sync|wrap-up   /   dispatch prepare (非保持者)
 すべてのディスパッチは `kind` を宣言し、セマンティックな証拠を添付する必要があります：
 
 ```sh
-# 修正ディスパッチの送信
+# 修正ディスパッチの送信（--evidence-file と --message-file は stdin 用に - 指定も可能、1 回につき最大 1 つ）
 kander notify <task-id> --kind fix --base <40桁-SHA> \
   --evidence-file <証拠ファイル.json> --message-file <UTF8メッセージ>
 
 # 未受領ディスパッチの再送
 kander resume <task-id> --dispatch-id <id> --message-file <UTF8メッセージ>
 
-# ディスパッチ状態の確認
+# ディスパッチ状態の確認と JSON 入力スキーマの表示（プロジェクト未バインド可）
 kander dispatch show <task-id> <id>
+kander notify --schema
+kander resume --schema
+kander dispatch prepare --schema
+kander dispatch authorize-wrap-up --schema
 ```
+
+（`kander dispatch prepare`、`kander dispatch authorize-wrap-up`、`kander update --file` / `--contract-decision-file`、`kander notify`、`kander resume` はいずれも `-` による有界な `stdin` 読み込みに対応します。1 回の呼び出しにつき `-` は最大 1 つです。）
 
 | 種別 | 状態遷移 | 必要なバインド証拠 |
 |---|---|---|

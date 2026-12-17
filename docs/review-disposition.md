@@ -52,10 +52,11 @@ The decisions of this section and of sections 5 and 6 (plan creation, cycle rebi
 kander review plan <absolute-CWD> <absolute-plan.json>
 kander review extend-plan <absolute-CWD> <absolute-extension.json>
 kander review progress <absolute-CWD> <task-id>
-kander review <plan|extend-plan|assign|disposition|interpret|advance|close> --schema
+kander review --schema
+kander review <plan|extend-plan|assign|disposition|interpret|map-legacy|advance|close|abandon> --schema
 ```
 
-`--schema` prints that command's fields, required flag, type, closed values, and a description in the interface language. It does not take a worktree or a JSON file and does not write the board. An extension file rejects unknown fields such as `cwd` and `report_language`; those belong on the plan file.
+`--schema` prints that command's fields, required flag, type, closed values, and descriptions (structured JSON with `--json`). It requires no project binding, takes no worktree or JSON file, and does not write the board. All JSON file inputs on `review` evidence subcommands (and `--requirements-file` / `--advance-file` on `kander review`, at most one `-` per invocation) also accept `-` to read bounded JSON from `stdin`. An extension file rejects unknown fields such as `cwd` and `report_language`; those belong on the plan file.
 
 Supply an absolute worktree path as the CWD argument. The client resolves symlinks and cleans the path for local Git checks. For `review plan` the JSON `cwd` must also be absolute and resolve to the same directory. The client compares the resolved paths with `board.SameReviewCWD`, which ignores case and slash direction on Windows and respects case on POSIX. The server stores `project:<id>` in the plan, run and closure evidence so clients can use different local paths for the same project.
 
@@ -477,7 +478,7 @@ A fix dispatch normally binds a run at its base. A batch that an older binary ad
 Run an incremental review pointing to the predecessor run:
 
 ```sh
-kander review run --task <task-id> --previous-run-id <run-id>
+kander review [agent] --task <task-id> --batch-id <batch-id> --previous-run-id <run-id> <CWD> <base-commit> <commit> <role> <task-context>
 ```
 
 The reviewer prompt automatically receives the predecessor report, author dispositions, and the aggregated batch view.

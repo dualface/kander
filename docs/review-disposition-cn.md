@@ -420,8 +420,10 @@ kander review advance <绝对工作目录> <推进请求.json>
 启动增量审查并关联前置轮次：
 
 ```sh
-kander review run --task <task-id> --previous-run-id <run-id>
+kander review [agent] --task <task-id> --batch-id <batch-id> --previous-run-id <run-id> <CWD> <base-commit> <commit> <role> <task-context>
 ```
+
+注：`kander review --schema` 以及 `kander review <plan|extend-plan|assign|disposition|interpret|map-legacy|advance|close|abandon> --schema` 均支持无项目绑定直接查看字段结构（`--json` 输出结构化对象），各 JSON 输入文件参数亦支持传入 `-` 从 `stdin` 有界读取（单次调用至多一个 `-`）。
 
 系统会自动将上一轮报告、不可篡改的作者处置记录以及汇总视图载入审查 Agent 上下文。
 

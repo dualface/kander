@@ -38,7 +38,7 @@ Author: [dualface](https://github.com/dualface)
 ## How Is a Task Card Executed?
 
 - Following the rules, the Agent runs `kander start` to launch an Agent that executes the task described in the card.
-- The user can run `kander` to open the TUI and view the status of all tasks.
+- The user can run `kander` to open the TUI (or `kander web` for the local web UI) and view the status of all tasks.
 
 ## TUI
 
@@ -56,7 +56,7 @@ For a completion count, use the `completed` result. To count completions over a 
 
 ## Tune the Executing Agent
 
-- Assign different Agents and models to tasks of different sizes.
+- Assign different Agents and models across the four `DIFFICULTY` tiers (`routine`, `standard`, `hard`, `frontier`).
 - Balance quality and cost.
 
 ![Execution settings: Agent, model, and effort for large and small tasks](images/how-to-advance-tasks/execution-agents.png)

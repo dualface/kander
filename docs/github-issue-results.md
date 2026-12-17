@@ -69,7 +69,9 @@ consent. No separate result session is started from `kander move`.
 The `internal/issue.ResultProvider` contract is separate from `IssueProvider`, which
 stays read-only for existing consumers. `ghcli` implements both. The result command
 has four actions: `start` (default), `inspect`, `apply` and `decide`. The last two
-consume `--file <UTF8 JSON>`. Exact proposal/decision JSON and agent duties are in
+consume `--file <UTF8 JSON>` (or `--file -` for bounded `stdin` input up to 64 KiB),
+and `kander issue result --schema [--action apply|decide]` prints their input schemas
+without requiring a project binding. Exact proposal/decision JSON and agent duties are in
 [`KANDER-ISSUE-RULES.md`](../rules/KANDER-ISSUE-RULES.md#completed-result-reconciliation).
 
 Inspection returns current spec/report, completion-document delivery SHAs, card

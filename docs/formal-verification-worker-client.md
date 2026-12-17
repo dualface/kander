@@ -197,12 +197,11 @@ includes 506 concrete events and 93 additional traces for later transitions.
   A foreground SIGINT belongs to the agent. Cancellation reporting requires
   a proven unclaimed, rolled-back or released outcome.
 
-[Negative controls](../internal/launch/kernel_adoption_test.go) refuse each
-repair step, dispatch and response handling, and check the durable state
-before retry. [Adoption tests](../internal/launch/remote_adopt_recovery_test.go),
+[Adoption and recovery tests](../internal/launch/remote_adopt_recovery_test.go),
 [member recovery tests](../internal/launch/remote_group_recovery_test.go)
-and [signal tests](../internal/launch/interrupt_test.go) exercise the Go
-effects. The proofs assume accurate pane, provider and service observations,
+and [signal tests](../internal/launch/interrupt_signal_posix_test.go) exercise the Go
+effects, including refusal of repair steps, dispatch/response handling, and durable state
+checks before retry. The proofs assume accurate pane, provider and service observations,
 server idempotency for the frozen call, reliable signal delivery, mutual
 exclusion and atomic journal and credential replacement.
 
@@ -212,7 +211,7 @@ exclusion and atomic journal and credential replacement.
 
 | Kernel | Differential replay | Production boundary |
 | --- | --- | --- |
-| `clientlaunchreceipt` | 14 events, depth 5, 252 state-event rows | [Journal creation](../internal/remote/local_action.go), [schema-1 codec](../internal/remote/launch_receipt.go), [starter](../internal/launch/remote_start.go), [allocation and recovery](../internal/launch/remote_launch_receipt.go) |
+| `clientlaunchreceipt` | 14 events, depth 5, 252 state-event rows | [Journal creation & schema-1 codec](../internal/remote/local_action.go), [starter](../internal/launch/remote_start.go), [allocation and recovery](../internal/launch/remote_launch_receipt.go) |
 | `clientlaunchcontrol` | Full Boolean alphabet, depth 1, 124 rows | [Live failure judgment and restart](../internal/launch/kernel.go), [locked stop proof](../internal/remote/launch_stop_proof.go) |
 
 The nine persisted phases are `prepared`, `allocating-session`, `session-ready`, `claim-pending`, `launching`, `prompt-attempted`, `complete`, `failed` and `unresolved`. Absent and unknown represent the initial and unrecognized inputs. A failed attempt can retry only under a new execution ID. The deferred session allocator changes `AllocationState` while preserving `claim-pending`. A deferred allocation in progress blocks a second allocation and entry into launch. The starter flushes the pending marker before the claim and the sent marker before issuing the agent command. An interrupted flush never authorizes the command.
@@ -221,9 +220,9 @@ The nine persisted phases are `prepared`, `allocating-session`, `session-ready`,
 
 [Rollback and takeover release](../internal/launch/launch_abandonment.go) flush a pending operation in the schema-1 result slot before sending it. The key binds the original grant, execution, generation, command evidence and exact update. Recovery replays the original claim receipt to obtain the token without reinstalling the credential. It retries the frozen operation before requiring an active holder. The service receipt must match the task, client, execution, generation and expected settled status. The client then removes only that credential and flushes `failed` with an empty result. The `sendIntent` gate requires a successful flush under the lock at every attempt. This covers a visible file replacement followed by a failed file or directory sync.
 
-After an exact release receives a revision conflict or an expired-ticket refusal, the client reads the execution again. The `refreshRelease` gate requires the same standing holder, a fresh locked stop proof and a pending takeover without an execution address or live observation. The replacement binds the new revision and ticket and must pass the same flush gate. A human edit can advance the evidence cursor. Release preserves the edited document and never restores a card snapshot. If stop evidence is insufficient for the current holder, the client saves `unresolved` and retains the credential. A transient read failure or a different holder cannot authorize replacement. [Release recovery tests](../internal/launch/launch_release_recovery_test.go) exercise these cases against the service.
+After an exact release receives a revision conflict or an expired-ticket refusal, the client reads the execution again. The `refreshRelease` gate requires the same standing holder, a fresh locked stop proof and a pending takeover without an execution address or live observation. The replacement binds the new revision and ticket and must pass the same flush gate. A human edit can advance the evidence cursor. Release preserves the edited document and never restores a card snapshot. If stop evidence is insufficient for the current holder, the client saves `unresolved` and retains the credential. A transient read failure or a different holder cannot authorize replacement. [Receipt and stop-proof recovery tests](../internal/launch/receipt_stop_proof_remote_test.go) exercise these cases against the service.
 
-The joint recovery proof models the pending disk intent, the atomic service mutation and receipt, and credential removal. For an authorized original or refreshed intent, any finite sequence of interruptions during sync, before submission, after commit or after credential removal permits exactly one service mutation and the authorized terminal phase when IO succeeds. This assumes durable service idempotency receipts and eventual access to the original grant. [Fault injection](../internal/launch/launch_abandonment_test.go) covers lost replies, failed final saves, expired tickets, a successor generation and mismatched identities. The filesystem, exclusive lock and flush guarantees, execution identity checks, service observations, process and pane operations and interruption callbacks remain Go or external obligations. [Negative controls](../internal/launch/kernel_test.go) check that rejected events preserve both the journal and its file. [Breakpoint tests](../internal/launch/start_order_breakpoint_test.go) compare the locked stop proof with real claim recovery, including sent, legacy and unknown receipts.
+The joint recovery proof models the pending disk intent, the atomic service mutation and receipt, and credential removal. For an authorized original or refreshed intent, any finite sequence of interruptions during sync, before submission, after commit or after credential removal permits exactly one service mutation and the authorized terminal phase when IO succeeds. This assumes durable service idempotency receipts and eventual access to the original grant. [Receipt/stop-proof tests](../internal/launch/receipt_stop_proof_remote_test.go) and [late-failure tests](../internal/launch/late_failure_test.go) cover lost replies, failed final saves, expired tickets, successor generations, mismatched identities, journal preservation on rejected events, and locked stop proofs compared with real claim recovery. The filesystem, exclusive lock and flush guarantees, execution identity checks, service observations, process and pane operations and interruption callbacks remain Go or external obligations.
 
 ## Dismissal and final pane observation
 

@@ -29,7 +29,7 @@ Kander v2 采用了客户端-服务端架构。本机（或局域网内）运行
 - [交付](#交付)
 - [Kander 适合什么场景，不适合什么场景](#kander-适合什么场景不适合什么场景)
 
-~
+---
 
 ## 你需要准备什么
 
@@ -40,7 +40,7 @@ Kander v2 采用了客户端-服务端架构。本机（或局域网内）运行
     - 准备一个空的远程 Git 仓库，比如 GitHub、GitLab 或自建 Git 服务。
     - 本例通过 `origin` 同步任务提交和审核证据。只在本机开发时，v2 也支持用 `kander init --local --project todo-demo` 绑定本地仓库。
 2. 至少一个编码 Agent CLI
-    - Kander 支持 Claude Code、Codex、Grok、Cursor、Pi 等主流 CLI Agent。确保你已经登录，并能在终端里正常跑通至少一个。
+    - Kander 内置 10 个主流 CLI Agent 定义（Claude Code、Codex、Grok、Cursor、Pi、Devin、Droid、Kimi、OpenCode、Antigravity/`agy`），并支持通过 Schema v2 自定义更多 Agent 插件（`kander agent`）。确保你已经登录，并能在终端里正常跑通至少一个。
     - **强烈建议准备两个不同厂商的 Agent 或模型。** 写代码和审代码尽量不用同一家，这样盲区不重叠。规划阶段用顶级模型，简单的执行卡可以交给更快的模型。
 3. tmux（推荐）
     - Kander 用它在独立的 tmux 窗口里并行拉起多个 Agent，你也可以随时切过去旁观或接管。
@@ -53,7 +53,7 @@ Kander v2 采用了客户端-服务端架构。本机（或局域网内）运行
 4. Python 3.11+
     - 本文示例使用 Python（后端 + `ruff` 代码检查 + `pytest` 测试 + 标准库 `sqlite3`）和原生 HTML/CSS/JS（前端零构建依赖）。推荐安装 `uv`，或者直接使用自带的 `python3 -m venv`。
 
-~
+---
 
 ## 创建项目
 
@@ -86,7 +86,7 @@ git push -u origin main
 
 > 本例采用远程仓库模式，请先执行 `git remote add origin` 和 `git push`。任务卡会基于已推送的提交创建独立的 Git Worktree 和任务分支。
 
-~
+---
 
 ## 安装 Kander
 
@@ -115,7 +115,7 @@ kander install
 向导会引导你完成几项基础设置：
 
 - 选择界面语言。
-- 将内置规则文件释放到 `~/.agents/kander/`。Kander v2 不会修改各个 Agent 的全局配置文件。
+- 将内置规则文件释放到 `---/.agents/kander/`。Kander v2 不会修改各个 Agent 的全局配置文件。
 - 选择服务模式。本机单人使用直接选“在本机安装服务”，默认监听 `127.0.0.1:7878`，并注册本地的 server 和 worker 服务。
 
 安装完成后，顺手跑一次体检，确认 Kander 检测到了你的 Agent 和终端启动器：
@@ -143,9 +143,9 @@ kander init --project todo-demo
 
 这一步会做四件事：
 
-1. 在 `kander server` 上注册 `todo-demo` 项目，并绑定当前仓库的 `origin` 地址。v2 不再在项目目录下生成本地 `kanban/` 目录，看板数据统一由服务端托管。
+1. 在 `kander server` 上注册 `todo-demo` 项目，并绑定当前仓库的 `origin` 地址。v2 不再在项目目录下生成本地 `kanban/` 目录，看板数据统一由服务端托管在各项目的 `project.sqlite` 数据库中。
 2. 在项目根目录写入稀疏配置文件 `.kander-config.json`，记录项目绑定信息。
-3. 写入项目规则入口引用：在 `AGENTS.md` 中添加指向 `~/.agents/kander/KANDER-AGENTS.md` 的引用。如果项目已有 `CLAUDE.md`，也会按对应格式处理。
+3. 写入项目规则入口引用：在 `AGENTS.md` 中添加指向 `---/.agents/kander/KANDER-AGENTS.md` 的引用。如果项目已有 `CLAUDE.md`，也会按对应格式处理。
 4. 引导初始化项目策略（`kander policy init`），包括分支模式、大小卡的审核阶段开关以及 Agent 对话语言。练手项目可选 `main-only` 分支模式，正式项目常用 `main-develop`。本文选 `main-only`，任务分支直接合入 `main`。
 
 **记得提交。** `kander init` 不会自动执行任何 Git 写操作。你需要手动把生成的规则入口提交到仓库。`kander init` 的输出会列出它改动的文件。如果其中有 `CLAUDE.md`，也要一起加进 `git add`：
@@ -172,7 +172,7 @@ git push
 
 ![配置任务执行与对话模型](images/getting-started/02-execution-models.png)
 
-任务分为 Large 和 Small 两类，按难度和风险划分，不按改动的文件数。满足下面任意一条就算 Large，拿不准时也按 Large 处理：
+任务按难度（`DIFFICULTY`）、风险（`RISK`）和范围（`SCALE`）三轴评估，而不只看改动的文件数。执行阶段按 `DIFFICULTY` 分为 `routine` / `standard` / `hard` / `frontier` 四个档位路由到对应的 Agent 与模型；审核阶段按派生的 `SIZE`（Large / Small）控制流程。满足下面任意一条通常算高风险或大卡（Large），拿不准时按大卡处理：
 
 - 涉及多个模块或阶段。
 - 新增或修改跨模块、跨进程的协议或接口。
@@ -180,16 +180,16 @@ git push
 - 涉及认证、凭据等安全边界。
 - 建卡时还有没定下来的设计选择。
 
-审核分为两个阶段：
+审核默认分为两个阶段（也可在配置中将 `review_mode` 设为 `combined` 合并为单次审核运行）：
 
 - PMQA：关注任务结果是否对齐了任务目标，发现错漏都会提出来。
 - Security：关注代码实现的安全问题，以及被外部攻击的风险点。
 
 ![配置审核角色与模型](images/getting-started/03-review-models.png)
 
-通常建议使用 opus-5.5-high 来讨论需求和创建任务，执行任务可以使用 gpt-6.2-sol-high。最后审核阶段，PMQA 审核建议用 opus-5.5-medium，Security 可以选择 GLM 这类擅长网络安全、又不会过度阻断任务的模型。
+举例来说，可以用旗舰强模型（如 `opus-5.5-high`）讨论需求和创建任务，执行阶段按难度档位分别搭配强模型与快模型（如 `gpt-6.2-sol-high`），审核阶段用不同厂商的模型做交叉审核（如 PMQA 用 `opus-5.5-medium`，Security 选擅长安全分析又不过度阻断的模型）。具体模型名以当前可用模型为准。
 
-~
+---
 
 ## 用顶级模型做规划
 
@@ -247,7 +247,7 @@ todo-demo/
 └── tests/             # pytest 测试
 ```
 
-~
+---
 
 ## 写一份能验证的计划
 
@@ -326,7 +326,7 @@ todo-demo/
 
 刚建好的卡会先出现在“待办池”。如果刚才选了 2，编排会话很快就会把卡片 1 推进到“进行中”。
 
-~
+---
 
 ## 看卡片跑起来
 
@@ -349,7 +349,7 @@ todo-demo/
 | `c`     | 拉起一个独立的对话会话（随时讨论，不占卡片） |
 | `r`     | 手动刷新看板状态                             |
 
-在项目目录里运行 `kander list working` 和 `kander list review`，可以分别查看进行中和审核中的卡片。想看整个项目，运行 `kander list --json`。按 `state` 分组能看出卡片在哪一列，按 `result` 统计 `completed` 能算出累计完成量。
+在项目目录里运行 `kander list working` 和 `kander list review`，可以分别查看进行中和审核中的卡片。想看整个项目，运行 `kander list --json`；如果想在浏览器里查看看板，也可以运行 `kander web` 启动本地 Web 界面。需要做脚本集成或事件自动化时，所有输入型子命令支持 `--schema` 自描述与 `-` 从标准输入读取，还可以配合 `kander events list/tail`、`kander hook`（Webhook / Exec 事件钩子）与 `kander server export` 使用。按 `state` 分组能看出卡片在哪一列，按 `result` 统计 `completed` 能算出累计完成量。
 
 以 2026 年 12 月 14 日的 QuickTUI 看板为例，2,990 张卡中有 2,877 张已完成，另有 76 张归档、12 张废弃。还需要跟进的是剩下的 **25 张**，其中 9 张进行中、2 张审核中。要看最近一周交付了多少张，再按 `finished_at` 筛选已完成卡。12 月 8 日到 14 日上午，这个看板完成了 **161 张**。[查看 9 个项目的统计明细](production-stats-cn.md)
 
@@ -368,7 +368,7 @@ todo-demo/
 
 卡片 1 推进完成后，同组的卡片 2 就会紧接着自动接棒，搭出表现层、逻辑层、数据层完全解耦的基础 Web 界面。
 
-~
+---
 
 ## 审核循环
 
@@ -396,7 +396,7 @@ Kander 的做法是**把执行和审核物理隔离：**
 
 ![Kander 选项面板中的执行与两阶段审核流程图](images/getting-started/10-workflow-chart.png)
 
-~
+---
 
 ## 并行运行卡片
 
@@ -428,7 +428,7 @@ Kander 的做法是**把执行和审核物理隔离：**
 
 这时再打开 `kander` 看板，你会看到“进行中”列同时亮着两张卡。也可能卡片 5 已经进了“审核中”，卡片 3 还在补边界测试。或者卡片 3 刚合完，卡片 4 已经自动接上。你只需要在看板上看进度，偶尔处理需要人类拍板的决策。
 
-~
+---
 
 ## 交付
 
@@ -459,7 +459,7 @@ Kander 的做法是**把执行和审核物理隔离：**
 - 完整的验收与审核记录：每张卡跑了什么命令、审核拦下了什么问题、怎么修的，全部留在看板记录里，可以追溯。
 - 稳定的工程基线：项目已经有 `ruff`、`pytest`、三层架构和独立审核。后续继续加功能（比如标签筛选、截止日期、键盘快捷键），只需要接着往看板里添卡片。
 
-~
+---
 
 ## Kander 适合什么场景，不适合什么场景
 
@@ -479,6 +479,6 @@ Kander 用流程、隔离和独立审核，换取可预期的自动化交付质�
 - 方向还没想清楚的探索性原型：如果你自己都不知道要做什么，只想随便写点代码试手感，先用普通对话（或在看板里按 `c` 开个对话会话）把想法聊透，再决定要不要立卡。
 - 完全没有任何校验手段、也不打算写验收标准的项目：Kander 的门禁依赖可验证的契约。如果既没有构建、lint、测试，也不写清楚“怎样算完成”，审核 Agent 只能凭感觉评价，规则的作用会大打折扣。
 
-~
+---
 
 回到文章开头的问题：项目一变大，AI 就容易改乱。准备好了，就从这个 5 张卡的 Todo 项目开始：先装好 Kander v2，用你手头最强的模型把计划写扎实，然后打开 `kander`，看着它们一张一张跑进“已完成”。

@@ -13,7 +13,7 @@
 ## インストール方法
 
 1. [Kander v2](https://github.com/dualface/kander/releases) をダウンロードし、`kander install` でサーバーを設定します。
-2. Git リポジトリで `my-project` をプロジェクト名に置き換えて `kander init --project my-project` を実行し、案内に従ってルールの参照をコミットします。[導入手順](install-and-permissions.md#installation)
+2. Git リポジトリで `my-project` をプロジェクト名に置き換えて `kander init --project my-project` を実行し、案内に従ってルールの参照をコミットします。[入門ガイド](getting-started-ja.md) / [導入手順](install-and-permissions.md#installation)
 
 ## タスクカードはどこから来るのか?
 
@@ -38,7 +38,7 @@
 ## タスクカードはどのように実行されるのか?
 
 - Agent はルールに従い, `kander start` コマンドで別の Agent を起動し, カードに記述されたタスクを実行させる.
-- ユーザーは `kander` コマンドで TUI を起動し, すべてのタスクの状態を確認できる.
+- ユーザーは `kander` コマンドで TUI を起動する（または `kander web` でローカル Web UI を開く）ことで, すべてのタスクの状態を確認できる.
 
 ## TUI
 
@@ -56,7 +56,7 @@ kander list --json | jq '.tasks | group_by(.state) | map({key: .[0].state, value
 
 ## 実行 Agent の調整
 
-- タスクの規模ごとに異なる Agent とモデルを割り当てる.
+- 4 段階の `DIFFICULTY`（`routine` / `standard` / `hard` / `frontier`）ごとに異なる Agent とモデルを割り当てる.
 - 品質とコストのバランスを取る.
 
 ![実行設定: 大タスクと小タスクごとの Agent, モデル, 推論レベル](images/how-to-advance-tasks/execution-agents.png)

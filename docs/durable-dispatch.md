@@ -46,16 +46,22 @@ Two receipted rounds with one creation time stay valid, because their receipts o
 Every dispatch must declare a `kind` and attach semantic evidence:
 
 ```sh
-# Send a fix dispatch
+# Send a fix dispatch (--evidence-file and --message-file also accept - for stdin, at most one - per call)
 kander notify <task-id> --kind fix --base <40-char-SHA> \
   --evidence-file <evidence.json> --message-file <UTF8-message>
 
 # Resume an unaccepted dispatch
 kander resume <task-id> --dispatch-id <id> --message-file <UTF8-message>
 
-# Inspect dispatch status
+# Inspect dispatch status or JSON input schemas (board-free)
 kander dispatch show <task-id> <id>
+kander notify --schema
+kander resume --schema
+kander dispatch prepare --schema
+kander dispatch authorize-wrap-up --schema
 ```
+
+(`kander dispatch prepare`, `kander dispatch authorize-wrap-up`, `kander update --file` / `--contract-decision-file`, `kander notify`, and `kander resume` all support `-` to read bounded input from `stdin`, at most one `-` per invocation.)
 
 | Kind | Target Transition | Required Evidence Binding |
 |---|---|---|

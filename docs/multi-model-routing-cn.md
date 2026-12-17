@@ -128,13 +128,13 @@ CARD_REVIEW 应关注需求是否完整、验收标准的质量、范围是否�
 
 把分歧当作信息而不是噪音, 多模型路由才最有用.
 
-作者驳回一条必须处理的审核意见时, 要有事实依据, 证明该意见的某个关键前提不成立. 如果双方都无法确认起决定作用的运行时事实, 优先标为 `unverifiable`, 而不是给出没有依据的驳回.
+作者驳回一条必须处理的审核意见时, 要有事实依据证明该意见的某个关键前提不成立, 或给出范围依据. 严重度过高也属于范围依据: 第一阶段标为 `medium` 的问题, 如果其现实触发条件和后果属于 `low` 档, 可以凭此证据驳回并记入残余账本. 如果双方都无法确认起决定作用的运行时事实, 优先标为 `unverifiable`, 而不是给出没有依据的驳回.
 
 Kander 目前没有仲裁环节: 标为 `unverifiable` 的必须处理项交给用户决定. 未来可能的方向 (尚未实现) 是只把有争议的意见交给第三个模型, 而不是再跑一次完整审核. 这个模型要与作者和 PMQA 审核员都来自不同家族, 拿到的是任务契约、相关代码与 diff、审核意见及其证据、作者的驳回依据和客观验证证据, 绝不包括任何一方隐藏的思维链.
 
 ## 单卡覆盖
 
-按档位与规模路由适合大多数卡. 某张卡无论配置如何都需要特定 harness 或模型时, 在卡头里固定它: 执行者用 `EXEC_AGENT` / `EXEC_MODEL` / `EXEC_EFFORT`, 审核员用 `REVIEW_PMQA_*` / `REVIEW_SECURITY_*` (见 `rules/snippets/commands/start.md`「Card Pins」). 固定过的卡会在 `EXEC_RESOLVED` 和 `REVIEW_<ROLE>_RESOLVED` 中记录每个环节实际的选择方式, 每个值标为 `forced`、`cli` 或执行者的 `config:<tier>`（审核员为 `config:<large|small>`）, 以后的读者能分清是有意覆盖还是路由默认. 固定值随卡片契约冻结; 它用于用户对某一张卡的决定, 不能代替路由配置.
+按档位与规模路由适合大多数卡. 某张卡无论配置如何都需要特定 harness 或模型时, 在卡头里固定它: 执行者用 `EXEC_AGENT` / `EXEC_MODEL` / `EXEC_EFFORT`, 审核员用 `REVIEW_PMQA_*` / `REVIEW_SECURITY_*` (见 [Card Pins](../rules/snippets/commands/start.md)). 固定过的卡会在 `EXEC_RESOLVED` 和 `REVIEW_<ROLE>_RESOLVED` 中记录每个环节实际的选择方式, 每个值标为 `forced`、`cli` 或执行者的 `config:<tier>`（审核员为 `config:<large|small>`）, 以后的读者能分清是有意覆盖还是路由默认. 固定值随卡片契约冻结; 它用于用户对某一张卡的决定, 不能代替路由配置.
 
 ## 不要写死的东西
 
@@ -149,4 +149,4 @@ Kander 中稳定的概念是:
 - 为每条审核意见和处置保留持久证据;
 - 用客观验证解决模型之间的分歧.
 
-具体的 Agent 和模型名通过 Kander 现有的 `kanban_agents`、`reviewers`、`models.kanban`、`models.review` 和 `models.review_roles` 设置配置. 配置方式和审核模板契约见 [自定义执行 Agent](agent-definitions.md) (英文).
+具体的 Agent 和模型名通过 Kander 现有的 `kanban_agents`、`reviewers`、`review_mode`、`combined_review`、`models.kanban`、`models.review` 和 `models.review_roles` 设置配置. 配置方式和审核模板契约见 [自定义执行 Agent](agent-definitions.md) (英文).
