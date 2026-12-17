@@ -80,7 +80,9 @@ func openReadOnlyScope(serverFlag string, projects []string, allProjects bool) (
 		}
 	}
 	if serverURL == "" || needBoundProject {
+		restoreOverlay := config.KeepEmptyOverlay()
 		loaded, err := config.Load(false)
+		restoreOverlay()
 		if err != nil {
 			return eventScope{}, err
 		}

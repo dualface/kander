@@ -98,6 +98,7 @@ func NewRootWithOptions(options RootOptions) *cobra.Command {
 	}
 	command.GateProject(root, remote.CheckProject)
 	command.BeforeRun(root, startupMaintenance)
+	preserveEmptyOverlayForReadOnlyCommands(root)
 	return root
 }
 
