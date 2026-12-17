@@ -777,4 +777,24 @@ func TestHookReplayOfflinePersistedCustomHooksDirDisambiguation(t *testing.T) {
 	if checkRes.Results[0].Path != notADir || checkRes.Results[0].Status != "fail" || checkRes.Results[0].Detail == "" {
 		t.Fatalf("expected check failure pointing at %q, got %+v", notADir, checkRes.Results[0])
 	}
+
+	code, _, stderr = runHookCmd(t, "replay", "same-hook", "--scope", "server", "--since", "2026-12-14T00:00:00Z", "--data", dataDir, "--json")
+	if code != 1 {
+		t.Fatalf("expected exit 1 on explicit offline server replay with unreadable persisted hooks_dir: code=%d stderr=%q", code, stderr)
+	}
+	if strings.Contains(stderr, "not found") {
+		t.Fatalf("explicit offline server replay misreported directory read error as not found: %q", stderr)
+	}
+	if !strings.Contains(stderr, checkRes.Results[0].Detail) {
+		t.Fatalf("expected explicit offline server replay error %q to contain directory error %q", stderr, checkRes.Results[0].Detail)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "events.sqlite")); !os.IsNotExist(err) {
+		t.Fatalf("explicit offline server replay with unreadable hooks_dir touched events.sqlite: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, hooks.DispatchDBName)); !os.IsNotExist(err) {
+		t.Fatalf("explicit offline server replay with unreadable hooks_dir wrote server dispatch.sqlite: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(clientHome, hooks.DispatchDBName)); !os.IsNotExist(err) {
+		t.Fatalf("explicit offline server replay with unreadable hooks_dir wrote worker dispatch.sqlite: %v", err)
+	}
 }
