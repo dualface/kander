@@ -23,8 +23,6 @@ import (
 	"github.com/dualface/kander/v2/internal/testassert"
 )
 
-// reclaimFixture is the harness server with one registered checkout of its
-// project "demo", as host.json records it.
 type reclaimFixture struct {
 	*harness
 	project *client.Project
@@ -66,8 +64,6 @@ func (f *reclaimFixture) write(path, text string) {
 	testassert.NoErr(f.t, os.WriteFile(path, []byte(text), 0o600))
 }
 
-// card creates a card, trashing it when terminal, with the worktree of its
-// first generation and its intent.
 func (f *reclaimFixture) card(slug string, terminal bool) (string, string) {
 	f.t.Helper()
 	ctx := f.t.Context()
@@ -87,8 +83,6 @@ func (f *reclaimFixture) card(slug string, terminal bool) (string, string) {
 	return task.TaskID, path
 }
 
-// reclaimClock holds back the rounds of the reclaim loop until the test asks
-// for the next one; every other wait of the worker runs on real time.
 type reclaimClock struct {
 	next  chan time.Time
 	waits chan time.Duration
@@ -99,7 +93,7 @@ func newReclaimClock(o *Options) *reclaimClock {
 	o.ReclaimWorktrees = true
 	o.ReclaimInterval = 10*time.Minute + time.Nanosecond
 	o.After = func(d time.Duration) <-chan time.Time {
-		if d != 10*time.Minute+time.Nanosecond {
+		if d <= 5*time.Minute {
 			return time.After(d)
 		}
 		c.waits <- d
@@ -108,20 +102,21 @@ func newReclaimClock(o *Options) *reclaimClock {
 	return c
 }
 
-// round waits for the end of the running round.
-func (c *reclaimClock) round(t *testing.T) {
+func (c *reclaimClock) round(t *testing.T) time.Duration {
 	t.Helper()
 	select {
-	case <-c.waits:
+	case d := <-c.waits:
+		return d
 	case <-time.After(waitCap):
 		t.Fatal("the reclaim round did not end")
+		return 0
 	}
 }
 
-func (c *reclaimClock) run(t *testing.T) {
+func (c *reclaimClock) run(t *testing.T) time.Duration {
 	t.Helper()
 	c.next <- time.Now()
-	c.round(t)
+	return c.round(t)
 }
 
 func exists(path string) bool {
@@ -129,10 +124,8 @@ func exists(path string) bool {
 	return err == nil
 }
 
-// A managed and an unmanaged worker remove the worktrees of terminal cards in
-// their first round, after the environment is resolved, and again in every
-// later round.
 func TestReclaimLoopRemovesWorktreesOfTerminalCards(t *testing.T) {
+	const roundElapsed = 30 * time.Second
 	for _, managed := range []bool{false, true} {
 		t.Run(map[bool]string{false: "unmanaged", true: "managed"}[managed], func(t *testing.T) {
 			f := newReclaimFixture(t)
@@ -141,7 +134,7 @@ func TestReclaimLoopRemovesWorktreesOfTerminalCards(t *testing.T) {
 			o := f.workerOptions()
 			o.Managed = managed
 			clock := newReclaimClock(&o)
-			var resolved sync.Once
+			var resolved, firstRound sync.Once
 			ready := make(chan struct{})
 			o.ResolveEnvironment = func(context.Context, []string) (Resolution, error) {
 				resolved.Do(func() { close(ready) })
@@ -155,16 +148,17 @@ func TestReclaimLoopRemovesWorktreesOfTerminalCards(t *testing.T) {
 				}
 				testassert.CheckFalse(t, opts.Checkout != "" || opts.Probe != nil || opts.Mainline != config.MainlineBranch(config.DefaultConfig()), "options: %+v", opts)
 				testassert.CheckTrue(t, testassert.OkOf(ctx.Deadline()), "one card has no budget")
+				firstRound.Do(func() { f.advance(roundElapsed) })
 				return s.ReclaimTaskWorktrees(ctx, task, opts)
 			}
 			stop := serveWorker(t, o)
 			defer stop()
-			clock.round(t)
+			testassert.Eq(t, clock.round(t), o.ReclaimInterval-roundElapsed)
 			if exists(done) || !exists(working) {
 				t.Fatalf("first round: done %v working %v", exists(done), exists(working))
 			}
 			_, later := f.card("later-card", true)
-			clock.run(t)
+			testassert.Eq(t, clock.run(t), o.ReclaimInterval)
 			if exists(later) || !exists(working) {
 				t.Fatalf("second round: later %v working %v", exists(later), exists(working))
 			}
@@ -172,7 +166,6 @@ func TestReclaimLoopRemovesWorktreesOfTerminalCards(t *testing.T) {
 	}
 }
 
-// A worker that does not reclaim worktrees starts no loop.
 func TestWorkerReclaimsOnlyWhenAsked(t *testing.T) {
 	f := newReclaimFixture(t)
 	_, path := f.card("kept-card", true)
@@ -188,8 +181,6 @@ func TestWorkerReclaimsOnlyWhenAsked(t *testing.T) {
 	}
 }
 
-// A round that blocks delays neither the renewals nor the idle exit, and the
-// stop of the worker cancels it.
 func TestReclaimLoopDoesNotHoldTheWorker(t *testing.T) {
 	f := newReclaimFixture(t)
 	f.card("blocked-card", true)
@@ -233,7 +224,6 @@ func (r *recordedLog) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// take returns the recorded lines and forgets them.
 func (r *recordedLog) take() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -242,7 +232,6 @@ func (r *recordedLog) take() []string {
 	return lines
 }
 
-// matching counts the lines that hold every part.
 func matching(lines []string, parts ...string) int {
 	count := 0
 	for _, line := range lines {
@@ -253,8 +242,6 @@ func matching(lines []string, parts ...string) int {
 	return count
 }
 
-// Every removal is logged; a kept entry warns once per card and reason in ten
-// minutes, and one that waits for the executor is only a debug line.
 func TestReclaimLoopLogs(t *testing.T) {
 	f := newReclaimFixture(t)
 	task, _ := f.card("logged-card", true)
@@ -286,8 +273,6 @@ func TestReclaimLoopLogs(t *testing.T) {
 	check(round(), 1)
 }
 
-// A project that cannot be opened is a warning and does not stop the round, and
-// the cards a spent round left start the next one.
 func TestReclaimRoundSkipsBrokenProjectsAndResumesAfterItsBudget(t *testing.T) {
 	f := newReclaimFixture(t)
 	first, _ := f.card("a-card", true)
@@ -307,7 +292,6 @@ func TestReclaimRoundSkipsBrokenProjectsAndResumesAfterItsBudget(t *testing.T) {
 		return remote.TaskWorktreeReport{}
 	}
 	w := newLoop(o)
-	// Less than the full budget of one card is left after the first one.
 	spend = reclaimRoundBudget - remote.TaskWorktreeTimeout + time.Second
 	for range 3 {
 		w.reclaimRound(t.Context())
@@ -319,8 +303,6 @@ func TestReclaimRoundSkipsBrokenProjectsAndResumesAfterItsBudget(t *testing.T) {
 	}
 }
 
-// addHanging registers n projects and returns an open that never returns for
-// them, until the test ends, and serves every other registration.
 func (f *reclaimFixture) addHanging(n int) (func(context.Context, string, remote.ProjectRegistration) (*remote.Session, *config.Config, error), *atomic.Int32) {
 	f.t.Helper()
 	testassert.NoErr(f.t, remote.UpdateHostRecord(f.home, func(r *remote.HostRecord) error {
@@ -342,8 +324,6 @@ func (f *reclaimFixture) addHanging(n int) (func(context.Context, string, remote
 	}, opens
 }
 
-// Projects that never open cost the others nothing, and are not opened again
-// while the first open is still running.
 func TestReclaimRoundServesOtherProjectsWhileOpensHang(t *testing.T) {
 	f := newReclaimFixture(t)
 	_, path := f.card("served-card", true)
@@ -363,8 +343,6 @@ func TestReclaimRoundServesOtherProjectsWhileOpensHang(t *testing.T) {
 	}
 }
 
-// A project registered again under another directory is opened although the
-// open of the old directory never returned.
 func TestReclaimRoundOpensAReplacedRegistration(t *testing.T) {
 	f := newReclaimFixture(t)
 	_, path := f.card("moved-card", true)
@@ -390,7 +368,6 @@ func TestReclaimRoundOpensAReplacedRegistration(t *testing.T) {
 	testassert.False(t, exists(path), "the replaced registration was not served")
 }
 
-// A stop does not wait for an open that ignores its context.
 func TestReclaimStopDoesNotWaitForAHungOpen(t *testing.T) {
 	f := newReclaimFixture(t)
 	o := f.workerOptions()
@@ -412,8 +389,6 @@ func TestReclaimStopDoesNotWaitForAHungOpen(t *testing.T) {
 	}
 }
 
-// A handover stops the running round before the lock is released, a failed one
-// starts the loop again, and a blocked round delays no renewal.
 func TestReclaimLoopStopsForAHandoverAndComesBack(t *testing.T) {
 	f := newReclaimFixture(t)
 	f.card("handed-card", true)
