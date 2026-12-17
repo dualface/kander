@@ -24,7 +24,7 @@ import (
 
 const sampleTask = "20261118-sample-task"
 
-var groups = map[string]bool{"agent": true, "coordinator": true, "decision": true, "dispatch": true, "hook": true, "host": true, "issue": true, "order": true, "policy": true, "residual": true, "server": true, "service": true, "service install": true, "service uninstall": true, "terminal": true}
+var groups = map[string]bool{"agent": true, "coordinator": true, "decision": true, "dispatch": true, "events": true, "hook": true, "host": true, "issue": true, "order": true, "policy": true, "residual": true, "server": true, "service": true, "service install": true, "service uninstall": true, "terminal": true}
 
 type leafCommand struct {
 	*cobra.Command
@@ -82,6 +82,8 @@ var samplePositionals = map[string][]string{
 	"dispatch settle":              {sampleTask, "d1", "3"},
 	"dispatch show":                {sampleTask, "d1"},
 	"doctor":                       {},
+	"events list":                  {},
+	"events tail":                  {},
 	"guard-write":                  {"main.go"},
 	"gc":                           {},
 	"hook check":                   {},
@@ -163,13 +165,13 @@ var samplePositionals = map[string][]string{
 }
 
 var sampleValues = map[string]string{
-	"action": "inspect", "advance-file": "advance.json", "agent": "claude", "assignee": "alice", "base": "abc123", "batch-id": "batch-1",
+	"action": "inspect", "advance-file": "advance.json", "after-seq": "1", "agent": "claude", "assignee": "alice", "base": "abc123", "batch-id": "batch-1", "before-seq": "2",
 	"card": sampleTask, "category": "environment", "commit": "HEAD", "contract-decision-file": "decision.md", "cursor": "opaque", "data": "/tmp/data", "decision": "ref-1",
 	"delivery-commit": "abc123", "description-file": "description.md", "difficulty": "standard", "disposition": "reviews/a.json", "dispatch-id": "dispatch-1", "document": "plan.md",
 	"duplicate-of": sampleTask, "event-file": "event.json", "event-id": "ep-1:1", "evidence-file": "evidence.json", "execution-epoch": "2", "expect-revision": "3",
 	"file": "input.md", "from": "/tmp/board", "group": "20261125-example-group", "head": "HEAD", "heartbeat": "5", "hook": "myhook", "host": "build-b", "kind": "fix", "label": "bug",
 	"language": "en", "launcher": "herdr", "limit": "5", "listen": "127.0.0.1:7878", "log-keep": "64MiB", "message": "hello",
-	"message-file": "message.md", "older-than": "7d", "operation-id": "operation-1", "out": "/tmp/out", "owner": "codex", "pane": "pane-1", "prev-state": "todo", "previous-run-id": "run-0",
+	"message-file": "message.md", "older-than": "7d", "operation-id": "operation-1", "order": "desc", "out": "/tmp/out", "owner": "codex", "pane": "pane-1", "prev-state": "todo", "previous-run-id": "run-0",
 	"project": "demo", "reason": "because", "refresh": "2", "git-remote": "https://example.com/r.git", "renew": "10s",
 	"repo": "github.com/owner/repo", "requirement-decision": "PMQA=decision-1", "requirements-file": "requirements.json", "result": "completed", "risk": "low", "run-id": "run-1",
 	"scale": "S", "scope": "worker", "search": "query", "server": "http://127.0.0.1:7878", "since": "2026-12-14T00:00:00Z", "source": "HEAD", "state": "open", "status": "dead", "submitter": "bob", "task": sampleTask,
@@ -182,6 +184,12 @@ func sampleValue(path, flag string) (string, bool) {
 	}
 	if path == "hook test" && flag == "type" {
 		return "task.moved", true
+	}
+	if (path == "events list" || path == "events tail") && flag == "type" {
+		return "task.moved", true
+	}
+	if path == "events tail" && flag == "cursor" {
+		return "ep-1:1", true
 	}
 	if path == "hook test" && flag == "state" {
 		return "review", true
@@ -223,6 +231,7 @@ func requiredArguments(leaf leafCommand, skip string) []string {
 var replacedBy = map[string]string{"message-file": "message"}
 
 var flagContexts = map[string][]string{
+	"events list/after-seq":    {"--order", "asc"},
 	"hook replay/event-id":     {"--scope", "worker"},
 	"hook replay/server":       {"--scope", "worker", "--since", "2026-12-14T00:00:00Z"},
 	"hook replay/until":        {"--since", "2026-12-14T00:00:00Z", "--scope", "worker"},

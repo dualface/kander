@@ -56,6 +56,8 @@ kander hook deliveries [<name>] [--scope worker|server|all] [--data DIR] [--stat
 kander hook retry (<delivery-id> | --hook <name> --dead) [--scope worker|server] [--data DIR]
 kander hook replay <name> (--event-id ID | --since TIME [--until TIME]) [--limit N] [--scope worker|server] [--server URL] [--data DIR]
 kander hook reload [--scope worker|server|all] [--data DIR]
+kander events list [--server <URL>] [--project <name-or-id>]... [--all-projects] [--type <pattern>]... [--task <task-id>] [--group <group-id>] [--since <RFC3339>] [--until <RFC3339>] [--after-seq <N>] [--before-seq <N>] [--order <asc|desc>] [--limit <N>]
+kander events tail [--server <URL>] [--project <name-or-id>]... [--all-projects] [--type <pattern>]... [--task <task-id>] [--group <group-id>] [--cursor <epoch:seq>] [--since <RFC3339>] [--limit <N>] [--timeout <SECONDS>]
 kander init [--server <URL>] [--project <name>] [--local] [--rebind [--yes]] [project-path]
 kander policy show
 kander policy init [--yes]

@@ -50,6 +50,7 @@ A failed remote `start` or takeover `resume` adds notice `launch_diagnostics` wi
 | `policy_already_set` | 1 | `policy init`: the project already has a policy; use `policy set` |
 | `project_policy_unset` | 1 | `policy set`: the project has no policy yet; use `policy init` |
 | `integration_target_checkout_blocked` | 1 | Local target advancement is blocked by its checked-out worktree; preserve changes and resolve the obstruction before retrying the same integration operation |
+| `timeout` | 3 | `events tail`: `--timeout` expired before `--limit` matching events were received |
 | `failed` | 1 (or 2 for `review` evidence subcommands) | A failure without a more specific class |
 
 `review` evidence subcommands (`plan`, `extend-plan`, `assign`, `disposition`, `interpret`, `map-legacy`, `abandon`, `aggregate`, `advance`, `close`, `progress`, `publication`, `confirm`) report runtime and service failures with exit status `2` by contract (`dispositionFailure`), while still emitting the classified error code in the JSON error object.
@@ -60,7 +61,7 @@ A failed remote `start` or takeover `resume` adds notice `launch_diagnostics` wi
 
 The code of a failure is the first of these that applies:
 
-1. The code the command gave it: `usage`, `interactive_required`, `launch_unresolved`, `rules_reference_missing`, `main_worktree_missing`, `start_order_unsupported`, `check_<kind>`, `review_failed`, `server_not_running`, `server_reachable`, `server_configured`, `cancelled`, `gc_timeout`, `integration_target_checkout_blocked`.
+1. The code the command gave it: `usage`, `interactive_required`, `launch_unresolved`, `rules_reference_missing`, `main_worktree_missing`, `start_order_unsupported`, `check_<kind>`, `review_failed`, `server_not_running`, `server_reachable`, `server_configured`, `cancelled`, `gc_timeout`, `integration_target_checkout_blocked`, `timeout`.
 2. A service error: the board code when the service reports one, otherwise the service code. The message of a service error that carries a board code is the text the service sent; its language is decided by the service, not by `--lang`. Any other service error has a message of the client (`--lang`) followed by the service text.
 3. An unreachable service: `unreachable`.
 4. A checkout without a binding: `not_configured`.
@@ -119,17 +120,18 @@ The repository rebinding route uses `revision_conflict` (HTTP 409) when `expecte
 | `worktree_kept`, `worktree_reclaim_failed`, `worktree_reclaim_pending` | `move done` | Automatic local task worktree cleanup kept, deferred, or failed to remove entries |
 | `gc_close`, `gc_journal` | `gc`, `server gc` | Closing the offline GC target failed, or a launch-failure diagnostic journal entry was handled |
 | `contract_missing`, `contract_outdated` | `help`, `--help` | The installed command contract file is missing or differs from the embedded copy |
+| `event_stream_reset` | `events tail` | The server reset the event stream cursor (epoch change, pruning, or project reset); tail continues from the new cursor |
 
 A command that makes a remark has to put it through the notice function of `internal/command`; it never writes to standard error itself.
 
 ## Streaming commands
 
-`subscribe --follow` and `server start` (the foreground form) keep running after they started to write. Their standard output is not buffered.
+`subscribe --follow`, `events tail`, and `server start` (the foreground form) keep running after they started to write. Their standard output is not buffered.
 
 - A failure before the first line leaves standard output empty and writes one error object to standard error.
 - A failure after output started keeps the lines already written and ends standard error with one error object. The exit status is the same as without `--json`.
 - Every other line on standard error is one JSON object: `{"notice":{"code":"...","message":"..."}}`. `server start --foreground` is the exception for its logs, which were JSON lines already.
-- `server start --foreground --json` writes one line to standard output as soon as the server can serve: `listen`, `data_dir`, `pid`, `version`. `subscribe` writes its event lines as described in its contract.
+- `server start --foreground --json` writes one line to standard output as soon as the server can serve: `listen`, `data_dir`, `pid`, `version`. `subscribe` writes its event lines as described in its contract. `events tail --json` writes one raw `api.Event` object per line (NDJSON) as described in `rules/snippets/commands/events.md`.
 
 ## Interactive forms
 
@@ -180,6 +182,7 @@ Each command contract describes the result object of every command form in its `
 | `dismiss` | `rules/snippets/commands/dismiss.md` |
 | `dispatch` | `rules/snippets/commands/dispatch.md` |
 | `doctor` | `rules/snippets/commands/doctor.md` |
+| `events` | `rules/snippets/commands/events.md` |
 | `gc` | `rules/snippets/commands/gc.md` |
 | `guard-write` | `rules/snippets/commands/guard-write.md` |
 | `hook` | `rules/snippets/commands/hook.md` |
