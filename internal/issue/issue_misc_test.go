@@ -26,9 +26,6 @@ import (
 	"github.com/dualface/kander/v2/internal/version"
 )
 
-// TestEmbeddedFilesUseLF keeps carriage returns out of the binary. A Windows
-// checkout that converted line endings embedded CRLF files, and an imported
-// card then mixed CRLF template lines with the LF lines of its card skeleton.
 func TestEmbeddedFilesUseLF(t *testing.T) {
 	count := 0
 	testassert.NoErr(t, fs.WalkDir(importTemplateFS, ".", func(name string, d fs.DirEntry, err error) error {
@@ -91,7 +88,7 @@ func TestSanitizeWithinKeepsMarkerInsideLimit(t *testing.T) {
 }
 
 func TestSanitizeWithinMarkerSurvivesAnotherPass(t *testing.T) {
-	// "bearer example123..." would be long enough to redact, marker and all.
+
 	got := SanitizeWithin("bearer example123 and more", 20)
 	if got != "bearer example12 ..." || SanitizeWithin(got, 20) != got {
 		t.Fatalf("got %q, second pass %q", got, SanitizeWithin(got, 20))
@@ -186,8 +183,7 @@ func TestParseRemoteURLRejectsExplicitPort(t *testing.T) {
 		testassert.Eq(t, KindOf(err), ErrorUnsupportedHost, "kind=%q want %q for %q", KindOf(err), ErrorUnsupportedHost, input)
 		testassert.Contains(t, err.Error(), ":8443", "error does not name the port")
 	}
-	// Credentials are refused before the port, so an unsafe URL never turns
-	// into a port diagnostic and never echoes the secret.
+
 	_, _, err := ParseRemoteURL("https://user:" + secret + "@ghe.example.com:8443/acme/tool.git")
 	testassert.Eq(t, KindOf(err), ErrorInsecureRemote, "kind=%q want %q", KindOf(err), ErrorInsecureRemote)
 	testassert.NotContains(t, err.Error(), secret, "error leaks the credential")
@@ -230,7 +226,6 @@ func TestIssueImportAssessmentFlagsAndHelp(t *testing.T) {
 		})
 	}
 
-	// Invalid assessment values and --large conflict exit 2.
 	for _, bad := range [][]string{
 		{"42", "--difficulty", "easy"},
 		{"42", "--risk", "urgent"},
@@ -241,7 +236,6 @@ func TestIssueImportAssessmentFlagsAndHelp(t *testing.T) {
 		testassert.False(t, code != 2, "issue import %v: exit=%d, want 2", bad, code)
 	}
 
-	// --help includes the three new flags.
 	code, out, _ := run("--help")
 	testassert.False(t, code != 0 || !strings.Contains(out, "--difficulty") || !strings.Contains(out, "--risk") || !strings.Contains(out, "--scale"), "issue import --help missing assessment flags: exit=%d out=%q", code, out)
 }
@@ -278,7 +272,7 @@ func TestImportRemoteProtocolGate(t *testing.T) {
 }
 
 func TestResultCardUsesBoardUsesReport(t *testing.T) {
-	// SCALE: S with hard difficulty (derived SIZE: large) does not require report.md.
+
 	textS := "# Done\n\n- TYPE: Chore\n- SIZE: large\n- DIFFICULTY: hard\n- RISK: high\n- SCALE: S\n- RESULT: completed\n\n## SUMMARY\n\nDone.\n"
 	snapS := board.Snapshot{
 		Entry: board.Entry{TaskID: "20261208-s-task", State: "done", Kind: "large"},
@@ -288,13 +282,22 @@ func TestResultCardUsesBoardUsesReport(t *testing.T) {
 	repo := Repository{Host: "github.com", Owner: "acme", Name: "demo", URL: "https://github.com/acme/demo"}
 	testassert.NoErr(t, testassert.ErrOf(resultEvidence(snapS, "github://github.com/acme/demo/issues/1", repo, 1, snapS.Entry.TaskID, false, readNone)), "SCALE S card without report.md should succeed")
 
-	// SCALE: M with standard difficulty (derived SIZE: small) requires report.md.
 	textM := "# Done\n\n- TYPE: Chore\n- SIZE: small\n- DIFFICULTY: standard\n- RISK: medium\n- SCALE: M\n- RESULT: completed\n\n## SUMMARY\n\nDone.\n"
 	snapM := board.Snapshot{
 		Entry: board.Entry{TaskID: "20261208-m-task", State: "done", Kind: "small"},
 		Text:  textM,
 	}
-	testassert.Err(t, testassert.ErrOf(resultEvidence(snapM, "github://github.com/acme/demo/issues/1", repo, 1, snapM.Entry.TaskID, false, readNone)), "SCALE M card without report.md should fail")
+	_, err := resultEvidence(snapM, "github://github.com/acme/demo/issues/1", repo, 1, snapM.Entry.TaskID, false, readNone)
+	testassert.Err(t, err, "SCALE M card without report.md should fail")
+	testassert.Contains(t, err.Error(), snapM.Entry.TaskID, "missing report error should name card ID")
+	testassert.Contains(t, err.Error(), "report.md", "missing report error should name report.md")
+	testassert.NotContains(t, err.Error(), "large card", "missing report error should not contradict SIZE")
+
+	readBlank := func(string) ([]byte, bool, error) { return []byte(" \n\t "), true, nil }
+	_, blankErr := resultEvidence(snapM, "github://github.com/acme/demo/issues/1", repo, 1, snapM.Entry.TaskID, false, readBlank)
+	testassert.Err(t, blankErr, "SCALE M card with blank report.md should fail")
+	testassert.Contains(t, blankErr.Error(), "non-empty report.md", "blank report error should require non-empty report.md")
+	testassert.NotContains(t, blankErr.Error(), "large card", "blank report error should not contradict SIZE")
 }
 
 func TestIssueQueryNormalizeDefaults(t *testing.T) {
@@ -340,9 +343,6 @@ func TestIssueQueryNormalizeRejects(t *testing.T) {
 	}
 }
 
-// One list call keeps one page size for every page; a size that shrinks with
-// the collected count would move GitHub's (page-1)*per_page offset and return
-// duplicated and unreachable items.
 func TestIssueQueryPageSize(t *testing.T) {
 	query := IssueQuery{Limit: MaxIssueLimit}
 	testassert.Eq(t, query.PageSize(), MaxIssuePageSize, "page size")
@@ -443,11 +443,6 @@ func TestRepositoryValidateAndIssueURL(t *testing.T) {
 		t.Fatalf("kind=%q", KindOf(err))
 	}
 }
-
-// The validators of a result store were hand-written functions before the issue
-// result kernels decided them. The functions below are those originals, kept
-// as the oracle of the differential tests: for single violations the kernels
-// return exactly their errors, and for several the same verdict.
 
 func legacyValidateResultStore(store ResultStore, sourceKey, cardID string) error {
 	if store.Schema != 1 || store.SourceKey != sourceKey || store.TaskID != cardID || store.Records == nil || store.IssueID < 0 {
@@ -581,8 +576,6 @@ func errText(err error) string {
 	return err.Error()
 }
 
-// oracleStore is a published record with a refusal, a closed consent, and a
-// failure: every field the validators compare exists.
 func oracleStore(t *testing.T) (root string, repo Repository, id string, previous ResultStore, version string, work ResultWork) {
 	t.Helper()
 	root, repo, id, fake, version, decide := decisionFixture(t)
@@ -602,7 +595,6 @@ type storeMutation struct {
 	mutate func(*ResultStore, *ResultRecord)
 }
 
-// onDecision mutates the decision at an index when the record still has it.
 func onDecision(i int, f func(*ResultCloseRecord)) func(*ResultStore, *ResultRecord) {
 	return func(_ *ResultStore, r *ResultRecord) {
 		if i < len(r.Decisions) {
@@ -651,10 +643,6 @@ var storeMutations = []storeMutation{
 	{"checks changed", func(_ *ResultStore, r *ResultRecord) { r.Checks = nil }},
 }
 
-// TestResultStoreValidatorsAgreeWithTheOriginals compares the kernel-backed
-// validators with the original functions on every single mutation and every
-// pair of mutations of a store: the verdict is the same, and for one violation
-// the error is the same.
 func TestResultStoreValidatorsAgreeWithTheOriginals(t *testing.T) {
 	_, _, id, previous, version, work := oracleStore(t)
 	testassert.NoErr(t, legacyValidateResultStore(previous, previous.SourceKey, id))
@@ -669,9 +657,7 @@ func TestResultStoreValidatorsAgreeWithTheOriginals(t *testing.T) {
 	check := func(label string, ms ...storeMutation) {
 		next := apply(ms...)
 		single := len(ms) == 1
-		// The comparison facts read off the kernel projections are the comparisons of the records, in
-		// both directions; the failure log is a prefix by one append in the projections, so it is
-		// compared only when the new log is at most one entry longer.
+
 		if next.Records[version] != nil {
 			ids := newIdentities()
 			got := projectedFacts(projectRecord(previous, version, ids, work), projectRecord(next, version, ids, work))
@@ -704,10 +690,6 @@ func TestResultStoreValidatorsAgreeWithTheOriginals(t *testing.T) {
 	}
 }
 
-// TestResultStoreWorkAgreesWithTheOriginal covers the work relation of a new
-// record: it is written beside the existing one with every status, work digest,
-// evidence, member, commit, and version fact, and while the existing record is
-// published or uncertain.
 func TestResultStoreWorkAgreesWithTheOriginal(t *testing.T) {
 	_, _, _, published, version, work := oracleStore(t)
 	for _, oldStatus := range []string{"published", "uncertain", "rejected"} {
@@ -742,23 +724,19 @@ func TestResultStoreWorkAgreesWithTheOriginal(t *testing.T) {
 	}
 }
 
-// TestResultIdentitiesAreInjective covers the collision of a 32-bit digest the
-// review of the first version found: the two verification records below had the
-// same truncated SHA-256, so the projection said they were equal. Identities are
-// positions in a table, so different values never share one.
 func TestResultIdentitiesAreInjective(t *testing.T) {
 	a := []ResultCheck{{Command: "go test ./pkg/check17299", Status: "pass"}}
 	b := []ResultCheck{{Command: "go test ./pkg/check135313", Status: "pass"}}
 	ids := newIdentities()
 	testassert.NotEq(t, ids.checks(a), ids.checks(b), "different verification records share an identity")
 	testassert.False(t, ids.checks(a) != ids.checks(append([]ResultCheck{}, a...)) || ids.checks(nil) == ids.checks([]ResultCheck{}), "equal values must share an identity, and nil and empty slices are different values")
-	// A store whose verification evidence was rewritten to such a value is seen as changed by the facts.
+
 	_, _, _, previous, version, work := oracleStore(t)
 	next := cloneStore(t, previous)
 	previous.Records[version].Checks, next.Records[version].Checks = a, b
 	got := projectedFacts(projectRecord(previous, version, ids, work), projectRecord(next, version, ids, work))
 	testassert.False(t, got.checksSame || compareRecords(previous.Records[version], next.Records[version], work).checksSame, "rewritten verification evidence looks unchanged: %+v", got)
-	// Distinct bodies, comments, failure logs, work sets, and decisions get distinct identities too.
+
 	for _, pair := range [][2]uint64{
 		{ids.body("a", 1), ids.body("a", 2)}, {ids.body("a", 1), ids.body("b", 1)}, {ids.comment(1), ids.comment(2)},
 		{ids.failures([]ResultFailure{{Action: "x"}}), ids.failures([]ResultFailure{{Action: "y"}})},

@@ -157,7 +157,6 @@ func TestRecoveredAuditGenerationNeverExposesThePredecessorSceneAsLocal(t *testi
 	testassert.NoErr(t, RemoveCredential(session.Home, credential))
 	task.Claim.Status = api.ClaimReleased
 	testassert.True(t, session.SceneIsLocal(task.TaskID, task.Claim, credential.Window, credential.Session), "normal final cleanup lost its retained scene")
-	// Audited recovery retains old card metadata, but creates no new scene.
 	task.Claim = &api.ClaimView{ClientID: "host-a", ExecutionID: "released-audit-generation", Generation: 2, Status: api.ClaimReleased}
 	session.Project = sceneService{task: task}
 	testassert.False(t, session.SceneIsLocal(task.TaskID, task.Claim, credential.Window, credential.Session), "an audit generation borrowed the predecessor scene")
@@ -175,7 +174,6 @@ func TestRecoveredAuditGenerationNeverExposesThePredecessorSceneAsLocal(t *testi
 	testassert.Eq(t, board.MetadataFrom(task.Text, board.FieldWindow), credential.Window, "routing filter changed formal scene evidence")
 }
 
-// showDocumentFixture serves one card document and runs RunShow against it.
 func showDocumentFixture(t *testing.T) (run func(args ...string) (int, string, string), requested *[]string) {
 	t.Helper()
 	t.Setenv(EnvClientHome, filepath.Join(t.TempDir(), "client"))
@@ -217,8 +215,6 @@ func showDocumentFixture(t *testing.T) (run func(args ...string) (int, string, s
 	return func(args ...string) (int, string, string) {
 		var out, errOut bytes.Buffer
 		stdout, stderr = &out, &errOut
-		// An argument error is reported on the process stderr, not on the command's own stream.
-		// With --json the result is written by the command layer to the process stdout.
 		code, printed, reported := commandtest.Capture(func() int { return commandtest.Run(NewShowCommand(), args...) })
 		return code, out.String() + printed, errOut.String() + reported
 	}, &paths
@@ -257,7 +253,7 @@ func TestReportWorkerEnv(t *testing.T) {
 	for name, tc := range map[string]struct {
 		record  WorkerRecord
 		ok      bool
-		warning string // a substring of the warning; empty means no warning
+		warning string
 	}{
 		"older worker":        {record: WorkerRecord{Version: "v"}},
 		"first resolution":    {record: WorkerRecord{EnvSource: WorkerEnvScanPath}, ok: true},
@@ -288,9 +284,6 @@ func TestReportWorkerEnv(t *testing.T) {
 	}
 }
 
-// The inherited warning must not send the user to kander doctor again: the worker switches by
-// itself once the host scan or the interactive snapshot is written, and the text says that the
-// snapshot a terminal run records is used. The texts exist in every language.
 func TestWorkerEnvTexts(t *testing.T) {
 	ids := []string{"service.worker_env", "service.worker_env_resolving", "service.worker_env_never", "service.worker_env_scan_path",
 		"service.worker_env_inherited", "service.worker_env_refresh_failed", "service.worker_env_error", "service.worker_env_snapshot"}
@@ -320,8 +313,6 @@ func TestDetachedWorkerExecutableHonorsHostHomebrewPolicy(t *testing.T) {
 	}
 }
 
-// Without a Homebrew kander, a detached worker runs the package executable of a WinGet kander
-// rather than the running binary, as the worker service would.
 func TestDetachedWorkerExecutablePrefersWingetKander(t *testing.T) {
 	install.RestoreHostInstallPolicyForTest(t)
 	install.SetBrewKanderForTest(t, install.BrewKander{}, false)
@@ -385,8 +376,6 @@ func TestWorkerRecordReadRules(t *testing.T) {
 	}
 }
 
-// A worker started at a handover gets the environment of its predecessor's process, never the
-// base environment the predecessor resolved: it resolves on its own.
 func TestStartedWorkerEnvironmentIsNotTheBaseEnvironment(t *testing.T) {
 	process.SetBaseEnvironment([]string{"PATH=/login/bin", "KANDER_UNIQUE_LOGIN_VALUE=login"})
 	t.Cleanup(func() { process.SetBaseEnvironment(nil) })
@@ -395,7 +384,6 @@ func TestStartedWorkerEnvironmentIsNotTheBaseEnvironment(t *testing.T) {
 	}
 }
 
-// takeWorkerLock takes worker.lock of home the way a running worker does and returns its release.
 func takeWorkerLock(t *testing.T, home string) func() {
 	t.Helper()
 	file, err := fs.OpenLockFile(home, filepath.Join(home, WorkerLockName))
@@ -420,7 +408,6 @@ func TestStopWorkerWithoutAWorkerWritesNothing(t *testing.T) {
 func TestStopWorkerWaitsForTheLock(t *testing.T) {
 	home := t.TempDir()
 	release := takeWorkerLock(t, home)
-	// The holder answers the request the way a worker does: it releases the lock.
 	go func() {
 		for {
 			if _, found, _ := ReadWorkerStopRequest(home); found {
@@ -447,8 +434,6 @@ func TestStopWorkerTimesOutAndKeepsTheRequest(t *testing.T) {
 	testassert.False(t, err != nil || !found, "the request is gone after a timeout: found=%t err=%v", found, err)
 }
 
-// holdWorkerLock stands in for a running worker: it holds worker.lock until
-// the test ends.
 func holdWorkerLock(t *testing.T, home string) {
 	t.Helper()
 	testassert.NoErr(t, os.MkdirAll(home, 0o700))
@@ -478,8 +463,6 @@ func writeRecord(t *testing.T, home string, r WorkerRecord) {
 func TestEnsureWorkerStartsNoticeFreeWhenNoWorkerHoldsTheLock(t *testing.T) {
 	englishText(t)
 	home := t.TempDir()
-	// A record that an earlier worker left must not be read: the worker that
-	// starts now is this binary.
 	writeRecord(t, home, WorkerRecord{Version: "v-stale", PID: 9, Handover: true})
 	self, err := os.Executable()
 	testassert.NoErr(t, err)
@@ -492,8 +475,6 @@ func TestEnsureWorkerStartsNoticeFreeWhenNoWorkerHoldsTheLock(t *testing.T) {
 	testassert.False(t, len(started) != 2 || started[0] != home || started[1] != self, "one start of this binary for the home: %v", started)
 }
 
-// A command that claims inside a test binary reaches EnsureWorkerChecked with
-// no injected starter: it must not start the test binary as a worker.
 func TestEnsureWorkerStartsNothingInATestBinary(t *testing.T) {
 	testassert.False(t, workerStarterInjected.Load(), "another test left the worker starter injected")
 	home := filepath.Join(t.TempDir(), "client")
@@ -505,8 +486,6 @@ func TestEnsureWorkerStartsNothingInATestBinary(t *testing.T) {
 	testassert.False(t, err != nil || held, "held %v, error %v", held, err)
 }
 
-// Without a worker service, the detached worker runs the Homebrew link when this host has a
-// Homebrew kander, never the other binary that asked for it.
 func TestEnsureWorkerStartsTheHomebrewKander(t *testing.T) {
 	englishText(t)
 	home := t.TempDir()
@@ -533,8 +512,8 @@ func TestEnsureWorkerNoticeForARunningWorker(t *testing.T) {
 		{name: "another version at this path with handover",
 			record: &WorkerRecord{Version: "v9.9.9", PID: 4711, Executable: self, Handover: true},
 			contains: []string{"kander v9.9.9", "kander " + version.String(), "pid 4711", self,
-				"hands over to this binary on its next round", "after a minute, stop process 4711", "Until the next kander start, server claim or kander coordinator claim starts a worker"},
-			absent: []string{"does not hand over"}},
+				"hands over to this binary on its next round once any in-flight start orders finish"},
+			absent: []string{"does not hand over", "after a minute", "stop process 4711"}},
 		{name: "another version at another path",
 			record: &WorkerRecord{Version: "v9.9.9", PID: 4711, Executable: other, Handover: true},
 			contains: []string{"kander v9.9.9", "kander " + version.String(), "pid 4711", other, self,
@@ -605,9 +584,6 @@ func TestInspectWorkerReadsWithoutCreatingAnything(t *testing.T) {
 	})
 }
 
-// The window between "the lock file exists" and "the lock file is opened" is
-// microseconds wide, so this test covers it only by chance. The deterministic
-// evidence is that InspectWorker has no path that creates the lock file.
 func TestInspectWorkerNeverCreatesTheLockFile(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("a Windows handle does not share DELETE, so the concurrent remove fails by design")
@@ -639,8 +615,6 @@ func TestInspectWorkerNeverCreatesTheLockFile(t *testing.T) {
 	testassert.True(t, os.IsNotExist(testassert.ErrOf(os.Stat(lockPath))), "the probe must not bring the lock file back")
 }
 
-// Runs on every platform; the name keeps it in the Windows CI step that runs
-// only TestWindows* of this package.
 func TestWindowsInspectWorkerSeesAHeldLock(t *testing.T) {
 	home := t.TempDir()
 	file, err := fs.OpenLockFile(home, filepath.Join(home, WorkerLockName))

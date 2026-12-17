@@ -426,12 +426,107 @@ func TestImportContractPreservesEnterpriseSourceIdentity(t *testing.T) {
 	}
 	record, err := BuildImportSnapshot(importTestSnapshot(repository, 19))
 	testassert.NoErr(t, err)
-	contract := BuildImportContract(record, "", false)
+	contract := BuildImportContract(record, "", false, nil)
 	for _, want := range []string{
 		"Source: github://ghe.example.com/acme/tool/issues/19",
 		"Source URL: https://ghe.example.com/acme/tool/issues/19",
 	} {
 		testassert.Contains(t, contract.Discussion, want, "enterprise import contract missing")
+	}
+}
+
+func TestBuildImportContractConditionalDocumentAndAssessmentWording(t *testing.T) {
+	record, err := BuildImportSnapshot(importTestSnapshot(importTestRepository(), 21))
+	testassert.NoErr(t, err)
+	for _, tc := range []struct {
+		name             string
+		large            bool
+		assessment       *board.Assessment
+		wantAcceptance   string
+		absentAcceptance string
+		wantDiscussion   string
+		absentDiscussion string
+	}{
+		{
+			name:             "legacy small without assessment",
+			large:            false,
+			assessment:       nil,
+			wantAcceptance:   "in the IMPLEMENTATION section.",
+			absentAcceptance: "in report.md.",
+			wantDiscussion:   "task SIZE,",
+			absentDiscussion: "task DIFFICULTY, RISK, and SCALE",
+		},
+		{
+			name:             "legacy large without assessment",
+			large:            true,
+			assessment:       nil,
+			wantAcceptance:   "in report.md.",
+			absentAcceptance: "in the IMPLEMENTATION section.",
+			wantDiscussion:   "task SIZE,",
+			absentDiscussion: "task DIFFICULTY, RISK, and SCALE",
+		},
+		{
+			name:             "assessment scale S with hard difficulty",
+			large:            false,
+			assessment:       &board.Assessment{Difficulty: "hard", Risk: "high", Scale: "S", Present: true},
+			wantAcceptance:   "in the IMPLEMENTATION section.",
+			absentAcceptance: "in report.md.",
+			wantDiscussion:   "task DIFFICULTY, RISK, and SCALE,",
+			absentDiscussion: "task SIZE,",
+		},
+		{
+			name:             "assessment scale M with standard difficulty",
+			large:            false,
+			assessment:       &board.Assessment{Difficulty: "standard", Risk: "low", Scale: "M", Present: true},
+			wantAcceptance:   "in report.md.",
+			absentAcceptance: "in the IMPLEMENTATION section.",
+			wantDiscussion:   "task DIFFICULTY, RISK, and SCALE,",
+			absentDiscussion: "task SIZE,",
+		},
+		{
+			name:             "assessment scale L",
+			large:            false,
+			assessment:       &board.Assessment{Difficulty: "routine", Risk: "low", Scale: "L", Present: true},
+			wantAcceptance:   "in report.md.",
+			absentAcceptance: "in the IMPLEMENTATION section.",
+			wantDiscussion:   "task DIFFICULTY, RISK, and SCALE,",
+			absentDiscussion: "task SIZE,",
+		},
+		{
+			name:             "assessment without scale and hard difficulty",
+			large:            false,
+			assessment:       &board.Assessment{Difficulty: "hard", Present: true},
+			wantAcceptance:   "in report.md.",
+			absentAcceptance: "in the IMPLEMENTATION section.",
+			wantDiscussion:   "task DIFFICULTY, RISK, and SCALE,",
+			absentDiscussion: "task SIZE,",
+		},
+		{
+			name:             "assessment empty fields and large flag",
+			large:            true,
+			assessment:       &board.Assessment{Present: true},
+			wantAcceptance:   "in report.md.",
+			absentAcceptance: "in the IMPLEMENTATION section.",
+			wantDiscussion:   "task DIFFICULTY, RISK, and SCALE,",
+			absentDiscussion: "task SIZE,",
+		},
+		{
+			name:             "assessment empty fields and small default",
+			large:            false,
+			assessment:       &board.Assessment{Present: true},
+			wantAcceptance:   "in the IMPLEMENTATION section.",
+			absentAcceptance: "in report.md.",
+			wantDiscussion:   "task DIFFICULTY, RISK, and SCALE,",
+			absentDiscussion: "task SIZE,",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			contract := BuildImportContract(record, "", tc.large, tc.assessment)
+			testassert.Contains(t, contract.AcceptanceCriteria, tc.wantAcceptance, "acceptance criteria")
+			testassert.NotContains(t, contract.AcceptanceCriteria, tc.absentAcceptance, "acceptance criteria")
+			testassert.Contains(t, contract.Discussion, tc.wantDiscussion, "discussion")
+			testassert.NotContains(t, contract.Discussion, tc.absentDiscussion, "discussion")
+		})
 	}
 }
 

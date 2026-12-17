@@ -369,11 +369,12 @@ func (s WorkerStatus) Finding(selfVersion string) WorkerFinding {
 }
 
 func (s WorkerStatus) MismatchText(selfVersion, selfExecutable string) string {
-	id := "remote.worker_version_mismatch_restart"
 	if s.Record.Handover && samePath(s.Record.Executable, selfExecutable) {
-		id = "remote.worker_version_mismatch_handover"
+		return config.Text("remote.worker_version_mismatch_handover",
+			s.Record.Version, selfVersion, strconv.Itoa(s.Record.PID),
+			cmp.Or(s.Record.Executable, "N/A"), cmp.Or(selfExecutable, "N/A"))
 	}
-	return config.Text(id,
+	return config.Text("remote.worker_version_mismatch_restart",
 		s.Record.Version, selfVersion, strconv.Itoa(s.Record.PID),
 		cmp.Or(s.Record.Executable, "N/A"), cmp.Or(selfExecutable, "N/A"), config.Text("remote.worker_stop_consequence"))
 }

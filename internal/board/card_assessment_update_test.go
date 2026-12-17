@@ -206,7 +206,12 @@ func TestAssessmentUpdateAndGates(t *testing.T) {
 	testassert.False(t, !strings.Contains(snap.Text, "CONTRACT_DECISIONS") || MetadataFrom(snap.Text, FieldDifficulty) != "frontier", "expected CONTRACT_DECISIONS and frontier:\n%s", snap.Text)
 	testassert.NoErr(t, testassert.ErrOf(moveTaskForTest(root, id, "working", MoveOptions{Owner: "codex"})))
 
-	requireBoardCode(t, testassert.ErrOf(moveTaskForTest(root, id, "done", MoveOptions{Result: "completed"})), "board.complete_report_md_before_moving_a_large_task_to", "SCALE M done without report.md")
+	reportErr := testassert.ErrOf(moveTaskForTest(root, id, "done", MoveOptions{Result: "completed"}))
+	requireBoardCode(t, reportErr, "board.complete_report_md_before_moving_a_large_task_to", "SCALE M done without report.md")
+	testassert.Contains(t, reportErr.Error(), "report.md", "SCALE M done error should name report.md")
+	for _, forbidden := range []string{"large task", "大任务", "大規模タスク"} {
+		testassert.NotContains(t, reportErr.Error(), forbidden, "SCALE M done error should omit size label")
+	}
 	snap = mustReadSnapshot(t, root, id)
 	testassert.NoErr(t, UpdateDocument(root, id, UpdateOptions{Document: "report.md", Text: "# Report\n\nDone.\n", ExpectedRevision: snap.Revision}))
 
@@ -222,7 +227,12 @@ func TestAssessmentUpdateAndGates(t *testing.T) {
 	doneS, err := setMetadata(snapS.Text, FieldResult, "completed")
 	testassert.NoErr(t, err)
 
-	requireBoardCode(t, validateTarget(snapS.Entry, "done", doneS), "board.complete_the_summary_before_moving_a_small_task_to", "SCALE S done without SUMMARY")
+	summaryErr := validateTarget(snapS.Entry, "done", doneS)
+	requireBoardCode(t, summaryErr, "board.complete_the_summary_before_moving_a_small_task_to", "SCALE S done without SUMMARY")
+	testassert.Contains(t, summaryErr.Error(), "SUMMARY", "SCALE S done error should name SUMMARY")
+	for _, forbidden := range []string{"small task", "小任务", "小規模タスク"} {
+		testassert.NotContains(t, summaryErr.Error(), forbidden, "SCALE S done error should omit size label")
+	}
 	doneS = strings.Replace(doneS, "## SUMMARY\n\n<FILL_IN>", "## SUMMARY\n\nCompleted.", 1)
 	testassert.NoErr(t, validateTarget(snapS.Entry, "done", doneS), "SCALE S done with SUMMARY (no report.md)")
 }
