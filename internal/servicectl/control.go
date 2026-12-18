@@ -30,6 +30,7 @@ type Controller struct {
 	ProgressInterval        time.Duration
 	LockFreeTimeout         time.Duration
 	ReadyUnreachableTimeout time.Duration
+	LockHeldGrace           time.Duration
 	Now                     func() time.Time
 	ReadyProbe              func(ctx context.Context, target string) (api.ServerInfo, bool)
 }
@@ -111,23 +112,9 @@ func (c Controller) Start(ctx context.Context, o StartOptions) (api.ServerInfo, 
 		return api.ServerInfo{}, lockErr
 	}
 	if held {
-		if prog, found, readErr := ReadStartupProgress(dir); readErr == nil && found && !prog.IsFinal() {
-			refTime, _ := prog.StartedTime()
-			return c.waitForStartup(ctx, startupWaitOptions{
-				dir:             dir,
-				target:          target,
-				logPath:         logPath,
-				refTime:         refTime,
-				initialProgress: &prog,
-			})
+		if info, handled, err := c.handleHeldLock(ctx, dir, target, logPath); handled {
+			return info, err
 		}
-		probeCtx, probeCancel := CancelOnlyContext(ctx)
-		info, ok := c.probeReady(probeCtx, target)
-		probeCancel()
-		if ok {
-			return info, nil
-		}
-		return api.ServerInfo{}, errors.New(config.Text("remote.server_lock_held", filepath.Join(dir, DataLockName)))
 	}
 	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
 		return api.ServerInfo{}, err

@@ -19,7 +19,91 @@ const (
 	DefaultProgressInterval        = 5 * time.Second
 	DefaultLockFreeTimeout         = 15 * time.Second
 	DefaultReadyUnreachableTimeout = 15 * time.Second
+	DefaultLockHeldGrace           = 15 * time.Second
 )
+
+type LockHeldOutcome int
+
+const (
+	LockHeldExpired LockHeldOutcome = iota
+	LockHeldReady
+	LockHeldProgress
+	LockHeldReleased
+)
+
+type LockHeldGraceOptions struct {
+	Dir          string
+	Grace        time.Duration
+	PollInterval time.Duration
+	Now          func() time.Time
+	ProbeReady   func(context.Context) bool
+}
+
+type LockHeldResult struct {
+	Outcome  LockHeldOutcome
+	Progress StartupProgress
+}
+
+func WaitHeldLockGrace(ctx context.Context, o LockHeldGraceOptions) (LockHeldResult, error) {
+	waitCtx, cancel := CancelOnlyContext(ctx)
+	defer cancel()
+	if err := waitCtx.Err(); err != nil {
+		return LockHeldResult{}, err
+	}
+	grace := o.Grace
+	if grace <= 0 {
+		grace = DefaultLockHeldGrace
+	}
+	poll := o.PollInterval
+	if poll <= 0 {
+		poll = DefaultReadyPollInterval
+	}
+	nowFn := o.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+
+	check := func() (LockHeldResult, bool, error) {
+		if prog, found, readErr := ReadStartupProgress(o.Dir); readErr == nil && found && !prog.IsFinal() {
+			return LockHeldResult{Outcome: LockHeldProgress, Progress: prog}, true, nil
+		}
+		if o.ProbeReady != nil && o.ProbeReady(waitCtx) {
+			return LockHeldResult{Outcome: LockHeldReady}, true, nil
+		}
+		if err := waitCtx.Err(); err != nil {
+			return LockHeldResult{}, true, err
+		}
+		held, lockErr := DataLockHeld(o.Dir)
+		if lockErr != nil {
+			return LockHeldResult{}, true, lockErr
+		}
+		if !held {
+			return LockHeldResult{Outcome: LockHeldReleased}, true, nil
+		}
+		return LockHeldResult{}, false, nil
+	}
+
+	deadline := nowFn().Add(grace)
+	if res, done, err := check(); done || err != nil {
+		return res, err
+	}
+	for {
+		remaining := deadline.Sub(nowFn())
+		if remaining <= 0 {
+			return LockHeldResult{Outcome: LockHeldExpired}, nil
+		}
+		timer := time.NewTimer(min(poll, remaining))
+		select {
+		case <-waitCtx.Done():
+			timer.Stop()
+			return LockHeldResult{}, waitCtx.Err()
+		case <-timer.C:
+		}
+		if res, done, err := check(); done || err != nil {
+			return res, err
+		}
+	}
+}
 
 type cancelParentKey struct{}
 
@@ -133,6 +217,51 @@ func (c Controller) readyUnreachableTimeout() time.Duration {
 		return c.ReadyUnreachableTimeout
 	}
 	return DefaultReadyUnreachableTimeout
+}
+
+func (c Controller) lockHeldGrace() time.Duration {
+	if c.LockHeldGrace > 0 {
+		return c.LockHeldGrace
+	}
+	return DefaultLockHeldGrace
+}
+
+func (c Controller) handleHeldLock(ctx context.Context, dir, target, logPath string) (api.ServerInfo, bool, error) {
+	var readyInfo api.ServerInfo
+	res, err := WaitHeldLockGrace(ctx, LockHeldGraceOptions{
+		Dir:          dir,
+		Grace:        c.lockHeldGrace(),
+		PollInterval: c.readyPollInterval(),
+		Now:          c.now,
+		ProbeReady: func(probeCtx context.Context) bool {
+			info, ok := c.probeReady(probeCtx, target)
+			if ok {
+				readyInfo = info
+			}
+			return ok
+		},
+	})
+	if err != nil {
+		return api.ServerInfo{}, true, err
+	}
+	switch res.Outcome {
+	case LockHeldReady:
+		return readyInfo, true, nil
+	case LockHeldProgress:
+		refTime, _ := res.Progress.StartedTime()
+		info, err := c.waitForStartup(ctx, startupWaitOptions{
+			dir:             dir,
+			target:          target,
+			logPath:         logPath,
+			refTime:         refTime,
+			initialProgress: &res.Progress,
+		})
+		return info, true, err
+	case LockHeldReleased:
+		return api.ServerInfo{}, false, nil
+	default:
+		return api.ServerInfo{}, true, errors.New(config.Text("remote.server_lock_held", filepath.Join(dir, DataLockName)))
+	}
 }
 
 func (c Controller) probeReady(ctx context.Context, target string) (api.ServerInfo, bool) {

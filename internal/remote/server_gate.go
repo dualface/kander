@@ -125,11 +125,43 @@ func prepareServer(ctx context.Context, c *client.Client, cfg *config.Config) (b
 				return false, dataLockUnavailable(unavailable, dir, lockErr)
 			}
 			if held {
-				if prog, found, readErr := servicectl.ReadStartupProgress(dir); readErr == nil && found && !prog.IsFinal() {
+				probe := *c
+				probe.Retries = 0
+				var probeV api.VersionInfo
+				var probeErr error
+				res, graceErr := servicectl.WaitHeldLockGrace(ctx, servicectl.LockHeldGraceOptions{
+					Dir:          dir,
+					Grace:        lockHeldGrace,
+					PollInterval: lockHeldPollInterval,
+					ProbeReady: func(probeCtx context.Context) bool {
+						callCtx, cancel := context.WithTimeout(probeCtx, 2*time.Second)
+						defer cancel()
+						pv, perr := probe.CheckCompatible(callCtx)
+						if probeCtx.Err() != nil {
+							return false
+						}
+						if !client.IsUnreachable(perr) {
+							probeV, probeErr = pv, perr
+							return true
+						}
+						return false
+					},
+				})
+				if graceErr != nil {
+					if errors.Is(graceErr, context.Canceled) {
+						return false, graceErr
+					}
+					return false, dataLockUnavailable(unavailable, dir, graceErr)
+				}
+				switch res.Outcome {
+				case servicectl.LockHeldReady:
+					v, err = probeV, probeErr
+					awaited = true
+				case servicectl.LockHeldProgress:
 					prompted = true
 					waitCtx, cancel := startContext(ctx, true)
 					defer cancel()
-					if _, err := waitLocalServer(waitCtx, dir, target, prog); err != nil {
+					if _, err := waitLocalServer(waitCtx, dir, target, res.Progress); err != nil {
 						if errors.Is(waitCtx.Err(), context.Canceled) {
 							return true, waitCtx.Err()
 						}
@@ -139,12 +171,9 @@ func prepareServer(ctx context.Context, c *client.Client, cfg *config.Config) (b
 					v, err = c.CheckCompatible(checkCtx)
 					checkCancel()
 					awaited = true
-				} else {
-					var reachable bool
-					if v, reachable, err = awaitServer(ctx, c); !reachable {
-						return false, dataLockUnavailable(unavailable, dir, nil)
-					}
-					awaited = true
+				case servicectl.LockHeldReleased:
+				default:
+					return false, dataLockUnavailable(unavailable, dir, nil)
 				}
 			}
 		} else {
@@ -230,29 +259,10 @@ func startContext(ctx context.Context, followCancel bool) (context.Context, cont
 	return servicectl.CancelOnlyContext(ctx)
 }
 
-const lockGrace = 750 * time.Millisecond
-
-func awaitServer(ctx context.Context, c *client.Client) (v api.VersionInfo, reachable bool, err error) {
-
-	probe := *c
-	probe.Retries = 0
-	ctx, cancel := context.WithTimeout(ctx, lockGrace)
-	defer cancel()
-	for {
-		v, err = probe.CheckCompatible(ctx)
-		if ctx.Err() != nil {
-			return v, false, nil
-		}
-		if !client.IsUnreachable(err) {
-			return v, true, err
-		}
-		select {
-		case <-ctx.Done():
-			return v, false, nil
-		case <-time.After(50 * time.Millisecond):
-		}
-	}
-}
+var (
+	lockHeldGrace        = servicectl.DefaultLockHeldGrace
+	lockHeldPollInterval = servicectl.DefaultReadyPollInterval
+)
 
 func dataLockUnavailable(unavailable error, dir string, probeErr error) error {
 	lock := filepath.Join(dir, servicectl.DataLockName)

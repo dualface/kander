@@ -3,7 +3,6 @@ package servicectl
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"time"
 
 	"github.com/dualface/kander/v2/api"
@@ -78,23 +77,9 @@ func (c Controller) startService(ctx context.Context, svc svcinstall.Installed, 
 		return api.ServerInfo{}, lockErr
 	}
 	if held {
-		if prog, found, readErr := ReadStartupProgress(dir); readErr == nil && found && !prog.IsFinal() {
-			refTime, _ := prog.StartedTime()
-			return c.waitForStartup(ctx, startupWaitOptions{
-				dir:             dir,
-				target:          target,
-				logPath:         svc.Spec.LogPath,
-				refTime:         refTime,
-				initialProgress: &prog,
-			})
+		if info, handled, err := c.handleHeldLock(ctx, dir, target, svc.Spec.LogPath); handled {
+			return info, err
 		}
-		probeCtx, probeCancel := CancelOnlyContext(ctx)
-		info, ok := c.probeReady(probeCtx, target)
-		probeCancel()
-		if ok {
-			return info, nil
-		}
-		return api.ServerInfo{}, errors.New(config.Text("remote.server_lock_held", filepath.Join(dir, DataLockName)))
 	}
 	refTime := c.now().UTC()
 	startCtx, startCancel := FreshTimeoutContext(ctx, c.timeout())

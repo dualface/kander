@@ -3,6 +3,7 @@ package remote
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -10,6 +11,8 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/command"
+	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/servicectl"
 	"github.com/dualface/kander/v2/internal/testassert"
@@ -149,5 +152,134 @@ func TestSessionOpenStartupWaitOutlivesDeadlineAndRefreshesBudget(t *testing.T) 
 
 		_, err := Open(openCtx, cfg, t.TempDir())
 		testassert.ErrIs(t, err, context.Canceled, "parent signal cancellation after deadline must cancel Open")
+	})
+}
+
+func TestHeldLockGraceDuringSelfStart(t *testing.T) {
+	withGrace := func(t *testing.T, grace, poll time.Duration) {
+		t.Helper()
+		oldGrace, oldPoll := lockHeldGrace, lockHeldPollInterval
+		lockHeldGrace, lockHeldPollInterval = grace, poll
+		t.Cleanup(func() { lockHeldGrace, lockHeldPollInterval = oldGrace, oldPoll })
+	}
+
+	writeProgress := func(t *testing.T, dir string, p servicectl.StartupProgress) {
+		t.Helper()
+		raw, err := json.Marshal(p)
+		testassert.NoErr(t, err)
+		testassert.NoErr(t, fs.WriteTextAtomicPrivate(dir, filepath.Join(dir, servicectl.StartupProgressName), string(raw)+"\n", true))
+	}
+
+	t.Run("stale ready progress transitions to new non-final progress and waits", func(t *testing.T) {
+		cfg, available, _, _ := serverGateFixture(t)
+		withGrace(t, 2*time.Second, 20*time.Millisecond)
+		dir := createBoard(t, cfg)
+		starts := countStarts()
+
+		lockFile, err := fs.OpenLockFile(dir, filepath.Join(dir, servicectl.DataLockName))
+		testassert.NoErr(t, err)
+		defer lockFile.Close()
+		lock, err := fs.LockExclusive(lockFile)
+		testassert.NoErr(t, err)
+		defer lock.Unlock()
+
+		old := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano)
+		writeProgress(t, dir, servicectl.StartupProgress{
+			Schema: 1, PID: 10, StartedAt: old, UpdatedAt: old, Step: servicectl.StartupStepReady,
+		})
+
+		time.AfterFunc(50*time.Millisecond, func() {
+			now := time.Now().UTC().Format(time.RFC3339Nano)
+			writeProgress(t, dir, servicectl.StartupProgress{
+				Schema: 1, PID: 124, StartedAt: now, UpdatedAt: now,
+				Step: servicectl.StartupStepProjects, ProjectIndex: 1, ProjectTotal: 1, Project: "gate",
+			})
+		})
+
+		oldWait := waitLocalServer
+		t.Cleanup(func() { waitLocalServer = oldWait })
+		var waited atomic.Int32
+		waitLocalServer = func(ctx context.Context, gotDir, gotTarget string, gotProg servicectl.StartupProgress) (api.ServerInfo, error) {
+			waited.Add(1)
+			testassert.Eq(t, gotDir, dir, "data dir")
+			testassert.Eq(t, gotProg.Project, "gate", "progress project")
+			available.Store(true)
+			return api.ServerInfo{}, nil
+		}
+
+		s, err := Open(t.Context(), cfg, t.TempDir())
+		testassert.NoErr(t, err)
+		testassert.Eq(t, starts.Load(), int32(0), "must not start a second server")
+		testassert.Eq(t, waited.Load(), int32(1), "must wait for new starting server")
+		testassert.True(t, s.afterQuestion, "waiting for starting server must refresh subsequent operation budget")
+	})
+
+	t.Run("held lock released during grace proceeds to self-start", func(t *testing.T) {
+		cfg, _, _, _ := serverGateFixture(t)
+		withGrace(t, 2*time.Second, 20*time.Millisecond)
+		dir := createBoard(t, cfg)
+		starts := countStarts()
+
+		lockFile, err := fs.OpenLockFile(dir, filepath.Join(dir, servicectl.DataLockName))
+		testassert.NoErr(t, err)
+		defer lockFile.Close()
+		lock, err := fs.LockExclusive(lockFile)
+		testassert.NoErr(t, err)
+		time.AfterFunc(50*time.Millisecond, func() { _ = lock.Unlock() })
+
+		_, err = prepareServer(t.Context(), gateClient(t, cfg), cfg)
+		testassert.NoErr(t, err)
+		testassert.Eq(t, starts.Load(), int32(1), "must start server once lock is released")
+	})
+
+	t.Run("held lock with stale ready progress and no readiness fails after grace with server_lock_held", func(t *testing.T) {
+		cfg, _, _, _ := serverGateFixture(t)
+		withGrace(t, 80*time.Millisecond, 20*time.Millisecond)
+		dir := createBoard(t, cfg)
+		starts := countStarts()
+
+		lockPath := filepath.Join(dir, servicectl.DataLockName)
+		lockFile, err := fs.OpenLockFile(dir, lockPath)
+		testassert.NoErr(t, err)
+		defer lockFile.Close()
+		lock, err := fs.LockExclusive(lockFile)
+		testassert.NoErr(t, err)
+		defer lock.Unlock()
+
+		old := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano)
+		writeProgress(t, dir, servicectl.StartupProgress{
+			Schema: 1, PID: 10, StartedAt: old, UpdatedAt: old, Step: servicectl.StartupStepReady,
+		})
+
+		started := time.Now()
+		_, err = prepareServer(t.Context(), gateClient(t, cfg), cfg)
+		testassert.Err(t, err)
+		var failure *command.Failure
+		testassert.True(t, errors.As(err, &failure) && failure.Code == CodeUnreachable, "expected unreachable failure, got %v", err)
+		testassert.Contains(t, err.Error(), config.Text("remote.server_lock_held", lockPath))
+		testassert.Eq(t, starts.Load(), int32(0), "must not start server")
+		testassert.True(t, time.Since(started) >= 60*time.Millisecond, "must wait for grace, elapsed=%v", time.Since(started))
+	})
+
+	t.Run("context cancellation during held lock grace returns canceled immediately", func(t *testing.T) {
+		cfg, _, _, _ := serverGateFixture(t)
+		dir := createBoard(t, cfg)
+		starts := countStarts()
+
+		lockFile, err := fs.OpenLockFile(dir, filepath.Join(dir, servicectl.DataLockName))
+		testassert.NoErr(t, err)
+		defer lockFile.Close()
+		lock, err := fs.LockExclusive(lockFile)
+		testassert.NoErr(t, err)
+		defer lock.Unlock()
+
+		ctx, cancel := context.WithCancel(t.Context())
+		time.AfterFunc(40*time.Millisecond, cancel)
+
+		started := time.Now()
+		_, err = prepareServer(ctx, gateClient(t, cfg), cfg)
+		testassert.ErrIs(t, err, context.Canceled, "must return context.Canceled")
+		testassert.Eq(t, starts.Load(), int32(0), "must not start server")
+		testassert.True(t, time.Since(started) < time.Second, "must cancel immediately, elapsed=%v", time.Since(started))
 	})
 }

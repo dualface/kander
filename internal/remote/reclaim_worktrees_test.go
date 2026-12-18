@@ -371,6 +371,9 @@ func TestSelfStartNeedsTheProjectBoard(t *testing.T) {
 
 func TestSelfStartSkipsAHeldDataLock(t *testing.T) {
 	cfg, available, _, _ := serverGateFixture(t)
+	oldGrace, oldPoll := lockHeldGrace, lockHeldPollInterval
+	lockHeldGrace, lockHeldPollInterval = 80*time.Millisecond, 20*time.Millisecond
+	t.Cleanup(func() { lockHeldGrace, lockHeldPollInterval = oldGrace, oldPoll })
 	dir := createBoard(t, cfg)
 	starts := countStarts()
 	lockPath := filepath.Join(dir, servicectl.DataLockName)
