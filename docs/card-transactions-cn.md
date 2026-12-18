@@ -2,7 +2,7 @@
 
 本文档定义 Kander 的任务卡存储模型、SQLite WAL 事务协议、并发隔离以及崩溃恢复保证。
 
-服务端将每个项目的看板与服务控制状态统一存放在 `<data>/projects/<ProjectDirName(project.name)>/project.sqlite`。客户端将修改提交给已绑定的服务端项目。仍使用旧版 v2-beta 文件 `board/` 布局的项目在启动时会被隔离并返回 `not_ready`，需先停服并运行 `kander server maintain --project NAME --maintenance` 完成向 `project.sqlite` 的离线迁移，重启服务端后该项目恢复可用。
+服务端将每个项目的看板与服务控制状态统一存放在 `<data>/projects/<ProjectDirName(project.name)>/project.sqlite`。客户端将修改提交给已绑定的服务端项目。仍使用旧版 v2-beta 文件 `board/` 布局的项目会在在线服务端启动时自动迁移至 `project.sqlite`（旧目录保留为 `board.v2-legacy` 备份）；离线 `kander server maintain --project NAME --maintenance` 保留为可选的手动方式。
 
 任务的唯一身份标识为 `task_id`；`project.sqlite` 中的 `tasks` 行是状态的权威事实源。`internal/board` 始终在 SQLite 事务内解析任务状态，绝不在异步操作后使用过期缓存写入。
 
@@ -82,7 +82,7 @@ kander move <task-id> trash --result trashed --reason <原因> --decision <决�
 
 - **无多文件半提交状态**：由于卡片状态、文档、认领、回执与 `event_outbox` 共享同一 SQLite 事务，进程崩溃不会留下未应用的 2PC 日志记录（旧版 `board/.kander/operations/pending/` 已退役）。
 - **发件箱回放**：若在 `project.sqlite` 提交后、写入 `<data>/events.sqlite` 前崩溃，服务端启动时会在开放请求前将 `event_outbox` 排空并写入 `<data>/events.sqlite`，确保订阅方不漏事件。
-- **离线维护**：停服后运行 `kander server maintain --project NAME --maintenance` 可将旧版 v2-beta `board/` 离线迁移至 `project.sqlite` 并执行完整性校验（对已迁移项目可直接运行 `kander server maintain --project NAME`）。重置全局事件库为独立命令，不得与 `--project` 混用：`kander server maintain --maintenance --reset-events`（同时传入 `--project` 与 `--reset-events` 会被 CLI 拒绝）。
+- **离线维护**：在线服务端启动时会自动迁移旧版 v2-beta `board/` 项目；停服后运行 `kander server maintain --project NAME --maintenance` 保留为可选的手动离线迁移与完整性校验方式（对已迁移项目可直接运行 `kander server maintain --project NAME`）。重置全局事件库为独立命令，不得与 `--project` 混用：`kander server maintain --maintenance --reset-events`（同时传入 `--project` 与 `--reset-events` 会被 CLI 拒绝）。
 
 ---
 

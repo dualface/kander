@@ -2,7 +2,7 @@
 
 本文書では、Kander のカードストレージモデル、SQLite WAL トランザクションプロトコル、並行分離、およびクラッシュリカバリの保証について定義します。
 
-サーバーは各プロジェクトのボードおよび制御状態を `<data>/projects/<ProjectDirName(project.name)>/project.sqlite` に保存します。クライアントは変更を接続先のプロジェクトに送ります。旧 v2-beta のファイル `board/` レイアウトのままのプロジェクトは起動時に隔離されて `not_ready` を返し続けます。サーバーを停止してから `kander server maintain --project NAME --maintenance` を実行して `project.sqlite` へオフライン移行し、再起動すると利用可能になります。
+サーバーは各プロジェクトのボードおよび制御状態を `<data>/projects/<ProjectDirName(project.name)>/project.sqlite` に保存します。クライアントは変更を接続先のプロジェクトに送ります。旧 v2-beta のファイル `board/` レイアウトのままのプロジェクトは、オンラインサーバー起動時に自動的に `project.sqlite` へ移行されます（旧ディレクトリは `board.v2-legacy` として保持）。オフラインの `kander server maintain --project NAME --maintenance` は任意の手動手段として残っています。
 
 タスクの唯一の識別子は `task_id` であり、`project.sqlite` の `tasks` 行が状態の唯一の事実源です。`internal/board` は各 SQLite トランザクション内でタスク状態を解決し、古いキャッシュに頼って書き込むことは決してありません。
 
@@ -82,7 +82,7 @@ kander move <task-id> trash --result trashed --reason <理由> --decision <決�
 
 - **複数ファイルの途中状態なし**：カード状態・文書・クレーム・レシート・`event_outbox` が 1 つの SQLite トランザクションを共有するため、クラッシュしても未適用の 2PC ログは残りません（旧 `board/.kander/operations/pending/` は廃止済み）。
 - **アウトボックス再生**：`project.sqlite` のコミット後、`<data>/events.sqlite` への追記前にクラッシュした場合、サーバーは起動時にリクエスト受付前に `event_outbox` を `<data>/events.sqlite` へ再生します。
-- **オフライン保守**：サーバー停止中に `kander server maintain --project NAME --maintenance` を実行すると、旧 v2-beta の `board/` を `project.sqlite` へ移行して整合性を検証します（移行済みプロジェクトには `kander server maintain --project NAME` を使用します）。サーバー全体のイベントストア初期化は `--project` を指定しない独立コマンド `kander server maintain --maintenance --reset-events` です（`--project` と `--reset-events` の併用は CLI により拒否されます）。
+- **オフライン保守**：オンラインサーバーは起動時に旧 v2-beta の `board/` を自動的に移行します。サーバー停止中に `kander server maintain --project NAME --maintenance` を実行する方法も任意の手動手段として利用できます（移行済みプロジェクトには `kander server maintain --project NAME` を使用します）。サーバー全体のイベントストア初期化は `--project` を指定しない独立コマンド `kander server maintain --maintenance --reset-events` です（`--project` と `--reset-events` の併用は CLI により拒否されます）。
 
 ---
 

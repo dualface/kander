@@ -2,7 +2,7 @@
 
 This document defines Kander's card storage model, SQLite WAL transaction protocol, concurrency isolation, and crash-recovery guarantees.
 
-The server stores each project's board and server control state in `<data>/projects/<ProjectDirName(project.name)>/project.sqlite`. Clients send edits to the bound service project. Legacy v2-beta projects that still use the file `board/` layout remain isolated with `not_ready` on startup until the server is stopped and the operator runs `kander server maintain --project NAME --maintenance` to migrate them into `project.sqlite`; the project becomes available again once the server restarts after migration.
+The server stores each project's board and server control state in `<data>/projects/<ProjectDirName(project.name)>/project.sqlite`. Clients send edits to the bound service project. Legacy v2-beta projects that still use the file `board/` layout are migrated automatically into `project.sqlite` when the online server starts (preserving `board.v2-legacy` as a backup); offline `kander server maintain --project NAME --maintenance` remains available as an optional manual command.
 
 Task identity is anchored on `task_id`; the `tasks` row in `project.sqlite` is the authoritative state record. `internal/board` resolves tasks inside each SQLite transaction and never relies on stale cached state for asynchronous writes.
 
@@ -83,7 +83,7 @@ Multi-table updates (updating `spec.md`, changing `tasks.state`, writing review 
 
 - **No half-committed multi-file state**: Because card state, documents, claims, receipts, and `event_outbox` rows share one SQLite transaction, a process crash never leaves an unapplied 2PC journal record (`board/.kander/operations/pending/` is retired).
 - **Outbox replay**: After a crash between `project.sqlite` commit and appending to `<data>/events.sqlite`, server startup drains `event_outbox` into `<data>/events.sqlite` before accepting requests so subscribers never miss committed events.
-- **Offline maintenance**: run `kander server maintain --project NAME --maintenance` while the server is stopped to migrate a legacy v2-beta `board/` project into `project.sqlite` and verify schema/integrity (`kander server maintain --project NAME` checks an already-migrated project). Resetting the server-wide event store is a separate command without `--project`: `kander server maintain --maintenance --reset-events` (combining `--project` and `--reset-events` is rejected by the CLI).
+- **Offline maintenance**: online server startup migrates legacy v2-beta `board/` projects automatically; running `kander server maintain --project NAME --maintenance` while the server is stopped remains an optional manual way to migrate a project into `project.sqlite` and verify schema/integrity (`kander server maintain --project NAME` checks an already-migrated project). Resetting the server-wide event store is a separate command without `--project`: `kander server maintain --maintenance --reset-events` (combining `--project` and `--reset-events` is rejected by the CLI).
 
 ---
 
