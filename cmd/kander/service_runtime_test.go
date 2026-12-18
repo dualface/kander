@@ -33,7 +33,7 @@ func TestClientRuntimeNeverFallsBackToLocalBoard(t *testing.T) {
 	if err := os.WriteFile(input, []byte("content"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	calls := [][]string{{"list"}, {"show", "absent"}, {"new", "chore", "unbound", "Unbound task"}, {"update", "absent", "--document", "progress.md", "--file", input, "--expect-revision", "1"}, {"move", "absent", "todo"}, {"pick", "absent"}, {"start", "absent"}, {"resume", "absent", "--message", "continue"}, {"notify", "absent", "--message", "continue"}, {"dismiss", "absent"}, {"check"}, {"subscribe", "--watch", "absent"}, {"dispatch", "show", "absent", "round"}, {"coordinator", "show", "group"}, {"orchestrate", "--message", "handover", "absent"}, {"issue", "import", "42"}, {"issue", "triage", "42"}, {"issue", "result", "42", "--card", "absent"}, {"review", "progress", "/tmp", "absent"}, {"init"}}
+	calls := [][]string{{"list"}, {"show", "absent"}, {"new", "chore", "unbound", "Unbound task"}, {"update", "absent", "--document", "progress.md", "--file", input, "--expect-revision", "1"}, {"move", "absent", "todo"}, {"pick", "absent"}, {"start", "absent"}, {"resume", "absent", "--message", "continue"}, {"notify", "absent", "--message", "continue"}, {"deliver", "absent", "--decision", "ref-1"}, {"dismiss", "absent"}, {"check"}, {"subscribe", "--watch", "absent"}, {"dispatch", "show", "absent", "round"}, {"coordinator", "show", "group"}, {"orchestrate", "--message", "handover", "absent"}, {"issue", "import", "42"}, {"issue", "triage", "42"}, {"issue", "result", "42", "--card", "absent"}, {"review", "progress", "/tmp", "absent"}, {"init"}}
 	for _, args := range calls {
 		result := runKander(t, args...)
 		if result.code == 0 || !strings.Contains(result.stderr, "kander init --project <name>") {
@@ -202,6 +202,7 @@ func TestUnboundCheckoutRefusesEveryCommandThatNeedsAProject(t *testing.T) {
 var requiredFlags = map[string][]string{
 	"confirm":         {"--expect-revision", "1"},
 	"decision record": {"--kind", "leader", "--file", "decision.json"},
+	"deliver":         {"--decision", "ref-1"},
 	"hook replay":     {"--since", "2026-12-14T00:00:00Z", "--scope", "worker"},
 	"hook retry":      {"--hook", "myhook", "--scope", "worker"},
 	"init":            {"--project", "sample"},

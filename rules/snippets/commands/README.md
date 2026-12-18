@@ -1,9 +1,8 @@
 # Commands
 
-Read a command's contract up to `## Output` before first use unless a snippet replaces it.
+Read contracts to `## Output` before first use.
 
-JSON help: `kander help --json [<command>]`.
-Global flags: `--lang`, `--json`.
+Help: `kander help --json [<command>]`. Flags: `--lang`, `--json`.
 
 | Command | Purpose | Users | Contract |
 | --- | --- | --- | --- |
@@ -45,10 +44,11 @@ Global flags: `--lang`, `--json`.
 | `subscribe` | Events | orchestrator | `snippets/commands/subscribe.md` |
 | `coordinator` | Checkpoints | orchestrator | `snippets/commands/coordinator.md` |
 | `review` | Evidence | agent/orchestrator | `snippets/commands/review.md` |
+| `deliver` | Deliver | executor | `snippets/commands/deliver.md` |
 | `issue` | Issues | user/issue | `snippets/commands/issue.md` |
 | `web` | Web | user | `snippets/commands/web.md` |
 
-Omits "Additional Syntax" forms (e.g. `request`, `review confirm`, `coordinator integrate`).
+Omits "Additional Syntax".
 
 ```text
 kander config
@@ -157,6 +157,7 @@ kander review finish <absolute-CWD> <batch-id> [--basis <ROLE>=<text>]...
 kander review skip <absolute-CWD> <task-id> --reason <text> [--base <full-SHA>] [--requirement-decision <ROLE>=<decision-id>]...
 kander review --schema
 kander review <plan|extend-plan|assign|disposition|interpret|map-legacy|advance|close|abandon> --schema
+kander deliver <task-id> --decision <reference>
 kander issue repo [--repo HOST/OWNER/REPO]
 kander issue list [--repo HOST/OWNER/REPO] [--state open|closed|all] [--label NAME] [--search TEXT] [--limit N]
 kander issue show NUMBER [--repo HOST/OWNER/REPO] [--comments]

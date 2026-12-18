@@ -74,6 +74,7 @@ var samplePositionals = map[string][]string{
 	"decision list":                {sampleTask},
 	"decision mode":                {sampleTask, "leader"},
 	"decision record":              {sampleTask},
+	"deliver":                      {sampleTask},
 	"dismiss":                      {sampleTask},
 	"dispatch authorize-wrap-up":   {"/abs/request.json"},
 	"dispatch cancel":              {sampleTask, "d1", "3", "reason"},

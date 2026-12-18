@@ -6,6 +6,10 @@ import (
 	"slices"
 )
 
+func AnalyzeDelivery(ctx context.Context, dir, baseRef, targetRef string) (DeliveryResult, int) {
+	return runDelivery(ctx, newGitRunner(gitExecInDir(dir)), baseRef, targetRef)
+}
+
 func runDelivery(ctx context.Context, git gitRunner, baseRef, targetRef string) (DeliveryResult, int) {
 	base, errInfo := git.resolve(ctx, baseRef)
 	if errInfo != nil {
