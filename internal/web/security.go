@@ -129,7 +129,16 @@ func allowedHosts(bound netip.AddrPort, names []string) hostPolicy {
 func (p hostPolicy) allows(host string) bool {
 	host = strings.ToLower(host)
 	if p.port == "80" && host != "" && !hasPort(host) {
-		host = net.JoinHostPort(strings.TrimSuffix(strings.TrimPrefix(host, "["), "]"), p.port)
+		name := host
+		if strings.HasPrefix(name, "[") && strings.HasSuffix(name, "]") {
+			name = name[1 : len(name)-1]
+			if !strings.Contains(name, ":") || strings.ContainsAny(name, "[]") {
+				return false
+			}
+		} else if strings.ContainsAny(name, "[]:") {
+			return false
+		}
+		host = net.JoinHostPort(name, p.port)
 	}
 	if p.exact[host] {
 		return true

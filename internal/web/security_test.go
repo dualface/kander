@@ -138,7 +138,7 @@ func TestAllowedHostsOnPort80AcceptTheOmittedDefaultPort(t *testing.T) {
 				t.Errorf("%s does not allow %q", bound, host)
 			}
 		}
-		for _, host := range []string{"evil.example", "evil.example:80", "192.168.1.10:8080", "box.example.ts.net:8080"} {
+		for _, host := range []string{"evil.example", "evil.example:80", "192.168.1.10:8080", "box.example.ts.net:8080", "[192.168.1.10", "192.168.1.10]", "[192.168.1.10]", "[box.example.ts.net]", "[localhost]", "[::1", "::1]", "::1", "2001:db8::1", "[[::1]]"} {
 			if hosts.allows(host) {
 				t.Errorf("%s allows %q", bound, host)
 			}
