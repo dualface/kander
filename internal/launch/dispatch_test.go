@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -425,6 +424,7 @@ func serveFakeGit() {
 	if real == "" || name != "git" {
 		return
 	}
+	guardFakeGitForward(real)
 	args := os.Args[1:]
 	sub := fakeGitSubcommand(args)
 	if sub == "ls-remote" {
@@ -483,30 +483,6 @@ func rewindBeforeLsRemote(real string, args []string) {
 	if parts[3] == strconv.Itoa(seen+1) {
 		_ = exec.Command(real, "--git-dir", parts[0], "update-ref", parts[1], parts[2]).Run()
 	}
-}
-
-func installFakeGit(t *testing.T) string {
-	t.Helper()
-	real, err := exec.LookPath("git")
-	if err != nil {
-		t.Skipf("git: %v", err)
-	}
-	self, err := os.Executable()
-	testassert.NoErr(t, err)
-	dir := t.TempDir()
-	name := "git"
-	if runtime.GOOS == "windows" {
-		name += ".exe"
-	}
-	data := []byte(testkit.ReadFile(t, self))
-	testassert.NoErr(t, os.WriteFile(filepath.Join(dir, name), data, 0o700))
-	log := filepath.Join(t.TempDir(), "git.log")
-	t.Setenv(envFakeGitReal, real)
-	t.Setenv(envFakeGitLog, log)
-
-	t.Setenv("GORACE", os.Getenv("GORACE")+" atexit_sleep_ms=0")
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	return log
 }
 
 func fakeGitCalls(t *testing.T, log, sub string) [][]string {
