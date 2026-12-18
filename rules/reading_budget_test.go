@@ -83,6 +83,18 @@ func TestStandaloneAndBaselineRoleListsStayConsistent(t *testing.T) {
 	if !slices.Contains(byName["card without review"].Files, "KANDER-REVIEW-RULES.md#Review Stages") {
 		t.Errorf("card without review must include KANDER-REVIEW-RULES.md#Review Stages")
 	}
+	reviewData, err := File("KANDER-REVIEW-RULES.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, stagesRest, ok := strings.Cut(string(reviewData), "\n## Review Stages\n")
+	if !ok {
+		t.Fatal("KANDER-REVIEW-RULES.md missing Review Stages section")
+	}
+	stagesBody, _, _ := strings.Cut(stagesRest, "\n## ")
+	if !strings.Contains(stagesBody, "snippets/review-not-applicable.md#Standalone Cards") || !strings.Contains(stagesBody, "snippets/review-not-applicable.md#Manual Path") {
+		t.Errorf("KANDER-REVIEW-RULES.md#Review Stages must direct standalone cards to #Standalone Cards and task groups to #Manual Path")
+	}
 
 	baselineCreator := []string{
 		"KANDER-AGENTS.md", "KANDER-BASE-RULES.md", "KANDER-LOADING-RULES.md",

@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -155,7 +156,8 @@ func TestIncrementalRereviewCommandPassesRealReviewAdvanceValidation(t *testing.
 		BaseCommit:  baseSHA,
 	}))
 
-	tmpFiles := t.TempDir()
+	tmpFiles := filepath.Join(t.TempDir(), "tmp with spaces")
+	testassert.NoErr(t, os.MkdirAll(tmpFiles, 0o700))
 	planPath := filepath.Join(tmpFiles, "plan.json")
 	reqPath := filepath.Join(tmpFiles, "req.json")
 	reqs := map[string]string{"PMQA": "required", "Security": "N/A: repo exception"}
@@ -290,12 +292,26 @@ func TestIncrementalRereviewCommandPassesRealReviewAdvanceValidation(t *testing.
 	testassert.NoErr(t, err)
 	testassert.NoErr(t, os.WriteFile(advancePath, advanceBytes, 0o600))
 
-	replacer := strings.NewReplacer(
-		"<absolute-advance.json>", advancePath,
-		"<frozen-task-context-path>", frozenPath,
-		"[review-context]", "fixed-PMQA-01",
-	)
-	emittedFields := strings.Fields(replacer.Replace(rereviewCmd))[2:]
+	quotedArgs, err := parseEmittedCommandArgs(`kander review --task ` + grant.Task.TaskID + ` "/tmp/dir with spaces/repo" ` + baseSHA + ` ` + fixSHA + ` PMQA <frozen-task-context-path>`)
+	testassert.NoErr(t, err)
+	testassert.Eq(t, quotedArgs[4], "/tmp/dir with spaces/repo", "quoted CWD with spaces must stay one arg")
+
+	placeholders := map[string]string{
+		"<absolute-advance.json>":    advancePath,
+		"<frozen-task-context-path>": frozenPath,
+		"[review-context]":           "Fixed PMQA-01",
+	}
+	parsedCmd, err := parseEmittedCommandArgs(rereviewCmd)
+	testassert.NoErr(t, err, "parse emitted command %q", rereviewCmd)
+	testassert.True(t, len(parsedCmd) >= 3 && parsedCmd[0] == "kander" && parsedCmd[1] == "review", "unexpected command prefix: %v", parsedCmd)
+	emittedFields := make([]string, 0, len(parsedCmd)-2)
+	for _, arg := range parsedCmd[2:] {
+		if val, ok := placeholders[arg]; ok {
+			emittedFields = append(emittedFields, val)
+		} else {
+			emittedFields = append(emittedFields, arg)
+		}
+	}
 
 	badFields := append([]string(nil), emittedFields...)
 	for i, f := range badFields {
@@ -463,6 +479,46 @@ func TestDeliverStatusValuesMatchNextCompletionGuidance(t *testing.T) {
 	testassert.Eq(t, n3.Phase, "complete", "must stay complete after idempotent deliver rerun")
 	testassert.Contains(t, n3.Step, d3.LocalSync.Status, "completion guidance must accept real already-synced status")
 	testassert.Contains(t, n3.Step, d3.Steps.CleanupRemote, "completion guidance must accept real already-done status")
+}
+
+func parseEmittedCommandArgs(line string) ([]string, error) {
+	var args []string
+	i := 0
+	for i < len(line) {
+		for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
+			i++
+		}
+		if i >= len(line) {
+			break
+		}
+		if line[i] == '"' {
+			end := i + 1
+			for end < len(line) {
+				if line[end] == '\\' && end+1 < len(line) {
+					end += 2
+					continue
+				}
+				if line[end] == '"' {
+					end++
+					break
+				}
+				end++
+			}
+			unquoted, err := strconv.Unquote(line[i:end])
+			if err != nil {
+				return nil, err
+			}
+			args = append(args, unquoted)
+			i = end
+			continue
+		}
+		start := i
+		for i < len(line) && line[i] != ' ' && line[i] != '\t' {
+			i++
+		}
+		args = append(args, line[start:i])
+	}
+	return args, nil
 }
 
 func itoaTest(n uint64) string {
