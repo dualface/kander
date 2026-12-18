@@ -1,11 +1,14 @@
 package review
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -262,11 +265,45 @@ func resolveSkipTargets(cwd string, boundRepo bool, recordedBase, flagBase strin
 }
 
 func isGitWorktree(cwd string) (bool, error) {
-	out, _, code, err := gitCommand([]string{"rev-parse", "--is-inside-work-tree"}, cwd, "")
+	out, stderr, code, err := gitProbeCommand([]string{"rev-parse", "--is-inside-work-tree"}, cwd)
 	if err != nil {
 		return false, err
 	}
-	return code == 0 && strings.TrimSpace(out) == "true", nil
+	if code == 0 {
+		return strings.TrimSpace(out) == "true", nil
+	}
+	if code == 128 && strings.Contains(strings.ToLower(stderr), "not a git repository (or any ") {
+		if _, statErr := os.Lstat(filepath.Join(cwd, ".git")); errors.Is(statErr, os.ErrNotExist) {
+			return false, nil
+		}
+	}
+	detail := strings.TrimSpace(stderr)
+	if detail == "" {
+		detail = fmt.Sprintf("exit status %d", code)
+	}
+	return false, newGate(2, "review.skip_git_probe_failed", cwd, detail)
+}
+
+func gitProbeCommand(arguments []string, cwd string) (stdout, stderr string, code int, err error) {
+	cmd := exec.Command("git", arguments...)
+	cmd.WaitDelay = 100 * time.Millisecond
+	if cwd != "" {
+		cmd.Dir = cwd
+	}
+	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "LC_ALL=C", "LC_MESSAGES=C", "LANGUAGE=C")
+	var outBuf, errBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+	runErr := cmd.Run()
+	stdout = outBuf.String()
+	stderr = errBuf.String()
+	if runErr == nil {
+		return stdout, stderr, 0, nil
+	}
+	if ee, ok := runErr.(*exec.ExitError); ok {
+		return stdout, stderr, ee.ExitCode(), nil
+	}
+	return stdout, stderr, 0, newGate(2, "review.could_not_run_git", runErr.Error())
 }
 
 func gitHeadCommit(cwd string) (string, error) {

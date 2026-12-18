@@ -104,6 +104,9 @@ func executeReviewFinish(ctx context.Context, session *remote.Session, cwd, batc
 	if err != nil {
 		return board.ReviewClosure{}, err
 	}
+	if group := board.TaskGroupFrom(task.Text); group != "" {
+		return board.ReviewClosure{}, newGate(2, "review.finish_task_group_batch", batchID, task.TaskID, group)
+	}
 	author := ""
 	if task.Claim != nil {
 		author = strings.TrimSpace(task.Claim.Owner)
@@ -147,7 +150,7 @@ func executeReviewFinish(ctx context.Context, session *remote.Session, cwd, batc
 	}
 	rawClose, err := session.Project.ReviewClose(ctx, client.NewKey(), payload, proof)
 	if err != nil {
-		return board.ReviewClosure{}, wrapFinishCloseError(batchID, err)
+		return board.ReviewClosure{}, wrapFinishCloseError(ctx, session, batchID, req.ExpectedRevision, req.ViewHash, err)
 	}
 	return unmarshalJSON[board.ReviewClosure](rawClose, nil)
 }
@@ -315,7 +318,7 @@ func finishBatchChangedError(batchID string, err error) error {
 	}
 }
 
-func wrapFinishCloseError(batchID string, err error) error {
+func wrapFinishCloseError(ctx context.Context, session *remote.Session, batchID string, expectedRevision uint64, expectedViewHash string, err error) error {
 	if client.IsUnreachable(err) {
 		return err
 	}
@@ -330,6 +333,14 @@ func wrapFinishCloseError(batchID string, err error) error {
 	}
 	var apiErr *api.Error
 	if errors.As(err, &apiErr) {
+		if session != nil && finishBatchViewChanged(ctx, session, batchID, expectedRevision, expectedViewHash) {
+			return &command.Failure{
+				Code:    code,
+				Status:  2,
+				Message: config.Text("review.finish_batch_changed_handle", batchID, reason),
+				Err:     err,
+			}
+		}
 		return &command.Failure{
 			Code:    code,
 			Status:  2,
@@ -338,4 +349,12 @@ func wrapFinishCloseError(batchID string, err error) error {
 		}
 	}
 	return err
+}
+
+func finishBatchViewChanged(ctx context.Context, session *remote.Session, batchID string, expectedRevision uint64, expectedViewHash string) bool {
+	currentView, err := remoteBatchView(ctx, session, batchID)
+	if err != nil {
+		return false
+	}
+	return currentView.Batch.Revision != expectedRevision || board.ReviewViewDigest(currentView) != expectedViewHash
 }

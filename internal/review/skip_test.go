@@ -449,4 +449,28 @@ func TestReviewSkipRetryAfterInterruptedPlanAndPolicyEnforcement(t *testing.T) {
 		testassert.Eq(t, code, 0, "stderr=%s", stderr)
 		assertSkipClosed(t, env, env.repo, task.TaskID, "docs only", "codex", "en", env.base, env.c2, stdout)
 	})
+
+	t.Run("git probe failure with recorded baseline refuses before writing", func(t *testing.T) {
+		env := newCompositeReviewEnv(t, "skip-git-probe-fail", true, false)
+		task, cred := env.createWorkingCard("probe-fail", "en", "", "codex", true)
+		env.publishBaseline(task.TaskID, env.base, cred)
+
+		gitConfig := filepath.Join(env.repo, ".git", "config")
+		origConfig, err := os.ReadFile(gitConfig)
+		testassert.NoErr(t, err)
+		t.Cleanup(func() { _ = os.WriteFile(gitConfig, origConfig, 0o600) })
+		testassert.NoErr(t, os.WriteFile(gitConfig, []byte("[core\n"), 0o600))
+
+		env.resetWrites()
+		code, _, stderr := runReviewCmd("--json", "skip", env.repo, task.TaskID, "--reason", "docs only")
+		testassert.Eq(t, code, 2)
+		testassert.Contains(t, stderr, "bad config line")
+		testassert.Eq(t, len(env.nonProjectWrites()), 0, "writes=%v", env.nonProjectWrites())
+
+		rawProg, err := env.session.Project.ReviewProgress(t.Context(), task.TaskID)
+		testassert.NoErr(t, err)
+		var prog board.ReviewProgress
+		testassert.NoErr(t, json.Unmarshal(rawProg, &prog))
+		testassert.Eq(t, prog.PlanID, "", "git probe failure must leave no plan")
+	})
 }
