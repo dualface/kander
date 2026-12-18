@@ -121,27 +121,30 @@ func WaitHeldLockGrace(ctx context.Context, o LockHeldGraceOptions) (LockHeldRes
 			}
 			return LockHeldResult{Outcome: LockHeldExpired}, nil
 		}
+		if now.Before(next) {
+			target := next
+			if target.After(deadline) {
+				target = deadline
+			}
+			timer := time.NewTimer(target.Sub(now))
+			select {
+			case <-waitCtx.Done():
+				timer.Stop()
+				return LockHeldResult{}, waitCtx.Err()
+			case <-timer.C:
+			}
+			now = nowFn()
+			if !now.Before(deadline) {
+				if res, done, err := checkLocal(); done || err != nil {
+					return res, err
+				}
+				return LockHeldResult{Outcome: LockHeldExpired}, nil
+			}
+			next = next.Add(poll)
+		}
 		for !next.After(now) {
 			next = next.Add(poll)
 		}
-		target := next
-		if target.After(deadline) {
-			target = deadline
-		}
-		timer := time.NewTimer(target.Sub(now))
-		select {
-		case <-waitCtx.Done():
-			timer.Stop()
-			return LockHeldResult{}, waitCtx.Err()
-		case <-timer.C:
-		}
-		if !nowFn().Before(deadline) {
-			if res, done, err := checkLocal(); done || err != nil {
-				return res, err
-			}
-			return LockHeldResult{Outcome: LockHeldExpired}, nil
-		}
-		next = next.Add(poll)
 		if res, done, err := check(next); done || err != nil {
 			return res, err
 		}

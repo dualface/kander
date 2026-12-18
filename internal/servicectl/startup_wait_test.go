@@ -494,7 +494,7 @@ func TestSingleServerEnforcementOnHeldLock(t *testing.T) {
 		ctl := Controller{
 			Executable:        "/nonexistent/must-not-run",
 			Unmanaged:         true,
-			LockHeldGrace:     90 * time.Millisecond,
+			LockHeldGrace:     100 * time.Millisecond,
 			ReadyPollInterval: 30 * time.Millisecond,
 			ReadyProbe: func(ctx context.Context, _ string) (api.ServerInfo, bool) {
 				if probes.Add(1) == 1 {
@@ -511,7 +511,7 @@ func TestSingleServerEnforcementOnHeldLock(t *testing.T) {
 		_, err := ctl.Start(t.Context(), StartOptions{DataDir: dir, Listen: "127.0.0.1:1"})
 		testassert.Err(t, err)
 		testassert.Eq(t, err.Error(), config.Text("remote.server_lock_held", filepath.Join(dir, DataLockName)), "lock held message")
-		testassert.True(t, graceProbeTimedOut.Load() >= 2, "slow probes must stay bounded to poll slots and grace deadline, count=%d", graceProbeTimedOut.Load())
+		testassert.True(t, graceProbeTimedOut.Load() >= 3, "slow probes must consume adjacent poll slots without skipping, count=%d", graceProbeTimedOut.Load())
 		testassert.True(t, time.Since(started) < 500*time.Millisecond, "slow probe must be cut off at grace deadline, elapsed=%v", time.Since(started))
 	})
 
