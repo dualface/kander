@@ -296,5 +296,18 @@
   "server.export_out_not_dir": "エクスポート出力パス {{.V0}} はディレクトリではありません",
   "server.export_invalid_state": "無効な状態 {{.V0}} です。backlog, todo, working, review, done, archived, trash のいずれかを指定してください",
   "server.maintain_reset_events_project_conflict": "--reset-events と --project は同時に指定できません",
-  "server.maintain_reset_events_requires_maintenance": "--reset-events には --maintenance が必要です"
+  "server.maintain_reset_events_requires_maintenance": "--reset-events には --maintenance が必要です",
+  "server.ready_unreachable": "サーバーは準備完了を報告しましたが、ここから {{.V0}} に接続できません。ログ: {{.V1}}",
+  "server.startup_step_events": "kander server 起動中: イベントログを開いています · 合計 {{.V0}}",
+  "server.startup_step_recovery": "kander server 起動中: 起動リカバリ中 · 合計 {{.V0}}",
+  "server.startup_step_projects": "kander server 起動中: プロジェクトを開いています · 合計 {{.V0}}",
+  "server.startup_project_opening": "kander server 起動中 [{{.V0}}/{{.V1}}] {{.V2}}: オープン中 · プロジェクト {{.V3}} · 合計 {{.V4}}",
+  "server.startup_project_opening_sized": "kander server 起動中 [{{.V0}}/{{.V1}}] {{.V2}}: オープン中（{{.V3}}）· プロジェクト {{.V4}} · 合計 {{.V5}}",
+  "server.startup_project_migrating": "kander server 起動中 [{{.V0}}/{{.V1}}] {{.V2}}: 移行中（{{.V3}}）{{.V4}}/{{.V5}} ファイル {{.V6}}% · {{.V7}}/{{.V8}} · プロジェクト {{.V9}} · 合計 {{.V10}}",
+  "server.startup_project_migrating_no_bytes": "kander server 起動中 [{{.V0}}/{{.V1}}] {{.V2}}: 移行中（{{.V3}}）{{.V4}}/{{.V5}} ファイル {{.V6}}% · プロジェクト {{.V7}} · 合計 {{.V8}}",
+  "server.startup_phase_scanning": "スキャン",
+  "server.startup_phase_writing": "書き込み",
+  "server.startup_phase_checking": "検証",
+  "server.startup_phase_finishing": "仕上げ",
+  "server.startup_project_migrated": "kander server: {{.V0}} 移行完了、{{.V1}} ファイル、所要 {{.V2}}"
 }

@@ -296,5 +296,18 @@
   "server.export_out_not_dir": "export output path {{.V0}} is not a directory",
   "server.export_invalid_state": "invalid state {{.V0}}; expected one of backlog, todo, working, review, done, archived, trash",
   "server.maintain_reset_events_project_conflict": "--reset-events and --project cannot be used together",
-  "server.maintain_reset_events_requires_maintenance": "--reset-events requires --maintenance"
+  "server.maintain_reset_events_requires_maintenance": "--reset-events requires --maintenance",
+  "server.ready_unreachable": "Server reported ready, but cannot be reached at {{.V0}}. Log: {{.V1}}",
+  "server.startup_step_events": "kander server starting: opening event log · total {{.V0}}",
+  "server.startup_step_recovery": "kander server starting: startup recovery · total {{.V0}}",
+  "server.startup_step_projects": "kander server starting: opening projects · total {{.V0}}",
+  "server.startup_project_opening": "kander server starting [{{.V0}}/{{.V1}}] {{.V2}}: opening · project {{.V3}} · total {{.V4}}",
+  "server.startup_project_opening_sized": "kander server starting [{{.V0}}/{{.V1}}] {{.V2}}: opening ({{.V3}}) · project {{.V4}} · total {{.V5}}",
+  "server.startup_project_migrating": "kander server starting [{{.V0}}/{{.V1}}] {{.V2}}: migrating ({{.V3}}) {{.V4}}/{{.V5}} files {{.V6}}% · {{.V7}}/{{.V8}} · project {{.V9}} · total {{.V10}}",
+  "server.startup_project_migrating_no_bytes": "kander server starting [{{.V0}}/{{.V1}}] {{.V2}}: migrating ({{.V3}}) {{.V4}}/{{.V5}} files {{.V6}}% · project {{.V7}} · total {{.V8}}",
+  "server.startup_phase_scanning": "scanning",
+  "server.startup_phase_writing": "writing",
+  "server.startup_phase_checking": "checking",
+  "server.startup_phase_finishing": "finishing",
+  "server.startup_project_migrated": "kander server: {{.V0}} migrated, {{.V1}} files, {{.V2}}"
 }

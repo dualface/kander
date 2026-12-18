@@ -171,9 +171,13 @@ func runStart(o servicectl.StartOptions, foreground bool, runForeground func(con
 		}
 		return 0
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	info, err := servicectl.Controller{}.Start(ctx, o)
+	ctl := servicectl.Controller{}
+	if !command.JSON() {
+		display := servicectl.NewStderrStartupDisplay()
+		defer display.Finish()
+		ctl.Progress = display.Update
+	}
+	info, err := ctl.Start(context.Background(), o)
 	if err != nil {
 		return failServer(err)
 	}
@@ -230,9 +234,13 @@ func runRestart() int {
 	if err != nil {
 		return command.Fail(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	info, err := servicectl.Controller{}.Restart(ctx, target)
+	ctl := servicectl.Controller{}
+	if !command.JSON() {
+		display := servicectl.NewStderrStartupDisplay()
+		defer display.Finish()
+		ctl.Progress = display.Update
+	}
+	info, err := ctl.Restart(context.Background(), target)
 	if client.IsUnreachable(err) {
 		return failServerUnreachable(err, target)
 	}

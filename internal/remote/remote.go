@@ -21,6 +21,7 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/process"
+	"github.com/dualface/kander/v2/internal/servicectl"
 	"github.com/dualface/kander/v2/internal/statemachine/clientcredential"
 	"github.com/dualface/kander/v2/internal/statemachine/integrationaction"
 	"github.com/dualface/kander/v2/internal/statemachine/integrationclient"
@@ -218,7 +219,7 @@ func openWith(ctx context.Context, cfg *config.Config, dir string, options OpenO
 		return nil, err
 	}
 	if prompted {
-		fresh, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		fresh, cancel := servicectl.FreshTimeoutContext(ctx, 2*time.Minute)
 		defer cancel()
 		ctx = fresh
 	}

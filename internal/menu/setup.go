@@ -15,63 +15,38 @@ import (
 	"github.com/dualface/kander/v2/rules"
 )
 
-// The install steps are the one sequence kander install, kander doctor, and the version refresh
-// of the subcommands run to bring this host to the running version: the rules, the configuration,
-// the legacy cleanup, the stale binary copies, the services, the host record, and the version
-// records. No other function runs these steps in order. Install and doctor then record the
-// interactive snapshot of the terminal they run in.
-
-// SetupSource names the caller of the install steps.
 type SetupSource string
 
 const (
-	// SetupInstall is kander install after the confirmation page.
 	SetupInstall SetupSource = "install"
-	// SetupDoctor is kander doctor, with or without --json, and the doctor of the TUI options.
-	SetupDoctor SetupSource = "doctor"
-	// SetupRefresh is the version refresh of the subcommands: no services, no questions.
+	SetupDoctor  SetupSource = "doctor"
 	SetupRefresh SetupSource = "refresh"
 )
 
-// ServerMode is where the server of this host's configuration runs.
 type ServerMode int
 
 const (
-	// ServerModeLocal is a server on this host, installed as a service.
 	ServerModeLocal ServerMode = iota + 1
-	// ServerModeRemote is a server on another host, which the steps never change.
 	ServerModeRemote
-	// ServerModeNone leaves the server to the embedding host.
 	ServerModeNone
 )
 
-// ServerChoice is the server the steps set up: a local server listening at Listen, or the server
-// at URL. URL is the server.url the configuration names.
 type ServerChoice struct {
 	Mode   ServerMode
 	Listen string
 	URL    string
 }
 
-// SetupOptions select what the install steps do.
 type SetupOptions struct {
-	// Language is the interface language install writes; doctor passes the configured one.
-	Language string
-	// Server is the server the steps set up; ConfiguredServer derives it from config.json.
-	Server ServerChoice
-	Source SetupSource
-	// Interactive allows the questions doctor keeps (agent and launcher replacement, the
-	// session file stores, herdr, PATH cleanup); the steps themselves never ask.
-	Interactive bool
-	// AdjustConfig is doctor's environment-dependent repair of config.json, run inside the
-	// configuration step; nil leaves it out.
-	AdjustConfig func(*config.Config)
-	// ReportServices, when set, reports the service outcomes as soon as the service step
-	// finished, before the host step reports this host; doctor shows them in that order.
+	Language       string
+	Server         ServerChoice
+	Source         SetupSource
+	Interactive    bool
+	AdjustConfig   func(*config.Config)
 	ReportServices func([]ServiceOutcome)
+	QuietProgress  bool
 }
 
-// FileOp is what a step did to one file.
 type FileOp string
 
 const (
@@ -81,7 +56,6 @@ const (
 	FileKeep   FileOp = "keep"
 )
 
-// File groups of the report, in report order.
 const (
 	fileGroupRules    = "rules"
 	fileGroupLegacy   = "legacy"
@@ -90,7 +64,6 @@ const (
 	fileGroupState    = "state"
 )
 
-// FileRecord is one file a step wrote or checked.
 type FileRecord struct {
 	Op    FileOp `json:"op"`
 	Path  string `json:"path"`
@@ -98,20 +71,14 @@ type FileRecord struct {
 	group string
 }
 
-// SetupResult is what the install steps did.
 type SetupResult struct {
-	Files    []FileRecord
-	Services []ServiceOutcome
-	// Failures lists the failed steps; the version records are written only without one.
-	Failures []string
-	// Pending lists what the version refresh leaves to an interactive doctor.
-	Pending []string
-	// Cleanup is the outcome of the legacy cleanup.
-	Cleanup install.LegacyCleanup
-	// ConfigChanges lists the changes the configuration step made.
+	Files         []FileRecord
+	Services      []ServiceOutcome
+	Failures      []string
+	Pending       []string
+	Cleanup       install.LegacyCleanup
 	ConfigChanges []string
-	// Completed reports that every step succeeded and the versions were recorded.
-	Completed bool
+	Completed     bool
 }
 
 func (r *SetupResult) add(group string, op FileOp, path, note string) {
@@ -122,16 +89,12 @@ func (r *SetupResult) fail(err error) {
 	r.Failures = append(r.Failures, err.Error())
 }
 
-// Seams of the steps a test drives without the real host.
 var (
 	globalInstallPaths = config.GlobalInstallPaths
 	cleanLegacy        = install.CleanLegacy
 	setupHost          = runHostStep
 )
 
-// RunInstallSteps runs the install steps in order. A failed step does not stop the later ones;
-// only a run without failures records the version in host.json, and only install and doctor
-// record the install completion that bare kander checks.
 func RunInstallSteps(opts SetupOptions) SetupResult {
 	if install.CurrentHostInstallPolicy().NoServer {
 		opts.Server = ServerChoice{Mode: ServerModeNone}
@@ -146,7 +109,6 @@ func RunInstallSteps(opts SetupOptions) SetupResult {
 	result.syncRules(paths)
 	result.repairConfig(opts)
 	if opts.Source != SetupRefresh {
-		// Only install and doctor clean up what earlier releases left, and report it.
 		result.cleanLegacy(paths)
 	}
 	for _, path := range install.CleanupStaleBinary(paths) {
@@ -154,7 +116,7 @@ func RunInstallSteps(opts SetupOptions) SetupResult {
 	}
 	if opts.Source != SetupRefresh {
 		setSection(sectionServices)
-		result.Services = setupServices(opts.Server, &result)
+		result.Services = setupServicesWith(opts.Server, opts.QuietProgress, &result)
 		if opts.ReportServices != nil {
 			opts.ReportServices(result.Services)
 		}
@@ -169,14 +131,11 @@ func RunInstallSteps(opts SetupOptions) SetupResult {
 	setSection(sectionFiles)
 	result.recordVersions(paths, home, opts.Source)
 	if opts.Source == SetupDoctor || opts.Source == SetupInstall {
-		// After every step, so the snapshot is the environment of a run that completed.
 		result.recordInteractiveEnv(home, opts.Source)
 	}
 	return result
 }
 
-// syncRules writes the missing and outdated rule files and replaces the locally modified ones
-// after a backup of each, then lists the rule files it left unchanged.
 func (r *SetupResult) syncRules(paths config.InstallPaths) {
 	before, err := install.InspectRules(paths)
 	if err != nil {
@@ -231,8 +190,6 @@ func rulePath(paths config.InstallPaths, name string) string {
 	return filepath.Join(paths.RulesDir, filepath.FromSlash(name))
 }
 
-// repairConfig repairs config.json: install and doctor create it when it is missing, the version
-// refresh only repairs an existing one. Install writes the language and the server it chose.
 func (r *SetupResult) repairConfig(opts SetupOptions) {
 	if opts.Source == SetupRefresh {
 		exists, err := config.Exists()
@@ -278,7 +235,6 @@ func (r *SetupResult) repairConfig(opts SetupOptions) {
 	}
 }
 
-// cleanLegacy removes what earlier releases wrote into agent directories and the flat rules root.
 func (r *SetupResult) cleanLegacy(paths config.InstallPaths) {
 	cleanup := cleanLegacy(paths)
 	r.Cleanup = cleanup
@@ -303,9 +259,6 @@ func (r *SetupResult) cleanLegacy(paths config.InstallPaths) {
 	}
 }
 
-// runHostStep registers the bound checkout and scans this host. Install and doctor scan with
-// this process's PATH and report the conflicts the servers see; the version refresh scans with
-// the PATH the last scan recorded and leaves a missing one to doctor.
 func runHostStep(home string, source SetupSource, r *SetupResult) {
 	if source != SetupRefresh {
 		if !reportHost() {
@@ -336,8 +289,6 @@ func runHostStep(home string, source SetupSource, r *SetupResult) {
 	}
 }
 
-// recordVersions finishes a run without failures: it removes the startup file earlier releases
-// wrote, records the version in host.json, and for install and doctor the install completion.
 func (r *SetupResult) recordVersions(paths config.InstallPaths, home string, source SetupSource) {
 	if len(r.Failures) > 0 {
 		return
@@ -371,8 +322,6 @@ func (r *SetupResult) recordVersions(paths config.InstallPaths, home string, sou
 	r.Completed = true
 }
 
-// ConfiguredServer is the server choice of a doctor run: server.url of config.json, a local
-// server when it names this host, listening where its service definition listens.
 func ConfiguredServer() ServerChoice {
 	if install.CurrentHostInstallPolicy().NoServer {
 		return ServerChoice{Mode: ServerModeNone}
@@ -388,8 +337,6 @@ func ConfiguredServer() ServerChoice {
 	return ServerChoice{Mode: ServerModeLocal, URL: url, Listen: serviceListen(url)}
 }
 
-// setupStepsNeeded reports whether the install steps of this version have not completed on
-// this host: host.json records no install completion of the running version.
 func setupStepsNeeded(home string) (bool, error) {
 	record, err := remote.ReadHostRecord(home)
 	if err != nil {

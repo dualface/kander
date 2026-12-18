@@ -1,0 +1,315 @@
+package servicectl
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/fs"
+)
+
+const (
+	DefaultReadyPollInterval       = time.Second
+	DefaultProgressInterval        = 5 * time.Second
+	DefaultLockFreeTimeout         = 15 * time.Second
+	DefaultReadyUnreachableTimeout = 15 * time.Second
+)
+
+func CancelOnlyContext(parent context.Context) (context.Context, context.CancelFunc) {
+	fresh, cancel := context.WithCancel(context.Background())
+	if errors.Is(parent.Err(), context.Canceled) {
+		cancel()
+		return fresh, cancel
+	}
+	stop := context.AfterFunc(parent, func() {
+		if errors.Is(parent.Err(), context.Canceled) {
+			cancel()
+		}
+	})
+	return fresh, func() { stop(); cancel() }
+}
+
+func FreshTimeoutContext(parent context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	fresh, cancel := context.WithTimeout(context.Background(), timeout)
+	if errors.Is(parent.Err(), context.Canceled) {
+		cancel()
+		return fresh, cancel
+	}
+	stop := context.AfterFunc(parent, func() {
+		if errors.Is(parent.Err(), context.Canceled) {
+			cancel()
+		}
+	})
+	return fresh, func() { stop(); cancel() }
+}
+
+type startupWaitOptions struct {
+	dir             string
+	target          string
+	logPath         string
+	refTime         time.Time
+	initialProgress *StartupProgress
+	child           *os.Process
+	childExited     <-chan struct{}
+}
+
+func (c Controller) now() time.Time {
+	if c.Now != nil {
+		return c.Now()
+	}
+	return time.Now()
+}
+
+func (c Controller) readyPollInterval() time.Duration {
+	if c.ReadyPollInterval > 0 {
+		return c.ReadyPollInterval
+	}
+	return DefaultReadyPollInterval
+}
+
+func (c Controller) progressInterval() time.Duration {
+	if c.ProgressInterval > 0 {
+		return c.ProgressInterval
+	}
+	return DefaultProgressInterval
+}
+
+func (c Controller) lockFreeTimeout() time.Duration {
+	if c.LockFreeTimeout > 0 {
+		return c.LockFreeTimeout
+	}
+	return DefaultLockFreeTimeout
+}
+
+func (c Controller) readyUnreachableTimeout() time.Duration {
+	if c.ReadyUnreachableTimeout > 0 {
+		return c.ReadyUnreachableTimeout
+	}
+	return DefaultReadyUnreachableTimeout
+}
+
+func (c Controller) probeReady(ctx context.Context, target string) (api.ServerInfo, bool) {
+	if c.ReadyProbe != nil {
+		return c.ReadyProbe(ctx, target)
+	}
+	if !healthy(ctx, target) {
+		return api.ServerInfo{}, false
+	}
+	probe, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	info, err := Info(probe, target)
+	if err != nil {
+		return api.ServerInfo{}, false
+	}
+	return info, true
+}
+
+func (c Controller) WaitForStartup(ctx context.Context, dir, target, logPath string, refTime time.Time, initial *StartupProgress) (api.ServerInfo, error) {
+	if logPath == "" {
+		logPath = filepath.Join(dir, "server.log")
+	}
+	return c.waitForStartup(ctx, startupWaitOptions{
+		dir:             dir,
+		target:          target,
+		logPath:         logPath,
+		refTime:         refTime.UTC(),
+		initialProgress: initial,
+	})
+}
+
+func (c Controller) waitForStartup(ctx context.Context, o startupWaitOptions) (api.ServerInfo, error) {
+	waitCtx, cancel := CancelOnlyContext(ctx)
+	defer cancel()
+	logPath := o.logPath
+	if logPath == "" {
+		logPath = filepath.Join(o.dir, "server.log")
+	}
+	child := o.child
+	childExited := o.childExited
+	refTime := o.refTime.UTC()
+
+	reapChild := func() {
+		if child == nil {
+			return
+		}
+		_ = child.Kill()
+		if childExited != nil {
+			<-childExited
+		}
+		child = nil
+		childExited = nil
+	}
+
+	finishReady := func(info api.ServerInfo) (api.ServerInfo, error) {
+		if child != nil && info.PID != child.Pid {
+			killErr := child.Kill()
+			if childExited != nil {
+				select {
+				case <-childExited:
+				case <-waitCtx.Done():
+					return api.ServerInfo{}, errors.Join(waitCtx.Err(), killErr)
+				}
+			}
+			child = nil
+			childExited = nil
+		}
+		if c.Progress != nil {
+			if prog, ok, err := ReadStartupProgress(o.dir); err == nil && ok {
+				if st, valid := prog.StartedTime(); valid && !st.Before(refTime) {
+					c.Progress(prog)
+				}
+			}
+		}
+		return info, nil
+	}
+
+	var lockFreeSince time.Time
+	var readySince time.Time
+
+	checkProgress := func(now time.Time) error {
+		prog, ok, err := ReadStartupProgress(o.dir)
+		if err != nil || !ok {
+			return nil
+		}
+		st, valid := prog.StartedTime()
+		if !valid || st.Before(refTime) {
+			return nil
+		}
+		if c.Progress != nil {
+			c.Progress(prog)
+		}
+		switch prog.Step {
+		case StartupStepFailed:
+			reapChild()
+			return startFailedError(o.dir, logPath)
+		case StartupStepReady:
+			if readySince.IsZero() {
+				readySince = now
+			}
+		default:
+			readySince = time.Time{}
+		}
+		return nil
+	}
+
+	if info, ok := c.probeReady(waitCtx, o.target); ok {
+		return finishReady(info)
+	}
+	if waitCtx.Err() != nil {
+		reapChild()
+		return api.ServerInfo{}, waitCtx.Err()
+	}
+
+	if o.initialProgress != nil {
+		if c.Progress != nil {
+			c.Progress(*o.initialProgress)
+		}
+		if o.initialProgress.Step == StartupStepFailed {
+			reapChild()
+			return api.ServerInfo{}, startFailedError(o.dir, logPath)
+		}
+		if o.initialProgress.Step == StartupStepReady {
+			readySince = c.now()
+		}
+	}
+
+	if held, lockErr := DataLockHeld(o.dir); lockErr == nil && !held {
+		lockFreeSince = c.now()
+	}
+
+	readyTicker := time.NewTicker(c.readyPollInterval())
+	defer readyTicker.Stop()
+	progressTicker := time.NewTicker(c.progressInterval())
+	defer progressTicker.Stop()
+
+	for {
+		select {
+		case <-waitCtx.Done():
+			reapChild()
+			return api.ServerInfo{}, waitCtx.Err()
+
+		case <-childExited:
+			child = nil
+			childExited = nil
+			if info, ok := c.probeReady(waitCtx, o.target); ok {
+				return finishReady(info)
+			}
+			held, lockErr := DataLockHeld(o.dir)
+			if lockErr != nil || !held {
+				return api.ServerInfo{}, startFailedError(o.dir, logPath)
+			}
+			lockFreeSince = time.Time{}
+			now := c.now()
+			if prog, ok, err := ReadStartupProgress(o.dir); err == nil && ok {
+				if st, valid := prog.StartedTime(); valid {
+					refTime = st.UTC()
+					if c.Progress != nil {
+						c.Progress(prog)
+					}
+					switch prog.Step {
+					case StartupStepFailed:
+						return api.ServerInfo{}, startFailedError(o.dir, logPath)
+					case StartupStepReady:
+						if readySince.IsZero() {
+							readySince = now
+						}
+					default:
+						readySince = time.Time{}
+					}
+				}
+			}
+
+		case <-progressTicker.C:
+			now := c.now()
+			if err := checkProgress(now); err != nil {
+				return api.ServerInfo{}, err
+			}
+			if !readySince.IsZero() && now.Sub(readySince) >= c.readyUnreachableTimeout() {
+				if info, ok := c.probeReady(waitCtx, o.target); ok {
+					return finishReady(info)
+				}
+				reapChild()
+				return api.ServerInfo{}, errors.New(config.Text("server.ready_unreachable", o.target, logPath))
+			}
+
+		case <-readyTicker.C:
+			if info, ok := c.probeReady(waitCtx, o.target); ok {
+				return finishReady(info)
+			}
+			now := c.now()
+			if !readySince.IsZero() && now.Sub(readySince) >= c.readyUnreachableTimeout() {
+				reapChild()
+				return api.ServerInfo{}, errors.New(config.Text("server.ready_unreachable", o.target, logPath))
+			}
+			held, lockErr := DataLockHeld(o.dir)
+			if lockErr == nil && held {
+				lockFreeSince = time.Time{}
+			} else {
+				if lockFreeSince.IsZero() {
+					lockFreeSince = now
+				} else if now.Sub(lockFreeSince) >= c.lockFreeTimeout() {
+					reapChild()
+					if info, ok := c.probeReady(waitCtx, o.target); ok {
+						return finishReady(info)
+					}
+					return api.ServerInfo{}, startFailedError(o.dir, logPath)
+				}
+			}
+		}
+	}
+}
+
+func startFailedError(dir, logPath string) error {
+	tail, readErr := fs.ReadRegularFile(dir, logPath)
+	if readErr != nil {
+		return fmt.Errorf("%s: %w", config.Text("server.start_failed", logPath, ""), readErr)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(tail), "\n"), "\n")
+	return errors.New(config.Text("server.start_failed", logPath, strings.Join(lines[max(0, len(lines)-20):], "\n")))
+}

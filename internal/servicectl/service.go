@@ -3,6 +3,7 @@ package servicectl
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"time"
 
 	"github.com/dualface/kander/v2/api"
@@ -11,28 +12,25 @@ import (
 	"github.com/dualface/kander/v2/internal/svcinstall"
 )
 
-// service returns the server service that runs in place of a detached server
-// for this process. A Controller marked Unmanaged never uses one.
 func (c Controller) service(ctx context.Context) (svcinstall.Installed, bool, error) {
 	if c.Unmanaged {
 		return svcinstall.Installed{}, false, nil
 	}
-	return svcinstall.ManagedFor(ctx, svcinstall.KindServer)
+	svcCtx, cancel := FreshTimeoutContext(ctx, c.timeout())
+	defer cancel()
+	return svcinstall.ManagedFor(svcCtx, svcinstall.KindServer)
 }
 
-// direct is the controller that acts on the server process itself.
 func (c Controller) direct() Controller {
 	c.Unmanaged = true
 	return c
 }
 
-// serviceTarget is the URL the server of a service definition answers at.
 func serviceTarget(svc svcinstall.Installed) (string, error) {
 	listen, _ := svc.Spec.Flag("--listen")
 	return ProbeURL(listen)
 }
 
-// ServiceListen and ServiceDataDir read the server options a service definition records.
 func ServiceListen(spec svcinstall.Spec) string {
 	listen, _ := spec.Flag("--listen")
 	return listen
@@ -43,9 +41,10 @@ func ServiceDataDir(spec svcinstall.Spec) string {
 	return dir
 }
 
-// startService starts the server through its service manager. A data directory
-// or listen address the user gave that differs from the definition is refused:
-// the service manager would run its own server, not the one asked for.
+func resolveServiceDataDir(spec svcinstall.Spec) (string, error) {
+	return DataDir(ServiceDataDir(spec))
+}
+
 func (c Controller) startService(ctx context.Context, svc svcinstall.Installed, o StartOptions) (api.ServerInfo, error) {
 	data, listen := ServiceDataDir(svc.Spec), ServiceListen(svc.Spec)
 	if o.ExplicitData {
@@ -60,39 +59,58 @@ func (c Controller) startService(ctx context.Context, svc svcinstall.Installed, 
 	if o.ExplicitListen && o.Listen != listen {
 		return api.ServerInfo{}, errors.New(config.Text("service.server_flag_conflict", "--listen", o.Listen, listen, svc.Location))
 	}
+	dir, err := resolveServiceDataDir(svc.Spec)
+	if err != nil {
+		return api.ServerInfo{}, err
+	}
 	target, err := ProbeURL(listen)
 	if err != nil {
 		return api.ServerInfo{}, err
 	}
-	if healthy(ctx, target) {
-		return Info(ctx, target)
+	probeCtx, probeCancel := CancelOnlyContext(ctx)
+	info, ok := c.probeReady(probeCtx, target)
+	probeCancel()
+	if ok {
+		return info, nil
 	}
-	if err := svcinstall.Start(ctx, svcinstall.KindServer); err != nil {
+	held, lockErr := DataLockHeld(dir)
+	if lockErr != nil {
+		return api.ServerInfo{}, lockErr
+	}
+	if held {
+		if prog, found, readErr := ReadStartupProgress(dir); readErr == nil && found && !prog.IsFinal() {
+			refTime, _ := prog.StartedTime()
+			return c.waitForStartup(ctx, startupWaitOptions{
+				dir:             dir,
+				target:          target,
+				logPath:         svc.Spec.LogPath,
+				refTime:         refTime,
+				initialProgress: &prog,
+			})
+		}
+		probeCtx, probeCancel := CancelOnlyContext(ctx)
+		info, ok := c.probeReady(probeCtx, target)
+		probeCancel()
+		if ok {
+			return info, nil
+		}
+		return api.ServerInfo{}, errors.New(config.Text("remote.server_lock_held", filepath.Join(dir, DataLockName)))
+	}
+	refTime := c.now().UTC()
+	startCtx, startCancel := FreshTimeoutContext(ctx, c.timeout())
+	err = svcinstall.Start(startCtx, svcinstall.KindServer)
+	startCancel()
+	if err != nil {
 		return api.ServerInfo{}, err
 	}
-	return c.awaitService(ctx, svc, target)
+	return c.waitForStartup(ctx, startupWaitOptions{
+		dir:     dir,
+		target:  target,
+		logPath: svc.Spec.LogPath,
+		refTime: refTime,
+	})
 }
 
-// awaitService waits until the server of the service answers as ready.
-func (c Controller) awaitService(ctx context.Context, svc svcinstall.Installed, target string) (api.ServerInfo, error) {
-	wait, cancel := context.WithTimeout(ctx, c.timeout())
-	defer cancel()
-	for {
-		if healthy(wait, target) {
-			if info, err := Info(wait, target); err == nil {
-				return info, nil
-			}
-		}
-		select {
-		case <-wait.Done():
-			return api.ServerInfo{}, errors.New(config.Text("service.server_not_ready", target, svc.Spec.LogPath))
-		case <-time.After(200 * time.Millisecond):
-		}
-	}
-}
-
-// stopService stops the server through its service manager. On Windows the
-// manager does not stop it, and the authenticated stop does.
 func (c Controller) stopService(ctx context.Context, svc svcinstall.Installed) (bool, error) {
 	target, err := serviceTarget(svc)
 	if err != nil {
@@ -110,8 +128,6 @@ func (c Controller) stopService(ctx context.Context, svc svcinstall.Installed) (
 	return running, c.awaitGone(ctx, target)
 }
 
-// awaitGone waits until nothing answers at target: launchd unloads a job after
-// bootout has returned.
 func (c Controller) awaitGone(ctx context.Context, target string) error {
 	p, err := peer(target)
 	if err != nil {
@@ -134,22 +150,38 @@ func (c Controller) awaitGone(ctx context.Context, target string) error {
 	}
 }
 
-// restartService restarts the server through its service manager, with the
-// options of the definition.
 func (c Controller) restartService(ctx context.Context, svc svcinstall.Installed) (api.ServerInfo, error) {
+	dir, err := resolveServiceDataDir(svc.Spec)
+	if err != nil {
+		return api.ServerInfo{}, err
+	}
 	target, err := serviceTarget(svc)
 	if err != nil {
 		return api.ServerInfo{}, err
 	}
-	err = svcinstall.Restart(ctx, svcinstall.KindServer)
+	refTime := c.now().UTC()
+	cmdCtx, cmdCancel := FreshTimeoutContext(ctx, c.timeout())
+	err = svcinstall.Restart(cmdCtx, svcinstall.KindServer)
+	cmdCancel()
 	if errors.Is(err, svcinstall.ErrProtocolStop) {
-		if _, err := c.direct().Stop(ctx, target); err != nil {
+		stopCtx, stopCancel := FreshTimeoutContext(ctx, c.timeout())
+		_, err = c.direct().Stop(stopCtx, target)
+		stopCancel()
+		if err != nil {
 			return api.ServerInfo{}, err
 		}
-		err = svcinstall.Start(ctx, svcinstall.KindServer)
+		refTime = c.now().UTC()
+		startCtx, startCancel := FreshTimeoutContext(ctx, c.timeout())
+		err = svcinstall.Start(startCtx, svcinstall.KindServer)
+		startCancel()
 	}
 	if err != nil {
 		return api.ServerInfo{}, err
 	}
-	return c.awaitService(ctx, svc, target)
+	return c.waitForStartup(ctx, startupWaitOptions{
+		dir:     dir,
+		target:  target,
+		logPath: svc.Spec.LogPath,
+		refTime: refTime,
+	})
 }

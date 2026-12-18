@@ -81,7 +81,9 @@ func Doctor() int {
 }
 
 func DoctorReport(tools TerminalTools, show func(ReportLine)) bool {
-	return runDoctor(directDoctorRun(tools, pathKanderBinaries(), false), reportStyle{Symbols: true}, show).Healthy
+	run := directDoctorRun(tools, pathKanderBinaries(), false)
+	run.QuietProgress = true
+	return runDoctor(run, reportStyle{Symbols: true}, show).Healthy
 }
 
 func doctor(expand bool) int {

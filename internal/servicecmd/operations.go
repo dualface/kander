@@ -1,8 +1,3 @@
-// Package servicecmd is kander service: it installs, removes, and reports the server and worker
-// services of this host. The definitions and the service manager calls belong to
-// internal/svcinstall; this package adds what needs the processes themselves: the global entry,
-// the client home, the stop of a detached server or worker before the service manager starts
-// its own, and the readiness wait. Doctor and kander uninstall use it as well.
 package servicecmd
 
 import (
@@ -24,7 +19,6 @@ import (
 
 func init() { install.RegisterUninstallServices(inspectUninstallServices) }
 
-// The waits of a worker stop and of a service that starts. Tests shorten them.
 var (
 	workerStopPoll    = 250 * time.Millisecond
 	workerStopTimeout = 30 * time.Second
@@ -32,19 +26,18 @@ var (
 	readyPoll         = 200 * time.Millisecond
 )
 
-// The hooks tests replace: the global entry and the MSIX check.
 var (
-	globalEntry = install.GlobalEntry
-	packaged    = install.Packaged
+	globalEntry      = install.GlobalEntry
+	packaged         = install.Packaged
+	awaitServerReady = defaultAwaitServerReady
 )
 
-// ServerOptions are the options of a server service, as for kander server start.
 type ServerOptions struct {
 	Listen, DataDir string
 	TTL, Renew      time.Duration
+	Progress        func(servicectl.StartupProgress)
 }
 
-// InstallResult is what kander service install did.
 type InstallResult struct {
 	Service    string   `json:"service"`
 	Manager    string   `json:"manager"`
@@ -52,17 +45,12 @@ type InstallResult struct {
 	Executable string   `json:"executable"`
 	Args       []string `json:"args"`
 	ClientHome string   `json:"client_home,omitempty"`
-	// Changed reports a definition written or rewritten; false leaves the file as it was.
-	Changed bool `json:"changed"`
-	// Stopped names the detached process stopped before the service manager started its own.
-	Stopped string `json:"stopped,omitempty"`
-	// Restarted reports a running service restarted for a changed definition.
-	Restarted bool `json:"restarted"`
-	// Linger is yes, no, or unknown on systemd and empty elsewhere.
-	Linger string `json:"linger,omitempty"`
+	Changed    bool     `json:"changed"`
+	Stopped    string   `json:"stopped,omitempty"`
+	Restarted  bool     `json:"restarted"`
+	Linger     string   `json:"linger,omitempty"`
 }
 
-// spec builds the definition of kind for this host.
 func spec(kind svcinstall.Kind, server ServerOptions) (svcinstall.Spec, error) {
 	if packaged() {
 		return svcinstall.Spec{}, errors.New(config.Text("service.msix_refused"))
@@ -89,8 +77,6 @@ func spec(kind svcinstall.Kind, server ServerOptions) (svcinstall.Spec, error) {
 	return s, nil
 }
 
-// ensureLog creates the private working directory and the log of a service before the service
-// manager does, which would create them with its own permissions.
 func ensureLog(s svcinstall.Spec) error {
 	if err := os.MkdirAll(filepath.Dir(s.WorkDir), 0o700); err != nil {
 		return err
@@ -105,10 +91,6 @@ func ensureLog(s svcinstall.Spec) error {
 	return log.Close()
 }
 
-// Install registers the service of kind and makes sure it runs the new definition. A detached
-// process in the place of the new definition is stopped first. The process of the service is
-// found at the place of the new definition and at the place of the definition it replaces: it
-// is left alone when the definition did not change and restarted when it did.
 func Install(ctx context.Context, kind svcinstall.Kind, server ServerOptions) (InstallResult, error) {
 	if err := svcinstall.Available(ctx); err != nil {
 		return InstallResult{}, err
@@ -154,23 +136,41 @@ func Install(ctx context.Context, kind svcinstall.Kind, server ServerOptions) (I
 			return result, err
 		}
 	}
+	refTime := time.Now().UTC()
+	startedNew := false
 	switch {
 	case prepared.Changed && (prepared.Found || service != nil):
-		// The service may still run the definition it replaces; a start would leave it so.
 		result.Restarted = true
-		err = restart(ctx, kind, service)
+		startedNew = true
+		refTime, err = restart(ctx, kind, service)
 	case service != nil:
-		// The service runs this definition already.
 	default:
+		if kind == svcinstall.KindServer {
+			dataDir, dirErr := servicectl.DataDir(servicectl.ServiceDataDir(s))
+			if dirErr == nil {
+				if held, lockErr := servicectl.DataLockHeld(dataDir); lockErr == nil && held {
+					if prog, found, readErr := servicectl.ReadStartupProgress(dataDir); readErr == nil && found && !prog.IsFinal() {
+						if st, ok := prog.StartedTime(); ok {
+							refTime = st.UTC()
+						}
+						break
+					}
+				}
+			}
+		}
+		startedNew = true
+		refTime = time.Now().UTC()
 		err = svcinstall.Start(ctx, kind)
 	}
 	if err != nil {
 		return result, err
 	}
-	if err := awaitReady(ctx, s); err != nil {
+	if err := awaitReady(ctx, s, refTime, startedNew, server.Progress); err != nil {
 		return result, err
 	}
-	if enabled, known, applies := svcinstall.Linger(ctx); applies {
+	lingerCtx, lingerCancel := servicectl.FreshTimeoutContext(ctx, operationTimeout)
+	defer lingerCancel()
+	if enabled, known, applies := svcinstall.Linger(lingerCtx); applies {
 		switch {
 		case !known:
 			result.Linger = "unknown"
@@ -183,11 +183,6 @@ func Install(ctx context.Context, kind svcinstall.Kind, server ServerOptions) (I
 	return result, nil
 }
 
-// place is where a server or worker runs: the client home whose worker.lock its worker holds,
-// or the address its server answers at. A server found at target must serve dataDir when it is
-// set. claimed marks a place the new definition needs, where a detached process is stopped.
-// discovered marks a place only looked at to find an old process (a recorded or replaced
-// address): an answer there that is not a Kander server is no process and no error.
 type place struct {
 	kind                svcinstall.Kind
 	home                string
@@ -195,16 +190,13 @@ type place struct {
 	claimed, discovered bool
 }
 
-// process is a running server or worker; managed reports one a service manager started.
 type process struct {
 	at      place
 	managed bool
 	pid     int
-	// record is the worker.json of a worker; zero for a server or a worker without a usable one.
-	record remote.WorkerRecord
+	record  remote.WorkerRecord
 }
 
-// placeOf is where the process of the definition s runs.
 func placeOf(s svcinstall.Spec) (place, error) {
 	if s.Kind == svcinstall.KindWorker {
 		home, err := svcinstall.SpecHome(s)
@@ -218,10 +210,6 @@ func (p place) same(o place) bool {
 	return p.kind == o.kind && p.home == o.home && p.target == o.target
 }
 
-// installPlaces lists where an install looks for a running process: the place of the new
-// definition; for a server, also the address the server of its data directory recorded, which
-// differs when that server listens elsewhere; and the place of the managed definition it
-// replaces, where only the process of the service counts.
 func installPlaces(s svcinstall.Spec, prepared svcinstall.Prepared) ([]place, error) {
 	own, err := placeOf(s)
 	if err != nil {
@@ -258,15 +246,11 @@ func installPlaces(s svcinstall.Spec, prepared svcinstall.Prepared) ([]place, er
 	return places, nil
 }
 
-// runningProcess finds the process of kind for the definition s: the worker that holds the lock
-// of its client home, or the server that answers at its listen address. managed reports one a
-// service manager started.
 func runningProcess(ctx context.Context, s svcinstall.Spec) (running, managed bool, pid int, err error) {
 	p, running, err := findProcess(ctx, s)
 	return running, p.managed, p.pid, err
 }
 
-// findProcess is runningProcess with the whole process, the worker record included.
 func findProcess(ctx context.Context, s svcinstall.Spec) (process, bool, error) {
 	at, err := placeOf(s)
 	if err != nil {
@@ -275,7 +259,6 @@ func findProcess(ctx context.Context, s svcinstall.Spec) (process, bool, error) 
 	return at.find(ctx)
 }
 
-// find reports the process at p.
 func (p place) find(ctx context.Context) (process, bool, error) {
 	if p.kind == svcinstall.KindWorker {
 		status, err := remote.InspectWorker(p.home)
@@ -306,8 +289,6 @@ func (p place) find(ctx context.Context) (process, bool, error) {
 	return process{at: p, managed: found && record.Managed && record.PID == info.PID, pid: info.PID}, true, nil
 }
 
-// stop stops the process at p through the Kander protocol, whoever started it: the stop request
-// of a worker, the authenticated stop of a server.
 func (p place) stop(ctx context.Context) error {
 	if p.kind == svcinstall.KindWorker {
 		_, err := remote.StopWorker(ctx, p.home, workerStopPoll, workerStopTimeout)
@@ -320,7 +301,6 @@ func (p place) stop(ctx context.Context) error {
 	return err
 }
 
-// stopDirect stops the process of the definition s through the Kander protocol.
 func stopDirect(ctx context.Context, s svcinstall.Spec) error {
 	at, err := placeOf(s)
 	if err != nil {
@@ -329,23 +309,48 @@ func stopDirect(ctx context.Context, s svcinstall.Spec) error {
 	return at.stop(ctx)
 }
 
-// restart restarts the service. On Windows the process of the service, when one runs, stops
-// through the Kander protocol and the task starts again.
-func restart(ctx context.Context, kind svcinstall.Kind, service *process) error {
+func restart(ctx context.Context, kind svcinstall.Kind, service *process) (time.Time, error) {
+	refTime := time.Now().UTC()
 	err := svcinstall.Restart(ctx, kind)
 	if !errors.Is(err, svcinstall.ErrProtocolStop) {
-		return err
+		return refTime, err
 	}
 	if service != nil {
 		if err := service.at.stop(ctx); err != nil {
-			return err
+			return refTime, err
 		}
 	}
-	return svcinstall.Start(ctx, kind)
+	refTime = time.Now().UTC()
+	return refTime, svcinstall.Start(ctx, kind)
 }
 
-// awaitReady waits until the worker holds its lock or the server answers as ready.
-func awaitReady(ctx context.Context, s svcinstall.Spec) error {
+func defaultAwaitServerReady(ctx context.Context, s svcinstall.Spec, refTime time.Time, startedNew bool, progress func(servicectl.StartupProgress)) error {
+	dataDir, err := servicectl.DataDir(servicectl.ServiceDataDir(s))
+	if err != nil {
+		return err
+	}
+	target, err := servicectl.ProbeURL(servicectl.ServiceListen(s))
+	if err != nil {
+		return err
+	}
+	var initial *servicectl.StartupProgress
+	if !startedNew {
+		if prog, found, readErr := servicectl.ReadStartupProgress(dataDir); readErr == nil && found && !prog.IsFinal() {
+			if st, ok := prog.StartedTime(); ok {
+				refTime = st.UTC()
+			}
+			initial = &prog
+		}
+	}
+	ctl := servicectl.Controller{Progress: progress}
+	_, err = ctl.WaitForStartup(ctx, dataDir, target, s.LogPath, refTime, initial)
+	return err
+}
+
+func awaitReady(ctx context.Context, s svcinstall.Spec, refTime time.Time, startedNew bool, progress func(servicectl.StartupProgress)) error {
+	if s.Kind == svcinstall.KindServer {
+		return awaitServerReady(ctx, s, refTime, startedNew, progress)
+	}
 	wait, cancel := context.WithTimeout(ctx, readyTimeout)
 	defer cancel()
 	for {
@@ -361,8 +366,6 @@ func awaitReady(ctx context.Context, s svcinstall.Spec) error {
 	}
 }
 
-// Uninstall stops the service of kind and removes its definition. found is false when there is
-// none; a definition without the Kander marker is refused.
 func Uninstall(ctx context.Context, kind svcinstall.Kind) (location string, found bool, err error) {
 	inst, found, err := svcinstall.Lookup(ctx, kind)
 	if err != nil || !found {
@@ -374,8 +377,6 @@ func Uninstall(ctx context.Context, kind svcinstall.Kind) (location string, foun
 	return inst.Location, true, unregister(ctx, inst)
 }
 
-// unregister removes a managed service. Where the service manager does not stop the process
-// (Windows), the process stops through the Kander protocol when it is the managed one.
 func unregister(ctx context.Context, inst svcinstall.Installed) error {
 	if err := svcinstall.Remove(ctx, inst.Kind); err != nil {
 		return err
@@ -390,7 +391,6 @@ func unregister(ctx context.Context, inst svcinstall.Installed) error {
 	return stopDirect(ctx, inst.Spec)
 }
 
-// inspectUninstallServices lists the managed services for kander uninstall.
 func inspectUninstallServices(ctx context.Context) ([]install.UninstallService, error) {
 	var services []install.UninstallService
 	var failed error
@@ -409,7 +409,6 @@ func inspectUninstallServices(ctx context.Context) ([]install.UninstallService, 
 	return services, failed
 }
 
-// processText names a process in the output.
 func processText(kind svcinstall.Kind, pid int) string {
 	if pid > 0 {
 		return config.Text("service.process_pid", kind, pid)
@@ -417,7 +416,6 @@ func processText(kind svcinstall.Kind, pid int) string {
 	return config.Text("service.process", kind)
 }
 
-// defaultServerOptions are the options kander server start uses without flags.
 func defaultServerOptions() (ServerOptions, error) {
 	cfg, err := config.Load(true)
 	if err != nil {

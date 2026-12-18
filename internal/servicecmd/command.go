@@ -13,13 +13,12 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/servicectl"
 	"github.com/dualface/kander/v2/internal/svcinstall"
 )
 
-// operationTimeout bounds one kander service command, the stop of a detached worker included.
 const operationTimeout = 2 * time.Minute
 
-// statusArgs accepts at most one service name.
 func statusArgs(c *cobra.Command, args []string) error {
 	if err := command.Args(0, 1)(c, args); err != nil {
 		return err
@@ -32,8 +31,6 @@ func statusArgs(c *cobra.Command, args []string) error {
 	return nil
 }
 
-// NewCommand builds kander service. install and uninstall take the service as a subcommand, so
-// the server options are flags of install server only.
 func NewCommand() *cobra.Command {
 	var server ServerOptions
 	installServer := &cobra.Command{
@@ -74,7 +71,6 @@ func NewCommand() *cobra.Command {
 	)
 }
 
-// fail reports a failure; a definition Kander does not own has its own code.
 func fail(err error) int {
 	var foreign *svcinstall.ForeignError
 	if errors.As(err, &foreign) {
@@ -94,6 +90,11 @@ func runInstall(kind svcinstall.Kind, server ServerOptions, c *cobra.Command) in
 		}
 		if server.TTL <= 0 || server.Renew <= 0 || server.Renew >= server.TTL {
 			return command.FailStatus(2, command.Coded(command.CodeUsage, errors.New(config.Text("server.invalid_lease"))))
+		}
+		if !command.JSON() {
+			display := servicectl.NewStderrStartupDisplay()
+			defer display.Finish()
+			server.Progress = display.Update
 		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), operationTimeout)

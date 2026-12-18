@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/dualface/kander/v2/api"
@@ -18,30 +17,26 @@ import (
 	"github.com/dualface/kander/v2/internal/process"
 )
 
-// ServerStartArguments is the command line of the detached foreground server a start launches.
 func ServerStartArguments(dir string, o StartOptions) []string {
 	return []string{"server", "start", "--foreground", "--data", dir, "--listen", o.Listen, "--ttl", o.TTL.String(), "--renew", o.Renew.String()}
 }
 
-// Controller owns bounded start/stop operations. Executable is injectable for
-// subprocess tests. A server outlives the command that starts it. When a managed
-// server service serves the client home of this process (svcinstall.ManagedFor),
-// start, stop, and restart go through the service manager instead.
 type Controller struct {
-	Executable string
-	Timeout    time.Duration
-	// Unmanaged controls the server directly even when a service is installed:
-	// kander service install uses it to stop a detached server before the
-	// service manager starts its own.
-	Unmanaged bool
+	Executable              string
+	Timeout                 time.Duration
+	Unmanaged               bool
+	Progress                func(StartupProgress)
+	ReadyPollInterval       time.Duration
+	ProgressInterval        time.Duration
+	LockFreeTimeout         time.Duration
+	ReadyUnreachableTimeout time.Duration
+	Now                     func() time.Time
+	ReadyProbe              func(ctx context.Context, target string) (api.ServerInfo, bool)
 }
 
 type StartOptions struct {
-	DataDir, Listen string
-	TTL, Renew      time.Duration
-	// ExplicitData and ExplicitListen report the flags the user gave. With a
-	// service installed, an explicit value that differs from the one of the
-	// service definition is refused.
+	DataDir, Listen              string
+	TTL, Renew                   time.Duration
 	ExplicitData, ExplicitListen bool
 }
 
@@ -51,6 +46,7 @@ func (c Controller) timeout() time.Duration {
 	}
 	return 10 * time.Second
 }
+
 func peer(target string) (*client.Client, error) {
 	p, err := client.New(target, "server-control")
 	if p != nil {
@@ -58,6 +54,7 @@ func peer(target string) (*client.Client, error) {
 	}
 	return p, err
 }
+
 func Info(ctx context.Context, target string) (api.ServerInfo, error) {
 	p, err := peer(target)
 	if err != nil {
@@ -68,8 +65,6 @@ func Info(ctx context.Context, target string) (api.ServerInfo, error) {
 	return info, err
 }
 
-// DataLockName is the lock file in the data directory that a running server
-// and the offline import and maintenance commands hold.
 const DataLockName = "server.lock"
 
 func healthy(ctx context.Context, target string) bool {
@@ -83,10 +78,6 @@ func healthy(ctx context.Context, target string) bool {
 	return err == nil && h.Ready
 }
 
-// serverCommand builds the detached server command. The server outlives the
-// caller, so it runs in the data directory, not in the caller's directory (an
-// agent worktree that Windows then cannot remove), and without the execution
-// variables of the calling agent.
 func serverCommand(exe, dir string, o StartOptions) *exec.Cmd {
 	cmd := exec.Command(exe, ServerStartArguments(dir, o)...)
 	cmd.Env = process.DaemonEnvironment()
@@ -108,8 +99,35 @@ func (c Controller) Start(ctx context.Context, o StartOptions) (api.ServerInfo, 
 	if err != nil {
 		return api.ServerInfo{}, err
 	}
-	if healthy(ctx, target) {
-		return Info(ctx, target)
+	probeCtx, probeCancel := CancelOnlyContext(ctx)
+	info, ok := c.probeReady(probeCtx, target)
+	probeCancel()
+	if ok {
+		return info, nil
+	}
+	logPath := filepath.Join(dir, "server.log")
+	held, lockErr := DataLockHeld(dir)
+	if lockErr != nil {
+		return api.ServerInfo{}, lockErr
+	}
+	if held {
+		if prog, found, readErr := ReadStartupProgress(dir); readErr == nil && found && !prog.IsFinal() {
+			refTime, _ := prog.StartedTime()
+			return c.waitForStartup(ctx, startupWaitOptions{
+				dir:             dir,
+				target:          target,
+				logPath:         logPath,
+				refTime:         refTime,
+				initialProgress: &prog,
+			})
+		}
+		probeCtx, probeCancel := CancelOnlyContext(ctx)
+		info, ok := c.probeReady(probeCtx, target)
+		probeCancel()
+		if ok {
+			return info, nil
+		}
+		return api.ServerInfo{}, errors.New(config.Text("remote.server_lock_held", filepath.Join(dir, DataLockName)))
 	}
 	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
 		return api.ServerInfo{}, err
@@ -117,7 +135,6 @@ func (c Controller) Start(ctx context.Context, o StartOptions) (api.ServerInfo, 
 	if err := fs.EnsurePrivateDirectory(filepath.Dir(dir), dir, true); err != nil {
 		return api.ServerInfo{}, err
 	}
-	logPath := filepath.Join(dir, "server.log")
 	log, err := fs.OpenAppendFile(dir, logPath)
 	if err != nil {
 		return api.ServerInfo{}, err
@@ -130,6 +147,7 @@ func (c Controller) Start(ctx context.Context, o StartOptions) (api.ServerInfo, 
 			return api.ServerInfo{}, err
 		}
 	}
+	refTime := c.now().UTC()
 	cmd := serverCommand(exe, dir, o)
 	cmd.Stdout, cmd.Stderr = log.File, log.File
 	process.Detach(cmd)
@@ -138,44 +156,14 @@ func (c Controller) Start(ctx context.Context, o StartOptions) (api.ServerInfo, 
 	}
 	exited := make(chan struct{})
 	go func() { _ = cmd.Wait(); close(exited) }()
-	wait, cancel := context.WithTimeout(ctx, c.timeout())
-	defer cancel()
-	for {
-		if healthy(wait, target) {
-			info, err := Info(wait, target)
-			if err != nil {
-				continue
-			}
-			if info.PID != cmd.Process.Pid {
-				// A concurrent starter won. Reap our losing child before returning
-				// so it cannot acquire the data lock when the winner later stops.
-				killErr := cmd.Process.Kill()
-				select {
-				case <-exited:
-					// A child that exited concurrently also counts as reaped.
-				case <-wait.Done():
-					return api.ServerInfo{}, errors.Join(wait.Err(), killErr)
-				}
-			}
-			return info, nil
-		}
-		select {
-		case <-wait.Done():
-			// Kill only our own child. Another concurrent starter may own the lock.
-			_ = cmd.Process.Kill()
-			<-exited
-			if healthy(ctx, target) {
-				return Info(ctx, target)
-			}
-			tail, readErr := fs.ReadRegularFile(dir, logPath)
-			if readErr != nil {
-				return api.ServerInfo{}, fmt.Errorf("%s: %w", config.Text("server.start_failed", logPath, ""), readErr)
-			}
-			lines := strings.Split(strings.TrimSuffix(string(tail), "\n"), "\n")
-			return api.ServerInfo{}, errors.New(config.Text("server.start_failed", logPath, strings.Join(lines[max(0, len(lines)-20):], "\n")))
-		case <-time.After(200 * time.Millisecond):
-		}
-	}
+	return c.waitForStartup(ctx, startupWaitOptions{
+		dir:         dir,
+		target:      target,
+		logPath:     logPath,
+		refTime:     refTime,
+		child:       cmd.Process,
+		childExited: exited,
+	})
 }
 
 func (c Controller) Stop(ctx context.Context, target string) (bool, error) {
@@ -208,13 +196,10 @@ func (c Controller) Stop(ctx context.Context, target string) (bool, error) {
 	wait, cancel := context.WithTimeout(ctx, c.timeout())
 	defer cancel()
 	for {
-		// A response, including not-ready, still means the process is listening.
 		probe, done := context.WithTimeout(wait, 300*time.Millisecond)
 		_, err := p.Health(probe)
 		done()
 		if client.IsUnreachable(err) && wait.Err() == nil {
-			// Shutdown closes the listener before draining active requests.
-			// The lock protects those writes until the old instance is closed.
 			file, err := fs.OpenLockFile(info.DataDir, filepath.Join(info.DataDir, DataLockName))
 			if err != nil {
 				return true, err
@@ -243,18 +228,21 @@ func (c Controller) Restart(ctx context.Context, target string) (api.ServerInfo,
 	if !Local(target) {
 		return api.ServerInfo{}, errors.New(config.Text("server.local_only"))
 	}
-	info, err := Info(ctx, target)
+	infoCtx, infoCancel := FreshTimeoutContext(ctx, c.timeout())
+	info, err := Info(infoCtx, target)
+	infoCancel()
 	if err != nil {
 		return api.ServerInfo{}, err
 	}
-	if _, err := c.Stop(ctx, target); err != nil {
+	stopCtx, stopCancel := FreshTimeoutContext(ctx, c.timeout())
+	_, err = c.Stop(stopCtx, target)
+	stopCancel()
+	if err != nil {
 		return api.ServerInfo{}, err
 	}
 	return c.Start(ctx, StartOptions{DataDir: info.DataDir, Listen: info.Listen, TTL: info.TTL.Std(), Renew: info.Renew.Std()})
 }
 
-// adminToken loads the private administration token from the data directory
-// the running server reported.
 func adminToken(dataDir string) (string, error) {
 	data, err := fs.ReadRegularFile(dataDir, filepath.Join(dataDir, api.AdminTokenFile))
 	if err != nil {
@@ -269,10 +257,6 @@ func adminToken(dataDir string) (string, error) {
 	return record.Token, nil
 }
 
-// Import hands a v1 board import to the local server that serves dataDir. The
-// caller calls it after finding the data directory lock held, so a missing
-// server means another offline command holds the lock, or the server listens
-// on another address. progress, when set, receives the server's progress.
 func Import(ctx context.Context, target, dataDir string, req api.ImportRequest, progress func(api.ImportProgress)) (api.ImportResult, error) {
 	if !Local(target) {
 		return api.ImportResult{}, errors.New(config.Text("server.import_local_only", target))
@@ -302,9 +286,6 @@ func Import(ctx context.Context, target, dataDir string, req api.ImportRequest, 
 	return result, err
 }
 
-// sameDirectory compares two data directory paths, also when one of them
-// reaches the directory through a different spelling.
-// SameDirectory reports whether a and b name the same directory.
 func SameDirectory(a, b string) bool { return sameDirectory(a, b) }
 
 func sameDirectory(a, b string) bool {

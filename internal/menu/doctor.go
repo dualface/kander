@@ -27,7 +27,8 @@ type doctorRun struct {
 	Tools      TerminalTools
 	Binaries   []install.PathKanderBinary
 
-	ReadOnly bool
+	ReadOnly      bool
+	QuietProgress bool
 }
 
 type doctorOutcome struct {
@@ -138,7 +139,7 @@ func doctorChecks(run doctorRun, steps *SetupResult) (healthy bool, init bool, i
 			servicesHealthy = reportServiceOutcomes(outcomes)
 		}
 		*steps = RunInstallSteps(SetupOptions{Language: run.Language, Server: run.Server, Source: run.Source,
-			Interactive: interactive, AdjustConfig: adjust, ReportServices: reportServices})
+			Interactive: interactive, AdjustConfig: adjust, ReportServices: reportServices, QuietProgress: run.QuietProgress})
 		if !servicesReported {
 
 			reportServices(steps.Services)

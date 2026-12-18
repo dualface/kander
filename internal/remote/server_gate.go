@@ -31,9 +31,36 @@ var serverPromptInput io.Reader = os.Stdin
 
 var serverTerminal = func() bool { return term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stderr.Fd())) }
 
-var startLocalServer = (servicectl.Controller{}).Start
+var startLocalServer = func(ctx context.Context, o servicectl.StartOptions) (api.ServerInfo, error) {
+	ctl, finish := newServerController()
+	defer finish()
+	return ctl.Start(ctx, o)
+}
 
-var restartLocalServer = (servicectl.Controller{}).Restart
+var restartLocalServer = func(ctx context.Context, target string) (api.ServerInfo, error) {
+	ctl, finish := newServerController()
+	defer finish()
+	return ctl.Restart(ctx, target)
+}
+
+var waitLocalServer = func(ctx context.Context, dir, target string, prog servicectl.StartupProgress) (api.ServerInfo, error) {
+	ctl, finish := newServerController()
+	defer finish()
+	refTime, _ := prog.StartedTime()
+	return ctl.WaitForStartup(ctx, dir, target, filepath.Join(dir, "server.log"), refTime, &prog)
+}
+
+func newServerController() (servicectl.Controller, func()) {
+	if command.JSON() {
+		return servicectl.Controller{}, func() {}
+	}
+	tty := false
+	if f, ok := stderr.(*os.File); ok {
+		tty = term.IsTerminal(int(f.Fd()))
+	}
+	display := servicectl.NewStartupDisplay(stderr, tty)
+	return servicectl.Controller{Progress: display.Update}, display.Finish
+}
 
 var serverVersionChecks sync.Map
 
@@ -98,12 +125,27 @@ func prepareServer(ctx context.Context, c *client.Client, cfg *config.Config) (b
 				return false, dataLockUnavailable(unavailable, dir, lockErr)
 			}
 			if held {
-
-				var reachable bool
-				if v, reachable, err = awaitServer(ctx, c); !reachable {
-					return false, dataLockUnavailable(unavailable, dir, nil)
+				if prog, found, readErr := servicectl.ReadStartupProgress(dir); readErr == nil && found && !prog.IsFinal() {
+					prompted = true
+					waitCtx, cancel := startContext(ctx, true)
+					defer cancel()
+					if _, err := waitLocalServer(waitCtx, dir, target, prog); err != nil {
+						if errors.Is(ctx.Err(), context.Canceled) {
+							return true, ctx.Err()
+						}
+						return true, err
+					}
+					checkCtx, checkCancel := servicectl.FreshTimeoutContext(ctx, 30*time.Second)
+					v, err = c.CheckCompatible(checkCtx)
+					checkCancel()
+					awaited = true
+				} else {
+					var reachable bool
+					if v, reachable, err = awaitServer(ctx, c); !reachable {
+						return false, dataLockUnavailable(unavailable, dir, nil)
+					}
+					awaited = true
 				}
-				awaited = true
 			}
 		} else {
 			if !serverInteractive() || !serverStartAllowed() {
@@ -126,7 +168,9 @@ func prepareServer(ctx context.Context, c *client.Client, cfg *config.Config) (b
 			if selfStart {
 				remark("server_self_started", config.Text("remote.server_self_started", target, dir, filepath.Join(dir, "server.log")))
 			}
-			v, err = c.CheckCompatible(fresh)
+			checkCtx, checkCancel := servicectl.FreshTimeoutContext(fresh, 30*time.Second)
+			v, err = c.CheckCompatible(checkCtx)
+			checkCancel()
 		}
 	}
 	incompatible := api.IsCode(err, api.CodeProtocolIncompatible)
@@ -151,12 +195,12 @@ func prepareServer(ctx context.Context, c *client.Client, cfg *config.Config) (b
 	if !confirmServer(config.Text("remote.server_restart_prompt", v.ServerVersion, version.String())) {
 		return true, err
 	}
-	fresh, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if _, err := restartLocalServer(fresh, target); err != nil {
+	if _, err := restartLocalServer(context.Background(), target); err != nil {
 		return true, err
 	}
-	_, err = c.CheckCompatible(fresh)
+	checkCtx, checkCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	_, err = c.CheckCompatible(checkCtx)
+	checkCancel()
 	return true, err
 }
 
@@ -170,33 +214,18 @@ func serverStartAllowed() bool { return !testing.Testing() || serverStarterInjec
 func workerStartAllowed() bool { return !testing.Testing() || workerStarterInjected.Load() }
 
 func dataLockHeld(dir string) (bool, error) {
-	return lockHeld(dir, filepath.Join(dir, servicectl.DataLockName))
+	return servicectl.DataLockHeld(dir)
 }
 
 func lockHeld(root, path string) (bool, error) {
-	file, err := fs.OpenExistingLockFile(root, path)
-	if err != nil || file == nil {
-		return false, err
-	}
-	defer file.Close()
-	lock, taken, err := fs.TryLockExclusive(file)
-	if err != nil || !taken {
-		return err == nil, err
-	}
-	return false, lock.Unlock()
+	return servicectl.LockHeld(root, path)
 }
 
 func startContext(ctx context.Context, followCancel bool) (context.Context, context.CancelFunc) {
-	fresh, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	if !followCancel {
-		return fresh, cancel
+		return context.WithCancel(context.Background())
 	}
-	stop := context.AfterFunc(ctx, func() {
-		if errors.Is(ctx.Err(), context.Canceled) {
-			cancel()
-		}
-	})
-	return fresh, func() { stop(); cancel() }
+	return servicectl.CancelOnlyContext(ctx)
 }
 
 const lockGrace = 750 * time.Millisecond

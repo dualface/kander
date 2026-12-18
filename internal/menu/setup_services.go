@@ -11,6 +11,7 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/client"
+	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/install"
 	"github.com/dualface/kander/v2/internal/remote"
@@ -68,9 +69,13 @@ var (
 	probeServer             = checkServer
 )
 
-const serviceStepTimeout = 2 * time.Minute
+var serviceStepTimeout = 2 * time.Minute
 
 func setupServices(choice ServerChoice, r *SetupResult) []ServiceOutcome {
+	return setupServicesWith(choice, false, r)
+}
+
+func setupServicesWith(choice ServerChoice, quietProgress bool, r *SetupResult) []ServiceOutcome {
 	ctx, cancel := context.WithTimeout(context.Background(), serviceStepTimeout)
 	defer cancel()
 	var out []ServiceOutcome
@@ -97,14 +102,28 @@ func setupServices(choice ServerChoice, r *SetupResult) []ServiceOutcome {
 		return append(out, ServiceOutcome{Kind: svcinstall.KindWorker, Skipped: reason})
 	}
 	if choice.Mode == ServerModeLocal {
-		server := setupService(ctx, svcinstall.KindServer, serverOptions(ctx, choice.Listen), localControlURL(choice), r)
+		serverCtx, serverCancel := context.WithTimeout(context.Background(), serviceStepTimeout)
+		opts := serverOptions(serverCtx, choice.Listen)
+		var finish func()
+		if !quietProgress && !command.JSON() {
+			display := servicectl.NewStderrStartupDisplay()
+			opts.Progress = display.Update
+			finish = display.Finish
+		}
+		server := setupService(serverCtx, svcinstall.KindServer, opts, localControlURL(choice), r)
+		if finish != nil {
+			finish()
+		}
+		serverCancel()
 		server.URL, server.Listen = choice.URL, choice.Listen
 		out = append(out, server)
 	}
 	if policy.NoWorkerService {
 		out = append(out, ServiceOutcome{Kind: svcinstall.KindWorker, Background: true})
 	} else {
-		out = append(out, setupService(ctx, svcinstall.KindWorker, servicecmd.ServerOptions{}, "", r))
+		workerCtx, workerCancel := context.WithTimeout(context.Background(), serviceStepTimeout)
+		out = append(out, setupService(workerCtx, svcinstall.KindWorker, servicecmd.ServerOptions{}, "", r))
+		workerCancel()
 	}
 	return out
 }
