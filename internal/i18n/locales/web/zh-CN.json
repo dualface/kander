@@ -1,6 +1,9 @@
 {
-  "web.srv_listen_invalid": "--listen 必须是带端口的回环地址，例如 127.0.0.1:0、localhost:8080 或 [::1]:8080：{{.V0}}",
+  "web.srv_listen_invalid": "--listen 必须是带数字端口的地址，例如 127.0.0.1:0、0.0.0.0:8080、[::]:8080、:8080 或 myhost:8080：{{.V0}}",
+  "web.srv_allow_host_invalid": "--allow-host 必须是不带端口的主机名或 IP 地址，例如 myhost.example.ts.net：{{.V0}}",
   "web.srv_listening": "kander web 已启动。请在浏览器中打开这个一次性地址：\n{{.V0}}",
+  "web.srv_listening_many": "kander web 已启动。请在浏览器中打开下面任意一个地址；它们共用一个一次性登录 token，先打开的那个完成登录：\n{{.V0}}",
+  "web.srv_exposed_warning": "警告：kander web 正在监听非回环地址 {{.V0}}。不要在公网服务器上开启，只在可信网络中使用，例如局域网、Tailscale 网络或 VPN 网络。连接是明文 HTTP，登录地址和会话 cookie 都不加密。不会自动打开浏览器。",
   "web.srv_open_failed": "无法自动打开浏览器（{{.V0}}）。请手动打开上面的地址。",
   "web.board_title": "看板",
   "web.toolbar_label": "看板控制",

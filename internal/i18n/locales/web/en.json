@@ -1,6 +1,9 @@
 {
-  "web.srv_listen_invalid": "--listen must be a loopback address with a port, such as 127.0.0.1:0, localhost:8080 or [::1]:8080: {{.V0}}",
+  "web.srv_listen_invalid": "--listen must be an address with a numeric port, such as 127.0.0.1:0, 0.0.0.0:8080, [::]:8080, :8080 or myhost:8080: {{.V0}}",
+  "web.srv_allow_host_invalid": "--allow-host must be a host name or an IP address without a port, such as myhost.example.ts.net: {{.V0}}",
   "web.srv_listening": "kander web is running. Open this one-time URL in your browser:\n{{.V0}}",
+  "web.srv_listening_many": "kander web is running. Open one of these URLs in your browser; they share one one-time token, and the first one opened signs in:\n{{.V0}}",
+  "web.srv_exposed_warning": "Warning: kander web is listening on {{.V0}}, which is not a loopback address. Never expose it on a public server; use it only on a trusted network, such as a LAN, a Tailscale network or a VPN network. The connection is plain HTTP, so the launch URL and the session cookie are not encrypted. The browser is not opened automatically.",
   "web.srv_open_failed": "Could not open the browser automatically ({{.V0}}). Open the URL above by hand.",
   "web.board_title": "Board",
   "web.toolbar_label": "Board controls",

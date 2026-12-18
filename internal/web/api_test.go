@@ -73,7 +73,7 @@ func TestMetaServesCatalogsForEveryLanguage(t *testing.T) {
 		t.Fatalf("meta capabilities = %+v %v", meta.Capabilities, meta.SupportedLanguages)
 	}
 	english := meta.I18n["web.srv_listen_invalid"]
-	if !strings.Contains(english, "loopback address") || meta.I18n["actions.start"] == "" {
+	if !strings.Contains(english, "numeric port") || meta.I18n["actions.start"] == "" {
 		t.Fatal("english catalog is incomplete")
 	}
 	seen := map[string]string{"en": english}

@@ -235,7 +235,7 @@ func newHarnessWrapped(t *testing.T, wrap func(*fakeBackend) Backend) *harness {
 	httpServer.Start()
 	t.Cleanup(httpServer.Close)
 	bound := netip.MustParseAddrPort(httpServer.Listener.Addr().String())
-	handler, err := newGuardedHandler(ctx, bound, wrap(backend), "en", assets)
+	handler, err := newGuardedHandler(ctx, bound, nil, wrap(backend), "en", assets)
 	if err != nil {
 		t.Fatal(err)
 	}

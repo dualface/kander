@@ -1,6 +1,6 @@
 # Commands
 
-Before a command's first use, read its contract file up to `## Output`, unless your snippet replaces it.
+Before a command's first use, read its contract up to `## Output`, unless your snippet replaces it.
 
 JSON help: `kander help --json [<command>]`.
 Global flags: `--lang`, `--json`.
@@ -48,7 +48,7 @@ Global flags: `--lang`, `--json`.
 | `issue` | Issues | user, issue session | `snippets/commands/issue.md` |
 | `web` | Browser board | user | `snippets/commands/web.md` |
 
-The block omits the contracts' "Additional Syntax" forms (such as `request`, `review confirm`, `coordinator integrate`).
+The block omits the contracts' "Additional Syntax" forms, like `request`, `review confirm`, `coordinator integrate`.
 
 ```text
 kander config
@@ -162,5 +162,5 @@ kander issue import NUMBER [--repo HOST/OWNER/REPO] [--comments] [--type feature
 kander issue triage NUMBER [--card TASK_ID] [--repo HOST/OWNER/REPO] [--agent NAME] [--launcher NAME]
 kander issue result NUMBER --card TASK_ID [--repo HOST/OWNER/REPO] [--agent NAME] [--launcher NAME] [--action start|inspect|apply|decide] [--file JSON]
 kander issue result [--action apply|decide] --schema
-kander web [--listen ADDR] [--no-open]
+kander web [--listen ADDR] [--allow-host NAME]... [--no-open]
 ```

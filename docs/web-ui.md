@@ -1,14 +1,15 @@
 # Local Web UI (`kander web`)
 
-`kander web` serves a local browser replica of the terminal kanban for the bound checkout. It runs as a foreground client command on a loopback interface, reuses the same Go client, launch, options, doctor, agent, hook, and issue packages as the CLI and TUI, and carries zero QuickTUI dependency. It is never mounted on `kander server` and never modifies `/api/v1` service routes.
+`kander web` serves a local browser replica of the terminal kanban for the bound checkout. It runs as a foreground client command, on a loopback interface by default, reuses the same Go client, launch, options, doctor, agent, hook, and issue packages as the CLI and TUI, and carries zero QuickTUI dependency. It is never mounted on `kander server` and never modifies `/api/v1` service routes.
 
 ## Command Syntax and Bind Policy
 
 ```text
-kander web [--listen ADDR] [--no-open]
+kander web [--listen ADDR] [--allow-host NAME]... [--no-open]
 ```
 
-- `--listen ADDR`: TCP address to bind, defaulting to `127.0.0.1:0`. Only loopback addresses with an explicit numeric port (`0`–`65535`) are accepted: `127.0.0.1:PORT`, `localhost:PORT` (normalized to `127.0.0.1:PORT`), `[::1]:PORT`, or another `127.x.y.z:PORT`. Port `0` lets the OS pick an ephemeral port. Non-loopback addresses (`0.0.0.0`, `[::]`, LAN IPs, or non-`localhost` hostnames) and repeated `--listen` flags fail with a usage error (exit 2).
+- `--listen ADDR`: TCP address to bind, defaulting to `127.0.0.1:0`. Any address with an explicit numeric port (`0`–`65535`) is accepted: a loopback address (`127.0.0.1:PORT`, `localhost:PORT` normalized to `127.0.0.1:PORT`, `[::1]:PORT`, or another `127.x.y.z:PORT`), an unspecified address that binds every interface (`0.0.0.0:PORT`, `[::]:PORT`, or `:PORT`), any other IP address (a LAN or Tailscale address; IPv4-mapped IPv6 addresses are unmapped), or a host name (`NAME:PORT`, lowercased, resolved by `net.Listen`, which binds one of its addresses). Port `0` lets the OS pick an ephemeral port. A value without a numeric port, an IPv6 address with a zone (`[fe80::1%eth0]`), or an invalid host name (labels of ASCII letters, digits, and inner hyphens, at most 253 characters) fails with a usage error (exit 2).
+- `--allow-host NAME`: repeatable. Adds a host name or zone-free IP address (no port) to the `Host` allow-list, with the bound port, such as a Tailscale MagicDNS name, a LAN DNS name, or the address of a port forward. Invalid values fail with a usage error (exit 2).
 - `--no-open`: prints the launch URL without invoking the platform browser opener (`xdg-open`, `open`, or `rundll32`). If automatic browser opening fails, `kander web` logs a warning to stderr and keeps serving so the URL can be opened manually.
 - `--json`: refused with a usage error (exit 2) before the project-binding check, because `kander web` serves an interactive web session rather than a structured command result.
 - Project binding: `kander web` declares `command.RequireProject` and opens the bound project of the current working directory (`cwd`). An unbound checkout fails with `not_configured` (exit 1).
@@ -17,8 +18,14 @@ kander web [--listen ADDR] [--no-open]
 
 Because `kander web` can trigger local host actions (starting agent containers, opening chat sessions, focusing terminal windows, and writing local configuration), it enforces defense-in-depth at the HTTP boundary in `internal/web/security.go`:
 
-- **Loopback-only listener**: non-loopback `--listen` values are rejected at parse time before calling `net.Listen`.
-- **Host allow-list (DNS rebinding defense)**: every request must carry a `Host` header matching the exact bound loopback address and port (for `127.0.0.1`, `127.0.0.1:<port>`, `localhost:<port>`, and `[::1]:<port>` are allowed; for `[::1]`, `[::1]:<port>` and `localhost:<port>`). Mismatched `Host` headers receive `403 Forbidden`.
+- **Listener and exposure warning**: the listener is loopback unless `--listen` names another address. On an address that is not loopback (including `0.0.0.0`, `[::]`, and `:PORT`) the command writes a localized warning to stderr: never expose it on a public server, use it only on a trusted network such as a LAN, a Tailscale network, or a VPN network, and the connection is plain HTTP, so the launch URL and the session cookie are not encrypted. It then never opens the browser, even without `--no-open`, so that a local browser does not consume the one-time token meant for a browser on another host. There is no TLS; a page served over plain HTTP from a non-loopback address is not a secure context, so browser features that need one (such as clipboard writes) do not work there.
+- **Host allow-list (DNS rebinding defense)**: every request must carry a `Host` header with the bound port that the allow-list accepts, otherwise it receives `403 Forbidden`:
+  - bound to `127.0.0.1`: `127.0.0.1`, `localhost`, and `[::1]`;
+  - bound to `[::1]`: `[::1]` and `localhost`;
+  - bound to another address: that address only;
+  - bound to an unspecified address (`0.0.0.0`, `[::]`): any canonical, zone-free IP literal plus `localhost`. A DNS rebinding attack needs a `Host` that names the attacker's domain, so IP literals are safe to accept; host names are not;
+  - in every case, also the `--listen` host name and every `--allow-host` value.
+- **Launch URLs**: a single bound address prints one URL. An unspecified address prints one URL per interface address (non-loopback first, then loopback; link-local and multicast addresses are skipped, IPv6 addresses only for `[::]`, and `127.0.0.1` when the interfaces cannot be read), followed by one URL per `--listen` host name and `--allow-host` value. All URLs carry the same one-time token, so the first one opened signs in.
 - **One-time launch token and session cookie**: startup generates three independent 256-bit cryptographically random hex tokens (launch, session, and CSRF) and prints `http://<bound>/?token=<launchToken>`. The first `GET /?token=...` request exchanges the token (constant-time compare plus atomic compare-and-swap consumption) for an `HttpOnly; SameSite=Strict` cookie (`kander_web_session`) and responds with `303 See Other` to `/`. The launch token is then permanently void; any request without the valid session cookie receives `401 Unauthorized`.
 - **Write protection**: every non-`GET`/non-`HEAD` request must pass all of:
   - valid session cookie,

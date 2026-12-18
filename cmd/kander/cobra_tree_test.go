@@ -165,7 +165,7 @@ var samplePositionals = map[string][]string{
 }
 
 var sampleValues = map[string]string{
-	"action": "inspect", "advance-file": "advance.json", "after-seq": "1", "agent": "claude", "assignee": "alice", "base": "abc123", "batch-id": "batch-1", "before-seq": "2",
+	"action": "inspect", "advance-file": "advance.json", "allow-host": "box.example.ts.net", "after-seq": "1", "agent": "claude", "assignee": "alice", "base": "abc123", "batch-id": "batch-1", "before-seq": "2",
 	"card": sampleTask, "category": "environment", "commit": "HEAD", "contract-decision-file": "decision.md", "cursor": "opaque", "data": "/tmp/data", "decision": "ref-1",
 	"delivery-commit": "abc123", "description-file": "description.md", "difficulty": "standard", "disposition": "reviews/a.json", "dispatch-id": "dispatch-1", "document": "plan.md",
 	"duplicate-of": sampleTask, "event-file": "event.json", "event-id": "ep-1:1", "evidence-file": "evidence.json", "execution-epoch": "2", "expect-revision": "3",

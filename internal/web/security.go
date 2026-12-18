@@ -30,20 +30,75 @@ func ParseListen(raw string) (string, error) {
 	if err != nil || port < 0 || port > 65535 || portText != strconv.Itoa(port) {
 		return "", command.Usage("web.srv_listen_invalid", raw)
 	}
+	if host == "" {
+		return net.JoinHostPort("", portText), nil
+	}
 	if strings.EqualFold(host, "localhost") {
 		return net.JoinHostPort("127.0.0.1", portText), nil
 	}
-	addr, err := netip.ParseAddr(host)
-	if err != nil || addr.Zone() != "" || !addr.IsLoopback() {
+	if addr, err := netip.ParseAddr(host); err == nil {
+		if addr.Zone() != "" {
+			return "", command.Usage("web.srv_listen_invalid", raw)
+		}
+		return net.JoinHostPort(addr.Unmap().String(), portText), nil
+	}
+	if !validHostName(host) {
 		return "", command.Usage("web.srv_listen_invalid", raw)
 	}
-	return net.JoinHostPort(addr.String(), portText), nil
+	return net.JoinHostPort(strings.ToLower(host), portText), nil
 }
 
-func allowedHosts(bound netip.AddrPort) map[string]bool {
+func ParseAllowHost(raw string) (string, error) {
+	if addr, err := netip.ParseAddr(raw); err == nil {
+		if addr.Zone() != "" {
+			return "", command.Usage("web.srv_allow_host_invalid", raw)
+		}
+		return addr.Unmap().String(), nil
+	}
+	if !validHostName(raw) {
+		return "", command.Usage("web.srv_allow_host_invalid", raw)
+	}
+	return strings.ToLower(raw), nil
+}
+
+func listenName(address string) string {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil || host == "" {
+		return ""
+	}
+	if _, err := netip.ParseAddr(host); err == nil {
+		return ""
+	}
+	return host
+}
+
+func validHostName(name string) bool {
+	if name == "" || len(name) > 253 {
+		return false
+	}
+	for _, label := range strings.Split(name, ".") {
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, r := range label {
+			if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+type hostPolicy struct {
+	port  string
+	exact map[string]bool
+	anyIP bool
+}
+
+func allowedHosts(bound netip.AddrPort, names []string) hostPolicy {
 	port := strconv.Itoa(int(bound.Port()))
-	hosts := map[string]bool{}
-	add := func(host string) { hosts[strings.ToLower(net.JoinHostPort(host, port))] = true }
+	policy := hostPolicy{port: port, exact: map[string]bool{}}
+	add := func(host string) { policy.exact[strings.ToLower(net.JoinHostPort(host, port))] = true }
 	addr := bound.Addr().Unmap()
 	switch {
 	case addr == netip.MustParseAddr("127.0.0.1"):
@@ -53,14 +108,36 @@ func allowedHosts(bound netip.AddrPort) map[string]bool {
 	case addr == netip.IPv6Loopback():
 		add("::1")
 		add("localhost")
+	case addr.IsUnspecified():
+		policy.anyIP = true
+		add("localhost")
 	default:
 		add(addr.String())
 	}
-	return hosts
+	for _, name := range names {
+		add(name)
+	}
+	return policy
+}
+
+func (p hostPolicy) allows(host string) bool {
+	host = strings.ToLower(host)
+	if p.exact[host] {
+		return true
+	}
+	if !p.anyIP {
+		return false
+	}
+	name, port, err := net.SplitHostPort(host)
+	if err != nil || port != p.port {
+		return false
+	}
+	addr, err := netip.ParseAddr(name)
+	return err == nil && addr.Zone() == "" && net.JoinHostPort(addr.String(), port) == host
 }
 
 type guard struct {
-	hosts        map[string]bool
+	hosts        hostPolicy
 	cookieName   string
 	launchToken  string
 	sessionValue string
@@ -69,7 +146,7 @@ type guard struct {
 	next         http.Handler
 }
 
-func newGuard(bound netip.AddrPort, next http.Handler) (*guard, error) {
+func newGuard(bound netip.AddrPort, names []string, next http.Handler) (*guard, error) {
 	launch, err := randomToken()
 	if err != nil {
 		return nil, err
@@ -90,7 +167,7 @@ func newGuard(bound netip.AddrPort, next http.Handler) (*guard, error) {
 		}
 		cookieName = sessionCookiePrefix + suffix[:16]
 	}
-	return &guard{hosts: allowedHosts(bound), cookieName: cookieName, launchToken: launch, sessionValue: session, csrfToken: csrf, next: next}, nil
+	return &guard{hosts: allowedHosts(bound, names), cookieName: cookieName, launchToken: launch, sessionValue: session, csrfToken: csrf, next: next}, nil
 }
 
 func randomToken() (string, error) {
@@ -111,7 +188,7 @@ func (g *guard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	header.Set("X-Content-Type-Options", "nosniff")
 	header.Set("Cache-Control", "no-store")
 	header.Set("Referrer-Policy", "no-referrer")
-	if !g.hosts[strings.ToLower(r.Host)] {
+	if !g.hosts.allows(r.Host) {
 		http.Error(w, "forbidden host", http.StatusForbidden)
 		return
 	}

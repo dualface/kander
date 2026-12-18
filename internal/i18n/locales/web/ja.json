@@ -1,6 +1,9 @@
 {
-  "web.srv_listen_invalid": "--listen にはポート付きのループバックアドレス（127.0.0.1:0、localhost:8080、[::1]:8080 など）を指定してください: {{.V0}}",
+  "web.srv_listen_invalid": "--listen には数値ポート付きのアドレス（127.0.0.1:0、0.0.0.0:8080、[::]:8080、:8080、myhost:8080 など）を指定してください: {{.V0}}",
+  "web.srv_allow_host_invalid": "--allow-host にはポートなしのホスト名または IP アドレス（myhost.example.ts.net など）を指定してください: {{.V0}}",
   "web.srv_listening": "kander web を起動しました。次の一度限りの URL をブラウザで開いてください:\n{{.V0}}",
+  "web.srv_listening_many": "kander web を起動しました。次のいずれかの URL をブラウザで開いてください。どれも同じ一度限りのトークンを使い、最初に開いたものでログインします:\n{{.V0}}",
+  "web.srv_exposed_warning": "警告: kander web はループバックではないアドレス {{.V0}} で待ち受けています。公開サーバーでは絶対に公開せず、LAN、Tailscale ネットワーク、VPN ネットワークなどの信頼できるネットワークでのみ使用してください。接続は平文の HTTP のため、起動 URL とセッション Cookie は暗号化されません。ブラウザは自動では開きません。",
   "web.srv_open_failed": "ブラウザを自動で開けませんでした（{{.V0}}）。上の URL を手動で開いてください。",
   "web.board_title": "ボード",
   "web.toolbar_label": "ボード操作",
