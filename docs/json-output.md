@@ -200,6 +200,7 @@ Each command contract describes the result object of every command form in its `
 | `list` | `rules/snippets/commands/list.md`, `docs/board-snapshot.md` |
 | `move` | `rules/snippets/commands/move.md` |
 | `new` | `rules/snippets/commands/new.md` |
+| `next` | `rules/snippets/commands/next.md` |
 | `notify`, `request` | `rules/snippets/commands/notify.md` |
 | `orchestrate` | `rules/snippets/commands/orchestrate.md` |
 | `order` | `rules/snippets/commands/order.md` |
