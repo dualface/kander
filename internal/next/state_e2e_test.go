@@ -17,6 +17,7 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
+	"github.com/dualface/kander/v2/internal/command/commandtest"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/server"
@@ -66,6 +67,10 @@ func (s *stubProjectService) Residuals(ctx context.Context, f client.ResidualFil
 }
 
 type stubGitReader struct {
+	isWorktree bool
+	isWTErr    error
+	head       string
+	headErr    error
 	hasOrigin  bool
 	originErr  error
 	isAnc      bool
@@ -73,6 +78,14 @@ type stubGitReader struct {
 	mergeBase  string
 	seenRef    string
 	seenCommit string
+}
+
+func (g *stubGitReader) IsWorktree(_ context.Context, _ string) (bool, error) {
+	return g.isWorktree, g.isWTErr
+}
+
+func (g *stubGitReader) Head(_ context.Context, _ string) (string, error) {
+	return g.head, g.headErr
 }
 
 func (g *stubGitReader) HasOrigin(_ context.Context, _ string) (bool, error) {
@@ -395,50 +408,291 @@ func TestNextSendsZeroServerWritesEndToEnd(t *testing.T) {
 	}, nil)
 	testassert.NoErr(t, err)
 
-	session, err := remote.Open(t.Context(), cfg, workDir)
+	session, err := remote.OpenWith(t.Context(), cfg, workDir, remote.OpenOptions{SkipWorkerStart: true})
 	testassert.NoErr(t, err)
 
+	picked, err := proj.Move(t.Context(), client.NewKey(), updated.TaskID, api.Move{State: "todo"}, nil)
+	testassert.NoErr(t, err)
+	grant, err := proj.Claim(t.Context(), client.NewKey(), picked.TaskID, api.ClaimRequest{
+		ClientID: session.Client.ClientID(), ExecutionID: "x-setup-1", Owner: "codex", BranchMode: "main-only",
+	})
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, session.SaveCredential(remote.Credential{
+		ServerURL:   session.ServerURL,
+		ClientID:    session.Client.ClientID(),
+		ProjectID:   projInfo.ID,
+		TaskID:      grant.Task.TaskID,
+		ExecutionID: grant.Claim.ExecutionID,
+		Generation:  grant.Claim.Generation,
+		Token:       grant.Token,
+		Worktree:    workDir,
+	}))
+
+	var workerMu sync.Mutex
+	workerStarts := 0
+	restoreWorker := remote.UseWorkerStarterForTest(func(home, executable string) (*remote.WorkerProcess, error) {
+		workerMu.Lock()
+		workerStarts++
+		workerMu.Unlock()
+		return nil, nil
+	})
+	t.Cleanup(restoreWorker)
+
+	_, err = remote.Open(t.Context(), cfg, workDir)
+	testassert.NoErr(t, err)
+	workerMu.Lock()
+	openStarts := workerStarts
+	workerStarts = 0
+	workerMu.Unlock()
+	testassert.Eq(t, openStarts, 1, "sanity check: default remote.Open with a renewable credential must attempt to start worker")
+
+	t.Chdir(workDir)
 	mu.Lock()
 	recordWrites = true
 	writes = nil
 	mu.Unlock()
 
-	snapBacklog, err := collectState(t.Context(), session, cfg, execGitReader{}, workDir, updated.TaskID)
-	testassert.NoErr(t, err)
-	testassert.Eq(t, Derive(snapBacklog).Phase, "pick", "backlog complete phase")
+	code, stdout, stderr := commandtest.Capture(func() int {
+		return commandtest.Run(NewCommand(), "--json", grant.Task.TaskID)
+	})
 
 	mu.Lock()
 	recordWrites = false
 	gotWrites := append([]string(nil), writes...)
 	mu.Unlock()
-	testassert.Eq(t, len(gotWrites), 0, "unexpected server writes on backlog: %v", gotWrites)
+	workerMu.Lock()
+	nextStarts := workerStarts
+	workerMu.Unlock()
 
-	picked, err := proj.Move(t.Context(), client.NewKey(), updated.TaskID, api.Move{State: "todo"}, nil)
-	testassert.NoErr(t, err)
-	grant, err := proj.Claim(t.Context(), client.NewKey(), picked.TaskID, api.ClaimRequest{
-		ClientID: "setup-client", ExecutionID: "x-setup-1", Owner: "codex", BranchMode: "main-only",
-	})
-	testassert.NoErr(t, err)
+	testassert.Eq(t, code, 0, "kander next exit code; stderr=%s", stderr)
+	testassert.Eq(t, nextStarts, 0, "kander next must never start the credential worker")
+	testassert.Eq(t, len(gotWrites), 0, "unexpected server writes from Cobra kander next: %v", gotWrites)
 
-	mu.Lock()
-	recordWrites = true
-	writes = nil
-	mu.Unlock()
-
-	snapWorking, err := collectState(t.Context(), session, cfg, execGitReader{}, workDir, grant.Task.TaskID)
-	testassert.NoErr(t, err)
-	resWorking := Derive(snapWorking)
-	testassert.Eq(t, resWorking.Phase, "implement", "working phase without plan")
-	testassert.Contains(t, strings.Join(resWorking.Commands, "\n"), "kander review skip", "recommends review skip")
-
-	mu.Lock()
-	recordWrites = false
-	gotWrites = append([]string(nil), writes...)
-	mu.Unlock()
-	testassert.Eq(t, len(gotWrites), 0, "unexpected server writes on working: %v", gotWrites)
+	var got Result
+	testassert.NoErr(t, json.Unmarshal([]byte(stdout), &got), "stdout=%q", stdout)
+	testassert.Eq(t, got.TaskID, grant.Task.TaskID, "task_id")
+	testassert.Eq(t, got.Phase, "implement", "working phase without plan")
+	testassert.Contains(t, strings.Join(got.Commands, "\n"), "kander review plan", "recommends review plan")
+	testassert.Contains(t, strings.Join(got.Commands, "\n"), "kander review skip", "recommends review skip")
 
 	afterShow, err := proj.Show(t.Context(), grant.Task.TaskID)
 	testassert.NoErr(t, err)
 	testassert.Eq(t, afterShow.Revision, grant.Task.Revision, "card revision unchanged")
 	testassert.Eq(t, afterShow.State, "working", "card state unchanged")
+}
+
+func TestWorkingUnrecordedBaselineIncludesBaseInSkip(t *testing.T) {
+	repo := initCommittedMainRepo(t)
+	baseSHA := runGit(t, repo, "rev-parse", "HEAD")
+	runGit(t, repo, "checkout", "-b", "task-branch")
+	testkit.WriteFile(t, filepath.Join(repo, "doc.md"), "change\n")
+	runGit(t, repo, "add", "doc.md")
+	runGit(t, repo, "commit", "-m", "Docs commit")
+
+	cfg := config.DefaultConfig()
+	cfg.Git.BranchMode = "main-only"
+	prog := &board.ReviewProgress{TaskID: testTaskID, Status: "requirements-needed"}
+
+	t.Run("unrecorded_baseline_adds_measured_base_flag", func(t *testing.T) {
+		task := api.Task{TaskID: testTaskID, State: "working", Revision: 6, Text: validBacklogCard(), Claim: standingClaim()}
+		stub := &stubProjectService{
+			showFn:           func(context.Context, string) (api.Task, error) { return task, nil },
+			reviewProgressFn: func(context.Context, string) (json.RawMessage, error) { return mustJSON(t, prog), nil },
+		}
+		session := &remote.Session{Project: stub, Info: api.Project{ID: "p-1", Name: "demo", Remote: ""}}
+		snap, err := collectState(t.Context(), session, cfg, execGitReader{}, repo, testTaskID)
+		testassert.NoErr(t, err)
+		testassert.True(t, snap.IsGitWorktree, "git worktree detected")
+		testassert.True(t, !snap.HasRecordedBaseline, "no recorded baseline")
+		testassert.Eq(t, snap.GitMergeBase, baseSHA, "measured merge-base")
+		res := Derive(snap)
+		testassert.Contains(t, strings.Join(res.Commands, "\n"), "kander review skip "+repo+" "+testTaskID+" --reason <reason> --base "+baseSHA, "skip command must include --base")
+	})
+
+	t.Run("recorded_baseline_omits_base_flag", func(t *testing.T) {
+		task := api.Task{
+			TaskID:   testTaskID,
+			State:    "working",
+			Revision: 6,
+			Text:     validBacklogCard(),
+			Claim:    standingClaim(),
+			Delivery: &api.DeliveryEvidence{Purpose: "baseline", Generation: 1, Commit: baseSHA},
+		}
+		stub := &stubProjectService{
+			showFn:           func(context.Context, string) (api.Task, error) { return task, nil },
+			reviewProgressFn: func(context.Context, string) (json.RawMessage, error) { return mustJSON(t, prog), nil },
+		}
+		session := &remote.Session{Project: stub, Info: api.Project{ID: "p-1", Name: "demo", Remote: "https://example.com/repo.git"}}
+		snap, err := collectState(t.Context(), session, cfg, execGitReader{}, repo, testTaskID)
+		testassert.NoErr(t, err)
+		testassert.True(t, snap.HasRecordedBaseline, "recorded baseline detected")
+		res := Derive(snap)
+		joined := strings.Join(res.Commands, "\n")
+		testassert.Contains(t, joined, "kander review skip "+repo+" "+testTaskID+" --reason <reason>", "skip command")
+		testassert.NotContains(t, joined, "kander review skip "+repo+" "+testTaskID+" --reason <reason> --base", "skip command omits redundant --base when baseline recorded")
+	})
+}
+
+func TestReviewIntegratedWithUnsyncedLocalTargetStaysDeliver(t *testing.T) {
+	repo := initCommittedMainRepo(t)
+	bare := filepath.Join(t.TempDir(), "origin.git")
+	runGit(t, repo, "clone", "--bare", repo, bare)
+	runGit(t, repo, "remote", "add", "origin", bare)
+	runGit(t, repo, "fetch", "origin")
+
+	baseSHA := runGit(t, repo, "rev-parse", "HEAD")
+	runGit(t, repo, "checkout", "-b", "task-branch")
+	testkit.WriteFile(t, filepath.Join(repo, "feat.txt"), "feature\n")
+	runGit(t, repo, "add", "feat.txt")
+	runGit(t, repo, "commit", "-m", "Feature commit")
+	commitC := runGit(t, repo, "rev-parse", "HEAD")
+	runGit(t, repo, "push", "origin", commitC+":refs/heads/main")
+	runGit(t, repo, "fetch", "origin")
+
+	before := gitSnapshot(t, repo)
+
+	cfg := config.DefaultConfig()
+	cfg.Git.BranchMode = "main-only"
+	prog := &board.ReviewProgress{TaskID: testTaskID, PlanID: "plan-1", Status: "closed", PlanTarget: commitC}
+	plan := &board.ReviewPlan{
+		PlanID:  "plan-1",
+		CWD:     repo,
+		TaskIDs: []string{testTaskID},
+		Sealed:  true,
+		Batches: []board.ReviewPlanBatch{{
+			BatchID:      "batch-1",
+			Base:         baseSHA,
+			TargetCommit: commitC,
+			Requirements: map[string]string{"PMQA": "N/A", "Security": "N/A"},
+		}},
+	}
+	task := api.Task{TaskID: testTaskID, State: "review", Revision: 12, Text: baseCardText("", "- SELF_REVIEW: PASS\n", "All done."), Claim: standingClaim()}
+	integ := api.Integration{
+		ID:             "int-1",
+		Phase:          "integrated",
+		Status:         api.ClaimReleased,
+		ObservedTarget: commitC,
+		Request: api.IntegrationRequest{
+			Purpose:   "deliver",
+			TargetRef: "refs/heads/main",
+			Commit:    commitC,
+			Members:   []api.IntegrationMember{{TaskID: testTaskID, Generation: 1, DeliveryCommit: commitC}},
+		},
+	}
+	stub := &stubProjectService{
+		showFn:            func(context.Context, string) (api.Task, error) { return task, nil },
+		reviewProgressFn:  func(context.Context, string) (json.RawMessage, error) { return mustJSON(t, prog), nil },
+		reviewResourceFn:  func(context.Context, string, string) (json.RawMessage, error) { return mustJSON(t, plan), nil },
+		taskIntegrationFn: func(context.Context, string) (api.Integration, error) { return integ, nil },
+		residualsFn: func(context.Context, client.ResidualFilter) (api.ResidualList, error) {
+			return api.ResidualList{Items: []api.ResidualView{{}}}, nil
+		},
+	}
+	session := &remote.Session{Project: stub, Info: api.Project{ID: "p-1", Name: "demo", Remote: "https://example.com/repo.git"}}
+
+	snapUnsynced, err := collectState(t.Context(), session, cfg, execGitReader{}, repo, testTaskID)
+	testassert.NoErr(t, err)
+	testassert.True(t, snapUnsynced.IntegrationDone, "server integration receipt done")
+	testassert.True(t, snapUnsynced.LocalSyncIncomplete, "local main still at base must be detected as unsynced")
+	resUnsynced := Derive(snapUnsynced)
+	testassert.Eq(t, resUnsynced.Phase, "deliver", "must stay in deliver while local main lacks integrated commit")
+	testassert.Contains(t, strings.Join(resUnsynced.Commands, "\n"), "kander deliver "+testTaskID, "must instruct rerun deliver")
+	testassert.Eq(t, gitSnapshot(t, repo), before, "git state untouched")
+
+	runGit(t, repo, "update-ref", "refs/heads/main", commitC)
+	beforeSynced := gitSnapshot(t, repo)
+
+	snapSynced, err := collectState(t.Context(), session, cfg, execGitReader{}, repo, testTaskID)
+	testassert.NoErr(t, err)
+	testassert.True(t, !snapSynced.LocalSyncIncomplete, "local main now contains integrated commit")
+	resSynced := Derive(snapSynced)
+	testassert.Eq(t, resSynced.Phase, "done", "advances to done after local main synced")
+	testassert.Contains(t, resSynced.Step, "cleanup_remote finished", "reminds to confirm remote cleanup before move done")
+	testassert.Eq(t, gitSnapshot(t, repo), beforeSynced, "git state untouched")
+}
+
+func TestUnregisteredRepoDivergedMergeVsRebase(t *testing.T) {
+	setupDiverged := func(t *testing.T) (repo, baseSHA, commitC string) {
+		t.Helper()
+		repo = initCommittedMainRepo(t)
+		bare := filepath.Join(t.TempDir(), "origin.git")
+		runGit(t, repo, "clone", "--bare", repo, bare)
+		runGit(t, repo, "remote", "add", "origin", bare)
+		runGit(t, repo, "fetch", "origin")
+
+		baseSHA = runGit(t, repo, "rev-parse", "HEAD")
+		runGit(t, repo, "checkout", "-b", "task-branch")
+		testkit.WriteFile(t, filepath.Join(repo, "task.txt"), "task change\n")
+		runGit(t, repo, "add", "task.txt")
+		runGit(t, repo, "commit", "-m", "Task change")
+		commitC = runGit(t, repo, "rev-parse", "HEAD")
+
+		runGit(t, repo, "checkout", "main")
+		testkit.WriteFile(t, filepath.Join(repo, "other.txt"), "upstream change\n")
+		runGit(t, repo, "add", "other.txt")
+		runGit(t, repo, "commit", "-m", "Upstream change")
+		runGit(t, repo, "push", "origin", "main")
+		return repo, baseSHA, commitC
+	}
+
+	makeSession := func(t *testing.T, repo, baseSHA, commitC string) (*remote.Session, *config.Config) {
+		t.Helper()
+		cfg := config.DefaultConfig()
+		cfg.Git.BranchMode = "main-only"
+		prog := &board.ReviewProgress{TaskID: testTaskID, PlanID: "plan-1", Status: "closed", PlanTarget: commitC}
+		plan := &board.ReviewPlan{
+			PlanID:  "plan-1",
+			CWD:     repo,
+			TaskIDs: []string{testTaskID},
+			Sealed:  true,
+			Batches: []board.ReviewPlanBatch{{
+				BatchID:      "batch-1",
+				Base:         baseSHA,
+				TargetCommit: commitC,
+				Requirements: map[string]string{"PMQA": "N/A", "Security": "N/A"},
+			}},
+		}
+		task := api.Task{TaskID: testTaskID, State: "working", Revision: 10, Text: validBacklogCard(), Claim: standingClaim()}
+		stub := &stubProjectService{
+			showFn:           func(context.Context, string) (api.Task, error) { return task, nil },
+			reviewProgressFn: func(context.Context, string) (json.RawMessage, error) { return mustJSON(t, prog), nil },
+			reviewResourceFn: func(context.Context, string, string) (json.RawMessage, error) { return mustJSON(t, plan), nil },
+			taskIntegrationFn: func(context.Context, string) (api.Integration, error) {
+				return api.Integration{}, &api.Error{Code: api.CodeNotFound}
+			},
+		}
+		return &remote.Session{Project: stub, Info: api.Project{ID: "p-1", Name: "demo", Remote: ""}}, cfg
+	}
+
+	t.Run("merge_preserving_C_advances_to_complete", func(t *testing.T) {
+		repo, baseSHA, commitC := setupDiverged(t)
+		session, cfg := makeSession(t, repo, baseSHA, commitC)
+
+		runGit(t, repo, "merge", "--no-ff", "-m", "Merge task", commitC)
+		runGit(t, repo, "push", "origin", "main")
+
+		snap, err := collectState(t.Context(), session, cfg, execGitReader{}, repo, testTaskID)
+		testassert.NoErr(t, err)
+		res := Derive(snap)
+		testassert.Eq(t, res.Phase, "complete", "merge preserving C must advance to complete")
+	})
+
+	t.Run("patch_equal_rebase_directs_history_rewrite_completion", func(t *testing.T) {
+		repo, baseSHA, commitC := setupDiverged(t)
+		session, cfg := makeSession(t, repo, baseSHA, commitC)
+
+		runGit(t, repo, "checkout", "task-branch")
+		runGit(t, repo, "rebase", "main")
+		runGit(t, repo, "checkout", "main")
+		runGit(t, repo, "merge", "--ff-only", "task-branch")
+		runGit(t, repo, "push", "origin", "main")
+
+		snap, err := collectState(t.Context(), session, cfg, execGitReader{}, repo, testTaskID)
+		testassert.NoErr(t, err)
+		res := Derive(snap)
+		testassert.Eq(t, res.Phase, "integrate-manual", "rewritten SHA is not descendant of C")
+		testassert.Contains(t, res.Step, "fast-forward or merge", "directs guided direct path to preserve C")
+		testassert.Contains(t, res.Step, "patch-equal rebase", "explicitly handles history-rewrite path")
+		testassert.Contains(t, res.Step, "Cleanup Preconditions", "points to cleanup verification for rewritten SHA")
+	})
 }

@@ -63,7 +63,7 @@ func runNextCommand(rawTaskID string) int {
 	defer cancel()
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	session, err := remote.Open(ctx, cfg, cwd)
+	session, err := remote.OpenWith(ctx, cfg, cwd, remote.OpenOptions{SkipWorkerStart: true})
 	if err != nil {
 		return command.Fail(err)
 	}

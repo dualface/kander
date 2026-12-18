@@ -176,6 +176,8 @@ type OpenOptions struct {
 	QuietPolicy bool
 
 	LocalBinding bool
+
+	SkipWorkerStart bool
 }
 
 func Open(ctx context.Context, cfg *config.Config, dir string) (*Session, error) {
@@ -224,8 +226,10 @@ func openWith(ctx context.Context, cfg *config.Config, dir string, options OpenO
 		ctx = fresh
 	}
 
-	if err := ensureCredentialWorker(home); err != nil {
-		remark("worker_start_failed", config.Text("remote.worker_start_failed", err.Error()))
+	if !options.SkipWorkerStart {
+		if err := ensureCredentialWorker(home); err != nil {
+			remark("worker_start_failed", config.Text("remote.worker_start_failed", err.Error()))
+		}
 	}
 	repository, err := ResolveRepositoryBinding(ctx, home, dir, false)
 	unsafeOrigin := errors.Is(err, ErrUnsafeOrigin)

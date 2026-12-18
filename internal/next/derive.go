@@ -2,9 +2,7 @@ package next
 
 import (
 	"fmt"
-	"maps"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/dualface/kander/v2/api"
@@ -295,24 +293,35 @@ func deriveImplement(base Result, s Snapshot) Result {
 	if api.CommitSHA(s.GitMergeBase) {
 		baseArg = s.GitMergeBase
 	}
+	skipCmd := "kander review skip " + cwdArg + " " + task.TaskID + " --reason <reason>"
+	skipBaseHint := ""
+	if !s.HasRecordedBaseline && s.IsGitWorktree {
+		if api.CommitSHA(s.GitMergeBase) {
+			skipCmd += " --base " + s.GitMergeBase
+		} else {
+			skipCmd += " --base <full-base-SHA>"
+			skipBaseHint = fmt.Sprintf(" (no start baseline is recorded; determine --base with git merge-base %s HEAD)", s.TargetBranch)
+		}
+	}
 	base.Phase = "implement"
 	base.Commands = []string{
 		"kander check delivery --base " + baseArg + " --commit HEAD --json",
-		"kander review --task " + task.TaskID + " " + cwdArg + " " + baseArg + " HEAD PMQA <task-goal|absolute-spec-path>",
-		"kander review skip " + cwdArg + " " + task.TaskID + " --reason <reason>",
+		"kander review plan " + cwdArg + " <absolute-plan.json>",
+		"kander review plan --schema",
+		skipCmd,
 	}
 	if prereqs := cardPrerequisites(task.Text); len(prereqs) > 0 {
 		base.Read = readPtr(readPrerequisites)
 		base.Step = fmt.Sprintf(
-			"Card %s has no review plan yet and lists PREREQUISITES (%s). First verify every prerequisite is done and contained in %s per KANDER-TASK-GROUP-RULES.md; if unmet, stop and report. Otherwise implement, verify, run kander check delivery, decide review roles per KANDER-REVIEW-RULES.md \"Review Stages\", and run kander review (replace <task-goal|absolute-spec-path>) or kander review skip (replace <reason>) if no role applies.",
-			task.TaskID, strings.Join(prereqs, ", "), s.TargetBranch,
+			"Card %s has no review plan yet and lists PREREQUISITES (%s). First verify every prerequisite is done and contained in %s per KANDER-TASK-GROUP-RULES.md; if unmet, stop and report. Otherwise implement, verify, run kander check delivery, and check KANDER-REVIEW-RULES.md \"Review Stages\": when a role applies, create an unsealed review plan (snippets/review-batches.md \"plan\") then rerun kander next %s for the first kander review command; when no role applies, run kander review skip (replace <reason>)%s.",
+			task.TaskID, strings.Join(prereqs, ", "), s.TargetBranch, task.TaskID, skipBaseHint,
 		)
 		return base
 	}
 	base.Read = readPtr(readReviewStages)
 	base.Step = fmt.Sprintf(
-		"Card %s has no review plan yet. Implement the contract in this worktree, verify your changes, and run kander check delivery (replace <base-commit> if shown with the merge-base with %s). Then check applicable roles in KANDER-REVIEW-RULES.md \"Review Stages\": run kander review (creating an unsealed plan first if needed, replace <task-goal|absolute-spec-path>) or run kander review skip (replace <reason>) when no review role applies (snippets/review-not-applicable.md \"Standalone Cards\").",
-		task.TaskID, s.TargetBranch,
+		"Card %s has no review plan yet. Implement the contract in this worktree, verify your changes, and run kander check delivery (replace <base-commit> if shown with git merge-base %s HEAD). Then check applicable roles in KANDER-REVIEW-RULES.md \"Review Stages\": when any role applies, create an unsealed review plan via kander review plan (snippets/review-batches.md \"plan\") and rerun kander next %s to get the first kander review command; when no role applies, run kander review skip (replace <reason>; snippets/review-not-applicable.md \"Standalone Cards\")%s.",
+		task.TaskID, s.TargetBranch, task.TaskID, skipBaseHint,
 	)
 	return base
 }
@@ -439,19 +448,37 @@ func deriveUnclosedBatch(base Result, s Snapshot, view board.ReviewBatchView) Re
 	}
 	if len(missingRoles) > 0 {
 		base.Phase = "review-run"
-		cmds := make([]string, 0, len(missingRoles))
+		firstRun := len(view.Runs) == 0
+		cmds := make([]string, 0, len(missingRoles)+1)
 		for _, role := range missingRoles {
-			cmds = append(cmds, fmt.Sprintf(
-				"kander review --task %s --batch-id %s %s %s %s %s <task-goal|absolute-spec-path>",
-				task.TaskID, batch.BatchID, cwdArg, batch.Base, batch.TargetCommit, role,
-			))
+			if firstRun {
+				cmds = append(cmds, fmt.Sprintf(
+					"kander review --task %s --batch-id %s --requirements-file <absolute-requirements.json> %s %s %s %s <task-goal|absolute-spec-path>",
+					task.TaskID, batch.BatchID, cwdArg, batch.Base, batch.TargetCommit, role,
+				))
+			} else {
+				cmds = append(cmds, fmt.Sprintf(
+					"kander review --task %s --batch-id %s %s %s %s %s <frozen-task-context-path>",
+					task.TaskID, batch.BatchID, cwdArg, batch.Base, batch.TargetCommit, role,
+				))
+			}
+		}
+		if firstRun {
+			cmds = append(cmds, "kander review --schema")
 		}
 		base.Commands = cmds
 		base.Read = readPtr(readReviewRun)
-		base.Step = fmt.Sprintf(
-			"Batch %s needs a successful review run for required role(s): %s over %s..%s. Run kander review with --batch-id %s (replace <task-goal|absolute-spec-path>; reuse the frozen reviews/<first-run-id>/task-context.md when another run already published in this batch).",
-			batch.BatchID, strings.Join(missingRoles, ", "), batch.Base, batch.TargetCommit, batch.BatchID,
-		)
+		if firstRun {
+			base.Step = fmt.Sprintf(
+				"Batch %s needs its first review run for required role(s): %s over %s..%s. Pass --batch-id %s and --requirements-file matching the plan's batch requirements (see kander review --schema; replace <task-goal|absolute-spec-path>).",
+				batch.BatchID, strings.Join(missingRoles, ", "), batch.Base, batch.TargetCommit, batch.BatchID,
+			)
+		} else {
+			base.Step = fmt.Sprintf(
+				"Batch %s needs a successful review run for required role(s): %s over %s..%s. Run kander review with --batch-id %s and pass the frozen reviews/<first-run-id>/task-context.md from the earlier published run in this batch.",
+				batch.BatchID, strings.Join(missingRoles, ", "), batch.Base, batch.TargetCommit, batch.BatchID,
+			)
+		}
 		return base
 	}
 
@@ -465,19 +492,39 @@ func deriveUnclosedBatch(base Result, s Snapshot, view board.ReviewBatchView) Re
 		if findingsState.needsDisposition {
 			cmds = append(cmds, fmt.Sprintf("kander review disposition %s <absolute-author-record.json> %d", cwdArg, task.Revision))
 		}
+		anyNeedsAdvance := false
 		if findingsState.needsRereview {
 			for _, rr := range findingsState.rereviews {
-				cmds = append(cmds, fmt.Sprintf(
-					"kander review --task %s --batch-id %s --previous-run-id %s %s %s HEAD %s <frozen-task-context-path> [review-context] %s",
-					task.TaskID, batch.BatchID, rr.runID, cwdArg, batch.Base, rr.role, rr.reviewedCommit,
-				))
+				rrNeedsAdvance := s.GitHead == "" || s.GitHead != batch.TargetCommit || batch.TargetCommit == rr.reviewedCommit
+				if rrNeedsAdvance {
+					anyNeedsAdvance = true
+					cmds = append(cmds, fmt.Sprintf(
+						"kander review --task %s --batch-id %s --previous-run-id %s --advance-file <absolute-advance.json> %s %s HEAD %s <frozen-task-context-path> [review-context] %s",
+						task.TaskID, batch.BatchID, rr.runID, cwdArg, batch.Base, rr.role, rr.reviewedCommit,
+					))
+				} else {
+					cmds = append(cmds, fmt.Sprintf(
+						"kander review --task %s --batch-id %s --previous-run-id %s %s %s HEAD %s <frozen-task-context-path> [review-context] %s",
+						task.TaskID, batch.BatchID, rr.runID, cwdArg, batch.Base, rr.role, rr.reviewedCommit,
+					))
+				}
+			}
+			if anyNeedsAdvance {
+				cmds = append(cmds, "kander review --schema")
 			}
 		}
 		base.Commands = cmds
 		base.Read = readPtr(readFixRound)
+		advanceNote := ""
+		if findingsState.needsRereview && anyNeedsAdvance {
+			advanceNote = fmt.Sprintf(
+				" Because HEAD differs from batch target %s, advance the batch target with --advance-file (previous_target: %s, target: HEAD, reason, deliveries; omit --advance-file if already advanced via kander review advance).",
+				batch.TargetCommit, batch.TargetCommit,
+			)
+		}
 		base.Step = fmt.Sprintf(
-			"Batch %s has findings requiring action (%s). Verify each finding, assign and dispose all findings, fix must-fix items on the task branch, and rerun any role needing incremental re-review (replace JSON/context placeholders) per snippets/fix-round.md.",
-			batch.BatchID, strings.Join(findingsState.reasons, "; "),
+			"Batch %s has findings requiring action (%s). Verify each finding, assign and dispose all findings, fix must-fix items on the task branch, and rerun any role needing incremental re-review (replace JSON/context placeholders) per snippets/fix-round.md.%s",
+			batch.BatchID, strings.Join(findingsState.reasons, "; "), advanceNote,
 		)
 		return base
 	}
@@ -554,8 +601,8 @@ func deriveUnregisteredDelivery(base Result, s Snapshot, commit string, inReview
 			where = "Keep the card in review/"
 		}
 		base.Step = fmt.Sprintf(
-			"Project has no registered Git repository, so kander deliver does not apply. Based on local ref %s (checked read-only without fetch), %s is not yet contained in %s. %s, run the pre-integration kander check delivery command, then integrate via snippets/git-integrate.md (which re-checks the candidate with kander check delivery --base <observed target tip> --commit <candidate>). If the user requested local-only integration (KANDER-GIT-RULES.md \"Branches and Worktrees\"), judge containment against local %s yourself because kander next cannot observe that instruction.",
-			ref, commit, ref, where, s.TargetBranch,
+			"No registered Git repo (kander deliver does not apply). Read-only check without fetch: %s is not in %s. %s, run kander check delivery, then integrate per snippets/git-integrate.md (re-checking with kander check delivery --base <observed target tip> --commit <candidate>). For guided direct integration, fast-forward or merge so %s stays in %s's ancestry. If history rewrite (patch-equal rebase, squash/rebase PR) or local-only integration (local %s) applies, verify the final SHA per snippets/git-integrate.md \"Cleanup Preconditions\", record delivery evidence in IMPLEMENTATION, and finish with update, residual record, and move done.",
+			commit, ref, where, commit, ref, s.TargetBranch,
 		)
 		return base
 	}
@@ -595,9 +642,20 @@ func deriveReview(base Result, s Snapshot) Result {
 		)
 		return base
 	}
+	if s.LocalSyncIncomplete {
+		base.Phase = "deliver"
+		base.Commands = []string{"kander deliver " + task.TaskID + " --decision <reference>"}
+		base.Read = readPtr(readDeliverRejections)
+		base.Step = fmt.Sprintf(
+			"Card %s has a server integration receipt, but local branch %s does not yet contain the integrated commit (so local sync and applicable remote task-branch cleanup are unfinished). Resolve any dirty or blocked %s worktree obstruction and rerun kander deliver with the same --decision <reference> before moving the card to done/.",
+			task.TaskID, s.TargetBranch, s.TargetBranch,
+		)
+		return base
+	}
 
 	docReady := completionDocReady(s)
 	hasResiduals := s.RecordedResiduals > 0
+	cleanupNote := deliverCleanupReminder(s)
 
 	if docReady && hasResiduals {
 		base.Phase = "done"
@@ -606,8 +664,8 @@ func deriveReview(base Result, s Snapshot) Result {
 			"kander check " + task.TaskID,
 		}
 		base.Step = fmt.Sprintf(
-			"Integration, %s, and residual completion record are all in place for card %s. Confirm met acceptance criteria are ticked, then move the card to done/ and run kander check.",
-			completionDocName(task.Text), task.TaskID,
+			"Integration, %s, and residual completion record are all in place for card %s. Confirm met acceptance criteria are ticked, then move the card to done/ and run kander check.%s",
+			completionDocName(task.Text), task.TaskID, cleanupNote,
 		)
 		return base
 	}
@@ -618,13 +676,13 @@ func deriveReview(base Result, s Snapshot) Result {
 		base.Commands = completionCommands(task, !hasResiduals, false)
 		if hasResiduals {
 			base.Step = fmt.Sprintf(
-				"Integration and residual record are in place for card %s, but %s is missing or still contains placeholders. Tick met acceptance criteria and write %s via kander update (replace <UTF8-input>), then run kander next %s.",
-				task.TaskID, completionDocName(task.Text), completionDocName(task.Text), task.TaskID,
+				"Integration and residual record are in place for card %s, but %s is missing or still contains placeholders. Tick met acceptance criteria and write %s via kander update (replace <UTF8-input>), then run kander next %s.%s",
+				task.TaskID, completionDocName(task.Text), completionDocName(task.Text), task.TaskID, cleanupNote,
 			)
 		} else {
 			base.Step = fmt.Sprintf(
-				"Integration is complete for card %s, but %s and the residual completion record are still pending. Tick met acceptance criteria, write %s via kander update (replace <UTF8-input>), and run kander residual record (--none or --file <JSON>), then run kander next %s.",
-				task.TaskID, completionDocName(task.Text), completionDocName(task.Text), task.TaskID,
+				"Integration is complete for card %s, but %s and the residual completion record are still pending. Tick met acceptance criteria, write %s via kander update (replace <UTF8-input>), and run kander residual record (--none or --file <JSON>), then run kander next %s.%s",
+				task.TaskID, completionDocName(task.Text), completionDocName(task.Text), task.TaskID, cleanupNote,
 			)
 		}
 		return base
@@ -636,331 +694,8 @@ func deriveReview(base Result, s Snapshot) Result {
 		"kander check " + task.TaskID,
 	}
 	base.Step = fmt.Sprintf(
-		"Integration and %s are in place for card %s, and no residual items are listed (the read-only residual list cannot distinguish an unrecorded completion record from --none). If you have not recorded residuals yet, run kander residual record (--none or --file <JSON>) first; otherwise move to done/ and run kander check.",
-		completionDocName(task.Text), task.TaskID,
+		"Integration and %s are in place for card %s, and no residual items are listed (the read-only residual list cannot distinguish an unrecorded completion record from --none). If you have not recorded residuals yet, run kander residual record (--none or --file <JSON>) first; otherwise move to done/ and run kander check.%s",
+		completionDocName(task.Text), task.TaskID, cleanupNote,
 	)
 	return base
-}
-
-type roleRereview struct {
-	role           string
-	runID          string
-	reviewedCommit string
-}
-
-type batchFindingsSummary struct {
-	needsAssign      bool
-	needsDisposition bool
-	needsRereview    bool
-	hasMechanicalFix bool
-	reasons          []string
-	rereviews        []roleRereview
-}
-
-func inspectBatchFindings(view board.ReviewBatchView, requiredRoles []string) batchFindingsSummary {
-	var out batchFindingsSummary
-	headsByRole := roleChainHeads(view)
-
-	for _, rv := range view.Runs {
-		if rv.Run.ExecutionStatus != "ok" || rv.Findings == nil {
-			continue
-		}
-		allFindings := append(slices.Clone(rv.Findings.Findings), rv.Findings.NonBlocking...)
-		if len(allFindings) == 0 {
-			continue
-		}
-		assigned := map[string]bool{}
-		if rv.Assignment != nil {
-			for findingID, tasks := range rv.Assignment.Items {
-				if len(tasks) > 0 {
-					assigned[findingID] = true
-				}
-			}
-		}
-		latest := latestDispositionsByFinding(rv.Records)
-		isHead := slices.Contains(headsByRole[rv.Run.Role], rv.Run.RunID)
-		roleNeededRereview := false
-
-		for _, f := range allFindings {
-			if !assigned[f.ID] {
-				out.needsAssign = true
-				out.reasons = append(out.reasons, rv.Run.RunID+"/"+f.ID+" unassigned")
-				continue
-			}
-			d, hasDisp := latest[f.ID]
-			if !hasDisp {
-				out.needsDisposition = true
-				out.reasons = append(out.reasons, rv.Run.RunID+"/"+f.ID+" undisposed")
-				continue
-			}
-			if !isMustFixTier(f.Tier) {
-				continue
-			}
-			switch d.Status {
-			case "confirmed", "unverifiable":
-				out.needsDisposition = true
-				out.reasons = append(out.reasons, rv.Run.RunID+"/"+f.ID+" unresolved ("+d.Status+")")
-			case "fixed":
-				if d.FixCommit == rv.Run.Commit {
-					out.needsDisposition = true
-					out.reasons = append(out.reasons, rv.Run.RunID+"/"+f.ID+" fix_commit equals reviewed commit")
-				} else if isHead && d.Mechanical == "" && slices.Contains(requiredRoles, rv.Run.Role) {
-					out.needsRereview = true
-					roleNeededRereview = true
-					out.reasons = append(out.reasons, rv.Run.RunID+"/"+f.ID+" fixed on conclusion run needs re-review")
-				} else if isHead && d.Mechanical != "" {
-					out.hasMechanicalFix = true
-				}
-			}
-		}
-		if roleNeededRereview {
-			out.rereviews = append(out.rereviews, roleRereview{
-				role:           rv.Run.Role,
-				runID:          rv.Run.RunID,
-				reviewedCommit: rv.Run.Commit,
-			})
-		}
-	}
-	if len(out.reasons) > 4 {
-		rest := len(out.reasons) - 4
-		out.reasons = append(out.reasons[:4], fmt.Sprintf("+%d more", rest))
-	}
-	return out
-}
-
-func canReviewFinish(view board.ReviewBatchView, requiredRoles []string) bool {
-	if len(view.Batch.TaskIDs) != 1 {
-		return false
-	}
-	runsByID := make(map[string]board.ReviewRunView, len(view.Runs))
-	referenced := make(map[string]bool, len(view.Runs))
-	for _, rv := range view.Runs {
-		if rv.Run.ExecutionStatus != "ok" || rv.FindingsStatus == "pending" {
-			return false
-		}
-		runsByID[rv.Run.RunID] = rv
-		if rv.Run.PreviousRunID != "" {
-			referenced[rv.Run.PreviousRunID] = true
-		}
-	}
-	roles := make(map[string]board.ReviewRoleConclusion, len(requiredRoles))
-	for _, role := range requiredRoles {
-		if role != "PMQA" && role != "Security" {
-			return false
-		}
-		var okRuns []board.ReviewRunView
-		var heads []board.ReviewRunView
-		for _, rv := range view.Runs {
-			if rv.Run.Role != role {
-				continue
-			}
-			okRuns = append(okRuns, rv)
-			if !referenced[rv.Run.RunID] {
-				heads = append(heads, rv)
-			}
-		}
-		if len(heads) != 1 {
-			return false
-		}
-		head := heads[0]
-		chain := map[string]bool{}
-		cur := head.Run
-		for {
-			if chain[cur.RunID] {
-				return false
-			}
-			chain[cur.RunID] = true
-			if cur.PreviousRunID == "" {
-				break
-			}
-			prev, ok := runsByID[cur.PreviousRunID]
-			if !ok {
-				return false
-			}
-			cur = prev.Run
-		}
-		for _, rv := range okRuns {
-			if !chain[rv.Run.RunID] {
-				return false
-			}
-		}
-		roles[role] = board.ReviewRoleConclusion{
-			RunID:    head.Run.RunID,
-			PassedAt: head.Run.Commit,
-			Basis:    "verified",
-		}
-	}
-	req := board.ReviewCloseRequest{
-		BatchID:          view.Batch.BatchID,
-		ExpectedRevision: view.Batch.Revision,
-		ViewHash:         board.ReviewViewDigest(view),
-		Author:           "executor",
-		Roles:            roles,
-		ResolvedFailures: map[string]string{},
-		Opinions:         []board.ReviewOpinion{},
-	}
-	_, _, err := board.ReviewClosureEdges(view, req)
-	return err == nil
-}
-
-func roleChainHeads(view board.ReviewBatchView) map[string][]string {
-	referenced := map[string]bool{}
-	for _, rv := range view.Runs {
-		if rv.Run.ExecutionStatus == "ok" && rv.Run.PreviousRunID != "" {
-			referenced[rv.Run.PreviousRunID] = true
-		}
-	}
-	heads := map[string][]string{}
-	for _, rv := range view.Runs {
-		if rv.Run.ExecutionStatus == "ok" && !referenced[rv.Run.RunID] {
-			heads[rv.Run.Role] = append(heads[rv.Run.Role], rv.Run.RunID)
-		}
-	}
-	return heads
-}
-
-func latestDispositionsByFinding(records []board.ReviewDisposition) map[string]board.ReviewDisposition {
-	superseded := map[string]bool{}
-	for _, r := range records {
-		if r.PreviousRecordID != "" {
-			superseded[r.PreviousRecordID] = true
-		}
-	}
-	out := map[string]board.ReviewDisposition{}
-	for _, r := range records {
-		if !superseded[r.RecordID] {
-			out[r.FindingID] = r
-		}
-	}
-	return out
-}
-
-func isMustFixTier(tier string) bool {
-	return tier == "blocking" || tier == "high" || tier == "medium"
-}
-
-func requiredBatchRoles(reqs map[string]string) []string {
-	var roles []string
-	for _, role := range slices.Sorted(maps.Keys(reqs)) {
-		if reqs[role] == "required" {
-			roles = append(roles, role)
-		}
-	}
-	return roles
-}
-
-func batchRange(plan *board.ReviewPlan, batchID string) (string, string) {
-	if plan != nil {
-		for _, b := range plan.Batches {
-			if b.BatchID == batchID {
-				return b.Base, b.TargetCommit
-			}
-		}
-	}
-	return "<base-commit>", "<commit>"
-}
-
-func completionDocName(cardText string) string {
-	size, err := board.CardTextSize(cardText)
-	if err != nil {
-		size = "large"
-	}
-	if board.UsesReport(size, cardText) {
-		return "report.md"
-	}
-	return "SUMMARY"
-}
-
-func completionDocReady(s Snapshot) bool {
-	size, err := board.CardTextSize(s.Task.Text)
-	if err != nil {
-		size = "large"
-	}
-	if board.UsesReport(size, s.Task.Text) {
-		return s.ReportExists && strings.TrimSpace(s.ReportText) != "" && !board.ContainsPlaceholder(s.ReportText)
-	}
-	summary, ok := board.SectionBody(s.Task.Text, board.SectionSummary)
-	return ok && strings.TrimSpace(summary) != "" && !board.ContainsPlaceholder(summary)
-}
-
-func completionCommands(task api.Task, includeResidual, includeMoveDone bool) []string {
-	size, err := board.CardTextSize(task.Text)
-	if err != nil {
-		size = "large"
-	}
-	cmds := []string{
-		fmt.Sprintf("kander update %s --document spec.md --file <UTF8-input> --expect-revision %d", task.TaskID, task.Revision),
-	}
-	if board.UsesReport(size, task.Text) {
-		cmds = append(cmds, fmt.Sprintf("kander update %s --document report.md --file <UTF8-input> --expect-revision <next-revision>", task.TaskID))
-	}
-	if includeResidual {
-		cmds = append(cmds, "kander residual record "+task.TaskID+" --none")
-	}
-	if includeMoveDone {
-		cmds = append(cmds,
-			"kander move "+task.TaskID+" done --result completed",
-			"kander check "+task.TaskID,
-		)
-	}
-	return cmds
-}
-
-func cardPrerequisites(text string) []string {
-	discussion, ok := board.SectionBody(text, board.SectionDiscussion)
-	if !ok {
-		return nil
-	}
-	lines := strings.Split(discussion, "\n")
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if !board.HasMarkerPrefix(trimmed, board.MarkerPrerequisites) {
-			continue
-		}
-		_, rest, found := strings.Cut(trimmed, ":")
-		if !found {
-			continue
-		}
-		val := strings.TrimSpace(rest)
-		if val == "" || strings.EqualFold(val, "N/A") {
-			return nil
-		}
-		var out []string
-		for part := range strings.SplitSeq(val, ",") {
-			if item := strings.TrimSpace(part); item != "" {
-				out = append(out, item)
-			}
-		}
-		return out
-	}
-	return nil
-}
-
-func shellArg(value string) string {
-	if value == "" {
-		return "<absolute-CWD>"
-	}
-	if strings.ContainsAny(value, " \t\n\r\"'") {
-		return strconv.Quote(value)
-	}
-	return value
-}
-
-func compactReason(reason string) string {
-	reason = strings.Join(strings.Fields(strings.TrimSpace(reason)), " ")
-	if len(reason) > 240 {
-		return reason[:237] + "..."
-	}
-	return reason
-}
-
-func boundStep(step string) string {
-	if len(step) <= MaxStepBytes {
-		return step
-	}
-	cut := MaxStepBytes - 3
-	for cut > 0 && (step[cut]&0xC0) == 0x80 {
-		cut--
-	}
-	return step[:cut] + "..."
 }

@@ -23,6 +23,8 @@ type residualReader interface {
 }
 
 type gitReader interface {
+	IsWorktree(ctx context.Context, dir string) (bool, error)
+	Head(ctx context.Context, dir string) (string, error)
 	HasOrigin(ctx context.Context, dir string) (bool, error)
 	IsAncestor(ctx context.Context, dir, commit, ref string) (bool, error)
 	MergeBase(ctx context.Context, dir, refA, refB string) (string, error)
@@ -46,6 +48,28 @@ func (execGitReader) run(ctx context.Context, dir string, args ...string) (strin
 		return strings.TrimSpace(stderr.String()), exitErr.ExitCode(), err
 	}
 	return "", -1, err
+}
+
+func (g execGitReader) IsWorktree(ctx context.Context, dir string) (bool, error) {
+	out, code, err := g.run(ctx, dir, "rev-parse", "--is-inside-work-tree")
+	if err == nil {
+		return strings.EqualFold(strings.TrimSpace(out), "true"), nil
+	}
+	if code == 128 {
+		return false, nil
+	}
+	return false, err
+}
+
+func (g execGitReader) Head(ctx context.Context, dir string) (string, error) {
+	out, code, err := g.run(ctx, dir, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+	if err == nil && api.CommitSHA(out) {
+		return out, nil
+	}
+	if code != -1 {
+		return "", nil
+	}
+	return "", err
 }
 
 func (g execGitReader) HasOrigin(ctx context.Context, dir string) (bool, error) {
@@ -90,25 +114,29 @@ func (g execGitReader) MergeBase(ctx context.Context, dir, refA, refB string) (s
 }
 
 type Snapshot struct {
-	Task              api.Task
-	CWD               string
-	Remote            string
-	TargetBranch      string
-	TargetRef         string
-	GitHasOrigin      bool
-	GitCheckRef       string
-	GitMergeBase      string
-	GitContained      bool
-	GitProbeAvailable bool
-	ReviewGateError   string
-	Progress          *board.ReviewProgress
-	Plan              *board.ReviewPlan
-	BatchView         *board.ReviewBatchView
-	Integration       *api.Integration
-	IntegrationDone   bool
-	ReportExists      bool
-	ReportText        string
-	RecordedResiduals int
+	Task                api.Task
+	CWD                 string
+	Remote              string
+	TargetBranch        string
+	TargetRef           string
+	IsGitWorktree       bool
+	HasRecordedBaseline bool
+	GitHead             string
+	GitHasOrigin        bool
+	GitCheckRef         string
+	GitMergeBase        string
+	GitContained        bool
+	GitProbeAvailable   bool
+	LocalSyncIncomplete bool
+	ReviewGateError     string
+	Progress            *board.ReviewProgress
+	Plan                *board.ReviewPlan
+	BatchView           *board.ReviewBatchView
+	Integration         *api.Integration
+	IntegrationDone     bool
+	ReportExists        bool
+	ReportText          string
+	RecordedResiduals   int
 }
 
 func collectState(ctx context.Context, session *remote.Session, cfg *config.Config, git gitReader, cwd, taskID string) (Snapshot, error) {
@@ -184,7 +212,7 @@ func collectState(ctx context.Context, session *remote.Session, cfg *config.Conf
 
 func collectWorkingDetails(ctx context.Context, session *remote.Session, git gitReader, snap *Snapshot) error {
 	if snap.Progress == nil || snap.Progress.PlanID == "" {
-		probeWorkingBase(ctx, git, snap)
+		probeWorkingBase(ctx, session, git, snap)
 		return nil
 	}
 	if snap.Plan == nil {
@@ -210,6 +238,12 @@ func collectWorkingDetails(ctx context.Context, session *remote.Session, git git
 			return nextError("next.invalid_review_response", snap.Task.TaskID, err.Error())
 		}
 		snap.BatchView = &view
+		if git != nil {
+			if head, err := git.Head(ctx, snap.CWD); err == nil && api.CommitSHA(head) {
+				snap.GitHead = head
+				snap.IsGitWorktree = true
+			}
+		}
 		return nil
 	}
 	if snap.Progress.Status == "closed" && snap.Plan.Sealed && !isNoDeliveryPlan(snap.Plan.Batches) && snap.Remote == "" {
@@ -242,6 +276,31 @@ func collectReviewDetails(ctx context.Context, session *remote.Session, git gitR
 	}
 	if !snap.IntegrationDone {
 		return nil
+	}
+	if val.Phase != "not-applicable" && git != nil && snap.TargetBranch != "" {
+		if isWT, err := git.IsWorktree(ctx, snap.CWD); err == nil && isWT {
+			snap.IsGitWorktree = true
+			localTargetRef := "refs/heads/" + snap.TargetBranch
+			synced := true
+			checkCommit := val.Request.FinalCommit()
+			if !api.CommitSHA(checkCommit) {
+				checkCommit = commit
+			}
+			if api.CommitSHA(checkCommit) {
+				if ok, err := git.IsAncestor(ctx, snap.CWD, checkCommit, localTargetRef); err == nil && !ok {
+					synced = false
+				}
+			}
+			if synced && api.CommitSHA(val.ObservedTarget) {
+				if ok, err := git.IsAncestor(ctx, snap.CWD, val.ObservedTarget, localTargetRef); err == nil && !ok {
+					synced = false
+				}
+			}
+			if !synced {
+				snap.LocalSyncIncomplete = true
+				return nil
+			}
+		}
 	}
 	return collectCompletionReadiness(ctx, session, snap)
 }
@@ -318,10 +377,28 @@ func collectCompletionReadiness(ctx context.Context, session *remote.Session, sn
 	return nil
 }
 
-func probeWorkingBase(ctx context.Context, git gitReader, snap *Snapshot) {
-	if snap.Task.Delivery != nil && snap.Task.Delivery.Purpose == "baseline" && api.CommitSHA(snap.Task.Delivery.Commit) {
-		snap.GitMergeBase = snap.Task.Delivery.Commit
-		return
+func probeWorkingBase(ctx context.Context, session *remote.Session, git gitReader, snap *Snapshot) {
+	if git != nil {
+		if isWT, err := git.IsWorktree(ctx, snap.CWD); err == nil && isWT {
+			snap.IsGitWorktree = true
+		}
+	}
+	if snap.Task.Claim != nil {
+		if snap.Task.Delivery != nil &&
+			snap.Task.Delivery.Purpose == "baseline" &&
+			snap.Task.Delivery.Generation == snap.Task.Claim.Generation &&
+			api.CommitSHA(snap.Task.Delivery.Commit) {
+			snap.GitMergeBase = snap.Task.Delivery.Commit
+			snap.HasRecordedBaseline = true
+			return
+		}
+		if snap.Remote != "" && session != nil && session.Home != "" {
+			if cred, found, err := session.Credential(snap.Task.TaskID); err == nil && found && !cred.Lost && cred.Generation == snap.Task.Claim.Generation && api.CommitSHA(cred.BaseCommit) {
+				snap.GitMergeBase = cred.BaseCommit
+				snap.HasRecordedBaseline = true
+				return
+			}
+		}
 	}
 	if git == nil || snap.TargetBranch == "" {
 		return
@@ -330,6 +407,7 @@ func probeWorkingBase(ctx context.Context, git gitReader, snap *Snapshot) {
 	if err != nil {
 		return
 	}
+	snap.IsGitWorktree = true
 	ref := snap.TargetBranch
 	if hasOrigin && !api.IsLocalRemote(snap.Remote) {
 		ref = "origin/" + snap.TargetBranch

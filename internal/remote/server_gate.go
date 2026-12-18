@@ -310,3 +310,13 @@ func UseServerStarterForTest(start func(context.Context, servicectl.StartOptions
 		serverStarterInjected.Store(false)
 	}
 }
+
+func UseWorkerStarterForTest(start func(home, executable string) (*WorkerProcess, error)) (restore func()) {
+	previous := startCredentialWorker
+	startCredentialWorker = start
+	workerStarterInjected.Store(true)
+	return func() {
+		startCredentialWorker = previous
+		workerStarterInjected.Store(false)
+	}
+}
