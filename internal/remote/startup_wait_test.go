@@ -121,4 +121,33 @@ func TestSessionOpenStartupWaitOutlivesDeadlineAndRefreshesBudget(t *testing.T) 
 		_, err := prepareServer(ctx, gateClient(t, cfg), cfg)
 		testassert.ErrIs(t, err, context.Canceled, "explicit cancellation must cancel startup wait")
 	})
+
+	t.Run("parent signal cancellation cancels startup wait after probe timeout expires", func(t *testing.T) {
+		cfg, _, _, _ := serverGateFixture(t)
+		createBoard(t, cfg)
+		serverTerminal = func() bool { return false }
+
+		sigCtx, sigCancel := context.WithCancel(t.Context())
+		defer sigCancel()
+		timeoutCtx, timeoutCancel := context.WithTimeout(sigCtx, 2*time.Second)
+		defer timeoutCancel()
+		openCtx := servicectl.WithCancelParent(timeoutCtx, sigCtx)
+
+		startLocalServer = func(startCtx context.Context, _ servicectl.StartOptions) (api.ServerInfo, error) {
+			<-timeoutCtx.Done()
+			time.Sleep(20 * time.Millisecond)
+			testassert.Nil(t, startCtx.Err(), "startup wait must survive probe deadline")
+			sigCancel()
+			select {
+			case <-startCtx.Done():
+				return api.ServerInfo{}, startCtx.Err()
+			case <-time.After(time.Second):
+				t.Fatal("startup wait did not receive parent signal cancellation after deadline")
+				return api.ServerInfo{}, nil
+			}
+		}
+
+		_, err := Open(openCtx, cfg, t.TempDir())
+		testassert.ErrIs(t, err, context.Canceled, "parent signal cancellation after deadline must cancel Open")
+	})
 }

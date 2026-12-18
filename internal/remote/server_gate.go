@@ -130,8 +130,8 @@ func prepareServer(ctx context.Context, c *client.Client, cfg *config.Config) (b
 					waitCtx, cancel := startContext(ctx, true)
 					defer cancel()
 					if _, err := waitLocalServer(waitCtx, dir, target, prog); err != nil {
-						if errors.Is(ctx.Err(), context.Canceled) {
-							return true, ctx.Err()
+						if errors.Is(waitCtx.Err(), context.Canceled) {
+							return true, waitCtx.Err()
 						}
 						return true, err
 					}
@@ -160,8 +160,8 @@ func prepareServer(ctx context.Context, c *client.Client, cfg *config.Config) (b
 			fresh, cancel := startContext(ctx, selfStart)
 			defer cancel()
 			if _, err := startLocalServer(fresh, servicectl.StartOptions{DataDir: dir, Listen: servicectl.ListenAddress(target), TTL: api.DefaultTTL, Renew: api.DefaultRenewInterval}); err != nil {
-				if selfStart && errors.Is(ctx.Err(), context.Canceled) {
-					return true, ctx.Err()
+				if selfStart && errors.Is(fresh.Err(), context.Canceled) {
+					return true, fresh.Err()
 				}
 				return true, err
 			}
@@ -195,10 +195,12 @@ func prepareServer(ctx context.Context, c *client.Client, cfg *config.Config) (b
 	if !confirmServer(config.Text("remote.server_restart_prompt", v.ServerVersion, version.String())) {
 		return true, err
 	}
-	if _, err := restartLocalServer(context.Background(), target); err != nil {
+	restartCtx, restartCancel := servicectl.CancelOnlyContext(ctx)
+	defer restartCancel()
+	if _, err := restartLocalServer(restartCtx, target); err != nil {
 		return true, err
 	}
-	checkCtx, checkCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	checkCtx, checkCancel := servicectl.FreshTimeoutContext(ctx, 30*time.Second)
 	_, err = c.CheckCompatible(checkCtx)
 	checkCancel()
 	return true, err

@@ -215,7 +215,7 @@ func openWith(ctx context.Context, cfg *config.Config, dir string, options OpenO
 		return nil, err
 	}
 
-	if err := ctx.Err(); errors.Is(err, context.Canceled) {
+	if err := servicectl.CancelErr(ctx); errors.Is(err, context.Canceled) {
 		return nil, err
 	}
 	if prompted {

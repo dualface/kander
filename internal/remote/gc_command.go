@@ -77,9 +77,9 @@ var (
 	}
 
 	gcOpen = func(ctx context.Context) (*Session, *config.Config, error) {
-		ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+		openCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
 		defer cancel()
-		return openGC(ctx)
+		return openGC(servicectl.WithCancelParent(openCtx, ctx))
 	}
 
 	resolveServerGC = func(ctx context.Context, target string) (serverGC, string, error) {

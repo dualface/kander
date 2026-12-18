@@ -21,32 +21,73 @@ const (
 	DefaultReadyUnreachableTimeout = 15 * time.Second
 )
 
+type cancelParentKey struct{}
+
+func WithCancelParent(ctx, parent context.Context) context.Context {
+	if parent == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, cancelParentKey{}, parent)
+}
+
+func cancelSources(ctx context.Context) []context.Context {
+	var out []context.Context
+	for cur := ctx; cur != nil; {
+		out = append(out, cur)
+		next, ok := cur.Value(cancelParentKey{}).(context.Context)
+		if !ok || next == nil || next == cur {
+			break
+		}
+		cur = next
+	}
+	return out
+}
+
+func CancelErr(ctx context.Context) error {
+	for _, src := range cancelSources(ctx) {
+		if errors.Is(src.Err(), context.Canceled) {
+			return context.Canceled
+		}
+	}
+	return nil
+}
+
 func CancelOnlyContext(parent context.Context) (context.Context, context.CancelFunc) {
 	fresh, cancel := context.WithCancel(context.Background())
-	if errors.Is(parent.Err(), context.Canceled) {
-		cancel()
+	if parent == nil {
 		return fresh, cancel
 	}
-	stop := context.AfterFunc(parent, func() {
-		if errors.Is(parent.Err(), context.Canceled) {
+	sources := cancelSources(parent)
+	for _, src := range sources {
+		if errors.Is(src.Err(), context.Canceled) {
 			cancel()
+			return fresh, cancel
 		}
-	})
-	return fresh, func() { stop(); cancel() }
+	}
+	stops := make([]func() bool, 0, len(sources))
+	for _, src := range sources {
+		s := src
+		stops = append(stops, context.AfterFunc(s, func() {
+			if errors.Is(s.Err(), context.Canceled) {
+				cancel()
+			}
+		}))
+	}
+	return fresh, func() {
+		for _, stop := range stops {
+			stop()
+		}
+		cancel()
+	}
 }
 
 func FreshTimeoutContext(parent context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
-	fresh, cancel := context.WithTimeout(context.Background(), timeout)
-	if errors.Is(parent.Err(), context.Canceled) {
+	base, baseCancel := CancelOnlyContext(parent)
+	fresh, cancel := context.WithTimeout(base, timeout)
+	return WithCancelParent(fresh, base), func() {
 		cancel()
-		return fresh, cancel
+		baseCancel()
 	}
-	stop := context.AfterFunc(parent, func() {
-		if errors.Is(parent.Err(), context.Canceled) {
-			cancel()
-		}
-	})
-	return fresh, func() { stop(); cancel() }
 }
 
 type startupWaitOptions struct {

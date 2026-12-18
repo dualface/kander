@@ -23,6 +23,7 @@ import (
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/servicectl"
 )
 
 const defaultListen = "127.0.0.1:0"
@@ -73,7 +74,7 @@ func run(parent context.Context, listen string, noOpen bool) int {
 		return command.Fail(err)
 	}
 	openCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	session, err := remote.Open(openCtx, cfg, cwd)
+	session, err := remote.Open(servicectl.WithCancelParent(openCtx, ctx), cfg, cwd)
 	cancel()
 	if err != nil {
 		return command.Fail(err)

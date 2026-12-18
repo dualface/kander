@@ -112,27 +112,55 @@ func Install(ctx context.Context, kind svcinstall.Kind, server ServerOptions) (I
 	if err != nil {
 		return result, err
 	}
-	var service *process
-	for _, place := range places {
-		p, found, err := place.find(ctx)
-		if err != nil {
-			return result, err
+	service, unmanaged, err := findInstallProcesses(ctx, places)
+	if err != nil {
+		return result, err
+	}
+	opCtx := ctx
+	if kind == svcinstall.KindServer && service == nil && len(unmanaged) == 0 {
+		dataDir, dirErr := servicectl.DataDir(servicectl.ServiceDataDir(s))
+		if dirErr != nil {
+			return result, dirErr
 		}
-		switch {
-		case !found:
-		case p.managed:
-			if service == nil {
-				service = &p
+		held, lockErr := servicectl.DataLockHeld(dataDir)
+		if lockErr != nil {
+			return result, lockErr
+		}
+		if held {
+			prog, found, readErr := servicectl.ReadStartupProgress(dataDir)
+			if readErr != nil || !found || prog.IsFinal() {
+				return result, errors.New(config.Text("remote.server_lock_held", filepath.Join(dataDir, servicectl.DataLockName)))
 			}
-		case place.claimed:
-			if err := place.stop(ctx); err != nil {
+			waitRef := time.Now().UTC()
+			if st, ok := prog.StartedTime(); ok {
+				waitRef = st.UTC()
+			}
+			if err := awaitReady(ctx, s, waitRef, false, server.Progress); err != nil {
+				return result, err
+			}
+			var freshCancel context.CancelFunc
+			opCtx, freshCancel = servicectl.FreshTimeoutContext(ctx, operationTimeout)
+			defer freshCancel()
+			places, err = installPlaces(s, prepared)
+			if err != nil {
+				return result, err
+			}
+			service, unmanaged, err = findInstallProcesses(opCtx, places)
+			if err != nil {
+				return result, err
+			}
+		}
+	}
+	for _, p := range unmanaged {
+		if p.at.claimed {
+			if err := p.at.stop(opCtx); err != nil {
 				return result, err
 			}
 			result.Stopped = processText(kind, p.pid)
 		}
 	}
 	if prepared.Changed {
-		if err := prepared.Write(ctx); err != nil {
+		if err := prepared.Write(opCtx); err != nil {
 			return result, err
 		}
 	}
@@ -142,33 +170,20 @@ func Install(ctx context.Context, kind svcinstall.Kind, server ServerOptions) (I
 	case prepared.Changed && (prepared.Found || service != nil):
 		result.Restarted = true
 		startedNew = true
-		refTime, err = restart(ctx, kind, service)
+		refTime, err = restart(opCtx, kind, service)
 	case service != nil:
 	default:
-		if kind == svcinstall.KindServer {
-			dataDir, dirErr := servicectl.DataDir(servicectl.ServiceDataDir(s))
-			if dirErr == nil {
-				if held, lockErr := servicectl.DataLockHeld(dataDir); lockErr == nil && held {
-					if prog, found, readErr := servicectl.ReadStartupProgress(dataDir); readErr == nil && found && !prog.IsFinal() {
-						if st, ok := prog.StartedTime(); ok {
-							refTime = st.UTC()
-						}
-						break
-					}
-				}
-			}
-		}
 		startedNew = true
 		refTime = time.Now().UTC()
-		err = svcinstall.Start(ctx, kind)
+		err = svcinstall.Start(opCtx, kind)
 	}
 	if err != nil {
 		return result, err
 	}
-	if err := awaitReady(ctx, s, refTime, startedNew, server.Progress); err != nil {
+	if err := awaitReady(opCtx, s, refTime, startedNew, server.Progress); err != nil {
 		return result, err
 	}
-	lingerCtx, lingerCancel := servicectl.FreshTimeoutContext(ctx, operationTimeout)
+	lingerCtx, lingerCancel := servicectl.FreshTimeoutContext(opCtx, operationTimeout)
 	defer lingerCancel()
 	if enabled, known, applies := svcinstall.Linger(lingerCtx); applies {
 		switch {
@@ -181,6 +196,29 @@ func Install(ctx context.Context, kind svcinstall.Kind, server ServerOptions) (I
 		}
 	}
 	return result, nil
+}
+
+func findInstallProcesses(ctx context.Context, places []place) (*process, []process, error) {
+	var service *process
+	var unmanaged []process
+	for _, place := range places {
+		p, found, err := place.find(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !found {
+			continue
+		}
+		if p.managed {
+			if service == nil {
+				proc := p
+				service = &proc
+			}
+			continue
+		}
+		unmanaged = append(unmanaged, p)
+	}
+	return service, unmanaged, nil
 }
 
 type place struct {

@@ -461,7 +461,7 @@ func TestStartupDisplayTerminalNonTerminalAndLocales(t *testing.T) {
 		}
 	})
 
-	t.Run("non-terminal prints every 5s without control sequences", func(t *testing.T) {
+	t.Run("non-terminal prints every update without control sequences and honors explicit interval", func(t *testing.T) {
 		t.Cleanup(func() { config.ApplyLanguageArgument(nil) })
 		config.ApplyLanguageArgument([]string{"--lang", "en"})
 
@@ -489,6 +489,57 @@ func TestStartupDisplayTerminalNonTerminalAndLocales(t *testing.T) {
 		testassert.Eq(t, len(lines), 2, "expected 2 lines spaced by 5s, got %q", out)
 	})
 
+	t.Run("default display does not drop jittered adjacent ticks", func(t *testing.T) {
+		t.Cleanup(func() { config.ApplyLanguageArgument(nil) })
+		config.ApplyLanguageArgument([]string{"--lang", "en"})
+
+		var buf bytes.Buffer
+		d := NewStartupDisplay(&buf, false)
+		clock := time.Date(2026, 12, 18, 10, 0, 5, 10_000_000, time.UTC)
+		d.SetClock(func() time.Time { return clock }, -1)
+
+		started := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC).Format(time.RFC3339Nano)
+		prog := StartupProgress{
+			Schema: 1, PID: 1, StartedAt: started, Step: StartupStepProjects,
+			ProjectIndex: 1, ProjectTotal: 3, Project: "kander", ProjectStartedAt: started,
+		}
+		d.Update(prog)
+		clock = clock.Add(4990 * time.Millisecond)
+		d.Update(prog)
+		clock = clock.Add(5000 * time.Millisecond)
+		d.Update(prog)
+
+		lines := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")
+		testassert.Eq(t, len(lines), 3, "default display must render every waiter tick without double-throttling")
+	})
+
+	t.Run("80-column terminal preserves percent and elapsed times across locales", func(t *testing.T) {
+		t.Cleanup(func() { config.ApplyLanguageArgument(nil) })
+		now := time.Date(2026, 12, 18, 10, 5, 42, 0, time.UTC)
+		started := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC).Format(time.RFC3339Nano)
+		pStarted := time.Date(2026, 12, 18, 10, 2, 32, 0, time.UTC).Format(time.RFC3339Nano)
+		for _, proj := range []string{"quicktui", "very-long-project-name-that-would-otherwise-overflow-80-columns"} {
+			prog := StartupProgress{
+				Schema: 1, PID: 1, StartedAt: started, UpdatedAt: now.Format(time.RFC3339Nano),
+				Step: StartupStepProjects, ProjectIndex: 3, ProjectTotal: 13, Project: proj,
+				ProjectStartedAt: pStarted,
+				Migration: &StartupMigration{
+					Phase: MigrationPhaseWriting, FilesDone: 34120, FilesTotal: 184572,
+					BytesDone: 2254857830, BytesTotal: 9556302848,
+				},
+			}
+			for _, lang := range []string{"en", "cn", "ja"} {
+				config.ApplyLanguageArgument([]string{"--lang", lang})
+				line := FormatStartupStatusForWidth(prog, now, 80)
+				testassert.True(t, ansi.StringWidth(line) <= 80, "lang=%s proj=%s width=%d > 80: %q", lang, proj, ansi.StringWidth(line), line)
+				testassert.Contains(t, line, "[3/13]")
+				testassert.Contains(t, line, "18%")
+				testassert.Contains(t, line, "3:10")
+				testassert.Contains(t, line, "5:42")
+			}
+		}
+	})
+
 	t.Run("all three locales render localized progress text", func(t *testing.T) {
 		t.Cleanup(func() { config.ApplyLanguageArgument(nil) })
 		now := time.Date(2026, 12, 18, 10, 5, 0, 0, time.UTC)
@@ -508,4 +559,78 @@ func TestStartupDisplayTerminalNonTerminalAndLocales(t *testing.T) {
 			testassert.False(t, res == "" || strings.Contains(res, "server.startup_"), "lang %s missing migrated translation: %q", lang, res)
 		}
 	})
+}
+
+func TestWaitForStartupSignalCancelAfterTimeoutReapsChild(t *testing.T) {
+	dir := t.TempDir()
+	unlock := holdTestDataLock(t, dir)
+	defer unlock()
+
+	cmd := exec.Command("go", "version")
+	if _, err := exec.LookPath("sleep"); err == nil {
+		cmd = exec.Command("sleep", "60")
+	} else {
+		t.Skip("sleep binary not available")
+	}
+	testassert.NoErr(t, cmd.Start())
+	exited := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(exited)
+	}()
+	t.Cleanup(func() {
+		select {
+		case <-exited:
+		default:
+			_ = cmd.Process.Kill()
+			<-exited
+		}
+	})
+
+	sigCtx, sigCancel := context.WithCancel(t.Context())
+	defer sigCancel()
+	timeoutCtx, timeoutCancel := context.WithTimeout(sigCtx, 40*time.Millisecond)
+	defer timeoutCancel()
+	ctx := WithCancelParent(timeoutCtx, sigCtx)
+
+	ctl := Controller{
+		ReadyPollInterval: 15 * time.Millisecond,
+		ProgressInterval:  15 * time.Millisecond,
+		ReadyProbe:        func(context.Context, string) (api.ServerInfo, bool) { return api.ServerInfo{}, false },
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := ctl.waitForStartup(ctx, startupWaitOptions{
+			dir:         dir,
+			target:      "http://127.0.0.1:1",
+			logPath:     filepath.Join(dir, "server.log"),
+			refTime:     time.Now().UTC(),
+			child:       cmd.Process,
+			childExited: exited,
+		})
+		errCh <- err
+	}()
+
+	<-timeoutCtx.Done()
+	time.Sleep(40 * time.Millisecond)
+	select {
+	case err := <-errCh:
+		t.Fatalf("waitForStartup exited on deadline instead of staying alive: %v", err)
+	default:
+	}
+
+	sigCancel()
+	select {
+	case err := <-errCh:
+		testassert.ErrIs(t, err, context.Canceled, "parent signal cancellation after deadline must cancel wait")
+	case <-time.After(2 * time.Second):
+		t.Fatal("waitForStartup did not exit after parent signal cancellation")
+	}
+
+	select {
+	case <-exited:
+	case <-time.After(time.Second):
+		t.Fatal("detached child process was not killed and reaped on cancellation")
+	}
 }

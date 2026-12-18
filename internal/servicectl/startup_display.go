@@ -33,7 +33,6 @@ func NewStartupDisplay(w io.Writer, tty bool) *StartupDisplay {
 	d := &StartupDisplay{
 		w:               w,
 		tty:             tty,
-		interval:        DefaultProgressInterval,
 		now:             time.Now,
 		printedMigrated: map[string]bool{},
 	}
@@ -67,7 +66,7 @@ func (d *StartupDisplay) SetClock(now func() time.Time, interval time.Duration) 
 	if now != nil {
 		d.now = now
 	}
-	if interval > 0 {
+	if interval >= 0 {
 		d.interval = interval
 	}
 	d.mu.Unlock()
@@ -93,11 +92,10 @@ func (d *StartupDisplay) Update(p StartupProgress) {
 		return
 	}
 	now := d.now()
-	if !d.lastStatus.IsZero() && now.Sub(d.lastStatus) < d.interval {
+	if d.interval > 0 && !d.lastStatus.IsZero() && now.Sub(d.lastStatus) < d.interval {
 		return
 	}
 	d.lastStatus = now
-	line := FormatStartupStatus(p, now)
 	if d.tty {
 		width := defaultTerminalWidth
 		if d.widthFn != nil {
@@ -105,14 +103,12 @@ func (d *StartupDisplay) Update(p StartupProgress) {
 				width = w
 			}
 		}
-		if ansi.StringWidth(line) > width {
-			line = ansi.Truncate(line, width, "")
-		}
+		line := FormatStartupStatusForWidth(p, now, width)
 		fmt.Fprint(d.w, "\r"+line+"\x1b[K")
 		d.open = true
 		return
 	}
-	fmt.Fprintln(d.w, line)
+	fmt.Fprintln(d.w, FormatStartupStatus(p, now))
 }
 
 func (d *StartupDisplay) Finish() {
@@ -132,6 +128,10 @@ func (d *StartupDisplay) clearStatusLocked() {
 }
 
 func FormatStartupStatus(p StartupProgress, now time.Time) string {
+	return FormatStartupStatusForWidth(p, now, 0)
+}
+
+func FormatStartupStatusForWidth(p StartupProgress, now time.Time, width int) string {
 	var totalElapsed time.Duration
 	if started, ok := p.StartedTime(); ok {
 		totalElapsed = max(now.Sub(started), time.Duration(0))
@@ -140,15 +140,42 @@ func FormatStartupStatus(p StartupProgress, now time.Time) string {
 	if pStarted, ok := p.ProjectStartedTime(); ok {
 		projElapsed = max(now.Sub(pStarted), time.Duration(0))
 	}
+	fits := func(line string) bool {
+		return width <= 0 || ansi.StringWidth(line) <= width
+	}
+	clamp := func(line string) string {
+		if width > 0 && ansi.StringWidth(line) > width {
+			return ansi.Truncate(line, width, "")
+		}
+		return line
+	}
+	fitCompactProject := func(format func(project string) string) string {
+		line := format(p.Project)
+		if fits(line) {
+			return line
+		}
+		overhead := ansi.StringWidth(format(""))
+		budget := width - overhead
+		if budget >= 2 {
+			short := ansi.Truncate(p.Project, budget, "…")
+			candidate := format(short)
+			if fits(candidate) {
+				return candidate
+			}
+		}
+		return clamp(line)
+	}
 	switch p.Step {
 	case StartupStepEvents:
-		return config.Text("server.startup_step_events", formatElapsed(totalElapsed))
+		return clamp(config.Text("server.startup_step_events", formatElapsed(totalElapsed)))
 	case StartupStepRecovery:
-		return config.Text("server.startup_step_recovery", formatElapsed(totalElapsed))
+		return clamp(config.Text("server.startup_step_recovery", formatElapsed(totalElapsed)))
 	case StartupStepProjects:
 		if p.Project == "" {
-			return config.Text("server.startup_step_projects", formatElapsed(totalElapsed))
+			return clamp(config.Text("server.startup_step_projects", formatElapsed(totalElapsed)))
 		}
+		projStr := formatElapsed(projElapsed)
+		totalStr := formatElapsed(totalElapsed)
 		if p.Migration != nil {
 			m := p.Migration
 			phase := migrationPhaseLabel(m.Phase)
@@ -157,36 +184,60 @@ func FormatStartupStatus(p StartupProgress, now time.Time) string {
 				pct = min(100, int(m.FilesDone*100/m.FilesTotal))
 			}
 			if m.BytesTotal > 0 {
-				return config.Text(
+				full := config.Text(
 					"server.startup_project_migrating",
 					p.ProjectIndex, p.ProjectTotal, p.Project, phase,
 					formatCount(m.FilesDone), formatCount(m.FilesTotal), pct,
 					formatBinaryBytes(m.BytesDone), formatBinaryBytes(m.BytesTotal),
-					formatElapsed(projElapsed), formatElapsed(totalElapsed),
+					projStr, totalStr,
 				)
+				if fits(full) {
+					return full
+				}
 			}
-			return config.Text(
+			noBytes := config.Text(
 				"server.startup_project_migrating_no_bytes",
 				p.ProjectIndex, p.ProjectTotal, p.Project, phase,
 				formatCount(m.FilesDone), formatCount(m.FilesTotal), pct,
-				formatElapsed(projElapsed), formatElapsed(totalElapsed),
+				projStr, totalStr,
 			)
+			if fits(noBytes) {
+				return noBytes
+			}
+			return fitCompactProject(func(project string) string {
+				return config.Text(
+					"server.startup_project_migrating_compact",
+					p.ProjectIndex, p.ProjectTotal, project, phase, pct, projStr, totalStr,
+				)
+			})
 		}
 		if p.StoreBytes > 0 {
-			return config.Text(
+			sized := config.Text(
 				"server.startup_project_opening_sized",
 				p.ProjectIndex, p.ProjectTotal, p.Project,
 				formatBinaryBytes(p.StoreBytes),
-				formatElapsed(projElapsed), formatElapsed(totalElapsed),
+				projStr, totalStr,
 			)
+			if fits(sized) {
+				return sized
+			}
 		}
-		return config.Text(
+		plain := config.Text(
 			"server.startup_project_opening",
 			p.ProjectIndex, p.ProjectTotal, p.Project,
-			formatElapsed(projElapsed), formatElapsed(totalElapsed),
+			projStr, totalStr,
 		)
+		if fits(plain) {
+			return plain
+		}
+		return fitCompactProject(func(project string) string {
+			return config.Text(
+				"server.startup_project_opening_compact",
+				p.ProjectIndex, p.ProjectTotal, project, projStr, totalStr,
+			)
+		})
 	default:
-		return config.Text("server.startup_step_projects", formatElapsed(totalElapsed))
+		return clamp(config.Text("server.startup_step_projects", formatElapsed(totalElapsed)))
 	}
 }
 
