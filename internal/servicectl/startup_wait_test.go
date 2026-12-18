@@ -23,11 +23,17 @@ import (
 	"github.com/dualface/kander/v2/internal/testassert"
 )
 
+func writeStartupProgressFile(dir string, p StartupProgress) error {
+	data, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	return fs.WriteTextAtomicPrivate(dir, filepath.Join(dir, StartupProgressName), string(data)+"\n", true)
+}
+
 func writeTestStartupProgress(t *testing.T, dir string, p StartupProgress) {
 	t.Helper()
-	data, err := json.Marshal(p)
-	testassert.NoErr(t, err)
-	testassert.NoErr(t, fs.WriteTextAtomicPrivate(dir, filepath.Join(dir, StartupProgressName), string(data)+"\n", true))
+	testassert.NoErr(t, writeStartupProgressFile(dir, p))
 }
 
 func holdTestDataLock(t *testing.T, dir string) func() {
@@ -186,15 +192,38 @@ func TestWaitForStartupTerminationConditions(t *testing.T) {
 		var seen []string
 		var mu sync.Mutex
 		var ready atomic.Bool
-		time.AfterFunc(60*time.Millisecond, func() {
+		writeDone := make(chan struct{})
+		writeErr := make(chan error, 1)
+		writeTimer := time.AfterFunc(60*time.Millisecond, func() {
+			defer close(writeDone)
 			sameSecNewer := StartupProgress{
 				Schema: 1, PID: 2, StartedAt: refTime.Add(50 * time.Millisecond).Format(time.RFC3339Nano),
 				UpdatedAt: refTime.Add(60 * time.Millisecond).Format(time.RFC3339Nano),
 				Step:      StartupStepProjects, ProjectIndex: 1, ProjectTotal: 1, Project: "fresh-proj",
 			}
-			writeTestStartupProgress(t, dir, sameSecNewer)
+			if err := writeStartupProgressFile(dir, sameSecNewer); err != nil {
+				writeErr <- err
+			}
 		})
-		time.AfterFunc(140*time.Millisecond, func() { ready.Store(true) })
+		stopReady := make(chan struct{})
+		readyDone := make(chan struct{})
+		readyTimer := time.AfterFunc(140*time.Millisecond, func() {
+			defer close(readyDone)
+			select {
+			case <-writeDone:
+				ready.Store(true)
+			case <-stopReady:
+			}
+		})
+		t.Cleanup(func() {
+			close(stopReady)
+			if !readyTimer.Stop() {
+				<-readyDone
+			}
+			if !writeTimer.Stop() {
+				<-writeDone
+			}
+		})
 
 		ctl := Controller{
 			ReadyPollInterval: 20 * time.Millisecond,
@@ -213,6 +242,12 @@ func TestWaitForStartupTerminationConditions(t *testing.T) {
 		}
 		info, err := ctl.WaitForStartup(t.Context(), dir, "http://127.0.0.1:1", "", refTime, nil)
 		testassert.NoErr(t, err)
+		<-writeDone
+		select {
+		case wErr := <-writeErr:
+			testassert.NoErr(t, wErr)
+		default:
+		}
 		testassert.Eq(t, info.PID, 2, "pid")
 		mu.Lock()
 		defer mu.Unlock()
