@@ -42,25 +42,25 @@ const (
 )
 
 type Options struct {
-	offlineImportProject   string
-	maintenance            *maintenanceRequest
-	openRetryDelay         func(attempt int, computed time.Duration) time.Duration
-	openFault              func(*project) error
-	eventRetentionInterval time.Duration
-	DataDir                string
-	TTL                    time.Duration
-	RenewInterval          time.Duration
-	Logger                 *slog.Logger
-	Hooks                  Hooks
-	HooksPolicy            ServerHooksPolicy
-	Remarks                func(code, text string)
-	Now                    func() time.Time
-	Version                string
-	Ready                  func(listen string)
-	ImportUploadLimits     *api.ImportUploadLimits
-	EventMaxAge            time.Duration
-	EventMaxRows           int64
-	MinPinnedEventSeq      func() uint64
+	offlineImportProject    string
+	maintenance             *maintenanceRequest
+	openRetryDelay          func(attempt int, computed time.Duration) time.Duration
+	openFault               func(*project) error
+	eventRetentionInterval  time.Duration
+	DataDir                 string
+	TTL                     time.Duration
+	RenewInterval           time.Duration
+	Logger                  *slog.Logger
+	Hooks                   Hooks
+	HooksPolicy             ServerHooksPolicy
+	Remarks                 func(code, text string)
+	Now                     func() time.Time
+	Version                 string
+	Ready                   func(listen string)
+	ImportUploadLimits      *api.ImportUploadLimits
+	EventMaxAge             time.Duration
+	EventMaxRows            int64
+	MinPinnedEventSeq       func() uint64
 	resetEventsFault        func(stage, name string) error
 	migrationFault          func(stage string) error
 	startupProgressInterval time.Duration
@@ -79,65 +79,65 @@ type Server struct {
 	beforeUnlock            func()
 	legacyCleanupRemove     func(root, path string) (bool, error)
 	startupProgress         *startupProgressTracker
-	openRetryDelay         func(attempt int, computed time.Duration) time.Duration
-	openFault              func(*project) error
-	openWorkers            sync.WaitGroup
-	maintenance            *maintenanceRequest
-	maintenanceChanged     int
-	migrationFault         func(stage string) error
-	importFault            func(string) error
-	documentLockWait       func()
-	importLockWait         time.Duration
-	removeUploadStage      func(*fs.TempDir) error
-	upload                 uploadLimits
-	createFault            func(api.Task)
-	registryFault          func() error
-	publicationObserver    func(reviewpublication.State, reviewpublication.Event, reviewpublication.State, bool)
-	policyObserver         func(projectpolicy.State, projectpolicy.Event, projectpolicy.State, bool)
-	bindingObserver        func(projectbinding.State, projectbinding.Event, projectbinding.State, bool)
-	publicationFault       func(stage string) error
-	data                   string
-	ttl                    time.Duration
-	renew                  time.Duration
-	log                    *slog.Logger
-	remarks                func(code, text string)
-	clock                  func() time.Time
-	version                string
-	hooks                  Hooks
-	hooksPolicy            ServerHooksPolicy
-	resolvedHooksDir       string
-	eventHooks             *hooks.Dispatcher
-	hookWorkers            sync.WaitGroup
-	finalHookPinnedSeq     atomic.Uint64
-	listen                 string
-	startedAt              time.Time
-	adminToken             string
-	shutdown               context.Context
-	shutdownCancel         context.CancelFunc
-	secret                 []byte
-	lock                   *fs.ExclusiveLock
-	lockFile               *os.File
-	ready                  atomic.Bool
-	servingOnce            sync.Once
-	servingWorkers         sync.WaitGroup
-	closing                atomic.Bool
-	closeOnce              func() error
-	uploadWorkers          sync.WaitGroup
-	uploadSlots            chan struct{}
-	gcBusy                 atomic.Bool
-	gcWorkers              sync.WaitGroup
-	gcReported             func()
-	hosts                  hostBook
-	sweepWorkers           sync.WaitGroup
-	events                 *eventHub
-	eventWorkers           sync.WaitGroup
-	eventMaxAge            time.Duration
-	eventMaxRows           int64
-	hostMinPinnedEventSeq  func() uint64
-	minPinnedEventSeq      func() uint64
-	eventRetentionInterval time.Duration
-	opened                 atomic.Bool
-	controlStageHook       func(kind string)
+	openRetryDelay          func(attempt int, computed time.Duration) time.Duration
+	openFault               func(*project) error
+	openWorkers             sync.WaitGroup
+	maintenance             *maintenanceRequest
+	maintenanceChanged      int
+	migrationFault          func(stage string) error
+	importFault             func(string) error
+	documentLockWait        func()
+	importLockWait          time.Duration
+	removeUploadStage       func(*fs.TempDir) error
+	upload                  uploadLimits
+	createFault             func(api.Task)
+	registryFault           func() error
+	publicationObserver     func(reviewpublication.State, reviewpublication.Event, reviewpublication.State, bool)
+	policyObserver          func(projectpolicy.State, projectpolicy.Event, projectpolicy.State, bool)
+	bindingObserver         func(projectbinding.State, projectbinding.Event, projectbinding.State, bool)
+	publicationFault        func(stage string) error
+	data                    string
+	ttl                     time.Duration
+	renew                   time.Duration
+	log                     *slog.Logger
+	remarks                 func(code, text string)
+	clock                   func() time.Time
+	version                 string
+	hooks                   Hooks
+	hooksPolicy             ServerHooksPolicy
+	resolvedHooksDir        string
+	eventHooks              *hooks.Dispatcher
+	hookWorkers             sync.WaitGroup
+	finalHookPinnedSeq      atomic.Uint64
+	listen                  string
+	startedAt               time.Time
+	adminToken              string
+	shutdown                context.Context
+	shutdownCancel          context.CancelFunc
+	secret                  []byte
+	lock                    *fs.ExclusiveLock
+	lockFile                *os.File
+	ready                   atomic.Bool
+	servingOnce             sync.Once
+	servingWorkers          sync.WaitGroup
+	closing                 atomic.Bool
+	closeOnce               func() error
+	uploadWorkers           sync.WaitGroup
+	uploadSlots             chan struct{}
+	gcBusy                  atomic.Bool
+	gcWorkers               sync.WaitGroup
+	gcReported              func()
+	hosts                   hostBook
+	sweepWorkers            sync.WaitGroup
+	events                  *eventHub
+	eventWorkers            sync.WaitGroup
+	eventMaxAge             time.Duration
+	eventMaxRows            int64
+	hostMinPinnedEventSeq   func() uint64
+	minPinnedEventSeq       func() uint64
+	eventRetentionInterval  time.Duration
+	opened                  atomic.Bool
+	controlStageHook        func(kind string)
 
 	mu               sync.Mutex
 	bindingRevisions map[string]uint64

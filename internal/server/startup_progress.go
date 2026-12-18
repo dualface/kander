@@ -32,8 +32,8 @@ type startupProgressTracker struct {
 
 	state servicectl.StartupProgress
 
-	stopCh chan struct{}
-	doneCh chan struct{}
+	stopCh  chan struct{}
+	doneCh  chan struct{}
 	stopped bool
 }
 
