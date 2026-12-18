@@ -149,21 +149,21 @@ func FormatStartupStatusForWidth(p StartupProgress, now time.Time, width int) st
 		}
 		return line
 	}
-	fitCompactProject := func(format func(project string) string) string {
+	tryFitProject := func(format func(project string) string, minBudget int) (string, bool) {
 		line := format(p.Project)
 		if fits(line) {
-			return line
+			return line, true
 		}
 		overhead := ansi.StringWidth(format(""))
 		budget := width - overhead
-		if budget >= 2 {
+		if budget >= minBudget {
 			short := ansi.Truncate(p.Project, budget, "…")
 			candidate := format(short)
 			if fits(candidate) {
-				return candidate
+				return candidate, true
 			}
 		}
-		return clamp(line)
+		return "", false
 	}
 	switch p.Step {
 	case StartupStepEvents:
@@ -204,13 +204,26 @@ func FormatStartupStatusForWidth(p StartupProgress, now time.Time, width int) st
 			if fits(noBytes) {
 				return noBytes
 			}
-			return fitCompactProject(func(project string) string {
+			compact := func(project string) string {
 				return config.Text(
 					"server.startup_project_migrating_compact",
 					p.ProjectIndex, p.ProjectTotal, project, phase,
 					formatCount(m.FilesDone), formatCount(m.FilesTotal), pct, projStr, totalStr,
 				)
-			})
+			}
+			if line, ok := tryFitProject(compact, 3); ok {
+				return line
+			}
+			narrow := func(project string) string {
+				return config.Text(
+					"server.startup_project_migrating_narrow",
+					p.ProjectIndex, p.ProjectTotal, project, pct, projStr, totalStr,
+				)
+			}
+			if line, ok := tryFitProject(narrow, 2); ok {
+				return line
+			}
+			return clamp(narrow(p.Project))
 		}
 		if p.StoreBytes > 0 {
 			sized := config.Text(
@@ -231,12 +244,16 @@ func FormatStartupStatusForWidth(p StartupProgress, now time.Time, width int) st
 		if fits(plain) {
 			return plain
 		}
-		return fitCompactProject(func(project string) string {
+		opening := func(project string) string {
 			return config.Text(
 				"server.startup_project_opening_compact",
 				p.ProjectIndex, p.ProjectTotal, project, projStr, totalStr,
 			)
-		})
+		}
+		if line, ok := tryFitProject(opening, 2); ok {
+			return line
+		}
+		return clamp(opening(p.Project))
 	default:
 		return clamp(config.Text("server.startup_step_projects", formatElapsed(totalElapsed)))
 	}

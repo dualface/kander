@@ -765,6 +765,68 @@ func TestStartupDisplayTerminalNonTerminalAndLocales(t *testing.T) {
 		}
 	})
 
+	t.Run("55-column terminal preserves percent and elapsed times across locales", func(t *testing.T) {
+		t.Cleanup(func() { config.ApplyLanguageArgument(nil) })
+		now := time.Date(2026, 12, 18, 10, 5, 42, 0, time.UTC)
+		started := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC).Format(time.RFC3339Nano)
+		pStarted := time.Date(2026, 12, 18, 10, 2, 32, 0, time.UTC).Format(time.RFC3339Nano)
+		for _, proj := range []string{"quicktui", "quicktui-very-long-project-name-0123456789"} {
+			for _, phase := range []string{MigrationPhaseWriting, MigrationPhaseScanning} {
+				prog := StartupProgress{
+					Schema: 1, PID: 1, StartedAt: started, UpdatedAt: now.Format(time.RFC3339Nano),
+					Step: StartupStepProjects, ProjectIndex: 3, ProjectTotal: 13, Project: proj,
+					ProjectStartedAt: pStarted,
+					Migration: &StartupMigration{
+						Phase: phase, FilesDone: 34120, FilesTotal: 184572,
+						BytesDone: 2254857830, BytesTotal: 9556302848,
+					},
+				}
+				for _, lang := range []string{"en", "cn", "ja"} {
+					config.ApplyLanguageArgument([]string{"--lang", lang})
+					line := FormatStartupStatusForWidth(prog, now, 55)
+					testassert.True(t, ansi.StringWidth(line) <= 55, "lang=%s phase=%s proj=%s width=%d > 55: %q", lang, phase, proj, ansi.StringWidth(line), line)
+					testassert.NotContains(t, line, "server.startup_", "lang=%s missing narrow translation: %q", lang, line)
+					testassert.NotContains(t, line, "34,120/184,572", "lang=%s phase=%s proj=%s did not switch to narrow template: %q", lang, phase, proj, line)
+					testassert.False(t, strings.HasSuffix(line, "18% · 3:"), "lang=%s phase=%s proj=%s truncated elapsed: %q", lang, phase, proj, line)
+					testassert.Contains(t, line, "[3/13]", "lang=%s phase=%s proj=%s line=%q", lang, phase, proj, line)
+					testassert.Contains(t, line, "18%", "lang=%s phase=%s proj=%s line=%q", lang, phase, proj, line)
+					testassert.Contains(t, line, "3:10", "lang=%s phase=%s proj=%s line=%q", lang, phase, proj, line)
+					testassert.Contains(t, line, "5:42", "lang=%s phase=%s proj=%s line=%q", lang, phase, proj, line)
+				}
+			}
+		}
+	})
+
+	t.Run("60, 70, and unlimited widths keep compact and full output", func(t *testing.T) {
+		t.Cleanup(func() { config.ApplyLanguageArgument(nil) })
+		now := time.Date(2026, 12, 18, 10, 5, 42, 0, time.UTC)
+		started := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC).Format(time.RFC3339Nano)
+		pStarted := time.Date(2026, 12, 18, 10, 2, 32, 0, time.UTC).Format(time.RFC3339Nano)
+		prog := StartupProgress{
+			Schema: 1, PID: 1, StartedAt: started, UpdatedAt: now.Format(time.RFC3339Nano),
+			Step: StartupStepProjects, ProjectIndex: 3, ProjectTotal: 13, Project: "quicktui",
+			ProjectStartedAt: pStarted,
+			Migration: &StartupMigration{
+				Phase: MigrationPhaseWriting, FilesDone: 34120, FilesTotal: 184572,
+				BytesDone: 2254857830, BytesTotal: 9556302848,
+			},
+		}
+		for _, width := range []int{60, 70, 0} {
+			for _, lang := range []string{"en", "cn", "ja"} {
+				config.ApplyLanguageArgument([]string{"--lang", lang})
+				line := FormatStartupStatusForWidth(prog, now, width)
+				if width > 0 {
+					testassert.True(t, ansi.StringWidth(line) <= width, "lang=%s width=%d got %d: %q", lang, width, ansi.StringWidth(line), line)
+				}
+				testassert.Contains(t, line, "[3/13]", "lang=%s width=%d line=%q", lang, width, line)
+				testassert.Contains(t, line, "34,120/184,572", "lang=%s width=%d line=%q", lang, width, line)
+				testassert.Contains(t, line, "18%", "lang=%s width=%d line=%q", lang, width, line)
+				testassert.Contains(t, line, "3:10", "lang=%s width=%d line=%q", lang, width, line)
+				testassert.Contains(t, line, "5:42", "lang=%s width=%d line=%q", lang, width, line)
+			}
+		}
+	})
+
 	t.Run("all three locales render localized progress text", func(t *testing.T) {
 		t.Cleanup(func() { config.ApplyLanguageArgument(nil) })
 		now := time.Date(2026, 12, 18, 10, 5, 0, 0, time.UTC)
