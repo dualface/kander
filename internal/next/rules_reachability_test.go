@@ -84,7 +84,7 @@ func TestNextReadTargetsExistInEmbeddedRules(t *testing.T) {
 	}
 }
 
-func TestAllReadTargetsAreProducedByDerive(t *testing.T) {
+func producedReadTargets() map[ReadTarget]bool {
 	produced := map[ReadTarget]bool{}
 	for _, tc := range deriveCases() {
 		res := Derive(tc.snap)
@@ -92,6 +92,11 @@ func TestAllReadTargetsAreProducedByDerive(t *testing.T) {
 			produced[*res.Read] = true
 		}
 	}
+	return produced
+}
+
+func TestAllReadTargetsAreProducedByDerive(t *testing.T) {
+	produced := producedReadTargets()
 	for _, target := range AllReadTargets() {
 		if !produced[target] {
 			t.Errorf("AllReadTargets entry %+v is never produced by any Derive test case", target)
@@ -99,12 +104,26 @@ func TestAllReadTargetsAreProducedByDerive(t *testing.T) {
 	}
 }
 
-func TestRemovedStandaloneBudgetFilesAreNamedByNext(t *testing.T) {
-	stripSection := func(name string) string {
-		file, _, _ := strings.Cut(name, "#")
-		return file
-	}
+func stripBudgetSection(name string) string {
+	file, _, _ := strings.Cut(name, "#")
+	return file
+}
 
+func unreachableRemovedBudgetFiles(baseline, current []string, reachableFiles map[string]bool) (removedCount int, missing []string) {
+	for _, entry := range baseline {
+		if slices.Contains(current, entry) {
+			continue
+		}
+		removedCount++
+		file := stripBudgetSection(entry)
+		if !reachableFiles[file] {
+			missing = append(missing, file)
+		}
+	}
+	return removedCount, missing
+}
+
+func TestRemovedStandaloneBudgetFilesAreNamedByNext(t *testing.T) {
 	baselineReviewed := []string{
 		"KANDER-AGENTS.md", "KANDER-BASE-RULES.md", "KANDER-LOADING-RULES.md",
 		"snippets/commands/README.md", "KANDER-CODE-RULES.md", "KANDER-GIT-RULES.md",
@@ -129,59 +148,46 @@ func TestRemovedStandaloneBudgetFilesAreNamedByNext(t *testing.T) {
 		"snippets/review-not-applicable.md#Standalone Cards",
 	}
 
-	currentBase := []string{
-		"KANDER-AGENTS.md", "KANDER-BASE-RULES.md", "KANDER-LOADING-RULES.md",
-		"snippets/commands/README.md", "snippets/commands/next.md",
-		"snippets/commands/show.md", "snippets/commands/update.md", "snippets/commands/check.md",
-		"KANDER-CODE-RULES.md", "KANDER-GIT-RULES.md", "KANDER-COLLABORATION-RULES.md",
-		"KANDER-KANBAN-RULES.md", "snippets/git-sync.md",
-		"snippets/card-content.md", "snippets/execute-single.md",
+	budgetsByName := map[string]rules.RoleReadingBudget{}
+	for _, b := range rules.RoleReadingBudgets() {
+		budgetsByName[b.Name] = b
 	}
-	currentReviewed := append(slices.Clone(currentBase), "KANDER-REVIEW-RULES.md", "snippets/review-run.md")
-	currentWithoutReview := append(slices.Clone(currentBase), "snippets/review-not-applicable.md#Standalone Cards")
+	reviewedBudget, ok := budgetsByName["reviewed card"]
+	if !ok {
+		t.Fatal("rules.RoleReadingBudgets missing reviewed card")
+	}
+	withoutReviewBudget, ok := budgetsByName["card without review"]
+	if !ok {
+		t.Fatal("rules.RoleReadingBudgets missing card without review")
+	}
 
-	budgetSrc, err := os.ReadFile(filepath.Join("..", "..", "rules", "reading_budget_test.go"))
-	if err != nil {
-		t.Fatalf("read reading_budget_test.go: %v", err)
+	producedFiles := map[string]bool{}
+	for target := range producedReadTargets() {
+		producedFiles[target.File] = true
 	}
-	srcText := string(budgetSrc)
-	for _, mustContain := range []string{
-		`standaloneBase := join(every, contracts("next", "show", "update", "check")`,
-		`{"reviewed card", 150_000, join(standaloneBase, []string{`,
-		`{"card without review", 100_000, join(standaloneBase, []string{`,
+
+	for _, check := range []struct {
+		name     string
+		baseline []string
+		current  []string
+	}{
+		{"reviewed card", baselineReviewed, reviewedBudget.Files},
+		{"card without review", baselineWithoutReview, withoutReviewBudget.Files},
 	} {
-		if !strings.Contains(srcText, mustContain) {
-			t.Fatalf("reading_budget_test.go drifted from reachability check; missing %q", mustContain)
-		}
-	}
-
-	namedFiles := map[string]bool{}
-	for _, target := range AllReadTargets() {
-		namedFiles[target.File] = true
-	}
-
-	checkRemoved := func(roleName string, baseline, current []string) {
-		t.Helper()
-		currentSet := map[string]bool{}
-		for _, f := range current {
-			currentSet[stripSection(f)] = true
-		}
-		removedCount := 0
-		for _, f := range baseline {
-			file := stripSection(f)
-			if currentSet[file] {
-				continue
-			}
-			removedCount++
-			if !namedFiles[file] {
-				t.Errorf("%s removed %q from required reading, but no kander next read target names it", roleName, file)
-			}
-		}
+		removedCount, missing := unreachableRemovedBudgetFiles(check.baseline, check.current, producedFiles)
 		if removedCount == 0 {
-			t.Fatalf("%s recorded zero removed files relative to baseline", roleName)
+			t.Fatalf("%s recorded zero removed or narrowed files relative to baseline", check.name)
+		}
+		for _, file := range missing {
+			t.Errorf("%s removed or narrowed %q from required reading, but Derive never produces a read target naming it", check.name, file)
 		}
 	}
 
-	checkRemoved("reviewed card", baselineReviewed, currentReviewed)
-	checkRemoved("card without review", baselineWithoutReview, currentWithoutReview)
+	withoutGitSync := slices.DeleteFunc(slices.Clone(reviewedBudget.Files), func(f string) bool {
+		return f == "snippets/git-sync.md"
+	})
+	_, missingGitSync := unreachableRemovedBudgetFiles(baselineReviewed, withoutGitSync, producedFiles)
+	if !slices.Contains(missingGitSync, "snippets/git-sync.md") {
+		t.Fatalf("negative self-test failed: removing snippets/git-sync.md from live budget was not detected (missing=%v)", missingGitSync)
+	}
 }

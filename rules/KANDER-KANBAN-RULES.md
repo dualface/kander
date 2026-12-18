@@ -50,7 +50,7 @@ backlog, todo, working, review -> archived            only user-authorized termi
 any state except archived and trash -> trash          only on explicit user request
 ```
 
-- Entering `todo/` requires complete `GOAL`, `EXPECTED_OUTCOME`, `ACCEPTANCE_CRITERIA` (at least one top-level `- [ ]` item that can be judged), and `OUT_OF_SCOPE`. It also requires no `<FILL_IN>` placeholders in those four sections, and the `SELF_REVIEW:` line of "Post-Creation Self-Review" (and the `CARD_REVIEW:` line when `snippets/card-assessment.md` requires it); a card with the assessment lines also needs a value in each of them. Entering `review/` requires `TASK_BRANCH`. The `done/` gate is in `snippets/execute-single.md` "Execution and Completion" with `snippets/review-evidence-gate.md` "Review Evidence Completion Gate"; the rest in `snippets/failure-recovery.md` "Termination and Cleanup".
+- Entering `todo/` requires complete `GOAL`, `EXPECTED_OUTCOME`, `ACCEPTANCE_CRITERIA` (at least one top-level `- [ ]` item that can be judged), and `OUT_OF_SCOPE`. It also requires no `<FILL_IN>` placeholders in those four sections, and the `SELF_REVIEW:` line of "Post-Creation Self-Review" (and the `CARD_REVIEW:` line when `snippets/card-assessment.md` requires it); a card with the assessment lines also needs a value in each of them. Entering `review/` requires `TASK_BRANCH`. The `done/` gate is in `snippets/execute-single.md` "Execution and Completion" (and `snippets/review-evidence-gate.md` on refusal or for a group); the rest in `snippets/failure-recovery.md` "Termination and Cleanup".
 
 ## Entries and Documents
 

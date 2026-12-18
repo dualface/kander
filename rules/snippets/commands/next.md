@@ -28,7 +28,7 @@ kander next 20261118-example-task
 
 ## Effects
 
-- Read-only: sends no write requests to the service beyond opening the bound session (`remote.Open`), and runs no mutating Git commands.
+- Read-only: sends no write requests to the service beyond opening the bound project session (without starting the credential worker), and runs no mutating Git commands.
 - Inspects the card (`show`, `claim`, `delivery`), review progress and plan/batch state, task integration view, completion document (`SUMMARY` or `report.md`), and residual records to derive one deterministic next step.
 - For a standalone card, covers `backlog`, `todo`, `working`, `review`, `done`, `archived`, and `trash`, recommending `kander review finish`, `kander review skip`, and `kander deliver` where applicable. In a project without a registered repository, directs manual Git integration via `snippets/git-integrate.md` without `kander deliver` or `move review`, checking target containment read-only against `origin/<target>` when `origin` exists or local `<target>` otherwise.
 - For a standalone card in `working/` or `review/` without a standing claim, outputs `phase` `claim-missing` with read-only commands and `snippets/failure-recovery.md` "Failure Recovery".

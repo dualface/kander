@@ -44,7 +44,7 @@ Every rule file applies to every project. Read each one when its trigger arrives
 
 ## Phase Snippets
 
-Phase rules live in `snippets/`; prompts, `kander next`, and rule references name what to read. Read each file when its trigger here or in "Rule Files" arrives, before acting; after a missed trigger, read it and fix non-compliance. Command contracts: `snippets/commands/`.
+Phase rules live in `snippets/`; prompts, `kander next`, and rule references name what to read. Read each when its trigger arrives, before acting; after a missed trigger, read it and fix non-compliance. Command contracts: `snippets/commands/`.
 
 | Snippet | Read when |
 | --- | --- |
@@ -56,8 +56,8 @@ Phase rules live in `snippets/`; prompts, `kander next`, and rule references nam
 | `snippets/coordinator-checkpoints.md` | Task group checkpoints |
 | `snippets/review-not-applicable.md` | No review role applies (`#Standalone Cards` for a card; `#Manual Path` for a group or refusal) |
 | `snippets/review-run.md` | Before `kander review` runs a reviewer |
-| `snippets/review-batches.md` | A review role runs: plan, assign, dispose, close |
-| `snippets/review-evidence-gate.md` | A review role runs: the gate of `move done` |
+| `snippets/review-batches.md` | Group review; standalone `#plan` first, full via `kander next` |
+| `snippets/review-evidence-gate.md` | Group review, or on `move done` / `kander next` gate |
 | `snippets/review-mechanical.md` | A mechanical must-fix finding |
 | `snippets/review-recovery.md` | An evidence command refuses, or `next_actions` is not empty |
 | `snippets/reviewer-isolation.md` | Defining a custom reviewer |

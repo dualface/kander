@@ -1,6 +1,6 @@
 # Review Plans, Dispositions, and Batch Closure
 
-Read this file when a review role runs: it holds the evidence chain of a batch, for a standalone card and a task group alike. When no role runs, read only `snippets/review-not-applicable.md`.
+Read `## plan` before creating a standalone card's first review plan; read the full file for a task group, or when `kander next` or a manual `extend-plan`/`close`/`advance` step names it. When no role runs, read only `snippets/review-not-applicable.md`.
 
 ## Controlled Plans, Author Dispositions, and Batch Closure
 
@@ -30,22 +30,16 @@ Read this file when a review role runs: it holds the evidence chain of a batch, 
   - A closed batch accepts no new runs, target advances, or author changes, and the next batch uses its final target as base.
 - `check` and `move done` share structural validation: pending author conclusions are legitimate progress, malformed existing evidence is an error, and structural validation never asserts integration. Integration authorization, delivery checks, rebase handling, and final Git verification remain mandatory. For a non-Git workflow with every role explicitly N/A, base and target_commit may both be N/A and the closure records Git as inapplicable; required roles always need real commit targets.
 
-## Evidence Command JSON
+## plan
 
-`kander review <plan|extend-plan|assign|disposition|interpret|map-legacy|advance|close|abandon> --schema` prints every accepted JSON field of that command, including nested fields, whether it is required, its type, closed values, and a description in the interface language. It takes no CWD and no JSON file, does not locate a board, and writes nothing. Field names in that output stay English. `kander review --schema` covers the JSON files of a normal review run. `aggregate`, `progress`, `publication`, `confirm`, `finish`, and `skip` have no schema output.
-
-The decoder rejects unknown fields. An ID starts with a lowercase letter or digit and then contains at most 63 more characters from `[a-z0-9-]`. A commit is 40 or 64 lowercase hex characters, never a timestamp. `cycles`, `owners`, `recorded_at`, `revision`, and `submitted_revision` may be sent and are replaced by the command.
-
-### plan
-
-Required: `schema` (`1`), `plan_id`, `author`, `basis`, `cwd` (the same directory as the command CWD per "CWD equivalence"; stored in its resolved form), `task_ids`, and `batches`. Each batch requires `batch_id`, `task_ids`, `base`, `target_commit`, and `requirements`. `requirements` has exactly `PMQA` and `Security`; each value is `required` or `N/A: ` plus a non-empty reason. The first batch omits `previous_batch_id`; each later batch sets it to the preceding `batch_id`. `report_language` is optional when every member card has `LANGUAGE`. `sealed` is optional and means every member appears in a batch. `base` and `target_commit` may be `N/A` only when every role is `N/A`.
+Required: `schema` (`1`), `plan_id`, `author`, `basis`, `cwd` (the same directory as the command CWD per "CWD equivalence"; stored in its resolved form), `task_ids`, and `batches`. Each batch requires `batch_id`, `task_ids`, `base`, `target_commit`, and `requirements`. `requirements` has exactly `PMQA` and `Security`; each value is `required` or `N/A: ` plus a non-empty reason. The first batch omits `previous_batch_id`; each later batch sets it to the preceding `batch_id`. `report_language` is optional when every member card has `LANGUAGE`. `sealed` is optional and means every member appears in a batch; for a standalone card with a required role, omit `sealed` or set `"sealed": false` and seal after the last batch closes. `base` and `target_commit` may be `N/A` only when every role is `N/A`. Unknown fields are rejected; IDs match `[a-z0-9][a-z0-9-]{0,63}`; commits are 40 or 64 lowercase hex characters (run `kander review plan --schema` for the full schema).
 
 ```json
 {
   "schema": 1,
-  "sealed": true,
+  "sealed": false,
   "plan_id": "implementation-cycle",
-  "author": "coordinator",
+  "author": "codex",
   "basis": "confirmed task and this repository's AGENTS.md",
   "cwd": "/absolute/worktree",
   "report_language": "en",
@@ -62,6 +56,12 @@ Required: `schema` (`1`), `plan_id`, `author`, `basis`, `cwd` (the same director
   }]
 }
 ```
+
+## Evidence Command JSON
+
+`kander review <plan|extend-plan|assign|disposition|interpret|map-legacy|advance|close|abandon> --schema` prints every accepted JSON field of that command, including nested fields, whether it is required, its type, closed values, and a description in the interface language. It takes no CWD and no JSON file, does not locate a board, and writes nothing. Field names in that output stay English. `kander review --schema` covers the JSON files of a normal review run. `aggregate`, `progress`, `publication`, `confirm`, `finish`, and `skip` have no schema output.
+
+The decoder rejects unknown fields. An ID starts with a lowercase letter or digit and then contains at most 63 more characters from `[a-z0-9-]`. A commit is 40 or 64 lowercase hex characters, never a timestamp. `cycles`, `owners`, `recorded_at`, `revision`, and `submitted_revision` may be sent and are replaced by the command.
 
 ### extend-plan
 
