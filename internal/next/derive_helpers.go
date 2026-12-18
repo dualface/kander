@@ -339,7 +339,7 @@ func deliverCleanupReminder(s Snapshot) string {
 		return ""
 	}
 	return fmt.Sprintf(
-		" Before move done, confirm your last kander deliver reported local_sync synced and cleanup_remote finished (not skipped); if unconfirmed, rerun kander deliver %s --decision <reference> first because deliver exits 0 without cleanup after done/.",
+		" Before move done, confirm your last kander deliver reported local_sync.status synced or already-synced and steps.cleanup_remote performed or already-done (not not-synced or skipped); if unconfirmed, rerun kander deliver %s --decision <reference> first because deliver exits 0 without cleanup after done/.",
 		s.Task.TaskID,
 	)
 }

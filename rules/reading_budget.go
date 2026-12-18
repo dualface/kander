@@ -45,7 +45,7 @@ func RoleReadingBudgets() []RoleReadingBudget {
 			"KANDER-REVIEW-RULES.md", "snippets/review-run.md", "snippets/review-batches.md#plan",
 		})},
 		{Name: "card without review", Limit: 100_000, Files: join(standaloneBase, []string{
-			"snippets/review-not-applicable.md#Standalone Cards",
+			"KANDER-REVIEW-RULES.md#Review Stages", "snippets/review-not-applicable.md#Standalone Cards",
 		})},
 		{Name: "group orchestrator", Limit: 468_000, Files: join(work, groupCard, contracts("start", "subscribe", "notify", "dispatch", "review", "dismiss", "list"), []string{
 			"KANDER-TASK-GROUP-RULES.md", "snippets/orchestrate-sessions.md", "snippets/orchestrate-start.md",

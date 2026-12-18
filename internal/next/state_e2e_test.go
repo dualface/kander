@@ -607,7 +607,9 @@ func TestReviewIntegratedWithUnsyncedLocalTargetStaysDeliver(t *testing.T) {
 	testassert.True(t, !snapSynced.LocalSyncIncomplete, "local main now contains integrated commit")
 	resSynced := Derive(snapSynced)
 	testassert.Eq(t, resSynced.Phase, "done", "advances to done after local main synced")
-	testassert.Contains(t, resSynced.Step, "cleanup_remote finished", "reminds to confirm remote cleanup before move done")
+	testassert.Contains(t, resSynced.Step, "local_sync.status synced or already-synced", "matches deliver local_sync contract")
+	testassert.Contains(t, resSynced.Step, "steps.cleanup_remote performed or already-done", "matches deliver cleanup_remote contract")
+	testassert.NotContains(t, resSynced.Step, "cleanup_remote finished", "must not cite non-existent deliver status")
 	testassert.Eq(t, gitSnapshot(t, repo), beforeSynced, "git state untouched")
 }
 

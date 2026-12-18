@@ -80,6 +80,9 @@ func TestStandaloneAndBaselineRoleListsStayConsistent(t *testing.T) {
 	if !slices.Contains(byName["reviewed card"].Files, "snippets/review-batches.md#plan") {
 		t.Errorf("reviewed card must include snippets/review-batches.md#plan")
 	}
+	if !slices.Contains(byName["card without review"].Files, "KANDER-REVIEW-RULES.md#Review Stages") {
+		t.Errorf("card without review must include KANDER-REVIEW-RULES.md#Review Stages")
+	}
 
 	baselineCreator := []string{
 		"KANDER-AGENTS.md", "KANDER-BASE-RULES.md", "KANDER-LOADING-RULES.md",

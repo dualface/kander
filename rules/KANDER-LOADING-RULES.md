@@ -36,7 +36,7 @@ Every rule file applies to every project. Read each one when its trigger arrives
 | `KANDER-GIT-RULES.md`           | Before a branch, commit, or integration                                       |
 | `KANDER-TASK-INTAKE-RULES.md`   | Before the first code write of a request expected to change code; also for a new bug or feature request |
 | `KANDER-TASK-GROUP-RULES.md`    | Task groups, or checking `PREREQUISITES`                                      |
-| `KANDER-REVIEW-RULES.md`        | To decide review triggers and execution                                       |
+| `KANDER-REVIEW-RULES.md` | `#Review Stages` to decide; full file if a role runs |
 | `KANDER-REPORTING-RULES.md`     | When reporting at the end of a task                                           |
 | `KANDER-KANBAN-RULES.md`        | Whenever kanban commands are used                                             |
 | `KANDER-ISSUE-RULES.md`         | Whenever a GitHub issue is imported, investigated, or taken over |

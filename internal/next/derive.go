@@ -493,19 +493,23 @@ func deriveUnclosedBatch(base Result, s Snapshot, view board.ReviewBatchView) Re
 			cmds = append(cmds, fmt.Sprintf("kander review disposition %s <absolute-author-record.json> %d", cwdArg, task.Revision))
 		}
 		anyNeedsAdvance := false
+		commitArg := "<full-HEAD-SHA>"
+		if api.CommitSHA(s.GitHead) {
+			commitArg = s.GitHead
+		}
 		if findingsState.needsRereview {
 			for _, rr := range findingsState.rereviews {
 				rrNeedsAdvance := s.GitHead == "" || s.GitHead != batch.TargetCommit || batch.TargetCommit == rr.reviewedCommit
 				if rrNeedsAdvance {
 					anyNeedsAdvance = true
 					cmds = append(cmds, fmt.Sprintf(
-						"kander review --task %s --batch-id %s --previous-run-id %s --advance-file <absolute-advance.json> %s %s HEAD %s <frozen-task-context-path> [review-context] %s",
-						task.TaskID, batch.BatchID, rr.runID, cwdArg, batch.Base, rr.role, rr.reviewedCommit,
+						"kander review --task %s --batch-id %s --previous-run-id %s --advance-file <absolute-advance.json> %s %s %s %s <frozen-task-context-path> [review-context] %s",
+						task.TaskID, batch.BatchID, rr.runID, cwdArg, batch.Base, commitArg, rr.role, rr.reviewedCommit,
 					))
 				} else {
 					cmds = append(cmds, fmt.Sprintf(
-						"kander review --task %s --batch-id %s --previous-run-id %s %s %s HEAD %s <frozen-task-context-path> [review-context] %s",
-						task.TaskID, batch.BatchID, rr.runID, cwdArg, batch.Base, rr.role, rr.reviewedCommit,
+						"kander review --task %s --batch-id %s --previous-run-id %s %s %s %s %s <frozen-task-context-path> [review-context] %s",
+						task.TaskID, batch.BatchID, rr.runID, cwdArg, batch.Base, commitArg, rr.role, rr.reviewedCommit,
 					))
 				}
 			}
@@ -517,10 +521,17 @@ func deriveUnclosedBatch(base Result, s Snapshot, view board.ReviewBatchView) Re
 		base.Read = readPtr(readFixRound)
 		advanceNote := ""
 		if findingsState.needsRereview && anyNeedsAdvance {
-			advanceNote = fmt.Sprintf(
-				" Because HEAD differs from batch target %s, advance the batch target with --advance-file (previous_target: %s, target: HEAD, reason, deliveries; omit --advance-file if already advanced via kander review advance).",
-				batch.TargetCommit, batch.TargetCommit,
-			)
+			if api.CommitSHA(s.GitHead) {
+				advanceNote = fmt.Sprintf(
+					" Because HEAD (%s) differs from batch target %s, advance the batch target with --advance-file (previous_target: %s, target: %s, reason, deliveries; omit --advance-file if already advanced via kander review advance).",
+					s.GitHead, batch.TargetCommit, batch.TargetCommit, s.GitHead,
+				)
+			} else {
+				advanceNote = fmt.Sprintf(
+					" Resolve the full commit SHA with git rev-parse HEAD and pass that full SHA both as <full-HEAD-SHA> and as target in --advance-file (previous_target: %s, target: <full-HEAD-SHA>, reason, deliveries; omit --advance-file if already advanced via kander review advance).",
+					batch.TargetCommit,
+				)
+			}
 		}
 		base.Step = fmt.Sprintf(
 			"Batch %s has findings requiring action (%s). Verify each finding, assign and dispose all findings, fix must-fix items on the task branch, and rerun any role needing incremental re-review (replace JSON/context placeholders) per snippets/fix-round.md.%s",

@@ -394,10 +394,11 @@ func deriveCases() []deriveCase {
 			wantPhase: "fix-round",
 			wantRead:  &readFixRound,
 			wantCmdContains: []string{
-				"kander review --task " + testTaskID + " --batch-id batch-1 --previous-run-id run-1 --advance-file <absolute-advance.json> " + testCWD + " " + testBase + " HEAD PMQA",
+				"kander review --task " + testTaskID + " --batch-id batch-1 --previous-run-id run-1 --advance-file <absolute-advance.json> " + testCWD + " " + testBase + " " + testFix + " PMQA",
 				"kander review --schema",
 			},
-			wantStepSubstr: []string{"--advance-file", "previous_target: " + testCommit},
+			wantCmdExcludes: []string{" HEAD "},
+			wantStepSubstr:  []string{"--advance-file", "previous_target: " + testCommit, "target: " + testFix},
 		},
 		{
 			name: "7a_working_next_actions_append_cycle_batch",
@@ -731,7 +732,7 @@ func deriveCases() []deriveCase {
 			wantPhase:       "complete",
 			wantRead:        &readResidualSyntax,
 			wantCmdContains: []string{"kander update " + testTaskID, "kander residual record " + testTaskID},
-			wantStepSubstr:  []string{"local_sync synced", "cleanup_remote finished"},
+			wantStepSubstr:  []string{"local_sync.status synced or already-synced", "steps.cleanup_remote performed or already-done"},
 		},
 		{
 			name: "13b_review_integrated_doc_ready_residuals_empty_or_none",
@@ -751,7 +752,7 @@ func deriveCases() []deriveCase {
 				"kander move " + testTaskID + " done --result completed",
 				"kander check " + testTaskID,
 			},
-			wantStepSubstr: []string{"--none", "local_sync synced", "cleanup_remote finished"},
+			wantStepSubstr: []string{"--none", "local_sync.status synced or already-synced", "steps.cleanup_remote performed or already-done"},
 		},
 		{
 			name: "14_review_integrated_residuals_recorded",
@@ -767,7 +768,7 @@ func deriveCases() []deriveCase {
 			wantPhase:       "done",
 			wantRead:        nil,
 			wantCmdContains: []string{"kander move " + testTaskID + " done --result completed", "kander check " + testTaskID},
-			wantStepSubstr:  []string{"local_sync synced", "cleanup_remote finished"},
+			wantStepSubstr:  []string{"local_sync.status synced or already-synced", "steps.cleanup_remote performed or already-done"},
 		},
 		{
 			name: "15_done",

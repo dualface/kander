@@ -146,9 +146,37 @@ func TestDerivePMQARegressions(t *testing.T) {
 			wantPhase: "fix-round",
 			wantRead:  &readFixRound,
 			wantCmdContains: []string{
-				"kander review --task " + testTaskID + " --batch-id batch-1 --previous-run-id run-1 " + testCWD + " " + testBase + " HEAD PMQA <frozen-task-context-path> [review-context] " + testCommit,
+				"kander review --task " + testTaskID + " --batch-id batch-1 --previous-run-id run-1 " + testCWD + " " + testBase + " " + testFix + " PMQA <frozen-task-context-path> [review-context] " + testCommit,
 			},
-			wantCmdExcludes: []string{"--advance-file", "kander review --schema"},
+			wantCmdExcludes: []string{"--advance-file", " HEAD ", "kander review --schema"},
+		},
+		{
+			name: "6f_working_fixed_unknown_head_prompts_rev_parse",
+			snap: Snapshot{
+				Task:     api.Task{TaskID: testTaskID, State: "working", Revision: 7, Text: validBacklogCard(), Claim: standingClaim()},
+				CWD:      testCWD,
+				GitHead:  "",
+				Progress: unclosedProg,
+				Plan:     unclosedPlan,
+				BatchView: &board.ReviewBatchView{
+					Schema: 1,
+					Batch:  board.ReviewBatch{BatchID: "batch-1", PlanID: "plan-1", TaskIDs: []string{testTaskID}, Base: testBase, TargetCommit: testCommit, Revision: 3, Requirements: map[string]string{"PMQA": "required"}},
+					Runs: []board.ReviewRunView{{
+						Run:        reviewRun("run-1", "batch-1", "PMQA", testCommit, "ok"),
+						Findings:   &board.ReviewFindings{Findings: []board.ReviewFinding{{ID: "PM-01", Tier: "high", Text: "Bug"}}},
+						Assignment: &board.ReviewAssignment{Items: map[string][]string{"PM-01": {testTaskID}}},
+						Records:    []board.ReviewDisposition{{RecordID: "rec-1", RunID: "run-1", FindingID: "PM-01", TaskID: testTaskID, Status: "fixed", FixCommit: testFix}},
+					}},
+				},
+			},
+			wantPhase: "fix-round",
+			wantRead:  &readFixRound,
+			wantCmdContains: []string{
+				"kander review --task " + testTaskID + " --batch-id batch-1 --previous-run-id run-1 --advance-file <absolute-advance.json> " + testCWD + " " + testBase + " <full-HEAD-SHA> PMQA <frozen-task-context-path> [review-context] " + testCommit,
+				"kander review --schema",
+			},
+			wantCmdExcludes: []string{" HEAD "},
+			wantStepSubstr:  []string{"git rev-parse HEAD", "target: <full-HEAD-SHA>"},
 		},
 		{
 			name: "12c_review_registered_repo_local_sync_incomplete_stays_deliver",

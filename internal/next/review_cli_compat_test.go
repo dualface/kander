@@ -55,6 +55,7 @@ func TestEmittedReviewCommandsPassReviewCLIArgumentParsing(t *testing.T) {
 		"[review-context]", "/tmp/review-context.md",
 		"<reason>", "docs-only",
 		"<full-base-SHA>", baseSHA,
+		"<full-HEAD-SHA>", fixSHA,
 	)
 
 	snaps := []next.Snapshot{
