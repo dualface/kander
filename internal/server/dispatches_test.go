@@ -152,7 +152,8 @@ type reviewedHolder struct {
 
 func newReviewedHolder(t *testing.T, slug string) *reviewedHolder {
 	t.Helper()
-	t.Setenv(config.EnvLangCLI, "en")
+	t.Setenv(config.EnvLangCLI, "1")
+	t.Setenv(config.EnvLang, "en")
 	h := newPreparedHolder(t, slug)
 	root, err := h.f.srv.BoardRoot(h.holder.ID())
 	testassert.NoErr(t, err)

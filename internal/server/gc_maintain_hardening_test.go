@@ -56,6 +56,7 @@ func TestServerGCInvalidBoolBeforeJSONEmitsJSONUsage(t *testing.T) {
 }
 
 func TestMaintainUsageErrorsAreLocalized(t *testing.T) {
+	t.Cleanup(func() { config.BindConfigLanguage(nil) })
 	t.Setenv(config.EnvLang, "cn")
 	config.BindEffectiveLanguage()
 
