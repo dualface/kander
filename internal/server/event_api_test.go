@@ -530,12 +530,15 @@ func TestEventStreamTaskAndGroupFiltersAndLongPollCursorAdvance(t *testing.T) {
 	afterUnrelatedCursor := mustHeadCursor(t, s.events)
 	testassert.NotEq(t, afterUnrelatedCursor, beforeTimeoutCursor, "unrelated write must advance head cursor")
 
+	timeoutStart := time.Now()
 	page, err := alpha.EventsWithOptions(t.Context(), api.EventStreamOptions{
 		Cursor: beforeTimeoutCursor,
 		TaskID: t1.TaskID,
 		Wait:   1 * time.Second,
 	})
+	timeoutElapsed := time.Since(timeoutStart)
 	testassert.NoErr(t, err)
+	testassert.True(t, timeoutElapsed >= 900*time.Millisecond, "filtered long-poll returned before timeout wait elapsed: %v", timeoutElapsed)
 	testassert.False(t, page.Reset || len(page.Events) != 0, "expected empty timeout page, got %+v", page)
 	testassert.Eq(t, page.Cursor, afterUnrelatedCursor, "timeout cursor must advance past skipped unrelated writes")
 
