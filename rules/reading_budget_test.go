@@ -83,7 +83,8 @@ func TestRequiredReadingPerRoleStaysInBudget(t *testing.T) {
 		}
 		return kept
 	}
-	card := contracts("show", "update", "move", "check", "residual", "coordinator")
+	standaloneCard := contracts("show", "update", "move", "check", "residual", "deliver")
+	groupCard := contracts("show", "update", "move", "check", "residual", "coordinator")
 	for _, role := range []struct {
 		name  string
 		limit int
@@ -95,14 +96,14 @@ func TestRequiredReadingPerRoleStaysInBudget(t *testing.T) {
 			"KANDER-TASK-GROUP-RULES.md#Task Splitting and Task Groups",
 			"KANDER-KANBAN-RULES.md", "snippets/card-content.md", "snippets/card-assessment.md",
 		})},
-		{"reviewed card", 310_000, join(work, card, contracts("review"), []string{
+		{"reviewed card", 297_600, join(work, standaloneCard, contracts("review"), []string{
 			"KANDER-TASK-INTAKE-RULES.md", "KANDER-TASK-GROUP-RULES.md", "snippets/card-content.md",
 			"snippets/execute-single.md", "snippets/review-run.md", "snippets/review-batches.md", "snippets/fix-round.md",
 		})},
-		{"card without review", 195_900, join(without(work, "snippets/review-evidence-gate.md"), card, []string{
+		{"card without review", 178_800, join(without(work, "snippets/review-evidence-gate.md"), standaloneCard, []string{
 			"snippets/card-content.md", "snippets/execute-single.md", "snippets/review-not-applicable.md#Standalone Cards",
 		})},
-		{"group orchestrator", 468_000, join(work, card, contracts("start", "subscribe", "notify", "dispatch", "review", "dismiss", "list"), []string{
+		{"group orchestrator", 468_000, join(work, groupCard, contracts("start", "subscribe", "notify", "dispatch", "review", "dismiss", "list"), []string{
 			"KANDER-TASK-GROUP-RULES.md", "snippets/orchestrate-sessions.md", "snippets/orchestrate-start.md",
 			"snippets/orchestrate-review.md", "snippets/orchestrate-integrate.md", "snippets/coordinator-checkpoints.md",
 			"snippets/failure-recovery.md", "snippets/report-orchestration.md", "snippets/review-run.md", "snippets/review-batches.md",

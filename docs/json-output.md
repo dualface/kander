@@ -185,6 +185,7 @@ Each command contract describes the result object of every command form in its `
 | `confirm` | `rules/snippets/commands/confirm.md` |
 | `coordinator` | `rules/snippets/commands/coordinator.md` |
 | `decision` | `rules/snippets/commands/decision.md` |
+| `deliver` | `rules/snippets/commands/deliver.md` |
 | `dismiss` | `rules/snippets/commands/dismiss.md` |
 | `dispatch` | `rules/snippets/commands/dispatch.md` |
 | `doctor` | `rules/snippets/commands/doctor.md` |
