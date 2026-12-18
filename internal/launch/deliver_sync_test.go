@@ -87,6 +87,58 @@ func TestDeliverStep5DirtyWorktreeRespectsUntrackedWithShowUntrackedNo(t *testin
 	testassert.Eq(t, len(env.listRemoteTaskBranches(task.TaskID)), 0)
 }
 
+func TestDeliverStep5DirtyWorktreeRespectsDirtySubmoduleWithIgnoreDirty(t *testing.T) {
+	env := newDeliverTestEnv(t, deliverModeOrigin, "main")
+
+	subRepo := filepath.Join(t.TempDir(), "sub-origin")
+	testassert.NoErr(t, os.MkdirAll(subRepo, 0o700))
+	deliverTestGit(t, subRepo, "init", "-b", "main")
+	deliverTestGit(t, subRepo, "config", "user.name", "Deliver Tester")
+	deliverTestGit(t, subRepo, "config", "user.email", "deliver@example.com")
+	deliverTestCommitFile(t, subRepo, "sub.txt", "v1\n", "sub initial")
+
+	deliverTestGit(t, env.mainDir, "-c", "protocol.file.allow=always", "submodule", "add", subRepo, "sub")
+	deliverTestGit(t, env.mainDir, "config", "-f", ".gitmodules", "submodule.sub.ignore", "dirty")
+	deliverTestGit(t, env.mainDir, "config", "submodule.sub.ignore", "dirty")
+	deliverTestGit(t, env.mainDir, "add", ".gitmodules", "sub")
+	deliverTestGit(t, env.mainDir, "commit", "-m", "add ignored-dirty submodule")
+	deliverTestGit(t, env.mainDir, "push", "origin", "main")
+	baseWithSub := deliverTestGit(t, env.mainDir, "rev-parse", "refs/heads/main")
+	env.base = baseWithSub
+
+	task, _, taskDir := env.createCard("dirty-submodule-ignore-dirty", "", "", "working", true, true)
+	commit := deliverTestCommitFile(t, taskDir, "feat.txt", "ok\n", "feature commit")
+	env.createPlan(task.TaskID, baseWithSub, commit, true, true)
+	ownBranch := env.pushRemoteTaskBranch(taskDir, task.TaskID, "g1", commit)
+
+	subFile := filepath.Join(env.mainDir, "sub", "sub.txt")
+	testassert.NoErr(t, os.WriteFile(subFile, []byte("dirty\n"), 0o600))
+	testassert.Eq(t, deliverTestGit(t, env.mainDir, "status", "--porcelain=v1", "--untracked-files=all", "-z"), "", "precondition: default ignore=dirty hides dirty submodule")
+
+	res, err := executeDeliver(t.Context(), env.session, env.cfg, taskDir, task.TaskID, "ref-dirty-sub")
+	testassert.NoErr(t, err)
+	testassert.Eq(t, res.Steps.Integrate, deliverStepPerformed)
+	testassert.Eq(t, res.Steps.VerifyAndSync, deliverStepPerformed)
+	testassert.True(t, res.LocalSync != nil && res.LocalSync.Status == deliverSyncNotSynced)
+	testassert.Eq(t, res.Steps.CleanupRemote, deliverStepSkipped)
+	testassert.Eq(t, len(res.DeletedRemoteBranches), 0)
+	testassert.Eq(t, deliverTestGit(t, env.mainDir, "rev-parse", "refs/heads/main"), baseWithSub, "local main must stay untouched")
+	testassert.Eq(t, len(env.listRemoteTaskBranches(task.TaskID)), 1, "remote task branch must stay until local sync succeeds")
+	raw, err := os.ReadFile(subFile)
+	testassert.NoErr(t, err)
+	testassert.Eq(t, string(raw), "dirty\n", "dirty submodule file must remain untouched")
+
+	testassert.NoErr(t, os.WriteFile(subFile, []byte("v1\n"), 0o600))
+	rerun, err := executeDeliver(t.Context(), env.session, env.cfg, taskDir, task.TaskID, "ref-dirty-sub")
+	testassert.NoErr(t, err)
+	testassert.True(t, rerun.LocalSync != nil && rerun.LocalSync.Status == deliverSyncSynced)
+	testassert.Eq(t, rerun.Steps.CleanupRemote, deliverStepPerformed)
+	testassert.Eq(t, len(rerun.DeletedRemoteBranches), 1)
+	testassert.Eq(t, rerun.DeletedRemoteBranches[0], ownBranch)
+	testassert.Eq(t, deliverTestGit(t, env.mainDir, "rev-parse", "refs/heads/main"), commit)
+	testassert.Eq(t, len(env.listRemoteTaskBranches(task.TaskID)), 0)
+}
+
 func TestDeliverStep5UncheckedOutBranchVariants(t *testing.T) {
 	t.Run("unchecked-out ancestor fast-forwards via update-ref", func(t *testing.T) {
 		env := newDeliverTestEnv(t, deliverModeOrigin, "main")
