@@ -35,7 +35,7 @@ Every rule file applies to every project. Read each one when its trigger arrives
 | `KANDER-COLLABORATION-RULES.md` | Before the first task of a session that changes files, asks the user to choose, or touches credentials |
 | `KANDER-GIT-RULES.md`           | Before a branch, commit, or integration                                       |
 | `KANDER-TASK-INTAKE-RULES.md`   | Before the first code write of a request expected to change code; also for a new bug or feature request |
-| `KANDER-TASK-GROUP-RULES.md`    | When planning or running a task group                                         |
+| `KANDER-TASK-GROUP-RULES.md`    | Task groups, or checking `PREREQUISITES`                                      |
 | `KANDER-REVIEW-RULES.md`        | To decide review triggers and execution                                       |
 | `KANDER-REPORTING-RULES.md`     | When reporting at the end of a task                                           |
 | `KANDER-KANBAN-RULES.md`        | Whenever kanban commands are used                                             |
@@ -44,7 +44,7 @@ Every rule file applies to every project. Read each one when its trigger arrives
 
 ## Phase Snippets
 
-Phase rules live in `snippets/`; prompts and rule references name what to read. Read a file when its trigger in this table or in "Rule Files" arrives, before you act. After a missed trigger, read it and fix what does not comply. Command contracts: `snippets/commands/`.
+Phase rules live in `snippets/`; prompts, `kander next`, and rule references name what to read. Read each file when its trigger here or in "Rule Files" arrives, before acting; after a missed trigger, read it and fix non-compliance. Command contracts: `snippets/commands/`.
 
 | Snippet | Read when |
 | --- | --- |
@@ -84,5 +84,5 @@ In a sentence that directs the agent, `must` marks an obligation, `never` marks 
 ## Rule Precedence
 
 - Explicit user instructions in the current session > the project-level `AGENTS.md` or `CLAUDE.md` closest to the target file > the user's own global rules > the Kander rule files and the current scope's configuration > the configuration defaults.
-- A prompt Kander renders carries instance facts (task ID, dispatch ID, epoch, paths, language, size) and the exact command lines to run; those are authoritative for that run. The protocol itself comes from the rule files and the snippets, never from a prompt.
+- A Kander prompt or `kander next` output carries instance facts (task ID, dispatch ID, epoch, paths, language, size), exact command lines, and which rule file to read; those are authoritative for that step. Obligations and protocol still come from the rule files and the snippets, never from a prompt.
 - When `AGENTS.md` and `CLAUDE.md` in the same directory conflict and no user instruction resolves it, stop only the affected operation and ask the user.
