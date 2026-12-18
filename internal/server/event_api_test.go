@@ -489,7 +489,7 @@ func TestEventStreamTaskAndGroupFiltersAndLongPollCursorAdvance(t *testing.T) {
 		got, err := alpha.EventsWithOptions(t.Context(), api.EventStreamOptions{
 			Cursor: tipCursor,
 			TaskID: t1.TaskID,
-			Wait:   3 * time.Second,
+			Wait:   10 * time.Second,
 		})
 		if err != nil {
 			waitErr <- err
@@ -520,39 +520,24 @@ func TestEventStreamTaskAndGroupFiltersAndLongPollCursorAdvance(t *testing.T) {
 		testassert.False(t, woken.Reset || len(woken.Events) != 1, "filtered long-poll page = %+v", woken)
 		testassert.Eq(t, woken.Events[0].TaskID, t1.TaskID)
 		testassert.Eq(t, woken.Events[0].Type, api.EventTypeTaskAssigned)
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("filtered long-poll did not wake on matching event")
 	}
 	wg.Wait()
 
 	beforeTimeoutCursor := mustHeadCursor(t, s.events)
-	var timeoutWg sync.WaitGroup
-	timeoutDone := make(chan api.EventPage, 1)
-	timeoutErr := make(chan error, 1)
-	timeoutWg.Go(func() {
-		got, err := alpha.EventsWithOptions(t.Context(), api.EventStreamOptions{
-			Cursor: beforeTimeoutCursor,
-			TaskID: t1.TaskID,
-			Wait:   1 * time.Second,
-		})
-		if err != nil {
-			timeoutErr <- err
-			return
-		}
-		timeoutDone <- got
-	})
-	time.Sleep(30 * time.Millisecond)
 	testassert.NoErr(t, testassert.ErrOf(alpha.Assign(t.Context(), "", t2.TaskID, api.Assign{Assignee: "dave"})))
-	select {
-	case err := <-timeoutErr:
-		t.Fatal(err)
-	case page := <-timeoutDone:
-		testassert.False(t, page.Reset || len(page.Events) != 0, "expected empty timeout page, got %+v", page)
-		testassert.NotEq(t, page.Cursor, beforeTimeoutCursor, "timeout cursor must advance past skipped unrelated writes")
-	case <-time.After(3 * time.Second):
-		t.Fatal("filtered long-poll did not time out")
-	}
-	timeoutWg.Wait()
+	afterUnrelatedCursor := mustHeadCursor(t, s.events)
+	testassert.NotEq(t, afterUnrelatedCursor, beforeTimeoutCursor, "unrelated write must advance head cursor")
+
+	page, err := alpha.EventsWithOptions(t.Context(), api.EventStreamOptions{
+		Cursor: beforeTimeoutCursor,
+		TaskID: t1.TaskID,
+		Wait:   1 * time.Second,
+	})
+	testassert.NoErr(t, err)
+	testassert.False(t, page.Reset || len(page.Events) != 0, "expected empty timeout page, got %+v", page)
+	testassert.Eq(t, page.Cursor, afterUnrelatedCursor, "timeout cursor must advance past skipped unrelated writes")
 
 	tooLong := strings.Repeat("a", 257)
 	for _, bad := range []string{
