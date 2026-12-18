@@ -29,8 +29,11 @@ func unopenedError(name string) *api.Error {
 }
 
 func unopenedProjectError(u *unopenedProject) *api.Error {
+	if u != nil && errors.Is(u.err, errAutoMigrationFailed) {
+		return apiError(api.CodeNotReady, "project "+u.info.Name+": automatic migration from the legacy v2-beta layout failed; see the server log; restart the server to retry")
+	}
 	if u != nil && errors.Is(u.err, errLegacyV2BetaLayout) {
-		return apiError(api.CodeNotReady, "project "+u.info.Name+" uses the legacy v2-beta file layout; stop the server and run `kander server maintain --project "+u.info.Name+" --maintenance` to migrate it to project.sqlite")
+		return apiError(api.CodeNotReady, "project "+u.info.Name+" uses the legacy v2-beta file layout; start the online server to migrate it automatically, or run `kander server maintain --project "+u.info.Name+" --maintenance` to migrate it to project.sqlite")
 	}
 	return unopenedError(u.info.Name)
 }

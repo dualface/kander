@@ -61,12 +61,24 @@ type Options struct {
 	EventMaxAge            time.Duration
 	EventMaxRows           int64
 	MinPinnedEventSeq      func() uint64
-	resetEventsFault       func(stage, name string) error
-	migrationFault         func(stage string) error
+	resetEventsFault        func(stage, name string) error
+	migrationFault          func(stage string) error
+	startupProgressInterval time.Duration
+	startupProgressWrite    func(dir, path, text string) error
+	migrationLogInterval    time.Duration
+	beforeUnlock            func()
+	legacyCleanupRemove     func(root, path string) (bool, error)
 }
 
 type Server struct {
-	offlineImportProject   string
+	offlineImportProject    string
+	initialLoad             bool
+	startupProgressInterval time.Duration
+	startupProgressWrite    func(dir, path, text string) error
+	migrationLogInterval    time.Duration
+	beforeUnlock            func()
+	legacyCleanupRemove     func(root, path string) (bool, error)
+	startupProgress         *startupProgressTracker
 	openRetryDelay         func(attempt int, computed time.Duration) time.Duration
 	openFault              func(*project) error
 	openWorkers            sync.WaitGroup
@@ -152,14 +164,19 @@ func Open(o Options) (*Server, error) {
 	s := &Server{
 		maintenance: o.maintenance, migrationFault: o.migrationFault, data: o.DataDir, ttl: o.TTL, renew: o.RenewInterval, log: o.Logger, clock: o.Now, version: o.Version, hooks: o.Hooks, hooksPolicy: o.HooksPolicy,
 		projects: map[string]*project{}, byName: map[string]string{}, shutdown: shutdown, shutdownCancel: shutdownCancel, startedAt: time.Now().UTC(),
-		openRetryDelay:       o.openRetryDelay,
-		openFault:            o.openFault,
-		offlineImportProject: o.offlineImportProject,
-		unopened:             map[string]*unopenedProject{},
-		remarks:              o.Remarks,
-		uploadSlots:          make(chan struct{}, maxImportUploads),
-		importLockWait:       ImportTimeout,
-		removeUploadStage:    removeUploadStaging,
+		openRetryDelay:          o.openRetryDelay,
+		openFault:               o.openFault,
+		offlineImportProject:    o.offlineImportProject,
+		startupProgressInterval: o.startupProgressInterval,
+		startupProgressWrite:    o.startupProgressWrite,
+		migrationLogInterval:    o.migrationLogInterval,
+		beforeUnlock:            o.beforeUnlock,
+		legacyCleanupRemove:     o.legacyCleanupRemove,
+		unopened:                map[string]*unopenedProject{},
+		remarks:                 o.Remarks,
+		uploadSlots:             make(chan struct{}, maxImportUploads),
+		importLockWait:          ImportTimeout,
+		removeUploadStage:       removeUploadStaging,
 	}
 	s.closeOnce = sync.OnceValue(s.close)
 	upload := api.DefaultImportUploadLimits()
@@ -214,42 +231,44 @@ func Open(o Options) (*Server, error) {
 		return nil, fmt.Errorf("server data directory %s is in use by another kander server: %w", s.data, ErrDataDirInUse)
 	}
 	s.lock, s.lockFile = lock, file
-	if err := s.loadAdminToken(); err != nil {
-		s.Close()
+	if s.maintenance == nil && s.offlineImportProject == "" {
+		s.startupProgress = newStartupProgressTracker(s)
+	}
+	failOpen := func(err error) (*Server, error) {
+		if s.startupProgress != nil {
+			s.startupProgress.finish(servicectl.StartupStepFailed)
+		}
+		_ = s.Close()
 		return nil, err
+	}
+	if err := s.loadAdminToken(); err != nil {
+		return failOpen(err)
 	}
 	if err := s.cleanupUploads(); err != nil {
-		s.Close()
-		return nil, err
+		return failOpen(err)
 	}
 	if resetPending, err := fs.RegularFileExists(s.data, filepath.Join(s.data, eventResetStateFile)); err != nil {
-		s.Close()
-		return nil, err
+		return failOpen(err)
 	} else if resetPending {
-		s.Close()
-		return nil, fmt.Errorf("unfinished event store reset (%s); run kander server maintain --reset-events --maintenance to resume", eventResetStateFile)
+		return failOpen(fmt.Errorf("unfinished event store reset (%s); run kander server maintain --reset-events --maintenance to resume", eventResetStateFile))
 	}
 	store, err := eventstore.Open(s.data, s.now)
 	if err != nil {
-		s.Close()
-		return nil, err
+		return failOpen(err)
 	}
 	s.events = newEventHub(store)
 	if s.maintenance == nil && s.offlineImportProject == "" && s.hooksPolicy.Enabled {
 		if err := s.initEventHooks(); err != nil {
-			s.Close()
-			return nil, err
+			return failOpen(err)
 		}
 	}
 	if s.maintenance == nil && s.offlineImportProject == "" {
 		if err := s.saveEventRetentionPolicy(false); err != nil {
-			s.Close()
-			return nil, err
+			return failOpen(err)
 		}
 	}
 	if err := s.load(); err != nil {
-		s.Close()
-		return nil, err
+		return failOpen(err)
 	}
 	if s.maintenance != nil {
 		if _, err := s.projectByName(s.maintenance.Project); err != nil {
@@ -258,6 +277,9 @@ func Open(o Options) (*Server, error) {
 		}
 		s.log.Info("offline maintenance complete", "project_name", s.maintenance.Project, "changed_tasks", s.maintenanceChanged)
 	} else {
+		if s.startupProgress != nil {
+			s.startupProgress.finish(servicectl.StartupStepReady)
+		}
 		s.ready.Store(true)
 		s.sweepWorkers.Add(1)
 		go s.runStartOrderSweeps()
@@ -332,6 +354,9 @@ func (s *Server) close() error {
 		err = errors.Join(err, s.events.close())
 	}
 	if s.lock != nil {
+		if s.beforeUnlock != nil {
+			s.beforeUnlock()
+		}
 		err = errors.Join(err, s.lock.Unlock())
 		s.lock = nil
 	}
@@ -408,7 +433,23 @@ func (s *Server) load() error {
 	if err != nil {
 		return err
 	}
-	for _, info := range projects {
+	online := s.maintenance == nil && s.offlineImportProject == ""
+	s.initialLoad = online
+	defer func() { s.initialLoad = false }()
+	if s.startupProgress != nil {
+		s.startupProgress.setStep(servicectl.StartupStepProjects)
+	}
+	for i, info := range projects {
+		var storeBytes int64
+		if st, statErr := os.Stat(projectBoardPath(s.data, info.Name)); statErr == nil && st.Mode().IsRegular() {
+			storeBytes = st.Size()
+		}
+		if s.startupProgress != nil {
+			s.startupProgress.beginProject(i+1, len(projects), info.Name, storeBytes)
+		}
+		if online {
+			s.log.Info("opening project", "index", i+1, "total", len(projects), "project", info.ID, "name", info.Name, "store_bytes", storeBytes)
+		}
 		openState := boardrecovery.Initial(boardrecovery.Params{})
 		if err := s.attach(info, true); err != nil {
 			offlineTarget := (s.maintenance != nil && s.maintenance.Project == info.Name) || s.offlineImportProject == info.Name
@@ -427,7 +468,10 @@ func (s *Server) load() error {
 			}
 		}
 	}
-	if s.maintenance == nil && s.offlineImportProject == "" {
+	if s.startupProgress != nil {
+		s.startupProgress.setStep(servicectl.StartupStepRecovery)
+	}
+	if online {
 		enforceStartupLeaseBarrier(s, projects)
 	}
 	return nil

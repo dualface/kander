@@ -86,16 +86,39 @@ const (
 	v2BetaMigrationDone          = "done"
 )
 
-var errLegacyV2BetaLayout = errors.New("legacy v2-beta file layout")
+var (
+	errLegacyV2BetaLayout  = errors.New("legacy v2-beta file layout")
+	errAutoMigrationFailed = errors.New("automatic migration from legacy v2-beta layout failed")
+)
 
 func legacyV2BetaError(name string) error {
-	return fmt.Errorf("%w: project %s uses the legacy v2-beta file layout; stop the server and run `kander server maintain --project %s --maintenance` to migrate to project.sqlite", errLegacyV2BetaLayout, name, name)
+	return fmt.Errorf("%w: project %s uses the legacy v2-beta file layout; start the online server to migrate it automatically, or run `kander server maintain --project %s --maintenance` to migrate to project.sqlite", errLegacyV2BetaLayout, name, name)
+}
+
+func autoMigrationFailedError(name string) error {
+	return fmt.Errorf("%w: project %s: automatic migration from the legacy v2-beta layout failed; see the server log; restart the server to retry", errAutoMigrationFailed, name)
+}
+
+func wrapAutoMigrationError(name string, err error) error {
+	return fmt.Errorf("%w: project %s: %w", errAutoMigrationFailed, name, err)
 }
 
 func (p *project) migrateV2BetaBoard(acknowledged bool) (int, error) {
 	if !acknowledged {
 		return 0, legacyV2BetaError(p.info.Name)
 	}
+	startedAt := p.server.now()
+	if p.server.initialLoad {
+		p.server.log.Info("migrating legacy project", "project", p.info.ID, "name", p.info.Name)
+	}
+	prog := newMigrationProgress(p)
+	succeeded := false
+	defer func() {
+		prog.stop()
+		if !succeeded {
+			p.server.startupProgress.clearMigration()
+		}
+	}()
 	legacyBoardDir, backupDir := filepath.Join(p.root, "board"), filepath.Join(p.root, "board.v2-legacy")
 	if err := checkNoPendingV1Operations(legacyBoardDir); err != nil {
 		return 0, fmt.Errorf("cannot migrate project %s: %w", p.info.Name, err)
@@ -132,13 +155,17 @@ func (p *project) migrateV2BetaBoard(acknowledged bool) (int, error) {
 	var migratedTasks int
 	if err := tmpStore.Write(context.Background(), func(tx *board.Tx) error {
 		var err error
-		if migratedTasks, err = migrateLegacyBoardTreeTx(tx, legacyBoardDir); err != nil {
+		if migratedTasks, err = migrateLegacyBoardTreeTx(tx, legacyBoardDir, prog, p.server.migrationFault); err != nil {
 			return err
 		}
 		if err := migrateLegacyControlDirTx(tx, p.root); err != nil {
 			return err
 		}
-		return tx.SetMeta(v2BetaMigrationMetaKey, v2BetaMigrationPendingBackup)
+		if err := tx.SetMeta(v2BetaMigrationMetaKey, v2BetaMigrationPendingBackup); err != nil {
+			return err
+		}
+		prog.setPhase(servicectl.MigrationPhaseChecking)
+		return nil
 	}); err != nil {
 		return 0, fmt.Errorf("migrate legacy project %s: %w", p.info.Name, err)
 	}
@@ -148,6 +175,7 @@ func (p *project) migrateV2BetaBoard(acknowledged bool) (int, error) {
 	if err := tmpStore.IntegrityCheck(context.Background()); err != nil {
 		return 0, fmt.Errorf("verify migrated database: %w", err)
 	}
+	prog.setPhase(servicectl.MigrationPhaseFinishing)
 	closed = true
 	if err := tmpStore.Close(); err != nil {
 		removeSQLiteSidecars(true)
@@ -158,13 +186,24 @@ func (p *project) migrateV2BetaBoard(acknowledged bool) (int, error) {
 		removeSQLiteSidecars(true)
 		return 0, fmt.Errorf("publish migrated database: %w", err)
 	}
-	return migratedTasks, p.finishV2BetaBackup(acknowledged)
+	if err := p.finishV2BetaBackup(acknowledged); err != nil {
+		return migratedTasks, err
+	}
+	elapsed := max(p.server.now().Sub(startedAt), time.Duration(0))
+	migratedFiles := prog.filesDoneCount()
+	succeeded = true
+	p.server.startupProgress.recordMigrated(p.info.Name, migratedTasks, migratedFiles, elapsed)
+	if p.server.initialLoad {
+		p.server.log.Info("migrated legacy project", "project", p.info.ID, "name", p.info.Name, "cards", migratedTasks, "files", migratedFiles, "duration", elapsed.Round(time.Millisecond).String(), "seconds", int64(elapsed/time.Second))
+	}
+	return migratedTasks, nil
 }
 
 func (p *project) finishV2BetaBackup(acknowledged bool) error {
 	if !acknowledged {
 		return legacyV2BetaError(p.info.Name)
 	}
+	p.server.startupProgress.setMigrationPhase(servicectl.MigrationPhaseFinishing)
 	legacyBoardDir, backupDir := filepath.Join(p.root, "board"), filepath.Join(p.root, "board.v2-legacy")
 	if exists, err := fs.DirectoryExists(p.root, backupDir); err != nil || exists {
 		return cmp.Or(err, fmt.Errorf("cannot finish migrating project %s: backup directory %s already exists", p.info.Name, backupDir))
@@ -183,6 +222,15 @@ func (p *project) finishV2BetaBackup(acknowledged bool) error {
 	}
 	defer func() { _ = store.Close() }()
 	store.WithClock(p.server.now)
+	return p.finalizeV2BetaMeta(store)
+}
+
+func (p *project) finalizeV2BetaMeta(store *board.Store) error {
+	if p.server.migrationFault != nil {
+		if err := p.server.migrationFault("before-meta-done"); err != nil {
+			return err
+		}
+	}
 	return store.Write(context.Background(), func(tx *board.Tx) error { return tx.SetMeta(v2BetaMigrationMetaKey, v2BetaMigrationDone) })
 }
 
@@ -207,8 +255,34 @@ type legacyVersionRecord struct {
 
 type legacyCard struct {
 	id, state, spec   string
-	docs              map[string][]byte
+	specRel           string
+	specPath, specDoc string
+	docs              map[string]string
 	hasSpec, fromFile bool
+}
+
+type legacyWalkedFile struct {
+	rel  string
+	size int64
+}
+
+type legacyVersionFile struct {
+	id   string
+	rel  string
+	size int64
+}
+
+type legacyGroupDoc struct {
+	groupID string
+	docPath string
+	rel     string
+	size    int64
+}
+
+type legacyServiceFile struct {
+	docPath string
+	rel     string
+	size    int64
 }
 
 func decodeLegacyJSON[T any](data []byte, what string) (T, error) {
@@ -238,8 +312,8 @@ func readOptionalFile(root, path string, fn func([]byte) error) error {
 	return fn(data)
 }
 
-func migrateLegacyBoardTreeTx(tx *board.Tx, boardRoot string) (int, error) {
-	var allFiles []string
+func migrateLegacyBoardTreeTx(tx *board.Tx, boardRoot string, prog *migrationProgress, fault func(stage string) error) (int, error) {
+	var allFiles []legacyWalkedFile
 	var walk func(rel string) error
 	walk = func(rel string) error {
 		entries, err := fs.ListDirectory(boardRoot, filepath.Join(boardRoot, rel))
@@ -258,7 +332,12 @@ func migrateLegacyBoardTreeTx(tx *board.Tx, boardRoot string) (int, error) {
 				}
 			case fs.KindFile:
 				if _, remnant := board.ImportAtomicRemnant(slash); !remnant {
-					allFiles = append(allFiles, slash)
+					var size int64
+					if info, statErr := os.Lstat(filepath.Join(boardRoot, child)); statErr == nil {
+						size = info.Size()
+					}
+					allFiles = append(allFiles, legacyWalkedFile{rel: slash, size: size})
+					prog.addScanned(1, size)
 				}
 			default:
 				return fmt.Errorf("unsupported entry %q in legacy board", slash)
@@ -269,33 +348,34 @@ func migrateLegacyBoardTreeTx(tx *board.Tx, boardRoot string) (int, error) {
 	if err := walk(""); err != nil {
 		return 0, err
 	}
-	slices.Sort(allFiles)
-	versions, cards := map[string]legacyVersionRecord{}, map[string]*legacyCard{}
-	var serviceFiles []string
-	var groupDocs [][3]string
-	for _, rel := range allFiles {
+	slices.SortFunc(allFiles, func(a, b legacyWalkedFile) int { return strings.Compare(a.rel, b.rel) })
+	var versionFiles []legacyVersionFile
+	cards := map[string]*legacyCard{}
+	var serviceFiles []legacyServiceFile
+	var groupDocs []legacyGroupDoc
+	var totalFiles, totalBytes int64
+	for _, wf := range allFiles {
+		rel := wf.rel
 		top, rest, hasSlash := strings.Cut(rel, "/")
 		if strings.EqualFold(top, ".kander") {
 			if id, ok := cutFlatJSON(rel, ".kander/versions/"); ok {
-				data, err := fs.ReadRegularFile(boardRoot, filepath.Join(boardRoot, filepath.FromSlash(rel)))
-				if err != nil {
-					return 0, err
-				}
-				vr, err := decodeLegacyJSON[legacyVersionRecord](data, "version record "+rel)
-				if err != nil {
-					return 0, err
-				}
-				versions[id] = vr
+				versionFiles = append(versionFiles, legacyVersionFile{id: id, rel: rel, size: wf.size})
+				totalFiles++
+				totalBytes += wf.size
 			} else if gRest, ok := strings.CutPrefix(rel, ".kander/groups/"); ok {
 				if groupID, docPath, ok := strings.Cut(gRest, "/"); ok && docPath != "" {
 					if groupID == serviceGroup {
-						serviceFiles = append(serviceFiles, docPath)
+						serviceFiles = append(serviceFiles, legacyServiceFile{docPath: docPath, rel: rel, size: wf.size})
 					} else {
-						groupDocs = append(groupDocs, [3]string{groupID, docPath, rel})
+						groupDocs = append(groupDocs, legacyGroupDoc{groupID: groupID, docPath: docPath, rel: rel, size: wf.size})
 					}
+					totalFiles++
+					totalBytes += wf.size
 				}
 			} else if iRest, ok := strings.CutPrefix(rel, ".kander/issue-results/v1/"); ok && iRest != "" && iRest != "lock" && !strings.HasSuffix(iRest, "/lock") {
-				groupDocs = append(groupDocs, [3]string{board.V1IssueResultsGroup, iRest, rel})
+				groupDocs = append(groupDocs, legacyGroupDoc{groupID: board.V1IssueResultsGroup, docPath: iRest, rel: rel, size: wf.size})
+				totalFiles++
+				totalBytes += wf.size
 			}
 			continue
 		}
@@ -314,15 +394,9 @@ func migrateLegacyBoardTreeTx(tx *board.Tx, boardRoot string) (int, error) {
 			if _, dup := cards[id]; dup {
 				return 0, fmt.Errorf("duplicate legacy task card %q", id)
 			}
-			data, err := fs.ReadRegularFile(boardRoot, filepath.Join(boardRoot, filepath.FromSlash(rel)))
-			if err != nil {
-				return 0, err
-			}
-			spec, err := normalizeLegacySpec(id, top, rel, rel, data)
-			if err != nil {
-				return 0, err
-			}
-			cards[id] = &legacyCard{id: id, state: top, spec: spec, hasSpec: true, fromFile: true, docs: map[string][]byte{}}
+			cards[id] = &legacyCard{id: id, state: top, specRel: rel, specPath: rel, specDoc: rel, hasSpec: true, fromFile: true, docs: map[string]string{}}
+			totalFiles++
+			totalBytes += wf.size
 			continue
 		}
 		id, err := board.NormalizeTaskID(name)
@@ -331,58 +405,95 @@ func migrateLegacyBoardTreeTx(tx *board.Tx, boardRoot string) (int, error) {
 		}
 		c := cards[id]
 		if c == nil {
-			c = &legacyCard{id: id, state: top, docs: map[string][]byte{}}
+			c = &legacyCard{id: id, state: top, docs: map[string]string{}}
 			cards[id] = c
 		} else if c.state != top || c.fromFile {
 			return 0, fmt.Errorf("duplicate legacy task card %q", id)
 		}
-		data, err := fs.ReadRegularFile(boardRoot, filepath.Join(boardRoot, filepath.FromSlash(rel)))
+		if subPath == "spec.md" {
+			c.specRel, c.specPath, c.specDoc, c.hasSpec = rel, top+"/"+name, rel, true
+		} else {
+			c.docs[subPath] = rel
+		}
+		totalFiles++
+		totalBytes += wf.size
+	}
+	prog.beginWriting(totalFiles, totalBytes)
+	if fault != nil {
+		if err := fault("before-writing"); err != nil {
+			return 0, err
+		}
+	}
+	versions := make(map[string]legacyVersionRecord, len(versionFiles))
+	for _, vf := range versionFiles {
+		data, err := fs.ReadRegularFile(boardRoot, filepath.Join(boardRoot, filepath.FromSlash(vf.rel)))
 		if err != nil {
 			return 0, err
 		}
-		if subPath == "spec.md" {
-			spec, err := normalizeLegacySpec(id, top, top+"/"+name, rel, data)
-			if err != nil {
-				return 0, err
-			}
-			c.spec, c.hasSpec = spec, true
-		} else {
-			c.docs[subPath] = data
+		vr, err := decodeLegacyJSON[legacyVersionRecord](data, "version record "+vf.rel)
+		if err != nil {
+			return 0, err
 		}
+		versions[vf.id] = vr
+		prog.addDone(1, int64(len(data)))
 	}
 	taskIDs := slices.Sorted(maps.Keys(cards))
 	for _, id := range taskIDs {
+		if fault != nil {
+			if err := fault("during-writing"); err != nil {
+				return 0, err
+			}
+		}
 		c, vr := cards[id], versions[id]
 		if !c.hasSpec {
 			return 0, fmt.Errorf("legacy directory task %q is missing spec.md", id)
 		}
+		specData, err := fs.ReadRegularFile(boardRoot, filepath.Join(boardRoot, filepath.FromSlash(c.specRel)))
+		if err != nil {
+			return 0, err
+		}
+		spec, err := normalizeLegacySpec(id, c.state, c.specPath, c.specDoc, specData)
+		if err != nil {
+			return 0, err
+		}
+		c.spec = spec
 		if err := tx.PutTaskRaw(id, c.state, max(vr.Revision, 1), vr.OperationID, vr.ContractFrozen, c.spec, "null"); err != nil {
 			return 0, err
 		}
+		c.spec = ""
+		prog.addDone(1, int64(len(specData)))
 		for _, docPath := range slices.Sorted(maps.Keys(c.docs)) {
-			if err := tx.PutDocumentNoBump(id, docPath, c.docs[docPath]); err != nil {
+			data, err := fs.ReadRegularFile(boardRoot, filepath.Join(boardRoot, filepath.FromSlash(c.docs[docPath])))
+			if err != nil {
 				return 0, err
 			}
+			if err := tx.PutDocumentNoBump(id, docPath, data); err != nil {
+				return 0, err
+			}
+			prog.addDone(1, int64(len(data)))
 		}
+		c.docs = nil
 	}
 	for _, gd := range groupDocs {
-		data, err := fs.ReadRegularFile(boardRoot, filepath.Join(boardRoot, filepath.FromSlash(gd[2])))
+		data, err := fs.ReadRegularFile(boardRoot, filepath.Join(boardRoot, filepath.FromSlash(gd.rel)))
 		if err != nil {
 			return 0, err
 		}
-		if err := tx.PutGroupDocument(gd[0], gd[1], data); err != nil {
+		if err := tx.PutGroupDocument(gd.groupID, gd.docPath, data); err != nil {
 			return 0, err
 		}
+		prog.addDone(1, int64(len(data)))
 	}
-	slices.Sort(serviceFiles)
-	for _, docPath := range serviceFiles {
-		data, err := fs.ReadRegularFile(boardRoot, filepath.Join(boardRoot, ".kander", "groups", serviceGroup, filepath.FromSlash(docPath)))
+	slices.SortFunc(serviceFiles, func(a, b legacyServiceFile) int { return strings.Compare(a.docPath, b.docPath) })
+	for _, sf := range serviceFiles {
+		data, err := fs.ReadRegularFile(boardRoot, filepath.Join(boardRoot, ".kander", "groups", serviceGroup, filepath.FromSlash(sf.docPath)))
 		if err != nil {
 			return 0, err
 		}
-		if err := migrateServiceGroupFileTx(tx, docPath, data, cards); err != nil {
+		if err := migrateServiceGroupFileTx(tx, sf.docPath, data, cards); err != nil {
 			return 0, err
 		}
+		prog.addDone(1, int64(len(data)))
 	}
 	return len(taskIDs), nil
 }

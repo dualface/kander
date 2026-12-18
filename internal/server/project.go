@@ -55,6 +55,7 @@ func (p *project) open() error {
 		return err
 	}
 	legacyBoardDir := filepath.Join(p.root, "board")
+	backupDir := filepath.Join(p.root, "board.v2-legacy")
 	hasDB, err := fs.RegularFileExists(p.root, p.dbPath)
 	if err != nil {
 		return err
@@ -70,8 +71,14 @@ func (p *project) open() error {
 				return err
 			}
 			p.server.maintenanceChanged = changed
-		} else {
+		} else if p.server.initialLoad {
+			if _, err := p.migrateV2BetaBoard(true); err != nil {
+				return wrapAutoMigrationError(p.info.Name, err)
+			}
+		} else if p.server.maintenance != nil || p.server.offlineImportProject != "" {
 			return legacyV2BetaError(p.info.Name)
+		} else {
+			return autoMigrationFailedError(p.info.Name)
 		}
 	} else if hasDB && hasLegacyBoard {
 		pendingBackup, err := p.hasPendingV2BetaBackup()
@@ -83,8 +90,14 @@ func (p *project) open() error {
 				if err := p.finishV2BetaBackup(req.Acknowledged); err != nil {
 					return err
 				}
-			} else {
+			} else if p.server.initialLoad {
+				if err := p.finishV2BetaBackup(true); err != nil {
+					return wrapAutoMigrationError(p.info.Name, err)
+				}
+			} else if p.server.maintenance != nil || p.server.offlineImportProject != "" {
 				return legacyV2BetaError(p.info.Name)
+			} else {
+				return autoMigrationFailedError(p.info.Name)
 			}
 		}
 	}
@@ -96,6 +109,46 @@ func (p *project) open() error {
 	p.storeMu.Lock()
 	p.store = store
 	p.storeMu.Unlock()
+	if hasDB && !hasLegacyBoard {
+		hasBackup, err := fs.DirectoryExists(p.root, backupDir)
+		if err != nil {
+			return err
+		}
+		if hasBackup {
+			var state string
+			if err := store.Read(context.Background(), func(r *board.ReadTx) error {
+				var found bool
+				var e error
+				if state, found, e = r.GetMeta(v2BetaMigrationMetaKey); !found {
+					state = ""
+				}
+				return e
+			}); err != nil {
+				return err
+			}
+			if state == v2BetaMigrationPendingBackup {
+				if req := p.server.maintenance; req != nil && req.Project == p.info.Name {
+					if !req.Acknowledged {
+						return legacyV2BetaError(p.info.Name)
+					}
+					if err := p.finalizeV2BetaMeta(store); err != nil {
+						return err
+					}
+				} else if p.server.initialLoad {
+					if err := p.finalizeV2BetaMeta(store); err != nil {
+						return wrapAutoMigrationError(p.info.Name, err)
+					}
+				} else if p.server.maintenance != nil || p.server.offlineImportProject != "" {
+					return legacyV2BetaError(p.info.Name)
+				} else {
+					return autoMigrationFailedError(p.info.Name)
+				}
+			}
+		}
+	}
+	if p.server.initialLoad {
+		p.cleanupMigratedLegacyFiles(store)
+	}
 	if p.server.maintenance == nil {
 		if err := p.writeTx(context.Background(), func(tx *board.Tx) error { return tx.RecoverArchivedWithdrawals() }); err != nil {
 			return err

@@ -573,6 +573,8 @@ func TestWorkflowCoverageASTGate(t *testing.T) {
 			"main.go:RunForeground:go:func()":                                                                 {count: 1},
 			"main.go:RunForeground:go:LogCapper.Run":                                                          {count: 1, docLink: "../internal/servicectl/logcap.go#LogCapper.Run"},
 			"main.go:watchImportInterrupt:go:func()":                                                          {count: 1},
+			"startup_progress.go:newStartupProgressTracker:go:t.run":                                          {count: 1},
+			"startup_progress.go:newMigrationProgress:go:mp.runLog":                                           {count: 1},
 		}
 		checkGCEntrypoints(t)
 		checkLaunches(t, ".", expectedLaunches, docLoopLinks)

@@ -85,85 +85,90 @@ func seedLegacyV2BetaProject(t *testing.T, dataDir, name string) (api.Project, s
 
 func TestV2BetaOfflineMigrationAndServerOpenIsolation(t *testing.T) {
 	t.Parallel()
-	dataDir := FastTempDir(t)
-	s0, err := Open(maintenanceOptions(dataDir))
-	testassert.NoErr(t, err)
+	t.Run("online auto-migration", func(t *testing.T) {
+		dataDir := FastTempDir(t)
+		s0, err := Open(maintenanceOptions(dataDir))
+		testassert.NoErr(t, err)
+		healthyInfo, _, err := s0.register(api.RegisterProject{Name: "healthy"})
+		testassert.NoErr(t, err)
+		testassert.NoErr(t, s0.Close())
 
-	healthyInfo, _, err := s0.register(api.RegisterProject{Name: "healthy"})
-	testassert.NoErr(t, err)
-	testassert.NoErr(t, s0.Close())
+		legacyInfo, taskID, report := seedLegacyV2BetaProject(t, dataDir, "legacy")
 
-	legacyInfo, taskID, report := seedLegacyV2BetaProject(t, dataDir, "legacy")
+		s1, endpoint := openTest(t, dataDir, nil)
+		defer s1.Close()
+		defer endpoint.Close()
 
-	s1, err := Open(maintenanceOptions(dataDir))
-	testassert.NoErr(t, err, "Server.Open should isolate unmigrated project, not fail whole server")
-	testassert.NoErr(t, testassert.ErrOf(s1.project(healthyInfo.ID)), "healthy project must remain available")
+		testassert.NoErr(t, testassert.ErrOf(s1.project(healthyInfo.ID)), "healthy project must remain available")
+		testassert.NoErr(t, testassert.ErrOf(s1.project(legacyInfo.ID)), "legacy project must auto-migrate on online open")
 
-	expectCode(t, testassert.ErrOf(s1.project(legacyInfo.ID)), api.CodeNotReady)
+		conn, err := client.New(endpoint.URL, "post-auto-migration")
+		testassert.NoErr(t, err)
+		got, err := conn.Project(legacyInfo.ID).Show(t.Context(), taskID)
+		testassert.False(t, err != nil || got.TaskID != taskID, "migrated task show: %+v err=%v", got, err)
+		doc, err := conn.Project(legacyInfo.ID).Document(t.Context(), taskID, "report.md")
+		testassert.False(t, err != nil || doc.Text != report, "migrated report.md mismatch: %+v err=%v", doc, err)
 
-	s1.mu.Lock()
-	u := s1.unopened[legacyInfo.ID]
-	s1.mu.Unlock()
-	testassert.False(t, u == nil || !strings.Contains(u.err.Error(), "kander server maintain --project legacy --maintenance"), "unopened error must name maintain command, got %+v", u)
-	testassert.NoErr(t, s1.Close())
-	testassert.Err(t, testassert.ErrOf(Maintain(maintenanceOptions(dataDir), "legacy", false)), "maintain without --maintenance must fail")
-
-	res, err := Maintain(maintenanceOptions(dataDir), "legacy", true)
-	testassert.NoErr(t, err, "maintain --maintenance")
-	testassert.False(t, res.Project.ID != legacyInfo.ID || res.ChangedTasks != 1 || res.Snapshot == "", "unexpected MaintenanceResult: %+v", res)
-
-	root := projectRoot(dataDir, "legacy")
-	testassert.NoErr(t, testassert.ErrOf(os.Stat(filepath.Join(root, board.ProjectStoreFilename))), "project.sqlite missing")
-	testassert.NoErr(t, testassert.ErrOf(os.Stat(filepath.Join(root, "board.v2-legacy"))), "board.v2-legacy backup must be preserved")
-
-	if _, err := os.Stat(filepath.Join(root, "board")); !os.IsNotExist(err) {
-		t.Fatalf("legacy board dir should be renamed away: %v", err)
-	}
-
-	err = board.WithReadOnlySnapshot(filepath.Join(root, board.ProjectStoreFilename), func(r *board.ReadTx) error {
-		doc, found, err := r.ReadDocument(taskID, "report.md")
-		testassert.False(t, err != nil || !found || string(doc) != report, "migrated report.md mismatch: found=%t err=%v got=%q", found, err, doc)
-
-		if _, found, err := r.GetClaim(taskID); err != nil || !found {
-			t.Fatalf("migrated claim missing: found=%t err=%v", found, err)
+		root := projectRoot(dataDir, "legacy")
+		testassert.NoErr(t, testassert.ErrOf(os.Stat(filepath.Join(root, board.ProjectStoreFilename))), "project.sqlite missing")
+		testassert.NoErr(t, testassert.ErrOf(os.Stat(filepath.Join(root, "board.v2-legacy"))), "board.v2-legacy backup must be preserved")
+		if _, err := os.Stat(filepath.Join(root, "board")); !os.IsNotExist(err) {
+			t.Fatalf("legacy board dir should be renamed away: %v", err)
 		}
-		if receipts, err := r.ListReceipts(); err != nil || len(receipts) != 1 {
-			t.Fatalf("migrated receipts = %d, err = %v", len(receipts), err)
-		}
-		if _, found, err := r.GetImportRecord("snap1"); err != nil || !found {
-			t.Fatalf("migrated import record missing: found=%t err=%v", found, err)
-		}
-		if pol, found, err := r.GetPolicy(); err != nil || !found || pol.Epoch != "ep-1" {
-			t.Fatalf("migrated policy = %+v found=%t err=%v", pol, found, err)
-		}
-		if audits, err := r.ListPolicyAudit(); err != nil || len(audits) != 1 {
-			t.Fatalf("migrated policy audit = %d err=%v", len(audits), err)
-		}
-		if binds, err := r.ListBindingAudit(); err != nil || len(binds) != 1 {
-			t.Fatalf("migrated binding audit = %d err=%v", len(binds), err)
-		}
-		if meta, found, err := r.GetMeta("residual_activation"); err != nil || !found || meta == "" {
-			t.Fatalf("migrated residual_activation missing: found=%t err=%v", found, err)
-		}
-		return nil
 	})
-	testassert.NoErr(t, err)
 
-	reopened, endpoint := openTest(t, dataDir, nil)
-	defer reopened.Close()
-	defer endpoint.Close()
-	conn, err := client.New(endpoint.URL, "post-migration")
-	testassert.NoErr(t, err)
+	t.Run("offline maintain", func(t *testing.T) {
+		dataDir := FastTempDir(t)
+		legacyInfo, taskID, report := seedLegacyV2BetaProject(t, dataDir, "legacy")
+		testassert.Err(t, testassert.ErrOf(Maintain(maintenanceOptions(dataDir), "legacy", false)), "maintain without --maintenance must fail")
 
-	got, err := conn.Project(legacyInfo.ID).Show(t.Context(), taskID)
-	testassert.False(t, err != nil || got.TaskID != taskID, "migrated task show: %+v err=%v", got, err)
+		res, err := Maintain(maintenanceOptions(dataDir), "legacy", true)
+		testassert.NoErr(t, err, "maintain --maintenance")
+		testassert.False(t, res.Project.ID != legacyInfo.ID || res.ChangedTasks != 1 || res.Snapshot == "", "unexpected MaintenanceResult: %+v", res)
+
+		root := projectRoot(dataDir, "legacy")
+		testassert.NoErr(t, testassert.ErrOf(os.Stat(filepath.Join(root, board.ProjectStoreFilename))), "project.sqlite missing")
+		testassert.NoErr(t, testassert.ErrOf(os.Stat(filepath.Join(root, "board.v2-legacy"))), "board.v2-legacy backup must be preserved")
+
+		if _, err := os.Stat(filepath.Join(root, "board")); !os.IsNotExist(err) {
+			t.Fatalf("legacy board dir should be renamed away: %v", err)
+		}
+
+		err = board.WithReadOnlySnapshot(filepath.Join(root, board.ProjectStoreFilename), func(r *board.ReadTx) error {
+			doc, found, err := r.ReadDocument(taskID, "report.md")
+			testassert.False(t, err != nil || !found || string(doc) != report, "migrated report.md mismatch: found=%t err=%v got=%q", found, err, doc)
+			if _, found, err := r.GetClaim(taskID); err != nil || !found {
+				t.Fatalf("migrated claim missing: found=%t err=%v", found, err)
+			}
+			if receipts, err := r.ListReceipts(); err != nil || len(receipts) != 1 {
+				t.Fatalf("migrated receipts = %d, err = %v", len(receipts), err)
+			}
+			if _, found, err := r.GetImportRecord("snap1"); err != nil || !found {
+				t.Fatalf("migrated import record missing: found=%t err=%v", found, err)
+			}
+			if pol, found, err := r.GetPolicy(); err != nil || !found || pol.Epoch != "ep-1" {
+				t.Fatalf("migrated policy = %+v found=%t err=%v", pol, found, err)
+			}
+			if audits, err := r.ListPolicyAudit(); err != nil || len(audits) != 1 {
+				t.Fatalf("migrated policy audit = %d err=%v", len(audits), err)
+			}
+			if binds, err := r.ListBindingAudit(); err != nil || len(binds) != 1 {
+				t.Fatalf("migrated binding audit = %d err=%v", len(binds), err)
+			}
+			if meta, found, err := r.GetMeta("residual_activation"); err != nil || !found || meta == "" {
+				t.Fatalf("migrated residual_activation missing: found=%t err=%v", found, err)
+			}
+			return nil
+		})
+		testassert.NoErr(t, err)
+	})
 }
 
 func TestV2BetaMigrationRefusesUnfinishedPendingAndImportPending(t *testing.T) {
 	t.Parallel()
 	t.Run("pending board operation", func(t *testing.T) {
 		dataDir := FastTempDir(t)
-		seedLegacyV2BetaProject(t, dataDir, "legacy")
+		legacyInfo, _, _ := seedLegacyV2BetaProject(t, dataDir, "legacy")
 		pendingFile := filepath.Join(projectRoot(dataDir, "legacy"), "board", ".kander", "operations", "pending", "op-unfinished.json")
 		testassert.NoErr(t, os.MkdirAll(filepath.Dir(pendingFile), 0o700))
 		testassert.NoErr(t, os.WriteFile(pendingFile, []byte(`{"id":"op-unfinished","phase":"prepared"}`), 0o600))
@@ -172,13 +177,35 @@ func TestV2BetaMigrationRefusesUnfinishedPendingAndImportPending(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(projectRoot(dataDir, "legacy"), board.ProjectStoreFilename)); !os.IsNotExist(err) {
 			t.Fatalf("failed migration must not publish project.sqlite: %v", err)
 		}
+
+		s, err := Open(maintenanceOptions(dataDir))
+		testassert.NoErr(t, err)
+		defer s.Close()
+		_, openErr := s.project(legacyInfo.ID)
+		if !api.IsCode(openErr, api.CodeNotReady) || !strings.Contains(openErr.Error(), "server log") || strings.Contains(openErr.Error(), "kander server maintain") {
+			t.Fatalf("online open error = %v, want not_ready pointing to server log without maintain", openErr)
+		}
+		if _, err := os.Stat(filepath.Join(projectRoot(dataDir, "legacy"), board.ProjectStoreFilename)); !os.IsNotExist(err) {
+			t.Fatalf("failed online migration must not publish project.sqlite: %v", err)
+		}
 	})
 
 	t.Run("control import-pending", func(t *testing.T) {
 		dataDir := FastTempDir(t)
-		seedLegacyV2BetaProject(t, dataDir, "legacy")
+		legacyInfo, _, _ := seedLegacyV2BetaProject(t, dataDir, "legacy")
 		testassert.NoErr(t, writeJSON(projectRoot(dataDir, "legacy"), filepath.Join("control", "import-pending.json"), map[string]any{"schema": 1}))
 		testassert.Err(t, testassert.ErrOf(Maintain(maintenanceOptions(dataDir), "legacy", true)), "expected migration refusal for control/import-pending.json")
+
+		s, err := Open(maintenanceOptions(dataDir))
+		testassert.NoErr(t, err)
+		defer s.Close()
+		_, openErr := s.project(legacyInfo.ID)
+		if !api.IsCode(openErr, api.CodeNotReady) || !strings.Contains(openErr.Error(), "server log") || strings.Contains(openErr.Error(), "kander server maintain") {
+			t.Fatalf("online open error = %v, want not_ready pointing to server log without maintain", openErr)
+		}
+		if _, err := os.Stat(filepath.Join(projectRoot(dataDir, "legacy"), board.ProjectStoreFilename)); !os.IsNotExist(err) {
+			t.Fatalf("failed online migration must not publish project.sqlite: %v", err)
+		}
 	})
 }
 
@@ -354,23 +381,13 @@ func TestV2BetaMigrationResumesInterruptedBackup(t *testing.T) {
 		return nil
 	}))
 
-	s1, err := Open(maintenanceOptions(dataDir))
-	testassert.NoErr(t, err, "Server.Open must isolate pending-backup project")
+	reopened, endpoint := openTest(t, dataDir, nil)
+	defer reopened.Close()
+	defer endpoint.Close()
 
-	_, openErr := s1.project(legacyInfo.ID)
-	if !api.IsCode(openErr, api.CodeNotReady) || !strings.Contains(openErr.Error(), "kander server maintain --project legacy --maintenance") {
-		_ = s1.Close()
-		t.Fatalf("pending-backup project must fail closed with maintain command, got %v", openErr)
-	}
-	testassert.NoErr(t, s1.Close())
-
-	res, err := Maintain(maintenanceOptions(dataDir), "legacy", true)
-	testassert.NoErr(t, err, "resuming maintain --maintenance must succeed")
-	testassert.False(t, res.Project.ID != legacyInfo.ID || res.ChangedTasks != 0 || res.Snapshot == "", "resumed MaintenanceResult = %+v", res)
-	testassert.NoErr(t, testassert.ErrOf(os.Stat(filepath.Join(root, "board.v2-legacy"))), "board.v2-legacy must exist after resumed migration")
-
+	testassert.NoErr(t, testassert.ErrOf(os.Stat(filepath.Join(root, "board.v2-legacy"))), "board.v2-legacy must exist after online auto-resume")
 	if _, err := os.Stat(filepath.Join(root, "board")); !os.IsNotExist(err) {
-		t.Fatalf("legacy board dir must be moved aside after resumed migration: %v", err)
+		t.Fatalf("legacy board dir must be moved aside after online auto-resume: %v", err)
 	}
 	testassert.NoErr(t, board.WithReadOnlySnapshot(dbPath, func(r *board.ReadTx) error {
 		state, found, err := r.GetMeta(v2BetaMigrationMetaKey)
@@ -380,9 +397,6 @@ func TestV2BetaMigrationResumesInterruptedBackup(t *testing.T) {
 		return nil
 	}))
 
-	reopened, endpoint := openTest(t, dataDir, nil)
-	defer reopened.Close()
-	defer endpoint.Close()
 	conn, err := client.New(endpoint.URL, "post-resume")
 	testassert.NoErr(t, err)
 
@@ -394,23 +408,38 @@ func TestLegacyProjectHTTPNotReadyIncludesMaintainCommand(t *testing.T) {
 	t.Parallel()
 	dataDir := FastTempDir(t)
 	legacyInfo, _, _ := seedLegacyV2BetaProject(t, dataDir, "legacy")
-	s, endpoint := openTest(t, dataDir, nil)
+	opts := maintenanceOptions(dataDir)
+	opts.migrationFault = func(stage string) error {
+		if stage == "during-writing" {
+			return errors.New("injected migration failure")
+		}
+		return nil
+	}
+	s, err := Open(opts)
+	testassert.NoErr(t, err)
 	defer s.Close()
+	endpoint := httptest.NewServer(s.Handler())
 	defer endpoint.Close()
 
 	conn, err := client.New(endpoint.URL, "http-caller")
 	testassert.NoErr(t, err)
 
-	wantCmd := "kander server maintain --project legacy --maintenance"
-	if _, err := conn.Project(legacyInfo.ID).List(t.Context(), ""); !api.IsCode(err, api.CodeNotReady) || !strings.Contains(err.Error(), wantCmd) {
-		t.Fatalf("HTTP list on legacy project = %v, want not_ready with %q", err, wantCmd)
+	checkErr := func(label string, err error) {
+		t.Helper()
+		if !api.IsCode(err, api.CodeNotReady) {
+			t.Fatalf("%s = %v, want not_ready", label, err)
+		}
+		msg := err.Error()
+		if !strings.Contains(msg, "automatic migration") || !strings.Contains(msg, "server log") || !strings.Contains(msg, "restart the server") || strings.Contains(msg, "kander server maintain") {
+			t.Fatalf("%s = %q, want auto-migration failed message pointing to server log and restart without maintain", label, msg)
+		}
 	}
-	if _, err := conn.Register(t.Context(), "legacy", ""); !api.IsCode(err, api.CodeNotReady) || !strings.Contains(err.Error(), wantCmd) {
-		t.Fatalf("HTTP register on legacy project = %v, want not_ready with %q", err, wantCmd)
-	}
-	if _, err := conn.ProjectByName(t.Context(), "legacy"); !api.IsCode(err, api.CodeNotReady) || !strings.Contains(err.Error(), wantCmd) {
-		t.Fatalf("HTTP project lookup on legacy project = %v, want not_ready with %q", err, wantCmd)
-	}
+	_, err = conn.Project(legacyInfo.ID).List(t.Context(), "")
+	checkErr("HTTP list", err)
+	_, err = conn.Register(t.Context(), "legacy", "")
+	checkErr("HTTP register", err)
+	_, err = conn.ProjectByName(t.Context(), "legacy")
+	checkErr("HTTP project lookup", err)
 }
 
 func TestConcurrentCloseWithTaskAccessAndCheck(t *testing.T) {

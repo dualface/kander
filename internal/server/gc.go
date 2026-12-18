@@ -154,7 +154,7 @@ func (g gcRun) runProject(ctx context.Context, target gcTarget, o gcOptions, pro
 		if hasLegacy, lerr := fs.DirectoryExists(target.root, filepath.Join(target.root, "board")); lerr != nil {
 			project.Errors = append(project.Errors, lerr.Error())
 		} else if hasLegacy {
-			project.Errors = append(project.Errors, "project "+target.name+" uses the legacy v2-beta file layout; run `kander server maintain --project "+target.name+" --maintenance` first")
+			project.Errors = append(project.Errors, "project "+target.name+" uses the legacy v2-beta file layout; start the online server to migrate it automatically, or run `kander server maintain --project "+target.name+" --maintenance` first")
 		}
 		return
 	}
