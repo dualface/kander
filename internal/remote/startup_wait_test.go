@@ -279,7 +279,12 @@ func TestHeldLockGraceDuringSelfStart(t *testing.T) {
 		defer lockFile.Close()
 		lock, err := fs.LockExclusive(lockFile)
 		testassert.NoErr(t, err)
-		time.AfterFunc(50*time.Millisecond, func() { _ = lock.Unlock() })
+		unlocked := make(chan struct{})
+		time.AfterFunc(50*time.Millisecond, func() {
+			_ = lock.Unlock()
+			close(unlocked)
+		})
+		defer func() { <-unlocked }()
 
 		_, err = prepareServer(t.Context(), gateClient(t, cfg), cfg)
 		testassert.NoErr(t, err)
