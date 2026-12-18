@@ -1,6 +1,6 @@
 # Review Plans, Dispositions, and Batch Closure
 
-Read this file when a review role runs: it holds the evidence chain of a batch, for a standalone card and a task group alike. When no role runs, read only `snippets/review-not-applicable.md`.
+Read `## plan` before creating a standalone card's first review plan; read the full file for a task group, or when `kander next` or a manual `extend-plan`/`close`/`advance` step names it. When no role runs, read only `snippets/review-not-applicable.md`.
 
 ## Controlled Plans, Author Dispositions, and Batch Closure
 
@@ -23,29 +23,23 @@ Read this file when a review role runs: it holds the evidence chain of a batch, 
 - `review aggregate <CWD> <batch-id>` validates all run publications and author originals and publishes a generated disposition view to every member, preserving author wording and attribution; members without findings need no notification merely to copy conclusions. The orchestrator may add separately attributed verification opinions to the closure request; they do not replace author dispositions.
 - Finish every assigned fix round before moving a batch target: `review advance` and `--advance-file` refuse while any assigned finding, mechanical items included, has no author disposition, and the error lists each task, run, and finding. When a batch is already past a member's finding, send that member's fix with base set to the current batch target and the run reference on the advance chain (`snippets/commands/dispatch.md`).
 - Incremental `review --task ... --previous-run-id ...` loads the previous report, author records, and generated batch view automatically; manual context is a verbatim supplement. The prior semantic conclusion may be FAIL. Missing, inconsistent, foreign-member, wrong-language, or wrong-round evidence rejects before launch; retries retain the frozen input and reject changed supplemental text. The task context of an incremental round is the frozen snapshot of the batch, never the live spec. When only the task context differs, the rejection names the batch and, when one exists, the absolute path of a published snapshot to pass instead; without one, start a new batch.
-- Close through `review close <CWD> <absolute-request.json>` only after each required role has a valid conclusion:
+- Close a single-card batch after every required role has a single passing chain-head run through `kander review finish <CWD> <batch-id> [--basis <ROLE>=<text>]...`, which runs `aggregate` and `close` automatically. Use `kander review close <CWD> <absolute-request.json>` for task-group batches or when `review finish` refuses (failed runs, multiple chain heads, pending `review interpret`, mechanical fixes, off-chain runs, or opinions):
   - The close request binds batch ID, expected revision, the SHA-256 of the exact aggregate JSON output (with `--json`, the `view_hash` field of the printed object), selected role run IDs, PASSED_AT as a full commit SHA rather than a timestamp, and verification basis. It also links failed attempts to their successful replacements. Failed execution is never PASS, and one successful role cannot stand in for missing roles.
   - Closure of a batch with a delivery verifies the final clean HEAD; a batch with no delivery commit (base equals target, no role `required`) needs only a target that is `HEAD` or an ancestor of it (`snippets/review-not-applicable.md`).
   - Closure verifies the Git relationships among base, passing commits, fixes, and target, and publishes the final target with the complete disposition; partial publication is not closure.
   - A closed batch accepts no new runs, target advances, or author changes, and the next batch uses its final target as base.
 - `check` and `move done` share structural validation: pending author conclusions are legitimate progress, malformed existing evidence is an error, and structural validation never asserts integration. Integration authorization, delivery checks, rebase handling, and final Git verification remain mandatory. For a non-Git workflow with every role explicitly N/A, base and target_commit may both be N/A and the closure records Git as inapplicable; required roles always need real commit targets.
 
-## Evidence Command JSON
+## plan
 
-`kander review <plan|extend-plan|assign|disposition|interpret|map-legacy|advance|close|abandon> --schema` prints every accepted JSON field of that command, including nested fields, whether it is required, its type, closed values, and a description in the interface language. It takes no CWD and no JSON file, does not locate a board, and writes nothing. Field names in that output stay English. `kander review --schema` covers the JSON files of a normal review run. `aggregate`, `progress`, `publication`, and `confirm` have no schema output.
-
-The decoder rejects unknown fields. An ID starts with a lowercase letter or digit and then contains at most 63 more characters from `[a-z0-9-]`. A commit is 40 or 64 lowercase hex characters, never a timestamp. `cycles`, `owners`, `recorded_at`, `revision`, and `submitted_revision` may be sent and are replaced by the command.
-
-### plan
-
-Required: `schema` (`1`), `plan_id`, `author`, `basis`, `cwd` (the same directory as the command CWD per "CWD equivalence"; stored in its resolved form), `task_ids`, and `batches`. Each batch requires `batch_id`, `task_ids`, `base`, `target_commit`, and `requirements`. `requirements` has exactly `PMQA` and `Security`; each value is `required` or `N/A: ` plus a non-empty reason. The first batch omits `previous_batch_id`; each later batch sets it to the preceding `batch_id`. `report_language` is optional when every member card has `LANGUAGE`. `sealed` is optional and means every member appears in a batch. `base` and `target_commit` may be `N/A` only when every role is `N/A`.
+Required: `schema` (`1`), `plan_id`, `author`, `basis`, `cwd` (the same directory as the command CWD per "CWD equivalence"; stored in its resolved form), `task_ids`, and `batches`. Each batch requires `batch_id`, `task_ids`, `base`, `target_commit`, and `requirements`. `requirements` has exactly `PMQA` and `Security`; each value is `required` or `N/A: ` plus a non-empty reason. The first batch omits `previous_batch_id`; each later batch sets it to the preceding `batch_id`. `report_language` is optional when every member card has `LANGUAGE`. `sealed` is optional and means every member appears in a batch; for a standalone card with a required role, omit `sealed` or set `"sealed": false` and seal after the last batch closes. `base` and `target_commit` may be `N/A` only when every role is `N/A`. Unknown fields are rejected; IDs match `[a-z0-9][a-z0-9-]{0,63}`; commits are 40 or 64 lowercase hex characters (run `kander review plan --schema` for the full schema).
 
 ```json
 {
   "schema": 1,
-  "sealed": true,
+  "sealed": false,
   "plan_id": "implementation-cycle",
-  "author": "coordinator",
+  "author": "codex",
   "basis": "confirmed task and this repository's AGENTS.md",
   "cwd": "/absolute/worktree",
   "report_language": "en",
@@ -62,6 +56,12 @@ Required: `schema` (`1`), `plan_id`, `author`, `basis`, `cwd` (the same director
   }]
 }
 ```
+
+## Evidence Command JSON
+
+`kander review <plan|extend-plan|assign|disposition|interpret|map-legacy|advance|close|abandon> --schema` prints every accepted JSON field of that command, including nested fields, whether it is required, its type, closed values, and a description in the interface language. It takes no CWD and no JSON file, does not locate a board, and writes nothing. Field names in that output stay English. `kander review --schema` covers the JSON files of a normal review run. `aggregate`, `progress`, `publication`, `confirm`, `finish`, and `skip` have no schema output.
+
+The decoder rejects unknown fields. An ID starts with a lowercase letter or digit and then contains at most 63 more characters from `[a-z0-9-]`. A commit is 40 or 64 lowercase hex characters, never a timestamp. `cycles`, `owners`, `recorded_at`, `revision`, and `submitted_revision` may be sent and are replaced by the command.
 
 ### extend-plan
 

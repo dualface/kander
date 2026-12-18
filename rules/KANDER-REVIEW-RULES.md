@@ -31,18 +31,7 @@ The only runnable roles are `PMQA` (stage one) and `Security` (stage two), both 
 
 ## Preconditions and Execution
 
-- Review triggering uses a whitelist: a task enters review only when it hits an entry below; no hit means no automatic review. An explicit user request enters unconditionally.
-  1. An explicit feature development or bug fix task.
-  2. Code changes beyond the small-change threshold: more than 1 code file changed relative to the review base, or added plus deleted lines exceeding 10. `git diff --numstat <base>..<commit>` is the source of truth; count only code files, excluding `*.md` and `*.markdown`; binary files are exempt.
-  3. Security-sensitive changes, regardless of size: authentication and authorization, credentials, cryptography, permission checks, sandbox and isolation arguments, or other logic on a security boundary.
-  4. External contract changes: adding, modifying, or removing CLI arguments, configuration schema, persisted data formats, network or plugin APIs.
-  5. Irreversible or cross-data operations: data migration scripts, bulk rewriting or deleting of user data, anything a simple rollback cannot recover.
-  6. Changes to build, install, release, CI, or the review gate flow itself.
-  7. Dependency changes: adding, upgrading, or removing external dependencies.
-  8. Test removal or loosening: deleting or skipping tests, relaxing assertions, reducing coverage.
-  9. Deleting or renaming public modules, or cross-module refactoring.
-- The whitelist is judged by the task's actual changes and the user's wording, not by title or labels; rephrasing a task to bypass review is forbidden.
-- When review is skipped because nothing hit, tell the user before integration "this task did not trigger the review whitelist and did not go through the review loop" and state the change scope (files changed, lines added and deleted). Silent skipping is forbidden. This is a notice, not a question: send it and continue into integration without waiting for a reply. If the user requests a review before the card completes, run the full flow; a later request is new work.
+- Review triggering uses the nine-entry whitelist and no-silent-skip notice in "Review Stages" (judged by actual changes, never title or labels; an explicit user request enters unconditionally). If the user requests a review before a skipped card completes, run the full flow; a later request is new work.
 
 A standard review has two stages. Whether each role runs is resolved per "Review Stages" and its focus per "Review Profiles"; skipped roles are marked N/A. Stage one is `PMQA`; stage two is `Security` after stage one passes, except that a combined first round runs both at once (`snippets/review-run.md` "Combined Review"). Non-mechanical fixes receive incremental re-review by the role that reported them. Security fixes do not reopen PMQA:
 
@@ -79,33 +68,19 @@ A standard review has two stages. Whether each role runs is resolved per "Review
 
 ## Review Stages
 
-Beyond "Review Profiles" and the whitelist, whether each role runs is constrained by the stage policy. The configuration's `review_stages` specifies `auto`, `skip`, or `required` for `PMQA` and `Security`, per task scale as `review_stages.large` and `review_stages.small` (a legacy flat `{role: mode}` object applies to both scales); missing roles default to `auto`. View it with `kander config`.
+Review triggers only on an explicit user request or a whitelist hit (actual changes and user wording, never title or labels): (1) feature/bug fix; (2) >1 code file or >10 added+deleted lines in `git diff --numstat <base>..<commit>` (code files only, excluding `*.md`/`*.markdown`/binaries); (3) security-sensitive (auth, credentials, crypto, permissions, sandbox/isolation); (4) external contract (CLI, config, persisted data, network/plugin APIs); (5) irreversible or cross-data operations; (6) build, install, release, CI, or review gate; (7) dependency changes; (8) test removal/loosening; (9) public-module delete/rename or cross-module refactor. If nothing hits, tell the user before integration "this task did not trigger the review whitelist and did not go through the review loop" with files/lines changed (notice only, do not wait; silent skipping is forbidden), then follow `snippets/review-not-applicable.md#Standalone Cards` for a standalone card or `snippets/review-not-applicable.md#Manual Path` for a task group.
 
-Resolve each role from the first explicitly specified source by precedence:
+Once triggered, `review_stages.<large|small>` (`kander config`; legacy flat `{role: mode}` applies to both; missing defaults to `auto`) sets `auto`, `skip`, or `required` for `PMQA` and `Security`. Resolve each role by first explicit match:
+1. Current user instruction.
+2. Nearest `AGENTS.md`/`CLAUDE.md`; else user global rules.
+3. `review_stages` for this card's `SIZE` scale (mixed-size group batch uses `large`).
+4. "Review Profiles" and security trigger conditions (only when tier 3 is `auto`).
 
-1. The user instruction for the current task.
-2. The project-level `AGENTS.md` or `CLAUDE.md` nearest to the target file; when unspecified, the user's own global rules.
-3. The `review_stages` value for this card's `SIZE` scale; a task-group batch with mixed sizes uses `large`.
-4. Review profiles and security trigger conditions (effective only when tier 3 is `auto`).
+- `auto`: per "Review Profiles" and security triggers; N/A when untriggered.
+- `skip`: N/A unless a higher tier explicitly requires it.
+- `required`: runs once triggered unless a higher tier explicitly skips it.
 
-- `auto`: run or not per the "Review Profiles" table and the security trigger conditions; N/A when not triggered.
-- `skip`: N/A by default unless a higher-precedence source explicitly requires running.
-- `required`: run by default once review is triggered unless a higher-precedence source explicitly skips.
-
-Example wording for tier (2): `Security is always N/A in this repository`, or `Skip PMQA for this task`. Skipped roles are recorded N/A in the delivery notes with the basis. When the user explicitly asks to run a skipped role, the user instruction prevails.
-
-When tier 1 or 2 makes N/A a role that the project policy (`kander policy show`) requires for the batch's scale, first record that decision with `kander decision record` on a member card, then pass its record ID with `--requirement-decision <ROLE>=<id>` or the batch's `requirement_decisions` (`snippets/commands/review.md`); otherwise the server refuses the new batch with `policy_requirement_unmet`.
-
-Example policy requiring PMQA and leaving Security to auto at both scales:
-
-```json
-{
-  "review_stages": {
-    "large": {"PMQA": "required", "Security": "auto"},
-    "small": {"PMQA": "required", "Security": "auto"}
-  }
-}
-```
+Record skipped roles N/A in delivery notes with basis. When tier 1 or 2 marks N/A a role required by project policy (`kander policy show`), record that decision with `kander decision record` on a member card first and pass `--requirement-decision <ROLE>=<id>` or `requirement_decisions` (`snippets/commands/review.md`), else the server refuses with `policy_requirement_unmet`.
 
 ## Review Profiles
 
@@ -136,7 +111,7 @@ Review profiles decide which roles run in a round and the default content of eac
 
 **Unresolved Items Summary**
 
-- When the loop ends (pass or termination), show the user every unresolved item of this round. The items are: unfixed `low`, `recommend`, and `suggest`; findings rejected or unverifiable; security risks the executing agent retained; roles not completed due to backend failure and roles that provided no `NON-BLOCKING` section. Each item states the source role, tier, problem, impact, and rationale. Reporting only "review passed" or "no blocking issues" is forbidden; when review was skipped for no whitelist hit, the notification rule in "Preconditions and Execution" suffices.
+- When the loop ends (pass or termination), show the user every unresolved item of this round. The items are: unfixed `low`, `recommend`, and `suggest`; findings rejected or unverifiable; security risks the executing agent retained; roles not completed due to backend failure and roles that provided no `NON-BLOCKING` section. Each item states the source role, tier, problem, impact, and rationale. Reporting only "review passed" or "no blocking issues" is forbidden; when review was skipped for no whitelist hit, the notification rule in "Review Stages" suffices.
 - The delivery notes and, for kanban tasks, the card carry the same items as one-line references per `snippets/card-content.md` "Contract and Records". Findings point at their disposition record. Roles not completed, missing sections, and verification gaps point at the run's sidecar or error log with tier and status `N/A`, or, when no run exists, at the actual command log or `IMPLEMENTATION` record with the note "no run produced". The full text stays in the user report and the review artifacts.
 - Round cap: when the same finding is still open after two fix rounds, or a batch has run three fix rounds, stop and report which finding is stuck, what was tried, and numbered options (`1. Accept the current state and record the item as unresolved`, `2. Change the contract`, `3. Continue with one more round`), marking the one you recommend with its basis. Never open a further round on your own: the next step needs a user decision (`KANDER-LOADING-RULES.md` "Rule Wording").
 - Review entry argument, authentication, precondition, or local environment errors are corrected first. Only when the same role invocation with correct arguments returns HTTP 5xx or an explicit service unavailable error 3 times in a row is it a persistent backend failure of that reviewer.
@@ -145,8 +120,8 @@ Review profiles decide which roles run in a round and the default content of eac
 
 - Verifying and disposing assigned findings (the main agent's duty, fix rounds): `snippets/fix-round.md`.
 - Running a reviewer, the review base, incremental rounds, report files, and a reviewer that cannot run: `snippets/review-run.md`.
-- Plans, dispositions, batch closure, and the evidence command JSON: `snippets/review-batches.md`.
-- No review role applies: `snippets/review-not-applicable.md`.
+- First standalone plan: `snippets/review-batches.md#plan`; full plans, dispositions, batch closure, and evidence command JSON (task groups or when `kander next` names it): `snippets/review-batches.md`.
+- No review role applies: `snippets/review-not-applicable.md#Standalone Cards` for a standalone card, or `snippets/review-not-applicable.md#Manual Path` for a task group or when `review skip` refuses.
 - Closing `documentation`, `dead-code`, or `redundant-test` findings without a reviewer re-run: `snippets/review-mechanical.md`.
 - Refused evidence commands, members that leave, and historical four-role batches: `snippets/review-recovery.md`.
 - Group-level review of a task group: `snippets/orchestrate-review.md`.

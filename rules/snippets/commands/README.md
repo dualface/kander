@@ -1,12 +1,11 @@
 # Commands
 
-Before a command's first use, read its contract up to `## Output`, unless your snippet replaces it.
+Read contracts to `## Output` first.
 
-JSON help: `kander help --json [<command>]`.
-Global flags: `--lang`, `--json`.
+Help: `kander help --json [<command>]`; flags: `--lang`, `--json`.
 
 | Command | Purpose | Users | Contract |
-| --- | --- | --- | --- |
+|---|---|---|---|
 | `server` | Administer | user | `snippets/commands/server.md` |
 | `service` | Services | user | `snippets/commands/service.md` |
 | `config` | Configuration | agents | `snippets/commands/config.md` |
@@ -17,38 +16,40 @@ Global flags: `--lang`, `--json`.
 | `gc` | Reclaim | user | `snippets/commands/gc.md` |
 | `terminal` | Launchers | user | `snippets/commands/terminal.md` |
 | `agent` | Agents | user | `snippets/commands/agent.md` |
-| `hook` | Event hooks | user | `snippets/commands/hook.md` |
-| `events` | Event log | user/scripts | `snippets/commands/events.md` |
+| `hook` | Hooks | user | `snippets/commands/hook.md` |
+| `events` | Events | user/scripts | `snippets/commands/events.md` |
 | `init` | Initialize | user | `snippets/commands/init.md` |
-| `policy` | Project policy | user | `snippets/commands/policy.md` |
+| `policy` | Policy | user | `snippets/commands/policy.md` |
 | `host` | Hosts | user/orchestrator | `snippets/commands/host.md` |
-| `order` | Start orders | user/orchestrator | `snippets/commands/order.md` |
+| `order` | Orders | user/orchestrator | `snippets/commands/order.md` |
 | `list` | Cards | creator/user | `snippets/commands/list.md` |
 | `show` | Card/revision | executors | `snippets/commands/show.md` |
+| `next` | Next | executor | `snippets/commands/next.md` |
 | `new` | Create | creator | `snippets/commands/new.md` |
 | `assign` | Assignment | user | `snippets/commands/assign.md` |
 | `decision` | Decisions | user/leader/orchestrator | `snippets/commands/decision.md` |
-| `residual` | Residual ledger | executor/triage/user/leader | `snippets/commands/residual.md` |
+| `residual` | Residuals | executor/triage/user/leader | `snippets/commands/residual.md` |
 | `move` | Move | executor/orchestrator/creator | `snippets/commands/move.md` |
 | `pick` | Pick | creator/orchestrator | `snippets/commands/pick.md` |
-| `confirm` | Confirm request | submitter | `snippets/commands/confirm.md` |
+| `confirm` | Confirm | submitter | `snippets/commands/confirm.md` |
 | `update` | Publish | executor/creator | `snippets/commands/update.md` |
 | `start` | Launch | creator/orchestrator | `snippets/commands/start.md` |
 | `orchestrate` | Orchestration | creator | `snippets/commands/orchestrate.md` |
-| `resume` | Resume | orchestrator (notify)/user | `snippets/commands/resume.md` |
+| `resume` | Resume | orchestrator/user | `snippets/commands/resume.md` |
 | `notify` | Notification | orchestrator | `snippets/commands/notify.md` |
 | `request` | Requests | orchestrator/executor | `snippets/commands/notify.md` "Request command" |
 | `dispatch` | Dispatch | orchestrator | `snippets/commands/dispatch.md` |
 | `dismiss` | Dismiss | orchestrator/user | `snippets/commands/dismiss.md` |
 | `check` | Validate | executor/orchestrator | `snippets/commands/check.md` |
-| `guard-write` | Preflight | agent hooks | `snippets/commands/guard-write.md` |
+| `guard-write` | Preflight | hooks | `snippets/commands/guard-write.md` |
 | `subscribe` | Events | orchestrator | `snippets/commands/subscribe.md` |
 | `coordinator` | Checkpoints | orchestrator | `snippets/commands/coordinator.md` |
-| `review` | Evidence | main agent, orchestrator | `snippets/commands/review.md` |
-| `issue` | Issues | user, issue session | `snippets/commands/issue.md` |
-| `web` | Browser board | user | `snippets/commands/web.md` |
+| `review` | Evidence | agent/orchestrator | `snippets/commands/review.md` |
+| `deliver` | Deliver | executor | `snippets/commands/deliver.md` |
+| `issue` | Issues | user/issue | `snippets/commands/issue.md` |
+| `web` | Web | user | `snippets/commands/web.md` |
 
-The block omits the contracts' "Additional Syntax" forms, like `request`, `review confirm`, `coordinator integrate`.
+Omits "Additional Syntax".
 
 ```text
 kander config
@@ -98,6 +99,7 @@ kander order show <order-id>
 kander order cancel <order-id>
 kander list [--agent-status] [backlog|todo|working|review|done|archived|trash]
 kander show [--document <relative-path>] <task-id>
+kander next <task-id>
 kander new [--large] [--difficulty <routine|standard|hard|frontier>] [--risk <low|medium|high|critical>] [--scale <S|M|L>] [--language <agent language>] <feature|bug|chore|research> <slug> <title...>
 kander assign <task-id> [<assignee>] [--expect-revision <revision>]
 kander decision record <task-id> --kind <human|leader> --file <JSON>
@@ -153,8 +155,11 @@ kander review advance <absolute-CWD> <absolute-advance-request.json>
 kander review close <absolute-CWD> <absolute-close-request.json>
 kander review progress <absolute-CWD> <task-id>
 kander review publication <absolute-CWD> <publication-id>
+kander review finish <absolute-CWD> <batch-id> [--basis <ROLE>=<text>]...
+kander review skip <absolute-CWD> <task-id> --reason <text> [--base <full-SHA>] [--requirement-decision <ROLE>=<decision-id>]...
 kander review --schema
 kander review <plan|extend-plan|assign|disposition|interpret|map-legacy|advance|close|abandon> --schema
+kander deliver <task-id> --decision <reference>
 kander issue repo [--repo HOST/OWNER/REPO]
 kander issue list [--repo HOST/OWNER/REPO] [--state open|closed|all] [--label NAME] [--search TEXT] [--limit N]
 kander issue show NUMBER [--repo HOST/OWNER/REPO] [--comments]

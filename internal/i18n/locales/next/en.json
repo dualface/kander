@@ -1,0 +1,6 @@
+{
+  "next.invalid_target_ref": "invalid integration target {{.V0}} for card {{.V1}}",
+  "next.git_probe_failed": "read-only Git inspection failed for card {{.V0}}: {{.V1}}",
+  "next.invalid_review_response": "could not decode review response for card {{.V0}}: {{.V1}}",
+  "next.residual_unsupported": "server does not support reading residual records"
+}

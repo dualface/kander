@@ -28,7 +28,7 @@ A failed remote `start` or takeover `resume` adds notice `launch_diagnostics` wi
 | the service code | 1 (or 2 for `review` evidence subcommands) | A service rejection: `invalid_request`, `route_not_found`, `method_not_allowed`, `not_found`, `revision_conflict`, `policy_revision_conflict`, `policy_revision_stale` (after the one automatic retry), `policy_requirement_unmet`, `held_by_other`, `lease_invalid`, `lease_active`, `taken_over`, `claim_required`, `evidence_incomplete`, `protocol_incompatible`, `idempotency_mismatch`, `project_mismatch`, `binding_busy`, `project_not_empty`, `board_rejected`, `not_ready`, `index_rebuilding`, `decision_reserved`, `confirmation_required`, `roster_observation_expired`, `roster_incomplete`, `quota_exceeded`, `review_compacted`, `event_hop_limit`, `host_name_conflict`, `gc_running`, `import_canceled`, the start order codes `remote_required`, `task_not_todo`, `host_unknown`, `host_offline`, `host_unsupported`, `host_project_missing`, `host_agent_unavailable`, `host_launcher_unavailable`, `start_order_open`, `start_order_refused`, `internal`, or the embedding codes `forbidden` and `attribution_required` |
 | the board code | 1 (or 2 for `review` evidence subcommands) | A board rejection, for example `board.document_not_found` or `board.transaction_conflict`; the message keys of `internal/i18n` are the values |
 | `issue_<kind>` | 1 | A failure of the GitHub provider: `issue_invalid_query`, `issue_not_repository`, `issue_no_remote`, `issue_ambiguous_remotes`, `issue_cli_unavailable`, `issue_unauthenticated`, `issue_not_found`, `issue_rate_limited`, `issue_timeout`, and the other kinds of `internal/issue` with `-` written as `_` |
-| `check_<kind>` | 2 or 3 | An analysis of `check delivery` or `check overlap` that could not finish: `check_invalid_ref`, `check_not_ancestor`, `check_not_repository`, `check_git_unavailable`, `check_no_merge_base`, `check_output_limit`, `check_parse`, `check_internal` |
+| `check_<kind>` | 2 or 3 (1 for `deliver`) | An analysis of `check delivery`, `check overlap`, or `deliver` that could not finish: `check_invalid_ref`, `check_not_ancestor`, `check_not_repository`, `check_git_unavailable`, `check_no_merge_base`, `check_output_limit`, `check_parse`, `check_internal` |
 | `review_failed` | 1, 2 | A review that failed before it published evidence; the message holds the messages of the run |
 | `launch_unresolved` | 3 | A start or a takeover that failed late with executor evidence; the message holds the next steps |
 | `rules_reference_missing` | 1 | `start`: the start base does not reference the Kander rules in the executing agent's project rules file, or in an `AGENTS.override.md` that shadows it; the message names the file, the start branch, and the commit. Run `kander init`, then commit to the start branch and push only for an origin binding |
@@ -53,7 +53,7 @@ A failed remote `start` or takeover `resume` adds notice `launch_diagnostics` wi
 | `timeout` | 3 | `events tail`: `--timeout` expired before `--limit` matching events were received |
 | `failed` | 1 (or 2 for `review` evidence subcommands) | A failure without a more specific class |
 
-`review` evidence subcommands (`plan`, `extend-plan`, `assign`, `disposition`, `interpret`, `map-legacy`, `abandon`, `aggregate`, `advance`, `close`, `progress`, `publication`, `confirm`) report runtime and service failures with exit status `2` by contract (`dispositionFailure`), while still emitting the classified error code in the JSON error object.
+`review` evidence subcommands (`plan`, `extend-plan`, `assign`, `disposition`, `interpret`, `map-legacy`, `abandon`, `aggregate`, `advance`, `close`, `finish`, `skip`, `progress`, `publication`, `confirm`) report runtime and service failures with exit status `2` by contract (`dispositionFailure`), while still emitting the classified error code in the JSON error object.
 
 `binding_busy` is HTTP 409 for a repository binding blocked by in-flight work. The existing error envelope has no extra blocker field: `message` contains `<category> [<ID>, ...]: <action>`, with populated categories separated by semicolons. Categories are cards, integrations, group leases, start orders, and groups; IDs within a category are sorted. Each category includes an action to end its work. It follows the ordinary service-code priority below.
 
@@ -185,6 +185,7 @@ Each command contract describes the result object of every command form in its `
 | `confirm` | `rules/snippets/commands/confirm.md` |
 | `coordinator` | `rules/snippets/commands/coordinator.md` |
 | `decision` | `rules/snippets/commands/decision.md` |
+| `deliver` | `rules/snippets/commands/deliver.md` |
 | `dismiss` | `rules/snippets/commands/dismiss.md` |
 | `dispatch` | `rules/snippets/commands/dispatch.md` |
 | `doctor` | `rules/snippets/commands/doctor.md` |
@@ -199,6 +200,7 @@ Each command contract describes the result object of every command form in its `
 | `list` | `rules/snippets/commands/list.md`, `docs/board-snapshot.md` |
 | `move` | `rules/snippets/commands/move.md` |
 | `new` | `rules/snippets/commands/new.md` |
+| `next` | `rules/snippets/commands/next.md` |
 | `notify`, `request` | `rules/snippets/commands/notify.md` |
 | `orchestrate` | `rules/snippets/commands/orchestrate.md` |
 | `order` | `rules/snippets/commands/order.md` |

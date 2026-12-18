@@ -92,6 +92,10 @@ func cleanMessage(s string) string {
 	return out
 }
 
+func FormatDelivery(result DeliveryResult) string {
+	return humanDelivery(result)
+}
+
 func humanDelivery(result DeliveryResult) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s\n", t("check.status", result.Check, result.Status))

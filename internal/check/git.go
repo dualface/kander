@@ -39,34 +39,43 @@ func newGitRunner(exec gitExec) gitRunner {
 }
 
 func defaultGitExec(ctx context.Context, args ...string) ([]byte, []byte, int, error) {
-	path, err := exec.LookPath("git")
-	if err != nil {
-		return nil, nil, 0, err
+	return gitExecInDir("")(ctx, args...)
+}
+
+func gitExecInDir(dir string) gitExec {
+	return func(ctx context.Context, args ...string) ([]byte, []byte, int, error) {
+		path, err := exec.LookPath("git")
+		if err != nil {
+			return nil, nil, 0, err
+		}
+		workDir := dir
+		if workDir == "" {
+			workDir, err = os.Getwd()
+			if err != nil {
+				return nil, nil, 0, err
+			}
+		}
+		res, err := process.RunBounded(ctx, process.BoundedCommand{
+			Dir:         workDir,
+			Name:        path,
+			Args:        args,
+			Env:         gitCommandEnv(),
+			StdoutLimit: gitStdoutLimit,
+			StderrLimit: gitStderrLimit,
+			Timeout:     gitTimeout,
+			WaitDelay:   gitWaitDelay,
+		})
+		if errors.Is(err, process.ErrBoundedOutputLimit) {
+			return res.Stdout, res.Stderr, 0, errOutputLimit
+		}
+		if errors.Is(err, process.ErrBoundedTimeout) {
+			return res.Stdout, res.Stderr, 0, errGitTimeout
+		}
+		if err != nil {
+			return res.Stdout, res.Stderr, 0, err
+		}
+		return res.Stdout, res.Stderr, res.ExitCode, nil
 	}
-	dir, err := os.Getwd()
-	if err != nil {
-		return nil, nil, 0, err
-	}
-	res, err := process.RunBounded(ctx, process.BoundedCommand{
-		Dir:         dir,
-		Name:        path,
-		Args:        args,
-		Env:         gitCommandEnv(),
-		StdoutLimit: gitStdoutLimit,
-		StderrLimit: gitStderrLimit,
-		Timeout:     gitTimeout,
-		WaitDelay:   gitWaitDelay,
-	})
-	if errors.Is(err, process.ErrBoundedOutputLimit) {
-		return res.Stdout, res.Stderr, 0, errOutputLimit
-	}
-	if errors.Is(err, process.ErrBoundedTimeout) {
-		return res.Stdout, res.Stderr, 0, errGitTimeout
-	}
-	if err != nil {
-		return res.Stdout, res.Stderr, 0, err
-	}
-	return res.Stdout, res.Stderr, res.ExitCode, nil
 }
 
 func gitCommandEnv() []string {

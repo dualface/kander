@@ -1,6 +1,7 @@
 package rules
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -53,68 +54,81 @@ func TestContractsEndWithOutputAndRejections(t *testing.T) {
 }
 
 func TestRequiredReadingPerRoleStaysInBudget(t *testing.T) {
-	every := []string{"KANDER-AGENTS.md", "KANDER-BASE-RULES.md", "KANDER-LOADING-RULES.md"}
-	work := append([]string{
+	for _, role := range RoleReadingBudgets() {
+		total := 0
+		for _, name := range role.Files {
+			total += requiredReading(t, name)
+		}
+		t.Logf("%s: %d bytes in %d files, limit %d", role.Name, total, len(role.Files), role.Limit)
+		if total > role.Limit {
+			t.Errorf("%s must read %d bytes, limit %d: move text that only some cases need into a file with its own trigger", role.Name, total, role.Limit)
+		}
+	}
+}
+
+func TestStandaloneAndBaselineRoleListsStayConsistent(t *testing.T) {
+	byName := map[string]RoleReadingBudget{}
+	for _, role := range RoleReadingBudgets() {
+		byName[role.Name] = role
+	}
+
+	for _, name := range []string{"reviewed card", "card without review"} {
+		if !slices.Contains(byName[name].Files, "snippets/commands/next.md") {
+			t.Errorf("%s must include snippets/commands/next.md", name)
+		}
+	}
+	if !slices.Contains(byName["reviewed card"].Files, "snippets/review-batches.md#plan") {
+		t.Errorf("reviewed card must include snippets/review-batches.md#plan")
+	}
+	if !slices.Contains(byName["card without review"].Files, "KANDER-REVIEW-RULES.md#Review Stages") {
+		t.Errorf("card without review must include KANDER-REVIEW-RULES.md#Review Stages")
+	}
+	reviewData, err := File("KANDER-REVIEW-RULES.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, stagesRest, ok := strings.Cut(string(reviewData), "\n## Review Stages\n")
+	if !ok {
+		t.Fatal("KANDER-REVIEW-RULES.md missing Review Stages section")
+	}
+	stagesBody, _, _ := strings.Cut(stagesRest, "\n## ")
+	if !strings.Contains(stagesBody, "snippets/review-not-applicable.md#Standalone Cards") || !strings.Contains(stagesBody, "snippets/review-not-applicable.md#Manual Path") {
+		t.Errorf("KANDER-REVIEW-RULES.md#Review Stages must direct standalone cards to #Standalone Cards and task groups to #Manual Path")
+	}
+
+	baselineCreator := []string{
+		"KANDER-AGENTS.md", "KANDER-BASE-RULES.md", "KANDER-LOADING-RULES.md",
+		"snippets/commands/new.md", "snippets/commands/update.md", "snippets/commands/show.md",
+		"snippets/commands/list.md", "snippets/commands/pick.md", "snippets/commands/start.md",
+		"snippets/commands/README.md", "KANDER-COLLABORATION-RULES.md", "KANDER-TASK-INTAKE-RULES.md",
+		"KANDER-TASK-GROUP-RULES.md#Task Splitting and Task Groups",
+		"KANDER-KANBAN-RULES.md", "snippets/card-content.md", "snippets/card-assessment.md",
+	}
+	for _, f := range baselineCreator {
+		if !slices.Contains(byName["standalone card creator and starter"].Files, f) {
+			t.Errorf("standalone card creator and starter lost baseline file %s", f)
+		}
+	}
+
+	baselineOrchestrator := []string{
+		"KANDER-AGENTS.md", "KANDER-BASE-RULES.md", "KANDER-LOADING-RULES.md",
 		"snippets/commands/README.md", "KANDER-CODE-RULES.md", "KANDER-GIT-RULES.md",
 		"KANDER-COLLABORATION-RULES.md", "KANDER-KANBAN-RULES.md", "KANDER-REVIEW-RULES.md",
 		"KANDER-REPORTING-RULES.md", "snippets/review-evidence-gate.md", "snippets/git-sync.md",
 		"snippets/git-integrate.md",
-	}, every...)
-	contracts := func(commands ...string) []string {
-		var names []string
-		for _, cmd := range commands {
-			names = append(names, "snippets/commands/"+cmd+".md")
-		}
-		return names
+		"snippets/commands/show.md", "snippets/commands/update.md", "snippets/commands/move.md",
+		"snippets/commands/check.md", "snippets/commands/residual.md", "snippets/commands/coordinator.md",
+		"snippets/commands/start.md", "snippets/commands/subscribe.md", "snippets/commands/notify.md",
+		"snippets/commands/dispatch.md", "snippets/commands/review.md", "snippets/commands/dismiss.md",
+		"snippets/commands/list.md",
+		"KANDER-TASK-GROUP-RULES.md", "snippets/orchestrate-sessions.md", "snippets/orchestrate-start.md",
+		"snippets/orchestrate-review.md", "snippets/orchestrate-integrate.md", "snippets/coordinator-checkpoints.md",
+		"snippets/failure-recovery.md", "snippets/report-orchestration.md", "snippets/review-run.md",
+		"snippets/review-batches.md",
 	}
-	join := func(parts ...[]string) []string {
-		var names []string
-		for _, part := range parts {
-			names = append(names, part...)
-		}
-		return names
-	}
-	without := func(names []string, drop string) []string {
-		var kept []string
-		for _, name := range names {
-			if name != drop {
-				kept = append(kept, name)
-			}
-		}
-		return kept
-	}
-	card := contracts("show", "update", "move", "check", "residual", "coordinator")
-	for _, role := range []struct {
-		name  string
-		limit int
-		files []string
-	}{
-		{"every session", 12_000, every},
-		{"standalone card creator and starter", 125_000, join(every, contracts("new", "update", "show", "list", "pick", "start"), []string{
-			"snippets/commands/README.md", "KANDER-COLLABORATION-RULES.md", "KANDER-TASK-INTAKE-RULES.md",
-			"KANDER-TASK-GROUP-RULES.md#Task Splitting and Task Groups",
-			"KANDER-KANBAN-RULES.md", "snippets/card-content.md", "snippets/card-assessment.md",
-		})},
-		{"reviewed card", 310_000, join(work, card, contracts("review"), []string{
-			"KANDER-TASK-INTAKE-RULES.md", "KANDER-TASK-GROUP-RULES.md", "snippets/card-content.md",
-			"snippets/execute-single.md", "snippets/review-run.md", "snippets/review-batches.md", "snippets/fix-round.md",
-		})},
-		{"card without review", 198_000, join(without(work, "snippets/review-evidence-gate.md"), card, []string{
-			"snippets/card-content.md", "snippets/execute-single.md", "snippets/review-not-applicable.md",
-		})},
-		{"group orchestrator", 468_000, join(work, card, contracts("start", "subscribe", "notify", "dispatch", "review", "dismiss", "list"), []string{
-			"KANDER-TASK-GROUP-RULES.md", "snippets/orchestrate-sessions.md", "snippets/orchestrate-start.md",
-			"snippets/orchestrate-review.md", "snippets/orchestrate-integrate.md", "snippets/coordinator-checkpoints.md",
-			"snippets/failure-recovery.md", "snippets/report-orchestration.md", "snippets/review-run.md", "snippets/review-batches.md",
-		})},
-	} {
-		total := 0
-		for _, name := range role.files {
-			total += requiredReading(t, name)
-		}
-		t.Logf("%s: %d bytes in %d files, limit %d", role.name, total, len(role.files), role.limit)
-		if total > role.limit {
-			t.Errorf("%s must read %d bytes, limit %d: move text that only some cases need into a file with its own trigger", role.name, total, role.limit)
+	for _, f := range baselineOrchestrator {
+		if !slices.Contains(byName["group orchestrator"].Files, f) {
+			t.Errorf("group orchestrator lost baseline file %s", f)
 		}
 	}
 }

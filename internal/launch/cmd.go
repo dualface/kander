@@ -20,6 +20,7 @@ func init() {
 	cli.Register(NewResumeCommand)
 	cli.Register(NewDispatchCommand)
 	cli.Register(NewCoordinatorCommand)
+	cli.Register(NewDeliverCommand)
 	cli.Register(NewOrchestrateCommand)
 	issue.SetTriageStarter(StartTriage)
 	issue.SetLauncherGate(RefuseTerminalLauncher)

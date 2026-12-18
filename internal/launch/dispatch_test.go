@@ -413,7 +413,8 @@ const (
 
 	envFakeGitSlow = "KANDER_TEST_FAKE_GIT_SLOW"
 
-	envFakeGitRewind = "KANDER_TEST_FAKE_GIT_REWIND"
+	envFakeGitRewind   = "KANDER_TEST_FAKE_GIT_REWIND"
+	envFakeGitFailOnce = "KANDER_TEST_FAKE_GIT_FAIL_ONCE"
 )
 
 const fakeGitSeparator = "\x1f"
@@ -442,6 +443,14 @@ func serveFakeGit() {
 			time.Sleep(d)
 		}
 	}
+	if spec := os.Getenv(envFakeGitFailOnce); spec != "" {
+		if sentinel, needle, ok := strings.Cut(spec, "|"); ok && sentinel != "" && needle != "" && strings.Contains(strings.Join(args, " "), needle) {
+			if f, err := os.OpenFile(sentinel, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600); err == nil {
+				_ = f.Close()
+				os.Exit(1)
+			}
+		}
+	}
 	cmd := exec.Command(real, args...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	err := cmd.Run()
@@ -457,8 +466,11 @@ func serveFakeGit() {
 
 func fakeGitSubcommand(args []string) string {
 	for i := 0; i < len(args); i++ {
-		if args[i] == "-c" {
+		if args[i] == "-c" || args[i] == "-C" || args[i] == "--git-dir" || args[i] == "--work-tree" {
 			i++
+			continue
+		}
+		if args[i] == "--no-optional-locks" {
 			continue
 		}
 		return args[i]
