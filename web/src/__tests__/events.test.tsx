@@ -11,6 +11,15 @@ function frame(taskId: string | undefined, cursor: string) {
   return { cursor, events: [{ seq: 1, type: "task.moved", task_id: taskId, state: "todo", revision: 5 }], has_more: false };
 }
 
+async function waitForLatestStream(minCount = 1): Promise<FakeEventSource> {
+  return waitFor(() => {
+    expect(FakeEventSource.instances.length).toBeGreaterThanOrEqual(minCount);
+    const stream = FakeEventSource.latest();
+    expect(stream).toBeDefined();
+    return stream;
+  });
+}
+
 afterEach(() => {
   vi.useRealTimers();
 });
@@ -18,7 +27,7 @@ afterEach(() => {
 describe("live updates", () => {
   it("opens the stream with the board cursor and reports connecting, live and reconnecting", async () => {
     await renderApp(defaultServer());
-    const stream = FakeEventSource.latest();
+    const stream = await waitForLatestStream();
     expect(stream.url).toBe(`/api/projects/${PROJECT}/events?cursor=cursor-1`);
     expect(screen.getByRole("status", { name: "Live updates" })).toHaveTextContent("Connecting");
     act(() => stream.emit("open"));
@@ -32,9 +41,9 @@ describe("live updates", () => {
   it("refreshes the board once, after a 300 ms debounce, when events arrive", async () => {
     const server = defaultServer();
     await renderApp(server);
+    const stream = await waitForLatestStream();
     const before = server.callsTo("GET", BOARD).length;
     server.on("GET", BOARD, { body: makeBoard([ALPHA, DELTA, { ...ALPHA, task_id: "20261215-fresh-task", title: "Fresh arrival" }]) });
-    const stream = FakeEventSource.latest();
     act(() => {
       stream.emit("events", frame("a", "cursor-2"));
       stream.emit("events", frame("b", "cursor-3"));
@@ -46,7 +55,7 @@ describe("live updates", () => {
 
   it("reconnects with exponential backoff using the last cursor", async () => {
     await renderApp(defaultServer());
-    const first = FakeEventSource.latest();
+    const first = await waitForLatestStream();
     act(() => first.emit("events", frame("x", "cursor-9")));
     vi.useFakeTimers();
     act(() => first.emit("error"));
@@ -80,14 +89,15 @@ describe("live updates", () => {
   it("reloads the board and reconnects with the new cursor after a reset", async () => {
     const server = defaultServer();
     await renderApp(server);
+    const stale = await waitForLatestStream();
     const before = server.callsTo("GET", BOARD).length;
     server.on("GET", BOARD, { body: makeBoard([ALPHA], { cursor: "cursor-fresh" }) });
-    const stale = FakeEventSource.latest();
     const instances = FakeEventSource.instances.length;
     act(() => stale.emit("reset"));
     expect(stale.closed).toBe(true);
-    await waitFor(() => expect(FakeEventSource.instances).toHaveLength(instances + 1));
-    expect(FakeEventSource.latest().url).toBe(`/api/projects/${PROJECT}/events?cursor=cursor-fresh`);
+    const fresh = await waitForLatestStream(instances + 1);
+    expect(FakeEventSource.instances).toHaveLength(instances + 1);
+    expect(fresh.url).toBe(`/api/projects/${PROJECT}/events?cursor=cursor-fresh`);
     expect(server.callsTo("GET", BOARD)).toHaveLength(before + 1);
     await waitFor(() => expect(screen.queryByText(DELTA.title)).not.toBeInTheDocument());
   });
@@ -96,8 +106,8 @@ describe("live updates", () => {
     const server = defaultServer();
     await renderApp(server, `#/task/${ALPHA.task_id}`);
     await screen.findByText("Spec body text");
+    const stream = await waitForLatestStream();
     const before = server.callsTo("GET", TASK).length;
-    const stream = FakeEventSource.latest();
     act(() => stream.emit("events", frame("someone-else", "cursor-2")));
     await waitFor(() => expect(server.callsTo("GET", BOARD).length).toBeGreaterThan(1));
     await new Promise((resolve) => setTimeout(resolve, 100));
@@ -110,13 +120,14 @@ describe("live updates", () => {
     const server = defaultServer();
     server.on("GET", "/api/meta", { body: { ...makeMeta("en"), capabilities: { events: false } } });
     await renderApp(server);
+    await act(async () => {});
     expect(FakeEventSource.instances).toHaveLength(0);
     expect(screen.queryByRole("status", { name: "Live updates" })).not.toBeInTheDocument();
   });
 
   it("closes the stream when the app unmounts", async () => {
     const view = await renderApp(defaultServer());
-    const stream = FakeEventSource.latest();
+    const stream = await waitForLatestStream();
     view.unmount();
     expect(stream.closed).toBe(true);
   });
