@@ -80,13 +80,28 @@ func (b *sessionBackend) clientHome() (string, error) {
 	return remote.Home()
 }
 
+const projectListProbeTimeout = 5 * time.Second
+
+func projectListProbeContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	limit := projectListProbeTimeout
+	if deadline, ok := ctx.Deadline(); ok {
+		if half := time.Until(deadline) / 2; half > 0 && half < limit {
+			limit = half
+		}
+	}
+	return context.WithTimeout(ctx, limit)
+}
+
 func (b *sessionBackend) ListProjects(ctx context.Context) []ProjectOption {
 	info := b.Project()
 	out := []ProjectOption{{ID: info.ID, Name: info.Name, IsLocalCWD: true}}
-	if b.session == nil || b.session.Client == nil {
+	if b.session == nil || b.session.Client == nil || ctx.Err() != nil {
 		return out
 	}
-	if list, err := b.session.Client.Projects(ctx); err == nil {
+	probeCtx, cancel := projectListProbeContext(ctx)
+	list, err := b.session.Client.Projects(probeCtx)
+	cancel()
+	if err == nil {
 		return appendServerProjects(out, info, list.Projects)
 	}
 	if ctx.Err() != nil {

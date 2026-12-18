@@ -544,3 +544,56 @@ func TestSessionBackendListProjectsFallbackKeepsActiveWhenHostRecordMissing(t *t
 		t.Fatalf("fallback projects = %+v", projects)
 	}
 }
+
+func TestSessionBackendFallsBackToHostRecordWhenProjectListTimesOut(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects" && !r.URL.Query().Has("name"):
+			<-r.Context().Done()
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects" && r.URL.Query().Get("name") == "alpha":
+			writeJSON(w, http.StatusOK, api.Project{ID: "p-alpha", Name: "alpha"})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/p-alpha/tasks":
+			writeJSON(w, http.StatusOK, api.TaskList{Cursor: "1:1", Tasks: []api.TaskSummary{{TaskID: "20261218-alpha-task", Title: "Alpha card", State: "todo"}}})
+		default:
+			writeJSON(w, http.StatusNotFound, api.Error{Code: api.CodeNotFound, Message: "missing"})
+		}
+	}))
+	defer srv.Close()
+
+	home := t.TempDir()
+	now := time.Now().UTC()
+	if _, err := remote.RegisterProject(home, srv.URL, "alpha", "/repo/alpha", now); err != nil {
+		t.Fatal(err)
+	}
+
+	cli, err := client.New(srv.URL, testClientID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess := &remote.Session{
+		ServerURL: srv.URL,
+		Client:    cli,
+		Project:   cli.Project("p-demo"),
+		Info:      api.Project{ID: "p-demo", Name: "demo"},
+		Home:      home,
+	}
+	sb := NewSessionBackend(sess, "/repo/demo").(*sessionBackend)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 400*time.Millisecond)
+	defer cancel()
+	projects := sb.ListProjects(ctx)
+	if len(projects) != 2 || projects[0] != (ProjectOption{ID: "p-demo", Name: "demo", IsLocalCWD: true}) || projects[1] != (ProjectOption{ID: "p-alpha", Name: "alpha", IsLocalCWD: false}) {
+		t.Fatalf("projects after list timeout = %+v", projects)
+	}
+
+	openCtx, openCancel := context.WithTimeout(t.Context(), 400*time.Millisecond)
+	defer openCancel()
+	ro, found, err := sb.OpenReadOnlyProject(openCtx, "alpha")
+	if err != nil || !found || ro.Info().ID != "p-alpha" {
+		t.Fatalf("OpenReadOnlyProject after list timeout = %v %v %v", ro, found, err)
+	}
+	list, err := ro.List(t.Context(), "")
+	if err != nil || len(list.Tasks) != 1 || list.Tasks[0].TaskID != "20261218-alpha-task" {
+		t.Fatalf("readonly list after fallback = %+v %v", list, err)
+	}
+}
