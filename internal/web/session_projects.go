@@ -3,6 +3,7 @@ package web
 import (
 	"cmp"
 	"context"
+	"slices"
 	"time"
 
 	"github.com/dualface/kander/v2/api"
@@ -85,6 +86,43 @@ func (b *sessionBackend) ListProjects(ctx context.Context) []ProjectOption {
 	if b.session == nil || b.session.Client == nil {
 		return out
 	}
+	if list, err := b.session.Client.Projects(ctx); err == nil {
+		return appendServerProjects(out, info, list.Projects)
+	}
+	if ctx.Err() != nil {
+		return out
+	}
+	return b.listHostRecordProjects(ctx, out, info)
+}
+
+func appendServerProjects(out []ProjectOption, active ProjectInfo, projects []api.Project) []ProjectOption {
+	seenIDs := map[string]bool{}
+	seenNames := map[string]bool{}
+	if active.ID != "" {
+		seenIDs[active.ID] = true
+	}
+	if active.Name != "" {
+		seenNames[active.Name] = true
+	}
+	var others []ProjectOption
+	for _, proj := range projects {
+		if proj.ID == "" || proj.Name == "" || seenIDs[proj.ID] || seenNames[proj.Name] {
+			continue
+		}
+		seenIDs[proj.ID] = true
+		seenNames[proj.Name] = true
+		others = append(others, ProjectOption{ID: proj.ID, Name: proj.Name, IsLocalCWD: false})
+	}
+	slices.SortFunc(others, func(a, b ProjectOption) int {
+		if c := cmp.Compare(a.Name, b.Name); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
+	return append(out, others...)
+}
+
+func (b *sessionBackend) listHostRecordProjects(ctx context.Context, out []ProjectOption, info ProjectInfo) []ProjectOption {
 	home, err := b.clientHome()
 	if err != nil {
 		return out

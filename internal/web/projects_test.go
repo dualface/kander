@@ -360,3 +360,187 @@ func TestReadOnlyProjectRefusesAllLocalWriteRoutes(t *testing.T) {
 		}
 	}
 }
+
+func TestSessionBackendListsAndOpensServerProjectsWithoutHostRecord(t *testing.T) {
+	now := time.Now().UTC()
+	taskID := "20261218-remote-task"
+	var eventSent bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/version":
+			writeJSON(w, http.StatusOK, api.VersionInfo{Protocol: api.ProtocolVersion, MinProtocol: api.MinProtocolVersion, ServerVersion: "test"})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects" && !r.URL.Query().Has("name"):
+			writeJSON(w, http.StatusOK, api.ProjectList{
+				Projects: []api.Project{
+					{ID: "p-zebra", Name: "zebra"},
+					{ID: "p-demo", Name: "demo"},
+					{ID: "p-alpha", Name: "alpha"},
+					{ID: "p-alpha", Name: "alpha"},
+					{ID: "", Name: "broken"},
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects" && r.URL.Query().Has("name"):
+			switch r.URL.Query().Get("name") {
+			case "demo":
+				writeJSON(w, http.StatusOK, api.Project{ID: "p-demo", Name: "demo"})
+			case "alpha":
+				writeJSON(w, http.StatusOK, api.Project{ID: "p-alpha", Name: "alpha"})
+			case "zebra":
+				writeJSON(w, http.StatusOK, api.Project{ID: "p-zebra", Name: "zebra"})
+			default:
+				writeJSON(w, http.StatusNotFound, api.Error{Code: api.CodeNotFound, Message: "missing"})
+			}
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/p-alpha/tasks":
+			writeJSON(w, http.StatusOK, api.TaskList{
+				ObservedAt: now,
+				Cursor:     "1:1",
+				Tasks:      []api.TaskSummary{{TaskID: taskID, Title: "Remote card", State: "todo", Revision: 3}},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/p-alpha/tasks/"+taskID:
+			writeJSON(w, http.StatusOK, api.Task{
+				TaskID:     taskID,
+				State:      "todo",
+				Revision:   3,
+				ObservedAt: now,
+				Text:       "# Remote card\n\n- TYPE: Feature\n- SIZE: small\n- DIFFICULTY: standard\n- RISK: low\n- SCALE: M\n\n## GOAL\n\nBrowse remote project.",
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/p-alpha/tasks/"+taskID+"/decisions":
+			writeJSON(w, http.StatusOK, api.DecisionList{Decisions: []api.DecisionRecord{{ID: "d-1", Kind: api.DecisionLeader}}})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/p-alpha/tasks/"+taskID+"/documents/plan.md":
+			writeJSON(w, http.StatusOK, api.Document{Path: "plan.md", Text: "# Remote Plan", SHA256: "abc", ExpectedRevision: 3})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/p-alpha/events/history":
+			writeJSON(w, http.StatusOK, api.EventHistoryPage{HeadSeq: 5, Events: []api.Event{{Seq: 5, Type: "task.moved", TaskID: taskID}}})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/p-alpha/events":
+			if !eventSent {
+				eventSent = true
+				writeJSON(w, http.StatusOK, api.EventPage{Cursor: "1:6", Events: []api.Event{{Seq: 6, Type: "task.moved", TaskID: taskID}}})
+				return
+			}
+			<-r.Context().Done()
+		default:
+			writeJSON(w, http.StatusNotFound, api.Error{Code: api.CodeNotFound, Message: "missing"})
+		}
+	}))
+	defer srv.Close()
+
+	cli, err := client.New(srv.URL, testClientID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess := &remote.Session{
+		ServerURL: srv.URL,
+		Client:    cli,
+		Project:   cli.Project("p-demo"),
+		Info:      api.Project{ID: "p-demo", Name: "demo"},
+		Home:      t.TempDir(),
+	}
+
+	h := newHarnessWrapped(t, func(*fakeBackend) Backend {
+		return NewSessionBackend(sess, "/repo/demo")
+	})
+	h.login()
+
+	var meta MetaResponse
+	if resp := getJSON(t, h, "/api/meta", &meta); resp.StatusCode != http.StatusOK {
+		t.Fatalf("meta status = %d", resp.StatusCode)
+	}
+	wantProjects := []ProjectOption{
+		{ID: "p-demo", Name: "demo", IsLocalCWD: true},
+		{ID: "p-alpha", Name: "alpha", IsLocalCWD: false},
+		{ID: "p-zebra", Name: "zebra", IsLocalCWD: false},
+	}
+	if len(meta.Projects) != len(wantProjects) {
+		t.Fatalf("meta.Projects = %+v, want %+v", meta.Projects, wantProjects)
+	}
+	for i, want := range wantProjects {
+		if meta.Projects[i] != want {
+			t.Fatalf("meta.Projects[%d] = %+v, want %+v", i, meta.Projects[i], want)
+		}
+	}
+
+	for _, ref := range []string{"alpha", "p-alpha"} {
+		var board BoardResponse
+		if resp := getJSON(t, h, "/api/projects/"+ref+"/board", &board); resp.StatusCode != http.StatusOK || board.Project != "alpha" || len(board.Tasks) != 1 || board.Tasks[0].TaskID != taskID {
+			t.Fatalf("board(%s) = %d %+v", ref, resp.StatusCode, board)
+		}
+		var detail TaskDetail
+		if resp := getJSON(t, h, "/api/projects/"+ref+"/tasks/"+taskID, &detail); resp.StatusCode != http.StatusOK || detail.Local || len(detail.AvailableActions) != 0 || len(detail.Decisions) != 1 {
+			t.Fatalf("detail(%s) = %d %+v", ref, resp.StatusCode, detail)
+		}
+		var doc DocumentResponse
+		if resp := getJSON(t, h, "/api/projects/"+ref+"/tasks/"+taskID+"/documents/plan.md", &doc); resp.StatusCode != http.StatusOK || doc.Text != "# Remote Plan" {
+			t.Fatalf("doc(%s) = %d %+v", ref, resp.StatusCode, doc)
+		}
+		var history api.EventHistoryPage
+		if resp := getJSON(t, h, "/api/projects/"+ref+"/events/history", &history); resp.StatusCode != http.StatusOK || len(history.Events) != 1 || history.Events[0].Seq != 5 {
+			t.Fatalf("history(%s) = %d %+v", ref, resp.StatusCode, history)
+		}
+		for _, write := range []struct {
+			path string
+			body string
+		}{
+			{"/api/projects/" + ref + "/tasks/" + taskID + "/move", `{"action":"pick","expected_revision":3}`},
+			{"/api/projects/" + ref + "/tasks/" + taskID + "/start", `{"expected_revision":3}`},
+			{"/api/projects/" + ref + "/chat/start", `{"message":"hi"}`},
+		} {
+			resp := h.post(write.path, write.body)
+			if resp.StatusCode != http.StatusForbidden || errorCode(t, resp) != "readonly_project" {
+				t.Fatalf("write %s: status = %d", write.path, resp.StatusCode)
+			}
+		}
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, h.server.URL+"/api/projects/p-alpha/events", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sseResp, err := (&http.Client{Jar: h.client.Jar}).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sseResp.Body.Close()
+	if sseResp.StatusCode != http.StatusOK {
+		t.Fatalf("sse status = %d", sseResp.StatusCode)
+	}
+	reader := &sseReader{scanner: bufio.NewScanner(sseResp.Body)}
+	ev, data := reader.next(t)
+	if ev != "events" || !strings.Contains(data, taskID) {
+		t.Fatalf("sse event = %s %s", ev, data)
+	}
+
+	unknownRead := h.do(http.MethodGet, "/api/projects/ghost/board", "", nil)
+	if unknownRead.StatusCode != http.StatusNotFound || errorCode(t, unknownRead) != "not_found" {
+		t.Fatalf("unknown read status = %d", unknownRead.StatusCode)
+	}
+	unknownWrite := h.post("/api/projects/ghost/tasks/"+taskID+"/move", `{"action":"pick","expected_revision":3}`)
+	if unknownWrite.StatusCode != http.StatusNotFound || errorCode(t, unknownWrite) != "not_found" {
+		t.Fatalf("unknown write status = %d", unknownWrite.StatusCode)
+	}
+}
+
+func TestSessionBackendListProjectsFallbackKeepsActiveWhenHostRecordMissing(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusNotFound, api.Error{Code: api.CodeNotFound, Message: "project  is not registered"})
+	}))
+	defer srv.Close()
+
+	cli, err := client.New(srv.URL, testClientID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess := &remote.Session{
+		ServerURL: srv.URL,
+		Client:    cli,
+		Project:   cli.Project("p-demo"),
+		Info:      api.Project{ID: "p-demo", Name: "demo"},
+		Home:      t.TempDir(),
+	}
+	sb := NewSessionBackend(sess, "/repo/demo").(*sessionBackend)
+
+	projects := sb.ListProjects(t.Context())
+	if len(projects) != 1 || projects[0] != (ProjectOption{ID: "p-demo", Name: "demo", IsLocalCWD: true}) {
+		t.Fatalf("fallback projects = %+v", projects)
+	}
+}
