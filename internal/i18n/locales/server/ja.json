@@ -306,7 +306,7 @@
   "server.startup_project_opening_sized": "kander server 起動中 [{{.V0}}/{{.V1}}] {{.V2}}: オープン中（{{.V3}}）· プロジェクト {{.V4}} · 合計 {{.V5}}",
   "server.startup_project_migrating": "kander server 起動中 [{{.V0}}/{{.V1}}] {{.V2}}: 移行中（{{.V3}}）{{.V4}}/{{.V5}} ファイル {{.V6}}% · {{.V7}}/{{.V8}} · プロジェクト {{.V9}} · 合計 {{.V10}}",
   "server.startup_project_migrating_no_bytes": "kander server 起動中 [{{.V0}}/{{.V1}}] {{.V2}}: 移行中（{{.V3}}）{{.V4}}/{{.V5}} ファイル {{.V6}}% · プロジェクト {{.V7}} · 合計 {{.V8}}",
-  "server.startup_project_migrating_compact": "kander [{{.V0}}/{{.V1}}] {{.V2}}: {{.V3}} {{.V4}}% · {{.V5}} · 合計 {{.V6}}",
+  "server.startup_project_migrating_compact": "kander [{{.V0}}/{{.V1}}] {{.V2}}: {{.V3}} {{.V4}}/{{.V5}} {{.V6}}% · {{.V7}} · {{.V8}}",
   "server.startup_phase_scanning": "スキャン",
   "server.startup_phase_writing": "書き込み",
   "server.startup_phase_checking": "検証",

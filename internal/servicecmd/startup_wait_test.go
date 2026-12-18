@@ -411,27 +411,28 @@ func TestInstallServerFailsOnHeldLockWithoutStartingProgress(t *testing.T) {
 
 func TestInstallServerChangedUnitWaitsForMigratingServerBeforeRestart(t *testing.T) {
 	h := newWorkerHost(t)
-	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	probeA, err := net.Listen("tcp", "127.0.0.1:0")
 	testassert.NoErr(t, err)
-	listen := probe.Addr().String()
-	probe.Close()
+	listenA := probeA.Addr().String()
+	probeA.Close()
+
+	probeB, err := net.Listen("tcp", "127.0.0.1:0")
+	testassert.NoErr(t, err)
+	listenB := probeB.Addr().String()
+	probeB.Close()
 
 	base := t.TempDir()
 	t.Chdir(base)
 	data := filepath.Join(base, "data")
 	testassert.NoErr(t, os.MkdirAll(data, 0o700))
 
-	opts := ServerOptions{Listen: listen, DataDir: "data", TTL: 2 * time.Minute, Renew: 20 * time.Second}
-	s, err := spec(svcinstall.KindServer, opts)
+	oldOpts := ServerOptions{Listen: listenA, DataDir: "data", TTL: 2 * time.Minute, Renew: 20 * time.Second}
+	s, err := spec(svcinstall.KindServer, oldOpts)
 	testassert.NoErr(t, err)
 	prepared, err := svcinstall.Prepare(t.Context(), s)
 	testassert.NoErr(t, err)
 	testassert.NoErr(t, prepared.Write(t.Context()))
 	h.commands()
-
-	newEntry := filepath.Join(t.TempDir(), "kander-new")
-	testassert.NoErr(t, os.WriteFile(newEntry, []byte("binary"), 0o755))
-	globalEntry = func() (string, error) { return newEntry, nil }
 
 	f, err := fs.OpenLockFile(data, filepath.Join(data, servicectl.DataLockName))
 	testassert.NoErr(t, err)
@@ -479,7 +480,7 @@ func TestInstallServerChangedUnitWaitsForMigratingServerBeforeRestart(t *testing
 				oldSrv = nil
 			}
 			mu.Unlock()
-			srv := startFakeServer(t, listen, data, 505, true, nil)
+			srv := startFakeServer(t, listenB, data, 505, true, nil)
 			mu.Lock()
 			newSrv = srv
 			mu.Unlock()
@@ -493,26 +494,32 @@ func TestInstallServerChangedUnitWaitsForMigratingServerBeforeRestart(t *testing
 		return run(ctx, name, args...)
 	}})
 
-	opts.Progress = func(servicectl.StartupProgress) {
-		startOnce.Do(func() {
-			go func() {
-				srv := startFakeServer(t, listen, data, 404, true, nil)
-				mu.Lock()
-				oldSrv = srv
-				mu.Unlock()
-				migrationReady.Store(true)
-				doneProg, _ := json.Marshal(servicectl.StartupProgress{
-					Schema: 1, PID: 404, StartedAt: now, UpdatedAt: time.Now().UTC().Format(time.RFC3339Nano),
-					Step: servicectl.StartupStepReady,
-				})
-				_ = fs.WriteTextAtomicPrivate(data, filepath.Join(data, servicectl.StartupProgressName), string(doneProg)+"\n", true)
-			}()
-		})
+	newOpts := ServerOptions{
+		Listen:  listenB,
+		DataDir: "data",
+		TTL:     2 * time.Minute,
+		Renew:   20 * time.Second,
+		Progress: func(servicectl.StartupProgress) {
+			startOnce.Do(func() {
+				go func() {
+					srv := startFakeServer(t, listenA, data, 404, true, nil)
+					mu.Lock()
+					oldSrv = srv
+					mu.Unlock()
+					migrationReady.Store(true)
+					doneProg, _ := json.Marshal(servicectl.StartupProgress{
+						Schema: 1, PID: 404, StartedAt: now, UpdatedAt: time.Now().UTC().Format(time.RFC3339Nano),
+						Step: servicectl.StartupStepReady,
+					})
+					_ = fs.WriteTextAtomicPrivate(data, filepath.Join(data, servicectl.StartupProgressName), string(doneProg)+"\n", true)
+				}()
+			})
+		},
 	}
-	res, err := Install(t.Context(), svcinstall.KindServer, opts)
+	res, err := Install(t.Context(), svcinstall.KindServer, newOpts)
 	testassert.NoErr(t, err)
-	testassert.False(t, restartBeforeDone.Load(), "restart must not run before active migration finishes")
-	testassert.True(t, res.Restarted, "changed unit must restart after migration finishes")
+	testassert.False(t, restartBeforeDone.Load(), "restart must not run before active migration on previous listen address finishes")
+	testassert.True(t, res.Restarted, "changed listen address must restart after migration finishes")
 	st := Inspect(t.Context(), []svcinstall.Kind{svcinstall.KindServer})[0]
-	testassert.True(t, st.Running && st.Managed && st.PID == 505, "expected restarted managed service pid 505, got %+v", st)
+	testassert.True(t, st.Running && st.Managed && st.PID == 505 && slices.Contains(st.Args, listenB), "expected restarted managed service pid 505 on %s, got %+v", listenB, st)
 }

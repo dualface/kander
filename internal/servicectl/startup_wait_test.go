@@ -533,6 +533,7 @@ func TestStartupDisplayTerminalNonTerminalAndLocales(t *testing.T) {
 				line := FormatStartupStatusForWidth(prog, now, 80)
 				testassert.True(t, ansi.StringWidth(line) <= 80, "lang=%s proj=%s width=%d > 80: %q", lang, proj, ansi.StringWidth(line), line)
 				testassert.Contains(t, line, "[3/13]")
+				testassert.Contains(t, line, "34,120/184,572")
 				testassert.Contains(t, line, "18%")
 				testassert.Contains(t, line, "3:10")
 				testassert.Contains(t, line, "5:42")

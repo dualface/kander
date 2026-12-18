@@ -207,7 +207,8 @@ func FormatStartupStatusForWidth(p StartupProgress, now time.Time, width int) st
 			return fitCompactProject(func(project string) string {
 				return config.Text(
 					"server.startup_project_migrating_compact",
-					p.ProjectIndex, p.ProjectTotal, project, phase, pct, projStr, totalStr,
+					p.ProjectIndex, p.ProjectTotal, project, phase,
+					formatCount(m.FilesDone), formatCount(m.FilesTotal), pct, projStr, totalStr,
 				)
 			})
 		}

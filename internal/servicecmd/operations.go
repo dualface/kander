@@ -135,7 +135,7 @@ func Install(ctx context.Context, kind svcinstall.Kind, server ServerOptions) (I
 			if st, ok := prog.StartedTime(); ok {
 				waitRef = st.UTC()
 			}
-			if err := awaitReady(ctx, s, waitRef, false, server.Progress); err != nil {
+			if err := awaitExistingServerReady(ctx, dataDir, s, prepared, waitRef, server.Progress); err != nil {
 				return result, err
 			}
 			var freshCancel context.CancelFunc
@@ -360,6 +360,63 @@ func restart(ctx context.Context, kind svcinstall.Kind, service *process) (time.
 	}
 	refTime = time.Now().UTC()
 	return refTime, svcinstall.Start(ctx, kind)
+}
+
+func awaitExistingServerReady(ctx context.Context, dataDir string, s svcinstall.Spec, prepared svcinstall.Prepared, refTime time.Time, progress func(servicectl.StartupProgress)) error {
+	var initial *servicectl.StartupProgress
+	if prog, found, readErr := servicectl.ReadStartupProgress(dataDir); readErr == nil && found && !prog.IsFinal() {
+		if st, ok := prog.StartedTime(); ok {
+			refTime = st.UTC()
+		}
+		initial = &prog
+	}
+	var staticCandidates []string
+	addCandidate := func(list []string, u string) []string {
+		if u == "" {
+			return list
+		}
+		for _, existing := range list {
+			if existing == u {
+				return list
+			}
+		}
+		return append(list, u)
+	}
+	if prepared.Found {
+		if prevURL, err := servicectl.ProbeURL(servicectl.ServiceListen(prepared.Previous)); err == nil {
+			staticCandidates = addCandidate(staticCandidates, prevURL)
+		}
+	}
+	fallbackTarget, err := servicectl.ProbeURL(servicectl.ServiceListen(s))
+	if err != nil {
+		return err
+	}
+	staticCandidates = addCandidate(staticCandidates, fallbackTarget)
+
+	ctl := servicectl.Controller{
+		Progress: progress,
+		ReadyProbe: func(probeCtx context.Context, _ string) (api.ServerInfo, bool) {
+			candidates := make([]string, 0, len(staticCandidates)+1)
+			if recorded, recErr := servicectl.RecordedURL(dataDir); recErr == nil && recorded != "" {
+				candidates = addCandidate(candidates, recorded)
+			}
+			for _, u := range staticCandidates {
+				candidates = addCandidate(candidates, u)
+			}
+			for _, u := range candidates {
+				checkCtx, cancel := context.WithTimeout(probeCtx, 2*time.Second)
+				info, infoErr := servicectl.Info(checkCtx, u)
+				cancel()
+				if infoErr != nil || !servicectl.SameDirectory(info.DataDir, dataDir) {
+					continue
+				}
+				return info, true
+			}
+			return api.ServerInfo{}, false
+		},
+	}
+	_, err = ctl.WaitForStartup(ctx, dataDir, fallbackTarget, s.LogPath, refTime, initial)
+	return err
 }
 
 func defaultAwaitServerReady(ctx context.Context, s svcinstall.Spec, refTime time.Time, startedNew bool, progress func(servicectl.StartupProgress)) error {
