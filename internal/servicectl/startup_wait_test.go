@@ -488,6 +488,8 @@ func TestSingleServerEnforcementOnHeldLock(t *testing.T) {
 		release := holdTestDataLock(t, dir)
 		defer release()
 
+		var probes atomic.Int32
+		var graceProbeTimedOut atomic.Int32
 		started := time.Now()
 		ctl := Controller{
 			Executable:        "/nonexistent/must-not-run",
@@ -495,17 +497,49 @@ func TestSingleServerEnforcementOnHeldLock(t *testing.T) {
 			LockHeldGrace:     90 * time.Millisecond,
 			ReadyPollInterval: 30 * time.Millisecond,
 			ReadyProbe: func(ctx context.Context, _ string) (api.ServerInfo, bool) {
-				if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+				if probes.Add(1) == 1 {
 					return api.ServerInfo{}, false
 				}
+				_, hasDeadline := ctx.Deadline()
+				testassert.True(t, hasDeadline, "grace probe must receive a bounded deadline")
 				<-ctx.Done()
+				testassert.ErrIs(t, ctx.Err(), context.DeadlineExceeded, "grace probe must end on deadline")
+				graceProbeTimedOut.Add(1)
 				return api.ServerInfo{}, false
 			},
 		}
 		_, err := ctl.Start(t.Context(), StartOptions{DataDir: dir, Listen: "127.0.0.1:1"})
 		testassert.Err(t, err)
 		testassert.Eq(t, err.Error(), config.Text("remote.server_lock_held", filepath.Join(dir, DataLockName)), "lock held message")
+		testassert.True(t, graceProbeTimedOut.Load() >= 2, "slow probes must stay bounded to poll slots and grace deadline, count=%d", graceProbeTimedOut.Load())
 		testassert.True(t, time.Since(started) < 500*time.Millisecond, "slow probe must be cut off at grace deadline, elapsed=%v", time.Since(started))
+	})
+
+	t.Run("lock released right before grace deadline is observed instead of failing", func(t *testing.T) {
+		dir := t.TempDir()
+		release := holdTestDataLock(t, dir)
+		released := false
+		defer func() {
+			if !released {
+				release()
+			}
+		}()
+
+		res, err := WaitHeldLockGrace(t.Context(), LockHeldGraceOptions{
+			Dir:          dir,
+			Grace:        80 * time.Millisecond,
+			PollInterval: 200 * time.Millisecond,
+			ProbeReady: func(ctx context.Context) bool {
+				<-ctx.Done()
+				if !released {
+					released = true
+					release()
+				}
+				return false
+			},
+		})
+		testassert.NoErr(t, err)
+		testassert.Eq(t, res.Outcome, LockHeldReleased, "must recheck local lock state before expiring")
 	})
 
 	t.Run("service mode held lock released during grace falls through to service start", func(t *testing.T) {

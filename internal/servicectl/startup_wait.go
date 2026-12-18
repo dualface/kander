@@ -68,18 +68,9 @@ func WaitHeldLockGrace(ctx context.Context, o LockHeldGraceOptions) (LockHeldRes
 	graceCtx, graceCancel := context.WithDeadline(waitCtx, deadline)
 	defer graceCancel()
 
-	check := func() (LockHeldResult, bool, error) {
+	checkLocal := func() (LockHeldResult, bool, error) {
 		if prog, found, readErr := ReadStartupProgress(o.Dir); readErr == nil && found && !prog.IsFinal() {
 			return LockHeldResult{Outcome: LockHeldProgress, Progress: prog}, true, nil
-		}
-		if o.ProbeReady != nil && o.ProbeReady(graceCtx) {
-			return LockHeldResult{Outcome: LockHeldReady}, true, nil
-		}
-		if err := waitCtx.Err(); err != nil {
-			return LockHeldResult{}, true, err
-		}
-		if graceCtx.Err() != nil {
-			return LockHeldResult{Outcome: LockHeldExpired}, true, nil
 		}
 		held, lockErr := DataLockHeld(o.Dir)
 		if lockErr != nil {
@@ -91,13 +82,43 @@ func WaitHeldLockGrace(ctx context.Context, o LockHeldGraceOptions) (LockHeldRes
 		return LockHeldResult{}, false, nil
 	}
 
-	if res, done, err := check(); done || err != nil {
+	check := func(probeDeadline time.Time) (LockHeldResult, bool, error) {
+		if prog, found, readErr := ReadStartupProgress(o.Dir); readErr == nil && found && !prog.IsFinal() {
+			return LockHeldResult{Outcome: LockHeldProgress, Progress: prog}, true, nil
+		}
+		if o.ProbeReady != nil {
+			if probeDeadline.After(deadline) {
+				probeDeadline = deadline
+			}
+			probeCtx, probeCancel := context.WithDeadline(graceCtx, probeDeadline)
+			ready := o.ProbeReady(probeCtx)
+			probeCancel()
+			if ready {
+				return LockHeldResult{Outcome: LockHeldReady}, true, nil
+			}
+			if err := waitCtx.Err(); err != nil {
+				return LockHeldResult{}, true, err
+			}
+		}
+		if res, done, err := checkLocal(); done || err != nil {
+			return res, true, err
+		}
+		if graceCtx.Err() != nil {
+			return LockHeldResult{Outcome: LockHeldExpired}, true, nil
+		}
+		return LockHeldResult{}, false, nil
+	}
+
+	next := started.Add(poll)
+	if res, done, err := check(next); done || err != nil {
 		return res, err
 	}
-	next := started.Add(poll)
 	for {
 		now := nowFn()
 		if !now.Before(deadline) {
+			if res, done, err := checkLocal(); done || err != nil {
+				return res, err
+			}
 			return LockHeldResult{Outcome: LockHeldExpired}, nil
 		}
 		for !next.After(now) {
@@ -115,9 +136,13 @@ func WaitHeldLockGrace(ctx context.Context, o LockHeldGraceOptions) (LockHeldRes
 		case <-timer.C:
 		}
 		if !nowFn().Before(deadline) {
+			if res, done, err := checkLocal(); done || err != nil {
+				return res, err
+			}
 			return LockHeldResult{Outcome: LockHeldExpired}, nil
 		}
-		if res, done, err := check(); done || err != nil {
+		next = next.Add(poll)
+		if res, done, err := check(next); done || err != nil {
 			return res, err
 		}
 	}
