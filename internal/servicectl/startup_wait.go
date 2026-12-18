@@ -63,15 +63,23 @@ func WaitHeldLockGrace(ctx context.Context, o LockHeldGraceOptions) (LockHeldRes
 		nowFn = time.Now
 	}
 
+	started := nowFn()
+	deadline := started.Add(grace)
+	graceCtx, graceCancel := context.WithDeadline(waitCtx, deadline)
+	defer graceCancel()
+
 	check := func() (LockHeldResult, bool, error) {
 		if prog, found, readErr := ReadStartupProgress(o.Dir); readErr == nil && found && !prog.IsFinal() {
 			return LockHeldResult{Outcome: LockHeldProgress, Progress: prog}, true, nil
 		}
-		if o.ProbeReady != nil && o.ProbeReady(waitCtx) {
+		if o.ProbeReady != nil && o.ProbeReady(graceCtx) {
 			return LockHeldResult{Outcome: LockHeldReady}, true, nil
 		}
 		if err := waitCtx.Err(); err != nil {
 			return LockHeldResult{}, true, err
+		}
+		if graceCtx.Err() != nil {
+			return LockHeldResult{Outcome: LockHeldExpired}, true, nil
 		}
 		held, lockErr := DataLockHeld(o.Dir)
 		if lockErr != nil {
@@ -83,21 +91,31 @@ func WaitHeldLockGrace(ctx context.Context, o LockHeldGraceOptions) (LockHeldRes
 		return LockHeldResult{}, false, nil
 	}
 
-	deadline := nowFn().Add(grace)
 	if res, done, err := check(); done || err != nil {
 		return res, err
 	}
+	next := started.Add(poll)
 	for {
-		remaining := deadline.Sub(nowFn())
-		if remaining <= 0 {
+		now := nowFn()
+		if !now.Before(deadline) {
 			return LockHeldResult{Outcome: LockHeldExpired}, nil
 		}
-		timer := time.NewTimer(min(poll, remaining))
+		for !next.After(now) {
+			next = next.Add(poll)
+		}
+		target := next
+		if target.After(deadline) {
+			target = deadline
+		}
+		timer := time.NewTimer(target.Sub(now))
 		select {
 		case <-waitCtx.Done():
 			timer.Stop()
 			return LockHeldResult{}, waitCtx.Err()
 		case <-timer.C:
+		}
+		if !nowFn().Before(deadline) {
+			return LockHeldResult{Outcome: LockHeldExpired}, nil
 		}
 		if res, done, err := check(); done || err != nil {
 			return res, err

@@ -382,16 +382,8 @@ func TestSingleServerEnforcementOnHeldLock(t *testing.T) {
 			Schema: 1, PID: 11, StartedAt: old, UpdatedAt: old, Step: StartupStepReady,
 		})
 
+		var probes atomic.Int32
 		var ready atomic.Bool
-		time.AfterFunc(50*time.Millisecond, func() {
-			now := time.Now().UTC().Format(time.RFC3339Nano)
-			writeTestStartupProgress(t, dir, StartupProgress{
-				Schema: 1, PID: 78, StartedAt: now, UpdatedAt: now,
-				Step: StartupStepProjects, ProjectIndex: 1, ProjectTotal: 1, Project: "fresh-start",
-			})
-		})
-		time.AfterFunc(130*time.Millisecond, func() { ready.Store(true) })
-
 		var mu sync.Mutex
 		var seen []string
 		ctl := Controller{
@@ -404,8 +396,19 @@ func TestSingleServerEnforcementOnHeldLock(t *testing.T) {
 				mu.Lock()
 				seen = append(seen, p.Project)
 				mu.Unlock()
+				if p.Project == "fresh-start" {
+					ready.Store(true)
+				}
 			},
 			ReadyProbe: func(context.Context, string) (api.ServerInfo, bool) {
+				if probes.Add(1) == 2 {
+					now := time.Now().UTC().Format(time.RFC3339Nano)
+					writeTestStartupProgress(t, dir, StartupProgress{
+						Schema: 1, PID: 78, StartedAt: now, UpdatedAt: now,
+						Step: StartupStepProjects, ProjectIndex: 1, ProjectTotal: 1, Project: "fresh-start",
+					})
+					return api.ServerInfo{}, false
+				}
 				if ready.Load() {
 					return api.ServerInfo{PID: 78}, true
 				}
@@ -415,6 +418,7 @@ func TestSingleServerEnforcementOnHeldLock(t *testing.T) {
 		info, err := ctl.Start(t.Context(), StartOptions{DataDir: dir, Listen: "127.0.0.1:1"})
 		testassert.NoErr(t, err)
 		testassert.Eq(t, info.PID, 78, "pid")
+		testassert.True(t, probes.Load() >= 3, "must probe after observing stale ready and then wait, probes=%d", probes.Load())
 		mu.Lock()
 		defer mu.Unlock()
 		testassert.True(t, len(seen) > 0 && seen[0] == "fresh-start", "must adopt new non-final progress, got %v", seen)
@@ -437,15 +441,9 @@ func TestSingleServerEnforcementOnHeldLock(t *testing.T) {
 		writeTestStartupProgress(t, r.dataDir, StartupProgress{
 			Schema: 1, PID: 12, StartedAt: old, UpdatedAt: old, Step: StartupStepReady,
 		})
-		time.AfterFunc(50*time.Millisecond, func() {
-			now := time.Now().UTC().Format(time.RFC3339Nano)
-			writeTestStartupProgress(t, r.dataDir, StartupProgress{
-				Schema: 1, PID: 42, StartedAt: now, UpdatedAt: now,
-				Step: StartupStepProjects, ProjectIndex: 1, ProjectTotal: 1, Project: "svc-proj",
-			})
-		})
-		time.AfterFunc(130*time.Millisecond, func() { r.ready.Store(true) })
 
+		var probes atomic.Int32
+		var ready atomic.Bool
 		var updates atomic.Int32
 		ctl := Controller{
 			Executable:        "/nonexistent/must-not-run",
@@ -453,7 +451,26 @@ func TestSingleServerEnforcementOnHeldLock(t *testing.T) {
 			LockHeldGrace:     2 * time.Second,
 			ReadyPollInterval: 20 * time.Millisecond,
 			ProgressInterval:  20 * time.Millisecond,
-			Progress:          func(StartupProgress) { updates.Add(1) },
+			Progress: func(p StartupProgress) {
+				updates.Add(1)
+				if p.Project == "svc-proj" {
+					ready.Store(true)
+				}
+			},
+			ReadyProbe: func(context.Context, string) (api.ServerInfo, bool) {
+				if probes.Add(1) == 2 {
+					now := time.Now().UTC().Format(time.RFC3339Nano)
+					writeTestStartupProgress(t, r.dataDir, StartupProgress{
+						Schema: 1, PID: 42, StartedAt: now, UpdatedAt: now,
+						Step: StartupStepProjects, ProjectIndex: 1, ProjectTotal: 1, Project: "svc-proj",
+					})
+					return api.ServerInfo{}, false
+				}
+				if ready.Load() {
+					return api.ServerInfo{PID: 42}, true
+				}
+				return api.ServerInfo{}, false
+			},
 		}
 		info, err := ctl.Start(t.Context(), StartOptions{DataDir: r.dataDir})
 		testassert.NoErr(t, err)
@@ -464,6 +481,31 @@ func TestSingleServerEnforcementOnHeldLock(t *testing.T) {
 		for _, call := range r.calls {
 			testassert.NotContains(t, call, "systemctl --user start", "must not invoke service start while lock held")
 		}
+	})
+
+	t.Run("slow probe is bounded by shared held lock grace deadline", func(t *testing.T) {
+		dir := t.TempDir()
+		release := holdTestDataLock(t, dir)
+		defer release()
+
+		started := time.Now()
+		ctl := Controller{
+			Executable:        "/nonexistent/must-not-run",
+			Unmanaged:         true,
+			LockHeldGrace:     90 * time.Millisecond,
+			ReadyPollInterval: 30 * time.Millisecond,
+			ReadyProbe: func(ctx context.Context, _ string) (api.ServerInfo, bool) {
+				if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+					return api.ServerInfo{}, false
+				}
+				<-ctx.Done()
+				return api.ServerInfo{}, false
+			},
+		}
+		_, err := ctl.Start(t.Context(), StartOptions{DataDir: dir, Listen: "127.0.0.1:1"})
+		testassert.Err(t, err)
+		testassert.Eq(t, err.Error(), config.Text("remote.server_lock_held", filepath.Join(dir, DataLockName)), "lock held message")
+		testassert.True(t, time.Since(started) < 500*time.Millisecond, "slow probe must be cut off at grace deadline, elapsed=%v", time.Since(started))
 	})
 
 	t.Run("service mode held lock released during grace falls through to service start", func(t *testing.T) {

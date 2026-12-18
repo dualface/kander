@@ -155,6 +155,7 @@ func prepareServer(ctx context.Context, c *client.Client, cfg *config.Config) (b
 				}
 				switch res.Outcome {
 				case servicectl.LockHeldReady:
+					prompted = true
 					v, err = probeV, probeErr
 					awaited = true
 				case servicectl.LockHeldProgress:

@@ -461,7 +461,7 @@ func TestSelfStartWaitsForAServerThatHoldsTheLockWhileStarting(t *testing.T) {
 	defer lock.Unlock()
 	time.AfterFunc(200*time.Millisecond, func() { available.Store(true) })
 	prompted, err := prepareServer(t.Context(), gateClient(t, cfg), cfg)
-	if err != nil || prompted || starts.Load() != 0 || out.Len() != 0 {
+	if err != nil || !prompted || starts.Load() != 0 || out.Len() != 0 {
 		t.Fatalf("prompted=%v err=%v starts=%d out=%q", prompted, err, starts.Load(), out.String())
 	}
 }

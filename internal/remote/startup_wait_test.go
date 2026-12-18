@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -171,10 +173,38 @@ func TestHeldLockGraceDuringSelfStart(t *testing.T) {
 	}
 
 	t.Run("stale ready progress transitions to new non-final progress and waits", func(t *testing.T) {
-		cfg, available, _, _ := serverGateFixture(t)
+		cfg, _, _, _ := serverGateFixture(t)
 		withGrace(t, 2*time.Second, 20*time.Millisecond)
 		dir := createBoard(t, cfg)
 		starts := countStarts()
+
+		var available atomic.Bool
+		var versionProbes atomic.Int32
+		v := api.VersionInfo{Protocol: api.ProtocolVersion, MinProtocol: api.MinProtocolVersion, ServerVersion: version.String()}
+		hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !available.Load() {
+				if r.URL.Path == "/api/v1/version" && versionProbes.Add(1) == 2 {
+					now := time.Now().UTC().Format(time.RFC3339Nano)
+					writeProgress(t, dir, servicectl.StartupProgress{
+						Schema: 1, PID: 124, StartedAt: now, UpdatedAt: now,
+						Step: servicectl.StartupStepProjects, ProjectIndex: 1, ProjectTotal: 1, Project: "gate",
+					})
+				}
+				conn, _, _ := w.(http.Hijacker).Hijack()
+				conn.Close()
+				return
+			}
+			switch r.URL.Path {
+			case "/api/v1/version":
+				_ = json.NewEncoder(w).Encode(v)
+			case "/api/v1/projects":
+				_ = json.NewEncoder(w).Encode(api.Project{ID: api.ProjectID("gate"), Name: "gate"})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		t.Cleanup(hs.Close)
+		cfg.Server.URL = hs.URL
 
 		lockFile, err := fs.OpenLockFile(dir, filepath.Join(dir, servicectl.DataLockName))
 		testassert.NoErr(t, err)
@@ -188,14 +218,6 @@ func TestHeldLockGraceDuringSelfStart(t *testing.T) {
 			Schema: 1, PID: 10, StartedAt: old, UpdatedAt: old, Step: servicectl.StartupStepReady,
 		})
 
-		time.AfterFunc(50*time.Millisecond, func() {
-			now := time.Now().UTC().Format(time.RFC3339Nano)
-			writeProgress(t, dir, servicectl.StartupProgress{
-				Schema: 1, PID: 124, StartedAt: now, UpdatedAt: now,
-				Step: servicectl.StartupStepProjects, ProjectIndex: 1, ProjectTotal: 1, Project: "gate",
-			})
-		})
-
 		oldWait := waitLocalServer
 		t.Cleanup(func() { waitLocalServer = oldWait })
 		var waited atomic.Int32
@@ -207,11 +229,43 @@ func TestHeldLockGraceDuringSelfStart(t *testing.T) {
 			return api.ServerInfo{}, nil
 		}
 
-		s, err := Open(t.Context(), cfg, t.TempDir())
+		prompted, err := prepareServer(t.Context(), gateClient(t, cfg), cfg)
 		testassert.NoErr(t, err)
+		testassert.True(t, prompted, "waiting for starting server must mark prompted")
+		testassert.True(t, versionProbes.Load() >= 2, "must observe stale ready before new progress is written, probes=%d", versionProbes.Load())
 		testassert.Eq(t, starts.Load(), int32(0), "must not start a second server")
 		testassert.Eq(t, waited.Load(), int32(1), "must wait for new starting server")
-		testassert.True(t, s.afterQuestion, "waiting for starting server must refresh subsequent operation budget")
+	})
+
+	t.Run("held lock ready during grace refreshes operation budget after caller deadline", func(t *testing.T) {
+		cfg, available, _, _ := serverGateFixture(t)
+		withGrace(t, 2*time.Second, 20*time.Millisecond)
+		dir := createBoard(t, cfg)
+		starts := countStarts()
+
+		lockFile, err := fs.OpenLockFile(dir, filepath.Join(dir, servicectl.DataLockName))
+		testassert.NoErr(t, err)
+		defer lockFile.Close()
+		lock, err := fs.LockExclusive(lockFile)
+		testassert.NoErr(t, err)
+		defer lock.Unlock()
+
+		shortCtx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
+		defer cancel()
+		go func() {
+			<-shortCtx.Done()
+			time.Sleep(20 * time.Millisecond)
+			available.Store(true)
+		}()
+
+		s, err := Open(shortCtx, cfg, t.TempDir())
+		testassert.NoErr(t, err)
+		testassert.ErrIs(t, shortCtx.Err(), context.DeadlineExceeded, "caller deadline should have elapsed during grace wait")
+		testassert.Eq(t, starts.Load(), int32(0), "must not start a second server")
+		testassert.True(t, s.afterQuestion, "LockHeldReady must refresh subsequent operation budget")
+		opCtx, opCancel := s.OperationContext(shortCtx)
+		defer opCancel()
+		testassert.Nil(t, opCtx.Err(), "subsequent OperationContext must have fresh budget")
 	})
 
 	t.Run("held lock released during grace proceeds to self-start", func(t *testing.T) {
