@@ -100,7 +100,16 @@ type reportedAddrListener struct {
 
 func (l reportedAddrListener) Addr() net.Addr { return l.addr }
 
+func useEnglishOutput(t *testing.T) {
+	t.Helper()
+	t.Setenv(config.EnvLang, "")
+	t.Setenv(config.EnvLangCLI, "")
+	config.ApplyLanguageArgument([]string{"--lang", "en"})
+	t.Cleanup(func() { config.ApplyLanguageArgument(nil) })
+}
+
 func TestServeOnNonLoopbackAddressWarnsAndDoesNotOpenTheBrowser(t *testing.T) {
+	useEnglishOutput(t)
 	prev := interfaceAddrs
 	interfaceAddrs = func() ([]net.Addr, error) {
 		return []net.Addr{
@@ -192,11 +201,12 @@ func TestLaunchHostsOfIPv6UnspecifiedAddressIncludeBothFamilies(t *testing.T) {
 			&net.IPNet{IP: net.ParseIP("10.0.0.2"), Mask: net.CIDRMask(8, 32)},
 			&net.IPNet{IP: net.ParseIP("2001:db8::5"), Mask: net.CIDRMask(64, 128)},
 			&net.IPNet{IP: net.ParseIP("169.254.1.1"), Mask: net.CIDRMask(16, 32)},
+			&net.IPNet{IP: net.ParseIP("fe80::2"), Mask: net.CIDRMask(64, 128)},
 		}, nil
 	}
 	t.Cleanup(func() { interfaceAddrs = prev })
 	got := launchHosts(netip.MustParseAddrPort("[::]:7000"), nil)
-	want := []string{"10.0.0.2:7000", "[2001:db8::5]:7000", "[::1]:7000"}
+	want := []string{"10.0.0.2:7000", "[2001:db8::5]:7000", "169.254.1.1:7000", "[::1]:7000"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("launchHosts = %v, want %v", got, want)
 	}

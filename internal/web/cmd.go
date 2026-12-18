@@ -210,7 +210,7 @@ func launchHosts(bound netip.AddrPort, names []string) []string {
 					continue
 				}
 				ip = ip.Unmap()
-				if ip.Is6() && addr.Is4() || ip.IsLinkLocalUnicast() || ip.IsMulticast() || ip.IsUnspecified() {
+				if ip.Is6() && addr.Is4() || ip.Is6() && ip.IsLinkLocalUnicast() || ip.IsMulticast() || ip.IsUnspecified() {
 					continue
 				}
 				host := netip.AddrPortFrom(ip, port).String()

@@ -73,6 +73,7 @@ func listenName(address string) string {
 }
 
 func validHostName(name string) bool {
+	name = strings.TrimSuffix(name, ".")
 	if name == "" || len(name) > 253 {
 		return false
 	}
@@ -87,6 +88,11 @@ func validHostName(name string) bool {
 		}
 	}
 	return true
+}
+
+func hasPort(host string) bool {
+	_, _, err := net.SplitHostPort(host)
+	return err == nil
 }
 
 type hostPolicy struct {
@@ -122,6 +128,9 @@ func allowedHosts(bound netip.AddrPort, names []string) hostPolicy {
 
 func (p hostPolicy) allows(host string) bool {
 	host = strings.ToLower(host)
+	if p.port == "80" && host != "" && !hasPort(host) {
+		host = net.JoinHostPort(strings.TrimSuffix(strings.TrimPrefix(host, "["), "]"), p.port)
+	}
 	if p.exact[host] {
 		return true
 	}

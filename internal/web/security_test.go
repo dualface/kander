@@ -19,20 +19,21 @@ func decodeJSON(response *http.Response, into any) error {
 
 func TestParseListen(t *testing.T) {
 	valid := map[string]string{
-		"127.0.0.1:0":           "127.0.0.1:0",
-		"127.0.0.1:8080":        "127.0.0.1:8080",
-		"localhost:9000":        "127.0.0.1:9000",
-		"LOCALHOST:9000":        "127.0.0.1:9000",
-		"[::1]:7000":            "[::1]:7000",
-		"127.0.0.2:81":          "127.0.0.2:81",
-		"0.0.0.0:8080":          "0.0.0.0:8080",
-		"[::]:8080":             "[::]:8080",
-		":8080":                 ":8080",
-		"192.168.1.10:80":       "192.168.1.10:80",
-		"100.64.0.7:7881":       "100.64.0.7:7881",
-		"[::ffff:10.0.0.1]:80":  "10.0.0.1:80",
-		"Box.Example.ts.net:80": "box.example.ts.net:80",
-		"myhost:0":              "myhost:0",
+		"127.0.0.1:0":            "127.0.0.1:0",
+		"127.0.0.1:8080":         "127.0.0.1:8080",
+		"localhost:9000":         "127.0.0.1:9000",
+		"LOCALHOST:9000":         "127.0.0.1:9000",
+		"[::1]:7000":             "[::1]:7000",
+		"127.0.0.2:81":           "127.0.0.2:81",
+		"0.0.0.0:8080":           "0.0.0.0:8080",
+		"[::]:8080":              "[::]:8080",
+		":8080":                  ":8080",
+		"192.168.1.10:80":        "192.168.1.10:80",
+		"100.64.0.7:7881":        "100.64.0.7:7881",
+		"[::ffff:10.0.0.1]:80":   "10.0.0.1:80",
+		"Box.Example.ts.net:80":  "box.example.ts.net:80",
+		"myhost:0":               "myhost:0",
+		"box.example.ts.net.:80": "box.example.ts.net.:80",
 	}
 	for raw, want := range valid {
 		got, err := ParseListen(raw)
@@ -40,7 +41,7 @@ func TestParseListen(t *testing.T) {
 			t.Errorf("ParseListen(%q) = %q, %v; want %q", raw, got, err, want)
 		}
 	}
-	for _, raw := range []string{"", "8080", "127.0.0.1", "127.0.0.1:99999", "127.0.0.1:-1", "127.0.0.1:abc", "[fe80::1%eth0]:80", "127.0.0.1:080", "0.0.0.0:", "bad_host:80", "-host:80", "a..b:80", "host name:80"} {
+	for _, raw := range []string{"", "8080", "127.0.0.1", "127.0.0.1:99999", "127.0.0.1:-1", "127.0.0.1:abc", "[fe80::1%eth0]:80", "127.0.0.1:080", "0.0.0.0:", "bad_host:80", "-host:80", "a..b:80", "host name:80", ".:80", "a..:80"} {
 		if got, err := ParseListen(raw); err == nil {
 			t.Errorf("ParseListen(%q) accepted as %q", raw, got)
 		}
@@ -49,11 +50,12 @@ func TestParseListen(t *testing.T) {
 
 func TestParseAllowHost(t *testing.T) {
 	valid := map[string]string{
-		"Box.Example.ts.net": "box.example.ts.net",
-		"myhost":             "myhost",
-		"192.168.1.10":       "192.168.1.10",
-		"::FFFF:10.0.0.1":    "10.0.0.1",
-		"2001:DB8::1":        "2001:db8::1",
+		"Box.Example.ts.net":  "box.example.ts.net",
+		"myhost":              "myhost",
+		"192.168.1.10":        "192.168.1.10",
+		"::FFFF:10.0.0.1":     "10.0.0.1",
+		"2001:DB8::1":         "2001:db8::1",
+		"Box.Example.ts.net.": "box.example.ts.net.",
 	}
 	for raw, want := range valid {
 		got, err := ParseAllowHost(raw)
@@ -120,6 +122,30 @@ func TestAllowedHostsAddNamedHosts(t *testing.T) {
 		if hosts.allows(host) {
 			t.Errorf("named hosts allow %s", host)
 		}
+	}
+}
+
+func TestAllowedHostsOnPort80AcceptTheOmittedDefaultPort(t *testing.T) {
+	cases := map[string][]string{
+		"127.0.0.1:80":    {"127.0.0.1", "localhost", "[::1]", "127.0.0.1:80"},
+		"192.168.1.10:80": {"192.168.1.10", "box.example.ts.net", "box.example.ts.net:80"},
+		"0.0.0.0:80":      {"192.168.1.10", "[2001:db8::1]", "localhost", "box.example.ts.net", "10.0.0.1:80"},
+	}
+	for bound, want := range cases {
+		hosts := allowedHosts(netip.MustParseAddrPort(bound), []string{"box.example.ts.net"})
+		for _, host := range want {
+			if !hosts.allows(host) {
+				t.Errorf("%s does not allow %q", bound, host)
+			}
+		}
+		for _, host := range []string{"evil.example", "evil.example:80", "192.168.1.10:8080", "box.example.ts.net:8080"} {
+			if hosts.allows(host) {
+				t.Errorf("%s allows %q", bound, host)
+			}
+		}
+	}
+	if hosts := allowedHosts(netip.MustParseAddrPort("192.168.1.10:8080"), nil); hosts.allows("192.168.1.10") {
+		t.Error("a host without a port is accepted on a port other than 80")
 	}
 }
 

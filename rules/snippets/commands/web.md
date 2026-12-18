@@ -45,7 +45,7 @@ kander web --listen 0.0.0.0:7881 --allow-host box.example.ts.net
 
 ## Output
 
-- Without `--json`, one line with the launch URL on stdout, then nothing until the command ends; warnings go to stderr. `--json` is refused with a usage error (exit 2) because the command streams a page, not a result.
+- Without `--json`, a notice and one or more launch URLs on stdout, one URL per line, then nothing until the command ends; warnings go to stderr. `--json` is refused with a usage error (exit 2) because the command streams a page, not a result.
 
 ## Rejections
 
