@@ -58,6 +58,35 @@ func TestDeliverStep5DirtyWorktreeDefersStep6UntilCleaned(t *testing.T) {
 	testassert.Eq(t, len(env.listRemoteTaskBranches(task.TaskID)), 0)
 }
 
+func TestDeliverStep5DirtyWorktreeRespectsUntrackedWithShowUntrackedNo(t *testing.T) {
+	env := newDeliverTestEnv(t, deliverModeOrigin, "main")
+	task, _, taskDir := env.createCard("dirty-show-untracked-no", "", "", "working", true, true)
+	commit := deliverTestCommitFile(t, taskDir, "feat.txt", "ok\n", "feature commit")
+	env.createPlan(task.TaskID, env.base, commit, true, true)
+	ownBranch := env.pushRemoteTaskBranch(taskDir, task.TaskID, "g1", commit)
+
+	deliverTestGit(t, env.mainDir, "config", "status.showUntrackedFiles", "no")
+	untracked := filepath.Join(env.mainDir, "untracked-note.txt")
+	testassert.NoErr(t, os.WriteFile(untracked, []byte("keep\n"), 0o600))
+
+	res, err := executeDeliver(t.Context(), env.session, env.cfg, taskDir, task.TaskID, "ref-untracked-no")
+	testassert.NoErr(t, err)
+	testassert.True(t, res.LocalSync != nil && res.LocalSync.Status == deliverSyncNotSynced)
+	testassert.Eq(t, res.Steps.CleanupRemote, deliverStepSkipped)
+	testassert.Eq(t, deliverTestGit(t, env.mainDir, "rev-parse", "refs/heads/main"), env.base, "local main must stay untouched")
+	testassert.Eq(t, len(env.listRemoteTaskBranches(task.TaskID)), 1, "remote task branch must stay until local sync succeeds")
+
+	testassert.NoErr(t, os.Remove(untracked))
+	rerun, err := executeDeliver(t.Context(), env.session, env.cfg, taskDir, task.TaskID, "ref-untracked-no")
+	testassert.NoErr(t, err)
+	testassert.True(t, rerun.LocalSync != nil && rerun.LocalSync.Status == deliverSyncSynced)
+	testassert.Eq(t, rerun.Steps.CleanupRemote, deliverStepPerformed)
+	testassert.Eq(t, len(rerun.DeletedRemoteBranches), 1)
+	testassert.Eq(t, rerun.DeletedRemoteBranches[0], ownBranch)
+	testassert.Eq(t, deliverTestGit(t, env.mainDir, "rev-parse", "refs/heads/main"), commit)
+	testassert.Eq(t, len(env.listRemoteTaskBranches(task.TaskID)), 0)
+}
+
 func TestDeliverStep5UncheckedOutBranchVariants(t *testing.T) {
 	t.Run("unchecked-out ancestor fast-forwards via update-ref", func(t *testing.T) {
 		env := newDeliverTestEnv(t, deliverModeOrigin, "main")

@@ -681,10 +681,29 @@ func TestDeliverConflictAndManualViaCommitRerun(t *testing.T) {
 	foreign := deliverTestCommitFile(t, env.mainDir, "shared.txt", "main version\n", "conflicting main change")
 	deliverTestGit(t, env.mainDir, "push", "origin", "main")
 
+	originRefsBefore := deliverTestGit(t, env.bareDir, "for-each-ref")
+	gitLog := installFakeGit(t)
+	env.resetWrites()
+
 	_, err := executeDeliver(t.Context(), env.session, env.cfg, taskDir, task.TaskID, "ref-conflict")
 	testassert.Err(t, err)
 	testassert.Contains(t, err.Error(), "rules/snippets/git-integrate.md")
 	testassert.Contains(t, err.Error(), "via_commit")
+	testassert.Contains(t, err.Error(), "kander move")
+	testassert.Eq(t, len(fakeGitCalls(t, gitLog, "push")), 0, "conflict from working must execute zero git push calls")
+	testassert.Eq(t, deliverTestGit(t, env.bareDir, "for-each-ref"), originRefsBefore, "conflict from working must not push any ref to origin")
+	testassert.Eq(t, len(env.recordedWrites()), 0, "conflict preflight from working must make zero server writes")
+
+	_, err = env.session.MoveTask(t.Context(), task.TaskID, api.Move{State: "review", DeliveryCommit: commit})
+	testassert.NoErr(t, err)
+	originRefsAfterReview := deliverTestGit(t, env.bareDir, "for-each-ref")
+	testassert.NoErr(t, os.WriteFile(gitLog, nil, 0o600))
+	_, err = executeDeliver(t.Context(), env.session, env.cfg, taskDir, task.TaskID, "ref-conflict")
+	testassert.Err(t, err)
+	testassert.Contains(t, err.Error(), "rules/snippets/git-integrate.md")
+	testassert.Contains(t, err.Error(), "via_commit")
+	testassert.Eq(t, len(fakeGitCalls(t, gitLog, "push")), 0, "conflict from review must execute zero git push calls")
+	testassert.Eq(t, deliverTestGit(t, env.bareDir, "for-each-ref"), originRefsAfterReview, "conflict from review must not mutate any origin ref")
 
 	remoteHeadAfterConflict := strings.Fields(deliverTestGit(t, env.mainDir, "ls-remote", "--heads", "origin", "refs/heads/main"))[0]
 	testassert.Eq(t, remoteHeadAfterConflict, foreign, "conflict must not push to target")
@@ -719,6 +738,64 @@ func TestDeliverConflictAndManualViaCommitRerun(t *testing.T) {
 	testassert.Eq(t, res.Steps.CleanupRemote, deliverStepPerformed)
 	testassert.True(t, res.Integration != nil && res.Integration.Containment == api.IntegrationVia && res.Integration.ViaCommit == mergeCommit)
 	testassert.Eq(t, deliverTestGit(t, env.mainDir, "rev-parse", "refs/heads/main"), mergeCommit)
+	testassert.Eq(t, len(env.listRemoteTaskBranches(task.TaskID)), 0)
+}
+
+func TestDeliverReplayedTargetNotAncestorRefusesStep5(t *testing.T) {
+	env := newDeliverTestEnv(t, deliverModeOrigin, "main")
+	task, _, taskDir := env.createCard("replayed-step5", "", "", "working", true, true)
+	commit := deliverTestCommitFile(t, taskDir, "replayed.txt", "replayed payload\n", "reviewed commit")
+	env.createPlan(task.TaskID, env.base, commit, true, true)
+	env.pushRemoteTaskBranch(taskDir, task.TaskID, "g1", commit)
+
+	replayDir := filepath.Join(t.TempDir(), "replay-clone")
+	deliverTestGit(t, t.TempDir(), "clone", "-q", env.bareDir, replayDir)
+	deliverTestGit(t, replayDir, "config", "user.name", "Deliver Tester")
+	deliverTestGit(t, replayDir, "config", "user.email", "deliver@example.com")
+	deliverTestGit(t, replayDir, "fetch", "-q", taskDir, commit)
+	deliverTestCommitFile(t, replayDir, "unrelated.txt", "unrelated\n", "foreign commit")
+	deliverTestGit(t, replayDir, "cherry-pick", commit)
+	deliverTestGit(t, replayDir, "push", "-q", "origin", "HEAD:refs/heads/main")
+
+	_, err := executeDeliver(t.Context(), env.session, env.cfg, taskDir, task.TaskID, "ref-replay")
+	testassert.Err(t, err)
+	testassert.Contains(t, err.Error(), commit)
+	testassert.Eq(t, deliverTestGit(t, env.mainDir, "rev-parse", "refs/heads/main"), env.base, "local main must not sync when C is not an ancestor")
+	testassert.Eq(t, len(env.listRemoteTaskBranches(task.TaskID)), 1, "remote task branch must not be deleted when C is not an ancestor")
+}
+
+func TestDeliverRerunCleansPostConfirmAutoMergeRef(t *testing.T) {
+	env := newDeliverTestEnv(t, deliverModeOrigin, "main")
+	task, _, taskDir := env.createCard("automerge-cleanup", "", "", "working", true, true)
+	commit := deliverTestCommitFile(t, taskDir, "task-side.txt", "task\n", "task change")
+	env.createPlan(task.TaskID, env.base, commit, true, true)
+	ownBranch := env.pushRemoteTaskBranch(taskDir, task.TaskID, "g1", commit)
+
+	deliverTestCommitFile(t, env.mainDir, "main-side.txt", "main\n", "non-conflicting main change")
+	deliverTestGit(t, env.mainDir, "push", "origin", "main")
+
+	_ = installFakeGit(t)
+	sentinel := filepath.Join(t.TempDir(), "fail-automerge-delete-once")
+	t.Setenv(envFakeGitFailOnce, sentinel+"|update-ref -d refs/kander/auto-merge/")
+
+	_, err := executeDeliver(t.Context(), env.session, env.cfg, taskDir, task.TaskID, "ref-automerge")
+	testassert.Err(t, err)
+
+	integrated, err := env.session.Project.TaskIntegration(t.Context(), task.TaskID)
+	testassert.NoErr(t, err)
+	testassert.Eq(t, integrated.Phase, "integrated")
+	testassert.NotEq(t, deliverTestGit(t, taskDir, "for-each-ref", "refs/kander/auto-merge"), "", "private auto-merge ref must remain after interrupted cleanup")
+
+	env.resetWrites()
+	rerun, err := executeDeliver(t.Context(), env.session, env.cfg, taskDir, task.TaskID, "ref-automerge")
+	testassert.NoErr(t, err)
+	testassert.Eq(t, rerun.Steps.Integrate, deliverStepAlreadyDone)
+	testassert.Eq(t, rerun.Steps.VerifyAndSync, deliverStepPerformed)
+	testassert.Eq(t, rerun.Steps.CleanupRemote, deliverStepPerformed)
+	testassert.Eq(t, len(rerun.DeletedRemoteBranches), 1)
+	testassert.Eq(t, rerun.DeletedRemoteBranches[0], ownBranch)
+	testassert.Eq(t, len(env.recordedWrites()), 0, "rerun cleanup must not send server writes")
+	testassert.Eq(t, deliverTestGit(t, taskDir, "for-each-ref", "refs/kander/auto-merge"), "", "rerun must clean leftover private auto-merge ref")
 	testassert.Eq(t, len(env.listRemoteTaskBranches(task.TaskID)), 0)
 }
 

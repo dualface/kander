@@ -18,6 +18,7 @@
   "deliver.check_failed": "delivery check for {{.V0}} ({{.V1}}) returned {{.V2}}:\n{{.V3}}\nFix the reported issues before delivering.",
   "deliver.check_error": "delivery check for {{.V0}} ({{.V1}}) did not finish: {{.V2}}",
   "deliver.integration_manual_via": "{{.V0}}\nNext step: follow the manual merge and via_commit flow in rules/snippets/git-integrate.md, then rerun kander deliver {{.V1}} --decision {{.V2}} to continue from Step 5.",
+  "deliver.integration_manual_via_from_working": "{{.V0}}\nNext step: run kander move {{.V1}} review --delivery-commit {{.V2}} to publish the delivery, follow the manual merge and via_commit flow in rules/snippets/git-integrate.md, then rerun kander deliver {{.V1}} --decision {{.V3}} to continue from Step 5.",
   "deliver.checkout_blocked": "{{.V0}}\nNo changes were stashed, reset, or discarded. Next step: follow the exception in KANDER-GIT-RULES.md \"Local Change Protection\" — report the obstruction, have the user resolve it, and rerun kander deliver {{.V1}} --decision {{.V2}} (using the same operation_id {{.V3}}).",
   "deliver.target_missing_commit": "integration target {{.V0}} ({{.V1}}) does not contain commit {{.V2}}",
   "deliver.sync_dirty_worktree": "worktree {{.V0}} has uncommitted or untracked changes",

@@ -225,7 +225,7 @@ func syncCheckedOutDeliverTarget(ctx context.Context, holder, target, localTip, 
 			return deliverLocalSync{Status: deliverSyncNotSynced, Worktree: holder, Reason: t("deliver.sync_worktree_inaccessible", holder)}, false, nil
 		}
 	}
-	statusRes, err := deliverGitCapture(ctx, holder, "status", "--porcelain=v1", "-z")
+	statusRes, err := deliverGitCapture(ctx, holder, "--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=all", "-z")
 	if err != nil {
 		return deliverLocalSync{}, false, err
 	}

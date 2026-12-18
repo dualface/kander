@@ -18,6 +18,7 @@
   "deliver.check_failed": "卡片 {{.V0}}（{{.V1}}）的交付分析结果为 {{.V2}}：\n{{.V3}}\n请先修复报告的问题后再交付。",
   "deliver.check_error": "卡片 {{.V0}}（{{.V1}}）的交付分析未能完成：{{.V2}}",
   "deliver.integration_manual_via": "{{.V0}}\n下一步：按 rules/snippets/git-integrate.md 中的手动合并与 via_commit 流程完成集成，然后重跑 kander deliver {{.V1}} --decision {{.V2}} 从第 5 步继续。",
+  "deliver.integration_manual_via_from_working": "{{.V0}}\n下一步：先运行 kander move {{.V1}} review --delivery-commit {{.V2}} 发布交付，再按 rules/snippets/git-integrate.md 中的手动合并与 via_commit 流程完成集成，然后重跑 kander deliver {{.V1}} --decision {{.V3}} 从第 5 步继续。",
   "deliver.checkout_blocked": "{{.V0}}\n未执行任何 stash、reset 或丢弃改动。下一步：按 KANDER-GIT-RULES.md「Local Change Protection」中的例外报告阻挡，待用户解决后重跑 kander deliver {{.V1}} --decision {{.V2}}（使用同一个 operation_id {{.V3}}）。",
   "deliver.target_missing_commit": "集成目标 {{.V0}}（{{.V1}}）未包含提交 {{.V2}}",
   "deliver.sync_dirty_worktree": "工作树 {{.V0}} 存在未提交或未跟踪改动",

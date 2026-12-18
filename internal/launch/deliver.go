@@ -86,9 +86,15 @@ type deliverKeptBranch struct {
 	Reason string `json:"reason"`
 }
 
+type savedIntegrationAttempt struct {
+	Request api.IntegrationRequest `json:"request"`
+}
+
 type savedIntegrationOperation struct {
-	Schema  int                       `json:"schema"`
-	Options remote.IntegrationOptions `json:"options"`
+	Schema   int                       `json:"schema"`
+	Options  remote.IntegrationOptions `json:"options"`
+	Attempts []savedIntegrationAttempt `json:"attempts"`
+	Result   *api.Integration          `json:"result,omitempty"`
 }
 
 func NewDeliverCommand() *cobra.Command {
@@ -231,6 +237,12 @@ func executeDeliver(ctx context.Context, session *remote.Session, cfg *config.Co
 		result.Steps.CheckDelivery = deliverStepPerformed
 		result.DeliveryCheck = &deliverCheckSummary{Status: check.StatusPass, BaseCommit: baseCommit}
 
+		if !intDone {
+			if err := session.PreflightDeliverIntegration(ctx, gitDir, task.TaskID, targetRef, commit); err != nil {
+				return result, wrapDeliverIntegrationError(err, task.TaskID, commit, decision, operationID, true)
+			}
+		}
+
 		if _, err := session.MoveTask(ctx, task.TaskID, api.Move{State: "review", DeliveryCommit: commit}); err != nil {
 			return result, err
 		}
@@ -239,6 +251,9 @@ func executeDeliver(ctx context.Context, session *remote.Session, cfg *config.Co
 
 	var integration api.Integration
 	if intDone {
+		if err := finishDeliverCompletedIntegration(ctx, session, gitDir, operationID, existingIntegration); err != nil {
+			return result, err
+		}
 		integration = existingIntegration
 		result.Steps.Integrate = deliverStepAlreadyDone
 	} else {
@@ -254,7 +269,7 @@ func executeDeliver(ctx context.Context, session *remote.Session, cfg *config.Co
 			Decision:    decision,
 		})
 		if err != nil {
-			return result, wrapDeliverIntegrationError(err, task.TaskID, decision, operationID)
+			return result, wrapDeliverIntegrationError(err, task.TaskID, commit, decision, operationID, false)
 		}
 		integration = integrated
 		result.Steps.Integrate = deliverStepPerformed
@@ -267,12 +282,7 @@ func executeDeliver(ctx context.Context, session *remote.Session, cfg *config.Co
 		ViaCommit:      integration.Request.ViaCommit,
 	}
 
-	confirmAncestor := integration.Request.ConfirmAncestor()
-	if !api.CommitSHA(confirmAncestor) {
-		confirmAncestor = commit
-	}
-
-	remoteTip, localSync, syncOK, err := verifyAndSyncDeliverTarget(ctx, gitDir, session.Info.Remote, localBound, target, confirmAncestor)
+	remoteTip, localSync, syncOK, err := verifyAndSyncDeliverTarget(ctx, gitDir, session.Info.Remote, localBound, target, commit)
 	if err != nil {
 		return result, err
 	}
@@ -474,6 +484,41 @@ func integrationCompletedFor(value api.Integration, taskID string, generation ui
 	return false
 }
 
+func finishDeliverCompletedIntegration(ctx context.Context, session *remote.Session, gitDir, operationID string, completed api.Integration) error {
+	action, found, err := session.PeekAction("integration", operationID)
+	if err != nil || !found {
+		return err
+	}
+	savedOptions, ok := matchesDeliverCompletedIntegration(action.Result, completed)
+	if !ok {
+		return nil
+	}
+	if session.WorkerStarter == nil {
+		session.WorkerStarter = startRemoteWorker
+	}
+	_, err = session.Integrate(ctx, gitDir, savedOptions)
+	return err
+}
+
+func matchesDeliverCompletedIntegration(raw []byte, completed api.Integration) (remote.IntegrationOptions, bool) {
+	if len(raw) == 0 || completed.Request.ExecutionID == "" {
+		return remote.IntegrationOptions{}, false
+	}
+	var saved savedIntegrationOperation
+	if err := json.Unmarshal(raw, &saved); err != nil || saved.Schema != 1 {
+		return remote.IntegrationOptions{}, false
+	}
+	if saved.Result != nil && saved.Result.Request.ExecutionID == completed.Request.ExecutionID {
+		return saved.Options, true
+	}
+	for _, attempt := range saved.Attempts {
+		if attempt.Request.ExecutionID == completed.Request.ExecutionID {
+			return saved.Options, true
+		}
+	}
+	return remote.IntegrationOptions{}, false
+}
+
 func checkDeliverRecordedDecision(session *remote.Session, taskID, operationID, decision string) error {
 	action, found, err := session.PeekAction("integration", operationID)
 	if err != nil {
@@ -530,7 +575,7 @@ func runDeliverCheck(ctx context.Context, gitDir, expectedRemote string, localBo
 	}
 }
 
-func wrapDeliverIntegrationError(err error, taskID, decision, operationID string) error {
+func wrapDeliverIntegrationError(err error, taskID, commit, decision, operationID string, fromWorking bool) error {
 	code, msg := command.Describe(err)
 	decisionArg := formatDeliverDecisionArg(decision)
 	if code == "integration_target_checkout_blocked" {
@@ -542,10 +587,14 @@ func wrapDeliverIntegrationError(err error, taskID, decision, operationID string
 		}
 	}
 	if strings.Contains(msg, "via_commit") {
+		wrappedMsg := t("deliver.integration_manual_via", msg, taskID, decisionArg)
+		if fromWorking {
+			wrappedMsg = t("deliver.integration_manual_via_from_working", msg, taskID, commit, decisionArg)
+		}
 		return &command.Failure{
 			Code:    code,
 			Status:  1,
-			Message: t("deliver.integration_manual_via", msg, taskID, decisionArg),
+			Message: wrappedMsg,
 			Err:     err,
 		}
 	}

@@ -18,6 +18,7 @@
   "deliver.check_failed": "カード {{.V0}}（{{.V1}}）の配信チェック結果は {{.V2}} でした:\n{{.V3}}\n報告された問題を修正してから配信してください。",
   "deliver.check_error": "カード {{.V0}}（{{.V1}}）の配信チェックを完了できませんでした: {{.V2}}",
   "deliver.integration_manual_via": "{{.V0}}\n次の手順: rules/snippets/git-integrate.md の手動マージおよび via_commit フローに従って統合を完了し、その後 kander deliver {{.V1}} --decision {{.V2}} を再実行してステップ 5 から続行してください。",
+  "deliver.integration_manual_via_from_working": "{{.V0}}\n次の手順: 先に kander move {{.V1}} review --delivery-commit {{.V2}} で配信を公開し、rules/snippets/git-integrate.md の手動マージおよび via_commit フローに従って統合を完了してから kander deliver {{.V1}} --decision {{.V3}} を再実行してステップ 5 から続行してください。",
   "deliver.checkout_blocked": "{{.V0}}\nstash・reset・変更破棄は一切行っていません。次の手順: KANDER-GIT-RULES.md「Local Change Protection」の例外に従いブロックを報告し、ユーザーが解消した後に同じ operation_id {{.V3}} で kander deliver {{.V1}} --decision {{.V2}} を再実行してください。",
   "deliver.target_missing_commit": "統合対象 {{.V0}}（{{.V1}}）にコミット {{.V2}} が含まれていません",
   "deliver.sync_dirty_worktree": "ワークツリー {{.V0}} に未コミットまたは未追跡の変更があります",
