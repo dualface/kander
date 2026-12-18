@@ -214,5 +214,6 @@ var requiredFlags = map[string][]string{
 	"resume":          {"--message", "text"},
 	"residual record": {"--file", "residuals.json"},
 	"residual triage": {"--file", "triage.json", "--kind", "leader", "--decision", "ref-1"},
+	"review skip":     {"--reason", "docs only"},
 	"update":          {"--document", "spec.md", "--file", "/nonexistent/input.md", "--expect-revision", "1"},
 }

@@ -53,7 +53,7 @@ A failed remote `start` or takeover `resume` adds notice `launch_diagnostics` wi
 | `timeout` | 3 | `events tail`: `--timeout` expired before `--limit` matching events were received |
 | `failed` | 1 (or 2 for `review` evidence subcommands) | A failure without a more specific class |
 
-`review` evidence subcommands (`plan`, `extend-plan`, `assign`, `disposition`, `interpret`, `map-legacy`, `abandon`, `aggregate`, `advance`, `close`, `progress`, `publication`, `confirm`) report runtime and service failures with exit status `2` by contract (`dispositionFailure`), while still emitting the classified error code in the JSON error object.
+`review` evidence subcommands (`plan`, `extend-plan`, `assign`, `disposition`, `interpret`, `map-legacy`, `abandon`, `aggregate`, `advance`, `close`, `finish`, `skip`, `progress`, `publication`, `confirm`) report runtime and service failures with exit status `2` by contract (`dispositionFailure`), while still emitting the classified error code in the JSON error object.
 
 `binding_busy` is HTTP 409 for a repository binding blocked by in-flight work. The existing error envelope has no extra blocker field: `message` contains `<category> [<ID>, ...]: <action>`, with populated categories separated by semicolons. Categories are cards, integrations, group leases, start orders, and groups; IDs within a category are sorted. Each category includes an action to end its work. It follows the ordinary service-code priority below.
 

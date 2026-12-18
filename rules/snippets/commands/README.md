@@ -1,6 +1,6 @@
 # Commands
 
-Before a command's first use, read its contract up to `## Output`, unless your snippet replaces it.
+Read a command's contract up to `## Output` before first use unless a snippet replaces it.
 
 JSON help: `kander help --json [<command>]`.
 Global flags: `--lang`, `--json`.
@@ -17,38 +17,38 @@ Global flags: `--lang`, `--json`.
 | `gc` | Reclaim | user | `snippets/commands/gc.md` |
 | `terminal` | Launchers | user | `snippets/commands/terminal.md` |
 | `agent` | Agents | user | `snippets/commands/agent.md` |
-| `hook` | Event hooks | user | `snippets/commands/hook.md` |
-| `events` | Event log | user/scripts | `snippets/commands/events.md` |
+| `hook` | Hooks | user | `snippets/commands/hook.md` |
+| `events` | Events | user/scripts | `snippets/commands/events.md` |
 | `init` | Initialize | user | `snippets/commands/init.md` |
-| `policy` | Project policy | user | `snippets/commands/policy.md` |
+| `policy` | Policy | user | `snippets/commands/policy.md` |
 | `host` | Hosts | user/orchestrator | `snippets/commands/host.md` |
-| `order` | Start orders | user/orchestrator | `snippets/commands/order.md` |
+| `order` | Orders | user/orchestrator | `snippets/commands/order.md` |
 | `list` | Cards | creator/user | `snippets/commands/list.md` |
 | `show` | Card/revision | executors | `snippets/commands/show.md` |
 | `new` | Create | creator | `snippets/commands/new.md` |
 | `assign` | Assignment | user | `snippets/commands/assign.md` |
 | `decision` | Decisions | user/leader/orchestrator | `snippets/commands/decision.md` |
-| `residual` | Residual ledger | executor/triage/user/leader | `snippets/commands/residual.md` |
+| `residual` | Residuals | executor/triage/user/leader | `snippets/commands/residual.md` |
 | `move` | Move | executor/orchestrator/creator | `snippets/commands/move.md` |
 | `pick` | Pick | creator/orchestrator | `snippets/commands/pick.md` |
-| `confirm` | Confirm request | submitter | `snippets/commands/confirm.md` |
+| `confirm` | Confirm | submitter | `snippets/commands/confirm.md` |
 | `update` | Publish | executor/creator | `snippets/commands/update.md` |
 | `start` | Launch | creator/orchestrator | `snippets/commands/start.md` |
 | `orchestrate` | Orchestration | creator | `snippets/commands/orchestrate.md` |
-| `resume` | Resume | orchestrator (notify)/user | `snippets/commands/resume.md` |
+| `resume` | Resume | orchestrator/user | `snippets/commands/resume.md` |
 | `notify` | Notification | orchestrator | `snippets/commands/notify.md` |
 | `request` | Requests | orchestrator/executor | `snippets/commands/notify.md` "Request command" |
 | `dispatch` | Dispatch | orchestrator | `snippets/commands/dispatch.md` |
 | `dismiss` | Dismiss | orchestrator/user | `snippets/commands/dismiss.md` |
 | `check` | Validate | executor/orchestrator | `snippets/commands/check.md` |
-| `guard-write` | Preflight | agent hooks | `snippets/commands/guard-write.md` |
+| `guard-write` | Preflight | hooks | `snippets/commands/guard-write.md` |
 | `subscribe` | Events | orchestrator | `snippets/commands/subscribe.md` |
 | `coordinator` | Checkpoints | orchestrator | `snippets/commands/coordinator.md` |
-| `review` | Evidence | main agent, orchestrator | `snippets/commands/review.md` |
-| `issue` | Issues | user, issue session | `snippets/commands/issue.md` |
-| `web` | Browser board | user | `snippets/commands/web.md` |
+| `review` | Evidence | agent/orchestrator | `snippets/commands/review.md` |
+| `issue` | Issues | user/issue | `snippets/commands/issue.md` |
+| `web` | Web | user | `snippets/commands/web.md` |
 
-The block omits the contracts' "Additional Syntax" forms, like `request`, `review confirm`, `coordinator integrate`.
+Omits "Additional Syntax" forms (e.g. `request`, `review confirm`, `coordinator integrate`).
 
 ```text
 kander config
@@ -153,6 +153,8 @@ kander review advance <absolute-CWD> <absolute-advance-request.json>
 kander review close <absolute-CWD> <absolute-close-request.json>
 kander review progress <absolute-CWD> <task-id>
 kander review publication <absolute-CWD> <publication-id>
+kander review finish <absolute-CWD> <batch-id> [--basis <ROLE>=<text>]...
+kander review skip <absolute-CWD> <task-id> --reason <text> [--base <full-SHA>] [--requirement-decision <ROLE>=<decision-id>]...
 kander review --schema
 kander review <plan|extend-plan|assign|disposition|interpret|map-legacy|advance|close|abandon> --schema
 kander issue repo [--repo HOST/OWNER/REPO]

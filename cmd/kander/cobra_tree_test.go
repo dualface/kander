@@ -133,11 +133,13 @@ var samplePositionals = map[string][]string{
 	"review confirm":               {"/abs/repo", "publication-1", sampleTask},
 	"review disposition":           {"/abs/repo", "/abs/record.json", "3"},
 	"review extend-plan":           {"/abs/repo", "/abs/extension.json"},
+	"review finish":                {"/abs/repo", "batch-1"},
 	"review interpret":             {"/abs/repo", "/abs/interpretation.json"},
 	"review map-legacy":            {"/abs/repo", "/abs/map.json"},
 	"review plan":                  {"/abs/repo", "/abs/plan.json"},
 	"review progress":              {"/abs/repo", sampleTask},
 	"review publication":           {"/abs/repo", "publication-1"},
+	"review skip":                  {"/abs/repo", sampleTask},
 	"server export":                {},
 	"server gc":                    {},
 	"server import":                {},
@@ -165,7 +167,7 @@ var samplePositionals = map[string][]string{
 }
 
 var sampleValues = map[string]string{
-	"action": "inspect", "advance-file": "advance.json", "allow-host": "box.example.ts.net", "after-seq": "1", "agent": "claude", "assignee": "alice", "base": "abc123", "batch-id": "batch-1", "before-seq": "2",
+	"action": "inspect", "advance-file": "advance.json", "allow-host": "box.example.ts.net", "after-seq": "1", "agent": "claude", "assignee": "alice", "base": "abc123", "basis": "PMQA=verified", "batch-id": "batch-1", "before-seq": "2",
 	"card": sampleTask, "category": "environment", "commit": "HEAD", "contract-decision-file": "decision.md", "cursor": "opaque", "data": "/tmp/data", "decision": "ref-1",
 	"delivery-commit": "abc123", "description-file": "description.md", "difficulty": "standard", "disposition": "reviews/a.json", "dispatch-id": "dispatch-1", "document": "plan.md",
 	"duplicate-of": sampleTask, "event-file": "event.json", "event-id": "ep-1:1", "evidence-file": "evidence.json", "execution-epoch": "2", "expect-revision": "3",
@@ -196,6 +198,9 @@ func sampleValue(path, flag string) (string, bool) {
 	}
 	if path == "server export" && flag == "state" {
 		return "done", true
+	}
+	if path == "review skip" && flag == "base" {
+		return strings.Repeat("a", 40), true
 	}
 	value, ok := sampleValues[flag]
 	return value, ok
