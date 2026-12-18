@@ -69,15 +69,18 @@ func checkFakeGitForward(real string) error {
 	return os.Setenv(envFakeGitDepth, strconv.Itoa(depth+1))
 }
 
+func fakeGitName() string {
+	if runtime.GOOS == "windows" {
+		return "git.exe"
+	}
+	return "git"
+}
+
 func writeFakeGit(t *testing.T) string {
 	t.Helper()
 	self, err := os.Executable()
 	testassert.NoErr(t, err)
-	name := "git"
-	if runtime.GOOS == "windows" {
-		name += ".exe"
-	}
-	path := filepath.Join(t.TempDir(), name)
+	path := filepath.Join(t.TempDir(), fakeGitName())
 	testassert.NoErr(t, os.WriteFile(path, []byte(testkit.ReadFile(t, self)), 0o700))
 	return path
 }
@@ -120,7 +123,9 @@ func runFakeGit(t *testing.T, path string, env []string, args ...string) (int, s
 
 func TestFakeGitRefusesToForwardToItself(t *testing.T) {
 	path := writeFakeGit(t)
-	code, out := runFakeGit(t, path, []string{envFakeGitReal + "=" + path}, "version")
+	alias := filepath.Join(filepath.Dir(path), "fake-git-alias"+filepath.Ext(path))
+	testassert.NoErr(t, os.Link(path, alias))
+	code, out := runFakeGit(t, path, []string{envFakeGitReal + "=" + alias}, "-test.run=^$")
 	testassert.Eq(t, code, 127, out)
 	testassert.Contains(t, out, "is this fake git itself")
 }
@@ -142,6 +147,21 @@ func TestFakeGitBoundsNestedForwarding(t *testing.T) {
 	code, out = runFakeGit(t, path, []string{real, envFakeGitDepth + "=" + strconv.Itoa(fakeGitMaxDepth)})
 	testassert.Eq(t, code, 127, out)
 	testassert.Contains(t, out, "refusing to forward at nesting depth "+strconv.Itoa(fakeGitMaxDepth))
+}
+
+func TestInstallFakeGitIgnoresGitOnPathAtInstall(t *testing.T) {
+	if fakeGitRealErr != nil {
+		t.Skipf("git: %v", fakeGitRealErr)
+	}
+	standIn := t.TempDir()
+	testassert.NoErr(t, os.WriteFile(filepath.Join(standIn, fakeGitName()), []byte("not git\n"), 0o700))
+	t.Setenv("PATH", standIn+string(os.PathListSeparator)+os.Getenv("PATH"))
+	log := installFakeGit(t)
+	testassert.Eq(t, os.Getenv(envFakeGitReal), fakeGitReal)
+	out, err := exec.Command("git", "--version").CombinedOutput()
+	testassert.NoErr(t, err, "%s", out)
+	testassert.Contains(t, string(out), "git version")
+	testassert.Eq(t, len(fakeGitCalls(t, log, "--version")), 1)
 }
 
 func TestInstallFakeGitTwiceFails(t *testing.T) {
