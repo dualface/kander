@@ -111,3 +111,47 @@ func TestProjectDocumentReadsEmbeddedCardDocuments(t *testing.T) {
 		t.Fatalf("missing document error = %v, want not_found", err)
 	}
 }
+
+func TestProjectsListsRegisteredProjects(t *testing.T) {
+	ctx := t.Context()
+	s, err := server.Open(server.Options{DataDir: t.TempDir(), Logger: slog.New(slog.DiscardHandler)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := s.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	h := s.Handler()
+	client.SetDefaultTransport(transportFunc(func(r *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Result(), nil
+	}))
+	t.Cleanup(func() { client.SetDefaultTransport(nil) })
+
+	c, err := client.New("https://kander.invalid", "project-lister")
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty, err := c.Projects(ctx)
+	if err != nil || len(empty.Projects) != 0 {
+		t.Fatalf("empty Projects = %+v, %v", empty, err)
+	}
+	zebra, err := c.Register(ctx, "zebra", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	alpha, err := c.Register(ctx, "alpha", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed, err := c.Projects(ctx)
+	if err != nil || len(listed.Projects) != 2 {
+		t.Fatalf("listed Projects = %+v, %v", listed, err)
+	}
+	if listed.Projects[0].ID != alpha.ID || listed.Projects[1].ID != zebra.ID {
+		t.Fatalf("listed order = %+v, want [%s %s]", listed.Projects, alpha.ID, zebra.ID)
+	}
+}

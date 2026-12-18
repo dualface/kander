@@ -107,6 +107,10 @@ type Project struct {
 	Policy    *ProjectPolicy `json:"policy,omitempty"`
 }
 
+type ProjectList struct {
+	Projects []Project `json:"projects"`
+}
+
 type RegisterProject struct {
 	Name   string `json:"name"`
 	Remote string `json:"remote,omitempty"`

@@ -391,6 +391,13 @@ func TestStrictQueryParsingAndAdminRouteParity(t *testing.T) {
 	}
 
 	rec := callDomain(http.MethodGet, "/api/v1/projects", "")
+	testassert.Eq(t, rec.Code, http.StatusOK)
+	var listed api.ProjectList
+	testassert.NoErr(t, json.Unmarshal(rec.Body.Bytes(), &listed))
+	testassert.Eq(t, len(listed.Projects), 1)
+	testassert.Eq(t, listed.Projects[0].ID, info.ID)
+
+	rec = callDomain(http.MethodGet, "/api/v1/projects?name=", "")
 	testassert.Eq(t, rec.Code, http.StatusNotFound)
 	testassert.Eq(t, decodeJSONErrorBody(t, rec).Code, api.CodeNotFound)
 

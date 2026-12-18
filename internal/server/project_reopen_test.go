@@ -192,6 +192,10 @@ func TestProjectOpenIsolation(t *testing.T) {
 
 		assertUnopened(t, &e)
 	}
+	listedBefore, err := c.Projects(t.Context())
+	testassert.NoErr(t, err)
+	testassert.Eq(t, len(listedBefore.Projects), 1)
+	testassert.Eq(t, listedBefore.Projects[0].Name, "beta")
 	_, _, err = s.register(api.RegisterProject{Name: "alpha"})
 	assertUnopened(t, err)
 	status, body := requestOnce(t, s.Handler(), http.MethodPost, "/api/v1/projects", "", api.RegisterProject{Name: "alpha"})

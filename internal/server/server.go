@@ -742,6 +742,22 @@ func (s *Server) project(id string) (*project, error) {
 	return p, nil
 }
 
+func (s *Server) listProjects() []api.Project {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	projects := make([]api.Project, 0, len(s.projects))
+	for _, p := range s.projects {
+		projects = append(projects, p.view())
+	}
+	slices.SortFunc(projects, func(a, b api.Project) int {
+		if c := cmp.Compare(a.Name, b.Name); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
+	return projects
+}
+
 func (s *Server) projectByName(name string) (api.Project, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

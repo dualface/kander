@@ -216,6 +216,9 @@ func (s *Server) registerRoutes(mux *routeTable) {
 		if queryErr != nil {
 			return outcome{err: queryErr}
 		}
+		if !q.Has("name") {
+			return outcome{status: http.StatusOK, body: api.ProjectList{Projects: s.listProjects()}}
+		}
 		name, paramErr := singleQueryParam(q, "name")
 		if paramErr != nil {
 			return outcome{err: paramErr}

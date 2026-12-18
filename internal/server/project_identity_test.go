@@ -2,13 +2,16 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -455,4 +458,80 @@ func TestProjectIsReadByItsID(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(dir, "projects", api.ProjectDirName("tennis"))); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the read created a project directory: %v", err)
 	}
+}
+
+func TestListProjectsReturnsSortedOpenedProjectsAndHonorsAuthorize(t *testing.T) {
+	t.Parallel()
+	dir := FastTempDir(t)
+	var authSeen []Request
+	denyList := false
+	s, err := Open(Options{
+		DataDir: dir,
+		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Hooks: Hooks{
+			Authorize: func(_ context.Context, r Request) error {
+				authSeen = append(authSeen, r)
+				if denyList && r.Pattern == "GET /api/v1/projects" {
+					return errors.New("denied")
+				}
+				return nil
+			},
+		},
+	})
+	testassert.NoErr(t, err)
+	defer s.Close()
+
+	h := httptest.NewServer(s.Handler())
+	defer h.Close()
+	c, err := client.New(h.URL, "list-client")
+	testassert.NoErr(t, err)
+	c.Backoff = time.Millisecond
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/projects", nil)
+	req.Header.Set(api.HeaderProtocol, strconv.Itoa(api.ProtocolVersion))
+	req.Header.Set(api.HeaderClientID, "list-client")
+	s.Handler().ServeHTTP(rec, req)
+	testassert.Eq(t, rec.Code, http.StatusOK)
+	testassert.Eq(t, strings.TrimSpace(rec.Body.String()), `{"projects":[]}`)
+	testassert.Eq(t, len(authSeen), 1)
+	testassert.Eq(t, authSeen[0].Pattern, "GET /api/v1/projects")
+	testassert.Eq(t, authSeen[0].Method, http.MethodGet)
+
+	empty, err := c.Projects(t.Context())
+	testassert.NoErr(t, err)
+	testassert.Eq(t, len(empty.Projects), 0)
+
+	zebra, err := c.Register(t.Context(), "zebra", "")
+	testassert.NoErr(t, err)
+	alpha, err := c.Register(t.Context(), "alpha", "")
+	testassert.NoErr(t, err)
+	beta, err := c.Register(t.Context(), "Beta", "")
+	testassert.NoErr(t, err)
+
+	listed, err := c.Projects(t.Context())
+	testassert.NoErr(t, err)
+	testassert.Eq(t, len(listed.Projects), 3)
+	want := []api.Project{beta, alpha, zebra}
+	for i, w := range want {
+		got := listed.Projects[i]
+		testassert.Eq(t, got.ID, w.ID)
+		testassert.Eq(t, got.Name, w.Name)
+		testassert.Eq(t, got.BoardPath, w.BoardPath)
+		testassert.True(t, got.Policy != nil, "project %s missing policy", got.Name)
+	}
+
+	found, err := c.ProjectByName(t.Context(), "alpha")
+	testassert.NoErr(t, err)
+	testassert.Eq(t, found.ID, alpha.ID)
+
+	_, err = c.ProjectByName(t.Context(), "")
+	expectCode(t, err, api.CodeNotFound)
+
+	_, err = c.ProjectByName(t.Context(), "missing")
+	expectCode(t, err, api.CodeNotFound)
+
+	denyList = true
+	_, err = c.Projects(t.Context())
+	expectCode(t, err, api.CodeForbidden)
 }

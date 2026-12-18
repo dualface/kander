@@ -377,6 +377,10 @@ func (c *Client) register(ctx context.Context, request api.RegisterProject) (api
 	return doJSON[api.Project](ctx, c, call{method: http.MethodPost, path: "/api/v1/projects", body: request})
 }
 
+func (c *Client) Projects(ctx context.Context) (api.ProjectList, error) {
+	return doJSON[api.ProjectList](ctx, c, call{method: http.MethodGet, path: "/api/v1/projects"})
+}
+
 func (c *Client) ProjectByName(ctx context.Context, name string) (api.Project, error) {
 	return doJSON[api.Project](ctx, c, call{method: http.MethodGet, path: "/api/v1/projects", query: url.Values{"name": {name}}})
 }

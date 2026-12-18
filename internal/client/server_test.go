@@ -204,3 +204,51 @@ func TestDecodeAdminErrorAndDoJSONEnvelopeCodes(t *testing.T) {
 		}
 	})
 }
+
+func TestProjectsListsAllServerProjects(t *testing.T) {
+	t.Run("success", func(t *testing.T) {
+		var gotQuery string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet || r.URL.Path != "/api/v1/projects" {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			gotQuery = r.URL.RawQuery
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"projects":[{"id":"p-alpha","name":"alpha"},{"id":"p-beta","name":"beta"}]}`))
+		}))
+		defer srv.Close()
+
+		c, err := New(srv.URL, "host-a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		list, err := c.Projects(t.Context())
+		if err != nil {
+			t.Fatalf("Projects error = %v", err)
+		}
+		if gotQuery != "" {
+			t.Fatalf("query = %q, want empty", gotQuery)
+		}
+		if len(list.Projects) != 2 || list.Projects[0].ID != "p-alpha" || list.Projects[1].Name != "beta" {
+			t.Fatalf("Projects = %+v", list)
+		}
+	})
+
+	t.Run("older server returns not_found", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"code":"not_found","message":"project  is not registered"}`))
+		}))
+		defer srv.Close()
+
+		c, err := New(srv.URL, "host-a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Projects(t.Context()); !api.IsCode(err, api.CodeNotFound) {
+			t.Fatalf("Projects error = %v, want not_found", err)
+		}
+	})
+}
