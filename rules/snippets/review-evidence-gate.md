@@ -4,7 +4,7 @@
 
 - An execution cycle is one claim of a card, identified by its task ID, `STARTED_AT`, and the producer-owned unique claim identity in `LIFECYCLE_DECISION`. Manual `move working --owner` and `start` each create a fresh identity, including a retry after start rollback; `resume --agent` preserves the identity and timestamp; cards without a claim identity keep the legacy task-ID plus `STARTED_AT` digest.
 - New batch requirements contain exactly the two keys `PMQA` and `Security`; creating a four-key or six-key batch is rejected, while reading, same-ID retries, and close still accept exact two-, four-, and six-key objects. Existing originals, role order, hashes, runs, and closure evidence keep their identities; schema_version stays 1.
-- Active execution cycles require an explicit review plan before `move done`, even when REVIEWS is empty or no reviewer ran, recording each role as required or N/A with an actual reason and rule basis. When no review role applies, follow `snippets/review-not-applicable.md`, the explicit N/A plan.
+- Active execution cycles require an explicit review plan before `move done`, even when REVIEWS is empty or no reviewer ran, recording each role as required or N/A with an actual reason and rule basis. When no review role applies, follow `snippets/review-not-applicable.md#Standalone Cards` for a standalone card or `snippets/review-not-applicable.md#Manual Path` for a task group.
 - A card started after the residual ledger's activation also needs its completion record before `move done` (`snippets/commands/residual.md`); `move done` refuses with `board.residual_record_required` until `kander residual record` wrote it.
 - A plan has at least one batch, and a card belongs to at most one plan per cycle. A plan member is a card the plan names in `task_ids`; it is not the same as a group member, a card with the group's `TASK_GROUP`.
 - **Creating a plan.** A plan can be created only while every member is in `working/` or `review/`, so a group plan is created once the members that are ready for review have started; it need not wait for the last member of the group. No batch runs before the plan exists. For a card with a non-empty `TASK_GROUP`, Kander refuses a new plan while another unsealed active plan already exists for the same group (join it with `add_members`).
@@ -27,6 +27,8 @@ kander review abandon <absolute-CWD> <absolute-abandon.json>
 kander review aggregate <absolute-CWD> <batch-id>
 kander review advance <absolute-CWD> <absolute-advance-request.json>
 kander review close <absolute-CWD> <absolute-close-request.json>
+kander review finish <absolute-CWD> <batch-id> [--basis <ROLE>=<text>]...
+kander review skip <absolute-CWD> <task-id> --reason <text> [--base <full-SHA>] [--requirement-decision <ROLE>=<decision-id>]...
 kander review progress <absolute-CWD> <task-id>
 ```
 

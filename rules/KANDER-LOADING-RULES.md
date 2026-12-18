@@ -54,7 +54,7 @@ Phase rules live in `snippets/`; prompts and rule references name what to read. 
 | `snippets/orchestrate-sessions.md` | Orchestrating; a blocked executing agent |
 | `snippets/failure-recovery.md` | Terminating a card; a stopped or lost executing agent |
 | `snippets/coordinator-checkpoints.md` | Task group checkpoints |
-| `snippets/review-not-applicable.md` | No review role applies to a card or group |
+| `snippets/review-not-applicable.md` | No review role applies (`#Standalone Cards` for a card; `#Manual Path` for a group or refusal) |
 | `snippets/review-run.md` | Before `kander review` runs a reviewer |
 | `snippets/review-batches.md` | A review role runs: plan, assign, dispose, close |
 | `snippets/review-evidence-gate.md` | A review role runs: the gate of `move done` |

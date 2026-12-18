@@ -146,7 +146,7 @@ Review profiles decide which roles run in a round and the default content of eac
 - Verifying and disposing assigned findings (the main agent's duty, fix rounds): `snippets/fix-round.md`.
 - Running a reviewer, the review base, incremental rounds, report files, and a reviewer that cannot run: `snippets/review-run.md`.
 - Plans, dispositions, batch closure, and the evidence command JSON: `snippets/review-batches.md`.
-- No review role applies: `snippets/review-not-applicable.md`.
+- No review role applies: `snippets/review-not-applicable.md#Standalone Cards` for a standalone card, or `snippets/review-not-applicable.md#Manual Path` for a task group or when `review skip` refuses.
 - Closing `documentation`, `dead-code`, or `redundant-test` findings without a reviewer re-run: `snippets/review-mechanical.md`.
 - Refused evidence commands, members that leave, and historical four-role batches: `snippets/review-recovery.md`.
 - Group-level review of a task group: `snippets/orchestrate-review.md`.

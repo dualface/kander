@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Feature (v2, review, rules) — Added client-side composite commands `kander review finish <absolute-CWD> <batch-id> [--basis <ROLE>=<text>]...` (aggregates and closes a passing single-card review batch automatically, computing `expected_revision` and `view_hash` and refusing without writing whenever judgment fields such as `resolved_failures`, `superseded_runs`, `mechanical`, or `opinions` are needed) and `kander review skip <absolute-CWD> <task-id> --reason <text> [--base <full-SHA>] [--requirement-decision <ROLE>=<decision-id>]...` (creates a deterministic sealed all-N/A plan, aggregates, and closes a standalone `working/` card in one command, using the recorded start baseline or `--base`). Compatible with `v2.0.0-beta.18` servers using existing `/api/v1` routes only; updated review rule snippets and tightened the `card without review` reading budget.
+
 ## v2.0.0-beta.21 — 2026-12-18
 
 - Feature (v2, web) — `kander web --listen` now accepts any address with a numeric port, not only loopback: `0.0.0.0:PORT`, `[::]:PORT`, `:PORT`, a LAN or Tailscale address, or a host name. The new repeatable `--allow-host NAME` adds host names such as a Tailscale MagicDNS name to the `Host` allow-list. On an address such as `0.0.0.0` the allow-list accepts any IP literal and `localhost`, so DNS rebinding stays blocked, and the command prints one launch URL per interface address, all sharing one one-time token. Off loopback it warns on stderr that the connection is plain HTTP and must be used only on a trusted network (a LAN, a Tailscale network, or a VPN network), never on a public server, and it does not open the browser. The default stays `127.0.0.1:0`. See [Local Web UI](docs/web-ui.md).

@@ -99,8 +99,8 @@ func TestRequiredReadingPerRoleStaysInBudget(t *testing.T) {
 			"KANDER-TASK-INTAKE-RULES.md", "KANDER-TASK-GROUP-RULES.md", "snippets/card-content.md",
 			"snippets/execute-single.md", "snippets/review-run.md", "snippets/review-batches.md", "snippets/fix-round.md",
 		})},
-		{"card without review", 198_000, join(without(work, "snippets/review-evidence-gate.md"), card, []string{
-			"snippets/card-content.md", "snippets/execute-single.md", "snippets/review-not-applicable.md",
+		{"card without review", 195_900, join(without(work, "snippets/review-evidence-gate.md"), card, []string{
+			"snippets/card-content.md", "snippets/execute-single.md", "snippets/review-not-applicable.md#Standalone Cards",
 		})},
 		{"group orchestrator", 468_000, join(work, card, contracts("start", "subscribe", "notify", "dispatch", "review", "dismiss", "list"), []string{
 			"KANDER-TASK-GROUP-RULES.md", "snippets/orchestrate-sessions.md", "snippets/orchestrate-start.md",

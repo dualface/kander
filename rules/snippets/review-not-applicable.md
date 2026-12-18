@@ -1,6 +1,23 @@
 # Completing Without Review
 
-Read this file when no review role applies to a delivery, a card, or a task group. For the requests below it replaces `snippets/commands/review.md` and the other review snippets. When one of them refuses, read "Rejections" in that contract and `snippets/review-recovery.md`.
+## Standalone Cards
+
+Read this section when no review role applies to a standalone card. It replaces `snippets/commands/review.md` and the other review snippets. When `review skip` refuses, read `## Manual Path` below and "Rejections" in `snippets/commands/review.md`.
+
+Run one command while the card is in `working/`:
+
+```sh
+kander review skip <absolute-CWD> <task-id> --reason "<reason and rule basis>" [--base <full-SHA>] [--requirement-decision <ROLE>=<decision-id>]...
+```
+
+- `review skip` creates the sealed all-N/A plan (`PMQA` and `Security` both `N/A: <reason>`), aggregates, and closes the batch in one command, with deterministic IDs so retrying after interruption is safe.
+- **Base and target:** Uses the card's recorded start baseline automatically when present (omit `--base`, or pass the same SHA). When no baseline is recorded (claimed via `move ... working --owner`, or a project without a registered repository), pass `--base <full-SHA>` with the review base (`snippets/review-run.md` "Review Base"), a full SHA that is an ancestor of `HEAD`. `review skip` selects `base`/`HEAD` for a delivery (clean worktree required), `N/A`/`N/A` in a repository-bound project when `HEAD` equals the base or when CWD is not a Git worktree, and `HEAD`/`HEAD` (same-SHA no-delivery plan) in an unregistered-repository project when `--base` equals `HEAD`.
+- When project policy marks a role `required`, record the decision with `kander decision record` first and pass `--requirement-decision <ROLE>=<decision-id>`.
+- Afterwards, a card in a repository-bound project with a delivery (`target_commit` differs from `base`) follows `snippets/execute-single.md` "Distributed Mode" (`move review`, integrate, then `move done`); a card with `N/A` or a same-SHA no-delivery plan completes from `working/` with `move done`. Never treat an N/A closure as a semantic review PASS.
+
+## Manual Path
+
+Read this section only for a task group whose members need no review, or when `kander review skip` refuses (for example, an existing different plan). For the requests below it replaces `snippets/commands/review.md` and the other review snippets. When one of them refuses, read "Rejections" in that contract and `snippets/review-recovery.md`.
 
 The minimal sequence is: `review plan` with one sealed batch from the review base to the final delivery commit naming every role `N/A: <reason and rule basis>`, then `review aggregate` for that batch, then `review close` binding its view hash, then `move done`. In a project bound to a repository (a common remote or a local binding), a plan whose target is a delivery commit different from its base first follows `snippets/execute-single.md` "Distributed Mode": after `review close`, move the card into `review/` and integrate before `move done`.
 
