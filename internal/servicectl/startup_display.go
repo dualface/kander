@@ -211,19 +211,25 @@ func FormatStartupStatusForWidth(p StartupProgress, now time.Time, width int) st
 					formatCount(m.FilesDone), formatCount(m.FilesTotal), pct, projStr, totalStr,
 				)
 			}
-			if line, ok := tryFitProject(compact, 3); ok {
+			if width > 0 && width < 60 {
+				if line, ok := tryFitProject(compact, 3); ok {
+					return line
+				}
+				narrow := func(project string) string {
+					return config.Text(
+						"server.startup_project_migrating_narrow",
+						p.ProjectIndex, p.ProjectTotal, project, pct, projStr, totalStr,
+					)
+				}
+				if line, ok := tryFitProject(narrow, 2); ok {
+					return line
+				}
+				return clamp(narrow(p.Project))
+			}
+			if line, ok := tryFitProject(compact, 2); ok {
 				return line
 			}
-			narrow := func(project string) string {
-				return config.Text(
-					"server.startup_project_migrating_narrow",
-					p.ProjectIndex, p.ProjectTotal, project, pct, projStr, totalStr,
-				)
-			}
-			if line, ok := tryFitProject(narrow, 2); ok {
-				return line
-			}
-			return clamp(narrow(p.Project))
+			return clamp(compact(p.Project))
 		}
 		if p.StoreBytes > 0 {
 			sized := config.Text(

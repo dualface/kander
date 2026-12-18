@@ -825,6 +825,21 @@ func TestStartupDisplayTerminalNonTerminalAndLocales(t *testing.T) {
 				testassert.Contains(t, line, "5:42", "lang=%s width=%d line=%q", lang, width, line)
 			}
 		}
+		config.ApplyLanguageArgument([]string{"--lang", "en"})
+		scanNow := time.Date(2026, 12, 18, 10, 15, 42, 0, time.UTC)
+		scanProjStart := time.Date(2026, 12, 18, 10, 12, 32, 0, time.UTC).Format(time.RFC3339Nano)
+		scanProg := StartupProgress{
+			Schema: 1, PID: 1, StartedAt: started, UpdatedAt: scanNow.Format(time.RFC3339Nano),
+			Step: StartupStepProjects, ProjectIndex: 3, ProjectTotal: 13, Project: "quicktui",
+			ProjectStartedAt: scanProjStart,
+			Migration: &StartupMigration{
+				Phase: MigrationPhaseScanning, FilesDone: 34120, FilesTotal: 184572,
+				BytesDone: 2254857830, BytesTotal: 9556302848,
+			},
+		}
+		scanLine := FormatStartupStatusForWidth(scanProg, scanNow, 60)
+		testassert.True(t, ansi.StringWidth(scanLine) <= 60, "width=%d > 60: %q", ansi.StringWidth(scanLine), scanLine)
+		testassert.Eq(t, scanLine, "kander [3/13] q…: scanning 34,120/184,572 18% · 3:10 · 15:42")
 	})
 
 	t.Run("all three locales render localized progress text", func(t *testing.T) {
