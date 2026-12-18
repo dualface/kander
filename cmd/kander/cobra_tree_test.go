@@ -106,6 +106,7 @@ var samplePositionals = map[string][]string{
 	"list":                         {},
 	"move":                         {sampleTask, "working"},
 	"new":                          {"chore", "slug", "A", "title"},
+	"next":                         {sampleTask},
 	"notify":                       {sampleTask},
 	"orchestrate":                  {sampleTask},
 	"pick":                         {sampleTask},

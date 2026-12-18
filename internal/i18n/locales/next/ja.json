@@ -1,0 +1,6 @@
+{
+  "next.invalid_target_ref": "カード {{.V1}} の統合ターゲット {{.V0}} が無効です",
+  "next.git_probe_failed": "カード {{.V0}} の読み取り専用 Git 検査に失敗しました: {{.V1}}",
+  "next.invalid_review_response": "カード {{.V0}} のレビュー応答を解析できませんでした: {{.V1}}",
+  "next.residual_unsupported": "サーバーは残余記録の読み取りに対応していません"
+}

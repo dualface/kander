@@ -1,11 +1,11 @@
 # Commands
 
-Read contracts to `## Output` before first use.
+Read contracts to `## Output` first.
 
-Help: `kander help --json [<command>]`. Flags: `--lang`, `--json`.
+Help: `kander help --json [<command>]`; flags: `--lang`, `--json`.
 
 | Command | Purpose | Users | Contract |
-| --- | --- | --- | --- |
+|---|---|---|---|
 | `server` | Administer | user | `snippets/commands/server.md` |
 | `service` | Services | user | `snippets/commands/service.md` |
 | `config` | Configuration | agents | `snippets/commands/config.md` |
@@ -24,6 +24,7 @@ Help: `kander help --json [<command>]`. Flags: `--lang`, `--json`.
 | `order` | Orders | user/orchestrator | `snippets/commands/order.md` |
 | `list` | Cards | creator/user | `snippets/commands/list.md` |
 | `show` | Card/revision | executors | `snippets/commands/show.md` |
+| `next` | Next | executor | `snippets/commands/next.md` |
 | `new` | Create | creator | `snippets/commands/new.md` |
 | `assign` | Assignment | user | `snippets/commands/assign.md` |
 | `decision` | Decisions | user/leader/orchestrator | `snippets/commands/decision.md` |
@@ -98,6 +99,7 @@ kander order show <order-id>
 kander order cancel <order-id>
 kander list [--agent-status] [backlog|todo|working|review|done|archived|trash]
 kander show [--document <relative-path>] <task-id>
+kander next <task-id>
 kander new [--large] [--difficulty <routine|standard|hard|frontier>] [--risk <low|medium|high|critical>] [--scale <S|M|L>] [--language <agent language>] <feature|bug|chore|research> <slug> <title...>
 kander assign <task-id> [<assignee>] [--expect-revision <revision>]
 kander decision record <task-id> --kind <human|leader> --file <JSON>

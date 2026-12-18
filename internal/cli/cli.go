@@ -14,6 +14,7 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/install"
 	"github.com/dualface/kander/v2/internal/menu"
+	"github.com/dualface/kander/v2/internal/next"
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/servicecmd"
 	"github.com/dualface/kander/v2/internal/terminalcheck"
@@ -37,6 +38,7 @@ func init() {
 	Register(agentcmd.NewCommand)
 	Register(remote.NewInitCommand)
 	Register(remote.NewShowCommand)
+	Register(next.NewCommand)
 	Register(remote.NewNewCommand)
 	Register(remote.NewAssignCommand)
 	Register(remote.NewDecisionCommand)
