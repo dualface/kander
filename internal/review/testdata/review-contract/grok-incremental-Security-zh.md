@@ -50,7 +50,7 @@ Report a gate finding only when it identifies a violated requirement, correctnes
 
 Classify every reported item into exactly one tier:
 
-blocking  - the task goal is not met, or the change causes data loss, security failure, or an unusable main flow
+blocking  - the change fails the main purpose of the task, so its primary outcome does not work, or the change causes data loss, security failure, or an unusable main flow. A gap against one plan step, one acceptance detail, or a secondary output is not blocking by itself; grade it by its trigger and consequence
 high      - certain failure or regression on a common path, with a clear trigger
 medium    - real defect with a concrete user or maintainer impact on a path that realistic use reaches: an input, configuration, contract boundary, or error path that occurs in normal operation, or a test that does not protect a required behavior
 low       - real defect whose trigger needs stacked conditions, a timing window that normal operation does not produce, or already-corrupted state, or whose consequence is minor and recoverable

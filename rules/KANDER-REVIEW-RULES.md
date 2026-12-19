@@ -54,7 +54,7 @@ A standard review has two stages. Whether each role runs is resolved per "Review
 
 | Tier        | Meaning                                                                                                        | Must fix |
 | ----------- | -------------------------------------------------------------------------------------------------------------- | -------- |
-| `blocking`  | Goal not met, or data corruption, security failure, main flow unusable                                         | Yes      |
+| `blocking`  | The primary task outcome does not work, or the change causes data loss, a security failure, or an unusable main flow. Grade gaps in plan steps, acceptance details, or secondary outputs by their trigger and consequence. | Yes      |
 | `high`      | Certain failure or regression on a common path, clear trigger                                                  | Yes      |
 | `medium`    | Real defect with concrete impact on a path realistic use reaches                                               | Yes      |
 | `low`       | Real defect needing stacked conditions, abnormal timing, or corrupted state; or minor, recoverable consequence | No       |
