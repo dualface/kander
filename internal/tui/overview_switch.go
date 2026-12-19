@@ -1,0 +1,289 @@
+package tui
+
+import (
+	"context"
+	"errors"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/remote"
+)
+
+const overviewSwitchTimeout = 15 * time.Second
+
+type overviewSwitchState struct {
+	seq       uint64
+	projectID string
+	name      string
+	root      string
+}
+
+type overviewSwitchResult struct {
+	instance  uint64
+	seq       uint64
+	projectID string
+	name      string
+	root      string
+	session   *remote.Session
+	remarks   []string
+	err       error
+}
+
+func resolveOverviewLocalRoot(projects []remote.ProjectRegistration, projectName, serverURL string, isDir func(string) bool) string {
+	if projectName == "" || serverURL == "" || isDir == nil {
+		return ""
+	}
+	origin := config.PolicyOrigin(serverURL)
+	var best remote.ProjectRegistration
+	found := false
+	for _, reg := range projects {
+		if reg.Project != projectName {
+			continue
+		}
+		if config.PolicyOrigin(reg.ServerURL) != origin {
+			continue
+		}
+		if reg.Root == "" || !isDir(reg.Root) {
+			continue
+		}
+		if !found || reg.RegisteredAt.After(best.RegisteredAt) {
+			best = reg
+			found = true
+		}
+	}
+	if !found {
+		return ""
+	}
+	return best.Root
+}
+
+func isExistingDir(path string) bool {
+	if path == "" {
+		return false
+	}
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
+}
+
+func populateOverviewLocalRoots(snapshot *OverviewSnapshot, home, serverURL string) {
+	if snapshot == nil || len(snapshot.Projects) == 0 {
+		return
+	}
+	if home == "" {
+		resolved, err := remote.Home()
+		if err != nil {
+			return
+		}
+		home = resolved
+	}
+	record, err := remote.ReadHostRecord(home)
+	if err != nil {
+		return
+	}
+	for i := range snapshot.Projects {
+		snapshot.Projects[i].LocalRoot = resolveOverviewLocalRoot(record.Projects, snapshot.Projects[i].Name, serverURL, isExistingDir)
+	}
+}
+
+func defaultOverviewProjectOpener(ctx context.Context, root, expectedProjectID string) (*remote.Session, []string, error) {
+	cfg, err := config.LoadFor(root)
+	if err != nil {
+		return nil, nil, err
+	}
+	openCtx, cancel := context.WithTimeout(ctx, overviewSwitchTimeout)
+	defer cancel()
+	var remarks []string
+	session, err := remote.OpenWith(openCtx, cfg, root, remote.OpenOptions{
+		OnRemark: func(_, text string) {
+			if cleaned := sanitizeOverviewText(text); cleaned != "" {
+				remarks = append(remarks, cleaned)
+			}
+		},
+	})
+	if err != nil {
+		return nil, remarks, err
+	}
+	if session == nil || session.Info.ID != expectedProjectID {
+		return nil, remarks, errors.New(t("tui.overview_switch_id_mismatch"))
+	}
+	return session, remarks, nil
+}
+
+func (a *App) cancelOverviewSwitch() {
+	if a.overviewSwitchCancel != nil {
+		a.overviewSwitchCancel()
+		a.overviewSwitchCancel = nil
+	}
+	if a.Overview != nil {
+		a.Overview.switching = nil
+	}
+	a.overviewSwitchSeq++
+}
+
+func (a *App) handleOverviewEnter() {
+	st := a.Overview
+	if st == nil {
+		return
+	}
+	proj, ok := a.overviewSelectedProject()
+	if !ok {
+		return
+	}
+	if proj.Current {
+		a.closeOverview()
+		return
+	}
+	if st.switching != nil {
+		return
+	}
+	if a.workInFlight > 0 || a.pendingWork != nil || a.focusRunning {
+		st.notice = sanitizeOverviewText(t("tui.overview_switch_busy"))
+		return
+	}
+	if proj.LocalRoot == "" {
+		st.notice = sanitizeOverviewText(t("tui.overview_switch_unregistered", sanitizeOverviewText(proj.Name)))
+		return
+	}
+	a.overviewSwitchSeq++
+	seq := a.overviewSwitchSeq
+	inst := st.instance
+	name := sanitizeOverviewText(proj.Name)
+	root := proj.LocalRoot
+	projectID := proj.ID
+	ctx, cancel := context.WithCancel(context.Background())
+	a.overviewSwitchCancel = cancel
+	st.notice = ""
+	st.switching = &overviewSwitchState{
+		seq:       seq,
+		projectID: projectID,
+		name:      name,
+		root:      root,
+	}
+	opener := a.OpenProjectSession
+	a.pendingWork = func() any {
+		if opener == nil {
+			return overviewSwitchResult{
+				instance:  inst,
+				seq:       seq,
+				projectID: projectID,
+				name:      name,
+				root:      root,
+				err:       errors.New(t("tui.overview_unavailable")),
+			}
+		}
+		session, remarks, err := opener(ctx, root, projectID)
+		return overviewSwitchResult{
+			instance:  inst,
+			seq:       seq,
+			projectID: projectID,
+			name:      name,
+			root:      root,
+			session:   session,
+			remarks:   remarks,
+			err:       err,
+		}
+	}
+}
+
+func formatOverviewSwitchFailure(err error, remarks []string) string {
+	msg := t("tui.overview_switch_failed", sanitizeOverviewText(err.Error()))
+	if len(remarks) > 0 {
+		msg += " · " + strings.Join(remarks, " · ")
+	}
+	return sanitizeOverviewText(msg)
+}
+
+func (a *App) applyOverviewSwitch(result overviewSwitchResult) {
+	st := a.Overview
+	if st == nil || st.instance != result.instance || st.switching == nil || st.switching.seq != result.seq || result.seq != a.overviewSwitchSeq {
+		return
+	}
+	a.overviewSwitchCancel = nil
+	st.switching = nil
+
+	var cleanRemarks []string
+	for _, r := range result.remarks {
+		if s := sanitizeOverviewText(r); s != "" {
+			cleanRemarks = append(cleanRemarks, s)
+		}
+	}
+
+	if result.err != nil {
+		st.notice = formatOverviewSwitchFailure(result.err, cleanRemarks)
+		return
+	}
+	if result.session == nil || result.session.Info.ID != result.projectID {
+		st.notice = formatOverviewSwitchFailure(errors.New(t("tui.overview_switch_id_mismatch")), cleanRemarks)
+		return
+	}
+
+	prevSession := a.remoteSession
+	a.cancelOverviewReads()
+	st.loading = false
+	a.cancelAgentStatus()
+	a.cancelBoardEvents()
+	a.cancelPolicy()
+	a.cancelOwnedReads()
+
+	if a.ChangeWorkDir != nil {
+		if err := a.ChangeWorkDir(result.root); err != nil {
+			if prevSession != nil {
+				attachRemoteBoard(a, prevSession)
+			}
+			st.notice = formatOverviewSwitchFailure(err, cleanRemarks)
+			return
+		}
+	}
+
+	attachRemoteBoard(a, result.session)
+	a.resetBoardForProjectSwitch()
+	a.closeOverview()
+	a.requestBoardRefresh(true)
+	if len(cleanRemarks) > 0 {
+		a.showFocusNotice(strings.Join(cleanRemarks, " · "))
+	}
+}
+
+func (a *App) resetBoardForProjectSwitch() {
+	single := false
+	if a.Model != nil {
+		single = a.Model.Single
+	}
+	a.Model = newBoardModel(single)
+	a.Searching = false
+	a.closeDetail()
+	a.DetailCursor = [2]int{0, 0}
+	a.DetailLastFind = ""
+	a.DetailLastChar = 0
+	a.detailView = newDetailViewport()
+	a.detailCache = detailRender{}
+
+	a.agents.statuses = nil
+	a.agents.last = time.Time{}
+
+	a.Issues = nil
+	a.issuesRepo = nil
+	a.issuesListSeq++
+	a.issuesDetailSeq++
+	a.issuesImportSeq++
+	a.issuesIndexSeq++
+	a.issuesImporting = false
+
+	a.TaskActions = nil
+	a.actionSequence++
+	a.StartConfirmation = nil
+	a.startSequence++
+	a.startNotice = nil
+	a.Takeover = nil
+	a.takeoverSeq++
+	a.Chat = nil
+	a.chatSeq++
+	a.Session = nil
+	a.Help = false
+	a.CopyNotice = ""
+	a.CopyNoticeUntil = time.Time{}
+	a.LastRefresh = a.Now()
+	a.ShowCursor = false
+}

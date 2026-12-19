@@ -92,7 +92,10 @@ func (s *shellOut) Run() error {
 
 type shellDoneMsg struct{}
 
-type workMsg struct{ payload any }
+type workMsg struct {
+	payload any
+	pending bool
+}
 
 type program struct {
 	app *App
@@ -129,7 +132,7 @@ func (p program) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case shellDoneMsg:
 		return p, p.app.takePending()
 	case workMsg:
-		cmd := p.app.applyWork(event.payload)
+		cmd := p.app.handleWorkMsg(event)
 		if !p.app.Running {
 			return p, tea.Quit
 		}
@@ -146,6 +149,13 @@ func (p program) View() string {
 	return p.app.View()
 }
 
+func (a *App) handleWorkMsg(msg workMsg) tea.Cmd {
+	if msg.pending && a.workInFlight > 0 {
+		a.workInFlight--
+	}
+	return a.applyWork(msg.payload)
+}
+
 func (a *App) takePending() tea.Cmd {
 	var cmds []tea.Cmd
 	if a.pendingShell != nil {
@@ -156,7 +166,8 @@ func (a *App) takePending() tea.Cmd {
 	if a.pendingWork != nil {
 		work := a.pendingWork
 		a.pendingWork = nil
-		cmds = append(cmds, func() tea.Msg { return workMsg{payload: work()} })
+		a.workInFlight++
+		cmds = append(cmds, func() tea.Msg { return workMsg{payload: work(), pending: true} })
 	}
 	if a.pendingCmd != nil {
 		cmds = append(cmds, a.pendingCmd)

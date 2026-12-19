@@ -21,6 +21,8 @@ func attachRemoteBoard(app *App, session *remote.Session) {
 		return session.Project.Events(ctx, cursor, 25*time.Second)
 	}}
 	app.attachPolicy(session)
+	app.remoteSession = session
+	app.projectName = session.Info.Name
 	app.boardRoot = session.Location("")
 	app.GetBoardCtx = func(ctx context.Context) (BoardPayload, error) { return session.ListView(ctx, true) }
 	app.GetBoard = func() (BoardPayload, error) {

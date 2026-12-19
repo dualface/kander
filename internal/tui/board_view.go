@@ -92,8 +92,11 @@ func (a *App) renderBoardView() string {
 }
 
 func (a *App) renderHeader(p palette, w int) string {
-
-	left := " " + a.Context.Title + "   " + a.Context.Search + ": " + a.Model.Query
+	title := a.Context.Title
+	if a.projectName != "" {
+		title += " · " + sanitizeOverviewText(a.projectName)
+	}
+	left := " " + title + "   " + a.Context.Search + ": " + a.Model.Query
 	if a.Searching {
 		left += "▏"
 	}

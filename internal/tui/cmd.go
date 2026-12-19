@@ -18,7 +18,6 @@ import (
 )
 
 func init() {
-	// Without a subcommand the board opens directly, and the whole UI happens inside the alt-screen.
 	cli.DefaultRunner = Run
 }
 
@@ -27,9 +26,6 @@ func fail(err error) int {
 	return 1
 }
 
-// configuredAgentLanguage returns the agent language the import freezes into a
-// new card when the caller does not pass one; the issue service validates the
-// value, so an empty result is reported as an invalid import option.
 func configuredAgentLanguage() string {
 	cfg, err := config.Load(false)
 	if err != nil {
@@ -38,10 +34,8 @@ func configuredAgentLanguage() string {
 	return cfg.AgentLanguage
 }
 
-// runBoardTUI starts the interactive board; tests may override it to inspect the App without Bubble Tea.
 var runBoardTUI = runTUI
 
-// isInteractiveTerminal reports whether stdin/stdout are TTYs; tests may override it.
 var isInteractiveTerminal = func() bool {
 	return isTTY(os.Stdin) && isTTY(os.Stdout)
 }
@@ -57,15 +51,9 @@ func requireTerminal() error {
 
 var checkStartupCopy = install.CheckStartupCopy
 
-// runStartupDoctor runs doctor before the board opens; tests stub it to skip
-// the real probe. confirmDoctorContinue waits for the user to acknowledge the
-// doctor report; tests stub it so Run never blocks on stdin.
 var runStartupDoctor = firstLaunchDoctor
 var confirmDoctorContinue = waitDoctorAck
 
-// refreshForVersion reports the version mismatch of a binary that is not the global entry;
-// checkStartupInstall decides whether the install flow runs and runStartupInstall runs it.
-// Tests replace them.
 var (
 	refreshForVersion   = menu.RefreshForVersion
 	checkStartupInstall = menu.CheckStartupInstall
@@ -77,9 +65,6 @@ var (
 	doctorAckOut io.Writer = os.Stderr
 )
 
-// recordInteractiveEnv records the interactive snapshot of bare kander, after the startup install
-// or doctor, so it is the last one of the run. A failure only reaches the debug log: the board
-// opens either way.
 func recordInteractiveEnv() {
 	home, err := remote.Home()
 	if err == nil {
@@ -90,10 +75,8 @@ func recordInteractiveEnv() {
 	}
 }
 
-// runningOtherBinary reports another binary running beside a Homebrew kander; tests replace it.
 var runningOtherBinary = install.RunningOtherBinary
 
-// Run is the default TUI entry point used when no subcommand is given.
 func Run() int {
 	postInstall := os.Getenv(install.EnvPostInstall) != ""
 	_ = os.Unsetenv(install.EnvPostInstall)
@@ -101,24 +84,16 @@ func Run() int {
 	if err := requireTerminal(); err != nil {
 		return fail(err)
 	}
-	// Missing config opens the board with the interface options after the startup check.
 	configExists, err := config.Exists()
 	if err != nil {
 		return fail(err)
 	}
-	// Another binary beside a Homebrew kander is not the global entry: after its warning the board
-	// opens without the copy question, the startup check, the version refresh, and the first-launch
-	// doctor, so nothing it runs rewrites what the Homebrew kander installed.
 	skipStartup := postInstall || warnOtherBinary()
 	if !skipStartup && configExists {
 		if handled, code := checkStartupCopy(); handled {
 			return code
 		}
 	}
-	// The startup check runs after the copy question, so a copy the user accepted checks from the
-	// global entry it relaunched. The install flow writes nothing until the person confirms; the
-	// board opens after it either way. A process started by the install handoff skips both the
-	// check and the first-launch doctor: the install steps just ran.
 	entered := false
 	if !skipStartup {
 		check := checkStartupInstall()
@@ -135,9 +110,6 @@ func Run() int {
 		}
 	}
 	if !skipStartup && !entered && !configExists {
-		// The first launch outside the install flow probes the environment with doctor and
-		// produces a usable config; a failed health check does not stop the user from fixing
-		// the options. The report stays until the user acknowledges it.
 		runStartupDoctor()
 		confirmDoctorContinue()
 	}
@@ -162,7 +134,6 @@ func Run() int {
 	if err != nil {
 		return fail(err)
 	}
-	// Complete local startup/restart questions before Bubble Tea owns terminal input.
 	serviceCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	serverSession, err := remote.Open(serviceCtx, cfg, cwd)
 	cancel()
@@ -179,6 +150,8 @@ func Run() int {
 	app.resolvedTheme = app.themeName()
 	app.IssueProvider = cli.IssueProvider
 	app.ObserveAgents = observeAgentStatus
+	app.OpenProjectSession = defaultOverviewProjectOpener
+	app.ChangeWorkDir = os.Chdir
 	attachRemoteBoard(app, serverSession)
 	initial, err := app.GetBoard()
 	if err != nil {
@@ -196,22 +169,15 @@ func Run() int {
 	return 0
 }
 
-// firstLaunchDoctor creates the missing config through doctor.
 func firstLaunchDoctor() {
 	_ = menu.Doctor()
 }
 
-// waitDoctorAck keeps the startup doctor report on screen until the user presses
-// Enter, so first-launch health output stays readable before the alt-screen
-// takes over. EOF and read errors continue without blocking.
 func waitDoctorAck() {
 	fmt.Fprint(doctorAckOut, config.Text("tui.doctor_report_above_press_enter_to_open_the_board"))
 	_, _ = bufio.NewReader(doctorAckIn).ReadString('\n')
 }
 
-// warnOtherBinary prints the warning of another binary beside a Homebrew kander and waits for
-// Enter, except for a development build in a source tree, which only prints it. It reports
-// whether the running binary is such a binary.
 func warnOtherBinary() bool {
 	other, ok := runningOtherBinary()
 	if !ok {

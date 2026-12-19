@@ -70,10 +70,17 @@ func (a *App) renderOverviewView() string {
 	header := a.renderOverviewHeader(p, st, w)
 	if h < minBoardHeight || w < 12 {
 		body := styleFor("bold", p).Render(padLine(clipText(a.Context.TooSmall, w), w))
+		footerText := t("tui.overview_footer_hint_short")
+		switch {
+		case st.switching != nil:
+			footerText = t("tui.overview_switching", st.switching.name)
+		case st.notice != "":
+			footerText = st.notice
+		}
 		return lipgloss.JoinVertical(lipgloss.Left,
 			header,
 			padBlock(body, w, max(1, h-2), p),
-			styleFor("footer", p).Render(padLine(" "+clipText(t("tui.overview_footer_hint_short"), max(0, w-1)), w)),
+			styleFor("footer", p).Render(padLine(" "+clipText(footerText, max(0, w-1)), w)),
 		)
 	}
 
@@ -278,6 +285,17 @@ func overviewProjectLabel(proj OverviewProject, width int, badge string) string 
 		name = overviewCurrentMarker + " " + name
 	}
 	maxLabel := max(1, width-7-displayWidth(badge))
+	if !proj.Current && proj.LocalRoot == "" {
+		tag := sanitizeOverviewText(t("tui.overview_project_unregistered"))
+		if tag != "" {
+			suffix := " [" + tag + "]"
+			suffixW := displayWidth(suffix)
+			if maxLabel > suffixW {
+				return clipText(name, maxLabel-suffixW) + suffix
+			}
+			return clipText(tag, maxLabel)
+		}
+	}
 	return clipText(name, maxLabel)
 }
 
@@ -495,16 +513,28 @@ func (a *App) renderOverviewTaskRow(p palette, task OverviewTask, width int) str
 	return out.String()
 }
 
+func renderOverviewFooterMessage(footerStyle lipgloss.Style, left, right string, w int) string {
+	if displayWidth(left)+displayWidth(right)+1 <= w {
+		gap := w - displayWidth(left) - displayWidth(right)
+		return footerStyle.Render(padLine(left+strings.Repeat(" ", gap)+right, w))
+	}
+	return footerStyle.Render(padLine(clipText(left, w), w))
+}
+
 func (a *App) renderOverviewFooter(p palette, st *overviewState, totalRows, bodyHeight, w int) string {
 	footerStyle := styleFor("footer", p)
+	shortRight := t("tui.overview_footer_hint_short") + " "
+	if st.switching != nil {
+		left := " " + t("tui.overview_switching", st.switching.name)
+		return renderOverviewFooterMessage(footerStyle, left, shortRight, w)
+	}
+	if st.notice != "" {
+		left := " " + st.notice
+		return renderOverviewFooterMessage(footerStyle, left, shortRight, w)
+	}
 	if st.hasSnapshot && st.err != "" {
 		left := " " + t("tui.overview_refresh_failed", st.err)
-		right := t("tui.overview_footer_hint_short") + " "
-		if displayWidth(left)+displayWidth(right)+1 <= w {
-			gap := w - displayWidth(left) - displayWidth(right)
-			return footerStyle.Render(padLine(left+strings.Repeat(" ", gap)+right, w))
-		}
-		return footerStyle.Render(padLine(clipText(left, w), w))
+		return renderOverviewFooterMessage(footerStyle, left, shortRight, w)
 	}
 
 	segments := []string{"KANDER"}

@@ -16,6 +16,7 @@ import (
 	"github.com/dualface/kander/v2/internal/launch"
 	"github.com/dualface/kander/v2/internal/liveness"
 	"github.com/dualface/kander/v2/internal/menu"
+	"github.com/dualface/kander/v2/internal/remote"
 )
 
 type copyFn func(string) (bool, string)
@@ -38,35 +39,37 @@ type boardHit struct {
 }
 
 type App struct {
-	boardEvents       boardEventWatch
-	policy            policyWatch
-	TaskActions       *taskActions
-	LoadTaskActions   func(string) (taskActionSource, error)
-	actionSequence    uint64
-	Width, Height     int
-	Model             *BoardModel
-	RefreshSecs       int
-	Theme             string
-	AutoThemes        autoThemes
-	Compact           bool
-	Columns           int
-	MinColumnWidth    int
-	Context           pageContext
-	GetBoard          func() (BoardPayload, error)
-	GetTask           func(string) (Task, error)
-	GetBoardCtx       func(context.Context) (BoardPayload, error)
-	GetTaskCtx        func(context.Context, string) (Task, error)
-	GetOverviewCtx    func(context.Context) (OverviewSnapshot, error)
-	CopyFn            copyFn
-	FocusWindow       focusFn
-	PrepareStart      func(string) (startRequest, error)
-	StartTask         func(startRequest) (launch.StartResult, error)
-	StartConfirmation *startDialog
-	startSequence     uint64
-	startNotice       *startNotice
-	focusRunning      bool
-	PersistColumns    persistFn
-	Now               func() time.Time
+	boardEvents        boardEventWatch
+	policy             policyWatch
+	TaskActions        *taskActions
+	LoadTaskActions    func(string) (taskActionSource, error)
+	actionSequence     uint64
+	Width, Height      int
+	Model              *BoardModel
+	RefreshSecs        int
+	Theme              string
+	AutoThemes         autoThemes
+	Compact            bool
+	Columns            int
+	MinColumnWidth     int
+	Context            pageContext
+	GetBoard           func() (BoardPayload, error)
+	GetTask            func(string) (Task, error)
+	GetBoardCtx        func(context.Context) (BoardPayload, error)
+	GetTaskCtx         func(context.Context, string) (Task, error)
+	GetOverviewCtx     func(context.Context) (OverviewSnapshot, error)
+	OpenProjectSession func(ctx context.Context, root, expectedProjectID string) (*remote.Session, []string, error)
+	ChangeWorkDir      func(string) error
+	CopyFn             copyFn
+	FocusWindow        focusFn
+	PrepareStart       func(string) (startRequest, error)
+	StartTask          func(startRequest) (launch.StartResult, error)
+	StartConfirmation  *startDialog
+	startSequence      uint64
+	startNotice        *startNotice
+	focusRunning       bool
+	PersistColumns     persistFn
+	Now                func() time.Time
 
 	PrepareTriage func() (launch.TriagePreview, error)
 	ResultIssue   func(ctx context.Context, repository issue.Repository, number int, options issue.TriageOptions) (issue.TriageOutcome, error)
@@ -79,6 +82,8 @@ type App struct {
 	ObserveAgents func(context.Context, []liveness.AgentStatusInput) []liveness.Report
 	agents        agentStatusTracker
 	boardRoot     string
+	projectName   string
+	remoteSession *remote.Session
 
 	Chat      *chatBox
 	chatSeq   uint64
@@ -152,6 +157,7 @@ type App struct {
 
 	pendingShell func()
 	pendingWork  func() any
+	workInFlight int
 
 	pendingCmd tea.Cmd
 
@@ -171,6 +177,8 @@ type App struct {
 	overviewInFlightInst uint64
 	overviewReadQueued   bool
 	overviewReadCancel   context.CancelFunc
+	overviewSwitchSeq    uint64
+	overviewSwitchCancel context.CancelFunc
 
 	optionsLoadSeq uint64
 

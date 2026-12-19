@@ -205,6 +205,8 @@ func (a *App) applyWork(payload any) tea.Cmd {
 		a.applyDetailRead(result)
 	case overviewReadResult:
 		a.applyOverviewRead(result)
+	case overviewSwitchResult:
+		a.applyOverviewSwitch(result)
 	case agentStatusResult:
 		a.applyAgentStatus(result)
 	case taskActionsLoaded:

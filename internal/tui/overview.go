@@ -41,6 +41,7 @@ type OverviewTask struct {
 type OverviewProject struct {
 	ID           string
 	Name         string
+	LocalRoot    string
 	Current      bool
 	WorkingCount int
 	ReviewCount  int
@@ -66,6 +67,8 @@ type overviewState struct {
 	snapshot    OverviewSnapshot
 	loading     bool
 	err         string
+	switching   *overviewSwitchState
+	notice      string
 	lastRefresh time.Time
 	mouseDown   bool
 	mouseDownX  int
@@ -101,7 +104,12 @@ func newRemoteOverviewLoader(session *remote.Session) func(context.Context) (Ove
 		if session == nil || session.Client == nil {
 			return OverviewSnapshot{}, errors.New(t("tui.overview_unavailable"))
 		}
-		return loadServerOverview(ctx, clientOverviewSource{client: session.Client}, session.Info.ID, session.ServerURL, time.Now)
+		snapshot, err := loadServerOverview(ctx, clientOverviewSource{client: session.Client}, session.Info.ID, session.ServerURL, time.Now)
+		if err != nil {
+			return OverviewSnapshot{}, err
+		}
+		populateOverviewLocalRoots(&snapshot, session.Home, session.ServerURL)
+		return snapshot, nil
 	}
 }
 
@@ -379,6 +387,7 @@ func (a *App) openOverview() {
 }
 
 func (a *App) closeOverview() {
+	a.cancelOverviewSwitch()
 	a.cancelOverviewReads()
 	a.Overview = nil
 }
@@ -547,6 +556,9 @@ func (a *App) overviewSelectBy(delta int) {
 		cur = 0
 	}
 	next := min(max(cur+delta, 0), len(projects)-1)
+	if next != a.Overview.selected {
+		a.Overview.notice = ""
+	}
 	a.Overview.selected = next
 	a.Overview.selectedID = projects[next].ID
 	a.overviewEnsureSelectedVisible()
@@ -628,6 +640,9 @@ func (a *App) scrollOverviewWithSelection(delta int) {
 		}
 	}
 	if chosen >= 0 {
+		if chosen != a.Overview.selected {
+			a.Overview.notice = ""
+		}
 		a.Overview.selected = chosen
 		a.Overview.selectedID = a.Overview.snapshot.Projects[chosen].ID
 	}
@@ -646,6 +661,9 @@ func (a *App) selectOverviewAt(x, y int) {
 	layout := buildOverviewLayout(a.Overview.snapshot)
 	for i, box := range layout.boxes {
 		if contentRow >= box.start && contentRow <= box.end() {
+			if i != a.Overview.selected {
+				a.Overview.notice = ""
+			}
 			a.Overview.selected = i
 			a.Overview.selectedID = a.Overview.snapshot.Projects[i].ID
 			a.overviewEnsureSelectedVisible()
@@ -672,6 +690,9 @@ func (a *App) handleOverviewKey(key string) {
 		if a.Overview != nil {
 			a.Overview.scroll = 0
 			if a.Overview.hasSnapshot && len(a.Overview.snapshot.Projects) > 0 {
+				if a.Overview.selected != 0 {
+					a.Overview.notice = ""
+				}
 				a.Overview.selected = 0
 				a.Overview.selectedID = a.Overview.snapshot.Projects[0].ID
 			}
@@ -682,11 +703,19 @@ func (a *App) handleOverviewKey(key string) {
 			a.Overview.scroll = max(0, layout.totalRows-a.overviewBodyHeight())
 			if a.Overview.hasSnapshot && len(a.Overview.snapshot.Projects) > 0 {
 				last := len(a.Overview.snapshot.Projects) - 1
+				if a.Overview.selected != last {
+					a.Overview.notice = ""
+				}
 				a.Overview.selected = last
 				a.Overview.selectedID = a.Overview.snapshot.Projects[last].ID
 			}
 		}
+	case "enter":
+		a.handleOverviewEnter()
 	case "r", "R":
+		if a.Overview != nil {
+			a.Overview.notice = ""
+		}
 		a.requestOverviewRefresh(true)
 	case "?":
 		a.openHelp()
