@@ -48,6 +48,8 @@ def handoffContractEvents : List Event :=
 
 def handoffContractTheorems : List Name := [
   ``KanderFormal.Proofs.HandoffContract.wellTyped,
+  ``KanderFormal.Proofs.HandoffContract.schedule_check,
+  ``KanderFormal.Proofs.HandoffContract.schedule_fenced,
   ``KanderFormal.Proofs.HandoffContract.init,
   ``KanderFormal.Proofs.HandoffContract.step_inv,
   ``KanderFormal.Proofs.HandoffContract.reachable_inv,

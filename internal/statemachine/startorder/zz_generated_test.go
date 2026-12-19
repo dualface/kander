@@ -69,6 +69,7 @@ func encodeQueries(s State, p Params) string {
 		"cancellable", vectortest.Bool(Cancellable(s, p)),
 		"retryAccept", vectortest.Bool(RetryAccept(s, p)),
 		"retryCancel", vectortest.Bool(RetryCancel(s, p)),
+		"retryUnclaimed", vectortest.Bool(RetryUnclaimed(s, p)),
 	)
 }
 

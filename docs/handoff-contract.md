@@ -85,16 +85,48 @@ While frozen:
   - Grants **no** worktree write authority on its own; starting the successor still requires unexpired origin-host stop-write confirmation and an active, non-drifted `StartAuthorization`.
   - Order failure, cancellation, expiry, host loss, and launch rollback atomically settle the bound intent back to `pending` (when the chain and authorization remain valid) or `cancelled`/`blocked` under the same `dedupe_key`.
 
+## Authorized scheduling
+
+This opt-in interface is for isolated integration with the next user interface. Use a protocol 14 client and server, and a host advertising order protocol 4. Protocol 13 authorizations remain passive. Opening a session, subscribing, creating a task, manually starting a card or satisfying a dependency grants no scheduling authority.
+
+### Grant and inspect
+
+1. Read each task and its handoff view. Show the operator the complete set of unstarted cards, all ordinary dependency edges, every consecutive handoff, each integration target, the repository, host name, client ID, policy, executor choices and launcher. A pair of ready tasks without an ordering edge can run in parallel. Include the entire unstarted suffix of each shared chain. Name external dependencies as prerequisites only. Omit them from the grant unless the operator also approved starting them.
+2. Call `Project.CreateStartAuthorization(ctx, key, request)` on the public Go client, or POST to `/api/v1/projects/{project}/start-authorizations`. Set `schedule` to true, choose `single_card`, `handoff_chain` or `task_set`, and supply `source`, `granted_by`, `decision_ref`, `target_host`, `target_client_id`, `policy_epoch` and `policy_revision`. An unset project policy has an empty epoch and revision zero. Each `api.AuthorizedCardBinding` carries `task_id`, `expected_revision`, `contract_digest` from `api.StartContractDigest(task.Text)`, `integration_target`, `role`, the incoming and outgoing IDs where present, and `prerequisites` in expanded dependency order. Reuse the request key and body after a lost reply. Read current status separately.
+3. The service checks the whole set under the project lock. It rechecks task move and claim authorization hooks, card review requirements, the decision mode, request confirmations, pins, bindings and the dependency graph. A request must already have passed submitter confirmation. Assignee decisions require the named assignee as user. Eligible backlog promotions, authorization, per-task state, receipts and events commit together. A failed batch promotes nothing. Each post-promotion revision is fixed. Revoke an overlapping authorization before granting another.
+4. Call `Project.StartAuthorizations(ctx, taskID, status)` or GET the collection with optional `task` and `status` filters. Inspect `schedule[taskID]` for the current state, reason, attempt, revision, order and execution identity, retry time and update time. Use `start_authorization.scheduled_start_changed` as a refresh hint. Read the collection again on reconnect. The event stream is optional.
+
+For a join of A and B into C, grant three standalone bindings with C's prerequisites set to A and B. For two independent pairs A to B and C to D, grant both head/tail pairs as a task set with reciprocal outgoing and incoming IDs inside each pair. The expected counts are three and four distinct launches respectively. See `TestScheduleConcurrentOrdinaryJoin` and `TestScheduleConcurrentSharedChains` in `internal/launch` for executable examples.
+
+### Host checks and recovery
+
+| State | Meaning and action |
+| --- | --- |
+| `waiting` | Check the prerequisite, handoff or host named by the reason. Restore the registered host and capabilities if it is offline or too old. |
+| `ready` | The bound host receives a check in its heartbeat. It verifies the registration, repository and actual Git target. The server never runs Git. |
+| `starting` | Inspect the order, generation and execution ID. For `launch_unconfirmed`, reconcile that exact local launch receipt or shared journal. Preserve the checkout and credentials while evidence is incomplete. |
+| `confirmed` | The order reached started. Completion still requires the card's own delivery or handoff. |
+| `retry` | A host check failed, an unclaimed order failed or expired, or the ordinary launcher proved rollback to the unchanged contract. Restore the host or target. The next sweep after the retry time can offer another check. |
+| `blocked` | Inspect the rejection, cancellation, manual claim or changed contract. Resolve any prior execution first. Revoke and explicitly authorize a fresh snapshot when appropriate. The scheduler cannot provide a missing decision. |
+
+The server reconciles from durable project facts after a move or handoff and on the order sweep, including after a restart. Ordinary prerequisites require completed delivery or an accepted no-delivery record. A worker verifies Git containment before ordering and again at launch. An intermediate handoff never satisfies an external dependency. A check failure is reported to `POST .../start-authorizations/{authorization}/check-failure` with `task_id`, `attempt` and `code`. Only the bound client and current ready attempt can consume it. The delays before attempts two through five are 5, 10, 20 and 40 seconds. An unknown launch outcome cannot issue a fresh generation.
+
+A host runs up to eight concurrent prechecks and four concurrent starts. A check produces an ordinary durable start order with `schedule_attempt` and `authorization_id`. The project transaction admits one open order per task. An accepted order binds to a generation in the claim transaction. The host rereads the order before running the registered launcher. Ordinary automatic starts require a container launcher. An omitted agent uses the usual card pin and difficulty resolution. Shared orders always use the Linux foreground supervisor with an exclusive head lock. Leave the launcher unset for a mixed grant.
+
+Provision the shared driver's raw 32-byte Ed25519 seed as a private regular file outside both the checkout and the client home. The path is `<os.UserConfigDir()>/kander/handoff-hosts/<digest>.seed`, where the lowercase SHA-256 hex digest covers the canonical server URL, project ID and client ID separated by single NUL bytes. Provision the matching server public key as described below. The driver uses the noninteractive start variants of the embedded Codex and Claude definitions. Custom definitions must supply a foreground command that accepts the prompt without a terminal and exits after the stage. The driver may retry setup twice on the same bound order when its journal proves no writer attempt. A non-tail writer leaves a clean commit and writes JSON with nonempty `acceptance`, `known_issues` and `interfaces` strings at `KANDER_HANDOFF_STAGE`. The driver submits after successful exit and verified drain. The original host confirms stop-write, directory identity, branch and exact HEAD before a successor can claim. Use the existing shared recovery procedures below if the writer or driver stops early.
+
+Use `Project.RevokeStartAuthorization` with a reason to withdraw the grant. Revocation and claim serialize under the same project lock. Revocation first cancels unbound orders and prevents later claims. A claim that committed first retains its owner and can confirm. Revocation never kills a writer. Preserve all journals and evidence on downgrade and drain or revoke schedules before returning to an older service.
+
 ## Protocol Compatibility and Error Codes
 
-- **Client protocol**: `api.HandoffProtocolVersion = 13` (`api.ProtocolVersion = 13`). Clients advertising protocol `< 13` are rejected (`protocol_incompatible`, HTTP 412) on all handoff routes, on writing `HANDOFF_TO` to `spec.md`, and on writes targeting any handoff participant card, while standalone cards and legacy task groups remain compatible.
-- **Worker start-order protocol**: `api.HandoffStartOrderProtocol = 3` (`api.StartOrderProtocol = 3`). Workers reporting `OrderProtocol < 3` are rejected (`host_unsupported`) for handoff start orders.
+- **Client protocol**: `api.HandoffProtocolVersion = 13` (`api.ProtocolVersion = 14`). Clients advertising protocol `< 13` are rejected (`protocol_incompatible`, HTTP 412) on all handoff routes, on writing `HANDOFF_TO` to `spec.md`, and on writes targeting any handoff participant card, while standalone cards and legacy task groups remain compatible.
+- **Worker start-order protocol**: `api.HandoffStartOrderProtocol = 3` (`api.StartOrderProtocol = 4`). Workers reporting `OrderProtocol < 3` are rejected (`host_unsupported`) for handoff start orders.
 - **Stable error codes**: `handoff_invalid`, `handoff_conflict`, `stop_write_required`, `stop_write_expired`, `authorization_required`, `authorization_revoked`, `contract_drift`.
 - **Canonical events**: `handoff.recorded`, `handoff.stop_write_confirmed`, `handoff.intent_changed`, `start_authorization.created`, `start_authorization.revoked`.
 
 ## Host execution and recovery
 
-The internal shared runtime is opt-in for isolated integration. It uses the existing protocol 13 routes with both endpoints upgraded. Ordinary CLI and TUI starts, manual claim commands, host start runners and resume keep refusing these cards. Public entry points, scheduling and final dismissal belong to later steps.
+The internal shared runtime is opt-in for isolated integration. It uses the existing protocol 13 routes with both endpoints upgraded. Ordinary CLI and TUI starts, manual claim commands and resume keep refusing these cards. Protocol 14 adds the scheduled host driver. Interactive controls and final dismissal belong to a later step.
 
 ### First claim and attachment
 

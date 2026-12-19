@@ -409,6 +409,13 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		expectedRevision = *input.ExpectedRevision
 	}
 	request := api.ClaimRequest{ClientID: session.Client.ClientID(), ExecutionID: execution, Owner: agentName, ExpectedRevision: expectedRevision, Start: &api.StartInput{Session: initialSession, Window: window, ExecResolved: choice.record}, PolicyRevision: session.PolicyRevision(), BranchMode: session.BranchMode(), StartOrderID: input.StartOrder, PrerequisiteCheck: prereqCheck}
+	if input.StartOrder != "" {
+		request.Launcher = plan.Launcher
+		if prereqCheck != nil && prereqCheck.BaseCommit != startBase {
+			cancel()
+			return result, &api.Error{Code: api.CodeRevisionConflict, Message: t("remote.delivery_card_changed")}
+		}
+	}
 	var grant api.ClaimGrant
 	if input.Takeover {
 		request.Decision, request.Dispatch, request.ExpectedGeneration = restart.Request.Decision, restart.Request.Dispatch, restart.Request.ExpectedGeneration

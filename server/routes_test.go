@@ -344,6 +344,8 @@ var productionEntries = map[string]string{
 	"GET /api/v1/projects/{project}/tasks/{task}/handoff":                               "ProdReadEntry.getTaskHandoff",
 	"GET /api/v1/projects/{project}/start-authorizations":                               "ProdReadEntry.getStartAuthorizations",
 	"GET /api/v1/projects/{project}/handoff-intents":                                    "ProdReadEntry.getHandoffIntents",
+
+	"POST /api/v1/projects/{project}/start-authorizations/{authorization}/check-failure": "ProdWriteEntry.postScheduleCheckFailure",
 }
 
 func leanEntrySet(t *testing.T, src string, kind string) map[string]bool {

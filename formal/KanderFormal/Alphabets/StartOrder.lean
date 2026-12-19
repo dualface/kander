@@ -1,18 +1,10 @@
 import KanderFormal.Semantics
 import KanderFormal.Proofs.StartOrder
 
-/-
-The differential vector alphabet and the audited theorems of the start order
-machine. They live in their own file so that the registry stays below the file
-size limit.
--/
 namespace KanderFormal.Registry
 
 open Lean (Name)
 
-/-- The start order alphabet: every event with the target, task, due and lost
-facts both ways, and the generations 0 (none), 1 (the operation's) and 2
-(another one) where they decide. -/
 def startOrderEvents : List Event :=
   let t := boolV true
   let x := boolV false
@@ -25,10 +17,11 @@ def startOrderEvents : List Event :=
     ⟨"fail", [t]⟩, ⟨"fail", [x]⟩, ⟨"cancel", []⟩, ⟨"expire", [t]⟩, ⟨"expire", [x]⟩,
     ⟨"hostLost", [t]⟩, ⟨"hostLost", [x]⟩, ⟨"preempt", []⟩ ]
 
-/-- The audited theorems of the start order machine. -/
 def startOrderTheorems : List Name := [
   ``KanderFormal.Proofs.StartOrder.wellTyped,
   ``KanderFormal.Proofs.StartOrder.retry_accept,
+  ``KanderFormal.Proofs.StartOrder.retry_unclaimed,
+  ``KanderFormal.Proofs.StartOrder.bound_never_retries,
   ``KanderFormal.Proofs.StartOrder.retry_cancel,
   ``KanderFormal.Proofs.StartOrder.terminal_stable,
   ``KanderFormal.Proofs.StartOrder.claim_spec,

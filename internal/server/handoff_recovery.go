@@ -30,6 +30,17 @@ func orderNeedsHandoffProtocol(o api.StartOrder) bool {
 }
 
 func (p *project) checkOrderHandoffPeerLocked(o api.StartOrder, peerProtocol int, requireAccepting, requireHostProto bool, clientID string) error {
+	if o.ScheduleAttempt != 0 {
+		if err := scheduleProtocol(peerProtocol); err != nil {
+			return err
+		}
+		if requireHostProto {
+			host, ok := p.server.hostByClient(clientID)
+			if !ok || host.OrderProtocol < api.ScheduleOrderProtocol {
+				return apiError(api.CodeHostUnsupported, "scheduled orders require host protocol 4")
+			}
+		}
+	}
 	needs := orderNeedsHandoffProtocol(o)
 	if !needs {
 		if err := p.readTx(context.Background(), func(r *board.ReadTx) error {
@@ -305,7 +316,8 @@ func boundOrderFromChanges(orders orderChanges, id string) *api.StartOrder {
 	return nil
 }
 
-func (p *project) checkAndStageClaimHandoffTx(tx *board.Tx, snap board.Snapshot, claim *claimRecord, req api.ClaimRequest, orders orderChanges, peerProtocol int, now time.Time) error {
+func (p *project) checkAndStageClaimHandoffTx(tx *board.Tx, snap board.Snapshot, claim *claimRecord, req api.ClaimRequest, orders orderChanges, scope receiptScope, now time.Time) error {
+	peerProtocol := scope.peerProtocol
 	if err := p.requireHandoffPeerTx(&tx.ReadTx, snap.Entry.TaskID, peerProtocol); err != nil {
 		return err
 	}
@@ -357,6 +369,20 @@ func (p *project) checkAndStageClaimHandoffTx(tx *board.Tx, snap board.Snapshot,
 		}
 	} else if host, ok := p.server.hostByClient(req.ClientID); ok {
 		targetHostName = host.Name
+	}
+	if authID != "" {
+		if bound != nil && bound.ScheduleAttempt != 0 {
+			if scope.clientID != req.ClientID || bound.Shared && req.Launcher != "foreground" || req.Start == nil || req.ExpectedRevision == 0 || bound.Shared != (req.SharedWorktreeID != "") || req.Rebuild != nil || req.Launcher == "" || bound.Launcher != "" && req.Launcher != bound.Launcher {
+				return apiError(api.CodeStartOrderRefused, "scheduled claim needs a matching versioned launch")
+			}
+			if err := p.checkScheduledOrderTx(&tx.ReadTx, *bound, peerProtocol, req.ClientID, false); err != nil {
+				return err
+			}
+		} else if auth, ok, err := tx.GetStartAuthorization(authID); err != nil {
+			return err
+		} else if ok && auth.Schedule != nil {
+			return apiError(api.CodeStartOrderRefused, "a scheduled claim requires its accepted order")
+		}
 	}
 	if req.SharedWorktreeID != "" || req.Rebuild != nil {
 		if !api.ValidIdentity(req.SharedWorktreeID) || req.Start == nil || req.ExpectedRevision == 0 || p.info.Remote == "" || board.TaskGroupFrom(snap.Text) != "" {
@@ -464,6 +490,13 @@ func (p *project) checkAndStageClaimHandoffTx(tx *board.Tx, snap board.Snapshot,
 			claim.BranchSnapshot = &cp
 		} else if chain.Freeze.BranchMode != "" {
 			claim.BranchSnapshot = &api.BranchSnapshot{BranchMode: chain.Freeze.BranchMode, Scope: api.BranchSnapshotTask}
+		}
+	}
+	if intent != nil && authID == "" && (startMode == api.StartModeAutoAdvance || intentKey != "") {
+		if a, found, err := tx.GetStartAuthorization(intent.AuthorizationID); err != nil {
+			return err
+		} else if found && a.Schedule != nil {
+			return apiError(api.CodeStartOrderRefused, "a scheduled successor requires its accepted order")
 		}
 	}
 	if intent != nil && (intent.Status == board.IntentPending || intent.Status == board.IntentOrdered) {

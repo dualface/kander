@@ -181,6 +181,9 @@ func (p *project) orderPublished(changes orderChanges) {
 
 func (p *project) commitOrders(changes orderChanges, origin eventOrigin, actor string, after func(*board.Tx) error) error {
 	err := p.writeTx(context.Background(), func(tx *board.Tx) error {
+		if err := p.scheduleOrdersTx(tx, changes); err != nil {
+			return err
+		}
 		if err := changes.stage(tx); err != nil {
 			return err
 		}
@@ -329,6 +332,28 @@ func (p *project) createOrder(scope receiptScope, req api.NewStartOrder, request
 		if !stepOrder(&o, startorder.Create{}, 0) {
 			return outcome{err: apiError(api.CodeInternal, "the start order kernel refused a new order")}
 		}
+		o.ScheduleAttempt = resolved.ScheduleAttempt
+		if o.ScheduleAttempt != 0 || o.AuthorizationID != "" {
+			err = p.readTx(context.Background(), func(r *board.ReadTx) error {
+				if err := p.checkScheduledOrderTx(r, o, peerProtocol, requester, true); err != nil {
+					return err
+				}
+				if o.ScheduleAttempt != 0 {
+					shared, err := r.IsHandoffParticipant(o.TaskID)
+					if err != nil {
+						return err
+					}
+					o.Shared = shared
+					if shared && intent != nil && (o.HandoffCheck == nil || o.IntentDedupeKey != intent.DedupeKey) {
+						return apiError(api.CodeStopWriteRequired, "scheduled successor requires stop-write evidence")
+					}
+				}
+				return nil
+			})
+			if err != nil {
+				return outcome{err: err}
+			}
+		}
 		err = p.commitOrders(orderChanges{{order: o}}, scope.origin, scope.eventActor(requester), func(tx *board.Tx) error {
 			if intent != nil && isAuto {
 				updatedIntent := *intent
@@ -374,6 +399,13 @@ func (p *project) orderTransition(scope receiptScope, operation, id, fallbackAct
 		}
 		if err := p.checkOrderHandoffPeerLocked(o, scope.peerProtocol, requireAccepting, requireHostProto, fallbackActor); err != nil {
 			return outcome{err: err}
+		}
+		if requireAccepting && o.ScheduleAttempt != 0 {
+			if err := p.readTx(context.Background(), func(r *board.ReadTx) error {
+				return p.checkScheduledOrderTx(r, o, scope.peerProtocol, fallbackActor, false)
+			}); err != nil {
+				return outcome{err: err}
+			}
 		}
 		event, applied, err := decide(&o)
 		if err != nil {
@@ -523,6 +555,9 @@ func (p *project) orderDecorator(changes orderChanges, collector *outboxCollecto
 		if err := changes.stage(tx); err != nil {
 			return err
 		}
+		if err := p.scheduleOrdersTx(tx, changes); err != nil {
+			return err
+		}
 		if collector != nil && len(changes) > 0 {
 			events, err := changes.events(p.info, origin, actor, p.server.now())
 			if err != nil {
@@ -543,12 +578,41 @@ func (p *project) sweepOrders() error {
 	if err != nil {
 		return err
 	}
+	defer p.refreshSchedulesLocked()
 	now := p.server.now()
 	var changes orderChanges
 	for _, id := range slices.Sorted(maps.Keys(open)) {
 		o := open[id]
 		prevState := o.State
 		var reason *api.OrderReason
+		if o.ScheduleAttempt != 0 && orderCancellable(o) {
+			var blocked string
+			err := p.readTx(context.Background(), func(r *board.ReadTx) error {
+				a, ok, err := r.GetStartAuthorization(o.AuthorizationID)
+				if err != nil {
+					return err
+				}
+				c, found := a.BindingFor(o.TaskID)
+				if !ok || !found || a.Schedule[o.TaskID].OrderID != o.ID {
+					return apiError(api.CodeStartOrderRefused, "scheduled order lost its authorization")
+				}
+				if st := a.Schedule[o.TaskID]; st.State == board.ScheduleBlocked {
+					blocked = st.Reason
+				} else if state, reason := p.scheduleGate(r, a, c, now); state == board.ScheduleBlocked {
+					blocked = reason
+				}
+				return nil
+			})
+			if err != nil {
+				return err
+			}
+			if blocked != "" && stepOrder(&o, cancelOrderEvent(), 0) {
+				o.UpdatedAt = now
+				o.Reason = &api.OrderReason{Code: api.OrderReasonCancelled, Message: blocked}
+				changes = append(changes, orderChange{prevState: prevState, order: o})
+				continue
+			}
+		}
 		switch {
 		case stepOrder(&o, startorder.Expire{Due: now.Sub(o.CreatedAt) >= api.StartOrderAcceptWindow}, 0):
 			reason = &api.OrderReason{Code: api.OrderReasonExpired, Message: "host " + o.TargetHost + " did not take the order within " + api.StartOrderAcceptWindow.String()}

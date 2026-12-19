@@ -127,6 +127,8 @@ func (r HandoffRecord) SameCore(other HandoffRecord) bool {
 }
 
 type AuthorizedCardBinding struct {
+	ExpectedRevision  uint64      `json:"expected_revision,omitzero"`
+	Prerequisites     []string    `json:"prerequisites,omitempty"`
 	TaskID            string      `json:"task_id"`
 	ContractDigest    string      `json:"contract_digest"`
 	IntegrationTarget string      `json:"integration_target"`
@@ -136,26 +138,28 @@ type AuthorizedCardBinding struct {
 }
 
 type StartAuthorization struct {
-	SchemaVersion  int                     `json:"schema_version"`
-	ID             string                  `json:"id"`
-	ProjectID      string                  `json:"project_id"`
-	Scope          string                  `json:"scope"`
-	Source         string                  `json:"source"`
-	DecisionRef    string                  `json:"decision_ref"`
-	GrantedBy      string                  `json:"granted_by"`
-	TargetHost     string                  `json:"target_host,omitempty"`
-	TargetClientID string                  `json:"target_client_id,omitempty"`
-	Agent          string                  `json:"agent,omitempty"`
-	Launcher       string                  `json:"launcher,omitempty"`
-	PolicyEpoch    string                  `json:"policy_epoch,omitempty"`
-	PolicyRevision uint64                  `json:"policy_revision,omitzero"`
-	Cards          []AuthorizedCardBinding `json:"cards"`
-	Status         string                  `json:"status"`
-	RevokedReason  string                  `json:"revoked_reason,omitempty"`
-	RevokedBy      string                  `json:"revoked_by,omitempty"`
-	CreatedAt      time.Time               `json:"created_at"`
-	UpdatedAt      time.Time               `json:"updated_at"`
-	RevokedAt      *time.Time              `json:"revoked_at,omitempty"`
+	Schedule       map[string]ScheduledStart `json:"schedule,omitempty"`
+	Repository     *HandoffBindingFact       `json:"repository,omitempty"`
+	SchemaVersion  int                       `json:"schema_version"`
+	ID             string                    `json:"id"`
+	ProjectID      string                    `json:"project_id"`
+	Scope          string                    `json:"scope"`
+	Source         string                    `json:"source"`
+	DecisionRef    string                    `json:"decision_ref"`
+	GrantedBy      string                    `json:"granted_by"`
+	TargetHost     string                    `json:"target_host,omitempty"`
+	TargetClientID string                    `json:"target_client_id,omitempty"`
+	Agent          string                    `json:"agent,omitempty"`
+	Launcher       string                    `json:"launcher,omitempty"`
+	PolicyEpoch    string                    `json:"policy_epoch,omitempty"`
+	PolicyRevision uint64                    `json:"policy_revision,omitzero"`
+	Cards          []AuthorizedCardBinding   `json:"cards"`
+	Status         string                    `json:"status"`
+	RevokedReason  string                    `json:"revoked_reason,omitempty"`
+	RevokedBy      string                    `json:"revoked_by,omitempty"`
+	CreatedAt      time.Time                 `json:"created_at"`
+	UpdatedAt      time.Time                 `json:"updated_at"`
+	RevokedAt      *time.Time                `json:"revoked_at,omitempty"`
 }
 
 func (a StartAuthorization) BindingFor(taskID string) (AuthorizedCardBinding, bool) {

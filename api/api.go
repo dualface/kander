@@ -14,7 +14,8 @@ import (
 )
 
 const (
-	ProtocolVersion             = 13
+	ProtocolVersion             = 14
+	ScheduleProtocolVersion     = 14
 	MinProtocolVersion          = 5
 	AssessmentProtocolVersion   = 10
 	EventProtocolVersion        = 11

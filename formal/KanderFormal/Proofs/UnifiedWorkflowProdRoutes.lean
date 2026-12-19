@@ -21,7 +21,7 @@ inductive ProdWriteEntry where
   | postPublicationConfirm | postHostHeartbeat | postStartOrders | postStartOrderAccept
   | postStartOrderFail | postStartOrderCancel
   | postTaskHandoff | postTaskHandoffStopWrite | postStartAuthorizations
-  | postStartAuthorizationRevoke | postHandoffIntents
+  | postScheduleCheckFailure | postStartAuthorizationRevoke | postHandoffIntents
   | loopWorkerServe | loopSessionIntegrate | loopArchiveCleanupCompaction
   | loopStartOrderSweeper | loopWorkerHostAgent | loopIssueResultClient | loopOfflineImport
   | loopStartupOpenReopen
@@ -48,13 +48,13 @@ def ProdWriteEntry.all : List ProdWriteEntry :=
     .postHostHeartbeat, .postStartOrders, .postStartOrderAccept,
     .postStartOrderFail, .postStartOrderCancel,
     .postTaskHandoff, .postTaskHandoffStopWrite, .postStartAuthorizations,
-    .postStartAuthorizationRevoke, .postHandoffIntents,
+    .postScheduleCheckFailure, .postStartAuthorizationRevoke, .postHandoffIntents,
     .loopWorkerServe, .loopSessionIntegrate,
     .loopArchiveCleanupCompaction, .loopStartOrderSweeper, .loopWorkerHostAgent,
     .loopIssueResultClient, .loopOfflineImport,
     .loopStartupOpenReopen, .loopClientGC, .loopWorkerReclaim, .loopOfflineGC ]
 
-theorem prodWriteEntry_count : ProdWriteEntry.all.length = 74 := by decide
+theorem prodWriteEntry_count : ProdWriteEntry.all.length = 75 := by decide
 
 theorem prodWriteEntry_complete (e : ProdWriteEntry) : e ∈ ProdWriteEntry.all := by
   cases e <;> decide
@@ -610,6 +610,7 @@ def entryAllows (entry : ProdWriteEntry) (u u' : UnifiedState) : Prop :=
   | .postTaskHandoff => HandoffFirstCommit u u' ∨ HandoffReplay u u'
   | .postTaskHandoffStopWrite => HandoffStep HandoffStopWriteEvent u u'
   | .postStartAuthorizations => HandoffStep HandoffGrantAuthEvent u u'
+  | .postScheduleCheckFailure => u' = u
   | .postStartAuthorizationRevoke => HandoffJointRevoke u u'
   | .postHandoffIntents => u' = u ∨ HandoffStep HandoffGrantAuthEvent u u'
   | .loopStartOrderSweeper => OnlyStartOrder OrderSweep u u' ∨ HandoffJointOrderEnd OrderSweep u u' ∨ HandoffStep HandoffExpireStopWriteEvent u u'

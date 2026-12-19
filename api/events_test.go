@@ -8,8 +8,8 @@ import (
 )
 
 func TestProtocol11EventConstants(t *testing.T) {
-	if ProtocolVersion != 13 || MinProtocolVersion != 5 || EventProtocolVersion != 11 || PrerequisiteProtocolVersion != 12 || HandoffProtocolVersion != 13 {
-		t.Fatalf("protocol versions = (%d, min=%d, event=%d, prereq=%d, handoff=%d); want (13, min=5, event=11, prereq=12, handoff=13)",
+	if ProtocolVersion != 14 || ScheduleProtocolVersion != 14 || MinProtocolVersion != 5 || EventProtocolVersion != 11 || PrerequisiteProtocolVersion != 12 || HandoffProtocolVersion != 13 {
+		t.Fatalf("protocol versions = (%d, min=%d, event=%d, prereq=%d, handoff=%d); want (14, min=5, event=11, prereq=12, handoff=13)",
 			ProtocolVersion, MinProtocolVersion, EventProtocolVersion, PrerequisiteProtocolVersion, HandoffProtocolVersion)
 	}
 	if HeaderEventSource != "Kander-Event-Source" || HeaderEventHop != "Kander-Event-Hop" {
@@ -99,14 +99,15 @@ func TestCanonicalEventTypesAndFilters(t *testing.T) {
 		EventTypeHandoffRecorded,
 		EventTypeHandoffStopWriteConfirmed,
 		EventTypeHandoffIntentChanged,
+		EventTypeScheduledStartChanged,
 		EventTypeStartAuthorizationCreated,
 		EventTypeStartAuthorizationRevoked,
 	}
-	if len(allTypes) != 46 {
-		t.Fatalf("expected 46 canonical event types, got %d", len(allTypes))
+	if len(allTypes) != 47 {
+		t.Fatalf("expected 47 canonical event types, got %d", len(allTypes))
 	}
-	if len(canonicalEventTypes) != 46 {
-		t.Fatalf("canonicalEventTypes map has %d entries; want 46", len(canonicalEventTypes))
+	if len(canonicalEventTypes) != 47 {
+		t.Fatalf("canonicalEventTypes map has %d entries; want 47", len(canonicalEventTypes))
 	}
 	if len(canonicalEventDomains) != 15 {
 		t.Fatalf("canonicalEventDomains map has %d entries; want 15", len(canonicalEventDomains))

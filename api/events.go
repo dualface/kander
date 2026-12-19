@@ -57,6 +57,7 @@ const (
 	EventTypeHandoffRecorded           = "handoff.recorded"
 	EventTypeHandoffStopWriteConfirmed = "handoff.stop_write_confirmed"
 	EventTypeHandoffIntentChanged      = "handoff.intent_changed"
+	EventTypeScheduledStartChanged     = "start_authorization.scheduled_start_changed"
 	EventTypeStartAuthorizationCreated = "start_authorization.created"
 	EventTypeStartAuthorizationRevoked = "start_authorization.revoked"
 )
@@ -106,6 +107,7 @@ var canonicalEventTypes = map[string]struct{}{
 	EventTypeHandoffRecorded:           {},
 	EventTypeHandoffStopWriteConfirmed: {},
 	EventTypeHandoffIntentChanged:      {},
+	EventTypeScheduledStartChanged:     {},
 	EventTypeStartAuthorizationCreated: {},
 	EventTypeStartAuthorizationRevoked: {},
 }

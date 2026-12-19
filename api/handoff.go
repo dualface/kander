@@ -101,6 +101,8 @@ type TaskHandoffView struct {
 }
 
 type NewStartAuthorization struct {
+	Schedule       bool                          `json:"schedule,omitzero"`
+	PolicyEpoch    string                        `json:"policy_epoch,omitempty"`
 	Scope          string                        `json:"scope"`
 	Source         string                        `json:"source"`
 	DecisionRef    string                        `json:"decision_ref"`

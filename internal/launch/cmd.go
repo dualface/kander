@@ -245,6 +245,12 @@ func runStart(agent, launcher string, rest []string) int {
 	} else {
 		taskID = rest[0]
 	}
+	if order != "" && launcher == "foreground" && !command.JSON() {
+		if err := runSharedOrder(order, taskID, agent); err != nil {
+			return exitLaunch(err)
+		}
+		return 0
+	}
 	interrupt := installLaunchInterrupt()
 	defer interrupt.close()
 	result, err := launchRemote(remoteLaunchInput{Agent: agent, Launcher: launcher, TaskID: taskID, StartOrder: order, Interrupt: interrupt})

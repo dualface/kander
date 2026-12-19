@@ -359,43 +359,55 @@ func (s *Server) hostRoutes(mux *routeTable) {
 		ctx, cancel := context.WithTimeout(r.Context(), min(wait, api.HostHeartbeatMaxWait))
 		defer cancel()
 		defer context.AfterFunc(s.shutdown, cancel)()
-		orders, err := s.waitHostOrders(ctx, hb.ClientID)
-		return result(http.StatusOK, api.HostHeartbeatResult{Host: host, Orders: orders}, err)
+		orders, checks, err := s.waitHostOrders(ctx, hb.ClientID, peerProtocolOf(r) >= api.ScheduleProtocolVersion && hb.OrderProtocol >= api.ScheduleOrderProtocol && host.Conflict == "")
+		return result(http.StatusOK, api.HostHeartbeatResult{Host: host, Orders: orders, Checks: checks}, err)
 	}))
 }
 
-func (s *Server) waitHostOrders(ctx context.Context, clientID string) ([]api.StartOrder, error) {
+func (s *Server) waitHostOrders(ctx context.Context, clientID string, scheduled bool) ([]api.StartOrder, []api.StartCheck, error) {
 	for {
 		changed := s.hosts.changed()
-		orders, err := s.hostOrders(clientID)
+		orders, checks, err := s.hostOrders(clientID, scheduled)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		if ctx.Err() != nil || slices.ContainsFunc(orders, func(o api.StartOrder) bool { return o.State == api.StartOrderPending }) {
-			return orders, nil
+		if len(checks) > 0 || ctx.Err() != nil || slices.ContainsFunc(orders, func(o api.StartOrder) bool { return o.State == api.StartOrderPending }) {
+			return orders, checks, nil
 		}
 		select {
 		case <-ctx.Done():
-			return s.hostOrders(clientID)
+			return s.hostOrders(clientID, scheduled)
 		case <-changed:
 		}
 	}
 }
 
-func (s *Server) hostOrders(clientID string) ([]api.StartOrder, error) {
+func (s *Server) hostOrders(clientID string, scheduled bool) ([]api.StartOrder, []api.StartCheck, error) {
 	s.mu.Lock()
 	projects := slices.Collect(maps.Values(s.projects))
 	s.mu.Unlock()
 	orders := []api.StartOrder{}
+	var checks []api.StartCheck
 	for _, p := range projects {
 		open, err := p.openOrdersOf(clientID)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		orders = append(orders, open...)
+		if scheduled {
+			pending, err := p.readyChecks(clientID)
+			if err != nil {
+				return nil, nil, err
+			}
+			checks = append(checks, pending...)
+		}
+		for _, o := range open {
+			if scheduled || o.ScheduleAttempt == 0 {
+				orders = append(orders, o)
+			}
+		}
 	}
 	slices.SortFunc(orders, func(a, b api.StartOrder) int {
 		return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), strings.Compare(a.ID, b.ID))
 	})
-	return orders, nil
+	return orders, checks, nil
 }

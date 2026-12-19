@@ -107,11 +107,23 @@ func (s *Server) handoffRoutes(mux *routeTable) {
 		if err := decode(r, &req); err != nil {
 			return outcome{err: err}
 		}
+		if req.Schedule {
+			if err := s.authorizeSchedule(r, req); err != nil {
+				return outcome{err: err}
+			}
+		}
 		actor, err := attribution(r, req.GrantedBy)
 		if err != nil {
 			return outcome{err: err}
 		}
 		return p.createStartAuthorization(scopeOf(r), req, actor)
+	})
+	s.projectRoute(mux, "POST /api/v1/projects/{project}/start-authorizations/{authorization}/check-failure", func(p *project, r *http.Request) outcome {
+		var req api.StartCheckFailure
+		if err := decode(r, &req); err != nil {
+			return outcome{err: err}
+		}
+		return p.reportCheckFailure(scopeOf(r), r.PathValue("authorization"), req)
 	})
 	s.projectRoute(mux, "POST /api/v1/projects/{project}/start-authorizations/{authorization}/revoke", func(p *project, r *http.Request) outcome {
 		if err := requireHandoffProtocolHeader(r); err != nil {
@@ -564,6 +576,7 @@ func (p *project) commitHandoff(scope receiptScope, taskID string, req api.Hando
 			return outcome{err: err}
 		}
 		p.orderPublished(orders)
+		p.refreshSchedulesLocked()
 		return outcome{status: http.StatusOK, body: res}
 	}
 	return p.withStopWriteToken(p.idempotent(scope, "handoff:"+id, req, run, func() (outcome, bool) { return outcome{}, false }))

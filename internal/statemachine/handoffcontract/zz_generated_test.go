@@ -110,6 +110,7 @@ func encodeEvent(e Event) string {
 
 func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
+		"scheduleCheck", vectortest.Bool(ScheduleCheck(s, p)),
 		"wtExclusive", vectortest.Bool(WtExclusive(s, p)),
 		"readyForSuccessor", vectortest.Bool(ReadyForSuccessor(s, p)),
 		"autoAdvanceAuthorized", vectortest.Bool(AutoAdvanceAuthorized(s, p)),

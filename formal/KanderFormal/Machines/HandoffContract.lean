@@ -225,6 +225,14 @@ def completeTailEvent : EventDecl where
     ("chainIntegrated", tt)
   ]
 
+def scheduleCheckQuery : QueryDecl :=
+  ⟨"scheduleCheck", .base .bool,
+    andE (authIs "active") (andE (f "authContractMatch")
+      (andE (phaseIs "succPhase" "todo") (andE (notE (f "succHeld"))
+        (andE (notE (f "chainBroken")) (orE (intentIs "none")
+          (andE (intentIs "pending") (andE (phaseIs "predPhase" "handedOff")
+            (andE (f "handoffRecorded") (notE (f "predHeld"))))))))))⟩
+
 def handoffContractMachine : Machine where
   name := "handoffcontract"
   enums := [
@@ -272,6 +280,7 @@ def handoffContractMachine : Machine where
     completeTailEvent
   ]
   queries := [
+    scheduleCheckQuery,
     ⟨"wtExclusive", .base .bool, notE (andE (f "predHeld") (f "succHeld"))⟩,
     ⟨"readyForSuccessor", .base .bool,
       andE (phaseIs "predPhase" "handedOff")

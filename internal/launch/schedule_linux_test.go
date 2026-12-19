@@ -1,0 +1,314 @@
+package launch
+
+import (
+	"context"
+	"crypto/ed25519"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/command/commandtest"
+	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/handoffproof"
+	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/server"
+	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/worker"
+)
+
+func TestScheduleCommandHelper(t *testing.T) {
+	if len(os.Args) < 5 || os.Args[2] != "--" || os.Args[3] != "start" {
+		return
+	}
+	if os.Args[4] == "--json" {
+		t.Setenv("TMUX", "/tmp/fake-tmux,1,0")
+		t.Setenv("TMUX_PANE", "%7")
+		id := os.Args[len(os.Args)-1]
+		t.Setenv("KANBAN_LAUNCH_CWD", taskWorktreePath(t, id, "g1"))
+		t.Setenv("KANBAN_TMUX_LOG", os.Getenv("SCHEDULE_TEST")+"/"+id)
+	}
+	testassert.Eq(t, commandtest.Run(NewStartCommand(), os.Args[4:]...), 0)
+}
+
+func newScheduledFixture(t *testing.T) (startBaseFixture, string, api.NewStartAuthorization, *atomic.Bool) {
+	f := newStartBaseFixture(t)
+	ctx := t.Context()
+	root, bin := t.TempDir(), t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	service, err := server.Open(server.Options{DataDir: root, Logger: slog.New(slog.DiscardHandler)})
+	testassert.NoErr(t, err)
+	t.Cleanup(func() { _ = service.Close() })
+	handler := service.Handler()
+	var dropped atomic.Bool
+	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/start-orders") && dropped.CompareAndSwap(false, true) {
+			handler.ServeHTTP(httptest.NewRecorder(), r)
+			panic(http.ErrAbortHandler)
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(httpServer.Close)
+	f.cfg = envConfig("claude", "tmux", nil)
+	f.cfg.Project.Name = "lifecycle-project"
+	f.cfg.Server.URL = httpServer.URL
+	_, err = config.Save(f.cfg)
+	testassert.NoErr(t, err)
+	f.session, err = remote.Open(ctx, f.cfg, f.cwd)
+	testassert.NoErr(t, err)
+	initTestPolicy(t, f.session)
+	s := f.session
+	public, private, err := ed25519.GenerateKey(nil)
+	testassert.NoErr(t, err)
+	pin := handoffproof.PublicKeyPath(root, s.Info.ID, s.Client.ClientID())
+	seed := remote.SharedHostSeedPath(os.Getenv("XDG_CONFIG_HOME"), s.ServerURL, s.Info.ID, s.Client.ClientID())
+	for path, data := range map[string][]byte{pin: public, seed: private.Seed()} {
+		testassert.NoErr(t, os.MkdirAll(filepath.Dir(path), 0700))
+		testassert.NoErr(t, os.WriteFile(path, data, 0600))
+	}
+	_, err = remote.RegisterProject(s.Home, s.ServerURL, s.Info.Name, f.cwd, time.Now())
+	testassert.NoErr(t, err)
+	host, err := remote.HostName(s.Home)
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, remote.StoreHostScan(s.Home, remote.HostScan{ScannedAt: time.Now(), Path: os.Getenv("PATH"), Projects: []remote.ProjectScan{{ServerURL: s.ServerURL, Project: s.Info.Name, Agents: []remote.AgentScan{{Name: "claude"}}, Launchers: []string{"foreground", "tmux"}}}}))
+	policy := s.CurrentPolicy()
+	req := api.NewStartAuthorization{Schedule: true, Source: "user", Scope: "task_set", GrantedBy: "operator", DecisionRef: "parallel pairs", TargetHost: host, TargetClientID: s.Client.ClientID(), PolicyEpoch: policy.Epoch, PolicyRevision: policy.Revision, Agent: "claude"}
+	exe, err := os.Executable()
+	testassert.NoErr(t, err)
+	script := filepath.Join(bin, "start")
+	testassert.NoErr(t, os.WriteFile(script, []byte(fmt.Sprintf("#!/bin/sh\nexec %q -test.run=^TestScheduleCommandHelper$ -- \"$@\" >>%q 2>&1\n", exe, bin+"/output")), 0700))
+	t.Setenv("SCHEDULE_TEST", bin)
+	return f, bin, req, &dropped
+}
+func startScheduleWorker(t *testing.T, s *remote.Session, bin string) {
+	ctx := t.Context()
+	script := bin + "/start"
+	wctx, cancel := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() {
+		done <- worker.Serve(wctx, worker.Options{Home: s.Home, Managed: true, AcceptOrders: true, HeartbeatWait: time.Second, StartExecutable: func() (string, error) { return script, nil }, Logger: slog.New(slog.NewTextHandler(os.Stderr, nil))})
+	}()
+	t.Cleanup(func() { cancel(); <-done })
+}
+func TestScheduleConcurrentSharedChains(t *testing.T) {
+	f, bin, req, dropped := newScheduledFixture(t)
+	s := f.session
+	ctx := t.Context()
+	pairs := map[string]string{}
+	for _, slug := range []string{"alpha", "beta"} {
+		tail := f.todo(t, slug+"-tail", "- INTEGRATION_TARGET: v2", "- TASK_BRANCH:")
+		head := f.todo(t, slug+"-head", "- INTEGRATION_TARGET: v2", "- TASK_BRANCH:", "- HANDOFF_TO: "+tail.TaskID)
+		pairs[head.TaskID] = tail.TaskID
+		req.Cards = append(req.Cards, api.AuthorizedCardBinding{TaskID: head.TaskID, Role: board.HandoffRoleHead, OutgoingTaskID: tail.TaskID, ExpectedRevision: head.Revision, ContractDigest: board.ContractDigest(head.Text), IntegrationTarget: "v2"}, api.AuthorizedCardBinding{TaskID: tail.TaskID, Role: board.HandoffRoleTail, IncomingTaskID: head.TaskID, ExpectedRevision: tail.Revision, ContractDigest: board.ContractDigest(tail.Text), IntegrationTarget: "v2"})
+	}
+	other := f.todo(t, "excluded", "- INTEGRATION_TARGET: v2", "- TASK_BRANCH:")
+	_, err := s.Client.Project(s.Info.ID).CreateStartAuthorization(ctx, "", req)
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, os.WriteFile(bin+"/claude", []byte(`#!/bin/sh
+set -eu
+test "$1" = --print
+test -z "${KANDER_COORDINATOR_EXECUTION_ID:-}"
+printf '%s %s %s %s %s\n' "$KANDER_TASK_ID" "$KANDER_EXECUTION_ID" "$PWD" "$(git branch --show-current)" "$(git rev-parse HEAD)" >> "$SCHEDULE_TEST/log"
+if test -n "${KANDER_HANDOFF_STAGE:-}"; then
+  for i in $(seq 1 100); do
+    if test "$(wc -l < "$SCHEDULE_TEST/log")" -ge 2; then break; fi
+    sleep 0.1
+  done
+  test "$(wc -l < "$SCHEDULE_TEST/log")" -ge 2
+  echo "$KANDER_TASK_ID" > stage
+  git add stage
+  git -c user.name=Agent -c user.email=agent@example.invalid commit -m "Finish stage"
+  git rev-parse HEAD > "$SCHEDULE_TEST/$KANDER_TASK_ID"
+  printf '{"acceptance":"ok","known_issues":"none","interfaces":"stage"}' > "$KANDER_HANDOFF_STAGE"
+else
+  test -f stage
+  touch "$SCHEDULE_TEST/$KANDER_TASK_ID"
+fi
+`), 0700))
+	startScheduleWorker(t, s, bin)
+	deadline := time.Now().Add(60 * time.Second)
+	for {
+		ok := true
+		for _, tail := range pairs {
+			if _, err := os.Stat(bin + "/" + tail); err != nil {
+				ok = false
+			}
+		}
+		if ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			data, _ := os.ReadFile(bin + "/output")
+			a, _ := s.Client.Project(s.Info.ID).StartAuthorizations(ctx, "", "")
+			t.Fatalf("starts %+v output %s", a.Authorizations[0].Schedule, data)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	testassert.True(t, dropped.Load())
+	data, err := os.ReadFile(bin + "/log")
+	testassert.NoErr(t, err)
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	testassert.Eq(t, len(lines), 4)
+	seen := map[string][]string{}
+	a, err := s.Client.Project(s.Info.ID).StartAuthorizations(ctx, "", "")
+	testassert.NoErr(t, err)
+	for _, line := range lines {
+		fields := strings.Fields(line)
+		st := a.Authorizations[0].Schedule[fields[0]]
+		testassert.Eq(t, st.State, board.ScheduleConfirmed)
+		testassert.Eq(t, st.Generation, uint64(1))
+		testassert.Eq(t, st.ExecutionID, fields[1])
+		seen[fields[0]] = fields
+	}
+	paths := map[string]bool{}
+	for head, tail := range pairs {
+		h, sub := seen[head], seen[tail]
+		testassert.Eq(t, h[2], sub[2])
+		testassert.Eq(t, h[3], sub[3])
+		testassert.Eq(t, h[4], f.commits["v2"])
+		tip, err := os.ReadFile(bin + "/" + head)
+		testassert.NoErr(t, err)
+		testassert.Eq(t, sub[4], strings.TrimSpace(string(tip)))
+		testassert.Eq(t, lifecycleGit(t, h[2], "status", "--porcelain"), "")
+		paths[h[2]] = true
+	}
+	testassert.Eq(t, len(paths), 2)
+	card, err := s.Project.Show(ctx, other.TaskID)
+	testassert.NoErr(t, err)
+	testassert.True(t, card.Claim == nil && card.State == "todo")
+}
+
+func TestScheduleConcurrentOrdinaryJoin(t *testing.T) {
+	f, bin, req, dropped := newScheduledFixture(t)
+	s, ctx := f.session, t.Context()
+	a := f.todo(t, "first", "- INTEGRATION_TARGET: v2", "- TASK_BRANCH:")
+	b := f.todo(t, "second", "- INTEGRATION_TARGET: v2", "- TASK_BRANCH:")
+	join, err := s.Project.NewTask(ctx, "", api.NewTask{Type: "feature", Slug: "join", Title: "Join deliveries", Language: "en", Difficulty: "routine", Risk: "low", Scale: "S"})
+	testassert.NoErr(t, err)
+	join.Text = strings.ReplaceAll(join.Text, "<FILL_IN>", "filled")
+	join.Text = strings.Replace(join.Text, "- RESULT:", "- INTEGRATION_TARGET: v2\n- RESULT:", 1)
+	join.Text = strings.Replace(join.Text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: PASS\nCARD_REVIEW: PASS\n", 1)
+	body := strings.Replace(join.Text, "## DISCUSSION\n", "## DISCUSSION\n\n```text\nPREREQUISITES: "+a.TaskID+", "+b.TaskID+"\n```\n", 1)
+	join, err = s.Project.PutDocument(ctx, "", join.TaskID, api.Document{Path: "spec.md", Text: body, ExpectedRevision: join.Revision}, nil)
+	testassert.NoErr(t, err)
+	req.Launcher = "tmux"
+	req.Agent = ""
+	real, err := exec.LookPath("tmux")
+	testassert.NoErr(t, err)
+	testassert.True(t, strings.Contains(real, "fake-bin"))
+	testassert.NoErr(t, os.WriteFile(bin+"/tmux", []byte(fmt.Sprintf(`#!/bin/sh
+if test "$1" = respawn-pane; then
+  for arg do :; done
+  /bin/sh -c "$arg" || exit 1
+fi
+exec %q "$@"
+`, real)), 0700))
+	for _, c := range []api.Task{a, b, join} {
+		deps, err := board.PrerequisiteIDsFrom(c.Text, c.TaskID)
+		testassert.NoErr(t, err)
+		req.Cards = append(req.Cards, api.AuthorizedCardBinding{TaskID: c.TaskID, Role: board.HandoffRoleStandalone, Prerequisites: deps, ExpectedRevision: c.Revision, ContractDigest: board.ContractDigest(c.Text), IntegrationTarget: "v2"})
+	}
+	_, err = s.Client.Project(s.Info.ID).CreateStartAuthorization(ctx, "", req)
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, os.WriteFile(bin+"/claude", []byte(`#!/bin/sh
+set -eu
+printf '%s %s %s %s\n' "$KANDER_TASK_ID" "$KANDER_EXECUTION_ID" "$PWD" "$(git rev-parse HEAD)" >> "$SCHEDULE_TEST/log"
+sleep 1
+`), 0700))
+	startScheduleWorker(t, s, bin)
+	lines := func(want int) map[string][]string {
+		t.Helper()
+		deadline := time.Now().Add(45 * time.Second)
+		for {
+			data, _ := os.ReadFile(bin + "/log")
+			results := map[string][]string{}
+			for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+				if line == "" {
+					continue
+				}
+				fields := strings.Fields(line)
+				testassert.True(t, results[fields[0]] == nil)
+				results[fields[0]] = fields
+			}
+			auth, err := s.Client.Project(s.Info.ID).StartAuthorizations(ctx, "", "")
+			testassert.NoErr(t, err)
+			ready := len(results) == want
+			for id, f := range results {
+				st := auth.Authorizations[0].Schedule[id]
+				ready = ready && st.State == board.ScheduleConfirmed && st.ExecutionID == f[1]
+			}
+			if ready {
+				return results
+			}
+			if time.Now().After(deadline) {
+				out, _ := os.ReadFile(bin + "/output")
+				t.Fatalf("log %s, starts %+v output %s", data, auth.Authorizations[0].Schedule, out)
+			}
+			time.Sleep(150 * time.Millisecond)
+		}
+	}
+	logs := lines(2)
+	testassert.True(t, dropped.Load())
+	testassert.True(t, logs[a.TaskID][2] != logs[b.TaskID][2])
+	for _, c := range []api.Task{a, b} {
+		testassert.Eq(t, logs[c.TaskID][3], f.commits["v2"])
+		scheduledDelivery(t, f, c.TaskID, logs[c.TaskID][2])
+	}
+	logs = lines(3)
+	testassert.Eq(t, logs[join.TaskID][3], lifecycleGit(t, f.bare, "rev-parse", "v2"))
+}
+
+func scheduledDelivery(t *testing.T, f startBaseFixture, id, dir string) {
+	t.Helper()
+	s, ctx := f.session, t.Context()
+	cred, ok, err := s.Credential(id)
+	testassert.NoErr(t, err)
+	testassert.True(t, ok)
+	own := cred.Claim()
+	shown, err := s.Project.Show(ctx, id)
+	testassert.NoErr(t, err)
+	text := strings.ReplaceAll(shown.Text, "- [ ]", "- [x]")
+	text = strings.Replace(text, "## SUMMARY\n", "## SUMMARY\n\nCompleted.\n", 1)
+	_, err = s.Project.PutDocument(ctx, "", id, api.Document{Path: "spec.md", Text: text, ExpectedRevision: shown.Revision}, own)
+	testassert.NoErr(t, err)
+	_, err = s.Client.Project(s.Info.ID).RecordResiduals(ctx, "", id, api.ResidualRecord{None: true}, own)
+	testassert.NoErr(t, err)
+	base := lifecycleGit(t, f.bare, "rev-parse", "v2")
+	lifecycleGit(t, dir, "fetch", "origin", "v2")
+	lifecycleGit(t, dir, "merge", "--ff-only", "FETCH_HEAD")
+	testassert.NoErr(t, os.WriteFile(filepath.Join(dir, id), []byte(id), 0600))
+	lifecycleGit(t, dir, "add", id)
+	lifecycleGit(t, dir, "-c", "user.name=Agent", "-c", "user.email=test@example.invalid", "commit", "-m", "Complete "+id)
+	commit := lifecycleGit(t, dir, "rev-parse", "HEAD")
+	_, err = s.PublishCommit(ctx, dir, id, commit, cred)
+	testassert.NoErr(t, err)
+	_, err = s.Project.Move(ctx, "", id, api.Move{State: "review", DeliveryCommit: commit}, own)
+	testassert.NoErr(t, err)
+	plan := board.ReviewPlan{Schema: 1, PlanID: "plan-" + id, Sealed: true, Author: "claude", Basis: "Git integration fixture", CWD: "project:" + s.Info.ID, ReportLanguage: "en", TaskIDs: []string{id}, PolicyRevision: s.PolicyRevision(), Batches: []board.ReviewPlanBatch{{BatchID: "batch-" + id, TaskIDs: []string{id}, Base: base, TargetCommit: commit, Requirements: map[string]string{"PMQA": "N/A: fixture", "Security": "N/A: fixture"}}}}
+	_, err = s.Project.ReviewPlan(ctx, "", plan, own)
+	testassert.NoErr(t, err)
+	raw, err := s.Project.ReviewBatchView(ctx, "batch-"+id)
+	testassert.NoErr(t, err)
+	var view board.ReviewBatchView
+	testassert.NoErr(t, json.Unmarshal(raw, &view))
+	request := board.ReviewCloseRequest{BatchID: view.Batch.BatchID, ExpectedRevision: view.Batch.Revision, ViewHash: board.ReviewViewDigest(view), Author: "claude", Roles: map[string]board.ReviewRoleConclusion{}}
+	edges, _, err := board.ReviewClosureEdges(view, request)
+	testassert.NoErr(t, err)
+	_, err = s.Project.ReviewClose(ctx, "", map[string]any{"request": request, "evidence": board.ReviewGitEvidence{CWD: plan.CWD, Head: commit, VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano), Edges: edges}}, own)
+	testassert.NoErr(t, err)
+	_, err = s.Integrate(ctx, dir, remote.IntegrationOptions{OperationID: "integrate-" + id, Purpose: "deliver", TargetRef: "refs/heads/v2", Commit: commit, TaskID: id, Decision: "deliver the closed review"})
+	testassert.NoErr(t, err)
+	_, err = s.MoveTask(ctx, id, api.Move{State: "done", Result: "completed"})
+	testassert.NoErr(t, err)
+}

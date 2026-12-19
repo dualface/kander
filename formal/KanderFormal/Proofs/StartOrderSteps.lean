@@ -32,6 +32,16 @@ theorem retry_cancel (p : Params) (x : Ord) :
     evalQuery M p (enc x) retryCancelQuery = some (boolV (decide (x.st = 5 ∧ x.bgen = 0))) := by
   kander_step_simp [evalQuery, retryCancelQuery, enc]
 
+theorem retry_unclaimed (p : Params) (x : Ord) :
+    evalQuery M p (enc x) retryUnclaimedQuery =
+      some (boolV (decide (x.bgen = 0 ∧ (x.st = 4 ∨ x.st = 6)))) := by
+  kander_step_simp [evalQuery, retryUnclaimedQuery, enc]
+
+theorem bound_never_retries (p : Params) (x : Ord) (h : x.bgen ≠ 0) :
+    evalQuery M p (enc x) retryUnclaimedQuery = some (boolV false) := by
+  rw [retry_unclaimed]
+  simp [h]
+
 theorem step_create (p : Params) (x : Ord) :
     step M p (enc x) ⟨"create", []⟩ = if x.st = 0 then some (enc ⟨1, x.bgen⟩) else none := by
   kander_step_simp [enc]

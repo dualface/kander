@@ -22,7 +22,8 @@ const (
 	MinStartOrderProtocol          = 1
 	PrerequisiteStartOrderProtocol = 2
 	HandoffStartOrderProtocol      = 3
-	StartOrderProtocol             = 3
+	ScheduleOrderProtocol          = 4
+	StartOrderProtocol             = 4
 )
 
 const (
@@ -81,6 +82,7 @@ type HostList struct {
 }
 
 type HostHeartbeatResult struct {
+	Checks []StartCheck `json:"checks,omitempty"`
 	Host   Host         `json:"host"`
 	Orders []StartOrder `json:"orders"`
 }
@@ -117,6 +119,8 @@ type OrderReason struct {
 }
 
 type StartOrder struct {
+	Shared            bool               `json:"shared,omitzero"`
+	ScheduleAttempt   int                `json:"schedule_attempt,omitzero"`
 	ID                string             `json:"id"`
 	ProjectID         string             `json:"project_id"`
 	TaskID            string             `json:"task_id"`
@@ -138,6 +142,7 @@ type StartOrder struct {
 }
 
 type NewStartOrder struct {
+	ScheduleAttempt   int                      `json:"schedule_attempt,omitzero"`
 	TaskID            string                   `json:"task_id"`
 	Host              string                   `json:"host"`
 	Agent             string                   `json:"agent,omitempty"`

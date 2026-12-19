@@ -22,6 +22,7 @@ import (
 )
 
 type project struct {
+	schedulesIdle                                   atomic.Bool
 	mu                                              sync.Mutex
 	maintenance                                     sync.Mutex
 	server                                          *Server
@@ -485,6 +486,7 @@ func (p *project) move(scope receiptScope, id string, req api.Move, h holder) ou
 			return outcome{err: err}
 		}
 		p.orderPublished(orders)
+		p.refreshSchedulesLocked()
 		return outcome{status: http.StatusOK, body: updated}
 	}
 	applied := func() (outcome, bool) {
@@ -603,7 +605,7 @@ func (p *project) claim(scope receiptScope, id string, req api.ClaimRequest) out
 			if snap.Entry.State != "todo" {
 				return apiError(api.CodeRevisionConflict, "task is no longer todo")
 			}
-			if err := p.checkAndStageClaimHandoffTx(tx, snap, &r, req, orders, scope.peerProtocol, now); err != nil {
+			if err := p.checkAndStageClaimHandoffTx(tx, snap, &r, req, orders, scope, now); err != nil {
 				return err
 			}
 			if req.Start != nil {

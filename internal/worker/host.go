@@ -37,18 +37,20 @@ const (
 )
 
 type hostAgent struct {
-	o        Options
-	env      *environment
-	workerID string
-	log      *slog.Logger
-	queue    chan queuedOrder
-	mu       sync.Mutex
-	paused   chan struct{}
-	running  bool
-	known    map[string]string
-	outcomes map[string]*orderOutcome
-	loops    map[string]context.CancelFunc
-	wg       sync.WaitGroup
+	o            Options
+	env          *environment
+	workerID     string
+	log          *slog.Logger
+	queue        chan queuedOrder
+	mu           sync.Mutex
+	paused       chan struct{}
+	running      bool
+	activeOrders int
+	checking     map[hostCheck]bool
+	known        map[string]string
+	outcomes     map[string]*orderOutcome
+	loops        map[string]context.CancelFunc
+	wg           sync.WaitGroup
 }
 
 type orderOutcome struct {
@@ -94,9 +96,11 @@ func (w *loop) startHostAgent(ctx context.Context) func() {
 	}
 	w.host = h
 	ctx, cancel := context.WithCancel(ctx)
-	h.wg.Add(2)
+	h.wg.Add(5)
 	go h.supervise(ctx)
-	go h.execute(ctx)
+	for range 4 {
+		go h.execute(ctx)
+	}
 	h.log.Info("host agent started", "worker_id", h.workerID)
 	return func() {
 		cancel()
@@ -173,6 +177,10 @@ func (h *hostAgent) heartbeats(ctx context.Context, url string) {
 		backoff = 0
 		if result.Host.Conflict != "" {
 			log.Error("the server saw two workers of this client ID", "conflict", result.Host.Conflict)
+		}
+		if len(result.Checks) > 0 && c.Protocol() >= api.ScheduleProtocolVersion && result.Host.Conflict == "" {
+			h.takeChecks(ctx, c, result.Checks)
+			backoff = time.Second
 		}
 		if h.takeOrders(ctx, log, c, result.Orders) {
 			backoff = time.Second
@@ -375,6 +383,7 @@ func (h *hostAgent) beginOrder(ctx context.Context) bool {
 		h.mu.Lock()
 		paused := h.paused
 		if paused == nil {
+			h.activeOrders++
 			h.running = true
 			h.mu.Unlock()
 			return true
@@ -405,7 +414,8 @@ func (h *hostAgent) execute(ctx context.Context) {
 			}
 			h.run(ctx, queued.client, queued.order)
 			h.mu.Lock()
-			h.running = false
+			h.activeOrders--
+			h.running = h.activeOrders != 0
 			h.mu.Unlock()
 		}
 	}
@@ -418,8 +428,19 @@ func (h *hostAgent) run(ctx context.Context, c *client.Client, order api.StartOr
 	current, err := project.StartOrder(readCtx, order.ID)
 	cancelRead()
 	if evalHostRunPrecheck(err == nil, err == nil && current.State == api.StartOrderAccepted) == workerguards.HostRunActionAbort {
+		if err != nil && order.ScheduleAttempt != 0 {
+			h.mu.Lock()
+			delete(h.known, order.ID)
+			h.mu.Unlock()
+		}
 		log.Info("start order ended before its start ran", "state", current.State)
 		return
+	}
+	if current.ScheduleAttempt != 0 {
+		if c.Protocol() < api.ScheduleProtocolVersion || current.TargetClientID != c.ClientID() || current.ID != order.ID || current.TaskID != order.TaskID || current.ProjectID != order.ProjectID {
+			return
+		}
+		order = current
 	}
 	record, err := remote.ReadHostRecord(h.o.Home)
 	if err != nil {
@@ -449,6 +470,9 @@ func (h *hostAgent) run(ctx context.Context, c *client.Client, order api.StartOr
 	cmd.Env = startEnvironment(h.o.Home, order.ID, record, scan, process.Environ(), h.env.source())
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &limited{w: &stdout, n: startChildOutputLimit}, &limited{w: &stderr, n: startChildOutputLimit}
+	if order.Shared {
+		cmd.Stdout, cmd.Stderr = nil, nil
+	}
 	process.Detach(cmd)
 	log.Info("running kander start for the start order", "dir", reg.Root, "agent", order.Agent, "launcher", order.Launcher)
 	if err := cmd.Start(); err != nil {
@@ -458,14 +482,37 @@ func (h *hostAgent) run(ctx context.Context, c *client.Client, order api.StartOr
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	var runErr error
-	select {
-	case runErr = <-done:
-	case <-ctx.Done():
-		log.Info("worker stops while kander start runs; the start continues")
-		return
-	case <-time.After(startChildTimeout):
-		_ = cmd.Process.Kill()
-		runErr = <-done
+	var poll <-chan time.Time
+	if order.Shared {
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		poll = ticker.C
+	}
+	timeout := time.NewTimer(startChildTimeout)
+	defer timeout.Stop()
+wait:
+	for {
+		select {
+		case runErr = <-done:
+			break wait
+		case <-ctx.Done():
+			log.Info("worker stops while kander start runs; the start continues")
+			return
+		case <-poll:
+			readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			now, err := project.StartOrder(readCtx, order.ID)
+			cancel()
+			if err == nil && api.StartOrderFinal(now.State) {
+				return
+			}
+		case <-timeout.C:
+			if order.Shared {
+				return
+			}
+			_ = cmd.Process.Kill()
+			runErr = <-done
+			break wait
+		}
 	}
 	code, message := childFailure(stderr.Bytes(), runErr)
 	log.Info("kander start finished", "error", runErr, "code", code)
@@ -549,6 +596,10 @@ func registrationFor(record remote.HostRecord, c *client.Client, projectID strin
 
 func startArguments(order api.StartOrder) []string {
 	args := []string{"start", "--json"}
+	if order.ScheduleAttempt > 0 && order.Shared {
+		args = []string{"start"}
+		order.Launcher = "foreground"
+	}
 	if order.Agent != "" {
 		args = append(args, "--agent", order.Agent)
 	}

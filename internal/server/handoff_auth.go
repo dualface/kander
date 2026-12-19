@@ -114,6 +114,11 @@ func (p *project) createStartAuthorization(scope receiptScope, req api.NewStartA
 		err := p.writeTx(context.Background(), func(tx *board.Tx) error {
 			now := p.server.now()
 			policy := p.policyView()
+			if req.Schedule {
+				if err := p.admitSchedule(tx, req, actor, scope); err != nil {
+					return err
+				}
+			}
 			seen := map[string]bool{}
 			cards := make([]board.AuthorizedCardBinding, 0, len(req.Cards))
 			snaps := make(map[string]board.Snapshot, len(req.Cards))
@@ -127,6 +132,17 @@ func (p *project) createStartAuthorization(scope receiptScope, req api.NewStartA
 					return apiError(api.CodeInvalidRequest, "duplicate card "+id+" in start authorization")
 				}
 				seen[id] = true
+				if !req.Schedule {
+					active, err := tx.ActiveAuthorizationsForTask(id)
+					if err != nil {
+						return err
+					}
+					for _, a := range active {
+						if a.Schedule != nil {
+							return apiError(api.CodeHandoffConflict, "task already scheduled")
+						}
+					}
+				}
 				snap, err := tx.Snapshot(id)
 				if err != nil {
 					return err
@@ -240,6 +256,11 @@ func (p *project) createStartAuthorization(scope receiptScope, req api.NewStartA
 				CreatedAt:      now,
 				UpdatedAt:      now,
 			}
+			if req.Schedule {
+				if err := p.bindSchedule(tx, &created, req, snaps); err != nil {
+					return err
+				}
+			}
 			if err := tx.PutStartAuthorization(created); err != nil {
 				return err
 			}
@@ -293,8 +314,17 @@ func (p *project) createStartAuthorization(scope receiptScope, req api.NewStartA
 			if err := p.stageOutboxBatch(tx, events); err != nil {
 				return err
 			}
+			if req.Schedule {
+				if err := p.refreshScheduleTx(tx, &created); err != nil {
+					return err
+				}
+			}
 			return p.stageOperationReceiptStatusTx(tx, scope, "start-authorization-create", req, http.StatusCreated, created)
 		})
+		if err == nil && req.Schedule {
+			p.schedulesIdle.Store(false)
+			p.server.hosts.notify()
+		}
 		return result(http.StatusCreated, created, err)
 	}
 	return p.idempotent(scope, "start-authorization-create", req, run, func() (outcome, bool) { return outcome{}, false })
@@ -322,6 +352,11 @@ func (p *project) revokeStartAuthorization(scope receiptScope, authID string, re
 			if !found {
 				return apiError(api.CodeNotFound, "start authorization "+authID+" does not exist")
 			}
+			if auth.Schedule != nil {
+				if err := scheduleProtocol(scope.peerProtocol); err != nil {
+					return err
+				}
+			}
 			if auth.Status == board.AuthorizationStatusRevoked {
 				updated = auth
 				return p.stageOperationReceiptTx(tx, scope, "start-authorization-revoke:"+authID, req, updated)
@@ -336,6 +371,9 @@ func (p *project) revokeStartAuthorization(scope receiptScope, authID string, re
 			auth.RevokedBy = revokedBy
 			auth.RevokedAt = &now
 			auth.UpdatedAt = now
+			if err := p.refreshScheduleTx(tx, &auth); err != nil {
+				return err
+			}
 			if err := tx.PutStartAuthorization(auth); err != nil {
 				return err
 			}

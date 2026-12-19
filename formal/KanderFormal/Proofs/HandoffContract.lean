@@ -82,6 +82,25 @@ structure Bounds (p : Params) (x : HC) : Prop where
 theorem shape {p : Params} {s : State} (h : M.StateConforms p s) :
     ∃ x : HC, s = enc x ∧ Bounds p x := by prove_shape
 
+theorem schedule_check (p : Params) (x : HC) :
+    evalQuery M p (enc x) scheduleCheckQuery = some (boolV (decide
+      (x.authStatus = 1 ∧ x.authContractMatch = true ∧ x.succPhase = 1 ∧ x.succHeld = false ∧
+       x.chainBroken = false ∧ (x.intentState = 0 ∨ (x.intentState = 1 ∧ x.predPhase = 3 ∧
+       x.handoffRecorded = true ∧ x.predHeld = false))))) := by
+  kander_step_simp [evalQuery, scheduleCheckQuery, enc]
+
+theorem schedule_fenced (p : Params) (x : HC)
+    (h : x.authStatus ≠ 1 ∨ x.authContractMatch = false ∨ x.succHeld = true ∨ x.intentState ≥ 2) :
+    evalQuery M p (enc x) scheduleCheckQuery = some (boolV false) := by
+  rw [schedule_check]
+  rcases h with h | h | h | h
+  · simp [h]
+  · simp [h]
+  · simp [h]
+  · have hn : x.intentState ≠ 0 := by omega
+    have hp : x.intentState ≠ 1 := by omega
+    simp [hn, hp]
+
 theorem step_claimHead (p : Params) (x : HC) (gv pr br : Bool) :
     step M p (enc x) ⟨"claimHead", [boolV gv, boolV pr, boolV br]⟩ =
       if x.predPhase = 1 ∧ x.predHeld = false ∧ x.succHeld = false ∧ x.chainBroken = false ∧

@@ -70,6 +70,11 @@ func (p *Project) ConfirmHandoffStopWriteWithToken(ctx context.Context, key, id 
 }
 
 func (p *Project) CreateStartAuthorization(ctx context.Context, key string, req api.NewStartAuthorization) (board.StartAuthorization, error) {
+	if req.Schedule {
+		if err := p.c.requireScheduleProtocol(ctx); err != nil {
+			return api.StartAuthorization{}, err
+		}
+	}
 	if err := p.c.requireHandoffProtocol(ctx); err != nil {
 		return board.StartAuthorization{}, err
 	}
@@ -126,4 +131,23 @@ func (p *Project) EnsureHandoffIntent(ctx context.Context, key string, req api.E
 	return doJSON[api.EnsureHandoffIntentResult](ctx, p.c, call{
 		method: http.MethodPost, path: p.path("handoff-intents"), body: req, key: key,
 	})
+}
+
+func (c *Client) requireScheduleProtocol(ctx context.Context) error {
+	if c.Protocol() == 0 {
+		if _, err := c.CheckCompatible(ctx); err != nil {
+			return err
+		}
+	}
+	if c.requestProtocol() < api.ScheduleProtocolVersion {
+		return &api.Error{Code: api.CodeProtocolIncompatible, Message: "scheduled starts require protocol 14"}
+	}
+	return nil
+}
+
+func (p *Project) ReportStartCheckFailure(ctx context.Context, key, id string, req api.StartCheckFailure) (api.ScheduledStart, error) {
+	if err := p.c.requireScheduleProtocol(ctx); err != nil {
+		return api.ScheduledStart{}, err
+	}
+	return doJSON[api.ScheduledStart](ctx, p.c, call{method: http.MethodPost, path: p.path("start-authorizations", url.PathEscape(id), "check-failure"), body: req, key: key})
 }
