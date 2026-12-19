@@ -239,6 +239,9 @@ func (r *SetupResult) repairConfig(opts SetupOptions) {
 }
 
 func (r *SetupResult) migrateProjectOverlays() {
+	if config.ProjectOverlayMigrationSuspended() {
+		return
+	}
 	seen := map[string]struct{}{}
 	migratePath := func(path string) {
 		if path == "" {

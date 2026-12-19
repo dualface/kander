@@ -38,7 +38,7 @@ func LoadWithDisplay(missingOK bool) (LayeredConfig, error) {
 	display, err := layers.reference(loaded)
 	loaded = layers.withPolicy(loaded)
 	if err != nil {
-		display = loaded
+		display = Clone(loaded)
 	} else {
 		display = Clone(display)
 		if loaded.Policy.Applied() {
@@ -47,7 +47,36 @@ func LoadWithDisplay(missingOK bool) (LayeredConfig, error) {
 		display.Policy = loaded.Policy
 		display.layered = true
 	}
+	populateEffectiveOrchestratorDisplay(display)
 	return LayeredConfig{Loaded: loaded, Display: display, Language: language}, nil
+}
+
+func populateEffectiveOrchestratorDisplay(cfg *Config) {
+	if cfg == nil {
+		return
+	}
+	if cfg.Models.Orchestrator == nil {
+		cfg.Models.Orchestrator = map[string]map[string]string{}
+	}
+	fill := func(agent string) {
+		if agent == "" || !HasAgent(agent) {
+			return
+		}
+		model, effort := OrchestratorModelFor(cfg, agent)
+		entry := cfg.Models.Orchestrator[agent]
+		if entry == nil {
+			entry = map[string]string{}
+			cfg.Models.Orchestrator[agent] = entry
+		}
+		entry["model"] = model
+		if AgentSupportsEffort(agent) {
+			entry["effort"] = effort
+		}
+	}
+	fill(OrchestratorAgentFor(cfg))
+	for agent := range cfg.Models.Orchestrator {
+		fill(agent)
+	}
 }
 
 func (l layerDocuments) reference(loaded *Config) (*Config, error) {

@@ -104,4 +104,26 @@ func TestOptionsAPIOrchestratorGlobalProjectAndReset(t *testing.T) {
 	testassert.Eq[any](t, agentF.Value, "cursor")
 	_, hasEffort := findField(t, cursorResp.optionsCatalog, "orchestrator.effort")
 	testassert.False(t, hasEffort, "cursor must not expose orchestrator.effort")
+
+	resp = env.put(`{"scope":"global","changes":[{"id":"orchestrator.agent","value":"claude"},{"id":"orchestrator.model","value":""},{"id":"orchestrator.effort","value":""}]}`)
+	testassert.Eq(t, resp.StatusCode, http.StatusOK)
+	resp.Body.Close()
+
+	resp = env.put(`{"scope":"global","changes":[{"id":"orchestrator.agent","value":"codex"}]}`)
+	testassert.Eq(t, resp.StatusCode, http.StatusOK)
+	resp.Body.Close()
+
+	resp = env.put(`{"scope":"global","changes":[{"id":"orchestrator.agent","value":"claude"}]}`)
+	testassert.Eq(t, resp.StatusCode, http.StatusOK)
+	var emptyClaudeResp optionsWriteResponse
+	testassert.NoErr(t, json.NewDecoder(resp.Body).Decode(&emptyClaudeResp))
+	resp.Body.Close()
+	modelF, _ = findField(t, emptyClaudeResp.optionsCatalog, "orchestrator.model")
+	testassert.Eq[any](t, modelF.Value, "")
+	effortF, _ = findField(t, emptyClaudeResp.optionsCatalog, "orchestrator.effort")
+	testassert.Eq[any](t, effortF.Value, "")
+	savedAfterEmptySwitch, err := config.LoadScope(false)
+	testassert.NoErr(t, err)
+	testassert.Eq(t, savedAfterEmptySwitch.Models.Orchestrator["claude"]["model"], "")
+	testassert.Eq(t, savedAfterEmptySwitch.Models.Orchestrator["claude"]["effort"], "")
 }

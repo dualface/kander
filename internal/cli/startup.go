@@ -29,12 +29,17 @@ func startupMaintenance(c *cobra.Command) {
 	if root, ok := config.LegacyProjectInstallRoot(); ok {
 		command.Notify(NoticeProjectInstallRetired, config.Text("projectrules.legacy_entry_notice", root))
 	}
+	skipOverlay := skipsProjectOverlayMigration(c)
+	if skipOverlay {
+		restore := config.SuspendProjectOverlayMigration()
+		defer restore()
+	}
 	if c.HasParent() && !skipsVersionRefresh(c) {
 		for _, notice := range refreshForVersion().Notices() {
 			command.Notify(notice.Code, notice.Text)
 		}
 	}
-	if !skipsProjectOverlayMigration(c) {
+	if !skipOverlay {
 		config.MigrateProjectOverlayIfReady("")
 	}
 }

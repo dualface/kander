@@ -177,6 +177,61 @@ func TestOrchestratorSettingsAndMigration(t *testing.T) {
 		testassert.False(t, second.Changed)
 	})
 
+	t.Run("repair copies effective built-in hard effort when sparse hard entry omits hard_effort", func(t *testing.T) {
+		path := writeRawScope(t, `{
+			"schema_version": 1,
+			"welcome_complete": true,
+			"kanban_agent": "codex",
+			"kanban_agents": {"hard": "codex", "standard": "codex", "routine": "codex", "frontier": "codex"},
+			"launcher": "foreground",
+			"reviewers": {"large": {"PMQA": "codex", "Security": "codex"}, "small": {"PMQA": "codex", "Security": "codex"}},
+			"models": {
+				"kanban": {
+					"codex": {"hard_model": "custom-codex"},
+					"claude": {"hard_model": "custom-claude", "hard_effort": ""}
+				}
+			}
+		}`)
+		cfg, res := mustRepair(t)
+		testassert.True(t, res.Changed)
+		testassert.Eq(t, cfg.Models.Orchestrator["codex"]["model"], "custom-codex")
+		testassert.Eq(t, cfg.Models.Orchestrator["codex"]["effort"], DefaultModels().Kanban["codex"]["hard_effort"])
+		testassert.Eq(t, cfg.Models.Orchestrator["claude"]["model"], "custom-claude")
+		testassert.Eq(t, cfg.Models.Orchestrator["claude"]["effort"], "")
+
+		savedRaw := readScope(t, path)
+		effortVal, ok := OverlayGet(savedRaw, "models", "orchestrator", "codex", "effort")
+		testassert.True(t, ok)
+		testassert.Eq[any](t, effortVal, DefaultModels().Kanban["codex"]["hard_effort"])
+		claudeEffort, ok := OverlayGet(savedRaw, "models", "orchestrator", "claude", "effort")
+		testassert.True(t, ok)
+		testassert.Eq[any](t, claudeEffort, "")
+	})
+
+	t.Run("LoadWithDisplay fills effective orchestrator effort for sparse entries and keeps explicit empty", func(t *testing.T) {
+		writeRawScope(t, `{
+			"schema_version": 1,
+			"welcome_complete": true,
+			"kanban_agent": "codex",
+			"kanban_agents": {"hard": "codex", "standard": "codex", "routine": "codex", "frontier": "codex"},
+			"orchestrator_agent": "codex",
+			"launcher": "foreground",
+			"reviewers": {"large": {"PMQA": "codex", "Security": "codex"}, "small": {"PMQA": "codex", "Security": "codex"}},
+			"models": {
+				"orchestrator": {
+					"codex": {"model": "custom-codex"},
+					"claude": {"model": "", "effort": ""}
+				}
+			}
+		}`)
+		layered, err := LoadWithDisplay(false)
+		testassert.NoErr(t, err)
+		testassert.Eq(t, layered.Display.Models.Orchestrator["codex"]["model"], "custom-codex")
+		testassert.Eq(t, layered.Display.Models.Orchestrator["codex"]["effort"], DefaultModels().Orchestrator["codex"]["effort"])
+		testassert.Eq(t, layered.Display.Models.Orchestrator["claude"]["model"], "")
+		testassert.Eq(t, layered.Display.Models.Orchestrator["claude"]["effort"], "")
+	})
+
 	t.Run("format lines and agents in use include orchestrator", func(t *testing.T) {
 		setupHome(t)
 		cfg := completeDefaultConfig()
@@ -303,6 +358,82 @@ func TestProjectOverlayOrchestratorMigration(t *testing.T) {
 
 		afterRestore := mustLoad(t, false)
 		testassert.Eq(t, afterRestore.KanbanAgents["hard"], "grok")
+		testassert.Eq(t, afterRestore.OrchestratorAgent, "codex")
+		testassert.Eq(t, afterRestore.Models.Orchestrator["codex"]["model"], "global-codex-hard")
+	})
+
+	t.Run("SaveOverlayIfUnchanged migrates unmigrated legacy overlay when saving binding fields from another cwd", func(t *testing.T) {
+		base := t.TempDir()
+		scopePath := filepath.Join(base, "config.json")
+		t.Setenv(EnvConfig, scopePath)
+		testkit.WriteFile(t, scopePath, `{
+			"schema_version": 1,
+			"welcome_complete": true,
+			"kanban_agent": "codex",
+			"kanban_agents": {"frontier": "codex", "hard": "codex", "standard": "codex", "routine": "codex"},
+			"chat_agent": "codex",
+			"launcher": "foreground",
+			"reviewers": {"large": {"PMQA": "codex", "Security": "codex"}, "small": {"PMQA": "codex", "Security": "codex"}},
+			"models": {
+				"kanban": {
+					"codex": {"hard_model": "global-codex-hard", "hard_effort": "high"},
+					"claude": {"hard_model": "global-claude-hard", "hard_effort": "medium"}
+				}
+			}
+		}`)
+
+		projA := testkit.InitGitRepo(t, testkit.WithDir(filepath.Join(base, "proj-a")), testkit.WithInitialCommit())
+		overlayA := filepath.Join(projA, OverlayFilename)
+		testkit.WriteFile(t, overlayA, `{
+  "kanban_agents": {
+    "hard": "claude"
+  },
+  "models": {
+    "kanban": {
+      "claude": {
+        "hard_model": "proj-a-claude",
+        "hard_effort": "max"
+      }
+    }
+  }
+}
+`)
+		projB := testkit.InitGitRepo(t, testkit.WithDir(filepath.Join(base, "proj-b")), testkit.WithInitialCommit())
+		t.Chdir(projB)
+		_, res := mustRepair(t)
+		testassert.True(t, res.Changed)
+
+		baseline, err := ReadOverlayFile(overlayA)
+		testassert.NoErr(t, err)
+		edited := CloneOverlay(baseline)
+		OverlaySet(edited, "demo", "project", "name")
+		OverlaySet(edited, "http://127.0.0.1:7979", "server", "url")
+		testassert.NoErr(t, testassert.ErrOf(SaveOverlayIfUnchanged(overlayA, edited, baseline)))
+
+		rawA := readScope(t, overlayA)
+		testassert.Eq[any](t, rawA["orchestrator_agent"], "claude")
+		mVal, ok := OverlayGet(rawA, "models", "orchestrator", "claude", "model")
+		testassert.True(t, ok)
+		testassert.Eq[any](t, mVal, "proj-a-claude")
+		eVal, ok := OverlayGet(rawA, "models", "orchestrator", "claude", "effort")
+		testassert.True(t, ok)
+		testassert.Eq[any](t, eVal, "max")
+		pVal, ok := OverlayGet(rawA, "project", "name")
+		testassert.True(t, ok)
+		testassert.Eq[any](t, pVal, "demo")
+
+		syncedAgent, ok := OverlayGet(edited, "orchestrator_agent")
+		testassert.True(t, ok)
+		testassert.Eq[any](t, syncedAgent, "claude")
+
+		restored := CloneOverlay(edited)
+		OverlayDelete(restored, "orchestrator_agent")
+		OverlayDelete(restored, "models", "orchestrator")
+		testassert.NoErr(t, testassert.ErrOf(SaveOverlayIfUnchanged(overlayA, restored, edited)))
+
+		t.Chdir(projA)
+		afterRestore := mustLoad(t, false)
+		testassert.Eq(t, afterRestore.KanbanAgents["hard"], "claude")
 		testassert.Eq(t, afterRestore.OrchestratorAgent, "codex")
 		testassert.Eq(t, afterRestore.Models.Orchestrator["codex"]["model"], "global-codex-hard")
 	})

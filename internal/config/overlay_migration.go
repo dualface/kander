@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -25,6 +26,17 @@ type overlayMigrationLedger struct {
 	SchemaVersion int             `json:"schema_version"`
 	LegacyUpgrade bool            `json:"legacy_upgrade,omitzero"`
 	Orchestrator  map[string]bool `json:"orchestrator,omitempty"`
+}
+
+var overlayMigrationSuspended atomic.Bool
+
+func SuspendProjectOverlayMigration() (restore func()) {
+	previous := overlayMigrationSuspended.Swap(true)
+	return func() { overlayMigrationSuspended.Store(previous) }
+}
+
+func ProjectOverlayMigrationSuspended() bool {
+	return overlayMigrationSuspended.Load()
 }
 
 func EmptyOverlayKept() bool {

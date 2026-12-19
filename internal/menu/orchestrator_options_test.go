@@ -54,6 +54,26 @@ func TestOrchestratorOptionsSessionAndOverlay(t *testing.T) {
 		testassert.Eq(t, saved.Models.Chat["codex"]["model"], "codex-chat")
 	})
 
+	t.Run("switching orchestrator agent preserves persisted explicit empty model and effort", func(t *testing.T) {
+		s, path := sessionWith(t, config.TargetScope, func(cfg *config.Config) {
+			cfg.KanbanAgents["hard"] = "codex"
+			cfg.OrchestratorAgent = "codex"
+			cfg.Models.Orchestrator["codex"] = map[string]string{"model": "codex-orch", "effort": "high"}
+			cfg.Models.Orchestrator["claude"] = map[string]string{"model": "", "effort": ""}
+		}, nil)
+
+		s.SetOrchestratorAgent("claude")
+		fields := s.OrchestratorModelFieldsFor()
+		testassert.Len(t, fields, 2)
+		testassert.Eq(t, fields[0].Value(), "")
+		testassert.Eq(t, fields[1].Value(), "")
+
+		saved := savedConfig(t, s, path)
+		testassert.Eq(t, saved.OrchestratorAgent, "claude")
+		testassert.Eq(t, saved.Models.Orchestrator["claude"]["model"], "")
+		testassert.Eq(t, saved.Models.Orchestrator["claude"]["effort"], "")
+	})
+
 	t.Run("project overlay edit pins orchestrator agent and section restore returns to global", func(t *testing.T) {
 		s, path := projectSession(t, func(cfg *config.Config) {
 			cfg.KanbanAgents["hard"] = "codex"
@@ -152,5 +172,55 @@ func TestOrchestratorOptionsSessionAndOverlay(t *testing.T) {
 		assertOverlayEq(t, overlayRaw, "claude", "orchestrator_agent")
 		assertOverlayEq(t, overlayRaw, "proj-hard-m", "models", "orchestrator", "claude", "model")
 		assertOverlayEq(t, overlayRaw, "max", "models", "orchestrator", "claude", "effort")
+	})
+
+	t.Run("suspended overlay migration keeps registered project overlay untouched during version refresh", func(t *testing.T) {
+		env := newRefreshEnv(t)
+		oldScope := `{
+			"schema_version": 1,
+			"welcome_complete": true,
+			"kanban_agent": "codex",
+			"kanban_agents": {"hard": "codex", "standard": "codex", "routine": "codex", "frontier": "codex"},
+			"chat_agent": "codex",
+			"launcher": "foreground",
+			"reviewers": {"large": {"PMQA": "codex", "Security": "codex"}, "small": {"PMQA": "codex", "Security": "codex"}},
+			"models": {
+				"kanban": {
+					"codex": {"hard_model": "global-hard-m", "hard_effort": "high"},
+					"claude": {"hard_model": "global-claude-m", "hard_effort": "medium"}
+				}
+			}
+		}`
+		testkit.WriteFile(t, env.paths.ConfigPath, oldScope)
+
+		repo := testkit.InitGitRepo(t, testkit.WithDir(filepath.Join(t.TempDir(), "readonly-proj")), testkit.WithInitialCommit())
+		overlayPath := filepath.Join(repo, config.OverlayFilename)
+		origOverlay := "{\n  \"kanban_agents\": {\"hard\": \"claude\"},\n  \"models\": {\"kanban\": {\"claude\": {\"hard_model\": \"proj-hard-m\", \"hard_effort\": \"max\"}}}\n}\n"
+		testkit.WriteFile(t, overlayPath, origOverlay)
+		testassert.NoErr(t, remote.UpdateHostRecord(env.client, func(r *remote.HostRecord) error {
+			r.Version = "v2.0.0-beta.22"
+			r.Projects = append(r.Projects, remote.ProjectRegistration{ServerURL: "http://127.0.0.1:7979", Project: "demo", Root: repo})
+			return nil
+		}))
+
+		restore := config.SuspendProjectOverlayMigration()
+		got := RefreshForVersion()
+		restore()
+		testassert.Eq(t, got.Status, VersionRefreshDone)
+
+		scopeCfg, err := config.LoadScope(false)
+		testassert.NoErr(t, err)
+		testassert.Eq(t, scopeCfg.OrchestratorAgent, "codex")
+		testassert.Eq(t, scopeCfg.Models.Orchestrator["codex"]["model"], "global-hard-m")
+		testassert.Eq(t, testkit.ReadFile(t, overlayPath), origOverlay)
+		matches, err := filepath.Glob(overlayPath + ".*")
+		testassert.NoErr(t, err)
+		testassert.Len(t, matches, 0)
+
+		loaded, err := config.LoadFor(repo)
+		testassert.NoErr(t, err)
+		testassert.Eq(t, loaded.OrchestratorAgent, "claude")
+		testassert.Eq(t, loaded.Models.Orchestrator["claude"]["model"], "proj-hard-m")
+		testassert.Eq(t, loaded.Models.Orchestrator["claude"]["effort"], "max")
 	})
 }

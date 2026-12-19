@@ -124,9 +124,18 @@ func positionModels(models config.Models, position modelPosition, agent string) 
 func (s *Session) switchedModels(position modelPosition, agent string) modelPair {
 	saved := s.savedModels(position, agent)
 	builtin := positionModels(config.DefaultModels(), position, agent)
+	var explicitEntry map[string]string
+	if position.kind == "orchestrator" && s.Config != nil {
+		explicitEntry = s.Config.Models.Orchestrator[agent]
+	}
 	pick := func(field, saved, builtin string) string {
 		if value, ok := s.recalledModel(position, agent, field); ok {
 			return value
+		}
+		if explicitEntry != nil {
+			if value, ok := explicitEntry[field]; ok {
+				return value
+			}
 		}
 		return cmp.Or(saved, builtin)
 	}

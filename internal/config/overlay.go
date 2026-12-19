@@ -612,6 +612,25 @@ func SaveOverlayIfUnchanged(path string, overlay, baseline map[string]any) (stri
 		if !overlayTreesEqual(current, baselineTree) {
 			return configErrorf("config.configuration_changed_while_editing")
 		}
+		if shouldAutoMigrateOverlay(abs, current) && shouldAutoMigrateOverlay(abs, overlayTree) {
+			migrated, changed, planErr := planOverlayOrchestratorMigrationTree(scopeTree, current)
+			if planErr != nil {
+				return planErr
+			}
+			if changed {
+				next := overlayTree.clone()
+				if agentNode, ok := migrated.get("orchestrator_agent"); ok {
+					next.setKey("orchestrator_agent", agentNode.clone())
+				}
+				if orchModels, ok := migrated.get("models", "orchestrator"); ok {
+					ensureObjectPath(next, "models").setKey("orchestrator", orchModels.clone())
+				}
+				if _, _, valErr := validateLayerTreesWith(scopeTree, next, LauncherNames); valErr != nil {
+					return valErr
+				}
+				overlayTree = next
+			}
+		}
 		if len(overlayTree.keys) == 0 {
 			return removeOverlayFile(abs)
 		}

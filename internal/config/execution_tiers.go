@@ -423,13 +423,13 @@ func applyOrchestratorFallbacks(cfg *Config, raw map[string]any) {
 	}
 }
 
-func derivedOrchestratorObject(kanban map[string]any) map[string]any {
+func derivedOrchestratorObject(kanban map[string]map[string]string) map[string]any {
 	out := map[string]any{}
 	for _, agent := range AgentNames() {
-		entry, _ := asObject(kanban[agent])
-		fields := map[string]any{"model": KanbanModelFor(stringMapFromRaw(entry), "hard")}
+		entry := kanban[agent]
+		fields := map[string]any{"model": KanbanModelFor(entry, "hard")}
 		if AgentSupportsEffort(agent) {
-			fields["effort"] = KanbanEffortFor(stringMapFromRaw(entry), "hard")
+			fields["effort"] = KanbanEffortFor(entry, "hard")
 		}
 		out[agent] = fields
 	}
@@ -462,18 +462,21 @@ func fillMissingOrchestratorRaw(root, provided map[string]any) {
 	if !ok {
 		return
 	}
-	sourceModels, _ := asObject(source["models"])
-	kanban, _ := asObject(sourceModels["kanban"])
+	resolvedModels := DefaultModels()
+	if rawModels, exists := source["models"]; exists {
+		if validated, err := validateModels(rawModels); err == nil {
+			resolvedModels = validated
+		}
+	}
 	providedModels, _ := asObject(provided["models"])
 	providedOrch, hasProvidedOrch := asObject(providedModels["orchestrator"])
 	if !hasProvidedOrch {
-		modelsRoot["orchestrator"] = derivedOrchestratorObject(kanban)
+		modelsRoot["orchestrator"] = derivedOrchestratorObject(resolvedModels.Kanban)
 		return
 	}
 	out := map[string]any{}
 	for _, agent := range AgentNames() {
-		kanbanEntry, _ := asObject(kanban[agent])
-		hardMap := stringMapFromRaw(kanbanEntry)
+		hardMap := resolvedModels.Kanban[agent]
 		provEntry, _ := asObject(providedOrch[agent])
 		entry := map[string]any{}
 		if val, ok := validModelFieldString(provEntry["model"]); ok {

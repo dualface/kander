@@ -2,6 +2,7 @@ package commands
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -57,4 +58,44 @@ func TestOrchestratorHelpAndConfigOutput(t *testing.T) {
 	val, ok = config.OverlayGet(doc, "models", "orchestrator", "claude", "effort")
 	testassert.True(t, ok)
 	testassert.Eq[any](t, val, "max")
+
+	sparseRaw := `{
+  "schema_version": 1,
+  "welcome_complete": true,
+  "language": "en",
+  "kanban_agent": "codex",
+  "kanban_agents": {"hard": "codex", "standard": "codex", "routine": "codex", "frontier": "codex"},
+  "orchestrator_agent": "codex",
+  "launcher": "foreground",
+  "reviewers": {"large": {"PMQA": "codex", "Security": "codex"}, "small": {"PMQA": "codex", "Security": "codex"}},
+  "models": {
+    "orchestrator": {
+      "codex": {"model": "custom-codex"},
+      "claude": {"model": "", "effort": ""}
+    }
+  }
+}
+`
+	testassert.NoErr(t, os.WriteFile(cfgPath, []byte(sparseRaw), 0o600))
+
+	code, sparseText, errOut := run("--lang", "en", "config")
+	testassert.Eq(t, code, 0, "stderr=%s", errOut)
+	testassert.Contains(t, sparseText, "orchestrator model: custom-codex (high)")
+
+	code, sparseJSON, errOut := run("config", "--json")
+	testassert.Eq(t, code, 0, "stderr=%s", errOut)
+	var sparseDoc map[string]any
+	testassert.NoErr(t, json.Unmarshal([]byte(sparseJSON), &sparseDoc))
+	val, ok = config.OverlayGet(sparseDoc, "models", "orchestrator", "codex", "model")
+	testassert.True(t, ok)
+	testassert.Eq[any](t, val, "custom-codex")
+	val, ok = config.OverlayGet(sparseDoc, "models", "orchestrator", "codex", "effort")
+	testassert.True(t, ok)
+	testassert.Eq[any](t, val, "high")
+	val, ok = config.OverlayGet(sparseDoc, "models", "orchestrator", "claude", "model")
+	testassert.True(t, ok)
+	testassert.Eq[any](t, val, "")
+	val, ok = config.OverlayGet(sparseDoc, "models", "orchestrator", "claude", "effort")
+	testassert.True(t, ok)
+	testassert.Eq[any](t, val, "")
 }
