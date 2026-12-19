@@ -21,10 +21,16 @@ type OverlayMigrationResult struct {
 	Changed    bool
 }
 
+type overlayUpgradeHardBaseline struct {
+	Agent  string                       `json:"agent,omitempty"`
+	Models map[string]map[string]string `json:"models,omitempty"`
+}
+
 type overlayMigrationLedger struct {
-	SchemaVersion int             `json:"schema_version"`
-	LegacyUpgrade bool            `json:"legacy_upgrade,omitzero"`
-	Orchestrator  map[string]bool `json:"orchestrator,omitempty"`
+	SchemaVersion int                         `json:"schema_version"`
+	LegacyUpgrade bool                        `json:"legacy_upgrade,omitzero"`
+	UpgradeHard   *overlayUpgradeHardBaseline `json:"upgrade_hard,omitempty"`
+	Orchestrator  map[string]bool             `json:"orchestrator,omitempty"`
 }
 
 var overlayMigrationSuspended atomic.Bool
@@ -89,7 +95,7 @@ func isLegacyOrchestratorUpgrade() bool {
 	return readOverlayMigrationLedger(ledgerPath).LegacyUpgrade
 }
 
-func markLegacyOrchestratorUpgrade() error {
+func markLegacyOrchestratorUpgrade(hardAgent string, kanbanModels map[string]map[string]string) error {
 	ledgerPath, err := overlayMigrationsPath()
 	if err != nil {
 		return err
@@ -101,6 +107,10 @@ func markLegacyOrchestratorUpgrade() error {
 		}
 		ledger.SchemaVersion = overlayMigrationsSchemaVersion
 		ledger.LegacyUpgrade = true
+		ledger.UpgradeHard = &overlayUpgradeHardBaseline{
+			Agent:  hardAgent,
+			Models: cloneNested(kanbanModels),
+		}
 		payload, err := json.MarshalIndent(ledger, "", "  ")
 		if err != nil {
 			return err
@@ -108,6 +118,42 @@ func markLegacyOrchestratorUpgrade() error {
 		payload = append(payload, '\n')
 		return writeTextAtomicAt(ledgerPath, string(payload), true)
 	})
+}
+
+func upgradeHardBaseline() *overlayUpgradeHardBaseline {
+	ledgerPath, err := overlayMigrationsPath()
+	if err != nil {
+		return nil
+	}
+	return readOverlayMigrationLedger(ledgerPath).UpgradeHard
+}
+
+func applyUpgradeHardBaseline(scopeTree *jsonTree) *jsonTree {
+	if scopeTree == nil || scopeTree.kind != '{' {
+		return scopeTree
+	}
+	baseline := upgradeHardBaseline()
+	if baseline == nil {
+		return scopeTree
+	}
+	base := scopeTree.clone()
+	if baseline.Agent != "" && HasAgent(baseline.Agent) {
+		ensureObjectPath(base, "kanban_agents").setKey("hard", newStringTree(baseline.Agent))
+	}
+	if len(baseline.Models) > 0 {
+		filtered := make(map[string]map[string]string, len(baseline.Models))
+		for agent, fields := range baseline.Models {
+			if HasAgent(agent) {
+				filtered[agent] = fields
+			}
+		}
+		if len(filtered) > 0 {
+			if kanbanNode, err := treeFromValue(filtered); err == nil {
+				ensureObjectPath(base, "models").setKey("kanban", kanbanNode)
+			}
+		}
+	}
+	return base
 }
 
 func overlayHasLegacyExecutionTierKeys(overlayTree *jsonTree) bool {
@@ -249,39 +295,6 @@ func ensureObjectPath(root *jsonTree, keys ...string) *jsonTree {
 	return cur
 }
 
-func overlayHardFieldOverrides(entry *jsonTree, mergedKanban map[string]string, agent string) (hasModel bool, model string, hasEffort bool, effort string) {
-	if entry == nil || entry.kind != '{' {
-		return false, "", false, ""
-	}
-	if val, ok := entry.stringAt("hard_model"); ok {
-		hasModel = true
-		model = val
-	} else if val, ok := entry.stringAt("large_model"); ok {
-		hasModel = true
-		model = val
-	}
-	if shared, ok := entry.stringAt("model"); ok {
-		if hasModel {
-			if model == "" && shared != "" {
-				model = shared
-			}
-		} else if mergedKanban["hard_model"] == "" {
-			hasModel = true
-			model = shared
-		}
-	}
-	if AgentSupportsEffort(agent) {
-		if val, ok := entry.stringAt("hard_effort"); ok {
-			hasEffort = true
-			effort = val
-		} else if val, ok := entry.stringAt("large_effort"); ok {
-			hasEffort = true
-			effort = val
-		}
-	}
-	return hasModel, model, hasEffort, effort
-}
-
 func planOverlayOrchestratorMigrationTree(scopeTree, overlayTree *jsonTree) (*jsonTree, bool, error) {
 	if overlayTree == nil || overlayTree.kind != '{' || len(overlayTree.keys) == 0 {
 		return overlayTree, false, nil
@@ -293,14 +306,15 @@ func planOverlayOrchestratorMigrationTree(scopeTree, overlayTree *jsonTree) (*js
 	if err != nil {
 		return nil, false, err
 	}
-	mergedCfg, _, err := validateLayerTreesWith(scopeTree, overlayTree, LauncherNames)
+	baselineScope := applyUpgradeHardBaseline(scopeTree)
+	mergedBaselineCfg, _, err := validateLayerTreesWith(baselineScope, overlayTree, LauncherNames)
 	if err != nil {
 		return nil, false, err
 	}
 	outTree := overlayTree.clone()
 	changed := false
 	scopeHasOrch := scopeTree != nil && scopeTree.has("models", "orchestrator")
-	wantAgent := mergedCfg.KanbanAgents["hard"]
+	wantAgent := mergedBaselineCfg.KanbanAgents["hard"]
 	scopeAgent := OrchestratorAgentFor(scopeCfg)
 	if overlayOverridesHardAgent(overlayTree) && wantAgent != "" && wantAgent != scopeAgent {
 		outTree.setKey("orchestrator_agent", newStringTree(wantAgent))
@@ -312,11 +326,22 @@ func planOverlayOrchestratorMigrationTree(scopeTree, overlayTree *jsonTree) (*js
 		if kanbanTree != nil && kanbanTree.kind == '{' {
 			entry, _ = kanbanTree.get(agent)
 		}
-		hasModel, wantModel, hasEffort, wantEffort := overlayHardFieldOverrides(entry, mergedCfg.Models.Kanban[agent], agent)
+		if entry == nil || entry.kind != '{' {
+			continue
+		}
+		resolved := mergedBaselineCfg.Models.Kanban[agent]
+		hasModel := entry.has("hard_model") || entry.has("large_model") ||
+			(entry.has("model") && resolved["hard_model"] == "")
 		supportsEffort := AgentSupportsEffort(agent)
+		hasEffort := supportsEffort && (entry.has("hard_effort") || entry.has("large_effort"))
+		wantModel := KanbanModelFor(resolved, "hard")
+		wantEffort := ""
+		if supportsEffort {
+			wantEffort = KanbanEffortFor(resolved, "hard")
+		}
 		scopeModel, scopeEffort := OrchestratorModelFor(scopeCfg, agent)
 		needModel := hasModel && wantModel != scopeModel
-		needEffort := supportsEffort && hasEffort && wantEffort != scopeEffort
+		needEffort := hasEffort && wantEffort != scopeEffort
 		if !needModel && !needEffort {
 			continue
 		}

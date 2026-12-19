@@ -313,4 +313,66 @@ func TestOrchestratorOptionsSessionAndOverlay(t *testing.T) {
 		testassert.Eq(t, model, "claude-A")
 		testassert.Eq(t, effort, "medium")
 	})
+
+	t.Run("deferred shared-model project migration preserves project shared model after later global hard_model edit", func(t *testing.T) {
+		env := newRefreshEnv(t)
+		oldScope := `{
+			"schema_version": 1,
+			"welcome_complete": true,
+			"kanban_agent": "codex",
+			"kanban_agents": {"hard": "codex", "standard": "codex", "routine": "codex", "frontier": "codex"},
+			"chat_agent": "codex",
+			"launcher": "foreground",
+			"reviewers": {"large": {"PMQA": "codex", "Security": "codex"}, "small": {"PMQA": "codex", "Security": "codex"}},
+			"models": {
+				"kanban": {
+					"codex": {"model": "global-A", "hard_model": "", "hard_effort": "high"}
+				}
+			}
+		}`
+		testkit.WriteFile(t, env.paths.ConfigPath, oldScope)
+
+		repoShared := testkit.InitGitRepo(t, testkit.WithDir(filepath.Join(t.TempDir(), "shared-model-proj")), testkit.WithInitialCommit())
+		overlayShared := filepath.Join(repoShared, config.OverlayFilename)
+		testkit.WriteFile(t, overlayShared, `{
+  "models": {
+    "kanban": {
+      "codex": {
+        "model": "project-A"
+      }
+    }
+  }
+}
+`)
+		testassert.NoErr(t, remote.UpdateHostRecord(env.client, func(r *remote.HostRecord) error {
+			r.Version = "v2.0.0-beta.22"
+			r.Projects = append(r.Projects, remote.ProjectRegistration{ServerURL: "http://127.0.0.1:7979", Project: "shared-only", Root: repoShared})
+			return nil
+		}))
+
+		restore := config.SuspendProjectOverlayMigration()
+		got := RefreshForVersion()
+		restore()
+		testassert.Eq(t, got.Status, VersionRefreshDone)
+
+		globalCfg, err := config.LoadScope(false)
+		testassert.NoErr(t, err)
+		globalCfg.Models.Kanban["codex"]["hard_model"] = "global-B"
+		testassert.NoErr(t, testassert.ErrOf(config.Save(globalCfg)))
+
+		res, err := config.MigrateProjectOverlay(repoShared)
+		testassert.NoErr(t, err)
+		testassert.True(t, res.Changed)
+
+		rawShared, err := config.ReadOverlayFile(overlayShared)
+		testassert.NoErr(t, err)
+		assertOverlayEq(t, rawShared, "project-A", "models", "orchestrator", "codex", "model")
+
+		loadedShared, err := config.LoadFor(repoShared)
+		testassert.NoErr(t, err)
+		agent, model, effort := config.ResolveOrchestrator(loadedShared)
+		testassert.Eq(t, agent, "codex")
+		testassert.Eq(t, model, "project-A")
+		testassert.Eq(t, effort, "high")
+	})
 }

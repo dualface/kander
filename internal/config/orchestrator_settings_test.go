@@ -490,6 +490,60 @@ func TestProjectOverlayOrchestratorMigration(t *testing.T) {
 		testassert.Eq(t, loaded.Models.Orchestrator["claude"]["effort"], "max")
 	})
 
+	t.Run("empty project hard_model falls back to global shared model during migration", func(t *testing.T) {
+		base := t.TempDir()
+		scopePath := filepath.Join(base, "config.json")
+		t.Setenv(EnvConfig, scopePath)
+		testkit.WriteFile(t, scopePath, `{
+			"schema_version": 1,
+			"welcome_complete": true,
+			"kanban_agent": "codex",
+			"kanban_agents": {"frontier": "codex", "hard": "codex", "standard": "codex", "routine": "codex"},
+			"launcher": "foreground",
+			"reviewers": {"large": {"PMQA": "codex", "Security": "codex"}, "small": {"PMQA": "codex", "Security": "codex"}},
+			"models": {
+				"kanban": {
+					"codex": {"model": "global-shared", "hard_model": "global-hard", "hard_effort": "high"}
+				}
+			}
+		}`)
+
+		proj := testkit.InitGitRepo(t, testkit.WithDir(filepath.Join(base, "proj-shared-fallback")), testkit.WithInitialCommit())
+		overlayPath := filepath.Join(proj, OverlayFilename)
+		testkit.WriteFile(t, overlayPath, `{
+  "models": {
+    "kanban": {
+      "codex": {
+        "hard_model": ""
+      }
+    }
+  }
+}
+`)
+		t.Chdir(proj)
+		_, res := mustRepair(t)
+		testassert.True(t, res.Changed)
+
+		preview := mustLoad(t, false)
+		_, previewModel, previewEffort := ResolveOrchestrator(preview)
+		testassert.Eq(t, previewModel, "global-shared")
+		testassert.Eq(t, previewEffort, "high")
+
+		mig, err := MigrateProjectOverlay(proj)
+		testassert.NoErr(t, err)
+		testassert.True(t, mig.Changed)
+
+		raw := readScope(t, overlayPath)
+		mVal, ok := OverlayGet(raw, "models", "orchestrator", "codex", "model")
+		testassert.True(t, ok)
+		testassert.Eq[any](t, mVal, "global-shared")
+
+		reloaded := mustLoad(t, false)
+		_, model, effort := ResolveOrchestrator(reloaded)
+		testassert.Eq(t, model, "global-shared")
+		testassert.Eq(t, effort, "high")
+	})
+
 	t.Run("post-upgrade hard edit on new project does not re-derive orchestrator", func(t *testing.T) {
 		r := setupRepoScope(t)
 		scope := completeDefaultConfig()
