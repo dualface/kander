@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/fs"
 )
 
 type HandoffStopWriteProof struct {
@@ -37,10 +38,13 @@ func WriteHandoffStopWriteProof(home string, proof HandoffStopWriteProof) error 
 		proof.SavedAt = time.Now().UTC()
 	}
 	path := handoffProofPath(home, proof.ServerURL, proof.ProjectID, proof.TaskID)
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	if err := fs.EnsurePrivateDirectory(home, filepath.Dir(path), true); err != nil {
 		return err
 	}
-	return writeJSON(home, path, proof)
+	if err := writePrivateJSON(home, path, proof); err != nil {
+		return err
+	}
+	return fs.SyncFile(home, path)
 }
 
 func ReadHandoffStopWriteProof(home, serverURL, projectID, taskID string) (HandoffStopWriteProof, bool, error) {

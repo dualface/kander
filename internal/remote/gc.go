@@ -204,6 +204,12 @@ func (s *Session) CollectGarbage(ctx context.Context, opts GCOptions) GCProject 
 	for _, task := range list.Tasks {
 		r.tasks[task.TaskID] = task
 	}
+	for _, task := range list.Tasks {
+		if task.HandoffTo != "" {
+			delete(r.tasks, task.HandoffTo)
+			delete(r.tasks, task.TaskID)
+		}
+	}
 
 	switch {
 	case exists && opts.Unidentified:

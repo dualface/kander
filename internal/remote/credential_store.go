@@ -159,7 +159,7 @@ func WriteCredential(home string, c Credential) error {
 			if c.AgentPID == 0 {
 				c.AgentPID = old.AgentPID
 			}
-			for _, pair := range [][2]*string{{&c.AuthorityExecutionID, &old.AuthorityExecutionID}, {&c.AgentStart, &old.AgentStart}, {&c.BootID, &old.BootID}, {&c.Window, &old.Window}, {&c.Worktree, &old.Worktree}, {&c.ProjectDir, &old.ProjectDir}, {&c.Branch, &old.Branch}, {&c.BaseCommit, &old.BaseCommit}, {&c.CodeMode, &old.CodeMode}} {
+			for _, pair := range [][2]*string{{&c.SharedWorktreeID, &old.SharedWorktreeID}, {&c.AuthorityExecutionID, &old.AuthorityExecutionID}, {&c.AgentStart, &old.AgentStart}, {&c.BootID, &old.BootID}, {&c.Window, &old.Window}, {&c.Worktree, &old.Worktree}, {&c.ProjectDir, &old.ProjectDir}, {&c.Branch, &old.Branch}, {&c.BaseCommit, &old.BaseCommit}, {&c.CodeMode, &old.CodeMode}} {
 				if *pair[0] != "" && *pair[1] != "" && *pair[0] != *pair[1] {
 					stepClientCredential(oldState, clientcredential.MergeWrite{IdMatch: false, Sess: sessStageOf(c.Session), SessCompatible: true})
 					return errors.New("managed agent identity conflict")
@@ -494,6 +494,9 @@ func (s *Session) Retained(task api.Task) (RetainedExecution, error) {
 }
 
 func (s *Session) RetainedForDismiss(task api.Task) (RetainedExecution, error) {
+	if task.SharedWorktreeID != "" {
+		return RetainedExecution{}, sharedConflict()
+	}
 	return s.retained(task, true)
 }
 

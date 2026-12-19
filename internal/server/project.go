@@ -342,6 +342,9 @@ func (p *project) putDocument(scope receiptScope, id string, doc api.Document, h
 			if err := p.mutationGuardTx(tx, s.Entry.TaskID, h, false); err != nil {
 				return err
 			}
+			if err := checkSharedDocument(&tx.ReadTx, s, doc); err != nil {
+				return err
+			}
 			prevGroup := board.TaskGroupFrom(s.Text)
 			if err := tx.UpdateDocumentFull(s.Entry.TaskID, board.UpdateOptions{
 				Document: doc.Path, Text: doc.Text, ExpectedRevision: doc.ExpectedRevision, ContractDecision: doc.ContractDecision, Authorization: doc.Authorization,
@@ -531,7 +534,7 @@ func (p *project) withToken(out outcome) outcome {
 	if err := json.Unmarshal(raw, &g); err != nil {
 		return outcome{err: err}
 	}
-	g.Token = p.server.token(p.info.ID, g.Task.TaskID, g.Claim.ExecutionID, g.Claim.Generation)
+	p.fillGrantTokens(&g)
 	return outcome{status: out.status, body: g}
 }
 

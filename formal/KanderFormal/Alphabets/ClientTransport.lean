@@ -3,9 +3,6 @@ import KanderFormal.Proofs.ClientTransport
 
 namespace KanderFormal.Registry
 
-/-- The full Boolean alphabet at every nonterminal phase. Each is reached in
-three steps or less, including observed via an existing ref, bound via an
-unchanged binding, and deleting via an exact source ref. -/
 def clientTransportEntries : List Entry := [
   { machine := Machines.ClientTransport.worktree
     source := "KanderFormal/Machines/ClientTransport.lean"

@@ -77,6 +77,9 @@ func (p *project) checkHandoffRecoveryTx(r *board.ReadTx, taskID string, previou
 	if !chain.Frozen || chain.Freeze == nil {
 		return apiError(api.CodeHandoffInvalid, "handoff task "+taskID+" cannot be recovered without a frozen chain")
 	}
+	if chain.Freeze.WorktreeGeneration != 0 {
+		return apiError(api.CodeHandoffConflict, "shared worktree recovery requires the original execution and local writer record")
+	}
 	if hasPrevious && previous.ClientID != "" && reqClientID != previous.ClientID {
 		return apiError(api.CodeHeldByOther, "handoff task "+taskID+" recovery must stay on origin host "+previous.ClientID)
 	}
@@ -355,6 +358,11 @@ func (p *project) checkAndStageClaimHandoffTx(tx *board.Tx, snap board.Snapshot,
 	} else if host, ok := p.server.hostByClient(req.ClientID); ok {
 		targetHostName = host.Name
 	}
+	if req.SharedWorktreeID != "" || req.Rebuild != nil {
+		if !api.ValidIdentity(req.SharedWorktreeID) || req.Start == nil || req.ExpectedRevision == 0 || p.info.Remote == "" || board.TaskGroupFrom(snap.Text) != "" {
+			return apiError(api.CodeHandoffInvalid, "shared worktree requires a bound repository and a versioned handoff launch")
+		}
+	}
 	if board.TaskGroupFrom(snap.Text) != "" {
 		if board.HandoffToFrom(snap.Text) != "" {
 			return apiError(api.CodeHandoffInvalid, "legacy group member "+snap.Entry.TaskID+" cannot participate in handoff")
@@ -377,6 +385,9 @@ func (p *project) checkAndStageClaimHandoffTx(tx *board.Tx, snap board.Snapshot,
 		}
 	}
 	if chain.Role == board.HandoffRoleStandalone {
+		if req.SharedWorktreeID != "" {
+			return apiError(api.CodeHandoffInvalid, "standalone task cannot share a worktree")
+		}
 		if startMode == api.StartModeManual && (authID != "" || intentKey != "") {
 			return apiError(api.CodeHandoffConflict, "manual start mode cannot carry authorization_id or intent_dedupe_key")
 		}
@@ -416,12 +427,29 @@ func (p *project) checkAndStageClaimHandoffTx(tx *board.Tx, snap board.Snapshot,
 		if err := tx.FreezeHandoffChain(chain, binding, branchMode, claim.ExecutionID, now); err != nil {
 			return err
 		}
+		if req.SharedWorktreeID != "" {
+			if chain.Frozen || req.Rebuild != nil || baseCommit == "" {
+				return apiError(api.CodeHandoffConflict, "shared worktree head requires a fresh frozen base")
+			}
+			return bindSharedWorktree(tx, chain, req.SharedWorktreeID, baseCommit, claim.Generation, claim.ClientID)
+		}
+		if chain.Freeze != nil && chain.Freeze.WorktreeGeneration != 0 {
+			return apiError(api.CodeHandoffConflict, "shared worktree already created")
+		}
 		if baseCommit != "" {
 			return tx.UpdateChainFreezeWorktree(chain.Members, baseCommit, "")
 		}
 		return nil
 	}
-	intent, err := p.validateSuccessorGateTx(&tx.ReadTx, snap, chain, targetHostName, req.ClientID, &agentName, &launcherName, startMode, authID, intentKey, handoffCheck, false, now)
+	var intent *board.SuccessorStartIntent
+	if err := p.checkSharedClaim(&tx.ReadTx, chain, req, handoffCheck); err != nil {
+		return err
+	}
+	if req.Rebuild != nil {
+		intent, err = p.rebuildWorktree(tx, chain, req, handoffCheck, claim.Generation)
+	} else {
+		intent, err = p.validateSuccessorGateTx(&tx.ReadTx, snap, chain, targetHostName, req.ClientID, &agentName, &launcherName, startMode, authID, intentKey, handoffCheck, false, now)
+	}
 	if err != nil {
 		return err
 	}

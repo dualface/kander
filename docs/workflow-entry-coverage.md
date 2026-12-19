@@ -306,7 +306,7 @@ The collaboration table above separately identifies the request protocol steps.
 | `residuals/read` | Read the ledger or a single item. |
 | `residuals/triage` | Agent, human and leader routes use the corresponding author kind. |
 | `residuals/accept` | Only human and leader routes accept proposals. |
-| `execution/confirm/order` | Confirmation starts the corresponding order. Release and rollback use separate paths. |
+| `execution/confirm/order` | Confirmation starts the corresponding order. A frozen shared workspace requires the head branch and rejects ordinary release, rollback and adoption. Other workspaces use the current task generation branch. |
 | `execution/confirm/session` | A session change selects session-aware confirmation. Otherwise confirm the existing start. |
 | `execution/confirm/caller` | The separate task confirmation endpoint checks the revision and caller attribution. |
 | `execution/confirm/commit` | Task confirmation distinguishes committed writes and recovery by operation identity. |

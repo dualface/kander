@@ -10,10 +10,10 @@ import (
 	"github.com/dualface/kander/v2/internal/client"
 )
 
-// ProjectService is the typed domain boundary consumed by client commands and
-// views. Implementations perform REST calls; there is no local board adapter.
-// Git, terminal control and private execution files remain client concerns.
 type ProjectService interface {
+	TaskHandoff(context.Context, string) (api.TaskHandoffView, error)
+	CommitHandoff(context.Context, string, string, api.HandoffCommitRequest, client.Claim) (api.HandoffCommitResult, error)
+	ConfirmHandoffStopWriteWithToken(context.Context, string, string, api.HandoffStopWriteRequest, string) (api.HandoffStopWriteResult, error)
 	Policy(context.Context) (api.ProjectPolicy, error)
 	PutPolicy(context.Context, string, api.PolicyWrite) (api.ProjectPolicy, error)
 	IssueResult(context.Context, api.IssueResultQuery) (api.IssueResultState, error)
@@ -92,8 +92,6 @@ type ProjectService interface {
 
 var _ ProjectService = (*client.Project)(nil)
 
-// ClaimsFor resolves each task independently. A process-bound execution cannot
-// borrow a later generation or another execution from the latest pointer.
 func (s *Session) ClaimsFor(tasks []string) (*client.Claim, error) {
 	proofs := map[string]api.ClaimProof{}
 	for _, task := range tasks {

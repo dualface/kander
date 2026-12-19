@@ -357,6 +357,7 @@ func (p *project) commitHandoff(scope receiptScope, taskID string, req api.Hando
 					return apiError(api.CodeHandoffConflict, "handoff already recorded for "+id+" at generation "+strconv.FormatUint(existing.FromGeneration, 10))
 				}
 				candidate := board.HandoffRecord{
+					Stage:           req.Stage,
 					ProjectID:       p.info.ID,
 					FromTaskID:      id,
 					ToTaskID:        toID,
@@ -422,6 +423,9 @@ func (p *project) commitHandoff(scope receiptScope, taskID string, req api.Hando
 			if !chain.Frozen || chain.Freeze == nil {
 				return apiError(api.CodeHandoffInvalid, "handoff requires a chain frozen when head was claimed")
 			}
+			if err := p.checkSharedStage(&tx.ReadTx, snap, *chain.Freeze, claim, req); err != nil {
+				return err
+			}
 			wtMatch := true
 			baseMatch := true
 			if chain.Freeze.WorktreeID != "" && chain.Freeze.WorktreeID != req.WorktreeID {
@@ -477,6 +481,7 @@ func (p *project) commitHandoff(scope receiptScope, taskID string, req api.Hando
 				return err
 			}
 			rec := board.HandoffRecord{
+				Stage:           req.Stage,
 				SchemaVersion:   1,
 				ProjectID:       p.info.ID,
 				FromTaskID:      id,

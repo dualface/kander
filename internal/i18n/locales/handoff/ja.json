@@ -1,4 +1,6 @@
 {
+  "remote.shared_conflict": "共有ワークツリー、実行情報または引き継ぎ記録が一致しません。現状を維持し、元のホストで確認してください。",
+  "remote.shared_stop_required": "元の実行者または子プロセスが動作中の可能性があります。停止を確認するまで共有ワークツリーを保持してください。",
   "board.handoff_invalid_target": "タスク {{.V0}} の HANDOFF_TO 値 {{.V1}} は無効です: 同一プロジェクト内の単一の正規タスク ID である必要があります",
   "board.handoff_self_loop": "タスク {{.V0}} は自身に引き継ぎできません",
   "board.handoff_cycle": "引き継ぎチェーンの {{.V0}} で循環が検出されました",

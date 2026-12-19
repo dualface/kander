@@ -75,7 +75,7 @@ func (s *Session) ReclaimTaskWorktrees(ctx context.Context, task string, opts Ta
 	if err != nil {
 		return fail(err)
 	}
-	if !gcTerminalState(card.State) {
+	if card.SharedWorktreeID != "" || !gcTerminalState(card.State) {
 		return report
 	}
 	probe := opts.Probe

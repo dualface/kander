@@ -218,9 +218,9 @@ var workflowEffectPaths = map[string][]string{
 	"http.go \"POST \" + task + \"/execution\"": {"call p.execution @ after 1 / return p.execution(scopeOf(r), r.PathValue(\"task\"), req, holderOf(r))"},
 
 	"execution.go execution": {
-		"call p.confirmOrdersTx @ after 2 / callback p.writeTx / after 10 / switch u.Action / case api.ExecutionConfirm / orders, err = p.confirmOrdersTx(&tx.ReadTx, claim)",
-		"call tx.ConfirmTaskStartSessionEntry @ after 2 / callback p.writeTx / after 12 / switch u.Action / case api.ExecutionConfirm / if u.SessionBefore != \"\" || u.SessionAfter != \"\" / err = tx.ConfirmTaskStartSessionEntry(entry, u.SessionBefore, u.SessionAfter)",
-		"call tx.ConfirmTaskStartEntry @ after 2 / callback p.writeTx / after 12 / switch u.Action / case api.ExecutionConfirm / else u.SessionBefore != \"\" || u.SessionAfter != \"\" / err = tx.ConfirmTaskStartEntry(entry)",
+		"call p.confirmOrdersTx @ after 2 / callback p.writeTx / after 11 / switch u.Action / case api.ExecutionConfirm / orders, err = p.confirmOrdersTx(&tx.ReadTx, claim)",
+		"call tx.ConfirmTaskStartSessionEntry @ after 2 / callback p.writeTx / after 13 / switch u.Action / case api.ExecutionConfirm / if u.SessionBefore != \"\" || u.SessionAfter != \"\" / err = tx.ConfirmTaskStartSessionEntry(entry, u.SessionBefore, u.SessionAfter)",
+		"call tx.ConfirmTaskStartEntry @ after 2 / callback p.writeTx / after 13 / switch u.Action / case api.ExecutionConfirm / else u.SessionBefore != \"\" || u.SessionAfter != \"\" / err = tx.ConfirmTaskStartEntry(entry)",
 	},
 	"http.go \"POST \" + task + \"/confirm\"": {"require confirmRequest @ confirmRequest"},
 

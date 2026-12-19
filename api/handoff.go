@@ -39,13 +39,20 @@ type HandoffClaimCheck struct {
 	ConfirmationID string `json:"confirmation_id"`
 }
 
+type WorktreeRebuild struct {
+	PreviousClientID string `json:"previous_client_id"`
+	Decision         string `json:"decision"`
+	Isolation        string `json:"isolation"`
+}
+
 type HandoffCommitRequest struct {
-	ToTaskID         string `json:"to_task_id"`
-	HeadBaseCommit   string `json:"head_base_commit"`
-	HandoffCommit    string `json:"handoff_commit"`
-	WorktreeID       string `json:"worktree_id"`
-	HostClientID     string `json:"host_client_id,omitempty"`
-	ExpectedRevision uint64 `json:"expected_revision,omitzero"`
+	Stage            board.HandoffStage `json:"stage,omitzero"`
+	ToTaskID         string             `json:"to_task_id"`
+	HeadBaseCommit   string             `json:"head_base_commit"`
+	HandoffCommit    string             `json:"handoff_commit"`
+	WorktreeID       string             `json:"worktree_id"`
+	HostClientID     string             `json:"host_client_id,omitempty"`
+	ExpectedRevision uint64             `json:"expected_revision,omitzero"`
 }
 
 type HandoffCommitResult struct {

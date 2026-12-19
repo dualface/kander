@@ -196,7 +196,9 @@ func (w *loop) renewOne(ctx context.Context, c remote.Credential) (result renewa
 			log.Error("credential write failed", "error", err)
 		}
 		w.mu.Lock()
-		w.owed[keyOf(c)] = struct{}{}
+		if c.SharedWorktreeID == "" {
+			w.owed[keyOf(c)] = struct{}{}
+		}
 		w.mu.Unlock()
 		w.notePolicy(c, renewal)
 	case workerguards.RenewFirstActionMarkLost:

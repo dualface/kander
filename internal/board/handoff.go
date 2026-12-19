@@ -49,21 +49,23 @@ type HandoffBindingFact struct {
 }
 
 type HandoffChainFreeze struct {
-	SchemaVersion     int                `json:"schema_version"`
-	TaskID            string             `json:"task_id"`
-	Role              HandoffRole        `json:"role"`
-	HeadTaskID        string             `json:"head_task_id"`
-	TailTaskID        string             `json:"tail_task_id"`
-	IncomingTaskID    string             `json:"incoming_task_id,omitempty"`
-	OutgoingTaskID    string             `json:"outgoing_task_id,omitempty"`
-	ChainMembers      []string           `json:"chain_members"`
-	IntegrationTarget string             `json:"integration_target"`
-	BranchMode        string             `json:"branch_mode,omitempty"`
-	Binding           HandoffBindingFact `json:"binding"`
-	HeadBaseCommit    string             `json:"head_base_commit,omitempty"`
-	WorktreeID        string             `json:"worktree_id,omitempty"`
-	FrozenAt          time.Time          `json:"frozen_at"`
-	FrozenByExecution string             `json:"frozen_by_execution"`
+	WorktreeGeneration uint64             `json:"worktree_generation,omitzero"`
+	WorktreeClientID   string             `json:"worktree_client_id,omitempty"`
+	SchemaVersion      int                `json:"schema_version"`
+	TaskID             string             `json:"task_id"`
+	Role               HandoffRole        `json:"role"`
+	HeadTaskID         string             `json:"head_task_id"`
+	TailTaskID         string             `json:"tail_task_id"`
+	IncomingTaskID     string             `json:"incoming_task_id,omitempty"`
+	OutgoingTaskID     string             `json:"outgoing_task_id,omitempty"`
+	ChainMembers       []string           `json:"chain_members"`
+	IntegrationTarget  string             `json:"integration_target"`
+	BranchMode         string             `json:"branch_mode,omitempty"`
+	Binding            HandoffBindingFact `json:"binding"`
+	HeadBaseCommit     string             `json:"head_base_commit,omitempty"`
+	WorktreeID         string             `json:"worktree_id,omitempty"`
+	FrozenAt           time.Time          `json:"frozen_at"`
+	FrozenByExecution  string             `json:"frozen_by_execution"`
 }
 
 type HandoffStopWriteConfirmation struct {
@@ -76,7 +78,23 @@ type HandoffStopWriteConfirmation struct {
 	ExpiresAt      time.Time `json:"expires_at"`
 }
 
+type HandoffStage struct {
+	Acceptance  string `json:"acceptance"`
+	KnownIssues string `json:"known_issues"`
+	Interfaces  string `json:"interfaces"`
+}
+
+func (s HandoffStage) Valid() bool {
+	for _, text := range []string{s.Acceptance, s.KnownIssues, s.Interfaces} {
+		if strings.TrimSpace(text) == "" || len(text) > 16384 || strings.ContainsRune(text, 0) {
+			return false
+		}
+	}
+	return true
+}
+
 type HandoffRecord struct {
+	Stage           HandoffStage                  `json:"stage,omitzero"`
 	SchemaVersion   int                           `json:"schema_version"`
 	ProjectID       string                        `json:"project_id"`
 	FromTaskID      string                        `json:"from_task_id"`
@@ -94,7 +112,7 @@ type HandoffRecord struct {
 }
 
 func (r HandoffRecord) SameCore(other HandoffRecord) bool {
-	return r.ProjectID == other.ProjectID &&
+	return r.Stage == other.Stage && r.ProjectID == other.ProjectID &&
 		r.FromTaskID == other.FromTaskID &&
 		r.ToTaskID == other.ToTaskID &&
 		r.FromExecutionID == other.FromExecutionID &&

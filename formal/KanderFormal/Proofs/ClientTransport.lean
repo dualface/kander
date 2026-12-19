@@ -36,33 +36,57 @@ namespace Worktree
 
 theorem wellTyped : worktree.wellTyped = true := by decide
 
-def cert := phaseCert worktree 5 wellTyped rfl rfl rfl
+def cert := phaseCert worktree 7 wellTyped rfl rfl rfl
 
 theorem reachable_inv {p : Params} {s : State} (h : Reachable worktree p s) :
-    ∃ i, s = enc i ∧ i < 5 := (cert.reachable h).2
+    ∃ i, s = enc i ∧ i < 7 := (cert.reachable h).2
 
-theorem prepare_spec (p : Params) (i : Nat) (hi : i < 5)
+theorem prepare_spec (p : Params) (i : Nat) (hi : i < 7)
     (locked owner : Bool) :
     step worktree p (enc i) ⟨"prepare", [boolV locked, boolV owner]⟩ =
       if i = 0 ∧ locked ∧ owner then some (enc 1) else none := by
   have _ := hi; kander_step_simp [enc]
 
-theorem create_spec (p : Params) (i : Nat) (hi : i < 5)
+theorem create_spec (p : Params) (i : Nat) (hi : i < 7)
     (locked owner vacant : Bool) :
     step worktree p (enc i) ⟨"create", [boolV locked, boolV owner, boolV vacant]⟩ =
       if (i = 1 ∨ i = 2 ∨ i = 3) ∧ locked ∧ owner ∧ vacant then some (enc 2) else none := by
   have _ := hi; kander_step_simp [enc]
 
-theorem settle_spec (p : Params) (i : Nat) (hi : i < 5)
+theorem settle_spec (p : Params) (i : Nat) (hi : i < 7)
     (locked isExact : Bool) :
     step worktree p (enc i) ⟨"settle", [boolV locked, boolV isExact]⟩ =
       if (i = 1 ∨ i = 2 ∨ i = 3) ∧ locked ∧ isExact then some (enc 3) else none := by
   have _ := hi; kander_step_simp [enc]
 
-theorem attach_spec (p : Params) (i : Nat) (hi : i < 5)
+theorem attach_spec (p : Params) (i : Nat) (hi : i < 7)
     (identityMatches owner : Bool) :
     step worktree p (enc i) ⟨"attach", [boolV identityMatches, boolV owner]⟩ =
       if i = 3 ∧ identityMatches ∧ owner then some (enc 4) else none := by
+  have _ := hi; kander_step_simp [enc]
+
+theorem beginWriter_spec (p : Params) (i : Nat) (hi : i < 7)
+    (locked owner isExact : Bool) :
+    step worktree p (enc i) ⟨"beginWriter", [boolV locked, boolV owner, boolV isExact]⟩ =
+      if (i = 4 ∨ i = 6) ∧ locked ∧ owner ∧ isExact then some (enc 5) else none := by
+  have _ := hi; kander_step_simp [enc]
+
+theorem drain_spec (p : Params) (i : Nat) (hi : i < 7)
+    (locked treeExited : Bool) :
+    step worktree p (enc i) ⟨"drain", [boolV locked, boolV treeExited]⟩ =
+      if i = 5 ∧ locked ∧ treeExited then some (enc 6) else none := by
+  have _ := hi; kander_step_simp [enc]
+
+theorem transfer_spec (p : Params) (i : Nat) (hi : i < 7)
+    (locked record successor isExact : Bool) :
+    step worktree p (enc i) ⟨"transfer", [boolV locked, boolV record, boolV successor, boolV isExact]⟩ =
+      if i = 6 ∧ locked ∧ record ∧ successor ∧ isExact then some (enc 4) else none := by
+  have _ := hi; kander_step_simp [enc]
+
+theorem rebuild_spec (p : Params) (i : Nat) (hi : i < 7)
+    (authorized isolated published vacant : Bool) :
+    step worktree p (enc i) ⟨"rebuild", [boolV authorized, boolV isolated, boolV published, boolV vacant]⟩ =
+      if i = 0 ∧ authorized ∧ isolated ∧ published ∧ vacant then some (enc 6) else none := by
   have _ := hi; kander_step_simp [enc]
 
 def audited : List Lean.Name := [
@@ -71,7 +95,11 @@ def audited : List Lean.Name := [
   ``prepare_spec,
   ``create_spec,
   ``settle_spec,
-  ``attach_spec
+  ``attach_spec,
+  ``beginWriter_spec,
+  ``drain_spec,
+  ``transfer_spec,
+  ``rebuild_spec
 ]
 
 end Worktree

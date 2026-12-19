@@ -155,6 +155,13 @@ func (p *project) execution(scope receiptScope, id string, u api.ExecutionUpdate
 			if err := p.mutationGuardTx(tx, id, h, false); err != nil {
 				return err
 			}
+			if u.Action == api.ExecutionRollback || u.Action == api.ExecutionRelease || u.Action == api.ExecutionAdopt {
+				if freeze, ok, err := tx.GetHandoffFreeze(id); err != nil {
+					return err
+				} else if ok && freeze.WorktreeGeneration != 0 {
+					return apiError(api.CodeHandoffConflict, "retry the shared worktree launch with its existing claim")
+				}
+			}
 			if u.Action == api.ExecutionRollback {
 				if claim.ExecutorEvidence || claim.LaunchRevision == 0 || current.Revision != claim.LaunchRevision {
 					return apiError(api.CodeEvidenceIncomplete, "executor evidence prevents launch rollback")
@@ -203,7 +210,11 @@ func (p *project) execution(scope receiptScope, id string, u api.ExecutionUpdate
 					return err
 				}
 			case api.ExecutionWorkspace:
-				if p.info.Remote == "" || u.ExpectedRevision == 0 || !api.KnownExecutionBranch(u.Branch, p.info.ID, id, claim.Generation) {
+				valid, err := p.executionBranchMatches(&tx.ReadTx, id, claim, u.Branch)
+				if err != nil {
+					return err
+				}
+				if p.info.Remote == "" || u.ExpectedRevision == 0 || !valid {
 					return apiError(api.CodeEvidenceIncomplete, "workspace must name the current generation branch and inspected card revision")
 				}
 				if _, err := tx.RecordExecutionBranchEntry(entry, u.Branch); err != nil {

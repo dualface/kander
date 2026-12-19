@@ -1,8 +1,5 @@
 import KanderFormal.Semantics
 
-/-! Client-side protocols at the Git, filesystem and service boundaries. Each
-instance follows one intent, ref or operation. Observations are supplied by
-the adapter; a refused event never authorizes the associated effect. -/
 namespace KanderFormal.Machines.ClientTransport
 
 open KanderFormal
@@ -29,24 +26,23 @@ private def protocol (name : String) (phases : List String) (events : List Event
   events := events
   queries := []
 
-/-- An existing, exact Git registration may settle a crash cut even before
-the creating phase was saved. Missing artifacts permit a fresh attempt, but
-partial or conflicting artifacts never permit another add. -/
 private def recorded : Expr :=
   .or (atPhase "prepared") (.or (atPhase "creating") (atPhase "ready"))
 
-def worktree := protocol "clientworktree" ["empty", "prepared", "creating", "ready", "attached"] [
+def worktree := protocol "clientworktree" ["empty", "prepared", "creating", "ready", "attached", "writing", "drained"] [
   move "prepare" "empty" "prepared" ["locked", "owner"],
   edge "create" recorded ["locked", "owner", "vacant"]
     (.and (arg "locked") (.and (arg "owner") (arg "vacant"))) (phase "creating"),
   edge "settle" recorded ["locked", "exact"]
     (.and (arg "locked") (arg "exact")) (phase "ready"),
-  move "attach" "ready" "attached" ["identityMatches", "owner"]
+  move "attach" "ready" "attached" ["identityMatches", "owner"],
+  edge "beginWriter" (.or (atPhase "attached") (atPhase "drained")) ["locked", "owner", "exact"]
+    (.and (arg "locked") (.and (arg "owner") (arg "exact"))) (phase "writing"),
+  move "drain" "writing" "drained" ["locked", "treeExited"],
+  move "transfer" "drained" "attached" ["locked", "record", "successor", "exact"],
+  move "rebuild" "empty" "drained" ["authorized", "isolated", "published", "vacant"]
 ]
 
-/-- Capture and restore start independently, across a possible host restart.
-The intent is durable before applying any patch. A previous intent permits
-only exact recovery, never another application. -/
 def continuation := protocol "clientcontinuation"
     ["empty", "captured", "locked", "recorded", "applying", "restored"] [
   move "capture" "empty" "captured" ["baseMatches", "equalSnapshots"],
@@ -57,8 +53,6 @@ def continuation := protocol "clientcontinuation"
   move "finish" "applying" "restored" ["exact", "owner"]
 ]
 
-/-- The source ref must be exact. A task ref needs a canonical round trip
-and an eligible task. An uncertain deletion is reconciled per original ref. -/
 def evidence := protocol "clientevidence"
     ["empty", "eligible", "owned", "deleting", "deleted", "kept", "unknown"] [
   edge "task" (atPhase "empty") ["done", "gc", "confirmed"]
@@ -71,8 +65,6 @@ def evidence := protocol "clientevidence"
       (.ite (arg "present") (phase "kept") (phase "deleted")) (phase "unknown")))
 ]
 
-/-- Local identity allocation and registration are isolated from preflight.
-A no-op rebind never prompts or writes the service binding. -/
 def rebind := protocol "clientrebind"
     ["empty", "inspected", "permitted", "writing", "bound", "registered", "identity"] [
   edge "identity" (atPhase "empty") ["readOnly"] (.not (arg "readOnly")) (phase "identity"),
@@ -86,9 +78,6 @@ def rebind := protocol "clientrebind"
     (.or (atPhase "bound") (.not (arg "requested"))) (phase "registered")
 ]
 
-/-- Publish is authorized only by an exact initial observation or a second
-observation after an attempted push. Fetch requires a matching delivery.
-Both branches are specific to the supplied checkout and execution. -/
 def delivery := protocol "clientdelivery"
     ["empty", "authorized", "missing", "observed", "reusing", "fresh", "publishing", "fetching"] [
   move "authorize" "empty" "authorized" ["credential", "claim", "commit"],

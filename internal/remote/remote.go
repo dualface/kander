@@ -292,6 +292,7 @@ func openWith(ctx context.Context, cfg *config.Config, dir string, options OpenO
 }
 
 type Credential struct {
+	SharedWorktreeID     string       `json:"shared_worktree_id,omitempty"`
 	AuthorityExecutionID string       `json:"authority_execution_id,omitempty"`
 	Worktree             string       `json:"worktree,omitempty"`
 	Branch               string       `json:"branch,omitempty"`

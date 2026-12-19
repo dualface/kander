@@ -33,7 +33,7 @@ func (s *Session) checkExecution(ctx context.Context, credential Credential) err
 	if err != nil {
 		return err
 	}
-	if card.Claim == nil || card.Claim.Generation != credential.Generation || card.Claim.ExecutionID != credential.ExecutionID || card.Claim.ClientID != credential.ClientID || !api.ClaimStands(card.Claim.Status) {
+	if card.SharedWorktreeID != credential.SharedWorktreeID || card.Claim == nil || card.Claim.Generation != credential.Generation || card.Claim.ExecutionID != credential.ExecutionID || card.Claim.ClientID != credential.ClientID || !api.ClaimStands(card.Claim.Status) {
 		return &api.Error{Code: api.CodeLeaseInvalid, Message: config.Text("remote.git_owner_changed")}
 	}
 	return nil
@@ -42,6 +42,13 @@ func (s *Session) checkExecution(ctx context.Context, credential Credential) err
 func worktreeFailure() error { return errors.New(config.Text("remote.worktree_recovery_required")) }
 
 func (s *Session) PrepareWorktree(ctx context.Context, dir, base string, credential Credential) (result ExecutionWorktree, err error) {
+	if credential.SharedWorktreeID != "" {
+		return result, worktreeFailure()
+	}
+	return s.prepareWorktree(ctx, dir, base, credential)
+}
+
+func (s *Session) prepareWorktree(ctx context.Context, dir, base string, credential Credential) (result ExecutionWorktree, err error) {
 	if err := s.checkExecution(ctx, credential); err != nil {
 		return result, err
 	}
@@ -144,6 +151,9 @@ func (s *Session) PrepareWorktree(ctx context.Context, dir, base string, credent
 		ready, conflict, err := inspectExecutionWorktree(ctx, dir, result)
 		if err != nil {
 			return err
+		}
+		if credential.SharedWorktreeID != "" && (ready && (!found || old.Phase == "prepared") || !ready && old.Phase == "ready") {
+			return worktreeFailure()
 		}
 		var createErr error
 		if !ready {

@@ -60,7 +60,7 @@ func runHostStart(host, agent, launcher string, timeout float64, task string) in
 	if err != nil {
 		return fail(err)
 	}
-	if board.HandoffToFrom(shown.Text) != "" || shown.State == "handed_off" {
+	if shown.SharedWorktreeID != "" || board.HandoffToFrom(shown.Text) != "" || shown.State == "handed_off" {
 		return fail(launchError("launch.handoff_start_not_enabled", shown.TaskID))
 	}
 	var prereqCheck *api.PrerequisiteAttestation

@@ -1,4 +1,6 @@
 {
+  "remote.shared_conflict": "共享工作树、执行身份或交接证据不匹配。请保留现场，在原机核实。",
+  "remote.shared_stop_required": "原执行者或其子进程可能仍在运行。确认停写前请保留共享工作树。",
   "board.handoff_invalid_target": "任务 {{.V0}} 的 HANDOFF_TO 值 {{.V1}} 无效：必须为同一项目内的单个规范任务 ID",
   "board.handoff_self_loop": "任务 {{.V0}} 不能交接给自身",
   "board.handoff_cycle": "交接链在 {{.V0}} 处存在环",

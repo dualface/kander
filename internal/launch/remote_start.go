@@ -108,7 +108,7 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 	if !input.Takeover && task.State != "todo" {
 		return result, launchError("launch.start_only_accepts_tasks_in_todo_is_in", task.TaskID, task.State)
 	}
-	if board.HandoffToFrom(task.Text) != "" || task.State == "handed_off" {
+	if task.SharedWorktreeID != "" || board.HandoffToFrom(task.Text) != "" || task.State == "handed_off" {
 		return result, launchError("launch.handoff_start_not_enabled", task.TaskID)
 	}
 	original := task.Text

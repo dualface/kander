@@ -8,7 +8,7 @@ import (
 	"github.com/dualface/kander/v2/internal/statemachine/vectortest"
 )
 
-var phaseNames = [PhaseCount]string{"empty", "prepared", "creating", "ready", "attached"}
+var phaseNames = [PhaseCount]string{"empty", "prepared", "creating", "ready", "attached", "writing", "drained"}
 
 var vectorParams = []Params{
 	{},
@@ -19,7 +19,24 @@ var vectorEvents = []Event{
 	Create{Vacant: true}, Create{Owner: true}, Create{Owner: true, Vacant: true}, Create{Locked: true},
 	Create{Locked: true, Vacant: true}, Create{Locked: true, Owner: true}, Create{Locked: true, Owner: true, Vacant: true},
 	Settle{}, Settle{Exact: true}, Settle{Locked: true}, Settle{Locked: true, Exact: true}, Attach{}, Attach{Owner: true},
-	Attach{IdentityMatches: true}, Attach{IdentityMatches: true, Owner: true},
+	Attach{IdentityMatches: true}, Attach{IdentityMatches: true, Owner: true}, BeginWriter{}, BeginWriter{Exact: true},
+	BeginWriter{Owner: true}, BeginWriter{Owner: true, Exact: true}, BeginWriter{Locked: true},
+	BeginWriter{Locked: true, Exact: true}, BeginWriter{Locked: true, Owner: true},
+	BeginWriter{Locked: true, Owner: true, Exact: true}, Drain{}, Drain{TreeExited: true}, Drain{Locked: true},
+	Drain{Locked: true, TreeExited: true}, Transfer{}, Transfer{Exact: true}, Transfer{Successor: true},
+	Transfer{Successor: true, Exact: true}, Transfer{Record: true}, Transfer{Record: true, Exact: true},
+	Transfer{Record: true, Successor: true}, Transfer{Record: true, Successor: true, Exact: true}, Transfer{Locked: true},
+	Transfer{Locked: true, Exact: true}, Transfer{Locked: true, Successor: true},
+	Transfer{Locked: true, Successor: true, Exact: true}, Transfer{Locked: true, Record: true},
+	Transfer{Locked: true, Record: true, Exact: true}, Transfer{Locked: true, Record: true, Successor: true},
+	Transfer{Locked: true, Record: true, Successor: true, Exact: true}, Rebuild{}, Rebuild{Vacant: true},
+	Rebuild{Published: true}, Rebuild{Published: true, Vacant: true}, Rebuild{Isolated: true},
+	Rebuild{Isolated: true, Vacant: true}, Rebuild{Isolated: true, Published: true},
+	Rebuild{Isolated: true, Published: true, Vacant: true}, Rebuild{Authorized: true},
+	Rebuild{Authorized: true, Vacant: true}, Rebuild{Authorized: true, Published: true},
+	Rebuild{Authorized: true, Published: true, Vacant: true}, Rebuild{Authorized: true, Isolated: true},
+	Rebuild{Authorized: true, Isolated: true, Vacant: true}, Rebuild{Authorized: true, Isolated: true, Published: true},
+	Rebuild{Authorized: true, Isolated: true, Published: true, Vacant: true},
 }
 
 func encodeParams(p Params) string {
@@ -42,6 +59,14 @@ func encodeEvent(e Event) string {
 		return vectortest.Event("settle", "locked", vectortest.Bool(ev.Locked), "exact", vectortest.Bool(ev.Exact))
 	case Attach:
 		return vectortest.Event("attach", "identityMatches", vectortest.Bool(ev.IdentityMatches), "owner", vectortest.Bool(ev.Owner))
+	case BeginWriter:
+		return vectortest.Event("beginWriter", "locked", vectortest.Bool(ev.Locked), "owner", vectortest.Bool(ev.Owner), "exact", vectortest.Bool(ev.Exact))
+	case Drain:
+		return vectortest.Event("drain", "locked", vectortest.Bool(ev.Locked), "treeExited", vectortest.Bool(ev.TreeExited))
+	case Transfer:
+		return vectortest.Event("transfer", "locked", vectortest.Bool(ev.Locked), "record", vectortest.Bool(ev.Record), "successor", vectortest.Bool(ev.Successor), "exact", vectortest.Bool(ev.Exact))
+	case Rebuild:
+		return vectortest.Event("rebuild", "authorized", vectortest.Bool(ev.Authorized), "isolated", vectortest.Bool(ev.Isolated), "published", vectortest.Bool(ev.Published), "vacant", vectortest.Bool(ev.Vacant))
 	}
 	return "null"
 }

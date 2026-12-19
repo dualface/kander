@@ -1,4 +1,6 @@
 {
+  "remote.shared_conflict": "The shared worktree, execution or handoff evidence does not match. Preserve the checkout and reconcile on the original host.",
+  "remote.shared_stop_required": "The original writer or its descendants may still be running. Retain the shared worktree until shutdown is confirmed.",
   "board.handoff_invalid_target": "Task {{.V0}} has invalid HANDOFF_TO value {{.V1}}: must be a single canonical task ID in this project",
   "board.handoff_self_loop": "Task {{.V0}} cannot hand off to itself",
   "board.handoff_cycle": "Handoff chain contains a cycle at {{.V0}}",

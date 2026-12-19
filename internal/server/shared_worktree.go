@@ -1,0 +1,136 @@
+package server
+
+import (
+	"strings"
+
+	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/board"
+)
+
+func (p *project) fillGrantTokens(g *api.ClaimGrant) {
+	g.Token = p.server.token(p.info.ID, g.Task.TaskID, g.Claim.ExecutionID, g.Claim.Generation)
+	if g.Task.SharedWorktreeID != "" && board.HandoffToFrom(g.Task.Text) != "" {
+		g.StopWriteToken = p.server.stopWriteToken(p.info.ID, g.Task.TaskID, g.Claim.ExecutionID, g.Claim.Generation, g.Claim.ClientID)
+	}
+}
+
+func bindSharedWorktree(tx *board.Tx, chain board.HandoffChainView, id, base string, generation uint64, host string) error {
+	for _, task := range chain.Members {
+		f, found, err := tx.GetHandoffFreeze(task)
+		if err != nil {
+			return err
+		}
+		if !found || f.HeadTaskID != chain.HeadTaskID || f.WorktreeID != "" && f.WorktreeID != id || f.HeadBaseCommit != "" && f.HeadBaseCommit != base {
+			return apiError(api.CodeHandoffConflict, "inconsistent worktree origin")
+		}
+		f.WorktreeGeneration, f.WorktreeClientID = generation, host
+		f.WorktreeID, f.HeadBaseCommit = id, base
+		if err := tx.PutHandoffFreeze(f); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (p *project) checkSharedClaim(r *board.ReadTx, chain board.HandoffChainView, req api.ClaimRequest, check *api.HandoffClaimCheck) error {
+	f := chain.Freeze
+	if f == nil || f.WorktreeGeneration == 0 {
+		if req.SharedWorktreeID != "" {
+			return apiError(api.CodeHandoffConflict, "no shared worktree binding")
+		}
+		return nil
+	}
+	if req.SharedWorktreeID != f.WorktreeID || check == nil || check.WorktreeID != f.WorktreeID || req.Rebuild == nil && req.ClientID != f.WorktreeClientID {
+		return apiError(api.CodeHandoffConflict, "shared worktree requires an exact origin-host attachment")
+	}
+	for _, id := range chain.Members {
+		if id == chain.TaskID {
+			break
+		}
+		prev, ok, err := p.readClaimTx(r, id)
+		if err != nil {
+			return err
+		}
+		if !ok || prev.Status != api.ClaimReleased || prev.ExecutionID == req.ExecutionID {
+			return apiError(api.CodeHandoffConflict, "shared worktree requires a distinct execution and released predecessors")
+		}
+	}
+	return nil
+}
+
+func (p *project) rebuildWorktree(tx *board.Tx, chain board.HandoffChainView, req api.ClaimRequest, check *api.HandoffClaimCheck, generation uint64) (*board.SuccessorStartIntent, error) {
+	f, recovery := chain.Freeze, req.Rebuild
+	if f == nil || check == nil || req.ClientID == f.WorktreeClientID || api.IsLocalRemote(p.info.Remote) || recovery.PreviousClientID != f.WorktreeClientID ||
+		strings.TrimSpace(recovery.Decision) == "" || strings.TrimSpace(recovery.Isolation) == "" || req.StartMode != api.StartModeManual || req.StartOrderID != "" || req.AuthorizationID != "" || req.IntentDedupeKey != "" {
+		return nil, apiError(api.CodeHandoffConflict, "rebuilding requires a manual origin recovery decision and previous host isolation")
+	}
+	pred, err := tx.Snapshot(chain.IncomingTaskID)
+	if err != nil {
+		return nil, err
+	}
+	rec, found, err := tx.GetHandoffRecord(chain.IncomingTaskID)
+	if err != nil {
+		return nil, err
+	}
+	if !found || pred.Entry.State != "handed_off" || rec.ToTaskID != chain.TaskID || rec.HostClientID != f.WorktreeClientID || rec.WorktreeID != f.WorktreeID || !rec.Stage.Valid() ||
+		rec.HeadBaseCommit != f.HeadBaseCommit || rec.FromTaskID != check.FromTaskID || rec.FromGeneration != check.FromGeneration || rec.HandoffCommit != check.HandoffCommit {
+		return nil, apiError(api.CodeHandoffConflict, "rebuild does not match committed predecessor evidence")
+	}
+	if err := bindSharedWorktree(tx, chain, f.WorktreeID, f.HeadBaseCommit, f.WorktreeGeneration, req.ClientID); err != nil {
+		return nil, err
+	}
+	if err := p.putServiceJSON(tx, "handoff-rebuild/"+chain.TaskID+".json", struct {
+		Request    api.ClaimRequest `json:"request"`
+		Generation uint64           `json:"generation"`
+	}{req, generation}); err != nil {
+		return nil, err
+	}
+	intent, found, err := tx.GetSuccessorStartIntent(board.HandoffIntentDedupeKey(p.info.ID, rec.FromTaskID, rec.FromGeneration, chain.TaskID))
+	if err != nil || !found {
+		return nil, err
+	}
+	return &intent, nil
+}
+
+func (p *project) executionBranchMatches(r *board.ReadTx, id string, claim claimRecord, branch string) (bool, error) {
+	f, found, err := r.GetHandoffFreeze(id)
+	if err != nil {
+		return false, err
+	}
+	if !found || f.WorktreeGeneration == 0 {
+		return api.KnownExecutionBranch(branch, p.info.ID, id, claim.Generation), nil
+	}
+	return claim.ClientID == f.WorktreeClientID && branch == api.ExecutionBranch(p.info.ID, f.HeadTaskID, f.WorktreeGeneration), nil
+}
+
+func checkSharedDocument(r *board.ReadTx, s board.Snapshot, doc api.Document) error {
+	if doc.Path != "spec.md" || board.MetadataFrom(s.Text, board.FieldTaskBranch) == board.MetadataFrom(doc.Text, board.FieldTaskBranch) {
+		return nil
+	}
+	f, ok, err := r.GetHandoffFreeze(s.Entry.TaskID)
+	if err != nil {
+		return err
+	}
+	if ok && f.WorktreeGeneration != 0 {
+		return apiError(api.CodeHandoffConflict, "shared branch is managed by the execution workspace")
+	}
+	return nil
+}
+
+func (p *project) checkSharedStage(r *board.ReadTx, s board.Snapshot, f board.HandoffChainFreeze, claim claimRecord, req api.HandoffCommitRequest) error {
+	if f.WorktreeGeneration == 0 {
+		return nil
+	}
+	if claim.OriginalText != "" || !req.Stage.Valid() || req.ExpectedRevision == 0 || claim.ClientID != f.WorktreeClientID ||
+		board.MetadataFrom(s.Text, board.FieldTaskBranch) != api.ExecutionBranch(p.info.ID, f.HeadTaskID, f.WorktreeGeneration) {
+		return apiError(api.CodeHandoffConflict, "handoff requires stage results and the frozen workspace")
+	}
+	evidence, err := p.readDeliveryTx(r, s.Entry.TaskID, req.HandoffCommit)
+	if err != nil {
+		return err
+	}
+	if evidence.ExecutionID != claim.ExecutionID || evidence.Generation != claim.Generation || evidence.CardRevision != s.Revision || evidence.Purpose != "delivery" {
+		return apiError(api.CodeEvidenceIncomplete, "handoff requires a published commit at the current generation and revision")
+	}
+	return p.validateDeliveryEvidence(s.Entry.TaskID, evidence, true)
+}

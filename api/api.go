@@ -147,15 +147,16 @@ type MoveReceipt struct {
 }
 
 type Task struct {
-	MoveReceipt *MoveReceipt      `json:"move_receipt,omitempty"`
-	Delivery    *DeliveryEvidence `json:"delivery,omitempty"`
-	ObservedAt  time.Time         `json:"observed_at"`
-	TaskID      string            `json:"task_id"`
-	State       string            `json:"state"`
-	Revision    uint64            `json:"revision"`
-	OperationID string            `json:"operation_id,omitempty"`
-	Text        string            `json:"text"`
-	Claim       *ClaimView        `json:"claim,omitempty"`
+	SharedWorktreeID string            `json:"shared_worktree_id,omitempty"`
+	MoveReceipt      *MoveReceipt      `json:"move_receipt,omitempty"`
+	Delivery         *DeliveryEvidence `json:"delivery,omitempty"`
+	ObservedAt       time.Time         `json:"observed_at"`
+	TaskID           string            `json:"task_id"`
+	State            string            `json:"state"`
+	Revision         uint64            `json:"revision"`
+	OperationID      string            `json:"operation_id,omitempty"`
+	Text             string            `json:"text"`
+	Claim            *ClaimView        `json:"claim,omitempty"`
 }
 
 type TaskSummary struct {
@@ -262,6 +263,8 @@ type PrerequisiteAttestation struct {
 }
 
 type ClaimRequest struct {
+	SharedWorktreeID   string                   `json:"shared_worktree_id,omitempty"`
+	Rebuild            *WorktreeRebuild         `json:"rebuild,omitempty"`
 	ExpectedRevision   uint64                   `json:"expected_revision,omitzero"`
 	ObservationTicket  string                   `json:"observation_ticket,omitempty"`
 	PreviousPresence   *AgentObservation        `json:"previous_presence,omitempty"`
@@ -322,11 +325,12 @@ type ExecutionUpdate struct {
 }
 
 type ClaimGrant struct {
-	Claim         ClaimView `json:"claim"`
-	Token         string    `json:"token"`
-	Task          Task      `json:"task"`
-	RenewInterval Duration  `json:"renew_interval"`
-	TTL           Duration  `json:"ttl"`
+	StopWriteToken string    `json:"stop_write_token,omitempty"`
+	Claim          ClaimView `json:"claim"`
+	Token          string    `json:"token"`
+	Task           Task      `json:"task"`
+	RenewInterval  Duration  `json:"renew_interval"`
+	TTL            Duration  `json:"ttl"`
 }
 
 type Renewal struct {

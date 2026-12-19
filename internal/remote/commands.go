@@ -622,7 +622,7 @@ func claim(ctx context.Context, s *Session, cfg *config.Config, task, owner, dec
 		if serr != nil {
 			return fail(serr)
 		}
-		if board.HandoffToFrom(current.Text) != "" || current.State == "handed_off" {
+		if current.SharedWorktreeID != "" || board.HandoffToFrom(current.Text) != "" || current.State == "handed_off" {
 			return fail(&api.Error{Code: api.CodeHandoffInvalid, Message: config.Text("launch.handoff_start_not_enabled", current.TaskID)})
 		}
 		req.ExpectedRevision = current.Revision
@@ -639,7 +639,7 @@ func claim(ctx context.Context, s *Session, cfg *config.Config, task, owner, dec
 		if serr != nil {
 			return fail(serr)
 		}
-		if board.HandoffToFrom(current.Text) != "" || current.State == "handed_off" {
+		if current.SharedWorktreeID != "" || board.HandoffToFrom(current.Text) != "" || current.State == "handed_off" {
 			return fail(&api.Error{Code: api.CodeHandoffInvalid, Message: config.Text("launch.handoff_start_not_enabled", current.TaskID)})
 		}
 		req.ExpectedRevision = current.Revision

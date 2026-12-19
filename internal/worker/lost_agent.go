@@ -13,17 +13,10 @@ import (
 	"github.com/dualface/kander/v2/internal/statemachine/workerguards"
 )
 
-// StopAgent is provided by the terminal layer. It verifies the locally recorded
-// session, stops only that agent and preserves its pane, worktree and branch.
 var StopAgent func(context.Context, AgentAddress) error
 
-// StopAgentReady is provided by the terminal layer with StopAgent. It only looks up the terminal
-// program StopAgent would run and has no other effect; an error that wraps exec.ErrNotFound
-// means the program is not on the PATH of the base environment.
 var StopAgentReady func(AgentAddress) error
 
-// The prefixes of StopResult. A not-run stop found no terminal program before it saved its
-// intent: nothing ran, so it is tried once more after the PATH could have changed.
 const (
 	stopNotRun     = "not-run: "
 	stopUnresolved = "unresolved: "
@@ -32,6 +25,9 @@ const (
 func (w *loop) stopLost(ctx context.Context, log *slog.Logger, c remote.Credential) {
 	w.closeDeliveryScope(keyOf(c))
 	w.forgetReplays(keyOf(c))
+	if c.SharedWorktreeID != "" {
+		return
+	}
 	target := stopTarget(c)
 	switch evalStopLostGate(c, target, StopAgent != nil, StopAgentReady != nil) {
 	case workerguards.StopGateActionSkip:
@@ -41,8 +37,7 @@ func (w *loop) stopLost(ctx context.Context, log *slog.Logger, c remote.Credenti
 			return
 		}
 	}
-	// Save intent before the external effect. A worker restart never blindly
-	// repeats an uncertain stop against a possibly replaced pane or PID.
+
 	c.StopAttempts = append(c.StopAttempts, target)
 	c.StopResult = "pending: " + target
 	if err := remote.WriteCredential(w.o.Home, c); err != nil {
@@ -76,16 +71,8 @@ func (w *loop) stopLost(ctx context.Context, log *slog.Logger, c remote.Credenti
 	}
 }
 
-// stopReady runs the lookup of the terminal program before the stop saves its intent, and
-// reports whether the stop goes on. A program that is not found records a not-run result that
-// names this worker instance and its PATH generation, and leaves StopAttempts alone: no intent
-// was saved and nothing ran. A not-run stop is tried once more, by this instance after its PATH
-// changed, or by another instance (after a restart or a handover) once its first resolution
-// ended. A second lookup that finds nothing records the target in StopAttempts with an
-// unresolved result, which ends the stop for good, across restarts too.
 func (w *loop) stopReady(log *slog.Logger, c *remote.Credential, target string) bool {
-	// The generation is read before the lookup: a PATH installed while the lookup runs must
-	// still count as a change for the next round.
+
 	current := w.env.pathGeneration()
 	instance, generation, hasNotRun := parseNotRun(c.StopResult, target)
 	pre := evalStopReadyPre(hasNotRun, hasNotRun && instance == w.instance, hasNotRun && current > generation)
@@ -112,7 +99,6 @@ func (w *loop) stopReady(log *slog.Logger, c *remote.Credential, target string) 
 	return false
 }
 
-// parseNotRun reads the worker instance and the PATH generation of a not-run result for target.
 func parseNotRun(result, target string) (instance string, generation int, ok bool) {
 	rest, found := strings.CutPrefix(result, stopNotRun+target+" ")
 	if !found {

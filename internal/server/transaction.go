@@ -210,6 +210,11 @@ func (p *project) taskFromTx(r *board.ReadTx, id string, claim *claimRecord) (ap
 		return api.Task{}, err
 	}
 	t := api.Task{ObservedAt: p.server.now(), TaskID: s.Entry.TaskID, State: s.Entry.State, Revision: s.Revision, OperationID: s.OperationID, Text: s.Text}
+	if freeze, ok, err := r.GetHandoffFreeze(id); err != nil {
+		return api.Task{}, err
+	} else if ok && freeze.WorktreeGeneration != 0 {
+		t.SharedWorktreeID = freeze.WorktreeID
+	}
 	t.Delivery, err = p.latestDeliveryTx(r, s.Entry.TaskID)
 	if err != nil {
 		return api.Task{}, err
