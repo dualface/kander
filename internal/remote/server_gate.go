@@ -95,10 +95,10 @@ func confirmServer(message string) bool {
 }
 
 func prepareServer(ctx context.Context, c *client.Client, cfg *config.Config) (bool, error) {
-	return prepareServerWith(ctx, c, cfg, nil)
+	return prepareServerWith(ctx, c, cfg, OpenOptions{})
 }
 
-func prepareServerWith(ctx context.Context, c *client.Client, cfg *config.Config, onRemark func(code, text string)) (bool, error) {
+func prepareServerWith(ctx context.Context, c *client.Client, cfg *config.Config, options OpenOptions) (bool, error) {
 	target := config.ServerURL(cfg)
 	v, err := c.CheckCompatible(ctx)
 	if !servicectl.Local(target) {
@@ -172,9 +172,16 @@ func prepareServerWith(ctx context.Context, c *client.Client, cfg *config.Config
 						}
 						return true, err
 					}
-					checkCtx, checkCancel := servicectl.FreshTimeoutContext(ctx, 30*time.Second)
-					v, err = c.CheckCompatible(checkCtx)
-					checkCancel()
+					if options.StopAfterStartDeadline {
+						if ctx.Err() != nil {
+							return true, ctx.Err()
+						}
+						v, err = c.CheckCompatible(ctx)
+					} else {
+						checkCtx, checkCancel := servicectl.FreshTimeoutContext(ctx, 30*time.Second)
+						v, err = c.CheckCompatible(checkCtx)
+						checkCancel()
+					}
 					awaited = true
 				case servicectl.LockHeldReleased:
 				default:
@@ -199,12 +206,19 @@ func prepareServerWith(ctx context.Context, c *client.Client, cfg *config.Config
 				}
 				return true, err
 			}
-			if selfStart {
-				emitRemark(onRemark, "server_self_started", config.Text("remote.server_self_started", target, dir, filepath.Join(dir, "server.log")))
+			if options.StopAfterStartDeadline && ctx.Err() != nil {
+				return true, ctx.Err()
 			}
-			checkCtx, checkCancel := servicectl.FreshTimeoutContext(fresh, 30*time.Second)
-			v, err = c.CheckCompatible(checkCtx)
-			checkCancel()
+			if selfStart {
+				emitRemark(options.OnRemark, "server_self_started", config.Text("remote.server_self_started", target, dir, filepath.Join(dir, "server.log")))
+			}
+			if options.StopAfterStartDeadline {
+				v, err = c.CheckCompatible(ctx)
+			} else {
+				checkCtx, checkCancel := servicectl.FreshTimeoutContext(fresh, 30*time.Second)
+				v, err = c.CheckCompatible(checkCtx)
+				checkCancel()
+			}
 		}
 	}
 	incompatible := api.IsCode(err, api.CodeProtocolIncompatible)
@@ -221,7 +235,7 @@ func prepareServerWith(ctx context.Context, c *client.Client, cfg *config.Config
 			return prompted, errors.New(config.Text("remote.server_restart_required", v.ServerVersion, version.String()))
 		}
 		if !checked {
-			emitRemark(onRemark, "server_version_warning", config.Text("remote.server_version_warning", v.ServerVersion, version.String()))
+			emitRemark(options.OnRemark, "server_version_warning", config.Text("remote.server_version_warning", v.ServerVersion, version.String()))
 		}
 		return prompted, nil
 	}
@@ -232,6 +246,13 @@ func prepareServerWith(ctx context.Context, c *client.Client, cfg *config.Config
 	restartCtx, restartCancel := servicectl.CancelOnlyContext(ctx)
 	defer restartCancel()
 	if _, err := restartLocalServer(restartCtx, target); err != nil {
+		return true, err
+	}
+	if options.StopAfterStartDeadline {
+		if ctx.Err() != nil {
+			return true, ctx.Err()
+		}
+		_, err = c.CheckCompatible(ctx)
 		return true, err
 	}
 	checkCtx, checkCancel := servicectl.FreshTimeoutContext(ctx, 30*time.Second)

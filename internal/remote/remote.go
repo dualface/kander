@@ -179,6 +179,8 @@ type OpenOptions struct {
 
 	SkipWorkerStart bool
 
+	StopAfterStartDeadline bool
+
 	OnRemark func(code, text string)
 }
 
@@ -214,7 +216,7 @@ func openWith(ctx context.Context, cfg *config.Config, dir string, options OpenO
 	if err != nil {
 		return nil, err
 	}
-	prompted, err := prepareServerWith(ctx, c, cfg, options.OnRemark)
+	prompted, err := prepareServerWith(ctx, c, cfg, options)
 	if err != nil {
 		return nil, err
 	}
@@ -222,7 +224,10 @@ func openWith(ctx context.Context, cfg *config.Config, dir string, options OpenO
 	if err := servicectl.CancelErr(ctx); errors.Is(err, context.Canceled) {
 		return nil, err
 	}
-	if prompted {
+	if options.StopAfterStartDeadline && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if prompted && !options.StopAfterStartDeadline {
 		fresh, cancel := servicectl.FreshTimeoutContext(ctx, 2*time.Minute)
 		defer cancel()
 		ctx = fresh
@@ -257,6 +262,10 @@ func openWith(ctx context.Context, cfg *config.Config, dir string, options OpenO
 	request := api.RegisterProject{Name: cfg.Project.Name, Remote: repository.Origin, Local: repository.Local}
 	if options.LocalBinding {
 		request.Mode = "local"
+	}
+
+	if options.StopAfterStartDeadline && ctx.Err() != nil {
+		return nil, ctx.Err()
 	}
 
 	var info api.Project
