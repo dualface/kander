@@ -2,6 +2,7 @@ package launch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/remote"
 )
 
@@ -142,7 +144,7 @@ func runScheduledWriter(ctx context.Context, s *remote.Session, cfg *config.Conf
 	if next != "" {
 		body += "\nStop after committing and validating your stage. Leave a clean worktree. Write your handoff for " + next + " as a JSON object with nonempty string fields acceptance, known_issues and interfaces to the absolute path in KANDER_HANDOFF_STAGE. Exit successfully. The host submits the handoff after all writers exit. Do not integrate or move the card to review or done."
 	} else {
-		body += "\nYou are the final executor. Use kander start status " + task + " --json to read review.cards and the frozen base. Assess all criteria and submit handoff/<HEAD>.json before cumulative review. Complete verification, close and seal review for the actual baseline and HEAD (also when equal), record residuals and write the final summary in this card’s LANGUAGE. Exit successfully only when ready to deliver. Do not run deliver or move done. The host verifies, integrates and reports after all writers exit."
+		body += "\nYou are the final executor. Use kander start status " + task + " --json to read review.cards and the frozen base. Assess all criteria and submit handoff/<HEAD>.json before cumulative review. Complete verification, close and seal review for the actual baseline and HEAD (also when equal), record residuals and write the final summary in this card’s LANGUAGE. Follow snippets/scheduled-execution.md for translated report_labels before review. Exit successfully only when ready to deliver. Do not run deliver or move done. The host verifies, integrates and reports after all writers exit."
 	}
 	file, err := createTaskFile(body+localRepositoryPrompt(s.Info.Remote), "kander-"+task+"-start-", taskFileTrailer(paths))
 	if err != nil {
@@ -185,7 +187,7 @@ func runScheduledWriter(ctx context.Context, s *remote.Session, cfg *config.Conf
 	inv = withInvocationEnvironment(plan, inv, env)
 	reason := "writer_failed"
 	defer func() {
-		if err == nil {
+		if err == nil || reason == "" {
 			return
 		}
 		if api.IsCode(err, api.CodeStopWriteRequired) {
@@ -205,7 +207,7 @@ func runScheduledWriter(ctx context.Context, s *remote.Session, cfg *config.Conf
 		err = shared.SubmitScheduledHandoff(submit, run.ExecutionID)
 		return err
 	}
-	reason = "delivery_pending"
+	reason = ""
 	result, err := finishScheduledTail(submit, shared, cfg, task, scheduleOptions{})
 	if result.Report != "" && !command.JSON() {
 		fmt.Fprintln(os.Stdout, result.Report)
@@ -213,8 +215,24 @@ func runScheduledWriter(ctx context.Context, s *remote.Session, cfg *config.Conf
 	return err
 }
 
-func finishScheduledTail(ctx context.Context, host *remote.SharedHost, cfg *config.Config, id string, o scheduleOptions) (api.HandoffFinish, error) {
-	var out api.HandoffFinish
+func finishScheduledTail(ctx context.Context, host *remote.SharedHost, cfg *config.Config, id string, o scheduleOptions) (out api.HandoffFinish, err error) {
+	if !api.ValidIdentity(id) {
+		return out, launchError("remote.shared_conflict")
+	}
+	root, err := host.LocalDataRoot()
+	if err != nil {
+		return out, err
+	}
+	file, err := fs.OpenLockFile(host.Home, filepath.Join(root, "tail-"+id+".lock"))
+	if err != nil {
+		return out, err
+	}
+	defer func() { err = errors.Join(err, file.Close()) }()
+	lock, err := fs.LockExclusiveContext(ctx, file)
+	if err != nil {
+		return out, err
+	}
+	defer func() { err = errors.Join(err, lock.Unlock()) }()
 	v, err := host.Project.TaskHandoff(ctx, id)
 	if err != nil {
 		return out, err
@@ -227,8 +245,17 @@ func finishScheduledTail(ctx context.Context, host *remote.SharedHost, cfg *conf
 		if err != nil {
 			return out, err
 		}
+		reason := "delivery_pending"
+		defer func() {
+			if err != nil && reason != "" {
+				report, end := context.WithTimeout(context.Background(), remoteCall)
+				defer end()
+				err = errors.Join(err, host.RecordSharedBlock(report, run, reason))
+			}
+		}()
 		verify := func(_ context.Context, _, _, candidate string) (string, error) {
 			if o.candidate != candidate || o.verification == "" {
+				reason = "candidate_verification_required:" + candidate
 				return "", launchError("handoff.candidate", candidate)
 			}
 			return o.verification, nil
@@ -241,6 +268,7 @@ func finishScheduledTail(ctx context.Context, host *remote.SharedHost, cfg *conf
 		if _, err := host.CompleteTail(ctx, run, verify); err != nil {
 			return out, err
 		}
+		reason = ""
 	}
 	return host.FinishHandoff(ctx, id)
 }

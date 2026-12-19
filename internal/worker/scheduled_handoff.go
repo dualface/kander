@@ -2,6 +2,9 @@ package worker
 
 import (
 	"context"
+	"os/exec"
+
+	"github.com/dualface/kander/v2/internal/process"
 	"time"
 
 	"github.com/dualface/kander/v2/internal/remote"
@@ -74,7 +77,16 @@ func (h *hostAgent) retryHandoff(ctx context.Context, job handoffJob) error {
 		return err
 	}
 	if job.finish {
-		return shared.RetryScheduledFinish(ctx, job.execution)
+		return shared.RetryScheduledFinish(ctx, job.execution, func(task string) error {
+			exe, err := h.o.StartExecutable()
+			if err != nil {
+				return err
+			}
+			cmd := exec.CommandContext(ctx, exe, "start", "recover", task)
+			cmd.Dir = reg.Root
+			cmd.Env = process.DaemonEnvironmentOf(process.Environ(), remote.EnvClientHome+"="+h.o.Home)
+			return cmd.Run()
+		})
 	}
 	return shared.SubmitScheduledHandoff(ctx, job.execution)
 }

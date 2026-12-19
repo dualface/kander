@@ -3,6 +3,8 @@ package board
 import "time"
 
 type TaskFlow struct {
+	Summary       string          `json:"summary,omitempty"`
+	ReportCommand string          `json:"report_command,omitempty"`
 	Members       []string        `json:"members,omitempty"`
 	Role          HandoffRole     `json:"role"`
 	Previous      string          `json:"previous,omitempty"`
@@ -34,9 +36,11 @@ func (d HandoffDismissal) Safe() bool {
 }
 
 type HandoffReport struct {
-	Body      string    `json:"body"`
-	Language  string    `json:"language"`
-	StartedAt time.Time `json:"started_at"`
+	Labels    map[string]string `json:"labels,omitempty"`
+	Delivery  string            `json:"delivery,omitempty"`
+	Body      string            `json:"body"`
+	Language  string            `json:"language"`
+	StartedAt time.Time         `json:"started_at"`
 }
 
 func (tx *Tx) PutHandoffReport(tail string, v HandoffReport) error {
@@ -49,6 +53,7 @@ func (r *ReadTx) HandoffReport(tail string) (HandoffReport, bool, error) {
 }
 
 type HandoffFinish struct {
+	Summary    string             `json:"summary,omitempty"`
 	Revision   uint64             `json:"revision"`
 	State      string             `json:"state"`
 	Reason     string             `json:"reason,omitempty"`

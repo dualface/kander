@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 )
 
 func HandoffPurpose(base, tip string) string {
@@ -34,8 +35,9 @@ type HandoffCard struct {
 }
 
 type HandoffResults struct {
-	Commit string              `json:"commit"`
-	Cards  []HandoffAssessment `json:"cards"`
+	ReportLabels map[string]string   `json:"report_labels,omitempty"`
+	Commit       string              `json:"commit"`
+	Cards        []HandoffAssessment `json:"cards"`
 }
 
 type HandoffAssessment struct {
@@ -145,6 +147,14 @@ func (h HandoffReview) CheckResults(raw []byte, commit string, final bool) (Hand
 	bad := kanbanError("board.handoff_evidence", h.Tail)
 	if !validCommit(commit) || json.Unmarshal(raw, &results) != nil || results.Commit != commit || len(results.Cards) != len(h.Cards) {
 		return results, bad
+	}
+	if len(results.ReportLabels) > 32 {
+		return results, bad
+	}
+	for key, value := range results.ReportLabels {
+		if key == "" || len(key) > 32 || strings.Trim(key, "abcdefghijklmnopqrstuvwxyz_") != "" || strings.TrimSpace(value) == "" || len(value) > 256 || strings.IndexFunc(value, unicode.IsControl) >= 0 {
+			return results, bad
+		}
 	}
 	for i, c := range h.Cards {
 		evidence := results.Cards[i]

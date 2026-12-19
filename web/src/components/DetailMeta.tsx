@@ -31,6 +31,8 @@ export function DetailMeta({ detail }: { detail: TaskDetail }) {
         <section className="chain-info" aria-label={t("web.flow")}>
           <strong>{[f.previous, detail.task_id, f.next].filter(Boolean).join(" → ")}</strong>
           <span>{[f.role, f.status ?? t("web.not_authorized"), f.authorization, f.host, f.start?.state, f.outcome, f.finish].filter(Boolean).join(" · ")}</span>
+          {f.summary && <span>{f.summary}</span>}
+          {f.report_command && f.report_command !== f.action && <code>{f.report_command}</code>}
           {f.reason && <strong className="chain-line" data-attention="true">{f.reason}</strong>}
           <span>{t("web.next_action")} · <code>{f.action}</code></span>
           {detail.handoff_report && (

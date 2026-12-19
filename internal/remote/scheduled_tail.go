@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"path/filepath"
+	"strings"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
@@ -87,14 +88,24 @@ func PendingScheduledFinishes(home string, reg ProjectRegistration) ([]string, e
 	return pendingMarkers(home, reg, "scheduled-finishes")
 }
 
-func (s *SharedHost) RetryScheduledFinish(ctx context.Context, id string) error {
+func (s *SharedHost) RetryScheduledFinish(ctx context.Context, id string, recoverTail func(string) error) error {
 	p, path, err := s.tailMarker(id)
 	if err != nil {
 		return err
 	}
 	v, err := s.Project.TaskHandoff(ctx, p.TaskID)
-	if err != nil || v.Completion == nil {
+	if err != nil {
 		return err
+	}
+	if v.Completion == nil {
+		run, tip, _, err := s.ScheduledTail(ctx, p.TaskID)
+		if err != nil || run != p.SharedExecution || tip != p.Tip {
+			return errors.Join(err, sharedConflict())
+		}
+		if v.Flow != nil && strings.HasPrefix(v.Flow.Reason, "candidate_verification_required:") {
+			return nil
+		}
+		return recoverTail(p.TaskID)
 	}
 	if v.Completion.ExecutionID != id || v.Completion.Generation != p.Generation || v.Completion.Confirmation.Head != p.Tip {
 		return sharedConflict()

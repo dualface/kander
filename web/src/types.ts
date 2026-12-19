@@ -49,6 +49,8 @@ export interface AgentStatus {
 }
 
 export interface TaskFlow {
+  summary?: string;
+  report_command?: string;
   role: string;
   previous?: string;
   next?: string;

@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,9 +21,28 @@ import (
 	"github.com/dualface/kander/v2/internal/testassert"
 )
 
+func TestScheduledGrantHelper(t *testing.T) {
+	file := os.Getenv("SCHEDULE_GRANT")
+	if file == "" {
+		return
+	}
+	data, err := os.ReadFile(file)
+	testassert.NoErr(t, err)
+	var p StartPlan
+	testassert.NoErr(t, json.Unmarshal(data, &p))
+	cfg, err := config.Load(false)
+	testassert.NoErr(t, err)
+	dir, err := os.Getwd()
+	testassert.NoErr(t, err)
+	s, err := remote.OpenWith(t.Context(), cfg, dir, remote.OpenOptions{SkipWorkerStart: true})
+	testassert.NoErr(t, err)
+	_, err = p.authorize(t.Context(), s, p.Digest, "operator", "user", "confirmed")
+	testassert.NoErr(t, err)
+}
+
 func TestScheduledTailHelper(t *testing.T) {
 	id := os.Getenv("KANDER_TASK_ID")
-	if os.Getenv("SCHEDULE_TEST") == "" || id == "" || os.Getenv("KANDER_HANDOFF_TAIL") != id {
+	if os.Getenv("SCHEDULE_TEST") == "" || id == "" || os.Getenv("KANDER_HANDOFF_TAIL") != id && !strings.HasSuffix(id, "-mid-task") {
 		return
 	}
 	t.Setenv("KANDER_EXECUTION_ID", os.Getenv("FIXTURE_EXECUTION"))
@@ -32,6 +53,14 @@ func TestScheduledTailHelper(t *testing.T) {
 	testassert.NoErr(t, err)
 	s, err := remote.OpenWith(ctx, cfg, dir, remote.OpenOptions{SkipWorkerStart: true})
 	testassert.NoErr(t, err)
+	if strings.HasSuffix(id, "-mid-task") {
+		cred, ok, err := s.Credential(id)
+		testassert.NoErr(t, err)
+		testassert.True(t, ok && cred.ExecutionID == os.Getenv("KANDER_EXECUTION_ID"))
+		_, err = s.Client.Project(s.Info.ID).RecordResiduals(ctx, "", id, api.ResidualRecord{Items: []api.ResidualInput{{Category: "environment", Text: "follow-up " + id}}}, cred.Claim())
+		testassert.NoErr(t, err)
+		return
+	}
 	v, err := s.Project.TaskHandoff(ctx, id)
 	testassert.NoErr(t, err)
 	h := v.Review
@@ -56,7 +85,11 @@ func TestScheduledTailHelper(t *testing.T) {
 	shown, err = s.Project.PutDocument(ctx, "", id, api.Document{Path: board.HandoffResultsPath(tip), Text: string(raw), ExpectedRevision: shown.Revision}, own)
 	testassert.NoErr(t, err)
 	body := strings.ReplaceAll(shown.Text, "- [ ]", "- [x]")
-	body = strings.Replace(body, "## SUMMARY\n", "## SUMMARY\n\nCompleted all stages.\n", 1)
+	summary := "모든 단계 완료"
+	if strings.Contains(id, "-same-") {
+		summary = "Alle Schritte abgeschlossen"
+	}
+	body = strings.Replace(body, "## SUMMARY\n", "## SUMMARY\n\n"+summary+"\n", 1)
 	_, err = s.Project.PutDocument(ctx, "", id, api.Document{Path: "spec.md", Text: body, ExpectedRevision: shown.Revision}, own)
 	testassert.NoErr(t, err)
 	_, err = s.Client.Project(s.Info.ID).RecordResiduals(ctx, "", id, api.ResidualRecord{None: true}, own)
@@ -81,11 +114,31 @@ func TestScheduledTailHelper(t *testing.T) {
 }
 
 func TestScheduledAutomaticFinish(t *testing.T) {
-	f, bin, _, _ := newScheduledFixture(t, nil)
+	var interrupt atomic.Pointer[string]
+	f, bin, _, _ := newScheduledFixture(t, func(bin string, _ http.Handler, w http.ResponseWriter, r *http.Request) bool {
+		path := interrupt.Load()
+		if path != nil && r.Method == "GET" && strings.HasSuffix(r.URL.Path, "-code-tail-task/handoff") {
+			paths, _ := filepath.Glob(filepath.Join(*path, "*.json"))
+			for _, p := range paths {
+				data, _ := os.ReadFile(p)
+				var m remote.SharedExecution
+				if json.Unmarshal(data, &m) == nil && strings.HasSuffix(m.TaskID, "-code-tail-task") {
+					http.Error(w, "driver interrupted after tail marker", http.StatusConflict)
+					return true
+				}
+			}
+		}
+		return false
+	})
 	s, ctx := f.session, t.Context()
+	root, err := s.LocalDataRoot()
+	testassert.NoErr(t, err)
+	dir := filepath.Join(root, "scheduled-finishes")
+	interrupt.Store(&dir)
 	var ids []string
 	for _, slug := range []string{"code", "same"} {
-		tail := f.todo(t, slug+"-tail", "- INTEGRATION_TARGET: v2", "- TASK_BRANCH:")
+		language := map[string]string{"code": "ko", "same": "de"}[slug]
+		tail := f.todoIn(t, language, slug+"-tail", "- INTEGRATION_TARGET: v2", "- TASK_BRANCH:")
 		mid := f.todo(t, slug+"-mid", "- INTEGRATION_TARGET: v2", "- TASK_BRANCH:", "- HANDOFF_TO: "+tail.TaskID)
 		head := f.todo(t, slug+"-head", "- INTEGRATION_TARGET: v2", "- TASK_BRANCH:", "- HANDOFF_TO: "+mid.TaskID)
 		ids = append(ids, head.TaskID, mid.TaskID, tail.TaskID)
@@ -94,14 +147,26 @@ func TestScheduledAutomaticFinish(t *testing.T) {
 		c := f.todo(t, slug, "- INTEGRATION_TARGET: v2", "- TASK_BRANCH:")
 		ids = append(ids, c.TaskID)
 	}
-	_, err := schedulePlan(ctx, s, f.cfg, ids[:2], "", "claude", "")
+	_, err = schedulePlan(ctx, s, f.cfg, ids[:2], "", "claude", "")
 	testassert.Err(t, err)
 	preview, err := schedulePlan(ctx, s, f.cfg, ids, "", "claude", "")
 	testassert.NoErr(t, err)
 	testassert.True(t, len(preview.Parallel) == 3 && len(preview.Parallel[0]) == 4)
 	_, err = preview.authorize(ctx, s, "wrong", "operator", "user", "confirmed")
 	testassert.Err(t, err)
-	_, err = preview.authorize(ctx, s, preview.Digest, "operator", "user", "confirmed")
+	raw, err := json.Marshal(preview)
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, os.WriteFile(bin+"/grant", raw, 0600))
+	executable, err := os.Executable()
+	testassert.NoErr(t, err)
+	grant := exec.CommandContext(ctx, executable, "-test.run=^TestScheduledGrantHelper$")
+	grant.Dir = f.cwd
+	grant.Env = append(os.Environ(), "SCHEDULE_GRANT="+bin+"/grant")
+	output, err := grant.CombinedOutput()
+	if err != nil || !grant.ProcessState.Success() {
+		t.Fatalf("grant failed: %v %s", err, output)
+	}
+	events, err := s.Client.Project(s.Info.ID).Events(ctx, "", 0)
 	testassert.NoErr(t, err)
 	real, err := exec.LookPath("tmux")
 	testassert.NoErr(t, err)
@@ -121,6 +186,7 @@ test -z "${KANDER_COORDINATOR_EXECUTION_ID:-}"
 echo "$KANDER_TASK_ID $KANDER_EXECUTION_ID $PWD" >> "$SCHEDULE_TEST/log"
 case "$KANDER_TASK_ID" in
  *-solo*) exit 0 ;;
+ *-mid-task) export FIXTURE_EXECUTION="$KANDER_EXECUTION_ID"; %q -test.run=^TestScheduledTailHelper$ >> "$SCHEDULE_TEST/helper" 2>&1 ;;
  *-tail-task) export FIXTURE_EXECUTION="$KANDER_EXECUTION_ID"; exec %q -test.run=^TestScheduledTailHelper$ >> "$SCHEDULE_TEST/helper" 2>&1 ;;
  *-code-head-task)
  echo "stage" > first
@@ -128,9 +194,63 @@ case "$KANDER_TASK_ID" in
  git -c user.name=Agent -c user.email=agent@example.invalid commit -m "Complete stage" ;;
 esac
 echo '{"acceptance":"implemented","known_issues":"none","interfaces":"stage"}' > "$KANDER_HANDOFF_STAGE"
-`, exe)), 0700))
+`, exe, exe)), 0700))
+	testassert.NoErr(t, os.Rename(bin+"/start", bin+"/driver"))
+	script, err := os.ReadFile(bin + "/driver")
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, os.WriteFile(bin+"/interrupt", []byte(strings.Replace(string(script), bin+"/output", bin+"/interrupt-log", 1)), 0700))
+	testassert.NoErr(t, os.WriteFile(bin+"/start", []byte(`#!/bin/sh
+for arg do :; done
+if test "$2" != recover; then
+ case "$arg" in
+  *-code-tail-task)
+   "$SCHEDULE_TEST/interrupt" "$@"
+   rc=$?
+   echo "$rc" > "$SCHEDULE_TEST/interrupted"
+   exit "$rc" ;;
+ esac
+fi
+exec "$SCHEDULE_TEST/driver" "$@"
+`), 0700))
+	stop := startScheduleWorker(t, s, bin)
+	for end := time.Now().Add(90 * time.Second); ; {
+		if data, err := os.ReadFile(bin + "/interrupted"); err == nil && len(data) > 0 {
+			testassert.True(t, strings.TrimSpace(string(data)) != "0")
+			break
+		}
+		if time.Now().After(end) {
+			log, _ := os.ReadFile(bin + "/output")
+			helper, _ := os.ReadFile(bin + "/helper")
+			t.Fatalf("no interrupted driver: %s\n%s", log, helper)
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	stop()
+	log, err := os.ReadFile(bin + "/interrupt-log")
+	testassert.NoErr(t, err)
+	testassert.Contains(t, string(log), "driver interrupted after tail marker")
+	interrupt.Store(nil)
+	pending, err := s.Project.TaskHandoff(ctx, ids[2])
+	testassert.NoErr(t, err)
+	testassert.True(t, pending.Completion == nil && pending.Finish == nil && pending.State == "working")
 	startScheduleWorker(t, s, bin)
 	waitScheduledFinish(t, ctx, s, bin, ids)
+	for index, id := range ids[:6] {
+		page, err := s.Client.Project(s.Info.ID).EventsWithOptions(ctx, api.EventStreamOptions{Cursor: events.Cursor, TaskID: id, Types: []string{api.EventTypeHandoffFinished}})
+		testassert.NoErr(t, err)
+		testassert.True(t, len(page.Events) >= 3, "missing reports for %s: %+v", id, page)
+		testassert.Eq(t, page.Events[0].State, "pending")
+		var notice struct {
+			Summary       string `json:"summary"`
+			ReportCommand string `json:"report_command"`
+			State         string `json:"state"`
+		}
+		testassert.NoErr(t, json.Unmarshal(page.Events[len(page.Events)-1].Data, &notice))
+		testassert.Eq(t, notice.ReportCommand, "kander start report "+ids[index/3*3+2])
+		testassert.Eq(t, notice.State, "complete")
+		testassert.Contains(t, notice.Summary, "2/2")
+		testassert.Contains(t, notice.Summary, "v2")
+	}
 }
 
 func waitScheduledFinish(t *testing.T, ctx context.Context, s *remote.Session, bin string, ids []string) {
@@ -168,6 +288,18 @@ func waitScheduledFinish(t *testing.T, ctx context.Context, s *remote.Session, b
 		testassert.NoErr(t, err)
 		testassert.True(t, (v.Outcome == "delivered") == (i == 0))
 		testassert.True(t, v.Finish != nil && len(v.Finish.Dismissals) == 2 && strings.Contains(v.Finish.Report, "All stages tested"))
+		testassert.Contains(t, v.Finish.Report, "follow-up "+ids[i+1])
+		testassert.False(t, strings.Contains(v.Finish.Report, "follow-up "+ids[4-i]))
+		testassert.Eq(t, v.Flow.Summary, v.Finish.Summary)
+		if i == 0 {
+			for _, text := range []string{"인계 보고서", "모든 단계 완료", "선행 세션 종료", "정리 · 완료", "잔여 항목 · 1"} {
+				testassert.Contains(t, v.Finish.Report, text)
+			}
+		} else {
+			for _, text := range []string{"Übergabebericht", "Alle Schritte abgeschlossen", "Keine Auslieferung", "Bereinigung · Abgeschlossen", "Offene Punkte · 1"} {
+				testassert.Contains(t, v.Finish.Report, text)
+			}
+		}
 		for _, d := range v.Finish.Dismissals {
 			testassert.True(t, slices.Contains(ids[i:i+2], d.TaskID) && d.Safe())
 		}

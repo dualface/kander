@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
@@ -65,7 +66,7 @@ func (p *project) finishHandoff(scope receiptScope, id string, req api.HandoffFi
 				return tailRefusal()
 			}
 			out = api.HandoffFinish{Revision: req.ExpectedRevision + 1, UpdatedAt: p.server.now(), State: req.State, Reason: req.Reason, Dismissals: req.Dismissals, Worktree: req.Worktree, Branch: req.Branch, Evidence: req.Evidence}
-			out.Report, err = handoffReport(&tx.ReadTx, *c, out)
+			err = handoffReport(&tx.ReadTx, *c, &out)
 			if err != nil {
 				return err
 			}
@@ -124,25 +125,27 @@ func validFinish(c *board.HandoffCompletion, prev *api.HandoffFinish, req api.Ha
 }
 
 func (p *project) finishEvents(tx *board.Tx, f board.HandoffChainFreeze, out api.HandoffFinish, scope receiptScope) error {
+	events := make([]api.Event, 0, len(f.ChainMembers))
 	for _, id := range f.ChainMembers {
 		ev := baseEvent(p.info, api.EventHandoffChanged, api.EventTypeHandoffFinished, "handoff", f.TailTaskID, scope.origin, scope.eventActor(scope.clientID), out.UpdatedAt)
 		ev.TaskID, ev.State = id, out.State
-		event, err := buildEvent(ev, map[string]any{"tail": f.TailTaskID, "revision": out.Revision, "state": out.State, "reason": out.Reason})
+		event, err := buildEvent(ev, map[string]any{"tail": f.TailTaskID, "revision": out.Revision, "state": out.State, "reason": out.Reason, "summary": out.Summary, "report_command": "kander start report " + f.TailTaskID})
 		if err != nil {
 			return err
 		}
-		if err := p.stageOutboxBatch(tx, []api.Event{event}); err != nil {
-			return err
-		}
+		events = append(events, event)
 	}
-	return nil
+	return p.stageOutboxBatchWithOptions(tx, tx.OperationID()+":handoff-finish", events, false)
 }
 
 func (p *project) writerBlocked(tx *board.Tx, scope receiptScope, id string, req api.HandoffFinishRequest) error {
 	switch req.Reason {
 	case "", "writer_failed", api.CodeStopWriteRequired, "handoff_pending", "delivery_pending":
 	default:
-		return tailRefusal()
+		sha, ok := strings.CutPrefix(req.Reason, "candidate_verification_required:")
+		if !ok || !api.CommitSHA(sha) {
+			return tailRefusal()
+		}
 	}
 	c, held, err := p.readClaimTx(&tx.ReadTx, id)
 	if err != nil {

@@ -25,40 +25,49 @@ func (p *project) pendingFinish(tx *board.Tx, f board.HandoffChainFreeze, c boar
 		rec := card.Record
 		pending.Dismissals = append(pending.Dismissals, api.HandoffDismissal{TaskID: card.TaskID, Generation: rec.FromGeneration, ExecutionID: rec.FromExecutionID, Result: "unconfirmed"})
 	}
-	pending.Report = renderFinish(body, c.Review.Tail, pending)
+	if err := renderFinish(body, c.Review.Tail, &pending); err != nil {
+		return err
+	}
 	if err := tx.PutHandoffFinish(c.Review.Tail, pending); err != nil {
 		return err
 	}
 	return p.finishEvents(tx, f, pending, receiptScope{origin: serverEventOrigin, clientID: f.WorktreeClientID})
 }
 
-func handoffReport(r *board.ReadTx, c board.HandoffCompletion, out api.HandoffFinish) (string, error) {
+func handoffReport(r *board.ReadTx, c board.HandoffCompletion, out *api.HandoffFinish) error {
 	body, ok, err := r.HandoffReport(c.Review.Tail)
 	if err != nil {
-		return "", err
+		return err
 	}
 	if !ok {
 		body, err = reportBody(r, c)
 		if err != nil {
-			return "", err
+			return err
 		}
 	}
-	return renderFinish(body, c.Review.Tail, out), nil
+	return renderFinish(body, c.Review.Tail, out)
 }
 
-func elapsed(lang string, start, end time.Time) string {
+func elapsed(label func(string) string, start, end time.Time) string {
 	if start.IsZero() || end.Before(start) {
-		return i18n.Text(lang, "handoff.unknown")
+		return label("unknown")
 	}
 	return end.Sub(start).Round(time.Millisecond).String()
 }
 
-func renderFinish(body board.HandoffReport, tail string, out api.HandoffFinish) string {
+func renderFinish(body board.HandoffReport, tail string, out *api.HandoffFinish) error {
 	var b strings.Builder
 	b.WriteString(body.Body)
-	label := func(key string) string { return i18n.Text(body.Language, "handoff."+key) }
+	label, err := reportLabels(body)
+	if err != nil {
+		return err
+	}
+	safe := 0
 	fmt.Fprintf(&b, "\n## %s\n", label("dismiss"))
 	for _, d := range out.Dismissals {
+		if d.Safe() {
+			safe++
+		}
 		fmt.Fprintf(&b, "- %s · g%d · %s\n", d.TaskID, d.Generation, label(d.Result))
 	}
 	fmt.Fprintf(&b, "\n## %s · %s\n", label("cleanup"), label(out.State))
@@ -66,8 +75,13 @@ func renderFinish(body board.HandoffReport, tail string, out api.HandoffFinish) 
 	if out.State != "complete" {
 		fmt.Fprintf(&b, "- %s %s `kander start recover %s`\n", out.Reason, label("recover"), tail)
 	}
-	fmt.Fprintf(&b, "\n%s · %s (%s)\n", label("total"), elapsed(body.Language, body.StartedAt, out.UpdatedAt), out.UpdatedAt.UTC().Format(time.RFC3339))
-	return b.String()
+	fmt.Fprintf(&b, "\n%s · %s (%s)\n", label("total"), elapsed(label, body.StartedAt, out.UpdatedAt), out.UpdatedAt.UTC().Format(time.RFC3339))
+	out.Report = b.String()
+	out.Summary = fmt.Sprintf("%s · %s %d/%d · %s %s · %s %s", body.Delivery, label("dismiss"), safe, len(out.Dismissals), label("cleanup"), label(out.State), label("total"), elapsed(label, body.StartedAt, out.UpdatedAt))
+	if out.Reason != "" {
+		out.Summary += " · " + out.Reason + " · kander start recover " + tail
+	}
+	return nil
 }
 
 func reportBody(r *board.ReadTx, c board.HandoffCompletion) (body board.HandoffReport, err error) {
@@ -76,19 +90,19 @@ func reportBody(r *board.ReadTx, c board.HandoffCompletion) (body board.HandoffR
 	if err != nil {
 		return body, err
 	}
-	language := strings.ToLower(board.MetadataFrom(tail.Text, board.FieldLanguage))
-	body.Language = "en"
-	if strings.HasPrefix(language, "zh") || language == "cn" {
-		body.Language = "cn"
-	} else if strings.HasPrefix(language, "ja") {
-		body.Language = "ja"
+	body.Language = board.MetadataFrom(tail.Text, board.FieldLanguage)
+	body.Labels = c.Results.ReportLabels
+	label, err := reportLabels(body)
+	if err != nil {
+		return body, err
 	}
-	label := func(key string) string { return i18n.Text(body.Language, "handoff."+key) }
 	var b strings.Builder
 	fmt.Fprintf(&b, "# %s · %s\n\n%s · %s @ %s\n", label("report"), h.Tail, label("target"), h.Target, h.Base)
 	if c.Confirmation.Integration == "" {
+		body.Delivery = label("unchanged") + " · " + h.Target + " @ " + h.Base
 		fmt.Fprintln(&b, label("unchanged"))
 	} else {
+		body.Delivery = fmt.Sprintf("%s · %s → %s @ %s", label("delivery"), c.Confirmation.Head, h.Target, c.Confirmation.ObservedTarget)
 		fmt.Fprintf(&b, "%s · %s → %s (%s)\n", label("delivery"), c.Confirmation.Head, c.Confirmation.ObservedTarget, c.Confirmation.Integration)
 	}
 	for i, card := range h.Cards {
@@ -117,7 +131,7 @@ func reportBody(r *board.ReadTx, c board.HandoffCompletion) (body board.HandoffR
 			}
 			note = strings.TrimSpace(note + "\n" + cmp.Or(string(report), summary))
 		}
-		fmt.Fprintf(&b, "\n## %d. %s (%s)\n\n%s · %s · %s\n\n%s\n", i+1, board.TitleFrom(snap.Text), card.TaskID, board.MetadataFrom(snap.Text, board.FieldOwner), elapsed(body.Language, start, end), label("implementation"), cmp.Or(note, label("unknown")))
+		fmt.Fprintf(&b, "\n## %d. %s (%s)\n\n%s · %s · %s\n\n%s\n", i+1, board.TitleFrom(snap.Text), card.TaskID, board.MetadataFrom(snap.Text, board.FieldOwner), elapsed(label, start, end), label("implementation"), cmp.Or(note, label("unknown")))
 		if rec := card.Record; rec != nil {
 			fmt.Fprintf(&b, "\n%s · %s · %s\n%s · %s\n", label("stage"), rec.HandoffCommit, rec.Stage.Acceptance, label("risks"), rec.Stage.KnownIssues)
 		}
@@ -164,14 +178,51 @@ func reportBody(r *board.ReadTx, c board.HandoffCompletion) (body board.HandoffR
 		}
 	}
 	fmt.Fprintf(&b, "\n## %s · %d\n%s", label("reviews"), rounds, runs.String())
-	items, err := r.ListResiduals(board.ResidualFilter{State: "all", Task: h.Tail, IncludeDeferred: true})
-	if err != nil {
-		return body, err
+	var items []board.ResidualView
+	for _, card := range h.Cards {
+		found, err := r.ListResiduals(board.ResidualFilter{Task: card.TaskID, State: "all", IncludeDeferred: true})
+		if err != nil {
+			return body, err
+		}
+		items = append(items, found...)
 	}
 	fmt.Fprintf(&b, "\n## %s · %d\n", label("residuals"), len(items))
 	for _, item := range items {
-		fmt.Fprintf(&b, "- %s · %s · %s\n", item.ItemID, item.EffectiveState, item.Text)
+		fmt.Fprintf(&b, "- %s · %s · %s · %s\n", item.TaskID, item.ItemID, item.EffectiveState, item.Text)
 	}
 	body.Body = b.String()
 	return body, nil
+}
+
+func reportLabels(body board.HandoffReport) (func(string) string, error) {
+	lang, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(body.Language)), "-")
+	lang, _, _ = strings.Cut(lang, "_")
+	switch lang {
+	case "zh", "中文", "简体中文":
+		lang = "cn"
+	case "日本語":
+		lang = "ja"
+	case "english", "":
+		lang = "en"
+	case "한국어":
+		lang = "ko"
+	case "deutsch":
+		lang = "de"
+	}
+	switch lang {
+	case "cn", "en", "ja":
+		return func(key string) string { return i18n.Text(lang, "handoff."+key) }, nil
+	case "ko", "de":
+		messages, err := i18n.Messages("handoff", lang)
+		if err != nil {
+			return nil, err
+		}
+		return func(key string) string { return messages["handoff."+key] }, nil
+	}
+	return func(key string) string {
+		if label := body.Labels[key]; label != "" {
+			return label
+		}
+		return "`" + key + "`"
+	}, nil
 }

@@ -125,6 +125,8 @@ func taskFlows(r *board.ReadTx, outgoing map[string]string, incoming map[string]
 				v.Finish, v.Reason = "pending", ""
 				if finish != nil {
 					v.Finish, v.Reason = finish.State, finish.Reason
+					v.Summary = finish.Summary
+					v.ReportCommand = "kander start report " + f.TailTaskID
 				}
 				v.Action = "kander start recover " + f.TailTaskID
 				if v.Finish == "complete" {

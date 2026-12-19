@@ -63,6 +63,8 @@ kander events tail --all-projects --since 2026-12-17T00:00:00Z --limit 5 --timeo
 
 ## Output
 
+A `handoff.finish_changed` event carries `summary` and `report_command` for the affected member. Text tail output displays both, including for pending cleanup.
+
 - `list`: prints a compact table (`SEQ`, `AT`, `TYPE`, `PROJECT`, `SUBJECT`, `ACTOR`, `SOURCE`) plus a pagination hint when more pages exist, or a localized empty message. With `--json`, prints one `api.EventHistoryPage` object (`epoch`, `pruned_through_seq`, `head_seq`, optional `has_more`, `next_after_seq`, `next_before_seq`, and `events`); a single-event page (such as `--limit 1 --json`) can be piped directly into `kander hook test <name> --event-file -`.
 - `tail`: streams one compact event line per event to standard output, flushing each line immediately. With `--json`, streams one raw `api.Event` JSON object per line (NDJSON, directly pipeable into `kander hook test <name> --event-file -`) and emits notices such as `event_stream_reset` on standard error as `{"notice":{"code":...,"message":...}}` following the streaming command contract.
 - `tail` exits `0` on Ctrl+C / SIGTERM, when `--limit` is reached, or when `--timeout` expires without `--limit`. When both `--limit` and `--timeout` are set and the deadline expires before `--limit` events arrive, `tail` exits `3` with error code `timeout`.

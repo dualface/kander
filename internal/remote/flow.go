@@ -40,6 +40,12 @@ func FlowText(f *api.TaskFlow) string {
 	if f.Reason != "" {
 		parts = append(parts, f.Reason)
 	}
+	if f.Summary != "" {
+		parts = append(parts, f.Summary)
+	}
+	if f.ReportCommand != "" && f.ReportCommand != f.Action {
+		parts = append(parts, f.ReportCommand)
+	}
 	parts = append(parts, f.Action)
 	return strings.Join(parts, " · ")
 }

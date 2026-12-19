@@ -86,6 +86,8 @@ Distributed subscriptions also emit `coordinator-change` with the selected group
 
 ## Output
 
+A completed or interrupted chain publishes a localized `summary` and a `report_command` in the member flow. The summary states delivery, dismissal progress, cleanup and elapsed time.
+
 The optional `flows` map tracks changes to authorization, schedule, neighbors, outcome, recovery and cleanup even at the same card revision.
 
 - One JSON object per line on standard output, as described above. Standard error carries diagnostics only. With `--json` the lines are the same and every diagnostic on standard error is one JSON line: `{"notice":{"code":...,"message":...}}` for a remark, `{"error":{"code":...,"message":...}}` for a failure. A failure before the first line leaves standard output empty and writes one error object. A failure after output started keeps the lines already written and ends standard error with one error object; the exit status is the same as without `--json`.

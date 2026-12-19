@@ -2,6 +2,7 @@ package eventcmd
 
 import (
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strconv"
@@ -238,7 +239,7 @@ func formatEventTime(t time.Time) string {
 }
 
 func formatTailLine(ev api.Event) string {
-	return fmt.Sprintf("%d  %s  %s  %s  %s  %s  %s",
+	line := fmt.Sprintf("%d  %s  %s  %s  %s  %s  %s",
 		ev.Seq,
 		formatEventTime(ev.At),
 		formatEventType(ev),
@@ -247,4 +248,14 @@ func formatTailLine(ev api.Event) string {
 		cmp.Or(ev.Actor, "-"),
 		cmp.Or(ev.Source, "-"),
 	)
+	if ev.Type == api.EventTypeHandoffFinished {
+		var report struct {
+			Summary string `json:"summary"`
+			Command string `json:"report_command"`
+		}
+		if json.Unmarshal(ev.Data, &report) == nil && report.Summary != "" {
+			line += "  " + command.Escape(report.Summary) + "  " + command.Escape(report.Command)
+		}
+	}
+	return line
 }

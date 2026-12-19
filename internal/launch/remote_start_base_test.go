@@ -32,9 +32,6 @@ import (
 
 const startBaseGroup = "20261127-start-base-group"
 
-// startBaseFixture is a project whose registered remote holds main, develop,
-// v2 and a group branch, each at its own commit, and whose caller checkout is
-// on v2. It returns the remote's branch commits.
 type startBaseFixture struct {
 	cfg     *config.Config
 	session *remote.Session
@@ -59,20 +56,20 @@ func newStartBaseFixture(t *testing.T) startBaseFixture {
 	return startBaseFixture{cfg: cfg, session: session, bare: bare, cwd: cwd, commits: commits}
 }
 
-// startBaseCommit creates a distinct child commit of parent in repo without
-// touching any checkout.
 func startBaseCommit(t *testing.T, repo, parent, message string) string {
 	t.Helper()
 	return lifecycleGit(t, repo, "commit-tree", "-p", parent, "-m", message, parent+"^{tree}")
 }
 
-// todo creates a todo card whose header carries the given lines. A line
-// replaces the template's line with the same field, or is added after the
-// header otherwise.
 func (f startBaseFixture) todo(t *testing.T, slug string, header ...string) api.Task {
 	t.Helper()
+	return f.todoIn(t, "en", slug, header...)
+}
+
+func (f startBaseFixture) todoIn(t *testing.T, language, slug string, header ...string) api.Task {
+	t.Helper()
 	ctx := t.Context()
-	card, err := f.session.Project.NewTask(ctx, "", api.NewTask{Type: "feature", Slug: slug, Title: "Verify the start base", Language: "en"})
+	card, err := f.session.Project.NewTask(ctx, "", api.NewTask{Type: "feature", Slug: slug, Title: "Verify the start base", Language: language})
 	testassert.NoErr(t, err)
 	text := strings.ReplaceAll(card.Text, "<FILL_IN>", "filled")
 	text = strings.Replace(text, "- TASK_BRANCH:", "- TASK_BRANCH: remote-fixture-branch", 1)
@@ -100,8 +97,6 @@ func (f startBaseFixture) worktree(t *testing.T, task string) string {
 	return taskWorktreePath(t, task, "g1")
 }
 
-// start launches the card and asserts that the execution worktree, the
-// credential and the published baseline all sit on want.
 func (f startBaseFixture) start(t *testing.T, task, want string) {
 	t.Helper()
 	worktree := f.worktree(t, task)
@@ -115,8 +110,6 @@ func (f startBaseFixture) start(t *testing.T, task, want string) {
 	testassert.False(t, view.Delivery == nil || view.Delivery.Purpose != "baseline" || view.Delivery.Commit != want, "baseline delivery %+v, want commit %s", view.Delivery, want)
 }
 
-// refused asserts that a start failed before the claim: the card stays in
-// todo with no claim, no evidence ref, worktree or task branch.
 func (f startBaseFixture) refused(t *testing.T, task string, err error, text string) {
 	t.Helper()
 	testassert.ErrContains(t, err, text, "start")
@@ -145,7 +138,6 @@ func TestRemoteStartBasesACardWithoutTargetOnTheMainlineBranch(t *testing.T) {
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			f := newStartBaseFixture(t)
-			// The server policy decides the branch mode; the local value is the other one.
 			policy := config.Clone(f.cfg)
 			policy.Git.BranchMode = tc.mode
 			putTestPolicy(t, f.session, policy)
@@ -171,13 +163,11 @@ func TestRemoteStartRefusesAMissingStartBranchBeforeTheClaim(t *testing.T) {
 	skipOnWindows(t)
 	f := newStartBaseFixture(t)
 	card := f.todo(t, "start-base-missing", "- INTEGRATION_TARGET: release")
-	// ls-remote matches this ref against the pattern by its tail; it is not the branch.
 	lifecycleGit(t, f.bare, "update-ref", "refs/heads/shadow/refs/heads/release", f.commits["v2"])
 	t.Setenv("KANBAN_LAUNCH_CWD", f.worktree(t, card.TaskID))
 	_, err := StartRemote("claude", "tmux", card.TaskID)
 	f.refused(t, card.TaskID, err, "release")
 
-	// Once the branch exists on the registered remote, the same card starts.
 	release := startBaseCommit(t, f.bare, f.commits["develop"], "release")
 	lifecycleGit(t, f.bare, "update-ref", "refs/heads/release", release)
 	f.start(t, card.TaskID, release)
@@ -190,7 +180,6 @@ func TestRemoteStartRefusesMainInMainDevelopModeBeforeTheClaim(t *testing.T) {
 		header []string
 	}{
 		{"standalone", []string{"- INTEGRATION_TARGET: main"}},
-		// The group branch exists on the remote; the member is refused anyway.
 		{"group-member", []string{"- TASK_GROUP: " + startBaseGroup, "- INTEGRATION_TARGET: main"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -222,9 +211,6 @@ type requestKindFixture struct {
 	evidence string
 }
 
-// newRequestKindFixture gives a claimed card with reviewed fix evidence, and
-// switches the client home to another client: the one that notifies is not the
-// holder.
 func newRequestKindFixture(t *testing.T, slug string) requestKindFixture {
 	t.Helper()
 	_, session, card, _, _ := remoteLifecycleFixture(t, slug)
@@ -242,8 +228,6 @@ func newRequestKindFixture(t *testing.T, slug string) requestKindFixture {
 	return requestKindFixture{session: session, task: card.TaskID, reviewed: reviewed, evidence: file}
 }
 
-// countingTransport counts what reaches the server: every call, and the
-// creations of requests among them.
 type countingTransport struct {
 	next          http.RoundTripper
 	all, creating *atomic.Int32
@@ -273,8 +257,6 @@ func (f requestKindFixture) requests(t *testing.T) []api.CollabRequest {
 	return requests
 }
 
-// The request kind follows the dispatch of a notify: none is a note, and a
-// dispatch gives its own kind, also when only the dispatch options imply it.
 func TestRemoteNotifyRequestKindFollowsTheDispatch(t *testing.T) {
 	f := newRequestKindFixture(t, "notify-request-kind")
 	sha := strings.Repeat("a", 40)
@@ -299,8 +281,6 @@ func TestRemoteNotifyRequestKindFollowsTheDispatch(t *testing.T) {
 	}
 }
 
-// A non-holder dispatch prepare proposes the dispatch under the request kind of
-// the same name.
 func TestRemoteDispatchProposalKindEqualsTheDispatchKind(t *testing.T) {
 	f := newRequestKindFixture(t, "proposal-request-kind")
 	var fix board.DispatchEvidence
@@ -323,8 +303,6 @@ func TestRemoteDispatchProposalKindEqualsTheDispatchKind(t *testing.T) {
 	}
 }
 
-// A message the server would refuse is refused before any request exists, so a
-// refusal of the older server can only mean the kind.
 func TestRemoteNotifyChecksTheMessageBeforeSending(t *testing.T) {
 	f := newRequestKindFixture(t, "notify-message-check")
 	_, creating := countServerCalls(t)
@@ -338,15 +316,12 @@ func TestRemoteNotifyChecksTheMessageBeforeSending(t *testing.T) {
 	if requests := f.requests(t); len(requests) != 0 || creating.Load() != 0 {
 		t.Fatalf("refused messages reached the server: %d creations, requests %+v", creating.Load(), requests)
 	}
-	// A dispatch kind that is not fix, sync or wrap-up never becomes a request kind.
 	if _, err := NotifyRemote(f.task, "Stop", "", "", true, 120, DispatchOptions{ID: "kind-stop", Kind: "stop", Base: strings.Repeat("a", 40)}); !api.IsCode(err, api.CodeInvalidRequest) || creating.Load() != 0 {
 		t.Fatalf("a stop dispatch: %v (%d creations)", err, creating.Load())
 	}
 	testassert.NoErr(t, testassert.ErrOf(NotifyRemote(f.task, strings.Repeat("a", api.MaxRequestMessage), "", "", true, 120, DispatchOptions{})), "a message at the bound")
 }
 
-// A blank or oversized intent message is refused by a non-holder prepare
-// before the request is created.
 func TestRemoteDispatchProposalChecksTheMessageBeforeSending(t *testing.T) {
 	f := newRequestKindFixture(t, "proposal-message-check")
 	_, creating := countServerCalls(t)
@@ -368,15 +343,12 @@ func TestRemoteDispatchProposalChecksTheMessageBeforeSending(t *testing.T) {
 	}
 }
 
-// kander request takes the note kind and never takes wrap-up, which has no
-// meaning without the dispatch evidence of notify.
 func TestRequestCommandCreatesNotesAndRefusesWrapUp(t *testing.T) {
 	f := newRequestKindFixture(t, "request-command-kinds")
 	all, _ := countServerCalls(t)
 	testassert.Eq(t, runRequest([]string{f.task, "note", "the", "group", "advanced"}), 0, "request note: exit")
 	requests := f.requests(t)
 	testassert.False(t, len(requests) != 1 || requests[0].Kind != api.RequestNote || requests[0].Message != "the group advanced" || requests[0].Dispatch != nil, "note request: %+v", requests)
-	// None of the refused forms contacts the server.
 	before := all.Load()
 	testassert.Eq(t, runRequest([]string{f.task, "wrap-up", "finish"}), 2, "request wrap-up: exit")
 	for _, message := range [][]string{{" ", "\t"}, {strings.Repeat("a", api.MaxRequestMessage+1)}} {
@@ -389,12 +361,9 @@ func TestRequestCommandCreatesNotesAndRefusesWrapUp(t *testing.T) {
 	}
 }
 
-// request list and request show print the kinds as stored, wrap-up included.
 func TestRequestCommandPrintsNoteAndWrapUpKinds(t *testing.T) {
 	f := newRequestKindFixture(t, "request-command-output")
 	testassert.Eq(t, runRequest([]string{f.task, "note", "status", "only"}), 0, "request note: exit")
-	// The server does not check wrap-up evidence when a proposal is created, so a minimal
-	// wrap-up binding gives a stored wrap-up request.
 	card, err := f.session.Project.Show(t.Context(), f.task)
 	testassert.NoErr(t, err)
 	input := board.DispatchInput{ID: "output-wrap-up", TaskID: f.task, Kind: "wrap-up", Base: strings.Repeat("a", 40), Message: "Deliver it", Evidence: board.DispatchEvidence{WrapUp: &board.DispatchWrapUpBinding{}}}
@@ -423,8 +392,6 @@ func TestRequestCommandPrintsNoteAndWrapUpKinds(t *testing.T) {
 	testassert.False(t, !seen[api.RequestNote] || !seen[api.RequestWrapUp], "kinds shown: %v", seen)
 }
 
-// A resume of a task whose executor is not stopped turns into a notify; the
-// request kind follows the dispatch options of the resume.
 func TestRemoteResumeThatBecomesANotifyKeepsTheRequestKind(t *testing.T) {
 	f := newRequestKindFixture(t, "resume-request-kind")
 	for _, tc := range []struct {
@@ -441,8 +408,6 @@ func TestRemoteResumeThatBecomesANotifyKeepsTheRequestKind(t *testing.T) {
 	}
 }
 
-// Lose the first committed response and block both HTTP retries and inspection
-// until the command returns. The next command must recover the same proposal.
 type lostProposalTransport struct {
 	next         http.RoundTripper
 	disconnected bool
@@ -520,7 +485,6 @@ func TestRemoteDispatchProposalRecoversAfterOutputFailure(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "intent.json")
 	testassert.NoErr(t, os.WriteFile(path, raw, 0o600))
 	prepare := func() int { return RunDispatchRemote([]string{"prepare", path}) }
-	// Use a read-only output file: the proposal commits but printing it fails.
 	out, err := os.Open(path)
 	testassert.NoErr(t, err)
 	defer out.Close()
@@ -537,8 +501,6 @@ func TestRemoteDispatchProposalRecoversAfterOutputFailure(t *testing.T) {
 	testassert.False(t, code != 0 || json.Unmarshal(data, &recovered) != nil || recovered.ID != first[0].ID || len(f.requests(t)) != 1, "retry: code=%d request=%s", code, data)
 }
 
-// stoppedFirstGeneration starts a card with tmux from a clean g1 worktree and stops its executor.
-// It returns the stopped credential and the HEAD of g1.
 func stoppedFirstGeneration(t *testing.T, slug string) (*remote.Session, api.Task, remote.Credential, string) {
 	t.Helper()
 	session, task, _ := remoteGitFixture(t, slug)
@@ -570,7 +532,6 @@ func requestsWithDispatch(t *testing.T, session *remote.Session, task, id string
 	return out
 }
 
-// filesBelow counts the regular files below dir; a missing dir has none.
 func filesBelow(t *testing.T, dir string) int {
 	t.Helper()
 	count := 0
@@ -587,8 +548,6 @@ func filesBelow(t *testing.T, dir string) int {
 	return count
 }
 
-// A native continuation names a base other than the stopped worktree's HEAD: the command refuses
-// before the handoff with both commits and the way out, not with the continuation transfer error.
 func TestNativeResumeRefusesBaseOtherThanStoppedWorktreeHead(t *testing.T) {
 	skipOnWindows(t)
 	session, task, old, head := stoppedFirstGeneration(t, "native-base-refusal")
@@ -616,8 +575,6 @@ func TestNativeResumeRefusesBaseOtherThanStoppedWorktreeHead(t *testing.T) {
 	testassert.True(t, bytes.Equal(logBefore, tmuxLog(t)), "the refused resume launched an agent")
 }
 
-// The same continuation with the stopped worktree's HEAD as base hands over and queues the sync
-// proposal for the new generation.
 func TestNativeResumeWithStoppedWorktreeHeadQueuesProposalForNewGeneration(t *testing.T) {
 	skipOnWindows(t)
 	session, task, old, head := stoppedFirstGeneration(t, "native-base-head")
@@ -636,8 +593,6 @@ func TestNativeResumeWithStoppedWorktreeHeadQueuesProposalForNewGeneration(t *te
 	testassert.False(t, len(queued) != 1 || queued[0].Dispatch.Base != head || queued[0].Kind != api.RequestSync, "requests: %+v", requests)
 }
 
-// A resume whose dispatch ID already names a proposal of the stopped generation is refused before
-// the handoff, explicit takeover and native continuation alike.
 func TestResumeRefusesDispatchIDOfStoppedGenerationProposal(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -668,8 +623,6 @@ func TestResumeRefusesDispatchIDOfStoppedGenerationProposal(t *testing.T) {
 	}
 }
 
-// A native continuation succeeded with dispatch ID X; its successor stops too. Continuing again
-// with X is refused: the handoff would supersede the proposal X names.
 func TestNativeResumeAgainWithSameDispatchIDIsRefused(t *testing.T) {
 	skipOnWindows(t)
 	session, task, old, _ := stoppedFirstGeneration(t, "native-same-id")
@@ -687,8 +640,6 @@ func TestNativeResumeAgainWithSameDispatchIDIsRefused(t *testing.T) {
 	testassert.True(t, bytes.Equal(logBefore, tmuxLog(t)), "the refused continuation launched an agent")
 }
 
-// A takeover with a new dispatch ID succeeded; the identical command again replays its receipt
-// and the one proposal of the new generation.
 func TestTakeoverRetryWithNewDispatchIDReplays(t *testing.T) {
 	skipOnWindows(t)
 	session, task, old, head := stoppedFirstGeneration(t, "takeover-retry-id")
@@ -702,7 +653,6 @@ func TestTakeoverRetryWithNewDispatchIDReplays(t *testing.T) {
 	testassert.False(t, len(requests) != 1 || requests[0].TargetGeneration != old.Generation+1, "requests of %s: %+v", id, requests)
 }
 
-// A resume that gets back a request of another generation fails instead of printing it as queued.
 func TestResumeRefusesQueuedRequestOfAnotherGeneration(t *testing.T) {
 	skipOnWindows(t)
 	_, task, old, head := stoppedFirstGeneration(t, "resume-stale-request")
@@ -717,12 +667,9 @@ func TestResumeRefusesQueuedRequestOfAnotherGeneration(t *testing.T) {
 	})
 	testassert.NotEq(t, code, 0, "resume exit 0\nstdout=%s\nstderr=%s", stdout, stderr)
 	testassert.
-		// The unresolved report may name the request; it must not print the request object as queued.
 		False(t, strings.Contains(stdout, `"id":"`+stale.ID+`"`) || strings.Contains(stdout, `"target_generation"`), "stdout prints the stale request: %s", stdout)
 }
 
-// Denied events must return before even the in-memory value or the file
-// changes. A zero ActionJournal has no writer, so a write also panics.
 func TestNativeResumeDeniedTransitionsDoNotWrite(t *testing.T) {
 	for _, test := range []struct {
 		phase string
