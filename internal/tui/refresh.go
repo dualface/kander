@@ -49,8 +49,6 @@ func (a *App) cancelOwnedReads() {
 	a.detailReadSeq++
 }
 
-// requestBoardRefresh schedules a board snapshot. fresh=true coalesces onto an
-// in-flight read so the later result is used; periodic ticks do not.
 func (a *App) requestBoardRefresh(fresh bool) {
 	if a.writeBlocksBoardRead() {
 		if fresh {
@@ -87,6 +85,9 @@ func (a *App) takeQueuedReads() tea.Cmd {
 		cmds = append(cmds, cmd)
 	}
 	if cmd := a.takeDetailRead(); cmd != nil {
+		cmds = append(cmds, cmd)
+	}
+	if cmd := a.takeOverviewRead(); cmd != nil {
 		cmds = append(cmds, cmd)
 	}
 	if cmd := a.takeAgentStatus(); cmd != nil {

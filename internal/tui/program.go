@@ -10,7 +10,6 @@ import (
 	"golang.org/x/term"
 )
 
-// mouseButtons is a terminal-library-independent button set, so tests can build events directly.
 type mouseButtons int
 
 const (
@@ -30,8 +29,6 @@ type mouseTracker struct {
 
 const doubleClickWindow = 500 * time.Millisecond
 
-// mapButtons converts one raw button state into the bstate bitmask of selection.go,
-// recognizing press, drag, release, click and double-click along the way.
 func (m *mouseTracker) mapButtons(x, y int, btns mouseButtons, when time.Time) int {
 	if when.IsZero() {
 		when = time.Now()
@@ -79,8 +76,6 @@ func tickCmd() tea.Cmd {
 	return tea.Tick(uiTickInterval, func(t time.Time) tea.Msg { return tickMsg(t) })
 }
 
-// shellOut lets App ask for the terminal to be handed back temporarily to an action that occupies it
-// (installing tmux). Bubble Tea leaves the alt-screen while it runs.
 type shellOut struct {
 	run  func()
 	done func()
@@ -97,10 +92,8 @@ func (s *shellOut) Run() error {
 
 type shellDoneMsg struct{}
 
-// workMsg carries the result of a background task (environment checks, task starts or terminal focus).
 type workMsg struct{ payload any }
 
-// program is the Bubble Tea shell of App: it only translates events and holds no UI logic.
 type program struct {
 	app *App
 }
@@ -115,6 +108,7 @@ func (p program) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		oldWidth, oldHeight := p.app.Width, p.app.Height
 		p.app.Width, p.app.Height = event.Width, event.Height
 		p.app.clampDetailCursor()
+		p.app.clampOverviewScroll()
 		p.app.resizeTaskActionForm()
 		p.app.resizeChat()
 		if p.app.Options != nil && (oldWidth != event.Width || oldHeight != event.Height) {
@@ -125,8 +119,11 @@ func (p program) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if p.app.Now().Sub(p.app.LastRefresh) >= time.Duration(p.app.RefreshSecs)*time.Second {
 			p.app.requestBoardRefresh(false)
 		}
+		p.app.overviewTick()
 		p.app.issuesTick()
-		p.app.agentStatusTick()
+		if p.app.Overview == nil {
+			p.app.agentStatusTick()
+		}
 		p.app.probeTick()
 		return p, tea.Batch(tickCmd(), p.app.takePending())
 	case shellDoneMsg:
@@ -149,7 +146,6 @@ func (p program) View() string {
 	return p.app.View()
 }
 
-// takePending takes the terminal handover requests and background tasks App has queued, returning nil when there are none.
 func (a *App) takePending() tea.Cmd {
 	var cmds []tea.Cmd
 	if a.pendingShell != nil {
@@ -249,8 +245,6 @@ func mapKey(event tea.KeyMsg) string {
 	return ""
 }
 
-// runTUI starts Bubble Tea. The program enters the alt-screen right away, so all later loading,
-// refreshing and error reporting happen on the alternate screen and never pollute the user's terminal scrollback.
 func runTUI(app *App) error {
 	app.probe = newBackgroundProbe(backgroundProbePeriod, backgroundProbeTimeout, backgroundProbeHold, backgroundProbeStripGrace, probeSupported())
 	options := []tea.ProgramOption{

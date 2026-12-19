@@ -203,6 +203,8 @@ func (a *App) applyWork(payload any) tea.Cmd {
 		a.applyBoardRead(result)
 	case detailReadResult:
 		a.applyDetailRead(result)
+	case overviewReadResult:
+		a.applyOverviewRead(result)
 	case agentStatusResult:
 		a.applyAgentStatus(result)
 	case taskActionsLoaded:

@@ -6,16 +6,13 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
-// shouldShowWelcome reports whether the empty-board welcome overlay is on
-// top. Higher overlays hide it; a session dismiss keeps it closed until the
-// next process even if the board stays empty.
 func (a *App) shouldShowWelcome() bool {
 	if a == nil || a.welcomeDismissed || len(a.Model.Tasks) > 0 {
 		return false
 	}
 	return a.TaskActions == nil && a.Chat == nil && a.Options == nil &&
 		a.StartConfirmation == nil && a.Takeover == nil && a.Issues == nil &&
-		a.Detail == nil && !a.Help && !a.Searching
+		a.Overview == nil && a.Detail == nil && !a.Help && !a.Searching
 }
 
 func (a *App) dismissWelcome() {

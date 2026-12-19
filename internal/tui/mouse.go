@@ -291,6 +291,8 @@ func (a *App) HandleMouse(x, y, bstate int) {
 		} else if a.popupClick(x, y, bstate) && !a.helpBox.contains(x, y) {
 			a.Help = false
 		}
+	case a.Overview != nil:
+		a.handleOverviewMouse(x, y, bstate)
 	case a.shouldShowWelcome():
 		if mouseLeftClicked(bstate) {
 			a.dismissWelcome()

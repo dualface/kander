@@ -56,6 +56,7 @@ type App struct {
 	GetTask           func(string) (Task, error)
 	GetBoardCtx       func(context.Context) (BoardPayload, error)
 	GetTaskCtx        func(context.Context, string) (Task, error)
+	GetOverviewCtx    func(context.Context) (OverviewSnapshot, error)
 	CopyFn            copyFn
 	FocusWindow       focusFn
 	PrepareStart      func(string) (startRequest, error)
@@ -163,6 +164,14 @@ type App struct {
 	detailQueuedID    string
 	detailReadCancel  context.CancelFunc
 
+	Overview             *overviewState
+	overviewInstance     uint64
+	overviewReadSeq      uint64
+	overviewInFlightSeq  uint64
+	overviewInFlightInst uint64
+	overviewReadQueued   bool
+	overviewReadCancel   context.CancelFunc
+
 	optionsLoadSeq uint64
 
 	detailView  viewport.Model
@@ -207,6 +216,9 @@ func (a *App) Update(msg tea.Msg) tea.Cmd {
 func (a *App) View() string {
 	var base string
 	switch {
+	case a.Overview != nil && a.Options == nil:
+		a.ShowCursor = false
+		base = a.renderOverviewView()
 	case a.Detail != nil && a.Options == nil:
 		a.ShowCursor = a.DetailSearching
 		base = a.renderDetailView()
@@ -267,7 +279,7 @@ func (a *App) View() string {
 		box, popup := a.renderWelcome()
 		base = overlay(base, popup, box.X, box.Y, p)
 	}
-	if a.TaskActions == nil && a.Chat == nil && a.Options == nil && !a.Help && a.StartConfirmation == nil && !a.shouldShowWelcome() && a.startNoticeOverflows(w) {
+	if a.TaskActions == nil && a.Chat == nil && a.Options == nil && a.Overview == nil && !a.Help && a.StartConfirmation == nil && !a.shouldShowWelcome() && a.startNoticeOverflows(w) {
 		box, popup := a.renderStartPopup([]string{a.startNotice.full})
 		base = overlay(base, popup, box.X, box.Y, p)
 	}
@@ -660,6 +672,8 @@ func (a *App) handleBoardKey(key string) {
 		}
 	case "g":
 		a.openIssues()
+	case "p", "P":
+		a.openOverview()
 	case "c":
 		a.openChat()
 	}
@@ -758,11 +772,13 @@ func (a *App) HandleKey(key string) {
 		a.requestQuit()
 	case a.Help:
 		a.Help = false
+	case a.Overview != nil:
+		a.handleOverviewKey(key)
 	case a.shouldShowWelcome():
 		switch key {
 		case "esc":
 			a.dismissWelcome()
-		case "q", "Q", "c", "g", "?", "o", "O", "r", "R":
+		case "q", "Q", "c", "g", "?", "o", "O", "r", "R", "p", "P":
 			a.handleBoardKey(key)
 		}
 	case a.Issues != nil:

@@ -1,0 +1,119 @@
+//go:build linux
+
+package tui
+
+import (
+	"io"
+	"log/slog"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/client"
+	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/server"
+	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
+	"github.com/dualface/kander/v2/internal/version"
+)
+
+func TestServerInFlightOverviewOnPTY(t *testing.T) {
+	bin := buildKander(t)
+	_, env := isolatedHome(t)
+	workDir := t.TempDir()
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	srv, err := server.Open(server.Options{Version: version.String(), DataDir: t.TempDir(), TTL: 10 * time.Second, RenewInterval: time.Second, Logger: logger})
+	testassert.NoErr(t, err)
+	httpServer := httptest.NewServer(srv.Handler())
+	t.Cleanup(func() { httpServer.Close(); _ = srv.Close() })
+
+	conn, err := client.New(httpServer.URL, "c-0123456789ab-ptyhost")
+	testassert.NoErr(t, err)
+	_, err = conn.Register(t.Context(), "pty-empty-current", "")
+	testassert.NoErr(t, err)
+	alphaProj, err := conn.Register(t.Context(), "pty-remote-alpha", "")
+	testassert.NoErr(t, err)
+	_, err = conn.Register(t.Context(), "pty-remote-idle", "")
+	testassert.NoErr(t, err)
+
+	ap := conn.Project(alphaProj.ID)
+	createCard := func(slug, title, state string) {
+		created, err := ap.NewTask(t.Context(), client.NewKey(), api.NewTask{
+			Type: "feature", Slug: slug, Title: title, Language: "en", Difficulty: "standard", Risk: "low", Scale: "S",
+		})
+		testassert.NoErr(t, err)
+		body := strings.ReplaceAll(created.Text, "<FILL_IN>", "Complete contract")
+		body = strings.Replace(body, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: pass\n", 1)
+		if state == "review" {
+			body = strings.Replace(body, "- TASK_BRANCH:", "- TASK_BRANCH: kander-task/"+alphaProj.ID+"/"+created.TaskID+"/g1", 1)
+		}
+		updated, err := ap.PutDocument(t.Context(), client.NewKey(), created.TaskID, api.Document{
+			Path: "spec.md", Text: body, ExpectedRevision: created.Revision,
+		}, nil)
+		testassert.NoErr(t, err)
+		rev := updated.Revision
+		todoCard, err := ap.Move(t.Context(), client.NewKey(), created.TaskID, api.Move{State: "todo", ExpectedRevision: &rev}, nil)
+		testassert.NoErr(t, err)
+		if state == "todo" {
+			return
+		}
+		grant, err := ap.Claim(t.Context(), client.NewKey(), created.TaskID, api.ClaimRequest{ClientID: conn.ClientID(), Owner: "codex", ExecutionID: "pty-exec-" + slug, ExpectedRevision: todoCard.Revision, BranchMode: "main-only"})
+		testassert.NoErr(t, err)
+		if state == "working" {
+			return
+		}
+		workRev := grant.Task.Revision
+		_, err = ap.Move(t.Context(), client.NewKey(), created.TaskID, api.Move{State: "review", ExpectedRevision: &workRev}, &client.Claim{Token: grant.Token, Generation: grant.Claim.Generation})
+		testassert.NoErr(t, err)
+	}
+	createCard("pty-work", "PTY remote working item", "working")
+	createCard("pty-rev", "PTY remote review item", "review")
+	createCard("pty-todo", "PTY remote todo item", "todo")
+
+	cfg := welcomeConfig(func(c *config.Config) {
+		c.Language = "en"
+		c.Server.URL = httpServer.URL
+		c.Project.Name = "pty-empty-current"
+	})
+	testkit.WriteConfig(t, configPathFromEnv(t, env), cfg)
+
+	session := startPTYAtReply(t, workDir, bin, env, "\x1b]11;rgb:0000/0000/0000\x1b\\", "--lang", "en")
+	session.mustWaitForPlain("Welcome to Kander", 12*time.Second, "empty board welcome did not render")
+
+	offset := session.size()
+	session.send("p")
+	session.mustWaitFrom(offset, "Server In-Flight Overview", true, 8*time.Second, "overview did not open from empty board")
+	session.mustWaitFrom(offset, "pty-remote-alpha", true, 8*time.Second, "remote active project missing")
+	session.mustWaitFrom(offset, "PTY remote working item", true, 8*time.Second, "remote working task missing")
+	session.mustWaitFrom(offset, "PTY remote review item", true, 8*time.Second, "remote review task missing")
+	session.mustWaitFrom(offset, "pty-remote-idle", true, 8*time.Second, "remote idle project missing")
+	testassert.NotContains(t, session.textFrom(offset), "PTY remote todo item", "todo card must not appear in overview")
+
+	narrowOffset := session.size()
+	session.resize(16, 48)
+	if session.cmd.Process != nil {
+		_ = session.cmd.Process.Signal(unix.SIGWINCH)
+	}
+	createCard("pty-live", "Live refreshed task", "working")
+	session.send("r")
+	session.mustWaitFrom(narrowOffset, "pty-remote-alpha", true, 8*time.Second, "narrow resized overview did not render")
+	session.mustWaitFrom(narrowOffset, "Live refreshed task", true, 8*time.Second, "manual refresh did not pick up new working task")
+
+	backOffset := session.size()
+	session.send("\x1b")
+	session.mustWaitFrom(backOffset, "Task Board", true, 8*time.Second, "Esc did not return to board")
+
+	reopenOffset := session.size()
+	session.send("p")
+	session.mustWaitFrom(reopenOffset, "Server In-Flight Overview", true, 8*time.Second, "reopening overview failed")
+	closeOffset := session.size()
+	session.send("p")
+	session.mustWaitFrom(closeOffset, "Task Board", true, 8*time.Second, "p did not close overview")
+
+	session.quit(1)
+}

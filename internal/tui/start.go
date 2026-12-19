@@ -169,6 +169,7 @@ func (a *App) requestQuit() {
 	a.cancelBoardEvents()
 	a.cancelPolicy()
 	a.cancelOwnedReads()
+	a.cancelOverviewReads()
 	a.cancelAgentStatus()
 	a.Running = false
 }

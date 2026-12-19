@@ -9,13 +9,11 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// helpEntry is one line of the help overlay: the key on the left, its description on the right.
 type helpEntry struct {
 	Keys string
 	Desc string
 }
 
-// helpGroup is one group of key descriptions.
 type helpGroup struct {
 	Title   string
 	Entries []helpEntry
@@ -35,6 +33,7 @@ func (a *App) boardHelpGroups() []helpGroup {
 				{"y", t("tui.copy_task_id")},
 				{"m", t("actions.menu")},
 				{"g", t("tui.browse_github_issues")},
+				{"p", t("tui.overview_help")},
 				{"c", t("tui.chat_help")},
 				{"- =", t("tui.columns_on_screen")},
 				{"a", t("tui.archived_columns")},
@@ -47,6 +46,16 @@ func (a *App) boardHelpGroups() []helpGroup {
 		{
 			Title:   t("tui.issues_overlay"),
 			Entries: a.issuesHelpEntries(),
+		},
+		{
+			Title: t("tui.overview_help_title"),
+			Entries: []helpEntry{
+				{"↑↓ jk", t("tui.overview_help_scroll")},
+				{"PgUp PgDn", t("tui.overview_help_page")},
+				{"r", t("tui.refresh_now")},
+				{"p Esc", t("tui.overview_help_back")},
+				{"q", t("tui.help_quit")},
+			},
 		},
 		{
 			Title: t("tui.task_detail_2"),
@@ -82,9 +91,6 @@ func (a *App) boardHelpGroups() []helpGroup {
 	}
 }
 
-// issuesHelpEntries mirrors the overlay footer: unbound selections advertise
-// import and takeover; bound selections advertise the jump and the action
-// allowed by their state. An empty selection omits card actions.
 func (a *App) issuesHelpEntries() []helpEntry {
 	entries := []helpEntry{
 		{"↑↓ jk", t("tui.switch_issue")},
@@ -117,8 +123,6 @@ func (a *App) issuesHelpEntries() []helpEntry {
 	)
 }
 
-// renderHelp draws the help overlay. The keys are laid out in two columns: the board on the left, the detail view and the mouse on the right;
-// on a narrow terminal it falls back to a single vertical column so nothing is truncated by the popup width.
 func (a *App) renderHelp() (popupBox, string) {
 	h, w := a.size()
 	p := themePalette(a.themeName())
@@ -128,14 +132,12 @@ func (a *App) renderHelp() (popupBox, string) {
 		rendered = append(rendered, renderHelpGroup(p, group))
 	}
 
-	left := joinBlocksVertical(p, rendered[0], rendered[1])
-	right := joinBlocksVertical(p, rendered[2], rendered[3], rendered[4])
+	left := joinBlocksVertical(p, rendered[0], rendered[1], rendered[2])
+	right := joinBlocksVertical(p, rendered[3], rendered[4], rendered[5])
 	height := blockHeight(left)
 	if got := blockHeight(right); got > height {
 		height = got
 	}
-	// Both sides are padded to their own rectangle first: lipgloss would otherwise pad the shorter
-	// lines and the missing rows with bare spaces, which leaves the terminal background showing through.
 	left = padBlock(left, blockWidth(left), height, p)
 	right = padBlock(right, blockWidth(right), height, p)
 	body := lipgloss.JoinHorizontal(lipgloss.Top, left, p.fillColumn(3, height), right)
@@ -167,8 +169,6 @@ func (a *App) renderHelp() (popupBox, string) {
 	return box, out
 }
 
-// joinBlocksVertical stacks the blocks with one blank line between them, every line padded to the
-// widest one so the filler carries the theme background instead of lipgloss' bare spaces.
 func joinBlocksVertical(p palette, blocks ...string) string {
 	width := 0
 	for _, block := range blocks {
