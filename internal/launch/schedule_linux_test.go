@@ -40,7 +40,11 @@ func TestScheduleCommandHelper(t *testing.T) {
 		if strings.HasSuffix(id, "-join-task") {
 			generation = "g2"
 			defer func() {
-				testassert.NoErr(t, os.WriteFile(filepath.Join(os.Getenv("SCHEDULE_TEST"), "join-exited"), nil, 0600))
+				file, err := os.OpenFile(filepath.Join(os.Getenv("SCHEDULE_TEST"), "join-exited"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+				testassert.NoErr(t, err)
+				_, err = file.WriteString("x")
+				testassert.NoErr(t, err)
+				testassert.NoErr(t, file.Close())
 			}()
 		}
 		t.Setenv("KANBAN_LAUNCH_CWD", taskWorktreePath(t, id, generation))
@@ -257,8 +261,7 @@ fi
 }
 
 func TestScheduleConcurrentOrdinaryJoin(t *testing.T) {
-
-	var lost, replayed atomic.Pointer[api.ClaimGrant]
+	var lost, interrupted, replayed atomic.Pointer[api.ClaimGrant]
 	f, bin, req, dropped := newScheduledFixture(t, func(bin string, handler http.Handler, w http.ResponseWriter, r *http.Request) bool {
 		if r.Method != "POST" || !strings.HasSuffix(r.URL.Path, "-join-task/claim") {
 			return false
@@ -268,7 +271,12 @@ func TestScheduleConcurrentOrdinaryJoin(t *testing.T) {
 		handler.ServeHTTP(record, r)
 		var grant api.ClaimGrant
 		if json.Unmarshal(record.Body.Bytes(), &grant) == nil && grant.Claim.Generation == 1 {
-			if _, err := os.Stat(filepath.Join(bin, "join-exited")); os.IsNotExist(err) {
+			exits, _ := os.ReadFile(filepath.Join(bin, "join-exited"))
+			if len(exits) == 1 {
+				interrupted.Store(&grant)
+				panic(http.ErrAbortHandler)
+			}
+			if len(exits) == 0 {
 				lost.Store(&grant)
 				panic(http.ErrAbortHandler)
 			}
@@ -367,7 +375,8 @@ sleep 1
 	close(release)
 	finish.Wait()
 	logs = lines(3)
-	testassert.True(t, lost.Load() != nil && replayed.Load() != nil)
+	testassert.True(t, lost.Load() != nil && interrupted.Load() != nil && replayed.Load() != nil)
+	testassert.Eq(t, lost.Load().Claim.ExecutionID, interrupted.Load().Claim.ExecutionID)
 	testassert.Eq(t, lost.Load().Claim.ExecutionID, replayed.Load().Claim.ExecutionID)
 	testassert.True(t, logs[join.TaskID][1] != lost.Load().Claim.ExecutionID)
 	current, err := s.Project.Show(ctx, join.TaskID)

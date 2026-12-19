@@ -50,10 +50,16 @@ type hostAgent struct {
 	activeOrders  int
 	checking      map[hostCheck]bool
 	known         map[string]string
-	reconcile     map[string]time.Time
+	reconcile     map[string]orderReconciliation
 	outcomes      map[string]*orderOutcome
 	loops         map[string]context.CancelFunc
 	wg            sync.WaitGroup
+}
+
+type orderReconciliation struct {
+	due        time.Time
+	delay      time.Duration
+	generation uint64
 }
 
 type orderOutcome struct {
@@ -315,9 +321,10 @@ func (h *hostAgent) takeOrders(ctx context.Context, log *slog.Logger, c *client.
 		accepted := order.State == api.StartOrderAccepted
 		h.mu.Lock()
 		_, known := h.known[order.ID]
-		if due := h.reconcile[order.ID]; accepted && order.Generation != 0 && !due.IsZero() && !h.now().Before(due) {
+		if retry := h.reconcile[order.ID]; accepted && order.Generation != 0 && retry.generation == order.Generation && !retry.due.IsZero() && !h.now().Before(retry.due) {
 			known = false
-			h.reconcile[order.ID] = time.Time{}
+			retry.due = time.Time{}
+			h.reconcile[order.ID] = retry
 		}
 		out := h.outcomes[order.ID]
 		queueAction := evalHostQueueOrder(accepted, known, out != nil, out != nil && out.queued, out != nil && !h.now().Before(out.due))
@@ -439,7 +446,11 @@ func (h *hostAgent) run(ctx context.Context, c *client.Client, order api.StartOr
 	if err != nil && order.ScheduleAttempt != 0 || evalHostRunPrecheck(err == nil, err == nil && current.State == api.StartOrderAccepted) == workerguards.HostRunActionAbort {
 		if err != nil && order.ScheduleAttempt != 0 {
 			h.mu.Lock()
-			delete(h.known, order.ID)
+			if order.Generation > 0 && !order.Shared {
+				h.deferReconciliation(order)
+			} else {
+				delete(h.known, order.ID)
+			}
 			h.mu.Unlock()
 		}
 		log.Info("start order ended before its start ran", "state", current.State)
@@ -450,6 +461,29 @@ func (h *hostAgent) run(ctx context.Context, c *client.Client, order api.StartOr
 			return
 		}
 		order = current
+		h.mu.Lock()
+		retry := h.reconcile[order.ID]
+		h.mu.Unlock()
+		if retry.delay > 0 {
+			check, stop := context.WithTimeout(ctx, 30*time.Second)
+			task, err := project.Show(check, order.TaskID)
+			var pending bool
+			if err == nil {
+				pending, err = remote.PendingOrderReceipt(check, h.o.Home, c.ServerURL(), order, task.Claim)
+			}
+			stop()
+			if err != nil {
+				h.mu.Lock()
+				h.deferReconciliation(order)
+				h.mu.Unlock()
+				log.Warn("scheduled order reconciliation deferred", "error", err)
+				return
+			}
+			if !pending {
+				log.Info("scheduled order retained without proof of an unlaunched execution")
+				return
+			}
+		}
 	}
 	record, err := remote.ReadHostRecord(h.o.Home)
 	if err != nil {
@@ -548,6 +582,23 @@ func (h *hostAgent) fail(ctx context.Context, log *slog.Logger, project *client.
 	h.settle(ctx, log, project, order.ID)
 }
 
+func (h *hostAgent) deferReconciliation(order api.StartOrder) {
+	if h.known[order.ID] == "" {
+		return
+	}
+	if h.reconcile == nil {
+		h.reconcile = make(map[string]orderReconciliation)
+	}
+	retry := h.reconcile[order.ID]
+	if !retry.due.IsZero() || retry.generation != 0 && retry.generation != order.Generation {
+		return
+	}
+	retry.generation = order.Generation
+	retry.delay = min(max(5*time.Second, 2*retry.delay), time.Minute)
+	retry.due = h.now().Add(retry.delay)
+	h.reconcile[order.ID] = retry
+}
+
 func (h *hostAgent) settle(ctx context.Context, log *slog.Logger, project *client.Project, id string) {
 	h.mu.Lock()
 	out := h.outcomes[id]
@@ -565,13 +616,8 @@ func (h *hostAgent) settle(ctx context.Context, log *slog.Logger, project *clien
 	case workerguards.HostSettleReadDrop:
 		h.mu.Lock()
 		delete(h.outcomes, id)
-		if err == nil && current.State == api.StartOrderAccepted && current.ScheduleAttempt > 0 && current.Generation != 0 && !current.Shared {
-			if h.reconcile == nil {
-				h.reconcile = make(map[string]time.Time)
-			}
-			if _, seen := h.reconcile[id]; !seen && h.known[id] != "" {
-				h.reconcile[id] = h.now().Add(5 * time.Second)
-			}
+		if err == nil && current.State == api.StartOrderAccepted && current.ID == id && current.ScheduleAttempt > 0 && current.Generation != 0 && !current.Shared && failure.Code != "launch_unresolved" && failure.Code != api.CodeEvidenceIncomplete {
+			h.deferReconciliation(current)
 		}
 		h.mu.Unlock()
 		return
