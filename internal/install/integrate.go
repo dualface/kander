@@ -184,6 +184,7 @@ func ProjectReferenceAgents(cfg *config.Config) []string {
 			}
 		}
 		addSelected(config.ChatAgentFor(cfg))
+		addSelected(config.OrchestratorAgentFor(cfg))
 	}
 	var importFirst, rest []string
 	for _, agent := range candidates {

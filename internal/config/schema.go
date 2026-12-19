@@ -75,7 +75,7 @@ var (
 	hostKnownKeys              = jsonKeys(reflect.TypeFor[Host]())
 	hostSettingKeys            = jsonKeys(reflect.TypeFor[AgentHostSettings]())
 	combinedReviewEntryKeys    = map[string]struct{}{"agent": {}, "model": {}, "effort": {}}
-	modelsTopKeys              = map[string]struct{}{"kanban": {}, "review": {}, "review_roles": {}, "chat": {}}
+	modelsTopKeys              = map[string]struct{}{"kanban": {}, "review": {}, "review_roles": {}, "chat": {}, "orchestrator": {}}
 	historicalReviewRoleSetMap = makeKeySet(historicalReviewRoles)
 	currentReviewRoleSetMap    = makeKeySet(ReviewRoles)
 	reviewScaleSetMap          = makeKeySet(TaskScales)
@@ -241,6 +241,7 @@ func UnknownAgentRefs(cfg *Config) []AgentRef {
 		add("kanban_agents."+tier, cfg.KanbanAgents[tier])
 	}
 	add("chat_agent", cfg.ChatAgent)
+	add("orchestrator_agent", cfg.OrchestratorAgent)
 	for _, scale := range TaskScales {
 		add("combined_review."+scale+".agent", cfg.CombinedReview[scale]["agent"])
 		for _, role := range ReviewRoles {
@@ -336,6 +337,7 @@ func scanModels(raw any, add addFunc) {
 	scanAgentSection(obj["kanban"], schema.kanban, add, "models", "kanban")
 	scanAgentSection(obj["review"], schema.review, add, "models", "review")
 	scanAgentSection(obj["chat"], schema.chat, add, "models", "chat")
+	scanAgentSection(obj["orchestrator"], schema.orchestrator, add, "models", "orchestrator")
 	if roles, ok := asObject(obj["review_roles"]); ok {
 		for role, entryRaw := range roles {
 			if !containsKey(historicalReviewRoleSetMap, role) {

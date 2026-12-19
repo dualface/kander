@@ -1,6 +1,9 @@
 package config
 
-import "slices"
+import (
+	"slices"
+	"strings"
+)
 
 var legacyExecutionTierSources = map[string]string{
 	"routine":  "small",
@@ -341,6 +344,213 @@ func FormatChatModelSummary(cfg *Config, agent string, entry map[string]string) 
 	effort := ""
 	if entry != nil {
 		effort = entry["effort"]
+	}
+	return formatModelEffort(model, effort)
+}
+
+type OrchestratorSettings struct {
+	Agent  string
+	Model  string
+	Effort string
+}
+
+func fillOrchestratorAgentFromKanban(cfg *Config, agent string) {
+	if cfg == nil || agent == "" || !HasAgent(agent) {
+		return
+	}
+	if cfg.Models.Orchestrator == nil {
+		cfg.Models.Orchestrator = map[string]map[string]string{}
+	}
+	entry := cfg.Models.Orchestrator[agent]
+	if entry == nil {
+		entry = map[string]string{}
+		cfg.Models.Orchestrator[agent] = entry
+	}
+	if _, ok := entry["model"]; !ok {
+		entry["model"] = KanbanModelFor(cfg.Models.Kanban[agent], "hard")
+	}
+	if AgentSupportsEffort(agent) {
+		if _, ok := entry["effort"]; !ok {
+			entry["effort"] = KanbanEffortFor(cfg.Models.Kanban[agent], "hard")
+		}
+	}
+}
+
+func EnsureOrchestratorEntry(cfg *Config, agent string) {
+	if cfg == nil || agent == "" || !HasAgent(agent) {
+		return
+	}
+	if cfg.Models.Orchestrator == nil {
+		cfg.Models.Orchestrator = map[string]map[string]string{}
+	}
+	entry := cfg.Models.Orchestrator[agent]
+	if entry == nil {
+		entry = map[string]string{}
+		cfg.Models.Orchestrator[agent] = entry
+	}
+	var defaults map[string]string
+	defaultFor := func() map[string]string {
+		if defaults == nil {
+			defaults = DefaultModels().Orchestrator[agent]
+		}
+		return defaults
+	}
+	if _, ok := entry["model"]; !ok {
+		entry["model"] = defaultFor()["model"]
+	}
+	if AgentSupportsEffort(agent) {
+		if _, ok := entry["effort"]; !ok {
+			entry["effort"] = defaultFor()["effort"]
+		}
+	}
+}
+
+func applyOrchestratorFallbacks(cfg *Config, raw map[string]any) {
+	if cfg == nil {
+		return
+	}
+	if cfg.OrchestratorAgent == "" {
+		cfg.OrchestratorAgent = cfg.KanbanAgents["hard"]
+	}
+	if cfg.Models.Orchestrator == nil {
+		cfg.Models.Orchestrator = map[string]map[string]string{}
+	}
+	modelsRaw, _ := asObject(raw["models"])
+	if _, hasOrch := modelsRaw["orchestrator"]; !hasOrch {
+		for _, agent := range AgentNames() {
+			fillOrchestratorAgentFromKanban(cfg, agent)
+		}
+	}
+}
+
+func derivedOrchestratorObject(kanban map[string]any) map[string]any {
+	out := map[string]any{}
+	for _, agent := range AgentNames() {
+		entry, _ := asObject(kanban[agent])
+		fields := map[string]any{"model": KanbanModelFor(stringMapFromRaw(entry), "hard")}
+		if AgentSupportsEffort(agent) {
+			fields["effort"] = KanbanEffortFor(stringMapFromRaw(entry), "hard")
+		}
+		out[agent] = fields
+	}
+	return out
+}
+
+func validModelFieldString(raw any) (string, bool) {
+	text, ok := raw.(string)
+	if !ok || strings.ContainsAny(text, "\n\r\x00") {
+		return "", false
+	}
+	return text, true
+}
+
+func fillMissingOrchestratorRaw(root, provided map[string]any) {
+	if root == nil {
+		return
+	}
+	if provided == nil {
+		provided = map[string]any{}
+	}
+	source := withoutLegacyExecutionTierKeys(root)
+	rawAgent, hasAgent := provided["orchestrator_agent"]
+	if !hasAgent {
+		root["orchestrator_agent"] = chatAgentFromRaw(source)
+	} else if _, err := validateAgentRef(rawAgent, AgentNames(), "orchestrator_agent"); err != nil {
+		root["orchestrator_agent"] = chatAgentFromRaw(source)
+	}
+	modelsRoot, ok := asObject(root["models"])
+	if !ok {
+		return
+	}
+	sourceModels, _ := asObject(source["models"])
+	kanban, _ := asObject(sourceModels["kanban"])
+	providedModels, _ := asObject(provided["models"])
+	providedOrch, hasProvidedOrch := asObject(providedModels["orchestrator"])
+	if !hasProvidedOrch {
+		modelsRoot["orchestrator"] = derivedOrchestratorObject(kanban)
+		return
+	}
+	out := map[string]any{}
+	for _, agent := range AgentNames() {
+		kanbanEntry, _ := asObject(kanban[agent])
+		hardMap := stringMapFromRaw(kanbanEntry)
+		provEntry, _ := asObject(providedOrch[agent])
+		entry := map[string]any{}
+		if val, ok := validModelFieldString(provEntry["model"]); ok {
+			entry["model"] = val
+		} else {
+			entry["model"] = KanbanModelFor(hardMap, "hard")
+		}
+		if AgentSupportsEffort(agent) {
+			if val, ok := validModelFieldString(provEntry["effort"]); ok {
+				entry["effort"] = val
+			} else {
+				entry["effort"] = KanbanEffortFor(hardMap, "hard")
+			}
+		}
+		out[agent] = entry
+	}
+	modelsRoot["orchestrator"] = out
+}
+
+func OrchestratorAgentFor(cfg *Config) string {
+	if cfg == nil {
+		return ""
+	}
+	if cfg.OrchestratorAgent != "" {
+		return cfg.OrchestratorAgent
+	}
+	return cfg.KanbanAgents["hard"]
+}
+
+func OrchestratorModelFor(cfg *Config, agent string) (model, effort string) {
+	if cfg == nil || agent == "" {
+		return "", ""
+	}
+	entry := cfg.Models.Orchestrator[agent]
+	var defaults map[string]string
+	defaultFor := func() map[string]string {
+		if defaults == nil {
+			defaults = DefaultModels().Orchestrator[agent]
+		}
+		return defaults
+	}
+	if value, ok := entry["model"]; ok {
+		model = value
+	} else {
+		model = defaultFor()["model"]
+	}
+	if AgentSupportsEffort(agent) {
+		if value, ok := entry["effort"]; ok {
+			effort = value
+		} else {
+			effort = defaultFor()["effort"]
+		}
+	}
+	return model, effort
+}
+
+func ResolveOrchestrator(cfg *Config) (agent, model, effort string) {
+	if cfg == nil {
+		return "", "", ""
+	}
+	agent = OrchestratorAgentFor(cfg)
+	model, effort = OrchestratorModelFor(cfg, agent)
+	return agent, model, effort
+}
+
+func OrchestratorSettingsFor(cfg *Config) OrchestratorSettings {
+	agent, model, effort := ResolveOrchestrator(cfg)
+	return OrchestratorSettings{Agent: agent, Model: model, Effort: effort}
+}
+
+func FormatOrchestratorModelSummary(cfg *Config, agent string) string {
+	model, effort := OrchestratorModelFor(cfg, agent)
+	if model == "" {
+		model = Text("config.cli_default")
+	}
+	if !AgentSupportsEffort(agent) {
+		return model
 	}
 	return formatModelEffort(model, effort)
 }

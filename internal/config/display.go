@@ -64,7 +64,7 @@ func (l layerDocuments) reference(loaded *Config) (*Config, error) {
 	}
 	var overlay *jsonTree
 	if overlayDoc != nil {
-		overlay = overlayDoc.clone()
+		overlay = l.effectiveOverlayTree(scopeDoc, overlayDoc).clone()
 		dropRetiredTreeKeys(overlay)
 		layers = append(layers, overlay)
 	}
@@ -96,6 +96,9 @@ func dropUnknownRolesTree(layer *jsonTree) {
 	}
 	if node, ok := layer.get("chat_agent"); ok && unknown(node) {
 		layer.deleteKey("chat_agent")
+	}
+	if node, ok := layer.get("orchestrator_agent"); ok && unknown(node) {
+		layer.deleteKey("orchestrator_agent")
 	}
 	if agents, ok := layer.get("kanban_agents"); ok && agents.kind == '{' {
 		for _, tier := range ExecutionTiers {
@@ -315,6 +318,9 @@ func FormatConfigLinesFor(cfg *Config, boardPath, stored string, repositoryBindi
 	chatAgent := ChatAgentFor(effective)
 	lines = append(lines, Text("config.chat_agent")+": "+chatAgent)
 	lines = append(lines, Text("config.chat_model")+": "+FormatChatModelSummary(effective, chatAgent, effective.Models.Chat[chatAgent]))
+	orchAgent := OrchestratorAgentFor(effective)
+	lines = append(lines, Text("config.orchestrator_agent")+": "+orchAgent)
+	lines = append(lines, Text("config.orchestrator_model")+": "+FormatOrchestratorModelSummary(effective, orchAgent))
 	lines = append(lines, Text("config.launcher")+": "+effective.Launcher)
 	lines = append(lines, Text("config.extended_launch_timeouts")+": "+FormatSwitch(effective.ExtendedLaunchTimeouts))
 	lines = append(lines, Text("config.executor_code_mode")+": "+FormatSwitch(ExecutorCodeMode(effective)))

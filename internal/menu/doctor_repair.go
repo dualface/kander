@@ -9,46 +9,33 @@ import (
 	"github.com/dualface/kander/v2/internal/terminal/direct"
 )
 
-// Seam for tests: the agent-replacement prompt is injected so the interactive
-// repair never reads a real terminal under test.
 var askDoctorAgentChoice = askChoice
 
-// doctorConfigAdjust prepares doctor's repair of config.json: the replacement of an unusable
-// agent or launcher and the stores of inherited session files. The interactive questions are
-// asked here, before the configuration step: the returned adjust runs under the config lock and
-// must never read the terminal. report writes the changes adjust made once the step ran.
 func doctorConfigAdjust(agents map[string]agentState, tools TerminalTools, interactive bool) (adjust func(*config.Config), report func() bool) {
 	var changes, warnings []string
 	language := "en"
-	// Config result messages only use the language of the on-disk config, unaffected by the UI or process language override.
 	text := func(id string, args ...any) string {
 		return i18n.Text(language, id, args...)
 	}
 	_, overlay, overlayErr := config.ReadOverlay("")
-	// When the scope file cannot be loaded, nothing is collected and the repair keeps the
-	// automatic first-usable choice. The raw document also says whether chat_agent is set
-	// explicitly: a derived value follows the repaired large-scale agent instead of being
-	// prompted or auto-picked.
-	decisions := toolRepairDecisions{fields: map[string]string{}, chatExplicit: true}
+	decisions := toolRepairDecisions{fields: map[string]string{}, chatExplicit: true, orchestratorExplicit: true}
 	if scope, raw, loadErr := config.LoadScopeRaw(true); loadErr == nil {
 		chatValue, _ := raw["chat_agent"].(string)
+		orchValue, _ := raw["orchestrator_agent"].(string)
 		decisions.chatExplicit = chatValue != ""
+		decisions.orchestratorExplicit = orchValue != ""
 		if interactive {
 			language = scope.Language
-			decisions.fields = collectToolReplacements(planToolReplacements(scope, agents, decisions.chatExplicit), text)
+			decisions.fields = collectToolReplacements(planToolReplacements(scope, agents, decisions.chatExplicit, decisions.orchestratorExplicit), text)
 		}
 	}
 	var mergeErr error
 	adjust = func(cfg *config.Config) {
 		language = cfg.Language
-		// Derive policy from the repaired scope so missing or malformed scope
-		// files can still honor project activation. Never save this merged view.
 		policy := cfg
 		if overlayErr == nil && overlay != nil {
 			merged, err := config.ApplyOverlay(cfg, overlay)
 			if err != nil {
-				// Keep scope repair available; doctor's final Load reports the
-				// invalid overlay as unhealthy after repairing the scope file.
 				mergeErr = err
 			} else {
 				policy = merged
@@ -74,10 +61,6 @@ func doctorConfigAdjust(agents map[string]agentState, tools TerminalTools, inter
 	return adjust, report
 }
 
-// toolReplacement plans the repair of one field whose configured Agent probed
-// unavailable: candidates holds the usable choices in offer order, defaultFrom
-// names an earlier field whose collected decision supplies the prompt default,
-// and fallback is the preferred default when no such decision exists.
 type toolReplacement struct {
 	field       string
 	current     string
@@ -86,27 +69,20 @@ type toolReplacement struct {
 	fallback    string
 }
 
-// toolRepairDecisions carries the choices collected outside the repair lock:
-// fields maps a broken config field to the picked replacement, chatExplicit
-// says whether the scope document sets chat_agent itself, and sessionFiles
-// records per-agent confirmation to store an inherited session.file
-// declaration into the overlay. A missing or empty chat_agent is derived from
-// kanban_agents.hard and follows its repaired value rather than prompting or
-// auto-picking another agent.
 type toolRepairDecisions struct {
-	fields       map[string]string
-	chatExplicit bool
+	fields               map[string]string
+	chatExplicit         bool
+	orchestratorExplicit bool
 }
 
-// planToolReplacements mirrors the field scan of repairConfiguredTools on a
-// config loaded outside the repair lock, so the interactive path can collect
-// every decision before any write begins.
-func planToolReplacements(cfg *config.Config, agents map[string]agentState, chatExplicit bool) []toolReplacement {
+func planToolReplacements(cfg *config.Config, agents map[string]agentState, chatExplicit bool, orchestratorExplicit ...bool) []toolReplacement {
+	orchExplicit := chatExplicit
+	if len(orchestratorExplicit) > 0 {
+		orchExplicit = orchestratorExplicit[0]
+	}
 	execution := usableAgentNames(config.AgentNames(), agents, false)
 	reviewers := usableAgentNames(config.ReviewAgentNames(), agents, true)
 	var plans []toolReplacement
-	// An agent this version does not know is a reference a newer version wrote;
-	// repair never replaces it, since the agent may be fine where it was written.
 	if config.HasAgent(cfg.KanbanAgent) && !agentUsable(agents[cfg.KanbanAgent]) {
 		plans = append(plans, toolReplacement{field: "kanban_agent", current: cfg.KanbanAgent, candidates: execution})
 	}
@@ -118,11 +94,15 @@ func planToolReplacements(cfg *config.Config, agents map[string]agentState, chat
 			})
 		}
 	}
-	// A chat_agent absent from the document inherits the repaired hard-tier
-	// agent at apply time, so only an explicitly configured value prompts.
 	if chatExplicit && cfg.ChatAgent != "" && config.HasAgent(cfg.ChatAgent) && !agentUsable(agents[cfg.ChatAgent]) {
 		plans = append(plans, toolReplacement{
 			field: "chat_agent", current: cfg.ChatAgent, candidates: execution,
+			defaultFrom: "kanban_agents.hard",
+		})
+	}
+	if orchExplicit && cfg.OrchestratorAgent != "" && config.HasAgent(cfg.OrchestratorAgent) && !agentUsable(agents[cfg.OrchestratorAgent]) {
+		plans = append(plans, toolReplacement{
+			field: "orchestrator_agent", current: cfg.OrchestratorAgent, candidates: execution,
 			defaultFrom: "kanban_agents.hard",
 		})
 	}
@@ -138,9 +118,6 @@ func planToolReplacements(cfg *config.Config, agents map[string]agentState, chat
 	return plans
 }
 
-// collectToolReplacements asks once per broken field and returns the chosen
-// replacements keyed by field. An input error stops the collection; fields
-// left without a decision keep the automatic first-usable choice.
 func collectToolReplacements(plans []toolReplacement, text func(string, ...any) string) map[string]string {
 	decisions := map[string]string{}
 	labels := agentLabels()
@@ -175,8 +152,6 @@ func collectToolReplacements(plans []toolReplacement, text func(string, ...any) 
 	return decisions
 }
 
-// usableAgentNames filters the candidate list down to the agents that probed
-// usable, keeping the declaration order for the prompt and the automatic pick.
 func usableAgentNames(names []string, agents map[string]agentState, review bool) []string {
 	usable := make([]string, 0, len(names))
 	for _, name := range names {
@@ -193,9 +168,6 @@ func repairConfiguredTools(cfg, policy *config.Config, agents map[string]agentSt
 	}
 	execution := usableAgentNames(config.AgentNames(), agents, false)
 	reviewers := usableAgentNames(config.ReviewAgentNames(), agents, true)
-	// A collected decision wins; otherwise the preferred field value (the
-	// already repaired kanban_agent for the scale fields), then the first
-	// usable candidate, matching the previous automatic repair.
 	pick := func(field string, candidates []string, preferred string) string {
 		if chosen := decisions.fields[field]; slices.Contains(candidates, chosen) {
 			return chosen
@@ -244,7 +216,6 @@ func repairConfiguredTools(cfg, policy *config.Config, agents map[string]agentSt
 	if config.HasAgent(cfg.ChatAgent) && !agentUsable(agents[cfg.ChatAgent]) {
 		preferred := ""
 		if !decisions.chatExplicit {
-			// A derived chat_agent follows the repaired hard-tier agent.
 			preferred = cfg.KanbanAgents["hard"]
 		}
 		replacement := pick("chat_agent", execution, preferred)
@@ -252,6 +223,20 @@ func repairConfiguredTools(cfg, policy *config.Config, agents map[string]agentSt
 			noCandidate("chat_agent", cfg.ChatAgent)
 		}
 		set("chat_agent", &cfg.ChatAgent, replacement)
+	}
+	if cfg.OrchestratorAgent == "" {
+		cfg.OrchestratorAgent = cfg.KanbanAgents["hard"]
+	}
+	if config.HasAgent(cfg.OrchestratorAgent) && !agentUsable(agents[cfg.OrchestratorAgent]) {
+		preferred := ""
+		if !decisions.orchestratorExplicit {
+			preferred = cfg.KanbanAgents["hard"]
+		}
+		replacement := pick("orchestrator_agent", execution, preferred)
+		if replacement == "" {
+			noCandidate("orchestrator_agent", cfg.OrchestratorAgent)
+		}
+		set("orchestrator_agent", &cfg.OrchestratorAgent, replacement)
 	}
 	for _, scale := range config.TaskScales {
 		if cfg.Reviewers[scale] == nil {
@@ -269,7 +254,6 @@ func repairConfiguredTools(cfg, policy *config.Config, agents map[string]agentSt
 			}
 			set("reviewers."+scale+"."+role, &selected, replacement)
 			cfg.Reviewers[scale][role] = selected
-			// Models are bound to the reviewer; picking a new one adopts that reviewer's model settings.
 			entry := cfg.Models.Review[selected]
 			roleEntry := cfg.Models.ReviewRoles[role]
 			if roleEntry == nil {
@@ -293,19 +277,12 @@ func repairConfiguredTools(cfg, policy *config.Config, agents map[string]agentSt
 		}
 		set("launcher", &cfg.Launcher, replacement)
 	}
-	// Once an execution agent and a reviewer exist, the repaired choices should immediately become the effective config.
 	if len(execution) > 0 && len(reviewers) > 0 {
 		cfg.WelcomeComplete = true
 	}
 	return changes, warnings
 }
 
-// doctorLauncherAvailable only serves the "should we rewrite the user's
-// launcher" decision, which is why it asks herdr for Installed() rather than
-// Available(): when herdr is installed but not on PATH yet, telling the user to
-// reopen the terminal beats silently switching the config to console. It does
-// not mean the launcher can start right now — prepareLaunch still requires
-// herdr to actually be on PATH.
 func doctorLauncherAvailable(launcher string, tools TerminalTools) bool {
 	if launcher == direct.Foreground {
 		return true

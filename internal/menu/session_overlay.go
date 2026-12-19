@@ -223,7 +223,7 @@ func OptionsSectionOverlayRoots(section string) [][]string {
 	case "interface":
 		return [][]string{{"language"}, {"agent_language"}, {"tui"}}
 	case "execution":
-		return [][]string{{"kanban_agent"}, {"kanban_agents"}, {"chat_agent"}, {"launcher"}, {"extended_launch_timeouts"}, {"models", "kanban"}, {"models", "chat"}}
+		return [][]string{{"kanban_agent"}, {"kanban_agents"}, {"chat_agent"}, {"orchestrator_agent"}, {"launcher"}, {"extended_launch_timeouts"}, {"models", "kanban"}, {"models", "chat"}, {"models", "orchestrator"}}
 	case "review":
 		return [][]string{{"reviewers"}, {"review_mode"}, {"combined_review"}, {"models", "review_roles"}}
 	case "review_stages":
@@ -426,6 +426,10 @@ func (s *Session) writeModelOverride(field ModelField, value string) {
 		s.noteOverride([]string{"models", "chat", field.Agent, field.field}, value)
 		s.pinChatAgent()
 		return
+	case "orchestrator":
+		s.noteOverride([]string{"models", "orchestrator", field.Agent, field.field}, value)
+		s.pinOrchestratorAgent()
+		return
 	case "review":
 		if field.field == "model" || field.field == "effort" {
 			s.noteOverride([]string{"models", "review_roles", field.Agent, field.field}, value)
@@ -544,11 +548,11 @@ func (s *Session) preserveSiblingExecutionTiers(candidate map[string]any, edited
 
 func isReviewRoleName(name string) bool { return slices.Contains(config.ReviewRoles, name) }
 
-func (s *Session) pinChatAgent() {
-	if s == nil || !s.EditingOverlay() || s.overlayRaw == nil || s.Config == nil || s.Config.ChatAgent == "" || config.OverlayHas(s.overlayRaw, "chat_agent") {
+func (s *Session) pinSingletonAgent(key, agent string) {
+	if s == nil || !s.EditingOverlay() || s.overlayRaw == nil || s.Config == nil || agent == "" || config.OverlayHas(s.overlayRaw, key) {
 		return
 	}
-	config.OverlaySet(s.overlayRaw, s.Config.ChatAgent, "chat_agent")
+	config.OverlaySet(s.overlayRaw, agent, key)
 	s.OverlayDirty = true
 	if err := s.ensureScopeRaw(); err != nil {
 		return
@@ -560,6 +564,20 @@ func (s *Session) pinChatAgent() {
 		s.setConfig(draft)
 		s.overlayDraft = true
 	}
+}
+
+func (s *Session) pinChatAgent() {
+	if s == nil || s.Config == nil {
+		return
+	}
+	s.pinSingletonAgent("chat_agent", s.Config.ChatAgent)
+}
+
+func (s *Session) pinOrchestratorAgent() {
+	if s == nil || s.Config == nil {
+		return
+	}
+	s.pinSingletonAgent("orchestrator_agent", s.Config.OrchestratorAgent)
 }
 
 func scaleForModelField(field string, scales []string) string {

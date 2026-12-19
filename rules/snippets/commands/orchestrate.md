@@ -14,7 +14,7 @@ kander orchestrate [--agent <configured-agent>] [--launcher <launcher>] (--messa
 
 - `task-id|task-group-id...`: the cards and groups in plan order; a group ID expands to its current members.
 - `--message TEXT | --message-file FILE`: exactly one; the plan notes (order, parallel cards, groups and their merge-back steps, user decisions). `FILE` accepts `-` to read from standard input (at most 1 MiB; symlinks and reparse points are rejected for file paths).
-- `--agent`, `--launcher`: as for `start`, except that the default agent is `kanban_agents.hard`, whatever the assessment of the cards. For `--launcher`, follow `snippets/commands/start.md` "Choosing the Launcher".
+- `--agent`, `--launcher`: as for `start`, except that the default agent is `orchestrator_agent` and its `models.orchestrator.<agent>` model and reasoning effort apply regardless of card difficulty. Passing `--agent` selects that agent and its own `models.orchestrator.<agent>` parameters (or that agent's built-in defaults if unconfigured) for this launch only. Upgrading from an older configuration copies the effective `hard` agent, model, and supported reasoning effort once into persistent orchestrator settings, after which they are independent; project overlays can override them or restore inheritance from global settings. For `--launcher`, follow `snippets/commands/start.md` "Choosing the Launcher".
 - `--operation-id <stable-id>`: identifies an intentionally new confirmed orchestration; reuse its value when retrying.
 
 ## Examples

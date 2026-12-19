@@ -6,31 +6,20 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 )
 
-// The agent selectors of the options panel apply every step of the arrow keys, so
-// a switch writes the models of agents the user only passes over. Both tabs give
-// such an agent back what it held when the selector leaves it. Each tab keeps its
-// own records, and a save of a tab ends only that tab's.
-
-// positionAgent names one agent at one position.
 type positionAgent struct {
 	position modelPosition
 	agent    string
 }
 
-// priorModels is what an agent held at a kanban or Chat position before the Global
-// selector switched to it. The edit buffer fills values the file lacks, so it and
-// the base document of the Project tab are each put back to their own state.
 type priorModels struct {
-	buffer heldModels[string]
-	base   heldModels[any]
-	// hasBaseSection is false when the base document had no models.<kind>.
+	buffer         heldModels[string]
+	base           heldModels[any]
 	hasBaseSection bool
 }
 
-// heldModels is the part of one agent entry a switch can write.
 type heldModels[V any] struct {
 	hasEntry bool
-	values   map[string]V // only the keys that were present
+	values   map[string]V
 }
 
 func holdModels[V any](entry map[string]V, hasEntry bool, fields []string) heldModels[V] {
@@ -44,33 +33,31 @@ func holdModels[V any](entry map[string]V, hasEntry bool, fields []string) heldM
 }
 
 func positionFields(position modelPosition) []string {
-	if position.kind == "chat" {
+	if position.kind == "chat" || position.kind == "orchestrator" {
 		return []string{"model", "effort"}
 	}
 	return []string{position.scale + "_model", position.scale + "_effort"}
 }
 
 func (s *Session) positionEntries(position modelPosition) map[string]map[string]string {
-	if position.kind == "chat" {
+	switch position.kind {
+	case "chat":
 		return s.Config.Models.Chat
+	case "orchestrator":
+		return s.Config.Models.Orchestrator
+	default:
+		return s.Config.Models.Kanban
 	}
-	return s.Config.Models.Kanban
 }
 
-// baseModels returns models.<kind> of the base document, nil when it has none.
 func (s *Session) baseModels(position modelPosition) map[string]any {
 	value, _ := config.OverlayGet(s.scopeRaw, "models", position.kind)
 	section, _ := value.(map[string]any)
 	return section
 }
 
-// moveSelector follows the selector of a Global position from one agent to
-// another. It must run before anything is written for the new agent.
 func (s *Session) moveSelector(position modelPosition, from, to string) {
 	s.restorePriorModels(position, from)
-	// A write below a missing section copies the whole filled section into the base
-	// document. An empty models loads like a missing one and keeps each write of the
-	// switch to its own path.
 	if s.scopeRaw != nil && !config.OverlayHas(s.scopeRaw, "models") {
 		config.OverlaySet(s.scopeRaw, map[string]any{}, "models")
 	}
@@ -88,8 +75,6 @@ func (s *Session) moveSelector(position modelPosition, from, to string) {
 	}
 }
 
-// restorePriorModels puts a passed agent back, in the edit buffer and in the base
-// document of the Project tab.
 func (s *Session) restorePriorModels(position modelPosition, agent string) {
 	key := positionAgent{position, agent}
 	prior, ok := s.passing[key]
@@ -113,8 +98,6 @@ func (s *Session) restorePriorModels(position modelPosition, agent string) {
 	s.restoreBaseModels(position, agent, prior)
 }
 
-// restoreBaseModels takes back only what a switch added to or changed in the base
-// document: a value it did not have must stay derived on the Project tab.
 func (s *Session) restoreBaseModels(position modelPosition, agent string, prior priorModels) {
 	section := s.baseModels(position)
 	entry, _ := section[agent].(map[string]any)
@@ -128,25 +111,16 @@ func (s *Session) restoreBaseModels(position modelPosition, agent string, prior 
 	if !prior.base.hasEntry && entry != nil && len(entry) == 0 {
 		delete(section, agent)
 	}
-	// An empty models.chat loads differently from a missing one.
 	if !prior.hasBaseSection && section != nil && len(section) == 0 {
 		config.OverlayDelete(s.scopeRaw, "models", position.kind)
 	}
 }
 
-// priorOverlay is what the Project buffer held for an agent at a position before
-// the selector switched to it.
 type priorOverlay struct {
-	values map[string]any // only the position keys that were present
-	// emptyObjects are the paths above those keys that were present and that the
-	// project file holds as empty objects. Deleting the last key below one prunes
-	// it. Whether the file holds it empty matters because another position may
-	// have filled or created a shared parent before this record was taken.
+	values       map[string]any
 	emptyObjects [][]string
 }
 
-// holdOverlay records a Project position of agent. It must run before anything is
-// written for that agent.
 func (s *Session) holdOverlay(position modelPosition, agent string) {
 	path := []string{"models", position.kind, agent}
 	value, _ := config.OverlayGet(s.overlayRaw, path...)
@@ -165,10 +139,6 @@ func (s *Session) holdOverlay(position modelPosition, agent string) {
 	s.passingOverlay[positionAgent{position, agent}] = prior
 }
 
-// takeBackOverlay edits the Project buffer for a selector that leaves a passed
-// agent: its keys are put back, then also applies the rest of the switch. It
-// reports false, changing nothing, when the agent was not passed. An invalid draft
-// takes the edit too, because repairing the draft must not save what the pass wrote.
 func (s *Session) takeBackOverlay(position modelPosition, agent string, also func(map[string]any)) bool {
 	key := positionAgent{position, agent}
 	prior, ok := s.passingOverlay[key]
@@ -204,11 +174,14 @@ func (p priorOverlay) putBack(overlay map[string]any, key positionAgent) {
 	}
 }
 
-// overlayPaths are the Project overlay paths a position of an agent is stored at:
-// the selector and the two model keys.
 func (p positionAgent) overlayPaths() [][]string {
-	selector := []string{"chat_agent"}
-	if p.position.kind == "kanban" {
+	var selector []string
+	switch p.position.kind {
+	case "chat":
+		selector = []string{"chat_agent"}
+	case "orchestrator":
+		selector = []string{"orchestrator_agent"}
+	default:
 		selector = []string{"kanban_agents", p.position.scale}
 	}
 	paths := [][]string{selector}
@@ -218,8 +191,6 @@ func (p positionAgent) overlayPaths() [][]string {
 	return paths
 }
 
-// forgetRestoredOverlay ends the passing of every Project position that restoring
-// root to inheritance clears, so a later switch cannot write its keys back.
 func (s *Session) forgetRestoredOverlay(root []string) {
 	for key := range s.passingOverlay {
 		if slices.ContainsFunc(key.overlayPaths(), func(path []string) bool {
@@ -230,8 +201,6 @@ func (s *Session) forgetRestoredOverlay(root []string) {
 	}
 }
 
-// chooseAgent ends the passing of an agent on the active tab: its models are no
-// longer taken back when the selector leaves.
 func (s *Session) chooseAgent(position modelPosition, agent string) {
 	if s.EditingOverlay() {
 		delete(s.passingOverlay, positionAgent{position, agent})

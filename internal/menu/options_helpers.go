@@ -174,6 +174,8 @@ func copyModels(src config.Models) config.Models {
 
 	out.Chat = map[string]map[string]string{}
 	mergeModelSection(out.Chat, src.Chat)
+	out.Orchestrator = map[string]map[string]string{}
+	mergeModelSection(out.Orchestrator, src.Orchestrator)
 	mergeModelSection(out.ReviewRoles, src.ReviewRoles)
 	return out
 }

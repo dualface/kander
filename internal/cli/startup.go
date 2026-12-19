@@ -34,6 +34,20 @@ func startupMaintenance(c *cobra.Command) {
 			command.Notify(notice.Code, notice.Text)
 		}
 	}
+	if !skipsProjectOverlayMigration(c) {
+		config.MigrateProjectOverlayIfReady("")
+	}
+}
+
+func skipsProjectOverlayMigration(c *cobra.Command) bool {
+	if !c.HasParent() {
+		return false
+	}
+	switch topCommandName(c) {
+	case "agent", "hook", "events", "config", "list", "show", "next", "check", "subscribe", "host", "order", "policy", "terminal", "doctor":
+		return true
+	}
+	return false
 }
 
 func skipsVersionRefresh(c *cobra.Command) bool {

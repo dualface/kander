@@ -233,6 +233,45 @@ func (r *SetupResult) repairConfig(opts SetupOptions) {
 	if result.BackupPath != "" {
 		r.add(fileGroupConfig, FileCreate, result.BackupPath, config.Text("setup.note_config_backup"))
 	}
+	if opts.Source == SetupRefresh {
+		r.migrateProjectOverlays()
+	}
+}
+
+func (r *SetupResult) migrateProjectOverlays() {
+	seen := map[string]struct{}{}
+	migratePath := func(path string) {
+		if path == "" {
+			return
+		}
+		if _, dup := seen[path]; dup {
+			return
+		}
+		seen[path] = struct{}{}
+		res, err := config.MigrateProjectOverlayFile(path)
+		if err != nil || !res.Changed {
+			return
+		}
+		r.add(fileGroupConfig, FileUpdate, res.Path, "")
+		if res.BackupPath != "" {
+			r.add(fileGroupConfig, FileCreate, res.BackupPath, config.Text("setup.note_config_backup"))
+		}
+	}
+	if cwdOverlay, err := config.OverlayPath(""); err == nil && cwdOverlay != "" {
+		migratePath(cwdOverlay)
+	}
+	if home, err := remote.Home(); err == nil {
+		if record, err := remote.ReadHostRecord(home); err == nil {
+			for _, reg := range record.Projects {
+				if reg.Root == "" {
+					continue
+				}
+				if overlayPath, err := config.OverlayPath(reg.Root); err == nil && overlayPath != "" {
+					migratePath(overlayPath)
+				}
+			}
+		}
+	}
 }
 
 func (r *SetupResult) cleanLegacy(paths config.InstallPaths) {

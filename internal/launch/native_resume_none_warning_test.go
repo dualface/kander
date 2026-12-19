@@ -171,7 +171,9 @@ func TestStartOrchestratorLaunchesSingleCard(t *testing.T) {
 		t.Run(state, func(t *testing.T) {
 			root, _, _ := setupBoard(t)
 			loadEffective = func() (*config.Config, error) {
-				return envConfig("codex", "tmux", map[string]string{"large": "grok", "small": "codex"}), nil
+				cfg := envConfig("codex", "tmux", map[string]string{"large": "grok", "small": "codex"})
+				cfg.OrchestratorAgent = "grok"
+				return cfg, nil
 			}
 			var id, document string
 			if state == "backlog" {
@@ -195,7 +197,9 @@ func TestStartOrchestratorUsesTheLargeAgentAndExpandsTaskGroups(t *testing.T) {
 	testkit.SkipOnWindows(t, "tmux fakes are POSIX")
 	root, _, _ := setupBoard(t)
 	loadEffective = func() (*config.Config, error) {
-		return envConfig("codex", "tmux", map[string]string{"large": "grok", "small": "codex"}), nil
+		cfg := envConfig("codex", "tmux", map[string]string{"large": "grok", "small": "codex"})
+		cfg.OrchestratorAgent = "grok"
+		return cfg, nil
 	}
 	group := time.Now().Format("20060102") + "-orchestrate-group"
 	for _, slug := range []string{"orchestrate-member-a", "orchestrate-member-b"} {

@@ -7,9 +7,6 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 )
 
-// reportAgentDefinitions prints the load outcome of external agent definitions
-// and any built-in definition overridden by a global file. An invalid file
-// marks doctor unhealthy while leaving built-in fallbacks active.
 func reportAgentDefinitions() bool {
 	healthy := true
 	for _, report := range config.AgentDefinitionInventory() {
@@ -30,9 +27,6 @@ func reportAgentDefinitions() bool {
 	return healthy
 }
 
-// reportConfiguredAgentHelpers checks standalone external allocate and
-// discovery helper executables (commands whose command[0] is not "{path}")
-// declared by any agent currently referenced in cfg.
 func reportConfiguredAgentHelpers(cfg *config.Config) bool {
 	if cfg == nil {
 		return true
@@ -80,6 +74,7 @@ func configuredAgentNames(cfg *config.Config) []string {
 		add(agent)
 	}
 	add(cfg.ChatAgent)
+	add(cfg.OrchestratorAgent)
 	for _, byRole := range cfg.Reviewers {
 		for _, reviewer := range byRole {
 			add(reviewer)

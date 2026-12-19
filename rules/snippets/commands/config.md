@@ -36,6 +36,10 @@ kander config
 
 `combined_review.large` and `combined_review.small` hold independent `agent`, `model`, and `effort` settings for the `PMQA+Security` invocation. A configured group needs an Agent. Empty or omitted models and efforts inherit the selected Agent's review values. A project overlay can inherit or override the group. Changing its Agent drops inherited model and effort values bound to the previous Agent. The first switch to Combined in Options saves the displayed selection as independent settings. An absent combined group leaves legacy combined invocations on the separate Agents and the PMQA model and effort. See `snippets/review-run.md` "Combined Review".
 
+## Orchestrator settings
+
+`orchestrator_agent` and `models.orchestrator.<agent>.{model,effort}` configure the agent, model, and supported reasoning effort for `kander orchestrate` independently from `kanban_agents.hard`, `chat_agent`, and reviewers. Upgrading from an older configuration copies the effective `hard` agent, model (including legacy `large` and shared `model` fallbacks), and supported reasoning effort once into persistent orchestrator settings for global `config.json` and for any older project overlay whose `hard` overrides changed orchestration; projects without such overrides keep inheriting global settings. After migration, changes to `hard` and orchestrator settings are independent, and restoring project defaults returns orchestrator settings to global inheritance.
+
 ## Project policy
 
 The server keeps one project policy per project (`snippets/commands/policy.md`): `git.branch_mode`, `review_stages`, `agent_language`, and `issue.result_on_done`. `kander config` never asks the server for it. It reads the local policy cache that the last command that opened the project wrote, keyed by the server and the project.

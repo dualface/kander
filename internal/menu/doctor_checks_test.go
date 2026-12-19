@@ -26,7 +26,7 @@ func usableAgentsFixture() map[string]agentState {
 func TestPlanToolReplacementsCoversBrokenFields(t *testing.T) {
 	cfg := config.DefaultConfig()
 	allTiers("claude")(cfg)
-	cfg.KanbanAgent, cfg.KanbanAgents["hard"], cfg.ChatAgent = "devin", "devin", "kimi"
+	cfg.KanbanAgent, cfg.KanbanAgents["hard"], cfg.ChatAgent, cfg.OrchestratorAgent = "devin", "devin", "kimi", "grok"
 	setAllReviewers(cfg, "claude")
 	cfg.Reviewers["large"]["PMQA"] = "devin"
 	cfg.Reviewers["small"]["Security"] = "devin"
@@ -39,26 +39,25 @@ func TestPlanToolReplacementsCoversBrokenFields(t *testing.T) {
 		byField[plan.field] = plan
 		testassert.True(t, slices.Equal(plan.candidates, []string{"claude", "pi"}), "%s candidates=%v", plan.field, plan.candidates)
 	}
-	want := []string{"kanban_agent", "kanban_agents.hard", "chat_agent", "reviewers.large.PMQA", "reviewers.small.Security"}
+	want := []string{"kanban_agent", "kanban_agents.hard", "chat_agent", "orchestrator_agent", "reviewers.large.PMQA", "reviewers.small.Security"}
 	testassert.True(t, slices.Equal(fields, want), "fields=%v want %v", fields, want)
 	testassert.Eq(t, byField["kanban_agents.hard"].defaultFrom, "kanban_agent")
 	testassert.Eq(t, byField["kanban_agents.hard"].fallback, "devin")
 	testassert.Eq(t, byField["reviewers.large.PMQA"].current, "devin")
 }
 
-// A chat_agent absent from the scope document is derived from
-// kanban_agents.large and follows the repaired value, so the plan must not
-// prompt for it even when the loaded value looks broken.
 func TestPlanToolReplacementsSkipsDerivedChat(t *testing.T) {
 	cfg := config.DefaultConfig()
-	cfg.ChatAgent = "devin" // derived value after load fallbacks
+	cfg.ChatAgent = "devin"
+	cfg.OrchestratorAgent = "devin"
 	cfg.KanbanAgents["large"], cfg.KanbanAgents["small"], cfg.KanbanAgent = "devin", "claude", "claude"
-	hasChat := func(plans []toolReplacement) bool {
-		return slices.ContainsFunc(plans, func(p toolReplacement) bool { return p.field == "chat_agent" })
+	hasField := func(plans []toolReplacement, field string) bool {
+		return slices.ContainsFunc(plans, func(p toolReplacement) bool { return p.field == field })
 	}
-	testassert.False(t, hasChat(planToolReplacements(cfg, usableAgentsFixture(), false)), "derived chat must not be planned")
-	// The same value plans a prompt once the document sets chat_agent itself.
-	testassert.True(t, hasChat(planToolReplacements(cfg, usableAgentsFixture(), true)), "explicit broken chat_agent must be planned")
+	testassert.False(t, hasField(planToolReplacements(cfg, usableAgentsFixture(), false, false), "chat_agent"), "derived chat must not be planned")
+	testassert.False(t, hasField(planToolReplacements(cfg, usableAgentsFixture(), false, false), "orchestrator_agent"), "derived orchestrator must not be planned")
+	testassert.True(t, hasField(planToolReplacements(cfg, usableAgentsFixture(), true, false), "chat_agent"), "explicit broken chat_agent must be planned")
+	testassert.True(t, hasField(planToolReplacements(cfg, usableAgentsFixture(), false, true), "orchestrator_agent"), "explicit broken orchestrator_agent must be planned")
 }
 
 func TestCollectToolReplacements(t *testing.T) {
@@ -80,7 +79,6 @@ func TestCollectToolReplacements(t *testing.T) {
 		})
 		decisions := collectToolReplacements(plans, text)
 		testassert.DeepEq(t, decisions, map[string]string{"kanban_agent": "pi", "kanban_agents.large": "pi", "reviewers.large.PMQA": "claude"})
-		// The scale default follows the kanban_agent decision; the reviewer default is the first candidate.
 		testassert.True(t, slices.Equal(defaults, []string{"claude", "pi", "claude"}), "defaults=%v", defaults)
 	})
 
@@ -97,15 +95,15 @@ func TestCollectToolReplacements(t *testing.T) {
 func TestRepairConfiguredToolsAppliesDecisions(t *testing.T) {
 	cfg := config.DefaultConfig()
 	allTiers("claude")(cfg)
-	cfg.KanbanAgent, cfg.KanbanAgents["hard"], cfg.ChatAgent = "devin", "devin", "kimi"
+	cfg.KanbanAgent, cfg.KanbanAgents["hard"], cfg.ChatAgent, cfg.OrchestratorAgent = "devin", "devin", "kimi", "grok"
 	cfg.Reviewers["large"]["PMQA"], cfg.Reviewers["small"]["PMQA"] = "devin", "claude"
 	decisions := toolRepairDecisions{chatExplicit: true, fields: map[string]string{
 		"kanban_agent":           "pi",
 		"kanban_agents.hard":     "claude",
 		"chat_agent":             "pi",
 		"reviewers.large.PMQA":   "claude",
-		"reviewers.small.PMQA":   "pi", // not broken: must be ignored
-		"kanban_agents.standard": "pi", // not broken: must be ignored
+		"reviewers.small.PMQA":   "pi",
+		"kanban_agents.standard": "pi",
 	}}
 	changes, warnings := repairConfiguredTools(cfg, cfg, usableAgentsFixture(), TerminalTools{}, decisions, nil)
 	testassert.Len(t, warnings, 0)
@@ -113,7 +111,6 @@ func TestRepairConfiguredToolsAppliesDecisions(t *testing.T) {
 	testassert.Eq(t, cfg.KanbanAgents["hard"], "claude")
 	testassert.Eq(t, cfg.ChatAgent, "pi")
 	testassert.Eq(t, cfg.Reviewers["large"]["PMQA"], "claude")
-	// Decisions naming healthy fields are ignored: only broken fields are rewritten.
 	for _, change := range changes {
 		testassert.False(t, strings.HasPrefix(change, "kanban_agents.standard") || strings.HasPrefix(change, "reviewers.small.PMQA"), "healthy field was rewritten: %v", changes)
 	}
@@ -143,7 +140,7 @@ func TestRepairDoctorConfigInteractiveCollectsBeforeRepair(t *testing.T) {
 	_, _, cfgPath := isolatedMenuHome(t)
 	cfg := config.DefaultConfig()
 	allTiers("claude")(cfg)
-	cfg.KanbanAgent, cfg.KanbanAgents["hard"], cfg.ChatAgent = "devin", "devin", "kimi"
+	cfg.KanbanAgent, cfg.KanbanAgents["hard"], cfg.ChatAgent, cfg.OrchestratorAgent = "devin", "devin", "kimi", "grok"
 	cfg.Reviewers["large"]["PMQA"] = "devin"
 	testkit.WriteConfig(t, cfgPath, cfg)
 
@@ -167,7 +164,6 @@ func TestRepairDoctorConfigInteractiveCollectsBeforeRepair(t *testing.T) {
 	repaired, ok := repairDoctorConfig(usableAgentsFixture(), TerminalTools{}, true)
 	testassert.True(t, ok)
 	testassert.NotNil(t, repaired)
-	// Every broken field got its own prompt.
 	for _, field := range []string{"kanban_agent", "kanban_agents.hard", "chat_agent", "reviewers.large.PMQA"} {
 		testassert.True(t, slices.ContainsFunc(prompts, func(p string) bool { return strings.Contains(p, field) }), "no prompt for %s: %v", field, prompts)
 	}
@@ -175,15 +171,12 @@ func TestRepairDoctorConfigInteractiveCollectsBeforeRepair(t *testing.T) {
 	testassert.Eq(t, repaired.KanbanAgents["hard"], "pi")
 	testassert.Eq(t, repaired.ChatAgent, "claude")
 	testassert.Eq(t, repaired.Reviewers["large"]["PMQA"], "claude")
-	// The written config agrees with the returned one.
 	saved := mustLoadScope(t, false)
 	testassert.Eq(t, saved.KanbanAgent, "pi")
 	testassert.Eq(t, saved.ChatAgent, "claude")
 	testassert.Eq(t, saved.Reviewers["large"]["PMQA"], "claude")
 }
 
-// The non-interactive repair keeps the automatic first-usable replacement and
-// never prompts, even when a prompt seam would answer.
 func TestRepairDoctorConfigNonInteractiveNeverPrompts(t *testing.T) {
 	_, _, cfgPath := isolatedMenuHome(t)
 	cfg := config.DefaultConfig()
@@ -200,9 +193,6 @@ func TestRepairDoctorConfigNonInteractiveNeverPrompts(t *testing.T) {
 	testassert.Eq(t, repaired.Reviewers["large"]["PMQA"], "claude")
 }
 
-// PMQA-1 regression: a document that omits chat_agent derives the field from
-// kanban_agents.large; the interactive repair must not prompt for it, and the
-// written config follows the repaired large value, not the first candidate.
 func TestRepairDoctorConfigDerivedChatFollowsLarge(t *testing.T) {
 	_, _, cfgPath := isolatedMenuHome(t)
 	testkit.WriteConfig(t, cfgPath, `{
@@ -231,7 +221,6 @@ func TestRepairDoctorConfigDerivedChatFollowsLarge(t *testing.T) {
 
 var posixEnvNames = envNamePlatform{separator: ":", foldCase: false}
 
-// digestRecord is the record a worker with base environment env and digest key writes.
 func digestRecord(key []byte, env []string, path []string, primary int) remote.WorkerRecord {
 	r := remote.WorkerRecord{EnvSource: remote.WorkerEnvLoginShell, EnvDigest: map[string]string{}, EnvDigestKeyID: remote.EnvDigestKeyID(key), EnvPath: path, EnvPathPrimary: primary}
 	for _, entry := range env {
@@ -267,8 +256,6 @@ func TestCompareEnvironmentListsEveryDifference(t *testing.T) {
 	testassert.False(t, d.consistent())
 }
 
-// Environments that differ only in the names of the exclusion table and the kept sets and in
-// the entries the merge added are consistent.
 func TestCompareEnvironmentIgnoresServiceNamesAndAdditions(t *testing.T) {
 	worker := []string{"PATH=/a:/b:/scan:/usr/bin", "A=1", "DISPLAY=:0", "KANDER_MANAGED=1", "HC_SESSION=s"}
 	record := digestRecord(diffKey, worker, []string{"/a", "/b", "/scan", "/usr/bin"}, 2)
@@ -278,7 +265,6 @@ func TestCompareEnvironmentIgnoresServiceNamesAndAdditions(t *testing.T) {
 	testassert.True(t, slices.Equal(d.pathService, []string{"/scan", "/usr/bin"}), "pathService=%v", d.pathService)
 }
 
-// Values are compared only with the key the worker used.
 func TestCompareEnvironmentNeedsTheWorkersKey(t *testing.T) {
 	record := digestRecord(diffKey, []string{"PATH=/a", "A=1"}, []string{"/a"}, 1)
 	terminal := []string{"PATH=/a", "A=2"}
@@ -290,7 +276,6 @@ func TestCompareEnvironmentNeedsTheWorkersKey(t *testing.T) {
 	testassert.Eq(t, compareEnvironment(posixEnvNames, terminal, record, diffKey).valuesSkipped, "envsnapshot.diff_values_no_digest")
 }
 
-// On Windows names and PATH entries ignore case.
 func TestCompareEnvironmentWindowsRules(t *testing.T) {
 	windows := envNamePlatform{separator: ";", foldCase: true}
 	record := digestRecord(diffKey, []string{`Path=C:\Tools;C:\Windows`, `UserProfile=C:\Users\u`}, []string{`C:\Tools`, `C:\Windows`}, 2)
@@ -298,7 +283,6 @@ func TestCompareEnvironmentWindowsRules(t *testing.T) {
 	testassert.True(t, compareEnvironment(windows, terminal, record, diffKey).consistent())
 }
 
-// reportOf runs the comparison report of record in this process's environment.
 func reportOf(t *testing.T, record *remote.WorkerRecord) []ReportLine {
 	t.Helper()
 	t.Setenv(config.EnvLangCLI, "1")
@@ -306,7 +290,6 @@ func reportOf(t *testing.T, record *remote.WorkerRecord) []ReportLine {
 	return CaptureReport(func() { reportEnvDiff(record) })
 }
 
-// The report names variables and PATH entries, never a value, and its lines are notes.
 func TestEnvDiffReportHoldsNoValue(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv(remote.EnvClientHome, home)
@@ -360,7 +343,6 @@ func TestEnvDiffReportConsistentAndSkipped(t *testing.T) {
 
 func envNamesCompared(name string) bool { return nativeEnvNames.comparedName(name) }
 
-// The comparison lines never change the health of the worker report.
 func TestEnvDiffKeepsTheWorkerHealthy(t *testing.T) {
 	home := t.TempDir()
 	holdLock(t, home)
@@ -376,8 +358,6 @@ func TestEnvDiffKeepsTheWorkerHealthy(t *testing.T) {
 	testassert.Contains(t, joinLines(lines), "differs from the worker")
 }
 
-// Doctor hints at a snapshot file wider than 0600 and at one recorded outside the home
-// directory.
 func TestInteractiveSnapshotHints(t *testing.T) {
 	userHome, client, _ := isolatedMenuHome(t)
 	t.Setenv(config.EnvLangCLI, "1")
@@ -403,8 +383,6 @@ func TestInteractiveSnapshotHints(t *testing.T) {
 	testassert.Contains(t, lines[0].Text, "0644")
 }
 
-// interactiveTerminal makes the test process a terminal without the execution variables of an
-// agent session, which the session that runs the tests may have set.
 func interactiveTerminal(t *testing.T) {
 	t.Helper()
 	for _, name := range []string{"KANDER_EXECUTION_ID", "KANDER_COORDINATOR_EXECUTION_ID", "KANDER_START_ORDER"} {
@@ -414,8 +392,6 @@ func interactiveTerminal(t *testing.T) {
 	t.Cleanup(remote.UseInteractiveTerminalForTest(func() bool { return true }))
 }
 
-// Doctor and install record the snapshot after their steps in a terminal; the version refresh
-// never does, and without a terminal neither does doctor.
 func TestInstallStepsRecordTheSnapshot(t *testing.T) {
 	for _, tc := range []struct {
 		source   SetupSource
@@ -449,8 +425,6 @@ func TestInstallStepsRecordTheSnapshot(t *testing.T) {
 	}
 }
 
-// repairDoctorConfig is doctor's configuration repair outside the install steps: the adjust of
-// doctorConfigAdjust applied through config.Repair, then its report.
 func repairDoctorConfig(agents map[string]agentState, tools TerminalTools, interactive bool) (*config.Config, bool) {
 	adjust, report := doctorConfigAdjust(agents, tools, interactive)
 	cfg, _, err := config.Repair(adjust)
@@ -460,8 +434,6 @@ func repairDoctorConfig(agents map[string]agentState, tools TerminalTools, inter
 	return cfg, report()
 }
 
-// printDoctorWithTools runs a direct doctor and writes its check lines into the current report
-// sink, so a test that captures the report sees every check line.
 func printDoctorWithTools(tools TerminalTools, interactive bool) bool {
 	outcome := runDoctor(directDoctorRun(tools, pathKanderBinaries(), interactive), reportStyle{}, nil)
 	for _, line := range outcome.Checks {
@@ -470,8 +442,6 @@ func printDoctorWithTools(tools TerminalTools, interactive bool) bool {
 	return outcome.Healthy
 }
 
-// goldenDoctorView is the fixed input of the doctor report golden file: every kind of check line
-// in every section, in the order the checks produce them, and every kind of file record.
 func goldenDoctorView(t *testing.T) reportInput {
 	t.Helper()
 	home, _, _ := isolatedMenuHome(t)
@@ -509,8 +479,6 @@ func goldenDoctorView(t *testing.T) reportInput {
 	}
 }
 
-// goldenText is the report as text with the running version replaced, so the golden file does
-// not depend on the build.
 func goldenText(lines []ReportLine) string {
 	out := make([]string, len(lines))
 	for i, line := range lines {

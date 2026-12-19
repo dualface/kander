@@ -1,0 +1,395 @@
+package config
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+)
+
+const (
+	overlayMigrationsFilename      = "overlay-migrations.json"
+	overlayMigrationsSchemaVersion = 1
+)
+
+type OverlayMigrationResult struct {
+	Path       string
+	BackupPath string
+	Changed    bool
+}
+
+type overlayMigrationLedger struct {
+	SchemaVersion int             `json:"schema_version"`
+	LegacyUpgrade bool            `json:"legacy_upgrade,omitzero"`
+	Orchestrator  map[string]bool `json:"orchestrator,omitempty"`
+}
+
+func EmptyOverlayKept() bool {
+	return emptyOverlayKept.Load()
+}
+
+func overlayMigrationsPath() (string, error) {
+	cfgPath, err := ConfigPath()
+	if err != nil {
+		return "", err
+	}
+	abs, err := lexicalAbsolute(cfgPath)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(filepath.Dir(abs), overlayMigrationsFilename), nil
+}
+
+func canonicalOverlayMigrationKey(path string) (string, error) {
+	abs, err := lexicalAbsolute(path)
+	if err != nil {
+		return "", err
+	}
+	cleaned := filepath.Clean(abs)
+	if runtime.GOOS == "windows" {
+		cleaned = strings.ToLower(cleaned)
+	}
+	return cleaned, nil
+}
+
+func readOverlayMigrationLedger(path string) overlayMigrationLedger {
+	data, err := readConfigBytes(path)
+	if err != nil || len(data) == 0 {
+		return overlayMigrationLedger{SchemaVersion: overlayMigrationsSchemaVersion}
+	}
+	var ledger overlayMigrationLedger
+	if err := json.Unmarshal(data, &ledger); err != nil {
+		return overlayMigrationLedger{SchemaVersion: overlayMigrationsSchemaVersion}
+	}
+	if ledger.SchemaVersion == 0 {
+		ledger.SchemaVersion = overlayMigrationsSchemaVersion
+	}
+	return ledger
+}
+
+func isLegacyOrchestratorUpgrade() bool {
+	ledgerPath, err := overlayMigrationsPath()
+	if err != nil {
+		return false
+	}
+	return readOverlayMigrationLedger(ledgerPath).LegacyUpgrade
+}
+
+func markLegacyOrchestratorUpgrade() error {
+	ledgerPath, err := overlayMigrationsPath()
+	if err != nil {
+		return err
+	}
+	return withConfigLock(ledgerPath, func() error {
+		ledger := readOverlayMigrationLedger(ledgerPath)
+		if ledger.LegacyUpgrade {
+			return nil
+		}
+		ledger.SchemaVersion = overlayMigrationsSchemaVersion
+		ledger.LegacyUpgrade = true
+		payload, err := json.MarshalIndent(ledger, "", "  ")
+		if err != nil {
+			return err
+		}
+		payload = append(payload, '\n')
+		return writeTextAtomicAt(ledgerPath, string(payload), true)
+	})
+}
+
+func overlayHasLegacyExecutionTierKeys(overlayTree *jsonTree) bool {
+	if overlayTree == nil || overlayTree.kind != '{' {
+		return false
+	}
+	if overlayTree.has("kanban_agents", "large") {
+		return true
+	}
+	kanban, ok := overlayTree.get("models", "kanban")
+	if !ok || kanban.kind != '{' {
+		return false
+	}
+	for _, agent := range kanban.keys {
+		if !HasAgent(agent) {
+			continue
+		}
+		entry := kanban.attrs[agent]
+		if entry != nil && entry.kind == '{' && (entry.has("large_model") || entry.has("large_effort")) {
+			return true
+		}
+	}
+	return false
+}
+
+func shouldAutoMigrateOverlay(overlayPath string, overlayTree *jsonTree) bool {
+	if overlayPath == "" || overlayTree == nil || overlayTree.kind != '{' || len(overlayTree.keys) == 0 {
+		return false
+	}
+	if isOverlayOrchestratorMigrated(overlayPath) || overlayAlreadyHasOrchestrator(overlayTree) || !overlayHasHardOverrides(overlayTree) {
+		return false
+	}
+	return isLegacyOrchestratorUpgrade() || overlayHasLegacyExecutionTierKeys(overlayTree)
+}
+
+func isOverlayOrchestratorMigrated(overlayPath string) bool {
+	if overlayPath == "" {
+		return false
+	}
+	key, err := canonicalOverlayMigrationKey(overlayPath)
+	if err != nil {
+		return false
+	}
+	ledgerPath, err := overlayMigrationsPath()
+	if err != nil {
+		return false
+	}
+	ledger := readOverlayMigrationLedger(ledgerPath)
+	return ledger.Orchestrator[key]
+}
+
+func markOverlayOrchestratorMigrated(overlayPath string) error {
+	if overlayPath == "" {
+		return nil
+	}
+	key, err := canonicalOverlayMigrationKey(overlayPath)
+	if err != nil {
+		return err
+	}
+	ledgerPath, err := overlayMigrationsPath()
+	if err != nil {
+		return err
+	}
+	return withConfigLock(ledgerPath, func() error {
+		ledger := readOverlayMigrationLedger(ledgerPath)
+		if ledger.Orchestrator == nil {
+			ledger.Orchestrator = map[string]bool{}
+		}
+		if ledger.Orchestrator[key] {
+			return nil
+		}
+		ledger.SchemaVersion = overlayMigrationsSchemaVersion
+		ledger.Orchestrator[key] = true
+		payload, err := json.MarshalIndent(ledger, "", "  ")
+		if err != nil {
+			return err
+		}
+		payload = append(payload, '\n')
+		return writeTextAtomicAt(ledgerPath, string(payload), true)
+	})
+}
+
+func overlayAlreadyHasOrchestrator(overlayTree *jsonTree) bool {
+	if overlayTree == nil || overlayTree.kind != '{' {
+		return false
+	}
+	return overlayTree.has("orchestrator_agent") || overlayTree.has("models", "orchestrator")
+}
+
+func overlayOverridesHardAgent(overlayTree *jsonTree) bool {
+	if overlayTree == nil || overlayTree.kind != '{' {
+		return false
+	}
+	return overlayTree.has("kanban_agents", "hard") ||
+		overlayTree.has("kanban_agents", "large") ||
+		overlayTree.has("kanban_agent")
+}
+
+func overlayHardModelAgents(overlayTree *jsonTree) []string {
+	if overlayTree == nil || overlayTree.kind != '{' {
+		return nil
+	}
+	kanban, ok := overlayTree.get("models", "kanban")
+	if !ok || kanban.kind != '{' {
+		return nil
+	}
+	var agents []string
+	for _, agent := range kanban.keys {
+		if !HasAgent(agent) {
+			continue
+		}
+		entry := kanban.attrs[agent]
+		if entry == nil || entry.kind != '{' {
+			continue
+		}
+		if entry.has("hard_model") || entry.has("hard_effort") ||
+			entry.has("large_model") || entry.has("large_effort") ||
+			entry.has("model") {
+			agents = append(agents, agent)
+		}
+	}
+	return agents
+}
+
+func overlayHasHardOverrides(overlayTree *jsonTree) bool {
+	return overlayOverridesHardAgent(overlayTree) || len(overlayHardModelAgents(overlayTree)) > 0
+}
+
+func ensureObjectPath(root *jsonTree, keys ...string) *jsonTree {
+	cur := root
+	for _, key := range keys {
+		child, ok := cur.get(key)
+		if !ok || child.kind != '{' {
+			child = newObjectTree()
+			cur.setKey(key, child)
+		}
+		cur = child
+	}
+	return cur
+}
+
+func planOverlayOrchestratorMigrationTree(scopeTree, overlayTree *jsonTree) (*jsonTree, bool, error) {
+	if overlayTree == nil || overlayTree.kind != '{' || len(overlayTree.keys) == 0 {
+		return overlayTree, false, nil
+	}
+	if overlayAlreadyHasOrchestrator(overlayTree) || !overlayHasHardOverrides(overlayTree) {
+		return overlayTree, false, nil
+	}
+	scopeCfg, err := Validate(scopeTree.objectMap())
+	if err != nil {
+		return nil, false, err
+	}
+	mergedCfg, _, err := validateLayerTreesWith(scopeTree, overlayTree, LauncherNames)
+	if err != nil {
+		return nil, false, err
+	}
+	outTree := overlayTree.clone()
+	changed := false
+	wantAgent := mergedCfg.KanbanAgents["hard"]
+	scopeAgent := OrchestratorAgentFor(scopeCfg)
+	if overlayOverridesHardAgent(overlayTree) && wantAgent != "" && wantAgent != scopeAgent {
+		outTree.setKey("orchestrator_agent", newStringTree(wantAgent))
+		changed = true
+	}
+	agents := overlayHardModelAgents(overlayTree)
+	if overlayOverridesHardAgent(overlayTree) && HasAgent(wantAgent) && !slices.Contains(agents, wantAgent) {
+		agents = append(agents, wantAgent)
+	}
+	for _, agent := range agents {
+		wantModel := KanbanModelFor(mergedCfg.Models.Kanban[agent], "hard")
+		supportsEffort := AgentSupportsEffort(agent)
+		wantEffort := ""
+		if supportsEffort {
+			wantEffort = KanbanEffortFor(mergedCfg.Models.Kanban[agent], "hard")
+		}
+		scopeModel, scopeEffort := OrchestratorModelFor(scopeCfg, agent)
+		needModel := wantModel != scopeModel
+		needEffort := supportsEffort && wantEffort != scopeEffort
+		if !needModel && !needEffort {
+			continue
+		}
+		agentTree := ensureObjectPath(outTree, "models", "orchestrator", agent)
+		if needModel {
+			agentTree.setKey("model", newStringTree(wantModel))
+			changed = true
+		}
+		if needEffort {
+			agentTree.setKey("effort", newStringTree(wantEffort))
+			changed = true
+		}
+	}
+	if !changed {
+		return overlayTree, false, nil
+	}
+	if _, _, err := validateLayerTreesWith(scopeTree, outTree, LauncherNames); err != nil {
+		return nil, false, err
+	}
+	return outTree, true, nil
+}
+
+func MigrateProjectOverlay(cwd string) (OverlayMigrationResult, error) {
+	path, err := OverlayPath(cwd)
+	if err != nil || path == "" {
+		return OverlayMigrationResult{}, err
+	}
+	return MigrateProjectOverlayFile(path)
+}
+
+func MigrateProjectOverlayIfReady(cwd string) {
+	if EmptyOverlayKept() {
+		return
+	}
+	if testing.Testing() && os.Getenv(EnvConfig) == "" {
+		return
+	}
+	_, _ = MigrateProjectOverlay(cwd)
+}
+
+func MigrateProjectOverlayFile(path string) (OverlayMigrationResult, error) {
+	abs, err := inspectOverlayCandidate(path)
+	if err != nil || abs == "" {
+		return OverlayMigrationResult{}, err
+	}
+	result := OverlayMigrationResult{Path: abs}
+	if isOverlayOrchestratorMigrated(abs) {
+		return result, nil
+	}
+	lockPath, err := overlayAdvisoryLock(abs)
+	if err != nil {
+		return result, err
+	}
+	shouldMark := false
+	err = withConfigLockFile(abs, lockPath, func() error {
+		if isOverlayOrchestratorMigrated(abs) {
+			return nil
+		}
+		data, readErr := readConfigBytesWrapped(abs)
+		if readErr != nil || data == nil {
+			return readErr
+		}
+		overlayTree, decodeErr := decodeOverlayTree(abs, data)
+		if decodeErr != nil {
+			return decodeErr
+		}
+		if err := validateOverlayTreeKeys(abs, overlayTree); err != nil {
+			return err
+		}
+		if len(overlayTree.keys) == 0 || overlayAlreadyHasOrchestrator(overlayTree) || !overlayHasHardOverrides(overlayTree) {
+			shouldMark = true
+			return nil
+		}
+		if !isLegacyOrchestratorUpgrade() && !overlayHasLegacyExecutionTierKeys(overlayTree) {
+			return nil
+		}
+		scopePath, err := ConfigPath()
+		if err != nil {
+			return err
+		}
+		_, scopeTree, err := loadScopeTreeAt(scopePath, true)
+		if err != nil {
+			return err
+		}
+		outTree, changed, err := planOverlayOrchestratorMigrationTree(scopeTree, overlayTree)
+		if err != nil {
+			return err
+		}
+		if !changed {
+			shouldMark = true
+			return nil
+		}
+		resolvedAbs, anchor, err := resolveFileAnchor(abs)
+		if err != nil {
+			return err
+		}
+		backup, err := writeBackupAt(anchor, resolvedAbs, data)
+		if err != nil {
+			return err
+		}
+		if err := writeOverlayTreeAt(abs, outTree); err != nil {
+			return err
+		}
+		result.BackupPath = backup
+		result.Changed = true
+		shouldMark = true
+		return nil
+	})
+	if err != nil {
+		return result, err
+	}
+	if shouldMark {
+		if err := markOverlayOrchestratorMigrated(abs); err != nil {
+			return result, err
+		}
+	}
+	return result, nil
+}

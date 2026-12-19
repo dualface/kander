@@ -620,6 +620,9 @@ func SaveOverlayIfUnchanged(path string, overlay, baseline map[string]any) (stri
 	if err != nil {
 		return "", err
 	}
+	if err := markOverlayOrchestratorMigrated(abs); err != nil {
+		return "", err
+	}
 	if overlay != nil {
 		clear(overlay)
 		maps.Copy(overlay, overlayTree.objectMap())

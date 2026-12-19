@@ -9,6 +9,7 @@
     "standard": "cursor"
   },
   "chat_agent": "cursor",
+  "orchestrator_agent": "cursor",
   "launcher": "tmux",
   "reviewers": {
     "large": {
@@ -188,6 +189,44 @@
       }
     },
     "chat": {
+      "agy": {
+        "effort": "high",
+        "model": "gemini-4-neon"
+      },
+      "claude": {
+        "effort": "high",
+        "model": "sonnet"
+      },
+      "codex": {
+        "effort": "high",
+        "model": "gpt-6.2-sol"
+      },
+      "cursor": {
+        "model": "grok-4.7-xhigh"
+      },
+      "devin": {
+        "model": "swe-2.1"
+      },
+      "droid": {
+        "model": ""
+      },
+      "grok": {
+        "effort": "xhigh",
+        "model": ""
+      },
+      "kimi": {
+        "model": ""
+      },
+      "opencode": {
+        "effort": "high",
+        "model": "opencode-go/deepseek-v4.1-flash"
+      },
+      "pi": {
+        "effort": "high",
+        "model": ""
+      }
+    },
+    "orchestrator": {
       "agy": {
         "effort": "high",
         "model": "gemini-4-neon"

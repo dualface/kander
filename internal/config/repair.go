@@ -91,6 +91,11 @@ func repairAt(path string, adjust func(*Config)) (*Config, RepairResult, error) 
 	if err := writeTextAtomicAt(path, string(payload), true); err != nil {
 		return nil, result, err
 	}
+	if exists && origTree != nil && origTree.kind == '{' && (!origTree.has("orchestrator_agent") || !origTree.has("models", "orchestrator")) {
+		if err := markLegacyOrchestratorUpgrade(); err != nil {
+			return nil, result, err
+		}
+	}
 	result.Created = !exists
 	result.Changed = true
 	return cfg, result, nil
@@ -190,6 +195,7 @@ func repairValuesTree(origTree *jsonTree) (*Config, error) {
 	recoverConfigFields(root, provided, root)
 	keepSharedKanbanModels(root, provided)
 	fillMissingChatRaw(root, provided)
+	fillMissingOrchestratorRaw(root, provided)
 	return Validate(root)
 }
 

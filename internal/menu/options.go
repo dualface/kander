@@ -34,7 +34,12 @@ type ModelField struct {
 	emptyInherits bool
 }
 
-func (f ModelField) Key() string { return f.Agent + "." + f.field }
+func (f ModelField) Key() string {
+	if f.kind == "orchestrator" {
+		return "orchestrator:" + f.Agent + "." + f.field
+	}
+	return f.Agent + "." + f.field
+}
 
 func (f ModelField) FieldName() string { return f.field }
 
@@ -160,6 +165,12 @@ func (s *Session) prepare(configValid bool) error {
 		for _, tier := range config.ExecutionTiers {
 			if replaceable(cfg.KanbanAgents[tier], executionUsable) {
 				cfg.KanbanAgents[tier] = fallback
+			}
+		}
+		if replaceable(cfg.OrchestratorAgent, executionUsable) {
+			cfg.OrchestratorAgent = cfg.KanbanAgents["hard"]
+			if !executionUsable(cfg.OrchestratorAgent) {
+				cfg.OrchestratorAgent = fallback
 			}
 		}
 	}
@@ -592,6 +603,83 @@ func (s *Session) ChatModelFieldsFor() []ModelField {
 	})
 }
 
+func (s *Session) SetOrchestratorAgent(agent string) {
+	if s == nil || s.Config == nil {
+		return
+	}
+	previous := config.OrchestratorAgentFor(s.Config)
+	position := modelPosition{kind: "orchestrator"}
+	switched := previous != agent
+	if switched {
+		_, model, effort := config.ResolveOrchestrator(s.Config)
+		s.rememberShownModels(position, previous, modelPair{model, effort})
+	}
+	var picked modelPair
+	if switched {
+		if s.EditingOverlay() {
+			s.takeBackOverlay(position, previous, nil)
+		}
+		picked = s.switchedModels(position, agent)
+		if s.EditingOverlay() {
+			s.holdOverlay(position, agent)
+		} else {
+			s.moveSelector(position, previous, agent)
+		}
+	}
+	s.materializeOrchestratorEntry(agent)
+	s.Config.OrchestratorAgent = agent
+	s.noteOverride([]string{"orchestrator_agent"}, agent)
+	if switched {
+		s.applyOrchestratorModels(picked)
+	}
+}
+
+func (s *Session) materializeOrchestratorEntry(agent string) {
+	if s == nil || s.Config == nil || agent == "" {
+		return
+	}
+	config.EnsureOrchestratorEntry(s.Config, agent)
+}
+
+func (s *Session) OrchestratorModelFieldsFor() []ModelField {
+	if s == nil || s.Config == nil {
+		return nil
+	}
+	agent := config.OrchestratorAgentFor(s.Config)
+	if agent == "" || !config.HasAgent(agent) {
+		return nil
+	}
+	s.materializeOrchestratorEntry(agent)
+	label := agentLabels()[agent]
+	if label == "" {
+		label = agent
+	}
+	var fields []ModelField
+	if config.ExecutionTakesModel(agent) {
+		fields = append(fields, ModelField{
+			Label:  config.Text("menu.orchestrator_model"),
+			Short:  config.Text("menu.field_model"),
+			Agent:  agent,
+			kind:   "orchestrator",
+			Prompt: config.Text("menu.full_model_id_for_s", label),
+			entry:  s.Config.Models.Orchestrator[agent],
+			field:  "model",
+		})
+	}
+	if !config.AgentSupportsEffort(agent) {
+		return fields
+	}
+	return append(fields, ModelField{
+		Label:  config.Text("menu.orchestrator_effort"),
+		Short:  config.Text("menu.field_effort"),
+		Agent:  agent,
+		kind:   "orchestrator",
+		Prompt: config.Text("menu.reasoning_effort_for", label),
+		entry:  s.Config.Models.Orchestrator[agent],
+		field:  "effort",
+	})
+}
+
 func (s *Session) ReviewModelFieldsFor(role, scale string) []ModelField {
 	reviewer := config.ReviewerFor(s.Config, scale, role)
 	if reviewer == "" || !config.HasAgent(reviewer) {
@@ -710,6 +798,13 @@ func cloneSessionConfig(existing *config.Config) *config.Config {
 		cfg.ChatAgent = cfg.KanbanAgents["hard"]
 		if cfg.ChatAgent == "" {
 			cfg.ChatAgent = existing.KanbanAgent
+		}
+	}
+	cfg.OrchestratorAgent = existing.OrchestratorAgent
+	if cfg.OrchestratorAgent == "" {
+		cfg.OrchestratorAgent = cfg.KanbanAgents["hard"]
+		if cfg.OrchestratorAgent == "" {
+			cfg.OrchestratorAgent = existing.KanbanAgent
 		}
 	}
 	cfg.Reviewers = cloneReviewStages(existing.Reviewers)

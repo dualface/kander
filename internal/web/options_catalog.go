@@ -176,6 +176,8 @@ func optionModelPath(field menu.ModelField) []string {
 	switch field.Kind() {
 	case "chat":
 		return []string{"models", "chat", field.Agent, field.FieldName()}
+	case "orchestrator":
+		return []string{"models", "orchestrator", field.Agent, field.FieldName()}
 	case "review":
 		if field.Agent == config.CombinedReviewRole {
 			scale, key, _ := strings.Cut(field.FieldName(), "_")
@@ -278,6 +280,22 @@ func (b optionBuilder) chatFields() []optionField {
 		})}
 	for _, field := range session.ChatModelFieldsFor() {
 		fields = append(fields, b.modelField("chat."+modelFieldKind(field), optionsSectionExecution, field, &optionTarget{Agent: field.Agent}))
+	}
+	return fields
+}
+
+func (b optionBuilder) orchestratorFields() []optionField {
+	session := b.session
+	current := config.OrchestratorAgentFor(session.Config)
+	fields := []optionField{b.enumField("orchestrator.agent", optionsSectionExecution, current, session.ExecutionChoicesFor(current),
+		[]string{"orchestrator_agent"}, nil, func(v string) error {
+			if v != "" && config.OrchestratorAgentFor(session.Config) != v {
+				session.SetOrchestratorAgent(v)
+			}
+			return nil
+		})}
+	for _, field := range session.OrchestratorModelFieldsFor() {
+		fields = append(fields, b.modelField("orchestrator."+modelFieldKind(field), optionsSectionExecution, field, &optionTarget{Agent: field.Agent}))
 	}
 	return fields
 }
@@ -409,6 +427,7 @@ func (b optionBuilder) sectionFields(section string) []optionField {
 			fields = append(fields, b.tierFields(tier)...)
 		}
 		fields = append(fields, b.chatFields()...)
+		fields = append(fields, b.orchestratorFields()...)
 		fields = append(fields, b.launcherField(), b.timeoutsField())
 		if !b.project {
 			fields = append(fields, b.codeModeField())
@@ -450,6 +469,8 @@ func (b optionBuilder) resolve(id string) (optionField, bool) {
 		group = []optionField{b.issueField()}
 	case parts[0] == "chat" && len(parts) == 2:
 		group = b.chatFields()
+	case parts[0] == "orchestrator" && len(parts) == 2:
+		group = b.orchestratorFields()
 	case parts[0] == "execution" && len(parts) == 3 && slices.Contains(config.ExecutionTiers, parts[2]):
 		group = b.tierFields(parts[2])
 	case parts[0] == "review" && len(parts) == 3 && parts[1] == "mode" && slices.Contains(config.TaskScales, parts[2]):

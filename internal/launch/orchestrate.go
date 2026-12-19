@@ -41,6 +41,7 @@ type OrchestrateResult struct {
 }
 
 func StartOrchestrator(request OrchestrateRequest) (OrchestrateResult, error) {
+	config.MigrateProjectOverlayIfReady("")
 	cfg, err := loadEffective()
 	if err != nil {
 		return OrchestrateResult{}, err
@@ -101,7 +102,7 @@ func startOrchestrator(request OrchestrateRequest, cfg *config.Config, loaded bo
 			}
 		}
 	}
-	agent, launcher, err := sessionDefaults(cfg, "hard", request.Agent, request.Launcher)
+	agent, launcher, err := orchestratorSessionDefaults(cfg, request.Agent, request.Launcher)
 	if err != nil {
 		return result, err
 	}
@@ -110,9 +111,7 @@ func startOrchestrator(request OrchestrateRequest, cfg *config.Config, loaded bo
 	if err != nil {
 		return result, err
 	}
-	orchModels := cfg.Models.Kanban[agent]
-	modelID := config.KanbanModelFor(orchModels, "hard")
-	effort := config.KanbanEffortFor(orchModels, "hard")
+	modelID, effort := config.OrchestratorModelFor(cfg, agent)
 	clientHome := ""
 	if service != nil {
 		clientHome = service.Home
@@ -222,6 +221,21 @@ func startOrchestrator(request OrchestrateRequest, cfg *config.Config, loaded bo
 		}
 	}
 	return result, nil
+}
+
+func orchestratorSessionDefaults(cfg *config.Config, agentOverride, launcherOverride string) (string, string, error) {
+	agent := strings.TrimSpace(agentOverride)
+	if agent == "" {
+		agent = config.OrchestratorAgentFor(cfg)
+	}
+	if !config.HasAgent(agent) {
+		return "", "", unavailableAgentError(cfg, agent)
+	}
+	resolved, err := sessionLauncher(cfg, launcherOverride)
+	if err != nil {
+		return "", "", err
+	}
+	return agent, resolved, nil
 }
 
 func resolveOrchestrateTasks(loaded board.Board, references []string) ([]OrchestrateTask, []string, error) {

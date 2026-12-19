@@ -22,11 +22,6 @@ import (
 	"github.com/dualface/kander/v2/internal/terminal"
 )
 
-// fakeMuxScript is a third-party terminal multiplexer emulated in sh. Panes
-// live as directories under $FAKEMUX_STATE; typing /exit ends the agent. With
-// $FAKEMUX_RUN set, run also starts the command in the background, as a
-// terminal server does: with the server's own environment, not the caller's,
-// and with FAKEMUX_PANE naming the pane directory.
 const fakeMuxScript = `#!/bin/sh
 state="$FAKEMUX_STATE"
 printf '%s\n' "$*" >> "$state/calls.log"
@@ -159,15 +154,11 @@ type commandResult struct {
 	stderr string
 }
 
-// runKander runs one command of the full binary, in English, with captured output.
 func runKander(t *testing.T, args ...string) commandResult {
 	t.Helper()
 	return runCLI(t, append([]string{"--lang", "en"}, args...)...)
 }
 
-// runCLI runs the full binary with exactly args and captured output. The language the arguments
-// select is a process-wide setting, so it is cleared when the test ends: a later test must not
-// start with the --lang marker of this one.
 func runCLI(t *testing.T, args ...string) commandResult {
 	t.Helper()
 	langtest.PreserveSelection(t, config.CLILanguage, config.ApplyLanguageArgument)
@@ -200,14 +191,10 @@ func cardField(t *testing.T, id, field string) string {
 	return board.MetadataFrom(snapshot.Text, field)
 }
 
-// A third-party definition placed in the share directory runs the complete
-// lifecycle through the same Backend paths as the built-in launchers.
 func TestTerminalDefinitionLifecycle(t *testing.T) {
 	fixture := fakeMuxFixture(t)
 	service, cfg, state, definitionPath := fixture.service, fixture.cfg, fixture.state, fixture.definitionPath
 
-	// config --json accepts and prints the definition launcher; doctor lists
-	// the definition as loaded.
 	var printed struct {
 		Launcher string `json:"launcher"`
 	}
@@ -219,7 +206,6 @@ func TestTerminalDefinitionLifecycle(t *testing.T) {
 	if want := config.Text("terminal.definition_loaded", definitionPath, "fakemux"); !strings.Contains(doctor.stdout+doctor.stderr, want) {
 		t.Fatalf("doctor does not list the definition:\n%s%s", doctor.stdout, doctor.stderr)
 	}
-	// doctor repairs the configuration around the fake agent; restore it.
 	if _, err := config.Save(cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -256,7 +242,6 @@ func TestTerminalDefinitionLifecycle(t *testing.T) {
 	if err != nil || len(requests) != 1 || requests[0].Status != api.RequestAccepted {
 		t.Fatalf("holder delivery receipt: %+v %v", requests, err)
 	}
-	// A fresh executor requires a confirmed local stop and an explicit decision.
 	if err := os.RemoveAll(filepath.Join(state, "panes", "p1")); err != nil {
 		t.Fatal(err)
 	}
@@ -276,7 +261,6 @@ func TestTerminalDefinitionLifecycle(t *testing.T) {
 		t.Fatalf("focus log=%q", log)
 	}
 
-	// Liveness turns stopped once the pane is gone and no pane matches.
 	if err := os.RemoveAll(filepath.Join(state, "panes", "p2")); err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +272,6 @@ func TestTerminalDefinitionLifecycle(t *testing.T) {
 		t.Fatalf("check after pane loss:\n%s%s", check.stdout, check.stderr)
 	}
 
-	// Dismiss exits the agent and closes a fresh container of an archived card.
 	dismissID := readyCard(t, "definition-dismiss")
 	runKander(t, "start", "--launcher", "fakemux", dismissID).require(t, "start for dismiss")
 	runKander(t, "move", dismissID, "archived", "--result", "cancelled", "--reason", "fixture", "--decision", "test").require(t, "archive")
@@ -300,7 +283,6 @@ func TestTerminalDefinitionLifecycle(t *testing.T) {
 		t.Fatalf("dismiss did not deliver the exit command:\n%s", calls)
 	}
 
-	// A damaged definition is reported by doctor without affecting built-in launchers.
 	if err := os.WriteFile(definitionPath, []byte(`{"schema_version": 9}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -317,7 +299,6 @@ func TestTerminalDefinitionLifecycle(t *testing.T) {
 	}
 }
 
-// fakeMux is a service project whose launcher is the fake multiplexer definition of this file.
 type fakeMux struct {
 	service        *remote.Session
 	cfg            *config.Config
@@ -325,8 +306,6 @@ type fakeMux struct {
 	definitionPath string
 }
 
-// fakeMuxFixture installs the fake terminal and its definition in an isolated home and binds a
-// service project that launches through it.
 func fakeMuxFixture(t *testing.T) fakeMux {
 	t.Helper()
 	if runtime.GOOS == "windows" {
@@ -382,8 +361,8 @@ func fakeMuxFixture(t *testing.T) fakeMux {
 	cfg.Language, cfg.AgentLanguage = "en", "en"
 	cfg.KanbanAgent = "claude"
 	cfg.KanbanAgents = map[string]string{"large": "claude", "small": "claude"}
+	cfg.OrchestratorAgent = "claude"
 	cfg.Launcher = "fakemux"
-	// The fake pane runs no interactive composer.
 	overrideGlobalClaudeForTest(t, "")
 	service := commandService(t, cfg)
 	if _, err := config.Save(cfg); err != nil {
@@ -422,13 +401,6 @@ func overrideGlobalClaudeForTest(t *testing.T, customPath string) {
 	})
 }
 
-// waitPaneDelivered waits until the worker has finished delivering text to
-// the fake pane. The fake terminal's deliver_text runs two steps: type
-// appends the text without a newline, then key Enter appends "\n". Only the
-// key step writes a newline, so output that contains text and ends with
-// "\n" means the delivery's last write to the pane has completed. The
-// worker delivers from a background goroutine; removing the pane directory
-// before this point races the pending Enter append.
 func waitPaneDelivered(t *testing.T, state, pane, text string) {
 	t.Helper()
 	waitCommandFact(t, func() bool {
