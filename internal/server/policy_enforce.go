@@ -191,7 +191,11 @@ func (p *project) batchScaleAndDecisions(ids []string) (string, map[string]bool,
 			if err != nil {
 				return err
 			}
-			if size == "large" {
+			f, frozen, err := r.GetHandoffFreeze(id)
+			if err != nil {
+				return err
+			}
+			if size == "large" || frozen && f.ReviewSize == "large" {
 				scale = "large"
 			}
 			records, err := r.Decisions(s.Entry.TaskID)

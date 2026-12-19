@@ -94,6 +94,12 @@ func (s *Session) publishCommit(ctx context.Context, dir, task, commit, purpose 
 		return value, &api.Error{Code: api.CodeLeaseInvalid, Message: config.Text("remote.git_owner_changed")}
 	}
 	ref := api.DeliveryRef(s.Info.ID, task, credential.Generation, commit)
+	value = api.DeliveryEvidence{Purpose: purpose, TaskID: task, ExecutionID: credential.ExecutionID, Generation: credential.Generation, CardRevision: taskView.Revision, Commit: commit, Ref: ref, Remote: s.Info.Remote, ObservedAt: time.Now().UTC()}
+	if taskView.HandoffBase != "" && purpose != "baseline" {
+		if err := s.tail.signPublication(ctx, dir, &value); err != nil {
+			return value, err
+		}
+	}
 	exists, err := observeTransportRef(ctx, s.transport(), dir, ref, commit)
 	state, ok = clientdelivery.Step(state, clientdelivery.Observe{Known: err == nil, Exists: exists}, params)
 	if !ok {
@@ -110,12 +116,10 @@ func (s *Session) publishCommit(ctx context.Context, dir, task, commit, purpose 
 			return value, errors.Join(pushErr, err, errors.New(config.Text("remote.git_publication_unconfirmed")))
 		}
 	}
-	value = api.DeliveryEvidence{Purpose: purpose, TaskID: task, ExecutionID: credential.ExecutionID, Generation: credential.Generation, CardRevision: taskView.Revision, Commit: commit, Ref: ref, Remote: s.Info.Remote, ObservedAt: time.Now().UTC()}
-
 	key := "delivery-" + digestDelivery(value)
 	previous, err := s.Project.Delivery(ctx, task, commit)
 	state, ok = clientdelivery.Step(state, clientdelivery.Receipt{
-		SameSubject: err == nil && previous.TaskID == task && previous.Commit == commit && previous.Purpose == value.Purpose && previous.ExecutionID == value.ExecutionID && previous.Remote == value.Remote && previous.Ref == value.Ref,
+		SameSubject: err == nil && previous.TaskID == task && previous.Commit == commit && previous.Purpose == value.Purpose && previous.ExecutionID == value.ExecutionID && previous.Remote == value.Remote && previous.Ref == value.Ref && previous.HandoffProof == value.HandoffProof,
 		SameVersion: previous.Generation == value.Generation && previous.CardRevision == value.CardRevision,
 	}, params)
 	if !ok {

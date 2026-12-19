@@ -82,6 +82,9 @@ type HandoffStopWriteResult struct {
 }
 
 type TaskHandoffView struct {
+	Review         *board.HandoffReview        `json:"review,omitempty"`
+	Completion     *board.HandoffCompletion    `json:"completion,omitempty"`
+	Outcome        string                      `json:"outcome,omitempty"`
 	TaskID         string                      `json:"task_id"`
 	State          string                      `json:"state"`
 	Role           board.HandoffRole           `json:"role"`

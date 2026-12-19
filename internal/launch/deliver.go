@@ -148,6 +148,27 @@ func runDeliverCommand(rawTaskID, decision string) int {
 }
 
 func executeDeliver(ctx context.Context, session *remote.Session, cfg *config.Config, cwd, taskID, decision string) (deliverResult, error) {
+	return executeDelivery(ctx, session, cfg, cwd, taskID, decision, "", "")
+}
+
+func DeliverShared(ctx context.Context, host *remote.SharedHost, cfg *config.Config, execution remote.SharedExecution, decision, via string, verify remote.VerifyCandidate) (api.Integration, error) {
+	var out api.Integration
+	decision = strings.TrimSpace(decision)
+	if decision == "" {
+		return out, deliverError("deliver.decision_required")
+	}
+	err := host.WithTailDelivery(ctx, execution, verify, func(session *remote.Session, head string) error {
+		_, err := executeDelivery(ctx, session, cfg, execution.Path, execution.TaskID, decision, head, via)
+		if err != nil {
+			return err
+		}
+		out, err = session.Project.TaskIntegration(ctx, execution.TaskID)
+		return err
+	})
+	return out, err
+}
+
+func executeDelivery(ctx context.Context, session *remote.Session, cfg *config.Config, cwd, taskID, decision, head, via string) (deliverResult, error) {
 	result := deliverResult{
 		TaskID:                taskID,
 		DeletedRemoteBranches: []string{},
@@ -160,6 +181,9 @@ func executeDeliver(ctx context.Context, session *remote.Session, cfg *config.Co
 		return result, err
 	}
 	result.TaskID = task.TaskID
+	if (task.SharedWorktreeID != "") != (head != "") {
+		return result, deliverError("board.handoff_evidence", taskID)
+	}
 	if task.State == "done" {
 		result.AlreadyDone = true
 		result.Steps = deliverSteps{
@@ -193,6 +217,9 @@ func executeDeliver(ctx context.Context, session *remote.Session, cfg *config.Co
 	if err != nil {
 		return result, err
 	}
+	if head != "" && head != commit {
+		return result, deliverError("board.handoff_evidence", taskID)
+	}
 	result.Commit = commit
 	result.Steps.ResolveTarget = deliverStepPerformed
 
@@ -208,6 +235,12 @@ func executeDeliver(ctx context.Context, session *remote.Session, cfg *config.Co
 	result.TargetRef = targetRef
 
 	operationID := deliverOperationID(task.TaskID, task.Claim.Generation, commit)
+	if via != "" {
+		if !api.CommitSHA(via) || head == "" {
+			return result, deliverError("board.handoff_evidence", taskID)
+		}
+		operationID = deliverOperationID(task.TaskID, task.Claim.Generation, commit+"-"+via)
+	}
 	result.OperationID = operationID
 
 	existingIntegration, intDone, err := checkDeliverIntegrationDone(ctx, session, task.TaskID, task.Claim.Generation, targetRef, commit)
@@ -230,14 +263,14 @@ func executeDeliver(ctx context.Context, session *remote.Session, cfg *config.Co
 		result.Steps.PublishDelivery = deliverStepAlreadyDone
 		result.DeliveryCheck = &deliverCheckSummary{Status: deliverStepAlreadyDone}
 	} else {
-		baseCommit, err := runDeliverCheck(ctx, gitDir, session.Info.Remote, localBound, target, task.TaskID, commit, decision)
+		baseCommit, err := runDeliverCheck(ctx, gitDir, session.Info.Remote, localBound, target, task.TaskID, commit, decision, task.HandoffBase)
 		if err != nil {
 			return result, err
 		}
 		result.Steps.CheckDelivery = deliverStepPerformed
 		result.DeliveryCheck = &deliverCheckSummary{Status: check.StatusPass, BaseCommit: baseCommit}
 
-		if !intDone {
+		if !intDone && via == "" {
 			if err := session.PreflightDeliverIntegration(ctx, gitDir, task.TaskID, targetRef, commit); err != nil {
 				return result, wrapDeliverIntegrationError(err, task.TaskID, commit, decision, operationID, true)
 			}
@@ -267,6 +300,7 @@ func executeDeliver(ctx context.Context, session *remote.Session, cfg *config.Co
 			Commit:      commit,
 			TaskID:      task.TaskID,
 			Decision:    decision,
+			ViaCommit:   via,
 		})
 		if err != nil {
 			return result, wrapDeliverIntegrationError(err, task.TaskID, commit, decision, operationID, false)
@@ -290,7 +324,7 @@ func executeDeliver(ctx context.Context, session *remote.Session, cfg *config.Co
 	result.LocalSync = &localSync
 
 	switch {
-	case localBound:
+	case localBound || head != "":
 		result.Steps.CleanupRemote = deliverStepNotApplicable
 	case !syncOK:
 		result.Steps.CleanupRemote = deliverStepSkipped
@@ -527,7 +561,7 @@ func checkDeliverRecordedDecision(session *remote.Session, taskID, operationID, 
 	return nil
 }
 
-func runDeliverCheck(ctx context.Context, gitDir, expectedRemote string, localBound bool, target, taskID, commit, decision string) (string, error) {
+func runDeliverCheck(ctx context.Context, gitDir, expectedRemote string, localBound bool, target, taskID, commit, decision, base string) (string, error) {
 	var targetGitRef string
 	if localBound {
 		targetGitRef = "refs/heads/" + target
@@ -543,6 +577,9 @@ func runDeliverCheck(ctx context.Context, gitDir, expectedRemote string, localBo
 	mergeBase, err := deliverGit(ctx, gitDir, "merge-base", targetGitRef, commit)
 	if err != nil {
 		return "", err
+	}
+	if base != "" {
+		mergeBase = base
 	}
 	deliveryRes, _ := check.AnalyzeDelivery(ctx, gitDir, mergeBase, commit)
 	switch deliveryRes.Status {

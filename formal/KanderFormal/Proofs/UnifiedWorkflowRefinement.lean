@@ -432,7 +432,7 @@ private theorem lift_active_write {cfg : UnifiedConfig} {a : ProdState} {u' : Un
         rcases HandoffContract.accepted_cases h with
           ⟨gv, pr, br, rfl⟩ | rfl | ⟨g, wt, tg, bs, rfl⟩ | ⟨g, same, rfl⟩ |
           ⟨orig, pm, rfl⟩ | rfl | ⟨draft, cm, tm, pm, rfl⟩ | rfl | rfl | rfl |
-          ⟨sh, auto, rfl⟩ | ⟨sh, auto, rfl⟩ | rfl | rfl | ⟨g, rfl⟩ | rfl | rfl | ⟨ho, ig, rfl⟩
+          ⟨sh, auto, rfl⟩ | ⟨sh, auto, rfl⟩ | rfl | rfl | ⟨g, rfl⟩ | rfl | rfl | ⟨ho, ig, cl, vf, eqs, np, rfl⟩
         · simp [HandoffStandaloneEvent] at hSt
         · exact ⟨.putTaskDocument, by decide, Or.inr (Or.inr (Or.inr ⟨_, _, _, h, Or.inl rfl, rfl⟩))⟩
         · simp [HandoffStandaloneEvent] at hSt

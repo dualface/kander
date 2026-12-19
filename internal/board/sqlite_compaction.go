@@ -55,10 +55,14 @@ func buildSQLiteCompactionPlan(r *ReadTx, options CompactionOptions) (*sqliteCom
 	if err != nil {
 		return nil, err
 	}
+	held, err := r.RetainedHandoffTasks()
+	if err != nil {
+		return nil, err
+	}
 	final := func(id string) bool {
 		e, ok := view.Entries[id]
 		_, unreadable := view.documentErrors[id]
-		return ok && !unreadable && (e.State == "done" || e.State == "archived" || e.State == "trash")
+		return ok && !held[id] && !unreadable && (e.State == "done" || e.State == "archived" || e.State == "trash")
 	}
 	memberGroup := func(id string) (string, bool) {
 		text, ok := view.documents[id]

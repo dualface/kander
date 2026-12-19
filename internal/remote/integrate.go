@@ -114,6 +114,11 @@ func (s *Session) prepareIntegration(ctx context.Context, dir string, journal *A
 	if observation.Integration != nil {
 		request.ExpectedGeneration, request.ExpectedRevision = observation.Integration.Generation, observation.Integration.Revision
 	}
+	if actor.SharedWorktreeID != "" {
+		if err := s.tail.signIntegration(ctx, dir, &request); err != nil {
+			return request, false, err
+		}
+	}
 	return request, adopted, nil
 }
 

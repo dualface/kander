@@ -79,6 +79,12 @@ func runCombinedReview(options archiveOptions, cliAgent string, positional []str
 			return setupFailure(err)
 		}
 	}
+	if len(options.tasks) == 1 {
+		rest, err = options.handoffArguments(store, rest, &pinnings[0])
+		if err != nil {
+			return setupFailure(err)
+		}
+	}
 	defaultScale := pinnings[0].scale
 	if defaultScale == "" {
 		defaultScale = reviewScaleFromTask(rest[4])
@@ -103,6 +109,9 @@ func runCombinedReview(options archiveOptions, cliAgent string, positional []str
 	}
 	rest[3] = settingsRole
 	ctx, err := validateContextMode(agents[0], rest, replay, scale)
+	if options.cumulative {
+		ctx.taskSpec = "handoff"
+	}
 	var pmqa, security board.Resolution
 	if err == nil {
 		pmqa, err = resolveReviewPin(&ctx, pinnings[0], combinedRoles[0], sources[0], scale)

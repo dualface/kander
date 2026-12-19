@@ -62,6 +62,7 @@ func RequireBinding(cfg *config.Config) error {
 }
 
 type Session struct {
+	tail                 *tailAuthority
 	afterQuestion        bool
 	operationBudget      time.Duration
 	ServerURL            string

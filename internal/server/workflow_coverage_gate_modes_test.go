@@ -6,7 +6,7 @@ var workflowSites = []workflowSite{
 		"move/transition": {`call p.move`},
 	}},
 
-	{"project.go", `move`, 14, 0, map[string][]string{
+	{"project.go", `move`, 13, 0, map[string][]string{
 		"move/transition": {
 			`req.State == "working" && from != "review" && !(from == "working" && req.Authorization.DispatchID != "")`,
 			`!replayed`,
@@ -29,19 +29,23 @@ var workflowSites = []workflowSite{
 			`call p.stageCompletedProposal`,
 			`call p.refuseBareMoveOfProposal`,
 		},
-		"move/delivery": {
-			`p.info.Remote != "" && from == "working" && req.State == "review"`,
-			`p.info.Remote != "" && req.State == "done" && from != "done"`,
-			`req.State == "done"`,
-			`call p.deliveryGuard`,
-			`call p.completionIntegration`,
-		},
+		"move/delivery": {`req.State == "done"`, `call p.guardDeliveryMove`},
 		"move/recovery": {
 			`err != nil || t.State != req.State || req.ExpectedRevision == nil || t.Revision <= *req.ExpectedRevision`,
 			`req.State == "todo" && !allowMoveAppliedToTodo(t, true)`,
 		},
 	}},
 
+	{"handoff_delivery.go", `guardDeliveryMove`, 4, 0, map[string][]string{
+		"move/delivery": {
+			`p.info.Remote == "" && (req.State == "done" || req.State == "review")`,
+			`else`,
+			`frozen || req.Handoff != nil`,
+			`p.info.Remote != "" && from == "working" && req.State == "review"`,
+			`p.info.Remote != "" && req.State == "done" && from != "done"`,
+			`call p.deliveryGuard`, `call p.completionIntegration`, `call p.stageHandoffCompletion`,
+		},
+	}},
 	{"http.go", `"POST " + task + "/requests"`, 1, 0, map[string][]string{
 		"requests/create": {`call p.createRequest`},
 	}},
@@ -176,11 +180,12 @@ var workflowSites = []workflowSite{
 		},
 	}},
 
-	{"integration_validation.go", `integrationFacts`, 8, 0, map[string][]string{
+	{"integration_validation.go", `integrationFacts`, 9, 0, map[string][]string{
 		"integrations/claim/deliver": {
 			`input.GroupID != ""`,
 			`range input.Members`,
 			`board.TaskGroupFrom(snapshot.Text) != input.GroupID`,
+			`found && input.GroupID == ""`, `call p.checkHandoffIntegration`,
 			`!workflow.Allows(memberdelivery.SameVersion{Bound: binds, Revision: snapshot.Revision == member.Revision, Generation: claim.Generation == member.Generation})`,
 			`purpose == memberdelivery.PurposeDeliver`,
 			`switch next.Action`,
@@ -458,7 +463,7 @@ var workflowSites = []workflowSite{
 		},
 	}},
 
-	{"review_runtime.go", `"POST " + base + "/prepare"`, 10, 0, map[string][]string{
+	{"review_runtime.go", `"POST " + base + "/prepare"`, 11, 0, map[string][]string{
 		"reviews/prepare": {
 			`err != nil || len(hash) != 32 || len(secret) != 64 || request.WriterHash != tokenHash(secret) || !api.ValidIdentity(client)`,
 			`lookupErr != nil`,
@@ -471,6 +476,7 @@ var workflowSites = []workflowSite{
 			`range request.Input.TaskIDs`,
 			`!standing`,
 			`else`,
+			`call tx.CheckHandoffReviewInput`,
 			`call tx.PrepareReviewRunFull`,
 		},
 		"reviews/retry": {

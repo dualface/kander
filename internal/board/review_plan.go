@@ -115,6 +115,9 @@ func (tx *Tx) createReviewPlan(p ReviewPlan, restrictNewShape bool, attest Batch
 		return err
 	}
 	p.TaskIDs = ids
+	if err := tx.CheckHandoffPlan(p); err != nil {
+		return err
+	}
 	return tx.runBoardTx(func(tx *Transaction) error {
 		language, err := reviewCards(tx, ids, p.ReportLanguage, "")
 		if err != nil {

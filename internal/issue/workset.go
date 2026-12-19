@@ -12,13 +12,18 @@ import (
 var sourceIssueLine = regexp.MustCompile(`^SOURCE_ISSUE: (\S+) \(anchor: ([a-z0-9-]+)\)$`)
 
 type WorkCard struct {
-	TaskID string `json:"task_id"`
-	State  string `json:"state"`
-	Result string `json:"result,omitempty"`
+	TaskID         string `json:"task_id"`
+	State          string `json:"state"`
+	Result         string `json:"result,omitempty"`
+	HandoffOutcome string `json:"handoff_outcome,omitempty"`
+	completion     *board.HandoffCompletion
 }
 
 func (c WorkCard) Complete() bool {
-	return assessmentAccepts(assessment.Complete{Done: c.State == "done", Archived: c.State == "archived", Completed: c.Result == "completed"})
+	if c.HandoffOutcome != "" && c.HandoffOutcome != "delivered" && c.HandoffOutcome != "no_delivery" {
+		return false
+	}
+	return assessmentAccepts(assessment.Complete{Done: c.State == "done" || c.State == "handed_off" && c.HandoffOutcome != "", Archived: c.State == "archived", Completed: c.Result == "completed"})
 }
 
 func (c WorkCard) Withdrawn() bool {
@@ -82,14 +87,24 @@ func workCardOf(entry board.Entry, text string) WorkCard {
 	return WorkCard{TaskID: entry.TaskID, State: entry.State, Result: strings.TrimSpace(board.MetadataFrom(text, board.FieldResult))}
 }
 
-func workSetsFrom(view board.Board, index Index) map[string]WorkSet {
+func workSetsFrom(r *board.ReadTx, view board.Board, index Index) (map[string]WorkSet, error) {
+	outcomes, err := r.HandoffOutcomes()
+	if err != nil {
+		return nil, err
+	}
+	resolve := func(id, text string) WorkCard {
+		card := workCardOf(view.Entries[id], text)
+		card.HandoffOutcome = outcomes[id].Status
+		card.completion = outcomes[id].Completion
+		return card
+	}
 	sets := make(map[string]WorkSet, len(index))
 	anchors := make(map[string]struct{}, len(index))
 	for key, local := range index {
 		anchors[local.TaskID] = struct{}{}
 		anchor := WorkCard{TaskID: local.TaskID, State: local.State}
 		if text, err := view.Document(local.TaskID); err == nil {
-			anchor = workCardOf(view.Entries[local.TaskID], text)
+			anchor = resolve(local.TaskID, text)
 		}
 		sets[key] = WorkSet{SourceKey: key, Anchor: anchor}
 	}
@@ -101,7 +116,7 @@ func workSetsFrom(view board.Board, index Index) map[string]WorkSet {
 		if err != nil {
 			continue
 		}
-		card := workCardOf(view.Entries[id], text)
+		card := resolve(id, text)
 		for _, ref := range sourceIssueRefs(text) {
 			set, ok := sets[ref[0]]
 			if !assessmentAccepts(assessment.SiblingInclusion{
@@ -122,5 +137,5 @@ func workSetsFrom(view board.Board, index Index) map[string]WorkSet {
 		sort.Slice(set.Excluded, func(i, j int) bool { return set.Excluded[i].TaskID < set.Excluded[j].TaskID })
 		sets[key] = set
 	}
-	return sets
+	return sets, nil
 }

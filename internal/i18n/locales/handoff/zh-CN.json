@@ -1,4 +1,5 @@
 {
+  "board.handoff_evidence": "任务 {{.V0}} 需要完整的累计审核、验证记录及共享主机提供的 Git 证据。",
   "remote.shared_conflict": "共享工作树、执行身份或交接证据不匹配。请保留现场，在原机核实。",
   "remote.shared_stop_required": "原执行者或其子进程可能仍在运行。确认停写前请保留共享工作树。",
   "board.handoff_invalid_target": "任务 {{.V0}} 的 HANDOFF_TO 值 {{.V1}} 无效：必须为同一项目内的单个规范任务 ID",

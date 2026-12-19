@@ -91,8 +91,26 @@ func uniqueSorted(values []string) []string {
 	return slices.Compact(sorted)
 }
 
-func resultEvidence(snapshot board.Snapshot, key string, repository Repository, number int, taskID string, anchor bool, read func(string) ([]byte, bool, error)) (ResultCard, error) {
-	if !workCardOf(snapshot.Entry, snapshot.Text).Complete() {
+func (member WorkCard) report(read func(string) ([]byte, bool, error)) ([]byte, bool, error) {
+	report, ok, err := read("report.md")
+	if err != nil || member.completion == nil {
+		return report, ok, err
+	}
+	c := member.completion
+	for _, card := range c.Results.Cards {
+		if card.TaskID == member.TaskID {
+			evidence, err := json.Marshal(card)
+			if err != nil {
+				return nil, false, err
+			}
+			return append(report, []byte("\nCumulative delivery "+c.Review.Tail+" at "+c.Confirmation.Head+"\n"+string(evidence))...), true, nil
+		}
+	}
+	return nil, false, resultError("missing cumulative assessment")
+}
+
+func (member WorkCard) resultEvidence(snapshot board.Snapshot, key string, repository Repository, number int, taskID string, anchor bool, read func(string) ([]byte, bool, error)) (ResultCard, error) {
+	if member.TaskID != taskID || !member.Complete() {
 		return ResultCard{}, resultError("card " + taskID + " is no longer complete")
 	}
 	if anchor {
@@ -111,7 +129,7 @@ func resultEvidence(snapshot board.Snapshot, key string, repository Repository, 
 			return ResultCard{}, err
 		}
 	}
-	report, hasReport, err := read("report.md")
+	report, hasReport, err := member.report(read)
 	if err != nil {
 		return ResultCard{}, err
 	}

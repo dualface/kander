@@ -147,43 +147,47 @@ type MoveReceipt struct {
 }
 
 type Task struct {
-	SharedWorktreeID string            `json:"shared_worktree_id,omitempty"`
-	MoveReceipt      *MoveReceipt      `json:"move_receipt,omitempty"`
-	Delivery         *DeliveryEvidence `json:"delivery,omitempty"`
-	ObservedAt       time.Time         `json:"observed_at"`
-	TaskID           string            `json:"task_id"`
-	State            string            `json:"state"`
-	Revision         uint64            `json:"revision"`
-	OperationID      string            `json:"operation_id,omitempty"`
-	Text             string            `json:"text"`
-	Claim            *ClaimView        `json:"claim,omitempty"`
+	HandoffBase       string            `json:"handoff_base,omitempty"`
+	HandoffReviewSize string            `json:"handoff_review_size,omitempty"`
+	HandoffOutcome    string            `json:"handoff_outcome,omitempty"`
+	SharedWorktreeID  string            `json:"shared_worktree_id,omitempty"`
+	MoveReceipt       *MoveReceipt      `json:"move_receipt,omitempty"`
+	Delivery          *DeliveryEvidence `json:"delivery,omitempty"`
+	ObservedAt        time.Time         `json:"observed_at"`
+	TaskID            string            `json:"task_id"`
+	State             string            `json:"state"`
+	Revision          uint64            `json:"revision"`
+	OperationID       string            `json:"operation_id,omitempty"`
+	Text              string            `json:"text"`
+	Claim             *ClaimView        `json:"claim,omitempty"`
 }
 
 type TaskSummary struct {
-	Revision     uint64       `json:"revision"`
-	TaskID       string       `json:"task_id"`
-	Title        string       `json:"title"`
-	State        string       `json:"state"`
-	Kind         string       `json:"kind"`
-	Difficulty   string       `json:"difficulty,omitempty"`
-	Risk         string       `json:"risk,omitempty"`
-	Scale        string       `json:"scale,omitempty"`
-	Type         string       `json:"type"`
-	TaskGroup    string       `json:"task_group"`
-	HandoffTo    string       `json:"handoff_to,omitempty"`
-	Owner        string       `json:"owner"`
-	Submitter    string       `json:"submitter"`
-	Request      bool         `json:"request"`
-	Assignee     string       `json:"assignee"`
-	DecisionMode DecisionMode `json:"decision_mode"`
-	CreatedAt    string       `json:"created_at"`
-	StartedAt    string       `json:"started_at"`
-	CompletedAt  string       `json:"completed_at"`
-	Time         string       `json:"time"`
-	Result       string       `json:"result"`
-	Claim        *ClaimView   `json:"claim,omitempty"`
-	Session      string       `json:"session,omitempty"`
-	Window       string       `json:"window,omitempty"`
+	HandoffOutcome string       `json:"handoff_outcome,omitempty"`
+	Revision       uint64       `json:"revision"`
+	TaskID         string       `json:"task_id"`
+	Title          string       `json:"title"`
+	State          string       `json:"state"`
+	Kind           string       `json:"kind"`
+	Difficulty     string       `json:"difficulty,omitempty"`
+	Risk           string       `json:"risk,omitempty"`
+	Scale          string       `json:"scale,omitempty"`
+	Type           string       `json:"type"`
+	TaskGroup      string       `json:"task_group"`
+	HandoffTo      string       `json:"handoff_to,omitempty"`
+	Owner          string       `json:"owner"`
+	Submitter      string       `json:"submitter"`
+	Request        bool         `json:"request"`
+	Assignee       string       `json:"assignee"`
+	DecisionMode   DecisionMode `json:"decision_mode"`
+	CreatedAt      string       `json:"created_at"`
+	StartedAt      string       `json:"started_at"`
+	CompletedAt    string       `json:"completed_at"`
+	Time           string       `json:"time"`
+	Result         string       `json:"result"`
+	Claim          *ClaimView   `json:"claim,omitempty"`
+	Session        string       `json:"session,omitempty"`
+	Window         string       `json:"window,omitempty"`
 }
 
 type TaskList struct {
@@ -239,6 +243,7 @@ type Document struct {
 }
 
 type Move struct {
+	Handoff          *board.HandoffConfirmation   `json:"handoff,omitempty"`
 	Authorization    board.ExecutionAuthorization `json:"authorization,omitzero"`
 	DeliveryCommit   string                       `json:"delivery_commit,omitempty"`
 	Disposition      *board.ArtifactReference     `json:"disposition,omitempty"`

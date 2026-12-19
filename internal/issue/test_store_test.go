@@ -93,8 +93,8 @@ func LoadWorkSets(root string) (map[string]WorkSet, error) {
 		if e != nil {
 			return e
 		}
-		out = workSetsFrom(view, indexFromReadTx(r, view))
-		return nil
+		out, e = workSetsFrom(r, view, indexFromReadTx(r, view))
+		return e
 	})
 	return out, err
 }

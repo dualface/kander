@@ -236,8 +236,12 @@ func (tx *Tx) PruneArchived() (PruneReport, error) {
 		})
 		settledGroups[g] = workflow.CompletionAllows(completionevidence.SettledGroup{Readable: true, Nonempty: len(members) != 0, AllEnded: allEnded})
 	}
+	held, err := tx.RetainedHandoffTasks()
+	if err != nil {
+		return report, err
+	}
 	settled := func(id string) bool {
-		if !taskIDRe.MatchString(id) {
+		if held[id] || !taskIDRe.MatchString(id) {
 			return false
 		}
 		g := groupOf[id]

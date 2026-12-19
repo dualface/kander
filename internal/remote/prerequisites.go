@@ -180,7 +180,7 @@ func (s *Session) VerifyStandalonePrerequisitesExcluding(ctx context.Context, di
 				return nil, err
 			}
 		}
-		if !board.TaskSatisfiesPrerequisite(prereq.State, prereq.Text) {
+		if !board.TaskSatisfiesPrerequisite(prereq.State, prereq.Text) || prereq.SharedWorktreeID != "" && prereq.HandoffOutcome != "delivered" && prereq.HandoffOutcome != "no_delivery" {
 			res := strings.TrimSpace(board.MetadataFrom(prereq.Text, board.FieldResult))
 			if res == "" {
 				res = "-"

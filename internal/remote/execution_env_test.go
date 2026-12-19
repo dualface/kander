@@ -9,22 +9,17 @@ import (
 	"github.com/dualface/kander/v2/internal/install"
 	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testtemp"
 )
 
 func TestMain(m *testing.M) {
 	clearExecutionEnv()
 	langtest.Clear()
-	// No test of this package sees the Homebrew kander of the host.
 	install.HideBrewKanderForTests()
 	install.HideWingetKanderForTests()
-	os.Exit(m.Run())
+	os.Exit(testtemp.Run(m))
 }
 
-// clearExecutionEnv drops the execution identity an executing agent session
-// carries. Session picks only that execution's credential when the variable
-// is set, so the tests would depend on the runner's session; a test that
-// needs a value sets it with t.Setenv. os.Unsetenv rather than an empty value,
-// because serverInteractive tells a set variable from an absent one.
 func clearExecutionEnv() {
 	for _, name := range []string{process.EnvExecutionID, process.EnvCoordinatorExecutionID} {
 		if err := os.Unsetenv(name); err != nil {
@@ -33,9 +28,6 @@ func clearExecutionEnv() {
 	}
 }
 
-// TestMainClearsInheritedExecutionEnv re-runs this test binary with both
-// execution identity variables set, so the regression shows up in an ordinary
-// run where the runner's session carries neither.
 func TestMainClearsInheritedExecutionEnv(t *testing.T) {
 	const childMarker = "KANDER_REMOTE_TEST_EXECUTION_ENV_CHILD"
 	names := []string{process.EnvExecutionID, process.EnvCoordinatorExecutionID}

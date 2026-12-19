@@ -147,6 +147,32 @@ func (p *project) executionBranchMatches(r *board.ReadTx, id string, claim claim
 }
 
 func checkSharedDocument(r *board.ReadTx, s board.Snapshot, doc api.Document) error {
+	if strings.HasPrefix(doc.Path, "handoff/") {
+		f, ok, err := r.GetHandoffFreeze(s.Entry.TaskID)
+		if err != nil {
+			return err
+		}
+		if ok && f.Role == board.HandoffRoleTail {
+			commit := strings.TrimSuffix(strings.TrimPrefix(doc.Path, "handoff/"), ".json")
+			if !claimedState(s.Entry.State) || !api.CommitSHA(commit) || doc.Path != board.HandoffResultsPath(commit) {
+				return tailRefusal()
+			}
+			h, err := r.CumulativeReview(f)
+			if err != nil {
+				return err
+			}
+			if _, err := h.CheckResults([]byte(doc.Text), commit, false); err != nil {
+				return err
+			}
+			if old, found, err := r.ReadDocument(s.Entry.TaskID, doc.Path); err != nil {
+				return err
+			} else if found && string(old) != doc.Text {
+				if _, err := h.CheckResults(old, commit, true); err == nil {
+					return tailRefusal()
+				}
+			}
+		}
+	}
 	if doc.Path != "spec.md" || board.MetadataFrom(s.Text, board.FieldTaskBranch) == board.MetadataFrom(doc.Text, board.FieldTaskBranch) {
 		return nil
 	}
@@ -172,8 +198,8 @@ func (p *project) checkSharedStage(r *board.ReadTx, s board.Snapshot, f board.Ha
 	if err != nil {
 		return err
 	}
-	if evidence.ExecutionID != claim.ExecutionID || evidence.Generation != claim.Generation || evidence.CardRevision != s.Revision || evidence.Purpose != "delivery" {
+	if evidence.ExecutionID != claim.ExecutionID || evidence.Generation != claim.Generation || evidence.CardRevision != s.Revision || evidence.Purpose != board.HandoffPurpose(f.HeadBaseCommit, req.HandoffCommit) {
 		return apiError(api.CodeEvidenceIncomplete, "handoff requires a published commit at the current generation and revision")
 	}
-	return p.validateDeliveryEvidence(s.Entry.TaskID, evidence, true)
+	return p.validateDeliveryEvidence(s.Entry.TaskID, evidence, req.HandoffCommit != f.HeadBaseCommit)
 }

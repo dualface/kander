@@ -114,6 +114,9 @@ func (p *project) publishDelivery(scope receiptScope, task string, input api.Del
 			if readErr != nil {
 				return readErr
 			}
+			if err := p.checkHandoffPublication(tx, claim, input); err != nil {
+				return err
+			}
 			if input.Purpose == "baseline" {
 				if err := p.checkAndBindHandoffBaselineTx(tx, task, input.Commit); err != nil {
 					return err

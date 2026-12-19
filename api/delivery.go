@@ -10,9 +10,8 @@ import (
 	"github.com/dualface/kander/v2/internal/workflow"
 )
 
-// DeliveryEvidence records an authenticated holder's successful push and exact
-// remote-ref observation. The server stores these facts; it never runs Git.
 type DeliveryEvidence struct {
+	HandoffProof string    `json:"handoff_proof,omitempty"`
 	Purpose      string    `json:"purpose,omitempty"`
 	TaskID       string    `json:"task_id"`
 	ExecutionID  string    `json:"execution_id"`
@@ -24,7 +23,6 @@ type DeliveryEvidence struct {
 	ObservedAt   time.Time `json:"observed_at"`
 }
 
-// MatchesContribution checks the latest publication against the frozen contribution.
 func (d *DeliveryEvidence) MatchesContribution(commit, execution string, generation uint64) bool {
 	facts := memberdelivery.Publication{Found: d != nil}
 	if d != nil {
@@ -40,14 +38,10 @@ func CommitSHA(value string) bool {
 	return len(value) == 40 && strings.Trim(value, "0123456789abcdef") == ""
 }
 
-// DeliveryRef is immutable per commit and ownership generation. Late pushes
-// from an expired execution cannot move the successor's delivery reference.
 func DeliveryRef(project, task string, generation uint64, commit string) string {
 	return fmt.Sprintf("refs/heads/kander/%s/%s/g%d/%s", project, task, generation, commit)
 }
 
-// SafeGitRemote prevents credentials from entering shared project evidence.
-// SSH's conventional user name is allowed; passwords and HTTP userinfo are not.
 func SafeGitRemote(remote string) bool {
 	if remote == "" || strings.TrimSpace(remote) != remote || strings.ContainsAny(remote, "\x00\r\n") || strings.HasPrefix(remote, "-") || strings.Contains(remote, "::") {
 		return false

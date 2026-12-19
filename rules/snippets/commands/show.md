@@ -46,6 +46,8 @@ kander show --document plan.md 20261118-example-task
 - `claim.branch_snapshot` (object, omitted when absent): the branch model the server fixed at the first claim, `{branch_mode, policy_revision, scope}`; `scope` is `task` for the card's own snapshot or `group` for its task group's. The card's mainline branch comes from it (`main` for `main-only`, `develop` otherwise), not from `kander config --json` (`snippets/git-integrate.md` "Integration Target"). A card or group claimed before snapshots existed has none.
 - With `--json` and `--document`: `path` (the requested relative path), `text`, `sha256` (the hex digest of `text`), and `expected_revision` (the card revision).
 
+A shared task may also carry the chain outcome. A tail exposes its cumulative review base and size. A handed-off predecessor retains its state after the tail completes.
+
 ## Rejections
 
 - A missing task ID, a task ID that is an option, more than one task ID, a `--document` without a value, or a repeated `--document` is a usage error; an unknown card is an error.

@@ -39,6 +39,8 @@ kander next 20261118-example-task
 - Text mode prints `Task`, `State`, `Phase`, the English `step` guidance (at most 1500 bytes), `Commands` (when non-empty), and `Read: <file> "<section>"` (when that step needs a rule section).
 - With `--json`: one object with `task_id` (string), `state` (string), `phase` (string), `step` (English string, at most 1500 bytes), `commands` (string array, `[]` when empty), and optional `read` (`{"file": "...", "section": "..."}`, omitted when no rule file is needed for this step).
 
+For an internal shared tail the implementation range begins at the head baseline. Delivery and completion point to the shared host. Preserve the shared checkout and refs for dismissal.
+
 ## Rejections
 
 - Missing or extra positional arguments, or an unknown flag: usage error (exit 2) before contacting the service.

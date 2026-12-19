@@ -7,8 +7,6 @@ import (
 	"time"
 )
 
-// IntegrationMember freezes one member's execution and optional contribution.
-// Non-contributors still belong to the complete group topology.
 type IntegrationMember struct {
 	TaskID         string `json:"task_id"`
 	Revision       uint64 `json:"revision"`
@@ -26,12 +24,6 @@ type IntegrationObservation struct {
 	Ticket      string       `json:"ticket"`
 }
 
-// Containment values record how a reviewed commit reaches the target branch.
-// A via request names the commit the target branch holds afterwards in
-// ViaCommit. ViaAutoMerge marks that commit as a merge the client generated
-// from the observed target and the reviewed commit, or from the caller's via
-// commit when ViaSource records it. ViaSource also appears when the target
-// already contains the caller's via commit and ViaCommit is the target.
 const (
 	IntegrationFastForward = "fast_forward"
 	IntegrationContained   = "contained"
@@ -39,8 +31,6 @@ const (
 	IntegrationReplayed    = "replayed"
 )
 
-// IntegrationReplay records the review range and the commits of the target
-// branch whose patches equal it, one for one and in order.
 type IntegrationReplay struct {
 	ReviewBase   string `json:"review_base"`
 	ReviewTarget string `json:"review_target"`
@@ -49,26 +39,28 @@ type IntegrationReplay struct {
 }
 
 type IntegrationRequest struct {
-	AlreadyContained   bool                `json:"already_contained,omitzero"`
-	Containment        string              `json:"containment,omitzero"`
-	ViaCommit          string              `json:"via_commit,omitzero"`
-	ViaAutoMerge       bool                `json:"via_auto_merge,omitzero"`
-	ViaSource          string              `json:"via_source,omitzero"`
-	Replay             *IntegrationReplay  `json:"replay,omitzero"`
-	ObservationTicket  string              `json:"observation_ticket"`
-	ExpectedRevision   uint64              `json:"expected_revision"`
-	Edges              []IntegrationEdge   `json:"edges"`
-	Purpose            string              `json:"purpose"`
-	TargetRef          string              `json:"target_ref"`
-	BaseCommit         string              `json:"base_commit"`
-	ExpectedTarget     string              `json:"expected_target,omitempty"`
-	Commit             string              `json:"commit"`
-	GroupID            string              `json:"group_id,omitempty"`
-	ExecutionID        string              `json:"execution_id"`
-	ActorExecutionID   string              `json:"actor_execution_id"`
-	ExpectedGeneration uint64              `json:"expected_generation"`
-	Decision           string              `json:"decision"`
-	Members            []IntegrationMember `json:"members"`
+	HandoffVerification string              `json:"handoff_verification,omitempty"`
+	HandoffProof        string              `json:"handoff_proof,omitempty"`
+	AlreadyContained    bool                `json:"already_contained,omitzero"`
+	Containment         string              `json:"containment,omitzero"`
+	ViaCommit           string              `json:"via_commit,omitzero"`
+	ViaAutoMerge        bool                `json:"via_auto_merge,omitzero"`
+	ViaSource           string              `json:"via_source,omitzero"`
+	Replay              *IntegrationReplay  `json:"replay,omitzero"`
+	ObservationTicket   string              `json:"observation_ticket"`
+	ExpectedRevision    uint64              `json:"expected_revision"`
+	Edges               []IntegrationEdge   `json:"edges"`
+	Purpose             string              `json:"purpose"`
+	TargetRef           string              `json:"target_ref"`
+	BaseCommit          string              `json:"base_commit"`
+	ExpectedTarget      string              `json:"expected_target,omitempty"`
+	Commit              string              `json:"commit"`
+	GroupID             string              `json:"group_id,omitempty"`
+	ExecutionID         string              `json:"execution_id"`
+	ActorExecutionID    string              `json:"actor_execution_id"`
+	ExpectedGeneration  uint64              `json:"expected_generation"`
+	Decision            string              `json:"decision"`
+	Members             []IntegrationMember `json:"members"`
 }
 
 type Integration struct {
@@ -109,8 +101,6 @@ func IntegrationID(ref string) string {
 	return "i-" + hex.EncodeToString(sum[:])
 }
 
-// IntegrationTarget accepts a conservative complete heads ref. Git performs
-// its own check-ref-format on the client before any network mutation.
 func IntegrationTarget(ref string) bool {
 	if !strings.HasPrefix(ref, "refs/heads/") || len(ref) > 512 || strings.HasSuffix(ref, "/") || strings.Contains(ref, "..") || strings.Contains(ref, "//") {
 		return false
@@ -128,8 +118,6 @@ func IntegrationTarget(ref string) bool {
 	return true
 }
 
-// IntegrationSourceRef publishes a coordinator's composed commit without
-// borrowing any member's delivery namespace or replacing a mutable branch.
 func IntegrationSourceRef(project, execution, commit string) string {
 	return "refs/heads/kander/" + project + "/integrations/" + execution + "/" + commit
 }

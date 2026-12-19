@@ -104,6 +104,7 @@ func (p *project) list(ctx context.Context, query api.TaskListOptions) (api.Task
 	var rows []board.TaskRow
 	var more bool
 	var outgoing map[string]string
+	var outcomes map[string]board.ChainOutcome
 	err = p.readTx(ctx, func(r *board.ReadTx) error {
 		var e error
 		rows, more, e = r.ListTasks(board.TaskListQuery{
@@ -119,12 +120,18 @@ func (p *project) list(ctx context.Context, query api.TaskListOptions) (api.Task
 			return e
 		}
 		outgoing, _, e = r.AllHandoffEdges()
+		if e == nil && len(outgoing) > 0 {
+			outcomes, e = r.HandoffOutcomes()
+		}
 		return e
 	})
 	if err != nil {
 		return api.TaskList{}, err
 	}
 	out := makeTaskList(rows, outgoing, nil, cursor, p.server.now())
+	for i, t := range out.Tasks {
+		out.Tasks[i].HandoffOutcome = outcomes[t.TaskID].Status
+	}
 	if more {
 		last := rows[len(rows)-1].Position()
 		raw, _ := json.Marshal(taskListCursor{Scope: p.pageScope(query), Position: last})

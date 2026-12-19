@@ -65,6 +65,9 @@ func (s *Session) integrationRole(options IntegrationOptions) (Credential, error
 	if !workflow.Allows(memberdelivery.Credential{Found: found, Lost: value.Lost, Grouped: options.GroupID != "", GroupCredential: value.ResourceKind == "group", CardCredential: value.ResourceKind == ""}) {
 		return value, integrationFailure("remote.execution_holder_required")
 	}
+	if value.SharedWorktreeID != "" && (s.tail == nil || s.tail.run.ExecutionID != value.ExecutionID) {
+		return value, sharedConflict()
+	}
 	return value, nil
 }
 

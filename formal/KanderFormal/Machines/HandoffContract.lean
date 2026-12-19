@@ -211,11 +211,14 @@ def breakChainEvent : EventDecl where
 
 def completeTailEvent : EventDecl where
   name := "completeTail"
-  args := [boolArg "hasOutgoing", boolArg "integrated"]
+  args := [boolArg "hasOutgoing", boolArg "integrated", boolArg "closed", boolArg "verified",
+    boolArg "allEqual", boolArg "unpublished"]
   guard := andE (phaseIs "succPhase" "working")
     (andE (f "succHeld")
       (andE (notE (f "chainBroken"))
-        (andE (notE (a "hasOutgoing")) (a "integrated"))))
+        (andE (notE (a "hasOutgoing"))
+          (andE (a "closed") (andE (a "verified")
+            (orE (a "integrated") (andE (a "allEqual") (a "unpublished"))))))))
   assigns := [
     ("succPhase", .enumLit "phase" "done"),
     ("succHeld", ff),

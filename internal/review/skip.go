@@ -141,11 +141,16 @@ func executeReviewSkip(ctx context.Context, session *remote.Session, cfg *config
 	}
 
 	recordedBase := recordedSkipBaseline(session, task)
-	base, target, err := resolveSkipTargets(cwd, session.Info.Remote != "", recordedBase, flagBase)
+	base, target, err := resolveSkipTargets(cwd, session.Info.Remote != "" && task.HandoffBase == "", recordedBase, flagBase)
 	if err != nil {
 		return skipResult{}, err
 	}
 
+	if task.HandoffBase != "" {
+		if err := verifyClosureHead(cwd, target); err != nil {
+			return skipResult{}, err
+		}
+	}
 	reportLang := strings.TrimSpace(board.MetadataFrom(task.Text, board.FieldLanguage))
 	if reportLang == "" {
 		reportLang = strings.TrimSpace(cfg.AgentLanguage)
@@ -196,6 +201,9 @@ func executeReviewSkip(ctx context.Context, session *remote.Session, cfg *config
 }
 
 func recordedSkipBaseline(session *remote.Session, task api.Task) string {
+	if api.CommitSHA(task.HandoffBase) {
+		return task.HandoffBase
+	}
 	if task.Claim == nil {
 		return ""
 	}

@@ -30,7 +30,13 @@ var vectorEvents = []Event{
 	ControlledUpdate{}, OrderSuccessor{SameHost: true}, OrderSuccessor{SameHost: true, AutoAdvance: true},
 	OrderSuccessor{AutoAdvance: true}, ClaimSuccessor{SameHost: true}, ClaimSuccessor{SameHost: true, AutoAdvance: true},
 	ClaimSuccessor{}, ReleaseOrder{}, RollbackSuccessor{}, PredWrite{G: 1}, PredWrite{G: 2}, PredComplete{}, BreakChain{},
-	CompleteTail{Integrated: true}, CompleteTail{HasOutgoing: true, Integrated: true}, CompleteTail{},
+	CompleteTail{Integrated: true, Closed: true, Verified: true},
+	CompleteTail{HasOutgoing: true, Integrated: true, Closed: true, Verified: true},
+	CompleteTail{Closed: true, Verified: true, AllEqual: true, Unpublished: true},
+	CompleteTail{Closed: true, Verified: true, Unpublished: true},
+	CompleteTail{Closed: true, Verified: true, AllEqual: true},
+	CompleteTail{Closed: true, AllEqual: true, Unpublished: true},
+	CompleteTail{Verified: true, AllEqual: true, Unpublished: true},
 }
 
 func encodeParams(p Params) string {
@@ -97,7 +103,7 @@ func encodeEvent(e Event) string {
 	case BreakChain:
 		return vectortest.Event("breakChain")
 	case CompleteTail:
-		return vectortest.Event("completeTail", "hasOutgoing", vectortest.Bool(ev.HasOutgoing), "integrated", vectortest.Bool(ev.Integrated))
+		return vectortest.Event("completeTail", "hasOutgoing", vectortest.Bool(ev.HasOutgoing), "integrated", vectortest.Bool(ev.Integrated), "closed", vectortest.Bool(ev.Closed), "verified", vectortest.Bool(ev.Verified), "allEqual", vectortest.Bool(ev.AllEqual), "unpublished", vectortest.Bool(ev.Unpublished))
 	}
 	return "null"
 }

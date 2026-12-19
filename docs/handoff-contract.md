@@ -56,7 +56,7 @@ While frozen:
   4. Replays identically if the same holder repeats the exact handoff core; rejects conflicting payloads with `handoff_conflict`.
   5. If an active contract-matching `StartAuthorization` already covers the successor, atomically stages a durable `SuccessorStartIntent`.
 - `handed_off` is **not** final delivery:
-  - It never satisfies `PREREQUISITES`, never triggers issue completion (`WorkSet.Ready()`), never triggers auto-archiving/pruning, and never marks evidence cleanup ready (`GET .../evidence-cleanup` returns `Ready: false`).
+  - It cannot satisfy `PREREQUISITES` or trigger issue completion on its own. The tail's confirmed outcome can later satisfy an issue linked to this member. The handoff never triggers automatic archival or pruning. Evidence cleanup stays blocked until dismissal.
   - Only `handed_off -> archived | trash` is permitted after handoff; returning to `working`, `todo`, `review`, or `done` is rejected.
   - If a successor is missing, cancelled, or trashed, the predecessor remains preserved in `handed_off`, pending/ordered intents and bound start orders are cancelled, and the predecessor is never auto-promoted to `tail`.
 - **Origin-host stop-write confirmation** (`POST /api/v1/projects/{project}/tasks/{task}/handoff/stop-write`) is a separate server-clocked step:
@@ -94,7 +94,7 @@ While frozen:
 
 ## Host execution and recovery
 
-The internal shared runtime is opt-in for isolated integration. It uses the existing protocol 13 routes with both endpoints upgraded. Ordinary CLI and TUI starts, manual claim commands, host start runners and resume keep refusing these cards. Public entry points, scheduling, cumulative delivery and final dismissal belong to later steps.
+The internal shared runtime is opt-in for isolated integration. It uses the existing protocol 13 routes with both endpoints upgraded. Ordinary CLI and TUI starts, manual claim commands, host start runners and resume keep refusing these cards. Public entry points, scheduling and final dismissal belong to later steps.
 
 ### First claim and attachment
 
@@ -132,3 +132,42 @@ A manual `rebuild` request can attach an unclaimed designated successor to a dif
 ## Formal Verification and Downstream Integration
 
 The core handoff invariants are formalized and proved in [HandoffContract](../formal/KanderFormal/Machines/HandoffContract.lean) and [HandoffContract proofs](../formal/KanderFormal/Proofs/HandoffContract.lean), with generated Go kernel `internal/statemachine/handoffcontract/zz_generated.go`, and integrated into the unified production route model ([workflow-entry-coverage.md](workflow-entry-coverage.md)). Ordinary CLI/TUI `start` and manual `claim` refuse handoff cards until the user-facing launch flow is enabled. The [client worktree model](formal-verification-worker-client.md#client-worktree-continuation-cleanup-rebind-and-delivery) covers the host-side transitions.
+
+## Cumulative tail delivery
+
+This is an internal protocol 13 workflow for isolated deployments of matching client and server builds. It adds optional fields to the existing routes. A contract-only claim or an old shared fixture without the required frozen evidence cannot authorize completion. Existing ordinary cards, their no-delivery reviews and legacy groups keep their paths.
+
+### Review scope and evidence
+
+The head claim freezes each contract digest, threat model digest and the largest card size. The frozen head baseline O remains the review base even when the tail starts at a later handoff H. Every stage must descend from its own starting commit. The supervisor publishes a baseline at O and delivery evidence for any other tip. A tail starting at H can promote that exact SHA to a delivery in its own generation. The service retains the original baseline separately.
+
+The tail task exposes `handoff_base` and `handoff_review_size`. Read `review` from the active tail's `GET .../tasks/{task}/handoff` response. Its ordered `cards` contain the frozen fields and their digests, threat models and predecessor stage records. Resolve outstanding items directly on the tail. Write `handoff/<full-HEAD-SHA>.json` on the tail with the current revision. Use the following shape, repeating the assessment once for **every** card, including the tail, in chain order.
+
+```json
+{
+  "commit": "<full-HEAD-SHA>",
+  "cards": [
+    {
+      "task_id": "<member-id>",
+      "digest": "<digest-from-review>",
+      "criteria": [{"passed": true, "evidence": "The regression test passed"}],
+      "verification": "Commands run and results",
+      "risks": "Remaining risks or none"
+    }
+  ]
+}
+```
+
+Each checkbox requires one result in contract order. Include failures in review evidence. Replace an unsuccessful assessment after retesting. A passing assessment is immutable. A changed commit needs fresh results. Final delivery and completion require every criterion to pass. Keep verification text free of secrets as it also supplies issue evidence.
+
+Create a tail-only review plan starting at O. Apply role policy to the whole change and largest card. The reviewer receives the same frozen task context across runs. The current assessment accompanies the review context and incremental finding ledger. The server checks both originals. The tail executor handles repairs and sends the updated commit to independent reviewers through the existing advance and incremental review flow. A legitimate all-role exemption still requires a closed plan and delivery when HEAD differs from O. An unchanged chain uses O for both ends and a clean observed HEAD at O. The service refuses `N/A` targets and a shortened first range.
+
+### Host integration and confirmation
+
+After the writer drains, call `launch.DeliverShared` for a changed chain. The driver holds the shared lock, checks the active execution, branch, clean checkout, published predecessor refs and actual ancestry from O through each H to HEAD. Only the tail contributes to the integration. The server verifies its host signatures, frozen target, current generation, released predecessor evidence, closed review and results. Neither patch equivalence nor an extra empty commit is needed. The target must contain the reviewed commit.
+
+Pass a `remote.VerifyCandidate` function that tests the supplied candidate SHA in isolation and returns nonblank verification evidence. The directory argument identifies the repository, whose shared worktree stays at the reviewed HEAD. A changed target, merged candidate or manual conflict resolution requires verification before integration. Supply a published merge as the optional via commit after resolving a conflict. Repeat with the same decision and via commit to resume the journal or synchronize a previously integrated result.
+
+Call `SharedHost.CompleteTail` after recording the tail's summary or report and residuals. It checks actual target containment and local synchronization again, requiring renewed verification for subsequent target movement. Only a chain with O equal to every H and HEAD may omit integration. The service then requires a signed clean checkout confirmation, matching baseline evidence, a sealed no-delivery closure at O, and no non-baseline publication anywhere on the chain.
+
+The service writes `completion` and the tail's completed state in one project transaction. The record binds the frozen review, assessments, execution, generation, plan and closure digest, signed confirmation and integration execution when applicable. A retry after a lost reply can read the same receipt through any member's handoff view. Predecessors remain in `handed_off`. Task and list responses expose `handoff_outcome` as `pending`, `terminated`, `delivered` or `no_delivery`. External prerequisites name the tail. Issue progress and results can credit a linked predecessor only on confirmed completion. Cleanup remains ineligible even when `awaiting_dismissal` becomes true. Retain the worktree, journals, session identities, review materials and Git refs for the separate dismissal step.

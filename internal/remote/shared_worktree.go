@@ -323,7 +323,7 @@ func (s *SharedHost) verifyStageRef(ctx context.Context, main string, rec *board
 	if err != nil {
 		return err
 	}
-	if evidence.Purpose != "delivery" || evidence.ExecutionID != rec.FromExecutionID || evidence.Generation != rec.FromGeneration {
+	if evidence.Purpose != board.HandoffPurpose(rec.HeadBaseCommit, rec.HandoffCommit) || evidence.ExecutionID != rec.FromExecutionID || evidence.Generation != rec.FromGeneration {
 		return sharedConflict()
 	}
 	return nil

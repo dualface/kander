@@ -20,6 +20,7 @@ import (
 )
 
 type archiveOptions struct {
+	cumulative                                                bool
 	tasks                                                     []string
 	runID, batchID, previousID, requirementsFile, advanceFile string
 	decisions                                                 map[string]string
@@ -158,7 +159,7 @@ func archiveInvocation(ctx *reviewContext, options archiveOptions, arguments []s
 		}
 	}
 	task := []byte(arguments[4])
-	if ctx.taskSpec != "" {
+	if ctx.taskSpec != "" && !options.cumulative {
 		var err error
 		task, err = os.ReadFile(ctx.taskSpec)
 		if err != nil {

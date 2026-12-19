@@ -123,6 +123,10 @@ func (s *Session) integrationContainment(ctx context.Context, dir string, journa
 		case containment.RouteCheckForward:
 			facts.Forward, err = ancestryAnswer(gitAncestor(ctx, dir, target, options.Commit))
 		case containment.RouteCheckReplay:
+			if s.tail != nil {
+				facts.Replayed, err = ancestryAnswer(false, nil)
+				continue
+			}
 			replay, err = s.reviewReplay(ctx, dir, request, target)
 			facts.Replayed, err = ancestryAnswer(replay != nil, err)
 		case containment.RouteContained:

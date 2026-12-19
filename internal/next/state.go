@@ -383,6 +383,11 @@ func probeWorkingBase(ctx context.Context, session *remote.Session, git gitReade
 			snap.IsGitWorktree = true
 		}
 	}
+	if api.CommitSHA(snap.Task.HandoffBase) {
+		snap.GitMergeBase = snap.Task.HandoffBase
+		snap.HasRecordedBaseline = true
+		return
+	}
 	if snap.Task.Claim != nil {
 		if snap.Task.Delivery != nil &&
 			snap.Task.Delivery.Purpose == "baseline" &&

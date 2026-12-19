@@ -190,6 +190,11 @@ func (p *project) integrationFacts(tx *board.Tx, input api.IntegrationRequest, e
 		if err != nil {
 			return err
 		}
+		if found && input.GroupID == "" {
+			if err := p.checkHandoffIntegration(&tx.ReadTx, claim, input); err != nil {
+				return err
+			}
+		}
 		binds := workflow.Allows(memberdelivery.VersionBound{Exact: exactVersions, Deliver: input.Purpose == "deliver", Named: member.DeliveryCommit != ""})
 		if !workflow.Allows(memberdelivery.SameVersion{Bound: binds, Revision: snapshot.Revision == member.Revision, Generation: claim.Generation == member.Generation}) {
 			return apiError(api.CodeRevisionConflict, "integration member version or execution changed")

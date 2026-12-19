@@ -40,7 +40,11 @@ func (p *project) taskEvidenceCleanup(ctx context.Context, task string) (api.Evi
 			out, err = p.groupEvidenceCleanupTx(r, group)
 			return err
 		}
-		if _, frozen, err := r.GetHandoffFreeze(id); err != nil || frozen {
+		if f, frozen, err := r.GetHandoffFreeze(id); err != nil {
+			return err
+		} else if frozen {
+			_, receipt, err := r.HandoffOutcome(f)
+			out.AwaitingDismissal = receipt != nil
 			return err
 		}
 		if s.Entry.State != "done" && s.Entry.State != "archived" && s.Entry.State != "trash" {

@@ -162,7 +162,11 @@ func (p *project) checkStandalonePrerequisitesTx(r *board.ReadTx, snap board.Sna
 				return false, err
 			}
 		}
-		if !board.TaskSatisfiesPrerequisite(prereqSnap.Entry.State, prereqSnap.Text) {
+		complete, err := r.PrerequisiteComplete(prereqSnap)
+		if err != nil {
+			return false, err
+		}
+		if !complete {
 			res := strings.TrimSpace(board.MetadataFrom(prereqSnap.Text, board.FieldResult))
 			if res == "" {
 				res = "-"

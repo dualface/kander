@@ -3,12 +3,16 @@ package server_test
 var workflowEffectPaths = map[string][]string{
 	"http.go \"POST \" + task + \"/move\"": {"call p.move @ after 1 / return p.move(scopeOf(r), r.PathValue(\"task\"), req, holderOf(r))"},
 
+	"handoff_delivery.go guardDeliveryMove": {
+		"call p.deliveryGuard @ after 1 / if p.info.Remote != \"\" && from == \"working\" && req.State == \"review\" / init err != nil / err := p.deliveryGuard(tx, id, req.DeliveryCommit, h)",
+		"call p.completionIntegration @ after 2 / if p.info.Remote != \"\" && req.State == \"done\" && from != \"done\" / receipt, err := p.completionIntegration(tx, id, h.generation)",
+		"call p.stageHandoffCompletion @ after 2 / if p.info.Remote != \"\" && req.State == \"done\" && from != \"done\" / after 1 / init err != nil / err := p.stageHandoffCompletion(tx, snap, claim, req, receipt)",
+	},
 	"project.go move": {
 		"call p.holderDecisionTx @ after 2 / callback p.writeTx / after 2 / if claimedState(from) / after 1 / r, found, err := p.holderDecisionTx(&tx.ReadTx, entry.TaskID, h, true, event)",
 		"call p.supersedeOrdersTx @ after 2 / callback p.writeTx / after 3 / if claimed && !claimedState(req.State) / init err != nil / orders, err = p.supersedeOrdersTx(&tx.ReadTx, claim, \"a move to \"+req.State)",
 		"call p.refuseBareMoveOfProposal @ after 2 / callback p.writeTx / after 4 / else from == \"done\" && req.State == \"done\" && req.Authorization.DispatchID != \"\" / after 1 / if from == \"review\" && req.State == \"working\" && req.Authorization.DispatchID == \"\" / init err != nil / err := p.refuseBareMoveOfProposal(tx, entry.TaskID, claim)",
-		"call p.deliveryGuard @ after 2 / callback p.writeTx / after 4 / else from == \"done\" && req.State == \"done\" && req.Authorization.DispatchID != \"\" / after 2 / if p.info.Remote != \"\" && from == \"working\" && req.State == \"review\" / init err != nil / err := p.deliveryGuard(tx, entry.TaskID, req.DeliveryCommit, h)",
-		"call p.completionIntegration @ after 2 / callback p.writeTx / after 4 / else from == \"done\" && req.State == \"done\" && req.Authorization.DispatchID != \"\" / after 3 / if p.info.Remote != \"\" && req.State == \"done\" && from != \"done\" / init err != nil / _, err := p.completionIntegration(tx, entry.TaskID, h.generation)",
+		"call p.guardDeliveryMove @ after 2 / callback p.writeTx / after 4 / else from == \"done\" && req.State == \"done\" && req.Authorization.DispatchID != \"\" / after 2 / init err != nil / err := p.guardDeliveryMove(tx, snap, claim, req, h)",
 		"call tx.MoveEntry @ after 2 / callback p.writeTx / after 6 / init err != nil / _, err := tx.MoveEntry(entry, req.State, board.MoveOptions{Replayed: &replayed, ServiceCompletion: true, ResidualActivation: p.residualActivation, Result: req.Result, Reason: req.Reason, Decision: req.Decision, DuplicateOf: req.DuplicateOf, ExpectedRevision: req.ExpectedRevision, Authorization: req.Authorization, DeliveryCommit: businessCommit, Disposition: req.Disposition})",
 		"call p.stageCompletedProposal @ after 2 / callback p.writeTx / after 7 / callback p.commitTaskWrite / if req.Authorization.DispatchID != \"\" / after 1 / if req.State == \"done\" / init err != nil / err := p.stageCompletedProposal(tx, id, d)",
 	},
@@ -46,7 +50,8 @@ var workflowEffectPaths = map[string][]string{
 
 	"integration_validation.go integrationFacts": {
 		"call integrationIDs @ ids, err := integrationIDs(input)",
-		"call memberdelivery.Step @ after 3 / range input.Members / after 5 / next, _ := memberdelivery.Step(memberdelivery.State{}, memberdelivery.MemberAction{Purpose: purpose, Named: member.DeliveryCommit != \"\", Excluded: progress.Status == \"excluded\", Closed: progress.Status == \"closed\", SameTarget: progress.PlanTarget == input.Commit, Grouped: input.GroupID != \"\", Historical: board.HistoricalDelivery(snapshot.Entry.State, snapshot.Text)}, memberdelivery.Params{})",
+		"call p.checkHandoffIntegration @ after 3 / range input.Members / after 3 / if found && input.GroupID == \"\" / init err != nil / err := p.checkHandoffIntegration(&tx.ReadTx, claim, input)",
+		"call memberdelivery.Step @ after 3 / range input.Members / after 6 / next, _ := memberdelivery.Step(memberdelivery.State{}, memberdelivery.MemberAction{Purpose: purpose, Named: member.DeliveryCommit != \"\", Excluded: progress.Status == \"excluded\", Closed: progress.Status == \"closed\", SameTarget: progress.PlanTarget == input.Commit, Grouped: input.GroupID != \"\", Historical: board.HistoricalDelivery(snapshot.Entry.State, snapshot.Text)}, memberdelivery.Params{})",
 	},
 	"http.go \"POST \" + task + \"/takeover\"": {"call p.takeover @ after 1 / return p.takeover(scopeOf(r), r.PathValue(\"task\"), req, holderOf(r))"},
 
@@ -109,7 +114,8 @@ var workflowEffectPaths = map[string][]string{
 		"call rd.LookupReviewRun @ after 4 / callback p.readTx / existing, found, err = rd.LookupReviewRun(request.Input.RunID)",
 		"call rd.LookupReviewRun @ after 6 / batch, exists, err := rd.LookupReviewRun(request.Input.RunID)",
 		"call rd.LookupReviewRun @ after 6 / init err != nil || exists / callback p.readTx / _, ok, err := rd.LookupReviewRun(request.Input.RunID)",
-		"call tx.PrepareReviewRunFull @ after 6 / callback p.reviewWriteCheckedLocked / after 2 / run, fresh, err := tx.PrepareReviewRunFull(request.Input, request.Requirements, attest, request.Advance, request.Originals, request.Version)",
+		"call tx.CheckHandoffReviewInput @ after 6 / callback p.reviewWriteCheckedLocked / init err != nil / err := tx.CheckHandoffReviewInput(request.Input, request.Originals)",
+		"call tx.PrepareReviewRunFull @ after 6 / callback p.reviewWriteCheckedLocked / after 3 / run, fresh, err := tx.PrepareReviewRunFull(request.Input, request.Requirements, attest, request.Advance, request.Originals, request.Version)",
 	},
 	"review_evidence.go \"POST /api/v1/projects/{project}/reviews/members\"": {"call rd.ReviewRemainingMembers @ after 1 / callback p.readTx / remaining, e = rd.ReviewRemainingMembers(ids)"},
 

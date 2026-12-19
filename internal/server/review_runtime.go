@@ -158,6 +158,9 @@ func (s *Server) reviewRuntimeRoutes(mux *routeTable) {
 			return err
 		}
 		return p.reviewWriteCheckedLocked(scopeOf(r), "review-prepare", request, scope, holderOf(r), check, func(tx *board.Tx) (any, error) {
+			if err := tx.CheckHandoffReviewInput(request.Input, request.Originals); err != nil {
+				return nil, err
+			}
 			writer := reviewWriter{PrepareDigest: requestDigest("review-prepare", request), RunID: request.Input.RunID, ClientID: client, Hash: request.WriterHash, Generations: map[string]uint64{}}
 			var old reviewWriter
 			found, err := p.readServiceJSON(&tx.ReadTx, writerName(writer.RunID), &old)

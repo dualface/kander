@@ -49,6 +49,9 @@ type HandoffBindingFact struct {
 }
 
 type HandoffChainFreeze struct {
+	ContractDigest     string             `json:"contract_digest,omitempty"`
+	ThreatDigest       string             `json:"threat_digest,omitempty"`
+	ReviewSize         string             `json:"review_size,omitempty"`
 	WorktreeGeneration uint64             `json:"worktree_generation,omitzero"`
 	WorktreeClientID   string             `json:"worktree_client_id,omitempty"`
 	SchemaVersion      int                `json:"schema_version"`

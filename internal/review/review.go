@@ -108,6 +108,14 @@ func runReview(options archiveOptions, args []string) (exitCode int) {
 			return 2
 		}
 	}
+	if len(options.tasks) == 1 {
+		args, err := options.handoffArguments(stores[0], rest, &pinning)
+		if err != nil {
+			userError(err.Error())
+			return 2
+		}
+		rest = args
+	}
 	scale := pinning.scale
 	if scale == "" {
 		scale = "large"
@@ -136,6 +144,9 @@ func runReview(options archiveOptions, args []string) (exitCode int) {
 	}
 	ctx, err := validateContextMode(agent, rest, replay, pinning.scale)
 	if err == nil {
+		if options.cumulative {
+			ctx.taskSpec = "handoff"
+		}
 		ctx.resolved, err = applyReviewPin(&ctx, pinning, pinRole, agentSource, scale)
 	}
 	if err != nil {

@@ -2,6 +2,7 @@ package server_test
 
 import (
 	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -730,9 +731,24 @@ func TestHandoffRecoveryRejectsExpiredStopWriteAndRefreshesWithProofToken(t *tes
 		Purpose:      "delivery",
 		ObservedAt:   f.clock.now(),
 	}, tkClaim)
-	testassert.NoErr(t, err)
+	expectCode(t, err, api.CodeEvidenceIncomplete)
 	_, err = origin.Move(ctx, "", tail.TaskID, api.Move{State: "review", DeliveryCommit: handoffHeadSHA2}, &tkClaim)
+	expectCode(t, err, api.CodeEvidenceIncomplete)
+	f.stop()
+	store, err := board.OpenStore(filepath.Join(f.dir, "projects", api.ProjectDirName("demo"), board.ProjectStoreFilename))
 	testassert.NoErr(t, err)
+	err = store.Write(ctx, func(tx *board.Tx) error {
+		snap, err := tx.Snapshot(tail.TaskID)
+		if err != nil {
+			return err
+		}
+		_, err = tx.MoveEntry(snap.Entry, "review", board.MoveOptions{ServiceCompletion: true})
+		return err
+	})
+	testassert.NoErr(t, store.Close())
+	testassert.NoErr(t, err)
+	f = start(t, f.dir, f.clock)
+	origin = f.project("host-exp-sw")
 
 	f.clock.advance(2 * time.Minute)
 	revShown, err := origin.Show(ctx, tail.TaskID)

@@ -137,6 +137,14 @@ func (s *SharedHost) RecoverHandoff(ctx context.Context, task string) (api.Hando
 	return s.SubmitHandoff(ctx, status.SharedExecution, *status.Pending)
 }
 
+func gitCommandAncestor(ctx context.Context, dir, base, head string) error {
+	if !api.CommitSHA(base) || !api.CommitSHA(head) {
+		return sharedConflict()
+	}
+	_, err := gitCommand(ctx, dir, "--no-replace-objects", "merge-base", "--is-ancestor", base, head)
+	return err
+}
+
 func (s *SharedHost) SubmitHandoff(ctx context.Context, execution SharedExecution, stage board.HandoffStage) (out api.HandoffCommitResult, err error) {
 	if !stage.Valid() || os.Getenv(EnvExecutionID) != "" {
 		return out, sharedConflict()
@@ -188,7 +196,14 @@ func (s *SharedHost) SubmitHandoff(ctx context.Context, execution SharedExecutio
 				return err
 			}
 		}
-		evidence, err := s.PublishCommit(ctx, run.Path, run.TaskID, run.Tip, c)
+		if err := gitCommandAncestor(ctx, run.Path, run.Base, run.Tip); err != nil {
+			return err
+		}
+		publish := s.PublishCommit
+		if run.Tip == view.Freeze.HeadBaseCommit {
+			publish = s.PublishBaseline
+		}
+		evidence, err := publish(ctx, run.Path, run.TaskID, run.Tip, c)
 		if err != nil {
 			return err
 		}

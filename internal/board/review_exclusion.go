@@ -317,6 +317,11 @@ func cycleBatchMissing(tx *Transaction, p ReviewPlan, id string) (bool, error) {
 }
 
 func putPlanCopies(tx *Transaction, p ReviewPlan) error {
+	if tx.sqliteRead != nil {
+		if err := tx.sqliteRead.CheckHandoffPlan(p); err != nil {
+			return err
+		}
+	}
 	targets, err := reviewCopyTargets(tx, p.TaskIDs)
 	if err != nil {
 		return err

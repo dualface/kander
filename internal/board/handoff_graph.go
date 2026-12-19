@@ -62,6 +62,10 @@ func rejectFrozenHandoffMutation(tx *Transaction, s Snapshot, nextText string) e
 	}
 
 	if frozen {
+		threat, _ := SectionBody(nextText, "THREAT_MODEL")
+		if freeze.WorktreeGeneration != 0 && freeze.ContractDigest != "" && (ContractDigest(nextText) != freeze.ContractDigest || ReviewDigest([]byte(threat)) != freeze.ThreatDigest) {
+			return kanbanError("board.handoff_frozen_edge_immutable", id, "contract")
+		}
 		if nextOut != oldOut || nextOut != freeze.OutgoingTaskID {
 			return kanbanError("board.handoff_frozen_edge_immutable", id, FieldHandoffTo)
 		}
@@ -333,6 +337,25 @@ func (tx *Tx) FreezeHandoffChain(chain HandoffChainView, binding HandoffBindingF
 	if chain.Role == HandoffRoleStandalone || len(chain.Members) < 2 {
 		return nil
 	}
+	size := "small"
+	threats := map[string]string{}
+	digests := make(map[string]string, len(chain.Members))
+	for _, id := range chain.Members {
+		s, err := tx.Snapshot(id)
+		if err != nil {
+			return err
+		}
+		digests[id] = ContractDigest(s.Text)
+		threat, _ := SectionBody(s.Text, "THREAT_MODEL")
+		threats[id] = ReviewDigest([]byte(threat))
+		memberSize, err := TaskSize(s.Entry, s.Text)
+		if err != nil {
+			return err
+		}
+		if memberSize == "large" {
+			size = "large"
+		}
+	}
 	for i, m := range chain.Members {
 		if existing, found, err := tx.GetHandoffFreeze(m); err != nil {
 			return err
@@ -350,6 +373,7 @@ func (tx *Tx) FreezeHandoffChain(chain HandoffChainView, binding HandoffBindingF
 			outID = chain.Members[i+1]
 		}
 		f := HandoffChainFreeze{
+			ContractDigest: digests[m], ThreatDigest: threats[m], ReviewSize: size,
 			SchemaVersion:     1,
 			TaskID:            m,
 			Role:              DeriveHandoffRole(inID != "", outID != ""),

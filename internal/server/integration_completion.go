@@ -55,6 +55,19 @@ func (p *project) taskIntegration(task string) (api.Integration, error) {
 			return err
 		}
 		if !found {
+			if freeze, frozen, err := r.GetHandoffFreeze(id); err != nil {
+				return err
+			} else if frozen {
+				outcome, receipt, err := r.HandoffOutcome(freeze)
+				if err != nil {
+					return err
+				}
+				if outcome != "no_delivery" || freeze.TailTaskID != id || receipt.Generation != claim.Generation || receipt.ExecutionID != claim.ExecutionID {
+					return apiError(api.CodeNotFound, "no confirmed tail integration")
+				}
+				out = api.Integration{Phase: "not-applicable", Request: api.IntegrationRequest{Purpose: "deliver", Commit: receipt.Confirmation.Head, TargetRef: "refs/heads/" + receipt.Review.Target, ActorExecutionID: receipt.ExecutionID, Members: []api.IntegrationMember{{TaskID: id, Generation: claim.Generation}}}}
+				return nil
+			}
 			if progress, reviewErr := r.IntegrationReview(id); reviewErr == nil {
 				if ok, err := p.completionNotApplicableTx(r, id, progress); err == nil && ok {
 					out = api.Integration{Phase: "not-applicable", Request: api.IntegrationRequest{Purpose: "deliver", Commit: "N/A", Members: []api.IntegrationMember{{TaskID: id, Generation: claim.Generation}}}}

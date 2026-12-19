@@ -241,7 +241,7 @@ The collaboration table above separately identifies the request protocol steps.
 | `move/transition` | The move handler validates the source state and stages the board transition. |
 | `move/release` | Leaving a claimed state releases authority and supersedes orders. |
 | `move/dispatch` | Review rework and a replay of dispatched completion retain distinct guards. |
-| `move/delivery` | Remote review and completion check delivery and integration evidence. |
+| `move/delivery` | The move guard checks delivery and integration evidence. A shared tail also needs a signed confirmation and records cumulative completion atomically. |
 | `move/recovery` | An applied move must advance the revision. Returning to todo has an extra guard. |
 | `requests/create` | Creation validates identity, message, lease, generation and request identity. |
 | `requests/answer` | Answers distinguish a repeat from a state change and enforce the version and lease. |
@@ -258,7 +258,7 @@ The collaboration table above separately identifies the request protocol steps.
 | `integrations/claim/guard` | Recheck the observation, actor and member facts in the transaction, with a distinct expired roster response. |
 | `integrations/claim/initialize` | Check the base anchor when initializing the target. |
 | `integrations/claim/assemble` | Assemble the selected members into the integration target. |
-| `integrations/claim/deliver` | Verify delivery scope, historical contributions and containment edges. |
+| `integrations/claim/deliver` | Verify delivery scope, historical contributions, containment edges and the sole current tail on a shared worktree. |
 | `integrations/claim/actor` | Use a task holder or a group coordinator according to group identity. |
 | `integrations/roster` | Enforce pre-lock part-count quotas, subject/append/replay rules, and project staging quotas before writing integration roster parts. |
 | `takeover/replace` | Replacement checks the decision, generation, freshness, dispatch and observation ticket. |
@@ -280,7 +280,7 @@ The collaboration table above separately identifies the request protocol steps.
 | `reviews/publication` | A bound publication changes authority, replay and commit checks. |
 | `reviews/static-result` | Classify review payloads with reconstructible results during replay. |
 | `reviews/actions` | The review action table below covers dispatch. Extension and advancement also distinguish batch and plan paths. |
-| `reviews/prepare` | First preparation checks batch ownership, writer identity and holder state. |
+| `reviews/prepare` | First preparation checks batch ownership, writer identity, holder state and any required cumulative handoff inputs. |
 | `reviews/retry` | An existing run requires the original writer and matching preparation material. |
 | `reviews/members` | Read remaining members under the project lock. |
 | `publications/inline` | Prepare an inline member set or read a publication and its compaction diagnostics. |

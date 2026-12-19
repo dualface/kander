@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sync"
 
 	"github.com/dualface/kander/v2/api"
@@ -181,12 +182,52 @@ func (s *remoteReviewStore) Batch(id string) (board.ReviewBatch, error) {
 	return unmarshalJSON[board.ReviewBatch](raw, err)
 }
 
+func (o *archiveOptions) handoffArguments(store reviewStore, args []string, pinning *reviewPinning) ([]string, error) {
+	s, ok := store.(*remoteReviewStore)
+	if !ok {
+		return args, nil
+	}
+	ctx := context.Background()
+	id := o.tasks[0]
+	task, err := s.session.Project.Show(ctx, id)
+	if err != nil || task.HandoffBase == "" {
+		return args, err
+	}
+	view, err := s.session.Project.TaskHandoff(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if view.Review == nil || !api.CommitSHA(args[2]) {
+		return nil, archiveError(config.Text("board.handoff_evidence", id))
+	}
+	doc, err := s.session.Project.Document(ctx, id, board.HandoffResultsPath(args[2]))
+	if err != nil {
+		return nil, err
+	}
+	results, err := view.Review.CheckResults([]byte(doc.Text), args[2], false)
+	if err != nil {
+		return nil, err
+	}
+	args = slices.Clone(args)
+	args[4] = string(view.Review.Context())
+	if len(args) == 5 {
+		args = append(args, "")
+	}
+	args[5] += results.Context()
+	pinning.scale = view.Review.Size
+	o.cumulative = true
+	return args, nil
+}
+
 func (s *remoteReviewStore) Snapshot(id string) (board.Snapshot, error) {
 	value, err := s.session.Project.Show(context.Background(), id)
 	if err != nil {
 		return board.Snapshot{}, err
 	}
 	kind, sizeErr := board.CardTextSize(value.Text)
+	if value.HandoffReviewSize != "" {
+		kind = value.HandoffReviewSize
+	}
 	if sizeErr != nil {
 		kind = "invalid"
 	}

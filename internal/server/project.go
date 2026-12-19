@@ -438,15 +438,8 @@ func (p *project) move(scope receiptScope, id string, req api.Move, h holder) ou
 						return err
 					}
 				}
-				if p.info.Remote != "" && from == "working" && req.State == "review" {
-					if err := p.deliveryGuard(tx, entry.TaskID, req.DeliveryCommit, h); err != nil {
-						return err
-					}
-				}
-				if p.info.Remote != "" && req.State == "done" && from != "done" {
-					if _, err := p.completionIntegration(tx, entry.TaskID, h.generation); err != nil {
-						return err
-					}
+				if err := p.guardDeliveryMove(tx, snap, claim, req, h); err != nil {
+					return err
 				}
 			}
 			businessCommit := req.DeliveryCommit

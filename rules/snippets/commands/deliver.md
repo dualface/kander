@@ -47,6 +47,8 @@ All Git commands run in the worktree recorded in the card's execution credential
 - Text mode prints the commit, target, operation ID, each step's status, delivery check status, integration ID and containment (plus `via_commit` when present), local sync status, deleted and kept remote branches, and the remaining judgmental work (including Step 6 when local is not synced): ticking met acceptance criteria, writing `SUMMARY` or `report.md`, `kander residual record <task-id>`, and `kander move <task-id> done --result completed`. For a card already in `done/`, it prints that the card is complete with no remaining steps and exits 0.
 - With `--json`: one JSON object with `task_id`, `already_done` (omitted when false), `commit`, `target`, `target_ref`, `operation_id`, `steps` (`resolve_target`, `check_delivery`, `publish_delivery`, `integrate`, `verify_and_sync`, `cleanup_remote`, each one of `performed`, `already-done`, `not-applicable`, or `skipped`), `delivery_check` (`status`, optional `base_commit`), `integration` (`id`, `containment`, optional `observed_target` and `via_commit`), `local_sync` (`status`: `synced`, `already-synced`, `not-synced`, or `not-applicable`; optional `worktree` and `reason`), `deleted_remote_branches`, `kept_remote_branches` (each `{branch, commit, reason}`), and `remaining`.
 
+Internal shared tails require the trusted shared host. The standalone command cannot publish them. Their integration must contain the cumulative reviewed commit, and cleanup waits for dismissal.
+
 ## Rejections
 
 - Missing, blank, or repeated `--decision`, or wrong argument count: usage error (exit 2), before sending any request.

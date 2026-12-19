@@ -254,6 +254,7 @@ func applyCompactionReport(result board.CompactionReport, err error, project *ap
 }
 
 type receiptBindingFacts struct {
+	retained   map[string]bool
 	r          *board.ReadTx
 	view       *board.Board
 	viewErr    error
@@ -266,6 +267,7 @@ func (f *receiptBindingFacts) boardView() (*board.Board, error) {
 			f.viewErr = err
 		} else {
 			f.view = &v
+			f.retained, f.viewErr = f.r.RetainedHandoffTasks()
 		}
 	}
 	return f.view, f.viewErr
@@ -278,6 +280,9 @@ func (f *receiptBindingFacts) taskState(taskID string) (string, bool, error) {
 	}
 	id, err := board.NormalizeTaskID(taskID)
 	if err != nil {
+		return "", false, nil
+	}
+	if f.retained[id] {
 		return "", false, nil
 	}
 	entry, ok := v.Entries[id]

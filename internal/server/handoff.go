@@ -263,6 +263,17 @@ func (p *project) taskHandoffView(ctx context.Context, taskID string) (api.TaskH
 			out.IncomingTaskID = freeze.IncomingTaskID
 			out.OutgoingTaskID = freeze.OutgoingTaskID
 			out.Members = slices.Clone(freeze.ChainMembers)
+			out.Outcome, out.Completion, err = r.HandoffOutcome(freeze)
+			if err != nil {
+				return err
+			}
+			if freeze.Role == board.HandoffRoleTail && freeze.WorktreeGeneration != 0 && claimedState(snap.Entry.State) {
+				review, err := r.CumulativeReview(freeze)
+				if err != nil {
+					return err
+				}
+				out.Review = &review
+			}
 		} else if defaultTarget, dtErr := p.projectDefaultTargetBranch(nil); dtErr == nil {
 			if chain, cErr := board.InspectHandoffChain(r, id, p.handoffBindingFact(), defaultTarget); cErr == nil {
 				out.Role = chain.Role

@@ -28,7 +28,11 @@ func loadIndexReadTx(r *board.ReadTx) (Index, error) {
 		return nil, err
 	}
 	index := indexFromReadTx(r, view)
-	for key, set := range workSetsFrom(view, index) {
+	sets, err := workSetsFrom(r, view, index)
+	if err != nil {
+		return nil, err
+	}
+	for key, set := range sets {
 		local := index[key]
 		local.WorkDone, local.WorkTotal = set.Progress()
 		local.WorkReady = set.Ready()
@@ -83,7 +87,7 @@ func resultPendingReadTx(r *board.ReadTx, set WorkSet) bool {
 		if err != nil {
 			return true
 		}
-		report, _, err := r.ReadDocument(member.TaskID, "report.md")
+		report, _, err := member.report(func(name string) ([]byte, bool, error) { return r.ReadDocument(member.TaskID, name) })
 		if err != nil {
 			return true
 		}
@@ -258,7 +262,10 @@ func readResultWorkReadTx(r *board.ReadTx, repository Repository, number int, ca
 	if err != nil {
 		return ResultWork{}, err
 	}
-	sets := workSetsFrom(view, indexFromReadTx(r, view))
+	sets, err := workSetsFrom(r, view, indexFromReadTx(r, view))
+	if err != nil {
+		return ResultWork{}, err
+	}
 	set, ok := sets[key]
 	if !assessmentAccepts(assessment.WorkAdmission{Found: ok && cardID != "", AnchorMatch: true, Ready: true}) {
 		return ResultWork{}, NewError(ErrorInvalidQuery, "card", Sanitize(cardID))
@@ -281,7 +288,7 @@ func readResultWorkReadTx(r *board.ReadTx, repository Repository, number int, ca
 		if err != nil {
 			return ResultWork{}, err
 		}
-		card, err := resultEvidence(snapshot, key, repository, number, member.TaskID, i == 0, func(name string) ([]byte, bool, error) {
+		card, err := member.resultEvidence(snapshot, key, repository, number, member.TaskID, i == 0, func(name string) ([]byte, bool, error) {
 			return r.ReadDocument(member.TaskID, name)
 		})
 		if err != nil {
@@ -317,7 +324,10 @@ func ReadResultStoreFromStore(ctx context.Context, store *board.Store, repositor
 				if e != nil {
 					return e
 				}
-				sets := workSetsFrom(view, indexFromReadTx(r, view))
+				sets, e := workSetsFrom(r, view, indexFromReadTx(r, view))
+				if e != nil {
+					return e
+				}
 				if e := siblingCardError(sets[key], cardID); e != nil {
 					return e
 				}

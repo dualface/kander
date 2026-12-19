@@ -68,6 +68,20 @@ func readPtr(t ReadTarget) *ReadTarget {
 
 func Derive(s Snapshot) Result {
 	res := deriveRaw(s)
+	if s.Task.HandoffBase != "" && res.Phase == "implement" {
+		res.Step = fmt.Sprintf("Use the %s review policy for the whole chain from %s. Verify every contract and publish handoff/<HEAD>.json with per-criterion evidence. Fix all stages here and request independent incremental review on this tail only. %s", s.Task.HandoffReviewSize, s.Task.HandoffBase, res.Step)
+	}
+	if s.Task.HandoffBase != "" && (s.Task.State == "working" || s.Task.State == "review") {
+		switch res.Phase {
+		case "deliver":
+			res.Commands = nil
+			res.Read = nil
+			res.Step = "Have the shared host deliver the reviewed HEAD using the tail execution and original decision. Verify the integrated candidate on target movement or conflict. Resume with the same decision until target containment and local sync are confirmed. Keep every workspace and evidence ref."
+		case "complete", "done":
+			res.Commands = completionCommands(s.Task, s.RecordedResiduals == 0, false)
+			res.Step = "Record acceptance, summary or report and residuals on the tail. Have the shared host confirm the closed review and clean HEAD against every handoff and the integration receipt, or confirm an unchanged chain. Keep all execution records and worktrees for dismissal."
+		}
+	}
 	if res.Commands == nil {
 		res.Commands = []string{}
 	}
@@ -90,6 +104,10 @@ func deriveRaw(s Snapshot) Result {
 		return deriveTodo(base, task)
 	case "handed_off":
 		base.Phase = "handed-off"
+		if outcome := task.HandoffOutcome; outcome != "" && outcome != "pending" {
+			base.Step = fmt.Sprintf("The chain outcome is %s. Preserve this handoff and its workspace for host wrap-up.", outcome)
+			return base
+		}
 		nextID := board.HandoffToFrom(task.Text)
 		if nextID != "" {
 			base.Step = fmt.Sprintf(

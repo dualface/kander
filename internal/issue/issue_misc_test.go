@@ -280,21 +280,21 @@ func TestResultCardUsesBoardUsesReport(t *testing.T) {
 	}
 	readNone := func(string) ([]byte, bool, error) { return nil, false, nil }
 	repo := Repository{Host: "github.com", Owner: "acme", Name: "demo", URL: "https://github.com/acme/demo"}
-	testassert.NoErr(t, testassert.ErrOf(resultEvidence(snapS, "github://github.com/acme/demo/issues/1", repo, 1, snapS.Entry.TaskID, false, readNone)), "SCALE S card without report.md should succeed")
+	testassert.NoErr(t, testassert.ErrOf(workCardOf(snapS.Entry, snapS.Text).resultEvidence(snapS, "github://github.com/acme/demo/issues/1", repo, 1, snapS.Entry.TaskID, false, readNone)), "SCALE S card without report.md should succeed")
 
 	textM := "# Done\n\n- TYPE: Chore\n- SIZE: small\n- DIFFICULTY: standard\n- RISK: medium\n- SCALE: M\n- RESULT: completed\n\n## SUMMARY\n\nDone.\n"
 	snapM := board.Snapshot{
 		Entry: board.Entry{TaskID: "20261208-m-task", State: "done", Kind: "small"},
 		Text:  textM,
 	}
-	_, err := resultEvidence(snapM, "github://github.com/acme/demo/issues/1", repo, 1, snapM.Entry.TaskID, false, readNone)
+	_, err := workCardOf(snapM.Entry, snapM.Text).resultEvidence(snapM, "github://github.com/acme/demo/issues/1", repo, 1, snapM.Entry.TaskID, false, readNone)
 	testassert.Err(t, err, "SCALE M card without report.md should fail")
 	testassert.Contains(t, err.Error(), snapM.Entry.TaskID, "missing report error should name card ID")
 	testassert.Contains(t, err.Error(), "report.md", "missing report error should name report.md")
 	testassert.NotContains(t, err.Error(), "large card", "missing report error should not contradict SIZE")
 
 	readBlank := func(string) ([]byte, bool, error) { return []byte(" \n\t "), true, nil }
-	_, blankErr := resultEvidence(snapM, "github://github.com/acme/demo/issues/1", repo, 1, snapM.Entry.TaskID, false, readBlank)
+	_, blankErr := workCardOf(snapM.Entry, snapM.Text).resultEvidence(snapM, "github://github.com/acme/demo/issues/1", repo, 1, snapM.Entry.TaskID, false, readBlank)
 	testassert.Err(t, blankErr, "SCALE M card with blank report.md should fail")
 	testassert.Contains(t, blankErr.Error(), "non-empty report.md", "blank report error should require non-empty report.md")
 	testassert.NotContains(t, blankErr.Error(), "large card", "blank report error should not contradict SIZE")

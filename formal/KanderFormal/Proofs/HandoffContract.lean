@@ -248,9 +248,10 @@ theorem step_breakChain (p : Params) (x : HC) (hb : Bounds p x) :
   kander_step_simp [enc, his]
   ite_close
 
-theorem step_completeTail (p : Params) (x : HC) (ho ig : Bool) :
-    step M p (enc x) ⟨"completeTail", [boolV ho, boolV ig]⟩ =
-      if x.succPhase = 2 ∧ x.succHeld = true ∧ x.chainBroken = false ∧ ho = false ∧ ig = true then
+theorem step_completeTail (p : Params) (x : HC) (ho ig cl vf eqs np : Bool) :
+    step M p (enc x) ⟨"completeTail", [boolV ho, boolV ig, boolV cl, boolV vf, boolV eqs, boolV np]⟩ =
+      if x.succPhase = 2 ∧ x.succHeld = true ∧ x.chainBroken = false ∧ ho = false ∧
+          cl = true ∧ vf = true ∧ (ig = true ∨ eqs = true ∧ np = true) then
         some (enc { x with succPhase := 4, succHeld := false, chainIntegrated := true })
       else none := by
   kander_step_simp [enc]
@@ -282,7 +283,7 @@ theorem accepted_cases {p : Params} {s s' : State} {e : Event} (h : step M p s e
     (∃ g, e = ⟨"predWrite", [natV g]⟩) ∨
     e = ⟨"predComplete", []⟩ ∨
     e = ⟨"breakChain", []⟩ ∨
-    (∃ ho ig, e = ⟨"completeTail", [boolV ho, boolV ig]⟩) := by
+    (∃ ho ig cl vf eqs np, e = ⟨"completeTail", [boolV ho, boolV ig, boolV cl, boolV vf, boolV eqs, boolV np]⟩) := by
   obtain ⟨ev, args, hmem, hname, hb⟩ := accepted_event h
   obtain ⟨n, vs⟩ := e
   simp only at hname hb
@@ -320,7 +321,7 @@ theorem step_inv (p : Params) (s s' : State) (e : Event) (hi : Inv p s)
   rcases accepted_cases h with
     ⟨gv, pr, br, rfl⟩ | rfl | ⟨g, wt, tg, bs, rfl⟩ | ⟨g, same, rfl⟩ |
     ⟨orig, pm, rfl⟩ | rfl | ⟨draft, cm, tm, pm, rfl⟩ | rfl | rfl | rfl |
-    ⟨sh, auto, rfl⟩ | ⟨sh, auto, rfl⟩ | rfl | rfl | ⟨g, rfl⟩ | rfl | rfl | ⟨ho, ig, rfl⟩
+    ⟨sh, auto, rfl⟩ | ⟨sh, auto, rfl⟩ | rfl | rfl | ⟨g, rfl⟩ | rfl | rfl | ⟨ho, ig, cl, vf, eqs, np, rfl⟩
   · unpack_step step_claimHead at h with hg
     refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · simp [hg.2.2.1]
@@ -444,11 +445,19 @@ theorem intent_grants_no_wt_write {p : Params} {x y : HC} (hb : Bounds p x) (hsh
   · intro draft cm tm pm h; rw [step_grantAuth p x hb] at h; obtain ⟨-, heq⟩ := ite_some h; cases enc_inj heq; exact hsh
   · intro sh auto h; rw [step_orderSuccessor p x hb] at h; obtain ⟨-, heq⟩ := ite_some h; cases enc_inj heq; exact hsh
 
-theorem unintegrated_tail_cannot_complete {p : Params} {x : HC} (ho ig : Bool)
-    (hbad : ho = true ∨ ig = false) :
-    step M p (enc x) ⟨"completeTail", [boolV ho, boolV ig]⟩ = none := by
+theorem unintegrated_tail_cannot_complete {p : Params} {x : HC} (ho ig cl vf eqs np : Bool)
+    (hbad : ho = true ∨ cl = false ∨ vf = false ∨ (ig = false ∧ (eqs = false ∨ np = false))) :
+    step M p (enc x) ⟨"completeTail", [boolV ho, boolV ig, boolV cl, boolV vf, boolV eqs, boolV np]⟩ = none := by
   rw [step_completeTail]
-  rcases hbad with h | h <;> simp [h]
+  rcases hbad with h | h | h | ⟨h, h' | h'⟩ <;> simp_all
+
+theorem no_delivery_requires_equal_unpublished_chain {p : Params} {x : HC} {y : State}
+    {ho cl vf eqs np : Bool}
+    (h : step M p (enc x) ⟨"completeTail", [boolV ho, boolV false, boolV cl, boolV vf, boolV eqs, boolV np]⟩ = some y) :
+    cl = true ∧ vf = true ∧ eqs = true ∧ np = true := by
+  rw [step_completeTail] at h
+  obtain ⟨hg, _⟩ := ite_some h
+  simpa using hg.2.2.2.2
 
 theorem release_order_and_rollback_allow_retry {p : Params} {x y : HC} (hb : Bounds p x)
     (hcb : x.chainBroken = false) (ha : x.authStatus = 1) (hcm : x.authContractMatch = true) :

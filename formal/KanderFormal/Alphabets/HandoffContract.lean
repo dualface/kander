@@ -38,9 +38,13 @@ def handoffContractEvents : List Event :=
     ⟨"predWrite", [n 2]⟩,
     ⟨"predComplete", []⟩,
     ⟨"breakChain", []⟩,
-    ⟨"completeTail", [x, t]⟩,
-    ⟨"completeTail", [t, t]⟩,
-    ⟨"completeTail", [x, x]⟩ ]
+    ⟨"completeTail", [x, t, t, t, x, x]⟩,
+    ⟨"completeTail", [t, t, t, t, x, x]⟩,
+    ⟨"completeTail", [x, x, t, t, t, t]⟩,
+    ⟨"completeTail", [x, x, t, t, x, t]⟩,
+    ⟨"completeTail", [x, x, t, t, t, x]⟩,
+    ⟨"completeTail", [x, x, t, x, t, t]⟩,
+    ⟨"completeTail", [x, x, x, t, t, t]⟩ ]
 
 def handoffContractTheorems : List Name := [
   ``KanderFormal.Proofs.HandoffContract.wellTyped,
@@ -55,6 +59,7 @@ def handoffContractTheorems : List Name := [
   ``KanderFormal.Proofs.HandoffContract.auto_advance_requires_valid_auth,
   ``KanderFormal.Proofs.HandoffContract.intent_grants_no_wt_write,
   ``KanderFormal.Proofs.HandoffContract.unintegrated_tail_cannot_complete,
+  ``KanderFormal.Proofs.HandoffContract.no_delivery_requires_equal_unpublished_chain,
   ``KanderFormal.Proofs.HandoffContract.release_order_and_rollback_allow_retry
 ]
 

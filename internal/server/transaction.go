@@ -214,6 +214,13 @@ func (p *project) taskFromTx(r *board.ReadTx, id string, claim *claimRecord) (ap
 		return api.Task{}, err
 	} else if ok && freeze.WorktreeGeneration != 0 {
 		t.SharedWorktreeID = freeze.WorktreeID
+		if freeze.Role == board.HandoffRoleTail {
+			t.HandoffBase, t.HandoffReviewSize = freeze.HeadBaseCommit, freeze.ReviewSize
+		}
+		t.HandoffOutcome, _, err = r.HandoffOutcome(freeze)
+		if err != nil {
+			return api.Task{}, err
+		}
 	}
 	t.Delivery, err = p.latestDeliveryTx(r, s.Entry.TaskID)
 	if err != nil {
