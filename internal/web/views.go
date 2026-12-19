@@ -31,30 +31,32 @@ type AgentStatus struct {
 }
 
 type Card struct {
-	TaskID         string       `json:"task_id"`
-	Title          string       `json:"title"`
-	State          string       `json:"state"`
-	Revision       uint64       `json:"revision"`
-	Kind           string       `json:"kind"`
-	Type           string       `json:"type"`
-	Difficulty     string       `json:"difficulty,omitempty"`
-	Risk           string       `json:"risk,omitempty"`
-	Scale          string       `json:"scale,omitempty"`
-	TaskGroup      string       `json:"task_group"`
-	Owner          string       `json:"owner"`
-	Submitter      string       `json:"submitter"`
-	Assignee       string       `json:"assignee"`
-	Request        bool         `json:"request"`
-	DecisionMode   string       `json:"decision_mode"`
-	CreatedAt      string       `json:"created_at"`
-	StartedAt      string       `json:"started_at"`
-	CompletedAt    string       `json:"completed_at"`
-	Time           string       `json:"time"`
-	Result         string       `json:"result"`
-	ExecutionLabel string       `json:"execution_label"`
-	Claim          *ClaimInfo   `json:"claim,omitempty"`
-	AgentStatus    *AgentStatus `json:"agent_status,omitempty"`
-	Local          bool         `json:"local"`
+	Flow           *api.TaskFlow `json:"flow,omitempty"`
+	HandoffReport  string        `json:"handoff_report,omitempty"`
+	TaskID         string        `json:"task_id"`
+	Title          string        `json:"title"`
+	State          string        `json:"state"`
+	Revision       uint64        `json:"revision"`
+	Kind           string        `json:"kind"`
+	Type           string        `json:"type"`
+	Difficulty     string        `json:"difficulty,omitempty"`
+	Risk           string        `json:"risk,omitempty"`
+	Scale          string        `json:"scale,omitempty"`
+	TaskGroup      string        `json:"task_group"`
+	Owner          string        `json:"owner"`
+	Submitter      string        `json:"submitter"`
+	Assignee       string        `json:"assignee"`
+	Request        bool          `json:"request"`
+	DecisionMode   string        `json:"decision_mode"`
+	CreatedAt      string        `json:"created_at"`
+	StartedAt      string        `json:"started_at"`
+	CompletedAt    string        `json:"completed_at"`
+	Time           string        `json:"time"`
+	Result         string        `json:"result"`
+	ExecutionLabel string        `json:"execution_label"`
+	Claim          *ClaimInfo    `json:"claim,omitempty"`
+	AgentStatus    *AgentStatus  `json:"agent_status,omitempty"`
+	Local          bool          `json:"local"`
 }
 
 type BoardResponse struct {
@@ -109,7 +111,7 @@ func agentObservable(item api.TaskSummary) bool {
 }
 
 func cardOf(item api.TaskSummary, local bool, observedAt time.Time, now time.Time) Card {
-	card := Card{
+	card := Card{Flow: item.Flow,
 		TaskID: item.TaskID, Title: item.Title, State: item.State, Revision: item.Revision, Kind: item.Kind, Type: item.Type,
 		Difficulty: item.Difficulty, Risk: item.Risk, Scale: item.Scale, TaskGroup: item.TaskGroup, Owner: item.Owner,
 		Submitter: item.Submitter, Assignee: item.Assignee, Request: item.Request, DecisionMode: string(item.DecisionMode),

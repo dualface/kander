@@ -158,6 +158,12 @@ var samplePositionals = map[string][]string{
 	"service uninstall worker":     {},
 	"show":                         {sampleTask},
 	"start":                        {sampleTask},
+	"start plan":                   {sampleTask},
+	"start authorize":              {sampleTask},
+	"start revoke":                 {"sa-1"},
+	"start recover":                {sampleTask},
+	"start report":                 {sampleTask},
+	"start status":                 {sampleTask},
 	"subscribe":                    {"20261118-sample-group", sampleTask},
 	"terminal list":                {},
 	"terminal test":                {"herdr"},
@@ -169,6 +175,8 @@ var samplePositionals = map[string][]string{
 }
 
 var sampleValues = map[string]string{
+	"retry-attempt": "attempt1",
+	"by":            "alice", "confirm": "digest", "candidate": strings.Repeat("a", 40), "verification": "passed", "via": strings.Repeat("b", 40),
 	"action": "inspect", "advance-file": "advance.json", "allow-host": "box.example.ts.net", "after-seq": "1", "agent": "claude", "assignee": "alice", "base": "abc123", "basis": "PMQA=verified", "batch-id": "batch-1", "before-seq": "2",
 	"card": sampleTask, "category": "environment", "commit": "HEAD", "contract-decision-file": "decision.md", "cursor": "opaque", "data": "/tmp/data", "decision": "ref-1",
 	"delivery-commit": "abc123", "description-file": "description.md", "difficulty": "standard", "disposition": "reviews/a.json", "dispatch-id": "dispatch-1", "document": "plan.md",
@@ -238,13 +246,15 @@ func requiredArguments(leaf leafCommand, skip string) []string {
 var replacedBy = map[string]string{"message-file": "message"}
 
 var flagContexts = map[string][]string{
-	"events list/after-seq":    {"--order", "asc"},
-	"hook replay/event-id":     {"--scope", "worker"},
-	"hook replay/server":       {"--scope", "worker", "--since", "2026-12-14T00:00:00Z"},
-	"hook replay/until":        {"--since", "2026-12-14T00:00:00Z", "--scope", "worker"},
-	"hook test/event-file":     {"--scope", "worker"},
-	"residual triage/category": {"--accept-proposed", "--kind", "human"},
-	"residual triage/task":     {"--accept-proposed", "--kind", "human"},
+	"start recover/candidate":    {"--verification", "verified"},
+	"start recover/verification": {"--candidate", strings.Repeat("a", 40)},
+	"events list/after-seq":      {"--order", "asc"},
+	"hook replay/event-id":       {"--scope", "worker"},
+	"hook replay/server":         {"--scope", "worker", "--since", "2026-12-14T00:00:00Z"},
+	"hook replay/until":          {"--since", "2026-12-14T00:00:00Z", "--scope", "worker"},
+	"hook test/event-file":       {"--scope", "worker"},
+	"residual triage/category":   {"--accept-proposed", "--kind", "human"},
+	"residual triage/task":       {"--accept-proposed", "--kind", "human"},
 }
 
 var companionFlags = map[string][]string{

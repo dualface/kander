@@ -6,6 +6,8 @@ import (
 )
 
 type TaskSummary struct {
+	HandoffReport    string       `json:"handoff_report,omitempty"`
+	Flow             *TaskFlow    `json:"flow,omitempty"`
 	AgentObservation *ListAgent   `json:"agent_observation,omitempty"`
 	ClaimStatus      string       `json:"claim_status,omitempty"`
 	ClaimClientID    string       `json:"claim_client_id,omitempty"`

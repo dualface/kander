@@ -15,6 +15,8 @@ import (
 var overridePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
 type StartPreviewResponse struct {
+	Plan               string   `json:"plan,omitempty"`
+	Digest             string   `json:"digest,omitempty"`
 	TaskID             string   `json:"task_id"`
 	State              string   `json:"state"`
 	Size               string   `json:"size"`
@@ -27,18 +29,20 @@ type StartPreviewResponse struct {
 }
 
 type StartRequest struct {
+	Confirm          string  `json:"confirm,omitempty"`
 	Agent            string  `json:"agent"`
 	Launcher         string  `json:"launcher"`
 	ExpectedRevision *uint64 `json:"expected_revision"`
 }
 
 type StartResponse struct {
-	TaskID     string   `json:"task_id"`
-	Agent      string   `json:"agent"`
-	Launcher   string   `json:"launcher"`
-	Address    string   `json:"address"`
-	Superseded bool     `json:"superseded"`
-	Warnings   []string `json:"warnings,omitempty"`
+	Authorization string   `json:"authorization,omitempty"`
+	TaskID        string   `json:"task_id"`
+	Agent         string   `json:"agent"`
+	Launcher      string   `json:"launcher"`
+	Address       string   `json:"address"`
+	Superseded    bool     `json:"superseded"`
+	Warnings      []string `json:"warnings,omitempty"`
 }
 
 type MoveRequest struct {
@@ -110,9 +114,13 @@ func (s *server) handleStartPreview(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, StartPreviewResponse{
+	var plan, digest string
+	if preview.Schedule != nil {
+		plan, digest = preview.Schedule.Text(), preview.Schedule.Digest
+	}
+	writeJSON(w, http.StatusOK, StartPreviewResponse{Plan: plan, Digest: digest,
 		TaskID: preview.TaskID, State: preview.State, Size: preview.Size, Tier: preview.Tier, Agent: preview.Agent, Launcher: preview.Launcher,
-		ContainerSupported: s.backend.ContainerLauncher(preview.Launcher), Startable: startable(preview.State), Warnings: preview.Warnings,
+		ContainerSupported: preview.Schedule != nil || s.backend.ContainerLauncher(preview.Launcher), Startable: startable(preview.State), Warnings: preview.Warnings,
 	})
 }
 
@@ -164,6 +172,20 @@ func (s *server) handleStart(w http.ResponseWriter, r *http.Request) {
 	preview, err := s.backend.PreviewStart(ctx, id, body.Agent, body.Launcher)
 	if err != nil {
 		writeError(w, err)
+		return
+	}
+	if preview.Schedule != nil || body.Confirm != "" {
+		b, ok := s.backend.(*sessionBackend)
+		if !ok || preview.Schedule == nil || body.Confirm == "" || body.Confirm != preview.Schedule.Digest {
+			writeJSONError(w, http.StatusConflict, api.CodeConfirmationRequired, "confirm the current start plan")
+			return
+		}
+		result, err := launch.ConfirmChain(ctx, b.session, preview, body.Confirm)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, StartResponse{TaskID: id, Agent: result.Agent, Launcher: result.Plan.Launcher, Authorization: result.Authorization, Warnings: result.Warnings})
 		return
 	}
 	if !s.backend.ContainerLauncher(preview.Launcher) {

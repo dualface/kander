@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"reflect"
 
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -214,6 +215,7 @@ func (a *App) applyDetailTask(next Task, err error) bool {
 	}
 	changed := a.Detail == nil ||
 		a.Detail.Document != next.Document ||
+		a.Detail.HandoffReport != next.HandoffReport || !reflect.DeepEqual(a.Detail.Flow, next.Flow) ||
 		a.Detail.Title != next.Title ||
 		a.Detail.Time != next.Time ||
 		a.Detail.State != next.State ||

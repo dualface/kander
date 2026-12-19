@@ -358,5 +358,12 @@
   "web.sc_issues": "切换到 Issues",
   "web.sc_options": "切换到设置",
   "web.sc_cycle_theme": "切换主题（跟随系统 / 浅色 / 深色）",
-  "web.sc_help": "显示快捷键帮助"
+  "web.sc_help": "显示快捷键帮助",
+  "web.col_handed_off": "已交接",
+  "web.flow": "执行进度",
+  "web.authorize_chain": "授权启动所列全部阶段",
+  "web.authorized": "已授权启动 · {{.V0}}",
+  "web.next_action": "下一步",
+  "web.chain_report": "交接链报告",
+  "web.not_authorized": "未授权"
 }

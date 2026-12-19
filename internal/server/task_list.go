@@ -104,7 +104,7 @@ func (p *project) list(ctx context.Context, query api.TaskListOptions) (api.Task
 	var rows []board.TaskRow
 	var more bool
 	var outgoing map[string]string
-	var outcomes map[string]board.ChainOutcome
+	var flows map[string]*api.TaskFlow
 	err = p.readTx(ctx, func(r *board.ReadTx) error {
 		var e error
 		rows, more, e = r.ListTasks(board.TaskListQuery{
@@ -119,9 +119,10 @@ func (p *project) list(ctx context.Context, query api.TaskListOptions) (api.Task
 		if e != nil {
 			return e
 		}
-		outgoing, _, e = r.AllHandoffEdges()
-		if e == nil && len(outgoing) > 0 {
-			outcomes, e = r.HandoffOutcomes()
+		var incoming map[string][]string
+		outgoing, incoming, e = r.AllHandoffEdges()
+		if e == nil {
+			flows, e = taskFlows(r, outgoing, incoming)
 		}
 		return e
 	})
@@ -130,7 +131,10 @@ func (p *project) list(ctx context.Context, query api.TaskListOptions) (api.Task
 	}
 	out := makeTaskList(rows, outgoing, nil, cursor, p.server.now())
 	for i, t := range out.Tasks {
-		out.Tasks[i].HandoffOutcome = outcomes[t.TaskID].Status
+		if f := flows[t.TaskID]; f != nil {
+			out.Tasks[i].Flow = f
+			out.Tasks[i].HandoffOutcome = f.Outcome
+		}
 	}
 	if more {
 		last := rows[len(rows)-1].Position()

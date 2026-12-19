@@ -17,6 +17,7 @@ type scheduledHandoff struct {
 	Order         string           `json:"order"`
 	Authorization string           `json:"authorization"`
 	Attempt       string           `json:"attempt"`
+	StagePath     string           `json:"stage_path,omitempty"`
 	To            string           `json:"to"`
 	Tip           string           `json:"tip"`
 	Stage         api.HandoffStage `json:"stage"`
@@ -28,7 +29,8 @@ func (s *SharedHost) queueHandoff(run sharedRun, to, path string) error {
 	if err != nil {
 		return err
 	}
-	if path != filepath.Join(root, "handoff-"+run.ExecutionID+".json") || to == "" || run.Request.StartOrderID == "" || run.Request.AuthorizationID == "" || run.Phase != "drained" || run.DrainProof == "" {
+	base := filepath.Join(root, "handoff-"+run.ExecutionID+".json")
+	if path != base && (!strings.HasPrefix(path, base+".") || !api.ValidIdentity(strings.TrimPrefix(path, base+"."))) || to == "" || run.Request.StartOrderID == "" || run.Request.AuthorizationID == "" || run.Phase != "drained" || run.DrainProof == "" {
 		return sharedConflict()
 	}
 	stage, err := readJSON[api.HandoffStage](s.Home, path)
@@ -36,6 +38,9 @@ func (s *SharedHost) queueHandoff(run sharedRun, to, path string) error {
 		return errors.Join(err, sharedConflict())
 	}
 	pending := scheduledHandoff{SharedExecution: run.SharedExecution, Order: run.Request.StartOrderID, Authorization: run.Request.AuthorizationID, Attempt: run.Attempt, To: to, Tip: run.Tip, Stage: stage}
+	if path != base {
+		pending.StagePath = filepath.Base(path)
+	}
 	pending.Proof = s.subject(run).Sign(s.key, "scheduled-handoff", run.Attempt, pending)
 	dir := filepath.Join(root, "scheduled-handoffs")
 	if err := fs.EnsurePrivateDirectory(s.Home, dir, true); err != nil {
@@ -49,7 +54,10 @@ func (s *SharedHost) queueHandoff(run sharedRun, to, path string) error {
 }
 
 func PendingScheduledHandoffs(home string, reg ProjectRegistration) ([]string, error) {
-	dir := filepath.Join(home, "projects", projectNamespace(reg.ServerURL, api.ProjectID(reg.Project)), "scheduled-handoffs")
+	return pendingMarkers(home, reg, "scheduled-handoffs")
+}
+func pendingMarkers(home string, reg ProjectRegistration, subdir string) ([]string, error) {
+	dir := filepath.Join(home, "projects", projectNamespace(reg.ServerURL, api.ProjectID(reg.Project)), subdir)
 	items, err := fs.ListDirectory(home, dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -88,7 +96,14 @@ func (s *SharedHost) SubmitScheduledHandoff(ctx context.Context, id string) erro
 	if _, err := s.submitHandoff(ctx, pending.SharedExecution, pending.Stage, &pending); err != nil {
 		return err
 	}
-	if _, err := fs.RemoveRegularFileIfExists(s.Home, filepath.Join(root, "handoff-"+id+".json")); err != nil {
+	name := "handoff-" + id + ".json"
+	if pending.StagePath != "" {
+		if !strings.HasPrefix(pending.StagePath, name+".") || filepath.Base(pending.StagePath) != pending.StagePath {
+			return sharedConflict()
+		}
+		name = pending.StagePath
+	}
+	if _, err := fs.RemoveRegularFileIfExists(s.Home, filepath.Join(root, name)); err != nil {
 		return err
 	}
 	_, err = fs.RemoveRegularFileIfExists(s.Home, marker)

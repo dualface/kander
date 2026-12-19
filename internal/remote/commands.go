@@ -229,7 +229,11 @@ func runList(options api.TaskListOptions, agentStatus bool, observe board.AgentS
 			if t.Claim != nil && t.Claim.Status != api.ClaimReleased {
 				owner = t.Claim.Owner + "@" + t.Claim.ClientID + " g" + strconv.FormatUint(t.Claim.Generation, 10) + " " + t.Claim.Status
 			}
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", t.State, t.TaskID, t.Title, cmp.Or(owner, "-"))
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s", t.State, t.TaskID, t.Title, cmp.Or(owner, "-"))
+			if t.Flow != nil {
+				fmt.Fprintf(w, "\t%s", FlowText(t.Flow))
+			}
+			fmt.Fprintln(w)
 		}
 		w.Flush()
 		if list.NextCursor != "" {
@@ -277,6 +281,9 @@ func runShow(task, document string, withDocument bool) error {
 		fmt.Fprintln(stdout, config.Text("board.show_location", t.State, location(s, t.TaskID)))
 		if t.Claim != nil {
 			fmt.Fprintln(stdout, config.Text("remote.claim_line", t.Claim.Owner, t.Claim.ClientID, t.Claim.Generation, t.Claim.Status, t.Claim.ExpiresAt.Local().Format(time.DateTime)))
+		}
+		if t.Flow != nil {
+			fmt.Fprintln(stdout, FlowText(t.Flow))
 		}
 		fmt.Fprintln(stdout)
 		io.WriteString(stdout, t.Text)
@@ -622,7 +629,7 @@ func claim(ctx context.Context, s *Session, cfg *config.Config, task, owner, dec
 		if serr != nil {
 			return fail(serr)
 		}
-		if current.SharedWorktreeID != "" || board.HandoffToFrom(current.Text) != "" || current.State == "handed_off" {
+		if SharedCard(current) {
 			return fail(&api.Error{Code: api.CodeHandoffInvalid, Message: config.Text("launch.handoff_start_not_enabled", current.TaskID)})
 		}
 		req.ExpectedRevision = current.Revision
@@ -639,7 +646,7 @@ func claim(ctx context.Context, s *Session, cfg *config.Config, task, owner, dec
 		if serr != nil {
 			return fail(serr)
 		}
-		if current.SharedWorktreeID != "" || board.HandoffToFrom(current.Text) != "" || current.State == "handed_off" {
+		if SharedCard(current) {
 			return fail(&api.Error{Code: api.CodeHandoffInvalid, Message: config.Text("launch.handoff_start_not_enabled", current.TaskID)})
 		}
 		req.ExpectedRevision = current.Revision

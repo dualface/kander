@@ -48,6 +48,9 @@ func (m *BoardModel) States() []string {
 	if m.ShowArchived {
 		return slices.Clone(allStates)
 	}
+	if slices.ContainsFunc(m.Tasks, func(task Task) bool { return task.State == "handed_off" }) {
+		return slices.Insert(slices.Clone(activeStates), 3, "handed_off")
+	}
 	return slices.Clone(activeStates)
 }
 

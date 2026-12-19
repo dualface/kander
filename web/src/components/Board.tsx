@@ -107,7 +107,7 @@ export function Board({ data, query, activeId, selectedId, folded, onSelect, onT
         </p>
       )}
       <div className="board" role="group" aria-label={t("web.board_title")}>
-        {columnStates(data.include_archived).map((state) => (
+        {columnStates(data.include_archived).filter((state) => state !== "handed_off" || grouped.has(state)).map((state) => (
           <Column key={state} state={state} cards={grouped.get(state) ?? []} activeId={activeId} selectedId={selectedId} folded={folded} onSelect={onSelect} onToggle={onToggleGroup} />
         ))}
       </div>

@@ -2,6 +2,7 @@ package launch
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -68,13 +69,17 @@ func supervisedArgs(def config.AgentDefinition, argv []string) []string {
 }
 
 func launchSharedOrder(ctx context.Context, s *remote.Session, cfg *config.Config, dir, order, task, agent string) error {
+	return runScheduledWriter(ctx, s, cfg, dir, order, task, agent, "")
+}
+
+func runScheduledWriter(ctx context.Context, s *remote.Session, cfg *config.Config, dir, order, task, agent, retry string) error {
 	setup, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	o, err := s.Project.StartOrder(setup, order)
 	if err != nil {
 		return err
 	}
-	if s.Client.Protocol() < api.ScheduleProtocolVersion || !o.Shared || o.ScheduleAttempt <= 0 || o.TaskID != task || o.ProjectID != s.Info.ID || o.TargetClientID != s.Client.ClientID() || o.ID != order || o.State != api.StartOrderAccepted || o.Agent != agent || o.Launcher != "" && o.Launcher != "foreground" {
+	if s.Client.Protocol() < api.FinishProtocolVersion || !o.Shared || o.ScheduleAttempt <= 0 || o.TaskID != task || o.ProjectID != s.Info.ID || o.TargetClientID != s.Client.ClientID() || o.ID != order || retry == "" && o.State != api.StartOrderAccepted || retry != "" && o.State != api.StartOrderStarted || o.Agent != agent || o.Launcher != "" && o.Launcher != "foreground" {
 		return launchError("launch.handoff_start_not_enabled", task)
 	}
 	shared, err := s.ScheduledSharedHost(dir)
@@ -101,7 +106,13 @@ func launchSharedOrder(ctx context.Context, s *remote.Session, cfg *config.Confi
 	if err := applyAgentDelivery(&plan, cfg, choice.Agent); err != nil {
 		return err
 	}
-	previous, err := shared.ScheduledSession(setup, o)
+	var previous string
+	var run remote.SharedExecution
+	if retry == "" {
+		previous, err = shared.ScheduledSession(setup, o)
+	} else {
+		run, previous, err = shared.RetryScheduledWriter(setup, o, retry, choice.Agent, choice.record)
+	}
 	if err != nil {
 		return err
 	}
@@ -130,6 +141,8 @@ func launchSharedOrder(ctx context.Context, s *remote.Session, cfg *config.Confi
 	body += "\nThis is a supervised shared worktree. Stay in this checkout and on its current branch."
 	if next != "" {
 		body += "\nStop after committing and validating your stage. Leave a clean worktree. Write your handoff for " + next + " as a JSON object with nonempty string fields acceptance, known_issues and interfaces to the absolute path in KANDER_HANDOFF_STAGE. Exit successfully. The host submits the handoff after all writers exit. Do not integrate or move the card to review or done."
+	} else {
+		body += "\nYou are the final executor. Use kander start status " + task + " --json to read review.cards and the frozen base. Assess all criteria and submit handoff/<HEAD>.json before cumulative review. Complete verification, close and seal review for the actual baseline and HEAD (also when equal), record residuals and write the final summary in this card’s LANGUAGE. Exit successfully only when ready to deliver. Do not run deliver or move done. The host verifies, integrates and reports after all writers exit."
 	}
 	file, err := createTaskFile(body+localRepositoryPrompt(s.Info.Remote), "kander-"+task+"-start-", taskFileTrailer(paths))
 	if err != nil {
@@ -140,11 +153,13 @@ func launchSharedOrder(ctx context.Context, s *remote.Session, cfg *config.Confi
 	if err != nil {
 		return err
 	}
-	run, err := shared.ScheduledExecution(setup, dir, o, remote.SharedStart{Owner: choice.Agent, Launcher: "foreground", OrderID: o.ID, AuthorizationID: o.AuthorizationID, Start: api.StartInput{Session: session.Render(), Window: "foreground:managed", ExecResolved: choice.record}})
-	if err != nil {
-		return err
+	if retry == "" {
+		run, err = shared.ScheduledExecution(setup, dir, o, remote.SharedStart{Owner: choice.Agent, Launcher: "foreground", OrderID: o.ID, AuthorizationID: o.AuthorizationID, Start: api.StartInput{Session: session.Render(), Window: "foreground:managed", ExecResolved: choice.record}})
+		if err != nil {
+			return err
+		}
 	}
-	settings, inv, err := buildAgentLaunchInvocation(&plan, *program, choice.Agent, choice.Model, choice.Effort, launchKindCard, session, false, cfg, sessionSettingsSpec{LaunchDir: run.Path, Prefix: task, ClientHome: s.Home, TaskID: task, Prompt: prompt})
+	settings, inv, err := buildAgentLaunchInvocation(&plan, *program, choice.Agent, choice.Model, choice.Effort, launchKindCard, session, retry != "" && session.Reference != "", cfg, sessionSettingsSpec{LaunchDir: run.Path, Prefix: task, ClientHome: s.Home, TaskID: task, Prompt: prompt})
 	if err != nil {
 		return err
 	}
@@ -160,13 +175,72 @@ func launchSharedOrder(ctx context.Context, s *remote.Session, cfg *config.Confi
 			return err
 		}
 		stagePath = filepath.Join(root, "handoff-"+run.ExecutionID+".json")
+		if retry != "" {
+			stagePath += "." + retry
+		}
 		env["KANDER_HANDOFF_STAGE"] = stagePath
+	} else {
+		env["KANDER_HANDOFF_TAIL"] = task
 	}
 	inv = withInvocationEnvironment(plan, inv, env)
-	if _, err = shared.RunSharedWriter(ctx, run, "", inv); err != nil || next == "" {
+	reason := "writer_failed"
+	defer func() {
+		if err == nil {
+			return
+		}
+		if api.IsCode(err, api.CodeStopWriteRequired) {
+			reason = api.CodeStopWriteRequired
+		}
+		report, end := context.WithTimeout(context.Background(), remoteCall)
+		defer end()
+		_ = shared.RecordSharedBlock(report, run, reason)
+	}()
+	if _, err = shared.RunSharedWriter(ctx, run, retry, inv); err != nil {
 		return err
 	}
 	submit, stop := context.WithTimeout(ctx, 3*time.Minute)
 	defer stop()
-	return shared.SubmitScheduledHandoff(submit, run.ExecutionID)
+	if next != "" {
+		reason = "handoff_pending"
+		err = shared.SubmitScheduledHandoff(submit, run.ExecutionID)
+		return err
+	}
+	reason = "delivery_pending"
+	result, err := finishScheduledTail(submit, shared, cfg, task, scheduleOptions{})
+	if result.Report != "" && !command.JSON() {
+		fmt.Fprintln(os.Stdout, result.Report)
+	}
+	return err
+}
+
+func finishScheduledTail(ctx context.Context, host *remote.SharedHost, cfg *config.Config, id string, o scheduleOptions) (api.HandoffFinish, error) {
+	var out api.HandoffFinish
+	v, err := host.Project.TaskHandoff(ctx, id)
+	if err != nil {
+		return out, err
+	}
+	if v.Role != board.HandoffRoleTail || v.Freeze == nil {
+		return out, launchError("remote.shared_conflict")
+	}
+	if v.Completion == nil {
+		run, tip, decision, err := host.ScheduledTail(ctx, id)
+		if err != nil {
+			return out, err
+		}
+		verify := func(_ context.Context, _, _, candidate string) (string, error) {
+			if o.candidate != candidate || o.verification == "" {
+				return "", launchError("handoff.candidate", candidate)
+			}
+			return o.verification, nil
+		}
+		if tip != v.Freeze.HeadBaseCommit {
+			if _, err := DeliverShared(ctx, host, cfg, run, decision, o.via, verify); err != nil {
+				return out, err
+			}
+		}
+		if _, err := host.CompleteTail(ctx, run, verify); err != nil {
+			return out, err
+		}
+	}
+	return host.FinishHandoff(ctx, id)
 }

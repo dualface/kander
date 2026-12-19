@@ -297,6 +297,7 @@ var productionEntries = map[string]string{
 	"POST /api/v1/projects/{project}/start-orders/{order}/accept":                       "ProdWriteEntry.postStartOrderAccept",
 	"POST /api/v1/projects/{project}/start-orders/{order}/fail":                         "ProdWriteEntry.postStartOrderFail",
 	"POST /api/v1/projects/{project}/start-orders/{order}/cancel":                       "ProdWriteEntry.postStartOrderCancel",
+	"POST /api/v1/projects/{project}/tasks/{task}/handoff/finish":                       "ProdWriteEntry.postHandoffFinish",
 	"POST /api/v1/projects/{project}/tasks/{task}/handoff":                              "ProdWriteEntry.postTaskHandoff",
 	"POST /api/v1/projects/{project}/tasks/{task}/handoff/stop-write":                   "ProdWriteEntry.postTaskHandoffStopWrite",
 	"POST /api/v1/projects/{project}/start-authorizations":                              "ProdWriteEntry.postStartAuthorizations",

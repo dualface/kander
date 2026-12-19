@@ -5,6 +5,7 @@ import { AssessmentBadges, ExecutionLine } from "./Badges";
 
 export function DetailMeta({ detail }: { detail: TaskDetail }) {
   const { t, language } = useI18n();
+  const f = detail.flow;
   const rows: [string, string][] = [
     ["web.meta_state", t(`web.col_${detail.state}`)],
     ["web.meta_type", detail.type ?? ""],
@@ -26,6 +27,20 @@ export function DetailMeta({ detail }: { detail: TaskDetail }) {
         <AssessmentBadges card={detail} />
         <ExecutionLine card={detail} />
       </div>
+      {f && (
+        <section className="chain-info" aria-label={t("web.flow")}>
+          <strong>{[f.previous, detail.task_id, f.next].filter(Boolean).join(" → ")}</strong>
+          <span>{[f.role, f.status ?? t("web.not_authorized"), f.authorization, f.host, f.start?.state, f.outcome, f.finish].filter(Boolean).join(" · ")}</span>
+          {f.reason && <strong className="chain-line" data-attention="true">{f.reason}</strong>}
+          <span>{t("web.next_action")} · <code>{f.action}</code></span>
+          {detail.handoff_report && (
+            <details>
+              <summary>{t("web.chain_report")}</summary>
+              <pre className="chain-report">{detail.handoff_report}</pre>
+            </details>
+          )}
+        </section>
+      )}
       <dl className="kv kv-grid">
         {rows
           .filter(([, value]) => value !== "")

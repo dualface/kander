@@ -358,5 +358,12 @@
   "web.sc_issues": "Switch to Issues",
   "web.sc_options": "Switch to Options",
   "web.sc_cycle_theme": "Cycle theme (auto / light / dark)",
-  "web.sc_help": "Show keyboard shortcuts"
+  "web.sc_help": "Show keyboard shortcuts",
+  "web.col_handed_off": "Handed off",
+  "web.flow": "Execution",
+  "web.authorize_chain": "Authorize all listed stages",
+  "web.authorized": "Start authorized · {{.V0}}",
+  "web.next_action": "Next step",
+  "web.chain_report": "Handoff report",
+  "web.not_authorized": "Not authorized"
 }

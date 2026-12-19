@@ -107,7 +107,7 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 	if !input.Takeover && task.State != "todo" {
 		return result, launchError("launch.start_only_accepts_tasks_in_todo_is_in", task.TaskID, task.State)
 	}
-	if task.SharedWorktreeID != "" || board.HandoffToFrom(task.Text) != "" || task.State == "handed_off" {
+	if remote.SharedCard(task) {
 		return result, launchError("launch.handoff_start_not_enabled", task.TaskID)
 	}
 	original := task.Text
@@ -851,6 +851,12 @@ func PreviewRemoteStartWithOptions(ctx context.Context, session *remote.Session,
 	cfg, err := loadEffective()
 	if err != nil {
 		return StartPreview{}, err
+	}
+	if remote.SharedCard(task) {
+		return previewChain(ctx, session, cfg, task, agentOverride, launcherOverride)
+	}
+	if task.Flow != nil && task.Flow.Status == board.AuthorizationStatusActive {
+		return StartPreview{}, launchError("handoff.plan_invalid", task.TaskID)
 	}
 	size, err := board.CardTextSize(task.Text)
 	if err != nil {

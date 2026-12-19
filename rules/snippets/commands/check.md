@@ -53,6 +53,8 @@ In a distributed project, the ordinary check runs structural and review-evidence
 
 ## Output
 
+For supervised writers use the displayed handoff and schedule facts (JSON `flows`) for recovery. A terminal probe cannot prove that every descendant has exited.
+
 - `check`: diagnostics per card, the liveness section, and a summary line. With `--json`: `exit_code` (integer, the exit status), `output` (string, the structural report), and `liveness` (array, one entry per `working` card: `task_id`, `agent`, `status`, `channel`, `container`, `detail`, `new_window`, `observed_at`, `runtime_state`, `observation_valid`). Diagnostics are `notices` with the code `check_diagnostic`. The exit status is the exit status of the analysis, not a failure.
 - `delivery` and `overlap`: human-readable lines. With `--json`, one schema-versioned object with `"error": null` when completed (`delivery` uses `status` `pass`, `fail`, or `review-required` and lists `diff_check`, `added_over_limit`, `crossed_limit`; `overlap` uses `status` `pass` or `action-required` and lists `paths`). A check that could not finish (an argument, Git, output-limit, or internal error) is the error object, with a `check_` code: `check_invalid_ref`, `check_not_ancestor`, `check_not_repository`, `check_git_unavailable`, `check_no_merge_base`, `check_output_limit`, `check_parse`, or `check_internal`.
 - Exit codes of `delivery` and `overlap`: 0 is a completed check with no action, 1 is a completed check with findings, 2 is a usage error, and 3 is an incomplete Git or execution error. Never record PASS after an incomplete check.

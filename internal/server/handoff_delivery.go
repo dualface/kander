@@ -223,7 +223,10 @@ func (p *project) stageHandoffCompletion(tx *board.Tx, s board.Snapshot, claim c
 	}
 	completion.Confirmation = *req.Handoff
 	completion.CompletedAt = p.server.now()
-	return tx.PutHandoffCompletion(completion)
+	if err := tx.PutHandoffCompletion(completion); err != nil {
+		return err
+	}
+	return p.pendingFinish(tx, f, completion)
 }
 
 func (p *project) guardDeliveryMove(tx *board.Tx, snap board.Snapshot, claim claimRecord, req api.Move, h holder) error {

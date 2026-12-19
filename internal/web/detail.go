@@ -62,9 +62,11 @@ func cardOfTask(task api.Task, local bool, now time.Time) Card {
 		Difficulty: summary.Difficulty, Risk: summary.Risk, Scale: summary.Scale, TaskGroup: summary.TaskGroup, Owner: summary.Owner,
 		Submitter: summary.Submitter, Request: summary.Request, Assignee: summary.Assignee, DecisionMode: summary.DecisionMode,
 		CreatedAt: summary.CreatedAt, StartedAt: summary.StartedAt, CompletedAt: summary.CompletedAt, Time: summary.Time, Result: summary.Result,
-		Claim: task.Claim,
+		Claim: task.Claim, Flow: task.Flow,
 	}
-	return cardOf(item, local, task.ObservedAt, now)
+	card := cardOf(item, local, task.ObservedAt, now)
+	card.HandoffReport = task.HandoffReport
+	return card
 }
 
 func (s *server) buildDetail(ctx context.Context, reader ReadOnlyProject, isLocal bool, id, lang string) (TaskDetail, error) {

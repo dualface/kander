@@ -18,3 +18,7 @@ func (p *Project) RevokeStartAuthorization(ctx context.Context, key, id string, 
 func (p *Project) TaskHandoff(ctx context.Context, task string) (api.TaskHandoffView, error) {
 	return p.impl.TaskHandoff(ctx, task)
 }
+
+func (p *Project) FinishHandoff(ctx context.Context, key, id string, req api.HandoffFinishRequest) (api.HandoffFinish, error) {
+	return p.impl.FinishHandoff(ctx, key, id, req)
+}

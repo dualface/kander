@@ -24,6 +24,12 @@ export function CardTile({ card, active, selected = false, onSelect }: { card: C
         </span>
         <AssessmentBadges card={card} />
         <ExecutionLine card={card} />
+        {card.flow && (
+          <span className="chain-line" data-attention={!!card.flow.reason}>
+            {[card.flow.role, card.flow.status ?? t("web.not_authorized"), card.flow.finish ?? card.flow.start?.state, card.flow.outcome, card.flow.reason].filter(Boolean).join(" · ")}
+            {card.flow.next && <span> → {card.flow.next}</span>}
+          </span>
+        )}
       </a>
     </li>
   );

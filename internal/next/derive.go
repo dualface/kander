@@ -68,6 +68,28 @@ func readPtr(t ReadTarget) *ReadTarget {
 
 func Derive(s Snapshot) Result {
 	res := deriveRaw(s)
+	task := s.Task
+	if f := task.Flow; f != nil && board.TaskGroupFrom(task.Text) == "" {
+		switch {
+		case task.State == "handed_off" || f.Finish != "":
+			res.Read = nil
+			res.Phase = "handed-off"
+			if f.Finish != "" {
+				res.Phase = "handoff-finish"
+			}
+			res.Commands = []string{f.Action}
+			res.Step = fmt.Sprintf("Chain outcome %s. Cleanup %s. %s Preserve the checkout until the original host confirms cleanup.", f.Outcome, f.Finish, f.Reason)
+		case task.State == "todo" || task.State == "backlog" && (f.Status == board.AuthorizationStatusActive || f.Role != board.HandoffRoleStandalone):
+			res.Phase = "schedule"
+			res.Read = nil
+			res.Commands = []string{f.Action}
+			res.Step = fmt.Sprintf("Check authorization %s on %s and the current gate (%s). Preview all unstarted members together. Obtain explicit user or authorized leader confirmation before granting any start.", f.Status, f.Host, f.Reason)
+		case (task.State == "working" || task.State == "review") && (strings.HasPrefix(f.Action, "kander start recover ") || f.Role != board.HandoffRoleStandalone && strings.HasPrefix(f.Action, "kander start status ") && f.Reason != ""):
+			res = Result{TaskID: task.TaskID, State: task.State, Phase: "handoff-recovery", Commands: []string{f.Action}, Step: "Recover on the original host after verifying writer shutdown. " + f.Reason}
+		case task.State == "working" && f.Next != "" && task.Claim != nil && api.ClaimStands(task.Claim.Status):
+			res = Result{TaskID: task.TaskID, State: task.State, Phase: "handoff-stage", Step: "Implement, verify and commit this stage for " + f.Next + ". Leave the shared checkout clean. Write JSON with acceptance, known_issues and interfaces to KANDER_HANDOFF_STAGE and exit successfully. The host submits after every writer exits. Skip delivery, review and move done."}
+		}
+	}
 	if s.Task.HandoffBase != "" && res.Phase == "implement" {
 		res.Step = fmt.Sprintf("Use the %s review policy for the whole chain from %s. Verify every contract and publish handoff/<HEAD>.json with per-criterion evidence. Fix all stages here and request independent incremental review on this tail only. %s", s.Task.HandoffReviewSize, s.Task.HandoffBase, res.Step)
 	}
@@ -76,10 +98,10 @@ func Derive(s Snapshot) Result {
 		case "deliver":
 			res.Commands = nil
 			res.Read = nil
-			res.Step = "Have the shared host deliver the reviewed HEAD using the tail execution and original decision. Verify the integrated candidate on target movement or conflict. Resume with the same decision until target containment and local sync are confirmed. Keep every workspace and evidence ref."
+			res.Step = "Record acceptance, the final summary and residuals. Exit successfully for the shared host to verify and deliver the reviewed HEAD. If the target moved, verify the candidate before recovery. Keep the checkout and evidence refs."
 		case "complete", "done":
 			res.Commands = completionCommands(s.Task, s.RecordedResiduals == 0, false)
-			res.Step = "Record acceptance, summary or report and residuals on the tail. Have the shared host confirm the closed review and clean HEAD against every handoff and the integration receipt, or confirm an unchanged chain. Keep all execution records and worktrees for dismissal."
+			res.Step = "Record acceptance, summary or report and residuals on the tail. Have the shared host confirm the closed review and clean HEAD against every handoff and the integration receipt, or confirm an unchanged chain. Exit successfully for supervised completion. Keep all execution records and worktrees for dismissal."
 		}
 	}
 	if res.Commands == nil {

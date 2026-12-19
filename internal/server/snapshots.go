@@ -59,7 +59,15 @@ func (s *Server) snapshotRoutes(mux *routeTable) {
 				return err
 			}
 			out = api.BoardSnapshot{Coordinators: map[string]api.CoordinatorSummary{}, ObservedAt: p.server.now(), View: view, Claims: map[string]*api.ClaimView{}, Blocked: map[string]string{}, Cursor: cursor}
+			flows, err := readFlows(rd)
+			if err != nil {
+				return err
+			}
+			out.Flows = map[string]*api.TaskFlow{}
 			for id := range scanned.Entries {
+				if flows[id] != nil {
+					out.Flows[id] = flows[id]
+				}
 				claim, found, err := p.readClaimTx(rd, id)
 				if err != nil {
 					return err

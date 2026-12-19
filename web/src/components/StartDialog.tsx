@@ -77,15 +77,17 @@ export function StartDialog({ ctx, taskId, title, onClose }: StartDialogProps) {
       const result = await ctx.api.start(ctx.project, taskId, {
         ...(wantedAgent !== "" ? { agent: wantedAgent } : {}),
         ...(wantedLauncher !== "" ? { launcher: wantedLauncher } : {}),
+        ...(preview?.digest ? { confirm: preview.digest } : {}),
         expected_revision: revision,
       });
       const warnings = (result.warnings ?? []).join(" ");
-      ctx.onDone(`${t("web.started", taskId, result.agent, result.launcher)} ${warnings}`.trim());
+      const message = result.authorization ? t("web.authorized", result.authorization) : t("web.started", taskId, result.agent, result.launcher);
+      ctx.onDone(`${message} ${warnings}`.trim());
     });
 
   const warnings = preview?.warnings ?? [];
   return (
-    <Dialog title={t("web.start_title", title)} onClose={onClose} onSubmit={() => void submit()} submitLabel={t("web.start_confirm")} submitDisabled={!preview || loading || dirty || loadError !== "" || blocked !== ""} busy={busy} error={error}>
+    <Dialog title={t("web.start_title", title)} onClose={onClose} onSubmit={() => void submit()} submitLabel={t(preview?.plan ? "web.authorize_chain" : "web.start_confirm")} submitDisabled={!preview || loading || dirty || loadError !== "" || blocked !== ""} busy={busy} error={error}>
       <p className="muted">{t("web.start_override_hint")}</p>
       <Field label={t("web.field_agent")}>
         {(props) => <input {...props} type="text" value={agent} placeholder={preview?.agent ?? ""} data-autofocus onChange={(event) => setAgent(event.target.value)} />}
@@ -103,6 +105,7 @@ export function StartDialog({ ctx, taskId, title, onClose }: StartDialogProps) {
             {loadError}
           </p>
         )}
+        {preview?.plan && !loading && <pre className="chain-report">{preview.plan}</pre>}
         {preview && !loading && (
           <dl className="kv">
             <div className="kv-row">

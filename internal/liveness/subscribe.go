@@ -9,6 +9,7 @@ import (
 	"maps"
 	"math"
 	"os"
+	"reflect"
 	"slices"
 	"time"
 
@@ -65,6 +66,7 @@ type livenessJSON struct {
 }
 
 type groupEvent struct {
+	Flows                  map[string]*api.TaskFlow          `json:"flows,omitempty"`
 	Coordinators           map[string]api.CoordinatorSummary `json:"coordinators,omitempty"`
 	Claims                 map[string]*api.ClaimView         `json:"claims,omitempty"`
 	Cursor                 string                            `json:"cursor,omitempty"`
@@ -300,7 +302,7 @@ func subscribeContext(ctx context.Context, root string, opts subscribeOptions, w
 				if current.states[taskID] != previous {
 					changed = append(changed, changeEvent{From: previous, TaskID: taskID, To: current.states[taskID]})
 				}
-				if current.revisions[taskID] != snapshot.revisions[taskID] {
+				if current.revisions[taskID] != snapshot.revisions[taskID] || !reflect.DeepEqual(snapshot.flows[taskID], current.flows[taskID]) {
 					updated = append(updated, taskID)
 				}
 			}

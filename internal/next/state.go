@@ -160,6 +160,9 @@ func collectState(ctx context.Context, session *remote.Session, cfg *config.Conf
 	default:
 		return snap, nil
 	}
+	if task.Flow != nil && task.Flow.Next != "" {
+		return snap, nil
+	}
 	if task.Claim == nil || !api.ClaimStands(task.Claim.Status) {
 		return snap, nil
 	}

@@ -87,7 +87,7 @@ While frozen:
 
 ## Authorized scheduling
 
-This opt-in interface is for isolated integration with the next user interface. Use a protocol 14 client and server, and a host advertising order protocol 4. Protocol 13 authorizations remain passive. Opening a session, subscribing, creating a task, manually starting a card or satisfying a dependency grants no scheduling authority.
+Use protocol 15 and a host advertising order protocol 5 for scheduled handoffs. Protocol 14 still supports ordinary schedules. Protocol 13 authorizations remain passive. Opening a session, subscribing, creating a task, manually starting a card or satisfying a dependency grants no scheduling authority.
 
 ### Grant and inspect
 
@@ -126,7 +126,7 @@ Use `Project.RevokeStartAuthorization` with a reason to withdraw the grant. Revo
 
 ## Host execution and recovery
 
-The internal shared runtime is opt-in for isolated integration. It uses the existing protocol 13 routes with both endpoints upgraded. Ordinary CLI and TUI starts, manual claim commands and resume keep refusing these cards. Protocol 14 adds the scheduled host driver. Interactive controls and final dismissal belong to a later step.
+The shared runtime uses the protocol 13 claim and writer checks. Use the protocol 15 scheduled driver from the CLI, TUI or Web UI. Direct start, manual claim and ordinary resume refuse these cards.
 
 ### First claim and attachment
 
@@ -167,7 +167,7 @@ The core handoff invariants are formalized and proved in [HandoffContract](../fo
 
 ## Cumulative tail delivery
 
-This is an internal protocol 13 workflow for isolated deployments of matching client and server builds. It adds optional fields to the existing routes. A contract-only claim or an old shared fixture without the required frozen evidence cannot authorize completion. Existing ordinary cards, their no-delivery reviews and legacy groups keep their paths.
+Use the current client, server and host together. A contract-only claim or old shared fixture without the required frozen evidence cannot authorize completion. Ordinary cards and legacy groups keep their own paths.
 
 ### Review scope and evidence
 
@@ -202,4 +202,29 @@ Pass a `remote.VerifyCandidate` function that tests the supplied candidate SHA i
 
 Call `SharedHost.CompleteTail` after recording the tail's summary or report and residuals. It checks actual target containment and local synchronization again, requiring renewed verification for subsequent target movement. Only a chain with O equal to every H and HEAD may omit integration. The service then requires a signed clean checkout confirmation, matching baseline evidence, a sealed review plan closed at O, and no non-baseline publication anywhere on the chain. A required role must supply its passing conclusion at O. An exempt batch still needs its no-delivery marker and observed HEAD at O.
 
-The service writes `completion` and the tail's completed state in one project transaction. The record binds the frozen review, assessments, execution, generation, plan and closure digest, signed confirmation and integration execution when applicable. A retry after a lost reply can read the same receipt through any member's handoff view. Predecessors remain in `handed_off`. Task and list responses expose `handoff_outcome` as `pending`, `terminated`, `delivered` or `no_delivery`. External prerequisites name the tail. Issue progress and results can credit a linked predecessor only on confirmed completion. Cleanup remains ineligible even when `awaiting_dismissal` becomes true. Retain the worktree, journals, session identities, review materials and Git refs for the separate dismissal step.
+The service writes `completion` and the tail's completed state in one project transaction. The record binds the frozen review, assessments, execution, generation, plan and closure digest, signed confirmation and integration execution when applicable. A retry after a lost reply can read the same receipt through any member's handoff view. Predecessors remain in `handed_off`. Task and list responses expose `handoff_outcome` as `pending`, `terminated`, `delivered` or `no_delivery`. External prerequisites name the tail. Issue progress and results can credit a linked predecessor only on confirmed completion. The initial receipt keeps cleanup ineligible until predecessor checks succeed. See [Scheduled execution and reports](#scheduled-execution-and-reports).
+
+## Scheduled execution and reports
+
+Use a registered Linux host with the seed and server pin described under [host checks and recovery](#host-checks-and-recovery). Create a successor before adding its ID as the predecessor's sole `HANDOFF_TO` value. The last card has no outgoing edge. A separate delivery uses `PREREQUISITES`. A join names each contributing tail. The integration target stays the same throughout a chain.
+
+For example, the following plan includes a chain from `parser` through `adapter` to `integration` and one independent `docs` card. It assumes these cards already exist and passed intake. Leave the launcher unset to combine container-based ordinary starts and supervised shared writers.
+
+```sh
+kander start plan 20261219-parser-task 20261219-adapter-task 20261219-integration-task 20261219-docs-task
+kander start authorize --confirm "$digest" --by alice --source user --decision "$decision" 20261219-parser-task 20261219-adapter-task 20261219-integration-task 20261219-docs-task
+kander start status 20261219-adapter-task --json
+kander start report 20261219-integration-task
+```
+
+Read `digest` and `parallel` from the JSON preview. The latter groups stages by dependency depth within the requested set. Actual starts still depend on host availability and external gates. Supply a decision reference covering the displayed targets and start scope. The server rechecks the binding and contracts atomically. Closing the initiating session leaves the grant in effect. Use `kander start revoke <authorization-id> --reason TEXT` to withdraw unclaimed starts. A later grant needs its own fresh preview.
+
+TUI and Web start on a shared card preview the remaining unstarted chain on this host. Confirming binds that digest and the interactive decision maker. A stale preview, an old client without confirmation, and an invalid host cannot fall back to direct shared launch. Ordinary direct start keeps its existing behavior. The optional `flow` object on show and list and the `flows` snapshot map give the role, neighbors, host and grant status, scheduled attempt and reason, outcome, cleanup and action. The `handed_off` column is visible when occupied. The tail's detail shows the report even when cleanup remains unresolved.
+
+The supervised host binds each successful writer exit to a signed local operation with the order, grant, execution, generation, attempt and tip. A stage passes its three evidence fields through `KANDER_HANDOFF_STAGE`. The tail uses `KANDER_HANDOFF_TAIL` and the cumulative review above. A changed chain goes through delivery, an unchanged chain through the no-delivery checks. The completion transaction creates the pending report, including a frozen narrative in the tail language and per-stage results. Completion releases the writing claim. The separate `POST /api/v1/projects/{project}/tasks/{task}/handoff/finish` uses host signatures and the completion proof to update progress by revision. A live scheduled execution can report a blocked writer through this route but cannot confirm cleanup. Each finish change emits `handoff.finish_changed` for every member.
+
+Only the original host can reconcile released predecessors. It checks every predecessor in the frozen review against its signed process-tree exit, retained execution, card, session and worktree. Supervised foreground writers have already exited before the next writer starts. Dismissal records this observation in the existing local journal without typing an exit command. A manual writer without an independent session is recorded separately. Foreign, stale, duplicated or unverified identities leave cleanup pending. No external prerequisite, planner, current session or other chain is a target.
+
+After all dismissals are safe, cleanup checks the original head's intent, directory identities, branch and tip under the same writer lock. Dirty, untracked and ignored files prevent removal. Worktree removal uses Git without force, branch deletion compares the expected tip, and Git evidence cleanup covers only the verified member generations and the recorded integration source. Completion never authorizes deletion by directory naming alone.
+
+Run `kander start status <task-id>` to inspect failures. On the original host use `kander start recover <task-id>` to reconcile a submitted stage, deliver a successfully drained tail or resume post-completion cleanup. The worker reconciles pending signed stage submissions and retries post-completion cleanup. If the writer failed, inspect its files and use `--retry-attempt` with the reported drained attempt to retry the same working execution under the existing grant. Missing proof of shutdown blocks further writing. For a changed integration candidate, verify the exact SHA independently and provide `--candidate SHA --verification TEXT`, adding `--via SHA` for a published resolution. After completion, retries only reconcile dismissal and cleanup. Read the persistent report through any member with `start report`.

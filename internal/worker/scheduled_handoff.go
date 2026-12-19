@@ -10,6 +10,7 @@ import (
 type handoffJob struct {
 	registration remote.ProjectRegistration
 	execution    string
+	finish       bool
 }
 
 func (h *hostAgent) recoverHandoffs(ctx context.Context, record remote.HostRecord) {
@@ -21,7 +22,14 @@ func (h *hostAgent) recoverHandoffs(ctx context.Context, record remote.HostRecor
 			continue
 		}
 		for _, execution := range pending {
-			jobs = append(jobs, handoffJob{registration, execution})
+			jobs = append(jobs, handoffJob{registration, execution, false})
+		}
+		finishes, err := remote.PendingScheduledFinishes(h.o.Home, registration)
+		if err != nil {
+			h.log.Warn("scheduled finish scan failed", "project", registration.Project, "error", err)
+		}
+		for _, execution := range finishes {
+			jobs = append(jobs, handoffJob{registration, execution, true})
 		}
 	}
 	for range jobs {
@@ -64,6 +72,9 @@ func (h *hostAgent) retryHandoff(ctx context.Context, job handoffJob) error {
 	shared, err := s.ScheduledSharedHost(reg.Root)
 	if err != nil {
 		return err
+	}
+	if job.finish {
+		return shared.RetryScheduledFinish(ctx, job.execution)
 	}
 	return shared.SubmitScheduledHandoff(ctx, job.execution)
 }

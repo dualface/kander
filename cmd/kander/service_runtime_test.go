@@ -200,6 +200,8 @@ func TestUnboundCheckoutRefusesEveryCommandThatNeedsAProject(t *testing.T) {
 }
 
 var requiredFlags = map[string][]string{
+	"start authorize": {"--confirm", "digest", "--decision", "ref", "--by", "user", "--source", "user"},
+	"start revoke":    {"--reason", "paused"},
 	"confirm":         {"--expect-revision", "1"},
 	"decision record": {"--kind", "leader", "--file", "decision.json"},
 	"deliver":         {"--decision", "ref-1"},

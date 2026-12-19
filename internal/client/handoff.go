@@ -151,3 +151,10 @@ func (p *Project) ReportStartCheckFailure(ctx context.Context, key, id string, r
 	}
 	return doJSON[api.ScheduledStart](ctx, p.c, call{method: http.MethodPost, path: p.path("start-authorizations", url.PathEscape(id), "check-failure"), body: req, key: key})
 }
+
+func (p *Project) FinishHandoff(ctx context.Context, key, id string, req api.HandoffFinishRequest) (api.HandoffFinish, error) {
+	if p.c.requestProtocol() < api.FinishProtocolVersion {
+		return api.HandoffFinish{}, &api.Error{Code: api.CodeProtocolIncompatible, Message: "handoff finish requires protocol 15"}
+	}
+	return doJSON[api.HandoffFinish](ctx, p.c, call{method: http.MethodPost, path: p.path(taskPath(id, "handoff", "finish")...), body: req, key: key})
+}

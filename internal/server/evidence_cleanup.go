@@ -44,8 +44,38 @@ func (p *project) taskEvidenceCleanup(ctx context.Context, task string) (api.Evi
 			return err
 		} else if frozen {
 			_, receipt, err := r.HandoffOutcome(f)
-			out.AwaitingDismissal = receipt != nil
-			return err
+			if err != nil || receipt == nil {
+				return err
+			}
+			finish, err := r.HandoffFinish(f.TailTaskID)
+			if err != nil {
+				return err
+			}
+			if finish == nil || finish.State != "cleaning" && finish.State != "complete" {
+				out.AwaitingDismissal = true
+				return nil
+			}
+			if finish.Worktree != "removed" || finish.Branch != "removed" {
+				return nil
+			}
+			generations := map[string]uint64{f.TailTaskID: receipt.Generation}
+			for _, d := range finish.Dismissals {
+				if !d.Safe() || d.Generation == 0 || !slices.Contains(f.ChainMembers, d.TaskID) {
+					return tailRefusal()
+				}
+				generations[d.TaskID] = d.Generation
+			}
+			if len(generations) != len(f.ChainMembers) {
+				return tailRefusal()
+			}
+			sources, err := p.integrationSourcesTx(r, func(request api.IntegrationRequest) bool {
+				return request.ExecutionID == receipt.Confirmation.Integration && request.ActorExecutionID == receipt.ExecutionID && request.Commit == receipt.Confirmation.Head
+			})
+			if err != nil {
+				return err
+			}
+			out = api.EvidenceCleanup{Ready: true, HandoffGenerations: generations, Sources: sources}
+			return nil
 		}
 		if s.Entry.State != "done" && s.Entry.State != "archived" && s.Entry.State != "trash" {
 			return nil

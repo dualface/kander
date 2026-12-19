@@ -12,6 +12,12 @@ function column(name: string): HTMLElement {
 }
 
 describe("board", () => {
+  it("keeps a handed-off predecessor visible with its successor and recovery reason", async () => {
+    const card = { ...DELTA, state: "handed_off", flow: { role: "head", next: ALPHA.task_id, status: "active", action: "kander start status", reason: "stop_write_required" } };
+    await renderApp(defaultServer([card], []));
+    expect(within(column("Handed off")).getByText(/stop_write_required/)).toHaveTextContent(ALPHA.task_id);
+  });
+
   it("renders the five columns in order and puts each card in its column", async () => {
     await renderApp(defaultServer());
     const headings = screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent);

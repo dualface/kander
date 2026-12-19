@@ -23,7 +23,8 @@ const (
 	PrerequisiteStartOrderProtocol = 2
 	HandoffStartOrderProtocol      = 3
 	ScheduleOrderProtocol          = 4
-	StartOrderProtocol             = 4
+	StartOrderProtocol             = 5
+	FinishOrderProtocol            = 5
 )
 
 const (

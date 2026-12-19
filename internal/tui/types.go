@@ -9,33 +9,29 @@ import (
 )
 
 const (
-	cardHeight = 4
-	// Minimum column width. Cards narrower than this are already unreadable, so showing one column fewer is preferable.
-	minColumnWidth     = config.DefaultTUIMinColumnWidth
-	minMinColumnWidth  = config.MinTUIMinColumnWidth
-	maxMinColumnWidth  = config.MaxTUIMinColumnWidth
-	minColumnWidthStep = 4
-	// The user configures the number of columns on screen; the width comes from splitting the terminal width evenly.
-	defaultColumns = config.DefaultTUIColumns
-	minColumns     = config.MinTUIColumns
-	minBoardHeight = 8
-	headerRow      = 0
-	spacerRow      = 1
-	panelTopRow    = 2
-	bodyTop        = 3
-	// On a narrow screen the column title row becomes a tab bar of every state.
+	cardHeight          = 4
+	minColumnWidth      = config.DefaultTUIMinColumnWidth
+	minMinColumnWidth   = config.MinTUIMinColumnWidth
+	maxMinColumnWidth   = config.MaxTUIMinColumnWidth
+	minColumnWidthStep  = 4
+	defaultColumns      = config.DefaultTUIColumns
+	minColumns          = config.MinTUIColumns
+	minBoardHeight      = 8
+	headerRow           = 0
+	spacerRow           = 1
+	panelTopRow         = 2
+	bodyTop             = 3
 	columnStripMaxWidth = 64
-	// Detail panel: the top border, the metadata line, the separator, and only then the body.
-	detailPanelTopRow  = 2
-	detailMetaRow      = 3
-	detailRuleRow      = 4
-	detailBodyTop      = 5
-	mouseScrollStep    = 3
-	copyNoticeSeconds  = 2.0
-	defaultRefreshSecs = config.DefaultTUIRefresh
-	minRefreshSecs     = config.MinTUIRefresh
-	maxRefreshSecs     = config.MaxTUIRefresh
-	refreshStep        = 5
+	detailPanelTopRow   = 2
+	detailMetaRow       = 3
+	detailRuleRow       = 4
+	detailBodyTop       = 5
+	mouseScrollStep     = 3
+	copyNoticeSeconds   = 2.0
+	defaultRefreshSecs  = config.DefaultTUIRefresh
+	minRefreshSecs      = config.MinTUIRefresh
+	maxRefreshSecs      = config.MaxTUIRefresh
+	refreshStep         = 5
 )
 
 var (
@@ -44,7 +40,6 @@ var (
 	themes       = config.TUIThemes
 )
 
-// Task and BoardPayload reuse the domain views of the board package directly, so the parsing rules cannot fork.
 type Task = board.TaskSummary
 type BoardPayload = board.BoardView
 
@@ -79,6 +74,10 @@ func boardContentKey(tasks []Task) string {
 			"title":        task.Title,
 			"type":         task.Type,
 		}
+		if task.Flow != nil {
+			data, _ := json.Marshal(task.Flow)
+			item["flow"] = string(data)
+		}
 		if task.ClaimStatus != "" {
 			item["claim_status"], item["claim_client_id"] = task.ClaimStatus, task.ClaimClientID
 			item["session"], item["window"] = task.Session, task.Window
@@ -108,7 +107,6 @@ func containsString(list []string, value string) bool {
 	return false
 }
 
-// maxColumns is the upper bound on the column count: showing every active column is as far as it goes.
 func maxColumns() int {
 	return config.MaxTUIColumns
 }

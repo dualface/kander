@@ -52,6 +52,13 @@ func (p *project) withStopWriteToken(out outcome) outcome {
 
 func (s *Server) handoffRoutes(mux *routeTable) {
 	const task = "/api/v1/projects/{project}/tasks/{task}"
+	s.projectRoute(mux, "POST "+task+"/handoff/finish", func(p *project, r *http.Request) outcome {
+		var req api.HandoffFinishRequest
+		if err := decode(r, &req); err != nil {
+			return outcome{err: err}
+		}
+		return p.finishHandoff(scopeOf(r), r.PathValue("task"), req)
+	})
 	s.projectRoute(mux, "GET "+task+"/handoff", func(p *project, r *http.Request) outcome {
 		if err := requireHandoffProtocolHeader(r); err != nil {
 			return outcome{err: err}
@@ -277,6 +284,10 @@ func (p *project) taskHandoffView(ctx context.Context, taskID string) (api.TaskH
 			out.IncomingTaskID = freeze.IncomingTaskID
 			out.OutgoingTaskID = freeze.OutgoingTaskID
 			out.Members = slices.Clone(freeze.ChainMembers)
+			out.Finish, err = r.HandoffFinish(freeze.TailTaskID)
+			if err != nil {
+				return err
+			}
 			out.Outcome, out.Completion, err = r.HandoffOutcome(freeze)
 			if err != nil {
 				return err
@@ -319,11 +330,23 @@ func (p *project) taskHandoffView(ctx context.Context, taskID string) (api.TaskH
 				}
 			}
 		}
+		if snap.Entry.State == "backlog" || snap.Entry.State == "todo" {
+			if deps, e := r.ScheduleDependencies(id); e == nil {
+				out.Dependencies = deps
+			} else {
+				out.DependencyError = e.Error()
+			}
+		}
 		auths, err := r.ActiveAuthorizationsForTask(id)
 		if err != nil {
 			return err
 		}
 		out.Authorizations = auths
+		flows, err := readFlows(r)
+		if err != nil {
+			return err
+		}
+		out.Flow = flows[id]
 		return nil
 	})
 	return out, err

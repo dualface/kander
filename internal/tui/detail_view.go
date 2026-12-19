@@ -9,6 +9,8 @@ import (
 	glamstyles "github.com/charmbracelet/glamour/styles"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+
+	"github.com/dualface/kander/v2/internal/remote"
 )
 
 type detailRender struct {
@@ -26,6 +28,12 @@ func (a *App) renderedDetail() []string {
 	doc := ""
 	if a.Detail != nil {
 		doc = a.Detail.Document
+		if a.Detail.HandoffReport != "" {
+			doc = printableText(ansi.Strip(a.Detail.HandoffReport)) + "\n\n" + doc
+		}
+		if a.Detail.Flow != nil {
+			doc = remote.FlowText(a.Detail.Flow) + "\n\n" + doc
+		}
 	}
 	width := a.detailRenderWidth()
 	theme := a.themeName()

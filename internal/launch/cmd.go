@@ -27,18 +27,20 @@ func init() {
 }
 
 type StartResult struct {
-	executionID string
-	TaskID      string
-	Size        string
-	Tier        string
-	Agent       string
-	Plan        LaunchPlan
-	Outcome     LaunchOutcome
-	Superseded  bool
-	Warnings    []string
+	Authorization string
+	executionID   string
+	TaskID        string
+	Size          string
+	Tier          string
+	Agent         string
+	Plan          LaunchPlan
+	Outcome       LaunchOutcome
+	Superseded    bool
+	Warnings      []string
 }
 
 type StartPreview struct {
+	Schedule *StartPlan
 	Warnings []string
 	TaskID   string
 	State    string
@@ -146,6 +148,7 @@ func NewStartCommand() *cobra.Command {
 		return nil
 	})
 	command.Seconds(c.Flags(), &timeout, "timeout", hostStartDefaultTimeout, "", "host.timeout_invalid")
+	addScheduleCommands(c)
 	return c
 }
 

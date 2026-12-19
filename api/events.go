@@ -54,6 +54,7 @@ const (
 	EventTypeHostOffline               = "host.offline"
 	EventTypeStartOrderCreated         = "start_order.created"
 	EventTypeStartOrderChanged         = "start_order.changed"
+	EventTypeHandoffFinished           = "handoff.finish_changed"
 	EventTypeHandoffRecorded           = "handoff.recorded"
 	EventTypeHandoffStopWriteConfirmed = "handoff.stop_write_confirmed"
 	EventTypeHandoffIntentChanged      = "handoff.intent_changed"
@@ -104,6 +105,7 @@ var canonicalEventTypes = map[string]struct{}{
 	EventTypeHostOffline:               {},
 	EventTypeStartOrderCreated:         {},
 	EventTypeStartOrderChanged:         {},
+	EventTypeHandoffFinished:           {},
 	EventTypeHandoffRecorded:           {},
 	EventTypeHandoffStopWriteConfirmed: {},
 	EventTypeHandoffIntentChanged:      {},

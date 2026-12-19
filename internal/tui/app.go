@@ -436,10 +436,32 @@ func (a *App) boardCardLines(task Task, contentWidth int) []string {
 	if title == "" {
 		title = task.TaskID
 	}
+	meta := a.cardMetaLine(task, contentWidth)
+	if f := task.Flow; f != nil {
+		status := f.Status
+		if status == "" {
+			status = t("handoff.not_authorized")
+		}
+		if f.Start != nil {
+			status += " · " + f.Start.State
+		}
+		if f.Finish != "" {
+			status = f.Outcome + " · " + f.Finish
+		}
+		if f.Reason != "" {
+			status = "! " + f.Reason + " · " + status
+		}
+		if f.Next != "" {
+			status += " → " + f.Next
+		} else if f.Previous != "" {
+			status += " ← " + f.Previous
+		}
+		meta = sanitizeOverviewText(status)
+	}
 	return []string{
 		clipText(a.agentMarkText(task)+title, contentWidth),
 		clipText(task.TaskID, contentWidth),
-		clipText(a.cardMetaLine(task, contentWidth), contentWidth),
+		clipText(meta, contentWidth),
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 )
 
 type ProjectService interface {
+	FinishHandoff(context.Context, string, string, api.HandoffFinishRequest) (api.HandoffFinish, error)
 	TaskHandoff(context.Context, string) (api.TaskHandoffView, error)
 	CommitHandoff(context.Context, string, string, api.HandoffCommitRequest, client.Claim) (api.HandoffCommitResult, error)
 	ConfirmHandoffStopWriteWithToken(context.Context, string, string, api.HandoffStopWriteRequest, string) (api.HandoffStopWriteResult, error)

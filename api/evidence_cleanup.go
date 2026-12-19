@@ -1,11 +1,12 @@
 package api
 
 type EvidenceCleanup struct {
-	AwaitingDismissal bool             `json:"awaiting_dismissal,omitzero"`
-	Ready             bool             `json:"ready"`
-	Tasks             []string         `json:"tasks,omitempty"`
-	Terminated        []string         `json:"terminated,omitempty"`
-	Sources           []EvidenceSource `json:"sources,omitempty"`
+	HandoffGenerations map[string]uint64 `json:"handoff_generations,omitempty"`
+	AwaitingDismissal  bool              `json:"awaiting_dismissal,omitzero"`
+	Ready              bool              `json:"ready"`
+	Tasks              []string          `json:"tasks,omitempty"`
+	Terminated         []string          `json:"terminated,omitempty"`
+	Sources            []EvidenceSource  `json:"sources,omitempty"`
 }
 
 type EvidenceSource struct {

@@ -22,6 +22,11 @@ type startRequest struct {
 type startNotice struct{ full, compact string }
 
 func runTaskStart(request startRequest) (result launch.StartResult, err error) {
+	if request.Schedule != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		return launch.ConfirmChain(ctx, request.service, request.StartPreview, request.Schedule.Digest)
+	}
 	if !backgroundStartLauncher(request.Launcher) {
 		return launch.StartResult{}, fmt.Errorf("%s", t("tui.start_use_cli", request.Launcher))
 	}
@@ -94,7 +99,7 @@ func (a *App) applyStartPreview(work confirmWork) {
 		return
 	case request.State != "backlog" && request.State != "todo":
 		message = t("tui.start_invalid_state", request.State)
-	case !backgroundStartLauncher(request.Launcher):
+	case request.Schedule == nil && !backgroundStartLauncher(request.Launcher):
 		message = t("tui.start_use_cli", request.Launcher)
 	}
 	if message != "" {
@@ -133,6 +138,9 @@ func (a *App) applyStartResult(work confirmWork) {
 		message = t("tui.start_unresolved", unresolved.Error(), strings.Join(unresolved.NextSteps(), " | "))
 	case work.err != nil:
 		message = t("tui.start_failed", work.err.Error())
+	case result.Authorization != "":
+		message = t("handoff.authorized", result.Authorization)
+		compact = message
 	case result.Superseded:
 		message = t("tui.start_superseded", result.TaskID)
 	default:
@@ -215,6 +223,9 @@ func startDialogTitle(dialog *startDialog) string {
 	if title := confirmSharedTitle(dialog.phase, dialog.failed); title != "" {
 		return title
 	}
+	if dialog.Schedule != nil {
+		return t("handoff.authorize_chain")
+	}
 	return t("tui.start_confirm")
 }
 
@@ -232,7 +243,9 @@ func (a *App) renderStartConfirmation() (popupBox, string) {
 		if dialog.Tier != "" {
 			paragraphs = append(paragraphs, t("tiers.tui_start_tier", dialog.Tier))
 		}
-		if dialog.State == "backlog" {
+		if dialog.Schedule != nil {
+			paragraphs = append(paragraphs, dialog.Schedule.Text())
+		} else if dialog.State == "backlog" {
 			paragraphs = append(paragraphs, t("tui.start_backlog"))
 		}
 		paragraphs = append(paragraphs, dialog.Warnings...)

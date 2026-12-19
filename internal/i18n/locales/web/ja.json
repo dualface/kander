@@ -358,5 +358,12 @@
   "web.sc_issues": "Issues に切り替え",
   "web.sc_options": "設定に切り替え",
   "web.sc_cycle_theme": "テーマを切り替え（自動 / ライト / ダーク）",
-  "web.sc_help": "ショートカット一覧を表示"
+  "web.sc_help": "ショートカット一覧を表示",
+  "web.col_handed_off": "引き継ぎ済み",
+  "web.flow": "実行状況",
+  "web.authorize_chain": "表示された全段階の開始を承認",
+  "web.authorized": "開始を承認 · {{.V0}}",
+  "web.next_action": "次の操作",
+  "web.chain_report": "引き継ぎ報告",
+  "web.not_authorized": "未承認"
 }

@@ -15,44 +15,24 @@ import (
 	"github.com/dualface/kander/v2/internal/statemachine/clientevidence"
 )
 
-// EvidenceCleanupTimeout bounds the whole completion cleanup: the scope read,
-// listing the refs and deleting them. A command that was cancelled after its
-// move still cleans up, so the cleanup takes its own deadline. Tests replace
-// it; nothing else writes it.
 var EvidenceCleanupTimeout = 60 * time.Second
 
-// evidenceRefBatch bounds the refs one ls-remote or push names.
 const evidenceRefBatch = 64
 
-// EvidenceCleanupReport is the outcome of one completion cleanup. A cleanup
-// never fails its command: the caller prints Warning and keeps its result.
 type EvidenceCleanupReport struct {
-	// Local selects local repository wording and physical ref names for Warning.
-	Local bool
-	// Deleted are the refs the common remote no longer lists.
+	Local   bool
 	Deleted []string
-	// Kept are the refs the remote still lists after the deletion.
-	Kept []KeptEvidenceRef
-	// Err ends the cleanup before any deletion: the scope or the remote could
-	// not be read, or no checkout of the project is available.
-	Err error
-	// Scope names what the service owned when Err came before the remote was
-	// listed: the task evidence prefixes and the exact source refs. Whether the
-	// remote still holds them is unknown.
-	Scope []string
+	Kept    []KeptEvidenceRef
+	Err     error
+	Scope   []string
 }
 
-// KeptEvidenceRef is an evidence ref that could not be deleted, and why.
-// Unconfirmed marks a ref whose deletion could not be checked because the
-// remote could not be listed again; it may or may not still exist.
 type KeptEvidenceRef struct {
 	Ref         string
 	Reason      string
 	Unconfirmed bool
 }
 
-// Warning is the localized text for standard error, empty when the cleanup
-// deleted every listed ref or had nothing to do.
 func (r EvidenceCleanupReport) Warning() string {
 	text := func(id string, args ...any) string {
 		if r.Local {
@@ -82,7 +62,6 @@ func (r EvidenceCleanupReport) Warning() string {
 	}
 	summary := "remote.evidence_cleanup_kept"
 	if slices.ContainsFunc(r.Kept, func(kept KeptEvidenceRef) bool { return kept.Unconfirmed }) {
-		// Some deletions may have happened: the summary claims no outcome.
 		summary = "remote.evidence_cleanup_unsettled"
 	}
 	lines := []string{text(summary, len(r.Kept))}
@@ -96,14 +75,9 @@ func (r EvidenceCleanupReport) Warning() string {
 	return strings.Join(lines, "\n")
 }
 
-// MoveTaskCleaningEvidence is MoveTask followed, when the card is done, by the
-// completion cleanup of its Git evidence. A replayed move cleans up as well:
-// the deletion is idempotent and finishes a cleanup an earlier run could not
-// complete. The cleanup never changes the result of the move.
 func (s *Session) MoveTaskCleaningEvidence(ctx context.Context, id string, request api.Move) (api.Task, EvidenceCleanupReport, error) {
 	var recorded string
 	if request.State == "done" {
-		// The move may release the credential that names the worktree.
 		recorded = s.recordedWorktree(id)
 	}
 	task, err := s.MoveTask(ctx, id, request)
@@ -113,8 +87,6 @@ func (s *Session) MoveTaskCleaningEvidence(ctx context.Context, id string, reque
 	return task, s.CleanTaskEvidence(ctx, task.TaskID, recorded), nil
 }
 
-// recordedWorktree is the worktree the execution credential of task names, or
-// empty.
 func (s *Session) recordedWorktree(task string) string {
 	id, err := board.NormalizeTaskID(task)
 	if err != nil {
@@ -127,10 +99,6 @@ func (s *Session) recordedWorktree(task string) string {
 	return value.Worktree
 }
 
-// CleanTaskEvidence deletes the Git evidence of a card once it no longer has a
-// reader: a standalone card once it is done, or the done members and sources
-// of a settled task group. Terminated cards' task evidence is left for gc. recorded is the worktree of the execution credential;
-// the current directory is the fallback checkout.
 func (s *Session) CleanTaskEvidence(ctx context.Context, task, recorded string) EvidenceCleanupReport {
 	return s.cleanTaskEvidenceFor(ctx, task, recorded, evidenceCleanupOptions{})
 }
@@ -148,8 +116,6 @@ func (s *Session) cleanTaskEvidenceFor(ctx context.Context, task, recorded strin
 	return s.cleanEvidence(ctx, scope, recorded, opts)
 }
 
-// CleanGroupEvidence deletes done members' task evidence and integration
-// sources of a settled task group, in checkout dir. Terminated task refs stay.
 func (s *Session) CleanGroupEvidence(ctx context.Context, group, dir string) EvidenceCleanupReport {
 	return s.cleanGroupEvidenceFor(ctx, group, dir, evidenceCleanupOptions{})
 }
@@ -167,22 +133,17 @@ func (s *Session) cleanGroupEvidenceFor(ctx context.Context, group, dir string, 
 	return s.cleanEvidence(ctx, scope, dir, opts)
 }
 
-// evidenceCleanupOptions widens completion cleanup only for kander gc.
 type evidenceCleanupOptions struct {
 	terminated bool
-	// confirmed reports that this pass found no retained worktree of the card.
-	confirmed func(task string) bool
+	confirmed  func(task string) bool
 }
 
-// evidenceOwnership says which refs of the common remote a cleanup scope owns:
-// every generation below the task prefix of an eligible terminal card, and
-// exactly the source ref of each recorded integration execution. Nothing is
-// owned by prefix below integrations/.
 type evidenceOwnership struct {
-	project  string
-	tasks    map[string]clientevidence.State
-	sources  map[string]bool
-	patterns []string
+	generations map[string]uint64
+	project     string
+	tasks       map[string]clientevidence.State
+	sources     map[string]bool
+	patterns    []string
 }
 
 func newEvidenceOwnership(project string, scope api.EvidenceCleanup, opts evidenceCleanupOptions) (evidenceOwnership, error) {
@@ -193,6 +154,13 @@ func newEvidenceOwnership(project string, scope api.EvidenceCleanup, opts eviden
 	}
 	params := clientevidence.Params{}
 	empty := clientevidence.Initial(params)
+	if len(scope.HandoffGenerations) > 0 {
+		if len(scope.Tasks)+len(scope.Terminated) > 0 {
+			return o, invalid
+		}
+		o.generations = maps.Clone(scope.HandoffGenerations)
+		scope.Tasks = slices.Sorted(maps.Keys(o.generations))
+	}
 	for _, task := range scope.Tasks {
 		id, err := board.NormalizeTaskID(task)
 		if err != nil || id != task || strings.ContainsAny(task, "*?[\\") {
@@ -203,7 +171,14 @@ func newEvidenceOwnership(project string, scope api.EvidenceCleanup, opts eviden
 			return o, invalid
 		}
 		o.tasks[id] = state
-		o.patterns = append(o.patterns, taskEvidencePrefix(project, id)+"*")
+		prefix := taskEvidencePrefix(project, id)
+		if g, ok := o.generations[id]; ok {
+			if g == 0 {
+				return o, invalid
+			}
+			prefix += "g" + strconv.FormatUint(g, 10) + "/"
+		}
+		o.patterns = append(o.patterns, prefix+"*")
 	}
 	for _, task := range scope.Terminated {
 		id, err := board.NormalizeTaskID(task)
@@ -235,8 +210,6 @@ func taskEvidencePrefix(project, task string) string {
 	return "refs/heads/kander/" + project + "/" + task + "/"
 }
 
-// owns accepts a listed ref only in its exact form: a task evidence ref must
-// be what DeliveryRef builds for one of the owned cards.
 func (o evidenceOwnership) owns(ref string) bool {
 	_, ok := o.owned(ref)
 	return ok
@@ -255,7 +228,7 @@ func (o evidenceOwnership) owned(ref string) (clientevidence.State, bool) {
 		}
 		generation, commit, found := strings.Cut(rest, "/")
 		value, err := strconv.ParseUint(strings.TrimPrefix(generation, "g"), 10, 64)
-		canonical := found && strings.HasPrefix(generation, "g") && err == nil && api.CommitSHA(commit) && api.DeliveryRef(o.project, task, value, commit) == ref
+		canonical := (o.generations[task] == 0 || value == o.generations[task]) && found && strings.HasPrefix(generation, "g") && err == nil && api.CommitSHA(commit) && api.DeliveryRef(o.project, task, value, commit) == ref
 		return clientevidence.Step(eligible, clientevidence.TaskRef{Canonical: canonical}, params)
 	}
 	return empty, false
@@ -275,8 +248,6 @@ func (s *Session) cleanEvidence(ctx context.Context, scope api.EvidenceCleanup, 
 	unknown := func(err error) EvidenceCleanupReport {
 		return EvidenceCleanupReport{Local: api.IsLocalRemote(s.Info.Remote), Err: err, Scope: ownership.patterns}
 	}
-	// Verify the checkout binding. Origin deletion also requires exactly one
-	// push URL, since Git sends the deletion to every configured push URL.
 	dir, err := s.completionCheckout(ctx, recorded)
 	if err != nil {
 		return unknown(err)
@@ -293,7 +264,6 @@ func (s *Session) cleanEvidence(ctx context.Context, scope api.EvidenceCleanup, 
 	if len(listed) == 0 {
 		return EvidenceCleanupReport{}
 	}
-	// Authorize every ref before submitting even the first batch.
 	params := clientevidence.Params{}
 	refs := slices.Sorted(maps.Keys(listed))
 	for _, ref := range refs {
@@ -310,8 +280,6 @@ func (s *Session) cleanEvidence(ctx context.Context, scope api.EvidenceCleanup, 
 			pushErr = errors.Join(pushErr, err)
 		}
 	}
-	// A failed push may already have deleted some refs. Reconcile only the
-	// original list, keeping an unknown result distinct from known presence.
 	var remaining map[string]clientevidence.State
 	if pushErr != nil {
 		remaining, err = listTransportEvidenceRefs(ctx, s.transport(), dir, ownership)
@@ -335,7 +303,6 @@ func (s *Session) cleanEvidence(ctx context.Context, scope api.EvidenceCleanup, 
 	return report
 }
 
-// listTransportEvidenceRefs lists only the logical refs the cleanup owns.
 func listTransportEvidenceRefs(ctx context.Context, transport gitTransport, dir string, ownership evidenceOwnership) (map[string]clientevidence.State, error) {
 	refs := make(map[string]clientevidence.State)
 	for batch := range slices.Chunk(ownership.patterns, evidenceRefBatch) {

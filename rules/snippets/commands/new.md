@@ -47,6 +47,8 @@ kander new --difficulty hard --risk high --scale M feature example-slug Add an e
 
 ## Effects
 
+Creation alone grants no start. To form a shared chain, create the successor first. Use `update` on the predecessor to add `- HANDOFF_TO: <successor-id>`, then check the cards and preview the complete unstarted set with `start plan`.
+
 - Writes `<task-id>/spec.md` with the metadata and the contract template; `new` writes `SIZE` followed by `- DIFFICULTY:`, `- RISK:`, and `- SCALE:` (empty unless given). When `--difficulty` and `--scale` decide the derived `SIZE`, Kander writes that derived value; otherwise `SIZE` follows `--large`. When `--scale` is given, `S` includes the `IMPLEMENTATION` and `SUMMARY` sections and `M`/`L` omit them; without `--scale`, `SIZE: small` includes them. The command creates the template only. The caller completes the card through `update` per `snippets/card-content.md`, then follows "Post-Creation Self-Review".
 - With `--description-file`, creates a request card. Kander writes the description to the protected attachment `request.md` and adds `- REQUEST: request.md` immediately after `SUBMITTER` in the same operation. It replaces CRLF with LF and otherwise preserves the text. Omitting the option creates an ordinary card.
 - Leaves `ASSIGNEE` empty. The client reports the current directory's `git config user.name`, or an empty value if unavailable. The service uses that value for `SUBMITTER` unless the embedding host supplies caller attribution, in which case its value takes precedence. The same rule applies to `kander issue import`.

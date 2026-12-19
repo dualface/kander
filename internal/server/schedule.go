@@ -143,7 +143,7 @@ func (p *project) scheduleGate(r *board.ReadTx, a board.StartAuthorization, c bo
 	if view.Conflict != "" {
 		return board.ScheduleWaiting, view.Conflict
 	}
-	if !host.Accepting || host.OrderProtocol < api.ScheduleOrderProtocol {
+	if !host.Accepting || host.OrderProtocol < api.ScheduleOrderProtocol || c.Role != board.HandoffRoleStandalone && host.OrderProtocol < api.FinishOrderProtocol {
 		return board.ScheduleWaiting, api.CodeHostUnsupported
 	}
 	for _, project := range host.Projects {
@@ -380,6 +380,9 @@ func (p *project) checkScheduledOrderTx(r *board.ReadTx, o api.StartOrder, peer 
 	}
 	if a.Schedule == nil && o.ScheduleAttempt == 0 {
 		return nil
+	}
+	if c, ok := a.BindingFor(o.TaskID); ok && c.Role != board.HandoffRoleStandalone && peer < api.FinishProtocolVersion {
+		return apiError(api.CodeProtocolIncompatible, "shared orders require protocol 15")
 	}
 	if err := scheduleProtocol(peer); err != nil {
 		return err

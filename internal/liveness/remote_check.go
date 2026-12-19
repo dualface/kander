@@ -84,9 +84,10 @@ type livenessEntry struct {
 }
 
 type checkReport struct {
-	ExitCode int             `json:"exit_code"`
-	Output   string          `json:"output"`
-	Liveness []livenessEntry `json:"liveness"`
+	Flows    map[string]*api.TaskFlow `json:"flows,omitempty"`
+	ExitCode int                      `json:"exit_code"`
+	Output   string                   `json:"output"`
+	Liveness []livenessEntry          `json:"liveness"`
 }
 
 func runRemoteCheck(cfg *config.Config, tasks []string, all bool) int {
@@ -123,8 +124,16 @@ func runRemoteCheck(cfg *config.Config, tasks []string, all bool) int {
 		return command.Fail(err)
 	}
 	facts := subscriptionFacts{scanned: scanned, claims: snapshot.Claims, observedAt: time.Now().UTC(), serverNow: snapshot.ObservedAt}
-	report := checkReport{ExitCode: result.Code, Output: result.Output, Liveness: []livenessEntry{}}
+	report := checkReport{Flows: snapshot.Flows, ExitCode: result.Code, Output: result.Output, Liveness: []livenessEntry{}}
 	for _, card := range snapshot.View.Cards {
+		if f := snapshot.Flows[card.TaskID]; f != nil {
+			if !command.JSON() {
+				fmt.Printf("%s\t%s\n", card.TaskID, remote.FlowText(f))
+			}
+			if f.Role != board.HandoffRoleStandalone {
+				continue
+			}
+		}
 		if card.State != "working" {
 			continue
 		}

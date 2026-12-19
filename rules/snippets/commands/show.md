@@ -40,6 +40,8 @@ kander show --document plan.md 20261118-example-task
 
 ## Output
 
+Scheduled or shared cards expose `flow` with previous and next IDs, authorization and host, pending or completed outcome, cleanup state, reason and next action. A completed tail includes `handoff_report`. The spec document remains unchanged.
+
 - `kander show` prints the current state and the service location (`kander-server:<project>/<task-id>`, not a file path) before the card body.
 - With `--document`, `kander show` prints only the document text, byte for byte, without the state and location header. The text of `spec.md` equals the `text` of `kander show --json`.
 - With `--json`: one object. Without `--document`: `task_id`, `state`, `revision` (the card revision `kander update --expect-revision` expects), `operation_id`, `text` (the body), `observed_at` (RFC 3339), and, when present, `claim` (the claim view), `move_receipt`, and `delivery`.

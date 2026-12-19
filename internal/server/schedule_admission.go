@@ -52,6 +52,9 @@ func (p *project) admitSchedule(tx *board.Tx, req api.NewStartAuthorization, act
 		}
 	}
 	for _, c := range req.Cards {
+		if c.Role != board.HandoffRoleStandalone && scope.peerProtocol < api.FinishProtocolVersion {
+			return apiError(api.CodeProtocolIncompatible, "shared schedules require protocol 15")
+		}
 		id, err := board.NormalizeTaskID(c.TaskID)
 		if err != nil || id != c.TaskID {
 			return apiError(api.CodeInvalidRequest, "noncanonical scheduled task")

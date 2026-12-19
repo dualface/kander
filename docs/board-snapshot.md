@@ -52,6 +52,7 @@ The optional `claim` field is omitted when there is no claim. The remaining keys
 | `window`      | string         | the `WINDOW` field                                     |
 | `launcher`    | string         | the part of `window` before the first colon            |
 | `created_at`  | string         | the `CREATED_AT` field                                 |
+| `flow` | object, optional | [Handoff and schedule facts](handoff-contract.md#scheduled-execution-and-reports) including predecessor, successor, authorization and next action |
 | `started_at`  | string         | the `STARTED_AT` field                                 |
 | `finished_at` | string         | the `FINISHED_AT` field                                |
 | `result`      | string         | the `RESULT` field                                     |

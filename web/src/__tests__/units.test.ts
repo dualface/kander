@@ -29,8 +29,8 @@ describe("format", () => {
 
 describe("board model", () => {
   it("lists archive columns only when asked", () => {
-    expect(columnStates(false)).toEqual(["backlog", "todo", "working", "review", "done"]);
-    expect(columnStates(true)).toEqual(["backlog", "todo", "working", "review", "done", "archived", "trash"]);
+    expect(columnStates(false)).toEqual(["backlog", "todo", "working", "handed_off", "review", "done"]);
+    expect(columnStates(true)).toEqual(["backlog", "todo", "working", "handed_off", "review", "done", "archived", "trash"]);
   });
 
   it("buckets cards by state in server order", () => {

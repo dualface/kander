@@ -235,16 +235,6 @@ func (p *project) reconcileClaims() error {
 	return p.startupLeases()
 }
 
-func (p *project) show(id string) (api.Task, error) {
-	var t api.Task
-	err := p.readTx(context.Background(), func(r *board.ReadTx) error {
-		var e error
-		t, e = p.taskFromTx(r, id, nil)
-		return e
-	})
-	return t, err
-}
-
 func (p *project) document(id, path string) (api.Document, error) {
 	var out api.Document
 	err := p.readTx(context.Background(), func(r *board.ReadTx) error {

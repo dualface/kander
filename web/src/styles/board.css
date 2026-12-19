@@ -217,3 +217,35 @@
     scroll-snap-align: start;
   }
 }
+
+.chain-line {
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+  font-size: 0.8125rem;
+}
+
+.chain-line[data-attention="true"] {
+  color: var(--status-attention);
+}
+
+.chain-info {
+  display: grid;
+  gap: var(--space-6);
+  background: var(--bg-code);
+  padding: var(--space-12);
+  border-radius: var(--radius-tile);
+  overflow-wrap: anywhere;
+}
+
+.chain-info summary {
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.chain-report {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+  line-height: 1.55;
+  margin-block: var(--space-8);
+}

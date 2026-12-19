@@ -2,7 +2,7 @@
 
 ## Purpose and users
 
-Launches an executing agent on a `todo/` card in its own container and writes the session identity to the card. Used by the card creator (intake option 2, single card) and by the orchestrator; a session that executes a card itself claims with `kander move <task-id> working --owner <agent>` instead.
+Launches an ordinary todo card directly, or previews and authorizes scheduled execution for standalone cards and handoff chains. Intake option 2 uses the scheduled path. A session executing an ordinary card itself claims with `kander move <task-id> working --owner <agent>`.
 
 ## Syntax
 
@@ -11,7 +11,32 @@ kander start [--agent <configured-agent>] [--launcher <launcher>] [task-id]
 kander start --host <host> [--agent <configured-agent>] [--launcher <launcher>] [--timeout SECONDS] <task-id>
 ```
 
+## Additional Syntax
+
+```text
+kander start plan [--host <host>] [--agent <configured-agent>] [--launcher <launcher>] <task-id>...
+kander start authorize [--host <host>] [--agent <configured-agent>] [--launcher <launcher>] --confirm DIGEST --by NAME --source user|leader --decision REF <task-id>...
+kander start status <task-id>
+kander start revoke <authorization-id> --reason TEXT
+kander start recover <task-id> [--retry-attempt ID] [--via SHA] [--candidate SHA --verification TEXT]
+kander start report <task-id>
+```
+
 ## Arguments
+
+- `--confirm DIGEST`: exact plan digest.
+- `--by NAME`: decision maker.
+- `--source user|leader`: decision authority.
+- `--decision REF`: reference to the recorded decision.
+- `--reason TEXT`: revocation reason.
+- `--retry-attempt ID`: failed writer attempt to resume.
+- `--via SHA`: published resolution commit.
+- `--candidate SHA`: exact independently tested candidate.
+- `--verification TEXT`: verification evidence for this candidate.
+- `plan`: reads the exact scope, target repository and host, policy, revisions, edges, prerequisites and possible parallel starts. Supply every unstarted member of a chain. Outside prerequisites remain gates only. Creation, preview, status and report never grant a start.
+- `authorize`: requires the same ordered IDs and overrides, the current preview digest, the named decision maker, source and reference to an explicit start and integration decision. The host advances admitted work independently. Omit the launcher for mixed work. A chain uses supervised foreground on its registered Linux host. Ordinary cards use a container launcher. Use `revoke` with a reason to withdraw pending starts, leaving running work intact.
+- `recover`: on the original host replays signed handoff or tail work and resumes pending cleanup. Use `--via` only for a verified conflict resolution and supply the exact new candidate and verification results together after target movement. For a failed writer use the original host’s status and explicitly name the drained attempt with `--retry-attempt` to resume that same authorized execution. Never widen the grant. `status` returns the chain, live grants, schedule, receipts and current review data. `report` reads the durable outcome, predecessor results and cleanup progress.
+
 
 - `task-id`: the card; without it, the command lists the `todo/` candidates.
 - `--agent <configured-agent>`: the execution agent for this launch only. Default: the agent the card pins, otherwise `kanban_agents.<tier>` for the card's `DIFFICULTY` (see "Start Parameters and Metadata"). A value that differs from a pinned agent is refused (see "Card Pins").
@@ -30,11 +55,29 @@ kander start --agent codex --launcher tmux 20261118-example-task
 
 # Start a card on the host the user named
 kander start --host build-b 20261118-example-task
+
+# Preview the exact start scope
+kander start plan 20261118-example-task
+
+# Grant the reviewed plan after explicit confirmation
+kander start authorize --confirm PREVIEW_DIGEST --by alice --source user --decision confirmed-plan 20261118-example-task
+
+# Inspect schedule and handoff evidence
+kander start status 20261118-example-task
+
+# Withdraw pending starts
+kander start revoke sa-1 --reason paused
+
+# Reconcile the signed operation on the original host
+kander start recover 20261118-example-task
+
+# Read the final report
+kander start report 20261118-example-task
 ```
 
 ## Preconditions
 
-- The card is in `todo/` with its gates passed; `start` accepts only `todo` cards. Never `move ... working` first and then `start`.
+- For direct launch, the ordinary card is in `todo/` with its gates passed; `start` accepts only `todo` cards. Never `move ... working` first and then `start`.
 - For a task group member, the start entry of the task group rules applies first.
 - The launcher's environment holds (see "Launchers").
 

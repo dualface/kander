@@ -65,7 +65,7 @@ func (s *Session) ListView(ctx context.Context, allowStale bool) (board.BoardVie
 		view.Warnings = append(view.Warnings, config.Text("remote.stale_snapshot", view.GeneratedAt))
 	}
 	for _, item := range list.Tasks {
-		summary := board.TaskSummary{
+		summary := board.TaskSummary{Flow: item.Flow, HandoffTo: item.HandoffTo,
 			Difficulty: item.Difficulty, Risk: item.Risk, Scale: item.Scale,
 			TaskID: item.TaskID, Title: item.Title, State: item.State, Kind: item.Kind, Type: item.Type, TaskGroup: item.TaskGroup,
 			Owner: item.Owner, Submitter: item.Submitter, Request: item.Request, Assignee: item.Assignee, DecisionMode: item.DecisionMode, CreatedAt: item.CreatedAt, StartedAt: item.StartedAt,
@@ -103,7 +103,9 @@ func (s *Session) TaskView(ctx context.Context, id string) (board.TaskSummary, e
 	if kind == "" && summary.Kind == "small" {
 		summary.Kind = ""
 	}
+	summary.Flow = task.Flow
 	summary.Document = task.Text
+	summary.HandoffReport = task.HandoffReport
 	if task.Claim != nil {
 		summary.ClaimStatus, summary.ClaimClientID = task.Claim.Status, task.Claim.ClientID
 		if task.Claim.Observation != nil || task.Claim.Status == api.ClaimLost || task.Claim.Status == api.ClaimLapsed {
@@ -222,6 +224,8 @@ func (s *Session) completionCheckout(ctx context.Context, recorded string) (stri
 }
 
 type listTask struct {
+	Flow           *api.TaskFlow `json:"flow,omitempty"`
+	HandoffOutcome string        `json:"handoff_outcome,omitempty"`
 	board.ListTask
 	Claim *api.ClaimView `json:"claim,omitempty"`
 }
@@ -242,7 +246,7 @@ func (s *Session) machineList(ctx context.Context, list api.TaskList, observe bo
 	var requests []board.AgentStatusRequest
 	var positions []int
 	for _, item := range list.Tasks {
-		task := listTask{ListTask: board.ListTask{
+		task := listTask{Flow: item.Flow, HandoffOutcome: item.HandoffOutcome, ListTask: board.ListTask{
 			TaskID: item.TaskID, Title: item.Title, State: item.State, Size: item.Kind, Type: item.Type, TaskGroup: item.TaskGroup,
 			Owner: item.Owner, Submitter: item.Submitter, Request: item.Request, Assignee: item.Assignee, DecisionMode: item.DecisionMode, CreatedAt: item.CreatedAt, StartedAt: item.StartedAt,
 			FinishedAt: item.CompletedAt, Result: item.Result, Revision: item.Revision,

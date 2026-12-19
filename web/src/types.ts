@@ -1,4 +1,4 @@
-export const BOARD_STATES = ["backlog", "todo", "working", "review", "done"] as const;
+export const BOARD_STATES = ["backlog", "todo", "working", "handed_off", "review", "done"] as const;
 export const ARCHIVE_STATES = ["archived", "trash"] as const;
 
 export type Language = "cn" | "en" | "ja";
@@ -48,7 +48,24 @@ export interface AgentStatus {
   valid: boolean;
 }
 
+export interface TaskFlow {
+  role: string;
+  previous?: string;
+  next?: string;
+  tail?: string;
+  authorization?: string;
+  status?: string;
+  host?: string;
+  start?: { state: string; attempt: number; order_id?: string; reason?: string };
+  outcome?: string;
+  finish?: string;
+  reason?: string;
+  action: string;
+}
+
 export interface Card {
+  flow?: TaskFlow;
+  handoff_report?: string;
   task_id: string;
   title: string;
   state: string;
@@ -141,6 +158,8 @@ export interface HistoryResponse {
 }
 
 export interface StartPreview {
+  plan?: string;
+  digest?: string;
   task_id: string;
   state: string;
   size?: string;
@@ -153,12 +172,14 @@ export interface StartPreview {
 }
 
 export interface StartRequest {
+  confirm?: string;
   agent?: string;
   launcher?: string;
   expected_revision: number;
 }
 
 export interface StartResult {
+  authorization?: string;
   task_id: string;
   agent: string;
   launcher: string;

@@ -31,12 +31,15 @@ func orderNeedsHandoffProtocol(o api.StartOrder) bool {
 
 func (p *project) checkOrderHandoffPeerLocked(o api.StartOrder, peerProtocol int, requireAccepting, requireHostProto bool, clientID string) error {
 	if o.ScheduleAttempt != 0 {
+		if o.Shared && peerProtocol < api.FinishProtocolVersion {
+			return apiError(api.CodeProtocolIncompatible, "shared orders require protocol 15")
+		}
 		if err := scheduleProtocol(peerProtocol); err != nil {
 			return err
 		}
 		if requireHostProto {
 			host, ok := p.server.hostByClient(clientID)
-			if !ok || host.OrderProtocol < api.ScheduleOrderProtocol {
+			if !ok || host.OrderProtocol < api.ScheduleOrderProtocol || o.Shared && host.OrderProtocol < api.FinishOrderProtocol {
 				return apiError(api.CodeHostUnsupported, "scheduled orders require host protocol 4")
 			}
 		}
@@ -490,6 +493,19 @@ func (p *project) checkAndStageClaimHandoffTx(tx *board.Tx, snap board.Snapshot,
 			claim.BranchSnapshot = &cp
 		} else if chain.Freeze.BranchMode != "" {
 			claim.BranchSnapshot = &api.BranchSnapshot{BranchMode: chain.Freeze.BranchMode, Scope: api.BranchSnapshotTask}
+		}
+	}
+	if req.SharedWorktreeID != "" {
+		f, ok, err := tx.GetHandoffFreeze(snap.Entry.TaskID)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return tailRefusal()
+		}
+		f.StartedAt = now
+		if err := tx.PutHandoffFreeze(f); err != nil {
+			return err
 		}
 	}
 	if intent != nil && authID == "" && (startMode == api.StartModeAutoAdvance || intentKey != "") {

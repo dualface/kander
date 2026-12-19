@@ -51,6 +51,8 @@ kander list --json --agent-status
 
 ## Output
 
+The state filter also accepts `handed_off`. Scheduled and shared cards include `flow`, with role, neighbors, authorization, start status, outcome, recovery reason and next action when applicable. A pending handoff still awaits the final executor.
+
 - Without `--json`: one row per card: state, task ID, title, and owner or current claim. When another page exists, stderr prints its cursor.
 - With `--json`: one object, `schema_version` 1:
   - Top level: `schema_version` (integer), `change_token` (string), `generated_at` (string, RFC 3339, UTC), `root` (string, the service location of the project, `kander-server:<project>/`), `project_id` (string), `tasks` (array).

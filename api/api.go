@@ -14,7 +14,8 @@ import (
 )
 
 const (
-	ProtocolVersion             = 14
+	ProtocolVersion             = 15
+	FinishProtocolVersion       = 15
 	ScheduleProtocolVersion     = 14
 	MinProtocolVersion          = 5
 	AssessmentProtocolVersion   = 10
@@ -148,6 +149,8 @@ type MoveReceipt struct {
 }
 
 type Task struct {
+	HandoffReport     string            `json:"handoff_report,omitempty"`
+	Flow              *TaskFlow         `json:"flow,omitempty"`
 	HandoffBase       string            `json:"handoff_base,omitempty"`
 	HandoffReviewSize string            `json:"handoff_review_size,omitempty"`
 	HandoffOutcome    string            `json:"handoff_outcome,omitempty"`
@@ -164,6 +167,7 @@ type Task struct {
 }
 
 type TaskSummary struct {
+	Flow           *TaskFlow    `json:"flow,omitempty"`
 	HandoffOutcome string       `json:"handoff_outcome,omitempty"`
 	Revision       uint64       `json:"revision"`
 	TaskID         string       `json:"task_id"`

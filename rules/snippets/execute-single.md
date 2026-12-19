@@ -2,6 +2,8 @@
 
 ## Claiming, Starting, and Coordination
 
+For `KANDER_HANDOFF_STAGE` or `KANDER_HANDOFF_TAIL`, follow `snippets/scheduled-execution.md` first. Its stage and final-executor instructions replace ordinary claim, branch, delivery and completion steps below.
+
 - Before touching code, obtain the unique entry in `working/`. The two claiming methods are mutually exclusive:
 
 ```sh
@@ -12,7 +14,7 @@ kander start [--agent <configured-agent>] [--launcher <launcher>] <task-id>
 kander move <task-id> working --owner <agent>
 ```
 
-- `kander move <task-id> working` applies only when the user asks this session to execute the card (intake option 1, or `EXECUTION_MODE: self` from option 3); option 2 uses `start` (directly or via `snippets/orchestrate-sessions.md` "Orchestrator Sessions"). Never `move ... working` before `start` (`start` accepts only `todo`). After a claim failure, re-check the card instead of creating a replacement.
+- `kander move <task-id> working` applies only when the user asks this session to execute the card (intake option 1, or `EXECUTION_MODE: self` from option 3); option 2 follows `snippets/scheduled-execution.md`. Never `move ... working` before `start` (`start` accepts only `todo`). After a claim failure, re-check the card instead of creating a replacement.
 - After claiming, only the executing owner edits or moves the `working/` entry; orchestrators supervise read-only until explicit handover.
 - The temporary task file of `start` contains only the task ID and fixed requirements; the agent command line receives only one instruction to read that file. When `prompt_delivery.mode` is `pane`, that instruction is delivered after TUI readiness instead of argv. First verify configuration per the entry, then read this snippet, the card, and project rules. `kander start`, `resume`, and takeover prepare the worktree and task branch and fill in `TASK_BRANCH`: work there and never create another. Only a card claimed with `--owner` has none: create them per `KANDER-GIT-RULES.md` "Task Branches" and fill in `TASK_BRANCH` yourself. When `DISCUSSION` links to `plan.md` (`SCALE` `M` or `L`, or a legacy large card), read it with `kander show --document plan.md <task-id>` before implementing. In a task group start file, "exit" means ending this response turn, not exiting the interactive CLI or closing the container. A stopped non-interactive execution continues with `kander resume` or `kander resume --agent` (`snippets/commands/resume.md`); an interactive session stays open until dismissed.
 

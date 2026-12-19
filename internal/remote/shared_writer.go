@@ -45,6 +45,9 @@ func (s *SharedHost) RunSharedWriter(ctx context.Context, execution SharedExecut
 		cmd := exec.CommandContext(ctx, inv.Argv[0], inv.Argv[1:]...)
 		cmd.Dir = run.Path
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+		if previousAttempt != "" && run.Request.StartOrderID != "" {
+			cmd.Stdout = os.Stderr
+		}
 		cmd.Env = process.Environ()
 		for key, value := range inv.Env {
 			if key == "KANDER_CLIENT_HOME" || strings.HasPrefix(key, "GIT_") && value == process.Getenv(key) {
@@ -56,6 +59,11 @@ func (s *SharedHost) RunSharedWriter(ctx context.Context, execution SharedExecut
 			cmd.Env = append(cmd.Env, key+"="+value)
 		}
 		cmd.Env = process.DaemonEnvironmentOf(cmd.Env, EnvExecutionID+"="+c.ExecutionID, "KANDER_CLIENT_HOME="+s.Home, "PWD="+run.Path)
+		if previousAttempt != "" && run.Request.StartOrderID != "" {
+			if err := s.RecordSharedBlock(ctx, run.SharedExecution, ""); err != nil {
+				return err
+			}
+		}
 		before := run
 		attempt = client.NewKey()
 		run.Phase, run.Attempt = "writing", attempt
@@ -73,6 +81,9 @@ func (s *SharedHost) RunSharedWriter(ctx context.Context, execution SharedExecut
 		}
 		if err := errors.Join(runErr, s.acceptWriterReceipt(dir, &run)); err != nil {
 			return err
+		}
+		if inv.Env["KANDER_HANDOFF_TAIL"] == execution.TaskID && view.Role == board.HandoffRoleTail {
+			return s.queueTail(run)
 		}
 		if path := inv.Env["KANDER_HANDOFF_STAGE"]; path != "" {
 			return s.queueHandoff(run, view.OutgoingTaskID, path)

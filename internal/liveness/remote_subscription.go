@@ -41,6 +41,7 @@ func (s *subscription) readRemote(ctx context.Context) (subscriptionFacts, error
 	facts.coordinators = snapshot.Coordinators
 	facts.serverNow = snapshot.ObservedAt
 	facts.claims = snapshot.Claims
+	facts.flows = snapshot.Flows
 	facts.cursor = snapshot.Cursor
 	facts, err = s.expandFacts(facts)
 	if err != nil {

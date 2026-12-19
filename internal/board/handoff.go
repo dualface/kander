@@ -49,6 +49,7 @@ type HandoffBindingFact struct {
 }
 
 type HandoffChainFreeze struct {
+	StartedAt          time.Time          `json:"started_at,omitzero"`
 	ContractDigest     string             `json:"contract_digest,omitempty"`
 	ThreatDigest       string             `json:"threat_digest,omitempty"`
 	ReviewSize         string             `json:"review_size,omitempty"`

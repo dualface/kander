@@ -84,23 +84,28 @@ type HandoffStopWriteResult struct {
 type HandoffBindingFact = board.HandoffBindingFact
 
 type TaskHandoffView struct {
-	Repository     *HandoffBindingFact         `json:"repository,omitempty"`
-	Review         *board.HandoffReview        `json:"review,omitempty"`
-	Completion     *board.HandoffCompletion    `json:"completion,omitempty"`
-	Outcome        string                      `json:"outcome,omitempty"`
-	TaskID         string                      `json:"task_id"`
-	State          string                      `json:"state"`
-	Role           board.HandoffRole           `json:"role"`
-	HeadTaskID     string                      `json:"head_task_id,omitempty"`
-	TailTaskID     string                      `json:"tail_task_id,omitempty"`
-	IncomingTaskID string                      `json:"incoming_task_id,omitempty"`
-	OutgoingTaskID string                      `json:"outgoing_task_id,omitempty"`
-	Members        []string                    `json:"members,omitempty"`
-	Freeze         *board.HandoffChainFreeze   `json:"freeze,omitempty"`
-	Record         *board.HandoffRecord        `json:"record,omitempty"`
-	IncomingRecord *board.HandoffRecord        `json:"incoming_record,omitempty"`
-	Authorizations []board.StartAuthorization  `json:"authorizations,omitempty"`
-	Intent         *board.SuccessorStartIntent `json:"intent,omitempty"`
+	RetryAttempt    string                      `json:"retry_attempt,omitempty"`
+	Flow            *TaskFlow                   `json:"flow,omitempty"`
+	DependencyError string                      `json:"dependency_error,omitempty"`
+	Finish          *HandoffFinish              `json:"finish,omitempty"`
+	Dependencies    []string                    `json:"dependencies,omitempty"`
+	Repository      *HandoffBindingFact         `json:"repository,omitempty"`
+	Review          *board.HandoffReview        `json:"review,omitempty"`
+	Completion      *board.HandoffCompletion    `json:"completion,omitempty"`
+	Outcome         string                      `json:"outcome,omitempty"`
+	TaskID          string                      `json:"task_id"`
+	State           string                      `json:"state"`
+	Role            board.HandoffRole           `json:"role"`
+	HeadTaskID      string                      `json:"head_task_id,omitempty"`
+	TailTaskID      string                      `json:"tail_task_id,omitempty"`
+	IncomingTaskID  string                      `json:"incoming_task_id,omitempty"`
+	OutgoingTaskID  string                      `json:"outgoing_task_id,omitempty"`
+	Members         []string                    `json:"members,omitempty"`
+	Freeze          *board.HandoffChainFreeze   `json:"freeze,omitempty"`
+	Record          *board.HandoffRecord        `json:"record,omitempty"`
+	IncomingRecord  *board.HandoffRecord        `json:"incoming_record,omitempty"`
+	Authorizations  []board.StartAuthorization  `json:"authorizations,omitempty"`
+	Intent          *board.SuccessorStartIntent `json:"intent,omitempty"`
 }
 
 type NewStartAuthorization struct {
@@ -141,4 +146,22 @@ type EnsureHandoffIntentResult struct {
 
 type HandoffIntentList struct {
 	Intents []board.SuccessorStartIntent `json:"intents"`
+}
+
+type TaskFlow = board.TaskFlow
+type HandoffFinish = board.HandoffFinish
+type HandoffDismissal = board.HandoffDismissal
+
+type HandoffFinishRequest struct {
+	ExecutionID      string             `json:"execution_id"`
+	Generation       uint64             `json:"generation"`
+	Completion       string             `json:"completion"`
+	ExpectedRevision uint64             `json:"expected_revision"`
+	State            string             `json:"state"`
+	Reason           string             `json:"reason,omitempty"`
+	Dismissals       []HandoffDismissal `json:"dismissals"`
+	Worktree         string             `json:"worktree"`
+	Branch           string             `json:"branch"`
+	Evidence         string             `json:"evidence"`
+	Proof            string             `json:"proof,omitempty"`
 }
