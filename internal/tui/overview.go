@@ -231,6 +231,12 @@ func fetchOverviewTasks(ctx context.Context, src overviewSource, projectID strin
 			return nil, err
 		}
 		for _, item := range list.Tasks {
+			if item.State != "working" && item.State != "review" {
+				continue
+			}
+			if item.TaskID == "" {
+				continue
+			}
 			out = append(out, overviewFetchedTask{item: item, observedAt: list.ObservedAt, order: order})
 			order++
 		}
@@ -264,12 +270,6 @@ func loadOverviewProject(parent context.Context, src overviewSource, proj api.Pr
 	seen := make(map[string]int, len(fetched))
 	deduped := make([]overviewFetchedTask, 0, len(fetched))
 	for _, entry := range fetched {
-		if entry.item.State != "working" && entry.item.State != "review" {
-			continue
-		}
-		if entry.item.TaskID == "" {
-			continue
-		}
 		if existingIdx, ok := seen[entry.item.TaskID]; ok {
 			prev := deduped[existingIdx]
 			if preferOverviewEntry(entry, prev) {

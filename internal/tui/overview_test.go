@@ -832,6 +832,17 @@ func TestOverviewScrollResizeStickyAttributionNarrowAndLocales(t *testing.T) {
 					groupLine := strings.Split(plain, "\n")[5]
 					testassert.Contains(t, groupLine, "14", "30-col active project header must retain group working count: %q", groupLine)
 					testassert.Contains(t, groupLine, "0", "30-col active project header must retain group review count: %q", groupLine)
+
+					app.Overview.scroll = 1
+					scrolledNarrow := ansi.Strip(app.View())
+					for _, line := range strings.Split(scrolledNarrow, "\n") {
+						testassert.True(t, ansi.StringWidth(line) <= width, "scrolled 30-col line overflowed (%d): %q", ansi.StringWidth(line), line)
+					}
+					stickyRule := strings.Split(scrolledNarrow, "\n")[4]
+					testassert.Contains(t, stickyRule, "14", "30-col sticky project rule must retain group working count: %q", stickyRule)
+					testassert.Contains(t, stickyRule, "0", "30-col sticky project rule must retain group review count: %q", stickyRule)
+					testassert.Contains(t, stickyRule, "alpha", "30-col sticky project rule must retain project attribution: %q", stickyRule)
+					app.Overview.scroll = 0
 				}
 			}
 		}
@@ -839,13 +850,15 @@ func TestOverviewScrollResizeStickyAttributionNarrowAndLocales(t *testing.T) {
 
 	config.BindConfigLanguage(&config.Config{Language: "en"})
 	app.Context = tuiPageContext()
-	app.Width, app.Height = 18, 12
-	app.Overview.scroll = 0
-	ultraNarrow := ansi.Strip(app.View())
-	for _, line := range strings.Split(ultraNarrow, "\n") {
-		testassert.True(t, ansi.StringWidth(line) <= 18, "18-col line overflowed (%d): %q", ansi.StringWidth(line), line)
+	for _, narrowW := range []int{18, 19} {
+		app.Width, app.Height = narrowW, 12
+		app.Overview.scroll = 0
+		ultraNarrow := ansi.Strip(app.View())
+		for _, line := range strings.Split(ultraNarrow, "\n") {
+			testassert.True(t, ansi.StringWidth(line) <= narrowW, "%d-col line overflowed (%d): %q", narrowW, ansi.StringWidth(line), line)
+		}
+		taskRow := strings.Split(ultraNarrow, "\n")[6]
+		testassert.Contains(t, taskRow, "Working", "%d-col task row must preserve state", narrowW)
+		testassert.Contains(t, taskRow, "任", "%d-col task row must preserve first CJK title rune instead of bare ellipsis: %q", narrowW, taskRow)
 	}
-	taskRow := strings.Split(ultraNarrow, "\n")[6]
-	testassert.Contains(t, taskRow, "Working", "18-col task row must preserve state")
-	testassert.Contains(t, taskRow, "任", "18-col task row must preserve at least one title character instead of bare ellipsis: %q", taskRow)
 }

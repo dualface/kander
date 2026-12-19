@@ -269,6 +269,22 @@ func (a *App) renderOverviewSummary(p palette, st *overviewState, width int) str
 	return renderStyledOverviewSegs(p, width, compactReq, " ")
 }
 
+func (a *App) overviewStickyProjectLabel(proj OverviewProject, budget int) string {
+	name := sanitizeOverviewText(proj.Name)
+	fullCounts := "(" + a.Context.stateLabel("working") + " " + itoa(proj.WorkingCount) + " · " + a.Context.stateLabel("review") + " " + itoa(proj.ReviewCount) + ")"
+	if displayWidth(name)+1+displayWidth(fullCounts) <= budget {
+		return name + " " + fullCounts
+	}
+	if budget >= 4+1+displayWidth(fullCounts) {
+		return clipText(name, budget-1-displayWidth(fullCounts)) + " " + fullCounts
+	}
+	shortCounts := t("tui.overview_working_short") + itoa(proj.WorkingCount) + " " + t("tui.overview_review_short") + itoa(proj.ReviewCount)
+	if budget >= 2+1+displayWidth(shortCounts) {
+		return clipText(name, budget-1-displayWidth(shortCounts)) + " " + shortCounts
+	}
+	return clipText(shortCounts+" "+name, budget)
+}
+
 func (a *App) renderOverviewRule(p palette, st *overviewState, rows []overviewRow, inner int) string {
 	separator := styleFor("separator", p)
 	if !st.hasSnapshot || len(rows) == 0 || st.scroll >= len(rows) || inner < 8 {
@@ -279,8 +295,8 @@ func (a *App) renderOverviewRule(p palette, st *overviewState, rows []overviewRo
 		return separator.Render(strings.Repeat("─", inner))
 	}
 	proj := st.snapshot.Projects[topRow.projectIdx]
-	label := sanitizeOverviewText(proj.Name) + " (" + a.Context.stateLabel("working") + " " + itoa(proj.WorkingCount) + " · " + a.Context.stateLabel("review") + " " + itoa(proj.ReviewCount) + ")"
-	text := " " + clipText(label, inner-4) + " "
+	label := a.overviewStickyProjectLabel(proj, inner-4)
+	text := " " + label + " "
 	fill := max(0, inner-2-displayWidth(text))
 	return separator.Render("──") + p.ink(p.Accent).Bold(true).Render(text) + separator.Render(strings.Repeat("─", fill))
 }
@@ -467,6 +483,15 @@ func (a *App) overviewStateColumnWidth() int {
 	return max(displayWidth(a.Context.stateLabel("working")), displayWidth(a.Context.stateLabel("review")))
 }
 
+func firstRuneDisplayWidth(text string) int {
+	for _, r := range text {
+		if w := runeDisplayWidth(r); w > 0 {
+			return w
+		}
+	}
+	return 1
+}
+
 func (a *App) renderOverviewTaskRow(p palette, task OverviewTask, width int) string {
 	indent := "  "
 	if width < 36 {
@@ -500,7 +525,7 @@ func (a *App) renderOverviewTaskRow(p palette, task OverviewTask, width int) str
 	titleFullW := displayWidth(title)
 	execFullW := displayWidth(execLabel)
 
-	if hasAgent && rem-markW < min(titleFullW, 4) {
+	if hasAgent && rem-markW < min(titleFullW, 3+firstRuneDisplayWidth(title)) {
 		hasAgent = false
 		markGlyph = ""
 		markW = 0
