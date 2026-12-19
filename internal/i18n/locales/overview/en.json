@@ -21,5 +21,7 @@
   "tui.overview_summary_stale": "Refresh failed (stale)",
   "tui.overview_footer_hint": "↑↓/jk scroll · PgUp/PgDn page · r refresh · p/Esc back · q quit",
   "tui.overview_footer_hint_short": "r refresh · p/Esc back · q quit",
+  "tui.overview_working_short": "W",
+  "tui.overview_review_short": "R",
   "tui.overview_unavailable": "server overview source is not bound"
 }

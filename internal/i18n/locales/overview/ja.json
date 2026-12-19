@@ -21,5 +21,7 @@
   "tui.overview_summary_stale": "更新失敗（古いデータ）",
   "tui.overview_footer_hint": "↑↓/jk スクロール · PgUp/PgDn ページ · r 更新 · p/Esc 戻る · q 終了",
   "tui.overview_footer_hint_short": "r 更新 · p/Esc 戻る · q 終了",
+  "tui.overview_working_short": "作",
+  "tui.overview_review_short": "レ",
   "tui.overview_unavailable": "サーバー一覧のデータソースが未接続です"
 }

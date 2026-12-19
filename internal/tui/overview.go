@@ -220,15 +220,15 @@ type overviewFetchedTask struct {
 	order      int
 }
 
-func fetchOverviewState(ctx context.Context, src overviewSource, projectID, state string, startOrder int) ([]overviewFetchedTask, int, error) {
+func fetchOverviewTasks(ctx context.Context, src overviewSource, projectID string) ([]overviewFetchedTask, error) {
 	var out []overviewFetchedTask
 	cursor := ""
 	seenCursors := map[string]struct{}{}
-	order := startOrder
+	order := 0
 	for range overviewMaxPages {
-		list, err := src.ListTasks(ctx, projectID, api.TaskListOptions{State: state, Cursor: cursor})
+		list, err := src.ListTasks(ctx, projectID, api.TaskListOptions{Cursor: cursor})
 		if err != nil {
-			return nil, order, err
+			return nil, err
 		}
 		for _, item := range list.Tasks {
 			out = append(out, overviewFetchedTask{item: item, observedAt: list.ObservedAt, order: order})
@@ -243,7 +243,7 @@ func fetchOverviewState(ctx context.Context, src overviewSource, projectID, stat
 		seenCursors[list.NextCursor] = struct{}{}
 		cursor = list.NextCursor
 	}
-	return out, order, nil
+	return out, nil
 }
 
 func loadOverviewProject(parent context.Context, src overviewSource, proj api.Project, currentProjectID string, now func() time.Time) OverviewProject {
@@ -255,24 +255,15 @@ func loadOverviewProject(parent context.Context, src overviewSource, proj api.Pr
 	projCtx, cancel := context.WithTimeout(parent, overviewProjectTimeout)
 	defer cancel()
 
-	working, order, err := fetchOverviewState(projCtx, src, proj.ID, "working", 0)
-	if err != nil {
-		out.Err = sanitizeOverviewText(err.Error())
-		return out
-	}
-	review, _, err := fetchOverviewState(projCtx, src, proj.ID, "review", order)
+	fetched, err := fetchOverviewTasks(projCtx, src, proj.ID)
 	if err != nil {
 		out.Err = sanitizeOverviewText(err.Error())
 		return out
 	}
 
-	combined := make([]overviewFetchedTask, 0, len(working)+len(review))
-	combined = append(combined, working...)
-	combined = append(combined, review...)
-
-	seen := make(map[string]int, len(combined))
-	deduped := make([]overviewFetchedTask, 0, len(combined))
-	for _, entry := range combined {
+	seen := make(map[string]int, len(fetched))
+	deduped := make([]overviewFetchedTask, 0, len(fetched))
+	for _, entry := range fetched {
 		if entry.item.State != "working" && entry.item.State != "review" {
 			continue
 		}

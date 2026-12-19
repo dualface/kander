@@ -21,5 +21,7 @@
   "tui.overview_summary_stale": "刷新失败（数据过期）",
   "tui.overview_footer_hint": "↑↓/jk 滚动 · PgUp/PgDn 翻页 · r 刷新 · p/Esc 返回 · q 退出",
   "tui.overview_footer_hint_short": "r 刷新 · p/Esc 返回 · q 退出",
+  "tui.overview_working_short": "进",
+  "tui.overview_review_short": "审",
   "tui.overview_unavailable": "未连接服务器总览数据源"
 }

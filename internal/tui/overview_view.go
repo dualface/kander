@@ -139,11 +139,21 @@ type styledOverviewSeg struct {
 	style lipgloss.Style
 }
 
-func joinStyledOverviewSegs(p palette, width int, segs []styledOverviewSeg) string {
+func styledOverviewSegsWidth(segs []styledOverviewSeg, sepW int) int {
+	total := 0
+	for i, seg := range segs {
+		if i > 0 {
+			total += sepW
+		}
+		total += displayWidth(seg.plain)
+	}
+	return total
+}
+
+func renderStyledOverviewSegs(p palette, width int, segs []styledOverviewSeg, sepPlain string) string {
 	if width <= 0 || len(segs) == 0 {
 		return ""
 	}
-	sepPlain := " · "
 	sepW := displayWidth(sepPlain)
 	sepStyled := styleFor("dim", p).Render(sepPlain)
 
@@ -194,35 +204,69 @@ func (a *App) renderOverviewSummary(p palette, st *overviewState, width int) str
 		return p.fillLine(width)
 	}
 
-	workingText := a.Context.stateLabel("working") + " " + itoa(st.snapshot.WorkingCount)
-	reviewText := a.Context.stateLabel("review") + " " + itoa(st.snapshot.ReviewCount)
-	segs := []styledOverviewSeg{
-		{plain: workingText, style: p.ink(stateColor(p, "working")).Bold(true)},
-		{plain: reviewText, style: p.ink(stateColor(p, "review")).Bold(true)},
+	workStyle := p.ink(stateColor(p, "working")).Bold(true)
+	revStyle := p.ink(stateColor(p, "review")).Bold(true)
+	warnStyle := styleFor("popup-warn", p)
+	dimStyle := styleFor("dim", p)
+
+	fullReq := []styledOverviewSeg{
+		{plain: a.Context.stateLabel("working") + " " + itoa(st.snapshot.WorkingCount), style: workStyle},
+		{plain: a.Context.stateLabel("review") + " " + itoa(st.snapshot.ReviewCount), style: revStyle},
 	}
 	if st.snapshot.FailedCount > 0 {
-		segs = append(segs, styledOverviewSeg{
+		fullReq = append(fullReq, styledOverviewSeg{
 			plain: t("tui.overview_summary_incomplete", itoa(st.snapshot.FailedCount)),
-			style: styleFor("popup-warn", p),
+			style: warnStyle,
 		})
 	}
 	if st.err != "" {
-		segs = append(segs, styledOverviewSeg{
+		fullReq = append(fullReq, styledOverviewSeg{
 			plain: t("tui.overview_summary_stale"),
-			style: styleFor("popup-warn", p),
+			style: warnStyle,
 		})
 	}
-	segs = append(segs, styledOverviewSeg{
-		plain: t("tui.overview_summary_projects", itoa(len(st.snapshot.Projects))),
-		style: styleFor("dim", p),
-	})
-	if len(st.snapshot.Projects) > 0 && st.snapshot.FailedCount == 0 && st.snapshot.WorkingCount == 0 && st.snapshot.ReviewCount == 0 {
-		segs = append(segs, styledOverviewSeg{
-			plain: t("tui.overview_summary_all_idle"),
-			style: styleFor("dim", p),
+
+	const sepDot = " · "
+	sepDotW := displayWidth(sepDot)
+	if styledOverviewSegsWidth(fullReq, sepDotW) <= width {
+		segs := append(fullReq, styledOverviewSeg{
+			plain: t("tui.overview_summary_projects", itoa(len(st.snapshot.Projects))),
+			style: dimStyle,
 		})
+		if len(st.snapshot.Projects) > 0 && st.snapshot.FailedCount == 0 && st.snapshot.WorkingCount == 0 && st.snapshot.ReviewCount == 0 {
+			segs = append(segs, styledOverviewSeg{
+				plain: t("tui.overview_summary_all_idle"),
+				style: dimStyle,
+			})
+		}
+		return renderStyledOverviewSegs(p, width, segs, sepDot)
 	}
-	return joinStyledOverviewSegs(p, width, segs)
+
+	midReq := []styledOverviewSeg{
+		{plain: a.Context.stateLabel("working") + " " + itoa(st.snapshot.WorkingCount), style: workStyle},
+		{plain: a.Context.stateLabel("review") + " " + itoa(st.snapshot.ReviewCount), style: revStyle},
+	}
+	if st.snapshot.FailedCount > 0 {
+		midReq = append(midReq, styledOverviewSeg{plain: "!" + itoa(st.snapshot.FailedCount), style: warnStyle})
+	}
+	if st.err != "" {
+		midReq = append(midReq, styledOverviewSeg{plain: "!", style: warnStyle})
+	}
+	if styledOverviewSegsWidth(midReq, sepDotW) <= width {
+		return renderStyledOverviewSegs(p, width, midReq, sepDot)
+	}
+
+	compactReq := []styledOverviewSeg{
+		{plain: t("tui.overview_working_short") + itoa(st.snapshot.WorkingCount), style: workStyle},
+		{plain: t("tui.overview_review_short") + itoa(st.snapshot.ReviewCount), style: revStyle},
+	}
+	if st.snapshot.FailedCount > 0 {
+		compactReq = append(compactReq, styledOverviewSeg{plain: "!" + itoa(st.snapshot.FailedCount), style: warnStyle})
+	}
+	if st.err != "" {
+		compactReq = append(compactReq, styledOverviewSeg{plain: "!", style: warnStyle})
+	}
+	return renderStyledOverviewSegs(p, width, compactReq, " ")
 }
 
 func (a *App) renderOverviewRule(p palette, st *overviewState, rows []overviewRow, inner int) string {
@@ -334,7 +378,23 @@ func (a *App) renderOverviewActiveProject(p palette, proj OverviewProject, width
 			p.fillLine(max(0, width-used))
 	}
 
-	plain := clipText(prefix+name+"  "+countsPlain, width)
+	shortWork := t("tui.overview_working_short") + itoa(proj.WorkingCount)
+	shortRev := t("tui.overview_review_short") + itoa(proj.ReviewCount)
+	shortPlain := shortWork + " " + shortRev
+	shortW := displayWidth(shortPlain)
+	if width >= prefixW+2+1+shortW {
+		nameBudget := width - prefixW - 1 - shortW
+		clippedName := clipText(name, nameBudget)
+		used := prefixW + displayWidth(clippedName) + 1 + shortW
+		return p.ink(p.Accent).Bold(true).Render(prefix+clippedName) +
+			p.fillLine(1) +
+			p.ink(stateColor(p, "working")).Bold(true).Render(shortWork) +
+			p.fillLine(1) +
+			p.ink(stateColor(p, "review")).Bold(true).Render(shortRev) +
+			p.fillLine(max(0, width-used))
+	}
+
+	plain := clipText(shortPlain+" "+name, width)
 	return p.ink(p.Accent).Bold(true).Render(padLine(plain, width))
 }
 
@@ -350,11 +410,18 @@ func (a *App) renderOverviewIdleProject(p palette, proj OverviewProject, width i
 		used := nameW + 2 + fullCountsW
 		return dim.Render(name) + p.fillLine(2) + dim.Render(fullCounts) + p.fillLine(width-used)
 	}
+	shortIdle := t("tui.overview_working_short") + "0 " + t("tui.overview_review_short") + "0 · " + idleTag
+	shortIdleW := displayWidth(shortIdle)
+	if width >= 4+1+shortIdleW {
+		clippedName := clipText(name, width-1-shortIdleW)
+		used := displayWidth(clippedName) + 1 + shortIdleW
+		return dim.Render(clippedName) + p.fillLine(1) + dim.Render(shortIdle) + p.fillLine(max(0, width-used))
+	}
 	idleW := displayWidth(idleTag)
-	if width >= 6+2+idleW {
-		clippedName := clipText(name, width-2-idleW)
-		used := displayWidth(clippedName) + 2 + idleW
-		return dim.Render(clippedName) + p.fillLine(2) + dim.Render(idleTag) + p.fillLine(max(0, width-used))
+	if width >= 4+1+idleW {
+		clippedName := clipText(name, width-1-idleW)
+		used := displayWidth(clippedName) + 1 + idleW
+		return dim.Render(clippedName) + p.fillLine(1) + dim.Render(idleTag) + p.fillLine(max(0, width-used))
 	}
 	return dim.Render(padLine(clipText(name, width), width))
 }
@@ -433,6 +500,12 @@ func (a *App) renderOverviewTaskRow(p palette, task OverviewTask, width int) str
 	titleFullW := displayWidth(title)
 	execFullW := displayWidth(execLabel)
 
+	if hasAgent && rem-markW < min(titleFullW, 4) {
+		hasAgent = false
+		markGlyph = ""
+		markW = 0
+	}
+
 	showExec := false
 	execSlot := 0
 	titleSlot := max(0, rem-markW)
@@ -452,14 +525,6 @@ func (a *App) renderOverviewTaskRow(p palette, task OverviewTask, width int) str
 				titleSlot = rem - markW - 2 - execSlot
 			}
 		}
-	}
-
-	if markW > rem {
-		hasAgent = false
-		markGlyph = ""
-		markW = 0
-		titleSlot = rem
-		showExec = false
 	}
 
 	var out strings.Builder

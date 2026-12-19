@@ -31,8 +31,9 @@ type stubOverviewSource struct {
 	mu       sync.Mutex
 	projects []api.Project
 	projErr  error
-	lists    map[string]map[string]api.TaskList
-	errs     map[string]map[string]error
+	pages    map[string][]api.TaskList
+	errs     map[string]error
+	calls    map[string]int
 	onList   func(ctx context.Context, projectID, state string)
 }
 
@@ -52,15 +53,16 @@ func (s *stubOverviewSource) ListTasks(ctx context.Context, projectID string, op
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if perProj, ok := s.errs[projectID]; ok {
-		if err := perProj[options.State]; err != nil {
-			return api.TaskList{}, err
-		}
+	if s.calls == nil {
+		s.calls = map[string]int{}
 	}
-	if perProj, ok := s.lists[projectID]; ok {
-		if list, ok := perProj[options.State]; ok {
-			return list, nil
-		}
+	pageIdx := s.calls[projectID]
+	s.calls[projectID] = pageIdx + 1
+	if err := s.errs[projectID]; err != nil {
+		return api.TaskList{}, err
+	}
+	if listPages := s.pages[projectID]; pageIdx < len(listPages) {
+		return listPages[pageIdx], nil
 	}
 	return api.TaskList{}, nil
 }
@@ -97,6 +99,8 @@ func runSingleCmd(t *testing.T, cmd tea.Cmd) tea.Msg {
 
 func TestLoadServerOverviewCrossProjectSameIDAndStateFilter(t *testing.T) {
 	now := time.Date(2026, 12, 19, 14, 30, 0, 0, time.UTC)
+	var queriedStates []string
+	var stateMu sync.Mutex
 	src := &stubOverviewSource{
 		projects: []api.Project{
 			{ID: "p-gamma", Name: "gamma"},
@@ -105,9 +109,14 @@ func TestLoadServerOverviewCrossProjectSameIDAndStateFilter(t *testing.T) {
 			{ID: "p-alpha", Name: "alpha"},
 			{ID: "p-alpha", Name: "alpha"},
 		},
-		lists: map[string]map[string]api.TaskList{
+		onList: func(_ context.Context, _, state string) {
+			stateMu.Lock()
+			queriedStates = append(queriedStates, state)
+			stateMu.Unlock()
+		},
+		pages: map[string][]api.TaskList{
 			"p-alpha": {
-				"working": {
+				{
 					ObservedAt: now,
 					Tasks: []api.TaskSummary{
 						{
@@ -117,7 +126,7 @@ func TestLoadServerOverviewCrossProjectSameIDAndStateFilter(t *testing.T) {
 							Owner:    "agy-1",
 							Revision: 2,
 							Claim: &api.ClaimView{
-								ClientID:  "c-1111-lab5900",
+								ClientID:  "c-0123456789ab-lab5900",
 								Owner:     "agy-1",
 								Status:    api.ClaimActive,
 								RenewedAt: now.Add(-5 * time.Second),
@@ -134,11 +143,6 @@ func TestLoadServerOverviewCrossProjectSameIDAndStateFilter(t *testing.T) {
 							Title:  "Should not count",
 							State:  "todo",
 						},
-					},
-				},
-				"review": {
-					ObservedAt: now,
-					Tasks: []api.TaskSummary{
 						{
 							TaskID:   "20261219-alpha-review",
 							Title:    "Alpha review work",
@@ -146,7 +150,7 @@ func TestLoadServerOverviewCrossProjectSameIDAndStateFilter(t *testing.T) {
 							Owner:    "codex",
 							Revision: 5,
 							Claim: &api.ClaimView{
-								ClientID:  "c-2222-center5900",
+								ClientID:  "c-abcdef012345-center5900",
 								Owner:     "codex",
 								Status:    api.ClaimActive,
 								RenewedAt: now.Add(-5 * time.Second),
@@ -167,8 +171,9 @@ func TestLoadServerOverviewCrossProjectSameIDAndStateFilter(t *testing.T) {
 				},
 			},
 			"p-beta": {
-				"working": {
+				{
 					ObservedAt: now,
+					NextCursor: "page-2",
 					Tasks: []api.TaskSummary{
 						{
 							TaskID:   "20261219-shared-task",
@@ -180,19 +185,19 @@ func TestLoadServerOverviewCrossProjectSameIDAndStateFilter(t *testing.T) {
 						{
 							TaskID:   "20261219-transitioned-task",
 							Title:    "Moved mid-read",
-							State:    "working",
+							State:    "review",
 							Owner:    "agy-2",
 							Revision: 3,
 						},
 					},
 				},
-				"review": {
+				{
 					ObservedAt: now.Add(time.Second),
 					Tasks: []api.TaskSummary{
 						{
 							TaskID:   "20261219-transitioned-task",
 							Title:    "Moved mid-read",
-							State:    "review",
+							State:    "working",
 							Owner:    "agy-2",
 							Revision: 4,
 						},
@@ -200,18 +205,20 @@ func TestLoadServerOverviewCrossProjectSameIDAndStateFilter(t *testing.T) {
 				},
 			},
 		},
-		errs: map[string]map[string]error{
-			"p-delta": {
-				"review": errors.New("not_ready: opening board"),
-			},
+		errs: map[string]error{
+			"p-delta": errors.New("not_ready: opening board"),
 		},
 	}
 
 	snap, err := loadServerOverview(t.Context(), src, "p-alpha", "http://127.0.0.1:7979", func() time.Time { return now })
 	testassert.NoErr(t, err)
+	for _, state := range queriedStates {
+		testassert.Eq(t, state, "", "each project must use a single unfiltered summary query")
+	}
+	testassert.Eq(t, src.calls["p-alpha"], 1, "unpaginated project must issue exactly one list call")
 	testassert.Eq(t, len(snap.Projects), 4, "duplicate project IDs must be deduplicated")
-	testassert.Eq(t, snap.WorkingCount, 2, "expected 2 working tasks across alpha and beta")
-	testassert.Eq(t, snap.ReviewCount, 2, "expected 2 review tasks across alpha and beta")
+	testassert.Eq(t, snap.WorkingCount, 3, "expected 3 working tasks across alpha and beta (including review->working transition)")
+	testassert.Eq(t, snap.ReviewCount, 1, "expected 1 review task")
 	testassert.Eq(t, snap.FailedCount, 1, "expected 1 failed project")
 
 	testassert.Eq(t, snap.Projects[0].Name, "alpha")
@@ -231,13 +238,13 @@ func TestLoadServerOverviewCrossProjectSameIDAndStateFilter(t *testing.T) {
 	testassert.True(t, ok1)
 	testassert.Eq(t, class1, agentBlocked)
 
-	testassert.Eq(t, snap.Projects[1].WorkingCount, 1)
-	testassert.Eq(t, snap.Projects[1].ReviewCount, 1)
-	testassert.Eq(t, len(snap.Projects[1].Tasks), 2, "intra-project moved task must not be double-counted")
+	testassert.Eq(t, snap.Projects[1].WorkingCount, 2)
+	testassert.Eq(t, snap.Projects[1].ReviewCount, 0)
+	testassert.Eq(t, len(snap.Projects[1].Tasks), 2, "intra-project moved task must not be double-counted or dropped")
 	testassert.Eq(t, snap.Projects[1].Tasks[0].TaskID, "20261219-shared-task")
 	testassert.Eq(t, snap.Projects[1].Tasks[0].State, "working")
 	testassert.Eq(t, snap.Projects[1].Tasks[1].TaskID, "20261219-transitioned-task")
-	testassert.Eq(t, snap.Projects[1].Tasks[1].State, "review")
+	testassert.Eq(t, snap.Projects[1].Tasks[1].State, "working")
 
 	testassert.Contains(t, snap.Projects[2].Err, "not_ready")
 	testassert.Eq(t, len(snap.Projects[2].Tasks), 0)
@@ -271,17 +278,64 @@ func TestLoadServerOverviewBoundsConcurrency(t *testing.T) {
 	testassert.True(t, peak.Load() <= overviewMaxConcurrency, "concurrency %d exceeded limit %d", peak.Load(), overviewMaxConcurrency)
 }
 
+func executeNonTickWork(cmd tea.Cmd) []workMsg {
+	if cmd == nil {
+		return nil
+	}
+	msg := cmd()
+	var out []workMsg
+	if batch, ok := msg.(tea.BatchMsg); ok {
+		for index, sub := range batch {
+			if index == 0 || sub == nil {
+				continue
+			}
+			out = append(out, executeWorkCmd(sub)...)
+		}
+		return out
+	}
+	if wm, ok := msg.(workMsg); ok {
+		out = append(out, wm)
+	}
+	return out
+}
+
+func executeWorkCmd(cmd tea.Cmd) []workMsg {
+	if cmd == nil {
+		return nil
+	}
+	msg := cmd()
+	switch m := msg.(type) {
+	case workMsg:
+		return []workMsg{m}
+	case tea.BatchMsg:
+		var out []workMsg
+		for _, sub := range m {
+			out = append(out, executeWorkCmd(sub)...)
+		}
+		return out
+	}
+	return nil
+}
+
 func TestLoadServerOverviewDoesNotBorrowBoardAgentStatusOrProbeTerminals(t *testing.T) {
+	now := time.Date(2026, 12, 19, 14, 0, 0, 0, time.UTC)
 	app := newOverviewTestApp(t, []Task{
 		{TaskID: "20261219-same-id", Title: "Local task", State: "working", Window: "herdr-core:t1"},
 	})
+	app.Now = func() time.Time { return now }
+	app.LastRefresh = now
+	app.RefreshSecs = 3600
 	app.agents.statuses = map[string]agentStatus{
 		"20261219-same-id": {class: agentBlocked, window: "herdr-core:t1", detail: "local blocked"},
 	}
 	var observeCalls atomic.Int32
-	app.ObserveAgents = func(context.Context, []liveness.AgentStatusInput) []liveness.Report {
+	app.ObserveAgents = func(_ context.Context, inputs []liveness.AgentStatusInput) []liveness.Report {
 		observeCalls.Add(1)
-		return nil
+		reports := make([]liveness.Report, len(inputs))
+		for i := range inputs {
+			reports[i] = liveness.Report{Status: liveness.Alive, RuntimeState: "blocked"}
+		}
+		return reports
 	}
 	app.GetOverviewCtx = func(context.Context) (OverviewSnapshot, error) {
 		return OverviewSnapshot{
@@ -315,15 +369,32 @@ func TestLoadServerOverviewDoesNotBorrowBoardAgentStatusOrProbeTerminals(t *test
 		}, nil
 	}
 
+	p := program{app: app}
+	now = now.Add(agentStatusInterval + time.Second)
+	_, closedCmd := p.Update(tickMsg(now))
+	testassert.True(t, app.agents.inFlight != 0, "positive control: closed overview must schedule board terminal probe")
+	for _, wm := range executeNonTickWork(closedCmd) {
+		app.applyWork(wm.payload)
+	}
+	testassert.Eq(t, observeCalls.Load(), int32(1), "positive control: board tick must execute ObserveAgents")
+
+	observeCalls.Store(0)
 	app.HandleKey("p")
 	msg := runSingleCmd(t, app.takePending())
 	app.applyWork(msg.(workMsg).payload)
 
-	p := program{app: app}
-	now := app.Now().Add(10 * time.Second)
-	app.Now = func() time.Time { return now }
-	_, _ = p.Update(tickMsg(now))
-	testassert.Eq(t, observeCalls.Load(), int32(0), "overview must not probe local terminals")
+	now = now.Add(agentStatusInterval + time.Second)
+	_, openCmd := p.Update(tickMsg(now))
+	testassert.False(t, app.agents.queued, "overview open must not queue agent observation")
+	testassert.Eq(t, app.agents.inFlight, uint64(0), "overview open must not start agent observation")
+	for _, wm := range executeNonTickWork(openCmd) {
+		app.applyWork(wm.payload)
+	}
+	app.HandleKey("r")
+	for _, wm := range executeWorkCmd(app.takePending()) {
+		app.applyWork(wm.payload)
+	}
+	testassert.Eq(t, observeCalls.Load(), int32(0), "overview must not probe local terminals on tick or manual refresh")
 
 	plain := ansi.Strip(app.View())
 	testassert.Contains(t, plain, "Remote task without server observation")
@@ -745,7 +816,8 @@ func TestOverviewScrollResizeStickyAttributionNarrowAndLocales(t *testing.T) {
 		for _, theme := range []string{"light", "dark"} {
 			app.Theme = theme
 			for _, width := range []int{30, 42, 80} {
-				app.Width, app.Height = width, 16
+				app.Width, app.Height = width, 14
+				app.Overview.scroll = 0
 				rendered := app.View()
 				for _, line := range strings.Split(rendered, "\n") {
 					testassert.True(t, ansi.StringWidth(line) <= width, "lang=%s theme=%s width=%d line overflowed (%d): %q", lang, theme, width, ansi.StringWidth(line), ansi.Strip(line))
@@ -753,7 +825,27 @@ func TestOverviewScrollResizeStickyAttributionNarrowAndLocales(t *testing.T) {
 				plain := ansi.Strip(rendered)
 				testassert.Contains(t, plain, app.Context.stateLabel("working"), "narrow view must preserve state label")
 				testassert.Contains(t, plain, "任务标题", "narrow view must preserve task title")
+				if width == 30 {
+					testassert.NotContains(t, plain, "broken-project", "failed project must be below fold at height 14")
+					summaryLine := strings.Split(plain, "\n")[3]
+					testassert.True(t, strings.Contains(summaryLine, "!1") || strings.Contains(summaryLine, config.Text("tui.overview_summary_incomplete", "1")), "30-col summary must show incomplete marker when failed project is off-screen: %q", summaryLine)
+					groupLine := strings.Split(plain, "\n")[5]
+					testassert.Contains(t, groupLine, "14", "30-col active project header must retain group working count: %q", groupLine)
+					testassert.Contains(t, groupLine, "0", "30-col active project header must retain group review count: %q", groupLine)
+				}
 			}
 		}
 	}
+
+	config.BindConfigLanguage(&config.Config{Language: "en"})
+	app.Context = tuiPageContext()
+	app.Width, app.Height = 18, 12
+	app.Overview.scroll = 0
+	ultraNarrow := ansi.Strip(app.View())
+	for _, line := range strings.Split(ultraNarrow, "\n") {
+		testassert.True(t, ansi.StringWidth(line) <= 18, "18-col line overflowed (%d): %q", ansi.StringWidth(line), line)
+	}
+	taskRow := strings.Split(ultraNarrow, "\n")[6]
+	testassert.Contains(t, taskRow, "Working", "18-col task row must preserve state")
+	testassert.Contains(t, taskRow, "任", "18-col task row must preserve at least one title character instead of bare ellipsis: %q", taskRow)
 }
