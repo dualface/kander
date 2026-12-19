@@ -453,8 +453,14 @@ func TestSharedWorktreeClaimAuthority(t *testing.T) {
 	run, err := s.ClaimSharedWorktree(ctx, f.first, task, start)
 	testassert.True(t, errors.Is(err, errLostReply), "%v", err)
 	hook.drop = ""
+	testassert.NoErr(t, os.Rename(pin, pin+".disabled"))
 	_, err = s.RecoverSharedWorktree(ctx, task, run.ExecutionID)
+	testassert.True(t, api.IsCode(err, api.CodeStopWriteRequired), "%v", err)
+	testassert.NoErr(t, os.Rename(pin+".disabled", pin))
+	recovered, err := s.RecoverSharedWorktree(ctx, task, run.ExecutionID)
 	testassert.NoErr(t, err)
+	testassert.Eq(t, recovered.ExecutionID, run.ExecutionID)
+	testassert.Eq(t, recovered.Generation, uint64(1))
 	testassert.Eq(t, len(grants), 2)
 	for range 2 {
 		var fields map[string]json.RawMessage

@@ -226,6 +226,10 @@ func (s *SharedHost) finishSharedClaim(ctx context.Context, dir string, run *sha
 		if run.Generation == 0 && errors.As(err, &refusal) {
 			switch refusal.Code {
 			case api.CodeInvalidRequest, api.CodeRevisionConflict, api.CodePolicyRevisionStale, api.CodeAuthorizationRequired, api.CodeAuthorizationRevoked, api.CodeContractDrift, api.CodeHandoffConflict, api.CodeHandoffInvalid, api.CodeStopWriteRequired, api.CodeStopWriteExpired:
+				current, checkErr := s.Project.Show(ctx, run.TaskID)
+				if checkErr != nil || current.State != "todo" {
+					return errors.Join(err, checkErr)
+				}
 				run.Phase = "refused"
 				return errors.Join(err, s.storeShared(dir, *run))
 			}
