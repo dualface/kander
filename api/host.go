@@ -18,7 +18,10 @@ const HostHeartbeatMaxWait = 25 * time.Second
 
 const StartOrderAcceptWindow = 120 * time.Second
 
-const StartOrderProtocol = 1
+const (
+	MinStartOrderProtocol = 1
+	StartOrderProtocol    = 2
+)
 
 const (
 	CodeHostNameConflict        = "host_name_conflict"

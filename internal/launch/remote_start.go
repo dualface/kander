@@ -124,9 +124,13 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		if err != nil {
 			return err
 		}
-		prereqCheck = attest
+		if session.Client.Protocol() >= api.PrerequisiteProtocolVersion {
+			prereqCheck = attest
+		} else {
+			prereqCheck = nil
+		}
 		if journal != nil && journal.Value.ClaimInput != nil {
-			journal.Value.ClaimInput.PrerequisiteCheck = attest
+			journal.Value.ClaimInput.PrerequisiteCheck = prereqCheck
 		}
 		return nil
 	}

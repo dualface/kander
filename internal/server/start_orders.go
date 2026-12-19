@@ -214,31 +214,32 @@ func refused(o api.StartOrder, message string) *api.Error {
 	return apiError(api.CodeStartOrderRefused, "start order "+o.ID+" is "+o.State+": "+message)
 }
 
-func (p *project) orderTarget(req api.NewStartOrder) (api.Task, hostRecord, error) {
+func (p *project) orderTarget(req api.NewStartOrder) (api.Task, hostRecord, bool, error) {
 	if !api.ValidHostName(req.Host) {
-		return api.Task{}, hostRecord{}, apiError(api.CodeInvalidRequest, "invalid host name")
+		return api.Task{}, hostRecord{}, false, apiError(api.CodeInvalidRequest, "invalid host name")
 	}
 	if (req.Agent != "" && !api.ValidIdentity(req.Agent)) || (req.Launcher != "" && !api.ValidIdentity(req.Launcher)) {
-		return api.Task{}, hostRecord{}, apiError(api.CodeInvalidRequest, "invalid agent or launcher name")
+		return api.Task{}, hostRecord{}, false, apiError(api.CodeInvalidRequest, "invalid agent or launcher name")
 	}
 	if err := p.requireBoundForStartOrder(); err != nil {
-		return api.Task{}, hostRecord{}, err
+		return api.Task{}, hostRecord{}, false, err
 	}
 	task, err := p.show(req.TaskID)
 	if err != nil {
-		return api.Task{}, hostRecord{}, err
+		return api.Task{}, hostRecord{}, false, err
 	}
 	if task.State != "todo" {
-		return api.Task{}, hostRecord{}, apiError(api.CodeTaskNotTodo, "task "+task.TaskID+" is in "+task.State+", not in todo")
+		return api.Task{}, hostRecord{}, false, apiError(api.CodeTaskNotTodo, "task "+task.TaskID+" is in "+task.State+", not in todo")
 	}
-	if err := p.checkStandalonePrerequisites(task.TaskID, "", req.PrerequisiteCheck); err != nil {
-		return api.Task{}, hostRecord{}, err
+	hasDeliveryPrereqs, err := p.checkStandalonePrerequisites(task.TaskID, nil, req.PrerequisiteCheck)
+	if err != nil {
+		return api.Task{}, hostRecord{}, false, err
 	}
 	host, found := p.server.hostByName(req.Host)
 	if !found {
-		return api.Task{}, hostRecord{}, apiError(api.CodeHostUnknown, "no host named "+req.Host+" has sent a heartbeat to this server")
+		return api.Task{}, hostRecord{}, false, apiError(api.CodeHostUnknown, "no host named "+req.Host+" has sent a heartbeat to this server")
 	}
-	return task, host, p.decideAllowStartHost(host)
+	return task, host, hasDeliveryPrereqs, p.decideAllowStartHost(host)
 }
 
 func (p *project) createOrder(scope receiptScope, req api.NewStartOrder, requester string) outcome {
@@ -247,7 +248,7 @@ func (p *project) createOrder(scope receiptScope, req api.NewStartOrder, request
 	}
 	defer p.unlockBoard()
 	run := func() outcome {
-		task, host, err := p.orderTarget(req)
+		task, host, hasDeliveryPrereqs, err := p.orderTarget(req)
 		if err != nil {
 			return outcome{err: err}
 		}
@@ -255,7 +256,11 @@ func (p *project) createOrder(scope receiptScope, req api.NewStartOrder, request
 		if now.Sub(host.LastHeartbeat) >= api.HostOnlineWindow {
 			return outcome{err: apiError(api.CodeHostOffline, "host "+host.Name+" sent its last heartbeat at "+host.LastHeartbeat.Format(time.RFC3339))}
 		}
-		if !host.Accepting || host.OrderProtocol < api.StartOrderProtocol {
+		requiredOrderProtocol := api.MinStartOrderProtocol
+		if hasDeliveryPrereqs {
+			requiredOrderProtocol = api.StartOrderProtocol
+		}
+		if !host.Accepting || host.OrderProtocol < requiredOrderProtocol {
 			return outcome{err: apiError(api.CodeHostUnsupported, "host "+host.Name+" does not take start orders")}
 		}
 		index := slices.IndexFunc(host.Projects, func(hp api.HostProject) bool { return hp.Project == p.info.Name })
@@ -298,7 +303,7 @@ func (p *project) createOrder(scope receiptScope, req api.NewStartOrder, request
 		if !p.bindingIsLocal() {
 			return nil
 		}
-		_, _, err := p.orderTarget(req)
+		_, _, _, err := p.orderTarget(req)
 		return err
 	}
 	return p.idempotentChecked(scope, "start-order", req, check, run, func() (outcome, bool) { return outcome{}, false })

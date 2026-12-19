@@ -657,7 +657,9 @@ func claim(ctx context.Context, s *Session, cfg *config.Config, task, owner, dec
 			if verr != nil {
 				return verr
 			}
-			req.PrerequisiteCheck = attest
+			if s.Client.Protocol() >= api.PrerequisiteProtocolVersion {
+				req.PrerequisiteCheck = attest
+			}
 		}
 		var sendErr error
 		grant, sendErr = send(ctx, key, task, req)

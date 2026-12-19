@@ -8,9 +8,9 @@ import (
 )
 
 func TestProtocol11EventConstants(t *testing.T) {
-	if ProtocolVersion != 11 || MinProtocolVersion != 5 || EventProtocolVersion != 11 {
-		t.Fatalf("protocol versions = (%d, min=%d, event=%d); want (11, min=5, event=11)",
-			ProtocolVersion, MinProtocolVersion, EventProtocolVersion)
+	if ProtocolVersion != 12 || MinProtocolVersion != 5 || EventProtocolVersion != 11 || PrerequisiteProtocolVersion != 12 {
+		t.Fatalf("protocol versions = (%d, min=%d, event=%d, prereq=%d); want (12, min=5, event=11, prereq=12)",
+			ProtocolVersion, MinProtocolVersion, EventProtocolVersion, PrerequisiteProtocolVersion)
 	}
 	if HeaderEventSource != "Kander-Event-Source" || HeaderEventHop != "Kander-Event-Hop" {
 		t.Fatalf("event headers = (%q, %q)", HeaderEventSource, HeaderEventHop)

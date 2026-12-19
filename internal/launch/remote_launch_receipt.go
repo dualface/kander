@@ -114,6 +114,8 @@ func claimJournaled(ctx context.Context, service *remote.Session, journal *remot
 	}
 	if refreshed != nil {
 		if err := refreshed(); err != nil {
+			value.Phase = "failed"
+			_ = journal.SaveDurable()
 			return grant, err
 		}
 	}

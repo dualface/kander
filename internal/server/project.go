@@ -604,7 +604,7 @@ func (p *project) claim(scope receiptScope, id string, req api.ClaimRequest) out
 			if snap.Entry.State != "todo" {
 				return apiError(api.CodeRevisionConflict, "task is no longer todo")
 			}
-			if err := p.checkStandalonePrerequisitesTx(&tx.ReadTx, snap, branchMode, req.PrerequisiteCheck); err != nil {
+			if _, err := p.checkStandalonePrerequisitesTx(&tx.ReadTx, snap, r.BranchSnapshot, req.PrerequisiteCheck); err != nil {
 				return err
 			}
 			if req.Start != nil {

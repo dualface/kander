@@ -10,27 +10,31 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 )
 
-func (p *project) checkStandalonePrerequisites(taskID, branchMode string, attest *api.PrerequisiteAttestation) error {
-	return p.readTx(context.Background(), func(r *board.ReadTx) error {
+func (p *project) checkStandalonePrerequisites(taskID string, snapshot *api.BranchSnapshot, attest *api.PrerequisiteAttestation) (bool, error) {
+	var hasDelivery bool
+	err := p.readTx(context.Background(), func(r *board.ReadTx) error {
 		snap, err := r.Snapshot(taskID)
 		if err != nil {
 			return err
 		}
-		return p.checkStandalonePrerequisitesTx(r, snap, branchMode, attest)
+		var checkErr error
+		hasDelivery, checkErr = p.checkStandalonePrerequisitesTx(r, snap, snapshot, attest)
+		return checkErr
 	})
+	return hasDelivery, err
 }
 
-func (p *project) checkStandalonePrerequisitesTx(r *board.ReadTx, snap board.Snapshot, branchMode string, attest *api.PrerequisiteAttestation) error {
+func (p *project) checkStandalonePrerequisitesTx(r *board.ReadTx, snap board.Snapshot, snapshot *api.BranchSnapshot, attest *api.PrerequisiteAttestation) (bool, error) {
 	if board.TaskGroupFrom(snap.Text) != "" {
-		return nil
+		return false, nil
 	}
 	rootID := snap.Entry.TaskID
 	directRaw, err := board.PrerequisiteIDsFrom(snap.Text, rootID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if len(directRaw) == 0 {
-		return nil
+		return false, nil
 	}
 	snapshots := map[string]board.Snapshot{rootID: snap}
 	var membershipLoaded bool
@@ -86,7 +90,7 @@ func (p *project) checkStandalonePrerequisitesTx(r *board.ReadTx, snap board.Sna
 	}
 	directExpanded, err := expandIDs(rootID, directRaw)
 	if err != nil {
-		return err
+		return false, err
 	}
 	var visiting []string
 	visited := map[string]struct{}{}
@@ -134,7 +138,7 @@ func (p *project) checkStandalonePrerequisitesTx(r *board.ReadTx, snap board.Sna
 		return nil
 	}
 	if err := visit(rootID); err != nil {
-		return err
+		return false, err
 	}
 	var deliveryPrereqs []string
 	for _, prereqID := range directExpanded {
@@ -143,7 +147,7 @@ func (p *project) checkStandalonePrerequisitesTx(r *board.ReadTx, snap board.Sna
 			var err error
 			prereqSnap, err = r.Snapshot(prereqID)
 			if err != nil {
-				return err
+				return false, err
 			}
 		}
 		if !board.TaskSatisfiesPrerequisite(prereqSnap.Entry.State, prereqSnap.Text) {
@@ -151,12 +155,12 @@ func (p *project) checkStandalonePrerequisitesTx(r *board.ReadTx, snap board.Sna
 			if res == "" {
 				res = "-"
 			}
-			return apiError(api.CodeBoardRejected, config.Text("board.task_prerequisite_not_completed", rootID, prereqID, prereqSnap.Entry.State, res))
+			return false, apiError(api.CodeBoardRejected, config.Text("board.task_prerequisite_not_completed", rootID, prereqID, prereqSnap.Entry.State, res))
 		}
 		if p.info.Remote != "" {
 			hasDelivery, err := p.prereqHasDeliveryTx(r, prereqID)
 			if err != nil {
-				return err
+				return false, err
 			}
 			if hasDelivery {
 				deliveryPrereqs = append(deliveryPrereqs, prereqID)
@@ -164,20 +168,25 @@ func (p *project) checkStandalonePrerequisitesTx(r *board.ReadTx, snap board.Sna
 		}
 	}
 	if len(deliveryPrereqs) == 0 {
-		return nil
+		return false, nil
 	}
-	expectedTarget, err := p.resolveExpectedTargetBranch(snap.Text, branchMode)
+	if snapshot == nil {
+		if existing, found, err := p.readClaimTx(r, rootID); err == nil && found {
+			snapshot = existing.BranchSnapshot
+		}
+	}
+	expectedTarget, err := p.resolveExpectedTargetBranch(snap.Text, snapshot)
 	if err != nil {
-		return err
+		return true, err
 	}
 	if !validPrerequisiteAttestation(attest, snap.Revision, expectedTarget, deliveryPrereqs) {
 		targetLabel := expectedTarget
 		if targetLabel == "" {
 			targetLabel = "mainline"
 		}
-		return apiError(api.CodeBoardRejected, config.Text("board.task_prerequisite_attestation_required", rootID, targetLabel, snap.Revision))
+		return true, apiError(api.CodeBoardRejected, config.Text("board.task_prerequisite_attestation_required", rootID, targetLabel, snap.Revision))
 	}
-	return nil
+	return true, nil
 }
 
 func (p *project) prereqHasDeliveryTx(r *board.ReadTx, taskID string) (bool, error) {
@@ -197,7 +206,7 @@ func (p *project) prereqHasDeliveryTx(r *board.ReadTx, taskID string) (bool, err
 	return p.hasPublishedDeliveryTx(r, taskID)
 }
 
-func (p *project) resolveExpectedTargetBranch(taskText, branchMode string) (string, error) {
+func (p *project) resolveExpectedTargetBranch(taskText string, snapshot *api.BranchSnapshot) (string, error) {
 	explicit, err := board.IntegrationTargetOf(taskText)
 	if err != nil {
 		return "", err
@@ -205,8 +214,8 @@ func (p *project) resolveExpectedTargetBranch(taskText, branchMode string) (stri
 	if explicit != "" {
 		return explicit, nil
 	}
-	if branchMode != "" {
-		return config.MainlineBranchFor(branchMode), nil
+	if snapshot != nil && strings.TrimSpace(snapshot.BranchMode) != "" {
+		return config.MainlineBranchFor(snapshot.BranchMode), nil
 	}
 	_, values, hasPolicy, err := p.currentPolicyValues()
 	if err != nil {

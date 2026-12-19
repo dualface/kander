@@ -14,10 +14,11 @@ import (
 )
 
 const (
-	ProtocolVersion           = 11
-	MinProtocolVersion        = 5
-	AssessmentProtocolVersion = 10
-	EventProtocolVersion      = 11
+	ProtocolVersion             = 12
+	MinProtocolVersion          = 5
+	AssessmentProtocolVersion   = 10
+	EventProtocolVersion        = 11
+	PrerequisiteProtocolVersion = 12
 )
 
 const (

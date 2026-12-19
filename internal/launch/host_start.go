@@ -72,6 +72,9 @@ func runHostStart(host, agent, launcher string, timeout float64, task string) in
 		if err != nil {
 			return fail(err)
 		}
+		if session.Client.Protocol() < api.PrerequisiteProtocolVersion {
+			prereqCheck = nil
+		}
 	}
 	ctx, cancel = context.WithTimeout(context.Background(), remoteCall)
 	order, err := session.Project.CreateStartOrder(ctx, client.NewKey(), api.NewStartOrder{TaskID: task, Host: host, Agent: agent, Launcher: launcher, PrerequisiteCheck: prereqCheck})
