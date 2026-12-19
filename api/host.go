@@ -117,23 +117,24 @@ type OrderReason struct {
 }
 
 type StartOrder struct {
-	ID                string       `json:"id"`
-	ProjectID         string       `json:"project_id"`
-	TaskID            string       `json:"task_id"`
-	TargetClientID    string       `json:"target_client_id"`
-	TargetHost        string       `json:"target_host"`
-	Agent             string       `json:"agent,omitempty"`
-	Launcher          string       `json:"launcher,omitempty"`
-	RequesterClientID string       `json:"requester_client_id"`
-	State             string       `json:"state"`
-	StartMode         string       `json:"start_mode,omitempty"`
-	AuthorizationID   string       `json:"authorization_id,omitempty"`
-	IntentDedupeKey   string       `json:"intent_dedupe_key,omitempty"`
-	Reason            *OrderReason `json:"reason,omitempty"`
-	Generation        uint64       `json:"generation,omitzero"`
-	Window            string       `json:"window,omitempty"`
-	CreatedAt         time.Time    `json:"created_at"`
-	UpdatedAt         time.Time    `json:"updated_at"`
+	ID                string             `json:"id"`
+	ProjectID         string             `json:"project_id"`
+	TaskID            string             `json:"task_id"`
+	TargetClientID    string             `json:"target_client_id"`
+	TargetHost        string             `json:"target_host"`
+	Agent             string             `json:"agent,omitempty"`
+	Launcher          string             `json:"launcher,omitempty"`
+	RequesterClientID string             `json:"requester_client_id"`
+	State             string             `json:"state"`
+	StartMode         string             `json:"start_mode,omitempty"`
+	AuthorizationID   string             `json:"authorization_id,omitempty"`
+	IntentDedupeKey   string             `json:"intent_dedupe_key,omitempty"`
+	HandoffCheck      *HandoffClaimCheck `json:"handoff_check,omitempty"`
+	Reason            *OrderReason       `json:"reason,omitempty"`
+	Generation        uint64             `json:"generation,omitzero"`
+	Window            string             `json:"window,omitempty"`
+	CreatedAt         time.Time          `json:"created_at"`
+	UpdatedAt         time.Time          `json:"updated_at"`
 }
 
 type NewStartOrder struct {

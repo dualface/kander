@@ -19,8 +19,6 @@ private def movedSolo := applyUnifiedToProd detached none
 private def claimedSolo := applyUnifiedToProd movedSolo none
   {project movedSolo with roster := some {beforeMove with detached := [workingSlot]}} .postTaskClaim
 
-/- A real removal leaves three group rows and transfers the fourth to the
-independent claim store. An ordinary group member can still advance. -/
 set_option maxRecDepth 10000 in
 set_option maxHeartbeats 3000000 in
 theorem detached_task_claims_independently :
@@ -91,7 +89,7 @@ theorem detached_task_claims_independently :
       ⟨base,one,hr,.move 0 removedSlot todo rfl (by decide) (by decide) rfl
         (by rw [CardLifecycle.step_move]; rfl),rfl⟩
     exact .execUnified (request := none) .postTaskMove none next
-      (.inr (.inr (.inr (.inr (.inr (.inr allowed))))))
+      (.inr (.inr (.inr (.inr (.inr (.inr (.inl allowed)))))))
       ⟨(by intro h; cases h), (by intro i h; cases h)⟩ (.unchanged rfl rfl)
   have soloStep : ProdStep witnessUnifiedConfig moved solo := by
     have allowed : OnlyDetached true t w :=
@@ -117,7 +115,6 @@ theorem detached_task_claims_independently :
 set_option maxRecDepth 10000
 set_option maxHeartbeats 3000000
 
-/-- All four authoritative observations agree with the transaction revision. -/
 private def revisionAt (s : ProdState) (rev : Nat) : Prop :=
   s.taskIndex.rows[3]?.map (·.cardRev) = some rev ∧
   (readView s).taskList.bind (fun rows => rows[3]?.map (·.cardRev)) = some rev ∧
@@ -157,8 +154,6 @@ private theorem extendPath {s t : ProdState}
   · rw [eq]; exact path
   · exact path.append (.cons st (.nil _))
 
-/-- An unrelated open plan continues to cover precisely the three group
-members. Retrying a run returns the frozen originals without a new commit. -/
 theorem detached_prepare_retry :
     WorkflowProgress.Path (UnifiedStep witnessUnifiedConfig) groupSeed (project retriedSolo) ∧
     ProdWellFormed witnessUnifiedConfig retriedSolo ∧

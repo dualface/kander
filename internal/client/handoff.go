@@ -43,12 +43,12 @@ func (p *Project) CommitHandoff(ctx context.Context, key, id string, req api.Han
 	})
 }
 
-func (p *Project) ConfirmHandoffStopWrite(ctx context.Context, key, id string, req api.HandoffStopWriteRequest) (api.HandoffStopWriteResult, error) {
+func (p *Project) ConfirmHandoffStopWrite(ctx context.Context, key, id string, req api.HandoffStopWriteRequest, claim Claim) (api.HandoffStopWriteResult, error) {
 	if err := p.c.requireHandoffProtocol(ctx); err != nil {
 		return api.HandoffStopWriteResult{}, err
 	}
 	return doJSON[api.HandoffStopWriteResult](ctx, p.c, call{
-		method: http.MethodPost, path: p.path(taskPath(id, "handoff", "stop-write")...), body: req, key: key,
+		method: http.MethodPost, path: p.path(taskPath(id, "handoff", "stop-write")...), body: req, key: key, claim: &claim,
 	})
 }
 

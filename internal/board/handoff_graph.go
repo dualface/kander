@@ -57,6 +57,10 @@ func rejectFrozenHandoffMutation(tx *Transaction, s Snapshot, nextText string) e
 	oldGroup := TaskGroupFrom(s.Text)
 	nextGroup := TaskGroupFrom(nextText)
 
+	if nextOut != oldOut && s.Entry.State != "backlog" && s.Entry.State != "todo" {
+		return kanbanError("board.handoff_frozen_edge_immutable", id, FieldHandoffTo)
+	}
+
 	if frozen {
 		if nextOut != oldOut || nextOut != freeze.OutgoingTaskID {
 			return kanbanError("board.handoff_frozen_edge_immutable", id, FieldHandoffTo)
@@ -248,8 +252,10 @@ func InspectHandoffChain(r *ReadTx, taskID string, binding HandoffBindingFact, d
 
 	chainTarget := ""
 	targetSet := false
+	effectiveDefault := defaultTarget
 	if frozen {
 		chainTarget = freeze.IntegrationTarget
+		effectiveDefault = freeze.IntegrationTarget
 		targetSet = true
 	}
 	memberSet := make(map[string]bool, len(members))
@@ -263,7 +269,7 @@ func InspectHandoffChain(r *ReadTx, taskID string, binding HandoffBindingFact, d
 		if err != nil {
 			return HandoffChainView{}, err
 		}
-		t, err := resolveMemberTarget(mText, defaultTarget)
+		t, err := resolveMemberTarget(mText, effectiveDefault)
 		if err != nil {
 			return HandoffChainView{}, err
 		}

@@ -94,7 +94,8 @@ def grantAuthEvent : EventDecl where
   assigns := [
     ("authStatus", .enumLit "authStatus" "active"),
     ("authContractMatch", tt),
-    ("intentState", .ite (andE (f "handoffRecorded") (andE (phaseIs "predPhase" "handedOff") (intentIs "none")))
+    ("intentState", .ite (andE (f "handoffRecorded") (andE (phaseIs "predPhase" "handedOff")
+        (orE (intentIs "none") (orE (intentIs "cancelled") (intentIs "blocked")))))
       (.enumLit "intentState" "pending") (f "intentState"))
   ]
 
@@ -156,6 +157,34 @@ def claimSuccessorEvent : EventDecl where
       (.enumLit "intentState" "claimed") (f "intentState"))
   ]
 
+def releaseOrderEvent : EventDecl where
+  name := "releaseOrder"
+  args := []
+  guard := andE (intentIs "ordered") (notE (f "succHeld"))
+  assigns := [
+    ("intentState", .ite (andE (notE (f "chainBroken")) (andE (authIs "active") (f "authContractMatch")))
+      (.enumLit "intentState" "pending")
+      (.ite (orE (f "chainBroken") (authIs "revoked"))
+        (.enumLit "intentState" "cancelled")
+        (.enumLit "intentState" "blocked")))
+  ]
+
+def rollbackSuccessorEvent : EventDecl where
+  name := "rollbackSuccessor"
+  args := []
+  guard := andE (f "succHeld") (phaseIs "succPhase" "working")
+  assigns := [
+    ("succHeld", ff),
+    ("succPhase", .enumLit "phase" "todo"),
+    ("intentState", .ite (intentIs "claimed")
+      (.ite (andE (notE (f "chainBroken")) (andE (authIs "active") (f "authContractMatch")))
+        (.enumLit "intentState" "pending")
+        (.ite (orE (f "chainBroken") (authIs "revoked"))
+          (.enumLit "intentState" "cancelled")
+          (.enumLit "intentState" "blocked")))
+      (f "intentState"))
+  ]
+
 def predWriteEvent : EventDecl where
   name := "predWrite"
   args := [genArg "g"]
@@ -198,7 +227,7 @@ def handoffContractMachine : Machine where
   enums := [
     ⟨"phase", ["draft", "todo", "working", "handedOff", "done", "terminated"]⟩,
     ⟨"authStatus", ["none", "active", "revoked"]⟩,
-    ⟨"intentState", ["none", "pending", "ordered", "claimed", "cancelled"]⟩
+    ⟨"intentState", ["none", "pending", "ordered", "claimed", "cancelled", "blocked"]⟩
   ]
   params := ["maxGen"]
   fields := [
@@ -232,6 +261,8 @@ def handoffContractMachine : Machine where
     controlledUpdateEvent,
     orderSuccessorEvent,
     claimSuccessorEvent,
+    releaseOrderEvent,
+    rollbackSuccessorEvent,
     predWriteEvent,
     predCompleteEvent,
     breakChainEvent,

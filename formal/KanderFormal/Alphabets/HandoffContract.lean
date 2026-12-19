@@ -32,6 +32,8 @@ def handoffContractEvents : List Event :=
     ⟨"claimSuccessor", [t, x]⟩,
     ⟨"claimSuccessor", [t, t]⟩,
     ⟨"claimSuccessor", [x, x]⟩,
+    ⟨"releaseOrder", []⟩,
+    ⟨"rollbackSuccessor", []⟩,
     ⟨"predWrite", [n 1]⟩,
     ⟨"predWrite", [n 2]⟩,
     ⟨"predComplete", []⟩,
@@ -52,7 +54,8 @@ def handoffContractTheorems : List Name := [
   ``KanderFormal.Proofs.HandoffContract.handed_off_not_complete,
   ``KanderFormal.Proofs.HandoffContract.auto_advance_requires_valid_auth,
   ``KanderFormal.Proofs.HandoffContract.intent_grants_no_wt_write,
-  ``KanderFormal.Proofs.HandoffContract.unintegrated_tail_cannot_complete
+  ``KanderFormal.Proofs.HandoffContract.unintegrated_tail_cannot_complete,
+  ``KanderFormal.Proofs.HandoffContract.release_order_and_rollback_allow_retry
 ]
 
 end KanderFormal.Registry

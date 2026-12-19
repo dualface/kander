@@ -263,7 +263,7 @@ def editReviewSpec (cfg : UnifiedConfig) (u : UnifiedState) (ready : WritesReady
           exact ⟨a,old,rfl,done⟩
         some ⟨.putTaskDocument, _,
           .stepMultiTakeover (mt' := next) clear (fun h => ok.2.2 h) (.editSpec q slot ok.1 ok.2.1) history ready orders,
-          .inr (.inr ⟨i,m,q,slot,ok.1,ok.2.1,rfl⟩), by decide, by decide⟩
+          .inr (.inr (.inl ⟨i,m,q,slot,ok.1,ok.2.1,rfl⟩)), by decide, by decide⟩
       else none
 
 def executeCore (cfg : UnifiedConfig) (u : UnifiedState) (req : CoreWrite) :

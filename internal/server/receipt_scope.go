@@ -13,20 +13,22 @@ import (
 )
 
 type receiptScope struct {
-	key       string
-	holder    string
-	caller    string
-	callerSet bool
-	origin    eventOrigin
-	clientID  string
+	key          string
+	holder       string
+	caller       string
+	callerSet    bool
+	origin       eventOrigin
+	clientID     string
+	peerProtocol int
 }
 
 func scopeOf(r *http.Request) receiptScope {
 	scope := receiptScope{
-		key:      r.Header.Get(api.HeaderIdempotencyKey),
-		holder:   holderDigest(holderOf(r)),
-		origin:   eventOriginOf(r.Context()),
-		clientID: validClientID(r.Header.Get(api.HeaderClientID)),
+		key:          r.Header.Get(api.HeaderIdempotencyKey),
+		holder:       holderDigest(holderOf(r)),
+		origin:       eventOriginOf(r.Context()),
+		clientID:     validClientID(r.Header.Get(api.HeaderClientID)),
+		peerProtocol: peerProtocolOf(r),
 	}
 	if caller, ok := r.Context().Value(attributionKey{}).(callerAttribution); ok && caller.found {
 		scope.caller = caller.value

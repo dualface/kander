@@ -248,6 +248,9 @@ func (p *project) commitTaskWrite(
 	grant bool,
 	decorators ...func(*board.Tx, *api.Task) error,
 ) (api.Task, error) {
+	if err := p.requireHandoffPeerTx(&tx.ReadTx, id, scope.peerProtocol); err != nil {
+		return api.Task{}, err
+	}
 	if claim != nil {
 		snap, err := tx.Snapshot(id)
 		if err != nil {

@@ -155,7 +155,7 @@ private theorem lift_active_write {cfg : UnifiedConfig} {a : ProdState} {u' : Un
     cases hk : txn.kind with
     | bind =>
       have allow : entryAllows .postTaskClaim (project a) (applyTxn (project a) id txn) :=
-        .inr (.inr (.inr ⟨cfg, id, txn, evidence, hk, rfl⟩))
+        .inr (.inr (.inr (.inl ⟨cfg, id, txn, evidence, hk, rfl⟩)))
       exact ⟨_, none, allow, .execUnified .postTaskClaim none edge allow (renewBinding_of_ne (by decide) _ _) due⟩
     | takeover changes =>
       have allow : entryAllows .postTaskTakeover (project a) (applyTxn (project a) id txn) :=
@@ -163,11 +163,11 @@ private theorem lift_active_write {cfg : UnifiedConfig} {a : ProdState} {u' : Un
       exact ⟨_, none, allow, .execUnified .postTaskTakeover none edge allow (renewBinding_of_ne (by decide) _ _) due⟩
     | release =>
       have allow : entryAllows .postTaskExecution (project a) (applyTxn (project a) id txn) :=
-        .inr (.inr ⟨cfg, id, txn, evidence, hk, rfl⟩)
+        .inr (.inr (.inl ⟨cfg, id, txn, evidence, hk, rfl⟩))
       exact ⟨_, none, allow, .execUnified .postTaskExecution none edge allow (renewBinding_of_ne (by decide) _ _) due⟩
   | reorder id ok ready =>
-    exact ⟨.postStartOrders, none, .inr ⟨_, id, ok, rfl⟩,
-      .execUnified .postStartOrders none (.reorder id ok ready) (.inr ⟨_, id, ok, rfl⟩)
+    exact ⟨.postStartOrders, none, .inr (.inl ⟨_, id, ok, rfl⟩),
+      .execUnified .postStartOrders none (.reorder id ok ready) (.inr (.inl ⟨_, id, ok, rfl⟩))
         (renewBinding_of_ne (by decide) _ _) due⟩
   | @stepLinkedOrder id next other hs bound atomic ready =>
     obtain ⟨e, ne, ha⟩ := named_order_route_lift (p := cfg.startOrderParams) (auth := cfg.startOrderAuth)
@@ -243,7 +243,7 @@ private theorem lift_active_write {cfg : UnifiedConfig} {a : ProdState} {u' : Un
             ⟨hCol, card_move_col hMove, rfl, rfl, by cases publish <;> simp, rfl, rfl, rfl⟩), renewBinding_of_ne (by decide) _ _⟩
         · cases hClaim
       | @editSpec i m q hGet col auth =>
-        exact ⟨.putTaskDocument, none, .inr (.inr ⟨i,m,q,hGet,col,auth,rfl⟩), renewBinding_of_ne (by decide) _ _⟩
+        exact ⟨.putTaskDocument, none, .inr (.inr (.inl ⟨i,m,q,hGet,col,auth,rfl⟩)), renewBinding_of_ne (by decide) _ _⟩
       | submitMember _ _ hGet _ _ _ _ hMove _ pub =>
         exact ⟨.postTaskMove, none, .inr (.inr (.inr (.inr (.inr (.inl (memberSlotsRel_setSlot hGet
           ⟨rfl, rfl, rfl, rfl, rfl, card_move_col hMove,
@@ -408,7 +408,7 @@ private theorem lift_active_write {cfg : UnifiedConfig} {a : ProdState} {u' : Un
       have ha := fun {r r'} (hr : (project a).roster = some r)
           (step : DetachedStep (project a).multiTakeover r false r') =>
         show entryAllows .postTaskMove (project a) { project a with roster := some r' } from
-          .inr (.inr (.inr (.inr (.inr (.inr ⟨_, _, hr, step, rfl⟩)))))
+          .inr (.inr (.inr (.inr (.inr (.inr (.inl ⟨_, _, hr, step, rfl⟩))))))
       exact ⟨_, none, ha current op, .execUnified .postTaskMove none hu (ha current op)
         (renewBinding_of_ne (by decide) _ _) due⟩
     | true =>
@@ -424,10 +424,35 @@ private theorem lift_active_write {cfg : UnifiedConfig} {a : ProdState} {u' : Un
       | @shell k e s h =>
         by_cases reclaim : ReclaimSchedule k e
         · exact ⟨.loopWorkerReclaim, by decide, _, k, e, s, reclaim, h, rfl⟩
-        refine ⟨shellOwner k, by cases k <;> decide, ?_⟩
-        have frame : OnlyShell (shellOwner k) (project a)
-            { project a with control := putShell (project a).control k s } := ⟨k, s, rfl, rfl⟩
-        cases k <;> first | exact Or.inr frame | exact Or.inr (Or.inl frame)
+        by_cases hk : k = .handoffContract
+        · subst hk
+          have hs := h.2.2
+          rcases HandoffContract.accepted_cases hs with
+            ⟨gv, pr, br, rfl⟩ | rfl | ⟨g, wt, tg, bs, rfl⟩ | ⟨g, same, rfl⟩ |
+            ⟨orig, pm, rfl⟩ | rfl | ⟨draft, cm, tm, pm, rfl⟩ | rfl | rfl | rfl |
+            ⟨sh, auto, rfl⟩ | ⟨sh, auto, rfl⟩ | rfl | rfl | ⟨g, rfl⟩ | rfl | rfl | ⟨ho, ig, rfl⟩
+          · exact ⟨.postTaskClaim, by decide, Or.inr (Or.inr (Or.inr (Or.inr ⟨_, _, _, _, hs, Or.inl rfl, Or.inr (Or.inr rfl), rfl⟩)))⟩
+          · exact ⟨.putTaskDocument, by decide, Or.inr (Or.inr (Or.inr ⟨_, _, _, hs, Or.inl rfl, rfl⟩))⟩
+          · exact ⟨.postTaskHandoff, by decide, ⟨_, _, _, _, hs, Or.inl rfl, Or.inr (Or.inr rfl), rfl⟩⟩
+          · exact ⟨.postTaskHandoff, by decide, ⟨_, _, _, _, hs, Or.inr rfl, Or.inr (Or.inr rfl), rfl⟩⟩
+          · exact ⟨.postTaskHandoffStopWrite, by decide, ⟨_, _, _, hs, rfl, rfl⟩⟩
+          · exact ⟨.loopStartOrderSweeper, by decide, Or.inr ⟨_, _, _, _, hs, Or.inl rfl, Or.inr rfl, rfl⟩⟩
+          · exact ⟨.postStartAuthorizations, by decide, ⟨_, _, _, hs, rfl, rfl⟩⟩
+          · exact ⟨.postStartAuthorizationRevoke, by decide, ⟨_, _, _, _, hs, rfl, Or.inr rfl, rfl⟩⟩
+          · exact ⟨.putTaskDocument, by decide, Or.inr (Or.inr (Or.inr ⟨_, _, _, hs, Or.inr (Or.inl rfl), rfl⟩))⟩
+          · exact ⟨.putTaskDocument, by decide, Or.inr (Or.inr (Or.inr ⟨_, _, _, hs, Or.inr (Or.inr (Or.inl rfl)), rfl⟩))⟩
+          · exact ⟨.postStartOrders, by decide, Or.inr (Or.inr ⟨_, _, _, _, hs, rfl, Or.inr rfl, rfl⟩)⟩
+          · exact ⟨.postTaskClaim, by decide, Or.inr (Or.inr (Or.inr (Or.inr ⟨_, _, _, _, hs, Or.inr rfl, Or.inr (Or.inr rfl), rfl⟩)))⟩
+          · exact ⟨.postStartOrderFail, by decide, Or.inr ⟨_, _, _, _, hs, rfl, Or.inr rfl, rfl⟩⟩
+          · exact ⟨.postTaskExecution, by decide, Or.inr (Or.inr (Or.inr ⟨_, _, _, _, hs, rfl, Or.inr (Or.inr rfl), rfl⟩))⟩
+          · exact ⟨.putTaskDocument, by decide, Or.inr (Or.inr (Or.inr ⟨_, _, _, hs, Or.inr (Or.inr (Or.inr rfl)), rfl⟩))⟩
+          · exact ⟨.postTaskMove, by decide, Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨_, _, _, hs, Or.inr (Or.inr rfl), rfl⟩))))))⟩
+          · exact ⟨.postTaskMove, by decide, Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨_, _, _, hs, Or.inl rfl, rfl⟩))))))⟩
+          · exact ⟨.postTaskMove, by decide, Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨_, _, _, hs, Or.inr (Or.inl rfl), rfl⟩))))))⟩
+        · refine ⟨shellOwner k, by cases k <;> decide, ?_⟩
+          have frame : OnlyShell (shellOwner k) (project a)
+              { project a with control := putShell (project a).control k s } := ⟨k, s, rfl, rfl⟩
+          cases k <;> first | exact absurd rfl hk | exact Or.inr frame | exact Or.inr (Or.inl frame)
       | recoverPolicy => exact ⟨.putProjectPolicy, by decide, rfl⟩
       | recoverBinding => exact ⟨.postProjectBinding, by decide, Or.inl rfl⟩
       | @cardMgmt e s _ h =>
@@ -598,42 +623,56 @@ theorem neg_wrong_route_refused_by_entryAllows (cfg : UnifiedConfig) (p : ProdSt
     exact hNe hEq
   · intro hNe hAllow
     simp only [entryAllows, OnlyMtClaimAcquire, MemberSlotsRel, OnlyMtMembers] at hAllow
-    rcases hAllow with h | ⟨_, _, _, _, h⟩ | ledger | ⟨_, _, _, _, _, rfl⟩
+    rcases hAllow with h | ⟨_, _, _, _, h⟩ | ledger | ⟨_, _, _, _, _, rfl⟩ | ⟨_, _, _, mid, _, _, hmid, hEq⟩
     · exact hNe (congrArg (fun u => u.multiTakeover.target) h.1)
     · exact hNe (congrArg (fun u => u.multiTakeover.target) h)
     · exact hNe (congrArg (fun mt => mt.target) ledger.claim_frame)
     · exact hNe rfl
+    · have ht : uNext.multiTakeover.target = mid.multiTakeover.target := congrArg (fun u => u.multiTakeover.target) hEq
+      rcases hmid with h | ⟨_, _, _, _, _, rfl⟩ | rfl
+      · exact hNe (ht.trans (congrArg (fun u => u.multiTakeover.target) h.1))
+      · exact hNe ht
+      · exact hNe ht
   · rintro ⟨i, m, m', hx, hy, hBad⟩ hAllow
     simp only [entryAllows, OnlyMtClaimAcquire, MemberSlotsRel] at hAllow
-    rcases hAllow with hAllow | hOther
-    case inr =>
-      rcases hOther with detached | (ledger | txn)
-      · obtain ⟨_, _, _, _, rfl⟩ := detached
-        change (project p).multiTakeover.members[i]? = some m' at hy
-        rw [hx] at hy; cases hy
-        exact hBad.elim (fun f => f.1 rfl) (fun f => f.1 f.2)
-      case inr.inr =>
-        rcases txn.slot_frame hx hy with rfl | ⟨rev, col, _⟩
-        · exact hBad.elim (fun f => f.1 rfl) (fun f => f.1 f.2)
-        · have working := col rfl
-          rcases hBad with bad | ⟨_, done⟩
-          · exact bad.2.elim (fun h => h rev) (fun h => h working)
-          · omega
-      have eq : uNext.multiTakeover = (project p).multiTakeover := by
-        exact ledger.claim_frame
+    have checkAcq : ∀ v, v.multiTakeover.members[i]? = some m' → OnlyMtClaimAcquire (project p) v → False := by
+      intro v hyv hA
+      rcases hA.2.2 i m m' hx hyv with rfl | ⟨_, hCol2, _, _, hRev, _, _, _⟩
+      · rcases hBad with hR | ⟨hNe4, h4⟩
+        · exact hR.1 rfl
+        · exact hNe4 h4
+      · rcases hBad with hR | ⟨_, h4⟩
+        · exact hRev.elim hR.1 (fun e => hR.2.elim (fun h => h e) (fun h => h hCol2))
+        · omega
+    have checkTxn : ∀ v, v.multiTakeover.members[i]? = some m' → OnlyOrderTxn .bind (project p) v → False := by
+      intro v hyv txn
+      rcases txn.slot_frame hx hyv with rfl | ⟨rev, col, _⟩
+      · exact hBad.elim (fun f => f.1 rfl) (fun f => f.1 f.2)
+      · have working := col rfl
+        rcases hBad with bad | ⟨_, done⟩
+        · exact bad.2.elim (fun h => h rev) (fun h => h working)
+        · omega
+    rcases hAllow with hAcq | detached | ledger | txn | ⟨_, _, _, mid, _, _, hmid, hEq⟩
+    · exact checkAcq uNext hy hAcq
+    · obtain ⟨_, _, _, _, rfl⟩ := detached
+      change (project p).multiTakeover.members[i]? = some m' at hy
+      rw [hx] at hy; cases hy
+      exact hBad.elim (fun f => f.1 rfl) (fun f => f.1 f.2)
+    · have eq : uNext.multiTakeover = (project p).multiTakeover := ledger.claim_frame
       rw [eq] at hy
       change (project p).multiTakeover.members[i]? = some m' at hy
       rw [hx] at hy; cases hy
       rcases hBad with bad | ⟨bad, done⟩
       · exact bad.1 rfl
       · exact bad done
-    rcases hAllow.2.2 i m m' hx hy with rfl | ⟨_, hCol2, _, _, hRev, _, _, _⟩
-    · rcases hBad with hR | ⟨hNe4, h4⟩
-      · exact hR.1 rfl
-      · exact hNe4 h4
-    · rcases hBad with hR | ⟨_, h4⟩
-      · exact hRev.elim hR.1 (fun e => hR.2.elim (fun h => h e) (fun h => h hCol2))
-      · omega
+    · exact checkTxn uNext hy txn
+    · have hm : mid.multiTakeover.members[i]? = some m' := by
+        simpa [hEq] using hy
+      rcases hmid with hAcq | txn | rfl
+      · exact checkAcq mid hm hAcq
+      · exact checkTxn mid hm txn
+      · rw [hx] at hm; cases hm
+        exact hBad.elim (fun f => f.1 rfl) (fun f => f.1 f.2)
   · intro hNe hAllow
     simp only [entryAllows, OnlyResLedger] at hAllow
     exact hNe hAllow.1.2.1
@@ -655,7 +694,7 @@ theorem neg_wrong_route_refused_by_entryAllows (cfg : UnifiedConfig) (p : ProdSt
     · exact hNotUp hU2
   · rintro ⟨i, m, m', hx, hy, hSt2, hGenSucc, hLiveT⟩ hAllow
     simp only [entryAllows, OnlyMtClaimRelease, MemberSlotsRel] at hAllow
-    rcases hAllow with hRel | ledger | txn
+    rcases hAllow with hRel | ledger | txn | ⟨_, _, _, mid, _, _, hmid, hEq⟩
     · rcases hRel.2.2 i m m' hx hy with rfl | ⟨_, _, hSt3, hGenEq, hLiveF, _, _, _, _, _⟩
       · omega
       · omega
@@ -667,6 +706,17 @@ theorem neg_wrong_route_refused_by_entryAllows (cfg : UnifiedConfig) (p : ProdSt
       · omega
       · have same := (release rfl).2
         omega
+    · have hm : mid.multiTakeover.members[i]? = some m' := by
+        simpa [hEq] using hy
+      rcases hmid with hRel | txn | rfl
+      · rcases hRel.2.2 i m m' hx hm with rfl | ⟨_, _, hSt3, hGenEq, hLiveF, _, _, _, _, _⟩
+        · omega
+        · omega
+      · rcases txn.slot_frame hx hm with rfl | ⟨_, _, release⟩
+        · omega
+        · have same := (release rfl).2
+          omega
+      · rw [hx] at hm; cases hm; omega
   · intro hNe hAllow
     simp only [entryAllows, OnlyServerReceipt] at hAllow
     have hEq := congrArg (fun u => u.multiTakeover.members) hAllow

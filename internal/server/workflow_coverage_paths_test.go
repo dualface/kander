@@ -53,10 +53,10 @@ var workflowEffectPaths = map[string][]string{
 	"project.go takeover": {
 		"require ownedRestart := serverclaim.Valid(k.state, k.params) @ after 6 / callback p.writeTx / after 5 / ownedRestart := serverclaim.Valid(k.state, k.params)",
 		"call p.validObservationTicket @ after 6 / callback p.writeTx / after 5 / if ownedRestart / evidence := req.ClientID == previous.ClientID && req.ExpectedRevision == t.Revision && req.PreviousPresence != nil && req.PreviousPresence.Status == \"stopped\" && p.validObservationTicket(t.TaskID, req.ExpectedRevision, previous.Generation, req.ObservationTicket)",
-		"call tx.BindExecutionCursor @ after 6 / callback p.writeTx / after 11 / init err != nil / _, err := tx.BindExecutionCursor(snapshot.Entry)",
-		"call p.validObservationTicket @ after 6 / callback p.writeTx / after 15 / if ownedRestart / after 1 / guard !p.validObservationTicket(r.TaskID, req.ExpectedRevision, previous.Generation, req.ObservationTicket) / p.validObservationTicket(r.TaskID, req.ExpectedRevision, previous.Generation, req.ObservationTicket)",
-		"call p.stageSupersedeRequests @ after 6 / callback p.writeTx / after 16 / init err != nil / err := p.recordSupersededRequests(r.Generation, scope.origin, takeoverActor, &outbox)(p.stageSupersedeRequests(tx, r.TaskID, r.Generation))",
-		"call tx.BeginTakeoverEntry @ after 6 / callback p.writeTx / after 18 / init err != nil / _, _, err := tx.BeginTakeoverEntry(snapshot.Entry, in)",
+		"call tx.BindExecutionCursor @ after 6 / callback p.writeTx / after 12 / init err != nil / _, err := tx.BindExecutionCursor(snapshot.Entry)",
+		"call p.validObservationTicket @ after 6 / callback p.writeTx / after 16 / if ownedRestart / after 1 / guard !p.validObservationTicket(r.TaskID, req.ExpectedRevision, previous.Generation, req.ObservationTicket) / p.validObservationTicket(r.TaskID, req.ExpectedRevision, previous.Generation, req.ObservationTicket)",
+		"call p.stageSupersedeRequests @ after 6 / callback p.writeTx / after 17 / init err != nil / err := p.recordSupersededRequests(r.Generation, scope.origin, takeoverActor, &outbox)(p.stageSupersedeRequests(tx, r.TaskID, r.Generation))",
+		"call tx.BeginTakeoverEntry @ after 6 / callback p.writeTx / after 19 / init err != nil / _, _, err := tx.BeginTakeoverEntry(snapshot.Entry, in)",
 	},
 	"http.go \"POST \" + task + \"/claim\"": {"call p.claim @ after 1 / return p.claim(scopeOf(r), r.PathValue(\"task\"), req)"},
 

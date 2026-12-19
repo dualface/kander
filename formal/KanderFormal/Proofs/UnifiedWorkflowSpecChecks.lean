@@ -1,7 +1,5 @@
 import KanderFormal.Proofs.UnifiedWorkflowProdRequests
 
-/-! Repair the branch of a submitted review card through the concrete
-document endpoint. Both reconciliation results start at that same write. -/
 namespace KanderFormal.Proofs.UnifiedWorkflowRefinement.SpecChecks
 
 open KanderFormal UnifiedWorkflow MultiTakeoverModel CoreExamples WorkflowProgress
@@ -133,8 +131,6 @@ theorem edited_branch_reconciled :
     ((h.verified row (List.mem_singleton_self _) rfl).symm.trans
       (stale.verified row (List.mem_singleton_self _) rfl)))
 
-/-- An edit leaves the previous delivery revision behind. It cannot be
-dispatched as a new delivery publication through the move endpoint. -/
 theorem spec_edit_is_not_move :
     entryAllows .putTaskDocument (project before) (project updated) ∧
     ProdRefused cfg before (.routeDispatch .postTaskMove none (project updated))
@@ -142,7 +138,7 @@ theorem spec_edit_is_not_move :
   have beforeRev : old.cardRev ≠ row.cardRev := by decide
   let rev := fun u : UnifiedState => u.multiTakeover.members.head?.map (·.cardRev)
   have deny : ¬entryAllows .postTaskMove (project before) (project updated) := by
-    rintro (a | b | c | d | e | f | g)
+    rintro (a | b | c | d | e | f | g | h)
     · have same := congrArg rev a; change some 3 = some 2 at same; cases same
     · rcases b.2.2 0 old row rfl rfl with eq | h
       · exact beforeRev (congrArg MemberSlot.cardRev eq)
@@ -157,14 +153,14 @@ theorem spec_edit_is_not_move :
       exact beforeRev h.2.2.2.2.2.2
     · obtain ⟨_,_,_,_,eq⟩ := g
       have same := congrArg rev eq; change some 3 = some 2 at same; cases same
-  refine ⟨.inr (.inr ⟨0, old, edit, rfl, rfl, ⟨by decide,rfl⟩, rfl⟩), ?_⟩
+    · obtain ⟨_,_,_,_,_,eq⟩ := h
+      have same := congrArg rev eq; change some 3 = some 2 at same; cases same
+  refine ⟨.inr (.inr (.inl ⟨0, old, edit, rfl, rfl, ⟨by decide,rfl⟩, rfl⟩)), ?_⟩
   have hs := (core_write_refines written).2
   unfold ProdRefused evalProdWrite
   letI := Classical.propDecidable
   simp [hs, deny]
 
-/-- The lifecycle decision and the retained bytes are governed by one
-condition. A decision accompanying an unchanged target appends nothing. -/
 theorem committed_digest (q : SpecEdit) (m : MemberSlot) :
     (q.apply m).specDigest = some (q.committedDigest m) ∧
     (q.committedDigest m ≠ q.baseDigest m ↔
@@ -259,7 +255,6 @@ theorem approved_target_reconciled :
     · dsimp only; rw [Coordinator.step_reconcile _ _ (by decide) (by decide)]; rfl
     · rw [ServerGroupLease.step_writeAfter]; rfl
 
-/-- A committed request can be replayed even if the card and lease moved on. -/
 theorem replay_spec (cfg : UnifiedConfig) (p : ProdState) (q : SpecEdit) (task : MemberSlot)
     (ready : httpReady p = true)
     (hit : specReplay p.controlFiles.multiTakeover q = some task) :

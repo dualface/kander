@@ -42,7 +42,7 @@ func (s *Server) handoffRoutes(mux *routeTable) {
 		if err := decode(r, &req); err != nil {
 			return outcome{err: err}
 		}
-		return p.confirmHandoffStopWrite(scopeOf(r), r.PathValue("task"), req, r.Header.Get(api.HeaderClientID))
+		return p.confirmHandoffStopWrite(scopeOf(r), r.PathValue("task"), req, r.Header.Get(api.HeaderClientID), holderOf(r))
 	})
 	s.projectRoute(mux, "GET /api/v1/projects/{project}/start-authorizations", func(p *project, r *http.Request) outcome {
 		if err := requireHandoffProtocolHeader(r); err != nil {
@@ -384,24 +384,16 @@ func (p *project) commitHandoff(scope receiptScope, taskID string, req api.Hando
 			if succSnap.Entry.State != "todo" {
 				return apiError(api.CodeHandoffInvalid, "successor "+toID+" is in "+succSnap.Entry.State+", expected todo")
 			}
+			if !chain.Frozen || chain.Freeze == nil {
+				return apiError(api.CodeHandoffInvalid, "handoff requires a chain frozen when head was claimed")
+			}
 			wtMatch := true
 			baseMatch := true
-			if chain.Freeze != nil {
-				if chain.Freeze.WorktreeID != "" && chain.Freeze.WorktreeID != req.WorktreeID {
-					wtMatch = false
-				}
-				if chain.Freeze.HeadBaseCommit != "" && chain.Freeze.HeadBaseCommit != req.HeadBaseCommit {
-					baseMatch = false
-				}
+			if chain.Freeze.WorktreeID != "" && chain.Freeze.WorktreeID != req.WorktreeID {
+				wtMatch = false
 			}
-			branchMode := ""
-			if claim.BranchSnapshot != nil {
-				branchMode = claim.BranchSnapshot.BranchMode
-			}
-			if !chain.Frozen {
-				if err := tx.FreezeHandoffChain(chain, binding, branchMode, claim.ExecutionID, now); err != nil {
-					return err
-				}
+			if chain.Freeze.HeadBaseCommit != "" && chain.Freeze.HeadBaseCommit != req.HeadBaseCommit {
+				baseMatch = false
 			}
 			auth, authContractMatch, err := p.matchingAuthorizationForSuccessorTx(&tx.ReadTx, succSnap, chain.IntegrationTarget)
 			if err != nil {
@@ -505,7 +497,7 @@ func (p *project) commitHandoff(scope receiptScope, taskID string, req api.Hando
 	return p.idempotent(scope, "handoff:"+id, req, run, func() (outcome, bool) { return outcome{}, false })
 }
 
-func (p *project) confirmHandoffStopWrite(scope receiptScope, taskID string, req api.HandoffStopWriteRequest, clientID string) outcome {
+func (p *project) confirmHandoffStopWrite(scope receiptScope, taskID string, req api.HandoffStopWriteRequest, clientID string, h holder) outcome {
 	id, err := board.NormalizeTaskID(taskID)
 	if err != nil {
 		return outcome{err: err}
@@ -548,7 +540,16 @@ func (p *project) confirmHandoffStopWrite(scope receiptScope, taskID string, req
 			if !found {
 				return apiError(api.CodeHandoffInvalid, "no handoff record exists for "+id)
 			}
-			originHost := clientID == rec.HostClientID
+			claim, claimFound, err := p.readClaimTx(&tx.ReadTx, id)
+			if err != nil {
+				return err
+			}
+			originHost := claimFound &&
+				h.token != "" &&
+				tokenHash(h.token) == claim.TokenHash &&
+				h.generation == rec.FromGeneration &&
+				claim.ClientID == rec.HostClientID &&
+				clientID == rec.HostClientID
 			payloadMatch := toID == rec.ToTaskID &&
 				req.FromGeneration == rec.FromGeneration &&
 				req.WorktreeID == rec.WorktreeID &&

@@ -1,0 +1,498 @@
+package server
+
+import (
+	"context"
+	"slices"
+	"strconv"
+	"time"
+
+	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/statemachine/handoffcontract"
+)
+
+func (p *project) requireHandoffPeerTx(r *board.ReadTx, taskID string, peerProtocol int) error {
+	if peerProtocol == 0 || peerProtocol >= api.HandoffProtocolVersion {
+		return nil
+	}
+	participant, err := r.IsHandoffParticipant(taskID)
+	if err != nil {
+		return err
+	}
+	if participant {
+		return apiError(api.CodeProtocolIncompatible, "handoff task "+taskID+" requires protocol "+strconv.Itoa(api.HandoffProtocolVersion))
+	}
+	return nil
+}
+
+func orderNeedsHandoffProtocol(o api.StartOrder) bool {
+	return o.StartMode == api.StartModeAutoAdvance || o.AuthorizationID != "" || o.IntentDedupeKey != "" || o.HandoffCheck != nil
+}
+
+func (p *project) checkOrderHandoffPeerLocked(o api.StartOrder, peerProtocol int, isAccept bool, clientID string) error {
+	needs := orderNeedsHandoffProtocol(o)
+	if !needs {
+		if err := p.readTx(context.Background(), func(r *board.ReadTx) error {
+			var e error
+			needs, e = r.IsHandoffParticipant(o.TaskID)
+			return e
+		}); err != nil {
+			return err
+		}
+	}
+	if !needs {
+		return nil
+	}
+	if peerProtocol > 0 && peerProtocol < api.HandoffProtocolVersion {
+		return apiError(api.CodeProtocolIncompatible, "handoff start order "+o.ID+" requires protocol "+strconv.Itoa(api.HandoffProtocolVersion))
+	}
+	if isAccept {
+		host, found := p.server.hostByClient(clientID)
+		if !found || !host.Accepting || host.OrderProtocol < api.HandoffStartOrderProtocol {
+			return apiError(api.CodeHostUnsupported, "host does not support handoff start orders")
+		}
+	}
+	return nil
+}
+
+func (p *project) checkHandoffRecoveryTx(r *board.ReadTx, taskID string, previous claimRecord, hasPrevious bool, reqClientID string, peerProtocol int) error {
+	if err := p.requireHandoffPeerTx(r, taskID, peerProtocol); err != nil {
+		return err
+	}
+	participant, err := r.IsHandoffParticipant(taskID)
+	if err != nil || !participant {
+		return err
+	}
+	defaultTarget, err := p.projectDefaultTargetBranch(previous.BranchSnapshot)
+	if err != nil {
+		return err
+	}
+	chain, err := board.InspectHandoffChain(r, taskID, p.handoffBindingFact(), defaultTarget)
+	if err != nil {
+		return err
+	}
+	if chain.Role == board.HandoffRoleStandalone {
+		return nil
+	}
+	if !chain.Frozen || chain.Freeze == nil {
+		return apiError(api.CodeHandoffInvalid, "handoff task "+taskID+" cannot be recovered without a frozen chain")
+	}
+	if hasPrevious && previous.ClientID != "" && reqClientID != previous.ClientID {
+		return apiError(api.CodeHeldByOther, "handoff task "+taskID+" recovery must stay on origin host "+previous.ClientID)
+	}
+	if chain.IncomingTaskID != "" {
+		inRec, found, err := r.GetHandoffRecord(chain.IncomingTaskID)
+		if err != nil {
+			return err
+		}
+		if !found || inRec.ToTaskID != taskID {
+			return apiError(api.CodeHandoffInvalid, "missing predecessor handoff record for "+taskID)
+		}
+		if inRec.HostClientID != reqClientID {
+			return apiError(api.CodeHeldByOther, "handoff successor "+taskID+" recovery must stay on origin host "+inRec.HostClientID)
+		}
+	}
+	return nil
+}
+
+func (p *project) settleIntentAfterOrderOrRollbackTx(tx *board.Tx, intent board.SuccessorStartIntent, fromRollback bool, origin eventOrigin, actor string, now time.Time) (api.Event, error) {
+	succSnap, err := tx.Snapshot(intent.ToTaskID)
+	chainBroken := err != nil
+	if !chainBroken {
+		defaultTarget, dtErr := p.projectDefaultTargetBranch(nil)
+		if dtErr != nil {
+			return api.Event{}, dtErr
+		}
+		if _, cErr := board.InspectHandoffChain(&tx.ReadTx, intent.ToTaskID, p.handoffBindingFact(), defaultTarget); cErr != nil {
+			chainBroken = true
+		}
+	}
+	authStatus := handoffcontract.AuthStatusNone
+	authContractMatch := false
+	blockReason := ""
+	if !chainBroken && intent.AuthorizationID != "" {
+		auth, found, aErr := tx.GetStartAuthorization(intent.AuthorizationID)
+		if aErr != nil {
+			return api.Event{}, aErr
+		}
+		if found {
+			authStatus = board.HandoffKernelAuthStatus(auth.Status)
+			if auth.Status == board.AuthorizationStatusActive {
+				if _, vErr := p.validateAuthorizationForTaskTx(&tx.ReadTx, intent.AuthorizationID, succSnap, intent.IntegrationTarget); vErr == nil {
+					authContractMatch = true
+				} else {
+					blockReason = "contract_drift"
+				}
+			} else if auth.Status == board.AuthorizationStatusRevoked {
+				blockReason = "authorization_revoked"
+			}
+		}
+	} else if chainBroken {
+		blockReason = "chain_broken"
+	}
+
+	ks := handoffcontract.State{
+		PredPhase:         handoffcontract.PhaseHandedOff,
+		SuccPhase:         handoffcontract.PhaseTodo,
+		HandoffRecorded:   true,
+		AuthStatus:        authStatus,
+		AuthContractMatch: authContractMatch,
+		IntentState:       board.HandoffKernelIntentState(intent.Status),
+		ChainBroken:       chainBroken,
+	}
+	var nextKS handoffcontract.State
+	var ok bool
+	if fromRollback {
+		ks.SuccHeld = true
+		ks.SuccPhase = handoffcontract.PhaseWorking
+		nextKS, ok = board.StepHandoffContract(ks, handoffcontract.RollbackSuccessor{})
+	} else {
+		nextKS, ok = board.StepHandoffContract(ks, handoffcontract.ReleaseOrder{})
+	}
+	if ok {
+		switch nextKS.IntentState {
+		case handoffcontract.IntentStatePending:
+			intent.Status = board.IntentPending
+			intent.BlockReason = ""
+		case handoffcontract.IntentStateCancelled:
+			intent.Status = board.IntentCancelled
+			if blockReason == "" {
+				blockReason = "authorization_revoked"
+			}
+			intent.BlockReason = blockReason
+		case handoffcontract.IntentStateBlocked:
+			intent.Status = board.IntentBlocked
+			if blockReason == "" {
+				blockReason = "contract_drift"
+			}
+			intent.BlockReason = blockReason
+		}
+	} else if blockReason != "" {
+		intent.Status = board.IntentBlocked
+		intent.BlockReason = blockReason
+	} else {
+		intent.Status = board.IntentPending
+		intent.BlockReason = ""
+	}
+	intent.StartOrderID = ""
+	if fromRollback {
+		intent.ClaimGeneration = 0
+	}
+	intent.UpdatedAt = now
+	if err := tx.PutSuccessorStartIntent(intent); err != nil {
+		return api.Event{}, err
+	}
+	return newHandoffIntentEvent(p.info, intent, origin, actor, now)
+}
+
+func (p *project) recoverHandoffIntentsForOrdersTx(tx *board.Tx, changes orderChanges, origin eventOrigin, actor string, now time.Time) error {
+	var events []api.Event
+	for _, ch := range changes {
+		o := ch.order
+		if o.IntentDedupeKey == "" {
+			continue
+		}
+		if o.State != api.StartOrderFailed && o.State != api.StartOrderCancelled && o.State != api.StartOrderExpired {
+			continue
+		}
+		intent, found, err := tx.GetSuccessorStartIntent(o.IntentDedupeKey)
+		if err != nil {
+			return err
+		}
+		if !found || intent.Status != board.IntentOrdered {
+			continue
+		}
+		if intent.StartOrderID != "" && intent.StartOrderID != o.ID {
+			continue
+		}
+		ev, err := p.settleIntentAfterOrderOrRollbackTx(tx, intent, false, origin, actor, now)
+		if err != nil {
+			return err
+		}
+		events = append(events, ev)
+	}
+	if len(events) > 0 {
+		return p.stageOutboxBatch(tx, events)
+	}
+	return nil
+}
+
+func (p *project) recoverHandoffIntentOnRollbackTx(tx *board.Tx, taskID, action string, generation uint64, origin eventOrigin, actor string, outbox *outboxCollector, now time.Time) error {
+	if action != api.ExecutionRollback {
+		return nil
+	}
+	intents, err := tx.ListSuccessorStartIntents()
+	if err != nil {
+		return err
+	}
+	for _, intent := range intents {
+		if intent.ToTaskID != taskID || intent.Status != board.IntentClaimed {
+			continue
+		}
+		if intent.ClaimGeneration != 0 && intent.ClaimGeneration != generation {
+			continue
+		}
+		ev, err := p.settleIntentAfterOrderOrRollbackTx(tx, intent, true, origin, actor, now)
+		if err != nil {
+			return err
+		}
+		if outbox != nil {
+			outbox.add(ev)
+		}
+	}
+	return nil
+}
+
+func boundOrderFromChanges(orders orderChanges, id string) *api.StartOrder {
+	if id == "" {
+		return nil
+	}
+	for i := range orders {
+		if orders[i].order.ID == id {
+			cp := orders[i].order
+			return &cp
+		}
+	}
+	return nil
+}
+
+func (p *project) checkAndStageClaimHandoffTx(tx *board.Tx, snap board.Snapshot, claim claimRecord, req api.ClaimRequest, orders orderChanges, peerProtocol int, now time.Time) error {
+	if err := p.requireHandoffPeerTx(&tx.ReadTx, snap.Entry.TaskID, peerProtocol); err != nil {
+		return err
+	}
+	if !validStartMode(req.StartMode) {
+		return apiError(api.CodeInvalidRequest, "invalid start_mode")
+	}
+	startMode := req.StartMode
+	authID := req.AuthorizationID
+	intentKey := req.IntentDedupeKey
+	handoffCheck := req.HandoffCheck
+	targetHostName := ""
+	agentName := req.Owner
+	launcherName := ""
+	if bound := boundOrderFromChanges(orders, req.StartOrderID); bound != nil {
+		targetHostName = bound.TargetHost
+		if bound.Agent != "" {
+			agentName = bound.Agent
+		}
+		launcherName = bound.Launcher
+		if bound.StartMode != "" {
+			if startMode != "" && startMode != bound.StartMode {
+				return apiError(api.CodeHandoffConflict, "start_mode conflicts with bound start order")
+			}
+			startMode = bound.StartMode
+		}
+		if bound.AuthorizationID != "" {
+			if authID != "" && authID != bound.AuthorizationID {
+				return apiError(api.CodeHandoffConflict, "authorization_id conflicts with bound start order")
+			}
+			authID = bound.AuthorizationID
+		}
+		if bound.IntentDedupeKey != "" {
+			if intentKey != "" && intentKey != bound.IntentDedupeKey {
+				return apiError(api.CodeHandoffConflict, "intent_dedupe_key conflicts with bound start order")
+			}
+			intentKey = bound.IntentDedupeKey
+		}
+		if bound.HandoffCheck != nil {
+			if handoffCheck != nil && *handoffCheck != *bound.HandoffCheck {
+				return apiError(api.CodeHandoffConflict, "handoff_check conflicts with bound start order")
+			}
+			handoffCheck = bound.HandoffCheck
+		}
+	} else if host, ok := p.server.hostByClient(req.ClientID); ok {
+		targetHostName = host.Name
+	}
+	if board.TaskGroupFrom(snap.Text) != "" {
+		if board.HandoffToFrom(snap.Text) != "" {
+			return apiError(api.CodeHandoffInvalid, "legacy group member "+snap.Entry.TaskID+" cannot participate in handoff")
+		}
+		return nil
+	}
+	defaultTarget, err := p.projectDefaultTargetBranch(claim.BranchSnapshot)
+	if err != nil {
+		return err
+	}
+	binding := p.handoffBindingFact()
+	chain, err := board.InspectHandoffChain(&tx.ReadTx, snap.Entry.TaskID, binding, defaultTarget)
+	if err != nil {
+		return err
+	}
+	if chain.Role == board.HandoffRoleStandalone {
+		if startMode == api.StartModeAutoAdvance || authID != "" {
+			auth, err := p.validateAuthorizationForTaskTx(&tx.ReadTx, authID, snap, chain.IntegrationTarget)
+			if err != nil {
+				return err
+			}
+			if err := checkAuthorizationExecutionMatch(auth, targetHostName, req.ClientID, agentName, launcherName); err != nil {
+				return err
+			}
+		}
+		_, err := p.checkStandalonePrerequisitesTx(&tx.ReadTx, snap, claim.BranchSnapshot, req.PrerequisiteCheck)
+		return err
+	}
+	if chain.Role == board.HandoffRoleHead {
+		if startMode == api.StartModeAutoAdvance || authID != "" {
+			auth, err := p.validateAuthorizationForTaskTx(&tx.ReadTx, authID, snap, chain.IntegrationTarget)
+			if err != nil {
+				return err
+			}
+			if err := checkAuthorizationExecutionMatch(auth, targetHostName, req.ClientID, agentName, launcherName); err != nil {
+				return err
+			}
+		}
+		_, baseCommit, err := p.checkChainExternalPrerequisitesTx(&tx.ReadTx, snap, chain, claim.BranchSnapshot, req.PrerequisiteCheck)
+		if err != nil {
+			return err
+		}
+		branchMode := ""
+		if claim.BranchSnapshot != nil {
+			branchMode = claim.BranchSnapshot.BranchMode
+		}
+		if err := tx.FreezeHandoffChain(chain, binding, branchMode, claim.ExecutionID, now); err != nil {
+			return err
+		}
+		if baseCommit != "" {
+			return tx.UpdateChainFreezeWorktree(chain.Members, baseCommit, "")
+		}
+		return nil
+	}
+	intent, err := p.validateSuccessorGateTx(&tx.ReadTx, snap, chain, targetHostName, req.ClientID, agentName, launcherName, startMode, authID, intentKey, handoffCheck, false, now)
+	if err != nil {
+		return err
+	}
+	if intent != nil && (intent.Status == board.IntentPending || intent.Status == board.IntentOrdered) {
+		intent.Status = board.IntentClaimed
+		intent.ClaimGeneration = claim.Generation
+		if req.StartOrderID != "" {
+			intent.StartOrderID = req.StartOrderID
+		}
+		intent.UpdatedAt = now
+		if err := tx.PutSuccessorStartIntent(*intent); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (p *project) checkStartOrderHandoffTx(r *board.ReadTx, snap board.Snapshot, host hostRecord, req api.NewStartOrder) (*board.SuccessorStartIntent, bool, bool, error) {
+	if !validStartMode(req.StartMode) {
+		return nil, false, false, apiError(api.CodeInvalidRequest, "invalid start_mode")
+	}
+	if board.TaskGroupFrom(snap.Text) != "" {
+		return nil, false, false, nil
+	}
+	defaultTarget, err := p.projectDefaultTargetBranch(nil)
+	if err != nil {
+		return nil, false, false, err
+	}
+	chain, err := board.InspectHandoffChain(r, snap.Entry.TaskID, p.handoffBindingFact(), defaultTarget)
+	if err != nil {
+		return nil, false, false, err
+	}
+	if chain.Role == board.HandoffRoleStandalone {
+		needsHandoffProto := req.StartMode == api.StartModeAutoAdvance || req.AuthorizationID != "" || req.IntentDedupeKey != "" || req.HandoffCheck != nil
+		if req.StartMode == api.StartModeAutoAdvance || req.AuthorizationID != "" {
+			auth, err := p.validateAuthorizationForTaskTx(r, req.AuthorizationID, snap, chain.IntegrationTarget)
+			if err != nil {
+				return nil, false, needsHandoffProto, err
+			}
+			if err := checkAuthorizationExecutionMatch(auth, host.Name, host.ClientID, req.Agent, req.Launcher); err != nil {
+				return nil, false, needsHandoffProto, err
+			}
+		}
+		hasDeliveryPrereqs, err := p.checkStandalonePrerequisitesTx(r, snap, nil, req.PrerequisiteCheck)
+		return nil, hasDeliveryPrereqs, needsHandoffProto, err
+	}
+	if chain.Role == board.HandoffRoleHead {
+		if req.StartMode == api.StartModeAutoAdvance || req.AuthorizationID != "" {
+			auth, err := p.validateAuthorizationForTaskTx(r, req.AuthorizationID, snap, chain.IntegrationTarget)
+			if err != nil {
+				return nil, false, true, err
+			}
+			if err := checkAuthorizationExecutionMatch(auth, host.Name, host.ClientID, req.Agent, req.Launcher); err != nil {
+				return nil, false, true, err
+			}
+		}
+		hasDeliveryPrereqs, _, err := p.checkChainExternalPrerequisitesTx(r, snap, chain, nil, req.PrerequisiteCheck)
+		return nil, hasDeliveryPrereqs, true, err
+	}
+	intent, err := p.validateSuccessorGateTx(r, snap, chain, host.Name, host.ClientID, req.Agent, req.Launcher, req.StartMode, req.AuthorizationID, req.IntentDedupeKey, req.HandoffCheck, true, p.server.now())
+	if err != nil {
+		return nil, false, true, err
+	}
+	return intent, false, true, nil
+}
+
+func (p *project) cancelHandoffIntentsOnTerminalTx(tx *board.Tx, taskID, targetState string, origin eventOrigin, actor string, outbox *outboxCollector, orders *orderChanges, now time.Time) error {
+	if targetState != "archived" && targetState != "trash" {
+		return nil
+	}
+	intents, err := tx.ListSuccessorStartIntents()
+	if err != nil {
+		return err
+	}
+	freeze, frozen, err := tx.GetHandoffFreeze(taskID)
+	if err != nil {
+		return err
+	}
+	cancelledKeys := map[string]bool{}
+	for _, intent := range intents {
+		if intent.Status != board.IntentPending && intent.Status != board.IntentOrdered {
+			continue
+		}
+		affected := intent.ToTaskID == taskID || intent.FromTaskID == taskID
+		if !affected && frozen {
+			affected = slices.Contains(freeze.ChainMembers, intent.ToTaskID) || slices.Contains(freeze.ChainMembers, intent.FromTaskID)
+		}
+		if !affected {
+			continue
+		}
+		intent.Status = board.IntentCancelled
+		intent.BlockReason = "chain_member_" + targetState
+		intent.UpdatedAt = now
+		if err := tx.PutSuccessorStartIntent(intent); err != nil {
+			return err
+		}
+		cancelledKeys[intent.DedupeKey] = true
+		if outbox != nil {
+			ev, err := newHandoffIntentEvent(p.info, intent, origin, actor, now)
+			if err != nil {
+				return err
+			}
+			outbox.add(ev)
+		}
+	}
+	if len(cancelledKeys) > 0 {
+		open, err := p.openOrdersTx(&tx.ReadTx)
+		if err != nil {
+			return err
+		}
+		var extra orderChanges
+		for _, o := range open {
+			if !cancelledKeys[o.IntentDedupeKey] || !orderCancellable(o) {
+				continue
+			}
+			before := o
+			o.Reason = &api.OrderReason{Code: api.OrderReasonCancelled, Message: "handoff chain member " + taskID + " moved to " + targetState}
+			if stepOrder(&o, cancelOrderEvent(), 0) {
+				o.UpdatedAt = now
+				extra = append(extra, orderChange{prevState: before.State, order: o})
+			}
+		}
+		if err := extra.stage(tx); err != nil {
+			return err
+		}
+		if outbox != nil {
+			if orderEvents, err := extra.events(p.info, origin, actor, now); err != nil {
+				return err
+			} else {
+				outbox.add(orderEvents...)
+			}
+		}
+		if orders != nil {
+			*orders = append(*orders, extra...)
+		}
+	}
+	return nil
+}

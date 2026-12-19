@@ -106,9 +106,12 @@ func (r HandoffRecord) SameCore(other HandoffRecord) bool {
 }
 
 type AuthorizedCardBinding struct {
-	TaskID            string `json:"task_id"`
-	ContractDigest    string `json:"contract_digest"`
-	IntegrationTarget string `json:"integration_target"`
+	TaskID            string      `json:"task_id"`
+	ContractDigest    string      `json:"contract_digest"`
+	IntegrationTarget string      `json:"integration_target"`
+	Role              HandoffRole `json:"role,omitempty"`
+	IncomingTaskID    string      `json:"incoming_task_id,omitempty"`
+	OutgoingTaskID    string      `json:"outgoing_task_id,omitempty"`
 }
 
 type StartAuthorization struct {
@@ -545,8 +548,10 @@ func HandoffKernelIntentState(status string) handoffcontract.IntentState {
 		return handoffcontract.IntentStateOrdered
 	case IntentClaimed:
 		return handoffcontract.IntentStateClaimed
-	case IntentCancelled, IntentBlocked:
+	case IntentCancelled:
 		return handoffcontract.IntentStateCancelled
+	case IntentBlocked:
+		return handoffcontract.IntentStateBlocked
 	default:
 		return handoffcontract.IntentStateNone
 	}

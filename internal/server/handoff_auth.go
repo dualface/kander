@@ -162,12 +162,31 @@ func (p *project) createStartAuthorization(scope receiptScope, req api.NewStartA
 				}); !ok {
 					return apiError(api.CodeAuthorizationRequired, "start authorization refused for "+id)
 				}
+				role, incoming, outgoing, err := tx.HandoffRoleOf(id)
+				if err != nil {
+					return err
+				}
+				if len(incoming) > 1 {
+					return apiError(api.CodeBoardRejected, config.Text("board.handoff_convergence", id, strings.Join(incoming, ", ")))
+				}
+				inID := ""
+				if len(incoming) == 1 {
+					inID = incoming[0]
+				}
+				if (c.Role != "" && c.Role != role) ||
+					(c.IncomingTaskID != "" && c.IncomingTaskID != inID) ||
+					(c.OutgoingTaskID != "" && c.OutgoingTaskID != outgoing) {
+					return apiError(api.CodeContractDrift, "handoff role or edge mismatch for "+id)
+				}
 				snaps[id] = snap
 				targets[id] = c.IntegrationTarget
 				cards = append(cards, board.AuthorizedCardBinding{
 					TaskID:            id,
 					ContractDigest:    actualDigest,
 					IntegrationTarget: c.IntegrationTarget,
+					Role:              role,
+					IncomingTaskID:    inID,
+					OutgoingTaskID:    outgoing,
 				})
 			}
 
@@ -514,9 +533,33 @@ func (p *project) ensureIntentTx(tx *board.Tx, rec board.HandoffRecord, succSnap
 	return intent, false, nil
 }
 
+func (p *project) currentHandoffBindingForTaskTx(r *board.ReadTx, taskID string) (board.HandoffRole, string, string, error) {
+	if freeze, frozen, err := r.GetHandoffFreeze(taskID); err != nil {
+		return "", "", "", err
+	} else if frozen {
+		return freeze.Role, freeze.IncomingTaskID, freeze.OutgoingTaskID, nil
+	}
+	role, incoming, outgoing, err := r.HandoffRoleOf(taskID)
+	if err != nil {
+		return "", "", "", err
+	}
+	if len(incoming) > 1 {
+		return "", "", "", apiError(api.CodeBoardRejected, config.Text("board.handoff_convergence", taskID, strings.Join(incoming, ", ")))
+	}
+	inID := ""
+	if len(incoming) == 1 {
+		inID = incoming[0]
+	}
+	return role, inID, outgoing, nil
+}
+
 func (p *project) matchingAuthorizationForSuccessorTx(r *board.ReadTx, succSnap board.Snapshot, integrationTarget string) (*board.StartAuthorization, bool, error) {
 	auths, err := r.ActiveAuthorizationsForTask(succSnap.Entry.TaskID)
 	if err != nil || len(auths) == 0 {
+		return nil, false, err
+	}
+	curRole, curIn, curOut, err := p.currentHandoffBindingForTaskTx(r, succSnap.Entry.TaskID)
+	if err != nil {
 		return nil, false, err
 	}
 	digest := board.ContractDigest(succSnap.Text)
@@ -528,7 +571,11 @@ func (p *project) matchingAuthorizationForSuccessorTx(r *board.ReadTx, succSnap 
 		if !ok {
 			continue
 		}
-		if binding.ContractDigest == digest && (integrationTarget == "" || binding.IntegrationTarget == integrationTarget) {
+		if binding.ContractDigest == digest &&
+			(integrationTarget == "" || binding.IntegrationTarget == integrationTarget) &&
+			binding.Role == curRole &&
+			binding.IncomingTaskID == curIn &&
+			binding.OutgoingTaskID == curOut {
 			cp := auth
 			return &cp, true, nil
 		}
@@ -567,30 +614,40 @@ func (p *project) validateAuthorizationForTaskTx(r *board.ReadTx, authID string,
 	if integrationTarget != "" && binding.IntegrationTarget != integrationTarget {
 		return board.StartAuthorization{}, apiError(api.CodeContractDrift, "card "+snap.Entry.TaskID+" integration target changed since authorization "+authID)
 	}
+	curRole, curIn, curOut, err := p.currentHandoffBindingForTaskTx(r, snap.Entry.TaskID)
+	if err != nil {
+		return board.StartAuthorization{}, err
+	}
+	if binding.Role != curRole || binding.IncomingTaskID != curIn || binding.OutgoingTaskID != curOut {
+		return board.StartAuthorization{}, apiError(api.CodeContractDrift, "card "+snap.Entry.TaskID+" handoff role or edges changed since authorization "+authID)
+	}
 	return auth, nil
 }
 
-func (p *project) checkChainExternalPrerequisitesTx(r *board.ReadTx, snap board.Snapshot, chain board.HandoffChainView, snapshot *api.BranchSnapshot, attest *api.PrerequisiteAttestation) (bool, error) {
+func (p *project) checkChainExternalPrerequisitesTx(r *board.ReadTx, snap board.Snapshot, chain board.HandoffChainView, snapshot *api.BranchSnapshot, attest *api.PrerequisiteAttestation) (bool, string, error) {
 	if len(chain.ExternalPrerequisites) == 0 {
-		return false, nil
+		if attest != nil && api.CommitSHA(attest.BaseCommit) {
+			return false, attest.BaseCommit, nil
+		}
+		return false, "", nil
 	}
 	var deliveryPrereqs []string
 	for _, prereqID := range chain.ExternalPrerequisites {
 		prereqSnap, err := r.Snapshot(prereqID)
 		if err != nil {
-			return false, err
+			return false, "", err
 		}
 		if !board.TaskSatisfiesPrerequisite(prereqSnap.Entry.State, prereqSnap.Text) {
 			res := strings.TrimSpace(board.MetadataFrom(prereqSnap.Text, board.FieldResult))
 			if res == "" {
 				res = "-"
 			}
-			return false, apiError(api.CodeBoardRejected, config.Text("board.task_prerequisite_not_completed", snap.Entry.TaskID, prereqID, prereqSnap.Entry.State, res))
+			return false, "", apiError(api.CodeBoardRejected, config.Text("board.task_prerequisite_not_completed", snap.Entry.TaskID, prereqID, prereqSnap.Entry.State, res))
 		}
 		if p.info.Remote != "" {
 			hasDelivery, err := p.prereqHasDeliveryTx(r, prereqID)
 			if err != nil {
-				return false, err
+				return false, "", err
 			}
 			if hasDelivery {
 				deliveryPrereqs = append(deliveryPrereqs, prereqID)
@@ -598,24 +655,27 @@ func (p *project) checkChainExternalPrerequisitesTx(r *board.ReadTx, snap board.
 		}
 	}
 	if len(deliveryPrereqs) == 0 {
-		return false, nil
+		if attest != nil && api.CommitSHA(attest.BaseCommit) {
+			return false, attest.BaseCommit, nil
+		}
+		return false, "", nil
 	}
 	expectedTarget := chain.IntegrationTarget
 	if expectedTarget == "" {
 		var err error
 		expectedTarget, err = p.resolveExpectedTargetBranch(snap.Text, snapshot)
 		if err != nil {
-			return true, err
+			return true, "", err
 		}
 	}
-	if !validPrerequisiteAttestation(attest, snap.Revision, expectedTarget, deliveryPrereqs) {
+	if !validPrerequisiteAttestation(attest, snap.Revision, expectedTarget, deliveryPrereqs) || !api.CommitSHA(attest.BaseCommit) {
 		targetLabel := expectedTarget
 		if targetLabel == "" {
 			targetLabel = "mainline"
 		}
-		return true, apiError(api.CodeBoardRejected, config.Text("board.task_prerequisite_attestation_required", snap.Entry.TaskID, targetLabel, snap.Revision))
+		return true, "", apiError(api.CodeBoardRejected, config.Text("board.task_prerequisite_attestation_required", snap.Entry.TaskID, targetLabel, snap.Revision))
 	}
-	return true, nil
+	return true, attest.BaseCommit, nil
 }
 
 func checkAuthorizationExecutionMatch(auth board.StartAuthorization, hostName, clientID, agent, launcher string) error {
@@ -752,195 +812,4 @@ func (p *project) validateSuccessorGateTx(r *board.ReadTx, snap board.Snapshot, 
 		return nil, apiError(api.CodeHandoffInvalid, "handoff contract refused successor "+snap.Entry.TaskID)
 	}
 	return matchedIntent, nil
-}
-
-func (p *project) checkAndStageClaimHandoffTx(tx *board.Tx, snap board.Snapshot, claim claimRecord, req api.ClaimRequest, now time.Time) error {
-	if !validStartMode(req.StartMode) {
-		return apiError(api.CodeInvalidRequest, "invalid start_mode")
-	}
-	if board.TaskGroupFrom(snap.Text) != "" {
-		if board.HandoffToFrom(snap.Text) != "" {
-			return apiError(api.CodeHandoffInvalid, "legacy group member "+snap.Entry.TaskID+" cannot participate in handoff")
-		}
-		return nil
-	}
-	defaultTarget, err := p.projectDefaultTargetBranch(claim.BranchSnapshot)
-	if err != nil {
-		return err
-	}
-	binding := p.handoffBindingFact()
-	chain, err := board.InspectHandoffChain(&tx.ReadTx, snap.Entry.TaskID, binding, defaultTarget)
-	if err != nil {
-		return err
-	}
-	if chain.Role == board.HandoffRoleStandalone {
-		if req.StartMode == api.StartModeAutoAdvance || req.AuthorizationID != "" {
-			auth, err := p.validateAuthorizationForTaskTx(&tx.ReadTx, req.AuthorizationID, snap, chain.IntegrationTarget)
-			if err != nil {
-				return err
-			}
-			if err := checkAuthorizationExecutionMatch(auth, "", req.ClientID, "", ""); err != nil {
-				return err
-			}
-		}
-		_, err := p.checkStandalonePrerequisitesTx(&tx.ReadTx, snap, claim.BranchSnapshot, req.PrerequisiteCheck)
-		return err
-	}
-	if chain.Role == board.HandoffRoleHead {
-		if req.StartMode == api.StartModeAutoAdvance || req.AuthorizationID != "" {
-			auth, err := p.validateAuthorizationForTaskTx(&tx.ReadTx, req.AuthorizationID, snap, chain.IntegrationTarget)
-			if err != nil {
-				return err
-			}
-			if err := checkAuthorizationExecutionMatch(auth, "", req.ClientID, "", ""); err != nil {
-				return err
-			}
-		}
-		if _, err := p.checkChainExternalPrerequisitesTx(&tx.ReadTx, snap, chain, claim.BranchSnapshot, req.PrerequisiteCheck); err != nil {
-			return err
-		}
-		branchMode := ""
-		if claim.BranchSnapshot != nil {
-			branchMode = claim.BranchSnapshot.BranchMode
-		}
-		return tx.FreezeHandoffChain(chain, binding, branchMode, claim.ExecutionID, now)
-	}
-	intent, err := p.validateSuccessorGateTx(&tx.ReadTx, snap, chain, "", req.ClientID, "", "", req.StartMode, req.AuthorizationID, req.IntentDedupeKey, req.HandoffCheck, false, now)
-	if err != nil {
-		return err
-	}
-	if intent != nil && (intent.Status == board.IntentPending || intent.Status == board.IntentOrdered) {
-		intent.Status = board.IntentClaimed
-		intent.ClaimGeneration = claim.Generation
-		if req.StartOrderID != "" {
-			intent.StartOrderID = req.StartOrderID
-		}
-		intent.UpdatedAt = now
-		if err := tx.PutSuccessorStartIntent(*intent); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (p *project) checkStartOrderHandoffTx(r *board.ReadTx, snap board.Snapshot, host hostRecord, req api.NewStartOrder) (*board.SuccessorStartIntent, bool, bool, error) {
-	if !validStartMode(req.StartMode) {
-		return nil, false, false, apiError(api.CodeInvalidRequest, "invalid start_mode")
-	}
-	if board.TaskGroupFrom(snap.Text) != "" {
-		return nil, false, false, nil
-	}
-	defaultTarget, err := p.projectDefaultTargetBranch(nil)
-	if err != nil {
-		return nil, false, false, err
-	}
-	chain, err := board.InspectHandoffChain(r, snap.Entry.TaskID, p.handoffBindingFact(), defaultTarget)
-	if err != nil {
-		return nil, false, false, err
-	}
-	if chain.Role == board.HandoffRoleStandalone {
-		needsHandoffProto := req.StartMode == api.StartModeAutoAdvance || req.AuthorizationID != "" || req.IntentDedupeKey != "" || req.HandoffCheck != nil
-		if req.StartMode == api.StartModeAutoAdvance || req.AuthorizationID != "" {
-			auth, err := p.validateAuthorizationForTaskTx(r, req.AuthorizationID, snap, chain.IntegrationTarget)
-			if err != nil {
-				return nil, false, needsHandoffProto, err
-			}
-			if err := checkAuthorizationExecutionMatch(auth, host.Name, host.ClientID, req.Agent, req.Launcher); err != nil {
-				return nil, false, needsHandoffProto, err
-			}
-		}
-		hasDeliveryPrereqs, err := p.checkStandalonePrerequisitesTx(r, snap, nil, req.PrerequisiteCheck)
-		return nil, hasDeliveryPrereqs, needsHandoffProto, err
-	}
-	if chain.Role == board.HandoffRoleHead {
-		if req.StartMode == api.StartModeAutoAdvance || req.AuthorizationID != "" {
-			auth, err := p.validateAuthorizationForTaskTx(r, req.AuthorizationID, snap, chain.IntegrationTarget)
-			if err != nil {
-				return nil, false, true, err
-			}
-			if err := checkAuthorizationExecutionMatch(auth, host.Name, host.ClientID, req.Agent, req.Launcher); err != nil {
-				return nil, false, true, err
-			}
-		}
-		hasDeliveryPrereqs, err := p.checkChainExternalPrerequisitesTx(r, snap, chain, nil, req.PrerequisiteCheck)
-		return nil, hasDeliveryPrereqs, true, err
-	}
-	intent, err := p.validateSuccessorGateTx(r, snap, chain, host.Name, host.ClientID, req.Agent, req.Launcher, req.StartMode, req.AuthorizationID, req.IntentDedupeKey, req.HandoffCheck, true, p.server.now())
-	if err != nil {
-		return nil, false, true, err
-	}
-	return intent, false, true, nil
-}
-
-func (p *project) cancelHandoffIntentsOnTerminalTx(tx *board.Tx, taskID, targetState string, origin eventOrigin, actor string, outbox *outboxCollector, orders *orderChanges, now time.Time) error {
-	if targetState != "archived" && targetState != "trash" {
-		return nil
-	}
-	intents, err := tx.ListSuccessorStartIntents()
-	if err != nil {
-		return err
-	}
-	freeze, frozen, err := tx.GetHandoffFreeze(taskID)
-	if err != nil {
-		return err
-	}
-	cancelledKeys := map[string]bool{}
-	for _, intent := range intents {
-		if intent.Status != board.IntentPending && intent.Status != board.IntentOrdered {
-			continue
-		}
-		affected := intent.ToTaskID == taskID || intent.FromTaskID == taskID
-		if !affected && frozen {
-			affected = slices.Contains(freeze.ChainMembers, intent.ToTaskID) || slices.Contains(freeze.ChainMembers, intent.FromTaskID)
-		}
-		if !affected {
-			continue
-		}
-		intent.Status = board.IntentCancelled
-		intent.BlockReason = "chain_member_" + targetState
-		intent.UpdatedAt = now
-		if err := tx.PutSuccessorStartIntent(intent); err != nil {
-			return err
-		}
-		cancelledKeys[intent.DedupeKey] = true
-		if outbox != nil {
-			ev, err := newHandoffIntentEvent(p.info, intent, origin, actor, now)
-			if err != nil {
-				return err
-			}
-			outbox.add(ev)
-		}
-	}
-	if len(cancelledKeys) > 0 {
-		open, err := p.openOrdersTx(&tx.ReadTx)
-		if err != nil {
-			return err
-		}
-		var extra orderChanges
-		for _, o := range open {
-			if !cancelledKeys[o.IntentDedupeKey] || !orderCancellable(o) {
-				continue
-			}
-			before := o
-			o.Reason = &api.OrderReason{Code: api.OrderReasonCancelled, Message: "handoff chain member " + taskID + " moved to " + targetState}
-			if stepOrder(&o, cancelOrderEvent(), 0) {
-				o.UpdatedAt = now
-				extra = append(extra, orderChange{prevState: before.State, order: o})
-			}
-		}
-		if err := extra.stage(tx); err != nil {
-			return err
-		}
-		if outbox != nil {
-			if orderEvents, err := extra.events(p.info, origin, actor, now); err != nil {
-				return err
-			} else {
-				outbox.add(orderEvents...)
-			}
-		}
-		if orders != nil {
-			*orders = append(*orders, extra...)
-		}
-	}
-	return nil
 }

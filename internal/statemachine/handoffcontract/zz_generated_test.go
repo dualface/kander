@@ -12,7 +12,7 @@ var phaseNames = [PhaseCount]string{"draft", "todo", "working", "handedOff", "do
 
 var authStatusNames = [AuthStatusCount]string{"none", "active", "revoked"}
 
-var intentStateNames = [IntentStateCount]string{"none", "pending", "ordered", "claimed", "cancelled"}
+var intentStateNames = [IntentStateCount]string{"none", "pending", "ordered", "claimed", "cancelled", "blocked"}
 
 var vectorParams = []Params{
 	{MaxGen: 2},
@@ -29,8 +29,8 @@ var vectorEvents = []Event{
 	GrantAuth{IsDraft: true, ContractMatch: true, TargetMatch: true, PolicyMatch: true}, RevokeAuth{}, ContractDrift{},
 	ControlledUpdate{}, OrderSuccessor{SameHost: true}, OrderSuccessor{SameHost: true, AutoAdvance: true},
 	OrderSuccessor{AutoAdvance: true}, ClaimSuccessor{SameHost: true}, ClaimSuccessor{SameHost: true, AutoAdvance: true},
-	ClaimSuccessor{}, PredWrite{G: 1}, PredWrite{G: 2}, PredComplete{}, BreakChain{}, CompleteTail{Integrated: true},
-	CompleteTail{HasOutgoing: true, Integrated: true}, CompleteTail{},
+	ClaimSuccessor{}, ReleaseOrder{}, RollbackSuccessor{}, PredWrite{G: 1}, PredWrite{G: 2}, PredComplete{}, BreakChain{},
+	CompleteTail{Integrated: true}, CompleteTail{HasOutgoing: true, Integrated: true}, CompleteTail{},
 }
 
 func encodeParams(p Params) string {
@@ -86,6 +86,10 @@ func encodeEvent(e Event) string {
 		return vectortest.Event("orderSuccessor", "sameHost", vectortest.Bool(ev.SameHost), "autoAdvance", vectortest.Bool(ev.AutoAdvance))
 	case ClaimSuccessor:
 		return vectortest.Event("claimSuccessor", "sameHost", vectortest.Bool(ev.SameHost), "autoAdvance", vectortest.Bool(ev.AutoAdvance))
+	case ReleaseOrder:
+		return vectortest.Event("releaseOrder")
+	case RollbackSuccessor:
+		return vectortest.Event("rollbackSuccessor")
 	case PredWrite:
 		return vectortest.Event("predWrite", "g", vectortest.Uint(ev.G))
 	case PredComplete:

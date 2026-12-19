@@ -95,12 +95,20 @@ theorem passive_expiry_not_a_write (cfg : UnifiedConfig) :
   · intro renew
     have live := ((renew.2.2 0 old expired rfl rfl).resolve_left changed).2.2.2.1
     contradiction
-  · rintro (release | ledger | txn)
+  · rintro (release | ledger | txn | ⟨_, _, _, mid, _, _, hmid, hEq⟩)
     · have released := ((release.2.2 0 old expired rfl rfl).resolve_left changed).2.2.1
       change 2 = 3 at released
       contradiction
     · cases ledger.fence_frame
     · have h := ((txn.slot_frame (i := 0) (m := old) (n := expired) rfl rfl).resolve_left changed).2.2 rfl
       cases h.1
+    · have hm : mid.multiTakeover.members = [expired] := (congrArg (fun s => s.multiTakeover.members) hEq).symm
+      rcases hmid with release | txn | rfl
+      · have released := ((release.2.2 0 old expired rfl (by simp [hm])).resolve_left changed).2.2.1
+        change 2 = 3 at released
+        contradiction
+      · have h := ((txn.slot_frame (i := 0) (m := old) (n := expired) rfl (by simp [hm])).resolve_left changed).2.2 rfl
+        cases h.1
+      · exact diff hm.symm
 
 end KanderFormal.Proofs.UnifiedWorkflowRefinement

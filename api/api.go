@@ -257,6 +257,7 @@ type Confirm struct {
 type PrerequisiteAttestation struct {
 	TaskRevision uint64   `json:"task_revision"`
 	TargetBranch string   `json:"target_branch"`
+	BaseCommit   string   `json:"base_commit,omitempty"`
 	VerifiedIDs  []string `json:"verified_ids"`
 }
 

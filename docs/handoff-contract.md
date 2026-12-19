@@ -28,7 +28,7 @@ Before a handoff chain executes (and during `kander check`), the server validate
 - **No intra-chain `PREREQUISITES`**: No member of a handoff chain may list another member of the same chain in `PREREQUISITES`, even without creating a cycle.
 - **Tail-only external dependencies**: External cards that depend on a handoff sequence in `PREREQUISITES` may reference only the `tail` card, never `head` or `middle`.
 - **Merged wait-cycle detection**: Wait-cycle detection merges `PREREQUISITES` edges with `HANDOFF_TO` precedence edges so cross-mechanism cycles (`head -> tail` handoff, `ext` depends on `tail`, `head` depends on `ext`) are rejected.
-- **Full-chain external prerequisites before head start**: Before `head` may be claimed or start-ordered, all external `PREREQUISITES` across every member of the chain must be satisfied (`done`, or `archived` with `RESULT: completed`). Prerequisites with published deliveries must be attested as contained in the start baseline (`PrerequisiteAttestation`); no-delivery prerequisites follow completion evidence.
+- **Full-chain external prerequisites before head start**: Before `head` may be claimed or start-ordered, all external `PREREQUISITES` across every member of the chain must be satisfied (`done`, or `archived` with `RESULT: completed`). Prerequisites with published deliveries must be attested as contained in the start baseline (`PrerequisiteAttestation` carrying `base_commit`, frozen onto the chain's `head_base_commit` at head claim); no-delivery prerequisites follow completion evidence.
 
 ## Pre-Execution Chain Freeze
 
@@ -40,8 +40,10 @@ When `head` is claimed, the server atomically freezes a `HandoffChainFreeze` rec
 
 While frozen:
 
-- Mutating `HANDOFF_TO`, `INTEGRATION_TARGET`, or `TASK_GROUP` on any chain member is rejected.
+- Mutating `HANDOFF_TO`, `INTEGRATION_TARGET`, or `TASK_GROUP` on any chain member is rejected. Adding or changing `HANDOFF_TO` on an already-started card (outside `backlog`/`todo`) is also rejected, and `POST .../handoff` requires a chain frozen at head claim.
+- Once frozen, every subsequent validation and gate uses the frozen `integration_target` and `branch_mode` rather than recomputing from live policy defaults.
 - Adding an incoming `HANDOFF_TO` edge from an external card to a frozen `head` (or any already-started card) is rejected; concurrent incoming-edge writes serialize with `head` claim under the board lock.
+- Takeover and reclaim of a frozen handoff card verify chain integrity and restrict recovery to the origin host.
 - Repository rebinding (`POST /api/v1/projects/{project}/binding`) is blocked while any card is in `handed_off` or belongs to an unfinished frozen chain.
 
 ## Immutable Handoff Record and Origin-Host Stop-Write Confirmation
@@ -58,24 +60,26 @@ While frozen:
   - Only `handed_off -> archived | trash` is permitted after handoff; returning to `working`, `todo`, `review`, or `done` is rejected.
   - If a successor is missing, cancelled, or trashed, the predecessor remains preserved in `handed_off`, pending/ordered intents and bound start orders are cancelled, and the predecessor is never auto-promoted to `tail`.
 - **Origin-host stop-write confirmation** (`POST /api/v1/projects/{project}/tasks/{task}/handoff/stop-write`) is a separate server-clocked step:
-  - Only the origin host (`Client-ID == record.HostClientID`) may confirm stop-write for the matching `(to_task_id, from_generation, worktree_id, handoff_commit)`.
+  - Requires authenticated origin-host credentials (`Kander-Client-Id == record.HostClientID` plus the predecessor's HMAC-derived `Kander-Claim-Token` and `Kander-Claim-Generation`) matching `(to_task_id, from_generation, worktree_id, handoff_commit)`.
   - Confirmation carries a bounded server-clock TTL (default 5 minutes, maximum 30 minutes).
 - **Uniform successor claim gate**: Every claim and start-order entry (`POST .../claim`, `POST .../start-orders`) verifies:
   - The predecessor is in `handed_off` with a matching `HandoffRecord` (no skipping predecessors).
   - An origin-host `StopWrite` confirmation exists, matches the handoff record, and has not expired (`stop_write_required` / `stop_write_expired`).
   - The target host matches `record.HostClientID` (`held_by_other`).
   - Optional `handoff_check` fields match server evidence (`handoff_conflict`).
+  - Claims bound to a `StartOrder` inherit the order's `start_mode`, `authorization_id`, `intent_dedupe_key`, `handoff_check`, and execution target, re-validating authorization and contract digest inside the claim transaction.
 
 ## Explicit Start Authorization and Durable Successor Start Intent
 
 - **`StartAuthorization`** (`POST /api/v1/projects/{project}/start-authorizations`, `GET .../start-authorizations`, `POST .../start-authorizations/{authorization}/revoke`):
   - Explicitly authorizes automated starts (`start_mode: "auto_advance"`). Card creation, drafts (`backlog`), dependencies, handoff commits, and prerequisite satisfaction never self-generate authorization.
-  - Binds `project_id`, `scope` (`single_card`, `handoff_chain`, `task_set`), `source` (`user`, `leader`), mandatory `decision_ref`, optional execution constraints (`target_host`, `target_client_id`, `agent`, `launcher`), policy revision, and per-card `(task_id, contract_digest, integration_target)`.
+  - Binds `project_id`, `scope` (`single_card`, `handoff_chain`, `task_set`), `source` (`user`, `leader`), mandatory `decision_ref`, optional execution constraints (`target_host`, `target_client_id`, `agent`, `launcher`), policy revision, and per-card `(task_id, contract_digest, integration_target, role, incoming_task_id, outgoing_task_id)`. Adding an incoming handoff edge after authorization changes the derived role/edges and invalidates the authorization with `contract_drift`.
   - `ContractDigest` hashes the frozen contract fields with acceptance criterion ticks normalized (`- [x]` / `- [X]` -> `- [ ]`), so controlled updates during execution (`IMPLEMENTATION`, `SUMMARY`, ticking acceptance criteria, `OWNER`, `SESSION`, `WINDOW`, `REVIEWS`, `DECISIONS`) preserve validity while contract changes trigger `contract_drift`.
   - Revocation atomically marks the authorization `revoked`, cancels bound `pending`/`ordered` `SuccessorStartIntent` records, and cancels bound open `StartOrder` records.
 - **`SuccessorStartIntent`** (`GET /api/v1/projects/{project}/handoff-intents`, `POST /api/v1/projects/{project}/handoff-intents`):
   - Uses deterministic `dedupe_key = HandoffIntentDedupeKey(project_id, from_task_id, from_generation, to_task_id)` stored in `project.sqlite`, ensuring replay and server restart recovery never duplicate intents.
   - Grants **no** worktree write authority on its own; starting the successor still requires unexpired origin-host stop-write confirmation and an active, non-drifted `StartAuthorization`.
+  - Order failure, cancellation, expiry, host loss, and launch rollback atomically settle the bound intent back to `pending` (when the chain and authorization remain valid) or `cancelled`/`blocked` under the same `dedupe_key`.
 
 ## Protocol Compatibility and Error Codes
 

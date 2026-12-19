@@ -224,6 +224,7 @@ func (s *Session) VerifyStandalonePrerequisitesExcluding(ctx context.Context, di
 	return &api.PrerequisiteAttestation{
 		TaskRevision: task.Revision,
 		TargetBranch: targetBranch,
+		BaseCommit:   targetTip,
 		VerifiedIDs:  verifiedIDs,
 	}, nil
 }

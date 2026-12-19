@@ -193,15 +193,18 @@ func TestHandoffThreeCardLifecycleAndImmutability(t *testing.T) {
 		WorktreeID:     "wt-chain-1",
 		TTL:            api.Duration((30 * time.Second).Milliseconds()),
 	}
-	_, err = other.ConfirmHandoffStopWrite(ctx, "", head.TaskID, swReq)
+	_, err = other.ConfirmHandoffStopWrite(ctx, "", head.TaskID, swReq, headClaim)
+	expectCode(t, err, api.CodeForbidden)
+
+	_, err = origin.ConfirmHandoffStopWrite(ctx, "", head.TaskID, swReq, client.Claim{Token: strings.Repeat("f", 64), Generation: headGrant.Claim.Generation})
 	expectCode(t, err, api.CodeForbidden)
 
 	badSw := swReq
 	badSw.WorktreeID = "wt-wrong"
-	_, err = origin.ConfirmHandoffStopWrite(ctx, "", head.TaskID, badSw)
+	_, err = origin.ConfirmHandoffStopWrite(ctx, "", head.TaskID, badSw, headClaim)
 	expectCode(t, err, api.CodeHandoffConflict)
 
-	swRes, err := origin.ConfirmHandoffStopWrite(ctx, "", head.TaskID, swReq)
+	swRes, err := origin.ConfirmHandoffStopWrite(ctx, "", head.TaskID, swReq, headClaim)
 	testassert.NoErr(t, err)
 	testassert.Eq(t, swRes.Confirmation.HostClientID, "host-origin")
 
@@ -212,7 +215,7 @@ func TestHandoffThreeCardLifecycleAndImmutability(t *testing.T) {
 	_, err = claim(t, origin, mid.TaskID, "host-origin")
 	expectCode(t, err, api.CodeStopWriteExpired)
 
-	swRes2, err := origin.ConfirmHandoffStopWrite(ctx, "", head.TaskID, swReq)
+	swRes2, err := origin.ConfirmHandoffStopWrite(ctx, "", head.TaskID, swReq, headClaim)
 	testassert.NoErr(t, err)
 
 	_, err = origin.Claim(ctx, "", mid.TaskID, api.ClaimRequest{
@@ -261,7 +264,7 @@ func TestHandoffThreeCardLifecycleAndImmutability(t *testing.T) {
 		FromGeneration: midGrant.Claim.Generation,
 		HandoffCommit:  handoffMidSHA1,
 		WorktreeID:     "wt-chain-1",
-	})
+	}, midClaim)
 	testassert.NoErr(t, err)
 
 	tailGrant, err := origin.Claim(ctx, "", tail.TaskID, api.ClaimRequest{
@@ -340,6 +343,7 @@ func TestHandoffFullChainPrerequisitesAndExternalTailRule(t *testing.T) {
 		Owner:       "claude",
 		PrerequisiteCheck: &api.PrerequisiteAttestation{
 			TargetBranch: "v2",
+			BaseCommit:   handoffBaseSHA1,
 			TaskRevision: headLatest.Revision,
 			VerifiedIDs:  []string{extDel.TaskID},
 		},
@@ -610,7 +614,7 @@ func TestHandoffStartAuthorizationIntentRecoveryDriftAndRevocation(t *testing.T)
 		FromGeneration: headGrant.Claim.Generation,
 		HandoffCommit:  handoffHeadSHA1,
 		WorktreeID:     "wt-auth-1",
-	})
+	}, claimOfGrant(headGrant))
 	testassert.NoErr(t, err)
 
 	order, err := p.CreateStartOrder(ctx, "", api.NewStartOrder{

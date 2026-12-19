@@ -114,27 +114,60 @@ theorem neg_cross_route_actions (u v : UnifiedState) :
     have eq := congrArg (fun s => s.control.notes.length) (first.symm.trans second)
     unfold writeRequest at eq
     split at eq <;> simp [postRequest, putRequest] at eq
-  · rintro ⟨id, t, ⟨_, p, a⟩, first⟩ ⟨key, t', ⟨_, q, b⟩, second⟩
-    have eq := congrArg (fun s => taskOrder s.control s.startOrder id) (first.symm.trans second)
-    dsimp only at eq
-    rw [read_written_order, read_written_order, ite_eq_left rfl] at eq
-    rw [StartOrder.step_accept] at a
-    rw [StartOrder.step_cancel] at b
-    split at a
-    · rename_i yes
-      split at b
-      · by_cases same : id = key
-        · rw [ite_eq_left same] at eq
-          subst t'
-          have impossible := StartOrder.enc_inj (Option.some.inj (a.trans b.symm))
-          cases impossible
-        · rw [ite_eq_right same] at eq
+  · rintro ⟨id, t, ⟨_, p, a⟩, first⟩ hCancel
+    have checkCancel : ∀ key t' q,
+        v.control.otherOrders = (putOrder u.control key t').otherOrders ∧
+        v.startOrder = putFocus u.control u.startOrder key t' →
+        step StartOrder.M q (StartOrder.enc (taskOrder u.control u.startOrder key).ord) ⟨"cancel", []⟩ =
+          some (StartOrder.enc t'.ord) → False := by
+      intro key t' q hOrd bStep
+      have eq1 : taskOrder v.control v.startOrder id = t := by
+        rw [first]; dsimp only; rw [read_written_order, ite_eq_left rfl]
+      have eq2 : taskOrder v.control v.startOrder id =
+          if id = key then t' else taskOrder u.control u.startOrder id := by
+        have hEq : taskOrder v.control v.startOrder id =
+            taskOrder (putOrder u.control key t') (putFocus u.control u.startOrder key t') id := by
+          unfold taskOrder; rw [hOrd.1, hOrd.2]
+          have hTask : v.control.orderTask = (putOrder u.control key t').orderTask := by
+            rw [first]; rfl
+          rw [hTask]
+        rw [hEq, read_written_order]
+      have eq := eq1.symm.trans eq2
+      rw [StartOrder.step_accept] at a
+      rw [StartOrder.step_cancel] at bStep
+      split at a
+      · rename_i yes
+        split at bStep
+        · by_cases same : id = key
+          · rw [ite_eq_left same] at eq
+            subst t'
+            have impossible := StartOrder.enc_inj (Option.some.inj (a.trans bStep.symm))
+            cases impossible
+          · rw [ite_eq_right same] at eq
+            have fact := StartOrder.enc_inj (Option.some.inj a)
+            rw [eq] at fact
+            have original := congrArg StartOrder.Ord.st fact
+            simp [yes] at original
+        · cases bStep
+      · cases a
+    rcases hCancel with ⟨key, t', ⟨_, q, b⟩, second⟩ | ⟨_, _, _, mid, _, _, hmid, hEq⟩
+    · exact checkCancel key t' q ⟨congrArg (fun s => s.control.otherOrders) second, congrArg (fun s => s.startOrder) second⟩ b
+    · rcases hmid with ⟨key, t', ⟨_, q, b⟩, second⟩ | rfl
+      · exact checkCancel key t' q
+          ⟨by rw [hEq, second]; rfl, by rw [hEq, second]⟩ b
+      · have eq1 : taskOrder v.control v.startOrder id = t := by
+          rw [first]; dsimp only; rw [read_written_order, ite_eq_left rfl]
+        have eq2 : taskOrder v.control v.startOrder id = taskOrder mid.control mid.startOrder id := by
+          rw [hEq]; rfl
+        have eq := eq1.symm.trans eq2
+        rw [StartOrder.step_accept] at a
+        split at a
+        · rename_i yes
           have fact := StartOrder.enc_inj (Option.some.inj a)
           rw [eq] at fact
           have original := congrArg StartOrder.Ord.st fact
           simp [yes] at original
-      · cases b
-    · cases a
+        · cases a
   · rintro ne ⟨_, _, _, _, _, _, h⟩
     exact ne (congrArg ReviewPublicationProgress.MultiPubState.rosterParts h).symm
   · rintro ne ⟨_, _, _, _, _, _, ⟨_, h⟩ | ⟨h, _⟩⟩ <;>

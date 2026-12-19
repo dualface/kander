@@ -1,6 +1,5 @@
 import KanderFormal.Proofs.UnifiedWorkflowProdModel
 
-/-! Exhaustive route selection for the client/server joint protocols. -/
 namespace KanderFormal.Proofs.UnifiedWorkflowRefinement
 
 open KanderFormal UnifiedWorkflow
@@ -16,10 +15,10 @@ theorem named_order_route_lift {p auth} (u : UnifiedState) (id : Nat) {t}
   cases h with
   | createOrder _ h _ => exact ⟨.postStartOrders, by decide, .inl (frame ⟨rfl, p, h⟩)⟩
   | workerAcceptAndQueue _ _ h _ _ _ => exact ⟨.postStartOrderAccept, by decide, frame ⟨rfl, p, h⟩⟩
-  | workerSettleReportFail a b _ _ h _ _ => exact ⟨.postStartOrderFail, by decide, frame ⟨a, b, rfl, p, h⟩⟩
-  | cancelOrder h => exact ⟨.postStartOrderCancel, by decide, frame ⟨rfl, p, h⟩⟩
-  | sweepExpire a h => exact ⟨.loopStartOrderSweeper, by decide, frame ⟨rfl, .inl ⟨a, p, h⟩⟩⟩
-  | sweepHostLost a h => exact ⟨.loopStartOrderSweeper, by decide, frame ⟨rfl, .inr ⟨a, p, h⟩⟩⟩
+  | workerSettleReportFail a b _ _ h _ _ => exact ⟨.postStartOrderFail, by decide, .inl (frame ⟨a, b, rfl, p, h⟩)⟩
+  | cancelOrder h => exact ⟨.postStartOrderCancel, by decide, .inl (frame ⟨rfl, p, h⟩)⟩
+  | sweepExpire a h => exact ⟨.loopStartOrderSweeper, by decide, .inl (frame ⟨rfl, .inl ⟨a, p, h⟩⟩)⟩
+  | sweepHostLost a h => exact ⟨.loopStartOrderSweeper, by decide, .inl (frame ⟨rfl, .inr ⟨a, p, h⟩⟩)⟩
   | childClaimBindOnServer _ _ _ _ _ h =>
     exact ⟨.loopWorkerHostAgent, by decide, .inl (frame (.inr (.inl ⟨p, h⟩)))⟩
   | childConfirmOnServer _ _ _ _ h =>

@@ -254,9 +254,6 @@ def shellOwner : Shell → ProdWriteEntry
 def OnlyShell (entry : ProdWriteEntry) (u u' : UnifiedState) : Prop :=
   ∃ (k : Shell) (s : State), shellOwner k = entry ∧ u' = { u with control := putShell u.control k s }
 
-def OnlyHandoffContract (u u' : UnifiedState) : Prop :=
-  ∃ s : State, u' = { u with control := putShell u.control .handoffContract s }
-
 def OnlyPolicy (u u' : UnifiedState) : Prop :=
   u' = { u with control := { u.control with policy := u'.control.policy, policyLog := u'.control.policyLog } }
 def OnlyBinding (u u' : UnifiedState) : Prop :=
@@ -361,6 +358,87 @@ def OnlyMtIntakeOrCancel (u u' : UnifiedState) : Prop :=
     m'.dispatch = m.dispatch ∧ m'.doneResult = m.doneResult ∧
     (m'.card.col = 1 ∨ (m'.card.col = 5 ∧ m'.archivedRecord.isSome))) u u'
 
+def HandoffStep (pred : Event → Prop) (u u' : UnifiedState) : Prop :=
+  ∃ (p : Params) (e : Event) (s : State),
+    step Shell.handoffContract.machine p (u.control.shell .handoffContract) e = some s ∧
+    pred e ∧
+    u' = { u with control := putShell u.control .handoffContract s }
+
+def HandoffCommitEvent (e : Event) : Prop :=
+  e.name = "commitHandoff" ∨ e.name = "replayHandoff"
+
+def HandoffStopWriteEvent (e : Event) : Prop :=
+  e.name = "confirmStopWrite"
+
+def HandoffGrantAuthEvent (e : Event) : Prop :=
+  e.name = "grantAuth"
+
+def HandoffRevokeAuthEvent (e : Event) : Prop :=
+  e.name = "revokeAuth"
+
+def HandoffClaimEvent (e : Event) : Prop :=
+  e.name = "claimHead" ∨ e.name = "claimSuccessor"
+
+def HandoffOrderEvent (e : Event) : Prop :=
+  e.name = "orderSuccessor"
+
+def HandoffReleaseOrderEvent (e : Event) : Prop :=
+  e.name = "releaseOrder"
+
+def HandoffRollbackEvent (e : Event) : Prop :=
+  e.name = "rollbackSuccessor"
+
+def HandoffDocEvent (e : Event) : Prop :=
+  e.name = "mutateFrozenEdge" ∨ e.name = "contractDrift" ∨ e.name = "controlledUpdate" ∨ e.name = "predWrite"
+
+def HandoffMoveEvent (e : Event) : Prop :=
+  e.name = "breakChain" ∨ e.name = "completeTail" ∨ e.name = "predComplete"
+
+def HandoffSweepEvent (e : Event) : Prop :=
+  e.name = "expireStopWrite" ∨ e.name = "releaseOrder"
+
+def HandoffJointCommit (u u' : UnifiedState) : Prop :=
+  ∃ (p : Params) (e : Event) (s : State) (mid : UnifiedState),
+    step Shell.handoffContract.machine p (u.control.shell .handoffContract) e = some s ∧
+    HandoffCommitEvent e ∧
+    (OnlyMtClaimRelease u mid ∨ OnlyOrderTxn .release u mid ∨ mid = u) ∧
+    u' = { mid with control := putShell mid.control .handoffContract s }
+
+def HandoffJointClaim (u u' : UnifiedState) : Prop :=
+  ∃ (p : Params) (e : Event) (s : State) (mid : UnifiedState),
+    step Shell.handoffContract.machine p (u.control.shell .handoffContract) e = some s ∧
+    HandoffClaimEvent e ∧
+    (OnlyMtClaimAcquire u mid ∨ OnlyOrderTxn .bind u mid ∨ mid = u) ∧
+    u' = { mid with control := putShell mid.control .handoffContract s }
+
+def HandoffJointOrder (u u' : UnifiedState) : Prop :=
+  ∃ (p : Params) (e : Event) (s : State) (mid : UnifiedState),
+    step Shell.handoffContract.machine p (u.control.shell .handoffContract) e = some s ∧
+    HandoffOrderEvent e ∧
+    (OnlyStartOrder OrderCreate u mid ∨ mid = u) ∧
+    u' = { mid with control := putShell mid.control .handoffContract s }
+
+def HandoffJointRevoke (u u' : UnifiedState) : Prop :=
+  ∃ (p : Params) (e : Event) (s : State) (mid : UnifiedState),
+    step Shell.handoffContract.machine p (u.control.shell .handoffContract) e = some s ∧
+    HandoffRevokeAuthEvent e ∧
+    (OnlyStartOrder OrderCancel u mid ∨ mid = u) ∧
+    u' = { mid with control := putShell mid.control .handoffContract s }
+
+def HandoffJointOrderEnd (act : StartOrderWorkerProgress.JointState → StartOrderWorkerProgress.JointState → Prop) (pred : Event → Prop) (u u' : UnifiedState) : Prop :=
+  ∃ (p : Params) (e : Event) (s : State) (mid : UnifiedState),
+    step Shell.handoffContract.machine p (u.control.shell .handoffContract) e = some s ∧
+    pred e ∧
+    (OnlyStartOrder act u mid ∨ mid = u) ∧
+    u' = { mid with control := putShell mid.control .handoffContract s }
+
+def HandoffJointRollback (u u' : UnifiedState) : Prop :=
+  ∃ (p : Params) (e : Event) (s : State) (mid : UnifiedState),
+    step Shell.handoffContract.machine p (u.control.shell .handoffContract) e = some s ∧
+    HandoffRollbackEvent e ∧
+    (OnlyMtClaimRelease u mid ∨ OnlyOrderTxn .release u mid ∨ mid = u) ∧
+    u' = { mid with control := putShell mid.control .handoffContract s }
+
 def OnlyMtCoord (u u' : UnifiedState) : Prop :=
   u' = { u with multiTakeover := { u.multiTakeover with coord := u'.multiTakeover.coord } }
 def OnlyMtReview (u u' : UnifiedState) : Prop :=
@@ -460,20 +538,21 @@ def entryAllows (entry : ProdWriteEntry) (u u' : UnifiedState) : Prop :=
   | .postHostHeartbeat => OnlyHostReg u u'
   | .postIssuesImport => OnlyIssueImport u u'
   | .postTasks => OnlyCardMgmt u u'
-  | .putTaskDocument => OnlyCardMgmt u u' ∨ OnlyEvidenceDoc u u' ∨ OnlySpecEdit u u'
+  | .putTaskDocument => OnlyCardMgmt u u' ∨ OnlyEvidenceDoc u u' ∨ OnlySpecEdit u u' ∨ HandoffStep HandoffDocEvent u u'
   | .postTaskMove =>
     OnlyCardMgmt u u' ∨ OnlyMtIntakeOrCancel u u' ∨ OnlyMtDone u u' ∨
-    OnlyResIntakeMove u u' ∨ OnlyResFinishDone u u' ∨ OnlyMtDelivery u u' ∨ OnlyDetached false u u'
+    OnlyResIntakeMove u u' ∨ OnlyResFinishDone u u' ∨ OnlyMtDelivery u u' ∨ OnlyDetached false u u' ∨
+    HandoffStep HandoffMoveEvent u u'
   | .postTaskConfirm => OnlyCardMgmtRequestConfirm u u'
   | .postTaskAssignee => OnlyCardMgmt u u'
   | .postTaskDecisionHuman | .postTaskDecisionLeader =>
     OnlyCardMgmt u u' ∨ OnlyMtIntakeOrCancel u u'
   | .postTaskDecisionMode => OnlyCardMgmt u u'
-  | .postTaskClaim => OnlyMtClaimAcquire u u' ∨ OnlyDetached true u u' ∨ OnlyExecutionLedger entry u u' ∨ OnlyOrderTxn .bind u u'
+  | .postTaskClaim => OnlyMtClaimAcquire u u' ∨ OnlyDetached true u u' ∨ OnlyExecutionLedger entry u u' ∨ OnlyOrderTxn .bind u u' ∨ HandoffJointClaim u u'
   | .postTaskTakeover => OnlyMtClaimTakeover u u' ∨ ∃ changes, OnlyOrderTxn (.takeover changes) u u'
   | .postTaskReclaim => OnlyMtClaimReclaim u u'
   | .postTaskRenew => OnlyMtClaimRenew u u'
-  | .postTaskExecution => OnlyMtClaimRelease u u' ∨ OnlyExecutionLedger entry u u' ∨ OnlyOrderTxn .release u u'
+  | .postTaskExecution => OnlyMtClaimRelease u u' ∨ OnlyExecutionLedger entry u u' ∨ OnlyOrderTxn .release u u' ∨ HandoffJointRollback u u'
   | .postTaskObservation => OnlyServerReceipt u u'
   | .postTaskDeliveries => OnlyDeliveryAttestation u u'
   | .putTaskResiduals => OnlyResLedger u u' ∧
@@ -497,16 +576,17 @@ def entryAllows (entry : ProdWriteEntry) (u u' : UnifiedState) : Prop :=
       ∃ key gen, lostScope u.multiTakeover u.control key gen = true ∧
         u' = {u with control := forgetReplays u.control key.1 gen}
   | .postStartOrders => OnlyStartOrder OrderCreate u u' ∨
-      ∃ pm id, CanReorder pm u.multiTakeover id (taskOrder u.control u.startOrder id) ∧ u' = restartOrder u id
+      (∃ pm id, CanReorder pm u.multiTakeover id (taskOrder u.control u.startOrder id) ∧ u' = restartOrder u id) ∨
+      HandoffJointOrder u u'
   | .postStartOrderAccept => OnlyStartOrder OrderAccept u u'
-  | .postStartOrderFail => OnlyStartOrder OrderFail u u'
-  | .postStartOrderCancel => OnlyStartOrder OrderCancel u u'
-  | .postTaskHandoff => OnlyHandoffContract u u' ∨ OnlyShell entry u u'
-  | .postTaskHandoffStopWrite => OnlyHandoffContract u u'
-  | .postStartAuthorizations => OnlyHandoffContract u u'
-  | .postStartAuthorizationRevoke => OnlyHandoffContract u u'
-  | .postHandoffIntents => OnlyHandoffContract u u'
-  | .loopStartOrderSweeper => OnlyStartOrder OrderSweep u u'
+  | .postStartOrderFail => OnlyStartOrder OrderFail u u' ∨ HandoffJointOrderEnd OrderFail HandoffReleaseOrderEvent u u'
+  | .postStartOrderCancel => OnlyStartOrder OrderCancel u u' ∨ HandoffJointOrderEnd OrderCancel HandoffReleaseOrderEvent u u'
+  | .postTaskHandoff => HandoffJointCommit u u'
+  | .postTaskHandoffStopWrite => HandoffStep HandoffStopWriteEvent u u'
+  | .postStartAuthorizations => HandoffStep HandoffGrantAuthEvent u u'
+  | .postStartAuthorizationRevoke => HandoffJointRevoke u u'
+  | .postHandoffIntents => u' = u ∨ HandoffStep HandoffGrantAuthEvent u u'
+  | .loopStartOrderSweeper => OnlyStartOrder OrderSweep u u' ∨ HandoffJointOrderEnd OrderSweep HandoffSweepEvent u u'
   | .loopWorkerHostAgent => (OnlyStartOrder OrderHost u u') ∨ OnlyShell entry u u'
   | .postReviewsPlan => OnlyMtReview u u' ∨ OnlyResJointReview u u'
   | .postReviewsBatchAggregate => (OnlyReviewGate u u' ∨ OnlyResJointReview u u' ∨

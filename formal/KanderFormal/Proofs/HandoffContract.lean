@@ -76,7 +76,7 @@ structure Bounds (p : Params) (x : HC) : Prop where
   predGen : x.predGen ≤ p "maxGen"
   handoffGen : x.handoffGen ≤ p "maxGen"
   authStatus : x.authStatus < 3
-  intentState : x.intentState < 5
+  intentState : x.intentState < 6
   succGen : x.succGen ≤ p "maxGen"
 
 theorem shape {p : Params} {s : State} (h : M.StateConforms p s) :
@@ -138,7 +138,8 @@ theorem step_grantAuth (p : Params) (x : HC) (hb : Bounds p x) (draft cm tm pm :
         some (enc { x with
           authStatus := 1,
           authContractMatch := true,
-          intentState := if x.handoffRecorded && (x.predPhase == 3) && (x.intentState == 0) then 1 else x.intentState })
+          intentState := if x.handoffRecorded && (x.predPhase == 3) &&
+              ((x.intentState == 0) || (x.intentState == 4) || (x.intentState == 5)) then 1 else x.intentState })
       else none := by
   have his := hb.intentState
   kander_step_simp [enc, his]
@@ -193,6 +194,36 @@ theorem step_claimSuccessor (p : Params) (x : HC) (hb : Bounds p x) (sh auto : B
   kander_step_simp [enc, his]
   cases auto <;> ite_close
 
+theorem step_releaseOrder (p : Params) (x : HC) (hb : Bounds p x) :
+    step M p (enc x) ⟨"releaseOrder", []⟩ =
+      if x.intentState = 2 ∧ x.succHeld = false then
+        some (enc { x with
+          intentState :=
+            if !x.chainBroken && (x.authStatus == 1) && x.authContractMatch then 1
+            else if x.chainBroken || (x.authStatus == 2) then 4
+            else 5 })
+      else none := by
+  have his := hb.intentState
+  kander_step_simp [enc, his]
+  cases x.chainBroken <;> cases x.authContractMatch <;> ite_close
+
+theorem step_rollbackSuccessor (p : Params) (x : HC) (hb : Bounds p x) :
+    step M p (enc x) ⟨"rollbackSuccessor", []⟩ =
+      if x.succHeld = true ∧ x.succPhase = 2 then
+        some (enc { x with
+          succHeld := false,
+          succPhase := 1,
+          intentState :=
+            if x.intentState == 3 then
+              if !x.chainBroken && (x.authStatus == 1) && x.authContractMatch then 1
+              else if x.chainBroken || (x.authStatus == 2) then 4
+              else 5
+            else x.intentState })
+      else none := by
+  have his := hb.intentState
+  kander_step_simp [enc, his]
+  cases x.chainBroken <;> cases x.authContractMatch <;> ite_close
+
 theorem step_predWrite (p : Params) (x : HC) (g : Nat) :
     step M p (enc x) ⟨"predWrite", [natV g]⟩ =
       if g ≤ p "maxGen" ∧ x.predHeld = true ∧ x.predPhase = 2 ∧ g = x.predGen then
@@ -229,6 +260,7 @@ theorem events_cases {ev : EventDecl} (h : ev ∈ M.events) :
     ev = replayHandoffEvent ∨ ev = confirmStopWriteEvent ∨ ev = expireStopWriteEvent ∨
     ev = grantAuthEvent ∨ ev = revokeAuthEvent ∨ ev = contractDriftEvent ∨
     ev = controlledUpdateEvent ∨ ev = orderSuccessorEvent ∨ ev = claimSuccessorEvent ∨
+    ev = releaseOrderEvent ∨ ev = rollbackSuccessorEvent ∨
     ev = predWriteEvent ∨ ev = predCompleteEvent ∨ ev = breakChainEvent ∨ ev = completeTailEvent := by
   simpa [handoffContractMachine] using h
 
@@ -245,6 +277,8 @@ theorem accepted_cases {p : Params} {s s' : State} {e : Event} (h : step M p s e
     e = ⟨"controlledUpdate", []⟩ ∨
     (∃ sh auto, e = ⟨"orderSuccessor", [boolV sh, boolV auto]⟩) ∨
     (∃ sh auto, e = ⟨"claimSuccessor", [boolV sh, boolV auto]⟩) ∨
+    e = ⟨"releaseOrder", []⟩ ∨
+    e = ⟨"rollbackSuccessor", []⟩ ∨
     (∃ g, e = ⟨"predWrite", [natV g]⟩) ∨
     e = ⟨"predComplete", []⟩ ∨
     e = ⟨"breakChain", []⟩ ∨
@@ -254,7 +288,7 @@ theorem accepted_cases {p : Params} {s s' : State} {e : Event} (h : step M p s e
   simp only at hname hb
   subst hname
   rcases events_cases hmem with
-    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
+    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
     (unpack_bindArgs hb; close_accepted)
 
 structure Props (x : HC) : Prop where
@@ -286,7 +320,7 @@ theorem step_inv (p : Params) (s s' : State) (e : Event) (hi : Inv p s)
   rcases accepted_cases h with
     ⟨gv, pr, br, rfl⟩ | rfl | ⟨g, wt, tg, bs, rfl⟩ | ⟨g, same, rfl⟩ |
     ⟨orig, pm, rfl⟩ | rfl | ⟨draft, cm, tm, pm, rfl⟩ | rfl | rfl | rfl |
-    ⟨sh, auto, rfl⟩ | ⟨sh, auto, rfl⟩ | ⟨g, rfl⟩ | rfl | rfl | ⟨ho, ig, rfl⟩
+    ⟨sh, auto, rfl⟩ | ⟨sh, auto, rfl⟩ | rfl | rfl | ⟨g, rfl⟩ | rfl | rfl | ⟨ho, ig, rfl⟩
   · unpack_step step_claimHead at h with hg
     refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · simp [hg.2.2.1]
@@ -335,6 +369,12 @@ theorem step_inv (p : Params) (s s' : State) (e : Event) (hi : Inv p s)
     · intro hi'; have := P.integratedRequiresDone hi'; simp [hg.1] at this
     · intro hd; simp at hd
     · intro _; exact ⟨hg.2.2.2.2.1, hg.2.1⟩
+  · unpack_step step_releaseOrder p x hb at h
+    exact ⟨P.wtExclusive, P.handedOffNotHeld, P.predNeverDone, P.succHeldRequiresHandoff,
+      P.integratedRequiresDone, P.doneRequiresHandoff, P.succWorkingRequiresHandoff⟩
+  · unpack_step step_rollbackSuccessor p x hb at h with hg
+    refine ⟨by simp, P.handedOffNotHeld, P.predNeverDone, by simp, ?_, by simp, by simp⟩
+    intro hi'; have := P.integratedRequiresDone hi'; simp [hg.2] at this
   · unpack_step step_predWrite at h; exact P
   · rw [step_predComplete] at h; cases h
   · unpack_step step_breakChain p x hb at h with hg
@@ -409,5 +449,24 @@ theorem unintegrated_tail_cannot_complete {p : Params} {x : HC} (ho ig : Bool)
     step M p (enc x) ⟨"completeTail", [boolV ho, boolV ig]⟩ = none := by
   rw [step_completeTail]
   rcases hbad with h | h <;> simp [h]
+
+theorem release_order_and_rollback_allow_retry {p : Params} {x y : HC} (hb : Bounds p x)
+    (hcb : x.chainBroken = false) (ha : x.authStatus = 1) (hcm : x.authContractMatch = true) :
+    (step M p (enc x) ⟨"releaseOrder", []⟩ = some (enc y) → y.intentState = 1 ∧ y.succHeld = false) ∧
+    (step M p (enc x) ⟨"rollbackSuccessor", []⟩ = some (enc y) →
+      y.succHeld = false ∧ y.succPhase = 1 ∧ (x.intentState = 3 → y.intentState = 1)) := by
+  constructor
+  · intro h
+    rw [step_releaseOrder p x hb] at h
+    obtain ⟨hg, heq⟩ := ite_some h
+    cases enc_inj heq
+    simp [hcb, ha, hcm, hg.2]
+  · intro h
+    rw [step_rollbackSuccessor p x hb] at h
+    obtain ⟨_, heq⟩ := ite_some h
+    cases enc_inj heq
+    refine ⟨rfl, rfl, ?_⟩
+    intro hi
+    simp [hi, hcb, ha, hcm]
 
 end KanderFormal.Proofs.HandoffContract

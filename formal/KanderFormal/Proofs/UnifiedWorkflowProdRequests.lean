@@ -243,10 +243,17 @@ theorem ledger_rollback_and_fences :
   have hs : UnifiedStep cfg (project p) receipt := registration_not_receipt.2.2.2.1
   refine ⟨startPath, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, refuse_wrong_handler hs ?_⟩
   intro h
-  rcases h with rel | ⟨_, _, _, _, _, eq⟩ | ⟨_,_,_,_,_,eq⟩
+  rcases h with rel | ⟨_, _, _, _, _, eq⟩ | ⟨_,_,_,_,_,eq⟩ | ⟨_, _, _, mid, _, _, hmid, hEq⟩
   · cases congrArg (fun u => lookup "otherScopeWrites" u.control.serverReceipt) rel.1
   · cases congrArg (fun u => lookup "otherScopeWrites" u.control.serverReceipt) eq
   · cases congrArg (fun u => lookup "otherScopeWrites" u.control.serverReceipt) eq
+  · have hRec : lookup "otherScopeWrites" receipt.control.serverReceipt =
+        lookup "otherScopeWrites" mid.control.serverReceipt := by
+      rw [hEq]; rfl
+    rcases hmid with rel | ⟨_,_,_,_,_,eq⟩ | rfl
+    · rw [rel.1] at hRec; cases hRec
+    · rw [eq] at hRec; cases hRec
+    · cases hRec
 
 private def accepts (s : ProdState) (op : ExecutionAction) : Prop :=
   evalProdWrite cfg s (.core (taskOne op)) = .accepted (after s (taskOne op)) ∧
@@ -872,7 +879,7 @@ theorem orders_by_id :
       rfl, rfl, rfl, rfl⟩, by rw [StartOrder.step_create]; rfl⟩
   have edge : UnifiedStep cfg (project failedOrder) retry := .reorder 1 ok liveReady
   refine ⟨rollback_isolated.1.append (.cons cut.2 (.cons edge (.nil _))), cut.1,
-    .execUnified (request := none) .postStartOrders none edge (.inr ⟨_, 1, ok, rfl⟩)
+    .execUnified (request := none) .postStartOrders none edge (.inr (.inl ⟨_, 1, ok, rfl⟩))
       ⟨(by intro h; cases h), (by intro i h; cases h)⟩ (.unchanged rfl rfl),
     rfl, rfl, rfl, rfl, rfl, ?_⟩
   intro h

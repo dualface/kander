@@ -607,7 +607,7 @@ func (p *project) claim(scope receiptScope, id string, req api.ClaimRequest) out
 			if snap.Entry.State != "todo" {
 				return apiError(api.CodeRevisionConflict, "task is no longer todo")
 			}
-			if err := p.checkAndStageClaimHandoffTx(tx, snap, r, req, now); err != nil {
+			if err := p.checkAndStageClaimHandoffTx(tx, snap, r, req, orders, scope.peerProtocol, now); err != nil {
 				return err
 			}
 			if req.Start != nil {
@@ -780,6 +780,9 @@ func (p *project) takeover(scope receiptScope, id string, req api.ClaimRequest, 
 				}
 				return refusal
 			}
+			if err := p.checkHandoffRecoveryTx(&tx.ReadTx, t.TaskID, previous, found, req.ClientID, scope.peerProtocol); err != nil {
+				return err
+			}
 			r = claimRecord{
 				TaskID: t.TaskID, ClientID: req.ClientID, ExecutionID: req.ExecutionID, Owner: req.Owner,
 				Generation: previous.Generation + 1, Status: api.ClaimActive, RenewedAt: now, ExpiresAt: now.Add(p.server.ttl),
@@ -942,6 +945,9 @@ func (p *project) reclaim(scope receiptScope, id string, req api.ClaimRequest) o
 					refusal = apiError(api.CodeLeaseInvalid, "the observed generation is not current")
 				}
 				return refusal
+			}
+			if err := p.checkHandoffRecoveryTx(&tx.ReadTx, t.TaskID, previous, found, req.ClientID, scope.peerProtocol); err != nil {
+				return err
 			}
 			r = claimRecord{
 				TaskID: t.TaskID, ClientID: req.ClientID, ExecutionID: req.ExecutionID, Owner: req.Owner,

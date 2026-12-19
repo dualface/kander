@@ -253,6 +253,9 @@ func (p *project) execution(scope receiptScope, id string, u api.ExecutionUpdate
 			execActor := scope.eventActor(claim.Owner)
 			var outbox outboxCollector
 			updated, err = p.commitTaskWrite(tx, scope, "execution:"+id, u, id, &nextClaim, false, p.orderDecorator(orders, &outbox, scope.origin, execActor), func(tx *board.Tx, task *api.Task) error {
+				if err := p.recoverHandoffIntentOnRollbackTx(tx, id, u.Action, claim.Generation, scope.origin, execActor, &outbox, p.server.now()); err != nil {
+					return err
+				}
 				ev, err := p.buildExecutionEvent(*task, current.Entry.State, u, rollbackReason, claim, scope.origin, execActor)
 				if err != nil {
 					return err

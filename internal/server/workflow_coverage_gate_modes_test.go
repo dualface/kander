@@ -221,7 +221,7 @@ var workflowSites = []workflowSite{
 		"takeover/replace": {`call p.takeover`},
 	}},
 
-	{"project.go", `takeover`, 17, 0, map[string][]string{
+	{"project.go", `takeover`, 18, 0, map[string][]string{
 		"takeover/replace": {
 			`strings.TrimSpace(req.Decision) == ""`,
 			`req.StartOrderID != ""`,
@@ -853,7 +853,7 @@ var workflowSites = []workflowSite{
 		"execution/confirm/order": {`call p.execution`},
 	}},
 
-	{"execution.go", `execution`, 18, 1, map[string][]string{
+	{"execution.go", `execution`, 19, 1, map[string][]string{
 		"execution/confirm/order": {
 			`switch u.Action`,
 			`case api.ExecutionRelease`,
