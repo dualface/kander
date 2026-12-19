@@ -13,6 +13,7 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/handoffproof"
 	"github.com/dualface/kander/v2/internal/statemachine/handoffcontract"
 )
 
@@ -44,7 +45,7 @@ func (p *project) withStopWriteToken(out outcome) outcome {
 	if err := json.Unmarshal(raw, &res); err != nil {
 		return outcome{err: err}
 	}
-	if res.Record.FromTaskID != "" && res.Record.FromExecutionID != "" && res.Record.FromGeneration != 0 && res.Record.HostClientID != "" {
+	if res.Task.SharedWorktreeID == "" && res.Record.FromTaskID != "" && res.Record.FromExecutionID != "" && res.Record.FromGeneration != 0 && res.Record.HostClientID != "" {
 		res.StopWriteToken = p.server.stopWriteToken(p.info.ID, res.Record.FromTaskID, res.Record.FromExecutionID, res.Record.FromGeneration, res.Record.HostClientID)
 	}
 	return outcome{status: out.status, body: res}
@@ -67,6 +68,7 @@ func (s *Server) handoffRoutes(mux *routeTable) {
 		if err := decode(r, &req); err != nil {
 			return outcome{err: err}
 		}
+		req.StopWriteProof = r.Header.Get(api.HeaderHandoffStopWriteToken)
 		return p.commitHandoff(scopeOf(r), r.PathValue("task"), req, holderOf(r))
 	})
 	s.projectRoute(mux, "POST "+task+"/handoff/stop-write", func(p *project, r *http.Request) outcome {
@@ -337,6 +339,9 @@ func (p *project) commitHandoff(scope receiptScope, taskID string, req api.Hando
 		return outcome{err: err}
 	}
 	defer p.unlockBoard()
+	if _, err := p.verifySharedProof(id, h.clientID, h.generation, "commit", req.WorktreeID, toID, req.HandoffCommit, req.StopWriteProof); err != nil {
+		return outcome{err: err}
+	}
 	run := func() outcome {
 		var res api.HandoffCommitResult
 		var orders orderChanges
@@ -500,6 +505,9 @@ func (p *project) commitHandoff(scope receiptScope, taskID string, req api.Hando
 				return err
 			}
 			swToken := p.server.stopWriteToken(p.info.ID, id, claim.ExecutionID, claim.Generation, hostClientID)
+			if chain.Freeze.WorktreeGeneration != 0 {
+				swToken = handoffproof.Sign(swToken, "confirm", rec.WorktreeID, rec.ToTaskID, rec.HandoffCommit)
+			}
 			if err := p.putServiceJSON(tx, stopWriteProofPath(id), handoffStopWriteProof{
 				TaskID:         id,
 				FromGeneration: claim.Generation,
@@ -578,6 +586,10 @@ func (p *project) confirmHandoffStopWrite(scope receiptScope, taskID string, req
 		return outcome{err: err}
 	}
 	defer p.unlockBoard()
+	shared, err := p.verifySharedProof(id, clientID, req.FromGeneration, "confirm", req.WorktreeID, toID, req.HandoffCommit, swToken)
+	if err != nil {
+		return outcome{err: err}
+	}
 	run := func() outcome {
 		var res api.HandoffStopWriteResult
 		err := p.writeTx(context.Background(), func(tx *board.Tx) error {
@@ -616,7 +628,7 @@ func (p *project) confirmHandoffStopWrite(scope receiptScope, taskID string, req
 				h.generation == rec.FromGeneration &&
 				claim.ClientID == rec.HostClientID &&
 				clientID == rec.HostClientID
-			originHost := proofMatch || claimMatch
+			originHost := proofMatch || !shared && claimMatch
 			payloadMatch := toID == rec.ToTaskID &&
 				req.FromGeneration == rec.FromGeneration &&
 				req.WorktreeID == rec.WorktreeID &&

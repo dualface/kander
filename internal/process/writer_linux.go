@@ -3,18 +3,24 @@ package process
 import (
 	"context"
 	"encoding/gob"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
 	"strconv"
+	"strings"
 	"time"
 
+	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/handoffproof"
 	"golang.org/x/sys/unix"
 )
 
 const writerSupervisor = "KANDER_INTERNAL_WRITER_SUPERVISOR"
 
 type writerCommand struct {
+	Sink      WriterSink
+	Git       string
 	Args, Env []string
 	Dir       string
 }
@@ -47,6 +53,11 @@ func init() {
 		cancel()
 	}()
 	started, drained, err := runWriter(ctx, req, enc)
+	if started && drained {
+		if saveErr := saveWriterReceipt(req); saveErr != nil {
+			drained, err = false, errors.Join(err, saveErr)
+		}
+	}
 	result := writerResult{Started: started, Drained: drained}
 	if err != nil {
 		result.Error = err.Error()
@@ -55,6 +66,30 @@ func init() {
 		os.Exit(1)
 	}
 	os.Exit(0)
+}
+
+func saveWriterReceipt(req writerCommand) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, req.Git, "rev-parse", "--verify", "HEAD^{commit}")
+	cmd.Dir, cmd.Env = req.Dir, req.Env
+	out, err := cmd.Output()
+	if err != nil {
+		return err
+	}
+	sink := req.Sink
+	sink.Receipt.Tip = strings.TrimSpace(string(out))
+	if sink.Successor != "" {
+		sink.Receipt.CommitProof = handoffproof.Sign(sink.Secret, "commit", sink.Receipt.Worktree, sink.Successor, sink.Receipt.Tip)
+	}
+	data, err := json.Marshal(sink.Receipt)
+	if err != nil {
+		return err
+	}
+	if err := fs.WriteTextAtomicPrivate(sink.Home, sink.Path, string(data), true); err != nil {
+		return err
+	}
+	return fs.SyncFile(sink.Home, sink.Path)
 }
 
 func runWriter(ctx context.Context, req writerCommand, enc *gob.Encoder) (bool, bool, error) {
@@ -67,12 +102,12 @@ func runWriter(ctx context.Context, req writerCommand, enc *gob.Encoder) (bool, 
 	if err := cmd.Start(); err != nil {
 		return false, true, err
 	}
-	if err := enc.Encode(writerResult{Started: true}); err != nil {
+	notice := enc.Encode(writerResult{Started: true})
+	if notice != nil {
 		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-		return true, false, err
 	}
-	waitErr := cmd.Wait()
+	waitErr := errors.Join(notice, cmd.Wait())
+	var deadline time.Time
 	for {
 		pid, wait := unix.Wait4(-1, nil, unix.WALL|unix.WNOHANG, nil)
 		switch {
@@ -83,17 +118,24 @@ func runWriter(ctx context.Context, req writerCommand, enc *gob.Encoder) (bool, 
 		case wait != nil:
 			return true, false, errors.Join(waitErr, wait)
 		case pid == 0:
-			select {
-			case <-ctx.Done():
-				return true, false, errors.Join(waitErr, ctx.Err())
-			case <-time.After(25 * time.Millisecond):
+			if ctx.Err() != nil {
+				if deadline.IsZero() {
+					deadline = time.Now().Add(30 * time.Second)
+				} else if time.Now().After(deadline) {
+					return true, false, errors.Join(waitErr, ctx.Err())
+				}
 			}
+			time.Sleep(25 * time.Millisecond)
 		}
 	}
 }
 
-func SuperviseWriter(ctx context.Context, cmd *exec.Cmd, started func() error) (launched, drained bool, err error) {
+func SuperviseWriter(ctx context.Context, cmd *exec.Cmd, sink WriterSink, started func() error) (launched, drained bool, err error) {
 	if err := ctx.Err(); err != nil {
+		return false, true, err
+	}
+	git, err := exec.LookPath("git")
+	if err != nil {
 		return false, true, err
 	}
 	pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
@@ -127,7 +169,7 @@ func SuperviseWriter(ctx context.Context, cmd *exec.Cmd, started func() error) (
 			<-done
 		}
 	}()
-	if err := gob.NewEncoder(conn).Encode(writerCommand{cmd.Args, cmd.Env, cmd.Dir}); err != nil {
+	if err := gob.NewEncoder(conn).Encode(writerCommand{Sink: sink, Git: git, Args: cmd.Args, Env: cmd.Env, Dir: cmd.Dir}); err != nil {
 		return true, false, err
 	}
 	decoder := gob.NewDecoder(conn)

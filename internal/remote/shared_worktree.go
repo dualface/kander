@@ -28,6 +28,7 @@ type SharedExecution struct {
 }
 
 type sharedRun struct {
+	CommitProof string `json:"-"`
 	SharedExecution
 	MainIdentity fs.Identity               `json:"main_identity"`
 	PathIdentity fs.Identity               `json:"path_identity"`
@@ -116,10 +117,19 @@ func (s *Session) loadShared(dir, task string) (sharedRun, bool, error) {
 		!api.ValidIdentity(v.WorktreeID) || !api.ValidIdentity(v.ExecutionID) || v.Request.ExecutionID != v.ExecutionID || v.Request.Start == nil || v.ClaimKey == "" || !api.CommitSHA(v.Base) || !filepath.IsAbs(v.Main) {
 		return v, false, sharedConflict()
 	}
+	if v.Phase == "writing" || v.Phase == "drained" {
+		if err := s.acceptWriterReceipt(dir, &v); err != nil {
+			return v, false, err
+		}
+	}
 	return v, true, nil
 }
 
 func (s *Session) verifySharedPath(ctx context.Context, run sharedRun, freeze *board.HandoffChainFreeze, tip string) error {
+	return s.verifySharedCheckout(ctx, run, freeze, tip, false)
+}
+
+func (s *Session) verifySharedCheckout(ctx context.Context, run sharedRun, freeze *board.HandoffChainFreeze, tip string, resume bool) error {
 	if freeze == nil || freeze.WorktreeGeneration == 0 || freeze.WorktreeID != run.WorktreeID || freeze.HeadTaskID != run.Head || freeze.Binding.ProjectID != s.Info.ID || freeze.Binding.Remote != s.Info.Remote ||
 		run.Path != projectWorktreePath(run.Main, run.Head, freeze.WorktreeGeneration) || run.Branch != api.ExecutionBranch(s.Info.ID, run.Head, freeze.WorktreeGeneration) || !api.CommitSHA(tip) {
 		return sharedConflict()
@@ -191,7 +201,11 @@ func (s *Session) verifySharedPath(ctx context.Context, run sharedRun, freeze *b
 			return errors.Join(err, sharedConflict())
 		}
 	}
-	status, err := gitCommand(ctx, run.Path, "--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none")
+	statusArgs := []string{"--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none"}
+	if resume {
+		statusArgs = []string{"ls-files", "--unmerged", "-z"}
+	}
+	status, err := gitCommand(ctx, run.Path, statusArgs...)
 	if err != nil || status != "" {
 		return errors.Join(err, sharedConflict())
 	}

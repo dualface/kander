@@ -45,14 +45,17 @@ type WorktreeRebuild struct {
 	Isolation        string `json:"isolation"`
 }
 
+type HandoffStage = board.HandoffStage
+
 type HandoffCommitRequest struct {
-	Stage            board.HandoffStage `json:"stage,omitzero"`
-	ToTaskID         string             `json:"to_task_id"`
-	HeadBaseCommit   string             `json:"head_base_commit"`
-	HandoffCommit    string             `json:"handoff_commit"`
-	WorktreeID       string             `json:"worktree_id"`
-	HostClientID     string             `json:"host_client_id,omitempty"`
-	ExpectedRevision uint64             `json:"expected_revision,omitzero"`
+	StopWriteProof   string       `json:"-"`
+	Stage            HandoffStage `json:"stage,omitzero"`
+	ToTaskID         string       `json:"to_task_id"`
+	HeadBaseCommit   string       `json:"head_base_commit"`
+	HandoffCommit    string       `json:"handoff_commit"`
+	WorktreeID       string       `json:"worktree_id"`
+	HostClientID     string       `json:"host_client_id,omitempty"`
+	ExpectedRevision uint64       `json:"expected_revision,omitzero"`
 }
 
 type HandoffCommitResult struct {

@@ -38,7 +38,11 @@ func (p *Project) CommitHandoff(ctx context.Context, key, id string, req api.Han
 	if err := p.c.requireHandoffProtocol(ctx); err != nil {
 		return api.HandoffCommitResult{}, err
 	}
-	return doJSON[api.HandoffCommitResult](ctx, p.c, call{
+	hdr := http.Header{}
+	if req.StopWriteProof != "" {
+		hdr.Set(api.HeaderHandoffStopWriteToken, req.StopWriteProof)
+	}
+	return doJSON[api.HandoffCommitResult](ctx, p.c, call{headers: hdr,
 		method: http.MethodPost, path: p.path(taskPath(id, "handoff")...), body: req, key: key, claim: &claim,
 	})
 }

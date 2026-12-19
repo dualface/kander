@@ -61,7 +61,20 @@ func TestSharedWorktreeChild(t *testing.T) {
 	case "":
 		return
 	case "crash":
+		testassert.NoErr(t, os.WriteFile("head.txt", []byte("edited by writer"), 0600))
+		testassert.NoErr(t, os.WriteFile("user.txt", []byte("untracked by writer"), 0600))
 		os.Exit(12)
+	case "middle":
+		for path, want := range map[string]string{"head.txt": "edited by writer", "user.txt": "untracked by writer"} {
+			data, err := os.ReadFile(path)
+			testassert.NoErr(t, err)
+			testassert.Eq(t, string(data), want)
+		}
+		deliveryGit(t, ".", "add", "head.txt", "user.txt")
+	case "host-death":
+		testassert.NoErr(t, os.WriteFile("host-death.txt", []byte("orphan"), 0600))
+		time.Sleep(15 * time.Second)
+		return
 	case "parent":
 		inv := writerInvocation(t, "descendant")
 		cmd := exec.Command(inv.Argv[0], inv.Argv[1:]...)

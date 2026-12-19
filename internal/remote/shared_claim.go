@@ -192,7 +192,7 @@ func (s *Session) RecoverSharedWorktree(ctx context.Context, task, execution str
 			if err != nil {
 				return err
 			}
-			if err := s.verifySharedPath(ctx, run, view.Freeze, run.Tip); err != nil {
+			if err := s.verifySharedCheckout(ctx, run, view.Freeze, run.Tip, run.Phase == "drained"); err != nil {
 				return err
 			}
 			if run.Phase == "drained" {

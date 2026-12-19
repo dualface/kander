@@ -7,6 +7,6 @@ import (
 	"os/exec"
 )
 
-func SuperviseWriter(context.Context, *exec.Cmd, func() error) (bool, bool, error) {
+func SuperviseWriter(context.Context, *exec.Cmd, WriterSink, func() error) (bool, bool, error) {
 	return false, false, ErrProcessUnsupported
 }

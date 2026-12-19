@@ -1,10 +1,13 @@
 package server
 
 import (
+	"context"
+	"crypto/hmac"
 	"strings"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/handoffproof"
 )
 
 func (p *project) fillGrantTokens(g *api.ClaimGrant) {
@@ -12,6 +15,28 @@ func (p *project) fillGrantTokens(g *api.ClaimGrant) {
 	if g.Task.SharedWorktreeID != "" && board.HandoffToFrom(g.Task.Text) != "" {
 		g.StopWriteToken = p.server.stopWriteToken(p.info.ID, g.Task.TaskID, g.Claim.ExecutionID, g.Claim.Generation, g.Claim.ClientID)
 	}
+}
+
+func (p *project) verifySharedProof(id, client string, generation uint64, operation, worktree, to, commit, proof string) (bool, error) {
+	shared := false
+	err := p.readTx(context.Background(), func(r *board.ReadTx) error {
+		f, found, err := r.GetHandoffFreeze(id)
+		if err != nil || !found || f.WorktreeGeneration == 0 {
+			return err
+		}
+		shared = true
+		c, ok, err := p.readClaimTx(r, id)
+		if err != nil {
+			return err
+		}
+		secret := p.server.stopWriteToken(p.info.ID, id, c.ExecutionID, c.Generation, c.ClientID)
+		expected := handoffproof.Sign(secret, operation, worktree, to, commit)
+		if !ok || c.ClientID != client || c.Generation != generation || worktree != f.WorktreeID || to != f.OutgoingTaskID || !hmac.Equal([]byte(expected), []byte(proof)) {
+			return apiError(api.CodeStopWriteRequired, "shared handoff requires the origin supervisor proof for this operation and commit")
+		}
+		return nil
+	})
+	return shared, err
 }
 
 func bindSharedWorktree(tx *board.Tx, chain board.HandoffChainView, id, base string, generation uint64, host string) error {

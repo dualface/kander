@@ -2,8 +2,10 @@ package remote_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -12,6 +14,7 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
+	"github.com/dualface/kander/v2/internal/handoffproof"
 	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/testassert"
@@ -34,6 +37,15 @@ func (i *interruptedShared) Claim(ctx context.Context, key, task string, req api
 
 func (i *interruptedShared) Execution(ctx context.Context, key, task string, req api.ExecutionUpdate, claim client.Claim) (api.Task, error) {
 	card, err := i.ProjectService.Execution(ctx, key, task, req, claim)
+	if i.drop == "host-exit" && req.Action == api.ExecutionConfirm && err == nil {
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, e := os.Stat(os.Getenv("KANDER_TEST_HOST_FILE")); e == nil {
+				os.Exit(21)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
 	if i.drop == req.Action && err == nil {
 		return api.Task{}, errLostReply
 	}
@@ -134,6 +146,14 @@ func TestSharedWorktreeRestart(t *testing.T) {
 	recovered, err := s.RecoverSharedWorktree(ctx, next, middle.ExecutionID)
 	testassert.NoErr(t, err)
 	testassert.Eq(t, recovered, middle)
+	_, err = s.SubmitHandoff(ctx, middle, sharedStage())
+	testassert.Err(t, err)
+	gitDir := deliveryGit(t, middle.Path, "rev-parse", "--absolute-git-dir")
+	marker := filepath.Join(gitDir, "MERGE_HEAD")
+	testassert.NoErr(t, os.WriteFile(marker, []byte(middle.Base+"\n"), 0600))
+	_, err = s.RunSharedWriter(ctx, middle, first, writerInvocation(t, "middle"))
+	testassert.Err(t, err)
+	testassert.NoErr(t, os.Remove(marker))
 	_, err = s.RunSharedWriter(ctx, middle, "", writerInvocation(t, "duplicate"))
 	testassert.Err(t, err)
 	second, err := s.RunSharedWriter(ctx, middle, first, writerInvocation(t, "middle"))
@@ -312,4 +332,103 @@ func TestSharedWorktreeRebuild(t *testing.T) {
 			testassert.Eq(t, deliveryGit(t, run.Path, "rev-parse", "HEAD"), result.Record.HandoffCommit)
 		})
 	}
+}
+
+type sharedHostInput struct {
+	Server, Client, Home string
+	Info                 api.Project
+	Run                  remote.SharedExecution
+}
+
+func TestSharedWorktreeHostExit(t *testing.T) {
+	ctx := t.Context()
+	if data := os.Getenv("KANDER_TEST_SHARED_HOST"); data != "" {
+		var in sharedHostInput
+		testassert.NoErr(t, json.Unmarshal([]byte(data), &in))
+		cl, err := client.New(in.Server, in.Client)
+		testassert.NoErr(t, err)
+		s := &remote.Session{Client: cl, Project: &interruptedShared{ProjectService: cl.Project(in.Info.ID), drop: "host-exit"}, Info: in.Info, Home: in.Home, ServerURL: in.Server}
+		_, err = s.RunSharedWriter(ctx, in.Run, "", writerInvocation(t, "host-death"))
+		t.Fatalf("host did not exit: %v", err)
+	}
+	f := newIntegrationGitFixture(t)
+	s := f.a
+	cards, _ := sharedCards(t, s)
+	run := startShared(t, s, f.first, cards[0].TaskID, remote.SharedStart{Owner: "codex"})
+	in, err := json.Marshal(sharedHostInput{s.ServerURL, s.Client.ClientID(), s.Home, s.Info, run})
+	testassert.NoErr(t, err)
+	path, err := os.Executable()
+	testassert.NoErr(t, err)
+	cmd := exec.CommandContext(ctx, path, "-test.run=^TestSharedWorktreeHostExit$")
+	file := filepath.Join(run.Path, "host-death.txt")
+	cmd.Env = append(os.Environ(), "KANDER_TEST_SHARED_HOST="+string(in), "KANDER_TEST_HOST_FILE="+file)
+	cmd.Stderr = os.Stderr
+	err = cmd.Run()
+	var exit *exec.ExitError
+	testassert.True(t, errors.As(err, &exit) && exit.ExitCode() == 21, "%v", err)
+	var status remote.SharedWorktreeStatus
+	deadline := time.Now().Add(25 * time.Second)
+	for time.Now().Before(deadline) {
+		status, err = s.InspectSharedWorktree(ctx, run.TaskID)
+		if err == nil {
+			break
+		}
+		if !api.IsCode(err, api.CodeStopWriteRequired) {
+			t.Fatal(err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	testassert.NoErr(t, err)
+	testassert.Eq(t, status.Phase, "drained")
+	testassert.Eq(t, status.SharedExecution, run)
+	testassert.True(t, status.Attempt != "")
+	root, err := s.LocalDataRoot()
+	testassert.NoErr(t, err)
+	receipt := filepath.Join(root, "shared-worktrees", run.TaskID, run.TaskID+".drain.json")
+	testassert.NoErr(t, os.Rename(receipt, receipt+".hold"))
+	_, err = s.RecoverSharedWorktree(ctx, run.TaskID, run.ExecutionID)
+	testassert.True(t, api.IsCode(err, api.CodeStopWriteRequired), "%v", err)
+	testassert.NoErr(t, os.Rename(receipt+".hold", receipt))
+	recovered, err := s.RecoverSharedWorktree(ctx, run.TaskID, run.ExecutionID)
+	testassert.NoErr(t, err)
+	testassert.Eq(t, recovered, run)
+	data, err := os.ReadFile(file)
+	testassert.NoErr(t, err)
+	testassert.Eq(t, string(data), "orphan")
+	_, err = s.RunSharedWriter(ctx, recovered, status.Attempt, writerInvocation(t, "resumed"))
+	testassert.NoErr(t, err)
+}
+
+func TestSharedWorktreeServiceProof(t *testing.T) {
+	ctx := t.Context()
+	f := newIntegrationGitFixture(t)
+	s := f.a
+	run, next := preparedShared(t, f)
+	c, found, err := s.Credential(run.TaskID)
+	testassert.NoErr(t, err)
+	testassert.True(t, found)
+	tip := deliveryGit(t, run.Path, "rev-parse", "HEAD")
+	ev, err := s.PublishCommit(ctx, run.Path, run.TaskID, tip, c)
+	testassert.NoErr(t, err)
+	proof, ok, err := remote.ReadHandoffStopWriteProof(s.Home, s.ServerURL, s.Info.ID, run.TaskID)
+	testassert.NoErr(t, err)
+	testassert.True(t, ok)
+	req := api.HandoffCommitRequest{Stage: sharedStage(), ToTaskID: next, HeadBaseCommit: run.Base, HandoffCommit: tip, WorktreeID: run.WorktreeID, HostClientID: c.ClientID, ExpectedRevision: ev.CardRevision}
+	for _, invalid := range []string{"", proof.Token, handoffproof.Sign(proof.Token, "confirm", run.WorktreeID, next, tip), handoffproof.Sign(proof.Token, "commit", run.WorktreeID, next, run.Base)} {
+		req.StopWriteProof = invalid
+		_, err = s.Project.CommitHandoff(ctx, "", run.TaskID, req, *c.Claim())
+		testassert.True(t, api.IsCode(err, api.CodeStopWriteRequired), "%v", err)
+	}
+	result, err := s.SubmitHandoff(ctx, run, sharedStage())
+	testassert.NoErr(t, err)
+	stop := api.HandoffStopWriteRequest{FromGeneration: run.Generation, ToTaskID: next, WorktreeID: run.WorktreeID, HandoffCommit: tip, ConfirmationID: "attempt"}
+	_, err = s.Client.Project(s.Info.ID).ConfirmHandoffStopWrite(ctx, "", run.TaskID, stop, *c.Claim())
+	testassert.True(t, api.IsCode(err, api.CodeStopWriteRequired), "%v", err)
+	_, err = s.Project.ConfirmHandoffStopWriteWithToken(ctx, "", run.TaskID, stop, handoffproof.Sign(proof.Token, "commit", run.WorktreeID, next, tip))
+	testassert.True(t, api.IsCode(err, api.CodeStopWriteRequired), "%v", err)
+	view, err := s.Project.TaskHandoff(ctx, next)
+	testassert.NoErr(t, err)
+	testassert.True(t, view.IncomingRecord.SameCore(result.Record) && view.IncomingRecord.StopWrite == nil)
+	_, err = s.ConfirmSharedStop(ctx, f.second, next)
+	testassert.NoErr(t, err)
 }
