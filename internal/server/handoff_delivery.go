@@ -75,7 +75,7 @@ func (p *project) tailFacts(r *board.ReadTx, f board.HandoffChainFreeze, c claim
 	if err != nil {
 		return out, err
 	}
-	if progress.Status != "closed" || progress.PlanTarget != head || progress.EmptyRange != (head == h.Base) {
+	if progress.Status != "closed" || progress.PlanTarget != head {
 		return out, tailRefusal()
 	}
 	plan, err := r.ReadReviewPlan(progress.PlanID)
@@ -85,7 +85,7 @@ func (p *project) tailFacts(r *board.ReadTx, f board.HandoffChainFreeze, c claim
 	if !plan.Sealed {
 		return out, tailRefusal()
 	}
-	out.ReviewDigest, err = r.HandoffReviewDigest(plan, head == h.Base)
+	out.ReviewDigest, err = r.HandoffReviewDigest(plan, h)
 	if err != nil {
 		return out, err
 	}

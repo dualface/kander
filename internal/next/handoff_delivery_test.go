@@ -21,6 +21,10 @@ func TestSharedTailGuidance(t *testing.T) {
 	testassert.Eq(t, result.Phase, "deliver")
 	testassert.Eq(t, len(result.Commands), 0)
 	testassert.Contains(t, result.Step, "shared host")
+	s.Plan.Batches[0].TargetCommit, s.Progress.PlanTarget = testBase, testBase
+	result = Derive(s)
+	testassert.Eq(t, result.Phase, "complete")
+	testassert.NotContains(t, strings.Join(result.Commands, " "), "kander move")
 	s.Progress, s.Plan = sealedNoDeliveryPlan()
 	s.Plan.Batches[0].Base, s.Plan.Batches[0].TargetCommit = testBase, testBase
 	s.Progress.PlanTarget = testBase

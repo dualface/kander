@@ -98,6 +98,19 @@ func (p *project) completionIntegration(tx *board.Tx, task string, generation ui
 	if err != nil {
 		return api.Integration{}, err
 	}
+	if progress.Status == "closed" && !progress.EmptyRange && api.CommitSHA(progress.PlanTarget) {
+		f, ok, err := tx.GetHandoffFreeze(task)
+		if err != nil {
+			return api.Integration{}, err
+		}
+		if ok && f.Role == board.HandoffRoleTail && progress.PlanTarget == f.HeadBaseCommit {
+			h, err := tx.CumulativeReview(f)
+			if err != nil {
+				return api.Integration{}, err
+			}
+			progress.EmptyRange = h.Unchanged(progress.PlanTarget)
+		}
+	}
 	notApplicable, err := p.completionNotApplicableTx(&tx.ReadTx, task, progress)
 	if err != nil {
 		return api.Integration{}, err

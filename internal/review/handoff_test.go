@@ -43,16 +43,21 @@ func TestCumulativeReviewContext(t *testing.T) {
 	opts := archiveOptions{tasks: ids[1:]}
 	pin := reviewPinning{}
 	args := []string{"/repo", o, h, "PMQA", "tail goal", "prior findings"}
+	raw, err := json.Marshal(f.results)
+	testassert.NoErr(t, err)
+	_, err = f.review.CheckResults(raw, h, false)
+	testassert.NoErr(t, err)
+	_, err = f.review.CheckResults(raw, h, true)
+	testassert.Err(t, err)
+	_, err = opts.handoffArguments(store, args, &pin)
+	testassert.Err(t, err)
+	f.results.Cards[0].Criteria[0] = board.HandoffCriterion{Passed: true, Evidence: "initial failure resolved by tail"}
 	got, err := opts.handoffArguments(store, args, &pin)
 	testassert.NoErr(t, err)
 	testassert.Eq(t, pin.scale, "large")
 	testassert.Eq(t, got[4], string(f.review.Context()))
 	testassert.Eq(t, got[5], args[5]+f.results.Context())
-	testassert.Contains(t, got[5], `"passed":false`)
-	raw, err := json.Marshal(f.results)
-	testassert.NoErr(t, err)
-	_, err = f.review.CheckResults(raw, h, true)
-	testassert.Err(t, err)
+	testassert.Contains(t, got[5], "initial failure resolved by tail")
 	f.results.Cards = f.results.Cards[1:]
 	_, err = opts.handoffArguments(store, args, &pin)
 	testassert.Err(t, err)

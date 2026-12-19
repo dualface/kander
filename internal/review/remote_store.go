@@ -204,7 +204,7 @@ func (o *archiveOptions) handoffArguments(store reviewStore, args []string, pinn
 	if err != nil {
 		return nil, err
 	}
-	results, err := view.Review.CheckResults([]byte(doc.Text), args[2], false)
+	results, err := view.Review.CheckResults([]byte(doc.Text), args[2], true)
 	if err != nil {
 		return nil, err
 	}

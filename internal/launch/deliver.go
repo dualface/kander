@@ -217,7 +217,7 @@ func executeDelivery(ctx context.Context, session *remote.Session, cfg *config.C
 	if err != nil {
 		return result, err
 	}
-	if head != "" && head != commit {
+	if head != "" && (head != commit || head == task.HandoffBase) {
 		return result, deliverError("board.handoff_evidence", taskID)
 	}
 	result.Commit = commit

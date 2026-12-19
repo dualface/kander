@@ -192,7 +192,7 @@ func (r *ReadTx) CheckHandoffReviewInput(input ReviewInput, originals map[string
 		if err != nil {
 			return err
 		}
-		v, err := r.HandoffResults(h, input.Commit, false)
+		v, err := r.HandoffResults(h, input.Commit, true)
 		if err != nil {
 			return err
 		}
@@ -338,7 +338,7 @@ func (r *ReadTx) PrerequisiteComplete(s Snapshot) (bool, error) {
 	return c != nil, err
 }
 
-func (r *ReadTx) HandoffReviewDigest(p ReviewPlan, empty bool) (string, error) {
+func (r *ReadTx) HandoffReviewDigest(p ReviewPlan, h HandoffReview) (string, error) {
 	if err := r.CheckHandoffPlan(p); err != nil {
 		return "", err
 	}
@@ -348,8 +348,25 @@ func (r *ReadTx) HandoffReviewDigest(p ReviewPlan, empty bool) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if empty && (!closure.Git.NoDelivery || closure.Git.ObservedHead != b.TargetCommit || !ReviewNoDelivery(b)) {
-			return "", kanbanError("board.handoff_evidence", p.TaskIDs[0])
+		if b.TargetCommit == h.Base && (closure.Git.Head != h.Base || ReviewNoDelivery(b) && (!closure.Git.NoDelivery || closure.Git.ObservedHead != h.Base)) {
+			return "", kanbanError("board.handoff_evidence", h.Tail)
+		}
+		for _, role := range closure.Request.Roles {
+			run, err := r.ReadReviewRun(role.RunID)
+			if err != nil {
+				return "", err
+			}
+			context, err := r.ReadReviewInputFull(run.RunID, "review-context.md")
+			if err != nil {
+				return "", err
+			}
+			results, err := r.HandoffResults(h, run.Commit, true)
+			if err != nil {
+				return "", err
+			}
+			if !bytes.HasSuffix(context, []byte(results.Context())) {
+				return "", kanbanError("board.handoff_evidence", h.Tail)
+			}
 		}
 		material = append(material, ReviewDigest([]byte(reviewJSON(closure))))
 	}

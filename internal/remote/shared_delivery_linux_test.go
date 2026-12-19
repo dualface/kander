@@ -67,9 +67,13 @@ func (f *sharedFixture) reviewTail(t *testing.T, h board.HandoffReview, tip stri
 		}
 		results.Cards = append(results.Cards, item)
 	}
+	requireReview := !api.IsLocalRemote(s.Info.Remote)
+	if requireReview {
+		results.Cards[0].Criteria[0] = board.HandoffCriterion{Passed: false, Evidence: "awaiting retest"}
+	}
 	raw, err := json.Marshal(results)
 	testassert.NoErr(t, err)
-	_, err = h.CheckResults(raw, tip, true)
+	_, err = h.CheckResults(raw, tip, !requireReview)
 	testassert.NoErr(t, err)
 	task, err = s.Project.PutDocument(ctx, "", h.Tail, api.Document{Path: board.HandoffResultsPath(tip), Text: string(raw), ExpectedRevision: task.Revision}, c.Claim())
 	testassert.NoErr(t, err)
@@ -88,7 +92,7 @@ func (f *sharedFixture) reviewTail(t *testing.T, h board.HandoffReview, tip stri
 		testassert.Err(t, err)
 	}
 	b.Base, b.TargetCommit = h.Base, tip
-	if tip != h.Base && !api.IsLocalRemote(s.Info.Remote) {
+	if requireReview {
 		b.Requirements["PMQA"] = "required"
 	}
 	_, err = s.Project.ReviewPlan(ctx, "", plan, c.Claim())
@@ -105,7 +109,7 @@ func (f *sharedFixture) reviewTail(t *testing.T, h board.HandoffReview, tip stri
 	edges, _, err := board.ReviewClosureEdges(view, req)
 	testassert.NoErr(t, err)
 	git := board.ReviewGitEvidence{CWD: plan.CWD, Head: tip, Edges: edges, VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano)}
-	if tip == h.Base {
+	if board.ReviewNoDelivery(*b) {
 		git.NoDelivery = true
 		git.ObservedHead = tip
 	}
@@ -120,8 +124,22 @@ func (f *sharedFixture) reviewRun(t *testing.T, h board.HandoffReview, results b
 	proof.ReviewWriter = strings.Repeat("a", 64)
 	id := "tail-run"
 	input := board.ReviewInput{RunID: id, BatchID: b.BatchID, TaskIDs: b.TaskIDs, Role: "PMQA", Reviewer: "codex", Model: "test", Effort: "high", CWD: "/independent", ReportLanguage: "en", Base: h.Base, Commit: b.TargetCommit}
-	request := api.ReviewPrepare{Input: input, Originals: map[string][]byte{"task-context.md": []byte("tail only"), "review-context.md": []byte(results.Context())}, Version: "test", WriterHash: board.ReviewDigest([]byte(proof.ReviewWriter))}
+	request := api.ReviewPrepare{Input: input, Originals: map[string][]byte{"task-context.md": h.Context(), "review-context.md": []byte(results.Context())}, Version: "test", WriterHash: board.ReviewDigest([]byte(proof.ReviewWriter))}
 	_, err := s.Project.ReviewRuntime(ctx, "", id, "prepare", request, proof)
+	testassert.Err(t, err)
+	task, err := s.Project.Show(ctx, h.Tail)
+	testassert.NoErr(t, err)
+	results.Cards[0].Criteria[0] = board.HandoffCriterion{Passed: true, Evidence: "retested after initial failure"}
+	evidence, err := json.Marshal(results)
+	testassert.NoErr(t, err)
+	doc := api.Document{Path: board.HandoffResultsPath(b.TargetCommit), Text: string(evidence), ExpectedRevision: task.Revision}
+	_, err = s.Project.PutDocument(ctx, "", h.Tail, doc, f.credential.Claim())
+	testassert.NoErr(t, err)
+	_, err = s.Project.ReviewRuntime(ctx, "", id, "prepare", request, proof)
+	testassert.Err(t, err)
+	request.Originals["review-context.md"] = []byte(results.Context())
+	request.Originals["task-context.md"] = []byte("tail only")
+	_, err = s.Project.ReviewRuntime(ctx, "", id, "prepare", request, proof)
 	testassert.Err(t, err)
 	request.Originals["task-context.md"] = h.Context()
 	raw, err := s.Project.ReviewRuntime(ctx, "", id, "prepare", request, proof)
@@ -143,6 +161,12 @@ func (f *sharedFixture) reviewRun(t *testing.T, h board.HandoffReview, results b
 	testassert.NoErr(t, err)
 	_, err = s.Project.ReviewAction(ctx, "", "assign", board.ReviewAssignment{RunID: id, BatchID: b.BatchID, Author: "codex", Basis: "zero findings", Items: map[string][]string{}}, f.credential.Claim())
 	testassert.NoErr(t, err)
+	task, err = s.Project.Show(ctx, h.Tail)
+	testassert.NoErr(t, err)
+	doc.ExpectedRevision = task.Revision
+	doc.Text = strings.Replace(doc.Text, "retested after initial failure", "amended after review", 1)
+	_, err = s.Project.PutDocument(ctx, "", h.Tail, doc, f.credential.Claim())
+	testassert.Err(t, err)
 	return board.ReviewRoleConclusion{RunID: id, PassedAt: input.Commit, Basis: "cumulative check passed"}
 }
 
@@ -162,6 +186,7 @@ func TestSharedTailDelivery(t *testing.T) {
 		modes [3]string
 	}{
 		{"empty", true, [3]string{}},
+		{"empty-required", false, [3]string{}},
 		{"unchanged-tail", false, [3]string{"one", "two", ""}},
 		{"local", true, [3]string{"one", "", ""}},
 		{"fix", false, [3]string{"one", "", "fix"}},
@@ -204,7 +229,10 @@ func TestSharedTailDelivery(t *testing.T) {
 			}
 			outcome := "no_delivery"
 			var finish remote.VerifyCandidate
-			if tip != h.Base {
+			if tip == h.Base {
+				_, err = launch.DeliverShared(ctx, s, nil, run, "approved", "", nil)
+				testassert.Err(t, err)
+			} else {
 				outcome = "delivered"
 				_, err = s.PublishCommit(ctx, run.Path, h.Tail, tip, f.credential)
 				testassert.Err(t, err)

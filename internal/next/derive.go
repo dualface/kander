@@ -303,10 +303,10 @@ func deriveWorking(base Result, s Snapshot) Result {
 	if s.Progress.Status != "closed" {
 		return deriveReviewGate(base, s, "review progress status "+s.Progress.Status)
 	}
-	if isNoDeliveryPlan(s.Plan.Batches) {
+	commit := closedDeliveryCommit(s.Plan)
+	if isNoDeliveryPlan(s.Plan.Batches) || task.HandoffBase != "" && commit == task.HandoffBase {
 		return deriveWorkingNoDeliveryComplete(base, s)
 	}
-	commit := closedDeliveryCommit(s.Plan)
 	if s.Remote != "" {
 		base.Phase = "deliver"
 		base.Commands = []string{"kander deliver " + task.TaskID + " --decision <reference>"}
