@@ -20,6 +20,8 @@ inductive ProdWriteEntry where
   | postIssuesImport | postIssuesResultsSave | postPublications | postPublicationRosterParts
   | postPublicationConfirm | postHostHeartbeat | postStartOrders | postStartOrderAccept
   | postStartOrderFail | postStartOrderCancel
+  | postTaskHandoff | postTaskHandoffStopWrite | postStartAuthorizations
+  | postStartAuthorizationRevoke | postHandoffIntents
   | loopWorkerServe | loopSessionIntegrate | loopArchiveCleanupCompaction
   | loopStartOrderSweeper | loopWorkerHostAgent | loopIssueResultClient | loopOfflineImport
   | loopStartupOpenReopen
@@ -45,12 +47,14 @@ def ProdWriteEntry.all : List ProdWriteEntry :=
     .postPublications, .postPublicationRosterParts, .postPublicationConfirm,
     .postHostHeartbeat, .postStartOrders, .postStartOrderAccept,
     .postStartOrderFail, .postStartOrderCancel,
+    .postTaskHandoff, .postTaskHandoffStopWrite, .postStartAuthorizations,
+    .postStartAuthorizationRevoke, .postHandoffIntents,
     .loopWorkerServe, .loopSessionIntegrate,
     .loopArchiveCleanupCompaction, .loopStartOrderSweeper, .loopWorkerHostAgent,
     .loopIssueResultClient, .loopOfflineImport,
     .loopStartupOpenReopen, .loopClientGC, .loopWorkerReclaim, .loopOfflineGC ]
 
-theorem prodWriteEntry_count : ProdWriteEntry.all.length = 69 := by decide
+theorem prodWriteEntry_count : ProdWriteEntry.all.length = 74 := by decide
 
 theorem prodWriteEntry_complete (e : ProdWriteEntry) : e ∈ ProdWriteEntry.all := by
   cases e <;> decide
@@ -66,6 +70,7 @@ inductive ProdReadEntry where
   | getReviewEvidenceIncremental | getReviewEvidenceStatus | getReviewProgress | getPublication
   | getIssuesIndex | getEvents | getAllEvents | getProjectEventsHistory
   | getAllEventsHistory | getHosts | getStartOrder
+  | getTaskHandoff | getStartAuthorizations | getHandoffIntents
   | queryReviewsMembers | queryCheck | querySnapshot | queryGroupFacts | queryIssuesResultsView
   | embeddedTaskAccess | embeddedSubscribe | embeddedSubscribeAll
   deriving DecidableEq, Repr
@@ -81,10 +86,11 @@ def ProdReadEntry.all : List ProdReadEntry :=
     .getReviewEvidenceIncremental, .getReviewEvidenceStatus, .getReviewProgress,
     .getPublication, .getIssuesIndex, .getEvents, .getAllEvents,
     .getProjectEventsHistory, .getAllEventsHistory, .getHosts, .getStartOrder,
+    .getTaskHandoff, .getStartAuthorizations, .getHandoffIntents,
     .queryReviewsMembers, .queryCheck, .querySnapshot, .queryGroupFacts,
     .queryIssuesResultsView, .embeddedTaskAccess, .embeddedSubscribe, .embeddedSubscribeAll ]
 
-theorem prodReadEntry_count : ProdReadEntry.all.length = 47 := by decide
+theorem prodReadEntry_count : ProdReadEntry.all.length = 50 := by decide
 
 theorem prodReadEntry_complete (e : ProdReadEntry) : e ∈ ProdReadEntry.all := by
   cases e <;> decide
@@ -234,6 +240,7 @@ def OnlyEvidenceDoc (u u' : UnifiedState) : Prop :=
 
 def shellOwner : Shell → ProdWriteEntry
   | .wrapUpWitness => .postGroupReconcile
+  | .handoffContract => .postTaskHandoff
   | .clientReviewRuntime | .clientReviewPair => .postReviewsRuntimeAction
   | .clientPublicationRoute | .clientPublicationChecks => .postPublications
   | .reviewFindings | .reviewMechanical => .postReviewsBatchAggregate
@@ -246,6 +253,9 @@ def shellOwner : Shell → ProdWriteEntry
 
 def OnlyShell (entry : ProdWriteEntry) (u u' : UnifiedState) : Prop :=
   ∃ (k : Shell) (s : State), shellOwner k = entry ∧ u' = { u with control := putShell u.control k s }
+
+def OnlyHandoffContract (u u' : UnifiedState) : Prop :=
+  ∃ s : State, u' = { u with control := putShell u.control .handoffContract s }
 
 def OnlyPolicy (u u' : UnifiedState) : Prop :=
   u' = { u with control := { u.control with policy := u'.control.policy, policyLog := u'.control.policyLog } }
@@ -491,6 +501,11 @@ def entryAllows (entry : ProdWriteEntry) (u u' : UnifiedState) : Prop :=
   | .postStartOrderAccept => OnlyStartOrder OrderAccept u u'
   | .postStartOrderFail => OnlyStartOrder OrderFail u u'
   | .postStartOrderCancel => OnlyStartOrder OrderCancel u u'
+  | .postTaskHandoff => OnlyHandoffContract u u' ∨ OnlyShell entry u u'
+  | .postTaskHandoffStopWrite => OnlyHandoffContract u u'
+  | .postStartAuthorizations => OnlyHandoffContract u u'
+  | .postStartAuthorizationRevoke => OnlyHandoffContract u u'
+  | .postHandoffIntents => OnlyHandoffContract u u'
   | .loopStartOrderSweeper => OnlyStartOrder OrderSweep u u'
   | .loopWorkerHostAgent => (OnlyStartOrder OrderHost u u') ∨ OnlyShell entry u u'
   | .postReviewsPlan => OnlyMtReview u u' ∨ OnlyResJointReview u u'

@@ -7,22 +7,15 @@ import (
 	"github.com/dualface/kander/v2/internal/statemachine/cardmanagement"
 )
 
-// The card creation, document path protection, request confirmation, assignment,
-// decision mode, and decision recording guards are decided by the generated
-// kernel in internal/statemachine/cardmanagement
-// (formal/KanderFormal/Machines/CardManagement.lean). This file projects a card
-// snapshot into a kernel state and runs kernel events while preserving existing
-// localized error codes, hints, and error priorities. See
-// docs/formal-verification.md.
-
 var managementColumns = [cardmanagement.ColumnCount]string{
-	cardmanagement.ColumnBacklog:  "backlog",
-	cardmanagement.ColumnTodo:     "todo",
-	cardmanagement.ColumnWorking:  "working",
-	cardmanagement.ColumnReview:   "review",
-	cardmanagement.ColumnDone:     "done",
-	cardmanagement.ColumnArchived: "archived",
-	cardmanagement.ColumnTrash:    "trash",
+	cardmanagement.ColumnBacklog:   "backlog",
+	cardmanagement.ColumnTodo:      "todo",
+	cardmanagement.ColumnWorking:   "working",
+	cardmanagement.ColumnReview:    "review",
+	cardmanagement.ColumnDone:      "done",
+	cardmanagement.ColumnArchived:  "archived",
+	cardmanagement.ColumnTrash:     "trash",
+	cardmanagement.ColumnHandedOff: "handed_off",
 }
 
 func managementColumn(state string) (cardmanagement.Column, bool) {
@@ -62,8 +55,6 @@ func recordSectionCount(text, section string) uint64 {
 	return count
 }
 
-// projectCardManagement projects a committed board Snapshot into the persistent
-// cardmanagement kernel state.
 func projectCardManagement(s Snapshot) (cardmanagement.State, bool) {
 	col, ok := managementColumn(s.Entry.State)
 	if !ok {
@@ -107,8 +98,6 @@ func classifyDocPathKind(doc string) cardmanagement.DocPathKind {
 	return cardmanagement.DocPathKindOrdinary
 }
 
-// checkCreateCardGuard steps cardmanagement.CreateCard from the initial
-// non-existent card state via cardManagementStep.
 func checkCreateCardGuard(ev cardmanagement.CreateCard) (cardmanagement.State, bool) {
 	p := cardmanagement.Params{MaxConfirm: 1, MaxDecision: 1}
 	return cardManagementStep(cardmanagement.Initial(p), ev)
@@ -134,18 +123,11 @@ func checkPutDocumentUTF8Guard(utf8Valid bool, doc string) error {
 	return nil
 }
 
-// checkPutDocumentPathGuard enforces execution, wrap-up, path safety,
-// producer-owned paths, request.md on request cards, and non-spec contract
-// decision refusal via cardmanagement before spec validation and archived
-// checks so existing error priorities and hints stay unchanged.
 func checkPutDocumentPathGuard(s Snapshot, doc string, hasContractDecision bool, execErr, wrapErr, pathErr error) error {
 	ks, ok := projectCardManagement(s)
 	if !ok {
 		return kanbanError("board.transaction_invalid", s.Entry.State)
 	}
-	// Evaluate pre-spec guards independently of archived finality so spec
-	// validation and non-spec contract-decision errors retain exact priority;
-	// archived finality is enforced by checkPutDocumentCommitGuard on real ks.
 	preState := ks
 	preState.Column = cardmanagement.ColumnBacklog
 	kind := classifyDocPathKind(doc)
@@ -185,8 +167,6 @@ func checkPutDocumentPathGuard(s Snapshot, doc string, hasContractDecision bool,
 	return kanbanError("board.transaction_invalid", doc)
 }
 
-// checkPutDocumentCommitGuard runs the final cardmanagement.PutDocument gate
-// with the real snapshot column and spec validation verdict before tx.Put.
 func checkPutDocumentCommitGuard(s Snapshot, doc string, hasContractDecision bool, specErr error) error {
 	ks, ok := projectCardManagement(s)
 	if !ok {
@@ -242,8 +222,6 @@ func checkSetDecisionModeInputGuard(mode DecisionMode) error {
 	return nil
 }
 
-// checkPlainMoveToTodoGuard checks whether an ordinary (non-confirmation) move
-// from backlog to todo is blocked because the card is a request card.
 func checkPlainMoveToTodoGuard(s Snapshot) error {
 	ks, ok := projectCardManagement(s)
 	if !ok {

@@ -8,9 +8,9 @@ import (
 )
 
 func TestProtocol11EventConstants(t *testing.T) {
-	if ProtocolVersion != 12 || MinProtocolVersion != 5 || EventProtocolVersion != 11 || PrerequisiteProtocolVersion != 12 {
-		t.Fatalf("protocol versions = (%d, min=%d, event=%d, prereq=%d); want (12, min=5, event=11, prereq=12)",
-			ProtocolVersion, MinProtocolVersion, EventProtocolVersion, PrerequisiteProtocolVersion)
+	if ProtocolVersion != 13 || MinProtocolVersion != 5 || EventProtocolVersion != 11 || PrerequisiteProtocolVersion != 12 || HandoffProtocolVersion != 13 {
+		t.Fatalf("protocol versions = (%d, min=%d, event=%d, prereq=%d, handoff=%d); want (13, min=5, event=11, prereq=12, handoff=13)",
+			ProtocolVersion, MinProtocolVersion, EventProtocolVersion, PrerequisiteProtocolVersion, HandoffProtocolVersion)
 	}
 	if HeaderEventSource != "Kander-Event-Source" || HeaderEventHop != "Kander-Event-Hop" {
 		t.Fatalf("event headers = (%q, %q)", HeaderEventSource, HeaderEventHop)
@@ -96,15 +96,20 @@ func TestCanonicalEventTypesAndFilters(t *testing.T) {
 		EventTypeHostOffline,
 		EventTypeStartOrderCreated,
 		EventTypeStartOrderChanged,
+		EventTypeHandoffRecorded,
+		EventTypeHandoffStopWriteConfirmed,
+		EventTypeHandoffIntentChanged,
+		EventTypeStartAuthorizationCreated,
+		EventTypeStartAuthorizationRevoked,
 	}
-	if len(allTypes) != 41 {
-		t.Fatalf("expected 41 canonical event types, got %d", len(allTypes))
+	if len(allTypes) != 46 {
+		t.Fatalf("expected 46 canonical event types, got %d", len(allTypes))
 	}
-	if len(canonicalEventTypes) != 41 {
-		t.Fatalf("canonicalEventTypes map has %d entries; want 41", len(canonicalEventTypes))
+	if len(canonicalEventTypes) != 46 {
+		t.Fatalf("canonicalEventTypes map has %d entries; want 46", len(canonicalEventTypes))
 	}
-	if len(canonicalEventDomains) != 13 {
-		t.Fatalf("canonicalEventDomains map has %d entries; want 13", len(canonicalEventDomains))
+	if len(canonicalEventDomains) != 15 {
+		t.Fatalf("canonicalEventDomains map has %d entries; want 15", len(canonicalEventDomains))
 	}
 
 	seen := make(map[string]struct{}, len(allTypes))
@@ -131,7 +136,7 @@ func TestCanonicalEventTypesAndFilters(t *testing.T) {
 	domains := []string{
 		"project", "task", "claim", "request", "dispatch",
 		"delivery", "review", "integration", "issue", "residual",
-		"group", "host", "start_order",
+		"group", "host", "start_order", "handoff", "start_authorization",
 	}
 	for _, d := range domains {
 		pattern := d + ".*"
@@ -161,7 +166,6 @@ func TestCanonicalEventTypesAndFilters(t *testing.T) {
 		}
 	}
 
-	// Verify MatchEventType behavior.
 	if !MatchEventType(EventTypeTaskCreated, nil) {
 		t.Fatal("nil filters should match")
 	}
@@ -191,7 +195,6 @@ func TestCanonicalEventTypesAndFilters(t *testing.T) {
 func TestEventProtocolBackwardCompatibleJSON(t *testing.T) {
 	ts := time.Date(2026, 12, 14, 14, 0, 0, 123456789, time.UTC)
 
-	// Protocol 5-10 style event omits all new Protocol 11 fields.
 	legacy := Event{
 		Seq:    7,
 		Kind:   EventTaskChanged,
@@ -217,7 +220,6 @@ func TestEventProtocolBackwardCompatibleJSON(t *testing.T) {
 		}
 	}
 
-	// Protocol 5-10 EventPage omits has_more when false.
 	legacyPage := EventPage{
 		Cursor: "e:7",
 		Events: []Event{legacy},
@@ -234,7 +236,6 @@ func TestEventProtocolBackwardCompatibleJSON(t *testing.T) {
 		t.Fatalf("EventPage JSON unexpectedly contains has_more when false: %s", rawPage)
 	}
 
-	// Protocol 11 event round-trips every additive field including Data.
 	p11 := Event{
 		Seq:         8,
 		Kind:        EventGroupChanged,
@@ -267,7 +268,6 @@ func TestEventProtocolBackwardCompatibleJSON(t *testing.T) {
 		t.Fatalf("decoded Protocol 11 event mismatch: got %+v, want %+v", decoded, p11)
 	}
 
-	// EventHistoryPage marshals optional cursors with omitzero.
 	hist := EventHistoryPage{
 		Epoch:         "abcd",
 		PrunedThrough: 3,

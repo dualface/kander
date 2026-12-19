@@ -214,51 +214,68 @@ func refused(o api.StartOrder, message string) *api.Error {
 	return apiError(api.CodeStartOrderRefused, "start order "+o.ID+" is "+o.State+": "+message)
 }
 
-func (p *project) orderTarget(req api.NewStartOrder) (api.Task, hostRecord, bool, error) {
+func (p *project) orderTarget(req api.NewStartOrder) (api.Task, hostRecord, *board.SuccessorStartIntent, bool, bool, error) {
 	if !api.ValidHostName(req.Host) {
-		return api.Task{}, hostRecord{}, false, apiError(api.CodeInvalidRequest, "invalid host name")
+		return api.Task{}, hostRecord{}, nil, false, false, apiError(api.CodeInvalidRequest, "invalid host name")
 	}
 	if (req.Agent != "" && !api.ValidIdentity(req.Agent)) || (req.Launcher != "" && !api.ValidIdentity(req.Launcher)) {
-		return api.Task{}, hostRecord{}, false, apiError(api.CodeInvalidRequest, "invalid agent or launcher name")
+		return api.Task{}, hostRecord{}, nil, false, false, apiError(api.CodeInvalidRequest, "invalid agent or launcher name")
 	}
 	if err := p.requireBoundForStartOrder(); err != nil {
-		return api.Task{}, hostRecord{}, false, err
+		return api.Task{}, hostRecord{}, nil, false, false, err
 	}
 	task, err := p.show(req.TaskID)
 	if err != nil {
-		return api.Task{}, hostRecord{}, false, err
+		return api.Task{}, hostRecord{}, nil, false, false, err
 	}
 	if task.State != "todo" {
-		return api.Task{}, hostRecord{}, false, apiError(api.CodeTaskNotTodo, "task "+task.TaskID+" is in "+task.State+", not in todo")
-	}
-	hasDeliveryPrereqs, err := p.checkStandalonePrerequisites(task.TaskID, nil, req.PrerequisiteCheck)
-	if err != nil {
-		return api.Task{}, hostRecord{}, false, err
+		return api.Task{}, hostRecord{}, nil, false, false, apiError(api.CodeTaskNotTodo, "task "+task.TaskID+" is in "+task.State+", not in todo")
 	}
 	host, found := p.server.hostByName(req.Host)
 	if !found {
-		return api.Task{}, hostRecord{}, false, apiError(api.CodeHostUnknown, "no host named "+req.Host+" has sent a heartbeat to this server")
+		return api.Task{}, hostRecord{}, nil, false, false, apiError(api.CodeHostUnknown, "no host named "+req.Host+" has sent a heartbeat to this server")
 	}
-	return task, host, hasDeliveryPrereqs, p.decideAllowStartHost(host)
+	if err := p.decideAllowStartHost(host); err != nil {
+		return api.Task{}, hostRecord{}, nil, false, false, err
+	}
+	var intent *board.SuccessorStartIntent
+	var hasDeliveryPrereqs, needsHandoffProto bool
+	err = p.readTx(context.Background(), func(r *board.ReadTx) error {
+		snap, err := r.Snapshot(task.TaskID)
+		if err != nil {
+			return err
+		}
+		intent, hasDeliveryPrereqs, needsHandoffProto, err = p.checkStartOrderHandoffTx(r, snap, host, req)
+		return err
+	})
+	if err != nil {
+		return api.Task{}, hostRecord{}, nil, false, false, err
+	}
+	return task, host, intent, hasDeliveryPrereqs, needsHandoffProto, nil
 }
 
-func (p *project) createOrder(scope receiptScope, req api.NewStartOrder, requester string) outcome {
+func (p *project) createOrder(scope receiptScope, req api.NewStartOrder, requester string, peerProtocol int) outcome {
 	if err := p.lockBoard(); err != nil {
 		return outcome{err: err}
 	}
 	defer p.unlockBoard()
 	run := func() outcome {
-		task, host, hasDeliveryPrereqs, err := p.orderTarget(req)
+		task, host, intent, hasDeliveryPrereqs, needsHandoffProto, err := p.orderTarget(req)
 		if err != nil {
 			return outcome{err: err}
+		}
+		if needsHandoffProto && peerProtocol > 0 && peerProtocol < api.HandoffProtocolVersion {
+			return outcome{err: apiError(api.CodeProtocolIncompatible, "handoff start orders require protocol "+strconv.Itoa(api.HandoffProtocolVersion))}
 		}
 		now := p.server.now()
 		if now.Sub(host.LastHeartbeat) >= api.HostOnlineWindow {
 			return outcome{err: apiError(api.CodeHostOffline, "host "+host.Name+" sent its last heartbeat at "+host.LastHeartbeat.Format(time.RFC3339))}
 		}
 		requiredOrderProtocol := api.MinStartOrderProtocol
-		if hasDeliveryPrereqs {
-			requiredOrderProtocol = api.StartOrderProtocol
+		if needsHandoffProto {
+			requiredOrderProtocol = api.HandoffStartOrderProtocol
+		} else if hasDeliveryPrereqs {
+			requiredOrderProtocol = api.PrerequisiteStartOrderProtocol
 		}
 		if !host.Accepting || host.OrderProtocol < requiredOrderProtocol {
 			return outcome{err: apiError(api.CodeHostUnsupported, "host "+host.Name+" does not take start orders")}
@@ -287,14 +304,40 @@ func (p *project) createOrder(scope receiptScope, req api.NewStartOrder, request
 		if err != nil {
 			return outcome{err: err}
 		}
+		authID := req.AuthorizationID
+		intentKey := req.IntentDedupeKey
+		if intent != nil {
+			if authID == "" {
+				authID = intent.AuthorizationID
+			}
+			if intentKey == "" {
+				intentKey = intent.DedupeKey
+			}
+		}
 		o := api.StartOrder{
 			ID: id, ProjectID: p.info.ID, TaskID: task.TaskID, TargetClientID: host.ClientID, TargetHost: host.Name,
-			Agent: req.Agent, Launcher: req.Launcher, RequesterClientID: requester, CreatedAt: now, UpdatedAt: now,
+			Agent: req.Agent, Launcher: req.Launcher, RequesterClientID: requester,
+			StartMode: req.StartMode, AuthorizationID: authID, IntentDedupeKey: intentKey,
+			CreatedAt: now, UpdatedAt: now,
 		}
 		if !stepOrder(&o, startorder.Create{}, 0) {
 			return outcome{err: apiError(api.CodeInternal, "the start order kernel refused a new order")}
 		}
 		err = p.commitOrders(orderChanges{{order: o}}, scope.origin, scope.eventActor(requester), func(tx *board.Tx) error {
+			if intent != nil && (req.StartMode == api.StartModeAutoAdvance || req.AuthorizationID != "" || req.IntentDedupeKey != "") {
+				updatedIntent := *intent
+				updatedIntent.Status = board.IntentOrdered
+				updatedIntent.StartOrderID = o.ID
+				updatedIntent.UpdatedAt = now
+				if err := tx.PutSuccessorStartIntent(updatedIntent); err != nil {
+					return err
+				}
+				if iev, err := newHandoffIntentEvent(p.info, updatedIntent, scope.origin, scope.eventActor(requester), now); err != nil {
+					return err
+				} else if err := p.stageOutboxBatch(tx, []api.Event{iev}); err != nil {
+					return err
+				}
+			}
 			return p.stageOperationReceiptStatusTx(tx, scope, "start-order", req, http.StatusCreated, o)
 		})
 		return result(http.StatusCreated, o, err)
@@ -303,7 +346,7 @@ func (p *project) createOrder(scope receiptScope, req api.NewStartOrder, request
 		if !p.bindingIsLocal() {
 			return nil
 		}
-		_, _, _, err := p.orderTarget(req)
+		_, _, _, _, _, err := p.orderTarget(req)
 		return err
 	}
 	return p.idempotentChecked(scope, "start-order", req, check, run, func() (outcome, bool) { return outcome{}, false })
@@ -545,7 +588,7 @@ func (s *Server) startOrderRoutes(mux *routeTable) {
 		if err := decode(r, &req); err != nil {
 			return outcome{err: err}
 		}
-		return p.createOrder(scopeOf(r), req, r.Header.Get(api.HeaderClientID))
+		return p.createOrder(scopeOf(r), req, r.Header.Get(api.HeaderClientID), peerProtocolOf(r))
 	})
 	s.projectRoute(mux, "GET "+api.StartOrderRoute, func(p *project, r *http.Request) outcome {
 		o, found, err := p.readOrder(r.PathValue("order"))

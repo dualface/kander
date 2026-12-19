@@ -16,6 +16,7 @@ const (
 	projectStoreSchemaVersion = 1
 
 	ServiceControlGroup   = "00000000-service-group"
+	HandoffControlGroup   = "00000000-handoff-group"
 	ReviewControlGroup    = reviewControlGroup
 	PruneControlGroup     = pruneControlGroup
 	DispatchControlGroup  = dispatchRegistry

@@ -161,7 +161,7 @@ func ValidateTaskDependencyGraph(board Board, taskID string, documents map[strin
 	return rootDeps, nil
 }
 
-var contractCheckStates = map[string]struct{}{"todo": {}, "working": {}, "review": {}}
+var contractCheckStates = map[string]struct{}{"todo": {}, "working": {}, "handed_off": {}, "review": {}}
 
 func contractProblems(board Board) []Problem {
 	ids := make([]string, 0, len(board.Entries))
@@ -328,5 +328,6 @@ func dependencyProblems(board Board, selected map[string]struct{}, skipStates ma
 			visit(root)
 		}
 	}
+	problems = append(problems, handoffProblems(board, selected, skipStates)...)
 	return problems
 }

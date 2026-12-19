@@ -297,6 +297,11 @@ var productionEntries = map[string]string{
 	"POST /api/v1/projects/{project}/start-orders/{order}/accept":                       "ProdWriteEntry.postStartOrderAccept",
 	"POST /api/v1/projects/{project}/start-orders/{order}/fail":                         "ProdWriteEntry.postStartOrderFail",
 	"POST /api/v1/projects/{project}/start-orders/{order}/cancel":                       "ProdWriteEntry.postStartOrderCancel",
+	"POST /api/v1/projects/{project}/tasks/{task}/handoff":                              "ProdWriteEntry.postTaskHandoff",
+	"POST /api/v1/projects/{project}/tasks/{task}/handoff/stop-write":                   "ProdWriteEntry.postTaskHandoffStopWrite",
+	"POST /api/v1/projects/{project}/start-authorizations":                              "ProdWriteEntry.postStartAuthorizations",
+	"POST /api/v1/projects/{project}/start-authorizations/{authorization}/revoke":       "ProdWriteEntry.postStartAuthorizationRevoke",
+	"POST /api/v1/projects/{project}/handoff-intents":                                   "ProdWriteEntry.postHandoffIntents",
 	"GET /api/v1/projects":                                                              "ProdReadEntry.getProjects",
 	"GET /api/v1/projects/{project}":                                                    "ProdReadEntry.getProject",
 	"GET /api/v1/projects/{project}/policy":                                             "ProdReadEntry.getProjectPolicy",
@@ -336,6 +341,9 @@ var productionEntries = map[string]string{
 	"GET /api/v1/events/history":                                                        "ProdReadEntry.getAllEventsHistory",
 	"GET /api/v1/hosts":                                                                 "ProdReadEntry.getHosts",
 	"GET /api/v1/projects/{project}/start-orders/{order}":                               "ProdReadEntry.getStartOrder",
+	"GET /api/v1/projects/{project}/tasks/{task}/handoff":                               "ProdReadEntry.getTaskHandoff",
+	"GET /api/v1/projects/{project}/start-authorizations":                               "ProdReadEntry.getStartAuthorizations",
+	"GET /api/v1/projects/{project}/handoff-intents":                                    "ProdReadEntry.getHandoffIntents",
 }
 
 func leanEntrySet(t *testing.T, src string, kind string) map[string]bool {

@@ -14,11 +14,12 @@ import (
 )
 
 const (
-	ProtocolVersion             = 12
+	ProtocolVersion             = 13
 	MinProtocolVersion          = 5
 	AssessmentProtocolVersion   = 10
 	EventProtocolVersion        = 11
 	PrerequisiteProtocolVersion = 12
+	HandoffProtocolVersion      = 13
 )
 
 const (
@@ -168,6 +169,7 @@ type TaskSummary struct {
 	Scale        string       `json:"scale,omitempty"`
 	Type         string       `json:"type"`
 	TaskGroup    string       `json:"task_group"`
+	HandoffTo    string       `json:"handoff_to,omitempty"`
 	Owner        string       `json:"owner"`
 	Submitter    string       `json:"submitter"`
 	Request      bool         `json:"request"`
@@ -273,6 +275,10 @@ type ClaimRequest struct {
 	BranchMode         string                   `json:"branch_mode,omitempty"`
 	StartOrderID       string                   `json:"start_order_id,omitempty"`
 	PrerequisiteCheck  *PrerequisiteAttestation `json:"prerequisite_check,omitempty"`
+	StartMode          string                   `json:"start_mode,omitempty"`
+	AuthorizationID    string                   `json:"authorization_id,omitempty"`
+	IntentDedupeKey    string                   `json:"intent_dedupe_key,omitempty"`
+	HandoffCheck       *HandoffClaimCheck       `json:"handoff_check,omitempty"`
 }
 
 type StartInput struct {

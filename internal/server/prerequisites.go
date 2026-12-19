@@ -128,6 +128,15 @@ func (p *project) checkStandalonePrerequisitesTx(r *board.ReadTx, snap board.Sna
 				return err
 			}
 		}
+		if inHandoffs, err := r.IncomingHandoffs(currentID); err != nil {
+			return err
+		} else {
+			for _, predID := range inHandoffs {
+				if !slices.Contains(nextIDs, predID) {
+					nextIDs = append(nextIDs, predID)
+				}
+			}
+		}
 		for _, nextID := range nextIDs {
 			if err := visit(nextID); err != nil {
 				return err
@@ -142,6 +151,9 @@ func (p *project) checkStandalonePrerequisitesTx(r *board.ReadTx, snap board.Sna
 	}
 	var deliveryPrereqs []string
 	for _, prereqID := range directExpanded {
+		if err := board.ValidateExternalPrerequisiteTarget(r, rootID, prereqID); err != nil {
+			return false, err
+		}
 		prereqSnap, ok := snapshots[prereqID]
 		if !ok {
 			var err error
@@ -206,14 +218,7 @@ func (p *project) prereqHasDeliveryTx(r *board.ReadTx, taskID string) (bool, err
 	return p.hasPublishedDeliveryTx(r, taskID)
 }
 
-func (p *project) resolveExpectedTargetBranch(taskText string, snapshot *api.BranchSnapshot) (string, error) {
-	explicit, err := board.IntegrationTargetOf(taskText)
-	if err != nil {
-		return "", err
-	}
-	if explicit != "" {
-		return explicit, nil
-	}
+func (p *project) projectDefaultTargetBranch(snapshot *api.BranchSnapshot) (string, error) {
 	if snapshot != nil && strings.TrimSpace(snapshot.BranchMode) != "" {
 		return config.MainlineBranchFor(snapshot.BranchMode), nil
 	}
@@ -225,6 +230,17 @@ func (p *project) resolveExpectedTargetBranch(taskText string, snapshot *api.Bra
 		return config.MainlineBranchFor(values.Git.BranchMode), nil
 	}
 	return "", nil
+}
+
+func (p *project) resolveExpectedTargetBranch(taskText string, snapshot *api.BranchSnapshot) (string, error) {
+	explicit, err := board.IntegrationTargetOf(taskText)
+	if err != nil {
+		return "", err
+	}
+	if explicit != "" {
+		return explicit, nil
+	}
+	return p.projectDefaultTargetBranch(snapshot)
 }
 
 func validPrerequisiteAttestation(attest *api.PrerequisiteAttestation, revision uint64, expectedTarget string, requiredIDs []string) bool {

@@ -57,8 +57,20 @@ func (p *project) bindingBlockers() (b BindingBlockers, err error) {
 			return err
 		}
 		for id, entry := range snapshot.Entries {
-			if entry.State == "working" || entry.State == "review" {
+			if entry.State == "working" || entry.State == "handed_off" || entry.State == "review" {
 				b.Cards = append(b.Cards, id)
+			}
+		}
+		freezes, err := r.ListHandoffFreezes()
+		if err != nil {
+			return err
+		}
+		for _, freeze := range freezes {
+			tailEntry, found := snapshot.Entries[freeze.TailTaskID]
+			if !found || (tailEntry.State != "done" && tailEntry.State != "archived" && tailEntry.State != "trash") {
+				if !slices.Contains(b.Cards, freeze.HeadTaskID) {
+					b.Cards = append(b.Cards, freeze.HeadTaskID)
+				}
 			}
 		}
 		docs, err := r.ListGroupDocuments(serviceGroup, "integrations/")

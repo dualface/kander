@@ -58,6 +58,7 @@ var catalogFiles = []string{
 	"locales/uninstall/en.json", "locales/uninstall/zh-CN.json", "locales/uninstall/ja.json",
 	"locales/server/en.json", "locales/server/zh-CN.json", "locales/server/ja.json",
 	"locales/document/en.json", "locales/document/zh-CN.json", "locales/document/ja.json",
+	"locales/handoff/en.json", "locales/handoff/zh-CN.json", "locales/handoff/ja.json",
 	"locales/integrationtarget/en.json", "locales/integrationtarget/zh-CN.json", "locales/integrationtarget/ja.json",
 	"locales/refusal/en.json", "locales/refusal/zh-CN.json", "locales/refusal/ja.json",
 	"locales/dispatchevidence/en.json", "locales/dispatchevidence/zh-CN.json", "locales/dispatchevidence/ja.json",

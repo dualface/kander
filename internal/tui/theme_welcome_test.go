@@ -63,13 +63,14 @@ func TestThemePaletteGoldenLightAndDark(t *testing.T) {
 		Warn:      "#c62828",
 		OK:        "#2e7d32",
 		Headings: map[string]lipgloss.Color{
-			"backlog":  "#0e7490",
-			"todo":     "#a16207",
-			"working":  "#1d4ed8",
-			"review":   "#9d2ec5",
-			"done":     "#15803d",
-			"archived": "#7e22ce",
-			"trash":    "#b91c1c",
+			"backlog":    "#0e7490",
+			"todo":       "#a16207",
+			"working":    "#1d4ed8",
+			"handed_off": "#1d4ed8",
+			"review":     "#9d2ec5",
+			"done":       "#15803d",
+			"archived":   "#7e22ce",
+			"trash":      "#b91c1c",
 		},
 	}
 	wantDark := palette{
@@ -86,13 +87,14 @@ func TestThemePaletteGoldenLightAndDark(t *testing.T) {
 		Warn:      "#f07178",
 		OK:        "#7fd17f",
 		Headings: map[string]lipgloss.Color{
-			"backlog":  "#4dd0e1",
-			"todo":     "#e6c35c",
-			"working":  "#6ea8fe",
-			"review":   "#d670d6",
-			"done":     "#7fd17f",
-			"archived": "#c084d0",
-			"trash":    "#f07178",
+			"backlog":    "#4dd0e1",
+			"todo":       "#e6c35c",
+			"working":    "#6ea8fe",
+			"handed_off": "#6ea8fe",
+			"review":     "#d670d6",
+			"done":       "#7fd17f",
+			"archived":   "#c084d0",
+			"trash":      "#f07178",
 		},
 	}
 	testassert.DeepEq(t, themePalette("light"), wantLight, "light")

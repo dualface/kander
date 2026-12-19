@@ -19,6 +19,7 @@ type TaskSummary struct {
 	Scale            string       `json:"scale,omitempty"`
 	Type             string       `json:"type"`
 	TaskGroup        string       `json:"task_group"`
+	HandoffTo        string       `json:"handoff_to,omitempty"`
 	Owner            string       `json:"owner"`
 	Submitter        string       `json:"submitter"`
 	Request          bool         `json:"request"`
@@ -45,7 +46,7 @@ type BoardView struct {
 
 func TaskDisplayTime(entry Entry, text string) string {
 	switch entry.State {
-	case "working", "review":
+	case "working", "handed_off", "review":
 		if value := MetadataFrom(text, FieldStartedAt); value != "" {
 			return value
 		}
@@ -80,7 +81,7 @@ func TaskSummaryOf(entry Entry, text string) TaskSummary {
 	return TaskSummary{
 		TaskID: entry.TaskID, Title: TitleFrom(text), State: entry.State, Kind: kind,
 		Difficulty: MetadataFrom(text, FieldDifficulty), Risk: MetadataFrom(text, FieldRisk), Scale: MetadataFrom(text, FieldScale),
-		Type: taskType, TaskGroup: taskGroupFrom(text), Owner: MetadataFrom(text, FieldOwner), Submitter: MetadataFrom(text, FieldSubmitter),
+		Type: taskType, TaskGroup: taskGroupFrom(text), HandoffTo: HandoffToFrom(text), Owner: MetadataFrom(text, FieldOwner), Submitter: MetadataFrom(text, FieldSubmitter),
 		Request: IsRequestCard(text), Assignee: MetadataFrom(text, FieldAssignee), DecisionMode: DecisionModeOf(text),
 		CreatedAt: MetadataFrom(text, FieldCreatedAt), StartedAt: MetadataFrom(text, FieldStartedAt), CompletedAt: MetadataFrom(text, FieldFinishedAt),
 		Time: TaskDisplayTime(entry, text), Result: resultFrom(text), Session: MetadataFrom(text, FieldSession), Window: MetadataFrom(text, FieldWindow),

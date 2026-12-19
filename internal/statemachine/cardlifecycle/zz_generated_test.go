@@ -8,7 +8,7 @@ import (
 	"github.com/dualface/kander/v2/internal/statemachine/vectortest"
 )
 
-var columnNames = [ColumnCount]string{"backlog", "todo", "working", "review", "done", "archived", "trash"}
+var columnNames = [ColumnCount]string{"backlog", "todo", "working", "review", "done", "archived", "trash", "handedOff"}
 
 var changeNames = [ChangeCount]string{"none", "ticks", "other"}
 
@@ -19,8 +19,8 @@ var vectorParams = []Params{
 var vectorEvents = []Event{
 	Move{}, Move{To: ColumnTodo}, Move{To: ColumnWorking}, Move{To: ColumnReview}, Move{To: ColumnDone},
 	Move{To: ColumnArchived, Member: true}, Move{To: ColumnArchived}, Move{To: ColumnTrash, Member: true},
-	Rollback{ToTodo: true, Owns: true}, Rollback{Owns: true}, Rollback{ToTodo: true}, DispatchMove{Authorized: true},
-	DispatchMove{}, Recover{Cas: true, Blocked: true, Unbound: true, Settled: true},
+	Move{To: ColumnHandedOff}, Rollback{ToTodo: true, Owns: true}, Rollback{Owns: true}, Rollback{ToTodo: true},
+	DispatchMove{Authorized: true}, DispatchMove{}, Recover{Cas: true, Blocked: true, Unbound: true, Settled: true},
 	Recover{Cas: true, Blocked: true, Unbound: true}, Update{}, Update{Change: ChangeTicks}, Update{Change: ChangeOther},
 	Update{Change: ChangeOther, Decision: true},
 }

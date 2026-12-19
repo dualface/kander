@@ -154,7 +154,7 @@ func collectState(ctx context.Context, session *remote.Session, cfg *config.Conf
 		return snap, nil
 	}
 	switch task.State {
-	case "backlog", "todo", "done", "archived", "trash":
+	case "backlog", "todo", "handed_off", "done", "archived", "trash":
 		return snap, nil
 	case "working", "review":
 	default:

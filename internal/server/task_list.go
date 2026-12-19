@@ -103,6 +103,7 @@ func (p *project) list(ctx context.Context, query api.TaskListOptions) (api.Task
 	}
 	var rows []board.TaskRow
 	var more bool
+	var outgoing map[string]string
 	err = p.readTx(ctx, func(r *board.ReadTx) error {
 		var e error
 		rows, more, e = r.ListTasks(board.TaskListQuery{
@@ -114,12 +115,16 @@ func (p *project) list(ctx context.Context, query api.TaskListOptions) (api.Task
 			Search:       query.Search,
 			Limit:        query.Limit,
 		}, after)
+		if e != nil {
+			return e
+		}
+		outgoing, _, e = r.AllHandoffEdges()
 		return e
 	})
 	if err != nil {
 		return api.TaskList{}, err
 	}
-	out := makeTaskList(rows, nil, cursor, p.server.now())
+	out := makeTaskList(rows, outgoing, nil, cursor, p.server.now())
 	if more {
 		last := rows[len(rows)-1].Position()
 		raw, _ := json.Marshal(taskListCursor{Scope: p.pageScope(query), Position: last})
@@ -128,10 +133,14 @@ func (p *project) list(ctx context.Context, query api.TaskListOptions) (api.Task
 	return out, nil
 }
 
-func makeTaskList(rows []board.TaskRow, warnings []string, cursor string, now time.Time) api.TaskList {
+func makeTaskList(rows []board.TaskRow, outgoing map[string]string, warnings []string, cursor string, now time.Time) api.TaskList {
 	out := api.TaskList{ObservedAt: now, Cursor: cursor, Warnings: warnings, Tasks: make([]api.TaskSummary, 0, len(rows))}
 	for _, row := range rows {
 		t := row.Summary
+		handoffTo := t.HandoffTo
+		if handoffTo == "" && outgoing != nil {
+			handoffTo = outgoing[t.TaskID]
+		}
 		task := api.TaskSummary{
 			Difficulty:   t.Difficulty,
 			Risk:         t.Risk,
@@ -145,6 +154,7 @@ func makeTaskList(rows []board.TaskRow, warnings []string, cursor string, now ti
 			Session:      t.Session,
 			Window:       t.Window,
 			TaskGroup:    t.TaskGroup,
+			HandoffTo:    handoffTo,
 			Owner:        t.Owner,
 			Submitter:    t.Submitter,
 			Request:      t.Request,

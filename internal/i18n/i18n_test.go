@@ -65,6 +65,7 @@ var testCatalogFiles = []string{
 	"locales/server/%s.json",
 	"locales/decision/%s.json",
 	"locales/document/%s.json",
+	"locales/handoff/%s.json",
 	"locales/integrationtarget/%s.json",
 	"locales/refusal/%s.json",
 	"locales/dispatchevidence/%s.json",

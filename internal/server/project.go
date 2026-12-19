@@ -476,6 +476,9 @@ func (p *project) move(scope receiptScope, id string, req api.Move, h holder) ou
 					}
 				}
 				if !replayed {
+					if err := p.cancelHandoffIntentsOnTerminalTx(tx, id, req.State, scope.origin, moveActor, &outbox, &orders, p.server.now()); err != nil {
+						return err
+					}
 					return p.collectMoveEvents(&outbox, task, from, req, claimed, claim, stagedDispatch, scope, moveActor)
 				}
 				return nil
@@ -604,7 +607,7 @@ func (p *project) claim(scope receiptScope, id string, req api.ClaimRequest) out
 			if snap.Entry.State != "todo" {
 				return apiError(api.CodeRevisionConflict, "task is no longer todo")
 			}
-			if _, err := p.checkStandalonePrerequisitesTx(&tx.ReadTx, snap, r.BranchSnapshot, req.PrerequisiteCheck); err != nil {
+			if err := p.checkAndStageClaimHandoffTx(tx, snap, r, req, now); err != nil {
 				return err
 			}
 			if req.Start != nil {

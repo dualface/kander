@@ -288,6 +288,9 @@ func (s *Server) registerRoutes(mux *routeTable) {
 		if !checkPutDocumentHTTPGuard(doc.Path == r.PathValue("path"), true) {
 			return outcome{err: apiError(api.CodeInvalidRequest, "document path does not match the URL")}
 		}
+		if err := p.requireHandoffPeerForSpec(r, doc); err != nil {
+			return outcome{err: err}
+		}
 		return p.putDocument(scopeOf(r), r.PathValue("task"), doc, holderOf(r))
 	})
 	s.projectRoute(mux, "POST "+task+"/move", func(p *project, r *http.Request) outcome {
@@ -393,6 +396,7 @@ func (s *Server) registerRoutes(mux *routeTable) {
 	s.publicationRoutes(mux)
 	s.hostRoutes(mux)
 	s.startOrderRoutes(mux)
+	s.handoffRoutes(mux)
 }
 
 func result(status int, body any, err error) outcome {
@@ -435,6 +439,9 @@ func (s *Server) projectRoute(mux *routeTable, pattern string, fn func(*project,
 		}
 		return func() outcome {
 			if !read {
+				if err := p.requireHandoffPeerForTaskWrite(r); err != nil {
+					return outcome{err: err}
+				}
 				return fn(p, r)
 			}
 			if err := p.lockBoard(); err != nil {

@@ -8,7 +8,7 @@ import (
 	"github.com/dualface/kander/v2/internal/statemachine/vectortest"
 )
 
-var columnNames = [ColumnCount]string{"backlog", "todo", "working", "review", "done", "archived", "trash"}
+var columnNames = [ColumnCount]string{"backlog", "todo", "working", "review", "done", "archived", "trash", "handedOff"}
 
 var decisionModeNames = [DecisionModeCount]string{"leader", "assignee"}
 

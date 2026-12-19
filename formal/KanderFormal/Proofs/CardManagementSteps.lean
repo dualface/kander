@@ -39,7 +39,7 @@ def initCS : CS := {
 }
 
 structure Bounds (p : Params) (x : CS) : Prop where
-  col     : x.column < 7
+  col     : x.column < 8
   mode    : x.decisionMode < 2
   confirm : x.confirmCount ≤ p "maxConfirm"
   dec     : x.decisionCount ≤ p "maxDecision"
@@ -61,9 +61,10 @@ theorem eval_notFinal {p : Params} {x : CS} {args : List (String × Val)} :
 def inTableFn (c to : Nat) : Bool :=
   ((c == 0) && ((to == 1) || ((to == 5) || (to == 6)))) ||
   (((c == 1) && ((to == 0) || ((to == 2) || ((to == 5) || (to == 6))))) ||
-  (((c == 2) && ((to == 3) || ((to == 4) || ((to == 5) || (to == 6))))) ||
+  (((c == 2) && ((to == 7) || ((to == 3) || ((to == 4) || ((to == 5) || (to == 6)))))) ||
   (((c == 3) && ((to == 2) || ((to == 4) || ((to == 5) || (to == 6))))) ||
-  (((c == 4) && ((to == 5) || (to == 6))) || false))))
+  (((c == 4) && ((to == 5) || (to == 6))) ||
+  (((c == 7) && ((to == 5) || (to == 6))) || false)))))
 
 def nextCreateCard (hasReq : Bool) : CS := {
   cardExists := true
@@ -98,7 +99,7 @@ theorem step_createCard (p : Params) (x : CS)
 
 theorem step_lifecycleMove (p : Params) (x : CS) (to : Nat) :
     step M p (enc x) ⟨"lifecycleMove", [enumV to]⟩ =
-    if to < 7 ∧ x.cardExists = true ∧ inTableFn x.column to = true ∧
+    if to < 8 ∧ x.cardExists = true ∧ inTableFn x.column to = true ∧
         !(x.isRequest && (x.column == 0) && (to == 1)) = true then
       some (enc { x with column := to })
     else none := by

@@ -11,7 +11,7 @@ import (
 var kernelColumns = [cardlifecycle.ColumnCount]string{
 	cardlifecycle.ColumnBacklog: "backlog", cardlifecycle.ColumnTodo: "todo", cardlifecycle.ColumnWorking: "working",
 	cardlifecycle.ColumnReview: "review", cardlifecycle.ColumnDone: "done", cardlifecycle.ColumnArchived: "archived",
-	cardlifecycle.ColumnTrash: "trash",
+	cardlifecycle.ColumnTrash: "trash", cardlifecycle.ColumnHandedOff: "handed_off",
 }
 
 func kernelColumn(state string) (cardlifecycle.Column, bool) {

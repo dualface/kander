@@ -323,10 +323,14 @@ func (tx *Tx) PutTaskRaw(taskID, state string, revision uint64, opID string, con
 	_, err = tx.exec.ExecContext(tx.ctx,
 		`INSERT INTO task_documents (task_id, path, content, updated_at) VALUES (?, 'spec.md', ?, ?) ON CONFLICT(task_id, path) DO UPDATE SET content = excluded.content, updated_at = excluded.updated_at`,
 		id, []byte(specText), tx.nowText())
-	if err == nil {
-		tx.markTaskChanged(id)
+	if err != nil {
+		return err
 	}
-	return err
+	if err := tx.syncHandoffEdgeIndex(id, normalized); err != nil {
+		return err
+	}
+	tx.markTaskChanged(id)
+	return nil
 }
 
 func (tx *Tx) PutDocument(taskID, docPath string, content []byte) error {

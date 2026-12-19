@@ -6,7 +6,7 @@ var workflowSites = []workflowSite{
 		"move/transition": {`call p.move`},
 	}},
 
-	{"project.go", `move`, 13, 0, map[string][]string{
+	{"project.go", `move`, 14, 0, map[string][]string{
 		"move/transition": {
 			`req.State == "working" && from != "review" && !(from == "working" && req.Authorization.DispatchID != "")`,
 			`!replayed`,

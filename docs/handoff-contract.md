@@ -1,0 +1,89 @@
+# Linear Worktree Handoff Contract
+
+Kander supports linear, shared-worktree task handoffs using a single user-facing metadata field (`HANDOFF_TO`), a non-terminal handoff column (`handed_off`), explicit start authorizations (`StartAuthorization`), and durable successor start intents (`SuccessorStartIntent`). There is no sequence ID, member table, sequence lease, or separate sequence coordinator.
+
+## User Metadata and Role Derivation
+
+A task card may declare at most one successor in its `spec.md` header:
+
+```markdown
+- HANDOFF_TO: 20261219-next-task
+```
+
+- `HANDOFF_TO` must be empty or a single canonical task ID in the same project. Lists, spaces, commas, cross-project prefixes, and self-references are rejected.
+- Roles are derived purely from incoming and outgoing `HANDOFF_TO` edges:
+  - `standalone`: no incoming edge and no outgoing edge
+  - `head`: no incoming edge and one outgoing edge
+  - `middle`: one incoming edge and one outgoing edge
+  - `tail`: one incoming edge and no outgoing edge
+- Legacy task groups (`TASK_GROUP != ""`) cannot participate in handoffs. Setting `HANDOFF_TO` on a grouped card, pointing `HANDOFF_TO` at a grouped card, or adding `TASK_GROUP` to a card with incoming/outgoing handoff edges is rejected.
+
+## Graph, Dependency, and Prerequisite Rules
+
+Before a handoff chain executes (and during `kander check`), the server validates the entire chain:
+
+- **No self-loop, cycle, fork, or convergence**: Every node has at most one outgoing edge and at most one incoming edge, and walking edges must terminate at a unique `head` and unique `tail`.
+- **Target existence**: Draft cards in `backlog` may reference a not-yet-created `HANDOFF_TO` target, but execution and `kander check` reject missing targets.
+- **Uniform binding and integration target**: Every member of a chain must belong to the same project, share the same repository binding, and resolve to the same effective integration target (explicit `INTEGRATION_TARGET` or the project's default target branch).
+- **No intra-chain `PREREQUISITES`**: No member of a handoff chain may list another member of the same chain in `PREREQUISITES`, even without creating a cycle.
+- **Tail-only external dependencies**: External cards that depend on a handoff sequence in `PREREQUISITES` may reference only the `tail` card, never `head` or `middle`.
+- **Merged wait-cycle detection**: Wait-cycle detection merges `PREREQUISITES` edges with `HANDOFF_TO` precedence edges so cross-mechanism cycles (`head -> tail` handoff, `ext` depends on `tail`, `head` depends on `ext`) are rejected.
+- **Full-chain external prerequisites before head start**: Before `head` may be claimed or start-ordered, all external `PREREQUISITES` across every member of the chain must be satisfied (`done`, or `archived` with `RESULT: completed`). Prerequisites with published deliveries must be attested as contained in the start baseline (`PrerequisiteAttestation`); no-delivery prerequisites follow completion evidence.
+
+## Pre-Execution Chain Freeze
+
+When `head` is claimed, the server atomically freezes a `HandoffChainFreeze` record in `project.sqlite` for every member of the chain, recording:
+
+- Chain member order, `head` and `tail` identities, and each member's role, incoming edge, and outgoing edge
+- Project binding fact (`project_id`, `remote`, `mode`, `binding_revision`) and effective `integration_target` / `branch_mode`
+- Once handoff begins, `head_base_commit` and `worktree_id`
+
+While frozen:
+
+- Mutating `HANDOFF_TO`, `INTEGRATION_TARGET`, or `TASK_GROUP` on any chain member is rejected.
+- Adding an incoming `HANDOFF_TO` edge from an external card to a frozen `head` (or any already-started card) is rejected; concurrent incoming-edge writes serialize with `head` claim under the board lock.
+- Repository rebinding (`POST /api/v1/projects/{project}/binding`) is blocked while any card is in `handed_off` or belongs to an unfinished frozen chain.
+
+## Immutable Handoff Record and Origin-Host Stop-Write Confirmation
+
+- Non-tail cards (`head` and `middle`) cannot move to `review` or `done` and cannot enter `handed_off` through `POST .../move`.
+- `POST /api/v1/projects/{project}/tasks/{task}/handoff` atomically:
+  1. Verifies the standing holder claim, generation, origin host client ID, frozen chain, and `todo` successor state.
+  2. Moves the predecessor `working -> handed_off`, releases its claim (fencing all further old-generation writes and renewals), and supersedes its open start orders.
+  3. Persists an immutable `HandoffRecord` binding `project_id`, `from_task_id`, `to_task_id`, `from_execution_id`, `from_generation`, `host_client_id`, `head_base_commit`, `handoff_commit`, and `worktree_id`.
+  4. Replays identically if the same holder repeats the exact handoff core; rejects conflicting payloads with `handoff_conflict`.
+  5. If an active contract-matching `StartAuthorization` already covers the successor, atomically stages a durable `SuccessorStartIntent`.
+- `handed_off` is **not** final delivery:
+  - It never satisfies `PREREQUISITES`, never triggers issue completion (`WorkSet.Ready()`), never triggers auto-archiving/pruning, and never marks evidence cleanup ready (`GET .../evidence-cleanup` returns `Ready: false`).
+  - Only `handed_off -> archived | trash` is permitted after handoff; returning to `working`, `todo`, `review`, or `done` is rejected.
+  - If a successor is missing, cancelled, or trashed, the predecessor remains preserved in `handed_off`, pending/ordered intents and bound start orders are cancelled, and the predecessor is never auto-promoted to `tail`.
+- **Origin-host stop-write confirmation** (`POST /api/v1/projects/{project}/tasks/{task}/handoff/stop-write`) is a separate server-clocked step:
+  - Only the origin host (`Client-ID == record.HostClientID`) may confirm stop-write for the matching `(to_task_id, from_generation, worktree_id, handoff_commit)`.
+  - Confirmation carries a bounded server-clock TTL (default 5 minutes, maximum 30 minutes).
+- **Uniform successor claim gate**: Every claim and start-order entry (`POST .../claim`, `POST .../start-orders`) verifies:
+  - The predecessor is in `handed_off` with a matching `HandoffRecord` (no skipping predecessors).
+  - An origin-host `StopWrite` confirmation exists, matches the handoff record, and has not expired (`stop_write_required` / `stop_write_expired`).
+  - The target host matches `record.HostClientID` (`held_by_other`).
+  - Optional `handoff_check` fields match server evidence (`handoff_conflict`).
+
+## Explicit Start Authorization and Durable Successor Start Intent
+
+- **`StartAuthorization`** (`POST /api/v1/projects/{project}/start-authorizations`, `GET .../start-authorizations`, `POST .../start-authorizations/{authorization}/revoke`):
+  - Explicitly authorizes automated starts (`start_mode: "auto_advance"`). Card creation, drafts (`backlog`), dependencies, handoff commits, and prerequisite satisfaction never self-generate authorization.
+  - Binds `project_id`, `scope` (`single_card`, `handoff_chain`, `task_set`), `source` (`user`, `leader`), mandatory `decision_ref`, optional execution constraints (`target_host`, `target_client_id`, `agent`, `launcher`), policy revision, and per-card `(task_id, contract_digest, integration_target)`.
+  - `ContractDigest` hashes the frozen contract fields with acceptance criterion ticks normalized (`- [x]` / `- [X]` -> `- [ ]`), so controlled updates during execution (`IMPLEMENTATION`, `SUMMARY`, ticking acceptance criteria, `OWNER`, `SESSION`, `WINDOW`, `REVIEWS`, `DECISIONS`) preserve validity while contract changes trigger `contract_drift`.
+  - Revocation atomically marks the authorization `revoked`, cancels bound `pending`/`ordered` `SuccessorStartIntent` records, and cancels bound open `StartOrder` records.
+- **`SuccessorStartIntent`** (`GET /api/v1/projects/{project}/handoff-intents`, `POST /api/v1/projects/{project}/handoff-intents`):
+  - Uses deterministic `dedupe_key = HandoffIntentDedupeKey(project_id, from_task_id, from_generation, to_task_id)` stored in `project.sqlite`, ensuring replay and server restart recovery never duplicate intents.
+  - Grants **no** worktree write authority on its own; starting the successor still requires unexpired origin-host stop-write confirmation and an active, non-drifted `StartAuthorization`.
+
+## Protocol Compatibility and Error Codes
+
+- **Client protocol**: `api.HandoffProtocolVersion = 13` (`api.ProtocolVersion = 13`). Clients advertising protocol `< 13` are rejected (`protocol_incompatible`, HTTP 412) on all handoff routes, on writing `HANDOFF_TO` to `spec.md`, and on writes targeting any handoff participant card, while standalone cards and legacy task groups remain compatible.
+- **Worker start-order protocol**: `api.HandoffStartOrderProtocol = 3` (`api.StartOrderProtocol = 3`). Workers reporting `OrderProtocol < 3` are rejected (`host_unsupported`) for handoff start orders.
+- **Stable error codes**: `handoff_invalid`, `handoff_conflict`, `stop_write_required`, `stop_write_expired`, `authorization_required`, `authorization_revoked`, `contract_drift`.
+- **Canonical events**: `handoff.recorded`, `handoff.stop_write_confirmed`, `handoff.intent_changed`, `start_authorization.created`, `start_authorization.revoked`.
+
+## Formal Verification and Downstream Integration
+
+The core handoff invariants are formalized and proved in [HandoffContract](../formal/KanderFormal/Machines/HandoffContract.lean) and [HandoffContract proofs](../formal/KanderFormal/Proofs/HandoffContract.lean), with generated Go kernel `internal/statemachine/handoffcontract/zz_generated.go`, and integrated into the unified production route model ([workflow-entry-coverage.md](workflow-entry-coverage.md)). Ordinary CLI/TUI `start` and manual `claim` refuse handoff cards until downstream shared-worktree runtime, host execution, and auto-advance orchestration steps connect the client side.

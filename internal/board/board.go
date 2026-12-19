@@ -14,7 +14,7 @@ import (
 const EnvBoardDir = "KANBAN_DIR"
 
 var (
-	States              = []string{"backlog", "todo", "working", "review", "done", "archived", "trash"}
+	States              = []string{"backlog", "todo", "working", "handed_off", "review", "done", "archived", "trash"}
 	deferredCheckStates = map[string]struct{}{"done": {}, "archived": {}}
 	legacyStates        = []string{"backlog", "todo", "working", "done", "archived", "trash"}
 

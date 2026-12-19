@@ -622,6 +622,9 @@ func claim(ctx context.Context, s *Session, cfg *config.Config, task, owner, dec
 		if serr != nil {
 			return fail(serr)
 		}
+		if board.HandoffToFrom(current.Text) != "" || current.State == "handed_off" {
+			return fail(&api.Error{Code: api.CodeHandoffInvalid, Message: config.Text("launch.handoff_start_not_enabled", current.TaskID)})
+		}
 		req.ExpectedRevision = current.Revision
 		if current.Claim != nil {
 			req.ExpectedGeneration = current.Claim.Generation
@@ -635,6 +638,9 @@ func claim(ctx context.Context, s *Session, cfg *config.Config, task, owner, dec
 		current, serr = s.Project.Show(ctx, task)
 		if serr != nil {
 			return fail(serr)
+		}
+		if board.HandoffToFrom(current.Text) != "" || current.State == "handed_off" {
+			return fail(&api.Error{Code: api.CodeHandoffInvalid, Message: config.Text("launch.handoff_start_not_enabled", current.TaskID)})
 		}
 		req.ExpectedRevision = current.Revision
 		if board.TaskGroupFrom(current.Text) == "" {

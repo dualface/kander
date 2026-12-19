@@ -88,6 +88,21 @@ func deriveRaw(s Snapshot) Result {
 		return deriveBacklog(base, task)
 	case "todo":
 		return deriveTodo(base, task)
+	case "handed_off":
+		base.Phase = "handed-off"
+		nextID := board.HandoffToFrom(task.Text)
+		if nextID != "" {
+			base.Step = fmt.Sprintf(
+				"Card %s has handed off its worktree to successor %s. handed_off is not final delivery; wait for the chain tail to verify, review, and integrate the chain.",
+				task.TaskID, nextID,
+			)
+		} else {
+			base.Step = fmt.Sprintf(
+				"Card %s is in handed_off/. handed_off is not final delivery; wait for the chain tail to complete.",
+				task.TaskID,
+			)
+		}
+		return base
 	case "done":
 		base.Phase = "report"
 		base.Step = fmt.Sprintf(

@@ -138,6 +138,9 @@ var frozenSections = []string{SectionGoal, SectionUserDecisions, SectionExpected
 
 func frozenContract(text string) map[string]string {
 	fields := map[string]string{"TASK_GROUP": TaskGroupFrom(text), "SIZE": MetadataFrom(text, "SIZE")}
+	if handoffTo := HandoffToFrom(text); handoffTo != "" {
+		fields[FieldHandoffTo] = handoffTo
+	}
 	if a, err := AssessmentOf("large", text); err == nil && a.Present {
 		fields[FieldDifficulty] = a.Difficulty
 		fields[FieldRisk] = a.Risk
@@ -173,7 +176,7 @@ func fieldLines(text, name string) []string {
 }
 func validSpecUpdate(id, old, next, state, decision string) (string, error) {
 
-	for _, field := range append(append([]string(nil), managedFields...), FieldTaskGroup, "SIZE", FieldDifficulty, FieldRisk, FieldScale, FieldType, FieldTaskBranch, FieldIntegrationTarget) {
+	for _, field := range append(append([]string(nil), managedFields...), FieldTaskGroup, FieldHandoffTo, "SIZE", FieldDifficulty, FieldRisk, FieldScale, FieldType, FieldTaskBranch, FieldIntegrationTarget) {
 		if len(fieldLines(next, field)) > 1 {
 			return "", withUpdateHint(kanbanError("board.transaction_invalid", field), "board.update_hint_duplicate")
 		}
@@ -189,6 +192,11 @@ func validSpecUpdate(id, old, next, state, decision string) (string, error) {
 	}
 	if _, err := IntegrationTargetOf(next); err != nil {
 		return "", err
+	}
+	if out, err := ValidateHandoffToSyntax(id, HandoffToFrom(next)); err != nil {
+		return "", err
+	} else if out != "" && TaskGroupFrom(next) != "" {
+		return "", kanbanError("board.handoff_group_forbidden", id)
 	}
 	if field := pinDuplicateField(next); field != "" {
 		return "", withUpdateHint(kanbanError("board.transaction_invalid", field), "board.update_hint_duplicate")
@@ -326,6 +334,9 @@ func (tx *Tx) UpdateDocumentFull(id string, o UpdateOptions) error {
 			specErr = rejectCheckpointedRegroup(tx, s.Text, text)
 			if specErr == nil {
 				specErr = rejectReviewedRegroup(tx, s, text)
+			}
+			if specErr == nil {
+				specErr = rejectFrozenHandoffMutation(tx, s, text)
 			}
 			if specErr == nil && len(fieldLines(s.Text, FieldSize)) > 0 && len(fieldLines(text, FieldSize)) == 0 {
 				specErr = kanbanError("board.size_invalid", id)

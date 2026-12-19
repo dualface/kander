@@ -1,23 +1,5 @@
 import KanderFormal.Semantics
 
-/-! The card management, request confirmation, document protection, assignment,
-and decision guard state machine (E1).
-
-Models the persistent card-management invariants across all seven card-management
-routes (`POST /projects/{project}/tasks`,
-`PUT /projects/{project}/tasks/{task}/documents/{path...}`,
-`POST /projects/{project}/tasks/{task}/confirm`,
-`POST /projects/{project}/tasks/{task}/assignee`,
-`POST /projects/{project}/tasks/{task}/decisions/human`,
-`POST /projects/{project}/tasks/{task}/decisions/leader`,
-`POST /projects/{project}/tasks/{task}/decision-mode`) plus the `move`
-idempotency `applied()` check for request cards (`internal/server/project.go`)
-and lifecycle column synchronization (`lifecycleMove`).
-
-Per-call and disk-snapshot observations (`slugValid`, `hasCardReview`,
-`hasSubmitterQuestions`, `dupDecisionMode`, `hasAuthorization`, etc.) are event
-arguments rather than persistent state fields. Every query is zero-argument
-(`Typing.lean:175-176`). -/
 namespace KanderFormal.Machines.CardManagement
 
 open KanderFormal
@@ -44,13 +26,13 @@ def inCols (x : Expr) : List String → Expr
   | [c] => isCol x c
   | c :: cs => orE (isCol x c) (inCols x cs)
 
-/-- The column transition table matching `Machines.CardLifecycle.table`. -/
 def table : List (String × List String) := [
   ("backlog", ["todo", "archived", "trash"]),
   ("todo", ["backlog", "working", "archived", "trash"]),
-  ("working", ["review", "done", "archived", "trash"]),
+  ("working", ["handedOff", "review", "done", "archived", "trash"]),
   ("review", ["working", "done", "archived", "trash"]),
-  ("done", ["archived", "trash"])
+  ("done", ["archived", "trash"]),
+  ("handedOff", ["archived", "trash"])
 ]
 
 def inTable (x y : Expr) : Expr :=
@@ -62,9 +44,6 @@ def notFinal : Expr :=
 def incNat (fieldName : String) : Expr :=
   .add (f fieldName) (.natLit 1)
 
-/-! ## Events -/
-
-/-- `POST /projects/{project}/tasks` (`board.newTask`). -/
 def createCardEvent : EventDecl where
   name := "createCard"
   args := [
@@ -92,9 +71,6 @@ def createCardEvent : EventDecl where
     ("decisionCount", .natLit 0)
   ]
 
-/-- Column transitions outside card-management endpoints (ordinary `move`,
-`claim`, `terminate`, `archive`, `todo -> backlog`). Refuses ordinary
-`backlog -> todo` when `isRequest = true` (`board.snapshot.go:204`). -/
 def lifecycleMoveEvent : EventDecl where
   name := "lifecycleMove"
   args := [⟨"to", .scalar (.enum "column")⟩]
@@ -107,11 +83,6 @@ def lifecycleMoveEvent : EventDecl where
     ("column", a "to")
   ]
 
-/-- `PUT /projects/{project}/tasks/{task}/documents/{path...}`
-(`server.putDocument` + `board.UpdateDocument` + `board.Transaction.putBytes`).
-Protects producer-owned paths, `request.md` on request cards, non-`spec.md`
-contract decisions, and archived cards (`trash` remains writable by document
-update per `CardLifecycle`). Never modifies managed card-management fields. -/
 def putDocumentEvent : EventDecl where
   name := "putDocument"
   args := [
@@ -142,10 +113,6 @@ def putDocumentEvent : EventDecl where
                             (orE (nePath (a "pathKind") "spec") (a "specContentOk")))))))))))))
   assigns := []
 
-/-- `POST /projects/{project}/tasks/{task}/confirm`
-(`server.confirmRequest` + `board.ConfirmRequest` + `checkConfirmation` +
-`appendConfirmation`). Only request cards in `backlog` with no open submitter
-questions and a recorded `CARD_REVIEW` can confirm into `todo`. -/
 def confirmRequestEvent : EventDecl where
   name := "confirmRequest"
   args := [
@@ -170,9 +137,6 @@ def confirmRequestEvent : EventDecl where
     ("confirmCount", incNat "confirmCount")
   ]
 
-/-- `internal/server/project.go:471` `move`'s idempotency `applied()` check for
-`target == "todo"`. An ordinary move into `todo` must never treat a request
-card's `todo` state as proof that the ordinary move committed. -/
 def checkMoveAppliedToTodoEvent : EventDecl where
   name := "checkMoveAppliedToTodo"
   args := [flag "revAdvanced"]
@@ -182,8 +146,6 @@ def checkMoveAppliedToTodoEvent : EventDecl where
         (andE (a "revAdvanced") (notE (f "isRequest"))))
   assigns := []
 
-/-- `POST /projects/{project}/tasks/{task}/assignee`
-(`server.assign` + `board.Assign`). Blocked in both `archived` and `trash`. -/
 def assignCardEvent : EventDecl where
   name := "assignCard"
   args := [
@@ -202,9 +164,6 @@ def assignCardEvent : EventDecl where
               (andE (notE (a "dupAssignee")) notFinal)))))
   assigns := []
 
-/-- `POST /projects/{project}/tasks/{task}/decision-mode`
-(`server.writeDecision` + `board.Transaction.SetDecisionMode`). Blocked in
-`archived` and `trash` and on duplicate `DECISION_MODE` header lines. -/
 def setDecisionModeEvent : EventDecl where
   name := "setDecisionMode"
   args := [
@@ -222,14 +181,6 @@ def setDecisionModeEvent : EventDecl where
     ("decisionMode", a "mode")
   ]
 
-/-- `POST /projects/{project}/tasks/{task}/decisions/{human,leader}`
-(`server.registerDecisionRoutes` + `board.Transaction.RecordDecision`).
-Enforces:
-- non-final (`not archived ∧ not trash`),
-- `leader` decisions require `decisionMode == leader`, `!dupDecisionMode`,
-  and a valid `authorization` block,
-- `human` decisions forbid `authorization` and remain allowed even when
-  `decisionMode == assignee` or `dupDecisionMode == true`. -/
 def recordDecisionEvent : EventDecl where
   name := "recordDecision"
   args := [
@@ -262,12 +213,10 @@ def recordDecisionEvent : EventDecl where
     ("decisionCount", incNat "decisionCount")
   ]
 
-/-! ## Machine definition -/
-
 def cardManagementMachine : Machine where
   name := "cardmanagement"
   enums := [
-    ⟨"column", ["backlog", "todo", "working", "review", "done", "archived", "trash"]⟩,
+    ⟨"column", ["backlog", "todo", "working", "review", "done", "archived", "trash", "handedOff"]⟩,
     ⟨"decisionMode", ["leader", "assignee"]⟩,
     ⟨"decisionKind", ["human", "leader"]⟩,
     ⟨"docPathKind", ["spec", "requestMd", "producerManaged", "ordinary"]⟩

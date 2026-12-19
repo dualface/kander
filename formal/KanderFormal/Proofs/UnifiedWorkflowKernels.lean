@@ -27,6 +27,7 @@ inductive Shell where
   | reviewFindings
   | reviewMechanical
   | wrapUpWitness
+  | handoffContract
   deriving DecidableEq, Repr
 
 def Shell.machine : Shell → Machine
@@ -52,6 +53,7 @@ def Shell.machine : Shell → Machine
   | .reviewMechanical => Machines.ReviewMechanical.reviewMechanicalMachine
   | .reviewFindings => Machines.ReviewFindings.reviewFindingsMachine
   | .wrapUpWitness => Machines.WrapUpWitness.wrapUpWitnessMachine
+  | .handoffContract => Machines.HandoffContract.handoffContractMachine
 
 def Shell.all : List Shell := [
   .clientReviewRuntime,
@@ -75,7 +77,8 @@ def Shell.all : List Shell := [
   .clientPublicationChecks,
   .reviewFindings,
   .reviewMechanical,
-  .wrapUpWitness]
+  .wrapUpWitness,
+  .handoffContract]
 
 theorem Shell.enumerated (k : Shell) : k ∈ Shell.all := by cases k <;> decide
 
@@ -103,6 +106,7 @@ theorem Shell.typed (k : Shell) : k.machine.wellTyped = true := by
   | reviewMechanical => exact ReviewMechanical.wellTyped
   | reviewFindings => exact ReviewFindings.wellTyped
   | wrapUpWitness => exact WrapUpWitness.wellTyped
+  | handoffContract => exact HandoffContract.wellTyped
 
 def dedicatedMachines : List Machine := [
   Machines.CoordinatorMember.coordMemberMachine,

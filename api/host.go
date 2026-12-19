@@ -19,8 +19,10 @@ const HostHeartbeatMaxWait = 25 * time.Second
 const StartOrderAcceptWindow = 120 * time.Second
 
 const (
-	MinStartOrderProtocol = 1
-	StartOrderProtocol    = 2
+	MinStartOrderProtocol          = 1
+	PrerequisiteStartOrderProtocol = 2
+	HandoffStartOrderProtocol      = 3
+	StartOrderProtocol             = 3
 )
 
 const (
@@ -124,6 +126,9 @@ type StartOrder struct {
 	Launcher          string       `json:"launcher,omitempty"`
 	RequesterClientID string       `json:"requester_client_id"`
 	State             string       `json:"state"`
+	StartMode         string       `json:"start_mode,omitempty"`
+	AuthorizationID   string       `json:"authorization_id,omitempty"`
+	IntentDedupeKey   string       `json:"intent_dedupe_key,omitempty"`
 	Reason            *OrderReason `json:"reason,omitempty"`
 	Generation        uint64       `json:"generation,omitzero"`
 	Window            string       `json:"window,omitempty"`
@@ -137,6 +142,10 @@ type NewStartOrder struct {
 	Agent             string                   `json:"agent,omitempty"`
 	Launcher          string                   `json:"launcher,omitempty"`
 	PrerequisiteCheck *PrerequisiteAttestation `json:"prerequisite_check,omitempty"`
+	StartMode         string                   `json:"start_mode,omitempty"`
+	AuthorizationID   string                   `json:"authorization_id,omitempty"`
+	IntentDedupeKey   string                   `json:"intent_dedupe_key,omitempty"`
+	HandoffCheck      *HandoffClaimCheck       `json:"handoff_check,omitempty"`
 }
 
 type StartOrderFailure struct {

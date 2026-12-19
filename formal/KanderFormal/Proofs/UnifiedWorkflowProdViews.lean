@@ -259,6 +259,7 @@ structure ReadViews where
   publication : ReviewPublicationProgress.MultiPubState
   reviewFindings : State
   reviewMechanical : State
+  handoffContract : State
   cardManagement : State
   mirrors : List (Nat × State)
   checkpoint : State
@@ -387,6 +388,7 @@ def readView (p : ProdState) : ReadViews where
   publication := p.boardFiles.reviewPub
   reviewFindings := p.controlFiles.control.shell .reviewFindings
   reviewMechanical := p.controlFiles.control.shell .reviewMechanical
+  handoffContract := p.controlFiles.control.shell .handoffContract
   cardManagement := p.controlFiles.control.cardMgmt
   mirrors := (p.controlFiles.multiTakeover.members.filter (·.inGroup)).map fun m =>
     (m.taskID, CoordinatorMember.enc (p.controlFiles.multiTakeover.mirror.entries m.taskID))
@@ -442,6 +444,7 @@ def abstractReadViews (u : UnifiedState) (expMap : Nat → Nat) (now : Nat)
   publication := u.reviewPub
   reviewFindings := u.control.shell .reviewFindings
   reviewMechanical := u.control.shell .reviewMechanical
+  handoffContract := u.control.shell .handoffContract
   cardManagement := u.control.cardMgmt
   mirrors := (u.multiTakeover.members.filter (·.inGroup)).map fun m =>
     (m.taskID, CoordinatorMember.enc (u.multiTakeover.mirror.entries m.taskID))
@@ -561,6 +564,9 @@ inductive ProdReadOutput where
   | getAllEventsHistory (value : EventHistoryPage)
   | getHosts (value : HostRegistry.HostTable)
   | getStartOrder (value : TaskResponse StoredOrder)
+  | getTaskHandoff (value : TaskResponse State)
+  | getStartAuthorizations (value : State)
+  | getHandoffIntents (value : State)
   | queryReviewsMembers (value : List Nat × (Nat → ReviewPublicationProgress.CardState))
   | queryCheck (value : State × List TaskDetailView × Option (List WorkflowProgress.Goal) × Option String)
   | querySnapshot (value : List TaskDetailView × List IssueProviderJoint.MemberEvidence × List Nat)
@@ -646,6 +652,9 @@ def selectRead (rv : ReadViews) (req : ReadSelection) : ProdReadEntry → ProdRe
   | .getStartOrder => .getStartOrder (match rv.metadata.orderDirectory.find? (·.orderID == req.orderID) with
       | some row => .found row
       | none => .notFound)
+  | .getTaskHandoff => .getTaskHandoff (rv.withTask req fun _ => .found rv.handoffContract)
+  | .getStartAuthorizations => .getStartAuthorizations rv.handoffContract
+  | .getHandoffIntents => .getHandoffIntents rv.handoffContract
   | .queryReviewsMembers => .queryReviewsMembers (rv.groupMembers, rv.publication.world)
   | .queryCheck => .queryCheck (rv.cardManagement, rv.taskDetails, rv.outcomes, rv.compactionWarning)
   | .querySnapshot => .querySnapshot (rv.taskDetails, rv.documents ++ rv.metadata.standaloneDocs, rv.groupMembers)

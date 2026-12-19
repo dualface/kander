@@ -146,6 +146,9 @@ def outputRoute : ProdReadOutput → ProdReadEntry
   | .getAllEventsHistory _ => .getAllEventsHistory
   | .getHosts _ => .getHosts
   | .getStartOrder _ => .getStartOrder
+  | .getTaskHandoff _ => .getTaskHandoff
+  | .getStartAuthorizations _ => .getStartAuthorizations
+  | .getHandoffIntents _ => .getHandoffIntents
   | .queryReviewsMembers _ => .queryReviewsMembers
   | .queryCheck _ => .queryCheck
   | .querySnapshot _ => .querySnapshot

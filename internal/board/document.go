@@ -248,12 +248,30 @@ func validateTarget(entry Entry, targetState, text string) error {
 		if _, err := IntegrationTargetOf(text); err != nil {
 			return err
 		}
+		if out, err := ValidateHandoffToSyntax(entry.TaskID, HandoffToFrom(text)); err != nil {
+			return err
+		} else if out != "" && TaskGroupFrom(text) != "" {
+			return kanbanError("board.handoff_group_forbidden", entry.TaskID)
+		}
 		return cardPinProblem(text)
+	case "handed_off":
+		if HandoffToFrom(text) == "" {
+			return kanbanError("board.handoff_target_required", entry.TaskID)
+		}
+		if TaskGroupFrom(text) != "" {
+			return kanbanError("board.handoff_group_forbidden", entry.TaskID)
+		}
 	case "review":
+		if HandoffToFrom(text) != "" {
+			return kanbanError("board.handoff_non_tail_cannot_complete", entry.TaskID)
+		}
 		if MetadataFrom(text, FieldTaskBranch) == "" {
 			return kanbanError("board.before_moving_to_review_set")
 		}
 	case "done":
+		if HandoffToFrom(text) != "" {
+			return kanbanError("board.handoff_non_tail_cannot_complete", entry.TaskID)
+		}
 		if !storedTerminalResult(targetState, text) {
 			return kanbanError("board.before_moving_to_done_set_completed")
 		}

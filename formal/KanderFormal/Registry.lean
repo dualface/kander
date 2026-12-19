@@ -52,6 +52,7 @@ import KanderFormal.Alphabets.ClientTransport
 import KanderFormal.Alphabets.ClientLaunchReceipt
 import KanderFormal.Alphabets.ClientPublicationRoute
 import KanderFormal.Alphabets.PruneCompactionGC
+import KanderFormal.Alphabets.HandoffContract
 
 namespace KanderFormal.Registry
 
@@ -146,7 +147,7 @@ def cardEvents : List Event :=
   let t := boolV true
   let x := boolV false
   let move (c : Nat) (m : Val) : Event := ⟨"move", [enumV c, m]⟩
-  [ move 0 x, move 1 x, move 2 x, move 3 x, move 4 x, move 5 t, move 5 x, move 6 t,
+  [ move 0 x, move 1 x, move 2 x, move 3 x, move 4 x, move 5 t, move 5 x, move 6 t, move 7 x,
     ⟨"rollback", [t, t]⟩, ⟨"rollback", [x, t]⟩, ⟨"rollback", [t, x]⟩,
     ⟨"dispatchMove", [t]⟩, ⟨"dispatchMove", [x]⟩,
     ⟨"recover", [t, t, t, t]⟩, ⟨"recover", [t, t, t, x]⟩,
@@ -400,6 +401,7 @@ def entries : List Entry := serverReceiptEntries ++ cardManagementEntries ++ boa
       ``KanderFormal.Proofs.CardLifecycle.wellTyped,
       ``KanderFormal.Proofs.CardLifecycle.move_accepted_iff,
       ``KanderFormal.Proofs.CardLifecycle.pick_accepted_iff,
+      ``KanderFormal.Proofs.CardLifecycle.handed_off_not_done_or_working,
       ``KanderFormal.Proofs.CardLifecycle.rollback_spec,
       ``KanderFormal.Proofs.CardLifecycle.dispatchMove_spec,
       ``KanderFormal.Proofs.CardLifecycle.recover_spec,
@@ -798,7 +800,11 @@ def entries : List Entry := serverReceiptEntries ++ cardManagementEntries ++ boa
   { machine := Machines.StartOrder.startOrderMachine
     source := "KanderFormal/Machines/StartOrder.lean"
     vectors := { depth := 4, paramSets := [[("maxGen", 2)]], natDomain := [], events := startOrderEvents }
-    theorems := startOrderTheorems }
+    theorems := startOrderTheorems },
+  { machine := Machines.HandoffContract.handoffContractMachine
+    source := "KanderFormal/Machines/HandoffContract.lean"
+    vectors := { depth := 4, paramSets := [[("maxGen", 2)]], natDomain := [], events := handoffContractEvents }
+    theorems := handoffContractTheorems }
 ]
 
 end KanderFormal.Registry
