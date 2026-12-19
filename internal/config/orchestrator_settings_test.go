@@ -544,6 +544,60 @@ func TestProjectOverlayOrchestratorMigration(t *testing.T) {
 		testassert.Eq(t, effort, "high")
 	})
 
+	t.Run("sparse global upgrade snapshot preserves field absence for kanban_agent and shared model overlays", func(t *testing.T) {
+		base := t.TempDir()
+		scopePath := filepath.Join(base, "config.json")
+		t.Setenv(EnvConfig, scopePath)
+		testkit.WriteFile(t, scopePath, `{
+			"schema_version": 1,
+			"welcome_complete": true,
+			"kanban_agent": "codex",
+			"launcher": "foreground",
+			"reviewers": {"large": {"PMQA": "codex", "Security": "codex"}, "small": {"PMQA": "codex", "Security": "codex"}}
+		}`)
+
+		proj := testkit.InitGitRepo(t, testkit.WithDir(filepath.Join(base, "proj-sparse-global")), testkit.WithInitialCommit())
+		overlayPath := filepath.Join(proj, OverlayFilename)
+		testkit.WriteFile(t, overlayPath, `{
+  "kanban_agent": "claude",
+  "models": {
+    "kanban": {
+      "claude": {
+        "model": "opus"
+      }
+    }
+  }
+}
+`)
+		t.Chdir(proj)
+		preUpgrade := mustLoad(t, false)
+		testassert.Eq(t, preUpgrade.KanbanAgents["hard"], "claude")
+		testassert.Eq(t, KanbanModelFor(preUpgrade.Models.Kanban["claude"], "hard"), "opus")
+
+		_, res := mustRepair(t)
+		testassert.True(t, res.Changed)
+
+		preview := mustLoad(t, false)
+		agent, model, _ := ResolveOrchestrator(preview)
+		testassert.Eq(t, agent, "claude")
+		testassert.Eq(t, model, "opus")
+
+		mig, err := MigrateProjectOverlay(proj)
+		testassert.NoErr(t, err)
+		testassert.True(t, mig.Changed)
+
+		raw := readScope(t, overlayPath)
+		testassert.Eq[any](t, raw["orchestrator_agent"], "claude")
+		mVal, ok := OverlayGet(raw, "models", "orchestrator", "claude", "model")
+		testassert.True(t, ok)
+		testassert.Eq[any](t, mVal, "opus")
+
+		reloaded := mustLoad(t, false)
+		agent, model, _ = ResolveOrchestrator(reloaded)
+		testassert.Eq(t, agent, "claude")
+		testassert.Eq(t, model, "opus")
+	})
+
 	t.Run("post-upgrade hard edit on new project does not re-derive orchestrator", func(t *testing.T) {
 		r := setupRepoScope(t)
 		scope := completeDefaultConfig()

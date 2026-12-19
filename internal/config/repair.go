@@ -58,6 +58,7 @@ func repairAt(path string, adjust func(*Config)) (*Config, RepairResult, error) 
 	if err != nil {
 		return nil, result, err
 	}
+	beforeKanbanAgent := cfg.KanbanAgent
 	beforeAgents := maps.Clone(cfg.KanbanAgents)
 	beforeModels := cloneNested(cfg.Models.Kanban)
 	if adjust != nil {
@@ -92,7 +93,8 @@ func repairAt(path string, adjust func(*Config)) (*Config, RepairResult, error) 
 		return nil, result, err
 	}
 	if exists && origTree != nil && origTree.kind == '{' && (!origTree.has("orchestrator_agent") || !origTree.has("models", "orchestrator")) {
-		if err := markLegacyOrchestratorUpgrade(beforeAgents["hard"], beforeModels); err != nil {
+		baseline := buildUpgradeHardBaseline(foldedTree, beforeKanbanAgent, beforeAgents, beforeModels)
+		if err := markLegacyOrchestratorUpgrade(baseline); err != nil {
 			return nil, result, err
 		}
 	}

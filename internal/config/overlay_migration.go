@@ -22,8 +22,9 @@ type OverlayMigrationResult struct {
 }
 
 type overlayUpgradeHardBaseline struct {
-	Agent  string                       `json:"agent,omitempty"`
-	Models map[string]map[string]string `json:"models,omitempty"`
+	KanbanAgent  string                       `json:"kanban_agent,omitempty"`
+	KanbanAgents map[string]string            `json:"kanban_agents,omitempty"`
+	KanbanModels map[string]map[string]string `json:"kanban_models,omitempty"`
 }
 
 type overlayMigrationLedger struct {
@@ -95,7 +96,56 @@ func isLegacyOrchestratorUpgrade() bool {
 	return readOverlayMigrationLedger(ledgerPath).LegacyUpgrade
 }
 
-func markLegacyOrchestratorUpgrade(hardAgent string, kanbanModels map[string]map[string]string) error {
+func buildUpgradeHardBaseline(foldedTree *jsonTree, kanbanAgent string, agents map[string]string, models map[string]map[string]string) overlayUpgradeHardBaseline {
+	out := overlayUpgradeHardBaseline{KanbanAgent: kanbanAgent}
+	if foldedTree == nil || foldedTree.kind != '{' {
+		return out
+	}
+	if origAgents, ok := foldedTree.get("kanban_agents"); ok && origAgents.kind == '{' {
+		keptAgents := map[string]string{}
+		for _, tier := range ExecutionTiers {
+			if origAgents.has(tier) {
+				if val, ok := agents[tier]; ok && val != "" {
+					keptAgents[tier] = val
+				}
+			}
+		}
+		if len(keptAgents) > 0 {
+			out.KanbanAgents = keptAgents
+		}
+	}
+	if origKanban, ok := foldedTree.get("models", "kanban"); ok && origKanban.kind == '{' {
+		keptModels := map[string]map[string]string{}
+		for _, agent := range origKanban.keys {
+			if !HasAgent(agent) {
+				continue
+			}
+			origEntry := origKanban.attrs[agent]
+			if origEntry == nil || origEntry.kind != '{' {
+				continue
+			}
+			resolvedEntry := models[agent]
+			if len(resolvedEntry) == 0 {
+				continue
+			}
+			entry := map[string]string{}
+			for _, key := range origEntry.keys {
+				if val, ok := resolvedEntry[key]; ok {
+					entry[key] = val
+				}
+			}
+			if len(entry) > 0 {
+				keptModels[agent] = entry
+			}
+		}
+		if len(keptModels) > 0 {
+			out.KanbanModels = keptModels
+		}
+	}
+	return out
+}
+
+func markLegacyOrchestratorUpgrade(baseline overlayUpgradeHardBaseline) error {
 	ledgerPath, err := overlayMigrationsPath()
 	if err != nil {
 		return err
@@ -107,10 +157,17 @@ func markLegacyOrchestratorUpgrade(hardAgent string, kanbanModels map[string]map
 		}
 		ledger.SchemaVersion = overlayMigrationsSchemaVersion
 		ledger.LegacyUpgrade = true
-		ledger.UpgradeHard = &overlayUpgradeHardBaseline{
-			Agent:  hardAgent,
-			Models: cloneNested(kanbanModels),
+		saved := baseline
+		if len(baseline.KanbanAgents) > 0 {
+			saved.KanbanAgents = make(map[string]string, len(baseline.KanbanAgents))
+			for k, v := range baseline.KanbanAgents {
+				saved.KanbanAgents[k] = v
+			}
 		}
+		if len(baseline.KanbanModels) > 0 {
+			saved.KanbanModels = cloneNested(baseline.KanbanModels)
+		}
+		ledger.UpgradeHard = &saved
 		payload, err := json.MarshalIndent(ledger, "", "  ")
 		if err != nil {
 			return err
@@ -137,13 +194,33 @@ func applyUpgradeHardBaseline(scopeTree *jsonTree) *jsonTree {
 		return scopeTree
 	}
 	base := scopeTree.clone()
-	if baseline.Agent != "" && HasAgent(baseline.Agent) {
-		ensureObjectPath(base, "kanban_agents").setKey("hard", newStringTree(baseline.Agent))
+	if baseline.KanbanAgent != "" && HasAgent(baseline.KanbanAgent) {
+		base.setKey("kanban_agent", newStringTree(baseline.KanbanAgent))
+	} else {
+		base.deleteKey("kanban_agent")
 	}
-	if len(baseline.Models) > 0 {
-		filtered := make(map[string]map[string]string, len(baseline.Models))
-		for agent, fields := range baseline.Models {
-			if HasAgent(agent) {
+	if len(baseline.KanbanAgents) > 0 {
+		agentsObj := newObjectTree()
+		for _, tier := range ExecutionTiers {
+			if agent, ok := baseline.KanbanAgents[tier]; ok && HasAgent(agent) {
+				agentsObj.setKey(tier, newStringTree(agent))
+			}
+		}
+		if len(agentsObj.keys) > 0 {
+			base.setKey("kanban_agents", agentsObj)
+		} else {
+			base.deleteKey("kanban_agents")
+		}
+	} else {
+		base.deleteKey("kanban_agents")
+	}
+	if modelsNode, ok := base.get("models"); ok && modelsNode.kind == '{' {
+		modelsNode.deleteKey("kanban")
+	}
+	if len(baseline.KanbanModels) > 0 {
+		filtered := make(map[string]map[string]string, len(baseline.KanbanModels))
+		for agent, fields := range baseline.KanbanModels {
+			if HasAgent(agent) && len(fields) > 0 {
 				filtered[agent] = fields
 			}
 		}
