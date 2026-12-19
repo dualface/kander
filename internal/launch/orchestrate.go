@@ -315,7 +315,7 @@ func validateOrchestrateStandalonePrerequisites(loaded board.Board, tasks []Orch
 		}
 		if service != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-			err := service.VerifyStandalonePrerequisitesExcluding(ctx, dir, cfg, api.Task{TaskID: task.TaskID, State: task.State, Text: texts[i]}, planned)
+			_, err := service.VerifyStandalonePrerequisitesExcluding(ctx, dir, cfg, api.Task{TaskID: task.TaskID, State: task.State, Text: texts[i]}, planned)
 			cancel()
 			if err != nil {
 				return err

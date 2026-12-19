@@ -60,16 +60,21 @@ func runHostStart(host, agent, launcher string, timeout float64, task string) in
 	if err != nil {
 		return fail(err)
 	}
+	var prereqCheck *api.PrerequisiteAttestation
 	if board.TaskGroupFrom(shown.Text) == "" {
+		effCfg := *cfg
+		if mode := session.BranchMode(); mode != "" {
+			effCfg.Git.BranchMode = mode
+		}
 		ctx, cancel = context.WithTimeout(context.Background(), 2*time.Minute)
-		err = session.VerifyStandalonePrerequisites(ctx, cwd, cfg, shown)
+		prereqCheck, err = session.VerifyStandalonePrerequisites(ctx, cwd, &effCfg, shown)
 		cancel()
 		if err != nil {
 			return fail(err)
 		}
 	}
 	ctx, cancel = context.WithTimeout(context.Background(), remoteCall)
-	order, err := session.Project.CreateStartOrder(ctx, client.NewKey(), api.NewStartOrder{TaskID: task, Host: host, Agent: agent, Launcher: launcher})
+	order, err := session.Project.CreateStartOrder(ctx, client.NewKey(), api.NewStartOrder{TaskID: task, Host: host, Agent: agent, Launcher: launcher, PrerequisiteCheck: prereqCheck})
 	cancel()
 	if err != nil {
 		return fail(remote.HostRouteError(err))

@@ -3,6 +3,7 @@ package remote
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 
 	"github.com/dualface/kander/v2/api"
@@ -24,21 +25,21 @@ func ResolveTaskIntegrationTarget(taskText string, claim *api.ClaimView, cfg *co
 	return config.MainlineBranch(cfg), nil
 }
 
-func (s *Session) VerifyStandalonePrerequisites(ctx context.Context, dir string, cfg *config.Config, task api.Task) error {
+func (s *Session) VerifyStandalonePrerequisites(ctx context.Context, dir string, cfg *config.Config, task api.Task) (*api.PrerequisiteAttestation, error) {
 	return s.VerifyStandalonePrerequisitesExcluding(ctx, dir, cfg, task, nil)
 }
 
-func (s *Session) VerifyStandalonePrerequisitesExcluding(ctx context.Context, dir string, cfg *config.Config, task api.Task, planned map[string]bool) error {
+func (s *Session) VerifyStandalonePrerequisitesExcluding(ctx context.Context, dir string, cfg *config.Config, task api.Task, planned map[string]bool) (*api.PrerequisiteAttestation, error) {
 	if board.TaskGroupFrom(task.Text) != "" {
-		return nil
+		return nil, nil
 	}
 	rootID := task.TaskID
 	directRaw, err := board.PrerequisiteIDsFrom(task.Text, rootID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if len(directRaw) == 0 {
-		return nil
+		return nil, nil
 	}
 	tasks := map[string]api.Task{rootID: task}
 	groupCache := map[string][]string{}
@@ -86,7 +87,7 @@ func (s *Session) VerifyStandalonePrerequisitesExcluding(ctx context.Context, di
 	}
 	directExpanded, err := expandIDs(rootID, directRaw)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var visiting []string
 	visited := map[string]struct{}{}
@@ -134,7 +135,7 @@ func (s *Session) VerifyStandalonePrerequisitesExcluding(ctx context.Context, di
 		return nil
 	}
 	if err := visit(rootID); err != nil {
-		return err
+		return nil, err
 	}
 
 	targetBranch := ""
@@ -166,6 +167,7 @@ func (s *Session) VerifyStandalonePrerequisitesExcluding(ctx context.Context, di
 		return targetBranch, targetTip, nil
 	}
 
+	var verifiedIDs []string
 	for _, prereqID := range directExpanded {
 		if planned[prereqID] {
 			continue
@@ -175,7 +177,7 @@ func (s *Session) VerifyStandalonePrerequisitesExcluding(ctx context.Context, di
 			var err error
 			prereq, err = s.Project.Show(ctx, prereqID)
 			if err != nil {
-				return err
+				return nil, err
 			}
 		}
 		if !board.TaskSatisfiesPrerequisite(prereq.State, prereq.Text) {
@@ -183,65 +185,96 @@ func (s *Session) VerifyStandalonePrerequisitesExcluding(ctx context.Context, di
 			if res == "" {
 				res = "-"
 			}
-			return &api.Error{Code: api.CodeBoardRejected, Message: config.Text("board.task_prerequisite_not_completed", rootID, prereqID, prereq.State, res)}
+			return nil, &api.Error{Code: api.CodeBoardRejected, Message: config.Text("board.task_prerequisite_not_completed", rootID, prereqID, prereq.State, res)}
 		}
-		commit, hasDelivery, err := s.prerequisiteDeliveryCommit(ctx, prereq)
+		commits, err := s.prerequisiteDeliveryCommits(ctx, prereq)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if !hasDelivery {
+		if len(commits) == 0 {
 			continue
 		}
 		branch, tip, err := resolveTargetTip(prereqID)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if _, err := gitCommand(ctx, dir, "cat-file", "-e", commit+"^{commit}"); err != nil {
-			return &api.Error{Code: api.CodeBoardRejected, Message: config.Text("board.task_prerequisite_not_in_target", rootID, prereqID, commit, branch)}
-		}
-		contained, err := gitAncestor(ctx, dir, commit, tip)
-		if err != nil {
-			return err
+		contained := false
+		for _, commit := range commits {
+			if _, err := gitCommand(ctx, dir, "cat-file", "-e", commit+"^{commit}"); err != nil {
+				continue
+			}
+			ok, err := gitAncestor(ctx, dir, commit, tip)
+			if err != nil {
+				return nil, err
+			}
+			if ok {
+				contained = true
+				break
+			}
 		}
 		if !contained {
-			return &api.Error{Code: api.CodeBoardRejected, Message: config.Text("board.task_prerequisite_not_in_target", rootID, prereqID, commit, branch)}
+			return nil, &api.Error{Code: api.CodeBoardRejected, Message: config.Text("board.task_prerequisite_not_in_target", rootID, prereqID, commits[0], branch)}
 		}
+		verifiedIDs = append(verifiedIDs, prereqID)
 	}
-	return nil
+	if len(verifiedIDs) == 0 {
+		return nil, nil
+	}
+	slices.Sort(verifiedIDs)
+	return &api.PrerequisiteAttestation{
+		TaskRevision: task.Revision,
+		TargetBranch: targetBranch,
+		VerifiedIDs:  verifiedIDs,
+	}, nil
 }
 
-func (s *Session) prerequisiteDeliveryCommit(ctx context.Context, prereq api.Task) (string, bool, error) {
+func (s *Session) prerequisiteDeliveryCommits(ctx context.Context, prereq api.Task) ([]string, error) {
+	var commits []string
+	add := func(commit string) {
+		if api.CommitSHA(commit) && !slices.Contains(commits, commit) {
+			commits = append(commits, commit)
+		}
+	}
 	integ, err := s.Project.TaskIntegration(ctx, prereq.TaskID)
 	if err == nil {
 		if integ.Phase == "not-applicable" {
-			return "", false, nil
+			return nil, nil
 		}
 		if integ.Phase == "integrated" {
-			if commit := integ.Request.ConfirmAncestor(); api.CommitSHA(commit) {
-				return commit, true, nil
+			if integ.Request.GroupID != "" {
+				for _, m := range integ.Request.Members {
+					if m.TaskID == prereq.TaskID && (prereq.Claim == nil || m.Generation == prereq.Claim.Generation) {
+						add(m.DeliveryCommit)
+					}
+				}
 			}
-			if api.CommitSHA(integ.Request.Commit) {
-				return integ.Request.Commit, true, nil
+			add(integ.Request.ConfirmAncestor())
+			add(integ.Request.Commit)
+			if len(commits) > 0 {
+				return commits, nil
 			}
 		}
 	} else if !api.IsCode(err, api.CodeNotFound) {
-		return "", false, err
+		return nil, err
 	}
-	if prereq.Delivery != nil && prereq.Delivery.Purpose != "baseline" && api.CommitSHA(prereq.Delivery.Commit) {
-		return prereq.Delivery.Commit, true, nil
+	if prereq.Delivery != nil && prereq.Delivery.Purpose != "baseline" {
+		add(prereq.Delivery.Commit)
+		if len(commits) > 0 {
+			return commits, nil
+		}
 	}
 	rawProgress, err := s.Project.ReviewProgress(ctx, prereq.TaskID)
 	if err == nil {
 		var progress board.ReviewProgress
 		if json.Unmarshal(rawProgress, &progress) == nil {
-			if progress.PlanTarget != "" && progress.PlanTarget != "N/A" && !progress.EmptyRange && api.CommitSHA(progress.PlanTarget) {
-				return progress.PlanTarget, true, nil
+			if progress.PlanTarget != "" && progress.PlanTarget != "N/A" && !progress.EmptyRange {
+				add(progress.PlanTarget)
 			}
 		}
 	} else if !api.IsCode(err, api.CodeNotFound) {
-		return "", false, err
+		return nil, err
 	}
-	return "", false, nil
+	return commits, nil
 }
 
 func resolveUnregisteredTargetTip(ctx context.Context, dir, branch string) (string, error) {

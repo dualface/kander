@@ -231,7 +231,7 @@ func (p *project) orderTarget(req api.NewStartOrder) (api.Task, hostRecord, erro
 	if task.State != "todo" {
 		return api.Task{}, hostRecord{}, apiError(api.CodeTaskNotTodo, "task "+task.TaskID+" is in "+task.State+", not in todo")
 	}
-	if err := p.checkStandalonePrerequisites(task.TaskID); err != nil {
+	if err := p.checkStandalonePrerequisites(task.TaskID, "", req.PrerequisiteCheck); err != nil {
 		return api.Task{}, hostRecord{}, err
 	}
 	host, found := p.server.hostByName(req.Host)

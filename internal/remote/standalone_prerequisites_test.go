@@ -49,7 +49,7 @@ func TestStandalonePrerequisitesTargetContainmentAndStates(t *testing.T) {
 	depDevelop := createStandaloneTodoCard(t, f.a, "dep-dev", "", f.task.TaskID)
 
 	deliveryGit(t, f.first, "push", "origin", f.commit+":refs/heads/v2")
-	err := f.a.VerifyStandalonePrerequisites(t.Context(), f.first, cfg, depV2)
+	_, err := f.a.VerifyStandalonePrerequisites(t.Context(), f.first, cfg, depV2)
 	testassert.ErrContains(t, err, "not done or archived with RESULT completed")
 
 	deliveryGit(t, f.first, "push", "--force", "origin", f.base+":refs/heads/v2")
@@ -60,24 +60,53 @@ func TestStandalonePrerequisitesTargetContainmentAndStates(t *testing.T) {
 	testassert.NoErr(t, err)
 	f.complete(devResult)
 
-	err = f.a.VerifyStandalonePrerequisites(t.Context(), f.first, cfg, depV2)
+	_, err = f.a.VerifyStandalonePrerequisites(t.Context(), f.first, cfg, depV2)
 	testassert.ErrContains(t, err, "not contained in integration target v2")
 
-	testassert.NoErr(t, f.a.VerifyStandalonePrerequisites(t.Context(), f.first, cfg, depDevelop))
+	_, err = f.a.Project.Claim(t.Context(), client.NewKey(), depV2.TaskID, api.ClaimRequest{
+		BranchMode: "main-develop", ClientID: f.a.Client.ClientID(), ExecutionID: remote.NewExecutionID(), Owner: "claude",
+	})
+	testassert.True(t, api.IsCode(err, api.CodeBoardRejected), "claim without prerequisite attestation must fail: %v", err)
+
+	_, err = f.a.Project.Claim(t.Context(), client.NewKey(), depV2.TaskID, api.ClaimRequest{
+		BranchMode: "main-develop", ClientID: f.a.Client.ClientID(), ExecutionID: remote.NewExecutionID(), Owner: "claude",
+		PrerequisiteCheck: &api.PrerequisiteAttestation{
+			TaskRevision: depV2.Revision,
+			TargetBranch: "develop",
+			VerifiedIDs:  []string{f.task.TaskID},
+		},
+	})
+	testassert.True(t, api.IsCode(err, api.CodeBoardRejected), "claim with wrong target attestation must fail: %v", err)
+
+	devAttest, err := f.a.VerifyStandalonePrerequisites(t.Context(), f.first, cfg, depDevelop)
+	testassert.NoErr(t, err)
+	testassert.True(t, devAttest != nil && devAttest.TargetBranch == "develop" && devAttest.TaskRevision == depDevelop.Revision)
 
 	deliveryGit(t, f.first, "push", "origin", f.commit+":refs/heads/v2")
-	testassert.NoErr(t, f.a.VerifyStandalonePrerequisites(t.Context(), f.first, cfg, depV2))
+	v2Attest, err := f.a.VerifyStandalonePrerequisites(t.Context(), f.first, cfg, depV2)
+	testassert.NoErr(t, err)
+	testassert.True(t, v2Attest != nil && v2Attest.TargetBranch == "v2" && v2Attest.TaskRevision == depV2.Revision)
 
 	_, err = f.a.Project.Move(t.Context(), "", f.task.TaskID, api.Move{
 		State: "archived", Result: "completed", Reason: "completed prereq", Decision: "user decision",
 	}, nil)
 	testassert.NoErr(t, err)
-	testassert.NoErr(t, f.a.VerifyStandalonePrerequisites(t.Context(), f.first, cfg, depV2))
+	v2ArchivedAttest, err := f.a.VerifyStandalonePrerequisites(t.Context(), f.first, cfg, depV2)
+	testassert.NoErr(t, err)
+	testassert.True(t, v2ArchivedAttest != nil && v2ArchivedAttest.TargetBranch == "v2")
+
+	claimGrant, err := f.a.Project.Claim(t.Context(), client.NewKey(), depV2.TaskID, api.ClaimRequest{
+		BranchMode: "main-develop", ClientID: f.a.Client.ClientID(), ExecutionID: remote.NewExecutionID(), Owner: "claude",
+		ExpectedRevision: depV2.Revision, PrerequisiteCheck: v2ArchivedAttest,
+	})
+	testassert.NoErr(t, err)
+	testassert.Eq(t, claimGrant.Task.State, "working")
 
 	notDone := createStandaloneTodoCard(t, f.a, "planned-first", "v2", "")
 	plannedSecond := createStandaloneTodoCard(t, f.a, "planned-second", "v2", notDone.TaskID)
-	testassert.ErrContains(t, f.a.VerifyStandalonePrerequisites(t.Context(), f.first, cfg, plannedSecond), "not done or archived")
-	testassert.NoErr(t, f.a.VerifyStandalonePrerequisitesExcluding(t.Context(), f.first, cfg, plannedSecond, map[string]bool{notDone.TaskID: true, plannedSecond.TaskID: true}))
+	testassert.ErrContains(t, testassert.ErrOf(f.a.VerifyStandalonePrerequisites(t.Context(), f.first, cfg, plannedSecond)), "not done or archived")
+	_, err = f.a.VerifyStandalonePrerequisitesExcluding(t.Context(), f.first, cfg, plannedSecond, map[string]bool{notDone.TaskID: true, plannedSecond.TaskID: true})
+	testassert.NoErr(t, err)
 }
 
 func TestStandaloneIntegrationRetryAndHolderEnforcementWithoutGroups(t *testing.T) {

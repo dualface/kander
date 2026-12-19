@@ -160,6 +160,7 @@
   "board.task_path_must_not_contain_a_symlink_reparse_point": "タスクパスにシンボリックリンク/リパースポイントを含めてはならず、文書は通常ファイルでなければなりません: {{.V0}}",
   "board.task_path_must_not_contain_a_symlink_reparse_point_2": "タスクパスにシンボリックリンク/リパースポイントを含めてはなりません: {{.V0}}",
   "board.task_has_duplicate_prerequisite_id": "タスク {{.V0}} に重複した前提 ID があります: {{.V1}}",
+  "board.task_prerequisite_attestation_required": "タスク {{.V0}} を開始できません: リビジョン {{.V2}} の統合ターゲット {{.V1}} に対する前提成果の包含検証結果が必要です",
   "board.task_prerequisite_not_completed": "タスク {{.V0}} を開始できません: 前提タスク {{.V1}} は {{.V2}}（結果: {{.V3}}）であり、done または RESULT completed で archived になっていません",
   "board.task_prerequisite_not_in_target": "タスク {{.V0}} を開始できません: 前提タスク {{.V1}} の成果コミット {{.V2}} が統合ターゲット {{.V3}} に含まれていません",
   "board.task_prerequisite_target_missing": "タスク {{.V0}} を開始できません: 前提タスク {{.V2}} を検証するための統合ターゲット {{.V1}} を解決できませんでした",

@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/dualface/kander/v2/api"
@@ -9,17 +10,17 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 )
 
-func (p *project) checkStandalonePrerequisites(taskID string) error {
+func (p *project) checkStandalonePrerequisites(taskID, branchMode string, attest *api.PrerequisiteAttestation) error {
 	return p.readTx(context.Background(), func(r *board.ReadTx) error {
 		snap, err := r.Snapshot(taskID)
 		if err != nil {
 			return err
 		}
-		return p.checkStandalonePrerequisitesTx(r, snap)
+		return p.checkStandalonePrerequisitesTx(r, snap, branchMode, attest)
 	})
 }
 
-func (p *project) checkStandalonePrerequisitesTx(r *board.ReadTx, snap board.Snapshot) error {
+func (p *project) checkStandalonePrerequisitesTx(r *board.ReadTx, snap board.Snapshot, branchMode string, attest *api.PrerequisiteAttestation) error {
 	if board.TaskGroupFrom(snap.Text) != "" {
 		return nil
 	}
@@ -135,6 +136,7 @@ func (p *project) checkStandalonePrerequisitesTx(r *board.ReadTx, snap board.Sna
 	if err := visit(rootID); err != nil {
 		return err
 	}
+	var deliveryPrereqs []string
 	for _, prereqID := range directExpanded {
 		prereqSnap, ok := snapshots[prereqID]
 		if !ok {
@@ -151,6 +153,86 @@ func (p *project) checkStandalonePrerequisitesTx(r *board.ReadTx, snap board.Sna
 			}
 			return apiError(api.CodeBoardRejected, config.Text("board.task_prerequisite_not_completed", rootID, prereqID, prereqSnap.Entry.State, res))
 		}
+		if p.info.Remote != "" {
+			hasDelivery, err := p.prereqHasDeliveryTx(r, prereqID)
+			if err != nil {
+				return err
+			}
+			if hasDelivery {
+				deliveryPrereqs = append(deliveryPrereqs, prereqID)
+			}
+		}
+	}
+	if len(deliveryPrereqs) == 0 {
+		return nil
+	}
+	expectedTarget, err := p.resolveExpectedTargetBranch(snap.Text, branchMode)
+	if err != nil {
+		return err
+	}
+	if !validPrerequisiteAttestation(attest, snap.Revision, expectedTarget, deliveryPrereqs) {
+		targetLabel := expectedTarget
+		if targetLabel == "" {
+			targetLabel = "mainline"
+		}
+		return apiError(api.CodeBoardRejected, config.Text("board.task_prerequisite_attestation_required", rootID, targetLabel, snap.Revision))
 	}
 	return nil
+}
+
+func (p *project) prereqHasDeliveryTx(r *board.ReadTx, taskID string) (bool, error) {
+	claim, found, err := p.readClaimTx(r, taskID)
+	if err != nil {
+		return false, err
+	}
+	if found {
+		receipt, receiptFound, err := p.readMemberReceiptTx(r, taskID, claim.Generation)
+		if err != nil {
+			return false, err
+		}
+		if receiptFound {
+			return receipt.Phase != "not-applicable", nil
+		}
+	}
+	return p.hasPublishedDeliveryTx(r, taskID)
+}
+
+func (p *project) resolveExpectedTargetBranch(taskText, branchMode string) (string, error) {
+	explicit, err := board.IntegrationTargetOf(taskText)
+	if err != nil {
+		return "", err
+	}
+	if explicit != "" {
+		return explicit, nil
+	}
+	if branchMode != "" {
+		return config.MainlineBranchFor(branchMode), nil
+	}
+	_, values, hasPolicy, err := p.currentPolicyValues()
+	if err != nil {
+		return "", err
+	}
+	if hasPolicy && values.Git.BranchMode != "" {
+		return config.MainlineBranchFor(values.Git.BranchMode), nil
+	}
+	return "", nil
+}
+
+func validPrerequisiteAttestation(attest *api.PrerequisiteAttestation, revision uint64, expectedTarget string, requiredIDs []string) bool {
+	if attest == nil || attest.TaskRevision != revision || strings.TrimSpace(attest.TargetBranch) == "" {
+		return false
+	}
+	if expectedTarget != "" {
+		if attest.TargetBranch != expectedTarget {
+			return false
+		}
+	} else if attest.TargetBranch != "main" && attest.TargetBranch != "develop" {
+		return false
+	}
+	for _, id := range requiredIDs {
+		if !slices.Contains(attest.VerifiedIDs, id) {
+			return false
+		}
+	}
+	return true
 }

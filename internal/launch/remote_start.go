@@ -109,13 +109,29 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		return result, launchError("launch.start_only_accepts_tasks_in_todo_is_in", task.TaskID, task.State)
 	}
 	original := task.Text
-	if !input.Takeover && board.TaskGroupFrom(original) == "" {
+	var prereqCheck *api.PrerequisiteAttestation
+	verifyPrereqs := func() error {
+		if input.Takeover || board.TaskGroupFrom(original) != "" {
+			return nil
+		}
+		effCfg := *cfg
+		if mode := session.BranchMode(); mode != "" {
+			effCfg.Git.BranchMode = mode
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		err := session.VerifyStandalonePrerequisites(ctx, cwd, cfg, task)
+		attest, err := session.VerifyStandalonePrerequisites(ctx, cwd, &effCfg, task)
 		cancel()
 		if err != nil {
-			return result, err
+			return err
 		}
+		prereqCheck = attest
+		if journal != nil && journal.Value.ClaimInput != nil {
+			journal.Value.ClaimInput.PrerequisiteCheck = attest
+		}
+		return nil
+	}
+	if err := verifyPrereqs(); err != nil {
+		return result, err
 	}
 	kind, err := board.CardTextSize(original)
 	if err != nil {
@@ -385,7 +401,7 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 	if input.ExpectedRevision != nil {
 		expectedRevision = *input.ExpectedRevision
 	}
-	request := api.ClaimRequest{ClientID: session.Client.ClientID(), ExecutionID: execution, Owner: agentName, ExpectedRevision: expectedRevision, Start: &api.StartInput{Session: initialSession, Window: window, ExecResolved: choice.record}, PolicyRevision: session.PolicyRevision(), BranchMode: session.BranchMode(), StartOrderID: input.StartOrder}
+	request := api.ClaimRequest{ClientID: session.Client.ClientID(), ExecutionID: execution, Owner: agentName, ExpectedRevision: expectedRevision, Start: &api.StartInput{Session: initialSession, Window: window, ExecResolved: choice.record}, PolicyRevision: session.PolicyRevision(), BranchMode: session.BranchMode(), StartOrderID: input.StartOrder, PrerequisiteCheck: prereqCheck}
 	var grant api.ClaimGrant
 	if input.Takeover {
 		request.Decision, request.Dispatch, request.ExpectedGeneration = restart.Request.Decision, restart.Request.Dispatch, restart.Request.ExpectedGeneration
@@ -404,7 +420,12 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 			cancel()
 			return result, err
 		}
-		grant, err = claimJournaled(ctx, session, journal, resolveStartBase)
+		grant, err = claimJournaled(ctx, session, journal, func() error {
+			if err := verifyPrereqs(); err != nil {
+				return err
+			}
+			return resolveStartBase()
+		})
 	}
 	cancel()
 	if err != nil {

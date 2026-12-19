@@ -608,6 +608,8 @@ func claim(ctx context.Context, s *Session, cfg *config.Config, task, owner, dec
 	var grant api.ClaimGrant
 	var err error
 	send := s.Project.Claim
+	var current api.Task
+	var cwd string
 	if decisionGiven {
 		if strings.TrimSpace(decision) == "" {
 			return fail(&api.Error{Code: api.CodeInvalidRequest, Message: config.Text("remote.reclaim_decision_required")})
@@ -615,7 +617,8 @@ func claim(ctx context.Context, s *Session, cfg *config.Config, task, owner, dec
 		if s.Client.Protocol() < 7 {
 			return fail(&api.Error{Code: api.CodeProtocolIncompatible, Message: config.Text("remote.reclaim_server_old")})
 		}
-		current, serr := s.Project.Show(ctx, task)
+		var serr error
+		current, serr = s.Project.Show(ctx, task)
 		if serr != nil {
 			return fail(serr)
 		}
@@ -628,23 +631,34 @@ func claim(ctx context.Context, s *Session, cfg *config.Config, task, owner, dec
 		}
 		send = s.Project.Reclaim
 	} else {
-		current, serr := s.Project.Show(ctx, task)
+		var serr error
+		current, serr = s.Project.Show(ctx, task)
 		if serr != nil {
 			return fail(serr)
 		}
+		req.ExpectedRevision = current.Revision
 		if board.TaskGroupFrom(current.Text) == "" {
-			cwd, cwdErr := os.Getwd()
+			var cwdErr error
+			cwd, cwdErr = os.Getwd()
 			if cwdErr != nil {
 				return fail(cwdErr)
-			}
-			if err := s.VerifyStandalonePrerequisites(ctx, cwd, cfg, current); err != nil {
-				return fail(err)
 			}
 		}
 	}
 	key := client.NewKey()
 	err = s.WithCurrentPolicy(ctx, func(revision uint64, branchMode string) error {
 		req.PolicyRevision, req.BranchMode = revision, branchMode
+		if !decisionGiven && board.TaskGroupFrom(current.Text) == "" {
+			effCfg := *cfg
+			if branchMode != "" {
+				effCfg.Git.BranchMode = branchMode
+			}
+			attest, verr := s.VerifyStandalonePrerequisites(ctx, cwd, &effCfg, current)
+			if verr != nil {
+				return verr
+			}
+			req.PrerequisiteCheck = attest
+		}
 		var sendErr error
 		grant, sendErr = send(ctx, key, task, req)
 		return sendErr
