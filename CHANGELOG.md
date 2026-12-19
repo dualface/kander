@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- TUI overview — The server in-flight overview (`p`) now renders each project in its own board-styled panel with the project name (marking the current project with `●`) and in-flight task count (or `!` on read failure) in the panel header, and lets you select projects with `↑`/`↓`/`j`/`k`/`Tab`/`Shift+Tab`, `Home`/`End`, or mouse click while highlighting the selected panel.
+
 ## v2.0.0-beta.23 — 2026-12-19
 
 - TUI overview — Press `p` on the board (including on an empty board) to open a compact full-screen read-only overview of `working` and `review` tasks across all open projects on the connected server, including projects not checked out locally and idle projects. Press `p` or `Esc` to return to the board with its search filter, collapsed groups, focus, and scroll position preserved. Each task row shows state, title, executor (`owner@host` when available), and server-reported agent status marks; failed project reads are marked clearly with an incomplete summary indicator; and scrolling inside a project pins its name and counts on the top rule.
