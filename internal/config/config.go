@@ -133,20 +133,20 @@ type Config struct {
 	ChatAgent         string                       `json:"chat_agent"`
 	OrchestratorAgent string                       `json:"orchestrator_agent"`
 	Launcher          string                       `json:"launcher"`
-	Reviewers       map[string]map[string]string `json:"reviewers"`
-	ReviewStages    map[string]map[string]string `json:"review_stages"`
-	ReviewMode      map[string]string            `json:"review_mode"`
-	CombinedReview  map[string]map[string]string `json:"combined_review,omitempty"`
-	Models          Models                       `json:"models"`
-	TUI             TUI                          `json:"tui"`
-	Issue           Issue                        `json:"issue"`
-	Server          Server                       `json:"server,omitzero"`
-	Project         Project                      `json:"project,omitzero"`
-	Host            Host                         `json:"host,omitzero"`
-	Git             Git                          `json:"git"`
-	Language        string                       `json:"language"`
-	AgentLanguage   string                       `json:"agent_language"`
-	Agents          map[string]AgentHostSettings `json:"agents,omitempty"`
+	Reviewers         map[string]map[string]string `json:"reviewers"`
+	ReviewStages      map[string]map[string]string `json:"review_stages"`
+	ReviewMode        map[string]string            `json:"review_mode"`
+	CombinedReview    map[string]map[string]string `json:"combined_review,omitempty"`
+	Models            Models                       `json:"models"`
+	TUI               TUI                          `json:"tui"`
+	Issue             Issue                        `json:"issue"`
+	Server            Server                       `json:"server,omitzero"`
+	Project           Project                      `json:"project,omitzero"`
+	Host              Host                         `json:"host,omitzero"`
+	Git               Git                          `json:"git"`
+	Language          string                       `json:"language"`
+	AgentLanguage     string                       `json:"agent_language"`
+	Agents            map[string]AgentHostSettings `json:"agents,omitempty"`
 
 	ExtendedLaunchTimeouts bool `json:"extended_launch_timeouts"`
 
@@ -250,15 +250,15 @@ func DefaultConfig() *Config {
 		ChatAgent:         agent,
 		OrchestratorAgent: agent,
 		Launcher:          DefaultLauncher(),
-		Reviewers:       DefaultReviewers(),
-		ReviewStages:    DefaultReviewStages(),
-		ReviewMode:      DefaultReviewMode(),
-		Models:          DefaultModels(),
-		TUI:             DefaultTUI(),
-		Issue:           DefaultIssue(),
-		Git:             DefaultGit(),
-		Language:        "en",
-		AgentLanguage:   DefaultAgentLanguage("en"),
+		Reviewers:         DefaultReviewers(),
+		ReviewStages:      DefaultReviewStages(),
+		ReviewMode:        DefaultReviewMode(),
+		Models:            DefaultModels(),
+		TUI:               DefaultTUI(),
+		Issue:             DefaultIssue(),
+		Git:               DefaultGit(),
+		Language:          "en",
+		AgentLanguage:     DefaultAgentLanguage("en"),
 	}
 }
 
