@@ -6,11 +6,11 @@ import (
 	"errors"
 	"os"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/servicectl"
 )
 
 var overviewSwitchTimeout = 15 * time.Second
@@ -91,48 +91,71 @@ func populateOverviewLocalRoots(snapshot *OverviewSnapshot, home, serverURL stri
 	}
 }
 
+type remoteSessionOpener func(ctx context.Context, cfg *config.Config, dir string, options remote.OpenOptions) (*remote.Session, error)
+
 func defaultOverviewProjectOpener(ctx context.Context, root, expectedProjectID, expectedServerURL string) (*remote.Session, []string, error) {
-	cfg, err := config.LoadFor(root)
+	return openOverviewProjectWith(ctx, root, expectedProjectID, expectedServerURL, overviewSwitchTimeout, config.LoadFor, remote.OpenWith)
+}
+
+func openOverviewProjectWith(
+	ctx context.Context,
+	root, expectedProjectID, expectedServerURL string,
+	timeout time.Duration,
+	loadConfig func(string) (*config.Config, error),
+	openSession remoteSessionOpener,
+) (*remote.Session, []string, error) {
+	cfg, err := loadConfig(root)
 	if err != nil {
 		return nil, nil, err
 	}
 	if expectedServerURL != "" && config.PolicyOrigin(config.ServerURL(cfg)) != config.PolicyOrigin(expectedServerURL) {
 		return nil, nil, errors.New(t("tui.overview_switch_server_mismatch"))
 	}
-	openCtx, cancelOpen := context.WithCancel(ctx)
-	defer cancelOpen()
-	var timedOut atomic.Bool
-	timer := time.AfterFunc(overviewSwitchTimeout, func() {
-		timedOut.Store(true)
-		cancelOpen()
-	})
-	defer timer.Stop()
+	timeoutCtx, cancelTimeout := context.WithTimeout(ctx, timeout)
+	defer cancelTimeout()
+	openCtx := servicectl.WithCancelParent(timeoutCtx, ctx)
 
-	var remarks []string
-	session, err := remote.OpenWith(openCtx, cfg, root, remote.OpenOptions{
-		OnRemark: func(_, text string) {
-			if cleaned := sanitizeOverviewText(text); cleaned != "" {
-				remarks = append(remarks, cleaned)
-			}
-		},
-	})
-	timer.Stop()
-	if ctx.Err() != nil {
-		return nil, remarks, ctx.Err()
+	type openOutcome struct {
+		session *remote.Session
+		remarks []string
+		err     error
 	}
-	if timedOut.Load() {
-		return nil, remarks, context.DeadlineExceeded
+	done := make(chan openOutcome, 1)
+	go func() {
+		var remarks []string
+		session, err := openSession(openCtx, cfg, root, remote.OpenOptions{
+			OnRemark: func(_, text string) {
+				if cleaned := sanitizeOverviewText(text); cleaned != "" {
+					remarks = append(remarks, cleaned)
+				}
+			},
+		})
+		done <- openOutcome{session: session, remarks: remarks, err: err}
+	}()
+
+	select {
+	case res := <-done:
+		if ctx.Err() != nil {
+			return nil, res.remarks, ctx.Err()
+		}
+		if timeoutCtx.Err() != nil {
+			return nil, res.remarks, context.DeadlineExceeded
+		}
+		if res.err != nil {
+			return nil, res.remarks, res.err
+		}
+		if res.session == nil || res.session.Info.ID != expectedProjectID {
+			return nil, res.remarks, errors.New(t("tui.overview_switch_id_mismatch"))
+		}
+		if expectedServerURL != "" && config.PolicyOrigin(res.session.ServerURL) != config.PolicyOrigin(expectedServerURL) {
+			return nil, res.remarks, errors.New(t("tui.overview_switch_server_mismatch"))
+		}
+		return res.session, res.remarks, nil
+	case <-ctx.Done():
+		return nil, nil, ctx.Err()
+	case <-timeoutCtx.Done():
+		return nil, nil, context.DeadlineExceeded
 	}
-	if err != nil {
-		return nil, remarks, err
-	}
-	if session == nil || session.Info.ID != expectedProjectID {
-		return nil, remarks, errors.New(t("tui.overview_switch_id_mismatch"))
-	}
-	if expectedServerURL != "" && config.PolicyOrigin(session.ServerURL) != config.PolicyOrigin(expectedServerURL) {
-		return nil, remarks, errors.New(t("tui.overview_switch_server_mismatch"))
-	}
-	return session, remarks, nil
 }
 
 func (a *App) cancelOverviewSwitch() {

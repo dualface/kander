@@ -2,7 +2,7 @@ package tui
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -24,7 +24,6 @@ import (
 	"github.com/dualface/kander/v2/internal/servicectl"
 	"github.com/dualface/kander/v2/internal/testassert"
 	"github.com/dualface/kander/v2/internal/testkit"
-	"github.com/dualface/kander/v2/internal/version"
 )
 
 func TestOverviewSwitchRejectsDifferentServerOriginSameProjectName(t *testing.T) {
@@ -158,7 +157,7 @@ func TestOverviewSwitchBudgetCancelsLocalServerStartupWaitAndReleasesWorkInFligh
 	restoreQuestions := remote.SuspendServerQuestions()
 	t.Cleanup(restoreQuestions)
 
-	t.Run("timeout cancels startup wait and releases counter", func(t *testing.T) {
+	t.Run("timeout ends wait without killing starting local server and releases counter", func(t *testing.T) {
 		_, rootDir, serverURL := setupUnreachableLocalServerFixture(t, "timeout-wait-proj")
 		projID := config.ProjectIDForName("timeout-wait-proj")
 
@@ -167,12 +166,19 @@ func TestOverviewSwitchBudgetCancelsLocalServerStartupWaitAndReleasesWorkInFligh
 		t.Cleanup(func() { overviewSwitchTimeout = oldTimeout })
 
 		started := make(chan struct{})
-		canceled := make(chan struct{})
+		releaseServer := make(chan struct{})
+		closeRelease := sync.OnceFunc(func() { close(releaseServer) })
+		t.Cleanup(closeRelease)
+		var starterCanceled atomic.Bool
 		restoreStarter := remote.UseServerStarterForTest(func(ctx context.Context, _ servicectl.StartOptions) (api.ServerInfo, error) {
 			close(started)
-			<-ctx.Done()
-			close(canceled)
-			return api.ServerInfo{}, ctx.Err()
+			select {
+			case <-ctx.Done():
+				starterCanceled.Store(true)
+				return api.ServerInfo{}, ctx.Err()
+			case <-releaseServer:
+				return api.ServerInfo{}, errors.New("released")
+			}
 		})
 		t.Cleanup(restoreStarter)
 
@@ -204,17 +210,12 @@ func TestOverviewSwitchBudgetCancelsLocalServerStartupWaitAndReleasesWorkInFligh
 		case <-time.After(5 * time.Second):
 			t.Fatal("local server starter was not entered")
 		}
-		select {
-		case <-canceled:
-		case <-time.After(5 * time.Second):
-			t.Fatal("switch budget expiry did not cancel local server startup wait")
-		}
 
 		var msg tea.Msg
 		select {
 		case msg = <-done:
-		case <-time.After(3 * time.Second):
-			t.Fatal("switch command did not return after startup wait cancellation")
+		case <-time.After(5 * time.Second):
+			t.Fatal("switch command did not return when budget expired")
 		}
 
 		m := program{app: app}
@@ -225,6 +226,13 @@ func TestOverviewSwitchBudgetCancelsLocalServerStartupWaitAndReleasesWorkInFligh
 		testassert.Eq(t, app.remoteSession, oldSession)
 		testassert.NotNil(t, app.Overview)
 		testassert.Contains(t, ansi.Strip(app.View()), context.DeadlineExceeded.Error())
+
+		time.Sleep(100 * time.Millisecond)
+		testassert.False(t, starterCanceled.Load(), "timeout must not cancel the standalone local server startup context")
+		app.HandleKey("esc")
+		time.Sleep(50 * time.Millisecond)
+		testassert.False(t, starterCanceled.Load(), "Esc after timeout must not kill the background local server startup")
+		closeRelease()
 	})
 
 	t.Run("esc cancels real startup wait and releases counter", func(t *testing.T) {
@@ -297,59 +305,59 @@ func TestOverviewSwitchBudgetCancelsLocalServerStartupWaitAndReleasesWorkInFligh
 		testassert.Eq(t, app.remoteSession, oldSession)
 	})
 
-	t.Run("budget expiry rejects late successful open", func(t *testing.T) {
-		home := t.TempDir()
-		t.Setenv(remote.EnvClientHome, home)
-		t.Setenv("HOME", home)
-		t.Setenv("USERPROFILE", home)
-
+	t.Run("budget expiry rejects late successful open with matching ID and origin", func(t *testing.T) {
+		serverURL := "http://127.0.0.1:7979"
 		proj := api.Project{
-			ID:   config.ProjectIDForName("slow-proj"),
-			Name: "slow-proj",
+			ID:   config.ProjectIDForName("late-success-proj"),
+			Name: "late-success-proj",
 		}
-		releaseRegister := make(chan struct{})
-		closeRelease := sync.OnceFunc(func() { close(releaseRegister) })
-		slowServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			switch r.URL.Path {
-			case "/api/v1/version":
-				_ = json.NewEncoder(w).Encode(api.VersionInfo{
-					Protocol:      api.ProtocolVersion,
-					MinProtocol:   api.MinProtocolVersion,
-					ServerVersion: version.String(),
-				})
-			case "/api/v1/projects":
-				<-releaseRegister
-				_ = json.NewEncoder(w).Encode(proj)
-			default:
-				http.NotFound(w, r)
-			}
-		}))
-		t.Cleanup(func() {
-			closeRelease()
-			slowServer.Close()
-		})
+		loadCfg := func(string) (*config.Config, error) {
+			cfg := config.DefaultConfig()
+			cfg.Server.URL = serverURL
+			cfg.Project.Name = proj.Name
+			return cfg, nil
+		}
 
-		cfgPath := filepath.Join(home, ".config", "kander", "config.json")
-		cfg := config.DefaultConfig()
-		cfg.Server.URL = slowServer.URL
-		cfg.Project.Name = proj.Name
-		testkit.WriteConfig(t, cfgPath, cfg, testkit.SetConfigEnv())
+		observedDeadline := make(chan error, 1)
+		returnedSuccess := make(chan struct{}, 1)
+		lateSuccessOpener := func(ctx context.Context, _ *config.Config, _ string, _ remote.OpenOptions) (*remote.Session, error) {
+			<-ctx.Done()
+			observedDeadline <- ctx.Err()
+			returnedSuccess <- struct{}{}
+			return &remote.Session{
+				Info:      proj,
+				ServerURL: serverURL,
+			}, nil
+		}
 
-		rootDir := t.TempDir()
-		overlay := `{"server":{"url":"` + slowServer.URL + `"},"project":{"name":"` + proj.Name + `"}}`
-		testassert.NoErr(t, os.WriteFile(filepath.Join(rootDir, config.OverlayFilename), []byte(overlay), 0o600))
+		session, _, err := openOverviewProjectWith(t.Context(), "/tmp/late", proj.ID, serverURL, 20*time.Millisecond, loadCfg, lateSuccessOpener)
+		testassert.Nil(t, session, "expired budget must reject late successful session")
+		testassert.ErrIs(t, err, context.DeadlineExceeded)
 
-		oldTimeout := overviewSwitchTimeout
-		overviewSwitchTimeout = 80 * time.Millisecond
-		t.Cleanup(func() { overviewSwitchTimeout = oldTimeout })
+		select {
+		case openErr := <-observedDeadline:
+			testassert.ErrIs(t, openErr, context.DeadlineExceeded, "budget expiry must pass DeadlineExceeded rather than Canceled")
+		case <-time.After(2 * time.Second):
+			t.Fatal("controlled opener did not observe budget expiry")
+		}
+		select {
+		case <-returnedSuccess:
+		case <-time.After(2 * time.Second):
+			t.Fatal("controlled opener did not return its matching session")
+		}
 
-		releaseTimer := time.AfterFunc(120*time.Millisecond, closeRelease)
-		defer releaseTimer.Stop()
-
-		session, _, err := defaultOverviewProjectOpener(t.Context(), rootDir, proj.ID, slowServer.URL)
-		testassert.Nil(t, session, "expired budget must never return a session")
-		testassert.ErrIs(t, err, context.DeadlineExceeded, "expired budget must surface DeadlineExceeded")
+		syncExpiredOpener := func(ctx context.Context, _ *config.Config, _ string, _ remote.OpenOptions) (*remote.Session, error) {
+			<-ctx.Done()
+			return &remote.Session{
+				Info:      proj,
+				ServerURL: serverURL,
+			}, nil
+		}
+		for range 16 {
+			s, _, openErr := openOverviewProjectWith(t.Context(), "/tmp/late", proj.ID, serverURL, 0, loadCfg, syncExpiredOpener)
+			testassert.Nil(t, s, "already-expired budget must reject matching successful session even if done wins select")
+			testassert.ErrIs(t, openErr, context.DeadlineExceeded)
+		}
 	})
 }
 
