@@ -14,22 +14,14 @@ import (
 	"github.com/dualface/kander/v2/internal/statemachine/workerguards"
 )
 
-// renewConcurrency is the most renewals in flight at once. The server
-// serializes the renewals of one project, so a higher cap would only turn
-// server queueing into client timeouts.
 const renewConcurrency = 8
 
-// credentialKey is the identity of one credential. An execution that
-// coordinates its own group holds a task credential and a group credential
-// under one execution ID, so the execution ID alone is not an identity.
 type credentialKey struct{ ServerURL, ProjectID, ResourceKind, TaskID, ExecutionID string }
 
 func keyOf(c remote.Credential) credentialKey {
 	return credentialKey{c.ServerURL, c.ProjectID, c.ResourceKind, c.TaskID, c.ExecutionID}
 }
 
-// renewInterval is the interval at which the server expects the credential to
-// be renewed.
 func renewInterval(c remote.Credential) time.Duration {
 	if interval := c.RenewInterval.Std(); interval > 0 {
 		return interval
@@ -41,14 +33,11 @@ func (w *loop) credentialLog(c remote.Credential) *slog.Logger {
 	return w.o.Logger.With("project", c.ProjectID, "task", c.TaskID, "generation", c.Generation, "execution", c.ExecutionID)
 }
 
-// renewals is the running renewal loop.
 type renewals struct {
 	cancel context.CancelFunc
 	done   chan struct{}
 }
 
-// startRenewals starts the renewal loop; it does nothing while the loop runs.
-// The first batch runs at once, the next ones every tick.
 func (w *loop) startRenewals(ctx context.Context) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -77,8 +66,6 @@ func (w *loop) startRenewals(ctx context.Context) {
 	}()
 }
 
-// stopRenewals cancels the renewal loop and waits until it has exited. A
-// renewal in flight is cancelled with it and is not counted as an outage.
 func (w *loop) stopRenewals() {
 	w.mu.Lock()
 	r := w.renewing
@@ -91,8 +78,6 @@ func (w *loop) stopRenewals() {
 	<-r.done
 }
 
-// renewRound renews every due credential, at most renewConcurrency at a time,
-// and returns when all of them are done.
 func (w *loop) renewRound(ctx context.Context) {
 	started := w.o.Now()
 	credentials, err := w.credentials()
@@ -125,10 +110,6 @@ func (w *loop) renewRound(ctx context.Context) {
 	}
 }
 
-// renewBounded calls renew for every credential, at most renewConcurrency at a
-// time, and returns when the calls are done. It stops dispatching when it sees
-// that ctx ended; a call may still start with an ended context when a slot was
-// free at the same moment, so renew checks the context itself.
 func renewBounded(ctx context.Context, due []remote.Credential, renew func(context.Context, remote.Credential)) {
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, renewConcurrency)
@@ -147,8 +128,6 @@ func renewBounded(ctx context.Context, due []remote.Credential, renew func(conte
 	wg.Wait()
 }
 
-// renewDue reports whether the credential is due: its last renewal is one
-// renewal interval old, and a failed attempt was not made within that interval.
 func (w *loop) renewDue(c remote.Credential, now time.Time) bool {
 	interval := renewInterval(c)
 	if now.Sub(c.RenewedAt) < interval {
@@ -160,8 +139,6 @@ func (w *loop) renewDue(c remote.Credential, now time.Time) bool {
 	return !known || now.Sub(o.last) >= interval
 }
 
-// renewOne renews one credential and acts on the answer of the server. Only
-// the answer of the server ends an execution.
 func (w *loop) renewOne(ctx context.Context, c remote.Credential) (result renewalResult) {
 	result.credential = c
 	if ctx.Err() != nil {
@@ -186,16 +163,23 @@ func (w *loop) renewOne(ctx context.Context, c remote.Credential) (result renewa
 	}
 	w.mu.Unlock()
 	project := cl.Project(c.ProjectID)
+	sendRenew := func() (api.Renewal, error) {
+		if c.ResourceKind == "integration" {
+			return project.RenewIntegration(callCtx, c.TaskID, *c.Claim())
+		}
+		if c.ResourceKind == "group" {
+			return project.RenewGroup(callCtx, c.TaskID, *c.Claim())
+		}
+		return project.Renew(callCtx, c.TaskID, *c.Claim())
+	}
 	var renewal api.Renewal
-	if c.ResourceKind == "integration" {
-		renewal, err = project.RenewIntegration(callCtx, c.TaskID, *c.Claim())
-	} else if c.ResourceKind == "group" {
-		renewal, err = project.RenewGroup(callCtx, c.TaskID, *c.Claim())
-	} else {
-		renewal, err = project.Renew(callCtx, c.TaskID, *c.Claim())
+	renewal, err = sendRenew()
+	if api.IsCode(err, api.CodeProtocolIncompatible) {
+		if _, verErr := cl.CheckCompatible(callCtx); verErr == nil {
+			renewal, err = sendRenew()
+		}
 	}
 	if err != nil && ctx.Err() != nil {
-		// The renewal loop was stopped: the call was cancelled, not refused.
 		return
 	}
 	result.kind = renewalAnswered
@@ -216,15 +200,8 @@ func (w *loop) renewOne(ctx context.Context, c remote.Credential) (result renewa
 		w.mu.Unlock()
 		w.notePolicy(c, renewal)
 	case workerguards.RenewFirstActionMarkLost:
-		// A newer generation took the lease over: this execution may never
-		// write again.
 		w.markLost(log, c, err.Error())
 	case workerguards.RenewFirstActionInspectView:
-		// A released claim is a normal end; a lost or replaced one ends this
-		// execution. Only the server's own view decides: a lease refusal while
-		// the view still shows this generation active or lapsed proves
-		// nothing. An integration revision conflict is decisive by itself: the
-		// members its claim froze changed under an unchanged lease.
 		var claim *api.ClaimView
 		var lookupErr error
 		if c.ResourceKind == "integration" {
@@ -248,47 +225,30 @@ func (w *loop) renewOne(ctx context.Context, c remote.Credential) (result renewa
 		}
 		switch evalRenewViewCheck(lookupErr, claim, c.Generation, err) {
 		case workerguards.RenewViewActionRetry:
-			// The refusal cannot be read against the server's view yet.
 			w.retry(c, now, errors.Join(err, lookupErr), false)
 		case workerguards.RenewViewActionRemoveReleased:
-			// The owed work goes first: a log call can block, and the work loop
-			// must not start a step for a claim the server released.
 			w.withdrawWork(c)
 			log.Info("claim released; credential removed")
 			if err := remote.RemoveCredential(w.o.Home, c); err != nil {
 				log.Error("credential removal failed", "error", err)
 			}
 		case workerguards.RenewViewActionRetryStillStanding:
-			// The refusal proves nothing while the server's view still shows
-			// this generation, so it is retried every renewal interval like an
-			// outage; without a disconnect record it would be retried every tick.
-			// The wait starts at the refusal, not at the start of the call.
 			w.retry(c, w.o.Now(), fmt.Errorf("%w; the server still shows generation %d %s", err, claim.Generation, claim.Status), false)
 		default:
 			w.markLost(log, c, err.Error())
 		}
 	default:
-		// The server is unreachable or failing. Only the server decides the
-		// lease: a lapsed lease is renewed when the server is back, and only a
-		// takeover ends this execution, so the agent keeps working.
 		w.retry(c, now, err, client.IsUnreachable(err))
 	}
 	return
 }
 
-// withdrawWork cancels the work step a credential is owed. A renewal that the
-// server did not confirm, or the release of the claim, supersedes the earlier
-// confirmation: a work step still waiting behind a slow one must not run for it.
 func (w *loop) withdrawWork(c remote.Credential) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	delete(w.owed, keyOf(c))
 }
 
-// retry records a renewal that did not reach a decision of the server; the
-// next attempt waits one renewal interval, and the work owed from an earlier
-// confirmation is withdrawn. It never marks the credential lost or stops the
-// agent.
 func (w *loop) retry(c remote.Credential, now time.Time, err error, deferLog bool) {
 	w.mu.Lock()
 	key := keyOf(c)
@@ -302,13 +262,11 @@ func (w *loop) retry(c remote.Credential, now time.Time, err error, deferLog boo
 	o.reason = err.Error()
 	w.disconnected[key] = o
 	w.mu.Unlock()
-	// Transport failures are logged only after the whole round is classified.
 	if !deferLog {
 		w.logRetry(c, now)
 	}
 }
 
-// reconnected logs the first confirmed renewal after failed ones.
 func (w *loop) reconnected(log *slog.Logger, c remote.Credential, now time.Time) {
 	w.mu.Lock()
 	key := keyOf(c)
@@ -320,10 +278,6 @@ func (w *loop) reconnected(log *slog.Logger, c remote.Credential, now time.Time)
 	}
 }
 
-// markLost records on the credential that its lease is lost and leaves the
-// agent to the work loop. It reports whether the mark was saved: when the write
-// fails the credential stays unmarked, and the next renewal gets the same
-// answer from the server.
 func (w *loop) markLost(log *slog.Logger, c remote.Credential, reason string) bool {
 	c.Lost, c.LostReason = true, reason
 	log.Warn("lease lost", "reason", reason)
@@ -331,8 +285,6 @@ func (w *loop) markLost(log *slog.Logger, c remote.Credential, reason string) bo
 		log.Error("credential write failed; agent stop is deferred", "error", err)
 		return false
 	}
-	// One lock covers both maps: a work step that finds the owed entry gone
-	// is sure the mark is already there.
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	key := keyOf(c)

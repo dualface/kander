@@ -109,7 +109,14 @@ func claimJournaled(ctx context.Context, service *remote.Session, journal *remot
 	if !api.IsCode(err, api.CodePolicyRevisionStale) {
 		return grant, err
 	}
+	if refreshed == nil && value.ClaimInput != nil && value.ClaimInput.PrerequisiteCheck != nil {
+		value.Phase = "failed"
+		_ = journal.SaveDurable()
+		return grant, err
+	}
 	if err := service.RefreshPolicy(ctx); err != nil {
+		value.Phase = "failed"
+		_ = journal.SaveDurable()
 		return grant, err
 	}
 	if refreshed != nil {
