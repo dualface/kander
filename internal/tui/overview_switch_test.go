@@ -179,7 +179,7 @@ func TestOverviewEnterOnCurrentProjectClosesWithoutOpening(t *testing.T) {
 
 	openCalls := 0
 	chdirCalls := 0
-	app.OpenProjectSession = func(context.Context, string, string) (*remote.Session, []string, error) {
+	app.OpenProjectSession = func(context.Context, string, string, string) (*remote.Session, []string, error) {
 		openCalls++
 		return nil, nil, nil
 	}
@@ -208,7 +208,7 @@ func TestOverviewEnterSwitchRunsAsyncAndIgnoresDuplicateEnter(t *testing.T) {
 
 	gate := make(chan struct{})
 	var openCalls atomic.Int32
-	app.OpenProjectSession = func(ctx context.Context, root, expectedID string) (*remote.Session, []string, error) {
+	app.OpenProjectSession = func(ctx context.Context, root, expectedID, _ string) (*remote.Session, []string, error) {
 		openCalls.Add(1)
 		<-gate
 		return nil, nil, errors.New("done")
@@ -305,7 +305,7 @@ func TestOverviewSwitchSuccessResetsBoardReattachesAndPreservesChatDraft(t *test
 		chdirTargets = append(chdirTargets, dir)
 		return nil
 	}
-	app.OpenProjectSession = func(ctx context.Context, root, expectedID string) (*remote.Session, []string, error) {
+	app.OpenProjectSession = func(ctx context.Context, root, expectedID, _ string) (*remote.Session, []string, error) {
 		testassert.Eq(t, root, dirB)
 		testassert.Eq(t, expectedID, projB.ID)
 		return sessionB, nil, nil
@@ -373,7 +373,7 @@ func TestOverviewSwitchOnFailedReadRegisteredProject(t *testing.T) {
 
 	var chdirGot string
 	app.ChangeWorkDir = func(dir string) error { chdirGot = dir; return nil }
-	app.OpenProjectSession = func(ctx context.Context, root, expectedID string) (*remote.Session, []string, error) {
+	app.OpenProjectSession = func(ctx context.Context, root, expectedID, _ string) (*remote.Session, []string, error) {
 		return &remote.Session{Info: api.Project{ID: expectedID, Name: "broken-reg"}, ServerURL: "http://127.0.0.1:7979"}, nil, nil
 	}
 
@@ -391,13 +391,13 @@ func TestOverviewSwitchOnFailedReadRegisteredProject(t *testing.T) {
 func TestOverviewSwitchFailureTimeoutAndIDMismatchPreserveOldSession(t *testing.T) {
 	cases := []struct {
 		name     string
-		opener   func(context.Context, string, string) (*remote.Session, []string, error)
+		opener   func(context.Context, string, string, string) (*remote.Session, []string, error)
 		wantInUI string
 		notInUI  string
 	}{
 		{
 			name: "open error sanitized",
-			opener: func(context.Context, string, string) (*remote.Session, []string, error) {
+			opener: func(context.Context, string, string, string) (*remote.Session, []string, error) {
 				return nil, nil, errors.New("\x1b[31mboom\nline2\x1b[0m")
 			},
 			wantInUI: "boom line2",
@@ -405,14 +405,14 @@ func TestOverviewSwitchFailureTimeoutAndIDMismatchPreserveOldSession(t *testing.
 		},
 		{
 			name: "timeout",
-			opener: func(context.Context, string, string) (*remote.Session, []string, error) {
+			opener: func(context.Context, string, string, string) (*remote.Session, []string, error) {
 				return nil, nil, context.DeadlineExceeded
 			},
 			wantInUI: context.DeadlineExceeded.Error(),
 		},
 		{
 			name: "project id mismatch",
-			opener: func(context.Context, string, string) (*remote.Session, []string, error) {
+			opener: func(context.Context, string, string, string) (*remote.Session, []string, error) {
 				return &remote.Session{Info: api.Project{ID: "p-wrong", Name: "wrong"}}, nil, nil
 			},
 			wantInUI: config.Text("tui.overview_switch_id_mismatch"),
@@ -497,7 +497,7 @@ func TestOverviewSwitchChdirFailureRestoresOldSessionAndEvents(t *testing.T) {
 	m := program{app: app}
 	_, _ = m.Update(runSingleCmd(t, app.takePending()))
 
-	app.OpenProjectSession = func(context.Context, string, string) (*remote.Session, []string, error) {
+	app.OpenProjectSession = func(context.Context, string, string, string) (*remote.Session, []string, error) {
 		return sessionB, nil, nil
 	}
 	app.ChangeWorkDir = func(string) error {
@@ -539,7 +539,7 @@ func TestOverviewSwitchEscCancelsAndDiscardsLateResult(t *testing.T) {
 
 	started := make(chan struct{})
 	ctxCanceled := make(chan struct{})
-	app.OpenProjectSession = func(ctx context.Context, root, expectedID string) (*remote.Session, []string, error) {
+	app.OpenProjectSession = func(ctx context.Context, root, expectedID, _ string) (*remote.Session, []string, error) {
 		close(started)
 		<-ctx.Done()
 		close(ctxCanceled)
@@ -585,7 +585,7 @@ func TestOverviewEnterUnregisteredShowsHintWithoutOpening(t *testing.T) {
 	})
 
 	openCalls := 0
-	app.OpenProjectSession = func(context.Context, string, string) (*remote.Session, []string, error) {
+	app.OpenProjectSession = func(context.Context, string, string, string) (*remote.Session, []string, error) {
 		openCalls++
 		return nil, nil, nil
 	}
@@ -611,7 +611,7 @@ func TestOverviewSwitchBlockedByWorkInFlightAndFocusRunning(t *testing.T) {
 	t.Run("blocked by dispatched pendingWork", func(t *testing.T) {
 		app := openOverviewWithSnapshot(t, 100, 24, snap)
 		openCalls := 0
-		app.OpenProjectSession = func(context.Context, string, string) (*remote.Session, []string, error) {
+		app.OpenProjectSession = func(context.Context, string, string, string) (*remote.Session, []string, error) {
 			openCalls++
 			return nil, nil, nil
 		}
@@ -639,7 +639,7 @@ func TestOverviewSwitchBlockedByWorkInFlightAndFocusRunning(t *testing.T) {
 	t.Run("blocked by focusRunning", func(t *testing.T) {
 		app := openOverviewWithSnapshot(t, 100, 24, snap)
 		openCalls := 0
-		app.OpenProjectSession = func(context.Context, string, string) (*remote.Session, []string, error) {
+		app.OpenProjectSession = func(context.Context, string, string, string) (*remote.Session, []string, error) {
 			openCalls++
 			return nil, nil, nil
 		}

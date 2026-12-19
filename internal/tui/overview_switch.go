@@ -1,23 +1,26 @@
 package tui
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/remote"
 )
 
-const overviewSwitchTimeout = 15 * time.Second
+var overviewSwitchTimeout = 15 * time.Second
 
 type overviewSwitchState struct {
 	seq       uint64
 	projectID string
 	name      string
 	root      string
+	serverURL string
 }
 
 type overviewSwitchResult struct {
@@ -26,6 +29,7 @@ type overviewSwitchResult struct {
 	projectID string
 	name      string
 	root      string
+	serverURL string
 	session   *remote.Session
 	remarks   []string
 	err       error
@@ -87,13 +91,23 @@ func populateOverviewLocalRoots(snapshot *OverviewSnapshot, home, serverURL stri
 	}
 }
 
-func defaultOverviewProjectOpener(ctx context.Context, root, expectedProjectID string) (*remote.Session, []string, error) {
+func defaultOverviewProjectOpener(ctx context.Context, root, expectedProjectID, expectedServerURL string) (*remote.Session, []string, error) {
 	cfg, err := config.LoadFor(root)
 	if err != nil {
 		return nil, nil, err
 	}
-	openCtx, cancel := context.WithTimeout(ctx, overviewSwitchTimeout)
-	defer cancel()
+	if expectedServerURL != "" && config.PolicyOrigin(config.ServerURL(cfg)) != config.PolicyOrigin(expectedServerURL) {
+		return nil, nil, errors.New(t("tui.overview_switch_server_mismatch"))
+	}
+	openCtx, cancelOpen := context.WithCancel(ctx)
+	defer cancelOpen()
+	var timedOut atomic.Bool
+	timer := time.AfterFunc(overviewSwitchTimeout, func() {
+		timedOut.Store(true)
+		cancelOpen()
+	})
+	defer timer.Stop()
+
 	var remarks []string
 	session, err := remote.OpenWith(openCtx, cfg, root, remote.OpenOptions{
 		OnRemark: func(_, text string) {
@@ -102,11 +116,21 @@ func defaultOverviewProjectOpener(ctx context.Context, root, expectedProjectID s
 			}
 		},
 	})
+	timer.Stop()
+	if ctx.Err() != nil {
+		return nil, remarks, ctx.Err()
+	}
+	if timedOut.Load() {
+		return nil, remarks, context.DeadlineExceeded
+	}
 	if err != nil {
 		return nil, remarks, err
 	}
 	if session == nil || session.Info.ID != expectedProjectID {
 		return nil, remarks, errors.New(t("tui.overview_switch_id_mismatch"))
+	}
+	if expectedServerURL != "" && config.PolicyOrigin(session.ServerURL) != config.PolicyOrigin(expectedServerURL) {
+		return nil, remarks, errors.New(t("tui.overview_switch_server_mismatch"))
 	}
 	return session, remarks, nil
 }
@@ -152,6 +176,11 @@ func (a *App) handleOverviewEnter() {
 	name := sanitizeOverviewText(proj.Name)
 	root := proj.LocalRoot
 	projectID := proj.ID
+	sessionURL := ""
+	if a.remoteSession != nil {
+		sessionURL = a.remoteSession.ServerURL
+	}
+	expectedServerURL := cmp.Or(st.snapshot.ServerURL, sessionURL)
 	ctx, cancel := context.WithCancel(context.Background())
 	a.overviewSwitchCancel = cancel
 	st.notice = ""
@@ -160,6 +189,7 @@ func (a *App) handleOverviewEnter() {
 		projectID: projectID,
 		name:      name,
 		root:      root,
+		serverURL: expectedServerURL,
 	}
 	opener := a.OpenProjectSession
 	a.pendingWork = func() any {
@@ -170,16 +200,18 @@ func (a *App) handleOverviewEnter() {
 				projectID: projectID,
 				name:      name,
 				root:      root,
+				serverURL: expectedServerURL,
 				err:       errors.New(t("tui.overview_unavailable")),
 			}
 		}
-		session, remarks, err := opener(ctx, root, projectID)
+		session, remarks, err := opener(ctx, root, projectID, expectedServerURL)
 		return overviewSwitchResult{
 			instance:  inst,
 			seq:       seq,
 			projectID: projectID,
 			name:      name,
 			root:      root,
+			serverURL: expectedServerURL,
 			session:   session,
 			remarks:   remarks,
 			err:       err,
@@ -216,6 +248,10 @@ func (a *App) applyOverviewSwitch(result overviewSwitchResult) {
 	}
 	if result.session == nil || result.session.Info.ID != result.projectID {
 		st.notice = formatOverviewSwitchFailure(errors.New(t("tui.overview_switch_id_mismatch")), cleanRemarks)
+		return
+	}
+	if result.serverURL != "" && config.PolicyOrigin(result.session.ServerURL) != config.PolicyOrigin(result.serverURL) {
+		st.notice = formatOverviewSwitchFailure(errors.New(t("tui.overview_switch_server_mismatch")), cleanRemarks)
 		return
 	}
 

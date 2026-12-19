@@ -58,7 +58,7 @@ type App struct {
 	GetBoardCtx        func(context.Context) (BoardPayload, error)
 	GetTaskCtx         func(context.Context, string) (Task, error)
 	GetOverviewCtx     func(context.Context) (OverviewSnapshot, error)
-	OpenProjectSession func(ctx context.Context, root, expectedProjectID string) (*remote.Session, []string, error)
+	OpenProjectSession func(ctx context.Context, root, expectedProjectID, expectedServerURL string) (*remote.Session, []string, error)
 	ChangeWorkDir      func(string) error
 	CopyFn             copyFn
 	FocusWindow        focusFn

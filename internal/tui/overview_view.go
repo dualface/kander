@@ -286,14 +286,20 @@ func overviewProjectLabel(proj OverviewProject, width int, badge string) string 
 	}
 	maxLabel := max(1, width-7-displayWidth(badge))
 	if !proj.Current && proj.LocalRoot == "" {
-		tag := sanitizeOverviewText(t("tui.overview_project_unregistered"))
-		if tag != "" {
-			suffix := " [" + tag + "]"
-			suffixW := displayWidth(suffix)
-			if maxLabel > suffixW {
-				return clipText(name, maxLabel-suffixW) + suffix
+		nameWidth := displayWidth(name)
+		fullTag := sanitizeOverviewText(t("tui.overview_project_unregistered"))
+		if fullTag != "" {
+			fullSuffix := " [" + fullTag + "]"
+			if maxLabel-displayWidth(fullSuffix) >= min(nameWidth, 6) {
+				return clipText(name, maxLabel-displayWidth(fullSuffix)) + fullSuffix
 			}
-			return clipText(tag, maxLabel)
+		}
+		shortTag := sanitizeOverviewText(t("tui.overview_project_unregistered_short"))
+		if shortTag != "" {
+			shortSuffix := " [" + shortTag + "]"
+			if maxLabel-displayWidth(shortSuffix) >= min(nameWidth, 4) {
+				return clipText(name, maxLabel-displayWidth(shortSuffix)) + shortSuffix
+			}
 		}
 	}
 	return clipText(name, maxLabel)
