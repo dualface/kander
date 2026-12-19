@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -101,6 +102,9 @@ func startOrchestrator(request OrchestrateRequest, cfg *config.Config, loaded bo
 				return result, launchError("orchestrate.task_not_ready", task.TaskID, err.Error())
 			}
 		}
+	}
+	if err := validateOrchestrateStandalonePrerequisites(loaded, tasks, texts, cfg, parentDir(request.Root), service); err != nil {
+		return result, err
 	}
 	agent, launcher, err := orchestratorSessionDefaults(cfg, request.Agent, request.Launcher)
 	if err != nil {
@@ -291,6 +295,52 @@ func resolveOrchestrateTasks(loaded board.Board, references []string) ([]Orchest
 		texts = append(texts, text)
 	}
 	return tasks, texts, nil
+}
+
+func validateOrchestrateStandalonePrerequisites(loaded board.Board, tasks []OrchestrateTask, texts []string, cfg *config.Config, dir string, service *remote.Session) error {
+	planned := make(map[string]bool, len(tasks))
+	for _, task := range tasks {
+		planned[task.TaskID] = true
+	}
+	for i, task := range tasks {
+		if task.TaskGroup != "" {
+			continue
+		}
+		deps, err := board.ValidateTaskDependencyGraph(loaded, task.TaskID, nil)
+		if err != nil {
+			return err
+		}
+		if len(deps.ExpandedTaskIDs) == 0 {
+			continue
+		}
+		if service != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			err := service.VerifyStandalonePrerequisitesExcluding(ctx, dir, cfg, api.Task{TaskID: task.TaskID, State: task.State, Text: texts[i]}, planned)
+			cancel()
+			if err != nil {
+				return err
+			}
+			continue
+		}
+		for _, prereqID := range deps.ExpandedTaskIDs {
+			if planned[prereqID] {
+				continue
+			}
+			prereqEntry := loaded.Entries[prereqID]
+			prereqText, err := loaded.Document(prereqID)
+			if err != nil {
+				return err
+			}
+			if !board.TaskSatisfiesPrerequisite(prereqEntry.State, prereqText) {
+				res := strings.TrimSpace(board.MetadataFrom(prereqText, board.FieldResult))
+				if res == "" {
+					res = "-"
+				}
+				return &api.Error{Code: api.CodeBoardRejected, Message: config.Text("board.task_prerequisite_not_completed", task.TaskID, prereqID, prereqEntry.State, res)}
+			}
+		}
+	}
+	return nil
 }
 
 func orchestrateLanguage(texts []string, paths config.InstallPaths) (string, error) {

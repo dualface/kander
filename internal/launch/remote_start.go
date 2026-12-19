@@ -109,6 +109,14 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		return result, launchError("launch.start_only_accepts_tasks_in_todo_is_in", task.TaskID, task.State)
 	}
 	original := task.Text
+	if !input.Takeover && board.TaskGroupFrom(original) == "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		err := session.VerifyStandalonePrerequisites(ctx, cwd, cfg, task)
+		cancel()
+		if err != nil {
+			return result, err
+		}
+	}
 	kind, err := board.CardTextSize(original)
 	if err != nil {
 		return result, err

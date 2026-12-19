@@ -19,6 +19,26 @@ func taskGroupMembers(documents map[string]string) map[string][]string {
 	return members
 }
 
+func expandLegacyGroupPrerequisites(board Board, documents map[string]string, prerequisiteIDs []string) (map[string][]string, error) {
+	var prerequisiteGroups []string
+	for _, id := range prerequisiteIDs {
+		if taskGroupRe.MatchString(id) {
+			prerequisiteGroups = append(prerequisiteGroups, id)
+		}
+	}
+	if len(prerequisiteGroups) == 0 {
+		return nil, nil
+	}
+	membership := board.GroupMembership()
+	if err := membership.ErrFor(prerequisiteGroups...); err != nil {
+		return nil, err
+	}
+	if len(membership.Groups) > 0 {
+		return membership.Groups, nil
+	}
+	return taskGroupMembers(documents), nil
+}
+
 func TaskDependenciesOf(entry Entry, board Board, documents map[string]string) (TaskDependencies, error) {
 	texts := documents
 	if texts == nil {
@@ -31,27 +51,17 @@ func TaskDependenciesOf(entry Entry, board Board, documents map[string]string) (
 			texts[taskID] = text
 		}
 	}
-	sourceGroup := taskGroupFrom(texts[entry.TaskID])
-	if sourceGroup == "" {
-		return TaskDependencies{}, nil
-	}
 	prerequisiteIDs, err := prerequisiteIDsFrom(texts[entry.TaskID], entry.TaskID)
 	if err != nil {
 		return TaskDependencies{}, err
 	}
-	groupMembers := taskGroupMembers(texts)
-	var prerequisiteGroups []string
-	for _, id := range prerequisiteIDs {
-		if taskGroupRe.MatchString(id) {
-			prerequisiteGroups = append(prerequisiteGroups, id)
-		}
+	if len(prerequisiteIDs) == 0 {
+		return TaskDependencies{}, nil
 	}
-	if len(prerequisiteGroups) > 0 {
-		membership := board.GroupMembership()
-		if err := membership.ErrFor(prerequisiteGroups...); err != nil {
-			return TaskDependencies{}, err
-		}
-		groupMembers = membership.Groups
+	sourceGroup := taskGroupFrom(texts[entry.TaskID])
+	groupMembers, err := expandLegacyGroupPrerequisites(board, texts, prerequisiteIDs)
+	if err != nil {
+		return TaskDependencies{}, err
 	}
 	var internalTasks, externalTasks, groups, expanded []string
 	for _, prerequisiteID := range prerequisiteIDs {
@@ -73,7 +83,7 @@ func TaskDependenciesOf(entry Entry, board Board, documents map[string]string) (
 			)
 		}
 		prerequisiteGroup := taskGroupFrom(texts[prerequisite.TaskID])
-		if prerequisiteGroup == sourceGroup {
+		if sourceGroup != "" && prerequisiteGroup == sourceGroup {
 			internalTasks = append(internalTasks, prerequisiteID)
 		} else {
 			externalTasks = append(externalTasks, prerequisiteID)
@@ -87,6 +97,68 @@ func TaskDependenciesOf(entry Entry, board Board, documents map[string]string) (
 		TaskGroups:      groups,
 		ExpandedTaskIDs: uniqueKeepOrder(expanded),
 	}, nil
+}
+
+func ValidateTaskDependencyGraph(board Board, taskID string, documents map[string]string) (TaskDependencies, error) {
+	entry, ok := board.Entries[taskID]
+	if !ok {
+		return TaskDependencies{}, kanbanError("board.task_does_not_exist", taskID)
+	}
+	texts := documents
+	if texts == nil {
+		texts = map[string]string{}
+		for id := range board.Entries {
+			text, err := board.Document(id)
+			if err != nil {
+				return TaskDependencies{}, err
+			}
+			texts[id] = text
+		}
+	}
+	rootDeps, err := TaskDependenciesOf(entry, board, texts)
+	if err != nil {
+		return TaskDependencies{}, err
+	}
+	if len(rootDeps.ExpandedTaskIDs) == 0 {
+		return rootDeps, nil
+	}
+	var visiting []string
+	visited := map[string]struct{}{}
+	var visit func(string) error
+	visit = func(currentID string) error {
+		if _, ok := visited[currentID]; ok {
+			return nil
+		}
+		for i, seen := range visiting {
+			if seen == currentID {
+				cycle := append(append([]string{}, visiting[i:]...), currentID)
+				return kanbanError("board.dependency_cycle", strings.Join(cycle, " -> "))
+			}
+		}
+		visiting = append(visiting, currentID)
+		var deps TaskDependencies
+		if currentID == taskID {
+			deps = rootDeps
+		} else {
+			var err error
+			deps, err = TaskDependenciesOf(board.Entries[currentID], board, texts)
+			if err != nil {
+				return err
+			}
+		}
+		for _, nextID := range deps.ExpandedTaskIDs {
+			if err := visit(nextID); err != nil {
+				return err
+			}
+		}
+		visiting = visiting[:len(visiting)-1]
+		visited[currentID] = struct{}{}
+		return nil
+	}
+	if err := visit(taskID); err != nil {
+		return TaskDependencies{}, err
+	}
+	return rootDeps, nil
 }
 
 var contractCheckStates = map[string]struct{}{"todo": {}, "working": {}, "review": {}}

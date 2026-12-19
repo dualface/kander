@@ -91,6 +91,17 @@ func legacyTaskGroupFrom(text string) string {
 
 func taskGroupFrom(text string) string { return TaskGroupFrom(text) }
 
+func PrerequisiteIDsFrom(text, taskID string) ([]string, error) {
+	return prerequisiteIDsFrom(text, taskID)
+}
+
+func TaskSatisfiesPrerequisite(state, text string) bool {
+	if state == "done" {
+		return true
+	}
+	return state == "archived" && strings.TrimSpace(MetadataFrom(text, FieldResult)) == "completed"
+}
+
 func prerequisiteIDsFrom(text, taskID string) ([]string, error) {
 	discussion, ok := SectionBody(text, SectionDiscussion)
 	if !ok {
@@ -132,12 +143,19 @@ func prerequisiteIDsFrom(text, taskID string) ([]string, error) {
 	for i, part := range raw {
 		values[i] = strings.TrimSpace(part)
 	}
+	seen := make(map[string]struct{}, len(values))
 	for _, part := range values {
 		if part == "" || !(taskIDRe.MatchString(part) || taskGroupRe.MatchString(part)) {
 			return nil, kanbanError(
 				"board.task_has_invalid_prerequisite_syntax", taskID, value,
 			)
 		}
+		if _, dup := seen[part]; dup {
+			return nil, kanbanError(
+				"board.task_has_duplicate_prerequisite_id", taskID, part,
+			)
+		}
+		seen[part] = struct{}{}
 	}
 	return values, nil
 }

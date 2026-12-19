@@ -260,7 +260,7 @@ var workflowSites = []workflowSite{
 		"claim/reserve": {`call p.claim`},
 	}},
 
-	{"project.go", `claim`, 10, 0, map[string][]string{
+	{"project.go", `claim`, 11, 0, map[string][]string{
 		"claim/reserve": {
 			`!k.step(serverclaim.Claim{Fresh: fresh})`,
 			`claimedState(entry.State)`,

@@ -276,6 +276,9 @@ func completionCommands(task api.Task, includeResidual, includeMoveDone bool) []
 }
 
 func cardPrerequisites(text string) []string {
+	if parsed, err := board.PrerequisiteIDsFrom(text, ""); err == nil {
+		return parsed
+	}
 	discussion, ok := board.SectionBody(text, board.SectionDiscussion)
 	if !ok {
 		return nil

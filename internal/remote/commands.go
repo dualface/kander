@@ -524,7 +524,7 @@ func runMove(task, state string, o moveOptions) error {
 
 	return withOperationSessionConfig(func(ctx context.Context, s *Session, cfg *config.Config) error {
 		if state == "working" && o.owner != "" {
-			return claim(ctx, s, task, o.owner, o.decision, o.cmd.Flags().Changed("decision"))
+			return claim(ctx, s, cfg, task, o.owner, o.decision, o.cmd.Flags().Changed("decision"))
 		}
 		req := api.Move{Authorization: authorization, DeliveryCommit: o.deliveryCommit, State: state, Result: o.result, Reason: o.reason, Decision: o.decision, DuplicateOf: o.duplicateOf}
 		if path := o.disposition; path != "" {
@@ -599,7 +599,7 @@ func reclaimRefusal(current *api.ClaimView, execution string) error {
 	return &api.Error{Code: api.CodeLeaseInvalid, Message: config.Text(key)}
 }
 
-func claim(ctx context.Context, s *Session, task, owner, decision string, decisionGiven bool) error {
+func claim(ctx context.Context, s *Session, cfg *config.Config, task, owner, decision string, decisionGiven bool) error {
 	execution := os.Getenv(EnvExecutionID)
 	if execution == "" {
 		execution = NewExecutionID()
@@ -627,6 +627,20 @@ func claim(ctx context.Context, s *Session, task, owner, decision string, decisi
 			return fail(err)
 		}
 		send = s.Project.Reclaim
+	} else {
+		current, serr := s.Project.Show(ctx, task)
+		if serr != nil {
+			return fail(serr)
+		}
+		if board.TaskGroupFrom(current.Text) == "" {
+			cwd, cwdErr := os.Getwd()
+			if cwdErr != nil {
+				return fail(cwdErr)
+			}
+			if err := s.VerifyStandalonePrerequisites(ctx, cwd, cfg, current); err != nil {
+				return fail(err)
+			}
+		}
 	}
 	key := client.NewKey()
 	err = s.WithCurrentPolicy(ctx, func(revision uint64, branchMode string) error {

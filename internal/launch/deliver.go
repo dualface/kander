@@ -341,17 +341,7 @@ func resolveDeliverGitDir(recordedWorktree, cwd string) string {
 }
 
 func resolveDeliverTarget(taskText string, claim *api.ClaimView, cfg *config.Config) (string, error) {
-	explicit, err := board.IntegrationTargetOf(taskText)
-	if err != nil {
-		return "", err
-	}
-	if explicit != "" {
-		return explicit, nil
-	}
-	if claim != nil && claim.BranchSnapshot != nil && strings.TrimSpace(claim.BranchSnapshot.BranchMode) != "" {
-		return config.MainlineBranchFor(claim.BranchSnapshot.BranchMode), nil
-	}
-	return config.MainlineBranch(cfg), nil
+	return remote.ResolveTaskIntegrationTarget(taskText, claim, cfg)
 }
 
 func deliverOperationID(taskID string, generation uint64, commit string) string {

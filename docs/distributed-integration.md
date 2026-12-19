@@ -32,6 +32,8 @@ The target identity is `i-<SHA256(ref)>`. Its private token, execution, generati
 
 ## Standalone cards
 
+A standalone card (no `TASK_GROUP`) resolves and validates `PREREQUISITES` independently of task groups. `kander check` detects missing references, duplicate references, and dependency cycles on standalone cards (while still expanding legacy group references until group removal). Before a standalone card can start or be claimed (`kander orchestrate`, `kander start`, `kander start --host`, and manual `kander move <task-id> working --owner`), the server validates the prerequisite graph and requires every prerequisite to be `done` or `archived` with `RESULT: completed` (without running Git), and the client additionally verifies that every prerequisite's delivery commit is contained in the dependent card's resolved integration target (`INTEGRATION_TARGET` or the mainline branch); completed no-delivery cards satisfy prerequisites without a Git commit, and a prerequisite whose commit already landed in the target while the card itself is not yet completed is still refused.
+
 A task group member reaches `review/` through its own dispatch. A standalone card (no task group) has no dispatch, so its executing agent publishes the delivery itself by moving into `review/`; `rules/snippets/execute-single.md` "Distributed Mode" holds the rule that this section backs.
 
 Prerequisites:

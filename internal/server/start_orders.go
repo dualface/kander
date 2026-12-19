@@ -231,6 +231,9 @@ func (p *project) orderTarget(req api.NewStartOrder) (api.Task, hostRecord, erro
 	if task.State != "todo" {
 		return api.Task{}, hostRecord{}, apiError(api.CodeTaskNotTodo, "task "+task.TaskID+" is in "+task.State+", not in todo")
 	}
+	if err := p.checkStandalonePrerequisites(task.TaskID); err != nil {
+		return api.Task{}, hostRecord{}, err
+	}
 	host, found := p.server.hostByName(req.Host)
 	if !found {
 		return api.Task{}, hostRecord{}, apiError(api.CodeHostUnknown, "no host named "+req.Host+" has sent a heartbeat to this server")

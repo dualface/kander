@@ -604,6 +604,9 @@ func (p *project) claim(scope receiptScope, id string, req api.ClaimRequest) out
 			if snap.Entry.State != "todo" {
 				return apiError(api.CodeRevisionConflict, "task is no longer todo")
 			}
+			if err := p.checkStandalonePrerequisitesTx(&tx.ReadTx, snap); err != nil {
+				return err
+			}
 			if req.Start != nil {
 				moved, _, err = tx.BeginTaskStartEntry(entry, board.TaskStartInput{Owner: req.Owner, Session: req.Start.Session, Window: req.Start.Window, ExecResolved: req.Start.ExecResolved})
 			} else {
