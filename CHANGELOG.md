@@ -1,5 +1,9 @@
 # Changelog
 
+## v2.0.0-beta.23 — 2026-12-19
+
+- TUI overview — Press `p` on the board (including on an empty board) to open a compact full-screen read-only overview of `working` and `review` tasks across all open projects on the connected server, including projects not checked out locally and idle projects. Press `p` or `Esc` to return to the board with its search filter, collapsed groups, focus, and scroll position preserved. Each task row shows state, title, executor (`owner@host` when available), and server-reported agent status marks; failed project reads are marked clearly with an incomplete summary indicator; and scrolling inside a project pins its name and counts on the top rule.
+
 ## v2.0.0-beta.22 — 2026-12-19
 
 - Web board — Browse all open projects on the connected server, including projects registered on other machines. You can read their boards, cards, documents, decisions, and events. Editing and launch actions stay limited to the current checkout. With an older server or an unavailable project list, the switcher falls back to projects registered on this machine.
