@@ -534,7 +534,7 @@ func (p *project) withToken(out outcome) outcome {
 	if err := json.Unmarshal(raw, &g); err != nil {
 		return outcome{err: err}
 	}
-	p.fillGrantTokens(&g)
+	g.Token = p.server.token(p.info.ID, g.Task.TaskID, g.Claim.ExecutionID, g.Claim.Generation)
 	return outcome{status: out.status, body: g}
 }
 
@@ -550,7 +550,7 @@ func (p *project) claim(scope receiptScope, id string, req api.ClaimRequest) out
 	if err != nil {
 		return outcome{err: err}
 	}
-	if err := validClaimRequest(req); err != nil {
+	if err := p.validateClaimHost(scope, id, req); err != nil {
 		return outcome{err: err}
 	}
 	revision, branchMode := req.PolicyRevision, req.BranchMode

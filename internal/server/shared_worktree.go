@@ -2,22 +2,41 @@ package server
 
 import (
 	"context"
-	"crypto/hmac"
+	"crypto/ed25519"
 	"strings"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/handoffproof"
 )
 
-func (p *project) fillGrantTokens(g *api.ClaimGrant) {
-	g.Token = p.server.token(p.info.ID, g.Task.TaskID, g.Claim.ExecutionID, g.Claim.Generation)
-	if g.Task.SharedWorktreeID != "" && board.HandoffToFrom(g.Task.Text) != "" {
-		g.StopWriteToken = p.server.stopWriteToken(p.info.ID, g.Task.TaskID, g.Claim.ExecutionID, g.Claim.Generation, g.Claim.ClientID)
+func (p *project) hostKey(client string) ed25519.PublicKey {
+	path := handoffproof.PublicKeyPath(p.server.data, p.info.ID, client)
+	data, err := fs.ReadRegularFile(p.server.data, path)
+	if err != nil || len(data) != ed25519.PublicKeySize {
+		return nil
 	}
+	return data
 }
 
-func (p *project) verifySharedProof(id, client string, generation uint64, operation, worktree, to, commit, proof string) (bool, error) {
+func (p *project) validateClaimHost(scope receiptScope, id string, req api.ClaimRequest) error {
+	if err := validClaimRequest(req); err != nil {
+		return err
+	}
+	if req.SharedWorktreeID == "" && req.Rebuild == nil {
+		return nil
+	}
+	proof := req.SharedHostProof
+	req.SharedHostProof = ""
+	subject := handoffproof.Subject{Project: p.info.ID, Host: req.ClientID, Task: id, Execution: req.ExecutionID}
+	if scope.clientID != req.ClientID || !subject.Verify(p.hostKey(req.ClientID), "claim", scope.key, req, proof) {
+		return apiError(api.CodeStopWriteRequired, "shared claim requires a trusted host signature")
+	}
+	return nil
+}
+
+func (p *project) verifySharedProof(id, client string, generation uint64, operation, key string, payload any, proof string) (bool, error) {
 	shared := false
 	err := p.readTx(context.Background(), func(r *board.ReadTx) error {
 		f, found, err := r.GetHandoffFreeze(id)
@@ -29,9 +48,8 @@ func (p *project) verifySharedProof(id, client string, generation uint64, operat
 		if err != nil {
 			return err
 		}
-		secret := p.server.stopWriteToken(p.info.ID, id, c.ExecutionID, c.Generation, c.ClientID)
-		expected := handoffproof.Sign(secret, operation, worktree, to, commit)
-		if !ok || c.ClientID != client || c.Generation != generation || worktree != f.WorktreeID || to != f.OutgoingTaskID || !hmac.Equal([]byte(expected), []byte(proof)) {
+		subject := handoffproof.Subject{Project: p.info.ID, Host: c.ClientID, Task: id, Execution: c.ExecutionID, Generation: c.Generation}
+		if !ok || c.ClientID != client || c.Generation != generation || !subject.Verify(p.hostKey(client), operation, key, payload, proof) {
 			return apiError(api.CodeStopWriteRequired, "shared handoff requires the origin supervisor proof for this operation and commit")
 		}
 		return nil

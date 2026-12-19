@@ -1,14 +1,19 @@
 package launch
 
 import (
+	"crypto/ed25519"
+	"log/slog"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/handoffproof"
 	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/server"
 	"github.com/dualface/kander/v2/internal/testassert"
 )
 
@@ -16,7 +21,22 @@ func TestSharedWorktreeManagedAgent(t *testing.T) {
 	f := newStartBaseFixture(t)
 	ctx := t.Context()
 	t.Setenv(remote.EnvExecutionID, "")
-	s := f.session
+	root := t.TempDir()
+	service, err := server.Open(server.Options{DataDir: root, Logger: slog.New(slog.DiscardHandler)})
+	testassert.NoErr(t, err)
+	defer service.Close()
+	httpServer := httptest.NewServer(service.Handler())
+	defer httpServer.Close()
+	f.cfg.Server.URL = httpServer.URL
+	f.session, err = remote.Open(ctx, f.cfg, f.cwd)
+	testassert.NoErr(t, err)
+	initTestPolicy(t, f.session)
+	public, private, err := ed25519.GenerateKey(nil)
+	testassert.NoErr(t, err)
+	pin := handoffproof.PublicKeyPath(root, f.session.Info.ID, f.session.Client.ClientID())
+	testassert.NoErr(t, os.MkdirAll(filepath.Dir(pin), 0700))
+	testassert.NoErr(t, os.WriteFile(pin, public, 0600))
+	s := remote.NewSharedHost(f.session, private)
 	s.WorkerStarter = func(string) error { return nil }
 	tail := f.todo(t, "managed-tail", "- INTEGRATION_TARGET: v2", "- TASK_BRANCH:")
 	head := f.todo(t, "managed-head", "- INTEGRATION_TARGET: v2", "- HANDOFF_TO: "+tail.TaskID, "- TASK_BRANCH:")

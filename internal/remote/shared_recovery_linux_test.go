@@ -1,12 +1,18 @@
 package remote_test
 
 import (
+	"bytes"
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -73,7 +79,7 @@ func (i *interruptedShared) ConfirmHandoffStopWriteWithToken(ctx context.Context
 
 func TestSharedWorktreeRestart(t *testing.T) {
 	ctx := t.Context()
-	f := newIntegrationGitFixture(t)
+	f := newSharedFixture(t, false)
 	s := f.a
 	cards, auth := sharedCards(t, s)
 	opts := remote.SharedStart{Owner: "codex", Launcher: "foreground", Start: api.StartInput{Session: "codex retained", Window: "foreground:head"}}
@@ -167,7 +173,7 @@ func TestSharedWorktreeRestart(t *testing.T) {
 	testassert.Eq(t, result2.Record.FromExecutionID, middle.ExecutionID)
 }
 
-func preparedShared(t *testing.T, f *integrationFixture) (remote.SharedExecution, string) {
+func preparedShared(t *testing.T, f *sharedFixture) (remote.SharedExecution, string) {
 	t.Helper()
 	cards, _ := sharedCards(t, f.a)
 	run := startShared(t, f.a, f.second, cards[0].TaskID, remote.SharedStart{Owner: "codex"})
@@ -178,7 +184,7 @@ func preparedShared(t *testing.T, f *integrationFixture) (remote.SharedExecution
 
 func TestSharedWorktreeGuards(t *testing.T) {
 	ctx := t.Context()
-	f := newIntegrationGitFixture(t)
+	f := newSharedFixture(t, false)
 	run, next := preparedShared(t, f)
 	s, main := f.a, f.second
 	_, err := s.SubmitHandoff(ctx, run, board.HandoffStage{Acceptance: "test"})
@@ -247,7 +253,7 @@ func TestSharedWorktreeGuards(t *testing.T) {
 
 func TestSharedWorktreeConcurrentClaim(t *testing.T) {
 	ctx := t.Context()
-	f := newIntegrationGitFixture(t)
+	f := newSharedFixture(t, false)
 	run, next := preparedShared(t, f)
 	s, main := f.a, f.second
 	_, err := s.SubmitHandoff(ctx, run, sharedStage())
@@ -298,12 +304,7 @@ func TestSharedWorktreeRebuild(t *testing.T) {
 	for _, local := range []bool{true, false} {
 		t.Run(map[bool]string{true: "local", false: "origin"}[local], func(t *testing.T) {
 			ctx := t.Context()
-			var f *integrationFixture
-			if local {
-				f = newLocalIntegrationFixture(t, true)
-			} else {
-				f = newIntegrationGitFixture(t)
-			}
+			f := newSharedFixture(t, local)
 			run, next := preparedShared(t, f)
 			result, err := f.a.SubmitHandoff(ctx, run, sharedStage())
 			testassert.NoErr(t, err)
@@ -348,10 +349,13 @@ func TestSharedWorktreeHostExit(t *testing.T) {
 		cl, err := client.New(in.Server, in.Client)
 		testassert.NoErr(t, err)
 		s := &remote.Session{Client: cl, Project: &interruptedShared{ProjectService: cl.Project(in.Info.ID), drop: "host-exit"}, Info: in.Info, Home: in.Home, ServerURL: in.Server}
-		_, err = s.RunSharedWriter(ctx, in.Run, "", writerInvocation(t, "host-death"))
+		key := make(ed25519.PrivateKey, ed25519.PrivateKeySize)
+		_, err = io.ReadFull(os.Stdin, key)
+		testassert.NoErr(t, err)
+		_, err = remote.NewSharedHost(s, key).RunSharedWriter(ctx, in.Run, "", writerInvocation(t, "host-death"))
 		t.Fatalf("host did not exit: %v", err)
 	}
-	f := newIntegrationGitFixture(t)
+	f := newSharedFixture(t, false)
 	s := f.a
 	cards, _ := sharedCards(t, s)
 	run := startShared(t, s, f.first, cards[0].TaskID, remote.SharedStart{Owner: "codex"})
@@ -361,11 +365,20 @@ func TestSharedWorktreeHostExit(t *testing.T) {
 	testassert.NoErr(t, err)
 	cmd := exec.CommandContext(ctx, path, "-test.run=^TestSharedWorktreeHostExit$")
 	file := filepath.Join(run.Path, "host-death.txt")
-	cmd.Env = append(os.Environ(), "KANDER_TEST_SHARED_HOST="+string(in), "KANDER_TEST_HOST_FILE="+file)
+	release := filepath.Join(t.TempDir(), "release")
+	defer func() { _ = os.WriteFile(release, nil, 0600) }()
+	cmd.Stdin = bytes.NewReader(f.key)
+	cmd.Env = append(os.Environ(), "KANDER_TEST_SHARED_HOST="+string(in), "KANDER_TEST_HOST_FILE="+file, "KANDER_TEST_HOST_RELEASE="+release)
 	cmd.Stderr = os.Stderr
 	err = cmd.Run()
 	var exit *exec.ExitError
 	testassert.True(t, errors.As(err, &exit) && exit.ExitCode() == 21, "%v", err)
+	time.Sleep(31 * time.Second)
+	_, err = s.RecoverSharedWorktree(ctx, run.TaskID, run.ExecutionID)
+	testassert.True(t, api.IsCode(err, api.CodeStopWriteRequired), "%v", err)
+	_, err = s.SubmitHandoff(ctx, run, sharedStage())
+	testassert.True(t, api.IsCode(err, api.CodeStopWriteRequired), "%v", err)
+	testassert.NoErr(t, os.WriteFile(release, nil, 0600))
 	var status remote.SharedWorktreeStatus
 	deadline := time.Now().Add(25 * time.Second)
 	for time.Now().Before(deadline) {
@@ -394,14 +407,69 @@ func TestSharedWorktreeHostExit(t *testing.T) {
 	testassert.Eq(t, recovered, run)
 	data, err := os.ReadFile(file)
 	testassert.NoErr(t, err)
-	testassert.Eq(t, string(data), "orphan")
+	testassert.Eq(t, string(data), "late write")
 	_, err = s.RunSharedWriter(ctx, recovered, status.Attempt, writerInvocation(t, "resumed"))
 	testassert.NoErr(t, err)
 }
 
+func TestSharedWorktreeClaimAuthority(t *testing.T) {
+	ctx := t.Context()
+	f := newSharedFixture(t, false)
+	s := f.a
+	grants := make(chan []byte, 2)
+	f.intercept = func(w http.ResponseWriter, r *http.Request, handler http.Handler) bool {
+		if !strings.HasSuffix(r.URL.Path, "/claim") {
+			return false
+		}
+		out := httptest.NewRecorder()
+		handler.ServeHTTP(out, r)
+		for k, values := range out.Header() {
+			w.Header()[k] = values
+		}
+		if out.Code == http.StatusOK {
+			grants <- bytes.Clone(out.Body.Bytes())
+		}
+		w.WriteHeader(out.Code)
+		_, _ = w.Write(out.Body.Bytes())
+		return true
+	}
+	cards, _ := sharedCards(t, s)
+	task := cards[0].TaskID
+	start := remote.SharedStart{Owner: "codex"}
+	pin := handoffproof.PublicKeyPath(filepath.Join(f.root, "server"), s.Info.ID, s.Client.ClientID())
+	testassert.NoErr(t, os.Rename(pin, pin+".disabled"))
+	_, err := s.ClaimSharedWorktree(ctx, f.first, task, start)
+	testassert.True(t, api.IsCode(err, api.CodeStopWriteRequired), "%v", err)
+	testassert.NoErr(t, os.Rename(pin+".disabled", pin))
+	_, other, err := ed25519.GenerateKey(nil)
+	testassert.NoErr(t, err)
+	_, err = remote.NewSharedHost(s.Session, other).ClaimSharedWorktree(ctx, f.first, task, start)
+	testassert.True(t, api.IsCode(err, api.CodeStopWriteRequired), "%v", err)
+	card, err := s.Project.Show(ctx, task)
+	testassert.NoErr(t, err)
+	testassert.Eq(t, card.State, "todo")
+	hook := &interruptedShared{ProjectService: s.Project, drop: "claim"}
+	s.Project = hook
+	run, err := s.ClaimSharedWorktree(ctx, f.first, task, start)
+	testassert.True(t, errors.Is(err, errLostReply), "%v", err)
+	hook.drop = ""
+	_, err = s.RecoverSharedWorktree(ctx, task, run.ExecutionID)
+	testassert.NoErr(t, err)
+	testassert.Eq(t, len(grants), 2)
+	for range 2 {
+		var fields map[string]json.RawMessage
+		testassert.NoErr(t, json.Unmarshal(<-grants, &fields))
+		for _, name := range []string{"claim", "task", "token", "ttl", "renew_interval"} {
+			testassert.True(t, len(fields[name]) > 0, "%s", name)
+			delete(fields, name)
+		}
+		testassert.Eq(t, len(fields), 0)
+	}
+}
+
 func TestSharedWorktreeServiceProof(t *testing.T) {
 	ctx := t.Context()
-	f := newIntegrationGitFixture(t)
+	f := newSharedFixture(t, false)
 	s := f.a
 	run, next := preparedShared(t, f)
 	c, found, err := s.Credential(run.TaskID)
@@ -410,22 +478,34 @@ func TestSharedWorktreeServiceProof(t *testing.T) {
 	tip := deliveryGit(t, run.Path, "rev-parse", "HEAD")
 	ev, err := s.PublishCommit(ctx, run.Path, run.TaskID, tip, c)
 	testassert.NoErr(t, err)
-	proof, ok, err := remote.ReadHandoffStopWriteProof(s.Home, s.ServerURL, s.Info.ID, run.TaskID)
+	_, ok, err := remote.ReadHandoffStopWriteProof(s.Home, s.ServerURL, s.Info.ID, run.TaskID)
 	testassert.NoErr(t, err)
-	testassert.True(t, ok)
+	testassert.False(t, ok)
+	subject := handoffproof.Subject{Project: s.Info.ID, Host: c.ClientID, Task: run.TaskID, Execution: c.ExecutionID, Generation: c.Generation}
 	req := api.HandoffCommitRequest{Stage: sharedStage(), ToTaskID: next, HeadBaseCommit: run.Base, HandoffCommit: tip, WorktreeID: run.WorktreeID, HostClientID: c.ClientID, ExpectedRevision: ev.CardRevision}
-	for _, invalid := range []string{"", proof.Token, handoffproof.Sign(proof.Token, "confirm", run.WorktreeID, next, tip), handoffproof.Sign(proof.Token, "commit", run.WorktreeID, next, run.Base)} {
+	_, wrong, err := ed25519.GenerateKey(nil)
+	testassert.NoErr(t, err)
+	key := client.NewKey()
+	stale := req
+	stale.HandoffCommit = run.Base
+	for _, invalid := range []string{"", c.Token, subject.Sign(wrong, "commit", key, req), subject.Sign(f.key, "confirm", key, req), subject.Sign(f.key, "commit", key, stale), subject.Sign(f.key, "commit", client.NewKey(), req)} {
 		req.StopWriteProof = invalid
-		_, err = s.Project.CommitHandoff(ctx, "", run.TaskID, req, *c.Claim())
+		_, err = s.Project.CommitHandoff(ctx, key, run.TaskID, req, *c.Claim())
 		testassert.True(t, api.IsCode(err, api.CodeStopWriteRequired), "%v", err)
 	}
 	result, err := s.SubmitHandoff(ctx, run, sharedStage())
 	testassert.NoErr(t, err)
+	proof, ok, err := remote.ReadHandoffStopWriteProof(s.Home, s.ServerURL, s.Info.ID, run.TaskID)
+	testassert.NoErr(t, err)
+	testassert.True(t, ok)
 	stop := api.HandoffStopWriteRequest{FromGeneration: run.Generation, ToTaskID: next, WorktreeID: run.WorktreeID, HandoffCommit: tip, ConfirmationID: "attempt"}
 	_, err = s.Client.Project(s.Info.ID).ConfirmHandoffStopWrite(ctx, "", run.TaskID, stop, *c.Claim())
 	testassert.True(t, api.IsCode(err, api.CodeStopWriteRequired), "%v", err)
-	_, err = s.Project.ConfirmHandoffStopWriteWithToken(ctx, "", run.TaskID, stop, handoffproof.Sign(proof.Token, "commit", run.WorktreeID, next, tip))
-	testassert.True(t, api.IsCode(err, api.CodeStopWriteRequired), "%v", err)
+	key = client.NewKey()
+	for _, invalid := range []string{c.Token, proof.Token, subject.Sign(wrong, "confirm", key, stop), subject.Sign(f.key, "commit", key, stop)} {
+		_, err = s.Project.ConfirmHandoffStopWriteWithToken(ctx, key, run.TaskID, stop, invalid)
+		testassert.True(t, api.IsCode(err, api.CodeStopWriteRequired), "%v", err)
+	}
 	view, err := s.Project.TaskHandoff(ctx, next)
 	testassert.NoErr(t, err)
 	testassert.True(t, view.IncomingRecord.SameCore(result.Record) && view.IncomingRecord.StopWrite == nil)

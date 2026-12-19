@@ -2,6 +2,7 @@ package remote
 
 import (
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"os"
 	"path/filepath"
@@ -13,9 +14,23 @@ import (
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/handoffproof"
 	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/statemachine/clientworktree"
 )
+
+type SharedHost struct {
+	*Session
+	key ed25519.PrivateKey
+}
+
+func NewSharedHost(session *Session, key ed25519.PrivateKey) *SharedHost {
+	return &SharedHost{Session: session, key: slices.Clone(key)}
+}
+
+func (s *SharedHost) subject(run sharedRun) handoffproof.Subject {
+	return handoffproof.Subject{Project: s.Info.ID, Host: s.Client.ClientID(), Task: run.TaskID, Execution: run.ExecutionID, Generation: run.Generation}
+}
 
 type SharedExecution struct {
 	TaskID      string `json:"task_id"`
@@ -28,7 +43,7 @@ type SharedExecution struct {
 }
 
 type sharedRun struct {
-	CommitProof string `json:"-"`
+	DrainProof string `json:"-"`
 	SharedExecution
 	MainIdentity fs.Identity               `json:"main_identity"`
 	PathIdentity fs.Identity               `json:"path_identity"`
@@ -50,8 +65,8 @@ func writerUnconfirmed() error {
 	return &api.Error{Code: api.CodeStopWriteRequired, Message: config.Text("remote.shared_stop_required")}
 }
 
-func (s *Session) withSharedLock(ctx context.Context, task string, fn func(api.TaskHandoffView, string) error) (err error) {
-	if runtime.GOOS != "linux" || s.Info.Remote == "" || !api.ValidIdentity(task) {
+func (s *SharedHost) withSharedLock(ctx context.Context, task string, fn func(api.TaskHandoffView, string) error) (err error) {
+	if len(s.key) != ed25519.PrivateKeySize || runtime.GOOS != "linux" || s.Info.Remote == "" || !api.ValidIdentity(task) {
 		return sharedConflict()
 	}
 	for _, key := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE"} {
@@ -97,7 +112,7 @@ func (s *Session) withSharedLock(ctx context.Context, task string, fn func(api.T
 	return fn(current, dir)
 }
 
-func (s *Session) storeShared(dir string, run sharedRun) error {
+func (s *SharedHost) storeShared(dir string, run sharedRun) error {
 	path := filepath.Join(dir, run.TaskID+".json")
 	if err := writePrivateJSON(s.Home, path, run); err != nil {
 		return err
@@ -105,7 +120,7 @@ func (s *Session) storeShared(dir string, run sharedRun) error {
 	return fs.SyncFile(s.Home, path)
 }
 
-func (s *Session) loadShared(dir, task string) (sharedRun, bool, error) {
+func (s *SharedHost) loadShared(dir, task string) (sharedRun, bool, error) {
 	if !api.ValidIdentity(task) {
 		return sharedRun{}, false, sharedConflict()
 	}
@@ -125,11 +140,11 @@ func (s *Session) loadShared(dir, task string) (sharedRun, bool, error) {
 	return v, true, nil
 }
 
-func (s *Session) verifySharedPath(ctx context.Context, run sharedRun, freeze *board.HandoffChainFreeze, tip string) error {
+func (s *SharedHost) verifySharedPath(ctx context.Context, run sharedRun, freeze *board.HandoffChainFreeze, tip string) error {
 	return s.verifySharedCheckout(ctx, run, freeze, tip, false)
 }
 
-func (s *Session) verifySharedCheckout(ctx context.Context, run sharedRun, freeze *board.HandoffChainFreeze, tip string, resume bool) error {
+func (s *SharedHost) verifySharedCheckout(ctx context.Context, run sharedRun, freeze *board.HandoffChainFreeze, tip string, resume bool) error {
 	if freeze == nil || freeze.WorktreeGeneration == 0 || freeze.WorktreeID != run.WorktreeID || freeze.HeadTaskID != run.Head || freeze.Binding.ProjectID != s.Info.ID || freeze.Binding.Remote != s.Info.Remote ||
 		run.Path != projectWorktreePath(run.Main, run.Head, freeze.WorktreeGeneration) || run.Branch != api.ExecutionBranch(s.Info.ID, run.Head, freeze.WorktreeGeneration) || !api.CommitSHA(tip) {
 		return sharedConflict()
@@ -225,7 +240,7 @@ func (s *Session) verifySharedCheckout(ctx context.Context, run sharedRun, freez
 	return nil
 }
 
-func (s *Session) verifySharedOwner(ctx context.Context, run sharedRun, view api.TaskHandoffView) (Credential, error) {
+func (s *SharedHost) verifySharedOwner(ctx context.Context, run sharedRun, view api.TaskHandoffView) (Credential, error) {
 	f := view.Freeze
 	if f == nil || f.WorktreeClientID != s.Client.ClientID() || view.TaskID != run.TaskID || view.State != "working" || view.Record != nil || f.WorktreeID != run.WorktreeID {
 		return Credential{}, sharedConflict()
@@ -240,7 +255,7 @@ func (s *Session) verifySharedOwner(ctx context.Context, run sharedRun, view api
 	return c, nil
 }
 
-func (s *Session) renewShared(ctx context.Context, c Credential) error {
+func (s *SharedHost) renewShared(ctx context.Context, c Credential) error {
 	if err := s.checkExecution(ctx, c); err != nil {
 		return err
 	}
@@ -261,7 +276,7 @@ func sharedStep(phase clientworktree.Phase, event clientworktree.Event) error {
 	return nil
 }
 
-func (s *Session) rebuildSharedPath(ctx context.Context, run sharedRun) error {
+func (s *SharedHost) rebuildSharedPath(ctx context.Context, run sharedRun) error {
 	if err := prepareProjectWorktreeDir(ctx, run.Main, run.Path); err != nil {
 		return err
 	}
@@ -278,7 +293,7 @@ func (s *Session) rebuildSharedPath(ctx context.Context, run sharedRun) error {
 	return nil
 }
 
-func (s *Session) sharedOrigin(ctx context.Context, dir string, view api.TaskHandoffView, main string) (sharedRun, error) {
+func (s *SharedHost) sharedOrigin(ctx context.Context, dir string, view api.TaskHandoffView, main string) (sharedRun, error) {
 	rec, f := view.IncomingRecord, view.Freeze
 	if rec == nil || f == nil || rec.FromTaskID != view.IncomingTaskID || rec.ToTaskID != view.TaskID || rec.HostClientID != s.Client.ClientID() || rec.WorktreeID != f.WorktreeID || rec.HeadBaseCommit != f.HeadBaseCommit || !rec.Stage.Valid() {
 		return sharedRun{}, sharedConflict()
@@ -303,7 +318,7 @@ func (s *Session) sharedOrigin(ctx context.Context, dir string, view api.TaskHan
 	return prev, nil
 }
 
-func (s *Session) verifyStageRef(ctx context.Context, main string, rec *board.HandoffRecord) error {
+func (s *SharedHost) verifyStageRef(ctx context.Context, main string, rec *board.HandoffRecord) error {
 	evidence, err := s.FetchDelivery(ctx, main, rec.FromTaskID, rec.HandoffCommit)
 	if err != nil {
 		return err

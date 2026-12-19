@@ -25,7 +25,7 @@ type SharedStart struct {
 	Rebuild         *api.WorktreeRebuild
 }
 
-func (s *Session) ClaimSharedWorktree(ctx context.Context, checkout, task string, start SharedStart) (out SharedExecution, err error) {
+func (s *SharedHost) ClaimSharedWorktree(ctx context.Context, checkout, task string, start SharedStart) (out SharedExecution, err error) {
 	if os.Getenv(EnvExecutionID) != "" || !api.ValidIdentity(start.Owner) {
 		return out, sharedConflict()
 	}
@@ -92,7 +92,7 @@ func (s *Session) ClaimSharedWorktree(ctx context.Context, checkout, task string
 	return out, err
 }
 
-func (s *Session) sharedBase(ctx context.Context, main string, head api.Task, members []string) (*api.PrerequisiteAttestation, error) {
+func (s *SharedHost) sharedBase(ctx context.Context, main string, head api.Task, members []string) (*api.PrerequisiteAttestation, error) {
 	cfg := &config.Config{}
 	cfg.Git.BranchMode = s.BranchMode()
 	target, err := ResolveTaskIntegrationTarget(head.Text, nil, cfg)
@@ -125,7 +125,7 @@ func (s *Session) sharedBase(ctx context.Context, main string, head api.Task, me
 	return check, nil
 }
 
-func (s *Session) prepareSharedSuccessor(ctx context.Context, dir string, view api.TaskHandoffView, run *sharedRun) error {
+func (s *SharedHost) prepareSharedSuccessor(ctx context.Context, dir string, view api.TaskHandoffView, run *sharedRun) error {
 	f, rec := view.Freeze, view.IncomingRecord
 	if rec == nil || f == nil || f.WorktreeGeneration == 0 || f.WorktreeID != rec.WorktreeID || f.WorktreeClientID != rec.HostClientID || rec.ToTaskID != run.TaskID || !rec.Stage.Valid() {
 		return sharedConflict()
@@ -163,7 +163,7 @@ func (s *Session) prepareSharedSuccessor(ctx context.Context, dir string, view a
 	return sharedStep(clientworktree.PhaseDrained, clientworktree.Transfer{Locked: true, Record: prev.Submit != nil, Successor: prev.Submit.ToTaskID == run.TaskID, Exact: prev.Branch == run.Branch && prev.Path == run.Path && prev.Tip == run.Base})
 }
 
-func (s *Session) RecoverSharedWorktree(ctx context.Context, task, execution string) (out SharedExecution, err error) {
+func (s *SharedHost) RecoverSharedWorktree(ctx context.Context, task, execution string) (out SharedExecution, err error) {
 	if os.Getenv(EnvExecutionID) != "" || !api.ValidIdentity(execution) {
 		return out, sharedConflict()
 	}
@@ -209,14 +209,18 @@ func (s *Session) RecoverSharedWorktree(ctx context.Context, task, execution str
 	return out, err
 }
 
-func (s *Session) finishSharedClaim(ctx context.Context, dir string, run *sharedRun, out *SharedExecution) error {
+func (s *SharedHost) finishSharedClaim(ctx context.Context, dir string, run *sharedRun, out *SharedExecution) error {
 	if id, err := fs.DirectoryIdentity(volumeRoot(run.Main), run.Main); err != nil || id != run.MainIdentity {
 		return errors.Join(err, sharedConflict())
 	}
 	if err := s.transport().Verify(ctx, run.Main); err != nil {
 		return err
 	}
-	grant, err := s.Project.Claim(ctx, run.ClaimKey, run.TaskID, run.Request)
+	req := run.Request
+	subject := s.subject(*run)
+	subject.Generation = 0
+	req.SharedHostProof = subject.Sign(s.key, "claim", run.ClaimKey, req)
+	grant, err := s.Project.Claim(ctx, run.ClaimKey, run.TaskID, req)
 	if err != nil {
 		var refusal *api.Error
 		if run.Generation == 0 && errors.As(err, &refusal) {
@@ -258,12 +262,6 @@ func (s *Session) finishSharedClaim(ctx context.Context, dir string, run *shared
 	}
 	if err := starter(s.Home); err != nil {
 		return err
-	}
-	if view.OutgoingTaskID != "" {
-		proof := HandoffStopWriteProof{ServerURL: s.ServerURL, ProjectID: s.Info.ID, HostClientID: c.ClientID, TaskID: c.TaskID, ToTaskID: view.OutgoingTaskID, WorktreeID: run.WorktreeID, FromGeneration: c.Generation, Token: grant.StopWriteToken}
-		if err := WriteHandoffStopWriteProof(s.Home, proof); err != nil {
-			return err
-		}
 	}
 	if _, err := s.PublishBaseline(ctx, run.Main, c.TaskID, run.Base, c); err != nil {
 		return err
@@ -315,7 +313,7 @@ func (s *Session) finishSharedClaim(ctx context.Context, dir string, run *shared
 	return nil
 }
 
-func (s *Session) confirmSharedLaunch(ctx context.Context, c Credential) error {
+func (s *SharedHost) confirmSharedLaunch(ctx context.Context, c Credential) error {
 	_, err := s.Project.Execution(ctx, "confirm-"+c.ExecutionID, c.TaskID, api.ExecutionUpdate{Action: api.ExecutionConfirm}, *c.Claim())
 	return err
 }

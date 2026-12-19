@@ -1,6 +1,7 @@
 package remote_test
 
 import (
+	"crypto/ed25519"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,12 +12,46 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/handoffproof"
 	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/testassert"
 )
 
-func sharedCards(t *testing.T, s *remote.Session) (cards [3]api.Task, auth string) {
+type sharedFixture struct {
+	*integrationFixture
+	a, b *remote.SharedHost
+	key  ed25519.PrivateKey
+}
+
+func newSharedFixture(t *testing.T, local bool) *sharedFixture {
+	t.Helper()
+	f := newIntegrationGitFixture(t)
+	if local {
+		testassert.NoErr(t, os.WriteFile(filepath.Join(f.a.Home, "client-id"), []byte(f.a.Client.ClientID()+"\n"), 0600))
+		binding, err := remote.ResolveRepositoryBinding(t.Context(), f.a.Home, f.second, true)
+		testassert.NoErr(t, err)
+		info, err := f.a.Client.RegisterBinding(t.Context(), api.RegisterProject{Name: "shared-local", Local: binding.Local, Mode: "local"})
+		testassert.NoErr(t, err)
+		for _, s := range []*remote.Session{f.a, f.b} {
+			s.Info, s.Project = info, s.Client.Project(info.ID)
+		}
+	}
+	provision := func(s *remote.Session) (*remote.SharedHost, ed25519.PrivateKey) {
+		t.Helper()
+		public, private, err := ed25519.GenerateKey(nil)
+		testassert.NoErr(t, err)
+		path := handoffproof.PublicKeyPath(filepath.Join(f.root, "server"), s.Info.ID, s.Client.ClientID())
+		testassert.NoErr(t, os.MkdirAll(filepath.Dir(path), 0700))
+		testassert.NoErr(t, os.WriteFile(path, public, 0600))
+		return remote.NewSharedHost(s, private), private
+	}
+	a, key := provision(f.a)
+	b, _ := provision(f.b)
+	return &sharedFixture{integrationFixture: f, a: a, b: b, key: key}
+}
+
+func sharedCards(t *testing.T, s *remote.SharedHost) (cards [3]api.Task, auth string) {
 	t.Helper()
 	ctx := t.Context()
 	var bindings []board.AuthorizedCardBinding
@@ -72,8 +107,24 @@ func TestSharedWorktreeChild(t *testing.T) {
 		}
 		deliveryGit(t, ".", "add", "head.txt", "user.txt")
 	case "host-death":
+		inv := writerInvocation(t, "host-descendant")
+		cmd := exec.Command(inv.Argv[0], inv.Argv[1:]...)
+		cmd.Env = append(os.Environ(), "KANDER_TEST_SHARED_WRITER=host-descendant")
+		testassert.NoErr(t, cmd.Run())
+		return
+	case "host-descendant":
 		testassert.NoErr(t, os.WriteFile("host-death.txt", []byte("orphan"), 0600))
-		time.Sleep(15 * time.Second)
+		deadline := time.Now().Add(90 * time.Second)
+		for {
+			if _, err := os.Stat(os.Getenv("KANDER_TEST_HOST_RELEASE")); err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("descendant wait timed out")
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		testassert.NoErr(t, os.WriteFile("host-death.txt", []byte("late write"), 0600))
 		return
 	case "parent":
 		inv := writerInvocation(t, "descendant")
@@ -99,7 +150,7 @@ func TestSharedWorktreeChild(t *testing.T) {
 	commitFile(t, ".", mode+".txt", mode+"\n", "Write "+mode)
 }
 
-func startShared(t *testing.T, s *remote.Session, main, task string, opts remote.SharedStart) remote.SharedExecution {
+func startShared(t *testing.T, s *remote.SharedHost, main, task string, opts remote.SharedStart) remote.SharedExecution {
 	t.Helper()
 	run, err := s.ClaimSharedWorktree(t.Context(), main, task, opts)
 	testassert.NoErr(t, err)
@@ -110,12 +161,7 @@ func TestSharedWorktreeChain(t *testing.T) {
 	for _, local := range []bool{true, false} {
 		t.Run(map[bool]string{true: "local", false: "origin"}[local], func(t *testing.T) {
 			ctx := t.Context()
-			var f *integrationFixture
-			if local {
-				f = newLocalIntegrationFixture(t, true)
-			} else {
-				f = newIntegrationGitFixture(t)
-			}
+			f := newSharedFixture(t, local)
 			s := f.a
 			main := f.second
 			cards, auth := sharedCards(t, s)
@@ -196,7 +242,7 @@ func TestSharedWorktreeChain(t *testing.T) {
 }
 
 func TestSharedWorktreeLateDescendant(t *testing.T) {
-	f := newIntegrationGitFixture(t)
+	f := newSharedFixture(t, false)
 	cards, _ := sharedCards(t, f.a)
 	run := startShared(t, f.a, f.first, cards[0].TaskID, remote.SharedStart{Owner: "codex"})
 	dir := t.TempDir()

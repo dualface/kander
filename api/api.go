@@ -263,6 +263,7 @@ type PrerequisiteAttestation struct {
 }
 
 type ClaimRequest struct {
+	SharedHostProof    string                   `json:"shared_host_proof,omitempty"`
 	SharedWorktreeID   string                   `json:"shared_worktree_id,omitempty"`
 	Rebuild            *WorktreeRebuild         `json:"rebuild,omitempty"`
 	ExpectedRevision   uint64                   `json:"expected_revision,omitzero"`
@@ -325,12 +326,11 @@ type ExecutionUpdate struct {
 }
 
 type ClaimGrant struct {
-	StopWriteToken string    `json:"stop_write_token,omitempty"`
-	Claim          ClaimView `json:"claim"`
-	Token          string    `json:"token"`
-	Task           Task      `json:"task"`
-	RenewInterval  Duration  `json:"renew_interval"`
-	TTL            Duration  `json:"ttl"`
+	Claim         ClaimView `json:"claim"`
+	Token         string    `json:"token"`
+	Task          Task      `json:"task"`
+	RenewInterval Duration  `json:"renew_interval"`
+	TTL           Duration  `json:"ttl"`
 }
 
 type Renewal struct {

@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/internal/fs"
-	"github.com/dualface/kander/v2/internal/handoffproof"
 	"golang.org/x/sys/unix"
 )
 
@@ -79,8 +78,9 @@ func saveWriterReceipt(req writerCommand) error {
 	}
 	sink := req.Sink
 	sink.Receipt.Tip = strings.TrimSpace(string(out))
-	if sink.Successor != "" {
-		sink.Receipt.CommitProof = handoffproof.Sign(sink.Secret, "commit", sink.Receipt.Worktree, sink.Successor, sink.Receipt.Tip)
+	sink.Receipt.Proof = sink.Receipt.Subject.Sign(sink.Key, "drain", sink.Receipt.Attempt, sink.Receipt)
+	if sink.Receipt.Proof == "" {
+		return os.ErrInvalid
 	}
 	data, err := json.Marshal(sink.Receipt)
 	if err != nil {
@@ -107,9 +107,8 @@ func runWriter(ctx context.Context, req writerCommand, enc *gob.Encoder) (bool, 
 		_ = cmd.Process.Kill()
 	}
 	waitErr := errors.Join(notice, cmd.Wait())
-	var deadline time.Time
 	for {
-		pid, wait := unix.Wait4(-1, nil, unix.WALL|unix.WNOHANG, nil)
+		_, wait := unix.Wait4(-1, nil, unix.WALL, nil)
 		switch {
 		case errors.Is(wait, unix.ECHILD):
 			return true, true, waitErr
@@ -117,15 +116,6 @@ func runWriter(ctx context.Context, req writerCommand, enc *gob.Encoder) (bool, 
 			continue
 		case wait != nil:
 			return true, false, errors.Join(waitErr, wait)
-		case pid == 0:
-			if ctx.Err() != nil {
-				if deadline.IsZero() {
-					deadline = time.Now().Add(30 * time.Second)
-				} else if time.Now().After(deadline) {
-					return true, false, errors.Join(waitErr, ctx.Err())
-				}
-			}
-			time.Sleep(25 * time.Millisecond)
 		}
 	}
 }

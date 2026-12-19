@@ -2,6 +2,7 @@ package remote
 
 import (
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"os"
 	"os/exec"
@@ -11,12 +12,11 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
-	"github.com/dualface/kander/v2/internal/handoffproof"
 	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/statemachine/clientworktree"
 )
 
-func (s *Session) RunSharedWriter(ctx context.Context, execution SharedExecution, previousAttempt string, inv process.ProcessInvocation) (attempt string, err error) {
+func (s *SharedHost) RunSharedWriter(ctx context.Context, execution SharedExecution, previousAttempt string, inv process.ProcessInvocation) (attempt string, err error) {
 	if os.Getenv(EnvExecutionID) != "" || len(inv.Argv) == 0 || !filepath.IsAbs(inv.Argv[0]) || len(inv.ShellEnv) > 0 {
 		return "", sharedConflict()
 	}
@@ -60,13 +60,6 @@ func (s *Session) RunSharedWriter(ctx context.Context, execution SharedExecution
 		attempt = client.NewKey()
 		run.Phase, run.Attempt = "writing", attempt
 		sink := s.writerSink(dir, run)
-		if view.OutgoingTaskID != "" {
-			proof, err := s.sharedProof(run)
-			if err != nil || proof.ToTaskID != view.OutgoingTaskID {
-				return errors.Join(err, writerUnconfirmed())
-			}
-			sink.Secret, sink.Successor = proof.Token, view.OutgoingTaskID
-		}
 		if err := s.storeShared(dir, run); err != nil {
 			return err
 		}
@@ -83,19 +76,20 @@ func (s *Session) RunSharedWriter(ctx context.Context, execution SharedExecution
 	return attempt, err
 }
 
-func (s *Session) writerSink(dir string, run sharedRun) process.WriterSink {
-	return process.WriterSink{Home: s.Home, Path: filepath.Join(dir, run.TaskID+".drain.json"), Receipt: process.WriterReceipt{Task: run.TaskID, Execution: run.ExecutionID, Generation: run.Generation, Worktree: run.WorktreeID, Attempt: run.Attempt}}
+func (s *SharedHost) writerSink(dir string, run sharedRun) process.WriterSink {
+	return process.WriterSink{Home: s.Home, Path: filepath.Join(dir, run.TaskID+".drain.json"), Key: s.key, Receipt: process.WriterReceipt{Subject: s.subject(run), Worktree: run.WorktreeID, Attempt: run.Attempt}}
 }
 
-func (s *Session) acceptWriterReceipt(dir string, run *sharedRun) error {
+func (s *SharedHost) acceptWriterReceipt(dir string, run *sharedRun) error {
 	sink := s.writerSink(dir, *run)
 	receipt, found, err := readJSONIfExists[process.WriterReceipt](s.Home, sink.Path)
 	sink.Receipt.Tip = receipt.Tip
-	sink.Receipt.CommitProof = receipt.CommitProof
-	if err != nil || !found || receipt != sink.Receipt || !api.CommitSHA(receipt.Tip) || run.Attempt == "" {
+	proof := receipt.Proof
+	receipt.Proof = ""
+	if err != nil || !found || receipt != sink.Receipt || !api.CommitSHA(receipt.Tip) || run.Attempt == "" || !receipt.Subject.Verify(s.key.Public().(ed25519.PublicKey), "drain", run.Attempt, receipt, proof) {
 		return errors.Join(err, writerUnconfirmed())
 	}
-	run.CommitProof = receipt.CommitProof
+	run.DrainProof = proof
 	if run.Phase == "drained" {
 		if run.Tip != receipt.Tip {
 			return writerUnconfirmed()
@@ -117,7 +111,7 @@ type SharedWorktreeStatus struct {
 	Pending *board.HandoffStage
 }
 
-func (s *Session) InspectSharedWorktree(ctx context.Context, task string) (out SharedWorktreeStatus, err error) {
+func (s *SharedHost) InspectSharedWorktree(ctx context.Context, task string) (out SharedWorktreeStatus, err error) {
 	if os.Getenv(EnvExecutionID) != "" {
 		return out, sharedConflict()
 	}
@@ -135,7 +129,7 @@ func (s *Session) InspectSharedWorktree(ctx context.Context, task string) (out S
 	return out, err
 }
 
-func (s *Session) RecoverHandoff(ctx context.Context, task string) (api.HandoffCommitResult, error) {
+func (s *SharedHost) RecoverHandoff(ctx context.Context, task string) (api.HandoffCommitResult, error) {
 	status, err := s.InspectSharedWorktree(ctx, task)
 	if err != nil || status.Pending == nil {
 		return api.HandoffCommitResult{}, errors.Join(err, sharedConflict())
@@ -143,8 +137,8 @@ func (s *Session) RecoverHandoff(ctx context.Context, task string) (api.HandoffC
 	return s.SubmitHandoff(ctx, status.SharedExecution, *status.Pending)
 }
 
-func (s *Session) SubmitHandoff(ctx context.Context, execution SharedExecution, stage board.HandoffStage) (out api.HandoffCommitResult, err error) {
-	if !stage.Valid() || os.Getenv(EnvExecutionID) != "" && os.Getenv(EnvExecutionID) != execution.ExecutionID {
+func (s *SharedHost) SubmitHandoff(ctx context.Context, execution SharedExecution, stage board.HandoffStage) (out api.HandoffCommitResult, err error) {
+	if !stage.Valid() || os.Getenv(EnvExecutionID) != "" {
 		return out, sharedConflict()
 	}
 	err = s.withSharedLock(ctx, execution.TaskID, func(view api.TaskHandoffView, dir string) error {
@@ -186,11 +180,7 @@ func (s *Session) SubmitHandoff(ctx context.Context, execution SharedExecution, 
 		if run.Submit == nil {
 			run.Submit = &api.HandoffCommitRequest{Stage: stage, ToTaskID: view.OutgoingTaskID, HeadBaseCommit: view.Freeze.HeadBaseCommit, HandoffCommit: run.Tip, WorktreeID: run.WorktreeID, HostClientID: c.ClientID}
 			run.SubmitKey = client.NewKey()
-			proof, err := s.sharedProof(run)
-			if err != nil {
-				return err
-			}
-			proof.HandoffCommit = run.Tip
+			proof := HandoffStopWriteProof{ServerURL: s.ServerURL, ProjectID: s.Info.ID, HostClientID: c.ClientID, TaskID: run.TaskID, ToTaskID: view.OutgoingTaskID, WorktreeID: run.WorktreeID, FromGeneration: run.Generation, HandoffCommit: run.Tip, Token: run.DrainProof}
 			if err := WriteHandoffStopWriteProof(s.Home, proof); err != nil {
 				return err
 			}
@@ -217,10 +207,7 @@ func (s *Session) SubmitHandoff(ctx context.Context, execution SharedExecution, 
 			return errors.Join(err, writerUnconfirmed())
 		}
 		req := *run.Submit
-		if run.CommitProof == "" || run.CommitProof != handoffproof.Sign(proof.Token, "commit", run.WorktreeID, req.ToTaskID, run.Tip) {
-			return writerUnconfirmed()
-		}
-		req.StopWriteProof = run.CommitProof
+		req.StopWriteProof = s.subject(run).Sign(s.key, "commit", run.SubmitKey, req)
 		result, err := s.Project.CommitHandoff(ctx, run.SubmitKey, run.TaskID, req, *c.Claim())
 		if err != nil {
 			return err
@@ -235,21 +222,21 @@ func (s *Session) SubmitHandoff(ctx context.Context, execution SharedExecution, 
 	return out, err
 }
 
-func (s *Session) matchingStage(rec board.HandoffRecord, run sharedRun) bool {
+func (s *SharedHost) matchingStage(rec board.HandoffRecord, run sharedRun) bool {
 	req := run.Submit
 	return req != nil && rec.SameCore(board.HandoffRecord{ProjectID: s.Info.ID, FromTaskID: run.TaskID, FromExecutionID: run.ExecutionID, FromGeneration: run.Generation, ToTaskID: req.ToTaskID, HostClientID: run.Request.ClientID, WorktreeID: run.WorktreeID, HeadBaseCommit: req.HeadBaseCommit, HandoffCommit: run.Tip, Stage: req.Stage})
 }
 
-func (s *Session) sharedProof(run sharedRun) (HandoffStopWriteProof, error) {
+func (s *SharedHost) sharedProof(run sharedRun) (HandoffStopWriteProof, error) {
 	proof, ok, err := ReadHandoffStopWriteProof(s.Home, s.ServerURL, s.Info.ID, run.TaskID)
 	if err != nil || !ok || proof.ServerURL != s.ServerURL || proof.ProjectID != s.Info.ID || proof.TaskID != run.TaskID || proof.HostClientID != s.Client.ClientID() ||
-		proof.FromGeneration != run.Generation || proof.Token == "" || (run.Submit != nil && proof.ToTaskID != run.Submit.ToTaskID) || proof.WorktreeID != run.WorktreeID {
+		proof.FromGeneration != run.Generation || proof.Token == "" || proof.Token != run.DrainProof || (run.Submit != nil && proof.ToTaskID != run.Submit.ToTaskID) || proof.WorktreeID != run.WorktreeID {
 		return proof, errors.Join(err, writerUnconfirmed())
 	}
 	return proof, nil
 }
 
-func (s *Session) ConfirmSharedStop(ctx context.Context, checkout, successor string) (out api.HandoffStopWriteResult, err error) {
+func (s *SharedHost) ConfirmSharedStop(ctx context.Context, checkout, successor string) (out api.HandoffStopWriteResult, err error) {
 	if os.Getenv(EnvExecutionID) != "" {
 		return out, writerUnconfirmed()
 	}
@@ -266,13 +253,10 @@ func (s *Session) ConfirmSharedStop(ctx context.Context, checkout, successor str
 			return err
 		}
 		rec := view.IncomingRecord
-		proof, err := s.sharedProof(prev)
-		if err != nil || proof.HandoffCommit != prev.Tip {
-			return errors.Join(err, writerUnconfirmed())
-		}
 		req := api.HandoffStopWriteRequest{FromGeneration: prev.Generation, ToTaskID: successor, WorktreeID: prev.WorktreeID, HandoffCommit: prev.Tip, ConfirmationID: prev.SubmitKey}
-		token := handoffproof.Sign(proof.Token, "confirm", prev.WorktreeID, successor, prev.Tip)
-		result, err := s.Project.ConfirmHandoffStopWriteWithToken(ctx, client.NewKey(), prev.TaskID, req, token)
+		key := client.NewKey()
+		token := s.subject(prev).Sign(s.key, "confirm", key, req)
+		result, err := s.Project.ConfirmHandoffStopWriteWithToken(ctx, key, prev.TaskID, req, token)
 		if err != nil {
 			return err
 		}

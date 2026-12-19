@@ -13,7 +13,6 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
-	"github.com/dualface/kander/v2/internal/handoffproof"
 	"github.com/dualface/kander/v2/internal/statemachine/handoffcontract"
 )
 
@@ -339,7 +338,7 @@ func (p *project) commitHandoff(scope receiptScope, taskID string, req api.Hando
 		return outcome{err: err}
 	}
 	defer p.unlockBoard()
-	if _, err := p.verifySharedProof(id, h.clientID, h.generation, "commit", req.WorktreeID, toID, req.HandoffCommit, req.StopWriteProof); err != nil {
+	if _, err := p.verifySharedProof(id, h.clientID, h.generation, "commit", scope.key, req, req.StopWriteProof); err != nil {
 		return outcome{err: err}
 	}
 	run := func() outcome {
@@ -504,18 +503,17 @@ func (p *project) commitHandoff(scope receiptScope, taskID string, req api.Hando
 			if err := tx.PutHandoffRecord(rec); err != nil {
 				return err
 			}
-			swToken := p.server.stopWriteToken(p.info.ID, id, claim.ExecutionID, claim.Generation, hostClientID)
-			if chain.Freeze.WorktreeGeneration != 0 {
-				swToken = handoffproof.Sign(swToken, "confirm", rec.WorktreeID, rec.ToTaskID, rec.HandoffCommit)
-			}
-			if err := p.putServiceJSON(tx, stopWriteProofPath(id), handoffStopWriteProof{
-				TaskID:         id,
-				FromGeneration: claim.Generation,
-				HostClientID:   hostClientID,
-				ExecutionID:    claim.ExecutionID,
-				TokenHash:      tokenHash(swToken),
-			}); err != nil {
-				return err
+			if chain.Freeze.WorktreeGeneration == 0 {
+				swToken := p.server.stopWriteToken(p.info.ID, id, claim.ExecutionID, claim.Generation, hostClientID)
+				if err := p.putServiceJSON(tx, stopWriteProofPath(id), handoffStopWriteProof{
+					TaskID:         id,
+					FromGeneration: claim.Generation,
+					HostClientID:   hostClientID,
+					ExecutionID:    claim.ExecutionID,
+					TokenHash:      tokenHash(swToken),
+				}); err != nil {
+					return err
+				}
 			}
 
 			var createdIntent *board.SuccessorStartIntent
@@ -586,7 +584,7 @@ func (p *project) confirmHandoffStopWrite(scope receiptScope, taskID string, req
 		return outcome{err: err}
 	}
 	defer p.unlockBoard()
-	shared, err := p.verifySharedProof(id, clientID, req.FromGeneration, "confirm", req.WorktreeID, toID, req.HandoffCommit, swToken)
+	shared, err := p.verifySharedProof(id, clientID, req.FromGeneration, "confirm", scope.key, req, swToken)
 	if err != nil {
 		return outcome{err: err}
 	}
@@ -628,7 +626,7 @@ func (p *project) confirmHandoffStopWrite(scope receiptScope, taskID string, req
 				h.generation == rec.FromGeneration &&
 				claim.ClientID == rec.HostClientID &&
 				clientID == rec.HostClientID
-			originHost := proofMatch || !shared && claimMatch
+			originHost := shared && clientID == rec.HostClientID && claimFound && claim.ExecutionID == rec.FromExecutionID || !shared && (proofMatch || claimMatch)
 			payloadMatch := toID == rec.ToTaskID &&
 				req.FromGeneration == rec.FromGeneration &&
 				req.WorktreeID == rec.WorktreeID &&
