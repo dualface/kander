@@ -438,6 +438,58 @@ func TestProjectOverlayOrchestratorMigration(t *testing.T) {
 		testassert.Eq(t, afterRestore.Models.Orchestrator["codex"]["model"], "global-codex-hard")
 	})
 
+	t.Run("fresh host SaveOverlayIfUnchanged migrates legacy large overlay when saving binding fields from another cwd", func(t *testing.T) {
+		base := t.TempDir()
+		scopePath := filepath.Join(base, "config.json")
+		t.Setenv(EnvConfig, scopePath)
+		scope := completeDefaultConfig()
+		scope.OrchestratorAgent = "codex"
+		scope.Models.Orchestrator["codex"] = map[string]string{"model": "global-codex-orch", "effort": "high"}
+		scope.Models.Orchestrator["claude"] = map[string]string{"model": "global-claude-orch", "effort": "medium"}
+		testassert.NoErr(t, testassert.ErrOf(Save(scope)))
+
+		projA := testkit.InitGitRepo(t, testkit.WithDir(filepath.Join(base, "proj-large")), testkit.WithInitialCommit())
+		overlayA := filepath.Join(projA, OverlayFilename)
+		testkit.WriteFile(t, overlayA, `{
+  "kanban_agents": {
+    "large": "claude"
+  },
+  "models": {
+    "kanban": {
+      "claude": {
+        "large_model": "proj-legacy-claude",
+        "large_effort": "max"
+      }
+    }
+  }
+}
+`)
+		projB := testkit.InitGitRepo(t, testkit.WithDir(filepath.Join(base, "proj-other")), testkit.WithInitialCommit())
+		t.Chdir(projB)
+
+		baseline, err := ReadOverlayFile(overlayA)
+		testassert.NoErr(t, err)
+		edited := CloneOverlay(baseline)
+		OverlaySet(edited, "demo", "project", "name")
+		OverlaySet(edited, "http://127.0.0.1:7979", "server", "url")
+		testassert.NoErr(t, testassert.ErrOf(SaveOverlayIfUnchanged(overlayA, edited, baseline)))
+
+		rawA := readScope(t, overlayA)
+		testassert.Eq[any](t, rawA["orchestrator_agent"], "claude")
+		mVal, ok := OverlayGet(rawA, "models", "orchestrator", "claude", "model")
+		testassert.True(t, ok)
+		testassert.Eq[any](t, mVal, "proj-legacy-claude")
+		eVal, ok := OverlayGet(rawA, "models", "orchestrator", "claude", "effort")
+		testassert.True(t, ok)
+		testassert.Eq[any](t, eVal, "max")
+
+		t.Chdir(projA)
+		loaded := mustLoad(t, false)
+		testassert.Eq(t, loaded.OrchestratorAgent, "claude")
+		testassert.Eq(t, loaded.Models.Orchestrator["claude"]["model"], "proj-legacy-claude")
+		testassert.Eq(t, loaded.Models.Orchestrator["claude"]["effort"], "max")
+	})
+
 	t.Run("post-upgrade hard edit on new project does not re-derive orchestrator", func(t *testing.T) {
 		r := setupRepoScope(t)
 		scope := completeDefaultConfig()

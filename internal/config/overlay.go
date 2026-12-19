@@ -612,7 +612,7 @@ func SaveOverlayIfUnchanged(path string, overlay, baseline map[string]any) (stri
 		if !overlayTreesEqual(current, baselineTree) {
 			return configErrorf("config.configuration_changed_while_editing")
 		}
-		if shouldAutoMigrateOverlay(abs, current) && shouldAutoMigrateOverlay(abs, overlayTree) {
+		if shouldAutoMigrateOverlay(abs, current) && !overlayAlreadyHasOrchestrator(overlayTree) && overlayHasHardOverrides(overlayTree) {
 			migrated, changed, planErr := planOverlayOrchestratorMigrationTree(scopeTree, current)
 			if planErr != nil {
 				return planErr

@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -250,6 +249,39 @@ func ensureObjectPath(root *jsonTree, keys ...string) *jsonTree {
 	return cur
 }
 
+func overlayHardFieldOverrides(entry *jsonTree, mergedKanban map[string]string, agent string) (hasModel bool, model string, hasEffort bool, effort string) {
+	if entry == nil || entry.kind != '{' {
+		return false, "", false, ""
+	}
+	if val, ok := entry.stringAt("hard_model"); ok {
+		hasModel = true
+		model = val
+	} else if val, ok := entry.stringAt("large_model"); ok {
+		hasModel = true
+		model = val
+	}
+	if shared, ok := entry.stringAt("model"); ok {
+		if hasModel {
+			if model == "" && shared != "" {
+				model = shared
+			}
+		} else if mergedKanban["hard_model"] == "" {
+			hasModel = true
+			model = shared
+		}
+	}
+	if AgentSupportsEffort(agent) {
+		if val, ok := entry.stringAt("hard_effort"); ok {
+			hasEffort = true
+			effort = val
+		} else if val, ok := entry.stringAt("large_effort"); ok {
+			hasEffort = true
+			effort = val
+		}
+	}
+	return hasModel, model, hasEffort, effort
+}
+
 func planOverlayOrchestratorMigrationTree(scopeTree, overlayTree *jsonTree) (*jsonTree, bool, error) {
 	if overlayTree == nil || overlayTree.kind != '{' || len(overlayTree.keys) == 0 {
 		return overlayTree, false, nil
@@ -267,26 +299,24 @@ func planOverlayOrchestratorMigrationTree(scopeTree, overlayTree *jsonTree) (*js
 	}
 	outTree := overlayTree.clone()
 	changed := false
+	scopeHasOrch := scopeTree != nil && scopeTree.has("models", "orchestrator")
 	wantAgent := mergedCfg.KanbanAgents["hard"]
 	scopeAgent := OrchestratorAgentFor(scopeCfg)
 	if overlayOverridesHardAgent(overlayTree) && wantAgent != "" && wantAgent != scopeAgent {
 		outTree.setKey("orchestrator_agent", newStringTree(wantAgent))
 		changed = true
 	}
-	agents := overlayHardModelAgents(overlayTree)
-	if overlayOverridesHardAgent(overlayTree) && HasAgent(wantAgent) && !slices.Contains(agents, wantAgent) {
-		agents = append(agents, wantAgent)
-	}
-	for _, agent := range agents {
-		wantModel := KanbanModelFor(mergedCfg.Models.Kanban[agent], "hard")
-		supportsEffort := AgentSupportsEffort(agent)
-		wantEffort := ""
-		if supportsEffort {
-			wantEffort = KanbanEffortFor(mergedCfg.Models.Kanban[agent], "hard")
+	kanbanTree, _ := overlayTree.get("models", "kanban")
+	for _, agent := range overlayHardModelAgents(overlayTree) {
+		var entry *jsonTree
+		if kanbanTree != nil && kanbanTree.kind == '{' {
+			entry, _ = kanbanTree.get(agent)
 		}
+		hasModel, wantModel, hasEffort, wantEffort := overlayHardFieldOverrides(entry, mergedCfg.Models.Kanban[agent], agent)
+		supportsEffort := AgentSupportsEffort(agent)
 		scopeModel, scopeEffort := OrchestratorModelFor(scopeCfg, agent)
-		needModel := wantModel != scopeModel
-		needEffort := supportsEffort && wantEffort != scopeEffort
+		needModel := hasModel && wantModel != scopeModel
+		needEffort := supportsEffort && hasEffort && wantEffort != scopeEffort
 		if !needModel && !needEffort {
 			continue
 		}
@@ -294,10 +324,14 @@ func planOverlayOrchestratorMigrationTree(scopeTree, overlayTree *jsonTree) (*js
 		if needModel {
 			agentTree.setKey("model", newStringTree(wantModel))
 			changed = true
+		} else if !scopeHasOrch {
+			agentTree.setKey("model", newStringTree(scopeModel))
 		}
 		if needEffort {
 			agentTree.setKey("effort", newStringTree(wantEffort))
 			changed = true
+		} else if supportsEffort && !scopeHasOrch {
+			agentTree.setKey("effort", newStringTree(scopeEffort))
 		}
 	}
 	if !changed {

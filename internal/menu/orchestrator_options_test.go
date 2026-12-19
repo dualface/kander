@@ -223,4 +223,94 @@ func TestOrchestratorOptionsSessionAndOverlay(t *testing.T) {
 		testassert.Eq(t, loaded.Models.Orchestrator["claude"]["model"], "proj-hard-m")
 		testassert.Eq(t, loaded.Models.Orchestrator["claude"]["effort"], "max")
 	})
+
+	t.Run("deferred project migration after read-only refresh ignores later global hard model edits", func(t *testing.T) {
+		env := newRefreshEnv(t)
+		oldScope := `{
+			"schema_version": 1,
+			"welcome_complete": true,
+			"kanban_agent": "codex",
+			"kanban_agents": {"hard": "codex", "standard": "codex", "routine": "codex", "frontier": "codex"},
+			"chat_agent": "codex",
+			"launcher": "foreground",
+			"reviewers": {"large": {"PMQA": "codex", "Security": "codex"}, "small": {"PMQA": "codex", "Security": "codex"}},
+			"models": {
+				"kanban": {
+					"codex": {"hard_model": "model-A", "hard_effort": "medium"},
+					"claude": {"hard_model": "claude-A", "hard_effort": "medium"}
+				}
+			}
+		}`
+		testkit.WriteFile(t, env.paths.ConfigPath, oldScope)
+
+		repoEffort := testkit.InitGitRepo(t, testkit.WithDir(filepath.Join(t.TempDir(), "effort-only-proj")), testkit.WithInitialCommit())
+		overlayEffort := filepath.Join(repoEffort, config.OverlayFilename)
+		testkit.WriteFile(t, overlayEffort, `{
+  "models": {
+    "kanban": {
+      "codex": {
+        "hard_effort": "high"
+      }
+    }
+  }
+}
+`)
+		repoAgent := testkit.InitGitRepo(t, testkit.WithDir(filepath.Join(t.TempDir(), "agent-only-proj")), testkit.WithInitialCommit())
+		overlayAgent := filepath.Join(repoAgent, config.OverlayFilename)
+		testkit.WriteFile(t, overlayAgent, `{
+  "kanban_agents": {
+    "hard": "claude"
+  }
+}
+`)
+		testassert.NoErr(t, remote.UpdateHostRecord(env.client, func(r *remote.HostRecord) error {
+			r.Version = "v2.0.0-beta.22"
+			r.Projects = append(r.Projects,
+				remote.ProjectRegistration{ServerURL: "http://127.0.0.1:7979", Project: "effort-only", Root: repoEffort},
+				remote.ProjectRegistration{ServerURL: "http://127.0.0.1:7979", Project: "agent-only", Root: repoAgent},
+			)
+			return nil
+		}))
+
+		restore := config.SuspendProjectOverlayMigration()
+		got := RefreshForVersion()
+		restore()
+		testassert.Eq(t, got.Status, VersionRefreshDone)
+
+		globalCfg, err := config.LoadScope(false)
+		testassert.NoErr(t, err)
+		globalCfg.Models.Kanban["codex"]["hard_model"] = "model-B"
+		globalCfg.Models.Kanban["claude"]["hard_model"] = "claude-B"
+		testassert.NoErr(t, testassert.ErrOf(config.Save(globalCfg)))
+
+		resEffort, err := config.MigrateProjectOverlay(repoEffort)
+		testassert.NoErr(t, err)
+		testassert.True(t, resEffort.Changed)
+		rawEffort, err := config.ReadOverlayFile(overlayEffort)
+		testassert.NoErr(t, err)
+		testassert.False(t, config.OverlayHas(rawEffort, "models", "orchestrator", "codex", "model"))
+		assertOverlayEq(t, rawEffort, "high", "models", "orchestrator", "codex", "effort")
+
+		loadedEffort, err := config.LoadFor(repoEffort)
+		testassert.NoErr(t, err)
+		agent, model, effort := config.ResolveOrchestrator(loadedEffort)
+		testassert.Eq(t, agent, "codex")
+		testassert.Eq(t, model, "model-A")
+		testassert.Eq(t, effort, "high")
+
+		resAgent, err := config.MigrateProjectOverlay(repoAgent)
+		testassert.NoErr(t, err)
+		testassert.True(t, resAgent.Changed)
+		rawAgent, err := config.ReadOverlayFile(overlayAgent)
+		testassert.NoErr(t, err)
+		assertOverlayEq(t, rawAgent, "claude", "orchestrator_agent")
+		testassert.False(t, config.OverlayHas(rawAgent, "models", "orchestrator"))
+
+		loadedAgent, err := config.LoadFor(repoAgent)
+		testassert.NoErr(t, err)
+		agent, model, effort = config.ResolveOrchestrator(loadedAgent)
+		testassert.Eq(t, agent, "claude")
+		testassert.Eq(t, model, "claude-A")
+		testassert.Eq(t, effort, "medium")
+	})
 }
