@@ -10,20 +10,21 @@ import (
 	"github.com/dualface/kander/v2/internal/remote"
 )
 
-type overviewRowKind int
+const overviewCurrentMarker = "●"
 
-const (
-	overviewRowProjectActive overviewRowKind = iota
-	overviewRowProjectIdle
-	overviewRowProjectFailed
-	overviewRowTask
-	overviewRowSpacer
-)
-
-type overviewRow struct {
-	kind       overviewRowKind
+type overviewBox struct {
 	projectIdx int
-	taskIdx    int
+	start      int
+	height     int
+}
+
+func (b overviewBox) end() int {
+	return b.start + b.height - 1
+}
+
+type overviewLayout struct {
+	boxes     []overviewBox
+	totalRows int
 }
 
 func sanitizeOverviewText(text string) string {
@@ -37,25 +38,26 @@ func sanitizeOverviewText(text string) string {
 	return strings.Join(strings.Fields(plain), " ")
 }
 
-func buildOverviewRows(snapshot OverviewSnapshot) []overviewRow {
-	var rows []overviewRow
+func buildOverviewLayout(snapshot OverviewSnapshot) overviewLayout {
+	boxes := make([]overviewBox, 0, len(snapshot.Projects))
+	row := 0
 	for i, proj := range snapshot.Projects {
-		switch {
-		case proj.Err != "":
-			rows = append(rows, overviewRow{kind: overviewRowProjectFailed, projectIdx: i})
-		case len(proj.Tasks) == 0:
-			rows = append(rows, overviewRow{kind: overviewRowProjectIdle, projectIdx: i})
-		default:
-			rows = append(rows, overviewRow{kind: overviewRowProjectActive, projectIdx: i})
-			for j := range proj.Tasks {
-				rows = append(rows, overviewRow{kind: overviewRowTask, projectIdx: i, taskIdx: j})
-			}
-			if i+1 < len(snapshot.Projects) {
-				rows = append(rows, overviewRow{kind: overviewRowSpacer, projectIdx: -1})
-			}
+		contentLines := 1
+		if proj.Err == "" && len(proj.Tasks) > 0 {
+			contentLines = len(proj.Tasks)
 		}
+		height := contentLines + 2
+		boxes = append(boxes, overviewBox{
+			projectIdx: i,
+			start:      row,
+			height:     height,
+		})
+		row += height
 	}
-	return rows
+	return overviewLayout{
+		boxes:     boxes,
+		totalRows: row,
+	}
 }
 
 func (a *App) renderOverviewView() string {
@@ -75,34 +77,21 @@ func (a *App) renderOverviewView() string {
 		)
 	}
 
-	inner := max(1, w-2)
-	contentWidth := max(1, w-panelDetailChrome)
 	bodyHeight := a.overviewBodyHeight()
-	rows := buildOverviewRows(st.snapshot)
-	maxScroll := max(0, len(rows)-bodyHeight)
+	layout := buildOverviewLayout(st.snapshot)
+	maxScroll := max(0, layout.totalRows-bodyHeight)
 	st.scroll = min(max(st.scroll, 0), maxScroll)
 
-	badge := ""
-	if st.hasSnapshot {
-		badge = itoa(len(st.snapshot.Projects))
-	}
-	panelTop := a.panelTop(p, "working", clipText(t("tui.overview_panel_title"), max(1, contentWidth-6)), badge, w, true, false, false)
-	summaryRow := a.panelRow(p, "working", panelPad(p, a.renderOverviewSummary(p, st, contentWidth)), w, true)
-	ruleRow := a.panelRow(p, "working", a.renderOverviewRule(p, st, rows, inner), w, true)
-
-	bodyLines := a.renderOverviewBody(p, st, rows, contentWidth, bodyHeight)
-	panelLines := make([]string, 0, bodyHeight+4)
-	panelLines = append(panelLines, panelTop, summaryRow, ruleRow)
-	for _, line := range bodyLines {
-		panelLines = append(panelLines, a.panelRow(p, "working", panelPad(p, line), w, true))
-	}
-	panelLines = append(panelLines, a.panelBottom(p, "working", w, true))
+	summaryWidth := max(1, w-2)
+	summaryLine := padLineFill(panelPad(p, a.renderOverviewSummary(p, st, summaryWidth)), w, p)
+	bodyLines := a.renderOverviewBody(p, st, layout, w, bodyHeight)
 
 	return lipgloss.JoinVertical(lipgloss.Left,
 		header,
 		p.fillLine(w),
-		strings.Join(panelLines, "\n"),
-		a.renderOverviewFooter(p, st, len(rows), bodyHeight, w),
+		summaryLine,
+		strings.Join(bodyLines, "\n"),
+		a.renderOverviewFooter(p, st, layout.totalRows, bodyHeight, w),
 	)
 }
 
@@ -269,91 +258,104 @@ func (a *App) renderOverviewSummary(p palette, st *overviewState, width int) str
 	return renderStyledOverviewSegs(p, width, compactReq, " ")
 }
 
-func (a *App) overviewStickyProjectLabel(proj OverviewProject, budget int) string {
+func overviewProjectPanelState(proj OverviewProject) string {
+	if proj.Err == "" && len(proj.Tasks) > 0 {
+		return "working"
+	}
+	return "archived"
+}
+
+func overviewProjectBadge(proj OverviewProject) string {
+	if proj.Err != "" {
+		return "!"
+	}
+	return itoa(proj.WorkingCount + proj.ReviewCount)
+}
+
+func overviewProjectLabel(proj OverviewProject, width int, badge string) string {
 	name := sanitizeOverviewText(proj.Name)
-	fullCounts := "(" + a.Context.stateLabel("working") + " " + itoa(proj.WorkingCount) + " · " + a.Context.stateLabel("review") + " " + itoa(proj.ReviewCount) + ")"
-	if displayWidth(name)+1+displayWidth(fullCounts) <= budget {
-		return name + " " + fullCounts
+	if proj.Current {
+		name = overviewCurrentMarker + " " + name
 	}
-	if budget >= 4+1+displayWidth(fullCounts) {
-		return clipText(name, budget-1-displayWidth(fullCounts)) + " " + fullCounts
-	}
-	shortCounts := t("tui.overview_working_short") + itoa(proj.WorkingCount) + " " + t("tui.overview_review_short") + itoa(proj.ReviewCount)
-	if budget >= 2+1+displayWidth(shortCounts) {
-		return clipText(name, budget-1-displayWidth(shortCounts)) + " " + shortCounts
-	}
-	return clipText(shortCounts+" "+name, budget)
+	maxLabel := max(1, width-7-displayWidth(badge))
+	return clipText(name, maxLabel)
 }
 
-func (a *App) renderOverviewRule(p palette, st *overviewState, rows []overviewRow, inner int) string {
-	separator := styleFor("separator", p)
-	if !st.hasSnapshot || len(rows) == 0 || st.scroll >= len(rows) || inner < 8 {
-		return separator.Render(strings.Repeat("─", inner))
-	}
-	topRow := rows[st.scroll]
-	if topRow.kind != overviewRowTask || topRow.projectIdx < 0 || topRow.projectIdx >= len(st.snapshot.Projects) {
-		return separator.Render(strings.Repeat("─", inner))
-	}
-	proj := st.snapshot.Projects[topRow.projectIdx]
-	label := a.overviewStickyProjectLabel(proj, inner-4)
-	text := " " + label + " "
-	fill := max(0, inner-2-displayWidth(text))
-	return separator.Render("──") + p.ink(p.Accent).Bold(true).Render(text) + separator.Render(strings.Repeat("─", fill))
-}
-
-func (a *App) renderOverviewBody(p palette, st *overviewState, rows []overviewRow, width, height int) []string {
+func (a *App) renderOverviewBody(p palette, st *overviewState, layout overviewLayout, width, height int) []string {
 	lines := make([]string, 0, height)
+	msgWidth := max(1, width-2)
 	switch {
 	case !st.hasSnapshot && st.loading:
 		if height > 1 {
 			lines = append(lines, p.fillLine(width))
 		}
-		lines = append(lines, styleFor("dim", p).Render(padLine(clipText(t("tui.overview_loading"), width), width)))
+		lines = append(lines, padLineFill(panelPad(p, styleFor("dim", p).Render(padLine(clipText(t("tui.overview_loading"), msgWidth), msgWidth))), width, p))
 		if len(lines) < height {
-			lines = append(lines, styleFor("dim", p).Render(padLine(clipText(t("tui.overview_retry_hint"), width), width)))
+			lines = append(lines, padLineFill(panelPad(p, styleFor("dim", p).Render(padLine(clipText(t("tui.overview_retry_hint"), msgWidth), msgWidth))), width, p))
 		}
 	case !st.hasSnapshot && st.err != "":
 		if height > 1 {
 			lines = append(lines, p.fillLine(width))
 		}
-		for _, wrapped := range wrapText(t("tui.overview_list_failed", st.err), width) {
+		for _, wrapped := range wrapText(t("tui.overview_list_failed", st.err), msgWidth) {
 			if len(lines) >= height {
 				break
 			}
-			lines = append(lines, styleFor("popup-warn", p).Render(padLine(wrapped, width)))
+			lines = append(lines, padLineFill(panelPad(p, styleFor("popup-warn", p).Render(padLine(wrapped, msgWidth))), width, p))
 		}
 		if len(lines) < height {
 			lines = append(lines, p.fillLine(width))
 		}
-		for _, wrapped := range wrapText(t("tui.overview_retry_hint"), width) {
+		for _, wrapped := range wrapText(t("tui.overview_retry_hint"), msgWidth) {
 			if len(lines) >= height {
 				break
 			}
-			lines = append(lines, styleFor("dim", p).Render(padLine(wrapped, width)))
+			lines = append(lines, padLineFill(panelPad(p, styleFor("dim", p).Render(padLine(wrapped, msgWidth))), width, p))
 		}
 	case st.hasSnapshot && len(st.snapshot.Projects) == 0:
 		if height > 1 {
 			lines = append(lines, p.fillLine(width))
 		}
-		lines = append(lines, styleFor("dim", p).Render(padLine(clipText(t("tui.overview_no_projects"), width), width)))
+		lines = append(lines, padLineFill(panelPad(p, styleFor("dim", p).Render(padLine(clipText(t("tui.overview_no_projects"), msgWidth), msgWidth))), width, p))
 		if len(lines) < height {
-			lines = append(lines, styleFor("dim", p).Render(padLine(clipText(t("tui.overview_retry_hint"), width), width)))
+			lines = append(lines, padLineFill(panelPad(p, styleFor("dim", p).Render(padLine(clipText(t("tui.overview_retry_hint"), msgWidth), msgWidth))), width, p))
 		}
 	default:
-		end := min(st.scroll+height, len(rows))
-		for _, row := range rows[st.scroll:end] {
-			switch row.kind {
-			case overviewRowProjectActive:
-				lines = append(lines, a.renderOverviewActiveProject(p, st.snapshot.Projects[row.projectIdx], width))
-			case overviewRowProjectIdle:
-				lines = append(lines, a.renderOverviewIdleProject(p, st.snapshot.Projects[row.projectIdx], width))
-			case overviewRowProjectFailed:
-				lines = append(lines, a.renderOverviewFailedProject(p, st.snapshot.Projects[row.projectIdx], width))
-			case overviewRowTask:
-				proj := st.snapshot.Projects[row.projectIdx]
-				lines = append(lines, a.renderOverviewTaskRow(p, proj.Tasks[row.taskIdx], width))
-			default:
-				lines = append(lines, p.fillLine(width))
+		contentWidth := max(1, width-panelDetailChrome)
+		viewTop := st.scroll
+		viewEnd := st.scroll + height
+		for _, box := range layout.boxes {
+			if box.end() < viewTop {
+				continue
+			}
+			if box.start >= viewEnd {
+				break
+			}
+			proj := st.snapshot.Projects[box.projectIdx]
+			focused := box.projectIdx == st.selected
+			state := overviewProjectPanelState(proj)
+			badge := overviewProjectBadge(proj)
+			from := max(0, viewTop-box.start)
+			to := min(box.height, viewEnd-box.start)
+			for offset := from; offset < to; offset++ {
+				switch {
+				case offset == 0:
+					label := overviewProjectLabel(proj, width, badge)
+					lines = append(lines, a.panelTop(p, state, label, badge, width, focused, false, false))
+				case offset == box.height-1:
+					lines = append(lines, a.panelBottom(p, state, width, focused))
+				default:
+					var content string
+					switch {
+					case proj.Err != "":
+						content = a.renderOverviewFailedRow(p, proj, contentWidth)
+					case len(proj.Tasks) == 0:
+						content = styleFor("dim", p).Render(padLine(clipText(t("tui.overview_project_no_tasks"), contentWidth), contentWidth))
+					default:
+						content = a.renderOverviewTaskRow(p, proj.Tasks[offset-1], contentWidth)
+					}
+					lines = append(lines, a.panelRow(p, state, panelPad(p, content), width, focused))
+				}
 			}
 		}
 	}
@@ -363,120 +365,29 @@ func (a *App) renderOverviewBody(p palette, st *overviewState, rows []overviewRo
 	return lines[:height]
 }
 
-func (a *App) renderOverviewActiveProject(p palette, proj OverviewProject, width int) string {
-	name := sanitizeOverviewText(proj.Name)
-	prefix := "▾ "
-	workingPart := a.Context.stateLabel("working") + " " + itoa(proj.WorkingCount)
-	reviewPart := a.Context.stateLabel("review") + " " + itoa(proj.ReviewCount)
-	countsPlain := workingPart + " · " + reviewPart
-	countsW := displayWidth(countsPlain)
-	prefixW := displayWidth(prefix)
-	nameW := displayWidth(name)
-
-	if prefixW+nameW+2+countsW <= width {
-		used := prefixW + nameW + 2 + countsW
-		return p.ink(p.Accent).Bold(true).Render(prefix+name) +
-			p.fillLine(2) +
-			p.ink(stateColor(p, "working")).Bold(true).Render(workingPart) +
-			styleFor("dim", p).Render(" · ") +
-			p.ink(stateColor(p, "review")).Bold(true).Render(reviewPart) +
-			p.fillLine(width-used)
-	}
-
-	if width >= prefixW+4+2+countsW {
-		clippedName := clipText(name, width-prefixW-2-countsW)
-		used := prefixW + displayWidth(clippedName) + 2 + countsW
-		return p.ink(p.Accent).Bold(true).Render(prefix+clippedName) +
-			p.fillLine(2) +
-			p.ink(stateColor(p, "working")).Bold(true).Render(workingPart) +
-			styleFor("dim", p).Render(" · ") +
-			p.ink(stateColor(p, "review")).Bold(true).Render(reviewPart) +
-			p.fillLine(max(0, width-used))
-	}
-
-	shortWork := t("tui.overview_working_short") + itoa(proj.WorkingCount)
-	shortRev := t("tui.overview_review_short") + itoa(proj.ReviewCount)
-	shortPlain := shortWork + " " + shortRev
-	shortW := displayWidth(shortPlain)
-	if width >= prefixW+2+1+shortW {
-		nameBudget := width - prefixW - 1 - shortW
-		clippedName := clipText(name, nameBudget)
-		used := prefixW + displayWidth(clippedName) + 1 + shortW
-		return p.ink(p.Accent).Bold(true).Render(prefix+clippedName) +
-			p.fillLine(1) +
-			p.ink(stateColor(p, "working")).Bold(true).Render(shortWork) +
-			p.fillLine(1) +
-			p.ink(stateColor(p, "review")).Bold(true).Render(shortRev) +
-			p.fillLine(max(0, width-used))
-	}
-
-	plain := clipText(shortPlain+" "+name, width)
-	return p.ink(p.Accent).Bold(true).Render(padLine(plain, width))
-}
-
-func (a *App) renderOverviewIdleProject(p palette, proj OverviewProject, width int) string {
-	name := sanitizeOverviewText(proj.Name)
-	idleTag := t("tui.overview_project_idle")
-	fullCounts := a.Context.stateLabel("working") + " 0 · " + a.Context.stateLabel("review") + " 0 · " + idleTag
-	dim := styleFor("dim", p)
-	nameW := displayWidth(name)
-	fullCountsW := displayWidth(fullCounts)
-
-	if nameW+2+fullCountsW <= width {
-		used := nameW + 2 + fullCountsW
-		return dim.Render(name) + p.fillLine(2) + dim.Render(fullCounts) + p.fillLine(width-used)
-	}
-	shortIdle := t("tui.overview_working_short") + "0 " + t("tui.overview_review_short") + "0 · " + idleTag
-	shortIdleW := displayWidth(shortIdle)
-	if width >= 4+1+shortIdleW {
-		clippedName := clipText(name, width-1-shortIdleW)
-		used := displayWidth(clippedName) + 1 + shortIdleW
-		return dim.Render(clippedName) + p.fillLine(1) + dim.Render(shortIdle) + p.fillLine(max(0, width-used))
-	}
-	idleW := displayWidth(idleTag)
-	if width >= 4+1+idleW {
-		clippedName := clipText(name, width-1-idleW)
-		used := displayWidth(clippedName) + 1 + idleW
-		return dim.Render(clippedName) + p.fillLine(1) + dim.Render(idleTag) + p.fillLine(max(0, width-used))
-	}
-	return dim.Render(padLine(clipText(name, width), width))
-}
-
-func (a *App) renderOverviewFailedProject(p palette, proj OverviewProject, width int) string {
-	name := sanitizeOverviewText(proj.Name)
+func (a *App) renderOverviewFailedRow(p palette, proj OverviewProject, width int) string {
 	failTag := t("tui.overview_project_failed")
 	errText := sanitizeOverviewText(proj.Err)
 	warnStyle := styleFor("popup-warn", p)
 	dimStyle := styleFor("dim", p)
 
-	head := "! " + name
-	headW := displayWidth(head)
 	failW := displayWidth(failTag)
-
-	if headW+2+failW <= width {
-		used := headW + 2 + failW
-		var out strings.Builder
-		out.WriteString(warnStyle.Render(head))
-		out.WriteString(p.fillLine(2))
-		out.WriteString(warnStyle.Render(failTag))
-		remain := width - used
-		if errText != "" && remain >= 6 {
-			clippedErr := clipText(errText, remain-3)
-			out.WriteString(dimStyle.Render(" · " + clippedErr))
-			used += 3 + displayWidth(clippedErr)
-		}
-		if used < width {
-			out.WriteString(p.fillLine(width - used))
-		}
-		return out.String()
+	if failW > width {
+		return warnStyle.Render(padLine(clipText(failTag, width), width))
 	}
-
-	if width >= 6+2+failW {
-		clippedHead := clipText(head, width-2-failW)
-		used := displayWidth(clippedHead) + 2 + failW
-		return warnStyle.Render(clippedHead) + p.fillLine(2) + warnStyle.Render(failTag) + p.fillLine(max(0, width-used))
+	var out strings.Builder
+	out.WriteString(warnStyle.Render(failTag))
+	used := failW
+	remain := width - used
+	if errText != "" && remain >= 6 {
+		clippedErr := clipText(errText, remain-3)
+		out.WriteString(dimStyle.Render(" · " + clippedErr))
+		used += 3 + displayWidth(clippedErr)
 	}
-	return warnStyle.Render(padLine(clipText(head+" "+failTag, width), width))
+	if used < width {
+		out.WriteString(p.fillLine(width - used))
+	}
+	return out.String()
 }
 
 func (a *App) overviewStateColumnWidth() int {

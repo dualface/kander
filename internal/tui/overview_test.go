@@ -735,7 +735,7 @@ func TestOverviewListFailureRetryAndEmptyServerStates(t *testing.T) {
 	testassert.Contains(t, plain, "temporary 503")
 }
 
-func TestOverviewScrollResizeStickyAttributionNarrowAndLocales(t *testing.T) {
+func TestOverviewScrollResizeNarrowAndLocales(t *testing.T) {
 	tasks := make([]OverviewTask, 0, 14)
 	for i := range 14 {
 		tasks = append(tasks, OverviewTask{
@@ -766,14 +766,12 @@ func TestOverviewScrollResizeStickyAttributionNarrowAndLocales(t *testing.T) {
 		},
 	}
 
-	rows := buildOverviewRows(snapshot)
-	idleRows := 0
-	for _, row := range rows {
-		if row.kind == overviewRowProjectIdle {
-			idleRows++
-		}
-	}
-	testassert.Eq(t, idleRows, 2, "each idle project must occupy exactly one row")
+	layout := buildOverviewLayout(snapshot)
+	testassert.Eq(t, len(layout.boxes), 4, "each project must have its own box")
+	testassert.Eq(t, layout.boxes[0].height, 16, "active project box height = 14 tasks + 2 borders")
+	testassert.Eq(t, layout.boxes[1].height, 3, "failed project box height = 1 row + 2 borders")
+	testassert.Eq(t, layout.boxes[2].height, 3, "idle project box height = 1 row + 2 borders")
+	testassert.Eq(t, layout.boxes[3].height, 3, "idle project box height = 1 row + 2 borders")
 
 	app := newOverviewTestApp(t, nil)
 	app.Width, app.Height = 90, 14
@@ -781,17 +779,13 @@ func TestOverviewScrollResizeStickyAttributionNarrowAndLocales(t *testing.T) {
 	app.HandleKey("p")
 	app.applyWork(runSingleCmd(t, app.takePending()).(workMsg).payload)
 
-	app.HandleKey("down")
-	testassert.Eq(t, app.Overview.scroll, 1)
-	app.HandleKey("j")
-	testassert.Eq(t, app.Overview.scroll, 2)
-	scrolledView := ansi.Strip(app.View())
-	testassert.Contains(t, scrolledView, "── alpha-project", "scrolled view must retain project attribution on rule row")
-	testassert.Contains(t, scrolledView, "Failed 1 (incomplete)")
-	testassert.NotContains(t, scrolledView, "\x1b", "sanitized output must not leak raw escapes")
+	initialView := ansi.Strip(app.View())
+	testassert.Contains(t, initialView, "Failed 1 (incomplete)")
+	testassert.NotContains(t, initialView, "\x1b", "sanitized output must not leak raw escapes")
+	testassert.NotContains(t, initialView, "── alpha-project", "sticky rule attribution must be removed")
 
 	app.HandleKey("pgdn")
-	testassert.True(t, app.Overview.scroll > 2, "PgDn should advance scroll")
+	testassert.True(t, app.Overview.scroll > 0, "PgDn should advance scroll")
 	app.HandleKey("end")
 	maxBefore := app.Overview.scroll
 	testassert.True(t, maxBefore > 0)
@@ -802,8 +796,6 @@ func TestOverviewScrollResizeStickyAttributionNarrowAndLocales(t *testing.T) {
 
 	app.HandleKey("pgup")
 	testassert.True(t, app.Overview.scroll < maxBefore, "PgUp should scroll back up")
-	app.HandleKey("k")
-	app.HandleKey("up")
 
 	p := program{app: app}
 	app.HandleKey("end")
@@ -815,34 +807,19 @@ func TestOverviewScrollResizeStickyAttributionNarrowAndLocales(t *testing.T) {
 		app.Context = tuiPageContext()
 		for _, theme := range []string{"light", "dark"} {
 			app.Theme = theme
-			for _, width := range []int{30, 42, 80} {
-				app.Width, app.Height = width, 14
-				app.Overview.scroll = 0
-				rendered := app.View()
-				for _, line := range strings.Split(rendered, "\n") {
-					testassert.True(t, ansi.StringWidth(line) <= width, "lang=%s theme=%s width=%d line overflowed (%d): %q", lang, theme, width, ansi.StringWidth(line), ansi.Strip(line))
-				}
-				plain := ansi.Strip(rendered)
-				testassert.Contains(t, plain, app.Context.stateLabel("working"), "narrow view must preserve state label")
-				testassert.Contains(t, plain, "任务标题", "narrow view must preserve task title")
-				if width == 30 {
-					testassert.NotContains(t, plain, "broken-project", "failed project must be below fold at height 14")
-					summaryLine := strings.Split(plain, "\n")[3]
-					testassert.True(t, strings.Contains(summaryLine, "!1") || strings.Contains(summaryLine, config.Text("tui.overview_summary_incomplete", "1")), "30-col summary must show incomplete marker when failed project is off-screen: %q", summaryLine)
-					groupLine := strings.Split(plain, "\n")[5]
-					testassert.Contains(t, groupLine, "14", "30-col active project header must retain group working count: %q", groupLine)
-					testassert.Contains(t, groupLine, "0", "30-col active project header must retain group review count: %q", groupLine)
-
-					app.Overview.scroll = 1
-					scrolledNarrow := ansi.Strip(app.View())
-					for _, line := range strings.Split(scrolledNarrow, "\n") {
-						testassert.True(t, ansi.StringWidth(line) <= width, "scrolled 30-col line overflowed (%d): %q", ansi.StringWidth(line), line)
-					}
-					stickyRule := strings.Split(scrolledNarrow, "\n")[4]
-					testassert.Contains(t, stickyRule, "14", "30-col sticky project rule must retain group working count: %q", stickyRule)
-					testassert.Contains(t, stickyRule, "0", "30-col sticky project rule must retain group review count: %q", stickyRule)
-					testassert.Contains(t, stickyRule, "alpha", "30-col sticky project rule must retain project attribution: %q", stickyRule)
+			for _, width := range []int{20, 30, 40, 80, 120} {
+				for _, height := range []int{minBoardHeight, 14} {
+					app.Width, app.Height = width, height
 					app.Overview.scroll = 0
+					rendered := app.View()
+					for _, line := range strings.Split(rendered, "\n") {
+						testassert.True(t, ansi.StringWidth(line) <= width, "lang=%s theme=%s width=%d height=%d line overflowed (%d): %q", lang, theme, width, height, ansi.StringWidth(line), ansi.Strip(line))
+					}
+					plain := ansi.Strip(rendered)
+					testassert.Contains(t, plain, app.Context.stateLabel("working"), "narrow view must preserve state label")
+					if width >= 30 {
+						testassert.Contains(t, plain, "任务标题", "narrow view must preserve task title")
+					}
 				}
 			}
 		}
@@ -857,7 +834,7 @@ func TestOverviewScrollResizeStickyAttributionNarrowAndLocales(t *testing.T) {
 		for _, line := range strings.Split(ultraNarrow, "\n") {
 			testassert.True(t, ansi.StringWidth(line) <= narrowW, "%d-col line overflowed (%d): %q", narrowW, ansi.StringWidth(line), line)
 		}
-		taskRow := strings.Split(ultraNarrow, "\n")[6]
+		taskRow := strings.Split(ultraNarrow, "\n")[overviewBodyTop+1]
 		testassert.Contains(t, taskRow, "Working", "%d-col task row must preserve state", narrowW)
 		testassert.Contains(t, taskRow, "任", "%d-col task row must preserve first CJK title rune instead of bare ellipsis: %q", narrowW, taskRow)
 	}

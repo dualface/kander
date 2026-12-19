@@ -92,7 +92,13 @@ func TestServerInFlightOverviewOnPTY(t *testing.T) {
 	session.mustWaitFrom(offset, "PTY remote working item", true, 8*time.Second, "remote working task missing")
 	session.mustWaitFrom(offset, "PTY remote review item", true, 8*time.Second, "remote review task missing")
 	session.mustWaitFrom(offset, "pty-remote-idle", true, 8*time.Second, "remote idle project missing")
+	session.mustWaitFrom(offset, "No in-flight tasks", true, 8*time.Second, "idle project body missing")
+	session.mustWaitFrom(offset, overviewCurrentMarker+" pty-empty-current", true, 8*time.Second, "current project marker missing")
 	testassert.NotContains(t, session.textFrom(offset), "PTY remote todo item", "todo card must not appear in overview")
+
+	selectOffset := session.size()
+	session.send("j")
+	session.mustWaitFrom(selectOffset, "pty-remote-idle", true, 8*time.Second, "selecting next project with j did not re-render")
 
 	narrowOffset := session.size()
 	session.resize(16, 48)
