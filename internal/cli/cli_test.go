@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/dualface/kander/v2/internal/config"
@@ -43,24 +44,44 @@ func captureRun(t *testing.T, args []string) (int, string, string) {
 	}
 	stderrR, stderrW, err := os.Pipe()
 	if err != nil {
+		_ = stdoutR.Close()
+		_ = stdoutW.Close()
 		t.Fatal(err)
 	}
 	oldOut, oldErr := os.Stdout, os.Stderr
 	os.Stdout, os.Stderr = stdoutW, stderrW
-	code := Run(args)
-	_ = stdoutW.Close()
-	_ = stderrW.Close()
-	os.Stdout, os.Stderr = oldOut, oldErr
-	out, err := io.ReadAll(stdoutR)
-	if err != nil {
-		t.Fatal(err)
+
+	var (
+		out, errb       []byte
+		outErr, errbErr error
+		wg              sync.WaitGroup
+	)
+	wg.Go(func() {
+		out, outErr = io.ReadAll(stdoutR)
+	})
+	wg.Go(func() {
+		errb, errbErr = io.ReadAll(stderrR)
+	})
+
+	var code int
+	func() {
+		defer func() {
+			os.Stdout, os.Stderr = oldOut, oldErr
+			_ = stdoutW.Close()
+			_ = stderrW.Close()
+			wg.Wait()
+			_ = stdoutR.Close()
+			_ = stderrR.Close()
+		}()
+		code = Run(args)
+	}()
+
+	if outErr != nil {
+		t.Fatal(outErr)
 	}
-	errb, err := io.ReadAll(stderrR)
-	if err != nil {
-		t.Fatal(err)
+	if errbErr != nil {
+		t.Fatal(errbErr)
 	}
-	_ = stdoutR.Close()
-	_ = stderrR.Close()
 	return code, string(out), string(errb)
 }
 
@@ -88,7 +109,6 @@ func TestHelpListsAllCommandsAndLang(t *testing.T) {
 	}
 }
 
-// The help of the tree is English whatever --lang says.
 func TestHelpIgnoresLang(t *testing.T) {
 	resetLang(t)
 	var outputs []string
@@ -202,8 +222,29 @@ func TestTerminalCommandRegistered(t *testing.T) {
 	}
 }
 
-// onlyFallbackHint accepts an empty stderr, or the once-per-file hint that the installed
-// contract is missing (printed on a machine whose rules root predates snippets/commands).
+func TestCaptureRunLargeOutput(t *testing.T) {
+	resetLang(t)
+	old := DefaultRunner
+	t.Cleanup(func() { DefaultRunner = old })
+	wantOut := strings.Repeat("o", 64*1024+137)
+	wantErr := strings.Repeat("e", 64*1024+251)
+	DefaultRunner = func() int {
+		_, _ = os.Stdout.WriteString(wantOut)
+		_, _ = os.Stderr.WriteString(wantErr)
+		return 0
+	}
+	code, out, errb := captureRun(t, []string{"kander"})
+	if code != 0 {
+		t.Fatalf("code=%d, want 0", code)
+	}
+	if out != wantOut {
+		t.Fatalf("stdout len=%d, want %d", len(out), len(wantOut))
+	}
+	if errb != wantErr {
+		t.Fatalf("stderr len=%d, want %d", len(errb), len(wantErr))
+	}
+}
+
 func onlyFallbackHint(stderr string) bool {
 	return stderr == "" || strings.Contains(stderr, "kander doctor")
 }
