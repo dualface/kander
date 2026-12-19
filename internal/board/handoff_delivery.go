@@ -351,24 +351,69 @@ func (r *ReadTx) HandoffReviewDigest(p ReviewPlan, h HandoffReview) (string, err
 		if b.TargetCommit == h.Base && (closure.Git.Head != h.Base || ReviewNoDelivery(b) && (!closure.Git.NoDelivery || closure.Git.ObservedHead != h.Base)) {
 			return "", kanbanError("board.handoff_evidence", h.Tail)
 		}
-		for _, role := range closure.Request.Roles {
-			run, err := r.ReadReviewRun(role.RunID)
-			if err != nil {
-				return "", err
-			}
-			context, err := r.ReadReviewInputFull(run.RunID, "review-context.md")
-			if err != nil {
-				return "", err
-			}
-			results, err := r.HandoffResults(h, run.Commit, true)
-			if err != nil {
-				return "", err
-			}
-			if !bytes.HasSuffix(context, []byte(results.Context())) {
-				return "", kanbanError("board.handoff_evidence", h.Tail)
-			}
+		if err := r.checkHandoffConclusions(h, closure); err != nil {
+			return "", err
 		}
 		material = append(material, ReviewDigest([]byte(reviewJSON(closure))))
 	}
 	return ReviewDigest([]byte(strings.Join(material, "\n"))), nil
+}
+
+func (r *ReadTx) checkHandoffClosure(c ReviewClosure) error {
+	if len(c.Request.Roles) == 0 || len(c.View.Batch.TaskIDs) != 1 {
+		return nil
+	}
+	f, found, err := r.GetHandoffFreeze(c.View.Batch.TaskIDs[0])
+	if err != nil || !found {
+		return err
+	}
+	h, err := r.CumulativeReview(f)
+	if err != nil {
+		return err
+	}
+	return r.checkHandoffConclusions(h, c)
+}
+
+func (r *ReadTx) checkHandoffConclusions(h HandoffReview, c ReviewClosure) error {
+	if len(c.Request.Roles) == 0 {
+		return nil
+	}
+	final, err := r.HandoffResults(h, c.TargetCommit, true)
+	if err != nil {
+		return err
+	}
+	covered := false
+	for _, role := range c.Request.Roles {
+		run, err := r.ReadReviewRun(role.RunID)
+		if err != nil {
+			return err
+		}
+		context, err := r.ReadReviewInputFull(run.RunID, "review-context.md")
+		if err != nil {
+			return err
+		}
+		reviewed, err := r.HandoffResults(h, run.Commit, true)
+		if err != nil {
+			return err
+		}
+		if !bytes.HasSuffix(context, []byte(reviewed.Context())) {
+			return kanbanError("board.handoff_evidence", h.Tail)
+		}
+		if role.PassedAt != run.Commit {
+			passed, err := r.HandoffResults(h, role.PassedAt, true)
+			if err != nil {
+				return err
+			}
+			reviewed.Commit = passed.Commit
+			if reviewed.Digest() != passed.Digest() {
+				return kanbanError("board.handoff_review_changed", h.Tail)
+			}
+		}
+		reviewed.Commit = final.Commit
+		covered = covered || reviewed.Digest() == final.Digest()
+	}
+	if !covered {
+		return kanbanError("board.handoff_review_changed", h.Tail)
+	}
+	return nil
 }

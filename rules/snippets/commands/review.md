@@ -213,7 +213,7 @@ An already published operation replays its immutable result even if publication 
 
   The close request binds the SHA-256 of the exact text form of the view: the two-space indented JSON with a final newline. The single line of `aggregate --json` is not that text, so its `view_hash` field is the digest to put in `view_hash` of the close request; never hash the line itself, and never reserialize it.
 
-An internal shared tail uses the frozen head baseline, the largest member size and a tail-only plan. The host supplies all frozen contracts and immutable passing per-criterion results, including prior failures and retest evidence. Resolve failed assessments before preparing a run. An unchanged chain records the same full SHA at both ends even when a role is required. Any changed chain still requires delivery after a role exemption.
+An internal shared tail uses the frozen head baseline, the largest member size and a tail-only plan. The host supplies all frozen contracts and immutable passing per-criterion results, including prior failures and retest evidence. Resolve failed assessments before preparing a run. A mechanical advance may change the assessment commit ID only. Submit changed evidence for incremental review before closing the batch. An unchanged chain records the same full SHA at both ends even when a role is required. Any changed chain still requires delivery after a role exemption.
 
 ## Rejections
 

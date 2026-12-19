@@ -52,7 +52,7 @@ func (f *sharedFixture) tail(t *testing.T, modes [3]string) (remote.SharedExecut
 	panic("missing tail")
 }
 
-func (f *sharedFixture) reviewTail(t *testing.T, h board.HandoffReview, tip string) {
+func (f *sharedFixture) prepareTailReview(t *testing.T, h board.HandoffReview, tip string) (board.ReviewPlanBatch, board.HandoffResults) {
 	t.Helper()
 	ctx, s := t.Context(), f.a
 	c := f.credential
@@ -97,27 +97,46 @@ func (f *sharedFixture) reviewTail(t *testing.T, h board.HandoffReview, tip stri
 	}
 	_, err = s.Project.ReviewPlan(ctx, "", plan, c.Claim())
 	testassert.NoErr(t, err)
+	return *b, results
+}
+
+func (f *sharedFixture) reviewTail(t *testing.T, h board.HandoffReview, tip string) {
+	t.Helper()
+	b, results := f.prepareTailReview(t, h, tip)
 	roles := map[string]board.ReviewRoleConclusion{}
 	if b.Requirements["PMQA"] == "required" {
-		roles["PMQA"] = f.reviewRun(t, h, results, *b)
+		roles["PMQA"] = f.reviewRun(t, h, results, b, false)
 	}
-	data, err := s.Project.ReviewBatchView(ctx, b.BatchID)
+	testassert.NoErr(t, f.closeTailReview(t, b, roles))
+}
+
+func (f *sharedFixture) tailBatch(t *testing.T, batch string) board.ReviewBatchView {
+	t.Helper()
+	data, err := f.a.Project.ReviewBatchView(t.Context(), batch)
 	testassert.NoErr(t, err)
 	var view board.ReviewBatchView
 	testassert.NoErr(t, json.Unmarshal(data, &view))
-	req := board.ReviewCloseRequest{BatchID: b.BatchID, ExpectedRevision: view.Batch.Revision, ViewHash: board.ReviewViewDigest(view), Author: "codex", Roles: roles}
-	edges, _, err := board.ReviewClosureEdges(view, req)
-	testassert.NoErr(t, err)
-	git := board.ReviewGitEvidence{CWD: plan.CWD, Head: tip, Edges: edges, VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano)}
-	if board.ReviewNoDelivery(*b) {
-		git.NoDelivery = true
-		git.ObservedHead = tip
-	}
-	_, err = s.Project.ReviewClose(ctx, "", map[string]any{"request": req, "evidence": git}, c.Claim())
-	testassert.NoErr(t, err)
+	return view
 }
 
-func (f *sharedFixture) reviewRun(t *testing.T, h board.HandoffReview, results board.HandoffResults, b board.ReviewPlanBatch) board.ReviewRoleConclusion {
+func (f *sharedFixture) closeTailReview(t *testing.T, b board.ReviewPlanBatch, roles map[string]board.ReviewRoleConclusion, mechanical ...board.ReviewMechanicalAssessment) error {
+	t.Helper()
+	view := f.tailBatch(t, b.BatchID)
+	req := board.ReviewCloseRequest{BatchID: b.BatchID, ExpectedRevision: view.Batch.Revision, ViewHash: board.ReviewViewDigest(view), Author: "codex", Roles: roles, Mechanical: mechanical}
+	edges, _, err := board.ReviewClosureEdges(view, req)
+	testassert.NoErr(t, err)
+	claims, err := board.ReviewMechanicalClaims(view, req)
+	testassert.NoErr(t, err)
+	git := board.ReviewGitEvidence{CWD: "project:" + f.a.Info.ID, Head: b.TargetCommit, Edges: edges, Mechanical: claims, VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano)}
+	if board.ReviewNoDelivery(b) {
+		git.NoDelivery = true
+		git.ObservedHead = b.TargetCommit
+	}
+	_, err = f.a.Project.ReviewClose(t.Context(), "", map[string]any{"request": req, "evidence": git}, f.credential.Claim())
+	return err
+}
+
+func (f *sharedFixture) reviewRun(t *testing.T, h board.HandoffReview, results board.HandoffResults, b board.ReviewPlanBatch, finding bool) board.ReviewRoleConclusion {
 	t.Helper()
 	ctx, s := t.Context(), f.a
 	proof := f.credential.Claim()
@@ -142,6 +161,22 @@ func (f *sharedFixture) reviewRun(t *testing.T, h board.HandoffReview, results b
 	_, err = s.Project.ReviewRuntime(ctx, "", id, "prepare", request, proof)
 	testassert.Err(t, err)
 	request.Originals["task-context.md"] = h.Context()
+	role := f.publishTailReview(t, request, finding)
+	task, err = s.Project.Show(ctx, h.Tail)
+	testassert.NoErr(t, err)
+	doc.ExpectedRevision = task.Revision
+	doc.Text = strings.Replace(doc.Text, "retested after initial failure", "amended after review", 1)
+	_, err = s.Project.PutDocument(ctx, "", h.Tail, doc, f.credential.Claim())
+	testassert.Err(t, err)
+	return role
+}
+
+func (f *sharedFixture) publishTailReview(t *testing.T, request api.ReviewPrepare, finding bool) board.ReviewRoleConclusion {
+	t.Helper()
+	ctx, s, input := t.Context(), f.a, request.Input
+	id := input.RunID
+	proof := f.credential.Claim()
+	proof.ReviewWriter = strings.Repeat("a", 64)
 	raw, err := s.Project.ReviewRuntime(ctx, "", id, "prepare", request, proof)
 	testassert.NoErr(t, err)
 	var prep board.ReviewPreparation
@@ -150,6 +185,11 @@ func (f *sharedFixture) reviewRun(t *testing.T, h board.HandoffReview, results b
 	run.LaunchStatus = "started"
 	run.ExecutionStatus = "ok"
 	report := []byte("```kander-findings\n{\"FINDINGS\":[],\"NON_BLOCKING\":[]}\n```\n")
+	items := map[string][]string{}
+	if finding {
+		report = []byte(strings.Replace(string(report), "\"FINDINGS\":[]", "\"FINDINGS\":[{\"id\":\"PMQA-001\",\"tier\":\"medium\",\"text\":\"Missing notes\",\"evidence\":\"notes.txt\"}]", 1))
+		items["PMQA-001"] = input.TaskIDs
+	}
 	final := api.ReviewFinalize{Run: run, Report: report}
 	for _, name := range []string{"output.raw", "stdout.log", "error.log"} {
 		data := []byte(name + "\n")
@@ -159,15 +199,72 @@ func (f *sharedFixture) reviewRun(t *testing.T, h board.HandoffReview, results b
 	testassert.NoErr(t, err)
 	_, err = s.Project.ReviewRuntime(ctx, "", id, "publish", map[string]string{}, proof)
 	testassert.NoErr(t, err)
-	_, err = s.Project.ReviewAction(ctx, "", "assign", board.ReviewAssignment{RunID: id, BatchID: b.BatchID, Author: "codex", Basis: "zero findings", Items: map[string][]string{}}, f.credential.Claim())
+	_, err = s.Project.ReviewAction(ctx, "", "assign", board.ReviewAssignment{RunID: id, BatchID: input.BatchID, Author: "codex", Basis: "tail review", Items: items}, f.credential.Claim())
 	testassert.NoErr(t, err)
-	task, err = s.Project.Show(ctx, h.Tail)
-	testassert.NoErr(t, err)
-	doc.ExpectedRevision = task.Revision
-	doc.Text = strings.Replace(doc.Text, "retested after initial failure", "amended after review", 1)
-	_, err = s.Project.PutDocument(ctx, "", h.Tail, doc, f.credential.Claim())
-	testassert.Err(t, err)
 	return board.ReviewRoleConclusion{RunID: id, PassedAt: input.Commit, Basis: "cumulative check passed"}
+}
+
+func TestSharedTailMechanicalReview(t *testing.T) {
+	for _, change := range []string{"commit", "risk", "verification", "criterion"} {
+		t.Run(change, func(t *testing.T) {
+			ctx := t.Context()
+			f := newSharedFixture(t, false)
+			s := f.a
+			run, h, tip := f.tail(t, [3]string{"one", "", ""})
+			b, results := f.prepareTailReview(t, h, tip)
+			role := f.reviewRun(t, h, results, b, true)
+			status, err := s.InspectSharedWorktree(ctx, h.Tail)
+			testassert.NoErr(t, err)
+			_, err = s.RunSharedWriter(ctx, run, status.Attempt, writerInvocation(t, "notes"))
+			testassert.NoErr(t, err)
+			b.TargetCommit = deliveryGit(t, run.Path, "rev-parse", "HEAD")
+			report, err := s.Project.Document(ctx, h.Tail, "reviews/"+role.RunID+"/report.md")
+			testassert.NoErr(t, err)
+			task, err := s.Project.Show(ctx, h.Tail)
+			testassert.NoErr(t, err)
+			d := board.ReviewDisposition{RecordID: "fix", RunID: role.RunID, BatchID: b.BatchID, TaskID: h.Tail, Author: "codex", FindingID: "PMQA-001", ReportHash: board.ReviewDigest([]byte(report.Text)), Original: "Missing notes", Status: "fixed", Basis: "Added notes", FixCommit: b.TargetCommit, Verification: "Checked the notes", Mechanical: "documentation"}
+			_, err = s.Project.ReviewAction(ctx, "", "disposition", map[string]any{"disposition": d, "expected_revision": task.Revision}, f.credential.Claim())
+			testassert.NoErr(t, err)
+			view := f.tailBatch(t, b.BatchID)
+			advance := board.ReviewAdvance{PreviousTarget: tip, Target: b.TargetCommit, Reason: "documentation", Deliveries: map[string]string{b.TargetCommit: h.Tail}}
+			_, err = s.Project.ReviewAction(ctx, "", "advance", board.ReviewBatchAdvance{BatchID: b.BatchID, ExpectedRevision: view.Batch.Revision, Advance: advance}, f.credential.Claim())
+			testassert.NoErr(t, err)
+			results.Commit = b.TargetCommit
+			switch change {
+			case "risk":
+				results.Cards[0].Risks = "new risk"
+			case "verification":
+				results.Cards[1].Verification = "other tests"
+			case "criterion":
+				results.Cards[2].Criteria[0].Evidence = "new evidence"
+			}
+			data, err := json.Marshal(results)
+			testassert.NoErr(t, err)
+			task, err = s.Project.Show(ctx, h.Tail)
+			testassert.NoErr(t, err)
+			_, err = s.Project.PutDocument(ctx, "", h.Tail, api.Document{Path: board.HandoffResultsPath(b.TargetCommit), Text: string(data), ExpectedRevision: task.Revision}, f.credential.Claim())
+			testassert.NoErr(t, err)
+			diff := deliveryGit(t, run.Path, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--binary", "--full-index", "--no-color", tip, b.TargetCommit, "--", ":(literal)notes.txt")
+			mechanical := board.ReviewMechanicalAssessment{RecordID: d.RecordID, Finding: board.FindingRef{RunID: d.RunID, FindingID: d.FindingID}, TaskID: h.Tail, Author: "codex", Category: d.Mechanical, ReportHash: d.ReportHash, FixCommit: b.TargetCommit, Basis: d.Basis, Facts: d.Verification, Paths: []string{"notes.txt"}, DiffHash: board.ReviewDigest([]byte(diff + "\n"))}
+			role.PassedAt = b.TargetCommit
+			err = f.closeTailReview(t, b, map[string]board.ReviewRoleConclusion{"PMQA": role}, mechanical)
+			if change != "commit" {
+				testassert.ErrContains(t, err, "board.handoff_review_changed")
+				input := view.Runs[0].Run.ReviewInput
+				input.RunID, input.PreviousRunID, input.ReviewedCommit, input.Commit = "tail-again", role.RunID, tip, b.TargetCommit
+				input.InputHashes = nil
+				request := api.ReviewPrepare{Input: input, Originals: map[string][]byte{"task-context.md": h.Context(), "review-context.md": []byte(results.Context())}, Version: "test", WriterHash: board.ReviewDigest([]byte(strings.Repeat("a", 64)))}
+				role = f.publishTailReview(t, request, false)
+				err = f.closeTailReview(t, b, map[string]board.ReviewRoleConclusion{"PMQA": role})
+			}
+			testassert.NoErr(t, err)
+			_, err = launch.DeliverShared(ctx, s, nil, run, "approved", "", nil)
+			testassert.NoErr(t, err)
+			receipt, err := s.CompleteTail(ctx, run, nil)
+			testassert.NoErr(t, err)
+			testassert.Eq(t, receipt.Confirmation.ResultsDigest, results.Digest())
+		})
+	}
 }
 
 type droppedCompletion struct{ remote.ProjectService }

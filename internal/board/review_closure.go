@@ -630,6 +630,9 @@ func (tx *Tx) CloseReviewBatchFull(r ReviewCloseRequest, evidence ReviewGitEvide
 			return firstError(refusal, closeRefusal(p.PlanID, b.BatchID, f.At, f, pk.state))
 		}
 		c = ReviewClosure{Schema: 1, PlanID: p.PlanID, BatchID: b.BatchID, TargetCommit: b.TargetCommit, Request: r, Git: evidence, RoleStatuses: statuses, View: v, ClosedAt: time.Now().UTC().Format(time.RFC3339Nano)}
+		if e = tx.sqliteRead.checkHandoffClosure(c); e != nil {
+			return e
+		}
 		if e = closeMemberKernels(tx, p, at, c); e != nil {
 			return e
 		}
