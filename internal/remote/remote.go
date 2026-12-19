@@ -178,6 +178,10 @@ type OpenOptions struct {
 	LocalBinding bool
 
 	SkipWorkerStart bool
+
+	StopAfterStartDeadline bool
+
+	OnRemark func(code, text string)
 }
 
 func Open(ctx context.Context, cfg *config.Config, dir string) (*Session, error) {
@@ -212,7 +216,7 @@ func openWith(ctx context.Context, cfg *config.Config, dir string, options OpenO
 	if err != nil {
 		return nil, err
 	}
-	prompted, err := prepareServer(ctx, c, cfg)
+	prompted, err := prepareServerWith(ctx, c, cfg, options)
 	if err != nil {
 		return nil, err
 	}
@@ -220,7 +224,10 @@ func openWith(ctx context.Context, cfg *config.Config, dir string, options OpenO
 	if err := servicectl.CancelErr(ctx); errors.Is(err, context.Canceled) {
 		return nil, err
 	}
-	if prompted {
+	if options.StopAfterStartDeadline && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if prompted && !options.StopAfterStartDeadline {
 		fresh, cancel := servicectl.FreshTimeoutContext(ctx, 2*time.Minute)
 		defer cancel()
 		ctx = fresh
@@ -228,7 +235,7 @@ func openWith(ctx context.Context, cfg *config.Config, dir string, options OpenO
 
 	if !options.SkipWorkerStart {
 		if err := ensureCredentialWorker(home); err != nil {
-			remark("worker_start_failed", config.Text("remote.worker_start_failed", err.Error()))
+			emitRemark(options.OnRemark, "worker_start_failed", config.Text("remote.worker_start_failed", err.Error()))
 		}
 	}
 	repository, err := ResolveRepositoryBinding(ctx, home, dir, false)
@@ -257,6 +264,10 @@ func openWith(ctx context.Context, cfg *config.Config, dir string, options OpenO
 		request.Mode = "local"
 	}
 
+	if options.StopAfterStartDeadline && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+
 	var info api.Project
 	cacheErr, err := RefreshPolicy(ctx, home, config.ServerURL(cfg), config.ProjectIDForName(cfg.Project.Name), func() (*api.ProjectPolicy, error) {
 		var err error
@@ -276,7 +287,7 @@ func openWith(ctx context.Context, cfg *config.Config, dir string, options OpenO
 		}
 		return nil, ErrUnsafeOrigin
 	}
-	applySessionPolicy(cfg, info, cacheErr, options.QuietPolicy)
+	applySessionPolicyWith(cfg, info, cacheErr, options.QuietPolicy, options.OnRemark)
 	return &Session{afterQuestion: prompted, operationBudget: operationBudget, ServerURL: config.ServerURL(cfg), Client: c, Project: c.Project(info.ID), Info: info, Home: home, config: cfg, localBindingDeferred: c.Protocol() >= 6 && repository.Local != "" && info.Remote == ""}, nil
 }
 

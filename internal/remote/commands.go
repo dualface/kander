@@ -47,6 +47,14 @@ func remark(code, text string) {
 	fmt.Fprintln(stderr, text)
 }
 
+func emitRemark(sink func(code, text string), code, text string) {
+	if sink != nil {
+		sink(code, text)
+		return
+	}
+	remark(code, text)
+}
+
 func fail(err error) error { return command.Exit(command.Fail(err)) }
 
 func init() { command.RegisterClassifier(classify) }

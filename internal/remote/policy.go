@@ -82,7 +82,11 @@ func CredentialPolicy(home string, c Credential) config.PolicyCache {
 }
 
 func applySessionPolicy(cfg *config.Config, info api.Project, cacheErr error, quiet bool) {
-	reportCacheFailure(cacheErr)
+	applySessionPolicyWith(cfg, info, cacheErr, quiet, nil)
+}
+
+func applySessionPolicyWith(cfg *config.Config, info api.Project, cacheErr error, quiet bool, onRemark func(code, text string)) {
+	reportCacheFailureWith(cacheErr, onRemark)
 	var snapshot config.PolicySnapshot
 	if info.Policy != nil {
 		snapshot = PolicySnapshot(*info.Policy)
@@ -94,7 +98,7 @@ func applySessionPolicy(cfg *config.Config, info api.Project, cacheErr error, qu
 	for _, notice := range cfg.Policy.Notices {
 
 		if notice.Code != config.NoticePolicyOverride && command.FirstRemark("policy\x00"+notice.Code+"\x00"+notice.Message) {
-			remark(notice.Code, notice.Message)
+			emitRemark(onRemark, notice.Code, notice.Message)
 		}
 	}
 }
@@ -280,8 +284,12 @@ func reportPolicyWrite(policy api.ProjectPolicy) error {
 }
 
 func reportCacheFailure(err error) {
+	reportCacheFailureWith(err, nil)
+}
+
+func reportCacheFailureWith(err error, onRemark func(code, text string)) {
 	if err != nil {
-		remark("project_policy_cache_failed", config.Text("policy.cache_write_failed", err.Error()))
+		emitRemark(onRemark, "project_policy_cache_failed", config.Text("policy.cache_write_failed", err.Error()))
 	}
 }
 

@@ -24,7 +24,7 @@ const (
 	overviewLoadTimeout    = 15 * time.Second
 	overviewProjectTimeout = 8 * time.Second
 	overviewMaxPages       = 50
-	overviewBodyTop        = 5
+	overviewBodyTop        = 3
 )
 
 type OverviewTask struct {
@@ -41,6 +41,7 @@ type OverviewTask struct {
 type OverviewProject struct {
 	ID           string
 	Name         string
+	LocalRoot    string
 	Current      bool
 	WorkingCount int
 	ReviewCount  int
@@ -60,11 +61,18 @@ type OverviewSnapshot struct {
 type overviewState struct {
 	instance    uint64
 	scroll      int
+	selected    int
+	selectedID  string
 	hasSnapshot bool
 	snapshot    OverviewSnapshot
 	loading     bool
 	err         string
+	switching   *overviewSwitchState
+	notice      string
 	lastRefresh time.Time
+	mouseDown   bool
+	mouseDownX  int
+	mouseDownY  int
 }
 
 type overviewReadResult struct {
@@ -96,7 +104,12 @@ func newRemoteOverviewLoader(session *remote.Session) func(context.Context) (Ove
 		if session == nil || session.Client == nil {
 			return OverviewSnapshot{}, errors.New(t("tui.overview_unavailable"))
 		}
-		return loadServerOverview(ctx, clientOverviewSource{client: session.Client}, session.Info.ID, session.ServerURL, time.Now)
+		snapshot, err := loadServerOverview(ctx, clientOverviewSource{client: session.Client}, session.Info.ID, session.ServerURL, time.Now)
+		if err != nil {
+			return OverviewSnapshot{}, err
+		}
+		populateOverviewLocalRoots(&snapshot, session.Home, session.ServerURL)
+		return snapshot, nil
 	}
 }
 
@@ -365,6 +378,7 @@ func (a *App) openOverview() {
 	a.overviewInstance++
 	a.Overview = &overviewState{
 		instance:    a.overviewInstance,
+		selected:    -1,
 		loading:     true,
 		lastRefresh: a.Now(),
 	}
@@ -373,6 +387,7 @@ func (a *App) openOverview() {
 }
 
 func (a *App) closeOverview() {
+	a.cancelOverviewSwitch()
 	a.cancelOverviewReads()
 	a.Overview = nil
 }
@@ -456,15 +471,138 @@ func (a *App) applyOverviewRead(result overviewReadResult) {
 		a.Overview.err = sanitizeOverviewText(result.err.Error())
 		return
 	}
+	hadSnapshot := a.Overview.hasSnapshot
+	prevID := a.Overview.selectedID
+	prevIdx := a.Overview.selected
 	a.Overview.snapshot = result.snapshot
 	a.Overview.hasSnapshot = true
 	a.Overview.err = ""
+	if !hadSnapshot {
+		a.overviewSelectInitial()
+	} else {
+		a.overviewRestoreSelection(prevID, prevIdx)
+	}
+}
+
+func (a *App) overviewSelectedProject() (OverviewProject, bool) {
+	if a.Overview == nil || !a.Overview.hasSnapshot {
+		return OverviewProject{}, false
+	}
+	idx := a.Overview.selected
+	if idx < 0 || idx >= len(a.Overview.snapshot.Projects) {
+		return OverviewProject{}, false
+	}
+	return a.Overview.snapshot.Projects[idx], true
+}
+
+func (a *App) overviewSelectInitial() {
+	if a.Overview == nil {
+		return
+	}
+	projects := a.Overview.snapshot.Projects
+	if len(projects) == 0 {
+		a.Overview.selected = -1
+		a.Overview.selectedID = ""
+		a.clampOverviewScroll()
+		return
+	}
+	idx := slices.IndexFunc(projects, func(proj OverviewProject) bool { return proj.Current })
+	if idx < 0 {
+		idx = 0
+	}
+	a.Overview.selected = idx
+	a.Overview.selectedID = projects[idx].ID
+	a.overviewEnsureSelectedVisible()
+}
+
+func (a *App) overviewRestoreSelection(prevID string, prevIdx int) {
+	if a.Overview == nil {
+		return
+	}
+	projects := a.Overview.snapshot.Projects
+	if len(projects) == 0 {
+		a.Overview.selected = -1
+		a.Overview.selectedID = ""
+		a.clampOverviewScroll()
+		return
+	}
+	idx := -1
+	if prevID != "" {
+		idx = slices.IndexFunc(projects, func(proj OverviewProject) bool { return proj.ID == prevID })
+	}
+	fallback := idx < 0
+	if fallback {
+		if prevIdx < 0 {
+			prevIdx = 0
+		}
+		idx = min(prevIdx, len(projects)-1)
+	}
+	a.Overview.selected = idx
+	a.Overview.selectedID = projects[idx].ID
+	if fallback {
+		a.overviewEnsureSelectedVisible()
+		return
+	}
 	a.clampOverviewScroll()
+	layout := buildOverviewLayout(a.Overview.snapshot)
+	if idx >= 0 && idx < len(layout.boxes) {
+		box := layout.boxes[idx]
+		viewTop := a.Overview.scroll
+		viewBottom := viewTop + a.overviewBodyHeight() - 1
+		if box.end() < viewTop || box.start > viewBottom {
+			a.overviewEnsureSelectedVisible()
+		}
+	}
+}
+
+func (a *App) overviewSelectBy(delta int) {
+	if a.Overview == nil || !a.Overview.hasSnapshot {
+		return
+	}
+	projects := a.Overview.snapshot.Projects
+	if len(projects) == 0 {
+		a.Overview.selected = -1
+		a.Overview.selectedID = ""
+		return
+	}
+	cur := a.Overview.selected
+	if cur < 0 {
+		cur = 0
+	}
+	next := min(max(cur+delta, 0), len(projects)-1)
+	if next != a.Overview.selected {
+		a.Overview.notice = ""
+	}
+	a.Overview.selected = next
+	a.Overview.selectedID = projects[next].ID
+	a.overviewEnsureSelectedVisible()
+}
+
+func (a *App) overviewEnsureSelectedVisible() {
+	if a.Overview == nil || !a.Overview.hasSnapshot {
+		return
+	}
+	layout := buildOverviewLayout(a.Overview.snapshot)
+	bodyHeight := a.overviewBodyHeight()
+	idx := a.Overview.selected
+	if idx >= 0 && idx < len(layout.boxes) {
+		box := layout.boxes[idx]
+		switch {
+		case box.height >= bodyHeight:
+			a.Overview.scroll = box.start
+		case box.start < a.Overview.scroll:
+			a.Overview.scroll = box.start
+		case box.end() >= a.Overview.scroll+bodyHeight:
+			a.Overview.scroll = box.end() - bodyHeight + 1
+		}
+	}
+	maxScroll := max(0, layout.totalRows-bodyHeight)
+	a.Overview.scroll = min(max(a.Overview.scroll, 0), maxScroll)
 }
 
 func (a *App) overviewBodyHeight() int {
 	h, _ := a.size()
-	return max(1, h-overviewBodyTop-2)
+	return max(1, h-overviewBodyTop-1)
 }
 
 func (a *App) overviewPageStep() int {
@@ -475,17 +613,77 @@ func (a *App) clampOverviewScroll() {
 	if a.Overview == nil {
 		return
 	}
-	rows := buildOverviewRows(a.Overview.snapshot)
-	maxScroll := max(0, len(rows)-a.overviewBodyHeight())
+	layout := buildOverviewLayout(a.Overview.snapshot)
+	maxScroll := max(0, layout.totalRows-a.overviewBodyHeight())
 	a.Overview.scroll = min(max(a.Overview.scroll, 0), maxScroll)
 }
 
-func (a *App) scrollOverviewBy(delta int) {
-	if a.Overview == nil {
+func (a *App) scrollOverviewWithSelection(delta int) {
+	if a.Overview == nil || delta == 0 {
 		return
 	}
 	a.Overview.scroll += delta
 	a.clampOverviewScroll()
+	if !a.Overview.hasSnapshot || len(a.Overview.snapshot.Projects) == 0 {
+		return
+	}
+	layout := buildOverviewLayout(a.Overview.snapshot)
+	viewTop := a.Overview.scroll
+	viewBottom := a.Overview.scroll + a.overviewBodyHeight() - 1
+	if idx := a.Overview.selected; idx >= 0 && idx < len(layout.boxes) {
+		cur := layout.boxes[idx]
+		if cur.end() >= viewTop && cur.start <= viewBottom {
+			return
+		}
+	}
+	chosen := -1
+	if delta > 0 {
+		for i, box := range layout.boxes {
+			if box.end() >= viewTop && box.start <= viewBottom {
+				chosen = i
+				break
+			}
+		}
+	} else {
+		for i := len(layout.boxes) - 1; i >= 0; i-- {
+			box := layout.boxes[i]
+			if box.end() >= viewTop && box.start <= viewBottom {
+				chosen = i
+				break
+			}
+		}
+	}
+	if chosen >= 0 {
+		if chosen != a.Overview.selected {
+			a.Overview.notice = ""
+		}
+		a.Overview.selected = chosen
+		a.Overview.selectedID = a.Overview.snapshot.Projects[chosen].ID
+	}
+}
+
+func (a *App) selectOverviewAt(x, y int) {
+	if a.Overview == nil || !a.Overview.hasSnapshot || len(a.Overview.snapshot.Projects) == 0 {
+		return
+	}
+	_, w := a.size()
+	bodyHeight := a.overviewBodyHeight()
+	if x < 0 || x >= w || y < overviewBodyTop || y >= overviewBodyTop+bodyHeight {
+		return
+	}
+	contentRow := a.Overview.scroll + (y - overviewBodyTop)
+	layout := buildOverviewLayout(a.Overview.snapshot)
+	for i, box := range layout.boxes {
+		if contentRow >= box.start && contentRow <= box.end() {
+			if i != a.Overview.selected {
+				a.Overview.notice = ""
+			}
+			a.Overview.selected = i
+			a.Overview.selectedID = a.Overview.snapshot.Projects[i].ID
+			a.overviewEnsureSelectedVisible()
+			return
+		}
+	}
 }
 
 func (a *App) handleOverviewKey(key string) {
@@ -494,32 +692,75 @@ func (a *App) handleOverviewKey(key string) {
 		a.closeOverview()
 	case "q", "Q", "ctrl-c":
 		a.requestQuit()
-	case "up", "k", "K":
-		a.scrollOverviewBy(-1)
-	case "down", "j", "J":
-		a.scrollOverviewBy(1)
+	case "up", "k", "K", "shift-tab":
+		a.overviewSelectBy(-1)
+	case "down", "j", "J", "tab":
+		a.overviewSelectBy(1)
 	case "pgup", "ctrl-b":
-		a.scrollOverviewBy(-a.overviewPageStep())
+		a.scrollOverviewWithSelection(-a.overviewPageStep())
 	case "pgdn", "ctrl-f":
-		a.scrollOverviewBy(a.overviewPageStep())
+		a.scrollOverviewWithSelection(a.overviewPageStep())
 	case "home":
 		if a.Overview != nil {
 			a.Overview.scroll = 0
+			if a.Overview.hasSnapshot && len(a.Overview.snapshot.Projects) > 0 {
+				if a.Overview.selected != 0 {
+					a.Overview.notice = ""
+				}
+				a.Overview.selected = 0
+				a.Overview.selectedID = a.Overview.snapshot.Projects[0].ID
+			}
 		}
 	case "end":
 		if a.Overview != nil {
-			rows := buildOverviewRows(a.Overview.snapshot)
-			a.Overview.scroll = max(0, len(rows)-a.overviewBodyHeight())
+			layout := buildOverviewLayout(a.Overview.snapshot)
+			a.Overview.scroll = max(0, layout.totalRows-a.overviewBodyHeight())
+			if a.Overview.hasSnapshot && len(a.Overview.snapshot.Projects) > 0 {
+				last := len(a.Overview.snapshot.Projects) - 1
+				if a.Overview.selected != last {
+					a.Overview.notice = ""
+				}
+				a.Overview.selected = last
+				a.Overview.selectedID = a.Overview.snapshot.Projects[last].ID
+			}
 		}
+	case "enter":
+		a.handleOverviewEnter()
 	case "r", "R":
+		if a.Overview != nil {
+			a.Overview.notice = ""
+		}
 		a.requestOverviewRefresh(true)
 	case "?":
 		a.openHelp()
 	}
 }
 
-func (a *App) handleOverviewMouse(_, _, bstate int) {
+func (a *App) handleOverviewMouse(x, y, bstate int) {
+	if a.Overview == nil {
+		return
+	}
 	if delta := mouseWheelDelta(bstate); delta != 0 {
-		a.scrollOverviewBy(delta * mouseScrollStep)
+		a.scrollOverviewWithSelection(delta * mouseScrollStep)
+		return
+	}
+	if mouseLeftPressed(bstate) {
+		a.Overview.mouseDown = true
+		a.Overview.mouseDownX = x
+		a.Overview.mouseDownY = y
+		return
+	}
+	if mouseButton1Released(bstate) {
+		pressed := a.Overview.mouseDown
+		downX, downY := a.Overview.mouseDownX, a.Overview.mouseDownY
+		a.Overview.mouseDown = false
+		if pressed && x == downX && y == downY {
+			a.selectOverviewAt(x, y)
+		}
+		return
+	}
+	if mouseLeftClicked(bstate) {
+		a.Overview.mouseDown = false
+		a.selectOverviewAt(x, y)
 	}
 }

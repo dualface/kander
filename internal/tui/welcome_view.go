@@ -7,7 +7,7 @@ import (
 )
 
 func (a *App) shouldShowWelcome() bool {
-	if a == nil || a.welcomeDismissed || len(a.Model.Tasks) > 0 {
+	if a == nil || a.welcomeDismissed || len(a.Model.Tasks) > 0 || a.boardInFlightSeq != 0 || a.boardReadQueued {
 		return false
 	}
 	return a.TaskActions == nil && a.Chat == nil && a.Options == nil &&
