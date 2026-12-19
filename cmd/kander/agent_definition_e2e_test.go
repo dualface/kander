@@ -378,7 +378,6 @@ func TestAgentPluginLifecycleEndToEnd(t *testing.T) {
 		t.Setenv(name, reviewTemp)
 	}
 
-	// Isolate the working directory in a temporary git repository with a bare origin.
 	fixtureRepo := initGitRepoWithBareOrigin(t)
 	t.Chdir(fixtureRepo)
 
@@ -403,8 +402,6 @@ func TestAgentPluginLifecycleEndToEnd(t *testing.T) {
 	}
 	helperBin := filepath.Join(helperDir, "helper"+ext)
 	buildAgentPluginHelper(t, helperBin)
-	// Give Doctor a terminal tool on clean runners so it can report the
-	// broken definition without asking to install a terminal.
 	terminalBin := t.TempDir()
 	versionTool, err := os.ReadFile(helperBin)
 	if err != nil {
@@ -415,7 +412,6 @@ func TestAgentPluginLifecycleEndToEnd(t *testing.T) {
 	}
 	t.Setenv("PATH", terminalBin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	// Register cross-platform fakemux terminal definition.
 	if err := os.WriteFile(filepath.Join(termDir, "fakemux.json"), []byte(crossPlatformFakeMuxDefinition(helperBin)), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -429,7 +425,6 @@ func TestAgentPluginLifecycleEndToEnd(t *testing.T) {
 		terminal.ReloadDefinitions()
 	})
 
-	// Register external Schema v2 fakeagent definition.
 	fakeAgentJSON := `{
   "schema_version": 2,
   "name": "fakeagent",
@@ -511,7 +506,6 @@ func TestAgentPluginLifecycleEndToEnd(t *testing.T) {
 		t.Setenv(name, "")
 	}
 
-	// 1. CLI: agent list --json, show fakeagent, show --builtin claude, check --probe-discovery fakeagent --json.
 	listRes := runKander(t, "agent", "list", "--json").require(t, "agent list --json")
 	if !strings.Contains(listRes.stdout, `"name":"fakeagent"`) {
 		t.Fatalf("agent list --json missing fakeagent: %s", listRes.stdout)
@@ -542,14 +536,13 @@ func TestAgentPluginLifecycleEndToEnd(t *testing.T) {
 		t.Fatalf("unexpected check output: %+v", checkOut)
 	}
 
-	// 2. Broken claude.json override: doctor & agent list exit 1, show claude fails,
-	//    show --builtin claude succeeds, built-in claude stays active, fakeagent unaffected.
 	t.Setenv(config.EnvConfig, filepath.Join(home, "config.json"))
 	cfg := config.DefaultConfig()
 	cfg.WelcomeComplete = true
 	cfg.Language, cfg.AgentLanguage = "en", "en"
 	cfg.KanbanAgent = "fakeagent"
 	cfg.ChatAgent = "fakeagent"
+	cfg.OrchestratorAgent = "fakeagent"
 	cfg.KanbanAgents = map[string]string{"large": "fakeagent", "small": "fakeagent"}
 	cfg.Reviewers = map[string]map[string]string{
 		"large": {"PMQA": "fakeagent", "Security": "fakeagent"},
@@ -590,7 +583,6 @@ func TestAgentPluginLifecycleEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 3. kander init writes FAKEAGENT.md when fakeagent is selected, and skips it otherwise.
 	repoSelected := initGitRepoForAgentE2E(t)
 	runKander(t, "init", "--server", service.ServerURL, "--project", "e2e-agent-selected", "--local", repoSelected).require(t, "init with fakeagent")
 	if _, err := os.Stat(filepath.Join(repoSelected, "FAKEAGENT.md")); err != nil {
@@ -615,13 +607,10 @@ func TestAgentPluginLifecycleEndToEnd(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(repoOther, "FAKEAGENT.md")); !os.IsNotExist(err) {
 		t.Fatalf("did not expect FAKEAGENT.md when fakeagent is not selected: err=%v", err)
 	}
-	// Restore fakeagent config.
 	if _, err := config.Save(cfg); err != nil {
 		t.Fatal(err)
 	}
 
-	// 4. Full lifecycle: start -> resume -> review -> dismiss.
-	// Commit FAKEAGENT.md in the bound fixture repo so start's rules check passes.
 	cwd, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
@@ -673,7 +662,6 @@ func TestAgentPluginLifecycleEndToEnd(t *testing.T) {
 		t.Fatalf("discovery log missing snapshot->scan with exact prompt_file %s:\n%s", startRec.PromptFile, string(discLog))
 	}
 
-	// Simulate pane stop so resume opens a new pane with --resume fake-sess-001.
 	if err := os.RemoveAll(filepath.Join(state, "panes", "p1")); err != nil {
 		t.Fatal(err)
 	}
@@ -694,7 +682,6 @@ func TestAgentPluginLifecycleEndToEnd(t *testing.T) {
 		t.Fatalf("child resume record mismatch: %+v", resumeRec)
 	}
 
-	// Standalone review using fakeagent (verifies review-contract.md has last-message-output).
 	reviewRepo := initGitRepoWithTwoCommits(t)
 	baseSHA := gitRevParse(t, reviewRepo, "HEAD~1")
 	headSHA := gitRevParse(t, reviewRepo, "HEAD")
@@ -703,7 +690,6 @@ func TestAgentPluginLifecycleEndToEnd(t *testing.T) {
 		t.Fatalf("review output missing findings: %s", reviewRes.stdout)
 	}
 
-	// Dismiss closes pane p2 after sending /exit.
 	runKander(t, "move", id, "archived", "--result", "cancelled", "--reason", "e2e done", "--decision", "e2e").require(t, "archive card")
 	runKander(t, "dismiss", "--timeout", "61", id).require(t, "dismiss fakeagent")
 	if _, err := os.Stat(filepath.Join(state, "panes", "p2")); !os.IsNotExist(err) {
