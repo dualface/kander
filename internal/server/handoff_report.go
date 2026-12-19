@@ -195,20 +195,7 @@ func reportBody(r *board.ReadTx, c board.HandoffCompletion) (body board.HandoffR
 }
 
 func reportLabels(body board.HandoffReport) (func(string) string, error) {
-	lang, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(body.Language)), "-")
-	lang, _, _ = strings.Cut(lang, "_")
-	switch lang {
-	case "zh", "中文", "简体中文":
-		lang = "cn"
-	case "日本語":
-		lang = "ja"
-	case "english", "":
-		lang = "en"
-	case "한국어":
-		lang = "ko"
-	case "deutsch":
-		lang = "de"
-	}
+	lang := board.HandoffReportLocale(body.Language)
 	switch lang {
 	case "cn", "en", "ja":
 		return func(key string) string { return i18n.Text(lang, "handoff."+key) }, nil

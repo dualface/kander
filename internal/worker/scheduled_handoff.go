@@ -3,10 +3,10 @@ package worker
 import (
 	"context"
 	"os/exec"
-
-	"github.com/dualface/kander/v2/internal/process"
+	"strings"
 	"time"
 
+	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/remote"
 )
 
@@ -56,14 +56,14 @@ func (h *hostAgent) recoverHandoffs(ctx context.Context, record remote.HostRecor
 			defer func() { h.mu.Lock(); delete(h.handoffs, job); h.mu.Unlock() }()
 			call, cancel := context.WithTimeout(ctx, 3*time.Minute)
 			defer cancel()
-			if err := h.retryHandoff(call, job); err != nil && ctx.Err() == nil {
+			if err := h.retryHandoff(call, job, record); err != nil && ctx.Err() == nil {
 				h.log.Warn("scheduled handoff remains pending", "execution", job.execution, "error", err)
 			}
 		})
 	}
 }
 
-func (h *hostAgent) retryHandoff(ctx context.Context, job handoffJob) error {
+func (h *hostAgent) retryHandoff(ctx context.Context, job handoffJob, record remote.HostRecord) error {
 	reg := job.registration
 	s, _, err := remote.OpenRegistered(ctx, h.o.Home, reg)
 	if err != nil {
@@ -72,7 +72,20 @@ func (h *hostAgent) retryHandoff(ctx context.Context, job handoffJob) error {
 	if err := checkRegistrationFor(ctx, s.Client, reg, h.o.Home); err != nil {
 		return err
 	}
-	shared, err := s.ScheduledSharedHost(reg.Root)
+	scan, _ := record.ScanOf(reg.ServerURL, reg.Project)
+	env := process.DaemonEnvironmentOf(startEnvironment(h.o.Home, "", record, scan, process.Environ(), h.env.source()))
+	var root string
+	for _, entry := range env {
+		if v, ok := strings.CutPrefix(entry, "XDG_CONFIG_HOME="); ok {
+			root = v
+		}
+	}
+	var shared *remote.SharedHost
+	if root == "" {
+		shared, err = s.ScheduledSharedHost(reg.Root)
+	} else {
+		shared, err = s.ScheduledSharedHostAt(reg.Root, root)
+	}
 	if err != nil {
 		return err
 	}
@@ -84,7 +97,7 @@ func (h *hostAgent) retryHandoff(ctx context.Context, job handoffJob) error {
 			}
 			cmd := exec.CommandContext(ctx, exe, "start", "recover", task)
 			cmd.Dir = reg.Root
-			cmd.Env = process.DaemonEnvironmentOf(process.Environ(), remote.EnvClientHome+"="+h.o.Home)
+			cmd.Env = env
 			return cmd.Run()
 		})
 	}

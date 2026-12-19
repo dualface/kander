@@ -1,5 +1,6 @@
 {
   "board.handoff_review_changed": "The assessment for task {{.V0}} differs from the reviewed evidence. Request incremental review before closing the batch.",
+  "board.handoff_report_labels": "Missing report_labels for {{.V0}}. Supply these translations before finalizing the assessment: {{.V1}}.",
   "board.handoff_evidence": "Task {{.V0}} needs complete cumulative review, verification and Git evidence from the shared host.",
   "remote.shared_conflict": "The shared worktree, execution or handoff evidence does not match. Preserve the checkout and reconcile on the original host.",
   "remote.shared_stop_required": "The original writer or its descendants may still be running. Retain the shared worktree until shutdown is confirmed.",

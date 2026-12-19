@@ -65,6 +65,7 @@ func TestScheduledTailHelper(t *testing.T) {
 	testassert.NoErr(t, err)
 	h := v.Review
 	testassert.True(t, h != nil && len(h.Cards) == 3)
+	testassert.True(t, h.ReportLanguage == "ko" || h.ReportLanguage == "de")
 	tip := lifecycleGit(t, dir, "rev-parse", "HEAD")
 	cred, ok, err := s.Credential(id)
 	testassert.NoErr(t, err)
@@ -166,6 +167,13 @@ func TestScheduledAutomaticFinish(t *testing.T) {
 	if err != nil || !grant.ProcessState.Success() {
 		t.Fatalf("grant failed: %v %s", err, output)
 	}
+	record, err := remote.ReadHostRecord(s.Home)
+	testassert.NoErr(t, err)
+	testassert.True(t, record.Scan != nil && len(record.Scan.Projects) == 1)
+	gitConfig := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "scan.gitconfig")
+	testassert.NoErr(t, os.WriteFile(gitConfig, []byte("[handoff]\n verified = yes\n"), 0600))
+	record.Scan.Projects[0].Agents[0].Env = map[string]string{"XDG_CONFIG_HOME": os.Getenv("XDG_CONFIG_HOME"), "GIT_CONFIG_GLOBAL": gitConfig}
+	testassert.NoErr(t, remote.StoreHostScan(s.Home, *record.Scan))
 	events, err := s.Client.Project(s.Info.ID).Events(ctx, "", 0)
 	testassert.NoErr(t, err)
 	real, err := exec.LookPath("tmux")
@@ -201,7 +209,12 @@ echo '{"acceptance":"implemented","known_issues":"none","interfaces":"stage"}' >
 	testassert.NoErr(t, os.WriteFile(bin+"/interrupt", []byte(strings.Replace(string(script), bin+"/output", bin+"/interrupt-log", 1)), 0700))
 	testassert.NoErr(t, os.WriteFile(bin+"/start", []byte(`#!/bin/sh
 for arg do :; done
-if test "$2" != recover; then
+test "$(git config --global --get handoff.verified)" = yes || exit 61
+test "$GIT_CONFIG_GLOBAL" = "$XDG_CONFIG_HOME/scan.gitconfig" || exit 62
+if test "$2" = recover; then
+ test -z "${KANDER_START_ORDER+x}${KANDER_EXECUTION_ID+x}${KANDER_COORDINATOR_EXECUTION_ID+x}" || exit 63
+ echo "$arg" >> "$SCHEDULE_TEST/recovered"
+else
  case "$arg" in
   *-code-tail-task)
    "$SCHEDULE_TEST/interrupt" "$@"
@@ -216,7 +229,11 @@ exec "$SCHEDULE_TEST/driver" "$@"
 	for end := time.Now().Add(90 * time.Second); ; {
 		if data, err := os.ReadFile(bin + "/interrupted"); err == nil && len(data) > 0 {
 			testassert.True(t, strings.TrimSpace(string(data)) != "0")
-			break
+			other, err := s.Project.Show(ctx, ids[5])
+			testassert.NoErr(t, err)
+			if other.Flow != nil && other.Flow.Finish == "complete" {
+				break
+			}
 		}
 		if time.Now().After(end) {
 			log, _ := os.ReadFile(bin + "/output")
@@ -233,8 +250,12 @@ exec "$SCHEDULE_TEST/driver" "$@"
 	pending, err := s.Project.TaskHandoff(ctx, ids[2])
 	testassert.NoErr(t, err)
 	testassert.True(t, pending.Completion == nil && pending.Finish == nil && pending.State == "working")
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	startScheduleWorker(t, s, bin)
 	waitScheduledFinish(t, ctx, s, bin, ids)
+	recovered, err := os.ReadFile(bin + "/recovered")
+	testassert.NoErr(t, err)
+	testassert.Contains(t, string(recovered), ids[2])
 	for index, id := range ids[:6] {
 		page, err := s.Client.Project(s.Info.ID).EventsWithOptions(ctx, api.EventStreamOptions{Cursor: events.Cursor, TaskID: id, Types: []string{api.EventTypeHandoffFinished}})
 		testassert.NoErr(t, err)

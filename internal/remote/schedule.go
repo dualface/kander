@@ -24,7 +24,14 @@ func SharedHostSeedPath(root, server, project, client string) string {
 
 func (s *Session) ScheduledSharedHost(dir string) (*SharedHost, error) {
 	root, err := os.UserConfigDir()
-	if err != nil || runtime.GOOS != "linux" || !filepath.IsAbs(root) {
+	if err != nil {
+		return nil, sharedConflict()
+	}
+	return s.ScheduledSharedHostAt(dir, root)
+}
+
+func (s *Session) ScheduledSharedHostAt(dir, root string) (*SharedHost, error) {
+	if runtime.GOOS != "linux" || !filepath.IsAbs(root) {
 		return nil, sharedConflict()
 	}
 	path := SharedHostSeedPath(root, s.ServerURL, s.Info.ID, s.Client.ClientID())

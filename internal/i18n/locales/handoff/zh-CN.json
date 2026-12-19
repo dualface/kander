@@ -1,5 +1,6 @@
 {
   "board.handoff_review_changed": "任务 {{.V0}} 的验收材料与已审核证据不一致。请先增量复审，再关闭批次。",
+  "board.handoff_report_labels": "缺少 {{.V0}} 的 report_labels 译文。请在提交最终验收结果前补齐以下标签：{{.V1}}。",
   "board.handoff_evidence": "任务 {{.V0}} 需要完整的累计审核、验证记录及共享主机提供的 Git 证据。",
   "remote.shared_conflict": "共享工作树、执行身份或交接证据不匹配。请保留现场，在原机核实。",
   "remote.shared_stop_required": "原执行者或其子进程可能仍在运行。确认停写前请保留共享工作树。",

@@ -1,5 +1,6 @@
 {
   "board.handoff_review_changed": "タスク {{.V0}} の検証記録がレビュー済みの内容と異なります。バッチを閉じる前に差分レビューを依頼してください。",
+  "board.handoff_report_labels": "{{.V0}} の report_labels が不足しています。最終評価の提出前に次のラベルを翻訳してください：{{.V1}}。",
   "board.handoff_evidence": "タスク {{.V0}} には、累積レビュー、検証記録、共有ホストの Git 証跡が必要です。",
   "remote.shared_conflict": "共有ワークツリー、実行情報または引き継ぎ記録が一致しません。現状を維持し、元のホストで確認してください。",
   "remote.shared_stop_required": "元の実行者または子プロセスが動作中の可能性があります。停止を確認するまで共有ワークツリーを保持してください。",

@@ -111,9 +111,7 @@ func (s *SharedHost) RetryScheduledFinish(ctx context.Context, id string, recove
 		return sharedConflict()
 	}
 	if v.Finish == nil || v.Finish.State != "complete" {
-		if _, err := s.FinishHandoff(ctx, p.TaskID); err != nil {
-			return err
-		}
+		return recoverTail(p.TaskID)
 	}
 	_, err = fs.RemoveRegularFileIfExists(s.Home, path)
 	return err
