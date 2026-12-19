@@ -384,6 +384,131 @@ func TestOverviewRefreshRestoresSelectionByIDAndFallbackIndex(t *testing.T) {
 	testassert.Eq(t, app.Overview.selected, -1)
 }
 
+func TestOverviewRefreshShortViewportBringsReorderedAndFallbackSelectionIntoView(t *testing.T) {
+	step := 0
+	snaps := []OverviewSnapshot{
+		{
+			GeneratedAt:  time.Date(2026, 12, 19, 16, 0, 0, 0, time.UTC),
+			WorkingCount: 4,
+			Projects: []OverviewProject{
+				{
+					ID:           "p-moving",
+					Name:         "moving-proj",
+					WorkingCount: 1,
+					Tasks:        []OverviewTask{{ProjectID: "p-moving", TaskID: "t0", Title: "Last task", State: "working"}},
+				},
+				{
+					ID:           "p-b1",
+					Name:         "busy-one",
+					WorkingCount: 2,
+					Tasks: []OverviewTask{
+						{ProjectID: "p-b1", TaskID: "t1", Title: "Busy 1", State: "working"},
+						{ProjectID: "p-b1", TaskID: "t2", Title: "Busy 2", State: "working"},
+					},
+				},
+				{
+					ID:           "p-b2",
+					Name:         "busy-two",
+					WorkingCount: 1,
+					Tasks:        []OverviewTask{{ProjectID: "p-b2", TaskID: "t3", Title: "Busy 3", State: "working"}},
+				},
+				{ID: "p-idle-a", Name: "idle-a"},
+				{ID: "p-idle-b", Name: "idle-b"},
+			},
+		},
+		{
+			GeneratedAt:  time.Date(2026, 12, 19, 16, 1, 0, 0, time.UTC),
+			WorkingCount: 3,
+			Projects: []OverviewProject{
+				{
+					ID:           "p-b1",
+					Name:         "busy-one",
+					WorkingCount: 2,
+					Tasks: []OverviewTask{
+						{ProjectID: "p-b1", TaskID: "t1", Title: "Busy 1", State: "working"},
+						{ProjectID: "p-b1", TaskID: "t2", Title: "Busy 2", State: "working"},
+					},
+				},
+				{
+					ID:           "p-b2",
+					Name:         "busy-two",
+					WorkingCount: 1,
+					Tasks:        []OverviewTask{{ProjectID: "p-b2", TaskID: "t3", Title: "Busy 3", State: "working"}},
+				},
+				{ID: "p-idle-a", Name: "idle-a"},
+				{ID: "p-idle-b", Name: "idle-b"},
+				{ID: "p-moving", Name: "moving-proj"},
+			},
+		},
+		{
+			GeneratedAt:  time.Date(2026, 12, 19, 16, 2, 0, 0, time.UTC),
+			WorkingCount: 6,
+			Projects: []OverviewProject{
+				{
+					ID:           "p-b1",
+					Name:         "busy-one",
+					WorkingCount: 4,
+					Tasks: []OverviewTask{
+						{ProjectID: "p-b1", TaskID: "t1", Title: "Busy 1", State: "working"},
+						{ProjectID: "p-b1", TaskID: "t2", Title: "Busy 2", State: "working"},
+						{ProjectID: "p-b1", TaskID: "t3", Title: "Busy 3", State: "working"},
+						{ProjectID: "p-b1", TaskID: "t4", Title: "Busy 4", State: "working"},
+					},
+				},
+				{
+					ID:           "p-b2",
+					Name:         "busy-two",
+					WorkingCount: 2,
+					Tasks: []OverviewTask{
+						{ProjectID: "p-b2", TaskID: "t5", Title: "Busy 5", State: "working"},
+						{ProjectID: "p-b2", TaskID: "t6", Title: "Busy 6", State: "working"},
+					},
+				},
+				{ID: "p-idle-a", Name: "idle-a"},
+				{ID: "p-idle-b", Name: "idle-b"},
+			},
+		},
+	}
+
+	app := newOverviewTestApp(t, nil)
+	app.Width, app.Height = 80, 10
+	app.GetOverviewCtx = func(context.Context) (OverviewSnapshot, error) {
+		s := snaps[step]
+		step++
+		return s, nil
+	}
+
+	app.HandleKey("p")
+	app.applyWork(runSingleCmd(t, app.takePending()).(workMsg).payload)
+	bodyH := app.overviewBodyHeight()
+	testassert.Eq(t, bodyH, 6)
+	testassert.Eq(t, app.Overview.selected, 0)
+	testassert.Eq(t, app.Overview.scroll, 0)
+
+	app.HandleKey("r")
+	app.applyWork(runSingleCmd(t, app.takePending()).(workMsg).payload)
+	sel, ok := app.overviewSelectedProject()
+	testassert.True(t, ok)
+	testassert.Eq(t, sel.ID, "p-moving", "same project must stay selected by ID after moving to idle bucket")
+	testassert.Eq(t, app.Overview.selected, 4)
+	layout1 := buildOverviewLayout(snaps[1])
+	box1 := layout1.boxes[4]
+	testassert.True(t, box1.start >= app.Overview.scroll && box1.start < app.Overview.scroll+bodyH, "reordered same-ID box title must be scrolled into short viewport (start=%d scroll=%d bodyH=%d)", box1.start, app.Overview.scroll, bodyH)
+	testassert.Contains(t, ansi.Strip(app.View()), "moving-proj")
+
+	app.Overview.scroll = 0
+	app.HandleKey("r")
+	app.applyWork(runSingleCmd(t, app.takePending()).(workMsg).payload)
+	sel, ok = app.overviewSelectedProject()
+	testassert.True(t, ok)
+	testassert.Eq(t, sel.ID, "p-idle-b", "disappeared selected project must fall back to clamped last index")
+	testassert.Eq(t, app.Overview.selected, 3)
+	layout2 := buildOverviewLayout(snaps[2])
+	box2 := layout2.boxes[3]
+	testassert.True(t, box2.start >= app.Overview.scroll && box2.start < app.Overview.scroll+bodyH, "fallback box title must be scrolled into short viewport (start=%d scroll=%d bodyH=%d)", box2.start, app.Overview.scroll, bodyH)
+	testassert.Contains(t, ansi.Strip(app.View()), "idle-b")
+}
+
 func TestOverviewHelpGroupIncludesSelectionKeys(t *testing.T) {
 	app := newOverviewTestApp(t, nil)
 	groups := app.boardHelpGroups()

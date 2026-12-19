@@ -530,7 +530,8 @@ func (a *App) overviewRestoreSelection(prevID string, prevIdx int) {
 	if prevID != "" {
 		idx = slices.IndexFunc(projects, func(proj OverviewProject) bool { return proj.ID == prevID })
 	}
-	if idx < 0 {
+	fallback := idx < 0
+	if fallback {
 		if prevIdx < 0 {
 			prevIdx = 0
 		}
@@ -538,7 +539,20 @@ func (a *App) overviewRestoreSelection(prevID string, prevIdx int) {
 	}
 	a.Overview.selected = idx
 	a.Overview.selectedID = projects[idx].ID
+	if fallback {
+		a.overviewEnsureSelectedVisible()
+		return
+	}
 	a.clampOverviewScroll()
+	layout := buildOverviewLayout(a.Overview.snapshot)
+	if idx >= 0 && idx < len(layout.boxes) {
+		box := layout.boxes[idx]
+		viewTop := a.Overview.scroll
+		viewBottom := viewTop + a.overviewBodyHeight() - 1
+		if box.end() < viewTop || box.start > viewBottom {
+			a.overviewEnsureSelectedVisible()
+		}
+	}
 }
 
 func (a *App) overviewSelectBy(delta int) {
