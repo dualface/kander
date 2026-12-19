@@ -43,43 +43,46 @@ func (p *project) taskIntegration(task string) (api.Integration, error) {
 	}
 	var out api.Integration
 	err = p.readTx(context.Background(), func(r *board.ReadTx) error {
-		claim, found, err := p.readClaimTx(r, id)
-		if err != nil {
-			return err
-		}
-		if !found {
-			return apiError(api.CodeNotFound, "task has no execution integration")
-		}
-		value, found, err := p.readMemberReceiptTx(r, id, claim.Generation)
-		if err != nil {
-			return err
-		}
-		if !found {
-			if freeze, frozen, err := r.GetHandoffFreeze(id); err != nil {
-				return err
-			} else if frozen {
-				outcome, receipt, err := r.HandoffOutcome(freeze)
-				if err != nil {
-					return err
-				}
-				if outcome != "no_delivery" || freeze.TailTaskID != id || receipt.Generation != claim.Generation || receipt.ExecutionID != claim.ExecutionID {
-					return apiError(api.CodeNotFound, "no confirmed tail integration")
-				}
-				out = api.Integration{Phase: "not-applicable", Request: api.IntegrationRequest{Purpose: "deliver", Commit: receipt.Confirmation.Head, TargetRef: "refs/heads/" + receipt.Review.Target, ActorExecutionID: receipt.ExecutionID, Members: []api.IntegrationMember{{TaskID: id, Generation: claim.Generation}}}}
-				return nil
-			}
-			if progress, reviewErr := r.IntegrationReview(id); reviewErr == nil {
-				if ok, err := p.completionNotApplicableTx(r, id, progress); err == nil && ok {
-					out = api.Integration{Phase: "not-applicable", Request: api.IntegrationRequest{Purpose: "deliver", Commit: "N/A", Members: []api.IntegrationMember{{TaskID: id, Generation: claim.Generation}}}}
-					return nil
-				}
-			}
-			return apiError(api.CodeNotFound, "task generation has no published final integration")
-		}
-		out = value
-		return nil
+		var err error
+		out, err = p.taskIntegrationTx(r, id)
+		return err
 	})
 	return out, err
+}
+
+func (p *project) taskIntegrationTx(r *board.ReadTx, id string) (api.Integration, error) {
+	claim, found, err := p.readClaimTx(r, id)
+	if err != nil {
+		return api.Integration{}, err
+	}
+	if !found {
+		return api.Integration{}, apiError(api.CodeNotFound, "task has no execution integration")
+	}
+	value, found, err := p.readMemberReceiptTx(r, id, claim.Generation)
+	if err != nil {
+		return api.Integration{}, err
+	}
+	if !found {
+		if freeze, frozen, err := r.GetHandoffFreeze(id); err != nil {
+			return api.Integration{}, err
+		} else if frozen {
+			outcome, receipt, err := r.HandoffOutcome(freeze)
+			if err != nil {
+				return api.Integration{}, err
+			}
+			if outcome != "no_delivery" || freeze.TailTaskID != id || receipt.Generation != claim.Generation || receipt.ExecutionID != claim.ExecutionID {
+				return api.Integration{}, apiError(api.CodeNotFound, "no confirmed tail integration")
+			}
+			return api.Integration{Phase: "not-applicable", Request: api.IntegrationRequest{Purpose: "deliver", Commit: receipt.Confirmation.Head, TargetRef: "refs/heads/" + receipt.Review.Target, ActorExecutionID: receipt.ExecutionID, Members: []api.IntegrationMember{{TaskID: id, Generation: claim.Generation}}}}, nil
+		}
+		if progress, reviewErr := r.IntegrationReview(id); reviewErr == nil {
+			if ok, err := p.completionNotApplicableTx(r, id, progress); err == nil && ok {
+				return api.Integration{Phase: "not-applicable", Request: api.IntegrationRequest{Purpose: "deliver", Commit: "N/A", Members: []api.IntegrationMember{{TaskID: id, Generation: claim.Generation}}}}, nil
+			}
+		}
+		return api.Integration{}, apiError(api.CodeNotFound, "task generation has no published final integration")
+	}
+	return value, nil
 }
 
 func hasReceiptMember(members []api.IntegrationMember, task string, generation uint64) bool {

@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -35,13 +36,20 @@ func TestScheduleCommandHelper(t *testing.T) {
 		t.Setenv("TMUX", "/tmp/fake-tmux,1,0")
 		t.Setenv("TMUX_PANE", "%7")
 		id := os.Args[len(os.Args)-1]
-		t.Setenv("KANBAN_LAUNCH_CWD", taskWorktreePath(t, id, "g1"))
+		generation := "g1"
+		if strings.HasSuffix(id, "-join-task") {
+			generation = "g2"
+			defer func() {
+				testassert.NoErr(t, os.WriteFile(filepath.Join(os.Getenv("SCHEDULE_TEST"), "join-exited"), nil, 0600))
+			}()
+		}
+		t.Setenv("KANBAN_LAUNCH_CWD", taskWorktreePath(t, id, generation))
 		t.Setenv("KANBAN_TMUX_LOG", os.Getenv("SCHEDULE_TEST")+"/"+id)
 	}
 	testassert.Eq(t, commandtest.Run(NewStartCommand(), os.Args[4:]...), 0)
 }
 
-func newScheduledFixture(t *testing.T) (startBaseFixture, string, api.NewStartAuthorization, *atomic.Bool) {
+func newScheduledFixture(t *testing.T, intercept func(string, http.Handler, http.ResponseWriter, *http.Request) bool) (startBaseFixture, string, api.NewStartAuthorization, *atomic.Bool) {
 	f := newStartBaseFixture(t)
 	ctx := t.Context()
 	root, bin := t.TempDir(), t.TempDir()
@@ -53,6 +61,9 @@ func newScheduledFixture(t *testing.T) (startBaseFixture, string, api.NewStartAu
 	handler := service.Handler()
 	var dropped atomic.Bool
 	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if intercept != nil && intercept(bin, handler, w, r) {
+			return
+		}
 		if r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/start-orders") && dropped.CompareAndSwap(false, true) {
 			handler.ServeHTTP(httptest.NewRecorder(), r)
 			panic(http.ErrAbortHandler)
@@ -91,7 +102,7 @@ func newScheduledFixture(t *testing.T) (startBaseFixture, string, api.NewStartAu
 	t.Setenv("SCHEDULE_TEST", bin)
 	return f, bin, req, &dropped
 }
-func startScheduleWorker(t *testing.T, s *remote.Session, bin string) {
+func startScheduleWorker(t *testing.T, s *remote.Session, bin string) func() {
 	ctx := t.Context()
 	script := bin + "/start"
 	wctx, cancel := context.WithCancel(ctx)
@@ -99,10 +110,23 @@ func startScheduleWorker(t *testing.T, s *remote.Session, bin string) {
 	go func() {
 		done <- worker.Serve(wctx, worker.Options{Home: s.Home, Managed: true, AcceptOrders: true, HeartbeatWait: time.Second, StartExecutable: func() (string, error) { return script, nil }, Logger: slog.New(slog.NewTextHandler(os.Stderr, nil))})
 	}()
-	t.Cleanup(func() { cancel(); <-done })
+	stop := sync.OnceFunc(func() { cancel(); <-done })
+	t.Cleanup(stop)
+	return stop
 }
 func TestScheduleConcurrentSharedChains(t *testing.T) {
-	f, bin, req, dropped := newScheduledFixture(t)
+	var interrupted, restored atomic.Bool
+	f, bin, req, dropped := newScheduledFixture(t, func(bin string, handler http.Handler, w http.ResponseWriter, r *http.Request) bool {
+		if !restored.Load() && r.Method == "GET" && strings.HasSuffix(r.URL.Path, "-alpha-head-task/handoff") {
+			id := filepath.Base(filepath.Dir(r.URL.Path))
+			if _, err := os.Stat(filepath.Join(bin, id)); err == nil {
+				interrupted.Store(true)
+				http.Error(w, "handoff temporarily offline", http.StatusServiceUnavailable)
+				return true
+			}
+		}
+		return false
+	})
 	s := f.session
 	ctx := t.Context()
 	pairs := map[string]string{}
@@ -113,7 +137,10 @@ func TestScheduleConcurrentSharedChains(t *testing.T) {
 		req.Cards = append(req.Cards, api.AuthorizedCardBinding{TaskID: head.TaskID, Role: board.HandoffRoleHead, OutgoingTaskID: tail.TaskID, ExpectedRevision: head.Revision, ContractDigest: board.ContractDigest(head.Text), IntegrationTarget: "v2"}, api.AuthorizedCardBinding{TaskID: tail.TaskID, Role: board.HandoffRoleTail, IncomingTaskID: head.TaskID, ExpectedRevision: tail.Revision, ContractDigest: board.ContractDigest(tail.Text), IntegrationTarget: "v2"})
 	}
 	other := f.todo(t, "excluded", "- INTEGRATION_TARGET: v2", "- TASK_BRANCH:")
-	_, err := s.Client.Project(s.Info.ID).CreateStartAuthorization(ctx, "", req)
+	view, err := s.Project.TaskHandoff(ctx, req.Cards[0].TaskID)
+	testassert.NoErr(t, err)
+	req.ExpectedRepository = view.Repository
+	_, err = s.Client.Project(s.Info.ID).CreateStartAuthorization(ctx, "", req)
 	testassert.NoErr(t, err)
 	testassert.NoErr(t, os.WriteFile(bin+"/claude", []byte(`#!/bin/sh
 set -eu
@@ -136,8 +163,48 @@ else
   touch "$SCHEDULE_TEST/$KANDER_TASK_ID"
 fi
 `), 0700))
-	startScheduleWorker(t, s, bin)
+	stop := startScheduleWorker(t, s, bin)
 	deadline := time.Now().Add(60 * time.Second)
+	for {
+		data, _ := os.ReadFile(bin + "/output")
+		if interrupted.Load() && strings.Contains(string(data), "--- FAIL: TestScheduleCommandHelper") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("missing driver interruption %s", data)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	stop()
+	reg := remote.ProjectRegistration{ServerURL: s.ServerURL, Project: s.Info.Name, Root: f.cwd}
+	pending, err := remote.PendingScheduledHandoffs(s.Home, reg)
+	testassert.NoErr(t, err)
+	testassert.True(t, len(pending) > 0)
+	shared, err := s.ScheduledSharedHost(f.cwd)
+	testassert.NoErr(t, err)
+	root, err := s.LocalDataRoot()
+	testassert.NoErr(t, err)
+	var checked bool
+	for _, id := range pending {
+		path := filepath.Join(root, "scheduled-handoffs", id+".json")
+		data, err := os.ReadFile(path)
+		if os.IsNotExist(err) {
+			continue
+		}
+		testassert.NoErr(t, err)
+		if !strings.Contains(string(data), "-alpha-head-task") {
+			continue
+		}
+		altered := strings.Replace(string(data), `"ok"`, `"changed"`, 1)
+		testassert.True(t, altered != string(data))
+		testassert.NoErr(t, os.WriteFile(path, []byte(altered), 0600))
+		testassert.True(t, api.IsCode(shared.SubmitScheduledHandoff(ctx, id), api.CodeHandoffConflict))
+		testassert.NoErr(t, os.WriteFile(path, data, 0600))
+		checked = true
+	}
+	testassert.True(t, checked)
+	restored.Store(true)
+	startScheduleWorker(t, s, bin)
 	for {
 		ok := true
 		for _, tail := range pairs {
@@ -190,7 +257,27 @@ fi
 }
 
 func TestScheduleConcurrentOrdinaryJoin(t *testing.T) {
-	f, bin, req, dropped := newScheduledFixture(t)
+
+	var lost, replayed atomic.Pointer[api.ClaimGrant]
+	f, bin, req, dropped := newScheduledFixture(t, func(bin string, handler http.Handler, w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != "POST" || !strings.HasSuffix(r.URL.Path, "-join-task/claim") {
+			return false
+		}
+
+		record := httptest.NewRecorder()
+		handler.ServeHTTP(record, r)
+		var grant api.ClaimGrant
+		if json.Unmarshal(record.Body.Bytes(), &grant) == nil && grant.Claim.Generation == 1 {
+			if _, err := os.Stat(filepath.Join(bin, "join-exited")); os.IsNotExist(err) {
+				lost.Store(&grant)
+				panic(http.ErrAbortHandler)
+			}
+			replayed.Store(&grant)
+		}
+		w.WriteHeader(record.Code)
+		_, _ = w.Write(record.Body.Bytes())
+		return true
+	})
 	s, ctx := f.session, t.Context()
 	a := f.todo(t, "first", "- INTEGRATION_TARGET: v2", "- TASK_BRANCH:")
 	b := f.todo(t, "second", "- INTEGRATION_TARGET: v2", "- TASK_BRANCH:")
@@ -219,6 +306,9 @@ exec %q "$@"
 		testassert.NoErr(t, err)
 		req.Cards = append(req.Cards, api.AuthorizedCardBinding{TaskID: c.TaskID, Role: board.HandoffRoleStandalone, Prerequisites: deps, ExpectedRevision: c.Revision, ContractDigest: board.ContractDigest(c.Text), IntegrationTarget: "v2"})
 	}
+	view, err := s.Project.TaskHandoff(ctx, req.Cards[0].TaskID)
+	testassert.NoErr(t, err)
+	req.ExpectedRepository = view.Repository
 	_, err = s.Client.Project(s.Info.ID).CreateStartAuthorization(ctx, "", req)
 	testassert.NoErr(t, err)
 	testassert.NoErr(t, os.WriteFile(bin+"/claude", []byte(`#!/bin/sh
@@ -229,7 +319,7 @@ sleep 1
 	startScheduleWorker(t, s, bin)
 	lines := func(want int) map[string][]string {
 		t.Helper()
-		deadline := time.Now().Add(45 * time.Second)
+		deadline := time.Now().Add(90 * time.Second)
 		for {
 			data, _ := os.ReadFile(bin + "/log")
 			results := map[string][]string{}
@@ -261,15 +351,32 @@ sleep 1
 	logs := lines(2)
 	testassert.True(t, dropped.Load())
 	testassert.True(t, logs[a.TaskID][2] != logs[b.TaskID][2])
+	var finish sync.WaitGroup
+	release := make(chan struct{})
 	for _, c := range []api.Task{a, b} {
 		testassert.Eq(t, logs[c.TaskID][3], f.commits["v2"])
-		scheduledDelivery(t, f, c.TaskID, logs[c.TaskID][2])
+		done := scheduledDelivery(t, f, c.TaskID, logs[c.TaskID][2])
+		finish.Go(func() {
+			select {
+			case <-release:
+				done()
+			case <-ctx.Done():
+			}
+		})
 	}
+	close(release)
+	finish.Wait()
 	logs = lines(3)
+	testassert.True(t, lost.Load() != nil && replayed.Load() != nil)
+	testassert.Eq(t, lost.Load().Claim.ExecutionID, replayed.Load().Claim.ExecutionID)
+	testassert.True(t, logs[join.TaskID][1] != lost.Load().Claim.ExecutionID)
+	current, err := s.Project.Show(ctx, join.TaskID)
+	testassert.NoErr(t, err)
+	testassert.Eq(t, current.Claim.Generation, uint64(2))
 	testassert.Eq(t, logs[join.TaskID][3], lifecycleGit(t, f.bare, "rev-parse", "v2"))
 }
 
-func scheduledDelivery(t *testing.T, f startBaseFixture, id, dir string) {
+func scheduledDelivery(t *testing.T, f startBaseFixture, id, dir string) func() {
 	t.Helper()
 	s, ctx := f.session, t.Context()
 	cred, ok, err := s.Credential(id)
@@ -309,6 +416,10 @@ func scheduledDelivery(t *testing.T, f startBaseFixture, id, dir string) {
 	testassert.NoErr(t, err)
 	_, err = s.Integrate(ctx, dir, remote.IntegrationOptions{OperationID: "integrate-" + id, Purpose: "deliver", TargetRef: "refs/heads/v2", Commit: commit, TaskID: id, Decision: "deliver the closed review"})
 	testassert.NoErr(t, err)
-	_, err = s.MoveTask(ctx, id, api.Move{State: "done", Result: "completed"})
-	testassert.NoErr(t, err)
+	return func() {
+		_, err := s.MoveTask(ctx, id, api.Move{State: "done", Result: "completed"})
+		if err != nil {
+			t.Error(err)
+		}
+	}
 }

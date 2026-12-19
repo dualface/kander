@@ -1,0 +1,69 @@
+package worker
+
+import (
+	"context"
+	"time"
+
+	"github.com/dualface/kander/v2/internal/remote"
+)
+
+type handoffJob struct {
+	registration remote.ProjectRegistration
+	execution    string
+}
+
+func (h *hostAgent) recoverHandoffs(ctx context.Context, record remote.HostRecord) {
+	var jobs []handoffJob
+	for _, registration := range record.Projects {
+		pending, err := remote.PendingScheduledHandoffs(h.o.Home, registration)
+		if err != nil {
+			h.log.Warn("scheduled handoff scan failed", "project", registration.Project, "error", err)
+			continue
+		}
+		for _, execution := range pending {
+			jobs = append(jobs, handoffJob{registration, execution})
+		}
+	}
+	for range jobs {
+		h.mu.Lock()
+		if h.paused != nil || len(h.handoffs) >= 4 || ctx.Err() != nil {
+			h.mu.Unlock()
+			return
+		}
+		job := jobs[h.handoffOffset%len(jobs)]
+		h.handoffOffset = (h.handoffOffset + 1) % len(jobs)
+		if h.handoffs[job] {
+			h.mu.Unlock()
+			continue
+		}
+		if h.handoffs == nil {
+			h.handoffs = make(map[handoffJob]bool)
+		}
+		h.handoffs[job] = true
+		h.mu.Unlock()
+		h.wg.Go(func() {
+			defer func() { h.mu.Lock(); delete(h.handoffs, job); h.mu.Unlock() }()
+			call, cancel := context.WithTimeout(ctx, 3*time.Minute)
+			defer cancel()
+			if err := h.retryHandoff(call, job); err != nil && ctx.Err() == nil {
+				h.log.Warn("scheduled handoff remains pending", "execution", job.execution, "error", err)
+			}
+		})
+	}
+}
+
+func (h *hostAgent) retryHandoff(ctx context.Context, job handoffJob) error {
+	reg := job.registration
+	s, _, err := remote.OpenRegistered(ctx, h.o.Home, reg)
+	if err != nil {
+		return err
+	}
+	if err := checkRegistrationFor(ctx, s.Client, reg, h.o.Home); err != nil {
+		return err
+	}
+	shared, err := s.ScheduledSharedHost(reg.Root)
+	if err != nil {
+		return err
+	}
+	return shared.SubmitScheduledHandoff(ctx, job.execution)
+}

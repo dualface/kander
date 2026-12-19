@@ -71,7 +71,7 @@ func (s *SharedHost) ClaimSharedWorktree(ctx context.Context, checkout, task str
 			if view.Freeze != nil || start.Rebuild != nil {
 				return sharedConflict()
 			}
-			check, err := s.sharedBase(ctx, main, card, view.Members)
+			check, err := s.sharedBase(ctx, main, card, view.Members, start.OrderID != "" && start.AuthorizationID != "")
 			if err != nil {
 				return err
 			}
@@ -92,7 +92,7 @@ func (s *SharedHost) ClaimSharedWorktree(ctx context.Context, checkout, task str
 	return out, err
 }
 
-func (s *SharedHost) sharedBase(ctx context.Context, main string, head api.Task, members []string) (*api.PrerequisiteAttestation, error) {
+func (s *SharedHost) sharedBase(ctx context.Context, main string, head api.Task, members []string, scheduled bool) (*api.PrerequisiteAttestation, error) {
 	cfg := &config.Config{}
 	cfg.Git.BranchMode = s.BranchMode()
 	target, err := ResolveTaskIntegrationTarget(head.Text, nil, cfg)
@@ -109,7 +109,7 @@ func (s *SharedHost) sharedBase(ctx context.Context, main string, head api.Task,
 		if err != nil {
 			return nil, err
 		}
-		verified, err := s.VerifyStandalonePrerequisites(ctx, main, cfg, card)
+		verified, err := s.verifyPrerequisites(ctx, main, cfg, card, nil, scheduled)
 		if err != nil {
 			return nil, err
 		}

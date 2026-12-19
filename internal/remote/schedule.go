@@ -84,7 +84,7 @@ func (s *Session) PrepareScheduledStart(ctx context.Context, dir string, cfg *co
 	}
 	req = api.NewStartOrder{TaskID: check.TaskID, Host: auth.TargetHost, Agent: auth.Agent, Launcher: auth.Launcher, StartMode: api.StartModeAutoAdvance, AuthorizationID: auth.ID, ScheduleAttempt: check.Attempt}
 	if binding.Role == board.HandoffRoleStandalone {
-		req.PrerequisiteCheck, err = s.VerifyStandalonePrerequisites(ctx, dir, cfg, card)
+		req.PrerequisiteCheck, err = s.verifyPrerequisites(ctx, dir, cfg, card, nil, true)
 		return req, err
 	}
 	shared, err := s.ScheduledSharedHost(dir)
@@ -96,7 +96,7 @@ func (s *Session) PrepareScheduledStart(ctx context.Context, dir string, cfg *co
 		return req, err
 	}
 	if binding.Role == board.HandoffRoleHead {
-		req.PrerequisiteCheck, err = shared.sharedBase(ctx, dir, card, view.Members)
+		req.PrerequisiteCheck, err = shared.sharedBase(ctx, dir, card, view.Members, true)
 		return req, err
 	}
 	if view.Intent == nil || view.Intent.AuthorizationID != auth.ID || view.Intent.Status != board.IntentPending {

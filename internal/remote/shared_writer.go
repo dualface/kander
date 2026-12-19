@@ -71,7 +71,13 @@ func (s *SharedHost) RunSharedWriter(ctx context.Context, execution SharedExecut
 		if err := sharedStep(clientworktree.PhaseWriting, clientworktree.Drain{Locked: true, TreeExited: drained}); err != nil {
 			return errors.Join(runErr, writerUnconfirmed())
 		}
-		return errors.Join(runErr, s.acceptWriterReceipt(dir, &run))
+		if err := errors.Join(runErr, s.acceptWriterReceipt(dir, &run)); err != nil {
+			return err
+		}
+		if path := inv.Env["KANDER_HANDOFF_STAGE"]; path != "" {
+			return s.queueHandoff(run, view.OutgoingTaskID, path)
+		}
+		return nil
 	})
 	return attempt, err
 }
@@ -145,7 +151,11 @@ func gitCommandAncestor(ctx context.Context, dir, base, head string) error {
 	return err
 }
 
-func (s *SharedHost) SubmitHandoff(ctx context.Context, execution SharedExecution, stage board.HandoffStage) (out api.HandoffCommitResult, err error) {
+func (s *SharedHost) SubmitHandoff(ctx context.Context, execution SharedExecution, stage board.HandoffStage) (api.HandoffCommitResult, error) {
+	return s.submitHandoff(ctx, execution, stage, nil)
+}
+
+func (s *SharedHost) submitHandoff(ctx context.Context, execution SharedExecution, stage board.HandoffStage, pending *scheduledHandoff) (out api.HandoffCommitResult, err error) {
 	if !stage.Valid() || os.Getenv(EnvExecutionID) != "" {
 		return out, sharedConflict()
 	}
@@ -153,6 +163,9 @@ func (s *SharedHost) SubmitHandoff(ctx context.Context, execution SharedExecutio
 		run, ok, err := s.loadShared(dir, execution.TaskID)
 		if err != nil || !ok || run.SharedExecution != execution || view.OutgoingTaskID == "" || view.Freeze == nil {
 			return errors.Join(err, sharedConflict())
+		}
+		if pending != nil && (pending.Attempt != run.Attempt || pending.Tip != run.Tip || pending.To != view.OutgoingTaskID || pending.Order != run.Request.StartOrderID || pending.Authorization != run.Request.AuthorizationID) {
+			return sharedConflict()
 		}
 		if run.Phase != "drained" || run.Attempt == "" {
 			return writerUnconfirmed()

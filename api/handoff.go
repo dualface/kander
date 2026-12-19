@@ -81,7 +81,10 @@ type HandoffStopWriteResult struct {
 	Replayed     bool                               `json:"replayed,omitzero"`
 }
 
+type HandoffBindingFact = board.HandoffBindingFact
+
 type TaskHandoffView struct {
+	Repository     *HandoffBindingFact         `json:"repository,omitempty"`
 	Review         *board.HandoffReview        `json:"review,omitempty"`
 	Completion     *board.HandoffCompletion    `json:"completion,omitempty"`
 	Outcome        string                      `json:"outcome,omitempty"`
@@ -101,18 +104,19 @@ type TaskHandoffView struct {
 }
 
 type NewStartAuthorization struct {
-	Schedule       bool                          `json:"schedule,omitzero"`
-	PolicyEpoch    string                        `json:"policy_epoch,omitempty"`
-	Scope          string                        `json:"scope"`
-	Source         string                        `json:"source"`
-	DecisionRef    string                        `json:"decision_ref"`
-	GrantedBy      string                        `json:"granted_by,omitempty"`
-	TargetHost     string                        `json:"target_host,omitempty"`
-	TargetClientID string                        `json:"target_client_id,omitempty"`
-	Agent          string                        `json:"agent,omitempty"`
-	Launcher       string                        `json:"launcher,omitempty"`
-	PolicyRevision uint64                        `json:"policy_revision,omitzero"`
-	Cards          []board.AuthorizedCardBinding `json:"cards"`
+	ExpectedRepository *HandoffBindingFact           `json:"expected_repository,omitempty"`
+	Schedule           bool                          `json:"schedule,omitzero"`
+	PolicyEpoch        string                        `json:"policy_epoch,omitempty"`
+	Scope              string                        `json:"scope"`
+	Source             string                        `json:"source"`
+	DecisionRef        string                        `json:"decision_ref"`
+	GrantedBy          string                        `json:"granted_by,omitempty"`
+	TargetHost         string                        `json:"target_host,omitempty"`
+	TargetClientID     string                        `json:"target_client_id,omitempty"`
+	Agent              string                        `json:"agent,omitempty"`
+	Launcher           string                        `json:"launcher,omitempty"`
+	PolicyRevision     uint64                        `json:"policy_revision,omitzero"`
+	Cards              []board.AuthorizedCardBinding `json:"cards"`
 }
 
 type RevokeStartAuthorization struct {

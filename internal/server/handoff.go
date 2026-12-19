@@ -255,7 +255,9 @@ func (p *project) taskHandoffView(ctx context.Context, taskID string) (api.TaskH
 		if err != nil {
 			return err
 		}
+		binding := p.handoffBindingFact()
 		out = api.TaskHandoffView{
+			Repository:     &binding,
 			TaskID:         id,
 			State:          snap.Entry.State,
 			Role:           role,
@@ -287,7 +289,7 @@ func (p *project) taskHandoffView(ctx context.Context, taskID string) (api.TaskH
 				out.Review = &review
 			}
 		} else if defaultTarget, dtErr := p.projectDefaultTargetBranch(nil); dtErr == nil {
-			if chain, cErr := board.InspectHandoffChain(r, id, p.handoffBindingFact(), defaultTarget); cErr == nil {
+			if chain, cErr := board.InspectHandoffChain(r, id, binding, defaultTarget); cErr == nil {
 				out.Role = chain.Role
 				out.HeadTaskID = chain.HeadTaskID
 				out.TailTaskID = chain.TailTaskID

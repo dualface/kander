@@ -75,8 +75,7 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 	if input.ExpectedRevision != nil && task.Revision != *input.ExpectedRevision {
 		return result, &api.Error{Code: api.CodeRevisionConflict, Message: t("remote.delivery_card_changed")}
 	}
-	retryFailed := !input.Native
-	journal, _, err := beginGatedAction(session, cfg, launcherOverride, "task-launch", launchReceiptInput{task.TaskID, input}, retryFailed)
+	journal, _, err := beginTaskLaunch(session, cfg, task, input)
 	if err != nil {
 		return result, err
 	}

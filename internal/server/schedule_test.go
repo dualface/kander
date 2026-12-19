@@ -7,18 +7,66 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/client"
+	"github.com/dualface/kander/v2/internal/server"
 	"github.com/dualface/kander/v2/internal/testassert"
 )
 
-func scheduleRequest(t *testing.T, cards ...api.Task) api.NewStartAuthorization {
+func scheduleRequest(t *testing.T, p *client.Project, cards ...api.Task) api.NewStartAuthorization {
 	t.Helper()
-	req := api.NewStartAuthorization{Schedule: true, Scope: "task_set", Source: "user", DecisionRef: "confirmed order and parallel scope", GrantedBy: "operator", TargetHost: "node", TargetClientID: "node-id"}
+	view, err := p.TaskHandoff(t.Context(), cards[0].TaskID)
+	testassert.NoErr(t, err)
+	req := api.NewStartAuthorization{Schedule: true, ExpectedRepository: view.Repository, Scope: "task_set", Source: "user", DecisionRef: "confirmed order and parallel scope", GrantedBy: "operator", TargetHost: "node", TargetClientID: "node-id"}
 	for _, c := range cards {
 		deps, err := board.PrerequisiteIDsFrom(c.Text, c.TaskID)
 		testassert.NoErr(t, err)
 		req.Cards = append(req.Cards, board.AuthorizedCardBinding{TaskID: c.TaskID, ExpectedRevision: c.Revision, ContractDigest: board.ContractDigest(c.Text), IntegrationTarget: "develop", Role: board.HandoffRoleStandalone, Prerequisites: deps})
 	}
 	return req
+}
+
+func TestScheduleReviewedRepository(t *testing.T) {
+	f := newFixture(t)
+	p := f.project("node-id")
+	ctx := t.Context()
+	card := backlogTask(t, p, "rebind")
+	req := scheduleRequest(t, p, card)
+	missing := req
+	missing.ExpectedRepository = nil
+	_, err := p.CreateStartAuthorization(ctx, "", missing)
+	testassert.True(t, api.IsCode(err, api.CodeRevisionConflict))
+	first := req.ExpectedRepository.Remote
+	for _, target := range []string{"https://example.invalid/other", first} {
+		_, err := p.Rebind(ctx, "", api.ProjectBindingUpdate{ExpectedRemote: first, Remote: target})
+		testassert.NoErr(t, err)
+		first = target
+		_, err = p.CreateStartAuthorization(ctx, "", req)
+		testassert.True(t, api.IsCode(err, api.CodeRevisionConflict))
+		current, err := p.Show(ctx, card.TaskID)
+		testassert.NoErr(t, err)
+		testassert.Eq(t, current.State, "backlog")
+	}
+	refreshed := scheduleRequest(t, p, card)
+	testassert.True(t, refreshed.ExpectedRepository.BindingRevision > req.ExpectedRepository.BindingRevision)
+	_, err = p.CreateStartAuthorization(ctx, "", refreshed)
+	testassert.NoErr(t, err)
+}
+
+func TestScheduleMissingHistoricalEvidence(t *testing.T) {
+	f := newFixture(t)
+	source, id := server.ScheduleHistory(t)
+	_, err := f.srv.Import("demo", "git@example.invalid:demo.git", source)
+	testassert.NoErr(t, err)
+	p := f.project("node-id")
+	h := f.host("node-id", "node")
+	h.beat()
+	join := readyStandaloneWithPrereq(t, p, "history-join", id)
+	a, err := p.CreateStartAuthorization(t.Context(), "", scheduleRequest(t, p, join))
+	testassert.NoErr(t, err)
+	testassert.Eq(t, a.Schedule[join.TaskID].Reason, "dependency_evidence_unknown")
+	testassert.Eq(t, len(h.beat().Checks), 0)
+	_, err = p.CreateStartOrder(t.Context(), "", scheduledOrder(a.ID, join.TaskID, 1))
+	testassert.True(t, err != nil)
 }
 
 func TestScheduleAtomicAdmissionAndManualRace(t *testing.T) {
@@ -30,7 +78,7 @@ func TestScheduleAtomicAdmissionAndManualRace(t *testing.T) {
 	a := backlogTask(t, p, "early")
 	b := backlogTask(t, p, "late")
 	other := backlogTask(t, p, "excluded")
-	req := scheduleRequest(t, a, b)
+	req := scheduleRequest(t, p, a, b)
 	req.Cards[1].ExpectedRevision++
 	_, err := p.CreateStartAuthorization(ctx, "", req)
 	testassert.True(t, err != nil)
@@ -76,7 +124,7 @@ func TestScheduleJoinRestartAndRetry(t *testing.T) {
 	a := todoTask(t, p, "a")
 	b := todoTask(t, p, "b")
 	join := readyStandaloneWithPrereq(t, p, "join", a.TaskID+", "+b.TaskID)
-	auth, err := p.CreateStartAuthorization(ctx, "", scheduleRequest(t, join))
+	auth, err := p.CreateStartAuthorization(ctx, "", scheduleRequest(t, p, join))
 	testassert.NoErr(t, err)
 	for _, task := range []api.Task{a, b} {
 		testassert.Eq(t, len(h.beat().Checks), 0)
@@ -117,7 +165,7 @@ func TestScheduleRetryAfterProvenRollbackAndRevokeAfterClaim(t *testing.T) {
 	p, h := f.project("node-id"), f.host("node-id", "node")
 	h.beat()
 	task := todoTask(t, p, "rollback")
-	a, err := p.CreateStartAuthorization(ctx, "", scheduleRequest(t, task))
+	a, err := p.CreateStartAuthorization(ctx, "", scheduleRequest(t, p, task))
 	testassert.NoErr(t, err)
 	for attempt := 1; attempt <= 2; attempt++ {
 		checks := h.beat().Checks
@@ -165,10 +213,10 @@ func TestScheduleAdmissionAndCheckFences(t *testing.T) {
 	h.hb.OrderProtocol = api.HandoffStartOrderProtocol
 	h.beat()
 	draft := confirmCard(t, p, "confirm", "request", confirmReviews)
-	_, err := p.CreateStartAuthorization(ctx, "", scheduleRequest(t, draft))
+	_, err := p.CreateStartAuthorization(ctx, "", scheduleRequest(t, p, draft))
 	testassert.True(t, err != nil)
 	task := todoTask(t, p, "retry")
-	req := scheduleRequest(t, task)
+	req := scheduleRequest(t, p, task)
 	legacy := req
 	legacy.Schedule = false
 	a, err := p.CreateStartAuthorization(ctx, "", legacy)
@@ -214,7 +262,7 @@ func TestScheduleUnknownLaunchSurvivesRestart(t *testing.T) {
 	p, h := f.project("node-id"), f.host("node-id", "node")
 	h.beat()
 	task := todoTask(t, p, "recover")
-	req := scheduleRequest(t, task)
+	req := scheduleRequest(t, p, task)
 	resp, _ := sendRawProtocolRequest(t, "POST", f.http.URL+"/api/v1/projects/"+p.ID()+"/start-authorizations", "node-id", "13", req)
 	testassert.Eq(t, resp.StatusCode, 412)
 	auth, err := p.CreateStartAuthorization(ctx, "", req)
@@ -257,7 +305,7 @@ func TestScheduleRevisionDriftCancelsAcceptedOrder(t *testing.T) {
 	p, h := f.project("node-id"), f.host("node-id", "node")
 	h.beat()
 	task := todoTask(t, p, "drift")
-	a, err := p.CreateStartAuthorization(ctx, "", scheduleRequest(t, task))
+	a, err := p.CreateStartAuthorization(ctx, "", scheduleRequest(t, p, task))
 	testassert.NoErr(t, err)
 	o, err := p.CreateStartOrder(ctx, "", scheduledOrder(a.ID, task.TaskID, 1))
 	testassert.NoErr(t, err)

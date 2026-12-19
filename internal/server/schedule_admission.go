@@ -43,6 +43,9 @@ func (p *project) admitSchedule(tx *board.Tx, req api.NewStartAuthorization, act
 	if err := p.requireBoundForStartOrder(); err != nil {
 		return err
 	}
+	if req.ExpectedRepository == nil || *req.ExpectedRepository != p.handoffBindingFact() {
+		return apiError(api.CodeRevisionConflict, "reviewed repository binding required")
+	}
 	if p.bindingIsLocal() {
 		if err := p.decideAllowStartHost(hostRecord{HostHeartbeat: api.HostHeartbeat{ClientID: req.TargetClientID}}); err != nil {
 			return err

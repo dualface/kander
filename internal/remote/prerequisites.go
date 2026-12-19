@@ -30,6 +30,10 @@ func (s *Session) VerifyStandalonePrerequisites(ctx context.Context, dir string,
 }
 
 func (s *Session) VerifyStandalonePrerequisitesExcluding(ctx context.Context, dir string, cfg *config.Config, task api.Task, planned map[string]bool) (*api.PrerequisiteAttestation, error) {
+	return s.verifyPrerequisites(ctx, dir, cfg, task, planned, false)
+}
+
+func (s *Session) verifyPrerequisites(ctx context.Context, dir string, cfg *config.Config, task api.Task, planned map[string]bool, scheduled bool) (*api.PrerequisiteAttestation, error) {
 	if board.TaskGroupFrom(task.Text) != "" {
 		return nil, nil
 	}
@@ -187,7 +191,7 @@ func (s *Session) VerifyStandalonePrerequisitesExcluding(ctx context.Context, di
 			}
 			return nil, &api.Error{Code: api.CodeBoardRejected, Message: config.Text("board.task_prerequisite_not_completed", rootID, prereqID, prereq.State, res)}
 		}
-		commits, err := s.prerequisiteDeliveryCommits(ctx, prereq)
+		commits, err := s.prerequisiteDeliveryCommits(ctx, prereq, scheduled)
 		if err != nil {
 			return nil, err
 		}
@@ -229,7 +233,7 @@ func (s *Session) VerifyStandalonePrerequisitesExcluding(ctx context.Context, di
 	}, nil
 }
 
-func (s *Session) prerequisiteDeliveryCommits(ctx context.Context, prereq api.Task) ([]string, error) {
+func (s *Session) prerequisiteDeliveryCommits(ctx context.Context, prereq api.Task, scheduled bool) ([]string, error) {
 	var commits []string
 	add := func(commit string) {
 		if api.CommitSHA(commit) && !slices.Contains(commits, commit) {
@@ -257,6 +261,9 @@ func (s *Session) prerequisiteDeliveryCommits(ctx context.Context, prereq api.Ta
 		}
 	} else if !api.IsCode(err, api.CodeNotFound) {
 		return nil, err
+	}
+	if scheduled {
+		return nil, &api.Error{Code: api.CodeEvidenceIncomplete, Message: prereq.TaskID}
 	}
 	if prereq.Delivery != nil && prereq.Delivery.Purpose != "baseline" {
 		add(prereq.Delivery.Commit)

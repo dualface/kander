@@ -2,8 +2,6 @@ package launch
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,7 +11,6 @@ import (
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
-	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/remote"
 )
 
@@ -169,16 +166,7 @@ func launchSharedOrder(ctx context.Context, s *remote.Session, cfg *config.Confi
 	if _, err = shared.RunSharedWriter(ctx, run, "", inv); err != nil || next == "" {
 		return err
 	}
-	data, err := fs.ReadRegularFile(s.Home, stagePath)
-	if err != nil {
-		return err
-	}
-	var stage api.HandoffStage
-	if err := json.Unmarshal(data, &stage); err != nil || !stage.Valid() {
-		return errors.Join(err, launchError("remote.shared_conflict"))
-	}
 	submit, stop := context.WithTimeout(ctx, 3*time.Minute)
 	defer stop()
-	_, err = shared.SubmitHandoff(submit, run, stage)
-	return err
+	return shared.SubmitScheduledHandoff(submit, run.ExecutionID)
 }

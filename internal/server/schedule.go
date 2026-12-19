@@ -127,6 +127,10 @@ func (p *project) scheduleGate(r *board.ReadTx, a board.StartAuthorization, c bo
 			}
 			return board.ScheduleWaiting, "awaiting_completion"
 		}
+		evidence, err := p.taskIntegrationTx(r, dep)
+		if err != nil || evidence.Phase != "not-applicable" && (evidence.Phase != "integrated" || !api.CommitSHA(evidence.Request.Commit)) {
+			return board.ScheduleBlocked, "dependency_evidence_unknown"
+		}
 	}
 	host, ok := p.server.hostByClient(a.TargetClientID)
 	if !ok || host.Name != a.TargetHost {

@@ -37,20 +37,23 @@ const (
 )
 
 type hostAgent struct {
-	o            Options
-	env          *environment
-	workerID     string
-	log          *slog.Logger
-	queue        chan queuedOrder
-	mu           sync.Mutex
-	paused       chan struct{}
-	running      bool
-	activeOrders int
-	checking     map[hostCheck]bool
-	known        map[string]string
-	outcomes     map[string]*orderOutcome
-	loops        map[string]context.CancelFunc
-	wg           sync.WaitGroup
+	handoffs      map[handoffJob]bool
+	handoffOffset int
+	o             Options
+	env           *environment
+	workerID      string
+	log           *slog.Logger
+	queue         chan queuedOrder
+	mu            sync.Mutex
+	paused        chan struct{}
+	running       bool
+	activeOrders  int
+	checking      map[hostCheck]bool
+	known         map[string]string
+	reconcile     map[string]time.Time
+	outcomes      map[string]*orderOutcome
+	loops         map[string]context.CancelFunc
+	wg            sync.WaitGroup
 }
 
 type orderOutcome struct {
@@ -118,6 +121,7 @@ func (h *hostAgent) supervise(ctx context.Context) {
 			h.log.Warn("host.json could not be read", "error", err)
 		} else {
 			h.reconcileLoops(ctx, record.ServerURLs())
+			h.recoverHandoffs(ctx, record)
 		}
 		select {
 		case <-ctx.Done():
@@ -311,6 +315,10 @@ func (h *hostAgent) takeOrders(ctx context.Context, log *slog.Logger, c *client.
 		accepted := order.State == api.StartOrderAccepted
 		h.mu.Lock()
 		_, known := h.known[order.ID]
+		if due := h.reconcile[order.ID]; accepted && order.Generation != 0 && !due.IsZero() && !h.now().Before(due) {
+			known = false
+			h.reconcile[order.ID] = time.Time{}
+		}
 		out := h.outcomes[order.ID]
 		queueAction := evalHostQueueOrder(accepted, known, out != nil, out != nil && out.queued, out != nil && !h.now().Before(out.due))
 		if accepted {
@@ -344,6 +352,7 @@ func (h *hostAgent) forgetFinished(url string, orders []api.StartOrder) {
 		if server == url && !listed[id] {
 			delete(h.known, id)
 			delete(h.outcomes, id)
+			delete(h.reconcile, id)
 		}
 	}
 }
@@ -427,7 +436,7 @@ func (h *hostAgent) run(ctx context.Context, c *client.Client, order api.StartOr
 	readCtx, cancelRead := context.WithTimeout(ctx, 30*time.Second)
 	current, err := project.StartOrder(readCtx, order.ID)
 	cancelRead()
-	if evalHostRunPrecheck(err == nil, err == nil && current.State == api.StartOrderAccepted) == workerguards.HostRunActionAbort {
+	if err != nil && order.ScheduleAttempt != 0 || evalHostRunPrecheck(err == nil, err == nil && current.State == api.StartOrderAccepted) == workerguards.HostRunActionAbort {
 		if err != nil && order.ScheduleAttempt != 0 {
 			h.mu.Lock()
 			delete(h.known, order.ID)
@@ -554,7 +563,17 @@ func (h *hostAgent) settle(ctx context.Context, log *slog.Logger, project *clien
 	cancel()
 	switch evalHostSettleInspect(err, current) {
 	case workerguards.HostSettleReadDrop:
-		h.dropOutcome(id)
+		h.mu.Lock()
+		delete(h.outcomes, id)
+		if err == nil && current.State == api.StartOrderAccepted && current.ScheduleAttempt > 0 && current.Generation != 0 && !current.Shared {
+			if h.reconcile == nil {
+				h.reconcile = make(map[string]time.Time)
+			}
+			if _, seen := h.reconcile[id]; !seen && h.known[id] != "" {
+				h.reconcile[id] = h.now().Add(5 * time.Second)
+			}
+		}
+		h.mu.Unlock()
 		return
 	case workerguards.HostSettleReadReportFail:
 		callCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
