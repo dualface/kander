@@ -194,16 +194,17 @@ func applyUpgradeHardBaseline(scopeTree *jsonTree) *jsonTree {
 		return scopeTree
 	}
 	base := scopeTree.clone()
-	if baseline.KanbanAgent != "" && HasAgent(baseline.KanbanAgent) {
+	names := AgentNames()
+	if _, err := validateAgentRef(baseline.KanbanAgent, names, "kanban_agent"); err == nil {
 		base.setKey("kanban_agent", newStringTree(baseline.KanbanAgent))
-	} else {
-		base.deleteKey("kanban_agent")
 	}
 	if len(baseline.KanbanAgents) > 0 {
 		agentsObj := newObjectTree()
 		for _, tier := range ExecutionTiers {
-			if agent, ok := baseline.KanbanAgents[tier]; ok && HasAgent(agent) {
-				agentsObj.setKey(tier, newStringTree(agent))
+			if agent, ok := baseline.KanbanAgents[tier]; ok {
+				if _, err := validateAgentRef(agent, names, "kanban_agents."+tier); err == nil {
+					agentsObj.setKey(tier, newStringTree(agent))
+				}
 			}
 		}
 		if len(agentsObj.keys) > 0 {

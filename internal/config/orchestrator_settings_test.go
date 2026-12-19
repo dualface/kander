@@ -598,6 +598,62 @@ func TestProjectOverlayOrchestratorMigration(t *testing.T) {
 		testassert.Eq(t, model, "opus")
 	})
 
+	t.Run("uninstalled global kanban_agent in upgrade snapshot still migrates project hard model", func(t *testing.T) {
+		base := t.TempDir()
+		scopePath := filepath.Join(base, "config.json")
+		t.Setenv(EnvConfig, scopePath)
+		testkit.WriteFile(t, scopePath, `{
+			"schema_version": 1,
+			"welcome_complete": true,
+			"kanban_agent": "custom-agent",
+			"kanban_agents": {"hard": "codex", "standard": "custom-agent"},
+			"launcher": "foreground",
+			"reviewers": {"large": {"PMQA": "codex", "Security": "codex"}, "small": {"PMQA": "codex", "Security": "codex"}},
+			"models": {
+				"kanban": {
+					"codex": {"hard_model": "global-codex-hard", "hard_effort": "high"}
+				}
+			}
+		}`)
+
+		proj := testkit.InitGitRepo(t, testkit.WithDir(filepath.Join(base, "proj-uninstalled-global-agent")), testkit.WithInitialCommit())
+		overlayPath := filepath.Join(proj, OverlayFilename)
+		testkit.WriteFile(t, overlayPath, `{
+  "models": {
+    "kanban": {
+      "codex": {
+        "hard_model": "proj-codex-hard"
+      }
+    }
+  }
+}
+`)
+		t.Chdir(proj)
+		_, res := mustRepair(t)
+		testassert.True(t, res.Changed)
+
+		preview := mustLoad(t, false)
+		agent, model, effort := ResolveOrchestrator(preview)
+		testassert.Eq(t, agent, "codex")
+		testassert.Eq(t, model, "proj-codex-hard")
+		testassert.Eq(t, effort, "high")
+
+		mig, err := MigrateProjectOverlay(proj)
+		testassert.NoErr(t, err)
+		testassert.True(t, mig.Changed)
+
+		raw := readScope(t, overlayPath)
+		mVal, ok := OverlayGet(raw, "models", "orchestrator", "codex", "model")
+		testassert.True(t, ok)
+		testassert.Eq[any](t, mVal, "proj-codex-hard")
+
+		reloaded := mustLoad(t, false)
+		agent, model, effort = ResolveOrchestrator(reloaded)
+		testassert.Eq(t, agent, "codex")
+		testassert.Eq(t, model, "proj-codex-hard")
+		testassert.Eq(t, effort, "high")
+	})
+
 	t.Run("post-upgrade hard edit on new project does not re-derive orchestrator", func(t *testing.T) {
 		r := setupRepoScope(t)
 		scope := completeDefaultConfig()
