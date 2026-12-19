@@ -60,6 +60,9 @@ func (p *project) taskClaimCreatesSnapshot(id string) bool {
 		if err != nil || board.TaskGroupFrom(s.Text) != "" {
 			return nil
 		}
+		if _, frozen, err := r.GetHandoffFreeze(s.Entry.TaskID); err == nil && frozen {
+			return nil
+		}
 		_, found, err := p.readClaimTx(r, s.Entry.TaskID)
 		creates = err == nil && !found
 		return nil

@@ -27,7 +27,6 @@ inductive Shell where
   | reviewFindings
   | reviewMechanical
   | wrapUpWitness
-  | handoffContract
   deriving DecidableEq, Repr
 
 def Shell.machine : Shell → Machine
@@ -53,7 +52,6 @@ def Shell.machine : Shell → Machine
   | .reviewMechanical => Machines.ReviewMechanical.reviewMechanicalMachine
   | .reviewFindings => Machines.ReviewFindings.reviewFindingsMachine
   | .wrapUpWitness => Machines.WrapUpWitness.wrapUpWitnessMachine
-  | .handoffContract => Machines.HandoffContract.handoffContractMachine
 
 def Shell.all : List Shell := [
   .clientReviewRuntime,
@@ -77,8 +75,7 @@ def Shell.all : List Shell := [
   .clientPublicationChecks,
   .reviewFindings,
   .reviewMechanical,
-  .wrapUpWitness,
-  .handoffContract]
+  .wrapUpWitness]
 
 theorem Shell.enumerated (k : Shell) : k ∈ Shell.all := by cases k <;> decide
 
@@ -106,7 +103,6 @@ theorem Shell.typed (k : Shell) : k.machine.wellTyped = true := by
   | reviewMechanical => exact ReviewMechanical.wellTyped
   | reviewFindings => exact ReviewFindings.wellTyped
   | wrapUpWitness => exact WrapUpWitness.wellTyped
-  | handoffContract => exact HandoffContract.wellTyped
 
 def dedicatedMachines : List Machine := [
   Machines.CoordinatorMember.coordMemberMachine,
@@ -156,7 +152,8 @@ def dedicatedMachines : List Machine := [
   Machines.ReviewRun.reviewRunMachine,
   Machines.ReviewDisposition.reviewDispositionMachine,
   Machines.ServerIntegration.serverIntegrationMachine,
-  Machines.StartOrder.startOrderMachine]
+  Machines.StartOrder.startOrderMachine,
+  Machines.HandoffContract.handoffContractMachine]
 
 set_option maxHeartbeats 8000000 in
 set_option maxRecDepth 10000 in

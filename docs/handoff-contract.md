@@ -60,14 +60,18 @@ While frozen:
   - Only `handed_off -> archived | trash` is permitted after handoff; returning to `working`, `todo`, `review`, or `done` is rejected.
   - If a successor is missing, cancelled, or trashed, the predecessor remains preserved in `handed_off`, pending/ordered intents and bound start orders are cancelled, and the predecessor is never auto-promoted to `tail`.
 - **Origin-host stop-write confirmation** (`POST /api/v1/projects/{project}/tasks/{task}/handoff/stop-write`) is a separate server-clocked step:
-  - Requires authenticated origin-host credentials (`Kander-Client-Id == record.HostClientID` plus the predecessor's HMAC-derived `Kander-Claim-Token` and `Kander-Claim-Generation`) matching `(to_task_id, from_generation, worktree_id, handoff_commit)`.
-  - Confirmation carries a bounded server-clock TTL (default 5 minutes, maximum 30 minutes).
-- **Uniform successor claim gate**: Every claim and start-order entry (`POST .../claim`, `POST .../start-orders`) verifies:
-  - The predecessor is in `handed_off` with a matching `HandoffRecord` (no skipping predecessors).
-  - An origin-host `StopWrite` confirmation exists, matches the handoff record, and has not expired (`stop_write_required` / `stop_write_expired`).
+  - `POST .../handoff` releases the predecessor's task write claim and issues a dedicated, stop-write-only HMAC proof token (`stop_write_token`, persisted locally outside claim credentials via `internal/remote/handoff_proof.go` so worker released-claim cleanup never erases it and it can never authorize task writes).
+  - Confirmation requires authenticated origin-host credentials (`Kander-Client-Id == record.HostClientID` plus either `Kander-Handoff-Stop-Write-Token` or the predecessor's HMAC-derived `Kander-Claim-Token` and `Kander-Claim-Generation`) matching `(to_task_id, from_generation, worktree_id, handoff_commit)`.
+  - Confirmation carries a bounded server-clock TTL (default 5 minutes, maximum 30 minutes) and can be refreshed across host restarts using the dedicated stop-write proof token.
+- **Uniform successor claim and recovery gate**: Every claim, start-order, and recovery entry (`POST .../claim`, `POST .../start-orders`, `POST .../takeover`, `POST .../reclaim`) verifies:
+  - The predecessor is in `handed_off` with a matching `HandoffRecord` (no skipping predecessors) and matching frozen `worktree_id` / `head_base_commit`.
+  - Baseline delivery registration (`purpose: "baseline"`) binds and validates `head_base_commit` (for head) and predecessor `handoff_commit` (for successors) against the frozen chain so startup, baseline registration, and handoff commit consume one commit.
+  - An origin-host `StopWrite` confirmation exists, matches the handoff record, and has not expired (`stop_write_required` / `stop_write_expired`), including on `takeover` and `reclaim`.
   - The target host matches `record.HostClientID` (`held_by_other`).
+  - Successor claims inherit the frozen chain's `BranchSnapshot` rather than recomputing from live project policy after a policy switch.
   - Optional `handoff_check` fields match server evidence (`handoff_conflict`).
-  - Claims bound to a `StartOrder` inherit the order's `start_mode`, `authorization_id`, `intent_dedupe_key`, `handoff_check`, and execution target, re-validating authorization and contract digest inside the claim transaction.
+  - Automatic `StartOrder` creation resolves non-empty authorization constraints (`agent`, `launcher`) against the target host's advertised capabilities and persists them on the order; explicit manual `StartOrder` requests never inherit existing `authorization_id` or `intent_dedupe_key`.
+  - Claims bound to a `StartOrder` inherit the order's `start_mode`, `authorization_id`, `intent_dedupe_key`, `handoff_check`, and execution target, validate actual `owner` and `launcher` against both the order and `StartAuthorization` (failing closed when a constrained field is omitted), and re-verify live host `order_protocol >= 3` on order accept, failure reporting, and bound claim (while keeping user order cancellation available).
 
 ## Explicit Start Authorization and Durable Successor Start Intent
 

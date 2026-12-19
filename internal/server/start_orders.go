@@ -214,7 +214,7 @@ func refused(o api.StartOrder, message string) *api.Error {
 	return apiError(api.CodeStartOrderRefused, "start order "+o.ID+" is "+o.State+": "+message)
 }
 
-func (p *project) orderTarget(req api.NewStartOrder) (api.Task, hostRecord, *board.SuccessorStartIntent, bool, bool, error) {
+func (p *project) orderTarget(req *api.NewStartOrder) (api.Task, hostRecord, *board.SuccessorStartIntent, bool, bool, error) {
 	if !api.ValidHostName(req.Host) {
 		return api.Task{}, hostRecord{}, nil, false, false, apiError(api.CodeInvalidRequest, "invalid host name")
 	}
@@ -260,7 +260,8 @@ func (p *project) createOrder(scope receiptScope, req api.NewStartOrder, request
 	}
 	defer p.unlockBoard()
 	run := func() outcome {
-		task, host, intent, hasDeliveryPrereqs, needsHandoffProto, err := p.orderTarget(req)
+		resolved := req
+		task, host, intent, hasDeliveryPrereqs, needsHandoffProto, err := p.orderTarget(&resolved)
 		if err != nil {
 			return outcome{err: err}
 		}
@@ -285,11 +286,11 @@ func (p *project) createOrder(scope receiptScope, req api.NewStartOrder, request
 			return outcome{err: apiError(api.CodeHostProjectMissing, "host "+host.Name+" did not report project "+p.info.Name)}
 		}
 		reported := host.Projects[index]
-		if req.Agent != "" && !slices.Contains(reported.Agents, req.Agent) {
-			return outcome{err: apiError(api.CodeHostAgentUnavailable, "host "+host.Name+" did not report agent "+req.Agent)}
+		if resolved.Agent != "" && !slices.Contains(reported.Agents, resolved.Agent) {
+			return outcome{err: apiError(api.CodeHostAgentUnavailable, "host "+host.Name+" did not report agent "+resolved.Agent)}
 		}
-		if req.Launcher != "" && !slices.Contains(reported.Launchers, req.Launcher) {
-			return outcome{err: apiError(api.CodeHostLauncherUnavailable, "host "+host.Name+" did not report launcher "+req.Launcher)}
+		if resolved.Launcher != "" && !slices.Contains(reported.Launchers, resolved.Launcher) {
+			return outcome{err: apiError(api.CodeHostLauncherUnavailable, "host "+host.Name+" did not report launcher "+resolved.Launcher)}
 		}
 		open, err := p.openOrdersLocked()
 		if err != nil {
@@ -304,27 +305,32 @@ func (p *project) createOrder(scope receiptScope, req api.NewStartOrder, request
 		if err != nil {
 			return outcome{err: err}
 		}
-		authID := req.AuthorizationID
-		intentKey := req.IntentDedupeKey
-		if intent != nil {
-			if authID == "" {
-				authID = intent.AuthorizationID
-			}
-			if intentKey == "" {
-				intentKey = intent.DedupeKey
+		isAuto := resolved.StartMode == api.StartModeAutoAdvance || resolved.AuthorizationID != "" || resolved.IntentDedupeKey != ""
+		authID := ""
+		intentKey := ""
+		if isAuto {
+			authID = resolved.AuthorizationID
+			intentKey = resolved.IntentDedupeKey
+			if intent != nil {
+				if authID == "" {
+					authID = intent.AuthorizationID
+				}
+				if intentKey == "" {
+					intentKey = intent.DedupeKey
+				}
 			}
 		}
 		o := api.StartOrder{
 			ID: id, ProjectID: p.info.ID, TaskID: task.TaskID, TargetClientID: host.ClientID, TargetHost: host.Name,
-			Agent: req.Agent, Launcher: req.Launcher, RequesterClientID: requester,
-			StartMode: req.StartMode, AuthorizationID: authID, IntentDedupeKey: intentKey, HandoffCheck: req.HandoffCheck,
+			Agent: resolved.Agent, Launcher: resolved.Launcher, RequesterClientID: requester,
+			StartMode: resolved.StartMode, AuthorizationID: authID, IntentDedupeKey: intentKey, HandoffCheck: resolved.HandoffCheck,
 			CreatedAt: now, UpdatedAt: now,
 		}
 		if !stepOrder(&o, startorder.Create{}, 0) {
 			return outcome{err: apiError(api.CodeInternal, "the start order kernel refused a new order")}
 		}
 		err = p.commitOrders(orderChanges{{order: o}}, scope.origin, scope.eventActor(requester), func(tx *board.Tx) error {
-			if intent != nil && (req.StartMode == api.StartModeAutoAdvance || req.AuthorizationID != "" || req.IntentDedupeKey != "") {
+			if intent != nil && isAuto {
 				updatedIntent := *intent
 				updatedIntent.Status = board.IntentOrdered
 				updatedIntent.StartOrderID = o.ID
@@ -346,13 +352,14 @@ func (p *project) createOrder(scope receiptScope, req api.NewStartOrder, request
 		if !p.bindingIsLocal() {
 			return nil
 		}
-		_, _, _, _, _, err := p.orderTarget(req)
+		cp := req
+		_, _, _, _, _, err := p.orderTarget(&cp)
 		return err
 	}
 	return p.idempotentChecked(scope, "start-order", req, check, run, func() (outcome, bool) { return outcome{}, false })
 }
 
-func (p *project) orderTransition(scope receiptScope, operation, id, fallbackActor string, request any, isAccept bool, decide func(o *api.StartOrder) (event startorder.Event, applied bool, err error)) outcome {
+func (p *project) orderTransition(scope receiptScope, operation, id, fallbackActor string, request any, requireAccepting, requireHostProto bool, decide func(o *api.StartOrder) (event startorder.Event, applied bool, err error)) outcome {
 	if err := p.lockBoard(); err != nil {
 		return outcome{err: err}
 	}
@@ -365,7 +372,7 @@ func (p *project) orderTransition(scope receiptScope, operation, id, fallbackAct
 		if !found {
 			return outcome{err: apiError(api.CodeNotFound, "start order "+id+" does not exist")}
 		}
-		if err := p.checkOrderHandoffPeerLocked(o, scope.peerProtocol, isAccept, fallbackActor); err != nil {
+		if err := p.checkOrderHandoffPeerLocked(o, scope.peerProtocol, requireAccepting, requireHostProto, fallbackActor); err != nil {
 			return outcome{err: err}
 		}
 		event, applied, err := decide(&o)
@@ -397,7 +404,7 @@ func (p *project) orderTransition(scope receiptScope, operation, id, fallbackAct
 }
 
 func (p *project) acceptOrder(scope receiptScope, id, clientID string) outcome {
-	return p.orderTransition(scope, "start-order-accept:"+id, id, clientID, clientID, true, func(o *api.StartOrder) (startorder.Event, bool, error) {
+	return p.orderTransition(scope, "start-order-accept:"+id, id, clientID, clientID, true, true, func(o *api.StartOrder) (startorder.Event, bool, error) {
 		target := o.TargetClientID == clientID
 		if target && startorder.RetryAccept(orderState(*o, 0), startOrderParams) {
 			return nil, true, nil
@@ -407,7 +414,7 @@ func (p *project) acceptOrder(scope receiptScope, id, clientID string) outcome {
 }
 
 func (p *project) failOrder(scope receiptScope, id, clientID string, failure api.StartOrderFailure) outcome {
-	return p.orderTransition(scope, "start-order-fail:"+id, id, clientID, failure, false, func(o *api.StartOrder) (startorder.Event, bool, error) {
+	return p.orderTransition(scope, "start-order-fail:"+id, id, clientID, failure, false, true, func(o *api.StartOrder) (startorder.Event, bool, error) {
 		if !api.ValidIdentity(failure.Code) || len(failure.Message) > maxOrderReason {
 			return nil, false, apiError(api.CodeInvalidRequest, "a failure needs an identity code and a message of at most 2000 bytes")
 		}
@@ -420,7 +427,7 @@ func (p *project) failOrder(scope receiptScope, id, clientID string, failure api
 }
 
 func (p *project) cancelOrder(scope receiptScope, id, clientID string) outcome {
-	return p.orderTransition(scope, "start-order-cancel:"+id, id, clientID, clientID, false, func(o *api.StartOrder) (startorder.Event, bool, error) {
+	return p.orderTransition(scope, "start-order-cancel:"+id, id, clientID, clientID, false, false, func(o *api.StartOrder) (startorder.Event, bool, error) {
 		if startorder.RetryCancel(orderState(*o, 0), startOrderParams) {
 			return nil, true, nil
 		}

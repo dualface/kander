@@ -424,35 +424,33 @@ private theorem lift_active_write {cfg : UnifiedConfig} {a : ProdState} {u' : Un
       | @shell k e s h =>
         by_cases reclaim : ReclaimSchedule k e
         · exact ⟨.loopWorkerReclaim, by decide, _, k, e, s, reclaim, h, rfl⟩
-        by_cases hk : k = .handoffContract
-        · subst hk
-          have hs := h.2.2
-          rcases HandoffContract.accepted_cases hs with
-            ⟨gv, pr, br, rfl⟩ | rfl | ⟨g, wt, tg, bs, rfl⟩ | ⟨g, same, rfl⟩ |
-            ⟨orig, pm, rfl⟩ | rfl | ⟨draft, cm, tm, pm, rfl⟩ | rfl | rfl | rfl |
-            ⟨sh, auto, rfl⟩ | ⟨sh, auto, rfl⟩ | rfl | rfl | ⟨g, rfl⟩ | rfl | rfl | ⟨ho, ig, rfl⟩
-          · exact ⟨.postTaskClaim, by decide, Or.inr (Or.inr (Or.inr (Or.inr ⟨_, _, _, _, hs, Or.inl rfl, Or.inr (Or.inr rfl), rfl⟩)))⟩
-          · exact ⟨.putTaskDocument, by decide, Or.inr (Or.inr (Or.inr ⟨_, _, _, hs, Or.inl rfl, rfl⟩))⟩
-          · exact ⟨.postTaskHandoff, by decide, ⟨_, _, _, _, hs, Or.inl rfl, Or.inr (Or.inr rfl), rfl⟩⟩
-          · exact ⟨.postTaskHandoff, by decide, ⟨_, _, _, _, hs, Or.inr rfl, Or.inr (Or.inr rfl), rfl⟩⟩
-          · exact ⟨.postTaskHandoffStopWrite, by decide, ⟨_, _, _, hs, rfl, rfl⟩⟩
-          · exact ⟨.loopStartOrderSweeper, by decide, Or.inr ⟨_, _, _, _, hs, Or.inl rfl, Or.inr rfl, rfl⟩⟩
-          · exact ⟨.postStartAuthorizations, by decide, ⟨_, _, _, hs, rfl, rfl⟩⟩
-          · exact ⟨.postStartAuthorizationRevoke, by decide, ⟨_, _, _, _, hs, rfl, Or.inr rfl, rfl⟩⟩
-          · exact ⟨.putTaskDocument, by decide, Or.inr (Or.inr (Or.inr ⟨_, _, _, hs, Or.inr (Or.inl rfl), rfl⟩))⟩
-          · exact ⟨.putTaskDocument, by decide, Or.inr (Or.inr (Or.inr ⟨_, _, _, hs, Or.inr (Or.inr (Or.inl rfl)), rfl⟩))⟩
-          · exact ⟨.postStartOrders, by decide, Or.inr (Or.inr ⟨_, _, _, _, hs, rfl, Or.inr rfl, rfl⟩)⟩
-          · exact ⟨.postTaskClaim, by decide, Or.inr (Or.inr (Or.inr (Or.inr ⟨_, _, _, _, hs, Or.inr rfl, Or.inr (Or.inr rfl), rfl⟩)))⟩
-          · exact ⟨.postStartOrderFail, by decide, Or.inr ⟨_, _, _, _, hs, rfl, Or.inr rfl, rfl⟩⟩
-          · exact ⟨.postTaskExecution, by decide, Or.inr (Or.inr (Or.inr ⟨_, _, _, _, hs, rfl, Or.inr (Or.inr rfl), rfl⟩))⟩
-          · exact ⟨.putTaskDocument, by decide, Or.inr (Or.inr (Or.inr ⟨_, _, _, hs, Or.inr (Or.inr (Or.inr rfl)), rfl⟩))⟩
-          · exact ⟨.postTaskMove, by decide, Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨_, _, _, hs, Or.inr (Or.inr rfl), rfl⟩))))))⟩
-          · exact ⟨.postTaskMove, by decide, Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨_, _, _, hs, Or.inl rfl, rfl⟩))))))⟩
-          · exact ⟨.postTaskMove, by decide, Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨_, _, _, hs, Or.inr (Or.inl rfl), rfl⟩))))))⟩
         · refine ⟨shellOwner k, by cases k <;> decide, ?_⟩
           have frame : OnlyShell (shellOwner k) (project a)
               { project a with control := putShell (project a).control k s } := ⟨k, s, rfl, rfl⟩
-          cases k <;> first | exact absurd rfl hk | exact Or.inr frame | exact Or.inr (Or.inl frame)
+          cases k <;> first | exact Or.inr frame | exact Or.inr (Or.inl frame)
+      | @handoffStandalone e s _ _ hSt h =>
+        rcases HandoffContract.accepted_cases h with
+          ⟨gv, pr, br, rfl⟩ | rfl | ⟨g, wt, tg, bs, rfl⟩ | ⟨g, same, rfl⟩ |
+          ⟨orig, pm, rfl⟩ | rfl | ⟨draft, cm, tm, pm, rfl⟩ | rfl | rfl | rfl |
+          ⟨sh, auto, rfl⟩ | ⟨sh, auto, rfl⟩ | rfl | rfl | ⟨g, rfl⟩ | rfl | rfl | ⟨ho, ig, rfl⟩
+        · simp [HandoffStandaloneEvent] at hSt
+        · exact ⟨.putTaskDocument, by decide, Or.inr (Or.inr (Or.inr ⟨_, _, _, h, Or.inl rfl, rfl⟩))⟩
+        · simp [HandoffStandaloneEvent] at hSt
+        · exact ⟨.postTaskHandoff, by decide, Or.inr ⟨_, g, same, s, h, rfl⟩⟩
+        · exact ⟨.postTaskHandoffStopWrite, by decide, ⟨_, _, _, h, rfl, rfl⟩⟩
+        · exact ⟨.loopStartOrderSweeper, by decide, Or.inr (Or.inr ⟨_, _, _, h, rfl, rfl⟩)⟩
+        · exact ⟨.postStartAuthorizations, by decide, ⟨_, _, _, h, rfl, rfl⟩⟩
+        · simp [HandoffStandaloneEvent] at hSt
+        · exact ⟨.putTaskDocument, by decide, Or.inr (Or.inr (Or.inr ⟨_, _, _, h, Or.inr (Or.inl rfl), rfl⟩))⟩
+        · exact ⟨.putTaskDocument, by decide, Or.inr (Or.inr (Or.inr ⟨_, _, _, h, Or.inr (Or.inr (Or.inl rfl)), rfl⟩))⟩
+        · simp [HandoffStandaloneEvent] at hSt
+        · simp [HandoffStandaloneEvent] at hSt
+        · simp [HandoffStandaloneEvent] at hSt
+        · simp [HandoffStandaloneEvent] at hSt
+        · exact ⟨.putTaskDocument, by decide, Or.inr (Or.inr (Or.inr ⟨_, _, _, h, Or.inr (Or.inr (Or.inr rfl)), rfl⟩))⟩
+        · exact ⟨.postTaskMove, by decide, Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨_, _, _, h, Or.inr (Or.inr rfl), rfl⟩))))))⟩
+        · exact ⟨.postTaskMove, by decide, Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨_, _, _, h, Or.inl rfl, rfl⟩))))))⟩
+        · exact ⟨.postTaskMove, by decide, Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨_, _, _, h, Or.inr (Or.inl rfl), rfl⟩))))))⟩
       | recoverPolicy => exact ⟨.putProjectPolicy, by decide, rfl⟩
       | recoverBinding => exact ⟨.postProjectBinding, by decide, Or.inl rfl⟩
       | @cardMgmt e s _ h =>
@@ -629,9 +627,9 @@ theorem neg_wrong_route_refused_by_entryAllows (cfg : UnifiedConfig) (p : ProdSt
     · exact hNe (congrArg (fun mt => mt.target) ledger.claim_frame)
     · exact hNe rfl
     · have ht : uNext.multiTakeover.target = mid.multiTakeover.target := congrArg (fun u => u.multiTakeover.target) hEq
-      rcases hmid with h | ⟨_, _, _, _, _, rfl⟩ | rfl
+      rcases hmid with h | ⟨_, _, _, _, h⟩ | ⟨_, _, _, _, _, rfl⟩
       · exact hNe (ht.trans (congrArg (fun u => u.multiTakeover.target) h.1))
-      · exact hNe ht
+      · exact hNe (ht.trans (congrArg (fun u => u.multiTakeover.target) h))
       · exact hNe ht
   · rintro ⟨i, m, m', hx, hy, hBad⟩ hAllow
     simp only [entryAllows, OnlyMtClaimAcquire, MemberSlotsRel] at hAllow
@@ -668,11 +666,12 @@ theorem neg_wrong_route_refused_by_entryAllows (cfg : UnifiedConfig) (p : ProdSt
     · exact checkTxn uNext hy txn
     · have hm : mid.multiTakeover.members[i]? = some m' := by
         simpa [hEq] using hy
-      rcases hmid with hAcq | txn | rfl
+      rcases hmid with hAcq | detached | txn
       · exact checkAcq mid hm hAcq
-      · exact checkTxn mid hm txn
-      · rw [hx] at hm; cases hm
+      · obtain ⟨_, _, _, _, rfl⟩ := detached
+        rw [hx] at hm; cases hm
         exact hBad.elim (fun f => f.1 rfl) (fun f => f.1 f.2)
+      · exact checkTxn mid hm txn
   · intro hNe hAllow
     simp only [entryAllows, OnlyResLedger] at hAllow
     exact hNe hAllow.1.2.1
@@ -708,7 +707,7 @@ theorem neg_wrong_route_refused_by_entryAllows (cfg : UnifiedConfig) (p : ProdSt
         omega
     · have hm : mid.multiTakeover.members[i]? = some m' := by
         simpa [hEq] using hy
-      rcases hmid with hRel | txn | rfl
+      rcases hmid with hRel | txn
       · rcases hRel.2.2 i m m' hx hm with rfl | ⟨_, _, hSt3, hGenEq, hLiveF, _, _, _, _, _⟩
         · omega
         · omega
@@ -716,7 +715,6 @@ theorem neg_wrong_route_refused_by_entryAllows (cfg : UnifiedConfig) (p : ProdSt
         · omega
         · have same := (release rfl).2
           omega
-      · rw [hx] at hm; cases hm; omega
   · intro hNe hAllow
     simp only [entryAllows, OnlyServerReceipt] at hAllow
     have hEq := congrArg (fun u => u.multiTakeover.members) hAllow
@@ -898,6 +896,7 @@ def audited : List Lean.Name :=
     ``neg_cross_route_actions,
     ``neg_target_action_arbitrary_members,
     ``neg_gc_cross_surface,
+    ``neg_handoff_commit_shell_only_refused,
     ``neg_import_cross_route,
     ``board_import_conflict_refused_without_skip_and_accepted_with_skip,
     ``board_import_identical_card_record_conflict_refused_and_skipped,

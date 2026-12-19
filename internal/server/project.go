@@ -607,7 +607,7 @@ func (p *project) claim(scope receiptScope, id string, req api.ClaimRequest) out
 			if snap.Entry.State != "todo" {
 				return apiError(api.CodeRevisionConflict, "task is no longer todo")
 			}
-			if err := p.checkAndStageClaimHandoffTx(tx, snap, r, req, orders, scope.peerProtocol, now); err != nil {
+			if err := p.checkAndStageClaimHandoffTx(tx, snap, &r, req, orders, scope.peerProtocol, now); err != nil {
 				return err
 			}
 			if req.Start != nil {
@@ -780,7 +780,7 @@ func (p *project) takeover(scope receiptScope, id string, req api.ClaimRequest, 
 				}
 				return refusal
 			}
-			if err := p.checkHandoffRecoveryTx(&tx.ReadTx, t.TaskID, previous, found, req.ClientID, scope.peerProtocol); err != nil {
+			if err := p.checkHandoffRecoveryTx(&tx.ReadTx, t.TaskID, previous, found, req.ClientID, scope.peerProtocol, now); err != nil {
 				return err
 			}
 			r = claimRecord{
@@ -946,7 +946,7 @@ func (p *project) reclaim(scope receiptScope, id string, req api.ClaimRequest) o
 				}
 				return refusal
 			}
-			if err := p.checkHandoffRecoveryTx(&tx.ReadTx, t.TaskID, previous, found, req.ClientID, scope.peerProtocol); err != nil {
+			if err := p.checkHandoffRecoveryTx(&tx.ReadTx, t.TaskID, previous, found, req.ClientID, scope.peerProtocol, now); err != nil {
 				return err
 			}
 			r = claimRecord{

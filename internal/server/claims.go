@@ -50,6 +50,12 @@ func (s *Server) token(project, task, execution string, generation uint64) strin
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
+func (s *Server) stopWriteToken(project, task, execution string, generation uint64, hostClientID string) string {
+	mac := hmac.New(sha256.New, s.secret)
+	mac.Write([]byte("handoff-stop-write\x00" + project + "\x00" + task + "\x00" + execution + "\x00" + strconv.FormatUint(generation, 10) + "\x00" + hostClientID))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
 func tokenHash(token string) string {
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])

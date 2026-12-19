@@ -29,7 +29,7 @@ func orderNeedsHandoffProtocol(o api.StartOrder) bool {
 	return o.StartMode == api.StartModeAutoAdvance || o.AuthorizationID != "" || o.IntentDedupeKey != "" || o.HandoffCheck != nil
 }
 
-func (p *project) checkOrderHandoffPeerLocked(o api.StartOrder, peerProtocol int, isAccept bool, clientID string) error {
+func (p *project) checkOrderHandoffPeerLocked(o api.StartOrder, peerProtocol int, requireAccepting, requireHostProto bool, clientID string) error {
 	needs := orderNeedsHandoffProtocol(o)
 	if !needs {
 		if err := p.readTx(context.Background(), func(r *board.ReadTx) error {
@@ -46,16 +46,16 @@ func (p *project) checkOrderHandoffPeerLocked(o api.StartOrder, peerProtocol int
 	if peerProtocol > 0 && peerProtocol < api.HandoffProtocolVersion {
 		return apiError(api.CodeProtocolIncompatible, "handoff start order "+o.ID+" requires protocol "+strconv.Itoa(api.HandoffProtocolVersion))
 	}
-	if isAccept {
+	if requireHostProto {
 		host, found := p.server.hostByClient(clientID)
-		if !found || !host.Accepting || host.OrderProtocol < api.HandoffStartOrderProtocol {
+		if !found || host.OrderProtocol < api.HandoffStartOrderProtocol || (requireAccepting && !host.Accepting) {
 			return apiError(api.CodeHostUnsupported, "host does not support handoff start orders")
 		}
 	}
 	return nil
 }
 
-func (p *project) checkHandoffRecoveryTx(r *board.ReadTx, taskID string, previous claimRecord, hasPrevious bool, reqClientID string, peerProtocol int) error {
+func (p *project) checkHandoffRecoveryTx(r *board.ReadTx, taskID string, previous claimRecord, hasPrevious bool, reqClientID string, peerProtocol int, now time.Time) error {
 	if err := p.requireHandoffPeerTx(r, taskID, peerProtocol); err != nil {
 		return err
 	}
@@ -88,8 +88,54 @@ func (p *project) checkHandoffRecoveryTx(r *board.ReadTx, taskID string, previou
 		if !found || inRec.ToTaskID != taskID {
 			return apiError(api.CodeHandoffInvalid, "missing predecessor handoff record for "+taskID)
 		}
+		if chain.Freeze.WorktreeID != "" && inRec.WorktreeID != chain.Freeze.WorktreeID {
+			return apiError(api.CodeHandoffConflict, "handoff worktree mismatch for "+taskID)
+		}
+		if chain.Freeze.HeadBaseCommit != "" && inRec.HeadBaseCommit != chain.Freeze.HeadBaseCommit {
+			return apiError(api.CodeHandoffConflict, "handoff head_base_commit mismatch for "+taskID)
+		}
+		if err := validatePredecessorStopWrite(chain.IncomingTaskID, taskID, inRec, now); err != nil {
+			return err
+		}
 		if inRec.HostClientID != reqClientID {
 			return apiError(api.CodeHeldByOther, "handoff successor "+taskID+" recovery must stay on origin host "+inRec.HostClientID)
+		}
+	}
+	return nil
+}
+
+func (p *project) checkAndBindHandoffBaselineTx(tx *board.Tx, taskID, commit string) error {
+	participant, err := tx.IsHandoffParticipant(taskID)
+	if err != nil || !participant {
+		return err
+	}
+	defaultTarget, err := p.projectDefaultTargetBranch(nil)
+	if err != nil {
+		return err
+	}
+	chain, err := board.InspectHandoffChain(&tx.ReadTx, taskID, p.handoffBindingFact(), defaultTarget)
+	if err != nil {
+		return err
+	}
+	if !chain.Frozen || chain.Freeze == nil {
+		return nil
+	}
+	if chain.Role == board.HandoffRoleHead {
+		if chain.Freeze.HeadBaseCommit != "" && chain.Freeze.HeadBaseCommit != commit {
+			return apiError(api.CodeHandoffConflict, "baseline commit "+commit+" conflicts with frozen handoff head_base_commit "+chain.Freeze.HeadBaseCommit)
+		}
+		if chain.Freeze.HeadBaseCommit == "" {
+			return tx.UpdateChainFreezeWorktree(chain.Members, commit, "")
+		}
+		return nil
+	}
+	if chain.IncomingTaskID != "" {
+		inRec, found, err := tx.GetHandoffRecord(chain.IncomingTaskID)
+		if err != nil {
+			return err
+		}
+		if found && inRec.HandoffCommit != "" && inRec.HandoffCommit != commit {
+			return apiError(api.CodeHandoffConflict, "baseline commit "+commit+" conflicts with predecessor handoff_commit "+inRec.HandoffCommit)
 		}
 	}
 	return nil
@@ -256,7 +302,7 @@ func boundOrderFromChanges(orders orderChanges, id string) *api.StartOrder {
 	return nil
 }
 
-func (p *project) checkAndStageClaimHandoffTx(tx *board.Tx, snap board.Snapshot, claim claimRecord, req api.ClaimRequest, orders orderChanges, peerProtocol int, now time.Time) error {
+func (p *project) checkAndStageClaimHandoffTx(tx *board.Tx, snap board.Snapshot, claim *claimRecord, req api.ClaimRequest, orders orderChanges, peerProtocol int, now time.Time) error {
 	if err := p.requireHandoffPeerTx(&tx.ReadTx, snap.Entry.TaskID, peerProtocol); err != nil {
 		return err
 	}
@@ -269,13 +315,19 @@ func (p *project) checkAndStageClaimHandoffTx(tx *board.Tx, snap board.Snapshot,
 	handoffCheck := req.HandoffCheck
 	targetHostName := ""
 	agentName := req.Owner
-	launcherName := ""
-	if bound := boundOrderFromChanges(orders, req.StartOrderID); bound != nil {
+	launcherName := req.Launcher
+	bound := boundOrderFromChanges(orders, req.StartOrderID)
+	if bound != nil {
 		targetHostName = bound.TargetHost
-		if bound.Agent != "" {
-			agentName = bound.Agent
+		if bound.Agent != "" && req.Owner != bound.Agent {
+			return apiError(api.CodeHandoffConflict, "claim owner "+req.Owner+" conflicts with start order agent "+bound.Agent)
 		}
-		launcherName = bound.Launcher
+		if bound.Launcher != "" {
+			if launcherName != "" && launcherName != bound.Launcher {
+				return apiError(api.CodeHandoffConflict, "claim launcher "+launcherName+" conflicts with start order launcher "+bound.Launcher)
+			}
+			launcherName = bound.Launcher
+		}
 		if bound.StartMode != "" {
 			if startMode != "" && startMode != bound.StartMode {
 				return apiError(api.CodeHandoffConflict, "start_mode conflicts with bound start order")
@@ -318,7 +370,16 @@ func (p *project) checkAndStageClaimHandoffTx(tx *board.Tx, snap board.Snapshot,
 	if err != nil {
 		return err
 	}
+	if bound != nil && (orderNeedsHandoffProtocol(*bound) || chain.Role != board.HandoffRoleStandalone) {
+		host, found := p.server.hostByClient(req.ClientID)
+		if !found || host.OrderProtocol < api.HandoffStartOrderProtocol {
+			return apiError(api.CodeHostUnsupported, "host does not support handoff start orders")
+		}
+	}
 	if chain.Role == board.HandoffRoleStandalone {
+		if startMode == api.StartModeManual && (authID != "" || intentKey != "") {
+			return apiError(api.CodeHandoffConflict, "manual start mode cannot carry authorization_id or intent_dedupe_key")
+		}
 		if startMode == api.StartModeAutoAdvance || authID != "" {
 			auth, err := p.validateAuthorizationForTaskTx(&tx.ReadTx, authID, snap, chain.IntegrationTarget)
 			if err != nil {
@@ -332,6 +393,9 @@ func (p *project) checkAndStageClaimHandoffTx(tx *board.Tx, snap board.Snapshot,
 		return err
 	}
 	if chain.Role == board.HandoffRoleHead {
+		if startMode == api.StartModeManual && (authID != "" || intentKey != "") {
+			return apiError(api.CodeHandoffConflict, "manual start mode cannot carry authorization_id or intent_dedupe_key")
+		}
 		if startMode == api.StartModeAutoAdvance || authID != "" {
 			auth, err := p.validateAuthorizationForTaskTx(&tx.ReadTx, authID, snap, chain.IntegrationTarget)
 			if err != nil {
@@ -357,9 +421,22 @@ func (p *project) checkAndStageClaimHandoffTx(tx *board.Tx, snap board.Snapshot,
 		}
 		return nil
 	}
-	intent, err := p.validateSuccessorGateTx(&tx.ReadTx, snap, chain, targetHostName, req.ClientID, agentName, launcherName, startMode, authID, intentKey, handoffCheck, false, now)
+	intent, err := p.validateSuccessorGateTx(&tx.ReadTx, snap, chain, targetHostName, req.ClientID, &agentName, &launcherName, startMode, authID, intentKey, handoffCheck, false, now)
 	if err != nil {
 		return err
+	}
+	if chain.Frozen && chain.Freeze != nil {
+		if headClaim, ok, err := p.readClaimTx(&tx.ReadTx, chain.HeadTaskID); err != nil {
+			return err
+		} else if ok && headClaim.BranchSnapshot != nil {
+			cp := *headClaim.BranchSnapshot
+			if chain.Freeze.BranchMode != "" {
+				cp.BranchMode = chain.Freeze.BranchMode
+			}
+			claim.BranchSnapshot = &cp
+		} else if chain.Freeze.BranchMode != "" {
+			claim.BranchSnapshot = &api.BranchSnapshot{BranchMode: chain.Freeze.BranchMode, Scope: api.BranchSnapshotTask}
+		}
 	}
 	if intent != nil && (intent.Status == board.IntentPending || intent.Status == board.IntentOrdered) {
 		intent.Status = board.IntentClaimed
@@ -375,9 +452,12 @@ func (p *project) checkAndStageClaimHandoffTx(tx *board.Tx, snap board.Snapshot,
 	return nil
 }
 
-func (p *project) checkStartOrderHandoffTx(r *board.ReadTx, snap board.Snapshot, host hostRecord, req api.NewStartOrder) (*board.SuccessorStartIntent, bool, bool, error) {
+func (p *project) checkStartOrderHandoffTx(r *board.ReadTx, snap board.Snapshot, host hostRecord, req *api.NewStartOrder) (*board.SuccessorStartIntent, bool, bool, error) {
 	if !validStartMode(req.StartMode) {
 		return nil, false, false, apiError(api.CodeInvalidRequest, "invalid start_mode")
+	}
+	if req.StartMode == api.StartModeManual && (req.AuthorizationID != "" || req.IntentDedupeKey != "") {
+		return nil, false, false, apiError(api.CodeHandoffConflict, "manual start mode cannot carry authorization_id or intent_dedupe_key")
 	}
 	if board.TaskGroupFrom(snap.Text) != "" {
 		return nil, false, false, nil
@@ -397,6 +477,7 @@ func (p *project) checkStartOrderHandoffTx(r *board.ReadTx, snap board.Snapshot,
 			if err != nil {
 				return nil, false, needsHandoffProto, err
 			}
+			resolveOrderAuthExecutionParams(auth, &req.Agent, &req.Launcher)
 			if err := checkAuthorizationExecutionMatch(auth, host.Name, host.ClientID, req.Agent, req.Launcher); err != nil {
 				return nil, false, needsHandoffProto, err
 			}
@@ -410,6 +491,7 @@ func (p *project) checkStartOrderHandoffTx(r *board.ReadTx, snap board.Snapshot,
 			if err != nil {
 				return nil, false, true, err
 			}
+			resolveOrderAuthExecutionParams(auth, &req.Agent, &req.Launcher)
 			if err := checkAuthorizationExecutionMatch(auth, host.Name, host.ClientID, req.Agent, req.Launcher); err != nil {
 				return nil, false, true, err
 			}
@@ -417,7 +499,7 @@ func (p *project) checkStartOrderHandoffTx(r *board.ReadTx, snap board.Snapshot,
 		hasDeliveryPrereqs, _, err := p.checkChainExternalPrerequisitesTx(r, snap, chain, nil, req.PrerequisiteCheck)
 		return nil, hasDeliveryPrereqs, true, err
 	}
-	intent, err := p.validateSuccessorGateTx(r, snap, chain, host.Name, host.ClientID, req.Agent, req.Launcher, req.StartMode, req.AuthorizationID, req.IntentDedupeKey, req.HandoffCheck, true, p.server.now())
+	intent, err := p.validateSuccessorGateTx(r, snap, chain, host.Name, host.ClientID, &req.Agent, &req.Launcher, req.StartMode, req.AuthorizationID, req.IntentDedupeKey, req.HandoffCheck, true, p.server.now())
 	if err != nil {
 		return nil, false, true, err
 	}

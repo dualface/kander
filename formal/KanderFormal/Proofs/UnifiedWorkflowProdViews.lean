@@ -388,7 +388,7 @@ def readView (p : ProdState) : ReadViews where
   publication := p.boardFiles.reviewPub
   reviewFindings := p.controlFiles.control.shell .reviewFindings
   reviewMechanical := p.controlFiles.control.shell .reviewMechanical
-  handoffContract := p.controlFiles.control.shell .handoffContract
+  handoffContract := p.controlFiles.control.handoff
   cardManagement := p.controlFiles.control.cardMgmt
   mirrors := (p.controlFiles.multiTakeover.members.filter (·.inGroup)).map fun m =>
     (m.taskID, CoordinatorMember.enc (p.controlFiles.multiTakeover.mirror.entries m.taskID))
@@ -444,7 +444,7 @@ def abstractReadViews (u : UnifiedState) (expMap : Nat → Nat) (now : Nat)
   publication := u.reviewPub
   reviewFindings := u.control.shell .reviewFindings
   reviewMechanical := u.control.shell .reviewMechanical
-  handoffContract := u.control.shell .handoffContract
+  handoffContract := u.control.handoff
   cardManagement := u.control.cardMgmt
   mirrors := (u.multiTakeover.members.filter (·.inGroup)).map fun m =>
     (m.taskID, CoordinatorMember.enc (u.multiTakeover.mirror.entries m.taskID))

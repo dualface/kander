@@ -52,6 +52,19 @@ func (p *Project) ConfirmHandoffStopWrite(ctx context.Context, key, id string, r
 	})
 }
 
+func (p *Project) ConfirmHandoffStopWriteWithToken(ctx context.Context, key, id string, req api.HandoffStopWriteRequest, stopWriteToken string) (api.HandoffStopWriteResult, error) {
+	if err := p.c.requireHandoffProtocol(ctx); err != nil {
+		return api.HandoffStopWriteResult{}, err
+	}
+	hdr := http.Header{}
+	if stopWriteToken != "" {
+		hdr.Set(api.HeaderHandoffStopWriteToken, stopWriteToken)
+	}
+	return doJSON[api.HandoffStopWriteResult](ctx, p.c, call{
+		method: http.MethodPost, path: p.path(taskPath(id, "handoff", "stop-write")...), body: req, key: key, headers: hdr,
+	})
+}
+
 func (p *Project) CreateStartAuthorization(ctx context.Context, key string, req api.NewStartAuthorization) (board.StartAuthorization, error) {
 	if err := p.c.requireHandoffProtocol(ctx); err != nil {
 		return board.StartAuthorization{}, err

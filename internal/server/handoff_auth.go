@@ -679,22 +679,50 @@ func (p *project) checkChainExternalPrerequisitesTx(r *board.ReadTx, snap board.
 }
 
 func checkAuthorizationExecutionMatch(auth board.StartAuthorization, hostName, clientID, agent, launcher string) error {
-	if auth.TargetHost != "" && hostName != "" && auth.TargetHost != hostName {
+	if auth.TargetHost != "" && auth.TargetHost != hostName {
 		return apiError(api.CodeForbidden, "target host does not match start authorization")
 	}
-	if auth.TargetClientID != "" && clientID != "" && auth.TargetClientID != clientID {
+	if auth.TargetClientID != "" && auth.TargetClientID != clientID {
 		return apiError(api.CodeForbidden, "target host client_id does not match start authorization")
 	}
-	if auth.Agent != "" && agent != "" && auth.Agent != agent {
+	if auth.Agent != "" && auth.Agent != agent {
 		return apiError(api.CodeForbidden, "agent does not match start authorization")
 	}
-	if auth.Launcher != "" && launcher != "" && auth.Launcher != launcher {
+	if auth.Launcher != "" && auth.Launcher != launcher {
 		return apiError(api.CodeForbidden, "launcher does not match start authorization")
 	}
 	return nil
 }
 
-func (p *project) validateSuccessorGateTx(r *board.ReadTx, snap board.Snapshot, chain board.HandoffChainView, targetHostName, targetClientID, agent, launcher, startMode, authID, intentKey string, check *api.HandoffClaimCheck, requirePendingIntent bool, now time.Time) (*board.SuccessorStartIntent, error) {
+func validatePredecessorStopWrite(predID, succID string, rec board.HandoffRecord, now time.Time) error {
+	if rec.StopWrite == nil {
+		return apiError(api.CodeStopWriteRequired, "cannot claim "+succID+": predecessor "+predID+" lacks origin-host stop-write confirmation")
+	}
+	if rec.StopWrite.HostClientID != rec.HostClientID ||
+		rec.StopWrite.WorktreeID != rec.WorktreeID ||
+		rec.StopWrite.HandoffCommit != rec.HandoffCommit ||
+		rec.StopWrite.FromGeneration != rec.FromGeneration {
+		return apiError(api.CodeHandoffConflict, "stop-write confirmation does not match handoff record for "+predID)
+	}
+	if !now.Before(rec.StopWrite.ExpiresAt) {
+		return apiError(api.CodeStopWriteExpired, "origin-host stop-write confirmation for "+predID+" has expired")
+	}
+	return nil
+}
+
+func resolveOrderAuthExecutionParams(auth board.StartAuthorization, agent, launcher *string) {
+	if agent != nil && *agent == "" && auth.Agent != "" {
+		*agent = auth.Agent
+	}
+	if launcher != nil && *launcher == "" && auth.Launcher != "" {
+		*launcher = auth.Launcher
+	}
+}
+
+func (p *project) validateSuccessorGateTx(r *board.ReadTx, snap board.Snapshot, chain board.HandoffChainView, targetHostName, targetClientID string, agent, launcher *string, startMode, authID, intentKey string, check *api.HandoffClaimCheck, requirePendingIntent bool, now time.Time) (*board.SuccessorStartIntent, error) {
+	if startMode == api.StartModeManual && (authID != "" || intentKey != "") {
+		return nil, apiError(api.CodeHandoffConflict, "manual start mode cannot carry authorization_id or intent_dedupe_key")
+	}
 	predID := chain.IncomingTaskID
 	predSnap, err := r.Snapshot(predID)
 	if err != nil {
@@ -718,17 +746,8 @@ func (p *project) validateSuccessorGateTx(r *board.ReadTx, snap board.Snapshot, 
 			return nil, apiError(api.CodeHandoffConflict, "handoff head_base_commit mismatch for "+snap.Entry.TaskID)
 		}
 	}
-	if rec.StopWrite == nil {
-		return nil, apiError(api.CodeStopWriteRequired, "cannot claim "+snap.Entry.TaskID+": predecessor "+predID+" lacks origin-host stop-write confirmation")
-	}
-	if rec.StopWrite.HostClientID != rec.HostClientID ||
-		rec.StopWrite.WorktreeID != rec.WorktreeID ||
-		rec.StopWrite.HandoffCommit != rec.HandoffCommit ||
-		rec.StopWrite.FromGeneration != rec.FromGeneration {
-		return nil, apiError(api.CodeHandoffConflict, "stop-write confirmation does not match handoff record for "+predID)
-	}
-	if !now.Before(rec.StopWrite.ExpiresAt) {
-		return nil, apiError(api.CodeStopWriteExpired, "origin-host stop-write confirmation for "+predID+" has expired")
+	if err := validatePredecessorStopWrite(predID, snap.Entry.TaskID, rec, now); err != nil {
+		return nil, err
 	}
 	sameHost := targetClientID == rec.HostClientID
 	if !sameHost {
@@ -789,7 +808,17 @@ func (p *project) validateSuccessorGateTx(r *board.ReadTx, snap board.Snapshot, 
 		if err != nil {
 			return nil, err
 		}
-		if err := checkAuthorizationExecutionMatch(auth, targetHostName, targetClientID, agent, launcher); err != nil {
+		if requirePendingIntent {
+			resolveOrderAuthExecutionParams(auth, agent, launcher)
+		}
+		agentVal, launcherVal := "", ""
+		if agent != nil {
+			agentVal = *agent
+		}
+		if launcher != nil {
+			launcherVal = *launcher
+		}
+		if err := checkAuthorizationExecutionMatch(auth, targetHostName, targetClientID, agentVal, launcherVal); err != nil {
 			return nil, err
 		}
 		if existingIntent.ContractDigest != board.ContractDigest(snap.Text) || (chain.IntegrationTarget != "" && existingIntent.IntegrationTarget != chain.IntegrationTarget) {

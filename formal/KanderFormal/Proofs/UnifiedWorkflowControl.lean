@@ -22,6 +22,7 @@ structure ControlPlaneParams where
   startupTTL : Nat
   checkpointParams : Params := fun _ => 8
   ledgerParams : Params := fun _ => 8
+  handoff : Params := fun _ => 2
   shellParams : Shell → Params := fun _ _ => 8
 
 structure StopTicket where
@@ -254,6 +255,7 @@ structure ControlPlaneState where
   batches : Nat → Option RuntimeBatch := fun _ => none
   prepareCount : Nat := 0
   prepared : Nat → Option PreparedRun := fun _ => none
+  handoff : State
   shell : Shell → State
   policyLog : List (ProjectPolicyDiskRecovery.PolicyAuditLine Nat Nat Nat Nat Nat)
   bindingLog : List (ProjectBindingRecovery.BindingAuditLine Nat Nat Nat)
@@ -302,6 +304,7 @@ def initialControlPlane (cp : ControlPlaneParams) (t0 : Nat) (exp0 : String → 
   policy := initial ProjectPolicy.M cp.policy
   binding := initial ProjectBinding.M cp.binding
   hostReg := []
+  handoff := initial HandoffContract.M cp.handoff
   shell := fun k => initial k.machine (cp.shellParams k)
   policyLog := []
   bindingLog := []
@@ -365,6 +368,7 @@ theorem startupLoadStep_preserves_inv {ttl : Nat} {sl sl' : StartupLeaseRecovery
 
 structure ControlPlaneInv (cp : ControlPlaneParams) (c : ControlPlaneState) : Prop where
   shellReach : ∀ k : Shell, Reachable k.machine (cp.shellParams k) (c.shell k)
+  handoffReach : Reachable HandoffContract.M cp.handoff c.handoff
   policyReach : Reachable ProjectPolicy.M cp.policy c.policy
   bindingReach : Reachable ProjectBinding.M cp.binding c.binding
   cardMgmtInv : CardManagement.Inv cp.cardMgmt c.cardMgmt
@@ -380,6 +384,7 @@ structure ControlPlaneInv (cp : ControlPlaneParams) (c : ControlPlaneState) : Pr
 theorem initialControlPlane_inv (cp : ControlPlaneParams) (t0 : Nat) (exp0 : String → Nat) :
     ControlPlaneInv cp (initialControlPlane cp t0 exp0) where
   shellReach := fun _ => .init
+  handoffReach := .init
   policyReach := .init
   bindingReach := .init
   cardMgmtInv := CardManagement.init cp.cardMgmt
@@ -392,9 +397,28 @@ theorem initialControlPlane_inv (cp : ControlPlaneParams) (t0 : Nat) (exp0 : Str
   clientGCInv := ClientGCRemoval.init cp.clientGC
   startupLeaseInv := initialStartupLeaseInv cp.startupTTL t0 exp0
 
+def HandoffStandaloneEvent (e : Event) : Prop :=
+  e.name = "replayHandoff" ∨
+  e.name = "confirmStopWrite" ∨
+  e.name = "grantAuth" ∨
+  e.name = "mutateFrozenEdge" ∨
+  e.name = "contractDrift" ∨
+  e.name = "controlledUpdate" ∨
+  e.name = "predWrite" ∨
+  e.name = "breakChain" ∨
+  e.name = "completeTail" ∨
+  e.name = "predComplete" ∨
+  e.name = "expireStopWrite"
+
 inductive ControlPlaneStep (cp : ControlPlaneParams) : ControlPlaneState → ControlPlaneState → Prop where
   | shell {c : ControlPlaneState} (k : Shell) {e : Event} {s : State}
       (h : ShellEnabled cp c k e s) : ControlPlaneStep cp c (putShell c k s)
+  | handoffStandalone {c : ControlPlaneState} {e : Event} {s' : State}
+      (ready : BusinessReady c)
+      (pol : PolicyBindingReady c)
+      (standalone : HandoffStandaloneEvent e)
+      (h : step HandoffContract.M cp.handoff c.handoff e = some s') :
+      ControlPlaneStep cp c { c with handoff := s' }
   | recoverPolicy {c : ControlPlaneState} {x y : ProjectPolicy.PP}
       (disk : ProjectPolicyDiskRecovery.PolicyDisk Nat) (valid : disk.Valid)
       (rev : disk.rev = x.rev) (epoch : disk.epoch.isSome = x.hasEpoch)
@@ -478,6 +502,7 @@ theorem controlPlaneStep_preserves_inv {cp : ControlPlaneParams} {c c' : Control
     split
     · next hj => subst j; exact .step _ (hInv.shellReach k) h.2.2
     · exact hInv.shellReach j
+  | handoffStandalone _ _ _ hs => exact { hInv with handoffReach := .step _ hInv.handoffReach hs }
   | recoverPolicy _ _ _ _ _ h t _ _ =>
     have hr := t.reachable (h ▸ hInv.policyReach)
     exact { hInv with policyReach := hr, policyInv := ProjectPolicy.reachable_inv hr }

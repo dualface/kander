@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"net/http"
 	"slices"
 	"strconv"
@@ -14,6 +15,40 @@ import (
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/statemachine/handoffcontract"
 )
+
+type handoffStopWriteProof struct {
+	TaskID         string `json:"task_id"`
+	FromGeneration uint64 `json:"from_generation"`
+	HostClientID   string `json:"host_client_id"`
+	ExecutionID    string `json:"execution_id"`
+	TokenHash      string `json:"token_hash"`
+}
+
+func stopWriteProofPath(taskID string) string {
+	return "handoff-stop-write-proof/" + taskID + ".json"
+}
+
+func (p *project) withStopWriteToken(out outcome) outcome {
+	if out.err != nil || out.status != http.StatusOK {
+		return out
+	}
+	var res api.HandoffCommitResult
+	raw, ok := out.body.(json.RawMessage)
+	if !ok {
+		data, err := json.Marshal(out.body)
+		if err != nil {
+			return outcome{err: err}
+		}
+		raw = data
+	}
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return outcome{err: err}
+	}
+	if res.Record.FromTaskID != "" && res.Record.FromExecutionID != "" && res.Record.FromGeneration != 0 && res.Record.HostClientID != "" {
+		res.StopWriteToken = p.server.stopWriteToken(p.info.ID, res.Record.FromTaskID, res.Record.FromExecutionID, res.Record.FromGeneration, res.Record.HostClientID)
+	}
+	return outcome{status: out.status, body: res}
+}
 
 func (s *Server) handoffRoutes(mux *routeTable) {
 	const task = "/api/v1/projects/{project}/tasks/{task}"
@@ -42,7 +77,7 @@ func (s *Server) handoffRoutes(mux *routeTable) {
 		if err := decode(r, &req); err != nil {
 			return outcome{err: err}
 		}
-		return p.confirmHandoffStopWrite(scopeOf(r), r.PathValue("task"), req, r.Header.Get(api.HeaderClientID), holderOf(r))
+		return p.confirmHandoffStopWrite(scopeOf(r), r.PathValue("task"), req, r.Header.Get(api.HeaderClientID), holderOf(r), r.Header.Get(api.HeaderHandoffStopWriteToken))
 	})
 	s.projectRoute(mux, "GET /api/v1/projects/{project}/start-authorizations", func(p *project, r *http.Request) outcome {
 		if err := requireHandoffProtocolHeader(r); err != nil {
@@ -395,6 +430,11 @@ func (p *project) commitHandoff(scope receiptScope, taskID string, req api.Hando
 			if chain.Freeze.HeadBaseCommit != "" && chain.Freeze.HeadBaseCommit != req.HeadBaseCommit {
 				baseMatch = false
 			}
+			if latest, lErr := p.latestDeliveryTx(&tx.ReadTx, chain.HeadTaskID); lErr != nil {
+				return lErr
+			} else if latest != nil && latest.Purpose == "baseline" && latest.Commit != req.HeadBaseCommit {
+				baseMatch = false
+			}
 			auth, authContractMatch, err := p.matchingAuthorizationForSuccessorTx(&tx.ReadTx, succSnap, chain.IntegrationTarget)
 			if err != nil {
 				return err
@@ -454,6 +494,16 @@ func (p *project) commitHandoff(scope receiptScope, taskID string, req api.Hando
 			if err := tx.PutHandoffRecord(rec); err != nil {
 				return err
 			}
+			swToken := p.server.stopWriteToken(p.info.ID, id, claim.ExecutionID, claim.Generation, hostClientID)
+			if err := p.putServiceJSON(tx, stopWriteProofPath(id), handoffStopWriteProof{
+				TaskID:         id,
+				FromGeneration: claim.Generation,
+				HostClientID:   hostClientID,
+				ExecutionID:    claim.ExecutionID,
+				TokenHash:      tokenHash(swToken),
+			}); err != nil {
+				return err
+			}
 
 			var createdIntent *board.SuccessorStartIntent
 			if auth != nil && authContractMatch {
@@ -494,10 +544,10 @@ func (p *project) commitHandoff(scope receiptScope, taskID string, req api.Hando
 		p.orderPublished(orders)
 		return outcome{status: http.StatusOK, body: res}
 	}
-	return p.idempotent(scope, "handoff:"+id, req, run, func() (outcome, bool) { return outcome{}, false })
+	return p.withStopWriteToken(p.idempotent(scope, "handoff:"+id, req, run, func() (outcome, bool) { return outcome{}, false }))
 }
 
-func (p *project) confirmHandoffStopWrite(scope receiptScope, taskID string, req api.HandoffStopWriteRequest, clientID string, h holder) outcome {
+func (p *project) confirmHandoffStopWrite(scope receiptScope, taskID string, req api.HandoffStopWriteRequest, clientID string, h holder, swToken string) outcome {
 	id, err := board.NormalizeTaskID(taskID)
 	if err != nil {
 		return outcome{err: err}
@@ -544,12 +594,24 @@ func (p *project) confirmHandoffStopWrite(scope receiptScope, taskID string, req
 			if err != nil {
 				return err
 			}
-			originHost := claimFound &&
+			var proof handoffStopWriteProof
+			proofFound, err := p.readServiceJSON(&tx.ReadTx, stopWriteProofPath(id), &proof)
+			if err != nil {
+				return err
+			}
+			proofMatch := proofFound &&
+				swToken != "" &&
+				tokenHash(swToken) == proof.TokenHash &&
+				proof.FromGeneration == rec.FromGeneration &&
+				proof.HostClientID == rec.HostClientID &&
+				clientID == rec.HostClientID
+			claimMatch := claimFound &&
 				h.token != "" &&
 				tokenHash(h.token) == claim.TokenHash &&
 				h.generation == rec.FromGeneration &&
 				claim.ClientID == rec.HostClientID &&
 				clientID == rec.HostClientID
+			originHost := proofMatch || claimMatch
 			payloadMatch := toID == rec.ToTaskID &&
 				req.FromGeneration == rec.FromGeneration &&
 				req.WorktreeID == rec.WorktreeID &&

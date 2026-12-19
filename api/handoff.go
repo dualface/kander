@@ -7,6 +7,8 @@ import (
 )
 
 const (
+	HeaderHandoffStopWriteToken = "Kander-Handoff-Stop-Write-Token"
+
 	StartModeManual      = "manual"
 	StartModeAutoAdvance = "auto_advance"
 
@@ -47,10 +49,11 @@ type HandoffCommitRequest struct {
 }
 
 type HandoffCommitResult struct {
-	Task     Task                        `json:"task"`
-	Record   board.HandoffRecord         `json:"record"`
-	Intent   *board.SuccessorStartIntent `json:"intent,omitempty"`
-	Replayed bool                        `json:"replayed,omitzero"`
+	Task           Task                        `json:"task"`
+	Record         board.HandoffRecord         `json:"record"`
+	Intent         *board.SuccessorStartIntent `json:"intent,omitempty"`
+	StopWriteToken string                      `json:"stop_write_token,omitempty"`
+	Replayed       bool                        `json:"replayed,omitzero"`
 }
 
 type HandoffStopWriteRequest struct {

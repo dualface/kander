@@ -150,24 +150,10 @@ theorem neg_cross_route_actions (u v : UnifiedState) :
             simp [yes] at original
         · cases bStep
       · cases a
-    rcases hCancel with ⟨key, t', ⟨_, q, b⟩, second⟩ | ⟨_, _, _, mid, _, _, hmid, hEq⟩
+    rcases hCancel with ⟨key, t', ⟨_, q, b⟩, second⟩ | ⟨_, _, _, mid, _, _, ⟨key, t', ⟨_, q, b⟩, second⟩, hEq⟩
     · exact checkCancel key t' q ⟨congrArg (fun s => s.control.otherOrders) second, congrArg (fun s => s.startOrder) second⟩ b
-    · rcases hmid with ⟨key, t', ⟨_, q, b⟩, second⟩ | rfl
-      · exact checkCancel key t' q
-          ⟨by rw [hEq, second]; rfl, by rw [hEq, second]⟩ b
-      · have eq1 : taskOrder v.control v.startOrder id = t := by
-          rw [first]; dsimp only; rw [read_written_order, ite_eq_left rfl]
-        have eq2 : taskOrder v.control v.startOrder id = taskOrder mid.control mid.startOrder id := by
-          rw [hEq]; rfl
-        have eq := eq1.symm.trans eq2
-        rw [StartOrder.step_accept] at a
-        split at a
-        · rename_i yes
-          have fact := StartOrder.enc_inj (Option.some.inj a)
-          rw [eq] at fact
-          have original := congrArg StartOrder.Ord.st fact
-          simp [yes] at original
-        · cases a
+    · exact checkCancel key t' q
+        ⟨by rw [hEq, second], by rw [hEq, second]⟩ b
   · rintro ne ⟨_, _, _, _, _, _, h⟩
     exact ne (congrArg ReviewPublicationProgress.MultiPubState.rosterParts h).symm
   · rintro ne ⟨_, _, _, _, _, _, ⟨_, h⟩ | ⟨h, _⟩⟩ <;>
@@ -206,6 +192,50 @@ theorem neg_gc_cross_surface (u v : UnifiedState) :
     · rintro (h | ⟨k, s, _, h⟩) <;> exact ne (congrArg (fun x => x.control.reviewCompaction) h).symm
     · rintro ⟨_, _, _, _, _, _, h⟩
       exact ne (congrArg (fun x => x.control.reviewCompaction) h).symm
+
+theorem neg_handoff_commit_shell_only_refused (u : UnifiedState) (s : State)
+    (hNe : s ≠ u.control.handoff) :
+    ¬ entryAllows .postTaskHandoff u { u with control := { u.control with handoff := s } } := by
+  rintro (⟨_, _, _, _, _, _, mid1, mid2, _, _, hCard, hOrd, hEq⟩ | ⟨p, g, same, s', hRep, hEq⟩)
+  · obtain ⟨r, r', i, m, m', hRos, hMid1, hGet, hR', _, _, hCol2, hCol7, _⟩ := hCard
+    have hRosEq : mid2.roster = some r' := by
+      rcases hOrd with ⟨_, _, rfl⟩ | ⟨_, _, rfl⟩ <;> simp [hMid1]
+    have hSameRos := congrArg UnifiedState.roster hEq
+    simp only [hRos, hRosEq, Option.some.injEq] at hSameRos
+    have hDet := congrArg PlanRoster.detached hSameRos
+    rw [hR'] at hDet
+    have hElem := congrArg (fun xs => xs[i]?) hDet
+    dsimp only at hElem
+    have hLen : i < r.detached.length := (List.getElem?_eq_some_iff.mp hGet).1
+    have hSet : (MultiTakeoverModel.setSlot r.detached i m')[i]? = some m' := by
+      simp [MultiTakeoverModel.setSlot, hLen]
+    rw [hGet, hSet] at hElem
+    cases hElem
+    omega
+  · have hEqS : s = s' := by simpa using congrArg (fun x => x.control.handoff) hEq
+    subst hEqS
+    have hPres : s = u.control.handoff := by
+      unfold step at hRep
+      have hFind : HandoffContract.M.findEvent "replayHandoff" =
+          some Machines.HandoffContract.replayHandoffEvent := rfl
+      rw [hFind] at hRep
+      simp only [Option.bind_some] at hRep
+      cases hb : bindArgs HandoffContract.M p Machines.HandoffContract.replayHandoffEvent.args [natV g, boolV same] with
+      | none => simp [hb] at hRep
+      | some args =>
+        rw [hb] at hRep
+        simp only [Option.bind_some] at hRep
+        cases hg : eval { m := HandoffContract.M, params := p, state := u.control.handoff, args := args, bound := [] }
+            Machines.HandoffContract.replayHandoffEvent.guard with
+        | none => simp [hg] at hRep
+        | some gv =>
+          rw [hg] at hRep
+          simp only [Option.bind_some] at hRep
+          split at hRep
+          · simp only [Machines.HandoffContract.replayHandoffEvent, evalAssigns, Option.map_some, applyUpdates, Option.some.injEq, lookup, Option.getD_none] at hRep
+            simpa using hRep.symm
+          · cases hRep
+    exact hNe hPres
 
 theorem neg_import_cross_route {r1 r2 : ImportRoute} (hne : r1 ≠ r2) (u v : UnifiedState) :
     OnlyBoardImport r1 u v → ¬ entryAllows (importRouteEntry r2) u v := by

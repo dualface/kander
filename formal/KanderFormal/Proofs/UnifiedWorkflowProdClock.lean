@@ -103,12 +103,11 @@ theorem passive_expiry_not_a_write (cfg : UnifiedConfig) :
     · have h := ((txn.slot_frame (i := 0) (m := old) (n := expired) rfl rfl).resolve_left changed).2.2 rfl
       cases h.1
     · have hm : mid.multiTakeover.members = [expired] := (congrArg (fun s => s.multiTakeover.members) hEq).symm
-      rcases hmid with release | txn | rfl
+      rcases hmid with release | txn
       · have released := ((release.2.2 0 old expired rfl (by simp [hm])).resolve_left changed).2.2.1
         change 2 = 3 at released
         contradiction
       · have h := ((txn.slot_frame (i := 0) (m := old) (n := expired) rfl (by simp [hm])).resolve_left changed).2.2 rfl
         cases h.1
-      · exact diff hm.symm
 
 end KanderFormal.Proofs.UnifiedWorkflowRefinement

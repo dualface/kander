@@ -249,11 +249,10 @@ theorem ledger_rollback_and_fences :
   · cases congrArg (fun u => lookup "otherScopeWrites" u.control.serverReceipt) eq
   · have hRec : lookup "otherScopeWrites" receipt.control.serverReceipt =
         lookup "otherScopeWrites" mid.control.serverReceipt := by
-      rw [hEq]; rfl
-    rcases hmid with rel | ⟨_,_,_,_,_,eq⟩ | rfl
+      rw [hEq]
+    rcases hmid with rel | ⟨_,_,_,_,_,eq⟩
     · rw [rel.1] at hRec; cases hRec
     · rw [eq] at hRec; cases hRec
-    · cases hRec
 
 private def accepts (s : ProdState) (op : ExecutionAction) : Prop :=
   evalProdWrite cfg s (.core (taskOne op)) = .accepted (after s (taskOne op)) ∧

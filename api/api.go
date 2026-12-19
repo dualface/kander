@@ -275,6 +275,7 @@ type ClaimRequest struct {
 	PolicyRevision     uint64                   `json:"policy_revision,omitzero"`
 	BranchMode         string                   `json:"branch_mode,omitempty"`
 	StartOrderID       string                   `json:"start_order_id,omitempty"`
+	Launcher           string                   `json:"launcher,omitempty"`
 	PrerequisiteCheck  *PrerequisiteAttestation `json:"prerequisite_check,omitempty"`
 	StartMode          string                   `json:"start_mode,omitempty"`
 	AuthorizationID    string                   `json:"authorization_id,omitempty"`

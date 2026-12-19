@@ -114,6 +114,11 @@ func (p *project) publishDelivery(scope receiptScope, task string, input api.Del
 			if readErr != nil {
 				return readErr
 			}
+			if input.Purpose == "baseline" {
+				if err := p.checkAndBindHandoffBaselineTx(tx, task, input.Commit); err != nil {
+					return err
+				}
+			}
 			if serverdelivery.Keeps(kernel, deliveryParams) {
 				if err := tx.PutGroupDocument(serviceGroup, "delivery-history/"+task+"/"+digest(string(previous))+".json", previous); err != nil {
 					return err
