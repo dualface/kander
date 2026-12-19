@@ -51,7 +51,7 @@ var waitLocalServer = func(ctx context.Context, dir, target string, prog service
 }
 
 func newServerController() (servicectl.Controller, func()) {
-	if command.JSON() {
+	if command.JSON() || serverQuestionsSuspended.Load() {
 		return servicectl.Controller{}, func() {}
 	}
 	tty := false
@@ -95,6 +95,10 @@ func confirmServer(message string) bool {
 }
 
 func prepareServer(ctx context.Context, c *client.Client, cfg *config.Config) (bool, error) {
+	return prepareServerWith(ctx, c, cfg, nil)
+}
+
+func prepareServerWith(ctx context.Context, c *client.Client, cfg *config.Config, onRemark func(code, text string)) (bool, error) {
 	target := config.ServerURL(cfg)
 	v, err := c.CheckCompatible(ctx)
 	if !servicectl.Local(target) {
@@ -196,7 +200,7 @@ func prepareServer(ctx context.Context, c *client.Client, cfg *config.Config) (b
 				return true, err
 			}
 			if selfStart {
-				remark("server_self_started", config.Text("remote.server_self_started", target, dir, filepath.Join(dir, "server.log")))
+				emitRemark(onRemark, "server_self_started", config.Text("remote.server_self_started", target, dir, filepath.Join(dir, "server.log")))
 			}
 			checkCtx, checkCancel := servicectl.FreshTimeoutContext(fresh, 30*time.Second)
 			v, err = c.CheckCompatible(checkCtx)
@@ -217,7 +221,7 @@ func prepareServer(ctx context.Context, c *client.Client, cfg *config.Config) (b
 			return prompted, errors.New(config.Text("remote.server_restart_required", v.ServerVersion, version.String()))
 		}
 		if !checked {
-			remark("server_version_warning", config.Text("remote.server_version_warning", v.ServerVersion, version.String()))
+			emitRemark(onRemark, "server_version_warning", config.Text("remote.server_version_warning", v.ServerVersion, version.String()))
 		}
 		return prompted, nil
 	}

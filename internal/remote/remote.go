@@ -178,6 +178,8 @@ type OpenOptions struct {
 	LocalBinding bool
 
 	SkipWorkerStart bool
+
+	OnRemark func(code, text string)
 }
 
 func Open(ctx context.Context, cfg *config.Config, dir string) (*Session, error) {
@@ -212,7 +214,7 @@ func openWith(ctx context.Context, cfg *config.Config, dir string, options OpenO
 	if err != nil {
 		return nil, err
 	}
-	prompted, err := prepareServer(ctx, c, cfg)
+	prompted, err := prepareServerWith(ctx, c, cfg, options.OnRemark)
 	if err != nil {
 		return nil, err
 	}
@@ -228,7 +230,7 @@ func openWith(ctx context.Context, cfg *config.Config, dir string, options OpenO
 
 	if !options.SkipWorkerStart {
 		if err := ensureCredentialWorker(home); err != nil {
-			remark("worker_start_failed", config.Text("remote.worker_start_failed", err.Error()))
+			emitRemark(options.OnRemark, "worker_start_failed", config.Text("remote.worker_start_failed", err.Error()))
 		}
 	}
 	repository, err := ResolveRepositoryBinding(ctx, home, dir, false)
@@ -276,7 +278,7 @@ func openWith(ctx context.Context, cfg *config.Config, dir string, options OpenO
 		}
 		return nil, ErrUnsafeOrigin
 	}
-	applySessionPolicy(cfg, info, cacheErr, options.QuietPolicy)
+	applySessionPolicyWith(cfg, info, cacheErr, options.QuietPolicy, options.OnRemark)
 	return &Session{afterQuestion: prompted, operationBudget: operationBudget, ServerURL: config.ServerURL(cfg), Client: c, Project: c.Project(info.ID), Info: info, Home: home, config: cfg, localBindingDeferred: c.Protocol() >= 6 && repository.Local != "" && info.Remote == ""}, nil
 }
 
