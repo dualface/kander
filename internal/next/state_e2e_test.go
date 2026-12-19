@@ -19,6 +19,7 @@ import (
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/command/commandtest"
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/server"
 	"github.com/dualface/kander/v2/internal/testassert"
@@ -483,6 +484,7 @@ func TestNextSendsZeroServerWritesEndToEnd(t *testing.T) {
 
 func TestWorkingUnrecordedBaselineIncludesBaseInSkip(t *testing.T) {
 	repo := initCommittedMainRepo(t)
+	skip := "kander review skip " + shellArg(process.AgentPath(repo)) + " " + testTaskID + " --reason <reason>"
 	baseSHA := runGit(t, repo, "rev-parse", "HEAD")
 	runGit(t, repo, "checkout", "-b", "task-branch")
 	testkit.WriteFile(t, filepath.Join(repo, "doc.md"), "change\n")
@@ -506,7 +508,7 @@ func TestWorkingUnrecordedBaselineIncludesBaseInSkip(t *testing.T) {
 		testassert.True(t, !snap.HasRecordedBaseline, "no recorded baseline")
 		testassert.Eq(t, snap.GitMergeBase, baseSHA, "measured merge-base")
 		res := Derive(snap)
-		testassert.Contains(t, strings.Join(res.Commands, "\n"), "kander review skip "+repo+" "+testTaskID+" --reason <reason> --base "+baseSHA, "skip command must include --base")
+		testassert.Contains(t, strings.Join(res.Commands, "\n"), skip+" --base "+baseSHA, "skip command must include --base")
 	})
 
 	t.Run("recorded_baseline_omits_base_flag", func(t *testing.T) {
@@ -528,8 +530,8 @@ func TestWorkingUnrecordedBaselineIncludesBaseInSkip(t *testing.T) {
 		testassert.True(t, snap.HasRecordedBaseline, "recorded baseline detected")
 		res := Derive(snap)
 		joined := strings.Join(res.Commands, "\n")
-		testassert.Contains(t, joined, "kander review skip "+repo+" "+testTaskID+" --reason <reason>", "skip command")
-		testassert.NotContains(t, joined, "kander review skip "+repo+" "+testTaskID+" --reason <reason> --base", "skip command omits redundant --base when baseline recorded")
+		testassert.Contains(t, joined, skip, "skip command")
+		testassert.NotContains(t, joined, skip+" --base", "skip command omits redundant --base when baseline recorded")
 	})
 }
 

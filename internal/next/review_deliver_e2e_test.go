@@ -27,7 +27,15 @@ import (
 	"github.com/dualface/kander/v2/internal/server"
 	"github.com/dualface/kander/v2/internal/testassert"
 	"github.com/dualface/kander/v2/internal/testkit"
+	"github.com/dualface/kander/v2/internal/testtemp"
 )
+
+func TestMain(m *testing.M) {
+	if runtime.GOOS == "windows" && len(os.Args) >= 3 && os.Args[1] == "review" && os.Args[2] == "job-bootstrap" {
+		os.Exit(commandtest.Run(review.NewCommand(), os.Args[2:]...))
+	}
+	os.Exit(testtemp.Run(m))
+}
 
 func e2eGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
@@ -73,11 +81,6 @@ func main() {
 }
 
 func TestIncrementalRereviewCommandPassesRealReviewAdvanceValidation(t *testing.T) {
-	restoreWorker := remote.UseWorkerStarterForTest(func(home, executable string) (*remote.WorkerProcess, error) {
-		return nil, nil
-	})
-	t.Cleanup(restoreWorker)
-
 	t.Setenv(remote.EnvExecutionID, "")
 	t.Setenv(remote.EnvCoordinatorExecutionID, "")
 	isolatedTmp := t.TempDir()
@@ -340,11 +343,6 @@ func TestIncrementalRereviewCommandPassesRealReviewAdvanceValidation(t *testing.
 }
 
 func TestDeliverStatusValuesMatchNextCompletionGuidance(t *testing.T) {
-	restoreWorker := remote.UseWorkerStarterForTest(func(home, executable string) (*remote.WorkerProcess, error) {
-		return nil, nil
-	})
-	t.Cleanup(restoreWorker)
-
 	t.Setenv(remote.EnvExecutionID, "")
 	t.Setenv(remote.EnvCoordinatorExecutionID, "")
 	t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))

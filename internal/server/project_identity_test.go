@@ -231,7 +231,6 @@ func runProjectsCommand(t *testing.T, args ...string) (int, string, string) {
 }
 
 func TestProjectsCommandListsWhileServingAndStopped(t *testing.T) {
-	t.Parallel()
 	dir := FastTempDir(t)
 
 	fixed := time.Now().UTC()
@@ -280,7 +279,6 @@ func TestProjectsCommandListsWhileServingAndStopped(t *testing.T) {
 }
 
 func TestProjectsCommandWithoutDataListsNothing(t *testing.T) {
-	t.Parallel()
 	dir := filepath.Join(FastTempDir(t), "missing")
 	code, out, errOut := runProjectsCommand(t, "--data", dir, "--json")
 	testassert.False(t, code != 0 || strings.TrimSpace(out) != `{"projects":[]}`, "exit %d: %q %q", code, out, errOut)
@@ -291,7 +289,6 @@ func TestProjectsCommandWithoutDataListsNothing(t *testing.T) {
 }
 
 func TestProjectsCommandRefusesOlderRegistries(t *testing.T) {
-	t.Parallel()
 	dir := FastTempDir(t)
 	testassert.NoErr(t, writeJSON(dir, "projects.json", registry{Projects: []api.Project{{ID: "p-945270e12a51f03a", Name: "golf"}}}))
 

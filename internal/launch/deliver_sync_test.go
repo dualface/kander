@@ -112,6 +112,8 @@ func TestDeliverStep5DirtyWorktreeRespectsDirtySubmoduleWithIgnoreDirty(t *testi
 	ownBranch := env.pushRemoteTaskBranch(taskDir, task.TaskID, "g1", commit)
 
 	subFile := filepath.Join(env.mainDir, "sub", "sub.txt")
+	original, err := os.ReadFile(subFile)
+	testassert.NoErr(t, err)
 	testassert.NoErr(t, os.WriteFile(subFile, []byte("dirty\n"), 0o600))
 	testassert.Eq(t, deliverTestGit(t, env.mainDir, "status", "--porcelain=v1", "--untracked-files=all", "-z"), "", "precondition: default ignore=dirty hides dirty submodule")
 
@@ -128,7 +130,7 @@ func TestDeliverStep5DirtyWorktreeRespectsDirtySubmoduleWithIgnoreDirty(t *testi
 	testassert.NoErr(t, err)
 	testassert.Eq(t, string(raw), "dirty\n", "dirty submodule file must remain untouched")
 
-	testassert.NoErr(t, os.WriteFile(subFile, []byte("v1\n"), 0o600))
+	testassert.NoErr(t, os.WriteFile(subFile, original, 0o600))
 	rerun, err := executeDeliver(t.Context(), env.session, env.cfg, taskDir, task.TaskID, "ref-dirty-sub")
 	testassert.NoErr(t, err)
 	testassert.True(t, rerun.LocalSync != nil && rerun.LocalSync.Status == deliverSyncSynced)
