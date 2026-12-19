@@ -67,7 +67,7 @@ table of `project.sqlite` (no separate rebuildable index or card migration
 is needed).
 
 When request cards were introduced, the wire changes were additive on
-protocol 3 (the current server speaks protocol 11, minimum 5). Old clients
+protocol 3 (the current server speaks protocol 12, minimum 5; see [Distributed server](distributed-server.md#protocol)). Old clients
 ignore the response field, and a new client omits `description` when
 creating an ordinary card. An older service strictly rejects an unknown
 non-empty `description` field instead of silently discarding it. Creation
@@ -193,7 +193,7 @@ route. Board import and offline maintenance are administrative operations, not
 moves, and preserve the states they bring in.
 
 Confirmation was introduced as an additive route, error code, and record
-on protocol 3 (the current server speaks protocol 11, minimum 5). Older
+on protocol 3 (the current server speaks protocol 12, minimum 5; see [Distributed server](distributed-server.md#protocol)). Older
 servers return 404 for the route. Older clients still get a failed ordinary
 move with a server message when they try to admit a request card. Existing
 host hooks are unchanged.

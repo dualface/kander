@@ -26,14 +26,6 @@ import (
 	"github.com/dualface/kander/v2/internal/statemachine/workerguards"
 )
 
-// The resident worker of a host takes the start orders other hosts direct at
-// it. For every server of the projects registered in host.json it sends a
-// heartbeat that long-polls for orders, accepts each pending order at once, and
-// runs `kander start` for the accepted orders one after the other, as a child
-// in the registered directory of the project. The child is detached, so a
-// worker that exits or restarts leaves it and the agent it starts running.
-
-// Defaults of the host agent; Options overrides them in tests.
 const (
 	defaultHostRescan     = 5 * time.Second
 	defaultHeartbeatWait  = api.HostHeartbeatMaxWait
@@ -44,36 +36,21 @@ const (
 	startChildOutputLimit = 1 << 20
 )
 
-// hostAgent runs the heartbeats of one worker and its queue of orders.
 type hostAgent struct {
-	o Options
-	// env is the worker's base environment (environment.go); nil when it resolves none.
+	o        Options
 	env      *environment
 	workerID string
 	log      *slog.Logger
 	queue    chan queuedOrder
-	// mu guards the order queue state and heartbeat loops. While paused,
-	// execute waits for the next handover decision before starting an order.
-	mu      sync.Mutex
-	paused  chan struct{}
-	running bool
-	// known holds the orders queued with their server so the worker
-	// does not run an order twice. A
-	// new process runs the orders accepted earlier that are not final again, and
-	// the launch receipt of the order keeps that from starting a second agent.
-	// An order a heartbeat of its server no longer lists is final and forgotten.
-	known map[string]string
-	// outcomes holds the failure of each order this worker has not reported
-	// yet: the read or the report did not reach the server. A heartbeat that
-	// still lists the order queues the report again once its backoff passed,
-	// with the same idempotency key, until the server records it or a read shows
-	// the order ended or bound to a claim.
+	mu       sync.Mutex
+	paused   chan struct{}
+	running  bool
+	known    map[string]string
 	outcomes map[string]*orderOutcome
 	loops    map[string]context.CancelFunc
 	wg       sync.WaitGroup
 }
 
-// orderOutcome is a failure of an order that waits for its report.
 type orderOutcome struct {
 	failure api.StartOrderFailure
 	key     string
@@ -103,15 +80,11 @@ func (w *loop) stopHost() {
 	}
 }
 
-// startHostAgent starts the host agent when the worker takes orders and
-// returns the function that stops it.
 func (w *loop) startHostAgent(ctx context.Context) func() {
 	if !w.o.AcceptOrders {
 		return func() {}
 	}
 	h := &hostAgent{o: w.o, env: w.env, workerID: w.instance, log: w.o.Logger.With("component", "host"), queue: make(chan queuedOrder, 64), known: map[string]string{}, outcomes: map[string]*orderOutcome{}, loops: map[string]context.CancelFunc{}}
-	// A failed handover may have interrupted a report retry. Keep the
-	// original idempotency key, but let the next heartbeat queue the retry.
 	if previous := w.host; previous != nil {
 		for id, outcome := range previous.outcomes {
 			outcome.queued = false
@@ -131,8 +104,6 @@ func (w *loop) startHostAgent(ctx context.Context) func() {
 	}
 }
 
-// supervise keeps one heartbeat loop per server of the registered projects,
-// reading host.json again every rescan interval.
 func (h *hostAgent) supervise(ctx context.Context) {
 	defer h.wg.Done()
 	ticker := time.NewTicker(h.o.HostRescan)
@@ -172,9 +143,6 @@ func (h *hostAgent) reconcileLoops(ctx context.Context, urls []string) {
 	}
 }
 
-// heartbeats reports this host to one server until ctx ends. A heartbeat
-// returns at once when an order is pending for this host, else after the
-// long-poll wait, and the next one follows at once; failures back off.
 func (h *hostAgent) heartbeats(ctx context.Context, url string) {
 	defer h.wg.Done()
 	log := h.log.With("server", url)
@@ -207,15 +175,11 @@ func (h *hostAgent) heartbeats(ctx context.Context, url string) {
 			log.Error("the server saw two workers of this client ID", "conflict", result.Host.Conflict)
 		}
 		if h.takeOrders(ctx, log, c, result.Orders) {
-			// An order stays pending after a failed acceptance; the server then
-			// answers the next heartbeat at once, so it waits a moment first.
 			backoff = time.Second
 		}
 	}
 }
 
-// beat sends one heartbeat with the projects of the server that pass the
-// registration check.
 func (h *hostAgent) beat(ctx context.Context, url string) (api.HostHeartbeatResult, *client.Client, error) {
 	id, err := remote.ClientID(h.o.Home)
 	if err != nil {
@@ -230,6 +194,12 @@ func (h *hostAgent) beat(ctx context.Context, url string) (api.HostHeartbeatResu
 		return api.HostHeartbeatResult{}, nil, err
 	}
 	c.Retries = 0
+	verCtx, verCancel := context.WithTimeout(ctx, 10*time.Second)
+	_, verErr := c.CheckCompatible(verCtx)
+	verCancel()
+	if verErr != nil {
+		return api.HostHeartbeatResult{}, c, verErr
+	}
 	record, err := remote.ReadHostRecord(h.o.Home)
 	if err != nil {
 		return api.HostHeartbeatResult{}, nil, err
@@ -261,15 +231,10 @@ func (h *hostAgent) beat(ctx context.Context, url string) (api.HostHeartbeatResu
 	return result, c, err
 }
 
-// errRegistration marks a registration check that failed.
 type errRegistration struct{ reason string }
 
 func (e errRegistration) Error() string { return e.reason }
 
-// checkRegistration verifies that a registered directory still is the
-// checkout of the project: it exists, it is a Git checkout, its configuration
-// binds the same server and project, and its origin or canonical local
-// identity matches the repository the server registered for the project.
 func checkRegistration(ctx context.Context, c *client.Client, reg remote.ProjectRegistration) error {
 	home, err := remote.Home()
 	if err != nil {
@@ -316,10 +281,6 @@ func checkRegistrationFor(ctx context.Context, c *client.Client, reg remote.Proj
 	return nil
 }
 
-// takeOrders accepts the pending orders of a heartbeat answer and queues them,
-// queues the accepted orders this worker did not run, and queues the failure
-// reports of accepted orders that are due again. It reports whether an
-// acceptance failed.
 func (h *hostAgent) takeOrders(ctx context.Context, log *slog.Logger, c *client.Client, orders []api.StartOrder) bool {
 	h.forgetFinished(c.ServerURL(), orders)
 	failed := false
@@ -364,8 +325,6 @@ func (h *hostAgent) takeOrders(ctx context.Context, log *slog.Logger, c *client.
 	return failed
 }
 
-// forgetFinished drops the known orders of a server that its heartbeat answer
-// no longer lists: they are final.
 func (h *hostAgent) forgetFinished(url string, orders []api.StartOrder) {
 	listed := map[string]bool{}
 	for _, order := range orders {
@@ -381,17 +340,12 @@ func (h *hostAgent) forgetFinished(url string, orders []api.StartOrder) {
 	}
 }
 
-// queuedOrder is an accepted order with the client of its server; report
-// queues the pending failure report of the order instead of its start.
 type queuedOrder struct {
 	order  api.StartOrder
 	client *client.Client
 	report bool
 }
 
-// pauseOrders fences the next start against handover. A detached start
-// already running must finish under the lock, with renewals still running.
-// The work loop retries on its next tick instead of waiting for the child.
 func (h *hostAgent) pauseOrders() bool {
 	if h == nil {
 		return true
@@ -435,8 +389,6 @@ func (h *hostAgent) beginOrder(ctx context.Context) bool {
 	return false
 }
 
-// execute runs the queued orders one at a time: one repository and one
-// terminal take one start at a time, as a person running kander start would.
 func (h *hostAgent) execute(ctx context.Context) {
 	defer h.wg.Done()
 	for {
@@ -459,12 +411,9 @@ func (h *hostAgent) execute(ctx context.Context) {
 	}
 }
 
-// run starts the task of one accepted order in the registered directory of its
-// project, then reports a failure the start left before its claim.
 func (h *hostAgent) run(ctx context.Context, c *client.Client, order api.StartOrder) {
 	log := h.log.With("order", order.ID, "task", order.TaskID)
 	project := c.Project(order.ProjectID)
-	// An order cancelled or ended while it waited in the queue is not run.
 	readCtx, cancelRead := context.WithTimeout(ctx, 30*time.Second)
 	current, err := project.StartOrder(readCtx, order.ID)
 	cancelRead()
@@ -512,7 +461,6 @@ func (h *hostAgent) run(ctx context.Context, c *client.Client, order api.StartOr
 	select {
 	case runErr = <-done:
 	case <-ctx.Done():
-		// The detached start keeps running; the next worker reads the order.
 		log.Info("worker stops while kander start runs; the start continues")
 		return
 	case <-time.After(startChildTimeout):
@@ -525,24 +473,15 @@ func (h *hostAgent) run(ctx context.Context, c *client.Client, order api.StartOr
 	if code == "" {
 		code, message = "start_without_claim", config.Text("host.start_without_claim")
 	}
-	// Only a start that never claimed leaves the order to the worker: a claim
-	// binds the generation, whose confirmation or end the server records. The
-	// report reads the order first and drops the failure of a bound order.
 	h.fail(ctx, log, project, order, code, message)
 }
 
-// noteStartFailure triggers a refresh of the base environment when the start did not find the
-// agent or the terminal program. The start looked them up in its own process, where the worker
-// sees no lookup: the code is the only sign that the PATH may be stale. The refresh is limited
-// like a lookup of the worker's own. The order is final and never run again; the refresh only
-// serves the next one.
 func (h *hostAgent) noteStartFailure(order api.StartOrder, code string) {
 	if code == startCodeExecutableNotFound && h.env != nil {
 		h.env.missed("kander start: " + order.Agent + " " + order.Launcher)
 	}
 }
 
-// fail records the failure of an order and reports it.
 func (h *hostAgent) fail(ctx context.Context, log *slog.Logger, project *client.Project, order api.StartOrder, code, message string) {
 	if len(message) > 2000 {
 		message = message[:2000]
@@ -553,10 +492,6 @@ func (h *hostAgent) fail(ctx context.Context, log *slog.Logger, project *client.
 	h.settle(ctx, log, project, order.ID)
 }
 
-// settle reports the pending failure of an order while a read shows the order
-// accepted and not bound to a claim; the failure of an order that ended or
-// bound a generation is dropped. A read or a report that fails keeps the
-// failure, and a later heartbeat queues it again after a growing backoff.
 func (h *hostAgent) settle(ctx context.Context, log *slog.Logger, project *client.Project, id string) {
 	h.mu.Lock()
 	out := h.outcomes[id]
@@ -603,7 +538,6 @@ func (h *hostAgent) dropOutcome(id string) {
 	h.mu.Unlock()
 }
 
-// registrationFor finds the registration of a project on the server of c.
 func registrationFor(record remote.HostRecord, c *client.Client, projectID string) (remote.ProjectRegistration, bool) {
 	for _, reg := range record.Projects {
 		if config.ProjectIDForName(reg.Project) == projectID && c.ServerURL() == reg.ServerURL {
@@ -613,7 +547,6 @@ func registrationFor(record remote.HostRecord, c *client.Client, projectID strin
 	return remote.ProjectRegistration{}, false
 }
 
-// startArguments are the arguments of the kander start of an order.
 func startArguments(order api.StartOrder) []string {
 	args := []string{"start", "--json"}
 	if order.Agent != "" {
@@ -625,13 +558,6 @@ func startArguments(order api.StartOrder) []string {
 	return append(args, order.TaskID)
 }
 
-// startEnvironment is the environment of the kander start of an order: the
-// base environment of the worker, without the execution variables and without
-// the managed mark, with the config_home.env values the scan recorded for the
-// project's agents, the client home of this worker, and the order. A base
-// environment that a resolution of the user environment or the interactive
-// snapshot produced keeps its PATH, which lists the scan's directories already;
-// any other uses the PATH of the scan.
 func startEnvironment(home, order string, record remote.HostRecord, scan remote.ProjectScan, base []string, envSource string) []string {
 	extra := map[string]string{remote.EnvClientHome: home, process.EnvStartOrder: order}
 	if !ownsPath(envSource) && record.Scan != nil && record.Scan.Path != "" {
@@ -655,12 +581,8 @@ func startEnvironment(home, order string, record remote.HostRecord, scan remote.
 	return append(kept, entries...)
 }
 
-// startCodeExecutableNotFound is the JSON error code of a kander start that did not find the
-// agent or the terminal program on its PATH.
 const startCodeExecutableNotFound = "executable_not_found"
 
-// childFailure takes the code and message of the JSON error the start wrote
-// on stderr, else the exit status.
 func childFailure(stderr []byte, runErr error) (code, message string) {
 	scanner := bufio.NewScanner(bytes.NewReader(stderr))
 	scanner.Buffer(make([]byte, 0, 64<<10), startChildOutputLimit)
@@ -692,7 +614,6 @@ func childFailure(stderr []byte, runErr error) (code, message string) {
 	return "start_not_finished", text
 }
 
-// limited keeps at most n bytes of a stream and drops the rest.
 type limited struct {
 	w *bytes.Buffer
 	n int
@@ -705,8 +626,6 @@ func (l *limited) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// defaultStartExecutable is the binary of this worker, resolved through
-// symlinks so a replaced link still names a file.
 func defaultStartExecutable() (string, error) {
 	exe, err := os.Executable()
 	if err != nil {

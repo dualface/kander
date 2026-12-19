@@ -524,7 +524,7 @@ func runMove(task, state string, o moveOptions) error {
 
 	return withOperationSessionConfig(func(ctx context.Context, s *Session, cfg *config.Config) error {
 		if state == "working" && o.owner != "" {
-			return claim(ctx, s, task, o.owner, o.decision, o.cmd.Flags().Changed("decision"))
+			return claim(ctx, s, cfg, task, o.owner, o.decision, o.cmd.Flags().Changed("decision"))
 		}
 		req := api.Move{Authorization: authorization, DeliveryCommit: o.deliveryCommit, State: state, Result: o.result, Reason: o.reason, Decision: o.decision, DuplicateOf: o.duplicateOf}
 		if path := o.disposition; path != "" {
@@ -599,7 +599,7 @@ func reclaimRefusal(current *api.ClaimView, execution string) error {
 	return &api.Error{Code: api.CodeLeaseInvalid, Message: config.Text(key)}
 }
 
-func claim(ctx context.Context, s *Session, task, owner, decision string, decisionGiven bool) error {
+func claim(ctx context.Context, s *Session, cfg *config.Config, task, owner, decision string, decisionGiven bool) error {
 	execution := os.Getenv(EnvExecutionID)
 	if execution == "" {
 		execution = NewExecutionID()
@@ -608,6 +608,8 @@ func claim(ctx context.Context, s *Session, task, owner, decision string, decisi
 	var grant api.ClaimGrant
 	var err error
 	send := s.Project.Claim
+	var current api.Task
+	var cwd string
 	if decisionGiven {
 		if strings.TrimSpace(decision) == "" {
 			return fail(&api.Error{Code: api.CodeInvalidRequest, Message: config.Text("remote.reclaim_decision_required")})
@@ -615,7 +617,8 @@ func claim(ctx context.Context, s *Session, task, owner, decision string, decisi
 		if s.Client.Protocol() < 7 {
 			return fail(&api.Error{Code: api.CodeProtocolIncompatible, Message: config.Text("remote.reclaim_server_old")})
 		}
-		current, serr := s.Project.Show(ctx, task)
+		var serr error
+		current, serr = s.Project.Show(ctx, task)
 		if serr != nil {
 			return fail(serr)
 		}
@@ -627,10 +630,37 @@ func claim(ctx context.Context, s *Session, task, owner, decision string, decisi
 			return fail(err)
 		}
 		send = s.Project.Reclaim
+	} else {
+		var serr error
+		current, serr = s.Project.Show(ctx, task)
+		if serr != nil {
+			return fail(serr)
+		}
+		req.ExpectedRevision = current.Revision
+		if board.TaskGroupFrom(current.Text) == "" {
+			var cwdErr error
+			cwd, cwdErr = os.Getwd()
+			if cwdErr != nil {
+				return fail(cwdErr)
+			}
+		}
 	}
 	key := client.NewKey()
 	err = s.WithCurrentPolicy(ctx, func(revision uint64, branchMode string) error {
 		req.PolicyRevision, req.BranchMode = revision, branchMode
+		if !decisionGiven && board.TaskGroupFrom(current.Text) == "" {
+			effCfg := *cfg
+			if branchMode != "" {
+				effCfg.Git.BranchMode = branchMode
+			}
+			attest, verr := s.VerifyStandalonePrerequisites(ctx, cwd, &effCfg, current)
+			if verr != nil {
+				return verr
+			}
+			if s.Client.Protocol() >= api.PrerequisiteProtocolVersion {
+				req.PrerequisiteCheck = attest
+			}
+		}
 		var sendErr error
 		grant, sendErr = send(ctx, key, task, req)
 		return sendErr

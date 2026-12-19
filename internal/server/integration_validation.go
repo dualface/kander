@@ -177,7 +177,7 @@ func (p *project) integrationFacts(tx *board.Tx, input api.IntegrationRequest, e
 	}
 	purpose, _ := workflow.Purpose(input.Purpose)
 	var deliveries []string
-	review := tx.GroupIntegrationReview()
+	review := integrationReviewFn(tx, input.GroupID)
 	for _, member := range input.Members {
 		snapshot, err := tx.Snapshot(member.TaskID)
 		if err != nil {
@@ -248,4 +248,11 @@ func (p *project) integrationActorTx(r *board.ReadTx, input api.IntegrationReque
 		return p.requireGroupTx(r, input.GroupID, h)
 	}
 	return p.requireHolderTx(r, input.Members[0].TaskID, h)
+}
+
+func integrationReviewFn(tx *board.Tx, groupID string) func(string) (board.ReviewProgress, error) {
+	if groupID != "" {
+		return tx.GroupIntegrationReview()
+	}
+	return tx.IntegrationReview
 }

@@ -62,8 +62,8 @@ var workflowEffectPaths = map[string][]string{
 
 	"project.go claim": {
 		"call p.claimOrdersTx @ after 3 / callback p.writeTx / after 6 / orders, err = p.claimOrdersTx(&tx.ReadTx, entry.TaskID, req, r.Generation)",
-		"call tx.BeginTaskStartEntry @ after 3 / callback p.writeTx / after 9 / if req.Start != nil / moved, _, err = tx.BeginTaskStartEntry(entry, board.TaskStartInput{Owner: req.Owner, Session: req.Start.Session, Window: req.Start.Window, ExecResolved: req.Start.ExecResolved})",
-		"call tx.MoveEntry @ after 3 / callback p.writeTx / after 9 / else req.Start != nil / moved, err = tx.MoveEntry(entry, \"working\", board.MoveOptions{Owner: req.Owner})",
+		"call tx.BeginTaskStartEntry @ after 3 / callback p.writeTx / after 10 / if req.Start != nil / moved, _, err = tx.BeginTaskStartEntry(entry, board.TaskStartInput{Owner: req.Owner, Session: req.Start.Session, Window: req.Start.Window, ExecResolved: req.Start.ExecResolved})",
+		"call tx.MoveEntry @ after 3 / callback p.writeTx / after 10 / else req.Start != nil / moved, err = tx.MoveEntry(entry, \"working\", board.MoveOptions{Owner: req.Owner})",
 	},
 	"groups.go \"POST \" + base + \"/claim\"": {"call p.claimGroup @ after 1 / return p.claimGroup(r.Context(), scopeOf(r), r.PathValue(\"group\"), r.Header.Get(api.HeaderClientID), input, holderOf(r))"},
 

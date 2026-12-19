@@ -14,10 +14,11 @@ import (
 )
 
 const (
-	ProtocolVersion           = 11
-	MinProtocolVersion        = 5
-	AssessmentProtocolVersion = 10
-	EventProtocolVersion      = 11
+	ProtocolVersion             = 12
+	MinProtocolVersion          = 5
+	AssessmentProtocolVersion   = 10
+	EventProtocolVersion        = 11
+	PrerequisiteProtocolVersion = 12
 )
 
 const (
@@ -251,20 +252,27 @@ type Confirm struct {
 	ConfirmedBy      string `json:"confirmed_by,omitempty"`
 }
 
+type PrerequisiteAttestation struct {
+	TaskRevision uint64   `json:"task_revision"`
+	TargetBranch string   `json:"target_branch"`
+	VerifiedIDs  []string `json:"verified_ids"`
+}
+
 type ClaimRequest struct {
-	ExpectedRevision   uint64                  `json:"expected_revision,omitzero"`
-	ObservationTicket  string                  `json:"observation_ticket,omitempty"`
-	PreviousPresence   *AgentObservation       `json:"previous_presence,omitempty"`
-	Dispatch           *board.DispatchTakeover `json:"dispatch,omitempty"`
-	ClientID           string                  `json:"client_id"`
-	ExecutionID        string                  `json:"execution_id"`
-	Owner              string                  `json:"owner"`
-	Decision           string                  `json:"decision,omitempty"`
-	ExpectedGeneration uint64                  `json:"expected_generation,omitzero"`
-	Start              *StartInput             `json:"start,omitempty"`
-	PolicyRevision     uint64                  `json:"policy_revision,omitzero"`
-	BranchMode         string                  `json:"branch_mode,omitempty"`
-	StartOrderID       string                  `json:"start_order_id,omitempty"`
+	ExpectedRevision   uint64                   `json:"expected_revision,omitzero"`
+	ObservationTicket  string                   `json:"observation_ticket,omitempty"`
+	PreviousPresence   *AgentObservation        `json:"previous_presence,omitempty"`
+	Dispatch           *board.DispatchTakeover  `json:"dispatch,omitempty"`
+	ClientID           string                   `json:"client_id"`
+	ExecutionID        string                   `json:"execution_id"`
+	Owner              string                   `json:"owner"`
+	Decision           string                   `json:"decision,omitempty"`
+	ExpectedGeneration uint64                   `json:"expected_generation,omitzero"`
+	Start              *StartInput              `json:"start,omitempty"`
+	PolicyRevision     uint64                   `json:"policy_revision,omitzero"`
+	BranchMode         string                   `json:"branch_mode,omitempty"`
+	StartOrderID       string                   `json:"start_order_id,omitempty"`
+	PrerequisiteCheck  *PrerequisiteAttestation `json:"prerequisite_check,omitempty"`
 }
 
 type StartInput struct {

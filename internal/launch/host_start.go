@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
@@ -14,17 +15,10 @@ import (
 	"github.com/dualface/kander/v2/internal/remote"
 )
 
-// hostStartDefaultTimeout is how long kander start --host waits for the order
-// to finish; a start on the target host can take two minutes and more.
 const hostStartDefaultTimeout = 300
 
-// hostStartPoll bounds one wait for an event of the project between two reads
-// of the order.
 const hostStartPoll = 20 * time.Second
 
-// takeStartOrder returns the start order the resident worker passed to this
-// kander start and removes it from the environment of this process, so no
-// agent, terminal server, or later command started from here inherits it.
 func takeStartOrder() string {
 	order := os.Getenv(process.EnvStartOrder)
 	_ = os.Unsetenv(process.EnvStartOrder)
@@ -34,9 +28,6 @@ func takeStartOrder() string {
 	return order
 }
 
-// runHostStart is kander start --host: it starts the task on this host when the
-// name is this host's, and otherwise asks the server for a start order and
-// waits until it is final or the timeout passed.
 func runHostStart(host, agent, launcher string, timeout float64, task string) int {
 	home, err := remote.Home()
 	if err != nil {
@@ -64,7 +55,29 @@ func runHostStart(host, agent, launcher string, timeout float64, task string) in
 		return fail(err)
 	}
 	ctx, cancel = context.WithTimeout(context.Background(), remoteCall)
-	order, err := session.Project.CreateStartOrder(ctx, client.NewKey(), api.NewStartOrder{TaskID: task, Host: host, Agent: agent, Launcher: launcher})
+	shown, err := session.Project.Show(ctx, task)
+	cancel()
+	if err != nil {
+		return fail(err)
+	}
+	var prereqCheck *api.PrerequisiteAttestation
+	if board.TaskGroupFrom(shown.Text) == "" {
+		effCfg := *cfg
+		if mode := session.BranchMode(); mode != "" {
+			effCfg.Git.BranchMode = mode
+		}
+		ctx, cancel = context.WithTimeout(context.Background(), 2*time.Minute)
+		prereqCheck, err = session.VerifyStandalonePrerequisites(ctx, cwd, &effCfg, shown)
+		cancel()
+		if err != nil {
+			return fail(err)
+		}
+		if session.Client.Protocol() < api.PrerequisiteProtocolVersion {
+			prereqCheck = nil
+		}
+	}
+	ctx, cancel = context.WithTimeout(context.Background(), remoteCall)
+	order, err := session.Project.CreateStartOrder(ctx, client.NewKey(), api.NewStartOrder{TaskID: task, Host: host, Agent: agent, Launcher: launcher, PrerequisiteCheck: prereqCheck})
 	cancel()
 	if err != nil {
 		return fail(remote.HostRouteError(err))
@@ -79,8 +92,6 @@ func runHostStart(host, agent, launcher string, timeout float64, task string) in
 	return startOrderExit(order)
 }
 
-// waitStartOrder reads the order until it is final or timeout passed, waking
-// on the events of the project between two reads.
 func waitStartOrder(project remote.ProjectService, order api.StartOrder, timeout time.Duration) (api.StartOrder, error) {
 	deadline := time.Now().Add(timeout)
 	cursor := ""
@@ -112,8 +123,6 @@ func waitStartOrder(project remote.ProjectService, order api.StartOrder, timeout
 	return order, nil
 }
 
-// startOrderExit reports a final order, or the open one a timeout left.
-// started exits 0, another final state 1, and an order that is not final 3.
 func startOrderExit(order api.StartOrder) int {
 	status := 0
 	switch {

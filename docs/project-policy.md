@@ -132,7 +132,7 @@ On `policy_revision_stale` the client reads the policy again with the policy ref
 
 ### Protocol 4 (historical bump)
 
-When project policy enforcement was introduced, claims, group claims, and batch-creating review requests began carrying the policy revision, so the protocol moved from 3 to 4 (the current server speaks protocol 11 with minimum protocol 5; see [Distributed server](distributed-server.md#protocol)). A protocol 3 client would send no revision and bypass the checks, and the server decodes requests strictly, so neither side accepted the other.
+When project policy enforcement was introduced, claims, group claims, and batch-creating review requests began carrying the policy revision, so the protocol moved from 3 to 4 (the current server speaks protocol 12 with minimum protocol 5; see [Distributed server](distributed-server.md#protocol)). A protocol 3 client would send no revision and bypass the checks, and the server decodes requests strictly, so neither side accepted the other.
 
 ## Propagation
 
