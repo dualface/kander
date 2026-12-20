@@ -77,7 +77,7 @@ func recoverRemoteLaunch(ctx context.Context, service *remote.Session, journal *
 	}
 	grant, err := replayLaunchGrant(ctx, service, journal)
 	if err != nil {
-		return errors.Join(err, launchError("remote.launch_reconciliation_required", journal.Path))
+		return joinDescribedFailure(err, launchError("remote.launch_reconciliation_required", journal.Path))
 	}
 	current, err := service.Project.Show(ctx, value.TaskID)
 	if err != nil {
@@ -106,25 +106,40 @@ func recoverRemoteLaunch(ctx context.Context, service *remote.Session, journal *
 
 var saveClaimJournal = (*remote.ActionJournal).SaveDurable
 
+func joinDescribedFailure(cause, extra error) error {
+	joined := errors.Join(cause, extra)
+	code, causeMsg := command.Describe(cause)
+	_, extraMsg := command.Describe(extra)
+	status := 0
+	var failure *command.Failure
+	var usage *command.UsageError
+	switch {
+	case errors.As(cause, &failure) && failure.Status != 0:
+		status = failure.Status
+	case errors.As(cause, &usage):
+		status = 2
+	}
+	message := causeMsg
+	if extraMsg != "" {
+		if message != "" {
+			message += "\n"
+		}
+		message += extraMsg
+	}
+	return &command.Failure{
+		Code:    code,
+		Status:  status,
+		Message: message,
+		Err:     joined,
+	}
+}
+
 func failClaimJournal(journal *remote.ActionJournal, cause error) error {
 	previousPhase := journal.Value.Phase
 	journal.Value.Phase = "failed"
 	if saveErr := saveClaimJournal(journal); saveErr != nil {
 		journal.Value.Phase = previousPhase
-		joined := errors.Join(cause, saveErr)
-		code, causeMsg := command.Describe(cause)
-		_, saveMsg := command.Describe(saveErr)
-		status := 0
-		var failure *command.Failure
-		if errors.As(cause, &failure) {
-			status = failure.Status
-		}
-		return &command.Failure{
-			Code:    code,
-			Status:  status,
-			Message: causeMsg + "\n" + saveMsg,
-			Err:     joined,
-		}
+		return joinDescribedFailure(cause, saveErr)
 	}
 	return cause
 }

@@ -10,6 +10,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/command/commandtest"
 	"github.com/dualface/kander/v2/internal/config"
@@ -325,4 +326,209 @@ func TestClaimJournalPolicyRefreshSuccessRetriesOnceWithSameKey(t *testing.T) {
 		testassert.Eq(t, shown.State, "todo")
 		testassert.True(t, shown.Claim == nil)
 	})
+}
+
+func TestRecoverRemoteLaunchClaimPendingPolicyRefreshFailureIncludesReconciliationHint(t *testing.T) {
+	errDial := errors.New("connection refused")
+	errTransport := &client.TransportError{Err: errDial}
+	errPersist := errors.New("claim journal write failed")
+	errSync := errors.New("claim journal sync failed")
+	errCustomCause := errors.New("policy gate rejected")
+	errCustomFailure := &command.Failure{
+		Code:    "custom_refresh_blocked",
+		Status:  4,
+		Message: "refresh blocked by policy gate",
+		Err:     errCustomCause,
+	}
+
+	cases := []struct {
+		name            string
+		withPrereq      bool
+		policyErr       error
+		injectSave      func(t *testing.T)
+		wantCode        string
+		wantExit        int
+		wantCause       error
+		wantCauseText   string
+		wantSaveErr     error
+		wantUnreachable bool
+		wantPolicyCalls int
+		wantMemory      string
+		wantDisk        string
+	}{
+		{
+			name:      "transport-error/save-write-error",
+			policyErr: errTransport,
+			injectSave: func(t *testing.T) {
+				orig := saveClaimJournal
+				t.Cleanup(func() { saveClaimJournal = orig })
+				saveClaimJournal = func(*remote.ActionJournal) error { return errPersist }
+			},
+			wantCode:        remote.CodeUnreachable,
+			wantExit:        1,
+			wantCause:       errDial,
+			wantCauseText:   errDial.Error(),
+			wantSaveErr:     errPersist,
+			wantUnreachable: true,
+			wantPolicyCalls: 1,
+			wantMemory:      "claim-pending",
+			wantDisk:        "claim-pending",
+		},
+		{
+			name:      "transport-error/save-sync-error",
+			policyErr: errTransport,
+			injectSave: func(t *testing.T) {
+				t.Cleanup(remote.UseActionSyncForTest(func(root, path string) error { return errSync }))
+			},
+			wantCode:        remote.CodeUnreachable,
+			wantExit:        1,
+			wantCause:       errDial,
+			wantCauseText:   errDial.Error(),
+			wantSaveErr:     errSync,
+			wantUnreachable: true,
+			wantPolicyCalls: 1,
+			wantMemory:      "claim-pending",
+			wantDisk:        "failed",
+		},
+		{
+			name:            "transport-error/save-ok",
+			policyErr:       errTransport,
+			wantCode:        remote.CodeUnreachable,
+			wantExit:        1,
+			wantCause:       errDial,
+			wantCauseText:   errDial.Error(),
+			wantUnreachable: true,
+			wantPolicyCalls: 1,
+			wantMemory:      "failed",
+			wantDisk:        "failed",
+		},
+		{
+			name:      "custom-status-failure/save-write-error",
+			policyErr: errCustomFailure,
+			injectSave: func(t *testing.T) {
+				orig := saveClaimJournal
+				t.Cleanup(func() { saveClaimJournal = orig })
+				saveClaimJournal = func(*remote.ActionJournal) error { return errPersist }
+			},
+			wantCode:        "custom_refresh_blocked",
+			wantExit:        4,
+			wantCause:       errCustomCause,
+			wantCauseText:   errCustomFailure.Message,
+			wantSaveErr:     errPersist,
+			wantPolicyCalls: 1,
+			wantMemory:      "claim-pending",
+			wantDisk:        "claim-pending",
+		},
+		{
+			name:       "prerequisite-stale/save-write-error",
+			withPrereq: true,
+			injectSave: func(t *testing.T) {
+				orig := saveClaimJournal
+				t.Cleanup(func() { saveClaimJournal = orig })
+				saveClaimJournal = func(*remote.ActionJournal) error { return errPersist }
+			},
+			wantCode:        api.CodePolicyRevisionStale,
+			wantExit:        1,
+			wantSaveErr:     errPersist,
+			wantPolicyCalls: 0,
+			wantMemory:      "claim-pending",
+			wantDisk:        "claim-pending",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var prereq *api.PrerequisiteAttestation
+			if tc.withPrereq {
+				prereq = &api.PrerequisiteAttestation{
+					TaskRevision: 1,
+					TargetBranch: "v2",
+					BaseCommit:   "0123456789abcdef0123456789abcdef01234567",
+					VerifiedIDs:  []string{"20261219-prereq-task"},
+				}
+			}
+			slug := "recover-" + strings.ReplaceAll(tc.name, "/", "-")
+			session, probe, task, journal, _ := newStaleClaimJournalFixture(t, slug, prereq)
+			probe.policyErr = tc.policyErr
+			if tc.injectSave != nil {
+				tc.injectSave(t)
+			}
+
+			claimKey := journal.Value.ClaimKey
+			execID := journal.Value.ExecutionID
+			receiptPath := journal.Path
+			wantHint := config.Text("remote.launch_reconciliation_required", receiptPath)
+
+			err := recoverRemoteLaunch(t.Context(), session, journal)
+			testassert.Err(t, err)
+
+			code, descMsg := command.Describe(err)
+			testassert.Eq(t, code, tc.wantCode)
+			testassert.True(t, strings.Contains(descMsg, receiptPath), "Describe missing receipt path %q: %q", receiptPath, descMsg)
+			testassert.True(t, strings.Contains(descMsg, wantHint), "Describe missing hint %q: %q", wantHint, descMsg)
+
+			var launchErr *Error
+			testassert.True(t, errors.As(err, &launchErr), "missing launch reconciliation error in %v", err)
+			testassert.Eq(t, launchErr.Code, "remote.launch_reconciliation_required")
+			if tc.wantCause != nil {
+				testassert.True(t, errors.Is(err, tc.wantCause), "missing cause %v in %v", tc.wantCause, err)
+			}
+			if tc.wantUnreachable {
+				testassert.True(t, client.IsUnreachable(err), "missing unreachable transport error in %v", err)
+			}
+			wantCauseText := tc.wantCauseText
+			if tc.withPrereq {
+				testassert.True(t, api.IsCode(err, api.CodePolicyRevisionStale), "want policy_revision_stale in %v", err)
+				var apiErr *api.Error
+				testassert.True(t, errors.As(err, &apiErr), "missing api.Error in %v", err)
+				wantCauseText = apiErr.Message
+			}
+			if tc.wantSaveErr != nil {
+				testassert.True(t, errors.Is(err, tc.wantSaveErr), "missing save error %v in %v", tc.wantSaveErr, err)
+			}
+			testassert.False(t, strings.Contains(err.Error(), claimKey) || strings.Contains(err.Error(), execID), "error leaked claim payload: %v", err)
+
+			plainStatus, plainOut, plainErr := runPlainExit(func() int { return exitLaunch(err) })
+			testassert.Eq(t, plainStatus, tc.wantExit)
+			testassert.Eq(t, plainOut, "")
+			testassert.True(t, strings.Contains(plainErr, wantCauseText), "plain stderr missing cause %q: %q", wantCauseText, plainErr)
+			testassert.True(t, strings.Contains(plainErr, receiptPath), "plain stderr missing receipt path %q: %q", receiptPath, plainErr)
+			testassert.True(t, strings.Contains(plainErr, wantHint), "plain stderr missing hint %q: %q", wantHint, plainErr)
+			testassert.False(t, strings.Contains(plainErr, claimKey) || strings.Contains(plainErr, execID), "plain stderr leaked claim payload: %q", plainErr)
+
+			jsonStatus, jsonOut, jsonErr := runJSON(func() int { return exitLaunch(err) })
+			testassert.Eq(t, jsonStatus, tc.wantExit)
+			testassert.Eq(t, jsonOut, "")
+			var payload struct {
+				Error command.Notice `json:"error"`
+			}
+			testassert.NoErr(t, json.Unmarshal([]byte(jsonErr), &payload))
+			testassert.Eq(t, payload.Error.Code, tc.wantCode)
+			testassert.True(t, strings.Contains(payload.Error.Message, wantCauseText), "json error missing cause %q: %q", wantCauseText, payload.Error.Message)
+			testassert.True(t, strings.Contains(payload.Error.Message, receiptPath), "json error missing receipt path %q: %q", receiptPath, payload.Error.Message)
+			testassert.True(t, strings.Contains(payload.Error.Message, wantHint), "json error missing hint %q: %q", wantHint, payload.Error.Message)
+			testassert.False(t, strings.Contains(payload.Error.Message, claimKey) || strings.Contains(payload.Error.Message, execID), "json error leaked claim payload: %q", payload.Error.Message)
+
+			if tc.wantSaveErr != nil {
+				saveText := tc.wantSaveErr.Error()
+				testassert.True(t, strings.Contains(plainErr, saveText), "plain stderr missing save error %q: %q", saveText, plainErr)
+				testassert.True(t, strings.Contains(payload.Error.Message, saveText), "json error missing save error %q: %q", saveText, payload.Error.Message)
+			}
+
+			testassert.Eq(t, len(probe.claimKeys), 1)
+			testassert.Eq(t, probe.policyCalls, tc.wantPolicyCalls)
+			testassert.Eq(t, journal.Value.Phase, tc.wantMemory)
+			testassert.NoErr(t, journal.Close())
+
+			saved, found, err := session.PeekAction("claim-journal-test", task.TaskID)
+			testassert.NoErr(t, err)
+			testassert.True(t, found)
+			testassert.Eq(t, saved.Phase, tc.wantDisk)
+
+			shown, err := session.Project.Show(t.Context(), task.TaskID)
+			testassert.NoErr(t, err)
+			testassert.Eq(t, shown.State, "todo")
+			testassert.True(t, shown.Claim == nil)
+		})
+	}
 }
