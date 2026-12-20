@@ -316,7 +316,10 @@ func TestRegistrationRefusesARestoredBoardWithoutTouchingIt(t *testing.T) {
 	testassert.NoErr(t, os.WriteFile(card, []byte("# Left behind\n"), 0o600))
 
 	before := treeSnapshot(t, root)
-	_, err := Open(Options{DataDir: dir})
+	s, err := Open(Options{DataDir: dir})
+	testassert.NoErr(t, err)
+	defer s.Close()
+	_, _, err = s.register(api.RegisterProject{Name: "golf"})
 	testassert.Err(t, err)
 	if _, err := os.Lstat(filepath.Join(root, "board", ".kander")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("refusal created control records: %v", err)

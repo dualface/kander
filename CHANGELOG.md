@@ -1,5 +1,9 @@
 # Changelog
 
+## v2.0.0-beta.26 — 2026-12-21
+
+- Upgrade — The server no longer scans historical task group records when it starts. In beta.25 a historical review record in an older format stopped the whole server from starting; now the server seals the registry and starts, and a project that cannot be opened is reported as not ready on its own while the other projects keep working.
+
 ## v2.0.0-beta.25 — 2026-12-21
 
 - Upgrade (breaking) — Task groups, coordinator execution, and `kander orchestrate` are retired. The client, the worker, and the server now use protocol 17 and must be upgraded together. Before upgrading, back up the server data directory, then finish open task groups or rewrite their unfinished members as standalone cards or handoff chains (an agent can do this from one prompt). The server seals its project registry by itself on the first start, including an offline `kander server maintain` or import, once every project can be read; a project that cannot be read stops the start and leaves the registry unsealed. Cards that still belong to a task group do not stop the server, but they can no longer be started or edited: move them to `archived` or `trash`. There is no in-place downgrade after the first start. Historical group cards and their evidence stay readable. See [Retiring task groups and orchestration](docs/group-retirement.md).

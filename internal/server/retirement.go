@@ -263,9 +263,6 @@ func (s *Server) requireRetiredRegistry() error {
 	if err := dec.Decode(&registry{}); err != nil {
 		return fmt.Errorf("projects.json: %w", err)
 	}
-	if _, err := s.checkRetirementReadable(reg); err != nil {
-		return err
-	}
 	if err := writeRegistryState(s.data, reg, true); err != nil {
 		return err
 	}
@@ -274,19 +271,6 @@ func (s *Server) requireRetiredRegistry() error {
 	}
 	s.log.Warn("sealed the project registry: task groups and orchestration are retired", "projects", len(reg.Projects))
 	return nil
-}
-
-func (s *Server) checkRetirementReadable(reg registry) (retirementReport, error) {
-	report, err := inspectRetirement(context.Background(), s.data, reg, true)
-	if err != nil {
-		return report, err
-	}
-	for _, p := range report.Projects {
-		if p.ReadError != "" {
-			return report, fmt.Errorf("project %s cannot be checked: %s", p.Name, p.ReadError)
-		}
-	}
-	return report, nil
 }
 
 func retiredOperation() *api.Error {
