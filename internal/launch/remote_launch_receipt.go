@@ -103,6 +103,18 @@ func recoverRemoteLaunch(ctx context.Context, service *remote.Session, journal *
 	return &UnresolvedError{TaskID: current.TaskID, Window: credential.Window, Reason: fmt.Sprintf("%s (%s)", t("remote.launch_reconciliation_required", journal.Path), value.ExecutionID), Command: "kander"}
 }
 
+var saveClaimJournal = (*remote.ActionJournal).SaveDurable
+
+func failClaimJournal(journal *remote.ActionJournal, cause error) error {
+	previousPhase := journal.Value.Phase
+	journal.Value.Phase = "failed"
+	if saveErr := saveClaimJournal(journal); saveErr != nil {
+		journal.Value.Phase = previousPhase
+		return errors.Join(cause, saveErr)
+	}
+	return cause
+}
+
 func claimJournaled(ctx context.Context, service *remote.Session, journal *remote.ActionJournal, refreshed func() error) (api.ClaimGrant, error) {
 	value := &journal.Value
 	grant, err := service.Project.Claim(ctx, value.ClaimKey, value.TaskID, *value.ClaimInput)
@@ -110,20 +122,14 @@ func claimJournaled(ctx context.Context, service *remote.Session, journal *remot
 		return grant, err
 	}
 	if refreshed == nil && value.ClaimInput != nil && value.ClaimInput.PrerequisiteCheck != nil {
-		value.Phase = "failed"
-		_ = journal.SaveDurable()
-		return grant, err
+		return grant, failClaimJournal(journal, err)
 	}
 	if err := service.RefreshPolicy(ctx); err != nil {
-		value.Phase = "failed"
-		_ = journal.SaveDurable()
-		return grant, err
+		return grant, failClaimJournal(journal, err)
 	}
 	if refreshed != nil {
 		if err := refreshed(); err != nil {
-			value.Phase = "failed"
-			_ = journal.SaveDurable()
-			return grant, err
+			return grant, failClaimJournal(journal, err)
 		}
 	}
 	value.ClaimInput.PolicyRevision, value.ClaimInput.BranchMode = service.PolicyRevision(), service.BranchMode()
