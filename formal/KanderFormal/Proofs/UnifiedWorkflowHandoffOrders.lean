@@ -5,19 +5,21 @@ namespace KanderFormal.Proofs.UnifiedWorkflowRefinement
 open KanderFormal UnifiedWorkflow TaskBoard StartOrderWorkerProgress
 
 theorem handoffCommit_is_pred {cfg : UnifiedConfig} {u : UnifiedState}
-    (x : HandoffCommit cfg u) : x.write.m.taskID = u.control.handoffPred := by
+    (x : HandoffCommit cfg u) : x.write.m.taskID = x.pred := by
   have hc := x.write.contract
   rw [x.isHandoff] at hc
   generalize he : x.write.handoff = endState at hc
   cases hc with
   | standalone no => exact (no rfl).elim
-  | first _ isPred => exact isPred
-  | head h | successor h => cases h
+  | first hasEdge _ isPred =>
+    have eq := Option.some.inj (hasEdge.symm.trans x.edge)
+    exact isPred.trans (congrArg Prod.fst eq)
+  | head _ h | successor _ h => cases h
 
 theorem handoffCommit_supersedes_bound_order_and_preserves_others {cfg : UnifiedConfig}
     {u : UnifiedState} (x : HandoffCommit cfg u)
     (openBound : OpenBinding (taskOrder u.control u.startOrder x.write.m.taskID)) :
-    x.write.m.taskID = u.control.handoffPred ∧
+    x.write.m.taskID = x.pred ∧
     x.write.n.card.col = 7 ∧ x.write.n.claim.held = false ∧ x.write.n.claim.st = 4 ∧
     x.write.n.claim.gen = x.write.m.claim.gen ∧ x.write.n.cardRev = x.write.m.cardRev + 1 ∧
     (taskOrder u.control u.startOrder x.write.m.taskID).ord.bgen = x.write.m.claim.gen ∧
@@ -97,7 +99,7 @@ theorem handoffCommit_unbound_order_not_superseded {cfg : UnifiedConfig}
   (handoffCommit_no_applicable_order_preserves_all_orders x (fun h => h.2 unbound)).1
 
 theorem handoffCommit_rejects_wrong_card {cfg : UnifiedConfig} {u : UnifiedState}
-    (x : HandoffCommit cfg u) (wrong : x.write.m.taskID ≠ u.control.handoffPred) : False :=
+    (x : HandoffCommit cfg u) (wrong : x.write.m.taskID ≠ x.pred) : False :=
   wrong (handoffCommit_is_pred x)
 
 theorem handoffCommit_rejects_wrong_gen_open_order {cfg : UnifiedConfig} {u : UnifiedState}
@@ -125,7 +127,7 @@ theorem handoffReplay_noop_and_preserves_orders {cfg : UnifiedConfig} {u : Unifi
 theorem handoffReplay_rejects_mismatch {cfg : UnifiedConfig} {u : UnifiedState}
     {hc : HandoffContract.HC} (encH : u.control.handoff = HandoffContract.enc hc)
     (x : HandoffReplayTxn cfg u)
-    (bad : x.m.taskID ≠ u.control.handoffPred ∨ x.gen ≠ x.m.claim.gen ∨
+    (bad : x.m.taskID ≠ x.pred ∨ x.gen ≠ x.m.claim.gen ∨
       x.gen ≠ hc.handoffGen ∨ x.samePayload = false ∨ hc.handoffRecorded = false) : False := by
   have hStep := x.contract
   rw [encH, HandoffContract.step_replayHandoff] at hStep
@@ -141,10 +143,12 @@ theorem handoffReplay_rejects_mismatch {cfg : UnifiedConfig} {u : UnifiedState}
 
 theorem handoffOrderCreate_targets_succ_unbound_and_preserves_others {cfg : UnifiedConfig}
     {u : UnifiedState} (x : HandoffOrderCreate cfg u) :
-    x.taskID = u.control.handoffSucc ∧
-    (taskOrder x.apply.control x.apply.startOrder u.control.handoffSucc).ord = ⟨1, 0⟩ ∧
+    x.taskID = x.succ ∧
+    (taskOrder x.apply.control x.apply.startOrder x.succ).ord = ⟨1, 0⟩ ∧
+    x.apply.control.orderSeq x.succ = u.control.orderSeq x.succ + 1 ∧
+    (∀ j, j ≠ x.succ → x.apply.control.orderSeq j = u.control.orderSeq j) ∧
     x.apply.board = u.board ∧
-    ∀ j, j ≠ u.control.handoffSucc →
+    ∀ j, j ≠ x.succ →
       taskOrder x.apply.control x.apply.startOrder j = taskOrder u.control u.startOrder j := by
   have hReadSelf : taskOrder x.apply.control x.apply.startOrder x.taskID = x.nextOrder :=
     (read_written_order u.control u.startOrder x.taskID x.taskID x.nextOrder).trans (ite_eq_left rfl)
@@ -162,23 +166,26 @@ theorem handoffOrderCreate_targets_succ_unbound_and_preserves_others {cfg : Unif
         rw [hb]
       · cases created
     | retry _ => rfl
-  refine ⟨x.isSucc, ?_, rfl, ?_⟩
+  refine ⟨x.isSucc, ?_, ?_, ?_, rfl, ?_⟩
   · rw [← x.isSucc, hReadSelf, hOrd]
+  · simp [HandoffOrderCreate.apply, bumpOrderSeq, putOrder, x.isSucc]
+  · intro j ne
+    simp [HandoffOrderCreate.apply, bumpOrderSeq, putOrder, x.isSucc, ne]
   · intro j ne
     exact (read_written_order u.control u.startOrder x.taskID j x.nextOrder).trans
       (ite_eq_right (x.isSucc.symm ▸ ne))
 
 theorem handoffOrderCreate_rejects_wrong_card {cfg : UnifiedConfig} {u : UnifiedState}
-    (x : HandoffOrderCreate cfg u) (wrong : x.taskID ≠ u.control.handoffSucc) : False :=
+    (x : HandoffOrderCreate cfg u) (wrong : x.taskID ≠ x.succ) : False :=
   wrong x.isSucc
 
 theorem handoffOrderRelease_unbound_only_and_preserves_others {cfg : UnifiedConfig}
     {u : UnifiedState} (x : HandoffOrderRelease cfg u) :
-    x.taskID = u.control.handoffSucc ∧
-    (taskOrder u.control u.startOrder u.control.handoffSucc).ord.bgen = 0 ∧
-    (taskOrder x.apply.control x.apply.startOrder u.control.handoffSucc).ord.bgen = 0 ∧
+    x.taskID = x.succ ∧
+    (taskOrder u.control u.startOrder x.succ).ord.bgen = 0 ∧
+    (taskOrder x.apply.control x.apply.startOrder x.succ).ord.bgen = 0 ∧
     x.apply.board = u.board ∧
-    ∀ j, j ≠ u.control.handoffSucc →
+    ∀ j, j ≠ x.succ →
       taskOrder x.apply.control x.apply.startOrder j = taskOrder u.control u.startOrder j := by
   have hReadSelf : taskOrder x.apply.control x.apply.startOrder x.taskID = x.nextOrder :=
     (read_written_order u.control u.startOrder x.taskID x.taskID x.nextOrder).trans (ite_eq_left rfl)
@@ -191,19 +198,20 @@ theorem handoffOrderRelease_unbound_only_and_preserves_others {cfg : UnifiedConf
 theorem handoffClaimOrder_successor_binds_exact_task_and_gen {cfg : UnifiedConfig}
     {u : UnifiedState} {sh auto : Bool} (x : HandoffClaimOrder cfg u)
     (hRole : x.role = .successor sh auto) :
-    x.taskID = u.control.handoffSucc ∧ x.orderTask = u.control.handoffSucc ∧
-    (taskOrder u.control u.startOrder u.control.handoffSucc).ord = ⟨2, 0⟩ ∧
-    (taskOrder x.apply.control x.apply.startOrder u.control.handoffSucc).ord = ⟨2, x.after.claim.gen⟩ ∧
+    x.taskID = x.succ ∧ x.orderTask = x.succ ∧
+    x.requestOrderID = u.control.orderSeq x.succ ∧ x.requestOrderID ≠ 0 ∧
+    (taskOrder u.control u.startOrder x.succ).ord = ⟨2, 0⟩ ∧
+    (taskOrder x.apply.control x.apply.startOrder x.succ).ord = ⟨2, x.after.claim.gen⟩ ∧
     x.after.card.col = 2 ∧ x.after.claim.held = true ∧ x.after.claim.gen ≠ 0 ∧
-    ∀ j, j ≠ u.control.handoffSucc →
+    ∀ j, j ≠ x.succ →
       taskOrder x.apply.control x.apply.startOrder j = taskOrder u.control u.startOrder j := by
-  have hSucc : x.taskID = u.control.handoffSucc := by
+  have hSucc : x.taskID = x.succ := by
     have hr := x.roleMatch
     rw [hRole] at hr
     exact hr.symm
-  have hOrdTask : x.orderTask = u.control.handoffSucc := x.orderTask_eq.trans hSucc
+  have hOrdTask : x.orderTask = x.succ := x.orderTask_eq.trans hSucc
   have hBound := x.bound_gen
-  have hBefore : (taskOrder u.control u.startOrder u.control.handoffSucc).ord = ⟨2, 0⟩ := by
+  have hBefore : (taskOrder u.control u.startOrder x.succ).ord = ⟨2, 0⟩ := by
     have hc := x.orderClaim
     rw [StartOrder.step_claim] at hc
     split at hc
@@ -220,7 +228,7 @@ theorem handoffClaimOrder_successor_binds_exact_task_and_gen {cfg : UnifiedConfi
   have hEff : x.after.card.col = 2 ∧ x.after.claim.held = true := by
     cases he : x.effect with
     | bind _ _ _ own => exact ⟨own.working, own.held⟩
-  refine ⟨hSucc, hOrdTask, hBefore, ?_, hEff.1, hEff.2, hBound.2.2, ?_⟩
+  refine ⟨hSucc, hOrdTask, hOrdTask ▸ x.orderIDMatch, x.orderIDPos, hBefore, ?_, hEff.1, hEff.2, hBound.2.2, ?_⟩
   · rw [← hSucc, hReadSelf, hBound.1]
   · intro j ne
     exact (read_written_order u.control u.startOrder x.taskID j x.nextOrder).trans
@@ -228,13 +236,15 @@ theorem handoffClaimOrder_successor_binds_exact_task_and_gen {cfg : UnifiedConfi
 
 theorem handoffClaimOrder_rejects_mismatches {cfg : UnifiedConfig} {u : UnifiedState}
     (x : HandoffClaimOrder cfg u) :
-    ((∃ sh auto, x.role = .successor sh auto) → x.taskID ≠ u.control.handoffSucc → False) ∧
-    ((∃ g p b, x.role = .head g p b) → x.taskID ≠ u.control.handoffPred → False) ∧
+    ((∃ sh auto, x.role = .successor sh auto) → x.taskID ≠ x.succ → False) ∧
+    ((∃ g p b, x.role = .head g p b) → x.taskID ≠ x.pred → False) ∧
     (x.orderTask ≠ x.taskID → False) ∧
+    (x.requestOrderID ≠ u.control.orderSeq x.orderTask → False) ∧
+    (x.requestOrderID = 0 → False) ∧
     ((taskOrder u.control u.startOrder x.orderTask).ord.bgen ≠ 0 → False) ∧
     ((taskOrder u.control u.startOrder x.orderTask).ord.st ≠ 2 → False) ∧
     (x.nextOrder.ord.bgen ≠ x.after.claim.gen → False) := by
-  refine ⟨?_, ?_, fun ne => ne x.orderTask_eq, ?_, ?_, fun ne => ne x.bound_gen.2.1⟩
+  refine ⟨?_, ?_, fun ne => ne x.orderTask_eq, fun ne => ne x.orderIDMatch, x.orderIDPos, ?_, ?_, fun ne => ne x.bound_gen.2.1⟩
   · rintro ⟨sh, auto, h⟩ ne
     have hr := x.roleMatch; rw [h] at hr; exact ne hr.symm
   · rintro ⟨g, p, b, h⟩ ne
@@ -252,28 +262,62 @@ theorem handoffClaimOrder_rejects_mismatches {cfg : UnifiedConfig} {u : UnifiedS
     · rename_i ok; exact ne ok.2.1
     · cases hc
 
+theorem preemptClaimOrder_preempts_unbound_and_preserves_others {cfg : UnifiedConfig}
+    {u : UnifiedState} (x : PreemptClaimOrder cfg u) :
+    x.write.m.card.col = 1 ∧ x.write.n.card.col = 2 ∧ x.write.n.claim.held = true ∧
+    x.write.n.cardRev = x.write.m.cardRev + 1 ∧
+    (taskOrder x.apply.control x.apply.startOrder x.write.m.taskID).ord = ⟨4, 0⟩ ∧
+    (∀ j, j ≠ x.write.m.taskID →
+      taskOrder x.apply.control x.apply.startOrder j = taskOrder u.control u.startOrder j) ∧
+    (∀ i, i ≠ x.write.index → x.apply.board.members[i]? = u.board.members[i]?) := by
+  have gate := x.write.guard
+  rw [x.isClaim] at gate
+  obtain ⟨hCol1, hCol2, hEv⟩ := gate
+  have hHeld : x.write.n.claim.held = true := by
+    have hL := x.leaseOrd
+    rw [ServerClaim.step_claim] at hL
+    split at hL
+    · have eq := ServerClaim.enc_inj (Option.some.inj hL)
+      rw [← eq]
+    · cases hL
+  have hRev : x.write.n.cardRev = x.write.m.cardRev + 1 := by
+    simp [x.write.revision, hCol1, hCol2]
+  have hReadSelf : taskOrder x.apply.control x.apply.startOrder x.write.m.taskID = x.nextOrder :=
+    (read_written_order u.control u.startOrder x.write.m.taskID x.write.m.taskID x.nextOrder).trans (ite_eq_left rfl)
+  refine ⟨hCol1, hCol2, hHeld, hRev, ?_, ?_, ?_⟩
+  · rw [hReadSelf]
+    exact x.preempted_ord
+  · intro j ne
+    exact (read_written_order u.control u.startOrder x.write.m.taskID j x.nextOrder).trans (ite_eq_right ne)
+  · intro i ne
+    simp [PreemptClaimOrder.apply, setSlot, List.getElem?_set_ne ne.symm]
+
 theorem route_postTaskHandoff_no_bypass {u v : UnifiedState} {hc : HandoffContract.HC}
+    {pred succ : Nat} (edge : u.control.handoffEdge = some (pred, succ))
     (encH : u.control.handoff = HandoffContract.enc hc)
     (unrecorded : hc.handoffRecorded = false)
     (hRoute : entryAllows .postTaskHandoff u v) :
     OnlyHandoffCommit u v ∧
-    (OpenBinding (taskOrder u.control u.startOrder u.control.handoffPred) →
-      (taskOrder v.control v.startOrder u.control.handoffPred).ord.st = 4) := by
+    (OpenBinding (taskOrder u.control u.startOrder pred) →
+      (taskOrder v.control v.startOrder pred).ord.st = 4) := by
   rcases hRoute with hCommit | ⟨cfg, xr, rfl⟩
   · refine ⟨hCommit, ?_⟩
     intro openPred
     obtain ⟨cfg, x, rfl⟩ := hCommit
-    have hPred := handoffCommit_is_pred x
+    have hPredEq : x.pred = pred := congrArg Prod.fst (Option.some.inj (x.edge.symm.trans edge))
+    have hPred := (handoffCommit_is_pred x).trans hPredEq
     have hOpen : OpenBinding (taskOrder u.control u.startOrder x.write.m.taskID) := hPred.symm ▸ openPred
     have hRes := (handoffCommit_supersedes_bound_order_and_preserves_others x hOpen).2.2.2.2.2.2.2.1
     rw [← hPred, hRes]
   · exact (handoffReplay_rejects_mismatch encH xr (.inr (.inr (.inr (.inr unrecorded))))).elim
 
-theorem route_postStartOrders_no_bypass {u v : UnifiedState}
+theorem route_postStartOrders_no_bypass {u v : UnifiedState} {pred succ : Nat}
+    (edge : u.control.handoffEdge = some (pred, succ))
     (hRoute : entryAllows .postStartOrders u v) :
     (v.control.handoff ≠ u.control.handoff → OnlyHandoffOrderCreate u v) ∧
-    (taskOrder v.control v.startOrder u.control.handoffSucc ≠
-      taskOrder u.control u.startOrder u.control.handoffSucc → OnlyHandoffOrderCreate u v) := by
+    (taskOrder v.control v.startOrder succ ≠ taskOrder u.control u.startOrder succ →
+      OnlyHandoffOrderCreate u v) := by
+  have isSucc : u.control.isHandoffSucc succ := ⟨pred, edge⟩
   constructor
   · intro hDiff
     rcases hRoute with ⟨id, next, _, _, rfl⟩ | ⟨pm, id, _, _, rfl⟩ | hJoint
@@ -281,26 +325,30 @@ theorem route_postStartOrders_no_bypass {u v : UnifiedState}
     · exact (hDiff rfl).elim
     · exact hJoint
   · intro hDiff
-    rcases hRoute with ⟨id, next, ne, _, rfl⟩ | ⟨pm, id, ne, _, rfl⟩ | hJoint
-    · have same : taskOrder (putOrder u.control id next) (putFocus u.control u.startOrder id next)
-          u.control.handoffSucc = taskOrder u.control u.startOrder u.control.handoffSucc :=
-        (read_written_order u.control u.startOrder id u.control.handoffSucc next).trans (ite_eq_right ne.symm)
+    rcases hRoute with ⟨id, next, notSucc, _, rfl⟩ | ⟨pm, id, notSucc, _, rfl⟩ | hJoint
+    · have ne : succ ≠ id := fun eq => notSucc (eq ▸ isSucc)
+      have same : taskOrder (bumpOrderSeq (putOrder u.control id next) id)
+          (putFocus u.control u.startOrder id next) succ = taskOrder u.control u.startOrder succ :=
+        (read_written_order u.control u.startOrder id succ next).trans (ite_eq_right ne)
       exact (hDiff same).elim
-    · have same : taskOrder (restartOrder u id).control (restartOrder u id).startOrder
-          u.control.handoffSucc = taskOrder u.control u.startOrder u.control.handoffSucc :=
-        (read_written_order u.control u.startOrder id u.control.handoffSucc _).trans (ite_eq_right ne.symm)
+    · have ne : succ ≠ id := fun eq => notSucc (eq ▸ isSucc)
+      have same : taskOrder (restartOrder u id).control (restartOrder u id).startOrder succ =
+          taskOrder u.control u.startOrder succ :=
+        (read_written_order u.control u.startOrder id succ _).trans (ite_eq_right ne)
       exact (hDiff same).elim
     · exact hJoint
 
-theorem route_postTaskClaim_no_bypass {u v : UnifiedState}
+theorem route_postTaskClaim_no_bypass {u v : UnifiedState} {pred succ : Nat}
+    (edge : u.control.handoffEdge = some (pred, succ))
     (hRoute : entryAllows .postTaskClaim u v)
-    (openSucc : (taskOrder u.control u.startOrder u.control.handoffSucc).ord.st = 1 ∨
-      (taskOrder u.control u.startOrder u.control.handoffSucc).ord.st = 2)
+    (openSucc : (taskOrder u.control u.startOrder succ).ord.st = 1 ∨
+      (taskOrder u.control u.startOrder succ).ord.st = 2)
     (claimedSucc : ∃ (i : Nat) (m n : MemberSlot), u.board.members[i]? = some m ∧ v.board.members[i]? = some n ∧
-      m.taskID = u.control.handoffSucc ∧ m.card.col = 1 ∧ n.card.col = 2) :
-    OnlyHandoffClaimOrder u v := by
+      m.taskID = succ ∧ m.card.col = 1 ∧ n.card.col = 2) :
+    OnlyHandoffClaimOrder u v ∨
+      (OnlyPreemptClaimOrder u v ∧ (taskOrder v.control v.startOrder succ).ord = ⟨4, 0⟩) := by
   obtain ⟨i, m, n, hm, hn, hId, hCol1, hCol2⟩ := claimedSucc
-  rcases hRoute with ⟨cfg, x, hClaim, hNe1, hNe2, rfl⟩ | hLed | ⟨cfg, id, txn, _, hBind, rfl⟩ | hJoint
+  rcases hRoute with ⟨cfg, x, hClaim, hNe1, hNe2, rfl⟩ | ⟨cfg, xp, rfl⟩ | hLed | ⟨cfg, id, txn, _, hBind, rfl⟩ | hJoint
   · by_cases eq : i = x.index
     · subst i
       rw [x.selected] at hm
@@ -311,6 +359,15 @@ theorem route_postTaskClaim_no_bypass {u v : UnifiedState}
       · exact (hNe2 h2).elim
     · simp only [TaskWrite.apply, setSlot, List.getElem?_set_ne (Ne.symm eq), hm, Option.some.injEq] at hn
       subst n; omega
+  · by_cases eq : i = xp.write.index
+    · subst i
+      rw [xp.write.selected] at hm
+      cases hm
+      refine .inr ⟨⟨cfg, xp, rfl⟩, ?_⟩
+      rw [← hId]
+      exact (preemptClaimOrder_preempts_unbound_and_preserves_others xp).2.2.2.2.1
+    · simp only [PreemptClaimOrder.apply, setSlot, List.getElem?_set_ne (Ne.symm eq), hm, Option.some.injEq] at hn
+      subst n; omega
   · have hEq := OnlyExecutionLedger.claim_frame hLed
     rw [hEq, hm] at hn
     cases hn; omega
@@ -318,18 +375,186 @@ theorem route_postTaskClaim_no_bypass {u v : UnifiedState}
     · subst i
       rw [txn.slot] at hm
       cases hm
-      have hIdEq : id = u.control.handoffSucc := txn.identity.symm.trans hId
-      exact ((txn.standaloneBind hBind).2 hIdEq).elim
+      have hIdEq : id = succ := txn.identity.symm.trans hId
+      exact ((txn.standaloneBind hBind).2 ⟨pred, hIdEq.symm ▸ edge⟩).elim
     · simp only [applyTxn, OrderTxn.board, setSlot, List.getElem?_set_ne (Ne.symm eq), hm, Option.some.injEq] at hn
       subst n; omega
-  · exact hJoint
+  · exact .inl hJoint
 
-theorem route_postStartOrderCancel_fail_no_bypass {u v : UnifiedState}
-    (hDiff : v.control.handoff ≠ u.control.handoff) :
+theorem route_postStartOrderCancel_fail_sweep_no_bypass {u v : UnifiedState} {succ : Nat}
+    (ordered : u.control.handoffOrdered succ)
+    (hChanged : taskOrder v.control v.startOrder succ ≠ taskOrder u.control u.startOrder succ) :
     (entryAllows .postStartOrderCancel u v → OnlyHandoffOrderRelease .cancel u v) ∧
-    (entryAllows .postStartOrderFail u v → OnlyHandoffOrderRelease .fail u v) := by
-  constructor
-  · intro h; rcases h with ⟨_, _, _, rfl⟩ | hRel; exact (hDiff rfl).elim; exact hRel
-  · intro h; rcases h with ⟨_, _, _, rfl⟩ | hRel; exact (hDiff rfl).elim; exact hRel
+    (entryAllows .postStartOrderFail u v → OnlyHandoffOrderRelease .fail u v) ∧
+    (entryAllows .loopStartOrderSweeper u v → OnlyHandoffOrderRelease .sweep u v) := by
+  have noStandalone : ∀ {action : JointState → JointState → Prop},
+      OnlyStandaloneOrderEnd action u v → False := by
+    rintro action ⟨id, next, notOrd, _, rfl⟩
+    have ne : succ ≠ id := fun eq => notOrd (eq ▸ ordered)
+    have same : taskOrder (putOrder u.control id next) (putFocus u.control u.startOrder id next) succ =
+        taskOrder u.control u.startOrder succ :=
+      (read_written_order u.control u.startOrder id succ next).trans (ite_eq_right ne)
+    exact hChanged same
+  refine ⟨?_, ?_, ?_⟩
+  · intro h; rcases h with hS | hRel; exact (noStandalone hS).elim; exact hRel
+  · intro h; rcases h with hS | hRel; exact (noStandalone hS).elim; exact hRel
+  · intro h
+    rcases h with hS | hRel | ⟨_, _, _, _, _, rfl⟩
+    · exact (noStandalone hS).elim
+    · exact hRel
+    · exact (hChanged rfl).elim
+
+theorem unifiedStep_handoff_ordered_blocks_generic_end {cfg : UnifiedConfig} {u v : UnifiedState}
+    {succ : Nat} (inv : UnifiedInv cfg u)
+    (hOrd : u.control.handoffOrdered succ)
+    (hSuccTodo : ∃ m ∈ u.board.members, m.taskID = succ ∧ m.card.col = 1)
+    (hTerm : UnboundTermination (taskOrder u.control u.startOrder succ) (taskOrder v.control v.startOrder succ))
+    (hSameBoard : v.board = u.board)
+    (hSameHandoff : v.control.handoff = u.control.handoff)
+    (hStep : UnifiedStep cfg u v) : False := by
+  have hDiffSt : (taskOrder v.control v.startOrder succ).ord.st ≠ (taskOrder u.control u.startOrder succ).ord.st := by
+    rcases hTerm.1 with h1 | h1 <;> rcases hTerm.2.2 with h2 | h2 | h2 <;> omega
+  have hNoSameOrd : taskOrder v.control v.startOrder succ = taskOrder u.control u.startOrder succ → False :=
+    fun h => hDiffSt (congrArg (fun s => s.ord.st) h)
+  cases hStep with
+  | taskWrite x => exact hNoSameOrd rfl
+  | preemptClaimOrder x =>
+    by_cases hId : x.write.m.taskID = succ
+    · have hCol := congrArg (fun b => b.members[x.write.index]?) hSameBoard
+      have hLt := (List.getElem?_eq_some_iff.mp x.write.selected).1
+      simp only [PreemptClaimOrder.apply, setSlot, List.getElem?_set_self hLt, x.write.selected,
+        Option.some.injEq] at hCol
+      have hGate := x.write.guard
+      rw [x.isClaim] at hGate
+      dsimp only [TaskMutation.gate] at hGate
+      have hC := congrArg (fun m => m.card.col) hCol
+      omega
+    · exact hNoSameOrd ((read_written_order u.control u.startOrder x.write.m.taskID succ x.nextOrder).trans
+        (ite_eq_right (Ne.symm hId)))
+  | handoffCommit x =>
+    by_cases hId : x.write.m.taskID = succ
+    · have hCol := congrArg (fun b => b.members[x.write.index]?) hSameBoard
+      have hLt := (List.getElem?_eq_some_iff.mp x.write.selected).1
+      simp only [HandoffCommit.apply, setSlot, List.getElem?_set_self hLt, x.write.selected,
+        Option.some.injEq] at hCol
+      have hGate := x.write.guard
+      rw [x.isHandoff] at hGate
+      dsimp only [TaskMutation.gate] at hGate
+      have hC := congrArg (fun m => m.card.col) hCol
+      omega
+    · exact hNoSameOrd ((read_written_order u.control u.startOrder x.write.m.taskID succ x.nextOrder).trans
+        (ite_eq_right (Ne.symm hId)))
+  | handoffReplay x => exact hNoSameOrd rfl
+  | handoffOrderCreate x =>
+    by_cases hId : x.taskID = succ
+    · have hRead : taskOrder x.apply.control x.apply.startOrder succ = x.nextOrder := by
+        rw [← hId]
+        exact (read_written_order u.control u.startOrder x.taskID x.taskID x.nextOrder).trans (ite_eq_left rfl)
+      have hOrd1 := (handoffOrderCreate_targets_succ_unbound_and_preserves_others x).2.1
+      rw [← x.isSucc, hId] at hOrd1
+      have hSt : (taskOrder x.apply.control x.apply.startOrder succ).ord.st = 1 := by rw [hOrd1]
+      rcases hTerm.2.2 with h4 | h5 | h6 <;> omega
+    · exact hNoSameOrd ((read_written_order u.control u.startOrder x.taskID succ x.nextOrder).trans
+        (ite_eq_right (Ne.symm hId)))
+  | handoffOrderRelease x =>
+    obtain ⟨hc, eqH, hb⟩ := HandoffContract.shape (HandoffContract.reachable_inv inv.controlInv.handoffReach).1
+    have hRel := x.contract
+    rw [eqH, HandoffContract.step_releaseOrder _ _ hb] at hRel
+    split at hRel
+    · have hH : x.handoff = HandoffContract.enc hc := hSameHandoff.trans eqH
+      have hEq := HandoffContract.enc_inj ((Option.some.inj hRel).trans hH)
+      have hInt := congrArg HandoffContract.HC.intentState hEq
+      have hWas2 := hOrd.2
+      rw [eqH] at hWas2
+      have hHc2 : hc.intentState = 2 := by
+        simp [HandoffContract.enc, lookup, enumV] at hWas2
+        exact hWas2
+      dsimp only at hInt
+      split at hInt
+      · omega
+      · split at hInt <;> omega
+    · cases hRel
+  | handoffClaimOrder x =>
+    by_cases hId : x.taskID = succ
+    · have hRead : taskOrder x.apply.control x.apply.startOrder succ = x.nextOrder := by
+        rw [← hId]
+        exact (read_written_order u.control u.startOrder x.taskID x.taskID x.nextOrder).trans (ite_eq_left rfl)
+      have hSt : (taskOrder x.apply.control x.apply.startOrder succ).ord.st = 2 := by
+        rw [hRead, x.bound_gen.1]
+      rcases hTerm.2.2 with h4 | h5 | h6 <;> omega
+    · exact hNoSameOrd ((read_written_order u.control u.startOrder x.taskID succ x.nextOrder).trans
+        (ite_eq_right (Ne.symm hId)))
+  | orderTxn id txn =>
+    by_cases hId : id = succ
+    · subst hId
+      have hEff := txn.effect
+      have hStBind := txn.standaloneBind
+      generalize hk : txn.kind = kind at hEff hStBind
+      cases hEff with
+      | bind => exact ((hStBind rfl).2 hOrd.1).elim
+      | release _ _ openB => exact openB.2 hTerm.2.1
+      | takeover _ _ _ hChk =>
+        have hBgen := hTerm.2.1
+        simp [TakeoverInput.checked, hBgen] at hChk
+    · exact hNoSameOrd ((read_written_order u.control u.startOrder id succ txn.next).trans
+        (ite_eq_right (Ne.symm hId)))
+  | executeTaskWrite r x =>
+    by_cases hId : r.taskID = succ
+    · subst hId
+      obtain ⟨m, hm, hmId, hmCol⟩ := hSuccTodo
+      have hxMem : x.member ∈ u.board.members := List.mem_of_getElem? x.slot
+      have hEq : x.member = m := by
+        obtain ⟨i, hi, hxi⟩ := List.mem_iff_getElem.mp hxMem
+        obtain ⟨j, hj, hmj⟩ := List.mem_iff_getElem.mp hm
+        have hSameIdx : i = j := by
+          have hPair := inv.boardInv.idsOrdered
+          have hIds : u.board.members[i].taskID = u.board.members[j].taskID := by
+            rw [hxi, hmj, x.identity, hmId]
+          exact Classical.byContradiction fun hNe => by
+            rcases Nat.lt_or_gt_of_ne hNe with hLt | hGt
+            · have h := List.pairwise_iff_getElem.mp hPair i j (by simp [hi]) (by simp [hj]) hLt
+              simp at h
+              omega
+            · have h := List.pairwise_iff_getElem.mp hPair j i (by simp [hj]) (by simp [hi]) hGt
+              simp at h
+              omega
+        subst hSameIdx
+        exact hxi.symm.trans hmj
+      have hW := x.working
+      rw [hEq, hmCol] at hW
+      rcases hW with h | h <;> cases h
+    · exact hNoSameOrd ((read_written_order u.control u.startOrder r.taskID succ x.order.next).trans
+        (ite_eq_right (Ne.symm hId)))
+  | reorder id notSucc =>
+    have hNe : succ ≠ id := fun eq => notSucc (eq ▸ hOrd.1)
+    exact hNoSameOrd ((read_written_order u.control u.startOrder id succ _).trans (ite_eq_right hNe))
+  | @stepLinkedOrder id next other _ _ _ _ noBypass _ =>
+    have hOrdEq : taskOrder (maybeBumpOrderSeq (putOrder u.control id next) id (u.control.otherOrders id) next)
+        u.startOrder succ = taskOrder (putOrder u.control id next) u.startOrder succ := by
+      simp [taskOrder, maybeBumpOrderSeq_orderTask, maybeBumpOrderSeq_otherOrders]
+    by_cases hId : id = succ
+    · subst hId
+      have hBefore : taskOrder u.control u.startOrder id = u.control.otherOrders id := by
+        simp [taskOrder, other]
+      have hAfter : taskOrder (putOrder u.control id next) u.startOrder id = next := by
+        simp [taskOrder, putOrder, other]
+      rw [hOrdEq, hBefore, hAfter] at hTerm
+      exact noBypass hTerm ⟨hOrd, hSuccTodo⟩
+    · rw [hOrdEq] at hNoSameOrd
+      exact hNoSameOrd (by simp [taskOrder, putOrder, Ne.symm hId])
+  | @stepStartOrder so' _ _ _ _ noBypass _ =>
+    have hOrdEq : taskOrder (maybeBumpOrderSeq u.control u.control.orderTask u.startOrder so') so' succ =
+        taskOrder u.control so' succ := by
+      simp [taskOrder, maybeBumpOrderSeq_orderTask, maybeBumpOrderSeq_otherOrders]
+    by_cases hId : succ = u.control.orderTask
+    · rw [hOrdEq, hId] at hTerm
+      simp only [taskOrder, ↓reduceIte] at hTerm
+      exact noBypass hTerm ⟨hId ▸ hOrd, hId ▸ hSuccTodo⟩
+    · rw [hOrdEq] at hNoSameOrd
+      exact hNoSameOrd (by simp [taskOrder, hId])
+  | stepControl hc => cases hc <;> exact hNoSameOrd rfl
+  | prepareRun | attestDelivery | notePosted | forgetLost | stepOtherRequest | stepWorkerRequest
+  | editSpec | reviewWrite | publication | review | integration | residual | complete | issue | stepIssueProvider =>
+    exact hNoSameOrd rfl
 
 end KanderFormal.Proofs.UnifiedWorkflowRefinement

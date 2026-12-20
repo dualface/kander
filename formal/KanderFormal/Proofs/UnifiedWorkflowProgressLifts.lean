@@ -7,6 +7,16 @@ def LocalOrderStep (cfg : UnifiedConfig) (a b : StartOrderWorkerProgress.JointSt
   StartOrderWorkerProgress.JointStep cfg.startOrderParams cfg.startOrderAuth a b ∧ OrderFrame a b ∧
   (a.ord.st = 0 → b.ord.st ≠ 1)
 
+theorem outcomes_no_todo {mt : TaskBoard.BoardState} {gs : List TaskBoard.Goal}
+    (done : TaskBoard.outcomes mt = some gs) {m : TaskBoard.MemberSlot} (hm : m ∈ mt.members) :
+    m.card.col ≠ 1 := by
+  unfold TaskBoard.outcomes at done
+  split at done
+  · rename_i hall
+    have h := List.all_eq_true.mp hall m hm
+    cases hg : m.goal <;> rw [hg] at h <;> simp at h <;> omega
+  · cases done
+
 theorem lift_startOrder_path {cfg : UnifiedConfig} {u : UnifiedState} {so' : StartOrderWorkerProgress.JointState}
     (ready : WritesReady u.control) (done : ∃ gs, TaskBoard.outcomes u.board = some gs)
     (p : StartOrderWorkerProgress.Path
@@ -18,9 +28,15 @@ theorem lift_startOrder_path {cfg : UnifiedConfig} {u : UnifiedState} {so' : Sta
     cases u; simp only at hS; subst hS; exact .nil _
   | @cons a b c h rest ih =>
     subst hS
-    have h1 : UnifiedStep cfg u { u with startOrder := b } :=
-      .stepStartOrder h.1 (.terminal done) h.2.1 (fun h0 h1 => (h.2.2 h0 h1).elim) ready
-    have h2 := ih (u := { u with startOrder := b }) ready done rfl
+    obtain ⟨gs, hgs⟩ := done
+    have hNoop : maybeBumpOrderSeq u.control u.control.orderTask u.startOrder b = u.control :=
+      maybeBumpOrderSeq_noop u.control u.control.orderTask h.2.2
+    have h1 : UnifiedStep cfg u { u with startOrder := b } := by
+      have hs := UnifiedStep.stepStartOrder (cfg := cfg) (u := u) (so' := b) h.1 (.terminal ⟨gs, hgs⟩) h.2.1
+        (fun h0 h1 => (h.2.2 h0 h1).elim)
+        (fun _ ⟨_, m, hm, _, hcol⟩ => outcomes_no_todo hgs hm hcol) ready
+      rwa [hNoop] at hs
+    have h2 := ih (u := { u with startOrder := b }) ready ⟨gs, hgs⟩ rfl
     simpa using WorkflowProgress.Path.cons h1 h2
 
 theorem request_stays_created {cl rq wd wr s t}

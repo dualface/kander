@@ -40,3 +40,4 @@ import KanderFormal.Proofs.UnifiedWorkflowRequestHandoff
 import KanderFormal.Proofs.UnifiedWorkflowWitness
 import KanderFormal.Proofs.UnifiedWorkflowHandoffOrders
 import KanderFormal.Proofs.UnifiedWorkflowHandoffWitnesses
+import KanderFormal.Proofs.UnifiedWorkflowHandoffEdgeWitnesses

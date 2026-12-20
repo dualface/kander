@@ -36,6 +36,26 @@ structure UnifiedInv (cfg : UnifiedConfig) (u : UnifiedState) : Prop where
 theorem unified_step_preserves_inv {cfg : UnifiedConfig} {u v : UnifiedState}
     (hStep : UnifiedStep cfg u v) (hInv : UnifiedInv cfg u) : UnifiedInv cfg v := by
   cases hStep with
+  | preemptClaimOrder x _ _ =>
+    have old : StartOrderWorkerProgress.JointInv cfg.startOrderParams
+        (taskOrder u.control u.startOrder x.write.m.taskID) := by
+      unfold taskOrder; split; exact hInv.startOrderInv; exact hInv.linkedInv _
+    have stored := x.preserve_inv old
+    have reach : Reachable HandoffContract.M cfg.control.handoff x.write.handoff := by
+      have oldH := hInv.controlInv.handoffReach
+      generalize he : x.write.handoff = endState
+      have h := x.write.contract
+      rw [he] at h
+      cases h with
+      | standalone => exact oldH
+      | first _ _ _ _ _ _ hs | head _ _ _ _ _ _ hs | successor _ _ _ _ hs => exact .step _ oldH hs
+    refine { hInv with
+      boardInv := x.preserve hInv.boardInv
+      controlInv := { hInv.controlInv with handoffReach := reach }
+      linkedInv := ?_
+      startOrderInv := ?_ }
+    · intro key; dsimp only [PreemptClaimOrder.apply, putOrder]; split; exact stored; exact hInv.linkedInv _
+    · dsimp only [PreemptClaimOrder.apply, putFocus]; split; exact stored; exact hInv.startOrderInv
   | handoffCommit x _ _ =>
     have old : StartOrderWorkerProgress.JointInv cfg.startOrderParams
         (taskOrder u.control u.startOrder x.write.m.taskID) := by
@@ -48,7 +68,7 @@ theorem unified_step_preserves_inv {cfg : UnifiedConfig} {u v : UnifiedState}
       rw [he] at h
       cases h with
       | standalone => exact oldH
-      | first _ _ _ _ _ hs | head _ _ _ _ _ hs | successor _ _ _ hs => exact .step _ oldH hs
+      | first _ _ _ _ _ _ hs | head _ _ _ _ _ _ hs | successor _ _ _ _ hs => exact .step _ oldH hs
     refine { hInv with
       boardInv := x.preserve hInv.boardInv
       controlInv := { hInv.controlInv with handoffReach := reach }
@@ -69,7 +89,7 @@ theorem unified_step_preserves_inv {cfg : UnifiedConfig} {u v : UnifiedState}
         handoffReach := .step _ hInv.controlInv.handoffReach x.contract }
       linkedInv := ?_
       startOrderInv := ?_ }
-    · intro key; dsimp only [HandoffOrderCreate.apply, putOrder]; split; exact stored; exact hInv.linkedInv _
+    · intro key; dsimp only [HandoffOrderCreate.apply, bumpOrderSeq, putOrder]; split; exact stored; exact hInv.linkedInv _
     · dsimp only [HandoffOrderCreate.apply, putFocus]; split; exact stored; exact hInv.startOrderInv
   | handoffOrderRelease x _ =>
     have old : StartOrderWorkerProgress.JointInv cfg.startOrderParams
@@ -114,17 +134,28 @@ theorem unified_step_preserves_inv {cfg : UnifiedConfig} {u v : UnifiedState}
       unfold taskOrder; split; exact hInv.startOrderInv; exact hInv.linkedInv _
     have stored := ok.inv old cfg.startOrderAuth
     refine { hInv with controlInv := { hInv.controlInv with }, linkedInv := ?_, startOrderInv := ?_ }
-    · intro key; dsimp only [restartOrder, putOrder]; split; exact stored; exact hInv.linkedInv _
+    · intro key; dsimp only [restartOrder, bumpOrderSeq, putOrder]; split; exact stored; exact hInv.linkedInv _
     · dsimp only [restartOrder, putFocus]; split; exact stored; exact hInv.startOrderInv
-  | stepLinkedOrder id other h _ _ _ _ =>
-    refine { hInv with controlInv := { hInv.controlInv with }, linkedInv := ?_ }
+  | @stepLinkedOrder id next other h _ _ _ _ _ =>
+    have hCi : ControlPlaneInv cfg.control (putOrder u.control id next) := { hInv.controlInv with }
+    refine { hInv with
+      controlInv := maybeBumpOrderSeq_controlInv hCi id (u.control.otherOrders id) next
+      finiteRequests := by unfold maybeBumpOrderSeq bumpOrderSeq; split <;> exact hInv.finiteRequests
+      requestsValid := by intro k; unfold maybeBumpOrderSeq bumpOrderSeq; split <;> exact hInv.requestsValid k
+      linkedInv := ?_ }
     intro key
+    rw [maybeBumpOrderSeq_otherOrders]
     dsimp only [putOrder]
     split
     · exact StartOrderWorkerProgress.step_joint_inv (hInv.linkedInv id) h
     · exact hInv.linkedInv key
-  | stepStartOrder hs _ _ _ _ =>
-    exact { hInv with startOrderInv := StartOrderWorkerProgress.step_joint_inv hInv.startOrderInv hs }
+  | @stepStartOrder so' hs _ _ _ _ _ =>
+    exact { hInv with
+      controlInv := maybeBumpOrderSeq_controlInv hInv.controlInv u.control.orderTask u.startOrder so'
+      finiteRequests := by unfold maybeBumpOrderSeq bumpOrderSeq; split <;> exact hInv.finiteRequests
+      requestsValid := by intro k; unfold maybeBumpOrderSeq bumpOrderSeq; split <;> exact hInv.requestsValid k
+      linkedInv := by intro k; rw [maybeBumpOrderSeq_otherOrders]; exact hInv.linkedInv k
+      startOrderInv := StartOrderWorkerProgress.step_joint_inv hInv.startOrderInv hs }
   | notePosted n t ok _ =>
     refine { hInv with
       controlInv := { hInv.controlInv with },
@@ -180,7 +211,7 @@ theorem unified_step_preserves_inv {cfg : UnifiedConfig} {u v : UnifiedState}
       rw [he] at h
       cases h with
       | standalone => exact old
-      | first _ _ _ _ _ hs | head _ _ _ _ _ hs | successor _ _ _ hs => exact .step _ old hs
+      | first _ _ _ _ _ _ hs | head _ _ _ _ _ _ hs | successor _ _ _ _ hs => exact .step _ old hs
     exact {hInv with boardInv := x.preserve hInv.boardInv, controlInv := {hInv.controlInv with handoffReach := reach}}
   | complete x => exact {hInv with boardInv := x.preserve hInv.boardInv}
   | publication hs => exact {hInv with reviewPubInv := reviewPubStep_preserves_inv hInv.reviewPubInv hs}
@@ -235,7 +266,13 @@ theorem unifiedStep_startup_publish_protects_leases {cfg : UnifiedConfig} {u v :
         p cfg.control.startupTTL hsl hBefore hAfter id hPh).1
     | _ => simp [putShell, hBefore] at hAfter
 
-  | _ => simp [TaskWrite.apply, HandoffCommit.apply, HandoffReplayTxn.apply, HandoffOrderCreate.apply, HandoffOrderRelease.apply, HandoffClaimOrder.apply, forgetReplays, postRequest, putRequest, applyTxn, OrderTxn.store, restartOrder, ExecutionCommit.apply, ExecutionCommit.store, putOrder, publishRun, hBefore] at hAfter
+  | stepLinkedOrder =>
+    rw [maybeBumpOrderSeq_startupLease] at hAfter
+    simp [putOrder, hBefore] at hAfter
+  | stepStartOrder =>
+    rw [maybeBumpOrderSeq_startupLease] at hAfter
+    simp [hBefore] at hAfter
+  | _ => simp [TaskWrite.apply, PreemptClaimOrder.apply, HandoffCommit.apply, HandoffReplayTxn.apply, HandoffOrderCreate.apply, HandoffOrderRelease.apply, HandoffClaimOrder.apply, bumpOrderSeq, forgetReplays, postRequest, putRequest, applyTxn, OrderTxn.store, restartOrder, ExecutionCommit.apply, ExecutionCommit.store, putOrder, publishRun, hBefore] at hAfter
 
 theorem preserve_spec_receipt {cfg : UnifiedConfig} {u v : UnifiedState} {k record}
     (path : WorkflowProgress.Path (UnifiedStep cfg) u v) (old : specAt u.board k = some record) :

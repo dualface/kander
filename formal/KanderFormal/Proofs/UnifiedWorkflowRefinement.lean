@@ -183,7 +183,7 @@ theorem task_handoff_fences_predecessor {cfg : UnifiedConfig} {u : UnifiedState}
     generalize he : x.handoff = last at contract ⊢
     cases contract with
     | standalone no => exact (no rfl).elim
-    | first _ _ wt t b h => exact ⟨wt,t,b,h⟩
+    | first _ _ _ wt t b h => exact ⟨wt,t,b,h⟩
     | head h | successor h => contradiction
   contradiction
 

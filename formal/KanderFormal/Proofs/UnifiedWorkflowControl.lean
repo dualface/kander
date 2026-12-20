@@ -254,8 +254,8 @@ structure ControlPlaneState where
   batches : Nat → Option RuntimeBatch := fun _ => none
   prepareCount : Nat := 0
   prepared : Nat → Option PreparedRun := fun _ => none
-  handoffPred : Nat := 1
-  handoffSucc : Nat := 2
+  orderSeq : Nat → Nat := fun _ => 0
+  handoffEdge : Option (Nat × Nat) := none
   handoff : State
   shell : Shell → State
   policyLog : List (ProjectPolicyDiskRecovery.PolicyAuditLine Nat Nat Nat Nat Nat)
@@ -367,10 +367,19 @@ theorem startupLoadStep_preserves_inv {ttl : Nat} {sl sl' : StartupLeaseRecovery
       · exact hPh x
     | _ => exact hPh x
 
+def ControlPlaneState.isHandoffPred (c : ControlPlaneState) (id : Nat) : Prop :=
+  ∃ succ, c.handoffEdge = some (id, succ)
+
+def ControlPlaneState.isHandoffSucc (c : ControlPlaneState) (id : Nat) : Prop :=
+  ∃ pred, c.handoffEdge = some (pred, id)
+
+def ControlPlaneState.handoffOrdered (c : ControlPlaneState) (id : Nat) : Prop :=
+  c.isHandoffSucc id ∧ lookup "intentState" c.handoff = some (enumV 2)
+
 structure ControlPlaneInv (cp : ControlPlaneParams) (c : ControlPlaneState) : Prop where
   shellReach : ∀ k : Shell, Reachable k.machine (cp.shellParams k) (c.shell k)
   handoffReach : Reachable HandoffContract.M cp.handoff c.handoff
-  handoffDistinct : c.handoffPred ≠ c.handoffSucc
+  handoffDistinct : ∀ pred succ, c.handoffEdge = some (pred, succ) → pred ≠ succ
   policyReach : Reachable ProjectPolicy.M cp.policy c.policy
   bindingReach : Reachable ProjectBinding.M cp.binding c.binding
   cardMgmtInv : CardManagement.Inv cp.cardMgmt c.cardMgmt
@@ -387,7 +396,7 @@ theorem initialControlPlane_inv (cp : ControlPlaneParams) (t0 : Nat) (exp0 : Str
     ControlPlaneInv cp (initialControlPlane cp t0 exp0) where
   shellReach := fun _ => .init
   handoffReach := .init
-  handoffDistinct := by simp [initialControlPlane]
+  handoffDistinct := by intro _ _ h; cases h
   policyReach := .init
   bindingReach := .init
   cardMgmtInv := CardManagement.init cp.cardMgmt

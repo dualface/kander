@@ -132,9 +132,23 @@ private theorem preserve_handoff_claim_order {cfg : UnifiedConfig} {u : UnifiedS
     obtain ⟨own, facts⟩ := effect_active x.effect active
     exact ⟨own, x.key, x.record, by simp [HandoffClaimOrder.apply], facts⟩
 
+private theorem preserve_preempt_claim_order {cfg : UnifiedConfig} {u : UnifiedState}
+    (x : PreemptClaimOrder cfg u) (h : Aligned u) :
+    Aligned x.apply := by
+  apply preserve_others h x.write.index x.write.m.taskID x.write.m x.write.n x.write.selected rfl rfl
+  · intro j other
+    exact ⟨(read_written_order u.control u.startOrder x.write.m.taskID j x.nextOrder).trans (ite_eq_right other), rfl⟩
+  · have eq : taskOrder x.apply.control x.apply.startOrder x.write.m.taskID = x.nextOrder :=
+      (read_written_order u.control u.startOrder x.write.m.taskID x.write.m.taskID x.nextOrder).trans (ite_eq_left rfl)
+    dsimp only
+    rw [eq]
+    intro active
+    exact (x.not_open active).elim
+
 theorem orders_aligned_step {cfg : UnifiedConfig} {u v : UnifiedState}
     (step : UnifiedStep cfg u v) (h : Aligned u) : Aligned v := by
   cases step with
+  | preemptClaimOrder x => exact preserve_preempt_claim_order x h
   | handoffCommit x => exact preserve_handoff_commit x h
   | handoffReplay x => exact h
   | handoffOrderCreate x =>
@@ -159,22 +173,31 @@ theorem orders_aligned_step {cfg : UnifiedConfig} {u v : UnifiedState}
   | orderTxn _ x => exact preserve_order_txn x h
   | executeTaskWrite _ x => exact preserve_execution x h
   | stepControl change => cases change <;> exact h
-  | stepLinkedOrder id other _ _ frame _ _ =>
-    refine local_keep (u := u) h rfl rfl ?_
+  | @stepLinkedOrder id next other _ _ frame _ _ _ =>
+    refine local_keep (u := u) h rfl (maybeBumpOrderSeq_execution _ _ _ _) ?_
     intro j
+    have hOrd : taskOrder (maybeBumpOrderSeq (putOrder u.control id next) id (u.control.otherOrders id) next) u.startOrder j =
+        taskOrder (putOrder u.control id next) u.startOrder j := by
+      simp [taskOrder, maybeBumpOrderSeq_orderTask, maybeBumpOrderSeq_otherOrders]
+    rw [hOrd]
     by_cases eq : j = id
     · subst j; simpa [taskOrder, putOrder, other] using frame
     exact .inr (by simp [taskOrder, putOrder, eq])
-  | stepStartOrder _ _ frame _ _ =>
-    refine local_keep (u := u) h rfl rfl ?_
+  | @stepStartOrder so' _ _ frame _ _ _ =>
+    refine local_keep (u := u) h rfl (maybeBumpOrderSeq_execution _ _ _ _) ?_
     intro j
+    have hOrd : taskOrder (maybeBumpOrderSeq u.control u.control.orderTask u.startOrder so') so' j =
+        taskOrder u.control so' j := by
+      simp [taskOrder, maybeBumpOrderSeq_orderTask, maybeBumpOrderSeq_otherOrders]
+    rw [hOrd]
     by_cases eq : j = u.control.orderTask
     · simpa [taskOrder, eq, OrderWritable] using frame
     exact .inr (by simp [taskOrder, eq])
   | reorder id _ ok =>
     intro j
-    have read := read_written_order u.control u.startOrder id j (retryState (taskOrder u.control u.startOrder id))
-    dsimp only [restartOrder]
+    have read : taskOrder (restartOrder u id).control (restartOrder u id).startOrder j =
+        if j = id then retryState (taskOrder u.control u.startOrder id) else taskOrder u.control u.startOrder j :=
+      read_written_order u.control u.startOrder id j (retryState (taskOrder u.control u.startOrder id))
     rw [read]
     split
     · intro active; cases active.1

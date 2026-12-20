@@ -39,13 +39,21 @@ theorem FiniteOrders.follow {cfg : UnifiedConfig} {u v : UnifiedState}
   | cons e _ ih =>
     apply ih
     cases e with
+    | preemptClaimOrder x => exact h.write x.write.m.taskID x.nextOrder
     | handoffCommit x => exact h.write x.write.m.taskID x.nextOrder
     | handoffOrderCreate x => exact h.write x.taskID x.nextOrder
     | handoffOrderRelease x => exact h.write x.taskID x.nextOrder
     | handoffClaimOrder x => exact h.write x.taskID x.nextOrder
     | orderTxn id x => exact h.write id x.next
     | reorder id _ => exact h.write id _
-    | stepLinkedOrder id _ step => exact h.write id _
+    | stepLinkedOrder id _ step =>
+      unfold FiniteOrders
+      rw [maybeBumpOrderSeq_otherOrders]
+      exact h.write id _
+    | stepStartOrder =>
+      unfold FiniteOrders
+      rw [maybeBumpOrderSeq_otherOrders]
+      exact h
     | executeTaskWrite r x => exact h.write r.taskID x.order.next
     | stepControl change => cases change <;> exact h
     | _ => exact h
@@ -65,10 +73,17 @@ theorem lift_linked_order_path {cfg : UnifiedConfig} {u : UnifiedState} {id : Na
     rw [same]; exact .nil _
   | @cons a b c step rest ih =>
     subst hS
+    obtain ⟨gs, hgs⟩ := done
     let v := {u with control := putOrder u.control id b}
-    have edge : UnifiedStep cfg u v :=
-      .stepLinkedOrder id other step.1 (.terminal done) step.2.1 (fun h0 h1 => (step.2.2 h0 h1).elim) ready
-    have tail := ih (u := v) ready done other (by simp [v, putOrder, other])
+    have hNoop : maybeBumpOrderSeq (putOrder u.control id b) id (u.control.otherOrders id) b =
+        putOrder u.control id b :=
+      maybeBumpOrderSeq_noop _ _ step.2.2
+    have edge : UnifiedStep cfg u v := by
+      have hs := UnifiedStep.stepLinkedOrder (cfg := cfg) (u := u) id other step.1 (.terminal ⟨gs, hgs⟩) step.2.1
+        (fun h0 h1 => (step.2.2 h0 h1).elim)
+        (fun _ ⟨_, m, hm, _, hcol⟩ => outcomes_no_todo hgs hm hcol) ready
+      rwa [hNoop] at hs
+    have tail := ih (u := v) ready ⟨gs, hgs⟩ other (by simp [v, putOrder, other])
     have same : (putOrder v.control id c).otherOrders = (putOrder u.control id c).otherOrders := by
       funext key; by_cases h : key = id <;> simp [v, putOrder, h, other]
     change WorkflowProgress.Path _ v { u with control := {u.control with
