@@ -9,10 +9,27 @@ import (
 	"testing"
 
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/i18n/langtest"
 )
+
+func pinTestLanguage(t *testing.T, lang string) {
+	t.Helper()
+	prevBound := config.BoundConfigLanguage()
+	t.Cleanup(func() {
+		if prevBound == "" {
+			config.BindConfigLanguage(nil)
+			return
+		}
+		config.BindConfigLanguage(&config.Config{Language: prevBound})
+	})
+	langtest.PreserveSelection(t, config.CLILanguage, config.ApplyLanguageArgument)
+	config.BindConfigLanguage(nil)
+	config.ApplyLanguageArgument([]string{"--lang", lang})
+}
 
 func writeMigrateConfig(t *testing.T, agents map[string]any) string {
 	t.Helper()
+	pinTestLanguage(t, "en")
 	cfgPath := filepath.Join(t.TempDir(), "config.json")
 	t.Setenv(config.EnvConfig, cfgPath)
 	base := config.DefaultConfig()
@@ -58,13 +75,11 @@ func TestAgentMigrateInteractiveGateAtEntry(t *testing.T) {
 	writeMigrateConfig(t, nil)
 	stubMigrateTTY(t, false, "")
 
-	// Non-interactive without --yes exits 2 even when there are no legacy entries.
 	code, _, stderr := runAgentCmd(t, "migrate")
 	if code != 2 {
 		t.Fatalf("non-interactive migrate exit=%d, want 2; stderr=%s", code, stderr)
 	}
 
-	// --json without --yes exits 2 with interactive_required on stderr and empty stdout.
 	stubMigrateTTY(t, true, "y\n")
 	code, stdout, stderr := runAgentCmd(t, "migrate", "--json")
 	if code != 2 || stdout != "" {
@@ -129,8 +144,6 @@ func TestAgentMigrateDryRunZeroWritesTextAndJSON(t *testing.T) {
 		t.Fatalf("unexpected summary: %+v", res.Summary)
 	}
 
-	// Text-mode --dry-run must also show target path, base built-in, and Schema v2
-	// validation state consistently across conflict/clean_only/error items.
 	code, textOut, _ := runAgentCmd(t, "migrate", "--dry-run", "--clean-config")
 	if code != 1 {
 		t.Fatalf("text dry-run exit=%d, want 1; out=%s", code, textOut)
@@ -148,7 +161,6 @@ func TestAgentMigrateDryRunZeroWritesTextAndJSON(t *testing.T) {
 		}
 	}
 
-	// Zero writes: agy-1.json must not exist and config.json must be byte-identical.
 	if _, err := os.Stat(filepath.Join(agentsDir, "agy-1.json")); !os.IsNotExist(err) {
 		t.Fatalf("dry-run created agy-1.json: err=%v", err)
 	}
@@ -216,13 +228,11 @@ func TestAgentMigrateSingleNameEndToEndAndCheck(t *testing.T) {
 	})
 	stubMigrateTTY(t, false, "")
 
-	// Unknown name exits 1.
 	code, _, _ := runAgentCmd(t, "migrate", "--yes", "missing-agent")
 	if code != 1 {
 		t.Fatalf("migrate missing-agent exit=%d, want 1", code)
 	}
 
-	// Migrate only agy-1 with --clean-config --json.
 	code, out, errOut := runAgentCmd(t, "migrate", "--yes", "--clean-config", "--json", "agy-1")
 	if code != 0 {
 		t.Fatalf("migrate agy-1 exit=%d, want 0; out=%s err=%s", code, out, errOut)
@@ -235,7 +245,6 @@ func TestAgentMigrateSingleNameEndToEndAndCheck(t *testing.T) {
 		t.Fatalf("unexpected migrate result: %+v", res)
 	}
 
-	// agy-2 must remain untouched in config.json and not written yet.
 	if _, err := os.Stat(filepath.Join(shareDir, "agents", "agy-2.json")); !os.IsNotExist(err) {
 		t.Fatalf("single-name migrate should not write agy-2.json: err=%v", err)
 	}
@@ -247,7 +256,6 @@ func TestAgentMigrateSingleNameEndToEndAndCheck(t *testing.T) {
 		t.Fatalf("config.json did not clean only agy-1:\n%s", string(cfgBytes))
 	}
 
-	// End-to-end: kander agent list and kander agent check recognize agy-1.
 	code, listOut, _ := runAgentCmd(t, "list", "--json")
 	if code != 0 || !strings.Contains(listOut, `"name":"agy-1"`) {
 		t.Fatalf("agent list did not show migrated agy-1 (code=%d):\n%s", code, listOut)
@@ -263,7 +271,6 @@ func TestAgentMigrateInteractivePromptAndNoEntries(t *testing.T) {
 	binRoot := t.TempDir()
 	isolateAgentDirs(t, shareDir)
 
-	// No legacy entries with --yes --json returns empty list and exits 0.
 	writeMigrateConfig(t, nil)
 	stubMigrateTTY(t, false, "")
 	code, out, _ := runAgentCmd(t, "migrate", "--yes", "--json")
@@ -278,7 +285,6 @@ func TestAgentMigrateInteractivePromptAndNoEntries(t *testing.T) {
 		t.Fatalf("unexpected empty result: %+v", emptyRes)
 	}
 
-	// Interactive cancel ("n") writes nothing and exits 1.
 	writeMigrateConfig(t, map[string]any{
 		"agy-1": map[string]any{
 			"dialect": "agy",
@@ -294,7 +300,6 @@ func TestAgentMigrateInteractivePromptAndNoEntries(t *testing.T) {
 		t.Fatalf("cancelled migrate should not write agy-1.json: err=%v", err)
 	}
 
-	// Interactive confirm ("y") writes the file, exits 0, and gives accurate manual-clean guidance.
 	stubMigrateTTY(t, true, "y\n")
 	code, out, errOut := runAgentCmd(t, "migrate")
 	if code != 0 {

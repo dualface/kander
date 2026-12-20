@@ -1,10 +1,15 @@
 package eventcmd
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"sync"
@@ -13,8 +18,78 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/command/commandtest"
 	"github.com/dualface/kander/v2/internal/server/eventstore"
 )
+
+const eventsSubprocessEnv = "KANDER_EVENTCMD_TEST_SUBPROCESS"
+
+var errEventsSubprocessTimeout = errors.New("events subprocess timeout")
+
+func TestMain(m *testing.M) {
+	if os.Getenv(eventsSubprocessEnv) == "1" {
+		initialReconnectBackoff = 10 * time.Millisecond
+		maxReconnectBackoff = 40 * time.Millisecond
+		os.Exit(commandtest.Run(NewCommand(), os.Args[1:]...))
+	}
+	os.Exit(m.Run())
+}
+
+type boundedEventsResult struct {
+	code     int
+	stdout   string
+	stderr   string
+	elapsed  time.Duration
+	timedOut bool
+	reaped   bool
+	err      error
+}
+
+func runEventsBounded(t *testing.T, timeout time.Duration, args ...string) boundedEventsResult {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("resolve test executable: %v", err)
+	}
+	ctx, cancel := context.WithTimeoutCause(t.Context(), timeout, errEventsSubprocessTimeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, exe, args...)
+	cmd.Dir = t.TempDir()
+	cmd.Env = append(os.Environ(), eventsSubprocessEnv+"=1")
+	cmd.WaitDelay = 2 * time.Second
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	started := time.Now()
+	runErr := cmd.Run()
+	elapsed := time.Since(started)
+
+	res := boundedEventsResult{
+		stdout:  stdout.String(),
+		stderr:  stderr.String(),
+		elapsed: elapsed,
+		reaped:  cmd.ProcessState != nil,
+	}
+	if runErr == nil {
+		return res
+	}
+	if errors.Is(context.Cause(ctx), errEventsSubprocessTimeout) {
+		res.code = -1
+		res.timedOut = true
+		res.err = fmt.Errorf("events subprocess exceeded %v after %v: %w", timeout, elapsed, errors.Join(context.Cause(ctx), runErr))
+		return res
+	}
+	var exitErr *exec.ExitError
+	if errors.As(runErr, &exitErr) {
+		res.code = exitErr.ExitCode()
+		return res
+	}
+	res.code = -1
+	res.err = runErr
+	return res
+}
 
 func TestTailLiveHeadAnchorNoFalseResetAndLiveResetNotice(t *testing.T) {
 	setupIsolatedEnv(t)
@@ -621,12 +696,14 @@ func TestTailUntrustedTLSFailsImmediatelyWithDiagnostic(t *testing.T) {
 	defer tlsSrv.Close()
 
 	cases := []struct {
-		name string
-		args []string
+		name    string
+		args    []string
+		bounded bool
 	}{
 		{
-			name: "initial anchor without timeout",
-			args: []string{"tail", "--server", tlsSrv.URL, "--all-projects", "--json"},
+			name:    "initial anchor without timeout",
+			args:    []string{"tail", "--server", tlsSrv.URL, "--all-projects", "--json"},
+			bounded: true,
 		},
 		{
 			name: "initial anchor with timeout only",
@@ -640,9 +717,29 @@ func TestTailUntrustedTLSFailsImmediatelyWithDiagnostic(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			started := time.Now()
-			code, stdout, stderr := runEvents(t, tc.args...)
-			elapsed := time.Since(started)
+			var (
+				code    int
+				stdout  string
+				stderr  string
+				elapsed time.Duration
+			)
+			if tc.bounded {
+				res := runEventsBounded(t, 5*time.Second, tc.args...)
+				if res.timedOut {
+					t.Fatalf("bounded events subprocess timed out after %v: %v (stdout=%q stderr=%q)", res.elapsed, res.err, res.stdout, res.stderr)
+				}
+				if res.err != nil {
+					t.Fatalf("bounded events subprocess failed: %v (stdout=%q stderr=%q)", res.err, res.stdout, res.stderr)
+				}
+				if !res.reaped {
+					t.Fatalf("expected bounded events subprocess to be reaped")
+				}
+				code, stdout, stderr, elapsed = res.code, res.stdout, res.stderr, res.elapsed
+			} else {
+				started := time.Now()
+				code, stdout, stderr = runEvents(t, tc.args...)
+				elapsed = time.Since(started)
+			}
 			if code != 1 {
 				t.Fatalf("code=%d, want 1; stdout=%q stderr=%q", code, stdout, stderr)
 			}
@@ -669,4 +766,52 @@ func TestTailUntrustedTLSFailsImmediatelyWithDiagnostic(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("independent timeout reaps blocking subprocess without timeout", func(t *testing.T) {
+		entered := make(chan struct{})
+		markEntered := sync.OnceFunc(func() { close(entered) })
+		connCanceled := make(chan struct{})
+		markCanceled := sync.OnceFunc(func() { close(connCanceled) })
+		releaseBlock := make(chan struct{})
+		closeBlock := sync.OnceFunc(func() { close(releaseBlock) })
+
+		blockingSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/v1/version" {
+				writeJSONResponse(w, http.StatusOK, api.VersionInfo{Protocol: api.ProtocolVersion, MinProtocol: api.MinProtocolVersion, ServerVersion: "test"})
+				return
+			}
+			markEntered()
+			select {
+			case <-r.Context().Done():
+				markCanceled()
+			case <-releaseBlock:
+			}
+		}))
+		t.Cleanup(blockingSrv.Close)
+		t.Cleanup(closeBlock)
+
+		res := runEventsBounded(t, 1200*time.Millisecond, "tail", "--server", blockingSrv.URL, "--all-projects", "--json")
+		if !res.timedOut {
+			t.Fatalf("expected subprocess timeout, got code=%d elapsed=%v err=%v stdout=%q stderr=%q", res.code, res.elapsed, res.err, res.stdout, res.stderr)
+		}
+		if !errors.Is(res.err, errEventsSubprocessTimeout) {
+			t.Fatalf("expected timeout sentinel error, got %v", res.err)
+		}
+		if !res.reaped {
+			t.Fatalf("expected timed-out subprocess to be reaped")
+		}
+		if res.elapsed >= 5*time.Second {
+			t.Fatalf("bounded timeout took too long: %v", res.elapsed)
+		}
+		select {
+		case <-entered:
+		default:
+			t.Fatal("blocking server did not receive initial anchor request before timeout")
+		}
+		select {
+		case <-connCanceled:
+		case <-time.After(2 * time.Second):
+			t.Fatal("blocking server request context was not canceled after subprocess kill")
+		}
+	})
 }

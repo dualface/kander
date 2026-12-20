@@ -123,6 +123,133 @@ func TestOverviewSwitchRejectsDifferentServerOriginSameProjectName(t *testing.T)
 	testassert.Contains(t, ansi.Strip(app.View()), config.Text("tui.overview_switch_server_mismatch"))
 }
 
+type lateStartDouble struct {
+	addr    string
+	handler http.Handler
+
+	started   chan struct{}
+	startOnce sync.Once
+
+	allow       chan struct{}
+	releaseOnce sync.Once
+
+	starterCanceled atomic.Bool
+
+	mu        sync.Mutex
+	closing   bool
+	srv       *http.Server
+	ln        net.Listener
+	starterWG sync.WaitGroup
+	serveWG   sync.WaitGroup
+}
+
+func newLateStartDouble(addr string, handler http.Handler) *lateStartDouble {
+	return &lateStartDouble{
+		addr:    addr,
+		handler: handler,
+		started: make(chan struct{}),
+		allow:   make(chan struct{}),
+	}
+}
+
+func (d *lateStartDouble) Start(ctx context.Context, _ servicectl.StartOptions) (api.ServerInfo, error) {
+	d.mu.Lock()
+	if d.closing {
+		d.mu.Unlock()
+		return api.ServerInfo{}, context.Canceled
+	}
+	d.starterWG.Add(1)
+	d.mu.Unlock()
+	defer d.starterWG.Done()
+
+	d.startOnce.Do(func() { close(d.started) })
+	select {
+	case <-ctx.Done():
+		d.starterCanceled.Store(true)
+		return api.ServerInfo{}, ctx.Err()
+	case <-d.allow:
+	}
+
+	d.mu.Lock()
+	if d.closing {
+		d.mu.Unlock()
+		return api.ServerInfo{}, context.Canceled
+	}
+	l, err := net.Listen("tcp", d.addr)
+	if err != nil {
+		d.mu.Unlock()
+		return api.ServerInfo{}, err
+	}
+	srv := &http.Server{Handler: d.handler}
+	d.ln = l
+	d.srv = srv
+	d.serveWG.Go(func() {
+		_ = srv.Serve(l)
+	})
+	d.mu.Unlock()
+	return api.ServerInfo{}, nil
+}
+
+func (d *lateStartDouble) Release() {
+	d.releaseOnce.Do(func() { close(d.allow) })
+}
+
+func (d *lateStartDouble) Close() {
+	d.mu.Lock()
+	d.closing = true
+	srv := d.srv
+	ln := d.ln
+	d.srv = nil
+	d.ln = nil
+	d.mu.Unlock()
+
+	d.Release()
+	if srv != nil {
+		_ = srv.Close()
+	}
+	if ln != nil {
+		_ = ln.Close()
+	}
+	d.starterWG.Wait()
+	d.serveWG.Wait()
+}
+
+func newLateStartTestHandler(projID, projName string, versionHits, registerHits *atomic.Int32) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/version":
+			versionHits.Add(1)
+			_ = json.NewEncoder(w).Encode(api.VersionInfo{
+				Protocol:      api.ProtocolVersion,
+				MinProtocol:   api.MinProtocolVersion,
+				ServerVersion: version.String(),
+			})
+		case "/api/v1/projects":
+			registerHits.Add(1)
+			_ = json.NewEncoder(w).Encode(api.Project{
+				ID:   projID,
+				Name: projName,
+				Policy: &api.ProjectPolicy{
+					Epoch:    "e-1",
+					Revision: 1,
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	})
+}
+
+func assertTCPAddrNotListening(t *testing.T, addr string) {
+	t.Helper()
+	conn, err := net.DialTimeout("tcp", addr, 200*time.Millisecond)
+	if err == nil {
+		_ = conn.Close()
+		t.Fatalf("expected %s to have no listener", addr)
+	}
+}
+
 func setupUnreachableLocalServerFixture(t *testing.T, projName string) (home, rootDir, serverURL string) {
 	t.Helper()
 	home = t.TempDir()
@@ -399,67 +526,27 @@ func TestOverviewSwitchBudgetCancelsLocalServerStartupWaitAndReleasesWorkInFligh
 		overviewSwitchTimeout = 3 * time.Second
 		t.Cleanup(func() { overviewSwitchTimeout = oldTimeout })
 
-		started := make(chan struct{})
-		allowLateSuccess := make(chan struct{})
-		closeAllow := sync.OnceFunc(func() { close(allowLateSuccess) })
-		t.Cleanup(closeAllow)
-
-		var starterCanceled atomic.Bool
 		var versionHits atomic.Int32
 		var registerHits atomic.Int32
-		var lateSrv *http.Server
-		var lateLn net.Listener
-		t.Cleanup(func() {
-			if lateSrv != nil {
-				_ = lateSrv.Close()
-			}
-			if lateLn != nil {
-				_ = lateLn.Close()
-			}
-		})
+		late := newLateStartDouble(addr, newLateStartTestHandler(projID, "late-start-no-reg", &versionHits, &registerHits))
 
-		restoreStarter := remote.UseServerStarterForTest(func(ctx context.Context, _ servicectl.StartOptions) (api.ServerInfo, error) {
-			close(started)
-			select {
-			case <-ctx.Done():
-				starterCanceled.Store(true)
-				return api.ServerInfo{}, ctx.Err()
-			case <-allowLateSuccess:
-			}
-			l, err := net.Listen("tcp", addr)
-			if err != nil {
-				return api.ServerInfo{}, err
-			}
-			lateLn = l
-			lateSrv = &http.Server{
-				Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					w.Header().Set("Content-Type", "application/json")
-					switch r.URL.Path {
-					case "/api/v1/version":
-						versionHits.Add(1)
-						_ = json.NewEncoder(w).Encode(api.VersionInfo{
-							Protocol:      api.ProtocolVersion,
-							MinProtocol:   api.MinProtocolVersion,
-							ServerVersion: version.String(),
-						})
-					case "/api/v1/projects":
-						registerHits.Add(1)
-						_ = json.NewEncoder(w).Encode(api.Project{
-							ID:   projID,
-							Name: "late-start-no-reg",
-							Policy: &api.ProjectPolicy{
-								Epoch:    "e-1",
-								Revision: 1,
-							},
-						})
-					default:
-						http.NotFound(w, r)
-					}
-				}),
-			}
-			go func() { _ = lateSrv.Serve(l) }()
-			return api.ServerInfo{}, nil
-		})
+		var (
+			openMu     sync.Mutex
+			openClosed bool
+			openWG     sync.WaitGroup
+			cmdWG      sync.WaitGroup
+		)
+		stopAll := func() {
+			openMu.Lock()
+			openClosed = true
+			openMu.Unlock()
+			late.Close()
+			cmdWG.Wait()
+			openWG.Wait()
+		}
+		t.Cleanup(stopAll)
+
+		restoreStarter := remote.UseServerStarterForTest(late.Start)
 		t.Cleanup(restoreStarter)
 
 		openDone := make(chan error, 1)
@@ -476,6 +563,14 @@ func TestOverviewSwitchBudgetCancelsLocalServerStartupWaitAndReleasesWorkInFligh
 		app.projectName = "alpha"
 		app.OpenProjectSession = func(ctx context.Context, root, expectedProjectID, expectedServerURL string) (*remote.Session, []string, error) {
 			return openOverviewProjectWith(ctx, root, expectedProjectID, expectedServerURL, overviewSwitchTimeout, config.LoadFor, func(openCtx context.Context, cfg *config.Config, dir string, options remote.OpenOptions) (*remote.Session, error) {
+				openMu.Lock()
+				if openClosed {
+					openMu.Unlock()
+					return nil, context.Canceled
+				}
+				openWG.Add(1)
+				openMu.Unlock()
+				defer openWG.Done()
 				s, err := remote.OpenWith(openCtx, cfg, dir, options)
 				openDone <- err
 				return s, err
@@ -488,10 +583,10 @@ func TestOverviewSwitchBudgetCancelsLocalServerStartupWaitAndReleasesWorkInFligh
 		testassert.Eq(t, app.workInFlight, 1)
 
 		done := make(chan tea.Msg, 1)
-		go func() { done <- cmd() }()
+		cmdWG.Go(func() { done <- cmd() })
 
 		select {
-		case <-started:
+		case <-late.started:
 		case <-time.After(5 * time.Second):
 			t.Fatal("local server starter was not entered")
 		}
@@ -508,9 +603,9 @@ func TestOverviewSwitchBudgetCancelsLocalServerStartupWaitAndReleasesWorkInFligh
 		testassert.Eq(t, app.workInFlight, 0)
 		testassert.NotNil(t, app.Overview)
 		testassert.Contains(t, ansi.Strip(app.View()), context.DeadlineExceeded.Error())
-		testassert.False(t, starterCanceled.Load(), "timeout must not cancel standalone local server startup")
+		testassert.False(t, late.starterCanceled.Load(), "timeout must not cancel standalone local server startup")
 
-		closeAllow()
+		late.Release()
 
 		var bgErr error
 		select {
@@ -524,6 +619,133 @@ func TestOverviewSwitchBudgetCancelsLocalServerStartupWaitAndReleasesWorkInFligh
 		testassert.Eq(t, registerHits.Load(), int32(0), "late server startup must not send POST /api/v1/projects")
 		_, policyDirErr := os.Stat(filepath.Join(home, "policies"))
 		testassert.True(t, os.IsNotExist(policyDirErr), "late server startup must not write policy cache")
+	})
+
+	t.Run("late local server startup early exit before release cleans up starter and listener", func(t *testing.T) {
+		_, rootDir, serverURL := setupUnreachableLocalServerFixture(t, "late-start-early-exit")
+		projID := config.ProjectIDForName("late-start-early-exit")
+		addr := strings.TrimPrefix(serverURL, "http://")
+
+		oldTimeout := overviewSwitchTimeout
+		overviewSwitchTimeout = 5 * time.Second
+		t.Cleanup(func() { overviewSwitchTimeout = oldTimeout })
+
+		var versionHits atomic.Int32
+		var registerHits atomic.Int32
+		handler := newLateStartTestHandler(projID, "late-start-early-exit", &versionHits, &registerHits)
+
+		unstarted := newLateStartDouble(addr, handler)
+		unstarted.Close()
+		unstarted.Close()
+		_, unstartedErr := unstarted.Start(t.Context(), servicectl.StartOptions{})
+		testassert.ErrIs(t, unstartedErr, context.Canceled)
+		assertTCPAddrNotListening(t, addr)
+
+		startedDouble := newLateStartDouble(addr, handler)
+		t.Cleanup(startedDouble.Close)
+		startedDone := make(chan error, 1)
+		go func() {
+			_, startErr := startedDouble.Start(context.Background(), servicectl.StartOptions{})
+			startedDone <- startErr
+		}()
+		select {
+		case <-startedDouble.started:
+		case <-time.After(2 * time.Second):
+			startedDouble.Close()
+			t.Fatal("started double did not enter starter")
+		}
+		startedDouble.Release()
+		startedDouble.Release()
+		select {
+		case startErr := <-startedDone:
+			testassert.NoErr(t, startErr)
+		case <-time.After(2 * time.Second):
+			startedDouble.Close()
+			t.Fatal("started double did not return after release")
+		}
+		conn, dialErr := net.DialTimeout("tcp", addr, time.Second)
+		testassert.NoErr(t, dialErr)
+		_ = conn.Close()
+		startedDouble.Close()
+		startedDouble.Close()
+		assertTCPAddrNotListening(t, addr)
+
+		late := newLateStartDouble(addr, handler)
+		var (
+			openMu     sync.Mutex
+			openClosed bool
+			openWG     sync.WaitGroup
+			cmdWG      sync.WaitGroup
+		)
+		stopAll := func() {
+			openMu.Lock()
+			openClosed = true
+			openMu.Unlock()
+			late.Close()
+			cmdWG.Wait()
+			openWG.Wait()
+		}
+		t.Cleanup(stopAll)
+
+		restoreStarter := remote.UseServerStarterForTest(late.Start)
+		t.Cleanup(restoreStarter)
+
+		openDone := make(chan error, 1)
+		oldSession := &remote.Session{Info: api.Project{ID: "p-cur", Name: "alpha"}, ServerURL: serverURL}
+		app := openOverviewWithSnapshot(t, 120, 24, OverviewSnapshot{
+			ServerURL:   serverURL,
+			GeneratedAt: time.Date(2026, 12, 19, 17, 7, 0, 0, time.UTC),
+			Projects: []OverviewProject{
+				{ID: "p-cur", Name: "alpha", Current: true, LocalRoot: t.TempDir()},
+				{ID: projID, Name: "late-start-early-exit", Current: false, LocalRoot: rootDir},
+			},
+		})
+		app.remoteSession = oldSession
+		app.projectName = "alpha"
+		app.OpenProjectSession = func(ctx context.Context, root, expectedProjectID, expectedServerURL string) (*remote.Session, []string, error) {
+			return openOverviewProjectWith(ctx, root, expectedProjectID, expectedServerURL, overviewSwitchTimeout, config.LoadFor, func(openCtx context.Context, cfg *config.Config, dir string, options remote.OpenOptions) (*remote.Session, error) {
+				openMu.Lock()
+				if openClosed {
+					openMu.Unlock()
+					return nil, context.Canceled
+				}
+				openWG.Add(1)
+				openMu.Unlock()
+				defer openWG.Done()
+				s, err := remote.OpenWith(openCtx, cfg, dir, options)
+				openDone <- err
+				return s, err
+			})
+		}
+
+		app.HandleKey("j")
+		app.HandleKey("enter")
+		cmd := app.takePending()
+		done := make(chan tea.Msg, 1)
+		cmdWG.Go(func() { done <- cmd() })
+
+		select {
+		case <-late.started:
+		case <-time.After(5 * time.Second):
+			t.Fatal("local server starter was not entered")
+		}
+
+		stopAll()
+		stopAll()
+
+		select {
+		case <-openDone:
+		case <-time.After(2 * time.Second):
+			t.Fatal("background remote.OpenWith did not exit on early cleanup")
+		}
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("switch command did not exit on early cleanup")
+		}
+		assertTCPAddrNotListening(t, addr)
+		testassert.Eq(t, versionHits.Load(), int32(0))
+		testassert.Eq(t, registerHits.Load(), int32(0))
 	})
 
 	t.Run("timeout preserves already collected remarks in overview preview", func(t *testing.T) {

@@ -20,6 +20,7 @@ import (
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/command/commandtest"
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/i18n/langtest"
 	"github.com/dualface/kander/v2/internal/launch"
 	"github.com/dualface/kander/v2/internal/next"
 	"github.com/dualface/kander/v2/internal/remote"
@@ -80,7 +81,23 @@ func main() {
 	return binDir
 }
 
+func pinTestLanguage(t *testing.T, lang string) {
+	t.Helper()
+	prevBound := config.BoundConfigLanguage()
+	t.Cleanup(func() {
+		if prevBound == "" {
+			config.BindConfigLanguage(nil)
+			return
+		}
+		config.BindConfigLanguage(&config.Config{Language: prevBound})
+	})
+	langtest.PreserveSelection(t, config.CLILanguage, config.ApplyLanguageArgument)
+	config.BindConfigLanguage(nil)
+	config.ApplyLanguageArgument([]string{"--lang", lang})
+}
+
 func TestIncrementalRereviewCommandPassesRealReviewAdvanceValidation(t *testing.T) {
+	pinTestLanguage(t, "en")
 	t.Setenv(remote.EnvExecutionID, "")
 	t.Setenv(remote.EnvCoordinatorExecutionID, "")
 	isolatedTmp := t.TempDir()
