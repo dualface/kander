@@ -704,37 +704,36 @@ func TestUpgradeKeepsUnmanagedAndReplacedRetiredPaths(t *testing.T) {
 }
 
 func TestUpgradeRemovesUnstampedOfficialRetiredRuleAndKeepsUserFile(t *testing.T) {
-	paths := config.InstallPaths{RulesDir: t.TempDir()}
-	name := "KANDER-TASK-GROUP-RULES.md"
-	officialBytes := []byte("official-retired-v1")
-	origHashes := previousOfficialHashes[name]
-	previousOfficialHashes[name] = append(append([]string(nil), origHashes...), fileHash(officialBytes))
-	defer func() { previousOfficialHashes[name] = origHashes }()
+	for _, name := range retiredRuleNames {
+		testassert.True(t, len(retiredOfficialHashes[name]) > 0, "retiredOfficialHashes missing %s", name)
+	}
+	testassert.True(t, isPreviousOfficial("KANDER-TASK-GROUP-RULES.md", "1365846d0bcc29f0802d35ba3314804e249dfe9db5269e4941c4b8c699374943"))
+	testassert.True(t, isPreviousOfficial("snippets/commands/orchestrate.md", "6a054139a19665b79f1b03dfd3d86bd8e7519fba86fb03c65abed5678f132dc3"))
 
+	paths := config.InstallPaths{RulesDir: t.TempDir()}
+	name := "templates/prompt/dispatch-bound.md"
+	officialContent := "This card uses durable dispatch receipts. Follow the dispatch-specific move/update instructions in this message."
 	retiredPath := filepath.Join(paths.RulesDir, name)
-	userPath := filepath.Join(paths.RulesDir, "snippets/commands/coordinator.md")
-	testkit.WriteFile(t, retiredPath, string(officialBytes))
-	testkit.WriteFile(t, userPath, "user custom notes")
+	editedPath := filepath.Join(paths.RulesDir, "snippets/commands/orchestrate.md")
+	testkit.WriteFile(t, retiredPath, officialContent)
+	testkit.WriteFile(t, editedPath, "user edited orchestrate guide")
 
 	repair, err := RepairRules(paths)
 	testassert.NoErr(t, err)
 	testassert.True(t, slices.Contains(repair.Removed, name), "removed=%v", repair.Removed)
 	_, err = os.Stat(retiredPath)
 	testassert.True(t, os.IsNotExist(err), "unstamped official retired rule must be removed")
-	testassert.Eq(t, testkit.ReadFile(t, userPath), "user custom notes")
+	testassert.Eq(t, testkit.ReadFile(t, editedPath), "user edited orchestrate guide")
 }
 
 func TestLegacyProjectAndUninstallHandleRetiredOfficialRules(t *testing.T) {
 	dir := t.TempDir()
-	name := "KANDER-TASK-GROUP-RULES.md"
-	officialBytes := []byte("official-retired-legacy")
-	origHashes := previousOfficialHashes[name]
-	previousOfficialHashes[name] = append(append([]string(nil), origHashes...), fileHash(officialBytes))
-	defer func() { previousOfficialHashes[name] = origHashes }()
+	name := "templates/prompt/dispatch-bound.md"
+	officialContent := "This card uses durable dispatch receipts. Follow the dispatch-specific move/update instructions in this message."
 
 	officialPath := filepath.Join(dir, name)
 	editedPath := filepath.Join(dir, "snippets/commands/coordinator.md")
-	testkit.WriteFile(t, officialPath, string(officialBytes))
+	testkit.WriteFile(t, officialPath, officialContent)
 	testkit.WriteFile(t, editedPath, "edited by user")
 	testassert.NoErr(t, saveRulesState(config.InstallPaths{RulesDir: dir}, rulesState{Files: map[string]string{
 		"snippets/commands/coordinator.md": fileHash([]byte("other-stamped-digest")),
@@ -750,4 +749,32 @@ func TestLegacyProjectAndUninstallHandleRetiredOfficialRules(t *testing.T) {
 	}
 	testassert.Eq(t, actions[officialPath], UninstallRemove)
 	testassert.Eq(t, actions[editedPath], UninstallKeep)
+}
+
+func TestUninstallKeepsRetiredRuleModifiedAfterPlan(t *testing.T) {
+	dir := t.TempDir()
+	name := "templates/prompt/dispatch-bound.md"
+	officialContent := "This card uses durable dispatch receipts. Follow the dispatch-specific move/update instructions in this message."
+	retiredPath := filepath.Join(dir, name)
+	testkit.WriteFile(t, retiredPath, officialContent)
+
+	items, _ := planRulesDirRemoval(dir)
+	var planned []UninstallItem
+	for _, item := range items {
+		if item.Path == retiredPath {
+			testassert.Eq(t, item.Action, UninstallRemove)
+			testassert.True(t, item.verifiedDigest != "")
+			planned = append(planned, item)
+		}
+	}
+	testassert.Len(t, planned, 1)
+
+	testkit.WriteFile(t, retiredPath, "user saved edit before confirming uninstall")
+
+	var out strings.Builder
+	removedRules, changed, err := applyUninstallItems(planned, &out)
+	testassert.NoErr(t, err)
+	testassert.Eq(t, removedRules, 0)
+	testassert.Len(t, changed, 0)
+	testassert.Eq(t, testkit.ReadFile(t, retiredPath), "user saved edit before confirming uninstall")
 }

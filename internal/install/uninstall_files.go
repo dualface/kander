@@ -190,7 +190,7 @@ func planRulesDirRemoval(dir string) ([]UninstallItem, []string) {
 			if data, exists, err := readAnchoredIfExists(path); err == nil && exists {
 				got := fileHash(data)
 				if stamped, managed := state.Files[rel]; (managed && got == stamped) || (!managed && isPreviousOfficial(rel, got)) {
-					return UninstallItem{Action: UninstallRemove, Path: path, rules: true}
+					return UninstallItem{Action: UninstallRemove, Path: path, rules: true, verifiedDigest: got}
 				}
 			}
 		}
@@ -216,6 +216,12 @@ func applyUninstallItems(items []UninstallItem, out io.Writer) (int, []string, e
 			if item.skillDigest != "" {
 				if err = removeSkillFile(item); err != nil {
 					return removedRules, changed, errors.Join(failed, errSkillRemoval, err)
+				}
+			} else if item.verifiedDigest != "" {
+				var removed bool
+				removed, err = removeVerifiedRuleFile(item)
+				if err == nil && !removed {
+					continue
 				}
 			} else {
 				err = removeUninstallFile(item.Path)
@@ -246,6 +252,28 @@ func removeUninstallFile(path string) error {
 	observeUninstallWrite(path)
 	_, err := removeAnchored(path)
 	return err
+}
+
+func removeVerifiedRuleFile(item UninstallItem) (bool, error) {
+	info, err := os.Lstat(item.Path)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !info.Mode().IsRegular() || kfs.IsReparsePoint(item.Path) {
+		return false, nil
+	}
+	data, exists, err := readAnchoredIfExists(item.Path)
+	if err != nil || !exists {
+		return false, err
+	}
+	if fileHash(data) != item.verifiedDigest {
+		return false, nil
+	}
+	observeUninstallWrite(item.Path)
+	return removeAnchored(item.Path)
 }
 
 var uninstallWriteObserver func(path string)

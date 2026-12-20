@@ -104,7 +104,7 @@ Apply the existing execution choice to the confirmed plan. Obtain a choice befor
 | --- | --- | --- |
 | 1 · Self-execution | Complete applicable card checks. | The session that asked the intake question picks, claims, and delivers the cards. When the leader asks, it serves as executor for this plan. |
 | 2 · Delegate execution | Complete the checks in backlog. | Preview and authorize the confirmed cards through `snippets/scheduled-execution.md`. Kander schedules eligible work. |
-| 3 · Create only | Leave every card in `backlog` with the prescribed `EXECUTION_MODE: self` line. | Wait. On a later ordinary start, the receiving session follows option 1. Explicit delegation selects the option 2 row. |
+| 3 · Create only | Leave every card in `backlog` with `EXECUTION_MODE: self` (ordinary cards) or `EXECUTION_MODE: scheduled` (`HANDOFF_TO` chains). | Wait. On a later start, ordinary cards follow option 1 (unless delegated to option 2); `HANDOFF_TO` chains follow option 2 (`kander start plan` and `authorize`). |
 | 4 · Direct execution | Skip card-specific work. | The session that asked the intake question follows the same delivery flow as option 1, including verification, applicable code review, merge-back, and cleanup. This also applies when that session is the leader. |
 
 If the user does not select an execution option, leave intake pending. Continue discussing or revising the proposal as needed without creating cards or starting implementation.

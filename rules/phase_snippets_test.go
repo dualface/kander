@@ -148,11 +148,14 @@ func TestHandoffWorkflowContractCoverage(t *testing.T) {
 		"PREREQUISITES",
 		"trade-offs",
 		"without a persistent supervising agent",
+		"Shared-checkout boundary",
+		"EXECUTION_MODE: scheduled",
 		"建卡启动",
 		"建卡执行",
 		"只建卡",
 		"不建卡",
 	)
+	mustContain("snippets/card-content.md", "EXECUTION_MODE: self", "EXECUTION_MODE: scheduled")
 	mustContain("snippets/scheduled-execution.md",
 		"HANDOFF_TO",
 		"PREREQUISITES",

@@ -32,7 +32,7 @@ var previousOfficialHashes = map[string][]string{
 }
 
 func isPreviousOfficial(name, digest string) bool {
-	return slices.Contains(previousOfficialHashes[name], digest)
+	return slices.Contains(previousOfficialHashes[name], digest) || slices.Contains(retiredOfficialHashes[name], digest)
 }
 
 type rulesState struct {

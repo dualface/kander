@@ -34,15 +34,16 @@ var uninstallActionNames = map[UninstallAction]string{
 }
 
 type UninstallItem struct {
-	Action      UninstallAction
-	Path        string
-	Reason      string
-	content     []byte
-	rules       bool
-	skillDigest string
-	failed      bool
-	process     *UninstallProcess
-	service     *UninstallService
+	Action         UninstallAction
+	Path           string
+	Reason         string
+	content        []byte
+	rules          bool
+	skillDigest    string
+	verifiedDigest string
+	failed         bool
+	process        *UninstallProcess
+	service        *UninstallService
 }
 
 type UninstallPlan struct {
