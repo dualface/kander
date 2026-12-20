@@ -169,8 +169,13 @@ func (s *Server) loadSealedProjects() (registry, error) {
 	if err != nil {
 		return registry{}, err
 	}
-	if !report.ServerReady {
-		return registry{}, fmt.Errorf("legacy group retirement check failed for %s; run kander server retirement --data DIR", report.firstBlocked())
+	for _, p := range report.Projects {
+		if p.ReadError != "" {
+			return registry{}, fmt.Errorf("project %s cannot be checked: %s", p.Name, p.ReadError)
+		}
+		if len(p.Blockers) > 0 {
+			s.log.Warn("project keeps task group cards; they are read-only history", "project", p.Name, "cards", len(p.Blockers))
+		}
 	}
 	return reg, nil
 }

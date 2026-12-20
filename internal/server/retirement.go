@@ -236,22 +236,41 @@ func NewRetirementCommand() *cobra.Command {
 }
 
 func (s *Server) requireRetiredRegistry() error {
-	_, sealed, err := readRegistryState(s.data)
+	reg, sealed, err := readRegistryState(s.data)
 	if err != nil || sealed {
 		return err
 	}
-	entries, err := fs.ListDirectory(s.data, s.data)
+	raw, found, err := fs.ReadRegularFileIfExists(s.data, filepath.Join(s.data, "projects.json"))
 	if err != nil {
 		return err
 	}
-	for _, entry := range entries {
-		switch entry.Name {
-		case hooks.HooksDirName, "server.lock", "server.log", "server.log.1.gz", "startup-progress.json":
-		default:
-			return errors.New(config.Text("retirement.required"))
+	if !found {
+		entries, err := fs.ListDirectory(s.data, s.data)
+		if err != nil {
+			return err
 		}
+		for _, entry := range entries {
+			switch entry.Name {
+			case hooks.HooksDirName, "server.lock", "server.log", "server.log.1.gz", "startup-progress.json":
+			default:
+				return errors.New(config.Text("retirement.required"))
+			}
+		}
+		return writeRegistryState(s.data, registry{}, true)
 	}
-	return writeRegistryState(s.data, registry{}, true)
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&registry{}); err != nil {
+		return fmt.Errorf("projects.json: %w", err)
+	}
+	if err := writeRegistryState(s.data, reg, true); err != nil {
+		return err
+	}
+	if err := fs.SyncTree(s.data, s.data, []string{"projects.json"}, nil); err != nil {
+		return err
+	}
+	s.log.Warn("sealed the project registry: task groups and orchestration are retired", "projects", len(reg.Projects))
+	return nil
 }
 
 func retiredOperation() *api.Error {

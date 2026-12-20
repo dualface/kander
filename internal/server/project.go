@@ -527,7 +527,7 @@ func (p *project) claim(scope receiptScope, id string, req api.ClaimRequest) out
 				return err
 			}
 			entry := snap.Entry
-			previous, found, err := p.readClaimTx(&tx.ReadTx, entry.TaskID)
+			previous, found, err := p.readClaimableTx(&tx.ReadTx, snap)
 			if err != nil {
 				return err
 			}
@@ -606,6 +606,13 @@ func (p *project) claim(scope receiptScope, id string, req api.ClaimRequest) out
 		return p.activate(r), true
 	}
 	return p.withToken(p.idempotentChecked(scope, "claim:"+id, req, check, run, applied))
+}
+
+func (p *project) readClaimableTx(r *board.ReadTx, snap board.Snapshot) (claimRecord, bool, error) {
+	if err := board.CheckRetiredSpec(snap.Entry.TaskID, snap.Text); err != nil {
+		return claimRecord{}, false, apiError(api.CodeBoardRejected, err.Error())
+	}
+	return p.readClaimTx(r, snap.Entry.TaskID)
 }
 
 func (p *project) activate(r claimRecord) outcome {

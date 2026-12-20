@@ -110,10 +110,19 @@ func TestRetirementFinalScanAfterImportAndRestart(t *testing.T) {
 		return tx.PutTaskRaw(id, "todo", 1, "", false, "# Late\n\n- TASK_GROUP: "+retirementGroup+"\n", "null")
 	}))
 	testassert.NoErr(t, db.Close())
-	_, err = Open(Options{DataDir: dir})
-	if err == nil || !strings.Contains(err.Error(), "demo") {
-		t.Fatalf("restart admitted late group: %v", err)
-	}
+	s, h = openTest(t, dir, nil)
+	defer func() { h.Close(); testassert.NoErr(t, s.Close()) }()
+	p, err = s.projectByName("demo")
+	testassert.NoErr(t, err)
+	proj, err = s.project(p.ID)
+	testassert.NoErr(t, err)
+	task, err = proj.show(id)
+	testassert.NoErr(t, err)
+	testassert.Eq(t, board.TaskGroupFrom(task.Text), retirementGroup)
+	claimed := proj.claim(receiptScope{key: "late-group-claim"}, id, api.ClaimRequest{BranchMode: "main-develop", ClientID: "host-a", ExecutionID: "exec-1", Owner: "claude"})
+	raw, err = json.Marshal(claimed.body)
+	testassert.NoErr(t, err)
+	testassert.True(t, claimed.status == http.StatusUnprocessableEntity && strings.Contains(string(raw), `"code":"board_rejected"`), "claim of a group card: %d %s", claimed.status, raw)
 }
 
 func TestRetirementUnreadableProjectAndPendingWork(t *testing.T) {
