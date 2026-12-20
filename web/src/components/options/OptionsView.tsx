@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, errorMessage, isAbort, type ApiClient } from "../../api";
 import { useI18n } from "../../i18n";
 import type { OptionChange, OptionField, OptionScope, OptionsCatalog } from "../../typesM2";
@@ -29,6 +29,28 @@ function fieldMap(catalog: OptionsCatalog | null): Map<string, OptionField> {
   return map;
 }
 
+function pruneMatchingDrafts(
+  current: Record<string, string | boolean | number>,
+  fieldsById: Map<string, OptionField>,
+  appliedValues?: Record<string, string | boolean | number>,
+): Record<string, string | boolean | number> {
+  const next = { ...current };
+  for (const [id, draftValue] of Object.entries(next)) {
+    const field = fieldsById.get(id);
+    if (!field) {
+      continue;
+    }
+    const baseline =
+      appliedValues && field.policy_backed && Object.prototype.hasOwnProperty.call(appliedValues, id)
+        ? appliedValues[id]
+        : field.value;
+    if (draftValue === baseline) {
+      delete next[id];
+    }
+  }
+  return next;
+}
+
 export function OptionsView({ api, project, readOnly = false, refreshTick = 0, onDirtyChange, onToast }: OptionsViewProps) {
   const { t } = useI18n();
   const [scope, setScope] = useState<OptionScope>(readOnly ? "global" : "project");
@@ -37,6 +59,7 @@ export function OptionsView({ api, project, readOnly = false, refreshTick = 0, o
   const [drafts, setDrafts] = useState<Record<string, string | boolean | number>>({});
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
   const [error, setError] = useState("");
   const [policyConflict, setPolicyConflict] = useState(false);
   const [pendingScope, setPendingScope] = useState<OptionScope | null>(null);
@@ -113,7 +136,7 @@ export function OptionsView({ api, project, readOnly = false, refreshTick = 0, o
     const original = fieldsById.get(id);
     setDrafts((current) => {
       const next = { ...current };
-      if (original && original.value === value) {
+      if (!savingRef.current && original && original.value === value) {
         delete next[id];
       } else {
         next[id] = value;
@@ -126,16 +149,18 @@ export function OptionsView({ api, project, readOnly = false, refreshTick = 0, o
     if (!catalog || changes.length === 0) {
       return;
     }
+    savingRef.current = true;
     setSaving(true);
     setError("");
     setPolicyConflict(false);
-    const touchesPolicy = changes.some((item) => fieldsById.get(item.id)?.policy_backed);
+    const submittedChanges = changes;
+    const touchesPolicy = submittedChanges.some((item) => fieldsById.get(item.id)?.policy_backed);
     try {
       const result = await api.saveOptions({
         scope,
         project: scope === "project" ? project : undefined,
         expected_policy_revision: touchesPolicy ? catalog.policy_revision : undefined,
-        changes,
+        changes: submittedChanges,
       });
       setCatalog(result);
       setDrafts({});
@@ -144,6 +169,7 @@ export function OptionsView({ api, project, readOnly = false, refreshTick = 0, o
     } catch (failure) {
       if (failure instanceof ApiError && failure.code === "policy_revision_conflict") {
         setPolicyConflict(true);
+        setDrafts((current) => pruneMatchingDrafts(current, fieldsById));
         setError(t("web.opt_policy_conflict"));
       } else if (failure instanceof ApiError && failure.policyWritten) {
         const appliedValues = failure.policyValues ?? {};
@@ -155,6 +181,7 @@ export function OptionsView({ api, project, readOnly = false, refreshTick = 0, o
           return {
             ...current,
             policy_revision: nextRevision,
+            policy: current.policy ? { ...current.policy, revision: nextRevision } : current.policy,
             sections: current.sections.map((section) => ({
               ...section,
               fields: section.fields.map((field) =>
@@ -165,21 +192,15 @@ export function OptionsView({ api, project, readOnly = false, refreshTick = 0, o
             })),
           };
         });
-        setDrafts((current) => {
-          const next = { ...current };
-          for (const id of Object.keys(next)) {
-            if (fieldsById.get(id)?.policy_backed) {
-              delete next[id];
-            }
-          }
-          return next;
-        });
+        setDrafts((current) => pruneMatchingDrafts(current, fieldsById, appliedValues));
         setFlowTick((value) => value + 1);
         setError(errorMessage(failure));
       } else {
+        setDrafts((current) => pruneMatchingDrafts(current, fieldsById));
         setError(errorMessage(failure));
       }
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };

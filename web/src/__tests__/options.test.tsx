@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import type { FlowChart, OptionsCatalog } from "../typesM2";
 import { PROJECT } from "../test/fixtures";
-import { CSRF_HEADER, defaultServer, failure } from "../test/mocks";
+import { CSRF_HEADER, defaultServer, failure, type Reply } from "../test/mocks";
 import { renderApp } from "../test/render";
 
 function makeCatalog(overrides: Partial<OptionsCatalog> = {}): OptionsCatalog {
@@ -274,6 +274,233 @@ describe("options and workflow flow view", () => {
       scope: "project",
       project: PROJECT,
       changes: [{ id: "language", value: "cn" }],
+    });
+  });
+
+  it("preserves in-flight policy edits to the same and other policy fields after a partial save failure", async () => {
+    const multiPolicyCatalog = (overrides: Partial<OptionsCatalog> = {}): OptionsCatalog => {
+      const base = makeCatalog(overrides);
+      const iface = base.sections[0];
+      return {
+        ...base,
+        sections: [
+          {
+            ...iface,
+            fields: [
+              iface.fields[0],
+              {
+                ...iface.fields[1],
+                choices: [
+                  { value: "en", label: "English" },
+                  { value: "ja", label: "日本語" },
+                  { value: "zh-CN", label: "简体中文" },
+                ],
+              },
+              {
+                id: "git.branch_mode",
+                section: "interface",
+                type: "enum",
+                value: "main-develop",
+                choices: [
+                  { value: "main-develop", label: "main-develop" },
+                  { value: "main-only", label: "main-only" },
+                ],
+                source: "policy",
+                policy_backed: true,
+                overridden: false,
+              },
+            ],
+          },
+          ...base.sections.slice(1),
+        ],
+      };
+    };
+
+    const server = defaultServer();
+    server.on("GET", "/api/options", { body: multiPolicyCatalog() });
+    server.on("GET", "/api/workflow/flow", { body: { charts: [makeFlow("large")] } });
+
+    let resolveFirstPut!: (reply: Reply) => void;
+    const firstPutPromise = new Promise<Reply>((resolve) => {
+      resolveFirstPut = resolve;
+    });
+    let putCount = 0;
+    server.on("PUT", "/api/options", () => {
+      putCount += 1;
+      if (putCount === 1) {
+        return firstPutPromise;
+      }
+      return {
+        body: {
+          ...multiPolicyCatalog({ policy_revision: 5 }),
+          saved_files: ["project"],
+          policy_written: true,
+        },
+      };
+    });
+
+    await renderApp(server, "#/options", false);
+    const langSelect = await screen.findByLabelText("language");
+    const agentLangSelect = screen.getByLabelText("agent_language");
+    const branchModeSelect = screen.getByLabelText("git.branch_mode");
+
+    await userEvent.selectOptions(langSelect, "cn");
+    await userEvent.selectOptions(agentLangSelect, "ja");
+    expect(screen.getByText("2 unsaved change(s).")).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(server.callsTo("PUT", "/api/options")).toHaveLength(1));
+
+    await userEvent.selectOptions(agentLangSelect, "zh-CN");
+    await userEvent.selectOptions(branchModeSelect, "main-only");
+
+    resolveFirstPut({
+      status: 409,
+      body: {
+        error: {
+          code: "config_changed",
+          message: "server project policy was saved, but saving local option files failed: changed",
+          policy_written: true,
+          policy_revision: 4,
+          policy_values: { agent_language: "ja", "git.branch_mode": "main-develop" },
+        },
+      },
+    });
+
+    expect(await screen.findByText(/server project policy was saved/)).toBeInTheDocument();
+    expect(screen.getAllByText("Server Policy (rev 4)")).toHaveLength(2);
+    expect(screen.getByLabelText("agent_language")).toHaveValue("zh-CN");
+    expect(screen.getByLabelText("git.branch_mode")).toHaveValue("main-only");
+    expect(screen.getByLabelText("language")).toHaveValue("cn");
+    expect(screen.getByText("3 unsaved change(s).")).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await screen.findByText("Options and server project policy saved.");
+
+    const putCalls = server.callsTo("PUT", "/api/options");
+    expect(putCalls).toHaveLength(2);
+    expect(putCalls[0].body).toEqual({
+      scope: "project",
+      project: PROJECT,
+      expected_policy_revision: 3,
+      changes: [
+        { id: "language", value: "cn" },
+        { id: "agent_language", value: "ja" },
+      ],
+    });
+    expect(putCalls[1].body).toEqual({
+      scope: "project",
+      project: PROJECT,
+      expected_policy_revision: 4,
+      changes: [
+        { id: "language", value: "cn" },
+        { id: "agent_language", value: "zh-CN" },
+        { id: "git.branch_mode", value: "main-only" },
+      ],
+    });
+  });
+
+  it("clears confirmed policy drafts while keeping an in-flight revert to the pre-save baseline", async () => {
+    const multiPolicyCatalog = (overrides: Partial<OptionsCatalog> = {}): OptionsCatalog => {
+      const base = makeCatalog(overrides);
+      const iface = base.sections[0];
+      return {
+        ...base,
+        sections: [
+          {
+            ...iface,
+            fields: [
+              ...iface.fields,
+              {
+                id: "git.branch_mode",
+                section: "interface",
+                type: "enum",
+                value: "main-develop",
+                choices: [
+                  { value: "main-develop", label: "main-develop" },
+                  { value: "main-only", label: "main-only" },
+                ],
+                source: "policy",
+                policy_backed: true,
+                overridden: false,
+              },
+            ],
+          },
+          ...base.sections.slice(1),
+        ],
+      };
+    };
+
+    const server = defaultServer();
+    server.on("GET", "/api/options", { body: multiPolicyCatalog() });
+    server.on("GET", "/api/workflow/flow", { body: { charts: [makeFlow("large")] } });
+
+    let resolveFirstPut!: (reply: Reply) => void;
+    const firstPutPromise = new Promise<Reply>((resolve) => {
+      resolveFirstPut = resolve;
+    });
+    let putCount = 0;
+    server.on("PUT", "/api/options", () => {
+      putCount += 1;
+      if (putCount === 1) {
+        return firstPutPromise;
+      }
+      return {
+        body: {
+          ...multiPolicyCatalog({ policy_revision: 5 }),
+          saved_files: ["project"],
+          policy_written: true,
+        },
+      };
+    });
+
+    await renderApp(server, "#/options", false);
+    const langSelect = await screen.findByLabelText("language");
+    const agentLangSelect = screen.getByLabelText("agent_language");
+    const branchModeSelect = screen.getByLabelText("git.branch_mode");
+
+    await userEvent.selectOptions(langSelect, "cn");
+    await userEvent.selectOptions(agentLangSelect, "ja");
+    await userEvent.selectOptions(branchModeSelect, "main-only");
+
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(server.callsTo("PUT", "/api/options")).toHaveLength(1));
+
+    await userEvent.selectOptions(agentLangSelect, "en");
+
+    resolveFirstPut({
+      status: 409,
+      body: {
+        error: {
+          code: "config_changed",
+          message: "server project policy was saved, but saving local option files failed: changed",
+          policy_written: true,
+          policy_revision: 4,
+          policy_values: { agent_language: "ja", "git.branch_mode": "main-only" },
+        },
+      },
+    });
+
+    expect(await screen.findByText(/server project policy was saved/)).toBeInTheDocument();
+    expect(screen.getAllByText("Server Policy (rev 4)")).toHaveLength(2);
+    expect(screen.getByLabelText("git.branch_mode")).toHaveValue("main-only");
+    expect(screen.getByLabelText("agent_language")).toHaveValue("en");
+    expect(screen.getByLabelText("language")).toHaveValue("cn");
+    expect(screen.getByText("2 unsaved change(s).")).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await screen.findByText("Options and server project policy saved.");
+
+    const putCalls = server.callsTo("PUT", "/api/options");
+    expect(putCalls).toHaveLength(2);
+    expect(putCalls[1].body).toEqual({
+      scope: "project",
+      project: PROJECT,
+      expected_policy_revision: 4,
+      changes: [
+        { id: "language", value: "cn" },
+        { id: "agent_language", value: "en" },
+      ],
     });
   });
 });
