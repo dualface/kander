@@ -232,7 +232,7 @@ theorem orders_aligned_step {cfg : UnifiedConfig} {u v : UnifiedState}
     obtain ⟨⟨m,mem,key,own⟩,recd⟩ := h id active
     have diff : m ≠ x.m := by intro eq; rw [eq] at key; exact settled (key.symm ▸ active)
     exact ⟨⟨m,keep_other x.selected mem diff _,key,own⟩,recd⟩
-  | editSpec i m q slot =>
+  | editSpec i m q _ slot =>
     intro id active
     obtain ⟨⟨a,mem,key,own⟩,recd⟩ := h id active
     refine ⟨?_,recd⟩

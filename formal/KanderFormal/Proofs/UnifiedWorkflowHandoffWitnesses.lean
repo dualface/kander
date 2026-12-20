@@ -353,12 +353,12 @@ private theorem ho_has_edge_12 {mt : BoardState} {a : MemberSlot}
     mt.hasHandoffEdge 1 2 :=
   ⟨by decide, ⟨a, by rw [hMem]; simp, hId, hTo⟩, ⟨hoSucc0, by rw [hMem]; simp, rfl⟩⟩
 
-private def hoAuth2 : HandoffAuthBinding := ⟨2, some 1, none, 1⟩
+private def hoAuth2 : HandoffAuthBinding := ⟨2, some 1, none, 0, "v2"⟩
 
 private theorem ho_auth2_matches {mt : BoardState} {a : MemberSlot}
     (hMem : mt.members = [a, hoSucc0, hoOther0]) (hId : a.taskID = 1) (hTo : a.handoffTo = some 2) :
     mt.authBindingMatches hoAuth2 :=
-  ⟨hoSucc0, by rw [hMem]; simp, rfl, rfl, rfl, ho_has_edge_12 hMem hId hTo⟩
+  ⟨hoSucc0, by rw [hMem]; simp, rfl, rfl, rfl, rfl, ho_has_edge_12 hMem hId hTo⟩
 
 private theorem ho_not_succ_1 {mt : BoardState} {a : MemberSlot}
     (hMem : mt.members = [a, hoSucc0, hoOther0]) (hTo : a.handoffTo = some 2) :

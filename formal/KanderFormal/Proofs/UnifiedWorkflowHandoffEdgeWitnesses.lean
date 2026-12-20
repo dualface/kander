@@ -274,7 +274,7 @@ private theorem heRec2_spec :
     heRec2.generation = 1 ∧ heRec2.boundOrder = true ∧ heRec2.released = none :=
   ⟨(Option.some_get _).symm, by decide, by decide, by decide, by decide, by decide, rfl⟩
 
-private def heT20Linked : MemberSlot := { heT20 with handoffTo := some 30, cardRev := 2 }
+private def heT20Linked : MemberSlot := { heT20 with handoffTo := some 30, cardRev := 2, contractDigest := 1 }
 private def heT20Claimed : MemberSlot :=
   { heT20Linked with card := ⟨2, true, 0, false⟩, claim := heClaim1, cardRev := 3 }
 
@@ -382,7 +382,7 @@ private theorem he_putFocus_focus (c : ControlPlaneState) (hFocus : c.orderTask 
     (f s : StartOrderWorkerProgress.JointState) : putFocus c f 1 s = s := by
   unfold putFocus; rw [ite_eq_left hFocus.symm]
 
-private def heT10Linked : MemberSlot := { heT10 with handoffTo := some 20, cardRev := 2 }
+private def heT10Linked : MemberSlot := { heT10 with handoffTo := some 20, cardRev := 2, contractDigest := 1 }
 private def heT10Claimed : MemberSlot :=
   { heT10Linked with card := ⟨2, true, 0, false⟩, claim := heClaim1, cardRev := 3 }
 private def heT10HandedOff : MemberSlot :=
@@ -633,14 +633,14 @@ theorem witness_non_default_handoff_edge_and_standalone_task2 (cfg : UnifiedConf
       (project pHeadLinked).board.hasHandoffEdge 10 20 ∧ (project pHeadLinked).board.hasHandoffEdge 20 30 ∧
       ProdStep c pHeadLinked pHeadClaimed ∧
       WorkflowProgress.Path (ProdStep c) pHeadClaimed pStopWrite30 ∧
-      (project pStopWrite30).control.handoffAuths = [⟨30, some 20, none, 1⟩] ∧
+      (project pStopWrite30).control.handoffAuths = [⟨30, some 20, none, 0, "v2"⟩] ∧
       (∀ x : HandoffOrderCreate c (project pStopWrite30), x.taskID = 20 → x.auto = true → False) ∧
       (∀ v, lookup "intentState" v.control.handoff = some (enumV 2) →
         ¬ entryAllows .postStartOrders (project pStopWrite30) v) ∧
       WorkflowProgress.Path (ProdStep c) pHeadClaimed pHandoff ∧
       ProdStep c pHandoff pStopWrite ∧
       (project pStopWrite).control.handoffActiveEdge = some (10, 20) ∧
-      (project pStopWrite).control.handoffAuths = [⟨20, some 10, some 30, 2⟩] ∧
+      (project pStopWrite).control.handoffAuths = [⟨20, some 10, some 30, 1, "v2"⟩] ∧
       (∀ v, taskOrder v.control v.startOrder 30 ≠
           taskOrder (project pStopWrite).control (project pStopWrite).startOrder 30 →
         ¬ entryAllows .postStartOrders (project pStopWrite) v) ∧
@@ -774,11 +774,11 @@ theorem witness_non_default_handoff_edge_and_standalone_task2 (cfg : UnifiedConf
     he_lift u2 .postTaskClaim hP1L hEnv1L (by decide) ⟨by decide, by decide⟩ (by decide) rfl
       (hUniq _ _ _ _ rfl rfl rfl rfl) hStep2 hAllow2
 
-  let b30 : HandoffAuthBinding := ⟨30, some 20, none, 1⟩
-  let b20 : HandoffAuthBinding := ⟨20, some 10, some 30, 2⟩
+  let b30 : HandoffAuthBinding := ⟨30, some 20, none, 0, "v2"⟩
+  let b20 : HandoffAuthBinding := ⟨20, some 10, some 30, 1, "v2"⟩
   have hB20Match : ∀ {mt : BoardState} {a : MemberSlot}, mt.members = [heT2, a, heT20Linked, heT30] →
       a.taskID = 10 → a.handoffTo = some 20 → mt.authBindingMatches b20 := fun hm ha1 ha2 =>
-    ⟨heT20Linked, by rw [hm]; simp, rfl, rfl, rfl, hEdge1020 hm ha1 ha2 rfl⟩
+    ⟨heT20Linked, by rw [hm]; simp, rfl, rfl, rfl, rfl, hEdge1020 hm ha1 ha2 rfl⟩
   have hUnmatch30 : ∀ p s b, u2.control.handoffActiveEdge = some (p, s) → b ∈ [b30] → b.taskID = s →
       b.incomingPred = some p → False := by
     intro p s b hEq hb hTid _
@@ -788,7 +788,7 @@ theorem witness_non_default_handoff_edge_and_standalone_task2 (cfg : UnifiedConf
     bindings := [b30], nonEmpty := by decide
     allMatch := fun b hb => by
       rcases List.mem_singleton.mp hb with rfl
-      exact ⟨heT30, by change heT30 ∈ [heT2, heT10Claimed, heT20Linked, heT30]; simp, rfl, rfl, rfl, hEdge2030 rfl rfl rfl⟩
+      exact ⟨heT30, by change heT30 ∈ [heT2, heT10Claimed, heT20Linked, heT30]; simp, rfl, rfl, rfl, rfl, hEdge2030 rfl rfl rfl⟩
     handoff := u2.control.handoff, effect := .inr ⟨hUnmatch30, rfl⟩ }
   let u3Only30 := xGrant30.apply
   obtain ⟨p3N, hp3N, hP3N, hEnv3N⟩ :=

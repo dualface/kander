@@ -17,7 +17,7 @@ private def haSlot (id : Nat) (branch : String) : MemberSlot :=
 private def haClaim1 : ServerClaim.Cl := ⟨true, 2, 1, true⟩
 private def haClaimRel1 : ServerClaim.Cl := ⟨false, 4, 1, true⟩
 private def haPred0 : MemberSlot := haSlot 1 "task-pred"
-private def haPredLinked : MemberSlot := { haPred0 with handoffTo := some 2, cardRev := 2 }
+private def haPredLinked : MemberSlot := { haPred0 with handoffTo := some 2, cardRev := 2, contractDigest := 1 }
 private def haPredClaimed : MemberSlot := { haPredLinked with card := ⟨2, true, 0, false⟩, claim := haClaim1, cardRev := 3 }
 private def haPredHandedOff : MemberSlot := { haPredClaimed with card := ⟨7, true, 0, false⟩, claim := haClaimRel1, cardRev := 4 }
 private def haSucc0 : MemberSlot := haSlot 2 "task-succ"
@@ -189,13 +189,13 @@ private theorem ha_not_succ_1 {mt : BoardState} {a : MemberSlot}
   · cases hmTo
   · cases hmTo
 
-private def haAuthLinked2 : HandoffAuthBinding := ⟨2, some 1, none, 1⟩
-private def haAuthStandalone2 : HandoffAuthBinding := ⟨2, none, none, 1⟩
+private def haAuthLinked2 : HandoffAuthBinding := ⟨2, some 1, none, 0, "v2"⟩
+private def haAuthStandalone2 : HandoffAuthBinding := ⟨2, none, none, 0, "v2"⟩
 
 private theorem ha_auth_linked2_matches {mt : BoardState} {a : MemberSlot}
     (hMem : mt.members = [a, haSucc0, haOther0]) (hId : a.taskID = 1) (hTo : a.handoffTo = some 2) :
     mt.authBindingMatches haAuthLinked2 :=
-  ⟨haSucc0, by rw [hMem]; simp, rfl, rfl, rfl, ha_has_edge_12 hMem hId hTo⟩
+  ⟨haSucc0, by rw [hMem]; simp, rfl, rfl, rfl, rfl, ha_has_edge_12 hMem hId hTo⟩
 
 theorem witness_pre_claim_auth_handoff_pending_and_auto_order (cfg : UnifiedConfig) :
     let c := haConfig cfg
@@ -349,7 +349,7 @@ theorem witness_standalone_auth_then_link_refuses_intent_and_auto_order (cfg : U
     bindings := [haAuthStandalone2], nonEmpty := by decide
     allMatch := fun b hb => by
       rcases List.mem_singleton.mp hb with rfl
-      exact ⟨haSucc0, by change haSucc0 ∈ [haPred0, haSucc0, haOther0]; simp, rfl, rfl, rfl,
+      exact ⟨haSucc0, by change haSucc0 ∈ [haPred0, haSucc0, haOther0]; simp, rfl, rfl, rfl, rfl,
         fun ⟨p, hp⟩ => ha_no_edge0 rfl p 2 hp⟩
     handoff := u0.control.handoff
     effect := .inr ⟨(fun _ _ _ h => by cases h), rfl⟩ }
@@ -463,5 +463,422 @@ theorem witness_standalone_auth_then_link_refuses_intent_and_auto_order (cfg : U
     by rw [hP5]; exact (by decide : lookup "intentState" (HandoffContract.enc haHC4NoAuth) = some (enumV 0)),
     hRefuseReconcile, hRefuseAuto, hRefuseRoute,
     (prod_refines_unified_terminal_path fullPath hWf0).1⟩
+
+private def haSuccDriftEdit : SpecEdit := {
+  key := 1, scope := 1, taskID := 2, expected := 1, generation := 0, tokenGen := 0, holderTask := 0,
+  git := ⟨"task-succ", "v2"⟩, digest := 101, received := 101,
+  path := "spec.md", decision := "DEC-DRIFT", contractDigest := some 1 }
+
+private def haSuccDriftEditNoDecision : SpecEdit := { haSuccDriftEdit with decision := "" }
+
+private def haSuccNoteEdit : SpecEdit := {
+  key := 2, scope := 1, taskID := 2, expected := 1, generation := 0, tokenGen := 0, holderTask := 0,
+  git := ⟨"task-succ", "v2"⟩, digest := 102, received := 102,
+  path := "spec.md", decision := "", contractDigest := none }
+
+private def haSuccDrifted : MemberSlot := haSuccDriftEdit.apply haSucc0
+private def haSuccNoted : MemberSlot := haSuccNoteEdit.apply haSucc0
+
+private theorem ha_drift_edit_authorized : haSuccDriftEdit.authorized ⟨4⟩ haSucc0 := by
+  decide
+
+private theorem ha_drift_edit_requires_decision : ¬ haSuccDriftEditNoDecision.authorized ⟨4⟩ haSucc0 := by
+  decide
+
+private theorem ha_note_edit_authorized : haSuccNoteEdit.authorized ⟨4⟩ haSucc0 := by
+  decide
+
+private theorem ha_has_edge_12_gen {mt : BoardState} {a b : MemberSlot}
+    (hMem : mt.members = [a, b, haOther0]) (hIdA : a.taskID = 1) (hToA : a.handoffTo = some 2)
+    (hIdB : b.taskID = 2) : mt.hasHandoffEdge 1 2 :=
+  ⟨by decide, ⟨a, by rw [hMem]; simp, hIdA, hToA⟩, ⟨b, by rw [hMem]; simp, hIdB⟩⟩
+
+private theorem ha_not_succ_1_gen {mt : BoardState} {a b : MemberSlot}
+    (hMem : mt.members = [a, b, haOther0]) (hToA : a.handoffTo = some 2) (hToB : b.handoffTo = none) :
+    ¬ mt.isHandoffSucc 1 := by
+  rintro ⟨p, _, ⟨m, hm, _, hmTo⟩, _⟩
+  rw [hMem] at hm; simp only [List.mem_cons, List.not_mem_nil, or_false] at hm
+  rcases hm with rfl | rfl | rfl
+  · rw [hToA] at hmTo; cases hmTo
+  · rw [hToB] at hmTo; cases hmTo
+  · cases hmTo
+
+theorem witness_todo_contract_drift_invalidates_auth_vs_valid_controls (cfg : UnifiedConfig) :
+    let c := haConfig cfg
+    let p0 := haProd0 cfg
+    ∃ pLinked pAuthed
+      pDrifted pClaimedD pHandoffD pStopWriteD
+      pNote pClaimedN pHandoffN pStopWriteN pOrderedN
+      pClaimedOk pHandoffOk pStopWriteOk pOrderedOk,
+      ProdWellFormed c p0 ∧
+      ProdStep c p0 pLinked ∧ entryAllows .putTaskDocument (project p0) (project pLinked) ∧
+      ProdStep c pLinked pAuthed ∧ entryAllows .postStartAuthorizations (project pLinked) (project pAuthed) ∧
+      (project pAuthed).control.handoffActiveEdge = none ∧
+      (project pAuthed).control.handoffAuths = [haAuthLinked2] ∧
+      (project pAuthed).board.authBindingMatches haAuthLinked2 ∧
+      ¬ haSuccDriftEditNoDecision.authorized ⟨4⟩ haSucc0 ∧
+      ProdStep c pAuthed pDrifted ∧ entryAllows .putTaskDocument (project pAuthed) (project pDrifted) ∧
+      (project pDrifted).control.handoffAuths = [haAuthLinked2] ∧
+      ¬ (project pDrifted).board.authBindingMatches haAuthLinked2 ∧
+      ¬ (project pDrifted).board.hasMatchingAuth (project pDrifted).control 1 2 ∧
+      ProdStep c pDrifted pClaimedD ∧ entryAllows .postTaskClaim (project pDrifted) (project pClaimedD) ∧
+      (∀ v, entryAllows .postTaskHandoff (project pClaimedD) v →
+        lookup "intentState" v.control.handoff ≠ some (enumV 1)) ∧
+      ProdStep c pClaimedD pHandoffD ∧ entryAllows .postTaskHandoff (project pClaimedD) (project pHandoffD) ∧
+      lookup "intentState" (project pHandoffD).control.handoff = some (enumV 0) ∧
+      ProdStep c pHandoffD pStopWriteD ∧ entryAllows .postTaskHandoffStopWrite (project pHandoffD) (project pStopWriteD) ∧
+      lookup "intentState" (project pStopWriteD).control.handoff = some (enumV 0) ∧
+      (∀ v, entryAllows .postHandoffIntents (project pStopWriteD) v → v = project pStopWriteD) ∧
+      (∀ cfg' (x : HandoffOrderCreate cfg' (project pStopWriteD)), x.auto = true → False) ∧
+      (∀ v, entryAllows .postStartOrders (project pStopWriteD) v →
+        lookup "intentState" v.control.handoff ≠ some (enumV 2)) ∧
+      (∀ cfg' (x : HandoffClaimOrder cfg' (project pStopWriteD)) sh, x.role = .successor sh true → False) ∧
+      ProdWellFormed c pStopWriteD ∧
+      ProdStep c pAuthed pNote ∧ entryAllows .putTaskDocument (project pAuthed) (project pNote) ∧
+      (project pNote).board.authBindingMatches haAuthLinked2 ∧
+      ProdStep c pNote pClaimedN ∧ entryAllows .postTaskClaim (project pNote) (project pClaimedN) ∧
+      ProdStep c pClaimedN pHandoffN ∧ entryAllows .postTaskHandoff (project pClaimedN) (project pHandoffN) ∧
+      lookup "intentState" (project pHandoffN).control.handoff = some (enumV 1) ∧
+      ProdStep c pHandoffN pStopWriteN ∧ entryAllows .postTaskHandoffStopWrite (project pHandoffN) (project pStopWriteN) ∧
+      ProdStep c pStopWriteN pOrderedN ∧ entryAllows .postStartOrders (project pStopWriteN) (project pOrderedN) ∧
+      (taskOrder (project pOrderedN).control (project pOrderedN).startOrder 2).ord = ⟨1, 0⟩ ∧
+      lookup "intentState" (project pOrderedN).control.handoff = some (enumV 2) ∧
+      ProdWellFormed c pOrderedN ∧
+      ProdStep c pAuthed pClaimedOk ∧ entryAllows .postTaskClaim (project pAuthed) (project pClaimedOk) ∧
+      ProdStep c pClaimedOk pHandoffOk ∧ entryAllows .postTaskHandoff (project pClaimedOk) (project pHandoffOk) ∧
+      lookup "intentState" (project pHandoffOk).control.handoff = some (enumV 1) ∧
+      ProdStep c pHandoffOk pStopWriteOk ∧ entryAllows .postTaskHandoffStopWrite (project pHandoffOk) (project pStopWriteOk) ∧
+      ProdStep c pStopWriteOk pOrderedOk ∧ entryAllows .postStartOrders (project pStopWriteOk) (project pOrderedOk) ∧
+      (taskOrder (project pOrderedOk).control (project pOrderedOk).startOrder 2).ord = ⟨1, 0⟩ ∧
+      lookup "intentState" (project pOrderedOk).control.handoff = some (enumV 2) ∧
+      ProdWellFormed c pOrderedOk := by
+  intro c p0
+  have hWf0 := haProd0_wf cfg
+  have hEnv0 : HaEnvInv p0 := ⟨rfl, rfl, fun _ _ _ => by simp [p0, haProd0]⟩
+  have hReady0 : WritesReady (project p0).control :=
+    ⟨servingControlPlane_ready c.control 0 (fun _ => 0),
+     servingControlPlane_policyBindingReady c.control 0 (fun _ => 0)⟩
+  let u0 := project p0
+
+  let xLink : HandoffLinkEdit u0 := {
+    index := 0, pred := haPred0, succ := haSucc0, slot := rfl
+    succMem := by change haSucc0 ∈ [haPred0, haSucc0, haOther0]; simp
+    distinct := by show (1 : Nat) ≠ 2; decide
+    predTodo := rfl, predUnclaimed := rfl, succTodo := rfl, notFrozen := rfl, noPredLink := rfl
+    noExistingIncoming := fun ⟨p, hp⟩ => ha_no_edge0 rfl p 2 hp
+    noTwoCycle := by decide
+    noOpenSuccOrder := ⟨by show (0 : Nat) ≠ 1; decide, by show (0 : Nat) ≠ 2; decide⟩ }
+  let u1 := xLink.apply
+  have hAllow1 : entryAllows .putTaskDocument u0 u1 := .inr (.inr (.inl ⟨xLink, rfl⟩))
+  obtain ⟨p1, hp1, hP1, hEnv1⟩ :=
+    ha_lift u1 .putTaskDocument rfl hEnv0 (by decide) ⟨by decide, by decide⟩ (by decide) rfl
+      (ha_find_unique_3 rfl rfl rfl) (.linkHandoffEdge xLink hReady0 rfl) hAllow1
+
+  let xGrant : HandoffGrantAuth c u1 := {
+    bindings := [haAuthLinked2], nonEmpty := by decide
+    allMatch := fun b hb => by rcases List.mem_singleton.mp hb with rfl; exact ha_auth_linked2_matches rfl rfl rfl
+    handoff := u1.control.handoff
+    effect := .inr ⟨(fun _ _ _ h => by cases h), rfl⟩ }
+  let u2 := xGrant.apply
+  have hAllow2 : entryAllows .postStartAuthorizations u1 u2 := ⟨c, xGrant, rfl⟩
+  obtain ⟨p2, hp2, hP2, hEnv2⟩ :=
+    ha_lift u2 .postStartAuthorizations hP1 hEnv1 (by decide) ⟨by decide, by decide⟩ (by decide) rfl
+      (ha_find_unique_3 rfl rfl rfl) (.handoffGrantAuth xGrant hReady0) hAllow2
+
+  have path02 : WorkflowProgress.Path (ProdStep c) p0 p2 := .cons hp1 (.cons hp2 (.nil _))
+  have hWf2 : ProdWellFormed c p2 := (prod_refines_unified_terminal_path path02 hWf0).1
+  have hBoardInv2 : BoardInv u2.board := hP2 ▸ hWf2.unifiedInv.boardInv
+  have hMatch2 : u2.board.authBindingMatches haAuthLinked2 := ha_auth_linked2_matches rfl rfl rfl
+
+  have hSyncD : SpecEdit.handoffSync c.control.handoff u2 1 haSucc0 haSuccDriftEdit u2.control.handoff :=
+    .inr ⟨(fun _ h => by cases h), rfl⟩
+  let u2D : UnifiedState := { u2 with board := edit u2.board 1 haSucc0 haSuccDriftEdit, control := { u2.control with handoff := u2.control.handoff } }
+  have hStep2D : UnifiedStep c u2 u2D :=
+    .editSpec 1 haSucc0 haSuccDriftEdit u2.control.handoff rfl ha_drift_edit_authorized rfl hSyncD hReady0
+  have hAllow2D : entryAllows .putTaskDocument u2 u2D :=
+    .inr (.inl ⟨c.control.handoff, 1, haSucc0, haSuccDriftEdit, u2.control.handoff,
+      rfl, ⟨ha_drift_edit_authorized, rfl⟩, hSyncD, rfl⟩)
+  obtain ⟨p2D, hp2D, hP2D, hEnv2D⟩ :=
+    ha_lift u2D .putTaskDocument hP2 hEnv2 (by decide) ⟨by decide, by decide⟩ (by decide) rfl
+      (ha_find_unique_3 rfl rfl rfl) hStep2D hAllow2D
+
+  have hDriftNotMatch : ¬ u2D.board.authBindingMatches haAuthLinked2 :=
+    specEdit_contract_change_invalidates_auth hBoardInv2 rfl rfl (.inl (by decide))
+  have hDriftNoAuth : ¬ u2D.board.hasMatchingAuth u2D.control 1 2 :=
+    specEdit_contract_change_clears_matching_auth hBoardInv2 rfl (fun b hb _ _ => by
+      rcases List.mem_singleton.mp hb with rfl; exact .inl (by decide))
+
+  let wHeadD : TaskWrite c u2D := {
+    kind := .claim, index := 0, m := haPredLinked, n := haPredClaimed
+    event := ⟨"claim", [boolV true]⟩, activeEdge := some (1, 2), handoff := HandoffContract.enc haHC1
+    selected := rfl, active := .inl rfl, id := rfl, standing := rfl, unmodified := rfl, revision := rfl
+    guard := ⟨rfl, rfl, rfl⟩, lease := ha_sc_claim, card := .inr (by decide)
+    contract := .head (ha_has_edge_12_gen rfl rfl rfl rfl) (ha_not_succ_1_gen rfl rfl rfl) (.inl rfl)
+      rfl rfl true true true ha_hc_claimHead
+    valid := { haPredClaimed_inv with } }
+  let u3D := wHeadD.apply
+  have hAllow3D : entryAllows .postTaskClaim u2D u3D :=
+    .inl ⟨c, wHeadD, rfl, by show (0 : Nat) ≠ 1; decide, by show (0 : Nat) ≠ 2; decide, rfl⟩
+  obtain ⟨p3D, hp3D, hP3D, hEnv3D⟩ :=
+    ha_lift u3D .postTaskClaim hP2D hEnv2D (by decide) ⟨by decide, by decide⟩ (by decide) rfl
+      (ha_find_unique_3 rfl rfl rfl)
+      (.taskWrite wHeadD (by show TaskMutation.claim ≠ .handoff; decide)
+        (fun _ => ⟨by show (0 : Nat) ≠ 1; decide, by show (0 : Nat) ≠ 2; decide⟩) hReady0 (fun h => by cases h.1) rfl)
+      hAllow3D
+
+  have hNoMatch3D : ¬ u3D.board.hasMatchingAuth u3D.control 1 2 := by
+    rintro ⟨b, hb, _, _, ⟨n, hn, hnId, _, hnDig, _, _⟩⟩
+    rcases List.mem_singleton.mp hb with rfl
+    change n ∈ [haPredClaimed, haSuccDrifted, haOther0] at hn
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hn
+    rcases hn with rfl | rfl | rfl <;> simp [haPredClaimed, haPredLinked, haPred0, haSuccDrifted,
+      haSuccDriftEdit, haSucc0, haOther0, haSlot, SpecEdit.apply, SpecEdit.targetContractDigest,
+      haAuthLinked2] at hnId hnDig
+
+  have hNoPending3D : ∀ v, entryAllows .postTaskHandoff (project p3D) v →
+      lookup "intentState" v.control.handoff ≠ some (enumV 1) := by
+    rw [hP3D]; intro v hR
+    exact route_postTaskHandoff_unmatched_auth_no_pending rfl rfl rfl hNoMatch3D hR
+
+  let wCommitD : TaskWrite c u3D := {
+    kind := .handoff, index := 0, m := haPredClaimed, n := haPredHandedOff
+    event := ⟨"leave", [natV 1, natV 1, boolV false]⟩, activeEdge := some (1, 2), handoff := HandoffContract.enc haHC3NoAuth
+    selected := rfl, active := .inr (.inl rfl), id := rfl, standing := rfl, unmodified := rfl, revision := rfl
+    guard := ⟨rfl, rfl, rfl, rfl⟩, lease := ha_sc_leave, card := .inr (by decide)
+    contract := .first (ha_has_edge_12_gen rfl rfl rfl rfl) rfl rfl rfl true true true ha_hc_commitHandoff_noAuth
+    valid := { haPredHandedOff_inv with } }
+  let xCommitD : HandoffCommit c u3D := {
+    pred := 1, succ := 2, edge := ha_has_edge_12_gen rfl rfl rfl rfl, activeEdge := rfl, write := wCommitD
+    authTargetMatch := ⟨(fun h => by
+      change lookup "intentState" (HandoffContract.enc haHC3NoAuth) = some (enumV 1) at h
+      have h0 : lookup "intentState" (HandoffContract.enc haHC3NoAuth) = some (enumV 0) := by decide
+      rw [h0] at h; cases h),
+      (fun ⟨hm, _⟩ => (hNoMatch3D hm).elim)⟩
+    isPred := rfl, isHandoff := rfl, distinct := by show (1 : Nat) ≠ 2; decide
+    succTodo := ⟨haSuccDrifted, by change haSuccDrifted ∈ [haPredClaimed, haSuccDrifted, haOther0]; simp, rfl, rfl⟩
+    nextOrder := initJoint, orderEffect := .noneApplicable (fun h => by cases h.1) ha_so_no_supersede0 }
+  let u4D := xCommitD.apply
+  have hAllow4D : entryAllows .postTaskHandoff u3D u4D := .inl ⟨c, xCommitD, rfl⟩
+  obtain ⟨p4D, hp4D, hP4D, hEnv4D⟩ :=
+    ha_lift u4D .postTaskHandoff hP3D hEnv3D (by decide) ⟨by decide, by decide⟩ (by decide) rfl
+      (ha_find_unique_3 rfl rfl rfl) (.handoffCommit xCommitD hReady0 rfl) hAllow4D
+
+  let u5D : UnifiedState := { u4D with control := { u4D.control with handoff := HandoffContract.enc haHC4NoAuth } }
+  have hStep5D : UnifiedStep c u4D u5D :=
+    .stepControl (.handoffStandalone hReady0.1 hReady0.2 (.inl rfl) ha_hc_stopWrite_noAuth)
+  have hAllow5D : entryAllows .postTaskHandoffStopWrite u4D u5D :=
+    ⟨c.control.handoff, _, _, ha_hc_stopWrite_noAuth, rfl, rfl⟩
+  obtain ⟨p5D, hp5D, hP5D, _⟩ :=
+    ha_lift u5D .postTaskHandoffStopWrite hP4D hEnv4D (by decide) ⟨by decide, by decide⟩ (by decide) rfl
+      (ha_find_unique_3 rfl rfl rfl) hStep5D hAllow5D
+
+  have hNoMatch5D : ¬ u5D.board.hasMatchingAuth u5D.control 1 2 := by
+    rintro ⟨b, hb, _, _, ⟨n, hn, hnId, _, hnDig, _, _⟩⟩
+    rcases List.mem_singleton.mp hb with rfl
+    change n ∈ [haPredHandedOff, haSuccDrifted, haOther0] at hn
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hn
+    rcases hn with rfl | rfl | rfl <;> simp [haPredHandedOff, haPredClaimed, haPredLinked, haPred0,
+      haSuccDrifted, haSuccDriftEdit, haSucc0, haOther0, haSlot, SpecEdit.apply,
+      SpecEdit.targetContractDigest, haAuthLinked2] at hnId hnDig
+
+  have hIntentsNoop5D : ∀ v, entryAllows .postHandoffIntents (project p5D) v → v = project p5D := by
+    rw [hP5D]; intro v hR
+    exact route_postHandoffIntents_unmatched_auth_noop rfl hNoMatch5D hR
+  have hRefuseOrder5D : ∀ cfg' (x : HandoffOrderCreate cfg' (project p5D)), x.auto = true → False := by
+    rw [hP5D]; intro cfg' x hAuto
+    have hPair := Option.some.inj x.activeEdge
+    have hp : x.pred = 1 := congrArg Prod.fst hPair.symm
+    have hs : x.succ = 2 := congrArg Prod.snd hPair.symm
+    exact hNoMatch5D (by rw [← hp, ← hs]; exact x.autoAuth hAuto)
+  have hRefuseStartOrders5D : ∀ v, entryAllows .postStartOrders (project p5D) v →
+      lookup "intentState" v.control.handoff ≠ some (enumV 2) := by
+    rw [hP5D]; intro v hR
+    exact (route_postStartOrders_unmatched_auth_no_auto_order rfl (by decide) (by decide) rfl hNoMatch5D hR).1
+  have hRefuseClaimAuto5D : ∀ cfg' (x : HandoffClaimOrder cfg' (project p5D)) sh,
+      x.role = .successor sh true → False := by
+    rw [hP5D]; intro cfg' x sh hRole
+    exact handoffClaimOrder_unmatched_auth_rejects_auto x rfl hNoMatch5D hRole
+
+  have hSyncN : SpecEdit.handoffSync c.control.handoff u2 1 haSucc0 haSuccNoteEdit u2.control.handoff :=
+    .inr ⟨(fun _ h => by cases h), rfl⟩
+  let u2N : UnifiedState := { u2 with board := edit u2.board 1 haSucc0 haSuccNoteEdit, control := { u2.control with handoff := u2.control.handoff } }
+  have hStep2N : UnifiedStep c u2 u2N :=
+    .editSpec 1 haSucc0 haSuccNoteEdit u2.control.handoff rfl ha_note_edit_authorized rfl hSyncN hReady0
+  have hAllow2N : entryAllows .putTaskDocument u2 u2N :=
+    .inr (.inl ⟨c.control.handoff, 1, haSucc0, haSuccNoteEdit, u2.control.handoff,
+      rfl, ⟨ha_note_edit_authorized, rfl⟩, hSyncN, rfl⟩)
+  obtain ⟨p2N, hp2N, hP2N, hEnv2N⟩ :=
+    ha_lift u2N .putTaskDocument hP2 hEnv2 (by decide) ⟨by decide, by decide⟩ (by decide) rfl
+      (ha_find_unique_3 rfl rfl rfl) hStep2N hAllow2N
+
+  have hNoteMatch : u2N.board.authBindingMatches haAuthLinked2 :=
+    specEdit_non_contract_preserves_auth rfl (by decide) hMatch2
+
+  let wHeadN : TaskWrite c u2N := {
+    kind := .claim, index := 0, m := haPredLinked, n := haPredClaimed
+    event := ⟨"claim", [boolV true]⟩, activeEdge := some (1, 2), handoff := HandoffContract.enc haHC1
+    selected := rfl, active := .inl rfl, id := rfl, standing := rfl, unmodified := rfl, revision := rfl
+    guard := ⟨rfl, rfl, rfl⟩, lease := ha_sc_claim, card := .inr (by decide)
+    contract := .head (ha_has_edge_12_gen rfl rfl rfl rfl) (ha_not_succ_1_gen rfl rfl rfl) (.inl rfl)
+      rfl rfl true true true ha_hc_claimHead
+    valid := { haPredClaimed_inv with } }
+  let u3N := wHeadN.apply
+  have hAllow3N : entryAllows .postTaskClaim u2N u3N :=
+    .inl ⟨c, wHeadN, rfl, by show (0 : Nat) ≠ 1; decide, by show (0 : Nat) ≠ 2; decide, rfl⟩
+  obtain ⟨p3N, hp3N, hP3N, hEnv3N⟩ :=
+    ha_lift u3N .postTaskClaim hP2N hEnv2N (by decide) ⟨by decide, by decide⟩ (by decide) rfl
+      (ha_find_unique_3 rfl rfl rfl)
+      (.taskWrite wHeadN (by show TaskMutation.claim ≠ .handoff; decide)
+        (fun _ => ⟨by show (0 : Nat) ≠ 1; decide, by show (0 : Nat) ≠ 2; decide⟩) hReady0 (fun h => by cases h.1) rfl)
+      hAllow3N
+
+  have hMatchNoteGen : ∀ {mt : BoardState} {a : MemberSlot}, mt.members = [a, haSuccNoted, haOther0] →
+      a.taskID = 1 → a.handoffTo = some 2 → mt.authBindingMatches haAuthLinked2 := fun hm h1 h2 =>
+    ⟨haSuccNoted, by rw [hm]; simp, rfl, rfl, rfl, rfl, ha_has_edge_12_gen hm h1 h2 rfl⟩
+
+  let wCommitN : TaskWrite c u3N := {
+    kind := .handoff, index := 0, m := haPredClaimed, n := haPredHandedOff
+    event := ⟨"leave", [natV 1, natV 1, boolV false]⟩, activeEdge := some (1, 2), handoff := HandoffContract.enc haHC3
+    selected := rfl, active := .inr (.inl rfl), id := rfl, standing := rfl, unmodified := rfl, revision := rfl
+    guard := ⟨rfl, rfl, rfl, rfl⟩, lease := ha_sc_leave, card := .inr (by decide)
+    contract := .firstWithAuth (ha_has_edge_12_gen rfl rfl rfl rfl) rfl rfl rfl
+      (by decide : lookup "authStatus" (HandoffContract.enc haHC1) = some (enumV 0))
+      ha_hc_grantAuth true true true ha_hc_commitHandoff
+    valid := { haPredHandedOff_inv with } }
+  let xCommitN : HandoffCommit c u3N := {
+    pred := 1, succ := 2, edge := ha_has_edge_12_gen rfl rfl rfl rfl, activeEdge := rfl, write := wCommitN
+    authTargetMatch := ⟨fun _ => ⟨⟨haAuthLinked2, List.mem_cons_self, rfl, rfl, hMatchNoteGen rfl rfl rfl⟩,
+      .inl (by decide : lookup "authStatus" (HandoffContract.enc haHC1) = some (enumV 0))⟩,
+      fun _ => (by decide : lookup "intentState" (HandoffContract.enc haHC3) = some (enumV 1))⟩
+    isPred := rfl, isHandoff := rfl, distinct := by show (1 : Nat) ≠ 2; decide
+    succTodo := ⟨haSuccNoted, by change haSuccNoted ∈ [haPredClaimed, haSuccNoted, haOther0]; simp, rfl, rfl⟩
+    nextOrder := initJoint, orderEffect := .noneApplicable (fun h => by cases h.1) ha_so_no_supersede0 }
+  let u4N := xCommitN.apply
+  have hAllow4N : entryAllows .postTaskHandoff u3N u4N := .inl ⟨c, xCommitN, rfl⟩
+  obtain ⟨p4N, hp4N, hP4N, hEnv4N⟩ :=
+    ha_lift u4N .postTaskHandoff hP3N hEnv3N (by decide) ⟨by decide, by decide⟩ (by decide) rfl
+      (ha_find_unique_3 rfl rfl rfl) (.handoffCommit xCommitN hReady0 rfl) hAllow4N
+
+  let u5N : UnifiedState := { u4N with control := { u4N.control with handoff := HandoffContract.enc haHC4 } }
+  have hStep5N : UnifiedStep c u4N u5N :=
+    .stepControl (.handoffStandalone hReady0.1 hReady0.2 (.inl rfl) ha_hc_stopWrite)
+  have hAllow5N : entryAllows .postTaskHandoffStopWrite u4N u5N :=
+    ⟨c.control.handoff, _, _, ha_hc_stopWrite, rfl, rfl⟩
+  obtain ⟨p5N, hp5N, hP5N, hEnv5N⟩ :=
+    ha_lift u5N .postTaskHandoffStopWrite hP4N hEnv4N (by decide) ⟨by decide, by decide⟩ (by decide) rfl
+      (ha_find_unique_3 rfl rfl rfl) hStep5N hAllow5N
+
+  let xOrderN : HandoffOrderCreate c u5N := {
+    pred := 1, succ := 2, edge := ha_has_edge_12_gen rfl rfl rfl rfl, activeEdge := rfl
+    predHandedOff := ⟨haPredHandedOff, by change haPredHandedOff ∈ [haPredHandedOff, haSuccNoted, haOther0]; simp, rfl, rfl⟩
+    taskID := 2, isSucc := rfl, distinct := by show (1 : Nat) ≠ 2; decide
+    target := ⟨haSuccNoted, by change haSuccNoted ∈ [haPredHandedOff, haSuccNoted, haOther0]; simp, rfl, rfl, rfl, rfl⟩
+    sameHost := true, auto := true, autoAuth := fun _ => ⟨haAuthLinked2, List.mem_cons_self, rfl, rfl, hMatchNoteGen rfl rfl rfl⟩
+    handoff := HandoffContract.enc haHC5, contract := ha_hc_orderSucc
+    nextOrder := haOrdPending, order := .fresh (ha_step_create c.startOrderAuth) ha_so_create rfl, unbound := rfl }
+  let u6N := xOrderN.apply
+  have hAllow6N : entryAllows .postStartOrders u5N u6N := .inr (.inr ⟨c, xOrderN, rfl⟩)
+  obtain ⟨p6N, hp6N, hP6N, _⟩ :=
+    ha_lift u6N .postStartOrders hP5N hEnv5N (by decide) ⟨by decide, by decide⟩ (by decide) rfl
+      (ha_find_unique_3 rfl rfl rfl) (.handoffOrderCreate xOrderN hReady0) hAllow6N
+
+  let wHeadOk : TaskWrite c u2 := {
+    kind := .claim, index := 0, m := haPredLinked, n := haPredClaimed
+    event := ⟨"claim", [boolV true]⟩, activeEdge := some (1, 2), handoff := HandoffContract.enc haHC1
+    selected := rfl, active := .inl rfl, id := rfl, standing := rfl, unmodified := rfl, revision := rfl
+    guard := ⟨rfl, rfl, rfl⟩, lease := ha_sc_claim, card := .inr (by decide)
+    contract := .head (ha_has_edge_12 rfl rfl rfl) (ha_not_succ_1 rfl rfl) (.inl rfl) rfl rfl true true true ha_hc_claimHead
+    valid := { haPredClaimed_inv with } }
+  let u3Ok := wHeadOk.apply
+  have hAllow3Ok : entryAllows .postTaskClaim u2 u3Ok :=
+    .inl ⟨c, wHeadOk, rfl, by show (0 : Nat) ≠ 1; decide, by show (0 : Nat) ≠ 2; decide, rfl⟩
+  obtain ⟨p3Ok, hp3Ok, hP3Ok, hEnv3Ok⟩ :=
+    ha_lift u3Ok .postTaskClaim hP2 hEnv2 (by decide) ⟨by decide, by decide⟩ (by decide) rfl
+      (ha_find_unique_3 rfl rfl rfl)
+      (.taskWrite wHeadOk (by show TaskMutation.claim ≠ .handoff; decide)
+        (fun _ => ⟨by show (0 : Nat) ≠ 1; decide, by show (0 : Nat) ≠ 2; decide⟩) hReady0 (fun h => by cases h.1) rfl)
+      hAllow3Ok
+
+  let wCommitOk : TaskWrite c u3Ok := {
+    kind := .handoff, index := 0, m := haPredClaimed, n := haPredHandedOff
+    event := ⟨"leave", [natV 1, natV 1, boolV false]⟩, activeEdge := some (1, 2), handoff := HandoffContract.enc haHC3
+    selected := rfl, active := .inr (.inl rfl), id := rfl, standing := rfl, unmodified := rfl, revision := rfl
+    guard := ⟨rfl, rfl, rfl, rfl⟩, lease := ha_sc_leave, card := .inr (by decide)
+    contract := .firstWithAuth (ha_has_edge_12 rfl rfl rfl) rfl rfl rfl
+      (by decide : lookup "authStatus" (HandoffContract.enc haHC1) = some (enumV 0))
+      ha_hc_grantAuth true true true ha_hc_commitHandoff
+    valid := { haPredHandedOff_inv with } }
+  let xCommitOk : HandoffCommit c u3Ok := {
+    pred := 1, succ := 2, edge := ha_has_edge_12 rfl rfl rfl, activeEdge := rfl, write := wCommitOk
+    authTargetMatch := ⟨fun _ => ⟨⟨haAuthLinked2, List.mem_cons_self, rfl, rfl, ha_auth_linked2_matches rfl rfl rfl⟩,
+      .inl (by decide : lookup "authStatus" (HandoffContract.enc haHC1) = some (enumV 0))⟩,
+      fun _ => (by decide : lookup "intentState" (HandoffContract.enc haHC3) = some (enumV 1))⟩
+    isPred := rfl, isHandoff := rfl, distinct := by show (1 : Nat) ≠ 2; decide
+    succTodo := ⟨haSucc0, by change haSucc0 ∈ [haPredClaimed, haSucc0, haOther0]; simp, rfl, rfl⟩
+    nextOrder := initJoint, orderEffect := .noneApplicable (fun h => by cases h.1) ha_so_no_supersede0 }
+  let u4Ok := xCommitOk.apply
+  have hAllow4Ok : entryAllows .postTaskHandoff u3Ok u4Ok := .inl ⟨c, xCommitOk, rfl⟩
+  obtain ⟨p4Ok, hp4Ok, hP4Ok, hEnv4Ok⟩ :=
+    ha_lift u4Ok .postTaskHandoff hP3Ok hEnv3Ok (by decide) ⟨by decide, by decide⟩ (by decide) rfl
+      (ha_find_unique_3 rfl rfl rfl) (.handoffCommit xCommitOk hReady0 rfl) hAllow4Ok
+
+  let u5Ok : UnifiedState := { u4Ok with control := { u4Ok.control with handoff := HandoffContract.enc haHC4 } }
+  have hStep5Ok : UnifiedStep c u4Ok u5Ok :=
+    .stepControl (.handoffStandalone hReady0.1 hReady0.2 (.inl rfl) ha_hc_stopWrite)
+  have hAllow5Ok : entryAllows .postTaskHandoffStopWrite u4Ok u5Ok :=
+    ⟨c.control.handoff, _, _, ha_hc_stopWrite, rfl, rfl⟩
+  obtain ⟨p5Ok, hp5Ok, hP5Ok, hEnv5Ok⟩ :=
+    ha_lift u5Ok .postTaskHandoffStopWrite hP4Ok hEnv4Ok (by decide) ⟨by decide, by decide⟩ (by decide) rfl
+      (ha_find_unique_3 rfl rfl rfl) hStep5Ok hAllow5Ok
+
+  let xOrderOk : HandoffOrderCreate c u5Ok := {
+    pred := 1, succ := 2, edge := ha_has_edge_12 rfl rfl rfl, activeEdge := rfl
+    predHandedOff := ⟨haPredHandedOff, by change haPredHandedOff ∈ [haPredHandedOff, haSucc0, haOther0]; simp, rfl, rfl⟩
+    taskID := 2, isSucc := rfl, distinct := by show (1 : Nat) ≠ 2; decide
+    target := ⟨haSucc0, by change haSucc0 ∈ [haPredHandedOff, haSucc0, haOther0]; simp, rfl, rfl, rfl, rfl⟩
+    sameHost := true, auto := true, autoAuth := fun _ => ⟨haAuthLinked2, List.mem_cons_self, rfl, rfl, ha_auth_linked2_matches rfl rfl rfl⟩
+    handoff := HandoffContract.enc haHC5, contract := ha_hc_orderSucc
+    nextOrder := haOrdPending, order := .fresh (ha_step_create c.startOrderAuth) ha_so_create rfl, unbound := rfl }
+  let u6Ok := xOrderOk.apply
+  have hAllow6Ok : entryAllows .postStartOrders u5Ok u6Ok := .inr (.inr ⟨c, xOrderOk, rfl⟩)
+  obtain ⟨p6Ok, hp6Ok, hP6Ok, _⟩ :=
+    ha_lift u6Ok .postStartOrders hP5Ok hEnv5Ok (by decide) ⟨by decide, by decide⟩ (by decide) rfl
+      (ha_find_unique_3 rfl rfl rfl) (.handoffOrderCreate xOrderOk hReady0) hAllow6Ok
+
+  have hWf5D : ProdWellFormed c p5D :=
+    (prod_refines_unified_terminal_path (path02.append (.cons hp2D (.cons hp3D (.cons hp4D (.cons hp5D (.nil _)))))) hWf0).1
+  have hWf6N : ProdWellFormed c p6N :=
+    (prod_refines_unified_terminal_path (path02.append (.cons hp2N (.cons hp3N (.cons hp4N (.cons hp5N (.cons hp6N (.nil _))))))) hWf0).1
+  have hWf6Ok : ProdWellFormed c p6Ok :=
+    (prod_refines_unified_terminal_path (path02.append (.cons hp3Ok (.cons hp4Ok (.cons hp5Ok (.cons hp6Ok (.nil _)))))) hWf0).1
+
+  refine ⟨p1, p2, p2D, p3D, p4D, p5D, p2N, p3N, p4N, p5N, p6N, p3Ok, p4Ok, p5Ok, p6Ok,
+    hWf0, hp1, hP1.symm ▸ hAllow1, hp2, hP1.symm ▸ hP2.symm ▸ hAllow2,
+    by rw [hP2]; rfl, by rw [hP2]; rfl, hP2.symm ▸ hMatch2, ha_drift_edit_requires_decision,
+    hp2D, hP2.symm ▸ hP2D.symm ▸ hAllow2D, by rw [hP2D]; rfl,
+    hP2D.symm ▸ hDriftNotMatch, hP2D.symm ▸ hDriftNoAuth,
+    hp3D, hP2D.symm ▸ hP3D.symm ▸ hAllow3D, hNoPending3D,
+    hp4D, hP3D.symm ▸ hP4D.symm ▸ hAllow4D,
+    by rw [hP4D]; exact (by decide : lookup "intentState" (HandoffContract.enc haHC3NoAuth) = some (enumV 0)),
+    hp5D, hP4D.symm ▸ hP5D.symm ▸ hAllow5D,
+    by rw [hP5D]; exact (by decide : lookup "intentState" (HandoffContract.enc haHC4NoAuth) = some (enumV 0)),
+    hIntentsNoop5D, hRefuseOrder5D, hRefuseStartOrders5D, hRefuseClaimAuto5D, hWf5D,
+    hp2N, hP2.symm ▸ hP2N.symm ▸ hAllow2N, hP2N.symm ▸ hNoteMatch,
+    hp3N, hP2N.symm ▸ hP3N.symm ▸ hAllow3N,
+    hp4N, hP3N.symm ▸ hP4N.symm ▸ hAllow4N,
+    by rw [hP4N]; exact (by decide : lookup "intentState" (HandoffContract.enc haHC3) = some (enumV 1)),
+    hp5N, hP4N.symm ▸ hP5N.symm ▸ hAllow5N,
+    hp6N, hP5N.symm ▸ hP6N.symm ▸ hAllow6N,
+    by rw [hP6N]; rfl,
+    by rw [hP6N]; exact (by decide : lookup "intentState" (HandoffContract.enc haHC5) = some (enumV 2)),
+    hWf6N,
+    hp3Ok, hP2.symm ▸ hP3Ok.symm ▸ hAllow3Ok,
+    hp4Ok, hP3Ok.symm ▸ hP4Ok.symm ▸ hAllow4Ok,
+    by rw [hP4Ok]; exact (by decide : lookup "intentState" (HandoffContract.enc haHC3) = some (enumV 1)),
+    hp5Ok, hP4Ok.symm ▸ hP5Ok.symm ▸ hAllow5Ok,
+    hp6Ok, hP5Ok.symm ▸ hP6Ok.symm ▸ hAllow6Ok,
+    by rw [hP6Ok]; rfl,
+    by rw [hP6Ok]; exact (by decide : lookup "intentState" (HandoffContract.enc haHC5) = some (enumV 2)),
+    hWf6Ok⟩
 
 end KanderFormal.Proofs.UnifiedWorkflowRefinement

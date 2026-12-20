@@ -217,7 +217,13 @@ theorem unified_step_preserves_inv {cfg : UnifiedConfig} {u v : UnifiedState}
     }
   | attestDelivery _ _ _ valid =>
     exact {hInv with boardInv := (valid.preserve hInv.boardInv).1}
-  | editSpec _ _ q slot => exact {hInv with boardInv := edit_valid q hInv.boardInv slot}
+  | editSpec _ _ q hff slot _ _ sync _ =>
+    have reach : Reachable HandoffContract.M cfg.control.handoff hff := by
+      rcases sync with ⟨_, hs⟩ | ⟨_, rfl⟩
+      · exact .step _ hInv.controlInv.handoffReach hs
+      · exact hInv.controlInv.handoffReach
+    exact {hInv with boardInv := edit_valid q hInv.boardInv slot,
+                     controlInv := {hInv.controlInv with handoffReach := reach}}
   | taskWrite x =>
     have reach : Reachable HandoffContract.M cfg.control.handoff x.handoff := by
       have old := hInv.controlInv.handoffReach
@@ -299,7 +305,7 @@ theorem preserve_spec_receipt {cfg : UnifiedConfig} {u v : UnifiedState} {k reco
   | cons edge _ ih =>
     apply ih
     cases edge with
-    | editSpec i m q => exact edit_replay i q m old
+    | editSpec i m q _ => exact edit_replay i q m old
     | executeTaskWrite => unfold ExecutionCommit.apply; split <;> exact old
     | _ => exact old
 

@@ -203,11 +203,10 @@ def OnlyWorkerReq (action : WorkerRequestProgress.JointState → WorkerRequestPr
 def OnlyReviewPub (u u' : UnifiedState) : Prop := u' = { u with reviewPub := u'.reviewPub }
 def OnlyIssueSys (u u' : UnifiedState) : Prop := u' = { u with issueSys := u'.issueSys }
 def OnlySpecEdit (u v : UnifiedState) : Prop :=
-  ∃ (i : Nat) (m : TaskBoard.MemberSlot) (q : TaskBoard.SpecEdit),
+  ∃ (pm : Params) (i : Nat) (m : TaskBoard.MemberSlot) (q : TaskBoard.SpecEdit) (handoff : State),
     u.board.members[i]? = some m ∧ (q.authorized u.board.bounds m ∧ TaskBoard.freeReceipt u.board q.scopedKey = true) ∧
-    v = {u with board := {u.board with
-      members := TaskBoard.setSlot u.board.members i (q.apply m)
-      specReceipts := u.board.specReceipts ++ [(q,q.apply m)]}}
+    SpecEdit.handoffSync pm u i m q handoff ∧
+    v = {u with board := TaskBoard.edit u.board i m q, control := {u.control with handoff := handoff}}
 
 def OnlyShell (entry : ProdWriteEntry) (u u' : UnifiedState) : Prop :=
   ∃ (k : Shell) (s : State), shellOwner k = entry ∧ u' = { u with control := putShell u.control k s }
@@ -254,9 +253,6 @@ def HandoffStep (pred : Event → Prop) (u u' : UnifiedState) : Prop :=
 
 def HandoffStopWriteEvent (e : Event) : Prop :=
   e.name = "confirmStopWrite"
-
-def HandoffGrantAuthEvent (e : Event) : Prop :=
-  e.name = "grantAuth"
 
 def HandoffRevokeAuthEvent (e : Event) : Prop :=
   e.name = "revokeAuth"

@@ -235,7 +235,8 @@ structure HandoffAuthBinding where
   taskID : Nat
   incomingPred : Option Nat
   outgoingSucc : Option Nat
-  cardRev : Nat
+  contractDigest : Nat
+  integrationTarget : String := "v2"
   deriving DecidableEq, Repr
 
 structure ControlPlaneState where

@@ -621,4 +621,197 @@ theorem handoffReconcileIntent_rejects_unmatched_auth {cfg : UnifiedConfig} {u :
     False :=
   hUnmatch x.matchingAuth
 
+theorem specEdit_todo_contract_change_requires_decision {b : Bounds} {m : MemberSlot} {q : SpecEdit}
+    (hTodo : m.card.col = 1) (hFrozen : m.card.frozen = true)
+    (hChanged : q.contractChanged m = true) (hAuth : q.authorized b m) :
+    q.approved = true ∧ (q.apply m).card.dec = m.card.dec + 1 ∧
+    (q.apply m).cardRev = m.cardRev + 1 ∧
+    (q.apply m).contractDigest = q.targetContractDigest m ∧
+    (q.apply m).git.target = q.git.target := by
+  have hCh2 : q.change m = 2 := by simp [SpecEdit.change, hChanged]
+  have hCard := hAuth.2.2.2.2.2.2.2.2.1
+  rw [hCh2] at hCard
+  have hApp : q.approved = true := by
+    cases ha : q.approved with
+    | true => rfl
+    | false =>
+      rw [ha, CardLifecycle.update_todo_other_requires_decision Bounds.cardParams m.card hTodo hFrozen] at hCard
+      cases hCard
+  have hRec : CardLifecycle.records m.card 2 q.approved = true := by
+    simp [CardLifecycle.records, hFrozen, hApp]
+  exact ⟨hApp, by simp [SpecEdit.apply, SpecEdit.snapshot, hCh2, hRec], rfl, rfl, rfl⟩
+
+theorem specEdit_contract_change_invalidates_auth {mt : BoardState} {i : Nat}
+    {m : MemberSlot} {q : SpecEdit} {b : HandoffAuthBinding}
+    (inv : BoardInv mt) (slot : mt.members[i]? = some m) (hId : b.taskID = m.taskID)
+    (hMismatch : q.targetContractDigest m ≠ b.contractDigest ∨ q.git.target ≠ b.integrationTarget) :
+    ¬ (edit mt i m q).authBindingMatches b := by
+  rintro ⟨n, hn, hnId, _, hnDig, hnTgt, _⟩
+  obtain ⟨j, hj, rfl⟩ := List.mem_iff_getElem.mp hn
+  have hLt := (List.getElem?_eq_some_iff.mp slot).1
+  have hVal : mt.members[i]'hLt = m := (List.getElem?_eq_some_iff.mp slot).2
+  by_cases hji : j = i
+  · subst hji
+    have hSet : (edit mt j m q).members[j]'hj = q.apply m := by
+      simp [edit, setSlot]
+    rw [hSet] at hnDig hnTgt
+    rcases hMismatch with hD | hT
+    · exact hD hnDig
+    · exact hT hnTgt
+  · have hjLt : j < mt.members.length := by simpa [edit, setSlot] using hj
+    have hSet : (edit mt i m q).members[j]'hj = mt.members[j]'hjLt := by
+      simp [edit, setSlot, List.getElem_set_ne (Ne.symm hji)]
+    rw [hSet] at hnId
+    have hIds : mt.members[j].taskID = mt.members[i].taskID := by
+      rw [hnId, hId, hVal]
+    rcases Nat.lt_or_gt_of_ne hji with hlt | hgt
+    · have h := List.pairwise_iff_getElem.mp inv.idsOrdered j i (by simp [hjLt]) (by simp [hLt]) hlt
+      simp at h; omega
+    · have h := List.pairwise_iff_getElem.mp inv.idsOrdered i j (by simp [hLt]) (by simp [hjLt]) hgt
+      simp at h; omega
+
+theorem specEdit_contract_change_clears_matching_auth {mt : BoardState} {c : ControlPlaneState}
+    {i : Nat} {m : MemberSlot} {q : SpecEdit} {pred : Nat}
+    (inv : BoardInv mt) (slot : mt.members[i]? = some m)
+    (hAllDrift : ∀ b ∈ c.handoffAuths, b.taskID = m.taskID → b.incomingPred = some pred →
+      q.targetContractDigest m ≠ b.contractDigest ∨ q.git.target ≠ b.integrationTarget) :
+    ¬ (edit mt i m q).hasMatchingAuth c pred m.taskID := by
+  rintro ⟨b, hb, hTid, hInc, hMatch⟩
+  exact specEdit_contract_change_invalidates_auth inv slot hTid (hAllDrift b hb hTid hInc) hMatch
+
+theorem specEdit_preserves_hasHandoffEdge_iff {mt : BoardState} {i : Nat}
+    {m : MemberSlot} {q : SpecEdit} (slot : mt.members[i]? = some m) (a b : Nat) :
+    (edit mt i m q).hasHandoffEdge a b ↔ mt.hasHandoffEdge a b := by
+  have hLt := (List.getElem?_eq_some_iff.mp slot).1
+  have hVal : mt.members[i]'hLt = m := (List.getElem?_eq_some_iff.mp slot).2
+  have hAppliedMem : q.apply m ∈ (edit mt i m q).members :=
+    List.mem_of_getElem? (i := i) (by simp [edit, setSlot, hLt])
+  have hMapPair : ∀ x, x ∈ (edit mt i m q).members →
+      ∃ y ∈ mt.members, y.taskID = x.taskID ∧ y.handoffTo = x.handoffTo := by
+    intro x hx
+    rcases mem_setSlot_iff hx with rfl | old
+    · exact ⟨m, List.mem_of_getElem? slot, rfl, rfl⟩
+    · exact ⟨x, old, rfl, rfl⟩
+  have hMapPairRev : ∀ y, y ∈ mt.members →
+      ∃ x ∈ (edit mt i m q).members, x.taskID = y.taskID ∧ x.handoffTo = y.handoffTo := by
+    intro y hy
+    by_cases eq : y = m
+    · subst eq; exact ⟨q.apply y, hAppliedMem, rfl, rfl⟩
+    · exact ⟨y, keep_other slot hy eq (q.apply m), rfl, rfl⟩
+  constructor
+  · rintro ⟨hNe, ⟨x, hx, hxId, hxTo⟩, ⟨z, hz, hzId⟩⟩
+    obtain ⟨x', hx', hx'Id, hx'To⟩ := hMapPair x hx
+    obtain ⟨z', hz', hz'Id, _⟩ := hMapPair z hz
+    exact ⟨hNe, ⟨x', hx', hx'Id.trans hxId, hx'To.trans hxTo⟩, ⟨z', hz', hz'Id.trans hzId⟩⟩
+  · rintro ⟨hNe, ⟨x, hx, hxId, hxTo⟩, ⟨z, hz, hzId⟩⟩
+    obtain ⟨x', hx', hx'Id, hx'To⟩ := hMapPairRev x hx
+    obtain ⟨z', hz', hz'Id, _⟩ := hMapPairRev z hz
+    exact ⟨hNe, ⟨x', hx', hx'Id.trans hxId, hx'To.trans hxTo⟩, ⟨z', hz', hz'Id.trans hzId⟩⟩
+
+theorem specEdit_non_contract_preserves_auth {mt : BoardState} {i : Nat}
+    {m : MemberSlot} {q : SpecEdit} {b : HandoffAuthBinding}
+    (slot : mt.members[i]? = some m)
+    (hUnchanged : q.contractChanged m = false)
+    (hMatch : mt.authBindingMatches b) :
+    (edit mt i m q).authBindingMatches b := by
+  have hUn : q.git.target = m.git.target ∧ q.targetContractDigest m = m.contractDigest := by
+    simp only [SpecEdit.contractChanged, Bool.or_eq_false_iff, bne_eq_false_iff_eq] at hUnchanged
+    exact hUnchanged
+  have hLt := (List.getElem?_eq_some_iff.mp slot).1
+  have hAppliedMem : q.apply m ∈ (edit mt i m q).members :=
+    List.mem_of_getElem? (i := i) (by simp [edit, setSlot, hLt])
+  obtain ⟨n, hn, hnId, hnTo, hnDig, hnTgt, hnInc⟩ := hMatch
+  have hInc' : match b.incomingPred with
+      | none => ¬ (edit mt i m q).isHandoffSucc b.taskID
+      | some p => (edit mt i m q).hasHandoffEdge p b.taskID := by
+    cases hbp : b.incomingPred with
+    | none =>
+      rw [hbp] at hnInc
+      rintro ⟨p, hp⟩
+      exact hnInc ⟨p, (specEdit_preserves_hasHandoffEdge_iff slot p b.taskID).mp hp⟩
+    | some p =>
+      rw [hbp] at hnInc
+      exact (specEdit_preserves_hasHandoffEdge_iff slot p b.taskID).mpr hnInc
+  by_cases eq : n = m
+  · subst eq
+    exact ⟨q.apply n, hAppliedMem, hnId, hnTo, hUn.2.trans hnDig, hUn.1.trans hnTgt, hInc'⟩
+  · exact ⟨n, keep_other slot hn eq (q.apply m), hnId, hnTo, hnDig, hnTgt, hInc'⟩
+
+theorem route_postTaskHandoff_unmatched_auth_no_pending {u v : UnifiedState}
+    {hc : HandoffContract.HC} {pred succ : Nat}
+    (encH : u.control.handoff = HandoffContract.enc hc)
+    (unrecorded : hc.handoffRecorded = false)
+    (activeEdge : u.control.handoffActiveEdge = some (pred, succ))
+    (hUnmatch : ¬ u.board.hasMatchingAuth u.control pred succ)
+    (hRoute : entryAllows .postTaskHandoff u v) :
+    lookup "intentState" v.control.handoff ≠ some (enumV 1) := by
+  obtain ⟨cfg, x, rfl, _⟩ := route_postTaskHandoff_no_bypass encH unrecorded hRoute
+  have hPair := Option.some.inj (x.activeEdge.symm.trans activeEdge)
+  have hp : x.pred = pred := congrArg Prod.fst hPair
+  have hs : x.succ = succ := congrArg Prod.snd hPair
+  exact handoffCommit_unmatched_auth_no_pending x (by rw [hp, hs]; exact hUnmatch)
+
+theorem route_postHandoffIntents_unmatched_auth_noop {u v : UnifiedState} {pred succ : Nat}
+    (activeEdge : u.control.handoffActiveEdge = some (pred, succ))
+    (hUnmatch : ¬ u.board.hasMatchingAuth u.control pred succ)
+    (hRoute : entryAllows .postHandoffIntents u v) :
+    v = u := by
+  rcases hRoute with rfl | ⟨_, x, rfl⟩
+  · rfl
+  · have hPair := Option.some.inj (x.activeEdge.symm.trans activeEdge)
+    have hp : x.pred = pred := congrArg Prod.fst hPair
+    have hs : x.succ = succ := congrArg Prod.snd hPair
+    exact (handoffReconcileIntent_rejects_unmatched_auth x (by rw [hp, hs]; exact hUnmatch)).elim
+
+theorem route_postStartOrders_unmatched_auth_no_auto_order {u v : UnifiedState}
+    {hc : HandoffContract.HC} {pred succ : Nat}
+    (encH : u.control.handoff = HandoffContract.enc hc)
+    (hIntLt : hc.intentState < 6)
+    (hNotOrd : hc.intentState ≠ 2)
+    (activeEdge : u.control.handoffActiveEdge = some (pred, succ))
+    (hUnmatch : ¬ u.board.hasMatchingAuth u.control pred succ)
+    (hRoute : entryAllows .postStartOrders u v) :
+    lookup "intentState" v.control.handoff ≠ some (enumV 2) ∧
+    (u.board.hasHandoffEdge pred succ →
+      taskOrder v.control v.startOrder succ ≠ taskOrder u.control u.startOrder succ →
+      ∃ cfg, ∃ x : HandoffOrderCreate cfg u, x.auto = false ∧ v = x.apply) := by
+  have hNe2 : lookup "intentState" (HandoffContract.enc hc) ≠ some (enumV 2) := by
+    simp [HandoffContract.enc, lookup, enumV, hNotOrd]
+  constructor
+  · rcases hRoute with ⟨_, _, _, _, rfl⟩ | ⟨_, _, _, _, rfl⟩ | ⟨_, x, rfl⟩
+    · simp only [bumpOrderSeq, putOrder]; rw [encH]; exact hNe2
+    · simp only [restartOrder, bumpOrderSeq, putOrder]; rw [encH]; exact hNe2
+    · cases hAuto : x.auto with
+      | true =>
+        have hPair := Option.some.inj (x.activeEdge.symm.trans activeEdge)
+        have hp : x.pred = pred := congrArg Prod.fst hPair
+        have hs : x.succ = succ := congrArg Prod.snd hPair
+        exact (hUnmatch (by rw [← hp, ← hs]; exact x.autoAuth hAuto)).elim
+      | false =>
+        have hStep := x.contract
+        rw [encH, hAuto] at hStep
+        have hEq := HandoffContract.orderSuccessor_manual_preserves_state hIntLt hStep
+        simp only [HandoffOrderCreate.apply, bumpOrderSeq, putOrder, hEq]
+        exact hNe2
+  · intro hEdge hDiff
+    obtain ⟨cfg, x, rfl⟩ := (route_postStartOrders_no_bypass hEdge hRoute).2 hDiff
+    cases hAuto : x.auto with
+    | true =>
+      have hPair := Option.some.inj (x.activeEdge.symm.trans activeEdge)
+      have hp : x.pred = pred := congrArg Prod.fst hPair
+      have hs : x.succ = succ := congrArg Prod.snd hPair
+      exact (hUnmatch (by rw [← hp, ← hs]; exact x.autoAuth hAuto)).elim
+    | false => exact ⟨cfg, x, hAuto, rfl⟩
+
+theorem handoffClaimOrder_unmatched_auth_rejects_auto {cfg : UnifiedConfig} {u : UnifiedState}
+    {pred succ : Nat} {sh : Bool}
+    (x : HandoffClaimOrder cfg u)
+    (activeEdge : u.control.handoffActiveEdge = some (pred, succ))
+    (hUnmatch : ¬ u.board.hasMatchingAuth u.control pred succ)
+    (hAuto : x.role = .successor sh true) : False := by
+  have hPair := Option.some.inj ((x.succEdge ⟨sh, true, hAuto⟩).1.symm.trans activeEdge)
+  have hp : x.pred = pred := congrArg Prod.fst hPair
+  have hs : x.succ = succ := congrArg Prod.snd hPair
+  exact hUnmatch (by rw [← hp, ← hs]; exact x.succAuth sh hAuto)
+
 end KanderFormal.Proofs.UnifiedWorkflowRefinement

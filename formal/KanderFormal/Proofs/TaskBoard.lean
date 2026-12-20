@@ -51,8 +51,10 @@ structure MemberSlot where
   storedSpec : Option StoredSpec := none
   crlf : Bool := false
   handoffTo : Option Nat := none
+  contractDigest : Nat := 0
 
 def MemberSlot.specDigest (m : MemberSlot) := m.storedSpec.map StoredSpec.digest
+def MemberSlot.claimedState (m : MemberSlot) : Bool := m.card.col == 2 || m.card.col == 3
 
 structure SpecEdit where
   key : Nat
@@ -69,11 +71,17 @@ structure SpecEdit where
   body : Option BoardText := none
   path : String := "spec.md"
   decision : String := ""
+  contractDigest : Option Nat := none
+  ticksOnly : Bool := false
   deriving DecidableEq
 
 def SpecEdit.approved (q : SpecEdit) := ReviewAdvanceEvidence.nonblank q.decision
 def SpecEdit.scopedKey (q : SpecEdit) : ScopedKey := (q.key, q.scope, q.holderTask, q.tokenGen, q.proofs, q.taskID, q.path)
-def SpecEdit.change (q : SpecEdit) (m : MemberSlot) : Nat := if q.git.target == m.git.target then 0 else 2
+def SpecEdit.targetContractDigest (q : SpecEdit) (m : MemberSlot) : Nat := q.contractDigest.getD m.contractDigest
+def SpecEdit.contractChanged (q : SpecEdit) (m : MemberSlot) : Bool :=
+  (q.git.target != m.git.target) || (q.targetContractDigest m != m.contractDigest)
+def SpecEdit.change (q : SpecEdit) (m : MemberSlot) : Nat :=
+  if q.contractChanged m then 2 else if q.ticksOnly then 1 else 0
 def SpecEdit.baseDigest (q : SpecEdit) (m : MemberSlot) := (q.body.map (·.normalized m.crlf)).getD q.received
 
 def SpecEdit.snapshot (q : SpecEdit) (m : MemberSlot) : StoredSpec :=
@@ -85,21 +93,26 @@ def SpecEdit.committedDigest (q : SpecEdit) (m : MemberSlot) := (q.snapshot m).d
 def SpecEdit.apply (q : SpecEdit) (m : MemberSlot) : MemberSlot :=
   { m with
     card := { m.card with dec := if (q.snapshot m).appended.isSome then m.card.dec + 1 else m.card.dec },
-    git := q.git, cardRev := m.cardRev + 1, storedSpec := some (q.snapshot m) }
+    git := q.git, cardRev := m.cardRev + 1, storedSpec := some (q.snapshot m),
+    contractDigest := q.targetContractDigest m }
 
 def SpecEdit.commitGate (q : SpecEdit) (m : MemberSlot) : Bool :=
   let spec := q.path == "spec.md"
+  let holderOk := if m.claimedState then m.claim.held && q.holderTask == m.taskID else !m.claim.held
   (step CardManagement.M Bounds.cardParams (CardManagement.enc ⟨true, m.card.col, false, 0, 0, m.card.dec⟩)
     ⟨"putDocument", [boolV spec, boolV (q.digest == q.received), boolV true,
-      boolV (q.expected == m.cardRev), boolV (m.claim.held && q.holderTask == m.taskID),
+      boolV (q.expected == m.cardRev), boolV holderOk,
       boolV true, boolV spec, enumV 0, boolV q.approved,
       boolV (validTarget q.git.target)]⟩).isSome
 
 def SpecEdit.authorized (q : SpecEdit) (b : Bounds) (m : MemberSlot) : Prop :=
   q.taskID = m.taskID ∧ q.expected = m.cardRev ∧ q.path = "spec.md" ∧ q.digest = q.received ∧
   validTarget q.git.target = true ∧ m.delivery.rrev ≤ m.cardRev ∧
-  step ServerClaim.M b.claimParams (ServerClaim.enc m.claim)
-    ⟨"write", [natV q.generation, natV q.tokenGen, boolV false]⟩ = some (ServerClaim.enc m.claim) ∧
+  (q.git.target ≠ m.git.target → q.targetContractDigest m ≠ m.contractDigest) ∧
+  (if m.claimedState then
+    step ServerClaim.M b.claimParams (ServerClaim.enc m.claim)
+      ⟨"write", [natV q.generation, natV q.tokenGen, boolV false]⟩ = some (ServerClaim.enc m.claim)
+   else m.claim.held = false) ∧
   step CardLifecycle.M Bounds.cardParams (CardLifecycle.enc m.card)
     ⟨"update", [enumV (q.change m), boolV q.approved]⟩ = some (CardLifecycle.enc (q.apply m).card) ∧
   m.cardRev < 18446744073709551615 ∧ q.commitGate m = true ∧

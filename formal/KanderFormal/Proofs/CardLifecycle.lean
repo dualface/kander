@@ -65,6 +65,10 @@ def UpdateOk (x : Card) (change : Nat) (decision : Bool) : Prop :=
 instance (x : Card) (change : Nat) (decision : Bool) : Decidable (UpdateOk x change decision) := by
   unfold UpdateOk; infer_instance
 
+theorem update_todo_other_requires_decision (p : Params) (x : Card) (hc : x.col = 1) (hf : x.frozen = true) :
+    step M p (enc x) ⟨"update", [enumV 2, boolV false]⟩ = none := by
+  kander_step_simp [enc, hc, hf]
+
 theorem step_update (p : Params) (x : Card) (hd : x.dec ≤ p "maxDecision") (change : Nat) (decision : Bool) :
     step M p (enc x) ⟨"update", [enumV change, boolV decision]⟩ =
       if change < 3 ∧ UpdateOk x change decision ∧ (records x change decision = true → x.dec + 1 ≤ p "maxDecision") then

@@ -497,4 +497,20 @@ theorem release_order_and_rollback_allow_retry {p : Params} {x y : HC} (hb : Bou
     intro hi
     simp [hi, hcb, ha, hcm]
 
+theorem orderSuccessor_manual_preserves_state {p : Params} {x : HC} {sh : Bool} {s' : State}
+    (hi : x.intentState < 6)
+    (h : step M p (enc x) ⟨"orderSuccessor", [boolV sh, boolV false]⟩ = some s') :
+    s' = enc x := by
+  have hStep : step M p (enc x) ⟨"orderSuccessor", [boolV sh, boolV false]⟩ =
+      if x.succPhase = 1 ∧ x.predPhase = 3 ∧ x.predHeld = false ∧ x.succHeld = false ∧
+          x.handoffRecorded = true ∧ x.stopWriteConfirmed = true ∧ x.stopWriteFresh = true ∧
+          x.chainBroken = false ∧ sh = true then
+        some (enc x)
+      else none := by
+    kander_step_simp [enc, hi]
+  rw [hStep] at h
+  split at h
+  · exact (Option.some.inj h).symm
+  · cases h
+
 end KanderFormal.Proofs.HandoffContract

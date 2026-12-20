@@ -196,7 +196,8 @@ def _root_.KanderFormal.Proofs.TaskBoard.BoardState.authBindingMatches
     (mt : TaskBoard.BoardState) (b : HandoffAuthBinding) : Prop :=
   ∃ m ∈ mt.members, m.taskID = b.taskID ∧
     m.handoffTo = b.outgoingSucc ∧
-    m.cardRev = b.cardRev ∧
+    m.contractDigest = b.contractDigest ∧
+    m.git.target = b.integrationTarget ∧
     (match b.incomingPred with
      | none => ¬ mt.isHandoffSucc b.taskID
      | some p => mt.hasHandoffEdge p b.taskID)
@@ -497,7 +498,7 @@ structure HandoffLinkEdit (u : UnifiedState) where
     (taskOrder u.control u.startOrder succ.taskID).ord.st ≠ 2
 
 def HandoffLinkEdit.linked {u : UnifiedState} (x : HandoffLinkEdit u) : MemberSlot :=
-  { x.pred with handoffTo := some x.succ.taskID, cardRev := x.pred.cardRev + 1 }
+  { x.pred with handoffTo := some x.succ.taskID, cardRev := x.pred.cardRev + 1, contractDigest := x.pred.contractDigest + 1 }
 
 def HandoffLinkEdit.apply {u : UnifiedState} (x : HandoffLinkEdit u) : UnifiedState :=
   { u with board := { u.board with members := setSlot u.board.members x.index x.linked } }
@@ -835,6 +836,17 @@ theorem PreemptClaimOrder.not_open {cfg u} (x : PreemptClaimOrder cfg u) :
   rw [hEq] at h2
   cases h2
 
+def SpecEdit.handoffSync (pm : Params) (u : UnifiedState) (i : Nat) (m : MemberSlot) (q : SpecEdit)
+    (after : State) : Prop :=
+  ((∃ p, u.control.handoffActiveEdge = some (p, m.taskID) ∧
+      lookup "authContractMatch" u.control.handoff = some (boolV true) ∧
+      ¬ (edit u.board i m q).hasMatchingAuth u.control p m.taskID) ∧
+    step HandoffContract.M pm u.control.handoff ⟨"contractDrift", []⟩ = some after) ∨
+  ((∀ p, u.control.handoffActiveEdge = some (p, m.taskID) →
+      lookup "authContractMatch" u.control.handoff = some (boolV true) →
+      (edit u.board i m q).hasMatchingAuth u.control p m.taskID) ∧
+    after = u.control.handoff)
+
 inductive UnifiedStep (cfg : UnifiedConfig) : UnifiedState → UnifiedState → Prop where
   | taskWrite {u : UnifiedState} (x : TaskWrite cfg u)
       (noHandoff : x.kind ≠ .handoff)
@@ -934,10 +946,12 @@ inductive UnifiedStep (cfg : UnifiedConfig) : UnifiedState → UnifiedState → 
 
   | stepControl {u : UnifiedState} {c' : ControlPlaneState}
       (hStep : ControlPlaneStep cfg.control u.control c') : UnifiedStep cfg u {u with control := c'}
-  | editSpec {u : UnifiedState} (i : Nat) (m : MemberSlot) (q : SpecEdit)
+  | editSpec {u : UnifiedState} (i : Nat) (m : MemberSlot) (q : SpecEdit) (handoff : State)
       (slot : u.board.members[i]? = some m)
       (authorized : q.authorized u.board.bounds m) (fresh : freeReceipt u.board q.scopedKey = true)
-      (ready : WritesReady u.control) : UnifiedStep cfg u {u with board := edit u.board i m q}
+      (sync : SpecEdit.handoffSync cfg.control.handoff u i m q handoff)
+      (ready : WritesReady u.control) :
+      UnifiedStep cfg u {u with board := edit u.board i m q, control := {u.control with handoff := handoff}}
   | reviewWrite {u : UnifiedState} (action : ReviewWrite) (m : MemberSlot)
       (member : m ∈ u.board.members) (gen token : Nat)
       (bound : action.bound m)
