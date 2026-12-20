@@ -739,8 +739,10 @@ func TestLegacyProjectAndUninstallHandleRetiredOfficialRules(t *testing.T) {
 		"snippets/commands/coordinator.md": fileHash([]byte("other-stamped-digest")),
 	}}))
 
-	testassert.True(t, releasedRule(name, officialPath))
-	testassert.False(t, releasedRule("snippets/commands/coordinator.md", editedPath))
+	_, okOfficial := releasedRule(name, officialPath)
+	testassert.True(t, okOfficial)
+	_, okEdited := releasedRule("snippets/commands/coordinator.md", editedPath)
+	testassert.False(t, okEdited)
 
 	items, _ := planRulesDirRemoval(dir)
 	actions := map[string]UninstallAction{}
@@ -749,6 +751,40 @@ func TestLegacyProjectAndUninstallHandleRetiredOfficialRules(t *testing.T) {
 	}
 	testassert.Eq(t, actions[officialPath], UninstallRemove)
 	testassert.Eq(t, actions[editedPath], UninstallKeep)
+}
+
+func TestLegacyProjectCleanupKeepsRuleModifiedAfterPlan(t *testing.T) {
+	projectRoot := t.TempDir()
+	rulesDir := filepath.Join(projectRoot, ".kander", "rules")
+	name := "templates/prompt/dispatch-bound.md"
+	officialContent := "This card uses durable dispatch receipts. Follow the dispatch-specific move/update instructions in this message."
+	retiredPath := filepath.Join(rulesDir, name)
+	testkit.WriteFile(t, retiredPath, officialContent)
+
+	plan := InspectLegacyProjectInstall(projectRoot)
+	var found bool
+	for _, item := range plan.Items {
+		if item.Path == retiredPath {
+			testassert.Eq(t, item.Action, UninstallRemove)
+			testassert.True(t, item.verifiedDigest != "")
+			found = true
+		}
+	}
+	testassert.True(t, found)
+
+	testkit.WriteFile(t, retiredPath, "user saved edit during binary probe")
+
+	repair, err := RepairLegacyProjectInstall(plan)
+	testassert.NoErr(t, err)
+	testassert.False(t, slices.Contains(repair.Removed, retiredPath))
+	testassert.Eq(t, testkit.ReadFile(t, retiredPath), "user saved edit during binary probe")
+	var kept bool
+	for _, item := range repair.Kept {
+		if item.Path == retiredPath && item.Action == UninstallKeep {
+			kept = true
+		}
+	}
+	testassert.True(t, kept)
 }
 
 func TestUninstallKeepsRetiredRuleModifiedAfterPlan(t *testing.T) {

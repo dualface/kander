@@ -127,8 +127,10 @@ func (l *LegacyProjectInstall) planRules(dir string) {
 		if _, ok := state[name]; ok && entry.Type().IsRegular() {
 			return UninstallItem{Action: UninstallRemove, Path: path}
 		}
-		if entry.Type().IsRegular() && releasedRule(name, path) {
-			return UninstallItem{Action: UninstallRemove, Path: path}
+		if entry.Type().IsRegular() {
+			if digest, ok := releasedRule(name, path); ok {
+				return UninstallItem{Action: UninstallRemove, Path: path, verifiedDigest: digest}
+			}
 		}
 		return UninstallItem{Action: UninstallKeep, Path: path, Reason: config.Text("install.uninstall_not_kander_file")}
 	})
@@ -136,17 +138,20 @@ func (l *LegacyProjectInstall) planRules(dir string) {
 	l.Dirs = append(l.Dirs, dirs...)
 }
 
-func releasedRule(name, path string) bool {
+func releasedRule(name, path string) (string, bool) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return false
+		return "", false
 	}
 	digest := fileHash(data)
 	if isPreviousOfficial(name, digest) {
-		return true
+		return digest, true
 	}
 	want, err := rules.Hash(name)
-	return err == nil && digest == want
+	if err == nil && digest == want {
+		return digest, true
+	}
+	return "", false
 }
 
 func (l *LegacyProjectInstall) planShare(dir string) {
@@ -324,6 +329,17 @@ func RepairLegacyProjectInstall(plan LegacyProjectInstall) (LegacyProjectRepair,
 		failed = errors.Join(failed, err)
 	}
 	_, changed, err := applyUninstallItems(items, io.Discard)
+	removedSet := map[string]bool{}
+	for _, p := range changed {
+		removedSet[p] = true
+	}
+	for _, item := range items {
+		if item.Action == UninstallRemove && item.verifiedDigest != "" && !removedSet[item.Path] {
+			if _, statErr := os.Lstat(item.Path); statErr == nil {
+				out.Kept = append(out.Kept, UninstallItem{Action: UninstallKeep, Path: item.Path, Reason: config.Text("install.uninstall_not_kander_file")})
+			}
+		}
+	}
 	out.Removed = changed
 	failed = errors.Join(failed, err)
 	failed = errors.Join(failed, removeEmptyDirs(plan.Dirs))
