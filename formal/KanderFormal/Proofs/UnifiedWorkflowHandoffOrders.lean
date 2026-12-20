@@ -170,7 +170,7 @@ theorem handoffOrderCreate_rejects_wrong_card {cfg : UnifiedConfig} {u : Unified
     (x : HandoffOrderCreate cfg u)
     (wrong : x.taskID ≠ x.succ ∨
       (∃ p s, u.control.handoffActiveEdge = some (p, s) ∧ x.taskID ≠ s) ∨
-      (x.auto = true ∧ x.succ ∉ u.control.handoffAuthTargets)) : False := by
+      (x.auto = true ∧ ¬ u.board.hasMatchingAuth u.control x.pred x.succ)) : False := by
   rcases wrong with h | ⟨p, s, hAct, hNe⟩ | ⟨hAuto, hNotAuth⟩
   · exact h x.isSucc
   · have hEq := Option.some.inj (x.activeEdge.symm.trans hAct)
@@ -237,7 +237,7 @@ theorem handoffClaimOrder_rejects_mismatches {cfg : UnifiedConfig} {u : UnifiedS
     ((∃ sh auto, x.role = .successor sh auto) → x.taskID ≠ x.succ → False) ∧
     ((∃ sh auto, x.role = .successor sh auto) →
       ∀ p s, u.control.handoffActiveEdge = some (p, s) → x.taskID ≠ s → False) ∧
-    ((∃ sh, x.role = .successor sh true) → x.succ ∉ u.control.handoffAuthTargets → False) ∧
+    ((∃ sh, x.role = .successor sh true) → ¬ u.board.hasMatchingAuth u.control x.pred x.succ → False) ∧
     ((∃ g p b, x.role = .head g p b) → x.taskID ≠ x.pred → False) ∧
     (x.orderTask ≠ x.taskID → False) ∧
     (x.requestOrderID ≠ u.control.orderSeq x.orderTask → False) ∧
@@ -573,6 +573,7 @@ theorem unifiedStep_handoff_ordered_blocks_generic_end {cfg : UnifiedConfig} {u 
     · rw [hOrdEq] at hNoSameOrd
       exact hNoSameOrd (by simp [taskOrder, hId])
   | stepControl hc => cases hc <;> exact hNoSameOrd rfl
+  | handoffGrantAuth _ | handoffReconcileIntent _ => exact hNoSameOrd rfl
   | prepareRun | attestDelivery | notePosted | forgetLost | stepOtherRequest | stepWorkerRequest
   | editSpec | reviewWrite | publication | review | integration | residual | complete | issue | stepIssueProvider =>
     exact hNoSameOrd rfl
@@ -609,5 +610,15 @@ theorem handoffOrderCreate_drifted_rejects_auto {cfg : UnifiedConfig} {u : Unifi
     · cases hF
     · rw [hDrift] at hMatch; cases hMatch
   · cases hStep
+
+theorem handoffCommit_unmatched_auth_no_pending {cfg : UnifiedConfig} {u : UnifiedState}
+    (x : HandoffCommit cfg u) (hUnmatch : ¬ u.board.hasMatchingAuth u.control x.pred x.succ) :
+    lookup "intentState" x.write.handoff ≠ some (enumV 1) :=
+  fun hPend => hUnmatch (x.authTargetMatch.mp hPend).1
+
+theorem handoffReconcileIntent_rejects_unmatched_auth {cfg : UnifiedConfig} {u : UnifiedState}
+    (x : HandoffReconcileIntent cfg u) (hUnmatch : ¬ u.board.hasMatchingAuth u.control x.pred x.succ) :
+    False :=
+  hUnmatch x.matchingAuth
 
 end KanderFormal.Proofs.UnifiedWorkflowRefinement

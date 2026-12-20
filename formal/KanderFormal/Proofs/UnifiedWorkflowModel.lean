@@ -192,6 +192,51 @@ def HandoffOrdered (mt : TaskBoard.BoardState) (c : ControlPlaneState) (id : Nat
   ∃ pred, mt.hasHandoffEdge pred id ∧ c.handoffActiveEdge = some (pred, id) ∧
     lookup "intentState" c.handoff = some (enumV 2)
 
+def _root_.KanderFormal.Proofs.TaskBoard.BoardState.authBindingMatches
+    (mt : TaskBoard.BoardState) (b : HandoffAuthBinding) : Prop :=
+  ∃ m ∈ mt.members, m.taskID = b.taskID ∧
+    m.handoffTo = b.outgoingSucc ∧
+    m.cardRev = b.cardRev ∧
+    (match b.incomingPred with
+     | none => ¬ mt.isHandoffSucc b.taskID
+     | some p => mt.hasHandoffEdge p b.taskID)
+
+def _root_.KanderFormal.Proofs.TaskBoard.BoardState.hasMatchingAuth
+    (mt : TaskBoard.BoardState) (c : ControlPlaneState) (pred succ : Nat) : Prop :=
+  ∃ b ∈ c.handoffAuths, b.taskID = succ ∧ b.incomingPred = some pred ∧ mt.authBindingMatches b
+
+structure HandoffGrantAuth (cfg : UnifiedConfig) (u : UnifiedState) where
+  bindings : List HandoffAuthBinding
+  nonEmpty : bindings ≠ []
+  allMatch : ∀ b ∈ bindings, u.board.authBindingMatches b
+  handoff : State
+  effect :
+    (∃ p s b, u.control.handoffActiveEdge = some (p, s) ∧
+      b ∈ bindings ∧ b.taskID = s ∧ b.incomingPred = some p ∧
+      ∃ e : Event, e.name = "grantAuth" ∧
+        step HandoffContract.M cfg.control.handoff u.control.handoff e = some handoff) ∨
+    ((∀ p s b, u.control.handoffActiveEdge = some (p, s) →
+      b ∈ bindings → b.taskID = s → b.incomingPred = some p → False) ∧
+      handoff = u.control.handoff)
+
+def HandoffGrantAuth.apply {cfg u} (x : HandoffGrantAuth cfg u) : UnifiedState :=
+  { u with control := { u.control with
+    handoff := x.handoff, handoffAuths := x.bindings ++ u.control.handoffAuths } }
+
+structure HandoffReconcileIntent (cfg : UnifiedConfig) (u : UnifiedState) where
+  pred : Nat
+  succ : Nat
+  activeEdge : u.control.handoffActiveEdge = some (pred, succ)
+  notYetActive : lookup "authStatus" u.control.handoff = some (enumV 0)
+  matchingAuth : u.board.hasMatchingAuth u.control pred succ
+  event : Event
+  isGrant : event.name = "grantAuth"
+  handoff : State
+  contract : step HandoffContract.M cfg.control.handoff u.control.handoff event = some handoff
+
+def HandoffReconcileIntent.apply {cfg u} (x : HandoffReconcileIntent cfg u) : UnifiedState :=
+  { u with control := { u.control with handoff := x.handoff } }
+
 def UnboundTermination (s t : StartOrderWorkerProgress.JointState) : Prop :=
   (s.ord.st = 1 ∨ s.ord.st = 2) ∧ s.ord.bgen = 0 ∧ (t.ord.st = 4 ∨ t.ord.st = 5 ∨ t.ord.st = 6)
 
@@ -500,8 +545,10 @@ structure HandoffCommit (cfg : UnifiedConfig) (u : UnifiedState) where
   edge : u.board.hasHandoffEdge pred succ
   activeEdge : u.control.handoffActiveEdge = some (pred, succ)
   write : TaskWrite cfg u
-  authTargetMatch : lookup "authStatus" write.handoff = some (enumV 1) ↔
-    succ ∈ u.control.handoffAuthTargets
+  authTargetMatch : lookup "intentState" write.handoff = some (enumV 1) ↔
+    (u.board.hasMatchingAuth u.control pred succ ∧
+      (lookup "authStatus" u.control.handoff = some (enumV 0) ∨
+       lookup "authContractMatch" u.control.handoff = some (boolV true)))
   isPred : write.m.taskID = pred
   isHandoff : write.kind = .handoff
   distinct : pred ≠ succ
@@ -573,7 +620,7 @@ structure HandoffOrderCreate (cfg : UnifiedConfig) (u : UnifiedState) where
     m.card.col = 1 ∧ m.claim.held = false
   sameHost : Bool
   auto : Bool
-  autoAuth : auto = true → succ ∈ u.control.handoffAuthTargets
+  autoAuth : auto = true → u.board.hasMatchingAuth u.control pred succ
   handoff : State
   contract : step HandoffContract.M cfg.control.handoff u.control.handoff
     ⟨"orderSuccessor", [boolV sameHost, boolV auto]⟩ = some handoff
@@ -657,7 +704,7 @@ structure HandoffClaimOrder (cfg : UnifiedConfig) (u : UnifiedState) where
   succEdge : (∃ sh auto, role = .successor sh auto) →
     u.control.handoffActiveEdge = some (pred, succ) ∧
     ∃ p ∈ u.board.members, p.taskID = pred ∧ p.card.col = 7
-  succAuth : ∀ sh, role = .successor sh true → succ ∈ u.control.handoffAuthTargets
+  succAuth : ∀ sh, role = .successor sh true → u.board.hasMatchingAuth u.control pred succ
   index : Nat
   before : MemberSlot
   after : MemberSlot
@@ -802,6 +849,10 @@ inductive UnifiedStep (cfg : UnifiedConfig) : UnifiedState → UnifiedState → 
   | linkHandoffEdge {u : UnifiedState} (x : HandoffLinkEdit u)
       (ready : WritesReady u.control) (clear : u.issueSys = none) :
       UnifiedStep cfg u x.apply
+  | handoffGrantAuth {u : UnifiedState} (x : HandoffGrantAuth cfg u)
+      (ready : WritesReady u.control) : UnifiedStep cfg u x.apply
+  | handoffReconcileIntent {u : UnifiedState} (x : HandoffReconcileIntent cfg u)
+      (ready : WritesReady u.control) : UnifiedStep cfg u x.apply
   | handoffCommit {u : UnifiedState} (x : HandoffCommit cfg u)
       (ready : WritesReady u.control) (clear : u.issueSys = none) :
       UnifiedStep cfg u x.apply

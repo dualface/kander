@@ -60,6 +60,15 @@ theorem unified_step_preserves_inv {cfg : UnifiedConfig} {u v : UnifiedState}
     · dsimp only [PreemptClaimOrder.apply, putFocus]; split; exact stored; exact hInv.startOrderInv
   | linkHandoffEdge x _ _ =>
     exact { hInv with boardInv := x.preserve hInv.boardInv }
+  | handoffGrantAuth x _ =>
+    have reach : Reachable HandoffContract.M cfg.control.handoff x.handoff := by
+      rcases x.effect with ⟨_, _, _, _, _, _, _, _, _, hs⟩ | ⟨_, hEq⟩
+      · exact .step _ hInv.controlInv.handoffReach hs
+      · exact hEq ▸ hInv.controlInv.handoffReach
+    exact { hInv with controlInv := { hInv.controlInv with handoffReach := reach } }
+  | handoffReconcileIntent x _ =>
+    exact { hInv with controlInv := { hInv.controlInv with
+      handoffReach := .step _ hInv.controlInv.handoffReach x.contract } }
   | handoffCommit x _ _ =>
     have old : StartOrderWorkerProgress.JointInv cfg.startOrderParams
         (taskOrder u.control u.startOrder x.write.m.taskID) := by
@@ -280,7 +289,7 @@ theorem unifiedStep_startup_publish_protects_leases {cfg : UnifiedConfig} {u v :
   | stepStartOrder =>
     rw [maybeBumpOrderSeq_startupLease] at hAfter
     simp [hBefore] at hAfter
-  | _ => simp [TaskWrite.apply, PreemptClaimOrder.apply, HandoffLinkEdit.apply, HandoffCommit.apply, HandoffReplayTxn.apply, HandoffOrderCreate.apply, HandoffOrderRelease.apply, HandoffClaimOrder.apply, bumpOrderSeq, forgetReplays, postRequest, putRequest, applyTxn, OrderTxn.store, restartOrder, ExecutionCommit.apply, ExecutionCommit.store, putOrder, publishRun, hBefore] at hAfter
+  | _ => simp [TaskWrite.apply, PreemptClaimOrder.apply, HandoffLinkEdit.apply, HandoffGrantAuth.apply, HandoffReconcileIntent.apply, HandoffCommit.apply, HandoffReplayTxn.apply, HandoffOrderCreate.apply, HandoffOrderRelease.apply, HandoffClaimOrder.apply, bumpOrderSeq, forgetReplays, postRequest, putRequest, applyTxn, OrderTxn.store, restartOrder, ExecutionCommit.apply, ExecutionCommit.store, putOrder, publishRun, hBefore] at hAfter
 
 theorem preserve_spec_receipt {cfg : UnifiedConfig} {u v : UnifiedState} {k record}
     (path : WorkflowProgress.Path (UnifiedStep cfg) u v) (old : specAt u.board k = some record) :

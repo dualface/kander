@@ -633,14 +633,14 @@ theorem witness_non_default_handoff_edge_and_standalone_task2 (cfg : UnifiedConf
       (project pHeadLinked).board.hasHandoffEdge 10 20 ∧ (project pHeadLinked).board.hasHandoffEdge 20 30 ∧
       ProdStep c pHeadLinked pHeadClaimed ∧
       WorkflowProgress.Path (ProdStep c) pHeadClaimed pStopWrite30 ∧
-      (project pStopWrite30).control.handoffAuthTargets = [30] ∧
+      (project pStopWrite30).control.handoffAuths = [⟨30, some 20, none, 1⟩] ∧
       (∀ x : HandoffOrderCreate c (project pStopWrite30), x.taskID = 20 → x.auto = true → False) ∧
       (∀ v, lookup "intentState" v.control.handoff = some (enumV 2) →
         ¬ entryAllows .postStartOrders (project pStopWrite30) v) ∧
       WorkflowProgress.Path (ProdStep c) pHeadClaimed pHandoff ∧
       ProdStep c pHandoff pStopWrite ∧
       (project pStopWrite).control.handoffActiveEdge = some (10, 20) ∧
-      (project pStopWrite).control.handoffAuthTargets = [20] ∧
+      (project pStopWrite).control.handoffAuths = [⟨20, some 10, some 30, 2⟩] ∧
       (∀ v, taskOrder v.control v.startOrder 30 ≠
           taskOrder (project pStopWrite).control (project pStopWrite).startOrder 30 →
         ¬ entryAllows .postStartOrders (project pStopWrite) v) ∧
@@ -774,16 +774,31 @@ theorem witness_non_default_handoff_edge_and_standalone_task2 (cfg : UnifiedConf
     he_lift u2 .postTaskClaim hP1L hEnv1L (by decide) ⟨by decide, by decide⟩ (by decide) rfl
       (hUniq _ _ _ _ rfl rfl rfl rfl) hStep2 hAllow2
 
-  let u3Only30 : UnifiedState := { u2 with control := { u2.control with handoffAuthTargets := [30] } }
-  have hUnmatch30 : ∀ p s, u2.control.handoffActiveEdge = some (p, s) → s ∉ ([30] : List Nat) := by
-    intro p s hEq; have hs : (10, 20).snd = (p, s).snd := congrArg Prod.snd (Option.some.inj hEq)
-    dsimp only at hs; rw [← hs]; decide
-  have hStep3N : UnifiedStep c u2 u3Only30 :=
-    .stepControl (.handoffGrantAuthOther (targets := [30]) hReady0.1 hReady0.2 (by decide) hUnmatch30)
-  have hAllow3N : entryAllows .postStartAuthorizations u2 u3Only30 := ⟨[30], by decide, .inr ⟨hUnmatch30, rfl⟩⟩
+  let b30 : HandoffAuthBinding := ⟨30, some 20, none, 1⟩
+  let b20 : HandoffAuthBinding := ⟨20, some 10, some 30, 2⟩
+  have hB20Match : ∀ {mt : BoardState} {a : MemberSlot}, mt.members = [heT2, a, heT20Linked, heT30] →
+      a.taskID = 10 → a.handoffTo = some 20 → mt.authBindingMatches b20 := fun hm ha1 ha2 =>
+    ⟨heT20Linked, by rw [hm]; simp, rfl, rfl, rfl, hEdge1020 hm ha1 ha2 rfl⟩
+  have hUnmatch30 : ∀ p s b, u2.control.handoffActiveEdge = some (p, s) → b ∈ [b30] → b.taskID = s →
+      b.incomingPred = some p → False := by
+    intro p s b hEq hb hTid _
+    have hs : (10, 20).snd = (p, s).snd := congrArg Prod.snd (Option.some.inj hEq)
+    rcases List.mem_singleton.mp hb with rfl; dsimp only at hs; rw [← hs] at hTid; cases hTid
+  let xGrant30 : HandoffGrantAuth c u2 := {
+    bindings := [b30], nonEmpty := by decide
+    allMatch := fun b hb => by
+      rcases List.mem_singleton.mp hb with rfl
+      exact ⟨heT30, by change heT30 ∈ [heT2, heT10Claimed, heT20Linked, heT30]; simp, rfl, rfl, rfl, hEdge2030 rfl rfl rfl⟩
+    handoff := u2.control.handoff, effect := .inr ⟨hUnmatch30, rfl⟩ }
+  let u3Only30 := xGrant30.apply
   obtain ⟨p3N, hp3N, hP3N, hEnv3N⟩ :=
     he_lift u3Only30 .postStartAuthorizations hP2 hEnv2 (by decide) ⟨by decide, by decide⟩ (by decide) rfl
-      (hUniq _ _ _ _ rfl rfl rfl rfl) hStep3N hAllow3N
+      (hUniq _ _ _ _ rfl rfl rfl rfl) (.handoffGrantAuth xGrant30 hReady0) ⟨c, xGrant30, rfl⟩
+
+  have hNoAuth20Of30 : ∀ (mt : BoardState) (ct : ControlPlaneState) (p : Nat),
+      ct.handoffAuths = [b30] → ¬ mt.hasMatchingAuth ct p 20 := by
+    rintro mt ct p hA ⟨b, hb, hTid, _, _⟩
+    rw [hA] at hb; rcases List.mem_singleton.mp hb with rfl; cases hTid
 
   let wCommit10N : TaskWrite c u3Only30 := {
     kind := .handoff, index := 1, m := heT10Claimed, n := heT10HandedOff
@@ -796,13 +811,10 @@ theorem witness_non_default_handoff_edge_and_standalone_task2 (cfg : UnifiedConf
   let xCommit10N : HandoffCommit c u3Only30 := {
     pred := 10, succ := 20, edge := hEdge1020 rfl rfl rfl rfl, activeEdge := rfl, write := wCommit10N
     authTargetMatch := ⟨(fun h => by
-      change lookup "authStatus" (HandoffContract.enc heHC3NoAuth) = some (enumV 1) at h
-      have h0 : lookup "authStatus" (HandoffContract.enc heHC3NoAuth) = some (enumV 0) := by decide
+      change lookup "intentState" (HandoffContract.enc heHC3NoAuth) = some (enumV 1) at h
+      have h0 : lookup "intentState" (HandoffContract.enc heHC3NoAuth) = some (enumV 0) := by decide
       rw [h0] at h; cases h),
-      (fun h => by
-        change 20 ∈ ([30] : List Nat) at h
-        have hNe : ¬ (20 ∈ ([30] : List Nat)) := by decide
-        exact (hNe h).elim)⟩
+      (fun ⟨hm, _⟩ => (hNoAuth20Of30 _ _ _ rfl hm).elim)⟩
     isPred := rfl, isHandoff := rfl, distinct := by show (10 : Nat) ≠ 20; decide
     succTodo := ⟨heT20Linked, by change heT20Linked ∈ [heT2, heT10Claimed, heT20Linked, heT30]; simp, rfl, rfl⟩
     nextOrder := initJoint, orderEffect := .noneApplicable (fun h => by cases h.1) he_so_no_supersede0 }
@@ -819,10 +831,9 @@ theorem witness_non_default_handoff_edge_and_standalone_task2 (cfg : UnifiedConf
       (hUniq _ _ _ _ rfl rfl rfl rfl) hStep5N
       ⟨c.control.handoff, _, _, he_hc_stopWrite_noAuth, rfl, rfl⟩
 
-  have hAuth30 : u5N.control.handoffAuthTargets = [30] := rfl
   have hRejectAuto20 : ∀ x : HandoffOrderCreate c (project p5N), x.taskID = 20 → x.auto = true → False := by
     rw [hP5N]; intro x hT20 hAuto
-    exact handoffOrderCreate_rejects_wrong_card x (.inr (.inr ⟨hAuto, by rw [← x.isSucc, hT20, hAuth30]; decide⟩))
+    exact handoffOrderCreate_rejects_wrong_card x (.inr (.inr ⟨hAuto, by rw [← x.isSucc, hT20]; exact hNoAuth20Of30 _ _ _ rfl⟩))
   have hRejectAutoOrderRoute : ∀ v, lookup "intentState" v.control.handoff = some (enumV 2) →
       ¬ entryAllows .postStartOrders (project p5N) v := by
     rw [hP5N]; intro v hInt hAllow
@@ -836,20 +847,20 @@ theorem witness_non_default_handoff_edge_and_standalone_task2 (cfg : UnifiedConf
     · cases hAuto : x.auto with
       | true =>
         have hS : x.succ = 20 := (congrArg Prod.snd (Option.some.inj x.activeEdge)).symm
-        exact handoffOrderCreate_rejects_wrong_card x (.inr (.inr ⟨hAuto, by rw [hS, hAuth30]; decide⟩))
+        exact handoffOrderCreate_rejects_wrong_card x (.inr (.inr ⟨hAuto, by rw [hS]; exact hNoAuth20Of30 _ _ _ rfl⟩))
       | false =>
         have hc := x.contract; rw [hAuto] at hc
         exact he_hc_order_noAuth_false_ne _ x.sameHost x.handoff hc hInt
 
-  let u3 : UnifiedState := { u2 with control := { u2.control with
-    handoff := HandoffContract.enc heHC2, handoffAuthTargets := [20] } }
-  have hStep3 : UnifiedStep c u2 u3 :=
-    .stepControl (.handoffGrantAuth (targets := [20]) hReady0.1 hReady0.2 (by decide) ⟨10, 20, rfl, by decide⟩ rfl he_hc_grantAuth)
-  have hAllow3 : entryAllows .postStartAuthorizations u2 u3 :=
-    ⟨[20], by decide, .inl ⟨10, 20, rfl, by decide, c.control.handoff, _, _, he_hc_grantAuth, rfl, rfl⟩⟩
+  let xGrant20 : HandoffGrantAuth c u2 := {
+    bindings := [b20], nonEmpty := by decide
+    allMatch := fun b hb => by rcases List.mem_singleton.mp hb with rfl; exact hB20Match rfl rfl rfl
+    handoff := HandoffContract.enc heHC2
+    effect := .inl ⟨10, 20, b20, rfl, List.mem_cons_self, rfl, rfl, _, rfl, he_hc_grantAuth⟩ }
+  let u3 := xGrant20.apply
   obtain ⟨p3, hp3, hP3, hEnv3⟩ :=
     he_lift u3 .postStartAuthorizations hP2 hEnv2 (by decide) ⟨by decide, by decide⟩ (by decide) rfl
-      (hUniq _ _ _ _ rfl rfl rfl rfl) hStep3 hAllow3
+      (hUniq _ _ _ _ rfl rfl rfl rfl) (.handoffGrantAuth xGrant20 hReady0) ⟨c, xGrant20, rfl⟩
 
   let wCommit10 : TaskWrite c u3 := {
     kind := .handoff, index := 1, m := heT10Claimed, n := heT10HandedOff
@@ -860,27 +871,22 @@ theorem witness_non_default_handoff_edge_and_standalone_task2 (cfg : UnifiedConf
     valid := heT10HandedOff_inv u3.board rfl }
   let xCommit10 : HandoffCommit c u3 := {
     pred := 10, succ := 20, edge := hEdge1020 rfl rfl rfl rfl, activeEdge := rfl, write := wCommit10
-    authTargetMatch := ⟨fun _ => List.mem_cons_self, fun _ => (by decide : lookup "authStatus" (HandoffContract.enc heHC3) = some (enumV 1))⟩
-    isPred := rfl, isHandoff := rfl
-    distinct := by show (10 : Nat) ≠ 20; decide
+    authTargetMatch := ⟨fun _ => ⟨⟨b20, List.mem_cons_self, rfl, rfl, hB20Match rfl rfl rfl⟩,
+      .inr (by decide : lookup "authContractMatch" (HandoffContract.enc heHC2) = some (boolV true))⟩,
+      fun _ => (by decide : lookup "intentState" (HandoffContract.enc heHC3) = some (enumV 1))⟩
+    isPred := rfl, isHandoff := rfl, distinct := by show (10 : Nat) ≠ 20; decide
     succTodo := ⟨heT20Linked, by change heT20Linked ∈ [heT2, heT10Claimed, heT20Linked, heT30]; simp, rfl, rfl⟩
-    nextOrder := initJoint
-    orderEffect := .noneApplicable (fun h => by cases h.1) he_so_no_supersede0 }
+    nextOrder := initJoint, orderEffect := .noneApplicable (fun h => by cases h.1) he_so_no_supersede0 }
   let u4 := xCommit10.apply
-  have hStep4 : UnifiedStep c u3 u4 := .handoffCommit xCommit10 hReady0 rfl
-  have hAllow4 : entryAllows .postTaskHandoff u3 u4 := .inl ⟨c, xCommit10, rfl⟩
   obtain ⟨p4, hp4, hP4, hEnv4⟩ :=
     he_lift u4 .postTaskHandoff hP3 hEnv3 (by decide) ⟨by decide, by decide⟩ (by decide) rfl
-      (hUniq _ _ _ _ rfl rfl rfl rfl) hStep4 hAllow4
+      (hUniq _ _ _ _ rfl rfl rfl rfl) (.handoffCommit xCommit10 hReady0 rfl) (.inl ⟨c, xCommit10, rfl⟩)
 
   let u5 : UnifiedState := { u4 with control := { u4.control with handoff := HandoffContract.enc heHC4 } }
-  have hStep5 : UnifiedStep c u4 u5 :=
-    .stepControl (.handoffStandalone hReady0.1 hReady0.2 (.inl rfl) he_hc_stopWrite)
-  have hAllow5 : entryAllows .postTaskHandoffStopWrite u4 u5 :=
-    ⟨c.control.handoff, _, _, he_hc_stopWrite, rfl, rfl⟩
+  have hStep5 : UnifiedStep c u4 u5 := .stepControl (.handoffStandalone hReady0.1 hReady0.2 (.inl rfl) he_hc_stopWrite)
   obtain ⟨p5, hp5, hP5, hEnv5⟩ :=
     he_lift u5 .postTaskHandoffStopWrite hP4 hEnv4 (by decide) ⟨by decide, by decide⟩ (by decide) rfl
-      (hUniq _ _ _ _ rfl rfl rfl rfl) hStep5 hAllow5
+      (hUniq _ _ _ _ rfl rfl rfl rfl) hStep5 ⟨c.control.handoff, _, _, he_hc_stopWrite, rfl, rfl⟩
 
   have hRejectOrder30 : ∀ v, taskOrder v.control v.startOrder 30 ≠
       taskOrder (project p5).control (project p5).startOrder 30 →
@@ -907,57 +913,47 @@ theorem witness_non_default_handoff_edge_and_standalone_task2 (cfg : UnifiedConf
     taskID := 20, isSucc := rfl
     distinct := by show (10 : Nat) ≠ 20; decide
     target := ⟨heT20Linked, by change heT20Linked ∈ [heT2, heT10HandedOff, heT20Linked, heT30]; simp, rfl, rfl, rfl, rfl⟩
-    sameHost := true, auto := true, autoAuth := fun _ => List.mem_cons_self
+    sameHost := true, auto := true, autoAuth := fun _ => ⟨b20, List.mem_cons_self, rfl, rfl, hB20Match rfl rfl rfl⟩
     handoff := HandoffContract.enc heHC5, contract := he_hc_orderSucc
-    nextOrder := heOrdPending, order := .fresh (he_step_create c.startOrderAuth) he_so_create rfl
-    unbound := rfl }
+    nextOrder := heOrdPending, order := .fresh (he_step_create c.startOrderAuth) he_so_create rfl, unbound := rfl }
   let u6 := xOrder20.apply
-  have hStep6 : UnifiedStep c u5 u6 := .handoffOrderCreate xOrder20 hReady0
   have hAllow6 : entryAllows .postStartOrders u5 u6 := .inr (.inr ⟨c, xOrder20, rfl⟩)
   obtain ⟨p6, hp6, hP6, hEnv6⟩ :=
     he_lift u6 .postStartOrders hP5 hEnv5 (by decide) ⟨by decide, by decide⟩ (by decide) rfl
-      (hUniq _ _ _ _ rfl rfl rfl rfl) hStep6 hAllow6
+      (hUniq _ _ _ _ rfl rfl rfl rfl) (.handoffOrderCreate xOrder20 hReady0) hAllow6
 
   let u7 : UnifiedState := { u6 with control := putOrder u6.control 20 heOrdAccepted }
-  have hStep7 : UnifiedStep c u6 u7 :=
-    he_step_linked_noop (by show (20 : Nat) ≠ 1; decide) (he_step_accept c.startOrderAuth)
-      (.current ⟨heT20Linked, by change heT20Linked ∈ [heT2, heT10HandedOff, heT20Linked, heT30]; simp, rfl, rfl, rfl⟩)
-      (.inl ⟨rfl, rfl, rfl, rfl⟩) (fun h0 => by cases h0)
-      (fun hT => by rcases hT.2.2 with h | h | h <;> cases h) hReady0
-  have hAllow7 : entryAllows .postStartOrderAccept u6 u7 :=
-    ⟨20, heOrdAccepted, ⟨rfl, ⟨fun _ => 2, he_so_accept⟩⟩, rfl⟩
   obtain ⟨p7, hp7, hP7, hEnv7⟩ :=
     he_lift u7 .postStartOrderAccept hP6 hEnv6 (by decide) ⟨by decide, by decide⟩ (by decide) rfl
-      (hUniq _ _ _ _ rfl rfl rfl rfl) hStep7 hAllow7
+      (hUniq _ _ _ _ rfl rfl rfl rfl)
+      (he_step_linked_noop (cfg := c) (by show (20 : Nat) ≠ 1; decide) (he_step_accept c.startOrderAuth)
+        (.current ⟨heT20Linked, by change heT20Linked ∈ [heT2, heT10HandedOff, heT20Linked, heT30]; simp, rfl, rfl, rfl⟩)
+        (.inl ⟨rfl, rfl, rfl, rfl⟩) (fun h0 => by cases h0) (fun hT => by rcases hT.2.2 with h | h | h <;> cases h) hReady0)
+      ⟨20, heOrdAccepted, ⟨rfl, ⟨fun _ => 2, he_so_accept⟩⟩, rfl⟩
 
   let u8 : UnifiedState := { u7 with control := putOrder u7.control 20 heOrdSpawned }
-  have hStep8 : UnifiedStep c u7 u8 :=
-    he_step_linked_noop (by show (20 : Nat) ≠ 1; decide) (he_step_spawn c.startOrderAuth)
-      (.current ⟨heT20Linked, by change heT20Linked ∈ [heT2, heT10HandedOff, heT20Linked, heT30]; simp, rfl, rfl, rfl⟩)
-      (.inr ⟨rfl, rfl, rfl⟩) (fun h0 => by cases h0)
-      (fun hT => by rcases hT.2.2 with h | h | h <;> cases h) hReady0
-  have hAllow8 : entryAllows .loopWorkerHostAgent u7 u8 := .inl ⟨20, heOrdSpawned, .inl rfl, rfl⟩
   obtain ⟨p8, hp8, hP8, hEnv8⟩ :=
     he_lift u8 .loopWorkerHostAgent hP7 hEnv7 (by decide) ⟨by decide, by decide⟩ (by decide) rfl
-      (hUniq _ _ _ _ rfl rfl rfl rfl) hStep8 hAllow8
+      (hUniq _ _ _ _ rfl rfl rfl rfl)
+      (he_step_linked_noop (cfg := c) (by show (20 : Nat) ≠ 1; decide) (he_step_spawn c.startOrderAuth)
+        (.current ⟨heT20Linked, by change heT20Linked ∈ [heT2, heT10HandedOff, heT20Linked, heT30]; simp, rfl, rfl, rfl⟩)
+        (.inr ⟨rfl, rfl, rfl⟩) (fun h0 => by cases h0) (fun hT => by rcases hT.2.2 with h | h | h <;> cases h) hReady0)
+      (.inl ⟨20, heOrdSpawned, .inl rfl, rfl⟩)
 
   let u9 : UnifiedState := { u8 with control := putOrder u8.control 20 heOrdFrozen }
-  have hStep9 : UnifiedStep c u8 u9 :=
-    he_step_linked_noop (by show (20 : Nat) ≠ 1; decide) (he_step_freeze c.startOrderAuth)
-      (.current ⟨heT20Linked, by change heT20Linked ∈ [heT2, heT10HandedOff, heT20Linked, heT30]; simp, rfl, rfl, rfl⟩)
-      (.inr ⟨rfl, rfl, rfl⟩) (fun h0 => by cases h0)
-      (fun hT => by rcases hT.2.2 with h | h | h <;> cases h) hReady0
-  have hAllow9 : entryAllows .loopWorkerHostAgent u8 u9 := .inl ⟨20, heOrdFrozen, .inl rfl, rfl⟩
   obtain ⟨p9, hp9, hP9, hEnv9⟩ :=
     he_lift u9 .loopWorkerHostAgent hP8 hEnv8 (by decide) ⟨by decide, by decide⟩ (by decide) rfl
-      (hUniq _ _ _ _ rfl rfl rfl rfl) hStep9 hAllow9
+      (hUniq _ _ _ _ rfl rfl rfl rfl)
+      (he_step_linked_noop (cfg := c) (by show (20 : Nat) ≠ 1; decide) (he_step_freeze c.startOrderAuth)
+        (.current ⟨heT20Linked, by change heT20Linked ∈ [heT2, heT10HandedOff, heT20Linked, heT30]; simp, rfl, rfl, rfl⟩)
+        (.inr ⟨rfl, rfl, rfl⟩) (fun h0 => by cases h0) (fun hT => by rcases hT.2.2 with h | h | h <;> cases h) hReady0)
+      (.inl ⟨20, heOrdFrozen, .inl rfl, rfl⟩)
 
   let xSucc20 : HandoffClaimOrder c u9 := {
     pred := 10, succ := 20, edge := hEdge1020 rfl rfl rfl rfl, role := .successor true true
-    headOnly := fun ⟨_, _, _, h⟩ => by cases h
-    headEdge := fun ⟨_, _, _, h⟩ => by cases h
+    headOnly := (fun ⟨_, _, _, h⟩ => by cases h), headEdge := (fun ⟨_, _, _, h⟩ => by cases h)
     succEdge := fun _ => ⟨rfl, ⟨heT10HandedOff, by change heT10HandedOff ∈ [heT2, heT10HandedOff, heT20Linked, heT30]; simp, rfl, rfl⟩⟩
-    succAuth := fun _ _ => List.mem_cons_self
+    succAuth := fun _ _ => ⟨b20, List.mem_cons_self, rfl, rfl, hB20Match rfl rfl rfl⟩
     index := 2, before := heT20Linked, after := heT20Claimed, taskID := 20, orderTask := 20
     requestOrderID := 1, nextOrder := heOrdBound, record := heRec20, handoff := HandoffContract.enc heHC6
     slot := rfl, identity := rfl, key := rfl, roleMatch := rfl, distinct := by show (10 : Nat) ≠ 20; decide

@@ -145,9 +145,12 @@ def transitionDependencies (env : Environment) : NameSet := Id.run do
      ``KanderFormal.Proofs.UnifiedWorkflowRefinement.unifiedStep_handoff_ordered_blocks_generic_end,
      ``KanderFormal.Proofs.UnifiedWorkflowRefinement.handoffCommit_drifted_no_pending,
      ``KanderFormal.Proofs.UnifiedWorkflowRefinement.handoffOrderCreate_drifted_rejects_auto,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.handoffCommit_unmatched_auth_no_pending,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.handoffReconcileIntent_rejects_unmatched_auth,
      ``KanderFormal.Proofs.UnifiedWorkflowRefinement.witness_first_handoff_supersede_replay_and_successor_claim,
      ``KanderFormal.Proofs.UnifiedWorkflowRefinement.witness_handoff_no_applicable_order_preserves_orders,
      ``KanderFormal.Proofs.UnifiedWorkflowRefinement.witness_pre_claim_auth_handoff_pending_and_auto_order,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.witness_standalone_auth_then_link_refuses_intent_and_auto_order,
      ``KanderFormal.Proofs.UnifiedWorkflowRefinement.witness_standalone_task2_order_and_preempt_claim,
      ``KanderFormal.Proofs.UnifiedWorkflowRefinement.witness_non_default_handoff_edge_and_standalone_task2]
   for n in registered do

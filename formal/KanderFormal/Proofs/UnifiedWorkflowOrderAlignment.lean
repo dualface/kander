@@ -159,6 +159,8 @@ theorem orders_aligned_step {cfg : UnifiedConfig} {u v : UnifiedState}
       cases hW
     exact ⟨⟨m, keep_other x.slot mem diff _, key, own⟩, recd⟩
   | handoffCommit x => exact preserve_handoff_commit x h
+  | handoffGrantAuth _ => exact h
+  | handoffReconcileIntent _ => exact h
   | handoffReplay x => exact h
   | handoffOrderCreate x =>
     intro j
