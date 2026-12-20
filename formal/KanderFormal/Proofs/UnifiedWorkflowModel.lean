@@ -188,6 +188,9 @@ theorem maybeBumpOrderSeq_controlInv {cp : ControlPlaneParams} {c : ControlPlane
   · exact { inv with }
   · exact inv
 
+def HandoffOrdered (mt : TaskBoard.BoardState) (c : ControlPlaneState) (id : Nat) : Prop :=
+  mt.isHandoffSucc id ∧ lookup "intentState" c.handoff = some (enumV 2)
+
 def UnboundTermination (s t : StartOrderWorkerProgress.JointState) : Prop :=
   (s.ord.st = 1 ∨ s.ord.st = 2) ∧ s.ord.bgen = 0 ∧ (t.ord.st = 4 ∨ t.ord.st = 5 ∨ t.ord.st = 6)
 
@@ -342,7 +345,7 @@ structure TaskWrite (cfg : UnifiedConfig) (u : UnifiedState) where
     some (ServerClaim.enc n.claim)
   card : m.card = n.card ∨ step CardLifecycle.M Bounds.cardParams (CardLifecycle.enc m.card)
     ⟨"move",[enumV n.card.col,boolV true]⟩ = some (CardLifecycle.enc n.card)
-  contract : ContractUpdate cfg.control.handoff u.control.handoffEdge m.taskID kind m.claim.gen u.control.handoff handoff
+  contract : ContractUpdate cfg.control.handoff u.board.handoffEdge m.taskID kind m.claim.gen u.control.handoff handoff
   valid : SlotInv u.board n
 
 def TaskWrite.apply {cfg u} (x : TaskWrite cfg u) :=
@@ -413,10 +416,64 @@ theorem HandoffOrderEffect.not_open {pm auth m n s next}
       omega
     · cases ordStep
 
+structure HandoffLinkEdit (u : UnifiedState) where
+  index : Nat
+  pred : MemberSlot
+  succ : MemberSlot
+  slot : u.board.members[index]? = some pred
+  succMem : succ ∈ u.board.members
+  distinct : pred.taskID ≠ succ.taskID
+  predTodo : pred.card.col = 1
+  predUnclaimed : pred.claim.held = false
+  succTodo : succ.card.col = 1
+  noExistingEdge : u.board.handoffEdge = none
+  notFrozen : lookup "frozen" u.control.handoff = some (boolV false)
+  noOtherLinks : ∀ m ∈ u.board.members, m.handoffTo = none
+  noOpenSuccOrder : (taskOrder u.control u.startOrder succ.taskID).ord.st ≠ 1 ∧
+    (taskOrder u.control u.startOrder succ.taskID).ord.st ≠ 2
+
+def HandoffLinkEdit.linked {u : UnifiedState} (x : HandoffLinkEdit u) : MemberSlot :=
+  { x.pred with handoffTo := some x.succ.taskID, cardRev := x.pred.cardRev + 1 }
+
+def HandoffLinkEdit.apply {u : UnifiedState} (x : HandoffLinkEdit u) : UnifiedState :=
+  { u with board := { u.board with members := setSlot u.board.members x.index x.linked } }
+
+theorem HandoffLinkEdit.preserve {u : UnifiedState} (x : HandoffLinkEdit u) (inv : BoardInv u.board) :
+    BoardInv x.apply.board := by
+  refine ⟨?_, ?_⟩
+  · change ((u.board.members.set x.index x.linked).map (·.taskID)).Pairwise (· < ·)
+    rw [setSlot_map_eq _ _ x.pred x.linked (·.taskID) x.slot rfl]
+    exact inv.idsOrdered
+  · intro m hm
+    rcases mem_setSlot_iff hm with rfl | old
+    · have prev := inv.membersValid _ (List.mem_of_getElem? x.slot)
+      exact { prev with revPos := Nat.succ_pos _ }
+    · exact { inv.membersValid _ old with }
+
+theorem HandoffLinkEdit.establishes_edge {u : UnifiedState} (x : HandoffLinkEdit u) :
+    x.apply.board.handoffEdge = some (x.pred.taskID, x.succ.taskID) := by
+  have hLt := (List.getElem?_eq_some_iff.mp x.slot).1
+  have hFind : (setSlot u.board.members x.index x.linked).find? (fun m => m.handoffTo.isSome) =
+      some x.linked := by
+    rw [List.find?_eq_some_iff_getElem]
+    refine ⟨rfl, x.index, by simp [setSlot, hLt], by simp [setSlot], ?_⟩
+    intro j hj
+    have hjOrig : j < u.board.members.length := Nat.lt_trans hj hLt
+    have hNe : j ≠ x.index := Nat.ne_of_lt hj
+    have hNone := x.noOtherLinks u.board.members[j] (List.getElem_mem hjOrig)
+    simp [setSlot, List.getElem_set_ne hNe.symm, hNone]
+  have hDiffSlot : x.succ ≠ x.pred := fun eq => x.distinct (congrArg MemberSlot.taskID eq.symm)
+  have hSuccIn : x.succ ∈ setSlot u.board.members x.index x.linked :=
+    keep_other x.slot x.succMem hDiffSlot x.linked
+  simp only [BoardState.handoffEdge, HandoffLinkEdit.apply]
+  rw [hFind]
+  simp only [HandoffLinkEdit.linked, bne_iff_ne, Bool.and_eq_true, List.any_eq_true, beq_iff_eq]
+  exact ite_eq_left ⟨x.distinct, x.succ, hSuccIn, rfl⟩
+
 structure HandoffCommit (cfg : UnifiedConfig) (u : UnifiedState) where
   pred : Nat
   succ : Nat
-  edge : u.control.handoffEdge = some (pred, succ)
+  edge : u.board.handoffEdge = some (pred, succ)
   write : TaskWrite cfg u
   isHandoff : write.kind = .handoff
   distinct : pred ≠ succ
@@ -437,7 +494,7 @@ theorem HandoffCommit.preserve {cfg u} (x : HandoffCommit cfg u) (inv : BoardInv
 structure HandoffReplayTxn (cfg : UnifiedConfig) (u : UnifiedState) where
   pred : Nat
   succ : Nat
-  edge : u.control.handoffEdge = some (pred, succ)
+  edge : u.board.handoffEdge = some (pred, succ)
   index : Nat
   m : MemberSlot
   selected : u.board.members[index]? = some m
@@ -476,7 +533,7 @@ theorem OrderCreateStep.preserve_inv {pm auth mt id s next}
 structure HandoffOrderCreate (cfg : UnifiedConfig) (u : UnifiedState) where
   pred : Nat
   succ : Nat
-  edge : u.control.handoffEdge = some (pred, succ)
+  edge : u.board.handoffEdge = some (pred, succ)
   taskID : Nat
   isSucc : taskID = succ
   distinct : pred ≠ succ
@@ -523,7 +580,7 @@ def UnboundOrderEnd.matches (kind : UnboundOrderEnd) (pm : Params)
 structure HandoffOrderRelease (cfg : UnifiedConfig) (u : UnifiedState) where
   pred : Nat
   succ : Nat
-  edge : u.control.handoffEdge = some (pred, succ)
+  edge : u.board.handoffEdge = some (pred, succ)
   kind : UnboundOrderEnd
   taskID : Nat
   isSucc : taskID = succ
@@ -558,7 +615,7 @@ def HandoffClaimRole.event : HandoffClaimRole → Event
 structure HandoffClaimOrder (cfg : UnifiedConfig) (u : UnifiedState) where
   pred : Nat
   succ : Nat
-  edge : u.control.handoffEdge = some (pred, succ)
+  edge : u.board.handoffEdge = some (pred, succ)
   role : HandoffClaimRole
   index : Nat
   before : MemberSlot
@@ -699,6 +756,9 @@ inductive UnifiedStep (cfg : UnifiedConfig) : UnifiedState → UnifiedState → 
   | preemptClaimOrder {u : UnifiedState} (x : PreemptClaimOrder cfg u)
       (ready : WritesReady u.control) (clear : u.issueSys = none) :
       UnifiedStep cfg u x.apply
+  | linkHandoffEdge {u : UnifiedState} (x : HandoffLinkEdit u)
+      (ready : WritesReady u.control) (clear : u.issueSys = none) :
+      UnifiedStep cfg u x.apply
   | handoffCommit {u : UnifiedState} (x : HandoffCommit cfg u)
       (ready : WritesReady u.control) (clear : u.issueSys = none) :
       UnifiedStep cfg u x.apply
@@ -733,7 +793,7 @@ inductive UnifiedStep (cfg : UnifiedConfig) : UnifiedState → UnifiedState → 
       (hNone : u.issueSys = none) (valid : a.Valid u.board m) (ready : WritesReady u.control) :
       UnifiedStep cfg u { u with board := a.apply m u.board }
   | reorder {u : UnifiedState} (id : Nat)
-      (notSucc : ¬ u.control.isHandoffSucc id)
+      (notSucc : ¬ u.board.isHandoffSucc id)
       (ok : CanReorder cfg.startOrderParams u.board id (taskOrder u.control u.startOrder id))
       (ready : WritesReady u.control) :
       UnifiedStep cfg u (restartOrder u id)
@@ -743,18 +803,18 @@ inductive UnifiedStep (cfg : UnifiedConfig) : UnifiedState → UnifiedState → 
         (u.control.otherOrders id) next)
       (bound : OrderClaim u.board id (u.control.otherOrders id).claim)
       (atomic : OrderFrame (u.control.otherOrders id) next)
-      (noSuccCreate : (u.control.otherOrders id).ord.st = 0 → next.ord.st = 1 → ¬ u.control.isHandoffSucc id)
+      (noSuccCreate : (u.control.otherOrders id).ord.st = 0 → next.ord.st = 1 → ¬ u.board.isHandoffSucc id)
       (noHandoffReleaseBypass : UnboundTermination (u.control.otherOrders id) next →
-        ¬ (u.control.handoffOrdered id ∧ ∃ m ∈ u.board.members, m.taskID = id ∧ m.card.col = 1))
+        ¬ (HandoffOrdered u.board u.control id ∧ ∃ m ∈ u.board.members, m.taskID = id ∧ m.card.col = 1))
       (ready : WritesReady u.control) :
       UnifiedStep cfg u
         { u with control := maybeBumpOrderSeq (putOrder u.control id next) id (u.control.otherOrders id) next }
   | stepStartOrder {u : UnifiedState} {so' : StartOrderWorkerProgress.JointState}
       (h : StartOrderWorkerProgress.JointStep cfg.startOrderParams cfg.startOrderAuth u.startOrder so')
       (bound : OrderClaim u.board u.control.orderTask u.startOrder.claim) (atomic : OrderWritable u so')
-      (noSuccCreate : u.startOrder.ord.st = 0 → so'.ord.st = 1 → ¬ u.control.isHandoffSucc u.control.orderTask)
+      (noSuccCreate : u.startOrder.ord.st = 0 → so'.ord.st = 1 → ¬ u.board.isHandoffSucc u.control.orderTask)
       (noHandoffReleaseBypass : UnboundTermination u.startOrder so' →
-        ¬ (u.control.handoffOrdered u.control.orderTask ∧
+        ¬ (HandoffOrdered u.board u.control u.control.orderTask ∧
           ∃ m ∈ u.board.members, m.taskID = u.control.orderTask ∧ m.card.col = 1))
       (ready : WritesReady u.control) :
       UnifiedStep cfg u

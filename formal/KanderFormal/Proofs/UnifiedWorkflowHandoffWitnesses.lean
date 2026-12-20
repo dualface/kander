@@ -23,7 +23,7 @@ private def hoSlot (id : Nat) (branch : String) : MemberSlot where
   doneResult := none
   git := ⟨branch, "v2"⟩
 
-private def hoPred0 : MemberSlot := hoSlot 1 "task-pred"
+private def hoPred0 : MemberSlot := { hoSlot 1 "task-pred" with handoffTo := some 2 }
 private def hoSucc0 : MemberSlot := hoSlot 2 "task-succ"
 private def hoOther0 : MemberSlot := hoSlot 3 "task-other"
 
@@ -101,7 +101,6 @@ private theorem hoSlot_handedOff_inv : SlotInv hoBoard0 hoPredHandedOff :=
 private def hoControl0 (cfg : UnifiedConfig) : ControlPlaneState :=
   let c := servingControlPlane (hoConfig cfg).control 0 (fun _ => 0)
   { c with
-    handoffEdge := some (1, 2)
     orderSeq := fun id => if id = 3 then 1 else 0
     otherOrders := fun id => if id = 3 then hoOrdPending else initJoint }
 
@@ -148,12 +147,7 @@ private theorem hoProd0_wf (cfg : UnifiedConfig) : ProdWellFormed (hoConfig cfg)
       finiteRequests := FiniteRequests.empty (fun _ => rfl)
       requestsValid := fun _ => .nil _
       workerReqInv := WorkerRequestProgress.init_joint_inv _ _ _ _
-      controlInv := { servingControlPlane_inv (hoConfig cfg).control 0 (fun _ => 0) with
-        handoffDistinct := by
-          intro pred succ h
-          cases h
-          show (1 : Nat) ≠ 2
-          decide }
+      controlInv := { servingControlPlane_inv (hoConfig cfg).control 0 (fun _ => 0) with }
       issueValid := by intro _ h; cases h }
     intro key
     dsimp only [project, hoProd0, hoControl0, hoConfig]
@@ -426,7 +420,7 @@ private theorem ho_step_linked_noop {cfg : UnifiedConfig} {u : UnifiedState} {id
   rwa [hNoop] at hs
 
 private theorem ho_ordered_blocks_generic_end {u : UnifiedState}
-    (hEdge : u.control.handoffEdge = some (1, 2))
+    (hEdge : u.board.handoffEdge = some (1, 2))
     (hHandoff : u.control.handoff = HandoffContract.enc hoHC5)
     {v : UnifiedState}
     (hSameH : v.control.handoff = u.control.handoff)
@@ -434,7 +428,7 @@ private theorem ho_ordered_blocks_generic_end {u : UnifiedState}
     ¬ entryAllows .postStartOrderCancel u v ∧
     ¬ entryAllows .postStartOrderFail u v ∧
     ¬ entryAllows .loopStartOrderSweeper u v := by
-  have hOrd : u.control.handoffOrdered 2 := ⟨⟨1, hEdge⟩, by rw [hHandoff]; decide⟩
+  have hOrd : HandoffOrdered u.board u.control 2 := ⟨⟨1, hEdge⟩, by rw [hHandoff]; decide⟩
   have hNoBypass := route_postStartOrderCancel_fail_sweep_no_bypass hOrd hChanged
   have noRel : ∀ k, OnlyHandoffOrderRelease k u v → False := by
     rintro k ⟨cfg', x, _, rfl⟩

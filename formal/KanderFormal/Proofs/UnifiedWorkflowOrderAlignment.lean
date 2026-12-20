@@ -149,6 +149,15 @@ theorem orders_aligned_step {cfg : UnifiedConfig} {u v : UnifiedState}
     (step : UnifiedStep cfg u v) (h : Aligned u) : Aligned v := by
   cases step with
   | preemptClaimOrder x => exact preserve_preempt_claim_order x h
+  | linkHandoffEdge x =>
+    intro id active
+    obtain ⟨⟨m, mem, key, own⟩, recd⟩ := h id active
+    have diff : m ≠ x.pred := by
+      intro eq
+      have hW := own.working
+      rw [eq, x.predTodo] at hW
+      cases hW
+    exact ⟨⟨m, keep_other x.slot mem diff _, key, own⟩, recd⟩
   | handoffCommit x => exact preserve_handoff_commit x h
   | handoffReplay x => exact h
   | handoffOrderCreate x =>

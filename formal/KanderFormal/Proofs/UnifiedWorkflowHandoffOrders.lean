@@ -293,7 +293,7 @@ theorem preemptClaimOrder_preempts_unbound_and_preserves_others {cfg : UnifiedCo
     simp [PreemptClaimOrder.apply, setSlot, List.getElem?_set_ne ne.symm]
 
 theorem route_postTaskHandoff_no_bypass {u v : UnifiedState} {hc : HandoffContract.HC}
-    {pred succ : Nat} (edge : u.control.handoffEdge = some (pred, succ))
+    {pred succ : Nat} (edge : u.board.handoffEdge = some (pred, succ))
     (encH : u.control.handoff = HandoffContract.enc hc)
     (unrecorded : hc.handoffRecorded = false)
     (hRoute : entryAllows .postTaskHandoff u v) :
@@ -312,12 +312,12 @@ theorem route_postTaskHandoff_no_bypass {u v : UnifiedState} {hc : HandoffContra
   · exact (handoffReplay_rejects_mismatch encH xr (.inr (.inr (.inr (.inr unrecorded))))).elim
 
 theorem route_postStartOrders_no_bypass {u v : UnifiedState} {pred succ : Nat}
-    (edge : u.control.handoffEdge = some (pred, succ))
+    (edge : u.board.handoffEdge = some (pred, succ))
     (hRoute : entryAllows .postStartOrders u v) :
     (v.control.handoff ≠ u.control.handoff → OnlyHandoffOrderCreate u v) ∧
     (taskOrder v.control v.startOrder succ ≠ taskOrder u.control u.startOrder succ →
       OnlyHandoffOrderCreate u v) := by
-  have isSucc : u.control.isHandoffSucc succ := ⟨pred, edge⟩
+  have isSucc : u.board.isHandoffSucc succ := ⟨pred, edge⟩
   constructor
   · intro hDiff
     rcases hRoute with ⟨id, next, _, _, rfl⟩ | ⟨pm, id, _, _, rfl⟩ | hJoint
@@ -339,7 +339,7 @@ theorem route_postStartOrders_no_bypass {u v : UnifiedState} {pred succ : Nat}
     · exact hJoint
 
 theorem route_postTaskClaim_no_bypass {u v : UnifiedState} {pred succ : Nat}
-    (edge : u.control.handoffEdge = some (pred, succ))
+    (edge : u.board.handoffEdge = some (pred, succ))
     (hRoute : entryAllows .postTaskClaim u v)
     (openSucc : (taskOrder u.control u.startOrder succ).ord.st = 1 ∨
       (taskOrder u.control u.startOrder succ).ord.st = 2)
@@ -382,7 +382,7 @@ theorem route_postTaskClaim_no_bypass {u v : UnifiedState} {pred succ : Nat}
   · exact .inl hJoint
 
 theorem route_postStartOrderCancel_fail_sweep_no_bypass {u v : UnifiedState} {succ : Nat}
-    (ordered : u.control.handoffOrdered succ)
+    (ordered : HandoffOrdered u.board u.control succ)
     (hChanged : taskOrder v.control v.startOrder succ ≠ taskOrder u.control u.startOrder succ) :
     (entryAllows .postStartOrderCancel u v → OnlyHandoffOrderRelease .cancel u v) ∧
     (entryAllows .postStartOrderFail u v → OnlyHandoffOrderRelease .fail u v) ∧
@@ -406,7 +406,7 @@ theorem route_postStartOrderCancel_fail_sweep_no_bypass {u v : UnifiedState} {su
 
 theorem unifiedStep_handoff_ordered_blocks_generic_end {cfg : UnifiedConfig} {u v : UnifiedState}
     {succ : Nat} (inv : UnifiedInv cfg u)
-    (hOrd : u.control.handoffOrdered succ)
+    (hOrd : HandoffOrdered u.board u.control succ)
     (hSuccTodo : ∃ m ∈ u.board.members, m.taskID = succ ∧ m.card.col = 1)
     (hTerm : UnboundTermination (taskOrder u.control u.startOrder succ) (taskOrder v.control v.startOrder succ))
     (hSameBoard : v.board = u.board)
@@ -418,6 +418,7 @@ theorem unifiedStep_handoff_ordered_blocks_generic_end {cfg : UnifiedConfig} {u 
     fun h => hDiffSt (congrArg (fun s => s.ord.st) h)
   cases hStep with
   | taskWrite x => exact hNoSameOrd rfl
+  | linkHandoffEdge x => exact hNoSameOrd rfl
   | preemptClaimOrder x =>
     by_cases hId : x.write.m.taskID = succ
     · have hCol := congrArg (fun b => b.members[x.write.index]?) hSameBoard

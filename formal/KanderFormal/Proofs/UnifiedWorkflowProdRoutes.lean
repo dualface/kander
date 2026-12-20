@@ -270,6 +270,9 @@ def HandoffMoveEvent (e : Event) : Prop :=
 def HandoffExpireStopWriteEvent (e : Event) : Prop :=
   e.name = "expireStopWrite"
 
+def OnlyHandoffLinkEdit (u v : UnifiedState) : Prop :=
+  ∃ x : HandoffLinkEdit u, v = x.apply
+
 def OnlyHandoffCommit (u v : UnifiedState) : Prop :=
   ∃ cfg, ∃ x : HandoffCommit cfg u, v = x.apply
 
@@ -277,14 +280,14 @@ def OnlyHandoffReplay (u v : UnifiedState) : Prop :=
   ∃ cfg, ∃ x : HandoffReplayTxn cfg u, v = x.apply
 
 def OnlyStandaloneOrderCreate (u v : UnifiedState) : Prop :=
-  ∃ id next, ¬ u.control.isHandoffSucc id ∧
+  ∃ id next, ¬ u.board.isHandoffSucc id ∧
     OrderCreate (taskOrder u.control u.startOrder id) next ∧
     v = { u with control := bumpOrderSeq (putOrder u.control id next) id,
                  startOrder := putFocus u.control u.startOrder id next }
 
 def OnlyStandaloneOrderEnd (action : StartOrderWorkerProgress.JointState → StartOrderWorkerProgress.JointState → Prop)
     (u v : UnifiedState) : Prop :=
-  ∃ id next, ¬ u.control.handoffOrdered id ∧
+  ∃ id next, ¬ HandoffOrdered u.board u.control id ∧
     action (taskOrder u.control u.startOrder id) next ∧
     v = { u with control := putOrder u.control id next,
                  startOrder := putFocus u.control u.startOrder id next }
@@ -349,7 +352,7 @@ def entryAllows (entry : ProdWriteEntry) (u u' : UnifiedState) : Prop :=
   | .postIssuesImport => OnlyIssueImport u u'
   | .postTasks => OnlyCardMgmt u u'
 
-  | .putTaskDocument => OnlyCardMgmt u u' ∨ OnlySpecEdit u u' ∨ HandoffStep HandoffDocEvent u u'
+  | .putTaskDocument => OnlyCardMgmt u u' ∨ OnlySpecEdit u u' ∨ OnlyHandoffLinkEdit u u' ∨ HandoffStep HandoffDocEvent u u'
   | .postTaskMove => OnlyMutation .toReview u u' ∨ OnlyMutation .rework u u' ∨
       (∃ x : Completion u, u' = {u with board := x.board}) ∨ HandoffStep HandoffMoveEvent u u'
   | .postTaskConfirm => OnlyCardMgmtRequestConfirm u u'
@@ -376,7 +379,7 @@ def entryAllows (entry : ProdWriteEntry) (u u' : UnifiedState) : Prop :=
       ∃ key gen, lostScope u.board u.control key gen = true ∧
         u' = {u with control := forgetReplays u.control key.1 gen}
   | .postStartOrders => OnlyStandaloneOrderCreate u u' ∨
-      (∃ pm id, ¬ u.control.isHandoffSucc id ∧
+      (∃ pm id, ¬ u.board.isHandoffSucc id ∧
         CanReorder pm u.board id (taskOrder u.control u.startOrder id) ∧ u' = restartOrder u id) ∨
       OnlyHandoffOrderCreate u u'
   | .postStartOrderAccept => OnlyStartOrder OrderAccept u u'
