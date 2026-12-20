@@ -333,10 +333,10 @@ func TestNativeResumeFlushFailureBeforeHandoff(t *testing.T) {
 }
 
 type claimCaptureTransport struct {
-	next      http.RoundTripper
-	mu        sync.Mutex
-	claims    []api.ClaimRequest
-	onClaim   func(call int, req api.ClaimRequest)
+	next    http.RoundTripper
+	mu      sync.Mutex
+	claims  []api.ClaimRequest
+	onClaim func(call int, req api.ClaimRequest)
 }
 
 func (c *claimCaptureTransport) RoundTrip(r *http.Request) (*http.Response, error) {

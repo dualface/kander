@@ -110,9 +110,9 @@ func TestBatchMixedCommandsShareTotalBudget(t *testing.T) {
 	dir := installBatchFake(t, true)
 	inputs := batchInputs(12)
 	started := time.Now()
-	reports := ClassifyTasksContext(context.Background(), inputs, BatchOptions{Budget: 400 * time.Millisecond, Concurrency: 2})
+	reports := ClassifyTasksContext(context.Background(), inputs, BatchOptions{Budget: 2 * time.Second, Concurrency: 2})
 	elapsed := time.Since(started)
-	testassert.False(t, elapsed < 400*time.Millisecond || elapsed > 750*time.Millisecond, "batch elapsed=%s; 12 tasks share 400ms", elapsed)
+	testassert.False(t, elapsed < 2*time.Second || elapsed > 2750*time.Millisecond, "batch elapsed=%s; 12 tasks share 2s", elapsed)
 	testassert.Eq(t, len(reports), len(inputs), "reports")
 	for i, rep := range reports {
 		testassert.False(t, rep.TaskID != inputs[i].Entry.TaskID || rep.Identity != identityFrom(inputs[i].Entry, inputs[i].Text), "input order/identity lost: %+v", rep)

@@ -318,12 +318,12 @@ func RemoveCredential(home string, c Credential, options ...CredentialRemovalOpt
 				}
 			}
 			if !clientcredential.IsActive(next, clientCredentialParams) {
-				if _, err := fs.RemoveRegularFileIfExists(home, filepath.Join(dir, c.ExecutionID+".json")); err != nil {
+				if _, err := removeSharedFileIfExists(home, filepath.Join(dir, c.ExecutionID+".json")); err != nil {
 					return err
 				}
 			}
 			if latestFound && latestPointsHere && !next.LatestPointsHere {
-				_, err = fs.RemoveRegularFileIfExists(home, filepath.Join(dir, "latest"))
+				_, err = removeSharedFileIfExists(home, filepath.Join(dir, "latest"))
 			}
 			return err
 		})

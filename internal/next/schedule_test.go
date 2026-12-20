@@ -37,7 +37,7 @@ func TestScheduledNext(t *testing.T) {
 	testassert.Eq(t, len(result.Commands), 0)
 	testassert.NotContains(t, result.Step, "Cleanup .")
 	s.Task.State = "done"
-	f.Role, f.Finish, f.Outcome, f.Action = board.HandoffRoleTail, "complete", "delivered", "kander start report " + testTaskID
+	f.Role, f.Finish, f.Outcome, f.Action = board.HandoffRoleTail, "complete", "delivered", "kander start report "+testTaskID
 	result = Derive(s)
 	testassert.Eq(t, result.Phase, "report")
 	testassert.Eq(t, strings.Join(result.Commands, " "), f.Action)

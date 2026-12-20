@@ -58,11 +58,11 @@ func assertClaimLauncherUnchanged(t *testing.T, before, after claimLauncherSnaps
 func TestHandoffAutoOrderLauncherConstraintsNonScheduled(t *testing.T) {
 	t.Parallel()
 	type testCase struct {
-		name           string
-		role           string
-		authLauncher   string
-		orderLauncher  string
-		wantOmitCode   string
+		name          string
+		role          string
+		authLauncher  string
+		orderLauncher string
+		wantOmitCode  string
 	}
 	cases := []testCase{
 		{name: "standalone/auth-constrained", role: "standalone", authLauncher: "tmux", orderLauncher: "", wantOmitCode: api.CodeForbidden},

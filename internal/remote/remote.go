@@ -590,6 +590,10 @@ func readSharedFile(home, path string) ([]byte, error) {
 	return retrySharedRead(func() ([]byte, error) { return fs.ReadRegularFile(home, path) })
 }
 
+func removeSharedFileIfExists(home, path string) (bool, error) {
+	return retrySharedRead(func() (bool, error) { return fs.RemoveRegularFileIfExists(home, path) })
+}
+
 func readSharedFileIfExists(home, path string) (data []byte, found bool, err error) {
 	type result struct {
 		data  []byte
