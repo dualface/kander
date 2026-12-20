@@ -184,7 +184,7 @@ theorem task_handoff_fences_predecessor {cfg : UnifiedConfig} {u : UnifiedState}
     cases contract with
     | standalone no => exact (no rfl).elim
     | first _ _ _ wt t b h => exact ⟨wt,t,b,h⟩
-    | head h | successor h => contradiction
+    | head _ _ h | successor _ h => contradiction
   contradiction
 
 end KanderFormal.Proofs.UnifiedWorkflowRefinement

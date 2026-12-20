@@ -117,41 +117,19 @@ structure BoardState where
 
 def goals (s : BoardState) := s.members.map (·.goal)
 
-def BoardState.handoffEdge (mt : BoardState) : Option (Nat × Nat) :=
-  match mt.members.find? (fun m => m.handoffTo.isSome) with
-  | some m =>
-    match m.handoffTo with
-    | some succ =>
-      if m.taskID != succ && mt.members.any (fun n => n.taskID == succ) then
-        some (m.taskID, succ)
-      else none
-    | none => none
-  | none => none
+def BoardState.hasHandoffEdge (mt : BoardState) (pred succ : Nat) : Prop :=
+  pred ≠ succ ∧
+  (∃ m ∈ mt.members, m.taskID = pred ∧ m.handoffTo = some succ) ∧
+  (∃ n ∈ mt.members, n.taskID = succ)
 
 def BoardState.isHandoffPred (mt : BoardState) (id : Nat) : Prop :=
-  ∃ succ, mt.handoffEdge = some (id, succ)
+  ∃ succ, mt.hasHandoffEdge id succ
 
 def BoardState.isHandoffSucc (mt : BoardState) (id : Nat) : Prop :=
-  ∃ pred, mt.handoffEdge = some (pred, id)
+  ∃ pred, mt.hasHandoffEdge pred id
 
-theorem BoardState.handoffEdge_distinct {mt : BoardState} {pred succ : Nat}
-    (h : mt.handoffEdge = some (pred, succ)) : pred ≠ succ := by
-  unfold BoardState.handoffEdge at h
-  cases hf : mt.members.find? (fun m => m.handoffTo.isSome) with
-  | none => simp [hf] at h
-  | some m =>
-    simp only [hf] at h
-    cases ho : m.handoffTo with
-    | none => simp [ho] at h
-    | some s =>
-      simp only [ho] at h
-      split at h
-      · rename_i hCond
-        have hEq := Option.some.inj h
-        have hNe : m.taskID ≠ s := bne_iff_ne.mp (Bool.and_eq_true_iff.mp hCond).1
-        cases hEq
-        exact hNe
-      · cases h
+theorem BoardState.hasHandoffEdge_distinct {mt : BoardState} {pred succ : Nat}
+    (h : mt.hasHandoffEdge pred succ) : pred ≠ succ := h.1
 def specAt (s : BoardState) (k : ScopedKey) := s.specReceipts.find? fun r => r.1.scopedKey == k
 def freeReceipt (s : BoardState) (k : ScopedKey) : Bool := k.1 != 0 && (specAt s k).isNone
 

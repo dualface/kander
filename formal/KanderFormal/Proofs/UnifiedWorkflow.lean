@@ -48,7 +48,7 @@ theorem unified_step_preserves_inv {cfg : UnifiedConfig} {u v : UnifiedState}
       rw [he] at h
       cases h with
       | standalone => exact oldH
-      | first _ _ _ _ _ _ hs | head _ _ _ _ _ _ hs | successor _ _ _ _ hs => exact .step _ oldH hs
+      | first _ _ _ _ _ _ hs | head _ _ _ _ _ _ _ hs | successor _ _ _ _ hs => exact .step _ oldH hs
     refine { hInv with
       boardInv := x.preserve hInv.boardInv
       controlInv := { hInv.controlInv with handoffReach := reach }
@@ -70,7 +70,7 @@ theorem unified_step_preserves_inv {cfg : UnifiedConfig} {u v : UnifiedState}
       rw [he] at h
       cases h with
       | standalone => exact oldH
-      | first _ _ _ _ _ _ hs | head _ _ _ _ _ _ hs | successor _ _ _ _ hs => exact .step _ oldH hs
+      | first _ _ _ _ _ _ hs | head _ _ _ _ _ _ _ hs | successor _ _ _ _ hs => exact .step _ oldH hs
     refine { hInv with
       boardInv := x.preserve hInv.boardInv
       controlInv := { hInv.controlInv with handoffReach := reach }
@@ -213,7 +213,7 @@ theorem unified_step_preserves_inv {cfg : UnifiedConfig} {u v : UnifiedState}
       rw [he] at h
       cases h with
       | standalone => exact old
-      | first _ _ _ _ _ _ hs | head _ _ _ _ _ _ hs | successor _ _ _ _ hs => exact .step _ old hs
+      | first _ _ _ _ _ _ hs | head _ _ _ _ _ _ _ hs | successor _ _ _ _ hs => exact .step _ old hs
     exact {hInv with boardInv := x.preserve hInv.boardInv, controlInv := {hInv.controlInv with handoffReach := reach}}
   | complete x => exact {hInv with boardInv := x.preserve hInv.boardInv}
   | publication hs => exact {hInv with reviewPubInv := reviewPubStep_preserves_inv hInv.reviewPubInv hs}

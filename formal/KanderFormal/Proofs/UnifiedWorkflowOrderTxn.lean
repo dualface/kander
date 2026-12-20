@@ -174,6 +174,7 @@ structure OrderTxn (lp pm : Params) (auth : UserAuthorization) (mt : BoardState)
   releaseGen : kind = .release → after.claim.gen = before.claim.gen
   scope : OrderClaim mt id (taskOrder c f id).claim
   goal : after.goal = before.goal
+  handoff : after.handoffTo = before.handoffTo
   valid : SlotInv mt after
   lease : ∃ e, step ServerClaim.M mt.bounds.claimParams (ServerClaim.enc before.claim) e =
     some (ServerClaim.enc after.claim)
@@ -195,6 +196,11 @@ theorem keys : x.board.members.map (·.taskID) = mt.members.map (·.taskID) :=
 
 theorem intent : goals x.board = goals mt :=
   setSlot_map_eq _ _ _ _ _ x.slot x.goal
+
+theorem handoff_map :
+    x.board.members.map (fun m => (m.taskID, m.handoffTo)) =
+      mt.members.map (fun m => (m.taskID, m.handoffTo)) :=
+  setSlot_map_eq _ _ _ _ _ x.slot (by rw [x.key, x.identity, x.handoff])
 
 theorem preserve (inv : BoardInv mt) : BoardInv x.board := by
   refine ⟨x.keys.symm ▸ inv.idsOrdered, ?_⟩

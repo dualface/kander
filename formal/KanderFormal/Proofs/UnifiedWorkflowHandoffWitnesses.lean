@@ -419,8 +419,24 @@ private theorem ho_step_linked_noop {cfg : UnifiedConfig} {u : UnifiedState} {id
     (fun h0 h1 => (hNoCreate h0 h1).elim) (fun hT => (hNoTerm hT).elim) hReady
   rwa [hNoop] at hs
 
+private theorem ho_has_edge_12 {mt : BoardState} {a : MemberSlot}
+    (hMem : mt.members = [a, hoSucc0, hoOther0]) (hId : a.taskID = 1) (hTo : a.handoffTo = some 2) :
+    mt.hasHandoffEdge 1 2 :=
+  ⟨by decide, ⟨a, by rw [hMem]; simp, hId, hTo⟩, ⟨hoSucc0, by rw [hMem]; simp, rfl⟩⟩
+
+private theorem ho_not_succ_1 {mt : BoardState} {a : MemberSlot}
+    (hMem : mt.members = [a, hoSucc0, hoOther0]) (hTo : a.handoffTo = some 2) :
+    ¬ mt.isHandoffSucc 1 := by
+  rintro ⟨p, _, ⟨m, hm, _, hmTo⟩, _⟩
+  rw [hMem] at hm
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at hm
+  rcases hm with rfl | rfl | rfl
+  · rw [hTo] at hmTo; cases hmTo
+  · cases hmTo
+  · cases hmTo
+
 private theorem ho_ordered_blocks_generic_end {u : UnifiedState}
-    (hEdge : u.board.handoffEdge = some (1, 2))
+    (hEdge : u.board.hasHandoffEdge 1 2)
     (hHandoff : u.control.handoff = HandoffContract.enc hoHC5)
     {v : UnifiedState}
     (hSameH : v.control.handoff = u.control.handoff)
@@ -502,12 +518,12 @@ theorem witness_first_handoff_supersede_replay_and_successor_claim (cfg : Unifie
       (ho_step_create c.startOrderAuth)
       (.current ⟨hoPred0, by simp [u0, project, p0, hoProd0, hoBoard0], rfl, rfl, rfl⟩)
       (.inl ⟨rfl, rfl, rfl, rfl⟩)
-      (fun _ _ ⟨p, hp⟩ => by cases hp)
+      (fun _ _ => ho_not_succ_1 rfl rfl)
       (fun hTerm => by rcases hTerm.1 with h | h <;> cases h)
       hReady0
     rwa [hBump] at hs
   have hAllow1 : entryAllows .postStartOrders u0 u1 :=
-    .inl ⟨1, hoOrdPending, (fun ⟨p, hp⟩ => by cases hp),
+    .inl ⟨1, hoOrdPending, ho_not_succ_1 rfl rfl,
       ⟨rfl, ⟨fun _ => 2, ho_so_create⟩⟩,
       by rw [ho_putOrder_focus u0.control rfl, ho_putFocus_focus u0.control rfl]⟩
   obtain ⟨p1, hp1, hP1, hEnv1⟩ :=
@@ -556,8 +572,9 @@ theorem witness_first_handoff_supersede_replay_and_successor_claim (cfg : Unifie
   let xHead : HandoffClaimOrder c u4 := {
     pred := 1
     succ := 2
-    edge := rfl
+    edge := ho_has_edge_12 rfl rfl rfl
     role := .head true true true
+    headOnly := fun _ => ho_not_succ_1 rfl rfl
     index := 0
     before := hoPred0
     after := hoPredClaimed
@@ -617,13 +634,14 @@ theorem witness_first_handoff_supersede_replay_and_successor_claim (cfg : Unifie
     guard := ⟨rfl, rfl, rfl, rfl⟩
     lease := ho_sc_leave
     card := .inr (by decide)
-    contract := .first rfl rfl rfl true true true ho_hc_commitHandoff
+    contract := .first (ho_has_edge_12 rfl rfl rfl) rfl rfl true true true ho_hc_commitHandoff
     valid := { hoSlot_handedOff_inv with } }
   let xCommit : HandoffCommit c u6 := {
     pred := 1
     succ := 2
-    edge := rfl
+    edge := ho_has_edge_12 rfl rfl rfl
     write := wHandoff
+    isPred := rfl
     isHandoff := rfl
     distinct := by show (1 : Nat) ≠ 2; decide
     succTodo := ⟨hoSucc0, by change hoSucc0 ∈ [hoPredClaimed, hoSucc0, hoOther0]; simp, rfl, rfl⟩
@@ -639,7 +657,7 @@ theorem witness_first_handoff_supersede_replay_and_successor_claim (cfg : Unifie
   let xReplay : HandoffReplayTxn c u7 := {
     pred := 1
     succ := 2
-    edge := rfl
+    edge := ho_has_edge_12 rfl rfl rfl
     index := 0
     m := hoPredHandedOff
     selected := rfl
@@ -670,7 +688,7 @@ theorem witness_first_handoff_supersede_replay_and_successor_claim (cfg : Unifie
   let xOrderSucc : HandoffOrderCreate c u9 := {
     pred := 1
     succ := 2
-    edge := rfl
+    edge := ho_has_edge_12 rfl rfl rfl
     taskID := 2
     isSucc := rfl
     distinct := by show (1 : Nat) ≠ 2; decide
@@ -697,7 +715,7 @@ theorem witness_first_handoff_supersede_replay_and_successor_claim (cfg : Unifie
     have hInv10 : UnifiedInv c u10 := hP10 ▸ hWf10.unifiedInv
     rw [hP10]
     exact unifiedStep_handoff_ordered_blocks_generic_end (succ := 2) hInv10
-      ⟨⟨1, rfl⟩, by change lookup "intentState" (HandoffContract.enc hoHC5) = some (enumV 2); decide⟩
+      ⟨⟨1, ho_has_edge_12 rfl rfl rfl⟩, by change lookup "intentState" (HandoffContract.enc hoHC5) = some (enumV 2); decide⟩
       ⟨hoSucc0, by change hoSucc0 ∈ [hoPredHandedOff, hoSucc0, hoOther0]; simp, rfl, rfl⟩
       ⟨.inl rfl, rfl, .inr (.inl rfl)⟩ rfl rfl
   have hNoBypassRoute10 : ∀ v, v.control.handoff = (project p10).control.handoff →
@@ -706,12 +724,12 @@ theorem witness_first_handoff_supersede_replay_and_successor_claim (cfg : Unifie
       ¬ entryAllows .postStartOrderFail (project p10) v ∧
       ¬ entryAllows .loopStartOrderSweeper (project p10) v := by
     rw [hP10]
-    exact fun v hSame hChg => ho_ordered_blocks_generic_end rfl rfl hSame hChg
+    exact fun v hSame hChg => ho_ordered_blocks_generic_end (ho_has_edge_12 rfl rfl rfl) rfl hSame hChg
 
   let xCancelSucc : HandoffOrderRelease c u10 := {
     pred := 1
     succ := 2
-    edge := rfl
+    edge := ho_has_edge_12 rfl rfl rfl
     kind := .cancel
     taskID := 2
     isSucc := rfl
@@ -732,7 +750,7 @@ theorem witness_first_handoff_supersede_replay_and_successor_claim (cfg : Unifie
   let xReorderSucc : HandoffOrderCreate c u11 := {
     pred := 1
     succ := 2
-    edge := rfl
+    edge := ho_has_edge_12 rfl rfl rfl
     taskID := 2
     isSucc := rfl
     distinct := by show (1 : Nat) ≠ 2; decide
@@ -801,8 +819,9 @@ theorem witness_first_handoff_supersede_replay_and_successor_claim (cfg : Unifie
   let xSucc : HandoffClaimOrder c u15 := {
     pred := 1
     succ := 2
-    edge := rfl
+    edge := ho_has_edge_12 rfl rfl rfl
     role := .successor true true
+    headOnly := fun ⟨_, _, _, h⟩ => by cases h
     index := 1
     before := hoSucc0
     after := hoSuccClaimed
@@ -895,7 +914,7 @@ theorem witness_handoff_no_applicable_order_preserves_orders (cfg : UnifiedConfi
     guard := ⟨rfl, rfl, rfl⟩
     lease := ho_sc_claim
     card := .inr (by decide)
-    contract := .head rfl rfl rfl true true true ho_hc_claimHead
+    contract := .head (ho_has_edge_12 rfl rfl rfl) (ho_not_succ_1 rfl rfl) rfl rfl true true true ho_hc_claimHead
     valid := hoSlot_claimed_inv hoPredClaimed (.inl rfl) }
   let u1 := wHead.apply
   have hStep1 : UnifiedStep c u0 u1 :=
@@ -933,13 +952,14 @@ theorem witness_handoff_no_applicable_order_preserves_orders (cfg : UnifiedConfi
     guard := ⟨rfl, rfl, rfl, rfl⟩
     lease := ho_sc_leave
     card := .inr (by decide)
-    contract := .first rfl rfl rfl true true true ho_hc_commitHandoff
+    contract := .first (ho_has_edge_12 rfl rfl rfl) rfl rfl true true true ho_hc_commitHandoff
     valid := { hoSlot_handedOff_inv with } }
   let xCommit : HandoffCommit c u2 := {
     pred := 1
     succ := 2
-    edge := rfl
+    edge := ho_has_edge_12 rfl rfl rfl
     write := wCommit
+    isPred := rfl
     isHandoff := rfl
     distinct := by show (1 : Nat) ≠ 2; decide
     succTodo := ⟨hoSucc0, by change hoSucc0 ∈ [hoPredClaimed, hoSucc0, hoOther0]; simp, rfl, rfl⟩

@@ -5,16 +5,7 @@ namespace KanderFormal.Proofs.UnifiedWorkflowRefinement
 open KanderFormal UnifiedWorkflow TaskBoard StartOrderWorkerProgress
 
 theorem handoffCommit_is_pred {cfg : UnifiedConfig} {u : UnifiedState}
-    (x : HandoffCommit cfg u) : x.write.m.taskID = x.pred := by
-  have hc := x.write.contract
-  rw [x.isHandoff] at hc
-  generalize he : x.write.handoff = endState at hc
-  cases hc with
-  | standalone no => exact (no rfl).elim
-  | first hasEdge _ isPred =>
-    have eq := Option.some.inj (hasEdge.symm.trans x.edge)
-    exact isPred.trans (congrArg Prod.fst eq)
-  | head _ h | successor _ h => cases h
+    (x : HandoffCommit cfg u) : x.write.m.taskID = x.pred := x.isPred
 
 theorem handoffCommit_supersedes_bound_order_and_preserves_others {cfg : UnifiedConfig}
     {u : UnifiedState} (x : HandoffCommit cfg u)
@@ -293,26 +284,23 @@ theorem preemptClaimOrder_preempts_unbound_and_preserves_others {cfg : UnifiedCo
     simp [PreemptClaimOrder.apply, setSlot, List.getElem?_set_ne ne.symm]
 
 theorem route_postTaskHandoff_no_bypass {u v : UnifiedState} {hc : HandoffContract.HC}
-    {pred succ : Nat} (edge : u.board.handoffEdge = some (pred, succ))
     (encH : u.control.handoff = HandoffContract.enc hc)
     (unrecorded : hc.handoffRecorded = false)
     (hRoute : entryAllows .postTaskHandoff u v) :
-    OnlyHandoffCommit u v ∧
-    (OpenBinding (taskOrder u.control u.startOrder pred) →
-      (taskOrder v.control v.startOrder pred).ord.st = 4) := by
-  rcases hRoute with hCommit | ⟨cfg, xr, rfl⟩
-  · refine ⟨hCommit, ?_⟩
+    ∃ cfg, ∃ x : HandoffCommit cfg u, v = x.apply ∧
+      (OpenBinding (taskOrder u.control u.startOrder x.pred) →
+        (taskOrder v.control v.startOrder x.pred).ord.st = 4) := by
+  rcases hRoute with ⟨cfg, x, rfl⟩ | ⟨cfg, xr, rfl⟩
+  · refine ⟨cfg, x, rfl, ?_⟩
     intro openPred
-    obtain ⟨cfg, x, rfl⟩ := hCommit
-    have hPredEq : x.pred = pred := congrArg Prod.fst (Option.some.inj (x.edge.symm.trans edge))
-    have hPred := (handoffCommit_is_pred x).trans hPredEq
+    have hPred := handoffCommit_is_pred x
     have hOpen : OpenBinding (taskOrder u.control u.startOrder x.write.m.taskID) := hPred.symm ▸ openPred
     have hRes := (handoffCommit_supersedes_bound_order_and_preserves_others x hOpen).2.2.2.2.2.2.2.1
     rw [← hPred, hRes]
   · exact (handoffReplay_rejects_mismatch encH xr (.inr (.inr (.inr (.inr unrecorded))))).elim
 
 theorem route_postStartOrders_no_bypass {u v : UnifiedState} {pred succ : Nat}
-    (edge : u.board.handoffEdge = some (pred, succ))
+    (edge : u.board.hasHandoffEdge pred succ)
     (hRoute : entryAllows .postStartOrders u v) :
     (v.control.handoff ≠ u.control.handoff → OnlyHandoffOrderCreate u v) ∧
     (taskOrder v.control v.startOrder succ ≠ taskOrder u.control u.startOrder succ →
@@ -339,7 +327,7 @@ theorem route_postStartOrders_no_bypass {u v : UnifiedState} {pred succ : Nat}
     · exact hJoint
 
 theorem route_postTaskClaim_no_bypass {u v : UnifiedState} {pred succ : Nat}
-    (edge : u.board.handoffEdge = some (pred, succ))
+    (edge : u.board.hasHandoffEdge pred succ)
     (hRoute : entryAllows .postTaskClaim u v)
     (openSucc : (taskOrder u.control u.startOrder succ).ord.st = 1 ∨
       (taskOrder u.control u.startOrder succ).ord.st = 2)
@@ -380,6 +368,20 @@ theorem route_postTaskClaim_no_bypass {u v : UnifiedState} {pred succ : Nat}
     · simp only [applyTxn, OrderTxn.board, setSlot, List.getElem?_set_ne (Ne.symm eq), hm, Option.some.injEq] at hn
       subst n; omega
   · exact .inl hJoint
+
+theorem route_postTaskClaim_preserves_handoffTo {u v : UnifiedState}
+    (hRoute : entryAllows .postTaskClaim u v) :
+    v.board.members.map (fun m => (m.taskID, m.handoffTo)) =
+      u.board.members.map (fun m => (m.taskID, m.handoffTo)) := by
+  rcases hRoute with ⟨cfg, x, _, _, _, rfl⟩ | ⟨cfg, xp, rfl⟩ | hLed | ⟨cfg, id, txn, _, _, rfl⟩ | ⟨cfg, xh, rfl⟩
+  · exact setSlot_map_eq _ _ x.m x.n (fun m => (m.taskID, m.handoffTo)) x.selected
+      (by rw [x.id, x.unmodified])
+  · exact setSlot_map_eq _ _ xp.write.m xp.write.n (fun m => (m.taskID, m.handoffTo)) xp.write.selected
+      (by rw [xp.write.id, xp.write.unmodified])
+  · rw [OnlyExecutionLedger.claim_frame hLed]
+  · exact txn.handoff_map
+  · exact setSlot_map_eq _ _ xh.before xh.after (fun m => (m.taskID, m.handoffTo)) xh.slot
+      (by rw [xh.key, xh.identity, xh.unmodified])
 
 theorem route_postStartOrderCancel_fail_sweep_no_bypass {u v : UnifiedState} {succ : Nat}
     (ordered : HandoffOrdered u.board u.control succ)

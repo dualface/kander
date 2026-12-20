@@ -307,25 +307,26 @@ def TaskMutation.gate (kind : TaskMutation) (m n : MemberSlot) (event : Event) :
   | .handoff => m.card.col = 2 ∧ n.card.col = 7 ∧ event.name = "leave" ∧
       event.args = [natV m.claim.gen,natV m.claim.gen,boolV false]
 
-inductive ContractUpdate (pm : Params) (edge : Option (Nat × Nat)) (taskID : Nat) (kind : TaskMutation) (gen : Nat) (before : State) : State → Prop where
+inductive ContractUpdate (pm : Params) (mt : BoardState) (taskID : Nat) (kind : TaskMutation) (gen : Nat) (before : State) : State → Prop where
   | standalone (noTransfer : kind ≠ .handoff)
-      (notHandoffClaim : kind = .claim → ∀ pred succ, edge = some (pred, succ) → taskID ≠ pred ∧ taskID ≠ succ) :
-      ContractUpdate pm edge taskID kind gen before before
-  | first {pred succ after} (hasEdge : edge = some (pred, succ))
+      (notHandoffClaim : kind = .claim → ¬ mt.isHandoffPred taskID ∧ ¬ mt.isHandoffSucc taskID) :
+      ContractUpdate pm mt taskID kind gen before before
+  | first {pred succ after} (hasEdge : mt.hasHandoffEdge pred succ)
       (transfer : kind = .handoff) (isPred : taskID = pred) (worktree target base : Bool)
       (ok : step HandoffContract.M pm before
         ⟨"commitHandoff",[natV gen,boolV worktree,boolV target,boolV base]⟩ = some after) :
-      ContractUpdate pm edge taskID kind gen before after
-  | head {pred succ after} (hasEdge : edge = some (pred, succ))
+      ContractUpdate pm mt taskID kind gen before after
+  | head {pred succ after} (hasEdge : mt.hasHandoffEdge pred succ)
+      (isHead : ¬ mt.isHandoffSucc pred)
       (claim : kind = .claim) (isPred : taskID = pred) (graph prereqs binding : Bool)
       (ok : step HandoffContract.M pm before
         ⟨"claimHead",[boolV graph,boolV prereqs,boolV binding]⟩ = some after) :
-      ContractUpdate pm edge taskID kind gen before after
-  | successor {pred succ after} (hasEdge : edge = some (pred, succ))
+      ContractUpdate pm mt taskID kind gen before after
+  | successor {pred succ after} (hasEdge : mt.hasHandoffEdge pred succ)
       (claim : kind = .claim) (isSucc : taskID = succ) (host : Bool)
       (ok : step HandoffContract.M pm before
         ⟨"claimSuccessor",[boolV host,boolV false]⟩ = some after) :
-      ContractUpdate pm edge taskID kind gen before after
+      ContractUpdate pm mt taskID kind gen before after
 
 structure TaskWrite (cfg : UnifiedConfig) (u : UnifiedState) where
   kind : TaskMutation
@@ -345,7 +346,7 @@ structure TaskWrite (cfg : UnifiedConfig) (u : UnifiedState) where
     some (ServerClaim.enc n.claim)
   card : m.card = n.card ∨ step CardLifecycle.M Bounds.cardParams (CardLifecycle.enc m.card)
     ⟨"move",[enumV n.card.col,boolV true]⟩ = some (CardLifecycle.enc n.card)
-  contract : ContractUpdate cfg.control.handoff u.board.handoffEdge m.taskID kind m.claim.gen u.control.handoff handoff
+  contract : ContractUpdate cfg.control.handoff u.board m.taskID kind m.claim.gen u.control.handoff handoff
   valid : SlotInv u.board n
 
 def TaskWrite.apply {cfg u} (x : TaskWrite cfg u) :=
@@ -426,9 +427,10 @@ structure HandoffLinkEdit (u : UnifiedState) where
   predTodo : pred.card.col = 1
   predUnclaimed : pred.claim.held = false
   succTodo : succ.card.col = 1
-  noExistingEdge : u.board.handoffEdge = none
   notFrozen : lookup "frozen" u.control.handoff = some (boolV false)
-  noOtherLinks : ∀ m ∈ u.board.members, m.handoffTo = none
+  noPredLink : pred.handoffTo = none
+  noExistingIncoming : ¬ u.board.isHandoffSucc succ.taskID
+  noTwoCycle : succ.handoffTo ≠ some pred.taskID
   noOpenSuccOrder : (taskOrder u.control u.startOrder succ.taskID).ord.st ≠ 1 ∧
     (taskOrder u.control u.startOrder succ.taskID).ord.st ≠ 2
 
@@ -451,30 +453,36 @@ theorem HandoffLinkEdit.preserve {u : UnifiedState} (x : HandoffLinkEdit u) (inv
     · exact { inv.membersValid _ old with }
 
 theorem HandoffLinkEdit.establishes_edge {u : UnifiedState} (x : HandoffLinkEdit u) :
-    x.apply.board.handoffEdge = some (x.pred.taskID, x.succ.taskID) := by
+    x.apply.board.hasHandoffEdge x.pred.taskID x.succ.taskID := by
   have hLt := (List.getElem?_eq_some_iff.mp x.slot).1
-  have hFind : (setSlot u.board.members x.index x.linked).find? (fun m => m.handoffTo.isSome) =
-      some x.linked := by
-    rw [List.find?_eq_some_iff_getElem]
-    refine ⟨rfl, x.index, by simp [setSlot, hLt], by simp [setSlot], ?_⟩
-    intro j hj
-    have hjOrig : j < u.board.members.length := Nat.lt_trans hj hLt
-    have hNe : j ≠ x.index := Nat.ne_of_lt hj
-    have hNone := x.noOtherLinks u.board.members[j] (List.getElem_mem hjOrig)
-    simp [setSlot, List.getElem_set_ne hNe.symm, hNone]
+  have hLinkedIn : x.linked ∈ setSlot u.board.members x.index x.linked :=
+    List.mem_of_getElem? (i := x.index) (by simp [setSlot, hLt])
   have hDiffSlot : x.succ ≠ x.pred := fun eq => x.distinct (congrArg MemberSlot.taskID eq.symm)
   have hSuccIn : x.succ ∈ setSlot u.board.members x.index x.linked :=
     keep_other x.slot x.succMem hDiffSlot x.linked
-  simp only [BoardState.handoffEdge, HandoffLinkEdit.apply]
-  rw [hFind]
-  simp only [HandoffLinkEdit.linked, bne_iff_ne, Bool.and_eq_true, List.any_eq_true, beq_iff_eq]
-  exact ite_eq_left ⟨x.distinct, x.succ, hSuccIn, rfl⟩
+  exact ⟨x.distinct, ⟨x.linked, hLinkedIn, rfl, rfl⟩, ⟨x.succ, hSuccIn, rfl⟩⟩
+
+theorem HandoffLinkEdit.preserves_existing_edges {u : UnifiedState} (x : HandoffLinkEdit u)
+    {a b : Nat} (h : u.board.hasHandoffEdge a b) : x.apply.board.hasHandoffEdge a b := by
+  obtain ⟨hNe, ⟨m, hm, hmId, hmTo⟩, ⟨n, hn, hnId⟩⟩ := h
+  have hLt := (List.getElem?_eq_some_iff.mp x.slot).1
+  have hLinkedIn : x.linked ∈ setSlot u.board.members x.index x.linked :=
+    List.mem_of_getElem? (i := x.index) (by simp [setSlot, hLt])
+  have hmNe : m ≠ x.pred := by
+    intro eq
+    rw [eq, x.noPredLink] at hmTo
+    cases hmTo
+  refine ⟨hNe, ⟨m, keep_other x.slot hm hmNe x.linked, hmId, hmTo⟩, ?_⟩
+  by_cases hnEq : n = x.pred
+  · exact ⟨x.linked, hLinkedIn, by rw [HandoffLinkEdit.linked, ← hnEq, hnId]⟩
+  · exact ⟨n, keep_other x.slot hn hnEq x.linked, hnId⟩
 
 structure HandoffCommit (cfg : UnifiedConfig) (u : UnifiedState) where
   pred : Nat
   succ : Nat
-  edge : u.board.handoffEdge = some (pred, succ)
+  edge : u.board.hasHandoffEdge pred succ
   write : TaskWrite cfg u
+  isPred : write.m.taskID = pred
   isHandoff : write.kind = .handoff
   distinct : pred ≠ succ
   succTodo : ∃ m ∈ u.board.members, m.taskID = succ ∧ m.card.col = 1
@@ -494,7 +502,7 @@ theorem HandoffCommit.preserve {cfg u} (x : HandoffCommit cfg u) (inv : BoardInv
 structure HandoffReplayTxn (cfg : UnifiedConfig) (u : UnifiedState) where
   pred : Nat
   succ : Nat
-  edge : u.board.handoffEdge = some (pred, succ)
+  edge : u.board.hasHandoffEdge pred succ
   index : Nat
   m : MemberSlot
   selected : u.board.members[index]? = some m
@@ -533,7 +541,7 @@ theorem OrderCreateStep.preserve_inv {pm auth mt id s next}
 structure HandoffOrderCreate (cfg : UnifiedConfig) (u : UnifiedState) where
   pred : Nat
   succ : Nat
-  edge : u.board.handoffEdge = some (pred, succ)
+  edge : u.board.hasHandoffEdge pred succ
   taskID : Nat
   isSucc : taskID = succ
   distinct : pred ≠ succ
@@ -580,7 +588,7 @@ def UnboundOrderEnd.matches (kind : UnboundOrderEnd) (pm : Params)
 structure HandoffOrderRelease (cfg : UnifiedConfig) (u : UnifiedState) where
   pred : Nat
   succ : Nat
-  edge : u.board.handoffEdge = some (pred, succ)
+  edge : u.board.hasHandoffEdge pred succ
   kind : UnboundOrderEnd
   taskID : Nat
   isSucc : taskID = succ
@@ -615,8 +623,9 @@ def HandoffClaimRole.event : HandoffClaimRole → Event
 structure HandoffClaimOrder (cfg : UnifiedConfig) (u : UnifiedState) where
   pred : Nat
   succ : Nat
-  edge : u.board.handoffEdge = some (pred, succ)
+  edge : u.board.hasHandoffEdge pred succ
   role : HandoffClaimRole
+  headOnly : (∃ g p b, role = .head g p b) → ¬ u.board.isHandoffSucc pred
   index : Nat
   before : MemberSlot
   after : MemberSlot

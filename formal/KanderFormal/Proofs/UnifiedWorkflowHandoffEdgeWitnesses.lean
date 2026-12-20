@@ -58,9 +58,10 @@ private def heT2 : MemberSlot := heSlot 2 "task-2"
 private def heT3 : MemberSlot := heSlot 3 "task-3"
 private def heT10 : MemberSlot := heSlot 10 "task-10"
 private def heT20 : MemberSlot := heSlot 20 "task-20"
+private def heT30 : MemberSlot := heSlot 30 "task-30"
 
 private def heBoardStandalone : BoardState := ⟨⟨4⟩, [heT1, heT2, heT3], []⟩
-private def heBoardEdge : BoardState := ⟨⟨4⟩, [heT2, heT10, heT20], []⟩
+private def heBoardEdge : BoardState := ⟨⟨4⟩, [heT2, heT10, heT20, heT30], []⟩
 
 private theorem heSlot_todo_inv (mt : BoardState) (hBound : mt.bounds = ⟨4⟩) (id : Nat) (br : String) :
     SlotInv mt (heSlot id br) :=
@@ -98,7 +99,7 @@ private theorem heBoardEdge_inv : BoardInv heBoardEdge := by
   refine ⟨by decide, ?_⟩
   intro m hm
   simp only [heBoardEdge, List.mem_cons, List.not_mem_nil, or_false] at hm
-  rcases hm with rfl | rfl | rfl <;> exact heSlot_todo_inv heBoardEdge rfl _ _
+  rcases hm with rfl | rfl | rfl | rfl <;> exact heSlot_todo_inv heBoardEdge rfl _ _
 
 private def heProd (board : BoardState) (ctrl : ControlPlaneState)
     (anchorID : Nat) (m0 : MemberSlot) : ProdState where
@@ -163,6 +164,23 @@ private theorem he_find_unique_3 {a b c : MemberSlot} {i1 i2 i3 : Nat}
   simp only [List.mem_cons, List.not_mem_nil, or_false] at hm
   rcases hm with rfl | rfl | rfl <;>
     simp [h1, h2, h3, beq_false_of_ne h12, beq_false_of_ne h13, beq_false_of_ne h23]
+
+private theorem he_find_unique_4 {a b c d : MemberSlot} {i1 i2 i3 i4 : Nat}
+    (h1 : a.taskID = i1) (h2 : b.taskID = i2) (h3 : c.taskID = i3) (h4 : d.taskID = i4)
+    (h12 : i1 ≠ i2) (h13 : i1 ≠ i3) (h14 : i1 ≠ i4) (h23 : i2 ≠ i3) (h24 : i2 ≠ i4) (h34 : i3 ≠ i4) :
+    ∀ m ∈ [a, b, c, d], [a, b, c, d].find? (·.taskID == m.taskID) = some m := by
+  intro m hm
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at hm
+  rcases hm with rfl | rfl | rfl | rfl <;>
+    simp [h1, h2, h3, h4, beq_false_of_ne h12, beq_false_of_ne h13, beq_false_of_ne h14,
+      beq_false_of_ne h23, beq_false_of_ne h24, beq_false_of_ne h34]
+
+private theorem he_no_edges_of_none {mt : BoardState}
+    (hAll : ∀ m ∈ mt.members, m.handoffTo = none) :
+    ∀ a b, ¬ mt.hasHandoffEdge a b := by
+  rintro a b ⟨_, ⟨m, hm, _, hTo⟩, _⟩
+  rw [hAll m hm] at hTo
+  cases hTo
 
 private theorem he_exp_step {oldExp : Nat → Nat} {oldM newM : List MemberSlot}
     (hOld : ∀ m ∈ oldM, m.claim.held = true → 0 < oldExp m.taskID)
@@ -279,13 +297,23 @@ private theorem heRec2_spec :
     heRec2.generation = 1 ∧ heRec2.boundOrder = true ∧ heRec2.released = none :=
   ⟨(Option.some_get _).symm, by decide, by decide, by decide, by decide, by decide, rfl⟩
 
+private def heT20Linked : MemberSlot := { heT20 with handoffTo := some 30, cardRev := 2 }
+private def heT20Claimed : MemberSlot :=
+  { heT20Linked with card := ⟨2, true, 0, false⟩, claim := heClaim1, cardRev := 3 }
+
+private theorem heT20Claimed_inv (mt : BoardState) (hBound : mt.bounds = ⟨4⟩) :
+    SlotInv mt heT20Claimed :=
+  ⟨by decide, by decide, by rw [hBound]; decide, by decide, (fun h => by cases h),
+   fun _ => by decide, by decide, fun _ => ⟨rfl, rfl⟩, (fun h => by cases h),
+   (fun h => by cases h), fun _ => ⟨by decide, (fun h => by cases h)⟩⟩
+
 private def heRec20 : ExecutionRecord :=
-  (startBoundLedger (fun _ => 8) 1 2 20 1 heT20 (heSlotClaimed heT20) none).get (by decide)
+  (startBoundLedger (fun _ => 8) 2 2 20 1 heT20Linked heT20Claimed none).get (by decide)
 
 private theorem heRec20_spec :
-    startBoundLedger (fun _ => 8) 1 2 20 1 heT20 (heSlotClaimed heT20) none = some heRec20 ∧
-    heRec20.launchRevision = 2 ∧ revisionOf heRec20.ledger = 2 ∧
-    lookup "recRev" heRec20.ledger = some (natV 2) ∧
+    startBoundLedger (fun _ => 8) 2 2 20 1 heT20Linked heT20Claimed none = some heRec20 ∧
+    heRec20.launchRevision = 3 ∧ revisionOf heRec20.ledger = 3 ∧
+    lookup "recRev" heRec20.ledger = some (natV 3) ∧
     heRec20.generation = 1 ∧ heRec20.boundOrder = true ∧ heRec20.released = none :=
   ⟨(Option.some_get _).symm, by decide, by decide, by decide, by decide, by decide, rfl⟩
 
@@ -379,10 +407,13 @@ private theorem heT10HandedOff_inv (mt : BoardState) (hBound : mt.bounds = ⟨4�
 theorem witness_standalone_task2_order_and_preempt_claim (cfg : UnifiedConfig) :
     let c := heConfig cfg
     let p0 := heProd heBoardStandalone (servingControlPlane c.control 0 (fun _ => 0)) 1 heT1
-    ∃ pTask2Bound pTask1Preempted pEnd,
+    ∃ pPreBind pTask2Bound pTask1Preempted pEnd,
       ProdWellFormed c p0 ∧
-      (project p0).board.handoffEdge = none ∧
-      WorkflowProgress.Path (ProdStep c) p0 pTask2Bound ∧
+      (∀ a b, ¬ (project p0).board.hasHandoffEdge a b) ∧
+      WorkflowProgress.Path (ProdStep c) p0 pPreBind ∧
+      (∀ v, v.board.members = [heT1, { heSlotClaimed heT2 with handoffTo := some 1 }, heT3] →
+        ¬ entryAllows .postTaskClaim (project pPreBind) v) ∧
+      ProdStep c pPreBind pTask2Bound ∧
       WorkflowProgress.Path (ProdStep c) pTask2Bound pTask1Preempted ∧
       WorkflowProgress.Path (ProdStep c) pTask1Preempted pEnd ∧
       (project pTask2Bound).board.members = [heT1, heSlotClaimed heT2, heT3] ∧
@@ -409,6 +440,15 @@ theorem witness_standalone_task2_order_and_preempt_claim (cfg : UnifiedConfig) :
   have hUniq : ∀ a b d : MemberSlot, a.taskID = 1 → b.taskID = 2 → d.taskID = 3 →
       ∀ m ∈ [a, b, d], [a, b, d].find? (·.taskID == m.taskID) = some m :=
     fun _ _ _ h1 h2 h3 => he_find_unique_3 h1 h2 h3 (by decide) (by decide) (by decide)
+  have hNoEdge3 : ∀ {mt : BoardState} {a b d : MemberSlot},
+      mt.members = [a, b, d] → a.handoffTo = none → b.handoffTo = none → d.handoffTo = none →
+      ∀ x y, ¬ mt.hasHandoffEdge x y := by
+    intro mt a b d hm ha hb hd
+    refine he_no_edges_of_none ?_
+    intro m hmem
+    rw [hm] at hmem
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hmem
+    rcases hmem with rfl | rfl | rfl <;> assumption
 
   let u1 : UnifiedState := { u0 with control := bumpOrderSeq (putOrder u0.control 2 heOrdPending) 2 }
   have hStep1 : UnifiedStep c u0 u1 := by
@@ -418,11 +458,11 @@ theorem witness_standalone_task2_order_and_preempt_claim (cfg : UnifiedConfig) :
     have hs := UnifiedStep.stepLinkedOrder (cfg := c) (u := u0) 2 (by show (2 : Nat) ≠ 1; decide)
       (he_step_create c.startOrderAuth)
       (.current ⟨heT2, by change heT2 ∈ [heT1, heT2, heT3]; simp, rfl, rfl, rfl⟩)
-      (.inl ⟨rfl, rfl, rfl, rfl⟩) (fun _ _ ⟨p, hp⟩ => by cases hp)
+      (.inl ⟨rfl, rfl, rfl, rfl⟩) (fun _ _ ⟨p, hp⟩ => hNoEdge3 rfl rfl rfl rfl p 2 hp)
       (fun hT => by rcases hT.1 with h | h <;> cases h) hReady0
     rwa [hBump] at hs
   have hAllow1 : entryAllows .postStartOrders u0 u1 :=
-    .inl ⟨2, heOrdPending, (fun ⟨p, hp⟩ => by cases hp), ⟨rfl, ⟨fun _ => 2, he_so_create⟩⟩, rfl⟩
+    .inl ⟨2, heOrdPending, (fun ⟨p, hp⟩ => hNoEdge3 rfl rfl rfl rfl p 2 hp), ⟨rfl, ⟨fun _ => 2, he_so_create⟩⟩, rfl⟩
   obtain ⟨p1, hp1, hP1, hEnv1⟩ :=
     he_lift u1 .postStartOrders hU0 hEnv0 (by decide) ⟨by decide, by decide⟩ (by decide) rfl
       (hUniq _ _ _ rfl rfl rfl) hStep1 hAllow1
@@ -461,6 +501,14 @@ theorem witness_standalone_task2_order_and_preempt_claim (cfg : UnifiedConfig) :
     he_lift u4 .loopWorkerHostAgent hP3 hEnv3 (by decide) ⟨by decide, by decide⟩ (by decide) rfl
       (hUniq _ _ _ rfl rfl rfl) hStep4 hAllow4
 
+  have hRejectBindMutate : ∀ v, v.board.members = [heT1, { heSlotClaimed heT2 with handoffTo := some 1 }, heT3] →
+      ¬ entryAllows .postTaskClaim (project p4) v := by
+    intro v hv hRoute
+    have hMap := route_postTaskClaim_preserves_handoffTo hRoute
+    rw [hv, hP4] at hMap
+    change [(1, none), (2, some 1), (3, none)] = [(1, none), (2, none), (3, none)] at hMap
+    cases hMap
+
   let txn2 : OrderTxn c.control.ledgerParams c.startOrderParams c.startOrderAuth u4.board u4.control u4.startOrder 2 := {
     kind := .bind
     index := 1
@@ -476,10 +524,12 @@ theorem witness_standalone_task2_order_and_preempt_claim (cfg : UnifiedConfig) :
     releaseGen := fun h => by cases h
     scope := .current ⟨heT2, by change heT2 ∈ [heT1, heT2, heT3]; simp, rfl, rfl, rfl⟩
     goal := rfl
+    handoff := rfl
     valid := heSlot_claimed_inv u4.board rfl 2 "task-2"
     lease := ⟨⟨"claim", [boolV true]⟩, he_sc_claim4⟩
     order := he_step_bind c.startOrderAuth
-    standaloneBind := fun _ => ⟨(fun ⟨s, hs⟩ => by cases hs), (fun ⟨p, hp⟩ => by cases hp)⟩
+    standaloneBind := fun _ => ⟨(fun ⟨s, hs⟩ => hNoEdge3 rfl rfl rfl rfl 2 s hs),
+      (fun ⟨p, hp⟩ => hNoEdge3 rfl rfl rfl rfl p 2 hp)⟩
     effect := .bind rfl rfl rfl ⟨rfl, rfl, rfl, rfl, rfl⟩ rfl ⟨rfl, by decide⟩ rfl 1
       hr2 hr2L hr2R hr2Rec hr2G hr2B hr2Rel }
   let u5 : UnifiedState := {
@@ -502,11 +552,11 @@ theorem witness_standalone_task2_order_and_preempt_claim (cfg : UnifiedConfig) :
     have hs := UnifiedStep.stepStartOrder (cfg := c) (u := u5) (so' := heOrdPending)
       (he_step_create c.startOrderAuth)
       (.current ⟨heT1, by change heT1 ∈ [heT1, heSlotClaimed heT2, heT3]; simp, rfl, rfl, rfl⟩)
-      (.inl ⟨rfl, rfl, rfl, rfl⟩) (fun _ _ ⟨p, hp⟩ => by cases hp)
+      (.inl ⟨rfl, rfl, rfl, rfl⟩) (fun _ _ ⟨p, hp⟩ => hNoEdge3 rfl rfl rfl rfl p 1 hp)
       (fun hT => by rcases hT.1 with h | h <;> cases h) hReady0
     rwa [hBump] at hs
   have hAllow6 : entryAllows .postStartOrders u5 u6 :=
-    .inl ⟨1, heOrdPending, (fun ⟨p, hp⟩ => by cases hp), ⟨rfl, ⟨fun _ => 2, he_so_create⟩⟩,
+    .inl ⟨1, heOrdPending, (fun ⟨p, hp⟩ => hNoEdge3 rfl rfl rfl rfl p 1 hp), ⟨rfl, ⟨fun _ => 2, he_so_create⟩⟩,
       by rw [he_putOrder_focus u5.control rfl, he_putFocus_focus u5.control rfl]⟩
   obtain ⟨p6, hp6, hP6, hEnv6⟩ :=
     he_lift u6 .postStartOrders hP5 hEnv5 (by decide) ⟨by decide, by decide⟩ (by decide) rfl
@@ -530,7 +580,8 @@ theorem witness_standalone_task2_order_and_preempt_claim (cfg : UnifiedConfig) :
     event := ⟨"claim", [boolV true]⟩, handoff := u7.control.handoff
     selected := rfl, active := .inl rfl, id := rfl, standing := rfl, unmodified := rfl, revision := rfl
     guard := ⟨rfl, rfl, rfl⟩, lease := he_sc_claim4, card := .inr (by decide)
-    contract := .standalone (by decide) (fun _ _ _ h => by cases h)
+    contract := .standalone (by decide) (fun _ => ⟨(fun ⟨s, hs⟩ => hNoEdge3 rfl rfl rfl rfl 1 s hs),
+      (fun ⟨p, hp⟩ => hNoEdge3 rfl rfl rfl rfl p 1 hp)⟩)
     valid := heSlot_claimed_inv u7.board rfl 1 "task-1" }
   let xPre1 : PreemptClaimOrder c u7 := {
     write := wPre1, isClaim := rfl, sameClaim := rfl
@@ -562,11 +613,11 @@ theorem witness_standalone_task2_order_and_preempt_claim (cfg : UnifiedConfig) :
     have hs := UnifiedStep.stepLinkedOrder (cfg := c) (u := u8) 3 (by show (3 : Nat) ≠ 1; decide)
       (he_step_create c.startOrderAuth)
       (.current ⟨heT3, by change heT3 ∈ [heSlotClaimed heT1, heSlotClaimed heT2, heT3]; simp, rfl, rfl, rfl⟩)
-      (.inl ⟨rfl, rfl, rfl, rfl⟩) (fun _ _ ⟨p, hp⟩ => by cases hp)
+      (.inl ⟨rfl, rfl, rfl, rfl⟩) (fun _ _ ⟨p, hp⟩ => hNoEdge3 rfl rfl rfl rfl p 3 hp)
       (fun hT => by rcases hT.1 with h | h <;> cases h) hReady0
     rwa [hBump] at hs
   have hAllow9 : entryAllows .postStartOrders u8 u9 :=
-    .inl ⟨3, heOrdPending, (fun ⟨p, hp⟩ => by cases hp), ⟨rfl, ⟨fun _ => 2, he_so_create⟩⟩, rfl⟩
+    .inl ⟨3, heOrdPending, (fun ⟨p, hp⟩ => hNoEdge3 rfl rfl rfl rfl p 3 hp), ⟨rfl, ⟨fun _ => 2, he_so_create⟩⟩, rfl⟩
   obtain ⟨p9, hp9, hP9, hEnv9⟩ :=
     he_lift u9 .postStartOrders hP8 hEnv8 (by decide) ⟨by decide, by decide⟩ (by decide) rfl
       (hUniq _ _ _ rfl rfl rfl) hStep9 hAllow9
@@ -576,7 +627,8 @@ theorem witness_standalone_task2_order_and_preempt_claim (cfg : UnifiedConfig) :
     event := ⟨"claim", [boolV true]⟩, handoff := u9.control.handoff
     selected := rfl, active := .inl rfl, id := rfl, standing := rfl, unmodified := rfl, revision := rfl
     guard := ⟨rfl, rfl, rfl⟩, lease := he_sc_claim4, card := .inr (by decide)
-    contract := .standalone (by decide) (fun _ _ _ h => by cases h)
+    contract := .standalone (by decide) (fun _ => ⟨(fun ⟨s, hs⟩ => hNoEdge3 rfl rfl rfl rfl 3 s hs),
+      (fun ⟨p, hp⟩ => hNoEdge3 rfl rfl rfl rfl p 3 hp)⟩)
     valid := heSlot_claimed_inv u9.board rfl 3 "task-3" }
   let xPre3 : PreemptClaimOrder c u9 := {
     write := wPre3, isClaim := rfl, sameClaim := rfl
@@ -592,16 +644,16 @@ theorem witness_standalone_task2_order_and_preempt_claim (cfg : UnifiedConfig) :
     he_lift u10 .postTaskClaim hP9 hEnv9 (by decide) ⟨by decide, by decide⟩ (by decide) rfl
       (hUniq _ _ _ rfl rfl rfl) hStep10 hAllow10
 
-  have path05 : WorkflowProgress.Path (ProdStep c) p0 p5 :=
-    .cons hp1 (.cons hp2 (.cons hp3 (.cons hp4 (.cons hp5 (.nil _)))))
+  have path04 : WorkflowProgress.Path (ProdStep c) p0 p4 :=
+    .cons hp1 (.cons hp2 (.cons hp3 (.cons hp4 (.nil _))))
   have path58 : WorkflowProgress.Path (ProdStep c) p5 p8 :=
     .cons hp6 (.cons hp7 (.cons hp8 (.nil _)))
   have path810 : WorkflowProgress.Path (ProdStep c) p8 p10 :=
     .cons hp9 (.cons hp10 (.nil _))
   have fullPath : WorkflowProgress.Path (ProdStep c) p0 p10 :=
-    path05.append (path58.append path810)
+    path04.append (.cons hp5 (path58.append path810))
   have hWf10 : ProdWellFormed c p10 := (prod_refines_unified_terminal_path fullPath hWf0).1
-  refine ⟨p5, p8, p10, hWf0, rfl, path05, path58, path810,
+  refine ⟨p4, p5, p8, p10, hWf0, hNoEdge3 rfl rfl rfl rfl, path04, hRejectBindMutate, hp5, path58, path810,
     by rw [hP5], by rw [hP5]; rfl, by rw [hP5]; rfl,
     by rw [hP8], by rw [hP8]; rfl,
     by rw [hP10], by rw [hP10]; rfl, by rw [hP10]; rfl, by rw [hP10]; rfl, hWf10⟩
@@ -609,20 +661,26 @@ theorem witness_standalone_task2_order_and_preempt_claim (cfg : UnifiedConfig) :
 theorem witness_non_default_handoff_edge_and_standalone_task2 (cfg : UnifiedConfig) :
     let c := heConfig cfg
     let p0 := heProd heBoardEdge (servingControlPlane c.control 0 (fun _ => 0)) 2 heT2
-    ∃ pTask2Ord pLinked pHandoff pSuccClaimed,
+    ∃ pTask2Ord pMidLinked pHeadLinked pHandoff pSuccClaimed,
       ProdWellFormed c p0 ∧
-      (project p0).board.handoffEdge = none ∧
+      (∀ a b, ¬ (project p0).board.hasHandoffEdge a b) ∧
       ProdStep c p0 pTask2Ord ∧
       entryAllows .postStartOrders (project p0) (project pTask2Ord) ∧
-      ProdStep c pTask2Ord pLinked ∧
-      entryAllows .putTaskDocument (project pTask2Ord) (project pLinked) ∧
-      (project pLinked).board.handoffEdge = some (10, 20) ∧
-      WorkflowProgress.Path (ProdStep c) pLinked pHandoff ∧
+      ProdStep c pTask2Ord pMidLinked ∧
+      entryAllows .putTaskDocument (project pTask2Ord) (project pMidLinked) ∧
+      (project pMidLinked).board.hasHandoffEdge 20 30 ∧
+      ProdStep c pMidLinked pHeadLinked ∧
+      entryAllows .putTaskDocument (project pMidLinked) (project pHeadLinked) ∧
+      (project pHeadLinked).board.hasHandoffEdge 10 20 ∧
+      (project pHeadLinked).board.hasHandoffEdge 20 30 ∧
+      WorkflowProgress.Path (ProdStep c) pHeadLinked pHandoff ∧
       WorkflowProgress.Path (ProdStep c) pHandoff pSuccClaimed ∧
       (taskOrder (project pTask2Ord).control (project pTask2Ord).startOrder 2).ord = ⟨1, 0⟩ ∧
       (project pTask2Ord).control.orderSeq 2 = 1 ∧
-      (project pHandoff).board.members = [heT2, heT10HandedOff, heT20] ∧
-      (project pSuccClaimed).board.members = [heT2, heT10HandedOff, heSlotClaimed heT20] ∧
+      (project pHandoff).board.members = [heT2, heT10HandedOff, heT20Linked, heT30] ∧
+      (project pSuccClaimed).board.members = [heT2, heT10HandedOff, heT20Claimed, heT30] ∧
+      (project pSuccClaimed).board.hasHandoffEdge 10 20 ∧
+      (project pSuccClaimed).board.hasHandoffEdge 20 30 ∧
       (taskOrder (project pSuccClaimed).control (project pSuccClaimed).startOrder 2).ord = ⟨1, 0⟩ ∧
       (taskOrder (project pSuccClaimed).control (project pSuccClaimed).startOrder 20).ord = ⟨2, 1⟩ ∧
       (project pSuccClaimed).control.orderSeq 2 = 1 ∧
@@ -639,9 +697,37 @@ theorem witness_non_default_handoff_edge_and_standalone_task2 (cfg : UnifiedConf
      servingControlPlane_policyBindingReady c.control 0 (fun _ => 0)⟩
   let u0 := project p0
   have hU0 : project p0 = u0 := rfl
-  have hUniq : ∀ a b d : MemberSlot, a.taskID = 2 → b.taskID = 10 → d.taskID = 20 →
-      ∀ m ∈ [a, b, d], [a, b, d].find? (·.taskID == m.taskID) = some m :=
-    fun _ _ _ h1 h2 h3 => he_find_unique_3 h1 h2 h3 (by decide) (by decide) (by decide)
+  have hUniq : ∀ a b d e : MemberSlot, a.taskID = 2 → b.taskID = 10 → d.taskID = 20 → e.taskID = 30 →
+      ∀ m ∈ [a, b, d, e], [a, b, d, e].find? (·.taskID == m.taskID) = some m :=
+    fun _ _ _ _ h1 h2 h3 h4 => he_find_unique_4 h1 h2 h3 h4
+      (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+  have hNoEdge4 : ∀ {mt : BoardState}, mt.members = [heT2, heT10, heT20, heT30] →
+      ∀ a b, ¬ mt.hasHandoffEdge a b := by
+    intro mt hm
+    refine he_no_edges_of_none ?_
+    intro m hmem
+    rw [hm] at hmem
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hmem
+    rcases hmem with rfl | rfl | rfl | rfl <;> rfl
+  have hEdge1020 : ∀ {mt : BoardState} {b d : MemberSlot},
+      mt.members = [heT2, b, d, heT30] → b.taskID = 10 → b.handoffTo = some 20 → d.taskID = 20 →
+      mt.hasHandoffEdge 10 20 := fun hm hb1 hb2 hd =>
+    ⟨by decide, ⟨_, by rw [hm]; simp, hb1, hb2⟩, ⟨_, by rw [hm]; simp, hd⟩⟩
+  have hEdge2030 : ∀ {mt : BoardState} {b d : MemberSlot},
+      mt.members = [heT2, b, d, heT30] → d.taskID = 20 → d.handoffTo = some 30 →
+      mt.hasHandoffEdge 20 30 := fun hm hd1 hd2 =>
+    ⟨by decide, ⟨_, by rw [hm]; simp, hd1, hd2⟩, ⟨heT30, by rw [hm]; simp, rfl⟩⟩
+  have hNotSucc10 : ∀ {mt : BoardState} {b d : MemberSlot},
+      mt.members = [heT2, b, d, heT30] → b.handoffTo = some 20 → d.handoffTo = some 30 →
+      ¬ mt.isHandoffSucc 10 := by
+    rintro mt b d hm hb hd ⟨p, _, ⟨m, hmem, _, hTo⟩, _⟩
+    rw [hm] at hmem
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hmem
+    rcases hmem with rfl | rfl | rfl | rfl
+    · cases hTo
+    · rw [hb] at hTo; cases hTo
+    · rw [hd] at hTo; cases hTo
+    · cases hTo
 
   let u1 : UnifiedState := { u0 with control := bumpOrderSeq (putOrder u0.control 2 heOrdPending) 2 }
   have hStep1 : UnifiedStep c u0 u1 := by
@@ -650,43 +736,62 @@ theorem witness_non_default_handoff_edge_and_standalone_task2 (cfg : UnifiedConf
       unfold maybeBumpOrderSeq; exact ite_eq_left ⟨rfl, rfl⟩
     have hs := UnifiedStep.stepLinkedOrder (cfg := c) (u := u0) 2 (by show (2 : Nat) ≠ 1; decide)
       (he_step_create c.startOrderAuth)
-      (.current ⟨heT2, by change heT2 ∈ [heT2, heT10, heT20]; simp, rfl, rfl, rfl⟩)
-      (.inl ⟨rfl, rfl, rfl, rfl⟩) (fun _ _ ⟨p, hp⟩ => by cases hp)
+      (.current ⟨heT2, by change heT2 ∈ [heT2, heT10, heT20, heT30]; simp, rfl, rfl, rfl⟩)
+      (.inl ⟨rfl, rfl, rfl, rfl⟩) (fun _ _ ⟨p, hp⟩ => hNoEdge4 rfl p 2 hp)
       (fun hT => by rcases hT.1 with h | h <;> cases h) hReady0
     rwa [hBump] at hs
   have hAllow1 : entryAllows .postStartOrders u0 u1 :=
-    .inl ⟨2, heOrdPending, (fun ⟨p, hp⟩ => by cases hp), ⟨rfl, ⟨fun _ => 2, he_so_create⟩⟩, rfl⟩
+    .inl ⟨2, heOrdPending, (fun ⟨p, hp⟩ => hNoEdge4 rfl p 2 hp), ⟨rfl, ⟨fun _ => 2, he_so_create⟩⟩, rfl⟩
   obtain ⟨p1, hp1, hP1, hEnv1⟩ :=
     he_lift u1 .postStartOrders hU0 hEnv0 (by decide) ⟨by decide, by decide⟩ (by decide) rfl
-      (hUniq _ _ _ rfl rfl rfl) hStep1 hAllow1
+      (hUniq _ _ _ _ rfl rfl rfl rfl) hStep1 hAllow1
 
-  let xLink : HandoffLinkEdit u1 := {
-    index := 1, pred := heT10, succ := heT20
+  let xLinkMid : HandoffLinkEdit u1 := {
+    index := 2, pred := heT20, succ := heT30
     slot := rfl
-    succMem := by change heT20 ∈ [heT2, heT10, heT20]; simp
+    succMem := by change heT30 ∈ [heT2, heT10, heT20, heT30]; simp
+    distinct := by show (20 : Nat) ≠ 30; decide
+    predTodo := rfl, predUnclaimed := rfl, succTodo := rfl
+    notFrozen := rfl, noPredLink := rfl
+    noExistingIncoming := fun ⟨p, hp⟩ => hNoEdge4 rfl p 30 hp
+    noTwoCycle := by decide
+    noOpenSuccOrder := ⟨by show (0 : Nat) ≠ 1; decide, by show (0 : Nat) ≠ 2; decide⟩ }
+  let u1M := xLinkMid.apply
+  have hStep1M : UnifiedStep c u1 u1M := .linkHandoffEdge xLinkMid hReady0 rfl
+  have hAllow1M : entryAllows .putTaskDocument u1 u1M := .inr (.inr (.inl ⟨xLinkMid, rfl⟩))
+  obtain ⟨p1M, hp1M, hP1M, hEnv1M⟩ :=
+    he_lift u1M .putTaskDocument hP1 hEnv1 (by decide) ⟨by decide, by decide⟩ (by decide) rfl
+      (hUniq _ _ _ _ rfl rfl rfl rfl) hStep1M hAllow1M
+
+  have hNotSucc20_1M : ¬ u1M.board.isHandoffSucc 20 := by
+    rintro ⟨p, _, ⟨m, hm, _, hTo⟩, _⟩
+    change m ∈ [heT2, heT10, heT20Linked, heT30] at hm
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hm
+    rcases hm with rfl | rfl | rfl | rfl <;> cases hTo
+
+  let xLinkHead : HandoffLinkEdit u1M := {
+    index := 1, pred := heT10, succ := heT20Linked
+    slot := rfl
+    succMem := by change heT20Linked ∈ [heT2, heT10, heT20Linked, heT30]; simp
     distinct := by show (10 : Nat) ≠ 20; decide
     predTodo := rfl, predUnclaimed := rfl, succTodo := rfl
-    noExistingEdge := rfl
-    notFrozen := rfl
-    noOtherLinks := by
-      intro m hm
-      change m ∈ [heT2, heT10, heT20] at hm
-      simp only [List.mem_cons, List.not_mem_nil, or_false] at hm
-      rcases hm with rfl | rfl | rfl <;> rfl
+    notFrozen := rfl, noPredLink := rfl
+    noExistingIncoming := hNotSucc20_1M
+    noTwoCycle := by decide
     noOpenSuccOrder := ⟨by show (0 : Nat) ≠ 1; decide, by show (0 : Nat) ≠ 2; decide⟩ }
-  let u1L := xLink.apply
-  have hStep1L : UnifiedStep c u1 u1L := .linkHandoffEdge xLink hReady0 rfl
-  have hAllow1L : entryAllows .putTaskDocument u1 u1L := .inr (.inr (.inl ⟨xLink, rfl⟩))
+  let u1L := xLinkHead.apply
+  have hStep1L : UnifiedStep c u1M u1L := .linkHandoffEdge xLinkHead hReady0 rfl
+  have hAllow1L : entryAllows .putTaskDocument u1M u1L := .inr (.inr (.inl ⟨xLinkHead, rfl⟩))
   obtain ⟨p1L, hp1L, hP1L, hEnv1L⟩ :=
-    he_lift u1L .putTaskDocument hP1 hEnv1 (by decide) ⟨by decide, by decide⟩ (by decide) rfl
-      (hUniq _ _ _ rfl rfl rfl) hStep1L hAllow1L
+    he_lift u1L .putTaskDocument hP1M hEnv1M (by decide) ⟨by decide, by decide⟩ (by decide) rfl
+      (hUniq _ _ _ _ rfl rfl rfl rfl) hStep1L hAllow1L
 
   let wHead10 : TaskWrite c u1L := {
     kind := .claim, index := 1, m := heT10Linked, n := heT10Claimed
     event := ⟨"claim", [boolV true]⟩, handoff := HandoffContract.enc heHC1
     selected := rfl, active := .inl rfl, id := rfl, standing := rfl, unmodified := rfl, revision := rfl
     guard := ⟨rfl, rfl, rfl⟩, lease := he_sc_claim4, card := .inr (by decide)
-    contract := .head rfl rfl rfl true true true he_hc_claimHead
+    contract := .head (hEdge1020 rfl rfl rfl rfl) (hNotSucc10 rfl rfl rfl) rfl rfl true true true he_hc_claimHead
     valid := heT10Claimed_inv u1L.board rfl }
   let u2 := wHead10.apply
   have hStep2 : UnifiedStep c u1L u2 :=
@@ -697,7 +802,7 @@ theorem witness_non_default_handoff_edge_and_standalone_task2 (cfg : UnifiedConf
     .inl ⟨c, wHead10, rfl, by show (0 : Nat) ≠ 1; decide, by show (0 : Nat) ≠ 2; decide, rfl⟩
   obtain ⟨p2, hp2, hP2, hEnv2⟩ :=
     he_lift u2 .postTaskClaim hP1L hEnv1L (by decide) ⟨by decide, by decide⟩ (by decide) rfl
-      (hUniq _ _ _ rfl rfl rfl) hStep2 hAllow2
+      (hUniq _ _ _ _ rfl rfl rfl rfl) hStep2 hAllow2
 
   let u3 : UnifiedState := { u2 with control := { u2.control with handoff := HandoffContract.enc heHC2 } }
   have hStep3 : UnifiedStep c u2 u3 :=
@@ -706,19 +811,19 @@ theorem witness_non_default_handoff_edge_and_standalone_task2 (cfg : UnifiedConf
     ⟨c.control.handoff, _, _, he_hc_grantAuth, rfl, rfl⟩
   obtain ⟨p3, hp3, hP3, hEnv3⟩ :=
     he_lift u3 .postStartAuthorizations hP2 hEnv2 (by decide) ⟨by decide, by decide⟩ (by decide) rfl
-      (hUniq _ _ _ rfl rfl rfl) hStep3 hAllow3
+      (hUniq _ _ _ _ rfl rfl rfl rfl) hStep3 hAllow3
 
   let wCommit10 : TaskWrite c u3 := {
     kind := .handoff, index := 1, m := heT10Claimed, n := heT10HandedOff
     event := ⟨"leave", [natV 1, natV 1, boolV false]⟩, handoff := HandoffContract.enc heHC3
     selected := rfl, active := .inr (.inl rfl), id := rfl, standing := rfl, unmodified := rfl, revision := rfl
     guard := ⟨rfl, rfl, rfl, rfl⟩, lease := he_sc_leave4, card := .inr (by decide)
-    contract := .first rfl rfl rfl true true true he_hc_commitHandoff
+    contract := .first (hEdge1020 rfl rfl rfl rfl) rfl rfl true true true he_hc_commitHandoff
     valid := heT10HandedOff_inv u3.board rfl }
   let xCommit10 : HandoffCommit c u3 := {
-    pred := 10, succ := 20, edge := rfl, write := wCommit10, isHandoff := rfl
+    pred := 10, succ := 20, edge := hEdge1020 rfl rfl rfl rfl, write := wCommit10, isPred := rfl, isHandoff := rfl
     distinct := by show (10 : Nat) ≠ 20; decide
-    succTodo := ⟨heT20, by change heT20 ∈ [heT2, heT10Claimed, heT20]; simp, rfl, rfl⟩
+    succTodo := ⟨heT20Linked, by change heT20Linked ∈ [heT2, heT10Claimed, heT20Linked, heT30]; simp, rfl, rfl⟩
     nextOrder := initJoint
     orderEffect := .noneApplicable (fun h => by cases h.1) he_so_no_supersede0 }
   let u4 := xCommit10.apply
@@ -726,7 +831,7 @@ theorem witness_non_default_handoff_edge_and_standalone_task2 (cfg : UnifiedConf
   have hAllow4 : entryAllows .postTaskHandoff u3 u4 := .inl ⟨c, xCommit10, rfl⟩
   obtain ⟨p4, hp4, hP4, hEnv4⟩ :=
     he_lift u4 .postTaskHandoff hP3 hEnv3 (by decide) ⟨by decide, by decide⟩ (by decide) rfl
-      (hUniq _ _ _ rfl rfl rfl) hStep4 hAllow4
+      (hUniq _ _ _ _ rfl rfl rfl rfl) hStep4 hAllow4
 
   let u5 : UnifiedState := { u4 with control := { u4.control with handoff := HandoffContract.enc heHC4 } }
   have hStep5 : UnifiedStep c u4 u5 :=
@@ -735,12 +840,12 @@ theorem witness_non_default_handoff_edge_and_standalone_task2 (cfg : UnifiedConf
     ⟨c.control.handoff, _, _, he_hc_stopWrite, rfl, rfl⟩
   obtain ⟨p5, hp5, hP5, hEnv5⟩ :=
     he_lift u5 .postTaskHandoffStopWrite hP4 hEnv4 (by decide) ⟨by decide, by decide⟩ (by decide) rfl
-      (hUniq _ _ _ rfl rfl rfl) hStep5 hAllow5
+      (hUniq _ _ _ _ rfl rfl rfl rfl) hStep5 hAllow5
 
   let xOrder20 : HandoffOrderCreate c u5 := {
-    pred := 10, succ := 20, edge := rfl, taskID := 20, isSucc := rfl
+    pred := 10, succ := 20, edge := hEdge1020 rfl rfl rfl rfl, taskID := 20, isSucc := rfl
     distinct := by show (10 : Nat) ≠ 20; decide
-    target := ⟨heT20, by change heT20 ∈ [heT2, heT10HandedOff, heT20]; simp, rfl, rfl, rfl, rfl⟩
+    target := ⟨heT20Linked, by change heT20Linked ∈ [heT2, heT10HandedOff, heT20Linked, heT30]; simp, rfl, rfl, rfl, rfl⟩
     sameHost := true, auto := true, handoff := HandoffContract.enc heHC5, contract := he_hc_orderSucc
     nextOrder := heOrdPending, order := .fresh (he_step_create c.startOrderAuth) he_so_create rfl
     unbound := rfl }
@@ -749,52 +854,53 @@ theorem witness_non_default_handoff_edge_and_standalone_task2 (cfg : UnifiedConf
   have hAllow6 : entryAllows .postStartOrders u5 u6 := .inr (.inr ⟨c, xOrder20, rfl⟩)
   obtain ⟨p6, hp6, hP6, hEnv6⟩ :=
     he_lift u6 .postStartOrders hP5 hEnv5 (by decide) ⟨by decide, by decide⟩ (by decide) rfl
-      (hUniq _ _ _ rfl rfl rfl) hStep6 hAllow6
+      (hUniq _ _ _ _ rfl rfl rfl rfl) hStep6 hAllow6
 
   let u7 : UnifiedState := { u6 with control := putOrder u6.control 20 heOrdAccepted }
   have hStep7 : UnifiedStep c u6 u7 :=
     he_step_linked_noop (by show (20 : Nat) ≠ 1; decide) (he_step_accept c.startOrderAuth)
-      (.current ⟨heT20, by change heT20 ∈ [heT2, heT10HandedOff, heT20]; simp, rfl, rfl, rfl⟩)
+      (.current ⟨heT20Linked, by change heT20Linked ∈ [heT2, heT10HandedOff, heT20Linked, heT30]; simp, rfl, rfl, rfl⟩)
       (.inl ⟨rfl, rfl, rfl, rfl⟩) (fun h0 => by cases h0)
       (fun hT => by rcases hT.2.2 with h | h | h <;> cases h) hReady0
   have hAllow7 : entryAllows .postStartOrderAccept u6 u7 :=
     ⟨20, heOrdAccepted, ⟨rfl, ⟨fun _ => 2, he_so_accept⟩⟩, rfl⟩
   obtain ⟨p7, hp7, hP7, hEnv7⟩ :=
     he_lift u7 .postStartOrderAccept hP6 hEnv6 (by decide) ⟨by decide, by decide⟩ (by decide) rfl
-      (hUniq _ _ _ rfl rfl rfl) hStep7 hAllow7
+      (hUniq _ _ _ _ rfl rfl rfl rfl) hStep7 hAllow7
 
   let u8 : UnifiedState := { u7 with control := putOrder u7.control 20 heOrdSpawned }
   have hStep8 : UnifiedStep c u7 u8 :=
     he_step_linked_noop (by show (20 : Nat) ≠ 1; decide) (he_step_spawn c.startOrderAuth)
-      (.current ⟨heT20, by change heT20 ∈ [heT2, heT10HandedOff, heT20]; simp, rfl, rfl, rfl⟩)
+      (.current ⟨heT20Linked, by change heT20Linked ∈ [heT2, heT10HandedOff, heT20Linked, heT30]; simp, rfl, rfl, rfl⟩)
       (.inr ⟨rfl, rfl, rfl⟩) (fun h0 => by cases h0)
       (fun hT => by rcases hT.2.2 with h | h | h <;> cases h) hReady0
   have hAllow8 : entryAllows .loopWorkerHostAgent u7 u8 := .inl ⟨20, heOrdSpawned, .inl rfl, rfl⟩
   obtain ⟨p8, hp8, hP8, hEnv8⟩ :=
     he_lift u8 .loopWorkerHostAgent hP7 hEnv7 (by decide) ⟨by decide, by decide⟩ (by decide) rfl
-      (hUniq _ _ _ rfl rfl rfl) hStep8 hAllow8
+      (hUniq _ _ _ _ rfl rfl rfl rfl) hStep8 hAllow8
 
   let u9 : UnifiedState := { u8 with control := putOrder u8.control 20 heOrdFrozen }
   have hStep9 : UnifiedStep c u8 u9 :=
     he_step_linked_noop (by show (20 : Nat) ≠ 1; decide) (he_step_freeze c.startOrderAuth)
-      (.current ⟨heT20, by change heT20 ∈ [heT2, heT10HandedOff, heT20]; simp, rfl, rfl, rfl⟩)
+      (.current ⟨heT20Linked, by change heT20Linked ∈ [heT2, heT10HandedOff, heT20Linked, heT30]; simp, rfl, rfl, rfl⟩)
       (.inr ⟨rfl, rfl, rfl⟩) (fun h0 => by cases h0)
       (fun hT => by rcases hT.2.2 with h | h | h <;> cases h) hReady0
   have hAllow9 : entryAllows .loopWorkerHostAgent u8 u9 := .inl ⟨20, heOrdFrozen, .inl rfl, rfl⟩
   obtain ⟨p9, hp9, hP9, hEnv9⟩ :=
     he_lift u9 .loopWorkerHostAgent hP8 hEnv8 (by decide) ⟨by decide, by decide⟩ (by decide) rfl
-      (hUniq _ _ _ rfl rfl rfl) hStep9 hAllow9
+      (hUniq _ _ _ _ rfl rfl rfl rfl) hStep9 hAllow9
 
   let xSucc20 : HandoffClaimOrder c u9 := {
-    pred := 10, succ := 20, edge := rfl, role := .successor true true
-    index := 2, before := heT20, after := heSlotClaimed heT20, taskID := 20, orderTask := 20
+    pred := 10, succ := 20, edge := hEdge1020 rfl rfl rfl rfl, role := .successor true true
+    headOnly := fun ⟨_, _, _, h⟩ => by cases h
+    index := 2, before := heT20Linked, after := heT20Claimed, taskID := 20, orderTask := 20
     requestOrderID := 1, nextOrder := heOrdBound, record := heRec20, handoff := HandoffContract.enc heHC6
     slot := rfl, identity := rfl, key := rfl, roleMatch := rfl, distinct := by show (10 : Nat) ≠ 20; decide
     orderIDPos := by decide, orderIDMatch := rfl, goal := rfl, unmodified := rfl, revision := rfl
-    valid := heSlot_claimed_inv u9.board rfl 20 "task-20"
+    valid := heT20Claimed_inv u9.board rfl
     card := by decide, lease := he_sc_claim4, orderClaim := he_so_claim
     order := he_step_bind c.startOrderAuth
-    effect := .bind rfl rfl rfl ⟨rfl, rfl, rfl, rfl, rfl⟩ rfl ⟨rfl, by decide⟩ rfl 1
+    effect := .bind rfl rfl rfl ⟨rfl, rfl, rfl, rfl, rfl⟩ rfl ⟨rfl, by decide⟩ rfl 2
       hr20 hr20L hr20R hr20Rec hr20G hr20B hr20Rel
     contract := he_hc_claimSucc }
   let u10 := xSucc20.apply
@@ -802,18 +908,23 @@ theorem witness_non_default_handoff_edge_and_standalone_task2 (cfg : UnifiedConf
   have hAllow10 : entryAllows .postTaskClaim u9 u10 := .inr (.inr (.inr (.inr ⟨c, xSucc20, rfl⟩)))
   obtain ⟨p10, hp10, hP10, _⟩ :=
     he_lift u10 .postTaskClaim hP9 hEnv9 (by decide) ⟨by decide, by decide⟩ (by decide) rfl
-      (hUniq _ _ _ rfl rfl rfl) hStep10 hAllow10
+      (hUniq _ _ _ _ rfl rfl rfl rfl) hStep10 hAllow10
 
   have path1L4 : WorkflowProgress.Path (ProdStep c) p1L p4 := .cons hp2 (.cons hp3 (.cons hp4 (.nil _)))
   have path410 : WorkflowProgress.Path (ProdStep c) p4 p10 :=
     .cons hp5 (.cons hp6 (.cons hp7 (.cons hp8 (.cons hp9 (.cons hp10 (.nil _))))))
   have fullPath : WorkflowProgress.Path (ProdStep c) p0 p10 :=
-    .cons hp1 (.cons hp1L (path1L4.append path410))
+    .cons hp1 (.cons hp1M (.cons hp1L (path1L4.append path410)))
   have hWf10 : ProdWellFormed c p10 := (prod_refines_unified_terminal_path fullPath hWf0).1
-  refine ⟨p1, p1L, p4, p10, hWf0, rfl, hp1, hP1.symm ▸ hAllow1, hp1L, hP1.symm ▸ hP1L.symm ▸ hAllow1L,
-    by rw [hP1L]; exact xLink.establishes_edge, path1L4, path410,
+  refine ⟨p1, p1M, p1L, p4, p10, hWf0, hNoEdge4 rfl, hp1, hP1.symm ▸ hAllow1,
+    hp1M, hP1.symm ▸ hP1M.symm ▸ hAllow1M, by rw [hP1M]; exact xLinkMid.establishes_edge,
+    hp1L, hP1M.symm ▸ hP1L.symm ▸ hAllow1L, by rw [hP1L]; exact xLinkHead.establishes_edge,
+    by rw [hP1L]; exact xLinkHead.preserves_existing_edges xLinkMid.establishes_edge,
+    path1L4, path410,
     by rw [hP1]; rfl, by rw [hP1]; rfl, by rw [hP4]; rfl,
-    by rw [hP10]; rfl, by rw [hP10]; rfl, by rw [hP10]; rfl,
+    by rw [hP10]; rfl, by rw [hP10]; exact hEdge1020 rfl rfl rfl rfl,
+    by rw [hP10]; exact hEdge2030 rfl rfl rfl,
+    by rw [hP10]; rfl, by rw [hP10]; rfl,
     by rw [hP10]; rfl, by rw [hP10]; rfl, hWf10⟩
 
 end KanderFormal.Proofs.UnifiedWorkflowRefinement
