@@ -180,11 +180,12 @@ theorem task_handoff_fences_predecessor {cfg : UnifiedConfig} {u : UnifiedState}
     refine ⟨ended, by rw [← next], by rw [← next], by simp [x.revision,start,ended],?_⟩
     have contract := x.contract
     rw [kind] at contract
+    generalize hae : x.activeEdge = endEdge at contract
     generalize he : x.handoff = last at contract ⊢
     cases contract with
     | standalone no => exact (no rfl).elim
-    | first _ _ _ wt t b h => exact ⟨wt,t,b,h⟩
-    | head _ _ h | successor _ h => contradiction
+    | first _ _ _ _ wt t b h => exact ⟨wt,t,b,h⟩
+    | head _ _ _ h | successor _ _ _ h => contradiction
   contradiction
 
 end KanderFormal.Proofs.UnifiedWorkflowRefinement

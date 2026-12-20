@@ -43,12 +43,13 @@ theorem unified_step_preserves_inv {cfg : UnifiedConfig} {u v : UnifiedState}
     have stored := x.preserve_inv old
     have reach : Reachable HandoffContract.M cfg.control.handoff x.write.handoff := by
       have oldH := hInv.controlInv.handoffReach
+      generalize hae : x.write.activeEdge = endEdge
       generalize he : x.write.handoff = endState
       have h := x.write.contract
-      rw [he] at h
+      rw [hae, he] at h
       cases h with
       | standalone => exact oldH
-      | first _ _ _ _ _ _ hs | head _ _ _ _ _ _ _ hs | successor _ _ _ _ hs => exact .step _ oldH hs
+      | first _ _ _ _ _ _ _ hs | head _ _ _ _ _ _ _ _ hs | successor _ _ _ _ _ _ hs => exact .step _ oldH hs
     refine { hInv with
       boardInv := x.preserve hInv.boardInv
       controlInv := { hInv.controlInv with handoffReach := reach }
@@ -65,12 +66,13 @@ theorem unified_step_preserves_inv {cfg : UnifiedConfig} {u v : UnifiedState}
     have stored := x.orderEffect.preserve_inv old
     have reach : Reachable HandoffContract.M cfg.control.handoff x.write.handoff := by
       have oldH := hInv.controlInv.handoffReach
+      generalize hae : x.write.activeEdge = endEdge
       generalize he : x.write.handoff = endState
       have h := x.write.contract
-      rw [he] at h
+      rw [hae, he] at h
       cases h with
       | standalone => exact oldH
-      | first _ _ _ _ _ _ hs | head _ _ _ _ _ _ _ hs | successor _ _ _ _ hs => exact .step _ oldH hs
+      | first _ _ _ _ _ _ _ hs | head _ _ _ _ _ _ _ _ hs | successor _ _ _ _ _ _ hs => exact .step _ oldH hs
     refine { hInv with
       boardInv := x.preserve hInv.boardInv
       controlInv := { hInv.controlInv with handoffReach := reach }
@@ -208,12 +210,13 @@ theorem unified_step_preserves_inv {cfg : UnifiedConfig} {u v : UnifiedState}
   | taskWrite x =>
     have reach : Reachable HandoffContract.M cfg.control.handoff x.handoff := by
       have old := hInv.controlInv.handoffReach
+      generalize hae : x.activeEdge = endEdge
       generalize he : x.handoff = endState
       have h := x.contract
-      rw [he] at h
+      rw [hae, he] at h
       cases h with
       | standalone => exact old
-      | first _ _ _ _ _ _ hs | head _ _ _ _ _ _ _ hs | successor _ _ _ _ hs => exact .step _ old hs
+      | first _ _ _ _ _ _ _ hs | head _ _ _ _ _ _ _ _ hs | successor _ _ _ _ _ _ hs => exact .step _ old hs
     exact {hInv with boardInv := x.preserve hInv.boardInv, controlInv := {hInv.controlInv with handoffReach := reach}}
   | complete x => exact {hInv with boardInv := x.preserve hInv.boardInv}
   | publication hs => exact {hInv with reviewPubInv := reviewPubStep_preserves_inv hInv.reviewPubInv hs}

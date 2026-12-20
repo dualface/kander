@@ -577,7 +577,7 @@ theorem witness_standalone_task2_order_and_preempt_claim (cfg : UnifiedConfig) :
 
   let wPre1 : TaskWrite c u7 := {
     kind := .claim, index := 0, m := heT1, n := heSlotClaimed heT1
-    event := ⟨"claim", [boolV true]⟩, handoff := u7.control.handoff
+    event := ⟨"claim", [boolV true]⟩, activeEdge := none, handoff := u7.control.handoff
     selected := rfl, active := .inl rfl, id := rfl, standing := rfl, unmodified := rfl, revision := rfl
     guard := ⟨rfl, rfl, rfl⟩, lease := he_sc_claim4, card := .inr (by decide)
     contract := .standalone (by decide) (fun _ => ⟨(fun ⟨s, hs⟩ => hNoEdge3 rfl rfl rfl rfl 1 s hs),
@@ -624,7 +624,7 @@ theorem witness_standalone_task2_order_and_preempt_claim (cfg : UnifiedConfig) :
 
   let wPre3 : TaskWrite c u9 := {
     kind := .claim, index := 2, m := heT3, n := heSlotClaimed heT3
-    event := ⟨"claim", [boolV true]⟩, handoff := u9.control.handoff
+    event := ⟨"claim", [boolV true]⟩, activeEdge := none, handoff := u9.control.handoff
     selected := rfl, active := .inl rfl, id := rfl, standing := rfl, unmodified := rfl, revision := rfl
     guard := ⟨rfl, rfl, rfl⟩, lease := he_sc_claim4, card := .inr (by decide)
     contract := .standalone (by decide) (fun _ => ⟨(fun ⟨s, hs⟩ => hNoEdge3 rfl rfl rfl rfl 3 s hs),
@@ -661,7 +661,7 @@ theorem witness_standalone_task2_order_and_preempt_claim (cfg : UnifiedConfig) :
 theorem witness_non_default_handoff_edge_and_standalone_task2 (cfg : UnifiedConfig) :
     let c := heConfig cfg
     let p0 := heProd heBoardEdge (servingControlPlane c.control 0 (fun _ => 0)) 2 heT2
-    ∃ pTask2Ord pMidLinked pHeadLinked pHandoff pSuccClaimed,
+    ∃ pTask2Ord pMidLinked pHeadLinked pHandoff pStopWrite pOrdered20 pSuccClaimed,
       ProdWellFormed c p0 ∧
       (∀ a b, ¬ (project p0).board.hasHandoffEdge a b) ∧
       ProdStep c p0 pTask2Ord ∧
@@ -674,7 +674,15 @@ theorem witness_non_default_handoff_edge_and_standalone_task2 (cfg : UnifiedConf
       (project pHeadLinked).board.hasHandoffEdge 10 20 ∧
       (project pHeadLinked).board.hasHandoffEdge 20 30 ∧
       WorkflowProgress.Path (ProdStep c) pHeadLinked pHandoff ∧
-      WorkflowProgress.Path (ProdStep c) pHandoff pSuccClaimed ∧
+      ProdStep c pHandoff pStopWrite ∧
+      (project pStopWrite).control.handoffActiveEdge = some (10, 20) ∧
+      (∀ v, taskOrder v.control v.startOrder 30 ≠
+          taskOrder (project pStopWrite).control (project pStopWrite).startOrder 30 →
+        ¬ entryAllows .postStartOrders (project pStopWrite) v) ∧
+      ProdStep c pStopWrite pOrdered20 ∧
+      entryAllows .postStartOrders (project pStopWrite) (project pOrdered20) ∧
+      (taskOrder (project pOrdered20).control (project pOrdered20).startOrder 20).ord = ⟨1, 0⟩ ∧
+      WorkflowProgress.Path (ProdStep c) pOrdered20 pSuccClaimed ∧
       (taskOrder (project pTask2Ord).control (project pTask2Ord).startOrder 2).ord = ⟨1, 0⟩ ∧
       (project pTask2Ord).control.orderSeq 2 = 1 ∧
       (project pHandoff).board.members = [heT2, heT10HandedOff, heT20Linked, heT30] ∧
@@ -788,10 +796,10 @@ theorem witness_non_default_handoff_edge_and_standalone_task2 (cfg : UnifiedConf
 
   let wHead10 : TaskWrite c u1L := {
     kind := .claim, index := 1, m := heT10Linked, n := heT10Claimed
-    event := ⟨"claim", [boolV true]⟩, handoff := HandoffContract.enc heHC1
+    event := ⟨"claim", [boolV true]⟩, activeEdge := some (10, 20), handoff := HandoffContract.enc heHC1
     selected := rfl, active := .inl rfl, id := rfl, standing := rfl, unmodified := rfl, revision := rfl
     guard := ⟨rfl, rfl, rfl⟩, lease := he_sc_claim4, card := .inr (by decide)
-    contract := .head (hEdge1020 rfl rfl rfl rfl) (hNotSucc10 rfl rfl rfl) rfl rfl true true true he_hc_claimHead
+    contract := .head (hEdge1020 rfl rfl rfl rfl) (hNotSucc10 rfl rfl rfl) (.inl rfl) rfl rfl true true true he_hc_claimHead
     valid := heT10Claimed_inv u1L.board rfl }
   let u2 := wHead10.apply
   have hStep2 : UnifiedStep c u1L u2 :=
@@ -815,13 +823,14 @@ theorem witness_non_default_handoff_edge_and_standalone_task2 (cfg : UnifiedConf
 
   let wCommit10 : TaskWrite c u3 := {
     kind := .handoff, index := 1, m := heT10Claimed, n := heT10HandedOff
-    event := ⟨"leave", [natV 1, natV 1, boolV false]⟩, handoff := HandoffContract.enc heHC3
+    event := ⟨"leave", [natV 1, natV 1, boolV false]⟩, activeEdge := some (10, 20), handoff := HandoffContract.enc heHC3
     selected := rfl, active := .inr (.inl rfl), id := rfl, standing := rfl, unmodified := rfl, revision := rfl
     guard := ⟨rfl, rfl, rfl, rfl⟩, lease := he_sc_leave4, card := .inr (by decide)
-    contract := .first (hEdge1020 rfl rfl rfl rfl) rfl rfl true true true he_hc_commitHandoff
+    contract := .first (hEdge1020 rfl rfl rfl rfl) rfl rfl rfl true true true he_hc_commitHandoff
     valid := heT10HandedOff_inv u3.board rfl }
   let xCommit10 : HandoffCommit c u3 := {
-    pred := 10, succ := 20, edge := hEdge1020 rfl rfl rfl rfl, write := wCommit10, isPred := rfl, isHandoff := rfl
+    pred := 10, succ := 20, edge := hEdge1020 rfl rfl rfl rfl, activeEdge := rfl
+    write := wCommit10, isPred := rfl, isHandoff := rfl
     distinct := by show (10 : Nat) ≠ 20; decide
     succTodo := ⟨heT20Linked, by change heT20Linked ∈ [heT2, heT10Claimed, heT20Linked, heT30]; simp, rfl, rfl⟩
     nextOrder := initJoint
@@ -842,8 +851,29 @@ theorem witness_non_default_handoff_edge_and_standalone_task2 (cfg : UnifiedConf
     he_lift u5 .postTaskHandoffStopWrite hP4 hEnv4 (by decide) ⟨by decide, by decide⟩ (by decide) rfl
       (hUniq _ _ _ _ rfl rfl rfl rfl) hStep5 hAllow5
 
+  have hRejectOrder30 : ∀ v, taskOrder v.control v.startOrder 30 ≠
+      taskOrder (project p5).control (project p5).startOrder 30 →
+      ¬ entryAllows .postStartOrders (project p5) v := by
+    rw [hP5]
+    intro v hChg hAllow
+    rcases hAllow with ⟨id, next, notSucc, _, rfl⟩ | ⟨pm, id, notSucc, _, rfl⟩ | ⟨cfg', x, rfl⟩
+    · by_cases hId : id = 30
+      · exact notSucc (hId ▸ ⟨20, hEdge2030 rfl rfl rfl⟩)
+      · exact hChg ((read_written_order u5.control u5.startOrder id 30 next).trans
+          (ite_eq_right (Ne.symm hId)))
+    · by_cases hId : id = 30
+      · exact notSucc (hId ▸ ⟨20, hEdge2030 rfl rfl rfl⟩)
+      · exact hChg ((read_written_order u5.control u5.startOrder id 30 _).trans
+          (ite_eq_right (Ne.symm hId)))
+    · by_cases hId : x.taskID = 30
+      · exact handoffOrderCreate_rejects_wrong_card x (.inr ⟨10, 20, rfl, hId ▸ by decide⟩)
+      · exact hChg ((handoffOrderCreate_targets_succ_unbound_and_preserves_others x).2.2.2.2.2 30
+          (fun eq => hId (x.isSucc.trans eq.symm)))
+
   let xOrder20 : HandoffOrderCreate c u5 := {
-    pred := 10, succ := 20, edge := hEdge1020 rfl rfl rfl rfl, taskID := 20, isSucc := rfl
+    pred := 10, succ := 20, edge := hEdge1020 rfl rfl rfl rfl, activeEdge := rfl
+    predHandedOff := ⟨heT10HandedOff, by change heT10HandedOff ∈ [heT2, heT10HandedOff, heT20Linked, heT30]; simp, rfl, rfl⟩
+    taskID := 20, isSucc := rfl
     distinct := by show (10 : Nat) ≠ 20; decide
     target := ⟨heT20Linked, by change heT20Linked ∈ [heT2, heT10HandedOff, heT20Linked, heT30]; simp, rfl, rfl, rfl, rfl⟩
     sameHost := true, auto := true, handoff := HandoffContract.enc heHC5, contract := he_hc_orderSucc
@@ -893,6 +923,8 @@ theorem witness_non_default_handoff_edge_and_standalone_task2 (cfg : UnifiedConf
   let xSucc20 : HandoffClaimOrder c u9 := {
     pred := 10, succ := 20, edge := hEdge1020 rfl rfl rfl rfl, role := .successor true true
     headOnly := fun ⟨_, _, _, h⟩ => by cases h
+    headEdge := fun ⟨_, _, _, h⟩ => by cases h
+    succEdge := fun _ => ⟨rfl, ⟨heT10HandedOff, by change heT10HandedOff ∈ [heT2, heT10HandedOff, heT20Linked, heT30]; simp, rfl, rfl⟩⟩
     index := 2, before := heT20Linked, after := heT20Claimed, taskID := 20, orderTask := 20
     requestOrderID := 1, nextOrder := heOrdBound, record := heRec20, handoff := HandoffContract.enc heHC6
     slot := rfl, identity := rfl, key := rfl, roleMatch := rfl, distinct := by show (10 : Nat) ≠ 20; decide
@@ -911,16 +943,17 @@ theorem witness_non_default_handoff_edge_and_standalone_task2 (cfg : UnifiedConf
       (hUniq _ _ _ _ rfl rfl rfl rfl) hStep10 hAllow10
 
   have path1L4 : WorkflowProgress.Path (ProdStep c) p1L p4 := .cons hp2 (.cons hp3 (.cons hp4 (.nil _)))
-  have path410 : WorkflowProgress.Path (ProdStep c) p4 p10 :=
-    .cons hp5 (.cons hp6 (.cons hp7 (.cons hp8 (.cons hp9 (.cons hp10 (.nil _))))))
+  have path610 : WorkflowProgress.Path (ProdStep c) p6 p10 :=
+    .cons hp7 (.cons hp8 (.cons hp9 (.cons hp10 (.nil _))))
   have fullPath : WorkflowProgress.Path (ProdStep c) p0 p10 :=
-    .cons hp1 (.cons hp1M (.cons hp1L (path1L4.append path410)))
+    .cons hp1 (.cons hp1M (.cons hp1L (path1L4.append (.cons hp5 (.cons hp6 path610)))))
   have hWf10 : ProdWellFormed c p10 := (prod_refines_unified_terminal_path fullPath hWf0).1
-  refine ⟨p1, p1M, p1L, p4, p10, hWf0, hNoEdge4 rfl, hp1, hP1.symm ▸ hAllow1,
+  refine ⟨p1, p1M, p1L, p4, p5, p6, p10, hWf0, hNoEdge4 rfl, hp1, hP1.symm ▸ hAllow1,
     hp1M, hP1.symm ▸ hP1M.symm ▸ hAllow1M, by rw [hP1M]; exact xLinkMid.establishes_edge,
     hp1L, hP1M.symm ▸ hP1L.symm ▸ hAllow1L, by rw [hP1L]; exact xLinkHead.establishes_edge,
     by rw [hP1L]; exact xLinkHead.preserves_existing_edges xLinkMid.establishes_edge,
-    path1L4, path410,
+    path1L4, hp5, by rw [hP5]; rfl, hRejectOrder30, hp6, hP5.symm ▸ hP6.symm ▸ hAllow6,
+    by rw [hP6]; rfl, path610,
     by rw [hP1]; rfl, by rw [hP1]; rfl, by rw [hP4]; rfl,
     by rw [hP10]; rfl, by rw [hP10]; exact hEdge1020 rfl rfl rfl rfl,
     by rw [hP10]; exact hEdge2030 rfl rfl rfl,

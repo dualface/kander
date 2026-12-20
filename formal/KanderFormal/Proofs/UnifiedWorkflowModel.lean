@@ -189,7 +189,8 @@ theorem maybeBumpOrderSeq_controlInv {cp : ControlPlaneParams} {c : ControlPlane
   · exact inv
 
 def HandoffOrdered (mt : TaskBoard.BoardState) (c : ControlPlaneState) (id : Nat) : Prop :=
-  mt.isHandoffSucc id ∧ lookup "intentState" c.handoff = some (enumV 2)
+  ∃ pred, mt.hasHandoffEdge pred id ∧ c.handoffActiveEdge = some (pred, id) ∧
+    lookup "intentState" c.handoff = some (enumV 2)
 
 def UnboundTermination (s t : StartOrderWorkerProgress.JointState) : Prop :=
   (s.ord.st = 1 ∨ s.ord.st = 2) ∧ s.ord.bgen = 0 ∧ (t.ord.st = 4 ∨ t.ord.st = 5 ∨ t.ord.st = 6)
@@ -307,26 +308,31 @@ def TaskMutation.gate (kind : TaskMutation) (m n : MemberSlot) (event : Event) :
   | .handoff => m.card.col = 2 ∧ n.card.col = 7 ∧ event.name = "leave" ∧
       event.args = [natV m.claim.gen,natV m.claim.gen,boolV false]
 
-inductive ContractUpdate (pm : Params) (mt : BoardState) (taskID : Nat) (kind : TaskMutation) (gen : Nat) (before : State) : State → Prop where
+inductive ContractUpdate (pm : Params) (mt : BoardState) (taskID : Nat) (kind : TaskMutation) (gen : Nat)
+    (beforeEdge : Option (Nat × Nat)) (before : State) : Option (Nat × Nat) → State → Prop where
   | standalone (noTransfer : kind ≠ .handoff)
       (notHandoffClaim : kind = .claim → ¬ mt.isHandoffPred taskID ∧ ¬ mt.isHandoffSucc taskID) :
-      ContractUpdate pm mt taskID kind gen before before
+      ContractUpdate pm mt taskID kind gen beforeEdge before beforeEdge before
   | first {pred succ after} (hasEdge : mt.hasHandoffEdge pred succ)
+      (edgeMatch : beforeEdge = some (pred, succ))
       (transfer : kind = .handoff) (isPred : taskID = pred) (worktree target base : Bool)
       (ok : step HandoffContract.M pm before
         ⟨"commitHandoff",[natV gen,boolV worktree,boolV target,boolV base]⟩ = some after) :
-      ContractUpdate pm mt taskID kind gen before after
+      ContractUpdate pm mt taskID kind gen beforeEdge before (some (pred, succ)) after
   | head {pred succ after} (hasEdge : mt.hasHandoffEdge pred succ)
       (isHead : ¬ mt.isHandoffSucc pred)
+      (edgeReady : beforeEdge = none ∨ beforeEdge = some (pred, succ))
       (claim : kind = .claim) (isPred : taskID = pred) (graph prereqs binding : Bool)
       (ok : step HandoffContract.M pm before
         ⟨"claimHead",[boolV graph,boolV prereqs,boolV binding]⟩ = some after) :
-      ContractUpdate pm mt taskID kind gen before after
+      ContractUpdate pm mt taskID kind gen beforeEdge before (some (pred, succ)) after
   | successor {pred succ after} (hasEdge : mt.hasHandoffEdge pred succ)
+      (edgeMatch : beforeEdge = some (pred, succ))
+      (predHandedOff : ∃ p ∈ mt.members, p.taskID = pred ∧ p.card.col = 7)
       (claim : kind = .claim) (isSucc : taskID = succ) (host : Bool)
       (ok : step HandoffContract.M pm before
         ⟨"claimSuccessor",[boolV host,boolV false]⟩ = some after) :
-      ContractUpdate pm mt taskID kind gen before after
+      ContractUpdate pm mt taskID kind gen beforeEdge before (some (pred, succ)) after
 
 structure TaskWrite (cfg : UnifiedConfig) (u : UnifiedState) where
   kind : TaskMutation
@@ -334,6 +340,7 @@ structure TaskWrite (cfg : UnifiedConfig) (u : UnifiedState) where
   m : MemberSlot
   n : MemberSlot
   event : Event
+  activeEdge : Option (Nat × Nat)
   handoff : State
   selected : u.board.members[index]? = some m
   active : m.card.col = 1 ∨ m.card.col = 2 ∨ m.card.col = 3
@@ -346,12 +353,12 @@ structure TaskWrite (cfg : UnifiedConfig) (u : UnifiedState) where
     some (ServerClaim.enc n.claim)
   card : m.card = n.card ∨ step CardLifecycle.M Bounds.cardParams (CardLifecycle.enc m.card)
     ⟨"move",[enumV n.card.col,boolV true]⟩ = some (CardLifecycle.enc n.card)
-  contract : ContractUpdate cfg.control.handoff u.board m.taskID kind m.claim.gen u.control.handoff handoff
+  contract : ContractUpdate cfg.control.handoff u.board m.taskID kind m.claim.gen u.control.handoffActiveEdge u.control.handoff activeEdge handoff
   valid : SlotInv u.board n
 
 def TaskWrite.apply {cfg u} (x : TaskWrite cfg u) :=
   {u with board := {u.board with members := setSlot u.board.members x.index x.n}
-          control := {u.control with handoff := x.handoff}}
+          control := {u.control with handoffActiveEdge := x.activeEdge, handoff := x.handoff}}
 
 theorem TaskWrite.preserve {cfg u} (x : TaskWrite cfg u) (inv : BoardInv u.board) :
     BoardInv x.apply.board := by
@@ -481,6 +488,7 @@ structure HandoffCommit (cfg : UnifiedConfig) (u : UnifiedState) where
   pred : Nat
   succ : Nat
   edge : u.board.hasHandoffEdge pred succ
+  activeEdge : u.control.handoffActiveEdge = some (pred, succ)
   write : TaskWrite cfg u
   isPred : write.m.taskID = pred
   isHandoff : write.kind = .handoff
@@ -493,7 +501,8 @@ structure HandoffCommit (cfg : UnifiedConfig) (u : UnifiedState) where
 def HandoffCommit.apply {cfg u} (x : HandoffCommit cfg u) : UnifiedState :=
   { u with
     board := { u.board with members := setSlot u.board.members x.write.index x.write.n }
-    control := { putOrder u.control x.write.m.taskID x.nextOrder with handoff := x.write.handoff }
+    control := { putOrder u.control x.write.m.taskID x.nextOrder with
+      handoffActiveEdge := x.write.activeEdge, handoff := x.write.handoff }
     startOrder := putFocus u.control u.startOrder x.write.m.taskID x.nextOrder }
 
 theorem HandoffCommit.preserve {cfg u} (x : HandoffCommit cfg u) (inv : BoardInv u.board) :
@@ -503,6 +512,7 @@ structure HandoffReplayTxn (cfg : UnifiedConfig) (u : UnifiedState) where
   pred : Nat
   succ : Nat
   edge : u.board.hasHandoffEdge pred succ
+  activeEdge : u.control.handoffActiveEdge = some (pred, succ)
   index : Nat
   m : MemberSlot
   selected : u.board.members[index]? = some m
@@ -542,6 +552,8 @@ structure HandoffOrderCreate (cfg : UnifiedConfig) (u : UnifiedState) where
   pred : Nat
   succ : Nat
   edge : u.board.hasHandoffEdge pred succ
+  activeEdge : u.control.handoffActiveEdge = some (pred, succ)
+  predHandedOff : ∃ p ∈ u.board.members, p.taskID = pred ∧ p.card.col = 7
   taskID : Nat
   isSucc : taskID = succ
   distinct : pred ≠ succ
@@ -589,6 +601,7 @@ structure HandoffOrderRelease (cfg : UnifiedConfig) (u : UnifiedState) where
   pred : Nat
   succ : Nat
   edge : u.board.hasHandoffEdge pred succ
+  activeEdge : u.control.handoffActiveEdge = some (pred, succ)
   kind : UnboundOrderEnd
   taskID : Nat
   isSucc : taskID = succ
@@ -626,6 +639,11 @@ structure HandoffClaimOrder (cfg : UnifiedConfig) (u : UnifiedState) where
   edge : u.board.hasHandoffEdge pred succ
   role : HandoffClaimRole
   headOnly : (∃ g p b, role = .head g p b) → ¬ u.board.isHandoffSucc pred
+  headEdge : (∃ g p b, role = .head g p b) →
+    u.control.handoffActiveEdge = none ∨ u.control.handoffActiveEdge = some (pred, succ)
+  succEdge : (∃ sh auto, role = .successor sh auto) →
+    u.control.handoffActiveEdge = some (pred, succ) ∧
+    ∃ p ∈ u.board.members, p.taskID = pred ∧ p.card.col = 7
   index : Nat
   before : MemberSlot
   after : MemberSlot
@@ -666,6 +684,7 @@ def HandoffClaimOrder.apply {cfg u} (x : HandoffClaimOrder cfg u) : UnifiedState
     board := { u.board with members := setSlot u.board.members x.index x.after }
     control := { putOrder u.control x.taskID x.nextOrder with
       execution := fun k => if k = x.taskID then some x.record else u.control.execution k
+      handoffActiveEdge := some (x.pred, x.succ)
       handoff := x.handoff }
     startOrder := putFocus u.control u.startOrder x.taskID x.nextOrder }
 
@@ -723,7 +742,8 @@ def PreemptClaimOrder.nextOrder {cfg u} (x : PreemptClaimOrder cfg u) :
 def PreemptClaimOrder.apply {cfg u} (x : PreemptClaimOrder cfg u) : UnifiedState :=
   { u with
     board := { u.board with members := setSlot u.board.members x.write.index x.write.n }
-    control := { putOrder u.control x.write.m.taskID x.nextOrder with handoff := x.write.handoff }
+    control := { putOrder u.control x.write.m.taskID x.nextOrder with
+      handoffActiveEdge := x.write.activeEdge, handoff := x.write.handoff }
     startOrder := putFocus u.control u.startOrder x.write.m.taskID x.nextOrder }
 
 theorem PreemptClaimOrder.preserve {cfg u} (x : PreemptClaimOrder cfg u) (inv : BoardInv u.board) :

@@ -255,6 +255,7 @@ structure ControlPlaneState where
   prepareCount : Nat := 0
   prepared : Nat → Option PreparedRun := fun _ => none
   orderSeq : Nat → Nat := fun _ => 0
+  handoffActiveEdge : Option (Nat × Nat) := none
   handoff : State
   shell : Shell → State
   policyLog : List (ProjectPolicyDiskRecovery.PolicyAuditLine Nat Nat Nat Nat Nat)

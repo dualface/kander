@@ -167,8 +167,13 @@ theorem handoffOrderCreate_targets_succ_unbound_and_preserves_others {cfg : Unif
       (ite_eq_right (x.isSucc.symm ▸ ne))
 
 theorem handoffOrderCreate_rejects_wrong_card {cfg : UnifiedConfig} {u : UnifiedState}
-    (x : HandoffOrderCreate cfg u) (wrong : x.taskID ≠ x.succ) : False :=
-  wrong x.isSucc
+    (x : HandoffOrderCreate cfg u)
+    (wrong : x.taskID ≠ x.succ ∨
+      ∃ p s, u.control.handoffActiveEdge = some (p, s) ∧ x.taskID ≠ s) : False := by
+  rcases wrong with h | ⟨p, s, hAct, hNe⟩
+  · exact h x.isSucc
+  · have hEq := Option.some.inj (x.activeEdge.symm.trans hAct)
+    exact hNe (x.isSucc.trans (congrArg Prod.snd hEq))
 
 theorem handoffOrderRelease_unbound_only_and_preserves_others {cfg : UnifiedConfig}
     {u : UnifiedState} (x : HandoffOrderRelease cfg u) :
@@ -228,6 +233,8 @@ theorem handoffClaimOrder_successor_binds_exact_task_and_gen {cfg : UnifiedConfi
 theorem handoffClaimOrder_rejects_mismatches {cfg : UnifiedConfig} {u : UnifiedState}
     (x : HandoffClaimOrder cfg u) :
     ((∃ sh auto, x.role = .successor sh auto) → x.taskID ≠ x.succ → False) ∧
+    ((∃ sh auto, x.role = .successor sh auto) →
+      ∀ p s, u.control.handoffActiveEdge = some (p, s) → x.taskID ≠ s → False) ∧
     ((∃ g p b, x.role = .head g p b) → x.taskID ≠ x.pred → False) ∧
     (x.orderTask ≠ x.taskID → False) ∧
     (x.requestOrderID ≠ u.control.orderSeq x.orderTask → False) ∧
@@ -235,9 +242,14 @@ theorem handoffClaimOrder_rejects_mismatches {cfg : UnifiedConfig} {u : UnifiedS
     ((taskOrder u.control u.startOrder x.orderTask).ord.bgen ≠ 0 → False) ∧
     ((taskOrder u.control u.startOrder x.orderTask).ord.st ≠ 2 → False) ∧
     (x.nextOrder.ord.bgen ≠ x.after.claim.gen → False) := by
-  refine ⟨?_, ?_, fun ne => ne x.orderTask_eq, fun ne => ne x.orderIDMatch, x.orderIDPos, ?_, ?_, fun ne => ne x.bound_gen.2.1⟩
+  refine ⟨?_, ?_, ?_, fun ne => ne x.orderTask_eq, fun ne => ne x.orderIDMatch, x.orderIDPos, ?_, ?_, fun ne => ne x.bound_gen.2.1⟩
   · rintro ⟨sh, auto, h⟩ ne
     have hr := x.roleMatch; rw [h] at hr; exact ne hr.symm
+  · rintro hS p s hAct ne
+    have hEq := Option.some.inj ((x.succEdge hS).1.symm.trans hAct)
+    rcases hS with ⟨sh, auto, h⟩
+    have hr := x.roleMatch; rw [h] at hr
+    exact ne (hr.symm.trans (congrArg Prod.snd hEq))
   · rintro ⟨g, p, b, h⟩ ne
     have hr := x.roleMatch; rw [h] at hr; exact ne hr.symm
   · intro ne
@@ -467,7 +479,7 @@ theorem unifiedStep_handoff_ordered_blocks_generic_end {cfg : UnifiedConfig} {u 
     · have hH : x.handoff = HandoffContract.enc hc := hSameHandoff.trans eqH
       have hEq := HandoffContract.enc_inj ((Option.some.inj hRel).trans hH)
       have hInt := congrArg HandoffContract.HC.intentState hEq
-      have hWas2 := hOrd.2
+      have hWas2 := hOrd.choose_spec.2.2
       rw [eqH] at hWas2
       have hHc2 : hc.intentState = 2 := by
         simp [HandoffContract.enc, lookup, enumV] at hWas2
@@ -494,7 +506,7 @@ theorem unifiedStep_handoff_ordered_blocks_generic_end {cfg : UnifiedConfig} {u 
       have hStBind := txn.standaloneBind
       generalize hk : txn.kind = kind at hEff hStBind
       cases hEff with
-      | bind => exact ((hStBind rfl).2 hOrd.1).elim
+      | bind => exact ((hStBind rfl).2 ⟨hOrd.choose, hOrd.choose_spec.1⟩).elim
       | release _ _ openB => exact openB.2 hTerm.2.1
       | takeover _ _ _ hChk =>
         have hBgen := hTerm.2.1
@@ -529,7 +541,7 @@ theorem unifiedStep_handoff_ordered_blocks_generic_end {cfg : UnifiedConfig} {u 
     · exact hNoSameOrd ((read_written_order u.control u.startOrder r.taskID succ x.order.next).trans
         (ite_eq_right (Ne.symm hId)))
   | reorder id notSucc =>
-    have hNe : succ ≠ id := fun eq => notSucc (eq ▸ hOrd.1)
+    have hNe : succ ≠ id := fun eq => notSucc (eq ▸ ⟨hOrd.choose, hOrd.choose_spec.1⟩)
     exact hNoSameOrd ((read_written_order u.control u.startOrder id succ _).trans (ite_eq_right hNe))
   | @stepLinkedOrder id next other _ _ _ _ noBypass _ =>
     have hOrdEq : taskOrder (maybeBumpOrderSeq (putOrder u.control id next) id (u.control.otherOrders id) next)
