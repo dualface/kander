@@ -1,6 +1,6 @@
 # Workflow chart
 
-The options panel shows a compact preview of the configured main path for one task scale. `internal/flow` reads the in-memory options-session configuration; `internal/tui` renders the result without changing configuration or performing any workflow action.
+The options panel shows one workflow preview for all task sizes. It displays all four execution tiers and uses the existing default `large` review settings. `internal/flow` reads the in-memory options-session configuration; `internal/tui` renders the result without changing configuration or performing any workflow action.
 
 ## Main path
 
@@ -23,17 +23,17 @@ The main path means that the applicable release conditions have been satisfied. 
 
 - The plan-confirmation, delivery-and-integration, and completion nodes are always visible, because every rule file applies.
 - A role with policy `skip` has no visible node or loop; the surrounding main-path nodes connect directly. `auto` remains visible as conditional because the options page has no concrete task to classify. `required` applies only when review is triggered, subject to higher-precedence instructions.
-- In combined mode, the chart shows one `PMQA+Security` node when both stages can run and the scale has a combined reviewer. The legacy fallback shows the same node when the separate roles select one Agent. The node displays the effective combined model and effort and is `required` only when both stages are required. The loop represents each role’s separate incremental reviews.
+- In combined mode, the chart shows one `PMQA+Security` node when both stages can run and a combined reviewer is configured. The legacy fallback shows the same node when the separate roles select one Agent. The node displays the effective combined model and effort and is `required` only when both stages are required. The loop represents each role’s separate incremental reviews.
 - The chart shows the main workflow. Self-checks, reporting and collaboration rules do not add nodes.
 
 This preview does not infer natural-language project exceptions, user instructions, review-trigger facts, or live execution status. A repository-specific exemption still takes precedence during execution even when its configured role is visible here.
 
 ## Model and rendering
 
-`Chart` carries the review `SIZE` scale, ordered `Executions` nodes (`frontier`, `hard`, `standard`, `routine` on the `large` tab; `standard` and `routine` on the `small` tab), and ordered review stages. `Node` carries `Tier` (for execution nodes), model, and effort plus role and policy for review nodes. `Stage` keeps stable PMQA/Security positions in the model, or holds the single `combined` stage (`flow.StageCombined`); empty stages are omitted by the renderer. As before, an unresolvable role policy contributes no node.
+`Chart` carries the review `SIZE` scale, ordered `Executions` nodes (`frontier`, `hard`, `standard`, `routine` in the TUI), and ordered review stages. `Node` carries `Tier` (for execution nodes), model, and effort plus role and policy for review nodes. `Stage` keeps stable PMQA/Security positions in the model, or holds the single `combined` stage (`flow.StageCombined`); empty stages are omitted by the renderer. As before, an unresolvable role policy contributes no node.
 
 Execution and review models reuse the existing configuration resolution helpers, including four-tier execution keys (with legacy `large`/`small` folding, adjacent-tier fallback, and shared `model` fallback; every configuration write writes only the four-tier keys) and per-scale review overrides. Effort appears only for agents that support it; empty models use the localized CLI-default label. The execution box lists one line per tier (`<tier>: <model> (<effort>)`) in wide layouts and wraps lines to fit narrow panels; each visible review role has one box, with its model below its role and policy title.
 
 Wide layouts draw a single repair box to the right of each review node. Its return rail is labeled as incremental re-review and returns to that same role. Narrow layouts wrap the branch labels below the node and explicitly name the return role. Skipped stages create no blank gaps, and every rendered line fits the panel's width. Full model values remain available in the model settings when the diagram clips a long value.
 
-Labels use the English, Chinese, and Japanese flow catalogs. Task-scale switching, scope tabs, unsaved configuration previews, and keyboard/mouse scrolling remain available.
+Labels use the English, Chinese, and Japanese flow catalogs. Global and project scope tabs, unsaved configuration previews, and keyboard/mouse scrolling remain available.

@@ -366,7 +366,7 @@ func TestOptionsMouseMenuHitsRenderedOption(t *testing.T) {
 					pumpPanel(panel, panel.openRoot())
 					clickMenuOption(t, app, option.title)
 					testassert.Eq(t, panel.section, option.value, "%s/%d/%s: click on %q opened %q", language, width, theme, option.title, panel.section)
-					panel.report, panel.flowScale = nil, ""
+					panel.report = nil
 				}
 			}
 		}

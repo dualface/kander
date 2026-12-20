@@ -33,9 +33,8 @@ func TestFlowRootAndReadOnlySession(t *testing.T) {
 	moveRootTo(t, panel, sectionFlow)
 	driveKeys(panel, "enter")
 	testassert.False(t, panel.report == nil || panel.report.title != config.Text("flow.title") || panel.dirty || app.pendingWork != nil || app.pendingShell != nil, "flow must open a synchronous, clean, read-only report")
-	testassert.Eq(t, panel.flowScale, "large", "default scale")
 	driveKeys(panel, "esc")
-	testassert.False(t, panel.report != nil || !panel.hasForm() || panel.section != sectionFlow || panel.current != "" || panel.flowScale != "", "Escape must restore the root and selected flow entry")
+	testassert.False(t, panel.report != nil || !panel.hasForm() || panel.section != sectionFlow || panel.current != "", "Escape must restore the root and selected flow entry")
 	testassert.DeepEq(t, before, panel.session.Config, "viewing changed configuration")
 	pumpPanel(panel, panel.dispatch(sectionWorkflow))
 	setFieldValue(t, panel, gitBranchModeFocusKey, config.GitBranchModeMainOnly)
@@ -47,7 +46,7 @@ func TestFlowRootAndReadOnlySession(t *testing.T) {
 	testassert.Eq(t, testkit.ReadFile(t, path), disk, "read-only flow wrote disk configuration")
 }
 
-func TestFlowScaleTabsAndChart(t *testing.T) {
+func TestUnifiedFlowChart(t *testing.T) {
 	_, panel := openPanel(t)
 	panel.session.Config.KanbanAgents["frontier"] = "codex"
 	panel.session.Config.KanbanAgents["hard"] = "codex"
@@ -64,20 +63,15 @@ func TestFlowScaleTabsAndChart(t *testing.T) {
 	panel.dispatch(sectionFlow)
 
 	text := flowReportText(panel)
-	testassert.Contains(t, text, "▸ "+config.Text("tui.review_group_large"), "missing large tab: %s", text)
 	for _, want := range []string{"frontier: frontier-only (max)", "hard: hard-only (high)", "standard: standard-only (medium)", "routine: routine-only (low)"} {
-		testassert.Contains(t, text, want, "large chart missing %q: %s", want, text)
+		testassert.Contains(t, text, want, "chart missing %q: %s", want, text)
 	}
 	testassert.False(t, !strings.Contains(text, "┌") || !strings.Contains(text, "└"), "expected flowchart boxes: %s", text)
 
-	drivePanel(panel, keyMsg("right"))
-	testassert.Eq(t, panel.flowScale, "small", "right scale=%q", panel.flowScale)
-	text = flowReportText(panel)
-	testassert.Contains(t, text, "▸ "+config.Text("tui.review_group_small"), "missing small tab: %s", text)
-	testassert.False(t, !strings.Contains(text, "standard: standard-only (medium)") || !strings.Contains(text, "routine: routine-only (low)") ||
-		strings.Contains(text, "frontier-only") || strings.Contains(text, "hard-only"), "small chart should show standard and routine only: %s", text)
-	drivePanel(panel, keyMsg("left"))
-	testassert.Eq(t, panel.flowScale, "large", "left scale=%q", panel.flowScale)
+	for _, key := range []string{"right", "left"} {
+		drivePanel(panel, keyMsg(key))
+		testassert.Eq(t, flowReportText(panel), text, "chart changed on %s", key)
+	}
 }
 
 func TestFlowNarrowReportScrolling(t *testing.T) {
@@ -111,7 +105,9 @@ func TestFlowNarrowReportScrolling(t *testing.T) {
 			for _, line := range strings.Split(text, "\n") {
 				testassert.False(t, !utf8.ValidString(line) || ansi.StringWidth(line) > 60, "broken wrapped line: %q", line)
 			}
-			testassert.Contains(t, text, i18n.Text(lang, "tui.review_group_large"), "missing localized large-task tab")
+			for _, scale := range config.TaskScales {
+				testassert.NotContains(t, text, i18n.Text(lang, "tui.review_group_"+scale), "unexpected scale tab")
+			}
 		})
 	}
 }
@@ -225,7 +221,7 @@ func TestFlowWidthsAndLocales(t *testing.T) {
 	}
 }
 
-func TestFlowScopeTabsAndScaleKeys(t *testing.T) {
+func TestFlowScopeTabs(t *testing.T) {
 	_, panel := openPanel(t)
 	agent := panel.session.Config.KanbanAgents["hard"]
 	dir := t.TempDir()
@@ -246,22 +242,16 @@ func TestFlowScopeTabsAndScaleKeys(t *testing.T) {
 	testassert.NotContains(t, text, "project-flow-model", "global chart leaked project model: %s", text)
 	plain := panelText(panel)
 	testassert.False(t, !strings.Contains(plain, uiText("tui.tab_global")) || !strings.Contains(plain, uiText("tui.tab_project")), "flow missing Global/Project tabs:\n%s", plain)
-	testassert.False(t, !strings.Contains(plain, uiText("tui.flow_scale_scroll_esc")) || !strings.Contains(plain, uiText("tui.switch_scope_tabs")), "flow status bar missing keys:\n%s", plain)
-	testassert.True(t, flowHintHasBlankLine(panel, uiText("tui.flow_scale_scroll_esc")), "need a blank line between the chart and the status bar")
+	testassert.False(t, !strings.Contains(plain, uiText("tui.scroll_esc_back")) || !strings.Contains(plain, uiText("tui.switch_scope_tabs")), "flow status bar missing keys:\n%s", plain)
+	testassert.True(t, flowHintHasBlankLine(panel, uiText("tui.scroll_esc_back")), "need a blank line between the chart and the status bar")
 
 	driveKeys(panel, "tab")
 	testassert.Eq(t, panel.session.Target, config.TargetOverlay, "tab target")
-	testassert.False(t, panel.flowScale != "large" || panel.report == nil, "tab must keep the flowchart open, scale=%q report=%v", panel.flowScale, panel.report != nil)
+	testassert.True(t, panel.viewingFlow(), "tab must keep the flowchart open")
 	testassert.Contains(t, flowReportText(panel), "project-flow-model", "project chart missing overlay model")
-
-	driveKeys(panel, "right")
-	testassert.Eq(t, panel.flowScale, "small", "right scale")
-	driveKeys(panel, "left")
-	testassert.Eq(t, panel.flowScale, "large", "left scale")
 
 	driveKeys(panel, "shift-tab")
 	testassert.Eq(t, panel.session.Target, config.TargetScope, "shift-tab target")
-	testassert.Eq(t, panel.flowScale, "large", "shift-tab changed scale")
 	testassert.NotContains(t, flowReportText(panel), "project-flow-model", "global chart kept project model")
 
 	panel.view()
@@ -269,7 +259,7 @@ func TestFlowScopeTabsAndScaleKeys(t *testing.T) {
 	hit := panel.tabHits[1]
 	pumpPanel(panel, panel.HandleMouse(panel.headerX+(hit.x0+hit.x1)/2, panel.headerY+panel.tabLabelRow, mouseBtn1Clicked))
 	testassert.Eq(t, panel.session.Target, config.TargetOverlay, "click target")
-	testassert.False(t, panel.report == nil || panel.flowScale != "large", "clicking a scope tab closed the flowchart")
+	testassert.True(t, panel.viewingFlow(), "clicking a scope tab closed the flowchart")
 }
 
 func flowHintHasBlankLine(panel *optionsPanel, hint string) bool {

@@ -22,7 +22,7 @@ const (
 	tabFrameHeaderRows = 3
 )
 
-func (p *optionsPanel) viewingFlow() bool { return p != nil && p.report != nil && p.flowScale != "" }
+func (p *optionsPanel) viewingFlow() bool { return p != nil && p.report != nil && p.report.flow }
 
 func (p *optionsPanel) canCycleTabs() bool {
 	return p.session != nil && !p.confirming && p.confirm == nil && (p.report == nil || p.viewingFlow())
@@ -62,7 +62,6 @@ func (p *optionsPanel) switchTab(target string) tea.Cmd {
 	p.commitCustom()
 	focusKey, focusIndex := p.currentFocus()
 	if err := p.session.SetTarget(target); err != nil {
-		p.flowScale = ""
 		p.showReport(t("tui.load_failed"), nil, err.Error())
 		return nil
 	}

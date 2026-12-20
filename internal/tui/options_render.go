@@ -161,10 +161,7 @@ func (p *optionsPanel) reportHintLine(width int) string {
 	if p.doctorFeed != nil {
 		return p.spinner.View() + " " + p.status
 	}
-	if p.viewingFlow() {
-		return joinHint(t("tui.flow_scale_scroll_esc"), p.scopeTabHint(), width)
-	}
-	return joinHint(t("tui.scroll_esc_back"), "", width)
+	return joinHint(t("tui.scroll_esc_back"), p.scopeTabHint(), width)
 }
 
 func (p *optionsPanel) pageHint() string {

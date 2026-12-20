@@ -1,8 +1,6 @@
 package tui
 
 import (
-	"slices"
-	"strings"
 	"sync"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -140,9 +138,6 @@ func (p *optionsPanel) openFlow() {
 	if p.session == nil {
 		return
 	}
-	if p.flowScale == "" {
-		p.flowScale = "large"
-	}
 	p.refreshFlowReport()
 	p.rows = nil
 }
@@ -151,20 +146,8 @@ func (p *optionsPanel) refreshFlowReport() {
 	if p.session == nil {
 		return
 	}
-	if p.flowScale != "large" && p.flowScale != "small" {
-		p.flowScale = "large"
-	}
-	body := renderFlowChart(flow.BuildChart(p.session.Config, p.flowScale), max(24, p.innerWidth()), newFlowText())
-	parts := make([]string, len(config.TaskScales))
-	for i, scale := range config.TaskScales {
-		prefix := "  "
-		if scale == p.flowScale {
-			prefix = "▸ "
-		}
-		parts[i] = prefix + t("tui.review_group_"+scale)
-	}
-	lines := make([]menu.ReportLine, 0, len(body)+2)
-	lines = append(lines, menu.ReportLine{Level: menu.LevelNote, Text: strings.Join(parts, "   ")}, menu.ReportLine{})
+	body := renderFlowChart(flow.BuildChart(p.session.Config, "large"), max(24, p.innerWidth()), newFlowText())
+	lines := make([]menu.ReportLine, 0, len(body))
 	for _, row := range body {
 		lines = append(lines, menu.ReportLine{Level: menu.LevelInfo, Text: row})
 	}
@@ -173,10 +156,5 @@ func (p *optionsPanel) refreshFlowReport() {
 		title += t("tui.unsaved")
 	}
 	p.showReport(title, lines, "")
-}
-
-func (p *optionsPanel) cycleFlowScale(delta int) {
-	scales := config.TaskScales
-	p.flowScale = scales[(max(0, slices.Index(scales, p.flowScale))+delta+len(scales))%len(scales)]
-	p.refreshFlowReport()
+	p.report.flow = true
 }

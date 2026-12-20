@@ -34,6 +34,7 @@ const (
 )
 
 type reportView struct {
+	flow          bool
 	title, extra  string
 	lines         []menu.ReportLine
 	view          viewport.Model
@@ -88,7 +89,6 @@ type optionsPanel struct {
 	languageBase   *languageBaseline
 
 	report        *reportView
-	flowScale     string
 	spinner       spinner.Model
 	status        string
 	doctorTools   menu.TerminalTools
@@ -390,20 +390,11 @@ func (p *optionsPanel) updateReport(msg tea.Msg) tea.Cmd {
 				}
 				return p.cycleTab(-1)
 			}
-		case "left", "right":
-			if p.viewingFlow() {
-				if mapKey(key) == "left" {
-					p.cycleFlowScale(-1)
-				} else {
-					p.cycleFlowScale(1)
-				}
-				return nil
-			}
 		case "esc", "q", "Q", "enter", "backspace":
 			if p.doctorFeed != nil {
 				return nil
 			}
-			p.report, p.flowScale = nil, ""
+			p.report = nil
 			if !p.hasForm() && p.session != nil {
 				return p.openRoot()
 			}
@@ -442,7 +433,7 @@ func (p *optionsPanel) requestClose() tea.Cmd {
 		p.close()
 		return nil
 	}
-	p.report, p.flowScale = nil, ""
+	p.report = nil
 	return p.openCloseConfirm()
 }
 
