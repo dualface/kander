@@ -645,12 +645,16 @@ func (s *Server) gcRoute(r *http.Request) outcome {
 func noGCLock() (func(), error) { return func() {}, nil }
 
 type OfflineGC struct {
-	run  gcRun
+	run gcRun
+	*offlineLock
+}
+
+type offlineLock struct {
 	lock *fs.ExclusiveLock
 	file interface{ Close() error }
 }
 
-func OpenOfflineGC(dataDir, version string) (*OfflineGC, error) {
+func lockOffline(dataDir string) (*offlineLock, error) {
 	if !filepath.IsAbs(dataDir) {
 		return nil, errors.New("server data directory must be an absolute path")
 	}
@@ -668,9 +672,17 @@ func OpenOfflineGC(dataDir, version string) (*OfflineGC, error) {
 		file.Close()
 		return nil, cmp.Or(err, ErrDataDirInUse)
 	}
+	return &offlineLock{lock: lock, file: file}, nil
+}
+
+func OpenOfflineGC(dataDir, version string) (*OfflineGC, error) {
+	guard, err := lockOffline(dataDir)
+	if err != nil {
+		return nil, err
+	}
 	projects, err := readRegistry(dataDir)
 	if err != nil {
-		return nil, errors.Join(err, lock.Unlock(), file.Close())
+		return nil, errors.Join(err, guard.Close())
 	}
 	var targets []gcTarget
 	for _, info := range projects {
@@ -678,8 +690,8 @@ func OpenOfflineGC(dataDir, version string) (*OfflineGC, error) {
 	}
 	slices.SortFunc(targets, func(a, b gcTarget) int { return strings.Compare(a.name, b.name) })
 	return &OfflineGC{
-		run:  gcRun{data: dataDir, version: version, now: func() time.Time { return time.Now().UTC() }, targets: targets, eventMaxRows: DefaultEventMaxRows},
-		lock: lock, file: file,
+		run:         gcRun{data: dataDir, version: version, now: func() time.Time { return time.Now().UTC() }, targets: targets, eventMaxRows: DefaultEventMaxRows},
+		offlineLock: guard,
 	}, nil
 }
 
@@ -697,4 +709,4 @@ func (g *OfflineGC) Run(ctx context.Context, req api.ServerGCRequest) (api.Serve
 	return run.run(ctx, o), nil
 }
 
-func (g *OfflineGC) Close() error { return errors.Join(g.lock.Unlock(), g.file.Close()) }
+func (g *offlineLock) Close() error { return errors.Join(g.lock.Unlock(), g.file.Close()) }

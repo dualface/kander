@@ -12,7 +12,7 @@ import (
 )
 
 func (p *project) requireHandoffPeerTx(r *board.ReadTx, taskID string, peerProtocol int) error {
-	if peerProtocol == 0 || peerProtocol >= api.HandoffProtocolVersion {
+	if peerProtocol == 0 || peerProtocol >= api.FinishProtocolVersion {
 		return nil
 	}
 	participant, err := r.IsHandoffParticipant(taskID)
@@ -20,7 +20,7 @@ func (p *project) requireHandoffPeerTx(r *board.ReadTx, taskID string, peerProto
 		return err
 	}
 	if participant {
-		return apiError(api.CodeProtocolIncompatible, "handoff task "+taskID+" requires protocol "+strconv.Itoa(api.HandoffProtocolVersion))
+		return apiError(api.CodeProtocolIncompatible, "handoff task "+taskID+" requires protocol "+strconv.Itoa(api.FinishProtocolVersion))
 	}
 	return nil
 }

@@ -11,7 +11,15 @@ kander host list
 kander host forget <server-url> [--dry-run] [--yes]
 ```
 
+## Additional Syntax
+
+```text
+kander host retirement
+```
+
 ## Arguments
+
+- `retirement`: takes no arguments. Run under each user and client home, from the relevant checkout.
 
 - `<server-url>`: an absolute http or https Kander server URL with a host, not a Git remote URL.
 - `--dry-run`: print the forget plan without changing files (lock files may be created).
@@ -21,6 +29,9 @@ kander host forget <server-url> [--dry-run] [--yes]
 ## Examples
 
 ```text
+# Inventory local orchestration and configuration records
+kander host retirement --json
+
 # List the hosts of the server
 kander host list
 
@@ -41,6 +52,8 @@ kander host forget http://127.0.0.1:17881 --yes --json
 
 ## Effects
 
+- `retirement` reads local session contexts, orchestration launch receipts, group credentials and configuration keys offline. It leaves files and processes alone and never grants authority to start tasks.
+
 - `list` is read-only. The server decides on its own clock: a host whose last heartbeat is older than 60 seconds is offline.
 - A host reports only the projects whose registration on that host passes its check: the directory exists, it is a Git checkout, its configuration binds the same server and project, and its repository matches the service binding: origin projects compare the origin URL; local projects compare the canonical local identity using the worker's client home. A locally bound project's check compares only the canonical local identity and ignores origin: an ambiguous origin or one with credentials does not change the result. `kander init` registers a checkout, and `kander doctor` scans the agents and launchers (`snippets/commands/doctor.md`).
 
@@ -55,6 +68,8 @@ kander host forget http://127.0.0.1:17881 --yes --json
 
 ## Output
 
+- `retirement` returns a JSON object with `schema_version`, optional `client_id`, `records` by namespace and execution, `config_keys` for global scope and current overlay, `registered_overlay_keys` and `manual_check_required` (always true). Verify each session, plan and launch result with its owner even when the list is empty. Exit 0 means the inventory succeeded.
+
 - `list` text: one line per host with its name, `online` or `offline`, the last heartbeat, the worker version, and whether it takes orders, plus a conflict mark; then one line per reported project with its agents and launchers.
 - `list --json`: `hosts`, per host `client_id`, `name`, `worker_id`, `version`, `accepting`, `order_protocol`, `projects` (per project `project`, `agents`, `launchers`), `last_heartbeat`, `online`, and `conflict` (`client_id_conflict` for 60 seconds after a worker ID that another worker ID of the same client ID replaced sent a heartbeat again within 60 seconds of its own last one, that is while two copies of one client home each run a worker; a new worker ID that replaces a stopped worker, as after a restart or upgrade, is no conflict).
 
@@ -63,6 +78,8 @@ kander host forget http://127.0.0.1:17881 --yes --json
 - `forget` exits 0 when all eligible candidates were removed, or a dry-run/empty plan completed, with no kept items. It exits 1 on cancellation (during the probe or the confirmation; `--json` reports the error code `cancelled`, and nothing is removed), `server_configured`, `server_reachable`, kept items (including dry-run or empty plans), configuration/directory/host-record failure or deletion errors. It exits 2 on `usage` or `interactive_required`. A completed analysis with kept items still writes its result object to stdout and exits 1.
 
 ## Rejections
+
+- Missing client home, inaccessible registered checkout or unreadable records prevent verification. Leave retirement unconfirmed and resolve the issue on that host.
 
 - Any argument after `list`, or an unknown option, is a usage error.
 - A server without hosts and start orders fails with `start_order_unsupported`; upgrade the server.

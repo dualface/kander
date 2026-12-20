@@ -245,7 +245,7 @@ The collaboration table above separately identifies the request protocol steps.
 | `move/dispatch` | Review rework and a replay of dispatched completion retain distinct guards. |
 | `move/delivery` | The move guard checks delivery and integration evidence. A shared tail also needs a signed confirmation and records cumulative completion atomically. |
 | `move/recovery` | An applied move must advance the revision. Returning to todo has an extra guard. |
-| `requests/create` | Creation validates identity, message, lease, generation and request identity. |
+| `requests/create` | Sealed servers reject dispatch and wrap-up proposals before creation. Creation validates identity, message, lease, generation and request identity. |
 | `requests/answer` | Answers distinguish a repeat from a state change and enforce the version and lease. |
 | `requests/fix` | Admit the `fix` request kind. |
 | `requests/sync` | Admit the `sync` request kind. |
@@ -298,7 +298,7 @@ The collaboration table above separately identifies the request protocol steps.
 | `import/local` | Restrict local paths to administrators and require an absolute source. |
 | `import/upload` | A named upload has a wire limit, project identity and dedicated media type. |
 | `import/stream` | Local and uploaded imports choose a progress stream or a single response. |
-| `import/stage` | The prepared source path checks uploaded and local snapshots before staging and publication. |
+| `import/stage` | The prepared source path checks uploaded and local snapshots before staging and publication. Sealed servers reject legacy group fields, dependencies, dispatches and group records before registration. |
 | `import/replay` | Recover unfinished imports and reuse matching snapshots without a second publication. |
 | `server/gc/admit` | An administrator acquires the single collection slot unless shutdown has begun. |
 | `server/gc/disconnect` | Wait for the result or detach the caller while collection follows server shutdown. |

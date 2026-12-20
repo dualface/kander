@@ -14,7 +14,8 @@ import (
 )
 
 const (
-	ProtocolVersion             = 15
+	ProtocolVersion             = 16
+	RetirementProtocolVersion   = 16
 	FinishProtocolVersion       = 15
 	ScheduleProtocolVersion     = 14
 	MinProtocolVersion          = 5
@@ -25,6 +26,7 @@ const (
 )
 
 const (
+	HeaderOrchestration  = "Kander-Orchestration"
 	HeaderProtocol       = "Kander-Protocol"
 	HeaderIdempotencyKey = "Idempotency-Key"
 	HeaderClaimToken     = "Kander-Claim-Token"

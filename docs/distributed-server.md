@@ -294,6 +294,8 @@ The request-card confirmation route was additive and did not change protocol 3. 
 
 The project policy routes and the `policy` field of the project answers were additive and did not change protocol 3 either. A client reads a project answer without `policy` as a server without project policies. See [Project policy](project-policy.md).
 
+Protocol 16 adds the [offline group retirement procedure](group-retirement.md). The transitional server accepts protocols 5 through 16 until the explicit registry switch. Sealing raises the minimum to 16 across all projects, rejects legacy coordinator and dispatch writes and requires successful verification of retained legacy data before startup. A single unreadable project blocks sealed startup. Client and worker upgrades must cover every host.
+
 The server and client protocol ranges must overlap; protocol 6 and 7 clients omit local registration fields when speaking to protocol 5, and protocol 7 clients refuse `kander move --owner --decision` against protocol 5 and 6 servers instead of silently falling back to `/takeover`. Recommended upgrade order: stop the server, upgrade every binary on its host, start the server, then upgrade the other hosts. After the upgrade, downgrading the server is unsupported: whether an older server reads the new data fields (`branch_snapshot` in claim records, `policy_revision`, `requirement_decisions`, and `delivery_stats` in batch records and `plan-history` requests) is untested, and protocol 7 features such as review-card reclaim require a protocol 7 server. A program that embeds the server (see [Embedding Kander v2](embedding.md)) speaks protocol 12 and accepts protocol 5 once it upgrades the dependency.
 
 | Route (below `/api/v1`) | Purpose |

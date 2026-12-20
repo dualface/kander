@@ -1,4 +1,7 @@
 {
+  "retirement.confirm": "退役检查要求用 --data 指定绝对目录。切换时须同时指定 --seal 和 --hosts-confirmed。",
+  "retirement.closed": "此服务器已停用任务组和独立编排。",
+  "retirement.home": "无法核查客户端目录或已登记的工作区，请核对路径和记录。",
   "config.server_must_be_a_json_object": "server 必须是 JSON 对象",
   "config.server_url_invalid": "server.url 必须是 http 或 https URL, 不能包含凭据、查询参数或片段",
   "config.project_must_be_a_json_object": "project 必须是 JSON 对象",

@@ -119,7 +119,7 @@ Use `Project.RevokeStartAuthorization` with a reason to withdraw the grant. Revo
 
 ## Protocol Compatibility and Error Codes
 
-- **Client protocol**: `api.HandoffProtocolVersion = 13` (`api.ProtocolVersion = 15`). Clients advertising protocol `< 13` are rejected (`protocol_incompatible`, HTTP 412) on all handoff routes, on writing `HANDOFF_TO` to `spec.md`, and on writes targeting any handoff participant card, while standalone cards and legacy task groups remain compatible.
+- **Client protocol**. Protocol 13 introduced handoffs. The transitional server requires protocol 15 for task reads, writes, cleanup and views containing handoff participants, including writes that introduce `HANDOFF_TO`. Older clients remain compatible with standalone and legacy group tasks until [group retirement](group-retirement.md). Sealing raises the server minimum to 16 for every domain request. Incompatible clients receive HTTP 412 (`protocol_incompatible`).
 - **Worker start-order protocol**: `api.HandoffStartOrderProtocol = 3` (`api.StartOrderProtocol = 5`). Workers reporting `OrderProtocol < 3` are rejected (`host_unsupported`) for handoff start orders.
 - **Stable error codes**: `handoff_invalid`, `handoff_conflict`, `stop_write_required`, `stop_write_expired`, `authorization_required`, `authorization_revoked`, `contract_drift`.
 - **Canonical events**: `handoff.recorded`, `handoff.stop_write_confirmed`, `handoff.intent_changed`, `handoff.finish_changed`, `start_authorization.created`, `start_authorization.revoked`.

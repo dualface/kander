@@ -38,7 +38,18 @@ func (p *project) writeTx(ctx context.Context, fn func(*board.Tx) error) error {
 	if p.store == nil {
 		return apiError(api.CodeNotReady, "project "+p.info.Name+" store is not open")
 	}
-	return p.store.Write(ctx, fn)
+	if p.server == nil || !p.server.groupsRetired {
+		return p.store.Write(ctx, fn)
+	}
+	return p.store.Write(ctx, func(tx *board.Tx) error {
+		if err := fn(tx); err != nil {
+			return err
+		}
+		if err := tx.CheckRetiredWrites(); err != nil {
+			return apiError(api.CodeBoardRejected, err.Error())
+		}
+		return nil
+	})
 }
 
 func (p *project) readServiceJSON(r *board.ReadTx, name string, value any) (bool, error) {
@@ -242,6 +253,11 @@ func (p *project) mutationGuardTx(tx *board.Tx, id string, h holder, terminate b
 	s, err := tx.Snapshot(id)
 	if err != nil {
 		return err
+	}
+	if p.server != nil && p.server.groupsRetired {
+		if err := board.CheckRetiredSpec(id, s.Text); err != nil {
+			return apiError(api.CodeBoardRejected, err.Error())
+		}
 	}
 	if !claimedState(s.Entry.State) && h.token == "" && h.generation == 0 {
 		return nil

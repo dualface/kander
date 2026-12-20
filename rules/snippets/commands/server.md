@@ -19,7 +19,17 @@ kander server projects [--data DIR]
 kander server gc [--data DIR] [--project NAME] [--dry-run] [--yes] [--older-than D] [--log-keep SIZE]
 ```
 
+## Additional Syntax
+
+```text
+kander server retirement --data DIR [--seal --hosts-confirmed]
+```
+
 ## Arguments
+
+- `retirement`: requires an absolute `--data` path to the stopped server. Omit both switches for inspection.
+- `--seal`: permanently disables legacy group writes after repeating the inspection under the exclusive server lock.
+- `--hosts-confirmed`: attests that the administrator has verified and stopped all legacy orchestration, launch attempts, clients and workers on every relevant host. Supply it only with `--seal`.
 
 - `start`: detach a background server, append stdout and stderr to `<data>/server.log`, and wait for health without a fixed total timeout, showing startup progress on stderr every 5 seconds (silent with `--json`). An existing healthy server is reused; a held lock never starts a second server (waits if `startup-progress.json` is non-final; if absent or final, polls once per second for up to 15 seconds for readiness, non-final progress, or lock release before failing). `--foreground` serves in this process, with JSON logs on stderr and no progress display, until SIGINT, SIGTERM, or authenticated shutdown. Legacy v2-beta `board/` projects migrate automatically at startup. If one project fails to open or migrate, the server still starts and serves others; requests naming it return `not_ready` and `server.log` records the cause.
 - `--data`: absolute or relative data directory. Default: `$XDG_DATA_HOME/kander-server` when XDG_DATA_HOME is absolute, otherwise `~/.local/share/kander-server`.
@@ -52,6 +62,9 @@ kander server gc [--data DIR] [--project NAME] [--dry-run] [--yes] [--older-than
 ## Examples
 
 ```text
+# Inspect all projects on a stopped server
+kander server retirement --data /srv/kander --json
+
 # Start a background server
 kander server start --data /tmp/kander-data --listen 127.0.0.1:7878
 
@@ -97,9 +110,13 @@ kander server gc --yes --older-than 14d --log-keep 128MiB
 
 ## Preconditions
 
+- For retirement, stop the service and prevent automatic restarts. Before sealing, back up the complete data directory, reconcile all pending work using a compatible version and run `kander host retirement` under each relevant account. An unreachable or unverified host blocks confirmation.
+
 `stop` and `restart` require a loopback URL. Status and control target `server.url`, defaulting to `http://127.0.0.1:7878`. Maintenance requires that no server holds the data directory lock. Local import requires either a free lock or a loopback server that reports the same data directory. Remote import requires a server that supports uploads. It uses the service's trusted-network boundary and does not require a management key. Shutdown, the local online import endpoint and the gc endpoint require a loopback peer with the management key. `gc` runs offline only when the data directory lock is free; it never waits for the lock.
 
 ## Effects
+
+- Retirement inspects every project without opening boards for recovery. Only a successful explicit seal replaces the registry format. This raises the minimum client and worker protocol to 16 and excludes earlier servers. No plan is executed or converted. Repeat inspection after any interruption.
 
 Each board write is one `project.sqlite` transaction. An interrupted write leaves no partial state and needs no restart or maintenance command. Requests return `not_ready` while the server starts or stops, and for a project that is not open. Online startup migrates legacy v2-beta `board/` projects automatically (keeping `board.v2-legacy` as a backup) and writes `<data>/startup-progress.json`; offline `maintain --project NAME --maintenance` remains optional. When one project fails to open, the server keeps serving the others, logs the cause in `server.log`, and retries ordinary open failures with a growing delay of at most 10 minutes (a failed legacy migration retries on the next server restart).
 
@@ -114,6 +131,8 @@ Relative archive paths use `/` on all platforms. The server validates a complete
 Start creates a resident process unless `--foreground` is supplied. Stop uses HTTP, never signals or PID lookup. Restart preserves the reported settings. These commands never ask to start another service implicitly. The independent management key is stored in `admin-token.json`; it is never returned or logged.
 
 ## Output
+
+- Retirement returns a JSON object with `schema_version`, `server_ready`, `sealed`, `hosts_confirmed`, `known_clients` and `projects`. Each project lists `name`, `project_id`, `blockers` with reason and relevant task, group, reference and state, optional retained `history` and `integrations`, and any `read_error`. Exit 0 means the server checks passed. Require `sealed` and `hosts_confirmed` for a completed switch.
 
 Control commands report the service and its storage paths. Import prints the same structured result offline and online, including the absolute client-side `source` it used. Progress is on stderr. Remote results omit `project.board_path`. Offline commands retain structured maintenance results and registry listing. Status fails when the service is unreachable. A failed background start reports the log path and its last 20 lines and terminates only the child it launched.
 
@@ -130,5 +149,7 @@ With `--json`:
 `gc` exits 0 when every candidate was reclaimed or there was none, 1 when the user cancelled, a candidate was kept, or the run met an error (an unreachable server, a failed read or removal, a timeout), and 2 for a usage error, a missing confirmation, or a refused request. The plan goes to standard output and the y/N prompt to standard error.
 
 ## Rejections
+
+- Retirement exits 1 on blockers, lock contention or unreadable state. Treat errors or missing output as unsafe. A relative data path or unpaired confirmation switches exit 2. Resume on a compatible server only if unsealed. Never edit the registry to downgrade.
 
 Unknown or extra arguments are usage errors. `export` refuses with exit 2 when `--project` or `--out` is missing, `--project` is invalid, or any `--state` is unknown, and fails without writing when the project is unregistered, `--out` or any ancestor is a symlink or reparse point, canonical `--out` overlaps `--data`, or `--out` is non-empty without `--overwrite`. `maintain` refuses with exit 2 when neither `--project` nor `--reset-events` is given, when both `--project` and `--reset-events` are given, or when `--reset-events` is given without `--maintenance`. With the server service installed, `start` with a `--data` or `--listen` that differs from the service definition fails and names `kander service install server` to change the service. `gc` refuses with exit 2 and changes nothing when `--older-than` or `--log-keep` is invalid or below its minimum, the project name is invalid or not registered, confirmation is missing without a terminal, `--json` comes without `--yes` or `--dry-run` (`interactive_required`), the administration check fails (HTTP 403), or the server already runs a gc (`gc_running`, HTTP 409). A merge conflict without `--skip-conflicts` returns `board_rejected` (HTTP 422) and lists the conflicting task and record IDs. Invalid lease settings, refused shutdown authentication, unsafe paths and unavailable servers fail explicitly. Shutdown and local online import requests from non-loopback peers are refused even with a correct key. Local import fails when the source cannot be located, the lock is held but no server answers, or the server serves another data directory. Remote import refuses `--data` with exit 2 before contacting the server. Malformed uploads, unsafe paths, links, limit violations and archive mismatches do not publish a board. A limit violation returns HTTP 413 naming the limit, the declared value and the limit value; the client adds that an older server may have lower limits and should be upgraded. If the remote server answers 404 or 405 for the upload route, upgrade it and retry. An import that stops before publication because the source lock wait took longer than 5 minutes, the client went away, or the server is shutting down returns `import_canceled` (HTTP 503): nothing was published, and the same command can run again.

@@ -16,7 +16,7 @@ var workflowEffectPaths = map[string][]string{
 		"call tx.MoveEntry @ after 2 / callback p.writeTx / after 6 / init err != nil / _, err := tx.MoveEntry(entry, req.State, board.MoveOptions{Replayed: &replayed, ServiceCompletion: true, ResidualActivation: p.residualActivation, Result: req.Result, Reason: req.Reason, Decision: req.Decision, DuplicateOf: req.DuplicateOf, ExpectedRevision: req.ExpectedRevision, Authorization: req.Authorization, DeliveryCommit: businessCommit, Disposition: req.Disposition})",
 		"call p.stageCompletedProposal @ after 2 / callback p.writeTx / after 7 / callback p.commitTaskWrite / if req.Authorization.DispatchID != \"\" / after 1 / if req.State == \"done\" / init err != nil / err := p.stageCompletedProposal(tx, id, d)",
 	},
-	"http.go \"POST \" + task + \"/requests\"": {"call p.createRequest @ after 1 / return p.createRequest(scopeOf(r), r.PathValue(\"task\"), req)"},
+	"http.go \"POST \" + task + \"/requests\"": {"call p.createRequest @ after 2 / return p.createRequest(scopeOf(r), r.PathValue(\"task\"), req)"},
 
 	"http.go \"POST \" + task + \"/requests/{request}/answer\"": {"call p.answerRequest @ after 1 / return p.answerRequest(scopeOf(r), r.PathValue(\"task\"), r.PathValue(\"request\"), req, holderOf(r))"},
 
@@ -198,8 +198,8 @@ var workflowEffectPaths = map[string][]string{
 	},
 	"migrate.go importPreparedSource": {
 		"call board.ReadV1Directory @ after 4 / after 2 / s, err := board.ReadV1Directory(ctx, source, progress.counter(api.ImportPhaseScan, 0))",
-		"call p.readImportRecordTx @ after 12 / callback p.writeTx / after 1 / previous, err := p.readImportRecordTx(&tx.ReadTx, snapshotKey)",
-		"call planSQLiteImport @ after 12 / callback p.writeTx / after 3 / plan, err := planSQLiteImport(&tx.ReadTx, snap, req.SkipConflicts)",
+		"call p.readImportRecordTx @ after 13 / callback p.writeTx / after 1 / previous, err := p.readImportRecordTx(&tx.ReadTx, snapshotKey)",
+		"call planSQLiteImport @ after 13 / callback p.writeTx / after 3 / plan, err := planSQLiteImport(&tx.ReadTx, snap, req.SkipConflicts)",
 	},
 	"admin.go \"POST /api/v1/server/gc\"": {"require s.gcRoute @ s.gcRoute"},
 

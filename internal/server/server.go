@@ -71,6 +71,7 @@ type Options struct {
 }
 
 type Server struct {
+	groupsRetired           bool
 	offlineImportProject    string
 	initialLoad             bool
 	startupProgressInterval time.Duration
@@ -421,17 +422,24 @@ func (s *Server) load() error {
 	if err := s.loadHosts(); err != nil {
 		return err
 	}
-	var reg registry
-	if _, err := readJSON(s.data, "projects.json", &reg); err != nil {
+	reg, retired, err := readRegistryState(s.data)
+	if err != nil {
 		return err
 	}
+	s.groupsRetired = retired
 	s.bindingRevisions = reg.BindingRevisions
 	if s.bindingRevisions == nil {
 		s.bindingRevisions = map[string]uint64{}
 	}
-	projects, err := readRegistry(s.data)
-	if err != nil {
-		return err
+	projects := reg.Projects
+	if retired {
+		report, err := inspectRetirement(context.Background(), s.data, reg, true)
+		if err != nil {
+			return err
+		}
+		if !report.ServerReady {
+			return fmt.Errorf("legacy group retirement check failed for %s; run kander server retirement --data DIR", report.firstBlocked())
+		}
 	}
 	online := s.maintenance == nil && s.offlineImportProject == ""
 	s.initialLoad = online
@@ -478,17 +486,8 @@ func (s *Server) load() error {
 }
 
 func readRegistry(data string) ([]api.Project, error) {
-	var reg registry
-	if _, err := readJSON(data, "projects.json", &reg); err != nil {
-		return nil, err
-	}
-	for i, info := range reg.Projects {
-		if !api.ValidProjectName(info.Name) || info.ID != api.ProjectID(info.Name) {
-			return nil, errors.New("server data directory " + data + " holds project " + info.ID + " (" + info.Name + ") from an older development build; remove the data directory and import the boards again")
-		}
-		reg.Projects[i].BoardPath = projectBoardPath(data, info.Name)
-	}
-	return reg.Projects, nil
+	reg, _, err := readRegistryState(data)
+	return reg.Projects, err
 }
 
 func projectRoot(data, name string) string {
@@ -678,7 +677,7 @@ func (s *Server) writeRegistry() error {
 		}
 		return strings.Compare(a.ID, b.ID)
 	})
-	return writeJSON(s.data, "projects.json", reg)
+	return writeRegistryState(s.data, reg, s.groupsRetired)
 }
 
 func refuseOccupiedProjectDir(data, name string) error {

@@ -320,7 +320,7 @@ func NewHostCommand() *cobra.Command {
 		Args: command.Args(0, 0),
 		RunE: func(*cobra.Command, []string) error { return runHostList() },
 	}
-	return command.Group("host", list, newHostForgetCommand())
+	return command.Group("host", list, newHostForgetCommand(), newHostRetirementCommand())
 }
 
 func NewOrderCommand() *cobra.Command {

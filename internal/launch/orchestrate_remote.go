@@ -18,6 +18,9 @@ func remoteOrchestrateBoard(ctx context.Context, cfg *config.Config) (board.Boar
 		return board.Board{}, nil, "", err
 	}
 	defer finishOperation()
+	if service.Client.GroupsRetired() {
+		return board.Board{}, nil, "", &api.Error{Code: api.CodeProtocolIncompatible, Message: config.Text("retirement.closed")}
+	}
 	snapshot, err := service.Project.Snapshot(ctx, api.SnapshotQuery{})
 	if err != nil {
 		return board.Board{}, nil, "", err

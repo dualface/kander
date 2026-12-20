@@ -89,6 +89,9 @@ func preserveEmptyOverlayForReadOnlyCommands(root *cobra.Command) {
 }
 
 func startupExempt(c *cobra.Command) bool {
+	if c.Name() == "retirement" && c.HasParent() && (c.Parent().Name() == "host" || c.Parent().Name() == "server") {
+		return true
+	}
 	if c.Name() == "forget" && c.HasParent() && c.Parent().Name() == "host" {
 		return true
 	}

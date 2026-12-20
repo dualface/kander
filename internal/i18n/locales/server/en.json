@@ -1,4 +1,7 @@
 {
+  "retirement.confirm": "Retirement requires an absolute --data directory. To seal it, supply both --seal and --hosts-confirmed.",
+  "retirement.closed": "This server has retired task groups and orchestration.",
+  "retirement.home": "Cannot verify the client home or a registered checkout. Check its location and records.",
   "config.server_must_be_a_json_object": "server must be a JSON object",
   "config.server_url_invalid": "server.url must be an http or https URL without credentials, query, or fragment",
   "config.project_must_be_a_json_object": "project must be a JSON object",

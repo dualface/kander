@@ -1,4 +1,7 @@
 {
+  "retirement.confirm": "退役確認には --data で絶対パスを指定してください。切り替えには --seal と --hosts-confirmed の両方が必要です。",
+  "retirement.closed": "このサーバーではタスクグループとオーケストレーションが廃止されています。",
+  "retirement.home": "クライアントディレクトリまたは登録済みの作業ツリーを確認できません。場所と記録を確認してください。",
   "config.server_must_be_a_json_object": "server は JSON オブジェクトである必要があります",
   "config.server_url_invalid": "server.url は資格情報、クエリ、フラグメントを含まない http または https の URL である必要があります",
   "config.project_must_be_a_json_object": "project は JSON オブジェクトである必要があります",

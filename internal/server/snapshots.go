@@ -66,6 +66,11 @@ func (s *Server) snapshotRoutes(mux *routeTable) {
 			out.Flows = map[string]*api.TaskFlow{}
 			for id := range scanned.Entries {
 				if flows[id] != nil {
+					if peerProtocolOf(r) < api.FinishProtocolVersion {
+						if err := requireFlowPeer(flows[id]); err != nil {
+							return err
+						}
+					}
 					out.Flows[id] = flows[id]
 				}
 				claim, found, err := p.readClaimTx(rd, id)

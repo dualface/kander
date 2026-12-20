@@ -189,39 +189,33 @@ func requireHandoffProtocolHeader(r *http.Request) error {
 	return nil
 }
 
-func (p *project) requireHandoffPeerForTaskWrite(r *http.Request) error {
-	if peerProtocolOf(r) >= api.HandoffProtocolVersion {
-		return nil
-	}
-	taskID := r.PathValue("task")
-	if taskID == "" {
-		return nil
-	}
-	id, err := board.NormalizeTaskID(taskID)
-	if err != nil {
-		return nil
-	}
-	var participant bool
-	readErr := p.readTx(r.Context(), func(rd *board.ReadTx) error {
-		var e error
-		participant, e = rd.IsHandoffParticipant(id)
-		return e
-	})
-	if readErr != nil {
-		return readErr
-	}
-	if participant {
-		return apiError(api.CodeProtocolIncompatible, "handoff task "+id+" requires protocol "+strconv.Itoa(api.HandoffProtocolVersion))
+func requireFlowPeer(f *api.TaskFlow) error {
+	if f != nil && f.Role != board.HandoffRoleStandalone {
+		return apiError(api.CodeProtocolIncompatible, "shared worktree views require protocol "+strconv.Itoa(api.FinishProtocolVersion))
 	}
 	return nil
 }
 
+func (p *project) requireHandoffPeerForTask(r *http.Request) error {
+	peer := peerProtocolOf(r)
+	if peer >= api.FinishProtocolVersion || r.PathValue("task") == "" {
+		return nil
+	}
+	id, err := board.NormalizeTaskID(r.PathValue("task"))
+	if err != nil {
+		return nil
+	}
+	return p.readTx(r.Context(), func(rd *board.ReadTx) error {
+		return p.requireHandoffPeerTx(rd, id, peer)
+	})
+}
+
 func (p *project) requireHandoffPeerForSpec(r *http.Request, doc api.Document) error {
-	if peerProtocolOf(r) >= api.HandoffProtocolVersion {
+	if peerProtocolOf(r) >= api.FinishProtocolVersion {
 		return nil
 	}
 	if doc.Path == "spec.md" && board.HandoffToFrom(doc.Text) != "" {
-		return apiError(api.CodeProtocolIncompatible, "writing HANDOFF_TO requires protocol "+strconv.Itoa(api.HandoffProtocolVersion))
+		return apiError(api.CodeProtocolIncompatible, "writing HANDOFF_TO requires protocol "+strconv.Itoa(api.FinishProtocolVersion))
 	}
 	return nil
 }

@@ -172,6 +172,23 @@ func (s *Server) importPreparedSource(ctx context.Context, req api.ImportRequest
 		return result, err
 	}
 
+	if s.groupsRetired {
+		for id, card := range snap.Cards {
+			if err := board.CheckRetiredSpec(id, card.Spec); err != nil {
+				return result, importRejected(err.Error())
+			}
+			for name := range card.Documents {
+				if strings.HasPrefix(name, "dispatches/") {
+					return result, importRejected("legacy dispatches are retired")
+				}
+			}
+		}
+		for path := range snap.SharedFiles {
+			if group, _, ok := sharedRecordLocation(path); ok && (group == serviceGroup || group == "00000000-dispatch-group" || board.ValidTaskGroup(group) && !strings.HasPrefix(group, "00000000-")) {
+				return result, importRejected("legacy group records are retired")
+			}
+		}
+	}
 	info, _, err := s.register(api.RegisterProject{Name: req.Project, Remote: req.Remote}, registerMeta{ctx: ctx})
 	if err != nil {
 		return result, err

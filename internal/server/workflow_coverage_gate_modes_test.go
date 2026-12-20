@@ -47,7 +47,7 @@ var workflowSites = []workflowSite{
 		},
 	}},
 	{"http.go", `"POST " + task + "/requests"`, 1, 0, map[string][]string{
-		"requests/create": {`call p.createRequest`},
+		"requests/create": {`s.groupsRetired && (req.Dispatch != nil || req.Kind == api.RequestWrapUp)`, `call p.createRequest`},
 	}},
 
 	{"http.go", `"POST " + task + "/requests/{request}/answer"`, 1, 0, map[string][]string{
@@ -746,7 +746,7 @@ var workflowSites = []workflowSite{
 		},
 	}},
 
-	{"migrate.go", `importPreparedSource`, 30, 0, map[string][]string{
+	{"migrate.go", `importPreparedSource`, 31, 0, map[string][]string{
 		"import/stage": {
 			`!api.ValidProjectName(req.Project)`,
 			`req.Remote != "" && !api.SafeGitRemote(req.Remote)`,
@@ -758,6 +758,12 @@ var workflowSites = []workflowSite{
 			`ctx.Err() != nil`,
 			`!uploaded`,
 			`else`,
+			`s.groupsRetired`,
+			`range snap.Cards`,
+			`range card.Documents`,
+			`strings.HasPrefix(name, "dispatches/")`,
+			`range snap.SharedFiles`,
+			`ok && (group == serviceGroup || group == "00000000-dispatch-group" || board.ValidTaskGroup(group) && !strings.HasPrefix(group, "00000000-"))`,
 			`uploaded && upload.digest != "" && len(snap.Remnants) == 0`,
 			`ctx == nil || ctx.Value(eventOriginKey{}) == nil`,
 			`range plan.addedCards`,

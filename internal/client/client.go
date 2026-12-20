@@ -46,6 +46,7 @@ type Client struct {
 	http     *http.Client
 	clientID string
 	protocol *atomic.Int64
+	retired  *atomic.Bool
 
 	Retries int
 	Backoff time.Duration
@@ -59,7 +60,7 @@ func New(serverURL, clientID string) (*Client, error) {
 	if !api.ValidIdentity(clientID) {
 		return nil, fmt.Errorf("client id %q is not a valid identity", clientID)
 	}
-	return &Client{base: u, http: &http.Client{Timeout: 90 * time.Second, Transport: configuredTransport()}, clientID: clientID, protocol: &atomic.Int64{}, Retries: 3, Backoff: 200 * time.Millisecond}, nil
+	return &Client{base: u, http: &http.Client{Timeout: 90 * time.Second, Transport: configuredTransport()}, clientID: clientID, protocol: &atomic.Int64{}, retired: &atomic.Bool{}, Retries: 3, Backoff: 200 * time.Millisecond}, nil
 }
 
 func (c *Client) ClientID() string { return c.clientID }
@@ -208,6 +209,11 @@ func (c *Client) once(ctx context.Context, in call, target string, payload []byt
 		return false, err
 	}
 	req.Header.Set(api.HeaderProtocol, strconv.Itoa(c.requestProtocol()))
+	if os.Getenv("KANDER_COORDINATOR_EXECUTION_ID") != "" {
+		req.Header.Set(api.HeaderOrchestration, "legacy")
+	} else if c.Protocol() >= api.RetirementProtocolVersion && !c.GroupsRetired() {
+		req.Header.Set(api.HeaderOrchestration, "compatible")
+	}
 	req.Header.Set(api.HeaderClientID, c.clientID)
 	req.Header.Set(api.HeaderOperationID, operationID(in.key))
 	for k, vals := range in.headers {
@@ -337,9 +343,12 @@ func (c *Client) CheckCompatible(ctx context.Context) (api.VersionInfo, error) {
 	if api.ProtocolVersion < v.MinProtocol || v.Protocol < api.MinProtocolVersion {
 		return v, &api.Error{Code: api.CodeProtocolIncompatible, Message: fmt.Sprintf("server protocol %d-%d, client protocol %d-%d", v.MinProtocol, v.Protocol, api.MinProtocolVersion, api.ProtocolVersion)}
 	}
+	c.retired.Store(v.MinProtocol >= api.RetirementProtocolVersion)
 	c.protocol.Store(int64(v.Protocol))
 	return v, nil
 }
+
+func (c *Client) GroupsRetired() bool { return c.retired.Load() }
 
 func (c *Client) Protocol() int { return int(c.protocol.Load()) }
 

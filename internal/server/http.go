@@ -209,7 +209,7 @@ func (s *Server) registerRoutes(mux *routeTable) {
 		writeJSONResponse(w, http.StatusOK, api.Health{Status: "ready", Ready: true})
 	})
 	mux.probe("GET /api/v1/version", func(w http.ResponseWriter, r *http.Request) {
-		writeJSONResponse(w, http.StatusOK, api.VersionInfo{Protocol: api.ProtocolVersion, MinProtocol: api.MinProtocolVersion, ServerVersion: s.version})
+		writeJSONResponse(w, http.StatusOK, api.VersionInfo{Protocol: api.ProtocolVersion, MinProtocol: s.minimumProtocol(), ServerVersion: s.version})
 	})
 	mux.HandleFunc("GET /api/v1/projects", s.domain(func(r *http.Request) outcome {
 		q, queryErr := parseQueryValues(r.URL.RawQuery)
@@ -258,6 +258,13 @@ func (s *Server) registerRoutes(mux *routeTable) {
 			return outcome{err: err}
 		}
 		list, err := p.list(r.Context(), query)
+		if err == nil && peerProtocolOf(r) < api.FinishProtocolVersion {
+			for _, task := range list.Tasks {
+				if err := requireFlowPeer(task.Flow); err != nil {
+					return outcome{err: err}
+				}
+			}
+		}
 		return result(http.StatusOK, list, err)
 	})
 	s.projectRoute(mux, "POST /api/v1/projects/{project}/tasks", func(p *project, r *http.Request) outcome {
@@ -367,6 +374,9 @@ func (s *Server) registerRoutes(mux *routeTable) {
 		if err := decode(r, &req); err != nil {
 			return outcome{err: err}
 		}
+		if s.groupsRetired && (req.Dispatch != nil || req.Kind == api.RequestWrapUp) {
+			return outcome{err: retiredOperation()}
+		}
 		return p.createRequest(scopeOf(r), r.PathValue("task"), req)
 	})
 	s.projectRoute(mux, "POST "+task+"/requests/{request}/answer", func(p *project, r *http.Request) outcome {
@@ -433,23 +443,23 @@ func (s *Server) projectRoute(mux *routeTable, pattern string, fn func(*project,
 
 	read := strings.HasPrefix(pattern, http.MethodGet+" ") && pattern != projectEvents && pattern != projectEventsHistory && pattern != taskListRoute
 	mux.HandleFunc(pattern, s.domain(func(r *http.Request) outcome {
+		if s.groupsRetired && r.Method != http.MethodGet && (r.PathValue("group") != "" || strings.Contains(pattern, "/dispatches/")) {
+			return outcome{err: retiredOperation()}
+		}
 		p, err := s.project(r.PathValue("project"))
 		if err != nil {
 			return outcome{err: err}
 		}
-		return func() outcome {
-			if !read {
-				if err := p.requireHandoffPeerForTaskWrite(r); err != nil {
-					return outcome{err: err}
-				}
-				return fn(p, r)
-			}
+		if read {
 			if err := p.lockBoard(); err != nil {
 				return outcome{err: err}
 			}
 			defer p.unlockBoard()
-			return fn(p, r)
-		}()
+		}
+		if err := p.requireHandoffPeerForTask(r); err != nil {
+			return outcome{err: err}
+		}
+		return fn(p, r)
 	}))
 }
 
@@ -463,8 +473,10 @@ func (s *Server) domainWithBodyLimit(bodyLimit int64, fn func(*http.Request) out
 		w.Header().Set(api.HeaderProtocol, strconv.Itoa(api.ProtocolVersion))
 		var out outcome
 		switch peer, err := strconv.Atoi(r.Header.Get(api.HeaderProtocol)); {
-		case err != nil || peer < api.MinProtocolVersion || peer > api.ProtocolVersion:
+		case err != nil || peer < s.minimumProtocol() || peer > api.ProtocolVersion:
 			out = outcome{err: apiError(api.CodeProtocolIncompatible, "client protocol "+r.Header.Get(api.HeaderProtocol)+" is not supported; server speaks "+strconv.Itoa(api.ProtocolVersion))}
+		case s.groupsRetired && (r.Header.Get(api.HeaderOrchestration) != "" || r.Header.Get(api.HeaderCoordinatorBasis) != ""):
+			out = outcome{err: retiredOperation()}
 		case !s.ready.Load():
 			out = outcome{err: apiError(api.CodeNotReady, "server is recovering")}
 		default:
