@@ -1,4 +1,4 @@
-Perform one integrated product acceptance and quality review. Start with the PM contract check and its requirement table, then perform the QA behavior and quality assessment. The PM component owns explicit performance acceptance; the QA component does not duplicate it. Report each root cause once across both components, with PMQA-prefixed finding IDs.
+Perform one integrated product acceptance and quality review. Start with the PM contract check and its requirement table, then perform the QA behavior and quality assessment. The PM component owns explicit performance acceptance; the QA component does not duplicate it. Report each root cause once across both components, with PMQA-prefixed finding IDs. Read the Finding Bar section before you trace anything: it defines ordinary use, the adverse condition classes, and what a gate finding of this role names, and the rules below use those terms.
 
 {{template "role-pm.md" .}}
 

@@ -12,8 +12,8 @@
 - Correctness, readability, and maintainability first. Performance work needs a measurement or other evidence of a bottleneck.
 - Functions and types have a single responsibility. Names express intent; no vague abbreviations or generic names.
 - Validate input at boundaries. Never swallow errors, degrade silently, or mask failures with default values.
-- Add no handling, fallback, retry, or test for an adverse condition that the card does not name (`snippets/card-content.md` "Adverse Conditions"); let the error surface. Keep the handling that exists.
-- Resources, concurrency, and cancellation have explicit ownership and lifecycle; no leaks, races, or unbounded retries and queues.
+- Add no handling, fallback, retry, or test for an adverse condition that the card does not name (`snippets/card-content.md` "Adverse Conditions"); let the error surface. Keep the handling that exists. This does not limit the fix of a `Security` finding or a change that the user asks for.
+- The resources, threads, loops, and timers that the code itself starts have explicit ownership, lifecycle, and cancellation; no leaks, races, or unbounded retries and queues.
 - Logs and error messages never leak credentials, personal data, or internal sensitive information.
 - Tests cover the directly affected behavior, the regression points, and the failure paths of the adverse conditions that the card names.
 - Follow the project's formatting, lint, error-handling, and logging conventions; never disable checks or suppress warnings without an explanation.
