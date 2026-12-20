@@ -794,12 +794,16 @@ theorem witness_non_default_handoff_edge_and_standalone_task2 (cfg : UnifiedConf
     contract := .first (hEdge1020 rfl rfl rfl rfl) rfl rfl rfl true true true he_hc_commitHandoff_noAuth
     valid := heT10HandedOff_inv u3Only30.board rfl }
   let xCommit10N : HandoffCommit c u3Only30 := {
-    pred := 10, succ := 20, edge := hEdge1020 rfl rfl rfl rfl, activeEdge := rfl
-    authTargetMatch := fun h => by
-      change lookup "authStatus" (HandoffContract.enc heHC1) = some (enumV 1) at h
-      have h0 : lookup "authStatus" (HandoffContract.enc heHC1) = some (enumV 0) := by decide
-      rw [h0] at h; cases h
-    write := wCommit10N, isPred := rfl, isHandoff := rfl, distinct := by show (10 : Nat) ≠ 20; decide
+    pred := 10, succ := 20, edge := hEdge1020 rfl rfl rfl rfl, activeEdge := rfl, write := wCommit10N
+    authTargetMatch := ⟨(fun h => by
+      change lookup "authStatus" (HandoffContract.enc heHC3NoAuth) = some (enumV 1) at h
+      have h0 : lookup "authStatus" (HandoffContract.enc heHC3NoAuth) = some (enumV 0) := by decide
+      rw [h0] at h; cases h),
+      (fun h => by
+        change 20 ∈ ([30] : List Nat) at h
+        have hNe : ¬ (20 ∈ ([30] : List Nat)) := by decide
+        exact (hNe h).elim)⟩
+    isPred := rfl, isHandoff := rfl, distinct := by show (10 : Nat) ≠ 20; decide
     succTodo := ⟨heT20Linked, by change heT20Linked ∈ [heT2, heT10Claimed, heT20Linked, heT30]; simp, rfl, rfl⟩
     nextOrder := initJoint, orderEffect := .noneApplicable (fun h => by cases h.1) he_so_no_supersede0 }
   let u4N := xCommit10N.apply
@@ -855,9 +859,9 @@ theorem witness_non_default_handoff_edge_and_standalone_task2 (cfg : UnifiedConf
     contract := .first (hEdge1020 rfl rfl rfl rfl) rfl rfl rfl true true true he_hc_commitHandoff
     valid := heT10HandedOff_inv u3.board rfl }
   let xCommit10 : HandoffCommit c u3 := {
-    pred := 10, succ := 20, edge := hEdge1020 rfl rfl rfl rfl, activeEdge := rfl
-    authTargetMatch := fun _ => List.mem_cons_self
-    write := wCommit10, isPred := rfl, isHandoff := rfl
+    pred := 10, succ := 20, edge := hEdge1020 rfl rfl rfl rfl, activeEdge := rfl, write := wCommit10
+    authTargetMatch := ⟨fun _ => List.mem_cons_self, fun _ => (by decide : lookup "authStatus" (HandoffContract.enc heHC3) = some (enumV 1))⟩
+    isPred := rfl, isHandoff := rfl
     distinct := by show (10 : Nat) ≠ 20; decide
     succTodo := ⟨heT20Linked, by change heT20Linked ∈ [heT2, heT10Claimed, heT20Linked, heT30]; simp, rfl, rfl⟩
     nextOrder := initJoint

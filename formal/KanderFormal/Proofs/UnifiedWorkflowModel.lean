@@ -319,6 +319,15 @@ inductive ContractUpdate (pm : Params) (mt : BoardState) (taskID : Nat) (kind : 
       (ok : step HandoffContract.M pm before
         ⟨"commitHandoff",[natV gen,boolV worktree,boolV target,boolV base]⟩ = some after) :
       ContractUpdate pm mt taskID kind gen beforeEdge before (some (pred, succ)) after
+  | firstWithAuth {pred succ pre after} (hasEdge : mt.hasHandoffEdge pred succ)
+      (edgeMatch : beforeEdge = some (pred, succ))
+      (transfer : kind = .handoff) (isPred : taskID = pred)
+      (grantOk : step HandoffContract.M pm before
+        ⟨"grantAuth",[boolV false,boolV true,boolV true,boolV true]⟩ = some pre)
+      (worktree target base : Bool)
+      (ok : step HandoffContract.M pm pre
+        ⟨"commitHandoff",[natV gen,boolV worktree,boolV target,boolV base]⟩ = some after) :
+      ContractUpdate pm mt taskID kind gen beforeEdge before (some (pred, succ)) after
   | head {pred succ after} (hasEdge : mt.hasHandoffEdge pred succ)
       (isHead : ¬ mt.isHandoffSucc pred)
       (edgeReady : beforeEdge = none ∨ beforeEdge = some (pred, succ))
@@ -489,9 +498,9 @@ structure HandoffCommit (cfg : UnifiedConfig) (u : UnifiedState) where
   succ : Nat
   edge : u.board.hasHandoffEdge pred succ
   activeEdge : u.control.handoffActiveEdge = some (pred, succ)
-  authTargetMatch : lookup "authStatus" u.control.handoff = some (enumV 1) →
-    succ ∈ u.control.handoffAuthTargets
   write : TaskWrite cfg u
+  authTargetMatch : lookup "authStatus" write.handoff = some (enumV 1) ↔
+    succ ∈ u.control.handoffAuthTargets
   isPred : write.m.taskID = pred
   isHandoff : write.kind = .handoff
   distinct : pred ≠ succ
