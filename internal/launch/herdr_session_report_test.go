@@ -508,36 +508,6 @@ func runJSON(run func() int) (int, string, string) {
 	return commandtest.Capture(func() int { return commandtest.Run(c, "--json") })
 }
 
-func TestReconcileOutcomeWithJSON(t *testing.T) {
-	blocked := board.CoordinatorCheckpoint{Members: map[string]board.CoordinatorMember{"a": {Blocked: &board.CoordinatorBlock{Reason: "x"}}, "b": {}}}
-	for _, tc := range []struct {
-		name   string
-		c      board.CoordinatorCheckpoint
-		err    error
-		status int
-		result string
-		notice string
-	}{
-		{"complete", board.CoordinatorCheckpoint{Members: map[string]board.CoordinatorMember{"a": {}}}, nil, 0, "complete", ""},
-		{"partial", blocked, nil, 3, "partial", ""},
-		{"failed", blocked, &board.CoordinatorBlockedError{Group: "g", Reason: "x"}, 1, "failed", "reconcile_blocked"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			status, stdout, stderr := runJSON(func() int { return finishReconcile(tc.c, tc.err) })
-			testassert.False(t, status != tc.status || stderr != "", "status=%d stderr=%q", status, stderr)
-			var decoded struct {
-				Result  string           `json:"result"`
-				Notices []command.Notice `json:"notices"`
-			}
-			e := json.Unmarshal([]byte(stdout), &decoded)
-			testassert.False(t, e != nil || decoded.Result != tc.result, "%s %v", stdout, e)
-			testassert.False(t, (tc.notice == "") != (len(decoded.Notices) == 0) || len(decoded.Notices) > 0 && decoded.Notices[0].Code != tc.notice, "notices=%+v", decoded.Notices)
-		})
-	}
-	status, stdout, stderr := runJSON(func() int { return finishReconcile(board.CoordinatorCheckpoint{}, errors.New("checkpoint CAS")) })
-	testassert.False(t, status != 1 || stdout != "" || !strings.Contains(stderr, `"error":{"code":"failed","message":"checkpoint CAS"}`), "refused: status=%d stdout=%q stderr=%q", status, stdout, stderr)
-}
-
 func TestPrepareLaunchRefusesTerminalLaunchersWithJSON(t *testing.T) {
 	for _, launcher := range []string{"foreground", "console"} {
 		status, stdout, stderr := runJSON(func() int {
@@ -556,29 +526,6 @@ func TestPrepareLaunchRefusesTerminalLaunchersWithJSON(t *testing.T) {
 			t.Fatalf("%s: stderr=%q %v", launcher, stderr, err)
 		}
 	}
-}
-
-func TestReleaseResultWithJSON(t *testing.T) {
-	f := newReleaseFixture(t)
-	status, stdout, stderr := commandtest.Capture(func() int { return RunCoordinatorRemote([]string{"--json", "release", "--end-execution", f.path}) })
-	testassert.False(t, status != 0 || stderr != "", "status %d\nstdout=%s\nstderr=%s", status, stdout, stderr)
-	var object struct {
-		Claim   map[string]any   `json:"claim"`
-		Notices []command.Notice `json:"notices"`
-	}
-	err := json.Unmarshal([]byte(stdout), &object)
-	testassert.False(t, err != nil || object.Claim["status"] != "released", "result %s: %v", stdout, err)
-	testassert.False(t, len(object.Notices) != 1 || object.Notices[0].Code != "coordinator_release_final" || !strings.Contains(object.Notices[0].Message, f.group), "notices %+v", object.Notices)
-}
-
-func TestReleaseArgumentErrorsWithJSON(t *testing.T) {
-	f := newReleaseFixture(t)
-	f.requests.Store(0)
-	for _, args := range [][]string{{"release", f.path}, {"release", f.path, "--end-execution"}, {"claim", "--end-execution", f.path}} {
-		status, stdout, stderr := commandtest.Capture(func() int { return RunCoordinatorRemote(append([]string{"--json"}, args...)) })
-		testassert.False(t, status != 2 || stdout != "" || !strings.Contains(stderr, `"code":"usage"`), "%v: status %d\nstdout=%s\nstderr=%s", args, status, stdout, stderr)
-	}
-	testassert.Eq(t, f.requests.Load(), 0, "the commands sent")
 }
 
 func stubKimiDiscovery(t *testing.T, id string) {

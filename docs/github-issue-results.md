@@ -55,7 +55,7 @@ package registers an observer at init. It records whether the moved card's work 
 was ready before a CLI `kander move` into `done/`, `archived/` or `trash/`, and after
 a successful, non-replayed move prints a stderr notice when the set became ready and
 the mode is not `off`. The notice names the issue, the anchor, the mode and the
-`--action inspect` command; stdout, exit code and dispatch JSON are unchanged, and TUI
+`--action inspect` command; stdout and exit code are unchanged, and TUI
 moves print nothing. A board read failure skips the notice and a configuration
 read failure prints one "notice unavailable" line; neither changes the move.
 

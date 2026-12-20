@@ -33,7 +33,7 @@ func legacyAttempts(tx *Transaction, task string) ([]ExecutionRecord, error) {
 			continue
 		}
 		if _, dup := byPrevious[pending.PreviousID]; dup {
-			return nil, coordinatorError("start lineage cycle")
+			return nil, recordConflict("start lineage cycle")
 		}
 		byPrevious[pending.PreviousID] = pending
 	}
@@ -50,11 +50,11 @@ func legacyAttempts(tx *Transaction, task string) ([]ExecutionRecord, error) {
 		ordered = append(ordered, next)
 	}
 	if len(ordered) != len(byPrevious) {
-		return nil, coordinatorError("start retry lacks rollback original")
+		return nil, recordConflict("start retry lacks rollback original")
 	}
 	for i := 1; i < len(ordered); i++ {
 		if p := ordered[i-1]; p.Status != ExecutionRolledBack || p.FinishedRevision >= ordered[i].Revision {
-			return nil, coordinatorError("start retry lacks rollback original")
+			return nil, recordConflict("start retry lacks rollback original")
 		}
 	}
 	return ordered, nil
@@ -177,7 +177,7 @@ func storeLegacyTakeover(tx *Transaction, s Snapshot, l *executionLedger) error 
 		return err
 	}
 	if !ok {
-		return coordinatorError("start attempt original")
+		return recordConflict("start attempt original")
 	}
 	retired := attempt
 	retired.Schema, retired.Status, retired.FinishedRevision = executionSchema, ExecutionHandedOff, s.Revision

@@ -78,13 +78,13 @@ theorem member_ready {p : Plan} (closed : ∀ i, i < p.count → st.has i = true
   rfl
 
 theorem projected_query (p : Plan) (st : St) (room : p.count < p.closed.length) :
-    NormalGroup.roleReady (enc 2 p.closed.length (project p st)) = doneReadyS 2 (project p st) := by
+    ReviewedTransfer.roleReady (enc 2 p.closed.length (project p st)) = doneReadyS 2 (project p st) := by
   let params : Params := fun _ => p.closed.length
   have h := ev_doneReady (roles := Machines.ReviewObligation.productionRoles) (p := params)
     (st := project p st) (args := []) (bnd := []) (Nat.le_of_lt room)
   have slots : lookup "has" (enc 2 p.closed.length (project p st)) =
       some (.arr ((List.range p.closed.length).map (fun i => boolV (st.has i)))) := rfl
-  simp only [NormalGroup.roleReady, slots, List.length_map, List.length_range]
+  simp only [ReviewedTransfer.roleReady, slots, List.length_map, List.length_range]
   change (eval (E Machines.ReviewObligation.productionRoles params (project p st) [] [])
     Machines.ReviewObligation.doneReady == some (boolV true)) = _
   rw [h]

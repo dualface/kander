@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"slices"
 	"strings"
 
@@ -10,23 +9,9 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 )
 
-func (p *project) checkStandalonePrerequisites(taskID string, snapshot *api.BranchSnapshot, attest *api.PrerequisiteAttestation) (bool, error) {
-	var hasDelivery bool
-	err := p.readTx(context.Background(), func(r *board.ReadTx) error {
-		snap, err := r.Snapshot(taskID)
-		if err != nil {
-			return err
-		}
-		var checkErr error
-		hasDelivery, checkErr = p.checkStandalonePrerequisitesTx(r, snap, snapshot, attest)
-		return checkErr
-	})
-	return hasDelivery, err
-}
-
 func (p *project) checkStandalonePrerequisitesTx(r *board.ReadTx, snap board.Snapshot, snapshot *api.BranchSnapshot, attest *api.PrerequisiteAttestation) (bool, error) {
 	if board.TaskGroupFrom(snap.Text) != "" {
-		return false, nil
+		return false, retiredOperation()
 	}
 	rootID := snap.Entry.TaskID
 	directRaw, err := board.PrerequisiteIDsFrom(snap.Text, rootID)
@@ -37,35 +22,12 @@ func (p *project) checkStandalonePrerequisitesTx(r *board.ReadTx, snap board.Sna
 		return false, nil
 	}
 	snapshots := map[string]board.Snapshot{rootID: snap}
-	var membershipLoaded bool
-	var membership board.Membership
 	expandIDs := func(ownerID string, raw []string) ([]string, error) {
 		var expanded []string
 		seen := make(map[string]struct{}, len(raw))
 		for _, ref := range raw {
 			if board.ValidTaskGroup(ref) {
-				if !membershipLoaded {
-					m, err := r.GroupMembership()
-					if err != nil {
-						return nil, err
-					}
-					membership = m
-					membershipLoaded = true
-				}
-				if err := membership.ErrFor(ref); err != nil {
-					return nil, err
-				}
-				members := membership.Groups[ref]
-				if len(members) == 0 {
-					return nil, apiError(api.CodeBoardRejected, config.Text("board.task_references_a_missing_prerequisite_id", ownerID, ref))
-				}
-				for _, memberID := range members {
-					if _, dup := seen[memberID]; !dup {
-						seen[memberID] = struct{}{}
-						expanded = append(expanded, memberID)
-					}
-				}
-				continue
+				return nil, retiredOperation()
 			}
 			if _, ok := snapshots[ref]; !ok {
 				exists, err := r.TaskExists(ref)

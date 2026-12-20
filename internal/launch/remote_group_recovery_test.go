@@ -4,209 +4,24 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
-	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
-	"github.com/dualface/kander/v2/internal/board/boardtest"
-	"github.com/dualface/kander/v2/internal/client"
-	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/remote"
-	"github.com/dualface/kander/v2/internal/server"
 	"github.com/dualface/kander/v2/internal/terminal"
 	"github.com/dualface/kander/v2/internal/testassert"
 	"github.com/dualface/kander/v2/internal/testkit"
 	"github.com/dualface/kander/v2/internal/version"
 )
-
-type lostRecoveryResponse struct {
-	remote.ProjectService
-	hidden bool
-}
-
-func (p *lostRecoveryResponse) CoordinatorAction(ctx context.Context, key, group, action string, input any, proof client.Claim) (board.CoordinatorCheckpoint, error) {
-	value, err := p.ProjectService.CoordinatorAction(ctx, key, group, action, input, proof)
-	if err == nil && !p.hidden {
-		p.hidden = true
-		return board.CoordinatorCheckpoint{}, io.ErrUnexpectedEOF
-	}
-	return value, err
-}
-func TestRemoteGroupRecoveryReplaysFrozenRequestAfterUnknownResponse(t *testing.T) {
-	var elapsed atomic.Int64
-	initial := time.Now().UTC()
-	srv, err := server.Open(server.Options{DataDir: t.TempDir(), Now: func() time.Time { return initial.Add(time.Duration(elapsed.Load())) }, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
-	testassert.NoErr(t, err)
-	httpServer := httptest.NewServer(srv.Handler())
-	t.Cleanup(func() { httpServer.Close(); _ = srv.Close() })
-	cwd := t.TempDir()
-	t.Chdir(cwd)
-	forbidden := filepath.Join(cwd, "forbidden-board")
-	t.Setenv(board.EnvBoardDir, forbidden)
-	home := filepath.Join(t.TempDir(), "client")
-	t.Setenv(remote.EnvClientHome, home)
-	cfg := config.DefaultConfig()
-	cfg.Server.URL = httpServer.URL
-	cfg.Project.Name = "recovery-client"
-	session, err := remote.Open(t.Context(), cfg, cwd)
-	testassert.NoErr(t, err)
-	group := "20261112-recovery-client-group"
-	var members []string
-	for _, slug := range []string{"recover-one", "recover-two"} {
-		task, err := session.Project.NewTask(t.Context(), "", api.NewTask{Type: "chore", Slug: slug, Title: "Recover a lost member", Language: "en"})
-		testassert.NoErr(t, err)
-		text := strings.ReplaceAll(task.Text, "<FILL_IN>", "filled")
-		text = strings.Replace(text, "- TASK_GROUP:", "- TASK_GROUP: "+group, 1)
-		text = strings.Replace(text, "- SIZE: small\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: small\n- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n", 1)
-		text = strings.Replace(text, "- SIZE: large\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: large\n- DIFFICULTY: hard\n- RISK: high\n- SCALE: M\n", 1)
-		text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: PASS\nCARD_REVIEW: PASS\n", 1)
-		task, err = session.Project.PutDocument(t.Context(), "", task.TaskID, api.Document{Path: "spec.md", Text: text, ExpectedRevision: task.Revision}, nil)
-		testassert.NoErr(t, err)
-		task, err = session.Project.Move(t.Context(), "", task.TaskID, api.Move{State: "todo"}, nil)
-		testassert.NoErr(t, err)
-		members = append(members, task.TaskID)
-	}
-	coordinator, err := session.AcquireCoordinator(t.Context(), board.CoordinatorClaim{GroupID: group, Owner: "codex", Token: "public-label", Basis: "confirmed recovery fixture", Members: members}, "confirmed recovery fixture")
-	testassert.NoErr(t, err)
-	other, err := client.New(httpServer.URL, "predecessor-host")
-	testassert.NoErr(t, err)
-	taskGrant, err := other.Project(session.Info.ID).Claim(t.Context(), "", members[0], api.ClaimRequest{BranchMode: "main-develop", ClientID: "predecessor-host", ExecutionID: "predecessor-execution", Owner: "codex"})
-	testassert.NoErr(t, err)
-	proof, err := session.CoordinatorAuthority(group, nil)
-	testassert.NoErr(t, err)
-	reconcile := board.CoordinatorReconcile{GroupID: group, ExpectedRevision: coordinator.Checkpoint.Revision, Authority: coordinator.Checkpoint.Authority, Members: map[string]board.CoordinatorObservation{}}
-	for _, id := range members {
-		task, err := session.Project.Show(t.Context(), id)
-		testassert.NoErr(t, err)
-		reconcile.Members[id] = board.CoordinatorObservation{Revision: task.Revision}
-	}
-	reconcile.Members[members[0]] = board.CoordinatorObservation{Revision: taskGrant.Task.Revision, DispatchID: "missing-round", Epoch: 1}
-	blocked, err := session.Project.CoordinatorAction(t.Context(), "", group, "reconcile", api.GroupReconcile{Request: reconcile}, proof)
-	testassert.NoErr(t, err)
-	request := board.CoordinatorRecover{GroupID: group, Member: members[0], ExpectedRevision: blocked.Revision, ExpectedEpoch: blocked.Authority.Epoch, Decision: "user explicitly recovers the lost member", Reason: "restore the execution cycle"}
-	elapsed.Store(int64(45 * time.Second))
-	testassert.NoErr(t, testassert.ErrOf(session.Project.RenewGroup(t.Context(), group, proof)))
-	elapsed.Store(int64(91 * time.Second))
-	service := session.Project
-	session.Project = &lostRecoveryResponse{ProjectService: service}
-	testassert.Err(t, testassert.ErrOf(recoverRemoteCoordinatorMember(t.Context(), session, request)), "hidden response reported as success")
-	after, err := service.Show(t.Context(), members[0])
-	testassert.False(t, err != nil || after.Claim.Generation != 2, "server did not commit recovery: %+v %v", after, err)
-
-	credentials, err := remote.Credentials(home)
-	testassert.False(t, err != nil || len(credentials) != 1, "credentials: %+v %v", credentials, err)
-	testassert.NoErr(t, remote.RemoveCredential(home, credentials[0]))
-	elapsed.Store(int64(200 * time.Second))
-	reopened := *session
-	reopened.Project = service
-	value, err := recoverRemoteCoordinatorMember(t.Context(), &reopened, request)
-	testassert.False(t, err != nil || len(value.Recoveries) != 1, "frozen retry: %+v %v", value, err)
-	replay, err := recoverRemoteCoordinatorMember(t.Context(), &reopened, request)
-	testassert.False(t, err != nil || replay.ContentHash != value.ContentHash, "completed retry: %+v %v", replay, err)
-	final, err := service.Show(t.Context(), members[0])
-	testassert.False(t, err != nil || final.Revision != after.Revision || final.Claim.Generation != 2, "recovery repeated the reset")
-	testassert.True(t, os.IsNotExist(testassert.ErrOf(os.Lstat(forbidden))), "recovery used local board")
-}
-
-type retryRecoveryService struct {
-	remote.ProjectService
-	failure error
-	keys    []string
-}
-
-func (p *retryRecoveryService) CoordinatorAction(_ context.Context, key, group, action string, input any, proof client.Claim) (board.CoordinatorCheckpoint, error) {
-	p.keys = append(p.keys, key)
-	return board.CoordinatorCheckpoint{}, p.failure
-}
-
-func TestRemoteGroupRecoveryHTTPFailures(t *testing.T) {
-	for _, tc := range []struct {
-		status      int
-		code, phase string
-	}{
-		{408, api.CodeInvalidRequest, "pending"},
-		{429, api.CodeInvalidRequest, "pending"},
-		{500, api.CodeInvalidRequest, "pending"},
-		{409, api.CodeRevisionConflict, "failed"},
-		{409, api.CodeTakenOver, "failed"},
-		{400, api.CodeInvalidRequest, "failed"},
-	} {
-		t.Run(strconv.Itoa(tc.status)+"/"+tc.code, func(t *testing.T) {
-			service := &retryRecoveryService{failure: &api.Error{Status: tc.status, Code: tc.code}}
-			session := &remote.Session{Home: t.TempDir(), Project: service}
-			request := board.CoordinatorRecover{GroupID: "test-group", Member: "test-task"}
-
-			journal, _, err := session.BeginAction("coordinator-recover", request)
-			testassert.NoErr(t, err)
-			journal.Value.Phase = "pending"
-			journal.Value.Result, err = json.Marshal(coordinatorRecoveryCall{Schema: 1, Key: "original", Input: api.GroupRecover{Request: request}})
-			testassert.NoErr(t, err)
-			testassert.NoErr(t, journal.Save())
-			testassert.NoErr(t, journal.Close())
-			testassert.Err(t, testassert.ErrOf(recoverRemoteCoordinatorMember(t.Context(), session, request)), "expected service failure")
-			stored, found, err := session.PeekAction("coordinator-recover", request)
-			testassert.False(t, err != nil || !found || stored.Phase != tc.phase, "phase=%q found=%t err=%v, want %q", stored.Phase, found, err, tc.phase)
-			if tc.phase == "pending" {
-				service.failure = nil
-				_, err := recoverRemoteCoordinatorMember(t.Context(), session, request)
-				testassert.False(t, err != nil || !slices.Equal(service.keys, []string{"original", "original"}), "retry keys=%v err=%v", service.keys, err)
-			}
-		})
-	}
-}
-
-func TestIntegrationCommandRequiresConfiguredService(t *testing.T) {
-	setupBoard(t)
-	cfg := envConfig("claude", "tmux", nil)
-	testassert.Eq(t, runRemoteIntegration(context.Background(), cfg, []string{"integrate", filepath.Join(t.TempDir(), "input.json")}), 1, "unconfigured integration code")
-}
-
-func TestIntegrationCommandValidatesInputWithoutLocalBoard(t *testing.T) {
-	setupBoard(t)
-	cwd := t.TempDir()
-	t.Chdir(cwd)
-	forbidden := filepath.Join(cwd, "forbidden-board")
-	t.Setenv(board.EnvBoardDir, forbidden)
-	t.Setenv(remote.EnvClientHome, filepath.Join(t.TempDir(), "client"))
-	srv, err := server.Open(server.Options{DataDir: filepath.Join(t.TempDir(), "server"), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
-	testassert.NoErr(t, err)
-	hs := httptest.NewServer(srv.Handler())
-	t.Cleanup(func() { hs.Close(); _ = srv.Close() })
-	cfg := envConfig("claude", "tmux", nil)
-	cfg.Server.URL, cfg.Project.Name = hs.URL, "integration-input"
-	testassert.NoErr(t, testassert.ErrOf(config.Save(cfg)))
-	for _, test := range []struct {
-		name string
-		data []byte
-		code int
-	}{
-		{"invalid-utf8", []byte{0xff}, 2},
-		{"oversized", make([]byte, 65537), 2},
-		{"unknown-field", []byte(`{"unknown":true}`), 1},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			path := filepath.Join(cwd, test.name+".json")
-			testassert.NoErr(t, os.WriteFile(path, test.data, 0600))
-			code, out := captureStdout(t, func() int { return RunCoordinatorRemote([]string{"integrate", path}) })
-			testassert.False(t, code != test.code || len(out) != 0, "code=%d output=%s", code, out)
-		})
-	}
-	testassert.True(t, os.IsNotExist(testassert.ErrOf(os.Lstat(forbidden))), "integration command touched local board")
-}
 
 type projectKeyBackend struct {
 	terminal.Backend
@@ -355,91 +170,6 @@ func TestRemoteNativeResumeUsesProjectDirForSessionKey(t *testing.T) {
 	testassert.Eq(t, probe.created[0].session, wantSession, "native resume CreateContainer session")
 }
 
-func TestReconcileRunsTheGroupEvidenceCleanup(t *testing.T) {
-	f := newReconcileFixture(t)
-	var groups, dirs []string
-	saved := cleanGroupEvidence
-	t.Cleanup(func() { cleanGroupEvidence = saved })
-	cleanGroupEvidence = func(_ context.Context, _ *remote.Session, group, dir string) remote.EvidenceCleanupReport {
-		groups, dirs = append(groups, group), append(dirs, dir)
-		return remote.EvidenceCleanupReport{Err: errors.New("remote unreachable in the fixture")}
-	}
-	status, stdout, stderr := f.run()
-	testassert.Eq(t, status, 0, "status %d: %s %s", status, stdout, stderr)
-	testassert.False(t, len(groups) != 1 || groups[0] != f.group || dirs[0] != f.clone, "cleanup calls: %v %v", groups, dirs)
-	testassert.Contains(t, stderr, "remote unreachable in the fixture", "stderr")
-}
-
-func TestReconcileOfAnUnsettledGroupKeepsItsEvidence(t *testing.T) {
-	f := newReconcileFixture(t)
-	before := runGit(t, f.clone, "ls-remote", "--refs", "origin")
-	status, stdout, stderr := f.run()
-	testassert.False(t, status != 0 || strings.Contains(stderr, "warning"), "status %d: %s %s", status, stdout, stderr)
-	after := runGit(t, f.clone, "ls-remote", "--refs", "origin")
-	testassert.False(t, after != before || !strings.Contains(after, "refs/heads/kander/"), "refs changed:\n%s\n%s", before, after)
-}
-
-func TestRemoveMemberCommandThroughTheService(t *testing.T) {
-	srv, err := server.Open(server.Options{DataDir: t.TempDir(), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
-	testassert.NoErr(t, err)
-	httpServer := httptest.NewServer(srv.Handler())
-	t.Cleanup(func() { httpServer.Close(); _ = srv.Close() })
-	cwd := t.TempDir()
-	t.Chdir(cwd)
-	forbidden := filepath.Join(cwd, "forbidden-board")
-	t.Setenv(board.EnvBoardDir, forbidden)
-	t.Setenv(remote.EnvClientHome, filepath.Join(t.TempDir(), "client"))
-	cfg := config.DefaultConfig()
-	cfg.Server.URL = httpServer.URL
-	cfg.Project.Name = "remove-member-client"
-	session, err := remote.Open(t.Context(), cfg, cwd)
-	testassert.NoErr(t, err)
-	group := "20261118-remove-client-group"
-	var members []string
-	for _, slug := range []string{"remove-one", "remove-two"} {
-		task, err := session.Project.NewTask(t.Context(), "", api.NewTask{Type: "chore", Slug: slug, Title: "Leave a group", Language: "en"})
-		testassert.NoErr(t, err)
-		text := strings.ReplaceAll(task.Text, "<FILL_IN>", "filled")
-		text = strings.Replace(text, "- TASK_GROUP:", "- TASK_GROUP: "+group, 1)
-		text = strings.Replace(text, "- SIZE: small\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: small\n- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n", 1)
-		text = strings.Replace(text, "- SIZE: large\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: large\n- DIFFICULTY: hard\n- RISK: high\n- SCALE: M\n", 1)
-		text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: PASS\nCARD_REVIEW: PASS\n", 1)
-		task, err = session.Project.PutDocument(t.Context(), "", task.TaskID, api.Document{Path: "spec.md", Text: text, ExpectedRevision: task.Revision}, nil)
-		testassert.NoErr(t, err)
-		task, err = session.Project.Move(t.Context(), "", task.TaskID, api.Move{State: "todo"}, nil)
-		testassert.NoErr(t, err)
-		members = append(members, task.TaskID)
-	}
-	grant, err := session.AcquireCoordinator(t.Context(), board.CoordinatorClaim{GroupID: group, Owner: "codex", Token: "public-label", Basis: "confirmed removal fixture", Members: members}, "confirmed removal fixture")
-	testassert.NoErr(t, err)
-	c := grant.Checkpoint
-	path := filepath.Join(t.TempDir(), "request.json")
-	b, _ := json.Marshal(board.CoordinatorRemoveMember{GroupID: group, Member: members[0], ExpectedRevision: c.Revision, ExpectedEpoch: c.Authority.Epoch, Decision: "user-decision", Reason: "depends on another group"})
-	testassert.NoErr(t, os.WriteFile(path, b, 0o600))
-	status, out := captureStdout(t, func() int { return runRemoteCoordinator(t.Context(), cfg, []string{"remove-member", path}) })
-	testassert.Eq(t, status, 0, "status %d: %s", status, out)
-	var printed board.CoordinatorCheckpoint
-	err = json.Unmarshal(out, &printed)
-	testassert.False(t, err != nil || len(printed.Members) != 1 || len(printed.Removals) != 1 || printed.Revision != c.Revision+1, "%+v %v", printed, err)
-	task, err := session.Project.Show(t.Context(), members[0])
-	testassert.False(t, err != nil || board.TaskGroupFrom(task.Text) != "", "%+v %v", task, err)
-
-	status, _ = captureStdout(t, func() int { return runRemoteCoordinator(t.Context(), cfg, []string{"remove-member", path}) })
-	testassert.False(t, status == 0, "a request on the old revision was accepted")
-	testassert.True(t, os.IsNotExist(testassert.ErrOf(os.Lstat(forbidden))), "the command used the local board")
-}
-
-func TestRemoveMemberCommandRefusesAStartedMemberLocally(t *testing.T) {
-	root, task, _, c := launchCoordinatorFixture(t)
-	path := filepath.Join(t.TempDir(), "request.json")
-	request := board.CoordinatorRemoveMember{GroupID: c.GroupID, Member: task, ExpectedRevision: c.Revision, ExpectedEpoch: c.Authority.Epoch, Decision: "user-decision", Reason: "depends on another group"}
-	b, _ := json.Marshal(request)
-	testassert.NoErr(t, os.WriteFile(path, b, 0o600))
-	testassert.NotEq(t, RunCoordinatorRemote([]string{"remove-member", path}), 0, "a started member left the group")
-	after, err := boardtest.ReadCoordinatorCheckpoint(root, c.GroupID)
-	testassert.False(t, err != nil || after.Revision != c.Revision || len(after.Members) != 1, "%+v %v", after, err)
-}
-
 func TestRemoteResultLaunchUsesFrozenCardAndPreservesUnknownTaskFile(t *testing.T) {
 	testkit.SkipOnWindows(t, "POSIX terminal fixture")
 	root, _, _ := setupBoard(t)
@@ -586,66 +316,6 @@ func TestRemoteStartRefusesUnknownAgents(t *testing.T) {
 	testassert.Eq(t, string(before), string(after), "a refused start touched a terminal")
 	current, err := direct.Project.Show(t.Context(), task.TaskID)
 	testassert.False(t, err != nil || current.State != "todo" || current.Claim != nil, "a refused start changed the card: %+v %v", current, err)
-}
-
-func TestResumeRoundShapeRefusalUsesTheDispatchEvidenceCode(t *testing.T) {
-	writeEvidence := func(t *testing.T, data string) string {
-		t.Helper()
-		path := filepath.Join(t.TempDir(), "evidence.json")
-		testassert.NoErr(t, os.WriteFile(path, []byte(data), 0o600))
-		return path
-	}
-	for _, tc := range []struct {
-		name    string
-		options func(*testing.T) DispatchOptions
-		key     string
-	}{
-		{"default-fix", func(*testing.T) DispatchOptions { return DispatchOptions{} }, "remote.resume_round_default_fix"},
-		{"wrap-up", func(*testing.T) DispatchOptions { return DispatchOptions{Kind: "wrap-up"} }, "remote.resume_round_shape_wrap-up"},
-		{"sync-fix", func(t *testing.T) DispatchOptions {
-			return DispatchOptions{Kind: "sync", EvidenceFile: writeEvidence(t, `{"fix":{"batch_id":"x"}}`)}
-		}, "remote.resume_round_shape_sync"},
-		{"fix-wrap", func(t *testing.T) DispatchOptions {
-			return DispatchOptions{Kind: "fix", EvidenceFile: writeEvidence(t, `{"wrap_up":{}}`)}
-		}, "remote.resume_round_shape_fix"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			err := checkResumeRound(tc.options(t), "message", "", 120)
-			var boardErr *board.Error
-			testassert.True(t, errors.As(err, &boardErr), "error %T %v is not a board error", err, err)
-			want := config.Text(tc.key)
-			testassert.NotEq(t, want, tc.key, "catalog has no text for")
-			code, message := command.Describe(err)
-			testassert.False(t, code != "board.dispatch_evidence_invalid" || message != want, "describe = %q %q, want board.dispatch_evidence_invalid %q", code, message, want)
-		})
-	}
-	if code, _ := command.Describe(checkResumeRound(DispatchOptions{Kind: "sync"}, "message", "", 90000)); code != command.CodeFailed {
-		t.Fatalf("timeout bound code %q, want %s", code, command.CodeFailed)
-	}
-}
-
-func TestResumeRoundRecoveryKeepsMessageFileOnEveryPlatform(t *testing.T) {
-	for _, tc := range []struct {
-		name         string
-		windows      bool
-		file, quoted string
-	}{
-		{"POSIX", false, "/tmp/a file's message.txt", `'/tmp/a file'"'"'s message.txt'`},
-		{"Windows", true, `C:\a file's dir\message.txt`, `'C:\a file''s dir\message.txt'`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			saved := runtimeWindows
-			runtimeWindows = func() bool { return tc.windows }
-			t.Cleanup(func() { runtimeWindows = saved })
-			unresolved := &UnresolvedError{TaskID: "round-task", Command: "kander", resumeRound: &resumeRoundFailure{
-				RequestID: "request-id", Options: DispatchOptions{Kind: "sync"}, MessageFile: tc.file, Timeout: 600,
-			}}
-			want := "kander notify round-task --kind sync --message-file " + tc.quoted + " --timeout 600"
-			steps := unresolved.NextSteps()
-			testassert.Contains(t, strings.Join(steps, "\n"), want, "recovery command lost its message file")
-			testassert.Contains(t, unresolvedFailure(unresolved).Error(), want, "JSON error lost its message file")
-		})
-	}
 }
 
 func TestKanbanRulesKeepArgvPromisesAndDocumentPane(t *testing.T) {

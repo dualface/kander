@@ -156,7 +156,7 @@ func assertSkipClosed(t *testing.T, env *compositeReviewEnv, cwd, taskID, reason
 func TestReviewSkipBaseTargetCasesAndDirtyRejections(t *testing.T) {
 	t.Run("case a: origin bound with baseline, equal --base, and dirty rejection", func(t *testing.T) {
 		env := newCompositeReviewEnv(t, "skip-case-a", true, false)
-		task, cred := env.createWorkingCard("case-a", "zh-CN", "", "codex", true)
+		task, cred := env.createWorkingCard("case-a", "zh-CN", "codex", true)
 		env.publishBaseline(task.TaskID, env.base, cred)
 
 		writeRepoFile(t, env.repo, "dirty.txt", []byte("untracked\n"))
@@ -180,7 +180,7 @@ func TestReviewSkipBaseTargetCasesAndDirtyRejections(t *testing.T) {
 	t.Run("case b: local bound with baseline and dirty rejection", func(t *testing.T) {
 		env := newCompositeReviewEnv(t, "skip-case-b", false, true)
 		testassert.True(t, api.IsLocalRemote(env.session.Info.Remote), "expected local binding, got %q", env.session.Info.Remote)
-		task, cred := env.createWorkingCard("case-b", "en", "", "agy-1", true)
+		task, cred := env.createWorkingCard("case-b", "en", "agy-1", true)
 		env.publishBaseline(task.TaskID, env.base, cred)
 
 		writeRepoFile(t, env.repo, "dirty.txt", []byte("dirty\n"))
@@ -198,7 +198,7 @@ func TestReviewSkipBaseTargetCasesAndDirtyRejections(t *testing.T) {
 
 	t.Run("case c: bound repo with HEAD equal to baseline yields N/A", func(t *testing.T) {
 		env := newCompositeReviewEnv(t, "skip-case-c", true, false)
-		task, cred := env.createWorkingCard("case-c", "en", "", "codex", true)
+		task, cred := env.createWorkingCard("case-c", "en", "codex", true)
 		env.publishBaseline(task.TaskID, env.c2, cred)
 
 		code, stdout, stderr := runReviewCmd("--json", "skip", env.repo, task.TaskID, "--reason", "research only")
@@ -211,7 +211,7 @@ func TestReviewSkipBaseTargetCasesAndDirtyRejections(t *testing.T) {
 		env := newCompositeReviewEnv(t, "skip-case-d", false, false)
 		nonGitDir := t.TempDir()
 		t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(nonGitDir))
-		task, _ := env.createWorkingCard("case-d", "en", "", "codex", true)
+		task, _ := env.createWorkingCard("case-d", "en", "codex", true)
 
 		code, stdout, stderr := runReviewCmd("--json", "skip", nonGitDir, task.TaskID, "--reason", "non-git workflow")
 		testassert.Eq(t, code, 0, "stderr=%s", stderr)
@@ -221,7 +221,7 @@ func TestReviewSkipBaseTargetCasesAndDirtyRejections(t *testing.T) {
 
 	t.Run("case e: bound repo claimed with --owner (no baseline) uses --base and rejects dirty worktree", func(t *testing.T) {
 		env := newCompositeReviewEnv(t, "skip-case-e", true, false)
-		task, _ := env.createWorkingCard("case-e", "en", "", "codex", true)
+		task, _ := env.createWorkingCard("case-e", "en", "codex", true)
 
 		writeRepoFile(t, env.repo, "dirty.txt", []byte("dirty\n"))
 		env.resetWrites()
@@ -239,7 +239,7 @@ func TestReviewSkipBaseTargetCasesAndDirtyRejections(t *testing.T) {
 	t.Run("case f: unregistered repo project with delivery uses --base and rejects dirty worktree", func(t *testing.T) {
 		env := newCompositeReviewEnv(t, "skip-case-f", false, false)
 		testassert.Eq(t, env.session.Info.Remote, "")
-		task, _ := env.createWorkingCard("case-f", "en", "", "codex", true)
+		task, _ := env.createWorkingCard("case-f", "en", "codex", true)
 
 		writeRepoFile(t, env.repo, "dirty.txt", []byte("dirty\n"))
 		env.resetWrites()
@@ -257,7 +257,7 @@ func TestReviewSkipBaseTargetCasesAndDirtyRejections(t *testing.T) {
 	t.Run("case g: unregistered repo project with --base equal to HEAD creates same-SHA no-delivery plan", func(t *testing.T) {
 		env := newCompositeReviewEnv(t, "skip-case-g", false, false)
 		testassert.Eq(t, env.session.Info.Remote, "")
-		task, _ := env.createWorkingCard("case-g", "en", "", "codex", true)
+		task, _ := env.createWorkingCard("case-g", "en", "codex", true)
 		writeRepoFile(t, env.repo, "dirty.txt", []byte("dirty allowed for no-delivery\n"))
 
 		code, stdout, stderr := runReviewCmd("--json", "skip", env.repo, task.TaskID, "--reason", "research only", "--base", env.c2)
@@ -269,19 +269,6 @@ func TestReviewSkipBaseTargetCasesAndDirtyRejections(t *testing.T) {
 }
 
 func TestReviewSkipRefusalsWithoutWrites(t *testing.T) {
-	t.Run("task group card refused", func(t *testing.T) {
-		env := newCompositeReviewEnv(t, "skip-refuse-group", true, false)
-		task, cred := env.createWorkingCard("grp-member", "en", "20261218-demo-group", "codex", true)
-		env.publishBaseline(task.TaskID, env.base, cred)
-
-		env.resetWrites()
-		code, _, stderr := runReviewCmd("--json", "skip", env.repo, task.TaskID, "--reason", "docs only")
-		testassert.NotEq(t, code, 0)
-		testassert.Contains(t, stderr, "snippets/review-not-applicable.md")
-		testassert.Contains(t, stderr, "orchestrator")
-		testassert.Eq(t, len(env.nonProjectWrites()), 0)
-	})
-
 	t.Run("card not in working refused", func(t *testing.T) {
 		env := newCompositeReviewEnv(t, "skip-refuse-state", false, false)
 		task, err := env.session.Project.NewTask(t.Context(), "", api.NewTask{Type: "chore", Slug: "todo-card", Title: "Todo card", Language: "en"})
@@ -296,7 +283,7 @@ func TestReviewSkipRefusalsWithoutWrites(t *testing.T) {
 
 	t.Run("card with existing different plan refused", func(t *testing.T) {
 		env := newCompositeReviewEnv(t, "skip-refuse-plan", true, false)
-		task, cred := env.createWorkingCard("has-plan", "en", "", "codex", true)
+		task, cred := env.createWorkingCard("has-plan", "en", "codex", true)
 		env.publishBaseline(task.TaskID, env.base, cred)
 		env.createPlan(board.ReviewPlan{
 			Schema: 1, Sealed: false, PlanID: "other-plan-1", Author: "codex", Basis: "existing", CWD: env.repo, ReportLanguage: "en",
@@ -313,7 +300,7 @@ func TestReviewSkipRefusalsWithoutWrites(t *testing.T) {
 
 	t.Run("card with same skip plan ID but different reason refused", func(t *testing.T) {
 		env := newCompositeReviewEnv(t, "skip-refuse-same-id", true, false)
-		task, cred := env.createWorkingCard("same-plan-id", "en", "", "codex", true)
+		task, cred := env.createWorkingCard("same-plan-id", "en", "codex", true)
 		env.publishBaseline(task.TaskID, env.base, cred)
 		code, _, stderr := runReviewCmd("--json", "skip", env.repo, task.TaskID, "--reason", "first reason")
 		testassert.Eq(t, code, 0, "stderr=%s", stderr)
@@ -327,7 +314,7 @@ func TestReviewSkipRefusalsWithoutWrites(t *testing.T) {
 
 	t.Run("missing baseline without --base refused", func(t *testing.T) {
 		env := newCompositeReviewEnv(t, "skip-refuse-nobase", true, false)
-		task, _ := env.createWorkingCard("no-baseline", "en", "", "codex", true)
+		task, _ := env.createWorkingCard("no-baseline", "en", "codex", true)
 
 		env.resetWrites()
 		code, _, stderr := runReviewCmd("--json", "skip", env.repo, task.TaskID, "--reason", "docs only")
@@ -339,7 +326,7 @@ func TestReviewSkipRefusalsWithoutWrites(t *testing.T) {
 
 	t.Run("--base differs from recorded baseline refused", func(t *testing.T) {
 		env := newCompositeReviewEnv(t, "skip-refuse-mismatch", true, false)
-		task, cred := env.createWorkingCard("base-mismatch", "en", "", "codex", true)
+		task, cred := env.createWorkingCard("base-mismatch", "en", "codex", true)
 		env.publishBaseline(task.TaskID, env.base, cred)
 
 		env.resetWrites()
@@ -352,7 +339,7 @@ func TestReviewSkipRefusalsWithoutWrites(t *testing.T) {
 
 	t.Run("--base not ancestor of HEAD and --base in non-Git CWD refused", func(t *testing.T) {
 		env := newCompositeReviewEnv(t, "skip-refuse-ancestry", false, false)
-		task, _ := env.createWorkingCard("non-ancestor", "en", "", "codex", true)
+		task, _ := env.createWorkingCard("non-ancestor", "en", "codex", true)
 
 		gitRepo(t, env.repo, "checkout", "-q", "-b", "side", env.base)
 		writeRepoFile(t, env.repo, "side.txt", []byte("side branch\n"))
@@ -378,7 +365,7 @@ func TestReviewSkipRefusalsWithoutWrites(t *testing.T) {
 func TestReviewSkipRetryAfterInterruptedPlanAndPolicyEnforcement(t *testing.T) {
 	t.Run("retry after plan written and close interrupted", func(t *testing.T) {
 		env := newCompositeReviewEnv(t, "skip-retry", true, false)
-		task, cred := env.createWorkingCard("retry-skip", "en", "", "codex", true)
+		task, cred := env.createWorkingCard("retry-skip", "en", "codex", true)
 		env.publishBaseline(task.TaskID, env.base, cred)
 
 		failedOnce := false
@@ -419,7 +406,7 @@ func TestReviewSkipRetryAfterInterruptedPlanAndPolicyEnforcement(t *testing.T) {
 		testassert.NoErr(t, err)
 		testassert.NoErr(t, env.session.RefreshPolicy(t.Context()))
 
-		task, cred := env.createWorkingCard("policy-skip", "en", "", "codex", true)
+		task, cred := env.createWorkingCard("policy-skip", "en", "codex", true)
 		env.publishBaseline(task.TaskID, env.base, cred)
 
 		code, _, stderr := runReviewCmd("--json", "skip", env.repo, task.TaskID, "--reason", "docs only")
@@ -452,7 +439,7 @@ func TestReviewSkipRetryAfterInterruptedPlanAndPolicyEnforcement(t *testing.T) {
 
 	t.Run("git probe failure with recorded baseline refuses before writing", func(t *testing.T) {
 		env := newCompositeReviewEnv(t, "skip-git-probe-fail", true, false)
-		task, cred := env.createWorkingCard("probe-fail", "en", "", "codex", true)
+		task, cred := env.createWorkingCard("probe-fail", "en", "codex", true)
 		env.publishBaseline(task.TaskID, env.base, cred)
 
 		gitConfig := filepath.Join(env.repo, ".git", "config")

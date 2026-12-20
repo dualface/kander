@@ -7,7 +7,7 @@ This file is the Kander rules entry. It is short on purpose: it names what every
 1. Run `kander config --json` and read the normalized configuration. `kander` means the global `kander` on PATH; Kander has no project install. If reading or validating the configuration fails, stop the affected Kander operations and report; never guess configuration values. Unrelated work continues.
 2. Read `KANDER-BASE-RULES.md`, the tool protocol.
 3. Read `KANDER-LOADING-RULES.md`. It holds the install paths, the rule file table, the phase snippet list, and the rule precedence. Read each other rule file when that table or the task calls for it.
-4. Before running any `kander` command in this session, read `<rules root>/snippets/commands/README.md` once. Before the first use of a command, read its contract file up to `## Output`, unless a snippet you follow says that it replaces the contract; read that section when you use the output, and `## Rejections` when the command refuses or fails. Step 1's `kander config --json` needs neither. Kander names the phase snippet to read in the prompt that starts a phase; read it then.
+4. Before running any `kander` command in this session, read `<rules root>/snippets/commands/INDEX.md` once. Before the first use of a command, read its contract file up to `## Output`, unless a snippet you follow says that it replaces the contract; read that section when you use the output, and `## Rejections` when the command refuses or fails. Step 1's `kander config --json` needs neither. Kander names the phase snippet to read in the prompt that starts a phase; read it then.
 
 ## Before Code Changes
 

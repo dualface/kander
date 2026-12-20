@@ -120,18 +120,10 @@ theorem step_standing (p : Params) (x : Cl) (g : Nat) :
   kander_step_simp [enc, Standing]
   ite_close
 
-theorem step_audit (p : Params) (x : Cl) (expected : Nat) (fresh : Bool) :
-    step M p (enc x) ⟨"audit", [natV expected, boolV fresh]⟩ =
-      if expected ≤ p "maxGen" ∧ x.held = true ∧ expected = x.gen ∧ fresh = true ∧ x.st ≠ 1 ∧ ¬Valid x ∧
-          x.gen + 1 ≤ p "maxGen" then
-        some (enc ⟨x.held, 4, x.gen + 1, false⟩) else none := by
-  kander_step_simp [enc, Valid]
-  ite_close
-
 theorem events_cases {ev : EventDecl} (h : ev ∈ M.events) :
     ev = claimEvent ∨ ev = renewEvent ∨ ev = writeEvent ∨ ev = leaveEvent ∨ ev = releaseEvent ∨
       ev = rollbackEvent ∨ ev = takeoverEvent ∨ ev = expireEvent ∨ ev = pendingEvent ∨ ev = reconcileEvent ∨
-      ev = auditEvent ∨ ev = startupEvent ∨ ev = standingEvent := by
+      ev = startupEvent ∨ ev = standingEvent := by
   simpa [serverClaimMachine] using h
 
 theorem nat_arg {p : Params} {b : String} {v : Val} (h : Ty.conforms M p (.scalar (.nat b)) v = true) :
@@ -150,12 +142,12 @@ theorem accepted_cases {p : Params} {s s' : State} {e : Event} (h : step M p s e
       (∃ g tg, e = ⟨"release", [natV g, natV tg]⟩) ∨ (∃ g tg, e = ⟨"rollback", [natV g, natV tg]⟩) ∨
       (∃ ex fr rs g tg, e = ⟨"takeover", [natV ex, boolV fr, boolV rs, natV g, natV tg]⟩) ∨
       e = ⟨"expire", []⟩ ∨ (∃ m, e = ⟨"pending", [boolV m]⟩) ∨ (∃ o, e = ⟨"reconcile", [boolV o]⟩) ∨
-      (∃ ex fr, e = ⟨"audit", [natV ex, boolV fr]⟩) ∨ e = ⟨"startup", []⟩ ∨ (∃ g, e = ⟨"standing", [natV g]⟩) := by
+      e = ⟨"startup", []⟩ ∨ (∃ g, e = ⟨"standing", [natV g]⟩) := by
   obtain ⟨ev, args, hmem, hname, hb⟩ := accepted_event h
   obtain ⟨n, vs⟩ := e
   simp only at hname hb
   subst hname
-  rcases events_cases hmem with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
+  rcases events_cases hmem with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
     (unpack_bindArgs hb; close_accepted)
 
 theorem holder_unique (p : Params) (x : Cl) {g1 tg1 g2 tg2 : Nat}
@@ -174,7 +166,7 @@ theorem gen_monotone {p : Params} {x y : Cl} {e : Event} {s' : State} (hs : x.st
     x.gen ≤ y.gen ∧ (e.name = "takeover" → y.gen = x.gen + 1) := by
   subst hy
   rcases accepted_cases h with ⟨fr, rfl⟩ | ⟨g, tg, rfl⟩ | ⟨g, tg, w, rfl⟩ | ⟨g, tg, t, rfl⟩ | ⟨g, tg, rfl⟩ |
-    ⟨g, tg, rfl⟩ | ⟨ex, fr, rs, g, tg, rfl⟩ | rfl | ⟨m, rfl⟩ | ⟨o, rfl⟩ | ⟨ex, fr, rfl⟩ | rfl | ⟨g, rfl⟩
+    ⟨g, tg, rfl⟩ | ⟨ex, fr, rs, g, tg, rfl⟩ | rfl | ⟨m, rfl⟩ | ⟨o, rfl⟩ | rfl | ⟨g, rfl⟩
   · unpack_step step_claim at h; simp
   · unpack_step step_renew at h; simp
   · unpack_step step_write at h; simp
@@ -185,7 +177,6 @@ theorem gen_monotone {p : Params} {x y : Cl} {e : Event} {s' : State} (hs : x.st
   · unpack_step step_expire at h; simp
   · unpack_step step_pending at h; simp
   · rw [step_reconcile p x hs] at h; obtain rfl := enc_inj (Option.some.inj h).symm; simp
-  · unpack_step step_audit at h; simp
   · unpack_step step_startup at h; simp
   · unpack_step step_standing at h; simp
 
@@ -237,7 +228,7 @@ theorem step_inv (p : Params) (s s' : State) (e : Event) (hi : Inv p s)
   obtain ⟨P1, P2, P3, P4, P5⟩ := hp x rfl
   intro y hy; subst hy
   rcases accepted_cases h with ⟨fr, rfl⟩ | ⟨g, tg, rfl⟩ | ⟨g, tg, w, rfl⟩ | ⟨g, tg, t, rfl⟩ | ⟨g, tg, rfl⟩ |
-    ⟨g, tg, rfl⟩ | ⟨ex, fr, rs, g, tg, rfl⟩ | rfl | ⟨m, rfl⟩ | ⟨o, rfl⟩ | ⟨ex, fr, rfl⟩ | rfl | ⟨g, rfl⟩
+    ⟨g, tg, rfl⟩ | ⟨ex, fr, rs, g, tg, rfl⟩ | rfl | ⟨m, rfl⟩ | ⟨o, rfl⟩ | rfl | ⟨g, rfl⟩
   · unpack_step step_claim at h with hc; props_close [Valid, Holder, LeaseInvalid, reconciled]
   · unpack_step step_renew at h with hc; props_close [Valid, Holder, LeaseInvalid, reconciled]
   · unpack_step step_write at h with hc; props_close [Valid, Holder, LeaseInvalid, reconciled]
@@ -250,7 +241,6 @@ theorem step_inv (p : Params) (s s' : State) (e : Event) (hi : Inv p s)
   · rw [step_reconcile p x hs] at h; obtain rfl := enc_inj (Option.some.inj h).symm
     cases hh : x.held <;> cases o <;> by_cases h1 : x.st = 1 <;> by_cases h2 : x.st = 2 <;>
       props_close [Valid, Holder, LeaseInvalid, reconciled]
-  · unpack_step step_audit at h with hc; props_close [Valid, Holder, LeaseInvalid, reconciled]
   · unpack_step step_startup at h with hc; props_close [Valid, Holder, LeaseInvalid, reconciled]
   · unpack_step step_standing at h with hc; props_close [Valid, Holder, LeaseInvalid, reconciled]
 
@@ -263,28 +253,6 @@ theorem reachable_inv {p : Params} {s : State} (h : Reachable M p s) : Inv p s :
 
 theorem reachable_valid_held {p : Params} {x : Cl} (hr : Reachable M p (enc x)) (hv : Valid x) :
     x.held = true := ((reachable_inv hr).2 x rfl).validHeld hv
-
-theorem audit_iff (p : Params) (x : Cl) (expected : Nat) (fresh : Bool) :
-    step M p (enc x) ⟨"audit", [natV expected, boolV fresh]⟩ ≠ none ↔
-      expected ≤ p "maxGen" ∧ x.held = true ∧ expected = x.gen ∧ fresh = true ∧ x.st ≠ 1 ∧ ¬Valid x ∧
-        x.gen + 1 ≤ p "maxGen" := by
-  rw [step_audit, ite_ne_none_iff]
-
-theorem audit_result (p : Params) (x : Cl) (expected : Nat) (fresh : Bool) {s' : State}
-    (h : step M p (enc x) ⟨"audit", [natV expected, boolV fresh]⟩ = some s') :
-    s' = enc ⟨x.held, 4, x.gen + 1, false⟩ ∧ ¬Valid ⟨x.held, 4, x.gen + 1, false⟩ := by
-  rw [step_audit] at h
-  exact ⟨(ite_some_enc h).2, by simp [Valid]⟩
-
-theorem audit_refused_valid (p : Params) (x : Cl) (expected : Nat) (fresh : Bool) (hv : Valid x) :
-    step M p (enc x) ⟨"audit", [natV expected, boolV fresh]⟩ = none := by
-  rw [step_audit]; exact ite_none fun hh => hh.2.2.2.2.2.1 hv
-
-theorem audit_refused_stale (p : Params) (x : Cl) (expected : Nat) (fresh : Bool)
-    (h : expected ≠ x.gen ∨ fresh = false) :
-    step M p (enc x) ⟨"audit", [natV expected, boolV fresh]⟩ = none := by
-  rw [step_audit]; apply ite_none; intro ⟨_, _, h1, h2, _⟩
-  rcases h with h | h <;> simp_all
 
 theorem renew_lapsed_keeps_gen (p : Params) (x : Cl) (hst : x.st = 2) (hg : x.gen ≤ p "maxGen") :
     step M p (enc { x with live := false }) ⟨"renew", [natV x.gen, natV x.gen]⟩ =

@@ -3,8 +3,6 @@ package client
 import (
 	"context"
 	"net/http"
-	"slices"
-	"strings"
 
 	"github.com/dualface/kander/v2/api"
 )
@@ -14,47 +12,10 @@ func (p *Project) Integration(ctx context.Context, id string) (api.Integration, 
 }
 
 func (p *Project) ClaimIntegration(ctx context.Context, key string, input api.IntegrationRequest, authority Claim) (api.IntegrationGrant, error) {
-	if input.GroupID != "" && len(input.Members) > api.RosterPartLimit {
-		if p.c.requestProtocol() < 8 {
-			return api.IntegrationGrant{}, &api.Error{Code: api.CodeProtocolIncompatible, Message: "large integration rosters require server protocol 8"}
-		}
-		return p.claimIntegrationRoster(ctx, key, input, authority)
+	if input.GroupID != "" || len(input.Members) != 1 || input.Purpose != "deliver" {
+		return api.IntegrationGrant{}, &api.Error{Code: api.CodeInvalidRequest, Message: "expected a single task delivery"}
 	}
 	return doJSON[api.IntegrationGrant](ctx, p.c, call{method: http.MethodPost, path: p.path("integrations", api.IntegrationID(input.TargetRef), "claim"), body: input, key: key, claim: &authority})
-}
-
-func (p *Project) claimIntegrationRoster(ctx context.Context, key string, input api.IntegrationRequest, authority Claim) (api.IntegrationGrant, error) {
-	var grant api.IntegrationGrant
-	input.Members = slices.Clone(input.Members)
-	slices.SortFunc(input.Members, func(a, b api.IntegrationMember) int { return strings.Compare(a.TaskID, b.TaskID) })
-	digest, err := api.IntegrationRosterDigest(input)
-	if err != nil {
-		return grant, err
-	}
-	base := p.path("integrations", api.IntegrationID(input.TargetRef), "rosters", digest)
-	members, edges := input.Members, input.Edges
-	input.Members, input.Edges = nil, nil
-	if key == "" {
-		key = NewKey()
-	}
-	final := call{method: http.MethodPost, path: base + "/claim", body: input, key: key, claim: &authority}
-	err = p.c.do(ctx, final, &grant)
-	if !api.IsCode(err, api.CodeRosterIncomplete) {
-		return grant, err
-	}
-	count := (max(len(members), len(edges))-1)/api.RosterPartLimit + 1
-	for i := range count {
-		m := min(len(members), api.RosterPartLimit)
-		e := min(len(edges), api.RosterPartLimit)
-		part := api.IntegrationRosterPart{GroupID: input.GroupID, ActorExecutionID: input.ActorExecutionID, ExecutionID: input.ExecutionID,
-			Index: uint64(i), Count: uint64(count), Members: members[:m], Edges: edges[:e]}
-		if err := p.c.do(ctx, call{method: http.MethodPost, path: base + "/parts", body: part, claim: &authority}, nil); err != nil {
-			return grant, err
-		}
-		members, edges = members[m:], edges[e:]
-	}
-	err = p.c.do(ctx, final, &grant)
-	return grant, err
 }
 
 func (p *Project) IntegrationAction(ctx context.Context, key, id string, input api.IntegrationCommand, proof Claim) (api.Integration, error) {

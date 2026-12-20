@@ -75,19 +75,35 @@ func seedLegacyV2BetaProject(t *testing.T, dataDir, name string) (api.Project, s
 	testassert.NoErr(t, os.WriteFile(filepath.Join(root, "control", "binding-audit.jsonl"), append(bindLine, '\n'), 0o600))
 	testassert.NoErr(t, writeJSON(root, filepath.Join("control", pendingControlEventsDir, "00000000000000000001-register.json"), pendingControlEvent{Seq: 1, OutboxID: info.ID + ":register:1", Check: pendingCommitCheck{Kind: "register"}, Event: outboxEv}))
 
-	var reg registry
-	_, _ = readJSON(dataDir, "projects.json", &reg)
+	reg, _, regErr := readRegistryState(dataDir)
+	testassert.NoErr(t, regErr)
 	reg.Projects = append(reg.Projects, info)
 	testassert.NoErr(t, writeJSON(dataDir, "projects.json", reg))
 
 	return info, taskID, report
 }
 
+func openMigrationFixture(opts Options) (*Server, error) {
+	return openWithRegistry(opts, func(s *Server) (registry, error) {
+		reg, _, err := readRegistryState(s.data)
+		return reg, err
+	})
+}
+
+func maintainMigrationFixture(opts Options, project string, ack bool) (MaintenanceResult, error) {
+	opts.maintenance = &maintenanceRequest{Project: project, Acknowledged: ack}
+	s, err := openMigrationFixture(opts)
+	if err != nil {
+		return MaintenanceResult{}, err
+	}
+	return s.finishMaintenance(project)
+}
+
 func TestV2BetaOfflineMigrationAndServerOpenIsolation(t *testing.T) {
 	t.Parallel()
 	t.Run("online auto-migration", func(t *testing.T) {
 		dataDir := FastTempDir(t)
-		s0, err := Open(maintenanceOptions(dataDir))
+		s0, err := openMigrationFixture(maintenanceOptions(dataDir))
 		testassert.NoErr(t, err)
 		healthyInfo, _, err := s0.register(api.RegisterProject{Name: "healthy"})
 		testassert.NoErr(t, err)
@@ -95,7 +111,7 @@ func TestV2BetaOfflineMigrationAndServerOpenIsolation(t *testing.T) {
 
 		legacyInfo, taskID, report := seedLegacyV2BetaProject(t, dataDir, "legacy")
 
-		s1, endpoint := openTest(t, dataDir, nil)
+		s1, endpoint := serveMigrationFixture(t, dataDir)
 		defer s1.Close()
 		defer endpoint.Close()
 
@@ -120,9 +136,9 @@ func TestV2BetaOfflineMigrationAndServerOpenIsolation(t *testing.T) {
 	t.Run("offline maintain", func(t *testing.T) {
 		dataDir := FastTempDir(t)
 		legacyInfo, taskID, report := seedLegacyV2BetaProject(t, dataDir, "legacy")
-		testassert.Err(t, testassert.ErrOf(Maintain(maintenanceOptions(dataDir), "legacy", false)), "maintain without --maintenance must fail")
+		testassert.Err(t, testassert.ErrOf(maintainMigrationFixture(maintenanceOptions(dataDir), "legacy", false)), "maintain without --maintenance must fail")
 
-		res, err := Maintain(maintenanceOptions(dataDir), "legacy", true)
+		res, err := maintainMigrationFixture(maintenanceOptions(dataDir), "legacy", true)
 		testassert.NoErr(t, err, "maintain --maintenance")
 		testassert.False(t, res.Project.ID != legacyInfo.ID || res.ChangedTasks != 1 || res.Snapshot == "", "unexpected MaintenanceResult: %+v", res)
 
@@ -172,13 +188,13 @@ func TestV2BetaMigrationRefusesUnfinishedPendingAndImportPending(t *testing.T) {
 		pendingFile := filepath.Join(projectRoot(dataDir, "legacy"), "board", ".kander", "operations", "pending", "op-unfinished.json")
 		testassert.NoErr(t, os.MkdirAll(filepath.Dir(pendingFile), 0o700))
 		testassert.NoErr(t, os.WriteFile(pendingFile, []byte(`{"id":"op-unfinished","phase":"prepared"}`), 0o600))
-		testassert.Err(t, testassert.ErrOf(Maintain(maintenanceOptions(dataDir), "legacy", true)), "expected migration refusal for pending board operation")
+		testassert.Err(t, testassert.ErrOf(maintainMigrationFixture(maintenanceOptions(dataDir), "legacy", true)), "expected migration refusal for pending board operation")
 
 		if _, err := os.Stat(filepath.Join(projectRoot(dataDir, "legacy"), board.ProjectStoreFilename)); !os.IsNotExist(err) {
 			t.Fatalf("failed migration must not publish project.sqlite: %v", err)
 		}
 
-		s, err := Open(maintenanceOptions(dataDir))
+		s, err := openMigrationFixture(maintenanceOptions(dataDir))
 		testassert.NoErr(t, err)
 		defer s.Close()
 		_, openErr := s.project(legacyInfo.ID)
@@ -194,9 +210,9 @@ func TestV2BetaMigrationRefusesUnfinishedPendingAndImportPending(t *testing.T) {
 		dataDir := FastTempDir(t)
 		legacyInfo, _, _ := seedLegacyV2BetaProject(t, dataDir, "legacy")
 		testassert.NoErr(t, writeJSON(projectRoot(dataDir, "legacy"), filepath.Join("control", "import-pending.json"), map[string]any{"schema": 1}))
-		testassert.Err(t, testassert.ErrOf(Maintain(maintenanceOptions(dataDir), "legacy", true)), "expected migration refusal for control/import-pending.json")
+		testassert.Err(t, testassert.ErrOf(maintainMigrationFixture(maintenanceOptions(dataDir), "legacy", true)), "expected migration refusal for control/import-pending.json")
 
-		s, err := Open(maintenanceOptions(dataDir))
+		s, err := openMigrationFixture(maintenanceOptions(dataDir))
 		testassert.NoErr(t, err)
 		defer s.Close()
 		_, openErr := s.project(legacyInfo.ID)
@@ -211,7 +227,10 @@ func TestV2BetaMigrationRefusesUnfinishedPendingAndImportPending(t *testing.T) {
 
 func TestMaintainCommandUsesTheOfflineProducerAndReleasesItsLock(t *testing.T) {
 	dataDir := FastTempDir(t)
-	legacyInfo, _, _ := seedLegacyV2BetaProject(t, dataDir, "legacy")
+	service0, err := Open(maintenanceOptions(dataDir))
+	testassert.NoErr(t, err)
+	legacyInfo := registerName(t, service0, "legacy")
+	testassert.NoErr(t, service0.Close())
 	read, write, err := os.Pipe()
 	testassert.NoErr(t, err)
 
@@ -225,7 +244,7 @@ func TestMaintainCommandUsesTheOfflineProducerAndReleasesItsLock(t *testing.T) {
 	testassert.NoErr(t, err)
 
 	var result MaintenanceResult
-	if err := json.Unmarshal(raw, &result); err != nil || code != 0 || result.ChangedTasks != 1 || result.Project.ID != legacyInfo.ID {
+	if err := json.Unmarshal(raw, &result); err != nil || code != 0 || result.ChangedTasks != 0 || result.Project.ID != legacyInfo.ID {
 		t.Fatalf("maintenance command: %s code=%d err=%v", raw, code, err)
 	}
 	service, err := Open(maintenanceOptions(dataDir))
@@ -241,7 +260,7 @@ func TestOfflineMaintenanceInstanceNeverEnablesDomainRequests(t *testing.T) {
 	legacyInfo, _, _ := seedLegacyV2BetaProject(t, dataDir, "legacy")
 	options := maintenanceOptions(dataDir)
 	options.maintenance = &maintenanceRequest{Project: "legacy", Acknowledged: true}
-	service, err := Open(options)
+	service, err := openMigrationFixture(options)
 	testassert.NoErr(t, err)
 
 	defer service.Close()
@@ -287,7 +306,7 @@ func TestV2BetaMigrationSingleFileSmallCardPreservesSizeAndCompletesWithSummary(
 	testassert.NoErr(t, os.RemoveAll(filepath.Join(boardDir, "working", smallID)))
 	testassert.NoErr(t, os.WriteFile(filepath.Join(boardDir, "working", smallID+".md"), []byte(legacyNoSize), 0o600))
 
-	res, err := Maintain(maintenanceOptions(dataDir), "legacy", true)
+	res, err := maintainMigrationFixture(maintenanceOptions(dataDir), "legacy", true)
 	testassert.NoErr(t, err, "maintain --maintenance")
 	testassert.Eq(t, res.ChangedTasks, 2, "ChangedTasks = %d, want 2", res.ChangedTasks)
 
@@ -306,7 +325,7 @@ func TestV2BetaMigrationSingleFileSmallCardPreservesSizeAndCompletesWithSummary(
 		return nil
 	}))
 
-	reopened, endpoint := openTest(t, dataDir, nil)
+	reopened, endpoint := serveMigrationFixture(t, dataDir)
 	defer reopened.Close()
 	defer endpoint.Close()
 	conn, err := client.New(endpoint.URL, "small-check")
@@ -361,7 +380,7 @@ func TestV2BetaMigrationResumesInterruptedBackup(t *testing.T) {
 		}
 		return nil
 	}
-	if _, err := Maintain(opts, "legacy", true); err == nil || !strings.Contains(err.Error(), "simulated crash before backup rename") {
+	if _, err := maintainMigrationFixture(opts, "legacy", true); err == nil || !strings.Contains(err.Error(), "simulated crash before backup rename") {
 		t.Fatalf("expected simulated crash error, got %v", err)
 	}
 
@@ -381,7 +400,7 @@ func TestV2BetaMigrationResumesInterruptedBackup(t *testing.T) {
 		return nil
 	}))
 
-	reopened, endpoint := openTest(t, dataDir, nil)
+	reopened, endpoint := serveMigrationFixture(t, dataDir)
 	defer reopened.Close()
 	defer endpoint.Close()
 
@@ -415,7 +434,7 @@ func TestLegacyProjectHTTPNotReadyIncludesMaintainCommand(t *testing.T) {
 		}
 		return nil
 	}
-	s, err := Open(opts)
+	s, err := openMigrationFixture(opts)
 	testassert.NoErr(t, err)
 	defer s.Close()
 	endpoint := httptest.NewServer(s.Handler())

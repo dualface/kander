@@ -58,7 +58,6 @@ func repairAt(path string, adjust func(*Config)) (*Config, RepairResult, error) 
 	if err != nil {
 		return nil, result, err
 	}
-	beforeKanbanAgent := cfg.KanbanAgent
 	beforeAgents := maps.Clone(cfg.KanbanAgents)
 	beforeModels := cloneNested(cfg.Models.Kanban)
 	if adjust != nil {
@@ -91,12 +90,6 @@ func repairAt(path string, adjust func(*Config)) (*Config, RepairResult, error) 
 
 	if err := writeTextAtomicAt(path, string(payload), true); err != nil {
 		return nil, result, err
-	}
-	if exists && origTree != nil && origTree.kind == '{' && (!origTree.has("orchestrator_agent") || !origTree.has("models", "orchestrator")) {
-		baseline := buildUpgradeHardBaseline(foldedTree, beforeKanbanAgent, beforeAgents, beforeModels)
-		if err := markLegacyOrchestratorUpgrade(baseline); err != nil {
-			return nil, result, err
-		}
 	}
 	result.Created = !exists
 	result.Changed = true
@@ -197,7 +190,6 @@ func repairValuesTree(origTree *jsonTree) (*Config, error) {
 	recoverConfigFields(root, provided, root)
 	keepSharedKanbanModels(root, provided)
 	fillMissingChatRaw(root, provided)
-	fillMissingOrchestratorRaw(root, provided)
 	return Validate(root)
 }
 

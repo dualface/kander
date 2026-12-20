@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/dualface/kander/v2/internal/statemachine/residualeffective"
 	"github.com/dualface/kander/v2/internal/statemachine/residualledger"
@@ -411,42 +410,6 @@ func TestResidualReviewSnapshotCounterOverflow(t *testing.T) {
 	before = residualFiles(t, root)
 	requireBoardCode(t, runStage(), "board.residual_counter_overflow")
 	testassert.True(t, slices.Equal(residualFiles(t, root), before), "review snapshot Next overflow mutated ledger files")
-}
-
-func TestResidualWrapUpGrantNonePreservesPriorItems(t *testing.T) {
-	t.Parallel()
-	root, d, exit := wrapUpGrantFixture(t, true)
-	id := d.Input.TaskID
-	next, err := AuthorizeDispatchWrapUp(root, id, d.Input.ID, d.Revision, "coordinator", "wrap-up only", exit)
-	testassert.NoErr(t, err)
-	testassert.NoErr(t, testassert.ErrOf(dispatchMove(t, root, next, "working")))
-
-	first := mustRecordResiduals(t, root, id, ResidualRecordInput{Items: items("existing item"), Authorization: next.Authorization})
-	testassert.Len(t, first, 1, "grant first record")
-
-	loadSeq := func() uint64 {
-		t.Helper()
-		var seq uint64
-		testassert.NoErr(t, WithTransaction(root, LockScope{Groups: []string{ResidualControlGroup}, ReadOnly: true}, func(tx *Transaction) error {
-			s, err := newResidualLedger(tx).loadSeq()
-			if err != nil {
-				return err
-			}
-			seq = s.Seq
-			return nil
-		}))
-
-		return seq
-	}
-
-	seqBefore := loadSeq()
-	got := mustRecordResiduals(t, root, id, ResidualRecordInput{None: true, Authorization: next.Authorization})
-	testassert.False(t, len(got) != 1 || got[0].ItemID != first[0].ItemID || got[0].Superseded, "grant --none superseded existing item: %+v", got)
-	testassert.Eq(t, loadSeq(), seqBefore, "grant --none advanced seq")
-
-	act := NewResidualActivation()
-	testassert.False(t, !act.HasCurrentSchema() || !act.HasValidStamp() || !act.Valid(), "fresh activation invalid: %+v", act)
-	testassert.False(t, (ResidualActivation{Schema: 2, ActivatedAt: time.Now().Format("2006-01-02 15:04")}).Valid(), "activation with wrong schema reported valid")
 }
 
 func TestResidualLegacyUnknownEnumCompatibility(t *testing.T) {

@@ -73,7 +73,7 @@ func (p *Project) ListWithOptions(ctx context.Context, options api.TaskListOptio
 	q := url.Values{}
 	for name, value := range map[string]string{
 		"state": options.State, "assignee": options.Assignee, "submitter": options.Submitter,
-		"group": options.Group, "q": options.Search, "cursor": options.Cursor, "decision_mode": string(options.DecisionMode),
+		"q": options.Search, "cursor": options.Cursor, "decision_mode": string(options.DecisionMode),
 	} {
 		if value != "" {
 			q.Set(name, value)
@@ -215,25 +215,6 @@ func (p *Project) Delivery(ctx context.Context, task, commit string) (api.Delive
 	return doJSON[api.DeliveryEvidence](ctx, p.c, call{method: http.MethodGet, path: p.path(taskPath(task, "deliveries", url.PathEscape(commit))...)})
 }
 
-func (p *Project) Dispatch(ctx context.Context, task, id string) (board.Dispatch, error) {
-	return doJSON[board.Dispatch](ctx, p.c, call{method: http.MethodGet, path: p.path(taskPath(task, "dispatches", url.PathEscape(id))...)})
-}
-
-func (p *Project) DispatchAction(ctx context.Context, key, task, action string, input api.DispatchCommand, proof Claim) (board.Dispatch, error) {
-	return doJSON[board.Dispatch](ctx, p.c, call{method: http.MethodPost, path: p.path(taskPath(task, "dispatches", "actions", url.PathEscape(action))...), key: key, body: input, claim: &proof})
-}
-
-func (p *Project) DispatchRange(ctx context.Context, task string) (board.ReviewGitEdge, error) {
-	return doJSON[board.ReviewGitEdge](ctx, p.c, call{method: http.MethodGet, path: p.path(taskPath(task, "dispatches", "review-range")...)})
-}
-
-func (p *Project) ValidateDispatch(ctx context.Context, task, id string) error {
-	var out struct {
-		Valid bool `json:"valid"`
-	}
-	return p.c.do(ctx, call{method: http.MethodGet, path: p.path(taskPath(task, "dispatches", url.PathEscape(id), "validate")...)}, &out)
-}
-
 func (p *Project) CreateStartOrder(ctx context.Context, key string, req api.NewStartOrder) (api.StartOrder, error) {
 	return doJSON[api.StartOrder](ctx, p.c, call{method: http.MethodPost, path: p.path("start-orders"), body: req, key: key})
 }
@@ -273,7 +254,6 @@ func (p *Project) SaveIssueResult(ctx context.Context, key string, input api.Iss
 type ResidualFilter struct {
 	State           string
 	Task            string
-	Group           string
 	Categories      []string
 	Source          string
 	IncludeDeferred bool
@@ -285,7 +265,7 @@ func (p *Project) RecordResiduals(ctx context.Context, key, id string, req api.R
 
 func (p *Project) Residuals(ctx context.Context, f ResidualFilter) (api.ResidualList, error) {
 	q := url.Values{}
-	for name, value := range map[string]string{"state": f.State, "task": f.Task, "group": f.Group, "source": f.Source} {
+	for name, value := range map[string]string{"state": f.State, "task": f.Task, "source": f.Source} {
 		if value != "" {
 			q.Set(name, value)
 		}
@@ -315,4 +295,8 @@ func (p *Project) AcceptResidualProposals(ctx context.Context, key, kind string,
 		return api.ResidualTriageResult{}, &api.Error{Code: api.CodeInvalidRequest}
 	}
 	return doJSON[api.ResidualTriageResult](ctx, p.c, call{method: http.MethodPost, path: p.path("residuals", "accept", kind), body: req, key: key})
+}
+
+func (p *Project) ReviewRange(ctx context.Context, task string) (board.ReviewGitEdge, error) {
+	return doJSON[board.ReviewGitEdge](ctx, p.c, call{method: http.MethodGet, path: p.path(taskPath(task, "review-range")...)})
 }

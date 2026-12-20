@@ -2,7 +2,6 @@
   "deliver.decision_required": "--decision は必須で空白にできません",
   "deliver.already_done": "カード {{.V0}} はすでに done です。残りの手順はありません。",
   "deliver.invalid_state": "カード {{.V0}} を配信できません: 現在の状態は {{.V1}} ですが working または review である必要があります",
-  "deliver.task_group_member": "タスクグループカード {{.V0}}（TASK_GROUP {{.V1}}）は配信できません: タスクグループの統合はオーケストレーターが行います",
   "deliver.holder_required": "カード {{.V0}} を配信できません: このホストは現在のクレーム世代の有効な実行資格情報を保持していません。保持ホスト上で kander deliver を実行してください",
   "deliver.no_registered_remote": "カード {{.V0}} を配信できません: プロジェクトに Git リポジトリが登録されていません。カードを working に留め、rules/snippets/git-integrate.md の手動 Git 統合パス（「Integration and Cleanup」および「Cleanup Preconditions」）で統合し、配信証跡を IMPLEMENTATION に記録して、working から kander move {{.V0}} done --result completed で完了してください",
   "deliver.no_review_plan": "カード {{.V0}} を配信できません: レビュー計画がありません。先にレビュー計画をクローズして封印してください（kander review plan/finish または kander review skip）",

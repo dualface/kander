@@ -16,9 +16,9 @@
 
 ## Command Contract
 
-Create, query, and move cards only through `kander`, never by direct file operations. For edits and upgrades, see "Entries and Documents" and "Task Scale and Grouping".
+Create, query, and move cards only through `kander`, never by direct file operations. For edits and upgrades, see "Entries and Documents" and "Task Scale".
 
-- `snippets/commands/README.md` lists every command with its syntax and names its contract file. `kander <command> --help` shows the contract.
+- `snippets/commands/INDEX.md` lists every command with its syntax and names its contract file. `kander <command> --help` shows the contract.
 - Commands only do structural and mechanical validation; the agent judges authorization, dependencies, and termination reasons per this file.
 
 ## State Model
@@ -27,30 +27,28 @@ The state the service stores is the single source of truth; the card body has no
 
 - `backlog/`: recorded but not yet committed to execution.
 - `todo/`: confirmed by the user, contract complete, not yet claimed. For request cards, only the submitter's `kander confirm` provides this confirmation and admits the card to `todo/`.
-- `working/`: claimed and being implemented, verified, reviewed, or integrated; task group cards also return here during fix rounds and post-integration wrap-up.
-- `review/`: used by task group cards and by a single card that publishes its delivery for integration (`snippets/execute-single.md` "Distributed Mode"). For a task group member, development, verification, and the task branch delivery record are complete, waiting for the orchestrator to integrate that delivery into the group branch and arrange applicable review and final integration. The state itself does not guarantee the delivery is on the group branch; the orchestrator verifies before releasing in-group dependencies. After moving in, a task group member's executing agent ends this round of response and keeps the interactive CLI session. Fixes, syncs, and wrap-up are dispatched back via `notify`: the executing agent first runs `kander dispatch prepare` and the ID/epoch-bound `kander move <task-id> working --dispatch-id <id> --execution-epoch <epoch>` (`snippets/commands/notify.md` "Holder steps for a proposal"), then handles them. A single card continues at once with its integration and completes from `review/`. Members of a self-executed group (`snippets/self-executed-group.md` "Self-Executed Groups") are received, moved back, and completed by the same session with plain moves.
+- `working/` holds the claimed card during implementation, verification, review and integration.
+- `handed_off/` records a supervised predecessor after its write claim ends. The tail delivers the cumulative change. A handoff alone satisfies no prerequisite.
+- `review/` holds a published delivery while verification or integration is pending.
 - `done/`: recent tasks that satisfied the completion gate.
-- `archived/`: completed, cancelled, duplicate, or wontfix records off the active board. Archived is final: no move leaves it, and no command writes the card again (body, attachments, review evidence, dispositions, dispatch or session records). Read commands and `dismiss` still work, and an `archived/` card with `RESULT: completed` still satisfies dependencies.
+- `archived/`: completed, cancelled, duplicate, or wontfix records off the active board. Read commands and `dismiss` still work, and an `archived/` card with `RESULT: completed` still satisfies dependencies. No move leaves this state and the card accepts no further writes.
 - `trash/`: entries the user explicitly asked to delete but not yet permanently cleaned; not a task state.
 
 ```text
 backlog <-> todo -> working -> done -> archived        (no-delivery single card)
-                      |  ^
-                      v  |  fix rounds and wrap-up move back to working with the ID/epoch-bound move
-                    review -> working -> done         (task group flow; the orchestrator's wrap-up on behalf
-                                                       takes the same path under its fenced grant)
-working -> review -> done                             (single card with delivery: review/ publishes the delivery that
-                                                       coordinator integrate needs; a plain move returns it to working)
+working -> review -> done                             (delivery in a bound repository)
+review -> working                                     continue under the standing claim
+working -> handed_off                                 supervised intermediate stage only
+handed_off -> archived or trash                       preserve the handoff record
 
 backlog -> todo                                       request card: kander confirm only
 todo -> backlog                                       withdraw commitment, back to scheduling
 review -> working (--owner --decision)                user-authorized reclaim of an unbound card, see `snippets/commands/move.md` "Reclaiming"
-review -> working (coordinator recover)               user-decided reset of a blocked group member, see `snippets/failure-recovery.md` "Blocked Group Members"
 backlog, todo, working, review -> archived            only user-authorized termination
 any state except archived and trash -> trash          only on explicit user request
 ```
 
-- Entering `todo/` requires complete `GOAL`, `EXPECTED_OUTCOME`, `ACCEPTANCE_CRITERIA` (at least one top-level `- [ ]` item that can be judged), and `OUT_OF_SCOPE`. It also requires no `<FILL_IN>` placeholders in those four sections, and the `SELF_REVIEW:` line of "Post-Creation Self-Review" (and the `CARD_REVIEW:` line when `snippets/card-assessment.md` requires it); a card with the assessment lines also needs a value in each of them. Entering `review/` requires `TASK_BRANCH`. The `done/` gate is in `snippets/execute-single.md` "Execution and Completion" (and `snippets/review-evidence-gate.md` on refusal or for a group); the rest in `snippets/failure-recovery.md` "Termination and Cleanup".
+- Entering `todo/` requires complete `GOAL`, `EXPECTED_OUTCOME`, `ACCEPTANCE_CRITERIA` (at least one top-level `- [ ]` item that can be judged), and `OUT_OF_SCOPE`. It also requires no `<FILL_IN>` placeholders in those four sections, and the `SELF_REVIEW:` line of "Post-Creation Self-Review" (and the `CARD_REVIEW:` line when `snippets/card-assessment.md` requires it); a card with the assessment lines also needs a value in each of them. Entering `review/` requires `TASK_BRANCH`. The `done/` gate is in `snippets/execute-single.md` "Execution and Completion" (and `snippets/review-evidence-gate.md` on refusal); the rest in `snippets/failure-recovery.md` "Termination and Cleanup".
 
 ## Entries and Documents
 
@@ -65,12 +63,11 @@ Before creating, completing, updating, or reviewing card content, read `snippets
 
 ### Controlled Documents and Recovery
 
-- Read a card document only through `kander show`: `kander show <task-id>` for `spec.md`, and `kander show --document <relative-path> <task-id>` for `plan.md`, `report.md`, an ordinary attachment, or a read-only file below `reviews/` or `dispatches/`. The location that `show` prints (`kander-server:<project>/<task-id>`) identifies the card; it is not a file path. Write the ordinary documents (`spec.md`, `plan.md`, `report.md`, ordinary attachments) only with `kander update`.
+- Read `spec.md` with `kander show <task-id>` and other documents with `kander show --document <relative-path> <task-id>`. The location that `show` prints (`kander-server:<project>/<task-id>`) identifies the card; it is not a file path. Write the ordinary documents (`spec.md`, `plan.md`, `report.md`, ordinary attachments) only with `kander update`.
 - Use `update --document spec.md` for every card body. Both scales accept `plan.md`, `report.md`, and ordinary attachments, including relative subdirectories. Legacy file cards are read-only: mutation commands fail before side effects and direct the caller to offline `kander server maintain --project NAME`; never bypass this with an older binary or direct editing.
-- Document paths must be canonical, relative, and free of traversal. Never edit managed `reviews/`, `decisions/`, `dispatches/`, manifests, indexes, or control records through update; dedicated producers own them.
+- Document paths must be canonical, relative, and free of traversal. Never edit managed reviews, decisions, manifests, indexes, or control records through update.
 - A request card's `request.md` is managed and cannot be written through `update`, even with a contract decision. On an ordinary card, `request.md` remains an ordinary attachment.
-- Full-body replacements preserve `LANGUAGE`, `SUBMITTER`, `REQUEST`, `ASSIGNEE`, `DECISION_MODE`, `OWNER`, `SESSION`, `WINDOW`, creation/start/completion timestamps, `RESULT`, execution metadata, and managed sections such as `REVIEWS`, `DECISIONS`, `DISPATCHES`, `REVIEW_DISPOSITIONS`, `CONTRACT_DECISIONS`, `CONFIRMATIONS`, and `LIFECYCLE_DECISION`. Keep `TASK_BRANCH` and ordinary implementation and summary records current through update.
-- Manual claiming uses `kander move <task-id> working --owner <agent>`, writing `OWNER` and `STARTED_AT` with the transition; `start` and `resume` own session and window metadata; dispatch-back moves to working keep the existing owner.
+- Preserve language, submitter, assignee, decision mode, request metadata, owner, session, window, timestamps, result, execution metadata and all managed sections in full-body replacements. Keep `TASK_BRANCH` and ordinary implementation and summary records current through update.
 - Completion uses `kander move <task-id> done --result completed`, with validation, `RESULT`, and `FINISHED_AT` in one transaction, after the summary or report was written through update. Termination uses `move <task-id> archived --result cancelled|duplicate|wontfix --reason <reason> --decision <user-decision-reference>` (`--duplicate-of <replacement-id>` for duplicate); archiving a completed card uses `--result completed` with reason and decision reference; trash uses `move <task-id> trash --result trashed --reason <reason> --decision <user-decision-reference>`. These references record the authorization basis (`KANDER-LOADING-RULES.md` "Rule Wording"); the tool does not verify it. `--expect-revision` is available on move when the transition must match a previously read snapshot.
 - After a card enters todo, its contract stays frozen even if withdrawn to backlog. A user-authorized contract change uses update with `--contract-decision-file <UTF8-decision>` and the expected revision; Kander records the decision and old/new frozen fields in the protected `CONTRACT_DECISIONS` section. This never authorizes changing managed metadata or language.
 - The server commits each board write in one database transaction, so an interrupted write leaves no partial card and nothing to repair. After a lost response, read the card again and repeat the command only when its effect is missing. `not_ready` means that the server is starting or stopping, or that the project is not open: retry once after a delay, then stop the affected board operations, report it, and direct the service operator to `server.log`. When the message names `kander server maintain`, the service operator runs it while the server is stopped; agents never do.
@@ -83,16 +80,15 @@ Before creating, completing, updating, or reviewing card content, read `snippets
 
 ## Archived Review Evidence
 
-- Task-bound `kander review` uses repeated `--task` flags before positional arguments; its run/batch and retry protocol is in `snippets/commands/review.md`, and using the command does not require the optional review workflow.
+- Task-bound `kander review` uses one `--task` flag before positional arguments; its run/batch and retry protocol is in `snippets/commands/review.md`, and using the command does not require the optional review workflow.
 - Each directory card retains immutable `reviews/<run_id>/` originals, sidecar, and manifest. REVIEWS is a machine-owned section with one JSON line per run (run/batch/role/execution status/base/commit/predecessor and a relative report path). `update` cannot modify it or its attachments; never replace originals with summaries.
-- Archiving cleans up automatically. After a move into `archived/` commits, Kander deletes the review runs, batches, plans, closures, dispositions, start and dispatch records, task-group checkpoints, and card `reviews/` copies whose cards are all archived. This happens once every member of each card's task group is archived or in trash (a task-group checkpoint also needs every member it lists to be archived). Anything still shared with another card stays until that card is archived too. The card body and its `REVIEWS` index stay, a per-card receipt lets `check` tell removed evidence from damage, and `move` reports what was removed. A cleanup that fails never undoes the archive; the next archive resumes it.
+- Archiving cleans up automatically. Anything still shared with another card stays until that card is archived too. The card body and its `REVIEWS` index stay, a per-card receipt lets `check` tell removed evidence from damage, and `move` reports what was removed. A cleanup that fails never undoes the archive; the next archive resumes it.
 - `check` reports missing or conflicting intents, incomplete publication, index/manifest/hash mismatches, language or member conflicts, and broken predecessor chains; it never infers PASS from prose. A failed run with complete evidence stays a recorded failure. After an interrupted publication, retry with the same run ID; the retry never reruns the reviewer.
 
-## Task Scale and Grouping
+## Task Scale
 
 - New cards always use directory form. `snippets/card-assessment.md` defines the header fields `DIFFICULTY`, `RISK`, and `SCALE`, the `SIZE` that Kander derives from them, the card review condition, the documents, and the rules for cards without the fields. `new` and `issue import` write the three lines after `SIZE`, empty unless `--difficulty`, `--risk`, or `--scale` gives a value; `--large` stays for compatibility and must agree with the derived `SIZE`. Every card needs SELF_REVIEW before todo. Never infer scale from a directory or report.md.
-- Group membership grants no exemption: assess every member independently; how a request is split is governed by `KANDER-TASK-GROUP-RULES.md` "Task Splitting and Task Groups", not by these fields.
-- Cards keep optional task group fields and dependency records. Plan and execute task groups per `KANDER-TASK-GROUP-RULES.md`. Intake guidance belongs to `KANDER-TASK-INTAKE-RULES.md`; a user operating the board directly does not need it.
+- See `snippets/execute-single.md` for dependencies and `snippets/scheduled-execution.md` for `HANDOFF_TO` and start authorization. Intake guidance belongs to `KANDER-TASK-INTAKE-RULES.md`; a user operating the board directly does not need it.
 - `kander new` creates the template in backlog; the caller fills in the full contract and the detailed plan per `snippets/card-content.md` "Required Plan for New Cards" from confirmed content, in the card's `LANGUAGE`, and never writes suggestions as user decisions.
 
 ### Explicit Migration and Maintenance
@@ -110,7 +106,5 @@ Follow `snippets/card-content.md` "Post-Creation Self-Review" before advancing a
 The rules an agent needs only in one phase live in `snippets/` and are read when that phase arrives; Kander names the file in the prompt that starts the phase, and `KANDER-LOADING-RULES.md` "Phase Snippets" lists them.
 
 - Claiming and executing a card: `snippets/execute-single.md`.
-- An orchestrator session started by `kander orchestrate`, and handling blocked executing agents: `snippets/orchestrate-sessions.md`.
 - Termination, cleanup, and failure recovery: `snippets/failure-recovery.md`.
-- Coordinator checkpoints: `snippets/coordinator-checkpoints.md`.
 - The review evidence completion gate: `snippets/review-evidence-gate.md`.

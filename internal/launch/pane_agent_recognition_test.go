@@ -36,8 +36,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// recognitionBackend reports the agent TUI as ready at once but names the pane
-// agent only after unrecognized polls, like herdr while it detects a new agent.
 type recognitionBackend struct {
 	terminal.Backend
 	name         string
@@ -54,8 +52,6 @@ func (b *recognitionBackend) Capabilities() terminal.Capabilities {
 	return terminal.Capabilities{Container: true, AgentIdentity: true}
 }
 
-// ParseAddress claims only this backend's own addresses: the registry is
-// global, so later tests probe every registered backend.
 func (b *recognitionBackend) ParseAddress(value string) (terminal.Address, bool) {
 	pane, ok := strings.CutPrefix(value, b.name+":")
 	return terminal.Address{Pane: pane, Container: "tab"}, ok
@@ -135,8 +131,6 @@ func TestTmuxPaneDeliveryWaitsBeforeSessionDiscovery(t *testing.T) {
 		discovered = true
 		order := mustRead(t, log+".order")
 		testassert.
-			// The display-message line is the pane watch, which answers on its first
-			// poll because the pane reports the startup directory.
 			Contains(t, order, "respawn-pane\ndisplay-message\ncapture-pane\ncapture-pane\nsend-keys\nsend-keys\n", "launch, readiness and delivery out of order")
 		sent := mustRead(t, log+".send-keys")
 		testassert.Eq(t, sent, "send-keys\n-t\n%9\n-l\ntask prompt\nsend-keys\n-t\n%9\nEnter\n", "prompt and Enter must be separate calls before session discovery")
@@ -147,16 +141,11 @@ func TestTmuxPaneDeliveryWaitsBeforeSessionDiscovery(t *testing.T) {
 	testassert.Eq(t, strings.TrimSpace(mustRead(t, log+".pane-session")), "discovered-session", "session marker")
 }
 
-// initTestPolicy gives the fixture project a project policy with the default values, so the
-// commands a test runs carry no project_policy_unset remark and their output stays the one the
-// test pins.
 func initTestPolicy(t *testing.T, session *remote.Session) {
 	t.Helper()
 	putTestPolicy(t, session, config.DefaultConfig())
 }
 
-// putTestPolicy makes the policy values of cfg the project policy: the policy, not the local
-// configuration, decides them once a project has one.
 func putTestPolicy(t *testing.T, session *remote.Session, cfg *config.Config) {
 	t.Helper()
 	current, err := session.Project.Policy(t.Context())
@@ -164,8 +153,7 @@ func putTestPolicy(t *testing.T, session *remote.Session, cfg *config.Config) {
 	values := testkit.MarshalJSON(t, config.PolicyValuesOf(cfg))
 	testassert.NoErr(t, testassert.ErrOf(session.Project.PutPolicy(t.Context(), client.NewKey(), api.PolicyWrite{ExpectedRevision: current.Revision, Values: values})))
 	testassert.NoErr(
-		// The session works with the policy it wrote, as a command that opens the project after the
-		// write would; requests that depend on the policy carry its revision.
+
 		t, session.RefreshPolicy(t.Context()))
 }
 
@@ -180,9 +168,6 @@ type lineAgentReport struct {
 	Env  map[string]*string
 }
 
-// serveLineAgent turns the test binary into the agent of a PowerShell line
-// test: it records its arguments and the forwarded variables and exits with
-// the requested code.
 func serveLineAgent() {
 	out := os.Getenv(lineAgentOutEnv)
 	if out == "" || len(os.Args) < 2 || os.Args[1] != lineAgentArg {
@@ -208,8 +193,6 @@ func serveLineAgent() {
 	os.Exit(code)
 }
 
-// linePowerShell is the container shell: powershell.exe on Windows, where its
-// absence fails, and pwsh elsewhere when it is installed.
 func linePowerShell(t *testing.T) string {
 	t.Helper()
 	if runtime.GOOS == "windows" {
@@ -224,8 +207,6 @@ func linePowerShell(t *testing.T) string {
 	return path
 }
 
-// typedLine is the line the herdr-core definition sends for invocation, and
-// the command part of it.
 func typedLine(t *testing.T, invocation process.ProcessInvocation, env map[string]string) (line, command string) {
 	t.Helper()
 	saved := runtimeWindows
@@ -247,9 +228,6 @@ type openShell struct {
 	done chan error
 }
 
-// startShell types line into a shell whose stdin stays open, as in a terminal.
-// Windows PowerShell 5.1 decodes a redirected stdin by the console code page,
-// so the line travels as ASCII and is restored, checked and then run.
 func startShell(t *testing.T, shell, line string) *openShell {
 	t.Helper()
 	received := filepath.Join(t.TempDir(), "received")
@@ -345,7 +323,7 @@ func TestPowerShellLine(t *testing.T) {
 			"KANDER_LANG":        "cn",
 			"KANDER_CLIENT_HOME": "C:\\work\\client O\u2019Brien",
 		}
-		// A stale value of the terminal service must not survive.
+
 		t.Setenv("KANDER_CONFIG", "stale")
 		line, _ := typedLine(t, lineInvocation(t, agent, args...), env)
 		testassert.Eq(t, startShell(t, shell, line).exitCode(t), 0, "exit")
@@ -420,8 +398,6 @@ func TestPowerShellLine(t *testing.T) {
 		testassert.True(t, slices.Equal(report.Args, args), "args=%q\nwant %q", report.Args, args)
 	})
 
-	// Only Windows has cmd.exe, the second parser of the line; elsewhere there
-	// is nothing to test, and a skip here would hide nothing on Windows.
 	if runtime.GOOS == "windows" {
 		t.Run("cmd script runs nothing", func(t *testing.T) {
 			out := setup(t, 0)
@@ -442,7 +418,6 @@ func TestPowerShellLine(t *testing.T) {
 	}
 }
 
-// foregroundClaude installs a fake claude: it needs no session discovery.
 func foregroundClaude(t *testing.T, bin, script string) {
 	t.Helper()
 	t.Setenv("TMPDIR", t.TempDir())
@@ -470,38 +445,18 @@ func TestRefuseNativeResume(t *testing.T) {
 	}
 }
 
-// promptCommand finds the command lines in a rendered prompt: an occurrence of "kander
-// <command>" up to the end of the sentence or clause.
 var promptCommand = regexp.MustCompile("kander ([a-z][a-z-]*(?: [^ \\n`]*[^ \\n`.,;:)])*?)(?: (?:to|then|with|and|in|for) |[.,;:)`](?: |$)|\\n|$)")
 
-// promptProse are the mentions of the command name in a prompt that are not command lines.
 var promptProse = map[string]bool{"move prints it prefilled": true}
 
-// promptReferences are the exact phrases that name a command without telling the agent to run
-// it. The context decides, not the command name: the same `kander update` outside this phrase,
-// as in "Then run kander update", is an instruction, and an instruction goes through the
-// argument validation however short it is. Each phrase is removed before the command lines are
-// read, and a phrase that no prompt contains any more fails the test, so the list cannot
-// outlive the text it excuses.
-//
-// The orchestrate prompt names `kander subscribe` and `kander review` while it explains how a
-// session is woken, which tells the agent nothing to run.
-var promptReferences = []string{"controlled `kander update` commands", "a background `kander subscribe`", "such as `kander review`"}
+var promptReferences = []string{"controlled `kander update` commands"}
 
-// promptActions finds the actions the result prompt lists after its command line.
 var promptActions = regexp.MustCompile(`--action ([a-z]+)`)
 
-// resultActions are the actions the result prompt must name, each as a command line of its own.
 var resultActions = []string{"inspect", "apply", "decide"}
 
-// resultActionInput is what the protocol the result prompt points at adds to an action's command
-// line: apply and decide read their JSON from --file (KANDER-ISSUE-RULES.md "Completed Result
-// Reconciliation"), and issue result refuses either of them without it.
 var resultActionInput = map[string]string{"apply": " --file /abs/result.json", "decide": " --file /abs/result.json"}
 
-// promptCommandLines are the command lines a rendered prompt tells an agent to run. The three
-// actions of `issue result` stand in the sentence after the line, so they are added to it; a
-// prompt that lost one of them has lost a command line, which fails the test.
 func promptCommandLines(t *testing.T, name, text string, referenced map[string]bool) []string {
 	t.Helper()
 	for _, reference := range promptReferences {
@@ -529,44 +484,25 @@ func promptCommandLines(t *testing.T, name, text string, referenced map[string]b
 	return lines
 }
 
-// renderedPrompts renders every prompt Kander writes for an agent with the production
-// renderers, the way a launch does.
 func renderedPrompts(t *testing.T) map[string]string {
 	t.Helper()
 	goldenConfig(t)
 	const task = "20260101-golden-task"
 	single := "- LANGUAGE: en\n- SIZE: small\n"
-	member := "- LANGUAGE: en\n- SIZE: large\n- TASK_GROUP: 20260101-golden-group\n"
 	prompts := map[string]string{}
 	must := func(name, text string, err error) {
 		t.Helper()
 		testassert.NoErr(t, err, "%s: %v", name, err)
 		prompts[name] = text
 	}
-	text, err := startAgentPrompt(task, goldenPaths, "", single)
+	text, err := startAgentPrompt(task, goldenPaths, single)
 	must("start single", text, err)
-	text, err = startAgentPrompt(task, goldenPaths, "20260101-golden-group", member)
-	must("start member", text, err)
 	text, err = takeoverAgentPrompt(task, "continue the work", goldenPaths, "codex", "working", single)
 	must("takeover", text, err)
 	text, err = resumeAgentPrompt(task, "continue the work", goldenPaths, "working", single)
 	must("resume", text, err)
 	text, err = SelfMoveInstruction(goldenPaths, task, "review")
 	must("self move", text, err)
-	for _, kind := range []string{"fix", "sync", "wrap-up"} {
-		input := board.DispatchInput{ID: "dispatch-1", TaskID: task, Kind: kind}
-		if kind == "wrap-up" {
-			// The wrap-up prompt names the full completion command, so its command line is checked too.
-			input.Evidence.WrapUp = &board.DispatchWrapUpBinding{Git: board.DispatchIntegration{SourceCommit: strings.Repeat("a", 40)}}
-		}
-		text, err = DispatchInstruction(goldenPaths, board.Dispatch{
-			Input:         input,
-			Authorization: board.ExecutionAuthorization{DispatchID: "dispatch-1", Epoch: 2},
-		})
-		must("dispatch "+kind, text, err)
-	}
-	text, err = orchestratorAgentPrompt([]OrchestrateTask{{TaskID: task, State: "todo", TaskGroup: "20260101-golden-group"}}, []string{member}, "plan notes", goldenPaths)
-	must("orchestrate", text, err)
 	repository := issue.Repository{Host: "github.com", Owner: "owner", Name: "repo"}
 	card := &board.TaskSummary{TaskID: task, State: "backlog", Document: single}
 	launch := issue.TriageLaunch{Repository: repository, Number: 42, CardID: task, JSONPath: "/evidence/issue.json", MarkdownPath: "/evidence/issue.md", CardSnapshot: card}
@@ -586,10 +522,6 @@ func renderedPrompts(t *testing.T) map[string]string {
 	return prompts
 }
 
-// Every command line a prompt of Kander tells an agent to run is accepted by the command that
-// would run it: the prompts come from the production renderers, and the command line goes
-// through the parsing, the argument validation and the checks before the command body of the
-// real command tree, with only the body replaced.
 func TestRenderedPromptCommandLinesAreAccepted(t *testing.T) {
 	seen, referenced := map[string]bool{}, map[string]bool{}
 	for name, prompt := range renderedPrompts(t) {
@@ -620,12 +552,10 @@ func TestRenderedPromptCommandLinesAreAccepted(t *testing.T) {
 	}
 }
 
-// Every prompt template that names a command is rendered by a production renderer above, so its
-// command lines are tested: a template added without a renderer in this test fails here.
 func TestEveryPromptTemplateThatNamesACommandIsRendered(t *testing.T) {
 	rendered := map[string]bool{
-		"dispatch.md": true, "refine.md": true, "reporting.md": true, "result.md": true, "resume.md": true, "rule-loading.md": true,
-		"self-move-review.md": true, "start.md": true, "takeover.md": true, "triage.md": true, "orchestrate.md": true,
+		"refine.md": true, "reporting.md": true, "result.md": true, "resume.md": true, "rule-loading.md": true,
+		"self-move-review.md": true, "start.md": true, "takeover.md": true, "triage.md": true,
 	}
 	files, err := filepath.Glob(filepath.Join("..", "..", "rules", "templates", "prompt", "*.md"))
 	testassert.False(t, err != nil || len(files) == 0, "prompt templates: %v %v", files, err)
@@ -639,10 +569,6 @@ func TestEveryPromptTemplateThatNamesACommandIsRendered(t *testing.T) {
 	}
 }
 
-// TestStartPromptNeverCarriesCardBodies pins the handoff boundary: the card is
-// the trusted place for the source-attachment requirement, while the task file
-// keeps only the task ID and the fixed launch contract. Private issue text and
-// attachment paths must not travel through the prompt, argv or environment.
 func TestStartPromptNeverCarriesCardBodies(t *testing.T) {
 	config.ApplyLanguageArgument(nil)
 	config.BindConfigLanguage(nil)
@@ -653,7 +579,7 @@ func TestStartPromptNeverCarriesCardBodies(t *testing.T) {
 		"- LANGUAGE: en\n- SIZE: small\n\n" +
 		"## GOAL\n\nRead source/github-issue.md first. PRIVATE-ISSUE-BODY\n\n" +
 		"## DISCUSSION\n\nATTACHMENT source/github-issue.json COMMENT-SECRET\n"
-	prompt, err := startAgentPrompt("task-1", paths, "", card)
+	prompt, err := startAgentPrompt("task-1", paths, card)
 	testassert.NoErr(t, err)
 	for _, secret := range []string{"Secret issue title", "PRIVATE-ISSUE-BODY", "ATTACHMENT", "COMMENT-SECRET"} {
 		testassert.NotContains(t, prompt, secret, "card body")
@@ -661,8 +587,6 @@ func TestStartPromptNeverCarriesCardBodies(t *testing.T) {
 	testassert.Contains(t, prompt, "task-1", "task ID missing from the prompt")
 }
 
-// Each binding change is followed by a real start and delivery. Complete the
-// first card through integration so it cannot block the return to local mode.
 func TestReboundProjectStartsAndDeliversInBothModes(t *testing.T) {
 	f, _ := localLaunchFixture(t)
 	bare := filepath.Join(t.TempDir(), "origin.git")

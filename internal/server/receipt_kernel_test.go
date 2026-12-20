@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -210,7 +211,7 @@ func TestServerReceiptLiveSlotSemanticsAndObservationSchema(t *testing.T) {
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/projects/"+f.p.ID()+"/tasks/"+f.task+"/observation", strings.NewReader(body))
 
 	req.Header.Set(api.HeaderClientID, "gc-host")
-	req.Header.Set(api.HeaderProtocol, "8")
+	req.Header.Set(api.HeaderProtocol, strconv.Itoa(api.ProtocolVersion))
 	req.Header.Set(api.HeaderIdempotencyKey, "obs-key-1")
 	req.Header.Set(api.HeaderClaimToken, f.taskProof.Token)
 	req.Header.Set(api.HeaderClaimGen, "1")
@@ -222,22 +223,6 @@ func TestServerReceiptLiveSlotSemanticsAndObservationSchema(t *testing.T) {
 	persisted, found, err := p.readReceipt(slot.key())
 	testassert.False(t, err != nil || !found, "read observation receipt: found=%v err=%v", found, err)
 	testassert.Eq(t, persisted.Schema, receiptSchema, "observation receipt schema = %d, want %d", persisted.Schema, receiptSchema)
-
-	groupReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/projects/"+f.p.ID()+"/groups/"+f.group+"/observation", strings.NewReader(body))
-
-	groupReq.Header.Set(api.HeaderClientID, "gc-host")
-	groupReq.Header.Set(api.HeaderProtocol, "8")
-	groupReq.Header.Set(api.HeaderIdempotencyKey, "group-obs-key-1")
-	groupReq.Header.Set(api.HeaderClaimToken, f.groupProof.Token)
-	groupReq.Header.Set(api.HeaderClaimGen, "1")
-	gw := httptest.NewRecorder()
-	f.s.Handler().ServeHTTP(gw, groupReq)
-	testassert.Eq(t, gw.Code, http.StatusOK, "group observation returned %d: %s", gw.Code, gw.Body.String())
-
-	groupSlot := liveReceipt("group-observation:"+f.group, f.groupProof.Token)
-	if groupPersisted, ok, err := p.readReceipt(groupSlot.key()); err != nil || !ok || groupPersisted.Schema != receiptSchema {
-		t.Fatalf("group observation receipt: ok=%v err=%v schema=%d", ok, err, groupPersisted.Schema)
-	}
 
 	legacyKey := "obs-key-2"
 	legacyOp := "observation:" + f.task

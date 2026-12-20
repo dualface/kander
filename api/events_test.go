@@ -8,8 +8,8 @@ import (
 )
 
 func TestProtocol11EventConstants(t *testing.T) {
-	if ProtocolVersion != 16 || ScheduleProtocolVersion != 14 || MinProtocolVersion != 5 || EventProtocolVersion != 11 || PrerequisiteProtocolVersion != 12 || HandoffProtocolVersion != 13 {
-		t.Fatalf("protocol versions = (%d, min=%d, event=%d, prereq=%d, handoff=%d); want (16, min=5, event=11, prereq=12, handoff=13)",
+	if ProtocolVersion != 17 || ScheduleProtocolVersion != 14 || MinProtocolVersion != 17 || EventProtocolVersion != 11 || PrerequisiteProtocolVersion != 12 || HandoffProtocolVersion != 13 {
+		t.Fatalf("protocol versions = (%d, min=%d, event=%d, prereq=%d, handoff=%d); want (17, min=17, event=11, prereq=12, handoff=13)",
 			ProtocolVersion, MinProtocolVersion, EventProtocolVersion, PrerequisiteProtocolVersion, HandoffProtocolVersion)
 	}
 	if HeaderEventSource != "Kander-Event-Source" || HeaderEventHop != "Kander-Event-Hop" {
@@ -27,7 +27,6 @@ func TestProtocol11EventConstants(t *testing.T) {
 	}
 
 	kinds := []string{
-		EventGroupChanged,
 		EventTaskChanged,
 		EventClaimChanged,
 		EventRequest,
@@ -37,7 +36,6 @@ func TestProtocol11EventConstants(t *testing.T) {
 		EventHostChanged,
 	}
 	wantKinds := []string{
-		"group_changed",
 		"task_changed",
 		"claim_changed",
 		"request_changed",
@@ -75,7 +73,6 @@ func TestCanonicalEventTypesAndFilters(t *testing.T) {
 		EventTypeRequestCreated,
 		EventTypeRequestAnswered,
 		EventTypeRequestSuperseded,
-		EventTypeDispatchChanged,
 		EventTypeDeliveryRecorded,
 		EventTypeReviewPlanUpdated,
 		EventTypeReviewRunChanged,
@@ -87,11 +84,6 @@ func TestCanonicalEventTypesAndFilters(t *testing.T) {
 		EventTypeResidualRecorded,
 		EventTypeResidualTriaged,
 		EventTypeResidualAccepted,
-		EventTypeGroupClaimed,
-		EventTypeGroupReleased,
-		EventTypeGroupReconciled,
-		EventTypeGroupMemberRemoved,
-		EventTypeGroupObservationChanged,
 		EventTypeHostOnline,
 		EventTypeHostOffline,
 		EventTypeStartOrderCreated,
@@ -103,14 +95,14 @@ func TestCanonicalEventTypesAndFilters(t *testing.T) {
 		EventTypeStartAuthorizationCreated,
 		EventTypeStartAuthorizationRevoked,
 	}
-	if len(allTypes) != 48 {
-		t.Fatalf("expected 48 canonical event types, got %d", len(allTypes))
+	if len(allTypes) != 42 {
+		t.Fatalf("expected 42 canonical event types, got %d", len(allTypes))
 	}
-	if len(canonicalEventTypes) != 48 {
-		t.Fatalf("canonicalEventTypes map has %d entries; want 48", len(canonicalEventTypes))
+	if len(canonicalEventTypes) != 42 {
+		t.Fatalf("canonicalEventTypes map has %d entries; want 42", len(canonicalEventTypes))
 	}
-	if len(canonicalEventDomains) != 15 {
-		t.Fatalf("canonicalEventDomains map has %d entries; want 15", len(canonicalEventDomains))
+	if len(canonicalEventDomains) != 13 {
+		t.Fatalf("canonicalEventDomains map has %d entries; want 13", len(canonicalEventDomains))
 	}
 
 	seen := make(map[string]struct{}, len(allTypes))
@@ -135,9 +127,9 @@ func TestCanonicalEventTypesAndFilters(t *testing.T) {
 	}
 
 	domains := []string{
-		"project", "task", "claim", "request", "dispatch",
+		"project", "task", "claim", "request",
 		"delivery", "review", "integration", "issue", "residual",
-		"group", "host", "start_order", "handoff", "start_authorization",
+		"host", "start_order", "handoff", "start_authorization",
 	}
 	for _, d := range domains {
 		pattern := d + ".*"
@@ -239,11 +231,11 @@ func TestEventProtocolBackwardCompatibleJSON(t *testing.T) {
 
 	p11 := Event{
 		Seq:         8,
-		Kind:        EventGroupChanged,
+		Kind:        "group_changed",
 		GroupID:     "20261214-g-group",
 		At:          ts,
 		EventID:     "abcd:8",
-		Type:        EventTypeGroupReconciled,
+		Type:        "group.reconciled",
 		ProjectID:   "p-0123456789abcdef",
 		ProjectName: "kander",
 		SubjectKind: "group",

@@ -55,18 +55,18 @@ func TestWindowsReviewEvidenceAcceptsCWDSpellings(t *testing.T) {
 	slash, lower, trailing := windowsCWDSpellings(canonical)
 
 	requirements := map[string]string{"PMQA": "required", "Security": "N/A: project"}
-	p := board.ReviewPlan{Schema: 1, Sealed: true, PlanID: "cwd-plan", Author: "coordinator", Basis: "slash spelling", CWD: slash, ReportLanguage: "en", TaskIDs: []string{id}, Batches: []board.ReviewPlanBatch{{BatchID: "batch", TaskIDs: []string{id}, Base: h.base, TargetCommit: h.head, Requirements: requirements}}}
+	p := board.ReviewPlan{Schema: 1, Sealed: true, PlanID: "cwd-plan", Author: "owner", Basis: "slash spelling", CWD: slash, ReportLanguage: "en", TaskIDs: []string{id}, Batches: []board.ReviewPlanBatch{{BatchID: "batch", TaskIDs: []string{id}, Base: h.base, TargetCommit: h.head, Requirements: requirements}}}
 	windowsEvidenceOK(t, "plan", lower, windowsEvidenceJSON(t, h, "plan", p))
 	stored, err := boardtest.ReadReviewPlan(root, "cwd-plan")
 	testassert.False(t, err != nil || stored.CWD != canonical, "plan CWD = %q, want canonical %q (%v)", stored.CWD, canonical, err)
 
 	t.Setenv("FAKE_REVIEW_REPORT", windowsEmptyStructuredReview)
 	windowsEvidenceOK(t, "codex", "--task", id, "--run-id", "stable", "--batch-id", "batch", slash, h.base, h.head, "PMQA", "original goal")
-	windowsEvidenceOK(t, "assign", trailing, windowsEvidenceJSON(t, h, "assign", board.ReviewAssignment{RunID: "stable", BatchID: "batch", Author: "coordinator", Basis: "explicit zero findings", Items: map[string][]string{}}))
+	windowsEvidenceOK(t, "assign", trailing, windowsEvidenceJSON(t, h, "assign", board.ReviewAssignment{RunID: "stable", BatchID: "batch", Author: "owner", Basis: "explicit zero findings", Items: map[string][]string{}}))
 	windowsEvidenceOK(t, "aggregate", slash, "batch")
 	v, err := boardtest.ReadReviewBatchView(root, "batch")
 	testassert.NoErr(t, err)
-	r := board.ReviewCloseRequest{BatchID: "batch", ExpectedRevision: v.Batch.Revision, ViewHash: board.ReviewViewDigest(v), Author: "coordinator", Roles: map[string]board.ReviewRoleConclusion{"PMQA": {RunID: "stable", PassedAt: h.head, Basis: "verified original report"}}}
+	r := board.ReviewCloseRequest{BatchID: "batch", ExpectedRevision: v.Batch.Revision, ViewHash: board.ReviewViewDigest(v), Author: "owner", Roles: map[string]board.ReviewRoleConclusion{"PMQA": {RunID: "stable", PassedAt: h.head, Basis: "verified original report"}}}
 	windowsEvidenceOK(t, "close", trailing, windowsEvidenceJSON(t, h, "close", r))
 	problems := boardtest.CheckReviewGate(root, []string{id})
 	testassert.False(t, len(problems) > 0, "gate after close: %+v", problems)

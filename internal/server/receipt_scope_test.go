@@ -12,7 +12,6 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -53,7 +52,7 @@ func newScopeFixture(t *testing.T, hooks Hooks) *scopeFixture {
 	testassert.NoErr(t, err)
 
 	other := c.Project(holder.ID())
-	request, err := other.CreateRequest(t.Context(), "", task, api.NewCollabRequest{Kind: api.RequestFix, Message: "fix the failing case", TargetGeneration: grant.Claim.Generation})
+	request, err := other.CreateRequest(t.Context(), "", task, api.NewCollabRequest{Kind: api.RequestNote, Message: "fix the failing case", TargetGeneration: grant.Claim.Generation})
 	testassert.NoErr(t, err)
 
 	return &scopeFixture{server: s, http: h, project: proj, holder: holder, other: other, task: task, proof: client.Claim{Token: grant.Token, Generation: grant.Claim.Generation}, request: request}
@@ -217,46 +216,33 @@ func attributedHandler(next http.Handler) http.Handler {
 
 func TestReceiptScopeKeepsAKeyDerivedRequestFromAnotherScope(t *testing.T) {
 	t.Parallel()
-	for _, dispatch := range []bool{false, true} {
-		for _, same := range []bool{false, true} {
-			t.Run(fmt.Sprintf("dispatch=%t same body=%t", dispatch, same), func(t *testing.T) {
-				f := newScopeFixture(t, attributedHooks())
-				card, err := f.holder.Show(t.Context(), f.task)
-				testassert.NoErr(t, err)
+	for _, same := range []bool{false, true} {
+		t.Run(fmt.Sprintf("same body=%t", same), func(t *testing.T) {
+			f := newScopeFixture(t, attributedHooks())
 
-				body := api.NewCollabRequest{Kind: api.RequestNote, Message: "from A", FromClient: "host-a", TargetGeneration: f.proof.Generation}
-				if dispatch {
-					intent := board.DispatchInput{ID: "shared-proposal", TaskID: f.task, Kind: "sync", Base: strings.Repeat("a", 40), Message: "from A"}
-					body.Kind, body.Dispatch, body.CardRevision, body.AcceptWithin = api.RequestSync, &intent, card.Revision, api.DurationOf(120*time.Second)
-				}
-				path := "/tasks/" + f.task + "/requests"
-				if status, raw := f.post(t, path, "shared-request-key", "", 0, body, callerHeader, "alice"); status != http.StatusCreated {
-					t.Fatalf("A's request = %d %s", status, raw)
-				}
-				before, err := f.holder.Requests(t.Context(), f.task)
-				testassert.NoErr(t, err)
+			body := api.NewCollabRequest{Kind: api.RequestNote, Message: "from A", FromClient: "host-a", TargetGeneration: f.proof.Generation}
+			path := "/tasks/" + f.task + "/requests"
+			if status, raw := f.post(t, path, "shared-request-key", "", 0, body, callerHeader, "alice"); status != http.StatusCreated {
+				t.Fatalf("A's request = %d %s", status, raw)
+			}
+			before, err := f.holder.Requests(t.Context(), f.task)
+			testassert.NoErr(t, err)
 
-				cursor := mustHeadCursor(t, f.server.events)
-				other := body
-				if !same {
-					other.Message = "from B"
-					if dispatch {
-						intent := *body.Dispatch
-						intent.Message = other.Message
-						other.Dispatch = &intent
-					}
-				}
-				status, raw := f.post(t, path, "shared-request-key", "", 0, other, callerHeader, "bob")
-				testassert.False(t, status != http.StatusUnprocessableEntity || errorCode(t, raw) != api.CodeIdempotencyMismatch, "B's request = %d %s, want 422 idempotency_mismatch", status, raw)
+			cursor := mustHeadCursor(t, f.server.events)
+			other := body
+			if !same {
+				other.Message = "from B"
+			}
+			status, raw := f.post(t, path, "shared-request-key", "", 0, other, callerHeader, "bob")
+			testassert.False(t, status != http.StatusUnprocessableEntity || errorCode(t, raw) != api.CodeIdempotencyMismatch, "B's request = %d %s, want 422 idempotency_mismatch", status, raw)
 
-				after, err := f.holder.Requests(t.Context(), f.task)
-				testassert.False(t, err != nil || !reflect.DeepEqual(after, before), "requests changed: %+v %v, want %+v", after, err, before)
+			after, err := f.holder.Requests(t.Context(), f.task)
+			testassert.False(t, err != nil || !reflect.DeepEqual(after, before), "requests changed: %+v %v, want %+v", after, err, before)
 
-				if page := mustReadEvents(t, f.server.events, f.project.info.ID, cursor, 0); len(page.Events) != 0 {
-					t.Fatalf("B's refusal added events: %+v", page.Events)
-				}
-			})
-		}
+			if page := mustReadEvents(t, f.server.events, f.project.info.ID, cursor, 0); len(page.Events) != 0 {
+				t.Fatalf("B's refusal added events: %+v", page.Events)
+			}
+		})
 	}
 }
 

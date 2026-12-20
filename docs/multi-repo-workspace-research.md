@@ -1,5 +1,7 @@
 # Multi Repository Workspace Research
 
+This research describes a previous protocol. It is historical design context. For active execution, see [linear handoffs](handoff-contract.md) and [task integration](distributed-integration.md).
+
 ## Recommendation and decision status
 
 Support a shared board with each task bound to one repository before attempting coordinated delivery across repositories. These are two different capabilities. The first addresses the principal workflow gap in [issue #17](https://github.com/dualface/kander/issues/17); the second requires new dependency, verification, completion, and recovery protocols.
@@ -39,7 +41,7 @@ Investigation date: 2026-10-16. The source inspection and isolated reproductions
 | Launch and recovery | Launch, session discovery, and repair derive execution context from the board parent. | A shared board does not select the correct task repository. See `internal/launch/start.go`, [agent launch](../internal/launch/agent.go), and `internal/launch/session_repair.go` (at the inspected revision). |
 | Project overlay | Inside Git, overlay lookup checks the main worktree root; otherwise it walks upward. | Entering a child repository can stop applying the workspace overlay. See [overlay lookup](../internal/config/overlay.go). |
 | Project installation | Retired: Kander is installed globally only, and a project opts in with the references `kander init` writes into its rules files. | A non-Git workspace root gets the binding but no project reference. See [install paths](../internal/config/paths.go). |
-| Review and coordinator records | A review plan has one CWD. Coordinator reconciliation accepts one CWD for Git validation. | These contracts do not directly represent a cross-repository execution. See [review plans](../internal/board/review_plan.go) and [coordinator reconciliation](../internal/launch/coordinator.go). |
+| Review and coordinator records | A review plan has one CWD. Coordinator reconciliation accepts one CWD for Git validation. | These contracts do not directly represent a cross-repository execution. See [review plans](../internal/board/review_plan.go) and the former `internal/launch/coordinator.go`. |
 | Completion | `move done` checks the card's review plan. | Joint completion would require an additional group gate, not just better prompts. See [card moves](../internal/board/snapshot.go). |
 
 The issue therefore identifies a valid context-management gap, but the existing board, review, and check tools are not universally restricted to the board's parent repository. Manually supplying the correct Git context can use existing lower-level capabilities; it does not establish a supported launch-to-completion workflow.
@@ -224,5 +226,5 @@ The current scope estimate is qualitative: independent delivery is a bounded but
 - [Issue #17](https://github.com/dualface/kander/issues/17): reported layout and requested behavior.
 - [Git worktree documentation](https://git-scm.com/docs/git-worktree): worktrees share one repository; linked and main worktrees are distinct working directories.
 - [Git push documentation](https://git-scm.com/docs/git-push): remote ref updates and the limits of atomic push.
-- [Task group rules](../rules/KANDER-TASK-GROUP-RULES.md), [review evidence gate](../rules/snippets/review-evidence-gate.md), and [group integration](../rules/snippets/orchestrate-integrate.md): current workflow contracts requiring extension.
-- [Coordinator recovery](coordinator-recovery.md), [durable dispatch](durable-dispatch.md), [review disposition](review-disposition.md), and [installation boundaries](install-and-permissions.md): current protocol and storage boundaries.
+- [Review evidence](../rules/snippets/review-evidence-gate.md) and [delivery](../rules/snippets/git-integrate.md) describe the current workflow.
+- [Retirement and upgrade](group-retirement.md), [review disposition](review-disposition.md), and [installation boundaries](install-and-permissions.md) describe compatibility and storage.

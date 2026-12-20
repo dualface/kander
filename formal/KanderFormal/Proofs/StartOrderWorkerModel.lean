@@ -21,7 +21,6 @@ theorem Path.trans {α : Type} {R : α → α → Prop} {a b c : α}
 
 structure UserAuthorization where
   standaloneTakeoverApproved : Prop
-  groupAuditApproved : Prop
 
 structure ExternalTCB (pm : Params) (auth : UserAuthorization) (claimGen : Nat) where
   genHeadroom : claimGen + 1 ≤ pm "maxGen"
@@ -52,7 +51,6 @@ structure JointState where
   ord : StartOrder.Ord
   claim : ServerClaim.Cl
   execRecord : ExecRecordStatus
-  inTaskGroup : Bool
   receipt : ReceiptCut
   allocation : Allocation := .none
   commandSent : Bool := false
@@ -88,7 +86,6 @@ def initJoint : JointState where
   ord := ⟨0, 0⟩
   claim := ⟨false, 0, 0, false⟩
   execRecord := .absent
-  inTaskGroup := false
   receipt := .absent
   claimKeyFrozen := false
   receiptGen := 0
@@ -103,17 +100,17 @@ def initJoint : JointState where
   agentStartedCount := 0
   confirmedCount := 0
 
-def wgZero : WorkerGuards.Wg := ⟨0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0⟩
+def wgZero : WorkerGuards.Wg := ⟨0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0⟩
 
 inductive JointStep (pm : Params) (auth : UserAuthorization) : JointState → JointState → Prop where
-  | createOrder {s : JointState} {ord' : StartOrder.Ord} (inGroup : Bool)
+  | createOrder {s : JointState} {ord' : StartOrder.Ord}
       (hOrd : step SO pm (StartOrder.enc s.ord) ⟨"create", []⟩ = some (StartOrder.enc ord'))
       (hClean : s.receipt = .absent ∧ s.claimKeyFrozen = false ∧ s.receiptGen = 0 ∧
         s.execRecord = .absent ∧ s.agentStartedCount = 0 ∧ s.confirmedCount = 0 ∧
         s.orderExpired = false ∧ s.workerKnown = false ∧ s.workerQueued = false ∧
         s.workerPendingOutcome = false ∧ s.workerOutcomeQueued = false ∧
         s.workerOutcomeDue = false ∧ s.child = .none) :
-      JointStep pm auth s { s with ord := ord', inTaskGroup := inGroup }
+      JointStep pm auth s { s with ord := ord' }
   | clockAdvanceExpire {s : JointState}
       (hPend : s.ord.st = 1) :
       JointStep pm auth s { s with orderExpired := true }
@@ -372,15 +369,6 @@ inductive JointStep (pm : Params) (auth : UserAuthorization) : JointState → Jo
           step SO pm (StartOrder.enc s.ord) ⟨"supersede", [natV s.claim.gen]⟩ = some (StartOrder.enc ord')
         else ord' = s.ord) :
       JointStep pm auth s { s with claim := cl', ord := ord', execRecord := .ended }
-  | supersedeByAudit {s : JointState} {cl' : ServerClaim.Cl} {ord' : StartOrder.Ord}
-      (hAuth : auth.groupAuditApproved)
-      (hGroup : s.inTaskGroup = true)
-      (hNotPending : s.execRecord ≠ .pending)
-      (hCl : step SC pm (ServerClaim.enc s.claim) ⟨"audit", [natV s.claim.gen, boolV true]⟩ = some (ServerClaim.enc cl'))
-      (hOrd : if s.ord.st = 2 ∧ s.ord.bgen = s.claim.gen ∧ s.ord.bgen ≠ 0 then
-          step SO pm (StartOrder.enc s.ord) ⟨"supersede", [natV s.claim.gen]⟩ = some (StartOrder.enc ord')
-        else ord' = s.ord) :
-      JointStep pm auth s { s with claim := cl', ord := ord', execRecord := .ended }
 
 structure JointInv (pm : Params) (s : JointState) : Prop where
   ordReach : Reachable SO pm (StartOrder.enc s.ord)
@@ -508,7 +496,7 @@ theorem step_joint_inv {pm : Params} {auth : UserAuthorization} {s s' : JointSta
     (hi : JointInv pm s) (hs : JointStep pm auth s s') : JointInv pm s' := by
   obtain ⟨-, -, hOrdProps⟩ := ord_conforms_props hi.ordReach
   cases hs with
-  | createOrder _ hOrd hClean =>
+  | createOrder hOrd hClean =>
     obtain ⟨hR, -, hRG, -, hA, hCf, -, -, -, hWPO, -, -, -⟩ := hClean
     have hOrd' := hOrd; unpack_step StartOrder.step_create using StartOrder.enc_inj at hOrd with hSt0
     have hb0 : s.ord.bgen = 0 := hOrdProps.noneUnbound hSt0
@@ -674,9 +662,6 @@ theorem step_joint_inv {pm : Params} {auth : UserAuthorization} {s s' : JointSta
     have hCl' := hCl; unpack_step (ServerClaim.step_takeover pm s.claim s.claim.gen 0 0 true false) using ServerClaim.enc_inj at hCl
     have hGenNe : s.claim.gen + 1 ≠ s.ord.bgen := by have := hi.bgenLeClaimGen; omega
     exact inv_on_supersede hi (.step _ hi.claimReach hCl') (by dsimp only; omega) (by rintro ⟨_, _, hg⟩; exact hGenNe hg) hOrd
-  | supersedeByAudit _ _ _ hCl hOrd =>
-    have hCl' := hCl; unpack_step (ServerClaim.step_audit pm s.claim s.claim.gen true) using ServerClaim.enc_inj at hCl
-    exact inv_on_supersede hi (.step _ hi.claimReach hCl') (by dsimp only; omega) (by rintro ⟨_, h2, _⟩; simp at h2) hOrd
 
 theorem path_joint_inv {pm : Params} {auth : UserAuthorization} {s s' : JointState}
     (hi : JointInv pm s) (hp : Path (JointStep pm auth) s s') : JointInv pm s' := by

@@ -658,7 +658,7 @@ def audited : List Lean.Name := [
   ``claimed_cut_without_credential_rotates_identity_and_adopts,
   ``scope_invalid_cut_rotates_and_adopts,
   ``release_committed_response_lost_replays_then_retires_and_adopts,
-  ``confirmed_world_refines_group_push_recovery,
+  ``confirmed_world_refines_target_push_recovery,
   ``confirmed_world_matches_inflight_push,
   ``settled_non_replay_confirmed_mode,
   ``witness_multi_rewrite_automerge_confirm_reobserve,

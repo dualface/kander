@@ -9,8 +9,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -18,7 +16,6 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
-	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/testassert"
@@ -297,7 +294,6 @@ func TestDefaultLocaleReportsEnglishUsage(t *testing.T) {
 	_ = h
 }
 
-// Usage text comes from the English command contract in every locale.
 func TestUsageIsEnglishInEveryLocale(t *testing.T) {
 	h := newCodexHarness(t)
 	t.Setenv("KANDER_LANG", "")
@@ -345,8 +341,6 @@ func TestWorktreeOverlappingTempDirectoryNamesBothPaths(t *testing.T) {
 	}
 }
 
-// remoteCombinedHarness is the service harness for a combined review: both roles required and a
-// reviewer that counts its launches. failSecurityPrepare refuses Security prepares while set.
 func remoteCombinedHarness(t *testing.T, failSecurityPrepare *atomic.Bool) (*remote.Session, api.Task, []string, string) {
 	t.Helper()
 	h, session, task, requirements := remoteReviewHarness(t, func(w http.ResponseWriter, r *http.Request) bool {
@@ -398,13 +392,9 @@ func TestRemoteCombinedReviewPublishesBothRuns(t *testing.T) {
 		t.Fatalf("%d launches=%d %s", code, launchCount(t, launches), stderr)
 	}
 	requireRemoteCombinedRuns(t, session, task)
-	// The same run ID replays both runs and launches nothing.
 	if code, _, stderr := captureRun(t, args); code != 0 || launchCount(t, launches) != 1 {
 		t.Fatalf("replay: %d launches=%d %s", code, launchCount(t, launches), stderr)
 	}
-	// Each run is bound to its own writer secret, so a single-role replay of either run, which
-	// locks that run alone, still recovers it. Both roles share their settings in this fixture,
-	// so each single-role invocation rebuilds the archived input.
 	for _, item := range []struct{ id, role string }{{"combined-pmqa", "PMQA"}, {"combined-security", "Security"}} {
 		single := append([]string(nil), args...)
 		single[4], single[12] = item.id, item.role
@@ -418,7 +408,6 @@ func TestRemoteCombinedReviewRecoversALonePreparedPMQARun(t *testing.T) {
 	var fail atomic.Bool
 	fail.Store(true)
 	session, task, args, launches := remoteCombinedHarness(t, &fail)
-	// The Security prepare fails after the PMQA run was prepared; no reviewer starts.
 	if code, _, stderr := captureRun(t, args); code == 0 || launchCount(t, launches) != 0 {
 		t.Fatalf("%d launches=%d %s", code, launchCount(t, launches), stderr)
 	}
@@ -432,7 +421,6 @@ func TestRemoteCombinedReviewRecoversALonePreparedPMQARun(t *testing.T) {
 	if run := readRun("combined-pmqa"); run.Phase != "prepared" {
 		t.Fatalf("PMQA run %+v", run)
 	}
-	// A retry recovers the lone run but cannot report a successful pair.
 	fail.Store(false)
 	code, _, stderr := captureRun(t, args)
 	if code != 2 || launchCount(t, launches) != 0 || !strings.Contains(stderr, "combined review run combined-pmqa exists but combined-security does not") {
@@ -444,7 +432,6 @@ func TestRemoteCombinedReviewRecoversALonePreparedPMQARun(t *testing.T) {
 	if _, err := session.Project.ReviewResource(t.Context(), "runs", "combined-security"); !api.IsCode(err, api.CodeNotFound) {
 		t.Fatalf("recovery created a missing partner: %v", err)
 	}
-	// A single-role retry replays the interruption. A fresh pair runs once.
 	single := append([]string(nil), args...)
 	single[4], single[12] = "combined-pmqa", "PMQA"
 	captureRun(t, single)
@@ -462,120 +449,15 @@ func TestRemoteCombinedReviewRecoversALonePreparedPMQARun(t *testing.T) {
 	}
 }
 
-// TestRemoteCombinedReviewWaitsForEveryConfirmationBeforeWriting binds a second card held by another
-// client. Each prepare needs that holder's confirmation; no run is written until both are given,
-// and the same run ID then launches once and publishes both runs.
-func TestRemoteCombinedReviewWaitsForEveryConfirmationBeforeWriting(t *testing.T) {
-	const group = "20261202-combined-holders-group"
-	remoteHarnessGroup = group
-	t.Cleanup(func() { remoteHarnessGroup = "" })
-	session, task, args, launches := remoteCombinedHarness(t, nil)
-	holder, second := addRemoteHolderCard(t, session, group)
-	args = append(args[:3:3], append([]string{"--task", second.TaskID}, args[3:]...)...)
-	// Until the reviewer launches, every attempt waits for one prepare confirmation and writes no
-	// run; the publication of both runs then waits for the holder as for any joint review.
-	if waits := confirmRemoteAttempts(t, session, holder, second.TaskID, args, launches, "combined-pmqa", "combined-security"); waits != 2 || launchCount(t, launches) != 1 {
-		t.Fatalf("waits before launch=%d launches=%d", waits, launchCount(t, launches))
-	}
-	for _, id := range []string{"combined-pmqa", "combined-security"} {
-		raw, err := session.Project.ReviewResource(t.Context(), "runs", id)
-		testassert.NoErr(t, err)
-		run := testkit.UnmarshalJSON[board.ReviewRun](t, raw)
-		testassert.False(t, run.ExecutionStatus != "ok" || !run.Published[task.TaskID] || !run.Published[second.TaskID], "%s: %+v", id, run)
-	}
-}
-
-// addRemoteHolderCard creates a second card of group, claimed by another client, and returns that
-// client's session and the card.
-func addRemoteHolderCard(t *testing.T, session *remote.Session, group string) (*remote.Session, api.Task) {
-	t.Helper()
-	return addRemoteHolderCardAs(t, session, group, "host-b", "remote-review-two", "review-execution-two")
-}
-
-// addRemoteHolderCardAs is addRemoteHolderCard for the client clientID, a card slug and an execution.
-func addRemoteHolderCardAs(t *testing.T, session *remote.Session, group, clientID, slug, execution string) (*remote.Session, api.Task) {
-	t.Helper()
-	other, err := client.New(session.ServerURL, clientID)
-	testassert.NoErr(t, err)
-	holder := &remote.Session{Client: other, Project: other.Project(session.Info.ID), Info: session.Info, ServerURL: session.ServerURL, Home: t.TempDir()}
-	second, err := holder.Project.NewTask(t.Context(), "", api.NewTask{Type: "chore", Slug: slug, Title: "Remote review " + slug, Language: "en"})
-	testassert.NoErr(t, err)
-	text := strings.ReplaceAll(second.Text, "<FILL_IN>", "filled")
-	text = strings.Replace(text, "- TASK_GROUP:", "- TASK_GROUP: "+group, 1)
-	text = strings.Replace(text, "- SIZE: small\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: small\n- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n", 1)
-	text = strings.Replace(text, "- SIZE: large\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: large\n- DIFFICULTY: hard\n- RISK: high\n- SCALE: M\n", 1)
-	text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: PASS\nCARD_REVIEW: PASS\n", 1)
-	second, err = holder.Project.PutDocument(t.Context(), "", second.TaskID, api.Document{Path: "spec.md", Text: text, ExpectedRevision: second.Revision}, nil)
-	testassert.NoErr(t, err)
-	testassert.NoErr(t, testassert.ErrOf(holder.Project.Move(t.Context(), "", second.TaskID, api.Move{State: "todo"}, nil)))
-	grant, err := holder.Project.Claim(t.Context(), "", second.TaskID, api.ClaimRequest{BranchMode: "main-develop", ClientID: other.ClientID(), ExecutionID: execution, Owner: "codex"})
-	testassert.NoErr(t, err)
-	testassert.NoErr(t, holder.SaveCredential(remote.Credential{ServerURL: session.ServerURL, ClientID: other.ClientID(), ProjectID: session.Info.ID, TaskID: second.TaskID, ExecutionID: grant.Claim.ExecutionID, Generation: grant.Claim.Generation, Token: grant.Token}))
-	return holder, second
-}
-
-// confirmRemoteAttempts runs args until it succeeds, confirming as holder every joint publication an
-// attempt waits for. Before the reviewer launches, no attempt may leave a run of runIDs behind. It
-// returns the number of waits before the launch.
-func confirmRemoteAttempts(t *testing.T, session, holder *remote.Session, task string, args []string, launches string, runIDs ...string) int {
-	t.Helper()
-	runExists := func(id string) bool {
-		t.Helper()
-		_, err := session.Project.ReviewResource(t.Context(), "runs", id)
-		testassert.False(t, err != nil && !api.IsCode(err, api.CodeNotFound), err)
-		return err == nil
-	}
-	publication := regexp.MustCompile(`review-[0-9a-f]{64}`)
-	beforeLaunch := 0
-	for attempt := 0; attempt < 8; attempt++ {
-		code, _, stderr := captureRun(t, args)
-		if code == 0 {
-			return beforeLaunch
-		}
-		if launchCount(t, launches) == 0 {
-			for _, id := range runIDs {
-				testassert.False(t, runExists(id), "attempt %d wrote %s before every confirmation: %d %s", attempt, id, code, stderr)
-			}
-			beforeLaunch++
-		}
-		ids := publication.FindAllString(stderr, -1)
-		testassert.NotEq(t, len(ids), 0, "attempt %d: %d %s", attempt, code, stderr)
-		for _, id := range ids {
-			testassert.NoErr(t, testassert.ErrOf(holder.ConfirmReviewPublication(t.Context(), id, task)))
-		}
-	}
-	t.Fatal("no attempt succeeded")
-	return 0
-}
-
-// TestRemoteCombinedReviewAdvancesAPlannedBatchBeforeWriting moves the target of a planned batch whose
-// second card is held by another client. The advance rewrites the plan copy of both cards; it runs
-// before either run is written, so the confirmations of both prepares bind the advanced cards and
-// the same run ID launches once, advances once, and publishes both runs.
 func TestRemoteCombinedReviewAdvancesAPlannedBatchBeforeWriting(t *testing.T) {
-	const group = "20261202-combined-advance-group"
-	remoteHarnessGroup = group
-	t.Cleanup(func() { remoteHarnessGroup = "" })
 	session, task, args, launches := remoteCombinedHarness(t, nil)
-	holder, second := addRemoteHolderCard(t, session, group)
 	repo, base, head := args[9], args[10], args[11]
-	ids := []string{task.TaskID, second.TaskID}
-	plan := board.ReviewPlan{Schema: 1, PlanID: "combined-plan", Author: "coordinator", Basis: "combined advance", CWD: "project:" + session.Info.ID, ReportLanguage: "en", TaskIDs: ids,
+	ids := []string{task.TaskID}
+	plan := board.ReviewPlan{Schema: 1, PlanID: "combined-plan", Author: "owner", Basis: "combined advance", CWD: "project:" + session.Info.ID, ReportLanguage: "en", TaskIDs: ids,
 		Batches: []board.ReviewPlanBatch{{BatchID: "combined-batch", TaskIDs: ids, Base: base, TargetCommit: head, Requirements: map[string]string{"PMQA": "required", "Security": "required"}}}}
-	created := false
-	for attempt := 0; attempt < 3 && !created; attempt++ {
-		_, err := sendReviewPlan(t.Context(), session, plan)
-		if err == nil {
-			created = true
-			break
-		}
-		id := regexp.MustCompile(`review-[0-9a-f]{64}`).FindString(err.Error())
-		testassert.NotEq(t, id, "", err)
-		testassert.NoErr(t, testassert.ErrOf(holder.ConfirmReviewPublication(t.Context(), id, second.TaskID)))
-	}
-	testassert.True(t, created, "plan not created")
+	_, err := sendReviewPlan(t.Context(), session, plan)
+	testassert.NoErr(t, err)
 	next := commitFile(t, repo, "fix.txt", "fix", "fix")
-	// An explicit empty foreign_commits is a valid advance file that the wire form omits.
 	advance := filepath.Join(t.TempDir(), "advance.json")
 	testassert.NoErr(t, os.WriteFile(advance, []byte(`{"previous_target":"`+head+`","target":"`+next+`","reason":"retarget","deliveries":{"`+next+`":"`+task.TaskID+`"},"foreign_commits":{}}`), 0600))
 	readBatch := func() board.ReviewBatch {
@@ -584,36 +466,25 @@ func TestRemoteCombinedReviewAdvancesAPlannedBatchBeforeWriting(t *testing.T) {
 		testassert.NoErr(t, readRemoteResource(t.Context(), session, "batches", "combined-batch", &batch))
 		return batch
 	}
-	// An invocation that leaves out a member is refused and never moves the batch target, also
-	// once the other holder confirmed every publication it asked for.
-	partial := []string{"codex", "--task", task.TaskID, "--run-id", "partial", "--batch-id", "combined-batch", "--advance-file", advance, repo, base, next, "PMQA+Security", "Frozen remote task"}
-	publication := regexp.MustCompile(`review-[0-9a-f]{64}`)
-	for attempt := 0; ; attempt++ {
-		code, _, stderr := captureRun(t, partial)
-		testassert.False(t, code == 0 || launchCount(t, launches) != 0 || attempt > 4, "partial: %d %s", code, stderr)
-		ids := publication.FindAllString(stderr, -1)
-		if len(ids) == 0 {
-			break
-		}
-		for _, id := range ids {
-			testassert.NoErr(t, testassert.ErrOf(holder.ConfirmReviewPublication(t.Context(), id, second.TaskID)))
-		}
-	}
+	partial := []string{"codex", "--task", task.TaskID, "--task", "20261202-second-task", "--run-id", "partial", "--batch-id", "combined-batch", "--advance-file", advance, repo, base, next, "PMQA+Security", "Frozen remote task"}
+	code, _, stderr := captureRun(t, partial)
+	testassert.Eq(t, code, 2, stderr)
+	testassert.Contains(t, stderr, "--task")
+	testassert.Eq(t, launchCount(t, launches), 0)
 	if batch := readBatch(); batch.TargetCommit != head || len(batch.Advances) != 0 {
 		t.Fatalf("partial moved the batch: %+v", batch)
 	}
-	combined := []string{"codex", "--task", task.TaskID, "--task", second.TaskID, "--run-id", "combined", "--batch-id", "combined-batch", "--advance-file", advance, repo, base, next, "PMQA+Security", "Frozen remote task"}
-	confirmRemoteAttempts(t, session, holder, second.TaskID, combined, launches, "combined-pmqa", "combined-security")
+	combined := []string{"codex", "--task", task.TaskID, "--run-id", "combined", "--batch-id", "combined-batch", "--advance-file", advance, repo, base, next, "PMQA+Security", "Frozen remote task"}
+	commandOK(t, combined...)
 	testassert.Eq(t, launchCount(t, launches), 1, "launches=%d", launchCount(t, launches))
 	for _, id := range []string{"combined-pmqa", "combined-security"} {
 		var run board.ReviewRun
 		testassert.NoErr(t, readRemoteResource(t.Context(), session, "runs", id, &run))
-		testassert.False(t, run.ExecutionStatus != "ok" || run.Commit != next || !run.Published[task.TaskID] || !run.Published[second.TaskID], "%s: %+v", id, run)
+		testassert.False(t, run.ExecutionStatus != "ok" || run.Commit != next || !run.Published[task.TaskID], "%s: %+v", id, run)
 	}
 	if batch := readBatch(); batch.TargetCommit != next || len(batch.Advances) != 1 {
 		t.Fatalf("batch %+v", batch)
 	}
-	// The same run ID replays both runs: no launch and no second advance.
 	if code, _, stderr := captureRun(t, combined); code != 0 || launchCount(t, launches) != 1 {
 		t.Fatalf("replay: %d launches=%d %s", code, launchCount(t, launches), stderr)
 	}
@@ -622,14 +493,9 @@ func TestRemoteCombinedReviewAdvancesAPlannedBatchBeforeWriting(t *testing.T) {
 	}
 }
 
-// TestRemoteCombinedReplayKeepsTheRecordedAdvanceShape advances an unplanned batch with the PMQA
-// prepare from a file with an explicit empty foreign_commits; a plan then adopts the batch. A
-// replay of the same invocation sends the advance the PMQA run recorded and launches nothing, and a
-// replay with a different advance file is refused.
 func TestRemoteCombinedReplayKeepsTheRecordedAdvanceShape(t *testing.T) {
 	session, task, args, launches := remoteCombinedHarness(t, nil)
 	repo, base, head := args[9], args[10], args[11]
-	// A first attempt fails on its markers; both failed runs settle the batch at the head.
 	t.Setenv("FAKE_CODEX_REPORT", emptyStructuredReview)
 	code, _, stderr := captureRun(t, args)
 	testassert.False(t, code == 0, "first attempt %d %s", code, stderr)
@@ -644,7 +510,7 @@ func TestRemoteCombinedReplayKeepsTheRecordedAdvanceShape(t *testing.T) {
 		t.Fatalf("advance %d %s", code, stderr)
 	}
 	launched := launchCount(t, launches)
-	plan := board.ReviewPlan{Schema: 1, PlanID: "adopting-plan", Author: "coordinator", Basis: "adopt", CWD: "project:" + session.Info.ID, ReportLanguage: "en", TaskIDs: []string{task.TaskID},
+	plan := board.ReviewPlan{Schema: 1, PlanID: "adopting-plan", Author: "owner", Basis: "adopt", CWD: "project:" + session.Info.ID, ReportLanguage: "en", TaskIDs: []string{task.TaskID},
 		Batches: []board.ReviewPlanBatch{{BatchID: "combined-batch", TaskIDs: []string{task.TaskID}, Base: base, TargetCommit: next, Requirements: map[string]string{"PMQA": "required", "Security": "required"}}}}
 	testassert.NoErr(t, testassert.ErrOf(sendReviewPlan(t.Context(), session, plan)))
 	if code, _, stderr := captureRun(t, retry); code != 0 || launchCount(t, launches) != launched {
@@ -656,87 +522,4 @@ func TestRemoteCombinedReplayKeepsTheRecordedAdvanceShape(t *testing.T) {
 	if code, _, stderr := captureRun(t, changed); code == 0 || launchCount(t, launches) != launched {
 		t.Fatalf("replay with another advance: %d %s", code, stderr)
 	}
-}
-
-// addThirdHolder adds a third card of group, held by a third client, to a combined harness.
-func addThirdHolder(t *testing.T, session *remote.Session, group string) (*remote.Session, api.Task) {
-	t.Helper()
-	return addRemoteHolderCardAs(t, session, group, "host-c", "remote-review-three", "review-execution-three")
-}
-
-// createRemotePlan sends plan until it is created, confirming as each holder every joint
-// publication a send waits for. holders maps each held task to its holder.
-func createRemotePlan(t *testing.T, session *remote.Session, plan board.ReviewPlan, holders map[string]*remote.Session) {
-	t.Helper()
-	publication := regexp.MustCompile(`review-[0-9a-f]{64}`)
-	for attempt := 0; attempt < 3; attempt++ {
-		_, err := sendReviewPlan(t.Context(), session, plan)
-		if err == nil {
-			return
-		}
-		ids := publication.FindAllString(err.Error(), -1)
-		testassert.NotEq(t, len(ids), 0, "attempt %d: %v", attempt, err)
-		for _, id := range ids {
-			for task, holder := range holders {
-				testassert.NoErr(t, testassert.ErrOf(holder.ConfirmReviewPublication(t.Context(), id, task)))
-			}
-		}
-	}
-	t.Fatal("plan not created")
-}
-
-// TestRemoteReviewPlanOfThreeHoldersWithUnorderedMembers creates a plan whose batch lists the
-// cards of three clients out of order. Once both other holders confirmed the joint publication,
-// the same request creates the plan.
-func TestRemoteReviewPlanOfThreeHoldersWithUnorderedMembers(t *testing.T) {
-	const group = "20261202-three-holder-group"
-	remoteHarnessGroup = group
-	t.Cleanup(func() { remoteHarnessGroup = "" })
-	session, task, args, _ := remoteCombinedHarness(t, nil)
-	two, second := addRemoteHolderCard(t, session, group)
-	three, third := addThirdHolder(t, session, group)
-	base, head := args[10], args[11]
-	ids := []string{task.TaskID, second.TaskID, third.TaskID}
-	testassert.False(t, slices.IsSorted(ids), "fixture members are in order: %v", ids)
-	plan := board.ReviewPlan{Schema: 1, PlanID: "three-plan", Author: "coordinator", Basis: "three holders", CWD: "project:" + session.Info.ID, ReportLanguage: "en", TaskIDs: ids,
-		Batches: []board.ReviewPlanBatch{{BatchID: "three-batch", TaskIDs: ids, Base: base, TargetCommit: head, Requirements: map[string]string{"PMQA": "required", "Security": "required"}}}}
-	createRemotePlan(t, session, plan, map[string]*remote.Session{second.TaskID: two, third.TaskID: three})
-	var recorded board.ReviewBatch
-	testassert.NoErr(t, readRemoteResource(t.Context(), session, "batches", "three-batch", &recorded))
-	testassert.False(t, recorded.PlanID != "three-plan" || len(recorded.TaskIDs) != 3, "batch %+v", recorded)
-}
-
-// TestRemoteCombinedReviewAdvancesWithoutAnExcludedMember plans a batch of three cards held by
-// three clients; the third card then leaves to trash/ with a member exclusion. A combined review
-// with an advance file that names only the two remaining cards advances the batch once, launches
-// once, and publishes both runs to both remaining cards.
-func TestRemoteCombinedReviewAdvancesWithoutAnExcludedMember(t *testing.T) {
-	const group = "20261202-excluded-advance-group"
-	remoteHarnessGroup = group
-	t.Cleanup(func() { remoteHarnessGroup = "" })
-	session, task, args, launches := remoteCombinedHarness(t, nil)
-	holder, second := addRemoteHolderCard(t, session, group)
-	three, third := addThirdHolder(t, session, group)
-	repo, base, head := args[9], args[10], args[11]
-	ids := []string{task.TaskID, second.TaskID, third.TaskID}
-	plan := board.ReviewPlan{Schema: 1, PlanID: "excluded-plan", Author: "coordinator", Basis: "excluded advance", CWD: "project:" + session.Info.ID, ReportLanguage: "en", TaskIDs: ids,
-		Batches: []board.ReviewPlanBatch{{BatchID: "combined-batch", TaskIDs: ids, Base: base, TargetCommit: head, Requirements: map[string]string{"PMQA": "required", "Security": "required"}}}}
-	createRemotePlan(t, session, plan, map[string]*remote.Session{second.TaskID: holder, third.TaskID: three})
-	credential, found, err := three.Credential(third.TaskID)
-	testassert.False(t, err != nil || !found, "third credential: %v %v", found, err)
-	testassert.NoErr(t, testassert.ErrOf(three.Project.Move(t.Context(), "", third.TaskID, api.Move{State: "trash", Result: "trashed", Reason: "left the group", Decision: "test fixture"}, credential.Claim())))
-	next := commitFile(t, repo, "fix.txt", "fix", "fix")
-	advance := filepath.Join(t.TempDir(), "advance.json")
-	testassert.NoErr(t, os.WriteFile(advance, []byte(`{"previous_target":"`+head+`","target":"`+next+`","reason":"retarget","deliveries":{"`+next+`":"`+task.TaskID+`"}}`), 0600))
-	combined := []string{"codex", "--task", task.TaskID, "--task", second.TaskID, "--run-id", "combined", "--batch-id", "combined-batch", "--advance-file", advance, repo, base, next, "PMQA+Security", "Frozen remote task"}
-	confirmRemoteAttempts(t, session, holder, second.TaskID, combined, launches, "combined-pmqa", "combined-security")
-	testassert.Eq(t, launchCount(t, launches), 1, "launches=%d", launchCount(t, launches))
-	for _, id := range []string{"combined-pmqa", "combined-security"} {
-		var run board.ReviewRun
-		testassert.NoErr(t, readRemoteResource(t.Context(), session, "runs", id, &run))
-		testassert.False(t, run.ExecutionStatus != "ok" || run.Commit != next || !run.Published[task.TaskID] || !run.Published[second.TaskID] || run.Published[third.TaskID], "%s: %+v", id, run)
-	}
-	var batch board.ReviewBatch
-	testassert.NoErr(t, readRemoteResource(t.Context(), session, "batches", "combined-batch", &batch))
-	testassert.False(t, batch.TargetCommit != next || len(batch.Advances) != 1, "batch %+v", batch)
 }

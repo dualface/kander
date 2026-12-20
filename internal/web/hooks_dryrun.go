@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -20,7 +19,6 @@ type hookTestEvent struct {
 	Project   string `json:"project"`
 	ProjectID string `json:"project_id"`
 	TaskID    string `json:"task_id"`
-	GroupID   string `json:"group_id"`
 	State     string `json:"state"`
 	PrevState string `json:"prev_state"`
 	Actor     string `json:"actor"`
@@ -40,7 +38,6 @@ type hookTestEventView struct {
 	Project   string `json:"project,omitempty"`
 	ProjectID string `json:"project_id,omitempty"`
 	TaskID    string `json:"task_id,omitempty"`
-	GroupID   string `json:"group_id,omitempty"`
 	State     string `json:"state,omitempty"`
 	PrevState string `json:"prev_state,omitempty"`
 	Actor     string `json:"actor,omitempty"`
@@ -78,8 +75,6 @@ type hookTestResult struct {
 	Problems []string                `json:"problems"`
 }
 
-var hookEventTypeRe = regexp.MustCompile(`^[a-z][a-z0-9_.-]{0,63}$`)
-
 func validHookTestText(value string) bool {
 	return utf8.ValidString(value) && utf8.RuneCountInString(value) <= 256 && strings.IndexFunc(value, unicode.IsControl) < 0
 }
@@ -89,11 +84,11 @@ func (in hookTestInput) validate() error {
 		return nil
 	}
 	ev := in.Event
-	if ev.Type != "" && !hookEventTypeRe.MatchString(ev.Type) {
+	if ev.Type != "" && !api.ValidEventType(ev.Type) {
 		return newStatusError(http.StatusBadRequest, "invalid_request", "event.type is not a valid event type")
 	}
 	for field, value := range map[string]string{
-		"kind": ev.Kind, "project": ev.Project, "project_id": ev.ProjectID, "task_id": ev.TaskID, "group_id": ev.GroupID,
+		"kind": ev.Kind, "project": ev.Project, "project_id": ev.ProjectID, "task_id": ev.TaskID,
 		"state": ev.State, "prev_state": ev.PrevState, "actor": ev.Actor, "source": ev.Source, "server_url": ev.ServerURL,
 	} {
 		if !validHookTestText(value) {
@@ -119,7 +114,7 @@ func (m *hookManager) buildTestEvent(def hooks.Definition, in *hookTestEvent) ap
 	if ev.ProjectID == "" && in.Project != "" && api.ValidProjectName(in.Project) {
 		ev.ProjectID = api.ProjectID(in.Project)
 	}
-	ev.TaskID, ev.GroupID, ev.State, ev.PrevState, ev.Actor, ev.Hop = in.TaskID, in.GroupID, in.State, in.PrevState, in.Actor, in.Hop
+	ev.TaskID, ev.State, ev.PrevState, ev.Actor, ev.Hop = in.TaskID, in.State, in.PrevState, in.Actor, in.Hop
 	if in.Source != "" {
 		ev.Source = in.Source
 	}
@@ -139,8 +134,6 @@ func hookSampleEventType(patterns []string) string {
 				return api.EventTypeReviewClosed
 			case "request":
 				return api.EventTypeRequestCreated
-			case "dispatch":
-				return api.EventTypeDispatchChanged
 			default:
 				return prefix + ".event"
 			}
@@ -210,7 +203,7 @@ func (m *hookManager) dryRun(ctx context.Context, scope, name string, raw json.R
 		DryRun: true, Scope: scope, Hook: def.Name, Mode: def.Mode, Matched: matched, Reason: sc.clean(reason),
 		Event: hookTestEventView{
 			EventID: ev.EventID, Type: ev.Type, Kind: ev.Kind, Project: ev.ProjectName, ProjectID: ev.ProjectID, TaskID: ev.TaskID,
-			GroupID: ev.GroupID, State: ev.State, PrevState: ev.PrevState, Actor: ev.Actor, Source: ev.Source, Hop: ev.Hop,
+			State: ev.State, PrevState: ev.PrevState, Actor: ev.Actor, Source: ev.Source, Hop: ev.Hop,
 		},
 		Problems: []string{},
 	}

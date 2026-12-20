@@ -2,11 +2,6 @@
   "board.integration_target_group_mismatch": "task group {{.V0}} has different INTEGRATION_TARGET values ({{.V1}}); every member must use the same value",
   "board.integration_target_invalid": "invalid INTEGRATION_TARGET value {{.V0}}: use a branch name whose '/'-separated parts each start with a letter or digit and then hold letters, digits, '.', '_' and '-', at most 100 bytes, not HEAD, not starting with refs/ or group/, with no '..' and no part ending in '.lock' or '.'",
   "board.integration_target_none": "(none)",
-  "launch.integration_preflight_path": "An absolute preflight request path is required",
-  "launch.integration_preflight_git": "wrap_up.git is required",
-  "launch.integration_preflight_cwd": "An absolute integration checkout path is required",
-  "launch.integration_preflight_range": "The candidate range differs from the closed review plan",
-  "launch.start_base_group_invalid": "invalid TASK_GROUP value {{.V0}}: a task group ID has the form YYYYMMDD-<slug>-group",
   "launch.start_base_main_in_develop_mode": "INTEGRATION_TARGET main is not allowed when git.branch_mode is main-develop: main advances only from develop. Remove the field or name another branch, then retry.",
   "remote.start_branch_missing": "the start branch {{.V0}} does not exist on the registered remote; Kander does not fall back to another branch. Push the branch, or fix INTEGRATION_TARGET or git.branch_mode, then retry."
 }

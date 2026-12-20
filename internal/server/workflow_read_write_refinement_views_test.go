@@ -19,88 +19,40 @@ import (
 
 func testRWReviewRuntimeEvidenceCompactionAndQueries(t *testing.T) {
 	ctx := t.Context()
-	w := newCoordWorld(t, func(s *worldSpec) { s.working = [2]bool{true, true} })
-	for i, id := range w.tasks {
-		recordNoResiduals(t, w.hosts[i], id, w.holder(i))
-		w.toReview(i)
-	}
-	boardRoot, err := w.f.srv.BoardRoot(w.coordinator.ID())
+	f := newFixture(t)
+	p := f.project("host-a")
+	_, run2, proof := prepareRuntime(t, f, p)
+	finalization := runtimeFinalization(run2)
+	finalization.Report = []byte("```kander-findings\n{\"FINDINGS\":[],\"NON_BLOCKING\":[]}\n```\n")
+	testassert.NoErr(t, testassert.ErrOf(p.ReviewRuntime(ctx, "rw-finalize", run2.RunID, "finalize", finalization, &proof)))
+	testassert.NoErr(t, testassert.ErrOf(p.ReviewRuntime(ctx, "rw-publish", run2.RunID, "publish", map[string]string{}, &proof)))
+	_, err := p.ReviewAction(ctx, "rw-assign", "assign", board.ReviewAssignment{RunID: run2.RunID, BatchID: run2.BatchID, Author: "owner", Basis: "no findings", Items: map[string][]string{}}, &proof)
+	testassert.NoErr(t, err)
+	member, _ := integrationTask(t, f, p, "host-a", "rw-view")
+	tasks := []string{member.TaskID}
+	plan := readPlan(t, p, "integration-plan-rw-view")
+	batch1 := plan.Batches[0].BatchID
+	boardRoot, err := f.srv.BoardRoot(p.ID())
 	testassert.NoErr(t, err)
 
-	card0 := w.show(w.tasks[0])
-	deliv, err := w.coordinator.Delivery(ctx, w.tasks[0], card0.Delivery.Commit)
-	testassert.False(t, err != nil || deliv.Commit != card0.Delivery.Commit || deliv.TaskID != w.tasks[0], "GET /deliveries/{commit}: %+v %v", deliv, err)
+	card0, err := p.Show(ctx, tasks[0])
+	testassert.NoErr(t, err)
+	deliv, err := p.Delivery(ctx, tasks[0], card0.Delivery.Commit)
+	testassert.False(t, err != nil || deliv.Commit != card0.Delivery.Commit || deliv.TaskID != tasks[0], "GET /deliveries/{commit}: %+v %v", deliv, err)
 
-	remaining, err := w.coordinator.ReviewRemaining(ctx, w.request.Request.Members)
+	remaining, err := p.ReviewRemaining(ctx, tasks)
 	testassert.NoErr(t, err, "POST /reviews/members")
 
-	wantRem := slices.Clone(w.request.Request.Members)
+	wantRem := slices.Clone(tasks)
 	slices.Sort(remaining)
 	slices.Sort(wantRem)
 	testassert.True(t, slices.Equal(remaining, wantRem), "POST /reviews/members = %v, want %v", remaining, wantRem)
-
-	grp, err := w.coordinator.Group(ctx, coordGroup)
-	testassert.False(t, err != nil || grp.Checkpoint.GroupID != coordGroup || len(grp.Checkpoint.Members) != 2, "GET /groups/{group}: %+v %v", grp, err)
-
-	recInput := board.CoordinatorReconcile{GroupID: coordGroup, CWD: "project:" + w.coordinator.ID(), ExpectedRevision: grp.Checkpoint.Revision, Authority: grp.Checkpoint.Authority, Members: map[string]board.CoordinatorObservation{}}
-
-	for id := range grp.Checkpoint.Members {
-		recInput.Members[id] = board.CoordinatorObservation{Revision: w.show(id).Revision}
-	}
-	gotFacts, err := w.coordinator.CoordinatorFacts(ctx, coordGroup, recInput)
-	testassert.NoErr(t, err, "POST /groups/{group}/facts")
 
 	st, err := board.OpenStore(boardRoot)
 	testassert.NoErr(t, err)
 
 	defer st.Close()
-	var wantFacts []board.CoordinatorGitFacts
-	testassert.NoErr(t, st.Read(ctx, func(r *board.ReadTx) error {
-		var e error
-		wantFacts, e = r.CollectCoordinatorGitFacts(recInput)
-		return e
-	}), "authoritative CollectCoordinatorGitFacts")
-	testassert.DeepEq(t, gotFacts, wantFacts, "POST /groups/{group}/facts != authoritative board.CollectCoordinatorGitFacts:\n got: %+v\nwant: %+v", gotFacts, wantFacts)
-
-	plan := w.plan("rw-rev-plan", required(), coordBase, coordTarget)
-	plan.Sealed = false
-	testassert.NoErr(t, w.writePlan(plan, "rw-rev-plan", w.proof()))
-
-	batch1 := plan.Batches[0].BatchID
-	nextPrep := reviewFixAndResubmit(t, w, batch1)
-	run2 := w.finalize(w.prepare(nextPrep), cleanReviewReport)
-	publishAssigned(t, w, run2, map[string][]string{})
-	w.closeBatch(batch1, map[string]board.ReviewRoleConclusion{"PMQA": {RunID: run2.RunID, PassedAt: run2.Commit, Basis: "batch 1 clean post-rework"}})
-
-	const batch2Target = "9999999999999999999999999999999999999999"
-	const batch2FixTarget = "8888888888888888888888888888888888888888"
-	const batch2ID = "rw-rev-plan-b2"
-	planAfterB1 := readPlan(t, w.coordinator, plan.PlanID)
-	polCur, err := w.coordinator.Policy(ctx)
-	testassert.NoErr(t, err)
-
-	addBatch2 := board.ReviewPlanExtension{
-		PlanID:           plan.PlanID,
-		ExpectedRevision: planAfterB1.Revision,
-		PolicyRevision:   polCur.Revision,
-		Author:           "coordinator",
-		Basis:            "second batch for multi-batch rework refinement verification",
-		Batch:            &board.ReviewPlanBatch{BatchID: batch2ID, PreviousBatchID: batch1, TaskIDs: w.tasks[:], Base: run2.Commit, TargetCommit: batch2Target, Requirements: required()},
-	}
-	testassert.NoErr(t, testassert.ErrOf(w.coordinator.ReviewAction(ctx, "rw-add-batch-2", "extend-plan", addBatch2, w.proof())), "extend-plan add batch 2")
-
-	prepB2R1 := w.prepareRequest("rw-run-b2-r1", batch2ID, 2, required())
-	prepB2R1.Input.Base = run2.Commit
-	prepB2R1.Input.Commit = batch2Target
-	prepB2R2 := fixFinding(t, w, prepB2R1, 1, "PM-02", "fix-round-b2", batch2FixTarget, "rw-run-b2-r2")
-	run4 := w.finalize(w.prepare(prepB2R2), cleanReviewReport)
-	publishAssigned(t, w, run4, map[string][]string{})
-	w.closeBatch(batch2ID, map[string]board.ReviewRoleConclusion{"PMQA": {RunID: run4.RunID, PassedAt: batch2FixTarget, Basis: "batch 2 clean post-rework"}})
-
-	sealExt := board.ReviewPlanExtension{PlanID: plan.PlanID, ExpectedRevision: readPlan(t, w.coordinator, plan.PlanID).Revision, Seal: true, Author: "coordinator", Basis: "both batches complete"}
-	testassert.NoErr(t, testassert.ErrOf(w.coordinator.ReviewAction(ctx, "rw-seal-plan", "extend-plan", sealExt, w.proof())))
-
-	rawPlanResp, err := w.coordinator.ReviewResource(ctx, "plans", plan.PlanID)
+	rawPlanResp, err := p.ReviewResource(ctx, "plans", plan.PlanID)
 	testassert.NoErr(t, err, "GET /reviews/plans/{plan}")
 
 	var gotPlan board.ReviewPlan
@@ -112,10 +64,10 @@ func testRWReviewRuntimeEvidenceCompactionAndQueries(t *testing.T) {
 		wantPlan, e = r.ReadReviewPlan(plan.PlanID)
 		return e
 	}))
-	testassert.False(t, !reflect.DeepEqual(gotPlan, wantPlan) || len(gotPlan.Batches) != 2 || !gotPlan.Sealed, "GET /reviews/plans/{plan} != authoritative board.ReadReviewPlan (batches=%d sealed=%v):\n got: %+v\nwant: %+v", len(gotPlan.Batches), gotPlan.Sealed, gotPlan, wantPlan)
+	testassert.False(t, !reflect.DeepEqual(gotPlan, wantPlan) || len(gotPlan.Batches) != 1 || !gotPlan.Sealed, "GET /reviews/plans/{plan} != authoritative board.ReadReviewPlan (batches=%d sealed=%v):\n got: %+v\nwant: %+v", len(gotPlan.Batches), gotPlan.Sealed, gotPlan, wantPlan)
 
-	for _, bID := range []string{batch1, batch2ID} {
-		rawBatch, err := w.coordinator.ReviewResource(ctx, "batches", bID)
+	for _, bID := range []string{batch1} {
+		rawBatch, err := p.ReviewResource(ctx, "batches", bID)
 		testassert.NoErr(t, err, "GET /reviews/batches/%s: %v", bID, err)
 
 		var gotBatch board.ReviewBatch
@@ -129,7 +81,7 @@ func testRWReviewRuntimeEvidenceCompactionAndQueries(t *testing.T) {
 		}))
 		testassert.DeepEq(t, gotBatch, wantBatch, "GET /reviews/batches/%s != board.ReadReviewBatch:\n got: %+v\nwant: %+v", bID, gotBatch, wantBatch)
 
-		rawView, err := w.coordinator.ReviewBatchView(ctx, bID)
+		rawView, err := p.ReviewBatchView(ctx, bID)
 		testassert.NoErr(t, err, "GET /reviews/batches/%s/view: %v", bID, err)
 
 		var gotView board.ReviewBatchView
@@ -144,8 +96,8 @@ func testRWReviewRuntimeEvidenceCompactionAndQueries(t *testing.T) {
 		testassert.DeepEq(t, gotView, wantView, "GET /reviews/batches/%s/view != board.ReadReviewBatchView:\n got: %+v\nwant: %+v", bID, gotView, wantView)
 	}
 
-	for _, tid := range w.tasks {
-		rawProg, err := w.coordinator.ReviewProgress(ctx, tid)
+	for _, tid := range tasks {
+		rawProg, err := p.ReviewProgress(ctx, tid)
 		testassert.NoErr(t, err, "GET /reviews/progress/%s: %v", tid, err)
 
 		var gotProg board.ReviewProgress
@@ -160,7 +112,7 @@ func testRWReviewRuntimeEvidenceCompactionAndQueries(t *testing.T) {
 		testassert.DeepEq(t, gotProg, wantProg, "GET /reviews/progress/%s != board.ReviewTaskProgress:\n got: %+v\nwant: %+v", tid, gotProg, wantProg)
 	}
 
-	gotOrigRaw, err := w.coordinator.ReviewEvidence(ctx, run2.RunID, "original", "task-context.md")
+	gotOrigRaw, err := p.ReviewEvidence(ctx, run2.RunID, "original", "task-context.md")
 	testassert.NoErr(t, err, "GET /reviews/evidence/{run}/original")
 
 	var gotOrig []byte
@@ -179,7 +131,7 @@ func testRWReviewRuntimeEvidenceCompactionAndQueries(t *testing.T) {
 	}))
 	testassert.False(t, !bytes.Equal(gotOrig, wantOrig) || len(gotOrig) == 0, "GET /reviews/evidence/original bytes != board.ReadReviewOriginal (len %d vs %d)", len(gotOrig), len(wantOrig))
 
-	gotInpRaw, err := w.coordinator.ReviewEvidence(ctx, run2.RunID, "input", "review-context.md")
+	gotInpRaw, err := p.ReviewEvidence(ctx, run2.RunID, "input", "review-context.md")
 	testassert.NoErr(t, err, "GET /reviews/evidence/{run}/input")
 
 	var gotInp []byte
@@ -198,8 +150,8 @@ func testRWReviewRuntimeEvidenceCompactionAndQueries(t *testing.T) {
 	}))
 	testassert.False(t, !bytes.Equal(gotInp, wantInp) || len(gotInp) == 0, "GET /reviews/evidence/input bytes != board.ReadReviewInput (len %d vs %d)", len(gotInp), len(wantInp))
 
-	incPath := "/api/v1/projects/" + w.coordinator.ID() + "/reviews/evidence/" + run2.RunID + "/incremental"
-	incCode, gotIncRaw := rawGET(t, w.f.http.URL, "coordinator", incPath)
+	incPath := "/api/v1/projects/" + p.ID() + "/reviews/evidence/" + run2.RunID + "/incremental"
+	incCode, gotIncRaw := rawGET(t, f.http.URL, "host-a", incPath)
 	var gotInc []byte
 	if incCode != http.StatusOK || json.Unmarshal(gotIncRaw, &gotInc) != nil {
 		gotInc = gotIncRaw
@@ -212,8 +164,8 @@ func testRWReviewRuntimeEvidenceCompactionAndQueries(t *testing.T) {
 	}))
 	testassert.False(t, incCode != http.StatusOK || !bytes.Equal(gotInc, wantInc) || len(gotInc) == 0, "GET /reviews/evidence/incremental != board.ReviewIncrementalContext: status=%d len=%d/%d", incCode, len(gotInc), len(wantInc))
 
-	statusPath := "/api/v1/projects/" + w.coordinator.ID() + "/reviews/evidence/" + run2.RunID + "/status"
-	stCode, stBody := rawGET(t, w.f.http.URL, "coordinator", statusPath)
+	statusPath := "/api/v1/projects/" + p.ID() + "/reviews/evidence/" + run2.RunID + "/status"
+	stCode, stBody := rawGET(t, f.http.URL, "host-a", statusPath)
 	testassert.Eq(t, stCode, http.StatusOK, "GET /reviews/evidence/status: status=%d body=%s", stCode, string(stBody))
 
 	var stDoc map[string]bool
@@ -230,7 +182,7 @@ func testRWReviewRuntimeEvidenceCompactionAndQueries(t *testing.T) {
 		return tx.PutGroupDocument("00000000-prune-group", "compactions/"+run2.RunID+".json", []byte("{corrupt-json"))
 	}))
 
-	rawRunCorrupt, err := w.coordinator.ReviewResource(ctx, "runs", run2.RunID)
+	rawRunCorrupt, err := p.ReviewResource(ctx, "runs", run2.RunID)
 	testassert.NoErr(t, err, "GET /reviews/runs/{run} failed when compaction receipt damaged")
 
 	var runStateCorrupt api.ReviewRunState
@@ -241,7 +193,7 @@ func testRWReviewRuntimeEvidenceCompactionAndQueries(t *testing.T) {
 		return err
 	}))
 
-	rawRunHealthy, err := w.coordinator.ReviewResource(ctx, "runs", run2.RunID)
+	rawRunHealthy, err := p.ReviewResource(ctx, "runs", run2.RunID)
 	testassert.NoErr(t, err)
 
 	var gotRunState api.ReviewRunState
@@ -255,51 +207,38 @@ func testRWReviewRuntimeEvidenceCompactionAndQueries(t *testing.T) {
 	}))
 	testassert.False(t, !reflect.DeepEqual(gotRunState.ReviewRun, wantRun) || gotRunState.CompactionError != "", "GET /reviews/runs/{run} != board.ReadReviewRun:\n got: %+v\nwant: %+v", gotRunState.ReviewRun, wantRun)
 
-	gotDisp, err := w.hosts[0].Dispatch(ctx, w.tasks[0], "fix-round")
-	testassert.NoErr(t, err, "GET /dispatches/{dispatch}")
-
-	var wantDisp board.Dispatch
-	testassert.NoErr(t, st.Read(ctx, func(r *board.ReadTx) error {
-		var e error
-		wantDisp, e = r.ReadDispatchFull(w.tasks[0], "fix-round")
-		return e
-	}))
-	testassert.DeepEq(t, gotDisp, wantDisp, "GET /dispatches/{dispatch} != board.ReadDispatch:\n got: %+v\nwant: %+v", gotDisp, wantDisp)
-
-	gotRange, err := w.hosts[0].DispatchRange(ctx, w.tasks[0])
-	testassert.NoErr(t, err, "GET /dispatches/review-range")
+	gotRange, err := p.ReviewRange(ctx, tasks[0])
+	testassert.NoErr(t, err, "GET /review-range")
 
 	var wantRange board.ReviewGitEdge
 	testassert.NoErr(t, st.Read(ctx, func(r *board.ReadTx) error {
 		var e error
-		wantRange, e = r.DispatchReviewRange(w.tasks[0])
+		wantRange, e = r.ReviewRange(tasks[0])
 		return e
 	}))
-	testassert.DeepEq(t, gotRange, wantRange, "GET /dispatches/review-range != board.DispatchReviewRange:\n got: %+v\nwant: %+v", gotRange, wantRange)
+	testassert.DeepEq(t, gotRange, wantRange, "GET /review-range != board.ReviewRange:\n got: %+v\nwant: %+v", gotRange, wantRange)
 
-	expectCode(t, w.hosts[0].ValidateDispatch(ctx, w.tasks[0], "fix-round"), api.CodeBoardRejected)
-
-	c0, c1 := w.show(w.tasks[0]), w.show(w.tasks[1])
+	c0, err := p.Show(ctx, tasks[0])
+	testassert.NoErr(t, err)
 	rawPlanBytes, err := json.Marshal(gotPlan)
 	testassert.NoErr(t, err)
 
-	pub, err := w.hosts[0].PreparePublication(ctx, api.PublicationPrepare{
+	pub, err := p.PreparePublication(ctx, api.PublicationPrepare{
 		ID:        "rw-pub-1",
 		Operation: "review-plan",
 		Payload:   rawPlanBytes,
-		Members:   []api.PublicationMember{{TaskID: w.tasks[0], Revision: c0.Revision, Generation: c0.Claim.Generation}, {TaskID: w.tasks[1], Revision: c1.Revision, Generation: c1.Claim.Generation}},
+		Members:   []api.PublicationMember{{TaskID: tasks[0], Revision: c0.Revision, Generation: c0.Claim.Generation}},
 	})
 	testassert.NoErr(t, err)
 
-	gotPub, err := w.hosts[0].Publication(ctx, pub.ID)
+	gotPub, err := p.Publication(ctx, pub.ID)
 	testassert.False(t, err != nil || !reflect.DeepEqual(gotPub, pub) || gotPub.Status != "prepared", "GET /publications/{publication} != PreparePublication:\n got: %+v\nwant: %+v (%v)", gotPub, pub, err)
 }
 
-func prepareGroupMemberCard(t *testing.T, p *client.Project, card api.Task, group, extraDiscussion, keyPrefix string) (api.Task, api.ClaimGrant, client.Claim) {
+func prepareIssueCard(t *testing.T, p *client.Project, card api.Task, extraDiscussion, keyPrefix string) (api.Task, api.ClaimGrant, client.Claim) {
 	t.Helper()
 	ctx := t.Context()
 	txt := strings.ReplaceAll(card.Text, "<FILL_IN>", "filled")
-	txt = strings.Replace(txt, "- TASK_GROUP:", "- TASK_GROUP: "+group, 1)
 	txt = strings.Replace(txt, "- SIZE: small\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: small\n- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n", 1)
 	txt = strings.Replace(txt, "- SIZE: large\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: large\n- DIFFICULTY: hard\n- RISK: high\n- SCALE: M\n", 1)
 	txt = strings.Replace(txt, "## DISCUSSION\n", "## DISCUSSION\n\n"+extraDiscussion+"CARD_REVIEW: PASS\nSELF_REVIEW: PASS\n", 1)
@@ -323,13 +262,12 @@ func testRWIntegrationCleanupResidualsAndIssueResultViews(t *testing.T) {
 	f := newFixture(t)
 	p := f.project("host-a")
 	const (
-		group = "20261211-rw-cleanup-group"
 		base0 = "0000000000000000000000000000000000000002"
 		base1 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 		v2    = "2222222222222222222222222222222222222222"
 	)
 
-	targetID, histExecID := mtSeedHistoricalIntegrationGen1(t, f, base0, base1)
+	targetID, histExecID := seedHistoricalIntegration(t, f, base0, base1)
 
 	repo := issue.Repository{Host: "github.com", Owner: "test", Name: "repo", URL: "https://github.com/test/repo"}
 	snap, err := issue.BuildImportSnapshot(issue.IssueSnapshot{Repository: repo, Number: 77, Title: "RW refinement views", URL: "https://github.com/test/repo/issues/77", State: "open", CreatedAt: f.clock.now(), UpdatedAt: f.clock.now(), FetchedAt: f.clock.now()})
@@ -370,18 +308,12 @@ func testRWIntegrationCleanupResidualsAndIssueResultViews(t *testing.T) {
 	ancShow, err := p.Show(ctx, imported.TaskID)
 	testassert.NoErr(t, err)
 
-	anchorCard, ancGrant, ancOwn := prepareGroupMemberCard(t, p, ancShow, group, "", "rw-anc")
+	anchorCard, ancGrant, ancOwn := prepareIssueCard(t, p, ancShow, "", "rw-anc")
 
-	sibCreated, err := p.NewTask(ctx, "rw-sib-new", api.NewTask{Type: "feature", Slug: "rw-sib", Title: "Second group member for cleanup settlement"})
-	testassert.NoErr(t, err)
-
-	sourceBindLine := "SOURCE_ISSUE: " + imported.SourceKey + " (anchor: " + imported.TaskID + ")\n"
-	sibCard, sibGrant, sibOwn := prepareGroupMemberCard(t, p, sibCreated, group, sourceBindLine, "rw-sib")
-	memberIDs := []string{anchorCard.TaskID, sibCard.TaskID}
+	memberIDs := []string{anchorCard.TaskID}
 
 	recRes, err := p.RecordResiduals(ctx, "rw-res-rec", anchorCard.TaskID, residualRecord("ordinary-rw-item"), &ancOwn)
 	testassert.False(t, err != nil || len(recRes.Items) != 1, "RecordResiduals(anchor): %+v %v", recRes, err)
-	testassert.NoErr(t, testassert.ErrOf(p.RecordResiduals(ctx, "rw-res-sib-none", sibCard.TaskID, api.ResidualRecord{None: true}, &sibOwn)), "RecordResiduals(sib --none)")
 
 	deferredID := anchorCard.TaskID + ".002"
 	testassert.NoErr(t, st2.Write(ctx, func(tx *board.Tx) error {
@@ -451,38 +383,26 @@ func testRWIntegrationCleanupResidualsAndIssueResultViews(t *testing.T) {
 		clBefore, err := p.TaskEvidenceCleanup(ctx, tid)
 		testassert.False(t, err != nil || clBefore.Ready, "TaskEvidenceCleanup(%s) before terminal: %+v %v", tid, clBefore, err)
 	}
-	gclBefore, err := p.GroupEvidenceCleanup(ctx, group)
-	testassert.False(t, err != nil || gclBefore.Ready, "GroupEvidenceCleanup before terminal: %+v %v", gclBefore, err)
-
 	_, err = p.IssueResult(ctx, api.IssueResultQuery{SourceKey: imported.SourceKey, TaskID: anchorCard.TaskID})
 	expectCode(t, err, api.CodeInvalidRequest)
-	testassert.False(t, !strings.Contains(err.Error(), "work set incomplete") || !strings.Contains(err.Error(), anchorCard.TaskID) || !strings.Contains(err.Error(), sibCard.TaskID), "POST /issues/results/view refusal message did not identify pending group cards: %v", err)
+	testassert.False(t, !strings.Contains(err.Error(), "work set incomplete") || !strings.Contains(err.Error(), anchorCard.TaskID), "POST /issues/results/view refusal message did not identify pending card: %v", err)
 
 	stageDelivery(t, p, ancGrant, v2)
 	testassert.NoErr(t, testassert.ErrOf(p.Move(ctx, "rw-anc-rev", anchorCard.TaskID, api.Move{State: "review", DeliveryCommit: v2}, &ancOwn)))
 
-	stageDelivery(t, p, sibGrant, v2)
-	testassert.NoErr(t, testassert.ErrOf(p.Move(ctx, "rw-sib-rev", sibCard.TaskID, api.Move{State: "review", DeliveryCommit: v2}, &sibOwn)))
-
 	cwd := "project:" + p.ID()
 	delivPlan := board.ReviewPlan{
-		Schema: 1, PlanID: "rw-deliv-plan", Sealed: true, Author: "claude", Basis: "2-member rw cleanup",
+		Schema: 1, PlanID: "rw-deliv-plan", Sealed: true, Author: "claude", Basis: "rw cleanup",
 		CWD: cwd, ReportLanguage: "en", TaskIDs: memberIDs,
 		Batches: []board.ReviewPlanBatch{{BatchID: "rw-deliv-batch", TaskIDs: memberIDs, Base: base1, TargetCommit: v2, Requirements: notApplicable()}},
 	}
-	coordReq, lease := claimGroupCoordinator(t, p, group, memberIDs)
-	coordProof := client.Claim{Token: lease.Token, Generation: lease.Claim.Generation}
-	testassert.NoErr(t, testassert.ErrOf(p.ReviewPlan(ctx, "rw-deliv-plan", delivPlan, mtCoordProof(t, p, lease, memberIDs, ""))))
 
-	closeNABatchOverHTTP(t, p, "rw-deliv-batch", cwd, v2, mtCoordProof(t, p, lease, memberIDs, ""))
-	members := []groupDeliveryMember{{host: p, hostID: "host-a", taskID: anchorCard.TaskID, grant: ancGrant, delivery: v2}, {host: p, hostID: "host-a", taskID: sibCard.TaskID, grant: sibGrant, delivery: v2}}
-
-	in := groupDeliverInput(t, p, group, coordReq.ExecutionID, "rw-target-gen2", base1, v2, members)
-	ig, err := p.ClaimIntegration(ctx, "rw-claim-int", in, coordProof)
-	testassert.False(t, err != nil || ig.Integration.Generation != 2, "ClaimIntegration gen 2: %+v %v", ig, err)
-
-	confirmGroupIntegration(t, f, p, ig, base1, v2)
-
+	testassert.NoErr(t, testassert.ErrOf(p.ReviewPlan(ctx, "rw-deliv-plan", delivPlan, &ancOwn)))
+	closeNABatchOverHTTP(t, p, "rw-deliv-batch", cwd, v2, &ancOwn)
+	shown, err := p.Show(ctx, anchorCard.TaskID)
+	testassert.NoErr(t, err)
+	input := integrationInput(t, p, api.IntegrationMember{TaskID: anchorCard.TaskID, Revision: shown.Revision, Generation: ancGrant.Claim.Generation, DeliveryCommit: v2}, ancGrant.Claim.ExecutionID, "rw-target-gen2")
+	integrate(t, p, input, "rw-claim-int", ancOwn)
 	readSvcDoc := func(name string) []byte {
 		t.Helper()
 		var data []byte
@@ -520,7 +440,7 @@ func testRWIntegrationCleanupResidualsAndIssueResultViews(t *testing.T) {
 		testassert.False(t, err != nil || !reflect.DeepEqual(gotExec, diskExec), "GET /integrations/{id}/executions/%s != persisted execution JSON:\n got: %+v\nwant: %+v (err=%v)", execID, gotExec, diskExec, err)
 	}
 	latestExec, err := p.IntegrationExecution(ctx, targetID, "rw-target-gen2")
-	testassert.False(t, err != nil || latestExec.Generation != 2 || latestExec.ObservedTarget != v2 || len(latestExec.Request.Members) != 2, "GET /integrations/{id}/executions/{latest}: %+v %v", latestExec, err)
+	testassert.False(t, err != nil || latestExec.Generation != 2 || latestExec.ObservedTarget != v2 || len(latestExec.Request.Members) != 1, "GET /integrations/{id}/executions/{latest}: %+v %v", latestExec, err)
 
 	byID := make(map[string]api.IntegrationMember, 2)
 	for _, im := range latestExec.Request.Members {
@@ -536,85 +456,51 @@ func testRWIntegrationCleanupResidualsAndIssueResultViews(t *testing.T) {
 		testassert.False(t, err != nil || !reflect.DeepEqual(ti, diskTaskInt), "GET /tasks/%s/integration != persisted task-integration JSON:\n got: %+v\nwant: %+v (err=%v)", tid, ti, diskTaskInt, err)
 	}
 
-	wrapFinish := func(tid, wrapID string, own client.Claim) board.Dispatch {
-		t.Helper()
-		ti, err := p.TaskIntegration(ctx, tid)
-		testassert.NoErr(t, err)
-
-		wrap := wrapUpRound(t, p, byID[tid], ti, wrapID)
-		prep, err := p.DispatchAction(ctx, "prep-"+wrapID, tid, "prepare", api.DispatchCommand{Input: &wrap, CardRevision: byID[tid].Revision}, own)
-		testassert.NoErr(t, err)
-
-		if err := p.ValidateDispatch(ctx, tid, wrapID); err != nil {
-			t.Fatalf("ValidateDispatch(%s, %s): %v", tid, wrapID, err)
-		}
-		testassert.NoErr(t, testassert.ErrOf(p.Move(ctx, "work-"+wrapID, tid, api.Move{State: "working", Authorization: prep.Authorization}, &own)))
-		testassert.NoErr(t, testassert.ErrOf(p.Move(ctx, "done-"+wrapID, tid, api.Move{State: "done", Result: "completed", DeliveryCommit: v2, Authorization: prep.Authorization}, &own)))
-
-		d, err := p.Dispatch(ctx, tid, wrapID)
-		testassert.NoErr(t, err)
-
-		return d
-	}
-
-	reconcileMembers := func(key string, wraps map[string]board.Dispatch) {
-		t.Helper()
-		grpView, err := p.Group(ctx, group)
-		testassert.NoErr(t, err)
-
-		obsMap := make(map[string]board.CoordinatorObservation, len(memberIDs))
-		for _, tid := range memberIDs {
-			c, err := p.Show(ctx, tid)
-			testassert.NoErr(t, err)
-
-			o := board.CoordinatorObservation{Revision: c.Revision}
-			if d, ok := wraps[tid]; ok {
-				o.DispatchID = d.Input.ID
-				o.Epoch = d.Authorization.Epoch
-				o.Base = d.Input.Base
-				o.DeliveryCommit = v2
-			}
-			obsMap[tid] = o
-		}
-		rec := board.CoordinatorReconcile{GroupID: group, CWD: cwd, ExpectedRevision: grpView.Checkpoint.Revision, Authority: grpView.Checkpoint.Authority, Members: obsMap}
-
-		facts, err := p.CoordinatorFacts(ctx, group, rec)
-		testassert.NoErr(t, err)
-
-		checks := make([]api.CoordinatorGitCheck, len(facts))
-		for i, fact := range facts {
-			checks[i] = api.CoordinatorGitCheck{Facts: fact}
-		}
-		testassert.NoErr(t, testassert.ErrOf(p.CoordinatorAction(ctx, key, group, "reconcile", api.GroupReconcile{Request: rec, Checks: checks}, coordProof)))
-	}
-
-	ancWrap := wrapFinish(anchorCard.TaskID, "wrap-anc", ancOwn)
-	reconcileMembers("rw-reconcile-half", map[string]board.Dispatch{anchorCard.TaskID: ancWrap})
-	clAncHalf, err := p.TaskEvidenceCleanup(ctx, anchorCard.TaskID)
-	testassert.False(t, err != nil || clAncHalf.Ready, "TaskEvidenceCleanup(anchor) MUST remain Ready=false with only 1/2 group members done: %+v %v", clAncHalf, err)
-
-	gclHalf, err := p.GroupEvidenceCleanup(ctx, group)
-	testassert.False(t, err != nil || gclHalf.Ready, "GroupEvidenceCleanup MUST remain Ready=false with only 1/2 members done: %+v %v", gclHalf, err)
-
-	sibWrap := wrapFinish(sibCard.TaskID, "wrap-sib", sibOwn)
-	if unwit, err := p.GroupEvidenceCleanup(ctx, group); err != nil || unwit.Ready {
-		t.Fatalf("GroupEvidenceCleanup MUST remain Ready=false before witnessing 2nd member: %+v %v", unwit, err)
-	}
-	reconcileMembers("rw-reconcile-full", map[string]board.Dispatch{anchorCard.TaskID: ancWrap, sibCard.TaskID: sibWrap})
-
-	for _, tid := range memberIDs {
-		clAfter, err := p.TaskEvidenceCleanup(ctx, tid)
-		testassert.False(t, err != nil || !clAfter.Ready || !slices.Contains(clAfter.Tasks, tid), "TaskEvidenceCleanup(%s) after 2/2 settled: %+v %v", tid, clAfter, err)
-	}
-	gclAfter, err := p.GroupEvidenceCleanup(ctx, group)
-	testassert.False(t, err != nil || !gclAfter.Ready, "GroupEvidenceCleanup after 2/2 members settled: %+v %v", gclAfter, err)
-
-	gotCleanupTasks := slices.Clone(gclAfter.Tasks)
-	wantCleanupTasks := slices.Clone(memberIDs)
-	slices.Sort(gotCleanupTasks)
-	slices.Sort(wantCleanupTasks)
-	testassert.True(t, slices.Equal(gotCleanupTasks, wantCleanupTasks), "GroupEvidenceCleanup tasks = %v, want %v", gotCleanupTasks, wantCleanupTasks)
-
+	testassert.NoErr(t, testassert.ErrOf(p.Move(ctx, "rw-done", anchorCard.TaskID, api.Move{State: "done", Result: "completed", DeliveryCommit: v2}, &ancOwn)))
+	cleanup, err := p.TaskEvidenceCleanup(ctx, anchorCard.TaskID)
+	testassert.NoErr(t, err)
+	testassert.True(t, cleanup.Ready)
 	issView, err := p.IssueResult(ctx, api.IssueResultQuery{SourceKey: imported.SourceKey, TaskID: anchorCard.TaskID})
-	testassert.False(t, err != nil || !strings.Contains(string(issView.Work), anchorCard.TaskID) || !strings.Contains(string(issView.Work), sibCard.TaskID), "POST /issues/results/view after 2/2 settled: %+v %v", issView, err)
+	testassert.False(t, err != nil || !strings.Contains(string(issView.Work), anchorCard.TaskID), "POST /issues/results/view after settlement: %+v %v", issView, err)
+}
+
+func seedHistoricalIntegration(t *testing.T, f *fixture, base0, base1 string) (string, string) {
+	t.Helper()
+	ctx := t.Context()
+	p := f.project("hist-host")
+	task := withTaskBranch(t, p, todoTask(t, p, "hist-seed"))
+	grant, err := claim(t, p, task.TaskID, "hist-host")
+	testassert.NoErr(t, err)
+
+	own := client.Claim{Token: grant.Token, Generation: grant.Claim.Generation}
+	recordNoResiduals(t, p, task.TaskID, own)
+	stageDelivery(t, p, grant, base1)
+	testassert.NoErr(t, testassert.ErrOf(p.Move(ctx, "", task.TaskID, api.Move{State: "review", DeliveryCommit: base1}, &own)))
+
+	cwd := "project:" + p.ID()
+	plan := board.ReviewPlan{
+		Schema: 1, PlanID: "hist-seed-plan", Sealed: true, Author: "claude", Basis: "seed target gen 1",
+		CWD: cwd, ReportLanguage: "en", TaskIDs: []string{task.TaskID},
+		Batches: []board.ReviewPlanBatch{{BatchID: "hist-seed-batch", TaskIDs: []string{task.TaskID}, Base: base0, TargetCommit: base1, Requirements: notApplicable()}},
+	}
+	testassert.NoErr(t, testassert.ErrOf(p.ReviewPlan(ctx, "", plan, &own)))
+
+	closeNABatchOverHTTP(t, p, "hist-seed-batch", cwd, base1, &own)
+	shown, err := p.Show(ctx, task.TaskID)
+	testassert.NoErr(t, err)
+
+	obs, err := p.IntegrationObservation(ctx, api.IntegrationID("refs/heads/v2"))
+	testassert.NoErr(t, err)
+
+	const histExecID = "exec-target-hist-gen1"
+	req := api.IntegrationRequest{
+		Purpose: "deliver", TargetRef: "refs/heads/v2", BaseCommit: base0, ExpectedTarget: base0, Commit: base1,
+		ExecutionID: histExecID, ActorExecutionID: grant.Claim.ExecutionID,
+		Decision: "confirm historical target gen 1", ObservationTicket: obs.Ticket,
+		Members: []api.IntegrationMember{{TaskID: task.TaskID, Revision: shown.Revision, Generation: grant.Claim.Generation, DeliveryCommit: base1}},
+		Edges:   []api.IntegrationEdge{{Ancestor: base0, Descendant: base1}, {Ancestor: base1, Descendant: base1}},
+	}
+	done := integrate(t, p, req, "hist", own)
+	testassert.Eq(t, done.Generation, 1)
+	return done.ID, histExecID
 }

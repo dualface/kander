@@ -2,7 +2,6 @@
   "deliver.decision_required": "--decision 为必填项且不能为空白",
   "deliver.already_done": "卡片 {{.V0}} 已在 done/，已完成，没有剩余步骤。",
   "deliver.invalid_state": "无法交付卡片 {{.V0}}：当前状态为 {{.V1}}，必须在 working 或 review 状态",
-  "deliver.task_group_member": "无法交付任务组成员卡片 {{.V0}}（TASK_GROUP {{.V1}}）：任务组由编排器负责集成",
   "deliver.holder_required": "无法交付卡片 {{.V0}}：本主机没有当前领取代的有效执行凭据；请在持有者主机上运行 kander deliver",
   "deliver.no_registered_remote": "无法交付卡片 {{.V0}}：项目未登记 Git 仓库；请将卡片留在 working/，按 rules/snippets/git-integrate.md 的手动 Git 集成路径（「Integration and Cleanup」与「Cleanup Preconditions」）集成，将交付证据写入 IMPLEMENTATION，然后从 working/ 运行 kander move {{.V0}} done --result completed 完成",
   "deliver.no_review_plan": "无法交付卡片 {{.V0}}：卡片还没有评审计划；请先关闭并封存评审计划（kander review plan/finish 或 kander review skip）",

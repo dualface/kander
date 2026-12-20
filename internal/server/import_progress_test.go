@@ -52,7 +52,6 @@ func stripSize(t *testing.T, source string) []string {
 }
 
 func badPrerequisites(text string) string {
-	text = strings.Replace(text, "- TASK_GROUP:\n", "- TASK_GROUP: 20261117-fixture-group\n", 1)
 	return strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nPREREQUISITES: N/A\n", 1)
 }
 

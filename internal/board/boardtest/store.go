@@ -446,55 +446,8 @@ func CheckReviewGate(root string, ids []string) []board.Problem {
 	return out
 }
 
-func PrepareDispatch(root string, in board.DispatchInput) (board.Dispatch, error) {
-	return writeVal(root, func(tx *board.Tx) (board.Dispatch, error) { return tx.PrepareDispatchFull(in) })
-}
-
 func ReadDispatch(root, task, id string) (board.Dispatch, error) {
 	return readVal(root, func(r *board.ReadTx) (board.Dispatch, error) { return r.ReadDispatchFull(task, id) })
-}
-
-func BeginDispatchAttempt(root, task, id string, expected uint64, cardRev ...uint64) (board.Dispatch, error) {
-	return writeVal(root, func(tx *board.Tx) (board.Dispatch, error) {
-		return tx.BeginDispatchAttemptFull(task, id, expected, cardRev...)
-	})
-}
-
-func EndDispatch(root, task, id string, expected uint64, state board.DispatchState, reason string, decisions ...string) error {
-	return Write(root, func(tx *board.Tx) error { return tx.EndDispatchFull(task, id, expected, state, reason, decisions...) })
-}
-
-func ReauthorizeDispatch(root, task, id string, expected uint64, stopped ...board.WrapUpExitEvidence) (board.Dispatch, error) {
-	return writeVal(root, func(tx *board.Tx) (board.Dispatch, error) {
-		return tx.ReauthorizeDispatchFull(task, id, expected, stopped)
-	})
-}
-
-func ClaimCoordinator(_ context.Context, root string, r board.CoordinatorClaim) (board.CoordinatorCheckpoint, error) {
-	return writeVal(root, func(tx *board.Tx) (board.CoordinatorCheckpoint, error) { return tx.ClaimCoordinatorFull(r) })
-}
-
-func ReconcileCoordinator(_ context.Context, root string, r board.CoordinatorReconcile, verify func(context.Context, board.CoordinatorGitFacts) error) (board.CoordinatorCheckpoint, error) {
-	var out board.CoordinatorCheckpoint
-	var blockedErr error
-	err := Write(root, func(tx *board.Tx) error {
-		var e error
-		out, e = tx.ReconcileCoordinatorFull(r, verify)
-		var blocked *board.CoordinatorBlockedError
-		if errors.As(e, &blocked) {
-			blockedErr = e
-			return nil
-		}
-		return e
-	})
-	if err != nil {
-		return out, err
-	}
-	return out, blockedErr
-}
-
-func RecoverCoordinator(_ context.Context, root string, r board.CoordinatorRecover, observed uint64) (board.CoordinatorCheckpoint, error) {
-	return writeVal(root, func(tx *board.Tx) (board.CoordinatorCheckpoint, error) { return tx.RecoverCoordinatorFull(r, observed) })
 }
 
 func ReadCoordinatorCheckpoint(root, group string) (board.CoordinatorCheckpoint, error) {

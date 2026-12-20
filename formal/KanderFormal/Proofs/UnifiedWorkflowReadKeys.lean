@@ -1,15 +1,15 @@
 import KanderFormal.Proofs.UnifiedWorkflowMutation
 
 namespace KanderFormal.Proofs.UnifiedWorkflow
-open KanderFormal MultiTakeoverModel StartOrderWorkerProgress
+open KanderFormal TaskBoard StartOrderWorkerProgress
 
 def retrySeed (s : JointState) := { initJoint with claim := s.claim }
-def retryState (s : JointState) := { retrySeed s with ord := ⟨1,0⟩, inTaskGroup := true }
+def retryState (s : JointState) := { retrySeed s with ord := ⟨1,0⟩ }
 
-structure CanReorder (pm : Params) (mt : MultiState) (id : Nat) (s : JointState) : Prop where
+structure CanReorder (pm : Params) (mt : BoardState) (id : Nat) (s : JointState) : Prop where
   terminal : s.ord.st = 4 ∨ s.ord.st = 5 ∨ s.ord.st = 6
   ready : ∃ m ∈ mt.members, m.taskID = id ∧ m.card.col = 1 ∧ m.claim.held = false ∧
-    m.claim = s.claim ∧ m.inGroup = true
+    m.claim = s.claim ∧ m.identified = true
   create : step SO pm (StartOrder.enc ⟨0,0⟩) ⟨"create",[]⟩ = some (StartOrder.enc ⟨1,0⟩)
 
 theorem CanReorder.scope {pm mt id s} (ok : CanReorder pm mt id s) :
@@ -25,15 +25,13 @@ theorem CanReorder.inv {pm mt id s} (ok : CanReorder pm mt id s)
     bgenLeClaimGen := Nat.zero_le _
     acceptedBoundActive := by simp [retrySeed, initJoint]
     nonStartedNoDangling := by simp [retrySeed, initJoint] }
-  exact step_joint_inv (auth := auth) seed (.createOrder true ok.create (by simp [retrySeed, initJoint]))
+  exact step_joint_inv (auth := auth) seed (.createOrder ok.create (by simp [retrySeed, initJoint]))
 
 structure StoredOrder where
   orderID : Nat
   taskID : Nat
   order : StartOrder.Ord
 
-/-- Newest first. A fresh opaque key models the server ID. A terminal
-record survives later attempts and cannot be overwritten by their updates. -/
 def updateOrders (rows : List StoredOrder) (id : Nat) (o : StartOrder.Ord) :=
   let insert := StoredOrder.mk (rows.length + 101) id o :: rows
   if o.st = 0 then rows else
@@ -43,17 +41,9 @@ def updateOrders (rows : List StoredOrder) (id : Nat) (o : StartOrder.Ord) :=
     if prev.order.st ≥ 3 then if o.st = 1 then insert else rows
     else rows.map fun r => if r.orderID = prev.orderID then { r with order := o } else r
 
-def syncOrders (rows : List StoredOrder) (mt : MultiState) (c : ControlPlaneState) (focus : JointState) :=
+def syncOrders (rows : List StoredOrder) (mt : BoardState) (c : ControlPlaneState) (focus : JointState) :=
   mt.members.foldl (fun db m => updateOrders db m.taskID (taskOrder c focus m.taskID).ord) rows
 
-def proposalSlots (pre : Option PreExistingDispatchProgress.PreExistingJointState)
-    (id : Nat) : List PreExistingDispatchProgress.ProposalSlot :=
-  match pre with
-  | some (.preRework _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ props) => props id
-  | _ => []
-
-/-- Each task owns its worker protocol, including replay slots. The local
-journal keeps its original key when group members move or leave. -/
 def requestAt (c : ControlPlaneState) (focus : WorkerRequestProgress.JointState) (id : RequestKey) :=
   if id = c.requestTask then focus else c.otherRequests id
 
@@ -77,8 +67,6 @@ theorem FiniteRequests.write {c : ControlPlaneState}
   · exact List.mem_cons.mpr (.inl e)
   exact List.mem_cons.mpr (.inr (cover key (by simpa [putRequest, e] using active)))
 
-/-- One commit appends a frozen creation response and installs its own
-mutable request journal. The directory is in server creation order. -/
 def postRequest (c : ControlPlaneState) (n : NoteInput) (t : WorkerRequestProgress.JointState) :=
   {putRequest c n.address t with notes := c.notes ++ [n.receipt]}
 
@@ -90,20 +78,18 @@ def noteReplay (c : ControlPlaneState) (n : NoteInput) : Option NoteReceipt := d
   guard (old.input = n)
   return old
 
-structure CheckedNote (cl rq wd wr : Params) (mt : MultiState) (roster : Option PlanRoster)
+structure CheckedNote (cl rq wd wr : Params) (mt : BoardState)
     (c : ControlPlaneState) (n : NoteInput) (t : WorkerRequestProgress.JointState) : Prop where
   shape : n.valid = true
   unique : receiptFor c n.key = none
   other : n.address ≠ c.requestTask
   empty : (c.otherRequests n.address).req.st = 0
-  target : ∃ m ∈ mt.members ++ (roster.map (·.detached)).getD [],
+  target : ∃ m ∈ mt.members,
     m.taskID = n.taskID ∧ (m.card.col = 2 ∨ m.card.col = 3) ∧
     m.claim = t.claim ∧ m.claim.gen = n.generation
   original : t.req = n.receipt.original
   edge : WorkerRequestProgress.JointStep cl rq wd wr (c.otherRequests n.address) t
 
-/-- The request ID abstracts the hash of the idempotency key.
-The private receipt scope is absent from both GET and POST responses. -/
 structure NoteView where
   taskID : Nat
   requestID : Nat

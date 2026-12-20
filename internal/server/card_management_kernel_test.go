@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -18,7 +19,7 @@ func serveCardReq(t *testing.T, s *Server, method, path, key, body string) *http
 	t.Helper()
 	req := httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader(body))
 	req.Header.Set(api.HeaderClientID, "host-a")
-	req.Header.Set(api.HeaderProtocol, "8")
+	req.Header.Set(api.HeaderProtocol, strconv.Itoa(api.ProtocolVersion))
 	if key != "" {
 		req.Header.Set(api.HeaderIdempotencyKey, key)
 	}

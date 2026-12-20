@@ -166,26 +166,6 @@ theorem requestCurrent_spec (pm : Params) (n : Nat) (sameGeneration superseded r
       if (sameGeneration && ((!superseded) && (!rejected))) then some (enc n) else none := by
   kander_step_simp [enc]
 
-theorem proposal_spec (pm : Params) (n : Nat) (sameMessage sameKind sameBase : Bool) :
-    step M pm (enc n) ⟨"proposal", [boolV sameMessage, boolV sameKind, boolV sameBase]⟩ =
-      if (sameMessage && (sameKind && sameBase)) then some (enc n) else none := by
-  kander_step_simp [enc]
-
-theorem roundAllowed_spec (pm : Params) (n : Nat) (named sameDispatch replaying existsRequest : Bool) :
-    step M pm (enc n) ⟨"roundAllowed", [boolV named, boolV sameDispatch, boolV replaying, boolV existsRequest]⟩ =
-      if ((!named) || (sameDispatch || (replaying || (!existsRequest)))) then some (enc n) else none := by
-  kander_step_simp [enc]
-
-theorem dispatchAllowed_spec (pm : Params) (n : Nat) (sameDispatch completed : Bool) :
-    step M pm (enc n) ⟨"dispatchAllowed", [boolV sameDispatch, boolV completed]⟩ =
-      if (sameDispatch || completed) then some (enc n) else none := by
-  kander_step_simp [enc]
-
-theorem reviewRound_spec (pm : Params) (n : Nat) (review grouped newRound bound : Bool) :
-    step M pm (enc n) ⟨"reviewRound", [boolV review, boolV grouped, boolV newRound, boolV bound]⟩ =
-      if (review && (grouped && ((!newRound) && (!bound)))) then some (enc n) else none := by
-  kander_step_simp [enc]
-
 theorem nativeChild_spec (pm : Params) (n : Nat) (matchingTask matchingDecision native takeover : Bool) :
     step M pm (enc n) ⟨"nativeChild", [boolV matchingTask, boolV matchingDecision, boolV native, boolV takeover]⟩ =
       if (matchingTask && (matchingDecision && (native && takeover))) then some (enc n) else none := by
@@ -282,10 +262,6 @@ def audited : List Lean.Name := [
   ``retryClaim_spec,
   ``replayRound_spec,
   ``requestCurrent_spec,
-  ``proposal_spec,
-  ``roundAllowed_spec,
-  ``dispatchAllowed_spec,
-  ``reviewRound_spec,
   ``nativeChild_spec,
   ``validReceipt_spec,
   ``epoch_spec,

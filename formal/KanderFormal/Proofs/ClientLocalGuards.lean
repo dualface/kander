@@ -23,8 +23,6 @@ structure Clg where
   sessionMerge : Nat
   claimCheck : Nat
   bindingCheck : Nat
-  coordGroup : Nat
-  coordStandalone : Nat
   retainedSource : Nat
   dismissPre : Nat
   dismissPost : Nat
@@ -39,8 +37,7 @@ structure Clg where
 
 def enc (x : Clg) : State :=
   [("sessionMerge", enumV x.sessionMerge), ("claimCheck", enumV x.claimCheck),
-    ("bindingCheck", enumV x.bindingCheck), ("coordGroup", enumV x.coordGroup),
-    ("coordStandalone", enumV x.coordStandalone),
+    ("bindingCheck", enumV x.bindingCheck),
     ("retainedSource", enumV x.retainedSource), ("dismissPre", enumV x.dismissPre),
     ("dismissPost", enumV x.dismissPost), ("dismissTarget", enumV x.dismissTarget),
     ("dismissSend", enumV x.dismissSend),
@@ -48,7 +45,7 @@ def enc (x : Clg) : State :=
     ("forgetPolicy", enumV x.forgetPolicy), ("forgetRecord", enumV x.forgetRecord),
     ("forgetExec", enumV x.forgetExec)]
 
-private def initClg : Clg := ⟨0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0⟩
+private def initClg : Clg := ⟨0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0⟩
 
 theorem credentialHeadCheck_iff (pm : Params) (x : Clg) (gz hh : Bool) (hr : Nat) (hhr : hr < 3) (se : Bool) :
     (step M pm (enc x) ⟨"credentialHeadCheck", [boolV gz, boolV hh, enumV hr, boolV se]⟩).isSome = true ↔
@@ -79,59 +76,17 @@ theorem retainedClaimCheck_spec (pm : Params) (x : Clg) (hc tv ev sc : Bool) :
   kander_step_simp [enc]
   cases hc <;> cases tv <;> cases ev <;> cases sc <;> simp
 
-theorem retainedBindingCheck_spec (pm : Params) (x : Clg) (dm hb bm hc cm : Bool) :
-    step M pm (enc x) ⟨"retainedBindingCheck", [boolV dm, boolV hb, boolV bm, boolV hc, boolV cm]⟩ =
-      some (enc { x with bindingCheck :=
-        if dm && hb && hc && !cm then 2
-        else if hb && !bm then
-          if !dm then 3 else if !hc || !cm then 4 else 1
-        else 0 }) := by
+theorem retainedBindingCheck_spec (pm : Params) (x : Clg) (bound same : Bool) :
+    step M pm (enc x) ⟨"retainedBindingCheck", [boolV bound, boolV same]⟩ =
+      some (enc {x with bindingCheck := if bound && !same then 1 else 0}) := by
   kander_step_simp [enc]
-  cases dm <;> cases hb <;> cases bm <;> cases hc <;> cases cm <;> simp
+  cases bound <;> cases same <;> simp
 
-theorem retainedBindingCheck_dismiss_bound_coord_conflict_first (pm : Params) (x : Clg) (bm : Bool) :
-    step M pm (enc x) ⟨"retainedBindingCheck", [boolV true, boolV true, boolV bm, boolV true, boolV false]⟩ =
-      some (enc { x with bindingCheck := 2 }) := by
-  rw [retainedBindingCheck_spec]; rfl
-
-theorem coordinatorGroupCheck_spec (pm : Params) (x : Clg) (cf : Nat) (hcf : cf < 4)
-    (fd ig lo : Bool) :
-    step M pm (enc x) ⟨"coordinatorGroupCheck", [enumV cf, boolV fd, boolV ig, boolV lo]⟩ =
-      some (enc { x with coordGroup :=
-        if cf = 1 then 1
-        else if cf = 2 then 2
-        else if cf = 3 then 3
-        else if !fd then 4
-        else if !ig then 5
-        else if lo then 6
-        else 0 }) := by
-  kander_step_simp [enc, hcf]
-  split_fin hcf <;> cases fd <;> cases ig <;> cases lo <;> simp
-
-theorem coordinatorStandaloneCheck_spec (pm : Params) (x : Clg) (ev re fd dec im ip : Bool) :
-    step M pm (enc x) ⟨"coordinatorStandaloneCheck", [boolV ev, boolV re, boolV fd, boolV dec, boolV im, boolV ip]⟩ =
-      some (enc { x with coordStandalone :=
-        if !ev then 1
-        else if re then 2
-        else if !fd then 3
-        else if !dec then 4
-        else if !im then 5
-        else if !ip then 6
-        else 0 }) := by
-  kander_step_simp [enc]
-  cases ev <;> cases re <;> cases fd <;> cases dec <;> cases im <;> cases ip <;> simp
-
-theorem coordinatorStandaloneCheck_allow_iff (pm : Params) (x : Clg) (ev re fd dec im ip : Bool) :
-    step M pm (enc x) ⟨"coordinatorStandaloneCheck", [boolV ev, boolV re, boolV fd, boolV dec, boolV im, boolV ip]⟩ =
-      some (enc { x with coordStandalone := 0 }) ↔
-      (ev = true ∧ re = false ∧ fd = true ∧ dec = true ∧ im = true ∧ ip = true) := by
-  rw [coordinatorStandaloneCheck_spec pm x ev re fd dec im ip]
-  cases ev <;> cases re <;> cases fd <;> cases dec <;> cases im <;> cases ip <;> simp [enc, enumV]
-
-theorem coordinatorStandaloneCheck_invalid_exec_id_first (pm : Params) (x : Clg) (re fd dec im ip : Bool) :
-    step M pm (enc x) ⟨"coordinatorStandaloneCheck", [boolV false, boolV re, boolV fd, boolV dec, boolV im, boolV ip]⟩ =
-      some (enc { x with coordStandalone := 1 }) := by
-  rw [coordinatorStandaloneCheck_spec]; rfl
+theorem retainedBindingCheck_rejects_foreign_execution (pm : Params) (x : Clg) :
+    step M pm (enc x) ⟨"retainedBindingCheck",[boolV true,boolV false]⟩ =
+      some (enc {x with bindingCheck := 1}) := by
+  rw [retainedBindingCheck_spec]
+  rfl
 
 theorem retainedSourceCheck_spec (pm : Params) (x : Clg) (cm dec fm : Bool) :
     step M pm (enc x) ⟨"retainedSourceCheck", [boolV cm, boolV dec, boolV fm]⟩ =
@@ -266,11 +221,11 @@ theorem forgetExecuteCheck_preserves_stop_unfinished (pm : Params) (x : Clg) (ow
   cases ow <;> cases st <;> cases sp <;> simp
 
 theorem witness_client_guards_reachable :
-    Reachable M (fun _ => 0) (enc { initClg with bindingCheck := 2 }) ∧
+    Reachable M (fun _ => 0) (enc { initClg with bindingCheck := 1 }) ∧
     Reachable M (fun _ => 0) (enc { initClg with dismissPre := 3 }) ∧
     Reachable M (fun _ => 0) (enc { initClg with forgetRecord := 8 }) := by
   have h0 : Reachable M (fun _ => 0) (enc initClg) := .init
-  exact ⟨.step _ h0 (retainedBindingCheck_dismiss_bound_coord_conflict_first (fun _ => 0) initClg true),
+  exact ⟨.step _ h0 (retainedBindingCheck_rejects_foreign_execution (fun _ => 0) initClg),
     .step _ h0 (dismissScenePreRPC_lazy_mismatch (fun _ => 0) initClg true true),
     .step _ h0 (forgetRecordFile_projects_damaged_dual_action (fun _ => 0) initClg true false)⟩
 
@@ -294,11 +249,7 @@ def audited : List Lean.Name := [
   ``requestFailureCheck_iff,
   ``retainedClaimCheck_spec,
   ``retainedBindingCheck_spec,
-  ``retainedBindingCheck_dismiss_bound_coord_conflict_first,
-  ``coordinatorGroupCheck_spec,
-  ``coordinatorStandaloneCheck_spec,
-  ``coordinatorStandaloneCheck_allow_iff,
-  ``coordinatorStandaloneCheck_invalid_exec_id_first,
+  ``retainedBindingCheck_rejects_foreign_execution,
   ``retainedSourceCheck_spec,
   ``dismissScenePreRPC_spec,
   ``dismissScenePreRPC_lazy_mismatch,

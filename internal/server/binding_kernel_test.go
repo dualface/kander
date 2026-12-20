@@ -95,17 +95,15 @@ func TestBindingKernelRefinement(t *testing.T) {
 		f := newPolicyFixture(t, Hooks{})
 		p := f.policyProject()
 
-		allFive := []struct {
+		categories := []struct {
 			name     string
 			blockers BindingBlockers
 		}{
 			{"cards", BindingBlockers{Cards: []string{"t-1"}}},
 			{"integrations", BindingBlockers{Integrations: []string{"i-1"}}},
-			{"group_leases", BindingBlockers{GroupLeases: []string{"g-1"}}},
 			{"start_orders", BindingBlockers{StartOrders: []string{"so-1"}}},
-			{"groups", BindingBlockers{Groups: []string{"grp-1"}}},
 		}
-		for _, tc := range allFive {
+		for _, tc := range categories {
 			t.Run(tc.name, func(t *testing.T) {
 
 				next, _, err := p.decideRegisterExisting(api.RegisterProject{Name: "golf", Local: localA}, tc.blockers, nil)
@@ -124,14 +122,14 @@ func TestBindingKernelRefinement(t *testing.T) {
 			t.Fatalf("explicit mode incomplete scan err=%v, want %v", err, incomplete)
 		}
 
-		fatalErr := errors.New("group g1 member m1 cannot be read")
+		fatalErr := errors.New("task t1 cannot be read")
 		if _, _, err = p.decideRegisterExisting(api.RegisterProject{Name: "golf", Local: localA}, BindingBlockers{}, fatalErr); !errors.Is(err, fatalErr) {
 			t.Fatalf("auto mode fatal scan err=%v, want %v", err, fatalErr)
 		}
 		testassert.NoErr(t, testassert.ErrOf(f.client.RegisterBinding(t.Context(), api.RegisterProject{Name: "golf", Remote: originA})))
 
 		req := api.ProjectBindingUpdate{ExpectedRemote: originA, Remote: localA}
-		for _, tc := range allFive {
+		for _, tc := range categories {
 			if err := p.decideRebindCheck(req, tc.blockers, nil); err == nil {
 				t.Fatalf("rebindCheck accepted blocker %s", tc.name)
 			} else {
@@ -260,7 +258,7 @@ func TestBindingRevisionUint64CeilingAndLargeRevision(t *testing.T) {
 		data, err := os.ReadFile(regPath)
 		testassert.NoErr(t, err)
 
-		var reg registry
+		var reg registryWire
 		testassert.NoErr(t, json.Unmarshal(data, &reg))
 
 		if reg.BindingRevisions == nil {

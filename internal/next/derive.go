@@ -10,14 +10,13 @@ import (
 )
 
 var (
-	readGroupMember            = ReadTarget{File: "snippets/execute-group-member.md", Section: "Git Branches and Worktrees"}
 	readClaimMissing           = ReadTarget{File: "snippets/failure-recovery.md", Section: "Failure Recovery"}
 	readTermination            = ReadTarget{File: "snippets/failure-recovery.md", Section: "Termination and Cleanup"}
 	readCardContent            = ReadTarget{File: "snippets/card-content.md", Section: "Post-Creation Self-Review"}
 	readIntake                 = ReadTarget{File: "KANDER-TASK-INTAKE-RULES.md", Section: "Creation and Confirmation"}
 	readMovePreconditions      = ReadTarget{File: "snippets/commands/move.md", Section: "Preconditions"}
 	readReviewStages           = ReadTarget{File: "KANDER-REVIEW-RULES.md", Section: "Review Stages"}
-	readPrerequisites          = ReadTarget{File: "KANDER-TASK-GROUP-RULES.md", Section: "Dependencies Between Task Cards"}
+	readPrerequisites          = ReadTarget{File: "snippets/execute-single.md", Section: "Dependencies Between Task Cards"}
 	readReviewRun              = ReadTarget{File: "snippets/review-run.md", Section: "Before the First Run"}
 	readFixRound               = ReadTarget{File: "snippets/fix-round.md", Section: "Main Agent Verification Duty"}
 	readReviewRecoveryCycle    = ReadTarget{File: "snippets/review-recovery.md", Section: "Runs of an Old Execution Cycle"}
@@ -36,7 +35,6 @@ var (
 
 func AllReadTargets() []ReadTarget {
 	return []ReadTarget{
-		readGroupMember,
 		readClaimMissing,
 		readTermination,
 		readCardContent,
@@ -116,7 +114,9 @@ func deriveRaw(s Snapshot) Result {
 	base := Result{TaskID: task.TaskID, State: task.State, Commands: []string{}}
 
 	if group := board.TaskGroupFrom(task.Text); group != "" {
-		return deriveGroupMember(base, task, group)
+		base.Phase = "history"
+		base.Step = "This legacy group card is read-only."
+		return base
 	}
 
 	switch task.State {
@@ -184,25 +184,6 @@ func deriveRaw(s Snapshot) Result {
 		base.Commands = []string{"kander show --json " + task.TaskID}
 		return base
 	}
-}
-
-func deriveGroupMember(base Result, task api.Task, group string) Result {
-	base.Phase = "group"
-	dispatchID := strings.TrimSpace(board.MetadataFrom(task.Text, "DISPATCH_ID"))
-	if dispatchID != "" {
-		base.Commands = []string{"kander dispatch show " + task.TaskID + " " + dispatchID}
-		base.Step = fmt.Sprintf(
-			"Card %s belongs to task group %s and carries active dispatch %s. Inspect the dispatch first, then follow snippets/execute-group-member.md (and the dispatch kind snippet) instead of the standalone kander next flow.",
-			task.TaskID, group, dispatchID,
-		)
-	} else {
-		base.Step = fmt.Sprintf(
-			"Card %s belongs to task group %s. Follow snippets/execute-group-member.md instead of the standalone kander next flow; task group members deliver to the group branch and never create their own review plan or integrate.",
-			task.TaskID, group,
-		)
-	}
-	base.Read = readPtr(readGroupMember)
-	return base
 }
 
 func deriveClaimMissing(base Result, task api.Task) Result {
@@ -368,7 +349,7 @@ func deriveImplement(base Result, s Snapshot) Result {
 	if prereqs := cardPrerequisites(task.Text); len(prereqs) > 0 {
 		base.Read = readPtr(readPrerequisites)
 		base.Step = fmt.Sprintf(
-			"Card %s has no review plan yet and lists PREREQUISITES (%s). First verify every prerequisite is done and contained in %s per KANDER-TASK-GROUP-RULES.md; if unmet, stop and report. Otherwise implement, verify, run kander check delivery, and check KANDER-REVIEW-RULES.md \"Review Stages\": when a role applies, create an unsealed review plan (snippets/review-batches.md \"plan\") then rerun kander next %s for the first kander review command; when no role applies, run kander review skip (replace <reason>)%s.",
+			"Card %s has no review plan yet and lists PREREQUISITES (%s). First verify every prerequisite is done and contained in %s per snippets/execute-single.md; if unmet, stop and report. Otherwise implement, verify, run kander check delivery, and check KANDER-REVIEW-RULES.md \"Review Stages\": when a role applies, create an unsealed review plan (snippets/review-batches.md \"plan\") then rerun kander next %s for the first kander review command; when no role applies, run kander review skip (replace <reason>)%s.",
 			task.TaskID, strings.Join(prereqs, ", "), s.TargetBranch, task.TaskID, skipBaseHint,
 		)
 		return base

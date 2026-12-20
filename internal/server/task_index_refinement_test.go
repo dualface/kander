@@ -18,22 +18,6 @@ import (
 
 var independentStates = []string{"backlog", "todo", "working", "review", "done", "archived", "trash"}
 
-type diskVersionRecord struct {
-	Revision uint64 `json:"revision"`
-}
-
-type diskClaimRecord struct {
-	Observation    *api.AgentObservation `json:"observation,omitempty"`
-	ClientID       string                `json:"client_id"`
-	ExecutionID    string                `json:"execution_id"`
-	Owner          string                `json:"owner"`
-	Generation     uint64                `json:"generation"`
-	Status         string                `json:"status"`
-	ExpiresAt      time.Time             `json:"expires_at"`
-	RenewedAt      time.Time             `json:"renewed_at"`
-	BranchSnapshot *api.BranchSnapshot   `json:"branch_snapshot,omitempty"`
-}
-
 func parseSpecMarkdown(text string) (title string, fields map[string]string) {
 	fields = make(map[string]string)
 	for _, raw := range strings.Split(text, "\n") {
@@ -135,9 +119,6 @@ func independentScanTasks(t *testing.T, p *project, opts api.TaskListOptions, no
 			if opts.Submitter != "" && summary.Submitter != opts.Submitter {
 				continue
 			}
-			if opts.Group != "" && summary.TaskGroup != opts.Group {
-				continue
-			}
 			if opts.DecisionMode != "" && summary.DecisionMode != opts.DecisionMode {
 				continue
 			}
@@ -198,19 +179,18 @@ func TestTaskIndexRefinementFiltersSearchPaginationAndClock(t *testing.T) {
 		title     string
 		submitter string
 		assignee  string
-		group     string
 		mode      api.DecisionMode
 		toTodo    bool
 		claim     bool
 	}
 	seeds := []seedSpec{
-		{slug: "pct", title: "Discount 50% off banner", submitter: "alice", assignee: "bob", group: "20261211-alpha-group", mode: api.DecisionModeLeader, toTodo: true, claim: true},
-		{slug: "under", title: "snake_case identifier fix", submitter: "alice", assignee: "carol", group: "20261211-alpha-group", mode: api.DecisionModeAssignee, toTodo: true},
-		{slug: "slash", title: `Windows C:\temp path`, submitter: "dave", assignee: "bob", group: "20261211-beta-group", mode: api.DecisionModeLeader, toTodo: true},
-		{slug: "quote", title: `Handle "quoted" phrase safely`, submitter: "dave", assignee: "carol", group: "20261211-beta-group", mode: api.DecisionModeAssignee},
-		{slug: "cjk1", title: "统一工作流状态机验证测试", submitter: "erin", assignee: "bob", group: "20261211-alpha-group", mode: api.DecisionModeLeader, toTodo: true},
-		{slug: "cjk2", title: "索引重建一致性中文检查", submitter: "erin", assignee: "frank", group: "20261211-beta-group", mode: api.DecisionModeAssignee},
-		{slug: "plain", title: "Plain ordinary backlog item", submitter: "alice", assignee: "frank", group: "", mode: api.DecisionModeLeader},
+		{slug: "pct", title: "Discount 50% off banner", submitter: "alice", assignee: "bob", mode: api.DecisionModeLeader, toTodo: true, claim: true},
+		{slug: "under", title: "snake_case identifier fix", submitter: "alice", assignee: "carol", mode: api.DecisionModeAssignee, toTodo: true},
+		{slug: "slash", title: `Windows C:\temp path`, submitter: "dave", assignee: "bob", mode: api.DecisionModeLeader, toTodo: true},
+		{slug: "quote", title: `Handle "quoted" phrase safely`, submitter: "dave", assignee: "carol", mode: api.DecisionModeAssignee},
+		{slug: "cjk1", title: "统一工作流状态机验证测试", submitter: "erin", assignee: "bob", mode: api.DecisionModeLeader, toTodo: true},
+		{slug: "cjk2", title: "索引重建一致性中文检查", submitter: "erin", assignee: "frank", mode: api.DecisionModeAssignee},
+		{slug: "plain", title: "Plain ordinary backlog item", submitter: "alice", assignee: "frank", mode: api.DecisionModeLeader},
 	}
 
 	var claimedID string
@@ -226,19 +206,9 @@ func TestTaskIndexRefinementFiltersSearchPaginationAndClock(t *testing.T) {
 		text := strings.ReplaceAll(task.Text, "<FILL_IN>", "filled")
 		text = strings.Replace(text, "- SIZE: small\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: small\n- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n", 1)
 		text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: PASS\n\nCARD_REVIEW: PASS\n", 1)
-		if sp.group != "" {
-			testassert.Contains(t, text, "- TASK_GROUP:\n", "seed[%d] spec.md missing empty TASK_GROUP header line:\n%s", i, text)
-
-			text = strings.Replace(text, "- TASK_GROUP:\n", "- TASK_GROUP: "+sp.group+"\n", 1)
-		}
 		if text != task.Text {
 			task, err = pc.PutDocument(t.Context(), "", task.TaskID, api.Document{Path: "spec.md", Text: text, ExpectedRevision: task.Revision}, nil)
 			testassert.NoErr(t, err, "seed[%d] update spec.md: %v", i, err)
-		}
-		if sp.group != "" {
-			if _, gotFields := parseSpecMarkdown(task.Text); gotFields["TASK_GROUP"] != sp.group {
-				t.Fatalf("seed[%d] TASK_GROUP after PutDocument = %q, want %q", i, gotFields["TASK_GROUP"], sp.group)
-			}
 		}
 		if sp.assignee != "" {
 			task, err = pc.Assign(t.Context(), "", task.TaskID, api.Assign{Assignee: sp.assignee, ExpectedRevision: &task.Revision})
@@ -278,13 +248,9 @@ func TestTaskIndexRefinementFiltersSearchPaginationAndClock(t *testing.T) {
 		{"assignee=carol", api.TaskListOptions{Assignee: "carol"}, 2},
 		{"submitter=alice", api.TaskListOptions{Submitter: "alice"}, 3},
 		{"submitter=erin", api.TaskListOptions{Submitter: "erin"}, 2},
-		{"group=alpha", api.TaskListOptions{Group: "20261211-alpha-group"}, 3},
-		{"group=beta", api.TaskListOptions{Group: "20261211-beta-group"}, 3},
 		{"decision_mode=leader", api.TaskListOptions{DecisionMode: api.DecisionModeLeader}, 4},
 		{"decision_mode=assignee", api.TaskListOptions{DecisionMode: api.DecisionModeAssignee}, 3},
-		{"combo state+group", api.TaskListOptions{State: "todo", Group: "20261211-alpha-group"}, 2},
 		{"combo assignee+mode", api.TaskListOptions{Assignee: "carol", DecisionMode: api.DecisionModeAssignee}, 2},
-		{"combo submitter+state+group", api.TaskListOptions{Submitter: "alice", State: "todo", Group: "20261211-alpha-group"}, 1},
 	}
 	for _, tc := range filterCases {
 		got := assertListMatchesFileScan(t, tc.name, pc, proj, tc.opts, clock.now())
@@ -348,7 +314,6 @@ func TestTaskIndexRefinementFiltersSearchPaginationAndClock(t *testing.T) {
 
 	for name, wrongOpts := range map[string]api.TaskListOptions{
 		"different state":   {State: "todo", Limit: 2, Cursor: firstCursor},
-		"different group":   {Group: "20261211-alpha-group", Limit: 2, Cursor: firstCursor},
 		"different search":  {Search: "Plain", Limit: 2, Cursor: firstCursor},
 		"different mode":    {DecisionMode: api.DecisionModeAssignee, Limit: 2, Cursor: firstCursor},
 		"different creator": {Submitter: "alice", Limit: 2, Cursor: firstCursor},

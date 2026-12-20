@@ -42,47 +42,64 @@ def transitionDependencies (env : Environment) : NameSet := Id.run do
     KanderFormal.Proofs.ClientPublicationProgress.audited ++
     KanderFormal.Proofs.ClientLaunchRecovery.progress ++
     KanderFormal.Proofs.ClientTransportProgress.audited ++
-    KanderFormal.Proofs.NormalGroup.audited ++ KanderFormal.Proofs.GroupPushRecovery.audited ++
-    KanderFormal.Proofs.GroupDeliveryHandoff.audited ++ KanderFormal.Proofs.InFlightPush.audited ++
+    KanderFormal.Proofs.ReviewedTransfer.audited ++ KanderFormal.Proofs.TargetPushRecovery.audited ++
+    KanderFormal.Proofs.TargetDeliveryRecovery.audited ++ KanderFormal.Proofs.InFlightPush.audited ++
     KanderFormal.Proofs.WorkflowProgress.audited ++ KanderFormal.Proofs.ReviewedDelivery.audited ++
-    KanderFormal.Proofs.JointReviewProgress.audited ++
-    KanderFormal.Proofs.JointReviewRefusals.audited ++
-    KanderFormal.Proofs.JointReviewReworkOps.audited ++
-    KanderFormal.Proofs.JointReviewReclaim.audited ++
     KanderFormal.Proofs.IssueProviderSafety.audited ++
     KanderFormal.Proofs.IssueProviderProgress.audited ++
     KanderFormal.Proofs.IssueProviderJoint.audited ++
     KanderFormal.Proofs.StartupLeaseRecovery.audited ++
     KanderFormal.Proofs.ResidualLedgerModel.audited ++
     KanderFormal.Proofs.ResidualLedgerWitnesses.audited ++
-    KanderFormal.Proofs.ResidualProgressJoint.allAudited ++
     KanderFormal.Proofs.ReviewPublicationProgress.audited ++
     KanderFormal.Proofs.TargetRewriteProgress.audited ++
-    KanderFormal.Proofs.PreExistingDispatchProgress.audited ++
-    KanderFormal.Proofs.DynamicRosterProgress.audited ++
     KanderFormal.Proofs.StartOrderWorkerProgress.audited ++
     KanderFormal.Proofs.WorkerRequestProgress.audited ++
-    KanderFormal.Proofs.MultiTakeoverProgress.audited ++
     KanderFormal.Proofs.UnifiedWorkflow.controlAudited ++
-    KanderFormal.Proofs.UnifiedWorkflow.causalAudited ++
-    KanderFormal.Proofs.UnifiedWorkflow.prefixAudited ++
-    KanderFormal.Proofs.UnifiedWorkflow.audited ++
-    KanderFormal.Proofs.UnifiedWorkflowRefinement.taskOrderAudited ++
-    KanderFormal.Proofs.UnifiedWorkflowRefinement.LostHost.audited ++
-    KanderFormal.Proofs.UnifiedWorkflowRefinement.transactionAudited ++
-    KanderFormal.Proofs.UnifiedWorkflowRefinement.requestAudited ++
-    KanderFormal.Proofs.UnifiedWorkflowRefinement.SpecChecks.audited ++
-    KanderFormal.Proofs.UnifiedWorkflowRefinement.EditReplayChecks.audited ++
-    KanderFormal.Proofs.UnifiedWorkflowRefinement.SpecHTTP.audited ++
-    KanderFormal.Proofs.UnifiedWorkflowRefinement.HTTPAdmission.audited ++
-    KanderFormal.Proofs.UnifiedWorkflowRefinement.CoreExamples.noteAudited ++
-    KanderFormal.Proofs.UnifiedWorkflowRefinement.RequestHandoffChecks.audited ++
-    KanderFormal.Proofs.UnifiedWorkflowRefinement.LostReplayChecks.audited ++
-    KanderFormal.Proofs.UnifiedWorkflowRefinement.CoreExamples.detachedAudited ++
-    KanderFormal.Proofs.UnifiedWorkflowRefinement.Gap.audited ++
-    KanderFormal.Proofs.UnifiedWorkflow.OrderProgressChecks.audited ++
-    KanderFormal.Proofs.UnifiedWorkflowRefinement.LeaseChecks.audited ++
-    KanderFormal.Proofs.UnifiedWorkflowRefinement.audited
+    [``KanderFormal.Proofs.UnifiedWorkflow.unified_safety_invariants,
+     ``KanderFormal.Proofs.UnifiedWorkflow.unifiedStep_startup_publish_protects_leases,
+     ``KanderFormal.Proofs.UnifiedWorkflow.OrdersStable.expire,
+     ``KanderFormal.Proofs.UnifiedWorkflow.preserve_spec_receipt,
+     ``KanderFormal.Proofs.UnifiedWorkflow.closed_requires_record,
+     ``KanderFormal.Proofs.UnifiedWorkflow.stale_target_fenced,
+     ``KanderFormal.Proofs.UnifiedWorkflow.independent_review_only,
+     ``KanderFormal.Proofs.UnifiedWorkflow.drain_linked_orders,
+     ``KanderFormal.Proofs.UnifiedWorkflow.drain_other_requests,
+     ``KanderFormal.Proofs.UnifiedWorkflow.review_from_any_cut,
+     ``KanderFormal.Proofs.UnifiedWorkflow.delivery_authority,
+     ``KanderFormal.Proofs.UnifiedWorkflow.target_from_any_cut,
+     ``KanderFormal.Proofs.UnifiedWorkflow.single_task_progress,
+     ``KanderFormal.Proofs.UnifiedWorkflow.record_committed,
+     ``KanderFormal.Proofs.UnifiedWorkflow.residual_to_done,
+     ``KanderFormal.Proofs.UnifiedWorkflow.witness_inv,
+     ``KanderFormal.Proofs.UnifiedWorkflow.standalone_delivery_witness,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.apply_preserves_event_bounds,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.unifiedStep_lifts_to_prodStep,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.prod_step_refines_unified,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.prod_step_preserves_inv,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.prod_refines_unified_terminal_path,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.execRead_agrees_with_project,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.readOnlyQuery_preserves_state,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.stale_taskindex_detected,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.read_write_agreement,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.renewBinding_request_target,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.renderResidualList_nodup,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.neg_duplicate_deferred,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.held_sibling_expiry_unchanged,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.observation_at_deadline,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.stale_renewal_refused,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.renew_refreshes_claimExpiresAt,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.clock_advance_flips_visibleClaim_lapsed,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.task_handoff_fences_predecessor,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.OnlyOrderTxn.slot_frame,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.OnlyExecutionLedger.claim_frame,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.OnlyExecutionLedger.fence_frame,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.answer_key_unique,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.prodReadEntry_complete,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.prodWriteEntry_complete,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.retire_old_active,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.preserve_current_or_closed,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.preserve_other_task]
   for n in registered do
     match env.find? n with
     | some (.thmInfo _) => pure ()

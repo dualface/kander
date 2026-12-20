@@ -66,7 +66,7 @@
   "host.forget_category": "{{.V0}}：対象 {{.V1}}、削除済み {{.V2}}",
   "host.forget_credentials": "実行認証情報",
   "host.forget_host_scans": "ホストスキャン項目",
-  "host.forget_sessions": "オーケストレーションセッション",
+  "host.forget_sessions": "旧バージョンのセッション記録",
   "host.forget_policy_cache": "ポリシーキャッシュ",
   "host.forget_view_cache": "ボード表示キャッシュ",
   "host.forget_registrations": "ホスト登録",

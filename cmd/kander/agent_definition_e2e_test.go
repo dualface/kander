@@ -542,7 +542,6 @@ func TestAgentPluginLifecycleEndToEnd(t *testing.T) {
 	cfg.Language, cfg.AgentLanguage = "en", "en"
 	cfg.KanbanAgent = "fakeagent"
 	cfg.ChatAgent = "fakeagent"
-	cfg.OrchestratorAgent = "fakeagent"
 	cfg.KanbanAgents = map[string]string{"large": "fakeagent", "small": "fakeagent"}
 	cfg.Reviewers = map[string]map[string]string{
 		"large": {"PMQA": "fakeagent", "Security": "fakeagent"},

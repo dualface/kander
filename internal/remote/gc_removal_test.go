@@ -21,9 +21,6 @@ import (
 	"github.com/dualface/kander/v2/internal/testkit"
 )
 
-// gcRemoveLeavesRegistration is a Git wrapper whose `worktree remove` deletes
-// only the directory and fails, and whose `worktree prune` fails, so Git keeps
-// the registration of a worktree whose directory is gone.
 const gcRemoveLeavesRegistration = `case "$*" in
 *"worktree remove "*) for last; do :; done; rm -rf "$last"; echo "` + gcRemoveFailure + `" >&2; exit 1;;
 *"worktree prune"*) echo "fatal: simulated prune failure" >&2; exit 1;;
@@ -31,8 +28,6 @@ esac
 exec "$real" "$@"
 `
 
-// A Git error of the removal makes `kander gc` exit 1 even when the worktree
-// went.
 func TestGCCommandExitsOneAfterAFailedWorktreeRemoval(t *testing.T) {
 	f, w := removable(t)
 	wrapGit(t, `"$real" "$@"
@@ -45,11 +40,6 @@ exit $code
 	testassert.False(t, code != 1 || f.registered(w.Path) || !strings.Contains(out, gcRemoveFailure), "exit %d\n%s\n%s", code, out, errOut)
 }
 
-// While Git still registers a worktree whose directory is gone, the branch, the
-// intent and the removal record stay, in the run that removed the directory
-// and in the run that resumes the record; a dry run then changes nothing in
-// Git's registry, and the first run whose prune clears the registration
-// finishes the removal.
 func TestGCKeepsTheRemovalWhileGitStillRegistersTheWorktree(t *testing.T) {
 	f := newGCFixture(t)
 	f.card(gcTask, "done")
@@ -86,8 +76,6 @@ exec "$real" "$@"
 	testassert.False(t, err != nil || string(log) != "prune\n", "the registry is pruned once: %q %v", log, err)
 }
 
-// A second launcher has its own action key. The original failed launch
-// remains on disk after the later invocation completes the task.
 func rollbackGCFixture(t *testing.T, window string) (*gcFixture, ExecutionWorktree, LocalAction) {
 	t.Helper()
 	f := newGCFixture(t)
@@ -175,8 +163,6 @@ func rollbackBeforePane(t *testing.T) (*gcFixture, ExecutionWorktree, LocalActio
 	return f, w, a, e, dir
 }
 
-// ExerciseRollbackBeforePane lets the external test inject the production
-// liveness probe, which imports remote. The worker uses its registered probe.
 func ExerciseRollbackBeforePane(t *testing.T, probe ExecutorProbe) {
 	t.Helper()
 	for _, mode := range []string{"gc", "worker"} {
@@ -197,7 +183,7 @@ func ExerciseRollbackBeforePane(t *testing.T, probe ExecutorProbe) {
 					testassert.False(t, got.Worktrees.Count != want || got.Branches.Count != want, "gc: %+v", got)
 				}
 			}
-			run(0) // No proof yet.
+			run(0)
 			if mode == "worker" {
 				a.Takeover = true
 				a.AllocationState = AllocationReady
@@ -210,8 +196,8 @@ func ExerciseRollbackBeforePane(t *testing.T, probe ExecutorProbe) {
 			other.ExecutionID = "other-execution"
 			f.writeJSON(dir, other.ExecutionID+".json", other)
 			run(0)
-			testassert. // Another unknown executor shares the generation.
-					NoErr(t, os.Remove(filepath.Join(dir, other.ExecutionID+".json")))
+			testassert.
+				NoErr(t, os.Remove(filepath.Join(dir, other.ExecutionID+".json")))
 			f.write(w.Path, "unsaved", "edit")
 			run(0)
 			testassert.NoErr(t, os.Remove(filepath.Join(w.Path, "unsaved")))
@@ -297,9 +283,6 @@ func TestGCRolledBackProbeRequiresExactUndeliveredRecord(t *testing.T) {
 	}
 }
 
-// ExerciseDeferredRollback persists the receipt and credential separately in
-// launch order. Recovery can find the original session on the card even after
-// the journal has recorded the allocated session.
 func ExerciseDeferredRollback(t *testing.T, probe ExecutorProbe) {
 	for _, tc := range []struct {
 		name, allocation, session string
@@ -376,9 +359,6 @@ func canceledContext(t *testing.T) context.Context {
 	return ctx
 }
 
-// requireTransportFailure checks one error of a Git process that did not run to
-// its end: the cause class is reachable, the local text states the cause after
-// the fixed text, and the text for the server is the fixed text alone.
 func requireTransportFailure(t *testing.T, err, cause error) {
 	t.Helper()
 	testassert.Err(t, err, "no error")
@@ -418,7 +398,6 @@ func TestIntegrationGitCallsKeepTheTransportCause(t *testing.T) {
 	requireTransportFailure(t, err, context.DeadlineExceeded)
 }
 
-// IntegrationClientTrace records one observed IntegrationClient kernel step.
 type IntegrationClientTrace struct {
 	Before   integrationclient.State
 	Event    integrationclient.Event
@@ -427,7 +406,6 @@ type IntegrationClientTrace struct {
 	Accepted bool
 }
 
-// IntegrationActionTrace records one observed IntegrationAction kernel step.
 type IntegrationActionTrace struct {
 	Action   string
 	Before   integrationaction.State
@@ -437,16 +415,12 @@ type IntegrationActionTrace struct {
 	Accepted bool
 }
 
-// IntegrationGuardTrace records one observed IntegrationClientGuards step.
 type IntegrationGuardTrace struct {
 	Event    integrationclientguards.Event
 	Next     integrationclientguards.State
 	Accepted bool
 }
 
-// ObserveIntegrationKernels attaches test observers to s so black-box tests can
-// assert projection(after) == Step(projection(before), event) on every real
-// Integrate run and inspect which guard and action steps fired.
 func ObserveIntegrationKernels(
 	s *Session,
 	onClient func(IntegrationClientTrace),
@@ -483,18 +457,10 @@ func ObserveIntegrationKernels(
 	}
 }
 
-// InjectAutoMergeRefCrash installs a test-only hook invoked immediately after
-// recordAutoMerge runs git update-ref and before state.Attempts is persisted.
-// Returning a non-nil error simulates SIGKILL (skipping defer dropAutoMerge).
 func InjectAutoMergeRefCrash(s *Session, fn func(executionID string) error) {
 	s.afterAutoMergeRefHook = fn
 }
 
-// isolateGitConfig keeps a test away from the developer's own user-level and
-// system-level Git configuration, such as commit signing, global hooks and
-// the default ignore file. The empty ignore file replaces the default one,
-// which Git looks up below XDG_CONFIG_HOME or HOME. Package remote_test
-// reaches it through IsolateGitConfig.
 func isolateGitConfig(t *testing.T) {
 	t.Helper()
 	dir := t.TempDir()
@@ -520,7 +486,7 @@ func TestRemoteServesAsksTheRemoteThroughTheClonesOwnOrigin(t *testing.T) {
 	probeGit(t, root, "init", "-q", "--bare", "common.git")
 	probeGit(t, root, "clone", "-q", "common.git", "work")
 	work := filepath.Join(root, "work")
-	// A relative origin resolves against the clone, never against a scratch directory.
+
 	probeGit(t, work, "remote", "set-url", "origin", "../common.git")
 	probeGit(t, work, "commit", "-q", "--allow-empty", "-m", "published")
 	published := probeGit(t, work, "rev-parse", "HEAD")
@@ -534,7 +500,7 @@ func TestRemoteServesAsksTheRemoteThroughTheClonesOwnOrigin(t *testing.T) {
 
 func TestRemoteServesFallsBackWhenNegotiationIsUnavailable(t *testing.T) {
 	isolateGitConfig(t)
-	// Negotiation needs protocol version 2; version 0 must still prove the remote.
+
 	t.Setenv("GIT_CONFIG_COUNT", "1")
 	t.Setenv("GIT_CONFIG_KEY_0", "protocol.version")
 	t.Setenv("GIT_CONFIG_VALUE_0", "0")
@@ -550,61 +516,6 @@ func TestRemoteServesFallsBackWhenNegotiationIsUnavailable(t *testing.T) {
 	local := probeGit(t, work, "rev-parse", "HEAD")
 	testassert.NoErr(t, remoteServes(t.Context(), work, "../common.git", published), "a published commit under protocol 0")
 	testassert.Err(t, remoteServes(t.Context(), work, "../common.git", local), "a commit only the clone holds counted as published under protocol 0")
-}
-
-// Embed only the list operation. Unexpected per-member service calls fail.
-type rosterVersionPages struct {
-	ProjectService
-	t     *testing.T
-	calls int
-	last  api.TaskList
-}
-
-func (p *rosterVersionPages) ListWithOptions(_ context.Context, q api.TaskListOptions) (api.TaskList, error) {
-	p.t.Helper()
-	p.calls++
-	testassert.False(p.t, q.Group != "group" || q.Limit != api.RosterPartLimit, "unbounded or unscoped read: %+v", q)
-	switch {
-	case p.calls == 1 && q.Cursor == "":
-		return api.TaskList{Tasks: []api.TaskSummary{{TaskID: "a", TaskGroup: "group", Revision: 3}}, NextCursor: "second"}, nil
-	case p.calls == 2 && q.Cursor == "second":
-		return p.last, nil
-	default:
-		p.t.Fatalf("unexpected cursor %q after %d calls", q.Cursor, p.calls)
-		return api.TaskList{}, nil
-	}
-}
-
-func TestRosterRefreshChecksAllVersionPages(t *testing.T) {
-	req := api.IntegrationRequest{GroupID: "group", Purpose: "deliver", Members: []api.IntegrationMember{{TaskID: "a", Revision: 3}, {TaskID: "b", Revision: 4, Generation: 2}}}
-	valid := api.TaskSummary{TaskID: "b", TaskGroup: req.GroupID, Revision: 4, Claim: &api.ClaimView{Generation: 2}}
-	for _, test := range []struct {
-		name            string
-		change          func(*api.TaskSummary)
-		absent, current bool
-	}{
-		{name: "complete", current: true},
-		{name: "missing final member", absent: true},
-		{name: "changed generation", change: func(m *api.TaskSummary) { m.Claim = nil }},
-		{name: "changed revision", change: func(m *api.TaskSummary) { m.Revision++ }},
-		{name: "replaced member", change: func(m *api.TaskSummary) { m.TaskID = "c" }},
-		{name: "duplicate member", change: func(m *api.TaskSummary) { m.TaskID = "a" }},
-		{name: "another group", change: func(m *api.TaskSummary) { m.TaskGroup = "other" }},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			p := &rosterVersionPages{t: t}
-			last := valid
-			if test.change != nil {
-				test.change(&last)
-			}
-			if !test.absent {
-				p.last.Tasks = []api.TaskSummary{last}
-			}
-			s := Session{Project: p}
-			current, err := s.rosterVersionsCurrent(t.Context(), req, true)
-			testassert.False(t, err != nil || current != test.current || p.calls != 2, "compared %d pages: current %v, err %v", p.calls, current, err)
-		})
-	}
 }
 
 func TestIntegrationFailureMessagesFollowRepositoryBinding(t *testing.T) {
@@ -633,7 +544,7 @@ func TestIntegrationFailureMessagesFollowRepositoryBinding(t *testing.T) {
 			}{
 				{"recovery", "remote.integration_recovery_required", "remote.local_integration_recovery_required", func() error { return s.VerifyIntegration(t.Context(), repo, api.Integration{}) }},
 				{"identity", "remote.integration_auto_merge_identity", "remote.local_integration_auto_merge_identity", func() error { return s.gitIdentity(t.Context(), repo) }},
-				{"checkout", "remote.wrap_up_checkout_required", "remote.local_wrap_up_checkout_required", func() error { _, err := s.completionCheckout(t.Context(), unrelated); return err }},
+				{"checkout", "remote.completion_checkout_required", "remote.local_completion_checkout_required", func() error { _, err := s.completionCheckout(t.Context(), unrelated); return err }},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					id := tc.originID

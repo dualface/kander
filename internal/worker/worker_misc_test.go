@@ -3,6 +3,7 @@ package worker
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net"
@@ -38,9 +39,7 @@ func (h *harness) integration() (*client.Project, remote.Credential) {
 	p := cl.Project(info.ID)
 	task, err := p.NewTask(t.Context(), "", api.NewTask{Type: "chore", Slug: "integration-worker", Title: "Supervise an integration command", Language: "en"})
 	testassert.NoErr(t, err)
-	group := "20261112-worker-integration-group"
 	text := strings.ReplaceAll(task.Text, "<FILL_IN>", "filled")
-	text = strings.Replace(text, "- TASK_GROUP:", "- TASK_GROUP: "+group, 1)
 	text = strings.Replace(text, "- SIZE: small\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: small\n- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n", 1)
 	text = strings.Replace(text, "- SIZE: large\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: large\n- DIFFICULTY: hard\n- RISK: high\n- SCALE: M\n", 1)
 	text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: PASS\nCARD_REVIEW: PASS\n", 1)
@@ -48,16 +47,61 @@ func (h *harness) integration() (*client.Project, remote.Credential) {
 	testassert.NoErr(t, err)
 	task, err = p.Move(t.Context(), "", task.TaskID, api.Move{State: "todo"}, nil)
 	testassert.NoErr(t, err)
-	coordinator, err := p.ClaimGroup(t.Context(), "", group, api.GroupClaim{BranchMode: "main-develop", ExecutionID: "integration-coordinator", Request: board.CoordinatorClaim{GroupID: group, Owner: "coordinator", Token: "public-integration", Basis: "fixture", Members: []string{task.TaskID}}}, nil)
+	slug, host, delivery, sealed := "integration-worker", "host-a", strings.Repeat("b", 40), true
+	target := delivery
+	var launch []api.StartInput
+	text = strings.Replace(task.Text, "- TASK_BRANCH:", "- TASK_BRANCH: task/"+slug, 1)
+	task, err = p.PutDocument(t.Context(), "", task.TaskID, api.Document{Path: "spec.md", Text: text, ExpectedRevision: task.Revision}, nil)
 	testassert.NoErr(t, err)
-	target := "refs/heads/group/" + group
+
+	input := api.ClaimRequest{BranchMode: "main-develop", ClientID: host, ExecutionID: "exec-" + host, Owner: "claude"}
+	if len(launch) != 0 {
+		input.Start = &launch[0]
+	}
+	grant, err := p.Claim(t.Context(), "", task.TaskID, input)
+	testassert.NoErr(t, err)
+
+	own := client.Claim{Token: grant.Token, Generation: grant.Claim.Generation}
+	testassert.NoErr(t, testassert.ErrOf(p.RecordResiduals(t.Context(), "", task.TaskID, api.ResidualRecord{None: true}, &own)))
+	if input.Start != nil {
+		grant.Task, err = p.Execution(t.Context(), "", task.TaskID, api.ExecutionUpdate{Action: api.ExecutionConfirm}, own)
+		testassert.NoErr(t, err)
+	}
+	base, commit := strings.Repeat("a", 40), delivery
+	testassert.NoErr(t, testassert.ErrOf(p.PublishDelivery(t.Context(), "", api.DeliveryEvidence{Purpose: "delivery", TaskID: task.TaskID, ExecutionID: grant.Claim.ExecutionID, Generation: grant.Claim.Generation, CardRevision: grant.Task.Revision, Commit: commit, Ref: api.DeliveryRef(p.ID(), task.TaskID, grant.Claim.Generation, commit), Remote: "git@example.invalid:integration.git", ObservedAt: h.now()}, own)))
+
+	task, err = p.Move(t.Context(), "", task.TaskID, api.Move{State: "review", DeliveryCommit: commit}, &own)
+	testassert.NoErr(t, err)
+
+	plan := board.ReviewPlan{Schema: 1, PlanID: "integration-plan-" + slug, Sealed: sealed, Author: "executor", Basis: "integration fixture", CWD: "project:" + p.ID(), ReportLanguage: "en", TaskIDs: []string{task.TaskID}, Batches: []board.ReviewPlanBatch{{BatchID: "integration-batch-" + slug, TaskIDs: []string{task.TaskID}, Base: base, TargetCommit: target, Requirements: map[string]string{"PMQA": "N/A: lease fixture", "Security": "N/A: repository policy"}}}}
+	testassert.NoErr(t, testassert.ErrOf(p.ReviewPlan(t.Context(), "", plan, &own)))
+
+	raw, err := p.ReviewBatchView(t.Context(), plan.Batches[0].BatchID)
+	testassert.NoErr(t, err)
+
+	var view board.ReviewBatchView
+	testassert.NoErr(t, json.Unmarshal(raw, &view))
+
+	request := board.ReviewCloseRequest{BatchID: view.Batch.BatchID, ExpectedRevision: view.Batch.Revision, ViewHash: board.ReviewViewDigest(view), Author: "executor", Roles: map[string]board.ReviewRoleConclusion{}}
+	edges, _, err := board.ReviewClosureEdges(view, request)
+	testassert.NoErr(t, err)
+
+	body := map[string]any{"request": request, "evidence": board.ReviewGitEvidence{CWD: plan.CWD, Head: target, VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano), Edges: edges}}
+	testassert.NoErr(t, testassert.ErrOf(p.ReviewClose(t.Context(), "", body, &own)))
+
+	current, err := p.Show(t.Context(), task.TaskID)
+	testassert.NoErr(t, err)
+
+	member := api.IntegrationMember{TaskID: task.TaskID, Revision: current.Revision, Generation: grant.Claim.Generation, DeliveryCommit: commit}
+	target = "refs/heads/v2"
 	observation, err := p.IntegrationObservation(t.Context(), api.IntegrationID(target))
 	testassert.NoErr(t, err)
-	commit := strings.Repeat("a", 40)
-	input := api.IntegrationRequest{Purpose: "initialize", TargetRef: target, BaseCommit: commit, Commit: commit, ExecutionID: "integration-command", ActorExecutionID: coordinator.Claim.ExecutionID, Decision: "explicitly initialize group target", ObservationTicket: observation.Ticket, Members: []api.IntegrationMember{{TaskID: task.TaskID, Revision: task.Revision}}, GroupID: group, Edges: []api.IntegrationEdge{{Ancestor: commit, Descendant: commit}}}
-	grant, err := p.ClaimIntegration(t.Context(), "", input, client.Claim{Token: coordinator.Token, Generation: coordinator.Claim.Generation})
+
+	base, commit = strings.Repeat("a", 40), member.DeliveryCommit
+	req := api.IntegrationRequest{Purpose: "deliver", TargetRef: target, BaseCommit: base, ExpectedTarget: base, Commit: commit, ExecutionID: "integration-command", ActorExecutionID: grant.Claim.ExecutionID, Decision: "explicitly integrate the reviewed fixture into v2", Members: []api.IntegrationMember{member}, ObservationTicket: observation.Ticket, Edges: []api.IntegrationEdge{{Ancestor: base, Descendant: commit}, {Ancestor: commit, Descendant: commit}}}
+	ig, err := p.ClaimIntegration(t.Context(), "", req, own)
 	testassert.NoErr(t, err)
-	c := remote.Credential{ResourceKind: "integration", AuthorityExecutionID: coordinator.Claim.ExecutionID, ServerURL: h.http.URL, ClientID: "host-a", ProjectID: p.ID(), TaskID: grant.Integration.ID, ExecutionID: input.ExecutionID, Generation: grant.Integration.Generation, Token: grant.Token, RenewInterval: grant.RenewInterval, TTL: grant.TTL, RenewedAt: grant.Integration.RenewedAt, AgentPID: 4242}
+	c := remote.Credential{ResourceKind: "integration", AuthorityExecutionID: grant.Claim.ExecutionID, ServerURL: h.http.URL, ClientID: host, ProjectID: p.ID(), TaskID: ig.Integration.ID, ExecutionID: req.ExecutionID, Generation: ig.Integration.Generation, Token: ig.Token, RenewInterval: ig.RenewInterval, TTL: ig.TTL, RenewedAt: ig.Integration.RenewedAt, AgentPID: 4242}
 	testassert.NoErr(t, remote.WriteCredential(h.home, c))
 	return p, c
 }
@@ -89,9 +133,6 @@ func TestWorkerRemovesReleasedIntegrationWithoutStoppingCommand(t *testing.T) {
 	testassert.False(t, err != nil || len(all) != 0 || len(h.stopped) != 0, "normal integration end: %+v %v", all, err)
 }
 
-// An integration revision conflict ends the command even though the server
-// still shows the integration's generation: the members its claim froze
-// changed under an unchanged lease.
 func TestWorkerStopsIntegrationCommandOnRevisionConflict(t *testing.T) {
 	h := newHarness(t)
 	_, c := h.integration()
@@ -136,8 +177,6 @@ func TestWorkerEndsStoppedIntegrationWithoutLeaseWarningOrAgentStop(t *testing.T
 	}
 }
 
-// partition makes the server unreachable at its address; heal serves it there
-// again, so stored credentials keep their server URL.
 func (h *harness) partition() (heal func()) {
 	addr := h.http.Listener.Addr().String()
 	h.http.Close()
@@ -149,45 +188,9 @@ func (h *harness) partition() (heal func()) {
 	}
 }
 
-// groupClaimed claims a group lease for host-a and stores its credential.
-func (h *harness) groupClaimed() remote.Credential { return h.groupClaimedAs("partition-coordinator") }
-
-// groupClaimedAs is groupClaimed with the execution ID of the coordinator.
-func (h *harness) groupClaimedAs(execution string) remote.Credential {
-	c, _ := h.groupClaimedFor("20261117-partition-group", execution)
-	return c
-}
-
-// groupClaimedFor claims the named group and returns the claim request, which
-// a successor needs to take the lease over.
-func (h *harness) groupClaimedFor(group, execution string) (remote.Credential, api.GroupClaim) {
-	t := h.t
-	project := h.project("host-a")
-	task, err := project.NewTask(t.Context(), "", api.NewTask{Type: "chore", Slug: "partition-group", Title: "Partition group fixture", Language: "en"})
-	testassert.NoErr(t, err)
-	text := strings.ReplaceAll(task.Text, "<FILL_IN>", "filled")
-	text = strings.Replace(text, "- TASK_GROUP:", "- TASK_GROUP: "+group, 1)
-	text = strings.Replace(text, "- SIZE: small\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: small\n- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n", 1)
-	text = strings.Replace(text, "- SIZE: large\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: large\n- DIFFICULTY: hard\n- RISK: high\n- SCALE: M\n", 1)
-	text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: PASS\nCARD_REVIEW: PASS\n", 1)
-	task, err = project.PutDocument(t.Context(), "", task.TaskID, api.Document{Path: "spec.md", Text: text, ExpectedRevision: task.Revision}, nil)
-	testassert.NoErr(t, err)
-	testassert.NoErr(t, testassert.ErrOf(project.Move(t.Context(), "", task.TaskID, api.Move{State: "todo"}, nil)))
-	request := api.GroupClaim{BranchMode: "main-develop", ExecutionID: execution, Request: board.CoordinatorClaim{GroupID: group, Owner: "coordinator", Token: "public-label", Basis: "partition fixture", Members: []string{task.TaskID}}}
-	grant, err := project.ClaimGroup(t.Context(), "", group, request, nil)
-	testassert.NoErr(t, err)
-	c := remote.Credential{ResourceKind: "group", ServerURL: h.http.URL, ClientID: "host-a", ProjectID: project.ID(), TaskID: group, ExecutionID: grant.Claim.ExecutionID, Generation: grant.Claim.Generation, Token: grant.Token, RenewInterval: grant.RenewInterval, TTL: grant.TTL, RenewedAt: grant.Claim.RenewedAt, AgentPID: 4242}
-	testassert.NoErr(t, remote.WriteCredential(h.home, c))
-	return c, request
-}
-
-// An outage longer than the lease TTL ends nothing: the credential stays live,
-// the agent keeps running, and the lease is renewed at its generation once the
-// server is back.
 func TestWorkerKeepsEveryLeaseThroughAPartition(t *testing.T) {
 	for name, setup := range map[string]func(*harness) remote.Credential{
 		"task":        func(h *harness) remote.Credential { _, c := h.claimed("partition"); return c },
-		"group":       func(h *harness) remote.Credential { return h.groupClaimed() },
 		"integration": func(h *harness) remote.Credential { _, c := h.integration(); return c },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -223,7 +226,6 @@ func TestWorkerKeepsEveryLeaseThroughAPartition(t *testing.T) {
 	}
 }
 
-// A credential whose client cannot be built is retried, never lost.
 func TestWorkerRetriesWhenItCannotCreateAClient(t *testing.T) {
 	h := newHarness(t)
 	_, c := h.claimed("bad-client")
@@ -237,8 +239,6 @@ func TestWorkerRetriesWhenItCannotCreateAClient(t *testing.T) {
 	}
 }
 
-// A refusal is read against the server's view: while the view cannot be read,
-// or still shows the credential's generation, the agent keeps running.
 func TestWorkerKeepsTheAgentWhenARefusalProvesNothing(t *testing.T) {
 	for name, failShow := range map[string]bool{"unreadable view": true, "same generation": false} {
 		t.Run(name, func(t *testing.T) {
@@ -275,8 +275,6 @@ func mustCredentials(t *testing.T, home string) []remote.Credential {
 	return all
 }
 
-// policyReads counts the policy reads of the worker and fails them while
-// failing is set.
 type policyReads struct {
 	count   atomic.Int32
 	failing atomic.Bool
@@ -295,7 +293,6 @@ func (r *policyReads) wrap(next http.Handler) http.Handler {
 	})
 }
 
-// writeWorkerPolicy writes the next policy revision from another host.
 func writeWorkerPolicy(t *testing.T, p *client.Project, mode string) api.ProjectPolicy {
 	t.Helper()
 	current, err := p.Policy(t.Context())
@@ -308,8 +305,6 @@ func writeWorkerPolicy(t *testing.T, p *client.Project, mode string) api.Project
 	return written
 }
 
-// policyAfter is workAfter followed by the step of the policy loop, which a
-// harness drives by hand like the other loops.
 func (h *harness) policyAfter(d time.Duration) {
 	h.t.Helper()
 	h.workAfter(d)
@@ -334,7 +329,7 @@ func TestWorkerRefreshesThePolicyCacheWhenARenewalNamesANewerVersion(t *testing.
 	h.policyAfter(15 * time.Second)
 	cache := config.ReadPolicyCache(h.home, c.ServerURL, c.ProjectID)
 	testassert.False(t, cache.Status != config.PolicyCacheSet || cache.Snapshot.Revision != written.Revision || cache.Snapshot.Epoch != written.Epoch || cache.Values.Git.BranchMode != "main-only", "cache after the renewal: %+v", cache)
-	// A renewal that names the cached version reads nothing.
+
 	h.policyAfter(15 * time.Second)
 	testassert.Eq(t, reads.count.Load(), 1, "the worker read the policy")
 }
@@ -361,10 +356,10 @@ func TestWorkerPolicyRefreshFailureIsOnlyAWarning(t *testing.T) {
 	warnings := sink.findAll("project policy refresh failed; retried at the next renewal")
 	testassert.False(t, len(warnings) != 1 || warnings[0]["level"] != "WARN", "refresh failure log %v", warnings)
 	testassert.Eq(t, cachedRevision(t, h, c), 0, "a failed read wrote the cache")
-	// The lease stays renewed and the credential live.
+
 	requireRenewedAt(t, p, h.credential(), h.now())
 	testassert.False(t, h.credential().Lost, "a failed policy read marked the lease lost")
-	// Within the same renewal nothing is read again; the next renewal retries.
+
 	h.loop.refreshPolicies(t.Context())
 	testassert.Eq(t, reads.count.Load(), 1, "the failed read was retried before the next renewal")
 	reads.failing.Store(false)
@@ -372,8 +367,6 @@ func TestWorkerPolicyRefreshFailureIsOnlyAWarning(t *testing.T) {
 	testassert.Eq(t, cachedRevision(t, h, c), 1, "the next renewal did not retry the refresh")
 }
 
-// A work step held in a slow terminal operation must not hold back the policy
-// read that a renewal asked for.
 func TestWorkerRefreshesThePolicyWhileTheWorkLoopIsBusy(t *testing.T) {
 	h := newHarness(t)
 	_, c := h.claimed("worker-policy-busy")
@@ -386,7 +379,7 @@ func TestWorkerRefreshesThePolicyWhileTheWorkLoopIsBusy(t *testing.T) {
 	h.advance(16 * time.Second)
 	stop := serveWorker(t, o)
 	defer stop()
-	defer gate.let() // runs before stop: the worker cannot return from a held hook
+	defer gate.let()
 	gate.waitEntered(t)
 	written := writeWorkerPolicy(t, h.project("host-b"), "main-only")
 	h.advance(16 * time.Second)
@@ -411,8 +404,7 @@ func readRecord(t *testing.T, home string) remote.WorkerRecord {
 			return record
 		}
 		testassert.False(t, state != remote.WorkerRecordUnknown || err == nil || !time.Now().Before(deadline), "worker record: state %v, error %v", state, err)
-		// Windows reads can hit a sharing violation during atomic replacement.
-		// The writer retries replacement; the reader must retry too.
+
 		time.Sleep(min(workerRecordReadRetryInterval, time.Until(deadline)))
 	}
 }
@@ -424,7 +416,7 @@ func TestServeWritesTheWorkerRecord(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- Serve(ctx, opts) }()
-	// The start log follows the write of the record.
+
 	waitFor(t, "the worker start", func() bool { return r.sink.find("worker started") != nil })
 	record := readRecord(t, r.home)
 	finish(t, done, cancel)
@@ -468,8 +460,6 @@ func TestWorkerRecordSaysWhetherTheWorkerHandsOver(t *testing.T) {
 	}
 }
 
-// A record that an earlier worker left names that worker's version and pid, so a
-// worker that cannot publish its own removes it.
 func TestFailedRecordWriteIsLoggedRemovesTheOldRecordAndTheWorkerRenews(t *testing.T) {
 	r := newRig(t)
 	r.claimed("record-fails")
@@ -488,10 +478,8 @@ func TestFailedRecordWriteIsLoggedRemovesTheOldRecordAndTheWorkerRenews(t *testi
 	finish(t, done, cancel)
 }
 
-// kander worker binds the language of its configuration, so the observation
-// texts it stores do not follow the locale of the process.
 func TestRunBindsTheConfiguredLanguage(t *testing.T) {
-	// The project overlay is read from the working directory.
+
 	t.Chdir(t.TempDir())
 	t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))
 	t.Setenv(config.EnvLang, "")
@@ -504,7 +492,7 @@ func TestRunBindsTheConfiguredLanguage(t *testing.T) {
 	testassert.NoErr(t, testassert.ErrOf(config.Save(cfg)))
 	home := t.TempDir()
 	t.Setenv(remote.EnvClientHome, home)
-	// A held lock makes run return as soon as it has bound the language.
+
 	file, err := fs.OpenLockFile(home, filepath.Join(home, remote.WorkerLockName))
 	testassert.NoErr(t, err)
 	defer file.Close()
@@ -525,7 +513,7 @@ func TestHandoverReplacesTheWorkerRecord(t *testing.T) {
 	secondDone := make(chan error, 1)
 	secondCtx, stopSecond := context.WithCancel(t.Context())
 	first.Spawn = func(string, string) (Successor, error) {
-		// The new worker starts later than the old one.
+
 		r.advance(time.Hour)
 		go func() { secondDone <- Serve(secondCtx, second) }()
 		return &fakeSuccessor{pid: 222}, nil
@@ -557,7 +545,6 @@ func TestHandoverReplacesTheWorkerRecord(t *testing.T) {
 	finish(t, secondDone, stopSecond)
 }
 
-// marked reports whether a lease is marked lost and not stopped yet.
 func (w *loop) marked() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -618,21 +605,16 @@ func TestHandoverCannotReleaseEarlyOrResumeWithoutLock(t *testing.T) {
 
 func TestAnswerSettlementMustPassBothKernels(t *testing.T) {
 	w := new(loop)
-	for _, rechecked := range []bool{false, true} {
-		a := &answerAttempt{kind: answerRejection, request: "r", srvState: workerdelivery.SrvStateOpen, rechecked: rechecked}
-		if rechecked {
-			a.srvState = workerdelivery.SrvStateReserved
-		}
-		table := &replayTable{attempts: []*answerAttempt{a}}
-		c := remote.Credential{}
-		slot := projectReplaySlot(table, a.request, a.kind, false, false, workeranswerreplay.SrvViewActiveNote)
-		invalid := slot
-		invalid.Attempt = workeranswerreplay.AttemptSlotNone
-		before := a.srvState
-		testassert.False(t, w.settleAnswer(t.Context(), nil, c, table, a, invalid) || a.srvState != before, "empty slot advanced delivery")
-		c.Delivered = []string{"r"}
-		testassert.False(t, w.settleAnswer(t.Context(), nil, c, table, a, slot) || a.srvState != before || table.pending(a.request, a.kind) != a, "rejected transition changed the replay or delivery state")
-		c.Delivered = nil
-		testassert.False(t, !w.settleAnswer(t.Context(), nil, c, table, a, slot) || a.srvState != workerdelivery.SrvStateRejected, "rejection not committed, rechecked=%t", rechecked)
-	}
+	a := &answerAttempt{kind: answerTyped, request: "r", srvState: workerdelivery.SrvStateOpen}
+	table := &replayTable{attempts: []*answerAttempt{a}}
+	c := remote.Credential{}
+	slot := projectReplaySlot(table, a.request, a.kind, false, false, workeranswerreplay.SrvViewActiveNote)
+	invalid := slot
+	invalid.Attempt = workeranswerreplay.AttemptSlotNone
+	before := a.srvState
+	testassert.False(t, w.settleAnswer(t.Context(), nil, c, table, a, invalid) || a.srvState != before, "empty slot advanced delivery")
+	testassert.False(t, w.settleAnswer(t.Context(), nil, c, table, a, slot) || a.srvState != before || table.pending(a.request, a.kind) != a, "rejected transition changed the replay or delivery state")
+	a.srvState = workerdelivery.SrvStateReserved
+	c.Delivered = []string{"r"}
+	testassert.True(t, w.settleAnswer(t.Context(), nil, c, table, a, slot) && a.srvState == workerdelivery.SrvStateTyped, "typed answer not committed")
 }

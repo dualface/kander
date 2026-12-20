@@ -167,9 +167,6 @@ func (w *loop) renewOne(ctx context.Context, c remote.Credential) (result renewa
 		if c.ResourceKind == "integration" {
 			return project.RenewIntegration(callCtx, c.TaskID, *c.Claim())
 		}
-		if c.ResourceKind == "group" {
-			return project.RenewGroup(callCtx, c.TaskID, *c.Claim())
-		}
 		return project.Renew(callCtx, c.TaskID, *c.Claim())
 	}
 	var renewal api.Renewal
@@ -210,11 +207,6 @@ func (w *loop) renewOne(ctx context.Context, c remote.Credential) (result renewa
 			var value api.Integration
 			if value, lookupErr = project.Integration(callCtx, c.TaskID); lookupErr == nil {
 				claim = &api.ClaimView{Generation: value.Generation, Status: value.Status}
-			}
-		} else if c.ResourceKind == "group" {
-			var value api.GroupView
-			if value, lookupErr = project.Group(callCtx, c.TaskID); lookupErr == nil {
-				claim = value.Claim
 			}
 		} else {
 			var value api.Task

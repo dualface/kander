@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,36 +19,6 @@ import (
 	"github.com/dualface/kander/v2/internal/board/boardtest"
 	"github.com/dualface/kander/v2/internal/testassert"
 )
-
-func prepareSubscriptionDispatch(t *testing.T, root, id, kind string, deadline time.Duration) board.Dispatch {
-	t.Helper()
-	return prepareSubscriptionDispatchID(t, root, id, "subscription-round", kind, deadline)
-}
-
-func prepareSubscriptionDispatchID(t *testing.T, root, id, dispatchID, kind string, deadline time.Duration) board.Dispatch {
-	t.Helper()
-	now := time.Now().UTC()
-	in := board.DispatchInput{ID: dispatchID, TaskID: id,
-		Kind: kind, Message: "private dispatch payload", Base: strings.Repeat("a", 40),
-		CreatedAt: now.Add(-time.Minute), ConfirmBy: now.Add(deadline)}
-	if kind == "wrap-up" {
-		in.Base = strings.Repeat("b", 40)
-		in.Evidence.WrapUp = &board.DispatchWrapUpBinding{Artifact: board.ArtifactReference{TaskID: id, Path: "dispatches/" + in.ID + "/integration.json"}, Git: board.DispatchIntegration{DispatchID: in.ID, TaskID: id, CWD: t.TempDir(), SourceCommit: in.Base, ReviewTarget: in.Base, ReviewBase: strings.Repeat("a", 40), TargetCommit: in.Base, TargetRef: "refs/heads/develop", Author: "fixture", Basis: "structural subscription fixture; no Git verification claimed", VerifiedAt: now}}
-	}
-	dispatch, err := boardtest.PrepareDispatch(root, in)
-	testassert.NoErr(t, err)
-	return dispatch
-}
-
-func completeSubscriptionDispatch(t *testing.T, root, id string, dispatch board.Dispatch, target string) {
-	t.Helper()
-	testassert.NoErr(t, testassert.ErrOf(boardtest.MoveWithOptions(currentEntry(t, root, id), root, "working", board.MoveOptions{Authorization: dispatch.Authorization})))
-	options := board.MoveOptions{Authorization: dispatch.Authorization, DeliveryCommit: strings.Repeat("b", 40)}
-	if target == "done" {
-		options.Result = "completed"
-	}
-	testassert.NoErr(t, testassert.ErrOf(boardtest.MoveWithOptions(currentEntry(t, root, id), root, target, options)))
-}
 
 func closeSubscriptionFixture(t *testing.T, root, id string) {
 	t.Helper()
@@ -63,124 +32,6 @@ func closeSubscriptionFixture(t *testing.T, root, id string) {
 	edges, _, err := board.ReviewClosureEdges(v, r)
 	testassert.NoErr(t, err)
 	testassert.NoErr(t, testassert.ErrOf(boardtest.CloseReviewBatch(root, r, board.ReviewGitEvidence{CWD: "/repo", Head: v.Batch.TargetCommit, VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano), Edges: edges})))
-}
-
-func assertSubscriptionReceipt(t *testing.T, event groupEvent, id string, dispatch board.Dispatch, target string) {
-	t.Helper()
-	fact := event.Dispatches[id]
-	testassert.False(t, fact.ID != dispatch.Input.ID || fact.TaskID != id || fact.Epoch != dispatch.Authorization.Epoch || fact.State != board.DispatchCompleted || fact.Accepted == nil || fact.Completed == nil, "missing durable completion: %+v", fact)
-	testassert.False(t, fact.Completed.State != target || fact.Completed.DeliveryCommit != strings.Repeat("b", 40) || fact.Accepted.CardRevision >= fact.Completed.CardRevision || fact.Completed.CardRevision != event.TaskRevisions[id] || fact.Revision != 3 || fact.ConfirmationPending || fact.ConfirmationOverdue, "receipt binding: %+v / %+v", fact, event)
-	raw, err := json.Marshal(event)
-	testassert.False(t, err != nil || strings.Contains(string(raw), dispatch.Input.Message), "summary exposed payload: %s %v", raw, err)
-}
-
-func TestSubscriptionFastDispatchWrapUp(t *testing.T) {
-	root, opts, id := factsMember(t)
-	testassert.NoErr(t, factsUpdate(root, id, func(text string) string {
-		body, _ := board.SectionBody(text, board.SectionSummary)
-		return strings.Replace(text, "## SUMMARY\n\n"+body, "## SUMMARY\n\nLifecycle fixture completed.", 1)
-	}))
-	closeSubscriptionFixture(t, root, id)
-	opts.Refresh, opts.Heartbeat = 1, 1.5
-	dispatch := prepareSubscriptionDispatch(t, root, id, "wrap-up", time.Minute)
-	events, err := factsEvents(t, root, opts, func(event groupEvent) error {
-		if event.Event == "snapshot" {
-			completeSubscriptionDispatch(t, root, id, dispatch, "done")
-		}
-		return nil
-	})
-	testassert.NoErr(t, err)
-	testassert.False(t, len(events) != 3 || events[1].Event != "state-change", "unexpected events: %+v", events)
-	assertSubscriptionReceipt(t, events[1], id, dispatch, "done")
-
-	restarted, err := factsEvents(t, root, opts, nil)
-	testassert.NoErr(t, err)
-	assertSubscriptionReceipt(t, restarted[0], id, dispatch, "done")
-}
-
-func TestAuditReviewHasNoLiveness(t *testing.T) {
-	for _, status := range []string{Alive, Stopped, Unknown} {
-		t.Run(status, func(t *testing.T) {
-			root, opts, id := factsMember(t)
-			setLocation(t, currentEntry(t, root, id).Document, "codex wanted", "herdr:w1:t1:w1:p0")
-			installPOSIXFakes(t, true)
-			script := "#!/bin/sh\necho '{\"result\":{\"pane\":{\"pane_id\":\"w1:p0\",\"agent\":\"codex\",\"agent_status\":\"working\",\"agent_session\":{\"value\":\"wanted\"}}}}'\n"
-			if status == Stopped {
-				script = "#!/bin/sh\nif [ \"$2\" = list ]; then echo '{\"result\":{\"panes\":[]}}'; else echo '{\"id\":\"cli:pane:get\",\"error\":{\"code\":\"pane_not_found\",\"message\":\"gone\"}}' >&2; exit 1; fi\n"
-			} else if status == Unknown {
-				script = "#!/bin/sh\necho invalid-json\n"
-			}
-			testassert.NoErr(t, os.WriteFile(filepath.Join(os.Getenv("PATH"), "herdr"), []byte(script), 0700))
-			dispatch := prepareSubscriptionDispatch(t, root, id, "sync", 80*time.Millisecond)
-			opts.Refresh, opts.Heartbeat = 3600, 3600
-			events := make(runtimeEvents, 32)
-			cancel, done := runRuntimeSubscription(t, root, opts, events)
-			attention := nextRuntimeEvent(t, events, func(e groupEvent) bool {
-				live := e.Liveness[id]
-				return e.Event == "dispatch-attention" && live.Status == status && live.ObservedAt != nil
-			})
-			testassert.False(t, !attention.Dispatches[id].ConfirmationOverdue || !attention.Dispatches[id].ConfirmationPending || attention.Dispatches[id].AgeSeconds < 60 || !attention.ReconciliationRequired || attention.Tasks[id] != "review" || len(attention.Attention) != 1, "attention: %+v", attention)
-			testassert.False(t, !attention.Dispatches[id].ConfirmBy.Equal(dispatch.Input.ConfirmBy) || attention.Liveness[id].Revision != attention.TaskRevisions[id], "deadline or observation binding changed")
-			cancel()
-			<-done
-			current, err := boardtest.ReadDispatch(root, id, dispatch.Input.ID)
-			testassert.False(t, err != nil || current.State != board.DispatchPrepared || current.Accepted != nil || current.Attempts != 0, "subscription performed recovery/acceptance: %+v %v", current, err)
-
-			restarted := make(runtimeEvents, 16)
-			cancel, done = runRuntimeSubscription(t, root, opts, restarted)
-			initial := nextRuntimeEvent(t, restarted, func(e groupEvent) bool { return e.Event == "snapshot" })
-			nextRuntimeEvent(t, restarted, func(e groupEvent) bool { return e.Event == "dispatch-attention" })
-			testassert.False(t, !initial.Dispatches[id].ConfirmationOverdue || !initial.Dispatches[id].ConfirmBy.Equal(dispatch.Input.ConfirmBy), "restart reset confirmation")
-			cancel()
-			<-done
-		})
-	}
-}
-
-func TestSubscriptionDispatchDeadlineSurvivesOtherEvents(t *testing.T) {
-	root, opts, id := factsMember(t)
-	external := addFactsExternal(t, root, "dispatch-changing", "20260908-external-group")
-	opts.Watch = []string{external}
-	opts.Refresh, opts.Heartbeat = .005, 3600
-
-	dispatch := prepareSubscriptionDispatch(t, root, id, "sync", time.Minute)
-	testassert.NoErr(t, testassert.ErrOf(boardtest.BeginDispatchAttempt(root, id, dispatch.Input.ID, dispatch.Revision)))
-	var ticks atomic.Int64
-	oldNow := nowFn
-	nowFn = func() time.Time {
-		return dispatch.Input.ConfirmBy.Add(-200*time.Millisecond + time.Duration(ticks.Load())*40*time.Millisecond)
-	}
-	t.Cleanup(func() { nowFn = oldNow })
-	events := make(runtimeEvents, 64)
-	cancel, done := runRuntimeSubscription(t, root, opts, events)
-	changes := 0
-	for {
-		event := nextRuntimeEvent(t, events, func(e groupEvent) bool { return true })
-		if event.Event == "dispatch-attention" {
-			testassert.False(t, event.Dispatches[id].State != board.DispatchUnknown || event.Dispatches[id].Accepted != nil || changes < 3 || !event.Dispatches[id].ConfirmBy.Equal(dispatch.Input.ConfirmBy) || event.ObservedAt.Sub(dispatch.Input.ConfirmBy) >= 40*time.Millisecond, "deadline postponed: changes=%d event=%+v", changes, event)
-			break
-		}
-		if event.Event == "task-update" {
-			changes++
-			ticks.Add(1)
-		}
-		testassert.NoErr(t, factsUpdate(root, external, func(s string) string { return s + "\nOther update.\n" }))
-	}
-	cancel()
-	<-done
-}
-
-func TestSubscriptionDispatchCorruptionFailsClosed(t *testing.T) {
-	root, opts, id := factsMember(t)
-	dispatch := prepareSubscriptionDispatch(t, root, id, "sync", time.Minute)
-	testassert.NoErr(t, boardtest.Write(root, func(tx *board.Tx) error {
-		_, err := tx.DeleteDocument(id, "dispatches/"+dispatch.Input.ID+"/state.json")
-		return err
-	}))
-	events := make(runtimeEvents, 8)
-	testassert.Err(t, subscribeContext(context.Background(), root, opts, events, nil), "missing dispatch read as no dispatch")
-	event := <-events
-	testassert.False(t, event.ReadStatus != "invalid" || !event.ReconciliationRequired || event.MembershipComplete || len(event.Dispatches) != 0, "corrupt facts accepted: %+v", event)
 }
 
 func fullSubscriptionPipe(t *testing.T) (*os.File, *os.File) {
@@ -312,12 +163,12 @@ func TestSubscriptionBlockedDiagnosticHasDeadline(t *testing.T) {
 }
 
 type clockEvents struct {
-	events  []groupEvent
-	onEvent func(groupEvent) error
+	events  []subscriptionEvent
+	onEvent func(subscriptionEvent) error
 }
 
 func (w *clockEvents) Write(p []byte) (int, error) {
-	var event groupEvent
+	var event subscriptionEvent
 	if err := json.Unmarshal(p, &event); err != nil {
 		return 0, err
 	}
@@ -352,12 +203,12 @@ func TestAuditChangesSuppressLiveness(t *testing.T) {
 				if !working {
 					testassert.NoErr(t, testassert.ErrOf(boardtest.MoveEntry(currentEntry(t, root, idleID), root, "review")))
 				}
-				opts := subscribeOptions{Group: group, Members: []string{idleID}, Refresh: .000001, Heartbeat: .1, Follow: true}
+				opts := subscribeOptions{Watch: []string{idleID}, Refresh: .000001, Heartbeat: .1, Follow: true}
 				if watched {
-					opts.Watch = []string{movingID}
+					opts.Watch = []string{movingID, idleID}
 				} else {
 					setTaskGroup(t, movingPath, group)
-					opts.Members = append(opts.Members, movingID)
+					opts.Watch = append(opts.Watch, movingID)
 				}
 				movingEntry := currentEntry(t, root, movingID)
 				state := movingEntry.State
@@ -387,7 +238,7 @@ func TestAuditChangesSuppressLiveness(t *testing.T) {
 				}()
 				changes, heartbeats := 0, 0
 				writer := &clockEvents{}
-				writer.onEvent = func(event groupEvent) error {
+				writer.onEvent = func(event subscriptionEvent) error {
 					switch event.Event {
 					case "heartbeat":
 						heartbeats++
@@ -444,13 +295,13 @@ func TestSubscribePureHeartbeatBeforeRefresh(t *testing.T) {
 	finish := func() { once.Do(func() { close(stop) }) }
 	timeout := time.AfterFunc(time.Second, finish)
 	defer timeout.Stop()
-	writer := &clockEvents{onEvent: func(event groupEvent) error {
+	writer := &clockEvents{onEvent: func(event subscriptionEvent) error {
 		if event.Event == "heartbeat" {
 			finish()
 		}
 		return nil
 	}}
-	testassert.NoErr(t, Subscribe(root, subscribeOptions{Group: group, Members: []string{id}, Refresh: 3600, Heartbeat: .002, Follow: true}, writer, stop))
+	testassert.NoErr(t, Subscribe(root, subscribeOptions{Watch: []string{id}, Refresh: 3600, Heartbeat: .002, Follow: true}, writer, stop))
 	testassert.False(
 
 		t, len(writer.events) < 2, "want at least 2 events, got %d: %+v", len(writer.events), writer.events)
@@ -462,7 +313,7 @@ func TestAuditRefreshDurationOverflow(t *testing.T) {
 	for _, flag := range []string{"--refresh", "--heartbeat"} {
 		for _, raw := range []string{"1e300", "9223372036.854776", "1e-300", "0.0000000009", "0", "-1", "NaN", "Inf", "-Inf", "invalid"} {
 			t.Run(flag+"/"+raw, func(t *testing.T) {
-				_, errText := parseSubscribeArgs([]string{flag, raw, "20260907-clock-group", "20260907-clock-task"})
+				_, errText := parseSubscribeArgs([]string{flag, raw, "--watch", "20260907-clock-task"})
 				testassert.NotEq(t, errText, "", "invalid interval %s %s accepted: %q", flag, raw, errText)
 			})
 		}
@@ -470,7 +321,7 @@ func TestAuditRefreshDurationOverflow(t *testing.T) {
 }
 
 func TestSubscribeIntervalBoundariesAndDefaults(t *testing.T) {
-	args := []string{"20260907-clock-group", "20260907-clock-task"}
+	args := []string{"--watch", "20260907-clock-task"}
 	opts, errText := parseSubscribeArgs(args)
 	testassert.False(t, errText != "" || opts.Refresh != 1 || opts.Heartbeat != 900, "defaults: %+v %q", opts, errText)
 	upper := math.Nextafter(float64(math.MaxInt64)/float64(time.Second), 0)

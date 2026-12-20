@@ -44,11 +44,8 @@ func (p *project) reviewWriteChecked(scope receiptScope, operation string, reque
 
 func (p *project) reviewWriteCheckedLocked(scope receiptScope, operation string, request any, tasks func(*board.ReadTx) ([]string, error), h holder, check func() error, apply func(*board.Tx) (any, error)) outcome {
 	run := func() outcome {
-		if err := h.coordinatorConflict(); err != nil {
-			return outcome{err: err}
-		}
 		var body any
-		var coordinatorGroup string
+
 		var authorityIDs []string
 		var replayedResult json.RawMessage
 		replayedPublished := false
@@ -71,6 +68,9 @@ func (p *project) reviewWriteCheckedLocked(scope receiptScope, operation string,
 			ids, err := tasks(&tx.ReadTx)
 			if err != nil {
 				return err
+			}
+			if len(ids) > 1 {
+				return retiredOperation()
 			}
 			authorityIDs = make([]string, 0, len(ids))
 			for _, id := range ids {
@@ -97,12 +97,6 @@ func (p *project) reviewWriteCheckedLocked(scope receiptScope, operation string,
 				if err := p.validatePublication(tx, *publication); err != nil {
 					return err
 				}
-			} else if h.basis != nil {
-				group, err := p.coordinatorAuthority(&tx.ReadTx, operation, authorityIDs, h, tx.Snapshot, tx.ReadDispatchFull)
-				if err != nil {
-					return err
-				}
-				coordinatorGroup = group
 			} else {
 				if err := p.requireHoldersTx(&tx.ReadTx, authorityIDs, h); err != nil {
 					return err
@@ -129,10 +123,6 @@ func (p *project) reviewWriteCheckedLocked(scope receiptScope, operation string,
 					if !confirmed {
 						scopeOk = false
 						break
-					}
-				} else if h.basis != nil && claimedState(snapshot.Entry.State) {
-					if !slices.ContainsFunc(h.basis.members, func(member api.PublicationMember) bool { return member.TaskID == id }) {
-						return apiError(api.CodeEvidenceIncomplete, "producer writes a card outside the declared coordinator basis")
 					}
 				} else if claimedState(snapshot.Entry.State) {
 					if _, err := p.requireHolderTx(&tx.ReadTx, id, h); err != nil {
@@ -167,7 +157,7 @@ func (p *project) reviewWriteCheckedLocked(scope receiptScope, operation string,
 					return err
 				}
 			}
-			if ev, emit, err := p.buildReviewTransactionEvent(tx, scope, operation, request, meta, h, coordinatorGroup, ids); err != nil {
+			if ev, emit, err := p.buildReviewTransactionEvent(tx, scope, operation, request, meta, h, ids); err != nil {
 				return err
 			} else if emit {
 				if err := p.stageOutboxBatch(tx, []api.Event{ev}); err != nil {
@@ -182,9 +172,6 @@ func (p *project) reviewWriteCheckedLocked(scope receiptScope, operation string,
 		if replayedPublished {
 			return outcome{status: http.StatusOK, body: replayedResult}
 		}
-		if h.basis != nil {
-			p.log().Info("review write by group coordinator", "operation", operation, "group", coordinatorGroup, "generation", h.generation, "tasks", authorityIDs)
-		}
 		return outcome{status: http.StatusOK, body: body}
 	}
 	return p.idempotentChecked(scope, operation, request, check, run, func() (outcome, bool) { return outcome{}, false })
@@ -198,6 +185,15 @@ func (p *project) batchTasks(id string) func(*board.ReadTx) ([]string, error) {
 }
 
 func (s *Server) reviewRoutes(mux *routeTable) {
+	s.projectRoute(mux, "GET /api/v1/projects/{project}/tasks/{task}/review-range", func(p *project, r *http.Request) outcome {
+		var value board.ReviewGitEdge
+		err := p.readTx(r.Context(), func(rd *board.ReadTx) error {
+			var err error
+			value, err = rd.ReviewRange(r.PathValue("task"))
+			return err
+		})
+		return result(http.StatusOK, value, err)
+	})
 	const base = "/api/v1/projects/{project}/reviews"
 	s.projectRoute(mux, "POST "+base+"/plan", func(p *project, r *http.Request) outcome {
 		var plan board.ReviewPlan

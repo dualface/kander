@@ -195,7 +195,7 @@ func TestCheckDependenciesAndScope(t *testing.T) {
 		"dependency-group-first":  "20260901-expanded-group",
 		"dependency-group-second": "20260901-expanded-group",
 	} {
-		setMeta(t, todo(slug), "- TASK_GROUP:\n", "- TASK_GROUP: "+group+"\n")
+		setMeta(t, todo(slug), "- LANGUAGE:", "- TASK_GROUP: "+group+"\n- LANGUAGE:")
 	}
 	prereq := ids["dependency-internal"] + ", " + ids["dependency-external"] + ", 20260901-expanded-group"
 	setMeta(t, todo("dependency-source"), "## DISCUSSION\n\n", "## DISCUSSION\n\n```text\nPREREQUISITES: "+prereq+"\n```\n\n")

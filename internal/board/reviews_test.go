@@ -15,7 +15,7 @@ func archiveCard(t *testing.T, root, slug string) string {
 	t.Helper()
 	s := transactionCard(t, root, slug, false)
 	text := readyText(s)
-	text = strings.Replace(text, "- TASK_GROUP:", "- TASK_GROUP: 20260907-evidence-group", 1)
+
 	text = strings.Replace(text, "- TASK_BRANCH:", "- TASK_BRANCH: evidence", 1)
 	err := WithTransaction(root, LockScope{Tasks: []string{s.Entry.TaskID}, ExclusiveBoard: true}, func(tx *Transaction) error {
 		if err := tx.Put(s.Entry.TaskID, "spec.md", text); err != nil {
@@ -362,12 +362,12 @@ func TestReviewRefusesChangedMembershipLanguageAndRequirements(t *testing.T) {
 	root := memBoard(t)
 	a := archiveCard(t, root, "binding-a")
 	b := archiveCard(t, root, "binding-b")
-	original := archiveInput([]string{a, b}, "binding", "PMQA")
+	original := archiveInput([]string{a}, "binding", "PMQA")
 	run := finalizedRun(t, root, original)
 	publishRun(t, root, run.RunID)
 	changed := original
 	changed.RunID = "wrong-members"
-	changed.TaskIDs = []string{a}
+	changed.TaskIDs = []string{a, b}
 	testassert.Err(t, testassert.ErrOf3(PrepareReviewRun(root, changed, nil, nil, archiveOriginals(), "test")), "changed batch membership")
 
 	changed = original

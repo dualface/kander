@@ -126,7 +126,7 @@ func newRecordFixture(t *testing.T, role string) recordFixture {
 	findings := emptyFindings()
 	findings.Findings = []ReviewFinding{f.gate}
 	findings.NonBlocking = []ReviewFinding{f.nonGate}
-	ids := []string{f.a, f.b, f.c}
+	ids := []string{f.a}
 	requirements := archiveRequirements()
 	if role == "Security" {
 		requirements = noReviewRequirements()
@@ -139,7 +139,7 @@ func newRecordFixture(t *testing.T, role string) recordFixture {
 
 func (f recordFixture) assign(t *testing.T) {
 	t.Helper()
-	assignGate(t, f.root, f.run, map[string][]string{f.gate.ID: {f.a, f.b, f.c}, f.nonGate.ID: {f.a}})
+	assignGate(t, f.root, f.run, map[string][]string{f.gate.ID: {f.a}, f.nonGate.ID: {f.a}})
 }
 
 func TestAuthorRecordsRefineDispositionKernel(t *testing.T) {
@@ -197,12 +197,6 @@ func TestAuthorRecordsRefineDispositionKernel(t *testing.T) {
 	noPredecessor := f.recordOf("four", f.a, f.gate, "rejected")
 	refusePair(t, f.root, f.run.RunID, f.gate.ID, f.a, submitFacts(reviewdisposition.StatusRejected, true, false, reviewdisposition.DupNone, reviewdisposition.RefEmpty),
 		"predecessor CAS conflict", func() error { return f.submit(t, noPredecessor) })
-	wrongFirst := f.recordOf("five", f.b, f.gate, "rejected")
-	wrongFirst.PreviousRecordID = "one"
-	refusePair(t, f.root, f.run.RunID, f.gate.ID, f.b, submitFacts(reviewdisposition.StatusRejected, true, false, reviewdisposition.DupNone, reviewdisposition.RefOther),
-		"predecessor CAS conflict", func() error { return f.submit(t, wrongFirst) })
-	other := f.recordOf("other", f.b, f.gate, "rejected")
-	refinePair(t, f.root, f.run.RunID, f.gate.ID, f.b, first, func() error { return f.submit(t, other) })
 
 	deferred := f.recordOf("below", f.a, f.nonGate, "deferred")
 	refinePair(t, f.root, f.run.RunID, f.nonGate.ID, f.a, submitFacts(reviewdisposition.StatusDeferred, false, false, reviewdisposition.DupNone, reviewdisposition.RefEmpty),
@@ -224,7 +218,7 @@ func TestWithdrawalRefinesDispositionKernel(t *testing.T) {
 	f := newRecordFixture(t, "PMQA")
 	f.assign(t)
 	withdrawn := func(record string) ReviewDisposition {
-		d := f.recordOf(record, f.c, f.gate, "withdrawn")
+		d := f.recordOf(record, f.a, f.gate, "withdrawn")
 		d.Author = "coordinator"
 		return d
 	}
@@ -232,37 +226,37 @@ func TestWithdrawalRefinesDispositionKernel(t *testing.T) {
 	live.Withdrawal = &ReviewWithdrawal{ExclusionID: "any", Decision: "decision-2"}
 	notExcluded := withdrawFacts(reviewdisposition.DupNone, reviewdisposition.RefEmpty)
 	notExcluded.Excluded = false
-	refusePair(t, f.root, f.run.RunID, f.gate.ID, f.c, notExcluded, "excluded member", func() error { return f.submit(t, live) })
+	refusePair(t, f.root, f.run.RunID, f.gate.ID, f.a, notExcluded, "excluded member", func() error { return f.submit(t, live) })
 
-	refusePair(t, f.root, f.run.RunID, f.gate.ID, f.c, submitFacts(reviewdisposition.StatusWithdrawn, true, false, reviewdisposition.DupNone, reviewdisposition.RefEmpty),
+	refusePair(t, f.root, f.run.RunID, f.gate.ID, f.a, submitFacts(reviewdisposition.StatusWithdrawn, true, false, reviewdisposition.DupNone, reviewdisposition.RefEmpty),
 		"excluded member", func() error { return f.submit(t, live) })
-	deadEndExit(t, f.root, f.c, "trash")
-	exclusion, ok := deadEndExclusion(t, f.root, f.c)
+	deadEndExit(t, f.root, f.a, "trash")
+	exclusion, ok := deadEndExclusion(t, f.root, f.a)
 	testassert.True(t, ok, "the exit wrote no exclusion")
 
 	wrong := withdrawn("withdrawn")
 	wrong.Withdrawal = &ReviewWithdrawal{ExclusionID: "wrong", Decision: "decision-2"}
 	unnamed := withdrawFacts(reviewdisposition.DupNone, reviewdisposition.RefEmpty)
 	unnamed.Named = false
-	refusePair(t, f.root, f.run.RunID, f.gate.ID, f.c, unnamed, "must name the exclusion", func() error { return f.submit(t, wrong) })
+	refusePair(t, f.root, f.run.RunID, f.gate.ID, f.a, unnamed, "must name the exclusion", func() error { return f.submit(t, wrong) })
 	undeclared := withdrawn("withdrawn")
 	undeclared.Withdrawal = nil
 	declared := withdrawFacts(reviewdisposition.DupNone, reviewdisposition.RefEmpty)
 	declared.Declared = false
-	refusePair(t, f.root, f.run.RunID, f.gate.ID, f.c, declared, "withdrawn requires withdrawal", func() error { return f.submit(t, undeclared) })
+	refusePair(t, f.root, f.run.RunID, f.gate.ID, f.a, declared, "withdrawn requires withdrawal", func() error { return f.submit(t, undeclared) })
 	noDecision := withdrawn("withdrawn")
 	noDecision.Withdrawal = &ReviewWithdrawal{ExclusionID: exclusion.ExclusionID, Decision: " "}
 	blank := withdrawFacts(reviewdisposition.DupNone, reviewdisposition.RefEmpty)
 	blank.Bound = false
-	refusePair(t, f.root, f.run.RunID, f.gate.ID, f.c, blank, "withdrawn requires withdrawal", func() error { return f.submit(t, noDecision) })
+	refusePair(t, f.root, f.run.RunID, f.gate.ID, f.a, blank, "withdrawn requires withdrawal", func() error { return f.submit(t, noDecision) })
 	d := withdrawn("withdrawn")
 	d.Withdrawal = &ReviewWithdrawal{ExclusionID: exclusion.ExclusionID, Decision: "decision-2"}
-	refinePair(t, f.root, f.run.RunID, f.gate.ID, f.c, withdrawFacts(reviewdisposition.DupNone, reviewdisposition.RefEmpty), func() error { return f.submit(t, d) })
+	refinePair(t, f.root, f.run.RunID, f.gate.ID, f.a, withdrawFacts(reviewdisposition.DupNone, reviewdisposition.RefEmpty), func() error { return f.submit(t, d) })
 	replay := withdrawFacts(reviewdisposition.DupSame, reviewdisposition.RefEmpty)
-	refinePair(t, f.root, f.run.RunID, f.gate.ID, f.c, replay, func() error { return f.submit(t, d) })
+	refinePair(t, f.root, f.run.RunID, f.gate.ID, f.a, replay, func() error { return f.submit(t, d) })
 	again := withdrawn("withdrawn-again")
 	again.Withdrawal = d.Withdrawal
-	refusePair(t, f.root, f.run.RunID, f.gate.ID, f.c, withdrawFacts(reviewdisposition.DupNone, reviewdisposition.RefEmpty), "predecessor CAS conflict",
+	refusePair(t, f.root, f.run.RunID, f.gate.ID, f.a, withdrawFacts(reviewdisposition.DupNone, reviewdisposition.RefEmpty), "predecessor CAS conflict",
 		func() error { return f.submit(t, again) })
 }
 
@@ -270,7 +264,7 @@ func TestClosedBatchAndRepeatedRecordRefuseDispositions(t *testing.T) {
 	t.Parallel()
 	f := newRecordFixture(t, "PMQA")
 	f.assign(t)
-	ids := []string{f.a, f.b, f.c}
+	ids := []string{f.a}
 	for i, id := range ids {
 		refinePair(t, f.root, f.run.RunID, f.gate.ID, id, submitFacts(reviewdisposition.StatusRejected, true, false, reviewdisposition.DupNone, reviewdisposition.RefEmpty),
 			func() error { return f.submit(t, f.recordOf("record-"+string(rune('a'+i)), id, f.gate, "rejected")) })
@@ -413,7 +407,7 @@ func legacyMap(run ReviewRun) LegacyFindingMap {
 func TestStructuredRunEntrancesRefineFindingsKernel(t *testing.T) {
 	t.Parallel()
 	root := memBoard(t)
-	ids := []string{gateCard(t, root, "structured-a"), gateCard(t, root, "structured-b")}
+	ids := []string{gateCard(t, root, "structured-a")}
 	gatePlan(t, root, ids, archiveRequirements())
 	f := ReviewFinding{ID: "PM-01", Tier: "medium", Text: "finding", Evidence: "x.go:1"}
 	findings := emptyFindings()
@@ -449,7 +443,8 @@ func TestStructuredRunEntrancesRefineFindingsKernel(t *testing.T) {
 	}
 	refineFindings(t, root, run.RunID, okAssign(), func() error { return AssignReviewFindings(root, assignment) })
 	refineFindings(t, root, run.RunID, okAssign(), func() error { return AssignReviewFindings(root, assignment) })
-	other := findingsAssignment(run, map[string][]string{f.ID: {ids[1]}})
+	other := assignment
+	other.Basis = "changed"
 	conflict := okAssign()
 	conflict.Same = false
 	refuseFindings(t, root, run.RunID, conflict, "immutable assignment conflict", func() error { return AssignReviewFindings(root, other) })
@@ -476,7 +471,7 @@ func TestReportSchemaRunTakesNoSource(t *testing.T) {
 func TestPendingReceiverRunEntrancesRefineFindingsKernel(t *testing.T) {
 	t.Parallel()
 	root := memBoard(t)
-	ids := []string{gateCard(t, root, "pending-a"), gateCard(t, root, "pending-b")}
+	ids := []string{gateCard(t, root, "pending-a")}
 	gatePlan(t, root, ids, archiveRequirements())
 	run := receiverRun(t, root, archiveInput(ids, "pending", "PMQA"), "No findings in either section.\n")
 	st := findingsStateOf(t, root, run.RunID)
@@ -567,20 +562,18 @@ func TestLegacyRunEntrancesRefineFindingsKernel(t *testing.T) {
 func TestAssignmentFactsAreJudgedByTheKernel(t *testing.T) {
 	t.Parallel()
 	root := memBoard(t)
-	ids := []string{gateCard(t, root, "facts-stays"), gateCard(t, root, "facts-gone"), archiveCard(t, root, "facts-ownerless")}
+	ids := []string{archiveCard(t, root, "facts-ownerless")}
 	gatePlan(t, root, ids, archiveRequirements())
 	run := gateRun(t, root, archiveInput(ids, "facts-run", "PMQA"), deadEndFindings())
-	deadEndExit(t, root, ids[1], "trash")
-	excluded := okAssign()
-	excluded.Active = false
-	refuseFindings(t, root, run.RunID, excluded, ids[1], func() error {
-		return AssignReviewFindings(root, findingsAssignment(run, map[string][]string{"PMQA-01": {ids[1]}}))
-	})
 	ownerless := okAssign()
 	ownerless.Owners = false
 	refuseFindings(t, root, run.RunID, ownerless, "owner required", func() error {
-		return AssignReviewFindings(root, findingsAssignment(run, map[string][]string{"PMQA-01": {ids[2]}}))
+		return AssignReviewFindings(root, findingsAssignment(run, map[string][]string{"PMQA-01": {ids[0]}}))
 	})
+	s := transactionSnapshot(t, root, ids[0])
+	text, err := setMetadata(s.Text, FieldOwner, "codex")
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, WithTransaction(root, LockScope{Tasks: ids}, func(tx *Transaction) error { return tx.Put(ids[0], "spec.md", text) }))
 	refineFindings(t, root, run.RunID, okAssign(), func() error {
 		return AssignReviewFindings(root, findingsAssignment(run, map[string][]string{"PMQA-01": {ids[0]}}))
 	})

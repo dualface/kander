@@ -25,10 +25,6 @@ import (
 	"github.com/dualface/kander/v2/internal/testassert"
 )
 
-// signalBackend is the fake tmux under a name of its own. It records the container calls and
-// runs a test function inside WaitReady, RunCommand, and ReadOutput, where a test sends its
-// signal. With agent set it is an agent identity terminal that reports the agent working, so a
-// session rename never becomes ready.
 type signalBackend struct {
 	capsBackend
 	agent string
@@ -45,7 +41,7 @@ func registerSignalBackend(t *testing.T, caps terminal.Capabilities) *signalBack
 	t.Helper()
 	tmux, ok := terminal.Lookup("tmux")
 	testassert.True(t, ok, "tmux backend is not registered")
-	// The registry keeps the first backend of a name, so every run registers its own.
+
 	b := &signalBackend{capsBackend: capsBackend{Backend: tmux, name: "signal-" + terminal.ProjectKey(t.TempDir()), caps: caps}}
 	terminal.Register(b)
 	return b
@@ -114,8 +110,6 @@ func (b *signalBackend) calls() (created, closed []terminal.Address, commands in
 	return slices.Clone(b.created), slices.Clone(b.closed), b.commands, slices.Clone(b.texts)
 }
 
-// jsonCommandOutput is the --json output of a command: the error object on stderr, or the
-// notices of the result object on stdout.
 type jsonCommandOutput struct {
 	Error   command.Notice   `json:"error"`
 	Notices []command.Notice `json:"notices"`
@@ -132,7 +126,6 @@ func parseJSONOutput(t *testing.T, stdout, stderr string) jsonCommandOutput {
 	return out
 }
 
-// startSignalCommand runs kander start --json for the card with the agent and launcher.
 func startSignalCommand(t *testing.T, task, launcher string, extra ...string) (int, jsonCommandOutput, string, string) {
 	t.Helper()
 	args := append([]string{"--json", "--agent", "claude", "--launcher", launcher}, extra...)
@@ -180,8 +173,6 @@ func signalNotices(notices []command.Notice) (stopping, continuing int) {
 	return stopping, continuing
 }
 
-// A signal before the first checkpoint cancels the start before the claim: the card stays in todo
-// with its revision, and the server has no claim. The registered set is the platform's.
 func TestStartSignalBeforeTheClaimLeavesTheCardUnclaimed(t *testing.T) {
 	skipOnWindows(t)
 	_, session, card, _, _ := remoteLifecycleFixture(t, "signal-before-claim")
@@ -221,8 +212,6 @@ func sameSignals(got, want []os.Signal) bool {
 	return true
 }
 
-// A signal after the claim and before launchAgent rolls the claim back: the card returns to todo
-// and a second start succeeds.
 func TestStartSignalAfterTheClaimRollsBackAndAllowsARetry(t *testing.T) {
 	skipOnWindows(t)
 	_, session, card, _, _ := remoteLifecycleFixture(t, "signal-after-claim")
@@ -249,7 +238,6 @@ func TestStartSignalAfterTheClaimRollsBackAndAllowsARetry(t *testing.T) {
 	requireCardState(t, session, card.TaskID, "working")
 }
 
-// A refused rollback after the claim keeps the result of that failure path: exit 1, not cancelled.
 func TestStartSignalAfterTheClaimWithARefusedRollbackIsNotCancelled(t *testing.T) {
 	skipOnWindows(t)
 	observeExecutionUpdates(t, func(update api.ExecutionUpdate) bool { return update.Action == api.ExecutionRollback })
@@ -261,8 +249,6 @@ func TestStartSignalAfterTheClaimWithARefusedRollbackIsNotCancelled(t *testing.T
 	testassert.False(t, code != 1 || out.Error.Code == "cancelled", "exit %d error %+v", code, out.Error)
 }
 
-// A signal while the claim request is in flight, whose answer never succeeds, keeps the existing
-// result: the receipt stays claim-pending for the next run to recover.
 func TestStartSignalDuringAnUnansweredClaimIsNotCancelled(t *testing.T) {
 	skipOnWindows(t)
 	for _, failure := range []string{"server-error", "disconnect"} {
@@ -298,8 +284,6 @@ func TestStartSignalDuringAnUnansweredClaimIsNotCancelled(t *testing.T) {
 	}
 }
 
-// A signal in the ready wait of an argv delivery closes the container it created, sends no agent
-// command, and rolls back.
 func TestStartSignalBeforeTheAgentCommandClosesTheContainer(t *testing.T) {
 	skipOnWindows(t)
 	_, session, card, _, _ := remoteLifecycleFixture(t, "signal-wait-ready")
@@ -315,8 +299,6 @@ func TestStartSignalBeforeTheAgentCommandClosesTheContainer(t *testing.T) {
 	requireCardState(t, session, card.TaskID, "todo")
 }
 
-// A pane prompt delivery: a signal after the agent command and before the prompt closes the
-// container and rolls back; the prompt is never delivered.
 func TestStartSignalBeforeThePanePromptClosesTheContainer(t *testing.T) {
 	skipOnWindows(t)
 	_, session, card, _, _ := remoteLifecycleFixture(t, "signal-pane-prompt")
@@ -333,8 +315,6 @@ func TestStartSignalBeforeThePanePromptClosesTheContainer(t *testing.T) {
 	requireCardState(t, session, card.TaskID, "todo")
 }
 
-// A rename that moves the prompt out of argv: a signal in the rename ready wait stops the wait at
-// its next round.
 func TestStartSignalInTheRenameWaitStopsWithinOneRound(t *testing.T) {
 	skipOnWindows(t)
 	_, session, card, _, _ := remoteLifecycleFixture(t, "signal-rename-wait")
@@ -371,8 +351,6 @@ func TestStartSignalInTheRenameWaitStopsWithinOneRound(t *testing.T) {
 	requireCardState(t, session, card.TaskID, "todo")
 }
 
-// Executor evidence or a refused rollback after a signal in launchAgent keep the existing late
-// failure result: started-unresolved.
 func TestStartSignalInLaunchAgentKeepsTheLateFailureResults(t *testing.T) {
 	skipOnWindows(t)
 	for _, scenario := range []string{"evidence", "rollback-refused"} {
@@ -406,8 +384,6 @@ func TestStartSignalInLaunchAgentKeepsTheLateFailureResults(t *testing.T) {
 	}
 }
 
-// A signal after the delivery point lets the start finish: the card is in working, the container
-// stays, and one warning says the launch continues.
 func TestStartSignalAfterTheDeliveryPointFinishesTheStart(t *testing.T) {
 	skipOnWindows(t)
 	_, session, card, _, _ := remoteLifecycleFixture(t, "signal-after-delivery")
@@ -424,7 +400,6 @@ func TestStartSignalAfterTheDeliveryPointFinishesTheStart(t *testing.T) {
 	testassert.False(t, len(closed) != 0, "closed %v", closed)
 }
 
-// The TUI entry installs no signal handling.
 func TestStartRemoteRegistersNoSignal(t *testing.T) {
 	skipOnWindows(t)
 	_, _, card, _, _ := remoteLifecycleFixture(t, "signal-tui")
@@ -435,8 +410,6 @@ func TestStartRemoteRegistersNoSignal(t *testing.T) {
 	testassert.False(t, len(registered) != 0 || len(r.installed) != 0, "registered %v installed %d", registered, len(r.installed))
 }
 
-// A takeover cancelled after the handoff releases its new generation: the claim is lost, the
-// card keeps its column, and the receipt is failed.
 func TestTakeoverSignalAfterTheHandoffReleasesTheGeneration(t *testing.T) {
 	skipOnWindows(t)
 	session, card, _ := remoteGitFixture(t, "signal-takeover")
@@ -457,7 +430,7 @@ func TestTakeoverSignalAfterTheHandoffReleasesTheGeneration(t *testing.T) {
 	current := requireCardState(t, session, card.TaskID, "working")
 	testassert.False(t, current.Claim == nil || current.Claim.Status != api.ClaimLost || current.Claim.Generation != 2, "claim %+v", current.Claim)
 	agent := "claude"
-	input := takeoverInput(card.TaskID, b.Name(), message, &agent, DispatchOptions{Decision: decision}, false)
+	input := takeoverInput(card.TaskID, b.Name(), message, &agent, decision)
 	receipt, found, err := session.PeekAction("task-launch", launchReceiptInput{card.TaskID, input})
 	testassert.False(t, err != nil || !found || receipt.Phase != "failed", "receipt %+v %v %v", receipt, found, err)
 	registered, _, _ := r.recorded()
@@ -466,45 +439,6 @@ func TestTakeoverSignalAfterTheHandoffReleasesTheGeneration(t *testing.T) {
 	testassert.False(t, len(created) != 0, "containers %v", created)
 }
 
-// A signal while an implicit native resume queues its new round counts as after the delivery
-// point: the round is queued and the command receipt completes.
-func TestNativeResumeSignalWhileQueueingTheRoundFinishes(t *testing.T) {
-	skipOnWindows(t)
-	session, card, old, head := stoppedFirstGeneration(t, "signal-native-round")
-	r := stubLaunchSignals(t)
-	queue := queueResumeRequest
-	t.Cleanup(func() { queueResumeRequest = queue })
-	queueResumeRequest = func(task, message string, timeout float64, options DispatchOptions, execution string) (api.CollabRequest, uint64, error) {
-		r.send(t, os.Interrupt)
-		return queue(task, message, timeout, options, execution)
-	}
-	code, stdout, stderr := commandtest.Capture(func() int {
-		return RunResumeRemote([]string{card.TaskID, "--json", "--kind", "sync", "--base", head, "--message", "Sync after a signal"})
-	})
-	testassert.Eq(t, code, 0, "exit %d stdout=%q stderr=%q", code, stdout, stderr)
-	out := parseJSONOutput(t, stdout, stderr)
-	stopping, continuing := signalNotices(out.Notices)
-	testassert.False(t, stopping != 0 || continuing != 1, "notices %+v", out.Notices)
-	requests, err := session.Project.Requests(t.Context(), card.TaskID)
-	testassert.NoErr(t, err)
-	queued := slices.ContainsFunc(requests, func(request api.CollabRequest) bool {
-		return request.Dispatch != nil && request.TargetGeneration == old.Generation+1
-	})
-	testassert.True(t, queued, "requests %+v", requests)
-	root, err := session.LocalDataRoot()
-	testassert.NoErr(t, err)
-	complete := 0
-	for _, data := range receiptFiles(t, root) {
-		var receipt remote.LocalAction
-		if json.Unmarshal([]byte(data), &receipt) == nil && receipt.Kind == "native-resume-command" && receipt.Phase == "complete" {
-			complete++
-		}
-	}
-	testassert.Eq(t, complete, 1, "complete command receipts")
-}
-
-// A foreground agent owns SIGINT: the start neither rolls back nor prints a signal message, and
-// it returns only after the agent exits, also when SIGINT comes again during that wait.
 func TestForegroundStartLeavesSIGINTToTheAgent(t *testing.T) {
 	skipOnWindows(t)
 	_, session, card, _, _ := remoteLifecycleFixture(t, "signal-foreground")
@@ -531,7 +465,7 @@ func TestForegroundStartLeavesSIGINTToTheAgent(t *testing.T) {
 		<-started
 		r.send(t, os.Interrupt)
 		li := r.current(t)
-		// The second SIGINT comes while the command waits for the agent to exit.
+
 		for {
 			li.mu.Lock()
 			finished := li.finished
@@ -565,9 +499,6 @@ func TestForegroundStartLeavesSIGINTToTheAgent(t *testing.T) {
 	testassert.False(t, len(exits) != 0, "exits %v", exits)
 }
 
-// A retry whose receipt holds an earlier attempt with a committed claim recovers that attempt
-// even when a signal came before the first checkpoint: the recovery keeps its result, and the
-// interruption never claims an unclaimed card.
 func TestStartSignalBeforeTheFirstCheckpointKeepsTheReceiptRecovery(t *testing.T) {
 	skipOnWindows(t)
 	var hide atomic.Bool

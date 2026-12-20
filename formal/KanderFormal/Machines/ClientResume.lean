@@ -1,9 +1,5 @@
 import KanderFormal.Semantics
 
-/-! A native command is the outer journal. Its child is looked up by the
-frozen task and decision. Only a pre-handoff child can be reconsidered.
-The remaining events are side-effect-free admission checks, including the
-separate rules for active and expired leases. -/
 namespace KanderFormal.Machines.ClientResume
 open KanderFormal
 
@@ -131,22 +127,6 @@ def requestCurrentEvent : EventDecl :=
   check "requestCurrent" ["sameGeneration", "superseded", "rejected"]
     (.and (.arg "sameGeneration") (.and (.not (.arg "superseded")) (.not (.arg "rejected"))))
 
-def proposalEvent : EventDecl :=
-  check "proposal" ["sameMessage", "sameKind", "sameBase"]
-    (.and (.arg "sameMessage") (.and (.arg "sameKind") (.arg "sameBase")))
-
-def roundAllowedEvent : EventDecl :=
-  check "roundAllowed" ["named", "sameDispatch", "replaying", "existsRequest"]
-    (.or (.not (.arg "named")) (.or (.arg "sameDispatch") (.or (.arg "replaying") (.not (.arg "existsRequest")))))
-
-def dispatchAllowedEvent : EventDecl :=
-  check "dispatchAllowed" ["sameDispatch", "completed"]
-    (.or (.arg "sameDispatch") (.arg "completed"))
-
-def reviewRoundEvent : EventDecl :=
-  check "reviewRound" ["review", "grouped", "newRound", "bound"]
-    (.and (.arg "review") (.and (.arg "grouped") (.and (.not (.arg "newRound")) (.not (.arg "bound")))))
-
 def nativeChildEvent : EventDecl :=
   check "nativeChild" ["matchingTask", "matchingDecision", "native", "takeover"]
     (.and (.arg "matchingTask") (.and (.arg "matchingDecision") (.and (.arg "native") (.arg "takeover"))))
@@ -197,10 +177,6 @@ def clientResumeMachine : Machine where
     retryClaimEvent,
     replayRoundEvent,
     requestCurrentEvent,
-    proposalEvent,
-    roundAllowedEvent,
-    dispatchAllowedEvent,
-    reviewRoundEvent,
     nativeChildEvent,
     validReceiptEvent,
     epochEvent,

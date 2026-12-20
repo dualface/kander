@@ -3,7 +3,6 @@ package worker
 import (
 	"errors"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -20,7 +19,6 @@ var (
 	workerGuardParams    = workerguards.Params{}
 )
 
-// workerKernelTrace records one worker kernel evaluation for refinement tests.
 type workerKernelTrace struct {
 	Machine  string
 	Event    any
@@ -73,8 +71,6 @@ func stepWorkerAnswerReplay(s workeranswerreplay.State, ev workeranswerreplay.Ev
 	emitWorkerKernelTrace("workeranswerreplay", s, ev, next, ok)
 	return next, ok
 }
-
-// Host start-order guards (internal/worker/host.go).
 
 func hostOrderStateOf(state string) workerguards.HostOrderState {
 	switch state {
@@ -132,8 +128,6 @@ func evalHostSettleFailResult(failErr error) workerguards.HostSettlePost {
 	return st.SettlePost
 }
 
-// Request delivery, proposal usability, routing, and block guards.
-
 func reqStatusOf(status string) workerguards.ReqStatus {
 	switch status {
 	case api.RequestOpen:
@@ -155,16 +149,6 @@ func evalCandidateFilter(r api.CollabRequest, c *remote.Credential) workerguards
 	return st.Candidate
 }
 
-func evalProposalUsability(hasDispatch, alreadyRejecting, expired, revMatches bool) workerguards.ProposalVerdict {
-	st, _ := stepWorkerGuards(workerguards.ProposalUsability{
-		HasDispatch:      hasDispatch,
-		AlreadyRejecting: alreadyRejecting,
-		Expired:          expired,
-		RevMatches:       revMatches,
-	})
-	return st.Proposal
-}
-
 func evalRouteEligible(window, session, credWindow, credSession string) workerguards.RouteVerdict {
 	st, _ := stepWorkerGuards(workerguards.RouteEligible{
 		HasWindow:     window != "",
@@ -175,13 +159,12 @@ func evalRouteEligible(window, session, credWindow, credSession string) workergu
 	return st.Route
 }
 
-func evalCanResolveGate(blocked, targetChanged, backoffElapsed, pathAdvanced, deadlineReached bool) bool {
+func evalCanResolveGate(blocked, targetChanged, backoffElapsed, pathAdvanced bool) bool {
 	_, ok := stepWorkerGuards(workerguards.CanResolveGate{
-		Blocked:         blocked,
-		TargetChanged:   targetChanged,
-		BackoffElapsed:  backoffElapsed,
-		PathAdvanced:    pathAdvanced,
-		DeadlineReached: deadlineReached,
+		Blocked:        blocked,
+		TargetChanged:  targetChanged,
+		BackoffElapsed: backoffElapsed,
+		PathAdvanced:   pathAdvanced,
 	})
 	return ok
 }
@@ -214,8 +197,6 @@ func projectWorkerDelivery(r api.CollabRequest, delivered bool, stage workerdeli
 		TypedCount: typedCount,
 	}
 }
-
-// Managed answer replay guards and projection.
 
 func ansRefusalCodeOf(code string) workerguards.AnsRefusalCode {
 	switch code {
@@ -327,10 +308,6 @@ func evalRebuildClassify(c remote.Credential, r api.CollabRequest, now time.Time
 		note = workerguards.RebuildNoteTyped
 	case r.Note == ackedNote || r.Note == unconfirmedNote:
 		note = workerguards.RebuildNoteAckOrUnconfirmed
-	case r.Note == staleNote:
-		note = workerguards.RebuildNoteStale
-	case strings.HasPrefix(r.Note, expiredNote):
-		note = workerguards.RebuildNoteExpiredPrefix
 	}
 	st, _ := stepWorkerGuards(workerguards.RebuildClassify{
 		SameGen:         r.TargetGeneration == c.Generation,
@@ -354,19 +331,15 @@ func projectReplaySlot(table *replayTable, request string, kind answerKind, fall
 		}
 		rebuilt = open.rebuilt
 	}
-	_, closedRej := table.closedRejections[request]
 	return workeranswerreplay.State{
 		Attempt:      slot,
 		OpenKind:     replayAnsKindOf(kind),
 		Rebuilt:      rebuilt,
 		FbUsed:       fbUsed,
-		ClosedRej:    closedRej,
 		TableRebuilt: table.rebuilt,
 		Srv:          srv,
 	}
 }
-
-// Renewal and lost-agent stop guards.
 
 func evalRenewInitial(err error, resourceKind string) workerguards.RenewFirstAction {
 	errKind := workerguards.RenewErrKindOther

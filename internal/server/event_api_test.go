@@ -129,12 +129,12 @@ func TestProjectEventsStreamFilterLimitAndCompat(t *testing.T) {
 	testassert.NoErr(t, testassert.ErrOf(p.Claim(t.Context(), "", task1.TaskID, api.ClaimRequest{BranchMode: "main-only", ClientID: "stream-client", ExecutionID: "exec-1", Owner: "claude"})))
 
 	code, body := doEventHTTP(t, h.URL, "/api/v1/projects/"+info.ID+"/events?cursor="+startCursor+"&wait=0", 10)
-	testassert.Eq(t, code, http.StatusOK, "proto 10 events = %d (%s)", code, string(body))
-	testassert.NotContains(t, string(body), `"has_more"`, "proto 10 compat response unexpectedly included has_more: %s", string(body))
+	testassert.Eq(t, code, http.StatusPreconditionFailed)
+	code, body = doEventHTTP(t, h.URL, "/api/v1/projects/"+info.ID+"/events?cursor="+startCursor+"&wait=0", api.ProtocolVersion)
 
 	var allPage api.EventPage
 	testassert.NoErr(t, json.Unmarshal(body, &allPage))
-	testassert.False(t, allPage.Reset || len(allPage.Events) < 6, "unexpected proto 10 event page: reset=%v count=%d", allPage.Reset, len(allPage.Events))
+	testassert.False(t, allPage.Reset || len(allPage.Events) < 6, "unexpected current event page: reset=%v count=%d", allPage.Reset, len(allPage.Events))
 
 	var collected []api.Event
 	cur := startCursor
@@ -296,7 +296,7 @@ func TestEventsHistoryQueriesPaginationFiltersAndNoBoardLock(t *testing.T) {
 	beta := c.Project(betaInfo.ID)
 
 	clock.advance(time.Minute)
-	tAlpha := gcTodoTask(t, alpha, "alpha-card", "20261201-grp-group")
+	tAlpha := gcTodoTask(t, alpha, "alpha-card", "")
 	clock.advance(time.Minute)
 	midTime := clock.now().UTC()
 	clock.advance(time.Minute)
@@ -344,14 +344,6 @@ func TestEventsHistoryQueriesPaginationFiltersAndNoBoardLock(t *testing.T) {
 
 	for _, ev := range byTask.Events {
 		testassert.False(t, ev.TaskID != tAlpha.TaskID || ev.ProjectID != alphaInfo.ID, "unexpected event in task_id filter: %+v", ev)
-	}
-
-	byGroup, err := c.EventsHistory(t.Context(), api.EventHistoryOptions{GroupID: "20261201-grp-group"})
-	testassert.NoErr(t, err)
-	testassert.NotEq(t, len(byGroup.Events), 0, "global history by group_id returned empty")
-
-	for _, ev := range byGroup.Events {
-		testassert.Eq(t, ev.GroupID, "20261201-grp-group", "unexpected event in group_id filter: %+v", ev)
 	}
 
 	sincePage, err := c.EventsHistory(t.Context(), api.EventHistoryOptions{Since: &midTime, Projects: []string{"beta"}, Types: []string{api.EventTypeTaskCreated}})
@@ -426,7 +418,7 @@ func TestEventsHistoryQueriesPaginationFiltersAndNoBoardLock(t *testing.T) {
 	}
 }
 
-func TestEventStreamTaskAndGroupFiltersAndLongPollCursorAdvance(t *testing.T) {
+func TestEventStreamTaskFiltersAndLongPollCursorAdvance(t *testing.T) {
 	t.Parallel()
 	s, err := Open(Options{DataDir: FastTempDir(t), Version: "test", Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	testassert.NoErr(t, err)
@@ -446,9 +438,9 @@ func TestEventStreamTaskAndGroupFiltersAndLongPollCursorAdvance(t *testing.T) {
 	beta := c.Project(betaInfo.ID)
 	startCursor := mustHeadCursor(t, s.events)
 
-	t1 := gcTodoTask(t, alpha, "task-one", "20261217-grp-a-group")
-	t2 := gcTodoTask(t, alpha, "task-two", "20261217-grp-b-group")
-	t3 := gcTodoTask(t, beta, "task-three", "20261217-grp-a-group")
+	t1 := gcTodoTask(t, alpha, "task-one", "")
+	t2 := gcTodoTask(t, alpha, "task-two", "")
+	t3 := gcTodoTask(t, beta, "task-three", "")
 
 	byTask, err := alpha.EventsWithOptions(t.Context(), api.EventStreamOptions{Cursor: startCursor, TaskID: t1.TaskID})
 	testassert.NoErr(t, err)
@@ -456,21 +448,6 @@ func TestEventStreamTaskAndGroupFiltersAndLongPollCursorAdvance(t *testing.T) {
 	for _, ev := range byTask.Events {
 		testassert.Eq(t, ev.TaskID, t1.TaskID)
 		testassert.Eq(t, ev.ProjectID, alphaInfo.ID)
-	}
-
-	byGroupProj, err := alpha.EventsWithOptions(t.Context(), api.EventStreamOptions{Cursor: startCursor, GroupID: "20261217-grp-b-group"})
-	testassert.NoErr(t, err)
-	testassert.NotEq(t, len(byGroupProj.Events), 0, "project stream group_id filter returned empty")
-	for _, ev := range byGroupProj.Events {
-		testassert.Eq(t, ev.GroupID, "20261217-grp-b-group")
-		testassert.Eq(t, ev.TaskID, t2.TaskID)
-	}
-
-	byGroupGlobal, err := c.Events(t.Context(), api.EventStreamOptions{Cursor: startCursor, GroupID: "20261217-grp-a-group", Types: []string{api.EventTypeTaskMoved}})
-	testassert.NoErr(t, err)
-	testassert.Eq(t, len(byGroupGlobal.Events), 2, "global group_id stream = %+v", byGroupGlobal.Events)
-	for _, ev := range byGroupGlobal.Events {
-		testassert.Eq(t, ev.GroupID, "20261217-grp-a-group")
 	}
 
 	byTaskGlobal, err := c.Events(t.Context(), api.EventStreamOptions{Cursor: startCursor, TaskID: t3.TaskID})

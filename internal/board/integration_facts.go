@@ -8,10 +8,6 @@ import (
 	"github.com/dualface/kander/v2/internal/workflow"
 )
 
-func IntegrationGroupMembers(tx *Transaction, group string, ids []string) error {
-	return coordinatorMembership(tx, group, ids)
-}
-
 type integrationPlanSpan struct {
 	base   string
 	active []ReviewPlanBatch
@@ -61,12 +57,6 @@ func batchesEmptyRange(batches []ReviewPlanBatch) bool {
 
 func IntegrationReview(tx *Transaction, id string) (ReviewProgress, error) {
 	return integrationReview(tx, id, nil)
-}
-
-func GroupIntegrationReview(tx *Transaction) func(string) (ReviewProgress, error) {
-	tx = tx.reviewReadView()
-	closedPlans := make(map[string]ReviewProgress)
-	return func(id string) (ReviewProgress, error) { return integrationReview(tx, id, closedPlans) }
 }
 
 func integrationReview(tx *Transaction, id string, closedPlans map[string]ReviewProgress) (ReviewProgress, error) {

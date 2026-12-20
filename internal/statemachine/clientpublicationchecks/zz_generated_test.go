@@ -8,7 +8,7 @@ import (
 	"github.com/dualface/kander/v2/internal/statemachine/vectortest"
 )
 
-var resultNames = [ResultCount]string{"deny", "allow", "reuse", "append", "freeze", "replay", "skip", "confirm", "ask"}
+var resultNames = [ResultCount]string{"deny", "allow", "reuse", "append", "freeze", "replay", "skip", "confirm"}
 
 var vectorParams = []Params{
 	{Limit: 256},
@@ -59,32 +59,19 @@ var vectorEvents = []Event{
 	Candidate{Published: true}, Candidate{SameMaterial: true}, Candidate{SameMaterial: true, Published: true},
 	Candidate{SameOperation: true}, Candidate{SameOperation: true, Published: true},
 	Candidate{SameOperation: true, SameMaterial: true},
-	Candidate{SameOperation: true, SameMaterial: true, Published: true}, Duplicate{}, Duplicate{NamesPublication: true},
-	Duplicate{Superseded: true}, Duplicate{Superseded: true, NamesPublication: true}, Duplicate{SameGeneration: true},
-	Duplicate{SameGeneration: true, NamesPublication: true}, Duplicate{SameGeneration: true, Superseded: true},
-	Duplicate{SameGeneration: true, Superseded: true, NamesPublication: true}, Duplicate{Review: true},
-	Duplicate{Review: true, NamesPublication: true}, Duplicate{Review: true, Superseded: true},
-	Duplicate{Review: true, Superseded: true, NamesPublication: true}, Duplicate{Review: true, SameGeneration: true},
-	Duplicate{Review: true, SameGeneration: true, NamesPublication: true},
-	Duplicate{Review: true, SameGeneration: true, Superseded: true},
-	Duplicate{Review: true, SameGeneration: true, Superseded: true, NamesPublication: true}, Approval{},
-	Approval{SameGeneration: true}, Approval{SameRevision: true}, Approval{SameRevision: true, SameGeneration: true},
-	Approval{SameDigest: true}, Approval{SameDigest: true, SameGeneration: true},
-	Approval{SameDigest: true, SameRevision: true}, Approval{SameDigest: true, SameRevision: true, SameGeneration: true},
-	Approval{Found: true}, Approval{Found: true, SameGeneration: true}, Approval{Found: true, SameRevision: true},
+	Candidate{SameOperation: true, SameMaterial: true, Published: true}, Approval{}, Approval{SameGeneration: true},
+	Approval{SameRevision: true}, Approval{SameRevision: true, SameGeneration: true}, Approval{SameDigest: true},
+	Approval{SameDigest: true, SameGeneration: true}, Approval{SameDigest: true, SameRevision: true},
+	Approval{SameDigest: true, SameRevision: true, SameGeneration: true}, Approval{Found: true},
+	Approval{Found: true, SameGeneration: true}, Approval{Found: true, SameRevision: true},
 	Approval{Found: true, SameRevision: true, SameGeneration: true}, Approval{Found: true, SameDigest: true},
 	Approval{Found: true, SameDigest: true, SameGeneration: true},
 	Approval{Found: true, SameDigest: true, SameRevision: true},
-	Approval{Found: true, SameDigest: true, SameRevision: true, SameGeneration: true}, Confirmation{},
-	Confirmation{Approved: true}, Confirmation{Current: true}, Confirmation{Current: true, Approved: true}, Holder{},
-	Holder{SameGeneration: true}, Holder{Lost: true}, Holder{Lost: true, SameGeneration: true}, Holder{Found: true},
-	Holder{Found: true, SameGeneration: true}, Holder{Found: true, Lost: true},
-	Holder{Found: true, Lost: true, SameGeneration: true}, Live{}, Live{Standing: true}, Live{Active: true},
-	Live{Active: true, Standing: true}, Current{}, Current{SameGeneration: true}, Current{SameRevision: true},
-	Current{SameRevision: true, SameGeneration: true}, Current{Standing: true},
+	Approval{Found: true, SameDigest: true, SameRevision: true, SameGeneration: true}, Live{}, Live{Standing: true},
+	Live{Active: true}, Live{Active: true, Standing: true}, Current{}, Current{SameGeneration: true},
+	Current{SameRevision: true}, Current{SameRevision: true, SameGeneration: true}, Current{Standing: true},
 	Current{Standing: true, SameGeneration: true}, Current{Standing: true, SameRevision: true},
-	Current{Standing: true, SameRevision: true, SameGeneration: true}, Abandon{}, Abandon{Coordinator: true},
-	Abandon{Holder: true}, Abandon{Holder: true, Coordinator: true}, Recheck{}, Recheck{SameMember: true},
+	Current{Standing: true, SameRevision: true, SameGeneration: true}, Recheck{}, Recheck{SameMember: true},
 	Recheck{Single: true}, Recheck{Single: true, SameMember: true}, Recheck{Released: true},
 	Recheck{Released: true, SameMember: true}, Recheck{Released: true, Single: true},
 	Recheck{Released: true, Single: true, SameMember: true}, ConfirmTarget{}, ConfirmTarget{Member: true},
@@ -113,20 +100,12 @@ func encodeEvent(e Event) string {
 		return vectortest.Event("legacy", "hit", vectortest.Bool(ev.Hit), "prepare", vectortest.Bool(ev.Prepare), "recorded", vectortest.Bool(ev.Recorded))
 	case Candidate:
 		return vectortest.Event("candidate", "sameOperation", vectortest.Bool(ev.SameOperation), "sameMaterial", vectortest.Bool(ev.SameMaterial), "published", vectortest.Bool(ev.Published))
-	case Duplicate:
-		return vectortest.Event("duplicate", "review", vectortest.Bool(ev.Review), "sameGeneration", vectortest.Bool(ev.SameGeneration), "superseded", vectortest.Bool(ev.Superseded), "namesPublication", vectortest.Bool(ev.NamesPublication))
 	case Approval:
 		return vectortest.Event("approval", "found", vectortest.Bool(ev.Found), "sameDigest", vectortest.Bool(ev.SameDigest), "sameRevision", vectortest.Bool(ev.SameRevision), "sameGeneration", vectortest.Bool(ev.SameGeneration))
-	case Confirmation:
-		return vectortest.Event("confirmation", "current", vectortest.Bool(ev.Current), "approved", vectortest.Bool(ev.Approved))
-	case Holder:
-		return vectortest.Event("holder", "found", vectortest.Bool(ev.Found), "lost", vectortest.Bool(ev.Lost), "sameGeneration", vectortest.Bool(ev.SameGeneration))
 	case Live:
 		return vectortest.Event("live", "active", vectortest.Bool(ev.Active), "standing", vectortest.Bool(ev.Standing))
 	case Current:
 		return vectortest.Event("current", "standing", vectortest.Bool(ev.Standing), "sameRevision", vectortest.Bool(ev.SameRevision), "sameGeneration", vectortest.Bool(ev.SameGeneration))
-	case Abandon:
-		return vectortest.Event("abandon", "holder", vectortest.Bool(ev.Holder), "coordinator", vectortest.Bool(ev.Coordinator))
 	case Recheck:
 		return vectortest.Event("recheck", "released", vectortest.Bool(ev.Released), "single", vectortest.Bool(ev.Single), "sameMember", vectortest.Bool(ev.SameMember))
 	case ConfirmTarget:

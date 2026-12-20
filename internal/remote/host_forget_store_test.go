@@ -37,7 +37,7 @@ func TestHostForgetStoresDryRunRetentionAndIdempotency(t *testing.T) {
 	foreign := forgetCredential(t, home, other, "foreign", nil)
 	foreignPath := filepath.Join(credentialDir(home, other, foreign.ProjectID, foreign.TaskID), foreign.ExecutionID+".json")
 	foreignBefore, _ := os.ReadFile(foreignPath)
-	// Preserve every protected category byte for byte, including existing retained records.
+
 	ns := projectNamespace(target, "p-forget")
 	projectDir := filepath.Join(home, "projects", ns)
 	forgetWrite(t, filepath.Join(projectDir, "project.json"), map[string]any{"schema": 1, "server_url": target, "project_id": "p-forget"})
@@ -54,11 +54,11 @@ func TestHostForgetStoresDryRunRetentionAndIdempotency(t *testing.T) {
 		forgetWrite(t, filepath.Join(credentialDir(home, c.ServerURL, c.ProjectID, c.TaskID), "old.released"), "old")
 	}
 	ctx := ExecutionContext{ServerURL: target, ProjectID: "p-forget", ClientID: "c-test", ExecutionID: "x-context"}
-	if err := SaveExecutionContext(home, ctx); err != nil {
+	if err := seedHistoricalContext(home, ctx); err != nil {
 		t.Fatal(err)
 	}
 	ctxWithTasks := ExecutionContext{ServerURL: target, ProjectID: "p-forget", ClientID: "c-test", ExecutionID: "x-context-tasks", Tasks: []string{"20261214-planned-standalone-task"}}
-	if err := SaveExecutionContext(home, ctxWithTasks); err != nil {
+	if err := seedHistoricalContext(home, ctxWithTasks); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := config.StorePolicy(home, target, "p-forget", config.PolicySnapshot{}); err != nil {
@@ -150,7 +150,7 @@ func TestHostForgetStoresDryRunRetentionAndIdempotency(t *testing.T) {
 	if _, err := os.Stat(config.PolicyCachePath(home, target, "p-forget") + ".lock"); err != nil {
 		t.Fatal("cache lock removed")
 	}
-	// A scan computed before removal cannot put an unregistered project back.
+
 	if err := StoreHostScan(home, scan); err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +220,7 @@ func TestHostForgetUnfinishedStopsAndChangedTargets(t *testing.T) {
 	if !reflect.DeepEqual(before, forgetSnapshot(t, home)) {
 		t.Fatal("unfinished credential deleted")
 	}
-	// A stop target discovered while the user reads the plan is checked under the removal lock.
+
 	c := forgetCredential(t, home, target, "race", nil)
 	plan, err = PlanServerForget(home, target)
 	if err != nil {
@@ -267,7 +267,7 @@ func TestHostForgetNoCandidatesAndNamespaceDamage(t *testing.T) {
 	if plan.Credentials.Removed != 1 || plan.status() != 1 {
 		t.Fatal("good item not removed")
 	}
-	// A missing home must remain missing even in a successful dry-run.
+
 	missing := filepath.Join(t.TempDir(), "absent")
 	t.Setenv(EnvClientHome, missing)
 	o := forgetOpts()
@@ -308,7 +308,7 @@ func TestHostForgetDeletionFailureKeepsItemAndContinues(t *testing.T) {
 	target := closedForgetURL(t)
 	c := forgetCredential(t, home, target, "removable", nil)
 	session := ExecutionContext{ServerURL: target, ProjectID: c.ProjectID, ClientID: c.ClientID, ExecutionID: "x-session"}
-	if err := SaveExecutionContext(home, session); err != nil {
+	if err := seedHistoricalContext(home, session); err != nil {
 		t.Fatal(err)
 	}
 	plan, err := PlanServerForget(home, target)

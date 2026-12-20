@@ -29,7 +29,6 @@ import (
 )
 
 func TestClientCredentialKernelRefinementAndTombstones(t *testing.T) {
-	// Negative controls on ClientCredential kernel (refusal leaves state unchanged).
 	s0 := clientcredential.Initial(clientCredentialParams)
 	if next, ok := clientcredential.Step(s0, clientcredential.SaveNew{Gen: 0, SameExecAsHead: true}, clientCredentialParams); ok || next != s0 {
 		t.Fatalf("SaveNew(gen=0) must refuse unchanged: ok=%v next=%+v", ok, next)
@@ -55,7 +54,6 @@ func TestClientCredentialKernelRefinementAndTombstones(t *testing.T) {
 		t.Fatalf("Remove with IdMatch=false on active must refuse unchanged: ok=%v next=%+v", ok, next)
 	}
 
-	// Real filesystem credential store refinement with kernel trace verification.
 	var credMu sync.Mutex
 	var credTraces []clientKernelTrace
 	restoreCred := setClientKernelObserver(func(tr clientKernelTrace) {
@@ -76,7 +74,6 @@ func TestClientCredentialKernelRefinementAndTombstones(t *testing.T) {
 	sess := &Session{Home: home, ServerURL: srvURL, Client: cl, Info: api.Project{ID: "p-cred", Name: "cred"}}
 	taskID := "20261211-cred-task"
 
-	// 1. RemoveCredential from absent writes .released tombstone and blocks later SaveCredential/WriteCredential.
 	absentCred := Credential{
 		ServerURL: srvURL, ClientID: "c-cred-test", ProjectID: "p-cred",
 		TaskID: taskID, ExecutionID: "x-absent", Generation: 1, Token: "tok-0",
@@ -91,7 +88,6 @@ func TestClientCredentialKernelRefinementAndTombstones(t *testing.T) {
 		t.Fatalf("WriteCredential after absent tombstone = %v, want ErrCredentialReleased", err)
 	}
 
-	// 2. Generation 1 save, monotonic fact merge, and session conflict refusal.
 	c1 := Credential{
 		ServerURL: srvURL, ClientID: "c-cred-test", ProjectID: "p-cred",
 		TaskID: taskID, ExecutionID: "x-gen1", Generation: 1, Token: "tok-1",
@@ -108,8 +104,6 @@ func TestClientCredentialKernelRefinementAndTombstones(t *testing.T) {
 	if err := WriteCredential(home, c1Up); err != nil {
 		t.Fatalf("WriteCredential merge failed: %v", err)
 	}
-	// Delayed partial writer carrying only a subset of Delivered/StopAttempts
-	// cannot erase Lost, Session reference, or any omitted ID/target.
 	c1Partial := c1
 	c1Partial.Session = "codex"
 	c1Partial.Delivered = []string{"req-2"}
@@ -125,14 +119,12 @@ func TestClientCredentialKernelRefinementAndTombstones(t *testing.T) {
 		!slices.Contains(got.StopAttempts, "t-1") || !slices.Contains(got.StopAttempts, "t-2") || got.Session != "codex ref-1" {
 		t.Fatalf("monotonic facts or per-ID sets regressed: %+v", got)
 	}
-	// Conflicting session is refused without mutating disk.
 	c1Bad := c1
 	c1Bad.Session = "claude ref-other"
 	if err := WriteCredential(home, c1Bad); err == nil {
 		t.Fatal("conflicting session write must fail")
 	}
 
-	// 3. opts.Check failure leaves active credential intact without tombstone.
 	checkErr := errors.New("blocked by check")
 	if err := RemoveCredential(home, c1, CredentialRemovalOptions{Check: func(Credential) error { return checkErr }}); !errors.Is(err, checkErr) {
 		t.Fatalf("RemoveCredential with failing Check = %v, want %v", err, checkErr)
@@ -141,8 +133,6 @@ func TestClientCredentialKernelRefinementAndTombstones(t *testing.T) {
 		t.Fatalf("failed Check must keep credential active: found=%v err=%v", found, err)
 	}
 
-	// 4. Successor gen=2 advances head and latest; releasing gen=1 preserves gen=2 latest;
-	// releasing gen=2 preserves latest-generation=2 so gen=1 cannot resurrect.
 	c2 := Credential{
 		ServerURL: srvURL, ClientID: "c-cred-test", ProjectID: "p-cred",
 		TaskID: taskID, ExecutionID: "x-gen2", Generation: 2, Token: "tok-2",
@@ -161,7 +151,6 @@ func TestClientCredentialKernelRefinementAndTombstones(t *testing.T) {
 	if err := RemoveCredential(home, c2); err != nil {
 		t.Fatalf("RemoveCredential gen=2 failed: %v", err)
 	}
-	// Idempotent second RemoveCredential sees CredFileReleased on disk.
 	if err := RemoveCredential(home, c2); err != nil {
 		t.Fatalf("idempotent RemoveCredential gen=2 failed: %v", err)
 	}
@@ -206,7 +195,6 @@ func TestClientCredentialKernelRefinementAndTombstones(t *testing.T) {
 }
 
 func TestClientRequestReceiptKernelRefinementAndInspectMiss(t *testing.T) {
-	// Negative controls on ClientRequestReceipt kernel.
 	r0 := clientrequestreceipt.Initial(clientReceiptParams)
 	if next, ok := clientrequestreceipt.Step(r0, clientrequestreceipt.BeginRecover{}, clientReceiptParams); ok || next != r0 {
 		t.Fatalf("BeginRecover from absent must refuse unchanged: ok=%v", ok)
@@ -217,7 +205,6 @@ func TestClientRequestReceiptKernelRefinementAndInspectMiss(t *testing.T) {
 	if next, ok := clientrequestreceipt.Step(r0, clientrequestreceipt.BeginSend{NewKey: 1, NewInput: 0}, clientReceiptParams); ok || next != r0 {
 		t.Fatalf("BeginSend(NewInput=0) must refuse unchanged: ok=%v", ok)
 	}
-	// Pending preserves BOTH frozen keySlot=1 and inputSlot=1 even when BeginSend(2, 2) is attempted.
 	r1, ok := clientrequestreceipt.Step(r0, clientrequestreceipt.BeginSend{NewKey: 1, NewInput: 1}, clientReceiptParams)
 	if !ok || r1.KeySlot != 1 || r1.InputSlot != 1 {
 		t.Fatalf("BeginSend(1, 1) from absent must bind slots 1, 1: ok=%v state=%+v", ok, r1)
@@ -235,7 +222,6 @@ func TestClientRequestReceiptKernelRefinementAndInspectMiss(t *testing.T) {
 		t.Fatalf("InspectMiss must keep pending+KeySlot=1+InputSlot=1 and re-enter sending: %+v", rResend)
 	}
 
-	// All 13 requestFailureKnown error codes match kernel; other errors stay transient.
 	knownCodes := []string{
 		api.CodeInvalidRequest, api.CodeNotFound, api.CodeRevisionConflict, api.CodeHeldByOther,
 		api.CodeLeaseInvalid, api.CodeLeaseActive, api.CodeClaimRequired, api.CodeEvidenceIncomplete,
@@ -254,7 +240,6 @@ func TestClientRequestReceiptKernelRefinementAndInspectMiss(t *testing.T) {
 		t.Fatal("non-API error must stay transient")
 	}
 
-	// End-to-end Session.SendRequest / RecoverRequest against mock server.
 	var mu sync.Mutex
 	var postKeys []string
 	var postInputs []api.NewCollabRequest
@@ -312,8 +297,6 @@ func TestClientRequestReceiptKernelRefinementAndInspectMiss(t *testing.T) {
 	sess := &Session{Home: t.TempDir(), ServerURL: ts.URL, Client: cl, Project: cl.Project("p-rr"), Info: api.Project{ID: "p-rr", Name: "rr"}}
 	input := api.NewCollabRequest{TargetGeneration: 1, CardRevision: 2, Kind: api.RequestNote, Message: "hello"}
 
-	// Case A: transient 503 -> InspectMiss -> resend MUST keep exact frozen key "key-frozen-1"
-	// AND exact frozen input even when the caller supplies a different key and mutated input.
 	logicalA := map[string]string{"op": "inspect-miss"}
 	if _, found, err := sess.RecoverRequest(t.Context(), logicalA); err != nil || found {
 		t.Fatalf("RecoverRequest on absent = found=%v err=%v", found, err)
@@ -343,9 +326,7 @@ func TestClientRequestReceiptKernelRefinementAndInspectMiss(t *testing.T) {
 		t.Fatalf("returned request ID=%q message=%q want %q / %q", got.ID, got.Message, api.CollaborationRequestID("key-frozen-1"), "hello")
 	}
 
-	// Case B: lost response after commit (with inspect suppressed during first call) recovers via RecoverRequest.
 	logicalB := map[string]string{"op": "lost-commit"}
-	// Persist pending receipt manually as if the client crashed right after server commit.
 	mu.Lock()
 	serverRequests = append(serverRequests, api.CollabRequest{
 		ID: api.CollaborationRequestID("key-lost-1"), TaskID: "20261211-rr-task",
@@ -354,7 +335,6 @@ func TestClientRequestReceiptKernelRefinementAndInspectMiss(t *testing.T) {
 	})
 	mu.Unlock()
 	beforePosts := postCount.Load()
-	// First write pending receipt via transient failure using a key not yet on server, then commit on server.
 	mu.Lock()
 	mode = "transient503"
 	mu.Unlock()
@@ -378,7 +358,6 @@ func TestClientRequestReceiptKernelRefinementAndInspectMiss(t *testing.T) {
 	}
 	_ = beforePosts
 
-	// Case C: known failure settles failed and permits a fresh SendRequest with a new key.
 	logicalC := map[string]string{"op": "known-fail"}
 	mu.Lock()
 	mode = "knownFail"
@@ -398,7 +377,7 @@ func TestClientRequestReceiptKernelRefinementAndInspectMiss(t *testing.T) {
 	}
 }
 
-func TestClientLocalGuardsRetainedAndCoordinatorRefusals(t *testing.T) {
+func TestClientLocalGuardsRetainedExecutionBinding(t *testing.T) {
 	var mu sync.Mutex
 	var events []any
 	restore := setClientKernelObserver(func(tr clientKernelTrace) {
@@ -414,13 +393,11 @@ func TestClientLocalGuardsRetainedAndCoordinatorRefusals(t *testing.T) {
 	sess := f.session
 	task := f.task
 
-	// 1. no_claim
 	noClaim := task
 	noClaim.Claim = nil
 	if _, err := sess.Retained(noClaim); err == nil || !strings.Contains(err.Error(), RefusalText(RefusalNoClaim, task.TaskID)) {
 		t.Fatalf("no_claim refusal mismatch: %v", err)
 	}
-	// 2. invalid_identity (task ID and claim execution ID)
 	badTask := task
 	badTask.TaskID = "../escape"
 	if _, err := sess.Retained(badTask); err == nil || !strings.Contains(err.Error(), RefusalText("label_task_id")) {
@@ -431,142 +408,26 @@ func TestClientLocalGuardsRetainedAndCoordinatorRefusals(t *testing.T) {
 	if _, err := sess.Retained(badExec); err == nil || !strings.Contains(err.Error(), RefusalText("label_claim_execution_id")) {
 		t.Fatalf("invalid claim exec ID refusal mismatch: %v", err)
 	}
-	// 3. foreign_client
 	foreign := task
 	foreign.Claim = &api.ClaimView{ClientID: "c-foreign", ExecutionID: dismissMemberExec, Generation: 1}
 	if _, err := sess.Retained(foreign); err == nil || !strings.Contains(err.Error(), RefusalText(RefusalForeignClient, "c-foreign", sess.Client.ClientID())) {
 		t.Fatalf("foreign_client refusal mismatch: %v", err)
 	}
-	// 4. bound_execution: dismiss conflict (bound != "" && coord != "" && coord != bound) has first priority
-	// even when bound == claim.ExecutionID.
 	bindProcess(t, dismissMemberExec, "other-coord")
-	if _, err := sess.RetainedForDismiss(task); err == nil || !strings.Contains(err.Error(), RefusalText(RefusalBoundExecution, dismissMemberExec, dismissMemberExec, "other-coord")) {
+	if _, err := sess.RetainedForDismiss(task); err == nil || !strings.Contains(err.Error(), RefusalText(RefusalBoundExecution, dismissMemberExec, dismissMemberExec)) {
 		t.Fatalf("dismiss bound/coord conflict refusal mismatch: %v", err)
 	}
-	// Non-dismiss bound mismatch refuses immediately.
 	bindProcess(t, dismissCoordinator, dismissCoordinator)
-	if _, err := sess.Retained(task); err == nil || !strings.Contains(err.Error(), RefusalText(RefusalBoundExecution, dismissCoordinator, dismissMemberExec, dismissCoordinator)) {
+	if _, err := sess.Retained(task); err == nil || !strings.Contains(err.Error(), RefusalText(RefusalBoundExecution, dismissCoordinator, dismissMemberExec)) {
 		t.Fatalf("non-dismiss bound refusal mismatch: %v", err)
 	}
 
-	// 5. All coordinator_standalone verdicts (allow + 6 sub-reasons) via CoordinatorStandaloneCheck kernel + live RetainedForDismiss.
-	noGroup := task
-	noGroup.Text = "TITLE: standalone\n"
-	// (a) invalidExecId
-	bindProcess(t, "../escape", "../escape")
-	if _, err := sess.RetainedForDismiss(noGroup); err == nil || !strings.Contains(err.Error(), RefusalText(RefusalCoordinatorStandalone, noGroup.TaskID, "../escape", reasonText(reasonSessionInvalidID))) {
-		t.Fatalf("coordinator_standalone invalidExecId refusal mismatch: %v", err)
-	}
-	bindProcess(t, dismissCoordinator, dismissCoordinator)
-	// (b) missing
-	if _, err := sess.RetainedForDismiss(noGroup); err == nil || !strings.Contains(err.Error(), reasonText(reasonSessionMissing)) {
-		t.Fatalf("coordinator_standalone missing refusal mismatch: %v", err)
-	}
-	sessPath := executionContextPath(sess.Home, sess.ServerURL, sess.Info.ID, dismissCoordinator)
-	// (c) unreadable (directory at session path)
-	if err := os.MkdirAll(sessPath, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := sess.RetainedForDismiss(noGroup); err == nil || !strings.Contains(err.Error(), reasonText(reasonSessionUnreadable)) {
-		t.Fatalf("coordinator_standalone unreadable refusal mismatch: %v", err)
-	}
-	if err := os.Remove(sessPath); err != nil {
-		t.Fatal(err)
-	}
-	// (d) damaged (invalid JSON)
-	if err := fs.WriteTextAtomic(sess.Home, sessPath, "{not-json", true); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := sess.RetainedForDismiss(noGroup); err == nil || !strings.Contains(err.Error(), reasonText(reasonSessionDamaged)) {
-		t.Fatalf("coordinator_standalone damaged refusal mismatch: %v", err)
-	}
-	// (e) mismatch (wrong ProjectID inside file)
-	badSess, _ := json.Marshal(ExecutionContext{
-		ServerURL: sess.ServerURL, ClientID: sess.Client.ClientID(), ProjectID: "p-other",
-		ExecutionID: dismissCoordinator, Tasks: []string{noGroup.TaskID},
-	})
-	if err := fs.WriteTextAtomic(sess.Home, sessPath, string(badSess), true); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := sess.RetainedForDismiss(noGroup); err == nil || !strings.Contains(err.Error(), reasonText(reasonSessionMismatch)) {
-		t.Fatalf("coordinator_standalone mismatch refusal mismatch: %v", err)
-	}
-	// (f) notInPlan
-	if err := SaveExecutionContext(sess.Home, ExecutionContext{
-		ServerURL: sess.ServerURL, ClientID: sess.Client.ClientID(), ProjectID: sess.Info.ID,
-		ExecutionID: dismissCoordinator, Tasks: []string{"20261118-other-task"},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := sess.RetainedForDismiss(noGroup); err == nil || !strings.Contains(err.Error(), reasonText(reasonNotInPlan)) {
-		t.Fatalf("coordinator_standalone notInPlan refusal mismatch: %v", err)
-	}
-	// (g) allow
-	if err := SaveExecutionContext(sess.Home, ExecutionContext{
-		ServerURL: sess.ServerURL, ClientID: sess.Client.ClientID(), ProjectID: sess.Info.ID,
-		ExecutionID: dismissCoordinator, Tasks: []string{noGroup.TaskID},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := sess.RetainedForDismiss(noGroup); err != nil || got.ExecutionID != dismissMemberExec {
-		t.Fatalf("coordinator_standalone allow failed: %+v %v", got, err)
-	}
-
-	// 6. All 6 coordinator_not_holder sub-reasons via CoordinatorGroupCheck kernel + live RetainedForDismiss.
-	// (a) missing
-	if _, err := sess.RetainedForDismiss(task); err == nil || !strings.Contains(err.Error(), reasonText(reasonMissing)) {
-		t.Fatalf("coordinator missing refusal mismatch: %v", err)
-	}
-	// (b) not_group
-	groupDir := credentialDir(sess.Home, sess.ServerURL, sess.Info.ID, dismissGroup)
-	groupPath := filepath.Join(groupDir, dismissCoordinator+".json")
-	writeGroup := func(c Credential) {
-		if err := fs.EnsurePrivateDirectory(sess.Home, groupDir, true); err != nil {
-			t.Fatal(err)
-		}
-		b, _ := json.Marshal(c)
-		if err := fs.WriteTextAtomic(sess.Home, groupPath, string(b), true); err != nil {
-			t.Fatal(err)
+	bindProcess(t, "another-execution", "")
+	for _, get := range []func(api.Task) (RetainedExecution, error){sess.Retained, sess.RetainedForDismiss} {
+		if _, err := get(task); err == nil || !strings.Contains(err.Error(), RefusalText(RefusalBoundExecution, "another-execution", dismissMemberExec)) {
+			t.Fatalf("foreign execution accepted or wrong refusal: %v", err)
 		}
 	}
-	baseGroup := Credential{
-		ServerURL: sess.ServerURL, ClientID: sess.Client.ClientID(), ProjectID: sess.Info.ID,
-		TaskID: dismissGroup, ExecutionID: dismissCoordinator, Generation: 1, Token: dismissToken,
-	}
-	writeGroup(baseGroup) // ResourceKind == "" (not "group")
-	if _, err := sess.RetainedForDismiss(task); err == nil || !strings.Contains(err.Error(), reasonText(reasonNotGroup)) {
-		t.Fatalf("coordinator not_group refusal mismatch: %v", err)
-	}
-	// (c) lost
-	lostGroup := baseGroup
-	lostGroup.ResourceKind = "group"
-	lostGroup.Lost = true
-	lostGroup.LostReason = "taken_over"
-	writeGroup(lostGroup)
-	if _, err := sess.RetainedForDismiss(task); err == nil || !strings.Contains(err.Error(), reasonText(reasonLost, "taken_over")) {
-		t.Fatalf("coordinator lost refusal mismatch: %v", err)
-	}
-	// (d) mismatch (wrong ProjectID inside file)
-	mismatchGroup := baseGroup
-	mismatchGroup.ResourceKind = "group"
-	mismatchGroup.ProjectID = "p-other"
-	writeGroup(mismatchGroup)
-	if _, err := sess.RetainedForDismiss(task); err == nil || !strings.Contains(err.Error(), reasonText(reasonMismatch)) {
-		t.Fatalf("coordinator mismatch refusal mismatch: %v", err)
-	}
-	// (e) damaged (invalid JSON)
-	if err := fs.WriteTextAtomic(sess.Home, groupPath, "{not-json", true); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := sess.RetainedForDismiss(task); err == nil || !strings.Contains(err.Error(), reasonText(reasonDamaged)) {
-		t.Fatalf("coordinator damaged refusal mismatch: %v", err)
-	}
-	// (f) unreadable (non-fault error via kernel + symlink on disk)
-	if got := evalCoordinatorGroupCheck(errors.New("io error"), false, "", false); got != clientlocalguards.CoordGroupVerdictUnreadable {
-		t.Fatalf("unreadable coordinator verdict=%v want Unreadable", got)
-	}
-
-	// 7. retained_mismatch: valid retained file with wrong generation is refused.
 	bindProcess(t, "", "")
 	retPath := filepath.Join(sess.Home, "retained-executions", projectNamespace(sess.ServerURL, sess.Info.ID), task.TaskID, dismissMemberExec+".json")
 	if err := fs.EnsurePrivateDirectory(sess.Home, filepath.Dir(retPath), true); err != nil {
@@ -584,29 +445,24 @@ func TestClientLocalGuardsRetainedAndCoordinatorRefusals(t *testing.T) {
 	}
 
 	mu.Lock()
-	sawClaim, sawBinding, sawCoord, sawStandalone, sawSource := false, false, false, false, false
+	sawClaim, sawBinding, sawSource := false, false, false
 	for _, ev := range events {
 		switch ev.(type) {
 		case clientlocalguards.RetainedClaimCheck:
 			sawClaim = true
 		case clientlocalguards.RetainedBindingCheck:
 			sawBinding = true
-		case clientlocalguards.CoordinatorGroupCheck:
-			sawCoord = true
-		case clientlocalguards.CoordinatorStandaloneCheck:
-			sawStandalone = true
 		case clientlocalguards.RetainedSourceCheck:
 			sawSource = true
 		}
 	}
 	mu.Unlock()
-	if !sawClaim || !sawBinding || !sawCoord || !sawStandalone || !sawSource {
-		t.Fatalf("expected all retained/coordinator kernel guards observed: claim=%v binding=%v coord=%v standalone=%v source=%v", sawClaim, sawBinding, sawCoord, sawStandalone, sawSource)
+	if !sawClaim || !sawBinding || !sawSource {
+		t.Fatalf("expected all retained execution kernel guards observed: claim=%v binding=%v source=%v", sawClaim, sawBinding, sawSource)
 	}
 }
 
 func TestClientLocalGuardsHostForgetFailClosedAndTOCTOU(t *testing.T) {
-	// 1. ForgetRunGate checks.
 	if got := evalForgetRunGate(false, false, false, false, false, false); got != clientlocalguards.ForgetGateVerdictRefuseInteractive {
 		t.Fatalf("non-tty without --yes/--dry-run got=%v want RefuseInteractive", got)
 	}
@@ -626,7 +482,6 @@ func TestClientLocalGuardsHostForgetFailClosedAndTOCTOU(t *testing.T) {
 		t.Fatalf("interactive non-empty plan got=%v want ProbeConfirmProbeExecute", got)
 	}
 
-	// 2. ForgetProbeClassify & ForgetDialFailureCheck fail-closed matrix.
 	if got := evalForgetProbeClassify(true, false, false, false, clientlocalguards.ProbeDnsStateNotFound, true, true); got != clientlocalguards.ForgetProbeVerdictRefused {
 		t.Fatalf("proxy configured must always refuse, got=%v", got)
 	}
@@ -652,8 +507,6 @@ func TestClientLocalGuardsHostForgetFailClosedAndTOCTOU(t *testing.T) {
 		t.Fatalf("resolved timeout with started dial got=%q want not_connected", got)
 	}
 
-	// 3. PlanServerForget: damaged projects/<ns>/project.json dual-action (Kept + KeptDirectories),
-	// retained-executions protection, StopUnfinished protection, and Execute locked TOCTOU preservation.
 	t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))
 	if _, err := config.Save(config.DefaultConfig()); err != nil {
 		t.Fatal(err)
@@ -663,7 +516,6 @@ func TestClientLocalGuardsHostForgetFailClosedAndTOCTOU(t *testing.T) {
 	projID := "p-forget"
 	ns := projectNamespace(srvURL, projID)
 
-	// (a) Active credential that will become StopUnfinished AFTER planning and BEFORE Execute (TOCTOU).
 	toctouCred := Credential{
 		ServerURL: srvURL, ClientID: "c-host", ProjectID: projID,
 		TaskID: "20261211-toctou-task", ExecutionID: "x-toctou", Generation: 1, Token: "tok-t",
@@ -672,7 +524,6 @@ func TestClientLocalGuardsHostForgetFailClosedAndTOCTOU(t *testing.T) {
 	if err := WriteCredential(home, toctouCred); err != nil {
 		t.Fatal(err)
 	}
-	// (b) Already StopUnfinished credential (must stay in Kept during planning).
 	unfinishedCred := Credential{
 		ServerURL: srvURL, ClientID: "c-host", ProjectID: projID,
 		TaskID: "20261211-unfin-task", ExecutionID: "x-unfin", Generation: 1, Token: "tok-u",
@@ -681,11 +532,9 @@ func TestClientLocalGuardsHostForgetFailClosedAndTOCTOU(t *testing.T) {
 	if err := WriteCredential(home, unfinishedCred); err != nil {
 		t.Fatal(err)
 	}
-	// (c) Retained execution (must be counted and never removed).
 	if err := retainExecution(home, toctouCred, true); err != nil {
 		t.Fatal(err)
 	}
-	// (d) projects/<ns>/project.json with wrong schema (Schema: 2) -> dual action Kept + KeptDirectories.
 	projDir := filepath.Join(home, "projects", ns)
 	if err := fs.EnsurePrivateDirectory(home, projDir, true); err != nil {
 		t.Fatal(err)
@@ -705,7 +554,6 @@ func TestClientLocalGuardsHostForgetFailClosedAndTOCTOU(t *testing.T) {
 	if plan.RetainedExecutions != 1 {
 		t.Fatalf("RetainedExecutions = %d, want 1", plan.RetainedExecutions)
 	}
-	// Both unfinished credential and damaged project.json must be in Kept, AND projDir must be in KeptDirectories.
 	sawProjKept, sawUnfinKept := false, false
 	for _, e := range plan.Kept {
 		if e.Path == filepath.Join(projDir, "project.json") {
@@ -722,7 +570,6 @@ func TestClientLocalGuardsHostForgetFailClosedAndTOCTOU(t *testing.T) {
 		t.Fatalf("damaged project.json must still record project dir in KeptDirectories: %+v", plan.KeptDirectories)
 	}
 
-	// Simulate worker marking x-toctou lost between PlanServerForget and Execute.
 	toctouCred.Lost = true
 	toctouCred.LostReason = "taken_over"
 	if err := WriteCredential(home, toctouCred); err != nil {
@@ -775,8 +622,6 @@ func TestRemoteCredentialReadVisibilityRefinesKernel(t *testing.T) {
 	if err != nil || len(listed) != 1 || listed[0].ExecutionID != cred.ExecutionID {
 		t.Fatalf("Credentials() = %+v, err=%v; want 1 active credential", listed, err)
 	}
-	// Write a .released tombstone alongside the .json file; both Credentials and credentialFor
-	// must classify it as released via clientcredential.IsReleased and hide it.
 	dir := credentialDir(home, srvURL, projID, cred.TaskID)
 	if err := fs.WriteTextAtomic(home, filepath.Join(dir, cred.ExecutionID+".released"), "released\n", true); err != nil {
 		t.Fatal(err)
@@ -837,7 +682,6 @@ func TestRequestReceiptInspectMismatchStepsKernel(t *testing.T) {
 		FromClient: "c-req", TargetGeneration: 1, CardRevision: 1,
 		Kind: api.RequestNote, Message: "original-message",
 	}
-	// Seed a pending receipt directly so RecoverRequest hits inspectRequestCall.
 	root, err := sess.LocalDataRoot()
 	if err != nil {
 		t.Fatal(err)

@@ -313,21 +313,13 @@ func (s *remoteReviewStore) prepareAuthority(input board.ReviewInput, requiremen
 	}
 	proof, err := s.session.PrepareReviewAuthority(context.Background(), request, ids, recorded)
 	if err != nil {
-		return request, nil, awaitingRun(input.RunID, err)
+		return request, nil, err
 	}
 	if proof == nil {
 		proof = &client.Claim{}
 	}
 	proof.ReviewWriter = s.writers[input.RunID]
 	return request, proof, nil
-}
-
-func awaitingRun(run string, err error) error {
-	var pending *remote.ConfirmationPending
-	if !errors.As(err, &pending) {
-		return err
-	}
-	return &api.Error{Code: pending.Cause.Code, Message: config.Text("remote.review_run_confirmation_pending", run, pending.Cause.Message)}
 }
 
 func (s *remoteReviewStore) Staging(id string) (string, error) {
@@ -454,7 +446,7 @@ func (s *remoteReviewStore) Publish(id string) (board.ReviewRun, map[string]erro
 	}
 	proof, err := s.session.ReviewAuthority(context.Background(), "review-publish:"+id, id, run.TaskIDs)
 	if err != nil {
-		return run, nil, awaitingRun(id, err)
+		return run, nil, err
 	}
 	if proof == nil {
 		proof = &client.Claim{}

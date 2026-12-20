@@ -267,7 +267,6 @@ func TestOverviewSwitchSuccessResetsBoardReattachesAndPreservesChatDraft(t *test
 	testassert.NoErr(t, err)
 	app.Model.SetBoard(initialBoard)
 	app.Model.Query = "alpha"
-	app.Model.Collapsed["g-old"] = true
 	app.Model.ShowArchived = true
 	app.Model.ColumnIndex = 2
 	app.Model.Scrolls["todo"] = 5
@@ -336,7 +335,6 @@ func TestOverviewSwitchSuccessResetsBoardReattachesAndPreservesChatDraft(t *test
 
 	testassert.Eq(t, app.projectName, projB.Name, "projectName must update to new project")
 	testassert.Eq(t, app.Model.Query, "", "search filter must reset")
-	testassert.Eq(t, len(app.Model.Collapsed), 0, "collapsed groups must reset")
 	testassert.False(t, app.Model.ShowArchived, "show archived must reset")
 	testassert.Eq(t, app.Model.ColumnIndex, 0, "column focus must reset")
 	testassert.Eq(t, app.Model.Scrolls["todo"], 0, "scroll positions must reset")

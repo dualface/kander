@@ -331,7 +331,7 @@ func TestSubscribeHeartbeatIncludesWorkingLiveness(t *testing.T) {
 	setLocation(t, path, "codex session-7", "tmux:$1:@1:%1")
 	t.Setenv("KANBAN_TMUX_PANE_SESSION", "session-7")
 
-	buf, _, finish := startTestSubscription(t, os.Getenv(board.EnvBoardDir), subscribeOptions{Group: groupID, Members: []string{taskID}, Refresh: 0.05, Heartbeat: 0.12})
+	buf, _, finish := startTestSubscription(t, os.Getenv(board.EnvBoardDir), subscribeOptions{Watch: []string{taskID}, Refresh: 0.05, Heartbeat: 0.12})
 	deadline := time.Now().Add(3 * time.Second)
 	var snapshot, heartbeat map[string]any
 	for time.Now().Before(deadline) {
@@ -362,7 +362,7 @@ func TestSubscribeHeartbeatProbeFailureReportsUnknownWithoutExiting(t *testing.T
 	setLocation(t, path, "codex session-8", "herdr:w1:t1:w1:p1")
 	t.Setenv("KANBAN_HERDR_GET_FAIL", "1")
 
-	buf, done, finish := startTestSubscription(t, os.Getenv(board.EnvBoardDir), subscribeOptions{Group: groupID, Members: []string{taskID}, Refresh: 0.05, Heartbeat: 0.12})
+	buf, done, finish := startTestSubscription(t, os.Getenv(board.EnvBoardDir), subscribeOptions{Watch: []string{taskID}, Refresh: 0.05, Heartbeat: 0.12})
 	deadline := time.Now().Add(3 * time.Second)
 	var heartbeat map[string]any
 	for time.Now().Before(deadline) {
@@ -413,7 +413,7 @@ func TestSubscribeSnapshotStateChangeAndWatch(t *testing.T) {
 	_ = todo
 
 	buf, _, finish := startTestSubscription(t, root, subscribeOptions{
-		Group: groupID, Members: []string{firstID, secondID}, Watch: []string{externalID},
+		Watch:   []string{firstID, secondID, externalID},
 		Refresh: 0.05, Heartbeat: 2,
 	})
 	deadline := time.Now().Add(2 * time.Second)
@@ -428,7 +428,7 @@ func TestSubscribeSnapshotStateChangeAndWatch(t *testing.T) {
 	}
 	testassert.Eq(t, snapshot["event"], "snapshot", "snapshot=%s", buf.String())
 	watched, _ := snapshot["watched"].([]any)
-	testassert.False(t, len(watched) != 1 || watched[0] != externalID, "watched=%v", snapshot["watched"])
+	testassert.False(t, len(watched) != 3 || !slices.Contains(watched, any(firstID)) || !slices.Contains(watched, any(secondID)) || !slices.Contains(watched, any(externalID)), "watched=%v", snapshot["watched"])
 	testassert.NoErr(t, testassert.ErrOf(boardtest.MoveEntry(currentEntry(t, root, externalID), root, "working")))
 	var changed map[string]any
 	deadline = time.Now().Add(2 * time.Second)
@@ -460,40 +460,6 @@ func firstJSONLine(s string) string {
 		}
 	}
 	return ""
-}
-
-func TestSubscribeExpandsWatchedTaskGroup(t *testing.T) {
-	root := tempBoard(t)
-	groupID := time.Now().Format("20060102") + "-watch-source-group"
-	watchedGroup := time.Now().Format("20060102") + "-watched-group"
-	memberID, member := makeWorking(t, "watch-group-member", "成员")
-	setTaskGroup(t, member, groupID)
-	firstID, first := makeWorking(t, "watched-group-first", "外部一")
-	secondID, second := makeWorking(t, "watched-group-second", "外部二")
-	setTaskGroup(t, first, watchedGroup)
-	setTaskGroup(t, second, watchedGroup)
-
-	buf, _, finish := startTestSubscription(t, root, subscribeOptions{
-		Group: groupID, Members: []string{memberID}, Watch: []string{watchedGroup},
-		Refresh: 10, Heartbeat: 10,
-	})
-	deadline := time.Now().Add(2 * time.Second)
-	var snapshot map[string]any
-	for time.Now().Before(deadline) {
-		if line := firstJSONLine(buf.String()); line != "" {
-			if json.Unmarshal([]byte(line), &snapshot) == nil && snapshot["event"] == "snapshot" {
-				break
-			}
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	finish()
-	watched, _ := snapshot["watched"].([]any)
-	got := map[string]bool{}
-	for _, item := range watched {
-		got[item.(string)] = true
-	}
-	testassert.False(t, !got[firstID] || !got[secondID] || len(watched) != 2, "watched=%v", watched)
 }
 
 func currentEntry(t *testing.T, root, id string) board.Entry {

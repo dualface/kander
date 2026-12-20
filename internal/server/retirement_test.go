@@ -28,11 +28,16 @@ func retirementImport(t *testing.T) (string, string) {
 	t.Helper()
 	source, id := newImportFixture(t, "retiring")
 	editSpec(t, source, "backlog", id, func(text string) string {
-		return board.FieldLineRe(board.FieldTaskGroup).ReplaceAllString(text, board.RenderField(board.FieldTaskGroup, retirementGroup))
+		return strings.Replace(text, "- LANGUAGE:", "- TASK_GROUP: "+retirementGroup+"\n- LANGUAGE:", 1)
 	})
 	return source, id
 }
 
+func legacyRegistryFixture(t *testing.T, dir string) {
+	reg, _, err := readRegistryState(dir)
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, writeRegistryState(dir, reg, false))
+}
 func TestRetirementFinalScanAfterImportAndRestart(t *testing.T) {
 	dir := FastTempDir(t)
 	ctx := t.Context()
@@ -42,36 +47,31 @@ func TestRetirementFinalScanAfterImportAndRestart(t *testing.T) {
 	testassert.True(t, errors.Is(err, ErrDataDirInUse))
 	h.Close()
 	testassert.NoErr(t, s.Close())
+	legacyRegistryFixture(t, dir)
 	before, err := runRetirement(ctx, dir, false, false)
 	testassert.NoErr(t, err)
 	testassert.True(t, before.ServerReady && !before.HostsConfirmed && !before.Sealed)
 	source, id := retirementImport(t)
 	original := scanImportTestTree(t, source)
-	s, h = openTest(t, dir, nil)
-	info, err := s.Import("late", "", source)
-	testassert.NoErr(t, err)
-	h.Close()
-	testassert.NoErr(t, s.Close())
+	spec := "# Legacy\n\n- TASK_GROUP: " + retirementGroup + "\n"
+	save := func(state string) {
+		db, err := board.OpenStore(projectBoardPath(dir, "demo"))
+		testassert.NoErr(t, err)
+		testassert.NoErr(t, db.Write(ctx, func(tx *board.Tx) error { return tx.PutTaskRaw(id, state, 1, "", false, spec, "null") }))
+		testassert.NoErr(t, db.Close())
+	}
+	save("backlog")
 	raw, err := os.ReadFile(filepath.Join(dir, "projects.json"))
 	testassert.NoErr(t, err)
 	report, err := runRetirement(ctx, dir, true, true)
 	testassert.NoErr(t, err)
-	if report.ServerReady || report.Sealed || report.firstBlocked() != "late" {
+	if report.ServerReady || report.Sealed || report.firstBlocked() != "demo" {
 		t.Fatalf("missed late import: %+v", report)
 	}
 	after, err := os.ReadFile(filepath.Join(dir, "projects.json"))
 	testassert.NoErr(t, err)
 	testassert.DeepEq(t, after, raw)
-	s, h = openTest(t, dir, nil)
-	p, err := s.project(info.Project.ID)
-	testassert.NoErr(t, err)
-	task, err := p.show(id)
-	testassert.NoErr(t, err)
-	testassert.Eq(t, board.TaskGroupFrom(task.Text), retirementGroup)
-	res := p.move(receiptScope{key: "archive-draft"}, id, api.Move{State: "archived", Result: "cancelled", Reason: "approved exit", Decision: "fixture"}, holder{})
-	testassert.NoErr(t, res.err)
-	h.Close()
-	testassert.NoErr(t, s.Close())
+	save("archived")
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
 	_, err = runRetirement(cancelled, dir, true, true)
@@ -88,6 +88,13 @@ func TestRetirementFinalScanAfterImportAndRestart(t *testing.T) {
 	_, err = readJSON(dir, "projects.json", &old)
 	testassert.Err(t, err)
 	s, h = openTest(t, dir, nil)
+	p, err := s.projectByName("demo")
+	testassert.NoErr(t, err)
+	proj, err := s.project(p.ID)
+	testassert.NoErr(t, err)
+	task, err := proj.show(id)
+	testassert.NoErr(t, err)
+	testassert.Eq(t, board.TaskGroupFrom(task.Text), retirementGroup)
 	for range 2 {
 		_, err = s.Import("another", "", source)
 		testassert.Err(t, err)
@@ -149,6 +156,7 @@ func TestRetirementUnreadableProjectAndPendingWork(t *testing.T) {
 	}))
 	h.Close()
 	testassert.NoErr(t, s.Close())
+	legacyRegistryFixture(t, dir)
 	testassert.NoErr(t, os.Rename(info.BoardPath, info.BoardPath+".backup"))
 	report, err := runRetirement(ctx, dir, true, true)
 	testassert.NoErr(t, err)
@@ -204,9 +212,13 @@ func TestRetirementRechecksNegotiatedSessionAfterSwitch(t *testing.T) {
 	dir := FastTempDir(t)
 	s, h := openTest(t, dir, nil)
 	prepareTodo(t, h.URL)
+	var legacy atomic.Bool
 	var handler atomic.Pointer[Server]
 	handler.Store(s)
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if legacy.Load() {
+			r.Header.Set(api.HeaderOrchestration, "compatible")
+		}
 		handler.Load().Handler().ServeHTTP(w, r)
 	}))
 	defer proxy.Close()
@@ -214,7 +226,6 @@ func TestRetirementRechecksNegotiatedSessionAfterSwitch(t *testing.T) {
 	testassert.NoErr(t, err)
 	_, err = c.CheckCompatible(t.Context())
 	testassert.NoErr(t, err)
-	testassert.False(t, c.GroupsRetired())
 	h.Close()
 	testassert.NoErr(t, s.Close())
 	report, err := runRetirement(t.Context(), dir, true, true)
@@ -224,6 +235,7 @@ func TestRetirementRechecksNegotiatedSessionAfterSwitch(t *testing.T) {
 	defer s.Close()
 	defer h.Close()
 	handler.Store(s)
+	legacy.Store(true)
 	_, err = c.Register(t.Context(), "replay", "")
 	testassert.True(t, api.IsCode(err, api.CodeProtocolIncompatible))
 	source, _ := newImportFixture(t, "replay")
@@ -243,9 +255,9 @@ func TestRetirementRechecksNegotiatedSessionAfterSwitch(t *testing.T) {
 			testassert.True(t, api.IsCode(err, api.CodeNotFound))
 		})
 	}
+	legacy.Store(false)
 	_, err = c.CheckCompatible(t.Context())
 	testassert.NoErr(t, err)
-	testassert.True(t, c.GroupsRetired())
 	_, err = c.Register(t.Context(), "fresh", "")
 	testassert.NoErr(t, err)
 }
@@ -287,4 +299,12 @@ func TestRetirementRetryRegistration(t *testing.T) {
 	after, err := os.ReadFile(filepath.Join(dir, "projects.json"))
 	testassert.NoErr(t, err)
 	testassert.DeepEq(t, after, saved)
+}
+
+func (p *project) writeGroupClaimTx(tx *board.Tx, group string, r claimRecord) error {
+	sc, err := storedGroupClaimFromRecord(group, r)
+	if err != nil {
+		return err
+	}
+	return tx.PutGroupClaim(sc)
 }

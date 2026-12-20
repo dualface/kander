@@ -70,47 +70,13 @@ func (p *project) taskClaimCreatesSnapshot(id string) bool {
 	return creates
 }
 
-func (p *project) groupClaimCreatesSnapshot(group string) bool {
-	_, found, err := p.readGroupClaim(group)
-	return err == nil && !found
-}
-
-func (p *project) effectiveSnapshotTx(r *board.ReadTx, own *api.BranchSnapshot, text string) *api.BranchSnapshot {
-	if own != nil {
-		return own
-	}
-	group := board.TaskGroupFrom(text)
-	if group == "" || !board.ValidTaskGroup(group) {
-		return nil
-	}
-	claim, found, err := p.readGroupClaimTx(r, group)
-	if err != nil || !found {
-		return nil
-	}
-	return claim.BranchSnapshot
-}
-
-func (p *project) effectiveSnapshot(own *api.BranchSnapshot, text string) *api.BranchSnapshot {
-	if own != nil {
-		return own
-	}
-	var snap *api.BranchSnapshot
-	_ = p.readTx(context.Background(), func(r *board.ReadTx) error {
-		snap = p.effectiveSnapshotTx(r, own, text)
-		return nil
-	})
-	return snap
-}
-
 func (p *project) claimViewTx(r *board.ReadTx, rec claimRecord, text string) *api.ClaimView {
 	view := rec.view(p.server.now())
-	view.BranchSnapshot = p.effectiveSnapshotTx(r, view.BranchSnapshot, text)
 	return view
 }
 
 func (p *project) claimView(r claimRecord, text string) *api.ClaimView {
 	view := r.view(p.server.now())
-	view.BranchSnapshot = p.effectiveSnapshot(view.BranchSnapshot, text)
 	return view
 }
 

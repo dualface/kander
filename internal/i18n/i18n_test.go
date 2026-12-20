@@ -36,7 +36,6 @@ var testCatalogFiles = []string{
 	"locales/%s.json",
 	"locales/issue/%s.json",
 	"locales/agentlanguage/%s.json",
-	"locales/orchestrate/%s.json",
 	"locales/chat/%s.json",
 	"locales/agentstatus/%s.json",
 	"locales/welcome/%s.json",
@@ -68,7 +67,6 @@ var testCatalogFiles = []string{
 	"locales/handoff/%s.json",
 	"locales/integrationtarget/%s.json",
 	"locales/refusal/%s.json",
-	"locales/dispatchevidence/%s.json",
 	"locales/jsonoutput/%s.json",
 	"locales/forwardcompat/%s.json",
 	"locales/evidencecleanup/%s.json",
@@ -270,7 +268,7 @@ func TestCatalogCallSites(t *testing.T) {
 				if !ok {
 					return true
 				}
-				if qualifier.Name != "config" && qualifier.Name != "i18n" && qualifier.Name != "command" {
+				if qualifier.Name != "config" && qualifier.Name != "i18n" && qualifier.Name != "command" && !(f.Name.Name == "remote" && fun.Sel.Name == "transportFailure") {
 					return true
 				}
 				name = fun.Sel.Name
@@ -278,7 +276,20 @@ func TestCatalogCallSites(t *testing.T) {
 					offset = 1
 				}
 			}
+			prefixes := []string{""}
 			switch name {
+			case "transportFailure", "localGitFailure", "integrationFailure", "RefusalText":
+				if f.Name.Name != "remote" {
+					return true
+				}
+				switch name {
+				case "transportFailure":
+					prefixes = []string{"remote.", "remote.local_"}
+				case "localGitFailure":
+					prefixes = []string{"remote.local_"}
+				case "RefusalText":
+					prefixes = []string{"remote.local_execution."}
+				}
 			case "Text", "t", "text", "Usage", "launchError", "launchPaneError", "notifyError", "probeError", "takeoverError", "windowError", "kanbanError", "configErrorf":
 			case "newGate", "wrapFS", "configErrorfWrap":
 				offset = 1
@@ -296,15 +307,18 @@ func TestCatalogCallSites(t *testing.T) {
 			if id == "" {
 				return true
 			}
-			message, ok := messages[id]
-			if !ok {
-				t.Errorf("%s: unknown message %q", files.Position(call.Pos()), id)
-				return true
-			}
-			expected := len(arguments(message))
-			actual := len(call.Args) - offset - 1
-			if expected != actual {
-				t.Errorf("%s: %s takes %d arguments, got %d", files.Position(call.Pos()), id, expected, actual)
+			for _, prefix := range prefixes {
+				key := prefix + id
+				message, ok := messages[key]
+				if !ok {
+					t.Errorf("%s: unknown message %q", files.Position(call.Pos()), key)
+					continue
+				}
+				expected := len(arguments(message))
+				actual := len(call.Args) - offset - 1
+				if expected != actual {
+					t.Errorf("%s: %s takes %d arguments, got %d", files.Position(call.Pos()), key, expected, actual)
+				}
 			}
 			return true
 		})
@@ -312,5 +326,28 @@ func TestCatalogCallSites(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCatalogsOnlyRecommendSupportedTaskCommands(t *testing.T) {
+	for _, lang := range []string{"en", "zh-CN", "ja"} {
+		messages := readCatalog(t, lang)
+		for _, retired := range []string{"config.orchestrator_agent", "config.orchestrator_model", "review.schema.extend-plan.add_members", "review.schema.disposition.authorization", "deliver.task_group_member"} {
+			if _, found := messages[retired]; found {
+				t.Errorf("%s retains %s", lang, retired)
+			}
+		}
+		for key, message := range messages {
+			for _, fragment := range []string{"kander coordinator", "kander dispatch", "kander orchestrate", "kander group ", "--kind sync", "--kind wrap-up", "--kind fix", "snippets/execute-group-member.md", "add_members"} {
+				if strings.Contains(message, fragment) {
+					t.Errorf("%s %s still recommends %q", lang, key, fragment)
+				}
+			}
+		}
+		for _, key := range []string{"remote.local_takeover_source_missing", "remote.takeover_source_missing", "launch.start_unfinished_stopped"} {
+			if !strings.Contains(messages[key], "--base") {
+				t.Errorf("%s %s omits the single-task baseline", lang, key)
+			}
+		}
 	}
 }

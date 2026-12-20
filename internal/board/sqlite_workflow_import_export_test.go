@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"github.com/dualface/kander/v2/internal/testassert"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -12,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 func TestSQLiteDomainWorkflowAndSingleTxCompaction(t *testing.T) {
@@ -232,141 +233,4 @@ func TestV1DirectoryReaderAndExportRoundTrip(t *testing.T) {
 		testassert.NoErr(t, os.Symlink(filepath.Join(v1Root, "export-manifest.json"), filepath.Join(v1Root, "todo", "bad-link")), "symlink")
 		testassert.Err(t, testassert.ErrOf(ReadV1Directory(ctx, v1Root, nil)), "expected ReadV1Directory to refuse symlinks")
 	}
-}
-
-func TestSQLiteExecutionDispatchAndCoordinatorFlow(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	store := openMemStore(t)
-
-	groupID := "20261215-coord-group"
-	taskA := "20261215-member-a-task"
-	taskB := "20261215-member-b-task"
-
-	testassert.NoErr(t, store.Write(ctx, func(tx *Tx) error {
-		testassert.NoErr(t, tx.PutTaskRaw(taskA, "todo", 1, "op-a", true, testCardSpec("Member A", groupID), "null"))
-		testassert.NoErr(t, tx.PutTaskRaw(taskB, "backlog", 1, "op-b", false, testCardSpec("Member B", groupID), "null"))
-
-		cp, err := tx.ClaimCoordinator(CoordinatorClaim{GroupID: groupID, Owner: "coord-1", Token: "tok-1", Basis: "start group", Members: []string{taskA, taskB}})
-
-		testassert.NoErr(t, err)
-		testassert.False(t, cp.Revision != 1 || cp.Authority.Epoch != 1, "unexpected checkpoint: %+v", cp)
-
-		_, rec, err := tx.BeginTaskStart(taskA, TaskStartInput{Owner: "agent-a", Session: "sess-a", Window: "win-1"})
-		testassert.NoErr(t, err)
-		testassert.NoErr(t, testassert.ErrOf(tx.ConfirmTaskStart(taskA, rec.ID, "win-1", nil)))
-
-		testassert.NoErr(t, testassert.ErrOf(tx.RecordExecutionBranch(taskA, "kander-task/p/a/g1")))
-		testassert.NoErr(t, testassert.ErrOf(tx.MoveTask(taskA, "review", MoveOptions{})))
-		testassert.Err(t, testassert.ErrOf(tx.PrepareDispatch(DispatchInput{ID: "disp-invalid", TaskID: taskA, Kind: "fix", Message: "Missing fix evidence", Base: strings.Repeat("a", 40)})), "expected PrepareDispatch fix without evidence.fix to fail")
-
-		disp, err := tx.PrepareDispatch(DispatchInput{ID: "disp-1", TaskID: taskA, Kind: "sync", Message: "Sync review state", Base: strings.Repeat("a", 40)})
-
-		testassert.NoErr(t, err)
-		disp, err = tx.BeginDispatchAttempt(taskA, disp.Input.ID, disp.Revision)
-		testassert.NoErr(t, err)
-		testassert.NoErr(t, testassert.ErrOf(tx.MoveTask(taskA, "working", MoveOptions{Authorization: disp.Authorization})))
-		testassert.NoErr(t, testassert.ErrOf(tx.MoveTask(taskA, "review", MoveOptions{Authorization: disp.Authorization, DeliveryCommit: strings.Repeat("b", 40)})))
-
-		cp, err = tx.RemoveCoordinatorMember(CoordinatorRemoveMember{GroupID: groupID, Member: taskB, ExpectedRevision: cp.Revision, ExpectedEpoch: cp.Authority.Epoch, Decision: "user-dec-1", Reason: "dropped from group"})
-
-		testassert.NoErr(t, err)
-		if _, stillThere := cp.Members[taskB]; stillThere {
-			t.Fatal("expected removed member absent from checkpoint")
-		}
-		return nil
-	}))
-
-	testassert.NoErr(t, store.Read(ctx, func(r *ReadTx) error {
-		d, err := r.ReadDispatch(taskA, "disp-1")
-		testassert.False(t, err != nil || d.State != DispatchCompleted, "ReadDispatch mismatch: %+v err=%v", d, err)
-
-		cp, found, err := r.LookupCoordinatorCheckpoint(groupID)
-		testassert.False(t, err != nil || !found || len(cp.Removals) != 1, "LookupCoordinatorCheckpoint mismatch: found=%v cp=%+v err=%v", found, cp, err)
-
-		settled, err := r.GroupEvidenceSettled(groupID)
-		testassert.False(t, err != nil || settled, "expected group not settled while member A is in review, settled=%v err=%v", settled, err)
-
-		return nil
-	}))
-}
-
-func TestSQLiteReauthorizeAcceptedDispatchRequiresFreshStoppedExit(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	store := openMemStore(t)
-
-	now := time.Date(2026, 12, 15, 20, 0, 0, 0, time.UTC)
-	store.WithClock(func() time.Time { return now })
-
-	groupID := "20261215-reauth-exit-group"
-	taskID := "20261215-reauth-exit-task"
-	baseSHA := strings.Repeat("9", 40)
-
-	var dispID string
-	var acceptedRev uint64
-	var acceptedSnap Snapshot
-
-	testassert.NoErr(t, store.Write(ctx, func(tx *Tx) error {
-		testassert.NoErr(t, tx.PutTaskRaw(taskID, "todo", 1, "op-1", true, testCardSpec("Reauthorize Exit Gate", groupID), "null"))
-		_, rec, err := tx.BeginTaskStart(taskID, TaskStartInput{Owner: "agent-1", Session: "sess-1", Window: "win-1"})
-		testassert.NoErr(t, err)
-		testassert.NoErr(t, testassert.ErrOf(tx.ConfirmTaskStart(taskID, rec.ID, "win-1", nil)))
-		testassert.NoErr(t, testassert.ErrOf(tx.RecordExecutionBranch(taskID, "kander-task/p/re/g1")))
-		testassert.NoErr(t, testassert.ErrOf(tx.MoveTask(taskID, "review", MoveOptions{})))
-		d1, err := tx.PrepareDispatch(DispatchInput{ID: "disp-exit-gate-1", TaskID: taskID, Kind: "sync", Message: "sync exit gate", Base: baseSHA})
-
-		testassert.NoErr(t, err)
-		dispID = d1.Input.ID
-		testassert.NoErr(t, testassert.ErrOf(tx.MoveTask(taskID, "working", MoveOptions{Authorization: d1.Authorization})))
-		dAcc, err := tx.ReadDispatch(taskID, dispID)
-		testassert.NoErr(t, err)
-		acceptedRev = dAcc.Revision
-		acceptedSnap, err = tx.Snapshot(taskID)
-		return err
-	}))
-
-	now = now.Add(10 * time.Minute)
-
-	validExit := WrapUpExitEvidence{
-		CardRevision: acceptedSnap.Revision,
-		Owner:        MetadataFrom(acceptedSnap.Text, FieldOwner),
-		Session:      MetadataFrom(acceptedSnap.Text, FieldSession),
-		Window:       MetadataFrom(acceptedSnap.Text, FieldWindow),
-		StartedAt:    MetadataFrom(acceptedSnap.Text, FieldStartedAt),
-		Outcome:      "stopped",
-		ObservedAt:   now.Add(-5 * time.Second),
-	}
-
-	testassert.NoErr(t, store.Write(ctx, func(tx *Tx) error {
-		testassert.Err(t, testassert.ErrOf(tx.ReauthorizeDispatch(taskID, dispID, acceptedRev)), "expected accepted reauthorize without stopped exit observation refused")
-
-		badCases := []struct {
-			name string
-			mod  func(WrapUpExitEvidence) WrapUpExitEvidence
-		}{
-			{"outcome", func(e WrapUpExitEvidence) WrapUpExitEvidence { e.Outcome = "running"; return e }},
-			{"session", func(e WrapUpExitEvidence) WrapUpExitEvidence { e.Session = "other-sess"; return e }},
-			{"window", func(e WrapUpExitEvidence) WrapUpExitEvidence { e.Window = "other-win"; return e }},
-			{"owner", func(e WrapUpExitEvidence) WrapUpExitEvidence { e.Owner = "other-agent"; return e }},
-			{"revision", func(e WrapUpExitEvidence) WrapUpExitEvidence { e.CardRevision = acceptedSnap.Revision - 1; return e }},
-			{"stale", func(e WrapUpExitEvidence) WrapUpExitEvidence { e.ObservedAt = now.Add(-31 * time.Second); return e }},
-			{"future", func(e WrapUpExitEvidence) WrapUpExitEvidence { e.ObservedAt = now.Add(time.Second); return e }},
-		}
-		for _, tc := range badCases {
-			testassert.Err(t, testassert.ErrOf(tx.ReauthorizeDispatch(taskID, dispID, acceptedRev, tc.mod(validExit))), "expected invalid stopped observation (%s) refused", tc.name)
-		}
-
-		d2, err := tx.ReauthorizeDispatch(taskID, dispID, acceptedRev, validExit)
-		testassert.NoErr(t, err)
-		testassert.False(t, d2.Authorization.Epoch != 2 || d2.Execution == nil || d2.Execution.Epoch != 2 || d2.Execution.Exit == nil || *d2.Execution.Exit != validExit, "expected epoch 2 with persisted stopped exit, got %+v", d2)
-		testassert.True(t, d2.Execution.ConfirmBy.Equal(now.Add(120*time.Second)), "expected 120s fresh acceptance window, got %v vs %v", d2.Execution.ConfirmBy, now.Add(120*time.Second))
-
-		reloaded, err := tx.ReadDispatch(taskID, dispID)
-		testassert.NoErr(t, err)
-		testassert.False(t, reloaded.Execution == nil || reloaded.Execution.Exit == nil || *reloaded.Execution.Exit != validExit, "expected reloaded dispatch to retain persisted Exit, got %+v", reloaded.Execution)
-
-		testassert.NoErr(t, testassert.ErrOf(tx.MoveTask(taskID, "working", MoveOptions{Authorization: d2.Authorization})))
-		return nil
-	}))
 }

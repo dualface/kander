@@ -77,18 +77,6 @@ func TestClientEventStreamAndHistory(t *testing.T) {
 		t.Fatalf("Client.Events = %+v", globalStream)
 	}
 
-	emptyGroupStream, err := c.Events(ctx, api.EventStreamOptions{
-		Cursor:  initPage.Cursor,
-		GroupID: "20261217-nonexistent-group",
-		Limit:   10,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(emptyGroupStream.Events) != 0 {
-		t.Fatalf("Client.Events(GroupID) = %+v, want empty", emptyGroupStream)
-	}
-
 	projHist, err := p.EventsHistory(ctx, api.EventHistoryOptions{TaskID: task.TaskID, Order: "asc", Limit: 10})
 	if err != nil {
 		t.Fatal(err)

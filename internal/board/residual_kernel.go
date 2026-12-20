@@ -390,12 +390,12 @@ func admitResidualTriageRecord(in ResidualTriageInput, refCardExists, refDupLive
 	}
 }
 
-func admitResidualListFilter(f ResidualFilter, taskValid, groupValid, categoriesValid bool, badCategory string) error {
+func admitResidualListFilter(f ResidualFilter, taskValid, categoriesValid bool, badCategory string) error {
 	st, _ := stepResidualLedger(residualledger.AdmitListFilter{
 		FState:          residualLedgerFilterState(f.State),
 		FSource:         residualLedgerFilterSource(f.Source),
 		TaskValid:       taskValid,
-		GroupValid:      groupValid,
+		GroupValid:      true,
 		CategoriesValid: categoriesValid,
 	})
 	switch st.Rejection {
@@ -407,8 +407,6 @@ func admitResidualListFilter(f ResidualFilter, taskValid, groupValid, categories
 		return kanbanError("board.residual_filter_invalid", "source", f.Source)
 	case residualledger.RejectionFilterTaskInvalid:
 		return kanbanError("board.residual_filter_invalid", "task", f.Task)
-	case residualledger.RejectionFilterGroupInvalid:
-		return kanbanError("board.residual_filter_invalid", "group", f.Group)
 	case residualledger.RejectionCategoryInvalid:
 		return kanbanError("board.residual_category_invalid", badCategory, strings.Join(ResidualCategories(), ", "))
 	default:
@@ -420,7 +418,7 @@ func selectResidualListItem(f ResidualFilter, item ResidualItem, effState string
 	st, _ := stepResidualLedger(residualledger.SelectListItem{
 		Superseded:        item.Superseded,
 		TaskMatch:         f.Task == "" || item.TaskID == f.Task,
-		GroupMatch:        f.Group == "" || item.GroupID == f.Group,
+		GroupMatch:        true,
 		SourceMatch:       f.Source == "" || item.Source.Kind == f.Source,
 		HasCategoryFilter: len(f.Categories) > 0,
 		CategoryMatch:     slices.Contains(f.Categories, item.Category),

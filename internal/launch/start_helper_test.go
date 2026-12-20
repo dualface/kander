@@ -177,7 +177,7 @@ func localStart(root, agentOverride, launcherOverride, taskID string) (result St
 	if err != nil {
 		return result, err
 	}
-	body, err := startAgentPrompt(entry.TaskID, paths, taskGroupFrom(original), original)
+	body, err := startAgentPrompt(entry.TaskID, paths, original)
 	if err != nil {
 		return result, err
 	}
@@ -299,18 +299,6 @@ func commandStart(root, agentOverride, launcherOverride, taskID string) error {
 		return nil
 	}
 	return reportLaunch(t("launch.started"), board.Entry{TaskID: result.TaskID, Kind: result.Size}, result.Tier, result.Agent, result.Plan, result.Outcome)
-}
-
-func startOrchestratorLocal(request OrchestrateRequest) (OrchestrateResult, error) {
-	cfg, err := loadEffective()
-	if err != nil {
-		return OrchestrateResult{}, err
-	}
-	loaded, err := boardtest.LoadBoard(request.Root)
-	if err != nil {
-		return OrchestrateResult{}, err
-	}
-	return startOrchestrator(request, cfg, loaded, nil)
 }
 
 const startProblemCard = "# Start problem\n\n- TYPE: Feature\n- SIZE: small\n- TASK_GROUP: GROUP\n- LANGUAGE: en\n\n" +

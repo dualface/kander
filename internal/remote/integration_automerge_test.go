@@ -19,8 +19,6 @@ import (
 	"github.com/dualface/kander/v2/internal/testassert"
 )
 
-// mergeIdentity isolates Git and gives the first clone the identity the merge
-// commits of the client carry.
 func (f *integrationFixture) mergeIdentity() {
 	f.t.Helper()
 	f.isolateGit()
@@ -28,7 +26,6 @@ func (f *integrationFixture) mergeIdentity() {
 	deliveryGit(f.t, f.first, "config", "user.email", "merge@example.invalid")
 }
 
-// localState is everything a generated merge must leave alone in the work tree.
 func (f *integrationFixture) localState() string {
 	f.t.Helper()
 	return strings.Join([]string{
@@ -63,7 +60,6 @@ type journalAttempt struct {
 	PushAttempts int                    `json:"push_attempts"`
 }
 
-// attempts reads the private operation journal of the first host.
 func (f *integrationFixture) attempts(operation string) []journalAttempt {
 	f.t.Helper()
 	journal, _, err := f.a.BeginAction("integration", operation)
@@ -76,9 +72,6 @@ func (f *integrationFixture) attempts(operation string) []journalAttempt {
 	return state.Attempts
 }
 
-// watch reports every service call about the v2 integration to onCall before the
-// service sees it. A non-zero answer is returned to the client in place of the
-// service's response.
 func (f *integrationFixture) watch(onCall func(kind string) int) {
 	target := "/" + api.IntegrationID("refs/heads/v2")
 	var mu sync.Mutex
@@ -97,7 +90,7 @@ func (f *integrationFixture) watch(onCall func(kind string) int) {
 				f.t.Error(err)
 				return false
 			}
-			// Hand the same body to the service once the command is read.
+
 			r.Body = io.NopCloser(bytes.NewReader(data))
 			var command api.IntegrationCommand
 			if err := json.Unmarshal(data, &command); err != nil {
@@ -119,9 +112,6 @@ func (f *integrationFixture) watch(onCall func(kind string) int) {
 	}
 }
 
-// foreignPush lands one more foreign commit on v2 from the second clone, the
-// way a user pushing the target directly does. It runs inside service calls, so
-// it reports through Error and never stops the test goroutine.
 func (f *integrationFixture) foreignPush(name string) {
 	f.t.Helper()
 	run := func(args ...string) {
@@ -166,22 +156,6 @@ func TestIntegrationMergesADivergedTargetWithoutAVia(t *testing.T) {
 	f.complete(result)
 }
 
-func TestIntegrationMergesADivergedGroupTarget(t *testing.T) {
-	f, ids, owners, options, tip := linearReviewedGroup(t)
-	f.mergeIdentity()
-	foreign := f.advanceTarget("other.txt")
-	result, err := f.a.Integrate(t.Context(), f.first, options)
-	testassert.NoErr(t, err)
-	merged := f.targetHead()
-	testassert.False(t, result.Request.Containment != api.IntegrationVia || !result.Request.ViaAutoMerge || result.Request.ViaCommit != merged || result.Request.Commit != tip, "receipt: %+v", result.Request)
-	got := f.parents(merged)
-	testassert.False(t, len(got) != 2 || got[0] != foreign || got[1] != tip, "parents of the merge: %v", got)
-	f.verifyGroupReceipts(ids, result)
-	f.completeGroupMembers(ids, owners)
-}
-
-// carrierAbove commits on top of the reviewed commit and publishes it as a
-// branch of the common remote, the way a caller's own carrier is.
 func (f *integrationFixture) carrierAbove(name string) string {
 	f.t.Helper()
 	deliveryGit(f.t, f.first, "checkout", "-q", "-b", "carrier-"+name, f.commit)
@@ -245,7 +219,7 @@ func TestIntegrationMergeConflictIsRefusedBeforeAnyClaim(t *testing.T) {
 			if withVia {
 				options.ViaCommit = f.carrierAbove("carrier.txt")
 			}
-			// The foreign commit rewrites the line the reviewed commit changed.
+
 			deliveryGit(t, f.second, "fetch", "-q", "origin")
 			deliveryGit(t, f.second, "checkout", "-q", "-B", "advance", "origin/v2")
 			testassert.NoErr(t, os.WriteFile(filepath.Join(f.second, "work.txt"), []byte("foreign line\n"), 0600))
@@ -283,8 +257,6 @@ func TestIntegrationMergeConflictListsAtMostTenPaths(t *testing.T) {
 	f.noClaim()
 }
 
-// gitWrapper puts a fake git first on PATH. The script runs with the real
-// git's path in KANDER_TEST_REAL_GIT.
 func (f *integrationFixture) gitWrapper(script string) {
 	f.t.Helper()
 	if runtime.GOOS == "windows" {
@@ -338,8 +310,6 @@ func TestIntegrationDeletesTheMergeRefWhenPreparationFailsAfterTheMerge(t *testi
 	testassert.Eq(t, f.targetHead(), foreign, "the failed preparation moved the target")
 }
 
-// interruptBeforePush stops the first push intent of the operation, so the
-// attempt holds a generated merge that nothing has pushed.
 func (f *integrationFixture) interruptBeforePush() {
 	interrupted := false
 	f.watch(func(kind string) int {
@@ -387,8 +357,6 @@ func TestIntegrationRetryStartsOverWhenTheMergeRefIsLost(t *testing.T) {
 	f.complete(result)
 }
 
-// dropIntegrationCredentials removes the private credentials of the host, which
-// is what a restarted command finds when the process that held the lease is gone.
 func (f *integrationFixture) dropIntegrationCredentials() {
 	f.t.Helper()
 	credentials, err := remote.Credentials(f.a.Home)
@@ -410,7 +378,7 @@ func TestIntegrationRestartedCommandReusesTheMergeOfTheInterruptedOne(t *testing
 	options := f.options("restarted-command")
 	testassert.Err(t, testassert.ErrOf(f.a.Integrate(t.Context(), f.first, options)), "the interrupted push intent was not reported")
 	f.dropIntegrationCredentials()
-	// A new merge of the same inputs would carry another time stamp.
+
 	t.Setenv("GIT_COMMITTER_DATE", "2031-01-01T00:00:00Z")
 	t.Setenv("GIT_AUTHOR_DATE", "2031-01-01T00:00:00Z")
 	result, err := f.a.Integrate(t.Context(), f.first, options)
@@ -485,7 +453,7 @@ func TestIntegrationReplayedCompletionFinishesAnInterruptedCleanup(t *testing.T)
 	options := f.options("cleanup-replay")
 	result, err := f.a.Integrate(t.Context(), f.first, options)
 	testassert.NoErr(t, err)
-	// A completion saved its result and stopped before the cleanup finished.
+
 	deliveryGit(t, f.first, "update-ref", "refs/kander/auto-merge/"+result.Request.ExecutionID, result.Request.ViaCommit)
 	testassert.NoErr(t, testassert.ErrOf(f.a.Integrate(t.Context(), f.first, options)))
 	testassert.Eq(t, f.privateRefs(), "", "the replayed completion kept the merge ref")
@@ -499,7 +467,7 @@ func TestIntegrationFailedDeletionOfTheCarriedRefLeavesNoRefAfterCompletion(t *t
 	options := f.options("carried-ref-stuck")
 	testassert.Err(t, testassert.ErrOf(f.a.Integrate(t.Context(), f.first, options)), "the interrupted push intent was not reported")
 	f.dropIntegrationCredentials()
-	// The first deletion of a merge ref fails, as it does with a stale lock file.
+
 	f.gitWrapper(`case "$*" in *"update-ref -d refs/kander/auto-merge/"*)
  if [ ! -e "$KANDER_TEST_FAILED_ONCE" ]; then : > "$KANDER_TEST_FAILED_ONCE"; exit 1; fi;;
 esac

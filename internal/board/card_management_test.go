@@ -2,8 +2,6 @@ package board
 
 import (
 	"path/filepath"
-	"reflect"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -270,8 +268,8 @@ func TestCardManagementProductionEntryNegativeControls(t *testing.T) {
 		id := mustNewTaskTx(t, root, NewTaskInput{Kind: "feature", Slug: "regroup-card", Title: "Grouped", Language: "en"})
 		snap, _ := projectSnapshot(t, root, id)
 		boardWritePath(t, control(root, "groups", groupID, "checkpoint.json"), `{"schema":1}`)
-		opts := UpdateOptions{Document: "spec.md", Text: strings.Replace(snap.Text, "- TASK_GROUP:", "- TASK_GROUP: "+groupID, 1), ExpectedRevision: snap.Revision}
-		requireBoardCode(t, UpdateDocument(root, id, opts), "board.update_group_checkpointed")
+		opts := UpdateOptions{Document: "spec.md", Text: strings.Replace(snap.Text, "- LANGUAGE:", "- TASK_GROUP: "+groupID+"\n- LANGUAGE:", 1), ExpectedRevision: snap.Revision}
+		testassert.Err(t, UpdateDocument(root, id, opts))
 		withWeakenedKernel(t, func(s cardmanagement.State, e cardmanagement.Event) (cardmanagement.State, bool) {
 			if ev, ok := e.(cardmanagement.PutDocument); ok {
 				ev.SpecContentOk = true
@@ -359,89 +357,4 @@ func TestErrForRulesOutCardsOfOtherGroups(t *testing.T) {
 			testassert.DeepEq(t, membership.Groups[membershipTargetGroup], []string{"20260920-member-one-task", "20260920-member-two-task"}, "members changed under narrowing")
 		})
 	}
-}
-
-func TestUnplannedExclusionRequiresProducerBinding(t *testing.T) {
-	t.Parallel()
-	w := newMembersWorld(t, "unplanned-binding", false)
-	sealExit(t, w.root, w.second, "trash")
-	original, _ := deadEndExclusion(t, w.root, w.second)
-	for _, tc := range []struct {
-		name   string
-		change func(*ReviewExclusion)
-	}{
-		{"cycle", func(e *ReviewExclusion) { e.Cycle = "other" }},
-		{"group", func(e *ReviewExclusion) { e.TaskGroup = "20261208-other-group" }},
-		{"plan", func(e *ReviewExclusion) { e.PlanID = w.plan.PlanID }},
-		{"state", func(e *ReviewExclusion) { e.State = "archived" }},
-		{"result", func(e *ReviewExclusion) { e.Result = "completed" }},
-		{"producer move", func(e *ReviewExclusion) { e.FromState = "trash" }},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			e := original
-			tc.change(&e)
-			w.writeGroup(t, exclusionName(w.second), e)
-			testassert.ErrContains(t, testassert.ErrOf(ReviewRemainingMembers(w.root, []string{w.first, w.second})), "exclusion does not match", "remaining members accepted mismatched exclusion")
-
-			err := WithTransaction(w.root, reviewScope([]string{w.first, w.second}, true), func(tx *Transaction) error {
-				_, err := ReviewRemainingMembersInTransaction(tx, []string{w.first, w.second})
-				return err
-			})
-			testassert.ErrContains(t, err, "exclusion does not match", "transaction accepted mismatched exclusion")
-
-			p, err := ReviewTaskProgress(w.root, w.second)
-			testassert.False(t, err == nil || !strings.Contains(err.Error(), "exclusion does not match") || p.Status == "excluded", "mismatched exclusion: %+v %v", p, err)
-		})
-	}
-	w.writeGroup(t, exclusionName(w.second), original)
-	w.writeGroup(t, "tracked-cycles/"+w.second+".json", map[string]string{"cycle": original.Cycle})
-	p, err := IntegrationReviewProgress(w.root, w.second)
-	testassert.False(t, err == nil || !strings.Contains(err.Error(), "tracked execution plan missing") || p.Status == "excluded", "tracked plan loss: %+v %v", p, err)
-}
-
-func TestGroupIntegrationReviewChecksEachMember(t *testing.T) {
-	t.Parallel()
-	w := newMembersWorld(t, "shared-closed", false)
-	testassert.NoErr(t, w.extend(ReviewPlanExtension{AddMembers: []string{w.second}}))
-
-	w.refresh(t)
-	w.plan.Sealed = true
-	ids := []string{w.first, w.second}
-	err := WithTransaction(w.root, reviewScope(ids, false), func(tx *Transaction) error {
-		text := reviewJSON(w.plan)
-		for _, id := range ids {
-			if err := tx.Put(id, "reviews/plan.json", text); err != nil {
-				return err
-			}
-		}
-		return tx.PutGroup(reviewControlGroup, planName(w.plan.PlanID), text)
-	})
-	testassert.NoErr(t, err)
-
-	scope := IntegrationScope(ids, "")
-	err = WithTransaction(w.root, scope, func(tx *Transaction) error {
-		review := GroupIntegrationReview(tx)
-		for _, id := range ids {
-			progress, err := review(id)
-			want, wantErr := IntegrationReview(tx, id)
-			testassert.False(t, id == w.first && (err != nil || progress.Status != "closed"), "first member: %+v, %v", progress, err)
-			testassert.False(t, id == w.second && (err == nil || !slices.Contains(progress.Pending, "unassigned-member")), "unassigned member: %+v, %v", progress, err)
-			testassert.False(t, !reflect.DeepEqual(progress, want) || (err == nil) != (wantErr == nil) || err != nil && err.Error() != wantErr.Error(), "group and individual gate differ for %s: %+v, %v; %+v, %v", id, progress, err, want, wantErr)
-		}
-		return nil
-	})
-	testassert.NoErr(t, err)
-
-	err = WithTransaction(w.root, reviewScope(ids, false), func(tx *Transaction) error {
-		return tx.Put(w.second, "reviews/plan.json", "{}")
-	})
-	testassert.NoErr(t, err)
-
-	err = WithTransaction(w.root, scope, func(tx *Transaction) error {
-		_, err := GroupIntegrationReview(tx)(w.first)
-		testassert.ErrContains(t, err, "plan copy mismatch: "+w.second, "corrupted second copy should block the first member")
-
-		return nil
-	})
-	testassert.NoErr(t, err)
 }

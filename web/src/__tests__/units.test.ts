@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { ApiClient, ApiError, documentPath } from "../api";
-import { buildBlocks, cardsByState, columnStates } from "../components/boardModel";
+import { cardsByState, columnStates } from "../components/boardModel";
 import { format, formatTime, isBlank } from "../format";
 import { parseTaskHash, taskHash } from "../hooks/useHashRoute";
 import { mergeEvents } from "../hooks/useTimeline";
@@ -40,10 +40,6 @@ describe("board model", () => {
     expect(buckets.get("done")).toBeUndefined();
   });
 
-  it("keeps the first position of a group and gathers its cards", () => {
-    const blocks = buildBlocks([ALPHA, BETA, DELTA, GAMMA]);
-    expect(blocks.map((block) => (block.kind === "card" ? block.card.task_id : `${block.group}:${block.cards.length}`))).toEqual([ALPHA.task_id, "20261215-demo-group:2", DELTA.task_id]);
-  });
 });
 
 describe("hash route", () => {

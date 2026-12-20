@@ -20,7 +20,6 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
-	"github.com/dualface/kander/v2/internal/board/boardtest"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/command/commandtest"
@@ -29,7 +28,6 @@ import (
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/server"
 	"github.com/dualface/kander/v2/internal/testassert"
-	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 func moveToLegacyWorktree(t *testing.T, session *remote.Session, task string) string {
@@ -89,8 +87,8 @@ func TestRemoteLegacyWorktreeDeliversAndContinuesIntoTheProject(t *testing.T) {
 		lifecycleGit(t, legacy, "commit", "-m", "Work in the legacy worktree")
 		head := lifecycleGit(t, legacy, "rev-parse", "HEAD")
 
-		request, err := NotifyRemote(task.TaskID, "Synchronize the legacy worktree", "", "", true, 120, DispatchOptions{ID: "legacy-worktree-sync", Kind: "sync"})
-		testassert.False(t, err != nil || request.Dispatch == nil || request.Dispatch.Base != head, "notify from the legacy worktree: %+v %v, want base %s", request, err, head)
+		request, err := NotifyRemote(task.TaskID, "Synchronize the legacy worktree", "", "", true, 120)
+		testassert.False(t, err != nil || request.Kind != api.RequestNote || head == "", "notify from the legacy worktree: %+v %v, want base %s", request, err, head)
 	})
 	t.Run("continuation", func(t *testing.T) {
 		session, task, _ := remoteGitFixture(t, "legacy-worktree-continuation")
@@ -313,12 +311,6 @@ func TestLaunchFailureMessagesFollowRepositoryBinding(t *testing.T) {
 			}
 			_, err := prepareRemoteRestart(t.Context(), session, api.Task{TaskID: "missing-base", State: "working"}, t.TempDir(), remoteLaunchInput{Decision: "explicitly take over"})
 			testassert.False(t, err == nil || err.Error() != config.Text(id), "takeover=%v", err)
-			id = "remote.reconcile_verify_interrupted"
-			if local {
-				id = "remote.local_reconcile_verify_interrupted"
-			}
-			args := []any{"member", "deadline expired", time.Second, "request.json"}
-			testassert.Eq(t, reconcileInterruptedMessage(session, args...), config.Text(id, args...), "reconcile")
 		})
 	}
 }
@@ -424,7 +416,7 @@ func TestNativeOwnerContinuationSupersedesStoppedGenerationQueue(t *testing.T) {
 	t.Setenv("KANBAN_LAUNCH_CWD", taskWorktreePath(t, task.TaskID, "g1"))
 	testassert.NoErr(t, testassert.ErrOf(StartRemote("claude", "tmux", task.TaskID)))
 	old := markRemoteExecutorStopped(t, session, task.TaskID)
-	request, err := session.Project.CreateRequest(t.Context(), client.NewKey(), task.TaskID, api.NewCollabRequest{Kind: api.RequestSync, Message: "Old generation only", TargetGeneration: old.Generation})
+	request, err := session.Project.CreateRequest(t.Context(), client.NewKey(), task.TaskID, api.NewCollabRequest{Kind: api.RequestNote, Message: "Old generation only", TargetGeneration: old.Generation})
 	testassert.NoErr(t, err)
 	t.Setenv("KANBAN_LAUNCH_CWD", taskWorktreePath(t, task.TaskID, "g2"))
 	args := []string{task.TaskID, "--message", "Explicit owner continuation"}
@@ -518,126 +510,4 @@ func TestTakeoverKeepsTheTakeoverTaskFile(t *testing.T) {
 		t.Fatalf("takeover task file:\n%s\nwant:\n%s", *body, want)
 	}
 	testassert.NotContains(t, requireLaunchPrompt(t, card.TaskID, false), "--resume", "the takeover resumes a session")
-}
-
-func TestRemoteNotifyFreezesProposalAndHolderPreparesItAtomically(t *testing.T) {
-	_, session, card, forbidden, _ := remoteLifecycleFixture(t, "remote-notification")
-	grant, err := session.Project.Claim(t.Context(), "", card.TaskID, api.ClaimRequest{BranchMode: "main-develop", PolicyRevision: session.PolicyRevision(), ClientID: session.Client.ClientID(), ExecutionID: "notification-holder", Owner: "claude", Start: &api.StartInput{Session: "claude notification", Window: "tmux:$1:@1:%1"}})
-	testassert.NoErr(t, err)
-	credential := remote.Credential{ServerURL: session.ServerURL, ProjectID: session.Info.ID, TaskID: card.TaskID, ClientID: session.Client.ClientID(), ExecutionID: grant.Claim.ExecutionID, Generation: grant.Claim.Generation, Token: grant.Token}
-	testassert.NoErr(t, session.SaveCredential(credential))
-	testassert.NoErr(t, testassert.ErrOf(session.Project.Execution(t.Context(), "", card.TaskID, api.ExecutionUpdate{Action: api.ExecutionConfirm}, *credential.Claim())))
-	options := DispatchOptions{ID: "notification-sync", Kind: "sync", Base: strings.Repeat("a", 40)}
-	request, err := NotifyRemote(card.TaskID, "Inspect this synchronization", "", "", true, 120, options)
-	testassert.False(t, err != nil || request.Status != api.RequestOpen || request.Dispatch == nil, "queued proposal: %+v %v", request, err)
-	testassert.False(t, request.AcceptWithin != api.DurationOf(120*time.Second) || request.Dispatch.ConfirmBy.Sub(request.Dispatch.CreatedAt) != 120*time.Second, "service did not freeze the relative acceptance window")
-	replay, err := NotifyRemote(card.TaskID, "Inspect this synchronization", "", "", true, 240, options)
-	testassert.False(t, err != nil || replay.ID != request.ID || !replay.Dispatch.ConfirmBy.Equal(request.Dispatch.ConfirmBy), "retry reset the proposal: %+v %v", replay, err)
-	if _, err := NotifyRemote(card.TaskID, "Different material", "", "", true, 120, options); !api.IsCode(err, api.CodeIdempotencyMismatch) {
-		t.Fatalf("proposal changed: %v", err)
-	}
-	prepared, err := session.Project.DispatchAction(t.Context(), "prepare-proposal", card.TaskID, "prepare", api.DispatchCommand{Input: request.Dispatch, CardRevision: request.CardRevision}, *credential.Claim())
-	testassert.False(t, err != nil || prepared.State != board.DispatchPrepared, "holder prepare: %+v %v", prepared, err)
-	requests, err := session.Project.Requests(t.Context(), card.TaskID)
-	testassert.False(t, err != nil || len(requests) != 1 || requests[0].Status != api.RequestAccepted || requests[0].Revision != request.Revision+1, "proposal and dispatch did not commit together: %+v %v", requests, err)
-	current, err := session.Project.Show(t.Context(), card.TaskID)
-	testassert.NoErr(t, err)
-	again, err := session.Project.DispatchAction(t.Context(), "prepare-new-http-key", card.TaskID, "prepare", api.DispatchCommand{Input: request.Dispatch, CardRevision: current.Revision}, *credential.Claim())
-	testassert.False(t, err != nil || again.Revision != prepared.Revision, "formal preparation replay: %+v %v", again, err)
-	testassert.NoErr(t, testassert.ErrOf(session.Project.DispatchAction(t.Context(), "end-proposal", card.TaskID, "end", api.DispatchCommand{DispatchID: prepared.Input.ID, Revision: prepared.Revision, State: board.DispatchCancelled, Reason: "fixture cancellation"}, *credential.Claim())))
-	options.ID = "stale-notification"
-	stale, err := NotifyRemote(card.TaskID, "Inspect the next version", "", "", true, 120, options)
-	testassert.NoErr(t, err)
-	current, err = session.Project.PutDocument(t.Context(), "later-progress", card.TaskID, api.Document{Path: "progress.md", Text: "Card changed after proposal", ExpectedRevision: stale.CardRevision}, credential.Claim())
-	testassert.NoErr(t, err)
-	_, err = session.Project.AnswerRequest(t.Context(), client.NewKey(), card.TaskID, stale.ID, api.CollabAnswer{Status: api.RequestAccepted, ExpectedRevision: stale.Revision}, *credential.Claim())
-	testassert.True(t, api.IsCode(err, api.CodeRevisionConflict), "stale proposal reserved a terminal effect: %v", err)
-	_, err = session.Project.DispatchAction(t.Context(), "stale-formal-preparation", card.TaskID, "prepare", api.DispatchCommand{Input: stale.Dispatch, CardRevision: current.Revision}, *credential.Claim())
-	testassert.True(t, api.IsCode(err, api.CodeRevisionConflict), "stale proposal acquired formal authority: %v", err)
-	t.Setenv(remote.EnvClientHome, filepath.Join(t.TempDir(), "collaborator"))
-	testassert.Err(t, testassert.ErrOf(NotifyRemote(card.TaskID, "Foreign pane", "", "%1", true, 120, DispatchOptions{})), "foreign pane override reached a terminal")
-	plain, err := NotifyRemote(card.TaskID, "A shared message", "", "", true, 120, DispatchOptions{})
-	testassert.False(t, err != nil || plain.Status != api.RequestOpen || plain.Dispatch != nil || plain.TargetGeneration != credential.Generation, "foreign request: %+v %v", plain, err)
-	testassert.True(t, os.IsNotExist(testassert.ErrOf(os.Stat(forbidden))), "notification touched local board")
-}
-
-func orchestrateGroupBoard(t *testing.T, brokenMetadata, brokenDiscussion string) (string, string) {
-	t.Helper()
-	root, _, _ := setupBoard(t)
-	loadEffective = func() (*config.Config, error) {
-		return envConfig("codex", "tmux", map[string]string{"large": "grok", "small": "codex"}), nil
-	}
-	group := time.Now().Format("20060102") + "-orchestrate-group"
-	for _, slug := range []string{"orchestrate-member-a", "orchestrate-member-b"} {
-		_, document := makeBacklog(t, root, slug, true)
-		replaceInFile(t, document, "- TASK_GROUP:", "- TASK_GROUP: "+group)
-	}
-	_, broken := makeBacklog(t, root, "orchestrate-broken", true)
-	replaceInFile(t, broken, "- TASK_GROUP:", strings.ReplaceAll(brokenMetadata, "{{g}}", group))
-	if brokenDiscussion != "" {
-		replaceInFile(t, broken, "## DISCUSSION", "## DISCUSSION\n\n"+strings.ReplaceAll(brokenDiscussion, "{{g}}", group))
-	}
-	return root, group
-}
-
-func TestStartOrchestratorIgnoresCardsOfOtherGroups(t *testing.T) {
-	testkit.SkipOnWindows(t, "tmux fakes are POSIX")
-	cases := []struct {
-		name       string
-		metadata   string
-		discussion string
-	}{
-		{name: "invalid syntax", metadata: "- TASK_GROUP: not a group id"},
-		{
-			name:     "duplicate lines of other groups",
-			metadata: "- TASK_GROUP: 20260101-other-group\n- TASK_GROUP: 20260101-third-group",
-		},
-		{
-			name:       "duplicate empty lines with a legacy value of another group",
-			metadata:   "- TASK_GROUP:\n- TASK_GROUP:",
-			discussion: "TASK_GROUP: 20260101-other-group",
-		},
-	}
-	for _, testCase := range cases {
-		t.Run(testCase.name, func(t *testing.T) {
-			root, group := orchestrateGroupBoard(t, testCase.metadata, testCase.discussion)
-			loaded, err := boardtest.LoadBoard(root)
-			testassert.NoErr(t, err)
-			testassert.NotNil(t, loaded.GroupMembership().ErrFor(), "the card under test is not actually broken")
-			tasks, _, err := resolveOrchestrateTasks(loaded, []string{group})
-			testassert.NoErr(t, err, "an unrelated broken card blocked the plan")
-			testassert.Eq(t, len(tasks), 2, "members changed under narrowing")
-			for _, task := range tasks {
-				testassert.Eq(t, task.TaskGroup, group, "unexpected member")
-			}
-		})
-	}
-}
-
-func TestStartOrchestratorStillBlocksOnOwnershipItCannotRuleOut(t *testing.T) {
-	testkit.SkipOnWindows(t, "tmux fakes are POSIX")
-	cases := []struct {
-		name       string
-		metadata   string
-		discussion string
-	}{
-		{
-			name:     "duplicate lines naming the group",
-			metadata: "- TASK_GROUP: 20260101-other-group\n- TASK_GROUP: {{g}}",
-		},
-		{
-
-			name:       "duplicate empty lines with a legacy value of the group",
-			metadata:   "- TASK_GROUP:\n- TASK_GROUP:",
-			discussion: "TASK_GROUP: {{g}}",
-		},
-	}
-	for _, testCase := range cases {
-		t.Run(testCase.name, func(t *testing.T) {
-			root, group := orchestrateGroupBoard(t, testCase.metadata, testCase.discussion)
-			loaded, err := boardtest.LoadBoard(root)
-			testassert.NoErr(t, err)
-			testassert.Err(t, testassert.ErrOf3(resolveOrchestrateTasks(loaded, []string{group})), "ownership that could hide a member did not block")
-		})
-	}
 }

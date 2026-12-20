@@ -49,12 +49,6 @@ func (p codexSessionProvider) Scan(l sessionLaunch, _ map[string]struct{}) (sess
 	if err != nil {
 		return nil, err
 	}
-	if l.Kind == sessionKindOrchestrate {
-		scan.prefixes = nil
-		if l.Prompt != "" {
-			scan.prefixes = []string{l.Prompt}
-		}
-	}
 	return codexScanner{scan}, nil
 }
 

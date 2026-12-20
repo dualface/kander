@@ -116,23 +116,6 @@ func (s *Session) cleanTaskEvidenceFor(ctx context.Context, task, recorded strin
 	return s.cleanEvidence(ctx, scope, recorded, opts)
 }
 
-func (s *Session) CleanGroupEvidence(ctx context.Context, group, dir string) EvidenceCleanupReport {
-	return s.cleanGroupEvidenceFor(ctx, group, dir, evidenceCleanupOptions{})
-}
-
-func (s *Session) cleanGroupEvidenceFor(ctx context.Context, group, dir string, opts evidenceCleanupOptions) EvidenceCleanupReport {
-	if s.Info.Remote == "" {
-		return EvidenceCleanupReport{}
-	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), EvidenceCleanupTimeout)
-	defer cancel()
-	scope, err := s.Project.GroupEvidenceCleanup(ctx, group)
-	if err != nil {
-		return EvidenceCleanupReport{Local: api.IsLocalRemote(s.Info.Remote), Err: err}
-	}
-	return s.cleanEvidence(ctx, scope, dir, opts)
-}
-
 type evidenceCleanupOptions struct {
 	terminated bool
 	confirmed  func(task string) bool

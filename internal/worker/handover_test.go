@@ -35,9 +35,6 @@ const (
 	probePIDFileEnv = "KANDER_WORKER_PROBE_PID_FILE"
 )
 
-// TestMain lets the test binary play the part of a kander executable for the
-// default probe: `<test binary> version` behaves as the mode in the
-// environment says.
 func TestMain(m *testing.M) {
 	if mode := os.Getenv(probeModeEnv); mode != "" {
 		os.Exit(playProbeTarget(mode))
@@ -71,8 +68,7 @@ func playProbeTarget(mode string) int {
 		fmt.Fprintln(os.Stderr, "no such command")
 		return 3
 	case "hang":
-		// Leave a descendant behind that outlives its parent unless the whole
-		// tree is killed.
+
 		child, err := startSleeper()
 		if err != nil {
 			return 1
@@ -84,15 +80,13 @@ func playProbeTarget(mode string) int {
 		time.Sleep(time.Minute)
 		return 0
 	case "env":
-		// A started successor reports the managed mode it was given.
+
 		_ = os.WriteFile(os.Getenv(probePIDFileEnv), []byte(os.Getenv(process.EnvManaged)), 0o600)
 		return 0
 	}
 	return 2
 }
 
-// startSleeper starts a copy of the test binary that only sleeps and returns
-// its process ID.
 func startSleeper() (int, error) {
 	self, err := os.Executable()
 	if err != nil {
@@ -106,7 +100,6 @@ func startSleeper() (int, error) {
 	return cmd.Process.Pid, nil
 }
 
-// logSink collects the JSON log lines of a worker.
 type logSink struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
@@ -138,8 +131,6 @@ type fakeSuccessor struct {
 func (f *fakeSuccessor) PID() int     { return f.pid }
 func (f *fakeSuccessor) Exited() bool { return f.exited.Load() }
 
-// rig runs Serve against the harness with every process-touching step
-// replaced, and a real file standing in for the worker's executable.
 type rig struct {
 	*harness
 	exe        string
@@ -157,18 +148,11 @@ type rig struct {
 
 func newRig(t *testing.T) *rig { return newRigOn(t, newHarness(t)) }
 
-// newRigOn builds a rig on a harness the test prepared, for example one with a
-// wrapped server.
 func newRigOn(t *testing.T, h *harness) *rig {
 	r := &rig{harness: h, sink: &logSink{}, timeout: 2 * time.Second}
 	r.exe = filepath.Join(t.TempDir(), "kander")
 	r.writeExecutable("v1")
 	testassert.
-		// Renaming a new file over the old one frees the old inode, and a file
-		// system such as ext4 may hand the same number to the next new file, which
-		// os.SameFile would then take for the file the worker started with. A hard
-		// link keeps the inode of v1 taken until the temporary directory is removed.
-		// A running worker holds its own binary open, so this affects tests only.
 		NoErr(t, os.Link(r.exe, r.exe+".v1"))
 	var err error
 	r.v1, err = fileIdentity(r.exe)
@@ -178,11 +162,6 @@ func newRigOn(t *testing.T, h *harness) *rig {
 	return r
 }
 
-// writeExecutable replaces the file the way an upgrade does: a new file is
-// renamed over the old path. The rename goes through internal/fs because the
-// worker opens the path every tick, and on Windows that open does not share
-// DELETE, so a bare os.Rename of the same moment fails with access denied;
-// internal/fs retries that busy rename for a bounded time.
 func (r *rig) writeExecutable(content string) {
 	testassert.NoErr(r.t, kfs.WriteExecutableAtomicInherited(filepath.Dir(r.exe), r.exe, []byte(content), true))
 }
@@ -227,8 +206,6 @@ func (r *rig) deliveries() int {
 	return len(r.delivered)
 }
 
-// serve runs a worker loop once it has recorded its executable; the result
-// channel yields Serve's return value.
 func (r *rig) serve(ctx context.Context) <-chan error {
 	done := make(chan error, 1)
 	go func() { done <- Serve(ctx, r.options()) }()
@@ -245,15 +222,12 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 	}
 }
 
-// ticks waits until the worker checked its executable n more times.
 func (r *rig) ticks(n int32) {
 	r.t.Helper()
 	target := r.identities.Load() + n
 	waitFor(r.t, "worker ticks", func() bool { return r.identities.Load() >= target })
 }
 
-// expectRenewal advances the clock one renewal interval and waits until the
-// credential shows a renewal at the new time.
 func (r *rig) expectRenewal() {
 	r.t.Helper()
 	r.advance(16 * time.Second)
@@ -271,8 +245,6 @@ func finish(t *testing.T, done <-chan error, cancel context.CancelFunc) {
 	}
 }
 
-// homeBytes reads every private file of the client home except the worker's
-// own lock, log and record.
 func homeBytes(t *testing.T, home string) map[string]string {
 	t.Helper()
 	files := map[string]string{}
@@ -312,7 +284,7 @@ func TestHandoverToTheReplacedBinary(t *testing.T) {
 	r := newRig(t)
 	p, c := r.claimed("handover", true)
 	b := r.project("host-b")
-	testassert.NoErr(t, testassert.ErrOf(b.CreateRequest(t.Context(), "", c.TaskID, api.NewCollabRequest{Kind: api.RequestFix, Message: "fix the test", TargetGeneration: 1})))
+	testassert.NoErr(t, testassert.ErrOf(b.CreateRequest(t.Context(), "", c.TaskID, api.NewCollabRequest{Kind: api.RequestNote, Message: "fix the test", TargetGeneration: 1})))
 	successorCtx, stopSuccessor := context.WithCancel(t.Context())
 	successor := make(chan error, 1)
 	var spawnHome, spawnExe string
@@ -323,7 +295,7 @@ func TestHandoverToTheReplacedBinary(t *testing.T) {
 		held, err := remote.WorkerHeld(home)
 		lockFree = err == nil && !held
 		before = homeBytes(t, home)
-		// The new worker is a second Serve on the same client home.
+
 		go func() { successor <- Serve(successorCtx, r.options()) }()
 		return &fakeSuccessor{pid: 4321}, nil
 	}
@@ -369,8 +341,7 @@ func TestProbeFailureKeepsServingAndBacksOff(t *testing.T) {
 	done := r.serve(ctx)
 	r.writeExecutable("v2")
 	waitFor(t, "the first probe", func() bool { return r.probes.Load() == 1 })
-	// The worker logs the failure and records the failed identity after the
-	// probe returns; wait for its next check so both have happened.
+
 	r.ticks(1)
 	testassert.NotNil(t, r.sink.find("replaced worker binary is not usable; handover skipped"), "a failed probe is logged")
 	for range 3 {
@@ -383,8 +354,7 @@ func TestProbeFailureKeepsServingAndBacksOff(t *testing.T) {
 	testassert.NoErr(t, err)
 	testassert.False(t, os.SameFile(r.v1, v3), "v3 reuses the inode of v1; the file identity check cannot see the replacement")
 	waitFor(t, "an immediate probe of the new identity", func() bool { return r.probes.Load() == 2 })
-	// The worker reads the clock for the failure time after the probe returns;
-	// wait for its next check before the fake clock moves.
+
 	r.ticks(1)
 	for range 4 {
 		r.expectRenewal()
@@ -491,8 +461,6 @@ func TestProbeExecutableTimeoutReapsTheProcessTree(t *testing.T) {
 	})
 }
 
-// Hold real heartbeat and policy responses at the client boundary. Their
-// cancellation must complete while this worker still owns the lock.
 type handoverTransport struct {
 	t                    *testing.T
 	home                 string
@@ -731,7 +699,7 @@ func TestHandoverWaitsForDetachedStart(t *testing.T) {
 			if got, err := w.tryHandover(ctx, self, lock); err != nil || got != handoverNone || lock.file == nil || w.renewing != renewals || r.spawns.Load() != 0 {
 				t.Fatalf("released while start pending: %v %v", got, err)
 			}
-			// Even an already queued order cannot slip between this one and the retry.
+
 			host.queue <- order
 			testassert.NoErr(t, os.WriteFile(marker+".finish", nil, 0o600))
 			waitFor(t, "start settled", func() bool { host.mu.Lock(); defer host.mu.Unlock(); return !host.running && reports.Load() == 1 })

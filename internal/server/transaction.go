@@ -38,9 +38,6 @@ func (p *project) writeTx(ctx context.Context, fn func(*board.Tx) error) error {
 	if p.store == nil {
 		return apiError(api.CodeNotReady, "project "+p.info.Name+" store is not open")
 	}
-	if p.server == nil || !p.server.groupsRetired {
-		return p.store.Write(ctx, fn)
-	}
 	return p.store.Write(ctx, func(tx *board.Tx) error {
 		if err := fn(tx); err != nil {
 			return err
@@ -187,34 +184,6 @@ func (p *project) writeClaim(r claimRecord) error {
 	})
 }
 
-func (p *project) readGroupClaimTx(r *board.ReadTx, group string) (claimRecord, bool, error) {
-	sc, found, err := r.GetGroupClaim(group)
-	if err != nil || !found {
-		return claimRecord{}, false, err
-	}
-	rec, err := groupClaimRecordFromStored(sc)
-	return rec, true, err
-}
-
-func (p *project) readGroupClaim(group string) (claimRecord, bool, error) {
-	var rec claimRecord
-	var found bool
-	err := p.readTx(context.Background(), func(r *board.ReadTx) error {
-		var e error
-		rec, found, e = p.readGroupClaimTx(r, group)
-		return e
-	})
-	return rec, found, err
-}
-
-func (p *project) writeGroupClaimTx(tx *board.Tx, group string, r claimRecord) error {
-	sc, err := storedGroupClaimFromRecord(group, r)
-	if err != nil {
-		return err
-	}
-	return tx.PutGroupClaim(sc)
-}
-
 func (p *project) taskFromTx(r *board.ReadTx, id string, claim *claimRecord) (api.Task, error) {
 	s, err := r.Snapshot(id)
 	if err != nil {
@@ -254,7 +223,7 @@ func (p *project) mutationGuardTx(tx *board.Tx, id string, h holder, terminate b
 	if err != nil {
 		return err
 	}
-	if p.server != nil && p.server.groupsRetired {
+	{
 		if err := board.CheckRetiredSpec(id, s.Text); err != nil {
 			return apiError(api.CodeBoardRejected, err.Error())
 		}

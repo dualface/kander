@@ -10,7 +10,6 @@ import (
 
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/statemachine/reviewdisposition"
-	"github.com/dualface/kander/v2/internal/statemachine/reviewplan"
 	"github.com/dualface/kander/v2/internal/testassert"
 )
 
@@ -385,17 +384,6 @@ func TestResolutionRefusesAWeakerCover(t *testing.T) {
 	testassert.ErrContains(t, notApplicable.resolve(notApplicable.request(t, notApplicable.fixed())), "PMQA", "all N/A cover")
 }
 
-func TestResolutionNeedsEveryRemainingMemberInTheCover(t *testing.T) {
-	t.Parallel()
-	first := func(ids []string) []string { return ids[:1] }
-	s := newStrayBoard(t, "member", archiveRequirements(), archiveRequirements(), first, "medium", "one", "two")
-	s.closeClean(t, "b3", straySecond, strayFourth, s.ids[:1])
-	testassert.ErrContains(t, s.resolve(s.request(t, s.fixed())), s.ids[1], "uncovered member")
-
-	deadEndExit(t, s.root, s.ids[1], "trash")
-	testassert.NoErr(t, s.resolve(s.request(t, s.fixed())), "excluded member still counted")
-}
-
 func TestResolutionRefusesABatchWithNoPlanMember(t *testing.T) {
 	t.Parallel()
 	s := defaultStrayBoard(t, "no-member")
@@ -480,18 +468,6 @@ func TestPlanInputCannotCarryAResolution(t *testing.T) {
 	testassert.Len(t, mustReadPlan(t, root, "forged").ResolvedBatches, 0, "forged resolution stored")
 }
 
-func TestResolvedBatchWithAMemberOutsideThePlan(t *testing.T) {
-	t.Parallel()
-	s := defaultStrayBoard(t, "outside")
-	other := gateCard(t, s.root, "outside-other")
-	run := s.strayRun(t, strayRunInput(append(slices.Clone(s.ids), other), "stray-shared", "stray-shared-run"), archiveRequirements(), emptyFindings())
-	s.mustResolve(t)
-	x := s.request(t)
-	x.ResolveBatch.BatchID = run.BatchID
-	testassert.NoErr(t, s.resolve(x))
-	testassert.Eq(t, s.problems(s.ids[0]), "", "check")
-}
-
 func TestResolutionComesBeforeTheRebindOfAReclaimedCard(t *testing.T) {
 	t.Parallel()
 	s := defaultStrayBoard(t, "reclaimed")
@@ -560,65 +536,6 @@ func TestResolutionAcceptsAFailedRunWithNoReport(t *testing.T) {
 	s.mustResolve(t)
 	runs := mustReadPlan(t, s.root, s.plan).ResolvedBatches[0].Runs
 	testassert.True(t, slices.Contains(runs, ReviewResolvedRun{RunID: "stray-silent"}), "failed run not bound: %+v", runs)
-}
-
-func TestArchiveCleanupKeepsABatchAKeptPlanResolved(t *testing.T) {
-	t.Parallel()
-	s := newStrayBoard(t, "kept", archiveRequirements(), archiveRequirements(), sameMembers, "medium", "one", "two")
-	s.closeClean(t, "b3", straySecond, strayFourth, s.ids)
-	archived, trashed := s.ids[0], s.ids[1]
-	s.strayRun(t, strayRunInput([]string{archived}, "stray-solo", "solo-run"), archiveRequirements(), emptyFindings())
-	s.mustResolve(t)
-	solo := s.request(t)
-	solo.ResolveBatch.BatchID = "stray-solo"
-	testassert.NoErr(t, s.resolve(solo))
-
-	s.seal(t)
-	deadEndExit(t, s.root, trashed, "trash")
-	testassert.NoErr(t, deadEndDone(t, s.root, archived))
-
-	deadEndExit(t, s.root, archived, "archived")
-	for _, path := range []string{control(s.root, "groups", reviewControlGroup, "batches", "stray-solo.json"), control(s.root, "groups", reviewControlGroup, "runs", "solo-run", "run.json"), control(s.root, "groups", reviewControlGroup, "plans", s.plan+".json")} {
-		testassert.NoErr(t, boardStatErr(path))
-	}
-	testassert.Eq(t, s.problems(archived), "", "archived card")
-}
-
-func TestAddMembersCandidateAndGroupGates(t *testing.T) {
-	t.Parallel()
-	p := reviewplan.Params{MaxBatch: 2}
-	before := reviewplan.Initial(p)
-	before.Planned, before.Count = true, 1
-	for bits := range 8 {
-		ev := reviewplan.AddMembers{Cas: true, Active: true, Free: true, Group: true, Language: true, CandidateClear: bits&1 != 0, GroupFree: bits&2 != 0, NoUnplannedRuns: bits&4 != 0}
-
-		after, ok := reviewplan.Step(before, ev, p)
-		testassert.False(t, ok != (bits == 7) || !samePlan(before, after), "add_members(%+v): accepted=%v, plan=%+v", ev, ok, after)
-	}
-}
-
-func TestAddMembersExcludesWholeRequestFromPeerScan(t *testing.T) {
-	t.Parallel()
-	useEnglish(t)
-	const group = "20261211-candidate-clear"
-	root := memBoard(t)
-	a := planGroupCard(t, root, "cc-a", group)
-	b := planGroupCard(t, root, "cc-b", group)
-	c := planGroupCard(t, root, "cc-c", group)
-	p := simpleNAPlan("plan-cc", "batch-cc", false, sha("a"), sha("b"), a)
-	testassert.NoErr(t, CreateReviewPlan(root, p))
-
-	deadEndExit(t, root, a, "archived")
-	prepareOffPlanRun(t, root, "run-cc", "batch-cc-stray", sha("a"), sha("b"), c)
-	before := readOwedPlan(t, root, p.PlanID)
-	add := func(ids ...string) error {
-		return ExtendReviewPlan(root, ReviewPlanExtension{PlanID: p.PlanID, ExpectedRevision: before.Revision, AddMembers: ids, Author: "coordinator", Basis: "verify group scan"})
-	}
-	testassert.ErrContains(t, add(b), "unplanned group member "+c, "remaining peer did not block addition")
-
-	err := add(c, b)
-	testassert.False(t, err == nil || strings.Contains(err.Error(), "unplanned group member") || !strings.Contains(err.Error(), c) || !strings.Contains(err.Error(), "batch-cc-stray"), "second candidate was not checked independently: %v", err)
-	testassert.DeepEq(t, readOwedPlan(t, root, p.PlanID), before, "a failed addition changed the plan")
 }
 
 func TestResolutionReadOnlyChecks(t *testing.T) {

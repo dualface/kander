@@ -68,7 +68,7 @@ func TestResidualRecordReplacesAndKeepsSupersededItemsReadable(t *testing.T) {
 	id := gateCard(t, root, "residual-replace")
 	first, err := recordResiduals(root, id, ResidualRecordInput{Items: items("真机未验证", "Windows 未验证"), RecordedBy: "codex"})
 	testassert.NoErr(t, err)
-	testassert.False(t, len(first) != 2 || first[0].ItemID != id+".001" || first[1].ItemID != id+".002" || first[0].GroupID != "20260907-evidence-group" || first[0].Seq >= first[1].Seq, "first record = %+v", first)
+	testassert.False(t, len(first) != 2 || first[0].ItemID != id+".001" || first[1].ItemID != id+".002" || first[0].GroupID != "" || first[0].Seq >= first[1].Seq, "first record = %+v", first)
 
 	second, err := recordResiduals(root, id, ResidualRecordInput{Items: []ResidualInput{{Category: "known-defect", Text: "并发未覆盖", Hint: "可能由另一张卡覆盖"}}, RecordedBy: "codex"})
 	testassert.NoErr(t, err)
@@ -117,27 +117,6 @@ func TestResidualRecordNeedsWorkingOrReview(t *testing.T) {
 	s := transactionCard(t, root, "residual-backlog", false)
 	_, err := recordResiduals(root, s.Entry.TaskID, ResidualRecordInput{None: true})
 	requireBoardCode(t, err, "board.residual_card_state")
-}
-
-func TestResidualRecordAppendsUnderWrapUpGrant(t *testing.T) {
-	t.Parallel()
-	root, d, exit := wrapUpGrantFixture(t, true)
-	id := d.Input.TaskID
-	next, err := AuthorizeDispatchWrapUp(root, id, d.Input.ID, d.Revision, "coordinator", "原执行者退出，仅代收尾", exit)
-	testassert.NoErr(t, err)
-	testassert.NoErr(t, testassert.ErrOf(dispatchMove(t, root, next, "working")))
-	testassert.Err(t, testassert.ErrOf(recordResiduals(root, id, ResidualRecordInput{None: true})), "record without the dispatch authorization accepted on a bound card")
-	testassert.Err(t, testassert.ErrOf(recordResiduals(root, id, ResidualRecordInput{None: true, Authorization: d.Authorization})), "record with a stale epoch accepted")
-
-	got, err := recordResiduals(root, id, ResidualRecordInput{None: true, Authorization: next.Authorization})
-	testassert.False(t, err != nil || len(got) != 0, "grant none = %v %v", got, err)
-	testassert.NoErr(t, testassert.ErrOf(recordResiduals(root, id, ResidualRecordInput{Items: items("组级：真机未验证"), Authorization: next.Authorization})))
-
-	got, err = recordResiduals(root, id, ResidualRecordInput{Items: items("组级：清理待确认"), Authorization: next.Authorization})
-	testassert.False(t, err != nil || len(got) != 2, "append under grant replaced items: %v %v", got, err)
-
-	got, err = recordResiduals(root, id, ResidualRecordInput{None: true, Authorization: next.Authorization})
-	testassert.False(t, err != nil || len(got) != 2, "none under grant changed items: %v %v", got, err)
 }
 
 func TestResidualTriageProposalsDecisionsAndAccept(t *testing.T) {
@@ -261,7 +240,6 @@ func TestResidualListFilters(t *testing.T) {
 		"source review":          {ResidualFilter{Source: ResidualSourceReview, IncludeDeferred: true}, 1},
 		"task":                   {ResidualFilter{Task: id}, 2},
 		"other task":             {ResidualFilter{Task: "20990101-other-task"}, 0},
-		"group":                  {ResidualFilter{Group: "20260907-evidence-group"}, 2},
 		"decided":                {ResidualFilter{State: "decided"}, 0},
 	} {
 		if got := count(tc.f); got != tc.want {

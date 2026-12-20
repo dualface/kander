@@ -22,13 +22,13 @@ type versionRecord struct {
 }
 
 type Version struct {
-	mu            sync.Mutex
-	revision      uint64
-	authorization ExecutionAuthorization
-	fence         ExecutionFence
-	advanced      bool
-	pinned        bool
-	record        string
+	mu       sync.Mutex
+	revision uint64
+
+	fence    ExecutionFence
+	advanced bool
+	pinned   bool
+	record   string
 }
 
 type Snapshot struct {

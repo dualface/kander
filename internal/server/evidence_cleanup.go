@@ -15,14 +15,7 @@ func (s *Server) evidenceCleanupRoutes(mux *routeTable) {
 		value, err := p.taskEvidenceCleanup(r.Context(), r.PathValue("task"))
 		return result(http.StatusOK, value, err)
 	})
-	s.projectRoute(mux, "GET /api/v1/projects/{project}/groups/{group}/evidence-cleanup", func(p *project, r *http.Request) outcome {
-		group := r.PathValue("group")
-		if !board.ValidTaskGroup(group) {
-			return outcome{err: apiError(api.CodeInvalidRequest, "invalid task group identity")}
-		}
-		value, err := p.groupEvidenceCleanup(r.Context(), group)
-		return result(http.StatusOK, value, err)
-	})
+
 }
 
 func (p *project) taskEvidenceCleanup(ctx context.Context, task string) (api.EvidenceCleanup, error) {
@@ -36,9 +29,8 @@ func (p *project) taskEvidenceCleanup(ctx context.Context, task string) (api.Evi
 		if err != nil {
 			return err
 		}
-		if group := board.TaskGroupFrom(s.Text); group != "" {
-			out, err = p.groupEvidenceCleanupTx(r, group)
-			return err
+		if board.TaskGroupFrom(s.Text) != "" {
+			return retiredOperation()
 		}
 		if f, frozen, err := r.GetHandoffFreeze(id); err != nil {
 			return err
@@ -96,28 +88,6 @@ func (p *project) taskEvidenceCleanup(ctx context.Context, task string) (api.Evi
 		return nil
 	})
 	return out, err
-}
-
-func (p *project) groupEvidenceCleanup(ctx context.Context, group string) (api.EvidenceCleanup, error) {
-	var out api.EvidenceCleanup
-	err := p.readTx(ctx, func(r *board.ReadTx) error {
-		var e error
-		out, e = p.groupEvidenceCleanupTx(r, group)
-		return e
-	})
-	return out, err
-}
-
-func (p *project) groupEvidenceCleanupTx(r *board.ReadTx, group string) (api.EvidenceCleanup, error) {
-	settlement, err := r.GroupEvidenceSettlement(group)
-	if err != nil || !settlement.Settled {
-		return api.EvidenceCleanup{}, err
-	}
-	sources, err := p.integrationSourcesTx(r, func(request api.IntegrationRequest) bool { return request.GroupID == group })
-	if err != nil {
-		return api.EvidenceCleanup{}, err
-	}
-	return api.EvidenceCleanup{Ready: true, Tasks: settlement.Done, Terminated: settlement.Terminated, Sources: sources}, nil
 }
 
 func (p *project) integrationSourcesTx(r *board.ReadTx, match func(api.IntegrationRequest) bool) ([]api.EvidenceSource, error) {

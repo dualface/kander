@@ -24,7 +24,7 @@ import (
 
 const sampleTask = "20261118-sample-task"
 
-var groups = map[string]bool{"agent": true, "coordinator": true, "decision": true, "dispatch": true, "events": true, "hook": true, "host": true, "issue": true, "order": true, "policy": true, "residual": true, "server": true, "service": true, "service install": true, "service uninstall": true, "terminal": true}
+var groups = map[string]bool{"agent": true, "decision": true, "events": true, "hook": true, "host": true, "issue": true, "order": true, "policy": true, "residual": true, "server": true, "service": true, "service install": true, "service uninstall": true, "terminal": true}
 
 type leafCommand struct {
 	*cobra.Command
@@ -53,127 +53,112 @@ func commandLeaves(root *cobra.Command) []leafCommand {
 }
 
 var samplePositionals = map[string][]string{
-	"agent check":                  {"claude"},
-	"agent list":                   {},
-	"agent migrate":                {},
-	"agent show":                   {"claude"},
-	"assign":                       {sampleTask, "Example User"},
-	"check":                        {},
-	"check delivery":               {},
-	"check overlap":                {},
-	"config":                       {},
-	"confirm":                      {sampleTask},
-	"coordinator claim":            {"/abs/claim.json"},
-	"coordinator integrate":        {"/abs/integration.json"},
-	"coordinator integration-show": {"refs/heads/main"},
-	"coordinator recover":          {"/abs/request.json"},
-	"coordinator reconcile":        {"/abs/observations.json"},
-	"coordinator release":          {"/abs/release.json"},
-	"coordinator remove-member":    {"/abs/request.json"},
-	"coordinator show":             {"20261118-sample-group"},
-	"decision list":                {sampleTask},
-	"decision mode":                {sampleTask, "leader"},
-	"decision record":              {sampleTask},
-	"deliver":                      {sampleTask},
-	"dismiss":                      {sampleTask},
-	"dispatch authorize-wrap-up":   {"/abs/request.json"},
-	"dispatch cancel":              {sampleTask, "d1", "3", "reason"},
-	"dispatch fail":                {sampleTask, "d1", "3", "reason"},
-	"dispatch prepare":             {"/abs/intent.json"},
-	"dispatch settle":              {sampleTask, "d1", "3"},
-	"dispatch show":                {sampleTask, "d1"},
-	"doctor":                       {},
-	"events list":                  {},
-	"events tail":                  {},
-	"guard-write":                  {"main.go"},
-	"gc":                           {},
-	"hook check":                   {},
-	"hook deliveries":              {},
-	"hook list":                    {},
-	"hook reload":                  {},
-	"hook replay":                  {"myhook"},
-	"hook retry":                   {"--dead"},
-	"hook show":                    {"myhook"},
-	"hook test":                    {"myhook"},
-	"init":                         {},
-	"install":                      {},
-	"issue import":                 {"42"},
-	"issue list":                   {},
-	"issue repo":                   {},
-	"issue result":                 {"42"},
-	"issue show":                   {"42"},
-	"issue triage":                 {"42"},
-	"list":                         {},
-	"move":                         {sampleTask, "working"},
-	"new":                          {"chore", "slug", "A", "title"},
-	"next":                         {sampleTask},
-	"notify":                       {sampleTask},
-	"orchestrate":                  {sampleTask},
-	"pick":                         {sampleTask},
-	"host forget":                  {"http://127.0.0.1:17881"},
-	"host list":                    {},
-	"host retirement":              {},
-	"order cancel":                 {"so-0123456789abcdef"},
-	"order show":                   {"so-0123456789abcdef"},
-	"policy init":                  {},
-	"policy set":                   {"git.branch_mode", "main-only"},
-	"policy show":                  {},
-	"request":                      {sampleTask, "fix", "please"},
-	"residual list":                {},
-	"residual record":              {sampleTask},
-	"residual show":                {sampleTask + ".001"},
-	"residual triage":              {},
-	"request answer":               {sampleTask, "request-1", "done", "noted"},
-	"request list":                 {sampleTask},
-	"request show":                 {sampleTask, "request-1"},
-	"resume":                       {sampleTask},
-	"review":                       {"/abs/repo", "base", "commit", "PMQA", "goal"},
-	"review abandon":               {"/abs/repo", "/abs/abandon.json"},
-	"review advance":               {"/abs/repo", "/abs/advance.json"},
-	"review aggregate":             {"/abs/repo", "batch-1"},
-	"review assign":                {"/abs/repo", "/abs/assign.json"},
-	"review close":                 {"/abs/repo", "/abs/close.json"},
-	"review confirm":               {"/abs/repo", "publication-1", sampleTask},
-	"review disposition":           {"/abs/repo", "/abs/record.json", "3"},
-	"review extend-plan":           {"/abs/repo", "/abs/extension.json"},
-	"review finish":                {"/abs/repo", "batch-1"},
-	"review interpret":             {"/abs/repo", "/abs/interpretation.json"},
-	"review map-legacy":            {"/abs/repo", "/abs/map.json"},
-	"review plan":                  {"/abs/repo", "/abs/plan.json"},
-	"review progress":              {"/abs/repo", sampleTask},
-	"review publication":           {"/abs/repo", "publication-1"},
-	"review skip":                  {"/abs/repo", sampleTask},
-	"server export":                {},
-	"server gc":                    {},
-	"server import":                {},
-	"server maintain":              {},
-	"server projects":              {},
-	"server retirement":            {},
-	"server restart":               {},
-	"server start":                 {},
-	"server status":                {},
-	"server stop":                  {},
-	"service install server":       {},
-	"service install worker":       {},
-	"service status":               {},
-	"service uninstall server":     {},
-	"service uninstall worker":     {},
-	"show":                         {sampleTask},
-	"start":                        {sampleTask},
-	"start plan":                   {sampleTask},
-	"start authorize":              {sampleTask},
-	"start revoke":                 {"sa-1"},
-	"start recover":                {sampleTask},
-	"start report":                 {sampleTask},
-	"start status":                 {sampleTask},
-	"subscribe":                    {"20261118-sample-group", sampleTask},
-	"terminal list":                {},
-	"terminal test":                {"herdr"},
-	"uninstall":                    {},
-	"update":                       {sampleTask},
-	"version":                      {},
-	"web":                          {},
-	"worker":                       {},
+	"agent check":              {"claude"},
+	"agent list":               {},
+	"agent migrate":            {},
+	"agent show":               {"claude"},
+	"assign":                   {sampleTask, "Example User"},
+	"check":                    {},
+	"check delivery":           {},
+	"check overlap":            {},
+	"config":                   {},
+	"confirm":                  {sampleTask},
+	"decision list":            {sampleTask},
+	"decision mode":            {sampleTask, "leader"},
+	"decision record":          {sampleTask},
+	"deliver":                  {sampleTask},
+	"dismiss":                  {sampleTask},
+	"doctor":                   {},
+	"events list":              {},
+	"events tail":              {},
+	"guard-write":              {"main.go"},
+	"gc":                       {},
+	"hook check":               {},
+	"hook deliveries":          {},
+	"hook list":                {},
+	"hook reload":              {},
+	"hook replay":              {"myhook"},
+	"hook retry":               {"--dead"},
+	"hook show":                {"myhook"},
+	"hook test":                {"myhook"},
+	"init":                     {},
+	"install":                  {},
+	"issue import":             {"42"},
+	"issue list":               {},
+	"issue repo":               {},
+	"issue result":             {"42"},
+	"issue show":               {"42"},
+	"issue triage":             {"42"},
+	"list":                     {},
+	"move":                     {sampleTask, "working"},
+	"new":                      {"chore", "slug", "A", "title"},
+	"next":                     {sampleTask},
+	"notify":                   {sampleTask},
+	"pick":                     {sampleTask},
+	"host forget":              {"http://127.0.0.1:17881"},
+	"host list":                {},
+	"host retirement":          {},
+	"order cancel":             {"so-0123456789abcdef"},
+	"order show":               {"so-0123456789abcdef"},
+	"policy init":              {},
+	"policy set":               {"git.branch_mode", "main-only"},
+	"policy show":              {},
+	"request":                  {sampleTask, "note", "please"},
+	"residual list":            {},
+	"residual record":          {sampleTask},
+	"residual show":            {sampleTask + ".001"},
+	"residual triage":          {},
+	"request answer":           {sampleTask, "request-1", "done", "noted"},
+	"request list":             {sampleTask},
+	"request show":             {sampleTask, "request-1"},
+	"resume":                   {sampleTask},
+	"review":                   {"/abs/repo", "base", "commit", "PMQA", "goal"},
+	"review abandon":           {"/abs/repo", "/abs/abandon.json"},
+	"review advance":           {"/abs/repo", "/abs/advance.json"},
+	"review aggregate":         {"/abs/repo", "batch-1"},
+	"review assign":            {"/abs/repo", "/abs/assign.json"},
+	"review close":             {"/abs/repo", "/abs/close.json"},
+	"review confirm":           {"/abs/repo", "publication-1", sampleTask},
+	"review disposition":       {"/abs/repo", "/abs/record.json", "3"},
+	"review extend-plan":       {"/abs/repo", "/abs/extension.json"},
+	"review finish":            {"/abs/repo", "batch-1"},
+	"review interpret":         {"/abs/repo", "/abs/interpretation.json"},
+	"review map-legacy":        {"/abs/repo", "/abs/map.json"},
+	"review plan":              {"/abs/repo", "/abs/plan.json"},
+	"review progress":          {"/abs/repo", sampleTask},
+	"review publication":       {"/abs/repo", "publication-1"},
+	"review skip":              {"/abs/repo", sampleTask},
+	"server export":            {},
+	"server gc":                {},
+	"server import":            {},
+	"server maintain":          {},
+	"server projects":          {},
+	"server retirement":        {},
+	"server restart":           {},
+	"server start":             {},
+	"server status":            {},
+	"server stop":              {},
+	"service install server":   {},
+	"service install worker":   {},
+	"service status":           {},
+	"service uninstall server": {},
+	"service uninstall worker": {},
+	"show":                     {sampleTask},
+	"start":                    {sampleTask},
+	"start plan":               {sampleTask},
+	"start authorize":          {sampleTask},
+	"start revoke":             {"sa-1"},
+	"start recover":            {sampleTask},
+	"start report":             {sampleTask},
+	"start status":             {sampleTask},
+	"subscribe":                {},
+	"terminal list":            {},
+	"terminal test":            {"herdr"},
+	"uninstall":                {},
+	"update":                   {sampleTask},
+	"version":                  {},
+	"web":                      {},
+	"worker":                   {},
 }
 
 var sampleValues = map[string]string{
@@ -181,9 +166,9 @@ var sampleValues = map[string]string{
 	"by":            "alice", "confirm": "digest", "candidate": strings.Repeat("a", 40), "verification": "passed", "via": strings.Repeat("b", 40),
 	"action": "inspect", "advance-file": "advance.json", "allow-host": "box.example.ts.net", "after-seq": "1", "agent": "claude", "assignee": "alice", "base": "abc123", "basis": "PMQA=verified", "batch-id": "batch-1", "before-seq": "2",
 	"card": sampleTask, "category": "environment", "commit": "HEAD", "contract-decision-file": "decision.md", "cursor": "opaque", "data": "/tmp/data", "decision": "ref-1",
-	"delivery-commit": "abc123", "description-file": "description.md", "difficulty": "standard", "disposition": "reviews/a.json", "dispatch-id": "dispatch-1", "document": "plan.md",
-	"duplicate-of": sampleTask, "event-file": "event.json", "event-id": "ep-1:1", "evidence-file": "evidence.json", "execution-epoch": "2", "expect-revision": "3",
-	"file": "input.md", "from": "/tmp/board", "group": "20261125-example-group", "head": "HEAD", "heartbeat": "5", "hook": "myhook", "host": "build-b", "kind": "fix", "label": "bug",
+	"delivery-commit": "abc123", "description-file": "description.md", "difficulty": "standard", "disposition": "reviews/a.json", "document": "plan.md",
+	"duplicate-of": sampleTask, "event-file": "event.json", "event-id": "ep-1:1", "expect-revision": "3",
+	"file": "input.md", "from": "/tmp/board", "head": "HEAD", "heartbeat": "5", "hook": "myhook", "host": "build-b", "label": "bug",
 	"language": "en", "launcher": "herdr", "limit": "5", "listen": "127.0.0.1:7878", "log-keep": "64MiB", "message": "hello",
 	"message-file": "message.md", "older-than": "7d", "operation-id": "operation-1", "order": "desc", "out": "/tmp/out", "owner": "codex", "pane": "pane-1", "prev-state": "todo", "previous-run-id": "run-0",
 	"project": "demo", "reason": "because", "refresh": "2", "git-remote": "https://example.com/r.git", "renew": "10s",
@@ -211,7 +196,7 @@ func sampleValue(path, flag string) (string, bool) {
 	if path == "server export" && flag == "state" {
 		return "done", true
 	}
-	if path == "review skip" && flag == "base" {
+	if (path == "review skip" || path == "resume") && flag == "base" {
 		return strings.Repeat("a", 40), true
 	}
 	value, ok := sampleValues[flag]
@@ -248,6 +233,7 @@ func requiredArguments(leaf leafCommand, skip string) []string {
 var replacedBy = map[string]string{"message-file": "message"}
 
 var flagContexts = map[string][]string{
+	"resume/base":                {"--message", "takeover", "--decision", "reference"},
 	"start recover/candidate":    {"--verification", "verified"},
 	"start recover/verification": {"--candidate", strings.Repeat("a", 40)},
 	"events list/after-seq":      {"--order", "asc"},
@@ -260,10 +246,8 @@ var flagContexts = map[string][]string{
 }
 
 var companionFlags = map[string][]string{
-	"cursor":          {"--limit", "5"},
-	"dispatch-id":     {"--execution-epoch", "2"},
-	"execution-epoch": {"--dispatch-id", "d1"},
-	"file":            {"--action", "apply"},
+	"cursor": {"--limit", "5"},
+	"file":   {"--action", "apply"},
 
 	"requirement-decision": {"--requirements-file", "requirements.json"},
 
@@ -276,14 +260,7 @@ func sampleArguments(t *testing.T, leaf leafCommand) []string {
 	if !ok {
 		t.Fatalf("no sample arguments for %q", leaf.path)
 	}
-	positionals = slices.Clone(positionals)
-	if strings.HasPrefix(leaf.path, "coordinator ") {
-
-		for i, word := range positionals {
-			positionals[i] = platformAbs(t, word)
-		}
-	}
-	return positionals
+	return slices.Clone(positionals)
 }
 
 func platformAbs(t *testing.T, word string) string {
@@ -447,9 +424,21 @@ func TestContractUsageErrorsExitTwo(t *testing.T) {
 		{"move", sampleTask, "done", "--dispatch-id", "d1"},
 		{"update", sampleTask, "--document", "spec.md"},
 		{"resume", "--adopt", sampleTask},
+		{"resume", "--base", strings.Repeat("a", 40), "--message", "text", sampleTask},
+		{"resume", "--adopt", "--decision", "x", "--base", strings.Repeat("a", 40), sampleTask},
+		{"resume", "--decision", "x", "--base", "short", "--message", "text", sampleTask},
 		{"resume", "--release", "--decision", "x", "--message", "m", sampleTask},
 		{"coordinator", "recover", "relative.json"},
-		{"subscribe", "20261118-sample-group"},
+		{"subscribe", "20261118-sample-group", sampleTask},
+		{"list", "--group", "20261118-sample-group"},
+		{"events", "list", "--group", "20261118-sample-group"},
+		{"events", "tail", "--group", "20261118-sample-group"},
+		{"residual", "list", "--group", "20261118-sample-group"},
+		{"notify", "--message", "text", "--kind", "fix", sampleTask},
+		{"resume", "--message", "text", "--dispatch-id", "dispatch-1", sampleTask},
+		{"request", sampleTask, "fix", "text"},
+		{"request", sampleTask, "sync", "text"},
+		{"request", sampleTask, "wrap-up", "text"},
 	} {
 		if result := runKander(t, args...); result.code != 2 {
 			t.Errorf("%v: exit=%d stderr=%s", args, result.code, result.stderr)
@@ -499,7 +488,7 @@ func contractPaths(t *testing.T) map[string]map[string]bool {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if filepath.Base(file) == "README.md" {
+		if filepath.Base(file) == "README.md" || filepath.Base(file) == "INDEX.md" {
 			continue
 		}
 		for _, line := range rules.CommandSyntaxLines(string(data)) {
@@ -569,13 +558,11 @@ func TestGeneratedCommandLinesParse(t *testing.T) {
 
 func TestFreeTextThatStartsWithADashParses(t *testing.T) {
 	for _, line := range []string{
-		"notify --message -leading --dispatch-id dispatch-1 --kind fix --base abc --evidence-file e.json " + sampleTask,
+		"notify --message -leading " + sampleTask,
 		"resume --agent claude --timeout 61 --message -leading --decision -x " + sampleTask,
-		"orchestrate --message -leading " + sampleTask,
 		"new chore slug -- -leading title",
-		"request " + sampleTask + " fix -- -leading message",
+		"request " + sampleTask + " note -- -leading message",
 		"request answer " + sampleTask + " request-1 done -- -leading note",
-		"dispatch fail " + sampleTask + " d1 3 -- -leading-reason",
 	} {
 		assertParses(t, strings.Fields(line))
 	}
@@ -589,19 +576,8 @@ func TestStdinDashParsesThroughPflag(t *testing.T) {
 		"decision record " + sampleTask + " --kind human --file -",
 		"residual record " + sampleTask + " --file -",
 		"residual triage --file - --proposal",
-		"orchestrate --message-file - " + sampleTask,
 		"notify --message-file - " + sampleTask,
-		"notify --message hi --evidence-file - " + sampleTask,
 		"resume --message-file - " + sampleTask,
-		"resume --message hi --evidence-file - " + sampleTask,
-		"dispatch prepare -",
-		"dispatch authorize-wrap-up -",
-		"coordinator claim -",
-		"coordinator reconcile -",
-		"coordinator recover -",
-		"coordinator remove-member -",
-		"coordinator release --end-execution -",
-		"coordinator integrate -",
 		"review --task " + sampleTask + " --batch-id b1 --requirements-file - /abs/repo base head PMQA goal",
 		"review --task " + sampleTask + " --batch-id b1 --advance-file - /abs/repo base head PMQA goal",
 		"review plan /abs/repo -",
@@ -634,7 +610,7 @@ func TestEveryCommandHasAContractAndTheOtherWayAround(t *testing.T) {
 	}
 	contracts := map[string]bool{}
 	for _, file := range files {
-		if name := strings.TrimSuffix(filepath.Base(file), ".md"); name != "README" {
+		if name := strings.TrimSuffix(filepath.Base(file), ".md"); name != "README" && name != "INDEX" {
 			contracts[name] = true
 		}
 	}

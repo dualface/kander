@@ -13,7 +13,6 @@ export function DetailMeta({ detail }: { detail: TaskDetail }) {
     ["web.meta_owner", detail.owner ?? ""],
     ["web.meta_assignee", detail.assignee ?? ""],
     ["web.meta_submitter", detail.submitter ?? ""],
-    ["web.meta_group", detail.task_group ?? ""],
     ["web.meta_decision_mode", detail.decision_mode ?? ""],
     ["web.meta_result", detail.result ?? ""],
     ["web.meta_created", formatTime(detail.created_at, language)],

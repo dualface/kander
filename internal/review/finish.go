@@ -104,9 +104,6 @@ func executeReviewFinish(ctx context.Context, session *remote.Session, cwd, batc
 	if err != nil {
 		return board.ReviewClosure{}, err
 	}
-	if group := board.TaskGroupFrom(task.Text); group != "" {
-		return board.ReviewClosure{}, newGate(2, "review.finish_task_group_batch", batchID, task.TaskID, group)
-	}
 	author := ""
 	if task.Claim != nil {
 		author = strings.TrimSpace(task.Claim.Owner)

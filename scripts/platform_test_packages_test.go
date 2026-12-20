@@ -16,19 +16,10 @@ import (
 	"testing"
 )
 
-// platformPackagesOtherSteps are the packages a macOS or Windows step other than
-// the service step runs: the board step and the remote step of release-gate.yml.
-// The operating-system list leaves them out by exact match.
 var platformPackagesOtherSteps = []string{"internal/board", "internal/remote"}
 
-// platformPackagesImportsRefused are the imports a platform-neutral package never
-// has.
 var platformPackagesImportsRefused = []string{"os/exec", "syscall", "net", "net/http/httptest"}
 
-// platformPackagesSkip skips on Windows, where the release-gate.yml step that runs
-// platform-test-packages.sh exposes any failure of the script itself, and where
-// bash is not guaranteed to be the one the script needs. It also skips when a
-// tool the script needs is missing.
 func platformPackagesSkip(t *testing.T) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
@@ -41,7 +32,6 @@ func platformPackagesSkip(t *testing.T) {
 	}
 }
 
-// platformPackagesRoot returns the repository root; go test runs in scripts/.
 func platformPackagesRoot(t *testing.T) string {
 	t.Helper()
 	root, err := filepath.Abs("..")
@@ -51,8 +41,6 @@ func platformPackagesRoot(t *testing.T) string {
 	return root
 }
 
-// platformPackagesRun runs the real script from the repository root with extra
-// environment entries and returns stdout lines, the exit code and stderr.
 func platformPackagesRun(t *testing.T, env []string, args ...string) ([]string, int, string) {
 	t.Helper()
 	root := platformPackagesRoot(t)
@@ -74,12 +62,8 @@ func platformPackagesRun(t *testing.T, env []string, args ...string) ([]string, 
 	return strings.Fields(stdout.String()), code, stderr.String()
 }
 
-// platformPackagesGOOS are the platforms whose package lists the script must
-// cover: a package whose files all carry a darwin or Windows constraint is
-// invisible to go list on Linux.
 var platformPackagesGOOS = []string{"linux", "darwin", "windows"}
 
-// platformPackagesMust runs the script for one GOOS and requires exit code 0.
 func platformPackagesMust(t *testing.T, goos string, args ...string) []string {
 	t.Helper()
 	out, code, stderr := platformPackagesRun(t, []string{"GOOS=" + goos}, args...)
@@ -89,7 +73,6 @@ func platformPackagesMust(t *testing.T, goos string, args ...string) []string {
 	return out
 }
 
-// platformPackagesGo runs go in dir with extra environment entries.
 func platformPackagesGo(t *testing.T, dir string, env []string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("go", args...)
@@ -104,13 +87,10 @@ func platformPackagesGo(t *testing.T, dir string, env []string, args ...string) 
 	return string(out)
 }
 
-// platformPackagesRel turns an import path into a repository-relative directory.
 func platformPackagesRel(module, importPath string) string {
 	return strings.TrimPrefix(importPath, module+"/")
 }
 
-// platformPackagesNameSuffix matches a file name that carries a GOOS or GOARCH
-// suffix, or _unix, in any of the forms the go command honors.
 func platformPackagesNameSuffix(t *testing.T, root string) *regexp.Regexp {
 	t.Helper()
 	seen := map[string]bool{"unix": true}
@@ -131,14 +111,12 @@ func platformPackagesNameSuffix(t *testing.T, root string) *regexp.Regexp {
 	return regexp.MustCompile(`_(` + alt + `)(_(` + alt + `))?(_test)?\.go$`)
 }
 
-// TestPlatformPackagesLinuxOnlyMeetTheRule checks every platform-neutral package
-// against the classification rule written at the top of the script.
 func TestPlatformPackagesLinuxOnlyMeetTheRule(t *testing.T) {
 	platformPackagesSkip(t)
 	root := platformPackagesRoot(t)
 	module := strings.TrimSpace(platformPackagesGo(t, root, nil, "list", "-m"))
 	suffix := platformPackagesNameSuffix(t, root)
-	// The union over all platforms: a package only one platform sees is listed too.
+
 	listed := map[string]bool{}
 	var linuxOnly []string
 	for _, goos := range platformPackagesGOOS {
@@ -189,8 +167,7 @@ func TestPlatformPackagesLinuxOnlyMeetTheRule(t *testing.T) {
 					}
 				}
 			}
-			// The macOS and Windows import graphs are the ones that matter for this
-			// rule; the Linux one is checked too, because the daily job runs there.
+
 			for _, goos := range platformPackagesGOOS {
 				deps := platformPackagesGo(t, root, []string{"GOOS=" + goos},
 					"list", "-test", "-deps", "-f", "{{if not .Standard}}{{.ImportPath}}{{end}}", "./"+rel)
@@ -210,9 +187,6 @@ func TestPlatformPackagesLinuxOnlyMeetTheRule(t *testing.T) {
 	}
 }
 
-// TestPlatformPackagesPartition checks, for the package list of each platform,
-// that the platform-neutral list, the operating-system list and the packages of
-// the other macOS and Windows steps are disjoint and together cover go list ./....
 func TestPlatformPackagesPartition(t *testing.T) {
 	platformPackagesSkip(t)
 	root := platformPackagesRoot(t)
@@ -244,12 +218,11 @@ func TestPlatformPackagesPartition(t *testing.T) {
 				t.Errorf("the lists name %d packages, go list ./... has %d", len(owner), len(all))
 			}
 
-			// Entries that end in a slash match a prefix and the others match exactly.
 			for _, want := range []struct {
 				importPath string
 				group      string
 			}{
-				{module + "/internal/statemachine/dispatch", "linux-only"},
+				{module + "/internal/statemachine/executionledger", "linux-only"},
 				{module + "/internal/version", "linux-only"},
 				{module + "/internal/i18n", "linux-only"},
 				{module + "/internal/remote", "other steps"},
@@ -264,8 +237,6 @@ func TestPlatformPackagesPartition(t *testing.T) {
 	}
 }
 
-// TestPlatformPackagesFailLoudly checks that a failing go list and a bad
-// argument end the script with a non-zero status instead of a short list.
 func TestPlatformPackagesFailLoudly(t *testing.T) {
 	platformPackagesSkip(t)
 	fakeBin := t.TempDir()

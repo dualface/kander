@@ -23,7 +23,6 @@ import (
 
 func seenAtOnce(context.Context, string) (bool, error) { return true, nil }
 
-// replayRig is a request typed by the harness worker behind a test gateway.
 type replayRig struct {
 	g     *gatewayTap
 	h     *harness
@@ -41,8 +40,6 @@ func newReplayRig(t *testing.T, slug string, reply func(gatewaySend, int) gatewa
 	return &replayRig{g: g, h: h, p: p, c: c, r: h.request(c, "a request answered through the gateway"), files: h.countRequestFiles()}
 }
 
-// typeAndAcknowledge types the request in one work round, lets the observer
-// see the acknowledgement at its first probe and waits for the result.
 func (rig *replayRig) typeAndAcknowledge(t *testing.T) {
 	t.Helper()
 	polls := controlPolls(rig.h, seenAtOnce)
@@ -51,8 +48,6 @@ func (rig *replayRig) typeAndAcknowledge(t *testing.T) {
 	ackResultOf(t, rig.h.loop.deliveries[keyOf(rig.c)], rig.r.ID)
 }
 
-// requireNoRedelivery checks that replays typed nothing and created no request
-// file after the first delivery.
 func (rig *replayRig) requireNoRedelivery(t *testing.T) {
 	t.Helper()
 	if len(rig.h.lines) != 1 || rig.files.Load() != 1 {
@@ -60,10 +55,6 @@ func (rig *replayRig) requireNoRedelivery(t *testing.T) {
 	}
 }
 
-// scenarioP brings the rig to the state of PMQA-001: the typed note committed
-// with its reply lost, the result refused with a revision conflict, and the
-// fallback committed by Kander with a failed audit. It returns the first send
-// of the fallback.
 func scenarioP(t *testing.T, slug string, fallbackMode gatewayMode) (*replayRig, gatewaySend) {
 	t.Helper()
 	results := 0
@@ -167,108 +158,6 @@ func TestTypedNoteIsReplayedAfterAFailedAudit(t *testing.T) {
 	rig.g.requireContentKeys(t, rig.c, rig.r.ID)
 }
 
-// staleProposal creates a dispatch proposal and moves the card past the version
-// it binds.
-func staleProposal(t *testing.T, h *harness, p *client.Project, c remote.Credential, id string) api.CollabRequest {
-	t.Helper()
-	r := h.proposal(c, id, 0)
-	card, err := p.Show(t.Context(), c.TaskID)
-	testassert.NoErr(t, err)
-	testassert.NoErr(t, testassert.ErrOf(p.PutDocument(t.Context(), "progress-"+id, c.TaskID, api.Document{Path: "progress.md", Text: "Later version", ExpectedRevision: card.Revision}, c.Claim())))
-	return r
-}
-
-func TestStaleRejectionIsReplayedAfterAFailedAudit(t *testing.T) {
-	g := newGateway(func(send gatewaySend, prior int) gatewayReply {
-		if send.answer.Note == staleNote && prior == 0 {
-			return gatewayReply{mode: gatewayAuditFails}
-		}
-		return gatewayReply{}
-	})
-	h := g.harness(t)
-	p, c := h.claimed("stale-audit", true)
-	r := staleProposal(t, h, p, c, "stale-audit")
-	h.workAfter(16 * time.Second)
-	h.workAfter(answerBackoffFirst)
-	sends := g.sendsOf(r.ID, staleNote)
-	testassert.False(t, len(sends) != 2 || sends[0].key != "stale-"+c.ExecutionID+"-"+r.ID, "the stale rejection is replayed once under its key: %v", sends)
-	requireOneAttempt(t, "the stale rejection", sends)
-	testassert.Eq(t, g.audited(sends[0].key), 1, "the stale key is audited once: %d", g.audited(sends[0].key))
-	got := h.requests(c)[0]
-	testassert.False(t, got.Status != api.RequestRejected || got.Note != staleNote, "the proposal stays rejected as stale: %+v", got)
-	g.requireStableSends(t)
-}
-
-func expiredSends(g *gatewayTap, request string) []gatewaySend {
-	var found []gatewaySend
-	for _, send := range g.ofRequest(request) {
-		if strings.HasPrefix(send.answer.Note, expiredNote) {
-			found = append(found, send)
-		}
-	}
-	return found
-}
-
-func TestExpiredRejectionIsReplayedAfterAFailedAudit(t *testing.T) {
-	g := newGateway(func(send gatewaySend, prior int) gatewayReply {
-		if strings.HasPrefix(send.answer.Note, expiredNote) && prior == 0 {
-			return gatewayReply{mode: gatewayAuditFails}
-		}
-		return gatewayReply{}
-	})
-	h := g.harness(t)
-	_, c := h.claimed("expired-audit", true)
-	r := h.proposal(c, "expired-audit", 30*time.Second)
-	h.workAfter(31 * time.Second)
-	h.workAfter(answerBackoffFirst)
-	sends := expiredSends(g, r.ID)
-	testassert.False(t, len(sends) != 2 || sends[0].key != expiredKey(c.ExecutionID, r.ID, sends[0].answer.Note), "the expired rejection is replayed once under its key: %v", sends)
-	requireOneAttempt(t, "the expired rejection", sends)
-	testassert.Eq(t, g.audited(sends[0].key), 1, "the expired key is audited once: %d", g.audited(sends[0].key))
-	got := h.requests(c)[0]
-	testassert.False(t, got.Status != api.RequestRejected || got.Note != sends[0].answer.Note, "the proposal stays rejected with the original note: %+v", got)
-	g.requireStableSends(t)
-}
-
-// While a rejection is open, a later round neither sends another one nor
-// sends the open one twice, even when the note of a new rejection would carry
-// the blocked suffix the first one lacked.
-func TestAnOpenRejectionIsNotSentAgainByTheDelivery(t *testing.T) {
-	g := newGateway(func(send gatewaySend, prior int) gatewayReply {
-		if strings.HasPrefix(send.answer.Note, expiredNote) {
-			return gatewayReply{mode: gatewayRefuse, status: http.StatusServiceUnavailable, code: api.CodeNotReady}
-		}
-		return gatewayReply{}
-	})
-	h := g.harness(t)
-	_, c := h.claimed("expired-dedupe", true)
-	h.request(c, "a plain request that blocks the delivery")
-	h.target(errNoIdentity)
-	r := h.proposal(c, "expired-dedupe", 30*time.Second)
-	h.workAfter(31 * time.Second)
-	for rounds := 1; len(expiredSends(g, r.ID)) < 10; rounds++ {
-		before := len(expiredSends(g, r.ID))
-		h.workAfter(answerBackoffMax)
-		sent := len(expiredSends(g, r.ID)) - before
-		testassert.False(t, sent > 1, "round %d sent %d rejections", rounds, sent)
-		open := 0
-		for _, a := range h.openAttempts(c) {
-			if a.request == r.ID && a.kind == answerRejection {
-				open++
-			}
-		}
-		testassert.Eq(t, open, 1, "round %d keeps %d open rejections, want one", rounds, open)
-		testassert.False(t, rounds > 20, "the rejection is not replayed")
-	}
-	testassert.True(t, testassert.OkOf(h.blockOf()), "the delivery blocked while the rejection was replayed")
-	// The note of a rejection made now would carry the blocked suffix; every
-	// send is still the first rejection.
-	requireOneAttempt(t, "the rejection", expiredSends(g, r.ID))
-	g.requireStableSends(t)
-}
-
-// Without an embedder, a fallback whose reply was lost is replayed, and the
-// replay still logs the unconfirmed result.
 func TestPureKanderLogsTheReplayedUnconfirmedFallback(t *testing.T) {
 	var typed, unconfirmed atomic.Int32
 	lose := func(w http.ResponseWriter, r *http.Request, next http.Handler) {
@@ -327,8 +216,6 @@ func TestRestartLoopClosesTheRequestFilesOfTheOldLoop(t *testing.T) {
 	requireRequestDirRemoved(t, dir)
 }
 
-// Scenario R1: the worker starts again after the fallback committed and its
-// audit failed.
 func TestRestartReplaysTheCommittedFallback(t *testing.T) {
 	rig, fallback := scenarioP(t, "restart-r1", gatewayAuditFails)
 	rig.h.restartLoop()
@@ -340,7 +227,7 @@ func TestRestartReplaysTheCommittedFallback(t *testing.T) {
 		t.Fatalf("the first round of the new loop sends the fallback once, as it was: %v", sends[results:])
 	}
 	testassert.Eq(t, rig.g.audited(fallback.key), 1, "the fallback key is audited once: %d", rig.g.audited(fallback.key))
-	// The rebuilt typed note is the one sent before the restart.
+
 	requireOneAttempt(t, "the typed note", rig.g.sendsOf(rig.r.ID, typedNote))
 	rig.h.workAfter(answerBackoffMax)
 	rig.h.workAfter(answerBackoffMax)
@@ -353,8 +240,6 @@ func TestRestartReplaysTheCommittedFallback(t *testing.T) {
 	rig.g.requireContentKeys(t, rig.c, rig.r.ID)
 }
 
-// Scenario R2: the typed note and the result committed; only the audit of the
-// typed note failed when the worker starts again.
 func TestRestartReplaysTheTypedNoteBeforeTheResult(t *testing.T) {
 	rig := newReplayRig(t, "restart-r2", func(send gatewaySend, prior int) gatewayReply {
 		if send.answer.Note == typedNote && prior == 0 {
@@ -373,8 +258,7 @@ func TestRestartReplaysTheTypedNoteBeforeTheResult(t *testing.T) {
 	typed = rig.g.sendsOf(rig.r.ID, typedNote)
 	testassert.False(t, len(typed) != 2 || typed[1].answer.ExpectedRevision != current.Revision-2, "the new loop rebuilds the typed note two revisions back: %v", typed)
 	requireOneAttempt(t, "the typed note", typed)
-	// The rebuilt result is the fallback that committed before the restart:
-	// the first result was refused, and every later one is that fallback.
+
 	results := rig.g.sendsOf(rig.r.ID, ackedNote)
 	testassert.False(t, len(results) != 3 || results[1].status != http.StatusOK, "the committed fallback is rebuilt once: %v", results)
 	requireOneAttempt(t, "the result", results[1:])
@@ -387,8 +271,6 @@ func TestRestartReplaysTheTypedNoteBeforeTheResult(t *testing.T) {
 	rig.g.requireStableSends(t)
 }
 
-// Scenario R3: an older worker answered with random keys, so no content key
-// was ever used and every rebuilt answer is refused.
 func TestRestartAfterAnOlderWorkerChangesNothing(t *testing.T) {
 	g := newGateway(nil)
 	h := g.harness(t)
@@ -419,9 +301,6 @@ func TestRestartAfterAnOlderWorkerChangesNothing(t *testing.T) {
 	}
 }
 
-// fakeTarget is the target resolution of a test: it fails with err while err is set,
-// takes cost of the fake clock, and records when it was called and what its
-// prompt typed.
 type fakeTarget struct {
 	h       *harness
 	mu      sync.Mutex
@@ -479,9 +358,6 @@ func (p *fakeTarget) typedLines() []string {
 	return slices.Clone(p.typed)
 }
 
-// workAfter lets d of the fake clock pass and runs one work step of every
-// credential. The renewals continue through the wait, so the lease stays active;
-// the step runs once, at the end, whatever the renewal interval.
 func (h *harness) workAfter(d time.Duration) {
 	h.t.Helper()
 	for left := d; left > 0; {
@@ -500,14 +376,12 @@ func (h *harness) workAfter(d time.Duration) {
 	testassert.NoErr(h.t, testassert.ErrOf(h.loop.workRound(h.t.Context())))
 }
 
-// logs routes the log of the harness worker into a sink.
 func (h *harness) logs() *logSink {
 	sink := &logSink{}
 	h.loop.o.Logger = slog.New(slog.NewJSONHandler(sink, nil))
 	return sink
 }
 
-// findAll returns every log record with the message.
 func (s *logSink) findAll(msg string) []map[string]any {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -521,15 +395,13 @@ func (s *logSink) findAll(msg string) []map[string]any {
 	return found
 }
 
-// blockOf is the blocked state of the only credential.
 func (h *harness) blockOf() (blockState, bool) {
 	return h.loop.blockOf(keyOf(h.credential()))
 }
 
-// request creates a plain request for the task and returns it.
 func (h *harness) request(c remote.Credential, message string) api.CollabRequest {
 	h.t.Helper()
-	r, err := h.project("host-b").CreateRequest(h.t.Context(), "", c.TaskID, api.NewCollabRequest{Kind: api.RequestFix, Message: message, TargetGeneration: c.Generation})
+	r, err := h.project("host-b").CreateRequest(h.t.Context(), "", c.TaskID, api.NewCollabRequest{Kind: api.RequestNote, Message: message, TargetGeneration: c.Generation})
 	testassert.NoErr(h.t, err)
 	return r
 }
@@ -585,8 +457,6 @@ func TestBackoffGrowsPerFailureInARow(t *testing.T) {
 	}
 }
 
-// The failure counts of the first six rows are covered by
-// TestBackoffGrowsPerFailureInARow; this pins that the wait stays at the cap.
 func TestBackoffStaysAtTheCap(t *testing.T) {
 	testassert.Eq(t, blockBackoff(40), blockBackoffMax, "backoff after 40 failures")
 }
@@ -642,8 +512,6 @@ func TestTypingFailureStaysUncertainAndKeepsTheBlock(t *testing.T) {
 	}
 }
 
-// refuseAnswers fails every request answer at the transport while armed, as a
-// server that is busy or down would.
 func refuseAnswers(armed *atomic.Bool, status int, code string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -677,10 +545,6 @@ func TestRefusedReservationTypesNothingAndLeavesTheBlockAlone(t *testing.T) {
 	testassert.Eq(t, len(pr.typedLines()), 1, "the next round tries again")
 }
 
-// A resolution may take as long as the work step allows; the reservation and the
-// acknowledgement after it still get their own time. The outcome of the renewal
-// is not under test: its call budget is the short interval of real time, which a
-// loaded machine can exceed, so the work step is owed directly.
 func TestReservationFollowsASlowResolution(t *testing.T) {
 	const renew = 300 * time.Millisecond
 	h := newHarnessRenewing(t, renew)
@@ -710,8 +574,6 @@ func TestAWorkerThatStartsAgainResolvesAtOnce(t *testing.T) {
 	testassert.Eq(t, pr.count(), 1, "a new worker has no memory of the block")
 }
 
-// The block follows the credential: a credential that is gone or lost takes its
-// state with it.
 func TestTheBlockEndsWithItsCredential(t *testing.T) {
 	h := newHarness(t)
 	_, c := h.claimed("gone", true)
@@ -732,11 +594,10 @@ func TestTargetChangeAndBackoffDecideTheGate(t *testing.T) {
 	h.loop.failResolution(key, "w1", "s1", "first", start, 0)
 	state := h.loop.failResolution(key, "w1", "s1", "again", start.Add(30*time.Second), 0)
 	testassert.False(t, state.attempts != 2 || !state.since.Equal(start), "a failure against the same target counts up: %+v", state)
-	testassert.False(t, h.loop.canResolve(key, start.Add(31*time.Second), "w1", "s1", time.Time{}), "the backoff of 60 seconds is still running")
-	testassert.False(t, !h.loop.canResolve(key, start.Add(31*time.Second), "w2", "s1", time.Time{}) || !h.loop.canResolve(key, start.Add(31*time.Second), "w1", "s2", time.Time{}), "a card that names another target is tried at once")
+	testassert.False(t, h.loop.canResolve(key, start.Add(31*time.Second), "w1", "s1"), "the backoff of 60 seconds is still running")
+	testassert.False(t, !h.loop.canResolve(key, start.Add(31*time.Second), "w2", "s1") || !h.loop.canResolve(key, start.Add(31*time.Second), "w1", "s2"), "a card that names another target is tried at once")
 	state = h.loop.failResolution(key, "w2", "s1", "other", start.Add(31*time.Second), 0)
 	testassert.False(t, state.attempts != 1 || !state.since.Equal(start) || !state.next.Equal(start.Add(61*time.Second)), "a new target counts from one and keeps the start of the block: %+v", state)
-	testassert.True(t, h.loop.canResolve(key, start.Add(32*time.Second), "w2", "s1", start.Add(32*time.Second)), "a dispatch deadline that has come opens the gate")
 }
 
 func TestDelayedExecutionsKeepTheirStateAndGoFirstNextRound(t *testing.T) {

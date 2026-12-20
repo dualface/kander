@@ -254,8 +254,8 @@ func TestLocalBindingScanAllowsNewProjectRegistration(t *testing.T) {
 	answer := awaitBinding(t, done)
 	testassert.False(t, answer.status != http.StatusOK || answer.project(t).Remote != bindingLocal(), "registration: %d %s", answer.status, answer.body)
 
-	var reg registry
-	testassert.NoErr(t, json.Unmarshal(bindingRegistryBytes(t, f), &reg))
+	reg, _, readErr := readRegistryState(f.data)
+	testassert.NoErr(t, readErr)
 
 	remotes := map[string]string{}
 	for _, p := range reg.Projects {
@@ -342,8 +342,8 @@ func TestLocalBindingShutdownDuringScan(t *testing.T) {
 	case <-limit.C:
 		t.Fatal("shutdown did not finish within 10 seconds")
 	}
-	var reg registry
-	testassert.NoErr(t, json.Unmarshal(bindingRegistryBytes(t, f), &reg))
+	reg, _, readErr := readRegistryState(f.data)
+	testassert.NoErr(t, readErr)
 
 	for _, p := range reg.Projects {
 		testassert.False(t, p.Name == "golf" && p.Remote != "", "shutdown let the binding through: %+v", p)

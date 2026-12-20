@@ -1,5 +1,4 @@
 import KanderFormal.Proofs.ServerClaim
-import KanderFormal.Proofs.ServerGroupLease
 import KanderFormal.Proofs.ServerIntegration
 import KanderFormal.Proofs.ServerIntegrationFlow
 
@@ -42,17 +41,14 @@ theorem publication_boundary_startup_leases_prevent_takeover (p : Params)
     (t0 deltaIdx deltaOthers ttl tReq : Nat)
     (_httl : ttl > 0)
     (hreq : tReq < t0 + deltaIdx + deltaOthers + ttl)
-    (expTask expGroup expInt : Nat)
+    (expTask expInt : Nat)
     (cl : ServerClaim.Cl) (hclActive : cl.st = 2)
     (clPend : ServerClaim.Cl) (hpend : clPend.st = 1 ∧ clPend.held = true)
-    (gl : ServerGroupLease.Gl) (hglActive : gl.st = 1)
     (it : ServerIntegration.It) (hitActive : it.st = 1) :
     let tPub := t0 + deltaIdx + deltaOthers
     let expTask' := extendStartupLease tPub ttl (extendStartupLease t0 ttl expTask)
-    let expGroup' := extendStartupLease tPub ttl (extendStartupLease t0 ttl expGroup)
     let expInt' := extendStartupLease tPub ttl (extendStartupLease t0 ttl expInt)
     let clAtReq : ServerClaim.Cl := { cl with live := liveAt tReq expTask' }
-    let glAtReq : ServerGroupLease.Gl := { gl with live := liveAt tReq expGroup' }
     let itAtReq : ServerIntegration.It := { it with live := liveAt tReq expInt' }
     step Machines.ServerClaim.serverClaimMachine p (ServerClaim.enc clPend)
       ⟨"reconcile", [boolV true]⟩ = some (ServerClaim.enc ⟨true, 2, clPend.gen, true⟩) ∧
@@ -62,12 +58,6 @@ theorem publication_boundary_startup_leases_prevent_takeover (p : Params)
      ∀ expected g tg fresh,
        step Machines.ServerClaim.serverClaimMachine p (ServerClaim.enc clAtReq)
          ⟨"takeover", [natV expected, boolV fresh, boolV false, natV g, natV tg]⟩ = none) ∧
-    (liveAt tReq expGroup' = true ∧
-     step Machines.ServerGroupLease.serverGroupLeaseMachine p (ServerGroupLease.enc gl) ⟨"startup", []⟩ =
-       some (ServerGroupLease.enc glAtReq) ∧
-     ∀ hdr g tg sc ex ro de,
-       step Machines.ServerGroupLease.serverGroupLeaseMachine p (ServerGroupLease.enc glAtReq)
-         ⟨"claim", [boolV hdr, natV g, natV tg, boolV false, boolV sc, natV ex, boolV ro, boolV de]⟩ = none) ∧
     (liveAt tReq expInt' = true ∧
      step Machines.ServerIntegration.serverIntegrationMachine p (ServerIntegration.enc it) ⟨"startup", []⟩ =
        some (ServerIntegration.enc itAtReq) ∧
@@ -77,11 +67,9 @@ theorem publication_boundary_startup_leases_prevent_takeover (p : Params)
            natV ag, enumV pu, boolV ct]⟩ = none) := by
   have hlt : liveAt tReq (extendStartupLease (t0 + deltaIdx + deltaOthers) ttl (extendStartupLease t0 ttl expTask)) = true :=
     liveAt_extendStartupLease _ ttl _ tReq hreq
-  have hlg : liveAt tReq (extendStartupLease (t0 + deltaIdx + deltaOthers) ttl (extendStartupLease t0 ttl expGroup)) = true :=
-    liveAt_extendStartupLease _ ttl _ tReq hreq
   have hli : liveAt tReq (extendStartupLease (t0 + deltaIdx + deltaOthers) ttl (extendStartupLease t0 ttl expInt)) = true :=
     liveAt_extendStartupLease _ ttl _ tReq hreq
-  refine ⟨?_, ⟨hlt, ?_, ?_⟩, ⟨hlg, ?_, ?_⟩, ⟨hli, ?_, ?_⟩⟩
+  refine ⟨?_, ⟨hlt, ?_, ?_⟩, ⟨hli, ?_, ?_⟩⟩
   · rw [ServerClaim.step_reconcile p clPend (by omega) true]
     simp [ServerClaim.reconciled, hpend.1, hpend.2]
   · rw [ServerClaim.step_startup]; simp [hclActive, hlt]
@@ -90,9 +78,6 @@ theorem publication_boundary_startup_leases_prevent_takeover (p : Params)
     have hv : ServerClaim.Valid { cl with live := liveAt tReq (extendStartupLease (t0 + deltaIdx + deltaOthers) ttl (extendStartupLease t0 ttl expTask)) } :=
       ⟨hclActive, hlt⟩
     simp [hv]
-  · rw [ServerGroupLease.step_startup]; simp [hglActive, hlg]
-  · intro hdr g tg sc ex ro de
-    exact ServerGroupLease.claim_valid_refused p _ hdr g tg sc ex ro de ⟨hglActive, hlg⟩
   · rw [ServerIntegration.step_startup]; simp [hitActive, hli]
   · intro eg er rg rr se ac am ag pu ct
     exact ServerIntegration.claim_valid_refused p _ eg er rg rr se ac am ag pu ct ⟨hitActive, hli⟩

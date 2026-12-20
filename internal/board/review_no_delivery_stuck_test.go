@@ -405,7 +405,7 @@ func TestReviewPlanEmptyRange(t *testing.T) {
 
 func recoveryMember(t *testing.T, root, slug string) string {
 	t.Helper()
-	s := coordinatorCard(t, root, slug)
+	s := dispatchCard(t, root, slug)
 	testassert.NoErr(t, testassert.ErrOf(MoveWithOptions(s.Entry, root, "working", MoveOptions{Owner: "codex", Decision: "测试决定"})))
 
 	return s.Entry.TaskID
@@ -417,90 +417,12 @@ func moveMember(t *testing.T, root, id, state string) {
 	testassert.NoErr(t, testassert.ErrOf(MoveEntry(s.Entry, root, state)))
 }
 
-func fixInput(t *testing.T, root, id, dispatch, base string, run ReviewRun, f ReviewFinding) DispatchInput {
-	t.Helper()
-	in := dispatchInput(transactionSnapshot(t, root, id), dispatch)
-	in.Kind, in.Base = "fix", base
-	in.Evidence.Fix = &DispatchFixBinding{BatchID: run.BatchID, Findings: []DispatchFindingReference{{FindingRef: FindingRef{run.RunID, f.ID}}}}
-	return in
-}
-
-func fixRound(t *testing.T, root string, in DispatchInput, run ReviewRun, f ReviewFinding, delivery string) Dispatch {
-	t.Helper()
-	d := prepareTestDispatch(t, root, in)
-	testassert.NoErr(t, testassert.ErrOf(dispatchMove(t, root, d, "working")))
-
-	s := transactionSnapshot(t, root, in.TaskID)
-	record := ReviewDisposition{RecordID: "fixed-" + strings.ToLower(f.ID), RunID: run.RunID, FindingID: f.ID, BatchID: run.BatchID, TaskID: in.TaskID, Author: "codex", ReportHash: run.Hashes["report.md"], Original: f.Text, Status: "fixed", Basis: "验证本卡修复", FixCommit: delivery, Verification: "测试验证", Authorization: &d.Authorization}
-	testassert.NoErr(t, SubmitReviewDisposition(root, record, s.Revision))
-
-	s = transactionSnapshot(t, root, in.TaskID)
-	testassert.NoErr(t, testassert.ErrOf(MoveWithOptions(s.Entry, root, "review", MoveOptions{Authorization: d.Authorization, DeliveryCommit: delivery})))
-
-	return d
-}
-
 func batchAdvance(t *testing.T, root, batchID, target, task string) ReviewBatchAdvance {
 	t.Helper()
 	b, err := ReadReviewBatch(root, batchID)
 	testassert.NoErr(t, err)
 
 	return ReviewBatchAdvance{BatchID: batchID, ExpectedRevision: b.Revision, Advance: ReviewAdvance{PreviousTarget: b.TargetCommit, Target: target, Reason: "接收同批修复", Deliveries: map[string]string{target: task}}}
-}
-
-func forceAdvance(t *testing.T, root string, x ReviewBatchAdvance, tasks []string) {
-	t.Helper()
-	testassert.NoErr(t, WithTransaction(root, reviewScope(tasks, false), func(tx *Transaction) error {
-		var b ReviewBatch
-		if _, err := readReviewJSON(tx, reviewBatchName(x.BatchID), &b); err != nil {
-			return err
-		}
-		b.Advances = append(b.Advances, x.Advance)
-		b.TargetCommit = x.Advance.Target
-		b.Revision++
-		if err := tx.PutGroup(reviewControlGroup, reviewBatchName(b.BatchID), reviewJSON(b)); err != nil {
-			return err
-		}
-		return syncPlannedBatchTarget(tx, b, reviewPlanTargetSyncRequest{Kind: "advance", PreviousTarget: x.Advance.PreviousTarget})
-	}))
-}
-
-type stuckBatch struct {
-	root     string
-	ids      []string
-	run      ReviewRun
-	findings []ReviewFinding
-	target   string
-	c        CoordinatorCheckpoint
-}
-
-func stuckRecoveryBatch(t *testing.T) stuckBatch {
-	t.Helper()
-	root := memBoard(t)
-	ids := []string{recoveryMember(t, root, "first"), recoveryMember(t, root, "second"), recoveryMember(t, root, "third")}
-	gatePlan(t, root, ids, archiveRequirements())
-	findings := emptyFindings()
-	items := map[string][]string{}
-	for i, id := range ids {
-		f := ReviewFinding{ID: []string{"PM-01", "PM-02", "PM-03"}[i], Tier: "medium", Text: "需要修复", Evidence: "file.go:1"}
-		findings.Findings = append(findings.Findings, f)
-		items[f.ID] = []string{id}
-	}
-	run := gateRun(t, root, archiveInput(ids, "recovery-pmqa", "PMQA"), findings)
-	assignGate(t, root, run, items)
-	for _, id := range ids {
-		moveMember(t, root, id, "review")
-	}
-	c := coordinatorClaim(t, root, ids...)
-	targets := []string{strings.Repeat("c", 40), strings.Repeat("d", 40)}
-	for i, target := range targets {
-		fixRound(t, root, fixInput(t, root, ids[i], "fix-"+ids[i], run.Commit, run, findings.Findings[i]), run, findings.Findings[i], target)
-		c = coordinatorReconcile(t, root, c)
-	}
-	for i, target := range targets {
-		forceAdvance(t, root, batchAdvance(t, root, run.BatchID, target, ids[i]), ids)
-	}
-	return stuckBatch{root, ids, run, findings.Findings, targets[1], c}
 }
 
 func TestReviewAdvanceRefusesMissingAuthorDisposition(t *testing.T) {
@@ -554,108 +476,12 @@ func TestReviewAdvanceAcceptsDispositionedMechanicalFinding(t *testing.T) {
 	testassert.NoErr(t, AdvanceReviewBatch(root, batchAdvance(t, root, run.BatchID, next, id)))
 }
 
-func TestFixDispatchBindsRunOnAdvanceChain(t *testing.T) {
-	t.Parallel()
-	s := stuckRecoveryBatch(t)
-	in := fixInput(t, s.root, s.ids[2], "fix-third", s.target, s.run, s.findings[2])
-	testassert.NoErr(t, testassert.ErrOf(PrepareDispatch(s.root, in)), "third member's fix dispatch")
-}
-
-func TestFixDispatchStillRejectsForeignRuns(t *testing.T) {
-	t.Parallel()
-	advanced := func(t *testing.T) (string, DispatchInput, ReviewRun, ReviewFinding) {
-		t.Helper()
-		root, in, run, f := fixBindingFixture(t)
-		next := strings.Repeat("c", 40)
-		forceAdvance(t, root, batchAdvance(t, root, run.BatchID, next, in.TaskID), []string{in.TaskID})
-		in.Base = next
-		return root, in, run, f
-	}
-	t.Run("off the chain", func(t *testing.T) {
-		root, in, run, _ := advanced(t)
-		testassert.NoErr(t, WithTransaction(root, reviewScope([]string{in.TaskID}, false), func(tx *Transaction) error {
-			var b ReviewBatch
-			if _, err := readReviewJSON(tx, reviewBatchName(run.BatchID), &b); err != nil {
-				return err
-			}
-			b.Advances[0].PreviousTarget = strings.Repeat("e", 40)
-			return tx.PutGroup(reviewControlGroup, reviewBatchName(run.BatchID), reviewJSON(b))
-		}))
-		testassert.Err(t, testassert.ErrOf(PrepareDispatch(root, in)), "run outside the advance chain accepted")
-	})
-	t.Run("other batch", func(t *testing.T) {
-		root, in, _, f := advanced(t)
-		findings := emptyFindings()
-		findings.Findings = []ReviewFinding{f}
-		input := archiveInput([]string{in.TaskID}, "stray-pmqa", "PMQA")
-		input.BatchID = "stray"
-
-		pointer := control(root, "groups", reviewControlGroup, "task-plans", in.TaskID+".json")
-		saved, err := boardReadPathBytes(pointer)
-		testassert.NoErr(t, err)
-		testassert.NoErr(t, boardRemovePath(pointer))
-
-		prepared, _, err := PrepareReviewRun(root, input, archiveRequirements(), nil, archiveOriginals(), "test")
-		testassert.NoErr(t, err)
-		testassert.NoErr(t, boardWriteFile(pointer, saved, 0o600))
-
-		prepared.LaunchStatus, prepared.ExecutionStatus = "started", "ok"
-		if prepared, err = FinalizeReviewRun(root, prepared, structuredReport(findings)); err != nil {
-			t.Fatal(err)
-		}
-		stray := publishRun(t, root, prepared.RunID)
-		assignGate(t, root, stray, map[string][]string{f.ID: {in.TaskID}})
-		in.Evidence.Fix.Findings[0].RunID = stray.RunID
-		testassert.ErrContains(t, testassert.ErrOf(PrepareDispatch(root, in)), stray.RunID+"/"+f.ID, "run of another batch")
-	})
-	t.Run("superseded", func(t *testing.T) {
-		root, in, run, _ := advanced(t)
-		input := archiveInput([]string{in.TaskID}, "successor", "PMQA")
-		input.Commit = in.Base
-		input.PreviousRunID, input.ReviewedCommit = run.RunID, run.Commit
-		gateRun(t, root, input, emptyFindings())
-		if _, err := PrepareDispatch(root, in); err == nil || !strings.Contains(err.Error(), run.RunID+"/PM-01") || !strings.Contains(err.Error(), "successor") {
-			t.Fatalf("superseded run: %v", err)
-		}
-	})
-	t.Run("task outside the run", func(t *testing.T) {
-		root := memBoard(t)
-		ids := []string{recoveryMember(t, root, "member"), recoveryMember(t, root, "other")}
-		gatePlan(t, root, ids, archiveRequirements())
-		f := ReviewFinding{ID: "PM-01", Tier: "medium", Text: "需要修复", Evidence: "file.go:1"}
-		findings := emptyFindings()
-		findings.Findings = []ReviewFinding{f}
-		run := gateRun(t, root, archiveInput(ids, "member-pmqa", "PMQA"), findings)
-		assignGate(t, root, run, map[string][]string{f.ID: {ids[0]}})
-		for _, id := range ids {
-			moveMember(t, root, id, "review")
-		}
-		next := strings.Repeat("c", 40)
-		forceAdvance(t, root, batchAdvance(t, root, run.BatchID, next, ids[0]), ids)
-		testassert.Err(t, testassert.ErrOf(PrepareDispatch(root, fixInput(t, root, ids[1], "foreign-task", next, run, f))), "finding bound to a member it is not assigned to")
-	})
-}
-
-func TestStuckBatchRecoversThroughAdvanceChain(t *testing.T) {
-	t.Parallel()
-	s := stuckRecoveryBatch(t)
-	delivery := strings.Repeat("e", 40)
-	in := fixInput(t, s.root, s.ids[2], "fix-third", s.target, s.run, s.findings[2])
-	fixRound(t, s.root, in, s.run, s.findings[2], delivery)
-	c := coordinatorReconcile(t, s.root, s.c)
-	testassert.NoErr(t, AdvanceReviewBatch(s.root, batchAdvance(t, s.root, s.run.BatchID, delivery, s.ids[2])))
-	testassert.Err(t, ValidateDispatchEvidence(s.root, in.TaskID, in.ID), "old fix still sendable after the target moved")
-
-	c = coordinatorReconcile(t, s.root, c)
-	input := archiveInput(s.ids, "recovery-incremental", "PMQA")
-	input.Commit = delivery
-	input.PreviousRunID, input.ReviewedCommit = s.run.RunID, s.run.Commit
-	passing := gateRun(t, s.root, input, emptyFindings())
-	assignGate(t, s.root, passing, map[string][]string{})
-	testassert.NoErr(t, testassert.ErrOf(gateClose(t, s.root, map[string]ReviewRoleConclusion{"PMQA": passRole(passing)})))
-
-	c = coordinatorReconcile(t, s.root, c)
-	for _, id := range s.ids {
-		testassert.False(t, c.Members[id].Review == nil || c.Members[id].Review.Status != "closed", "member %s not closed: %+v", id, c.Members[id].Review)
-	}
+func fixBindingFixture(t *testing.T) (string, Entry, ReviewRun, ReviewFinding) {
+	t.Helper()
+	root, id, _ := seedGateBoard(t, "binding", archiveRequirements())
+	f := ReviewFinding{ID: "PM-01", Tier: "medium", Text: "需要修复", Evidence: "file.go:1"}
+	run := gateRun(t, root, archiveInput([]string{id}, "pm-binding", "PMQA"), findingsWith([]ReviewFinding{f}))
+	assignGate(t, root, run, map[string][]string{f.ID: {id}})
+	s := mustMoveID(t, root, id, "review")
+	return root, s.Entry, run, f
 }

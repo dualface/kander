@@ -9,13 +9,9 @@ import (
 	"testing"
 
 	"github.com/dualface/kander/v2/api"
-	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/remote"
 )
 
-// reclaimRepo is a self-claimed card ready for done, run from the main
-// worktree of a repository that holds its generation-1 task worktree with the
-// intent record a start writes.
 type reclaimRepo struct {
 	session            *remote.Session
 	task               api.Task
@@ -32,7 +28,7 @@ func newReclaimRepo(t *testing.T, slug string) reclaimRepo {
 	}
 	task = readyServiceCard(t, session, task)
 	closeNonGitFixturePlan(t, session, task)
-	recordNoResidualsFixture(t, session, task, board.ExecutionAuthorization{})
+	recordNoResidualsFixture(t, session, task)
 	repo, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
@@ -89,8 +85,6 @@ func (r reclaimRepo) exists() bool {
 	return err == nil
 }
 
-// A card completed from the main worktree loses its task worktree and branch at
-// once: the claim the move released does not keep it.
 func TestServiceCLIDoneReclaimsTheTaskWorktree(t *testing.T) {
 	r := newReclaimRepo(t, "reclaim-done")
 	output := r.done(t)
@@ -108,7 +102,6 @@ func TestServiceCLIDoneReclaimsTheTaskWorktree(t *testing.T) {
 	}
 }
 
-// The notices name the worktrees that stay.
 func TestServiceCLIDoneNamesTheKeptTaskWorktree(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -123,8 +116,6 @@ func TestServiceCLIDoneNamesTheKeptTaskWorktree(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, func(r reclaimRepo) string { return "kept task worktree " + r.task.TaskID + "/g1: " }},
-		// Another repository cannot hold the worktree: nothing is said and
-		// the worker takes it later.
 		{"another repository", func(t *testing.T, r reclaimRepo) {
 			other := t.TempDir()
 			if out, err := exec.Command("git", "-C", other, "init", "-q").CombinedOutput(); err != nil {

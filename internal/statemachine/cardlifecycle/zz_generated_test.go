@@ -19,10 +19,8 @@ var vectorParams = []Params{
 var vectorEvents = []Event{
 	Move{}, Move{To: ColumnTodo}, Move{To: ColumnWorking}, Move{To: ColumnReview}, Move{To: ColumnDone},
 	Move{To: ColumnArchived, Member: true}, Move{To: ColumnArchived}, Move{To: ColumnTrash, Member: true},
-	Move{To: ColumnHandedOff}, Rollback{ToTodo: true, Owns: true}, Rollback{Owns: true}, Rollback{ToTodo: true},
-	DispatchMove{Authorized: true}, DispatchMove{}, Recover{Cas: true, Blocked: true, Unbound: true, Settled: true},
-	Recover{Cas: true, Blocked: true, Unbound: true}, Update{}, Update{Change: ChangeTicks}, Update{Change: ChangeOther},
-	Update{Change: ChangeOther, Decision: true},
+	Move{To: ColumnHandedOff}, Rollback{ToTodo: true, Owns: true}, Rollback{Owns: true}, Rollback{ToTodo: true}, Update{},
+	Update{Change: ChangeTicks}, Update{Change: ChangeOther}, Update{Change: ChangeOther, Decision: true},
 }
 
 func encodeParams(p Params) string {
@@ -46,10 +44,6 @@ func encodeEvent(e Event) string {
 		return vectortest.Event("move", "to", vectortest.Str(columnNames[ev.To]), "member", vectortest.Bool(ev.Member))
 	case Rollback:
 		return vectortest.Event("rollback", "toTodo", vectortest.Bool(ev.ToTodo), "owns", vectortest.Bool(ev.Owns))
-	case DispatchMove:
-		return vectortest.Event("dispatchMove", "authorized", vectortest.Bool(ev.Authorized))
-	case Recover:
-		return vectortest.Event("recover", "cas", vectortest.Bool(ev.Cas), "blocked", vectortest.Bool(ev.Blocked), "unbound", vectortest.Bool(ev.Unbound), "settled", vectortest.Bool(ev.Settled))
 	case Update:
 		return vectortest.Event("update", "change", vectortest.Str(changeNames[ev.Change]), "decision", vectortest.Bool(ev.Decision))
 	}

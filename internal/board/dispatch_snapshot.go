@@ -38,30 +38,6 @@ func snapshotDispatch(tx *Transaction, id, text string, revision uint64) (*Dispa
 		Accepted: d.Accepted, Completed: d.Completed}, nil
 }
 
-func (b Board) CurrentDispatch(id string) (*DispatchSummary, error) {
-	entry, err := Locate(b, id)
-	if err != nil {
-		return nil, err
-	}
-	if _, err = b.Document(entry.TaskID); err != nil {
-		return nil, err
-	}
-	if b.dispatches == nil {
-		return nil, kanbanError("board.transaction_invalid", "dispatch facts not captured")
-	}
-	if err = b.dispatchErrors[entry.TaskID]; err != nil {
-		return nil, err
-	}
-	original := b.dispatches[entry.TaskID]
-	if original == nil {
-		return nil, nil
-	}
-	result := *original
-	result.Accepted = copyDispatchReceipt(original.Accepted)
-	result.Completed = copyDispatchReceipt(original.Completed)
-	return &result, nil
-}
-
 func copyDispatchReceipt(original *DispatchReceipt) *DispatchReceipt {
 	if original == nil {
 		return nil

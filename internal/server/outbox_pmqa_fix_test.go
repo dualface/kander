@@ -653,9 +653,9 @@ func TestPMQA008ReviewFindingUpdatedTruncatesLargeMemberList(t *testing.T) {
 	for i := range ids {
 		ids[i] = fmt.Sprintf("20261215-member-%03d-task", 70-i)
 	}
-	ev, err := newReviewFindingUpdatedEvent(api.Project{ID: "p-test", Name: "test"}, "assign", "batch-1", "run-1", "20261215-large-group", ids, 3, 0, defaultAPIOrigin, "coordinator", time.Now().UTC())
+	ev, err := newReviewFindingUpdatedEvent(api.Project{ID: "p-test", Name: "test"}, "assign", "batch-1", "run-1", ids, 3, 0, defaultAPIOrigin, "owner", time.Now().UTC())
 	testassert.NoErr(t, err)
-	testassert.False(t, ev.GroupID != "20261215-large-group" || ev.TaskID != "", "unexpected scope: group=%q task=%q", ev.GroupID, ev.TaskID)
+	testassert.False(t, ev.GroupID != "" || ev.TaskID != "", "unexpected scope: group=%q task=%q", ev.GroupID, ev.TaskID)
 
 	var payload struct {
 		Action             string   `json:"action"`

@@ -147,34 +147,8 @@ type snippetRef struct {
 }
 
 var (
-	executeSingleSnippet      = snippetRef{"snippets/execute-single.md", "before executing the card"}
-	executeGroupMemberSnippet = snippetRef{"snippets/execute-group-member.md", "for what a task group member does differently"}
-	orchestrateSessionSnippet = snippetRef{"snippets/orchestrate-sessions.md", "before orchestrating"}
-	orchestrateStartSnippet   = snippetRef{"snippets/orchestrate-start.md", "before starting a task group; later phase snippets are listed in KANDER-LOADING-RULES.md \"Phase Snippets\""}
-	fixRoundSnippet           = snippetRef{"snippets/fix-round.md", "before handling the findings"}
-	gitSyncSnippet            = snippetRef{"snippets/git-sync.md", "before rebasing the task branch"}
-	wrapUpSnippet             = snippetRef{"snippets/wrap-up.md", "before wrapping up"}
+	executeSingleSnippet = snippetRef{"snippets/execute-single.md", "before executing the card"}
 )
-
-func executionSnippets(taskGroup string) []snippetRef {
-	refs := []snippetRef{executeSingleSnippet}
-	if taskGroup != "" {
-		refs = append(refs, executeGroupMemberSnippet)
-	}
-	return refs
-}
-
-func dispatchSnippets(kind string) []snippetRef {
-	switch kind {
-	case "fix":
-		return []snippetRef{fixRoundSnippet}
-	case "sync":
-		return []snippetRef{gitSyncSnippet, executeGroupMemberSnippet}
-	case "wrap-up":
-		return []snippetRef{wrapUpSnippet}
-	}
-	return nil
-}
 
 func phaseSnippets(paths config.InstallPaths, refs ...snippetRef) string {
 	root := "<rules root>"
@@ -200,7 +174,7 @@ func headedTaskFileInstruction(paths config.InstallPaths, kind, taskID, target s
 	return line, nil
 }
 
-func startAgentPrompt(taskID string, paths config.InstallPaths, taskGroup, cardText string) (string, error) {
+func startAgentPrompt(taskID string, paths config.InstallPaths, cardText string) (string, error) {
 	preamble, err := ruleLoadingWithLanguage(paths, cardText)
 	if err != nil {
 		return "", err
@@ -220,15 +194,11 @@ func startAgentPrompt(taskID string, paths config.InstallPaths, taskGroup, cardT
 		"Command":       commandName,
 		"TaskID":        taskID,
 		"Agents":        agents,
-		"Group":         taskGroup != "",
-		"PhaseSnippets": phaseSnippets(paths, executionSnippets(taskGroup)...),
+		"PhaseSnippets": phaseSnippets(paths, executeSingleSnippet),
 	})
 }
 
 func promptStatus(paths config.InstallPaths, taskID, state, cardText string) (string, error) {
-	if board.MetadataFrom(cardText, "DISPATCH_ID") != "" {
-		return render(paths, "dispatch-bound.md", nil)
-	}
 	return cardStateStatus(paths, taskID, state)
 }
 
@@ -251,7 +221,7 @@ func resumeData(taskID, message string, paths config.InstallPaths, state, cardTe
 	}
 	snippets := phaseSnippets(paths)
 	if state != "review" {
-		snippets = phaseSnippets(paths, executionSnippets(taskGroupFrom(cardText))...)
+		snippets = phaseSnippets(paths, executeSingleSnippet)
 	}
 	return map[string]any{
 		"Head":          head,

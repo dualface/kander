@@ -384,8 +384,6 @@ func sampleEventTypeForHook(patterns []string) string {
 				return api.EventTypeReviewClosed
 			case "request":
 				return api.EventTypeRequestCreated
-			case "dispatch":
-				return api.EventTypeDispatchChanged
 			default:
 				return prefix + ".event"
 			}

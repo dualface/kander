@@ -26,7 +26,6 @@ inductive Shell where
   | clientPublicationChecks
   | reviewFindings
   | reviewMechanical
-  | wrapUpWitness
   deriving DecidableEq, Repr
 
 def Shell.machine : Shell → Machine
@@ -51,7 +50,6 @@ def Shell.machine : Shell → Machine
   | .clientPublicationChecks => Machines.ClientPublicationRoute.checks
   | .reviewMechanical => Machines.ReviewMechanical.reviewMechanicalMachine
   | .reviewFindings => Machines.ReviewFindings.reviewFindingsMachine
-  | .wrapUpWitness => Machines.WrapUpWitness.wrapUpWitnessMachine
 
 def Shell.all : List Shell := [
   .clientReviewRuntime,
@@ -74,8 +72,7 @@ def Shell.all : List Shell := [
   .clientPublicationRoute,
   .clientPublicationChecks,
   .reviewFindings,
-  .reviewMechanical,
-  .wrapUpWitness]
+  .reviewMechanical]
 
 theorem Shell.enumerated (k : Shell) : k ∈ Shell.all := by cases k <;> decide
 
@@ -102,12 +99,8 @@ theorem Shell.typed (k : Shell) : k.machine.wellTyped = true := by
   | clientPublicationChecks => exact ClientPublicationRoute.checks_typed
   | reviewMechanical => exact ReviewMechanical.wellTyped
   | reviewFindings => exact ReviewFindings.wellTyped
-  | wrapUpWitness => exact WrapUpWitness.wellTyped
 
 def dedicatedMachines : List Machine := [
-  Machines.CoordinatorMember.coordMemberMachine,
-  Machines.CoordinatorEvidence.coordinatorEvidenceMachine,
-  Machines.Coordinator.coordinatorMachine,
   Machines.ExecutionLedger.executionLedgerMachine,
   Machines.ServerReceipt.serverReceiptMachine,
   Machines.CardManagement.cardManagementMachine,
@@ -144,11 +137,8 @@ def dedicatedMachines : List Machine := [
   Machines.ReviewPlan.reviewPlanMachine,
   Machines.CardLifecycle.cardLifecycleMachine,
   Machines.ServerClaim.serverClaimMachine,
-  Machines.ServerGroupLease.serverGroupLeaseMachine,
   Machines.ServerRequest.serverRequestMachine,
   Machines.ServerDelivery.serverDeliveryMachine,
-  Machines.ServerProposal.serverProposalMachine,
-  Machines.Dispatch.dispatchMachine,
   Machines.ReviewRun.reviewRunMachine,
   Machines.ReviewDisposition.reviewDispositionMachine,
   Machines.ServerIntegration.serverIntegrationMachine,

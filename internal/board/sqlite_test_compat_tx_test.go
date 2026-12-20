@@ -311,27 +311,6 @@ func (tx *Tx) CloseReviewBatch(req ReviewCloseRequest, gitEvidence ReviewGitEvid
 	return tx.CloseReviewBatchFull(req, gitEvidence)
 }
 
-func (tx *Tx) ClaimCoordinator(req CoordinatorClaim) (CoordinatorCheckpoint, error) {
-	return tx.ClaimCoordinatorFull(req)
-}
-
-func (tx *Tx) ReconcileCoordinator(_ context.Context, req CoordinatorReconcile, verify func(context.Context, CoordinatorGitFacts) error) (CoordinatorCheckpoint, error) {
-	cp, err := tx.ReconcileCoordinatorFull(req, verify)
-	var blocked *CoordinatorBlockedError
-	if errors.As(err, &blocked) {
-		return cp, nil
-	}
-	return cp, err
-}
-
-func (tx *Tx) RecoverCoordinator(req CoordinatorRecover, observed uint64) (CoordinatorCheckpoint, error) {
-	return tx.RecoverCoordinatorFull(req, observed)
-}
-
-func (tx *Tx) RemoveCoordinatorMember(req CoordinatorRemoveMember) (CoordinatorCheckpoint, error) {
-	return tx.RemoveCoordinatorMemberFull(req)
-}
-
 func (tx *Tx) BeginTaskStart(taskID string, input TaskStartInput) (Snapshot, ExecutionRecord, error) {
 	s, err := tx.Snapshot(taskID)
 	if err != nil {
@@ -468,39 +447,6 @@ func (tx *Tx) appendExecutionTransitionTx(t ExecutionTransition) error {
 	return tx.putGroupJSON(taskStartGroup, fmt.Sprintf("%s/transitions/%012d.json", t.TaskID, t.Seq), t)
 }
 
-func (tx *Tx) putDispatchTx(d Dispatch) error {
-	data, err := json.MarshalIndent(d, "", "  ")
-	if err != nil {
-		return err
-	}
-	return tx.PutDocumentNoBump(d.Input.TaskID, dispatchPath(d.Input.ID, "state"), append(data, '\n'))
-}
-
-func bindDispatchMetadata(text string, auth ExecutionAuthorization) (string, error) {
-	updated, err := setMetadata(text, "DISPATCH_ID", auth.DispatchID)
-	if err != nil {
-		return "", err
-	}
-	return setMetadata(updated, "EXECUTION_EPOCH", strconv.FormatUint(auth.Epoch, 10))
-}
-
-func (tx *Tx) PrepareDispatch(in DispatchInput) (Dispatch, error) { return tx.PrepareDispatchFull(in) }
-func (r *ReadTx) ReadDispatch(task, id string) (Dispatch, error)  { return r.ReadDispatchFull(task, id) }
-func (tx *Tx) BeginDispatchAttempt(task, id string, expected uint64, cardRev ...uint64) (Dispatch, error) {
-	return tx.BeginDispatchAttemptFull(task, id, expected, cardRev...)
-}
-func (tx *Tx) SettleDispatch(task, id string, expected uint64) (Dispatch, error) {
-	if err := tx.SettleDispatchFull(task, id, expected); err != nil {
-		return Dispatch{}, err
-	}
-	return tx.ReadDispatchFull(task, id)
-}
-func (tx *Tx) AuthorizeDispatchWrapUp(task, id string, expected uint64, author, reason string, exit WrapUpExitEvidence) (Dispatch, error) {
-	return tx.AuthorizeDispatchWrapUpFull(task, id, expected, author, reason, exit)
-}
-func (tx *Tx) ReauthorizeDispatch(task, id string, expected uint64, stopped ...WrapUpExitEvidence) (Dispatch, error) {
-	return tx.ReauthorizeDispatchFull(task, id, expected, stopped)
-}
 func (r *ReadTx) AggregateReviewBatch(batchID string) (ReviewBatchView, error) {
 	return r.ReadReviewBatchView(batchID)
 }
@@ -520,27 +466,6 @@ func (tx *Tx) UpdateReviewRun(run ReviewRun) error {
 }
 func (tx *Tx) StoreReviewArtifact(runID, name string, data []byte) error {
 	return tx.StoreReviewArtifactFull(runID, name, data)
-}
-
-func (tx *Tx) EndDispatch(taskID, dispatchID string, expected uint64, state DispatchState, reason string, decisions ...string) (Dispatch, error) {
-	if err := tx.EndDispatchFull(taskID, dispatchID, expected, state, reason, decisions...); err != nil {
-		return Dispatch{}, err
-	}
-	return tx.ReadDispatchFull(taskID, dispatchID)
-}
-
-func (r *ReadTx) ListDispatches(taskID string) ([]Dispatch, error) {
-	var out []Dispatch
-	err := r.runBoardReadTx(func(tx *Transaction) error {
-		s, err := tx.Snapshot(taskID)
-		if err != nil {
-			return err
-		}
-		var e error
-		out, e = dispatchRounds(tx, s)
-		return e
-	})
-	return out, err
 }
 
 func (r *ReadTx) ValidateTaskReview(taskID string, completion bool) (ReviewProgress, error) {

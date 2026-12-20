@@ -8,7 +8,7 @@ import (
 	"github.com/dualface/kander/v2/internal/statemachine/vectortest"
 )
 
-var protocolPhaseNames = [ProtocolPhaseCount]string{"fresh", "identified", "observed", "markerBare", "markerKnown", "session", "credential", "repaired", "checked", "adopted", "finishedMember", "lostMember", "heldMember", "stoppedMember", "eligible", "prepared", "pending", "sent", "failed", "complete", "ignored", "exitNow", "stopping", "continuing", "silent", "provenMember"}
+var protocolPhaseNames = [ProtocolPhaseCount]string{"fresh", "identified", "observed", "markerBare", "markerKnown", "session", "credential", "repaired", "checked", "adopted", "ignored", "exitNow", "stopping", "continuing", "silent"}
 
 var vectorParams = []Params{
 	{},
@@ -260,78 +260,8 @@ var vectorEvents = []Event{
 	VerifySession{Record: true, Status: true, Card: true, Revision: true, Owner: true, SessionSame: true, WindowSame: true},
 	VerifySession{Record: true, Status: true, Card: true, Revision: true, Owner: true, SessionSame: true, WindowSame: true, Before: true},
 	PaneMarker{}, PaneMarker{Bare: true}, ServerSession{}, LocalCredential{}, Recheck{}, ServerAdopt{},
-	ServerAdopt{Alive: true}, Member{}, Member{Released: true}, Member{Lapsed: true}, Member{Lapsed: true, Released: true},
-	Member{Lost: true}, Member{Lost: true, Released: true}, Member{Lost: true, Lapsed: true},
-	Member{Lost: true, Lapsed: true, Released: true}, Member{Missing: true}, Member{Missing: true, Released: true},
-	Member{Missing: true, Lapsed: true}, Member{Missing: true, Lapsed: true, Released: true},
-	Member{Missing: true, Lost: true}, Member{Missing: true, Lost: true, Released: true},
-	Member{Missing: true, Lost: true, Lapsed: true}, Member{Missing: true, Lost: true, Lapsed: true, Released: true},
-	Member{Active: true}, Member{Active: true, Released: true}, Member{Active: true, Lapsed: true},
-	Member{Active: true, Lapsed: true, Released: true}, Member{Active: true, Lost: true},
-	Member{Active: true, Lost: true, Released: true}, Member{Active: true, Lost: true, Lapsed: true},
-	Member{Active: true, Lost: true, Lapsed: true, Released: true}, Member{Active: true, Missing: true},
-	Member{Active: true, Missing: true, Released: true}, Member{Active: true, Missing: true, Lapsed: true},
-	Member{Active: true, Missing: true, Lapsed: true, Released: true}, Member{Active: true, Missing: true, Lost: true},
-	Member{Active: true, Missing: true, Lost: true, Released: true},
-	Member{Active: true, Missing: true, Lost: true, Lapsed: true},
-	Member{Active: true, Missing: true, Lost: true, Lapsed: true, Released: true}, MemberCredential{},
-	MemberCredential{Execution: true}, MemberCredential{Generation: true},
-	MemberCredential{Generation: true, Execution: true}, MemberCredential{Lost: true},
-	MemberCredential{Lost: true, Execution: true}, MemberCredential{Lost: true, Generation: true},
-	MemberCredential{Lost: true, Generation: true, Execution: true}, MemberCredential{Found: true},
-	MemberCredential{Found: true, Execution: true}, MemberCredential{Found: true, Generation: true},
-	MemberCredential{Found: true, Generation: true, Execution: true}, MemberCredential{Found: true, Lost: true},
-	MemberCredential{Found: true, Lost: true, Execution: true},
-	MemberCredential{Found: true, Lost: true, Generation: true},
-	MemberCredential{Found: true, Lost: true, Generation: true, Execution: true}, MemberCredential{Own: true},
-	MemberCredential{Own: true, Execution: true}, MemberCredential{Own: true, Generation: true},
-	MemberCredential{Own: true, Generation: true, Execution: true}, MemberCredential{Own: true, Lost: true},
-	MemberCredential{Own: true, Lost: true, Execution: true}, MemberCredential{Own: true, Lost: true, Generation: true},
-	MemberCredential{Own: true, Lost: true, Generation: true, Execution: true}, MemberCredential{Own: true, Found: true},
-	MemberCredential{Own: true, Found: true, Execution: true}, MemberCredential{Own: true, Found: true, Generation: true},
-	MemberCredential{Own: true, Found: true, Generation: true, Execution: true},
-	MemberCredential{Own: true, Found: true, Lost: true},
-	MemberCredential{Own: true, Found: true, Lost: true, Execution: true},
-	MemberCredential{Own: true, Found: true, Lost: true, Generation: true},
-	MemberCredential{Own: true, Found: true, Lost: true, Generation: true, Execution: true}, MemberStop{},
-	MemberStop{Stopped: true}, MemberRevision{}, MemberRevision{Same: true}, Authority{}, BeginRecovery{},
-	BeginRecovery{HasResult: true}, BeginRecovery{Payload: true}, BeginRecovery{Payload: true, HasResult: true},
-	BeginRecovery{PriorFailure: true}, BeginRecovery{PriorFailure: true, HasResult: true},
-	BeginRecovery{PriorFailure: true, Payload: true}, BeginRecovery{PriorFailure: true, Payload: true, HasResult: true},
-	BeginRecovery{PreparedOnly: true}, BeginRecovery{PreparedOnly: true, HasResult: true},
-	BeginRecovery{PreparedOnly: true, Payload: true}, BeginRecovery{PreparedOnly: true, Payload: true, HasResult: true},
-	BeginRecovery{PreparedOnly: true, PriorFailure: true},
-	BeginRecovery{PreparedOnly: true, PriorFailure: true, HasResult: true},
-	BeginRecovery{PreparedOnly: true, PriorFailure: true, Payload: true},
-	BeginRecovery{PreparedOnly: true, PriorFailure: true, Payload: true, HasResult: true}, BeginRecovery{Absent: true},
-	BeginRecovery{Absent: true, HasResult: true}, BeginRecovery{Absent: true, Payload: true},
-	BeginRecovery{Absent: true, Payload: true, HasResult: true}, BeginRecovery{Absent: true, PriorFailure: true},
-	BeginRecovery{Absent: true, PriorFailure: true, HasResult: true},
-	BeginRecovery{Absent: true, PriorFailure: true, Payload: true},
-	BeginRecovery{Absent: true, PriorFailure: true, Payload: true, HasResult: true},
-	BeginRecovery{Absent: true, PreparedOnly: true}, BeginRecovery{Absent: true, PreparedOnly: true, HasResult: true},
-	BeginRecovery{Absent: true, PreparedOnly: true, Payload: true},
-	BeginRecovery{Absent: true, PreparedOnly: true, Payload: true, HasResult: true},
-	BeginRecovery{Absent: true, PreparedOnly: true, PriorFailure: true},
-	BeginRecovery{Absent: true, PreparedOnly: true, PriorFailure: true, HasResult: true},
-	BeginRecovery{Absent: true, PreparedOnly: true, PriorFailure: true, Payload: true},
-	BeginRecovery{Absent: true, PreparedOnly: true, PriorFailure: true, Payload: true, HasResult: true}, ValidCall{},
-	ValidCall{Execution: true}, ValidCall{Same: true}, ValidCall{Same: true, Execution: true}, ValidCall{Key: true},
-	ValidCall{Key: true, Execution: true}, ValidCall{Key: true, Same: true},
-	ValidCall{Key: true, Same: true, Execution: true}, ValidCall{Schema: true}, ValidCall{Schema: true, Execution: true},
-	ValidCall{Schema: true, Same: true}, ValidCall{Schema: true, Same: true, Execution: true},
-	ValidCall{Schema: true, Key: true}, ValidCall{Schema: true, Key: true, Execution: true},
-	ValidCall{Schema: true, Key: true, Same: true}, ValidCall{Schema: true, Key: true, Same: true, Execution: true},
-	LoadRecovery{}, LoadRecovery{HasResult: true}, LoadRecovery{Valid: true}, LoadRecovery{Valid: true, HasResult: true},
-	LoadRecovery{Done: true}, LoadRecovery{Done: true, HasResult: true}, LoadRecovery{Done: true, Valid: true},
-	LoadRecovery{Done: true, Valid: true, HasResult: true}, LoadRecovery{Frozen: true},
-	LoadRecovery{Frozen: true, HasResult: true}, LoadRecovery{Frozen: true, Valid: true},
-	LoadRecovery{Frozen: true, Valid: true, HasResult: true}, LoadRecovery{Frozen: true, Done: true},
-	LoadRecovery{Frozen: true, Done: true, HasResult: true}, LoadRecovery{Frozen: true, Done: true, Valid: true},
-	LoadRecovery{Frozen: true, Done: true, Valid: true, HasResult: true}, Freeze{}, Dispatch{}, Outcome{},
-	Outcome{Known: true}, Outcome{Success: true}, Outcome{Success: true, Known: true}, Signal{}, Signal{Delivered: true},
-	Signal{Seen: true}, Signal{Seen: true, Delivered: true}, Signal{Interrupt: true},
-	Signal{Interrupt: true, Delivered: true}, Signal{Interrupt: true, Seen: true},
+	ServerAdopt{Alive: true}, Signal{}, Signal{Delivered: true}, Signal{Seen: true}, Signal{Seen: true, Delivered: true},
+	Signal{Interrupt: true}, Signal{Interrupt: true, Delivered: true}, Signal{Interrupt: true, Seen: true},
 	Signal{Interrupt: true, Seen: true, Delivered: true}, Signal{Foreground: true},
 	Signal{Foreground: true, Delivered: true}, Signal{Foreground: true, Seen: true},
 	Signal{Foreground: true, Seen: true, Delivered: true}, Signal{Foreground: true, Interrupt: true},
@@ -397,28 +327,6 @@ func encodeEvent(e Event) string {
 		return vectortest.Event("recheck")
 	case ServerAdopt:
 		return vectortest.Event("serverAdopt", "alive", vectortest.Bool(ev.Alive))
-	case Member:
-		return vectortest.Event("member", "active", vectortest.Bool(ev.Active), "missing", vectortest.Bool(ev.Missing), "lost", vectortest.Bool(ev.Lost), "lapsed", vectortest.Bool(ev.Lapsed), "released", vectortest.Bool(ev.Released))
-	case MemberCredential:
-		return vectortest.Event("memberCredential", "own", vectortest.Bool(ev.Own), "found", vectortest.Bool(ev.Found), "lost", vectortest.Bool(ev.Lost), "generation", vectortest.Bool(ev.Generation), "execution", vectortest.Bool(ev.Execution))
-	case MemberStop:
-		return vectortest.Event("memberStop", "stopped", vectortest.Bool(ev.Stopped))
-	case MemberRevision:
-		return vectortest.Event("memberRevision", "same", vectortest.Bool(ev.Same))
-	case Authority:
-		return vectortest.Event("authority")
-	case BeginRecovery:
-		return vectortest.Event("beginRecovery", "absent", vectortest.Bool(ev.Absent), "preparedOnly", vectortest.Bool(ev.PreparedOnly), "priorFailure", vectortest.Bool(ev.PriorFailure), "payload", vectortest.Bool(ev.Payload), "hasResult", vectortest.Bool(ev.HasResult))
-	case ValidCall:
-		return vectortest.Event("validCall", "schema", vectortest.Bool(ev.Schema), "key", vectortest.Bool(ev.Key), "same", vectortest.Bool(ev.Same), "execution", vectortest.Bool(ev.Execution))
-	case LoadRecovery:
-		return vectortest.Event("loadRecovery", "frozen", vectortest.Bool(ev.Frozen), "done", vectortest.Bool(ev.Done), "valid", vectortest.Bool(ev.Valid), "hasResult", vectortest.Bool(ev.HasResult))
-	case Freeze:
-		return vectortest.Event("freeze")
-	case Dispatch:
-		return vectortest.Event("dispatch")
-	case Outcome:
-		return vectortest.Event("outcome", "success", vectortest.Bool(ev.Success), "known", vectortest.Bool(ev.Known))
 	case Signal:
 		return vectortest.Event("signal", "finished", vectortest.Bool(ev.Finished), "foreground", vectortest.Bool(ev.Foreground), "interrupt", vectortest.Bool(ev.Interrupt), "seen", vectortest.Bool(ev.Seen), "delivered", vectortest.Bool(ev.Delivered))
 	case Checkpoint:

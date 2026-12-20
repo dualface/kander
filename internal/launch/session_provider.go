@@ -18,8 +18,6 @@ import (
 	"github.com/dualface/kander/v2/internal/process"
 )
 
-const sessionKindOrchestrate = "orchestrate"
-
 type sessionLaunch struct {
 	AgentName  string
 	AgentDef   config.AgentDefinition

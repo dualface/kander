@@ -149,7 +149,7 @@ func TestNewCardRecordsConfiguredAgentLanguage(t *testing.T) {
 	text := readCard(t, root, id)
 	testassert.Contains(t, text, "## GOAL\n\n- "+config.LanguageConstraint("ja")+"\n", "missing card language requirement: %s", text)
 	testassert.Eq(t, MetadataFrom(text, FieldLanguage), "ja", "configured language")
-	testassert.Contains(t, text, "- TASK_GROUP:\n- LANGUAGE: ja\n- CREATED_AT: ", "LANGUAGE must sit between TASK_GROUP and CREATED_AT:\n%s", text)
+	testassert.Contains(t, text, "- SIZE: small\n- LANGUAGE: ja\n- CREATED_AT: ", "LANGUAGE must sit between SIZE and CREATED_AT:\n%s", text)
 
 	mustCmd(t, func() int { return newCardIn("chore", "lang-flag", "显式语种", " ko ", false) }, "lang-flag")
 	testassert.Eq(t, MetadataFrom(readCard(t, root, todayID("lang-flag")), FieldLanguage), "ko", "flag language")
@@ -234,14 +234,8 @@ func TestTodoGate(t *testing.T) {
 		testassert.NoErr(t, moveToTodo(t, root, id))
 	})
 
-	t.Run("card_review_for_group_and_large", func(t *testing.T) {
-		root, groupID, groupPath := seed(t, "gate-group", "组员卡门禁", false)
-		setMeta(t, groupPath, "- TASK_GROUP:\n", "- TASK_GROUP: 20260906-demo-group\n")
-		appendDiscussion(t, groupPath, "SELF_REVIEW: 通过")
-		testassert.ErrContains(t, moveToTodo(t, root, groupID), MarkerCardReview, "group member card must require card review")
-
-		appendDiscussion(t, groupPath, "CARD_REVIEW: 独立复核通过")
-		testassert.NoErr(t, moveToTodo(t, root, groupID))
+	t.Run("card_review_for_large", func(t *testing.T) {
+		root := tempBoard(t)
 
 		largeID := mustNewCard(t, "chore", "gate-large", "大卡门禁", true)
 		largeSpec := filepath.Join(root, "backlog", largeID, "spec.md")

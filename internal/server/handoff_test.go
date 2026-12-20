@@ -30,7 +30,7 @@ func setSpecField(text, field, value string) string {
 	if re.MatchString(text) {
 		return re.ReplaceAllString(text, line)
 	}
-	return strings.Replace(text, "- TASK_GROUP:", "- "+field+": "+value+"\n- TASK_GROUP:", 1)
+	return strings.Replace(text, "- LANGUAGE:", "- "+field+": "+value+"\n- LANGUAGE:", 1)
 }
 
 func setSpecPrereqs(text string, ids ...string) string {
@@ -439,7 +439,6 @@ func TestHandoffProtocolVersionAndLegacyCompatibility(t *testing.T) {
 	p := f.project("host-a")
 
 	solo := makeHandoffTodo(t, p, "p12-solo", nil)
-	groupCard := todoTask(t, p, "p12-group", "20261219-legacy-group")
 	tail := makeHandoffTodo(t, p, "p12-tail", func(s string) string {
 		return setSpecField(s, board.FieldIntegrationTarget, "v2")
 	})
@@ -475,15 +474,7 @@ func TestHandoffProtocolVersionAndLegacyCompatibility(t *testing.T) {
 		ExecutionID: "exec-old-solo",
 		Owner:       "claude",
 	})
-	testassert.Eq(t, resp.StatusCode, http.StatusOK, "standalone claim must stay compatible with protocol 12, body=%s", string(raw))
-
-	resp, raw = sendRawProtocolRequest(t, http.MethodPost, baseURL+"/tasks/"+groupCard.TaskID+"/claim", "old-client", "12", api.ClaimRequest{
-		BranchMode:  "main-develop",
-		ClientID:    "old-client",
-		ExecutionID: "exec-old-grp",
-		Owner:       "claude",
-	})
-	testassert.Eq(t, resp.StatusCode, http.StatusOK, "legacy group claim must stay compatible with protocol 12, body=%s", string(raw))
+	testassert.Eq(t, resp.StatusCode, http.StatusPreconditionFailed, "standalone claim must refuse protocol 12, body=%s", string(raw))
 
 	oldWorker := f.host("c-000000000010-oldw", "oldw")
 	oldWorker.hb.OrderProtocol = api.PrerequisiteStartOrderProtocol

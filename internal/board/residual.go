@@ -125,10 +125,9 @@ type ResidualInput struct {
 }
 
 type ResidualRecordInput struct {
-	None          bool                   `json:"none,omitempty"`
-	Items         []ResidualInput        `json:"items,omitempty"`
-	RecordedBy    string                 `json:"recorded_by,omitempty"`
-	Authorization ExecutionAuthorization `json:"authorization"`
+	None       bool            `json:"none,omitempty"`
+	Items      []ResidualInput `json:"items,omitempty"`
+	RecordedBy string          `json:"recorded_by,omitempty"`
 }
 
 type ResidualTriageInput struct {
@@ -142,7 +141,6 @@ type ResidualTriageInput struct {
 type ResidualFilter struct {
 	State           string   `json:"state,omitempty"`
 	Task            string   `json:"task,omitempty"`
-	Group           string   `json:"group,omitempty"`
 	Categories      []string `json:"categories,omitempty"`
 	Source          string   `json:"source,omitempty"`
 	IncludeDeferred bool     `json:"include_deferred,omitempty"`

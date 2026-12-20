@@ -1,6 +1,5 @@
 import KanderFormal.Semantics
 
-/-! Facts binding persisted plan membership, cycle conclusions, open obligations, and batch targets to the review and integration gates. -/
 namespace KanderFormal.Machines.PlanEvidence
 
 open KanderFormal
@@ -35,18 +34,8 @@ def planEvidenceMachine : Machine where
       (.and (a "enforce") (.and (a "member") (.and (.not (a "planned")) (.not (a "resolved"))))),
     guardEvent "terminal" ["done", "archived", "trash"]
       (.or (a "done") (.or (a "archived") (a "trash"))),
-    guardEvent "uncovered" ["listed", "terminal", "excluded"]
-      (.and (.not (a "listed")) (.and (.not (a "terminal")) (.not (a "excluded")))),
-    guardEvent "inspectForeignPlan" ["own", "seen"]
-      (.and (.not (a "own")) (.not (a "seen"))),
-    guardEvent "activeCandidate" ["found", "terminal"]
-      (.and (a "found") (.not (a "terminal"))),
     guardEvent "takesBatches" ["working", "review"]
       (.or (a "working") (a "review")),
-    guardEvent "freeMember" ["listed", "pointed", "excluded"]
-      (.and (.not (a "listed")) (.and (.not (a "pointed")) (.not (a "excluded")))),
-    guardEvent "sameGroup" ["grouped", "matches"]
-      (.and (a "grouped") (a "matches")),
     guardEvent "takesObligations" ["excluded", "working", "review"]
       (.and (.not (a "excluded")) (.or (a "working") (a "review"))),
     guardEvent "recoveryRecord" ["schema", "task", "planned", "roles"]

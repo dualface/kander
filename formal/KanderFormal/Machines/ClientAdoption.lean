@@ -1,11 +1,5 @@
 import KanderFormal.Semantics
 
-/-!
-An adoption reconstructs its first missing write from the current pane,
-server and credential. A coordinator recovery reconstructs a frozen call
-from the locked journal. Signal decisions use an independent fresh state
-for each mutex-protected observation.
--/
 namespace KanderFormal.Machines.ClientAdoption
 
 open KanderFormal
@@ -74,52 +68,6 @@ def serverAdopt := event "serverAdopt" ["alive"]
   (.and (atPhase "checked") (arg "alive"))
   (some (phase "adopted"))
 
-def member := event "member" ["active", "missing", "lost", "lapsed", "released"]
-  (atPhase "fresh")
-  (some (.ite (arg "active") (.ite (.or (arg "missing") (.or (arg "lost") (.or (arg "lapsed") (arg
-    "released")))) (phase "lostMember") (phase "heldMember")) (phase "finishedMember")))
-
-def memberCredential := event "memberCredential" ["own", "found", "lost", "generation", "execution"]
-  (.and (atPhase "heldMember") (.and (arg "own") (.and (arg "found") (.and (.not (arg "lost")) (.and (arg
-    "generation") (arg "execution"))))))
-  (some (phase "provenMember"))
-
-def memberStop := event "memberStop" ["stopped"]
-  (.and (atPhase "provenMember") (arg "stopped"))
-  (some (phase "stoppedMember"))
-
-def memberRevision := event "memberRevision" ["same"]
-  (.and (atPhase "stoppedMember") (arg "same"))
-  (some (phase "eligible"))
-
-def authority := event "authority" []
-  (.or (atPhase "eligible") (.or (atPhase "lostMember") (atPhase "finishedMember")))
-
-def beginRecovery := event "beginRecovery" ["absent", "preparedOnly", "priorFailure", "payload", "hasResult"]
-  (.and (atPhase "fresh") (.or (.and (.or (arg "absent") (arg "preparedOnly")) (.not (arg "payload"))) (.and
-    (arg "priorFailure") (.and (arg "payload") (.not (arg "hasResult"))))))
-  (some (phase "prepared"))
-
-def validCall := event "validCall" ["schema", "key", "same", "execution"]
-  (.and (arg "schema") (.and (arg "key") (.and (arg "same") (arg "execution"))))
-
-def loadRecovery := event "loadRecovery" ["frozen", "done", "valid", "hasResult"]
-  (.and (atPhase "fresh") (.and (arg "valid") (.or (.and (arg "frozen") (.and (.not (arg "done")) (.not (arg
-    "hasResult")))) (.and (arg "done") (.and (.not (arg "frozen")) (arg "hasResult"))))))
-  (some (.ite (arg "done") (phase "complete") (phase "pending")))
-
-def freeze := event "freeze" []
-  (atPhase "prepared")
-  (some (phase "pending"))
-
-def dispatch := event "dispatch" []
-  (atPhase "pending")
-  (some (phase "sent"))
-
-def outcome := event "outcome" ["success", "known"]
-  (.and (atPhase "sent") (.not (.and (arg "success") (arg "known"))))
-  (some (.ite (arg "success") (phase "complete") (.ite (arg "known") (phase "failed") (phase "pending"))))
-
 def signal := event "signal" ["finished", "foreground", "interrupt", "seen", "delivered"]
   (atPhase "fresh")
   (some (.ite (.or (arg "finished") (.and (arg "foreground") (arg "interrupt"))) (phase "ignored") (.ite (arg
@@ -136,9 +84,7 @@ def cancellation := event "cancellation" ["interrupted", "unclaimed", "rolledBac
   (.and (arg "interrupted") (.or (arg "unclaimed") (.or (arg "rolledBack") (arg "released"))))
 
 def phases := ["fresh", "identified", "observed", "markerBare", "markerKnown", "session", "credential",
-    "repaired", "checked", "adopted", "finishedMember", "lostMember", "heldMember", "stoppedMember",
-    "eligible", "prepared", "pending", "sent", "failed", "complete", "ignored", "exitNow", "stopping",
-    "continuing", "silent", "provenMember"]
+    "repaired", "checked", "adopted", "ignored", "exitNow", "stopping", "continuing", "silent"]
 
 def clientAdoptionMachine : Machine where
   name := "clientadoption"
@@ -147,9 +93,7 @@ def clientAdoptionMachine : Machine where
   fields := [⟨"phase", .scalar (.enum "protocolPhase"), enumV 0⟩]
   events := [
     holder, unfinished, identify, observe, withoutPane, candidate, inspectPane, verifySession, paneMarker,
-    serverSession, localCredential, recheck, serverAdopt, member, memberCredential, memberStop,
-    memberRevision, authority, beginRecovery, validCall, loadRecovery, freeze, dispatch, outcome, signal,
-    checkpoint, deliver, cancellation]
+    serverSession, localCredential, recheck, serverAdopt, signal, checkpoint, deliver, cancellation]
   queries := []
 
 end KanderFormal.Machines.ClientAdoption

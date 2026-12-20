@@ -266,7 +266,7 @@ func TestRequestForTakenOverGenerationIsRefused(t *testing.T) {
 	id := grant.Task.TaskID
 	testassert.NoErr(t, testassert.ErrOf(b.Takeover(t.Context(), "", id, api.ClaimRequest{BranchMode: "main-develop", ClientID: "host-b", ExecutionID: "successor", Owner: "codex", Decision: "user:takeover", ExpectedGeneration: grant.Claim.Generation})))
 
-	_, err := b.CreateRequest(t.Context(), "", id, api.NewCollabRequest{Kind: api.RequestFix, Message: "fix", TargetGeneration: grant.Claim.Generation})
+	_, err := b.CreateRequest(t.Context(), "", id, api.NewCollabRequest{Kind: api.RequestReview, Message: "fix", TargetGeneration: grant.Claim.Generation})
 	expectCode(t, err, api.CodeLeaseInvalid)
 }
 
@@ -413,17 +413,12 @@ func TestTakenOverAnswerOutlivesTheSuccessor(t *testing.T) {
 	expectCode(t, err, api.CodeTakenOver)
 }
 
-func TestStartupExtendsTaskAndGroupLeases(t *testing.T) {
+func TestStartupExtendsTaskLease(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	a := f.project("host-a")
 	task := todoTask(t, a, "startup-task")
 	grant, err := claim(t, a, task.TaskID, "host-a")
-	testassert.NoErr(t, err)
-
-	request := groupRequest(t, a)
-	group := request.Request.GroupID
-	coordinator, err := a.ClaimGroup(t.Context(), "", group, request, nil)
 	testassert.NoErr(t, err)
 
 	dir, clock := f.dir, f.clock
@@ -434,14 +429,8 @@ func TestStartupExtendsTaskAndGroupLeases(t *testing.T) {
 
 	_, err = b.Takeover(t.Context(), "", task.TaskID, api.ClaimRequest{BranchMode: "main-develop", ClientID: "host-b", ExecutionID: "early", Owner: "codex", Decision: "user:takeover", ExpectedGeneration: grant.Claim.Generation})
 	expectCode(t, err, api.CodeLeaseActive)
-	take := request
-	take.ExecutionID, take.ExpectedGeneration, take.Decision = "early-coordinator", coordinator.Claim.Generation, "user:takeover"
-	_, err = b.ClaimGroup(t.Context(), "", group, take, nil)
-	expectCode(t, err, api.CodeLeaseActive)
 
 	renewed, err := a.Renew(t.Context(), task.TaskID, client.Claim{Token: grant.Token, Generation: grant.Claim.Generation})
 	testassert.False(t, err != nil || renewed.Claim.Generation != grant.Claim.Generation, "task renewal after restart: %+v %v", renewed.Claim, err)
 
-	group2, err := a.RenewGroup(t.Context(), group, client.Claim{Token: coordinator.Token, Generation: coordinator.Claim.Generation})
-	testassert.False(t, err != nil || group2.Claim.Generation != coordinator.Claim.Generation, "group renewal after restart: %+v %v", group2.Claim, err)
 }

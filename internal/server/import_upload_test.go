@@ -421,6 +421,7 @@ func TestUploadDisconnectBeforeEOFDoesNotPublishAndCanRetry(t *testing.T) {
 func TestServerStartupRemovesAbandonedUploads(t *testing.T) {
 	t.Parallel()
 	data := FastTempDir(t)
+	testassert.NoErr(t, writeRegistryState(data, registry{}, true))
 	stage := filepath.Join(projectRoot(data, "abandoned"), uploadPrefix+"crashed")
 	testassert.NoErr(t, os.MkdirAll(stage, 0700))
 

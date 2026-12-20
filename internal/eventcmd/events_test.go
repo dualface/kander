@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -45,7 +46,7 @@ func setupIsolatedEnv(t *testing.T) string {
 
 func writeJSONResponse(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set(api.HeaderProtocol, "11")
+	w.Header().Set(api.HeaderProtocol, strconv.Itoa(api.ProtocolVersion))
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(payload)
 }
@@ -173,7 +174,7 @@ func TestScopeRoutingAndReadOnlyInvariants(t *testing.T) {
 		}
 		mu.Unlock()
 		if r.URL.Path == "/api/v1/version" {
-			writeJSONResponse(w, http.StatusOK, api.VersionInfo{Protocol: 11, MinProtocol: 5, ServerVersion: "test"})
+			writeJSONResponse(w, http.StatusOK, api.VersionInfo{Protocol: api.ProtocolVersion, MinProtocol: api.MinProtocolVersion, ServerVersion: "test"})
 			return
 		}
 		writeJSONResponse(w, http.StatusOK, api.EventHistoryPage{
@@ -323,8 +324,8 @@ func TestListTextAndJSONOutput(t *testing.T) {
 				EventID:     "ep-list:8",
 				ProjectID:   api.ProjectID("demo"),
 				ProjectName: "demo",
-				Kind:        api.EventGroupChanged,
-				Type:        api.EventTypeGroupClaimed,
+				Kind:        "group_changed",
+				Type:        "group.claimed",
 				GroupID:     "20261217-sample-group",
 			},
 		},
@@ -333,7 +334,7 @@ func TestListTextAndJSONOutput(t *testing.T) {
 	var emptyMode atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v1/version" {
-			writeJSONResponse(w, http.StatusOK, api.VersionInfo{Protocol: 11, MinProtocol: 5, ServerVersion: "test"})
+			writeJSONResponse(w, http.StatusOK, api.VersionInfo{Protocol: api.ProtocolVersion, MinProtocol: api.MinProtocolVersion, ServerVersion: "test"})
 			return
 		}
 		if emptyMode.Load() {
@@ -392,7 +393,7 @@ func TestEventsPreservesEmptyOverlay(t *testing.T) {
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v1/version" {
-			writeJSONResponse(w, http.StatusOK, api.VersionInfo{Protocol: 11, MinProtocol: 5, ServerVersion: "test"})
+			writeJSONResponse(w, http.StatusOK, api.VersionInfo{Protocol: api.ProtocolVersion, MinProtocol: api.MinProtocolVersion, ServerVersion: "test"})
 			return
 		}
 		writeJSONResponse(w, http.StatusOK, api.EventHistoryPage{Epoch: "ep-ov", HeadSeq: 0, Events: []api.Event{}})

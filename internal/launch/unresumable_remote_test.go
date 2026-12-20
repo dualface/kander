@@ -24,21 +24,16 @@ import (
 	"github.com/dualface/kander/v2/internal/testassert"
 )
 
-// recordRoute changes what the test server answers on the execution record route, and can lose
-// the responses of request creation after the server committed them.
 type recordRoute struct {
 	mu   sync.Mutex
 	edit func(*board.ExecutionRecord)
-	// stateEdit changes the record of the execution state route, which a release and a takeover
-	// read.
+
 	stateEdit func(*board.ExecutionRecord)
-	// stateTaskEdit changes the task of the execution state route, which a release and a takeover
-	// read.
+
 	stateTaskEdit func(*api.Task)
 	status        int
 	code          string
-	// loseRequests commits every request creation and answers it, and every read of the
-	// requests, with a server error.
+
 	loseRequests atomic.Bool
 }
 
@@ -116,8 +111,6 @@ func writeAPIError(w http.ResponseWriter, status int, code string) {
 	_ = json.NewEncoder(w).Encode(api.Error{Code: code, Message: "injected " + code})
 }
 
-// probeCounter replaces the local probe of the refusals with a fixed observation and counts the
-// calls.
 type probeCounter struct {
 	calls    atomic.Int32
 	observed localObservation
@@ -157,8 +150,6 @@ func newUnresumableFixture(t *testing.T, slug string) *unresumableFixture {
 	return &unresumableFixture{cfg: cfg, session: session, card: card, route: route}
 }
 
-// claim claims the card for this host. Without start it is the claim of kander move --owner; with
-// start the execution stays pending until it is confirmed or unresolved.
 func (f *unresumableFixture) claim(t *testing.T, start *api.StartInput) remote.Credential {
 	t.Helper()
 	grant, err := f.session.Project.Claim(t.Context(), client.NewKey(), f.card.TaskID, api.ClaimRequest{BranchMode: "main-develop", PolicyRevision: f.session.PolicyRevision(),
@@ -174,7 +165,6 @@ func (f *unresumableFixture) claim(t *testing.T, start *api.StartInput) remote.C
 	return credential
 }
 
-// claimElsewhere claims the card with a launcher start on another host.
 func (f *unresumableFixture) claimElsewhere(t *testing.T) {
 	t.Helper()
 	other, err := client.New(f.cfg.Server.URL, "other-host")
@@ -198,7 +188,6 @@ func (f *unresumableFixture) record(t *testing.T) board.ExecutionRecord {
 	return record
 }
 
-// cardState is everything a refused command must leave as it was.
 type cardState struct {
 	Text       string
 	Revision   uint64
@@ -222,19 +211,16 @@ func (f *unresumableFixture) state(t *testing.T) cardState {
 	return state
 }
 
-// refusedNotify runs notify and wants the error text want, with the requests of the card unchanged.
 func (f *unresumableFixture) refusedNotify(t *testing.T, want string) error {
 	t.Helper()
 	before := f.state(t)
-	_, err := NotifyRemote(f.card.TaskID, "x", "", "", true, 120, DispatchOptions{})
+	_, err := NotifyRemote(f.card.TaskID, "x", "", "", true, 120)
 	testassert.False(t, err == nil || err.Error() != want, "notify error:\n got %v\nwant %s", err, want)
 	after := f.state(t)
 	testassert.True(t, reflect.DeepEqual(before, after), "the refused notify changed the card:\nbefore %+v\nafter  %+v", before, after)
 	return err
 }
 
-// refusedResume runs a plain resume and wants exit 1 with want on stderr, with the card, its
-// execution, claim and requests unchanged and no receipt of the command.
 func (f *unresumableFixture) refusedResume(t *testing.T, want string) {
 	t.Helper()
 	before := f.state(t)
@@ -271,67 +257,6 @@ func TestNotifyRefusesAClaimRecord(t *testing.T) {
 	testassert.Eq(t, probe.calls.Load(), 0, "a self-claimed record was probed")
 }
 
-// claimRecovered recovers the card, the blocked member of a task group whose coordinator and
-// member claim one other host holds: an owned recovery, which leaves a recover record.
-func claimRecovered(t *testing.T, f *unresumableFixture) {
-	t.Helper()
-	connection, err := client.New(f.cfg.Server.URL, "recovery-host")
-	testassert.NoErr(t, err)
-	project := connection.Project(f.session.Info.ID)
-	group := "20261203-unresumable-recovery-group"
-	var members []string
-	for _, slug := range []string{"unresumable-recover-one", "unresumable-recover-two"} {
-		task, err := f.session.Project.NewTask(t.Context(), "", api.NewTask{Type: "chore", Slug: slug, Title: "Recover a blocked member", Language: "en"})
-		testassert.NoErr(t, err)
-		text := strings.ReplaceAll(task.Text, "<FILL_IN>", "filled")
-		text = strings.Replace(text, "- TASK_GROUP:", "- TASK_GROUP: "+group, 1)
-		text = strings.Replace(text, "- SIZE: small\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: small\n- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n", 1)
-		text = strings.Replace(text, "- SIZE: large\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: large\n- DIFFICULTY: hard\n- RISK: high\n- SCALE: M\n", 1)
-		text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: PASS\nCARD_REVIEW: PASS\n", 1)
-		task, err = f.session.Project.PutDocument(t.Context(), "", task.TaskID, api.Document{Path: "spec.md", Text: text, ExpectedRevision: task.Revision}, nil)
-		testassert.NoErr(t, err)
-		testassert.NoErr(t, testassert.ErrOf(f.session.Project.Move(t.Context(), "", task.TaskID, api.Move{State: "todo"}, nil)))
-		members = append(members, task.TaskID)
-	}
-	coordinator, err := project.ClaimGroup(t.Context(), "", group, api.GroupClaim{BranchMode: "main-develop", PolicyRevision: f.session.PolicyRevision(), ExecutionID: "recovery-coordinator",
-		Request: board.CoordinatorClaim{GroupID: group, Owner: "codex", Token: "public-session", Basis: "confirmed group fixture", Members: members}}, nil)
-	testassert.NoErr(t, err)
-	proof := client.Claim{Token: coordinator.Token, Generation: coordinator.Claim.Generation}
-	grant, err := project.Claim(t.Context(), "", members[0], api.ClaimRequest{BranchMode: "main-develop", PolicyRevision: f.session.PolicyRevision(), ClientID: "recovery-host", ExecutionID: "recovery-member", Owner: "claude"})
-	testassert.NoErr(t, err)
-	reconcile := board.CoordinatorReconcile{GroupID: group, ExpectedRevision: coordinator.Checkpoint.Revision, Authority: coordinator.Checkpoint.Authority, Members: map[string]board.CoordinatorObservation{}}
-	for _, id := range members {
-		task, err := project.Show(t.Context(), id)
-		testassert.NoErr(t, err)
-		reconcile.Members[id] = board.CoordinatorObservation{Revision: task.Revision}
-	}
-	reconcile.Members[members[0]] = board.CoordinatorObservation{Revision: grant.Task.Revision, DispatchID: "missing-round", Epoch: 1}
-	checkpoint, err := project.CoordinatorAction(t.Context(), "", group, "reconcile", api.GroupReconcile{Request: reconcile}, proof)
-	testassert.False(t, err != nil || checkpoint.Members[members[0]].Blocked == nil, "blocked member: %+v %v", checkpoint, err)
-	memberProof := client.Claim{Token: grant.Token, Generation: grant.Claim.Generation}
-	state, err := project.ExecutionState(t.Context(), members[0], memberProof)
-	testassert.NoErr(t, err)
-	proof.Members = map[string]api.ClaimProof{members[0]: {Token: grant.Token, Generation: grant.Claim.Generation}}
-	input := api.GroupRecover{Request: board.CoordinatorRecover{GroupID: group, Member: members[0], ExpectedRevision: checkpoint.Revision, ExpectedEpoch: checkpoint.Authority.Epoch,
-		Decision: "user: recover the blocked member", Reason: "restore a blocked execution cycle"}, ObservedRevision: grant.Task.Revision,
-		Observation: api.AgentObservation{Status: "stopped"}, ObservationTicket: state.ObservationTicket}
-	testassert.NoErr(t, testassert.ErrOf(project.CoordinatorAction(t.Context(), "", group, "recover", input, proof)))
-	f.card, err = f.session.Project.Show(t.Context(), members[0])
-	testassert.NoErr(t, err)
-	record := f.record(t)
-	testassert.False(t, record.Kind != board.ExecutionRecover || f.card.State != "working", "owned recovery: %s %+v", f.card.State, record)
-}
-
-func TestNotifyRefusesARecoverRecord(t *testing.T) {
-	f := newUnresumableFixture(t, "unresumable-notify-recover")
-	claimRecovered(t, f)
-	probe := stubProbe(t, observedAs("unknown", false))
-	want := config.Text("launch.recovered_execution_has_no_session", f.card.TaskID)
-	testassert.Contains(t, want, "kander resume "+f.card.TaskID+" --agent <agent> --decision", "recover refusal names no takeover")
-	f.refusedNotify(t, want)
-	testassert.Eq(t, probe.calls.Load(), 0, "a self-claimed record was probed")
-}
-
 func TestNotifyRefusesAPendingStartOfAnotherHost(t *testing.T) {
 	f := newUnresumableFixture(t, "unresumable-notify-foreign")
 	f.claimElsewhere(t)
@@ -355,7 +280,7 @@ func TestNotifyRefusesAnUnresolvedStartOfAnOldCardShape(t *testing.T) {
 	f := newUnresumableFixture(t, "unresumable-notify-old-shape")
 	credential := f.claim(t, &api.StartInput{Session: "claude unresumable", Window: "tmux:$1:@1:%1"})
 	f.execution(t, credential, api.ExecutionUnresolve)
-	// A takeover by Kander 1.0.0 left the card with another SESSION than the attempt recorded.
+
 	f.route.set(func(record *board.ExecutionRecord) { record.Session = "claude earlier" })
 	stubProbe(t, observedAs("alive", false))
 	want := config.Text("launch.dispatch_start_unfinished_takeover", f.card.TaskID, board.ExecutionUnresolved, config.Text("launch.start_identity_changed"))
@@ -393,13 +318,6 @@ func TestPlainResumeRefusesSelfClaimedRecordsWithoutAProbe(t *testing.T) {
 		f.refusedResume(t, config.Text("launch.self_claim_has_no_session", f.card.TaskID, board.ExecutionClaim))
 		testassert.Eq(t, probe.calls.Load(), 0, "a self-claimed record was probed")
 	})
-	t.Run("recover", func(t *testing.T) {
-		f := newUnresumableFixture(t, "unresumable-resume-recover")
-		claimRecovered(t, f)
-		probe := stubProbe(t, observedAs("stopped", false))
-		f.refusedResume(t, config.Text("launch.recovered_execution_has_no_session", f.card.TaskID))
-		testassert.Eq(t, probe.calls.Load(), 0, "a self-claimed record was probed")
-	})
 }
 
 func TestPlainResumeRefusesUnfinishedStartsWithOneProbe(t *testing.T) {
@@ -420,30 +338,17 @@ func TestPlainResumeRefusesUnfinishedStartsWithOneProbe(t *testing.T) {
 	})
 }
 
-func TestNotifyReplaysASameIDProposalAfterTheStartBecameUnfinished(t *testing.T) {
-	f := newUnresumableFixture(t, "unresumable-notify-same-id")
-	credential := f.claim(t, &api.StartInput{Session: "claude unresumable", Window: "tmux:$1:@1:%1"})
-	f.execution(t, credential, api.ExecutionConfirm)
-	options := DispatchOptions{ID: "unresumable-sync", Kind: "sync", Base: strings.Repeat("a", 40)}
-	first, err := NotifyRemote(f.card.TaskID, "Synchronize", "", "", true, 120, options)
-	testassert.NoErr(t, err)
-	f.route.set(func(record *board.ExecutionRecord) { record.Status = board.ExecutionPending })
-	replay, err := NotifyRemote(f.card.TaskID, "Synchronize", "", "", true, 120, options)
-	testassert.False(t, err != nil || replay.ID != first.ID, "replay: %+v %v", replay, err)
-	testassert.Err(t, testassert.ErrOf(NotifyRemote(f.card.TaskID, "Synchronize", "", "", true, 120, DispatchOptions{ID: "unresumable-next", Kind: "sync", Base: strings.Repeat("a", 40)})), "a new proposal was queued for an unfinished start")
-}
-
 func TestNotifyReplaysARequestWhoseResponseWasLostAfterTheStartBecameUnfinished(t *testing.T) {
 	f := newUnresumableFixture(t, "unresumable-notify-lost-response")
 	credential := f.claim(t, &api.StartInput{Session: "claude unresumable", Window: "tmux:$1:@1:%1"})
 	f.execution(t, credential, api.ExecutionConfirm)
 	f.route.loseRequests.Store(true)
-	testassert.Err(t, testassert.ErrOf(NotifyRemote(f.card.TaskID, "Read this", "", "", true, 120, DispatchOptions{})), "a lost response reported success")
+	testassert.Err(t, testassert.ErrOf(NotifyRemote(f.card.TaskID, "Read this", "", "", true, 120)), "a lost response reported success")
 	f.route.loseRequests.Store(false)
 	requests, err := f.session.Project.Requests(t.Context(), f.card.TaskID)
 	testassert.False(t, err != nil || len(requests) != 1, "committed request: %+v %v", requests, err)
 	f.route.set(func(record *board.ExecutionRecord) { record.Status = board.ExecutionPending })
-	replay, err := NotifyRemote(f.card.TaskID, "Read this", "", "", true, 120, DispatchOptions{})
+	replay, err := NotifyRemote(f.card.TaskID, "Read this", "", "", true, 120)
 	testassert.False(t, err != nil || replay.ID != requests[0].ID, "replay: %+v %v", replay, err)
 }
 
@@ -456,17 +361,17 @@ func TestNotifyQueuesForARunningLauncherStartAndWithoutARecord(t *testing.T) {
 	}
 	queue := func(message string) {
 		t.Helper()
-		request, err := NotifyRemote(f.card.TaskID, message, "", "", true, 120, DispatchOptions{})
+		request, err := NotifyRemote(f.card.TaskID, message, "", "", true, 120)
 		testassert.False(t, err != nil || request.Status != api.RequestOpen || request.Message != message, "queued %q: %+v %v", message, request, err)
 	}
 	queue("running")
 	f.route.set(func(record *board.ExecutionRecord) { *record = board.ExecutionRecord{} })
 	queue("no record")
-	// A server without the route answers not_found; notify then behaves as before the check.
+
 	f.route.refuse(http.StatusNotFound, api.CodeNotFound)
 	queue("old server")
 	f.route.refuse(http.StatusForbidden, api.CodeForbidden)
-	if _, err := NotifyRemote(f.card.TaskID, "denied", "", "", true, 120, DispatchOptions{}); !api.IsCode(err, api.CodeForbidden) {
+	if _, err := NotifyRemote(f.card.TaskID, "denied", "", "", true, 120); !api.IsCode(err, api.CodeForbidden) {
 		t.Fatalf("a failed record read: %v", err)
 	}
 	requests, err := f.session.Project.Requests(t.Context(), f.card.TaskID)

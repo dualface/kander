@@ -21,21 +21,20 @@ contribute to coverage reported by `-cover`.
 
 ## Terms
 
-- **Operation**: one supported command or launcher step, one `modelOp` in `model_ops_test.go` or `model_ops_review_test.go`. Names carry a prefix: `L` launcher, `X` executor, `H` human, `T` terminal move, `U` card update, `D` dispatch, `R` review, `C` coordinator, `F` completion tail.
+- **Operation**: one supported command or launcher step, one `modelOp` in `model_ops_test.go` or `model_ops_review_test.go`. Names carry a prefix: `L` launcher, `X` executor, `H` human, `T` terminal move, `U` card update, `R` review, `F` completion tail.
 - **Abstract state**: the state key (`modelFacts.key`). Revisions, identifiers and time stay out of it, so two paths that differ only in those reach one state.
-- **Exit**: a path of operations from a state to a finished board. Every card ends terminal, and when a member reached `done/` the coordinator reconcile blocks no member. An archive or a trash is never part of an exit.
-- **`F.done`**: the completion tail of one card, counted as one operation. It reconciles a blocked member and recovers it when the block stays, claims an unstarted card, lets a running launcher confirm, takes over a card with no live owner, and then delivers. A single card ends with a plain `move done`. A member goes through `review/` and a wrap-up dispatch; before creating a sealed group N/A plan, `F.done` claims any remaining unstarted `todo` sibling in the same task group, because a group plan cannot seal while an unplanned non-terminal member remains outside it (`X.done` is guarded on every non-terminal, non-excluded group sibling already being started).
+- **Exit**: an operation path to a finished card. Archive and trash are never part of the exit.
+- **`F.done`**: complete the remaining launch and execution steps, satisfy review obligations and attempt the completion gate.
 - **`F.doneOwing`**: a plain `move done` of a card the operation history says owes a review, with only a rebind before it. The operation never pays the debt, so the search also asks the gate while the debt is open. `F.done` settles first and only sees what stays after that.
-- **Debt**: a review the operation history owes (`modelDebt`). A reset and a dropped required batch write one where the operation runs. Neither the gate, the recovery record, nor a drop obligation decides it, so a change that stops writing one of those still leaves the debt. Only a closed batch the plan did not hold when the debt arose pays it.
+- **Debt**: a review the operation history owes (`modelDebt`). A dropped required batch writes one where the operation runs. Neither the gate, the recovery record, nor a drop obligation decides it, so a change that stops writing one of those still leaves the debt. Only a closed batch the plan did not hold when the debt arose pays it.
 - **Seed**: a named path of operations. The search starts at the state a seed reaches, because most dead ends sit deeper than the search bound. Depth counts operations from the seed.
-- **Focus**: a seed that names one member tries the operations of that member only, plus `F.done` of both. The two members are interchangeable, so this removes mirror states.
 
 ## Modes
 
-| Mode | Selected by | Single card | Two-member group |
-| --- | --- | --- | --- |
-| default | `go test ./...` | explore 3, exit 2 | explore 2, exit 2, focused |
-| full | `KANDER_MODEL_DEPTH=full` | explore 4, exit 3 | explore 3, exit 3, focused |
+| Mode | Selected by | Single card |
+| --- | --- | --- |
+| default | `go test ./...` | explore 3, exit 2 |
+| full | `KANDER_MODEL_DEPTH=full` | explore 4, exit 3 |
 
 On v2, the release gate `release-gate.yml` runs the default mode on every run, in the `Shard tests` step of the ubuntu shard that holds `internal/board`; the daily `distributed-checks.yml` job does not run it. The shard plan `.github/release-gate-shards.json` decides which shard that is ([Release gate shards](release-gate.md)), and ubuntu runs the package whole, in a call of its own. The macOS shards run `internal/board` with `-skip '^TestModelCompositeStates$'` (the plan's filter), so the small searches and the subprocess tests of `model_subprocess_contract_test.go` still run there. The Windows shards run the other tests of `internal/board` with `-skip '^TestModel'`: the search and the small searches of `model_*_test.go` have no Windows-specific code path, so their result does not depend on the platform. `platform-checks.yml` runs the model tests only in its `model-full` job, in full mode on Linux; `-run TestModel` there covers the search and the small searches of `model_meta_test.go`. Its `test` jobs on Linux, macOS and Windows do not run them; the platform-specific file, lock and process behavior is covered by their other steps. The test logs one line per scenario as soon as that scenario ends, with its `states`, `expanded` and `seconds`. The `model-full` step runs with `-v`, so the CI log shows these lines at once, also in a run that times out.
 
@@ -44,7 +43,7 @@ On v2, the release gate `release-gate.yml` runs the default mode on every run, i
 The search only exercises the board commands and what they import, so a change outside the test dependencies of `./internal/board` cannot change its result. `scripts/model-test-scope.sh` decides whether the search runs. It runs in the `model-full` job of [platform checks](../.github/workflows/platform-checks.yml) (pushes to `main` and `develop`, plus pull requests), which checks out the full history for it. The v2 release gate does not use it: the gate always runs the search. It writes `run=true` or `run=false` to the step output and one line with the reason to the log and the job summary.
 
 - A ref listed in `FULL_REFS` always runs the search: `platform-checks.yml` lists `main`, `develop` and `v2`. A push prints the files changed since its previous commit for reference only.
-- Elsewhere the script takes the files changed between a base and `HEAD`. The base is the `model_base` input of a dispatch (a full 40-digit commit ID; any other value runs the search), the base of the pull request, or else the merge base of `origin/v2` and `HEAD`.
+- Elsewhere the script takes the files changed between a base and `HEAD`. The base is the `model_base` input of a manual workflow run (a full 40-digit commit ID; any other value runs the search), the base of the pull request, or else the merge base of `origin/v2` and `HEAD`.
 - It computes the dependency set at that moment with `go list -test -deps ./internal/board`, so there is no list to maintain. A changed file counts when it is below the directory of a package of that set, including `testdata` and `go:embed` files.
 - `go.mod`, `go.sum`, the workflow file that runs the script, and the script itself always count.
 - When a changed file counts, the search runs. When none does, or nothing changed, `model-full` skips its step. The job still ends with success.
@@ -92,8 +91,6 @@ A failure that says `model infrastructure` is a defect of the test itself, not a
 
 `R.dropRequired` drops a required batch with no decision, from the seed `dropped-required`, which `R.planChainedRequired` builds. `H.recoverNoPlan` resets a member that has no plan, from the seed `recovered-no-plan`. The seed `dropped-recovered` resets a member after a drop left its plan with no required role. `R.dropBatch` drops an N/A batch and `H.recover` resets a member with a plan.
 
-`R.planOpenPartial` creates an unsealed plan whose first batch names member A only, so member B is in the plan and in no batch. The state key holds `unassigned`: the plan members with no exclusion record that no batch names. A partial plan and a plan that covers every member are two states even when their first batch has the same ID. `settleReview`, the review part of `F.done`, appends an N/A batch that names the unassigned members once no batch can still close (the last batch closed, or every member of it left), and closes the new batch, because a plan seals only when every member left is in a batch and the done gate wants every batch that has a member left closed. The operation needs two members: with one member the plan would name everyone. The seed `excluded-unassigned` builds the state this exists for: the first batch is closed, B is archived while no batch names it, and A has to seal the plan. It is the state that `sealFacts` skips an excluded member for; without that skip A's `F.done` is refused with `seal requires every member assigned` and the search reports a dead end whose path holds `R.planOpenPartial` and `B:T.archive`.
-
 An operation that always strands a card, or that only exists to reach one dead end, sets `narrows`, so the search does not expand everything behind it.
 
 A state only an old binary reaches has an operation with `seedOnly`: a seed can start there, and the search never tries it. `U.oldReclaim` is one. On a card with stored links it breaks I2 and I3 by construction, so I3 skips a card that was already off its chain. On a card with no stored link, the seed `old-start-reclaim`, it is the reclaim the synthesized prefix reads, and I12 requires that card to stay on its chain until its first stored link. The operation records that case where it runs, so I12 does not read the mark it proves. `U.oldStrayRun` is another: it writes a run in a batch outside the plan, which breaks I6 until `R.resolveBatch` accepts the batch, so I6 skips a world that holds such a run. `U.oldStart` writes the card and the schema 1 attempt of a 1.0.0 start, and `U.oldTakeover` changes `OWNER`, `SESSION` and `WINDOW` on that card with no record. The seeds `old-start`, `old-takeover` and `old-takeover-review` start there, and `X.firstWindow` and `X.firstSession` make the first ledger write. The state key holds `stored`, so a card before its first write and the same card after it stay two states.
@@ -109,6 +106,6 @@ A state only an old binary reaches has an operation with `seedOnly`: a seed can 
 
 ## Limits
 
-- Time stays out of the model. Expiry transitions (`AcceptBefore`, the wrap-up grant deadline) are not modelled.
-- Git is structural: the reconcile verifier accepts every fact, and `C.gitRejected` stands for a fact that stopped holding. The real verification of a rewritten history is covered by directed tests in `internal/launch`.
+- The model excludes wall-clock expiry.
+- Real Git verification is tested separately.
 - Launcher steps run as the board functions the launcher calls. Container and process effects are the `executor` flag of the model; `internal/launch` covers the real order of those steps. `L.fail` makes the judgement of a late failure, and `L.closeFailed` stands for a failed close. `H.adopt` opens only for an executor the probe confirms: `X.exit` stands for `stopped` and `X.probeLost` for `unknown`, and both leave a takeover. `internal/launch` covers the real probe.

@@ -113,7 +113,7 @@ def reserve (p : Plan) (sealed : State) (w : SealWindow) (o : Observation)
   guard (p.count > 0 && p.closed.length < 2^32)
   guard (rows.map (fun (r : SourceRow) => r.version.id) == w.peers.map Peer.id)
   guard (rows.all (rowOK w o (effectiveTarget w slots) (progressReady sealed w slots)))
-  NormalGroup.reserveWithProgress (lookup "planned" sealed == some (boolV true)) (progressReady sealed w slots) ((rows.map (row p w)).filterMap ReviewedRow.contributor)
+  ReviewedTransfer.reserveWithProgress (lookup "planned" sealed == some (boolV true)) (progressReady sealed w slots) ((rows.map (row p w)).filterMap ReviewedRow.contributor)
 
 theorem finish (source : SealWindow) (cycle : Nat → String)
     (history : ReviewBatchSchedule.History source.excluded rs) (inputs : ReviewBatchSchedule.Inputs source.excluded rs es)
@@ -133,7 +133,7 @@ theorem finish (source : SealWindow) (cycle : Nat → String)
     ∃ final, ReviewBatchSchedule.Steps source.excluded p rs es final ∧ ∃ sealed,
       finishSeal final (recordedWindow source (order rs es) cycle) = some sealed ∧
       reserve final sealed (recordedWindow source (order rs es) cycle) o (order rs es) rows =
-        GroupPushRecovery.record .reserved ∧
+        TargetPushRecovery.record .reserved ∧
       ∃ t, Path (Step true) (.review (rows.map SourceRow.goal) .sealed) t ∧
         outcomes t = some (rows.map SourceRow.goal) := by
   let w := recordedWindow source (order rs es) cycle
@@ -154,7 +154,7 @@ theorem finish (source : SealWindow) (cycle : Nat → String)
       simp [valid s h, (ReviewBatchSchedule.clear_iff _ _).2 (debts s h)]
   have passed : progressReady sealed.state w (order rs es) = true := by
     simp [progressReady, sealed, Plan.state, lookup, allSlots]
-  have each : ∀ c ∈ (rows.map (row final w)).filterMap ReviewedRow.contributor, NormalGroup.DeliveredMember c := by
+  have each : ∀ c ∈ (rows.map (row final w)).filterMap ReviewedRow.contributor, ReviewedTransfer.DeliveredMember c := by
     intro c hc
     obtain ⟨r', hr', rc⟩ := List.mem_filterMap.mp hc
     obtain ⟨r, hr, rfl⟩ := List.mem_map.mp hr'

@@ -182,9 +182,9 @@ authenticated submitter only. See [Confirmation authorization](embedding.md#conf
 | `todo` → `working` | Existing claim and start rules apply. |
 | `todo` → `archived` or `trash` | Existing termination rules apply. |
 | `working` → `review`, `done`, `archived`, or `trash` | Existing delivery, completion, and termination rules apply. |
-| `review` → `working`, `done`, `archived`, or `trash` | Existing dispatch, completion, and termination rules apply. |
+| `review` → `working`, `done`, `archived`, or `trash` | Existing completion and termination rules apply. |
 | `working` → `todo` | Existing start rollback applies without a new confirmation. |
-| `working` or `review` → `working` | Existing dispatch and coordinator recovery rules apply. |
+| `working` or `review` → `working` | Existing recovery and reclaim rules apply. |
 | `done` → `archived` or `trash` | Existing termination rules apply. |
 | `archived` or `trash` | No outgoing transitions. |
 

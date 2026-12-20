@@ -1,4 +1,4 @@
-import KanderFormal.Proofs.GroupDeliveryHandoff
+import KanderFormal.Proofs.TargetDeliveryRecovery
 
 namespace KanderFormal.Proofs.InFlightPush
 
@@ -48,11 +48,11 @@ private def finish := [Event.applyOld, .observe, .applyNew, .confirm]
 
 private def finished (s : Snapshot) : Bool :=
   match s.stage with
-  | .confirmed contained => !s.oldPending && s.reviewed && s.advances == 1 && GroupDeliveryHandoff.inFlightConfirmation contained
+  | .confirmed contained => !s.oldPending && s.reviewed && s.advances == 1 && TargetDeliveryRecovery.inFlightConfirmation contained
   | _ => false
 
 private theorem service_finishes (contained : Bool) :
-    GroupDeliveryHandoff.inFlightConfirmation contained = true := by cases contained <;> decide +kernel
+    TargetDeliveryRecovery.inFlightConfirmation contained = true := by cases contained <;> decide +kernel
 
 private theorem finish_from_healthy (s : Snapshot) (h : healthy s) :
     finished (finish.foldl tick s) = true := by
@@ -68,7 +68,7 @@ theorem every_prefix_can_finish (events : List Event) :
 def confirmedMode (s : Snapshot) : Option Bool := do
   guard (!s.oldPending && s.reviewed && s.advances == 1)
   let .confirmed c := s.stage | none
-  guard (GroupDeliveryHandoff.successorConfirmed c)
+  guard (TargetDeliveryRecovery.successorConfirmed c)
   return c
 
 theorem every_prefix_can_settle (events : List Event) :
@@ -77,7 +77,7 @@ theorem every_prefix_can_settle (events : List Event) :
   refine ⟨finish, ?_⟩
   generalize replay (events ++ finish) = s at h ⊢
   cases hs : s.stage <;> simp [finished, hs] at h
-  case confirmed c => exact ⟨c, by simp_all [confirmedMode, GroupDeliveryHandoff.inFlightConfirmation, guard]⟩
+  case confirmed c => exact ⟨c, by simp_all [confirmedMode, TargetDeliveryRecovery.inFlightConfirmation, guard]⟩
 
 theorem receive_orders :
     replay [.applyOld, .observe, .confirm] = ⟨.confirmed true, true, 1, false⟩ ∧

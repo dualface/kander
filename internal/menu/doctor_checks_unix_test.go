@@ -56,11 +56,7 @@ func TestOperationalCommandsRequireCompleteConfig(t *testing.T) {
 		{"review", "/tmp", strings.Repeat("a", 40), strings.Repeat("a", 40), "PM", "goal"},
 		{"review", "progress", "/tmp", "20260909-cfg-task"},
 		{"check"},
-		{"subscribe", "20260909-cfg-group", "20260909-cfg-task"},
-		{"coordinator", "show", "20260909-cfg-group"},
-		{"dispatch", "show", "20260909-cfg-task", "disp-1"},
-		{"dispatch", "fail", "20260909-cfg-task", "disp-1", "1", "reason"},
-		{"dispatch", "cancel", "20260909-cfg-task", "disp-1", "1", "reason"},
+		{"subscribe", "--watch", "20260909-cfg-task"},
 	}
 	for _, state := range []struct{ name, body string }{
 		{"missing", ""},
@@ -231,10 +227,6 @@ func TestDoctorCursorAgentAndVersionFailure(t *testing.T) {
 	})
 }
 
-// With launcher=auto and neither herdr nor tmux usable, doctor's repair
-// rewrites the launcher to foreground and the report still points the user at
-// the herdr install command; the unavailable-launcher warning cannot fire
-// because the config no longer names auto by validation time.
 func TestDoctorAutoLauncherWithoutTerminalTools(t *testing.T) {
 	h := newHarness(t)
 	h.installFake(false)
@@ -247,8 +239,6 @@ func TestDoctorAutoLauncherWithoutTerminalTools(t *testing.T) {
 	testassert.Contains(t, cfg, `"launcher":"foreground"`, "launcher was not repaired to foreground")
 }
 
-// herdr installed by the official installer but not yet on PATH must be reported
-// by its location (reopen the terminal), never as "install one of them".
 func TestDoctorAutoLauncherWithOffPathHerdr(t *testing.T) {
 	h := newHarness(t)
 	h.installFake(false)
@@ -422,9 +412,6 @@ func checkDoctorIntegratedOverlay(t *testing.T, role, scale, stage, scopeState, 
 	}
 }
 
-// writeLegacyResidue places files at the flat ~/.agents root that earlier global
-// installs used as their rules directory; doctor repair must report what it did
-// with each of them.
 func writeLegacyResidue(t *testing.T, home string, files, dirs []string) string {
 	t.Helper()
 	legacyDir := filepath.Join(home, ".agents")
@@ -449,7 +436,6 @@ func TestDoctorReportsLegacyRulesRemoved(t *testing.T) {
 		testassert.Contains(t, out, "delete  ~/.agents/"+name)
 		assertNotExists(t, filepath.Join(legacyDir, name), "legacy file still present")
 	}
-	// Without residue a second run must not print migration lines again.
 	_, out = h.mustRun("doctor")
 	testassert.NotContains(t, out, "delete  ~/.agents/KANDER-")
 }
@@ -458,8 +444,6 @@ func TestDoctorReportsLegacyRulesKept(t *testing.T) {
 	h := newHarness(t)
 	h.installFake(false)
 	h.writeDefault(map[string]any{"launcher": "foreground"})
-	// A directory carrying a rule name cannot be removed by the migration and is
-	// reported as kept instead of failing the repair.
 	kept := filepath.Join(writeLegacyResidue(t, h.home, nil, []string{"KANDER-CODE-RULES.md"}), "KANDER-CODE-RULES.md")
 	_, out := h.mustRun("doctor")
 	testassert.Contains(t, out, "无法删除旧规则位置的文件，已保留: "+kept)
@@ -489,8 +473,6 @@ func TestDoctorWarnsAboutOverlayConfigDir(t *testing.T) {
 	}
 }
 
-// A binary left in a retired project install runs with the global configuration and names the
-// retirement in a notice; no command but doctor and install removes the global injection.
 func TestLegacyProjectBinaryRunsGloballyAndLeavesTheGlobalInjectionToDoctor(t *testing.T) {
 	h := newHarness(t)
 	h.writeDefault(map[string]any{"kanban_agent": "grok"})
@@ -500,7 +482,6 @@ func TestLegacyProjectBinaryRunsGloballyAndLeavesTheGlobalInjectionToDoctor(t *t
 	testkit.WriteFile(t, filepath.Join(project, ".kander", "config.json"), `{"schema_version":1,"kanban_agent":"claude"}`)
 	claude := filepath.Join(h.home, ".claude", "CLAUDE.md")
 	testkit.WriteFile(t, claude, "# Mine\n\n@~/.agents/kander/KANDER-AGENTS.md\n")
-	// An earlier release installed the rules root next to the injection.
 	testkit.WriteFile(t, filepath.Join(h.home, ".agents", "kander", "KANDER-AGENTS.md"), "# entry\n")
 	run := func(args ...string) (string, string) {
 		t.Helper()

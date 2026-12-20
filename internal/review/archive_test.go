@@ -39,7 +39,7 @@ func archiveHarnessFor(t *testing.T, h *reviewHarness, agent string) (*reviewHar
 	testassert.NoErr(t, boardtest.PutTaskRaw(root, id, "working", text))
 	requirements := filepath.Join(h.root, "requirements.json")
 	testassert.NoErr(t, os.WriteFile(requirements, []byte("{\"PMQA\":\"required\",\"Security\":\"N/A: project\"}"), 0600))
-	args := []string{agent, "--task", id, "--task", id, "--run-id", "stable", "--batch-id", "batch", "--requirements-file", requirements, h.repo, h.base, h.head, "PMQA", "原始目标"}
+	args := []string{agent, "--task", id, "--run-id", "stable", "--batch-id", "batch", "--requirements-file", requirements, h.repo, h.base, h.head, "PMQA", "原始目标"}
 	return h, root, args
 }
 func TestArchiveCLIOutputRetryAndLanguage(t *testing.T) {
@@ -158,7 +158,7 @@ func TestArchiveEmptyForeignCommitsLaunchesAndPublishes(t *testing.T) {
 	t.Setenv("FAKE_CODEX_REPORT", emptyStructuredReview)
 	code, _, stderr := captureRun(t, args)
 	testassert.False(t, code != 0, "first review: code=%d stderr=%s", code, stderr)
-	testassert.NoErr(t, boardtest.AssignReviewFindings(root, board.ReviewAssignment{RunID: "stable", BatchID: "batch", Author: "coordinator", Basis: "empty structured report", Items: map[string][]string{}}))
+	testassert.NoErr(t, boardtest.AssignReviewFindings(root, board.ReviewAssignment{RunID: "stable", BatchID: "batch", Author: "owner", Basis: "empty structured report", Items: map[string][]string{}}))
 
 	target := commitFile(t, h.repo, "fix.txt", "fix", "fix")
 	data := testkit.MarshalJSON(t, map[string]any{"previous_target": h.head, "target": target, "reason": "member fix", "deliveries": map[string]string{target: "20260907-archive-test-task"}, "foreign_commits": map[string]string{}})
@@ -254,7 +254,7 @@ func TestArchiveBatchAdvanceRangeAttribution(t *testing.T) {
 	args[len(args)-1] = snapshot.Entry.Document
 	code, _, stderr := captureRun(t, args)
 	testassert.Eq(t, code, 0, "%d %s", code, stderr)
-	testassert.NoErr(t, boardtest.AssignReviewFindings(root, board.ReviewAssignment{RunID: "stable", BatchID: "batch", Author: "coordinator", Basis: "empty structured report", Items: map[string][]string{}}))
+	testassert.NoErr(t, boardtest.AssignReviewFindings(root, board.ReviewAssignment{RunID: "stable", BatchID: "batch", Author: "owner", Basis: "empty structured report", Items: map[string][]string{}}))
 	foreign := commitFile(t, h.repo, "foreign.txt", "foreign", "foreign")
 	next := commitFile(t, h.repo, "fix.txt", "fix", "fix")
 	advance := board.ReviewAdvance{PreviousTarget: h.head, Target: next, Reason: "member fix", Deliveries: map[string]string{next: "20260907-foreign-task"}, ForeignCommits: map[string]string{foreign: "concurrent delivery outside this batch"}}

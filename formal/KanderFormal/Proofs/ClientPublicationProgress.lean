@@ -3,57 +3,37 @@ import KanderFormal.Proofs.ClientPublicationRoute
 namespace KanderFormal.Proofs.ClientPublicationProgress
 open KanderFormal KanderFormal.Machines.ClientPublicationRoute KanderFormal.Proofs.ClientPublicationRoute
 
-theorem exclusive_authority (p : Params) (i : Nat)
-    (terminal : i = 2 ∨ i = 3 ∨ i = 4 ∨ i = 5) (coordinator : Bool) :
+theorem exclusive_authority (p : Params) (i : Nat) (terminal : i ≠ 0) (direct stale : Bool) :
     step publicationRoute p (stage i) ⟨"replay", []⟩ = none ∧
-    step publicationRoute p (stage i) ⟨"choose", [boolV coordinator]⟩ = none ∧
-    step publicationRoute p (stage i) ⟨"freeze", []⟩ = none := by
-  rw [step_replay, step_choose, step_freeze]
-  rcases terminal with rfl | rfl | rfl | rfl <;> simp
+    step publicationRoute p (stage i) ⟨"single", [boolV direct, boolV stale]⟩ = none := by
+  simp [step_replay,step_single,terminal]
 
-theorem holder_only_disposition (p : Params) (coordinator : Bool) :
-    step publicationRoute p (stage 0)
-      ⟨"single", [boolV false, boolV coordinator, boolV false, boolV true]⟩ =
-      some (stage 3) := by
-  rw [step_single]; cases coordinator <;> rfl
+theorem no_credential_refused (p : Params) :
+    step publicationRoute p (stage 0) ⟨"single", [boolV false, boolV false]⟩ = some (stage 2) := by
+  rw [step_single]; rfl
 
-def scan (p : Params) (s : State) : List Bool → Option State
-  | [] => some s
-  | b :: bs => (step publicationRoute p s ⟨"member", [boolV b]⟩).bind fun next => scan p next bs
+theorem direct_route_iff (p : Params) (direct stale : Bool) :
+    step publicationRoute p (stage 0) ⟨"single", [boolV direct, boolV stale]⟩ = some (stage 1) ↔
+      direct = true ∨ stale = true := by
+  rw [step_single]
+  cases direct <;> cases stale <;> decide
 
-theorem waiting_sticky (p : Params) (bs : List Bool) :
-    scan p (stage 10) bs = some (stage 10) := by
-  induction bs with
-  | nil => rfl
-  | cons b bs ih =>
-    simp only [scan, step_member]
-    cases b <;> exact ih
+theorem replay_candidate_iff (p : Params) (sameOperation sameMaterial published : Bool) :
+    step checks p (verdict 0) ⟨"candidate",[boolV sameOperation,boolV sameMaterial,boolV published]⟩ =
+      some (verdict 5) ↔ sameOperation = true ∧ sameMaterial = true ∧ published = true := by
+  rw [candidate_spec]
+  cases sameOperation <;> cases sameMaterial <;> cases published <;> decide
 
-theorem all_members (p : Params) (bs : List Bool) :
-    (do
-      let s ← scan p (stage 9) bs
-      evalQuery publicationRoute p s canSubmit) = some (boolV (!(bs.contains true))) := by
-  induction bs with
-  | nil => simp [scan, can_submit]
-  | cons b bs ih =>
-    simp only [scan, step_member]
-    cases b
-    · simpa using ih
-    · simp [waiting_sticky, can_submit]
+theorem single_confirmation (p : Params) (available member : Bool) :
+    step checks p (verdict 0) ⟨"confirmTarget",[boolV available,boolV member]⟩ =
+      some (verdict 7) ↔ available = true ∧ member = true := by
+  rw [confirmTarget_spec]
+  cases available <;> cases member <;> decide
 
-theorem joint_progress (p : Params) (published : Bool) :
-    (do
-      let s ← step publicationRoute p (initial publicationRoute p) ⟨"choose", [boolV false]⟩
-      let s ← step publicationRoute p s ⟨"freeze", []⟩
-      let s ← step publicationRoute p s ⟨"record", []⟩
-      step publicationRoute p s ⟨"prepare", [boolV published]⟩) =
-      some (stage (if published then 4 else 9)) := by
-  change (do
-      let s ← step publicationRoute p (stage 0) ⟨"choose", [boolV false]⟩
-      let s ← step publicationRoute p s ⟨"freeze", []⟩
-      let s ← step publicationRoute p s ⟨"record", []⟩
-      step publicationRoute p s ⟨"prepare", [boolV published]⟩) = _
-  simp [step_choose, step_freeze, step_record, step_prepare]
+theorem stale_approval_refused (p : Params) (found digest revision : Bool) :
+    step checks p (verdict 0) ⟨"approval",[boolV found,boolV digest,boolV revision,boolV false]⟩ =
+      some (verdict 0) := by
+  simp [approval_spec]
 
 theorem history_append_iff (p : Params) (n : Nat) (locked valid add present : Bool) :
     step checks p (verdict 0) (historyEvent n locked valid add present) = some (verdict 3) ↔
@@ -86,14 +66,9 @@ theorem legacy_migration (p : Params) (n : Nat) (room : n < p "limit") :
   ⟨by rw [legacy_spec]; rfl, by rw [candidate_spec]; rfl,
    (history_append_iff ..).mpr ⟨room, rfl, rfl, rfl, rfl⟩, by rw [legacy_spec]; rfl⟩
 
-theorem deduplicate (p : Params) (superseded : Bool) :
-    step checks p (verdict 0)
-      ⟨"duplicate", [boolV true, boolV true, boolV superseded, boolV true]⟩ =
-        some (verdict (if superseded then 0 else 1)) := by
-  rw [duplicate_spec]; cases superseded <;> rfl
-
 def audited : List Lean.Name := [
-  ``exclusive_authority, ``holder_only_disposition, ``waiting_sticky, ``all_members, ``joint_progress,
-  ``history_append_iff, ``bounded_append, ``retry_locked_records, ``legacy_migration, ``deduplicate]
+  ``exclusive_authority, ``no_credential_refused, ``direct_route_iff, ``replay_candidate_iff,
+  ``single_confirmation, ``stale_approval_refused, ``history_append_iff, ``bounded_append,
+  ``retry_locked_records, ``legacy_migration]
 
 end KanderFormal.Proofs.ClientPublicationProgress

@@ -30,7 +30,6 @@ type TaskStartInput struct {
 }
 
 type TakeoverInput struct {
-	Dispatch     *DispatchTakeover
 	Owner        string
 	Session      string
 	Window       string
@@ -140,7 +139,7 @@ func (rd *ReadTx) BindExecutionCursor(entry Entry) (r ExecutionRecord, err error
 			return e
 		}
 		if l.current == nil {
-			return coordinatorError("start attempt missing")
+			return recordConflict("start attempt missing")
 		}
 		r = *l.current
 		return nil
@@ -184,7 +183,7 @@ func (tx *Tx) executionWriteGuarded(entry Entry, fn func(tx *Transaction, s Snap
 			return ErrExecutionSuperseded
 		}
 		if l.current == nil || v.fence.RecordID == "" || l.current.ID != v.fence.RecordID || l.current.Cycle != v.fence.Cycle || l.current.Cycle != planCycle(s) {
-			return coordinatorError("start success binding")
+			return recordConflict("start success binding")
 		}
 		text, e := fn(tx, s, &l)
 		if e != nil {
@@ -209,10 +208,7 @@ func (tx *Tx) executionWriteGuarded(entry Entry, fn func(tx *Transaction, s Snap
 
 func requireIdentityWrite(tx *Transaction, s Snapshot, v *Version) error {
 	if s.Entry.State != "working" && s.Entry.State != "review" {
-		return coordinatorError("start success binding")
-	}
-	if err := tx.requireExecution(s, v.authorization, false); err != nil {
-		return err
+		return recordConflict("start success binding")
 	}
 	return tx.requireFullExecution(s)
 }
@@ -249,7 +245,7 @@ func (tx *Tx) RecordExecutionWindowEntry(entry Entry, window, resolved string) (
 			return "", err
 		}
 		if !k.step(executionledger.Field{Fence: fence, Text: true}) {
-			return "", coordinatorError("start success binding")
+			return "", recordConflict("start success binding")
 		}
 		updated := *l.current
 		updated.Window = window
@@ -262,7 +258,7 @@ func (tx *Tx) RecordExecutionWindowEntry(entry Entry, window, resolved string) (
 
 func (tx *Tx) RecordExecutionSessionEntry(entry Entry, before, after string) (ExecutionResult, error) {
 	if before == "" || after == "" || before == after {
-		return ExecutionResult{}, coordinatorError("start discovered session binding")
+		return ExecutionResult{}, recordConflict("start discovered session binding")
 	}
 	return tx.executionWrite(entry, func(tx *Transaction, s Snapshot, l *executionLedger) (string, error) {
 		current := MetadataFrom(s.Text, FieldSession)
@@ -270,7 +266,7 @@ func (tx *Tx) RecordExecutionSessionEntry(entry Entry, before, after string) (Ex
 			return "", nil
 		}
 		if current != before {
-			return "", coordinatorError("start success binding")
+			return "", recordConflict("start success binding")
 		}
 		text, err := setMetadata(s.Text, FieldSession, after)
 		if err != nil {
@@ -281,7 +277,7 @@ func (tx *Tx) RecordExecutionSessionEntry(entry Entry, before, after string) (Ex
 			return "", err
 		}
 		if !k.step(executionledger.Field{Fence: fence, Text: true}) {
-			return "", coordinatorError("start success binding")
+			return "", recordConflict("start success binding")
 		}
 		updated := *l.current
 		updated.Session = after
@@ -298,17 +294,6 @@ func (tx *Tx) beginTakeover(entry Entry, in TakeoverInput) (ExecutionResult, err
 		return ExecutionResult{}, kanbanError("board.transaction_conflict", entry.TaskID)
 	}
 	var fence ExecutionFence
-	settled := false
-	var nextAuthorization ExecutionAuthorization
-	guard := func(tx *Transaction, s Snapshot, v *Version) error {
-		if !settled {
-			return requireIdentityWrite(tx, s, v)
-		}
-		if (s.Entry.State != "working" && s.Entry.State != "review") || v.authorization != authFrom(s.Text) {
-			return dispatchError(v.authorization.DispatchID)
-		}
-		return tx.requireFullExecution(s)
-	}
 	result, err := tx.executionWriteGuarded(entry, func(tx *Transaction, s Snapshot, l *executionLedger) (string, error) {
 		cur := l.current
 		k, kfence, err := fencedLedger(s, l, v)
@@ -319,30 +304,24 @@ func (tx *Tx) beginTakeover(entry Entry, in TakeoverInput) (ExecutionResult, err
 
 		var refusal error
 		if cur.ExecutionTerminal() {
-			refusal = coordinatorError("start success binding")
+			refusal = recordConflict("start success binding")
 		} else if cur.StartUnfinished() && !decided {
 			refusal = kanbanError("board.takeover_decision_required", l.task, cur.Status)
 		}
 		if probe := *k; refusal != nil && !probe.step(executionledger.Takeover{Fence: kfence, Decision: decided}) {
 			return "", refusal
 		}
-		source, released, err := stageTakeoverDispatch(tx, s, in.Dispatch, in.Decision)
-		if err != nil {
-			return "", err
-		}
-		settled = released
-		text, err := renderTakeover(source, in)
+		text, err := renderTakeover(s.Text, in)
 		if err != nil {
 			return "", err
 		}
 
-		nextAuthorization = authFrom(text)
 		revision := s.Revision
 		if text != s.Text {
 			revision++
 		}
 		if !k.step(executionledger.Takeover{Fence: kfence, Decision: decided, Changes: text != s.Text}) {
-			return "", firstError(refusal, coordinatorError("start success binding"))
+			return "", firstError(refusal, recordConflict("start success binding"))
 		}
 		if err = storeLegacyTakeover(tx, s, l); err != nil {
 			return "", err
@@ -360,11 +339,10 @@ func (tx *Tx) beginTakeover(entry Entry, in TakeoverInput) (ExecutionResult, err
 		t.ToRecord, t.FromStatus, t.Decision = next.ID, cur.Status, in.Decision
 		fence = ExecutionFence{RecordID: next.ID, Cycle: next.Cycle, launcher: true}
 		return text, putTransition(tx, l, t)
-	}, guard)
+	}, requireIdentityWrite)
 	if err == nil {
 		v.mu.Lock()
 		v.fence, v.record, v.pinned = fence, fence.RecordID, true
-		v.authorization = nextAuthorization
 		v.mu.Unlock()
 	}
 	return result, err
@@ -372,7 +350,7 @@ func (tx *Tx) beginTakeover(entry Entry, in TakeoverInput) (ExecutionResult, err
 
 func (tx *Tx) UnresolveExecutionEntry(entry Entry, window, reason string) (ExecutionResult, error) {
 	if strings.TrimSpace(reason) == "" {
-		return ExecutionResult{}, coordinatorError("start unresolved reason")
+		return ExecutionResult{}, recordConflict("start unresolved reason")
 	}
 	v := entry.Version
 	if v == nil {
@@ -385,7 +363,7 @@ func (tx *Tx) UnresolveExecutionEntry(entry Entry, window, reason string) (Execu
 			return "", err
 		}
 		if !k.step(executionledger.Unresolve{Fence: fence, At: k.at(v.revision), Launcher: v.fence.launcher, Window: window != "" && window != MetadataFrom(s.Text, FieldWindow)}) {
-			return "", coordinatorError("start unresolved binding")
+			return "", recordConflict("start unresolved binding")
 		}
 		text, revision := s.Text, s.Revision
 		if window != "" && window != MetadataFrom(s.Text, FieldWindow) && (s.Entry.State == "working" || s.Entry.State == "review") {
@@ -436,14 +414,14 @@ func (tx *Tx) AdoptExecutionEntry(observed Snapshot, decision string) (Execution
 		case adoptable != nil:
 			refusal = adoptable
 		case !same:
-			refusal = coordinatorError("start adoption binding")
+			refusal = recordConflict("start adoption binding")
 		}
 		k, fence, err := fencedLedger(s, l, observed.Entry.Version)
 		if err != nil {
 			return "", err
 		}
 		if !k.step(executionledger.Adopt{Fence: fence, Decision: true, Identity: adoptable == nil && same}) {
-			return "", firstError(refusal, coordinatorError("start adoption binding"))
+			return "", firstError(refusal, recordConflict("start adoption binding"))
 		}
 		r := *cur
 		r.Schema, r.Status, r.FinishedRevision, r.Failure = executionSchema, ExecutionRunning, s.Revision, ""
@@ -464,7 +442,7 @@ func (tx *Tx) ConfirmTaskStartEntry(entry Entry) error {
 
 func (tx *Tx) ConfirmTaskStartSessionEntry(entry Entry, before, after string) error {
 	if before == "" || after == "" || before == after {
-		return coordinatorError("start discovered session binding")
+		return recordConflict("start discovered session binding")
 	}
 	return tx.confirmExecution(entry, true, func(s Snapshot, l *executionLedger) bool {
 		if l.current.Status == ExecutionRunning {
@@ -483,7 +461,7 @@ func (tx *Tx) ConfirmTaskStartSessionEntry(entry Entry, before, after string) er
 
 func (tx *Tx) confirmExecution(entry Entry, session bool, matches func(Snapshot, *executionLedger) bool, confirm func(*Transaction, Snapshot, *executionLedger) (string, error)) error {
 	if entry.Version == nil {
-		return coordinatorError("start cursor missing")
+		return recordConflict("start cursor missing")
 	}
 	_, err := tx.executionWrite(entry, func(tx *Transaction, s Snapshot, l *executionLedger) (string, error) {
 		k, fence, err := fencedLedger(s, l, entry.Version)
@@ -492,7 +470,7 @@ func (tx *Tx) confirmExecution(entry Entry, session bool, matches func(Snapshot,
 		}
 		match := l.current.Owner == MetadataFrom(s.Text, FieldOwner) && matches(s, l)
 		if !k.step(executionledger.Confirm{Fence: fence, Match: match, Session: session}) {
-			return "", coordinatorError("start success binding")
+			return "", recordConflict("start success binding")
 		}
 		if l.current.Status == ExecutionRunning {
 			return "", nil

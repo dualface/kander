@@ -30,9 +30,9 @@ kander move <task-id> trash --result trashed --reason <reason> --decision <decis
 1. **Card Identity**: Each card has one row in `tasks` plus its `spec.md` and optional attachments in `task_documents` (exported as a directory card by `kander server export`).
 2. **Optimistic locking (CAS)** — `kander update` requires `--expect-revision`. For `kander move` the flag is optional and incompatible with `--owner`. Replaying a saved result leaves the revision unchanged.
 3. **State Source of Truth**: State is solely determined by the `tasks.state` column (`backlog`, `todo`, `working`, `review`, `done`, `archived`, `trash`).
-4. **Contract Freeze**: Once the card first enters `todo`, task size, groups, and core contracts cannot be modified without an explicit `--contract-decision-file` revision record. The one exception: a `working` or `review` card may toggle line-start markers of top-level `ACCEPTANCE_CRITERIA` items between `- [ ]` and `- [x]` without a decision record. The transition table of `kander move`, this freeze, and the member exclusion of a move into `archived` or `trash` are decided by the generated `cardlifecycle` kernel, and the execution ledger's transitions by the `executionledger` kernel ([Formal verification](formal-verification.md#card-lifecycle-execution-ownership-and-server-claims-m1-m2)).
+4. **Contract Freeze**: Once the card first enters `todo`, task size, handoff relations, and core contracts cannot be modified without an explicit `--contract-decision-file` revision record. The one exception: a `working` or `review` card may toggle line-start markers of top-level `ACCEPTANCE_CRITERIA` items between `- [ ]` and `- [x]` without a decision record. The transition table of `kander move`, this freeze, and the member exclusion of a move into `archived` or `trash` are decided by the generated `cardlifecycle` kernel, and the execution ledger's transitions by the `executionledger` kernel ([Formal verification](formal-verification.md#card-lifecycle-execution-ownership-and-server-claims-m1-m2)).
 5. **Line Endings of the Body**: `kander update --document spec.md` replaces every CRLF with LF in the stored body and in the submission before it compares managed fields, managed sections, and the frozen contract. A difference in line endings alone is therefore never a change, and a real change is still refused. The accepted body is stored with the line ending of the card: CRLF when the stored body contains a CRLF, LF otherwise, so it never mixes the two. An LF submission to an LF card is stored byte for byte. Other documents and attachments keep their bytes.
-6. **Archived Is Final**: `archived` has no outgoing transition. Card write operations reject a card whose committed state is `archived` (`board.archived_final`), so update, moves, review publication and interpretation, dispositions, dispatch records, and WINDOW/SESSION write-back all fail before mutating any row. The move into `archived` still sees the previous state. The archive cleanup of [Review evidence](review-evidence.md#pruning-on-archive) (`Tx.PruneArchived`) is the one exception: it deletes review copies under archived cards in a SQLite write transaction and never rewrites `spec.md`, `plan.md`, `report.md`, or other user attachments.
+6. **Archived Is Final**: `archived` has no outgoing transition. Card write operations reject a card whose committed state is `archived` (`board.archived_final`), so update, moves, review publication and interpretation, dispositions, and WINDOW/SESSION write-back all fail before mutating any row. The move into `archived` still sees the previous state. The archive cleanup of [Review evidence](review-evidence.md#pruning-on-archive) (`Tx.PruneArchived`) is the one exception: it deletes review copies under archived cards in a SQLite write transaction and never rewrites `spec.md`, `plan.md`, `report.md`, or other user attachments.
 
 When a card declares `DIFFICULTY`, `RISK` and `SCALE`, all three belong to the frozen contract. Once present, those lines cannot be removed. From `todo` onward a document update cannot lower a known assessment, even with a contract decision. Where difficulty and scale determine `SIZE`, Kander derives it during the update. Task lists show only explicit assessments. A legacy card can still use `SIZE` for routing.
 
@@ -54,8 +54,8 @@ Every project runs on one SQLite WAL database (`project.sqlite`, opened via `mod
 | `tasks` | Authoritative task rows (`task_id`, `state`, `revision`, `contract_frozen`, denormalized header/assessment/lifecycle columns). |
 | `tasks_fts` | FTS5 trigram virtual table synchronized with `tasks` for fast substring title search. |
 | `task_documents` | `spec.md`, `plan.md`, `report.md`, review copies, and binary attachments (`BLOB`). |
-| `group_documents` | Coordinator checkpoints, `00000000-start-group`, `00000000-review-archive-group`, `00000000-dispatch-group`, `00000000-prune-group`, `00000000-residual-group`. |
-| `claims`, `group_claims`, `start_orders` | Server claims, private coordinator leases, and remote start orders. |
+| `group_documents` | Internal control records, review evidence and read-only historical records |
+| `claims`, `start_orders` | Task claims and authorized starts |
 | `receipts`, `roster_parts`, `import_records` | Idempotency receipts, liveness roster parts, and v1 import records. |
 | `project_policy`, `project_policy_audit`, `binding_audit` | Project policy, audit trail, and repository rebinding audit trail. |
 | `event_outbox`, `pending_control_events` | Transactional event outbox replayed into `<data>/events.sqlite` and control-event handoff rows. |
@@ -94,16 +94,15 @@ Multi-table updates (updating `spec.md`, changing `tasks.state`, writing review 
 
 ---
 
-## 5. Review & Durable Dispatch Extensions
+## 5. Review artifacts
 
-1. **Review Artifacts**: `Tx.PutTaskDocument` / `Tx.PutGroupDocument` store binary attachments losslessly as `BLOB` values without base64 journal encoding.
-2. **Durable Dispatch Authorization**: Updates originating from an active dispatch must supply `--dispatch-id` and `--execution-epoch`. Card updates validate both the operation revision and execution authorization inside the same SQLite transaction before committing.
+**Review Artifacts**: `Tx.PutTaskDocument` / `Tx.PutGroupDocument` store binary attachments losslessly as `BLOB` values without base64 journal encoding.
 
 ## 6. First Ledger Write on a Legacy Card
 
 A legacy card is a card an old binary started: it has a schema 1 start attempt and no stored transition. Its current record is synthesized on every read. The first write turns that record into a stored record. These rules keep the card working afterwards:
 
-- **Writers.** The first write can come from `RecordExecutionWindow`, `RecordExecutionSession`, `RecordExecutionProcess`, `stageWindowRestore`, `BeginTakeover`, a reclaim, or a coordinator reset.
+- **Writers.** The first write can come from `RecordExecutionWindow`, `RecordExecutionSession`, `RecordExecutionProcess`, `stageWindowRestore`, `BeginTakeover` or a reclaim.
 - **Attempt originals are immutable.** `pending.json` and `result.json` of the attempt never change.
 - **The record keeps the completion fact.** A synthesized record of a running attempt copies `FinishedRevision`, because the reader refuses a running record below its revision.
 - **The record equals the card.** `OWNER`, `SESSION` and `WINDOW` come from the card.

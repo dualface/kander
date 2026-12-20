@@ -35,7 +35,7 @@ func TestMalformedReviewCanBeInterpretedThroughCLI(t *testing.T) {
 	testassert.NoErr(t, boardtest.UpdateDocument(root, id, board.UpdateOptions{Document: "spec.md", ExpectedRevision: snapshot.Revision, Text: snapshot.Text + "\n## SUMMARY\n\nFixture delivery verified.\n"}))
 	testassert.False(t, moveCard(id, "review", board.MoveOptions{}) != 0 || moveCard(id, "working", board.MoveOptions{Owner: "codex", Decision: "user-reclaim"}) != 0, "claim fixture")
 	requirements := map[string]string{"PMQA": "required", "Security": "N/A: project"}
-	p := board.ReviewPlan{Schema: 1, Sealed: true, PlanID: "cycle", Author: "coordinator", Basis: "report interpretation", CWD: h.repo, ReportLanguage: "zh-CN", TaskIDs: []string{id}, Batches: []board.ReviewPlanBatch{{BatchID: "batch", TaskIDs: []string{id}, Base: h.base, TargetCommit: h.head, Requirements: requirements}}}
+	p := board.ReviewPlan{Schema: 1, Sealed: true, PlanID: "cycle", Author: "owner", Basis: "report interpretation", CWD: h.repo, ReportLanguage: "zh-CN", TaskIDs: []string{id}, Batches: []board.ReviewPlanBatch{{BatchID: "batch", TaskIDs: []string{id}, Base: h.base, TargetCommit: h.head, Requirements: requirements}}}
 	commandOK(t, "plan", h.repo, dispositionJSON(t, h, "plan", p))
 	t.Setenv("FAKE_CODEX_REPORT", emptyStructuredReview+"No findings in either section.")
 	code, output, stderr := captureRun(t, args)
@@ -55,7 +55,7 @@ func TestMalformedReviewCanBeInterpretedThroughCLI(t *testing.T) {
 	commandOK(t, "assign", h.repo, dispositionJSON(t, h, "assignment", board.ReviewAssignment{RunID: "stable", BatchID: "batch", Author: "receiver", Basis: "explicit zero findings", Items: map[string][]string{}}))
 	v, err := boardtest.ReadReviewBatchView(root, "batch")
 	testassert.NoErr(t, err)
-	r := board.ReviewCloseRequest{BatchID: "batch", ExpectedRevision: v.Batch.Revision, ViewHash: board.ReviewViewDigest(v), Author: "coordinator", Roles: map[string]board.ReviewRoleConclusion{"PMQA": {RunID: "stable", PassedAt: h.head, Basis: "verified original and interpretation"}}}
+	r := board.ReviewCloseRequest{BatchID: "batch", ExpectedRevision: v.Batch.Revision, ViewHash: board.ReviewViewDigest(v), Author: "owner", Roles: map[string]board.ReviewRoleConclusion{"PMQA": {RunID: "stable", PassedAt: h.head, Basis: "verified original and interpretation"}}}
 	commandOK(t, "close", h.repo, dispositionJSON(t, h, "close", r))
 	testassert.Eq(t, moveCard(id, "done", board.MoveOptions{Result: "completed"}), 0, "interpreted batch cannot finish")
 	after, err := boardtest.ReadReviewRun(root, "stable")
@@ -68,7 +68,7 @@ func TestAdvanceAndExtensionRejectOtherWorktree(t *testing.T) {
 	h, _, _ := archiveHarness(t)
 	id := "20260907-archive-test-task"
 	requirements := map[string]string{"PMQA": "N/A: fixture", "Security": "N/A: fixture"}
-	p := board.ReviewPlan{Schema: 1, PlanID: "cycle", Author: "coordinator", Basis: "CWD binding", CWD: h.repo, ReportLanguage: "zh-CN", TaskIDs: []string{id}, Batches: []board.ReviewPlanBatch{{BatchID: "batch", TaskIDs: []string{id}, Base: h.base, TargetCommit: h.head, Requirements: requirements}}}
+	p := board.ReviewPlan{Schema: 1, PlanID: "cycle", Author: "owner", Basis: "CWD binding", CWD: h.repo, ReportLanguage: "zh-CN", TaskIDs: []string{id}, Batches: []board.ReviewPlanBatch{{BatchID: "batch", TaskIDs: []string{id}, Base: h.base, TargetCommit: h.head, Requirements: requirements}}}
 	commandOK(t, "plan", h.repo, dispositionJSON(t, h, "plan", p))
 	other := filepath.Join(h.root, "other-worktree")
 	if _, _, code, err := gitCommand([]string{"worktree", "add", "--detach", other, h.head}, h.repo, ""); err != nil || code != 0 {
@@ -76,7 +76,7 @@ func TestAdvanceAndExtensionRejectOtherWorktree(t *testing.T) {
 	}
 	next := commitFile(t, other, "fix.txt", "fix", "fix")
 	x := board.ReviewBatchAdvance{BatchID: "batch", ExpectedRevision: 1, Advance: board.ReviewAdvance{PreviousTarget: h.head, Target: next, Reason: "fix", Deliveries: map[string]string{next: id}}}
-	for _, args := range [][]string{{"advance", other, dispositionJSON(t, h, "advance", x)}, {"extend-plan", other, dispositionJSON(t, h, "extension", board.ReviewPlanExtension{PlanID: "cycle", ExpectedRevision: 1, Seal: true, Author: "coordinator", Basis: "seal"})}} {
+	for _, args := range [][]string{{"advance", other, dispositionJSON(t, h, "advance", x)}, {"extend-plan", other, dispositionJSON(t, h, "extension", board.ReviewPlanExtension{PlanID: "cycle", ExpectedRevision: 1, Seal: true, Author: "owner", Basis: "seal"})}} {
 		code, _, stderr := captureRun(t, args)
 		testassert.False(t, code == 0 || !strings.Contains(stderr, "plan CWD mismatch"), "other worktree accepted: %d %s", code, stderr)
 	}
@@ -131,7 +131,7 @@ func TestDispositionCLIClosesOnlyCompleteRolesAtActualHead(t *testing.T) {
 	h, root, args := archiveHarness(t)
 	id := "20260907-archive-test-task"
 	requirements := map[string]string{"PMQA": "required", "Security": "N/A: project"}
-	p := board.ReviewPlan{Schema: 1, Sealed: true, PlanID: "cycle", Author: "coordinator", Basis: "本轮任务契约与仓库规则", CWD: h.repo, ReportLanguage: "zh-CN", TaskIDs: []string{id}, Batches: []board.ReviewPlanBatch{{BatchID: "batch", TaskIDs: []string{id}, Base: h.base, TargetCommit: h.head, Requirements: requirements}}}
+	p := board.ReviewPlan{Schema: 1, Sealed: true, PlanID: "cycle", Author: "owner", Basis: "本轮任务契约与仓库规则", CWD: h.repo, ReportLanguage: "zh-CN", TaskIDs: []string{id}, Batches: []board.ReviewPlanBatch{{BatchID: "batch", TaskIDs: []string{id}, Base: h.base, TargetCommit: h.head, Requirements: requirements}}}
 	code, _, stderr := captureRun(t, []string{"plan", h.repo, dispositionJSON(t, h, "plan", p)})
 	testassert.Eq(t, code, 0, "plan %d %s", code, stderr)
 	t.Setenv("FAKE_CODEX_REPORT", emptyStructuredReview)
@@ -139,14 +139,14 @@ func TestDispositionCLIClosesOnlyCompleteRolesAtActualHead(t *testing.T) {
 	testassert.Eq(t, code, 0, "run %d %s", code, stderr)
 	assign := func(run string) {
 		t.Helper()
-		a := board.ReviewAssignment{RunID: run, BatchID: "batch", Author: "coordinator", Basis: "完整报告无 finding", Items: map[string][]string{}}
+		a := board.ReviewAssignment{RunID: run, BatchID: "batch", Author: "owner", Basis: "完整报告无 finding", Items: map[string][]string{}}
 		code, _, stderr := captureRun(t, []string{"assign", h.repo, dispositionJSON(t, h, run+"-assignment", a)})
 		testassert.Eq(t, code, 0, "assign %d %s", code, stderr)
 	}
 	assign("stable")
 	v, err := boardtest.ReadReviewBatchView(root, "batch")
 	testassert.NoErr(t, err)
-	r := board.ReviewCloseRequest{BatchID: "batch", ExpectedRevision: v.Batch.Revision, ViewHash: board.ReviewViewDigest(v), Author: "coordinator", Roles: map[string]board.ReviewRoleConclusion{"PM": {RunID: "stable", PassedAt: h.head, Basis: "已独立验证"}}}
+	r := board.ReviewCloseRequest{BatchID: "batch", ExpectedRevision: v.Batch.Revision, ViewHash: board.ReviewViewDigest(v), Author: "owner", Roles: map[string]board.ReviewRoleConclusion{"PM": {RunID: "stable", PassedAt: h.head, Basis: "已独立验证"}}}
 	code, _, stderr = captureRun(t, []string{"close", h.repo, dispositionJSON(t, h, "close", r)})
 	testassert.NotEq(t, code, 0, "historical role closed a two-key batch")
 	r.Roles = map[string]board.ReviewRoleConclusion{"PMQA": {RunID: "stable", PassedAt: h.head, Basis: "已独立验证"}}
@@ -179,7 +179,7 @@ func TestIncrementalTaskReviewReadsFailingAuthorEvidenceAndRejectsWrongSources(t
 	t.Setenv("FAKE_CODEX_REPORT", "```kander-findings\n"+string(bytes)+"\n```")
 	code, _, stderr := captureRun(t, args)
 	testassert.Eq(t, code, 0, "%d %s", code, stderr)
-	testassert.NoErr(t, boardtest.AssignReviewFindings(root, board.ReviewAssignment{RunID: "stable", BatchID: "batch", Author: "coordinator", Basis: "按范围归属", Items: map[string][]string{f.ID: {id}}}))
+	testassert.NoErr(t, boardtest.AssignReviewFindings(root, board.ReviewAssignment{RunID: "stable", BatchID: "batch", Author: "owner", Basis: "按范围归属", Items: map[string][]string{f.ID: {id}}}))
 	run, err := boardtest.ReadReviewRun(root, "stable")
 	testassert.NoErr(t, err)
 	d := board.ReviewDisposition{RecordID: "author-confirmed", RunID: run.RunID, BatchID: run.BatchID, FindingID: f.ID, TaskID: id, Author: "codex", ReportHash: run.Hashes["report.md"], Original: f.Text, Status: "confirmed", Basis: "执行端核实具体触发路径"}
@@ -279,7 +279,7 @@ func TestCloseListsEveryFixedRecordWhoseCommitLeftTheBatchHistory(t *testing.T) 
 	_, r := f.request(t, "stable", reviewed)
 
 	stderr := f.closeRefused(t, r)
-	for _, want := range []string{"Git ancestry", mechanicalTaskID, "stable", "L-1", "L-2", "fix-l-1", "fix-l-2", before, "patch-id", "snippets/execute-group-member.md"} {
+	for _, want := range []string{"Git ancestry", mechanicalTaskID, "stable", "L-1", "L-2", "fix-l-1", "fix-l-2", before, "patch-id", "snippets/review-recovery.md"} {
 		testassert.CheckContains(t, stderr, want, "missing")
 	}
 	testassert.CheckNotContains(t, stderr, "Git commit required", "the missing-commit error replaced the record list")
@@ -411,7 +411,7 @@ func TestReviewCLIAcceptsHistoricalRoleOnRequiredBatch(t *testing.T) {
 	id := "20260907-archive-test-task"
 	four := map[string]string{"PM": "required", "QA": "N/A: fixture", "CSA": "N/A: fixture", "Hacker": "N/A: fixture"}
 	p := board.ReviewPlan{
-		Schema: 1, Sealed: true, PlanID: "historical-pm", Author: "coordinator",
+		Schema: 1, Sealed: true, PlanID: "historical-pm", Author: "owner",
 		Basis: "historical four-role fixture", CWD: h.repo, ReportLanguage: "zh-CN",
 		TaskIDs: []string{id},
 		Batches: []board.ReviewPlanBatch{{BatchID: "hist-pm", TaskIDs: []string{id}, Base: h.base, TargetCommit: h.head, Requirements: four}},

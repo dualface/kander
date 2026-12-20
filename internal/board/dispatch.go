@@ -1,20 +1,15 @@
 package board
 
 import (
-	"github.com/dualface/kander/v2/internal/statemachine/coordinatorevidence"
-
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"github.com/dualface/kander/v2/internal/workflow"
 	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
-
-	dispatchkernel "github.com/dualface/kander/v2/internal/statemachine/dispatch"
 )
 
 type DispatchState string
@@ -29,11 +24,7 @@ const (
 )
 
 func DispatchInProgress(state DispatchState) bool {
-	return workflow.CoordinatorAllows(coordinatorevidence.InProgress{
-		Prepared:  state == DispatchPrepared,
-		Uncertain: state == DispatchUnknown,
-		Accepted:  state == DispatchAccepted,
-	})
+	return ((state == DispatchPrepared) || (state == DispatchUnknown) || (state == DispatchAccepted))
 }
 
 type ArtifactReference struct {
@@ -94,7 +85,6 @@ const (
 var dispatchIDPattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 var dispatchCommitPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
-func NewDispatchID() (string, error)      { return operationID() }
 func validDispatchID(id string) bool      { return len(id) <= 128 && dispatchIDPattern.MatchString(id) }
 func dispatchError(id string) error       { return kanbanError("board.dispatch_conflict", id) }
 func dispatchPath(id, name string) string { return "dispatches/" + id + "/" + name + ".json" }
@@ -111,13 +101,7 @@ func validReference(r ArtifactReference) bool {
 	return err == nil
 }
 func validateDispatchInput(in DispatchInput) error {
-	if !workflow.CoordinatorAllows(coordinatorevidence.IntentKind{Fix: in.Kind == "fix", Sync: in.Kind == "sync", Wrap: in.Kind == "wrap-up"}) || !workflow.CoordinatorAllows(coordinatorevidence.IntentInput{
-		Round:   validDispatchID(in.ID),
-		Task:    taskIDRe.MatchString(in.TaskID),
-		Message: strings.TrimSpace(in.Message) != "",
-		Utf:     utf8.ValidString(in.Message),
-		Base:    dispatchCommitPattern.MatchString(in.Base),
-	}) {
+	if !((in.Kind == "fix") || (in.Kind == "sync") || (in.Kind == "wrap-up")) || !((validDispatchID(in.ID)) && (taskIDRe.MatchString(in.TaskID)) && (strings.TrimSpace(in.Message) != "") && (utf8.ValidString(in.Message)) && (dispatchCommitPattern.MatchString(in.Base))) {
 		return dispatchError(in.ID)
 	}
 	for _, ref := range in.References {
@@ -127,38 +111,7 @@ func validateDispatchInput(in DispatchInput) error {
 	}
 	return nil
 }
-func sameDispatchInput(a, b DispatchInput) bool {
 
-	if a.CreatedAt.IsZero() {
-		a.CreatedAt = b.CreatedAt
-	}
-	if a.ConfirmBy.IsZero() {
-		a.ConfirmBy = b.ConfirmBy
-	}
-
-	return reflect.DeepEqual(dispatchInputForCompare(a), dispatchInputForCompare(b))
-}
-
-func dispatchInputForCompare(in DispatchInput) DispatchInput {
-	if in.Evidence.Fix == nil {
-		return in
-	}
-	fix := *in.Evidence.Fix
-	findings := append([]DispatchFindingReference(nil), fix.Findings...)
-	for i := range findings {
-		findings[i].Section = ""
-	}
-	fix.Findings = findings
-	in.Evidence.Fix = &fix
-	return in
-}
-func putDispatch(tx *Transaction, d Dispatch) error {
-	b, err := json.Marshal(d)
-	if err != nil {
-		return err
-	}
-	return tx.Put(d.Input.TaskID, dispatchPath(d.Input.ID, "state"), string(b)+"\n")
-}
 func readDispatch(tx *Transaction, task, id string) (Dispatch, error) {
 	var d Dispatch
 	if !validDispatchID(id) {
@@ -179,23 +132,7 @@ func readDispatch(tx *Transaction, task, id string) (Dispatch, error) {
 	if err = json.Unmarshal([]byte(intent), &original); err != nil {
 		return d, err
 	}
-	if !workflow.CoordinatorAllows(coordinatorevidence.DispatchSchema{Legacy: d.Schema == 1, Current: d.Schema == dispatchSchema, Cycle: d.Cycle != ""}) || !workflow.CoordinatorAllows(coordinatorevidence.DispatchSubject{
-		SameCycle: original.Cycle == d.Cycle,
-		Previous:  original.PreviousID == d.PreviousID,
-		Member:    d.Input.TaskID == task,
-		Round:     d.Input.ID == id,
-		Input:     validateDispatchInput(d.Input) == nil,
-	}) || !workflow.CoordinatorAllows(coordinatorevidence.ImmutableIntent{
-		Hash:         d.MessageHash == messageHash(d.Input.Message),
-		Input:        reflect.DeepEqual(original.Input, d.Input),
-		OriginalHash: original.MessageHash == d.MessageHash,
-	}) || !workflow.CoordinatorAllows(coordinatorevidence.RoundGrant{
-		Round:    d.Authorization.DispatchID == id,
-		Epoch:    d.Authorization.Epoch != 0,
-		Revision: d.Revision != 0,
-		Created:  !d.Input.CreatedAt.IsZero(),
-		Deadline: d.Input.ConfirmBy.After(d.Input.CreatedAt),
-	}) {
+	if !(((d.Schema == 1) || (d.Schema == dispatchSchema)) && (!(d.Schema == dispatchSchema) || (d.Cycle != ""))) || !((original.Cycle == d.Cycle) && (original.PreviousID == d.PreviousID) && (d.Input.TaskID == task) && (d.Input.ID == id) && (validateDispatchInput(d.Input) == nil)) || !((d.MessageHash == messageHash(d.Input.Message)) && (reflect.DeepEqual(original.Input, d.Input)) && (original.MessageHash == d.MessageHash)) || !((d.Authorization.DispatchID == id) && (d.Authorization.Epoch != 0) && (d.Revision != 0) && (!d.Input.CreatedAt.IsZero()) && (d.Input.ConfirmBy.After(d.Input.CreatedAt))) {
 		return d, dispatchError(id)
 	}
 	switch d.State {
@@ -216,12 +153,7 @@ func readDispatch(tx *Transaction, task, id string) (Dispatch, error) {
 			return d, dispatchError(id)
 		}
 	}
-	if !workflow.CoordinatorAllows(coordinatorevidence.StateReceipts{
-		Accepted:         d.State == DispatchAccepted,
-		Completed:        d.State == DispatchCompleted,
-		AcceptedReceipt:  d.Accepted != nil,
-		CompletedReceipt: d.Completed != nil,
-	}) {
+	if !((!(d.State == DispatchAccepted) && !(d.State == DispatchCompleted) || (d.Accepted != nil)) && (!(d.State == DispatchCompleted) || (d.Completed != nil))) {
 		return d, dispatchError(id)
 	}
 	if err := validateDispatchExecution(tx, d); err != nil {
@@ -239,255 +171,7 @@ func readDispatch(tx *Transaction, task, id string) (Dispatch, error) {
 	return d, nil
 }
 
-func requireDispatchCycle(d Dispatch, s Snapshot) error {
-	if !workflow.CoordinatorAllows(coordinatorevidence.DispatchCycle{Legacy: d.Cycle == "", Matches: d.Cycle == planCycle(s)}) {
-		return kanbanError("board.dispatch_cycle_changed", d.Input.ID)
-	}
-	return nil
-}
-
 func (r *ReadTx) ReadDispatchFull(task, id string) (d Dispatch, err error) {
 	err = r.runBoardReadTx(func(tx *Transaction) error { var e error; d, e = readDispatch(tx, task, id); return e })
-	return
-}
-
-func (tx *Tx) PrepareDispatchFull(in DispatchInput) (d Dispatch, err error) {
-	if in.ID == "" {
-		in.ID, err = NewDispatchID()
-		if err != nil {
-			return
-		}
-	}
-	in.CreatedAt = in.CreatedAt.UTC()
-	in.ConfirmBy = in.ConfirmBy.UTC()
-	if len(in.References) == 0 {
-		in.References = nil
-	}
-	if err = validateDispatchInput(in); err != nil {
-		return
-	}
-	err = tx.runBoardTx(func(tx *Transaction) error {
-		return tx.prepareDispatch(in, &d)
-	})
-	return
-}
-
-func (tx *Transaction) prepareDispatch(in DispatchInput, d *Dispatch) error {
-
-	if in.Evidence.Fix != nil {
-		fix := *in.Evidence.Fix
-		fix.Findings = append([]DispatchFindingReference(nil), fix.Findings...)
-		fix.Authors = append([]DispatchAuthorReference(nil), fix.Authors...)
-		in.Evidence.Fix = &fix
-	}
-	if e := refuseBlockedWrapUp(tx, in); e != nil {
-		return e
-	}
-	if in.Evidence.Fix != nil {
-		if _, ok, e := tx.ReadGroup(reviewControlGroup, reviewBatchName(in.Evidence.Fix.BatchID)); e != nil {
-			return e
-		} else if !ok {
-			return dispatchProblemsError([]string{t("board.dispatch_problem_batch_missing", in.Evidence.Fix.BatchID)}, "")
-		}
-	}
-	registered, exists, e := tx.ReadGroup(dispatchRegistry, in.ID+".json")
-	if e != nil {
-		return e
-	}
-	if exists {
-		var old DispatchInput
-		if !dispatchRetryAllowed(json.Unmarshal(registered, &old) == nil && sameDispatchInput(in, old)) {
-			return dispatchError(in.ID)
-		}
-		*d, e = readDispatch(tx, in.TaskID, in.ID)
-		return e
-	}
-	if e = validateDispatchEvidence(tx, in, true); e != nil {
-		return e
-	}
-	s, e := tx.Snapshot(in.TaskID)
-	if e != nil {
-		return e
-	}
-
-	prepare := func(free, room bool) dispatchkernel.Prepare {
-		return dispatchkernel.Prepare{Kind: kernelDispatchKinds[in.Kind], Col: kernelDispatchCol(s.Entry.State), Free: free, Room: room}
-	}
-	empty := emptyDispatchView()
-	if !empty.allows(empty.state, prepare(true, true)) {
-		return dispatchError(in.ID)
-	}
-	ledger, e := readExecutionLedger(tx, s)
-	if e != nil {
-		return e
-	}
-	unfinished := ledger.current != nil && ledger.current.StartUnfinished()
-	if !empty.allows(empty.state, prepare(!unfinished, true)) {
-		return kanbanError("board.dispatch_start_unfinished", in.TaskID, ledger.current.Status)
-	}
-	current := authFrom(s.Text)
-	var previous *Dispatch
-	if current.DispatchID != "" {
-		p, e := readDispatch(tx, in.TaskID, current.DispatchID)
-		if e != nil {
-			return e
-		}
-		previous = &p
-	}
-	v := projectDispatch(s, previous)
-	created, ok := v.next(prepare(true, current.Epoch != ^uint64(0)))
-	if !ok {
-		return dispatchError(in.ID)
-	}
-	if in.CreatedAt.IsZero() {
-		in.CreatedAt = tx.nowTime()
-	}
-	if in.ConfirmBy.IsZero() {
-		in.ConfirmBy = in.CreatedAt.Add(120 * time.Second)
-	}
-	if !in.ConfirmBy.After(in.CreatedAt) {
-		return dispatchError(in.ID)
-	}
-	rounds, e := dispatchRounds(tx, s)
-	if e != nil {
-		return e
-	}
-	*d = Dispatch{Schema: dispatchSchema, Input: in, Cycle: planCycle(s), MessageHash: messageHash(in.Message), Authorization: ExecutionAuthorization{in.ID, v.real(created.Epoch)}, Revision: 1, State: DispatchPrepared}
-	if len(rounds) > 0 {
-		d.PreviousID = rounds[len(rounds)-1].Input.ID
-	}
-	text, e := setMetadata(s.Text, "DISPATCH_ID", in.ID)
-	if e != nil {
-		return e
-	}
-	text, e = setMetadata(text, "EXECUTION_EPOCH", strconv.FormatUint(d.Authorization.Epoch, 10))
-	if e != nil {
-		return e
-	}
-	b, _ := json.Marshal(in)
-	if e = tx.PutGroup(dispatchRegistry, in.ID+".json", string(b)+"\n"); e != nil {
-		return e
-	}
-	if w := in.Evidence.WrapUp; w != nil {
-		if e = tx.Put(in.TaskID, w.Artifact.Path, reviewJSON(w.Git)); e != nil {
-			return e
-		}
-	}
-	original, _ := json.Marshal(d)
-	if e = tx.Put(in.TaskID, dispatchPath(in.ID, "intent"), string(original)+"\n"); e != nil {
-		return e
-	}
-	if e = putDispatch(tx, *d); e != nil {
-		return e
-	}
-	return tx.Put(in.TaskID, "spec.md", text)
-}
-
-func (tx *Tx) BeginDispatchAttemptFull(task, id string, expected uint64, cardRevision ...uint64) (d Dispatch, err error) {
-	err = tx.runBoardTx(func(tx *Transaction) error {
-		var e error
-		d, e = readDispatch(tx, task, id)
-		if e != nil {
-			return e
-		}
-		s, e := tx.Snapshot(task)
-		if e != nil {
-			return e
-		}
-		v := projectDispatch(s, &d)
-		round, epoch := v.pair(d.Authorization)
-		attempt := func(cas, cycle, before bool) dispatchkernel.Attempt {
-			return dispatchkernel.Attempt{AuthRound: round, AuthEpoch: epoch, Cas: cas, Cycle: cycle, Evidence: true, Before: before}
-		}
-
-		granted := v.permissive(d.Authorization, dispatchkernel.PhasePrepared, v.state.Kind)
-		granted.Grant = v.state.Grant
-		if !v.allows(granted, attempt(true, true, true)) {
-			return dispatchEvidenceError("wrap-up-only grant cannot launch or deliver")
-		}
-		if e = refuseBlockedWrapUp(tx, d.Input); e != nil {
-			return e
-		}
-		cycleErr := requireDispatchCycle(d, s)
-		if !v.allows(v.permissive(d.Authorization, dispatchkernel.PhasePrepared, v.state.Kind), attempt(true, cycleErr == nil, true)) {
-			return cycleErr
-		}
-		if e = validateDispatchEvidence(tx, d.Input, false); e != nil {
-			return e
-		}
-		cas := (len(cardRevision) == 0 || s.Revision == cardRevision[0]) && d.Revision == expected
-		next, ok := v.next(attempt(cas, true, dispatchBefore(tx, d)))
-		if !ok {
-			return dispatchRefusal(id, d, s, expected, cardRevision...)
-		}
-		d.State = dispatchStates[next.Phase]
-		d.Revision++
-		d.Attempts++
-		return putDispatch(tx, d)
-	})
-	return
-}
-
-func (tx *Tx) ReauthorizeDispatchFull(task, id string, expected uint64, stopped []WrapUpExitEvidence) (d Dispatch, err error) {
-	err = tx.runBoardTx(func(tx *Transaction) error {
-		var e error
-		d, e = readDispatch(tx, task, id)
-		if e != nil {
-			return e
-		}
-		s, e := tx.Snapshot(task)
-		if e != nil {
-			return e
-		}
-		v := projectDispatch(s, &d)
-		round, epoch := v.pair(d.Authorization)
-		reauthorize := func(cycle, fresh, before bool) dispatchkernel.Reauthorize {
-			return dispatchkernel.Reauthorize{AuthRound: round, AuthEpoch: epoch, Cas: d.Revision == expected,
-				Room: d.Authorization.Epoch != ^uint64(0), Cycle: cycle, Fresh: fresh, Before: before}
-		}
-
-		if !v.allows(v.state, reauthorize(true, true, true)) {
-			return dispatchRefusal(id, d, s, expected)
-		}
-		cycleErr := requireDispatchCycle(d, s)
-		if !v.allows(v.state, reauthorize(cycleErr == nil, true, true)) {
-			return cycleErr
-		}
-		now := tx.nowTime()
-		execution := DispatchExecution{Epoch: d.Authorization.Epoch + 1, IssuedAt: now, ConfirmBy: d.AcceptBefore()}
-		fresh := len(stopped) == 1 && stopped[0].Outcome == "stopped" && validDispatchExit(s, stopped[0], now)
-		if _, ok := v.next(reauthorize(true, fresh, now.Before(execution.ConfirmBy))); !ok {
-			if d.State == DispatchAccepted {
-				return dispatchEvidenceError("fresh confirmed exit required")
-			}
-			return dispatchRefusal(id, d, s, expected)
-		}
-		if d.State == DispatchAccepted {
-			execution.Exit = &stopped[0]
-			execution.ConfirmBy = now.Add(120 * time.Second)
-		}
-		b, _ := json.Marshal(d)
-		if e = tx.Put(task, dispatchPath(id, "execution-"+strconv.FormatUint(d.Authorization.Epoch, 10)), string(b)+"\n"); e != nil {
-			return e
-		}
-		d.Execution = &execution
-		d.Authorization.Epoch++
-		d.Revision++
-		d.State = DispatchPrepared
-		d.Accepted = nil
-		d.Completed = nil
-		d.Attempts = 0
-		text, e := setMetadata(s.Text, "EXECUTION_EPOCH", strconv.FormatUint(d.Authorization.Epoch, 10))
-		if e != nil {
-			return e
-		}
-		if e = tx.Put(task, "spec.md", text); e != nil {
-			return e
-		}
-		if e = tx.Put(task, dispatchPath(id, "execution-"+strconv.FormatUint(d.Authorization.Epoch, 10)), reviewJSON(d)); e != nil {
-			return e
-		}
-		return putDispatch(tx, d)
-	})
 	return
 }

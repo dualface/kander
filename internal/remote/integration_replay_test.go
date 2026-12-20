@@ -29,8 +29,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// replayFixture reviews a range of two commits: the first changes work.txt, the
-// second adds extra.txt. mid is the first commit of the range.
 func replayFixture(t *testing.T) (f *integrationFixture, mid string) {
 	t.Helper()
 	f = newIntegrationGitFixture(t)
@@ -43,10 +41,6 @@ func replayFixture(t *testing.T) (f *integrationFixture, mid string) {
 	return f, mid
 }
 
-// pickOnTarget lands foreign work on the target and then replays commits onto
-// it from the second clone, outside kander. Each step is a commit to cherry-pick
-// or a file write written as name=content. It returns the foreign commit and the
-// new target.
 func (f *integrationFixture) pickOnTarget(steps ...string) (foreign, target string) {
 	f.t.Helper()
 	deliveryGit(f.t, f.second, "fetch", "-q", "origin")
@@ -98,8 +92,6 @@ func TestIntegrationReplayRejectsRangesThatAreNotEqualCommitByCommit(t *testing.
 			result, err := f.a.Integrate(t.Context(), f.first, f.options("not-equal"))
 			if c.conflict {
 				testassert.
-					// The target holds another version of a file the range adds, so the
-					// client cannot merge it either.
 					ErrContains(t, err, "via_commit", "unequal range accepted or unhelpful")
 				testassert.Eq(t, f.targetHead(), target, "rejected integration moved the target")
 				if _, err := f.a.Project.Integration(t.Context(), api.IntegrationID("refs/heads/v2")); !api.IsCode(err, api.CodeNotFound) {
@@ -108,7 +100,6 @@ func TestIntegrationReplayRejectsRangesThatAreNotEqualCommitByCommit(t *testing.
 				return
 			}
 			testassert.
-				// An unequal range is never judged a replay; the client merges instead.
 				False(t, err != nil || result.Request.Containment != api.IntegrationVia || !result.Request.ViaAutoMerge || result.Request.Replay != nil, "unequal range was not merged: %+v %v", result.Request, err)
 		})
 	}
@@ -135,8 +126,7 @@ func TestIntegrationReplayRejectsAMergeInTheReviewRange(t *testing.T) {
 
 func TestIntegrationReplayMayReuseAnOriginalCommitOfTheRange(t *testing.T) {
 	f, mid := replayFixture(t)
-	// The target received the first reviewed commit under its own SHA and the
-	// second one as a copy, so the matching run starts at an original commit.
+
 	deliveryGit(t, f.second, "checkout", "-q", "-B", "reuse", "origin/v2")
 	deliveryGit(t, f.second, "cherry-pick", "--ff", mid)
 	deliveryGit(t, f.second, "cherry-pick", "-x", f.commit)
@@ -181,8 +171,7 @@ func TestIntegrationReplayTriesEveryChildWithTheSamePatch(t *testing.T) {
 	foreign := commitFile(t, f.second, "foreign.txt", "foreign\n", "Foreign work")
 	deliveryGit(t, f.second, "cherry-pick", mid)
 	root := deliveryGit(t, f.second, "rev-parse", "HEAD")
-	// A side copy of the second commit comes first and has no third commit. The
-	// complete chain goes through another copy with the same patch.
+
 	t.Setenv("GIT_COMMITTER_DATE", "2001-01-01T00:00:00Z")
 	deliveryGit(t, f.second, "checkout", "-q", "-B", "partial", root)
 	deliveryGit(t, f.second, "cherry-pick", "-x", second)
@@ -201,9 +190,6 @@ func TestIntegrationReplayTriesEveryChildWithTheSamePatch(t *testing.T) {
 	f.complete(result)
 }
 
-// closedPlanFixture leaves a standalone card in working with the task branch
-// filled and its review plan closed on the fixture commit, the order the
-// released rules prescribe before the card moves into review.
 func closedPlanFixture(t *testing.T) *integrationFixture {
 	t.Helper()
 	f := newIntegrationGitFixture(t)
@@ -258,8 +244,6 @@ func TestIntegrationOfAStandaloneCardInReviewWithoutItsDeliveryNamesTheReturn(t 
 	f := closedPlanFixture(t)
 	f.moveIntoReview()
 	testassert.
-		// A baseline replaces the latest delivery, so the card in review no longer
-		// has a delivery of its current execution.
 		NoErr(t, testassert.ErrOf(f.a.PublishBaseline(t.Context(), f.first, f.task.TaskID, f.base, f.credential)))
 	_, err := f.a.Integrate(t.Context(), f.first, f.options("standalone-stale"))
 	testassert.Err(t, err, "a card without a current delivery was integrated")
@@ -318,8 +302,6 @@ func TestIntegrationMissingDeliveryRefBlocksEvenWithCachedCommit(t *testing.T) {
 func TestIntegrationRejectsDivergentRemoteBeforeTargetClaim(t *testing.T) {
 	f := newIntegrationFixture(t)
 	testassert.
-		// The foreign commit rewrites the line the reviewed commit changes, so the
-		// two cannot merge on their own.
 		NoErr(t, os.WriteFile(filepath.Join(f.second, "work.txt"), []byte("foreign branch work\n"), 0600))
 	deliveryGit(t, f.second, "commit", "-am", "Concurrent target work")
 	other := deliveryGit(t, f.second, "rev-parse", "HEAD")
@@ -360,8 +342,6 @@ func TestIntegrationRecoversCommittedConfirmationAfterResponseLoss(t *testing.T)
 	testassert.False(t, err != nil || stored.Phase != "integrated", "server completion: %+v %v", stored, err)
 	hidden.Store(false)
 	testassert.
-		// A receipt remains recoverable after the source task no longer authorizes
-		// new integration writes. The original push is not repeated.
 		NoErr(t, testassert.ErrOf(f.a.Project.Move(t.Context(), "later-cancellation", f.task.TaskID, api.Move{State: "trash", Result: "trashed", Reason: "fixture cancellation after integration", Decision: "fixture decision"}, f.credential.Claim())))
 	testassert.NoErr(t, remote.RemoveCredential(f.a.Home, f.credential))
 	reopened := *f.a
@@ -369,8 +349,6 @@ func TestIntegrationRecoversCommittedConfirmationAfterResponseLoss(t *testing.T)
 	testassert.False(t, err != nil || result.Generation != stored.Generation || result.Phase != "integrated", "read-only completion recovery: %+v %v", result, err)
 }
 
-// proofFixture is a session with one task-launch receipt of an execution that records no
-// address. The receipt is written the way a launch writes it, and its lock is released.
 type proofFixture struct {
 	session    *remote.Session
 	credential remote.Credential
@@ -384,8 +362,6 @@ func newProofFixture(t *testing.T, edit func(*remote.LocalAction)) proofFixture 
 	return proofFixture{session: session, credential: credential, path: writeLaunchReceipt(t, session, credential, "start", edit)}
 }
 
-// writeLaunchReceipt stores the receipt of one launch of credential's execution and releases its
-// lock. logical makes the receipt name distinct.
 func writeLaunchReceipt(t *testing.T, session *remote.Session, credential remote.Credential, logical string, edit func(*remote.LocalAction)) string {
 	t.Helper()
 	journal, _, err := session.BeginActionGated("task-launch", logical, true, nil)
@@ -412,7 +388,7 @@ func (f proofFixture) prove(t *testing.T, stopped bool, reason string) {
 func TestTaskLaunchStopProofReadsAFreeUnsentReceiptAsStopped(t *testing.T) {
 	f := newProofFixture(t, nil)
 	f.prove(t, true, remote.LaunchProofStopped)
-	// The proof released the lock: a new holder takes it without waiting.
+
 	file, err := fs.OpenExistingLockFile(f.session.Home, f.path+".lock")
 	testassert.False(t, err != nil || file == nil, "lock file: %v", err)
 	defer file.Close()
@@ -490,7 +466,7 @@ func TestTaskLaunchStopProofScopesReceiptsByTaskWithoutLockingOtherTask(t *testi
 		lock, err := fs.LockExclusive(file)
 		testassert.NoErr(t, err)
 		defer lock.Unlock()
-		// Even while the other task's starter holds its lock, proof must not try to lock it.
+
 		f.prove(t, false, remote.LaunchProofOtherTask)
 	})
 
@@ -630,9 +606,9 @@ func TestLocalInitProtocolFive(t *testing.T) {
 	localInitGit(t, "-C", repo, "remote", "remove", "origin")
 	t.Chdir(repo)
 	code, out, errOut := localInitCommand(remote.NewInitCommand, "--local")
-	testassert.False(t, code != 1 || !strings.Contains(out+errOut, "服务端版本过旧") || posts != 0, "old explicit: %d %s %s posts=%d", code, out, errOut, posts)
+	testassert.False(t, code != 1 || !strings.Contains(out+errOut, "协议不兼容") || posts != 0, "old explicit: %d %s %s posts=%d", code, out, errOut, posts)
 	code, out, errOut = localInitCommand(remote.NewInitCommand)
-	testassert.False(t, code != 0 || posts != 1 || strings.Contains(out+errOut, config.Text("remote.local_binding_deferred")), "old implicit: %d %s %s posts=%d", code, out, errOut, posts)
+	testassert.False(t, code != 1 || posts != 0 || !strings.Contains(out+errOut, "协议不兼容"), "old implicit: %d %s %s posts=%d", code, out, errOut, posts)
 }
 
 func TestLocalInitDeferredAndBindingMismatch(t *testing.T) {
@@ -662,7 +638,7 @@ func TestLocalInitDeferredAndBindingMismatch(t *testing.T) {
 	if info, err := c.ProjectByName(t.Context(), "golf"); err != nil || info.Remote != "" {
 		t.Fatalf("busy binding changed: %+v %v", info, err)
 	}
-	// Only init reports automatic deferral.
+
 	cfg, err := config.Load(false)
 	testassert.NoErr(t, err)
 	testassert.NoErr(t, testassert.ErrOf(remote.Open(t.Context(), cfg, repo)))

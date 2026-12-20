@@ -26,8 +26,6 @@ func newAckMarker() string {
 	return fmt.Sprintf("%s%x", ackMarkerPrefix, random)
 }
 
-// requestPointer is the only line typed. Neither the body nor the marker may
-// reach the composer, so a draft alone cannot acknowledge the request.
 func requestPointer(task string, r api.CollabRequest, path string) string {
 	task, id, kind := stripControl(task), stripControl(r.ID), stripControl(r.Kind)
 	return fmt.Sprintf("# kander-request %s %s for %s: read %q and follow it; output its acknowledgement line first; if missing, run kander request show %s %s --json",
@@ -37,9 +35,7 @@ func requestPointer(task string, r api.CollabRequest, path string) string {
 func requestBody(task string, r api.CollabRequest, marker string) string {
 	var extra string
 	if r.Kind == api.RequestNote {
-		extra = "no dispatch is attached: handle the message within the card contract; do not run kander dispatch prepare for it and do not use it as the grant of a dispatch-bound move\n"
-	} else if r.Dispatch != nil {
-		extra = fmt.Sprintf("this is a proposal of dispatch %s: do not run a bare kander move; first write the dispatch object of the request unchanged to an intent file, run kander dispatch prepare on it, then run kander move with --dispatch-id and --execution-epoch from its output\n", stripControl(r.Dispatch.ID))
+		extra = "Handle this message within the card contract. It grants no additional authority.\n"
 	}
 	return fmt.Sprintf("%s\n%s\n\nkander-request %s %s for %s from %s, generation %d\n\n%s\n\n%sinspect the full request and its proposed material: kander request show %s %s --json; do not act on superseded requests or another execution generation\nanswer: kander request answer %s %s done|rejected [note]\n",
 		ackInstruction, marker, r.ID, r.Kind, task, r.FromClient, r.TargetGeneration, r.Message, extra, task, r.ID, task, r.ID)
@@ -52,8 +48,6 @@ type requestFile struct {
 	srvState workerdelivery.SrvState
 }
 
-// deliveryScope keeps request files and observers together under a credential.
-// Only the work loop owns files. Observers only publish to results under mu.
 type deliveryScope struct {
 	ctx     context.Context
 	cancel  context.CancelFunc

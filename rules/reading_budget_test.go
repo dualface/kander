@@ -21,7 +21,7 @@ func requiredReading(t *testing.T, name string) int {
 		body, _, _ := strings.Cut(rest, "\n## ")
 		return len("## "+section+"\n") + len(body)
 	}
-	if strings.HasPrefix(name, "snippets/commands/") && name != "snippets/commands/README.md" {
+	if strings.HasPrefix(name, "snippets/commands/") && name != "snippets/commands/INDEX.md" {
 		before, _, found := strings.Cut(string(data), "\n## Output\n")
 		if !found {
 			t.Fatalf("%s has no Output section", name)
@@ -93,15 +93,15 @@ func TestStandaloneAndBaselineRoleListsStayConsistent(t *testing.T) {
 	}
 	stagesBody, _, _ := strings.Cut(stagesRest, "\n## ")
 	if !strings.Contains(stagesBody, "snippets/review-not-applicable.md#Standalone Cards") || !strings.Contains(stagesBody, "snippets/review-not-applicable.md#Manual Path") {
-		t.Errorf("KANDER-REVIEW-RULES.md#Review Stages must direct standalone cards to #Standalone Cards and task groups to #Manual Path")
+		t.Errorf("KANDER-REVIEW-RULES.md#Review Stages must direct standalone cards to #Standalone Cards and refusals to #Manual Path")
 	}
 
 	baselineCreator := []string{
 		"KANDER-AGENTS.md", "KANDER-BASE-RULES.md", "KANDER-LOADING-RULES.md",
 		"snippets/commands/new.md", "snippets/commands/update.md", "snippets/commands/show.md",
 		"snippets/commands/list.md", "snippets/commands/pick.md", "snippets/commands/start.md",
-		"snippets/commands/README.md", "KANDER-COLLABORATION-RULES.md", "KANDER-TASK-INTAKE-RULES.md",
-		"KANDER-TASK-GROUP-RULES.md#Task Splitting and Task Groups",
+		"snippets/commands/INDEX.md", "KANDER-COLLABORATION-RULES.md", "KANDER-TASK-INTAKE-RULES.md",
+		"snippets/scheduled-execution.md",
 		"KANDER-KANBAN-RULES.md", "snippets/card-content.md", "snippets/card-assessment.md",
 	}
 	for _, f := range baselineCreator {
@@ -110,25 +110,4 @@ func TestStandaloneAndBaselineRoleListsStayConsistent(t *testing.T) {
 		}
 	}
 
-	baselineOrchestrator := []string{
-		"KANDER-AGENTS.md", "KANDER-BASE-RULES.md", "KANDER-LOADING-RULES.md",
-		"snippets/commands/README.md", "KANDER-CODE-RULES.md", "KANDER-GIT-RULES.md",
-		"KANDER-COLLABORATION-RULES.md", "KANDER-KANBAN-RULES.md", "KANDER-REVIEW-RULES.md",
-		"KANDER-REPORTING-RULES.md", "snippets/review-evidence-gate.md", "snippets/git-sync.md",
-		"snippets/git-integrate.md",
-		"snippets/commands/show.md", "snippets/commands/update.md", "snippets/commands/move.md",
-		"snippets/commands/check.md", "snippets/commands/residual.md", "snippets/commands/coordinator.md",
-		"snippets/commands/start.md", "snippets/commands/subscribe.md", "snippets/commands/notify.md",
-		"snippets/commands/dispatch.md", "snippets/commands/review.md", "snippets/commands/dismiss.md",
-		"snippets/commands/list.md",
-		"KANDER-TASK-GROUP-RULES.md", "snippets/orchestrate-sessions.md", "snippets/orchestrate-start.md",
-		"snippets/orchestrate-review.md", "snippets/orchestrate-integrate.md", "snippets/coordinator-checkpoints.md",
-		"snippets/failure-recovery.md", "snippets/report-orchestration.md", "snippets/review-run.md",
-		"snippets/review-batches.md",
-	}
-	for _, f := range baselineOrchestrator {
-		if !slices.Contains(byName["group orchestrator"].Files, f) {
-			t.Errorf("group orchestrator lost baseline file %s", f)
-		}
-	}
 }

@@ -35,7 +35,6 @@ Every rule file applies to every project. Read each one when its trigger arrives
 | `KANDER-COLLABORATION-RULES.md` | Before the first task of a session that changes files, asks the user to choose, or touches credentials |
 | `KANDER-GIT-RULES.md`           | Before a branch, commit, or integration                                       |
 | `KANDER-TASK-INTAKE-RULES.md`   | Before the first code write of a request expected to change code; also for a new bug or feature request |
-| `KANDER-TASK-GROUP-RULES.md`    | Task groups, or checking `PREREQUISITES`                                      |
 | `KANDER-REVIEW-RULES.md` | `#Review Stages` to decide; full file if a role runs |
 | `KANDER-REPORTING-RULES.md`     | When reporting at the end of a task                                           |
 | `KANDER-KANBAN-RULES.md`        | Whenever kanban commands are used                                             |
@@ -50,14 +49,14 @@ Phase rules live in `snippets/`; prompts, `kander next`, and rule references nam
 | --- | --- |
 | `snippets/card-content.md` | Creating, completing, updating, or reviewing card content |
 | `snippets/card-assessment.md` | Assessing DIFFICULTY, RISK, and SCALE: creating, reviewing, or raising them |
+| `snippets/scheduled-execution.md` | Scheduling execution or handing off a checkout |
 | `snippets/execute-single.md` | Executing a card (start, resume, takeover) |
-| `snippets/orchestrate-sessions.md` | Orchestrating; a blocked executing agent |
+| `snippets/decisions.md` | Applying a user decision or delegated Leader authority |
 | `snippets/failure-recovery.md` | Terminating a card; a stopped or lost executing agent |
-| `snippets/coordinator-checkpoints.md` | Task group checkpoints |
-| `snippets/review-not-applicable.md` | No review role applies (`#Standalone Cards` for a card; `#Manual Path` for a group or refusal) |
+| `snippets/review-not-applicable.md` | No review stage applies |
 | `snippets/review-run.md` | Before `kander review` runs a reviewer |
-| `snippets/review-batches.md` | Group review; standalone `#plan` first, full via `kander next` |
-| `snippets/review-evidence-gate.md` | Group review, or on `move done` / `kander next` gate |
+| `snippets/review-batches.md` | Read `#plan` first, full via `kander next` |
+| `snippets/review-evidence-gate.md` | On `move done` / `kander next` gate |
 | `snippets/review-mechanical.md` | A mechanical must-fix finding |
 | `snippets/review-recovery.md` | An evidence command refuses, or `next_actions` is not empty |
 | `snippets/reviewer-isolation.md` | Defining a custom reviewer |
@@ -65,24 +64,17 @@ Phase rules live in `snippets/`; prompts, `kander next`, and rule references nam
 | `snippets/verify-kander-server.md` | A verification starts a Kander server or worker |
 | `snippets/git-sync.md` | Around work items, before review and delivery (Git rules) |
 | `snippets/git-integrate.md` | Integrating a branch into its target (Git rules) |
-| `snippets/report-orchestration.md` | The orchestration summary (reporting rules) |
-| `snippets/execute-group-member.md` | Executing a task group member (start, resume, takeover, sync) |
-| `snippets/orchestrate-start.md` | Orchestrating a task group: start entry to receiving deliveries |
-| `snippets/orchestrate-review.md` | Reviewing a task group: batches, dispatch-back |
-| `snippets/orchestrate-integrate.md` | Group merge-back, wrap-up, cleanup failures |
-| `snippets/self-executed-group.md` | One session orchestrates and executes the members |
-| `snippets/fix-round.md` | A `notify --kind fix` dispatch arrives, or the review of a card you execute reports findings |
-| `snippets/wrap-up.md` | A `notify --kind wrap-up` dispatch arrives |
+| `snippets/fix-round.md` | Verifying and resolving review findings |
 | `snippets/residual-triage.md` | Triaging the residual ledger |
 
 ## Rule Wording
 
 In a sentence that directs the agent, `must` marks an obligation, `never` marks a prohibition, and `may` marks a permission. A plain imperative sentence is an obligation. A sentence that describes the behaviour of a tool, the system, or a card uses these words in their ordinary sense, and `can` states a capability.
 
-**User decision.** Where a rule or command needs a user decision, its quote, or its reference, either the user's own decision or a recorded Leader decision satisfies it, the latter only within `snippets/orchestrate-sessions.md` "Adopting a Recommended Option" or "Delegated Decisions". Never present a Leader decision as the user's words. The asking agent never adopts its own recommendation.
+**User decision.** Where a rule or command needs a user decision, its quote, or its reference, either the user's own decision or a recorded Leader decision satisfies it, the latter only within `snippets/decisions.md` "Adopting a Recommended Option" or "Delegated Decisions". Never present a Leader decision as the user's words. The asking agent never adopts its own recommendation.
 
 ## Rule Precedence
 
 - Explicit user instructions in the current session > the project-level `AGENTS.md` or `CLAUDE.md` closest to the target file > the user's own global rules > the Kander rule files and the current scope's configuration > the configuration defaults.
-- A Kander prompt or `kander next` output carries instance facts (task ID, dispatch ID, epoch, paths, language, size), exact command lines, and which rule file to read; those are authoritative for that step. Obligations and protocol still come from the rule files and the snippets, never from a prompt.
+- A Kander prompt or `kander next` output carries instance facts (task ID, paths, language, size), exact command lines, and which rule file to read; those are authoritative for that step. Obligations and protocol still come from the rule files and the snippets, never from a prompt.
 - When `AGENTS.md` and `CLAUDE.md` in the same directory conflict and no user instruction resolves it, stop only the affected operation and ask the user.

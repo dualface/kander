@@ -17,8 +17,8 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	SeedLegacy{}, Reserve{}, Resume{}, RecheckReject{}, AbortBeforeMark{}, MarkDelivered{}, TypePrompt{Ok: true},
-	TypePrompt{}, RecordTyped{}, RecordAck{}, RejectProposal{}, HolderFinish{}, WorkerRestart{},
+	SeedLegacy{}, Reserve{}, Resume{}, AbortBeforeMark{}, MarkDelivered{}, TypePrompt{Ok: true}, TypePrompt{},
+	RecordTyped{}, RecordAck{}, HolderFinish{}, WorkerRestart{},
 }
 
 func encodeParams(p Params) string {
@@ -44,8 +44,6 @@ func encodeEvent(e Event) string {
 		return vectortest.Event("reserve")
 	case Resume:
 		return vectortest.Event("resume")
-	case RecheckReject:
-		return vectortest.Event("recheckReject")
 	case AbortBeforeMark:
 		return vectortest.Event("abortBeforeMark")
 	case MarkDelivered:
@@ -56,8 +54,6 @@ func encodeEvent(e Event) string {
 		return vectortest.Event("recordTyped")
 	case RecordAck:
 		return vectortest.Event("recordAck")
-	case RejectProposal:
-		return vectortest.Event("rejectProposal")
 	case HolderFinish:
 		return vectortest.Event("holderFinish")
 	case WorkerRestart:

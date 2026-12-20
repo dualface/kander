@@ -19,101 +19,58 @@ import (
 	"github.com/dualface/kander/v2/internal/statemachine/workerguards"
 )
 
-// The managed answers of the worker are the typed note, the acknowledgement
-// result (and its fallback attempt) and the two rejections of a dispatch
-// proposal. An embedder may append its audit only after Kander answered 2xx and
-// fail the call afterwards, so a write can be committed while the worker sees
-// an error. Every managed answer therefore goes through the replay table: it is
-// kept until it gets a 2xx or a deterministic refusal, and it is sent again
-// with the same idempotency key and the same body, so the server returns the
-// stored receipt and the embedder can complete its audit.
 const (
-	// answerRetention bounds how long an attempt is replayed, counted from its
-	// first send. It matches the request file retention.
 	answerRetention = 30 * time.Minute
-	// answerBackoffFirst is the wait after the first transient failure of an
-	// attempt; every further failure doubles it up to answerBackoffMax.
+
 	answerBackoffFirst = 5 * time.Second
 	answerBackoffMax   = 60 * time.Second
-	// answerWarnEvery throttles the WARN of an attempt that keeps failing.
+
 	answerWarnEvery = 5 * time.Minute
 )
 
-// answerKind is the kind of a managed answer. A request has at most one open
-// attempt of each kind.
 type answerKind string
 
 const (
-	answerTyped     answerKind = "typed"
-	answerResult    answerKind = "acknowledgement"
-	answerRejection answerKind = "rejection"
+	answerTyped  answerKind = "typed"
+	answerResult answerKind = "acknowledgement"
 )
 
-// answerAttempt is one managed answer. key and body never change once the
-// attempt exists: every send of the attempt uses both as they are.
 type answerAttempt struct {
 	request   string
 	kind      answerKind
 	key       string
 	body      api.CollabAnswer
 	firstSent time.Time
-	// rebuilt marks an attempt derived from the server state at startup.
+
 	rebuilt bool
-	// failures counts the transient failures in a row; next is the earliest
-	// time of the next send.
+
 	failures int
 	next     time.Time
 	warnedAt time.Time
-	// typedAt and window fill the log of an acknowledgement result.
+
 	typedAt time.Time
 	window  string
-	// srvState tracks the last observed WorkerDelivery server phase for this
-	// attempt so RecordTyped/RecordAck project the confirmed server state.
-	srvState  workerdelivery.SrvState
-	rechecked bool // Rejection during confirmation of an earlier reservation.
+
+	srvState workerdelivery.SrvState
 }
 
-// replayTable holds the open attempts of one credential in the order they were
-// added, and whether the attempts of this credential were rebuilt in this
-// process. Only the work loop uses it.
 type replayTable struct {
 	attempts []*answerAttempt
 	rebuilt  bool
-	// closedRejections holds the requests whose rejection left the table: a
-	// rejection that was refused or abandoned leaves the proposal open, and the
-	// delivery must not register it again.
-	closedRejections map[string]struct{}
 }
 
-// contentKey is the idempotency key of a typed note or an acknowledgement
-// result: it follows from the execution, the request and the whole body, so the
-// same key always carries the same body and a restarted worker can compute it
-// again from the request as the server shows it.
 func contentKey(execution, request string, answer api.CollabAnswer) string {
 	material := strings.Join([]string{execution, request, strconv.FormatUint(answer.ExpectedRevision, 10), answer.Status, answer.Note}, "\x00")
 	sum := sha256.Sum256([]byte(material))
 	return "answer-" + hex.EncodeToString(sum[:])[:32]
 }
 
-func staleKey(execution, request string) string { return "stale-" + execution + "-" + request }
-
-// answerBackoff is the wait after the failures-th transient failure in a row.
 func answerBackoff(failures int) time.Duration {
 	wait := answerBackoffFirst
 	for i := 1; i < failures && wait < answerBackoffMax; i++ {
 		wait *= 2
 	}
 	return min(wait, answerBackoffMax)
-}
-
-// answerRefusal returns the code of a deterministic refusal of Kander: the
-// answer was not applied and sending it again changes nothing. Every other
-// failure is transient: a transport error, any HTTP 5xx whatever its body says
-// (an embedder may wrap an upstream body in a 503), and an error code of an
-// embedder.
-func answerRefusal(err error) (string, bool) {
-	code, class := evalAnswerRefusal(err)
-	return code, class != workerguards.RefusalClassTransient
 }
 
 func (w *loop) replayTableOf(key credentialKey) *replayTable {
@@ -135,19 +92,7 @@ func (t *replayTable) pending(request string, kind answerKind) *answerAttempt {
 
 func (t *replayTable) remove(a *answerAttempt) {
 	t.attempts = slices.DeleteFunc(t.attempts, func(open *answerAttempt) bool { return open == a })
-	if a.kind == answerRejection {
-		if t.closedRejections == nil {
-			t.closedRejections = map[string]struct{}{}
-		}
-		t.closedRejections[a.request] = struct{}{}
-	}
-}
 
-// rejecting reports whether a rejection of the request is open or already
-// left the table, so the delivery treats the proposal as rejected.
-func (t *replayTable) rejecting(request string) bool {
-	slot := projectReplaySlot(t, request, answerRejection, false, false, workeranswerreplay.SrvViewActiveNote)
-	return workeranswerreplay.Rejecting(slot, workerReplayParams)
 }
 
 func (t *replayTable) replace(old, next *answerAttempt) {
@@ -158,26 +103,20 @@ func (t *replayTable) replace(old, next *answerAttempt) {
 	t.attempts = append(t.attempts, next)
 }
 
-// forgetReplays drops the attempts of a credential that is gone or lost: no
-// answer is written for it any more.
 func (w *loop) forgetReplays(key credentialKey) { delete(w.replays, key) }
 
-// answerOutcome is the result of one send of an attempt.
 type answerOutcome int
 
 const (
 	answerSent answerOutcome = iota
 	answerRefusedNow
 	answerKept
-	// answerAbandoned means the attempt reached its retention before the send;
-	// nothing was sent.
+
 	answerAbandoned
-	// answerDuplicate means an attempt of the same kind is already open for
-	// the request; nothing was sent.
+
 	answerDuplicate
 )
 
-// submitAnswer adds a new managed answer to the replay table and sends it.
 func (w *loop) submitAnswer(ctx context.Context, log *slog.Logger, project *client.Project, c remote.Credential, a *answerAttempt) (api.CollabRequest, answerOutcome, error) {
 	table := w.replayTableOf(keyOf(c))
 	slot := projectReplaySlot(table, a.request, a.kind, false, false, workeranswerreplay.SrvViewActiveNote)
@@ -191,14 +130,8 @@ func (w *loop) submitAnswer(ctx context.Context, log *slog.Logger, project *clie
 
 var errAnswerTransition = errors.New("worker rejected the answer transition")
 
-// sendAnswer sends an open attempt and classifies the result: a 2xx or a
-// deterministic refusal settles it, anything else keeps it for a send after
-// its backoff. With fallback set, a revision conflict of an acknowledgement
-// result goes through fallBack.
 func (w *loop) sendAnswer(ctx context.Context, log *slog.Logger, project *client.Project, c remote.Credential, table *replayTable, a *answerAttempt, fallback bool) (api.CollabRequest, answerOutcome, error) {
-	// Checked before every send, not once per round: an earlier call of the
-	// same round, or the read of a fallback, can take the clock past the
-	// retention.
+
 	if table.pending(a.request, a.kind) != a {
 		return api.CollabRequest{}, answerDuplicate, errAnswerTransition
 	}
@@ -241,9 +174,6 @@ func (w *loop) sendAnswer(ctx context.Context, log *slog.Logger, project *client
 	return answered, answerKept, errAnswerTransition
 }
 
-// keepFailed schedules the next send of an attempt after a transient failure
-// and logs it: a WARN on the first failure and then at most one per
-// answerWarnEvery, DEBUG otherwise.
 func (w *loop) keepFailed(log *slog.Logger, a *answerAttempt, err error) {
 	now := w.o.Now()
 	a.failures++
@@ -271,8 +201,6 @@ func (w *loop) logSettled(log *slog.Logger, a *answerAttempt) {
 	}
 }
 
-// abandonExpired drops an attempt once its retention, counted from its first
-// send, has passed, and reports whether it did.
 func (w *loop) abandonExpired(log *slog.Logger, table *replayTable, a *answerAttempt) bool {
 	if w.o.Now().Before(a.firstSent.Add(answerRetention)) {
 		return false
@@ -288,8 +216,6 @@ func (w *loop) abandonExpired(log *slog.Logger, table *replayTable, a *answerAtt
 	return true
 }
 
-// replayAnswers drops the attempts past their retention and sends the ones
-// whose backoff has elapsed, in the order they were added.
 func (w *loop) replayAnswers(ctx context.Context, log *slog.Logger, project *client.Project, c remote.Credential) {
 	table := w.replays[keyOf(c)]
 	if table == nil {
@@ -306,12 +232,6 @@ func (w *loop) replayAnswers(ctx context.Context, log *slog.Logger, project *cli
 	}
 }
 
-// fallBack handles an acknowledgement result the server refused with a
-// revision conflict. A request still accepted with the note this worker wrote
-// before the result (typed, or reserved when the typed note was lost) gets the
-// result again at its current revision, as a new attempt in place of the old
-// one, sent at once; any other request has been answered by someone else and
-// keeps its answer. A failed read keeps the old attempt as a transient failure.
 func (w *loop) fallBack(ctx context.Context, log *slog.Logger, project *client.Project, c remote.Credential, table *replayTable, a *answerAttempt) {
 	readCtx, stopRead := bounded(ctx)
 	requests, err := project.Requests(readCtx, c.TaskID)
@@ -349,8 +269,7 @@ func (w *loop) fallBack(ctx context.Context, log *slog.Logger, project *client.P
 	}
 	w.closeSettledRequestFiles(key, requests)
 	table.replace(a, next)
-	// One fallback per request and round: a second conflict means the request
-	// moved again, and the result is not written.
+
 	w.sendAnswer(ctx, log, project, c, table, next, false)
 }
 
@@ -366,8 +285,6 @@ func (w *loop) updateDeliverySrvState(key credentialKey, table *replayTable, req
 	}
 }
 
-// recordDelivery applies the corresponding delivery transition before a
-// replay slot can be removed. An older receipt cannot regress a later state.
 func (w *loop) recordDelivery(c remote.Credential, table *replayTable, a *answerAttempt, event workerdelivery.Event) bool {
 	key := keyOf(c)
 	cur := w.deliverySrvState(key, a.request, a.srvState)
@@ -375,12 +292,6 @@ func (w *loop) recordDelivery(c remote.Credential, table *replayTable, a *answer
 		return true
 	}
 	deliv := workerdelivery.State{Srv: cur, Delivered: slices.Contains(c.Delivered, a.request), Stage: workerdelivery.DelivStagePrompted, TypedCount: 1}
-	if a.kind == answerRejection {
-		deliv.Stage, deliv.TypedCount = workerdelivery.DelivStageIdle, 0
-		if a.rechecked {
-			deliv.Stage = workerdelivery.DelivStageReserved
-		}
-	}
 	if event == nil {
 		switch a.kind {
 		case answerTyped:
@@ -393,11 +304,6 @@ func (w *loop) recordDelivery(c remote.Credential, table *replayTable, a *answer
 				return true
 			}
 			event = workerdelivery.RecordAck{}
-		case answerRejection:
-			event = workerdelivery.RejectProposal{}
-			if a.rechecked {
-				event = workerdelivery.RecheckReject{}
-			}
 		default:
 			return false
 		}
@@ -410,8 +316,6 @@ func (w *loop) recordDelivery(c remote.Credential, table *replayTable, a *answer
 	return true
 }
 
-// A retried 2xx may be a historical receipt. Observe the live request
-// before advancing delivery. Rebuilt attempts only close a receipt slot.
 func (w *loop) settleAnswer(ctx context.Context, project *client.Project, c remote.Credential, table *replayTable, a *answerAttempt, slot workeranswerreplay.State) bool {
 	var event workeranswerreplay.Event = workeranswerreplay.SendOk{}
 	var delivery workerdelivery.Event
@@ -423,21 +327,20 @@ func (w *loop) settleAnswer(ctx context.Context, project *client.Project, c remo
 		requests, err = project.Requests(readCtx, c.TaskID)
 		cancel()
 		if err != nil {
-			// A receipt alone tells us nothing about the live delivery state.
+
 			_, ok := stepWorkerAnswerReplay(slot, event)
 			return ok
 		}
 		i := slices.IndexFunc(requests, func(r api.CollabRequest) bool { return r.ID == a.request })
 		if i < 0 || requests[i].Status == api.RequestDone || requests[i].Status == api.RequestSuperseded ||
-			(requests[i].Status == api.RequestRejected && a.kind != answerRejection) {
+			requests[i].Status == api.RequestRejected {
 			slot.Srv = workeranswerreplay.SrvViewHolderFinal
 			event = workeranswerreplay.SettleDrop{}
 			delivery = workerdelivery.HolderFinish{}
 		} else {
 			r := requests[i]
-			record = r.Status == api.RequestRejected && a.kind == answerRejection ||
-				r.Status == api.RequestAccepted && ((a.kind == answerTyped && r.Note == typedNote) ||
-					(a.kind == answerResult && (r.Note == ackedNote || r.Note == unconfirmedNote)))
+			record = r.Status == api.RequestAccepted && ((a.kind == answerTyped && r.Note == typedNote) ||
+				(a.kind == answerResult && (r.Note == ackedNote || r.Note == unconfirmedNote)))
 		}
 	}
 	if _, ok := stepWorkerAnswerReplay(slot, event); !ok || (record && !w.recordDelivery(c, table, a, delivery)) {
@@ -449,13 +352,9 @@ func (w *loop) settleAnswer(ctx context.Context, project *client.Project, c remo
 	return true
 }
 
-// fallbackAttempt is the attempt that replaces an acknowledgement result after
-// a revision conflict, or nil when the request is no longer one this worker
-// may acknowledge. The replacement keeps the first send time, so the retention
-// is not restarted, and starts its backoff afresh.
 func fallbackAttempt(c remote.Credential, a *answerAttempt, requests []api.CollabRequest) *answerAttempt {
 	i := slices.IndexFunc(requests, func(r api.CollabRequest) bool { return r.ID == a.request })
-	found := i != -1
+	found := i != -1 && workerRequest(requests[i])
 	var current api.CollabRequest
 	if found {
 		current = requests[i]
@@ -479,13 +378,6 @@ func fallbackAttempt(c remote.Credential, a *answerAttempt, requests []api.Colla
 	}
 }
 
-// rebuildAnswers runs once per credential and process. It derives from the
-// requests as the server shows them the managed answers this execution may
-// have written last and whose audit may still be open, and adds them as
-// attempts. Each derived attempt expects a revision below the current one, so
-// the server never applies it: a committed key returns its stored receipt, any
-// other key a refusal or a transient failure, and the request does not change.
-// A failed read is tried again in the next round.
 func (w *loop) rebuildAnswers(ctx context.Context, log *slog.Logger, project *client.Project, c remote.Credential) {
 	table := w.replayTableOf(keyOf(c))
 	if table.rebuilt {
@@ -505,8 +397,7 @@ func (w *loop) rebuildAnswers(ctx context.Context, log *slog.Logger, project *cl
 			switch a.kind {
 			case answerResult:
 				srv = workeranswerreplay.SrvViewAcked
-			case answerRejection:
-				srv = workeranswerreplay.SrvViewRejected
+
 			}
 			slot := projectReplaySlot(table, a.request, a.kind, false, false, srv)
 			if _, ok := stepWorkerAnswerReplay(slot, workeranswerreplay.Rebuild{}); !ok {
@@ -519,9 +410,10 @@ func (w *loop) rebuildAnswers(ctx context.Context, log *slog.Logger, project *cl
 	table.rebuilt = true
 }
 
-// rebuiltAttempts derives the attempts of one request; see rebuildAnswers.
-// The typed note before an acknowledgement result comes first.
 func rebuiltAttempts(c remote.Credential, r api.CollabRequest, now time.Time) []*answerAttempt {
+	if !workerRequest(r) {
+		return nil
+	}
 	action := evalRebuildClassify(c, r, now)
 	if action == workerguards.RebuildActionNone {
 		return nil
@@ -538,10 +430,7 @@ func rebuiltAttempts(c remote.Credential, r api.CollabRequest, now time.Time) []
 			{request: r.ID, kind: answerTyped, key: contentKey(c.ExecutionID, r.ID, typed), body: typed},
 			{request: r.ID, kind: answerResult, key: contentKey(c.ExecutionID, r.ID, last), body: last},
 		}
-	case workerguards.RebuildActionStaleRejection:
-		return []*answerAttempt{{request: r.ID, kind: answerRejection, key: staleKey(c.ExecutionID, r.ID), body: last}}
-	case workerguards.RebuildActionExpiredRejection:
-		return []*answerAttempt{{request: r.ID, kind: answerRejection, key: expiredKey(c.ExecutionID, r.ID, r.Note), body: last}}
+
 	}
 	return nil
 }

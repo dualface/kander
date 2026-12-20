@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"hash/fnv"
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
@@ -149,70 +148,6 @@ func themePalette(name string) palette {
 func themeIsDark(name string) bool {
 	def, _ := themeDefByName(resolveTheme(name))
 	return def.dark
-}
-
-const groupRailSlots = 8
-
-var groupRailLight = [groupRailSlots]lipgloss.Color{
-	"#9b1c3a", "#0b5f4e", "#1d4e89", "#6b3fa0",
-	"#8a4b08", "#0e6b78", "#7a2f6e", "#3f6212",
-}
-
-var groupRailDark = [groupRailSlots]lipgloss.Color{
-	"#ff8aa3", "#5eecc8", "#8ec5ff", "#d2a6ff",
-	"#ffc36b", "#7ee0ea", "#ff9ad5", "#c6e37a",
-}
-
-type groupRail struct {
-	color         lipgloss.Color
-	member        bool
-	continueAfter bool
-}
-
-func groupRailPalette(dark bool) [groupRailSlots]lipgloss.Color {
-	if dark {
-		return groupRailDark
-	}
-	return groupRailLight
-}
-
-func groupRailSlot(group string) int {
-	hash := fnv.New32a()
-	_, _ = hash.Write([]byte(group))
-	return int(hash.Sum32() % uint32(groupRailSlots))
-}
-
-func columnGroupRails(tasks []Task, dark bool) []groupRail {
-	out := make([]groupRail, len(tasks))
-	palette := groupRailPalette(dark)
-	previous := -1
-	for i := 0; i < len(tasks); {
-		group := tasks[i].TaskGroup
-		j := i + 1
-		if group != "" {
-			for j < len(tasks) && tasks[j].TaskGroup == group {
-				j++
-			}
-		}
-		if group == "" || j-i < 2 {
-			i = j
-			continue
-		}
-		slot := groupRailSlot(group)
-		if previous >= 0 && slot == previous {
-			slot = (slot + 1) % groupRailSlots
-		}
-		previous = slot
-		for k := i; k < j; k++ {
-			out[k] = groupRail{
-				color:         palette[slot],
-				member:        true,
-				continueAfter: k+1 < j,
-			}
-		}
-		i = j
-	}
-	return out
 }
 
 func (p palette) ink(color lipgloss.Color) lipgloss.Style {

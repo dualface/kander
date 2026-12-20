@@ -1,6 +1,5 @@
 import KanderFormal.Semantics
 
-/-! Wrap-up, residual duties and retention determined from recorded review and publication evidence. -/
 namespace KanderFormal.Machines.CompletionEvidence
 
 open KanderFormal
@@ -50,12 +49,6 @@ def completionEvidenceMachine : Machine where
         (.or (.not (a "decision")) (.and (a "fromReview") (.and (targetIs "working") (a "owner")))), []⟩,
     guardEvent "receiptMember" ["task", "generation", "commit"]
       (.and (a "task") (.and (a "generation") (a "commit"))),
-    guardEvent "localWrap" ["local", "identity"]
-      (.and (a "local") (.not (a "identity"))),
-    guardEvent "wrapIdentity" ["local", "identity", "execution", "generation"]
-      (.or (a "local") (.and (a "identity") (.and (a "execution") (a "generation")))),
-    guardEvent "readWrapReview" ["matches", "member", "local"]
-      (.and (a "matches") (.and (a "member") (.not (a "local")))),
     guardEvent "nonGitBatch" ["baseNA", "targetNA", "requirements", "required"]
       (.and (a "baseNA") (.and (a "targetNA") (.and (a "requirements") (.not (a "required"))))),
     guardEvent "noDeliveryBatch" ["commit", "same", "requirements", "required"]
@@ -70,18 +63,6 @@ def completionEvidenceMachine : Machine where
       (.and (a "review") (.and (a "run") (a "finding"))),
     guardEvent "knownGroup" ["readable", "members"]
       (.and (a "readable") (a "members")),
-    guardEvent "sourceRecord" ["artifact", "dispatch", "task", "location", "source", "target", "destination"]
-      (.and (a "artifact") (.and (a "dispatch") (.and (a "task") (.and (a "location") (.and (a "source") (.and (a "target") (a "destination"))))))),
-    guardEvent "attested" ["author", "basis", "dated", "future"]
-      (.and (a "author") (.and (a "basis") (.and (a "dated") (.not (a "future"))))),
-    guardEvent "reviewRange" ["target", "base", "rebased", "source", "validRebase"]
-      (.and (a "target") (.and (a "base") (.or (.and (.not (a "rebased")) (a "source")) (.and (a "rebased") (a "validRebase"))))),
-    guardEvent "hasReceipt" ["identity", "execution", "generation"]
-      (.or (a "identity") (.or (a "execution") (a "generation"))),
-    guardEvent "receiptTarget" ["named", "matches"]
-      (.or (.not (a "named")) (a "matches")),
-    guardEvent "portableReceipt" ["portable", "project", "target", "identity", "execution", "generation"]
-      (.and (a "portable") (.and (a "project") (.and (a "target") (.and (a "identity") (.and (a "execution") (a "generation")))))),
     guardEvent "epochRecord" ["decoded", "authorization", "input"]
       (.and (a "decoded") (.and (a "authorization") (a "input"))),
     guardEvent "pruneTerminal" ["archive", "trash"]
@@ -98,26 +79,16 @@ def completionEvidenceMachine : Machine where
       (.and (a "wrap") (.and (a "epoch") (.and (a "round") (.and (a "room") (a "next"))))),
     guardEvent "authorityStamp" ["author", "reason", "issued", "confirmBy"]
       (.and (a "author") (.and (a "reason") (.and (a "issued") (a "confirmBy")))),
-    guardEvent "exitBinding" ["revision", "session", "sameSession", "window", "owner", "started"]
-      (.and (a "revision") (.and (a "session") (.and (a "sameSession") (.and (a "window") (.and (a "owner") (a "started")))))),
-    guardEvent "exitTime" ["dated", "future", "recent"]
-      (.and (a "dated") (.and (.not (a "future")) (a "recent"))),
     guardEvent "checkpointEligible" ["owners", "members"]
       (.and (a "owners") (a "members")),
     guardEvent "residualRecord" ["found", "recorded"]
       (.and (a "found") (a "recorded")),
     guardEvent "realDelivery" ["found", "baseline"]
       (.and (a "found") (.not (a "baseline"))),
-    guardEvent "historicalTarget" ["planned", "matches"]
-      (.and (a "planned") (a "matches")),
     guardEvent "witnessSubject" ["dated", "schema", "dispatch", "task", "epoch"]
       (.and (a "dated") (.and (a "schema") (.and (a "dispatch") (.and (a "task") (a "epoch"))))),
     guardEvent "witnessSource" ["same", "completed", "reconciled"]
       (.and (a "same") (.or (a "completed") (a "reconciled"))),
-    guardEvent "witnessBatch" ["historical", "member"]
-      (.or (.not (a "historical")) (a "member")),
-    guardEvent "verifyNewWrap" ["wrap", "binding", "completed", "grouped"]
-      (.and (a "wrap") (.and (a "binding") (.and (.not (a "completed")) (a "grouped")))),
     guardEvent "orphanRecovery" ["pointed", "settled"]
       (.and (.not (a "pointed")) (a "settled")),
     guardEvent "needsWitness" ["wrap", "completed"]

@@ -1,29 +1,5 @@
 import KanderFormal.Semantics
 
-/-
-The project registration, repository binding matrix, in-flight work blockers,
-explicit rebind write-ahead audit crash recovery, and local-binding start-order
-host restriction kernel (`internal/server/server.go`,
-`internal/server/repository_binding.go`, `internal/server/binding.go`,
-`internal/server/binding_work.go`, `internal/server/start_orders.go`).
-
-Models:
-  - Initial project registration (`registerNew`) choosing initial binding kind
-    (`unbound`, `origin`, or `local`) with `bindingRev = 0`.
-  - Existing-project registration matrix (`registerExisting`, `commitFirstBind`,
-    `rollbackFirstBind`) across `unbound`/`origin`/`local`, explicit `mode=local`
-    vs automatic deferral, 5 blocker categories, and scan status
-    (`clean`, `incompleteInventory`, `fatalError`).
-  - Explicit repository rebinding (`rebindCheck`, `rebindNoop`, `rebindBegin`,
-    `rebindCommit`, `rebindFinish`, `rebindVoid`, `rebindVoidFailed`) with
-    `ExpectedRemote` CAS, 5 blocker categories, fail-closed incomplete scan,
-    explicit `uint64` revision ceiling guard (`room`), write-ahead
-    `control/binding-audit.jsonl`, and `bindingBroken` latch.
-  - Startup `openBindingAudit` recovery (`recoverOpen`) voiding unapplied
-    attempts with `attemptRev > bindingRev` and preserving applied attempts
-    for pending receipt recovery (`checkApplied`).
-  - Local-binding start-order single-host restriction (`allowStartHost`).
--/
 namespace KanderFormal.Machines.ProjectBinding
 
 open KanderFormal
@@ -61,21 +37,13 @@ def boolArg (n : String) : ArgDecl := { name := n, ty := .scalar .bool }
 def blockerArgs : List ArgDecl := [
   boolArg "hasCards",
   boolArg "hasIntegrations",
-  boolArg "hasGroupLeases",
-  boolArg "hasStartOrders",
-  boolArg "hasGroups"
+  boolArg "hasStartOrders"
 ]
 
-/-- Disjunction of the 5 in-flight work blocker categories from `binding_work.go`. -/
 def anyBlockerExpr : Expr :=
   orE (a "hasCards")
-    (orE (a "hasIntegrations")
-      (orE (a "hasGroupLeases")
-        (orE (a "hasStartOrders") (a "hasGroups"))))
+    (orE (a "hasIntegrations") (a "hasStartOrders"))
 
-/-- `Server.register` for a brand-new project: validates inputs and registry
-preconditions, then sets initial binding kind (`origin` when `!modeLocal ∧ hasRemote`,
-`local` when `(modeLocal ∨ !hasRemote) ∧ hasLocal`, else `unbound`) with `bindingRev = 0`. -/
 def registerNewEvent : EventDecl where
   name := "registerNew"
   args := [
@@ -114,16 +82,6 @@ def registerNewEvent : EventDecl where
     ("lastAction", actionLit "created")
   ]
 
-/-- `Server.bindRepository` for an already-registered project:
-- `local`: refuses `reqLocal == different`, otherwise keeps `local`.
-- `origin`: refuses `modeLocal` or `reqRemote == different`, otherwise keeps `origin`.
-- `unbound`:
-  - `!modeLocal ∧ reqRemote != absent`: stages first `origin` bind (no work scan).
-  - `(modeLocal ∨ reqRemote == absent) ∧ reqLocal == absent`: keeps `unbound`.
-  - `(modeLocal ∨ reqRemote == absent) ∧ reqLocal != absent`: inspects 5 blockers
-    and scan status; `fatalError` always fails closed; `incompleteInventory` or
-    non-empty blockers refuse in explicit `modeLocal` and safely defer to
-    `unbound` in automatic mode; clean + empty blockers stages first `local` bind. -/
 def registerExistingEvent : EventDecl where
   name := "registerExisting"
   args := [
@@ -164,8 +122,6 @@ def registerExistingEvent : EventDecl where
             (.ite (eq (a "reqLocal") (matchLit "absent")) (actionLit "keep")
               (.ite willBindLocal (actionLit "bindLocal") (actionLit "deferUnbound"))))) ]
 
-/-- `Server.publishBinding` commits the first binding in `projects.json` under
-`s.mu` while the server is not closing. -/
 def commitFirstBindEvent : EventDecl where
   name := "commitFirstBind"
   args := [boolArg "closing"]
@@ -181,8 +137,6 @@ def commitFirstBindEvent : EventDecl where
     ("phase", phaseLit "idle")
   ]
 
-/-- `Server.publishBinding` rolls back to `unbound` when the server started
-shutting down during the scan or `writeRegistry` failed. -/
 def rollbackFirstBindEvent : EventDecl where
   name := "rollbackFirstBind"
   args := []
@@ -195,10 +149,6 @@ def rollbackFirstBindEvent : EventDecl where
     ("lastAction", actionLit "none")
   ]
 
-/-- `project.rebind` pre-receipt check: checks `!broken`, input validity, CAS
-`expectedMatch`, `kind != unbound`, and for non-noop targets requires a clean
-scan (`incompleteInventory` and `fatalError` both fail closed), all 5 blocker
-categories empty, and revision room (`room ∧ bindingRev < maxRev`). -/
 def rebindCheckEvent : EventDecl where
   name := "rebindCheck"
   args := [
@@ -222,8 +172,6 @@ def rebindCheckEvent : EventDecl where
                         (andE (a "room") (lt (f "bindingRev") (p "maxRev"))))))))))))
   assigns := []
 
-/-- `project.rebind` same-target no-op: succeeds without scanning blockers,
-appending an audit line, or incrementing `bindingRev`. -/
 def rebindNoopEvent : EventDecl where
   name := "rebindNoop"
   args := [
@@ -242,9 +190,6 @@ def rebindNoopEvent : EventDecl where
     ("lastAction", actionLit "rebindNoop")
   ]
 
-/-- `project.writeBinding` begins an explicit rebind write: enforces CAS,
-clean scan, empty blockers, and `uint64` ceiling room (`room ∧ bindingRev < maxRev`),
-and stages a write-ahead `binding-audit.jsonl` attempt at `bindingRev + 1`. -/
 def rebindBeginEvent : EventDecl where
   name := "rebindBegin"
   args := [
@@ -273,8 +218,6 @@ def rebindBeginEvent : EventDecl where
     ("attemptRev", .add (f "bindingRev") (.natLit 1))
   ]
 
-/-- `project.writeBinding` atomically replaces `projects.json` with the new
-binding and `bindingRevisions[id] = attemptRev` (`bindingRev + 1`). -/
 def rebindCommitEvent : EventDecl where
   name := "rebindCommit"
   args := []
@@ -295,7 +238,6 @@ def rebindCommitEvent : EventDecl where
     ("lastAction", actionLit "rebindCommitted")
   ]
 
-/-- `project.rebind` marks the idempotency receipt done after `registry-replaced`. -/
 def rebindFinishEvent : EventDecl where
   name := "rebindFinish"
   args := []
@@ -304,8 +246,6 @@ def rebindFinishEvent : EventDecl where
     ("phase", phaseLit "idle")
   ]
 
-/-- `project.voidBinding` succeeds in-process after an audit append failure or
-registry write failure: cancels the unapplied attempt and returns to `idle`. -/
 def rebindVoidEvent : EventDecl where
   name := "rebindVoid"
   args := []
@@ -319,8 +259,6 @@ def rebindVoidEvent : EventDecl where
     ("attempt", attemptLit "voided")
   ]
 
-/-- `project.voidBinding` fails to append its void line: latches `broken = true`
-until restart recovery while leaving the unapplied attempt on disk. -/
 def rebindVoidFailedEvent : EventDecl where
   name := "rebindVoidFailed"
   args := []
@@ -334,9 +272,6 @@ def rebindVoidFailedEvent : EventDecl where
     ("broken", tt)
   ]
 
-/-- Startup `openBindingAudit`: clears `broken` and transient write phases,
-voids unapplied attempts with `!(0 < attemptRev ∧ attemptRev ≤ bindingRev)`,
-and preserves applied and already-voided attempts unchanged. -/
 def recoverOpenEvent : EventDecl where
   name := "recoverOpen"
   args := []
@@ -353,9 +288,6 @@ def recoverOpenEvent : EventDecl where
         (f "attempt"))
   ]
 
-/-- `rebind`'s `applied()` inspection for pending receipt recovery: accepts
-only an unvoided, applied attempt matching the receipt scope with
-`0 < attemptRev ≤ bindingRev` while `!broken` and `idle`. -/
 def checkAppliedEvent : EventDecl where
   name := "checkApplied"
   args := [boolArg "receiptMatch"]
@@ -369,9 +301,6 @@ def checkAppliedEvent : EventDecl where
                 (le (f "attemptRev") (f "bindingRev")))))))
   assigns := []
 
-/-- `start_orders.go` (`orderTarget`): local-bound projects may start orders
-only on their bound host (`sameHost = true`); `unbound` projects refuse all
-remote start orders; `origin` projects accept any reported host. -/
 def allowStartHostEvent : EventDecl where
   name := "allowStartHost"
   args := [boolArg "sameHost"]

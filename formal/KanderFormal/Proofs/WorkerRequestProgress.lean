@@ -85,11 +85,7 @@ private theorem mk_replayDelivRel (wdP : Params) (k : SlotKind) (wd : WorkerDeli
   · exact ⟨{ wd with srv := 3 }, by unfold replayDelivRel; simp [h1, WorkerDelivery.step_recordTyped]⟩
   · by_cases h2 : k = .result ∧ wd.stage = 3 ∧ (wd.srv = 1 ∨ wd.srv = 3)
     · exact ⟨{ wd with srv := 4, stage := 0 }, by unfold replayDelivRel; simp [h2, WorkerDelivery.step_recordAck]⟩
-    · by_cases h3 : k = .rejection ∧ (wd.srv = 0 ∨ wd.srv = 1) ∧ wd.delivered = false ∧ wd.stage = 0
-      · exact ⟨{ wd with srv := 5, stage := 0 }, by unfold replayDelivRel; simp [h3, WorkerDelivery.step_rejectProposal]⟩
-      · by_cases h4 : k = .rejection ∧ wd.srv = 1 ∧ wd.delivered = false ∧ wd.stage = 1
-        · exact ⟨{ wd with srv := 5, stage := 0 }, by unfold replayDelivRel; simp [h4, WorkerDelivery.step_recheckReject]⟩
-        · exact ⟨wd, by unfold replayDelivRel; simp [h1, h2, h3, h4]⟩
+    · exact ⟨wd, by unfold replayDelivRel; simp [h1, h2]⟩
 
 def DrainStep (cl rq wd wr : Params) (s t : JointState) :=
   JointStep cl rq wd wr s t ∧ (t.req.st = 5 → s.req.st = 5)
@@ -341,14 +337,14 @@ private def sCreated (prop : Bool) (inRev : Nat) : JointState :=
   { initJoint with claim := ⟨true, 2, 1, true⟩, req := ⟨1, 1, 1, prop, inRev⟩, noteKind := .none }
 
 private theorem prefix_to_created (p : Params) (hp : 1 ≤ p "maxGen" ∧ 1 ≤ p "maxRev")
-    (prop : Bool) (inRev : Nat) (hir : inRev ≤ p "maxRev" ∧ (prop = true ↔ inRev ≠ 0)) :
+    (prop : Bool) (inRev : Nat) (hir : inRev ≤ p "maxRev" ∧ (prop = false ∧ inRev = 0)) :
     Path (JointStep p p p p) initJoint (sCreated prop inRev) := by
   let s1 : JointState := { initJoint with claim := ⟨true, 2, 1, true⟩ }
   have e1 : JointStep p p p p initJoint s1 :=
     JointStep.claimTask rfl (by rw [ServerClaim.step_claim p _ true]; simp [initJoint, hp.1])
   have e2 : JointStep p p p p s1 (sCreated prop inRev) :=
     JointStep.createRequest prop inRev (by rw [ServerClaim.step_standing]; simp [s1, ServerClaim.Standing, hp.1])
-      (by rw [ServerRequest.step_create]; simp [s1, initJoint, hp.1, hp.2, hir.1, hir.2])
+      (by rw [ServerRequest.step_create]; simp [s1, initJoint, hp.1, hp.2, hir.2.1, hir.2.2])
   exact .cons e1 (.cons e2 (.nil _))
 
 theorem witness_delivery_with_exact_headroom :
@@ -626,37 +622,6 @@ theorem witness_holder_done_drops_fallback :
       (by rw [WorkerAnswerReplay.step_fallbackResolve]; rfl) (by unfold fallbackDelivRel; simp)
   exact ⟨s9, prefix_to_prompted.trans (.cons e6 (.cons e7 (.cons e8 (.cons e9 (.nil _))))), rfl, rfl, rfl⟩
 
-theorem witness_stale_and_expired_rejection_503_replay (rejKey : ReceiptKeyKind)
-    (hKey : rejKey = .staleKey ∨ rejKey = .expiredKey) :
-    ∃ t, Path (JointStep p4 p4 p4 p4) initJoint t ∧
-      t.req.st = 4 ∧ t.req.rev = 2 ∧ t.noteKind = .rejected ∧
-      t.deliv.srv = 5 ∧ t.rejSlot.war.attempt = 0 ∧ t.rejSlot.war.closedRej = true ∧
-      t.rejReceipt = ⟨rejKey, 1, true⟩ := by
-  have hNe : rejKey ≠ .none := by rcases hKey with rfl | rfl <;> decide
-  let s3 : JointState := { sCreated true 1 with rejSlot := ⟨⟨1, 2, false, false, false, false, 0⟩, 1, rejKey, false⟩ }
-  have e3 : JointStep p4 p4 p4 p4 (sCreated true 1) s3 :=
-    JointStep.workerSubmitRejection rejKey hKey ⟨rfl, .inl rfl⟩ (wg1 := { wgZero with proposal := 2 })
-      (by rw [WorkerGuards.proposalUsability_spec]; rfl) rfl (by rw [WorkerAnswerReplay.step_submit p4 _ 2 (by decide)]; rfl)
-  let s4 : JointState := { s3 with
-    req := ⟨4, 2, 1, true, 1⟩,
-    typedSlot := { s3.typedSlot with war := { s3.typedSlot.war with srv := 3 } },
-    resultSlot := { s3.resultSlot with war := { s3.resultSlot.war with srv := 3 } },
-    rejReceipt := ⟨rejKey, 1, true⟩, noteKind := .rejected }
-  have e4 : JointStep p4 p4 p4 p4 s3 s4 :=
-    JointStep.workerSendRejectionLostReply ⟨rfl, rfl, rfl⟩ (by rw [ServerClaim.step_write]; rfl)
-      (by dsimp only [s3, sCreated, initJoint]; rw [ServerRequest.step_answer]; simp [p4, ServerRequest.AnsChecks, ServerRequest.SameAns])
-      (by unfold holderDoneRel; simp [s3, sCreated, initJoint, initSlot, initWar, WorkerAnswerReplay.step_holderDone])
-      (by unfold holderDoneRel; simp [s3, sCreated, initJoint, initSlot, initWar, WorkerAnswerReplay.step_holderDone])
-  let s5 : JointState := { s4 with deliv := ⟨5, false, 0, 0⟩, rejSlot := ⟨⟨0, 2, false, false, true, false, 2⟩, 0, .none, false⟩ }
-  have e5 : JointStep p4 p4 p4 p4 s4 s5 :=
-    JointStep.workerReplayReceiptHit (s := s4) .rejection (wd' := ⟨5, false, 0, 0⟩) (wr' := ⟨0, 2, false, false, true, false, 2⟩)
-      (by simp [s4]) ⟨rfl, rfl⟩ ⟨rfl, hNe, rfl, rfl⟩ (wg1 := { wgZero with send := 0 })
-      (by dsimp only [SlotKind.toNat]; rw [WorkerGuards.answerSendClassify_spec p4 wgZero true 0 (by decide) true 2 (by decide) false]; rfl) rfl
-      (by unfold replayDelivRel; simp only [s4, s3, sCreated, initJoint]; simp [WorkerDelivery.step_rejectProposal])
-      (by unfold replayReceiptSlotRel; simp only [JointState.slot, s4, s3]; rw [WorkerAnswerReplay.step_sendOk p4 _ (by decide)]; rfl)
-  exact ⟨s5, (prefix_to_created p4 (by decide) true 1 (by decide)).trans (.cons e3 (.cons e4 (.cons e5 (.nil _)))),
-    rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-
 theorem neg_type_before_mark_allows_duplicate_typing :
     step WD p4 (WorkerDelivery.enc ⟨1, false, 1, 0⟩) ⟨"typePrompt", [boolV true]⟩ = none :=
   WorkerDelivery.neg_typePrompt_without_mark_refused p4 ⟨1, false, 1, 0⟩ rfl true
@@ -697,7 +662,6 @@ def audited : List Lean.Name := [
   ``witness_pre_mark_crash_resume_and_deliver,
   ``witness_legacy_reservation_isolated,
   ``witness_holder_done_drops_fallback,
-  ``witness_stale_and_expired_rejection_503_replay,
   ``neg_type_before_mark_allows_duplicate_typing,
   ``neg_rebuilt_fallback_would_mutate_server,
   ``neg_matching_content_key_cannot_enter_refusal_branch

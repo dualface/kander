@@ -221,43 +221,6 @@ func TestIntegrationRejectsStaleFactsAndAllowsAuditedReleaseAfterProgress(t *tes
 	testassert.False(t, err != nil || current.Revision != updated.Revision, "target cleanup changed member progress")
 }
 
-func TestIntegrationRequiresCompleteGroupAndPrivateCoordinatorAuthority(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	p := f.project("host-a")
-	request := groupRequest(t, p)
-	coordinator, err := p.ClaimGroup(t.Context(), "integration-coordinator", request.Request.GroupID, request, nil)
-	testassert.NoErr(t, err)
-
-	base := strings.Repeat("a", 40)
-	target := "refs/heads/group/" + request.Request.GroupID
-	observation, err := p.IntegrationObservation(t.Context(), api.IntegrationID(target))
-	testassert.NoErr(t, err)
-
-	input := api.IntegrationRequest{Purpose: "initialize", TargetRef: target, BaseCommit: base, Commit: base, GroupID: request.Request.GroupID, ExecutionID: "group-initialization", ActorExecutionID: request.ExecutionID, Decision: "initialize the confirmed group anchor", ObservationTicket: observation.Ticket, Edges: []api.IntegrationEdge{{Ancestor: base, Descendant: base}}}
-	for _, id := range request.Request.Members {
-		task, err := p.Show(t.Context(), id)
-		testassert.NoErr(t, err)
-
-		input.Members = append(input.Members, api.IntegrationMember{TaskID: id, Revision: task.Revision})
-	}
-	proof := client.Claim{Token: coordinator.Token, Generation: coordinator.Claim.Generation}
-	incomplete := input
-	incomplete.Members = input.Members[:1]
-	testassert.Err(t, testassert.ErrOf(p.ClaimIntegration(t.Context(), "incomplete-group", incomplete, proof)), "omitted group member was accepted")
-
-	publicLabel := client.Claim{Token: coordinator.Checkpoint.Authority.Token, Generation: coordinator.Claim.Generation}
-	expectCode(t, testassert.ErrOf(p.ClaimIntegration(t.Context(), "public-coordinator-label", input, publicLabel)), api.CodeHeldByOther)
-
-	grant, err := p.ClaimIntegration(t.Context(), "complete-group-anchor", input, proof)
-	testassert.False(t, err != nil || grant.Integration.Request.GroupID != request.Request.GroupID, "group initialization claim: %+v %v", grant, err)
-
-	for _, member := range input.Members {
-		task, err := p.Show(t.Context(), member.TaskID)
-		testassert.False(t, err != nil || task.State != "todo" || task.Revision != member.Revision, "group target claim wrote a member")
-	}
-}
-
 func TestIntegrationCanConfirmAlreadyContainedSourceAndRetainHistoricalResult(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -286,4 +249,21 @@ func TestIntegrationCanConfirmAlreadyContainedSourceAndRetainHistoricalResult(t 
 
 	old, err := p.IntegrationExecution(t.Context(), grant.Integration.ID, input.ExecutionID)
 	testassert.False(t, err != nil || old.Phase != "integrated" || old.Generation != confirmed.Generation || old.ObservedTarget != input.ExpectedTarget, "lost completed integration history: %+v %v", old, err)
+}
+
+func closeNABatchOverHTTP(t *testing.T, p *client.Project, batchID, cwd, target string, proof *client.Claim) {
+	t.Helper()
+	raw, err := p.ReviewBatchView(t.Context(), batchID)
+	testassert.NoErr(t, err)
+
+	var view board.ReviewBatchView
+	testassert.NoErr(t, json.Unmarshal(raw, &view))
+
+	req := board.ReviewCloseRequest{BatchID: view.Batch.BatchID, ExpectedRevision: view.Batch.Revision, ViewHash: board.ReviewViewDigest(view), Author: "coordinator", Roles: map[string]board.ReviewRoleConclusion{}}
+
+	edges, _, err := board.ReviewClosureEdges(view, req)
+	testassert.NoErr(t, err)
+
+	body := map[string]any{"request": req, "evidence": board.ReviewGitEvidence{CWD: cwd, Head: target, VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano), Edges: edges}}
+	testassert.NoErr(t, testassert.ErrOf(p.ReviewClose(t.Context(), "", body, proof)))
 }

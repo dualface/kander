@@ -205,10 +205,6 @@ func windowName(entry board.Entry, text string) string {
 	return name
 }
 
-func taskGroupFrom(text string) string {
-	return board.TaskGroupFrom(text)
-}
-
 func locationOf(plan LaunchPlan, outcome LaunchOutcome) string {
 	return terminal.FormatAddress(plan.backend(), plan.address(outcome))
 }

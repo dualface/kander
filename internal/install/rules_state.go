@@ -164,10 +164,63 @@ func writeRule(paths config.InstallPaths, name string, data []byte) (bool, error
 }
 
 type RulesRepair struct {
+	Removed      []string
 	Rewritten    []string
 	Created      []string
 	Updated      []string
 	StateChanged bool
+}
+
+func (r *RulesRepair) removeRetired(paths config.InstallPaths, state rulesState) (bool, error) {
+	changed := false
+	for _, name := range []string{
+		"KANDER-TASK-GROUP-RULES.md",
+		"snippets/commands/README.md",
+		"snippets/commands/coordinator.md",
+		"snippets/commands/dispatch.md",
+		"snippets/commands/orchestrate.md",
+		"snippets/coordinator-checkpoints.md",
+		"snippets/execute-group-member.md",
+		"snippets/orchestrate-integrate.md",
+		"snippets/orchestrate-review.md",
+		"snippets/orchestrate-sessions.md",
+		"snippets/orchestrate-start.md",
+		"snippets/report-orchestration.md",
+		"snippets/self-executed-group.md",
+		"snippets/wrap-up.md",
+		"templates/README.md",
+		"templates/prompt/dispatch-bound.md",
+		"templates/prompt/dispatch.md",
+		"templates/prompt/orchestrate.md",
+	} {
+		digest, managed := state.Files[name]
+		if !managed {
+			continue
+		}
+		path := filepath.Join(paths.RulesDir, filepath.FromSlash(name))
+		info, err := os.Lstat(path)
+		if err != nil && !os.IsNotExist(err) {
+			return false, err
+		}
+		if err == nil && info.Mode().IsRegular() && !fs.IsReparsePoint(path) {
+			data, exists, err := readAnchoredIfExists(path)
+			if err != nil {
+				return false, err
+			}
+			if exists && fileHash(data) == digest {
+				removed, err := removeAnchored(path)
+				if err != nil {
+					return false, err
+				}
+				if removed {
+					r.Removed = append(r.Removed, name)
+				}
+			}
+		}
+		delete(state.Files, name)
+		changed = true
+	}
+	return changed, nil
 }
 
 func RepairRules(paths config.InstallPaths) (RulesRepair, error) {
@@ -190,7 +243,10 @@ func RepairRules(paths config.InstallPaths) (RulesRepair, error) {
 	if state.Files == nil {
 		state.Files = map[string]string{}
 	}
-	changed := false
+	changed, err := result.removeRetired(paths, state)
+	if err != nil {
+		return result, err
+	}
 	repair := append(append([]string{}, report.Missing...), report.Outdated...)
 	for _, name := range repair {
 		data, err := rules.File(name)

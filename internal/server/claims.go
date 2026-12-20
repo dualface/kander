@@ -41,7 +41,6 @@ type holder struct {
 	token       string
 	generation  uint64
 	clientID    string
-	basis       *coordinatorBasis
 }
 
 func (s *Server) token(project, task, execution string, generation uint64) string {
@@ -81,11 +80,6 @@ func visibleClaim(view api.ClaimView, now time.Time) *api.ClaimView {
 }
 
 func claimedState(state string) bool { return state == "working" || state == "review" }
-
-func (p *project) requireHolder(task string, h holder) (claimRecord, error) {
-	r, _, err := p.holderDecision(task, h, true, writeEvent(false))
-	return r, err
-}
 
 func (p *project) requireHolderTx(rd *board.ReadTx, task string, h holder) (claimRecord, error) {
 	r, _, err := p.holderDecisionTx(rd, task, h, true, writeEvent(false))

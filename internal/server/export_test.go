@@ -5,31 +5,15 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/statemachine/reviewpublication"
 	"github.com/dualface/kander/v2/internal/statemachine/serverclaim"
 	"github.com/dualface/kander/v2/internal/statemachine/serverdelivery"
-	"github.com/dualface/kander/v2/internal/statemachine/servergrouplease"
 	"github.com/dualface/kander/v2/internal/statemachine/serverintegration"
-	"github.com/dualface/kander/v2/internal/statemachine/serverproposal"
 	"github.com/dualface/kander/v2/internal/statemachine/serverrequest"
 )
-
-func (s *Server) GroupLeaseState(id, group string, base *uint64) (servergrouplease.State, uint64, error) {
-	p, err := s.project(id)
-	if err != nil {
-		return servergrouplease.State{}, 0, err
-	}
-	r, found, err := p.readGroupClaim(group)
-	if err != nil {
-		return servergrouplease.State{}, 0, err
-	}
-	k := p.projectGroup(r, found, base)
-	return k.state, k.base, nil
-}
 
 func (s *Server) MemberClaimState(id, task string, base *uint64) (serverclaim.State, uint64, error) {
 	p, err := s.project(id)
@@ -62,22 +46,6 @@ func (s *Server) MemberClaimState(id, task string, base *uint64) (serverclaim.St
 		return serverclaim.State{}, 0, err
 	}
 	return k.state, k.base, nil
-}
-
-func (s *Server) SeedGroupLease(id, group, client, execution string, generation uint64, expires time.Time) (string, error) {
-	p, err := s.project(id)
-	if err != nil {
-		return "", err
-	}
-	token := s.token(p.info.ID, "group:"+group, execution, generation)
-	r := claimRecord{TaskID: group, ClientID: client, ExecutionID: execution, Owner: "codex", Generation: generation, Status: api.ClaimActive, RenewedAt: expires.Add(-time.Minute), ExpiresAt: expires, TokenHash: tokenHash(token)}
-	if err := p.lockBoard(); err != nil {
-		return "", err
-	}
-	defer p.mu.Unlock()
-	return token, p.writeTx(context.Background(), func(tx *board.Tx) error {
-		return p.writeGroupClaimTx(tx, group, r)
-	})
 }
 
 type RequestFrame = requestFrame
@@ -195,46 +163,6 @@ func (s *Server) SeedDelivery(id string, value api.DeliveryEvidence) error {
 	})
 }
 
-func (s *Server) GroupRecoverUnchecked(ctx context.Context, id, key string, input api.GroupRecover, token string, generation uint64, members map[string]api.ClaimProof) error {
-	p, err := s.project(id)
-	if err != nil {
-		return err
-	}
-	h := holder{token: token, generation: generation, members: members}
-	out := p.groupWrite(ctx, receiptScope{key: key, holder: holderDigest(h)}, "group-recover:"+input.Request.GroupID, input.Request.GroupID, input, h, func(tx *board.Tx) (board.CoordinatorCheckpoint, error) {
-		return tx.RecoverCoordinatorFull(input.Request, input.ObservedRevision)
-	})
-	if out.err != nil {
-		return out.err
-	}
-	if out.status >= http.StatusBadRequest {
-		var refusal api.Error
-		raw, _ := out.body.(json.RawMessage)
-		if err := json.Unmarshal(raw, &refusal); err != nil {
-			return err
-		}
-		return &refusal
-	}
-	return nil
-}
-
-func (s *Server) ProposalSlot(id, task, dispatchID string) (serverproposal.State, serverproposal.Params, error) {
-	p, err := s.project(id)
-	if err != nil {
-		return serverproposal.State{}, serverproposal.Params{}, err
-	}
-	var requests []api.CollabRequest
-	err = p.readTx(context.Background(), func(rd *board.ReadTx) error {
-		var e error
-		requests, e = p.readRequestsTx(rd, task)
-		return e
-	})
-	if err != nil {
-		return serverproposal.State{}, serverproposal.Params{}, err
-	}
-	return newProposalSlot(len(proposalsOf(requests, dispatchID))).state, proposalSlotParams, nil
-}
-
 func (s *Server) IntegrationState(id, integration string, bases *IntegrationBases) (serverintegration.State, IntegrationBases, error) {
 	p, err := s.project(id)
 	if err != nil {
@@ -322,14 +250,6 @@ func (s *Server) CompletionEvidence(id, task string, generation uint64) (api.Int
 	return value, err
 }
 
-func (s *Server) WrapUpEvidence(id, task string, generation uint64, g board.DispatchIntegration) error {
-	p, err := s.project(id)
-	if err != nil {
-		return err
-	}
-	return p.evidence(task, func(tx *board.Tx) error { return p.wrapUpIntegration(tx, task, generation, g) })
-}
-
 func (s *Server) IntegrationFacts(id string, input api.IntegrationRequest) error {
 	p, err := s.project(id)
 	if err != nil {
@@ -350,22 +270,12 @@ func (p *project) evidence(_ string, fn func(*board.Tx) error) error {
 	return p.writeTx(context.Background(), fn)
 }
 
-func SetFixProposalCheck(check func(*board.Tx, board.DispatchInput) error) (restore func()) {
-	previous := checkFixProposal
-	checkFixProposal = check
-	return func() { checkFixProposal = previous }
-}
-
 func (s *Server) BoardRoot(id string) (string, error) {
 	p, err := s.project(id)
 	if err != nil {
 		return "", err
 	}
 	return p.dbPath, nil
-}
-
-func OpenDispatchRefusal(task, text string, read func(task, id string) (board.Dispatch, error)) error {
-	return openDispatch(task, text, read)
 }
 
 func (s *Server) SweepStartOrders() { s.sweepStartOrders() }

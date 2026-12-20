@@ -26,7 +26,7 @@ func usableAgentsFixture() map[string]agentState {
 func TestPlanToolReplacementsCoversBrokenFields(t *testing.T) {
 	cfg := config.DefaultConfig()
 	allTiers("claude")(cfg)
-	cfg.KanbanAgent, cfg.KanbanAgents["hard"], cfg.ChatAgent, cfg.OrchestratorAgent = "devin", "devin", "kimi", "grok"
+	cfg.KanbanAgent, cfg.KanbanAgents["hard"], cfg.ChatAgent = "devin", "devin", "kimi"
 	setAllReviewers(cfg, "claude")
 	cfg.Reviewers["large"]["PMQA"] = "devin"
 	cfg.Reviewers["small"]["Security"] = "devin"
@@ -39,7 +39,7 @@ func TestPlanToolReplacementsCoversBrokenFields(t *testing.T) {
 		byField[plan.field] = plan
 		testassert.True(t, slices.Equal(plan.candidates, []string{"claude", "pi"}), "%s candidates=%v", plan.field, plan.candidates)
 	}
-	want := []string{"kanban_agent", "kanban_agents.hard", "chat_agent", "orchestrator_agent", "reviewers.large.PMQA", "reviewers.small.Security"}
+	want := []string{"kanban_agent", "kanban_agents.hard", "chat_agent", "reviewers.large.PMQA", "reviewers.small.Security"}
 	testassert.True(t, slices.Equal(fields, want), "fields=%v want %v", fields, want)
 	testassert.Eq(t, byField["kanban_agents.hard"].defaultFrom, "kanban_agent")
 	testassert.Eq(t, byField["kanban_agents.hard"].fallback, "devin")
@@ -49,15 +49,12 @@ func TestPlanToolReplacementsCoversBrokenFields(t *testing.T) {
 func TestPlanToolReplacementsSkipsDerivedChat(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.ChatAgent = "devin"
-	cfg.OrchestratorAgent = "devin"
 	cfg.KanbanAgents["large"], cfg.KanbanAgents["small"], cfg.KanbanAgent = "devin", "claude", "claude"
 	hasField := func(plans []toolReplacement, field string) bool {
 		return slices.ContainsFunc(plans, func(p toolReplacement) bool { return p.field == field })
 	}
-	testassert.False(t, hasField(planToolReplacements(cfg, usableAgentsFixture(), false, false), "chat_agent"), "derived chat must not be planned")
-	testassert.False(t, hasField(planToolReplacements(cfg, usableAgentsFixture(), false, false), "orchestrator_agent"), "derived orchestrator must not be planned")
-	testassert.True(t, hasField(planToolReplacements(cfg, usableAgentsFixture(), true, false), "chat_agent"), "explicit broken chat_agent must be planned")
-	testassert.True(t, hasField(planToolReplacements(cfg, usableAgentsFixture(), false, true), "orchestrator_agent"), "explicit broken orchestrator_agent must be planned")
+	testassert.False(t, hasField(planToolReplacements(cfg, usableAgentsFixture(), false), "chat_agent"), "derived chat must not be planned")
+	testassert.True(t, hasField(planToolReplacements(cfg, usableAgentsFixture(), true), "chat_agent"), "explicit broken chat_agent must be planned")
 }
 
 func TestCollectToolReplacements(t *testing.T) {
@@ -95,7 +92,7 @@ func TestCollectToolReplacements(t *testing.T) {
 func TestRepairConfiguredToolsAppliesDecisions(t *testing.T) {
 	cfg := config.DefaultConfig()
 	allTiers("claude")(cfg)
-	cfg.KanbanAgent, cfg.KanbanAgents["hard"], cfg.ChatAgent, cfg.OrchestratorAgent = "devin", "devin", "kimi", "grok"
+	cfg.KanbanAgent, cfg.KanbanAgents["hard"], cfg.ChatAgent = "devin", "devin", "kimi"
 	cfg.Reviewers["large"]["PMQA"], cfg.Reviewers["small"]["PMQA"] = "devin", "claude"
 	decisions := toolRepairDecisions{chatExplicit: true, fields: map[string]string{
 		"kanban_agent":           "pi",
@@ -140,9 +137,13 @@ func TestRepairDoctorConfigInteractiveCollectsBeforeRepair(t *testing.T) {
 	_, _, cfgPath := isolatedMenuHome(t)
 	cfg := config.DefaultConfig()
 	allTiers("claude")(cfg)
-	cfg.KanbanAgent, cfg.KanbanAgents["hard"], cfg.ChatAgent, cfg.OrchestratorAgent = "devin", "devin", "kimi", "grok"
+	cfg.KanbanAgent, cfg.KanbanAgents["hard"], cfg.ChatAgent = "devin", "devin", "kimi"
 	cfg.Reviewers["large"]["PMQA"] = "devin"
-	testkit.WriteConfig(t, cfgPath, cfg)
+	doc, err := config.DocumentFromConfig(cfg)
+	testassert.NoErr(t, err)
+	doc["orchestrator_agent"] = "devin"
+	config.OverlaySet(doc, map[string]any{"devin": map[string]any{"model": "unused", "effort": false}}, "models", "orchestrator")
+	testkit.WriteConfig(t, cfgPath, doc)
 
 	var prompts []string
 	answers := map[string]string{
@@ -152,6 +153,7 @@ func TestRepairDoctorConfigInteractiveCollectsBeforeRepair(t *testing.T) {
 		"reviewers.large.PMQA": "claude",
 	}
 	stubDoctorAgentChoice(t, func(prompt string, _ []choice, defaultValue string) (string, error) {
+		testassert.NotContains(t, prompt, "orchestrator")
 		prompts = append(prompts, prompt)
 		for field, answer := range answers {
 			if strings.Contains(prompt, field) {
@@ -175,6 +177,9 @@ func TestRepairDoctorConfigInteractiveCollectsBeforeRepair(t *testing.T) {
 	testassert.Eq(t, saved.KanbanAgent, "pi")
 	testassert.Eq(t, saved.ChatAgent, "claude")
 	testassert.Eq(t, saved.Reviewers["large"]["PMQA"], "claude")
+	raw := testkit.ReadJSON[map[string]any](t, cfgPath)
+	wantSameObject(t, raw, doc, "orchestrator_agent")
+	wantSameObject(t, raw, doc, "models", "orchestrator")
 }
 
 func TestRepairDoctorConfigNonInteractiveNeverPrompts(t *testing.T) {

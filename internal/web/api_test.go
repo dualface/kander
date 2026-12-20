@@ -19,7 +19,7 @@ import (
 
 const (
 	testClientID = "c-42f1216e5b1c-center5900"
-	cardSpec     = "# Add the web thing\n\n- TYPE: Feature\n- SIZE: large\n- DIFFICULTY: frontier\n- RISK: critical\n- SCALE: M\n- TASK_GROUP: grp\n- OWNER: agy\n\n## GOAL\n\nSee <script>alert(1)</script> [link](javascript:alert(2)) [ok](https://example.com)\n\n- [x] done item\n- [ ] open item\n\n| a | b |\n| - | - |\n| 1 | 2 |\n"
+	cardSpec     = "# Add the web thing\n\n- TYPE: Feature\n- SIZE: large\n- DIFFICULTY: frontier\n- RISK: critical\n- SCALE: M\n- OWNER: agy\n\n## GOAL\n\nSee <script>alert(1)</script> [link](javascript:alert(2)) [ok](https://example.com)\n\n- [x] done item\n- [ ] open item\n\n| a | b |\n| - | - |\n| 1 | 2 |\n"
 )
 
 func getJSON(t *testing.T, h *harness, path string, into any) *http.Response {
@@ -46,8 +46,8 @@ func seedBoard(h *harness) {
 	h.backend.list = api.TaskList{
 		ObservedAt: now, Cursor: "cur-1", Warnings: []string{"warned"},
 		Tasks: []api.TaskSummary{
-			{TaskID: "20261217-a-task", Title: "Backlog card", State: "backlog", Revision: 3, Kind: "large", Type: "Feature", Difficulty: "hard", Risk: "high", Scale: "M", TaskGroup: "grp"},
-			{TaskID: "20261217-b-task", Title: "Remote card", State: "working", Revision: 7, Owner: "agy", Claim: claim, TaskGroup: "grp"},
+			{TaskID: "20261217-a-task", Title: "Backlog card", State: "backlog", Revision: 3, Kind: "large", Type: "Feature", Difficulty: "hard", Risk: "high", Scale: "M"},
+			{TaskID: "20261217-b-task", Title: "Remote card", State: "working", Revision: 7, Owner: "agy", Claim: claim},
 			{TaskID: "20261217-c-task", Title: "Local card", State: "review", Revision: 9, Owner: "codex", Claim: local, Window: "herdr-core:t8", Session: "codex s1"},
 			{TaskID: "20261217-d-task", Title: "Lost card", State: "working", Revision: 4, Owner: "claude", Claim: lost},
 			{TaskID: "20261217-e-task", Title: "Done card", State: "done", Revision: 2},
@@ -148,7 +148,7 @@ func TestBoardColumnsStatusesAndSearch(t *testing.T) {
 		byID[card.TaskID] = card
 	}
 	backlog := byID["20261217-a-task"]
-	if backlog.Revision != 3 || backlog.Difficulty != "hard" || backlog.Risk != "high" || backlog.Scale != "M" || backlog.TaskGroup != "grp" || backlog.AgentStatus != nil {
+	if backlog.Revision != 3 || backlog.Difficulty != "hard" || backlog.Risk != "high" || backlog.Scale != "M" || backlog.AgentStatus != nil {
 		t.Fatalf("backlog card = %+v", backlog)
 	}
 	remoteCard := byID["20261217-b-task"]
@@ -207,7 +207,7 @@ func TestTaskDetailRendersSanitizedMarkdownAndActions(t *testing.T) {
 	if response := getJSON(t, h, "/api/projects/demo/tasks/20261217-a-task", &detail); response.StatusCode != http.StatusOK {
 		t.Fatalf("detail status = %d", response.StatusCode)
 	}
-	if detail.Title != "Add the web thing" || detail.State != "backlog" || detail.Revision != 11 || detail.Difficulty != "frontier" || detail.Risk != "critical" || detail.Scale != "M" || detail.TaskGroup != "grp" {
+	if detail.Title != "Add the web thing" || detail.State != "backlog" || detail.Revision != 11 || detail.Difficulty != "frontier" || detail.Risk != "critical" || detail.Scale != "M" {
 		t.Fatalf("detail header = %+v", detail.Card)
 	}
 	for _, banned := range []string{"<script", "javascript:", "onerror", "<img"} {
@@ -348,7 +348,7 @@ func TestHistoryEndpointValidatesAndForwardsOptions(t *testing.T) {
 	if h.backend.historyOpts[1].Limit != defaultHistoryLimit || h.backend.historyOpts[1].TaskID != "" {
 		t.Fatalf("default history options = %+v", h.backend.historyOpts[1])
 	}
-	for _, query := range []string{"limit=0", "limit=x", "before=-1", "before=abc", "task=bad%20id"} {
+	for _, query := range []string{"limit=0", "limit=x", "before=-1", "before=abc", "task=bad%20id", "group=old", "group_id="} {
 		response := h.do(http.MethodGet, "/api/projects/demo/events/history?"+query, "", nil)
 		response.Body.Close()
 		if response.StatusCode != http.StatusBadRequest {
@@ -513,13 +513,21 @@ func TestStartPreviewAndStartFlow(t *testing.T) {
 	if response.StatusCode != http.StatusConflict || errorCode(t, response) != "launcher_not_supported" || len(h.backend.startCalls) != 0 || len(h.backend.moves) != 0 {
 		t.Fatal("a non-container launcher was not refused before any change")
 	}
+	retired := h.post("/api/projects/demo/tasks/20261217-a-task/start?task_group=legacy", `{"expected_revision":11}`)
+	if retired.StatusCode != http.StatusBadRequest || len(h.backend.moves) != 0 || len(h.backend.startCalls) != 0 {
+		t.Fatalf("retired group parameter started a task, status %d", retired.StatusCode)
+	}
+	retired.Body.Close()
 	missing := h.post("/api/projects/demo/tasks/20261217-a-task/start", `{}`)
 	if missing.StatusCode != http.StatusBadRequest {
 		t.Fatalf("missing revision status = %d", missing.StatusCode)
 	}
-	unknown := h.post("/api/projects/demo/tasks/20261217-a-task/start", `{"expected_revision":11,"extra":1}`)
-	if unknown.StatusCode != http.StatusBadRequest {
-		t.Fatalf("unknown field status = %d", unknown.StatusCode)
+	for _, field := range []string{"extra", "task_group", "group_id", "orchestrator_agent", "dispatch_id"} {
+		unknown := h.post("/api/projects/demo/tasks/20261217-a-task/start", `{"expected_revision":11,"`+field+`":"legacy"}`)
+		if unknown.StatusCode != http.StatusBadRequest || len(h.backend.moves) != 0 || len(h.backend.startCalls) != 0 {
+			t.Fatalf("unexpected execution using %s, status %d", field, unknown.StatusCode)
+		}
+		unknown.Body.Close()
 	}
 
 	ok := h.post("/api/projects/demo/tasks/20261217-a-task/start", `{"agent":"claude","expected_revision":11}`)

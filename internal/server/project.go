@@ -336,14 +336,13 @@ func (p *project) putDocument(scope receiptScope, id string, doc api.Document, h
 			if err := checkSharedDocument(&tx.ReadTx, s, doc); err != nil {
 				return err
 			}
-			prevGroup := board.TaskGroupFrom(s.Text)
 			if err := tx.UpdateDocumentFull(s.Entry.TaskID, board.UpdateOptions{
-				Document: doc.Path, Text: doc.Text, ExpectedRevision: doc.ExpectedRevision, ContractDecision: doc.ContractDecision, Authorization: doc.Authorization,
+				Document: doc.Path, Text: doc.Text, ExpectedRevision: doc.ExpectedRevision, ContractDecision: doc.ContractDecision,
 			}); err != nil {
 				return err
 			}
 			updated, err = p.commitTaskWrite(tx, scope, "put:"+id+":"+doc.Path, doc, s.Entry.TaskID, nil, false, func(tx *board.Tx, task *api.Task) error {
-				return p.stagePutDocEvent(tx, task, prevGroup, generation, doc, scope, holderOwner, h.clientID)
+				return p.stagePutDocEvent(tx, task, generation, doc, scope, holderOwner, h.clientID)
 			})
 			return err
 		})
@@ -391,7 +390,7 @@ func (p *project) move(scope receiptScope, id string, req api.Move, h holder) ou
 			}
 			entry := snap.Entry
 			from := entry.State
-			if req.State == "working" && from != "review" && !(from == "working" && req.Authorization.DispatchID != "") {
+			if req.State == "working" && from != "review" {
 				return apiError(api.CodeClaimRequired, "a move into working is a claim")
 			}
 			var claim claimRecord
@@ -416,31 +415,18 @@ func (p *project) move(scope receiptScope, id string, req api.Move, h holder) ou
 				claim.Status = api.ClaimReleased
 				nextClaim = &claim
 			}
-			if from == "done" && req.State == "done" && req.Authorization.DispatchID != "" {
-				if snap.Entry.State != "done" {
-					return apiError(api.CodeRevisionConflict, "completed dispatch moved")
-				}
-			} else {
+			{
 				if err := p.mutationGuardTx(tx, id, h, req.State == "archived" || req.State == "trash"); err != nil {
 					return err
-				}
-				if from == "review" && req.State == "working" && req.Authorization.DispatchID == "" {
-					if err := p.refuseBareMoveOfProposal(tx, entry.TaskID, claim); err != nil {
-						return err
-					}
 				}
 				if err := p.guardDeliveryMove(tx, snap, claim, req, h); err != nil {
 					return err
 				}
 			}
-			businessCommit := req.DeliveryCommit
-			if req.Authorization.DispatchID == "" {
-				businessCommit = ""
-			}
 			replayed := false
 			if _, err := tx.MoveEntry(entry, req.State, board.MoveOptions{
 				Replayed: &replayed, ServiceCompletion: true, ResidualActivation: p.residualActivation,
-				Result: req.Result, Reason: req.Reason, Decision: req.Decision, DuplicateOf: req.DuplicateOf, ExpectedRevision: req.ExpectedRevision, Authorization: req.Authorization, DeliveryCommit: businessCommit, Disposition: req.Disposition,
+				Result: req.Result, Reason: req.Reason, Decision: req.Decision, DuplicateOf: req.DuplicateOf, ExpectedRevision: req.ExpectedRevision, Disposition: req.Disposition,
 			}); err != nil {
 				return err
 			}
@@ -448,25 +434,11 @@ func (p *project) move(scope receiptScope, id string, req api.Move, h holder) ou
 			var outbox outboxCollector
 			updated, err = p.commitTaskWrite(tx, scope, "move:"+id, req, id, nextClaim, false, func(tx *board.Tx, task *api.Task) error {
 				task.MoveReceipt = &api.MoveReceipt{Replayed: replayed}
-				var stagedDispatch *board.Dispatch
-				if req.Authorization.DispatchID != "" {
-					d, err := tx.ReadDispatchFull(id, req.Authorization.DispatchID)
-					if err != nil {
-						return err
-					}
-					task.MoveReceipt.Dispatch = &d
-					stagedDispatch = &d
-					if req.State == "done" {
-						if err := p.stageCompletedProposal(tx, id, d); err != nil {
-							return err
-						}
-					}
-				}
 				if !replayed {
 					if err := p.cancelHandoffIntentsOnTerminalTx(tx, id, req.State, scope.origin, moveActor, &outbox, &orders, p.server.now()); err != nil {
 						return err
 					}
-					return p.collectMoveEvents(&outbox, task, from, req, claimed, claim, stagedDispatch, scope, moveActor)
+					return p.collectMoveEvents(&outbox, task, from, req, claimed, claim, scope, moveActor)
 				}
 				return nil
 			}, p.moveOutboxDecorator(&outbox, orders, scope, moveActor))
@@ -573,7 +545,7 @@ func (p *project) claim(scope receiptScope, id string, req api.ClaimRequest) out
 			r = claimRecord{TaskID: entry.TaskID, ClientID: req.ClientID, ExecutionID: req.ExecutionID, Owner: req.Owner, Generation: 1, Status: claimPending}
 			if found {
 				r.Generation, r.Handoffs, r.BranchSnapshot = previous.Generation+1, previous.Handoffs, previous.BranchSnapshot
-			} else if board.TaskGroupFrom(snap.Text) == "" {
+			} else {
 				if r.BranchSnapshot, err = p.newBranchSnapshot(api.BranchSnapshotTask, branchMode); err != nil {
 					return err
 				}
@@ -788,8 +760,8 @@ func (p *project) takeover(scope receiptScope, id string, req api.ClaimRequest, 
 			if _, err := tx.BindExecutionCursor(snapshot.Entry); err != nil {
 				return err
 			}
-			if board.MetadataFrom(snapshot.Text, "DISPATCH_ID") != "" && req.Dispatch == nil {
-				return apiError(api.CodeEvidenceIncomplete, "takeover of a bound task needs the exact inspected dispatch context")
+			if board.MetadataFrom(snapshot.Text, "DISPATCH_ID") != "" {
+				return retiredOperation()
 			}
 			orders, err = p.supersedeOrdersTx(&tx.ReadTx, previous, "a takeover")
 			if err != nil {
@@ -811,7 +783,7 @@ func (p *project) takeover(scope receiptScope, id string, req api.ClaimRequest, 
 			if err := p.recordSupersededRequests(r.Generation, scope.origin, takeoverActor, &outbox)(p.stageSupersedeRequests(tx, r.TaskID, r.Generation)); err != nil {
 				return err
 			}
-			in := board.TakeoverInput{Owner: req.Owner, Decision: req.Decision, Dispatch: req.Dispatch}
+			in := board.TakeoverInput{Owner: req.Owner, Decision: req.Decision}
 			if req.Start != nil {
 				in.Session, in.Window, in.ExecResolved = req.Start.Session, req.Start.Window, req.Start.ExecResolved
 			}
@@ -869,9 +841,6 @@ func (p *project) reclaim(scope receiptScope, id string, req api.ClaimRequest) o
 	}
 	if req.StartOrderID != "" {
 		return outcome{err: apiError(api.CodeInvalidRequest, "a reclaim never runs for a start order")}
-	}
-	if req.Dispatch != nil {
-		return outcome{err: apiError(api.CodeInvalidRequest, "a reclaim never takes dispatch takeover input; end or settle the dispatch binding first")}
 	}
 	if req.PreviousPresence != nil || req.ObservationTicket != "" {
 		return outcome{err: apiError(api.CodeInvalidRequest, "a reclaim never performs an owned restart")}

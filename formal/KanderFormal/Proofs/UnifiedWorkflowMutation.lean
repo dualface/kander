@@ -1,10 +1,8 @@
-import KanderFormal.Proofs.UnifiedWorkflowControl
-import KanderFormal.Proofs.UnifiedWorkflowCoupling
-import KanderFormal.Proofs.MultiTakeoverProgress
+import KanderFormal.Proofs.TaskBoard
 import KanderFormal.Proofs.StartOrderWorkerProgress
 
 namespace KanderFormal.Proofs.UnifiedWorkflow
-open KanderFormal MultiTakeoverModel MultiTakeoverProgress StartOrderWorkerProgress
+open KanderFormal TaskBoard StartOrderWorkerProgress
 
 inductive ExecutionAction where
   | start (revision : Nat) (chain : Bool)
@@ -46,8 +44,6 @@ def ExecutionAction.confirming : ExecutionAction → Bool
   | .confirm .. => true
   | _ => false
 
-/-- The focused journal is stored separately for the foreground worker.
-Every service operation resolves its journal by task identity. -/
 def taskOrder (c : ControlPlaneState) (focus : JointState) (id : Nat) : JointState :=
   if id = c.orderTask then focus else c.otherOrders id
 
@@ -68,18 +64,18 @@ theorem read_written_order (c : ControlPlaneState) (focus : JointState) (id key 
       simp [putOrder, putFocus, taskOrder, e, other, Ne.symm other]
     · simp [putOrder, taskOrder, h, e]
 
-inductive OrderClaim (mt : MultiState) (id : Nat) (c : ServerClaim.Cl) : Prop where
-  | terminal (done : ∃ gs, multiOutcomes mt = some gs)
-  | current (bound : ∃ m ∈ mt.members, m.taskID = id ∧ m.inGroup = true ∧ m.claim = c)
+inductive OrderClaim (mt : BoardState) (id : Nat) (c : ServerClaim.Cl) : Prop where
+  | terminal (done : ∃ gs, TaskBoard.outcomes mt = some gs)
+  | current (bound : ∃ m ∈ mt.members, m.taskID = id ∧ m.identified = true ∧ m.claim = c)
 
-  | lapsed (bound : ∃ m ∈ mt.members, m.taskID = id ∧ m.inGroup = true ∧
+  | lapsed (bound : ∃ m ∈ mt.members, m.taskID = id ∧ m.identified = true ∧
       m.claim = {c with live := m.claim.live})
 
 def OrderFrame (s next : JointState) : Prop :=
   (s.ord.bgen = 0 ∧ next.ord.bgen = 0 ∧ next.claim = s.claim ∧ next.execRecord = s.execRecord) ∨
   next.ord = s.ord ∧ next.claim = s.claim ∧ next.execRecord = s.execRecord
 
-structure OrderResult (params : Params) (auth : UserAuthorization) (mt : MultiState)
+structure OrderResult (params : Params) (auth : UserAuthorization) (mt : BoardState)
     (s : JointState) (id : Nat) where
   next : JointState
   transition : next = s ∨ (OrderClaim mt id s.claim ∧ JointStep params auth s next)
@@ -99,7 +95,7 @@ theorem order_inv {pm auth mt s id} (x : OrderResult pm auth mt s id) (c : Contr
   · unfold putFocus; split; exact stored; exact primary
   · intro key; unfold putOrder; dsimp only; split; exact stored; exact others _
 
-def settleOrder (pm : Params) (auth : UserAuthorization) (mt : MultiState)
+def settleOrder (pm : Params) (auth : UserAuthorization) (mt : BoardState)
     (s : JointState) (q : ExecutionRequest) (m : MemberSlot)
     (slot : mt.members[q.index]? = some m) (id : m.taskID = q.taskID) :
     Option (OrderResult pm auth mt s q.taskID) := by
@@ -108,7 +104,7 @@ def settleOrder (pm : Params) (auth : UserAuthorization) (mt : MultiState)
   · exact some skip
   by_cases done : 3 ≤ s.ord.st
   · exact if q.action.undo then none else some skip
-  by_cases ok : m.inGroup = true ∧ ServerClaim.enc m.claim = ServerClaim.enc s.claim ∧
+  by_cases ok : m.identified = true ∧ ServerClaim.enc m.claim = ServerClaim.enc s.claim ∧
       s.receiptGen = q.generation ∧ s.ord.bgen = q.generation ∧ s.ord.bgen ≠ 0
   · have bound : OrderClaim mt q.taskID s.claim :=
       .current ⟨m, List.mem_of_getElem? slot, id, ok.1, ServerClaim.enc_inj ok.2.1⟩
@@ -160,7 +156,7 @@ def runLedger (pm : Params) (boundOrder : Bool) (r : ExecutionRequest) (m : Memb
       guard (old.released.isNone && old.generation == r.generation && revisionOf old.ledger == m.cardRev)
       guard (old.boundOrder == boundOrder)
       if r.action.undo then guard (old.launchRevision == m.cardRev && m.card.col == 2 &&
-        !m.dispatch.bound && m.delivery.rgen != r.generation)
+        m.delivery.rgen != r.generation)
       pure (old.ledger, old.launchRevision)
   guard (r.action.admitted before)
   let after ← step ledger pm before e
@@ -172,10 +168,10 @@ def changeSlot (m : MemberSlot) (undo : Bool) (rev : Nat) : MemberSlot :=
 
 def PendingMatches (m : MemberSlot) (q : ExecutionRequest) (r : ExecutionRecord) (s : JointState) :=
   s.ord.st != 2 || s.ord.bgen == 0 ||
-    (!q.action.undo && m.card.col == 2 && m.inGroup && m.claim.held && m.claim.st == 2 &&
+    (!q.action.undo && m.card.col == 2 && m.identified && m.claim.held && m.claim.st == 2 &&
       m.claim.gen == s.claim.gen && r.generation == s.claim.gen && r.boundOrder && r.released.isNone)
 
-structure ExecutionCommit (pm : Params) (auth : UserAuthorization) (mt : MultiState)
+structure ExecutionCommit (pm : Params) (auth : UserAuthorization) (mt : BoardState)
     (s : JointState) (r : ExecutionRequest) where
   member : MemberSlot
   slot : mt.members[r.index]? = some member
@@ -186,7 +182,7 @@ structure ExecutionCommit (pm : Params) (auth : UserAuthorization) (mt : MultiSt
   order : OrderResult pm auth mt s r.taskID
   sync : PendingMatches member r record order.next = true
 
-def executeTask (lp pm : Params) (auth : UserAuthorization) (mt : MultiState)
+def executeTask (lp pm : Params) (auth : UserAuthorization) (mt : BoardState)
     (s : JointState) (c : ControlPlaneState) (r : ExecutionRequest) :
     Option (ExecutionCommit pm auth mt s r) :=
   match h : mt.members[r.index]? with
@@ -212,12 +208,12 @@ def executeTask (lp pm : Params) (auth : UserAuthorization) (mt : MultiState)
     else none
 
 namespace ExecutionCommit
-variable {pm : Params} {auth : UserAuthorization} {mt : MultiState} {s : JointState}
+variable {pm : Params} {auth : UserAuthorization} {mt : BoardState} {s : JointState}
   {r : ExecutionRequest} (x : ExecutionCommit pm auth mt s r)
 
 def updated := changeSlot x.member r.action.undo (revisionOf x.record.ledger)
 
-def board : MultiState := { mt with members := setSlot mt.members r.index x.updated }
+def board : BoardState := { mt with members := setSlot mt.members r.index x.updated }
 
 def store (c : ControlPlaneState) : ControlPlaneState :=
   { putOrder c r.taskID x.order.next with execution := fun id => if id = r.taskID then some x.record else c.execution id }
@@ -234,8 +230,8 @@ theorem rollback_restores_todo (undo : r.action.undo = true) :
   have valid := (List.getElem?_eq_some_iff.mp x.slot).1
   simp [board, setSlot, valid, updated, changeSlot, undo, x.identity]
 
-theorem preserve (inv : MultiInv mt) :
-    MultiInv x.board ∧ goals x.board = goals mt := by
+theorem preserve (inv : BoardInv mt) :
+    BoardInv x.board ∧ goals x.board = goals mt := by
   have goal : x.updated.goal = x.member.goal := by unfold updated changeSlot; split <;> rfl
   have id : x.updated.taskID = x.member.taskID := by unfold updated changeSlot; split <;> rfl
   refine ⟨{ inv with idsOrdered := ?_, membersValid := ?_ },
@@ -270,7 +266,6 @@ structure PrepareRequest where
   input : ReviewInput
   client : Nat
   writerHash : Nat
-  -- Derived from the presented writer secret at the transport boundary.
   presentedHash : Nat
   version : Nat
   advance : Bool
@@ -283,38 +278,30 @@ def PrepareRequest.batch (q : PrepareRequest) : RuntimeBatch :=
 def frozenAt (c : ControlPlaneState) (id : Nat) : Option FrozenRun :=
   (c.prepared id).map (·.frozen)
 
-/-- ServerClaim standing and holder checks use an active generation even
-when a read would display the lease as lapsed. -/
 def frozenCard (rows : List MemberSlot) (id rev gen : Nat) : Bool :=
   rows.any fun m => m.taskID == id && (m.card.col == 2 || m.card.col == 3) &&
     m.cardRev == rev && gen != 0 && m.claim.gen == gen && m.claim.held && m.claim.st == 2
 
-/-- Plan ID zero denotes an independent batch. A missing or stale view
-of a persisted plan does not authorize the independent path. -/
-def checkBatch (mt : MultiState) (roster : Option PlanRoster) (ownership : Option PlanRoster) (i : ReviewInput) : Bool :=
-  if i.planID == 0 then
-    match i.cards, ownership with
-    | [(id, rev, gen)], none => i.revision == 1 && frozenCard mt.members id rev gen
-    | [(id, rev, gen)], some r =>
-      i.revision == 1 && !r.window.memberIDs.contains id && !mt.members.any (·.taskID == id) &&
-        frozenCard (r.detached.filter fun m => !m.inGroup) id rev gen
-    | _, _ => false
-  else match roster with
-  | some r =>
-    i.planID == r.planID && i.revision == r.window.revision &&
-    r.window.expected == r.window.revision && !i.cards.isEmpty &&
-    i.cards.map Prod.fst == r.window.memberIDs.filter (fun id => !r.window.excluded id) &&
-    i.cards.all fun (id, rev, gen) => (activeIDs mt (some r)).contains id && frozenCard mt.members id rev gen
-  | none => false
+structure PlanSnapshot where
+  task : Nat
+  revision : Nat
+  plan : Nat
 
-/-- Version is recorded once. The digest in ReviewInput identifies the
-originals, reviewer, model, base and target independently of client version. -/
-def prepareRuntime (mt : MultiState) (roster : Option PlanRoster) (ownership : Option PlanRoster)
+def checkBatch (mt : BoardState) (p : Option PlanSnapshot) (i : ReviewInput) : Bool :=
+  match i.cards with
+  | [(id, rev, gen)] =>
+    frozenCard mt.members id rev gen &&
+      match p with
+      | none => i.planID == 0 && i.revision == 1
+      | some r => i.planID != 0 && i.planID == r.plan && id == r.task && i.revision == r.revision
+  | _ => false
+
+def prepareRuntime (mt : BoardState) (roster : Option PlanSnapshot)
     (c : ControlPlaneState) (q : PrepareRequest) : Option PreparedRun := do
   let i := q.input
   let ids := i.runID != 0 && i.batch != 0 && i.role != 0 && i.digest != 0 &&
     q.client != 0 && q.writerHash != 0 && q.writerHash == q.presentedHash
-  let cards := checkBatch mt roster ownership i
+  let cards := checkBatch mt roster i
   let batch := c.batches i.batch
   let sameBatch := batch == some q.batch && !q.advance
   let newBatch := batch.isNone && q.requirements != 0 && !q.advance

@@ -224,7 +224,6 @@ func (a *App) applyDetailTask(next Task, err error) bool {
 		a.Detail.Difficulty != next.Difficulty ||
 		a.Detail.Risk != next.Risk ||
 		a.Detail.Scale != next.Scale ||
-		a.Detail.TaskGroup != next.TaskGroup ||
 		a.Detail.Type != next.Type
 	a.Detail = &next
 	a.showJournalWarnings(next.Warnings)

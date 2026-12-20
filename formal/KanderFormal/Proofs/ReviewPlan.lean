@@ -137,39 +137,6 @@ theorem sealed_admit {p : Params} {s s' : State} {cas otherOp batchOnly owed : V
     exact .inr ⟨by simpa [lookup] using arg_true h1, by simpa [lookup] using arg_true h2⟩
   · exact .inl (by simpa using hu')
 
-theorem find_addMembers : M.findEvent "addMembers" = some addMembersEvent := rfl
-
-theorem addMembers_facts {p : Params} {s s' : State} {v1 v2 v3 v4 v5 v6 v7 v8 : Val}
-    (h : step M p s ⟨"addMembers", [v1, v2, v3, v4, v5, v6, v7, v8]⟩ = some s') :
-    v1 = boolV true ∧ v2 = boolV true ∧ v3 = boolV true ∧ v4 = boolV true ∧ v5 = boolV true ∧ v6 = boolV true ∧
-      v7 = boolV true ∧ v8 = boolV true := by
-  obtain ⟨args, hb, hg⟩ := accepted_args find_addMembers h
-  have hf := allArgs_true (eval_and_true (eval_and_true hg).2).2
-  rw [bind_pairs hb] at hf; simp [addMembersEvent, addMembersFacts, boolArgs, lookup] at hf; simp_all
-
-theorem sealed_addMembers {p : Params} {s : State} {vs : List Val} (hs : lookup "sealed" s = some (boolV true)) :
-    step M p s ⟨"addMembers", vs⟩ = none := by
-  cases h : step M p s ⟨"addMembers", vs⟩ with
-  | none => rfl
-  | some s' =>
-    obtain ⟨args, -, hg⟩ := accepted_args find_addMembers h
-    have g := (eval_and_true (eval_and_true hg).2).1
-    rw [eval_sealed hs] at g; simp [boolV] at g
-
-theorem addMembers_refused {p : Params} {s : State} {e : Event}
-    (h : e.name = "addMembers" ∧ e.args.length = 8 ∧ boolV false ∈ e.args) :
-    step M p s e = none ∧ run M p s e = (s, false) := by
-  have hn : step M p s e = none := by
-    cases hs : step M p s e with
-    | none => rfl
-    | some s' =>
-      exfalso; obtain ⟨n, as⟩ := e; obtain ⟨rfl, hl, hf⟩ := h
-      match as, hl with
-      | [_, _, _, _, _, _, _, _], _ =>
-        obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8⟩ := addMembers_facts hs
-        simp [h1, h2, h3, h4, h5, h6, h7, h8, boolV] at hf
-  exact ⟨hn, by simp [run, hn]⟩
-
 theorem find_create : M.findEvent "create" = some createEvent := rfl
 
 theorem create_groupFree_refused {p : Params} {s : State} {batches seal_ coversAll chain noUnplanned membersFree groupCovered : Val} :
@@ -251,17 +218,17 @@ def Inv (p : Params) (s : State) : Prop :=
   M.StateConforms p s ∧ (lookup "planned" s = some (boolV false) → s = initial M p)
 
 theorem events_cases {ev : EventDecl} (h : ev ∈ M.events) :
-    ev = createEvent ∨ ev = extendEvent ∨ ev ∈ [admitEvent, appendEvent, sealEvent, rebindEvent, syncEvent, retargetEvent, addMembersEvent,
+    ev = createEvent ∨ ev = extendEvent ∨ ev ∈ [admitEvent, appendEvent, sealEvent, rebindEvent, syncEvent, retargetEvent,
       dropEvent, releaseEvent, resolveEvent, runEvent, advanceEvent, aggregateEvent, closeEvent] := by
   simpa [M, reviewPlanMachine] using h
 
 theorem planned_guard {ev : EventDecl}
-    (h : ev ∈ [admitEvent, appendEvent, sealEvent, rebindEvent, syncEvent, retargetEvent, addMembersEvent, dropEvent, releaseEvent,
+    (h : ev ∈ [admitEvent, appendEvent, sealEvent, rebindEvent, syncEvent, retargetEvent, dropEvent, releaseEvent,
       resolveEvent, runEvent, advanceEvent, aggregateEvent, closeEvent]) :
     ∃ g, ev.guard = .and (f "planned") g ∧ ∀ x, ("planned", x) ∉ ev.assigns := by
   simp only [List.mem_cons, List.not_mem_nil, or_false] at h
-  rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-    exact ⟨_, rfl, by simp [admitEvent, appendEvent, sealEvent, rebindEvent, syncEvent, retargetEvent, addMembersEvent, dropEvent,
+  rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
+    exact ⟨_, rfl, by simp [admitEvent, appendEvent, sealEvent, rebindEvent, syncEvent, retargetEvent, dropEvent,
       releaseEvent, resolveEvent, runEvent, advanceEvent, aggregateEvent, closeEvent]⟩
 
 theorem lookup_names {s : State} {f : String} (hn : s.map Prod.fst = M.fields.map FieldDecl.name)
@@ -337,17 +304,6 @@ theorem create_post {p : Params} {nb : Nat} {sealFlag cAll ch noUnp mFree gFree 
   simp only [a, eval, bind_pairs hargs, createEvent, createFacts, boolArgs] at h2; cases h2
   exact ⟨by rw [lookup_applyUpdates]; simp [initial, M, reviewPlanMachine, lookup],
     by rw [lookup_applyUpdates]; simp [initial, M, reviewPlanMachine, lookup], hNoUnp, hGFree, hGCov⟩
-
-theorem addMembers_post {p : Params} {s s' : State} {b : Bool} {vs : List Val}
-    (_hp : lookup "planned" s = some (boolV true))
-    (hs : lookup "sealed" s = some (boolV b))
-    (h : step M p s ⟨"addMembers", vs⟩ = some s') :
-    b = false ∧ s' = s := by
-  have hb : b = false := by cases b; rfl; rw [sealed_addMembers hs] at h; cases h
-  obtain ⟨ev, _, _, hev, _, _, hu, rfl⟩ := step_accepted h
-  rw [find_addMembers] at hev; cases hev
-  have hm := evalAssigns_spec hu; simp only [addMembersEvent] at hm; cases hm
-  exact ⟨hb, by simp [applyUpdates, lookup]⟩
 
 theorem append_post {p : Params} {s s' : State} {b sealFlag owed v1 v2 v3 v4 v5 v6 v7 gCov : Bool}
     (hp : lookup "planned" s = some (boolV true))

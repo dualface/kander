@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -61,7 +62,7 @@ func doEmbeddedRequest(t *testing.T, handler http.Handler, method, path, token s
 	}
 	req := httptest.NewRequest(method, path, reader)
 	req.RemoteAddr = "127.0.0.1:54321"
-	req.Header.Set(api.HeaderProtocol, "11")
+	req.Header.Set(api.HeaderProtocol, strconv.Itoa(api.ProtocolVersion))
 	req.Header.Set(api.HeaderClientID, "c-test-embed")
 	if token != "" {
 		req.Header.Set(api.HeaderAdminToken, token)

@@ -37,7 +37,7 @@ def SlotKind.toNat : SlotKind → Nat
   | .typed => 0 | .result => 1 | .rejection => 2
 
 inductive ReceiptKeyKind where
-  | none | contentKey | staleKey | expiredKey | randomKey
+  | none | contentKey | randomKey
   deriving DecidableEq, Repr
 
 structure SlotReceipt where
@@ -75,7 +75,7 @@ def initJoint : JointState :=
   ⟨⟨false, 0, 0, false⟩, ⟨0, 0, 0, false, 0⟩, ⟨0, false, 0, 0⟩, 0,
    initSlot, initSlot, initSlot, emptyReceipt, emptyReceipt, emptyReceipt, false, .none⟩
 
-def wgZero : WorkerGuards.Wg := ⟨0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0⟩
+def wgZero : WorkerGuards.Wg := ⟨0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0⟩
 
 def JointState.slot (s : JointState) : SlotKind → ReplaySlotState
   | .typed => s.typedSlot | .result => s.resultSlot | .rejection => s.rejSlot
@@ -131,8 +131,6 @@ def replayReceiptSlotRel (wrP : Params) (w w' : WorkerAnswerReplay.War) : Prop :
 def replayDelivRel (wdP : Params) (k : SlotKind) (wd wd' : WorkerDelivery.Wd) : Prop :=
   if k = .typed ∧ wd.stage = 3 ∧ wd.srv = 1 then step WD wdP (WorkerDelivery.enc wd) ⟨"recordTyped", []⟩ = some (WorkerDelivery.enc wd')
   else if k = .result ∧ wd.stage = 3 ∧ (wd.srv = 1 ∨ wd.srv = 3) then step WD wdP (WorkerDelivery.enc wd) ⟨"recordAck", []⟩ = some (WorkerDelivery.enc wd')
-  else if k = .rejection ∧ (wd.srv = 0 ∨ wd.srv = 1) ∧ wd.delivered = false ∧ wd.stage = 0 then step WD wdP (WorkerDelivery.enc wd) ⟨"rejectProposal", []⟩ = some (WorkerDelivery.enc wd')
-  else if k = .rejection ∧ wd.srv = 1 ∧ wd.delivered = false ∧ wd.stage = 1 then step WD wdP (WorkerDelivery.enc wd) ⟨"recheckReject", []⟩ = some (WorkerDelivery.enc wd')
   else wd' = wd
 
 def fallbackDelivRel (wdP : Params) (nk : ReqNoteKind) (att : Nat) (wd wd' : WorkerDelivery.Wd) : Prop :=
@@ -238,32 +236,6 @@ inductive JointStep (clP rqP wdP wrP : Params) : JointState → JointState → P
       (hWr : step WAR wrP (WorkerAnswerReplay.enc s.resultSlot.war) ⟨"fallbackResolve", []⟩ = some (WorkerAnswerReplay.enc wr'))
       (hWd : fallbackDelivRel wdP s.noteKind wr'.attempt s.deliv wd') :
       JointStep clP rqP wdP wrP s { s with deliv := wd', resultSlot := if wr'.attempt = 1 then ⟨wr', s.req.rev, .contentKey, false⟩ else ⟨wr', 0, .none, false⟩ }
-  | workerSubmitRejection {s : JointState} (rejKey : ReceiptKeyKind) {wr' : WorkerAnswerReplay.War} {wg1 : WorkerGuards.Wg}
-      (hRejKey : rejKey = .staleKey ∨ rejKey = .expiredKey) (hProp : s.req.prop = true ∧ (s.req.st = 1 ∨ s.req.st = 2))
-      (hUsab : step WG wrP (WorkerGuards.enc wgZero) ⟨"proposalUsability", [boolV true, boolV false, boolV true, boolV true]⟩ = some (WorkerGuards.enc wg1))
-      (hUsabV : wg1.proposal = 2)
-      (hWr : step WAR wrP (WorkerAnswerReplay.enc s.rejSlot.war) ⟨"submit", [enumV 2]⟩ = some (WorkerAnswerReplay.enc wr')) :
-      JointStep clP rqP wdP wrP s { s with rejSlot := ⟨wr', s.req.rev, rejKey, false⟩ }
-  | workerSendRejectionOk {s : JointState} {rq' : ServerRequest.Rq} {wd' : WorkerDelivery.Wd}
-      {wt' wr' wj' : WorkerAnswerReplay.War}
-      (hFresh : s.rejSlot.war.rebuilt = false ∧ s.rejSlot.war.openKind = 2)
-      (hW : step SC clP (ServerClaim.enc s.claim) ⟨"write", [natV s.claim.gen, natV s.claim.gen, boolV false]⟩ = some (ServerClaim.enc s.claim))
-      (hRq : step SR rqP (ServerRequest.enc s.req) ⟨"answer", [boolV true, natV s.claim.gen, enumV 4, natV s.rejSlot.expRev, boolV false, boolV true, natV s.req.prev]⟩ = some (ServerRequest.enc rq'))
-      (hWd : step WD wdP (WorkerDelivery.enc s.deliv) ⟨"rejectProposal", []⟩ = some (WorkerDelivery.enc wd') ∨
-        step WD wdP (WorkerDelivery.enc s.deliv) ⟨"recheckReject", []⟩ = some (WorkerDelivery.enc wd'))
-      (hWt : holderDoneRel wrP s.typedSlot.war wt') (hWr : holderDoneRel wrP s.resultSlot.war wr')
-      (hWj : step WAR wrP (WorkerAnswerReplay.enc s.rejSlot.war) ⟨"sendOk", []⟩ = some (WorkerAnswerReplay.enc wj')) :
-      JointStep clP rqP wdP wrP s { s with
-        req := rq', deliv := wd', typedSlot := { s.typedSlot with war := wt' }, resultSlot := { s.resultSlot with war := wr' },
-        rejSlot := ⟨wj', 0, .none, false⟩, rejReceipt := ⟨s.rejSlot.keyKind, s.rejSlot.expRev, true⟩, noteKind := .rejected }
-  | workerSendRejectionLostReply {s : JointState} {rq' : ServerRequest.Rq} {wt' wr' : WorkerAnswerReplay.War}
-      (hFresh : s.rejSlot.war.rebuilt = false ∧ s.rejSlot.war.openKind = 2 ∧ s.rejSlot.war.attempt = 1)
-      (hW : step SC clP (ServerClaim.enc s.claim) ⟨"write", [natV s.claim.gen, natV s.claim.gen, boolV false]⟩ = some (ServerClaim.enc s.claim))
-      (hRq : step SR rqP (ServerRequest.enc s.req) ⟨"answer", [boolV true, natV s.claim.gen, enumV 4, natV s.rejSlot.expRev, boolV false, boolV true, natV s.req.prev]⟩ = some (ServerRequest.enc rq'))
-      (hWt : holderDoneRel wrP s.typedSlot.war wt') (hWr : holderDoneRel wrP s.resultSlot.war wr') :
-      JointStep clP rqP wdP wrP s { s with
-        req := rq', typedSlot := { s.typedSlot with war := wt' }, resultSlot := { s.resultSlot with war := wr' },
-        rejReceipt := ⟨s.rejSlot.keyKind, s.rejSlot.expRev, true⟩, noteKind := .rejected }
   | legacyWorkerCommitTyped {s : JointState} {rq' : ServerRequest.Rq} {wd' : WorkerDelivery.Wd}
       (hW : step SC clP (ServerClaim.enc s.claim) ⟨"write", [natV s.claim.gen, natV s.claim.gen, boolV false]⟩ = some (ServerClaim.enc s.claim))
       (hRq : step SR rqP (ServerRequest.enc s.req) ⟨"answer", [boolV true, natV s.claim.gen, enumV 2, natV s.req.rev, boolV false, boolV true, natV s.req.prev]⟩ = some (ServerRequest.enc rq'))
@@ -304,14 +276,6 @@ inductive JointStep (clP rqP wdP wrP : Params) : JointState → JointState → P
         typedSlot := if wt'.attempt = 1 then ⟨wt', s.req.rev - 2, .contentKey, false⟩ else ⟨wt', 0, .none, false⟩,
         resultSlot := if wr'.attempt = 1 then ⟨wr', s.req.rev - 1, .contentKey, false⟩ else ⟨wr', 0, .none, false⟩,
         tableRebuilt := true }
-  | workerRebuildRejected {s : JointState} (rejKey : ReceiptKeyKind) {wj' : WorkerAnswerReplay.War} {wg1 : WorkerGuards.Wg}
-      (hNotReb : s.tableRebuilt = false) (hNote : s.noteKind = .rejected ∧ s.req.st = 4 ∧ 2 ≤ s.req.rev)
-      (hRejKey : rejKey = .staleKey ∨ rejKey = .expiredKey)
-      (hCls : step WG wrP (WorkerGuards.enc wgZero)
-        ⟨"rebuildClassify", [boolV true, boolV true, enumV (if s.req.rev = 2 then 1 else 2), enumV 1, enumV (if rejKey = .staleKey then 2 else 3)]⟩ = some (WorkerGuards.enc wg1))
-      (hAct : wg1.rebuild = (if rejKey = .staleKey then 4 else 5))
-      (hWj : step WAR wrP (WorkerAnswerReplay.enc s.rejSlot.war) ⟨"rebuild", []⟩ = some (WorkerAnswerReplay.enc wj')) :
-      JointStep clP rqP wdP wrP s { s with rejSlot := if wj'.attempt = 1 then ⟨wj', s.req.rev - 1, rejKey, false⟩ else ⟨wj', 0, .none, false⟩, tableRebuilt := true }
   | workerRebuildNone {s : JointState} (hNotReb : s.tableRebuilt = false) :
       JointStep clP rqP wdP wrP s { s with tableRebuilt := true }
   | workerSendRebuiltReceiptHit {s : JointState} (k : SlotKind) {wr' : WorkerAnswerReplay.War} {wg1 : WorkerGuards.Wg}

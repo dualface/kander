@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -406,29 +407,6 @@ func TestSilentWriteRoutesEmitZeroEvents(t *testing.T) {
 		return err
 	})
 
-	const groupID = "20261215-silent-group"
-	gCard, err := p.NewTask(ctx, "g-member-new", api.NewTask{Type: "feature", Slug: "g-member", Title: "Group member"})
-	testassert.NoErr(t, err)
-
-	gText := strings.Replace(gCard.Text, "- TASK_GROUP:\n", "- TASK_GROUP: "+groupID+"\n", 1)
-	gCard, err = p.PutDocument(ctx, "g-member-set", gCard.TaskID, api.Document{Path: "spec.md", Text: gText, ExpectedRevision: gCard.Revision}, nil)
-	testassert.NoErr(t, err)
-
-	gGrant, err := p.ClaimGroup(ctx, "g-claim", groupID, api.GroupClaim{ExecutionID: "coord-silent", BranchMode: "main-develop", Request: board.CoordinatorClaim{GroupID: groupID, Owner: "coordinator", Token: "coord-tok-silent", Basis: "silent-fixture", Members: []string{gCard.TaskID}}}, nil)
-	testassert.NoErr(t, err)
-
-	gProof := client.Claim{Token: gGrant.Token, Generation: gGrant.Claim.Generation}
-	assertZeroEvents("group renew", func() error {
-		_, err := p.RenewGroup(ctx, groupID, gProof)
-		return err
-	})
-	testassert.NoErr(t, testassert.ErrOf(p.ObserveGroup(ctx, "g-obs-1", groupID, obs, gProof)))
-
-	assertZeroEvents("unchanged group observation", func() error {
-		_, err := p.ObserveGroup(ctx, "g-obs-2", groupID, obs, gProof)
-		return err
-	})
-
 	hb := api.HostHeartbeat{ClientID: "host-silent", Name: "silent-box", WorkerID: "worker-silent", Version: "v2.0.0-test", Accepting: true, OrderProtocol: api.StartOrderProtocol, Projects: []api.HostProject{{Project: info.Name}}}
 	testassert.NoErr(t, testassert.ErrOf(c.Heartbeat(ctx, hb, 0)))
 
@@ -468,7 +446,7 @@ func TestSilentWriteRoutesEmitZeroEvents(t *testing.T) {
 			return err
 		}
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set(api.HeaderProtocol, "11")
+		req.Header.Set(api.HeaderProtocol, strconv.Itoa(api.ProtocolVersion))
 		req.Header.Set(api.HeaderAdminToken, s.adminToken)
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
@@ -506,7 +484,7 @@ func TestEventProvenanceHopCircuitBreakerAndActorAttribution(t *testing.T) {
 		testassert.NoErr(t, err)
 
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set(api.HeaderProtocol, "11")
+		req.Header.Set(api.HeaderProtocol, strconv.Itoa(api.ProtocolVersion))
 		for k, v := range headers {
 			req.Header.Set(k, v)
 		}
@@ -590,16 +568,16 @@ func TestEventProvenanceHopCircuitBreakerAndActorAttribution(t *testing.T) {
 	}
 }
 
-func TestLargeGroupReviewEventTruncatesMemberIDsAt64(t *testing.T) {
+func TestLargeReviewEventTruncatesMemberIDsAt64(t *testing.T) {
 	t.Parallel()
 	ids := make([]string, 70)
 	for i := range 70 {
 		ids[i] = fmt.Sprintf("20261215-member-%03d-task", 70-i)
 	}
 	info := api.Project{ID: "p-large", Name: "large"}
-	ev, err := newReviewPlanUpdatedEvent(info, "plan", "plan-70", "batch-70", true, "20261215-big-group", ids, 0, defaultAPIOrigin, "coordinator", time.Now().UTC())
+	ev, err := newReviewPlanUpdatedEvent(info, "plan", "plan-70", "batch-70", true, ids, 0, defaultAPIOrigin, "owner", time.Now().UTC())
 	testassert.NoErr(t, err)
-	testassert.False(t, ev.Kind != api.EventTaskChanged || ev.Type != api.EventTypeReviewPlanUpdated || ev.GroupID != "20261215-big-group" || ev.TaskID != "", "unexpected envelope: %+v", ev)
+	testassert.False(t, ev.Kind != api.EventTaskChanged || ev.Type != api.EventTypeReviewPlanUpdated || ev.GroupID != "" || ev.TaskID != "", "unexpected envelope: %+v", ev)
 	testassert.False(t, len(ev.Data) > api.MaxEventDataBytes, "event data size %d exceeds %d", len(ev.Data), api.MaxEventDataBytes)
 
 	var payload struct {

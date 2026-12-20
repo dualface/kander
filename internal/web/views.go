@@ -42,7 +42,6 @@ type Card struct {
 	Difficulty     string        `json:"difficulty,omitempty"`
 	Risk           string        `json:"risk,omitempty"`
 	Scale          string        `json:"scale,omitempty"`
-	TaskGroup      string        `json:"task_group"`
 	Owner          string        `json:"owner"`
 	Submitter      string        `json:"submitter"`
 	Assignee       string        `json:"assignee"`
@@ -113,7 +112,7 @@ func agentObservable(item api.TaskSummary) bool {
 func cardOf(item api.TaskSummary, local bool, observedAt time.Time, now time.Time) Card {
 	card := Card{Flow: item.Flow,
 		TaskID: item.TaskID, Title: item.Title, State: item.State, Revision: item.Revision, Kind: item.Kind, Type: item.Type,
-		Difficulty: item.Difficulty, Risk: item.Risk, Scale: item.Scale, TaskGroup: item.TaskGroup, Owner: item.Owner,
+		Difficulty: item.Difficulty, Risk: item.Risk, Scale: item.Scale, Owner: item.Owner,
 		Submitter: item.Submitter, Assignee: item.Assignee, Request: item.Request, DecisionMode: string(item.DecisionMode),
 		CreatedAt: item.CreatedAt, StartedAt: item.StartedAt, CompletedAt: item.CompletedAt, Time: item.Time, Result: item.Result,
 		Local: local,

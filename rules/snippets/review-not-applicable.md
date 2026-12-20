@@ -17,14 +17,9 @@ kander review skip <absolute-CWD> <task-id> --reason "<reason and rule basis>" [
 
 ## Manual Path
 
-Read this section only for a task group whose members need no review, or when `kander review skip` refuses (for example, an existing different plan). For the requests below it replaces `snippets/commands/review.md` and the other review snippets. When one of them refuses, read "Rejections" in that contract and `snippets/review-recovery.md`.
+For the requests below this section replaces `snippets/commands/review.md` and the other review snippets. When one of them refuses, read "Rejections" in that contract and `snippets/review-recovery.md`.
 
 The minimal sequence is: `review plan` with one sealed batch from the review base to the final delivery commit naming every role `N/A: <reason and rule basis>`, then `review aggregate` for that batch, then `review close` binding its view hash, then `move done`. In a project bound to a repository (a common remote or a local binding), a plan whose target is a delivery commit different from its base first follows `snippets/execute-single.md` "Distributed Mode": after `review close`, move the card into `review/` and integrate before `move done`.
-
-**Task Groups**
-
-- A group whose members need no review has one plan. Its orchestrator creates it once every member is in `working/` or `review/` and before any member wraps up. Its `task_ids` and those of its batch name every member that is neither finished nor excluded: Kander refuses to seal a group plan that leaves such a member out, and `add_members` cannot join one to this sealed plan. An unstarted member leaves the group only through `kander coordinator remove-member` after a user decision.
-- The batch runs from the group's base to its final delivery commit. After `review close`, continue with the group integration flow in `snippets/orchestrate-integrate.md`; the single-card steps above do not apply.
 
 **Requests**
 

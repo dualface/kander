@@ -327,11 +327,28 @@ func attachExtensionDeliveryStats(ctx context.Context, cwd string, plan board.Re
 }
 
 func readPlanArchiveJSON(path string, value *board.ReviewPlan) error {
-	return readArchiveJSONWithoutDeliveryStats(path, true, value)
+	if err := readArchiveJSONWithoutDeliveryStats(path, true, value); err != nil {
+		return err
+	}
+	if len(value.TaskIDs) != 1 {
+		return newGate(2, "review.single_task_required")
+	}
+	for _, batch := range value.Batches {
+		if len(batch.TaskIDs) != 1 || batch.TaskIDs[0] != value.TaskIDs[0] {
+			return newGate(2, "review.batch_task_mismatch")
+		}
+	}
+	return nil
 }
 
 func readExtensionArchiveJSON(path string, value *board.ReviewPlanExtension) error {
-	return readArchiveJSONWithoutDeliveryStats(path, false, value)
+	if err := readArchiveJSONWithoutDeliveryStats(path, false, value); err != nil {
+		return err
+	}
+	if value.Batch != nil && len(value.Batch.TaskIDs) != 1 || value.ReleaseObligation != nil && len(value.ReleaseObligation.TaskIDs) != 1 {
+		return newGate(2, "review.single_task_required")
+	}
+	return nil
 }
 
 func readArchiveJSONWithoutDeliveryStats(path string, isPlan bool, value any) error {

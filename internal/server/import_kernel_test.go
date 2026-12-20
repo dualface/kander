@@ -152,8 +152,8 @@ func TestImportMergeMultiHopTransitiveClosure(t *testing.T) {
 	const planPath = ".kander/groups/00000000-review-archive-group/plans/plan-ab.json"
 	writeImportFixture(t, source, planPath, mustJSON(t, map[string]any{"task_ids": []string{cardA, cardB}}))
 
-	const groupPath = ".kander/groups/20261210-hop-group/checkpoint.json"
-	writeImportFixture(t, source, groupPath, mustJSON(t, map[string]any{"members": map[string]any{cardB: map[string]any{}, cardC: map[string]any{}}}))
+	const groupPath = ".kander/groups/00000000-review-archive-group/plans/plan-bc.json"
+	writeImportFixture(t, source, groupPath, mustJSON(t, map[string]any{"task_ids": []string{cardB, cardC}}))
 
 	const batchPath = ".kander/groups/00000000-review-archive-group/batches/batch-cd.json"
 	writeImportFixture(t, source, batchPath, mustJSON(t, map[string]any{"task_ids": []string{cardC, cardD}}))
@@ -204,13 +204,13 @@ func TestImportMergeIdenticalCardWithDifferentRecord(t *testing.T) {
 	cardV := addImportTask(t, source, "peer-v")
 	cardW := addImportTask(t, source, "clean-w")
 
-	const diffDispatch = ".kander/groups/00000000-dispatch-group/disp-u.json"
+	const diffRecord = ".kander/groups/00000000-review-archive-group/plans/disp-u.json"
 	const sharedPlan = ".kander/groups/00000000-review-archive-group/plans/plan-uv.json"
-	const onlyUDispatch = ".kander/groups/00000000-dispatch-group/disp-u-only.json"
-	writeImportFixture(t, target, diffDispatch, mustJSON(t, map[string]any{"task_id": cardU, "round": 1}))
-	writeImportFixture(t, source, diffDispatch, mustJSON(t, map[string]any{"task_id": cardU, "round": 2}))
+	const onlyURecord = ".kander/groups/00000000-review-archive-group/plans/disp-u-only.json"
+	writeImportFixture(t, target, diffRecord, mustJSON(t, map[string]any{"task_ids": []string{cardU}, "round": 1}))
+	writeImportFixture(t, source, diffRecord, mustJSON(t, map[string]any{"task_ids": []string{cardU}, "round": 2}))
 	writeImportFixture(t, source, sharedPlan, mustJSON(t, map[string]any{"task_ids": []string{cardU, cardV}}))
-	writeImportFixture(t, source, onlyUDispatch, mustJSON(t, map[string]any{"task_id": cardU, "round": 3}))
+	writeImportFixture(t, source, onlyURecord, mustJSON(t, map[string]any{"task_ids": []string{cardU}, "round": 3}))
 
 	s, err := Open(Options{DataDir: FastTempDir(t)})
 	testassert.NoErr(t, err)
@@ -222,7 +222,7 @@ func TestImportMergeIdenticalCardWithDifferentRecord(t *testing.T) {
 	testassert.NoErr(t, err, "merge failed")
 	testassert.True(t, slices.Equal(res.ExistingTasks, []string{cardU}), "ExistingTasks=%v, want [%s]", res.ExistingTasks, cardU)
 
-	wantSkipped := []api.ImportConflict{{Kind: "dispatch", ID: "disp-u"}, {Kind: "task", ID: cardV}}
+	wantSkipped := []api.ImportConflict{{Kind: "review-plan", ID: "disp-u"}, {Kind: "task", ID: cardV}}
 	testassert.True(t, slices.Equal(res.SkippedConflicts, wantSkipped), "SkippedConflicts=%+v, want %+v (cardU must not be listed as task conflict)", res.SkippedConflicts, wantSkipped)
 	testassert.Eq(t, res.AddedTasks, 1, "AddedTasks=%d, want 1 (only clean-w)", res.AddedTasks)
 	testassert.NoErr(t, proj.readTx(t.Context(), func(r *board.ReadTx) error {
@@ -232,7 +232,7 @@ func TestImportMergeIdenticalCardWithDifferentRecord(t *testing.T) {
 		if ok, err := r.TaskExists(cardV); err != nil || ok {
 			t.Errorf("blocked peer card %s was copied", cardV)
 		}
-		if _, found, err := r.ReadGroupDocument("00000000-dispatch-group", "disp-u-only.json"); err != nil || found {
+		if _, found, err := r.ReadGroupDocument("00000000-review-archive-group", "plans/disp-u-only.json"); err != nil || found {
 			t.Errorf("blocked dispatch disp-u-only.json was copied")
 		}
 		return nil

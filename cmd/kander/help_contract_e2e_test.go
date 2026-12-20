@@ -120,7 +120,7 @@ func TestSubcommandHelpIsTheCommandHelp(t *testing.T) {
 
 func TestRequestHelpListsTheNoteKindButNotWrapUp(t *testing.T) {
 	got := runKander(t, "request", "--help")
-	if got.code != 0 || !strings.Contains(got.stdout, "kander request <task-id> fix|sync|review|stop|note <message...>") {
+	if got.code != 0 || !strings.Contains(got.stdout, "kander request <task-id> review|stop|note <message...>") {
 		t.Fatalf("request help omitted the note kind: exit=%d\n%s", got.code, got.stdout)
 	}
 	if strings.Contains(got.stdout, "wrap-up <message") {
@@ -142,7 +142,7 @@ func TestHelpIgnoresLangSetting(t *testing.T) {
 func TestTopLevelHelp(t *testing.T) {
 	for _, args := range [][]string{{"--help"}, {"help"}, {"-h"}} {
 		result := runKander(t, args...)
-		if result.code != 0 || !strings.HasPrefix(result.stdout, "Kander: kanban orchestration for coding agents.\n") || strings.Contains(result.stdout, "worker") || strings.Contains(result.stdout, "\x1b") {
+		if result.code != 0 || !strings.HasPrefix(result.stdout, "Kander: a kanban board for coding agents.\n") || strings.Contains(result.stdout, "worker") || strings.Contains(result.stdout, "\x1b") {
 			t.Fatalf("%v: exit=%d stdout=%q", args, result.code, result.stdout)
 		}
 		for _, name := range rules.CommandOrder() {
@@ -261,28 +261,6 @@ func TestHelpJSONOfEveryCommandFollowsTheSchema(t *testing.T) {
 				t.Errorf("arguments or examples differ from the contract: %v", object)
 			}
 		})
-	}
-}
-
-func TestDispatchPrepareHelpDescribesIntegrationPreflight(t *testing.T) {
-	text := runKander(t, "dispatch", "prepare", "--help")
-	if text.code != 0 || !strings.Contains(text.stdout, "kind: check-integration") {
-		t.Fatalf("dispatch prepare help: %d %s", text.code, text.stdout)
-	}
-	structured := runKander(t, "dispatch", "prepare", "--help", "--json")
-	if structured.code != 0 {
-		t.Fatalf("dispatch prepare JSON help: %d %s", structured.code, structured.stderr)
-	}
-	object := decodeObject(t, structured.stdout)
-	if args, ok := object["arguments"].([]any); !ok || !slices.ContainsFunc(args, func(arg any) bool {
-		entry, ok := arg.(map[string]any)
-		if !ok {
-			return false
-		}
-		text, ok := entry["text"].(string)
-		return ok && strings.Contains(text, "kind: check-integration")
-	}) {
-		t.Fatalf("dispatch prepare JSON arguments omit the preflight: %v", object["arguments"])
 	}
 }
 

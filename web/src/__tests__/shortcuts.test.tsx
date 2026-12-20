@@ -37,7 +37,7 @@ function shortcutServer() {
 }
 
 describe("keyboard shortcuts and help modal", () => {
-  it("supports h/j/k/l, arrows, Enter, m, /, a, z, r, t, y, g, o, c, ?, and Esc", async () => {
+  it("supports h/j/k/l, arrows, Enter, m, /, a, r, t, y, g, o, c, ?, and Esc", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
 
@@ -60,8 +60,6 @@ describe("keyboard shortcuts and help modal", () => {
     expect(writeText).toHaveBeenCalledWith(BETA.task_id);
     expect(await screen.findByText(`Copied task ID ${BETA.task_id}.`)).toBeInTheDocument();
 
-    fireEvent.keyDown(window, { key: "z" });
-    expect(screen.queryByText(BETA.title)).not.toBeInTheDocument();
     fireEvent.keyDown(window, { key: "z" });
     expect(screen.getByText(BETA.title)).toBeInTheDocument();
 

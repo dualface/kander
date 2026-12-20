@@ -224,7 +224,7 @@ func TestIssueImportHostileIssueCannotChangeTheCard(t *testing.T) {
 	testassert.Eq(t, strings.Count(text, "\n## "), 9, "remote text changed the section structure")
 	header := strings.Split(board.CardHeader(text), "\n")
 	fields := []string{
-		"TYPE", "SIZE", "TASK_GROUP", "LANGUAGE", "CREATED_AT", "SUBMITTER", "ASSIGNEE", "DECISION_MODE",
+		"TYPE", "SIZE", "LANGUAGE", "CREATED_AT", "SUBMITTER", "ASSIGNEE", "DECISION_MODE",
 		"OWNER", "SESSION", "WINDOW", "STARTED_AT", "FINISHED_AT", "TASK_BRANCH", "RESULT",
 	}
 	testassert.False(t, len(header) != len(fields)+4 || header[1] != "" || header[len(fields)+2] != "" || header[len(fields)+3] != "", "the metadata block was disturbed:\n%s", text)

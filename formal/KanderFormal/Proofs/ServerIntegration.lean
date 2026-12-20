@@ -266,25 +266,4 @@ theorem completion_delivery_needs_receipt (p : Params) (x : It) (cl pn er me pc 
     x.ph = 3 ∧ x.st = 3 ∧ x.pu = 3 ∧ x.ob = true ∧ me = true ∧ cl = true ∧ pc = true :=
   completion_needs_receipt p x cl pn er false me pc (by simp) h
 
-theorem wrapup_spec (p : Params) (x : It) (nr idg idm : Bool) (ig : Nat) (sm tm cm me cl ps rs : Bool) :
-    step M p (enc x) ⟨"wrapUp", [boolV nr, boolV idg, boolV idm, natV ig, boolV sm, boolV tm, boolV cm,
-      boolV me, boolV cl, boolV ps, boolV rs]⟩ ≠ none ↔
-      ig ≤ p "maxGen" ∧ (nr = true ∨
-        (idg = true ∧ ig ≠ 0 ∧ idm = true ∧ x.ph = 3 ∧ x.st = 3 ∧ ig = x.gen ∧ x.pu = 3 ∧ sm = true ∧
-          tm = true ∧ cm = true ∧ me = true ∧ cl = true ∧ ps = true ∧ rs = true)) := by
-  rw [step_wrapUp, ite_ne_none_iff]
-
-theorem wrapup_needs_evidence (p : Params) (x : It) (idg idm : Bool) (ig : Nat) (sm tm cm me cl ps rs : Bool)
-    (h : step M p (enc x) ⟨"wrapUp", [boolV false, boolV idg, boolV idm, natV ig, boolV sm, boolV tm, boolV cm,
-      boolV me, boolV cl, boolV ps, boolV rs]⟩ ≠ none) :
-    idg = true ∧ ig ≠ 0 ∧ idm = true ∧ x.ph = 3 ∧ x.st = 3 ∧ ig = x.gen ∧ x.pu = 3 ∧ sm = true ∧
-      tm = true ∧ cm = true ∧ me = true ∧ cl = true ∧ ps = true ∧ rs = true :=
-  ((wrapup_spec ..).mp h).2.resolve_left Bool.false_ne_true
-
-theorem wrapup_not_required (p : Params) (x : It) (idg idm : Bool) (ig : Nat) (sm tm cm me cl ps rs : Bool)
-    (hb : ig ≤ p "maxGen") :
-    step M p (enc x) ⟨"wrapUp", [boolV true, boolV idg, boolV idm, natV ig, boolV sm, boolV tm, boolV cm,
-      boolV me, boolV cl, boolV ps, boolV rs]⟩ ≠ none :=
-  (wrapup_spec ..).mpr ⟨hb, .inl rfl⟩
-
 end KanderFormal.Proofs.ServerIntegration

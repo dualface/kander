@@ -9,7 +9,6 @@ import (
 	"maps"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/dualface/kander/v2/api"
@@ -144,30 +143,20 @@ func (s *Server) publicationRoutes(mux *routeTable) {
 		})
 		return result(http.StatusOK, value, err)
 	})
-	s.publicationRosterRoute(mux, base)
+
 	s.projectRoute(mux, "POST "+base, func(p *project, r *http.Request) outcome {
 		var request api.PublicationPrepare
 		if err := decode(r, &request); err != nil {
 			return outcome{err: err}
 		}
-		if len(request.Members) > api.RosterPartLimit {
+		if request.Roster != nil {
 			return outcome{err: apiError(api.CodeInvalidRequest, "invalid publication identity or members")}
 		}
 		if err := p.lockBoard(); err != nil {
 			return outcome{err: err}
 		}
 		defer p.unlockBoard()
-		var rosterErr error
-		rosterOk := true
-		if request.Roster != nil {
-			peer, _ := strconv.Atoi(r.Header.Get(api.HeaderProtocol))
-			if peer < 8 || len(request.Members) != 0 {
-				return outcome{err: apiError(api.CodeInvalidRequest, "invalid publication roster reference")}
-			}
-			request, rosterErr = p.readPublicationRoster(request, holderOf(r).clientID)
-			rosterOk = rosterErr == nil
-		}
-		return p.preparePublication(request, rosterOk, rosterErr)
+		return p.preparePublication(request)
 	})
 	s.projectRoute(mux, "POST "+base+"/{publication}/confirm", func(p *project, r *http.Request) outcome {
 		var request api.PublicationApproval
@@ -184,6 +173,9 @@ func (s *Server) publicationRoutes(mux *routeTable) {
 			value, err = p.readPublicationTx(&tx.ReadTx, r.PathValue("publication"))
 			if err != nil {
 				return err
+			}
+			if len(value.Members) != 1 || value.Roster != nil {
+				return retiredOperation()
 			}
 			st := projectPublication(&value, request.TaskID)
 			digestMatch := request.Digest == value.Digest
@@ -236,32 +228,6 @@ func (s *Server) publicationRoutes(mux *routeTable) {
 				} else if !claimedState(snap.Entry.State) {
 					ev.RosterStanding = false
 					cause = apiError(api.CodeLeaseInvalid, "publication member execution changed")
-				}
-			}
-			if cause == nil {
-				for _, m := range value.Members {
-					if m.TaskID == request.TaskID {
-						continue
-					}
-					mSnap, err := tx.Expect(m.TaskID, "", m.Revision)
-					if err != nil {
-						ev.RosterRevMatch = false
-						cause = err
-						break
-					}
-					mc, found, err := p.readClaimTx(&tx.ReadTx, m.TaskID)
-					if err != nil {
-						return err
-					}
-					standing, err := p.standing(mc, found, m.Generation)
-					if err != nil {
-						return err
-					}
-					if !claimedState(mSnap.Entry.State) || !standing {
-						ev.RosterStanding = false
-						cause = apiError(api.CodeLeaseInvalid, "publication member execution changed")
-						break
-					}
 				}
 			}
 			if cause == nil {
@@ -359,18 +325,15 @@ func publicationRunReferences(value any, parent string, ids map[string]bool) {
 	}
 }
 
-func (p *project) preparePublication(request api.PublicationPrepare, rosterOk bool, rosterErr error) outcome {
+func (p *project) preparePublication(request api.PublicationPrepare) outcome {
 	pre := reviewpublication.Prepare{
 		Valid:           true,
-		RosterOk:        rosterOk,
+		RosterOk:        true,
 		MembersValid:    true,
 		MembersRevMatch: true,
 		MembersStanding: true,
 	}
 	var preCause error
-	if !rosterOk {
-		preCause = rosterErr
-	}
 	var digest string
 	if pre.RosterOk {
 		if !api.ValidIdentity(request.ID) || !strings.HasPrefix(request.Operation, "review-") || len(request.Members) == 0 || len(request.Payload) == 0 {
@@ -386,14 +349,10 @@ func (p *project) preparePublication(request api.PublicationPrepare, rosterOk bo
 		}
 	}
 	if pre.RosterOk && pre.Valid {
-		seen := make(map[string]bool, len(request.Members))
-		for _, member := range request.Members {
-			if !api.ValidIdentity(member.TaskID) || seen[member.TaskID] || member.Revision == 0 || member.Generation == 0 {
-				pre.MembersValid = false
-				preCause = apiError(api.CodeInvalidRequest, "invalid publication member version")
-				break
-			}
-			seen[member.TaskID] = true
+		member := request.Members[0]
+		if len(request.Members) != 1 || !api.ValidIdentity(member.TaskID) || member.Revision == 0 || member.Generation == 0 {
+			pre.MembersValid = false
+			preCause = apiError(api.CodeInvalidRequest, "expected one valid publication member")
 		}
 	}
 	if _, err := p.decidePrepareNew(pre, preCause); err != nil {

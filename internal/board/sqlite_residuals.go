@@ -255,11 +255,7 @@ func (tx *Tx) RecordResiduals(taskID string, in ResidualRecordInput, now time.Ti
 	if err := admitResidualRecordState(id, s.Entry.State); err != nil {
 		return nil, err
 	}
-	if err := tx.runBoardReadTx(func(btx *Transaction) error { return btx.requireExecution(s, in.Authorization, true) }); err != nil {
-		return nil, err
-	}
-	grant, err := tx.residualWrapUpGrantTx(s)
-	if err != nil {
+	if err := tx.runBoardReadTx(func(btx *Transaction) error { return btx.requireFullExecution(s) }); err != nil {
 		return nil, err
 	}
 	if err := admitResidualRecordShape(in.None, len(in.Items)); err != nil {
@@ -289,7 +285,7 @@ func (tx *Tx) RecordResiduals(taskID string, in ResidualRecordInput, now time.Ti
 		return nil, err
 	}
 	for i := range c.Items {
-		if residualShouldSupersede(grant, c.Items[i].Source.Kind) {
+		if residualShouldSupersede(false, c.Items[i].Source.Kind) {
 			c.Items[i].Superseded = true
 		}
 	}
@@ -314,18 +310,6 @@ func (tx *Tx) RecordResiduals(taskID string, in ResidualRecordInput, now time.Ti
 		return nil, err
 	}
 	return currentResiduals(c), nil
-}
-
-func (tx *Tx) residualWrapUpGrantTx(s Snapshot) (bool, error) {
-	v := projectDispatch(s, nil)
-	if !v.state.Bound {
-		return false, nil
-	}
-	d, err := tx.ReadDispatchFull(s.Entry.TaskID, v.binding.DispatchID)
-	if err != nil {
-		return false, err
-	}
-	return projectDispatch(s, &d).state.Grant, nil
 }
 
 func (tx *Tx) TriageResiduals(kind string, entries []ResidualTriageInput, author, decision string, now time.Time) ([]ResidualTriage, error) {

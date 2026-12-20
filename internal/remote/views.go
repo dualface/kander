@@ -121,15 +121,6 @@ func (s *Session) TaskView(ctx context.Context, id string) (board.TaskSummary, e
 
 func (s *Session) MoveTask(ctx context.Context, id string, request api.Move) (api.Task, error) {
 
-	if request.State == "done" && request.Authorization.DispatchID != "" {
-		current, err := s.Project.Show(ctx, id)
-		if err != nil {
-			return api.Task{}, err
-		}
-		if current.State == "done" {
-			return s.Project.Move(ctx, client.NewKey(), id, request, nil)
-		}
-	}
 	credential, found, err := s.MutationCredential(id)
 	if err != nil {
 		return api.Task{}, err
@@ -216,9 +207,9 @@ func (s *Session) completionCheckout(ctx context.Context, recorded string) (stri
 	if recorded == "" {
 		recorded = "-"
 	}
-	message := config.Text("remote.wrap_up_checkout_required", recorded, s.Info.Remote)
+	message := config.Text("remote.completion_checkout_required", recorded, s.Info.Remote)
 	if api.IsLocalRemote(s.Info.Remote) {
-		message = config.Text("remote.local_wrap_up_checkout_required", recorded)
+		message = config.Text("remote.local_completion_checkout_required", recorded)
 	}
 	return "", &api.Error{Code: api.CodeEvidenceIncomplete, Message: message}
 }

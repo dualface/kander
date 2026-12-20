@@ -46,7 +46,6 @@ type Client struct {
 	http     *http.Client
 	clientID string
 	protocol *atomic.Int64
-	retired  *atomic.Bool
 
 	Retries int
 	Backoff time.Duration
@@ -60,7 +59,7 @@ func New(serverURL, clientID string) (*Client, error) {
 	if !api.ValidIdentity(clientID) {
 		return nil, fmt.Errorf("client id %q is not a valid identity", clientID)
 	}
-	return &Client{base: u, http: &http.Client{Timeout: 90 * time.Second, Transport: configuredTransport()}, clientID: clientID, protocol: &atomic.Int64{}, retired: &atomic.Bool{}, Retries: 3, Backoff: 200 * time.Millisecond}, nil
+	return &Client{base: u, http: &http.Client{Timeout: 90 * time.Second, Transport: configuredTransport()}, clientID: clientID, protocol: &atomic.Int64{}, Retries: 3, Backoff: 200 * time.Millisecond}, nil
 }
 
 func (c *Client) ClientID() string { return c.clientID }
@@ -90,10 +89,6 @@ type Claim struct {
 	Members            map[string]api.ClaimProof
 	Token              string
 	Generation         uint64
-
-	CoordinatorBasis api.CoordinatorBasis
-
-	CoordinatorNote string
 }
 
 func (c *Claim) WithPolicyRevision(revision uint64) (*Claim, error) {
@@ -139,21 +134,7 @@ func doJSON[T any](ctx context.Context, c *Client, in call) (T, error) {
 }
 
 func (c *Client) do(ctx context.Context, in call, out any) error {
-	return explainCoordinatorRefusal(in, c.send(ctx, in, out))
-}
-
-func explainCoordinatorRefusal(in call, err error) error {
-	var refusal *api.Error
-	if in.claim == nil || in.claim.CoordinatorNote == "" || !errors.As(err, &refusal) {
-		return err
-	}
-	switch refusal.Code {
-	case api.CodeHeldByOther, api.CodeRevisionConflict, api.CodeLeaseInvalid, api.CodeTakenOver, api.CodeEvidenceIncomplete, api.CodeInvalidRequest:
-		explained := *refusal
-		explained.Message += " " + in.claim.CoordinatorNote
-		return &explained
-	}
-	return err
+	return c.send(ctx, in, out)
 }
 
 func (c *Client) send(ctx context.Context, in call, out any) error {
@@ -235,24 +216,6 @@ func (c *Client) once(ctx context.Context, in call, target string, payload []byt
 				return false, err
 			}
 			req.Header.Set(api.HeaderClaims, string(proofs))
-		}
-		if in.claim.CoordinatorBasis != nil {
-			basis, err := json.Marshal(in.claim.CoordinatorBasis)
-			if err != nil {
-				return false, err
-			}
-			if len(in.claim.CoordinatorBasis) > api.RosterPartLimit || len(basis) > 64<<10 {
-				if c.requestProtocol() < 8 {
-					return false, &api.Error{Code: api.CodeProtocolIncompatible, Message: "large coordinator review rosters require server protocol 8"}
-				}
-				digest, err := api.CoordinatorRosterDigest(in.claim.CoordinatorBasis)
-				if err != nil {
-					return false, err
-				}
-				req.Header.Set(api.HeaderCoordinatorBasis, digest)
-			} else {
-				req.Header.Set(api.HeaderCoordinatorBasis, string(basis))
-			}
 		}
 		req.Header.Set(api.HeaderClaimToken, in.claim.Token)
 		req.Header.Set(api.HeaderClaimGen, strconv.FormatUint(in.claim.Generation, 10))
@@ -337,12 +300,9 @@ func (c *Client) CheckCompatible(ctx context.Context) (api.VersionInfo, error) {
 	if api.ProtocolVersion < v.MinProtocol || v.Protocol < api.MinProtocolVersion {
 		return v, &api.Error{Code: api.CodeProtocolIncompatible, Message: fmt.Sprintf("server protocol %d-%d, client protocol %d-%d", v.MinProtocol, v.Protocol, api.MinProtocolVersion, api.ProtocolVersion)}
 	}
-	c.retired.Store(v.MinProtocol >= api.RetirementProtocolVersion)
 	c.protocol.Store(int64(v.Protocol))
 	return v, nil
 }
-
-func (c *Client) GroupsRetired() bool { return c.retired.Load() }
 
 func (c *Client) Protocol() int { return int(c.protocol.Load()) }
 
@@ -426,9 +386,6 @@ func encodeEventStreamQuery(opts api.EventStreamOptions, includeProjects bool) u
 	if opts.TaskID != "" {
 		q.Set("task_id", opts.TaskID)
 	}
-	if opts.GroupID != "" {
-		q.Set("group_id", opts.GroupID)
-	}
 	if len(opts.Types) > 0 {
 		q.Set("types", strings.Join(opts.Types, ","))
 	}
@@ -442,9 +399,6 @@ func encodeEventHistoryQuery(opts api.EventHistoryOptions, includeProjects bool)
 	}
 	if opts.TaskID != "" {
 		q.Set("task_id", opts.TaskID)
-	}
-	if opts.GroupID != "" {
-		q.Set("group_id", opts.GroupID)
 	}
 	if len(opts.Types) > 0 {
 		q.Set("types", strings.Join(opts.Types, ","))

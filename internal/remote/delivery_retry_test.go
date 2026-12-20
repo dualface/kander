@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -21,7 +20,6 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
-	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/liveness"
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/server"
@@ -29,11 +27,6 @@ import (
 	"github.com/dualface/kander/v2/internal/testkit"
 )
 
-// B11: the delivery attestation is a write that carries the holder's claim
-// token and resends its derived key from a later call. When the server
-// committed the first attempt but the client saw a failure, the retry with
-// the same key and the same credential finds the receipt of the first attempt
-// in its scope: it gets the same delivery, and the server applies it once.
 func TestDeliveryRetryAfterALostResponseReplaysTheReceipt(t *testing.T) {
 	f := newIntegrationGitFixture(t)
 	task := f.claimedTask()
@@ -65,8 +58,7 @@ func TestDeliveryRetryAfterALostResponseReplaysTheReceipt(t *testing.T) {
 	retried, err := f.a.PublishCommit(t.Context(), f.first, task.TaskID, f.commit, f.credential)
 	testassert.False(t, err != nil || retried != stored, "retry = %+v %v, want the committed delivery %+v", retried, err, stored)
 	testassert.False(t, len(posts) != 2 || posts[0] != posts[1] || posts[0].token != f.credential.Token, "attempts = %+v, want one key and the holder's token twice", posts)
-	// A second application of the same attestation would keep the first one
-	// in the delivery history.
+
 	err = filepath.WalkDir(filepath.Join(f.root, "server"), func(path string, entry fs.DirEntry, err error) error {
 		testassert.CheckFalse(t, err == nil && entry.IsDir() && entry.Name() == "delivery-history", "the attestation was applied twice: %s", path)
 		return err
@@ -128,28 +120,6 @@ func sortedRefs(refs []string) []string {
 	out := slices.Clone(refs)
 	slices.Sort(out)
 	return out
-}
-
-// With no wrap-up outstanding, the final move done settles this group. Both
-// automatic cleanup entries must leave its terminated member's delivery.
-func TestCompletionCleanupLastMoveKeepsTrashMember(t *testing.T) {
-	g := newRedeliverGroup(t, "20261201-terminated-last-move-group")
-	f := g.f
-	testassert.NoErr(t, testassert.ErrOf(f.a.Integrate(t.Context(), f.first, g.options)))
-	terminated := g.ids[1]
-	testassert.NoErr(t, testassert.ErrOf3(f.b.MoveTaskCleaningEvidence(t.Context(), terminated, api.Move{State: "trash", Result: "trashed", Reason: "fixture termination", Decision: "fixture decision"})))
-	g.completeMemberCleaning(t, 0)
-	report := g.completeMemberCleaning(t, 2)
-	ref := api.DeliveryRef(f.a.Info.ID, terminated, g.owners[1].Generation, f.commit)
-	testassert.False(t, report.Err != nil || !slices.Contains(f.evidenceRefs(), ref), "completion %+v", report)
-	scope, err := f.a.Project.GroupEvidenceCleanup(t.Context(), g.group)
-	testassert.False(t, err != nil || !scope.Ready || !slices.Equal(scope.Terminated, []string{terminated}) || len(scope.Tasks) != 2, "group scope %+v %v", scope, err)
-	if report := f.a.CleanGroupEvidence(t.Context(), g.group, f.first); report.Err != nil || !slices.Contains(f.evidenceRefs(), ref) {
-		t.Fatalf("group cleanup %+v", report)
-	}
-	// GC can finish the task evidence once no intent in this client home retains a worktree.
-	got := f.a.CollectGarbage(t.Context(), remote.GCOptions{Checkout: f.first, Now: time.Now(), OlderThan: 7 * 24 * time.Hour})
-	testassert.False(t, got.Incomplete() || slices.Contains(f.evidenceRefs(), ref), "gc %+v", got)
 }
 
 func TestGCRolledBackBeforePane(t *testing.T) {
@@ -247,16 +217,13 @@ type integrationFixture struct {
 	a, b                                    *remote.Session
 	task                                    api.Task
 	credential                              remote.Credential
-	// legacyBranch makes the card record the task branch name of earlier releases.
+
 	legacyBranch  bool
 	restartServer func(time.Duration)
 	advanceClock  func(time.Duration)
 	intercept     func(http.ResponseWriter, *http.Request, http.Handler) bool
 }
 
-// isolateGit keeps the tests away from the developer's own Git configuration
-// and identity: the work tree of the first clone is then the only place that
-// can give an identity.
 func (f *integrationFixture) isolateGit() {
 	f.t.Helper()
 	isolateGlobalGit(f.t)
@@ -266,18 +233,12 @@ func (f *integrationFixture) isolateGit() {
 	}
 }
 
-// shortTempDir returns a temporary directory whose path does not depend on the
-// test name. t.TempDir embeds the name (up to 64 bytes), and the execution
-// worktree below Session.Home already has a 64-character project namespace and
-// a task ID in its path. Git for Windows refuses to check out into a worktree
-// when GIT_DIR, the worktree path plus "/.git", is longer than PATH_MAX - 40
-// (220), so the worktrees of the longest test names failed on Windows.
 func shortTempDir(t *testing.T) string {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "kh")
 	testassert.NoErr(t, err)
 	t.Cleanup(func() {
-		// Windows can hold a directory briefly after the last handle closes.
+
 		var err error
 		for range 20 {
 			if err = os.RemoveAll(dir); err == nil {
@@ -384,9 +345,7 @@ func newIntegrationGitFixtureWithHooks(t *testing.T, hooks server.Hooks) *integr
 	t.Helper()
 	t.Setenv(remote.EnvExecutionID, "")
 	f := &integrationFixture{t: t, root: t.TempDir()}
-	// The tests must not read the developer's user-level or system-level Git
-	// configuration (commit signing, global hooks, default branch name), so
-	// this runs before the first Git command of the fixture.
+
 	f.isolateGit()
 	tpl, err := loadIntFixtureTpl()
 	testassert.NoErr(t, err)
@@ -445,8 +404,6 @@ func (f *integrationFixture) reviewedTask() {
 	f.closeReviewPlan(task)
 }
 
-// claimedTask leaves a standalone card in working with its task branch filled
-// and the execution credential of host-a saved.
 func (f *integrationFixture) claimedTask() api.Task {
 	t, s := f.t, f.a
 	task, err := s.Project.NewTask(t.Context(), "", api.NewTask{Type: "feature", Slug: "integration-delivery", Title: "Integrate a reviewed delivery", Language: "en"})
@@ -473,8 +430,6 @@ func (f *integrationFixture) claimedTask() api.Task {
 	return task
 }
 
-// closeReviewPlan seals a one-batch plan targeting the fixture commit and
-// closes it, whichever state the card is in.
 func (f *integrationFixture) closeReviewPlan(task api.Task) {
 	t, s := f.t, f.a
 	own := f.credential.Claim()
@@ -495,239 +450,7 @@ func (f *integrationFixture) options(id string) remote.IntegrationOptions {
 	return remote.IntegrationOptions{OperationID: id, Purpose: "deliver", TargetRef: "refs/heads/v2", Commit: f.commit, TaskID: f.task.TaskID, Decision: "explicitly integrate the closed reviewed delivery into v2"}
 }
 
-// recordNoResiduals writes the empty completion record a card started after the
-// residual ledger's activation needs before it can enter done.
 func recordNoResiduals(t *testing.T, s *remote.Session, id string, c remote.Credential) {
 	t.Helper()
 	testassert.NoErr(t, testassert.ErrOf(s.Client.Project(s.Info.ID).RecordResiduals(t.Context(), "", id, api.ResidualRecord{None: true}, c.Claim())))
-}
-
-// linearReviewedGroup reviews a group of two members whose deliveries stack:
-// the second builds on the first, so the joint review range stays linear.
-func linearReviewedGroup(t *testing.T) (f *integrationFixture, ids []string, owners []remote.Credential, options remote.IntegrationOptions, tip string) {
-	t.Helper()
-	f = newIntegrationGitFixture(t)
-	group := "20261117-contain-group"
-	ids, owners = integrationGroupCards(t, f, group)
-	testassert.NoErr(t, testassert.ErrOf(f.a.AcquireCoordinator(t.Context(), board.CoordinatorClaim{GroupID: group, Owner: "coordinator", Token: "contain-session", Basis: "explicitly coordinate the complete group", Members: ids}, "explicit group coordination")))
-	options = remote.IntegrationOptions{OperationID: "initialize-contain-group", Purpose: "initialize", TargetRef: "refs/heads/group/" + group, Commit: f.base, GroupID: group, Decision: "initialize the confirmed common anchor"}
-	testassert.NoErr(t, testassert.ErrOf(f.a.Integrate(t.Context(), f.first, options)))
-	testassert.NoErr(t, testassert.ErrOf(f.a.PublishCommit(t.Context(), f.first, ids[0], f.commit, owners[0])))
-	testassert.NoErr(t, testassert.ErrOf(f.b.FetchDelivery(t.Context(), f.second, ids[0], f.commit)))
-	deliveryGit(t, f.second, "checkout", "-q", "-B", "stacked", f.commit)
-	tip = commitFile(t, f.second, "second.txt", "second member work\n", "Second member work")
-	testassert.NoErr(t, testassert.ErrOf(f.b.PublishCommit(t.Context(), f.second, ids[1], tip, owners[1])))
-	for i, commit := range []string{f.commit, tip} {
-		session := []*remote.Session{f.a, f.b}[i]
-		testassert.NoErr(t, testassert.ErrOf(session.Project.Move(t.Context(), "", ids[i], api.Move{State: "review", DeliveryCommit: commit}, owners[i].Claim())))
-	}
-	testassert.NoErr(t, testassert.ErrOf(f.a.FetchDelivery(t.Context(), f.first, ids[1], tip)))
-	options.OperationID, options.Purpose, options.Commit, options.Contributors = "assemble-stacked-group", "assemble", tip, ids
-	testassert.NoErr(t, testassert.ErrOf(f.a.Integrate(t.Context(), f.first, options)))
-	integrationJointClose(t, f, ids, tip)
-	options.OperationID, options.Purpose, options.TargetRef, options.Contributors = "deliver-stacked-group", "deliver", "refs/heads/v2", nil
-	return f, ids, owners, options, tip
-}
-
-func (f *integrationFixture) verifyGroupReceipts(ids []string, result api.Integration) {
-	f.t.Helper()
-	testassert.NoErr(f.t, f.b.VerifyIntegration(f.t.Context(), f.second, result), "group receipt verification")
-	for _, id := range ids {
-		value, err := f.b.Project.TaskIntegration(f.t.Context(), id)
-		testassert.False(f.t, err != nil || value.Request.ExecutionID != result.Request.ExecutionID, "member receipt of %s: %+v %v", id, value, err)
-		g := board.DispatchIntegration{IntegrationID: result.ID, IntegrationExecution: result.Request.ExecutionID, IntegrationGeneration: result.Generation, DispatchID: "group-wrap-" + id, TaskID: id, CWD: "project:" + f.a.Info.ID, SourceCommit: result.Request.Commit, ReviewTarget: result.Request.Commit, ReviewBase: f.base, TargetCommit: result.ObservedTarget, TargetRef: result.Request.TargetRef, Author: "coordinator", Basis: "published integration receipt", VerifiedAt: time.Now().UTC()}
-		testassert.NoErr(f.t, f.b.VerifyWrapUpIntegration(f.t.Context(), f.second, g), "wrap-up evidence of %s", id)
-	}
-}
-
-func TestIntegrationGroupViaCarrierAfterTheTargetAdvanced(t *testing.T) {
-	f, ids, owners, options, tip := linearReviewedGroup(t)
-	foreign := f.advanceTarget("other.txt")
-	deliveryGit(t, f.first, "fetch", "-q", "origin")
-	deliveryGit(t, f.first, "checkout", "-q", "--detach", tip)
-	deliveryGit(t, f.first, "merge", "--no-edit", "origin/v2")
-	carrier := deliveryGit(t, f.first, "rev-parse", "HEAD")
-	deliveryGit(t, f.first, "push", "origin", carrier+":refs/heads/group-carrier")
-	testassert.Eq(t, f.targetHead(), foreign, "preparing a carrier moved the target")
-	options.OperationID, options.ViaCommit = "deliver-stacked-group-via", carrier
-	result, err := f.a.Integrate(t.Context(), f.first, options)
-	testassert.NoErr(t, err)
-	testassert.False(t, result.Request.Containment != api.IntegrationVia || result.Request.Commit != tip || result.ObservedTarget != carrier || f.targetHead() != carrier, "receipt: %+v", result)
-	f.verifyGroupReceipts(ids, result)
-	f.completeGroupMembers(ids, owners)
-}
-
-func TestIntegrationGroupReplayedRangeAlreadyInTheTarget(t *testing.T) {
-	f, ids, owners, options, tip := linearReviewedGroup(t)
-	deliveryGit(t, f.second, "fetch", "-q", "origin")
-	_, target := f.pickOnTarget(f.commit, tip)
-	result, err := f.a.Integrate(t.Context(), f.first, options)
-	testassert.NoErr(t, err)
-	replay := result.Request.Replay
-	testassert.False(t, result.Request.Containment != api.IntegrationReplayed || replay == nil || replay.ReviewBase != f.base || replay.ReviewTarget != tip || replay.ReplayTarget != target, "receipt: %+v", result.Request)
-	if result.ObservedTarget != target || f.targetHead() != target {
-		t.Fatalf("a replayed group delivery moved the target: %s", f.targetHead())
-	}
-	f.verifyGroupReceipts(ids, result)
-	f.completeGroupMembers(ids, owners)
-	testassert.Eq(t, filepath.Base(result.Request.TargetRef), "v2", result.Request.TargetRef)
-}
-
-// completeGroupMembers moves every member to done on the final receipt, the
-// way an executing agent does once the group is integrated.
-func (f *integrationFixture) completeGroupMembers(ids []string, owners []remote.Credential) {
-	f.t.Helper()
-	for i, id := range ids {
-		session, dir := []*remote.Session{f.a, f.b}[i], []string{f.first, f.second}[i]
-		owners[i].Worktree = dir
-		testassert.NoErr(f.t, session.SaveCredential(owners[i]))
-		current, err := session.Project.Show(f.t.Context(), id)
-		testassert.NoErr(f.t, err)
-		testassert.NoErr(f.t, testassert.ErrOf(session.Project.PutDocument(f.t.Context(), "", id, api.Document{Path: "report.md", Text: "Completed through a group integration.", ExpectedRevision: current.Revision}, owners[i].Claim())))
-		done, err := session.MoveTask(f.t.Context(), id, api.Move{State: "done", Result: "completed"})
-		testassert.False(f.t, err != nil || done.State != "done", "completion of %s: %+v %v", id, done, err)
-	}
-}
-
-func TestGroupDeliveryLeaseHandoff(t *testing.T) {
-	for _, cut := range []integrationCut{
-		{name: "intent-before-push", action: "pushing", phase: "pushing", committed: true},
-		{name: "push-before-confirm", action: "confirm", phase: "pushing", pushed: true},
-		{name: "committed-response-lost", action: "confirm", phase: "integrated", committed: true, pushed: true},
-	} {
-		t.Run(cut.name, func(t *testing.T) { testDeliveryHandoff(t, cut) })
-	}
-}
-
-func testDeliveryHandoff(t *testing.T, cut integrationCut) {
-	t.Helper()
-	ctx := t.Context()
-	g := newClaimedDeliveryGroup(t, "20261209-handoff-group")
-	f := g.f
-	type savedCall struct {
-		key   string
-		input api.IntegrationCommand
-	}
-	calls := make(chan savedCall, 1)
-	archived, first, wantLog := interruptReviewedGroup(t, g, cut, func(key string, input api.IntegrationCommand) {
-		select {
-		case calls <- savedCall{key, input}:
-		default:
-			t.Error("more than one action at interruption")
-		}
-	})
-	var oldCall savedCall
-	select {
-	case oldCall = <-calls:
-	default:
-		t.Fatal("missing interrupted action")
-	}
-	testassert.False(t, oldCall.key == "" || oldCall.input.Action != cut.action, "incorrect interrupted action")
-	cred, found, err := f.a.Credential(first.ID)
-	testassert.False(t, err != nil || !found || cred.ResourceKind != "integration" || cred.ExecutionID != first.Request.ExecutionID || cred.Generation != first.Generation, "original integration lease: %v", err)
-
-	ref := g.options.TargetRef
-	beforeHandoffLog := f.targetLog(ref)
-	grant := handoffCoordinator(t, g)
-	prior := currentIntegration(t, g)
-	// Retry while the service still has the original target generation. This
-	// isolates loss of the coordinator from subsequent target replacement.
-	if cut.phase != "integrated" {
-		_, err := f.a.Integrate(ctx, f.first, g.options)
-		testassert.True(t, api.IsCode(err, api.CodeLeaseInvalid), "former coordinator retry before replacement: %v", err)
-	}
-	got := currentIntegration(t, g)
-	testassert.False(t, !reflect.DeepEqual(got, prior) || !slices.Equal(f.targetLog(ref), beforeHandoffLog), "former coordinator changed the original delivery: %+v", got)
-	checkRestartReceipts(t, g, first, cut.phase == "integrated")
-	oldOwner := g.owners[0]
-	successor := g.takeOver(t, 0)
-	testassert.False(t, successor.Generation != oldOwner.Generation+1 || successor.ExecutionID == oldOwner.ExecutionID, "member did not change generation")
-	if _, err := f.b.Project.TaskIntegration(ctx, g.ids[0]); !api.IsCode(err, api.CodeNotFound) {
-		t.Fatalf("prior receipt carried to successor: %v", err)
-	}
-	g.redeliver(t, g.ids[0], successor)
-	nextOptions := g.options
-	nextOptions.OperationID = "deliver-after-handoff"
-	final, err := f.b.Integrate(ctx, f.second, nextOptions)
-	testassert.False(t, err != nil || final.Phase != "integrated" || final.ObservedTarget != f.commit, "successor delivery: %+v %v", final, err)
-	testassert.False(t, final.Generation != first.Generation+1 || final.Request.ExecutionID == first.Request.ExecutionID || final.AuthorityGeneration != grant.Claim.Generation || final.Request.ActorExecutionID != grant.Claim.ExecutionID || final.Request.AlreadyContained != cut.pushed, "successor delivery: %+v %v", final, err)
-	testassert.False(t, cut.pushed && !slices.Equal(beforeHandoffLog, wantLog), "target was not advanced at handoff: %v", beforeHandoffLog)
-	testassert.True(t, slices.Equal(f.targetLog(ref), wantLog), "unexpected target history after successor delivery")
-	checkRestartReceipts(t, g, final, true)
-	named := map[string]uint64{}
-	for _, m := range final.Request.Members {
-		if m.DeliveryCommit != "" {
-			named[m.TaskID] = m.Generation
-		}
-	}
-	testassert.False(t, len(final.Request.Members) != 3 || !reflect.DeepEqual(named, map[string]uint64{g.ids[0]: successor.Generation, g.ids[1]: g.owners[1].Generation}), "successor roster: %+v", final.Request.Members)
-
-	// The disconnected predecessor first recovers its committed result after
-	// replacement and a restart. Record the history GET to rule out a local hit.
-	if cut.phase == "integrated" {
-		f.restartServer(0)
-	}
-	var historyReads atomic.Int32
-	historyPath := "/integrations/" + first.ID + "/executions/" + first.Request.ExecutionID
-	f.intercept = func(_ http.ResponseWriter, r *http.Request, _ http.Handler) bool {
-		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, historyPath) {
-			historyReads.Add(1)
-		}
-		return false
-	}
-	late, err := f.a.Integrate(ctx, f.first, g.options)
-	f.intercept = nil
-	if cut.phase == "integrated" {
-		if err != nil || historyReads.Load() == 0 || !reflect.DeepEqual(late, first) {
-			t.Fatalf("historical restart recovery: reads=%d result=%+v error=%v", historyReads.Load(), late, err)
-		}
-	} else if err == nil || err.Error() != config.Text("remote.integration_members_changed") {
-		t.Fatalf("replaced operation: %+v %v", late, err)
-	}
-	// Replay exactly the request that was interrupted, including its original
-	// idempotency key. A committed push intent or confirmation has an immutable
-	// response. An uncommitted command belongs to the predecessor generation.
-	reply, err := f.a.Project.IntegrationAction(ctx, oldCall.key, first.ID, oldCall.input, *cred.Claim())
-	if cut.committed {
-		testassert.False(t, err != nil || !reflect.DeepEqual(reply, first), "saved action result: %+v %v", reply, err)
-	} else if !api.IsCode(err, api.CodeTakenOver) {
-		t.Fatalf("superseded confirmation: %v", err)
-	}
-	testassert.True(t, reflect.DeepEqual(currentIntegration(t, g), final), "late operation changed the target record")
-	before, err := f.b.Project.Show(ctx, g.ids[0])
-	testassert.False(t, err != nil || before.State != "review", "successor card before late move: %+v %v", before, err)
-	_, err = f.a.Project.Move(ctx, "", g.ids[0], api.Move{State: "done", Result: "completed"}, oldOwner.Claim())
-	testassert.True(t, api.IsCode(err, api.CodeTakenOver), "old member completion: %v", err)
-	after, err := f.b.Project.Show(ctx, g.ids[0])
-	testassert.False(t, err != nil || after.Revision != before.Revision || after.State != before.State || after.Text != before.Text, "late completion changed successor card", err)
-	done := []api.Task{g.finishRedelivery(t, g.ids[0], successor, final), g.moveDone(t, 1)}
-	for _, card := range done {
-		testassert.False(t, card.State != "done" || !strings.Contains(card.Text, "- RESULT: completed"), "member not completed: %+v", card)
-	}
-	replay, err := f.b.Integrate(ctx, f.second, nextOptions)
-	testassert.False(t, err != nil || !reflect.DeepEqual(replay, final), "successor replay: %+v %v", replay, err)
-	for _, card := range done {
-		stored, err := f.b.Project.Show(ctx, card.TaskID)
-		testassert.False(t, err != nil || stored.Revision != card.Revision || stored.State != card.State || stored.Text != card.Text, "replay changed completed card %s: %v", card.TaskID, err)
-	}
-	checkRestartReceipts(t, g, final, true)
-	excluded, err := f.b.Project.Show(ctx, g.ids[2])
-	testassert.False(t, err != nil || excluded.State != "archived" || excluded.Revision != archived.Revision || excluded.Text != archived.Text || f.targetHead() != f.commit || !slices.Equal(f.targetLog(ref), wantLog), "handoff changed archived card or repeated target advancement", err)
-}
-
-func handoffCoordinator(t *testing.T, g *redeliverGroup) api.GroupGrant {
-	t.Helper()
-	f, ctx := g.f, t.Context()
-	// The running server's clock passes the old leases' deadlines. No service
-	// restart extends those leases and neither disconnected holder renews.
-	view, err := f.b.Project.Group(ctx, g.group)
-	testassert.False(t, err != nil || view.Claim == nil || view.Checkpoint == nil, "original coordinator: %+v %v", view, err)
-	request := board.CoordinatorClaim{GroupID: g.group, Members: g.ids, Owner: "successor", Token: "successor-session", Basis: "continue the authorized group delivery", ExpectedRevision: view.Checkpoint.Revision, ExpectedEpoch: view.Checkpoint.Authority.Epoch}
-	if _, err := f.b.AcquireCoordinator(ctx, request, "authorized handoff"); !api.IsCode(err, api.CodeLeaseActive) {
-		t.Fatalf("live coordinator preemption: %v", err)
-	}
-	f.advanceClock(2 * api.DefaultTTL)
-	grant, err := f.b.AcquireCoordinator(ctx, request, "authorized handoff")
-	testassert.False(t, err != nil || grant.Claim.Generation != view.Claim.Generation+1 || grant.Claim.ExecutionID == view.Claim.ExecutionID, "successor coordinator: %+v %v", grant.Claim, err)
-	return grant
 }

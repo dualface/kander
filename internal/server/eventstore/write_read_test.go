@@ -20,7 +20,6 @@ func TestAppendBatchIdempotencyUint64AndValidation(t *testing.T) {
 	}
 	defer store.Close()
 
-	// Append initial batch including uint64 max Revision & Generation and exact 16 KiB Data.
 	maxDataPrefix := `{"pad":"`
 	maxDataSuffix := `"}`
 	exactMaxData := json.RawMessage(maxDataPrefix + strings.Repeat("x", api.MaxEventDataBytes-len(maxDataPrefix)-len(maxDataSuffix)) + maxDataSuffix)
@@ -50,7 +49,7 @@ func TestAppendBatchIdempotencyUint64AndValidation(t *testing.T) {
 			},
 		},
 		{
-			OutboxID: "", // Empty outbox_id allows unkeyed writes.
+			OutboxID: "",
 			Event: api.Event{
 				ProjectID: "p-alpha",
 				Kind:      api.EventClaimChanged,
@@ -60,13 +59,12 @@ func TestAppendBatchIdempotencyUint64AndValidation(t *testing.T) {
 			},
 		},
 		{
-			OutboxID: "", // Second empty outbox_id must NOT collide.
+			OutboxID: "",
 			Event: api.Event{
 				ProjectID: "p-alpha",
 				Kind:      api.EventClaimChanged,
 				Type:      api.EventTypeClaimReleased,
 				TaskID:    "20261214-a-task",
-				// Zero At uses store clock.
 			},
 		},
 	})
@@ -86,7 +84,6 @@ func TestAppendBatchIdempotencyUint64AndValidation(t *testing.T) {
 		t.Fatalf("defaulted At = %v; want %v", inserted[2].At, baseTime)
 	}
 
-	// Duplicate outbox_id returns 0 newly inserted events; mixed batch inserts only new ones.
 	dupOnly, err := store.AppendBatch(t.Context(), []Record{
 		{OutboxID: "outbox-1", Event: api.Event{Kind: api.EventTaskChanged, Type: api.EventTypeTaskCreated}},
 	})
@@ -104,14 +101,12 @@ func TestAppendBatchIdempotencyUint64AndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mixed AppendBatch: %v", err)
 	}
-	// SQLite AUTOINCREMENT advances its counter on ignored UNIQUE conflicts, so
-	// seq is strictly monotonic (> 3) while total stored rows remain exact (4).
+
 	if len(mixed) != 1 || mixed[0].Seq <= inserted[2].Seq || mixed[0].Type != api.EventTypeTaskMoved {
 		t.Fatalf("mixed inserted = %+v; want 1 event with seq > %d", mixed, inserted[2].Seq)
 	}
 	wantHeadAfterMixed := mixed[0].Seq
 
-	// Verify uint64 max Revision/Generation, exact 4-row count, and Data round-trip from SQLite.
 	hist, err := store.QueryHistory(t.Context(), HistoryRequest{Order: "asc", Limit: 10})
 	if err != nil {
 		t.Fatal(err)
@@ -127,7 +122,6 @@ func TestAppendBatchIdempotencyUint64AndValidation(t *testing.T) {
 		t.Fatalf("max-size data round-trip length=%d; want %d", len(got0.Data), len(exactMaxData))
 	}
 
-	// Validation failure cases must reject the entire batch atomically.
 	overMaxData := json.RawMessage(maxDataPrefix + strings.Repeat("x", api.MaxEventDataBytes-len(maxDataPrefix)-len(maxDataSuffix)+1) + maxDataSuffix)
 	badRecords := []struct {
 		name string
@@ -157,7 +151,7 @@ func TestAppendBatchIdempotencyUint64AndValidation(t *testing.T) {
 			}
 		})
 	}
-	// Head seq must remain unchanged after all rejected batches.
+
 	_, headSeq, err := store.HeadCursor(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -184,7 +178,6 @@ func TestReadPageCursorsProjectResetIsolationAndFilteredPaging(t *testing.T) {
 		t.Fatalf("initial HeadCursor = (%q, %d)", startCursor, startHead)
 	}
 
-	// Append events across projects A, B, and host-level (project_id="").
 	_, err = store.AppendBatch(t.Context(), []Record{
 		{Event: api.Event{ProjectID: "p-a", Kind: api.EventTaskChanged, Type: api.EventTypeTaskCreated, TaskID: "t1"}},
 		{Event: api.Event{ProjectID: "p-b", Kind: api.EventTaskChanged, Type: api.EventTypeTaskCreated, TaskID: "t2"}},
@@ -197,7 +190,6 @@ func TestReadPageCursorsProjectResetIsolationAndFilteredPaging(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Empty, malformed, wrong-epoch, and future cursors must reset.
 	for _, badCursor := range []string{
 		"",
 		"not-a-cursor",
@@ -215,7 +207,6 @@ func TestReadPageCursorsProjectResetIsolationAndFilteredPaging(t *testing.T) {
 		}
 	}
 
-	// Filtered pagination with limit=1 across task.* and start_order.* must never skip matches.
 	var collected []uint64
 	cursor := startCursor
 	for step := 0; ; step++ {
@@ -242,7 +233,7 @@ func TestReadPageCursorsProjectResetIsolationAndFilteredPaging(t *testing.T) {
 			break
 		}
 	}
-	// Project A matches task.* at seq 1, 4 and start_order.* at seq 6.
+
 	if len(collected) != 3 || collected[0] != 1 || collected[1] != 4 || collected[2] != 6 {
 		t.Fatalf("filtered paginated seqs = %v; want [1 4 6]", collected)
 	}
@@ -250,7 +241,6 @@ func TestReadPageCursorsProjectResetIsolationAndFilteredPaging(t *testing.T) {
 		t.Fatalf("final cursor = %q; want head seq 6", cursor)
 	}
 
-	// RecordProjectReset for p-a isolates p-a from p-b and from global stream.
 	cursorBeforeReset := FormatCursor(store.Epoch(), 2)
 	resetMarker := Record{
 		OutboxID: "import-p-a-1",
@@ -268,7 +258,7 @@ func TestReadPageCursorsProjectResetIsolationAndFilteredPaging(t *testing.T) {
 	if len(ins1) != 1 || ins1[0].Seq != 7 {
 		t.Fatalf("first RecordProjectReset = %+v; want seq 7", ins1)
 	}
-	// Idempotent replay with same outbox_id returns 0 events.
+
 	ins2, err := store.RecordProjectReset(t.Context(), "p-a", resetMarker)
 	if err != nil {
 		t.Fatal(err)
@@ -277,7 +267,6 @@ func TestReadPageCursorsProjectResetIsolationAndFilteredPaging(t *testing.T) {
 		t.Fatalf("duplicate RecordProjectReset returned %d events; want 0", len(ins2))
 	}
 
-	// Project A stream at cursor seq 2 (< reset_seq 7) must Reset.
 	pageA, err := store.ReadPage(t.Context(), ReadPageRequest{Cursor: cursorBeforeReset, ProjectID: "p-a"})
 	if err != nil {
 		t.Fatal(err)
@@ -285,7 +274,7 @@ func TestReadPageCursorsProjectResetIsolationAndFilteredPaging(t *testing.T) {
 	if !pageA.Reset || pageA.Cursor != FormatCursor(store.Epoch(), 7) {
 		t.Fatalf("project A after reset = %+v; want Reset=true at seq 7", pageA)
 	}
-	// Project A at cursor seq 7 (== reset_seq 7) does NOT reset.
+
 	pageAAtReset, err := store.ReadPage(t.Context(), ReadPageRequest{Cursor: FormatCursor(store.Epoch(), 7), ProjectID: "p-a"})
 	if err != nil {
 		t.Fatal(err)
@@ -294,7 +283,6 @@ func TestReadPageCursorsProjectResetIsolationAndFilteredPaging(t *testing.T) {
 		t.Fatalf("project A at reset seq should not reset: %+v", pageAAtReset)
 	}
 
-	// Project B stream at cursor seq 2 is unaffected by project A reset.
 	pageB, err := store.ReadPage(t.Context(), ReadPageRequest{Cursor: cursorBeforeReset, ProjectID: "p-b"})
 	if err != nil {
 		t.Fatal(err)
@@ -303,8 +291,6 @@ func TestReadPageCursorsProjectResetIsolationAndFilteredPaging(t *testing.T) {
 		t.Fatalf("project B was affected by project A reset: %+v", pageB)
 	}
 
-	// Global stream (ProjectID == "", even filtered by Projects=["p-a"]) ignores project_resets
-	// and delivers the project.imported marker event.
 	globalPage, err := store.ReadPage(t.Context(), ReadPageRequest{
 		Cursor:   cursorBeforeReset,
 		Projects: []string{"p-a"},
@@ -329,11 +315,10 @@ func TestQueryHistoryKeysetPaginationAndFilters(t *testing.T) {
 	}
 	defer store.Close()
 
-	// Insert sub-second nanosecond ordered timestamps across tasks and groups.
 	_, err = store.AppendBatch(t.Context(), []Record{
 		{Event: api.Event{ProjectID: "p-1", Kind: api.EventTaskChanged, Type: api.EventTypeTaskCreated, TaskID: "t1", GroupID: "g1", At: t0.Add(10 * time.Nanosecond)}},
 		{Event: api.Event{ProjectID: "p-1", Kind: api.EventTaskChanged, Type: api.EventTypeTaskMoved, TaskID: "t1", GroupID: "g1", At: t0.Add(20 * time.Nanosecond)}},
-		{Event: api.Event{ProjectID: "p-2", Kind: api.EventGroupChanged, Type: api.EventTypeGroupReconciled, GroupID: "g2", At: t0.Add(30 * time.Nanosecond)}},
+		{Event: api.Event{ProjectID: "p-2", Kind: api.EventClaimChanged, Type: api.EventTypeClaimAcquired, TaskID: "t3", At: t0.Add(30 * time.Nanosecond)}},
 		{Event: api.Event{ProjectID: "p-1", Kind: api.EventClaimChanged, Type: api.EventTypeClaimAcquired, TaskID: "t2", GroupID: "g1", At: t0.Add(40 * time.Nanosecond)}},
 		{Event: api.Event{ProjectID: "p-1", Kind: api.EventTaskChanged, Type: api.EventTypeTaskConfirmed, TaskID: "t1", GroupID: "g1", At: t0.Add(50 * time.Nanosecond)}},
 	})
@@ -341,7 +326,6 @@ func TestQueryHistoryKeysetPaginationAndFilters(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Desc keyset pagination (default order) with Limit=2.
 	p1, err := store.QueryHistory(t.Context(), HistoryRequest{Limit: 2})
 	if err != nil {
 		t.Fatal(err)
@@ -364,7 +348,6 @@ func TestQueryHistoryKeysetPaginationAndFilters(t *testing.T) {
 		t.Fatalf("desc page 3 = %+v", p3)
 	}
 
-	// Asc keyset pagination with TaskID + Types filter.
 	a1, err := store.QueryHistory(t.Context(), HistoryRequest{
 		ProjectID: "p-1",
 		TaskID:    "t1",
@@ -393,14 +376,13 @@ func TestQueryHistoryKeysetPaginationAndFilters(t *testing.T) {
 		t.Fatalf("asc page 2 = %+v", a2)
 	}
 
-	// Sub-second nanosecond Since/Until bounds + GroupID filter.
 	since := t0.Add(20 * time.Nanosecond)
 	until := t0.Add(40 * time.Nanosecond)
 	window, err := store.QueryHistory(t.Context(), HistoryRequest{
-		GroupID: "g1",
-		Since:   &since,
-		Until:   &until,
-		Order:   "asc",
+		ProjectID: "p-1",
+		Since:     &since,
+		Until:     &until,
+		Order:     "asc",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -409,7 +391,6 @@ func TestQueryHistoryKeysetPaginationAndFilters(t *testing.T) {
 		t.Fatalf("nanosecond window events = %+v; want seqs [2 4]", window.Events)
 	}
 
-	// Invalid queries must return ErrInvalidQuery.
 	badSince := t0.Add(100 * time.Nanosecond)
 	badUntil := t0.Add(10 * time.Nanosecond)
 	badQueries := []HistoryRequest{
@@ -426,7 +407,6 @@ func TestQueryHistoryKeysetPaginationAndFilters(t *testing.T) {
 		}
 	}
 
-	// uint64 keyset bounds above math.MaxInt64 must not overflow to negative SQLite values.
 	for _, bound := range []uint64{math.MaxInt64 + 1, math.MaxUint64} {
 		descHigh, err := store.QueryHistory(t.Context(), HistoryRequest{Order: "desc", BeforeSeq: bound, Limit: 10})
 		if err != nil {

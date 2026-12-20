@@ -10,7 +10,6 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/statemachine/serverclaim"
-	"github.com/dualface/kander/v2/internal/statemachine/servergrouplease"
 	"github.com/dualface/kander/v2/internal/statemachine/serverintegration"
 )
 
@@ -27,7 +26,7 @@ func (p *project) startupLeases() error {
 	}
 	now := p.server.now()
 	deadline := now.Add(p.server.ttl)
-	var taskCount, groupCount, integrationCount int
+	var taskCount, integrationCount int
 	err := p.writeTx(context.Background(), func(tx *board.Tx) error {
 		claims, err := tx.ListClaims()
 		if err != nil {
@@ -50,24 +49,6 @@ func (p *project) startupLeases() error {
 				return err
 			}
 			taskCount++
-		}
-		groupClaims, err := tx.ListGroupClaims()
-		if err != nil {
-			return err
-		}
-		for _, sc := range groupClaims {
-			r, err := groupClaimRecordFromStored(sc)
-			if err != nil {
-				return err
-			}
-			if !p.projectGroup(r, true, nil).step(servergrouplease.Startup{}) || !r.ExpiresAt.Before(deadline) {
-				continue
-			}
-			r.ExpiresAt = deadline
-			if err := p.writeGroupClaimTx(tx, sc.GroupID, r); err != nil {
-				return err
-			}
-			groupCount++
 		}
 		docs, err := tx.ListGroupDocuments(serviceGroup, "integrations/")
 		if err != nil {
@@ -106,8 +87,8 @@ func (p *project) startupLeases() error {
 		return err
 	}
 	p.startupLeaseFloor = deadline
-	if taskCount > 0 || groupCount > 0 || integrationCount > 0 {
-		p.log().Info("active leases extended for server startup", "tasks", taskCount, "groups", groupCount, "integrations", integrationCount, "expires_at", deadline.Format(time.RFC3339))
+	if taskCount > 0 || integrationCount > 0 {
+		p.log().Info("active leases extended for server startup", "tasks", taskCount, "integrations", integrationCount, "expires_at", deadline.Format(time.RFC3339))
 	}
 	return nil
 }

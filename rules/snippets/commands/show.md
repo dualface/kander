@@ -13,7 +13,7 @@ kander show [--document <relative-path>] <task-id>
 ## Arguments
 
 - `task-id`: the card.
-- `--document <relative-path>`: print this document of the card instead of its body: `spec.md`, `plan.md`, `report.md`, an ordinary attachment, or a file below `reviews/` or `dispatches/`. The path follows the rules of `kander update --document`: relative and canonical, with no `.` or `..` segment, no backslash or colon, no segment that starts with `.` or ends with a space or a dot, and `spec.md` in lower case. Given at most once. An empty value is a path error, not a usage error.
+- `--document <relative-path>`: print a card document or a managed evidence file. The path follows the rules of `kander update --document`: relative and canonical, with no `.` or `..` segment, no backslash or colon, no segment that starts with `.` or ends with a space or a dot, and `spec.md` in lower case. Given at most once. An empty value is a path error, not a usage error.
 
 ## Examples
 
@@ -45,7 +45,7 @@ Scheduled or shared cards expose `flow` with previous and next IDs, authorizatio
 - `kander show` prints the current state and the service location (`kander-server:<project>/<task-id>`, not a file path) before the card body.
 - With `--document`, `kander show` prints only the document text, byte for byte, without the state and location header. The text of `spec.md` equals the `text` of `kander show --json`.
 - With `--json`: one object. Without `--document`: `task_id`, `state`, `revision` (the card revision `kander update --expect-revision` expects), `operation_id`, `text` (the body), `observed_at` (RFC 3339), and, when present, `claim` (the claim view), `move_receipt`, and `delivery`.
-- `claim.branch_snapshot` (object, omitted when absent): the branch model the server fixed at the first claim, `{branch_mode, policy_revision, scope}`; `scope` is `task` for the card's own snapshot or `group` for its task group's. The card's mainline branch comes from it (`main` for `main-only`, `develop` otherwise), not from `kander config --json` (`snippets/git-integrate.md` "Integration Target"). A card or group claimed before snapshots existed has none.
+- `claim.branch_snapshot` records `branch_mode`, `policy_revision`, and `scope` at the first claim. A legacy record may omit it. The card's mainline branch comes from it (`main` for `main-only`, `develop` otherwise), not from `kander config --json` (`snippets/git-integrate.md` "Integration Target").
 - With `--json` and `--document`: `path` (the requested relative path), `text`, `sha256` (the hex digest of `text`), and `expected_revision` (the card revision).
 
 A shared task may also carry the chain outcome. A tail exposes its cumulative review base and size. A handed-off predecessor retains its state after the tail completes.

@@ -12,9 +12,8 @@ func doctorConfirmations(tools TerminalTools, binaries []install.PathKanderBinar
 	var reasons []string
 	if scope, raw, err := config.LoadScopeRaw(true); err == nil {
 		chat, _ := raw["chat_agent"].(string)
-		orch, _ := raw["orchestrator_agent"].(string)
 		agents := findAgents(scope)
-		for _, plan := range planToolReplacements(scope, agents, chat != "", orch != "") {
+		for _, plan := range planToolReplacements(scope, agents, chat != "") {
 			if len(plan.candidates) > 0 {
 				reasons = append(reasons, config.Text("menu.doctor_confirm_agent_replacement", plan.field, plan.current))
 			}

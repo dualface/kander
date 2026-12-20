@@ -110,9 +110,6 @@ func executeReviewSkip(ctx context.Context, session *remote.Session, cfg *config
 	if err != nil {
 		return skipResult{}, err
 	}
-	if group := board.TaskGroupFrom(task.Text); group != "" {
-		return skipResult{}, newGate(2, "review.skip_task_group", taskID, group)
-	}
 	if task.State != "working" {
 		return skipResult{}, newGate(2, "review.skip_not_working", taskID, task.State)
 	}

@@ -248,30 +248,6 @@ func (tx *Tx) createReviewPlan(p ReviewPlan, restrictNewShape bool, attest Batch
 				}
 			}
 		}
-		groupFree, groupCovered := true, true
-		if refusal == nil && restrictNewShape {
-			var group string
-			var parallel, unplanned []string
-			group, groupFree, groupCovered, parallel, unplanned, err = groupPlanFacts(tx, p)
-			if err != nil {
-				return err
-			}
-			if !groupFree {
-				refusal = parallelGroupPlanRefusal(group, parallel)
-			} else if p.Sealed && !groupCovered {
-				refusal = unplannedGroupMembersRefusal(group, unplanned)
-			} else if len(unplanned) > 0 {
-
-				unplannedBatch, memberID, _, err := unplannedReviewRunMember(tx, ReviewPlan{}, unplanned, true, false)
-				if err != nil {
-					return err
-				}
-				if unplannedBatch != "" {
-					noUnplannedRuns = false
-					refusal = reviewError(fmt.Sprintf("unplanned execution batch: %s (unplanned group member %s)", unplannedBatch, memberID))
-				}
-			}
-		}
 		params := reviewplan.Params{MaxBatch: kernelBound(p)}
 		createEv := reviewplan.Create{
 			Batches:         uint64(len(p.Batches)),
@@ -280,8 +256,8 @@ func (tx *Tx) createReviewPlan(p ReviewPlan, restrictNewShape bool, attest Batch
 			Chain:           chain,
 			NoUnplannedRuns: noUnplannedRuns,
 			MembersFree:     membersFree,
-			GroupFree:       groupFree,
-			GroupCovered:    groupCovered,
+			GroupFree:       true,
+			GroupCovered:    true,
 		}
 		if _, ok := reviewplan.Step(reviewplan.Initial(params), createEv, params); !ok {
 			return firstError(refusal, createRefusal(p.PlanID, createEv))
@@ -625,4 +601,8 @@ func ReviewNoDelivery(b ReviewPlanBatch) bool {
 		Requirements: validateRequirements(b.Requirements) == nil,
 		Required:     hasRequiredReview(b.Requirements),
 	})
+}
+
+func terminalCardState(state string) bool {
+	return allowsPlanEvidence(planevidence.Terminal{Done: state == "done", Archived: state == "archived", Trash: state == "trash"})
 }

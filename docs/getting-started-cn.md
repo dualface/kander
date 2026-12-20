@@ -219,13 +219,7 @@ git push
 
 ![按 c 打开对话框并输入规划提示词](images/getting-started/04-chat-prompt.png)
 
-经过一两轮讨论后，一份理想的任务卡划分会像这样：
-
-![规划 Agent 给出的任务卡拆分、规模评估与分组方案](images/getting-started/05-plan-cards-and-groups.png)
-
-注意图里这张表背后的依赖逻辑。规划 Agent 用 A–E 标出了这 5 张卡，下文按顺序称作卡片 1–5。
-
-**卡片 3 和 4（图中 C、D）都要改数据层，所以一前一后串行执行。卡片 5（图中 E）只动表现层的代码，所以卡片 2（图中 B）一完成，它就能和前两张并行。** 后面还会讲到这一点。
+Plan five cards. Card 1 creates the scaffold. Card 2 defines the interfaces. Cards 3 and 4 both modify storage, so run them in order. Card 5 can run alongside the storage work once card 2 has delivered its interfaces. See [planning and authorization](handoff-contract.md).
 
 对于技术细节，比如只用标准库、SQLite 稳定后是否清理纯文本实现，模型会主动列出来让你拍板。你只需简短回复确认：
 
@@ -303,16 +297,13 @@ todo-demo/
 和模型把计划敲定后，加载了 Kander 规则的 Agent 会先给出标准的任务执行选项让你拍板，不会直接冲上去改代码：
 
 1. 确认计划并走看板流程（建卡后由当前会话亲自认领并执行）。
-2. 确认计划并走看板流程（建卡后交给独立的执行 Agent 或独立编排会话推进）。
+2. Create cards and authorize Kander to launch their executors.
 3. 确认计划并走看板流程（只建卡并留在“待办池”，等你下令再启动）。
 4. 确认计划，跳过看板直接在当前会话修改。
-5. 继续调整计划。
 
-这 5 张卡有明确的依赖和并行关系，推荐选 2，交给独立编排会话按依赖自动推进。
+With option 2, preview the dependencies and authorize the selected cards together. The host schedules them as their prerequisites become available.
 
 > 选 1 到 3 都会创建任务卡，并出现在任务看板上。为了教程效果，不要选 4。
-
-![确认方案后选择 2 交给独立编排会话推进](images/getting-started/07-intake-choose-2.png)
 
 选好执行方式后，Agent 会创建任务卡，并对任务卡做一遍自审和独立审核。
 
@@ -324,7 +315,7 @@ todo-demo/
 
 看板分为五列：“待办池（Backlog）”、“待处理（Todo）”、“进行中（Working）”、“审核中（Review）”、“已完成（Done）”。
 
-刚建好的卡会先出现在“待办池”。如果刚才选了 2，编排会话很快就会把卡片 1 推进到“进行中”。
+A newly created card stays in backlog until authorized. Creation alone cannot start an executor.
 
 ---
 
@@ -354,27 +345,23 @@ todo-demo/
 以 2026 年 12 月 14 日的 QuickTUI 看板为例，2,990 张卡中有 2,877 张已完成，另有 76 张归档、12 张废弃。还需要跟进的是剩下的 **25 张**，其中 9 张进行中、2 张审核中。要看最近一周交付了多少张，再按 `finished_at` 筛选已完成卡。12 月 8 日到 14 日上午，这个看板完成了 **161 张**。[查看 9 个项目的统计明细](production-stats-cn.md)
 
 如果你好奇各个 Agent 正在干嘛，在 `tmux` 里按 `Ctrl+b` 再按 `w`，就能打开窗口列表，直接预览和切换所有运行中的窗口：
-
 ![在 tmux 中按 Ctrl+b w 查看窗口列表](images/getting-started/09-tmux-windows.png)
 
 可以看到，Kander 为每类角色自动命名并分配了独立窗口，互不干扰：
 
 - `1:kander`：终端看板主界面。
 - `2:chat-...`：刚才讨论规划的对话会话。
-- `3:or-...`：独立编排会话（Orchestrator），负责按依赖顺序调度、推进和协调各张任务卡。
 - `4:kb-...`：正在执行具体任务卡的 Agent 窗口，窗口名直接对应卡片标题。
 
 上下移动光标，就能在下方预览窗口的实时输出。按 `Enter` 可以切进去旁观或手动介入。看完再按 `Ctrl+b` + `w`（或 `Ctrl+b` + `1`）就能切回看板。
 
-卡片 1 推进完成后，同组的卡片 2 就会紧接着自动接棒，搭出表现层、逻辑层、数据层完全解耦的基础 Web 界面。
+After card 1 delivers, Kander can start card 2 under the same authorization.
 
 ---
 
 ## 审核循环
 
-执行 Agent 跑通测试、提交代码后，卡片会先进入“审核中”，不会直接进入“已完成”。这是 Kander 保障交付质量最核心的一环。
-
-![卡片 1 进入审核中，同时卡片 2 已在同组中启动进入进行中](images/getting-started/11-board-review.png)
+For a repository-bound task, the executor closes review in the working state. The review column holds the published delivery during integration.
 
 很多时候，执行 Agent 自己写代码、自己写测试、自己说“全绿了”，其实暗藏隐患。比如测试只测了 happy path，或者为了过测试顺手把断言写弱了。
 
@@ -413,12 +400,10 @@ Kander 的做法是**把执行和审核物理隔离：**
 
 卡片 2 一合并，看板上同时有两条路可以走：
 
-- 数据层路线：先跑卡片 3，Python 后端把列表保存为纯文本，并把 `web/store.js` 切到 HTTP API。卡片 3 完成后，在同一任务组里接着跑卡片 4，把 `app/storage.py` 迁移到 `sqlite3`。这两张卡都要改数据层代码，并行很容易冲突，所以串行。
+- Storage work runs in order. Card 3 implements text storage and the HTTP API. Card 4 migrates storage to SQLite. Both modify the data layer.
 - 表现层路线：卡片 5 换上现代风格主题，只改 `web/styles.css` 和表现层模板，不动逻辑层和数据层接口。只要卡片 2 完成，它就可以立刻启动，和卡片 3、卡片 4 并行运行。
 
-下图是并行推进的真实状态。基础组（脚手架与纯前端界面）完成后，卡片 5（界面现代风格主题）并行推进，抢先通过审核进入“已完成”。与此同时，`todo-backend-group` 里的纯文本后端与 SQLite 迁移两张卡正在“审核中”接受独立审核：
-
-![卡片 5 并行完成后进入已完成，同时后端组两张卡处于审核中](images/getting-started/12-board-parallel.png)
+Independent deliveries use separate worktrees. For a complex shared implementation use a [linear handoff](handoff-contract.md) with one writer at a time. Its final executor verifies the entire chain before delivery.
 
 在普通的多窗口 AI 开发里，同时跑两张卡最怕三件事：文件写冲突、分支切乱、谁改了什么说不清。Kander 用三层机制兜底：
 
@@ -438,21 +423,17 @@ Kander 的做法是**把执行和审核物理隔离：**
 2. 卡片完结：卡片移入“已完成”，Kander 自动清理该卡在远程仓库产生的审核证据引用。
 3. Worktree 回收：`kander gc` 回收已完结卡片遗留的本地 Worktree、任务分支和执行记录。它默认只回收完结超过 7 天的卡片。任务全部跑完后想马上回收，先运行 `kander gc --dry-run --older-than 1h` 预览，确认无误后再运行 `kander gc --older-than 1h`。
 
-5 张核心卡片全部合入 `main` 后，编排会话会给出一份完整的交付报告。报告列出每张卡的状态、延后处理的非阻塞项、未验证的边界，并询问是否清理执行会话与窗口：
-
-![编排会话给出的完整交付报告与会话清理选项](images/getting-started/13-delivery-report.png)
+Read the executor’s completion report and verify the integrated branch. For a shared checkout use `kander start report <task-id>` to inspect the final report, predecessor cleanup and recovery status.
 
 本地启动服务，在浏览器打开 `http://127.0.0.1:8000`，就能看到最终交付的现代风格 Todo 应用，支持添加、筛选、编辑、删除与 SQLite 持久化：
 
 ![浏览器中运行最终交付的 Todo 应用](images/getting-started/14-todo-app-result.png)
 
-验证没问题后，直接在编排会话里继续下达指令，推进后续待办卡。比如启动“SQLite 稳定后删除纯文本存储”那张清理卡，并遣散已完成任务的 Agent 会话：
-
-![在编排会话中启动后续清理卡并遣散已完成任务的 Agent](images/getting-started/15-orchestrator-followup.png)
+Authorize follow-up work separately. Confirm the owning host and terminal state before dismissing a finished executor.
 
 走完这 5 张卡，你拿到的不只是一个能用的 SQLite 版 Todo 应用，还包括：
 
-- 干净的 Git 历史：从 `git log --graph` 可以一眼看出，脚手架与纯前端先串行打底，随后现代主题与后端组分叉并行。每轮独立审核拦下来的修复也都有清晰提交，最后干净合回 `main`。不会留下一坨几千行的“AI 一把梭”提交：
+- `git log --graph` shows the independent commits and integrations in the target branch.
 
 ![git log --graph 展示并行分支、独立审核修复与干净合入主干的完整提交历史](images/getting-started/16-git-log.png)
 

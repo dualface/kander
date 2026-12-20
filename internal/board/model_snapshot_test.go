@@ -112,8 +112,6 @@ func recycleModelStore(s *Store) bool {
 type modelWireCursor struct {
 	State         string
 	Revision      uint64
-	DispatchID    string
-	Epoch         uint64
 	FenceRecordID string
 	FenceCycle    string
 	FenceLauncher bool
@@ -203,8 +201,6 @@ func packModelWorld(w *modelWorld) modelWireWorld {
 			wm.Launcher = &modelWireCursor{
 				State:         m.launcher.state,
 				Revision:      m.launcher.revision,
-				DispatchID:    m.launcher.auth.DispatchID,
-				Epoch:         m.launcher.auth.Epoch,
 				FenceRecordID: m.launcher.fence.RecordID,
 				FenceCycle:    m.launcher.fence.Cycle,
 				FenceLauncher: m.launcher.fence.launcher,
@@ -249,7 +245,6 @@ func unpackModelWorld(w modelWireWorld, root string) *modelWorld {
 			m.launcher = &modelCursor{
 				state:    wm.Launcher.State,
 				revision: wm.Launcher.Revision,
-				auth:     ExecutionAuthorization{DispatchID: wm.Launcher.DispatchID, Epoch: wm.Launcher.Epoch},
 				fence:    ExecutionFence{RecordID: wm.Launcher.FenceRecordID, Cycle: wm.Launcher.FenceCycle, launcher: wm.Launcher.FenceLauncher},
 			}
 		}

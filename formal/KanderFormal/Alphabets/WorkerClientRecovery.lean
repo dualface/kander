@@ -11,39 +11,21 @@ import KanderFormal.Proofs.ClientCredential
 import KanderFormal.Proofs.ClientRequestReceipt
 import KanderFormal.Proofs.ClientLocalGuards
 
-/-!
-Aggregate differential vector alphabets and registry entries for the
-worker/start-order/client-recovery machines. The worker machines cover
-handover, scheduling, guards, delivery and replay. Client machines cover
-credentials, request receipts, local guards, garbage collection admission and native resume.
-Lives in its own module so `Registry.lean` takes a single import and concat line.
--/
 namespace KanderFormal.Registry
 
-/-- Complete 13-event alphabet for `WorkerDelivery` (`depth := 5`, `maxTyped = 2`).
-Reaches `open`, `reserved`, `legacyReserved`, `typed`, `acked`, `rejected`,
-`finished`, `promptFailed`, pre-mark crash-and-resume, and post-mark crash
-suppression within `reachableWithin 4`. -/
 def workerDeliveryEvents : List Event :=
   [ ⟨"seedLegacy", []⟩,
     ⟨"reserve", []⟩,
     ⟨"resume", []⟩,
-    ⟨"recheckReject", []⟩,
     ⟨"abortBeforeMark", []⟩,
     ⟨"markDelivered", []⟩,
     ⟨"typePrompt", [boolV true]⟩,
     ⟨"typePrompt", [boolV false]⟩,
     ⟨"recordTyped", []⟩,
     ⟨"recordAck", []⟩,
-    ⟨"rejectProposal", []⟩,
     ⟨"holderFinish", []⟩,
     ⟨"workerRestart", []⟩ ]
 
-/-- Complete 10-event alphabet for `WorkerAnswerReplay` (`depth := 6`).
-Reaches all three answer kinds (`typed`/`result`/`rejection`), single-round
-`fallbackWait` -> `fallbackResolve` (both active-note re-open and holder-done
-drop), `closedRej` refusal, and `workerRestart` -> `rebuild` -> zero-mutation
-receipt replay within `reachableWithin 5`. -/
 def workerAnswerReplayEvents : List Event :=
   [ ⟨"submit", [enumV 0]⟩,
     ⟨"submit", [enumV 1]⟩,
@@ -56,11 +38,6 @@ def workerAnswerReplayEvents : List Event :=
     ⟨"workerRestart", []⟩,
     ⟨"rebuild", []⟩ ]
 
-/-- Curated 13-event alphabet for `ClientCredential` (`depth := 5`, `maxGen = 2`).
-Covers zero/stale/same-exec `saveNew`, `saveSuccessor` advancing `headGen` and
-clearing `latestPointsHere`, `mergeWrite` identity/compatibility refusals and
-monotonic fact/session upgrades, and `remove` from both `absent` and `active`
-plus `opts.Check` / identity refusals within `reachableWithin 4`. -/
 def clientCredentialEvents : List Event :=
   let t := boolV true
   let x := boolV false
@@ -78,13 +55,6 @@ def clientCredentialEvents : List Event :=
     ⟨"remove", [t, t, t]⟩,
     ⟨"remove", [t, t, x]⟩ ]
 
-/-- Curated 14-event alphabet for `ClientRequestReceipt` (`depth := 5`, `maxKey = 2`).
-Covers zero-key/zero-input refusal, pending key+input freeze under `beginSend(2,2)`
-and `beginSend(2,1)`, `beginRecover` refusal outside `pending`,
-`inspectHit(true/false)`, `inspectMiss` resend with frozen key+input,
-`sendOk(true/false)`, `sendLostAfterCommit` recovery, `sendKnownFail`,
-`sendTransient`, and fresh `beginSend` after `complete`/`failed` within
-`reachableWithin 4`. -/
 def clientRequestReceiptEvents : List Event :=
   [ ⟨"beginSend", [natV 0, natV 1]⟩,
     ⟨"beginSend", [natV 1, natV 0]⟩,
@@ -101,9 +71,6 @@ def clientRequestReceiptEvents : List Event :=
     ⟨"sendKnownFail", []⟩,
     ⟨"sendTransient", []⟩ ]
 
-/-- Depth one covers all Boolean combinations at entry. Replay each later
-stage with every argument tuple on a successful prefix too. This avoids
-enumerating the fourth power of the 822-event alphabet. -/
 def clientGCAdmissionTraces : List (List Event) :=
   let t := boolV true
   let f := boolV false

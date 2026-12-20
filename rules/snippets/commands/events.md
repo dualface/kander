@@ -2,13 +2,13 @@
 
 ## Purpose and users
 
-Queries persisted Protocol 11 event history and tails live server event streams read-only. Used by users, scripts, and integrations without triggering project registration or service startup.
+Queries persisted Protocol 17 event history and tails live server event streams read-only. Used by users, scripts, and integrations without triggering project registration or service startup.
 
 ## Syntax
 
 ```text
-kander events list [--server <URL>] [--project <name-or-id>]... [--all-projects] [--type <pattern>]... [--task <task-id>] [--group <group-id>] [--since <RFC3339>] [--until <RFC3339>] [--after-seq <N>] [--before-seq <N>] [--order <asc|desc>] [--limit <N>]
-kander events tail [--server <URL>] [--project <name-or-id>]... [--all-projects] [--type <pattern>]... [--task <task-id>] [--group <group-id>] [--cursor <epoch:seq>] [--since <RFC3339>] [--limit <N>] [--timeout <SECONDS>]
+kander events list [--server <URL>] [--project <name-or-id>]... [--all-projects] [--type <pattern>]... [--task <task-id>] [--since <RFC3339>] [--until <RFC3339>] [--after-seq <N>] [--before-seq <N>] [--order <asc|desc>] [--limit <N>]
+kander events tail [--server <URL>] [--project <name-or-id>]... [--all-projects] [--type <pattern>]... [--task <task-id>] [--cursor <epoch:seq>] [--since <RFC3339>] [--limit <N>] [--timeout <SECONDS>]
 ```
 
 ## Arguments
@@ -20,7 +20,6 @@ kander events tail [--server <URL>] [--project <name-or-id>]... [--all-projects]
 - `--all-projects`: query or stream events across all projects via the global `/api/v1/events*` routes; mutually exclusive with `--project`.
 - `--type <pattern>`: canonical event type (for example `task.moved`) or `<domain>.*` wildcard; repeatable or comma-separated up to 64 values.
 - `--task <task-id>`: filter events to one task ID.
-- `--group <group-id>`: filter events to one task group ID.
 - `--since <RFC3339>`: lower RFC 3339 / RFC 3339Nano timestamp bound (inclusive); on `tail`, replays historical matching events from this time before seamlessly handing off to the live stream; mutually exclusive with `--cursor`.
 - `--until <RFC3339>`: upper RFC 3339 / RFC 3339Nano timestamp bound (inclusive) for `list`; must not precede `--since`.
 - `--after-seq <N>`: return events with `seq > N` on `list`; requires `--order asc` and is mutually exclusive with `--before-seq`.
@@ -48,18 +47,18 @@ kander events tail --all-projects --since 2026-12-17T00:00:00Z --limit 5 --timeo
 
 ## Preconditions
 
-- A reachable Protocol 11 Kander server.
+- A reachable Protocol 17 Kander server.
 - Without `--project` or `--all-projects`, the current checkout must be bound to a service project (`kander init`). Passing `--project` or `--all-projects` works from any directory without a project binding.
 
 ## Effects
 
 - Strictly read-only: never invokes project registration, never creates `<client-home>/client-id`, never auto-starts `kander server` or `kander worker`, and skips startup version-refresh rule writes.
 - Single-project targets (default bound project or one `--project`) derive the project ID locally and call `/api/v1/projects/{id}/events*` to respect per-project embedder authorization. Multiple `--project` values or `--all-projects` call `/api/v1/events*`.
-- On `tail`, omitting both `--cursor` and `--since` anchors to the live head without emitting `event_stream_reset`. Subsequent server cursor resets emit an `event_stream_reset` notice and continue from the new cursor. Transient transport errors reconnect silently with bounded exponential backoff (`250ms` to `5s`). `--task`, `--group`, and `--type` are sent to the server and also defensively filtered client-side.
+- On `tail`, omitting both `--cursor` and `--since` anchors to the live head without emitting `event_stream_reset`. Subsequent server cursor resets emit an `event_stream_reset` notice and continue from the new cursor. Transient transport errors reconnect silently with bounded exponential backoff (`250ms` to `5s`).
 
 ## Distributed project
 
-`kander events` reads the server's durable Protocol 11 event store directly over `/api/v1/projects/{id}/events*` or `/api/v1/events*` using a static read-only client identity without writing host-private state.
+`kander events` reads the server's durable Protocol 17 event store directly over `/api/v1/projects/{id}/events*` or `/api/v1/events*` using a static read-only client identity without writing host-private state.
 
 ## Output
 
@@ -73,4 +72,4 @@ A `handoff.finish_changed` event carries `summary` and `report_command` for the 
 
 - Invalid flag values (`--server`, `--project`, `--type`, `--since`, `--until`, `--after-seq`, `--before-seq`, `--order`, `--limit`, `--cursor`, `--timeout`), too many filter values, conflicting combinations (`--project` with `--all-projects`, `--after-seq` with `--before-seq`, `--after-seq` with `--order desc`, `--before-seq` with `--order asc`, `--since` after `--until`, `--cursor` with `--since`), duplicate once-only flags, or unexpected positional arguments exit `2` (`usage`).
 - Omitting both `--project` and `--all-projects` in an unbound checkout exits `1` (`not_configured`).
-- Servers below Protocol 11 exit `1` (`protocol_incompatible`); unreachable servers or authorization errors exit `1` with the corresponding classified code.
+- Servers incompatible with Protocol 17 exit `1` (`protocol_incompatible`); unreachable servers or authorization errors exit `1` with the corresponding classified code.

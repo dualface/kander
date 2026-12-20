@@ -2,7 +2,7 @@
 
 ## Purpose and users
 
-Reads and withdraws the start orders `kander start --host` creates: the request that a named host starts a `todo/` card. Used by the user and by an orchestrator after `kander start --host` ended without a final state.
+Reads and withdraws the start orders `kander start --host` creates: the request that a named host starts a `todo/` card.
 
 ## Syntax
 

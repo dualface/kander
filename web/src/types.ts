@@ -77,7 +77,6 @@ export interface Card {
   difficulty?: string;
   risk?: string;
   scale?: string;
-  task_group?: string;
   owner?: string;
   submitter?: string;
   assignee?: string;

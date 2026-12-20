@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -26,7 +27,7 @@ func rawGET(t *testing.T, baseURL, clientID, path string) (int, []byte) {
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, baseURL+path, nil)
 	testassert.NoErr(t, err)
 
-	req.Header.Set(api.HeaderProtocol, "8")
+	req.Header.Set(api.HeaderProtocol, strconv.Itoa(api.ProtocolVersion))
 	req.Header.Set(api.HeaderClientID, clientID)
 	resp, err := http.DefaultClient.Do(req)
 	testassert.NoErr(t, err)
@@ -291,12 +292,11 @@ type taskFullViewSnapshot struct {
 	execRec     board.ExecutionRecord
 	standing    board.ExecutionStanding
 	requests    []api.CollabRequest
-	group       api.GroupView
 	checkResult api.CheckResult
 	snapshot    api.BoardSnapshot
 }
 
-func captureTaskFullViewSnapshot(t *testing.T, p *client.Project, groupID, taskID string, own client.Claim) taskFullViewSnapshot {
+func captureTaskFullViewSnapshot(t *testing.T, p *client.Project, taskID string, own client.Claim) taskFullViewSnapshot {
 	t.Helper()
 	ctx := t.Context()
 	info, err := p.Info(ctx)
@@ -326,16 +326,13 @@ func captureTaskFullViewSnapshot(t *testing.T, p *client.Project, groupID, taskI
 	reqs, err := p.Requests(ctx, taskID)
 	testassert.NoErr(t, err, "snap Requests")
 
-	grp, err := p.Group(ctx, groupID)
-	testassert.NoErr(t, err, "snap Group")
-
 	chk, err := p.Check(ctx, api.CheckQuery{})
 	testassert.NoErr(t, err, "snap Check")
 
 	snap, err := p.Snapshot(ctx, api.SnapshotQuery{})
 	testassert.NoErr(t, err, "snap Snapshot")
 
-	return taskFullViewSnapshot{info: info, policy: pol, list: list.Tasks, show: show, doc: doc, decisions: decs, execRec: execRec, standing: execState.Standing, requests: reqs, group: grp, checkResult: chk, snapshot: snap}
+	return taskFullViewSnapshot{info: info, policy: pol, list: list.Tasks, show: show, doc: doc, decisions: decs, execRec: execRec, standing: execState.Standing, requests: reqs, checkResult: chk, snapshot: snap}
 }
 
 func testRWTaskClaimViewVsVisibleClaimAndExecutionState(t *testing.T) {
@@ -345,22 +342,16 @@ func testRWTaskClaimViewVsVisibleClaimAndExecutionState(t *testing.T) {
 	other := f.project("host-b")
 
 	polRev := putPolicy(t, p, branchPolicy("main-develop"))
-	req := groupRequest(t, p)
-	req.PolicyRevision, req.BranchMode = polRev, "main-only"
-	testassert.NoErr(t, testassert.ErrOf(p.ClaimGroup(ctx, "rw-claim-group", req.Request.GroupID, req, nil)))
-
-	memberID := req.Request.Members[0]
-
-	_ = putPolicy(t, p, branchPolicy("main-only"))
+	memberID := todoTask(t, p, "refinement").TaskID
 	grant, err := p.Claim(ctx, "rw-claim-member", memberID, api.ClaimRequest{BranchMode: "main-only", PolicyRevision: polRev, ClientID: "host-a", ExecutionID: "rw-exec-1", Owner: "claude", Start: &api.StartInput{Session: "claude rw-session", Window: "tmux:$1:@1:%1"}})
 	testassert.NoErr(t, err)
 
 	own := client.Claim{Token: grant.Token, Generation: grant.Claim.Generation}
 
 	shown, err := p.Show(ctx, memberID)
-	testassert.False(t, err != nil || shown.Claim == nil || shown.Claim.BranchSnapshot == nil || shown.Claim.BranchSnapshot.Scope != api.BranchSnapshotGroup || shown.Claim.BranchSnapshot.BranchMode != "main-develop", "GET /tasks/{task} claimView did not resolve group BranchSnapshot: %+v %v", shown.Claim, err)
+	testassert.False(t, err != nil || shown.Claim == nil || shown.Claim.BranchSnapshot == nil || shown.Claim.BranchSnapshot.Scope != api.BranchSnapshotTask || shown.Claim.BranchSnapshot.BranchMode != "main-develop", "GET /tasks/{task} claimView did not resolve task BranchSnapshot: %+v %v", shown.Claim, err)
 
-	listed, err := p.ListWithOptions(ctx, api.TaskListOptions{Group: req.Request.GroupID})
+	listed, err := p.ListWithOptions(ctx, api.TaskListOptions{})
 	testassert.NoErr(t, err)
 
 	var listedMember *api.TaskSummary
@@ -370,7 +361,7 @@ func testRWTaskClaimViewVsVisibleClaimAndExecutionState(t *testing.T) {
 			break
 		}
 	}
-	testassert.False(t, listedMember == nil || listedMember.Claim == nil || listedMember.Claim.BranchSnapshot != nil, "GET /tasks visibleClaim unexpectedly inherited group BranchSnapshot: %+v", listedMember)
+	testassert.False(t, listedMember == nil || listedMember.Claim == nil || listedMember.Claim.BranchSnapshot == nil, "GET /tasks visibleClaim missing task BranchSnapshot: %+v", listedMember)
 
 	execRec, err := p.ExecutionRecord(ctx, memberID)
 	testassert.False(t, err != nil || execRec.TaskID != memberID || execRec.Session != "claude rw-session" || execRec.Status != board.ExecutionPending, "GET /execution/record: %+v %v", execRec, err)
@@ -396,11 +387,11 @@ func testRWTaskClaimViewVsVisibleClaimAndExecutionState(t *testing.T) {
 	testassert.NoErr(t, err)
 	testassert.NoErr(t, testassert.ErrOf(p.PutDocument(ctx, "rw-intervening-doc", memberID, api.Document{Path: "spec.md", Text: staleDoc.Text + "\n<!-- intervening-write -->\n", ExpectedRevision: staleShow.Revision}, &own)), "intervening PutDocument failed")
 
-	fullBeforeRefusal := captureTaskFullViewSnapshot(t, p, req.Request.GroupID, memberID, own)
+	fullBeforeRefusal := captureTaskFullViewSnapshot(t, p, memberID, own)
 	_, err = p.PutDocument(ctx, "rw-stale-doc", memberID, api.Document{Path: "spec.md", Text: staleDoc.Text + "\n<!-- stale-attempt -->\n", ExpectedRevision: staleShow.Revision}, &own)
 
 	expectCode(t, err, api.CodeRevisionConflict)
-	fullAfterRefusal := captureTaskFullViewSnapshot(t, p, req.Request.GroupID, memberID, own)
+	fullAfterRefusal := captureTaskFullViewSnapshot(t, p, memberID, own)
 	testassert.DeepEq(t, fullAfterRefusal, fullBeforeRefusal, "refused stale PutDocument mutated one or more read views:\nbefore: %+v\nafter:  %+v", fullBeforeRefusal, fullAfterRefusal)
 	testassert.NoErr(t, testassert.ErrOf(p.PutDocument(ctx, "rw-fresh-doc", memberID, api.Document{Path: "spec.md", Text: fullAfterRefusal.doc.Text + "\n<!-- rw-refreshed -->\n", ExpectedRevision: fullAfterRefusal.show.Revision}, &own)))
 
@@ -473,7 +464,7 @@ func testRWTaskClaimViewVsVisibleClaimAndExecutionState(t *testing.T) {
 	}), "authoritative sqlite read")
 	testassert.False(t, chk.Code != wantCode || chk.Output != wantOut || !slices.Equal(chk.Diagnostics, wantErrs), "POST /check != authoritative board.CheckBoard:\n got: code=%d output=%q diagnostics=%v\nwant: code=%d output=%q diagnostics=%v", chk.Code, chk.Output, chk.Diagnostics, wantCode, wantOut, wantErrs)
 
-	snap, err := p.Snapshot(ctx, api.SnapshotQuery{Groups: []string{req.Request.GroupID}})
+	snap, err := p.Snapshot(ctx, api.SnapshotQuery{})
 	testassert.NoErr(t, err, "POST /snapshot")
 
 	wantView, err := board.CaptureView(scannedAuth, "project:"+p.ID())
@@ -517,9 +508,4 @@ func testRWTaskClaimViewVsVisibleClaimAndExecutionState(t *testing.T) {
 	}
 	testassert.DeepEq(t, snap.Claims, wantClaims, "POST /snapshot Claims != persisted claim files:\n got: %+v\nwant: %+v", snap.Claims, wantClaims)
 
-	grpView, err := p.Group(ctx, req.Request.GroupID)
-	testassert.NoErr(t, err, "GET /groups/{group} for snapshot comparison")
-
-	wantCoord := map[string]api.CoordinatorSummary{req.Request.GroupID: {GroupID: req.Request.GroupID, Claim: grpView.Claim, Revision: grpView.Checkpoint.Revision, Epoch: grpView.Checkpoint.Authority.Epoch, ContentHash: grpView.Checkpoint.ContentHash}}
-	testassert.DeepEq(t, snap.Coordinators, wantCoord, "POST /snapshot Coordinators != GET /groups projection:\n got: %+v\nwant: %+v", snap.Coordinators, wantCoord)
 }

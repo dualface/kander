@@ -47,8 +47,7 @@ func TestRequiredEntrancesUseInjectedDefaultServer(t *testing.T) {
 	task := "20261114-default-service-task"
 	for _, args := range [][]string{
 		{"check"}, {"notify", task, "--message", "continue"}, {"resume", task, "--message", "continue"}, {"dismiss", task},
-		{"subscribe", "--watch", task}, {"review", "progress", t.TempDir(), task}, {"orchestrate", "--message", "continue", task},
-		{"coordinator", "show", "20261114-default-group"}, {"dispatch", "show", task, "round"},
+		{"subscribe", "--watch", task}, {"review", "progress", t.TempDir(), task},
 	} {
 		requests.Store(0)
 		result := runKander(t, args...)

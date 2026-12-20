@@ -419,7 +419,7 @@ func TestBatchWithADeliveryKeepsTheStrictClosureChecks(t *testing.T) {
 	})
 }
 
-func TestTaskGroupBatchWithNoDeliveryClosesAfterItsPredecessor(t *testing.T) {
+func TestBatchWithNoDeliveryClosesAfterItsPredecessor(t *testing.T) {
 	h, root, _ := archiveHarness(t)
 	planNoDelivery(t, h, naBatch("first", "", h.base, h.head), naBatch("second", "first", h.head, h.head))
 	commandOK(t, "close", h.repo, closeFile(t, h, root, "first"))

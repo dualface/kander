@@ -108,10 +108,10 @@ func projectLedgerAt(s Snapshot, l executionLedger, base *ledgerBase) (*ledgerKe
 	if cur != nil {
 		var ok bool
 		if st.Kind, ok = kernelKinds[cur.Kind]; !ok {
-			return nil, coordinatorError("execution record kind")
+			return nil, recordConflict("execution record kind")
 		}
 		if st.Status, ok = kernelStatuses[cur.Status]; !ok {
-			return nil, coordinatorError("execution record status")
+			return nil, recordConflict("execution record status")
 		}
 		st.Record, st.RecRev = shift(record, k.base.record), k.at(recRev)
 		if len(l.chain) == l.synthesized && st.Col == executionledger.ColTodo {
@@ -121,7 +121,7 @@ func projectLedgerAt(s Snapshot, l executionLedger, base *ledgerBase) (*ledgerKe
 	k.state = st
 	var ok bool
 	if k.params, ok = ledgerParams(st); !ok {
-		return nil, coordinatorError("execution ledger out of range")
+		return nil, recordConflict("execution ledger out of range")
 	}
 	return k, nil
 }

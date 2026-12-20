@@ -20,7 +20,7 @@ var vectorEvents = []Event{
 	Leave{G: 1, Tg: 1, Terminate: true}, Release{G: 1, Tg: 1}, Rollback{G: 1, Tg: 1}, Takeover{Expected: 1, Fresh: true},
 	Takeover{Expected: 1, Fresh: true, Restart: true, G: 1, Tg: 1}, Takeover{Fresh: true},
 	Takeover{Expected: 2, Fresh: true}, Expire{}, Pending{Moved: true}, Pending{}, Reconcile{Owner: true}, Reconcile{},
-	Audit{Expected: 1, Fresh: true}, Audit{Fresh: true}, Audit{Expected: 1}, Startup{}, Standing{G: 1}, Standing{G: 2},
+	Startup{}, Standing{G: 1}, Standing{G: 2},
 }
 
 func encodeParams(p Params) string {
@@ -60,8 +60,6 @@ func encodeEvent(e Event) string {
 		return vectortest.Event("pending", "moved", vectortest.Bool(ev.Moved))
 	case Reconcile:
 		return vectortest.Event("reconcile", "owner", vectortest.Bool(ev.Owner))
-	case Audit:
-		return vectortest.Event("audit", "expected", vectortest.Uint(ev.Expected), "fresh", vectortest.Bool(ev.Fresh))
 	case Startup:
 		return vectortest.Event("startup")
 	case Standing:

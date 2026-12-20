@@ -11,6 +11,7 @@ import (
 )
 
 type ProjectService interface {
+	ReviewRange(context.Context, string) (board.ReviewGitEdge, error)
 	FinishHandoff(context.Context, string, string, api.HandoffFinishRequest) (api.HandoffFinish, error)
 	TaskHandoff(context.Context, string) (api.TaskHandoffView, error)
 	CommitHandoff(context.Context, string, string, api.HandoffCommitRequest, client.Claim) (api.HandoffCommitResult, error)
@@ -22,7 +23,7 @@ type ProjectService interface {
 	Integration(context.Context, string) (api.Integration, error)
 	TaskIntegration(context.Context, string) (api.Integration, error)
 	TaskEvidenceCleanup(context.Context, string) (api.EvidenceCleanup, error)
-	GroupEvidenceCleanup(context.Context, string) (api.EvidenceCleanup, error)
+
 	IntegrationExecution(context.Context, string, string) (api.Integration, error)
 	IntegrationObservation(context.Context, string) (api.IntegrationObservation, error)
 	ClaimIntegration(context.Context, string, api.IntegrationRequest, client.Claim) (api.IntegrationGrant, error)
@@ -33,17 +34,7 @@ type ProjectService interface {
 	ExecutionState(context.Context, string, client.Claim) (api.ExecutionState, error)
 	PublishDelivery(context.Context, string, api.DeliveryEvidence, client.Claim) (api.DeliveryEvidence, error)
 	Delivery(context.Context, string, string) (api.DeliveryEvidence, error)
-	Dispatch(context.Context, string, string) (board.Dispatch, error)
-	DispatchAction(context.Context, string, string, string, api.DispatchCommand, client.Claim) (board.Dispatch, error)
-	DispatchRange(context.Context, string) (board.ReviewGitEdge, error)
-	ValidateDispatch(context.Context, string, string) error
-	ObserveGroup(context.Context, string, string, api.AgentObservation, client.Claim) (api.Renewal, error)
-	ReleaseGroup(context.Context, string, string, api.GroupRelease, client.Claim) (api.Renewal, error)
-	Group(context.Context, string) (api.GroupView, error)
-	ClaimGroup(context.Context, string, string, api.GroupClaim, *client.Claim) (api.GroupGrant, error)
-	RenewGroup(context.Context, string, client.Claim) (api.Renewal, error)
-	CoordinatorFacts(context.Context, string, board.CoordinatorReconcile) ([]board.CoordinatorGitFacts, error)
-	CoordinatorAction(context.Context, string, string, string, any, client.Claim) (board.CoordinatorCheckpoint, error)
+
 	Check(context.Context, api.CheckQuery) (api.CheckResult, error)
 	Snapshot(context.Context, api.SnapshotQuery) (api.BoardSnapshot, error)
 	ObserveAgent(context.Context, string, string, api.AgentObservation, client.Claim) (api.ClaimView, error)

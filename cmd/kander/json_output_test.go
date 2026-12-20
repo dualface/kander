@@ -29,10 +29,8 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/server"
-	"github.com/dualface/kander/v2/rules"
 )
 
-// jsonLine parses text as exactly one JSON object and a newline.
 func jsonLine(t *testing.T, text string) map[string]any {
 	t.Helper()
 	var object map[string]any
@@ -42,8 +40,6 @@ func jsonLine(t *testing.T, text string) map[string]any {
 	return object
 }
 
-// requireResult checks a successful --json run: exit status 0, an empty stderr, one JSON object
-// on stdout that holds every named field.
 func requireResult(t *testing.T, r commandResult, what string, fields ...string) map[string]any {
 	t.Helper()
 	if r.code != 0 || r.stderr != "" {
@@ -58,8 +54,6 @@ func requireResult(t *testing.T, r commandResult, what string, fields ...string)
 	return object
 }
 
-// requireFailure checks a failed --json run: the exit status, an empty stdout, one error object
-// on stderr with the given code. It returns the object of the error.
 func requireFailure(t *testing.T, r commandResult, what, code string, status int) map[string]any {
 	t.Helper()
 	if r.code != status || r.stdout != "" {
@@ -81,8 +75,6 @@ func TestJSONIsRefusedWhereItHasNoMeaning(t *testing.T) {
 	}
 }
 
-// list --mobile no longer exists: it is an unknown flag with or without --json, wherever the
-// global flag stands.
 func TestJSONListMobileIsAnUnknownFlag(t *testing.T) {
 	t.Chdir(t.TempDir())
 	t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))
@@ -99,8 +91,6 @@ func TestJSONListMobileIsAnUnknownFlag(t *testing.T) {
 	}
 }
 
-// Every command refuses an argument error with the error object when --json is given, wherever
-// the flag stands, and without a project binding or a server.
 func TestJSONUsageErrorOfEveryLeafCommand(t *testing.T) {
 	t.Chdir(t.TempDir())
 	t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))
@@ -130,7 +120,6 @@ func TestJSONMessageFollowsLanguageAndCodeStays(t *testing.T) {
 	if en["message"] != "" && en["message"] == zh["message"] || zh["message"] != config.Text("remote.not_configured") {
 		t.Fatalf("messages: en=%v cn=%v", en["message"], zh["message"])
 	}
-	// The exit status is the one of the text form.
 	if text := runKander(t, "show", "20261118-sample-task"); text.code != english.code {
 		t.Fatalf("text exit=%d, json exit=%d", text.code, english.code)
 	}
@@ -143,17 +132,13 @@ func TestJSONFailuresHaveTheirStableCodes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The service answers a document that does not exist with its API code, and the exit status of
-	// the text form is the same.
 	r := runKander(t, "show", "--json", "--document", "missing.md", task.TaskID)
 	detail := requireFailure(t, r, "missing document", api.CodeNotFound, 1)
 	if text := runKander(t, "show", "--document", "missing.md", task.TaskID); text.code != r.code || !strings.Contains(text.stderr, detail["message"].(string)) {
 		t.Fatalf("text form: %+v", text)
 	}
-	// The service answers with an API error that carries no board code.
 	r = runKander(t, "request", "answer", "--json", task.TaskID, "request-1", "done")
 	requireFailure(t, r, "answer without a claim", api.CodeHeldByOther, 1)
-	// A stale revision is a board rejection: the code is the board code.
 	file := filepath.Join(t.TempDir(), "spec.md")
 	if err := os.WriteFile(file, []byte(task.Text), 0o600); err != nil {
 		t.Fatal(err)
@@ -161,7 +146,6 @@ func TestJSONFailuresHaveTheirStableCodes(t *testing.T) {
 	r = runKander(t, "update", "--json", task.TaskID, "--document", "spec.md", "--file", file, "--expect-revision", strconv.Itoa(int(task.Revision)+7))
 	requireFailure(t, r, "stale revision", "board.transaction_conflict", 1)
 
-	// The service does not answer.
 	cfg.Server.URL = "http://127.0.0.1:1"
 	if _, err := config.Save(cfg); err != nil {
 		t.Fatal(err)
@@ -173,7 +157,6 @@ func TestJSONFailuresHaveTheirStableCodes(t *testing.T) {
 	}
 }
 
-// The commands that read or write a card, with and without a claim, print their result object.
 func TestJSONBoardCommands(t *testing.T) {
 	session, _ := moveServiceFixture(t)
 	t.Setenv(config.EnvLang, "en")
@@ -193,7 +176,6 @@ func TestJSONBoardCommands(t *testing.T) {
 	if bound["project_name"] != "command-fixture" {
 		t.Fatalf("init: %v", bound)
 	}
-	// The project policy: initialized once, after which no command carries the unset remark.
 	policy := requireResult(t, runKander(t, "policy", "init", "--yes", "--json"), "policy init", "epoch", "revision", "values")
 	if policy["revision"] != float64(1) {
 		t.Fatalf("policy init: %v", policy)
@@ -227,7 +209,6 @@ func TestJSONBoardCommands(t *testing.T) {
 		t.Fatalf("show --document: %v", document)
 	}
 
-	// update takes a file and the revision, and prints the new one.
 	task, err := session.Project.Show(t.Context(), id)
 	if err != nil {
 		t.Fatal(err)
@@ -252,14 +233,12 @@ func TestJSONBoardCommands(t *testing.T) {
 	if claimed["state"] != "working" {
 		t.Fatalf("claim: %v", claimed)
 	}
-	// guard-write allows a write that is not on a card, and reports the absolute path.
 	guard := requireResult(t, runKander(t, "guard-write", "--json", "notes.txt"), "guard-write", "path", "allowed")
 	if guard["allowed"] != true || !filepath.IsAbs(guard["path"].(string)) {
 		t.Fatalf("guard-write: %v", guard)
 	}
 
-	// Collaboration requests: a proposal, the list, the request itself and the holder's answer.
-	sent := requireResult(t, runKander(t, "request", "--json", id, "sync", "please", "sync"), "request", "id", "status", "target_generation")
+	sent := requireResult(t, runKander(t, "request", "--json", id, "note", "status", "please"), "request", "id", "status", "target_generation")
 	requestID := sent["id"].(string)
 	requests := requireResult(t, runKander(t, "request", "list", "--json", id), "request list", "requests")
 	if got, _ := requests["requests"].([]any); len(got) != 1 {
@@ -276,17 +255,13 @@ func TestJSONBoardCommands(t *testing.T) {
 		t.Fatalf("request answer: %v", answered)
 	}
 
-	// Without --json a move into done keeps the location on stdout and the report on stderr; with it the
-	// report is a field and stderr is empty.
 	closeNonGitFixturePlan(t, session, task)
-	// A card started after the residual ledger's activation needs its completion record before done.
 	requireResult(t, runKander(t, "residual", "record", "--json", id, "--none"), "residual record", "task_id", "items")
 	finished := requireResult(t, runKander(t, "move", "--json", id, "done", "--result", "completed"), "move done", "task_id", "state", "completion_report")
 	if finished["state"] != "done" || !strings.Contains(finished["completion_report"].(string), "# Kanban Task Completion Report") {
 		t.Fatalf("done: %v", finished)
 	}
 
-	// pick: a backlog card named on the command line; the selection prompt is refused.
 	other := requireResult(t, runKander(t, "new", "--json", "--difficulty", "standard", "--risk", "low", "--scale", "S", "chore", "pick-output", "Pick"), "new", "task_id")["task_id"].(string)
 	var pickedCard api.Task
 	if pickedCard, err = session.Project.Show(t.Context(), other); err != nil {
@@ -304,48 +279,6 @@ func TestJSONBoardCommands(t *testing.T) {
 	}
 }
 
-// A bound move prints the same object with and without --json, plus the report field with it.
-func TestJSONBoundMoveAndDispatch(t *testing.T) {
-	session, _ := moveServiceFixture(t)
-	task, err := session.Project.NewTask(t.Context(), "", api.NewTask{Type: "chore", Slug: "bound-json", Title: "Bound JSON", Language: "en"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	task = readyServiceCard(t, session, task)
-	credential, _, err := session.Credential(task.TaskID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	input := board.DispatchInput{ID: "json-round", TaskID: task.TaskID, Kind: "sync", Base: strings.Repeat("a", 40), Message: "Synchronize"}
-	dispatch, err := session.Project.DispatchAction(t.Context(), "prepare-json", task.TaskID, "prepare", api.DispatchCommand{Input: &input, CardRevision: task.Revision}, *credential.Claim())
-	if err != nil {
-		t.Fatal(err)
-	}
-	epoch := strconv.FormatUint(dispatch.Authorization.Epoch, 10)
-	// The prompt that Kander generates for the executing agent names the field it has to read.
-	prompt, err := rules.File("templates/prompt/dispatch.md")
-	if err != nil || !strings.Contains(string(prompt), "replayed=false") {
-		t.Fatalf("the dispatch prompt does not name the replayed field: %v", err)
-	}
-	for _, replayed := range []bool{false, true} {
-		got := requireResult(t, runKander(t, "move", "--json", task.TaskID, "working", "--dispatch-id", dispatch.Input.ID, "--execution-epoch", epoch), "bound move", "dispatch", "replayed")
-		if got["replayed"] != replayed {
-			t.Fatalf("bound move: %v", got)
-		}
-	}
-	shown := requireResult(t, runKander(t, "dispatch", "show", "--json", task.TaskID, dispatch.Input.ID), "dispatch show", "intent", "state")
-	if shown["state"] != string(board.DispatchAccepted) {
-		t.Fatalf("dispatch show: %v", shown)
-	}
-	// The output is the same without --json.
-	text := runKander(t, "dispatch", "show", task.TaskID, dispatch.Input.ID).require(t, "dispatch show")
-	if jsonLine(t, text.stdout)["state"] != string(board.DispatchAccepted) {
-		t.Fatalf("text form: %s", text.stdout)
-	}
-}
-
-// A card goes through start, check, notify, resume and dismiss with --json. The terminal is the
-// fake multiplexer of the definition tests.
 func TestJSONLaunchLifecycle(t *testing.T) {
 	fixture := fakeMuxFixture(t)
 	service, state := fixture.service, fixture.state
@@ -373,7 +306,6 @@ func TestJSONLaunchLifecycle(t *testing.T) {
 	}
 	waitPaneDelivered(t, state, "p1", "kander request show "+id)
 
-	// A takeover needs a confirmed stop of the first container and an explicit decision.
 	if err := os.RemoveAll(filepath.Join(state, "panes", "p1")); err != nil {
 		t.Fatal(err)
 	}
@@ -383,7 +315,6 @@ func TestJSONLaunchLifecycle(t *testing.T) {
 		t.Fatalf("resume: %v", resumed)
 	}
 
-	// dismiss closes the container of a card that is archived.
 	dismissed := readyCard(t, "json-dismiss")
 	requireResult(t, runKander(t, "start", "--json", "--launcher", "fakemux", dismissed), "start for dismiss", "task_id")
 	runKander(t, "move", dismissed, "archived", "--result", "cancelled", "--reason", "fixture", "--decision", "test").require(t, "archive")
@@ -392,15 +323,8 @@ func TestJSONLaunchLifecycle(t *testing.T) {
 		t.Fatalf("dismiss: %v", result)
 	}
 
-	// orchestrate hands cards in todo to one orchestrator session.
-	planned := readyCard(t, "json-orchestrate")
-	orchestrated := requireResult(t, runKander(t, "orchestrate", "--json", "--launcher", "fakemux", "--message", "go", planned), "orchestrate", "agent", "launcher", "address", "tasks")
-	if tasks, _ := orchestrated["tasks"].([]any); len(tasks) != 1 || tasks[0] != planned || orchestrated["launcher"] != "fakemux" {
-		t.Fatalf("orchestrate: %v", orchestrated)
-	}
 }
 
-// A form that needs a terminal is refused before it has any effect.
 func TestJSONInteractiveFormsAreRefusedWithoutEffects(t *testing.T) {
 	fixture := fakeMuxFixture(t)
 	id := readyCard(t, "json-interactive")
@@ -410,24 +334,18 @@ func TestJSONInteractiveFormsAreRefusedWithoutEffects(t *testing.T) {
 		t.Fatal(err)
 	}
 	forms := map[string][]string{
-		"install":                  {"install", "--json"},
-		"uninstall without --yes":  {"uninstall", "--json"},
-		"pick without a task":      {"pick", "--json"},
-		"start without a task":     {"start", "--json"},
-		"start with foreground":    {"start", "--json", "--launcher", "foreground", id},
-		"start with console":       {"start", "--json", "--launcher", "console", id},
-		"orchestrate with console": {"orchestrate", "--json", "--launcher", "console", "--message", "go", id},
-		"resume with foreground":   {"resume", "--json", "--agent", "claude", "--decision", "test", "--message", "go", "--launcher", "foreground", id},
-		"issue triage foreground":  {"issue", "triage", "--json", "--launcher", "foreground", "42"},
-		"issue result foreground":  {"issue", "result", "--json", "--launcher", "foreground", "--card", id, "42"},
+		"install":                 {"install", "--json"},
+		"uninstall without --yes": {"uninstall", "--json"},
+		"pick without a task":     {"pick", "--json"},
+		"start without a task":    {"start", "--json"},
+		"start with foreground":   {"start", "--json", "--launcher", "foreground", id},
+		"start with console":      {"start", "--json", "--launcher", "console", id},
+		"resume with foreground":  {"resume", "--json", "--agent", "claude", "--decision", "test", "--message", "go", "--launcher", "foreground", id},
+		"issue triage foreground": {"issue", "triage", "--json", "--launcher", "foreground", "42"},
+		"issue result foreground": {"issue", "result", "--json", "--launcher", "foreground", "--card", id, "42"},
 	}
-	// The refusal comes before the client state of the first run: with an empty client home
-	// nothing is created in it.
 	clientHome := t.TempDir()
 	t.Setenv(remote.EnvClientHome, clientHome)
-	// A host that has been used before: its identity exists, and the project of the card has no
-	// local directory yet (and the service no registration of it here). The refusals still create
-	// nothing besides the identity.
 	if _, err := remote.ClientID(clientHome); err != nil {
 		t.Fatal(err)
 	}
@@ -451,7 +369,6 @@ func TestJSONInteractiveFormsAreRefusedWithoutEffects(t *testing.T) {
 	if entries, _ := os.ReadDir(filepath.Join(fixture.state, "panes")); len(entries) != 0 {
 		t.Fatalf("a container was created: %v", entries)
 	}
-	// No receipt was written either, so the same request can be sent again without --json.
 	root, err := fixture.service.LocalDataRoot()
 	if err != nil {
 		t.Fatal(err)
@@ -459,9 +376,6 @@ func TestJSONInteractiveFormsAreRefusedWithoutEffects(t *testing.T) {
 	if entries, _ := os.ReadDir(filepath.Join(root, "launch-actions")); len(entries) != 0 {
 		t.Fatalf("a launch receipt was written before the refusal: %v", entries)
 	}
-	// uninstall with --yes needs no answer. It stops the loopback server its configuration
-	// names; the fixture's server cannot be shut down that way, so the configuration of this
-	// run names a closed port.
 	closed := httptest.NewServer(http.NotFoundHandler())
 	closedURL := closed.URL
 	closed.Close()
@@ -480,13 +394,10 @@ func TestJSONInteractiveFormsAreRefusedWithoutEffects(t *testing.T) {
 	}
 }
 
-// doctor never asks a question with --json: it reports its checks as lines.
 func TestJSONDoctor(t *testing.T) {
 	fakeMuxFixture(t)
 	r := runKander(t, "doctor", "--json")
 	if r.code == 2 {
-		// This machine has something an interactive doctor would ask (an unusable agent to
-		// replace, a modified rule file): the run is refused, with nothing repaired.
 		requireFailure(t, r, "doctor needs a confirmation", "interactive_required", 2)
 		return
 	}
@@ -523,7 +434,6 @@ func TestJSONTerminalCommands(t *testing.T) {
 		t.Fatalf("fakemux is not listed: %s", listed.stdout)
 	}
 	requireFailure(t, runKander(t, "terminal", "test", "--json", "nosuchlauncher"), "terminal test unknown", "failed", 1)
-	// A conformance run is a result: its steps and whether they passed.
 	tested := runKander(t, "terminal", "test", "--json", "--skip-focus", "fakemux")
 	if tested.stderr != "" || (tested.code != 0 && tested.code != 1) {
 		t.Fatalf("terminal test: %+v", tested)
@@ -544,7 +454,6 @@ func runServerJSON(t *testing.T, args ...string) commandResult {
 	return commandResult{code: code, stdout: stdout, stderr: stderr}
 }
 
-// The service lifecycle and the offline commands print their result object.
 func TestJSONServerCommands(t *testing.T) {
 	ctl, address, target := serverCommandEnv(t)
 	dir := t.TempDir()
@@ -581,7 +490,6 @@ func TestJSONServerCommands(t *testing.T) {
 		t.Fatalf("second stop: %v", again)
 	}
 
-	// The offline commands hold the data directory, so the server is stopped.
 	listed := requireResult(t, runServerJSON(t, "projects", "--json", "--data", dir), "projects", "projects")
 	if projects, ok := listed["projects"].([]any); !ok || len(projects) != 0 {
 		t.Fatalf("projects: %v", listed)
@@ -592,8 +500,6 @@ func TestJSONServerCommands(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// The fields the contract lists for the import result, with their types; the optional ones
-	// (existing, defaulted_size, warnings) are left out of an empty first import.
 	imported := requireResult(t, runServerJSON(t, "import", "--json", "--data", dir, "--project", "json-demo", "--from", source), "import", "project", "source", "files", "tasks", "snapshot")
 	for _, optional := range []string{"existing", "defaulted_size", "warnings"} {
 		if _, present := imported[optional]; present {
@@ -614,12 +520,9 @@ func TestJSONServerCommands(t *testing.T) {
 	if _, ok := maintained["changed_tasks"].(float64); !ok || maintained["snapshot"] == "" {
 		t.Fatalf("maintain: %v", maintained)
 	}
-	// A failure writes only the error object, with no log line before it.
 	requireFailure(t, runServerJSON(t, "maintain", "--json", "--data", dir, "--project", "no-such-project"), "maintain unknown", api.CodeNotFound, 1)
 }
 
-// kander server start --foreground --json writes one object when the server can serve. A failure
-// after that keeps it and adds the error object; a failure before it leaves stdout empty.
 func TestJSONServerForeground(t *testing.T) {
 	serverCommandEnv(t)
 	original := runForegroundServer
@@ -654,7 +557,6 @@ func TestJSONServerForeground(t *testing.T) {
 	requireFailure(t, runServerJSON(t, "start", "--json", "--foreground", "--ttl", "1s", "--renew", "2s"), "invalid lease", "usage", 2)
 }
 
-// jsonStreamLines parses every line of text as one JSON object.
 func jsonStreamLines(t *testing.T, text string) []map[string]any {
 	t.Helper()
 	var lines []map[string]any
@@ -668,9 +570,6 @@ func jsonStreamLines(t *testing.T, text string) []map[string]any {
 	return lines
 }
 
-// subscribe --json: a failure before the first line leaves stdout empty and writes one error
-// object; a failure after output started keeps the lines and ends stderr with the error object,
-// with the exit status of the text form.
 func TestJSONSubscribeFailures(t *testing.T) {
 	t.Chdir(t.TempDir())
 	t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))
@@ -678,11 +577,9 @@ func TestJSONSubscribeFailures(t *testing.T) {
 	if _, err := config.Save(config.DefaultConfig()); err != nil {
 		t.Fatal(err)
 	}
-	// Before any output: the checkout is not bound.
 	r := runKander(t, "subscribe", "--json", "--watch", "20261118-sample-task")
 	requireFailure(t, r, "subscribe unbound", remote.CodeNotConfigured, 1)
 
-	// After output started: the service goes away while the subscription runs.
 	cfg := config.DefaultConfig()
 	cfg.Language, cfg.AgentLanguage = "en", "en"
 	session, httpServer := commandServiceWithServer(t, cfg)
@@ -696,7 +593,6 @@ func TestJSONSubscribeFailures(t *testing.T) {
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
-		// Long enough for the first snapshot on a loaded machine.
 		time.Sleep(4 * time.Second)
 		httpServer.CloseClientConnections()
 		httpServer.Close()
@@ -725,8 +621,6 @@ func TestJSONSubscribeFailures(t *testing.T) {
 	}
 }
 
-// The Git analyzers print their completed result as one object, and nothing on stderr; the
-// exit status is the one of the analysis.
 func TestJSONCheckAnalyzers(t *testing.T) {
 	repo := t.TempDir()
 	gitIn := func(args ...string) {
@@ -754,7 +648,6 @@ func TestJSONCheckAnalyzers(t *testing.T) {
 	if overlap["check"] != "overlap" || overlap["status"] != "pass" {
 		t.Fatalf("overlap: %v", overlap)
 	}
-	// Whitespace damage is a finding: the result with exit status 1, not a failure.
 	if err := os.WriteFile(filepath.Join(repo, "b.txt"), []byte("trailing \n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -764,13 +657,9 @@ func TestJSONCheckAnalyzers(t *testing.T) {
 	if finding.code != 1 || finding.stderr != "" || jsonLine(t, finding.stdout)["status"] != "fail" {
 		t.Fatalf("finding: %+v", finding)
 	}
-	// An analysis that could not finish is the error object.
 	requireFailure(t, runKander(t, "check", "delivery", "--json", "--base", "no-such-ref"), "unknown ref", "check_invalid_ref", 3)
 }
 
-// A foreground server whose configured port is taken fails after the data directory opened and
-// logged. With --json the log lines before the failure are remarks of the one error object:
-// stdout is empty and stderr is one line.
 func TestJSONServerForegroundPortConflictIsOneErrorObject(t *testing.T) {
 	serverCommandEnv(t)
 	original := runForegroundServer
@@ -797,9 +686,6 @@ func TestJSONServerForegroundPortConflictIsOneErrorObject(t *testing.T) {
 	}
 }
 
-// A subscription that fails before its first snapshot is one error object on stderr and nothing
-// else; the remarks made before the first event (TestStreamingRemarksWaitForTheFirstEvent in
-// internal/command) belong to that object.
 func TestJSONSubscribeFailureBeforeTheFirstSnapshotIsOneErrorObject(t *testing.T) {
 	t.Chdir(t.TempDir())
 	t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))
@@ -820,22 +706,15 @@ func TestJSONSubscribeFailureBeforeTheFirstSnapshotIsOneErrorObject(t *testing.T
 	}
 }
 
-// A refusal comes before the session of the host is opened, which registers the project with the
-// service. The host has real receipts in project A: one start and one orchestrator session that
-// succeeded (it has no takeover receipt). The same client then works in project B, which the
-// service does not know. The receipts of A say nothing about B, so start, an explicit takeover
-// and orchestrate are refused for their launcher before B is registered.
 func TestJSONInteractiveRefusalDoesNotRegisterTheProject(t *testing.T) {
 	fixture := fakeMuxFixture(t)
 	started := readyCard(t, "json-receipt-start")
-	planned := readyCard(t, "json-receipt-orchestrate")
 	requireResult(t, runKander(t, "start", "--json", "--launcher", "fakemux", started), "start in project A", "task_id")
-	requireResult(t, runKander(t, "orchestrate", "--json", "--launcher", "fakemux", "--message", "go", planned), "orchestrate in project A", "tasks")
 	root, err := fixture.service.LocalDataRoot()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if entries, _ := os.ReadDir(filepath.Join(root, "launch-actions")); len(entries) < 2 {
+	if entries, _ := os.ReadDir(filepath.Join(root, "launch-actions")); len(entries) == 0 {
 		t.Fatalf("project A holds no receipts: %v", entries)
 	}
 	cfg, err := config.Load(false)
@@ -846,13 +725,9 @@ func TestJSONInteractiveRefusalDoesNotRegisterTheProject(t *testing.T) {
 	if _, err := config.Save(cfg); err != nil {
 		t.Fatal(err)
 	}
-	// The task IDs of the receipts of project A are reused, but the refused calls use a launcher
-	// that takes the terminal (foreground, console) where A used fakemux, so their receipt keys
-	// differ from those of A as well.
 	for name, args := range map[string][]string{
-		"start":       {"start", "--json", "--launcher", "foreground", started},
-		"takeover":    {"resume", "--json", "--agent", "claude", "--decision", "test", "--message", "go", "--launcher", "foreground", started},
-		"orchestrate": {"orchestrate", "--json", "--launcher", "console", "--message", "go", planned},
+		"start":    {"start", "--json", "--launcher", "foreground", started},
+		"takeover": {"resume", "--json", "--agent", "claude", "--decision", "test", "--message", "go", "--launcher", "foreground", started},
 	} {
 		requireFailure(t, runKander(t, args...), name, "interactive_required", 2)
 	}
@@ -861,9 +736,6 @@ func TestJSONInteractiveRefusalDoesNotRegisterTheProject(t *testing.T) {
 	}
 }
 
-// lookupProxy stands in front of the service. It answers the first failures read-only lookups of
-// one project name with not_ready, as a service that is restarting does, forwards everything else,
-// and records the names of the projects that a POST asks it to register.
 type lookupProxy struct {
 	mu       sync.Mutex
 	name     string
@@ -872,7 +744,6 @@ type lookupProxy struct {
 	posts    []string
 }
 
-// arm makes the next failures lookups fail and starts counting lookups again.
 func (p *lookupProxy) arm(failures int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -926,16 +797,9 @@ func newLookupProxy(t *testing.T, target, name string) (*lookupProxy, string) {
 	return proxy, server.URL
 }
 
-// A refusal that cannot read the project does not go on to register it. The host has a client
-// identity, and the configuration now names project B, which the service does not know. The
-// service is restarting: the read-only lookup before the session fails with not_ready on every
-// attempt the client makes. The call ends with that error, and the service never sees a POST that
-// would create B or bind its Git source. When the service is back the same call is refused for its
-// launcher and B is still unregistered.
 func TestJSONInteractiveRefusalDoesNotRegisterWhileTheLookupFails(t *testing.T) {
 	fixture := fakeMuxFixture(t)
 	started := readyCard(t, "json-lookup-start")
-	planned := readyCard(t, "json-lookup-orchestrate")
 	const missing = "unregistered-project-b"
 	proxy, proxyURL := newLookupProxy(t, fixture.cfg.Server.URL, missing)
 	cfg, err := config.Load(false)
@@ -946,7 +810,6 @@ func TestJSONInteractiveRefusalDoesNotRegisterWhileTheLookupFails(t *testing.T) 
 	if _, err := config.Save(cfg); err != nil {
 		t.Fatal(err)
 	}
-	// One call of the client makes Retries+1 attempts; failing exactly that many exhausts it.
 	probe, err := client.New(proxyURL, "attempt-probe")
 	if err != nil {
 		t.Fatal(err)
@@ -971,7 +834,6 @@ func TestJSONInteractiveRefusalDoesNotRegisterWhileTheLookupFails(t *testing.T) 
 	}{
 		{"start", []string{"start", "--json", "--launcher", "foreground", started}},
 		{"takeover", []string{"resume", "--json", "--agent", "claude", "--decision", "test", "--message", "go", "--launcher", "foreground", started}},
-		{"orchestrate", []string{"orchestrate", "--json", "--launcher", "console", "--message", "go", planned}},
 	} {
 		name, args := refused.name, refused.args
 		proxy.arm(attempts)

@@ -81,23 +81,6 @@ func (f *unresumableFixture) otherHostSelfClaim(t *testing.T) (*client.Project, 
 	return project, client.Claim{Token: grant.Token, Generation: grant.Claim.Generation}
 }
 
-func (f *unresumableFixture) useGroupMember(t *testing.T, slug string) {
-	t.Helper()
-	task, err := f.session.Project.NewTask(t.Context(), "", api.NewTask{Type: "chore", Slug: slug, Title: "Self-claimed group member", Language: "en"})
-	testassert.NoErr(t, err)
-	text := strings.ReplaceAll(task.Text, "<FILL_IN>", "filled")
-	text = strings.Replace(text, "- TASK_GROUP:", "- TASK_GROUP: 20261204-self-claim-group", 1)
-	text = strings.Replace(text, "- SIZE: small\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: small\n- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n", 1)
-	text = strings.Replace(text, "- SIZE: large\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: large\n- DIFFICULTY: hard\n- RISK: high\n- SCALE: M\n", 1)
-	text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: PASS\nCARD_REVIEW: PASS\n", 1)
-	task, err = f.session.Project.PutDocument(t.Context(), "", task.TaskID, api.Document{Path: "spec.md", Text: text, ExpectedRevision: task.Revision}, nil)
-	testassert.NoErr(t, err)
-	task, err = f.session.Project.Move(t.Context(), "", task.TaskID, api.Move{State: "todo"}, nil)
-	testassert.NoErr(t, err)
-	testassert.NotEq(t, board.TaskGroupFrom(task.Text), "", "the member has no task group")
-	f.card = task
-}
-
 func TestSelfClaimReleaseDeclaresTheStop(t *testing.T) {
 	f := newUnresumableFixture(t, "self-claim-release")
 	credential := f.claim(t, nil)
@@ -170,26 +153,6 @@ func TestSelfClaimReleaseNeedsTheHoldingHost(t *testing.T) {
 	testassert.True(t, reflect.DeepEqual(before, after), "the refused release changed the card:\nbefore %+v\nafter  %+v", before, after)
 	claim := claimOf(t, f.session, f.card.TaskID)
 	testassert.False(t, claim.Status != api.ClaimActive || claim.ClientID != "other-host", "claim: %+v", claim)
-}
-
-func TestSelfClaimOfAGroupMemberKeepsTheProbe(t *testing.T) {
-	f := newUnresumableFixture(t, "self-claim-group-fixture")
-	f.useGroupMember(t, "self-claim-group-member")
-	f.claim(t, nil)
-	record := f.record(t)
-	testassert.False(t, record.Kind != board.ExecutionClaim, "record: %+v", record)
-	stubProbe(t, observedAs("unknown", false))
-	needsStopped := config.Text("remote.restart_needs_stopped")
-	f.refusedRelease(t, needsStopped)
-	before := f.holderState(t)
-	code, stdout, stderr := f.resume("--agent", "codex", "--decision", selfClaimDecision, "--message", "Take over")
-	newText := config.Text("remote.self_claim_release_first", f.card.TaskID, board.ExecutionClaim)
-	testassert.False(t, code != 1 || !strings.Contains(stderr, needsStopped) || strings.Contains(stderr, newText), "takeover: exit %d\nstdout=%s\nstderr=%s", code, stdout, stderr)
-	after := f.holderState(t)
-	testassert.True(t, reflect.DeepEqual(before, after), "the refused takeover changed the execution:\nbefore %+v\nafter  %+v", before, after)
-	want := config.Text("launch.execution_has_no_session", f.card.TaskID, board.ExecutionClaim)
-	testassert.NotContains(t, want, "--release", "the member refusal names a release")
-	f.refusedResume(t, want)
 }
 
 func TestSelfClaimReleaseNeedsAnUnaddressedExecution(t *testing.T) {

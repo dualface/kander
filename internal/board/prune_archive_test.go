@@ -2,7 +2,6 @@ package board
 
 import (
 	"maps"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -99,16 +98,6 @@ func TestArchivedCardRejectsReviewWrites(t *testing.T) {
 
 	requireUnchanged(t, root, s)
 
-	root, ids, _ := seedGateCards(t, archiveRequirements(), "archived-receiver", "archived-peer")
-	report := "Review complete.\n```kander-findings\n{\"FINDINGS\":[],\"NON_BLOCKING\":[]}\n```No findings in either section.\n"
-	interpreted := receiverRun(t, root, archiveInput(ids, "archived-receiver-run", "PMQA"), report)
-	archived := archiveSnapshot(t, root, transactionSnapshot(t, root, ids[0]))
-	peer := transactionSnapshot(t, root, ids[1])
-	quote := ReviewReportQuote{StartLine: 3, EndLine: 4, Quote: "{\"FINDINGS\":[],\"NON_BLOCKING\":[]}\n```No findings in either section."}
-	testassert.NoErr(t, InterpretReview(root, zeroInterpretation(interpreted, quote)))
-
-	requireUnchanged(t, root, archived)
-	testassert.NoErr(t, boardStatErr(filepath.Join(root, peer.Entry.Path, filepath.FromSlash(interpretationPath(interpreted.RunID)))), "interpretation missed the live peer")
 }
 
 func TestArchivedCardRejectsDispositionsAndDispatch(t *testing.T) {
@@ -123,19 +112,8 @@ func TestArchivedCardRejectsDispositionsAndDispatch(t *testing.T) {
 	requireUnchanged(t, root, s)
 
 	dispatched := archiveSnapshot(t, root, dispatchCard(t, root, "archived-dispatch"))
-	testassert.Err(t, testassert.ErrOf(PrepareDispatch(root, dispatchInput(dispatched, "archived-dispatch-one"))), "dispatch prepared for an archived card")
 
 	requireUnchanged(t, root, dispatched)
-}
-
-func TestCoordinatorNeverWritesArchivedMember(t *testing.T) {
-	t.Parallel()
-	root := memBoard(t)
-	s := coordinatorCard(t, root, "archived-member")
-	c := coordinatorClaim(t, root, s.Entry.TaskID)
-	s = archiveSnapshot(t, root, transactionSnapshot(t, root, s.Entry.TaskID))
-	_, _ = ReconcileCoordinator(t.Context(), root, coordinatorRequest(t, root, c), nil)
-	requireUnchanged(t, root, s)
 }
 
 func pruneCard(t *testing.T, root, slug, group string) string {
@@ -243,69 +221,16 @@ func TestArchivePrunesSingleCardEvidence(t *testing.T) {
 	requirePrunedCheck(t, root, id)
 }
 
-func TestArchiveKeepsSharedEvidenceUntilEveryMemberIsArchived(t *testing.T) {
-	t.Parallel()
-	root := memBoard(t)
-	a, b := pruneCard(t, root, "prune-shared-a", "20261002-prune-shared-group"), pruneCard(t, root, "prune-shared-b", "20261002-prune-shared-group")
-	pruneRun(t, root, "prune-shared-run", "prune-shared-batch", a, b)
-	report := archiveWithReport(t, root, a)
-	testassert.False(t, report.Err != nil || !report.Empty(), "shared evidence removed early: %+v", report)
-
-	requireExists(t, reviewPath(root, "runs", "prune-shared-run"), true)
-	requireExists(t, filepath.Join(root, transactionSnapshot(t, root, a).Entry.Path, "reviews", "prune-shared-run"), true)
-	requireNoReviewProblems(t, root, a, b)
-	report = archiveWithReport(t, root, b)
-	testassert.False(t, report.Err != nil || !slices.Equal(report.Runs, []string{"prune-shared-run"}), "report: %+v", report)
-
-	for _, id := range []string{a, b} {
-		requireExists(t, filepath.Join(root, transactionSnapshot(t, root, id).Entry.Path, "reviews"), false)
-	}
-	requireExists(t, reviewPath(root, "runs", "prune-shared-run"), false)
-	requirePrunedCheck(t, root, a, b)
-}
-
 func writeControl(t *testing.T, path, text string) {
 	t.Helper()
 	boardWritePath(t, path, text)
 }
 
-func TestArchivePrunesStartDispatchAndGroupRecordsOnlyWhenGroupSettles(t *testing.T) {
-	t.Parallel()
-	root := memBoard(t)
-	group := "20261002-prune-fixture-group"
-	a, b := pruneCard(t, root, "prune-group-a", group), pruneCard(t, root, "prune-group-b", group)
-
-	mustMove(t, root, transactionSnapshot(t, root, pruneCard(t, root, "prune-group-c", group)).Entry, "trash", MoveOptions{Result: "trashed", Reason: "删除", Decision: "删除决定"})
-	start := control(root, "groups", taskStartGroup, a, "current.json")
-	dispatch := control(root, "groups", dispatchRegistry, "0123456789abcdef0123456789abcdef.json")
-	shared := control(root, "groups", dispatchRegistry, "fedcba9876543210fedcba9876543210.json")
-	checkpoint := control(root, "groups", group, "checkpoint.json")
-	writeControl(t, start, "{}\n")
-	writeControl(t, dispatch, `{"task_id":"`+a+`"}`)
-	writeControl(t, shared, `{"task_id":"`+b+`"}`)
-	writeControl(t, checkpoint, `{"members":{"`+a+`":{},"`+b+`":{}}}`)
-	report := archiveWithReport(t, root, a)
-	testassert.False(t, report.Err != nil || !report.Empty(), "unsettled group pruned: %+v", report)
-
-	for _, path := range []string{start, dispatch, shared, checkpoint} {
-		requireExists(t, path, true)
-	}
-	report = archiveWithReport(t, root, b)
-	dispatches := []string{"0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210"}
-	wantTasks := []string{a, b}
-	slices.Sort(wantTasks)
-	testassert.False(t, report.Err != nil || !slices.Equal(report.Tasks, wantTasks) || !slices.Equal(report.Dispatches, dispatches) || !slices.Equal(report.Groups, []string{group}), "report: %+v", report)
-
-	for _, path := range []string{filepath.Dir(start), dispatch, shared, filepath.Dir(checkpoint)} {
-		requireExists(t, path, false)
-	}
-}
-
-func TestConcurrentArchivesPruneSharedEvidenceOnce(t *testing.T) {
+func TestConcurrentArchivesPruneEvidenceOnce(t *testing.T) {
 	t.Parallel()
 	root := memBoard(t)
 	a, b := pruneCard(t, root, "prune-race-a", "20261002-prune-race-group"), pruneCard(t, root, "prune-race-b", "20261002-prune-race-group")
-	pruneRun(t, root, "prune-race-run", "prune-race-batch", a, b)
+	pruneRun(t, root, "prune-race-run", "prune-race-batch", a)
 	reports := make([]PruneReport, 2)
 	var wg sync.WaitGroup
 	for i, id := range []string{a, b} {
@@ -390,19 +315,6 @@ func TestUnreadableCardKeepsGroupRecords(t *testing.T) {
 	testassert.False(t, report.Err != nil || len(report.Groups) > 0, "report: %+v", report)
 
 	requireExists(t, checkpoint, true)
-}
-
-func requireLinkUntouched(t *testing.T, backup, target string) {
-	t.Helper()
-	link, err := os.Readlink(backup)
-	testassert.NoErr(t, err)
-	testassert.Eq(t, link, target, "the symlink backup changed")
-	testassert.Eq(t, boardReadPath(t, target), "outside\n")
-}
-
-func requireBackupGone(t *testing.T, backup string) {
-	t.Helper()
-	testassert.ErrIs(t, testassert.ErrOf(os.Lstat(backup)), os.ErrNotExist, "the orphan backup %s is still there", backup)
 }
 
 func TestPruneRetainsTransitiveReadersAndOnlyTheirDependencies(t *testing.T) {

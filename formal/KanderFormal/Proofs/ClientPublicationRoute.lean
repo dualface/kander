@@ -13,7 +13,7 @@ def stage (i : Nat) : State := [("phase", enumV i)]
 def verdict (i : Nat) : State := [("result", enumV i)]
 
 theorem route_shape {p : Params} {s : State} (h : Reachable publicationRoute p s) :
-    ∃ i, s = stage i ∧ i < 11 := by
+    ∃ i, s = stage i ∧ i < 4 := by
   have valid : publicationRoute.StateConforms p s := by
     induction h with
     | init => exact initial_conforms route_typed p
@@ -27,7 +27,7 @@ theorem route_shape {p : Params} {s : State} (h : Reachable publicationRoute p s
     exact ⟨i, rfl, hi⟩
 
 theorem checks_shape {p : Params} {s : State} (h : Reachable checks p s) :
-    ∃ i, s = verdict i ∧ i < 9 := by
+    ∃ i, s = verdict i ∧ i < 8 := by
   have valid : checks.StateConforms p s := by
     induction h with
     | init => exact initial_conforms checks_typed p
@@ -40,48 +40,16 @@ theorem checks_shape {p : Params} {s : State} (h : Reachable checks p s) :
     obtain ⟨i, rfl, hi⟩ := conforms_field_enum hc (f := "result") (v := v) (by simp [lookup]) rfl rfl
     exact ⟨i, rfl, hi⟩
 
-theorem step_single (p : Params) (i : Nat) (direct coordinator stale disposition : Bool) :
-    step publicationRoute p (stage i) ⟨"single", [boolV direct, boolV coordinator, boolV stale, boolV disposition]⟩ =
-      if i = 0 ∨ i = 1 then some (stage (if direct then 2 else if coordinator && !disposition then 1 else if stale then 2 else 3)) else none := by
+theorem step_single (p : Params) (i : Nat) (direct stale : Bool) :
+    step publicationRoute p (stage i) ⟨"single", [boolV direct, boolV stale]⟩ =
+      if i = 0 then some (stage (if direct || stale then 1 else 2)) else none := by
   kander_step_simp [stage]
-  cases direct <;> cases coordinator <;> cases stale <;> cases disposition <;> simp
+  cases direct <;> cases stale <;> simp
 
 theorem step_replay (p : Params) (i : Nat) :
     step publicationRoute p (stage i) ⟨"replay", []⟩ =
-      if i = 0 ∨ i = 1 then some (stage (4)) else none := by
+      if i = 0 then some (stage 3) else none := by
   kander_step_simp [stage]
-
-theorem step_choose (p : Params) (i : Nat) (coordinator : Bool) :
-    step publicationRoute p (stage i) ⟨"choose", [boolV coordinator]⟩ =
-      if i = 0 ∨ i = 1 then some (stage (if coordinator then 5 else 6)) else none := by
-  kander_step_simp [stage]
-  cases coordinator <;> simp
-
-theorem step_freeze (p : Params) (i : Nat) :
-    step publicationRoute p (stage i) ⟨"freeze", []⟩ =
-      if i = 6 then some (stage (7)) else none := by
-  kander_step_simp [stage]
-
-theorem step_record (p : Params) (i : Nat) :
-    step publicationRoute p (stage i) ⟨"record", []⟩ =
-      if i = 7 then some (stage (8)) else none := by
-  kander_step_simp [stage]
-
-theorem step_prepare (p : Params) (i : Nat) (published : Bool) :
-    step publicationRoute p (stage i) ⟨"prepare", [boolV published]⟩ =
-      if i = 8 then some (stage (if published then 4 else 9)) else none := by
-  kander_step_simp [stage]
-  cases published <;> simp
-
-theorem step_member (p : Params) (i : Nat) (pending : Bool) :
-    step publicationRoute p (stage i) ⟨"member", [boolV pending]⟩ =
-      if i = 9 ∨ i = 10 then some (stage (if pending then 10 else i)) else none := by
-  kander_step_simp [stage]
-  cases pending <;> ite_close
-
-theorem can_submit (p : Params) (i : Nat) :
-    evalQuery publicationRoute p (stage i) canSubmit = some (boolV (decide (i = 9))) := by
-  kander_step_simp [evalQuery, canSubmit, stage]
 
 def historyEvent (n : Nat) (locked valid add present : Bool) : Event :=
   ⟨"history", [natV n, boolV locked, boolV valid, boolV add, boolV present]⟩
@@ -110,25 +78,10 @@ theorem candidate_spec (p : Params) (i : Nat) (operation same published : Bool) 
       some (verdict (if operation && same then (if published then 5 else 6) else 0)) := by
   cases operation <;> cases same <;> cases published <;> rfl
 
-theorem duplicate_spec (p : Params) (i : Nat) (review generation superseded names : Bool) :
-    step checks p (verdict i) ⟨"duplicate", [boolV review, boolV generation, boolV superseded, boolV names]⟩ =
-      some (verdict (if review && generation && !superseded && names then 1 else 0)) := by
-  cases review <;> cases generation <;> cases superseded <;> cases names <;> rfl
-
 theorem approval_spec (p : Params) (i : Nat) (found digest revision generation : Bool) :
     step checks p (verdict i) ⟨"approval", [boolV found, boolV digest, boolV revision, boolV generation]⟩ =
       some (verdict (if found && digest && revision && generation then 1 else 0)) := by
   cases found <;> cases digest <;> cases revision <;> cases generation <;> rfl
-
-theorem confirmation_spec (p : Params) (i : Nat) (localHolder approved : Bool) :
-    step checks p (verdict i) ⟨"confirmation", [boolV localHolder, boolV approved]⟩ =
-      some (verdict (if localHolder then 7 else if approved then 6 else 8)) := by
-  cases localHolder <;> cases approved <;> rfl
-
-theorem holder_spec (p : Params) (i : Nat) (found lost generation : Bool) :
-    step checks p (verdict i) ⟨"holder", [boolV found, boolV lost, boolV generation]⟩ =
-      some (verdict (if found && !lost && generation then 1 else 0)) := by
-  cases found <;> cases lost <;> cases generation <;> rfl
 
 theorem live_spec (p : Params) (i : Nat) (active standing : Bool) :
     step checks p (verdict i) ⟨"live", [boolV active, boolV standing]⟩ =
@@ -139,11 +92,6 @@ theorem current_spec (p : Params) (i : Nat) (standing revision generation : Bool
     step checks p (verdict i) ⟨"current", [boolV standing, boolV revision, boolV generation]⟩ =
       some (verdict (if standing && revision && generation then 1 else 0)) := by
   cases standing <;> cases revision <;> cases generation <;> rfl
-
-theorem abandon_spec (p : Params) (i : Nat) (held coordinator : Bool) :
-    step checks p (verdict i) ⟨"abandon", [boolV held, boolV coordinator]⟩ =
-      some (verdict (if held || coordinator then 1 else 0)) := by
-  cases held <;> cases coordinator <;> rfl
 
 theorem recheck_spec (p : Params) (i : Nat) (released one same : Bool) :
     step checks p (verdict i) ⟨"recheck", [boolV released, boolV one, boolV same]⟩ =
@@ -156,32 +104,10 @@ theorem confirmTarget_spec (p : Params) (i : Nat) (available inSet : Bool) :
   cases available <;> cases inSet <;> rfl
 
 def routeAudited : List Lean.Name := [
-  ``route_typed,
-  ``route_shape,
-  ``can_submit,
-  ``step_single,
-  ``step_replay,
-  ``step_choose,
-  ``step_freeze,
-  ``step_record,
-  ``step_prepare,
-  ``step_member]
+  ``route_typed, ``route_shape, ``step_single, ``step_replay]
 
 def checksAudited : List Lean.Name := [
-  ``checks_typed,
-  ``checks_shape,
-  ``history_spec,
-  ``material_spec,
-  ``legacy_spec,
-  ``candidate_spec,
-  ``duplicate_spec,
-  ``approval_spec,
-  ``confirmation_spec,
-  ``holder_spec,
-  ``live_spec,
-  ``current_spec,
-  ``abandon_spec,
-  ``recheck_spec,
-  ``confirmTarget_spec]
+  ``checks_typed, ``checks_shape, ``history_spec, ``material_spec, ``legacy_spec,
+  ``candidate_spec, ``approval_spec, ``live_spec, ``current_spec, ``recheck_spec, ``confirmTarget_spec]
 
 end KanderFormal.Proofs.ClientPublicationRoute

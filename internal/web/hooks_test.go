@@ -654,6 +654,14 @@ func TestHooksDryRunZeroSideEffects(t *testing.T) {
 	}
 	resp.Body.Close()
 
+	for _, ev := range []string{`{"type":"task.moved","group_id":"legacy"}`, `{"type":"dispatch.changed"}`, `{"type":"group.claimed"}`} {
+		resp = env.authWrite(http.MethodPost, "/api/hooks/server/wh-dry/test", `{"event":`+ev+`}`)
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("retired event %s status = %d", ev, resp.StatusCode)
+		}
+		resp.Body.Close()
+	}
+
 	resp = env.authWrite(http.MethodPost, "/api/hooks/server/wh-dry/test", `{"event":{"type":"task.moved","project":"demo","task_id":"t-1"}}`)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("webhook dryrun hit status = %d, body = %s", resp.StatusCode, readBodyString(t, resp))

@@ -31,7 +31,7 @@ func (r *ReadTx) storedRecordID(task string) (string, error) {
 		ID string `json:"id"`
 	}
 	if err = json.Unmarshal(data, &pointer); err != nil {
-		return "", coordinatorError("start attempt identity")
+		return "", recordConflict("start attempt identity")
 	}
 	return pointer.ID, nil
 }
@@ -203,11 +203,6 @@ func immediateChildren(paths []string, prefix string) []groupDirEntry {
 		out[i] = groupDirEntry{Name: name, IsDir: byName[name]}
 	}
 	return out
-}
-
-func (tx *Transaction) scanBoard() (Board, error) { return tx.sqliteRead.BoardView() }
-func (tx *Transaction) readScannedCardText(b Board, id string, _ Entry) (string, error) {
-	return b.Document(id)
 }
 
 func (tx *Transaction) readVersionRecord(id string) (versionRecord, error) {

@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/api"
-	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/testassert"
 )
@@ -78,21 +77,11 @@ func TestWorkflowRouteRefinement(t *testing.T) {
 		f.clock.advance(time.Nanosecond)
 		check("lapsed")
 	})
-	t.Run("RollbackRetainsMembershipAndHistory", func(t *testing.T) {
-		f := newRemovalFixture(t)
-		id, untouched := f.members[0], f.members[1]
-		g, proof := startClaim(t, f.host, id)
-		rolled, err := f.host.Execution(ctx, "", id, api.ExecutionUpdate{Action: api.ExecutionRollback}, proof)
+	t.Run("RollbackRetainsHistory", func(t *testing.T) {
+		p := newFixture(t).project("host-a")
+		id := todoTask(t, p, "rollback-history").TaskID
+		g, proof := startClaim(t, p, id)
+		rolled, err := p.Execution(ctx, "", id, api.ExecutionUpdate{Action: api.ExecutionRollback}, proof)
 		testassert.False(t, err != nil || rolled.State != "todo" || rolled.Claim == nil || rolled.Claim.Generation != g.Claim.Generation || rolled.Claim.Status == "active", "rollback: %s %+v %v", rolled.State, rolled.Claim, err)
-		testassert.Err(t, testassert.ErrOf(f.remove(t, "refuse-started", f.request(id), f.proof)), "removed a previously started card")
-
-		r := f.request(untouched)
-		next, err := f.remove(t, "remove-new", r, f.proof)
-		testassert.False(t, err != nil || len(next.Members) != len(f.members)-1 || len(next.Removals) != 1 || next.Removals[0].TaskID != untouched, "remove: %v %v", next.Removals, err)
-
-		for task, want := range map[string]string{id: r.GroupID, untouched: ""} {
-			got, err := f.host.Show(ctx, task)
-			testassert.False(t, err != nil || got.State != "todo" || board.TaskGroupFrom(got.Text) != want || (got.Claim == nil) != (task == untouched), "group or history mismatch for %s: %v", task, err)
-		}
 	})
 }

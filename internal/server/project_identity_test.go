@@ -97,7 +97,7 @@ func TestRegistrationReusesAnEmptyLeftoverDirectory(t *testing.T) {
 	s := openIdentityServer(t, dir, nil)
 	first := registerName(t, s, "golf")
 	s.Close()
-	testassert.NoErr(t, os.Remove(filepath.Join(dir, "projects.json")))
+	testassert.NoErr(t, writeRegistryState(dir, registry{}, true))
 
 	s = openIdentityServer(t, dir, nil)
 	defer s.Close()
@@ -120,13 +120,8 @@ func TestRegistrationRefusesALeftoverDirectoryWithTasks(t *testing.T) {
 	s.Close()
 	testassert.NoErr(t, os.Remove(filepath.Join(dir, "projects.json")))
 
-	root := filepath.Dir(info.BoardPath)
-	s = openIdentityServer(t, dir, nil)
-	defer s.Close()
-	_, _, err = s.register(api.RegisterProject{Name: "golf"})
-	var apiErr *api.Error
-	testassert.False(t, !errors.As(err, &apiErr) || apiErr.Code != api.CodeProjectNotEmpty || !strings.Contains(err.Error(), root), "err = %v", err)
-
+	_, err = Open(Options{DataDir: dir})
+	testassert.Err(t, err)
 	if _, err := os.Lstat(filepath.Join(dir, "projects.json")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("registry written after a refusal: %v", err)
 	}
@@ -299,6 +294,7 @@ func TestProjectsCommandRefusesOlderRegistries(t *testing.T) {
 func TestRegistrationReusesAPartlyInitializedDirectory(t *testing.T) {
 	t.Parallel()
 	dir := FastTempDir(t)
+	testassert.NoErr(t, writeRegistryState(dir, registry{}, true))
 	root := filepath.Join(dir, "projects", api.ProjectDirName("golf"))
 	testassert.NoErr(t, os.MkdirAll(root, 0o700))
 
@@ -313,18 +309,15 @@ func TestRegistrationReusesAPartlyInitializedDirectory(t *testing.T) {
 func TestRegistrationRefusesARestoredBoardWithoutTouchingIt(t *testing.T) {
 	t.Parallel()
 	dir := FastTempDir(t)
+	testassert.NoErr(t, writeRegistryState(dir, registry{}, true))
 	root := filepath.Join(dir, "projects", api.ProjectDirName("golf"))
 	card := filepath.Join(root, "board", "todo", "20261114-left-task", "spec.md")
 	testassert.NoErr(t, os.MkdirAll(filepath.Dir(card), 0o700))
 	testassert.NoErr(t, os.WriteFile(card, []byte("# Left behind\n"), 0o600))
 
-	s := openIdentityServer(t, dir, nil)
-	defer s.Close()
 	before := treeSnapshot(t, root)
-	_, _, err := s.register(api.RegisterProject{Name: "golf"})
-	var apiErr *api.Error
-	testassert.False(t, !errors.As(err, &apiErr) || apiErr.Code != api.CodeProjectNotEmpty, "err = %v", err)
-
+	_, err := Open(Options{DataDir: dir})
+	testassert.Err(t, err)
 	if _, err := os.Lstat(filepath.Join(root, "board", ".kander")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("refusal created control records: %v", err)
 	}

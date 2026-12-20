@@ -27,7 +27,6 @@ import (
 	"github.com/dualface/kander/v2/internal/testkit"
 )
 
-// envRig runs the refresh supervisor of one environment with an injected clock and resolver.
 type envRig struct {
 	t        *testing.T
 	home     string
@@ -64,8 +63,6 @@ func (r *envRig) use(resolver EnvironmentResolver) {
 	r.resolver.Store(&resolver)
 }
 
-// start sets up the environment as Serve does: the fallback, the first resolution, then the
-// supervisor.
 func (r *envRig) start() {
 	r.e = newEnvironment(r.o, nativeEnvPlatform)
 	r.e.resolve(r.t.Context())
@@ -74,7 +71,6 @@ func (r *envRig) start() {
 	r.t.Cleanup(r.e.stopRefresh)
 }
 
-// settle waits for several supervisor polls.
 func (r *envRig) settle() { time.Sleep(40 * time.Millisecond) }
 
 func (r *envRig) waitCalls(n int32) {
@@ -94,7 +90,6 @@ func (r *envRig) count(level, fragment string) int {
 	return n
 }
 
-// resolvedWith resolves to PATH=dir plus extra entries.
 func resolvedWith(dir string, extra ...string) EnvironmentResolver {
 	return func(context.Context, []string) (Resolution, error) {
 		return Resolution{Env: append([]string{"PATH=" + dir}, extra...), Source: envSourceLoginShell, Shell: "/bin/sh"}, nil
@@ -105,8 +100,6 @@ func failingWith(text string) EnvironmentResolver {
 	return func(context.Context, []string) (Resolution, error) { return Resolution{}, errors.New(text) }
 }
 
-// blockingUntil blocks a resolution until release closes or its context ends, and counts the
-// resolutions that entered.
 func blockingUntil(release <-chan struct{}, entered *atomic.Int32, then EnvironmentResolver) EnvironmentResolver {
 	return func(ctx context.Context, service []string) (Resolution, error) {
 		entered.Add(1)
@@ -132,15 +125,13 @@ func TestRefreshRunsEveryTenMinutes(t *testing.T) {
 	r.waitCalls(1)
 	r.advance(time.Second)
 	r.waitCalls(2)
-	// The next one counts from the end of this one.
+
 	r.advance(envRefreshInterval - time.Second)
 	r.waitCalls(2)
 	r.advance(time.Second)
 	r.waitCalls(3)
 }
 
-// Triggers of every source that come while a resolution runs are merged into one more
-// resolution after it.
 func TestTriggersOfAllSourcesDuringAResolutionRunOneMore(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "bin")
 	r := newEnvRig(t, resolvedWith(dir))
@@ -166,7 +157,6 @@ func TestTriggersOfAllSourcesDuringAResolutionRunOneMore(t *testing.T) {
 	r.waitCalls(3)
 }
 
-// Triggers that come while a resolution runs are merged into one more resolution after it.
 func TestTriggersDuringAResolutionRunOneMore(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "bin")
 	r := newEnvRig(t, resolvedWith(dir))
@@ -186,8 +176,6 @@ func TestTriggersDuringAResolutionRunOneMore(t *testing.T) {
 	r.waitCalls(3)
 }
 
-// A successful refresh replaces the base environment as a whole; a command prepared before it
-// keeps the environment it got, and no value reaches the log.
 func TestRefreshReplacesTheBaseEnvironment(t *testing.T) {
 	oldDir, newDir := filepath.Join(t.TempDir(), "old"), filepath.Join(t.TempDir(), "new")
 	r := newEnvRig(t, resolvedWith(oldDir, "WORKER_REFRESH_PROBE=before-7f3a"))
@@ -208,8 +196,6 @@ func TestRefreshReplacesTheBaseEnvironment(t *testing.T) {
 	testassert.False(t, strings.Contains(r.sink.text(), "after-91c2") || strings.Contains(r.sink.text(), newDir), "the log holds a variable value")
 }
 
-// A failed refresh keeps the last successful environment and its source, records the error, and
-// warns once per error summary within an hour; the recovery is logged.
 func TestFailedRefreshKeepsTheLastEnvironment(t *testing.T) {
 	r := newEnvRig(t, resolvedWith(filepath.Join(t.TempDir(), "bin"), "WORKER_REFRESH_PROBE=kept"))
 	r.start()
@@ -225,7 +211,7 @@ func TestFailedRefreshKeepsTheLastEnvironment(t *testing.T) {
 	testassert.False(t, !slices.Equal(process.Environ(), good) || state.source != envSourceLoginShell || state.errText != "rc failed" || !state.resolvedAt.Equal(resolvedAt), "after failed refreshes: %+v", state)
 	testassert.Eq(t, r.count("WARN", "could not be refreshed"), 1)
 	testassert.Eq(t, r.count("DEBUG", "could not be refreshed"), 2)
-	// An hour later the timed refresh fails the same way and warns again.
+
 	r.advance(envWarnWindow)
 	r.waitCalls(5)
 	testassert.Eq(t, r.count("WARN", "could not be refreshed"), 2)
@@ -237,7 +223,6 @@ func TestFailedRefreshKeepsTheLastEnvironment(t *testing.T) {
 	}
 }
 
-// A refresh that succeeds after a failed first resolution makes the user environment the source.
 func TestRefreshAfterAFailedFirstResolution(t *testing.T) {
 	r := newEnvRig(t, failingWith("no shell"))
 	r.start()
@@ -249,8 +234,6 @@ func TestRefreshAfterAFailedFirstResolution(t *testing.T) {
 	testassert.Eq(t, r.count("INFO", "worker environment source changed"), 1, "no source change logged")
 }
 
-// A new scan PATH is merged at once, without a resolution; a resolution in progress delays it
-// until its end.
 func TestScanPathChangeMergesAtOnce(t *testing.T) {
 	login := filepath.Join(t.TempDir(), "login")
 	r := newEnvRig(t, resolvedWith(login))
@@ -263,7 +246,7 @@ func TestScanPathChangeMergesAtOnce(t *testing.T) {
 	elapsed := time.Since(begun)
 	testassert.False(t, elapsed > time.Second, "the merge took %v", elapsed)
 	r.waitCalls(1)
-	// While a resolution runs, the next change waits for its end and merges the latest scan.
+
 	release := make(chan struct{})
 	var entered atomic.Int32
 	r.use(blockingUntil(release, &entered, resolvedWith(login)))
@@ -277,7 +260,6 @@ func TestScanPathChangeMergesAtOnce(t *testing.T) {
 	waitFor(t, "the later scan", func() bool { return strings.HasPrefix(process.Getenv("PATH"), login+sep+later) })
 }
 
-// Without a successful resolution, a scan PATH makes the fallback scan_path.
 func TestScanOfAnInheritedWorkerMakesItScanPath(t *testing.T) {
 	r := newEnvRig(t, failingWith("no shell"))
 	r.start()
@@ -289,7 +271,6 @@ func TestScanOfAnInheritedWorkerMakesItScanPath(t *testing.T) {
 	}
 }
 
-// A new scan time resolves again; a host.json change without new scan fields rewrites nothing.
 func TestRescanTriggersAResolution(t *testing.T) {
 	r := newEnvRig(t, resolvedWith(filepath.Join(t.TempDir(), "bin")))
 	r.start()
@@ -300,7 +281,6 @@ func TestRescanTriggersAResolution(t *testing.T) {
 	r.waitCalls(2)
 }
 
-// A refresh whose result equals the recorded state does not rewrite worker.json.
 func TestUnchangedRefreshWritesNoRecord(t *testing.T) {
 	r := newEnvRig(t, resolvedWith(filepath.Join(t.TempDir(), "bin")))
 	r.start()
@@ -315,8 +295,6 @@ func TestUnchangedRefreshWritesNoRecord(t *testing.T) {
 	testassert.Eq(t, r.writes.Load(), 1, "a new attempt time wrote")
 }
 
-// A lookup that finds nothing triggers a refresh without waiting for it, at most once per name
-// within five minutes and once for all names within a minute.
 func TestLookPathMissTriggersALimitedRefresh(t *testing.T) {
 	r := newEnvRig(t, resolvedWith(filepath.Join(t.TempDir(), "bin")))
 	r.e = newEnvironment(r.o, nativeEnvPlatform)
@@ -347,7 +325,6 @@ func TestLookPathMissTriggersALimitedRefresh(t *testing.T) {
 	testassert.Eq(t, pending(), 1, "another name triggered nothing after a minute")
 }
 
-// The caller of a missing lookup does not wait for the refresh it triggers.
 func TestLookPathMissDoesNotWaitForTheRefresh(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "bin")
 	r := newEnvRig(t, resolvedWith(dir))
@@ -372,8 +349,6 @@ func TestLookPathMissDoesNotWaitForTheRefresh(t *testing.T) {
 	}
 }
 
-// A start order whose kander start did not find its program triggers a limited refresh; other
-// failures do not.
 func TestStartOrderNotFoundTriggersARefresh(t *testing.T) {
 	r := newEnvRig(t, resolvedWith(filepath.Join(t.TempDir(), "bin")))
 	r.e = newEnvironment(r.o, nativeEnvPlatform)
@@ -388,24 +363,21 @@ func TestStartOrderNotFoundTriggersARefresh(t *testing.T) {
 	testassert.Eq(t, len(r.e.refresh.wake), 0, "the same start triggered twice within the limit")
 }
 
-// A changed PATH ends the backoff of blocked deliveries, also when the PATH changed while the
-// failed resolution ran.
 func TestPathChangeEndsTheDeliveryBackoff(t *testing.T) {
 	h := newHarness(t)
 	h.loop.env = &environment{}
 	key := credentialKey{}
 	h.loop.failResolution(key, "w", "s", "herdr not found", h.now(), 0)
-	testassert.False(t, h.loop.canResolve(key, h.now().Add(time.Second), "w", "s", time.Time{}), "a blocked delivery resolved inside its backoff")
+	testassert.False(t, h.loop.canResolve(key, h.now().Add(time.Second), "w", "s"), "a blocked delivery resolved inside its backoff")
 	h.loop.env.pathGen = 1
-	testassert.True(t, h.loop.canResolve(key, h.now().Add(time.Second), "w", "s", time.Time{}), "the delivery still waits after the PATH changed")
-	// A resolution that began before the change and failed after it is retried too.
+	testassert.True(t, h.loop.canResolve(key, h.now().Add(time.Second), "w", "s"), "the delivery still waits after the PATH changed")
+
 	h.loop.failResolution(key, "w", "s", "herdr not found", h.now().Add(2*time.Second), 0)
-	testassert.True(t, h.loop.canResolve(key, h.now().Add(3*time.Second), "w", "s", time.Time{}), "a failure of the old PATH restored the backoff")
+	testassert.True(t, h.loop.canResolve(key, h.now().Add(3*time.Second), "w", "s"), "a failure of the old PATH restored the backoff")
 	h.loop.failResolution(key, "w", "s", "herdr not found", h.now().Add(4*time.Second), 1)
-	testassert.False(t, h.loop.canResolve(key, h.now().Add(5*time.Second), "w", "s", time.Time{}), "a failure of the current PATH did not back off")
+	testassert.False(t, h.loop.canResolve(key, h.now().Add(5*time.Second), "w", "s"), "a failure of the current PATH did not back off")
 }
 
-// Notifications of the watcher are debounced into one refresh after two quiet seconds.
 func TestRegistryNotificationsAreDebounced(t *testing.T) {
 	r := newEnvRig(t, resolvedWith(filepath.Join(t.TempDir(), "bin")))
 	var changed atomic.Pointer[func()]
@@ -429,7 +401,6 @@ func TestRegistryNotificationsAreDebounced(t *testing.T) {
 	r.waitCalls(2)
 }
 
-// A watcher that cannot watch logs one warning within an hour, and the timed refresh goes on.
 func TestWatcherFailureKeepsTheTimedRefresh(t *testing.T) {
 	r := newEnvRig(t, resolvedWith(filepath.Join(t.TempDir(), "bin")))
 	r.o.WatchEnvironment = func(context.Context, func()) error { return errors.New("access denied") }
@@ -443,8 +414,6 @@ func TestWatcherFailureKeepsTheTimedRefresh(t *testing.T) {
 	r.waitCalls(2)
 }
 
-// After the first resolution only the refresh supervisor writes the base environment: no other
-// file of the package calls the provider.
 func TestOnlyTheEnvironmentWritesTheBaseEnvironment(t *testing.T) {
 	files, err := filepath.Glob("*.go")
 	testassert.NoErr(t, err)
@@ -457,11 +426,9 @@ func TestOnlyTheEnvironmentWritesTheBaseEnvironment(t *testing.T) {
 		switch file {
 		case "environment.go":
 			testassert.
-				// installLocked is the one writer: newEnvironment sets the fallback through it too.
 				Eq(t, calls, 1, "environment.go sets the base environment")
 		case "worker.go":
 			testassert.
-				// The reset once Serve stopped the supervisor.
 				False(t, calls != 1 || !strings.Contains(string(data), "defer process.SetBaseEnvironment(nil)"), "worker.go sets the base environment %d times", calls)
 		default:
 			testassert.Eq(t, calls, 0, "%s sets the base environment", file)
@@ -502,8 +469,6 @@ func writeWorkerConfig(t *testing.T, mutate func(map[string]any)) string {
 	return path
 }
 
-// A worker that starts with a configuration holding settings of a newer version logs each of
-// them once as a warning, by path and kind and never by value.
 func TestWorkerLogsIgnoredConfigurationOnce(t *testing.T) {
 	writeWorkerConfig(t, func(doc map[string]any) {
 		doc["future_top"] = map[string]any{"secret": "value-from-a-newer-version"}
@@ -538,9 +503,6 @@ func TestWorkerLogsNothingWithoutIgnoredConfiguration(t *testing.T) {
 	testassert.Eq(t, buf.Len(), 0, "log")
 }
 
-// The worker runs in the client home, which may sit below a directory that holds a project
-// overlay. Its startup report covers the scope configuration only: the overlay's own ignored
-// settings are not logged, and an overlay that does not load does not hide the scope's.
 func TestWorkerLogsOnlyTheScopeConfigurationBelowAProjectOverlay(t *testing.T) {
 	writeWorkerConfig(t, func(doc map[string]any) { doc["future_top"] = true })
 	project := t.TempDir()
@@ -562,8 +524,6 @@ func TestWorkerLogsOnlyTheScopeConfigurationBelowAProjectOverlay(t *testing.T) {
 	}
 }
 
-// A worker that starts with a configuration that cannot be loaded logs one warning and goes on:
-// it takes the worker lock and writes its record, and it ends with status 0 when told to stop.
 func TestWorkerStartsWhenTheConfigurationCannotBeLoaded(t *testing.T) {
 	path := writeWorkerConfig(t, func(map[string]any) {})
 	testassert.NoErr(t, os.WriteFile(path, []byte("{not json"), 0o600))
@@ -601,7 +561,6 @@ func TestWorkerStartsWhenTheConfigurationCannotBeLoaded(t *testing.T) {
 	}
 }
 
-// syncBuffer is a log destination that the worker goroutine writes while the test reads it.
 type syncBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
@@ -646,7 +605,7 @@ func TestWorkerLogCapStopsOnIdleExitAndLeavesOtherFiles(t *testing.T) {
 			if _, err := os.Stat(archive); own && err != nil || !own && !os.IsNotExist(err) {
 				t.Fatal("wrong trim ownership", err)
 			}
-			// With no lock holder, no later check may touch an oversized log.
+
 			data := bytes.Repeat([]byte("after exit\n"), 1000)
 			path := filepath.Join(home, "worker.log")
 			testassert.NoErr(t, os.WriteFile(path, data, 0600))
@@ -693,8 +652,6 @@ func TestWorkerLogCapStopsBeforeHandoverAndRestartsOnFailure(t *testing.T) {
 	}
 }
 
-// StartWorker supplies the real detached stdout/stderr handle. The child
-// uses run -> runWorker -> Serve in a temporary home and stops by request.
 func TestDetachedWorkerLogHandleEnablesCap(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("Linux detached descriptor regression")
@@ -729,8 +686,7 @@ func TestDetachedWorkerLogHandleEnablesCap(t *testing.T) {
 }
 
 func serveLogCapChild() int {
-	// The subprocess uses the production log wiring, without resolving the
-	// developer's login environment or subscribing to registry changes.
+
 	platformResolver = func() EnvironmentResolver { return nil }
 	platformWatcher = func() EnvironmentWatcher { return nil }
 	return run()
@@ -747,8 +703,6 @@ func TestManagedOptionsExitOnHandoverOutsideWindows(t *testing.T) {
 	}
 }
 
-// A worker without claims exits after the idle time unless it is managed: a service worker
-// stays for the starts directed at its host.
 func TestOnlyAnUnmanagedWorkerExitsWhenIdle(t *testing.T) {
 	r := newRig(t)
 	idle := r.options()
@@ -778,8 +732,6 @@ func TestOnlyAnUnmanagedWorkerExitsWhenIdle(t *testing.T) {
 	finish(t, done, cancel)
 }
 
-// A managed worker on Linux and macOS leaves the start of the replaced binary to its service
-// manager: it releases the lock and exits without starting a successor.
 func TestManagedWorkerExitsOnHandoverWithoutStartingASuccessor(t *testing.T) {
 	r := newRig(t)
 	r.claimed("managed-handover")
@@ -803,8 +755,6 @@ func TestManagedWorkerExitsOnHandoverWithoutStartingASuccessor(t *testing.T) {
 	testassert.NotNil(t, r.sink.find("worker exits for its service manager to start the replaced binary"), "the exit is not logged")
 }
 
-// The successor of a managed worker on Windows stays managed; any other detached worker never
-// inherits KANDER_MANAGED.
 func TestSuccessorOfAManagedWorkerStaysManaged(t *testing.T) {
 	self, err := os.Executable()
 	testassert.NoErr(t, err)
@@ -826,7 +776,6 @@ func TestSuccessorOfAManagedWorkerStaysManaged(t *testing.T) {
 	}
 }
 
-// serveUntilHeld starts a worker for home and waits until it holds worker.lock.
 func serveUntilHeld(t *testing.T, ctx context.Context, home string) <-chan error {
 	t.Helper()
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))

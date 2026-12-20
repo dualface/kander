@@ -11,172 +11,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
-	"github.com/dualface/kander/v2/internal/client"
-	"github.com/dualface/kander/v2/internal/command/commandtest"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/process"
-	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/terminal"
 	"github.com/dualface/kander/v2/internal/testassert"
 	"github.com/dualface/kander/v2/internal/testkit"
 )
-
-// sealedGroupMemberFixture creates a group member in review/ with a closed,
-// sealed all-N/A review plan. When launcherStarted is true, the card holds a
-// launcher-started active execution (with SESSION and WINDOW); otherwise it
-// holds a launcherless active self-claim (empty SESSION and WINDOW).
-func sealedGroupMemberFixture(t *testing.T, slug string, launcherStarted bool) (*unresumableFixture, remote.Credential, string, string) {
-	t.Helper()
-	f := newUnresumableFixture(t, slug)
-	f.useGroupMember(t, slug+"-member")
-	var start *api.StartInput
-	if launcherStarted {
-		start = &api.StartInput{Session: "claude sess-sealed", Window: "tmux:$9:@1:%1"}
-	}
-	cred := f.claim(t, start)
-	if launcherStarted {
-		f.execution(t, cred, api.ExecutionConfirm)
-	}
-	proof := client.Claim{Token: cred.Token, Generation: cred.Generation}
-	shown, err := f.session.Project.Show(t.Context(), f.card.TaskID)
-	testassert.NoErr(t, err)
-	text := strings.Replace(shown.Text, "- TASK_BRANCH:", "- TASK_BRANCH: feat/"+slug, 1)
-	testassert.NoErr(t, testassert.ErrOf(f.session.Project.PutDocument(t.Context(), "", f.card.TaskID, api.Document{Path: "spec.md", Text: text, ExpectedRevision: shown.Revision}, &proof)))
-	testassert.NoErr(t, testassert.ErrOf(f.session.Project.Move(t.Context(), "", f.card.TaskID, api.Move{State: "review"}, &proof)))
-	base, target := strings.Repeat("a", 40), strings.Repeat("b", 40)
-	planID, batchID := slug+"-plan", slug+"-batch"
-	plan := board.ReviewPlan{
-		Schema: 1, Sealed: true, PlanID: planID, Author: "claude", Basis: "sealed boundary fixture",
-		CWD: "project:" + f.session.Info.ID, ReportLanguage: "en", TaskIDs: []string{f.card.TaskID},
-		PolicyRevision: f.session.PolicyRevision(),
-		Batches: []board.ReviewPlanBatch{{
-			BatchID: batchID, TaskIDs: []string{f.card.TaskID}, Base: base, TargetCommit: target,
-			Requirements: map[string]string{"PMQA": "N/A: fixture", "Security": "N/A: fixture"},
-		}},
-	}
-	testassert.NoErr(t, testassert.ErrOf(f.session.Project.ReviewPlan(t.Context(), "", plan, &proof)))
-	raw, err := f.session.Project.ReviewAggregate(t.Context(), "", batchID, &proof)
-	testassert.NoErr(t, err)
-	view := testkit.UnmarshalJSON[board.ReviewBatchView](t, raw)
-	closeReq := board.ReviewCloseRequest{
-		BatchID: batchID, ExpectedRevision: view.Batch.Revision,
-		ViewHash: board.ReviewViewDigest(view), Author: "claude",
-		Roles: map[string]board.ReviewRoleConclusion{},
-	}
-	edges, _, err := board.ReviewClosureEdges(view, closeReq)
-	testassert.NoErr(t, err)
-	evidence := board.ReviewGitEvidence{
-		CWD: "project:" + f.session.Info.ID, Head: target,
-		VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano), Edges: edges,
-	}
-	testassert.NoErr(t, testassert.ErrOf(f.session.Project.ReviewClose(t.Context(), "", map[string]any{"request": closeReq, "evidence": evidence}, &proof)))
-	return f, cred, planID, batchID
-}
-
-// TestSealedPlanGroupMemberHandoffBoundary exercises the actual CLI commands on
-// a sealed review plan to distinguish:
-//  1. A launcher-started group member whose stopped execution can be released,
-//     reclaimed into a new execution cycle, rebound, and extended with a cycle
-//     batch while preserving delivery intent.
-//  2. A launcherless active self-claimed group member, which has no declared-stop
-//     release command under rules/snippets/failure-recovery.md: release and
-//     reclaim are refused, archive without explicit user cancellation decision is
-//     refused, and only an explicit user-authorized archive from the holding
-//     execution can exclude the card (changing its outcome to cancelled rather
-//     than borrowing archive authorization for delivery).
-func TestSealedPlanGroupMemberHandoffBoundary(t *testing.T) {
-	t.Run("launcher_started_member_can_release_reclaim_and_append_cycle_batch", func(t *testing.T) {
-		f, cred, planID, batchID := sealedGroupMemberFixture(t, "sealed-launcher", true)
-		stubProbe(t, observedAs("stopped", false))
-
-		// 1. Holding host releases the confirmed-stopped launcher execution.
-		code, stdout, stderr := f.resume("--release", "--decision", reclaimDecision)
-		testassert.Eq(t, code, 0, "launcher release: exit %d\nstdout=%s\nstderr=%s", code, stdout, stderr)
-		claim := claimOf(t, f.session, f.card.TaskID)
-		testassert.False(t, claim.Status != api.ClaimLost, "claim after release = %q, want lost", claim.Status)
-
-		// 2. A process with a fresh execution ID reclaims the review card into a new cycle.
-		t.Setenv(remote.EnvExecutionID, remote.NewExecutionID())
-		code, stdout, stderr = commandtest.Capture(func() int {
-			return commandtest.Run(remote.NewMoveCommand(), f.card.TaskID, "working", "--owner", "codex", "--decision", reclaimDecision)
-		})
-		testassert.Eq(t, code, 0, "reclaim after release: exit %d\nstdout=%s\nstderr=%s", code, stdout, stderr)
-		afterReclaim, err := f.session.Project.Show(t.Context(), f.card.TaskID)
-		testassert.NoErr(t, err)
-		testassert.False(t, afterReclaim.State != "working" || afterReclaim.Claim == nil || afterReclaim.Claim.Generation != cred.Generation+1, "unexpected state after reclaim: %+v", afterReclaim)
-
-		// 3. Rebind cycles and append a cycle batch on the sealed plan using the new holder credential.
-		newCred, found, err := f.session.Credential(f.card.TaskID)
-		testassert.False(t, err != nil || !found, "missing reclaimed credential: found=%t err=%v", found, err)
-		newProof := client.Claim{Token: newCred.Token, Generation: newCred.Generation}
-		rawProg, err := f.session.Project.ReviewProgress(t.Context(), f.card.TaskID)
-		testassert.NoErr(t, err)
-		progress := testkit.UnmarshalJSON[board.ReviewProgress](t, rawProg)
-		testassert.False(t, len(progress.RebindCycles) != 1 || progress.RebindCycles[f.card.TaskID] == "", "expected rebind_cycles after reclaim, got %+v", progress)
-		rawPlan, err := f.session.Project.ReviewResource(t.Context(), "plans", planID)
-		testassert.NoErr(t, err)
-		storedPlan := testkit.UnmarshalJSON[board.ReviewPlan](t, rawPlan)
-		testassert.NoErr(t, testassert.ErrOf(f.session.Project.ReviewAction(t.Context(), "", "extend-plan", board.ReviewPlanExtension{PlanID: planID, ExpectedRevision: storedPlan.Revision, RebindCycles: progress.RebindCycles, Author: "codex", Basis: "rebind after launcher reclaim"}, &newProof)), "rebind_cycles failed")
-		rawPlan, err = f.session.Project.ReviewResource(t.Context(), "plans", planID)
-		testassert.NoErr(t, err)
-		testassert.NoErr(t, json.Unmarshal(rawPlan, &storedPlan))
-		cycleBatch := board.ReviewPlanBatch{
-			BatchID: "sealed-launcher-cycle-2", PreviousBatchID: batchID,
-			TaskIDs: []string{f.card.TaskID}, Base: strings.Repeat("b", 40), TargetCommit: strings.Repeat("c", 40),
-			Requirements: map[string]string{"PMQA": "N/A: fixture", "Security": "N/A: fixture"},
-		}
-		testassert.NoErr(t, testassert.ErrOf(f.session.Project.ReviewAction(t.Context(), "", "extend-plan", board.ReviewPlanExtension{PlanID: planID, ExpectedRevision: storedPlan.Revision, PolicyRevision: f.session.PolicyRevision(), Batch: &cycleBatch, Author: "codex", Basis: "append cycle batch on sealed plan"}, &newProof)), "append cycle batch on sealed plan failed")
-	})
-
-	t.Run("launcherless_active_group_member_cannot_release_reclaim_or_borrow_archive", func(t *testing.T) {
-		f, cred, _, _ := sealedGroupMemberFixture(t, "sealed-launcherless", false)
-		stubProbe(t, observedAs("unknown", false))
-
-		// 1. Declared-stop release is unavailable for a launcherless group member.
-		f.refusedRelease(t, config.Text("remote.restart_needs_stopped"))
-		claim := claimOf(t, f.session, f.card.TaskID)
-		testassert.False(t, claim.Status != api.ClaimActive, "claim changed after refused release: %+v", claim)
-
-		// 2. Reclaiming from another execution ID while active is refused with lease_active.
-		otherExec := remote.NewExecutionID()
-		t.Setenv(remote.EnvExecutionID, otherExec)
-		code, stdout, stderr := commandtest.Capture(func() int {
-			return commandtest.Run(remote.NewMoveCommand(), f.card.TaskID, "working", "--owner", "codex", "--decision", reclaimDecision)
-		})
-		testassert.False(t, code == 0 || !strings.Contains(stderr, config.Text("remote.error_lease_active")), "reclaim on active launcherless group member: exit %d\nstdout=%s\nstderr=%s", code, stdout, stderr)
-
-		// 3. Archive cannot be borrowed without an explicit user cancellation decision and reason.
-		t.Setenv(remote.EnvExecutionID, cred.ExecutionID)
-		code, stdout, stderr = commandtest.Capture(func() int {
-			return commandtest.Run(remote.NewMoveCommand(), f.card.TaskID, "archived", "--result", "cancelled")
-		})
-		testassert.NotEq(t, code, 0, "archive succeeded without explicit reason and decision:\nstdout=%s\nstderr=%s", stdout, stderr)
-		if card, err := f.session.Project.Show(t.Context(), f.card.TaskID); err != nil || card.State != "review" {
-			t.Fatalf("card moved after refused archive: %+v %v", card, err)
-		}
-
-		// 4. Only an explicit user-authorized archive from the holding execution succeeds,
-		//    and it records RESULT: cancelled with an exclusion (never delivery).
-		code, stdout, stderr = commandtest.Capture(func() int {
-			return commandtest.Run(remote.NewMoveCommand(), f.card.TaskID, "archived",
-				"--result", "cancelled", "--reason", "user cancelled blocked launcherless member",
-				"--decision", "user 2026-12-10: cancel and exclude member")
-		})
-		testassert.Eq(t, code, 0, "authorized archive by holder failed: exit %d\nstdout=%s\nstderr=%s", code, stdout, stderr)
-		archived, err := f.session.Project.Show(t.Context(), f.card.TaskID)
-		testassert.NoErr(t, err)
-		testassert.False(t, archived.State != "archived" || !strings.Contains(archived.Text, "- RESULT: cancelled"), "unexpected archived card: %+v", archived)
-		rawProg, err := f.session.Project.ReviewProgress(t.Context(), f.card.TaskID)
-		testassert.NoErr(t, err)
-		progress := testkit.UnmarshalJSON[board.ReviewProgress](t, rawProg)
-		testassert.False(t, progress.Status != "excluded" || progress.Exclusion == nil || progress.Exclusion.Result != "cancelled", "expected cancelled exclusion after authorized archive, got %+v", progress)
-	})
-}
-
-// The helpers below drive the session provider entry points the way the
-// discovery tests set a launch up, so each test states only what it varies.
 
 func mustSessionProvider(def *config.AgentSessionDefinition) sessionProvider {
 	provider, err := sessionProviderFor(nil, "test", def)
@@ -190,38 +31,31 @@ func fixedBudget(wait time.Duration) func(time.Duration) time.Duration {
 	return func(time.Duration) time.Duration { return wait }
 }
 
-// sessionDiscoverSnapshot records the sessions before a launch.
 func sessionDiscoverSnapshot(def *config.AgentSessionDefinition, task string, discover bool, program *process.AgentProgram, cwd string, budget func(time.Duration) time.Duration) (map[string]struct{}, error) {
 	l := sessionLaunch{TaskID: task, CWD: cwd, Program: program, Definition: def, Budget: budget}
 	return snapshotSessions(mustSessionProvider(def), l, discover)
 }
 
-// runSessionDiscoverHook finds the session a launch of def created.
 func runSessionDiscoverHook(def *config.AgentSessionDefinition, task string, previous map[string]struct{}, start time.Time, program *process.AgentProgram, cwd string, budget func(time.Duration) time.Duration) (string, error) {
 	l := sessionLaunch{TaskID: task, CWD: cwd, Start: start, Program: program, Definition: def, Budget: budget}
 	return discoverLaunchSession(mustSessionProvider(def), l, previous)
 }
 
-// discoverNewAgentSession runs discovered-mode discovery with the given wait.
 func discoverNewAgentSession(disc *config.SessionDiscovery, wait time.Duration, task string, previous map[string]struct{}, program *process.AgentProgram, cwd string) (string, error) {
 	def := &config.AgentSessionDefinition{Mode: "discovered", Discovery: disc}
 	return runSessionDiscoverHook(def, task, previous, time.Time{}, program, cwd, fixedBudget(wait))
 }
 
-// discoverNewCodexSession runs Codex rollout discovery with the given wait.
 func discoverNewCodexSession(task string, start time.Time, cwd string, wait time.Duration) (string, error) {
 	def := &config.AgentSessionDefinition{Mode: "hook:codex-rollout"}
 	return runSessionDiscoverHook(def, task, nil, start, nil, cwd, fixedBudget(wait))
 }
 
-// discoverNewDroidSession runs Droid session discovery with the given wait.
 func discoverNewDroidSession(previous map[string]struct{}, cwd string, wait time.Duration) (string, error) {
 	def := &config.AgentSessionDefinition{Mode: "hook:droid-sessions"}
 	return runSessionDiscoverHook(def, "task", previous, time.Time{}, nil, cwd, fixedBudget(wait))
 }
 
-// promptRecorder wraps the provider of one session mode and records the launch
-// facts of every discovery scan it opens; the wrapped provider does the work.
 type promptRecorder struct {
 	sessionDiscoverer
 	seen *[]sessionLaunch
@@ -242,8 +76,6 @@ func recordDiscoveryLaunches(t *testing.T, mode string) *[]sessionLaunch {
 	return &seen
 }
 
-// stubNewDevinSession makes the second enumeration of a discovered-mode launch
-// list one session that was not there before the launch.
 func stubNewDevinSession(t *testing.T) {
 	t.Helper()
 	stubDiscovery(t, func(call int) []string {
@@ -254,8 +86,6 @@ func stubNewDevinSession(t *testing.T) {
 	})
 }
 
-// requireDiscoveryPrompt checks that the one discovery of a launch saw the
-// instruction the launch sent to the agent: it is in the terminal command.
 func requireDiscoveryPrompt(t *testing.T, seen []sessionLaunch, command string) {
 	t.Helper()
 	testassert.Eq(t, len(seen), 1, "discovery scans")
@@ -280,16 +110,6 @@ func TestRemoteStartHandsTheInstructionToSessionDiscovery(t *testing.T) {
 	seen := recordDiscoveryLaunches(t, "discovered")
 	stubNewDevinSession(t)
 	testassert.NoErr(t, testassert.ErrOf(StartRemote("devin", "tmux", task.TaskID)))
-	requireDiscoveryPrompt(t, *seen, lastCommand(t, fakeRoot))
-}
-
-func TestRemoteOrchestratorHandsTheInstructionToSessionDiscovery(t *testing.T) {
-	skipOnWindows(t)
-	_, _, task, _, fakeRoot := remoteLifecycleFixture(t, "orchestrate-discovery-prompt")
-	seen := recordDiscoveryLaunches(t, "discovered")
-	stubNewDevinSession(t)
-	request := OrchestrateRequest{References: []string{task.TaskID}, Handover: "Run this confirmed plan once.", Agent: "devin", Launcher: "tmux"}
-	testassert.NoErr(t, testassert.ErrOf(StartOrchestrator(request)))
 	requireDiscoveryPrompt(t, *seen, lastCommand(t, fakeRoot))
 }
 
@@ -357,9 +177,6 @@ func (b *renameTestBackend) DeliverText(_ context.Context, _ terminal.Conn, _ st
 	return nil
 }
 
-// Terminals of TestRenameLaunchDelivery: the default reports program status,
-// identityTerminal reports a recognized agent, and plainTerminal reports
-// neither.
 const (
 	identityTerminal = "identity"
 	plainTerminal    = "plain"
@@ -454,7 +271,7 @@ func TestRenameLaunchDelivery(t *testing.T) {
 			}
 			programStatusApp := "sample"
 			if tc.unreported {
-				// The agent never reports, so the pane names no app or status.
+
 				b.facts.AgentApp, b.facts.AgentStatus, programStatusApp = "", "", ""
 			}
 			terminal.Register(b)
@@ -542,16 +359,11 @@ func TestRenameDirectLaunchKeepsBaselineArgvAndWarns(t *testing.T) {
 	}
 }
 
-// repairRollout writes a rollout created an hour ago, before any launch a test
-// starts, so discovery treats it as a pre-existing session.
 func repairRollout(t *testing.T, task, name, id, prompt string) process.OpenFile {
 	t.Helper()
 	return codexRolloutAt(t, task, name, id, prompt, time.Now().Add(-time.Hour))
 }
 
-// codexRolloutAt writes rollout-<name>.jsonl into the UTC date directory of
-// created, with created as the session_meta timestamp. An empty prompt uses
-// this task's start prompt.
 func codexRolloutAt(t *testing.T, task, name, id, prompt string, created time.Time) process.OpenFile {
 	t.Helper()
 	root := filepath.Join(codexSessionsRoot(), filepath.FromSlash(created.UTC().Format("2006/01/02")))

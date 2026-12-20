@@ -5,7 +5,6 @@ import KanderFormal.Alphabets.CardManagement
 import KanderFormal.Alphabets.CompletionEvidence
 import KanderFormal.Alphabets.JournalRecovery
 import KanderFormal.Alphabets.RosterAssembly
-import KanderFormal.Alphabets.CoordinatorEvidence
 import KanderFormal.Alphabets.PlanEvidence
 import KanderFormal.Alphabets.MemberDelivery
 import KanderFormal.Proofs.Example
@@ -18,22 +17,13 @@ import KanderFormal.Proofs.ReviewReclaimCycle
 import KanderFormal.Proofs.CardLifecycle
 import KanderFormal.Proofs.ExecutionLedger
 import KanderFormal.Proofs.ServerClaim
-import KanderFormal.Proofs.ServerGroupLease
-import KanderFormal.Proofs.ServerRequestProposal
+import KanderFormal.Proofs.ServerRequestInvariant
 import KanderFormal.Proofs.ServerDelivery
-import KanderFormal.Proofs.ServerProposal
-import KanderFormal.Proofs.Dispatch
-import KanderFormal.Proofs.DispatchForms
-import KanderFormal.Proofs.DispatchSafety
-import KanderFormal.Proofs.DispatchGrant
 import KanderFormal.Proofs.ReviewRun
 import KanderFormal.Proofs.ReviewFindings
 import KanderFormal.Proofs.ReviewDisposition
 import KanderFormal.Proofs.ReviewResolution
 import KanderFormal.Gen.Vectors
-import KanderFormal.Proofs.Coordinator
-import KanderFormal.Proofs.CoordinatorMember
-import KanderFormal.Proofs.WrapUpWitness
 import KanderFormal.Alphabets.StartOrder
 import KanderFormal.Alphabets.IssueResult
 import KanderFormal.Alphabets.ReviewRun
@@ -106,13 +96,11 @@ def planEvents : List Event :=
     ⟨"create", [natV 1, x, t, t, t, t, x, t]⟩,
     ⟨"create", [natV 1, t, t, t, t, t, t, x]⟩,
     ⟨"create", [natV 1, x, t, t, t, t, t, x]⟩,
-    ⟨"extend", [t, x, x, x, x, x, x, x, x]⟩,
-    ⟨"extend", [t, t, x, x, x, x, x, x, x]⟩,
-    ⟨"extend", [x, x, x, x, t, x, x, x, t]⟩,
-    ⟨"extend", [x, x, x, x, x, x, t, x, x]⟩,
-    ⟨"extend", [x, x, x, x, x, x, t, x, t]⟩,
-    ⟨"extend", [x, x, x, x, x, x, x, t, x]⟩,
-    ⟨"extend", [x, x, t, x, x, x, x, t, x]⟩,
+    ⟨"extend", [t, x, x, x, x, x, x, x]⟩,
+    ⟨"extend", [t, t, x, x, x, x, x, x]⟩,
+    ⟨"extend", [x, x, x, x, t, x, x, t]⟩,
+    ⟨"extend", [x, x, x, x, x, x, t, x]⟩,
+    ⟨"extend", [x, x, x, x, x, x, t, t]⟩,
     ⟨"admit", [t, x, t, t]⟩,
     ⟨"admit", [t, x, t, x]⟩,
     ⟨"append", [x, x, t, t, t, t, t, t, t, t]⟩,
@@ -126,10 +114,6 @@ def planEvents : List Event :=
     ⟨"sync", [t, t, t]⟩,
     ⟨"retarget", [natV 0, t, t, t, t]⟩,
     ⟨"retarget", [natV 0, t, t, t, x]⟩,
-    ⟨"addMembers", [t, t, t, t, t, t, t, t]⟩,
-    ⟨"addMembers", [t, t, t, t, t, x, t, t]⟩,
-    ⟨"addMembers", [t, t, t, t, t, t, x, t]⟩,
-    ⟨"addMembers", [t, t, t, t, t, t, t, x]⟩,
     ⟨"drop", [natV 1, t, t, x, x, t, t]⟩, ⟨"drop", [natV 1, t, t, t, t, t, t]⟩,
     ⟨"drop", [natV 1, t, t, t, t, x, t]⟩, ⟨"drop", [natV 1, t, t, t, t, t, x]⟩,
     ⟨"release", [t, t, t, t]⟩,
@@ -149,8 +133,6 @@ def cardEvents : List Event :=
   let move (c : Nat) (m : Val) : Event := ⟨"move", [enumV c, m]⟩
   [ move 0 x, move 1 x, move 2 x, move 3 x, move 4 x, move 5 t, move 5 x, move 6 t, move 7 x,
     ⟨"rollback", [t, t]⟩, ⟨"rollback", [x, t]⟩, ⟨"rollback", [t, x]⟩,
-    ⟨"dispatchMove", [t]⟩, ⟨"dispatchMove", [x]⟩,
-    ⟨"recover", [t, t, t, t]⟩, ⟨"recover", [t, t, t, x]⟩,
     ⟨"update", [enumV 0, x]⟩, ⟨"update", [enumV 1, x]⟩, ⟨"update", [enumV 2, x]⟩, ⟨"update", [enumV 2, t]⟩ ]
 
 def ledgerEvents : List Event :=
@@ -178,22 +160,12 @@ def requestEvents : List Event :=
       [t, n 1, enumV 2, n 0, t, x, n 1], [t, n 1, enumV 2, n 0, t, t, n 2], [x, n 1, enumV 2, n 0, t, t, n 1],
       [t, n 2, enumV 2, n 0, t, t, n 1], [t, n 1, enumV 2, n 1, t, t, n 1], [t, n 1, enumV 2, n 2, t, t, n 1],
       [t, n 1, enumV 1, n 0, t, t, n 1], [t, n 1, enumV 5, n 0, t, t, n 1] ]
-  [ ⟨"bind", [t, n 1, n 1]⟩, ⟨"bind", [x, n 1, n 1]⟩, ⟨"bind", [t, n 0, n 1]⟩, ⟨"bind", [t, n 1, n 2]⟩,
-    ⟨"create", [t, t, n 1, x, n 0]⟩, ⟨"create", [t, t, n 1, t, n 1]⟩,
+  [ ⟨"create", [t, t, n 1, x, n 0]⟩, ⟨"create", [t, t, n 1, t, n 1]⟩,
     ⟨"create", [t, t, n 2, t, n 2]⟩, ⟨"create", [t, t, n 1, t, n 0]⟩,
     ⟨"create", [t, t, n 1, x, n 1]⟩, ⟨"create", [x, t, n 1, x, n 0]⟩,
-    ⟨"create", [t, x, n 1, x, n 0]⟩, ⟨"create", [t, x, n 2, x, n 0]⟩,
-    ⟨"recreate", [t, t, n 1, n 1, t]⟩, ⟨"recreate", [t, t, n 1, n 2, t]⟩,
-    ⟨"recreate", [t, t, n 1, n 1, x]⟩, ⟨"recreate", [t, t, n 2, n 1, t]⟩,
-    ⟨"recreate", [t, t, n 2, n 2, t]⟩, ⟨"recreate", [x, t, n 1, n 1, t]⟩,
-    ⟨"recreate", [t, x, n 1, n 1, t]⟩, ⟨"recreate", [t, x, n 2, n 1, t]⟩ ] ++
+    ⟨"create", [t, x, n 1, x, n 0]⟩, ⟨"create", [t, x, n 2, x, n 0]⟩ ] ++
   answers.map (fun args => ⟨"answerSame", args⟩) ++ answers.map (fun args => ⟨"answer", args⟩) ++
-  [ ⟨"supersede", [n 1]⟩, ⟨"supersede", [n 2]⟩, ⟨"supersede", [n 3]⟩,
-    ⟨"prepare", [t, t, n 1, t, n 1, t]⟩, ⟨"prepare", [x, t, n 1, t, n 1, t]⟩, ⟨"prepare", [t, x, n 1, t, n 1, t]⟩,
-    ⟨"prepare", [t, t, n 2, t, n 1, t]⟩, ⟨"prepare", [t, t, n 1, x, n 1, t]⟩, ⟨"prepare", [t, t, n 1, t, n 2, t]⟩,
-    ⟨"prepare", [t, t, n 1, t, n 1, x]⟩, ⟨"prepare", [t, t, n 2, t, n 2, t]⟩,
-    ⟨"complete", [t, t, t, n 1]⟩, ⟨"complete", [x, t, t, n 1]⟩, ⟨"complete", [t, x, t, n 1]⟩,
-    ⟨"complete", [t, t, x, n 1]⟩, ⟨"complete", [t, t, t, n 2]⟩ ]
+  [ ⟨"supersede", [n 1]⟩, ⟨"supersede", [n 2]⟩, ⟨"supersede", [n 3]⟩ ]
 
 def deliveryEvents : List Event :=
   let t := boolV true
@@ -207,47 +179,6 @@ def deliveryEvents : List Event :=
     ⟨"other", [x]⟩, ⟨"other", [t]⟩,
     ⟨"guard", [t, t, n 1, n 1]⟩, ⟨"guard", [t, t, n 2, n 1]⟩, ⟨"guard", [t, t, n 1, n 2]⟩,
     ⟨"guard", [t, t, n 2, n 2]⟩, ⟨"guard", [x, t, n 1, n 1]⟩, ⟨"guard", [t, x, n 1, n 1]⟩ ]
-
-def dispatchEvents : List Event :=
-  let t := boolV true
-  let x := boolV false
-  let a (r e : Nat) : List Val := [natV r, natV e]
-  [ ⟨"prepare", [enumV 0, enumV 0, t, t]⟩, ⟨"prepare", [enumV 2, enumV 1, t, t]⟩,
-    ⟨"prepare", [enumV 0, enumV 2, t, t]⟩, ⟨"prepare", [enumV 1, enumV 0, x, t]⟩,
-    ⟨"prepare", [enumV 0, enumV 0, t, x]⟩,
-    ⟨"retry", [t]⟩, ⟨"retry", [x]⟩,
-    ⟨"attempt", a 1 1 ++ [t, t, t, t]⟩, ⟨"attempt", a 2 1 ++ [t, t, t, t]⟩, ⟨"attempt", a 1 1 ++ [t, t, t, x]⟩,
-    ⟨"attempt", a 1 1 ++ [t, x, t, t]⟩, ⟨"attempt", a 1 1 ++ [x, t, t, t]⟩,
-    ⟨"reauthorize", a 1 1 ++ [t, t, t, t, t]⟩, ⟨"reauthorize", a 1 1 ++ [t, t, t, x, x]⟩,
-    ⟨"reauthorize", a 1 1 ++ [t, t, t, x, t]⟩, ⟨"reauthorize", a 1 1 ++ [t, x, t, t, t]⟩,
-    ⟨"reauthorize", a 1 2 ++ [t, t, t, t, t]⟩,
-    ⟨"accept", a 1 1 ++ [t, t, t]⟩, ⟨"accept", a 1 1 ++ [t, t, x]⟩, ⟨"accept", a 1 2 ++ [t, t, t]⟩,
-    ⟨"accept", a 1 1 ++ [x, t, t]⟩,
-    ⟨"complete", a 1 1 ++ [t, t, x, t, t, t, x, enumV 0]⟩, ⟨"complete", a 1 1 ++ [t, t, t, t, t, t, x, enumV 0]⟩,
-    ⟨"complete", a 1 1 ++ [t, t, x, t, t, t, t, enumV 1]⟩, ⟨"complete", a 1 1 ++ [t, t, x, t, t, t, x, enumV 2]⟩,
-    ⟨"complete", a 1 2 ++ [t, t, x, t, t, t, x, enumV 0]⟩, ⟨"complete", a 1 1 ++ [t, t, x, x, t, t, x, enumV 0]⟩,
-    ⟨"end", a 1 1 ++ [t, t, t, t, t]⟩, ⟨"end", a 1 1 ++ [t, t, t, t, x]⟩, ⟨"end", a 1 1 ++ [t, t, t, x, t]⟩,
-    ⟨"end", a 1 1 ++ [t, t, t, x, x]⟩, ⟨"end", a 2 1 ++ [t, t, t, t, t]⟩, ⟨"end", a 1 1 ++ [t, t, x, t, t]⟩,
-    ⟨"cancel", [t, t, t]⟩, ⟨"cancel", [x, t, t]⟩, ⟨"cancel", [t, x, t]⟩,
-    ⟨"retain", a 1 1 ++ [t, t, t, t]⟩, ⟨"retain", a 1 2 ++ [t, t, t, t]⟩, ⟨"retain", a 1 1 ++ [x, t, t, t]⟩,
-    ⟨"exec", a 1 1 ++ [t, t, x]⟩, ⟨"exec", a 1 1 ++ [t, t, t]⟩, ⟨"exec", a 1 1 ++ [t, x, x]⟩,
-    ⟨"exec", a 0 0 ++ [t, t, x]⟩, ⟨"exec", a 1 2 ++ [t, t, x]⟩,
-    ⟨"authorizeWrapUp", a 1 1 ++ [t, t, enumV 0, t, t, enumV 0, x, t, t]⟩,
-    ⟨"authorizeWrapUp", a 1 1 ++ [t, t, enumV 2, t, t, enumV 0, x, t, t]⟩,
-    ⟨"authorizeWrapUp", a 1 1 ++ [t, t, enumV 0, t, t, enumV 1, t, t, t]⟩,
-    ⟨"authorizeWrapUp", a 1 1 ++ [t, t, enumV 0, t, t, enumV 1, x, t, t]⟩,
-    ⟨"authorizeWrapUp", a 1 1 ++ [t, t, enumV 0, t, t, enumV 2, t, t, t]⟩,
-    ⟨"authorizeWrapUp", a 1 1 ++ [t, t, enumV 0, t, t, enumV 0, x, x, t]⟩,
-    ⟨"authorizeWrapUp", a 1 1 ++ [x, t, enumV 0, t, t, enumV 0, x, t, t]⟩,
-    ⟨"authorizeWrapUp", a 1 1 ++ [t, t, enumV 0, t, t, enumV 0, x, t, x]⟩,
-    ⟨"authorizeWrapUp", a 1 2 ++ [t, t, enumV 0, t, t, enumV 0, x, t, t]⟩,
-    ⟨"attempt", a 1 2 ++ [t, t, t, t]⟩,
-    ⟨"full", []⟩,
-    ⟨"wrapUpWrite", [t, t, t, x, x]⟩, ⟨"wrapUpWrite", [x, t, t, x, x]⟩, ⟨"wrapUpWrite", [x, t, x, t, t]⟩,
-    ⟨"wrapUpWrite", [x, x, x, t, t]⟩, ⟨"wrapUpWrite", [x, x, x, x, t]⟩,
-    ⟨"settle", a 1 1 ++ [t, enumV 0, t]⟩, ⟨"settle", a 1 1 ++ [t, enumV 1, t]⟩, ⟨"settle", a 1 1 ++ [t, enumV 2, t]⟩,
-    ⟨"terminateSettle", [t, t, t]⟩, ⟨"terminateSettle", [x, t, t]⟩,
-    ⟨"takeoverSettle", a 1 1 ++ [t, t, t, t]⟩, ⟨"takeoverSettle", a 1 2 ++ [t, t, t, t]⟩ ]
 
 def findingsEvents : List Event :=
   let t := boolV true
@@ -279,64 +210,12 @@ def dispositionEvents : List Event :=
   [ wd 0 0 none, wd 0 1 none, wd 0 2 none, wd 1 1 none, wd 2 1 none ] ++
   (List.range 12).map (fun i => wd 0 0 (some i))
 
-
 def resolutionTraces : List (List Event) :=
   Machines.ReviewDisposition.resolutionChecks.flatMap fun ev =>
     (Gen.argTuples Machines.ReviewDisposition.reviewDispositionMachine [] ev.args).map fun args =>
       [⟨ev.name, args⟩]
 
-def coordinatorEvents : List Event :=
-  let claim (er ee : Nat) (sm ts rm mo mb : Bool) : Event :=
-    ⟨"claim", [natV er, natV ee, boolV sm, boolV ts, boolV rm, boolV mo, boolV mb]⟩
-  let rcn (os ts : Bool) (ea er : Nat) (sm mo mm rc rf ch : Bool) (ba : Nat) (rm : Bool) : Event :=
-    ⟨"reconcile", [boolV os, boolV ts, natV ea, natV er, boolV sm, boolV mo, boolV mm, boolV rc, boolV rf,
-      boolV ch, natV ba, boolV rm]⟩
-  let rcv (er ee : Nat) (rm kn mb ex mo : Bool) : Event :=
-    ⟨"recover", [natV er, natV ee, boolV rm, boolV kn, boolV mb, boolV ex, boolV mo]⟩
-  let rmv (er ee : Nat) (rm kn un mb rem nd : Bool) (ba : Nat) : Event :=
-    ⟨"removeMember", [natV er, natV ee, boolV rm, boolV kn, boolV un, boolV mb, boolV rem, boolV nd, natV ba]⟩
-  [ claim 0 0 false false true true true, claim 1 1 false false true true true, claim 2 1 false false true true true,
-    claim 2 2 false false true true true, claim 1 1 false true true true true, claim 1 1 false false false true true,
-    claim 1 1 false false true false true, claim 1 1 false false true true false, claim 0 0 true false true true true,
-    claim 1 1 true false true true true, claim 0 1 false false true true true,
-    rcn true true 1 1 false true true true false true 1 true, rcn true true 1 1 false true true true false false 0 true,
-    rcn true true 1 2 false true true true false true 2 true, rcn true true 1 2 false true true true false true 0 true,
-    rcn true true 1 0 true true true true false true 1 true, rcn true true 1 0 false true true true false true 1 true,
-    rcn false true 1 1 false true true true false true 1 true, rcn true false 1 1 false true true true false true 1 true,
-    rcn true true 2 1 false true true true false true 1 true, rcn true true 1 1 false false true true false true 1 true,
-    rcn true true 1 1 false true false true false true 1 true, rcn true true 1 1 false true true false false true 1 true,
-    rcn true true 1 1 false true true true true true 1 true, rcn true true 1 1 false true true true false true 1 false,
-    rcv 1 1 true true true true true, rcv 2 1 true true true true true, rcv 2 2 true true true true true,
-    rcv 0 0 true true true true true, rcv 1 1 false true true true true, rcv 1 1 true false true true true,
-    rcv 1 1 true true false true true, rcv 1 1 true true true false true, rcv 1 1 true true true true false,
-    rmv 1 1 true true true true true true 0, rmv 2 1 true true true true true true 0, rmv 2 2 true true true true true true 0,
-    rmv 0 0 true true true true true true 0, rmv 1 1 false true true true true true 0, rmv 1 1 true false true true true true 0,
-    rmv 1 1 true true false true true true 0, rmv 1 1 true true true false true true 0, rmv 1 1 true true true true false true 0,
-    rmv 1 1 true true true true true false 0, rmv 1 1 true true true true true true 1, rmv 1 1 true true true true true true 2 ]
-
-def memberEvents : List Event :=
-  let acc (nc nr nt nd : Nat) (cs ok mi : Bool) : Event :=
-    ⟨"accept", [enumV nc, natV nr, natV nt, natV nd, boolV cs, boolV ok, boolV mi]⟩
-  let cnf (nc nr : Nat) (cs : Bool) : Event := ⟨"acceptConfirmed", [enumV nc, natV nr, boolV cs]⟩
-  let trm (nc nr nt nd : Nat) (hr cs ok mi : Bool) : Event :=
-    ⟨"acceptTerminal", [enumV nc, natV nr, natV nt, natV nd, boolV hr, boolV cs, boolV ok, boolV mi]⟩
-  let rst (cc nr nt nd : Nat) (ok : Bool) : Event := ⟨"recoverReset", [enumV cc, natV nr, natV nt, natV nd, boolV ok]⟩
-  let rcf (cc nr : Nat) (tr : Bool) (nt : Nat) (dr : Bool) (nd : Nat) : Event :=
-    ⟨"recoverConfirm", [enumV cc, natV nr, boolV tr, natV nt, boolV dr, natV nd]⟩
-  [ acc 1 1 1 0 false true false, acc 2 2 1 1 false true false, acc 3 2 2 1 false true false,
-    acc 3 3 2 1 true true false, acc 1 1 0 0 false true false, acc 1 0 1 0 false true false,
-    acc 1 1 1 0 false false false, acc 1 1 1 0 false true true, acc 4 2 1 1 false true false,
-    acc 0 1 1 0 false true false,
-    cnf 3 2 true, cnf 4 3 true, cnf 3 2 false, cnf 1 2 true, cnf 3 0 true,
-    trm 4 2 2 1 true false true false, trm 5 3 2 1 false false true false, trm 4 2 2 1 true true true false,
-    trm 3 2 2 1 true false true false, trm 4 2 2 1 true false true true, trm 4 2 2 1 true false false false,
-    trm 4 2 0 1 true false true false, trm 4 0 2 1 true false true false,
-    ⟨"block", []⟩,
-    rst 1 2 2 1 true, rst 2 3 2 1 true, rst 3 2 2 1 true, rst 0 2 2 1 true, rst 1 2 2 1 false,
-    rcf 3 2 true 2 true 1, rcf 4 3 false 0 false 0, rcf 5 3 true 2 false 1, rcf 1 2 true 2 true 1,
-    rcf 0 2 true 2 true 1 ]
-
-def entries : List Entry := serverReceiptEntries ++ cardManagementEntries ++ boardImportEntries ++ journalRecoveryEntries ++ rosterAssemblyEntries ++ completionEvidenceEntries ++ coordinatorEvidenceEntries ++ planEvidenceEntries ++ reviewMechanicalEntries ++ memberDeliveryEntries ++ issueAssessmentEntries ++ issueResultEntries ++ hostRegistryEntries ++ issueImportEntries ++ residualEntries ++ reviewPublicationEntries ++ projectPolicyEntries ++ projectBindingEntries ++ integrationClientEntries ++ workerClientRecoveryEntries ++ clientAdoptionEntries ++ clientTransportEntries ++ clientLaunchReceiptEntries ++ clientPublicationEntries ++ pruneCompactionGCEntries ++ [
+def entries : List Entry := serverReceiptEntries ++ cardManagementEntries ++ boardImportEntries ++ journalRecoveryEntries ++ rosterAssemblyEntries ++ completionEvidenceEntries ++ planEvidenceEntries ++ reviewMechanicalEntries ++ memberDeliveryEntries ++ issueAssessmentEntries ++ issueResultEntries ++ hostRegistryEntries ++ issueImportEntries ++ residualEntries ++ reviewPublicationEntries ++ projectPolicyEntries ++ projectBindingEntries ++ integrationClientEntries ++ workerClientRecoveryEntries ++ clientAdoptionEntries ++ clientTransportEntries ++ clientLaunchReceiptEntries ++ clientPublicationEntries ++ pruneCompactionGCEntries ++ [
   { machine := Machines.ReviewCycle.machine, source := "KanderFormal/Machines/ReviewCycle.lean"
     vectors := { depth := 2, paramSets := [[]], natDomain := [] }, theorems := Proofs.ReviewCycle.audited },
   { machine := Machines.ReviewConclusion.machine, source := "KanderFormal/Machines/ReviewConclusion.lean"
@@ -383,9 +262,6 @@ def entries : List Entry := serverReceiptEntries ++ cardManagementEntries ++ boa
       ``KanderFormal.Proofs.ReviewPlan.sealed_append,
       ``KanderFormal.Proofs.ReviewPlan.sealed_seal,
       ``KanderFormal.Proofs.ReviewPlan.sealed_admit,
-      ``KanderFormal.Proofs.ReviewPlan.addMembers_facts,
-      ``KanderFormal.Proofs.ReviewPlan.sealed_addMembers,
-      ``KanderFormal.Proofs.ReviewPlan.addMembers_refused,
       ``KanderFormal.Proofs.ReviewPlan.create_groupFree_refused,
       ``KanderFormal.Proofs.ReviewPlan.create_seal_groupCovered_refused,
       ``KanderFormal.Proofs.ReviewPlan.seal_groupCovered_refused,
@@ -403,8 +279,6 @@ def entries : List Entry := serverReceiptEntries ++ cardManagementEntries ++ boa
       ``KanderFormal.Proofs.CardLifecycle.pick_accepted_iff,
       ``KanderFormal.Proofs.CardLifecycle.handed_off_not_done_or_working,
       ``KanderFormal.Proofs.CardLifecycle.rollback_spec,
-      ``KanderFormal.Proofs.CardLifecycle.dispatchMove_spec,
-      ``KanderFormal.Proofs.CardLifecycle.recover_spec,
       ``KanderFormal.Proofs.CardLifecycle.frozen_change,
       ``KanderFormal.Proofs.CardLifecycle.reachable_frozen_change,
       ``KanderFormal.Proofs.CardLifecycle.decisions_only_update,
@@ -435,10 +309,6 @@ def entries : List Entry := serverReceiptEntries ++ cardManagementEntries ++ boa
       ``KanderFormal.Proofs.ServerClaim.stale_holder_refused,
       ``KanderFormal.Proofs.ServerClaim.stale_terminate_refused,
       ``KanderFormal.Proofs.ServerClaim.stale_takeover_refused,
-      ``KanderFormal.Proofs.ServerClaim.audit_iff,
-      ``KanderFormal.Proofs.ServerClaim.audit_result,
-      ``KanderFormal.Proofs.ServerClaim.audit_refused_valid,
-      ``KanderFormal.Proofs.ServerClaim.audit_refused_stale,
       ``KanderFormal.Proofs.ServerClaim.renew_lapsed_keeps_gen,
       ``KanderFormal.Proofs.ServerClaim.taken_over_refused,
       ``KanderFormal.Proofs.ServerClaim.startup_spec,
@@ -449,45 +319,6 @@ def entries : List Entry := serverReceiptEntries ++ cardManagementEntries ++ boa
       ``KanderFormal.Proofs.ServerClaim.step_inv,
       ``KanderFormal.Proofs.ServerClaim.reachable_inv
     ] },
-  { machine := Machines.ServerGroupLease.serverGroupLeaseMachine
-    source := "KanderFormal/Machines/ServerGroupLease.lean"
-    vectors := { depth := 5, paramSets := [[("maxGen", 3)]], natDomain := [], events := groupLeaseEvents }
-    theorems := [
-      ``KanderFormal.Proofs.ServerGroupLease.wellTyped,
-      ``KanderFormal.Proofs.ServerGroupLease.require_iff,
-      ``KanderFormal.Proofs.ServerGroupLease.holder_unique,
-      ``KanderFormal.Proofs.ServerGroupLease.holder_required,
-      ``KanderFormal.Proofs.ServerGroupLease.gen_monotone,
-      ``KanderFormal.Proofs.ServerGroupLease.gen_change,
-      ``KanderFormal.Proofs.ServerGroupLease.claim_reuse_keeps,
-      ``KanderFormal.Proofs.ServerGroupLease.claim_same_exec_refused,
-      ``KanderFormal.Proofs.ServerGroupLease.claim_reuse_needs_holder,
-      ``KanderFormal.Proofs.ServerGroupLease.claim_takeover_spec,
-      ``KanderFormal.Proofs.ServerGroupLease.claim_takeover_result,
-      ``KanderFormal.Proofs.ServerGroupLease.claim_room_refused,
-      ``KanderFormal.Proofs.ServerGroupLease.claim_decision_needed,
-      ``KanderFormal.Proofs.ServerGroupLease.claim_valid_refused,
-      ``KanderFormal.Proofs.ServerGroupLease.observe_stopped_spec,
-      ``KanderFormal.Proofs.ServerGroupLease.observe_other_keeps,
-      ``KanderFormal.Proofs.ServerGroupLease.release_spec,
-      ``KanderFormal.Proofs.ServerGroupLease.ended_refuses_holder,
-      ``KanderFormal.Proofs.ServerGroupLease.write_after_spec,
-      ``KanderFormal.Proofs.ServerGroupLease.write_after_members_refused,
-      ``KanderFormal.Proofs.ServerGroupLease.stale_refused,
-      ``KanderFormal.Proofs.ServerGroupLease.recover_owned_spec,
-      ``KanderFormal.Proofs.ServerGroupLease.recover_owned_refused,
-      ``KanderFormal.Proofs.ServerGroupLease.recover_lost_spec,
-      ``KanderFormal.Proofs.ServerGroupLease.renew_lapsed_keeps_gen,
-      ``KanderFormal.Proofs.ServerGroupLease.taken_over_refused,
-      ``KanderFormal.Proofs.ServerGroupLease.startup_spec,
-      ``KanderFormal.Proofs.ServerGroupLease.reachable_not_lapsed,
-      ``KanderFormal.Proofs.ServerGroupLease.standing_iff_require,
-      ``KanderFormal.Proofs.ServerGroupLease.standing_unique,
-      ``KanderFormal.Proofs.ServerGroupLease.init,
-      ``KanderFormal.Proofs.ServerGroupLease.step_inv,
-      ``KanderFormal.Proofs.ServerGroupLease.reachable_inv,
-      ``KanderFormal.Proofs.ServerGroupLease.reachable_valid_gen
-    ] },
   { machine := Machines.ServerRequest.serverRequestMachine
     source := "KanderFormal/Machines/ServerRequest.lean"
     vectors := { depth := 4, paramSets := [[("maxGen", 2), ("maxRev", 3)]], natDomain := [], events := requestEvents }
@@ -496,8 +327,7 @@ def entries : List Entry := serverReceiptEntries ++ cardManagementEntries ++ boa
       ``KanderFormal.Proofs.ServerRequest.create_spec,
       ``KanderFormal.Proofs.ServerRequest.create_result,
       ``KanderFormal.Proofs.ServerRequest.create_refused,
-      ``KanderFormal.Proofs.ServerRequest.bind_spec,
-      ``KanderFormal.Proofs.ServerRequest.bind_refused,
+      ``KanderFormal.Proofs.ServerRequest.legacy_create_refused,
       ``KanderFormal.Proofs.ServerRequest.flow,
       ``KanderFormal.Proofs.ServerRequest.settled_frozen,
       ``KanderFormal.Proofs.ServerRequest.answer_same_spec,
@@ -518,24 +348,13 @@ def entries : List Entry := serverReceiptEntries ++ cardManagementEntries ++ boa
       ``KanderFormal.Proofs.ServerRequest.supersede_result,
       ``KanderFormal.Proofs.ServerRequest.supersede_others,
       ``KanderFormal.Proofs.ServerRequest.supersede_then_unanswerable,
-      ``KanderFormal.Proofs.ServerRequest.recreate_spec,
-      ``KanderFormal.Proofs.ServerRequest.recreate_keeps,
-      ``KanderFormal.Proofs.ServerRequest.recreate_refused,
       ``KanderFormal.Proofs.ServerRequest.proposal_immutable,
-      ``KanderFormal.Proofs.ServerRequest.prepare_spec,
-      ``KanderFormal.Proofs.ServerRequest.prepare_result,
-      ``KanderFormal.Proofs.ServerRequest.prepare_bumps_accepted,
-      ``KanderFormal.Proofs.ServerRequest.prepare_binds,
-      ``KanderFormal.Proofs.ServerRequest.prepare_refused,
-      ``KanderFormal.Proofs.ServerRequest.complete_spec,
-      ``KanderFormal.Proofs.ServerRequest.complete_result,
-      ``KanderFormal.Proofs.ServerRequest.complete_refused,
       ``KanderFormal.Proofs.ServerRequest.init,
       ``KanderFormal.Proofs.ServerRequest.step_inv,
       ``KanderFormal.Proofs.ServerRequest.reachable_inv,
       ``KanderFormal.Proofs.ServerRequest.reachable_revision,
       ``KanderFormal.Proofs.ServerRequest.reachable_answered,
-      ``KanderFormal.Proofs.ServerRequest.reachable_proposal_bound
+      ``KanderFormal.Proofs.ServerRequest.reachable_ordinary
     ] },
   { machine := Machines.ServerDelivery.serverDeliveryMachine
     source := "KanderFormal/Machines/ServerDelivery.lean"
@@ -565,68 +384,6 @@ def entries : List Entry := serverReceiptEntries ++ cardManagementEntries ++ boa
       ``KanderFormal.Proofs.ServerDelivery.reachable_bound,
       ``KanderFormal.Proofs.ServerDelivery.reachable_latest_record,
       ``KanderFormal.Proofs.ServerDelivery.reachable_delivery_has_everDelivered
-    ] },
-  { machine := Machines.ServerProposal.serverProposalMachine
-    source := "KanderFormal/Machines/ServerProposal.lean"
-    vectors := { depth := 5, paramSets := [[("maxCount", 2)]], natDomain := [] }
-    theorems := [
-      ``KanderFormal.Proofs.ServerProposal.wellTyped,
-      ``KanderFormal.Proofs.ServerProposal.admit_spec,
-      ``KanderFormal.Proofs.ServerProposal.admit_result,
-      ``KanderFormal.Proofs.ServerProposal.admit_once,
-      ``KanderFormal.Proofs.ServerProposal.admit_repeat_exclusive,
-      ``KanderFormal.Proofs.ServerProposal.repeat_spec,
-      ``KanderFormal.Proofs.ServerProposal.lookup_spec,
-      ``KanderFormal.Proofs.ServerProposal.lookup_ambiguous,
-      ``KanderFormal.Proofs.ServerProposal.ambiguous_not_admitted,
-      ``KanderFormal.Proofs.ServerProposal.init,
-      ``KanderFormal.Proofs.ServerProposal.step_inv,
-      ``KanderFormal.Proofs.ServerProposal.reachable_inv,
-      ``KanderFormal.Proofs.ServerProposal.reachable_unique
-    ] },
-  { machine := Machines.Dispatch.dispatchMachine
-    source := "KanderFormal/Machines/Dispatch.lean"
-    vectors := { depth := 4, paramSets := [[("maxRound", 3), ("maxEpoch", 3)]], natDomain := [],
-                 events := dispatchEvents }
-    theorems := [
-      ``KanderFormal.Proofs.Dispatch.wellTyped,
-      ``KanderFormal.Proofs.Dispatch.prepare_single,
-      ``KanderFormal.Proofs.Dispatch.pair_monotone,
-      ``KanderFormal.Proofs.Dispatch.prepare_strict,
-      ``KanderFormal.Proofs.Dispatch.reauthorize_strict,
-      ``KanderFormal.Proofs.Dispatch.fence_refused,
-      ``KanderFormal.Proofs.Dispatch.accept_change,
-      ``KanderFormal.Proofs.Dispatch.complete_change,
-      ``KanderFormal.Proofs.Dispatch.complete_kind,
-      ``KanderFormal.Proofs.Dispatch.accept_replay,
-      ``KanderFormal.Proofs.Dispatch.complete_replay,
-      ``KanderFormal.Proofs.Dispatch.terminal_stable,
-      ``KanderFormal.Proofs.Dispatch.terminal_refused,
-      ``KanderFormal.Proofs.Dispatch.end_spec,
-      ``KanderFormal.Proofs.Dispatch.end_once,
-      ``KanderFormal.Proofs.Dispatch.release_once,
-      ``KanderFormal.Proofs.Dispatch.reauthorize_spec,
-      ``KanderFormal.Proofs.Dispatch.cycle_refused,
-      ``KanderFormal.Proofs.Dispatch.init,
-      ``KanderFormal.Proofs.Dispatch.step_inv,
-      ``KanderFormal.Proofs.Dispatch.reachable_inv,
-      ``KanderFormal.Proofs.Dispatch.reachable_unbound,
-      ``KanderFormal.Proofs.Dispatch.reachable_receipts,
-      ``KanderFormal.Proofs.Dispatch.reachable_unbound_settled,
-      ``KanderFormal.Proofs.Dispatch.authorize_spec,
-      ``KanderFormal.Proofs.Dispatch.grant_refused,
-      ``KanderFormal.Proofs.Dispatch.wrapUpWrite_spec,
-      ``KanderFormal.Proofs.Dispatch.authorize_fences_previous,
-      ``KanderFormal.Proofs.Dispatch.grant_complete_done,
-      ``KanderFormal.Proofs.Dispatch.authorize_complete_done,
-      ``KanderFormal.Proofs.Dispatch.settle_spec,
-      ``KanderFormal.Proofs.Dispatch.terminate_settle_spec,
-      ``KanderFormal.Proofs.Dispatch.takeover_settle_spec,
-      ``KanderFormal.Proofs.Dispatch.settle_once,
-      ``KanderFormal.Proofs.Dispatch.settled_fences,
-      ``KanderFormal.Proofs.Dispatch.release_settle_exclusive,
-      ``KanderFormal.Proofs.Dispatch.reachable_grant_kind,
-      ``KanderFormal.Proofs.Dispatch.cycle_refused_grant
     ] },
   { machine := Machines.ReviewRun.reviewRunMachine
     source := "KanderFormal/Machines/ReviewRun.lean"
@@ -702,96 +459,6 @@ def entries : List Entry := serverReceiptEntries ++ cardManagementEntries ++ boa
       ``KanderFormal.Proofs.ReviewDisposition.init,
       ``KanderFormal.Proofs.ReviewDisposition.step_inv,
       ``KanderFormal.Proofs.ReviewDisposition.reachable_inv
-    ] },
-  { machine := Machines.Coordinator.coordinatorMachine
-    source := "KanderFormal/Machines/Coordinator.lean"
-    vectors := { depth := 4, paramSets := [[("maxRev", 3), ("maxEpoch", 3), ("members", 2)]], natDomain := [],
-                 events := coordinatorEvents }
-    theorems := [
-      ``KanderFormal.Proofs.Coordinator.wellTyped,
-      ``KanderFormal.Proofs.Coordinator.init,
-      ``KanderFormal.Proofs.Coordinator.step_inv,
-      ``KanderFormal.Proofs.Coordinator.reachable_inv,
-      ``KanderFormal.Proofs.Coordinator.reachable_exists,
-      ``KanderFormal.Proofs.Coordinator.claim_spec,
-      ``KanderFormal.Proofs.Coordinator.reconcile_spec,
-      ``KanderFormal.Proofs.Coordinator.recover_spec,
-      ``KanderFormal.Proofs.Coordinator.removeMember_spec,
-      ``KanderFormal.Proofs.Coordinator.claim_replay,
-      ``KanderFormal.Proofs.Coordinator.claim_refused_cas,
-      ``KanderFormal.Proofs.Coordinator.claim_refused_token,
-      ``KanderFormal.Proofs.Coordinator.claim_refused_room,
-      ``KanderFormal.Proofs.Coordinator.claim_refused_members,
-      ``KanderFormal.Proofs.Coordinator.claim_first_refused,
-      ``KanderFormal.Proofs.Coordinator.reconcile_refused_authority,
-      ``KanderFormal.Proofs.Coordinator.reconcile_refused_none,
-      ``KanderFormal.Proofs.Coordinator.reconcile_refused_revision,
-      ``KanderFormal.Proofs.Coordinator.reconcile_refused_request_failure,
-      ``KanderFormal.Proofs.Coordinator.recover_refused_cas,
-      ``KanderFormal.Proofs.Coordinator.recover_refused_not_blocked,
-      ``KanderFormal.Proofs.Coordinator.recover_refused_count,
-      ``KanderFormal.Proofs.Coordinator.removeMember_refused_cas,
-      ``KanderFormal.Proofs.Coordinator.removeMember_refused_none,
-      ``KanderFormal.Proofs.Coordinator.removeMember_refused_member,
-      ``KanderFormal.Proofs.Coordinator.removeMember_refused_started,
-      ``KanderFormal.Proofs.Coordinator.removeMember_refused_last,
-      ``KanderFormal.Proofs.Coordinator.removeMember_refused_dependents,
-      ``KanderFormal.Proofs.Coordinator.removeMember_refused_room,
-      ``KanderFormal.Proofs.Coordinator.removeMember_blocked_not_higher,
-      ``KanderFormal.Proofs.Coordinator.stale_retry_after_write,
-      ``KanderFormal.Proofs.Coordinator.epoch_change,
-      ``KanderFormal.Proofs.Coordinator.rev_monotone,
-      ``KanderFormal.Proofs.Coordinator.reconcile_blocked_count,
-      ``KanderFormal.Proofs.Coordinator.reconcile_all_blocked_accepted,
-      ``KanderFormal.Proofs.Coordinator.reconcile_unchanged_no_write,
-      ``KanderFormal.Proofs.Coordinator.wrapUpBlocked_eval,
-      ``KanderFormal.Proofs.Coordinator.reachable_blocked_exists,
-      ``KanderFormal.Proofs.Coordinator.recover_unblocks
-    ] },
-  { machine := Machines.CoordinatorMember.coordMemberMachine
-    source := "KanderFormal/Machines/CoordinatorMember.lean"
-    vectors := { depth := 4, paramSets := [[("maxRev", 3), ("maxSeq", 2)]], natDomain := [], events := memberEvents }
-    theorems := [
-      ``KanderFormal.Proofs.CoordinatorMember.wellTyped,
-      ``KanderFormal.Proofs.CoordinatorMember.init,
-      ``KanderFormal.Proofs.CoordinatorMember.step_inv,
-      ``KanderFormal.Proofs.CoordinatorMember.reachable_inv,
-      ``KanderFormal.Proofs.CoordinatorMember.reachable_confirmed_finished,
-      ``KanderFormal.Proofs.CoordinatorMember.block_keeps_mirror,
-      ``KanderFormal.Proofs.CoordinatorMember.accept_clears_block,
-      ``KanderFormal.Proofs.CoordinatorMember.member_isolated,
-      ``KanderFormal.Proofs.CoordinatorMember.member_step,
-      ``KanderFormal.Proofs.CoordinatorMember.accept_monotone,
-      ``KanderFormal.Proofs.CoordinatorMember.accept_refused_revision,
-      ``KanderFormal.Proofs.CoordinatorMember.accept_refused_chain,
-      ``KanderFormal.Proofs.CoordinatorMember.accept_dseq,
-      ``KanderFormal.Proofs.CoordinatorMember.accept_dseq_monotone,
-      ``KanderFormal.Proofs.CoordinatorMember.acceptTerminal_dseq,
-      ``KanderFormal.Proofs.CoordinatorMember.accept_refused_missing,
-      ``KanderFormal.Proofs.CoordinatorMember.missing_blocks_forever,
-      ``KanderFormal.Proofs.CoordinatorMember.blocked_exit,
-      ``KanderFormal.Proofs.CoordinatorMember.reset_spec,
-      ``KanderFormal.Proofs.CoordinatorMember.confirm_spec,
-      ``KanderFormal.Proofs.CoordinatorMember.recover_refused_not_blocked,
-      ``KanderFormal.Proofs.CoordinatorMember.recover_refused_early,
-      ``KanderFormal.Proofs.CoordinatorMember.recover_modes_exclusive,
-      ``KanderFormal.Proofs.CoordinatorMember.recover_wrong_mode,
-      ``KanderFormal.Proofs.CoordinatorMember.confirmed_accepts
-    ] },
-  { machine := Machines.WrapUpWitness.wrapUpWitnessMachine
-    source := "KanderFormal/Machines/WrapUpWitness.lean"
-    vectors := { depth := 5, paramSets := [[]], natDomain := [] }
-    theorems := [
-      ``KanderFormal.Proofs.WrapUpWitness.wellTyped,
-      ``KanderFormal.Proofs.WrapUpWitness.written_frozen,
-      ``KanderFormal.Proofs.WrapUpWitness.complete_once,
-      ``KanderFormal.Proofs.WrapUpWitness.reconcile_no_rewrite,
-      ``KanderFormal.Proofs.WrapUpWitness.complete_spec,
-      ``KanderFormal.Proofs.WrapUpWitness.complete_refused,
-      ``KanderFormal.Proofs.WrapUpWitness.reconcile_recorded_skips_git,
-      ``KanderFormal.Proofs.WrapUpWitness.reconcile_needs_git,
-      ``KanderFormal.Proofs.WrapUpWitness.reconcile_invalid_refused,
-      ``KanderFormal.Proofs.WrapUpWitness.reconcile_writes
     ] },
   { machine := Machines.ServerIntegration.serverIntegrationMachine
     source := "KanderFormal/Machines/ServerIntegration.lean"

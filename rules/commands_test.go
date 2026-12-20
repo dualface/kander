@@ -13,7 +13,7 @@ func contractCommands(t *testing.T) []string {
 	t.Helper()
 	var names []string
 	for _, name := range Names() {
-		if !strings.HasPrefix(name, "snippets/commands/") || name == "snippets/commands/README.md" {
+		if !strings.HasPrefix(name, "snippets/commands/") || name == "snippets/commands/INDEX.md" {
 			continue
 		}
 		names = append(names, strings.TrimSuffix(strings.TrimPrefix(name, "snippets/commands/"), ".md"))
@@ -53,7 +53,7 @@ func tableBlock(t *testing.T, text, where string) string {
 }
 
 func TestEveryContractIsWellFormed(t *testing.T) {
-	readme, err := File("snippets/commands/README.md")
+	readme, err := File("snippets/commands/INDEX.md")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,14 +77,14 @@ func TestEveryContractIsWellFormed(t *testing.T) {
 			last = idx
 		}
 		if !strings.Contains(string(readme), "`"+name+"`") {
-			t.Fatalf("README does not list %s", name)
+			t.Fatalf("INDEX does not list %s", name)
 		}
 	}
 }
 
 func TestCommandTableIsSingleSource(t *testing.T) {
-	readme, _ := File("snippets/commands/README.md")
-	table := tableBlock(t, string(readme), "README")
+	readme, _ := File("snippets/commands/INDEX.md")
+	table := tableBlock(t, string(readme), "INDEX")
 	lines := strings.Split(table, "\n")
 	lines = lines[1 : len(lines)-1]
 	inTable := map[string]bool{}
@@ -92,7 +92,7 @@ func TestCommandTableIsSingleSource(t *testing.T) {
 		inTable[line] = true
 	}
 	for _, name := range Names() {
-		if name == "snippets/commands/README.md" {
+		if name == "snippets/commands/INDEX.md" {
 			continue
 		}
 		data, err := File(name)
@@ -106,7 +106,7 @@ func TestCommandTableIsSingleSource(t *testing.T) {
 			}
 		}
 		if len(repeated) > 3 {
-			t.Errorf("%s repeats the command table of snippets/commands/README.md: %d commands", name, len(repeated))
+			t.Errorf("%s repeats the command table of snippets/commands/INDEX.md: %d commands", name, len(repeated))
 		}
 	}
 	for _, line := range lines {
@@ -136,9 +136,9 @@ func TestCommandTableIsSingleSource(t *testing.T) {
 }
 
 func TestCommandIndexWordLimits(t *testing.T) {
-	readme, _ := File("snippets/commands/README.md")
+	readme, _ := File("snippets/commands/INDEX.md")
 	if n := len(strings.Fields(string(readme))); n > 1300 {
-		t.Fatalf("README has %d words, limit 1300", n)
+		t.Fatalf("INDEX has %d words, limit 1300", n)
 	}
 	kanban, _ := File("KANDER-KANBAN-RULES.md")
 	text := string(kanban)
@@ -151,10 +151,10 @@ func TestCommandIndexWordLimits(t *testing.T) {
 	if n := len(strings.Fields(section)); n > 120 {
 		t.Fatalf("Command Contract has %d words, limit 120", n)
 	}
-	if !strings.Contains(section, "`snippets/commands/README.md`") {
-		t.Fatal("Command Contract does not point to snippets/commands/README.md")
+	if !strings.Contains(section, "`snippets/commands/INDEX.md`") {
+		t.Fatal("Command Contract does not point to snippets/commands/INDEX.md")
 	}
-	for _, title := range []string{"**Durable Dispatch**", "**Launchers**", "**Reading the event stream**", "**Subscription Events**", "**Card Pins**", "**Check and Liveness Classification**"} {
+	for _, title := range []string{"**Launchers**", "**Reading the event stream**", "**Subscription Events**", "**Card Pins**", "**Check and Liveness Classification**"} {
 		if strings.Contains(text, title) {
 			t.Fatalf("KANDER-KANBAN-RULES.md still carries %s", title)
 		}
@@ -181,19 +181,19 @@ func TestEveryContractDescribesItsJSONOutput(t *testing.T) {
 }
 
 func TestCommandIndexMentionsJSONHelp(t *testing.T) {
-	readme, err := File("snippets/commands/README.md")
+	readme, err := File("snippets/commands/INDEX.md")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(readme), "kander help --json [<command>]") {
-		t.Fatal("the README does not mention kander help --json [<command>]")
+		t.Fatal("the INDEX does not mention kander help --json [<command>]")
 	}
 }
 
 func TestGlobalJSONFlagIsNotInASyntaxLine(t *testing.T) {
-	readme, _ := File("snippets/commands/README.md")
+	readme, _ := File("snippets/commands/INDEX.md")
 	if !strings.Contains(string(readme), "--json") {
-		t.Fatal("the README does not name the global --json")
+		t.Fatal("the INDEX does not name the global --json")
 	}
 	for _, cmd := range contractCommands(t) {
 		data, _ := File("snippets/commands/" + cmd + ".md")
@@ -303,30 +303,6 @@ func TestEveryContractHasExamples(t *testing.T) {
 				t.Errorf("%s: example %+v does not start with `kander %s`", name, example, name)
 			}
 		}
-	}
-}
-
-func TestCoordinatorReleaseSpellsTheConfirmedForm(t *testing.T) {
-	contract := parsedContracts(t)["coordinator"]
-	if !slices.Contains(contract.Usage, "kander coordinator release --end-execution <absolute-release.json>") {
-		t.Errorf("the confirmed release syntax is missing: %v", contract.Usage)
-	}
-	for _, line := range contract.Usage {
-		if strings.HasPrefix(line, "kander coordinator release ") && !strings.Contains(line, " --end-execution ") {
-			t.Errorf("release syntax without --end-execution: %q", line)
-		}
-	}
-	found := false
-	for _, example := range contract.Examples {
-		if strings.HasPrefix(example.Command, "kander coordinator release ") {
-			found = true
-			if !strings.HasPrefix(example.Command, "kander coordinator release --end-execution /") {
-				t.Errorf("release example without --end-execution before the path: %q", example.Command)
-			}
-		}
-	}
-	if !found {
-		t.Error("coordinator has no release example")
 	}
 }
 

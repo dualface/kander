@@ -2,9 +2,9 @@ import KanderFormal.Proofs.UnifiedWorkflowModel
 
 namespace KanderFormal.Proofs.UnifiedWorkflow
 
-open KanderFormal StartOrderWorkerProgress MultiTakeoverModel
+open KanderFormal StartOrderWorkerProgress TaskBoard
 
-def Aligned (u : UnifiedState) := OrdersAligned u.control u.startOrder u.multiTakeover
+def Aligned (u : UnifiedState) := OrdersAligned u.control u.startOrder u.board
 
 theorem NoBindings.aligned {c f mt} (clear : NoBindings c f) : OrdersAligned c f mt :=
   fun id active => (clear id active).elim
@@ -17,7 +17,7 @@ private theorem frame_keep {s t : JointState} (frame : OrderFrame s t)
   exact ⟨by simpa only [OpenBinding, ← eq] using active, same⟩
 
 private theorem local_keep {u v : UnifiedState} (h : Aligned u)
-    (members : v.multiTakeover.members = u.multiTakeover.members)
+    (members : v.board.members = u.board.members)
     (stored : v.control.execution = u.control.execution)
     (frame : ∀ id, OrderFrame (taskOrder u.control u.startOrder id)
       (taskOrder v.control v.startOrder id)) : Aligned v := by
@@ -30,9 +30,9 @@ private theorem local_keep {u v : UnifiedState} (h : Aligned u)
   exact recd
 
 private theorem preserve_others {u v : UnifiedState} (h : Aligned u)
-    (i id : Nat) (a n : MemberSlot) (slot : u.multiTakeover.members[i]? = some a)
+    (i id : Nat) (a n : MemberSlot) (slot : u.board.members[i]? = some a)
     (key : a.taskID = id)
-    (board : v.multiTakeover.members = setSlot u.multiTakeover.members i n)
+    (board : v.board.members = setSlot u.board.members i n)
     (rest : ∀ j, j ≠ id →
       taskOrder v.control v.startOrder j = taskOrder u.control u.startOrder j ∧
       v.control.execution j = u.control.execution j)
@@ -61,7 +61,7 @@ private theorem effect_active {lp c id i m n s t r kind}
   | bind _ _ _ own _ _ _ _ _ _ _ _ gen bound fresh => exact ⟨own, gen, bound, fresh⟩
 
 private theorem preserve_order_txn {u : UnifiedState} {lp pm auth id}
-    (x : OrderTxn lp pm auth u.multiTakeover u.control u.startOrder id) (h : Aligned u) :
+    (x : OrderTxn lp pm auth u.board u.control u.startOrder id) (h : Aligned u) :
     Aligned (applyTxn u id x) := by
   apply preserve_others h x.index id x.before x.after x.slot x.identity rfl
   · intro j other
@@ -76,11 +76,11 @@ private theorem preserve_order_txn {u : UnifiedState} {lp pm auth id}
     exact ⟨own, x.key, x.record, by simp [applyTxn,OrderTxn.store], facts⟩
 
 private theorem preserve_execution {u : UnifiedState} {pm auth r}
-    (x : ExecutionCommit pm auth u.multiTakeover (taskOrder u.control u.startOrder r.taskID) r)
+    (x : ExecutionCommit pm auth u.board (taskOrder u.control u.startOrder r.taskID) r)
     (h : Aligned u) : Aligned (x.apply u) := by
   let a := if r.action.event.name = "start" then x.member else x.updated
-  have board : (x.apply u).multiTakeover.members =
-      setSlot u.multiTakeover.members r.index a := by
+  have board : (x.apply u).board.members =
+      setSlot u.board.members r.index a := by
     unfold ExecutionCommit.apply a
     split
     · obtain ⟨hi, eq⟩ := List.getElem?_eq_some_iff.mp x.slot
@@ -95,35 +95,19 @@ private theorem preserve_execution {u : UnifiedState} {pm auth r}
     dsimp only; rw [eq]; intro active
     have sync := x.sync
     simp [PendingMatches, active.1, active.2] at sync
-    obtain ⟨⟨⟨⟨⟨⟨⟨⟨undo,work⟩,group⟩,held⟩,st⟩,gen⟩,rev⟩,bind⟩,fresh⟩ := sync
+    obtain ⟨⟨⟨⟨⟨⟨⟨⟨undo,work⟩,identified⟩,held⟩,st⟩,gen⟩,rev⟩,bind⟩,fresh⟩ := sync
     refine ⟨?_, ?_, x.record, by simp [ExecutionCommit.apply,ExecutionCommit.store], rev, bind, fresh⟩
     · unfold a; split
-      · exact ⟨work,group,held,st,gen⟩
+      · exact ⟨work,identified,held,st,gen⟩
       simp [ExecutionCommit.updated, changeSlot, undo]
-      exact ⟨work,group,held,st,gen⟩
+      exact ⟨work,identified,held,st,gen⟩
     · unfold a; split <;> simp [ExecutionCommit.updated, changeSlot, undo, x.identity]
-
-private theorem preserve_target {u : UnifiedState} {mt w w'} (x : RewriteWriteback u mt w w')
-    (h : Aligned u) : OrdersAligned u.control u.startOrder mt := by
-  intro id active
-  obtain ⟨⟨a, mem, key, own⟩, recd⟩ := h id active
-  refine ⟨?_, recd⟩
-  have hs := x.service
-  have change := x.changed
-  generalize he : u.multiTakeover = s at hs change mem
-  cases hs <;> try exact ⟨a,mem,key,own⟩
-  all_goals try exact (change.elim (fun h => h rfl) (fun h => h rfl)).elim
-  refine ⟨_, List.mem_map_of_mem mem, ?_, ?_⟩
-  · split <;> exact key
-  · split <;> exact {own with}
 
 theorem orders_aligned_step {cfg : UnifiedConfig} {u v : UnifiedState}
     (step : UnifiedStep cfg u v) (h : Aligned u) : Aligned v := by
   cases step with
   | orderTxn _ x => exact preserve_order_txn x h
   | executeTaskWrite _ x => exact preserve_execution x h
-  | stepTargetCommit _ _ x => exact preserve_target (u := u) x h
-  | stepMultiTakeover _ _ _ _ _ stable => exact stable h
   | stepControl change => cases change <;> exact h
   | stepLinkedOrder id other _ _ frame =>
     refine local_keep (u := u) h rfl rfl ?_
@@ -154,18 +138,20 @@ theorem orders_aligned_step {cfg : UnifiedConfig} {u v : UnifiedState}
       refine ⟨{m with delivery := a.result m}, List.mem_of_getElem? (i := a.index) ?_, key, {own with}⟩
       simp [Attestation.apply,setSlot,(List.getElem?_eq_some_iff.mp valid.slot).1]
     exact ⟨b,keep_other valid.slot mem eq _,key,own⟩
-  | @stepDetach _ _ m _ i _ _ _ slot _ free =>
+  | taskWrite x _ settled | complete x _ settled =>
     intro id active
-    obtain ⟨⟨b,mem,key,own⟩,recd⟩ := h id active
-    refine ⟨⟨b, ?_, key, own⟩, recd⟩
-    have ne : b ≠ m := by intro e; subst b; have := own.working; have := free.2; omega
-    obtain ⟨j,hj,rfl⟩ := List.mem_iff_getElem.mp mem
-    have diff : j ≠ i := by intro eq; subst j; rw [List.getElem?_eq_getElem hj] at slot; exact ne (Option.some.inj slot)
-    change _ ∈ u.multiTakeover.members.eraseIdx i
-    by_cases lt : j < i
-    · exact List.mem_of_getElem? (i := j) (by simp [List.getElem?_eraseIdx, lt, hj])
-    exact List.mem_of_getElem? (i := j-1) (by
-      rw [List.getElem?_eraseIdx]; split <;> first | omega | rw [show j-1+1=j by omega, List.getElem?_eq_getElem hj])
+    obtain ⟨⟨m,mem,key,own⟩,recd⟩ := h id active
+    have diff : m ≠ x.m := by intro eq; rw [eq] at key; exact settled (key.symm ▸ active)
+    exact ⟨⟨m,keep_other x.selected mem diff _,key,own⟩,recd⟩
+  | editSpec i m q slot =>
+    intro id active
+    obtain ⟨⟨a,mem,key,own⟩,recd⟩ := h id active
+    refine ⟨?_,recd⟩
+    by_cases eq : a = m
+    · subst a
+      exact ⟨q.apply m,List.mem_of_getElem? (i:=i)
+        (List.getElem?_set_self (List.getElem?_eq_some_iff.mp slot).1),key,{own with}⟩
+    exact ⟨a,keep_other slot mem eq _,key,own⟩
   | _ => exact h
 
 theorem orders_aligned_follow {cfg : UnifiedConfig} {u v : UnifiedState}

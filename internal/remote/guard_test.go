@@ -27,9 +27,6 @@ import (
 
 const guardProject = "guard-project"
 
-// guardCheckout is a checkout, a client home that does not exist yet, and a service that
-// counts every request it receives. The process configuration names the service only when
-// the checkout is bound.
 type guardCheckout struct {
 	t        *testing.T
 	dir      string
@@ -38,15 +35,12 @@ type guardCheckout struct {
 	board    string
 	url      string
 	requests *atomic.Int64
-	// abortShow makes the service drop the connection of every card read, so a confirmation
-	// ends in a transport failure after the session opened.
+
 	abortShow *atomic.Bool
 	servers   *atomic.Int32
 	workers   *atomic.Int32
 }
 
-// resolvedTempDir is a temporary directory under its real path: macOS places t.TempDir below
-// a symlink, while Git prints resolved paths.
 func resolvedTempDir(t *testing.T) string {
 	t.Helper()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
@@ -86,7 +80,6 @@ func newGuardCheckout(t *testing.T, project string) *guardCheckout {
 	return g
 }
 
-// writeConfig writes the scope configuration; an empty project leaves the checkout unbound.
 func (g *guardCheckout) writeConfig(project, url string) {
 	g.t.Helper()
 	cfg := config.DefaultConfig()
@@ -95,7 +88,6 @@ func (g *guardCheckout) writeConfig(project, url string) {
 	testassert.NoErr(g.t, testassert.ErrOf(config.Save(cfg)))
 }
 
-// guardRun is the outcome of one kander guard-write.
 type guardRun struct {
 	code           int
 	stdout, stderr string
@@ -108,11 +100,9 @@ func (g *guardCheckout) run(args ...string) guardRun {
 	return guardRun{code: code, stdout: stdout, stderr: stderr}
 }
 
-// allowed requires exit 0 and, with --json, the result object of path.
 func (r guardRun) allowed(t *testing.T, path string) {
 	t.Helper()
 	testassert.
-		// Opening a session may add notices (a worker that did not start, no project policy).
 		Eq(t, r.code, 0, "guard-write refused: exit")
 	if r.stdout == "" {
 		return
@@ -125,7 +115,6 @@ func (r guardRun) allowed(t *testing.T, path string) {
 	testassert.False(t, err != nil || body.Path != path || !body.Allowed, "result object for %s: %q", path, r.stdout)
 }
 
-// refused requires exit 1 and the --json error object with code, and returns its message.
 func (r guardRun) refused(t *testing.T, code string) string {
 	t.Helper()
 	var body struct {
@@ -135,7 +124,6 @@ func (r guardRun) refused(t *testing.T, code string) string {
 	return body.Error.Message
 }
 
-// silent requires that the run sent no request and started no server or worker.
 func (g *guardCheckout) silent() {
 	g.t.Helper()
 	testassert.Eq(g.t, g.requests.Load(), 0, "guard-write sent")
@@ -144,7 +132,6 @@ func (g *guardCheckout) silent() {
 	}
 }
 
-// absent requires that none of the paths exists.
 func absent(t *testing.T, paths ...string) {
 	t.Helper()
 	for _, path := range paths {
@@ -152,8 +139,6 @@ func absent(t *testing.T, paths ...string) {
 	}
 }
 
-// guardClaims is the project of the checkout on the service, as a host whose client identity
-// is the one of the checkout's client home.
 type guardClaims struct {
 	g        *guardCheckout
 	clientID string
@@ -185,7 +170,6 @@ func (g *guardCheckout) projectAs(clientID string) *client.Project {
 	return c.Project(g.registered().ID)
 }
 
-// card creates a todo card.
 func (c *guardClaims) card(slug string) string {
 	t := c.g.t
 	t.Helper()
@@ -202,7 +186,6 @@ func (c *guardClaims) card(slug string) string {
 	return task.TaskID
 }
 
-// claim claims a new card for execution as host claimant and returns its grant.
 func (c *guardClaims) claim(slug, claimant, execution string) api.ClaimGrant {
 	t := c.g.t
 	t.Helper()
@@ -212,7 +195,6 @@ func (c *guardClaims) claim(slug, claimant, execution string) api.ClaimGrant {
 	return grant
 }
 
-// credential stores the task credential of execution for the card of grant in the client home.
 func (c *guardClaims) credential(grant api.ClaimGrant, execution string, edit func(*remote.Credential)) remote.Credential {
 	t := c.g.t
 	t.Helper()
@@ -228,13 +210,11 @@ func (c *guardClaims) credential(grant api.ClaimGrant, execution string, edit fu
 	return value
 }
 
-// held claims a card for execution on this host and stores its credential.
 func (c *guardClaims) held(slug, execution string) remote.Credential {
 	c.g.t.Helper()
 	return c.credential(c.claim(slug, c.clientID, execution), execution, nil)
 }
 
-// closedURL is a loopback address nothing listens on.
 func closedURL(t *testing.T) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -244,7 +224,6 @@ func closedURL(t *testing.T) string {
 	return "http://" + address
 }
 
-// B1: an unbound checkout allows every path, kanban/ included, from local facts alone.
 func TestGuardWriteAllowsAnUnboundCheckout(t *testing.T) {
 	g := newGuardCheckout(t, "")
 	for _, target := range []string{"source.go", "kanban", filepath.Join("kanban", "backlog", "task", "spec.md")} {
@@ -256,7 +235,6 @@ func TestGuardWriteAllowsAnUnboundCheckout(t *testing.T) {
 	absent(t, g.home, g.board, filepath.Join(g.dir, "kanban"))
 }
 
-// B2: without a scope file or overlay the checkout is unbound; a damaged scope file fails.
 func TestGuardWriteReadsTheConfigurationLocally(t *testing.T) {
 	g := newGuardCheckout(t, "")
 	testassert.NoErr(t, os.Remove(g.config))
@@ -268,8 +246,6 @@ func TestGuardWriteReadsTheConfigurationLocally(t *testing.T) {
 	g.silent()
 }
 
-// B3: a bound checkout refuses the main worktree's kanban/ without asking the service, also for
-// a task process, a relative path, and a linked worktree.
 func TestGuardWriteRefusesTheMainWorktreeBoardLocally(t *testing.T) {
 	g := newGuardCheckout(t, guardProject)
 	remote.IsolateGitConfig(t)
@@ -306,8 +282,6 @@ func guardGit(t *testing.T, dir string, args ...string) {
 	testassert.False(t, err != nil, "git %v: %v\n%s", args, err, out)
 }
 
-// B4: a process that is not a task process is decided locally, so an unreachable service
-// does not block it, and nothing is created.
 func TestGuardWriteAllowsAProcessWithoutExecutionLocally(t *testing.T) {
 	g := newGuardCheckout(t, guardProject)
 	g.writeConfig(guardProject, closedURL(t))
@@ -317,8 +291,6 @@ func TestGuardWriteAllowsAProcessWithoutExecutionLocally(t *testing.T) {
 	absent(t, g.home, g.board, filepath.Join(g.dir, "kanban"))
 }
 
-// B5: an execution without a task credential of this checkout is not a task process: it is
-// allowed without asking the service, which here is unreachable.
 func TestGuardWriteAllowsAnExecutionWithoutTaskCredential(t *testing.T) {
 	const execution = "execution-board-free"
 	t.Run("no client home", func(t *testing.T) {
@@ -338,14 +310,11 @@ func TestGuardWriteAllowsAnExecutionWithoutTaskCredential(t *testing.T) {
 		g.silent()
 		absent(t, filepath.Join(g.home, "client-id"))
 	})
-	// Each credential matches the checkout in every field but the one under test, server URL
-	// included, so only that field keeps it from being a task credential. The control case
-	// without an edit is a task credential and is refused while the service is unreachable.
+
 	cases := map[string]struct {
 		edit    func(*remote.Credential)
 		release bool
 	}{
-		"coordinator credential":     {edit: func(c *remote.Credential) { c.ResourceKind = "group" }},
 		"another project credential": {edit: func(c *remote.Credential) { c.ProjectID = config.ProjectIDForName("another-project") }},
 		"released credential":        {release: true},
 		"control: task credential":   {},
@@ -362,7 +331,7 @@ func TestGuardWriteAllowsAnExecutionWithoutTaskCredential(t *testing.T) {
 				}
 			})
 			if test.release {
-				// The release marker beside a credential file is what Credentials skips.
+
 				marked := false
 				_ = filepath.WalkDir(filepath.Join(g.home, "executions"), func(path string, entry os.DirEntry, err error) error {
 					if err == nil && !entry.IsDir() && strings.HasSuffix(path, ".json") {
@@ -385,7 +354,6 @@ func TestGuardWriteAllowsAnExecutionWithoutTaskCredential(t *testing.T) {
 	}
 }
 
-// B6: local data that cannot be read fails without asking the service.
 func TestGuardWriteFailsOnUnreadableLocalData(t *testing.T) {
 	t.Run("relative client home", func(t *testing.T) {
 		g := newGuardCheckout(t, guardProject)
@@ -421,8 +389,6 @@ func TestGuardWriteFailsOnUnreadableLocalData(t *testing.T) {
 	})
 }
 
-// B7: a credential this host already marked lost is refused locally with its own text; with
-// two cards of one execution, the lost one is named.
 func TestGuardWriteRefusesALostCredentialLocally(t *testing.T) {
 	const execution = "execution-lost"
 	g := newGuardCheckout(t, guardProject)
@@ -443,8 +409,6 @@ func TestGuardWriteRefusesALostCredentialLocally(t *testing.T) {
 	g.silent()
 }
 
-// B8: a task process whose claim cannot be confirmed is refused with unreachable and a text
-// that names the task, the service, and the next step.
 func TestGuardWriteRefusesAnUnconfirmedTaskProcess(t *testing.T) {
 	const execution = "execution-unconfirmed"
 	expect := func(t *testing.T, r guardRun, task, url, token string) {
@@ -479,7 +443,6 @@ func TestGuardWriteRefusesAnUnconfirmedTaskProcess(t *testing.T) {
 	})
 }
 
-// overlayOnly removes the scope file and binds the checkout through its project overlay.
 func (g *guardCheckout) overlayOnly(url string) {
 	g.t.Helper()
 	testassert.NoErr(g.t, os.Remove(g.config))
@@ -487,8 +450,6 @@ func (g *guardCheckout) overlayOnly(url string) {
 	testassert.NoErr(g.t, os.WriteFile(filepath.Join(g.dir, config.OverlayFilename), []byte(overlay), 0o600))
 }
 
-// B9: every card the execution holds is confirmed by the service, and then the write is
-// allowed with the unchanged result.
 func TestGuardWriteAllowsAConfirmedTaskProcess(t *testing.T) {
 	const execution = "execution-confirmed"
 	g := newGuardCheckout(t, guardProject)
@@ -504,8 +465,6 @@ func TestGuardWriteAllowsAConfirmedTaskProcess(t *testing.T) {
 	g.run("--json", "source.go").allowed(t, filepath.Join(g.dir, "source.go"))
 }
 
-// B10: a claim the execution no longer holds is refused with lease_invalid, also when only
-// one of two cards of the execution changed.
 func TestGuardWriteRefusesAClaimThatMovedOn(t *testing.T) {
 	const execution = "execution-moved"
 	cases := map[string]func(c *guardClaims) remote.Credential{
@@ -542,11 +501,8 @@ func TestGuardWriteRefusesAClaimThatMovedOn(t *testing.T) {
 	}
 }
 
-// taskMissing is the code the service refuses a card that does not exist with.
 const taskMissing = "board.task_does_not_exist"
 
-// B11: another refusal of the service keeps its code; with two refusals the card with the
-// smaller task ID decides.
 func TestGuardWriteKeepsTheServiceRefusal(t *testing.T) {
 	const execution = "execution-refused"
 	g := newGuardCheckout(t, guardProject)
@@ -559,7 +515,7 @@ func TestGuardWriteKeepsTheServiceRefusal(t *testing.T) {
 	claims.credential(api.ClaimGrant{Task: api.Task{TaskID: held.TaskID}, Claim: api.ClaimView{Generation: held.Generation}, Token: held.Token}, execution, missing)
 	testassert.NoErr(t, remote.RemoveCredential(g.home, held))
 	g.run("--json", "source.go").refused(t, taskMissing)
-	// A smaller task ID that is missing wins over a later card whose claim moved on.
+
 	claims.credential(claims.claim("moved", claims.clientID, "execution-successor"), execution, nil)
 	g.run("--json", "source.go").refused(t, taskMissing)
 }

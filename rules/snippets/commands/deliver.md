@@ -24,8 +24,8 @@ kander deliver 20261118-example-task --decision "user 2026-11-18: execute the ca
 
 ## Preconditions
 
+- The card is in `working/` or `review/` (a `done/` card exits 0 with no writes), and this host holds the active execution credential for its current claim generation.
 - Bound to a project with a registered repository (origin or local binding) and a reachable service.
-- The card is in `working/` or `review/` (a `done/` card exits 0 with no writes), has no `TASK_GROUP`, and this host holds the active execution credential for its current claim generation.
 - The card's review plan is sealed with every batch closed and has a delivery commit `C` (not a no-delivery plan).
 - Integration authorization and any pause, acceptance, or PR gate have already been verified by the agent (`snippets/execute-single.md`).
 
@@ -51,11 +51,11 @@ Internal shared tails require the trusted shared host. The standalone command ca
 
 ## Rejections
 
+- Card in `backlog/`, `todo/`, `archived/`, or `trash/`, or host without the current generation's execution credential (names the holder host): fails (exit 1) with no writes.
 - Missing, blank, or repeated `--decision`, or wrong argument count: usage error (exit 2), before sending any request.
-- Card in `backlog/`, `todo/`, `archived/`, or `trash/`, card with `TASK_GROUP` (names the orchestrator), or host without the current generation's execution credential (names the holder host): fails (exit 1) with no writes.
 - Project without a registered Git repository: fails (exit 1) before any write beyond session binding and points to the Git integration path in `snippets/git-integrate.md` (card stays in `working/`, delivery evidence goes in `IMPLEMENTATION`, completes from `working/`).
 - Missing review plan, unclosed batches (points to `kander review finish`), all batches closed but plan unsealed (points to `kander review extend-plan` `seal` in `snippets/review-batches.md`), or no-delivery plan (points to `kander residual record` and `kander move <task-id> done --result completed`): fails (exit 1) with no writes.
 - `--decision` differs from the local integration operation log while Step 4 is still incomplete: fails (exit 1) before any write and prints the recorded decision.
 - Step 2 returns `review-required` (lists `added_over_limit` and `crossed_limit` candidates; next step: record dispositions per `KANDER-CODE-RULES.md` "Delivery Self-Check", run `kander move <task-id> review --delivery-commit <C>`, then rerun `kander deliver`) or `fail` / error: stops before Step 3 with no writes.
-- Step 4 refused for conflict, Git older than 2.38, or missing Git identity: exits non-zero without pushing and points to the manual merge and `via_commit` flow in `snippets/git-integrate.md`.
+- Step 4 refused for conflict, Git older than 2.38, or missing Git identity: exits non-zero without pushing. Resolve the obstruction only within the approved integration scope, repeat any affected checks and retry `kander deliver` with the same decision.
 - Local-bound target checkout blocked (`integration_target_checkout_blocked`): exits non-zero without stashing, resetting, or discarding changes, and points to `KANDER-GIT-RULES.md` "Local Change Protection".

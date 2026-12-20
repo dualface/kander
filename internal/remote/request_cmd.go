@@ -18,12 +18,12 @@ import (
 )
 
 func RequestKinds() []string {
-	return []string{api.RequestFix, api.RequestSync, api.RequestReview, api.RequestStop, api.RequestNote}
+	return []string{api.RequestReview, api.RequestStop, api.RequestNote}
 }
 
 func NewRequestCommand() *cobra.Command {
 	send := command.RequireProject(&cobra.Command{
-		Use: "request <task-id> fix|sync|review|stop|note <message...>",
+		Use: "request <task-id> " + strings.Join(RequestKinds(), "|") + " <message...>",
 		Args: func(c *cobra.Command, args []string) error {
 			if err := command.Args(3, -1)(c, args); err != nil {
 				return err

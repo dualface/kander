@@ -5,10 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"log/slog"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,49 +18,15 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/board/boardtest"
-	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
-	"github.com/dualface/kander/v2/internal/i18n/langtest"
 	"github.com/dualface/kander/v2/internal/probe"
 	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/remote"
-	"github.com/dualface/kander/v2/internal/server"
 	"github.com/dualface/kander/v2/internal/terminal"
 	"github.com/dualface/kander/v2/internal/testassert"
 	"github.com/dualface/kander/v2/internal/testkit"
 )
-
-func TestDispatchPromptTranslations(t *testing.T) {
-	langtest.PreserveSelection(t, config.CLILanguage, config.ApplyLanguageArgument)
-	for _, lang := range []string{"en", "cn", "ja"} {
-		config.ApplyLanguageArgument([]string{"kander", "--lang", lang})
-		d := board.Dispatch{Input: board.DispatchInput{ID: "prompt-one", TaskID: "20260908-prompt-task", Kind: "fix"}, Authorization: board.ExecutionAuthorization{DispatchID: "prompt-one", Epoch: 4}}
-		prompt, err := DispatchInstruction(config.InstallPaths{}, d)
-		testassert.NoErr(t, err)
-		for _, part := range []string{"--dispatch-id prompt-one", "--execution-epoch 4", "--expect-revision", "--delivery-commit", "--disposition", "replayed=false"} {
-			testassert.Contains(t, prompt, part, "%s missing %s: %s", lang, part, prompt)
-		}
-	}
-}
-
-func TestDispatchPromptWrapUpNamesSourceCommit(t *testing.T) {
-	source := strings.Repeat("d", 40)
-	d := board.Dispatch{
-		Input: board.DispatchInput{ID: "wrap-one", TaskID: "20260908-prompt-task", Kind: "wrap-up", Evidence: board.DispatchEvidence{WrapUp: &board.DispatchWrapUpBinding{
-			Artifact: board.ArtifactReference{TaskID: "20260908-prompt-task", Path: "dispatches/wrap-one/integration.json"},
-			Git:      board.DispatchIntegration{SourceCommit: source},
-		}}},
-		Authorization: board.ExecutionAuthorization{DispatchID: "wrap-one", Epoch: 3},
-	}
-	prompt, err := DispatchInstruction(config.InstallPaths{}, d)
-	testassert.NoErr(t, err)
-	command := "kander move 20260908-prompt-task done --result completed --dispatch-id wrap-one --execution-epoch 3 --delivery-commit " + source + ";"
-	for _, part := range []string{command, "INTEGRATION: dispatches/wrap-one/integration.json (read-only integration evidence, not a disposition argument)"} {
-		testassert.Contains(t, prompt, part, "prompt lacks")
-	}
-	testassert.False(t, strings.Contains(prompt, "--disposition") || strings.Contains(prompt, "<final full SHA>"), "wrap-up prompt offers a disposition or a placeholder commit: %s", prompt)
-}
 
 func TestErrorsUnwrapToExecutableNotFound(t *testing.T) {
 	for _, err := range []interface {
@@ -169,76 +131,18 @@ func TestRemoteStartWithAWorktreeRecordsTheMainCheckout(t *testing.T) {
 	requireExecutionDir(t, credential.ProjectDir, checkout)
 }
 
-func TestRemoteStartWithoutAWorktreeRecordsTheMainCheckout(t *testing.T) {
+func TestRemoteStartOutsideGitRecordsTheLaunchDirectory(t *testing.T) {
 	skipOnWindows(t)
 	isolateExecutionDirTest(t)
 
-	previous := remoteFixtureMiddleware
-	remoteFixtureMiddleware = func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == "/api/v1/version" {
-				_ = json.NewEncoder(w).Encode(api.VersionInfo{Protocol: 5, MinProtocol: 5})
-				return
-			}
-			next.ServeHTTP(w, r)
-		})
-	}
-	t.Cleanup(func() { remoteFixtureMiddleware = previous })
 	_, session, card, _, _ := remoteLifecycleFixture(t, "execution-dir-in-place")
 	terminal.ReloadDefinitions()
 	checkout, err := os.Getwd()
 	testassert.NoErr(t, err)
-	lifecycleGit(t, checkout, "init", "-q")
-	testkit.WriteFile(t, filepath.Join(checkout, "CLAUDE.md"), "@~/.agents/kander/KANDER-AGENTS.md\n")
-	lifecycleGit(t, checkout, "add", "CLAUDE.md")
-	lifecycleGit(t, checkout, "commit", "-q", "-m", "fixture")
-	enterSubdirectory(t, checkout)
 	testassert.NoErr(t, testassert.ErrOf(StartRemote("claude", "tmux", card.TaskID)))
 	credential, found, err := session.Credential(card.TaskID)
 	testassert.False(t, err != nil || !found || credential.Worktree != "", "a project without a Git remote got a worktree: %+v %v", credential, err)
 	requireExecutionDir(t, credential.ProjectDir, checkout)
-}
-
-func TestRemoteOrchestratorRecordsTheMainCheckout(t *testing.T) {
-	skipOnWindows(t)
-	isolateExecutionDirTest(t)
-	_, _, _ = setupBoard(t)
-	terminal.ReloadDefinitions()
-	checkout := t.TempDir()
-	lifecycleGit(t, checkout, "init", "-q")
-	lifecycleGit(t, checkout, "commit", "--allow-empty", "-q", "-m", "fixture")
-	enterSubdirectory(t, checkout)
-	t.Setenv("KANBAN_LAUNCH_CWD", checkout)
-	t.Setenv(board.EnvBoardDir, filepath.Join(checkout, "forbidden-board"))
-	home := filepath.Join(t.TempDir(), "client")
-	t.Setenv(remote.EnvClientHome, home)
-	srv, err := server.Open(server.Options{DataDir: filepath.Join(t.TempDir(), "server"), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
-	testassert.NoErr(t, err)
-	httpServer := httptest.NewServer(srv.Handler())
-	t.Cleanup(func() { httpServer.Close(); _ = srv.Close() })
-	connection, err := client.New(httpServer.URL, "fixture-host")
-	testassert.NoErr(t, err)
-	info, err := connection.Register(t.Context(), "execution-dir-project", "")
-	testassert.NoErr(t, err)
-	project := connection.Project(info.ID)
-	const group = "20261127-execution-dir-group"
-	task, err := project.NewTask(t.Context(), "", api.NewTask{Type: "chore", Slug: "execution-dir-member", Title: "Record the execution directory", Language: "en"})
-	testassert.NoErr(t, err)
-	text := strings.ReplaceAll(task.Text, "<FILL_IN>", "filled")
-	text = strings.Replace(text, "- TASK_GROUP:", "- TASK_GROUP: "+group, 1)
-	text = strings.Replace(text, "- SIZE: small\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: small\n- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n", 1)
-	text = strings.Replace(text, "- SIZE: large\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: large\n- DIFFICULTY: hard\n- RISK: high\n- SCALE: M\n", 1)
-	text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: PASS\nCARD_REVIEW: PASS\n", 1)
-	testassert.NoErr(t, testassert.ErrOf(project.PutDocument(t.Context(), "", task.TaskID, api.Document{Path: "spec.md", Text: text, ExpectedRevision: task.Revision}, nil)))
-	cfg := envConfig("claude", "tmux", nil)
-	cfg.Server.URL, cfg.Project.Name = httpServer.URL, info.Name
-	testassert.NoErr(t, testassert.ErrOf(config.Save(cfg)))
-	loadEffective = func() (*config.Config, error) { return cfg, nil }
-	testassert.NoErr(t, testassert.ErrOf(StartOrchestrator(OrchestrateRequest{References: []string{group}, Handover: "Execute the group.", Agent: "claude", Launcher: "tmux"})))
-	files, err := filepath.Glob(filepath.Join(home, "sessions", "*", "*.json"))
-	testassert.False(t, err != nil || len(files) != 1, "missing private session context: %v %v", files, err)
-	context := testkit.ReadJSON[remote.ExecutionContext](t, files[0])
-	requireExecutionDir(t, context.ProjectDir, checkout)
 }
 
 func TestPaneDeliveryExecutorWriteKeepsTheStart(t *testing.T) {
@@ -512,52 +416,6 @@ func fakeGitCalls(t *testing.T, log, sub string) [][]string {
 		}
 	}
 	return calls
-}
-
-func TestRemoteNotifyRefusesWrongFixEvidenceAndAcceptsTheCorrection(t *testing.T) {
-	_, session, card, _, _ := remoteLifecycleFixture(t, "remote-fix-evidence")
-	grant, err := session.Project.Claim(t.Context(), "", card.TaskID, api.ClaimRequest{BranchMode: "main-develop", PolicyRevision: session.PolicyRevision(), ClientID: session.Client.ClientID(), ExecutionID: "fix-evidence-holder", Owner: "claude", Start: &api.StartInput{Session: "claude fix evidence", Window: "tmux:$1:@1:%1"}})
-	testassert.NoErr(t, err)
-	credential := remote.Credential{ServerURL: session.ServerURL, ProjectID: session.Info.ID, TaskID: card.TaskID, ClientID: session.Client.ClientID(), ExecutionID: grant.Claim.ExecutionID, Generation: grant.Claim.Generation, Token: grant.Token}
-	testassert.NoErr(t, session.SaveCredential(credential))
-	testassert.NoErr(
-
-		t, testassert.ErrOf(session.Project.Execution(t.Context(), "", card.TaskID, api.ExecutionUpdate{Action: api.ExecutionConfirm}, *credential.Claim())))
-	testassert.NotEq(t, session.Info.BoardPath, "", "the session does not name the board of the test server")
-	reviewed := boardtest.ReviewedFinding(t, session.Info.BoardPath, card.TaskID)
-
-	t.Setenv(remote.EnvClientHome, filepath.Join(t.TempDir(), "coordinator"))
-
-	evidence := func(previous string) string {
-		t.Helper()
-		binding := board.DispatchFixBinding{BatchID: reviewed.BatchID, Findings: []board.DispatchFindingReference{{FindingRef: board.FindingRef{RunID: reviewed.RunID, FindingID: reviewed.FindingID}, PreviousRunID: previous}}}
-		data := testkit.MarshalJSON(t, board.DispatchEvidence{Fix: &binding})
-		return string(data)
-	}
-	file := filepath.Join(t.TempDir(), "evidence.json")
-	write := func(previous string) {
-		t.Helper()
-		testassert.NoErr(t, os.WriteFile(file, []byte(evidence(previous)), 0o600))
-	}
-	notify := func() (api.CollabRequest, error) {
-		return NotifyRemote(card.TaskID, "Fix the reviewed finding", "", "", true, 120, DispatchOptions{Kind: "fix", Base: reviewed.Commit, EvidenceFile: file})
-	}
-
-	write("earlier")
-	_, err = notify()
-	var refusal *api.Error
-	testassert.False(t, !errors.As(err, &refusal) || refusal.Code != api.CodeBoardRejected || refusal.BoardCode != "board.dispatch_evidence_invalid", "wrong evidence: %v", err)
-	for _, want := range []string{reviewed.RunID + "/PM-01", "previous_run_id", `"earlier"`, "kander notify"} {
-		testassert.Contains(t, refusal.Message, want, "refusal lacks")
-	}
-	requests, err := session.Project.Requests(t.Context(), card.TaskID)
-	testassert.False(t, err != nil || len(requests) != 0, "a refused notify left proposals: %+v %v", requests, err)
-
-	write("")
-	request, err := notify()
-	testassert.False(t, err != nil || request.Status != api.RequestOpen || request.Dispatch == nil || request.Dispatch.Kind != "fix", "corrected notify: %+v %v", request, err)
-	requests, err = session.Project.Requests(t.Context(), card.TaskID)
-	testassert.False(t, err != nil || len(requests) != 1, "proposals after the correction: %+v %v", requests, err)
 }
 
 func TestUnavailableAgentsFailOnUse(t *testing.T) {

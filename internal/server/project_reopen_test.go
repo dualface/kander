@@ -124,8 +124,8 @@ func assertUnopened(t *testing.T, err error) {
 }
 func (f *reopenFixture) registry(t *testing.T) registry {
 	t.Helper()
-	var reg registry
-	testassert.NoErr(t, testassert.ErrOf(readJSON(f.data, "projects.json", &reg)))
+	reg, _, readErr := readRegistryState(f.data)
+	testassert.NoErr(t, readErr)
 
 	return reg
 }
@@ -492,24 +492,4 @@ func TestProjectOpenOfflineImportIsolation(t *testing.T) {
 	testassert.False(t, !errors.As(err, &e) || e.Code != "board.transaction_conflict" || api.IsCode(err, api.CodeNotReady), "offline target did not retain original error: %v", err)
 	testassert.True(t, maps.Equal(tree, dataFiles(t, projectRoot(f.data, "alpha"))), "failed offline target modified alpha")
 	testassert.Eq(t, calls.Load(), 0, "offline import started reopen workers")
-}
-
-func waitForUnopenedRetry(t *testing.T, o Options, name string) *Server {
-	t.Helper()
-	retried := make(chan struct{})
-	o.openRetryDelay = func(attempt int, _ time.Duration) time.Duration {
-		if attempt == 2 {
-			close(retried)
-			return time.Hour
-		}
-		return time.Millisecond
-	}
-	s, err := Open(o)
-	testassert.NoErr(t, err, "one project failure refused the server")
-
-	t.Cleanup(func() { s.Close() })
-	waitReopen(t, retried)
-	expectCode(t, testassert.ErrOf(s.projectByName(name)), api.CodeNotReady)
-
-	return s
 }

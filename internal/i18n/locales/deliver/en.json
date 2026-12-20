@@ -2,7 +2,6 @@
   "deliver.decision_required": "--decision is required and must not be blank",
   "deliver.already_done": "Card {{.V0}} is already in done; no remaining steps.",
   "deliver.invalid_state": "cannot deliver card {{.V0}}: card is in {{.V1}}, must be in working or review",
-  "deliver.task_group_member": "cannot deliver task-group card {{.V0}} (TASK_GROUP {{.V1}}): the group orchestrator integrates task groups",
   "deliver.holder_required": "cannot deliver card {{.V0}}: this host does not hold the active execution credential for the current claim generation; run kander deliver on the holder host",
   "deliver.no_registered_remote": "cannot deliver card {{.V0}}: project has no registered Git repository; keep the card in working, integrate via the Git integration path in rules/snippets/git-integrate.md (\"Integration and Cleanup\" and \"Cleanup Preconditions\"), record delivery evidence in IMPLEMENTATION, and complete from working with kander move {{.V0}} done --result completed",
   "deliver.no_review_plan": "cannot deliver card {{.V0}}: card has no review plan; close and seal the review plan first (kander review plan/finish or kander review skip)",

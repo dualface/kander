@@ -26,7 +26,6 @@ structure Wg where
   settleRead : Nat
   settlePost : Nat
   candidate : Nat
-  proposal : Nat
   route : Nat
   refusal : Nat
   send : Nat
@@ -42,13 +41,13 @@ def enc (x : Wg) : State :=
   [("takeAction", enumV x.takeAction), ("queueAction", enumV x.queueAction),
     ("runAction", enumV x.runAction), ("settleRead", enumV x.settleRead),
     ("settlePost", enumV x.settlePost), ("candidate", enumV x.candidate),
-    ("proposal", enumV x.proposal), ("route", enumV x.route),
+    ("route", enumV x.route),
     ("refusal", enumV x.refusal), ("send", enumV x.send),
     ("rebuild", enumV x.rebuild), ("renewFirst", enumV x.renewFirst),
     ("renewView", enumV x.renewView), ("stopGate", enumV x.stopGate),
     ("stopPre", enumV x.stopPre), ("stopPost", enumV x.stopPost)]
 
-private def initWg : Wg := ⟨0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0⟩
+private def initWg : Wg := ⟨0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0⟩
 
 theorem hostTakeOrder_spec (pm : Params) (x : Wg) (same : Bool) (st : Nat) (hst : st < 3) :
     step M pm (enc x) ⟨"hostTakeOrder", [boolV same, enumV st]⟩ =
@@ -106,18 +105,6 @@ theorem candidateFilter_legacy_skipped (pm : Params) (x : Wg) (sg ad : Bool) :
   rw [candidateFilter_spec pm x 1 (by decide) false sg ad]
   cases sg <;> cases ad <;> rfl
 
-theorem proposalUsability_spec (pm : Params) (x : Wg) (hd ar exp rm : Bool) :
-    step M pm (enc x) ⟨"proposalUsability", [boolV hd, boolV ar, boolV exp, boolV rm]⟩ =
-      some (enc { x with proposal :=
-        if !hd then 0 else if ar then 1 else if exp then 2 else if !rm then 3 else 0 }) := by
-  kander_step_simp [enc]
-  cases hd <;> cases ar <;> cases exp <;> cases rm <;> simp
-
-theorem proposalUsability_lazy_no_dispatch (pm : Params) (x : Wg) (ar exp rm : Bool) :
-    step M pm (enc x) ⟨"proposalUsability", [boolV false, boolV ar, boolV exp, boolV rm]⟩ =
-      some (enc { x with proposal := 0 }) := by
-  rw [proposalUsability_spec]; rfl
-
 theorem routeEligible_spec (pm : Params) (x : Wg) (hw hs cw cs : Bool) :
     step M pm (enc x) ⟨"routeEligible", [boolV hw, boolV hs, boolV cw, boolV cs]⟩ =
       some (enc { x with route :=
@@ -125,9 +112,9 @@ theorem routeEligible_spec (pm : Params) (x : Wg) (hw hs cw cs : Bool) :
   kander_step_simp [enc]
   cases hw <;> cases hs <;> cases cw <;> cases cs <;> simp
 
-theorem canResolveGate_iff (pm : Params) (x : Wg) (bl tc be pa dr : Bool) :
-    (step M pm (enc x) ⟨"canResolveGate", [boolV bl, boolV tc, boolV be, boolV pa, boolV dr]⟩).isSome = true ↔
-      (bl = false ∨ tc = true ∨ be = true ∨ pa = true ∨ dr = true) := by
+theorem canResolveGate_iff (pm : Params) (x : Wg) (bl tc be pa : Bool) :
+    (step M pm (enc x) ⟨"canResolveGate", [boolV bl, boolV tc, boolV be, boolV pa]⟩).isSome = true ↔
+      (bl = false ∨ tc = true ∨ be = true ∨ pa = true) := by
   kander_step_simp [enc]
 
 theorem answerRefusalClassify_spec (pm : Params) (x : Wg) (ia s5 : Bool) (c : Nat) (hc : c < 10) :
@@ -171,14 +158,12 @@ theorem fallbackEligible_iff (pm : Params) (x : Wg) (fd sg sa nt : Bool) :
   kander_step_simp [enc]
 
 theorem rebuildClassify_spec (pm : Params) (x : Wg) (sg wr : Bool) (rv : Nat) (hrv : rv < 3)
-    (st : Nat) (hst : st < 3) (nt : Nat) (hnt : nt < 5) :
+    (st : Nat) (hst : st < 3) (nt : Nat) (hnt : nt < 3) :
     step M pm (enc x) ⟨"rebuildClassify", [boolV sg, boolV wr, enumV rv, enumV st, enumV nt]⟩ =
       some (enc { x with rebuild :=
         if !sg || !wr || rv = 0 then 0
         else if st = 0 && nt = 0 then 1
         else if st = 0 && nt = 1 then (if rv = 2 then 3 else 2)
-        else if st = 1 && nt = 2 then 4
-        else if st = 1 && nt = 3 then 5
         else 0 }) := by
   kander_step_simp [enc, hrv, hst, hnt]
   cases sg <;> cases wr <;> split_fin hrv <;> split_fin hst <;> split_fin hnt <;> simp
@@ -261,8 +246,6 @@ def audited : List Lean.Name := [
   ``hostSettleFailResult_spec,
   ``candidateFilter_spec,
   ``candidateFilter_legacy_skipped,
-  ``proposalUsability_spec,
-  ``proposalUsability_lazy_no_dispatch,
   ``routeEligible_spec,
   ``canResolveGate_iff,
   ``answerRefusalClassify_spec,

@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/api"
-	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/command/commandtest"
 	"github.com/dualface/kander/v2/internal/config"
@@ -27,14 +26,10 @@ import (
 	"github.com/dualface/kander/v2/internal/testkit"
 )
 
-// P1: verificationIdentity and replayIdentity ignore delivery_stats on
-// review-plan and review-extend-plan, still distinguish other fields, and
-// produce identical bytes to the pre-change implementation when absent.
 func TestMaterialIdentityExcludesDeliveryStats(t *testing.T) {
 	base := strings.Repeat("a", 40)
 	target := strings.Repeat("b", 40)
 
-	// Exact bytes produced by pre-change materialIdentity (sorted JSON keys, no delivery_stats).
 	const wantPlanNoStats = `{"batches":[{"base":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","batch_id":"b1","target_commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}],"plan_id":"p1"}`
 	const wantExtendNoStats = `{"batch":{"base":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","batch_id":"b2","target_commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"expected_revision":1,"plan_id":"p1"}`
 
@@ -89,16 +84,11 @@ func TestMaterialIdentityExcludesDeliveryStats(t *testing.T) {
 	}
 }
 
-// P2: Through ReviewAuthority (the actual decision entry point), rerunning
-// review-plan or review-extend-plan with different or missing delivery_stats
-// finds an already-published joint publication without issuing any POST or
-// requiring re-confirmation, and freezePublicationMaterial keeps the first
-// frozen payload (including when the first measurement failed and omitted
-// delivery_stats).
 func TestReviewAuthorityReusesPublishedAndFrozenMaterialAcrossDeliveryStats(t *testing.T) {
 	base := strings.Repeat("a", 40)
 	target := strings.Repeat("b", 40)
-	tasks := []string{"20261208-task-a", "20261208-task-b"}
+	tasks := []string{"20261208-stats-task"}
+	members := []api.PublicationMember{{TaskID: tasks[0], Revision: 1, Generation: 1}}
 
 	planFirst := json.RawMessage(`{"cwd":"project:proj","plan_id":"p1","batches":[{"batch_id":"b1","base":"` + base + `","target_commit":"` + target + `","delivery_stats":{"schema":1,"base":"` + base + `","target":"` + target + `","changed_files":5,"markdown_files":1,"generated_files":0,"counted_files":4,"added_lines":10,"deleted_lines":2}}]}`)
 	planSecond := json.RawMessage(`{"cwd":"project:proj","plan_id":"p1","batches":[{"batch_id":"b1","base":"` + base + `","target_commit":"` + target + `","delivery_stats":{"schema":1,"base":"` + base + `","target":"` + target + `","changed_files":9,"markdown_files":0,"generated_files":0,"counted_files":9,"added_lines":99,"deleted_lines":11}}]}`)
@@ -121,14 +111,16 @@ func TestReviewAuthorityReusesPublishedAndFrozenMaterialAcrossDeliveryStats(t *t
 		switch r.URL.Path {
 		case "/api/v1/version":
 			_ = json.NewEncoder(w).Encode(api.VersionInfo{Protocol: api.ProtocolVersion, MinProtocol: api.MinProtocolVersion, ServerVersion: "test"})
+		case "/api/v1/projects/proj/tasks/" + tasks[0]:
+			_ = json.NewEncoder(w).Encode(api.Task{TaskID: tasks[0], State: "review", Claim: &api.ClaimView{Status: api.ClaimReleased, Generation: 1}})
 		case "/api/v1/projects/proj/publications/" + planPubID:
 			_ = json.NewEncoder(w).Encode(api.Publication{
-				PublicationPrepare: api.PublicationPrepare{ID: planPubID, Operation: "review-plan", Payload: planFirst},
+				PublicationPrepare: api.PublicationPrepare{ID: planPubID, Operation: "review-plan", Payload: planFirst, Members: members},
 				Status:             "published",
 			})
 		case "/api/v1/projects/proj/publications/" + extPubID:
 			_ = json.NewEncoder(w).Encode(api.Publication{
-				PublicationPrepare: api.PublicationPrepare{ID: extPubID, Operation: "review-extend-plan", Payload: extFirst},
+				PublicationPrepare: api.PublicationPrepare{ID: extPubID, Operation: "review-extend-plan", Payload: extFirst, Members: members},
 				Status:             "published",
 			})
 		default:
@@ -148,13 +140,9 @@ func TestReviewAuthorityReusesPublishedAndFrozenMaterialAcrossDeliveryStats(t *t
 		Project:   c.Project("proj"),
 	}
 	testassert.
-
-		// Record published joint publications for both operations (keyed by operation,
-		// matching ReviewAuthority's replay key).
 		NoErr(t, testassert.ErrOf(s.publicationHistory("review-plan", "review-plan", planFirst, planPubID)))
 	testassert.NoErr(t, testassert.ErrOf(s.publicationHistory("review-extend-plan", "review-extend-plan", extFirst, extPubID)))
 
-	// Call ReviewAuthority (not the read-only helper) with different/missing stats.
 	for _, tc := range []struct {
 		name    string
 		op      string
@@ -175,12 +163,6 @@ func TestReviewAuthorityReusesPublishedAndFrozenMaterialAcrossDeliveryStats(t *t
 	}
 	testassert.Eq(t, postCount, 0, "ReviewAuthority issued")
 
-	// Pending publication material freeze: first frozen payload wins, both when
-	// first run had delivery_stats and when first run failed measurement (no stats).
-	members := []api.PublicationMember{
-		{TaskID: tasks[0], Revision: 1, Generation: 1},
-		{TaskID: tasks[1], Revision: 1, Generation: 1},
-	}
 	t.Run("freeze keeps first measured payload", func(t *testing.T) {
 		fs := &Session{Home: t.TempDir(), ServerURL: ts.URL, Info: api.Project{ID: "proj"}}
 		frozen1, err := fs.freezePublicationMaterial("review-plan", planFirst, members)
@@ -199,8 +181,6 @@ func TestReviewAuthorityReusesPublishedAndFrozenMaterialAcrossDeliveryStats(t *t
 	})
 }
 
-// A commit made between the judgement and the removal keeps the worktree and
-// the branch: only the judged tip may be removed.
 func TestRemoveWorktreeKeepsACommitMadeAfterTheJudgement(t *testing.T) {
 	f := newGCFixture(t)
 	f.card(gcTask, "done")
@@ -219,8 +199,6 @@ func TestRemoveWorktreeKeepsACommitMadeAfterTheJudgement(t *testing.T) {
 	testassert.False(t, err != nil || !f.branchExists(w.Branch), "the worktree or the branch is gone: %v", err)
 }
 
-// A task worktree without an intent keeps the evidence refs of its terminated
-// card, in the plan and in the run.
 func TestGCKeepsTerminatedEvidenceOfAnUnrecordedWorktree(t *testing.T) {
 	f := newGCFixture(t)
 	ref := f.terminatedEvidence("archived")
@@ -236,24 +214,14 @@ func TestGCKeepsTerminatedEvidenceOfAnUnrecordedWorktree(t *testing.T) {
 
 func TestReclaimsAfterMove(t *testing.T) {
 	cases := []struct {
-		state, dispatch string
-		replayed        bool
-		want            bool
-	}{
-		{"done", "", false, true},
-		{"done", "dispatch-1", false, false},
-		{"done", "", true, false},
-		{"review", "", false, false},
-		{"archived", "", false, false},
-	}
+		state          string
+		replayed, want bool
+	}{{"done", false, true}, {"done", true, false}, {"review", false, false}, {"archived", false, false}}
 	for _, c := range cases {
-		testassert.CheckEq(t, reclaimsAfterMove(c.state, c.dispatch, c.replayed), c.want)
+		testassert.CheckEq(t, reclaimsAfterMove(c.state, c.replayed), c.want)
 	}
 }
 
-// reclaimNotices runs the notices of a completion with a fake reclaim in a
-// checkout of the card's repository, and returns what went to stderr and the
-// options of the call.
 func reclaimNotices(t *testing.T, report TaskWorktreeReport) (string, []TaskWorktreeOptions) {
 	t.Helper()
 	f := newGCFixture(t)
@@ -328,8 +296,6 @@ func newMoveOrderFixture(t *testing.T, moved api.Task) *moveOrderFixture {
 	t.Cleanup(srv.Close)
 	mf.serverURL = srv.URL
 
-	// Point f.s and the client home at the httptest server so recordedWorktree,
-	// TaskCheckout, and ForgetReleasedCredential all use the same namespace.
 	f.s.ServerURL = srv.URL
 	root, err := f.s.LocalDataRoot()
 	testassert.NoErr(t, err)
@@ -394,28 +360,6 @@ func TestRunMoveReclaimsWorktreeBeforeCleaningEvidence(t *testing.T) {
 			moved: api.Task{
 				TaskID: gcTask, State: "done", Revision: 2, Text: "# Card\n",
 				MoveReceipt: &api.MoveReceipt{Replayed: true},
-			},
-			wantEvents:        []string{"evidence"},
-			wantRecordedMatch: true,
-			wantExit:          0,
-		},
-		{
-			name: "dispatch-bound done skips reclaim and cleans evidence before dispatch receipt check",
-			args: []string{"--json", gcTask, "done", "--result", "completed", "--dispatch-id", "d-1", "--execution-epoch", "1"},
-			moved: api.Task{
-				TaskID: gcTask, State: "done", Revision: 2, Text: "# Card\n",
-				// Missing MoveReceipt.Dispatch triggers the early failure after cleanup.
-			},
-			wantEvents:        []string{"evidence"},
-			wantRecordedMatch: true,
-			wantExit:          1,
-		},
-		{
-			name: "dispatch-bound done with valid receipt skips reclaim and cleans evidence",
-			args: []string{"--json", gcTask, "done", "--result", "completed", "--dispatch-id", "d-1", "--execution-epoch", "1"},
-			moved: api.Task{
-				TaskID: gcTask, State: "done", Revision: 2, Text: "# Card\n",
-				MoveReceipt: &api.MoveReceipt{Dispatch: &board.Dispatch{Authorization: board.ExecutionAuthorization{DispatchID: "d-1", Epoch: 1}}},
 			},
 			wantEvents:        []string{"evidence"},
 			wantRecordedMatch: true,
@@ -531,8 +475,6 @@ func TestClientIDPersists(t *testing.T) {
 	testassert.False(t, err != nil || second != first, "client id must persist: %q != %q (%v)", second, first, err)
 }
 
-// A process bound to one execution never receives a later execution's
-// credential, even after this host took the task over again.
 func TestCredentialIsBoundToTheExecution(t *testing.T) {
 	s := &Session{Home: t.TempDir(), Info: api.Project{ID: "p-1"}}
 	old := Credential{ProjectID: "p-1", TaskID: "20261104-demo-task", ExecutionID: "x-old", Generation: 1, Token: "t1"}
@@ -559,8 +501,6 @@ func TestCredentialIsBoundToTheExecution(t *testing.T) {
 	testassert.False(t, err != nil || len(all) != 1 || all[0].ExecutionID != "x-old", "listing: %+v %v", all, err)
 }
 
-// Project IDs derive from project names, so two servers can serve projects
-// with one ID. Their claims on one task must not share host-private records.
 func TestCredentialsOfOneProjectIDOnTwoServersStayApart(t *testing.T) {
 	home := t.TempDir()
 	id := api.ProjectID("golf")
@@ -570,7 +510,7 @@ func TestCredentialsOfOneProjectIDOnTwoServersStayApart(t *testing.T) {
 		s := &Session{Home: home, ServerURL: server, Info: api.Project{ID: id}}
 		c := Credential{ServerURL: server, ProjectID: id, TaskID: task, ExecutionID: []string{"x-a", "x-b"}[i], Generation: 1, Token: server}
 		testassert.NoErr(t, s.SaveCredential(c), "claim on %s", server)
-		testassert.NoErr(t, SaveExecutionContext(home, ExecutionContext{ServerURL: server, ClientID: "c-1", ProjectID: id, ExecutionID: c.ExecutionID}), "context on %s", server)
+		testassert.NoErr(t, seedHistoricalContext(home, ExecutionContext{ServerURL: server, ClientID: "c-1", ProjectID: id, ExecutionID: c.ExecutionID}), "context on %s", server)
 		sessions = append(sessions, s)
 	}
 	for i, s := range sessions {

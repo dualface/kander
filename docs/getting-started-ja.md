@@ -219,13 +219,7 @@ Web の Todo アプリをゼロから作ります。
 
 ![c でチャットを開き、計画用のプロンプトを入力](images/getting-started/04-chat-prompt.png)
 
-1、2 回やり取りして、次のようにカードを分けられれば理想的です。
-
-![計画担当が提案したカード分割、規模の見積もり、グループ分け](images/getting-started/05-plan-cards-and-groups.png)
-
-表の背後にある依存関係に注目してください。計画担当が A～E とした 5 枚を、以降は順にカード 1～5 と呼びます。
-
-**カード 3 と 4（C、D）はともにデータ層を変更するので順番に実行します。カード 5（E）は表示層だけを変更するので、カード 2（B）が完了したら 3、4 と並行して進められます。** 後ほど詳しく見ていきます。
+Plan five cards. Card 1 creates the scaffold. Card 2 defines the interfaces. Cards 3 and 4 both modify storage, so run them in order. Card 5 can run alongside the storage work once card 2 has delivered its interfaces. See [planning and authorization](handoff-contract.md).
 
 標準ライブラリだけを使うか、SQLite が安定した後にプレーンテキスト版を削除するか、といった技術的な選択肢はモデルが提示します。短く答えて決めましょう。
 
@@ -303,16 +297,13 @@ Todo の追加、完了と未完了の切り替え、削除ができる基本的
 モデルと計画を固めると、Kander のルールを読み込んだエージェントは、コードを変更する前に実行方法を選ぶよう求めます。
 
 1. 計画を承認し、ボードにカードを作って現在のセッションで引き受け、実行する。
-2. 計画を承認し、ボードにカードを作って別の実装エージェントか独立したオーケストレーションセッションに任せる。
+2. Create cards and authorize Kander to launch their executors.
 3. 計画を承認してカードだけ作り、指示があるまでバックログに置く。
 4. 計画を承認し、ボードを経由せず現在のセッションで直接変更する。
-5. 計画をさらに調整する。
 
-この 5 枚は依存関係と並行実行の条件が明確なので、2 を選んで独立したオーケストレーションセッションに自動で進めてもらうのがおすすめです。
+With option 2, preview the dependencies and authorize the selected cards together. The host schedules them as their prerequisites become available.
 
 > 1～3 ならカードが作成され、ボードに表示されます。このガイドでは 4 は選ばないでください。
-
-![計画を承認し、2 を選んで独立したオーケストレーションセッションに任せる](images/getting-started/07-intake-choose-2.png)
 
 実行方法を選ぶと、エージェントはカードを作成し、自己レビューと独立レビューを行います。
 
@@ -324,7 +315,7 @@ Todo の追加、完了と未完了の切り替え、削除ができる基本的
 
 ボードにはバックログ（Backlog）、着手待ち（Todo）、作業中（Working）、レビュー中（Review）、完了（Done）の五つの列があります。
 
-新しいカードはまずバックログに入ります。2 を選んだ場合、オーケストレーションセッションがすぐにカード 1 を作業中へ移します。
+A newly created card stays in backlog until authorized. Creation alone cannot start an executor.
 
 ---
 
@@ -354,27 +345,23 @@ Todo の追加、完了と未完了の切り替え、削除ができる基本的
 2026 年 12 月 14 日の QuickTUI ボードでは 2,990 枚のうち 2,877 枚が完了、76 枚がアーカイブ済み、12 枚がごみ箱にありました。追跡が必要な残り **25 枚**のうち、9 枚が作業中、2 枚がレビュー中です。直近 1 週間の完了数を調べるには、完了カードを `finished_at` で絞り込みます。12 月 8 日から 14 日午前までに **161 枚**が完了しました。[9 プロジェクトの集計を見る](production-stats-ja.md)
 
 各エージェントの作業を見たいときは、`tmux` で `Ctrl+b` に続けて `w` を押します。ウィンドウ一覧から各画面をプレビューして切り替えられます。
-
 ![tmux で Ctrl+b w を押してウィンドウ一覧を表示](images/getting-started/09-tmux-windows.png)
 
 Kander が役割ごとに独立したウィンドウを割り当て、自動で名前を付けています。
 
 - `1:kander` はターミナルのボード本体です。
 - `2:chat-...` は先ほど計画を相談したチャットです。
-- `3:or-...` は独立したオーケストレーションセッション（Orchestrator）です。依存順にカードを割り当て、進行と調整を担当します。
 - `4:kb-...` は個々のカードの実装担当です。ウィンドウ名はカードのタイトルに対応します。
 
 カーソルを上下に動かすと、下部にリアルタイムの出力が表示されます。`Enter` で選んだ画面に入り、様子を見たり手動で介入したりできます。`Ctrl+b` + `w`（または `Ctrl+b` + `1`）でボードに戻ります。
 
-カード 1 が完了すると、同じグループのカード 2 が自動的に引き継ぎ、表示層、ロジック層、データ層を分離した基本の Web 画面を作ります。
+After card 1 delivers, Kander can start card 2 under the same authorization.
 
 ---
 
 ## レビューの流れ
 
-実装担当がテストを通してコミットすると、カードは完了の前にレビュー中へ移ります。ここが Kander の品質管理の要です。
-
-![カード 1 はレビュー中、同じグループのカード 2 はすでに作業中](images/getting-started/11-board-review.png)
+For a repository-bound task, the executor closes review in the working state. The review column holds the published delivery during integration.
 
 同じエージェントが実装とテストの両方を書いて「すべて通った」と報告しても、正常系しかテストしていなかったり、テストを通すためにアサーションを弱めていたりすることがあります。
 
@@ -413,12 +400,10 @@ Kander は**実装とレビューの実行環境を分離します。**
 
 カード 2 のマージ後、次の二つを同時に進められます。
 
-- データ層では、まずカード 3 で Python バックエンドがリストをプレーンテキストとして保存し、`web/store.js` を HTTP API に切り替えます。次に同じグループのカード 4 で `app/storage.py` を `sqlite3` に移行します。両方がデータ層を変更するため、競合を避ける目的で順番に実行します。
+- Storage work runs in order. Card 3 implements text storage and the HTTP API. Card 4 migrates storage to SQLite. Both modify the data layer.
 - 表示層では、カード 5 が `web/styles.css` と画面テンプレートだけを変更してモダンなテーマを適用します。ロジック層とデータ層のインターフェースには触れないので、カード 2 の完了直後に開始し、3、4 と並行できます。
 
-実際のボードを見てみましょう。基礎グループ（ひな形とフロントエンドのみの画面）が完了し、並行して進めたカード 5 が先にレビューを通って完了しました。その間、`todo-backend-group` のテキスト保存と SQLite 移行の 2 枚は独立レビューを受けています。
-
-![カード 5 が完了し、バックエンドの 2 枚はレビュー中](images/getting-started/12-board-parallel.png)
+Independent deliveries use separate worktrees. For a complex shared implementation use a [linear handoff](handoff-contract.md) with one writer at a time. Its final executor verifies the entire chain before delivery.
 
 複数のウィンドウで AI を動かすと、ファイルの書き込み競合、ブランチの取り違え、変更者の追跡が問題になりがちです。Kander は三つの仕組みで対処します。
 
@@ -438,21 +423,17 @@ Kander は**実装とレビューの実行環境を分離します。**
 2. カードを完了へ移します。Kander がこのカードのレビュー証跡用にリモートリポジトリに作った参照を自動で整理します。
 3. Worktree を整理します。`kander gc` は終了したカードのローカル Worktree、タスクブランチ、実行記録のうち残っているものを削除します。既定では終了から 7 日を過ぎたカードが対象です。もっと早く片付けるには、`kander gc --dry-run --older-than 1h` で対象を確認し、問題がなければ `kander gc --older-than 1h` を実行します。
 
-主要な 5 枚がすべて `main` にマージされると、オーケストレーションセッションが引き渡し報告をまとめます。カードごとの状態、延期された軽微な指摘、未検証の境界条件を示し、実行セッションとウィンドウを片付けるか尋ねます。
-
-![オーケストレーションセッションの引き渡し報告とセッション整理の選択肢](images/getting-started/13-delivery-report.png)
+Read the executor’s completion report and verify the integrated branch. For a shared checkout use `kander start report <task-id>` to inspect the final report, predecessor cleanup and recovery status.
 
 ローカルでサーバーを起動し、ブラウザーで `http://127.0.0.1:8000` を開きます。完成した Todo アプリにはモダンなテーマが適用され、追加、絞り込み、編集、削除、SQLite への永続化ができます。
 
 ![ブラウザーで動く完成版 Todo アプリ](images/getting-started/14-todo-app-result.png)
 
-動作を確認したら、オーケストレーションセッションでそのまま次のカードを指示できます。たとえば「SQLite の安定後にテキスト保存を削除する」カードを始め、完了したタスクのエージェントセッションを終了させます。
-
-![後続の整理カードを始め、完了したタスクのエージェントを終了する](images/getting-started/15-orchestrator-followup.png)
+Authorize follow-up work separately. Confirm the owning host and terminal state before dismissing a finished executor.
 
 5 枚を終えると、SQLite 版の Todo アプリとともに次のものが手に入ります。
 
-- 読みやすい Git 履歴。`git log --graph` を見ると、ひな形とフロントエンドを順番に作った後、テーマとバックエンドの作業が並行して進んだことが一目でわかります。各レビューで見つかった問題の修正も個別のコミットに残り、最後に `main` にマージされます。数千行の変更が一つのコミットに埋もれずに済みます。
+- `git log --graph` shows the independent commits and integrations in the target branch.
 
 ![git log --graph に並行ブランチ、独立レビュー後の修正、メインへのマージが並ぶ](images/getting-started/16-git-log.png)
 

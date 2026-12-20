@@ -31,12 +31,11 @@ import (
 )
 
 func TestWorkerGuardsHostAndLifecycleRefinement(t *testing.T) {
-	// Refusal-unchanged negative control: out-of-range enum leaves state unchanged.
+
 	initState := workerguards.Initial(workerGuardParams)
 	next, ok := workerguards.Step(initState, workerguards.HostTakeOrder{SameTarget: true, State: workerguards.HostOrderState(workerguards.HostOrderStateCount)}, workerGuardParams)
 	testassert.False(t, ok || next != initState, "out-of-range HostTakeOrder must refuse unchanged: ok=%v next=%+v", ok, next)
 
-	// HostTakeOrder skips foreign targets regardless of state.
 	for _, st := range []string{api.StartOrderPending, api.StartOrderAccepted, api.StartOrderFailed, api.StartOrderStarted} {
 		got := evalHostTakeOrder(api.StartOrder{TargetClientID: "c-other", State: st}, "c-mine")
 		testassert.False(t, got != workerguards.HostTakeActionSkip, "foreign target state=%s got=%v want Skip", st, got)
@@ -45,26 +44,22 @@ func TestWorkerGuardsHostAndLifecycleRefinement(t *testing.T) {
 	testassert.Eq(t, evalHostTakeOrder(api.StartOrder{TargetClientID: "c-mine", State: api.StartOrderAccepted}, "c-mine"), workerguards.HostTakeActionQueueAccepted, "accepted same-target")
 	testassert.Eq(
 
-		// HostQueueOrder runs accepted orders once per process and retries due outcomes.
 		t, evalHostQueueOrder(true, false, false, false, false), workerguards.HostQueueActionQueueStart, "new accepted order")
 	testassert.Eq(t, evalHostQueueOrder(true, true, false, false, false), workerguards.HostQueueActionSkip, "already-known accepted order without outcome")
 	testassert.Eq(t, evalHostQueueOrder(true, true, true, false, true), workerguards.HostQueueActionQueueReport, "known order with due unqueued outcome")
 	testassert.Eq(t, evalHostQueueOrder(true, true, true, true, true), workerguards.HostQueueActionSkip, "already-queued outcome")
 	testassert.Eq(
 
-		// HostRunPrecheck only aborts on confirmed non-accepted read; read errors proceed.
 		t, evalHostRunPrecheck(true, false), workerguards.HostRunActionAbort, "confirmed non-accepted precheck")
 	testassert.Eq(t, evalHostRunPrecheck(false, false), workerguards.HostRunActionProceed, "failed precheck read")
 	testassert.Eq(
 
-		// HostSettleInspect drops bound, non-accepted, and not-found orders; never reports fail on bound.
 		t, evalHostSettleInspect(nil, api.StartOrder{State: api.StartOrderAccepted, Generation: 1}), workerguards.HostSettleReadDrop, "bound accepted order")
 	testassert.Eq(t, evalHostSettleInspect(nil, api.StartOrder{State: api.StartOrderAccepted, Generation: 0}), workerguards.HostSettleReadReportFail, "unbound accepted order")
 	testassert.Eq(t, evalHostSettleInspect(&api.Error{Status: 404, Code: api.CodeNotFound}, api.StartOrder{}), workerguards.HostSettleReadDrop, "not_found settle read")
 	testassert.Eq(t, evalHostSettleInspect(errors.New("network"), api.StartOrder{}), workerguards.HostSettleReadRetryBackoff, "transient settle read")
 	testassert.Eq(
 
-		// HostSettleFailResult distinguishes 2xx, not_found, and transient retry.
 		t, evalHostSettleFailResult(nil), workerguards.HostSettlePostDropLogged, "2xx fail report")
 	testassert.Eq(t, evalHostSettleFailResult(&api.Error{Status: 404, Code: api.CodeNotFound}), workerguards.HostSettlePostDropSilent, "not_found fail report")
 	testassert.Eq(t, evalHostSettleFailResult(&api.Error{Status: 503, Code: api.CodeNotReady}), workerguards.HostSettlePostRetryBackoff, "503 fail report")
@@ -128,7 +123,6 @@ func TestHostAgentTakeOrdersAndSettleThroughKernel(t *testing.T) {
 		outcomes: map[string]*orderOutcome{},
 	}
 
-	// Foreign order skipped; own pending order accepted and queued once.
 	orders := []api.StartOrder{
 		{ID: "so-foreign", ProjectID: "p-1", TaskID: "20261211-f-task", TargetClientID: "c-other", State: api.StartOrderPending},
 		{ID: "so-1", ProjectID: "p-1", TaskID: "20261211-t-task", TargetClientID: "c-host", State: api.StartOrderPending},
@@ -139,14 +133,12 @@ func TestHostAgentTakeOrdersAndSettleThroughKernel(t *testing.T) {
 	}
 	<-agent.queue
 
-	// Repeat heartbeat with accepted order does not queue a second start in this process.
 	acceptedOrders := []api.StartOrder{
 		{ID: "so-1", ProjectID: "p-1", TaskID: "20261211-t-task", TargetClientID: "c-host", State: api.StartOrderAccepted},
 	}
 	agent.takeOrders(t.Context(), logger, cl, acceptedOrders)
 	testassert.Eq(t, len(agent.queue), 0, "known accepted order must not queue a second start: len")
 
-	// Pending outcome kept on transient 503 with growing backoff, then re-queued when due.
 	stateMu.Lock()
 	failErrCode = api.CodeNotReady
 	stateMu.Unlock()
@@ -171,7 +163,6 @@ func TestHostAgentTakeOrdersAndSettleThroughKernel(t *testing.T) {
 	q := <-agent.queue
 	testassert.True(t, q.report, "expected queued report retry, got start")
 
-	// Retry settle once 503 clears succeeds, transitions order to failed, and drops outcome.
 	stateMu.Lock()
 	failErrCode = ""
 	stateMu.Unlock()
@@ -182,7 +173,6 @@ func TestHostAgentTakeOrdersAndSettleThroughKernel(t *testing.T) {
 	agent.mu.Unlock()
 	testassert.False(t, stillPendingAfterRetry, "successful retry settle must drop pending outcome")
 
-	// Once the server shows Generation != 0 (bound to a claim), settle drops outcome without calling FailStartOrder.
 	stateMu.Lock()
 	orderGen = 1
 	stateMu.Unlock()
@@ -197,8 +187,6 @@ func TestHostAgentTakeOrdersAndSettleThroughKernel(t *testing.T) {
 	agent.mu.Unlock()
 	testassert.False(t, stillPending, "bound order outcome must be dropped")
 
-	// Started order (e.g. crash cut between server ExecutionConfirm and local complete receipt)
-	// aborts in run() precheck without ever invoking StartExecutable.
 	var execCalls atomic.Int32
 	agent.o.StartExecutable = func() (string, error) {
 		execCalls.Add(1)
@@ -235,25 +223,23 @@ func TestHostAgentTakeOrdersAndSettleThroughKernel(t *testing.T) {
 
 func TestRenewTwoStageLazinessAndStandingNoKill(t *testing.T) {
 	testassert.
-		// Task revision_conflict retries directly without inspecting view.
 		Eq(t, evalRenewInitial(&api.Error{Status: 409, Code: api.CodeRevisionConflict}, ""), workerguards.RenewFirstActionRetry, "task revision_conflict")
 	testassert.Eq(
-		// Integration revision_conflict inspects view.
+
 		t, evalRenewInitial(&api.Error{Status: 409, Code: api.CodeRevisionConflict}, "integration"), workerguards.RenewFirstActionInspectView, "integration revision_conflict")
-	// Same-generation standing claim (active or lapsed) without revision_conflict never marks lost.
+
 	for _, st := range []string{api.ClaimActive, api.ClaimLapsed} {
 		view := &api.ClaimView{Generation: 3, Status: st}
 		got := evalRenewViewCheck(nil, view, 3, &api.Error{Status: 409, Code: api.CodeLeaseInvalid})
 		testassert.Eq(t, got, workerguards.RenewViewActionRetryStillStanding, "same-gen standing (%s) got=%v want RetryStillStanding", st, got)
 	}
 	testassert.
-		// Integration revision_conflict marks lost even if the claim view still stands at the same generation.
 		Eq(t, evalRenewViewCheck(nil, &api.ClaimView{Generation: 3, Status: api.ClaimActive}, 3, &api.Error{Status: 409, Code: api.CodeRevisionConflict}), workerguards.RenewViewActionMarkLost, "integration revision_conflict on standing view")
 	testassert.Eq(
-		// Same-generation released claim removes credential.
+
 		t, evalRenewViewCheck(nil, &api.ClaimView{Generation: 3, Status: api.ClaimReleased}, 3, &api.Error{Status: 409, Code: api.CodeLeaseInvalid}), workerguards.RenewViewActionRemoveReleased, "same-gen released")
 	testassert.Eq(
-		// Non-not_found lookup error retries rather than marking lost.
+
 		t, evalRenewViewCheck(errors.New("timeout"), nil, 3, &api.Error{Status: 409, Code: api.CodeLeaseInvalid}), workerguards.RenewViewActionRetry, "transient lookup")
 }
 
@@ -295,7 +281,6 @@ func TestStopReadyPreLazySkipAndPostRetrySeal(t *testing.T) {
 		replays:    map[credentialKey]*replayTable{},
 	}
 
-	// First call: lookup runs once, returns ErrNotFound, writes not-run without sealing StopAttempts.
 	w.stopLost(t.Context(), logger, cred)
 	if readyCalls.Load() != 1 || stopCalls.Load() != 0 {
 		t.Fatalf("after first not-found: readyCalls=%d stopCalls=%d want 1, 0", readyCalls.Load(), stopCalls.Load())
@@ -306,11 +291,9 @@ func TestStopReadyPreLazySkipAndPostRetrySeal(t *testing.T) {
 		t.Fatalf("first not-run must leave StopAttempts empty and StopUnfinished=true: %+v", creds[0])
 	}
 
-	// Second call in same worker instance with unadvanced PATH: StopReadyPre defers BEFORE calling StopAgentReady.
 	w.stopLost(t.Context(), logger, creds[0])
 	testassert.Eq(t, readyCalls.Load(), 1, "same-instance unadvanced PATH must skip StopAgentReady lookup: readyCalls")
 
-	// Advance PATH generation (or switch worker instance): retry runs StopAgentReady and seals StopAttempts + unresolved.
 	w.instance = "inst-2"
 	w.stopLost(t.Context(), logger, creds[0])
 	if readyCalls.Load() != 2 || stopCalls.Load() != 0 {
@@ -322,16 +305,12 @@ func TestStopReadyPreLazySkipAndPostRetrySeal(t *testing.T) {
 		t.Fatalf("retry not-found must seal StopAttempts and clear StopUnfinished: %+v", creds[0])
 	}
 
-	// Third call after seal: StopLostGate skips permanently.
 	w.stopLost(t.Context(), logger, creds[0])
 	if readyCalls.Load() != 2 || stopCalls.Load() != 0 {
 		t.Fatalf("sealed credential must never lookup or stop again: readyCalls=%d stopCalls=%d", readyCalls.Load(), stopCalls.Load())
 	}
 }
 
-// The start of an order runs with the worker's environment, without the
-// execution variables, with the scanned PATH and agent configuration
-// directories, the worker's client home, and the order.
 func TestStartEnvironmentOfAnOrder(t *testing.T) {
 	t.Setenv(process.EnvExecutionID, "exec-1")
 	t.Setenv(process.EnvCoordinatorExecutionID, "exec-2")
@@ -367,9 +346,6 @@ func TestChildFailureTakesTheJSONError(t *testing.T) {
 	}
 }
 
-// A registration is reported only while it still is the checkout of the
-// project: a Git checkout bound to the server and project, whose origin is the
-// remote the server registered.
 func TestCheckRegistration(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	srv, err := server.Open(server.Options{DataDir: t.TempDir(), Logger: logger})
@@ -412,7 +388,7 @@ func TestHeartbeatLoopKeepsBackoffAndBoundsHourOfFailures(t *testing.T) {
 	t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))
 	testassert.NoErr(t, testassert.ErrOf(config.Save(config.DefaultConfig())))
 	testassert.NoErr(
-		// No registrations are needed to test the heartbeat request itself.
+
 		t, remote.UpdateHostRecord(h.home, func(*remote.HostRecord) error { return nil }))
 	url := h.http.URL
 	h.partition()
@@ -471,8 +447,7 @@ func TestForgetServerEndsWorkerRenewalsAndOutage(t *testing.T) {
 func TestForgetServerCancelsHostHeartbeatAtRescan(t *testing.T) {
 	t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))
 	testassert.NoErr(t, testassert.ErrOf(config.Save(config.DefaultConfig())))
-	// Exercise the actual supervisor and heartbeat loop. The long poll is held until its
-	// context is cancelled by the next registration rescan, without a worker restart.
+
 	started := make(chan struct{}, 1)
 	cancelled := make(chan struct{}, 1)
 	h := newHarnessWrapped(t, 0, func(next http.Handler) http.Handler {
@@ -611,10 +586,8 @@ func TestWorkerStopsLateAgentFactsWithoutRepeatingUncertainEffect(t *testing.T) 
 	_, c := h.claimed("late-agent")
 	c.AgentPID = 0
 	testassert.
-		// The claim can expire before a slow launcher returns its process facts.
 		NoErr(t, remote.WriteCredential(h.home, c))
-	// The merge preserves an already known PID, so use a fresh credential with
-	// no launch observation to represent this timing window.
+
 	c.ExecutionID = "late-observation"
 	testassert.NoErr(t, remote.WriteCredential(h.home, c))
 	c.Lost = true
@@ -650,7 +623,7 @@ func TestWorkerDoesNotRepeatAnUncertainRequestDelivery(t *testing.T) {
 	h := newHarness(t)
 	_, credential := h.claimed("uncertain-delivery", true)
 	sender := h.project("host-b")
-	request, err := sender.CreateRequest(t.Context(), "", credential.TaskID, api.NewCollabRequest{Kind: api.RequestFix, TargetGeneration: credential.Generation, Message: "check this once"})
+	request, err := sender.CreateRequest(t.Context(), "", credential.TaskID, api.NewCollabRequest{Kind: api.RequestNote, TargetGeneration: credential.Generation, Message: "check this once"})
 	testassert.NoErr(t, err)
 	calls := 0
 	h.loop.o.Resolve = func(AgentAddress) (*Target, error) {
@@ -670,7 +643,6 @@ func TestWorkerDoesNotRepeatAnUncertainRequestDelivery(t *testing.T) {
 	testassert.False(t, err != nil || requests[0].Status != api.RequestAccepted || !strings.Contains(requests[0].Note, "uncertain"), "lost delivery uncertainty: %+v %v", requests, err)
 }
 
-// stopRig stops the terminal agent of one lost credential with stubbed terminal hooks.
 type stopRig struct {
 	*harness
 	t       *testing.T
@@ -684,7 +656,7 @@ type stopRig struct {
 func newStopRig(t *testing.T) *stopRig {
 	r := &stopRig{harness: newHarness(t), t: t}
 	_, c := r.claimed("terminal-stop")
-	// A fresh execution without process facts: the stop goes through the terminal.
+
 	c.ExecutionID, c.AgentPID = "terminal-stop", 0
 	c.Window, c.Session = "herdr:w1:t8:w1:p8", "claude session-1"
 	c.Lost = true
@@ -721,7 +693,6 @@ func (r *stopRig) saved() remote.Credential {
 	return remote.Credential{}
 }
 
-// stop runs the stop of the work loop against the saved credential, as a work round does.
 func (r *stopRig) stop() remote.Credential {
 	r.loop.stopLost(r.t.Context(), r.loop.o.Logger, r.saved())
 	return r.saved()
@@ -733,7 +704,7 @@ func TestStopWithoutTheTerminalProgramRunsNothing(t *testing.T) {
 	want := fmt.Sprintf("instance=%s path-gen=0", r.loop.instance)
 	testassert.False(t, !strings.HasPrefix(saved.StopResult, stopNotRun) || !strings.HasSuffix(saved.StopResult, want), "StopResult %q", saved.StopResult)
 	testassert.False(t, len(saved.StopAttempts) != 0 || r.stops != 0, "a not-run stop recorded %v and stopped %d times", saved.StopAttempts, r.stops)
-	// Without a change of the PATH the same instance does not look again.
+
 	r.stop()
 	testassert.False(t, r.readies != 1 || r.stops != 0, "lookups %d, stops %d", r.readies, r.stops)
 }
@@ -745,8 +716,6 @@ func TestStopWithTheTerminalProgramKeepsItsOrder(t *testing.T) {
 	testassert.False(t, r.stops != 1 || len(saved.StopAttempts) != 1 || !strings.HasPrefix(saved.StopResult, "stopped: "), "stops %d, %+v", r.stops, saved)
 }
 
-// A not-run stop is tried once more after the PATH of this instance changed; a program found
-// then is stopped as usual.
 func TestNotRunStopRetriesOnceAfterThePathChanged(t *testing.T) {
 	r := newStopRig(t)
 	r.loop.env = &environment{}
@@ -757,8 +726,6 @@ func TestNotRunStopRetriesOnceAfterThePathChanged(t *testing.T) {
 	testassert.False(t, r.readies != 2 || r.stops != 1 || !strings.HasPrefix(saved.StopResult, "stopped: "), "lookups %d, stops %d, %q", r.readies, r.stops, saved.StopResult)
 }
 
-// Another worker instance tries a not-run stop once; a program still missing then ends the stop
-// for good, also for a later instance.
 func TestNotRunStopOfAnotherInstanceEndsUnresolved(t *testing.T) {
 	r := newStopRig(t)
 	r.stop()
@@ -772,7 +739,6 @@ func TestNotRunStopOfAnotherInstanceEndsUnresolved(t *testing.T) {
 	testassert.False(t, r.readies != 2 || r.stops != 0, "an unresolved stop was tried again: lookups %d, stops %d", r.readies, r.stops)
 }
 
-// A stop that fails after its intent keeps the existing semantics: recorded, never repeated.
 func TestFailedStopIsNotRetried(t *testing.T) {
 	r := newStopRig(t)
 	r.found = true
@@ -794,7 +760,6 @@ func TestParseNotRun(t *testing.T) {
 	}
 }
 
-// A PATH installed while the failing lookup runs still counts as a change for the next round.
 func TestNotRunStopKeepsThePathGenerationOfItsLookup(t *testing.T) {
 	r := newStopRig(t)
 	r.loop.env = &environment{}

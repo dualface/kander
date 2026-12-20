@@ -54,8 +54,8 @@ kander move <task-id> trash --result trashed --reason <理由> --decision <決�
 | `tasks` | 権威タスク行（`task_id`, `state`, `revision`, `contract_frozen`, ヘッダー/評価/ライフサイクル列）。 |
 | `tasks_fts` | `tasks` と同期する FTS5 trigram 仮想テーブル（タイトルの部分一致検索）。 |
 | `task_documents` | `spec.md`、`plan.md`、`report.md`、レビューコピーおよびバイナリ添付（`BLOB`）。 |
-| `group_documents` | コーディネーターチェックポイント、`00000000-start-group`、`00000000-review-archive-group`、`00000000-dispatch-group`、`00000000-prune-group`、`00000000-residual-group`。 |
-| `claims`, `group_claims`, `start_orders` | サーバークレーム、コーディネーターのプライベートリース、リモート開始指示。 |
+| `group_documents` | Internal control data and historical evidence |
+| `claims`, `start_orders` | Task claims and authorized starts |
 | `receipts`, `roster_parts`, `import_records` | 冪等レシート、生存名簿パート、v1 インポート記録。 |
 | `project_policy`, `project_policy_audit`, `binding_audit` | プロジェクトポリシー、監査ログ、リポジトリ再バインド監査ログ。 |
 | `event_outbox`, `pending_control_events` | `<data>/events.sqlite` へ再生されるイベントアウトボックスおよび制御イベント引き継ぎ行。 |
@@ -93,7 +93,6 @@ kander move <task-id> trash --result trashed --reason <理由> --decision <決�
 
 ---
 
-## 5. レビューおよび永続ディスパッチの拡張
+## Review artifacts
 
-1. **バイナリアーティファクト**：`Tx.PutTaskDocument` / `Tx.PutGroupDocument` は base64 変換なしでバイナリ添付を `BLOB` として無損保存します。
-2. **ディスパッチ認証**：ディスパッチ（Dispatch）からの更新には `--dispatch-id` と `--execution-epoch` が必須となり、同一 SQLite トランザクションのコミット前にカード版数と実行権限の両方が検証されます。
+**バイナリアーティファクト**：`Tx.PutTaskDocument` / `Tx.PutGroupDocument` は base64 変換なしでバイナリ添付を `BLOB` として無損保存します。

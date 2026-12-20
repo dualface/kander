@@ -106,11 +106,10 @@ type InstallPaths struct {
 }
 
 type Models struct {
-	Kanban       map[string]map[string]string `json:"kanban"`
-	Review       map[string]map[string]string `json:"review"`
-	ReviewRoles  map[string]map[string]string `json:"review_roles"`
-	Chat         map[string]map[string]string `json:"chat"`
-	Orchestrator map[string]map[string]string `json:"orchestrator"`
+	Kanban      map[string]map[string]string `json:"kanban"`
+	Review      map[string]map[string]string `json:"review"`
+	ReviewRoles map[string]map[string]string `json:"review_roles"`
+	Chat        map[string]map[string]string `json:"chat"`
 }
 
 type TUI struct {
@@ -126,27 +125,26 @@ type TUI struct {
 }
 
 type Config struct {
-	SchemaVersion     int                          `json:"schema_version"`
-	WelcomeComplete   bool                         `json:"welcome_complete"`
-	KanbanAgent       string                       `json:"kanban_agent"`
-	KanbanAgents      map[string]string            `json:"kanban_agents"`
-	ChatAgent         string                       `json:"chat_agent"`
-	OrchestratorAgent string                       `json:"orchestrator_agent"`
-	Launcher          string                       `json:"launcher"`
-	Reviewers         map[string]map[string]string `json:"reviewers"`
-	ReviewStages      map[string]map[string]string `json:"review_stages"`
-	ReviewMode        map[string]string            `json:"review_mode"`
-	CombinedReview    map[string]map[string]string `json:"combined_review,omitempty"`
-	Models            Models                       `json:"models"`
-	TUI               TUI                          `json:"tui"`
-	Issue             Issue                        `json:"issue"`
-	Server            Server                       `json:"server,omitzero"`
-	Project           Project                      `json:"project,omitzero"`
-	Host              Host                         `json:"host,omitzero"`
-	Git               Git                          `json:"git"`
-	Language          string                       `json:"language"`
-	AgentLanguage     string                       `json:"agent_language"`
-	Agents            map[string]AgentHostSettings `json:"agents,omitempty"`
+	SchemaVersion   int                          `json:"schema_version"`
+	WelcomeComplete bool                         `json:"welcome_complete"`
+	KanbanAgent     string                       `json:"kanban_agent"`
+	KanbanAgents    map[string]string            `json:"kanban_agents"`
+	ChatAgent       string                       `json:"chat_agent"`
+	Launcher        string                       `json:"launcher"`
+	Reviewers       map[string]map[string]string `json:"reviewers"`
+	ReviewStages    map[string]map[string]string `json:"review_stages"`
+	ReviewMode      map[string]string            `json:"review_mode"`
+	CombinedReview  map[string]map[string]string `json:"combined_review,omitempty"`
+	Models          Models                       `json:"models"`
+	TUI             TUI                          `json:"tui"`
+	Issue           Issue                        `json:"issue"`
+	Server          Server                       `json:"server,omitzero"`
+	Project         Project                      `json:"project,omitzero"`
+	Host            Host                         `json:"host,omitzero"`
+	Git             Git                          `json:"git"`
+	Language        string                       `json:"language"`
+	AgentLanguage   string                       `json:"agent_language"`
+	Agents          map[string]AgentHostSettings `json:"agents,omitempty"`
 
 	ExtendedLaunchTimeouts bool `json:"extended_launch_timeouts"`
 
@@ -176,11 +174,10 @@ func Clone(src *Config) *Config {
 		out.ReviewMode = cloneStringMap(src.ReviewMode)
 	}
 	out.Models = Models{
-		Kanban:       cloneNested(src.Models.Kanban),
-		Review:       cloneNested(src.Models.Review),
-		ReviewRoles:  cloneNested(src.Models.ReviewRoles),
-		Chat:         cloneNested(src.Models.Chat),
-		Orchestrator: cloneNested(src.Models.Orchestrator),
+		Kanban:      cloneNested(src.Models.Kanban),
+		Review:      cloneNested(src.Models.Review),
+		ReviewRoles: cloneNested(src.Models.ReviewRoles),
+		Chat:        cloneNested(src.Models.Chat),
 	}
 	return &out
 }
@@ -243,22 +240,21 @@ func DefaultConfig() *Config {
 		agents[tier] = agent
 	}
 	return &Config{
-		SchemaVersion:     SchemaVersion,
-		WelcomeComplete:   false,
-		KanbanAgent:       agent,
-		KanbanAgents:      agents,
-		ChatAgent:         agent,
-		OrchestratorAgent: agent,
-		Launcher:          DefaultLauncher(),
-		Reviewers:         DefaultReviewers(),
-		ReviewStages:      DefaultReviewStages(),
-		ReviewMode:        DefaultReviewMode(),
-		Models:            DefaultModels(),
-		TUI:               DefaultTUI(),
-		Issue:             DefaultIssue(),
-		Git:               DefaultGit(),
-		Language:          "en",
-		AgentLanguage:     DefaultAgentLanguage("en"),
+		SchemaVersion:   SchemaVersion,
+		WelcomeComplete: false,
+		KanbanAgent:     agent,
+		KanbanAgents:    agents,
+		ChatAgent:       agent,
+		Launcher:        DefaultLauncher(),
+		Reviewers:       DefaultReviewers(),
+		ReviewStages:    DefaultReviewStages(),
+		ReviewMode:      DefaultReviewMode(),
+		Models:          DefaultModels(),
+		TUI:             DefaultTUI(),
+		Issue:           DefaultIssue(),
+		Git:             DefaultGit(),
+		Language:        "en",
+		AgentLanguage:   DefaultAgentLanguage("en"),
 	}
 }
 
@@ -430,9 +426,6 @@ func ExecutionAgentsInUse(cfg *Config) []string {
 	if chat := ChatAgentFor(cfg); chat != "" && !slices.Contains(out, chat) {
 		out = append(out, chat)
 	}
-	if orch := OrchestratorAgentFor(cfg); orch != "" && !slices.Contains(out, orch) {
-		out = append(out, orch)
-	}
 	return out
 }
 
@@ -461,7 +454,6 @@ func validateModels(raw any) (Models, error) {
 		return Models{}, configErrorf("config.models_must_be_a_json_object")
 	}
 	models.Chat = map[string]map[string]string{}
-	models.Orchestrator = map[string]map[string]string{}
 
 	sectionObj := func(name string) (map[string]any, bool, error) {
 		rawSec, exists := obj[name]
@@ -547,23 +539,6 @@ func validateModels(raw any) (Models, error) {
 		models.Chat = chat
 	}
 
-	if provided, exists, err := sectionObj("orchestrator"); err != nil {
-		return Models{}, err
-	} else if exists {
-		orchestrator := make(map[string]map[string]string, len(provided))
-		err := validateAgentModelSection("orchestrator", provided, schema.orchestrator, true,
-			func(agent string) map[string]string {
-				fields := map[string]string{}
-				orchestrator[agent] = fields
-				return fields
-			},
-			nil,
-		)
-		if err != nil {
-			return Models{}, err
-		}
-		models.Orchestrator = orchestrator
-	}
 	return models, nil
 }
 
@@ -704,12 +679,6 @@ func validateWithLaunchers(raw any, launchers func() []string) (*Config, error) 
 	if err != nil {
 		return nil, err
 	}
-	orchestratorAgent, err := optionalSection(obj, "orchestrator_agent", "", func(v any) (string, error) {
-		return validateAgentRef(v, names, "orchestrator_agent")
-	})
-	if err != nil {
-		return nil, err
-	}
 	launcher, err := validateLauncherIn(obj["launcher"], launchers)
 	if err != nil {
 		return nil, err
@@ -785,7 +754,6 @@ func validateWithLaunchers(raw any, launchers func() []string) (*Config, error) 
 		KanbanAgent:            kanbanAgent,
 		KanbanAgents:           kanbanAgents,
 		ChatAgent:              chatAgent,
-		OrchestratorAgent:      orchestratorAgent,
 		Launcher:               launcher,
 		Reviewers:              reviewers,
 		ReviewStages:           stages,
@@ -805,7 +773,6 @@ func validateWithLaunchers(raw any, launchers func() []string) (*Config, error) 
 	}
 	cfg.Ignored = scanIgnored(obj)
 	applyChatFallbacks(cfg, obj)
-	applyOrchestratorFallbacks(cfg, obj)
 	return cfg, nil
 }
 

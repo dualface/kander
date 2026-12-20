@@ -56,13 +56,12 @@ func TestGCTerminatedEvidenceRequiresReadyScopeAndInitialTerminalState(t *testin
 		})
 	}
 	for _, ready := range []bool{false, true} {
-		t.Run(map[bool]string{false: "unsettled-group", true: "settled-group"}[ready], func(t *testing.T) {
+		t.Run(map[bool]string{false: "unsettled-scope", true: "settled-scope"}[ready], func(t *testing.T) {
 			f := newGCFixture(t)
 			ref := f.terminatedEvidence("trash")
-			group := "20261101-terminal-group"
-			f.svc.cards[gcTask].group = group
+
 			scope := api.EvidenceCleanup{Ready: ready, Terminated: []string{gcTask}}
-			f.svc.taskScopes[gcTask], f.svc.groupScopes[group] = scope, scope
+			f.svc.taskScopes[gcTask] = scope
 			got := f.run(false)
 			testassert.False(t, f.remoteHas(ref) == ready || got.EvidenceRefs.Count != map[bool]int{false: 0, true: 1}[ready], "%+v", got)
 		})
@@ -94,7 +93,7 @@ func TestGCTerminatedEvidenceWaitsForEveryWorktree(t *testing.T) {
 	f.svc.cards[gcTask].task.Delivery = &api.DeliveryEvidence{Commit: tip}
 	ref := api.DeliveryRef(f.s.Info.ID, gcTask, 1, tip)
 	gcGit(t, f.repo, "push", "origin", tip+":"+ref)
-	// A newer generation in the retention period protects every task ref.
+
 	f.worktree(gcTask, 2)
 	f.svc.cards[gcTask].finished = time.Now().Format("2006-01-02 15:04")
 	for _, dry := range []bool{true, false} {
@@ -238,8 +237,6 @@ func TestGCRemovesTerminalWorktreeAndBranch(t *testing.T) {
 	testassert.False(t, !again.Empty() || again.Incomplete(), "a second run must find nothing: %+v", again)
 }
 
-// Conditions 1 and 2 make an entry a candidate; an entry that fails them is
-// neither removed nor reported.
 func TestGCLeavesCardsThatAreNotCandidates(t *testing.T) {
 	f := newGCFixture(t)
 	f.card(gcTask, "working")
@@ -331,7 +328,6 @@ func snapshotKeys(m map[string]string) string {
 	return strings.Join(keys, "\n")
 }
 
-// retain records a retained execution of w with a window and a session.
 func (f *gcFixture) retain(w ExecutionWorktree, window string) {
 	f.t.Helper()
 	value := RetainedExecution{ServerURL: f.s.ServerURL, ClientID: f.s.Client.ClientID(), ProjectID: f.s.Info.ID, TaskID: gcTask, ExecutionID: w.ExecutionID, Generation: w.Generation, Session: "claude s-1", Window: window, Worktree: w.Path}
@@ -345,8 +341,6 @@ func (f *gcFixture) writeJSON(dir, name string, value any) {
 	f.write(dir, name, string(data))
 }
 
-// holdLock holds the exclusive lock of path until the test ends, as another
-// kander process would.
 func (f *gcFixture) holdLock(path string) {
 	f.t.Helper()
 	testassert.NoErr(f.t, kfs.EnsurePrivateDirectory(f.s.Home, filepath.Dir(path), true))
@@ -362,7 +356,7 @@ func TestGCRemovesStoppedExecutorAndExecutorlessRecords(t *testing.T) {
 	f.card(gcTask, "done")
 	w := f.worktree(gcTask, 1)
 	f.retain(w, "herdr:pane-1")
-	// A hand claim records neither a window nor a session: nothing to probe.
+
 	f.writeJSON(filepath.Join(f.s.Home, "retained-executions", projectNamespace(f.s.ServerURL, f.s.Info.ID), gcTask), "x-hand.json", RetainedExecution{TaskID: gcTask, ExecutionID: "x-hand", Generation: 1})
 	result := f.run(false)
 	testassert.False(t, result.Worktrees.Count != 1 || result.Incomplete(), "result: %+v", result)
@@ -397,8 +391,6 @@ func TestGCNeverDeletesBranchesOutsideTheTaskNames(t *testing.T) {
 	testassert.False(t, !f.registered(w.Path) || !f.branchExists("feature/gc-sample"), "a branch outside the task branch names must stay")
 }
 
-// A new generation has its own lock and directory: while its creation holds
-// its lock, removing the old generation leaves it alone.
 func TestGCLeavesNewGenerationWhileRemovingOldOne(t *testing.T) {
 	f := newGCFixture(t)
 	f.card(gcTask, "done")
@@ -413,9 +405,6 @@ func TestGCLeavesNewGenerationWhileRemovingOldOne(t *testing.T) {
 	testassert.NoErr(t, testassert.ErrOf(os.Lstat(filepath.Join(f.root, "worktree-intents", gcTask, "g2.json"))), "the new generation's intent must stay")
 }
 
-// The production creation of a new generation, run while the gc judges the
-// old generation under the old generation's lock, keeps its registration,
-// branch and intent: the two hold different locks and touch different paths.
 func TestGCRemovesTheOldGenerationWhilePrepareWorktreeCreatesTheNewOne(t *testing.T) {
 	f := newGCFixture(t)
 	card := f.card(gcTask, "done")
@@ -429,7 +418,7 @@ func TestGCRemovesTheOldGenerationWhilePrepareWorktreeCreatesTheNewOne(t *testin
 		if prepared {
 			return
 		}
-		// The gc holds the old generation's lock here, at its card read.
+
 		prepared = true
 		created, prepareErr = f.s.PrepareWorktree(t.Context(), f.repo, f.base, credential)
 	}
@@ -446,16 +435,12 @@ func TestGCRemovesTheOldGenerationWhilePrepareWorktreeCreatesTheNewOne(t *testin
 	testassert.False(t, !f.registered(created.Path) || !f.branchExists(created.Branch), "the new generation must stay registered with its branch: %+v", result.Worktrees)
 }
 
-// A dry run never fetches: a target commit this repository lacks is reported
-// as decided after the fetch, and nothing in the client directory, the
-// repository or the remote changes.
 func TestGCDryRunNeitherFetchesNorChangesAnything(t *testing.T) {
 	f := newGCFixture(t)
 	card := f.card(gcTask, "done")
 	w := f.worktree(gcTask, 1)
 	tip := f.commit(w, "delivered\n")
-	// Another clone integrates the tip and moves the target past it, so this
-	// repository has the tip but not the new target commit.
+
 	other := filepath.Join(t.TempDir(), "other")
 	gcGit(t, filepath.Dir(other), "clone", f.bare, other)
 	gcGit(t, w.Path, "push", "origin", tip+":refs/heads/v2")
@@ -479,8 +464,6 @@ func TestGCDryRunNeitherFetchesNorChangesAnything(t *testing.T) {
 	testassert.NotContains(t, gcGit(t, f.repo, "ls-remote", "origin"), evidence, "the evidence ref must be deleted")
 }
 
-// failingGit runs a real Git command that exits non-zero and writes the
-// message of a missing revision to stderr.
 func failingGit(t *testing.T) error {
 	t.Helper()
 	dir := t.TempDir()
@@ -516,7 +499,7 @@ func TestGitCommandErrorWithoutStderrIsTheOriginalText(t *testing.T) {
 	if _, err := gitCommand(context.Background(), dir, "init", "-q"); err != nil {
 		t.Skipf("git init: %v", err)
 	}
-	// Probing for an object that is not there exits 1 and writes nothing.
+
 	_, err := gitCommand(context.Background(), dir, "cat-file", "-e", strings.Repeat("1", 40))
 	testassert.Err(t, err, "cat-file of a missing object succeeded")
 	if want := config.Text("remote.git_unverified"); err.Error() != want {
@@ -551,7 +534,7 @@ func TestGitDiagnosticRedactsCredentials(t *testing.T) {
 			testassert.Contains(t, got, gitRedacted, "diagnostic")
 		})
 	}
-	// Text without a credential is kept as written.
+
 	const plain = "fatal: not a git repository (or any of the parent directories): .git"
 	testassert.Eq(t, gitDiagnostic(plain+"\n"), plain, "diagnostic")
 	testassert.NotContains(t, gitDiagnostic("fatal: could not read from 'https://example.invalid/r.git'"), gitRedacted, "a URL without user information was redacted")
@@ -570,22 +553,21 @@ func TestGitDiagnosticIsOneBoundedLineOfValidText(t *testing.T) {
 	if n := len([]rune(got)); n != gitDiagnosticLimit || !strings.HasPrefix(got, "...") || !strings.HasSuffix(got, "fatal: the end") {
 		t.Fatalf("%d runes: %q", n, got)
 	}
-	// A multi-byte stderr is cut on a rune boundary and stays within the bound.
+
 	for _, unit := range []string{"路径过长", "ファイル名が長すぎます", "é"} {
 		got = gitDiagnostic("fatal: " + strings.Repeat(unit, 400) + "。終")
 		if n := len([]rune(got)); !utf8.ValidString(got) || n > gitDiagnosticLimit || !strings.HasSuffix(got, "。終") {
 			t.Fatalf("unit %q: %d runes, valid %v", unit, n, utf8.ValidString(got))
 		}
 	}
-	// Output far beyond the input bound still yields a bounded diagnostic.
+
 	if got := gitDiagnostic(strings.Repeat("x", 3*gitDiagnosticInput) + " fatal: tail"); len([]rune(got)) > gitDiagnosticLimit || !strings.HasSuffix(got, "fatal: tail") {
 		t.Fatalf("%d runes", len([]rune(got)))
 	}
 }
 
 func TestGitDiagnosticRedactsBeforeItTruncates(t *testing.T) {
-	// A token cut in half by truncation would escape its pattern, so the
-	// credential must be replaced while it is still whole.
+
 	stderr := strings.Repeat("x ", 140) + "token ghp_0123456789abcdefghij tail"
 	got := gitDiagnostic(stderr)
 	testassert.False(t, strings.Contains(got, "ghp_") || strings.Contains(got, "abcdefghij"), "diagnostic %q holds a token fragment", got)
@@ -622,8 +604,6 @@ func TestServerTextDropsEveryGitDiagnostic(t *testing.T) {
 	}
 }
 
-// verbWrapper formats its cause with %v, as a caller that wanted no %w would,
-// and still exposes it through Unwrap.
 type verbWrapper struct {
 	op  string
 	err error
@@ -632,8 +612,6 @@ type verbWrapper struct {
 func (w verbWrapper) Error() string { return fmt.Sprintf("%s: %v", w.op, w.err) }
 func (w verbWrapper) Unwrap() error { return w.err }
 
-// reworded wraps a Git error but renders its own text, so the Error() of the
-// Git error is not a substring of the outer text.
 type reworded struct{ git *gitError }
 
 func (r reworded) Error() string { return "the checkout failed" }
@@ -673,12 +651,10 @@ func TestHostRecordRegistersAndKeepsWhatItDoesNotKnow(t *testing.T) {
 		t.Fatalf("replacement: %q %v", previous, err)
 	}
 	testassert.
-		// The key is server and project: another server keeps its own registration.
 		NoErr(t, testassert.ErrOf(RegisterProject(home, "http://other:7878", "quicktui", "/w/three", at)))
 	registered, added, err := RegisterProjectIfMissing(home, "http://hosts:7878", "quicktui", "/w/four", at)
 	testassert.False(t, err != nil || added || registered != "/w/two", "if missing kept=%q added=%v %v", registered, added, err)
 
-	// A newer writer's top-level key survives an update.
 	path := filepath.Join(home, HostRecordName)
 	data := []byte(testkit.ReadFile(t, path))
 	raw := testkit.UnmarshalJSON[map[string]any](t, data)
@@ -704,8 +680,6 @@ func TestHostRecordRegistersAndKeepsWhatItDoesNotKnow(t *testing.T) {
 		}
 	}
 	testassert.
-
-		// A record of another schema is not read as this one.
 		NoErr(t, os.WriteFile(path, []byte(`{"schema":2,"projects":[]}`), 0o600))
 	testassert.ErrIs(t, testassert.ErrOf(ReadHostRecord(home)), ErrHostRecordSchema, "schema 2")
 }
@@ -747,12 +721,10 @@ func TestInitRegistersTheMainWorktree(t *testing.T) {
 	reg, ok := record.Registration(url, "golf")
 	testassert.False(t, !ok || reg.Root != root, "registration = %+v %v, want root %s", reg, ok, root)
 
-	// A later init of another checkout replaces the registration and says so.
 	other := initRulesRepository(t)
 	code, out, errOut = runCommand(NewInitCommand, "--server", url, "--project", "golf", other)
 	testassert.False(t, code != 0 || !strings.Contains(out, config.Text("host.registration_replaced", ProjectDir(other), root)), "replacement: code=%d out=%q err=%q", code, out, errOut)
 
-	// The JSON result carries the registration.
 	t.Chdir(other)
 	code, out, _ = runCommand(NewInitCommand, "--json")
 	var result struct {

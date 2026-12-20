@@ -147,6 +147,7 @@ func adminRequest(t *testing.T, handler http.Handler, method, path, peer, token 
 func TestServerEventHooksWebhookAndExecEndToEnd(t *testing.T) {
 	t.Parallel()
 	dataDir := FastTempDir(t)
+	testassert.NoErr(t, writeRegistryState(dataDir, registry{}, true))
 	hooksDir := filepath.Join(dataDir, hooks.HooksDirName)
 	testassert.NoErr(t, os.MkdirAll(hooksDir, 0o700))
 
@@ -255,6 +256,7 @@ func TestServerEventHooksWebhookAndExecEndToEnd(t *testing.T) {
 func TestServerEventHooksMinPinnedEventSeqAndExpiry(t *testing.T) {
 	t.Parallel()
 	dataDir := FastTempDir(t)
+	testassert.NoErr(t, writeRegistryState(dataDir, registry{}, true))
 	hooksDir := filepath.Join(dataDir, hooks.HooksDirName)
 
 	whServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -316,6 +318,7 @@ func TestServerEventHooksMinPinnedEventSeqAndExpiry(t *testing.T) {
 func TestServerEventHooksAdminRoutesAuthAndOperations(t *testing.T) {
 	t.Parallel()
 	dataDir := FastTempDir(t)
+	testassert.NoErr(t, writeRegistryState(dataDir, registry{}, true))
 	hooksDir := filepath.Join(dataDir, hooks.HooksDirName)
 
 	var (
@@ -435,6 +438,7 @@ func TestServerEventHooksAdminRoutesAuthAndOperations(t *testing.T) {
 func TestServerEventHooksGracefulShutdownAndCleanClose(t *testing.T) {
 	t.Parallel()
 	dataDir := FastTempDir(t)
+	testassert.NoErr(t, writeRegistryState(dataDir, registry{}, true))
 	hooksDir := filepath.Join(dataDir, hooks.HooksDirName)
 
 	var hits atomic.Int32
@@ -523,6 +527,7 @@ func TestServerEventHooksOfflineGCRetentionAndExpiry(t *testing.T) {
 		}
 
 		dataDir := FastTempDir(t)
+		testassert.NoErr(t, writeRegistryState(dataDir, registry{}, true))
 		hooksDir := filepath.Join(dataDir, hooks.HooksDirName)
 		wh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusOK)

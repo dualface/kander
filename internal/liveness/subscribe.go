@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"math"
 	"os"
 	"reflect"
@@ -34,8 +33,6 @@ const (
 var readSubscriptionFacts = (*subscription).readContext
 
 type subscribeOptions struct {
-	Group     string
-	Members   []string
 	Watch     []string
 	Refresh   float64
 	Heartbeat float64
@@ -65,36 +62,33 @@ type livenessJSON struct {
 	NewWindow        string              `json:"new_window,omitempty"`
 }
 
-type groupEvent struct {
-	Flows                  map[string]*api.TaskFlow          `json:"flows,omitempty"`
-	Coordinators           map[string]api.CoordinatorSummary `json:"coordinators,omitempty"`
-	Claims                 map[string]*api.ClaimView         `json:"claims,omitempty"`
-	Cursor                 string                            `json:"cursor,omitempty"`
-	Dispatches             map[string]dispatchJSON           `json:"dispatches,omitempty"`
-	Attention              []string                          `json:"attention,omitempty"`
-	Blocked                map[string]string                 `json:"blocked,omitempty"`
-	SchemaVersion          int                               `json:"schema_version"`
-	SubscriptionID         string                            `json:"subscription_id"`
-	Seq                    uint64                            `json:"seq"`
-	ObservedAt             time.Time                         `json:"observed_at"`
-	TaskRevisions          map[string]uint64                 `json:"task_revisions"`
-	Updated                []string                          `json:"updated,omitempty"`
-	WatchReferences        []string                          `json:"watch_references,omitempty"`
-	MembershipVersions     map[string]string                 `json:"membership_versions,omitempty"`
-	Memberships            map[string][]string               `json:"memberships,omitempty"`
-	MembershipComplete     bool                              `json:"membership_complete"`
-	ReconciliationRequired bool                              `json:"reconciliation_required"`
-	ReadStatus             string                            `json:"read_status"`
-	Detail                 string                            `json:"detail,omitempty"`
-	Removed                []string                          `json:"removed,omitempty"`
-	Event                  string                            `json:"event"`
-	GroupID                string                            `json:"group_id"`
-	Tasks                  map[string]string                 `json:"tasks"`
-	Changed                []changeEvent                     `json:"changed,omitempty"`
-	Watched                []string                          `json:"watched,omitempty"`
-	Liveness               map[string]livenessJSON           `json:"liveness,omitempty"`
-	PolicyRevision         *uint64                           `json:"policy_revision,omitempty"`
-	StartOrders            []startOrderJSON                  `json:"start_orders,omitempty"`
+type subscriptionEvent struct {
+	Flows map[string]*api.TaskFlow `json:"flows,omitempty"`
+
+	Claims map[string]*api.ClaimView `json:"claims,omitempty"`
+	Cursor string                    `json:"cursor,omitempty"`
+
+	SchemaVersion   int               `json:"schema_version"`
+	SubscriptionID  string            `json:"subscription_id"`
+	Seq             uint64            `json:"seq"`
+	ObservedAt      time.Time         `json:"observed_at"`
+	TaskRevisions   map[string]uint64 `json:"task_revisions"`
+	Updated         []string          `json:"updated,omitempty"`
+	WatchReferences []string          `json:"watch_references,omitempty"`
+
+	MembershipComplete     bool     `json:"membership_complete"`
+	ReconciliationRequired bool     `json:"reconciliation_required"`
+	ReadStatus             string   `json:"read_status"`
+	Detail                 string   `json:"detail,omitempty"`
+	Removed                []string `json:"removed,omitempty"`
+	Event                  string   `json:"event"`
+
+	Tasks          map[string]string       `json:"tasks"`
+	Changed        []changeEvent           `json:"changed,omitempty"`
+	Watched        []string                `json:"watched,omitempty"`
+	Liveness       map[string]livenessJSON `json:"liveness,omitempty"`
+	PolicyRevision *uint64                 `json:"policy_revision,omitempty"`
+	StartOrders    []startOrderJSON        `json:"start_orders,omitempty"`
 }
 
 type startOrderJSON struct {
@@ -125,20 +119,11 @@ func NewSubscribeCommand() *cobra.Command {
 func newSubscribeCommand(run func(subscribeOptions) int) *cobra.Command {
 	opts := subscribeOptions{}
 	c := &cobra.Command{
-		Use: "subscribe [<task-group> <task-id>...]",
-		Args: func(c *cobra.Command, args []string) error {
-			if len(args) == 0 && len(opts.Watch) > 0 {
-				return nil
-			}
-			return command.Args(2, -1)(c, args)
-		},
+		Use:     "subscribe --watch <task-id>",
+		Args:    command.Args(0, 0),
+		PreRunE: func(c *cobra.Command, _ []string) error { return command.Required(c, "watch") },
 	}
-	c.RunE = func(_ *cobra.Command, args []string) error {
-		if len(args) > 0 {
-			opts.Group, opts.Members = args[0], args[1:]
-		}
-		return command.Exit(run(opts))
-	}
+	c.RunE = func(_ *cobra.Command, args []string) error { return command.Exit(run(opts)) }
 	command.Float(c.Flags(), &opts.Refresh, "refresh", defaultRefresh, validInterval, "", "liveness.refresh_interval_must_be_greater_than_0")
 	command.Float(c.Flags(), &opts.Heartbeat, "heartbeat", defaultHeartbeat, validInterval, "", "liveness.heartbeat_interval_must_be_greater_than_0")
 	c.Flags().StringArrayVar(&opts.Watch, "watch", nil, "")
@@ -157,7 +142,7 @@ func uniqueStrings(values []string) bool {
 	return true
 }
 
-func emitEvent(w io.Writer, payload groupEvent) error {
+func emitEvent(w io.Writer, payload subscriptionEvent) error {
 	data, err := json.Marshal(payload)
 	if err != nil {
 		return err
@@ -203,10 +188,6 @@ func subscribeContext(ctx context.Context, root string, opts subscribeOptions, w
 		return err
 	}
 	probes.start(snapshot)
-	session.recordOverdueBaseline(snapshot)
-	if _, err := session.dispatchAttention(w, snapshot, false); err != nil {
-		return err
-	}
 	heartbeatDue := nowFn().Add(heartbeat)
 	for {
 		select {
@@ -225,8 +206,7 @@ func subscribeContext(ctx context.Context, root string, opts subscribeOptions, w
 				wait = heartbeatRemaining
 			}
 		}
-		wait = session.dispatchWait(snapshot, nowFn(), wait)
-		probeCompleted := false
+
 		reset := false
 		readPolicy, announced := false, uint64(0)
 		var orders []startOrderJSON
@@ -245,10 +225,8 @@ func subscribeContext(ctx context.Context, root string, opts subscribeOptions, w
 		case batch := <-probes.results:
 			timer.Stop()
 			probes.accept(batch)
-			if len(session.attention) == 0 {
-				continue
-			}
-			probeCompleted = true
+			continue
+
 		case <-timer.C:
 			if service != nil {
 				cursor := session.pageCursor
@@ -307,16 +285,6 @@ func subscribeContext(ctx context.Context, root string, opts subscribeOptions, w
 				}
 			}
 		}
-		if membershipChanged(snapshot, current) {
-			removed := removedMembers(snapshot, current)
-			if len(removed) > 0 {
-				session.reconciliation = true
-			}
-			if err := session.emit(w, "membership-change", current, nil, nil, removed); err != nil {
-				return err
-			}
-			woke = true
-		}
 		if len(changed) > 0 {
 			if err := session.emit(w, "state-change", current, changed, updated, nil); err != nil {
 				return err
@@ -328,21 +296,8 @@ func subscribeContext(ctx context.Context, root string, opts subscribeOptions, w
 			}
 			woke = true
 		}
-		if changed, takenOver := changedCoordinators(snapshot, current); changed {
-			session.reconciliation = session.reconciliation || takenOver
-			if err := session.emit(w, "coordinator-change", current, nil, nil, nil); err != nil {
-				return err
-			}
-			woke = true
-		}
 		if ids := changedClaims(snapshot, current); len(ids) > 0 {
 			if err := session.emit(w, "claim-change", current, nil, ids, nil); err != nil {
-				return err
-			}
-			woke = true
-		}
-		if !maps.Equal(snapshot.blocked, current.blocked) {
-			if err := session.emit(w, "member-blocked", current, nil, nil, nil); err != nil {
 				return err
 			}
 			woke = true
@@ -353,11 +308,6 @@ func subscribeContext(ctx context.Context, root string, opts subscribeOptions, w
 			}
 			woke = true
 		}
-		attentionWoke, err := session.dispatchAttention(w, current, probeCompleted)
-		if err != nil {
-			return err
-		}
-		woke = woke || attentionWoke
 		snapshot = current
 		if !nowFn().Before(heartbeatDue) {
 			if err := session.emit(w, "heartbeat", current, nil, nil, nil); err != nil {

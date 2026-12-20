@@ -39,7 +39,7 @@ func TestModelRegistriesAreComplete(t *testing.T) {
 		ids = append(ids, inv.id)
 		testassert.CheckNotNil(t, inv.check, "%s: every invariant is enabled, so each needs a check", inv.id)
 	}
-	testassert.CheckTrue(t, slices.Equal(ids, []string{"I1", "I2", "I3", "I4", "I5", "I6", "I7", "I8", "I9", "I10", "I11", "I12"}), "invariant table %v", ids)
+	testassert.CheckTrue(t, slices.Equal(ids, []string{"I1", "I2", "I3", "I6", "I7", "I8", "I10", "I11", "I12"}), "invariant table %v", ids)
 }
 
 func modelTestExists(t *testing.T, relative, name string) bool {
@@ -119,53 +119,6 @@ func TestModelAdoptionNeedsConfirmedLiveness(t *testing.T) {
 	}
 }
 
-func TestModelKeyFollowsTheCheckpointDispatch(t *testing.T) {
-	t.Parallel()
-	start := modelInitial(t, true, 2)
-	s := &modelSearch{ops: modelOps(), index: map[string]int{}, scratch: t.TempDir()}
-	w := modelWalk(t, s, start, "A:H.claim", "C.reconcile", "A:X.review", "C.reconcile", "A:D.prepareSync", "A:D.accept", "A:D.complete", "C.reconcile", "A:D.prepareSync")
-	before, err := w.read()
-	testassert.NoErr(t, err)
-
-	adopted := modelWalk(t, s, w, "C.reconcile")
-	after, err := adopted.read()
-	testassert.NoErr(t, err)
-	testassert.NotEq(t, before.key(), after.key(), "the reconcile did not change the state key: %s", after.key())
-}
-
-func TestModelConfirmsTheLedgerClosedItsDeadEnds(t *testing.T) {
-	t.Parallel()
-	start := modelInitial(t, true, 2)
-	s := &modelSearch{ops: modelOps(), index: map[string]int{}, scratch: t.TempDir()}
-	claimed := []string{"A:H.claim", "B:H.claim", "C.reconcile"}
-	review := slices.Concat(claimed, []string{"A:X.review", "B:X.review", "C.reconcile"})
-	round := slices.Concat(review, []string{"A:D.prepareSync", "A:D.accept", "A:D.complete", "C.reconcile"})
-	finish := func(t *testing.T, w *modelWorld) {
-		t.Helper()
-		modelAllDone(t, modelWalk(t, s, w, "A:F.done", "B:F.done", "C.reconcile"))
-	}
-	t.Run("DE-07 a discarded round no reconcile saw", func(t *testing.T) {
-		finish(t, modelWalk(t, s, start, slices.Concat(round, []string{"A:D.prepareSync", "A:D.cancel", "A:H.return"})...))
-	})
-	t.Run("a settled round", func(t *testing.T) {
-		finish(t, modelWalk(t, s, start, slices.Concat(round, []string{"A:D.settle", "A:H.reclaimDecision"})...))
-	})
-	t.Run("DE-09 trash after an unobserved claim", func(t *testing.T) {
-		w := modelWalk(t, s, start, "B:H.claim", "B:T.trash")
-		testassert.NoErr(t, w.reconcile())
-	})
-	t.Run("DE-14 a regroup is refused", func(t *testing.T) {
-		modelRefuses(t, s, modelWalk(t, s, start, claimed...), "A:U.regroup")
-	})
-	t.Run("DE-19 trash after a wrap-up", func(t *testing.T) {
-		w := modelWalk(t, s, start, slices.Concat(claimed, []string{"R.planNA", "R.close", "A:F.done", "A:T.trash"})...)
-		testassert.NoErr(t, w.reconcile())
-	})
-	t.Run("DE-20 a plain move after a rollback", func(t *testing.T) {
-		finish(t, modelWalk(t, s, start, "A:L.begin", "B:H.claim", "C.reconcile", "A:L.fail", "C.reconcile", "A:H.plainWorking", "A:X.review", "C.reconcile"))
-	})
-}
-
 func TestModelInvariantI7RejectsAdvanceOverOpenFinding(t *testing.T) {
 	t.Parallel()
 	run := modelRunFacts{id: "run", findings: []string{"PMQA-01"}, assigned: map[string][]string{"PMQA-01": {"card"}}}
@@ -197,30 +150,6 @@ func TestModelDebtFollowsTheOperations(t *testing.T) {
 	modelRefuses(t, s, w, modelOwingOp)
 	if got := owed(modelWalk(t, s, w, "R.cycleBatch", "R.runClean", "R.assign", "R.close")); len(got) != 0 {
 		t.Fatalf("a closed required batch left %v", got)
-	}
-}
-
-func TestModelResetOwesOnlyWhatThePlanRequired(t *testing.T) {
-	t.Parallel()
-	start := modelInitial(t, true, 2)
-	s := &modelSearch{ops: modelOps(), index: map[string]int{}, scratch: t.TempDir()}
-	claimed := []string{"A:H.claim", "B:H.claim", "C.reconcile"}
-	reset := []string{"A:X.review", "B:X.review", "C.reconcile", "A:U.oldReclaim", "C.reconcile", "A:H.recover", "C.reconcile"}
-	for name, tc := range map[string]struct {
-		steps []string
-		owes  bool
-	}{
-		"an all N/A plan":              {slices.Concat(claimed, []string{"R.planNA", "R.close"}, reset), false},
-		"a required batch":             {slices.Concat(claimed, []string{"R.planRequired", "R.runClean", "A:R.assign", "R.close"}, reset), true},
-		"a dropped batch left no role": {slices.Concat(claimed, []string{"R.planChainedRequired", "R.close", "R.dropRequired"}, reset), true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			f, err := modelWalk(t, s, start, tc.steps...).read()
-			testassert.NoErr(t, err)
-
-			item := "recovery-review:" + start.members[0].id
-			testassert.Eq(t, slices.Contains(f.owed(0), item), tc.owes, "owed %v, want %v", f.owed(0), tc.owes)
-		})
 	}
 }
 
@@ -269,35 +198,13 @@ func modelAllDone(t *testing.T, w *modelWorld) {
 	for i, s := range f.cards {
 		testassert.Eq(t, s.Entry.State, "done", "%s ended in %s", w.members[i].label, s.Entry.State)
 	}
-	testassert.NoErr(t, w.reconcile())
-}
-
-func TestModelConfirmsIssue20ClosedItsDeadEnds(t *testing.T) {
-	t.Parallel()
-	start := modelInitial(t, true, 2)
-	s := &modelSearch{ops: modelOps(), index: map[string]int{}, scratch: t.TempDir()}
-	t.Run("DE-05 reclaim of a never dispatched member", func(t *testing.T) {
-		w := modelWalk(t, s, start, "A:H.claim", "B:H.claim", "C.reconcile", "R.planNA", "A:X.review", "C.reconcile")
-		modelRefuses(t, s, w, "A:H.reclaim")
-		w = modelWalk(t, s, w, "A:H.reclaimDecision", "R.rebind", "C.reconcile", "A:F.done", "B:F.done", "C.reconcile")
-		modelAllDone(t, w)
-		c, err := ReadCoordinatorCheckpoint(w.root, coordinatorGroup)
-		testassert.NoErr(t, err)
-		testassert.Eq(t, len(c.Members[w.members[0].id].Handoffs), 1, "the reclaim left no handoff: %+v", c.Members[w.members[0].id])
-	})
-	t.Run("DE-06 advance before the fix round", func(t *testing.T) {
-		w := modelWalk(t, s, start, "A:H.claim", "B:H.claim", "C.reconcile", "R.planRequired", "R.run", "B:R.assign", "C.reconcile", "B:X.review", "C.reconcile")
-		modelRefuses(t, s, w, "R.advance")
-		w = modelWalk(t, s, w, "B:D.prepareFix", "B:D.accept", "B:X.dispose", "B:D.complete", "R.advance", "R.runIncremental", "C.reconcile", "A:F.done", "B:F.done", "C.reconcile")
-		modelAllDone(t, w)
-	})
 }
 
 func TestModelFrozenExpandRunsRebind(t *testing.T) {
 	t.Parallel()
-	start := modelInitial(t, true, 2)
+	start := modelInitial(t, false, 1)
 	s := &modelSearch{ops: modelOps(), index: map[string]int{}, scratch: t.TempDir()}
-	w := modelWalk(t, s, start, "A:H.claim", "B:H.claim", "C.reconcile", "R.planNA", "A:X.review", "C.reconcile", "A:H.reclaimDecision")
+	w := modelWalk(t, s, start, "A:H.claim", "R.planNA", "A:X.review", "A:H.reclaimDecision")
 	f, err := w.read()
 	testassert.NoErr(t, err)
 	testassert.True(t, f.rebindNeeded(0), "expected rebind fact after reclaim")

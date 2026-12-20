@@ -89,7 +89,6 @@ func stageFocusKey(role, scale string) string    { return "stage:" + role + ":" 
 func interfaceFocusKey(name string) string       { return "ui:" + name }
 func launcherFocusKey() string                   { return "launcher" }
 func chatFocusKey() string                       { return "chat" }
-func orchestratorFocusKey() string               { return "orchestrator" }
 func modelFocusKey(field menu.ModelField) string { return "model:" + field.Key() }
 func reviewModeFocusKey(scale string) string     { return "review_mode:" + scale }
 func launchTimeoutsFocusKey() string             { return "extended_launch_timeouts" }
@@ -641,16 +640,6 @@ func (p *optionsPanel) buildExecutionRows() []optionRow {
 			}
 		}))
 	rows = p.appendModelRows(rows, session.ChatModelFieldsFor(), seen)
-	orch := config.OrchestratorAgentFor(cfg)
-	rows = append(rows, optBlank(), optSelectRow(orchestratorFocusKey(), p.inheritTitle(t("tui.titles.orchestrator"), orch, "orchestrator_agent"), "",
-		orch, session.ExecutionChoicesFor(orch), func(val string) {
-			if val != "" && session.Config.OrchestratorAgent != val {
-				session.SetOrchestratorAgent(val)
-				p.dirty = true
-				p.rebuildSection(orchestratorFocusKey(), 0)
-			}
-		}))
-	rows = p.appendModelRows(rows, session.OrchestratorModelFieldsFor(), seen)
 	launcher := p.launcherChoice
 	if launcher == "" {
 		launcher = cfg.Launcher
@@ -927,8 +916,6 @@ func modelOverlayPath(field menu.ModelField) []string {
 	switch field.Kind() {
 	case "chat":
 		return []string{"models", "chat", field.Agent, field.FieldName()}
-	case "orchestrator":
-		return []string{"models", "orchestrator", field.Agent, field.FieldName()}
 	case "review":
 		if field.Agent == config.CombinedReviewRole {
 			scale, key, _ := strings.Cut(field.FieldName(), "_")
@@ -948,8 +935,6 @@ func (p *optionsPanel) modelSelectionOverrides(field menu.ModelField) [3]bool {
 	switch {
 	case field.Kind() == "chat":
 		return [3]bool{p.overridePresence("chat_agent"), p.overridePresence("models", "chat", field.Agent, "model"), p.overridePresence("models", "chat", field.Agent, "effort")}
-	case field.Kind() == "orchestrator":
-		return [3]bool{p.overridePresence("orchestrator_agent"), p.overridePresence("models", "orchestrator", field.Agent, "model"), p.overridePresence("models", "orchestrator", field.Agent, "effort")}
 	case field.Agent == config.CombinedReviewRole:
 		return [3]bool{p.overridePresence("combined_review", path[1], "agent"), p.overridePresence("combined_review", path[1], "model"), p.overridePresence("combined_review", path[1], "effort")}
 	case len(path) != 4:

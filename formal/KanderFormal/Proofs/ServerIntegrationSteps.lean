@@ -165,14 +165,4 @@ theorem step_completion (p : Params) (x : It) (closed planNA emptyRange noDelive
             planIsCommit = true) then some (enc x) else none := by
   kander_step_simp [enc]
 
-theorem step_wrapUp (p : Params) (x : It) (notRequired idGiven idMatch : Bool) (ig : Nat)
-    (srcMatch tgtMatch cwdMatch member closed planIsSrc reviewIsSrc : Bool) :
-    step M p (enc x) ⟨"wrapUp", [boolV notRequired, boolV idGiven, boolV idMatch, natV ig, boolV srcMatch,
-        boolV tgtMatch, boolV cwdMatch, boolV member, boolV closed, boolV planIsSrc, boolV reviewIsSrc]⟩ =
-      if ig ≤ p "maxGen" ∧ (notRequired = true ∨
-          (idGiven = true ∧ ig ≠ 0 ∧ idMatch = true ∧ x.ph = 3 ∧ x.st = 3 ∧ ig = x.gen ∧ x.pu = 3 ∧
-            srcMatch = true ∧ tgtMatch = true ∧ cwdMatch = true ∧ member = true ∧ closed = true ∧
-            planIsSrc = true ∧ reviewIsSrc = true)) then some (enc x) else none := by
-  kander_step_simp [enc]
-
 end KanderFormal.Proofs.ServerIntegration

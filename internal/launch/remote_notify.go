@@ -1,18 +1,13 @@
 package launch
 
 import (
-	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"reflect"
 	"time"
 	"unicode/utf8"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
-	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/terminal"
@@ -26,17 +21,7 @@ func ReadMessage(message string, messageSet bool, messageFile, command string) (
 	return readTaskMessage(message, messageSet, messageFile, command)
 }
 
-func NotifyRemote(task, message, messageFile, pane string, messageSet bool, timeout float64, options DispatchOptions) (api.CollabRequest, error) {
-	out, _, err := notifyRemoteForExecution(task, message, messageFile, pane, messageSet, timeout, options, "")
-	return out, err
-}
-
-func notifyRemoteForExecution(task, message, messageFile, pane string, messageSet bool, timeout float64, options DispatchOptions, expectedExecution string) (out api.CollabRequest, generation uint64, err error) {
-	out, err = notifyRemoteRequest(task, message, messageFile, pane, messageSet, timeout, options, expectedExecution, &generation)
-	return out, generation, err
-}
-
-func notifyRemoteRequest(task, message, messageFile, pane string, messageSet bool, timeout float64, options DispatchOptions, expectedExecution string, generation *uint64) (api.CollabRequest, error) {
+func NotifyRemote(task, message, messageFile, pane string, messageSet bool, timeout float64) (api.CollabRequest, error) {
 	var out api.CollabRequest
 	if err := ValidateTimeout(timeout, "notify"); err != nil {
 		return out, err
@@ -54,22 +39,13 @@ func notifyRemoteRequest(task, message, messageFile, pane string, messageSet boo
 	if err := remote.CheckRequestMessage(message); err != nil {
 		return out, err
 	}
-	logicalOptions := options
-	if command.IsStdinPath(options.EvidenceFile) {
-		raw, err := command.ReadInput(options.EvidenceFile, command.MaxJSONInputBytes)
-		if err != nil {
-			return out, err
-		}
-		digest := sha256.Sum256(raw)
-		logicalOptions.EvidenceFile = "stdin:" + hex.EncodeToString(digest[:])
-	}
 	cfg, err := loadEffective()
 	if err != nil {
 		return out, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	ctx, session, cwd, finishOperation, err := openRemoteOperation(ctx, cfg)
+	ctx, session, _, finishOperation, err := openRemoteOperation(ctx, cfg)
 	if err != nil {
 		return out, err
 	}
@@ -80,14 +56,7 @@ func notifyRemoteRequest(task, message, messageFile, pane string, messageSet boo
 	}
 	logical := struct {
 		Task, Message, Pane string
-		Options             DispatchOptions
-	}{Task: card.TaskID, Message: message, Pane: pane, Options: logicalOptions}
-	if expectedExecution != "" {
-		if card.Claim == nil || card.Claim.ExecutionID != expectedExecution || !api.ClaimStands(card.Claim.Status) {
-			return out, &api.Error{Code: api.CodeLeaseInvalid, Message: config.Text("remote.git_owner_changed")}
-		}
-		*generation = card.Claim.Generation
-	}
+	}{Task: card.TaskID, Message: message, Pane: pane}
 	if recovered, found, err := session.RecoverRequest(ctx, logical); found || err != nil {
 		return recovered, err
 	}
@@ -107,94 +76,22 @@ func notifyRemoteRequest(task, message, messageFile, pane string, messageSet boo
 			return out, launchError("remote.foreign_pane_override")
 		}
 	}
-	durable := options.ID != "" || options.Kind != "" || options.Base != "" || options.EvidenceFile != ""
-	if !durable && card.State == "review" && (board.TaskGroupFrom(card.Text) != "" || board.MetadataFrom(card.Text, "DISPATCH_ID") != "") {
-		return out, launchError("launch.review_dispatch_required", card.TaskID)
+	if board.TaskGroupFrom(card.Text) != "" || board.MetadataFrom(card.Text, "DISPATCH_ID") != "" {
+		return out, launchError("retirement.closed")
 	}
 	request := api.NewCollabRequest{Kind: api.RequestNote, Message: message}
-	var evidence board.DispatchEvidence
-	if durable {
-		if evidence, err = readDispatchEvidence(options.EvidenceFile); err != nil {
-			return out, err
-		}
-		if options.ID != "" {
-			previous, err := session.Project.Requests(ctx, card.TaskID)
-			if err != nil {
-				return out, err
-			}
-			for _, candidate := range previous {
-				if candidate.Dispatch == nil || candidate.Dispatch.ID != options.ID {
-					continue
-				}
-				old := candidate.Dispatch
-				if old.Message != message || options.Kind != "" && old.Kind != options.Kind || options.Base != "" && old.Base != options.Base || options.EvidenceFile != "" && !reflect.DeepEqual(old.Evidence, evidence) {
-					return out, &api.Error{Code: api.CodeIdempotencyMismatch, Message: config.Text("remote.dispatch_proposal_changed")}
-				}
-				return candidate, nil
-			}
-		}
-		if err := checkNotifyRoundShape(options.Kind, evidence); err != nil {
-			return out, err
-		}
+	record, err := currentExecutionRecord(ctx, session, card.TaskID)
+	if err != nil {
+		return out, err
 	}
-	if expectedExecution == "" {
-		record, err := currentExecutionRecord(ctx, session, card.TaskID)
-		if err != nil {
-			return out, err
-		}
-		probe := func() localObservation { return observeExecution(ctx, session, credential) }
-		if err := refuseUnresumable(card, record, holdsExecution(session, card, credential, local), probe); err != nil {
-			return out, err
-		}
-	}
-	if durable {
-		if options.ID == "" {
-			options.ID, err = board.NewDispatchID()
-			if err != nil {
-				return out, err
-			}
-		}
-		if options.Kind == "" {
-			options.Kind = "fix"
-		}
-		if options.Base == "" {
-			dir := cwd
-			if local && credential.Worktree != "" {
-				dir = credential.Worktree
-			}
-			options.Base, err = remote.LocalCommit(ctx, dir)
-			if err != nil {
-				return out, err
-			}
-		}
-		request.Dispatch = &board.DispatchInput{ID: options.ID, TaskID: card.TaskID, Kind: options.Kind, Base: options.Base, Message: message, Evidence: evidence}
-		if request.Kind, err = api.DispatchRequestKind(options.Kind); err != nil {
-			return out, err
-		}
-		if err := completeRemoteDispatchInput(ctx, session, cwd, card, request.Dispatch); err != nil {
-			return out, err
-		}
-		request.CardRevision, request.AcceptWithin = card.Revision, api.DurationOf(time.Duration(timeout*float64(time.Second)))
+	probe := func() localObservation { return observeExecution(ctx, session, credential) }
+	if err := refuseUnresumable(card, record, holdsExecution(session, card, credential, local), probe); err != nil {
+		return out, err
 	}
 	if card.Claim == nil || !api.ClaimStands(card.Claim.Status) {
 		return out, &api.Error{Code: api.CodeLeaseInvalid, Message: config.Text("remote.git_owner_changed")}
 	}
 	request.TargetGeneration = card.Claim.Generation
 	key := client.NewKey()
-	if request.Dispatch != nil {
-		key = dispatchProposalKey(card.TaskID, request.Dispatch.ID)
-	}
 	return session.SendRequest(ctx, key, card.TaskID, request, logical)
-}
-
-func checkNotifyRoundShape(kind string, evidence board.DispatchEvidence) error {
-	effective := cmp.Or(kind, "fix")
-	if board.CheckDispatchEvidenceShape(effective, evidence) == nil {
-		return nil
-	}
-	key := "remote.notify_round_shape_" + effective
-	if kind == "" {
-		key = "remote.notify_round_default_fix"
-	}
-	return &board.Error{Code: "board.dispatch_evidence_invalid", Message: config.Text(key)}
 }

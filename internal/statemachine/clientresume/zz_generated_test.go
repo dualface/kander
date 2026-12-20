@@ -141,27 +141,7 @@ var vectorEvents = []Event{
 	RequestCurrent{Rejected: true}, RequestCurrent{Superseded: true}, RequestCurrent{Superseded: true, Rejected: true},
 	RequestCurrent{SameGeneration: true}, RequestCurrent{SameGeneration: true, Rejected: true},
 	RequestCurrent{SameGeneration: true, Superseded: true},
-	RequestCurrent{SameGeneration: true, Superseded: true, Rejected: true}, Proposal{}, Proposal{SameBase: true},
-	Proposal{SameKind: true}, Proposal{SameKind: true, SameBase: true}, Proposal{SameMessage: true},
-	Proposal{SameMessage: true, SameBase: true}, Proposal{SameMessage: true, SameKind: true},
-	Proposal{SameMessage: true, SameKind: true, SameBase: true}, RoundAllowed{}, RoundAllowed{ExistsRequest: true},
-	RoundAllowed{Replaying: true}, RoundAllowed{Replaying: true, ExistsRequest: true}, RoundAllowed{SameDispatch: true},
-	RoundAllowed{SameDispatch: true, ExistsRequest: true}, RoundAllowed{SameDispatch: true, Replaying: true},
-	RoundAllowed{SameDispatch: true, Replaying: true, ExistsRequest: true}, RoundAllowed{Named: true},
-	RoundAllowed{Named: true, ExistsRequest: true}, RoundAllowed{Named: true, Replaying: true},
-	RoundAllowed{Named: true, Replaying: true, ExistsRequest: true}, RoundAllowed{Named: true, SameDispatch: true},
-	RoundAllowed{Named: true, SameDispatch: true, ExistsRequest: true},
-	RoundAllowed{Named: true, SameDispatch: true, Replaying: true},
-	RoundAllowed{Named: true, SameDispatch: true, Replaying: true, ExistsRequest: true}, DispatchAllowed{},
-	DispatchAllowed{Completed: true}, DispatchAllowed{SameDispatch: true},
-	DispatchAllowed{SameDispatch: true, Completed: true}, ReviewRound{}, ReviewRound{Bound: true},
-	ReviewRound{NewRound: true}, ReviewRound{NewRound: true, Bound: true}, ReviewRound{Grouped: true},
-	ReviewRound{Grouped: true, Bound: true}, ReviewRound{Grouped: true, NewRound: true},
-	ReviewRound{Grouped: true, NewRound: true, Bound: true}, ReviewRound{Review: true},
-	ReviewRound{Review: true, Bound: true}, ReviewRound{Review: true, NewRound: true},
-	ReviewRound{Review: true, NewRound: true, Bound: true}, ReviewRound{Review: true, Grouped: true},
-	ReviewRound{Review: true, Grouped: true, Bound: true}, ReviewRound{Review: true, Grouped: true, NewRound: true},
-	ReviewRound{Review: true, Grouped: true, NewRound: true, Bound: true}, NativeChild{}, NativeChild{Takeover: true},
+	RequestCurrent{SameGeneration: true, Superseded: true, Rejected: true}, NativeChild{}, NativeChild{Takeover: true},
 	NativeChild{Native: true}, NativeChild{Native: true, Takeover: true}, NativeChild{MatchingDecision: true},
 	NativeChild{MatchingDecision: true, Takeover: true}, NativeChild{MatchingDecision: true, Native: true},
 	NativeChild{MatchingDecision: true, Native: true, Takeover: true}, NativeChild{MatchingTask: true},
@@ -244,14 +224,6 @@ func encodeEvent(e Event) string {
 		return vectortest.Event("replayRound", "sameExecution", vectortest.Bool(ev.SameExecution), "sameGeneration", vectortest.Bool(ev.SameGeneration))
 	case RequestCurrent:
 		return vectortest.Event("requestCurrent", "sameGeneration", vectortest.Bool(ev.SameGeneration), "superseded", vectortest.Bool(ev.Superseded), "rejected", vectortest.Bool(ev.Rejected))
-	case Proposal:
-		return vectortest.Event("proposal", "sameMessage", vectortest.Bool(ev.SameMessage), "sameKind", vectortest.Bool(ev.SameKind), "sameBase", vectortest.Bool(ev.SameBase))
-	case RoundAllowed:
-		return vectortest.Event("roundAllowed", "named", vectortest.Bool(ev.Named), "sameDispatch", vectortest.Bool(ev.SameDispatch), "replaying", vectortest.Bool(ev.Replaying), "existsRequest", vectortest.Bool(ev.ExistsRequest))
-	case DispatchAllowed:
-		return vectortest.Event("dispatchAllowed", "sameDispatch", vectortest.Bool(ev.SameDispatch), "completed", vectortest.Bool(ev.Completed))
-	case ReviewRound:
-		return vectortest.Event("reviewRound", "review", vectortest.Bool(ev.Review), "grouped", vectortest.Bool(ev.Grouped), "newRound", vectortest.Bool(ev.NewRound), "bound", vectortest.Bool(ev.Bound))
 	case NativeChild:
 		return vectortest.Event("nativeChild", "matchingTask", vectortest.Bool(ev.MatchingTask), "matchingDecision", vectortest.Bool(ev.MatchingDecision), "native", vectortest.Bool(ev.Native), "takeover", vectortest.Bool(ev.Takeover))
 	case ValidReceipt:

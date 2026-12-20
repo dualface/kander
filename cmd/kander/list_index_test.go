@@ -14,15 +14,11 @@ func TestListIndexFlagsAndContinuation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		text := strings.Replace(task.Text, "- TASK_GROUP:", "- TASK_GROUP: 20261125-list-group", 1)
-		if _, err := session.Project.PutDocument(t.Context(), "", task.TaskID, api.Document{Path: "spec.md", Text: text, ExpectedRevision: task.Revision}, nil); err != nil {
-			t.Fatal(err)
-		}
 		if _, err := session.Project.Assign(t.Context(), "", task.TaskID, api.Assign{Assignee: "mika"}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	flags := []string{"list", "--search", "登录页", "--assignee", "mika", "--submitter", "lin", "--group", "20261125-list-group", "--limit", "1", "backlog"}
+	flags := []string{"list", "--search", "登录页", "--assignee", "mika", "--submitter", "lin", "--limit", "1", "backlog"}
 	first := requireResult(t, runKander(t, append(flags, "--json")...), "first page", "tasks", "cursor", "next_cursor")
 	cursor, ok := first["next_cursor"].(string)
 	if !ok || cursor == "" || first["cursor"] == cursor {

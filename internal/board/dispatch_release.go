@@ -4,10 +4,6 @@ import (
 	"encoding/json"
 	"reflect"
 	"strings"
-	"time"
-	"unicode/utf8"
-
-	dispatchkernel "github.com/dualface/kander/v2/internal/statemachine/dispatch"
 )
 
 type DispatchTermination struct {
@@ -25,88 +21,6 @@ type DispatchRelease struct {
 	Decision     string              `json:"decision_reference,omitempty"`
 	At           string              `json:"at"`
 	Legacy       bool                `json:"legacy,omitempty"`
-}
-
-func (tx *Tx) EndDispatchFull(task, id string, expected uint64, state DispatchState, reason string, decisions ...string) error {
-	decision := ""
-	if len(decisions) > 1 {
-		return dispatchError(id)
-	}
-	if len(decisions) == 1 {
-		decision = decisions[0]
-	}
-	if (state != DispatchFailed && state != DispatchCancelled) || strings.TrimSpace(reason) == "" || !utf8.ValidString(reason) || !utf8.ValidString(decision) {
-		return dispatchError(id)
-	}
-	return tx.runBoardTx(func(tx *Transaction) error {
-		d, err := readDispatch(tx, task, id)
-		if err != nil {
-			return err
-		}
-		s, err := tx.Snapshot(task)
-		if err != nil {
-			return err
-		}
-
-		legacy := d.State == DispatchFailed || d.State == DispatchCancelled
-		decided := strings.TrimSpace(decision) != ""
-		v := projectDispatch(s, &d)
-		round, epoch := v.pair(d.Authorization)
-		end := func(cycle, decided, toFailed bool) dispatchkernel.End {
-			return dispatchkernel.End{AuthRound: round, AuthEpoch: epoch, Cas: d.Revision == expected, Room: d.Revision != ^uint64(0),
-				Cycle: cycle, Decided: decided, ToFailed: toFailed}
-		}
-		matching := state == DispatchFailed
-		if legacy {
-			matching = d.State == DispatchFailed
-		}
-		if !v.allows(v.state, end(true, true, matching)) {
-			return dispatchRefusal(id, d, s, expected)
-		}
-		cycleErr := requireDispatchCycle(d, s)
-		if !v.allows(v.state, end(cycleErr == nil, true, matching)) {
-			return cycleErr
-		}
-		next, ok := v.next(end(true, decided, state == DispatchFailed))
-		if !ok {
-
-			if d.State == DispatchAccepted {
-				return kanbanError("board.dispatch_end_decision_required", id)
-			}
-			return dispatchRefusal(id, d, s, expected)
-		}
-		terminal := DispatchTermination{Authorization: d.Authorization, State: d.State, Revision: d.Revision, Reason: d.Reason}
-		d.Revision++
-		if !legacy {
-			d.State, d.Reason = dispatchStates[next.Phase], reason
-			terminal = DispatchTermination{Authorization: d.Authorization, State: state, Revision: d.Revision, Reason: reason, Decision: decision}
-			if err := tx.Put(task, dispatchPath(id, "termination"), reviewJSON(terminal)); err != nil {
-				return err
-			}
-		}
-		release := DispatchRelease{Termination: terminal, Cycle: planCycle(s), CardRevision: s.Revision + 1, Decision: decision, At: time.Now().UTC().Format(time.RFC3339Nano), Legacy: legacy}
-		d.Release = &release
-		if err := tx.Put(task, dispatchPath(id, "release"), reviewJSON(release)); err != nil {
-			return err
-		}
-		if err := putDispatch(tx, d); err != nil {
-			return err
-		}
-		text, err := clearDispatchBinding(s.Text)
-		if err != nil {
-			return err
-		}
-		text = appendLifecycleRecord(text, "DISPATCHES", lifecycleJSON(release))
-		return tx.Put(task, "spec.md", text)
-	})
-}
-
-func clearDispatchBinding(text string) (string, error) {
-	text, err := setMetadata(text, "DISPATCH_ID", "")
-	if err != nil {
-		return "", err
-	}
-	return setMetadata(text, "EXECUTION_EPOCH", "")
 }
 
 func validateDispatchRelease(tx *Transaction, d Dispatch) error {

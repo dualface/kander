@@ -23,16 +23,16 @@ type ReadPageRequest struct {
 	ProjectID string
 	Projects  []string
 	TaskID    string
-	GroupID   string
-	Types     []string
-	Limit     int
+
+	Types []string
+	Limit int
 }
 
 type HistoryRequest struct {
 	ProjectID string
 	Projects  []string
 	TaskID    string
-	GroupID   string
+
 	Types     []string
 	Since     *time.Time
 	Until     *time.Time
@@ -50,7 +50,7 @@ func (s *Store) ReadPage(ctx context.Context, req ReadPageRequest) (api.EventPag
 	if err := validateCommonFilters(req.Projects, req.Types); err != nil {
 		return api.EventPage{}, err
 	}
-	if err := validateEntityFilters(req.TaskID, req.GroupID); err != nil {
+	if err := validateEntityFilter("task_id", req.TaskID); err != nil {
 		return api.EventPage{}, err
 	}
 	if s.closed.Load() {
@@ -107,7 +107,7 @@ func (s *Store) ReadPage(ctx context.Context, req ReadPageRequest) (api.EventPag
 	conditions := []string{"seq > ?", "seq <= ?"}
 	args := []any{int64(curSeq), int64(headSeq)}
 	conditions, args = appendProjectAndTypePredicates(conditions, args, req.ProjectID, req.Projects, req.Types)
-	conditions, args = appendEntityPredicates(conditions, args, req.TaskID, req.GroupID)
+	conditions, args = appendEntityPredicates(conditions, args, req.TaskID)
 
 	query := "SELECT " + selectEventColumns + " FROM events WHERE " + strings.Join(conditions, " AND ") + " ORDER BY seq ASC LIMIT ?"
 	args = append(args, limit+1)
@@ -151,7 +151,7 @@ func (s *Store) QueryHistory(ctx context.Context, req HistoryRequest) (api.Event
 	if err := validateCommonFilters(req.Projects, req.Types); err != nil {
 		return api.EventHistoryPage{}, err
 	}
-	if err := validateEntityFilters(req.TaskID, req.GroupID); err != nil {
+	if err := validateEntityFilter("task_id", req.TaskID); err != nil {
 		return api.EventHistoryPage{}, err
 	}
 	if s.closed.Load() {
@@ -188,7 +188,7 @@ func (s *Store) QueryHistory(ctx context.Context, req HistoryRequest) (api.Event
 	conditions := []string{"seq <= ?"}
 	args := []any{int64(headSeq)}
 	conditions, args = appendProjectAndTypePredicates(conditions, args, req.ProjectID, req.Projects, req.Types)
-	conditions, args = appendEntityPredicates(conditions, args, req.TaskID, req.GroupID)
+	conditions, args = appendEntityPredicates(conditions, args, req.TaskID)
 	if req.Since != nil && !req.Since.Before(minTimestampNS) {
 		conditions = append(conditions, "at_ns >= ?")
 		args = append(args, req.Since.UTC().UnixNano())
@@ -280,13 +280,6 @@ func validateCommonFilters(projects, types []string) error {
 	return nil
 }
 
-func validateEntityFilters(taskID, groupID string) error {
-	if err := validateEntityFilter("task_id", taskID); err != nil {
-		return err
-	}
-	return validateEntityFilter("group_id", groupID)
-}
-
 func validateEntityFilter(name, value string) error {
 	if len(value) > 256 || !utf8.ValidString(value) || strings.ContainsRune(value, 0) {
 		return fmt.Errorf("%w: invalid %s filter", ErrInvalidQuery, name)
@@ -294,14 +287,10 @@ func validateEntityFilter(name, value string) error {
 	return nil
 }
 
-func appendEntityPredicates(conditions []string, args []any, taskID, groupID string) ([]string, []any) {
+func appendEntityPredicates(conditions []string, args []any, taskID string) ([]string, []any) {
 	if taskID != "" {
 		conditions = append(conditions, "task_id = ?")
 		args = append(args, taskID)
-	}
-	if groupID != "" {
-		conditions = append(conditions, "group_id = ?")
-		args = append(args, groupID)
 	}
 	return conditions, args
 }

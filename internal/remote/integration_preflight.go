@@ -26,7 +26,7 @@ func (s *Session) PreflightDeliverIntegration(ctx context.Context, dir, taskID, 
 	if err != nil || ff {
 		return err
 	}
-	span, spanErr := s.Project.DispatchRange(ctx, taskID)
+	span, spanErr := s.Project.ReviewRange(ctx, taskID)
 	if spanErr == nil && span.Descendant == commit && api.CommitSHA(span.Ancestor) {
 		if _, err := gitCommand(ctx, dir, "cat-file", "-e", span.Ancestor+"^{commit}"); err != nil {
 			if err := s.FetchCommit(ctx, dir, span.Ancestor); err != nil {

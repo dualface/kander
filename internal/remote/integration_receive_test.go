@@ -2,12 +2,8 @@ package remote_test
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -15,12 +11,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
@@ -33,112 +26,6 @@ import (
 	"github.com/dualface/kander/v2/internal/testkit"
 	"github.com/spf13/cobra"
 )
-
-const holdDeliveryPush = `#!/bin/sh
-set -eu
-while read -r old new ref; do
-    test "$ref" = refs/heads/v2 || continue
-    gate=$KANDER_TEST_WRITER
-    mkdir "$gate"
-    echo "$old $new $ref" > "$gate/input.tmp"
-    mv "$gate/input.tmp" "$gate/input"
-    while ! test -f "$gate/release"; do
-        test ! -f abort-pushes || exit 1
-        sleep 0.05
-    done
-done
-`
-
-type receiveGate struct {
-	f       *integrationFixture
-	ctx     context.Context
-	workers sync.WaitGroup
-}
-
-func newReceiveGate(t *testing.T, f *integrationFixture) *receiveGate {
-	t.Helper()
-	t.Setenv("KANDER_TEST_PACKET_DIR", filepath.ToSlash(f.bare))
-	hooks := filepath.Join(f.bare, "hooks")
-	deliveryGit(t, f.bare, "config", "core.hooksPath", filepath.ToSlash(hooks))
-	testassert.NoErr(t, os.WriteFile(filepath.Join(hooks, "pre-receive"), []byte(holdDeliveryPush), 0o700))
-	for writer, clone := range map[string]string{"old": f.first, "new": f.second} {
-		receive := "KANDER_TEST_WRITER=" + writer + " GIT_TRACE_PACKET=\"$KANDER_TEST_PACKET_DIR/" + writer + ".packets\" git-receive-pack"
-		deliveryGit(t, clone, "config", "remote.origin.receivepack", receive)
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
-	gate := &receiveGate{f: f, ctx: ctx}
-	t.Cleanup(func() {
-		testassert.CheckNoErr(t, os.WriteFile(filepath.Join(f.bare, "abort-pushes"), nil, 0o600))
-		cancel()
-		gate.workers.Wait()
-	})
-	return gate
-}
-
-type deliveryReply struct {
-	record api.Integration
-	err    error
-}
-
-func (g *receiveGate) start(session *remote.Session, clone string, opts remote.IntegrationOptions) <-chan deliveryReply {
-	reply := make(chan deliveryReply, 1)
-	g.workers.Go(func() {
-		record, err := session.Integrate(g.ctx, clone, opts)
-		reply <- deliveryReply{record, err}
-	})
-	return reply
-}
-
-func (g *receiveGate) arrived(t *testing.T, writer string, reply <-chan deliveryReply, ref string) {
-	t.Helper()
-	ticker := time.NewTicker(10 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		input, err := os.ReadFile(filepath.Join(g.f.bare, writer, "input"))
-		if err == nil {
-			testassert.Eq(t, strings.TrimSpace(string(input)), g.f.base+" "+g.f.commit+" "+ref, "%s received %q", writer, input)
-			return
-		}
-		testassert.ErrIs(t, err, os.ErrNotExist)
-		select {
-		case result := <-reply:
-			t.Fatalf("%s returned before remote received the push: %v", writer, result.err)
-		case <-g.ctx.Done():
-			t.Fatal(g.ctx.Err())
-		case <-ticker.C:
-		}
-	}
-}
-
-func (g *receiveGate) release(t *testing.T, writer string) {
-	t.Helper()
-	testassert.NoErr(t, os.WriteFile(filepath.Join(g.f.bare, writer, "release"), nil, 0o600))
-}
-
-func (g *receiveGate) result(t *testing.T, reply <-chan deliveryReply) deliveryReply {
-	t.Helper()
-	select {
-	case result := <-reply:
-		return result
-	case <-g.ctx.Done():
-		t.Fatal(g.ctx.Err())
-		return deliveryReply{}
-	}
-}
-
-func (g *receiveGate) checkStatus(t *testing.T, writer, ref, want string) {
-	t.Helper()
-	data := []byte(testkit.ReadFile(t, filepath.Join(g.f.bare, writer+".packets")))
-	var got []string
-	for line := range strings.SplitSeq(string(data), "\n") {
-		_, payload, found := strings.Cut(line, "receive-pack> ")
-		fields := strings.Fields(payload)
-		if found && len(fields) >= 2 && fields[1] == ref && (fields[0] == "ok" || fields[0] == "ng") {
-			got = append(got, fields[0])
-		}
-	}
-	testassert.Eq(t, strings.Join(got, " "), want, "%s Git status for %s: got %q, want %q", writer, ref, got, want)
-}
 
 func integrationDropAction(t *testing.T, action string, enabled *atomic.Bool) func(http.ResponseWriter, *http.Request, http.Handler) bool {
 	return interruptIntegrationAction(t, action, true, enabled, nil)
@@ -231,108 +118,6 @@ exit "$integration_status"
 	testassert.NoErr(t, testassert.ErrOf(f.a.Integrate(t.Context(), f.first, options)))
 	data, err := os.ReadFile(count)
 	testassert.False(t, err != nil || string(data) != "pushed\n", "unexpected physical push count: %q %v", data, err)
-}
-
-func TestPagedGroupDeliveryThroughGitTransports(t *testing.T) {
-	for _, transport := range []string{"origin", "local"} {
-		t.Run(transport, func(t *testing.T) {
-			var f *integrationFixture
-			var restrictListing atomic.Bool
-			var denials atomic.Int32
-			if transport == "local" {
-				f = newLocalIntegrationFixture(t, true)
-			} else {
-				f = newIntegrationGitFixtureWithHooks(t, server.Hooks{Authorize: func(_ context.Context, req server.Request) error {
-					if restrictListing.Load() && req.Pattern == "GET /api/v1/projects/{project}/tasks" {
-						denials.Add(1)
-						return errors.New("project enumeration disabled")
-					}
-					return nil
-				}})
-			}
-			s, ctx := f.a, t.Context()
-			const group = "20261209-paged-delivery-group"
-			contributors, owners := integrationGroupCardsOf(t, f, group, []*remote.Session{s})
-			taskID := contributors[0]
-			f.credential = owners[0]
-			testassert.NoErr(t, testassert.ErrOf(s.PublishCommit(ctx, f.first, taskID, f.commit, f.credential)))
-			task, err := s.Project.Move(ctx, "", taskID, api.Move{State: "review", DeliveryCommit: f.commit}, f.credential.Claim())
-			testassert.NoErr(t, err)
-			f.closeReviewPlan(task)
-			ids := slices.Clone(contributors)
-			for i := range api.RosterPartLimit {
-				card, err := s.Project.NewTask(ctx, "", api.NewTask{Type: "feature", Slug: fmt.Sprintf("withdraw-%03d", i), Title: "Withdraw work from group delivery", Language: "en"})
-				testassert.NoErr(t, err)
-				text := strings.Replace(card.Text, "- TASK_GROUP:", "- TASK_GROUP: "+group, 1)
-				_, err = s.Project.PutDocument(ctx, "", card.TaskID, api.Document{Path: "spec.md", Text: text, ExpectedRevision: card.Revision}, nil)
-				testassert.NoErr(t, err)
-				_, err = s.Project.Move(ctx, "", card.TaskID, api.Move{State: "archived", Result: "cancelled", Reason: "withdraw scope", Decision: "withdraw-scope"}, nil)
-				testassert.NoErr(t, err)
-				ids = append(ids, card.TaskID)
-			}
-			_, err = s.AcquireCoordinator(ctx, board.CoordinatorClaim{GroupID: group, Owner: "coordinator", Token: "paged-group", Basis: "deliver the complete group", Members: ids}, "coordinate the group")
-			testassert.NoErr(t, err)
-			opts := remote.IntegrationOptions{OperationID: "paged-real-git", Purpose: "deliver", TargetRef: "refs/heads/v2", Commit: f.commit, GroupID: group, Decision: "publish reviewed work"}
-			if transport == "origin" {
-				var mu sync.Mutex
-				parts := 0
-				upload := ""
-				f.intercept = func(w http.ResponseWriter, r *http.Request, _ http.Handler) bool {
-					if !strings.HasSuffix(r.URL.Path, "/parts") {
-						return false
-					}
-					mu.Lock()
-					defer mu.Unlock()
-					if upload == "" {
-						upload = r.URL.Path
-					} else if upload != r.URL.Path {
-						t.Errorf("resume changed frozen upload: %s", r.URL.Path)
-					}
-					parts++
-					if parts == 2 {
-						w.WriteHeader(http.StatusServiceUnavailable)
-						fmt.Fprint(w, `{"code":"not_ready","message":"upload interrupted"}`)
-						return true
-					}
-					return false
-				}
-				_, err := s.Integrate(ctx, f.first, opts)
-				testassert.True(t, api.IsCode(err, api.CodeNotReady), "expected interrupted second page: %v", err)
-				f.restartServer(31 * time.Second)
-				restrictListing.Store(true)
-			}
-			result, err := s.Integrate(ctx, f.first, opts)
-			testassert.False(t, err != nil || result.Phase != "integrated" || result.ObservedTarget != f.commit, "integration %s %s: %v", result.Phase, result.ObservedTarget, err)
-			if transport == "origin" && denials.Load() < 2 {
-				t.Fatalf("expected restricted reads during ticket refresh and after grant, got %d", denials.Load())
-			}
-			restrictListing.Store(false)
-			var roster []string
-			for _, m := range result.Request.Members {
-				roster = append(roster, m.TaskID)
-				testassert.False(t, (m.TaskID == taskID) != (m.DeliveryCommit == f.commit) || m.TaskID != taskID && m.DeliveryCommit != "", "unexpected contribution from %s", m.TaskID)
-			}
-			testassert.True(t, slices.Equal(slices.Sorted(slices.Values(ids)), slices.Sorted(slices.Values(roster))), "Git delivery did not freeze the complete group")
-			target := f.bare
-			if transport == "local" {
-				target = f.second
-			}
-			testassert.Eq(t, deliveryGit(t, target, "rev-parse", opts.TargetRef), f.commit, "target")
-			testassert.False(t, transport == "local" && deliveryGit(t, f.bare, "rev-parse", opts.TargetRef) != f.base, "local delivery changed the decoy origin")
-			again, err := s.Integrate(ctx, f.first, opts)
-			testassert.False(t, err != nil || again.Request.ExecutionID != result.Request.ExecutionID || again.ObservedTarget != result.ObservedTarget, "replay did not return the original integration", err)
-			f.completeGroupMembers(contributors, owners)
-			list, err := s.Project.ListWithOptions(ctx, api.TaskListOptions{Group: group})
-			testassert.False(t, err != nil || len(list.Tasks) != len(ids), "final roster: %d, %v", len(list.Tasks), err)
-			for _, member := range list.Tasks {
-				if member.TaskID == taskID {
-					testassert.False(t, member.State != "done" || member.Result != "completed", "contributor failed to complete", member.TaskID)
-				} else if member.State != "archived" || member.Result != "cancelled" {
-					t.Fatal("lost cancellation", member.TaskID)
-				}
-			}
-		})
-	}
 }
 
 func TestMergeVersionFailureFollowsRepositoryBinding(t *testing.T) {
@@ -570,119 +355,45 @@ func TestOpenAppliesTheRegistrationPolicyWithoutAnotherRequest(t *testing.T) {
 	testassert.False(t, got.Status != config.PolicyCacheSet, "credential cache %+v", got)
 }
 
-type preparedElsewhere struct {
-	t       *testing.T
-	a, b    *remote.Session
-	ids     []string
-	dataDir string
-	request api.ReviewPrepare
-	secret  string
-	id      string
-}
-
-func (p *preparedElsewhere) prepareRequest(version string) api.ReviewPrepare {
-	request := p.request
-	request.Version = version
-	return request
-}
-
-func newPreparedElsewhere(t *testing.T) *preparedElsewhere {
-	t.Helper()
-	t.Setenv(remote.EnvExecutionID, "")
-	a, b, ids, dataDir := publicationSessionsAt(t)
+func TestPrepareRetryAfterUpgradeRetainsOriginalVersion(t *testing.T) {
+	f := newClaimedReviewCard(t)
+	a, ids := f.holder, f.ids
 	secret := strings.Repeat("a", 64)
-	p := &preparedElsewhere{t: t, a: a, b: b, ids: ids, dataDir: dataDir, secret: secret}
-	p.request = api.ReviewPrepare{
+	request := api.ReviewPrepare{
 		Input:        board.ReviewInput{RunID: "replay-run", BatchID: "replay-batch", TaskIDs: ids, Role: "PMQA", Reviewer: "codex", Model: "test", Effort: "high", CWD: "project:" + a.Info.ID, Base: strings.Repeat("a", 40), Commit: strings.Repeat("b", 40), ReportLanguage: "en"},
 		Requirements: map[string]string{"PMQA": "required", "Security": "N/A: repository policy"},
 		Originals:    map[string][]byte{"task-context.md": []byte("frozen task"), "review-context.md": []byte("context")},
 		Version:      "v-a",
 		WriterHash:   board.ReviewDigest([]byte(secret)),
 	}
-	_, err := a.PrepareReviewAuthority(t.Context(), p.prepareRequest("v-a"), ids, "")
-	p.id = pendingPublicationID(t, err)
-	testassert.NoErr(t, testassert.ErrOf(b.ConfirmReviewPublication(t.Context(), p.id, ids[1])))
-	proof, err := a.PrepareReviewAuthority(t.Context(), p.prepareRequest("v-a"), ids, "")
-	testassert.False(t, err != nil || proof.PublicationID != p.id, "confirmed prepare: %+v %v", proof, err)
-	p.send(proof, p.prepareRequest("v-a"), true)
-	return p
-}
-
-func (p *preparedElsewhere) send(proof *client.Claim, request api.ReviewPrepare, fresh bool) {
-	p.t.Helper()
-	proof.ReviewWriter = p.secret
-	raw, err := p.a.Project.ReviewRuntime(p.t.Context(), client.NewKey(), request.Input.RunID, "prepare", request, proof)
-	var prepared board.ReviewPreparation
-	if err == nil {
-		err = json.Unmarshal(raw, &prepared)
-	}
-	testassert.False(p.t, err != nil || prepared.Fresh != fresh || prepared.Run.KanderVersion != "v-a", "prepare write: fresh=%v want %v, version %q: %v", prepared.Fresh, fresh, prepared.Run.KanderVersion, err)
-}
-
-func (p *preparedElsewhere) publications() int {
-	p.t.Helper()
-	count := 0
-	err := filepath.WalkDir(p.dataDir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() || filepath.Base(path) != "project.sqlite" {
-			return err
+	for i, version := range []string{"v-a", "v-b", "v-c", "v-d"} {
+		request.Version = version
+		recorded := ""
+		if i == 1 {
+			recorded = "v-a"
 		}
-		return board.WithReadOnlySnapshot(path, func(r *board.ReadTx) error {
-			docs, err := r.ListGroupDocuments("00000000-service-group", "publications/")
-			if err != nil {
-				return err
-			}
-			for _, doc := range docs {
-				if strings.HasSuffix(doc, ".json") && !strings.Contains(strings.TrimPrefix(doc, "publications/"), "/") {
-					count++
-				}
-			}
-			return nil
-		})
-	})
-	testassert.NoErr(p.t, err)
-	return count
-}
-
-func (p *preparedElsewhere) requests() int {
-	p.t.Helper()
-	requests, err := p.a.Project.Requests(p.t.Context(), p.ids[1])
-	testassert.NoErr(p.t, err)
-	return len(requests)
-}
-
-func (p *preparedElsewhere) retryAs(version, recorded string) {
-	p.t.Helper()
-	publications, requests := p.publications(), p.requests()
-	request := p.prepareRequest(version)
-	proof, err := p.a.PrepareReviewAuthority(p.t.Context(), request, p.ids, recorded)
-	testassert.False(p.t, err != nil || proof.PublicationID != p.id, "retry as %s named another publication: %+v %v", version, proof, err)
-	if p.publications() != publications || p.requests() != requests {
-		p.t.Fatalf("retry as %s created publications %d -> %d or requests %d -> %d", version, publications, p.publications(), requests, p.requests())
+		if i == 3 {
+			request.Input.RunID = "another-run"
+			request.Input.BatchID = "another-batch"
+		}
+		proof, err := a.PrepareReviewAuthority(t.Context(), request, ids, recorded)
+		testassert.NoErr(t, err)
+		testassert.Eq(t, proof.PublicationID, "")
+		testassert.Eq(t, proof.Members[ids[0]].Generation, f.grant.Claim.Generation)
+		proof.ReviewWriter = secret
+		raw, err := a.Project.ReviewRuntime(t.Context(), client.NewKey(), request.Input.RunID, "prepare", request, proof)
+		testassert.NoErr(t, err)
+		prepared := testkit.UnmarshalJSON[board.ReviewPreparation](t, raw)
+		testassert.Eq(t, prepared.Fresh, i == 0 || i == 3)
+		want := "v-a"
+		if i == 3 {
+			want = "v-d"
+		}
+		testassert.Eq(t, prepared.Run.KanderVersion, want)
 	}
-
-	p.send(proof, request, false)
-}
-
-func TestPrepareRetryAfterUpgradeFindsCompletedPublication(t *testing.T) {
-	p := newPreparedElsewhere(t)
-	p.retryAs("v-b", "v-a")
-	p.retryAs("v-c", "")
-}
-
-func TestNewPrepareKeepsRequestVersionInPublication(t *testing.T) {
-	p := newPreparedElsewhere(t)
-	published, err := p.a.Project.Publication(t.Context(), p.id)
-	testassert.NoErr(t, err)
-	var payload api.ReviewPrepare
-	if err := json.Unmarshal(published.Payload, &payload); err != nil || payload.Version != "v-a" {
-		t.Fatalf("publication material lost the request version: %+v %v", payload, err)
+	testassert.Eq(t, len(f.requests()), 0)
+	for _, record := range f.log.take() {
+		testassert.Eq(t, record.Publication, "")
+		testassert.True(t, strings.HasSuffix(record.Path, "/prepare"), "unexpected write: %s", record.Path)
 	}
-
-	publications := p.publications()
-	other := p.prepareRequest("v-b")
-	other.Input.RunID = "replay-run-two"
-	if _, err := p.a.PrepareReviewAuthority(t.Context(), other, p.ids, ""); pendingPublicationID(t, err) == p.id {
-		t.Fatal("a new run reused the publication of another run")
-	}
-	testassert.Eq(t, p.publications(), publications+1, "publications")
 }

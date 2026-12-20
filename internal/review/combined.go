@@ -437,7 +437,7 @@ func advanceCombinedBatch(ctx reviewContext, store reviewStore, options archiveO
 	if err != nil {
 		return false, err
 	}
-	if !sameMembers(remaining, options.tasks) {
+	if len(batch.TaskIDs) != 1 || !slices.Equal(batch.TaskIDs, options.tasks) || !slices.Equal(remaining, options.tasks) {
 		return false, nil
 	}
 	switch {
@@ -459,16 +459,4 @@ func sameAdvance(a, b board.ReviewAdvance) bool {
 	x, errA := json.Marshal(a)
 	y, errB := json.Marshal(b)
 	return errA == nil && errB == nil && bytes.Equal(x, y)
-}
-
-func sameMembers(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for _, id := range b {
-		if !slices.Contains(a, id) {
-			return false
-		}
-	}
-	return true
 }

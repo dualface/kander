@@ -14,8 +14,6 @@ type BoardModel struct {
 	SelectedIDs     map[string]string
 	SelectedIndexes map[string]int
 	Scrolls         map[string]int
-	Collapsed       map[string]bool
-	HeaderFocus     map[string]string
 	GeneratedAt     string
 	ContentKey      string
 	RefreshError    string
@@ -28,11 +26,9 @@ func newBoardModel(single bool) *BoardModel {
 		SelectedIDs:     map[string]string{},
 		SelectedIndexes: map[string]int{},
 		Scrolls:         map[string]int{},
-		Collapsed:       map[string]bool{},
-		HeaderFocus:     map[string]string{},
 	}
 	for _, state := range allStates {
-		m.SelectedIDs[state], m.SelectedIndexes[state], m.Scrolls[state], m.HeaderFocus[state] = "", 0, 0, ""
+		m.SelectedIDs[state], m.SelectedIndexes[state], m.Scrolls[state] = "", 0, 0
 	}
 	return m
 }
@@ -88,37 +84,6 @@ func (m *BoardModel) TasksFor(state string) []Task {
 			out = append(out, task)
 		}
 	}
-	return clusterColumnTasks(out)
-}
-
-func clusterColumnTasks(tasks []Task) []Task {
-	if len(tasks) < 2 {
-		return tasks
-	}
-	counts := map[string]int{}
-	for _, task := range tasks {
-		if task.TaskGroup != "" {
-			counts[task.TaskGroup]++
-		}
-	}
-	emitted := make([]bool, len(tasks))
-	out := make([]Task, 0, len(tasks))
-	for i, task := range tasks {
-		if emitted[i] {
-			continue
-		}
-		if group := task.TaskGroup; group != "" && counts[group] >= 2 {
-			for j := i; j < len(tasks); j++ {
-				if tasks[j].TaskGroup == group {
-					out = append(out, tasks[j])
-					emitted[j] = true
-				}
-			}
-			continue
-		}
-		out = append(out, task)
-		emitted[i] = true
-	}
 	return out
 }
 
@@ -127,9 +92,9 @@ func (m *BoardModel) Normalize() {
 	m.ColumnIndex = min(max(m.ColumnIndex, 0), len(states)-1)
 	m.ColumnOffset = min(max(m.ColumnOffset, 0), m.ColumnIndex)
 	for _, state := range allStates {
-		lines := columnRows(m, state)
-		m.ensureColumnFocus(state, lines)
-		m.Scrolls[state] = min(max(m.Scrolls[state], 0), max(0, len(lines)-1))
+		tasks := m.TasksFor(state)
+		m.ensureColumnFocus(state, tasks)
+		m.Scrolls[state] = min(max(m.Scrolls[state], 0), max(0, len(tasks)*cardHeight-1))
 	}
 }
 
@@ -156,10 +121,7 @@ func (m *BoardModel) SelectTaskIndex(state string, index int) bool {
 		return false
 	}
 	index = min(max(index, 0), len(tasks)-1)
-	if m.HeaderFocus == nil {
-		m.HeaderFocus = map[string]string{}
-	}
-	m.HeaderFocus[state], m.SelectedIDs[state], m.SelectedIndexes[state] = "", tasks[index].TaskID, index
+	m.SelectedIDs[state], m.SelectedIndexes[state] = tasks[index].TaskID, index
 	return true
 }
 
@@ -185,24 +147,12 @@ func (m *BoardModel) VisibleStates(visibleCount int) []string {
 
 func (m *BoardModel) MoveTask(delta int) {
 	state := m.CurrentState()
-	lines := columnRows(m, state)
-	stops := focusStops(lines)
-	if len(stops) == 0 {
-		m.SelectedIDs[state] = ""
-		if m.HeaderFocus != nil {
-			m.HeaderFocus[state] = ""
-		}
-		return
-	}
-	m.ensureColumnFocus(state, lines)
-	m.applyFocusStop(state, stops[min(max(m.focusStopIndex(state, stops)+delta, 0), len(stops)-1)])
+	m.ensureColumnFocus(state, m.TasksFor(state))
+	m.SelectTaskIndex(state, m.SelectedIndexes[state]+delta)
 }
 
 func (m *BoardModel) SelectedTask() *Task {
 	state := m.CurrentState()
-	if m.focusedHeaderGroup(state) != "" {
-		return nil
-	}
 	tasks := m.TasksFor(state)
 	if i := slices.IndexFunc(tasks, func(t Task) bool { return t.TaskID == m.SelectedIDs[state] }); i >= 0 {
 		task := tasks[i]

@@ -23,7 +23,6 @@ type listOptions struct {
 	allProjects bool
 	types       []string
 	task        string
-	group       string
 	since       *time.Time
 	until       *time.Time
 	afterSeq    uint64
@@ -56,7 +55,6 @@ func newListCommand() *cobra.Command {
 	f.BoolVar(&opts.allProjects, "all-projects", false, "")
 	registerTypeFlag(f, &opts.types)
 	command.OnceNonEmpty(f, &opts.task, "task", "")
-	command.OnceNonEmpty(f, &opts.group, "group", "")
 	registerTimestampFlag(f, &opts.since, "since")
 	registerTimestampFlag(f, &opts.until, "until")
 	f.Var(&uint64FlagValue{dst: &opts.afterSeq, flag: "--after-seq", minVal: 0, errCode: "events.invalid_after_seq"}, "after-seq", "")
@@ -104,7 +102,6 @@ func runList(_ *cobra.Command, opts listOptions) error {
 
 	page, err := scope.history(ctx, api.EventHistoryOptions{
 		TaskID:    opts.task,
-		GroupID:   opts.group,
 		Types:     opts.types,
 		Since:     opts.since,
 		Until:     opts.until,

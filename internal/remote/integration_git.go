@@ -12,8 +12,6 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/api"
-	"github.com/dualface/kander/v2/internal/board"
-	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/probe"
 	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/statemachine/containment"
@@ -203,7 +201,7 @@ func (s *Session) reviewReplay(ctx context.Context, dir string, request *api.Int
 		if member.DeliveryCommit == "" {
 			continue
 		}
-		span, err := s.Project.DispatchRange(ctx, member.TaskID)
+		span, err := s.Project.ReviewRange(ctx, member.TaskID)
 		if err != nil {
 			return nil, err
 		}
@@ -256,23 +254,23 @@ func (s *Session) VerifyIntegration(ctx context.Context, dir string, value api.I
 	return err
 }
 
-type WrapUpWitness struct {
+type integrationWitness struct {
 	targetRef string
 	head      string
 	kept      []string
 }
 
-func (s *Session) verifyIntegration(ctx context.Context, dir string, value api.Integration) (WrapUpWitness, error) {
+func (s *Session) verifyIntegration(ctx context.Context, dir string, value api.Integration) (integrationWitness, error) {
 	if value.Phase != "integrated" || value.Status != api.ClaimReleased || value.Request.Purpose != "deliver" || value.ID != api.IntegrationID(value.Request.TargetRef) || !api.CommitSHA(value.Request.Commit) || !api.CommitSHA(value.ObservedTarget) {
-		return WrapUpWitness{}, s.transportFailure("integration_recovery_required")
+		return integrationWitness{}, s.transportFailure("integration_recovery_required")
 	}
 	if err := s.fetchIntegrationSource(ctx, dir, value); err != nil {
-		return WrapUpWitness{}, err
+		return integrationWitness{}, err
 	}
 	for _, member := range value.Request.Members {
 		if member.DeliveryCommit != "" {
 			if _, err := s.FetchDelivery(ctx, dir, member.TaskID, member.DeliveryCommit); err != nil {
-				return WrapUpWitness{}, err
+				return integrationWitness{}, err
 			}
 		}
 	}
@@ -283,25 +281,25 @@ func (s *Session) verifyIntegration(ctx context.Context, dir string, value api.I
 	case api.IntegrationReplayed:
 		replay := value.Request.Replay
 		if replay == nil || replay.ReviewTarget != value.Request.Commit {
-			return WrapUpWitness{}, s.transportFailure("integration_recovery_required")
+			return integrationWitness{}, s.transportFailure("integration_recovery_required")
 		}
 		if err := s.verifyReplay(ctx, dir, *replay); err != nil {
-			return WrapUpWitness{}, err
+			return integrationWitness{}, err
 		}
 	}
 	for _, commit := range kept {
 		if err := s.FetchCommit(ctx, dir, commit); err != nil {
-			return WrapUpWitness{}, err
+			return integrationWitness{}, err
 		}
 	}
 	head, err := s.integrationTarget(ctx, dir, value.Request.TargetRef)
 	if err != nil {
-		return WrapUpWitness{}, err
+		return integrationWitness{}, err
 	}
 	if err := s.targetContains(ctx, dir, head, kept); err != nil {
-		return WrapUpWitness{}, err
+		return integrationWitness{}, err
 	}
-	return WrapUpWitness{targetRef: value.Request.TargetRef, head: head, kept: kept}, nil
+	return integrationWitness{targetRef: value.Request.TargetRef, head: head, kept: kept}, nil
 }
 
 func (s *Session) targetContains(ctx context.Context, dir, head string, kept []string) error {
@@ -318,98 +316,6 @@ func (s *Session) targetContains(ctx context.Context, dir, head string, kept []s
 		}
 	}
 	return nil
-}
-
-func (s *Session) VerifyWrapUpIntegration(ctx context.Context, dir string, g board.DispatchIntegration) error {
-	_, err := s.VerifyWrapUpIntegrationWitness(ctx, dir, g)
-	return err
-}
-
-func (s *Session) VerifyWrapUpIntegrationWitness(ctx context.Context, dir string, g board.DispatchIntegration) (WrapUpWitness, error) {
-
-	if missing := missingWrapUpReceiptFields(g); len(missing) != 0 {
-		return WrapUpWitness{}, wrapUpEvidenceError("remote.wrap_up_receipt_fields_missing", strings.Join(missing, ", "), g.TargetRef)
-	}
-	if g.CWD != "project:"+s.Info.ID {
-		return WrapUpWitness{}, wrapUpEvidenceError("remote.wrap_up_receipt_mismatch", "cwd=project:"+s.Info.ID, g.TargetRef)
-	}
-	value, err := s.Project.IntegrationExecution(ctx, g.IntegrationID, g.IntegrationExecution)
-	if err != nil {
-		return WrapUpWitness{}, err
-	}
-	if differences := wrapUpReceiptDifferences(g, value); len(differences) != 0 {
-		return WrapUpWitness{}, wrapUpEvidenceError("remote.wrap_up_receipt_mismatch", strings.Join(differences, ", "), value.Request.TargetRef)
-	}
-	if g.ReviewTarget != g.SourceCommit || g.RebasedBase != "" {
-		return WrapUpWitness{}, integrationFailure("remote.integration_members_changed")
-	}
-	witness, err := s.verifyIntegration(ctx, dir, value)
-	if err != nil {
-		return WrapUpWitness{}, err
-	}
-	if err := s.FetchCommit(ctx, dir, g.ReviewBase); err != nil {
-		return WrapUpWitness{}, err
-	}
-	ancestor, err := gitAncestor(ctx, dir, g.ReviewBase, g.ReviewTarget)
-	if err != nil {
-		return WrapUpWitness{}, err
-	}
-	if !ancestor {
-		return WrapUpWitness{}, fmt.Errorf("git merge-base --is-ancestor %s %s: %w", g.ReviewBase, g.ReviewTarget, integrationFailure("remote.integration_members_changed"))
-	}
-	return witness, nil
-}
-
-func (s *Session) RecheckWrapUpTarget(ctx context.Context, dir string, witness WrapUpWitness) error {
-	if witness.head == "" {
-		return s.transportFailure("integration_recovery_required")
-	}
-	head, err := s.integrationTarget(ctx, dir, witness.targetRef)
-	if err != nil {
-		return err
-	}
-	if head == witness.head {
-		return nil
-	}
-	return s.targetContains(ctx, dir, head, witness.kept)
-}
-
-func missingWrapUpReceiptFields(g board.DispatchIntegration) []string {
-	var missing []string
-	if g.IntegrationID == "" {
-		missing = append(missing, "integration_id")
-	}
-	if g.IntegrationExecution == "" {
-		missing = append(missing, "integration_execution")
-	}
-	if g.IntegrationGeneration == 0 {
-		missing = append(missing, "integration_generation")
-	}
-	return missing
-}
-
-func wrapUpReceiptDifferences(g board.DispatchIntegration, value api.Integration) []string {
-	var differences []string
-	for _, field := range []struct {
-		name, evidence, receipt string
-	}{
-		{"integration_generation", strconv.FormatUint(g.IntegrationGeneration, 10), strconv.FormatUint(value.Generation, 10)},
-		{"target_ref", g.TargetRef, value.Request.TargetRef},
-		{"source_commit", g.SourceCommit, value.Request.Commit},
-		{"target_commit", g.TargetCommit, value.ObservedTarget},
-	} {
-		if field.evidence != field.receipt {
-			differences = append(differences, field.name+"="+field.receipt)
-		}
-	}
-	return differences
-}
-
-func wrapUpEvidenceError(id, detail, targetRef string) error {
-	if targetRef == "" {
-		targetRef = "<target_ref>"
-	}
-	return &api.Error{Code: api.CodeEvidenceIncomplete, Message: config.Text(id, detail, targetRef)}
 }
 
 const (

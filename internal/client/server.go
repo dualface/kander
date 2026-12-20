@@ -67,8 +67,6 @@ func (c *Client) setBaseHeaders(req *http.Request) {
 	req.Header.Set(api.HeaderProtocol, strconv.Itoa(c.requestProtocol()))
 	if os.Getenv("KANDER_COORDINATOR_EXECUTION_ID") != "" {
 		req.Header.Set(api.HeaderOrchestration, "legacy")
-	} else if c.Protocol() >= api.RetirementProtocolVersion && !c.GroupsRetired() {
-		req.Header.Set(api.HeaderOrchestration, "compatible")
 	}
 	req.Header.Set(api.HeaderClientID, c.clientID)
 }

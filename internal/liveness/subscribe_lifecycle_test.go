@@ -6,18 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
-	"github.com/dualface/kander/v2/internal/board/boardtest"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/remote"
@@ -43,157 +37,6 @@ func TestSubscriptionReadStatusClassifiesServiceRefusals(t *testing.T) {
 	} {
 		testassert.CheckEq(t, subscriptionReadStatus(test.err), test.want)
 	}
-}
-
-func TestSubscriptionUsesRecoveredEpochDeadline(t *testing.T) {
-	root, opts, id := factsMember(t)
-	setLocation(t, filepath.Join(root, currentEntry(t, root, id).Document), "codex wanted", "herdr:w1:t1:w1:p0")
-	d := prepareSubscriptionDispatch(t, root, id, "sync", time.Minute)
-	testassert.NoErr(t, testassert.ErrOf(boardtest.MoveWithOptions(currentEntry(t, root, id), root, "working", board.MoveOptions{Authorization: d.Authorization})))
-	s, err := boardtest.ReadSnapshot(root, id)
-	testassert.NoErr(t, err)
-	d, err = boardtest.ReadDispatch(root, id, d.Input.ID)
-	testassert.NoErr(t, err)
-	exit := board.WrapUpExitEvidence{Outcome: "stopped", CardRevision: s.Revision, Session: board.MetadataFrom(s.Text, "SESSION"), Window: board.MetadataFrom(s.Text, "WINDOW"), Owner: board.MetadataFrom(s.Text, "OWNER"), StartedAt: board.MetadataFrom(s.Text, "STARTED_AT"), ObservedAt: time.Now().UTC()}
-	next, err := boardtest.ReauthorizeDispatch(root, id, d.Input.ID, d.Revision, exit)
-	testassert.NoErr(t, err)
-	oldNow, oldLookPath := nowFn, lookPath
-
-	lookPath = func(string) (string, error) { return "", exec.ErrNotFound }
-	t.Cleanup(func() { nowFn, lookPath = oldNow, oldLookPath })
-	for _, overdue := range []bool{false, true} {
-		observed := d.Input.ConfirmBy.Add(time.Second)
-		if overdue {
-			observed = next.AcceptBefore().Add(time.Second)
-		}
-		offset := time.Until(observed)
-		nowFn = func() time.Time { return time.Now().Add(offset) }
-		events, err := factsEvents(t, root, opts, nil)
-		testassert.NoErr(t, err)
-		attention := false
-		for _, event := range events {
-			fact := event.Dispatches[id]
-			testassert.False(t, !fact.ConfirmBy.Equal(next.AcceptBefore()) || fact.Epoch != next.Authorization.Epoch || fact.ConfirmationOverdue != overdue || !fact.CreatedAt.Equal(d.Input.CreatedAt) || !fact.ConfirmationPending, "wrong epoch summary: %+v", fact)
-			attention = attention || event.Event == "dispatch-attention"
-		}
-		testassert.Eq(t, attention, overdue, "attention")
-	}
-}
-
-func TestSubscribeRestartProcess(t *testing.T) {
-	if os.Getenv("KANDER_FACTS_CHILD") == "1" {
-		stop := make(chan struct{})
-		writer := &clockEvents{onEvent: func(event groupEvent) error {
-			data, err := json.Marshal(event)
-			if err != nil {
-				return err
-			}
-			fmt.Println(string(data))
-			close(stop)
-			return nil
-		}}
-		opts := subscribeOptions{Group: os.Getenv("KANDER_FACTS_GROUP"), Members: []string{os.Getenv("KANDER_FACTS_MEMBER")}, Refresh: .001, Heartbeat: 1, Follow: true}
-		testassert.NoErr(t, Subscribe(os.Getenv("KANDER_FACTS_ROOT"), opts, writer, stop))
-		return
-	}
-	root, opts, id := factsMember(t)
-	readChild := func() groupEvent {
-		cmd := exec.Command(os.Args[0], "-test.run=^TestSubscribeRestartProcess$")
-		cmd.Env = append(os.Environ(), "KANDER_FACTS_CHILD=1", "KANDER_FACTS_ROOT="+root, "KANDER_FACTS_GROUP="+opts.Group, "KANDER_FACTS_MEMBER="+id)
-		raw, err := cmd.CombinedOutput()
-		testassert.NoErr(t, err, "restart child: %v %s", err, raw)
-		var event groupEvent
-		err = json.Unmarshal([]byte(firstJSONLine(string(raw))), &event)
-		testassert.NoErr(t, err, "snapshot: %v %s", err, raw)
-		return event
-	}
-	dispatch := prepareSubscriptionDispatch(t, root, id, "sync", time.Minute)
-	before := readChild()
-	completeSubscriptionDispatch(t, root, id, dispatch, "review")
-	after := readChild()
-	assertSubscriptionReceipt(t, after, id, dispatch, "review")
-	testassert.False(t, before.Seq != 1 || after.Seq != 1 || before.SubscriptionID == after.SubscriptionID || after.TaskRevisions[id] != before.TaskRevisions[id]+2 || before.Tasks[id] != after.Tasks[id], "restart lost revision or reused cursor: before=%+v after=%+v", before, after)
-}
-
-func TestGroupExpansionKeepsCommittedSnapshot(t *testing.T) {
-	root := tempBoard(t)
-	group := "20260907-member-race-group"
-	var ids []string
-	for _, slug := range []string{"member-a", "member-b"} {
-		testassert.NoErr(t, testassert.ErrOf(boardtest.NewTask(root, "chore", slug, "member", "en", false)))
-		id := todayID(slug)
-		ids = append(ids, id)
-		s, err := boardtest.ReadSnapshot(root, id)
-		testassert.NoErr(t, err)
-		text := strings.Replace(s.Text, "- TASK_GROUP:", "- TASK_GROUP: "+group, 1)
-		testassert.NoErr(t, boardtest.UpdateDocument(root, id, board.UpdateOptions{Document: "spec.md", Text: text, ExpectedRevision: s.Revision}))
-	}
-	scanned, err := boardtest.Scan(root)
-	testassert.NoErr(t, err)
-	fresh, err := boardtest.ReadSnapshot(root, ids[0])
-	testassert.NoErr(t, err)
-	testassert.NoErr(t, boardtest.UpdateDocument(root, ids[0], board.UpdateOptions{Document: "spec.md", Text: fresh.Text + "\nupdated execution record\n", ExpectedRevision: fresh.Revision}))
-	membership := scanned.GroupMembership()
-	members, err := membership.Groups, membership.ErrFor()
-	testassert.False(t, err != nil || !reflect.DeepEqual(members[group], ids), "partial expansion returned: %+v, %v", members, err)
-	scanned, err = boardtest.Scan(root)
-	testassert.NoErr(t, err)
-	membership = scanned.GroupMembership()
-	members, err = membership.Groups, membership.ErrFor()
-	testassert.False(t, err != nil || !reflect.DeepEqual(members[group], ids), "fresh expansion: %+v, %v", members, err)
-}
-
-func watchedGroupBoard(t *testing.T, brokenMetadata string) (string, subscribeOptions, string) {
-	t.Helper()
-	root, opts, _ := factsMember(t)
-	watched := "20260908-watched-group"
-	_, path := makeWorking(t, "scope-watched", "Watched")
-	setTaskGroup(t, path, watched)
-	opts.Watch = []string{watched}
-	testassert.NoErr(t, testassert.ErrOf(boardtest.NewTask(root, "chore", "scope-broken", "Broken", "en", false)))
-	setMeta(t, filepath.Join(root, "backlog", todayID("scope-broken"), "spec.md"), "- TASK_GROUP:", brokenMetadata)
-	return root, opts, watched
-}
-
-func TestReadContextIgnoresCardsOutsideTheWatchedGroups(t *testing.T) {
-	root, opts, watched := watchedGroupBoard(t, "- TASK_GROUP: not a group id")
-	scanned, err := boardtest.Scan(root)
-	testassert.NoErr(t, err)
-	testassert.NotNil(t, scanned.GroupMembership().ErrFor(), "the card under test is not actually broken")
-	s, err := newSubscription(opts)
-	testassert.NoErr(t, err)
-	facts, err := readSubscriptionFacts(s, context.Background(), root)
-	testassert.NoErr(t, err, "an unrelated broken card blocked the subscription")
-	testassert.Eq(t, len(facts.groups[watched]), 1, "watched members changed under narrowing")
-}
-
-func TestReadContextStillBlocksOnOwnershipItCannotRuleOut(t *testing.T) {
-	root, opts, watched := watchedGroupBoard(t, "- TASK_GROUP: 20260908-other-group\n- TASK_GROUP: "+"20260908-watched-group")
-	s, err := newSubscription(opts)
-	testassert.NoErr(t, err)
-	testassert.Err(t, testassert.ErrOf(readSubscriptionFacts(s, context.Background(), root)), "ownership that could hide a member of %s did not block", watched)
-}
-
-func TestSubscriptionShowsBlockedMembers(t *testing.T) {
-	root, opts, _ := factsMember(t)
-	id := opts.Members[0]
-	s, err := boardtest.ReadSnapshot(root, id)
-	testassert.NoErr(t, err)
-	c, err := boardtest.ClaimCoordinator(context.Background(), root, board.CoordinatorClaim{GroupID: opts.Group, Owner: "coordinator", Token: "session-one", Basis: "fixture", Members: []string{id}})
-	testassert.NoErr(t, err)
-	opts.Refresh = 0.02
-	events := make(runtimeEvents, 64)
-	cancel, _ := runRuntimeSubscription(t, root, opts, events)
-	defer cancel()
-	nextRuntimeEvent(t, events, func(e groupEvent) bool { return e.Event == "snapshot" && len(e.Blocked) == 0 })
-	r := board.CoordinatorReconcile{GroupID: c.GroupID, ExpectedRevision: c.Revision, Authority: c.Authority, Members: map[string]board.CoordinatorObservation{id: {Revision: s.Revision, DispatchID: "stale-round", Epoch: 1}}}
-	c, _ = boardtest.ReconcileCoordinator(context.Background(), root, r, nil)
-	testassert.NotNil(t, c.Members[id].Blocked, "no block: %+v", c.Members[id])
-	event := nextRuntimeEvent(t, events, func(e groupEvent) bool { return e.Event == "member-blocked" })
-	testassert.Eq(t, event.Blocked[id], c.Members[id].Blocked.Reason, "reason missing")
-	r = board.CoordinatorReconcile{GroupID: c.GroupID, ExpectedRevision: c.Revision, Authority: c.Authority, Members: map[string]board.CoordinatorObservation{id: {Revision: s.Revision}}}
-	testassert.NoErr(t, testassert.ErrOf(boardtest.ReconcileCoordinator(context.Background(), root, r, nil)))
-	nextRuntimeEvent(t, events, func(e groupEvent) bool { return e.Event == "member-blocked" && len(e.Blocked) == 0 })
 }
 
 type subscriberPolicyReads struct {
@@ -239,12 +82,12 @@ func subscriberCache(service *remote.Session) config.PolicyCache {
 
 func TestSubscribeWritesPolicyChangeAfterTheCacheAndExits(t *testing.T) {
 	service, executor := remoteSubscriptionService(t)
-	const group = "20261128-policy-change-group"
-	subscriptionRemoteCard(t, executor, "policy-change", group)
+
+	task := subscriptionRemoteCard(t, executor, "policy-change")
 	cachedAtEvent := uint64(0)
-	events, err := runSingleRemoteObserved(t, service, subscribeOptions{Watch: []string{group}, Refresh: 0.01, Heartbeat: 3600}, func() {
+	events, err := runSingleRemoteObserved(t, service, subscribeOptions{Watch: []string{task.TaskID}, Refresh: 0.01, Heartbeat: 3600}, func() {
 		writeSubscriberPolicy(t, executor, "main-only")
-	}, func(event groupEvent) {
+	}, func(event subscriptionEvent) {
 		if event.Event == "policy-change" {
 			cachedAtEvent = subscriberCache(service).Snapshot.Revision
 		}
@@ -261,12 +104,12 @@ func TestSubscribeWritesPolicyChangeAfterTheCacheAndExits(t *testing.T) {
 func TestSubscribeIgnoresAPolicyEventItAlreadyKnows(t *testing.T) {
 	reads := &subscriberPolicyReads{}
 	service, executor := remoteSubscriptionServiceBehind(t, reads.wrap)
-	const group = "20261128-policy-known-group"
-	task := subscriptionRemoteCard(t, executor, "policy-known", group)
+
+	task := subscriptionRemoteCard(t, executor, "policy-known")
 
 	first := writeSubscriberPolicy(t, executor, "main-develop")
 	service.Info.Policy = &api.ProjectPolicy{Epoch: first.Epoch, Revision: 5}
-	events, err := runSingleRemote(t, service, subscribeOptions{Watch: []string{group}, Refresh: 0.01, Heartbeat: 3600}, func() {
+	events, err := runSingleRemote(t, service, subscribeOptions{Watch: []string{task.TaskID}, Refresh: 0.01, Heartbeat: 3600}, func() {
 		writeSubscriberPolicy(t, executor, "main-only")
 		testassert.CheckNoErr(t, testassert.ErrOf(executor.Move(t.Context(), "", task.TaskID, api.Move{State: "todo"}, nil)))
 	})
@@ -286,11 +129,11 @@ func TestSubscribeReadsThePolicyAfterAReset(t *testing.T) {
 			next.ServeHTTP(w, r)
 		})
 	})
-	const group = "20261128-policy-reset-group"
-	subscriptionRemoteCard(t, executor, "policy-reset", group)
+
+	task := subscriptionRemoteCard(t, executor, "policy-reset")
 
 	written := writeSubscriberPolicy(t, executor, "main-only")
-	events, err := runSingleRemote(t, service, subscribeOptions{Watch: []string{group}, Refresh: 0.01, Heartbeat: 3600}, func() {})
+	events, err := runSingleRemote(t, service, subscribeOptions{Watch: []string{task.TaskID}, Refresh: 0.01, Heartbeat: 3600}, func() {})
 	requireEventNames(t, events, err, "snapshot", "snapshot-reset", "policy-change")
 	got := events[2].PolicyRevision
 	testassert.False(t, got == nil || *got != written.Revision, "policy-change after the reset carries %v, want %d", got, written.Revision)
@@ -302,74 +145,13 @@ func TestSubscribeWritesPolicyChangeWhenTheReadFails(t *testing.T) {
 	reads := &subscriberPolicyReads{}
 	reads.failing.Store(true)
 	service, executor := remoteSubscriptionServiceBehind(t, reads.wrap)
-	const group = "20261128-policy-failed-group"
-	subscriptionRemoteCard(t, executor, "policy-failed", group)
-	events, err := runSingleRemote(t, service, subscribeOptions{Watch: []string{group}, Refresh: 0.01, Heartbeat: 3600}, func() {
+
+	task := subscriptionRemoteCard(t, executor, "policy-failed")
+	events, err := runSingleRemote(t, service, subscribeOptions{Watch: []string{task.TaskID}, Refresh: 0.01, Heartbeat: 3600}, func() {
 		writeSubscriberPolicy(t, executor, "main-only")
 	})
 	requireEventNames(t, events, err, "snapshot", "policy-change")
 	got := events[1].PolicyRevision
 	testassert.False(t, got == nil || *got != 1, "policy-change carries %v, want the announced revision 1", got)
 	testassert.False(t, reads.count.Load() == 0 || subscriberCache(service).Status != config.PolicyCacheMissing, "the failed read was not attempted, or it wrote the cache")
-}
-
-func TestSubscriptionPendingExecutorExits(t *testing.T) {
-	root, opts, id := factsMember(t)
-	setLocation(t, currentEntry(t, root, id).Document, "codex wanted", "herdr:w1:t1:w1:p0")
-	installPOSIXFakes(t, true)
-	marker := filepath.Join(t.TempDir(), "exited")
-	t.Setenv("SUBSCRIPTION_DISPATCH_EXITED", marker)
-	script := `#!/bin/sh
-if [ -f "$SUBSCRIPTION_DISPATCH_EXITED" ]; then
- if [ "$2" = list ]; then echo '{"result":{"panes":[]}}'; else echo '{"id":"cli:pane:get","error":{"code":"pane_not_found","message":"gone"}}' >&2; exit 1; fi
-else
- echo '{"result":{"pane":{"pane_id":"w1:p0","agent":"codex","agent_status":"working","agent_session":{"value":"wanted"}}}}'
-fi
-`
-	testassert.NoErr(t, os.WriteFile(filepath.Join(os.Getenv("PATH"), "herdr"), []byte(script), 0700))
-	dispatch := prepareSubscriptionDispatch(t, root, id, "sync", 250*time.Millisecond)
-	opts.Refresh, opts.Heartbeat = .005, .03
-	events := make(runtimeEvents, 64)
-	cancel, done := runRuntimeSubscription(t, root, opts, events)
-	alive := nextRuntimeEvent(t, events, func(e groupEvent) bool { return e.Event == "heartbeat" && e.Liveness[id].Status == Alive })
-	testassert.NoErr(t, os.WriteFile(marker, []byte("exited"), 0600))
-	attention := nextRuntimeEvent(t, events, func(e groupEvent) bool { return e.Event == "dispatch-attention" && e.Liveness[id].Status == Stopped })
-	testassert.False(t, attention.Tasks[id] != "review" || attention.Dispatches[id].Accepted != nil || !attention.Dispatches[id].ConfirmationOverdue || !attention.Liveness[id].ObservedAt.After(*alive.Liveness[id].ObservedAt), "exit confused with acceptance: %+v", attention)
-	cancel()
-	<-done
-	actual, err := boardtest.ReadDispatch(root, id, dispatch.Input.ID)
-	testassert.False(t, err != nil || actual.State != board.DispatchPrepared || actual.Attempts != 0, "executor automatically recovered: %+v %v", actual, err)
-}
-
-func TestSubscriptionDispatchDeadlineDoesNotWaitForProbe(t *testing.T) {
-	root, opts, id := factsMember(t)
-	setLocation(t, currentEntry(t, root, id).Document, "codex wanted", "herdr:w1:t1:w1:p0")
-	dir := installBatchFake(t, false)
-	prepareSubscriptionDispatch(t, root, id, "sync", 100*time.Millisecond)
-	opts.Refresh, opts.Heartbeat = 3600, 3600
-	events := make(runtimeEvents, 16)
-	cancel, done := runRuntimeSubscription(t, root, opts, events)
-	attention := nextRuntimeEvent(t, events, func(e groupEvent) bool { return e.Event == "dispatch-attention" })
-	testassert.False(t, !attention.Liveness[id].Collecting || attention.Liveness[id].Status != Unknown || !attention.Dispatches[id].ConfirmationOverdue, "slow probe hid deadline: %+v", attention)
-
-	waitForBatchProbe(t, dir, "w1:p0")
-	cancel()
-	<-done
-	assertBatchPeakAndCleanup(t, dir, 1, 1)
-}
-
-func TestSubscriptionAcceptanceEndsConfirmationDeadline(t *testing.T) {
-	root, opts, id := factsMember(t)
-	dispatch := prepareSubscriptionDispatch(t, root, id, "sync", time.Minute)
-	testassert.NoErr(t, testassert.ErrOf(boardtest.MoveWithOptions(currentEntry(t, root, id), root, "working", board.MoveOptions{Authorization: dispatch.Authorization})))
-
-	oldNow := nowFn
-	nowFn = func() time.Time { return time.Now().Add(2 * time.Minute) }
-	t.Cleanup(func() { nowFn = oldNow })
-	events, err := factsEvents(t, root, opts, nil)
-	testassert.NoErr(t, err)
-	for _, event := range events {
-		fact := event.Dispatches[id]
-		testassert.False(t, fact.State != board.DispatchAccepted || fact.Accepted == nil || fact.Completed != nil || fact.ConfirmationPending || fact.ConfirmationOverdue || event.Event == "dispatch-attention", "accepted work assigned a completion deadline: %+v", event)
-	}
 }

@@ -3,6 +3,7 @@ package remote
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 
@@ -26,16 +27,11 @@ func ResolveTaskIntegrationTarget(taskText string, claim *api.ClaimView, cfg *co
 }
 
 func (s *Session) VerifyStandalonePrerequisites(ctx context.Context, dir string, cfg *config.Config, task api.Task) (*api.PrerequisiteAttestation, error) {
-	return s.VerifyStandalonePrerequisitesExcluding(ctx, dir, cfg, task, nil)
+	return s.verifyPrerequisites(ctx, dir, cfg, task, false)
 }
-
-func (s *Session) VerifyStandalonePrerequisitesExcluding(ctx context.Context, dir string, cfg *config.Config, task api.Task, planned map[string]bool) (*api.PrerequisiteAttestation, error) {
-	return s.verifyPrerequisites(ctx, dir, cfg, task, planned, false)
-}
-
-func (s *Session) verifyPrerequisites(ctx context.Context, dir string, cfg *config.Config, task api.Task, planned map[string]bool, scheduled bool) (*api.PrerequisiteAttestation, error) {
+func (s *Session) verifyPrerequisites(ctx context.Context, dir string, cfg *config.Config, task api.Task, scheduled bool) (*api.PrerequisiteAttestation, error) {
 	if board.TaskGroupFrom(task.Text) != "" {
-		return nil, nil
+		return nil, errors.New(config.Text("retirement.closed"))
 	}
 	rootID := task.TaskID
 	directRaw, err := board.PrerequisiteIDsFrom(task.Text, rootID)
@@ -46,31 +42,13 @@ func (s *Session) verifyPrerequisites(ctx context.Context, dir string, cfg *conf
 		return nil, nil
 	}
 	tasks := map[string]api.Task{rootID: task}
-	groupCache := map[string][]string{}
+
 	expandIDs := func(ownerID string, raw []string) ([]string, error) {
 		var expanded []string
 		seen := make(map[string]struct{}, len(raw))
 		for _, ref := range raw {
 			if board.ValidTaskGroup(ref) {
-				members, ok := groupCache[ref]
-				if !ok {
-					var err error
-					members, err = s.integrationGroupIDs(ctx, ref)
-					if err != nil {
-						return nil, err
-					}
-					groupCache[ref] = members
-				}
-				if len(members) == 0 {
-					return nil, &api.Error{Code: api.CodeBoardRejected, Message: config.Text("board.task_references_a_missing_prerequisite_id", ownerID, ref)}
-				}
-				for _, memberID := range members {
-					if _, dup := seen[memberID]; !dup {
-						seen[memberID] = struct{}{}
-						expanded = append(expanded, memberID)
-					}
-				}
-				continue
+				return nil, errors.New(config.Text("retirement.closed"))
 			}
 			if _, ok := tasks[ref]; !ok {
 				shown, err := s.Project.Show(ctx, ref)
@@ -173,9 +151,6 @@ func (s *Session) verifyPrerequisites(ctx context.Context, dir string, cfg *conf
 
 	var verifiedIDs []string
 	for _, prereqID := range directExpanded {
-		if planned[prereqID] {
-			continue
-		}
 		prereq, ok := tasks[prereqID]
 		if !ok {
 			var err error

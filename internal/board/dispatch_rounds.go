@@ -39,7 +39,7 @@ func dispatchRounds(tx *Transaction, s Snapshot) ([]Dispatch, error) {
 	for len(linked) > 0 {
 		at := slices.IndexFunc(linked, func(d Dispatch) bool { return d.PreviousID == tail })
 		if at < 0 {
-			return nil, coordinatorError("dispatch chain broken: " + task)
+			return nil, recordConflict("dispatch chain broken: " + task)
 		}
 		ordered = append(ordered, linked[at])
 		tail = linked[at].Input.ID
@@ -60,7 +60,7 @@ func orderLegacyDispatches(task string, records []Dispatch) ([]Dispatch, error) 
 		}
 		return 0
 	}
-	unknown := coordinatorError("legacy dispatch order unknown: " + task)
+	unknown := recordConflict("legacy dispatch order unknown: " + task)
 	var receipted, silent []Dispatch
 	for _, d := range records {
 		if first(d) != 0 {

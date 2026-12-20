@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/dualface/kander/v2/api"
-	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/remote"
 )
 
@@ -26,7 +25,7 @@ func TestReleasedFixedExecutionCannotBecomeAnAnonymousWriter(t *testing.T) {
 			}
 			if state == "done" {
 				closeNonGitFixturePlan(t, session, task)
-				recordNoResidualsFixture(t, session, task, board.ExecutionAuthorization{})
+				recordNoResidualsFixture(t, session, task)
 			}
 			task, err = session.Project.Show(t.Context(), task.TaskID)
 			if err != nil {
@@ -80,7 +79,6 @@ func TestReleasedFixedExecutionCannotBecomeAnAnonymousWriter(t *testing.T) {
 			if after.Revision != before.Revision || after.State != before.State || report.Text != "Original completion evidence" {
 				t.Errorf("stale writer changed committed evidence: before=%s/r%d after=%s/r%d report=%q", before.State, before.Revision, after.State, after.Revision, report.Text)
 			}
-			// Reads still work after release; authority failure is specific to writes.
 			runKander(t, "show", "--json", task.TaskID).require(t, "read released task")
 			other, err := session.Project.NewTask(t.Context(), "", api.NewTask{Type: "chore", Slug: "never-held", Title: "Never held", Language: "en"})
 			if err != nil {

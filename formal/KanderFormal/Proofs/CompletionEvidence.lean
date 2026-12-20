@@ -38,14 +38,6 @@ theorem span_member (empty same : Bool) :
     accepts "noDeliverySpan" [empty, same] = (empty && same) := by
   cases empty <;> cases same <;> rfl
 
-theorem range_binding (rebased source valid : Bool) :
-    accepts "reviewRange" [true, true, rebased, source, valid] = (if rebased then valid else source) := by
-  cases rebased <;> cases source <;> cases valid <;> rfl
-
-theorem receipt_identity (i e g : Bool) :
-    accepts "wrapIdentity" [false, i, e, g] = (i && e && g) := by
-  cases i <;> cases e <;> cases g <;> rfl
-
 theorem residual_activation (start activation before : Bool) :
     accepts "residualApplies" [start, activation, before] = (start && activation && !before) := by
   cases start <;> cases activation <;> cases before <;> rfl
@@ -90,9 +82,14 @@ theorem actual_publication (valid remote : Bool) :
     accepts "publicationOriginal" [valid, true, true, remote] = false := by
   cases valid <;> cases remote <;> rfl
 
-theorem original_target (planned present : Bool) :
-    accepts "historicalTarget" [planned, present] = (planned && present) := by
-  cases planned <;> cases present <;> rfl
+theorem witness_identity (dated schema sameDispatch task epoch : Bool) :
+    accepts "witnessSubject" [dated, schema, sameDispatch, task, epoch] =
+      (dated && schema && sameDispatch && task && epoch) := by
+  cases dated <;> cases schema <;> cases sameDispatch <;> cases task <;> cases epoch <;> rfl
+
+theorem witness_source (same completed reconciled : Bool) :
+    accepts "witnessSource" [same, completed, reconciled] = (same && (completed || reconciled)) := by
+  cases same <;> cases completed <;> cases reconciled <;> rfl
 
 inductive DependencyPath {α : Type} (edge : α → α → Prop) : α → α → Prop where
   | direct {a b} : edge a b → DependencyPath edge a b
@@ -135,6 +132,6 @@ theorem stored_result_matrix :
         | 4 => result == 2
         | _ => false))) = true := by decide +kernel
 
-def audited := [``explicit_result_matrix, ``stored_result_matrix, ``reachable_inv, ``retained_path, ``wellTyped, ``receipt_owner, ``no_baseline, ``no_delivery_batch, ``span_member, ``range_binding, ``receipt_identity, ``residual_activation, ``residual_scope, ``cleanup_group, ``git_membership, ``retain_reader, ``owner_direction, ``held_run, ``active_parent, ``witness_reader, ``bound_witness, ``actual_publication, ``original_target]
+def audited := [``explicit_result_matrix, ``stored_result_matrix, ``reachable_inv, ``retained_path, ``wellTyped, ``receipt_owner, ``no_baseline, ``no_delivery_batch, ``span_member, ``witness_identity, ``residual_activation, ``residual_scope, ``cleanup_group, ``git_membership, ``retain_reader, ``owner_direction, ``held_run, ``active_parent, ``witness_reader, ``bound_witness, ``actual_publication, ``witness_source]
 
 end KanderFormal.Proofs.CompletionEvidence

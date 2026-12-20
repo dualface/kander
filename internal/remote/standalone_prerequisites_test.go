@@ -105,8 +105,6 @@ func TestStandalonePrerequisitesTargetContainmentAndStates(t *testing.T) {
 	notDone := createStandaloneTodoCard(t, f.a, "planned-first", "v2", "")
 	plannedSecond := createStandaloneTodoCard(t, f.a, "planned-second", "v2", notDone.TaskID)
 	testassert.ErrContains(t, testassert.ErrOf(f.a.VerifyStandalonePrerequisites(t.Context(), f.first, cfg, plannedSecond)), "not done or archived")
-	_, err = f.a.VerifyStandalonePrerequisitesExcluding(t.Context(), f.first, cfg, plannedSecond, map[string]bool{notDone.TaskID: true, plannedSecond.TaskID: true})
-	testassert.NoErr(t, err)
 }
 
 func TestStandaloneIntegrationRetryAndHolderEnforcementWithoutGroups(t *testing.T) {

@@ -172,7 +172,7 @@ func (s *Server) importPreparedSource(ctx context.Context, req api.ImportRequest
 		return result, err
 	}
 
-	if s.groupsRetired {
+	{
 		for id, card := range snap.Cards {
 			if err := board.CheckRetiredSpec(id, card.Spec); err != nil {
 				return result, importRejected(err.Error())

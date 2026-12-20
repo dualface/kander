@@ -4,7 +4,7 @@ import { ActionLayer } from "./components/ActionLayer";
 import type { ActionContext, DialogState } from "./components/actionContext";
 import { AgentsView } from "./components/agents/AgentsView";
 import { Board } from "./components/Board";
-import { allGroupKeys, moveBoardSelection } from "./components/boardModel";
+import { moveBoardSelection } from "./components/boardModel";
 import { Dialog } from "./components/Dialog";
 import { DoctorView } from "./components/doctor/DoctorView";
 import { HooksView } from "./components/hooks/HooksView";
@@ -64,7 +64,6 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
   const [tick, setTick] = useState(0);
   const [viewRefreshTick, setViewRefreshTick] = useState(0);
   const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
-  const [folded, setFolded] = useState<ReadonlySet<string>>(new Set());
   const [focusActionsTick, setFocusActionsTick] = useState(0);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -99,24 +98,11 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
     }
     setSelectedProjectId(nextId);
     setSelectedCardId(null);
-    setFolded(new Set());
     setDialog(null);
     if (taskId !== null) {
       closeTaskRoute();
     }
   };
-
-  const toggleGroup = useCallback((key: string) => {
-    setFolded((current) => {
-      const next = new Set(current);
-      if (next.has(key)) {
-        next.delete(key);
-      } else {
-        next.add(key);
-      }
-      return next;
-    });
-  }, []);
 
   const latest = useRef({ taskId, detail: detail.detail, cards: board.data?.tasks });
   useEffect(() => {
@@ -223,26 +209,6 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
     }
   };
 
-  const toggleFoldShortcut = () => {
-    if (!board.data) {
-      return;
-    }
-    const targetId = selectedCardId ?? taskId;
-    const card = targetId ? board.data.tasks.find((item) => item.task_id === targetId) : undefined;
-    if (card && card.task_group) {
-      toggleGroup(`${card.state}|${card.task_group}`);
-      return;
-    }
-    const allKeys = allGroupKeys(board.data);
-    if (allKeys.length === 0) {
-      return;
-    }
-    setFolded((current) => {
-      const allFolded = allKeys.every((key) => current.has(key));
-      return allFolded ? new Set() : new Set(allKeys);
-    });
-  };
-
   const copySelectedTaskId = () => {
     const targetId = selectedCardId ?? taskId;
     if (!targetId) {
@@ -261,7 +227,7 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
       if (!board.data) {
         return;
       }
-      const nextId = moveBoardSelection(board.data, folded, selectedCardId ?? taskId, direction);
+      const nextId = moveBoardSelection(board.data, selectedCardId ?? taskId, direction);
       if (nextId !== null) {
         setSelectedCardId(nextId);
       }
@@ -306,7 +272,6 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
     onToggleArchived: () => {
       setIncludeArchived((value) => !value);
     },
-    onToggleFold: toggleFoldShortcut,
     onRefresh: () => {
       if (view === "board") {
         refreshAll();
@@ -412,9 +377,7 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
                 query={query}
                 activeId={taskId}
                 selectedId={selectedCardId}
-                folded={folded}
                 onSelect={setSelectedCardId}
-                onToggleGroup={toggleGroup}
               />
             )}
           </section>

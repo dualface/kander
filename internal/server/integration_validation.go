@@ -17,26 +17,14 @@ func integrationIDs(input api.IntegrationRequest) ([]string, error) {
 	if !api.IntegrationTarget(input.TargetRef) || !api.CommitSHA(input.BaseCommit) || !api.CommitSHA(input.Commit) || input.ExpectedTarget != "" && !api.CommitSHA(input.ExpectedTarget) || !api.ValidIdentity(input.ExecutionID) || !api.ValidIdentity(input.ActorExecutionID) || strings.TrimSpace(input.Decision) == "" || len(input.Members) == 0 {
 		return nil, apiError(api.CodeInvalidRequest, "integration requires a target, exact commits, fixed execution, decision and complete member set")
 	}
-	if _, known := workflow.Purpose(input.Purpose); !known {
-		return nil, apiError(api.CodeInvalidRequest, "invalid integration purpose")
-	}
-	if input.GroupID != "" && !board.ValidTaskGroup(input.GroupID) {
-		return nil, apiError(api.CodeInvalidRequest, "invalid integration group")
+	if input.Purpose != "deliver" || input.GroupID != "" || len(input.Members) != 1 || strings.HasPrefix(input.TargetRef, "refs/heads/group/") {
+		return nil, apiError(api.CodeInvalidRequest, "integration requires a single task delivery to a non-group target")
 	}
 	if _, err := integrationContainmentEdges(input); err != nil {
 		return nil, err
 	}
-	if !workflow.Allows(memberdelivery.TargetScope{Deliver: input.Purpose == "deliver", Grouped: input.GroupID != "", GroupTarget: strings.HasPrefix(input.TargetRef, "refs/heads/group/"), OwnBranch: input.TargetRef == "refs/heads/group/"+input.GroupID}) {
-		if input.Purpose == "deliver" {
-			return nil, apiError(api.CodeEvidenceIncomplete, "group branch writes require its own coordinator authority")
-		}
-		return nil, apiError(api.CodeEvidenceIncomplete, "group initialization and assembly require that group's exact branch")
-	}
 	if !workflow.Allows(memberdelivery.BaseBinding{Initialize: input.Purpose == "initialize", Expected: input.ExpectedTarget != "", BaseMatchesExpected: input.BaseCommit == input.ExpectedTarget,
 		Anchor: input.Commit == input.BaseCommit, ExpectedMatchesAnchor: input.ExpectedTarget == input.Commit}) {
-		if input.Purpose == "initialize" {
-			return nil, apiError(api.CodeEvidenceIncomplete, "initialization only publishes or adopts the exact anchor")
-		}
 		return nil, apiError(api.CodeEvidenceIncomplete, "integration must bind the observed existing target as its fast-forward base")
 	}
 	ids := make([]string, 0, len(input.Members))
@@ -45,13 +33,6 @@ func integrationIDs(input api.IntegrationRequest) ([]string, error) {
 			return nil, err
 		}
 		ids = append(ids, member.TaskID)
-	}
-	slices.Sort(ids)
-	if len(slices.Compact(slices.Clone(ids))) != len(ids) {
-		return nil, apiError(api.CodeInvalidRequest, "duplicate integration member")
-	}
-	if !workflow.Allows(memberdelivery.Topology{Grouped: input.GroupID != "", Single: len(ids) == 1}) {
-		return nil, apiError(api.CodeEvidenceIncomplete, "several members require coordinator authority")
 	}
 	return ids, nil
 }
@@ -71,7 +52,7 @@ func normalizedIntegrationEdges(edges []api.IntegrationEdge) []api.IntegrationEd
 	return slices.Compact(value)
 }
 
-func nameMember(id, groupID string, progress board.ReviewProgress, requested string, err error) error {
+func nameMember(id string, progress board.ReviewProgress, requested string, err error) error {
 	var b *board.Error
 	if !errors.As(err, &b) {
 		return err
@@ -103,19 +84,12 @@ func nameMember(id, groupID string, progress board.ReviewProgress, requested str
 		}
 	case slices.Contains(progress.Pending, "unsealed-plan"):
 		if progress.PlanTarget != "" && progress.PlanTarget != requested {
-			if groupID != "" {
-				named.Message += fmt.Sprintf(
-					". Next steps: plan %s is unsealed and its closed target %s differs from requested commit %s. If the group branch has new commits after %s to deliver, append a batch targeting %s with `kander review extend-plan`, close its review, and seal the plan; if the intended delivery commit is %s, seal plan %s with `kander review extend-plan` and rerun group delivery with commit %s.",
-					planID, target, requested, target, requested, target, planID, target,
-				)
-			} else {
+			{
 				named.Message += fmt.Sprintf(
 					". Next steps: plan %s is unsealed and its closed target %s differs from requested commit %s. If the branch has new commits after %s to deliver, append a batch targeting %s with `kander review extend-plan`, close its review, and seal the plan; if the intended delivery commit is %s, seal plan %s with `kander review extend-plan` and rerun delivery with commit %s.",
 					planID, target, requested, target, requested, target, planID, target,
 				)
 			}
-		} else if groupID != "" {
-			named.Message += fmt.Sprintf(". Next steps: plan %s is not sealed yet; join any remaining started group members with `add_members` (or remove unstarted ones with `kander coordinator remove-member` after a user decision), then seal plan %s with `kander review extend-plan` before running group delivery again.", planID, planID)
 		} else {
 			named.Message += fmt.Sprintf(". Next steps: plan %s is not sealed yet; seal it with `kander review extend-plan` before running delivery again.", planID)
 		}
@@ -123,7 +97,7 @@ func nameMember(id, groupID string, progress board.ReviewProgress, requested str
 	return &named
 }
 
-func closedTargetMismatch(id, groupID string, progress board.ReviewProgress, requested string) string {
+func closedTargetMismatch(id string, progress board.ReviewProgress, requested string) string {
 	target := cmp.Or(progress.PlanTarget, "none")
 	message := fmt.Sprintf("integration requires the closed review target %s of member %s; the request names %s", target, id, requested)
 	if progress.Status != "closed" {
@@ -141,35 +115,19 @@ func closedTargetMismatch(id, groupID string, progress board.ReviewProgress, req
 		}
 		return message + ". Next steps: this plan is not closed yet; finish and close its open batches (and resolve any pending review requirements) before running delivery again."
 	}
-	if groupID == "" {
+	{
 		return message + fmt.Sprintf(
 			". Next steps: if the intended delivery commit is %s, rerun delivery with commit %s; "+
 				"if the branch has new commits after %s to deliver, append a batch targeting %s with kander review extend-plan and close its review when the plan is not sealed, or carry the new commits in a new card with its own plan when the plan is sealed.",
 			target, target, target, requested,
 		)
 	}
-	return message + fmt.Sprintf(
-		". Next steps: "+
-			"if plan %s already covers all members of this delivery and the intended delivery commit is %s, rerun group delivery with commit %s; "+
-			"if plan %s already covers all members of this delivery and the group branch has new commits after %s to deliver, append a batch targeting %s with kander review extend-plan and close its review when the plan is not sealed, or open a new execution cycle as below when the plan is sealed. "+
-			"If member %s has a separate plan (or needs a new cycle under a sealed plan): "+
-			"(1) for a launcher-started execution, first check for and settle or end any active or completed dispatch binding (`kander dispatch settle` or `kander dispatch fail|cancel --decision <reference>`) while still holding the lease, then on the holding host after confirming the executor stopped run `kander resume %s --release --decision <reference>`, then from a process with a different execution ID than the released execution (reusing the released execution ID is refused) run `kander move %s working --owner <agent> --decision <reference>`, rebind with `rebind_cycles` from `kander review progress`, and append a batch targeting %s with `append-cycle-batch` (`kander review extend-plan`) and complete its review; "+
-			"(2) for a `claim`, `reclaim`, or legacy launcherless `takeover` execution, this version has no release path for a group member — archive the member under a user decision (an excluded member is skipped by group delivery; while the lease is active, archiving must be done by the holding execution on the holding host); see snippets/failure-recovery.md \"Failure Recovery\" (group-member entry).",
-		planID, target, target,
-		planID, target, requested,
-		id, id, id, requested,
-	)
 }
 
 func (p *project) integrationFacts(tx *board.Tx, input api.IntegrationRequest, exactVersions bool) error {
-	ids, err := integrationIDs(input)
+	_, err := integrationIDs(input)
 	if err != nil {
 		return err
-	}
-	if input.GroupID != "" {
-		if err := tx.IntegrationGroupMembers(input.GroupID, ids); err != nil {
-			return err
-		}
 	}
 	edges, err := integrationContainmentEdges(input)
 	if err != nil {
@@ -177,7 +135,7 @@ func (p *project) integrationFacts(tx *board.Tx, input api.IntegrationRequest, e
 	}
 	purpose, _ := workflow.Purpose(input.Purpose)
 	var deliveries []string
-	review := integrationReviewFn(tx, input.GroupID)
+	review := tx.IntegrationReview
 	for _, member := range input.Members {
 		snapshot, err := tx.Snapshot(member.TaskID)
 		if err != nil {
@@ -190,7 +148,7 @@ func (p *project) integrationFacts(tx *board.Tx, input api.IntegrationRequest, e
 		if err != nil {
 			return err
 		}
-		if found && input.GroupID == "" {
+		if found {
 			if err := p.checkHandoffIntegration(&tx.ReadTx, claim, input); err != nil {
 				return err
 			}
@@ -203,7 +161,7 @@ func (p *project) integrationFacts(tx *board.Tx, input api.IntegrationRequest, e
 		if purpose == memberdelivery.PurposeDeliver {
 			progress, err = review(member.TaskID)
 			if err != nil {
-				return nameMember(member.TaskID, input.GroupID, progress, input.Commit, err)
+				return nameMember(member.TaskID, progress, input.Commit, err)
 			}
 		}
 		next, _ := memberdelivery.Step(memberdelivery.State{}, memberdelivery.MemberAction{
@@ -219,7 +177,7 @@ func (p *project) integrationFacts(tx *board.Tx, input api.IntegrationRequest, e
 		case memberdelivery.ActionUnexpectedExcluded:
 			return apiError(api.CodeEvidenceIncomplete, "excluded member cannot contribute a delivery")
 		case memberdelivery.ActionWrongTarget:
-			return apiError(api.CodeEvidenceIncomplete, closedTargetMismatch(member.TaskID, input.GroupID, progress, input.Commit))
+			return apiError(api.CodeEvidenceIncomplete, closedTargetMismatch(member.TaskID, progress, input.Commit))
 		case memberdelivery.ActionMissingDelivery:
 			return apiError(api.CodeEvidenceIncomplete, "a remaining member has no frozen delivery")
 		}
@@ -249,15 +207,5 @@ func (p *project) integrationFacts(tx *board.Tx, input api.IntegrationRequest, e
 }
 
 func (p *project) integrationActorTx(r *board.ReadTx, input api.IntegrationRequest, h holder) (claimRecord, error) {
-	if input.GroupID != "" {
-		return p.requireGroupTx(r, input.GroupID, h)
-	}
 	return p.requireHolderTx(r, input.Members[0].TaskID, h)
-}
-
-func integrationReviewFn(tx *board.Tx, groupID string) func(string) (board.ReviewProgress, error) {
-	if groupID != "" {
-		return tx.GroupIntegrationReview()
-	}
-	return tx.IntegrationReview
 }

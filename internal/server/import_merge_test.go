@@ -162,17 +162,14 @@ func TestImportMergeRejectsOrSkipsWholeConflictingCards(t *testing.T) {
 	sharedOwner := addImportTask(t, source, "owns-different-dispatch")
 	added := addImportTask(t, source, "safe-to-add")
 	otherOld := addImportTask(t, target, "dispatch-already-owned")
-	const registry = ".kander/groups/00000000-dispatch-group/"
+	const registry = ".kander/groups/00000000-review-archive-group/plans/"
 	const competing = registry + "shared-dispatch.json"
 	const skippedOnly = registry + "skipped-only.json"
 	const incomingOnly = registry + "incoming-only.json"
-	const group = "20261126-shared-record-group"
-	const groupPath = ".kander/groups/" + group + "/checkpoint.json"
-	writeImportFixture(t, target, competing, `{"task_id":"`+otherOld+`"}`)
-	writeImportFixture(t, source, competing, `{"task_id":"`+sharedOwner+`"}`)
-	writeImportFixture(t, source, skippedOnly, `{"task_id":"`+old+`"}`)
-	writeImportFixture(t, source, incomingOnly, `{"task_id":"`+added+`"}`)
-	writeImportFixture(t, source, groupPath, `{"members":{"`+old2+`":{}}}`)
+	writeImportFixture(t, target, competing, `{"task_ids":["`+otherOld+`"]}`)
+	writeImportFixture(t, source, competing, `{"task_ids":["`+sharedOwner+`"]}`)
+	writeImportFixture(t, source, skippedOnly, `{"task_ids":["`+old+`"]}`)
+	writeImportFixture(t, source, incomingOnly, `{"task_ids":["`+added+`"]}`)
 	s, h := openTest(t, FastTempDir(t), nil)
 	defer h.Close()
 	defer s.Close()
@@ -190,7 +187,7 @@ func TestImportMergeRejectsOrSkipsWholeConflictingCards(t *testing.T) {
 
 	req.SkipConflicts = true
 	result, err := onlineImport(t, s, h.URL, req)
-	want := []api.ImportConflict{{Kind: "dispatch", ID: "shared-dispatch"}, {Kind: "task", ID: old2}, {Kind: "task", ID: old}, {Kind: "task", ID: sharedOwner}}
+	want := []api.ImportConflict{{Kind: "review-plan", ID: "shared-dispatch"}, {Kind: "task", ID: old2}, {Kind: "task", ID: old}, {Kind: "task", ID: sharedOwner}}
 	testassert.False(t, err != nil || result.AddedTasks != 1 || !slices.Equal(want, result.SkippedConflicts), "skip conflicts: %+v %v", result, err)
 	testassert.NoErr(t, p.readTx(t.Context(), func(r *board.ReadTx) error {
 		if ok, err := r.TaskExists(sharedOwner); err != nil || ok {
@@ -199,13 +196,10 @@ func TestImportMergeRejectsOrSkipsWholeConflictingCards(t *testing.T) {
 		if ok, err := r.TaskExists(added); err != nil || !ok {
 			t.Errorf("missing accepted card %s: ok=%v err=%v", added, ok, err)
 		}
-		if _, found, err := r.ReadGroupDocument("00000000-dispatch-group", "skipped-only.json"); err != nil || found {
+		if _, found, err := r.ReadGroupDocument("00000000-review-archive-group", "plans/skipped-only.json"); err != nil || found {
 			t.Errorf("copied rejected dispatch skipped-only.json: found=%v err=%v", found, err)
 		}
-		if _, found, err := r.ReadGroupDocument(group, "checkpoint.json"); err != nil || found {
-			t.Errorf("copied rejected group checkpoint: found=%v err=%v", found, err)
-		}
-		if _, found, err := r.ReadGroupDocument("00000000-dispatch-group", "incoming-only.json"); err != nil || !found {
+		if _, found, err := r.ReadGroupDocument("00000000-review-archive-group", "plans/incoming-only.json"); err != nil || !found {
 			t.Errorf("missing accepted dispatch incoming-only.json: found=%v err=%v", found, err)
 		}
 		return nil

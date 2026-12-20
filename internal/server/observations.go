@@ -51,7 +51,7 @@ func (s *Server) observationRoutes(mux *routeTable) {
 				if err := p.writeClaimTx(tx, claim); err != nil {
 					return err
 				}
-				if ev, emit, err := newClaimObservationChangedEvent(p.info, id, board.TaskGroupFrom(snapshot.Text), claim.Generation, prev, observation, scope.origin, scope.eventActor(claim.Owner), now); err != nil {
+				if ev, emit, err := newClaimObservationChangedEvent(p.info, id, claim.Generation, prev, observation, scope.origin, scope.eventActor(claim.Owner), now); err != nil {
 					return err
 				} else if emit {
 					if err := p.stageOutboxBatch(tx, []api.Event{ev}); err != nil {

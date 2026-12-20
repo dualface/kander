@@ -21,17 +21,16 @@ func makeMemberPayload(ids []string) (memberPayload, []string) {
 	return memberPayload{MemberCount: count, MemberIDs: limited, MemberIDsTruncated: truncated}, limited
 }
 
-func applyMemberScope(ev *api.Event, groupID string, memberIDs []string) {
-	ev.GroupID = groupID
+func applyMemberScope(ev *api.Event, memberIDs []string) {
 	if len(memberIDs) == 1 {
 		ev.TaskID = memberIDs[0]
 	}
 }
 
-func newScopedMemberEvent(info api.Project, evType, subjectKind, subjectID, groupID string, memberIDs []string, generation uint64, origin eventOrigin, actor string, at time.Time) (api.Event, memberPayload) {
+func newScopedMemberEvent(info api.Project, evType, subjectKind, subjectID string, memberIDs []string, generation uint64, origin eventOrigin, actor string, at time.Time) (api.Event, memberPayload) {
 	mp, limited := makeMemberPayload(memberIDs)
 	ev := baseEvent(info, api.EventTaskChanged, evType, subjectKind, subjectID, origin, actor, at)
-	applyMemberScope(&ev, groupID, limited)
+	applyMemberScope(&ev, limited)
 	ev.Generation = generation
 	return ev, mp
 }
@@ -46,8 +45,8 @@ func newDeliveryRecordedEvent(info api.Project, input api.DeliveryEvidence, orig
 	}{input.Commit, boundEventText(input.Ref, maxEventTextBytes), boundEventText(input.Remote, maxEventTextBytes)})
 }
 
-func newReviewPlanUpdatedEvent(info api.Project, action, planID, batchID string, sealed bool, groupID string, memberIDs []string, generation uint64, origin eventOrigin, actor string, at time.Time) (api.Event, error) {
-	ev, mp := newScopedMemberEvent(info, api.EventTypeReviewPlanUpdated, "review_plan", cmp.Or(planID, batchID), groupID, memberIDs, generation, origin, actor, at)
+func newReviewPlanUpdatedEvent(info api.Project, action, planID, batchID string, sealed bool, memberIDs []string, generation uint64, origin eventOrigin, actor string, at time.Time) (api.Event, error) {
+	ev, mp := newScopedMemberEvent(info, api.EventTypeReviewPlanUpdated, "review_plan", cmp.Or(planID, batchID), memberIDs, generation, origin, actor, at)
 	return buildEvent(ev, struct {
 		Action  string `json:"action"`
 		PlanID  string `json:"plan_id,omitempty"`
@@ -57,8 +56,8 @@ func newReviewPlanUpdatedEvent(info api.Project, action, planID, batchID string,
 	}{action, planID, batchID, sealed, mp})
 }
 
-func newReviewRunChangedEvent(info api.Project, action, runID, role, batchID, groupID string, memberIDs []string, generation uint64, origin eventOrigin, actor string, at time.Time) (api.Event, error) {
-	ev, mp := newScopedMemberEvent(info, api.EventTypeReviewRunChanged, "review_run", runID, groupID, memberIDs, generation, origin, actor, at)
+func newReviewRunChangedEvent(info api.Project, action, runID, role, batchID string, memberIDs []string, generation uint64, origin eventOrigin, actor string, at time.Time) (api.Event, error) {
+	ev, mp := newScopedMemberEvent(info, api.EventTypeReviewRunChanged, "review_run", runID, memberIDs, generation, origin, actor, at)
 	return buildEvent(ev, struct {
 		Action  string `json:"action"`
 		RunID   string `json:"run_id"`
@@ -68,8 +67,8 @@ func newReviewRunChangedEvent(info api.Project, action, runID, role, batchID, gr
 	}{action, runID, role, batchID, mp})
 }
 
-func newReviewFindingUpdatedEvent(info api.Project, action, batchID, runID, groupID string, memberIDs []string, count int, generation uint64, origin eventOrigin, actor string, at time.Time) (api.Event, error) {
-	ev, mp := newScopedMemberEvent(info, api.EventTypeReviewFindingUpdated, "review_batch", cmp.Or(batchID, runID), groupID, memberIDs, generation, origin, actor, at)
+func newReviewFindingUpdatedEvent(info api.Project, action, batchID, runID string, memberIDs []string, count int, generation uint64, origin eventOrigin, actor string, at time.Time) (api.Event, error) {
+	ev, mp := newScopedMemberEvent(info, api.EventTypeReviewFindingUpdated, "review_batch", cmp.Or(batchID, runID), memberIDs, generation, origin, actor, at)
 	return buildEvent(ev, struct {
 		Action  string `json:"action"`
 		BatchID string `json:"batch_id,omitempty"`
@@ -79,8 +78,8 @@ func newReviewFindingUpdatedEvent(info api.Project, action, batchID, runID, grou
 	}{action, batchID, runID, count, mp})
 }
 
-func newReviewClosedEvent(info api.Project, planID, batchID, groupID string, memberIDs []string, generation uint64, origin eventOrigin, actor string, at time.Time) (api.Event, error) {
-	ev, mp := newScopedMemberEvent(info, api.EventTypeReviewClosed, "review_plan", cmp.Or(planID, batchID), groupID, memberIDs, generation, origin, actor, at)
+func newReviewClosedEvent(info api.Project, planID, batchID string, memberIDs []string, generation uint64, origin eventOrigin, actor string, at time.Time) (api.Event, error) {
+	ev, mp := newScopedMemberEvent(info, api.EventTypeReviewClosed, "review_plan", cmp.Or(planID, batchID), memberIDs, generation, origin, actor, at)
 	return buildEvent(ev, struct {
 		PlanID  string `json:"plan_id,omitempty"`
 		BatchID string `json:"batch_id"`
@@ -107,7 +106,7 @@ func integrationPrevPhase(old *integrationRecord) string {
 
 func integrationEventBase(info api.Project, evType, prevPhase string, val api.Integration, limited []string, origin eventOrigin, actor string, at time.Time) api.Event {
 	ev := baseEvent(info, api.EventTaskChanged, evType, "integration", val.ID, origin, actor, at)
-	applyMemberScope(&ev, val.Request.GroupID, limited)
+	applyMemberScope(&ev, limited)
 	ev.Generation, ev.Revision, ev.PrevState, ev.State = val.Generation, val.Revision, prevPhase, val.Phase
 	return ev
 }
@@ -154,11 +153,9 @@ func newResidualRecordedEvent(info api.Project, taskID string, input api.Residua
 	ev := baseEvent(info, api.EventTaskChanged, api.EventTypeResidualRecorded, "residual", taskID, origin, actor, at)
 	ev.TaskID = taskID
 	return buildEvent(ev, struct {
-		None       bool   `json:"none,omitzero"`
-		ItemCount  int    `json:"item_count"`
-		WrapUp     bool   `json:"wrap_up,omitzero"`
-		DispatchID string `json:"dispatch_id,omitempty"`
-	}{input.None, itemCount, input.Authorization.DispatchID != "", input.Authorization.DispatchID})
+		None      bool `json:"none,omitzero"`
+		ItemCount int  `json:"item_count"`
+	}{input.None, itemCount})
 }
 
 func residualTriageItemIDs(records []api.ResidualTriage) []string {
@@ -188,58 +185,6 @@ func newResidualLedgerEvent(info api.Project, evType, authorKind string, records
 		ItemIDs          []string `json:"item_ids"`
 		ItemIDsTruncated bool     `json:"item_ids_truncated,omitzero"`
 	}{authorKind, len(records), limited, truncated})
-}
-
-func newGroupClaimedEvent(info api.Project, groupID string, claim claimRecord, policyRev uint64, takeover bool, origin eventOrigin, actor string, at time.Time) (api.Event, error) {
-	ev := baseEvent(info, api.EventGroupChanged, api.EventTypeGroupClaimed, "group", groupID, origin, actor, at)
-	ev.GroupID, ev.Generation = groupID, claim.Generation
-	return buildEvent(ev, struct {
-		ClientID       string `json:"client_id"`
-		ExecutionID    string `json:"execution_id"`
-		PolicyRevision uint64 `json:"policy_revision,omitzero"`
-		Takeover       bool   `json:"takeover,omitzero"`
-	}{claim.ClientID, claim.ExecutionID, policyRev, takeover})
-}
-
-func newGroupReleasedEvent(info api.Project, groupID string, claim claimRecord, origin eventOrigin, actor string, at time.Time) (api.Event, error) {
-	ev := baseEvent(info, api.EventGroupChanged, api.EventTypeGroupReleased, "group", groupID, origin, actor, at)
-	ev.GroupID, ev.Generation = groupID, claim.Generation
-	return buildEvent(ev, struct {
-		ClientID    string `json:"client_id"`
-		ExecutionID string `json:"execution_id"`
-	}{claim.ClientID, claim.ExecutionID})
-}
-
-func checkpointWrapUpWitnessed(cp board.CoordinatorCheckpoint) bool {
-	for _, m := range cp.Members {
-		if m.Confirmed != nil || (m.Dispatch != nil && (m.Dispatch.Kind == "wrap-up" || m.Dispatch.WrapUpAuthority != nil)) {
-			return true
-		}
-	}
-	return false
-}
-
-func newGroupReconciledEvent(info api.Project, action, groupID string, generation uint64, memberTaskID string, cp board.CoordinatorCheckpoint, origin eventOrigin, actor string, at time.Time) (api.Event, error) {
-	ev := baseEvent(info, api.EventGroupChanged, api.EventTypeGroupReconciled, "group", groupID, origin, actor, at)
-	ev.GroupID, ev.Generation, ev.Revision = groupID, generation, cp.Revision
-	return buildEvent(ev, struct {
-		Action          string `json:"action"`
-		MemberTaskID    string `json:"member_task_id,omitempty"`
-		Checkpoint      uint64 `json:"checkpoint"`
-		WrapUpWitnessed bool   `json:"wrap_up_witnessed,omitzero"`
-	}{action, memberTaskID, cp.Revision, checkpointWrapUpWitnessed(cp)})
-}
-
-func newGroupMemberRemovedEvent(info api.Project, groupID string, generation uint64, memberTaskID, reason string, origin eventOrigin, actor string, at time.Time) (api.Event, error) {
-	ev := baseEvent(info, api.EventGroupChanged, api.EventTypeGroupMemberRemoved, "group", groupID, origin, actor, at)
-	ev.GroupID, ev.TaskID, ev.Generation = groupID, memberTaskID, generation
-	return buildEvent(ev, struct {
-		Reason string `json:"reason,omitempty"`
-	}{boundEventText(reason, maxEventTextBytes)})
-}
-
-func newGroupObservationChangedEvent(info api.Project, groupID string, generation uint64, prev *api.AgentObservation, next api.AgentObservation, origin eventOrigin, actor string, at time.Time) (api.Event, bool, error) {
-	return newObservationEvent(info, api.EventGroupChanged, api.EventTypeGroupObservationChanged, "group", groupID, "", groupID, generation, prev, next, origin, actor, at)
 }
 
 func newHostOnlineEvent(hb api.HostHeartbeat, origin eventOrigin, actor string, at time.Time) (api.Event, error) {
@@ -323,19 +268,11 @@ func (p *project) preloadReviewEventMetaTx(r *board.ReadTx, operation string, re
 	return meta
 }
 
-func (p *project) buildReviewTransactionEvent(tx *board.Tx, scope receiptScope, operation string, request any, meta reviewEventMeta, h holder, coordinatorGroup string, ids []string) (api.Event, bool, error) {
+func (p *project) buildReviewTransactionEvent(tx *board.Tx, scope receiptScope, operation string, request any, meta reviewEventMeta, h holder, ids []string) (api.Event, bool, error) {
 	if operation == "review-prepare" {
 		return api.Event{}, false, nil
 	}
-	actor, generation, groupID, now := scope.eventActor(""), h.generation, coordinatorGroup, p.server.now()
-	if h.basis != nil {
-		generation = 0
-	}
-	if groupID == "" && len(ids) > 0 {
-		if snap, err := tx.Snapshot(ids[0]); err == nil {
-			groupID = board.TaskGroupFrom(snap.Text)
-		}
-	}
+	actor, generation, now := scope.eventActor(""), h.generation, p.server.now()
 	ret := func(ev api.Event, err error) (api.Event, bool, error) { return ev, err == nil, err }
 	switch req := request.(type) {
 	case board.ReviewPlan:
@@ -343,39 +280,39 @@ func (p *project) buildReviewTransactionEvent(tx *board.Tx, scope receiptScope, 
 		if len(req.Batches) > 0 {
 			batchID = req.Batches[len(req.Batches)-1].BatchID
 		}
-		return ret(newReviewPlanUpdatedEvent(p.info, "plan", req.PlanID, batchID, req.Sealed, groupID, ids, generation, scope.origin, actor, now))
+		return ret(newReviewPlanUpdatedEvent(p.info, "plan", req.PlanID, batchID, req.Sealed, ids, generation, scope.origin, actor, now))
 	case board.ReviewPlanExtension:
 		batchID := ""
 		if req.Batch != nil {
 			batchID = req.Batch.BatchID
 		}
-		return ret(newReviewPlanUpdatedEvent(p.info, "extend-plan", req.PlanID, batchID, req.Seal, groupID, ids, generation, scope.origin, actor, now))
+		return ret(newReviewPlanUpdatedEvent(p.info, "extend-plan", req.PlanID, batchID, req.Seal, ids, generation, scope.origin, actor, now))
 	case api.ReviewResolution:
 		batchID := ""
 		if req.Extension.ResolveBatch != nil {
 			batchID = req.Extension.ResolveBatch.BatchID
 		}
-		return ret(newReviewPlanUpdatedEvent(p.info, "resolve-batch", req.Extension.PlanID, batchID, false, groupID, ids, generation, scope.origin, actor, now))
+		return ret(newReviewPlanUpdatedEvent(p.info, "resolve-batch", req.Extension.PlanID, batchID, false, ids, generation, scope.origin, actor, now))
 	case board.ReviewBatchAdvance:
-		return ret(newReviewPlanUpdatedEvent(p.info, "advance", meta.planID, req.BatchID, false, groupID, ids, generation, scope.origin, actor, now))
+		return ret(newReviewPlanUpdatedEvent(p.info, "advance", meta.planID, req.BatchID, false, ids, generation, scope.origin, actor, now))
 	case ReviewClose:
-		return ret(newReviewClosedEvent(p.info, meta.planID, req.Request.BatchID, groupID, ids, generation, scope.origin, actor, now))
+		return ret(newReviewClosedEvent(p.info, meta.planID, req.Request.BatchID, ids, generation, scope.origin, actor, now))
 	case board.ReviewAssignment:
-		return ret(newReviewFindingUpdatedEvent(p.info, "assign", req.BatchID, req.RunID, groupID, ids, len(req.Items), generation, scope.origin, actor, now))
+		return ret(newReviewFindingUpdatedEvent(p.info, "assign", req.BatchID, req.RunID, ids, len(req.Items), generation, scope.origin, actor, now))
 	case ReviewDispositionSubmission:
-		return ret(newReviewFindingUpdatedEvent(p.info, "disposition", req.Disposition.BatchID, req.Disposition.RunID, groupID, []string{req.Disposition.TaskID}, 1, generation, scope.origin, actor, now))
+		return ret(newReviewFindingUpdatedEvent(p.info, "disposition", req.Disposition.BatchID, req.Disposition.RunID, []string{req.Disposition.TaskID}, 1, generation, scope.origin, actor, now))
 	case board.ReviewInterpretation:
-		return ret(newReviewFindingUpdatedEvent(p.info, "interpret", meta.batchID, req.RunID, groupID, ids, len(req.Findings.Findings)+len(req.Findings.NonBlocking), generation, scope.origin, actor, now))
+		return ret(newReviewFindingUpdatedEvent(p.info, "interpret", meta.batchID, req.RunID, ids, len(req.Findings.Findings)+len(req.Findings.NonBlocking), generation, scope.origin, actor, now))
 	case board.LegacyFindingMap:
-		return ret(newReviewFindingUpdatedEvent(p.info, "map-legacy", meta.batchID, req.RunID, groupID, ids, len(req.Findings.Findings)+len(req.Findings.NonBlocking), generation, scope.origin, actor, now))
+		return ret(newReviewFindingUpdatedEvent(p.info, "map-legacy", meta.batchID, req.RunID, ids, len(req.Findings.Findings)+len(req.Findings.NonBlocking), generation, scope.origin, actor, now))
 	case board.ReviewAbandonRequest:
-		return ret(newReviewRunChangedEvent(p.info, "abandoned", req.RunID, meta.role, meta.batchID, groupID, ids, generation, scope.origin, actor, now))
+		return ret(newReviewRunChangedEvent(p.info, "abandoned", req.RunID, meta.role, meta.batchID, ids, generation, scope.origin, actor, now))
 	case string:
 		if strings.HasPrefix(operation, "review-aggregate:") {
-			return ret(newReviewPlanUpdatedEvent(p.info, "aggregate", meta.planID, req, false, groupID, ids, generation, scope.origin, actor, now))
+			return ret(newReviewPlanUpdatedEvent(p.info, "aggregate", meta.planID, req, false, ids, generation, scope.origin, actor, now))
 		}
 		if strings.HasPrefix(operation, "review-publish:") {
-			return ret(newReviewRunChangedEvent(p.info, "published", req, meta.role, meta.batchID, groupID, ids, generation, scope.origin, actor, now))
+			return ret(newReviewRunChangedEvent(p.info, "published", req, meta.role, meta.batchID, ids, generation, scope.origin, actor, now))
 		}
 	}
 	return api.Event{}, false, nil
@@ -394,9 +331,9 @@ func (p *project) buildExecutionEvent(task api.Task, prevState string, u api.Exe
 	case api.ExecutionConfirm, api.ExecutionAdopt:
 		return newClaimConfirmedEvent(p.info, task, u.Action, claim, origin, actor, now)
 	case api.ExecutionRelease:
-		return newClaimReleasedEvent(p.info, task.TaskID, board.TaskGroupFrom(task.Text), prevState, task.State, task.Revision, claim, cmp.Or(u.Reason, u.Decision, "release"), origin, actor, now)
+		return newClaimReleasedEvent(p.info, task.TaskID, prevState, task.State, task.Revision, claim, cmp.Or(u.Reason, u.Decision, "release"), origin, actor, now)
 	case api.ExecutionRollback:
-		return newClaimReleasedEvent(p.info, task.TaskID, board.TaskGroupFrom(task.Text), prevState, task.State, task.Revision, claim, cmp.Or(sanitizedReason, "rollback"), origin, actor, now)
+		return newClaimReleasedEvent(p.info, task.TaskID, prevState, task.State, task.Revision, claim, cmp.Or(sanitizedReason, "rollback"), origin, actor, now)
 	default:
 		return newClaimUpdatedEvent(p.info, task, u.Action, claim, origin, actor, now)
 	}
@@ -439,34 +376,6 @@ func (p *project) stageResidualLedgerEvent(tx *board.Tx, scope receiptScope, ope
 	if kind, ok := strings.CutPrefix(operation, "residual-accept-"); ok && kind != "" && len(res.Records) > 0 {
 		ev, err := newResidualLedgerEvent(p.info, api.EventTypeResidualAccepted, kind, res.Records, true, scope.origin, actor, now)
 		return p.stageSingleEvent(tx, ev, err)
-	}
-	return nil
-}
-
-func (p *project) stageGroupWriteEvent(tx *board.Tx, scope receiptScope, operation, group string, generation uint64, request any, cp board.CoordinatorCheckpoint, clientID string) error {
-	actor, now := scope.eventActor(validClientID(clientID)), p.server.now()
-	switch req := request.(type) {
-	case api.GroupReconcile:
-		ev, err := newGroupReconciledEvent(p.info, "reconcile", group, generation, "", cp, scope.origin, actor, now)
-		return p.stageSingleEvent(tx, ev, err)
-	case api.GroupRecover:
-		ev, err := newGroupReconciledEvent(p.info, "recover_owned", group, generation, req.Request.Member, cp, scope.origin, actor, now)
-		return p.stageSingleEvent(tx, ev, err)
-	case board.CoordinatorRemoveMember:
-		var outbox outboxCollector
-		remEv, err := newGroupMemberRemovedEvent(p.info, group, generation, req.Member, req.Reason, scope.origin, actor, now)
-		if err != nil {
-			return err
-		}
-		outbox.add(remEv)
-		if staged, snapErr := tx.Snapshot(req.Member); snapErr == nil {
-			docEv, err := newTaskDocumentUpdatedEvent(p.info, staged.Entry.TaskID, board.TaskGroupFrom(staged.Text), staged.Entry.State, staged.Revision, 0, "spec.md", digest(staged.Text), true, scope.origin, actor, now)
-			if err != nil {
-				return err
-			}
-			outbox.add(docEv)
-		}
-		return outbox.stage(p, tx)
 	}
 	return nil
 }

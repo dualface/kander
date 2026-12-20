@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -130,7 +131,6 @@ type UpdateOptions struct {
 	Text             string
 	ExpectedRevision uint64
 	ContractDecision string
-	Authorization    ExecutionAuthorization
 }
 
 var managedFields = []string{FieldOwner, FieldSession, FieldWindow, FieldStartedAt, FieldFinishedAt, FieldResult, FieldLanguage, FieldCreatedAt, FieldSubmitter, FieldRequest, FieldAssignee, FieldDecisionMode, "REVISION", "OPERATION_ID", "EXECUTION_EPOCH", "DISPATCH_ID", "REVIEWS"}
@@ -309,15 +309,12 @@ func (tx *Tx) UpdateDocumentFull(id string, o UpdateOptions) error {
 			o.Text = lfLineEndings(o.Text)
 			o.Text = normalizeLegacyInput(o.Text, s.legacy)
 		}
-		execErr := tx.requireExecution(s, o.Authorization, true)
-		var wrapErr, pathErr error
+		execErr := tx.requireFullExecution(s)
+		var pathErr error
 		if execErr == nil {
-			wrapErr = tx.validateWrapUpUpdate(s, o)
-		}
-		if execErr == nil && wrapErr == nil {
 			_, pathErr = documentPath(s.Entry, o.Document)
 		}
-		if err = checkPutDocumentPathGuard(s, o.Document, o.ContractDecision != "", execErr, wrapErr, pathErr); err != nil {
+		if err = checkPutDocumentPathGuard(s, o.Document, o.ContractDecision != "", execErr, nil, pathErr); err != nil {
 			return err
 		}
 		text := o.Text
@@ -331,9 +328,9 @@ func (tx *Tx) UpdateDocumentFull(id string, o UpdateOptions) error {
 			if version.ContractFrozen && state == "backlog" {
 				state = "frozen"
 			}
-			specErr = rejectCheckpointedRegroup(tx, s.Text, text)
-			if specErr == nil {
-				specErr = rejectReviewedRegroup(tx, s, text)
+			specErr = CheckRetiredSpec(id, text)
+			if specErr == nil && !slices.Equal(fieldLines(s.Text, FieldTaskGroup), fieldLines(text, FieldTaskGroup)) {
+				specErr = kanbanError("board.groups_retired")
 			}
 			if specErr == nil {
 				specErr = rejectFrozenHandoffMutation(tx, s, text)
@@ -376,43 +373,6 @@ func lfLineEndings(text string) string {
 	return strings.ReplaceAll(text, "\r\n", "\n")
 }
 
-func rejectCheckpointedRegroup(tx *Transaction, before, after string) error {
-	old, next := TaskGroupFrom(before), TaskGroupFrom(after)
-	if old == next {
-		return nil
-	}
-	for _, group := range []string{old, next} {
-		if !validDispatchID(group) {
-			continue
-		}
-		exists, err := tx.hasGroupFile(group, "checkpoint.json")
-		if err != nil {
-			return err
-		}
-		if exists {
-			return withUpdateHint(kanbanError("board.update_group_checkpointed", group), "board.update_hint_group_checkpointed")
-		}
-	}
-	return nil
-}
-
-func rejectReviewedRegroup(tx *Transaction, s Snapshot, after string) error {
-	if s.Entry.State == "archived" || TaskGroupFrom(s.Text) == TaskGroupFrom(after) {
-		return nil
-	}
-	if p, planned, err := readTaskPlan(tx, s.Entry.TaskID); err != nil {
-		return err
-	} else if planned {
-		return reviewError("cannot change TASK_GROUP of " + s.Entry.TaskID + ": card belongs to review plan " + p.PlanID)
-	}
-	if reviewed, err := memberReviewed(tx, s); err != nil {
-		return err
-	} else if reviewed {
-		return reviewError("cannot change TASK_GROUP of " + s.Entry.TaskID + ": card has review run records")
-	}
-	return nil
-}
-
 func appendRecordSection(text, heading, record string) string {
 	re := regexp.MustCompile(`(?m)^## ` + regexp.QuoteMeta(heading) + `[ \t\r]*$`)
 	at := re.FindStringIndex(text)
@@ -424,4 +384,14 @@ func appendRecordSection(text, heading, record string) string {
 		end = at[1] + next[0]
 	}
 	return strings.TrimRight(text[:end], "\n") + "\n\n" + record + "\n\n" + text[end:]
+}
+
+func contractDecisionRecord(decision string, before, after map[string]string) string {
+	record := struct {
+		At            string `json:"at"`
+		Decision      string `json:"decision"`
+		Before, After map[string]string
+	}{nowStamp(), decision, before, after}
+	b, _ := json.MarshalIndent(record, "", "  ")
+	return "```json\n" + string(b) + "\n```"
 }

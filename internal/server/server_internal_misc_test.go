@@ -217,30 +217,24 @@ func TestTaskListFiltersSearchAndKeysetPagination(t *testing.T) {
 	testassert.NoErr(t, err)
 
 	p := c.Project(info.ID)
-	makeTask := func(slug, title, submitter, assignee, group string) api.Task {
+	makeTask := func(slug, title, submitter, assignee string) api.Task {
 		t.Helper()
 		task, err := p.NewTask(t.Context(), "", api.NewTask{Type: "feature", Slug: slug, Title: title, Submitter: submitter})
 		testassert.NoErr(t, err)
 
-		if group != "" {
-			text := strings.Replace(task.Text, "- TASK_GROUP:", "- TASK_GROUP: "+group, 1)
-			task, err = p.PutDocument(t.Context(), "", task.TaskID, api.Document{Path: "spec.md", Text: text, ExpectedRevision: task.Revision}, nil)
-			testassert.NoErr(t, err)
-		}
 		if assignee != "" {
 			task, err = p.Assign(t.Context(), "", task.TaskID, api.Assign{Assignee: assignee})
 			testassert.NoErr(t, err)
 		}
 		return task
 	}
-	const group = "20261125-release-group"
-	chinese := makeTask("login-zh", `登录页改版 "100%_done"`, "lin", "mika", group)
-	english := makeTask("login-en", "Redesign the Login page", "lin", "mika", "")
-	other := makeTask("other", "Shipping times", "lee", "max", group)
+	chinese := makeTask("login-zh", `登录页改版 "100%_done"`, "lin", "mika")
+	english := makeTask("login-en", "Redesign the Login page", "lin", "mika")
+	other := makeTask("other", "Shipping times", "lee", "max")
 	testassert.NoErr(t, testassert.ErrOf(p.SetDecisionMode(t.Context(), "", other.TaskID, api.SetDecisionMode{Mode: api.DecisionModeAssignee})))
 
-	zulu := makeTask("zulu", "Console login", "lee", "", "")
-	differentState := makeTask("trash", "Obsolete login screen", "lee", "", "")
+	zulu := makeTask("zulu", "Console login", "lee", "")
+	differentState := makeTask("trash", "Obsolete login screen", "lee", "")
 	testassert.NoErr(t, testassert.ErrOf(p.Move(t.Context(), "", differentState.TaskID, api.Move{State: "trash", Result: "trashed", Reason: "test", Decision: "discard fixture"}, nil)))
 
 	for _, tc := range []struct {
@@ -250,15 +244,13 @@ func TestTaskListFiltersSearchAndKeysetPagination(t *testing.T) {
 	}{
 		{"assignee", api.TaskListOptions{Assignee: "mika"}, []string{chinese.TaskID, english.TaskID}},
 		{"submitter", api.TaskListOptions{Submitter: "lin"}, []string{chinese.TaskID, english.TaskID}},
-		{"group", api.TaskListOptions{Group: group}, []string{chinese.TaskID, other.TaskID}},
-		{"assignee mode", api.TaskListOptions{DecisionMode: api.DecisionModeAssignee, Group: group}, []string{other.TaskID}},
-		{"leader mode", api.TaskListOptions{DecisionMode: api.DecisionModeLeader, Group: group}, []string{chinese.TaskID}},
+		{"assignee mode", api.TaskListOptions{DecisionMode: api.DecisionModeAssignee}, []string{other.TaskID}},
 		{"english substring", api.TaskListOptions{State: "backlog", Search: "OGiN"}, []string{english.TaskID, zulu.TaskID}},
 		{"chinese trigram", api.TaskListOptions{Search: "登录页"}, []string{chinese.TaskID}},
 		{"short substring", api.TaskListOptions{Search: "登录"}, []string{chinese.TaskID}},
 		{"literal FTS query", api.TaskListOptions{Search: `"100%_`}, []string{chinese.TaskID}},
 		{"literal LIKE wildcards", api.TaskListOptions{Search: "%_"}, []string{chinese.TaskID}},
-		{"combined", api.TaskListOptions{State: "backlog", Assignee: "mika", Submitter: "lin", Group: group, Search: "登录页"}, []string{chinese.TaskID}},
+		{"combined", api.TaskListOptions{State: "backlog", Assignee: "mika", Submitter: "lin", Search: "登录页"}, []string{chinese.TaskID}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out, err := p.ListWithOptions(t.Context(), tc.query)

@@ -17,6 +17,7 @@ import (
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/hooks"
 )
 
 const retiredFormat = "retired-groups-v1"
@@ -234,13 +235,25 @@ func NewRetirementCommand() *cobra.Command {
 	return c
 }
 
-func (s *Server) minimumProtocol() int {
-	if s.groupsRetired {
-		return api.RetirementProtocolVersion
+func (s *Server) requireRetiredRegistry() error {
+	_, sealed, err := readRegistryState(s.data)
+	if err != nil || sealed {
+		return err
 	}
-	return api.MinProtocolVersion
+	entries, err := fs.ListDirectory(s.data, s.data)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		switch entry.Name {
+		case hooks.HooksDirName, "server.lock", "server.log", "server.log.1.gz", "startup-progress.json":
+		default:
+			return errors.New(config.Text("retirement.required"))
+		}
+	}
+	return writeRegistryState(s.data, registry{}, true)
 }
 
-func retiredOperation() error {
-	return apiError(api.CodeProtocolIncompatible, "legacy group execution and orchestration are retired")
+func retiredOperation() *api.Error {
+	return apiError(api.CodeProtocolIncompatible, config.Text("board.groups_retired"))
 }

@@ -199,7 +199,7 @@ func TestExpiredLeaseNeedsExplicitTakeoverAndFencesTheOldExecution(t *testing.T)
 	testassert.NoErr(t, err)
 
 	old := client.Claim{Token: grant.Token, Generation: grant.Claim.Generation}
-	request, err := b.CreateRequest(t.Context(), "", task.TaskID, api.NewCollabRequest{Kind: api.RequestFix, Message: "fix it", TargetGeneration: 1})
+	request, err := b.CreateRequest(t.Context(), "", task.TaskID, api.NewCollabRequest{Kind: api.RequestReview, Message: "fix it", TargetGeneration: 1})
 	testassert.NoErr(t, err)
 
 	takeover := api.ClaimRequest{BranchMode: "main-develop", ClientID: "host-b", ExecutionID: "exec-b2", Owner: "codex", Decision: "user:takeover", ExpectedGeneration: 1}
@@ -243,9 +243,9 @@ func TestRequestsAreAnsweredByTheHolder(t *testing.T) {
 	grant, err := claim(t, a, task.TaskID, "host-a")
 	testassert.NoErr(t, err)
 
-	_, err = b.CreateRequest(t.Context(), "", task.TaskID, api.NewCollabRequest{Kind: api.RequestSync, Message: "sync", TargetGeneration: 7})
+	_, err = b.CreateRequest(t.Context(), "", task.TaskID, api.NewCollabRequest{Kind: api.RequestNote, Message: "sync", TargetGeneration: 7})
 	expectCode(t, err, api.CodeLeaseInvalid)
-	r, err := b.CreateRequest(t.Context(), "", task.TaskID, api.NewCollabRequest{Kind: api.RequestSync, Message: "sync", TargetGeneration: 1})
+	r, err := b.CreateRequest(t.Context(), "", task.TaskID, api.NewCollabRequest{Kind: api.RequestNote, Message: "sync", TargetGeneration: 1})
 	testassert.NoErr(t, err)
 
 	_, err = b.AnswerRequest(t.Context(), "", task.TaskID, r.ID, api.CollabAnswer{Status: api.RequestDone}, client.Claim{})

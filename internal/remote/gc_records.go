@@ -278,16 +278,15 @@ func (r *gcRun) collectEvidenceRefs(ctx context.Context) {
 		return
 	}
 	prefix := evidenceHeads(r.s.Info.ID)
-	tasks, groups := map[string]bool{}, map[string]bool{}
+	tasks := map[string]bool{}
 	integrations := false
 	for _, ref := range refs {
 		first, _, _ := strings.Cut(strings.TrimPrefix(ref, prefix), "/")
 		if first == "integrations" {
 			integrations = true
 		} else if task, ok := r.terminalTask(first); ok {
-			tasks[first] = true
-			if task.TaskGroup != "" {
-				groups[task.TaskGroup] = true
+			if task.TaskGroup == "" {
+				tasks[first] = true
 			}
 		}
 	}
@@ -297,7 +296,7 @@ func (r *gcRun) collectEvidenceRefs(ctx context.Context) {
 			switch {
 			case !gcTerminalState(task.State):
 			case task.TaskGroup != "":
-				groups[task.TaskGroup] = true
+
 			default:
 				tasks[task.TaskID] = true
 			}
@@ -309,13 +308,6 @@ func (r *gcRun) collectEvidenceRefs(ctx context.Context) {
 			return r.s.Project.TaskEvidenceCleanup(ctx, task)
 		}, func(ctx context.Context) EvidenceCleanupReport {
 			return r.s.cleanTaskEvidenceFor(ctx, task, dir, r.evidenceOptions())
-		})
-	}
-	for _, group := range slices.Sorted(maps.Keys(groups)) {
-		r.evidenceScope(ctx, refs, counted, func(ctx context.Context) (api.EvidenceCleanup, error) {
-			return r.s.Project.GroupEvidenceCleanup(ctx, group)
-		}, func(ctx context.Context) EvidenceCleanupReport {
-			return r.s.cleanGroupEvidenceFor(ctx, group, dir, r.evidenceOptions())
 		})
 	}
 	remaining := map[string]bool{}

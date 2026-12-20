@@ -82,7 +82,7 @@ func TestStandaloneLegacyGroupPrerequisiteExpansion(t *testing.T) {
 		makeReady(t, filepath.Join(root, "backlog", id, "spec.md"))
 		mustCmd(t, func() int { return moveCard(id, "todo") }, "todo", id)
 	}
-	setMeta(t, filepath.Join(root, "todo", member, "spec.md"), "- TASK_GROUP:\n", "- TASK_GROUP: "+groupID+"\n")
+	setMeta(t, filepath.Join(root, "todo", member, "spec.md"), "- LANGUAGE:", "- TASK_GROUP: "+groupID+"\n- LANGUAGE:")
 	setMeta(t, filepath.Join(root, "todo", consumer, "spec.md"), "## DISCUSSION\n\n", "## DISCUSSION\n\n```text\nPREREQUISITES: "+groupID+"\n```\n\n")
 
 	scanned, err := Scan(root)

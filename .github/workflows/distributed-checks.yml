@@ -1,9 +1,5 @@
 name: distributed-checks
 
-# The daily checks of v2: formatting, vet and the build for the three platforms,
-# and the platform-neutral tests. The full test suite, with the operating-system
-# tests of macOS and Windows, runs in release-gate.yml before a release; see the
-# "Test Commands" section of AGENTS.md.
 on:
   push:
     branches: [v2, v2-distributed-execution]
@@ -11,7 +7,6 @@ on:
     branches: [v2]
   workflow_dispatch:
 
-# Isolate runs using canonical macOS paths from earlier CI settings.
 concurrency:
   group: distributed-canonical-temp-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/v2' }}
@@ -20,23 +15,19 @@ permissions:
   contents: read
 
 jobs:
-  large-roster:
-    name: Full 257-contributor delivery
+  retirement-boundary:
+    name: Upgrade, standalone execution and handoff
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version: '1.27.3'
-      - name: Review, reserve and complete every contributor
+      - name: Check the migration boundary and preserved workflows
         run: |
-          mkdir -p "$RUNNER_TEMP/roster-build"
-          roster_tmp=$(mktemp -d /dev/shm/kander-roster.XXXXXX)
-          trap 'rm -rf "$roster_tmp"' EXIT
-          export GOTMPDIR="$RUNNER_TEMP/roster-build" TMPDIR="$roster_tmp"
-          go test -tags kander_large_roster -list '^TestLargeReviewRosterRequiresEveryHolder$' ./internal/server | grep -Fx TestLargeReviewRosterRequiresEveryHolder
-          go test -tags kander_large_roster -count=1 -timeout=40m -run '^TestLargeReviewRosterRequiresEveryHolder$' ./internal/server
+          go test -list '^TestRetirement' ./internal/server | grep -E '^TestRetirement'
+          go test -count=1 -timeout=10m -run '^TestRetirement' ./internal/server
 
   basic:
     name: Basic checks
@@ -60,14 +51,6 @@ jobs:
           fi
       - name: Check workflow entry coverage against registered routes
         run: go test ./server -run "^TestWorkflowEntryCoverageMatchesRoutes$" -count=1
-      # The repository has no cgo, so vet and the build of every platform run
-      # here. vet type-checks the test files too, so a test that does not
-      # compile on macOS or Windows fails in this step. The platform-neutral
-      # tests are the packages scripts/platform-test-packages.sh classifies as
-      # platform-neutral: their result does not depend on the platform. The four
-      # commands run at the same time, because each alone leaves cores idle
-      # (run 46132402448 took 160 s for the three vets and 113 s for the tests
-      # one after the other); each log is printed when all have ended.
       - name: Static analysis (linux, darwin, windows) and platform-neutral tests
         run: |
           packages=()
@@ -109,8 +92,6 @@ jobs:
       - name: Plugin tests
         working-directory: integrations/kander-dsh
         run: node --test "test/*.test.mjs"
-      # scripts/sync-winget.sh runs only after a release tag; check its
-      # manifests and channel choice here with fake checksums, offline.
       - name: WinGet manifest template
         run: |
           set -euo pipefail

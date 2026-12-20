@@ -211,13 +211,7 @@ func requireNoStrayBatch(tx *Transaction, ids []string, batchID string) error {
 			return reviewError(t("board.review_batch_outside_plan", batchID, id, p.PlanID))
 		}
 	}
-	group, free, _, parallel, _, err := groupPlanFacts(tx, ReviewPlan{TaskIDs: ids})
-	if err != nil {
-		return err
-	}
-	if group != "" && !free {
-		return parallelGroupPlanRefusal(group, parallel)
-	}
+
 	return nil
 }
 
@@ -382,43 +376,18 @@ func dropPlanBatches(tx *Transaction, pk *planKernel, p *ReviewPlan, ids []strin
 			}
 		}
 	}
-	groupFree, noUnplannedRuns := true, true
-	var reopenRefusal error
-	if p.Sealed && trailing {
-		group, free, _, parallel, unplanned, err := groupPlanFacts(tx, *p)
-		if err != nil {
-			return err
-		}
-		if !free {
-			groupFree = false
-			reopenRefusal = parallelGroupPlanRefusal(group, parallel)
-		} else if len(unplanned) > 0 {
-
-			batch, memberID, _, err := unplannedReviewRunMember(tx, ReviewPlan{}, unplanned, true, false)
-			if err != nil {
-				return err
-			}
-			if batch != "" {
-				noUnplannedRuns = false
-				reopenRefusal = reviewError(fmt.Sprintf("drop_batches cannot reopen sealed plan %s: unplanned execution batch %s for unplanned group member %s", p.PlanID, batch, memberID))
-			}
-		}
-	}
 	drop := reviewplan.Drop{
 		N:               uint64(n),
 		Cas:             true,
 		Trailing:        trailing,
-		GroupFree:       groupFree,
-		NoUnplannedRuns: noUnplannedRuns,
+		GroupFree:       true,
+		NoUnplannedRuns: true,
 	}
 	if advanced {
 		drop.WithoutRuns, drop.RetainRoles = !reviewed, decision == ""
 	}
 	if !pk.step(drop) {
-		if reopenRefusal != nil && (refusal == nil || (advanced && !reviewed && decision == "")) {
-			return reopenRefusal
-		}
-		return firstError(refusal, reopenRefusal, reviewError("drop_batches refused"))
+		return firstError(refusal, reviewError("drop_batches refused"))
 	}
 	var before, after []*memberKernel
 	takes := map[string]bool{}

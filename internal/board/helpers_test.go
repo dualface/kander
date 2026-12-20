@@ -1,7 +1,6 @@
 package board
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -27,16 +26,6 @@ func openMemStore(t testing.TB, clock ...time.Time) *Store {
 	return store
 }
 
-func mustStoreWrite(t testing.TB, s *Store, fn func(*Tx) error) {
-	t.Helper()
-	testassert.NoErr(t, s.Write(t.Context(), fn))
-}
-
-func mustStoreRead(t testing.TB, s *Store, fn func(*ReadTx) error) {
-	t.Helper()
-	testassert.NoErr(t, s.Read(t.Context(), fn))
-}
-
 func memBoard(t *testing.T) string {
 	t.Helper()
 	root := fmt.Sprintf("/mem-board/%d", memoryStoreSeq.Add(1))
@@ -55,7 +44,7 @@ func fixtureWrite(root string, entry Entry, text string) error {
 		if err != nil {
 			return err
 		}
-		if err = tx.requireExecution(s, entry.Version.authorization, false); err != nil {
+		if err = tx.requireFullExecution(s); err != nil {
 			return err
 		}
 		if err = tx.requireFullExecution(s); err != nil {
@@ -155,25 +144,6 @@ func loadBoardCmd() int {
 	return reportCard(err)
 }
 
-func endDispatchCmd(verb, task, id string, revision uint64, reason, decision string) int {
-	root, err := BoardRoot()
-	if err != nil {
-		return reportCard(err)
-	}
-	state := DispatchFailed
-	if verb == "cancel" {
-		state = DispatchCancelled
-	}
-	var decisions []string
-	if decision != "" {
-		if strings.TrimSpace(decision) == "" {
-			return reportCard(fmt.Errorf("blank decision"))
-		}
-		decisions = append(decisions, decision)
-	}
-	return reportCard(EndDispatch(root, task, id, revision, state, reason, decisions...))
-}
-
 func readCardDocumentForTest(root, id, name string) (Snapshot, string, error) {
 	id, err := NormalizeTaskID(id)
 	if err != nil {
@@ -244,15 +214,6 @@ func requireBoardCode(t *testing.T, err error, code string, msg ...any) *Error {
 	return e
 }
 
-func requireBlockedErr(t *testing.T, err error, want ...string) *CoordinatorBlockedError {
-	t.Helper()
-	b := testassert.ErrAs[*CoordinatorBlockedError](t, err)
-	for _, part := range want {
-		testassert.Contains(t, err.Error(), part)
-	}
-	return b
-}
-
 func requireNotExist(t *testing.T, path string, msg ...any) {
 	t.Helper()
 	testassert.ErrIs(t, boardStatErr(path), os.ErrNotExist, msg...)
@@ -276,16 +237,6 @@ func mustReadBatch(t *testing.T, root, id string) ReviewBatch {
 func mustReadBatchView(t *testing.T, root, id string) ReviewBatchView {
 	t.Helper()
 	v, err := ReadReviewBatchView(root, id)
-	return testassert.Must(t, v, err)
-}
-func mustReadDispatch(t *testing.T, root, taskID, id string) Dispatch {
-	t.Helper()
-	v, err := ReadDispatch(root, taskID, id)
-	return testassert.Must(t, v, err)
-}
-func mustReadCheckpoint(t *testing.T, root, groupID string) CoordinatorCheckpoint {
-	t.Helper()
-	v, err := ReadCoordinatorCheckpoint(root, groupID)
 	return testassert.Must(t, v, err)
 }
 func mustReadRun(t *testing.T, root, runID string) ReviewRun {
@@ -348,16 +299,6 @@ func mustCloseNA(t *testing.T, root, batch string) {
 	t.Helper()
 	testassert.NoErr(t, testassert.ErrOf(deadEndClose(t, root, batch, map[string]ReviewRoleConclusion{}, nil)))
 }
-func mustReconcile(t *testing.T, root string, r CoordinatorReconcile, verify func(context.Context, CoordinatorGitFacts) error) CoordinatorCheckpoint {
-	t.Helper()
-	v, err := ReconcileCoordinator(t.Context(), root, r, verify)
-	return testassert.Must(t, v, err)
-}
-func mustClaim(t *testing.T, root string, claim CoordinatorClaim) CoordinatorCheckpoint {
-	t.Helper()
-	v, err := ClaimCoordinator(t.Context(), root, claim)
-	return testassert.Must(t, v, err)
-}
 func seedGateBoard(t *testing.T, slug string, reqs map[string]string) (string, string, ReviewPlan) {
 	t.Helper()
 	root := memBoard(t)
@@ -373,13 +314,52 @@ func seedGateCards(t *testing.T, reqs map[string]string, slugs ...string) (strin
 	}
 	return root, ids, gatePlan(t, root, ids, reqs)
 }
-func mustReauthorize(t *testing.T, root, taskID, id string, rev uint64, evidence ...WrapUpExitEvidence) Dispatch {
-	t.Helper()
-	v, err := ReauthorizeDispatch(root, taskID, id, rev, evidence...)
-	return testassert.Must(t, v, err)
-}
 func mustPublishDisposition(t *testing.T, root, batch string) ReviewBatchView {
 	t.Helper()
 	v, err := PublishReviewDisposition(root, batch)
 	return testassert.Must(t, v, err)
+}
+
+func staleReclaim(t *testing.T, root, id string) {
+	t.Helper()
+	s := transactionSnapshot(t, root, id)
+	text, err := NewClaimMetadata(s.Text)
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, WithTransaction(root, LockScope{Tasks: []string{id}, ExclusiveBoard: true}, func(tx *Transaction) error {
+		if e := tx.Put(id, "spec.md", text); e != nil {
+			return e
+		}
+		if s.Entry.State == "working" {
+			return nil
+		}
+		return tx.Relocate(id, "working")
+	}))
+}
+
+func dispatchCard(t *testing.T, root, slug string) Snapshot {
+	t.Helper()
+	s := transactionCard(t, root, slug, false)
+	text := readyText(s)
+	text = strings.Replace(text, "- TASK_BRANCH:", "- TASK_BRANCH: dispatch-test", 1)
+	text = strings.ReplaceAll(text, "<FILL_IN>", "fixture")
+	updateSnapshot(t, root, s, text)
+	for _, state := range []string{"todo", "working", "review"} {
+		mustMoveEntry(t, root, transactionSnapshot(t, root, s.Entry.TaskID).Entry, state)
+	}
+	return transactionSnapshot(t, root, s.Entry.TaskID)
+}
+
+func useEnglish(t *testing.T) {
+	t.Helper()
+	english(t)
+}
+
+func coordinatorTodo(t *testing.T, root, slug string) Snapshot {
+	t.Helper()
+	s := transactionCard(t, root, slug, false)
+	text := strings.ReplaceAll(readyText(s), "<FILL_IN>", "fixture")
+
+	text = strings.Replace(text, "- TASK_BRANCH:", "- TASK_BRANCH: coordinator-cycle-test", 1)
+	updateSnapshot(t, root, s, text)
+	return mustMoveID(t, root, s.Entry.TaskID, "todo")
 }

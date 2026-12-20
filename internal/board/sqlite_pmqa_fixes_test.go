@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/dualface/kander/v2/internal/testassert"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 func writeFile(t *testing.T, path, content string) {
@@ -106,188 +107,6 @@ func TestSQLiteReviewClosureDoneGateAndIdempotentPublish(t *testing.T) {
 	}))
 }
 
-func TestSQLiteDispatchEvidenceTakeoverAdoptAndCoordinator(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	store := openMemStore(t)
-
-	now := time.Date(2026, 12, 15, 14, 30, 0, 0, time.UTC)
-	store.WithClock(func() time.Time { return now })
-
-	groupID := "20261215-strict-coord-group"
-	taskID := "20261215-strict-member-task"
-	baseSHA := strings.Repeat("a", 40)
-	targetSHA := strings.Repeat("b", 40)
-	fixSHA := strings.Repeat("c", 40)
-	findingReport := []byte("```kander-findings\n{\"FINDINGS\":[{\"id\":\"PMQA-01\",\"tier\":\"blocking\",\"text\":\"Fix bug\",\"evidence\":\"file.go:1\"}],\"NON_BLOCKING\":[]}\n```\n")
-
-	testassert.NoErr(t, store.Write(ctx, func(tx *Tx) error {
-		spec := testCardSpec("Strict Member", groupID)
-		spec = strings.Replace(spec, "## SUMMARY", "## SUMMARY\n\nSummary ready.", 1)
-		testassert.NoErr(t, tx.PutTaskRaw(taskID, "todo", 1, "op-1", true, spec, "null"))
-
-		cp, err := tx.ClaimCoordinator(CoordinatorClaim{GroupID: groupID, Owner: "coord", Token: "tok-strict", Basis: "claim", Members: []string{taskID}})
-
-		testassert.NoErr(t, err)
-
-		startSnap, startRec, err := tx.BeginTaskStart(taskID, TaskStartInput{Owner: "agent-1", Session: "sess-1", Window: "win-1"})
-
-		testassert.NoErr(t, err)
-		testassert.Eq(t, startRec.Status, ExecutionPending, "expected pending start, got %s", startRec.Status)
-
-		startFence := ExecutionFence{RecordID: startRec.ID, Cycle: startRec.Cycle, launcher: true}
-
-		testassert.NoErr(t, testassert.ErrOf(tx.RecordExecutionBranch(taskID, "kander-task/p/m1/g1")))
-		testassert.NoErr(t, testassert.ErrOf(tx.MoveTask(taskID, "review", MoveOptions{})))
-		testassert.Err(t, testassert.ErrOf(tx.PrepareDispatch(DispatchInput{ID: "disp-unfinished", TaskID: taskID, Kind: "sync", Message: "blocked by unfinished start", Base: baseSHA})), "expected PrepareDispatch on unfinished start to fail")
-
-		if _, _, _, err := tx.BeginTakeover(taskID, TakeoverInput{Owner: "agent-2", Session: "sess-2", Window: "win-2"}, startFence); err == nil {
-			t.Fatal("expected BeginTakeover on unfinished start without decision to fail")
-		}
-		testassert.Err(t, testassert.ErrOf3(tx.AdoptExecution(startSnap, "user approved adoption", ExecutionFence{RecordID: "wrong-fence", Cycle: startRec.Cycle})), "expected AdoptExecution with wrong fence to fail")
-
-		revBeforeAdopt, err := tx.Snapshot(taskID)
-		testassert.NoErr(t, err)
-		adoptedSnap, adoptedRec, err := tx.AdoptExecution(revBeforeAdopt, "user approved adoption", startFence)
-		testassert.NoErr(t, err)
-		testassert.False(t, adoptedRec.ID != startRec.ID || adoptedRec.Status != ExecutionRunning || adoptedSnap.Revision != revBeforeAdopt.Revision, "unexpected adopt result: rec=%+v rev %d->%d", adoptedRec, revBeforeAdopt.Revision, adoptedSnap.Revision)
-
-		takenSnap, takenRec, takenFence, err := tx.BeginTakeover(taskID, TakeoverInput{Owner: "agent-2", Session: "sess-2", Window: "win-2", Decision: "user takeover"}, ExecutionFence{RecordID: adoptedRec.ID, Cycle: adoptedRec.Cycle})
-
-		testassert.NoErr(t, err)
-		testassert.False(t, takenRec.Kind != ExecutionTakeover || takenRec.Status != ExecutionPending || takenRec.PreviousID != adoptedRec.ID || takenFence.RecordID != takenRec.ID, "unexpected takeover record: rec=%+v fence=%+v", takenRec, takenFence)
-
-		if _, found, err := tx.ReadGroupDocument(taskStartGroup, taskID+"/"+adoptedRec.ID+"/handed-off.json"); err != nil || !found {
-			t.Fatalf("expected retired handed-off.json for %s, found=%v err=%v", adoptedRec.ID, found, err)
-		}
-		testassert.NoErr(t, testassert.ErrOf(tx.ConfirmTaskStart(taskID, takenRec.ID, "win-2", nil)))
-
-		testassert.NoErr(t, testassert.ErrOf(tx.RecordExecutionBranch(taskID, "kander-task/p/m1/g1")))
-		curSnap, err := tx.Snapshot(taskID)
-		testassert.NoErr(t, err)
-		_ = takenSnap
-
-		if cpBlocked, err := tx.ReconcileCoordinator(ctx, CoordinatorReconcile{GroupID: groupID, ExpectedRevision: cp.Revision, Authority: cp.Authority, Members: map[string]CoordinatorObservation{taskID: {Revision: curSnap.Revision, DeliveryCommit: targetSHA}}}, nil); err != nil {
-			return err
-		} else if len(cpBlocked.BlockedMembers()) != 1 {
-			t.Fatalf("expected member blocked when delivery has no Git verifier, got %+v", cpBlocked.Members[taskID])
-		} else {
-			cp = cpBlocked
-		}
-		testassert.Err(t, testassert.ErrOf(tx.RecoverCoordinator(CoordinatorRecover{GroupID: groupID, Member: taskID, ExpectedRevision: cp.Revision, ExpectedEpoch: cp.Authority.Epoch, Decision: "user reset", Reason: "reset active member"}, curSnap.Revision+99)), "expected RecoverCoordinator with wrong observed revision to fail")
-
-		cpReset, err := tx.RecoverCoordinator(CoordinatorRecover{GroupID: groupID, Member: taskID, ExpectedRevision: cp.Revision, ExpectedEpoch: cp.Authority.Epoch, Decision: "user reset", Reason: "reset active member"}, curSnap.Revision)
-
-		testassert.NoErr(t, err)
-		testassert.False(t, cpReset.Members[taskID].Confirmed != nil || cpReset.Members[taskID].State != "working" || len(cpReset.Recoveries) != 1 || cpReset.Recoveries[0].Mode != RecoverReset, "expected active member recovery to use reset mode, got member=%+v rec=%+v", cpReset.Members[taskID], cpReset.Recoveries)
-
-		cp = cpReset
-
-		testassert.NoErr(t, testassert.ErrOf(tx.RecordExecutionBranch(taskID, "kander-task/p/m1/g1")))
-		testassert.NoErr(t, testassert.ErrOf(tx.MoveTask(taskID, "review", MoveOptions{})))
-		plan := ReviewPlan{
-			Schema:  1,
-			PlanID:  "sc-plan-1",
-			Author:  "coord",
-			Basis:   "fix dispatch",
-			CWD:     "/repo",
-			TaskIDs: []string{taskID},
-			Batches: []ReviewPlanBatch{{BatchID: "sc-b1", TaskIDs: []string{taskID}, Base: baseSHA, TargetCommit: targetSHA, Requirements: map[string]string{"PMQA": "required", "Security": "N/A: repo exception"}}},
-		}
-		testassert.NoErr(t, testassert.ErrOf(tx.CreateReviewPlan(plan, nil)))
-		run, _, err := tx.PrepareReviewRun(ReviewInput{RunID: "sc-run-1", BatchID: "sc-b1", TaskIDs: []string{taskID}, TaskGroup: groupID, Role: "PMQA", ReportLanguage: "en", Base: baseSHA, Commit: targetSHA}, map[string][]byte{"prompt.txt": []byte("p")}, "2.0.0")
-		testassert.NoErr(t, err)
-		run.ExecutionStatus = "ok"
-		testassert.NoErr(t, testassert.ErrOf(tx.FinalizeReviewRun(run, findingReport, nil)))
-		testassert.NoErr(t, testassert.ErrOf(tx.PublishReviewRun("sc-run-1")))
-		testassert.NoErr(t, tx.AssignReviewFindings(ReviewAssignment{RunID: "sc-run-1", BatchID: "sc-b1", Author: "coord", Basis: "assign", Items: map[string][]string{"PMQA-01": {taskID}}}))
-
-		fixIn := DispatchInput{
-			ID:       "disp-fix-1",
-			TaskID:   taskID,
-			Kind:     "fix",
-			Message:  "Fix PMQA-01",
-			Base:     targetSHA,
-			Evidence: DispatchEvidence{Fix: &DispatchFixBinding{BatchID: "sc-b1", Findings: []DispatchFindingReference{{FindingRef: FindingRef{RunID: "sc-run-1", FindingID: "PMQA-01"}}}}},
-		}
-		d1, err := tx.PrepareDispatch(fixIn)
-		testassert.NoErr(t, err)
-		testassert.Eq(t, d1.Input.Evidence.Fix.Findings[0].Section, "FINDINGS", "expected Section stamped as FINDINGS, got %+v", d1.Input.Evidence.Fix)
-
-		dRetry, err := tx.PrepareDispatch(fixIn)
-		testassert.False(t, err != nil || dRetry.Input.ID != d1.Input.ID || dRetry.Authorization != d1.Authorization, "expected idempotent retry, got %+v err=%v", dRetry, err)
-
-		testassert.NoErr(t, testassert.ErrOf(tx.MoveTask(taskID, "working", MoveOptions{Authorization: d1.Authorization})))
-		testassert.NoErr(t, testassert.ErrOf(tx.MoveTask(taskID, "review", MoveOptions{Authorization: d1.Authorization, DeliveryCommit: fixSHA})))
-		sAfterFix, err := tx.Snapshot(taskID)
-		testassert.NoErr(t, err)
-		cpOK, err := tx.ReconcileCoordinator(ctx, CoordinatorReconcile{
-			GroupID:          groupID,
-			ExpectedRevision: cp.Revision,
-			Authority:        cp.Authority,
-			Members:          map[string]CoordinatorObservation{taskID: {Revision: sAfterFix.Revision, DispatchID: d1.Input.ID, Epoch: d1.Authorization.Epoch, Base: d1.Input.Base, DeliveryCommit: fixSHA}},
-		}, nil)
-		testassert.NoErr(t, err)
-		testassert.False(t, cpOK.Members[taskID].DeliveryCommit != fixSHA || cpOK.Members[taskID].Blocked != nil, "expected verified bound dispatch reconcile, member=%+v", cpOK.Members[taskID])
-
-		return nil
-	}))
-}
-
-func TestSQLitePrunePreservesActiveGroupReviewEvidence(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	store := openMemStore(t)
-
-	groupID := "20261215-prune-group"
-	memberA := "20261215-prune-a-task"
-	memberB := "20261215-prune-b-task"
-	baseSHA := strings.Repeat("a", 40)
-	targetSHA := strings.Repeat("b", 40)
-	cleanReport := []byte("```kander-findings\n{\"FINDINGS\":[],\"NON_BLOCKING\":[]}\n```\n")
-
-	testassert.NoErr(t, store.Write(ctx, func(tx *Tx) error {
-		testassert.NoErr(t, tx.PutTaskRaw(memberA, "working", 1, "op-a", true, testCardSpec("Member A", groupID), "null"))
-		testassert.NoErr(t, tx.PutTaskRaw(memberB, "working", 1, "op-b", true, testCardSpec("Member B", groupID), "null"))
-		plan := ReviewPlan{
-			Schema:  1,
-			PlanID:  "pr-plan-1",
-			Author:  "coord",
-			Basis:   "shared",
-			CWD:     "/repo",
-			TaskIDs: []string{memberA, memberB},
-			Batches: []ReviewPlanBatch{{BatchID: "pr-b1", TaskIDs: []string{memberA, memberB}, Base: baseSHA, TargetCommit: targetSHA, Requirements: map[string]string{"PMQA": "required", "Security": "N/A: repo exception"}}},
-		}
-		testassert.NoErr(t, testassert.ErrOf(tx.CreateReviewPlan(plan, nil)))
-		run, _, err := tx.PrepareReviewRun(ReviewInput{RunID: "pr-run-1", BatchID: "pr-b1", TaskIDs: []string{memberA, memberB}, Role: "PMQA", ReportLanguage: "en", Base: baseSHA, Commit: targetSHA}, map[string][]byte{"prompt.txt": []byte("p")}, "2.0.0")
-
-		testassert.NoErr(t, err)
-		run.ExecutionStatus = "ok"
-		testassert.NoErr(t, testassert.ErrOf(tx.FinalizeReviewRun(run, cleanReport, nil)))
-		testassert.NoErr(t, testassert.ErrOf(tx.PublishReviewRun("pr-run-1")))
-		testassert.NoErr(t, testassert.ErrOf(tx.MoveTask(memberA, "archived", MoveOptions{Result: "cancelled", Decision: "user-dec-1", Reason: "member cancelled"})))
-		testassert.NoErr(t, testassert.ErrOf(tx.PruneArchived()))
-		if _, found, err := tx.ReadDocument(memberA, "reviews/pr-run-1/report.md"); err != nil || !found {
-			t.Fatalf("expected memberA shared review copy preserved while memberB is active, found=%v err=%v", found, err)
-		}
-		if _, found, err := tx.ReadDocument(memberA, "reviews/plan.json"); err != nil || !found {
-			t.Fatalf("expected memberA plan.json preserved while memberB is active, found=%v err=%v", found, err)
-		}
-		testassert.NoErr(t, testassert.ErrOf(tx.MoveTask(memberB, "archived", MoveOptions{Result: "cancelled", Decision: "user-dec-2", Reason: "member cancelled"})))
-		rep, err := tx.PruneArchived()
-		testassert.NoErr(t, err)
-		testassert.False(t, !slices.Contains(rep.Tasks, memberA) || !slices.Contains(rep.Tasks, memberB), "expected both members pruned once group settled, got %+v", rep)
-
-		if _, found, err := tx.ReadDocument(memberA, "reviews/pr-run-1/report.md"); err != nil || found {
-			t.Fatalf("expected memberA review copy deleted after group settled, found=%v err=%v", found, err)
-		}
-		if _, found, err := tx.ReadGroupDocument(pruneControlGroup, "receipts/"+memberA+".json"); err != nil || !found {
-			t.Fatalf("expected prune receipt for %s, found=%v err=%v", memberA, found, err)
-		}
-		return nil
-	}))
-}
-
 func TestSQLiteV2BetaControlImportDispatchAndDefaultedSingleFile(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -353,13 +172,9 @@ func TestSQLiteV2BetaControlImportDispatchAndDefaultedSingleFile(t *testing.T) {
 		return err
 	}), "ApplyV1Snapshot")
 	testassert.NoErr(t, store.Read(ctx, func(r *ReadTx) error {
-		d, err := r.ReadDispatch(dirID, dispIn.ID)
+		d, err := r.ReadDispatchFull(dirID, dispIn.ID)
 		if err != nil || d.State != DispatchAccepted || d.Revision != 2 {
 			t.Fatalf("ReadDispatch after import failed: d=%+v err=%v", d, err)
-		}
-		list, err := r.ListDispatches(dirID)
-		if err != nil || len(list) != 1 {
-			t.Fatalf("ListDispatches after import failed: %+v err=%v", list, err)
 		}
 		claim, found, err := r.GetClaim(dirID)
 		if err != nil || !found || claim.Owner != "agent-1" || claim.Generation != 2 {

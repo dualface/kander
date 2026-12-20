@@ -173,6 +173,7 @@ func TestLargeUploadStagingIsRemovedAtEveryEnd(t *testing.T) {
 func TestServerStartRemovesALargeLeftoverUploadStaging(t *testing.T) {
 	t.Parallel()
 	data := FastTempDir(t)
+	testassert.NoErr(t, writeRegistryState(data, registry{}, true))
 	left := filepath.Join(projectRoot(data, "demo"), uploadPrefix+"leftover", "backlog")
 	testassert.NoErr(t, os.MkdirAll(left, 0o700))
 

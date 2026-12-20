@@ -17,7 +17,7 @@ import (
 	"github.com/dualface/kander/v2/internal/testassert"
 )
 
-func TestStandaloneOrchestrateAndStartRejectUnmetPrerequisites(t *testing.T) {
+func TestStandaloneStartRejectUnmetPrerequisites(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX terminal fake")
 	}
@@ -70,38 +70,17 @@ func TestStandaloneOrchestrateAndStartRejectUnmetPrerequisites(t *testing.T) {
 
 	cfg := envConfig("codex", "tmux", nil)
 	cfg.Language = "en"
-	cfg.OrchestratorAgent = "claude"
 	cfg.Server.URL = httpServer.URL
 	cfg.Project.Name = info.Name
 	_, err = config.Save(cfg)
 	testassert.NoErr(t, err)
 	loadEffective = func() (*config.Config, error) { return cfg, nil }
 
-	_, err = StartOrchestrator(OrchestrateRequest{
-		References: []string{dependent.TaskID},
-		Handover:   "orchestrate dependent alone",
-		Launcher:   "tmux",
-	})
-	testassert.True(t, api.IsCode(err, api.CodeBoardRejected), "expected board_rejected, got %v", err)
-	testassert.ErrContains(t, err, prereq.TaskID)
-
-	_, err = StartOrchestrator(OrchestrateRequest{
-		References: []string{missingDep.TaskID},
-		Handover:   "orchestrate missing prerequisite",
-		Launcher:   "tmux",
-	})
+	_, err = StartRemote("", "tmux", missingDep.TaskID)
 	testassert.ErrContains(t, err, "20261219-missing-task")
 
 	_, err = StartRemote("", "tmux", dependent.TaskID)
 	testassert.True(t, api.IsCode(err, api.CodeBoardRejected), "expected board_rejected, got %v", err)
 	testassert.ErrContains(t, err, prereq.TaskID)
 
-	res, err := StartOrchestrator(OrchestrateRequest{
-		References: []string{prereq.TaskID, dependent.TaskID},
-		Handover:   "orchestrate prereq then dependent",
-		Launcher:   "tmux",
-	})
-	testassert.NoErr(t, err)
-	testassert.Eq(t, res.Agent, "claude")
-	testassert.Eq(t, len(res.Tasks), 2)
 }

@@ -221,8 +221,12 @@ func remoteEvidenceAction(ctx context.Context, session *remote.Session, cwd, act
 		if err := readRemoteResource(ctx, session, "plans", request.PlanID, &plan); err != nil {
 			return nil, err
 		}
-		if tasks, err = board.ReviewPlanExtensionTasks(plan, request); err != nil {
-			return nil, err
+		tasks = plan.TaskIDs
+		if len(tasks) != 1 {
+			return nil, newGate(2, "review.single_task_required")
+		}
+		if request.Batch != nil && request.Batch.TaskIDs[0] != tasks[0] || request.ReleaseObligation != nil && request.ReleaseObligation.TaskIDs[0] != tasks[0] {
+			return nil, newGate(2, "review.batch_task_mismatch")
 		}
 		if request.ResolveBatch != nil {
 			return remoteResolveBatch(ctx, session, cwd, request)

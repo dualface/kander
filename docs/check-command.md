@@ -15,8 +15,7 @@ Git is invoked with `exec.CommandContext` and a direct argv. There is no shell, 
 For every card the no-mode form selects (`backlog/`, `todo/`, `working/`, `review/`, and `trash/` by default; `done/` and `archived/` too when a card is named or `--all` is set) it checks the optional `INTEGRATION_TARGET` header line (see [Directory cards](directory-cards.md#integration-target)). Each of these is a problem and makes the exit code non-zero:
 
 - the line appears more than once;
-- the value is not a valid branch name;
-- the members of one `TASK_GROUP` do not all have the same value; a member with no line counts as a value of its own. One problem is reported per group, and the comparison reads every card of the group on the board except those in `trash/`, so naming a single member still compares the whole group.
+- the value is not a valid branch name.
 
 ## Full-board review gate
 

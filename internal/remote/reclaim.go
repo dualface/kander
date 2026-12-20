@@ -232,8 +232,8 @@ var reclaimTaskWorktrees = (*Session).ReclaimTaskWorktrees
 
 var cleanTaskEvidence = (*Session).CleanTaskEvidence
 
-func reclaimsAfterMove(state, dispatchID string, replayed bool) bool {
-	return state == "done" && dispatchID == "" && !replayed
+func reclaimsAfterMove(state string, replayed bool) bool {
+	return state == "done" && !replayed
 }
 
 func reclaimAfterDone(ctx context.Context, s *Session, cfg *config.Config, task api.Task) {

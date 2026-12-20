@@ -11,16 +11,12 @@ import (
 	"github.com/dualface/kander/v2/rules"
 )
 
-// helpSchemaVersion is the schema_version of the help JSON objects (docs/command-help.md).
 const helpSchemaVersion = 1
 
-// helpWidth is the fixed line width of the wrapped help text; it does not follow the terminal,
-// so the output is the same everywhere.
 const helpWidth = 80
 
-// Help is always English and never colored: nothing below follows --lang.
 const (
-	helpTagline = "Kander: kanban orchestration for coding agents."
+	helpTagline = "Kander: a kanban board for coding agents."
 	rootUsage   = "Usage:\n  kander [--lang {cn,en,ja}] [--json] <command> [args...]\n  kander                      Open the terminal board"
 	rootHint    = `Run "kander <command> --help" for details, or "kander help --json [<command>]" for JSON.`
 )
@@ -41,8 +37,6 @@ type subcommandHelp struct {
 	Usage []string `json:"usage"`
 }
 
-// commandHelp is the help of one top-level command: the object of `kander <command> --help
-// --json`, and the source of the text help.
 type commandHelp struct {
 	SchemaVersion int              `json:"schema_version"`
 	Command       string           `json:"command"`
@@ -65,15 +59,12 @@ type indexEntry struct {
 	Contract string   `json:"contract"`
 }
 
-// indexHelp is the object of `kander help --json`: every command with its summary.
 type indexHelp struct {
 	SchemaVersion int          `json:"schema_version"`
 	Commands      []indexEntry `json:"commands"`
 	GlobalFlags   []flagHelp   `json:"global_flags"`
 }
 
-// topLevel is the command below the root that owns the contract c is documented in:
-// `server start` is documented by `server`.
 func topLevel(c *cobra.Command) *cobra.Command {
 	for c.HasParent() && c.Parent().HasParent() {
 		c = c.Parent()
@@ -81,7 +72,6 @@ func topLevel(c *cobra.Command) *cobra.Command {
 	return c
 }
 
-// buildCommandHelp reads the embedded contract of the top-level command c.
 func buildCommandHelp(c *cobra.Command) (commandHelp, error) {
 	contract, err := rules.EmbeddedContract(c.Name())
 	if err != nil {
@@ -112,8 +102,6 @@ func nonNil[T any](items []T) []T {
 	return items
 }
 
-// subcommands groups the usage lines of command by the subcommand they name, in the order of
-// the contract.
 func subcommands(command string, usage []string) []subcommandHelp {
 	subs := []subcommandHelp{}
 	for _, line := range usage {
@@ -137,9 +125,6 @@ func subcommands(command string, usage []string) []subcommandHelp {
 	return subs
 }
 
-// notifyContract reports through the shared notice channel (stderr, or `notices` with --json)
-// when the installed contract the Contract line names is missing or differs from the copy the
-// binary carries. The text is fixed English like the rest of help.
 func notifyContract(file string) {
 	_, dir := config.ContractRoot()
 	if dir == "" {
@@ -158,7 +143,6 @@ func notifyContract(file string) {
 	}
 }
 
-// buildIndex lists the visible top-level commands in the order of the command table.
 func buildIndex(root *cobra.Command) indexHelp {
 	shown, _ := config.ContractRoot()
 	index := indexHelp{SchemaVersion: helpSchemaVersion, Commands: []indexEntry{}, GlobalFlags: globalFlags}
@@ -181,8 +165,6 @@ func buildIndex(root *cobra.Command) indexHelp {
 	return index
 }
 
-// printHelp answers a help request for c: the text, or with --json the object, on stdout. A
-// help request of a streaming command is not a stream: its notices join the object.
 func printHelp(c *cobra.Command) {
 	current.mu.Lock()
 	current.streaming = false
@@ -213,8 +195,6 @@ func printHelp(c *cobra.Command) {
 	fmt.Fprint(c.OutOrStdout(), commandText(help))
 }
 
-// usageText is the short usage printed after an argument error: the Syntax lines of the
-// contract and its path.
 func usageText(c *cobra.Command) string {
 	if !c.HasParent() {
 		return rootUsage + "\n" + rootHint
@@ -226,8 +206,6 @@ func usageText(c *cobra.Command) string {
 	return strings.Join(help.Usage, "\n") + "\nContract: " + help.Contract
 }
 
-// wrap breaks text into lines of at most width columns at spaces. The first line starts with
-// first, the others with rest.
 func wrap(text, first, rest string, width int) []string {
 	var lines []string
 	line := first

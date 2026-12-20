@@ -29,9 +29,6 @@ import (
 	"github.com/dualface/kander/v2/internal/testkit"
 )
 
-// startPaneTimeout starts a pane-delivery card whose agent never becomes ready
-// and returns the fake-clock time the ready wait took plus every herdr
-// wait-output argument the launch sent.
 func startPaneTimeout(t *testing.T, extended bool) (time.Duration, string) {
 	t.Helper()
 	root, _, bin := setupBoard(t)
@@ -68,7 +65,6 @@ func TestLaunchTimeoutsKeepBaseWhenOff(t *testing.T) {
 	testassert.False(t, elapsed < 30*time.Second || elapsed >= 31*time.Second, "prompt delivery waited %v, want 30s", elapsed)
 }
 
-// enumerationBudget records the context budget of one session enumeration.
 func enumerationBudget(t *testing.T) *time.Duration {
 	t.Helper()
 	var budget time.Duration
@@ -196,7 +192,7 @@ func localProjectLifecycle(t *testing.T, origin bool) {
 	dir := f.worktree(t, card.TaskID)
 	credential, found, err := f.session.Credential(card.TaskID)
 	testassert.False(t, err != nil || !found, "credential %t %v", found, err)
-	// Git reports canonical paths, including macOS's /var symlink.
+
 	main, err := filepath.EvalSymlinks(f.cwd)
 	testassert.NoErr(t, err)
 	want := filepath.Join(main, "worktrees", card.TaskID, "g1")
@@ -215,21 +211,9 @@ func localProjectLifecycle(t *testing.T, origin bool) {
 		ref := "refs/kander/evidence/" + f.session.Info.ID + "/" + card.TaskID + "/g1/" + sha
 		testassert.Eq(t, lifecycleGit(t, dir, "rev-parse", ref), sha)
 	}
-	input := filepath.Join(t.TempDir(), "integration.json")
-	data := testkit.MarshalJSON(t, remote.IntegrationOptions{OperationID: "local-launch-deliver", Purpose: "deliver", TargetRef: "refs/heads/v2", Commit: head, TaskID: card.TaskID, Decision: "local lifecycle test"})
-	testassert.NoErr(t, os.WriteFile(input, data, 0600))
-	var result api.Integration
-	for _, args := range [][]string{{"integrate", input}, {"integration-show", "refs/heads/v2"}} {
-		code, out, diagnostics := commandtest.Capture(func() int { return RunCoordinatorRemote(args) })
-		var output integrationOutput
-		testassert.False(t, code != 0 || json.Unmarshal([]byte(out), &output) != nil, "%v code=%d output=%s diagnostics=%s", args, code, out, diagnostics)
-		result = output.Integration
-		testassert.False(t, output.LocalSourceRef == "" || output.SourceRef != api.IntegrationSourceRef(f.session.Info.ID, result.Request.ExecutionID, head), "refs=%s", out)
-		testassert.Eq(t, lifecycleGit(t, dir, "rev-parse", "--verify", output.LocalSourceRef), head, "source")
-	}
-	g := board.DispatchIntegration{IntegrationID: result.ID, IntegrationExecution: result.Request.ExecutionID, IntegrationGeneration: result.Generation, TaskID: card.TaskID, DispatchID: "local-wrap", CWD: "project:" + f.session.Info.ID, SourceCommit: head, ReviewBase: f.commits["v2"], ReviewTarget: head, TargetCommit: result.ObservedTarget, TargetRef: "refs/heads/v2", VerifiedAt: time.Now().UTC()}
-	checks, err := reconcileGitChecks(t.Context(), f.session, dir, filepath.Join(t.TempDir(), "reconcile.json"), []board.CoordinatorGitFacts{{IntegrationTarget: "v2", Integration: g}})
-	testassert.False(t, err != nil || len(checks) != 1 || checks[0].Error != "", "reconcile %+v %v", checks, err)
+
+	_, err = f.session.Integrate(t.Context(), dir, remote.IntegrationOptions{OperationID: "local-launch-deliver", Purpose: "deliver", TargetRef: "refs/heads/v2", Commit: head, TaskID: card.TaskID, Decision: "local lifecycle test"})
+	testassert.NoErr(t, err)
 	testassert.NoErr(t, testassert.ErrOf3(f.session.MoveTaskCleaningEvidence(t.Context(), card.TaskID, api.Move{State: "done", Result: "completed"})))
 	testassert.Eq(t, lifecycleGit(t, dir, "for-each-ref", "--format=%(refname)", "refs/heads/kander/"), "")
 	testassert.Eq(t, lifecycleGit(t, dir, "for-each-ref", "--format=%(refname)", "refs/kander/evidence/"), "")
@@ -261,14 +245,6 @@ func TestLocalProjectTakeoverStartsAtPublishedDelivery(t *testing.T) {
 	}
 }
 
-func TestLocalDispatchInputVerifiesItsBaseLocally(t *testing.T) {
-	f, _ := localLaunchFixture(t)
-	input := board.DispatchInput{Base: f.commits["v2"], Kind: "fix"}
-	testassert.NoErr(t, completeRemoteDispatchInput(t.Context(), f.session, f.cwd, api.Task{}, &input))
-	input.Base = strings.Repeat("f", 40)
-	testassert.Err(t, completeRemoteDispatchInput(t.Context(), f.session, f.cwd, api.Task{}, &input), "accepted unavailable local baseline")
-}
-
 func TestRepositoryPromptFollowsBindingEvenWithOrigin(t *testing.T) {
 	for _, binding := range []string{"", "https://example.invalid/repo.git", api.LocalRemote("client", strings.Repeat("a", 64))} {
 		text := localRepositoryPrompt(binding)
@@ -276,7 +252,7 @@ func TestRepositoryPromptFollowsBindingEvenWithOrigin(t *testing.T) {
 	}
 }
 
-func TestLocalProjectNativeResumeAndOrchestratePrompts(t *testing.T) {
+func TestLocalProjectNativeResumePrompts(t *testing.T) {
 	t.Run("resume", func(t *testing.T) {
 		f, fake := localLaunchFixture(t)
 		card := f.todo(t, "local-native-resume", "- INTEGRATION_TARGET: v2")
@@ -289,17 +265,8 @@ func TestLocalProjectNativeResumeAndOrchestratePrompts(t *testing.T) {
 		raw, err := os.ReadFile(taskFileFromCommand(t, lastCommand(t, fake)))
 		testassert.False(t, err != nil || !strings.Contains(string(raw), config.Text("launch.local_repository_prompt")), "resume prompt %q %v", raw, err)
 	})
-	t.Run("orchestrate", func(t *testing.T) {
-		f, fake := localLaunchFixture(t)
-		card := f.todo(t, "local-orchestrator", "- INTEGRATION_TARGET: v2")
-		testassert.NoErr(t, testassert.ErrOf(StartOrchestrator(OrchestrateRequest{References: []string{card.TaskID}, Handover: "Execute locally", Agent: "claude", Launcher: "tmux"})))
-		raw, err := os.ReadFile(taskFileFromCommand(t, lastCommand(t, fake)))
-		testassert.False(t, err != nil || !strings.Contains(string(raw), config.Text("launch.local_repository_prompt")), "orchestrator prompt %q %v", raw, err)
-	})
 }
 
-// refusedNativeFixture leaves a real command pending after requireAgentProgram refuses its
-// launch, before freezeRemoteLaunch can send a claim.
 func refusedNativeFixture(t *testing.T, launcher string) (*remote.Session, []string, nativeResumeReceipt, remote.LocalAction, nativeResumeIntent) {
 	t.Helper()
 	skipOnWindows(t)
@@ -383,7 +350,7 @@ func TestRefusedNativeResumeDecidesAgain(t *testing.T) {
 			case "native":
 				testassert.Eq(t, len(receiptFiles(t, root)), receiptCount, "native retry created another receipt")
 				testassert.False(t, code != 0 || after.Claim.Generation != before.Claim.Generation+1 || after.Claim.ExecutionID != childExecution || command.Phase != "complete", "native: exit=%d claim=%+v command=%+v stderr=%s", code, after.Claim, command, stderr)
-				// The exact original child was completed, rather than a second launch receipt being used.
+
 				var completed remote.LocalAction
 				data, err := os.ReadFile(childPath)
 				testassert.False(t, err != nil || json.Unmarshal(data, &completed) != nil || completed.Phase != "complete" || completed.ExecutionID != childExecution, "child: %+v %v", completed, err)
@@ -435,7 +402,7 @@ func TestPendingUnhandedNativeResumeRefusesSelfClaimWithoutWriting(t *testing.T)
 	logical := nativeResumeReceipt{Task: f.card.TaskID, Message: "Retry the unhanded command"}
 	journal, _, err := f.session.BeginAction("native-resume-command", logical)
 	testassert.NoErr(t, err)
-	saved := nativeResumeIntent{Input: takeoverInput(logical.Task, "", logical.Message, nil, DispatchOptions{Decision: "native-resume:" + journal.Value.ExecutionID}, false)}
+	saved := nativeResumeIntent{Input: takeoverInput(logical.Task, "", logical.Message, nil, "native-resume:"+journal.Value.ExecutionID)}
 	journal.Value.Result, err = json.Marshal(saved)
 	testassert.NoErr(t, err)
 	journal.Value.Phase = "pending"
@@ -493,8 +460,6 @@ const (
 	resumeReferenceMissingID = "launch.resume_session_reference_missing"
 )
 
-// resumableAgent reports whether the session provider of agent under cfg can
-// resume a session.
 func resumableAgent(t *testing.T, cfg *config.Config, agent string) bool {
 	t.Helper()
 	session := config.AgentFor(agent).Session
@@ -545,11 +510,6 @@ func TestBareSessionResumeTextsNameTheirFacts(t *testing.T) {
 	}
 }
 
-// bareCodexExecution starts a Codex execution on a launcher that neither marks
-// the pane nor reports the session, so SESSION records only codex, and marks
-// its executor stopped. The fake terminal writes no rollout of its own; each
-// test writes the rollouts it needs. prepare runs in the first generation
-// worktree before the stop.
 func bareCodexExecution(t *testing.T, slug string, prepare func(worktree string)) (*remote.Session, string, remote.Credential) {
 	t.Helper()
 	skipOnWindows(t)
@@ -566,14 +526,11 @@ func bareCodexExecution(t *testing.T, slug string, prepare func(worktree string)
 	return session, task.TaskID, markRemoteExecutorStopped(t, session, task.TaskID)
 }
 
-// bareResume is what one native resume printed and ran.
 type bareResume struct {
 	warnings []string
 	command  string
 }
 
-// resumeNatively runs a native resume of task on launcher in the worktree of
-// generation and returns its launch warnings and the agent command.
 func resumeNatively(t *testing.T, task, launcher, generation string) bareResume {
 	t.Helper()
 	t.Setenv("KANBAN_LAUNCH_CWD", taskWorktreePath(t, task, generation))
@@ -596,8 +553,6 @@ func resumeNatively(t *testing.T, task, launcher, generation string) bareResume 
 	return out
 }
 
-// newSessionWarnings are the launch warnings that report a new session for a
-// bare SESSION of task: every such text names the task and SESSION.
 func (r bareResume) newSessionWarnings(task string) []string {
 	var found []string
 	for _, warning := range r.warnings {
@@ -614,8 +569,6 @@ func (r bareResume) requireWarning(t *testing.T, task, want string) {
 	testassert.False(t, len(found) != 1 || strings.TrimSuffix(found[0], "\n") != want, "new session warnings %q, want exactly %q", found, want)
 }
 
-// requireNewSessionCommand checks that the agent command starts a session: no
-// resume subcommand and no empty argument.
 func (r bareResume) requireNewSessionCommand(t *testing.T) {
 	t.Helper()
 	testassert.NotContains(t, r.command, "/codex resume ", "the agent command resumes a session")
@@ -629,9 +582,6 @@ func requireNoEmptyArgument(t *testing.T, command string) {
 	}
 }
 
-// resumedSessions reads the session of the card, the execution record, and the
-// credential after a resume. A native resume leaves two task-launch receipts,
-// so readRemoteSessionFacts, which reads the one receipt, does not apply.
 func resumedSessions(t *testing.T, session *remote.Session, task string) (card, record string, credential remote.Credential) {
 	t.Helper()
 	current, err := session.Project.Show(t.Context(), task)
@@ -651,9 +601,6 @@ func requireResumedSession(t *testing.T, session *remote.Session, task string, o
 	return credential
 }
 
-// writeLaunchRolloutOf writes a rollout of the execution's launch: in its
-// worktree, after its start, and whose first user message is the task's start
-// instruction.
 func writeLaunchRolloutOf(t *testing.T, credential remote.Credential, id string) {
 	t.Helper()
 	prompt := codexPromptPrefixes(credential.TaskID)[0] + " full instructions are in the task file."
@@ -718,8 +665,6 @@ func TestNativeResumeOfABareSessionWhoseLookupFailsStartsANewSession(t *testing.
 	requireResumedSession(t, session, task, old, "codex")
 }
 
-// unprovableCodex is the Codex provider without its adoption scan: it can
-// resume and discover a session but cannot prove a past one.
 type unprovableCodex struct{ sessionDiscoverer }
 
 func TestNativeResumeOfABareSessionTheProviderCannotProveStartsANewSession(t *testing.T) {
@@ -735,9 +680,6 @@ func TestNativeResumeOfABareSessionTheProviderCannotProveStartsANewSession(t *te
 	requireResumedSession(t, session, task, old, "codex")
 }
 
-// provingRolloutWriter is codexRolloutWriter that keeps the adoption scan of
-// the Codex provider, so a resume proves against the real rollouts and a new
-// launch still finds the rollout the writer creates for it.
 type provingRolloutWriter struct {
 	codexRolloutWriter
 	repairer sessionMarkerRepairer
@@ -747,9 +689,6 @@ func (w provingRolloutWriter) AdoptionScan(task, cwd, taskFile string, floor tim
 	return w.repairer.AdoptionScan(task, cwd, taskFile, floor)
 }
 
-// A bare session resumed on a launcher that marks the pane starts a new
-// session and records the discovered id as a start does, so the next native
-// resume passes the identity check and continues that session.
 func TestNativeResumeOfABareSessionOnAMarkingLauncherRecordsTheNewSession(t *testing.T) {
 	updates := observeExecutionUpdates(t, nil)
 	session, task, old := bareCodexExecution(t, "bare-codex-marking", nil)

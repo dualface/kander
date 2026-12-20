@@ -85,7 +85,7 @@ func TestEmptyMessageOptionsAreArgumentErrors(t *testing.T) {
 	for name, setup := range map[string]func(*testing.T){"unbound": unboundCheckout, "bound": boundCheckout} {
 		t.Run(name, func(t *testing.T) {
 			setup(t)
-			for _, cmdName := range []string{"notify", "resume", "orchestrate"} {
+			for _, cmdName := range []string{"notify", "resume"} {
 				for _, option := range [][]string{
 					{"--message-file="},
 					{"--message-file", ""},
@@ -134,12 +134,12 @@ func TestProjectGateStandsBehindArgumentsAndBeforeTheWork(t *testing.T) {
 			allSchemaLeaves = append(allSchemaLeaves, leaf)
 		}
 	}
-	if len(allSchemaLeaves) != 25 {
+	if len(allSchemaLeaves) != 15 {
 		paths := make([]string, 0, len(allSchemaLeaves))
 		for _, leaf := range allSchemaLeaves {
 			paths = append(paths, leaf.path)
 		}
-		t.Fatalf("expected 25 commands with --schema, got %d: %v", len(allSchemaLeaves), paths)
+		t.Fatalf("expected 15 commands with --schema, got %d: %v", len(allSchemaLeaves), paths)
 	}
 	for _, leaf := range allSchemaLeaves {
 		cmdArgs := append(strings.Fields(leaf.path), "--schema", "--json")
@@ -163,9 +163,6 @@ func TestProjectGateStandsBehindArgumentsAndBeforeTheWork(t *testing.T) {
 			}
 		} else if leaf.Annotations[command.NeedsProject] == "true" {
 			args := append(strings.Fields(leaf.path), "--schema=false")
-			if leaf.path == "coordinator release" {
-				args = append(args, "--end-execution")
-			}
 			args = append(append(args, requiredArguments(leaf, "")...), sampleArguments(t, leaf)...)
 			if res := runKander(t, args...); res.code != 1 || !strings.Contains(res.stderr, config.Text("remote.not_configured")) {
 				t.Errorf("%s --schema=false: exit=%d stderr=%s", leaf.path, res.code, res.stderr)

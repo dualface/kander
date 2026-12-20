@@ -8,8 +8,8 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
-	"reflect"
 	"runtime"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -400,11 +400,11 @@ func (w *loop) client(c remote.Credential) (*client.Client, error) {
 
 func (w *loop) credentials() ([]remote.Credential, error) {
 	all, err := w.scan(w.o.Home)
-	if err == nil {
-		return all, nil
+	if err != nil {
+		w.o.Logger.Debug("credential scan retried", "error", err)
+		all, err = w.scan(w.o.Home)
 	}
-	w.o.Logger.Debug("credential scan retried", "error", err)
-	return w.scan(w.o.Home)
+	return slices.DeleteFunc(slices.Clone(all), func(c remote.Credential) bool { return c.ResourceKind != "" && c.ResourceKind != "integration" }), err
 }
 
 func (w *loop) workRound(ctx context.Context) (int, error) {
@@ -413,9 +413,6 @@ func (w *loop) workRound(ctx context.Context) (int, error) {
 	credentials, err := w.credentials()
 	if err != nil {
 		return 0, err
-	}
-	for i := range credentials {
-		w.refreshGroupContext(&credentials[i])
 	}
 	w.forgetAbsent(credentials)
 	stopped := map[credentialKey]struct{}{}
@@ -439,20 +436,6 @@ func (w *loop) workRound(ctx context.Context) (int, error) {
 	w.stopMarked(ctx, stopped)
 	w.warnSlow("work round exceeded the renewal interval", started, credentials)
 	return live, nil
-}
-
-func (w *loop) refreshGroupContext(c *remote.Credential) {
-	if c.ResourceKind != "group" {
-		return
-	}
-	before := *c
-	if err := remote.RefreshExecutionContext(w.o.Home, c); err != nil {
-		w.o.Logger.Error("group execution context could not be read", "group", c.TaskID, "error", err)
-	} else if reflect.DeepEqual(before, *c) {
-		return
-	} else if err := remote.WriteCredential(w.o.Home, *c); err != nil && !errors.Is(err, remote.ErrCredentialReleased) {
-		w.o.Logger.Error("group execution context could not be saved", "group", c.TaskID, "error", err)
-	}
 }
 
 func (w *loop) takeOwed(key credentialKey) bool {
@@ -526,7 +509,7 @@ func (w *loop) stopMarked(ctx context.Context, stopped map[credentialKey]struct{
 		if _, marked := marks[key]; !marked || !c.Lost {
 			continue
 		}
-		w.refreshGroupContext(&c)
+
 		w.stopLost(ctx, w.o.Logger, c)
 		stopped[key] = struct{}{}
 	}
@@ -566,26 +549,21 @@ func (w *loop) work(ctx context.Context, c remote.Credential, budget *resolveBud
 	observation := w.observe(observeCtx, c)
 	stopObservation()
 	if observation.Status != "unknown" {
-		if c.ResourceKind != "group" {
+		{
 			observation.Reason = w.withBlockedSuffix(keyOf(c), observation.Reason)
 		}
 		reportCtx, stopReport := context.WithTimeout(ctx, 5*time.Second)
 		var reportErr error
-		if c.ResourceKind == "group" {
-			_, reportErr = project.ObserveGroup(reportCtx, client.NewKey(), c.TaskID, observation, *c.Claim())
-		} else {
+		{
 			_, reportErr = project.ObserveAgent(reportCtx, client.NewKey(), c.TaskID, observation, *c.Claim())
 		}
 		stopReport()
 		if reportErr != nil {
 			log.Warn("agent observation report failed", "error", reportErr)
 		}
-		if c.ResourceKind == "group" && observation.Status == "stopped" {
-			w.lose(log, c, "agent stopped: "+observation.Reason)
-			return false
-		}
+
 	}
-	if c.ResourceKind != "group" && observation.Status != "stopped" {
+	if observation.Status != "stopped" {
 		w.deliver(ctx, log, project, &c, budget)
 	}
 	if err := remote.WriteCredential(w.o.Home, c); errors.Is(err, remote.ErrCredentialReleased) {
@@ -594,15 +572,4 @@ func (w *loop) work(ctx context.Context, c remote.Credential, budget *resolveBud
 		log.Error("credential write failed", "error", err)
 	}
 	return true
-}
-
-func (w *loop) lose(log *slog.Logger, c remote.Credential, reason string) {
-	if !w.markLost(log, c, reason) {
-		return
-	}
-	c.Lost, c.LostReason = true, reason
-	w.stopLost(context.Background(), log, c)
-	w.mu.Lock()
-	delete(w.lostMarks, keyOf(c))
-	w.mu.Unlock()
 }

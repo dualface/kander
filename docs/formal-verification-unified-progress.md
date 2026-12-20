@@ -1,84 +1,25 @@
-# Unified workflow progress
+# Progress of the task workflow
 
-[UnifiedWorkflowProgress.lean](../formal/KanderFormal/Proofs/UnifiedWorkflowProgress.lean)
-proves `unified_workflow_progress` for invariant states with reachable
-unified, start-order and worker-request prefixes. Uncreated orders and requests remain
-unchanged, with no liveness or counter assumptions for absent work. Existing
-orders settle and existing requests drain their three replay slots. The
-finite continuation reaches the requested group outcomes, a cleared review
-gate and a durably readable issue result. The four-member witness starts and
-ends without creating either optional protocol.
-This is an existence guarantee under cooperative scheduling and delivery.
-
-`UnifiedProgressPrefix` follows the unified transition history from a board
-with no prior committed execution. It checks the goals of surviving members.
-The [middle-removal witness](../formal/KanderFormal/Proofs/UnifiedWorkflowGap.lean)
-removes task 2, retains IDs 1, 3 and 4, and proves durable issue publication
-for tasks 1 and 4 after task 3 withdraws.
+[UnifiedWorkflowProgress](../formal/KanderFormal/Proofs/UnifiedWorkflowProgress.lean) composes the review, target, residual and completion transitions of [UnifiedStep](../formal/KanderFormal/Proofs/UnifiedWorkflowModel.lean). Progress means existence of a finite continuation under the stated assumptions. It gives no wall-clock bound.
 
 ## Phase inputs
 
-For a pending issue admission, the proof consumes the facts for the current
-review phase, room for bounded counters, issue evidence and sourced user
-inputs. It requires a writable control plane and a clear dispatch gate.
-Historical done slots must already have residual records. A cancellation
-still in intake requires its bound withdrawal authorization.
+The starting state is valid and aligned, with service writes enabled. The completion proof focuses on one review card, a live holder, a current delivery, a frozen contract, no unresolved start-order binding and no previously admitted issue result. The target recovery model numbers its single authorized execution as generation one. The safety and stale-generation checks also apply to later generations.
 
-| Prefix | How the continuation reaches delivery |
-| --- | --- |
-| Joint schedule | Finish the remaining schedule from the recorded history, plan layout, outstanding withdrawals and observed member versions. |
-| Joint rework | Run the admissible correction and dispatch operations, then close and seal. |
-| Sealed | Apply the exact pending cycle rebind when needed. Prepare a roster against the resulting member window. |
-| Delivery ready | Check published deliveries and frozen versions. Reserve inline or start a paged upload. |
-| Paged upload | Append the remaining ordered pages, restore the request actor, refresh an expired ticket and check the reconstructed snapshot. |
-| Joint delivery | Resume the actual board phase. A joint delivery cannot be in intake. |
-| Single batch | Advance intake members, close review or resume an upload as needed. Transfer, receipt, race, replacement and wrap prefixes resume directly. |
-
-The proof constructs these paths from [review inputs](../formal/KanderFormal/Proofs/UnifiedWorkflowProgressReview.lean)
-and [single-batch facts](../formal/KanderFormal/Proofs/UnifiedWorkflowProgressSingle.lean).
-The production refinement bridge uses the rework specialization.
+- `review_from_any_cut` lifts [review progress](../formal/KanderFormal/Proofs/WorkflowProgress.lean) for a single delivery. Each step preserves its original goal. No upload pages are needed.
+- `target_from_any_cut` lifts [target recovery](../formal/KanderFormal/Proofs/TargetRewriteProgress.lean) from a reachable client or service cut. It assumes successful merge preparation after stabilization and room for attempts, generations, revisions and calls. Recovery may restart the client.
+- `delivery_authority` follows the authorized generation and delivery purpose through the service transitions. The final state has an integrated receipt and verified containment. The target contains the previous head and the client has removed temporary references.
 
 ## Confirmation and records
 
-[MultiTakeoverProgress.lean](../formal/KanderFormal/Proofs/MultiTakeoverProgress.lean)
-splits progress into a prefix that never newly finishes any member and a
-suffix of completion steps. Each unfinished deliverable member at the split
-has a standing claim and a receipt in the committed execution. Cancelled
-members have no receipt. A normalized group with a standing coordinator and
-an unchanged live reservation can continue in place. The reservation binds
-the reference, roster, authority generation and containment observation.
-`standing_at_ceiling_progress` proves completion with no spare target generation
-when there is room for push intent and confirmation. A stale reservation
-uses the ordinary takeover budget. Both cases exclude a cancelled member's
-work already present in cumulative remote history.
+`record_committed` proves that an accepted residual operation creates a recorded card entry. `residual_to_done` composes that write with review and integration recovery, release and the card transition. `single_task_progress` handles a record already present at the cut. Both conclude with the intended task outcome and the unified safety and order alignment invariants.
 
-[UnifiedWorkflowProgressBoard.lean](../formal/KanderFormal/Proofs/UnifiedWorkflowProgressBoard.lean)
-projects the confirmed claims onto the corresponding residual slots in
-goal-vector order. The invariant pairs every numeric task ID with its
-canonical ledger key (`t` followed by the decimal ID). The completion
-proof uses that exact key. The four-member witness records the first
-task and proves the second still cannot finish. Exchanging two same-goal
-ledger slots violates the invariant. [Holder recovery](../formal/KanderFormal/Proofs/ResidualProgressHolders.lean)
-models a successful receipt delivery. The caller must match the unfinished
-card and the dispatch round and epoch due for its phase. The dispatch kernel
-still validates execution authority. A finished card receives no active
-credential. These facts are derived in the continuation without requiring
-holders or a pre-authorized oracle at the initial state.
+[The concrete witness](../formal/KanderFormal/Proofs/UnifiedWorkflowWitness.lean) starts with a review card, a published delivery, a fresh ledger and a serving project. It supplies a deterministic ancestry and merge model, writes an explicit empty residual record, and reaches completion for either client restart choice. The [negative checks](../formal/KanderFormal/Proofs/UnifiedWorkflow.lean) exclude a missing residual record and a receipt from a different holder generation.
 
-[RecordedStep](../formal/KanderFormal/Proofs/ResidualProgressRecorded.lean)
-tracks the constructive suffix. Its projection uses no human or Leader
-triage. The record write precedes the atomic completion step, which
-preserves the recorded flag through review-item appends. The proof derives
-records for every delivered slot before lifting the remaining multi-takeover
-completion steps. The ambient transition relation still permits later triage.
+[Start-order progress](../formal/KanderFormal/Proofs/UnifiedWorkflowProgressOrders.lean) and [request progress](../formal/KanderFormal/Proofs/UnifiedWorkflowProgressRequests.lean) separately lift execution, queue and retry steps and drain finite sets of outstanding work. Their hypotheses include the corresponding service and worker opportunities.
 
 ## Admitted issues
 
-Once the issue is admitted, progress uses the current provider invariant.
-It skips admission and board completion. The classification in
-[IssueProviderProgress.lean](../formal/KanderFormal/Proofs/IssueProviderProgress.lean)
-identifies unobservable pre-send post and close cuts, missing external
-inputs, or an authorized client continuation. The success theorem requires
-the first two classes to be absent and enough counter room for reconciliation.
-The continuation preserves work and state versions. It does not synthesize
-a new external comment, reopen, work version or user decision.
+The active issue transition requires a delivered task and matching task ID and spec digest. Its review flow and its supplied work evidence have no siblings. [IssueProviderJoint](../formal/KanderFormal/Proofs/IssueProviderJoint.lean) also checks evidence from historical multi-card results, including report changes, withdrawn siblings and cross-record substitutions. [Provider progress](../formal/KanderFormal/Proofs/IssueProviderProgress.lean) needs an available provider, sufficient revision space, and the authorization inputs for the requested outcome.
+
+See [production read-write refinement](formal-verification-unified-refinement.md) for the service projection and trust boundary.

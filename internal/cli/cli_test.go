@@ -114,7 +114,7 @@ func TestHelpIgnoresLang(t *testing.T) {
 	var outputs []string
 	for _, language := range []string{"cn", "en", "ja"} {
 		code, out, err := captureRun(t, []string{"kander", "--lang", language, "--help"})
-		if code != 0 || err != "" || !strings.HasPrefix(out, "Kander: kanban orchestration for coding agents.\n") {
+		if code != 0 || err != "" || !strings.HasPrefix(out, "Kander: a kanban board for coding agents.\n") {
 			t.Fatalf("--lang %s: code=%d stdout=%q stderr=%q", language, code, out, err)
 		}
 		outputs = append(outputs, out)

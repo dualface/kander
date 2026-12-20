@@ -1,16 +1,11 @@
 package tui
 
-// visibleColumnCount settles how many columns are actually placed side by side this time.
-// The user configures how many columns they want on screen (desired); the column width comes from columnGeometry splitting the terminal width evenly.
-// Columns are dropped when the terminal cannot fit them, down to a single column when even two columns cannot meet the minimum width.
 func visibleColumnCount(width, total int, single bool, desired, minWidth int) int {
 	if single || total <= 1 {
 		return 1
 	}
 	count := clampColumns(desired)
 	minWidth = clampMinColumnWidth(minWidth)
-	// Every pair of columns is separated by 1 column, so n columns fit only while n*minWidth + (n-1) <= width.
-	// Ignoring the separators places one column too many, and after the even split every column falls below the user's minimum width.
 	if fit := (width + 1) / (minWidth + 1); count > fit {
 		count = fit
 	}
@@ -61,27 +56,18 @@ func effectiveDesiredColumns(total, desired int) int {
 	return min(clampColumns(desired), total)
 }
 
-// columnBodyLines is the column content height. A trailing gap is omitted,
-// matching the old minimum that dropped the blank under the last card.
 func columnBodyLines(model *BoardModel, state string) int {
-	return max(1, columnContentLines(columnRows(model, state)))
+	return max(1, len(model.TasksFor(state))*cardHeight-1)
 }
 
 func panelMinimumHeight(model *BoardModel, state string, skipTop bool) int {
-	height := columnBodyLines(model, state) + 1 // bottom border
+	height := columnBodyLines(model, state) + 1
 	if !skipTop {
 		height++
 	}
 	return height
 }
 
-// stackedPanelHeights gives every panel its full-content height and then
-// shares the rest of the column evenly, so one panel does not take all the
-// spare rows while the others stay at their content height. Rows that do
-// not divide evenly go one each to the last panels. A panel still shrinks
-// as soon as its content does (for example after a group collapses).
-// The caller only stacks panels whose minimums fit in total; a lone panel
-// always takes the whole column.
 func stackedPanelHeights(minimums []int, total int) []int {
 	heights := append([]int(nil), minimums...)
 	if len(heights) == 0 {

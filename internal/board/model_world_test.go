@@ -1,7 +1,6 @@
 package board
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -9,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/dualface/kander/v2/internal/statemachine/reviewobligation"
 	"github.com/dualface/kander/v2/internal/testassert"
@@ -39,7 +37,6 @@ func (e modelViolation) Unwrap() error { return e.err }
 type modelCursor struct {
 	state    string
 	revision uint64
-	auth     ExecutionAuthorization
 	fence    ExecutionFence
 }
 
@@ -138,7 +135,7 @@ func (w *modelWorld) launcherEntry(m *modelMember, s Snapshot) Entry {
 	e.State = m.launcher.state
 	e.Path = m.launcher.state + "/" + s.Entry.TaskID
 	e.Document = e.Path + "/spec.md"
-	e.Version = &Version{revision: m.launcher.revision, authorization: m.launcher.auth, fence: m.launcher.fence}
+	e.Version = &Version{revision: m.launcher.revision, fence: m.launcher.fence}
 	return e
 }
 
@@ -548,15 +545,6 @@ func (w *modelWorld) read() (*modelFacts, error) {
 				}
 				f.bound = append(f.bound, bound)
 			}
-			if w.group {
-				c, exists, err := readCheckpoint(tx, coordinatorGroup)
-				if err != nil {
-					return err
-				}
-				if exists {
-					f.ckpt = &c
-				}
-			}
 			var err error
 			f.review, err = w.readReviewTx(tx, snaps, exclMap)
 			if err != nil {
@@ -585,26 +573,6 @@ func (w *modelWorld) read() (*modelFacts, error) {
 	return f, modelInfra(err)
 }
 
-func (w *modelWorld) checkpoint() (*CoordinatorCheckpoint, error) {
-	if !w.group {
-		return nil, nil
-	}
-	var c CoordinatorCheckpoint
-	exists := false
-	err := WithTransaction(w.root, LockScope{Groups: []string{coordinatorGroup}, ReadOnly: true}, func(tx *Transaction) error {
-		var e error
-		c, exists, e = readCheckpoint(tx, coordinatorGroup)
-		return e
-	})
-	if err != nil {
-		return nil, modelInfra(err)
-	}
-	if !exists {
-		return nil, nil
-	}
-	return &c, nil
-}
-
 func modelTerminal(state string) bool {
 	return state == "done" || state == "archived" || state == "trash"
 }
@@ -623,49 +591,13 @@ func (f *modelFacts) memberKey(i int) string {
 	if f.attempts[i].ID != "" {
 		attempt = f.attempts[i].Status
 	}
-	bound := "none"
-	if d := f.bound[i]; d != nil {
-		bound = d.Input.Kind + "/" + string(d.State)
-		if d.WrapUpAuthority != nil {
-			bound += "/grant"
-		}
-	}
-	releases, _ := cardReleases(s)
-	mirror := "-"
-	if f.ckpt != nil {
-		c := f.ckpt.Members[m.id]
-		mirror = fmt.Sprintf("match=%v awaiting=%v dispatch=%s delivery=%v handoffs=%d blocked=%v confirmed=%v", c.Cycle == planCycle(s), c.AwaitingStart, modelMirrorDispatch(c, f.bound[i], releases), c.DeliveryCommit != "", len(c.Handoffs), c.Blocked != nil, c.Confirmed != nil)
-	}
-	settled := slices.ContainsFunc(f.rounds[i], func(d Dispatch) bool { return d.Settlement != nil })
-	return fmt.Sprintf("col=%s excluded=%v attempt=%s stored=%v evidence=%v owner=%s session=%q launcher=%v executor=%v unproven=%v self=%v old-reclaim=%v stranded=%s bound=%s releases=%v settled=%v handoffs=%d mirror[%s] group=%s debts[%s]",
+	return fmt.Sprintf("col=%s excluded=%v attempt=%s stored=%v evidence=%v owner=%s session=%q launcher=%v executor=%v unproven=%v self=%v old-reclaim=%v stranded=%s handoffs=%d debts[%s]",
 		s.Entry.State, f.excluded[i], attempt, f.ledgers[i].synthesized < len(f.ledgers[i].chain), f.evidence(i), MetadataFrom(s.Text, FieldOwner), MetadataFrom(s.Text, FieldSession),
-		m.launcher != nil, m.executor, m.executor && m.unproven, m.self, m.oldReclaimed, m.stranded, bound, len(releases) > 0, settled,
-		strings.Count(modelSection(s.Text, "LIFECYCLE_DECISION"), `"kind":"reclaim"`), mirror, modelGroupClass(TaskGroupFrom(s.Text)), f.debtKey(i))
-}
-
-func modelMirrorDispatch(c CoordinatorMember, bound *Dispatch, releases []DispatchRelease) string {
-	switch {
-	case c.Dispatch == nil:
-		return "none"
-	case bound != nil && bound.Input.ID == c.Dispatch.ID:
-		return "current/" + string(c.Dispatch.State)
-	case slices.ContainsFunc(releases, func(r DispatchRelease) bool { return r.Termination.Authorization.DispatchID == c.Dispatch.ID }):
-		return "released"
-	}
-	return "stale/" + string(c.Dispatch.State)
+		m.launcher != nil, m.executor, m.executor && m.unproven, m.self, m.oldReclaimed, m.stranded,
+		strings.Count(modelSection(s.Text, "LIFECYCLE_DECISION"), `"kind":"reclaim"`), f.debtKey(i))
 }
 
 func modelSection(text, name string) string { b, _ := SectionBody(text, name); return b }
-
-func modelGroupClass(group string) string {
-	switch group {
-	case "":
-		return "none"
-	case coordinatorGroup:
-		return "same"
-	}
-	return "other"
-}
 
 func (f *modelFacts) reviewKey() string {
 	var parts []string
@@ -697,57 +629,6 @@ func (f *modelFacts) rebindNeeded(i int) bool {
 	return i < len(f.rebind) && f.rebind[i]
 }
 
-func (w *modelWorld) reconcile() error {
-	return w.reconcileWith(func(context.Context, CoordinatorGitFacts) error { return nil })
-}
-
-func (w *modelWorld) reconcileAll() error {
-	if err := w.reconcile(); err != nil {
-		return err
-	}
-	c, err := w.checkpoint()
-	if err != nil || c == nil {
-		return err
-	}
-	if blocked := c.BlockedMembers(); len(blocked) > 0 {
-		return errors.New("blocked: " + c.Members[blocked[0]].Blocked.Reason)
-	}
-	return nil
-}
-
-func (w *modelWorld) reconcileWith(verify func(context.Context, CoordinatorGitFacts) error) error {
-	checkpoint, err := w.checkpoint()
-	if err != nil || checkpoint == nil {
-		return err
-	}
-	c := *checkpoint
-	r := CoordinatorReconcile{GroupID: c.GroupID, ExpectedRevision: c.Revision, Authority: c.Authority, Members: map[string]CoordinatorObservation{}}
-	for _, id := range checkpointIDs(c) {
-		s, err := ReadSnapshot(w.root, id)
-		if err != nil {
-			return modelInfra(err)
-		}
-		o := CoordinatorObservation{Revision: s.Revision}
-		if a := authFrom(s.Text); a.DispatchID != "" {
-			d, err := ReadDispatch(w.root, id, a.DispatchID)
-			if err != nil {
-				return modelInfra(err)
-			}
-			o.DispatchID, o.Epoch, o.Base = a.DispatchID, a.Epoch, d.Input.Base
-			if d.Completed != nil {
-				o.DeliveryCommit = d.Completed.DeliveryCommit
-			}
-		}
-		r.Members[id] = o
-	}
-	_, err = ReconcileCoordinator(context.Background(), w.root, r, verify)
-	var blocked *CoordinatorBlockedError
-	if errors.As(err, &blocked) {
-		return nil
-	}
-	return err
-}
-
 func modelSummary(err error) string {
 	if err == nil {
 		return "ok"
@@ -762,9 +643,8 @@ func modelSummary(err error) string {
 func modelTodoCard(t *testing.T, root, slug, group string) Snapshot {
 	t.Helper()
 	s := transactionCard(t, root, slug, false)
-	text, err := setMetadata(strings.ReplaceAll(readyText(s), "<FILL_IN>", "fixture"), FieldTaskGroup, group)
-	testassert.NoErr(t, err)
 
+	text := strings.ReplaceAll(readyText(s), "<FILL_IN>", "fixture")
 	text = strings.Replace(text, "- TASK_BRANCH:", "- TASK_BRANCH: model-test", 1)
 	updateSnapshot(t, root, s, text)
 	s = transactionSnapshot(t, root, s.Entry.TaskID)
@@ -778,24 +658,10 @@ func modelInitial(t *testing.T, group bool, count int) *modelWorld {
 	root := memBoard(t)
 	w := &modelWorld{root: root, group: group}
 	name := ""
-	if group {
-		name = coordinatorGroup
-	}
-	ids := []string{}
 	for i := range count {
 		label := string(rune('A' + i))
 		s := modelTodoCard(t, root, "model-"+strings.ToLower(label), name)
 		w.members = append(w.members, &modelMember{id: s.Entry.TaskID, label: label})
-		ids = append(ids, s.Entry.TaskID)
-	}
-	if group {
-		coordinatorClaim(t, root, ids...)
-		testassert.NoErr(t, w.reconcile())
 	}
 	return w
-}
-
-func modelDispatchWindow() (time.Time, time.Time) {
-	now := time.Now().UTC()
-	return now, now.Add(24 * time.Hour)
 }

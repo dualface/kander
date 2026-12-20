@@ -106,8 +106,8 @@ func seedRichLegacyProject(t *testing.T, dataDir, name string, fixedNow time.Tim
 	testassert.NoErr(t, os.WriteFile(filepath.Join(root, "control", "binding-audit.jsonl"), append(bindLine, '\n'), 0o600))
 	testassert.NoErr(t, writeJSON(root, filepath.Join("control", pendingControlEventsDir, "00000000000000000001-reg.json"), pendingControlEvent{Seq: 1, OutboxID: info.ID + ":register:1", Check: pendingCommitCheck{Kind: "register"}, Event: outboxEv}))
 
-	var reg registry
-	_, _ = readJSON(dataDir, "projects.json", &reg)
+	reg, _, regErr := readRegistryState(dataDir)
+	testassert.NoErr(t, regErr)
 	reg.Projects = append(reg.Projects, info)
 	testassert.NoErr(t, writeJSON(dataDir, "projects.json", reg))
 	return info, taskID, claim
@@ -154,10 +154,16 @@ func dumpSQLiteTableRows(t *testing.T, dbPath, table string, excludeCols map[str
 	return out
 }
 
+func serveMigrationFixture(t *testing.T, dir string) (*Server, *httptest.Server) {
+	s, err := openMigrationFixture(maintenanceOptions(dir))
+	testassert.NoErr(t, err)
+	return s, httptest.NewServer(s.Handler())
+}
+
 func TestAutoMigrationStartupAndLogs(t *testing.T) {
 	t.Parallel()
 	dataDir := FastTempDir(t)
-	s0, err := Open(maintenanceOptions(dataDir))
+	s0, err := openMigrationFixture(maintenanceOptions(dataDir))
 	testassert.NoErr(t, err)
 	healthyInfo, _, err := s0.register(api.RegisterProject{Name: "healthy"})
 	testassert.NoErr(t, err)
@@ -178,7 +184,7 @@ func TestAutoMigrationStartupAndLogs(t *testing.T) {
 			return nil
 		},
 	}
-	s, err := Open(opts)
+	s, err := openMigrationFixture(opts)
 	testassert.NoErr(t, err)
 	defer s.Close()
 	endpoint := httptest.NewServer(s.Handler())
@@ -254,14 +260,14 @@ func TestAutoMigrationMatchesOfflineMaintainRowForRow(t *testing.T) {
 	copyDirTree(t, seedDir, dirB)
 
 	optsA := Options{DataDir: dirA, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Now: fixedClock}
-	sA, err := Open(optsA)
+	sA, err := openMigrationFixture(optsA)
 	testassert.NoErr(t, err)
 	testassert.NoErr(t, sA.Close())
 
 	optsB := Options{DataDir: dirB, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Now: fixedClock}
-	_, err = Maintain(optsB, "demo", true)
+	_, err = maintainMigrationFixture(optsB, "demo", true)
 	testassert.NoErr(t, err)
-	sB, err := Open(optsB)
+	sB, err := openMigrationFixture(optsB)
 	testassert.NoErr(t, err)
 	testassert.NoErr(t, sB.Close())
 
@@ -309,7 +315,7 @@ func TestAutoMigrationFinalizesPendingBackupAndMetaOnly(t *testing.T) {
 			}
 			return nil
 		}
-		s0, err := Open(opts)
+		s0, err := openMigrationFixture(opts)
 		testassert.NoErr(t, err)
 		_, openErr := s0.project(legacyInfo.ID)
 		expectCode(t, openErr, api.CodeNotReady)
@@ -329,7 +335,7 @@ func TestAutoMigrationFinalizesPendingBackupAndMetaOnly(t *testing.T) {
 			return nil
 		}))
 
-		s1, endpoint := openTest(t, dataDir, nil)
+		s1, endpoint := serveMigrationFixture(t, dataDir)
 		defer s1.Close()
 		defer endpoint.Close()
 
@@ -357,7 +363,7 @@ func TestAutoMigrationFinalizesPendingBackupAndMetaOnly(t *testing.T) {
 			}
 			return nil
 		}
-		s0, err := Open(opts)
+		s0, err := openMigrationFixture(opts)
 		testassert.NoErr(t, err)
 		_, openErr := s0.project(legacyInfo.ID)
 		expectCode(t, openErr, api.CodeNotReady)
@@ -374,7 +380,7 @@ func TestAutoMigrationFinalizesPendingBackupAndMetaOnly(t *testing.T) {
 			return nil
 		}))
 
-		s1, endpoint := openTest(t, dataDir, nil)
+		s1, endpoint := serveMigrationFixture(t, dataDir)
 		defer s1.Close()
 		defer endpoint.Close()
 
@@ -396,7 +402,7 @@ func TestAutoMigrationCleansUpInterruptedTmpFiles(t *testing.T) {
 		testassert.NoErr(t, os.WriteFile(dbPath+suffix, []byte("interrupted leftover"), 0o600))
 	}
 
-	s, endpoint := openTest(t, dataDir, nil)
+	s, endpoint := serveMigrationFixture(t, dataDir)
 	defer s.Close()
 	defer endpoint.Close()
 
@@ -415,7 +421,7 @@ func TestAutoMigrationCleansUpInterruptedTmpFiles(t *testing.T) {
 func TestAutoMigrationFailureIsolatesProjectAndReopenNeverMigrates(t *testing.T) {
 	t.Parallel()
 	dataDir := FastTempDir(t)
-	s0, err := Open(maintenanceOptions(dataDir))
+	s0, err := openMigrationFixture(maintenanceOptions(dataDir))
 	testassert.NoErr(t, err)
 	healthyInfo, _, err := s0.register(api.RegisterProject{Name: "healthy"})
 	testassert.NoErr(t, err)
@@ -445,7 +451,7 @@ func TestAutoMigrationFailureIsolatesProjectAndReopenNeverMigrates(t *testing.T)
 			return 5 * time.Millisecond
 		},
 	}
-	s, err := Open(opts)
+	s, err := openMigrationFixture(opts)
 	testassert.NoErr(t, err)
 	defer s.Close()
 
@@ -493,7 +499,7 @@ func TestAutoMigrationPreservesActiveClaimAndHolderCanRenew(t *testing.T) {
 	testassert.NoErr(t, writeJSON(dataDir, "secret.json", secret))
 
 	info, taskID, claim := seedRichLegacyProject(t, dataDir, "active-claim", fixedNow, secretBytes)
-	s, err := Open(Options{DataDir: dataDir, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Now: func() time.Time { return fixedNow }})
+	s, err := openMigrationFixture(Options{DataDir: dataDir, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Now: func() time.Time { return fixedNow }})
 	testassert.NoErr(t, err)
 	defer s.Close()
 	endpoint := httptest.NewServer(s.Handler())
@@ -530,7 +536,7 @@ func TestLegacyCardStreamsNonSpecDocumentsAndLargeAttachment(t *testing.T) {
 	testassert.NoErr(t, os.MkdirAll(filepath.Dir(attachPath), 0o700))
 	testassert.NoErr(t, os.WriteFile(attachPath, payload, 0o600))
 
-	s, endpoint := openTest(t, dataDir, nil)
+	s, endpoint := serveMigrationFixture(t, dataDir)
 	defer s.Close()
 	defer endpoint.Close()
 
@@ -573,14 +579,21 @@ func TestStartupProgressFileLifecycleAndGuarantees(t *testing.T) {
 			err error
 		}, 1)
 		go func() {
-			s, err := Open(opts)
+			s, err := openMigrationFixture(opts)
 			openDone <- struct {
 				s   *Server
 				err error
 			}{s, err}
 		}()
 
-		<-enteredBeta
+		select {
+		case <-enteredBeta:
+		case res := <-openDone:
+			t.Fatalf("ended before beta: %v", res.err)
+		case <-time.After(20 * time.Second):
+			close(releaseBeta)
+			t.Fatal("no migration progress")
+		}
 		var first servicectl.StartupProgress
 		deadline := time.Now().Add(3 * time.Second)
 		for time.Now().Before(deadline) {
@@ -639,7 +652,7 @@ func TestStartupProgressFileLifecycleAndGuarantees(t *testing.T) {
 		dataDir := FastTempDir(t)
 		testassert.NoErr(t, os.WriteFile(filepath.Join(dataDir, "secret.json"), []byte(`{"secret":"bad"}`), 0o600))
 		var stepBeforeUnlock string
-		_, err := Open(Options{
+		_, err := openMigrationFixture(Options{
 			DataDir: dataDir,
 			Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
 			beforeUnlock: func() {
@@ -656,7 +669,7 @@ func TestStartupProgressFileLifecycleAndGuarantees(t *testing.T) {
 		dataDir := FastTempDir(t)
 		seedLegacyV2BetaProject(t, dataDir, "legacy")
 
-		_, err := Maintain(maintenanceOptions(dataDir), "legacy", true)
+		_, err := maintainMigrationFixture(maintenanceOptions(dataDir), "legacy", true)
 		testassert.NoErr(t, err)
 		if _, found, err := servicectl.ReadStartupProgress(dataDir); err != nil || found {
 			t.Fatalf("offline maintain must not write startup-progress.json: found=%v err=%v", found, err)
@@ -664,7 +677,7 @@ func TestStartupProgressFileLifecycleAndGuarantees(t *testing.T) {
 
 		impOpts := maintenanceOptions(dataDir)
 		impOpts.offlineImportProject = "legacy"
-		sImp, err := Open(impOpts)
+		sImp, err := openMigrationFixture(impOpts)
 		testassert.NoErr(t, err)
 		testassert.NoErr(t, sImp.Close())
 		if _, found, err := servicectl.ReadStartupProgress(dataDir); err != nil || found {
@@ -677,7 +690,7 @@ func TestStartupProgressFileLifecycleAndGuarantees(t *testing.T) {
 		lock, err := fs.LockExclusive(lockFile)
 		testassert.NoErr(t, err)
 		defer lock.Unlock()
-		_, err = Open(maintenanceOptions(dataDir))
+		_, err = openMigrationFixture(maintenanceOptions(dataDir))
 		testassert.ErrIs(t, err, ErrDataDirInUse, "expected ErrDataDirInUse")
 		if _, found, err := servicectl.ReadStartupProgress(dataDir); err != nil || found {
 			t.Fatalf("Open that failed to acquire lock must not write startup-progress.json: found=%v err=%v", found, err)
@@ -687,7 +700,7 @@ func TestStartupProgressFileLifecycleAndGuarantees(t *testing.T) {
 	t.Run("write failure logs WARN and Open still succeeds", func(t *testing.T) {
 		dataDir := FastTempDir(t)
 		var logBuf bytes.Buffer
-		s, err := Open(Options{
+		s, err := openMigrationFixture(Options{
 			DataDir: dataDir,
 			Logger:  slog.New(slog.NewJSONHandler(&logBuf, nil)),
 			startupProgressWrite: func(string, string, string) error {
@@ -719,12 +732,12 @@ func TestOfflineGCAndOfflineImportLegacyMessages(t *testing.T) {
 
 	impOpts := maintenanceOptions(dataDir)
 	impOpts.offlineImportProject = "legacy"
-	_, impErr := Open(impOpts)
+	_, impErr := openMigrationFixture(impOpts)
 	testassert.Err(t, impErr)
 	testassert.Contains(t, impErr.Error(), "start the online server to migrate it automatically")
 	testassert.Contains(t, impErr.Error(), "kander server maintain --project legacy --maintenance")
 
-	res, err := Maintain(maintenanceOptions(dataDir), "legacy", true)
+	res, err := maintainMigrationFixture(maintenanceOptions(dataDir), "legacy", true)
 	testassert.NoErr(t, err)
 	testassert.Eq(t, res.ChangedTasks, 1, "offline maintain still migrates")
 }
@@ -753,7 +766,7 @@ func TestAutoMigrationDeletesLegacyEventsAndIndexFiles(t *testing.T) {
 		root := projectRoot(dataDir, "legacy")
 		targets := seedLegacyLeftovers(t, root)
 
-		s, endpoint := openTest(t, dataDir, nil)
+		s, endpoint := serveMigrationFixture(t, dataDir)
 		defer s.Close()
 		defer endpoint.Close()
 
@@ -779,14 +792,14 @@ func TestAutoMigrationDeletesLegacyEventsAndIndexFiles(t *testing.T) {
 	t.Run("deleted on startup when meta already done, and failure logs WARN and retries on next startup", func(t *testing.T) {
 		dataDir := FastTempDir(t)
 		info, _, _ := seedLegacyV2BetaProject(t, dataDir, "legacy")
-		_, err := Maintain(maintenanceOptions(dataDir), "legacy", true)
+		_, err := maintainMigrationFixture(maintenanceOptions(dataDir), "legacy", true)
 		testassert.NoErr(t, err)
 
 		root := projectRoot(dataDir, "legacy")
 		targets := seedLegacyLeftovers(t, root)
 
 		var logBuf bytes.Buffer
-		sFail, err := Open(Options{
+		sFail, err := openMigrationFixture(Options{
 			DataDir: dataDir,
 			Logger:  slog.New(slog.NewJSONHandler(&logBuf, nil)),
 			legacyCleanupRemove: func(root, path string) (bool, error) {
@@ -802,7 +815,7 @@ func TestAutoMigrationDeletesLegacyEventsAndIndexFiles(t *testing.T) {
 			testassert.NoErr(t, testassert.ErrOf(os.Stat(path)), "file should remain until retry")
 		}
 
-		sRetry, err := Open(maintenanceOptions(dataDir))
+		sRetry, err := openMigrationFixture(maintenanceOptions(dataDir))
 		testassert.NoErr(t, err)
 		defer sRetry.Close()
 		testassert.NoErr(t, testassert.ErrOf(sRetry.project(info.ID)))

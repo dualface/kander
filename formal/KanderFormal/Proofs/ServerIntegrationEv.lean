@@ -20,8 +20,6 @@ inductive Ev where
   | guard (hdr : Bool) (g tg : Nat) (client al : Bool) (ag : Nat) (ae ac ticket facts : Bool)
   | guardRelease (hdr : Bool) (g tg : Nat) (client ticket : Bool)
   | completion (closed planNA emptyRange noDelivery member planIsCommit : Bool)
-  | wrapUp (notRequired idGiven idMatch : Bool) (ig : Nat)
-      (srcMatch tgtMatch cwdMatch member closed planIsSrc reviewIsSrc : Bool)
   | expire
   | startup
 
@@ -50,16 +48,13 @@ def Ev.toEvent : Ev → Event
   | .guardRelease hdr g tg c t => ⟨"guardRelease", [boolV hdr, natV g, natV tg, boolV c, boolV t]⟩
   | .completion cl pn er nd me pc =>
     ⟨"completion", [boolV cl, boolV pn, boolV er, boolV nd, boolV me, boolV pc]⟩
-  | .wrapUp nr ig idm ig' sm tm cm me cl ps rs =>
-    ⟨"wrapUp", [boolV nr, boolV ig, boolV idm, natV ig', boolV sm, boolV tm, boolV cm, boolV me, boolV cl,
-      boolV ps, boolV rs]⟩
   | .expire => ⟨"expire", []⟩
   | .startup => ⟨"startup", []⟩
 
 theorem events_cases {ev : EventDecl} (h : ev ∈ M.events) :
     ev = claimEvent ∨ ev = claimGuardEvent ∨ ev = requireEvent ∨ ev = requireOwnerEvent ∨ ev = renewEvent ∨
       ev = checkEvent ∨ ev = checkOwnerEvent ∨ ev = pushingEvent ∨ ev = confirmEvent ∨ ev = releaseEvent ∨ ev = guardEvent ∨
-      ev = guardReleaseEvent ∨ ev = completionEvent ∨ ev = wrapUpEvent ∨ ev = expireEvent ∨
+      ev = guardReleaseEvent ∨ ev = completionEvent ∨ ev = expireEvent ∨
       ev = startupEvent := by
   simpa [serverIntegrationMachine] using h
 
@@ -99,8 +94,7 @@ theorem accepted_ev {p : Params} {s s' : State} {e : Event} (h : step M p s e = 
   obtain ⟨n, vs⟩ := e
   simp only at hname hb
   subst hname
-  rcases events_cases hmem with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-    rfl
+  rcases events_cases hmem with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
   · unpack_bindArgs hb; exact ⟨.claim _ _ _ _ _ _ _ _ _ _, rfl⟩
   · unpack_bindArgs hb; exact ⟨.claimGuard _ _ _, rfl⟩
   · unpack_bindArgs hb; exact ⟨.require _ _ _ _ _ _ _ _, rfl⟩
@@ -114,7 +108,6 @@ theorem accepted_ev {p : Params} {s s' : State} {e : Event} (h : step M p s e = 
   · unpack_bindArgs hb; exact ⟨.guard _ _ _ _ _ _ _ _ _ _, rfl⟩
   · unpack_bindArgs hb; exact ⟨.guardRelease _ _ _ _ _, rfl⟩
   · unpack_bindArgs hb; exact ⟨.completion _ _ _ _ _ _, rfl⟩
-  · unpack_bindArgs hb; exact ⟨.wrapUp _ _ _ _ _ _ _ _ _ _ _, rfl⟩
   · unpack_bindArgs hb; exact ⟨.expire, rfl⟩
   · unpack_bindArgs hb; exact ⟨.startup, rfl⟩
 

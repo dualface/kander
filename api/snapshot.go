@@ -7,17 +7,16 @@ import (
 )
 
 type SnapshotQuery struct {
-	Tasks  []string `json:"tasks"`
-	Groups []string `json:"groups,omitempty"`
+	Tasks []string `json:"tasks"`
 }
 type BoardSnapshot struct {
-	Flows        map[string]*TaskFlow          `json:"flows,omitempty"`
-	Coordinators map[string]CoordinatorSummary `json:"coordinators,omitempty"`
-	ObservedAt   time.Time                     `json:"observed_at"`
-	View         board.CapturedView            `json:"view"`
-	Claims       map[string]*ClaimView         `json:"claims"`
-	Blocked      map[string]string             `json:"blocked"`
-	Cursor       string                        `json:"cursor"`
+	Flows map[string]*TaskFlow `json:"flows,omitempty"`
+
+	ObservedAt time.Time             `json:"observed_at"`
+	View       board.CapturedView    `json:"view"`
+	Claims     map[string]*ClaimView `json:"claims"`
+
+	Cursor string `json:"cursor"`
 }
 
 type CheckQuery struct {

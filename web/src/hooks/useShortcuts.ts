@@ -12,7 +12,6 @@ export interface ShortcutHandlers {
   onOpenChat: () => void;
   onOpenOptions: () => void;
   onToggleArchived: () => void;
-  onToggleFold: () => void;
   onRefresh: () => void;
   onCycleTheme: () => void;
   onCopyTaskId: () => void;
@@ -130,12 +129,6 @@ export function useShortcuts(handlers: ShortcutHandlers): void {
           if (current.onBoard) {
             event.preventDefault();
             current.onToggleArchived();
-          }
-          break;
-        case "z":
-          if (current.onBoard) {
-            event.preventDefault();
-            current.onToggleFold();
           }
           break;
         case "r":

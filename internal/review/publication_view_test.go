@@ -4,291 +4,15 @@ package review
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
-	"regexp"
-	"slices"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/dualface/kander/v2/api"
-	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/testassert"
-	"github.com/dualface/kander/v2/internal/testkit"
 )
-
-var publicationIDPattern = regexp.MustCompile(`review-[0-9a-f]{64}`)
-
-// prepared has the coordinator prepare a joint publication through the client
-// entry the evidence commands use, and returns the publication the server stored.
-func (r *coordinatedRun) prepared(operation string, payload any) api.Publication {
-	r.t.Helper()
-	_, err := r.coordinate.ReviewAuthority(r.t.Context(), operation, payload, r.ids[:1])
-	return r.stored(err)
-}
-
-// stored reads the publication that the wait for the holder names.
-func (r *coordinatedRun) stored(err error) api.Publication {
-	r.t.Helper()
-	testassert.True(r.t, api.IsCode(err, api.CodeEvidenceIncomplete), "want a wait for the holder: %v", err)
-	id := publicationIDPattern.FindString(err.Error())
-	testassert.NotEq(r.t, id, "", "wait omits the publication: %v", err)
-	publication, err := r.holder.Project.Publication(r.t.Context(), id)
-	testassert.NoErr(r.t, err)
-	return publication
-}
-
-// view reads the publication as a process with no credential does, and decodes
-// what the command prints into generic JSON, as a reader of its stdout would.
-func (r *coordinatedRun) view(id string) map[string]any {
-	r.t.Helper()
-	view, err := readPublicationView(r.t.Context(), r.stranger, id)
-	testassert.NoErr(r.t, err)
-	return decoded(r.t, view)
-}
-
-func decoded(t *testing.T, value any) map[string]any {
-	t.Helper()
-	data := testkit.MarshalJSON(t, value)
-	object := testkit.UnmarshalJSON[map[string]any](t, data)
-	return object
-}
-
-// at follows object keys and array indexes (as decimal text) from value.
-func at(t *testing.T, value any, path ...string) any {
-	t.Helper()
-	for _, step := range path {
-		switch v := value.(type) {
-		case map[string]any:
-			next, found := v[step]
-			testassert.True(t, found, "no %q in %v", step, v)
-			value = next
-		case []any:
-			index, err := strconv.Atoi(step)
-			testassert.False(t, err != nil || index < 0 || index >= len(v), "no index %q in %v", step, v)
-			value = v[index]
-		default:
-			t.Fatalf("cannot step into %v at %q", value, step)
-		}
-	}
-	return value
-}
-
-// Each operation prints the operation, the digest and the members the server stored, and
-// the points of its material.
-func TestPublicationViewPrintsTheStoredMaterial(t *testing.T) {
-	r := newCoordinatedRun(t, 1)
-	unlock, err := r.store.Lock("coordinated-run")
-	testassert.NoErr(t, err)
-	defer unlock()
-	requirements := map[string]string{"PMQA": "required", "Security": "N/A: repository policy"}
-	_, _, err = r.store.Prepare(r.input(), requirements, nil, map[string][]byte{"task-context.md": []byte("frozen task")}, "test")
-	prepare := r.stored(err)
-	plan := board.ReviewPlan{Schema: 1, PlanID: "view-plan", Author: "coordinator", Basis: "view fixture", CWD: "/host-a/clone", ReportLanguage: "en", TaskIDs: r.ids, Batches: []board.ReviewPlanBatch{{BatchID: "view-batch", TaskIDs: r.ids, Base: coordinatedBase, TargetCommit: coordinatedHead, Requirements: requirements}}}
-	closing := map[string]any{
-		"request":  board.ReviewCloseRequest{BatchID: "coordinated-batch", ExpectedRevision: 3, ViewHash: strings.Repeat("a", 64), Author: "coordinator", Roles: map[string]board.ReviewRoleConclusion{}},
-		"evidence": board.ReviewGitEvidence{CWD: "/host-a/clone", Head: coordinatedHead, VerifiedAt: "2026-11-20T00:00:00Z", Edges: []board.ReviewGitEdge{{Ancestor: coordinatedBase, Descendant: coordinatedHead}}},
-	}
-	assignment := board.ReviewAssignment{RunID: "coordinated-run", BatchID: "coordinated-batch", Author: "coordinator", Basis: "view fixture", Items: map[string][]string{r.ids[0]: {"finding-1"}}}
-	cases := []struct {
-		publication api.Publication
-		points      map[string]any
-	}{
-		{r.prepared("review-plan", plan), map[string]any{"plan_id": "view-plan", "batches/0/batch_id": "view-batch", "batches/0/task_ids/0": r.ids[0]}},
-		{r.prepared("review-close:coordinated-batch", closing), map[string]any{"request/batch_id": "coordinated-batch", "evidence/head": coordinatedHead, "evidence/edges/0/ancestor": coordinatedBase}},
-		{r.prepared("review-assign", assignment), map[string]any{"run_id": "coordinated-run", "items/" + r.ids[0] + "/0": "finding-1"}},
-		{r.prepared("review-publish:coordinated-run", "coordinated-run"), map[string]any{"": "coordinated-run"}},
-		{prepare, map[string]any{"input/run_id": "coordinated-run", "input/batch_id": "coordinated-batch", "requirements/PMQA": "required"}},
-		{r.prepared("review-aggregate:coordinated-batch", "coordinated-batch"), map[string]any{"": "coordinated-batch"}},
-	}
-	for _, c := range cases {
-		t.Run(c.publication.Operation, func(t *testing.T) {
-			got := r.view(c.publication.ID)
-			testassert.False(t, got["publication_id"] != c.publication.ID || got["operation"] != c.publication.Operation || got["digest"] != c.publication.Digest || got["status"] != "prepared", "view=%v, stored=%+v", got, c.publication)
-			testassert.Eq(t, got["sanitized"], false, "clean material marked sanitized")
-			if created, err := time.Parse(time.RFC3339Nano, got["created_at"].(string)); err != nil || !created.Equal(c.publication.CreatedAt) {
-				t.Fatalf("created_at %v, stored %v", got["created_at"], c.publication.CreatedAt)
-			}
-			member := c.publication.Members[0]
-			want := map[string]any{"task_id": member.TaskID, "revision": float64(member.Revision), "generation": float64(member.Generation), "confirmed": false, "stale": false}
-			members := got["members"].([]any)
-			testassert.False(t, len(members) != 1 || !equalObjects(members[0].(map[string]any), want), "members=%v, want %v", members, want)
-			for path, value := range c.points {
-				var steps []string
-				if path != "" {
-					steps = strings.Split(path, "/")
-				}
-				if found := at(t, got["payload"], steps...); found != value {
-					t.Fatalf("payload %q = %v, want %v (payload %v)", path, found, value, got["payload"])
-				}
-			}
-		})
-	}
-}
-
-func equalObjects(a, b map[string]any) bool {
-	left, _ := json.Marshal(a)
-	right, _ := json.Marshal(b)
-	return string(left) == string(right)
-}
-
-// The files of a review-prepare material are printed as a name, a length and a digest
-// each: no content, and two names that are equal once cleaned keep two entries.
-func TestPublicationViewSummarizesOriginalsWithoutContent(t *testing.T) {
-	r := newCoordinatedRun(t, 1)
-	content := "SECRET-FILE-CONTENT\n"
-	originals := map[string][]byte{"task-context.md": []byte(content), "x<U+0001>.md": []byte("literal"), "x\x01.md": []byte("control")}
-	request := api.ReviewPrepare{Input: r.input(), Requirements: map[string]string{"PMQA": "required"}, Originals: originals, Version: "test", WriterHash: strings.Repeat("b", 64)}
-	_, err := r.coordinate.PrepareReviewAuthority(t.Context(), request, r.ids[:1], "")
-	publication := r.stored(err)
-	view, err := readPublicationView(t.Context(), r.stranger, publication.ID)
-	testassert.NoErr(t, err)
-	printed := testkit.MarshalJSON(t, view)
-	for _, leaked := range []string{"SECRET-FILE-CONTENT", "literal", "control", "U0VDUkVU"} {
-		testassert.NotContains(t, string(printed), leaked, "the output holds file content")
-	}
-	files, ok := at(t, decoded(t, view), "payload", "originals").([]any)
-	testassert.False(t, !ok || len(files) != 3, "originals=%v, want three entries", files)
-	sum := sha256.Sum256([]byte(content))
-	first := files[0].(map[string]any)
-	testassert.False(t, len(first) != 3 || first["name"] != "task-context.md" || first["bytes"] != float64(len(content)) || first["sha256"] != hex.EncodeToString(sum[:]), "first entry=%v", first)
-	for _, file := range files[1:] {
-		testassert.Eq(t, file.(map[string]any)["name"], "x<U+0001>.md", "name")
-	}
-	testassert.Eq(t, view.Sanitized, true, "a cleaned file name left sanitized false")
-}
-
-// The material is written by the orchestrator. Whatever it holds, the strings a reader
-// decodes from the output carry none of the characters that steer a terminal or a reader.
-func TestPublicationViewCleansUntrustedText(t *testing.T) {
-	hostile := "esc\x1b|bell\x07|nul\x00|del\x7f|c1\u0085|csi\x1b[31mred\x1b[0m|osc\x1b]0;title\x07|osc-st\x1b]8;;http://x\x1b\\|rlo‮|rli⁧|lrm‎|rlm‏|alm؜|ok\tline\nend"
-	r := newCoordinatedRun(t, 1)
-	payload := map[string]any{"note": hostile, "list": []string{hostile}, hostile: "value", "nested": map[string]any{hostile: hostile}, "count": json.Number("12345678901234567890")}
-	publication := r.prepared("review-assign", payload)
-	view, err := readPublicationView(t.Context(), r.stranger, publication.ID)
-	testassert.NoErr(t, err)
-	got := decoded(t, view)
-	testassert.Eq(t, got["sanitized"], true, "sanitized")
-	texts := stringsOf(got)
-	testassert.NotEq(t, len(texts), 0, "the view has no strings")
-	for _, s := range texts {
-		for _, r := range s {
-			testassert.False(t, unsafeRune(r), "the decoded string %q holds %U", s, r)
-		}
-	}
-	note := at(t, got["payload"], "note").(string)
-	for _, marker := range []string{"<U+001B>", "<U+0007>", "<U+0000>", "<U+007F>", "<U+0085>", "<U+202E>", "<U+2067>", "<U+200E>", "<U+200F>", "<U+061C>", "ok\tline\nend"} {
-		testassert.Contains(t, note, marker, "note")
-	}
-	// A whole escape sequence is one marker, not a marker and the rest of the sequence.
-	for _, rest := range []string{"[31m", "]0;title", "http://x"} {
-		testassert.NotContains(t, note, rest, "note")
-	}
-	// A number keeps every digit it was stored with.
-	printed, err := json.Marshal(view)
-	testassert.False(t, err != nil || !strings.Contains(string(printed), `"count":12345678901234567890`), "count was rewritten: %s %v", printed, err)
-	if clean := r.view(r.prepared("review-assign", map[string]any{"note": "plain"}).ID); clean["sanitized"] != false {
-		t.Fatalf("clean material: sanitized=%v", clean["sanitized"])
-	}
-}
-
-// stringsOf collects every string value and object key of a decoded JSON value.
-func stringsOf(value any) []string {
-	switch v := value.(type) {
-	case string:
-		return []string{v}
-	case []any:
-		var out []string
-		for _, item := range v {
-			out = append(out, stringsOf(item)...)
-		}
-		return out
-	case map[string]any:
-		var out []string
-		for key, item := range v {
-			out = append(out, key)
-			out = append(out, stringsOf(item)...)
-		}
-		return out
-	}
-	return nil
-}
-
-// A string above 4096 characters prints its start with its length and digest; one of exactly
-// 4096 characters prints whole.
-func TestPublicationViewTruncatesLongText(t *testing.T) {
-	r := newCoordinatedRun(t, 1)
-	exact := strings.Repeat("界", 4096)
-	long := strings.Repeat("界", 4097)
-	got := r.view(r.prepared("review-assign", map[string]any{"exact": exact, "long": long}).ID)
-	testassert.Eq[any](t, at(t, got["payload"], "exact"), exact, "a value of 4096 characters was cut")
-	cut := at(t, got["payload"], "long").(map[string]any)
-	sum := sha256.Sum256([]byte(long))
-	testassert.False(t, len(cut) != 4 || cut["text"] != exact || cut["truncated"] != true || cut["length"] != float64(4097) || cut["sha256"] != hex.EncodeToString(sum[:]), "long value printed as %v", cut)
-}
-
-// confirmed reads only the confirmation records of the publication; stale reads the card of
-// each member now.
-func TestPublicationViewConfirmedAndStale(t *testing.T) {
-	member := func(got map[string]any) map[string]any { return at(t, got, "members", "0").(map[string]any) }
-	prepare := func(t *testing.T) (*coordinatedRun, api.Publication) {
-		r := newCoordinatedRun(t, 1)
-		return r, r.prepared("review-assign", board.ReviewAssignment{RunID: "coordinated-run", BatchID: "coordinated-batch", Author: "coordinator", Basis: "stale fixture", Items: map[string][]string{}})
-	}
-	confirm := func(t *testing.T, r *coordinatedRun, publication api.Publication) {
-		t.Helper()
-		testassert.NoErr(t, testassert.ErrOf(r.holder.ConfirmReviewPublication(t.Context(), publication.ID, r.ids[0])))
-	}
-	t.Run("before and after the confirmation", func(t *testing.T) {
-		r, publication := prepare(t)
-		got := member(r.view(publication.ID))
-		testassert.False(t, got["confirmed"] != false || got["stale"] != false, "unconfirmed member=%v", got)
-		confirm(t, r, publication)
-		if got := member(r.view(publication.ID)); got["confirmed"] != true || got["stale"] != false {
-			t.Fatalf("confirmed member=%v", got)
-		}
-	})
-	t.Run("the card changed after the confirmation", func(t *testing.T) {
-		r, publication := prepare(t)
-		confirm(t, r, publication)
-		card, err := r.holder.Project.Show(t.Context(), r.ids[0])
-		testassert.NoErr(t, err)
-		own, _, err := r.holder.Credential(r.ids[0])
-		testassert.NoErr(t, err)
-		testassert.NoErr(t, testassert.ErrOf(r.holder.Project.PutDocument(t.Context(), "", r.ids[0], api.Document{Path: "spec.md", Text: card.Text + "\nNote.\n", ExpectedRevision: card.Revision}, own.Claim())))
-		// The confirmation record is unchanged; the card is not the version it names.
-		got := member(r.view(publication.ID))
-		testassert.False(t, got["confirmed"] != true || got["stale"] != true, "member of a changed card=%v", got)
-	})
-	t.Run("another execution took the card over", func(t *testing.T) {
-		now := time.Now()
-		coordinatedClock = func() time.Time { return now }
-		t.Cleanup(func() { coordinatedClock = nil })
-		r, publication := prepare(t)
-		confirm(t, r, publication)
-		// The lease of the first execution runs out and a second execution takes the card.
-		now = now.Add(24 * time.Hour)
-		own, _, err := r.holder.Credential(r.ids[0])
-		testassert.NoErr(t, err)
-		next, err := r.coordinate.Project.Takeover(t.Context(), "stale-takeover", r.ids[0], api.ClaimRequest{BranchMode: "main-develop", ClientID: "host-b", ExecutionID: "second-execution", Owner: "codex", Decision: "stale fixture", ExpectedGeneration: own.Generation})
-		testassert.False(t, err != nil || next.Claim.Generation == own.Generation, "takeover: %+v %v", next, err)
-		got := member(r.view(publication.ID))
-		testassert.False(t, got["stale"] != true, "member of a card another execution holds=%v", got)
-	})
-	t.Run("the card has no live claim", func(t *testing.T) {
-		r, publication := prepare(t)
-		own, _, err := r.holder.Credential(r.ids[0])
-		testassert.NoErr(t, err)
-		testassert.NoErr(t, testassert.ErrOf(r.holder.Project.Move(t.Context(), "", r.ids[0], api.Move{State: "trash", Result: "trashed", Reason: "left the batch", Decision: "stale fixture"}, own.Claim())))
-		got := member(r.view(publication.ID))
-		testassert.False(t, got["stale"] != true, "member of a card with no claim=%v", got)
-	})
-}
 
 func TestMemberConfirmedNeedsARecordThatMatchesThePublicationAndTheMember(t *testing.T) {
 	member := api.PublicationMember{TaskID: "task", Revision: 4, Generation: 2}
@@ -320,39 +44,6 @@ func TestMemberConfirmedNeedsARecordThatMatchesThePublicationAndTheMember(t *tes
 	}
 }
 
-// The confirm result names the operation and the members that still wait.
-func TestConfirmResultListsTheMembersThatStillWait(t *testing.T) {
-	r := newCoordinatedRunKeeping(t, 2, 2, true)
-	_, err := r.coordinate.ReviewAuthority(t.Context(), "review-assign", board.ReviewAssignment{RunID: "coordinated-run", BatchID: "coordinated-batch", Author: "coordinator", Basis: "two members", Items: map[string][]string{}}, r.ids)
-	publication := r.stored(err)
-	first, err := confirmPublication(t.Context(), r.holder, publication.ID, r.ids[0])
-	testassert.NoErr(t, err)
-	if first.Operation != "review-assign" || first.Status != "confirmed" || first.Digest != publication.Digest || first.TaskID != r.ids[0] || !slices.Equal(first.Pending, r.ids[1:]) {
-		t.Fatalf("first=%+v, want %s pending", first, r.ids[1])
-	}
-	second, err := confirmPublication(t.Context(), r.holder, publication.ID, r.ids[1])
-	testassert.NoErr(t, err)
-	testassert.False(t, second.Pending == nil || len(second.Pending) != 0, "second=%+v, want an empty pending array", second)
-	printed, err := json.Marshal(second)
-	testassert.False(t, err != nil || !strings.Contains(string(printed), `"pending":[]`), "printed=%s %v", printed, err)
-}
-
-// A file the client left empty is a nil byte slice, which JSON writes as null: it prints as an
-// entry of zero bytes, and the other files stay readable.
-func TestPublicationViewReadsAnEmptyOriginal(t *testing.T) {
-	r := newCoordinatedRun(t, 1)
-	request := api.ReviewPrepare{Input: r.input(), Requirements: map[string]string{"PMQA": "required"}, Originals: map[string][]byte{"review-context.md": nil, "task-context.md": []byte("frozen")}, Version: "test", WriterHash: strings.Repeat("b", 64)}
-	_, err := r.coordinate.PrepareReviewAuthority(t.Context(), request, r.ids[:1], "")
-	publication := r.stored(err)
-	testassert.Contains(t, string(publication.Payload), `"review-context.md":null`, "the stored material does not hold the null")
-	files := at(t, r.view(publication.ID), "payload", "originals").([]any)
-	empty := sha256.Sum256(nil)
-	first := files[0].(map[string]any)
-	testassert.False(t, len(files) != 2 || first["name"] != "review-context.md" || first["bytes"] != float64(0) || first["sha256"] != hex.EncodeToString(empty[:]), "originals=%v", files)
-}
-
-const hangs = time.Duration(-1)
-
 func ms(v float64) time.Duration { return time.Duration(v * float64(time.Millisecond)) }
 
 type simRead struct {
@@ -360,16 +51,13 @@ type simRead struct {
 	completed     bool
 }
 
-// recheckSim is a controlled clock with process snapshots that take simulated time. A snapshot samples the
-// process table when its read starts. It serves one member, which is alive until exitAt, and it is canceled
-// when its budget ends first. Nothing here depends on the real clock.
 type recheckSim struct {
 	at        time.Duration
 	snapshot  func(start time.Duration, call int) time.Duration
 	exitAt    time.Duration
 	overshoot time.Duration
 	failAt    map[int]error
-	readDelay time.Duration // scheduling delay before a read creates its context
+	readDelay time.Duration
 	reads     []simRead
 }
 
@@ -438,8 +126,6 @@ func (s *recheckSim) positiveReads() []simRead {
 	return reads
 }
 
-// baselineRecheck is the schedule of v1.1.0 to v1.5.2, kept as the comparison for the extended schedule. It
-// returns true when the result would be rejected.
 func baselineRecheck(c recheckClock) bool {
 	deadline := c.now().Add(reviewerRecheckLimit)
 	for {
@@ -457,7 +143,6 @@ func baselineRecheck(c recheckClock) bool {
 	}
 }
 
-// runRecheck runs the recheck of the observer against the simulation.
 func runRecheck(s *recheckSim) (collection processCollection, empty bool) {
 	return newGroupObserver(fakeGroup(), s.clock()).collect(true)
 }
@@ -592,9 +277,6 @@ func TestFailedObservationIsNotATruncation(t *testing.T) {
 	})
 }
 
-// TestExtendedScheduleKeepsTheBaselinePrefix runs the baseline and the recheck over the same grid. A result
-// the baseline passed stays passed, and every read the baseline made with a positive budget starts at the same
-// time with the same budget.
 func TestExtendedScheduleKeepsTheBaselinePrefix(t *testing.T) {
 	var snapshots, exits []time.Duration
 	for v := 1; v <= 500; v += 5 {
@@ -627,13 +309,6 @@ func TestExtendedScheduleKeepsTheBaselinePrefix(t *testing.T) {
 	}
 }
 
-// TestDelayBeforeAReadDoesNotMoveTheEndOfTheRecheck delays every read by 1 ms before it creates its context.
-// The planned last read starts at 897 ms with 5 ms snapshots behind it, but this one takes 103.5 ms. A read
-// samples the process table when it starts, so this one sees the member gone at 897 ms. Its completion is
-// what falls late: counted from the delayed start, its budget would end at 1001 ms and it would finish at
-// 1000.5 ms, after the 1 second limit. The absolute end of the recheck cancels it, and the last completed
-// observation still decides. The simulated read applies the end itself, so the production read is checked
-// apart in TestReadEndsAtTheEndOfTheRecheck.
 func TestDelayBeforeAReadDoesNotMoveTheEndOfTheRecheck(t *testing.T) {
 	s := newSim(ms(5), ms(890))
 	s.readDelay = ms(1)
@@ -650,9 +325,6 @@ func TestDelayBeforeAReadDoesNotMoveTheEndOfTheRecheck(t *testing.T) {
 	testassert.False(t, last.completed || last.start < ms(890) || last.start+last.budget != reviewerRecheckLimit, "the last read must start late and be canceled at the limit: %+v", s.reads)
 }
 
-// TestCutOffByTheEndOfTheRecheckIsNotAFailure plans a full 500 ms budget for the second read, which starts
-// at 499.5 ms. The 1 ms delay before it creates its context leaves 499.5 ms to the end of the recheck, so the
-// read is canceled there with a planned budget of 500 ms. It is still a cut-off, not an observation failure.
 func TestCutOffByTheEndOfTheRecheckIsNotAFailure(t *testing.T) {
 	s := newSim(ms(5), time.Hour)
 	s.readDelay = ms(1)
@@ -668,9 +340,6 @@ func TestCutOffByTheEndOfTheRecheckIsNotAFailure(t *testing.T) {
 	testassert.False(t, !collection.lingering || empty || collection.evidence.Observation.Failed || got["100/a"] != memberLeftover || s.at != reviewerRecheckLimit, "%+v %v end=%v reads=%+v", collection, got, s.at, s.reads)
 }
 
-// TestReadEndsAtTheEndOfTheRecheck runs the production read with a stand-in table reader that records the
-// deadline of its context. The end of the recheck wins when it comes before the budget, and the budget wins
-// otherwise.
 func TestReadEndsAtTheEndOfTheRecheck(t *testing.T) {
 	deadlines := make(chan time.Time, 3)
 	injectRead(t, func(ctx context.Context) (map[int]procInfo, error) {
@@ -709,3 +378,45 @@ func TestSnapshotReadErrorAfterTheDeadlineIsTheDeadline(t *testing.T) {
 		t.Fatalf("a read that finished after the deadline is the deadline: %v %v", got, err)
 	}
 }
+
+func at(t *testing.T, value any, path ...string) any {
+	t.Helper()
+	for _, step := range path {
+		switch v := value.(type) {
+		case map[string]any:
+			next, found := v[step]
+			testassert.True(t, found, "no %q in %v", step, v)
+			value = next
+		case []any:
+			index, err := strconv.Atoi(step)
+			testassert.False(t, err != nil || index < 0 || index >= len(v), "no index %q in %v", step, v)
+			value = v[index]
+		default:
+			t.Fatalf("cannot step into %v at %q", value, step)
+		}
+	}
+	return value
+}
+
+func stringsOf(value any) []string {
+	switch v := value.(type) {
+	case string:
+		return []string{v}
+	case []any:
+		var out []string
+		for _, item := range v {
+			out = append(out, stringsOf(item)...)
+		}
+		return out
+	case map[string]any:
+		var out []string
+		for key, item := range v {
+			out = append(out, key)
+			out = append(out, stringsOf(item)...)
+		}
+		return out
+	}
+	return nil
+}
+
+const hangs = time.Duration(-1)

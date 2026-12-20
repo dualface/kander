@@ -100,7 +100,7 @@ func (p *project) admitSchedule(tx *board.Tx, req api.NewStartAuthorization, act
 			if err != nil {
 				return err
 			}
-			event, err := newTaskMovedEvent(p.info, api.Task{TaskID: id, Text: moved.Text, Revision: moved.Revision, State: "todo"}, "backlog", 0, "", "", "", scope.origin, actor, p.server.now())
+			event, err := newTaskMovedEvent(p.info, api.Task{TaskID: id, Text: moved.Text, Revision: moved.Revision, State: "todo"}, "backlog", 0, "", "", scope.origin, actor, p.server.now())
 			if err != nil {
 				return err
 			}

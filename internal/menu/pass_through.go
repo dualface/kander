@@ -33,7 +33,7 @@ func holdModels[V any](entry map[string]V, hasEntry bool, fields []string) heldM
 }
 
 func positionFields(position modelPosition) []string {
-	if position.kind == "chat" || position.kind == "orchestrator" {
+	if position.kind == "chat" {
 		return []string{"model", "effort"}
 	}
 	return []string{position.scale + "_model", position.scale + "_effort"}
@@ -43,8 +43,6 @@ func (s *Session) positionEntries(position modelPosition) map[string]map[string]
 	switch position.kind {
 	case "chat":
 		return s.Config.Models.Chat
-	case "orchestrator":
-		return s.Config.Models.Orchestrator
 	default:
 		return s.Config.Models.Kanban
 	}
@@ -179,8 +177,6 @@ func (p positionAgent) overlayPaths() [][]string {
 	switch p.position.kind {
 	case "chat":
 		selector = []string{"chat_agent"}
-	case "orchestrator":
-		selector = []string{"orchestrator_agent"}
 	default:
 		selector = []string{"kanban_agents", p.position.scale}
 	}

@@ -21,7 +21,6 @@ var (
 	clientLocalGuardParams = clientlocalguards.Params{}
 )
 
-// clientKernelTrace records one client-side kernel step for refinement tests.
 type clientKernelTrace struct {
 	Machine  string
 	Event    any
@@ -75,10 +74,6 @@ func stepClientRequestReceipt(s clientrequestreceipt.State, ev clientrequestrece
 	return next, ok
 }
 
-// Credential store guards and projections.
-
-// rankGenerations compresses two arbitrary uint64 generations into {0, 1, 2}
-// while preserving zero-ness and strict ordering (<, =, >).
 func rankGenerations(headGen, candGen uint64) (headRank, candRank uint64) {
 	switch {
 	case headGen == 0 && candGen == 0:
@@ -159,8 +154,6 @@ func evalStopUnfinishedCheck(c Credential) bool {
 	return ok
 }
 
-// Request-call receipt projection and known-failure classifier.
-
 func reqFailCodeOf(code string) clientlocalguards.ReqFailCode {
 	switch code {
 	case api.CodeInvalidRequest:
@@ -172,7 +165,7 @@ func reqFailCodeOf(code string) clientlocalguards.ReqFailCode {
 	case api.CodeHeldByOther:
 		return clientlocalguards.ReqFailCodeHeldByOther
 	case api.CodeLeaseInvalid, api.CodeTakenOver:
-		// A superseded generation permanently invalidates the supplied lease.
+
 		return clientlocalguards.ReqFailCodeLeaseInvalid
 	case api.CodeLeaseActive:
 		return clientlocalguards.ReqFailCodeLeaseActive
@@ -195,8 +188,6 @@ func reqFailCodeOf(code string) clientlocalguards.ReqFailCode {
 	}
 }
 
-// RequestFailureKnown applies the request guard to a definitive refusal.
-// A transient HTTP status overrides even an otherwise definitive error code.
 func RequestFailureKnown(err error) bool {
 	var failure *api.Error
 	isAPI := errors.As(err, &failure)
@@ -265,8 +256,6 @@ func projectReceiptState(exists bool, stored requestCall) clientrequestreceipt.S
 	}
 }
 
-// Retained execution and coordinator authorization guards.
-
 func evalRetainedClaimCheck(task api.Task, clientID string) clientlocalguards.ClaimCheckVerdict {
 	st, _ := stepClientLocalGuards(clientlocalguards.RetainedClaimCheck{
 		HasClaim:       task.Claim != nil,
@@ -277,47 +266,12 @@ func evalRetainedClaimCheck(task api.Task, clientID string) clientlocalguards.Cl
 	return st.ClaimCheck
 }
 
-func evalRetainedBindingCheck(dismiss bool, bound, claimExec, coord string) clientlocalguards.BindingCheckVerdict {
+func evalRetainedBindingCheck(bound, claimExec string) clientlocalguards.BindingCheckVerdict {
 	st, _ := stepClientLocalGuards(clientlocalguards.RetainedBindingCheck{
-		Dismiss:           dismiss,
 		HasBound:          bound != "",
-		BoundMatchesClaim: bound != "" && bound == claimExec,
-		HasCoord:          coord != "",
-		CoordMatchesBound: coord != "" && coord == bound,
+		BoundMatchesClaim: bound == claimExec,
 	})
 	return st.BindingCheck
-}
-
-func evalCoordinatorGroupCheck(err error, found bool, resourceKind string, lost bool) clientlocalguards.CoordGroupVerdict {
-	faultKind := clientlocalguards.CoordCredFaultNone
-	var fault *credentialFault
-	switch {
-	case errors.As(err, &fault) && fault.kind == faultIdentity:
-		faultKind = clientlocalguards.CoordCredFaultIdentityFault
-	case errors.As(err, &fault):
-		faultKind = clientlocalguards.CoordCredFaultDamagedFault
-	case err != nil:
-		faultKind = clientlocalguards.CoordCredFaultOtherErr
-	}
-	st, _ := stepClientLocalGuards(clientlocalguards.CoordinatorGroupCheck{
-		CredFault:   faultKind,
-		Found:       found,
-		IsGroupKind: resourceKind == "group",
-		Lost:        lost,
-	})
-	return st.CoordGroup
-}
-
-func evalCoordinatorStandaloneCheck(execIDValid, readErr, found, decoded, identityMatch, inPlan bool) clientlocalguards.CoordStandaloneVerdict {
-	st, _ := stepClientLocalGuards(clientlocalguards.CoordinatorStandaloneCheck{
-		ExecIdValid:   execIDValid,
-		ReadErr:       readErr,
-		Found:         found,
-		Decoded:       decoded,
-		IdentityMatch: identityMatch,
-		InPlan:        inPlan,
-	})
-	return st.CoordStandalone
 }
 
 func evalRetainedSourceCheck(credFoundMatches, retainedFileDecoded, retainedFieldsMatch bool) clientlocalguards.RetainedSourceVerdict {
@@ -328,8 +282,6 @@ func evalRetainedSourceCheck(credFoundMatches, retainedFileDecoded, retainedFiel
 	})
 	return st.RetainedSource
 }
-
-// Host forget gates, probe classification, planner, and execution checks.
 
 func evalForgetRunGate(yes, dryRun, jsonMode, isTerminal, targetConfigured, planEmpty bool) clientlocalguards.ForgetGateVerdict {
 	st, _ := stepClientLocalGuards(clientlocalguards.ForgetRunGate{

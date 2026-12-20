@@ -1,7 +1,6 @@
 package remote
 
 import (
-	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -396,10 +395,6 @@ func Credentials(home string) ([]Credential, error) {
 
 func (s *Session) Credential(task string) (Credential, bool, error) {
 	return s.credentialFor(task, os.Getenv(EnvExecutionID))
-}
-
-func (s *Session) CoordinatorCredential(group string) (Credential, bool, error) {
-	return s.credentialFor(group, cmp.Or(os.Getenv(EnvCoordinatorExecutionID), os.Getenv(EnvExecutionID)))
 }
 
 func (s *Session) credentialFor(task, execution string) (Credential, bool, error) {

@@ -26,7 +26,6 @@ func TestLegacyInstallRulesLoadCleanlyForBuiltinCustomAndInvalidTypes(t *testing
 	testassert.NoKey(t, cfg.Agents, "codex", "built-in agent entry holding only legacy install_rules stayed")
 	testassert.NotContains(t, string(testkit.MarshalJSON(t, cfg)), "install_rules", "config JSON emitted install_rules")
 
-	// Display view also produces zero ignored notices and no install_rules output.
 	display, err := LoadWithDisplay(false)
 	testassert.NoErr(t, err)
 	testassert.Len(t, display.Loaded.Ignored, 0, "loaded ignored")
@@ -34,7 +33,6 @@ func TestLegacyInstallRulesLoadCleanlyForBuiltinCustomAndInvalidTypes(t *testing
 	testassert.NotContains(t, string(testkit.MarshalJSON(t, display.Display)), "install_rules", "display JSON emitted install_rules")
 	testassert.NotContains(t, mustFormatLines(t, display.Display), "install_rules", "FormatConfigLines mentioned install_rules")
 
-	// Repair drops legacy install_rules from config.json when rewriting.
 	doc["launcher"] = "invalid-launcher"
 	writeJSONFile(t, path, doc)
 	_, res := mustRepair(t)
@@ -160,15 +158,12 @@ func TestRenderRulesTemplateFailsWhole(t *testing.T) {
 	testassert.Eq(t, out, "1-2")
 	testassert.Eq(t, warn.Len(), 0, "warn=%q", warn.String())
 	testassert.Err(t, testassert.ErrOf(RenderRulesTemplate(paths, "templates/probe.md", map[string]string{"A": "1"}, &warn)), "missing key must fail")
-	out, err = RenderRulesTemplate(paths, "templates/README.md", map[string]string{}, &warn)
+	out, err = RenderRulesTemplate(paths, "templates/prompt/waiting.md", map[string]string{}, &warn)
 	testassert.NoErr(t, err)
 	testassert.NotEq(t, out, "", "embedded template fallback empty")
 	testassert.Contains(t, warn.String(), "kander doctor", "embedded template fallback warning")
 }
 
-// retiredRulesValues are values earlier versions wrote, or could have written,
-// for the retired rules key: an object of switches, one with an unknown module
-// and a non-boolean switch, and values of the wrong type.
 var retiredRulesValues = map[string]any{
 	"switches": map[string]any{"git": false, "task_groups": true, "review": false},
 	"unknown":  map[string]any{"future_module": true, "code": "yes"},
@@ -196,7 +191,6 @@ func TestRetiredRulesKeyLoadsCleanlyWithAnyValue(t *testing.T) {
 			testassert.NotContains(t, text, Text("tui.workflow"), "FormatConfigLines still shows rule modules")
 			testassert.NotContains(t, text, "task_groups", "FormatConfigLines still shows rule modules")
 
-			// Repair rewrites the file without the retired key.
 			doc["launcher"] = "invalid-launcher"
 			writeJSONFile(t, path, doc)
 			_, res := mustRepair(t)

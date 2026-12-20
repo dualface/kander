@@ -15,15 +15,10 @@ func TestStartPromptMentionsNextOnlyForStandaloneCards(t *testing.T) {
 	goldenConfig(t)
 	const taskID = "20261218-standalone-next-task"
 	singleCard := "- LANGUAGE: en\n- SIZE: small\n"
-	memberCard := "- LANGUAGE: en\n- SIZE: large\n- TASK_GROUP: 20261218-demo-group\n"
 
-	standalonePrompt, err := startAgentPrompt(taskID, goldenPaths, "", singleCard)
+	standalonePrompt, err := startAgentPrompt(taskID, goldenPaths, singleCard)
 	testassert.NoErr(t, err)
 	testassert.Contains(t, standalonePrompt, "kander next "+taskID, "standalone start prompt must name kander next")
-
-	memberPrompt, err := startAgentPrompt(taskID, goldenPaths, "20261218-demo-group", memberCard)
-	testassert.NoErr(t, err)
-	testassert.NotContains(t, memberPrompt, "kander next", "group member start prompt must not name kander next")
 
 	referenced := map[string]bool{}
 	lines := promptCommandLines(t, "start single", standalonePrompt, referenced)

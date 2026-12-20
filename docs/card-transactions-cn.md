@@ -54,8 +54,8 @@ kander move <task-id> trash --result trashed --reason <原因> --decision <决�
 | `tasks` | 权威任务行（`task_id`、`state`、`revision`、`contract_frozen` 及去范式化头部/评估/生命周期列）。 |
 | `tasks_fts` | 与 `tasks` 同步的 FTS5 trigram 虚表，用于高效子串标题搜索。 |
 | `task_documents` | `spec.md`、`plan.md`、`report.md`、审核副本与二进制附件（`BLOB`）。 |
-| `group_documents` | 协调器检查点、`00000000-start-group`、`00000000-review-archive-group`、`00000000-dispatch-group`、`00000000-prune-group`、`00000000-residual-group`。 |
-| `claims`、`group_claims`、`start_orders` | 服务认领、协调器私有租约与远端启动单。 |
+| `group_documents` | Internal control data and historical evidence |
+| `claims`, `start_orders` | Task claims and authorized starts |
 | `receipts`、`roster_parts`、`import_records` | 幂等回执、存活性名册分片与 v1 导入记录。 |
 | `project_policy`、`project_policy_audit`、`binding_audit` | 项目策略、策略审计日志与仓库重绑审计日志。 |
 | `event_outbox`、`pending_control_events` | 回放至 `<data>/events.sqlite` 的事务事件发件箱与控制事件交接行。 |
@@ -93,7 +93,6 @@ kander move <task-id> trash --result trashed --reason <原因> --decision <决�
 
 ---
 
-## 5. 审查与持久化派发扩展
+## Review artifacts
 
-1. **审查二进制产物**：`Tx.PutTaskDocument` / `Tx.PutGroupDocument` 直接以 `BLOB` 无损保存二进制附件，无需 base64 日志编码。
-2. **持久化派发授权**：来自持久化派发（Dispatch）的更新操作必须同时附带 `--dispatch-id` 和 `--execution-epoch`，在同一 SQLite 事务提交前同时校验卡片版本与执行授权。
+**审查二进制产物**：`Tx.PutTaskDocument` / `Tx.PutGroupDocument` 直接以 `BLOB` 无损保存二进制附件，无需 base64 日志编码。

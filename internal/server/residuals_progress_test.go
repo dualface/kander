@@ -95,124 +95,38 @@ func assertRefusedReceipt(t *testing.T, dir, key, wantOp, wantBoardCode string) 
 func TestResidualWorkflowProgressDonePendingProposalAndCancel(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	var extra api.Task
-	w := newCoordWorld(t, func(s *worldSpec) {
-		s.working = [2]bool{true, true}
-		s.additionalMember = func(p *client.Project) string {
-			extra = withTaskBranch(t, p, todoTask(t, p, "cancel-peer", coordGroup))
-			return extra.TaskID
-		}
-	})
-	extraGrant, err := claim(t, w.f.project("host-c"), extra.TaskID, "host-c")
+	f := newFixture(t)
+	p := f.project("host-a")
+	task := todoTask(t, p, "pending")
+	grant, err := claim(t, p, task.TaskID, "host-a")
 	testassert.NoErr(t, err)
-
-	extraProof := client.Claim{Token: extraGrant.Token, Generation: extraGrant.Claim.Generation}
-
-	recordNoResiduals(t, w.hosts[0], w.tasks[0], w.holder(0))
-	rec1, err := w.hosts[1].RecordResiduals(ctx, "", w.tasks[1], residualRecord("device check deferred"), func() *client.Claim { h := w.holder(1); return &h }())
+	own := claimOfGrant(grant)
+	rec1, err := p.RecordResiduals(ctx, "", task.TaskID, residualRecord("device check deferred"), &own)
 	testassert.False(t, err != nil || len(rec1.Items) != 1, "member 1 record = %+v, %v", rec1, err)
 
 	item1 := rec1.Items[0].ItemID
-	propRes, err := w.hosts[1].TriageResiduals(ctx, "", api.ResidualAuthorAgent, api.ResidualTriageRequest{Records: []api.ResidualTriageInput{{ItemID: item1, State: "batched", Ref: "device-run"}}, RecordedBy: "triage-agent"})
+	propRes, err := p.TriageResiduals(ctx, "", api.ResidualAuthorAgent, api.ResidualTriageRequest{Records: []api.ResidualTriageInput{{ItemID: item1, State: "batched", Ref: "device-run"}}, RecordedBy: "triage-agent"})
 	testassert.False(t, err != nil || len(propRes.Records) != 1 || propRes.Records[0].AuthorKind != api.ResidualAuthorAgent, "agent proposal = %+v, %v", propRes, err)
 
-	var members []groupDeliveryMember
-	for i, id := range w.tasks {
-		w.toReview(i)
-		card := w.show(id)
-		members = append(members, groupDeliveryMember{taskID: id, delivery: card.Delivery.Commit})
-	}
-	plan := w.plan("residual-progress-plan", required(), coordBase, coordTarget)
-	plan.Sealed = false
-	testassert.NoErr(t, w.writePlan(plan, "residual-progress-plan", w.proof()))
-
-	withdrawWorkingMember(t, w, extra.TaskID, extraProof)
-	members = append(members, groupDeliveryMember{taskID: extra.TaskID, done: true})
-
-	batch := plan.Batches[0].BatchID
-	clean := w.prepareRequest("residual-pmqa", batch, 0, required())
-	run := w.finalize(w.prepare(clean), cleanReviewReport)
-	publishAssigned(t, w, run, map[string][]string{})
-	w.closeBatch(batch, map[string]board.ReviewRoleConclusion{"PMQA": {RunID: run.RunID, PassedAt: coordTarget, Basis: "clean review"}})
-	seal := board.ReviewPlanExtension{PlanID: plan.PlanID, ExpectedRevision: readPlan(t, w.coordinator, plan.PlanID).Revision, Seal: true, Author: "coordinator", Basis: "review complete"}
-	testassert.NoErr(t, testassert.ErrOf(w.coordinator.ReviewAction(ctx, "", "extend-plan", seal, w.proof())))
-
-	input := groupDeliverInput(t, w.coordinator, coordGroup, w.request.ExecutionID, "residual-delivery", coordBase, coordTarget, members)
-	input.Containment = api.IntegrationFastForward
-	input.Edges = []api.IntegrationEdge{edge(coordBase, coordTarget)}
-	for _, m := range members {
-		if !m.done {
-			input.Edges = append(input.Edges, edge(m.delivery, coordTarget))
-		}
-	}
-	final := integrate(t, w.coordinator, input, "residual-progress", *w.proof())
-	finishGroupMembers(t, w, final)
-
-	for _, id := range w.tasks {
-		card := w.show(id)
-		testassert.False(t, card.State != "done" || !strings.Contains(card.Text, "- RESULT: completed"), "deliver card %s not done: state=%s text=%s", id, card.State, card.Text)
-
-		if _, err := w.coordinator.TaskIntegration(ctx, id); err != nil {
-			t.Fatalf("missing integration receipt for %s: %v", id, err)
-		}
-	}
-	cancelled := w.show(extra.TaskID)
+	closeNoDeliveryPlan(t, p, grant, "")
+	_, err = p.Move(ctx, "", task.TaskID, api.Move{State: "done", Result: "completed"}, &own)
+	testassert.NoErr(t, err)
+	extra := todoTask(t, p, "cancel-peer")
+	cancelled, err := p.Move(ctx, "", extra.TaskID, api.Move{State: "archived", Result: "cancelled", Reason: "cancel peer", Decision: "fixture"}, nil)
+	testassert.NoErr(t, err)
 	testassert.False(t, cancelled.State != "archived" || !strings.Contains(cancelled.Text, "- RESULT: cancelled") || !strings.Contains(cancelled.Text, "## LIFECYCLE_DECISION") || !strings.Contains(cancelled.Text, `"decision_reference":"fixture"`), "cancelled card missing archived/result/decision: state=%s text=%s", cancelled.State, cancelled.Text)
 
-	_, err = w.coordinator.TaskIntegration(ctx, extra.TaskID)
+	_, err = p.TaskIntegration(ctx, extra.TaskID)
 	expectCode(t, err, api.CodeNotFound)
 
-	detail, err := w.coordinator.Residual(ctx, item1)
+	detail, err := p.Residual(ctx, item1)
 	testassert.False(t, err != nil || detail.Item.Superseded || detail.Item.TaskState != "done" || detail.Item.EffectiveState != board.ResidualStateOpen || detail.Item.Proposal == nil || detail.Item.Decision != nil, "pending proposal after card done = %+v, %v", detail, err)
 
-	acc, err := w.coordinator.AcceptResidualProposals(ctx, "", api.ResidualAuthorHuman, api.ResidualAcceptRequest{RecordedBy: "human-user"})
+	acc, err := p.AcceptResidualProposals(ctx, "", api.ResidualAuthorHuman, api.ResidualAcceptRequest{RecordedBy: "human-user"})
 	testassert.False(t, err != nil || len(acc.Records) != 1 || acc.Records[0].State != "batched", "post-done human accept = %+v, %v", acc, err)
 
-	afterDetail, err := w.coordinator.Residual(ctx, item1)
+	afterDetail, err := p.Residual(ctx, item1)
 	testassert.False(t, err != nil || afterDetail.Item.EffectiveState != "batched" || afterDetail.Item.Proposal != nil || afterDetail.Item.Decision == nil, "detail after post-done accept = %+v, %v", afterDetail, err)
-}
-
-func TestResidualWrapUpGrantNoneAndAppendHTTP(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	p := f.project("host-a")
-	ctx := t.Context()
-	commit := strings.Repeat("c", 40)
-	member, grant := integrationTaskPlan(t, f, p, "host-a", "grant-residual", commit, commit, true, api.StartInput{Session: "claude grant-residual", Window: "tmux:$1:@1:%1"})
-
-	proof := client.Claim{Token: grant.Token, Generation: grant.Claim.Generation}
-
-	initRec, err := p.RecordResiduals(ctx, "", member.TaskID, residualRecord("pre-wrap item"), &proof)
-	testassert.False(t, err != nil || len(initRec.Items) != 1, "initial record = %+v, %v", initRec, err)
-
-	item1 := initRec.Items[0].ItemID
-
-	integration := integrate(t, p, integrationInput(t, p, member, grant.Claim.ExecutionID, "grant-residual-int"), "grant-int", proof)
-	input := wrapUpRound(t, p, member, integration, "grant-wrap")
-	round, err := p.DispatchAction(ctx, "", member.TaskID, "prepare", api.DispatchCommand{Input: &input, CardRevision: member.Revision}, proof)
-	testassert.NoErr(t, err)
-
-	card, err := p.Show(ctx, member.TaskID)
-	testassert.NoErr(t, err)
-
-	exit := board.WrapUpExitEvidence{
-		Outcome: "stopped", CardRevision: card.Revision, ObservedAt: f.clock.now(),
-		Session: board.MetadataFrom(card.Text, board.FieldSession), Window: board.MetadataFrom(card.Text, board.FieldWindow),
-		Owner: board.MetadataFrom(card.Text, board.FieldOwner), StartedAt: board.MetadataFrom(card.Text, board.FieldStartedAt),
-	}
-	restricted, err := p.DispatchAction(ctx, "", member.TaskID, "authorize-wrap-up", api.DispatchCommand{DispatchID: input.ID, Revision: round.Revision, Exit: &exit, Author: "coordinator", Reason: "executor stopped"}, proof)
-	testassert.False(t, err != nil || restricted.WrapUpAuthority == nil, "authorize-wrap-up = %+v, %v", restricted, err)
-	testassert.NoErr(t, testassert.ErrOf(p.Move(ctx, "", member.TaskID, api.Move{State: "working", Authorization: restricted.Authorization}, &proof)))
-
-	noneRes, err := p.RecordResiduals(ctx, "", member.TaskID, api.ResidualRecord{None: true, RecordedBy: "agent", Authorization: restricted.Authorization}, &proof)
-	testassert.False(t, err != nil || len(noneRes.Items) != 1 || noneRes.Items[0].ItemID != item1, "wrap-up grant --none = %+v, %v", noneRes, err)
-
-	appRes, err := p.RecordResiduals(ctx, "", member.TaskID, api.ResidualRecord{Items: []api.ResidualInput{{Category: "scope", Text: "wrap-up appended item"}}, RecordedBy: "agent", Authorization: restricted.Authorization}, &proof)
-	testassert.False(t, err != nil || len(appRes.Items) != 2 || appRes.Items[0].ItemID != item1, "wrap-up grant append = %+v, %v", appRes, err)
-
-	detail1, err := p.Residual(ctx, item1)
-	testassert.False(t, err != nil || detail1.Item.Superseded, "item1 superseded under wrap-up grant: %+v, %v", detail1, err)
-	testassert.NoErr(t, testassert.ErrOf(p.Move(ctx, "", member.TaskID, api.Move{State: "done", Result: "completed", DeliveryCommit: integration.Request.Commit, Authorization: restricted.Authorization}, &proof)))
 }
 
 func TestResidualCrossCardStaleRefAndTargetDeletionHTTP(t *testing.T) {

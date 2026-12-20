@@ -24,7 +24,7 @@ kander next 20261118-example-task
 ## Preconditions
 
 - Bound to a service project (`kander init`) with a reachable service holding the card in any state.
-- Uses only existing read-only `/api/v1` routes compatible with `v2.0.0-beta.18` (protocol 10) and read-only local Git commands (no fetch, commit, or ref writes).
+- Uses only existing read-only `/api/v1` routes under protocol 17 and read-only local Git commands (no fetch, commit, or ref writes).
 
 ## Effects
 
@@ -32,7 +32,6 @@ kander next 20261118-example-task
 - Inspects the card (`show`, `claim`, `delivery`), review progress and plan/batch state, task integration view, completion document (`SUMMARY` or `report.md`), and residual records to derive one deterministic next step.
 - For a standalone card, covers `backlog`, `todo`, `working`, `review`, `done`, `archived`, and `trash`, recommending `kander review finish`, `kander review skip`, and `kander deliver` where applicable. In a project without a registered repository, directs manual Git integration via `snippets/git-integrate.md` without `kander deliver` or `move review`, checking target containment read-only against `origin/<target>` when `origin` exists or local `<target>` otherwise.
 - For a standalone card in `working/` or `review/` without a standing claim, outputs `phase` `claim-missing` with read-only commands and `snippets/failure-recovery.md` "Failure Recovery".
-- For a task group member (non-empty `TASK_GROUP`), outputs one `group` step pointing to `snippets/execute-group-member.md` and includes `kander dispatch show <task-id> <dispatch-id>` when `DISPATCH_ID` is set.
 
 ## Output
 

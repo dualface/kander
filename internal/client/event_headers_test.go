@@ -19,7 +19,7 @@ func TestEventLoopEnvHeadersForwarding(t *testing.T) {
 		gotSource string
 		gotHop    string
 	)
-	protocol := api.EventProtocolVersion
+	protocol := api.ProtocolVersion
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotMethod = r.Method
 		gotSource = r.Header.Get(api.HeaderEventSource)
@@ -90,14 +90,8 @@ func TestEventLoopEnvHeadersForwarding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := cOld.CheckCompatible(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := cOld.Project("p-1").NewTask(ctx, "k-old", api.NewTask{Type: "feature", Slug: "demo", Title: "Demo", Language: "en"}); err != nil {
-		t.Fatal(err)
-	}
-	if gotSource != "" || gotHop != "" {
-		t.Fatalf("protocol 10 POST must omit event loop headers, got (%q, %q)", gotSource, gotHop)
+	if _, err := cOld.CheckCompatible(ctx); !api.IsCode(err, api.CodeProtocolIncompatible) {
+		t.Fatalf("accepted legacy protocol: %v", err)
 	}
 }
 
@@ -109,7 +103,7 @@ func TestUploadImportForwardsEventLoopEnvHeaders(t *testing.T) {
 		gotSource string
 		gotHop    string
 	)
-	protocol := api.EventProtocolVersion
+	protocol := api.ProtocolVersion
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/version":
@@ -156,16 +150,8 @@ func TestUploadImportForwardsEventLoopEnvHeaders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c10.CheckCompatible(ctx); err != nil {
-		t.Fatal(err)
-	}
-	declared10 := make(chan int64, 1)
-	declared10 <- 4
-	if _, err := c10.UploadImport(ctx, "demo", io.NopCloser(strings.NewReader("data")), declared10, nil); err != nil {
-		t.Fatalf("UploadImport protocol 10: %v", err)
-	}
-	if gotSource != "" || gotHop != "" {
-		t.Fatalf("UploadImport protocol 10 must omit event loop headers, got (%q, %q)", gotSource, gotHop)
+	if _, err := c10.CheckCompatible(ctx); !api.IsCode(err, api.CodeProtocolIncompatible) {
+		t.Fatalf("accepted legacy protocol: %v", err)
 	}
 }
 

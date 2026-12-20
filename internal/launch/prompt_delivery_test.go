@@ -279,7 +279,7 @@ func goldenConfig(t *testing.T) {
 }
 
 func TestPromptTemplatesCarryPhaseSnippetsPlaceholder(t *testing.T) {
-	for _, name := range []string{"start.md", "resume.md", "takeover.md", "orchestrate.md", "dispatch.md"} {
+	for _, name := range []string{"start.md", "resume.md", "takeover.md"} {
 		data, err := config.ReadRulesFile(goldenPaths, "templates/prompt/"+name, nil)
 		testassert.NoErr(t, err)
 		testassert.Contains(t, string(data), "{{.PhaseSnippets}}", "%s has no PhaseSnippets extension point", name)
@@ -291,7 +291,7 @@ func TestInstalledPromptTemplateOverridesEmbedded(t *testing.T) {
 	paths := config.InstallPaths{RulesDir: t.TempDir()}
 	testassert.NoErr(t, os.MkdirAll(filepath.Join(paths.RulesDir, "templates", "prompt"), 0o700))
 	testassert.NoErr(t, os.WriteFile(filepath.Join(paths.RulesDir, "templates", "prompt", "start.md"), []byte("LOCAL START {{.TaskID}} {{.Preamble}}"), 0o600))
-	start, err := startAgentPrompt("20260101-golden-task", paths, "", "- LANGUAGE: en\n- SIZE: small\n")
+	start, err := startAgentPrompt("20260101-golden-task", paths, "- LANGUAGE: en\n- SIZE: small\n")
 	testassert.NoErr(t, err)
 	testassert.True(t, strings.HasPrefix(start, "LOCAL START 20260101-golden-task First read"), "installed template not used: %s", start)
 }
@@ -316,7 +316,7 @@ func TestExecutionPromptsCarryTheReportAndWaitingReminders(t *testing.T) {
 
 	t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "missing", "config.json"))
 	prompts := map[string]func() (string, error){
-		"start": func() (string, error) { return startAgentPrompt("20260101-golden-task", goldenPaths, "", card) },
+		"start": func() (string, error) { return startAgentPrompt("20260101-golden-task", goldenPaths, card) },
 		"resume": func() (string, error) {
 			return resumeAgentPrompt("20260101-golden-task", "continue", goldenPaths, "working", card)
 		},
@@ -331,26 +331,13 @@ func TestExecutionPromptsCarryTheReportAndWaitingReminders(t *testing.T) {
 	}
 }
 
-func TestOrchestratePromptCarriesTheWaitingReminder(t *testing.T) {
-	goldenConfig(t)
-	text, err := orchestratorAgentPrompt([]OrchestrateTask{{TaskID: "20260101-golden-task", State: "todo"}}, []string{"- LANGUAGE: en\n- SIZE: small\n"}, "plan notes", goldenPaths)
-	testassert.NoErr(t, err)
-	for _, want := range []string{
-		`Never end a turn without a wake-up source per ` + "`snippets/commands/subscribe.md`" + ` "Waking Up"`,
-		"wait in its subscription loop, because a background `kander subscribe` wakes this session only through a report the runner delivers (its exit by default, each output line under `--follow`).",
-		"Run long commands such as `kander review` in the foreground or in a background mode whose completion the runner reports; never detach them with & or nohup.",
-	} {
-		testassert.Contains(t, text, want, "orchestrate prompt lacks")
-	}
-}
-
 func TestOldInstallWithoutWaitingTemplateUsesEmbedded(t *testing.T) {
 	goldenConfig(t)
 	paths := config.InstallPaths{RulesDir: t.TempDir()}
 	dir := filepath.Join(paths.RulesDir, "templates", "prompt")
 	testassert.NoErr(t, os.MkdirAll(dir, 0o700))
 	testassert.NoErr(t, os.WriteFile(filepath.Join(dir, "size.md"), []byte("OLD SIZE {{.Size}}"), 0o600))
-	start, err := startAgentPrompt("20260101-golden-task", paths, "", "- LANGUAGE: en\n- SIZE: small\n")
+	start, err := startAgentPrompt("20260101-golden-task", paths, "- LANGUAGE: en\n- SIZE: small\n")
 	testassert.NoErr(t, err)
 	testassert.Contains(t, start, waitingReminder(t)+" OLD SIZE small", "embedded waiting reminder missing before the installed size sentence")
 }
@@ -402,7 +389,7 @@ func TestSizePromptDocumentRequirements(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, build := range []func() (string, error){
-				func() (string, error) { return startAgentPrompt("20260101-golden-task", goldenPaths, "", tc.card) },
+				func() (string, error) { return startAgentPrompt("20260101-golden-task", goldenPaths, tc.card) },
 				func() (string, error) {
 					return resumeAgentPrompt("20260101-golden-task", "continue", goldenPaths, "working", tc.card)
 				},

@@ -226,7 +226,6 @@ func TestReclaimRefusalsAndMigratedReviewCard(t *testing.T) {
 		{"blank decision", func(r *api.ClaimRequest) { r.Decision = "   " }},
 		{"with start", func(r *api.ClaimRequest) { r.Start = &api.StartInput{Session: "codex"} }},
 		{"with start order", func(r *api.ClaimRequest) { r.StartOrderID = "order-1" }},
-		{"with dispatch", func(r *api.ClaimRequest) { r.Dispatch = &board.DispatchTakeover{Mode: "retain"} }},
 		{"with previous presence", func(r *api.ClaimRequest) { r.PreviousPresence = &api.AgentObservation{Status: "stopped"} }},
 		{"with observation ticket", func(r *api.ClaimRequest) { r.ObservationTicket = "ticket-1" }},
 	}
@@ -307,88 +306,6 @@ func TestReclaimRefusalsAndMigratedReviewCard(t *testing.T) {
 	reclaimedRel, err := pB.Reclaim(ctx, "", releasedCard.TaskID, api.ClaimRequest{BranchMode: "main-develop", ClientID: "host-b", ExecutionID: "exec-rel2", Owner: "codex", Decision: "user: reclaim released", ExpectedRevision: revRel.Revision, ExpectedGeneration: grantRel.Claim.Generation})
 	testassert.NoErr(t, err, "reclaim released review card")
 	testassert.False(t, reclaimedRel.Task.State != "working" || reclaimedRel.Claim.Generation != 2 || reclaimedRel.Claim.Status != api.ClaimActive, "unexpected released reclaim grant: %+v", reclaimedRel)
-}
-
-func TestReclaimGroupMemberDispatchAndReconcile(t *testing.T) {
-	t.Parallel()
-	for _, endMode := range []string{"fail", "cancel", "settle"} {
-		t.Run(endMode, func(t *testing.T) {
-			f := newReclaimTestServer(t)
-			ctx := t.Context()
-			_, coord := f.client("coordinator")
-			_, pA := f.client("host-a")
-			_, pB := f.client("host-b")
-
-			const groupID = "20261206-reclaim-group"
-			card := f.todo(pA, "member-"+endMode, groupID)
-			groupGrant, err := coord.ClaimGroup(ctx, "", groupID, api.GroupClaim{BranchMode: "main-develop", ExecutionID: "coord-exec", Request: board.CoordinatorClaim{GroupID: groupID, Owner: "codex", Token: "coord-session", Basis: "group reclaim test", Members: []string{card.TaskID}}}, nil)
-			testassert.NoErr(t, err)
-
-			groupProof := client.Claim{Token: groupGrant.Token, Generation: groupGrant.Claim.Generation}
-
-			grant1, err := pA.Claim(ctx, "", card.TaskID, api.ClaimRequest{BranchMode: "main-develop", ClientID: "host-a", ExecutionID: "exec-g1", Owner: "claude", Start: &api.StartInput{Session: "claude g1", Window: "tmux:$2:@1:%1"}})
-			testassert.NoErr(t, err)
-
-			proof1 := client.Claim{Token: grant1.Token, Generation: grant1.Claim.Generation}
-			testassert.NoErr(t, testassert.ErrOf(pA.Execution(ctx, "", card.TaskID, api.ExecutionUpdate{Action: api.ExecutionConfirm}, proof1)))
-			testassert.NoErr(t, testassert.ErrOf(pA.Move(ctx, "", card.TaskID, api.Move{State: "review"}, &proof1)))
-
-			reviewedCard, err := pA.Show(ctx, card.TaskID)
-			testassert.NoErr(t, err)
-
-			cp, err := coord.CoordinatorAction(ctx, "", groupID, "reconcile", api.GroupReconcile{
-				Request: board.CoordinatorReconcile{GroupID: groupID, ExpectedRevision: groupGrant.Checkpoint.Revision, Authority: groupGrant.Checkpoint.Authority, Members: map[string]board.CoordinatorObservation{card.TaskID: {Revision: reviewedCard.Revision}}},
-			}, groupProof)
-			testassert.NoErr(t, err)
-
-			dispID := "20261206-disp-" + endMode
-			disp, err := pA.DispatchAction(ctx, "", card.TaskID, "prepare", api.DispatchCommand{
-				CardRevision: reviewedCard.Revision,
-				Input:        &board.DispatchInput{ID: dispID, TaskID: card.TaskID, Kind: "sync", Base: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Message: "sync round", CreatedAt: time.Now().UTC(), ConfirmBy: time.Now().Add(10 * time.Minute).UTC()},
-			}, proof1)
-			testassert.NoErr(t, err)
-
-			if endMode == "settle" {
-				testassert.NoErr(t, testassert.ErrOf(pA.Move(ctx, "", card.TaskID, api.Move{State: "working", Authorization: disp.Authorization}, &proof1)))
-				testassert.NoErr(t, testassert.ErrOf(pA.Move(ctx, "", card.TaskID, api.Move{State: "review", Authorization: disp.Authorization, DeliveryCommit: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}, &proof1)))
-			}
-
-			f.advance(95 * time.Second)
-			boundCard, err := pB.Show(ctx, card.TaskID)
-			testassert.NoErr(t, err)
-			testassert.Err(t, testassert.ErrOf(pB.Reclaim(ctx, "", card.TaskID, api.ClaimRequest{BranchMode: "main-develop", ClientID: "host-b", ExecutionID: "exec-g2", Owner: "codex", Decision: "user: reclaim while bound", ExpectedRevision: boundCard.Revision, ExpectedGeneration: grant1.Claim.Generation})), "%s: reclaim succeeded while DISPATCH_ID was still bound", endMode)
-			testassert.NoErr(t, testassert.ErrOf(pA.Renew(ctx, card.TaskID, proof1)))
-
-			latestDisp, err := pA.Dispatch(ctx, card.TaskID, dispID)
-			testassert.NoErr(t, err)
-
-			switch endMode {
-			case "fail":
-				testassert.NoErr(t, testassert.ErrOf(pA.DispatchAction(ctx, "", card.TaskID, "end", api.DispatchCommand{DispatchID: dispID, State: board.DispatchFailed, Revision: latestDisp.Revision, Reason: "failed before reclaim", Decision: "user: fail dispatch"}, proof1)))
-
-			case "cancel":
-				testassert.NoErr(t, testassert.ErrOf(pA.DispatchAction(ctx, "", card.TaskID, "end", api.DispatchCommand{DispatchID: dispID, State: board.DispatchCancelled, Revision: latestDisp.Revision, Reason: "cancelled before reclaim", Decision: "user: cancel dispatch"}, proof1)))
-
-			default:
-				testassert.NoErr(t, testassert.ErrOf(pA.DispatchAction(ctx, "", card.TaskID, "settle", api.DispatchCommand{DispatchID: dispID, Revision: latestDisp.Revision}, proof1)))
-			}
-
-			f.advance(95 * time.Second)
-			unboundCard, err := pB.Show(ctx, card.TaskID)
-			testassert.NoErr(t, err)
-
-			grant2, err := pB.Reclaim(ctx, "", card.TaskID, api.ClaimRequest{BranchMode: "main-develop", ClientID: "host-b", ExecutionID: "exec-g2", Owner: "codex", Decision: "user: reclaim after unbind", ExpectedRevision: unboundCard.Revision, ExpectedGeneration: grant1.Claim.Generation})
-			testassert.NoErr(t, err, "%s: reclaim after unbind: %v", endMode, err)
-			testassert.False(t, grant2.Task.State != "working" || board.MetadataFrom(grant2.Task.Text, board.FieldSession) != "" || board.MetadataFrom(grant2.Task.Text, board.FieldWindow) != "", "%s: unexpected reclaimed card:\n%s", endMode, grant2.Task.Text)
-			testassert.NoErr(t, testassert.ErrOf(coord.RenewGroup(ctx, groupID, groupProof)))
-
-			cp2, err := coord.CoordinatorAction(ctx, "", groupID, "reconcile", api.GroupReconcile{Request: board.CoordinatorReconcile{GroupID: groupID, ExpectedRevision: cp.Revision, Authority: cp.Authority, Members: map[string]board.CoordinatorObservation{card.TaskID: {Revision: grant2.Task.Revision}}}}, groupProof)
-			testassert.NoErr(t, err, "%s: coordinator reconcile after reclaim: %v", endMode, err)
-
-			member := cp2.Members[card.TaskID]
-			testassert.False(t, member.Blocked != nil || len(member.Handoffs) == 0, "%s: coordinator did not consume reclaim handoff: %+v", endMode, member)
-		})
-	}
 }
 
 func (f *reclaimTestServer) atTime() time.Time { return time.Unix(0, f.at.Load()) }

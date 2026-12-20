@@ -1,6 +1,6 @@
 # Event Hooks
 
-Kander dispatches persisted Protocol 11 events to user-defined **event hooks** using a shared scheduling kernel (`internal/hooks`) across two hosts:
+Kander dispatches persisted Protocol 17 events to user-defined **event hooks** using a shared scheduling kernel (`internal/hooks`) across two hosts:
 
 - **Server host (`kander server`)**: loads `<data-dir>/hooks/*.json`, consumes the local `events.sqlite` stream in-process, and runs **Webhook** hooks (plus optional **Exec** hooks when permitted by `ServerHooksPolicy.AllowExecHooks`). Webhook hooks run once on the server so remote notifications are never duplicated across workstations.
 - **Workstation host (`kander worker`)**: loads `~/.local/share/kander/hooks/*.json`, subscribes to each registered server's event stream (falling back to per-project streams on `403 forbidden`), and runs **Exec** hooks with the workstation's local checkout, desktop, and shell environment.
@@ -85,7 +85,7 @@ One JSON file per hook: `<name>.json`. The filename stem must match `name` (`^[a
 
 ### Exec Hook Example & Wrapper Script
 
-`exec.command[1:]` supports the following argument placeholders: `{event_id}`, `{event_type}`, `{event_kind}`, `{project}`, `{project_id}`, `{task_id}`, `{group_id}`, `{state}`, `{prev_state}`, `{actor}`, `{source}`, `{hop}`, `{def_dir}`, and `{project_root}`.
+`exec.command[1:]` supports the following argument placeholders: `{event_id}`, `{event_type}`, `{event_kind}`, `{project}`, `{project_id}`, `{task_id}`, `{state}`, `{prev_state}`, `{actor}`, `{source}`, `{hop}`, `{def_dir}`, and `{project_root}`.
 
 ```json
 {
@@ -202,7 +202,7 @@ kander hook reload --scope server
 
 ## Inspecting Events (`kander events`)
 
-Use the read-only `kander events` command group to query historical Protocol 11 events or follow live events without triggering project registration, service startup, or version refresh:
+Use the read-only `kander events` command group to query historical Protocol 17 events or follow live events without triggering project registration, service startup, or version refresh:
 
 ```sh
 # Query recent historical events for the bound project

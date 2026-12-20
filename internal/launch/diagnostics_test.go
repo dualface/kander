@@ -132,7 +132,7 @@ func TestLaunchDiagnosticCaptureBeforeClose(t *testing.T) {
 				_, err = launchAgent(plan, filepath.Join(t.TempDir(), "context"), "label", process.ProcessInvocation{Argv: []string{os.Args[0]}}, func(LaunchOutcome) error { return cause }, nil, nil)
 			}
 			if mode == "no_container" {
-				// No process is needed to exercise the no-container read boundary.
+
 				plan.diagnostics.capture(plan, LaunchOutcome{}, cause)
 			} else if err == nil || !b.stopped || b.closedBeforeRead {
 				t.Fatalf("capture order: %v stopped=%t before=%t", err, b.stopped, b.closedBeforeRead)
@@ -220,24 +220,6 @@ func tTextDiagnostics(d *diagnosticFailure) string {
 	return t("launch.failure_diagnostics", d.code, d.path)
 }
 
-const shapeInvalid = "board.dispatch_evidence_invalid"
-
-var (
-	shapeFixOnly    = board.DispatchEvidence{Fix: &board.DispatchFixBinding{BatchID: "x"}}
-	shapeWrapUpOnly = board.DispatchEvidence{WrapUp: &board.DispatchWrapUpBinding{}}
-	shapeBoth       = board.DispatchEvidence{Fix: &board.DispatchFixBinding{BatchID: "x"}, WrapUp: &board.DispatchWrapUpBinding{}}
-)
-
-// writeShapeJSON writes v as a JSON file and returns its path.
-func writeShapeJSON(t *testing.T, name string, v any) string {
-	t.Helper()
-	data := testkit.MarshalJSON(t, v)
-	path := filepath.Join(t.TempDir(), name)
-	testassert.NoErr(t, os.WriteFile(path, data, 0o600))
-	return path
-}
-
-// jsonError returns the error object a --json command wrote to stderr.
 func jsonError(t *testing.T, stderr string) command.Notice {
 	t.Helper()
 	scanner := bufio.NewScanner(strings.NewReader(stderr))
@@ -253,8 +235,6 @@ func jsonError(t *testing.T, stderr string) command.Notice {
 	return command.Notice{}
 }
 
-// assertNotCreated checks that no request creation reached the server and the card has no
-// request.
 func assertNotCreated(t *testing.T, f requestKindFixture, creating *atomic.Int32) {
 	t.Helper()
 	if requests := f.requests(t); creating.Load() != 0 || len(requests) != 0 {
@@ -262,175 +242,18 @@ func assertNotCreated(t *testing.T, f requestKindFixture, creating *atomic.Int32
 	}
 }
 
-func TestShapeRefusalKeysAreInTheCatalog(t *testing.T) {
-	t.Setenv(config.EnvLang, "en")
-	t.Setenv(config.EnvLangCLI, "1")
-	for _, key := range []string{
-		"remote.notify_round_default_fix", "remote.notify_round_shape_fix", "remote.notify_round_shape_wrap-up", "remote.notify_round_shape_sync",
-		"remote.dispatch_proposal_shape_fix", "remote.dispatch_proposal_shape_wrap-up", "remote.dispatch_proposal_shape_sync",
-	} {
-		testassert.CheckNotEq(t, config.Text(key), key)
-	}
-}
-
-// A new dispatch round whose evidence does not match its effective kind is refused before
-// anything is sent.
-func TestRemoteNotifyRefusesAMismatchedShapeBeforeSending(t *testing.T) {
-	f := newRequestKindFixture(t, "notify-shape")
-	sha := strings.Repeat("a", 40)
-	_, creating := countServerCalls(t)
-	for _, tc := range []struct {
-		name, kind string
-		evidence   *board.DispatchEvidence
-		key        string
-	}{
-		{"a base only", "", nil, "remote.notify_round_default_fix"},
-		{"b fix with wrap-up", "fix", &shapeWrapUpOnly, "remote.notify_round_shape_fix"},
-		{"c fix with both", "fix", &shapeBoth, "remote.notify_round_shape_fix"},
-		{"d wrap-up without evidence", "wrap-up", nil, "remote.notify_round_shape_wrap-up"},
-		{"e wrap-up with fix", "wrap-up", &shapeFixOnly, "remote.notify_round_shape_wrap-up"},
-		{"f sync with fix", "sync", &shapeFixOnly, "remote.notify_round_shape_sync"},
-		{"g sync with wrap-up", "sync", &shapeWrapUpOnly, "remote.notify_round_shape_sync"},
-	} {
-		options := DispatchOptions{Kind: tc.kind, Base: sha}
-		if tc.evidence != nil {
-			options.EvidenceFile = writeShapeJSON(t, "evidence.json", tc.evidence)
-		}
-		_, err := NotifyRemote(f.task, "Round "+tc.name, "", "", true, 120, options)
-		if err == nil {
-			t.Errorf("%s: the round was sent", tc.name)
-			continue
-		}
-		code, message := command.Describe(err)
-		testassert.CheckFalse(t, code != shapeInvalid || message != config.Text(tc.key), "%s: %q %q", tc.name, code, message)
-	}
-	assertNotCreated(t, f, creating)
-}
-
-// The refusal sends nothing, so the dispatch ID it named still takes a new proposal.
-func TestRemoteNotifyShapeRefusalDoesNotUseTheDispatchID(t *testing.T) {
-	f := newRequestKindFixture(t, "notify-shape-id")
-	sha := strings.Repeat("a", 40)
-	testassert.Err(t, testassert.ErrOf(NotifyRemote(f.task, "Wrap up", "", "", true, 120, DispatchOptions{ID: "shape-d", Kind: "wrap-up", Base: sha})), "a wrap-up round without evidence was sent")
-	testassert.NoErr(t, testassert.ErrOf(NotifyRemote(f.task, "Sync instead", "", "", true, 120, DispatchOptions{ID: "shape-d", Kind: "sync", Base: sha})))
-	requests := requestsWithDispatch(t, f.session, f.task, "shape-d")
-	testassert.False(t, len(requests) != 1 || requests[0].Kind != api.RequestSync, "requests of the dispatch ID: %+v", requests)
-}
-
-// A same-ID retry returns the stored proposal without the check, also when it omits --kind; a
-// retry with other material is still refused as a changed proposal.
-func TestRemoteNotifyReplayIsNotShapeChecked(t *testing.T) {
-	f := newRequestKindFixture(t, "notify-shape-replay")
-	_, creating := countServerCalls(t)
-	first, err := NotifyRemote(f.task, "Sync the branch", "", "", true, 120, DispatchOptions{ID: "shape-r", Kind: "sync", Base: strings.Repeat("a", 40)})
-	testassert.NoErr(t, err)
-	created := creating.Load()
-	again, err := NotifyRemote(f.task, "Sync the branch", "", "", true, 120, DispatchOptions{ID: "shape-r"})
-	if err != nil || again.ID != first.ID || creating.Load() != created {
-		t.Fatalf("replay: %+v %v (%d creations, was %d)", again, err, creating.Load(), created)
-	}
-	requests := requestsWithDispatch(t, f.session, f.task, "shape-r")
-	testassert.False(t, len(requests) != 1, "requests of the dispatch ID: %+v", requests)
-	_, err = NotifyRemote(f.task, "Sync the branch", "", "", true, 120, DispatchOptions{ID: "shape-r", Kind: "sync", EvidenceFile: writeShapeJSON(t, "fix.json", shapeFixOnly)})
-	testassert.Err(t, err, "changed material was accepted")
-	code, message := command.Describe(err)
-	testassert.False(t, code != api.CodeIdempotencyMismatch || !strings.Contains(message, config.Text("remote.dispatch_proposal_changed")), "changed material: %q %q", code, message)
-}
-
-// A wrap-up round with a wrap-up binding passes the shape check; the fixture has no
-// integration, so a later check may still refuse it.
-func TestRemoteNotifyMatchingWrapUpPassesTheShapeCheck(t *testing.T) {
-	f := newRequestKindFixture(t, "notify-shape-wrap-up")
-	options := DispatchOptions{ID: "shape-w", Kind: "wrap-up", Base: strings.Repeat("a", 40), EvidenceFile: writeShapeJSON(t, "wrap-up.json", shapeWrapUpOnly)}
-	_, err := NotifyRemote(f.task, "Wrap up", "", "", true, 120, options)
-	testassert.False(t, err != nil && strings.Contains(err.Error(), config.Text("remote.notify_round_shape_wrap-up")), "a matching wrap-up was refused by the shape check: %v", err)
-}
-
-// A resume that only queues takes the same check, through notify.
 func TestRemoteQueuedResumeRefusesAMismatchedShape(t *testing.T) {
 	f := newRequestKindFixture(t, "resume-shape")
 	_, creating := countServerCalls(t)
 	code, stdout, stderr := commandtest.Capture(func() int {
 		return RunResumeRemote([]string{"--json", "--dispatch-id", "shape-resume", "--kind", "wrap-up", "--base", strings.Repeat("a", 40), "--message", "Wrap up", f.task})
 	})
-	testassert.False(t, code != 1 || stdout != "", "exit %d\n%s\n%s", code, stdout, stderr)
+	testassert.False(t, code != 2 || stdout != "", "exit %d\n%s\n%s", code, stdout, stderr)
 	e := jsonError(t, stderr)
-	testassert.False(t, e.Code != shapeInvalid || !strings.Contains(e.Message, config.Text("remote.notify_round_shape_wrap-up")), "error %+v", e)
+	testassert.False(t, e.Code != "usage", "error %+v", e)
 	assertNotCreated(t, f, creating)
 }
 
-func shapeIntent(t *testing.T, f requestKindFixture, id, kind string, evidence board.DispatchEvidence) string {
-	t.Helper()
-	return writeShapeJSON(t, "intent.json", board.DispatchInput{ID: id, TaskID: f.task, Kind: kind, Base: strings.Repeat("a", 40), Message: "Propose " + kind, Evidence: evidence})
-}
-
-// A non-holder prepare refuses a new proposal whose evidence does not match its kind before the
-// request is created.
-func TestRemoteDispatchProposalRefusesAMismatchedShape(t *testing.T) {
-	f := newRequestKindFixture(t, "proposal-shape")
-	_, creating := countServerCalls(t)
-	for _, tc := range []struct {
-		name, kind string
-		evidence   board.DispatchEvidence
-	}{
-		{"p1 wrap-up without evidence", "wrap-up", board.DispatchEvidence{}},
-		{"p2 wrap-up with fix", "wrap-up", shapeFixOnly},
-		{"p3 sync with fix", "sync", shapeFixOnly},
-		{"p4 fix without evidence", "fix", board.DispatchEvidence{}},
-	} {
-		path := shapeIntent(t, f, "", tc.kind, tc.evidence)
-		code, stdout, stderr := commandtest.Capture(func() int { return RunDispatchRemote([]string{"prepare", "--json", path}) })
-		if code != 1 || stdout != "" {
-			t.Errorf("%s: exit %d\n%s\n%s", tc.name, code, stdout, stderr)
-			continue
-		}
-		e := jsonError(t, stderr)
-		testassert.CheckFalse(t, e.Code != shapeInvalid || !strings.Contains(e.Message, config.Text("remote.dispatch_proposal_shape_"+tc.kind)), "%s: error %+v", tc.name, e)
-	}
-	// A wrap-up binding on a sync intent may be refused first by the integration check.
-	path := shapeIntent(t, f, "", "sync", shapeWrapUpOnly)
-	if code, stdout, stderr := commandtest.Capture(func() int { return RunDispatchRemote([]string{"prepare", "--json", path}) }); code == 0 {
-		t.Errorf("p5 sync with wrap-up was proposed\n%s\n%s", stdout, stderr)
-	}
-	assertNotCreated(t, f, creating)
-}
-
-// The refused intent created nothing, so its dispatch ID still takes a new proposal.
-func TestRemoteDispatchProposalShapeRefusalDoesNotUseTheDispatchID(t *testing.T) {
-	f := newRequestKindFixture(t, "proposal-shape-id")
-	code, _, _ := commandtest.Capture(func() int {
-		return RunDispatchRemote([]string{"prepare", shapeIntent(t, f, "shape-p", "wrap-up", board.DispatchEvidence{})})
-	})
-	testassert.False(t, code != 1, "a wrap-up intent without evidence: exit %d", code)
-	if code, stdout, stderr := commandtest.Capture(func() int {
-		return RunDispatchRemote([]string{"prepare", shapeIntent(t, f, "shape-p", "sync", board.DispatchEvidence{})})
-	}); code != 0 {
-		t.Fatalf("sync intent: exit %d\n%s\n%s", code, stdout, stderr)
-	}
-	requests := requestsWithDispatch(t, f.session, f.task, "shape-p")
-	testassert.False(t, len(requests) != 1 || requests[0].Kind != api.RequestSync, "requests of the dispatch ID: %+v", requests)
-}
-
-// A byte-identical retry returns the stored proposal unchecked, also one an older client created
-// with a shape this client refuses.
-func TestRemoteDispatchProposalReplayIsNotShapeChecked(t *testing.T) {
-	f := newRequestKindFixture(t, "proposal-shape-replay")
-	card, err := f.session.Project.Show(t.Context(), f.task)
-	testassert.NoErr(t, err)
-	input := board.DispatchInput{ID: "shape-q", TaskID: f.task, Kind: "wrap-up", Base: strings.Repeat("a", 40), Message: "Wrap up"}
-	stored, err := f.session.Project.CreateRequest(t.Context(), "shape-replay", f.task, api.NewCollabRequest{Kind: api.RequestWrapUp, Message: input.Message, Dispatch: &input, CardRevision: card.Revision, TargetGeneration: card.Claim.Generation})
-	testassert.NoErr(t, err)
-	_, creating := countServerCalls(t)
-	path := writeShapeJSON(t, "intent.json", input)
-	code, stdout, stderr := commandtest.Capture(func() int { return RunDispatchRemote([]string{"prepare", path}) })
-	var request api.CollabRequest
-	if code != 0 || json.Unmarshal([]byte(stdout), &request) != nil || request.ID != stored.ID || creating.Load() != 0 {
-		t.Fatalf("replay: exit %d, %d creations\n%s\n%s", code, creating.Load(), stdout, stderr)
-	}
-}
-
-// droidHome points the user home at a temporary directory and returns the
-// Droid sessions root below it.
 func droidHome(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
@@ -520,8 +343,6 @@ func TestDroidScanRetriesAHeaderStillBeingWritten(t *testing.T) {
 	testassert.False(t, err != nil || !reflect.DeepEqual(got, []string{"cccc"}), "complete header: got=%q err=%v", got, err)
 }
 
-// writeUnreadableDroidSession writes a session file of cwd that this user
-// cannot open.
 func writeUnreadableDroidSession(t *testing.T, root, dir, id, cwd string) {
 	t.Helper()
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
@@ -697,7 +518,6 @@ func TestLaunchResultJSONIncludesTier(t *testing.T) {
 	decoded := testkit.UnmarshalJSON[map[string]any](t, data)
 	testassert.False(t, decoded["tier"] != "frontier" || decoded["size"] != "large", "decoded=%v", decoded)
 	testassert.
-		// Ensure PinSourceConfig uses the tier for executors.
 		Eq(t, board.PinSourceConfig("frontier"), "config:frontier", "PinSourceConfig")
 }
 

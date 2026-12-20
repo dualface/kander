@@ -68,7 +68,6 @@ func boardContentKey(tasks []Task) string {
 			"result":       task.Result,
 			"started_at":   task.StartedAt,
 			"state":        task.State,
-			"task_group":   task.TaskGroup,
 			"task_id":      task.TaskID,
 			"time":         task.Time,
 			"title":        task.Title,

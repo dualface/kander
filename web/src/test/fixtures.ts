@@ -30,12 +30,12 @@ export function makeMeta(language = "en", overrides: Partial<Meta> = {}): Meta {
 }
 
 export function makeCard(overrides: Partial<Card> & Pick<Card, "task_id" | "title" | "state">): Card {
-  return { revision: 3, type: "Feature", task_group: "", owner: "", ...overrides };
+  return { revision: 3, type: "Feature", owner: "", ...overrides };
 }
 
 export const ALPHA = makeCard({ task_id: "20261215-alpha-task", title: "Alpha backlog item", state: "backlog", revision: 4 });
-export const BETA = makeCard({ task_id: "20261215-beta-task", title: "Beta grouped one", state: "todo", task_group: "20261215-demo-group" });
-export const GAMMA = makeCard({ task_id: "20261215-gamma-task", title: "Gamma grouped two", state: "todo", task_group: "20261215-demo-group" });
+export const BETA = makeCard({ task_id: "20261215-beta-task", title: "Beta one", state: "todo" });
+export const GAMMA = makeCard({ task_id: "20261215-gamma-task", title: "Gamma two", state: "todo" });
 export const DELTA = makeCard({
   task_id: "20261215-delta-task",
   title: "Delta running work",

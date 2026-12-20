@@ -12,14 +12,11 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/api"
-	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/statemachine/clientrequestreceipt"
 )
-
-type DispatchProposal board.DispatchInput
 
 type requestCall struct {
 	Schema    int                  `json:"schema"`
@@ -32,8 +29,6 @@ type requestCall struct {
 	Phase     string               `json:"phase"`
 	Result    *api.CollabRequest   `json:"result,omitempty"`
 	UpdatedAt time.Time            `json:"updated_at"`
-
-	ProposalDigest string `json:"proposal_digest,omitempty"`
 }
 
 func (s *Session) RecoverRequest(ctx context.Context, logical any) (api.CollabRequest, bool, error) {
@@ -56,18 +51,6 @@ func (s *Session) requestCall(ctx context.Context, logical any, fresh *requestCa
 		return value, false, err
 	}
 	sum := sha256.Sum256(identity)
-	proposal, preparing := logical.(DispatchProposal)
-	var digest string
-	if preparing {
-		digest = hex.EncodeToString(sum[:])
-		if proposal.ID != "" {
-
-			sum = sha256.Sum256([]byte("dispatch-proposal\x00" + proposal.TaskID + "\x00" + proposal.ID))
-		}
-		if fresh != nil {
-			fresh.ProposalDigest = digest
-		}
-	}
 	root, err := s.LocalDataRoot()
 	if err != nil {
 		return value, false, err
@@ -88,33 +71,6 @@ func (s *Session) requestCall(ctx context.Context, logical any, fresh *requestCa
 		if exists {
 			if stored.Schema != 1 || stored.Phase != "pending" && stored.Phase != "complete" && stored.Phase != "failed" || stored.ServerURL != s.ServerURL || stored.ProjectID != s.Info.ID || stored.ClientID != s.Client.ClientID() || !api.ValidIdentity(stored.TaskID) || stored.Key == "" {
 				return errors.New(config.Text("remote.request_receipt_damaged", path))
-			}
-		}
-		if preparing && exists {
-			switch stored.Phase {
-			case "pending":
-				if stored.ProposalDigest != digest {
-					return &api.Error{Code: api.CodeIdempotencyMismatch, Message: config.Text("remote.dispatch_proposal_changed")}
-				}
-			case "complete":
-				if proposal.ID == "" {
-					known, present, _, err := s.inspectRequestCall(ctx, stored, "")
-					if err == nil && !present {
-						err = errors.New(config.Text("remote.request_recovery_mismatch"))
-					}
-					value, found = known, true
-					return err
-				}
-			case "failed":
-				if fresh != nil && proposal.ID != "" {
-					next := requestInputDigest(fresh.TaskID, fresh.Input)
-					if next == requestInputDigest(stored.TaskID, stored.Input) {
-						fresh.Key = stored.Key
-					} else {
-						sum := sha256.Sum256([]byte(fresh.Key + "\x00" + next))
-						fresh.Key = "dispatch-proposal-" + hex.EncodeToString(sum[:])
-					}
-				}
 			}
 		}
 		rcState := projectReceiptState(exists, stored)
@@ -234,38 +190,23 @@ func (s *Session) inspectRequestCall(ctx context.Context, call requestCall, pref
 	}
 	for _, candidate := range requests {
 		exact := candidate.ID == api.CollaborationRequestID(call.Key) || preferred != "" && candidate.ID == preferred
-		idMatch := exact || call.Input.Dispatch != nil && candidate.Dispatch != nil && candidate.Dispatch.ID == call.Input.Dispatch.ID
-		if !idMatch {
+		if !exact {
 			continue
 		}
 		if requestFactsMatch(call, candidate) {
 			return candidate, true, false, nil
 		}
-		if exact {
-			return candidate, false, true, errors.New(config.Text("remote.request_recovery_mismatch"))
-		}
+		return candidate, false, true, errors.New(config.Text("remote.request_recovery_mismatch"))
 	}
 	return api.CollabRequest{}, false, false, nil
 }
 
 func requestFactsMatch(call requestCall, value api.CollabRequest) bool {
 	in := call.Input
-	if value.TaskID != call.TaskID || value.FromClient != call.ClientID || value.TargetGeneration != in.TargetGeneration || value.CardRevision != in.CardRevision || value.Kind != in.Kind || value.Message != in.Message || value.AcceptWithin != in.AcceptWithin {
+	if value.TaskID != call.TaskID || value.FromClient != call.ClientID || value.TargetGeneration != in.TargetGeneration || value.CardRevision != in.CardRevision || value.Kind != in.Kind || value.Message != in.Message || value.Dispatch != nil {
 		return false
 	}
-	if in.Dispatch == nil {
-		return value.Dispatch == nil
-	}
-	if value.Dispatch == nil {
-		return false
-	}
-	stored := *value.Dispatch
-	if in.AcceptWithin != 0 {
-		stored.CreatedAt, stored.ConfirmBy = time.Time{}, time.Time{}
-	}
-	left, _ := json.Marshal(stored)
-	right, _ := json.Marshal(in.Dispatch)
-	return string(left) == string(right)
+	return true
 }
 
 func requestFailureKnown(err error) bool {
@@ -286,7 +227,7 @@ func CheckRequestMessage(message string) error {
 
 func RequestCreateError(kind string, err error) error {
 	var failure *api.Error
-	if err == nil || kind != api.RequestNote && kind != api.RequestWrapUp || !errors.As(err, &failure) || failure.Code != api.CodeInvalidRequest || failure.Message != legacyRequestRejection {
+	if err == nil || kind != api.RequestNote || !errors.As(err, &failure) || failure.Code != api.CodeInvalidRequest || failure.Message != legacyRequestRejection {
 		return err
 	}
 	return &api.Error{Code: failure.Code, Message: config.Text("remote.request_kind_server_upgrade", kind), Status: failure.Status}

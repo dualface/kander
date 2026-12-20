@@ -22,14 +22,17 @@ func parseTaskList(raw string) (api.TaskListOptions, error) {
 	if err != nil {
 		return api.TaskListOptions{}, listQueryError("server.index_list_invalid_query")
 	}
-	for _, name := range []string{"state", "assignee", "submitter", "group", "decision_mode", "q", "limit", "cursor"} {
+	if q.Has("group") || q.Has("group_id") || q.Has("task_group") {
+		return api.TaskListOptions{}, retiredOperation()
+	}
+	for _, name := range []string{"state", "assignee", "submitter", "decision_mode", "q", "limit", "cursor"} {
 		if len(q[name]) > 1 {
 			return api.TaskListOptions{}, listQueryError("server.index_list_invalid_query")
 		}
 	}
 	query := api.TaskListOptions{
 		State: q.Get("state"), Assignee: q.Get("assignee"), Submitter: q.Get("submitter"),
-		Group: q.Get("group"), DecisionMode: api.DecisionMode(q.Get("decision_mode")), Search: q.Get("q"), Cursor: q.Get("cursor"),
+		DecisionMode: api.DecisionMode(q.Get("decision_mode")), Search: q.Get("q"), Cursor: q.Get("cursor"),
 	}
 	if q.Has("decision_mode") && !query.DecisionMode.Valid() {
 		return query, listQueryError("board.decision_invalid", "decision_mode")
@@ -40,7 +43,7 @@ func parseTaskList(raw string) (api.TaskListOptions, error) {
 			return query, listQueryError("server.index_list_limit", api.MaxTaskListLimit)
 		}
 	}
-	for _, value := range []string{query.Search, query.Assignee, query.Submitter, query.Group} {
+	for _, value := range []string{query.Search, query.Assignee, query.Submitter} {
 		if len(value) > 1024 || !utf8.ValidString(value) || strings.ContainsRune(value, 0) {
 			return query, listQueryError("server.index_list_invalid_query")
 		}
@@ -57,7 +60,7 @@ type taskListCursor struct {
 }
 
 func (p *project) pageScope(query api.TaskListOptions) string {
-	values := []string{p.info.ID, query.State, query.Assignee, query.Submitter, query.Group, query.Search}
+	values := []string{p.info.ID, query.State, query.Assignee, query.Submitter, query.Search}
 	if query.DecisionMode != "" {
 		values = append(values, string(query.DecisionMode))
 	}
@@ -111,7 +114,6 @@ func (p *project) list(ctx context.Context, query api.TaskListOptions) (api.Task
 			State:        query.State,
 			Assignee:     query.Assignee,
 			Submitter:    query.Submitter,
-			Group:        query.Group,
 			DecisionMode: query.DecisionMode,
 			Search:       query.Search,
 			Limit:        query.Limit,

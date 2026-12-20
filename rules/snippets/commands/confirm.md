@@ -25,7 +25,7 @@ kander confirm 20261126-example-task --expect-revision 3
 ## Preconditions
 
 - A bound project, a non-blank Git `user.name`, and a request card in `backlog/` at the expected revision.
-- The normal `todo/` gate passes. Every request card also needs a `CARD_REVIEW:` line in `DISCUSSION`, regardless of size or group membership.
+- The normal `todo/` gate passes.
 - No non-blank `SUBMITTER_QUESTIONS:` marker in `DISCUSSION` (`snippets/card-content.md`).
 
 ## Effects

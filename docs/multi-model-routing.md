@@ -2,7 +2,7 @@
 
 **English** | [简体中文](multi-model-routing-cn.md) | [日本語](multi-model-routing-ja.md) | [한국어](multi-model-routing-ko.md)
 
-Kander routes execution agents by card `DIFFICULTY` across four tiers (`routine`, `standard`, `hard`, `frontier`), routes reviewers by `SIZE` (`small` / `large`) for `PMQA` and `Security`, and configures orchestrator sessions independently through `orchestrator_agent` and `models.orchestrator.<agent>.{model,effort}`. This makes it possible to optimize for complementary failure modes instead of choosing one model for the whole workflow.
+Kander routes execution agents by card `DIFFICULTY` across four tiers (`routine`, `standard`, `hard`, `frontier`), and routes reviewers by `SIZE` (`small` / `large`) for `PMQA` and `Security`.
 
 This page describes routing principles and one concrete example profile. Model capabilities and provider names change quickly, so the example is guidance rather than a Kander default.
 
@@ -30,11 +30,9 @@ Security review has a different objective from PMQA: trace untrusted input acros
 
 A model's coding performance depends on its agent harness, tools, context management, and verification loop. Prefer the CLI or harness in which that model was designed and evaluated when practical. Kander custom agents exist so execution does not have to be normalized into one universal CLI.
 
-### Separate orchestration from execution tiers
+### Chat and optional planning
 
-`kander orchestrate` uses `orchestrator_agent` and `models.orchestrator.<agent>.{model,effort}` regardless of the difficulty of the orchestrated cards. An agent can use different models and reasoning efforts for `hard` execution, Chat (`chat_agent` / `models.chat`), and orchestration. Passing `--agent <name>` on `kander orchestrate` overrides the agent for that launch only and reads that agent's own `models.orchestrator.<name>` entry (or its built-in defaults if unconfigured) without borrowing another agent's settings.
-
-Upgrading from an older configuration without orchestrator settings performs a one-time copy of the effective `hard` agent, model (including legacy `large` and shared `model` fallbacks), and supported reasoning effort into persistent orchestrator settings. Older project overlays that overrode `hard` migrate only the needed project-level overrides without modifying global settings or other projects; overlays without `hard` overrides continue inheriting global settings. Once migrated, edits to `hard` and edits to orchestrator settings stay independent, and restoring project defaults returns orchestrator settings to global inheritance.
+Chat retains its own preference. Users can select a planner or authorize a Leader to make decisions within a defined scope. These choices grant no execution credentials. For delegated execution, Kander schedules approved cards and the final executor reviews the complete change with the configured reviewers.
 
 ### Optimize for the workflow, not a leaderboard
 
@@ -155,4 +153,4 @@ The stable Kander concepts are:
 - preserve durable evidence for every finding and disposition;
 - use objective verification to resolve model disagreement.
 
-Configure concrete agents and model names through Kander's existing `kanban_agents`, `orchestrator_agent`, `chat_agent`, `reviewers`, `review_mode`, `combined_review`, `models.kanban`, `models.orchestrator`, `models.chat`, `models.review`, and `models.review_roles` settings. See [Custom Execution Agents](agent-definitions.md) for the configuration and review-template contract.
+Configure concrete agents and model names through Kander's existing `kanban_agents`, `chat_agent`, `reviewers`, `review_mode`, `combined_review`, `models.kanban`, `models.chat`, `models.review`, and `models.review_roles` settings. See [Custom Execution Agents](agent-definitions.md) for the configuration and review-template contract.

@@ -11,6 +11,7 @@ import (
 
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/i18n"
 )
 
 var supportedLanguages = []string{"cn", "en", "ja"}
@@ -80,7 +81,16 @@ func (s *server) handler() http.Handler {
 		register(s, mux)
 	}
 	mux.Handle("/", s.assets)
-	return mux
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/projects/") {
+			query := r.URL.Query()
+			if query.Has("group") || query.Has("group_id") || query.Has("task_group") {
+				writeJSONError(w, http.StatusBadRequest, "invalid_request", i18n.Text(s.requestLanguage(r), "retirement.closed"))
+				return
+			}
+		}
+		mux.ServeHTTP(w, r)
+	})
 }
 
 func (s *server) project(next func(http.ResponseWriter, *http.Request)) http.HandlerFunc {

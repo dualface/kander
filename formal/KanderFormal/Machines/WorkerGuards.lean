@@ -1,13 +1,5 @@
 import KanderFormal.Semantics
 
-/-!
-Stateless exhaustive decision table for the worker shell
-(`internal/worker/{host,deliver,delivery_block,answer_replay,renew,lost_agent}.go`).
-
-Evaluates every pure multi-boolean / enum business guard at `depth := 1`
-(`events := []`, 100% exhaustive, 600 vectors) while preserving lazy RPC,
-terminal-CLI lookup, and view-inspection short-circuiting in the Go shell.
--/
 namespace KanderFormal.Machines.WorkerGuards
 
 open KanderFormal
@@ -31,7 +23,6 @@ def hsrLit (c : String) : Expr := .enumLit "hostSettleRead" c
 def hspLit (c : String) : Expr := .enumLit "hostSettlePost" c
 def rstLit (c : String) : Expr := .enumLit "reqStatus" c
 def candLit (c : String) : Expr := .enumLit "candidateVerdict" c
-def propLit (c : String) : Expr := .enumLit "proposalVerdict" c
 def routeLit (c : String) : Expr := .enumLit "routeVerdict" c
 def rcLit (c : String) : Expr := .enumLit "ansRefusalCode" c
 def rclsLit (c : String) : Expr := .enumLit "refusalClass" c
@@ -48,10 +39,6 @@ def sgaLit (c : String) : Expr := .enumLit "stopGateAction" c
 def spaLit (c : String) : Expr := .enumLit "stopPreAction" c
 def spoLit (c : String) : Expr := .enumLit "stopPostAction" c
 
-/-! ## Host start-order agent guards (`internal/worker/host.go`) -/
-
-/-- First stage of `takeOrders`: skips foreign orders and decides whether to
-accept a pending order before queueing (`host.go:299-316`). -/
 def hostTakeOrderEvent : EventDecl where
   name := "hostTakeOrder"
   args := [boolArg "sameTarget", enumArg "state" "hostOrderState"]
@@ -67,8 +54,6 @@ def hostTakeOrderEvent : EventDecl where
           (htaLit "skip")))
   )]
 
-/-- Second stage of `takeOrders`: decides whether an accepted order queues a
-fresh start, queues a due failure report, or is skipped (`host.go:314-327`). -/
 def hostQueueOrderEvent : EventDecl where
   name := "hostQueueOrder"
   args := [boolArg "stateAccepted", boolArg "known", boolArg "hasOutcome",
@@ -85,8 +70,6 @@ def hostQueueOrderEvent : EventDecl where
           (hqaLit "skip")))
   )]
 
-/-- Pre-run re-read gate of `hostAgent.run` (`host.go:389-392`): only a
-successful read that observed a non-accepted state aborts the start. -/
 def hostRunPrecheckEvent : EventDecl where
   name := "hostRunPrecheck"
   args := [boolArg "readOk", boolArg "stateAccepted"]
@@ -98,9 +81,6 @@ def hostRunPrecheckEvent : EventDecl where
       (hraLit "proceed")
   )]
 
-/-- Read inspection inside `hostAgent.settle` (`host.go:491-508`): drops any
-non-accepted, already-bound, or `not_found` order; only an accepted unbound
-order proceeds to `FailStartOrder`. -/
 def hostSettleInspectEvent : EventDecl where
   name := "hostSettleInspect"
   args := [boolArg "readOk", boolArg "readNotFound", boolArg "stateAccepted", boolArg "bound"]
@@ -116,8 +96,6 @@ def hostSettleInspectEvent : EventDecl where
         (hsrLit "retryBackoff"))
   )]
 
-/-- Post-`FailStartOrder` classification inside `hostAgent.settle`
-(`host.go:499-515`). -/
 def hostSettleFailResultEvent : EventDecl where
   name := "hostSettleFailResult"
   args := [boolArg "failOk", boolArg "failNotFound"]
@@ -131,11 +109,6 @@ def hostSettleFailResultEvent : EventDecl where
         (hspLit "retryBackoff"))
   )]
 
-/-! ## Request delivery and block guards (`deliver.go`, `delivery_block.go`) -/
-
-/-- Candidate filter unifying `readyRequests` and `reservedUntyped`
-(`deliver.go:110, 195-198`). Legacy reservations with a different note yield
-`skip`. -/
 def candidateFilterEvent : EventDecl where
   name := "candidateFilter"
   args := [enumArg "status" "reqStatus", boolArg "reservationNoteMatch",
@@ -152,28 +125,6 @@ def candidateFilterEvent : EventDecl where
           (candLit "skip")))
   )]
 
-/-- Dispatch proposal usability classifier (`deliver.go:158-175`). Short-circuits
-`hasDispatch = false` before consulting the replay table and short-circuits
-`alreadyRejecting = true` before inspecting expiry or revision. -/
-def proposalUsabilityEvent : EventDecl where
-  name := "proposalUsability"
-  args := [boolArg "hasDispatch", boolArg "alreadyRejecting",
-    boolArg "expired", boolArg "revMatches"]
-  guard := tt
-  assigns := [(
-    "proposal",
-    .ite (notE (a "hasDispatch"))
-      (propLit "usable")
-      (.ite (a "alreadyRejecting")
-        (propLit "dropAlreadyRejecting")
-        (.ite (a "expired")
-          (propLit "rejectExpired")
-          (.ite (notE (a "revMatches"))
-            (propLit "rejectStale")
-            (propLit "usable"))))
-  )]
-
-/-- Routing check in `readyRequests` (`deliver.go:127-133`). -/
 def routeEligibleEvent : EventDecl where
   name := "routeEligible"
   args := [boolArg "hasWindow", boolArg "hasSession",
@@ -188,23 +139,17 @@ def routeEligibleEvent : EventDecl where
         (routeLit "routeOk"))
   )]
 
-/-- Backoff and deadline gate of `canResolve` (`delivery_block.go:91-101`). -/
 def canResolveGateEvent : EventDecl where
   name := "canResolveGate"
   args := [boolArg "blocked", boolArg "targetChanged", boolArg "backoffElapsed",
-    boolArg "pathAdvanced", boolArg "deadlineReached"]
+    boolArg "pathAdvanced"]
   guard :=
     orE (notE (a "blocked"))
       (orE (a "targetChanged")
         (orE (a "backoffElapsed")
-          (orE (a "pathAdvanced") (a "deadlineReached"))))
+          (a "pathAdvanced")))
   assigns := []
 
-/-! ## Managed answer replay guards (`answer_replay.go`) -/
-
-/-- Classifies an answer error into transient vs deterministic refusal
-(`answerRefusal`, `answer_replay.go:107-119`). Any non-`*api.Error`, any HTTP
-5xx status, or any code outside the 9 deterministic codes is always transient. -/
 def answerRefusalClassifyEvent : EventDecl where
   name := "answerRefusalClassify"
   args := [boolArg "isApiErr", boolArg "status5xx", enumArg "code" "ansRefusalCode"]
@@ -220,7 +165,6 @@ def answerRefusalClassifyEvent : EventDecl where
           (rclsLit "deterministic")))
   )]
 
-/-- Classifies the result of one `sendAnswer` call (`answer_replay.go:208-227`). -/
 def answerSendClassifyEvent : EventDecl where
   name := "answerSendClassify"
   args := [boolArg "errNil", enumArg "refusal" "refusalClass",
@@ -241,7 +185,6 @@ def answerSendClassifyEvent : EventDecl where
             (saLit "keepTransient"))))
   )]
 
-/-- Fallback eligibility guard (`fallbackAttempt`, `answer_replay.go:321-330`). -/
 def fallbackEligibleEvent : EventDecl where
   name := "fallbackEligible"
   args := [boolArg "found", boolArg "sameGen", boolArg "statusAccepted",
@@ -252,8 +195,6 @@ def fallbackEligibleEvent : EventDecl where
         (andE (a "statusAccepted") (a "noteIsTypedOrReserved")))
   assigns := []
 
-/-- Startup answer-rebuild classifier (`rebuiltAttempts`,
-`answer_replay.go:372-393`). -/
 def rebuildClassifyEvent : EventDecl where
   name := "rebuildClassify"
   args := [boolArg "sameGen", boolArg "withinRetention",
@@ -270,18 +211,9 @@ def rebuildClassifyEvent : EventDecl where
           (.ite (eq (a "rev") (rrevLit "ge3"))
             (ractLit "typedAndResult")
             (ractLit "resultOnly"))
-          (.ite (andE (eq (a "status") (rstsLit "rejected")) (eq (a "note") (rntLit "stale")))
-            (ractLit "staleRejection")
-            (.ite (andE (eq (a "status") (rstsLit "rejected")) (eq (a "note") (rntLit "expiredPrefix")))
-              (ractLit "expiredRejection")
-              (ractLit "none")))))
+              (ractLit "none")))
   )]
 
-/-! ## Renewal refusal split (`renew.go`) -/
-
-/-- Stage 1 of `renewOne` (`renew.go:206-274`): preserves lazy server-view
-lookup by returning `inspectView` only on the lease-refusal or integration
-revision-conflict branch. -/
 def renewInitialEvent : EventDecl where
   name := "renewInitial"
   args := [enumArg "errKind" "renewErrKind", boolArg "isIntegration"]
@@ -298,9 +230,6 @@ def renewInitialEvent : EventDecl where
           (rfaLit "retry")))
   )]
 
-/-- Stage 2 of `renewOne` (`renew.go:248-268`): classifies the server view
-against the credential's generation so a standing same-generation claim is
-never falsely killed. -/
 def renewViewCheckEvent : EventDecl where
   name := "renewViewCheck"
   args := [boolArg "lookupErrNonNotFound", boolArg "hasClaim", boolArg "sameGen",
@@ -317,9 +246,6 @@ def renewViewCheckEvent : EventDecl where
           (rvaLit "markLost")))
   )]
 
-/-! ## Lost-agent stop guards (`lost_agent.go`) -/
-
-/-- Pre-intent gate of `stopLost` (`lost_agent.go:35-44`). -/
 def stopLostGateEvent : EventDecl where
   name := "stopLostGate"
   args := [boolArg "hasPid", boolArg "hasWindowAndSession", boolArg "alreadyAttempted",
@@ -334,9 +260,6 @@ def stopLostGateEvent : EventDecl where
         (sgaLit "proceedStop"))
   )]
 
-/-- Pre-lookup gate of `stopReady` (`lost_agent.go:92-97`): defers without
-calling `StopAgentReady` whenever a `not-run:` record belongs to this worker
-instance and the PATH generation has not advanced. -/
 def stopReadyPreEvent : EventDecl where
   name := "stopReadyPre"
   args := [boolArg "hasNotRun", boolArg "sameInstance", boolArg "pathAdvanced"]
@@ -350,8 +273,6 @@ def stopReadyPreEvent : EventDecl where
         (spaLit "lookupFirst"))
   )]
 
-/-- Post-lookup classification of `stopReady` (`lost_agent.go:100-114`): seals
-`StopAttempts` as `unresolved:` on a second `exec.ErrNotFound`. -/
 def stopReadyPostEvent : EventDecl where
   name := "stopReadyPost"
   args := [boolArg "isRetry", boolArg "readyErrNotFound"]
@@ -376,7 +297,6 @@ def workerGuardsMachine : Machine where
     { name := "hostSettlePost", ctors := ["dropLogged", "dropSilent", "retryBackoff"] },
     { name := "reqStatus", ctors := ["open", "accepted", "other"] },
     { name := "candidateVerdict", ctors := ["skip", "deliverOpen", "resumeReserved"] },
-    { name := "proposalVerdict", ctors := ["usable", "dropAlreadyRejecting", "rejectExpired", "rejectStale"] },
     { name := "routeVerdict", ctors := ["routeOk", "missingRoute", "routeMismatch"] },
     { name := "ansRefusalCode", ctors := ["revisionConflict", "leaseInvalid", "takenOver",
         "claimRequired", "heldByOther", "notFound", "idempotencyMismatch",
@@ -386,9 +306,8 @@ def workerGuardsMachine : Machine where
     { name := "sendAction", ctors := ["settleOk", "fallback", "dropIdempotency", "dropRefused", "keepTransient"] },
     { name := "rebuildRev", ctors := ["lt2", "eq2", "ge3"] },
     { name := "rebuildStatus", ctors := ["accepted", "rejected", "other"] },
-    { name := "rebuildNote", ctors := ["typed", "ackOrUnconfirmed", "stale", "expiredPrefix", "other"] },
-    { name := "rebuildAction", ctors := ["none", "typedOnly", "resultOnly", "typedAndResult",
-        "staleRejection", "expiredRejection"] },
+    { name := "rebuildNote", ctors := ["typed", "ackOrUnconfirmed", "other"] },
+    { name := "rebuildAction", ctors := ["none", "typedOnly", "resultOnly", "typedAndResult"] },
     { name := "renewErrKind", ctors := ["none", "takenOver", "leaseRefusal", "revisionConflict", "other"] },
     { name := "renewFirstAction", ctors := ["confirmed", "markLost", "inspectView", "retry"] },
     { name := "renewViewAction", ctors := ["retry", "removeReleased", "retryStillStanding", "markLost"] },
@@ -404,7 +323,6 @@ def workerGuardsMachine : Machine where
     { name := "settleRead", ty := .scalar (.enum "hostSettleRead"), init := enumV 0 },
     { name := "settlePost", ty := .scalar (.enum "hostSettlePost"), init := enumV 0 },
     { name := "candidate", ty := .scalar (.enum "candidateVerdict"), init := enumV 0 },
-    { name := "proposal", ty := .scalar (.enum "proposalVerdict"), init := enumV 0 },
     { name := "route", ty := .scalar (.enum "routeVerdict"), init := enumV 0 },
     { name := "refusal", ty := .scalar (.enum "refusalClass"), init := enumV 0 },
     { name := "send", ty := .scalar (.enum "sendAction"), init := enumV 0 },
@@ -422,7 +340,6 @@ def workerGuardsMachine : Machine where
     hostSettleInspectEvent,
     hostSettleFailResultEvent,
     candidateFilterEvent,
-    proposalUsabilityEvent,
     routeEligibleEvent,
     canResolveGateEvent,
     answerRefusalClassifyEvent,

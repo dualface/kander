@@ -154,8 +154,10 @@ func normalizedReviewTasks(ids []string) ([]string, error) {
 }
 func reviewCards(tx *Transaction, ids []string, fallback, frozen string) (string, error) {
 	language := frozen
-	group := ""
-	for i, id := range ids {
+	if len(ids) != 1 {
+		return "", reviewError("review requires one task")
+	}
+	for _, id := range ids {
 		s, err := tx.Snapshot(id)
 		if err != nil {
 			return "", err
@@ -164,13 +166,10 @@ func reviewCards(tx *Transaction, ids []string, fallback, frozen string) (string
 			return "", kanbanError("board.migration_required", id)
 		}
 		if s.Entry.State != "working" && s.Entry.State != "review" {
-			return "", memberStateRefusal(id, s.Entry.State, TaskGroupFrom(s.Text))
+			return "", memberStateRefusal(id, s.Entry.State)
 		}
-		g := TaskGroupFrom(s.Text)
-		if i == 0 {
-			group = g
-		} else if g != group || group == "" {
-			return "", reviewError("task group membership")
+		if err := tx.requireFullExecution(s); err != nil {
+			return "", err
 		}
 		l := MetadataFrom(s.Text, FieldLanguage)
 		if l == "" {

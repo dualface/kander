@@ -190,7 +190,7 @@ func NewListCommand(observe board.AgentStatusFunc) *cobra.Command {
 			}
 			options.Limit = n
 		}
-		for _, value := range []string{options.Assignee, options.Submitter, options.Group, options.Search} {
+		for _, value := range []string{options.Assignee, options.Submitter, options.Search} {
 			if len(value) > 1024 || !utf8.ValidString(value) {
 				return command.Usage("server.index_list_invalid_query")
 			}
@@ -200,7 +200,6 @@ func NewListCommand(observe board.AgentStatusFunc) *cobra.Command {
 	c.Flags().BoolVar(&agentStatus, "agent-status", false, "")
 	command.OnceNonEmpty(c.Flags(), &options.Assignee, "assignee", "")
 	command.OnceNonEmpty(c.Flags(), &options.Submitter, "submitter", "")
-	command.OnceNonEmpty(c.Flags(), &options.Group, "group", "")
 	command.OnceNonEmpty(c.Flags(), &options.Search, "search", "")
 	command.OnceNonEmpty(c.Flags(), &limit, "limit", "")
 	command.OnceNonEmpty(c.Flags(), &options.Cursor, "cursor", "")
@@ -404,7 +403,6 @@ func NewUpdateCommand() *cobra.Command {
 		PreRunE: func(c *cobra.Command, _ []string) error {
 			return command.First(
 				command.Required(c, "document", "file", "expect-revision"),
-				command.Together(c, "dispatch-id", "execution-epoch"),
 				command.ValidateSingleStdin(o.file, o.decisionFile),
 			)
 		},
@@ -414,21 +412,15 @@ func NewUpdateCommand() *cobra.Command {
 	command.Once(c.Flags(), &o.file, "file", "")
 	c.Flags().Uint64Var(&o.revision, "expect-revision", 0, "")
 	command.Once(c.Flags(), &o.decisionFile, "contract-decision-file", "")
-	command.Once(c.Flags(), &o.dispatchID, "dispatch-id", "")
-	c.Flags().Uint64Var(&o.epoch, "execution-epoch", 0, "")
 	return c
 }
 
 type updateOptions struct {
-	document, file, decisionFile, dispatchID string
-	revision, epoch                          uint64
+	document, file, decisionFile string
+	revision                     uint64
 }
 
 func runUpdate(task string, o updateOptions) error {
-	authorization, authErr := executionAuthorization(o.dispatchID, o.epoch)
-	if authErr != nil {
-		return command.UsageText(authErr.Error())
-	}
 	text, err := readUTF8(o.file, command.MaxDocumentInputBytes)
 	if err != nil {
 		return fail(err)
@@ -444,7 +436,7 @@ func runUpdate(task string, o updateOptions) error {
 		if err != nil {
 			return fail(err)
 		}
-		t, err := s.Project.PutDocument(ctx, client.NewKey(), task, api.Document{Path: o.document, Text: text, ExpectedRevision: o.revision, ContractDecision: decision, Authorization: authorization}, claim)
+		t, err := s.Project.PutDocument(ctx, client.NewKey(), task, api.Document{Path: o.document, Text: text, ExpectedRevision: o.revision, ContractDecision: decision}, claim)
 		if err != nil {
 			return fail(err)
 		}
@@ -469,9 +461,6 @@ func NewMoveCommand() *cobra.Command {
 		Use:  "move <task-id> <state>",
 		Args: command.Args(2, 2),
 		PreRunE: func(c *cobra.Command, args []string) error {
-			if err := command.Together(c, "dispatch-id", "execution-epoch"); err != nil {
-				return err
-			}
 			return validateMoveFlags(o, args[1])
 		},
 	})
@@ -483,22 +472,19 @@ func NewMoveCommand() *cobra.Command {
 	flags.StringVar(&o.decision, "decision", "", "")
 	flags.StringVar(&o.duplicateOf, "duplicate-of", "", "")
 	flags.Uint64Var(&o.revision, "expect-revision", 0, "")
-	command.Once(flags, &o.dispatchID, "dispatch-id", "")
-	flags.Uint64Var(&o.epoch, "execution-epoch", 0, "")
 	flags.StringVar(&o.deliveryCommit, "delivery-commit", "", "")
-	flags.StringVar(&o.disposition, "disposition", "", "")
 	o.cmd = c
 	return c
 }
 
 type moveOptions struct {
-	cmd                                                      *cobra.Command
-	owner, result, reason, decision, duplicateOf, dispatchID string
-	deliveryCommit, disposition                              string
-	revision, epoch                                          uint64
+	cmd                                          *cobra.Command
+	owner, result, reason, decision, duplicateOf string
+	deliveryCommit                               string
+	revision                                     uint64
 }
 
-var claimFlags = []string{"expect-revision", "result", "reason", "duplicate-of", "delivery-commit", "disposition"}
+var claimFlags = []string{"expect-revision", "result", "reason", "duplicate-of", "delivery-commit"}
 
 func claimFlagConflict(c *cobra.Command, state string) error {
 	if !c.Flags().Changed("owner") {
@@ -516,31 +502,16 @@ func claimFlagConflict(c *cobra.Command, state string) error {
 }
 
 func validateMoveFlags(o moveOptions, state string) error {
-	authorization, err := executionAuthorization(o.dispatchID, o.epoch)
-	if err != nil {
-		return command.UsageText(err.Error())
-	}
-	if authorization.DispatchID != "" && o.owner != "" {
-		return command.Usage("cli.error_flags_exclusive", "--dispatch-id, --owner")
-	}
 	return claimFlagConflict(o.cmd, state)
 }
 
 func runMove(task, state string, o moveOptions) error {
-	authorization, _ := executionAuthorization(o.dispatchID, o.epoch)
 
 	return withOperationSessionConfig(func(ctx context.Context, s *Session, cfg *config.Config) error {
 		if state == "working" && o.owner != "" {
 			return claim(ctx, s, cfg, task, o.owner, o.decision, o.cmd.Flags().Changed("decision"))
 		}
-		req := api.Move{Authorization: authorization, DeliveryCommit: o.deliveryCommit, State: state, Result: o.result, Reason: o.reason, Decision: o.decision, DuplicateOf: o.duplicateOf}
-		if path := o.disposition; path != "" {
-			id, err := board.NormalizeTaskID(task)
-			if err != nil {
-				return fail(err)
-			}
-			req.Disposition = &board.ArtifactReference{TaskID: id, Path: path}
-		}
+		req := api.Move{DeliveryCommit: o.deliveryCommit, State: state, Result: o.result, Reason: o.reason, Decision: o.decision, DuplicateOf: o.duplicateOf}
 		if o.cmd.Flags().Changed("expect-revision") {
 			v := o.revision
 			req.ExpectedRevision = &v
@@ -574,19 +545,13 @@ func runMove(task, state string, o moveOptions) error {
 				}
 			}
 		}
-		if reclaimsAfterMove(t.State, authorization.DispatchID, replayed) {
+		if reclaimsAfterMove(t.State, replayed) {
 			reclaimAfterDone(ctx, s, cfg, t)
 		}
 		if t.State == "done" {
 			if warning := cleanTaskEvidence(s, ctx, t.TaskID, recorded).Warning(); warning != "" {
 				remark("evidence_cleanup", warning)
 			}
-		}
-		if authorization.DispatchID != "" {
-			if t.MoveReceipt == nil || t.MoveReceipt.Dispatch == nil {
-				return fail(&api.Error{Code: api.CodeEvidenceIncomplete, Message: config.Text("remote.dispatch_receipt_missing")})
-			}
-			return emit(boundMoveResult{MoveReceipt: t.MoveReceipt, CompletionReport: report})
 		}
 		if command.JSON() {
 			return emitResult(moveResult{taskRef: newTaskRef(s, t), Replayed: replayed, CompletionReport: report})
@@ -650,7 +615,10 @@ func claim(ctx context.Context, s *Session, cfg *config.Config, task, owner, dec
 			return fail(&api.Error{Code: api.CodeHandoffInvalid, Message: config.Text("launch.handoff_start_not_enabled", current.TaskID)})
 		}
 		req.ExpectedRevision = current.Revision
-		if board.TaskGroupFrom(current.Text) == "" {
+		if board.TaskGroupFrom(current.Text) != "" {
+			return fail(errors.New(config.Text("board.groups_retired")))
+		}
+		{
 			var cwdErr error
 			cwd, cwdErr = os.Getwd()
 			if cwdErr != nil {
@@ -661,7 +629,7 @@ func claim(ctx context.Context, s *Session, cfg *config.Config, task, owner, dec
 	key := client.NewKey()
 	err = s.WithCurrentPolicy(ctx, func(revision uint64, branchMode string) error {
 		req.PolicyRevision, req.BranchMode = revision, branchMode
-		if !decisionGiven && board.TaskGroupFrom(current.Text) == "" {
+		if !decisionGiven {
 			effCfg := *cfg
 			if branchMode != "" {
 				effCfg.Git.BranchMode = branchMode
@@ -740,16 +708,6 @@ func runPick(args []string) error {
 	})
 }
 
-func executionAuthorization(id string, epoch uint64) (board.ExecutionAuthorization, error) {
-	if id == "" && epoch == 0 {
-		return board.ExecutionAuthorization{}, nil
-	}
-	if id == "" || epoch == 0 || !api.ValidIdentity(id) {
-		return board.ExecutionAuthorization{}, errors.New("invalid dispatch authorization")
-	}
-	return board.ExecutionAuthorization{DispatchID: id, Epoch: epoch}, nil
-}
-
 type MoveObserver func(context.Context, *Session, api.Task, string) func(io.Writer, api.Task)
 
 var moveNotices struct {
@@ -800,11 +758,6 @@ type updateResult struct {
 type moveResult struct {
 	taskRef
 	Replayed         bool   `json:"replayed"`
-	CompletionReport string `json:"completion_report,omitempty"`
-}
-
-type boundMoveResult struct {
-	*api.MoveReceipt
 	CompletionReport string `json:"completion_report,omitempty"`
 }
 

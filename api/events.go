@@ -29,7 +29,6 @@ const (
 	EventTypeRequestCreated    = "request.created"
 	EventTypeRequestAnswered   = "request.answered"
 	EventTypeRequestSuperseded = "request.superseded"
-	EventTypeDispatchChanged   = "dispatch.changed"
 
 	EventTypeDeliveryRecorded     = "delivery.recorded"
 	EventTypeReviewPlanUpdated    = "review.plan_updated"
@@ -43,12 +42,6 @@ const (
 	EventTypeResidualRecorded = "residual.recorded"
 	EventTypeResidualTriaged  = "residual.triaged"
 	EventTypeResidualAccepted = "residual.accepted"
-
-	EventTypeGroupClaimed            = "group.claimed"
-	EventTypeGroupReleased           = "group.released"
-	EventTypeGroupReconciled         = "group.reconciled"
-	EventTypeGroupMemberRemoved      = "group.member_removed"
-	EventTypeGroupObservationChanged = "group.observation_changed"
 
 	EventTypeHostOnline                = "host.online"
 	EventTypeHostOffline               = "host.offline"
@@ -84,7 +77,6 @@ var canonicalEventTypes = map[string]struct{}{
 	EventTypeRequestCreated:            {},
 	EventTypeRequestAnswered:           {},
 	EventTypeRequestSuperseded:         {},
-	EventTypeDispatchChanged:           {},
 	EventTypeDeliveryRecorded:          {},
 	EventTypeReviewPlanUpdated:         {},
 	EventTypeReviewRunChanged:          {},
@@ -96,11 +88,6 @@ var canonicalEventTypes = map[string]struct{}{
 	EventTypeResidualRecorded:          {},
 	EventTypeResidualTriaged:           {},
 	EventTypeResidualAccepted:          {},
-	EventTypeGroupClaimed:              {},
-	EventTypeGroupReleased:             {},
-	EventTypeGroupReconciled:           {},
-	EventTypeGroupMemberRemoved:        {},
-	EventTypeGroupObservationChanged:   {},
 	EventTypeHostOnline:                {},
 	EventTypeHostOffline:               {},
 	EventTypeStartOrderCreated:         {},
@@ -119,13 +106,11 @@ var canonicalEventDomains = map[string]struct{}{
 	"task":                {},
 	"claim":               {},
 	"request":             {},
-	"dispatch":            {},
 	"delivery":            {},
 	"review":              {},
 	"integration":         {},
 	"issue":               {},
 	"residual":            {},
-	"group":               {},
 	"host":                {},
 	"start_order":         {},
 	"handoff":             {},
@@ -186,14 +171,12 @@ type EventStreamOptions struct {
 	Limit    int
 	Projects []string
 	TaskID   string
-	GroupID  string
 	Types    []string
 }
 
 type EventHistoryOptions struct {
 	Projects  []string
 	TaskID    string
-	GroupID   string
 	Types     []string
 	Since     *time.Time
 	Until     *time.Time

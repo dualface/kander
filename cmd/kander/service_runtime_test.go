@@ -33,7 +33,7 @@ func TestClientRuntimeNeverFallsBackToLocalBoard(t *testing.T) {
 	if err := os.WriteFile(input, []byte("content"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	calls := [][]string{{"list"}, {"show", "absent"}, {"next", "absent"}, {"new", "chore", "unbound", "Unbound task"}, {"update", "absent", "--document", "progress.md", "--file", input, "--expect-revision", "1"}, {"move", "absent", "todo"}, {"pick", "absent"}, {"start", "absent"}, {"resume", "absent", "--message", "continue"}, {"notify", "absent", "--message", "continue"}, {"deliver", "absent", "--decision", "ref-1"}, {"dismiss", "absent"}, {"check"}, {"subscribe", "--watch", "absent"}, {"dispatch", "show", "absent", "round"}, {"coordinator", "show", "group"}, {"orchestrate", "--message", "handover", "absent"}, {"issue", "import", "42"}, {"issue", "triage", "42"}, {"issue", "result", "42", "--card", "absent"}, {"review", "progress", "/tmp", "absent"}, {"init"}}
+	calls := [][]string{{"list"}, {"show", "absent"}, {"next", "absent"}, {"new", "chore", "unbound", "Unbound task"}, {"update", "absent", "--document", "progress.md", "--file", input, "--expect-revision", "1"}, {"move", "absent", "todo"}, {"pick", "absent"}, {"start", "absent"}, {"resume", "absent", "--message", "continue"}, {"notify", "absent", "--message", "continue"}, {"deliver", "absent", "--decision", "ref-1"}, {"dismiss", "absent"}, {"check"}, {"subscribe", "--watch", "absent"}, {"issue", "import", "42"}, {"issue", "triage", "42"}, {"issue", "result", "42", "--card", "absent"}, {"review", "progress", "/tmp", "absent"}, {"init"}}
 	for _, args := range calls {
 		result := runKander(t, args...)
 		if result.code == 0 || !strings.Contains(result.stderr, "kander init --project <name>") {
@@ -180,11 +180,6 @@ func TestUnboundCheckoutRefusesEveryCommandThatNeedsAProject(t *testing.T) {
 		}
 		checked++
 		args := append(strings.Fields(leaf.path), sampleArguments(t, leaf)...)
-		if leaf.path == "coordinator release" {
-
-			args = []string{"coordinator", "release", "--end-execution", platformAbs(t, "/abs/release.json")}
-		}
-
 		args = append(args, requiredFlags[leaf.path]...)
 		result := runKander(t, args...)
 		if result.code != 1 || !strings.Contains(result.stderr, config.Text("remote.not_configured")) {
@@ -200,6 +195,7 @@ func TestUnboundCheckoutRefusesEveryCommandThatNeedsAProject(t *testing.T) {
 }
 
 var requiredFlags = map[string][]string{
+	"subscribe":       {"--watch", sampleTask},
 	"start authorize": {"--confirm", "digest", "--decision", "ref", "--by", "user", "--source", "user"},
 	"start revoke":    {"--reason", "paused"},
 	"confirm":         {"--expect-revision", "1"},
@@ -213,7 +209,6 @@ var requiredFlags = map[string][]string{
 	"server maintain": {"--project", "sample", "--data", "/abs/data"},
 	"issue result":    {"--card", sampleTask},
 	"notify":          {"--message", "text"},
-	"orchestrate":     {"--message", "text"},
 	"resume":          {"--message", "text"},
 	"residual record": {"--file", "residuals.json"},
 	"residual triage": {"--file", "triage.json", "--kind", "leader", "--decision", "ref-1"},

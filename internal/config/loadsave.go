@@ -221,17 +221,6 @@ func readLayers(cwd string, missingOK bool) (layerDocuments, error) {
 	return layerDocuments{scopeConfig: cfg, scopeTree: scopeTree, overlayPath: overlayPath, overlayTree: overlayTree}, nil
 }
 
-func (l layerDocuments) effectiveOverlayTree(scopeTree, overlayTree *jsonTree) *jsonTree {
-	if !shouldAutoMigrateOverlay(l.overlayPath, overlayTree) {
-		return overlayTree
-	}
-	planned, changed, err := planOverlayOrchestratorMigrationTree(scopeTree, overlayTree)
-	if err != nil || !changed {
-		return overlayTree
-	}
-	return planned
-}
-
 func (l layerDocuments) effective() (*Config, *jsonTree, error) {
 	scopeTree, err := l.scopeDoc()
 	if err != nil {
@@ -244,7 +233,7 @@ func (l layerDocuments) effective() (*Config, *jsonTree, error) {
 	if overlayTree == nil {
 		return l.scopeConfig, scopeTree, nil
 	}
-	effectiveOverlay := l.effectiveOverlayTree(scopeTree, overlayTree)
+	effectiveOverlay := overlayTree
 	effective, merged, err := validateLayerTreesWith(scopeTree, effectiveOverlay, LauncherNames)
 	if err != nil {
 		return nil, nil, err

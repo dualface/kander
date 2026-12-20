@@ -2,7 +2,6 @@ package liveness
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"github.com/dualface/kander/v2/api"
@@ -12,21 +11,7 @@ import (
 
 func (s *subscription) readRemote(ctx context.Context) (subscriptionFacts, error) {
 	facts := subscriptionFacts{observedAt: nowFn().UTC()}
-	query := api.SnapshotQuery{}
-	if !s.hasGroups {
-		query.Tasks = append(append([]string{}, s.opts.Members...), s.opts.Watch...)
-		if !uniqueStrings(query.Tasks) {
-			return facts, errors.New(t("liveness.watched_target_duplicates_a_member_task", "--watch"))
-		}
-	}
-	for _, reference := range s.opts.Watch {
-		if board.ValidTaskGroup(reference) {
-			query.Groups = append(query.Groups, reference)
-		}
-	}
-	if s.opts.Group != "" {
-		query.Groups = append(query.Groups, s.opts.Group)
-	}
+	query := api.SnapshotQuery{Tasks: s.opts.Watch}
 	ctx, cancel := context.WithTimeout(ctx, subscriptionReadTimeout)
 	defer cancel()
 	snapshot, err := s.service.Project.Snapshot(ctx, query)
@@ -38,7 +23,6 @@ func (s *subscription) readRemote(ctx context.Context) (subscriptionFacts, error
 		return facts, err
 	}
 	facts.observedAt = nowFn().UTC()
-	facts.coordinators = snapshot.Coordinators
 	facts.serverNow = snapshot.ObservedAt
 	facts.claims = snapshot.Claims
 	facts.flows = snapshot.Flows
@@ -47,7 +31,6 @@ func (s *subscription) readRemote(ctx context.Context) (subscriptionFacts, error
 	if err != nil {
 		return facts, err
 	}
-	facts.blocked = snapshot.Blocked
 	s.cursor = snapshot.Cursor
 	return facts, nil
 }
@@ -85,30 +68,4 @@ func changedClaims(previous, current subscriptionFacts) []string {
 		}
 	}
 	return changed
-}
-
-func changedCoordinators(previous, current subscriptionFacts) (changed, takenOver bool) {
-	if len(previous.coordinators) != len(current.coordinators) {
-		changed = true
-	}
-	for id, next := range current.coordinators {
-		old, found := previous.coordinators[id]
-		if !found || old.Revision != next.Revision || old.ContentHash != next.ContentHash || old.Epoch != next.Epoch {
-			changed = true
-		}
-		if found && old.Epoch != next.Epoch {
-			takenOver = true
-		}
-		a, b := old.Claim, next.Claim
-		if a == nil && b == nil {
-			continue
-		}
-		if a == nil || b == nil || a.Generation != b.Generation || a.Status != b.Status || a.ExecutionID != b.ExecutionID {
-			changed = true
-		}
-		if a != nil && b != nil && a.Generation != b.Generation {
-			takenOver = true
-		}
-	}
-	return
 }

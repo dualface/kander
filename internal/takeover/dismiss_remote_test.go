@@ -18,7 +18,6 @@ import (
 )
 
 const (
-	dismissGroup       = "20261118-dismiss-group"
 	dismissCoordinator = "coordinator-exec"
 	dismissClaim       = "finished-executor"
 	dismissToken       = "removed-secret"
@@ -122,39 +121,13 @@ func (d *remoteDismiss) retain(t *testing.T, change func(*remote.Credential)) {
 	}
 }
 
-func (d *remoteDismiss) joinGroup(t *testing.T) {
-	t.Helper()
-	d.card.Text = strings.Replace(d.card.Text, "- TASK_GROUP:", "- TASK_GROUP: "+dismissGroup, 1)
-	if board.TaskGroupFrom(d.card.Text) != dismissGroup {
-		t.Fatal("the fixture card did not take the group")
-	}
-}
-
-func (d *remoteDismiss) saveGroupCredential(t *testing.T, change func(*remote.Credential)) {
-	t.Helper()
-	credential := remote.Credential{ResourceKind: "group", ServerURL: d.service.ServerURL, ClientID: d.identity, ProjectID: d.service.Info.ID, TaskID: dismissGroup, ExecutionID: dismissCoordinator, Generation: 1, Token: dismissToken}
-	if change != nil {
-		change(&credential)
-	}
-	if err := d.service.SaveCredential(credential); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func (d *remoteDismiss) saveOrchestratorContext(t *testing.T, change func(*remote.ExecutionContext)) {
-	t.Helper()
-	ctx := remote.ExecutionContext{
-		ServerURL:   d.service.ServerURL,
-		ClientID:    d.identity,
-		ProjectID:   d.service.Info.ID,
-		ExecutionID: dismissCoordinator,
-		Tasks:       []string{d.task},
-	}
-	if change != nil {
-		change(&ctx)
-	}
-	if err := remote.SaveExecutionContext(d.home, ctx); err != nil {
-		t.Fatal(err)
+func TestRemoteDismissRefusesRetiredCoordinator(t *testing.T) {
+	d := newRemoteDismiss(t, "retired-coordinator")
+	d.retain(t, nil)
+	bindDismissProcess(t, "", dismissCoordinator)
+	code, _, stderr := d.run(t)
+	if code == 0 || strings.Contains(stderr, dismissToken) || d.terminalLog("prompt") || d.terminalLog("close") || len(d.receipts(t)) != 0 {
+		t.Fatalf("retired coordinator reached the terminal or recorded a successful dismissal: exit %d", code)
 	}
 }
 
@@ -232,129 +205,6 @@ func TestRemoteDismissUsesRetainedLocalRoutingAfterSecretRemoval(t *testing.T) {
 }
 
 func t_(id string, args ...any) string { return config.Text(id, args...) }
-
-func TestRemoteDismissLetsTheCoordinatorCleanUpAMemberOfItsGroup(t *testing.T) {
-	d := newRemoteDismiss(t, "coordinator-dismiss")
-	d.joinGroup(t)
-	d.retain(t, nil)
-	d.saveGroupCredential(t, nil)
-	bindDismissProcess(t, dismissCoordinator, dismissCoordinator)
-	code, out, stderr := d.run(t)
-	if code != 0 || !strings.Contains(out, t_("remote.execution_dismissed", d.task)) {
-		t.Fatalf("coordinator dismiss exit %d: %s %s", code, out, stderr)
-	}
-	if !d.terminalLog("prompt") || !d.terminalLog("close") {
-		t.Fatal("the member terminal was not told to exit and closed")
-	}
-}
-
-func TestRemoteDismissLetsTheOrchestratorCleanUpAPlannedStandaloneCard(t *testing.T) {
-	t.Run("original generation", func(t *testing.T) {
-		d := newRemoteDismiss(t, "orchestrator-standalone")
-		d.retain(t, nil)
-		d.saveOrchestratorContext(t, nil)
-		bindDismissProcess(t, dismissCoordinator, dismissCoordinator)
-		code, out, stderr := d.run(t)
-		if code != 0 || !strings.Contains(out, t_("remote.execution_dismissed", d.task)) {
-			t.Fatalf("orchestrator standalone dismiss exit %d: %s %s", code, out, stderr)
-		}
-		if !d.terminalLog("prompt") || !d.terminalLog("close") {
-			t.Fatal("the standalone terminal was not told to exit and closed")
-		}
-	})
-	t.Run("after takeover generation change", func(t *testing.T) {
-		d := newRemoteDismiss(t, "orchestrator-takeover")
-		d.card.Claim = &api.ClaimView{ClientID: d.identity, ExecutionID: "takeover-executor", Generation: 2, Status: api.ClaimReleased}
-		d.retain(t, func(c *remote.Credential) {
-			c.ExecutionID = "takeover-executor"
-			c.Generation = 2
-		})
-		d.saveOrchestratorContext(t, nil)
-		bindDismissProcess(t, dismissCoordinator, dismissCoordinator)
-		code, out, stderr := d.run(t)
-		if code != 0 || !strings.Contains(out, t_("remote.execution_dismissed", d.task)) {
-			t.Fatalf("orchestrator takeover standalone dismiss exit %d: %s %s", code, out, stderr)
-		}
-		if !d.terminalLog("prompt") || !d.terminalLog("close") {
-			t.Fatal("the taken-over standalone terminal was not told to exit and closed")
-		}
-	})
-}
-
-func TestRemoteDismissRefusesProcessesThatDoNotOwnTheMember(t *testing.T) {
-	empty := t_("remote.local_execution.value_empty")
-	cases := []struct {
-		name                   string
-		execution, coordinator string
-		arrange                func(*testing.T, *remoteDismiss)
-		want                   []string
-	}{
-		{"task executor", "predecessor-exec", "", func(t *testing.T, d *remoteDismiss) { d.joinGroup(t); d.saveGroupCredential(t, nil) },
-			[]string{"predecessor-exec", dismissClaim, empty}},
-		{"differing variables", dismissCoordinator, "other-coordinator", func(t *testing.T, d *remoteDismiss) { d.joinGroup(t); d.saveGroupCredential(t, nil) },
-			[]string{dismissCoordinator, "other-coordinator"}},
-		{"claim execution with another coordinator", dismissClaim, "other-coordinator", func(t *testing.T, d *remoteDismiss) { d.joinGroup(t); d.saveGroupCredential(t, nil) },
-			[]string{dismissClaim, "other-coordinator"}},
-		{"coordinator of a standalone card without session context", dismissCoordinator, dismissCoordinator, func(t *testing.T, d *remoteDismiss) { d.saveGroupCredential(t, nil) },
-			[]string{dismissCoordinator, "-refused-dismiss-task", t_("remote.local_execution.reason_session_missing")}},
-		{"coordinator of a standalone card outside its plan", dismissCoordinator, dismissCoordinator, func(t *testing.T, d *remoteDismiss) {
-			d.saveOrchestratorContext(t, func(ctx *remote.ExecutionContext) { ctx.Tasks = []string{"20261214-other-standalone-task"} })
-		}, []string{dismissCoordinator, "-refused-dismiss-task", t_("remote.local_execution.reason_not_in_plan")}},
-		{"coordinator without the group credential even when listed in plan", dismissCoordinator, dismissCoordinator, func(t *testing.T, d *remoteDismiss) {
-			d.joinGroup(t)
-			d.saveOrchestratorContext(t, nil)
-		}, []string{dismissGroup, dismissCoordinator, t_("remote.local_execution.reason_missing")}},
-		{"coordinator that lost the group credential even when listed in plan", dismissCoordinator, dismissCoordinator, func(t *testing.T, d *remoteDismiss) {
-			d.joinGroup(t)
-			d.saveOrchestratorContext(t, nil)
-			d.saveGroupCredential(t, func(c *remote.Credential) { c.Lost, c.LostReason = true, "taken_over" })
-		}, []string{dismissGroup, "taken_over"}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			d := newRemoteDismiss(t, "refused-dismiss")
-			d.retain(t, nil)
-			tc.arrange(t, d)
-			bindDismissProcess(t, tc.execution, tc.coordinator)
-			d.requireRefused(t, tc.want...)
-		})
-	}
-}
-
-func TestRemoteDismissRefusesAGroupCredentialWithAWrongIdentity(t *testing.T) {
-	d := newRemoteDismiss(t, "wrong-group-credential")
-	d.joinGroup(t)
-	d.retain(t, nil)
-	d.saveGroupCredential(t, nil)
-	path := filepath.Join(d.home, "executions")
-	var found string
-	_ = filepath.WalkDir(path, func(p string, e os.DirEntry, err error) error {
-		if err == nil && filepath.Base(p) == dismissCoordinator+".json" {
-			found = p
-		}
-		return nil
-	})
-	if found == "" {
-		t.Fatal("the group credential was not saved")
-	}
-	data, err := os.ReadFile(found)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var fields map[string]any
-	if err := json.Unmarshal(data, &fields); err != nil {
-		t.Fatal(err)
-	}
-	fields["execution_id"] = "someone-else"
-	if data, err = json.Marshal(fields); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(found, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	bindDismissProcess(t, dismissCoordinator, dismissCoordinator)
-	d.requireRefused(t, t_("remote.local_execution.reason_mismatch"))
-}
 
 func TestRemoteDismissRefusalsNameTheFailedCondition(t *testing.T) {
 	t.Run("foreign client", func(t *testing.T) {

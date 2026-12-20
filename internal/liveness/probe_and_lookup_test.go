@@ -339,16 +339,6 @@ func TestWorkerObservationReadsTheProcessNameOfGlobalAgentDefinition(t *testing.
 	requireAlive(t, worker.AgentAddress{Window: "proc:p1", Session: "codex id-1"})
 }
 
-func TestWorkerObservationOfACoordinatorReadsGlobalAgentDefinition(t *testing.T) {
-	processNameOverride(t)
-	home := t.TempDir()
-	const server, client, projectID, execution = "http://server", "c-1", "project", "exec-orchestrator"
-	testassert.NoErr(t, remote.SaveExecutionContext(home, remote.ExecutionContext{ServerURL: server, ClientID: client, ProjectID: projectID, ExecutionID: execution, Window: "proc:p1", Session: "codex id-1", ProjectDir: t.TempDir()}))
-	c := remote.Credential{ResourceKind: "group", ServerURL: server, ClientID: client, ProjectID: projectID, TaskID: "20261127-coordinated-group", ExecutionID: execution, Generation: 1, Token: "group-secret"}
-	testassert.NoErr(t, remote.RefreshExecutionContext(home, &c))
-	requireAlive(t, worker.AgentAddress{Window: c.Window, Session: c.Session})
-}
-
 func backendFor(t *testing.T, name string) terminal.Backend {
 	t.Helper()
 	backend, ok := terminal.Lookup(name)

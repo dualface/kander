@@ -386,7 +386,8 @@ func TestOpenDoesNotInvokeMinPinnedEventSeqCallback(t *testing.T) {
 func TestOpenFailureAfterEventStoreSkipsPinCallbackAndReleasesLock(t *testing.T) {
 	t.Parallel()
 	dir := FastTempDir(t)
-	projectsPath := filepath.Join(dir, "projects.json")
+	testassert.NoErr(t, writeRegistryState(dir, registry{}, true))
+	projectsPath := filepath.Join(dir, "secret.json")
 	testassert.NoErr(t, os.WriteFile(projectsPath, []byte("{corrupt"), 0o600))
 
 	var hostMu sync.Mutex
@@ -412,9 +413,9 @@ func TestOpenFailureAfterEventStoreSkipsPinCallbackAndReleasesLock(t *testing.T)
 	hostMu.Unlock()
 	if s != nil {
 		_ = s.Close()
-		t.Fatal("expected Open to fail on damaged projects.json")
+		t.Fatal("expected Open to fail on damaged secret.json")
 	}
-	testassert.False(t, err == nil || !strings.Contains(err.Error(), "projects.json"), "expected original projects.json read error, got: %v", err)
+	testassert.False(t, err == nil || !strings.Contains(err.Error(), "secret.json"), "expected original secret.json read error, got: %v", err)
 	testassert.False(t, calledWhileLocked.Load() || openCalls != 0, "failed Open invoked MinPinnedEventSeq during cleanup: calls=%d while_locked=%v", openCalls, calledWhileLocked.Load())
 	testassert.NoErr(t, testassert.ErrOf(os.Stat(filepath.Join(dir, "events.sqlite"))), "expected events.sqlite to have been opened before s.load failed")
 	testassert.NoErr(t, os.Remove(projectsPath))

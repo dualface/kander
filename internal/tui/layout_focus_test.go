@@ -166,10 +166,10 @@ func TestCompactLayoutStacksBelowNarrowColumnStrip(t *testing.T) {
 	testassert.Eq(t, app.hitColumnAt(todo.x, panelTopRow), "todo", "tab strip target")
 }
 
-func TestCompactStackRelayoutsOnGroupToggle(t *testing.T) {
+func TestCompactStackRelayoutsOnRefresh(t *testing.T) {
 	var tasks []Task
 	for index := range 4 {
-		tasks = append(tasks, Task{TaskID: "B" + itoa(index), Title: "b", State: "backlog", TaskGroup: "20261004-g"})
+		tasks = append(tasks, Task{TaskID: "B" + itoa(index), Title: "b", State: "backlog"})
 	}
 	tasks = append(tasks, Task{TaskID: "B9", Title: "b", State: "backlog"})
 	for index := range 2 {
@@ -190,14 +190,14 @@ func TestCompactStackRelayoutsOnGroupToggle(t *testing.T) {
 	testassert.False(t, expanded["todo"].VisualColumn != 0 || expanded["working"].VisualColumn != 1, "expanded layout=%+v", expanded)
 	assertEvenSpareRows(t, app, expanded, "backlog", "todo")
 
-	app.Model.ToggleCollapsed("20261004-g")
+	app.Model.SetBoard(BoardPayload{Tasks: tasks[4:]})
 	collapsed := columns()
 	testassert.Eq(t, collapsed["working"].VisualColumn, 0, "working did not join the stack after collapse: %+v", collapsed)
 	assertEvenSpareRows(t, app, collapsed, "backlog", "todo", "working")
 	testassert.True(t, collapsed["backlog"].Height < expanded["backlog"].Height, "collapsed backlog height=%d not below expanded %d", collapsed["backlog"].Height, expanded["backlog"].Height)
 	testassert.Eq(t, collapsed["todo"].Y, collapsed["backlog"].Y+collapsed["backlog"].Height, "todo does not follow the shrunk backlog: %+v", collapsed)
 
-	app.Model.ToggleCollapsed("20261004-g")
+	app.Model.SetBoard(BoardPayload{Tasks: tasks})
 	reopened := columns()
 	testassert.False(t, reopened["working"].VisualColumn != 1 || reopened["backlog"].Height != expanded["backlog"].Height, "expand did not restore the stack: %+v", reopened)
 }

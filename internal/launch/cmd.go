@@ -7,6 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/cli"
 	"github.com/dualface/kander/v2/internal/command"
@@ -18,10 +19,7 @@ import (
 func init() {
 	cli.Register(NewStartCommand)
 	cli.Register(NewResumeCommand)
-	cli.Register(NewDispatchCommand)
-	cli.Register(NewCoordinatorCommand)
 	cli.Register(NewDeliverCommand)
-	cli.Register(NewOrchestrateCommand)
 	issue.SetTriageStarter(StartTriage)
 	issue.SetLauncherGate(RefuseTerminalLauncher)
 }
@@ -91,13 +89,6 @@ func AddAgentFlags(c *cobra.Command, agent, launcher *string) {
 	})
 }
 
-func AddDispatchFlags(c *cobra.Command, o *DispatchOptions) {
-	command.OnceNonEmpty(c.Flags(), &o.ID, "dispatch-id", "")
-	command.OnceNonEmpty(c.Flags(), &o.Kind, "kind", "")
-	command.OnceNonEmpty(c.Flags(), &o.Base, "base", "")
-	command.OnceNonEmpty(c.Flags(), &o.EvidenceFile, "evidence-file", "")
-}
-
 func RequireMessage(c *cobra.Command, name string) error {
 	flags := c.Flags()
 	if flags.Changed("message") == flags.Changed("message-file") {
@@ -155,24 +146,13 @@ func NewStartCommand() *cobra.Command {
 func NewResumeCommand() *cobra.Command {
 	var o resumeOptions
 	c := command.RequireProject(&cobra.Command{
-		Use: "resume <task-id>",
-		Args: func(c *cobra.Command, args []string) error {
-			if o.schema {
-				return command.SchemaUsage(c, args)
-			}
-			return command.Args(1, 1)(c, args)
-		},
-	}, "schema")
+		Use:  "resume <task-id>",
+		Args: command.Args(1, 1),
+	})
 	c.PreRunE = func(c *cobra.Command, args []string) error {
-		if o.schema {
-			return command.SchemaUsage(c, args)
-		}
 		return o.validate(c, args[0])
 	}
 	c.RunE = func(_ *cobra.Command, args []string) error {
-		if o.schema {
-			return command.Exit(PrintSchema("resume"))
-		}
 		return command.Exit(runResume(c, args[0], o))
 	}
 	flags := c.Flags()
@@ -181,18 +161,16 @@ func NewResumeCommand() *cobra.Command {
 	command.Seconds(flags, &o.timeout, "timeout", notifyDefaultTimeout, "", "launch.resume_timeout_must_be_a_finite_number_greater_than")
 	flags.BoolVar(&o.adopt, "adopt", false, "")
 	flags.BoolVar(&o.release, "release", false, "")
+	command.OnceNonEmpty(flags, &o.base, "base", "")
 	flags.StringVar(&o.decision, "decision", "", "")
-	flags.BoolVar(&o.schema, "schema", false, "")
 	AddAgentFlags(c, &o.agent, &o.launcher)
-	AddDispatchFlags(c, &o.dispatch)
 	return c
 }
 
 type resumeOptions struct {
-	message, messageFile, decision, agent, launcher string
-	timeout                                         float64
-	adopt, release, schema                          bool
-	dispatch                                        DispatchOptions
+	message, messageFile, decision, base, agent, launcher string
+	timeout                                               float64
+	adopt, release                                        bool
 }
 
 func (o resumeOptions) validate(c *cobra.Command, task string) error {
@@ -200,12 +178,17 @@ func (o resumeOptions) validate(c *cobra.Command, task string) error {
 		return command.Usage("remote.release_takes_only_a_decision")
 	}
 	if !o.release && !o.adopt {
-		return command.First(
-			RequireMessage(c, "resume"),
-			command.ValidateSingleStdin(o.messageFile, o.dispatch.EvidenceFile),
-		)
+		if o.base != "" {
+			if strings.TrimSpace(o.decision) == "" {
+				return command.Usage("remote.takeover_decision_required")
+			}
+			if !api.CommitSHA(o.base) {
+				return command.Usage("remote.git_evidence_sha")
+			}
+		}
+		return RequireMessage(c, "resume")
 	}
-	for _, name := range []string{"agent", "message", "message-file", "launcher", "timeout", "dispatch-id", "kind", "base", "evidence-file"} {
+	for _, name := range []string{"agent", "message", "message-file", "launcher", "timeout", "base"} {
 		if c.Flags().Changed(name) {
 			if o.release {
 				return command.Usage("remote.release_takes_only_a_decision")
@@ -267,12 +250,10 @@ func runStart(agent, launcher string, rest []string) int {
 	if result.Superseded {
 		return supersededExit("start", result.TaskID, result.Plan, result.Outcome)
 	}
-	return startedExit("start", board.Entry{TaskID: result.TaskID, Kind: result.Size}, result.Tier, result.Agent, result.Plan, result.Outcome, nil)
+	return startedExit("start", board.Entry{TaskID: result.TaskID, Kind: result.Size}, result.Tier, result.Agent, result.Plan, result.Outcome)
 }
 
 func runResume(c *cobra.Command, task string, o resumeOptions) int {
-	dispatchOptions := o.dispatch
-	dispatchOptions.Decision = o.decision
 	cfg, err := config.Load(false)
 	if err != nil {
 		return fail(err)
@@ -296,7 +277,7 @@ func runResume(c *cobra.Command, task string, o resumeOptions) int {
 	if c.Flags().Changed("agent") {
 		agentPtr = &o.agent
 	}
-	return runRemoteResume(cfg, agentPtr, o.launcher, task, o.message, o.messageFile, c.Flags().Changed("message"), o.timeout, dispatchOptions)
+	return runRemoteResume(cfg, agentPtr, o.launcher, task, o.message, o.messageFile, c.Flags().Changed("message"), o.timeout, o.decision, o.base)
 }
 
 func resumeActionExit(action, task string) int {

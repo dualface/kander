@@ -22,8 +22,6 @@ import (
 	"github.com/dualface/kander/v2/internal/server"
 )
 
-// remoteNotifyFixture serves a project with one todo card and binds this client to it. project
-// acts as the client "holder", so a claim made through it is never held by this client.
 func remoteNotifyFixture(t *testing.T, slug string, now ...func() time.Time) (project *client.Project, card api.Task, root, forbidden string) {
 	t.Helper()
 	root, _ = setupBoard(t)
@@ -99,7 +97,6 @@ func TestRemoteNotifyCommandQueuesWithoutLocalBoardOrTerminal(t *testing.T) {
 	}
 }
 
-// A dispatch round whose evidence does not match its kind is refused before anything is sent.
 func TestRemoteNotifyCommandRefusesAMismatchedShapeWithJSON(t *testing.T) {
 	project, card, _, _ := remoteNotifyFixture(t, "notify-json-shape")
 	grant, err := project.Claim(t.Context(), "", card.TaskID, api.ClaimRequest{BranchMode: "main-develop", ClientID: "holder", ExecutionID: "notify-holder", Owner: "claude", Start: &api.StartInput{Session: "claude notify", Window: "tmux:$1:@1:%1"}})
@@ -119,7 +116,7 @@ func TestRemoteNotifyCommandRefusesAMismatchedShapeWithJSON(t *testing.T) {
 	var refusal struct {
 		Error struct{ Code string } `json:"error"`
 	}
-	if code != 1 || stdout != "" || json.Unmarshal([]byte(stderr), &refusal) != nil || refusal.Error.Code != "board.dispatch_evidence_invalid" {
+	if code != 2 || stdout != "" || json.Unmarshal([]byte(stderr), &refusal) != nil || refusal.Error.Code != "usage" {
 		t.Fatalf("exit %d\nstdout=%s\nstderr=%s", code, stdout, stderr)
 	}
 	requests, err := project.Requests(t.Context(), card.TaskID)
@@ -128,16 +125,13 @@ func TestRemoteNotifyCommandRefusesAMismatchedShapeWithJSON(t *testing.T) {
 	}
 }
 
-// The refusals of notify keep their codes with --json: an unfinished start has the board code that
-// kander dispatch prepare gives it, a self-claimed execution the generic failure.
 func TestRemoteNotifyCommandRefusalsWithJSON(t *testing.T) {
 	for _, tc := range []struct {
 		slug                 string
 		start                *api.StartInput
 		launcherlessTakeover bool
 		code                 string
-		// next lists the commands the message names: the active self-claim or launcherless
-		// takeover is released on its holder and taken over afterwards.
+
 		next []string
 	}{
 		{"notify-json-pending", &api.StartInput{Session: "claude notify", Window: "tmux:$1:@1:%1"}, false, "board.dispatch_start_unfinished", nil},

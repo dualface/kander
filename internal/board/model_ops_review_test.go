@@ -133,9 +133,6 @@ func (w *modelWorld) dispose(m *modelMember, run modelRunFacts, batch, finding s
 		return err
 	}
 	d := ReviewDisposition{RecordID: w.nextID("record"), RunID: run.id, FindingID: finding, BatchID: batch, TaskID: m.id, Author: MetadataFrom(s.Text, FieldOwner), ReportHash: run.report, Original: modelFinding.Text, Status: "rejected", Basis: "model record"}
-	if a := authFrom(s.Text); a.DispatchID != "" {
-		d.Authorization = &a
-	}
 	return SubmitReviewDisposition(w.root, d, s.Revision)
 }
 
@@ -553,40 +550,6 @@ func (f *modelFacts) groupReadyToPlan(i int) bool {
 		}
 	}
 	return true
-}
-
-func (w *modelWorld) startGroupTodoSiblings(m *modelMember) error {
-	if !w.group {
-		return nil
-	}
-	p, err := ReviewTaskProgress(w.root, m.id)
-	if err != nil || p.PlanID != "" {
-		return err
-	}
-	ms, err := w.snapshot(m)
-	if err != nil {
-		return err
-	}
-	group := MetadataFrom(ms.Text, FieldTaskGroup)
-	if group == "" {
-		return nil
-	}
-	for _, other := range w.members {
-		if other.id == m.id || other.launcher != nil {
-			continue
-		}
-		osnap, err := w.snapshot(other)
-		if err != nil {
-			return err
-		}
-		if osnap.Entry.State != "todo" || MetadataFrom(osnap.Text, FieldTaskGroup) != group {
-			continue
-		}
-		if err := modelClaim(w, other, MoveOptions{Owner: modelTaker}); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func (w *modelWorld) unplannedPlanMembers(m *modelMember) ([]string, error) {

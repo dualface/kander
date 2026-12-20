@@ -77,16 +77,8 @@ var vectorEvents = []Event{
 	UnplannedRun{Enforce: true, Member: true, Planned: true, Resolved: true}, Terminal{}, Terminal{Trash: true},
 	Terminal{Archived: true}, Terminal{Archived: true, Trash: true}, Terminal{Done: true},
 	Terminal{Done: true, Trash: true}, Terminal{Done: true, Archived: true},
-	Terminal{Done: true, Archived: true, Trash: true}, Uncovered{}, Uncovered{Excluded: true}, Uncovered{Terminal: true},
-	Uncovered{Terminal: true, Excluded: true}, Uncovered{Listed: true}, Uncovered{Listed: true, Excluded: true},
-	Uncovered{Listed: true, Terminal: true}, Uncovered{Listed: true, Terminal: true, Excluded: true}, InspectForeignPlan{},
-	InspectForeignPlan{Seen: true}, InspectForeignPlan{Own: true}, InspectForeignPlan{Own: true, Seen: true},
-	ActiveCandidate{}, ActiveCandidate{Terminal: true}, ActiveCandidate{Found: true},
-	ActiveCandidate{Found: true, Terminal: true}, TakesBatches{}, TakesBatches{Review: true}, TakesBatches{Working: true},
-	TakesBatches{Working: true, Review: true}, FreeMember{}, FreeMember{Excluded: true}, FreeMember{Pointed: true},
-	FreeMember{Pointed: true, Excluded: true}, FreeMember{Listed: true}, FreeMember{Listed: true, Excluded: true},
-	FreeMember{Listed: true, Pointed: true}, FreeMember{Listed: true, Pointed: true, Excluded: true}, SameGroup{},
-	SameGroup{Matches: true}, SameGroup{Grouped: true}, SameGroup{Grouped: true, Matches: true}, TakesObligations{},
+	Terminal{Done: true, Archived: true, Trash: true}, TakesBatches{}, TakesBatches{Review: true},
+	TakesBatches{Working: true}, TakesBatches{Working: true, Review: true}, TakesObligations{},
 	TakesObligations{Review: true}, TakesObligations{Working: true}, TakesObligations{Working: true, Review: true},
 	TakesObligations{Excluded: true}, TakesObligations{Excluded: true, Review: true},
 	TakesObligations{Excluded: true, Working: true}, TakesObligations{Excluded: true, Working: true, Review: true},
@@ -258,18 +250,8 @@ func encodeEvent(e Event) string {
 		return vectortest.Event("unplannedRun", "enforce", vectortest.Bool(ev.Enforce), "member", vectortest.Bool(ev.Member), "planned", vectortest.Bool(ev.Planned), "resolved", vectortest.Bool(ev.Resolved))
 	case Terminal:
 		return vectortest.Event("terminal", "done", vectortest.Bool(ev.Done), "archived", vectortest.Bool(ev.Archived), "trash", vectortest.Bool(ev.Trash))
-	case Uncovered:
-		return vectortest.Event("uncovered", "listed", vectortest.Bool(ev.Listed), "terminal", vectortest.Bool(ev.Terminal), "excluded", vectortest.Bool(ev.Excluded))
-	case InspectForeignPlan:
-		return vectortest.Event("inspectForeignPlan", "own", vectortest.Bool(ev.Own), "seen", vectortest.Bool(ev.Seen))
-	case ActiveCandidate:
-		return vectortest.Event("activeCandidate", "found", vectortest.Bool(ev.Found), "terminal", vectortest.Bool(ev.Terminal))
 	case TakesBatches:
 		return vectortest.Event("takesBatches", "working", vectortest.Bool(ev.Working), "review", vectortest.Bool(ev.Review))
-	case FreeMember:
-		return vectortest.Event("freeMember", "listed", vectortest.Bool(ev.Listed), "pointed", vectortest.Bool(ev.Pointed), "excluded", vectortest.Bool(ev.Excluded))
-	case SameGroup:
-		return vectortest.Event("sameGroup", "grouped", vectortest.Bool(ev.Grouped), "matches", vectortest.Bool(ev.Matches))
 	case TakesObligations:
 		return vectortest.Event("takesObligations", "excluded", vectortest.Bool(ev.Excluded), "working", vectortest.Bool(ev.Working), "review", vectortest.Bool(ev.Review))
 	case RecoveryRecord:

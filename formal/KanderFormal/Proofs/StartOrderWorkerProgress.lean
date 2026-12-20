@@ -342,8 +342,8 @@ theorem every_reachable_order_converges {pm : Params} {auth : UserAuthorization}
   every_order_converges_of_inv (fun _ _ => tcb) (reachable_joint_inv hp) hCreated
 
 private def p2 : Params := fun _ => 2
-private def approvedAuth : UserAuthorization := ⟨True, True⟩
-private def noAuth : UserAuthorization := ⟨False, False⟩
+private def approvedAuth : UserAuthorization := ⟨True⟩
+private def noAuth : UserAuthorization := ⟨False⟩
 
 private def s1Created : JointState := { initJoint with ord := ⟨1, 0⟩ }
 private def s2Accepted : JointState := { s1Created with ord := ⟨2, 0⟩, hostOnline := true, workerKnown := true, workerQueued := true }
@@ -354,7 +354,7 @@ private def sSent (a : Allocation) : JointState := { sLaunching a with commandSe
 private def sStarted (a : Allocation) : JointState := { sSent a with agentStartedCount := 1 }
 
 private theorem step_create (auth : UserAuthorization) : JointStep p2 auth initJoint s1Created :=
-  JointStep.createOrder false (by rw [StartOrder.step_create]; rfl) (by simp [initJoint])
+  JointStep.createOrder (by rw [StartOrder.step_create]; rfl) (by simp [initJoint])
 
 private theorem step_accept (auth : UserAuthorization) : JointStep p2 auth s1Created s2Accepted :=
   JointStep.workerAcceptAndQueue
@@ -596,12 +596,12 @@ theorem neg_recovery_child_cannot_start_agent {pm : Params} {auth : UserAuthoriz
   | childStartAgentProcess hFresh => cases hRecov.symm.trans hFresh
   | _ => rfl
 
-theorem neg_unauthorized_takeover_or_audit_impossible {pm : Params} {s s' : JointState}
+theorem neg_unauthorized_takeover_impossible {pm : Params} {s s' : JointState}
     (hOrd : s.ord = ⟨2, 1⟩) (hCh : s.child = .none)
     (hs : JointStep pm noAuth s s') :
     s'.claim.gen = s.claim.gen ∧ (s'.ord.st ≠ 2 → s'.claim.st ≠ 2) := by
   cases hs with
-  | createOrder _ hSO _ => rw [hOrd, StartOrder.step_create] at hSO; simp at hSO
+  | createOrder hSO _ => rw [hOrd, StartOrder.step_create] at hSO; simp at hSO
   | workerAcceptAndQueue _ _ hSO _ _ _ => rw [hOrd, StartOrder.step_accept] at hSO; simp at hSO
   | workerSettleReportFail _ _ _ _ hSO => rw [hOrd, StartOrder.step_fail] at hSO; simp at hSO
   | sweepExpire _ hSO => rw [hOrd, StartOrder.step_expire] at hSO; simp at hSO
@@ -629,7 +629,7 @@ theorem neg_unauthorized_takeover_or_audit_impossible {pm : Params} {s s' : Join
   | supersedeByLeave hCl _ =>
     unpack_step ServerClaim.step_leave using ServerClaim.enc_inj at hCl with hCond
     exact ⟨rfl, fun _ => by dsimp only; split <;> omega⟩
-  | supersedeByTakeover hAuth | supersedeByAudit hAuth => exact False.elim hAuth
+  | supersedeByTakeover hAuth => exact False.elim hAuth
 
 def audited : List Lean.Name := [
   ``reachable_joint_inv,
@@ -656,7 +656,7 @@ def audited : List Lean.Name := [
   ``neg_settle_without_bound_check_fails_bound_order,
   ``neg_bound_order_refuses_all_automatic_retirements,
   ``neg_recovery_child_cannot_start_agent,
-  ``neg_unauthorized_takeover_or_audit_impossible
+  ``neg_unauthorized_takeover_impossible
 ]
 
 end KanderFormal.Proofs.StartOrderWorkerProgress

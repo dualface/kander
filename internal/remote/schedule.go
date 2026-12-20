@@ -91,7 +91,7 @@ func (s *Session) PrepareScheduledStart(ctx context.Context, dir string, cfg *co
 	}
 	req = api.NewStartOrder{TaskID: check.TaskID, Host: auth.TargetHost, Agent: auth.Agent, Launcher: auth.Launcher, StartMode: api.StartModeAutoAdvance, AuthorizationID: auth.ID, ScheduleAttempt: check.Attempt}
 	if binding.Role == board.HandoffRoleStandalone {
-		req.PrerequisiteCheck, err = s.verifyPrerequisites(ctx, dir, cfg, card, nil, true)
+		req.PrerequisiteCheck, err = s.verifyPrerequisites(ctx, dir, cfg, card, true)
 		return req, err
 	}
 	shared, err := s.ScheduledSharedHost(dir)

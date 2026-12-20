@@ -32,7 +32,7 @@ func zeroInterpretation(run ReviewRun, quote ReviewReportQuote) ReviewInterpreta
 func TestReceiverInterpretationCompletesWithoutRerunningReviewer(t *testing.T) {
 	t.Parallel()
 	root := memBoard(t)
-	ids := []string{gateCard(t, root, "receiver-one"), gateCard(t, root, "receiver-two")}
+	ids := []string{gateCard(t, root, "receiver-one")}
 	gatePlan(t, root, ids, archiveRequirements())
 	report := "Review complete.\n```kander-findings\n{\"FINDINGS\":[],\"NON_BLOCKING\":[]}\n```No findings in either section.\n"
 	run := receiverRun(t, root, archiveInput(ids, "receiver", "PMQA"), report)
@@ -275,7 +275,7 @@ func TestReviewPublicationAfterControlledHeaderUpdate(t *testing.T) {
 func TestReviewCheckPublicDiagnosticsAndOrder(t *testing.T) {
 	t.Parallel()
 	root := memBoard(t)
-	ids := []string{archiveCard(t, root, "diagnostic-a"), archiveCard(t, root, "diagnostic-b")}
+	ids := []string{archiveCard(t, root, "diagnostic-a")}
 	for _, runID := range []string{"pm-z", "pm-a"} {
 		run := finalizedRun(t, root, archiveInput(ids, runID, "PMQA"))
 		publishRun(t, root, run.RunID)
@@ -290,7 +290,7 @@ func TestReviewCheckPublicDiagnosticsAndOrder(t *testing.T) {
 	var previous []string
 	for i := 0; i < 20; i++ {
 		code, _, stderr, err := CheckBoard(root, nil, false)
-		testassert.False(t, code == 0 || err != nil || len(stderr) != 4, "%d %v %v", code, stderr, err)
+		testassert.False(t, code == 0 || err != nil || len(stderr) != 2, "%d %v %v", code, stderr, err)
 
 		for j, id := range ids {
 			for k, runID := range []string{"pm-a", "pm-z"} {

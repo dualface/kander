@@ -6,11 +6,11 @@ var workflowSites = []workflowSite{
 		"move/transition": {`call p.move`},
 	}},
 
-	{"project.go", `move`, 13, 0, map[string][]string{
+	{"project.go", `move`, 10, 0, map[string][]string{
 		"move/transition": {
-			`req.State == "working" && from != "review" && !(from == "working" && req.Authorization.DispatchID != "")`,
 			`!replayed`,
 			`call tx.MoveEntry`,
+			`req.State == "working" && from != "review"`,
 		},
 		"move/release": {
 			`claimedState(from)`,
@@ -19,17 +19,7 @@ var workflowSites = []workflowSite{
 			`call p.holderDecisionTx`,
 			`call p.supersedeOrdersTx`,
 		},
-		"move/dispatch": {
-			`from == "done" && req.State == "done" && req.Authorization.DispatchID != ""`,
-			`else`,
-			`snap.Entry.State != "done"`,
-			`from == "review" && req.State == "working" && req.Authorization.DispatchID == ""`,
-			`req.Authorization.DispatchID == ""`,
-			`req.Authorization.DispatchID != ""`,
-			`call p.stageCompletedProposal`,
-			`call p.refuseBareMoveOfProposal`,
-		},
-		"move/delivery": {`req.State == "done"`, `call p.guardDeliveryMove`},
+		"move/delivery": {`call p.guardDeliveryMove`},
 		"move/recovery": {
 			`err != nil || t.State != req.State || req.ExpectedRevision == nil || t.Revision <= *req.ExpectedRevision`,
 			`req.State == "todo" && !allowMoveAppliedToTodo(t, true)`,
@@ -47,7 +37,7 @@ var workflowSites = []workflowSite{
 		},
 	}},
 	{"http.go", `"POST " + task + "/requests"`, 1, 0, map[string][]string{
-		"requests/create": {`s.groupsRetired && (req.Dispatch != nil || req.Kind == api.RequestWrapUp)`, `call p.createRequest`},
+		"requests/create": {`call p.createRequest`},
 	}},
 
 	{"http.go", `"POST " + task + "/requests/{request}/answer"`, 1, 0, map[string][]string{
@@ -55,12 +45,9 @@ var workflowSites = []workflowSite{
 	}},
 
 	{"requests.go", `requestKinds`, 0, 0, map[string][]string{
-		"requests/fix":     {`api.RequestFix`},
-		"requests/sync":    {`api.RequestSync`},
-		"requests/wrap-up": {`api.RequestWrapUp`},
-		"requests/review":  {`api.RequestReview`},
-		"requests/stop":    {`api.RequestStop`},
-		"requests/note":    {`api.RequestNote`},
+		"requests/review": {`api.RequestReview`},
+		"requests/stop":   {`api.RequestStop`},
+		"requests/note":   {`api.RequestNote`},
 	}},
 
 	{"requests.go", `checkRequestShape`, 0, 0, map[string][]string{
@@ -71,45 +58,20 @@ var workflowSites = []workflowSite{
 			`case strings.TrimSpace(input.Message) == ""`,
 			`case len(input.Message) > api.MaxRequestMessage`,
 		},
-		"requests/note": {`case input.Kind == api.RequestNote && input.Dispatch != nil`},
-		"requests/wrap-up": {
-			`case input.Kind == api.RequestWrapUp && (input.Dispatch == nil || input.Dispatch.Kind != "wrap-up")`,
-		},
 	}},
 
-	{"requests.go", `createRequest`, 8, 1, map[string][]string{
+	{"requests.go", `createRequest`, 6, 1, map[string][]string{
 		"requests/create": {
-			`err != nil || len(raw) > 512<<10`,
 			`!newRequestKernel(frame, nil).step(create)`,
 			`!facts.held || !facts.active`,
 			`err != nil || taken`,
 			`call checkRequestShape`,
 			`call p.requestWrite`,
 		},
-		"requests/deadline": {
-			`input.AcceptWithin != 0 && (input.Dispatch == nil || input.AcceptWithin <= 0 || input.AcceptWithin > api.DurationOf(24*time.Hour) || !input.Dispatch.CreatedAt.IsZero() || !input.Dispatch.ConfirmBy.IsZero())`,
-			`dispatch != nil && input.AcceptWithin != 0`,
-		},
-		"requests/proposal": {
-			`input.Dispatch != nil`,
-			`input.Dispatch.Message != input.Message`,
-			`!newRequestKernel(frame, nil).accepts(frame.bindEvent(input.Dispatch.TaskID == normalized, input.CardRevision))`,
-			`input.Dispatch != nil`,
-			`!slot.step(serverproposal.Admit{})`,
-			`!slot.accepts(serverproposal.Repeat{})`,
-			`!newRequestKernel(oldFrame, &old).accepts(oldFrame.recreateEvent(facts, input.TargetGeneration, same))`,
-			`input.Dispatch.Kind == "fix"`,
-		},
 		"collab/create": {`call frame.createEvent`},
-		"collab/bind":   {`call frame.bindEvent`},
-		"collab/slot": {
-			`call newProposalSlot`,
-			`call oldFrame.recreateEvent`,
-		},
-		"collab/fix": {`call checkFixProposal`},
 	}},
 
-	{"requests.go", `answerRequest`, 6, 0, map[string][]string{
+	{"requests.go", `answerRequest`, 4, 0, map[string][]string{
 		"requests/answer": {
 			`!slices.Contains([]string{api.RequestAccepted, api.RequestDone, api.RequestRejected}, answer.Status) || !api.ValidIdentity(requestID)`,
 			`!found`,
@@ -120,13 +82,7 @@ var workflowSites = []workflowSite{
 			`case expectedBad`,
 			`call p.requireHolderTx`,
 			`call p.requestWrite`,
-		},
-		"requests/accept": {
-			`firstAcceptance && !leaseBad && !expectedBad && window`,
-			`case firstAcceptance && !window`,
-			`case firstAcceptance && card != request.CardRevision`,
-			`require firstAcceptance := request.Dispatch != nil && request.Status == api.RequestOpen && answer.Status == api.RequestAccepted`,
-			`require window := request.Dispatch == nil || request.Dispatch.ConfirmBy.IsZero() || now.Before(request.Dispatch.ConfirmBy)`,
+			`request.Dispatch != nil || !slices.Contains(requestKinds, request.Kind)`,
 		},
 		"collab/answer": {`call frame.answerEvents`},
 	}},
@@ -134,6 +90,7 @@ var workflowSites = []workflowSite{
 	{"requests.go", `stageSupersedeRequests`, 2, 0, map[string][]string{
 		"collab/supersede": {
 			`range requests`,
+			`request.Dispatch != nil || !slices.Contains(requestKinds, request.Kind)`,
 			`!newRequestKernel(frame, &request).step(frame.supersedeEvent())`,
 			`call frame.supersedeEvent`,
 			`call p.putServiceJSON`,
@@ -141,10 +98,7 @@ var workflowSites = []workflowSite{
 	}},
 
 	{"integration.go", `"POST " + base + "/claim"`, 1, 0, map[string][]string{
-		"integrations/claim/lease": {
-			`len(input.Members) > api.RosterPartLimit`,
-			`call p.claimIntegration`,
-		},
+		"integrations/claim/lease": {`call p.claimIntegration`, `len(input.Members) != 1 || input.GroupID != "" || input.Purpose != "deliver"`},
 	}},
 
 	{"integration.go", `claimIntegration`, 7, 1, map[string][]string{
@@ -160,32 +114,24 @@ var workflowSites = []workflowSite{
 			`ticket && guardErr == nil`,
 			`!k.accepts(serverintegration.ClaimGuard{Ticket: ticket, Actor: guardErr == nil, Facts: ticket && guardErr == nil && factsErr == nil})`,
 			`case !ticket`,
-			`len(input.Members) > api.RosterPartLimit && input.GroupID != ""`,
 			`case guardErr != nil`,
 			`call p.integrationFacts`,
 		},
 	}},
 
 	{"integration_kernel.go", `integrationPurposes`, 0, 0, map[string][]string{
-		"integrations/claim/initialize": {`"initialize": serverintegration.PurposeInitialize`},
-		"integrations/claim/assemble":   {`"assemble": serverintegration.PurposeAssemble`},
-		"integrations/claim/deliver":    {`"deliver": serverintegration.PurposeDeliver`},
+		"integrations/claim/deliver": {`"deliver": serverintegration.PurposeDeliver`},
 	}},
 
 	{"integration_validation.go", `integrationActorTx`, 0, 0, map[string][]string{
-		"integrations/claim/actor": {
-			`input.GroupID != ""`,
-			`call p.requireHolderTx`,
-			`call p.requireGroupTx`,
-		},
+		"integrations/claim/actor": {`call p.requireHolderTx`},
 	}},
 
-	{"integration_validation.go", `integrationFacts`, 9, 0, map[string][]string{
+	{"integration_validation.go", `integrationFacts`, 8, 0, map[string][]string{
 		"integrations/claim/deliver": {
-			`input.GroupID != ""`,
 			`range input.Members`,
 			`board.TaskGroupFrom(snapshot.Text) != input.GroupID`,
-			`found && input.GroupID == ""`, `call p.checkHandoffIntegration`,
+			`call p.checkHandoffIntegration`,
 			`!workflow.Allows(memberdelivery.SameVersion{Bound: binds, Revision: snapshot.Revision == member.Revision, Generation: claim.Generation == member.Generation})`,
 			`purpose == memberdelivery.PurposeDeliver`,
 			`switch next.Action`,
@@ -200,25 +146,20 @@ var workflowSites = []workflowSite{
 			`!integrationEdgesMatch(input, edges, deliveries)`,
 			`call integrationIDs`,
 			`call memberdelivery.Step`,
+			`found`,
 		},
 	}},
 
 	{"integration_validation.go", `integrationIDs`, 2, 0, map[string][]string{
 		"integrations/claim/lease": {
 			`!api.IntegrationTarget(input.TargetRef) || !api.CommitSHA(input.BaseCommit) || !api.CommitSHA(input.Commit) || input.ExpectedTarget != "" && !api.CommitSHA(input.ExpectedTarget) || !api.ValidIdentity(input.ExecutionID) || !api.ValidIdentity(input.ActorExecutionID) || strings.TrimSpace(input.Decision) == "" || len(input.Members) == 0`,
-			`!known`,
-			`input.GroupID != "" && !board.ValidTaskGroup(input.GroupID)`,
 			`range input.Members`,
-			`len(slices.Compact(slices.Clone(ids))) != len(ids)`,
-			`!workflow.Allows(memberdelivery.Topology{Grouped: input.GroupID != "", Single: len(ids) == 1})`,
 		},
 		"integrations/claim/deliver": {
-			`!workflow.Allows(memberdelivery.TargetScope{Deliver: input.Purpose == "deliver", Grouped: input.GroupID != "", GroupTarget: strings.HasPrefix(input.TargetRef, "refs/heads/group/"), OwnBranch: input.TargetRef == "refs/heads/group/"+input.GroupID})`,
-			`input.Purpose == "deliver"`,
+			`input.Purpose != "deliver" || input.GroupID != "" || len(input.Members) != 1 || strings.HasPrefix(input.TargetRef, "refs/heads/group/")`,
 		},
-		"integrations/claim/initialize": {
+		"integrations/claim/base": {
 			`!workflow.Allows(memberdelivery.BaseBinding{Initialize: input.Purpose == "initialize", Expected: input.ExpectedTarget != "", BaseMatchesExpected: input.BaseCommit == input.ExpectedTarget, Anchor: input.Commit == input.BaseCommit, ExpectedMatchesAnchor: input.ExpectedTarget == input.Commit})`,
-			`input.Purpose == "initialize"`,
 		},
 	}},
 
@@ -238,11 +179,11 @@ var workflowSites = []workflowSite{
 			`req.ExpectedGeneration != previous.Generation`,
 			`!k.step(serverclaim.Takeover{Expected: expected, Fresh: fresh, Restart: restart, G: hg, Tg: htg})`,
 			`refusal == nil`,
-			`board.MetadataFrom(snapshot.Text, "DISPATCH_ID") != "" && req.Dispatch == nil`,
 			`!p.validObservationTicket(r.TaskID, req.ExpectedRevision, previous.Generation, req.ObservationTicket)`,
 			`err != nil || !found || r.ExecutionID != req.ExecutionID || r.Generation != req.ExpectedGeneration+1`,
 			`call tx.BeginTakeoverEntry`,
 			`call p.validObservationTicket`,
+			`board.MetadataFrom(snapshot.Text, "DISPATCH_ID") != ""`,
 		},
 		"takeover/restart": {
 			`ownedRestart`,
@@ -254,10 +195,7 @@ var workflowSites = []workflowSite{
 			`ownedRestart`,
 			`require ownedRestart := serverclaim.Valid(k.state, k.params)`,
 		},
-		"takeover/start": {
-			`req.Start != nil`,
-			`call tx.BindExecutionCursor`,
-		},
+		"takeover/start":   {`req.Start != nil`, `call tx.BindExecutionCursor`},
 		"collab/supersede": {`call p.stageSupersedeRequests`},
 	}},
 
@@ -271,7 +209,6 @@ var workflowSites = []workflowSite{
 			`claimedState(entry.State)`,
 			`found`,
 			`else`,
-			`board.TaskGroupFrom(snap.Text) == ""`,
 			`req.ExpectedRevision != 0 && req.ExpectedRevision != snap.Revision`,
 			`snap.Entry.State != "todo"`,
 			`else`,
@@ -290,127 +227,43 @@ var workflowSites = []workflowSite{
 		},
 	}},
 
-	{"groups.go", `"POST " + base + "/claim"`, 1, 0, map[string][]string{
-		"groups/claim/new": {`call p.claimGroup`},
-	}},
-
-	{"group_leases.go", `claimGroup`, 11, 0, map[string][]string{
-		"groups/claim/new": {
-			`!api.ValidIdentity(input.ExecutionID) || !api.ValidIdentity(client) || input.Request.GroupID != group`,
-			`!found`,
-			`out.err == nil && out.status == http.StatusOK`,
-			`call p.groupClaim`,
-			`call tx.ClaimCoordinatorFull`,
-		},
-		"groups/claim/reuse": {
-			`!reuse`,
-			`!reuse`,
-			`else`,
-		},
-		"groups/claim/takeover": {
-			`found`,
-		},
-	}},
-
-	{"group_lease_kernel.go", `groupClaim`, 0, 0, map[string][]string{
-		"groups/claim/reuse": {
-			`!c.step(claim)`,
-			`call c.claimError`,
-		},
-	}},
-
-	{"group_lease_kernel.go", `claimError`, 0, 0, map[string][]string{
-		"groups/claim/reuse": {
-			`switch`,
-			`case sameExec && !sameClient`,
-			`case sameExec && c.record.Status == api.ClaimReleased`,
-			`case sameExec && c.record.Status != api.ClaimActive`,
-			`case sameExec`,
-		},
-		"groups/claim/takeover": {
-			`case valid`,
-			`case c.record.Generation != input.ExpectedGeneration || c.record.Generation == ^uint64(0)`,
-		},
-	}},
-
-	{"groups.go", `"POST " + base + "/observation"`, 0, 0, map[string][]string{
-		"groups/observation/record": {`call p.observeGroup`},
-	}},
-
-	{"group_observation.go", `observeGroup`, 1, 0, map[string][]string{
-		"groups/observation/record": {
-			`!checkObservationInput(observation)`,
-			`call p.updateGroupLease`,
-			`call liveReceipt`,
-		},
-		"groups/observation/stopped": {
-			`observation.Status == "stopped"`,
-			`require observeGroupEvent(observation.Status == "stopped")`,
-			`require claim.Status = api.ClaimLost`,
-		},
-	}},
-
 	{"receipt_kernel.go", `checkObservationInput`, 0, 0, map[string][]string{
-		"groups/observation/record": {
+		"tasks/observation/input": {
 			`call serverreceipt.Step`,
 			`require StatusValid: slices.Contains([]string{"alive", "stopped", "unknown"}, in.Status)`,
 		},
 	}},
 
-	{"group_observation.go", `updateGroupLease`, 5, 0, map[string][]string{
-		"groups/observation/record": {
-			`!c.step(event)`,
-			`emit`,
-			`call p.stageReceiptAtTx`,
-		},
-	}},
-
 	{"reviews.go", `reviewRoutes`, 4, 1, map[string][]string{
-		"reviews/plan": {
-			`route "POST " + base + "/plan"`,
-			`call tx.CreateReviewPlanFull`,
-		},
-		"reviews/aggregate": {
-			`route "POST " + base + "/batches/{batch}/aggregate"`,
-			`call tx.PublishReviewDisposition`,
-		},
-		"reviews/close": {
-			`route "POST " + base + "/close"`,
-			`call tx.CloseReviewBatchFull`,
-		},
+		"reviews/plan":      {`route "POST " + base + "/plan"`, `call tx.CreateReviewPlanFull`},
+		"reviews/aggregate": {`route "POST " + base + "/batches/{batch}/aggregate"`, `call tx.PublishReviewDisposition`},
+		"reviews/close":     {`route "POST " + base + "/close"`, `call tx.CloseReviewBatchFull`},
 		"reviews/read": {
 			`route "GET " + base + "/batches/{batch}/view"`,
 			`route "GET " + base + "/progress/{task}"`,
 			`call rd.ReadReviewBatchView`,
 			`call rd.ReviewTaskProgress`,
+			`route "GET /api/v1/projects/{project}/tasks/{task}/review-range"`,
 		},
 	}},
 
-	{"reviews.go", `reviewWriteChecked`, 19, 0, map[string][]string{
+	{"reviews.go", `reviewWriteChecked`, 17, 0, map[string][]string{
 		"reviews/authority": {
 			`range ids`,
 			`claimedState(snapshot.Entry.State)`,
 			`else`,
-			`h.basis != nil`,
 			`else`,
 			`len(authorityIDs) > 1`,
 			`range tx.ChangedTaskIDs()`,
 			`else`,
-			`h.basis != nil && claimedState(snapshot.Entry.State)`,
 			`else`,
-			`!slices.ContainsFunc(h.basis.members, func(member api.PublicationMember) bool {
-	return member.TaskID == id
-})`,
 			`claimedState(snapshot.Entry.State)`,
 			`scopeOk`,
 			`resBody == nil`,
 			`resBody != nil`,
-			`else`,
-			`h.basis != nil`,
 			`emit`,
-			`else`,
 			`call p.requireHoldersTx`,
-			`call p.coordinatorAuthority`,
+			`len(ids) > 1`,
 		},
 		"reviews/publication": {
 			`h.publication != ""`,
@@ -463,7 +316,7 @@ var workflowSites = []workflowSite{
 		},
 	}},
 
-	{"review_runtime.go", `"POST " + base + "/prepare"`, 11, 0, map[string][]string{
+	{"review_runtime.go", `"POST " + base + "/prepare"`, 10, 0, map[string][]string{
 		"reviews/prepare": {
 			`err != nil || len(hash) != 32 || len(secret) != 64 || request.WriterHash != tokenHash(secret) || !api.ValidIdentity(client)`,
 			`lookupErr != nil`,
@@ -478,6 +331,7 @@ var workflowSites = []workflowSite{
 			`else`,
 			`call tx.CheckHandoffReviewInput`,
 			`call tx.PrepareReviewRunFull`,
+			`request.Input.TaskGroup != "" || len(request.Input.TaskIDs) > 1`,
 		},
 		"reviews/retry": {
 			`found`,
@@ -496,8 +350,6 @@ var workflowSites = []workflowSite{
 			`!board.ValidReviewID(id)`,
 			`action == "publish"`,
 			`action == "finalize"`,
-			`len(run.TaskIDs) > 0`,
-			`snapErr == nil`,
 			`switch action`,
 			`case "update"`,
 			`!reflect.DeepEqual(run.ReviewInput, incoming.ReviewInput) || !slices.Contains([]string{"prepared", "launching", "running", "collecting", "cleaning"}, incoming.Phase) || !slices.Contains([]string{"not_started", "unknown", "started"}, incoming.LaunchStatus)`,
@@ -516,22 +368,17 @@ var workflowSites = []workflowSite{
 		},
 	}},
 
-	{"publications.go", `publicationRoutes`, 10, 0, map[string][]string{
+	{"publications.go", `publicationRoutes`, 7, 0, map[string][]string{
 		"publications/inline": {
 			`route "GET " + base + "/{publication}"`,
 			`route "POST " + base`,
 			`e == nil`,
-			`len(request.Members) > api.RosterPartLimit`,
 			`else`,
 			`else`,
 			`else`,
 			`call p.preparePublication`,
 			`call p.compactedPublicationRunsTx`,
-		},
-		"publications/roster": {
 			`request.Roster != nil`,
-			`peer < 8 || len(request.Members) != 0`,
-			`call p.readPublicationRoster`,
 		},
 		"publications/confirm": {
 			`route "POST " + base + "/{publication}/confirm"`,
@@ -542,13 +389,10 @@ var workflowSites = []workflowSite{
 			`claim.Generation != request.Generation`,
 			`!claimedState(snap.Entry.State)`,
 			`cause == nil`,
-			`range value.Members`,
-			`m.TaskID == request.TaskID`,
-			`!claimedState(mSnap.Entry.State) || !standing`,
-			`cause == nil`,
 			`!ok`,
 			`cause != nil`,
 			`call p.stepPublication`,
+			`len(value.Members) != 1 || value.Roster != nil`,
 		},
 		"publications/repeat": {
 			`st.Approved && !ev.SameApproval`,
@@ -559,67 +403,16 @@ var workflowSites = []workflowSite{
 
 	{"publications.go", `preparePublication`, 7, 1, map[string][]string{
 		"publications/prepare": {
-			`!rosterOk`,
 			`pre.RosterOk`,
 			`!api.ValidIdentity(request.ID) || !strings.HasPrefix(request.Operation, "review-") || len(request.Members) == 0 || len(request.Payload) == 0`,
 			`else`,
 			`pre.RosterOk && pre.Valid`,
 			`range request.Members`,
-			`!api.ValidIdentity(member.TaskID) || seen[member.TaskID] || member.Revision == 0 || member.Generation == 0`,
 			`!api.IsCode(err, api.CodeNotFound)`,
-			`range request.Members`,
 			`!claimedState(snapshot.Entry.State) || !standing`,
 			`call p.decidePrepareNew`,
 			`call p.decidePrepareRetry`,
-		},
-	}},
-
-	{"publication_roster.go", `publicationRosterRoute`, 1, 0, map[string][]string{
-		"publications/roster": {
-			`route "POST " + base + "/{publication}/roster-parts"`,
-			`peer < 8`,
-			`call p.storePublicationPart`,
-		},
-	}},
-
-	{"publication_roster.go", `storePublicationPart`, 10, 0, map[string][]string{
-		"publications/roster": {
-			`!rosterAllows(rosterassembly.PublicationPage{Size: sizeOK, InRange: part.Index < part.Count, Last: part.Index+1 == part.Count, Full: len(part.Members) == api.RosterPartLimit})`,
-			`found`,
-			`!rosterAllows(rosterassembly.Repeat{Stored: found, Identical: old.PublicationRosterBinding == part.PublicationRosterBinding && old.Index == part.Index && slices.Equal(old.Members, part.Members)})`,
-			`range part.Members`,
-			`!api.ValidIdentity(m.TaskID) || m.Generation == 0 || m.Revision == 0`,
-			`range part.Members`,
-			`!standing`,
-			`call checkRosterPartCount`,
-			`call p.checkRosterProjectQuotaTx`,
-		},
-	}},
-
-	{"integration_roster.go", `storeIntegrationPart`, 13, 0, map[string][]string{
-		"integrations/roster": {
-			`!rosterAllows(size) || part.Index >= part.Count || !api.ValidIdentity(part.ExecutionID) || !api.ValidIdentity(part.ActorExecutionID)`,
-			`actor.ExecutionID != part.ActorExecutionID`,
-			`found`,
-			`else`,
-			`!rosterAllows(rosterassembly.SameSubject{Group: head.Group == part.GroupID, Client: head.Client == h.clientID, Actor: head.Actor == actor.ExecutionID, Execution: head.Execution == part.ExecutionID, Generation: head.Generation == actor.Generation, Count: head.Count == part.Count})`,
-			`part.Index < head.Next`,
-			`partFound`,
-			`!rosterAllows(rosterassembly.Repeat{Stored: partFound, Identical: slices.Equal(old.Members, part.Members) && slices.Equal(old.Edges, part.Edges)})`,
-			`range part.Members`,
-			`member.TaskID <= last`,
-			`!rosterAllows(rosterassembly.Append{NextIndex: part.Index == head.Next, InRange: part.Index < head.Count, Ordered: ordered})`,
-			`call checkRosterPartCount`,
-			`call p.checkRosterProjectQuotaTx`,
-		},
-	}},
-
-	{"publication_roster.go", `readPublicationRoster`, 4, 0, map[string][]string{
-		"publications/roster": {
-			`range binding.Count`,
-			`!found`,
-			`!rosterAllows(rosterassembly.PartBinding{Index: part.Index == i, Count: part.Count == binding.Count, Subject: part.Digest == binding.Digest})`,
-			`!rosterAllows(rosterassembly.Material{Digest: digest == binding.Digest})`,
+			`len(request.Members) != 1 || !api.ValidIdentity(member.TaskID) || member.Revision == 0 || member.Generation == 0`,
 		},
 	}},
 
@@ -758,7 +551,6 @@ var workflowSites = []workflowSite{
 			`ctx.Err() != nil`,
 			`!uploaded`,
 			`else`,
-			`s.groupsRetired`,
 			`range snap.Cards`,
 			`range card.Documents`,
 			`strings.HasPrefix(name, "dispatches/")`,
@@ -931,13 +723,5 @@ var workflowSites = []workflowSite{
 		"execution/confirm/commit": {
 			`call tx.ConfirmRequest`,
 		},
-	}},
-
-	{"requests.go", `sameRequestedDispatch`, 0, 0, map[string][]string{
-		"requests/proposal": {`input.AcceptWithin != 0`},
-	}},
-
-	{"requests.go", `checkFixProposal`, 0, 0, map[string][]string{
-		"collab/fix": {`require (*board.Tx).CheckDispatchFixProposal`},
 	}},
 }

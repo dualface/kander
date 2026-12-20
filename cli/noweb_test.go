@@ -7,6 +7,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/dualface/kander/v2/cli"
+	"github.com/dualface/kander/v2/internal/command/commandtest"
 	"github.com/dualface/kander/v2/internal/install"
 )
 
@@ -69,5 +70,28 @@ func TestFailedNewRootLeavesProcessStateUnchanged(t *testing.T) {
 	}
 	if after := install.CurrentHostInstallPolicy(); after != before {
 		t.Fatalf("a failed NewRoot changed the install policy: %+v -> %+v", before, after)
+	}
+}
+
+func TestEmbeddedTreeOmitsRetiredCommands(t *testing.T) {
+	for _, noWeb := range []bool{false, true} {
+		root, err := cli.NewRoot(cli.Options{NoWeb: noWeb})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"orchestrate", "coordinator", "dispatch"} {
+			if cmd, _, err := root.Find([]string{name}); err == nil && cmd != root {
+				t.Errorf("retired command %s resolves with NoWeb=%v", name, noWeb)
+			}
+			code, _, stderr := commandtest.Capture(func() int { return cli.Execute(root, []string{"embedded", name}) })
+			if code != 2 {
+				t.Errorf("retired command %s with NoWeb=%v exited %d: %s", name, noWeb, code, stderr)
+			}
+		}
+		for _, name := range []string{"start", "review", "notify", "resume", "subscribe", "deliver"} {
+			if cmd, _, err := root.Find([]string{name}); err != nil || cmd.Name() != name {
+				t.Fatalf("missing command %s with NoWeb=%v", name, noWeb)
+			}
+		}
 	}
 }

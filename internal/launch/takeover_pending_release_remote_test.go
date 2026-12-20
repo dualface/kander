@@ -22,17 +22,12 @@ import (
 
 const launcherlessTakeoverDecision = "decision-20261205: the user authorized the launcherless takeover"
 
-// editStateTask changes the task the test server answers on the execution state route, the route
-// a release, a takeover, and an adoption read.
 func (f *unresumableFixture) editStateTask(edit func(*api.Task)) {
 	f.route.mu.Lock()
 	defer f.route.mu.Unlock()
 	f.route.stateTaskEdit = edit
 }
 
-// takeOverWithoutLauncher records a legacy launcherless takeover/pending directly via
-// Project.Takeover (with Start == nil) and saves the local credential on this host, matching what
-// earlier v2 clients left behind before real /reclaim existed.
 func (f *unresumableFixture) takeOverWithoutLauncher(t *testing.T, executionID string) remote.Credential {
 	t.Helper()
 	if executionID == "" {
@@ -64,8 +59,6 @@ func (f *unresumableFixture) takeOverWithoutLauncher(t *testing.T, executionID s
 	return credential
 }
 
-// newLauncherlessTakeoverFixture builds a standalone card whose current execution is a legacy
-// launcherless takeover/pending recorded via Project.Takeover without Start on this host.
 func newLauncherlessTakeoverFixture(t *testing.T, slug string, beforeLapse func(*unresumableFixture, *client.Project, client.Claim)) (*unresumableFixture, remote.Credential) {
 	t.Helper()
 	offset := lateFailureClock(t)
@@ -349,8 +342,7 @@ func TestLauncherlessTakeoverWithOtherTaskLaunchReceipt(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			f, cred := newLauncherlessTakeoverFixture(t, "takeover-other-receipt-"+name, nil)
-			// Simulate a launch receipt on this host belonging to another task that
-			// shared KANDER_EXECUTION_ID with this legacy launcherless takeover.
+
 			t.Setenv(remote.EnvExecutionID, cred.ExecutionID)
 			journal, _, err := f.session.BeginActionGated("task-launch", "other-task-"+name, true, nil)
 			testassert.NoErr(t, err)
@@ -369,12 +361,10 @@ func TestLauncherlessTakeoverWithOtherTaskLaunchReceipt(t *testing.T) {
 				testassert.NoErr(t, err)
 				defer held.Unlock()
 			}
-			// TaskLaunchStopProof itself always remains fail-closed (Stopped == false).
+
 			proof, err := f.session.TaskLaunchStopProof(t.Context(), cred)
 			testassert.False(t, err != nil || proof.Stopped || proof.Reason != remote.LaunchProofOtherTask, "TaskLaunchStopProof: %+v %v", proof, err)
 
-			// --adopt, --agent, and native resume all recognize the legacy launcherless takeover
-			// and give the 4-step release-first refusal without probing.
 			want := config.Text("remote.launcherless_takeover_release_first", f.card.TaskID)
 			for _, args := range [][]string{
 				{"--adopt", "--decision", launcherlessTakeoverDecision},
@@ -387,32 +377,9 @@ func TestLauncherlessTakeoverWithOtherTaskLaunchReceipt(t *testing.T) {
 				testassert.Eq(t, probe.calls.Load(), 0, "resume %q ran %d probes", args, probe.calls.Load())
 			}
 
-			// --release succeeds despite the other task's launch receipt (unlocked or locked).
 			f.release(t)
 		})
 	}
-}
-
-func TestLauncherlessTakeoverGroupMemberKeepsTheProbe(t *testing.T) {
-	offset := lateFailureClock(t)
-	f := newUnresumableFixture(t, "takeover-pending-group-fixture")
-	f.useGroupMember(t, "takeover-pending-group-member")
-	f.otherHostSelfClaim(t)
-	offset.Store(int64(api.DefaultTTL + time.Minute))
-	f.takeOverWithoutLauncher(t, "")
-	record := f.record(t)
-	testassert.False(t, record.Kind != board.ExecutionTakeover || record.Status != board.ExecutionPending, "record: %+v", record)
-	stubProbe(t, observedAs("unknown", false))
-	needsStopped := config.Text("remote.restart_needs_stopped")
-	f.refusedRelease(t, needsStopped)
-	before := f.holderState(t)
-	code, stdout, stderr := f.resume("--agent", "codex", "--decision", launcherlessTakeoverDecision, "--message", "Take over")
-	testassert.False(t, code != 1 || !strings.Contains(stderr, needsStopped), "takeover: exit %d\nstdout=%s\nstderr=%s", code, stdout, stderr)
-	after := f.holderState(t)
-	testassert.True(t, reflect.DeepEqual(before, after), "the refused takeover changed the execution:\nbefore %+v\nafter  %+v", before, after)
-	want := config.Text("board.dispatch_start_unfinished", f.card.TaskID, board.ExecutionPending)
-	testassert.NotContains(t, want, "--release", "the original unfinished-start text names a release")
-	f.refusedResume(t, want)
 }
 
 func TestLauncherlessTakeoverReleaseNeedsTheHoldingHost(t *testing.T) {

@@ -18,8 +18,6 @@ import (
 	"github.com/dualface/kander/v2/internal/testassert"
 )
 
-// contentionStep scripts one read: a failure that first advances the fake
-// clock by advance and then returns fail, or a real read when fail is nil.
 type contentionStep struct {
 	fail    error
 	advance time.Duration
@@ -53,7 +51,6 @@ func (c *contentionScript) callCount() int {
 	return c.calls
 }
 
-// installContention replaces the clock and the read seam for one test.
 func installContention(t *testing.T, script *contentionScript) {
 	t.Helper()
 	script.clock = time.Now()
@@ -84,9 +81,6 @@ func installContention(t *testing.T, script *contentionScript) {
 	t.Cleanup(func() { nowFn, readSubscriptionFacts = oldNow, oldRead })
 }
 
-// installFailureCrossesWindow keeps real reads but advances the fake clock by
-// the whole unavailable window after each failed one, so a tolerated failure
-// earns exactly one retry and the second one ends the subscription.
 func installFailureCrossesWindow(t *testing.T) *contentionScript {
 	t.Helper()
 	script := &contentionScript{}
@@ -128,10 +122,10 @@ func TestSubscribeShortContentionKeepsSnapshot(t *testing.T) {
 	installContention(t, script)
 	events := make(runtimeEvents, 64)
 	cancel, done := runRuntimeSubscription(t, root, opts, events)
-	snapshot := nextRuntimeEvent(t, events, func(e groupEvent) bool { return true })
+	snapshot := nextRuntimeEvent(t, events, func(e subscriptionEvent) bool { return true })
 	testassert.Eq(t, snapshot.Event, "snapshot", "first event")
 	testassert.NoErr(t, <-updated)
-	update := nextRuntimeEvent(t, events, func(e groupEvent) bool { return true })
+	update := nextRuntimeEvent(t, events, func(e subscriptionEvent) bool { return true })
 	testassert.False(t, update.Event != "task-update" || update.Seq != 2 || len(update.Updated) != 1 || update.Updated[0] != id || update.TaskRevisions[id] == snapshot.TaskRevisions[id], "change after contention compared with the wrong snapshot: %+v", update)
 	calls := script.callCount()
 	testassert.False(t, calls < 5, "reads=%d", calls)
@@ -146,8 +140,8 @@ func TestSubscribeContentionLimitTerminates(t *testing.T) {
 	installContention(t, script)
 	events := make(runtimeEvents, 64)
 	_, done := runRuntimeSubscription(t, root, opts, events)
-	snapshot := nextRuntimeEvent(t, events, func(e groupEvent) bool { return true })
-	failure := nextRuntimeEvent(t, events, func(e groupEvent) bool { return true })
+	snapshot := nextRuntimeEvent(t, events, func(e subscriptionEvent) bool { return true })
+	failure := nextRuntimeEvent(t, events, func(e subscriptionEvent) bool { return true })
 	testassert.ErrIs(t, <-done, context.DeadlineExceeded, "exit")
 	testassert.False(t, failure.Event != "read-error" || failure.Seq != 2 || failure.ReadStatus != "maintenance" || failure.MembershipComplete || !failure.ReconciliationRequired || failure.Tasks[id] != snapshot.Tasks[id] || !strings.Contains(failure.Detail, context.DeadlineExceeded.Error()), "terminal event: %+v", failure)
 	testassert.Eq(t, script.callCount(), 4, "reads")
@@ -186,7 +180,7 @@ func TestSubscribeInitialSnapshotContention(t *testing.T) {
 		installContention(t, &contentionScript{steps: []contentionStep{lockTimeout(10 * time.Second), lockTimeout(10 * time.Second)}})
 		events := make(runtimeEvents, 64)
 		cancel, done := runRuntimeSubscription(t, root, opts, events)
-		snapshot := nextRuntimeEvent(t, events, func(e groupEvent) bool { return true })
+		snapshot := nextRuntimeEvent(t, events, func(e subscriptionEvent) bool { return true })
 		testassert.False(t, snapshot.Event != "snapshot" || snapshot.Seq != 1 || snapshot.Tasks[id] != "review", "first event: %+v", snapshot)
 		cancel()
 		testassert.ErrIs(t, <-done, context.Canceled, "cancel")
@@ -196,7 +190,7 @@ func TestSubscribeInitialSnapshotContention(t *testing.T) {
 		installContention(t, &contentionScript{rest: lockTimeout(15 * time.Second)})
 		events := make(runtimeEvents, 64)
 		_, done := runRuntimeSubscription(t, root, opts, events)
-		failure := nextRuntimeEvent(t, events, func(e groupEvent) bool { return true })
+		failure := nextRuntimeEvent(t, events, func(e subscriptionEvent) bool { return true })
 		testassert.ErrIs(t, <-done, context.DeadlineExceeded, "exit")
 		testassert.False(t, failure.Event != "read-error" || failure.Seq != 1 || failure.ReadStatus != "maintenance" || len(failure.Tasks) != 0, "terminal event: %+v", failure)
 	})
@@ -209,12 +203,11 @@ func TestSubscribeContentionRetryWaitsRefresh(t *testing.T) {
 	installContention(t, script)
 	events := make(runtimeEvents, 64)
 	cancel, done := runRuntimeSubscription(t, root, opts, events)
-	snapshot := nextRuntimeEvent(t, events, func(e groupEvent) bool { return true })
-	next := nextRuntimeEvent(t, events, func(e groupEvent) bool { return true })
+	snapshot := nextRuntimeEvent(t, events, func(e subscriptionEvent) bool { return true })
+	next := nextRuntimeEvent(t, events, func(e subscriptionEvent) bool { return true })
 	cancel()
 	testassert.ErrIs(t, <-done, context.Canceled, "cancel")
 	testassert.
-		// The heartbeat was due during the retries; it follows the next good read.
 		False(t, next.Event != "heartbeat" || next.Seq != 2 || next.ObservedAt.Sub(snapshot.ObservedAt) < 3*time.Second, "event during contention: %+v", next)
 	script.mu.Lock()
 	defer script.mu.Unlock()
@@ -237,9 +230,9 @@ func TestSubscribeCancelDuringContentionRetry(t *testing.T) {
 	installContention(t, script)
 	events := make(runtimeEvents, 64)
 	cancel, done := runRuntimeSubscription(t, root, opts, events)
-	nextRuntimeEvent(t, events, func(e groupEvent) bool { return e.Event == "snapshot" })
+	nextRuntimeEvent(t, events, func(e subscriptionEvent) bool { return e.Event == "snapshot" })
 	<-retrying
-	// The scripted timeout returns at once; give it time to enter the wait.
+
 	time.Sleep(50 * time.Millisecond)
 	started := time.Now()
 	cancel()
@@ -253,11 +246,6 @@ func TestSubscribeCancelDuringContentionRetry(t *testing.T) {
 	}
 }
 
-// These tests must not call subscriptionReadStatus: they also run against the
-// implementation before the fix to show the defect.
-
-// transactionPendingRefusal is the service answer to a snapshot read that an
-// unfinished board transaction blocks, as the client returns it.
 func transactionPendingRefusal() *api.Error {
 	return &api.Error{Code: api.CodeNotReady, BoardCode: "board.transaction_pending", Message: "Board transaction op-test is unfinished", Status: http.StatusServiceUnavailable}
 }
@@ -270,8 +258,6 @@ func pendingRefusal(advance time.Duration) contentionStep {
 	return failedRead(transactionPendingRefusal(), advance)
 }
 
-// joinedPendingRefusal is the error of a read whose budget ran out while the
-// client waited between retries of a refused request.
 func joinedPendingRefusal(advance time.Duration) contentionStep {
 	return failedRead(errors.Join(context.DeadlineExceeded, transactionPendingRefusal()), advance)
 }
@@ -288,10 +274,10 @@ func TestSubscribeShortTransactionPendingKeepsSnapshot(t *testing.T) {
 	installContention(t, script)
 	events := make(runtimeEvents, 64)
 	cancel, done := runRuntimeSubscription(t, root, opts, events)
-	snapshot := nextRuntimeEvent(t, events, func(e groupEvent) bool { return true })
+	snapshot := nextRuntimeEvent(t, events, func(e subscriptionEvent) bool { return true })
 	testassert.Eq(t, snapshot.Event, "snapshot", "first event")
 	testassert.NoErr(t, <-updated)
-	update := nextRuntimeEvent(t, events, func(e groupEvent) bool { return true })
+	update := nextRuntimeEvent(t, events, func(e subscriptionEvent) bool { return true })
 	testassert.False(t, update.Event != "task-update" || update.Seq != 2 || update.ReadStatus != "committed" || len(update.Updated) != 1 || update.Updated[0] != id || update.TaskRevisions[id] == snapshot.TaskRevisions[id], "change after the refusals compared with the wrong snapshot: %+v", update)
 	calls := script.callCount()
 	testassert.False(t, calls < 5, "reads=%d", calls)
@@ -314,8 +300,8 @@ func TestSubscribeTransactionPendingLimitTerminates(t *testing.T) {
 			installContention(t, script)
 			events := make(runtimeEvents, 64)
 			_, done := runRuntimeSubscription(t, root, opts, events)
-			snapshot := nextRuntimeEvent(t, events, func(e groupEvent) bool { return true })
-			failure := nextRuntimeEvent(t, events, func(e groupEvent) bool { return true })
+			snapshot := nextRuntimeEvent(t, events, func(e subscriptionEvent) bool { return true })
+			failure := nextRuntimeEvent(t, events, func(e subscriptionEvent) bool { return true })
 			err := <-done
 			var refusal *api.Error
 			testassert.False(t, !errors.As(err, &refusal) || refusal.BoardCode != "board.transaction_pending", "exit=%v", err)
@@ -340,8 +326,8 @@ func TestSubscribeContentionAndTransactionPendingShareWindow(t *testing.T) {
 			installContention(t, script)
 			events := make(runtimeEvents, 64)
 			_, done := runRuntimeSubscription(t, root, opts, events)
-			nextRuntimeEvent(t, events, func(e groupEvent) bool { return e.Event == "snapshot" })
-			failure := nextRuntimeEvent(t, events, func(e groupEvent) bool { return true })
+			nextRuntimeEvent(t, events, func(e subscriptionEvent) bool { return e.Event == "snapshot" })
+			failure := nextRuntimeEvent(t, events, func(e subscriptionEvent) bool { return true })
 			testassert.Err(t, <-done, "terminal event ended with status 0")
 			testassert.False(t, failure.Event != "read-error" || failure.ReadStatus != test.status, "terminal event: %+v", failure)
 			testassert.Eq(t, script.callCount(), 4, "reads")
@@ -382,7 +368,7 @@ func TestSubscribeInitialSnapshotTransactionPending(t *testing.T) {
 		installContention(t, &contentionScript{steps: []contentionStep{pendingRefusal(10 * time.Second), pendingRefusal(10 * time.Second)}})
 		events := make(runtimeEvents, 64)
 		cancel, done := runRuntimeSubscription(t, root, opts, events)
-		snapshot := nextRuntimeEvent(t, events, func(e groupEvent) bool { return true })
+		snapshot := nextRuntimeEvent(t, events, func(e subscriptionEvent) bool { return true })
 		testassert.False(t, snapshot.Event != "snapshot" || snapshot.Seq != 1 || snapshot.Tasks[id] != "review", "first event: %+v", snapshot)
 		cancel()
 		testassert.ErrIs(t, <-done, context.Canceled, "cancel")
@@ -392,7 +378,7 @@ func TestSubscribeInitialSnapshotTransactionPending(t *testing.T) {
 		installContention(t, &contentionScript{rest: pendingRefusal(15 * time.Second)})
 		events := make(runtimeEvents, 64)
 		_, done := runRuntimeSubscription(t, root, opts, events)
-		failure := nextRuntimeEvent(t, events, func(e groupEvent) bool { return true })
+		failure := nextRuntimeEvent(t, events, func(e subscriptionEvent) bool { return true })
 		testassert.Err(t, <-done, "terminal event ended with status 0")
 		testassert.False(t, failure.Event != "read-error" || failure.Seq != 1 || failure.ReadStatus != "recoverable" || len(failure.Tasks) != 0, "terminal event: %+v", failure)
 		select {
@@ -416,9 +402,9 @@ func TestSubscribeCancelDuringTransactionPendingRetry(t *testing.T) {
 	installContention(t, script)
 	events := make(runtimeEvents, 64)
 	cancel, done := runRuntimeSubscription(t, root, opts, events)
-	nextRuntimeEvent(t, events, func(e groupEvent) bool { return e.Event == "snapshot" })
+	nextRuntimeEvent(t, events, func(e subscriptionEvent) bool { return e.Event == "snapshot" })
 	<-retrying
-	// The scripted refusal returns at once; give it time to enter the wait.
+
 	time.Sleep(50 * time.Millisecond)
 	started := time.Now()
 	cancel()
@@ -446,8 +432,8 @@ func TestSubscribeOtherServiceRefusalsEndAtOnce(t *testing.T) {
 			installContention(t, script)
 			events := make(runtimeEvents, 64)
 			_, done := runRuntimeSubscription(t, root, opts, events)
-			nextRuntimeEvent(t, events, func(e groupEvent) bool { return e.Event == "snapshot" })
-			failure := nextRuntimeEvent(t, events, func(e groupEvent) bool { return true })
+			nextRuntimeEvent(t, events, func(e subscriptionEvent) bool { return e.Event == "snapshot" })
+			failure := nextRuntimeEvent(t, events, func(e subscriptionEvent) bool { return true })
 			testassert.ErrIs(t, <-done, test.refusal, "exit")
 			testassert.False(t, failure.Event != "membership-unknown" || failure.Seq != 2 || failure.ReadStatus != "invalid", "terminal event: %+v", failure)
 			testassert.Eq(t, script.callCount(), 2, "reads")
@@ -487,11 +473,7 @@ fi
 			rep := ClassifyTaskContext(ctx, board.Entry{TaskID: "budget"}, text)
 			returned := time.Now()
 			testassert.False(t, rep.Status != Unknown || rep.NewWindow != "" || !strings.Contains(rep.Detail, "反查:") || !strings.Contains(rep.Detail, "探测期限已耗尽"), "report=%+v", rep)
-			// Both bounds start at the deadline itself: a clock read beside
-			// WithTimeout drifts under load. The reverse fake sleeps 3s, so a
-			// reverse probe outside the deadline exceeds the upper bound, while
-			// the delay of reaping a killed process stays far below it. A shorter
-			// separate budget stays inside the bound; the next test catches that.
+
 			overrun := returned.Sub(deadline)
 			testassert.False(t, overrun < 0 || overrun > 1500*time.Millisecond, "returned %s after the shared 400ms deadline", overrun)
 			testassert.NoErr(t, testassert.ErrOf(os.Stat(marker)), "reverse stage was not reached")
@@ -509,8 +491,6 @@ func (b *deadlineBackend) ReverseLookup(ctx context.Context, _ terminal.Conn, _ 
 	return terminal.Address{}, context.DeadlineExceeded
 }
 
-// The end-to-end test above bounds time only loosely. This one catches any
-// separate reverse budget, however short, by comparing the deadline itself.
 func TestReverseLookupInheritsCallerDeadline(t *testing.T) {
 	resetLang(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
@@ -540,9 +520,7 @@ fi
 	marker := filepath.Join(t.TempDir(), "recheck")
 	t.Setenv("PROBE_RECHECK_STARTED", marker)
 	testassert.NoErr(t, os.WriteFile(filepath.Join(os.Getenv("PATH"), "herdr"), []byte(script), 0o755))
-	// The fakes spend 600ms of the budget and leave 400ms to reach the recheck, the
-	// time three process starts take on a macOS runner. A recheck with a budget of
-	// its own returns about 600ms after the deadline.
+
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	deadline, _ := ctx.Deadline()

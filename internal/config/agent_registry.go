@@ -427,10 +427,9 @@ func ensureAgentDefinitionsLocked() {
 }
 
 type agentModelSchema struct {
-	kanban       map[string]map[string]struct{}
-	review       map[string]map[string]struct{}
-	chat         map[string]map[string]struct{}
-	orchestrator map[string]map[string]struct{}
+	kanban map[string]map[string]struct{}
+	review map[string]map[string]struct{}
+	chat   map[string]map[string]struct{}
 }
 
 var (
@@ -461,10 +460,9 @@ func (d AgentDefinition) hasReviewTemplate() bool {
 
 func buildAgentModelSchema(active []*loadedAgentDefinition) *agentModelSchema {
 	schema := &agentModelSchema{
-		kanban:       make(map[string]map[string]struct{}, len(active)),
-		review:       make(map[string]map[string]struct{}, len(active)),
-		chat:         make(map[string]map[string]struct{}, len(active)),
-		orchestrator: make(map[string]map[string]struct{}, len(active)),
+		kanban: make(map[string]map[string]struct{}, len(active)),
+		review: make(map[string]map[string]struct{}, len(active)),
+		chat:   make(map[string]map[string]struct{}, len(active)),
 	}
 	for _, loaded := range active {
 		def := loaded.def
@@ -473,11 +471,9 @@ func buildAgentModelSchema(active []*loadedAgentDefinition) *agentModelSchema {
 		if supportsEffort {
 			schema.kanban[name] = kanbanEffortFieldKeys
 			schema.chat[name] = modelEffortFieldKeys
-			schema.orchestrator[name] = modelEffortFieldKeys
 		} else {
 			schema.kanban[name] = kanbanModelOnlyFieldKeys
 			schema.chat[name] = modelOnlyFieldKeys
-			schema.orchestrator[name] = modelOnlyFieldKeys
 		}
 		if def.hasReviewTemplate() {
 			if supportsEffort || argsContainPlaceholder(def.Args.Review, "{effort}") {
@@ -501,7 +497,6 @@ func defaultModelsFromActive(active []*loadedAgentDefinition) Models {
 	kanban := make(map[string]map[string]string, len(active))
 	review := make(map[string]map[string]string, len(active))
 	chat := make(map[string]map[string]string, len(active))
-	orchestrator := make(map[string]map[string]string, len(active))
 	for _, loaded := range active {
 		def := loaded.def
 		name := def.Name
@@ -513,21 +508,19 @@ func defaultModelsFromActive(active []*loadedAgentDefinition) Models {
 		model := KanbanModelFor(kf, "hard")
 		supportsEffort := def.effectiveSupportsEffort()
 		cf := map[string]string{"model": model}
-		of := map[string]string{"model": model}
+
 		if supportsEffort {
 			effort := KanbanEffortFor(kf, "hard")
 			cf["effort"] = effort
-			of["effort"] = effort
+
 		}
 		chat[name] = cf
-		orchestrator[name] = of
 	}
 	return Models{
-		Kanban:       kanban,
-		Review:       review,
-		ReviewRoles:  defaultReviewRoles(),
-		Chat:         chat,
-		Orchestrator: orchestrator,
+		Kanban:      kanban,
+		Review:      review,
+		ReviewRoles: defaultReviewRoles(),
+		Chat:        chat,
 	}
 }
 

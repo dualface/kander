@@ -232,7 +232,7 @@ func prepareServerWith(ctx context.Context, c *client.Client, cfg *config.Config
 	_, checked := serverVersionChecks.LoadOrStore(target, struct{}{})
 	if checked || !serverInteractive() {
 		if incompatible {
-			return prompted, errors.New(config.Text("remote.server_restart_required", v.ServerVersion, version.String()))
+			return prompted, &api.Error{Code: api.CodeProtocolIncompatible, Message: config.Text("remote.server_restart_required", v.ServerVersion, version.String())}
 		}
 		if !checked {
 			emitRemark(options.OnRemark, "server_version_warning", config.Text("remote.server_version_warning", v.ServerVersion, version.String()))

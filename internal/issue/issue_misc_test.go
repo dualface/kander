@@ -264,11 +264,8 @@ func TestImportRemoteProtocolGate(t *testing.T) {
 	cfg.Server.URL, cfg.Project.Name = hs.URL, name
 	testassert.NoErr(t, testassert.ErrOf(config.Save(cfg)))
 
-	session, err := remote.Open(context.Background(), cfg, "")
-	testassert.NoErr(t, err)
-	repo := Repository{Host: "github.com", Owner: "acme", Name: "demo", URL: "https://github.com/acme/demo"}
-	_, err = ImportRemote(context.Background(), session, nil, repo, 42, ImportOptions{Difficulty: "hard", Language: "en"})
-	testassert.True(t, api.IsCode(err, api.CodeProtocolIncompatible), "expected protocol_incompatible against protocol 9 server, got %v", err)
+	_, err := remote.Open(context.Background(), cfg, "")
+	testassert.Err(t, err)
 }
 
 func TestResultCardUsesBoardUsesReport(t *testing.T) {

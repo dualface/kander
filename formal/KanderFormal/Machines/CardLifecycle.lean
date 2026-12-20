@@ -52,19 +52,6 @@ def rollbackEvent : EventDecl where
   guard := andE (a "owns") (andE held (orE (notE (a "toTodo")) (isCol column "working")))
   assigns := [("column", .ite (a "toTodo") (.enumLit "column" "todo") column)]
 
-def dispatchMoveEvent : EventDecl where
-  name := "dispatchMove"
-  args := [{ name := "authorized", ty := .scalar .bool }]
-  guard := andE (a "authorized") (isCol column "working")
-  assigns := [("column", .enumLit "column" "working")]
-
-def recoverEvent : EventDecl where
-  name := "recover"
-  args := [{ name := "cas", ty := .scalar .bool }, { name := "blocked", ty := .scalar .bool },
-    { name := "unbound", ty := .scalar .bool }, { name := "settled", ty := .scalar .bool }]
-  guard := andE (andE (a "cas") (andE (a "blocked") (andE (a "unbound") (a "settled")))) held
-  assigns := [("column", .enumLit "column" "working")]
-
 def recordsDecision : Expr :=
   andE (f "frozen") (andE (a "decision") (notE (.cmp .eq (a "change") (.enumLit "change" "none"))))
 
@@ -90,7 +77,7 @@ def cardLifecycleMachine : Machine where
     { name := "decisions", ty := .scalar (.nat "maxDecision"), init := .scalar (.nat 0) },
     { name := "excluded", ty := .scalar .bool, init := .scalar (.bool false) }
   ]
-  events := [moveEvent, rollbackEvent, dispatchMoveEvent, recoverEvent, updateEvent]
+  events := [moveEvent, rollbackEvent, updateEvent]
   queries := [
     { name := "held", ty := .base .bool, body := held },
     { name := "frozenContract", ty := .base .bool, body := f "frozen" }

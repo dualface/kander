@@ -2,7 +2,6 @@ package remote
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,8 +26,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// stubProjectService answers the lookup of a project by name: "known" resolves, anything else is
-// not_found. It counts every request, and fails the test on a registration.
 func stubProjectService(t *testing.T) (url string, requests *atomic.Int32) {
 	t.Helper()
 	requests = new(atomic.Int32)
@@ -59,9 +56,6 @@ func listAll(t *testing.T, dir string) []string {
 	return names
 }
 
-// LookupHost only reads. A host with no client identity has nothing; an unknown project has
-// nothing, however many receipts other projects hold; a known project is read under its own
-// namespace by the exact key. Nothing is created and nothing is registered.
 func TestLookupHostReadsOnlyAndScopesToTheProject(t *testing.T) {
 	url, requests := stubProjectService(t)
 	home := filepath.Join(t.TempDir(), "client")
@@ -74,8 +68,6 @@ func TestLookupHostReadsOnlyAndScopesToTheProject(t *testing.T) {
 	testassert.True(t, os.IsNotExist(testassert.ErrOf(os.Stat(home))), "the lookup created the client directory")
 	testassert.Eq(t, requests.Load(), 0, "the lookup asked the service although the host has no identity")
 	testassert.
-
-		// An existing client with a receipt in project A (the project of the service called "known").
 		NoErr(t, os.MkdirAll(home, 0o700))
 	testassert.NoErr(t, os.WriteFile(filepath.Join(home, "client-id"), []byte("c-existing\n"), 0o600))
 	session := &Session{Home: home, ServerURL: url, Info: api.Project{ID: "project-a"}}
@@ -93,8 +85,6 @@ func TestLookupHostReadsOnlyAndScopesToTheProject(t *testing.T) {
 		t.Fatalf("another key: %v %v", found, err)
 	}
 
-	// The same client, another project the service does not know: the receipt of project A is not
-	// looked at, and the project stays unregistered.
 	cfg.Project.Name = "other"
 	if host, nothing, err := LookupHost(t.Context(), cfg); err != nil || !nothing || host != nil {
 		t.Fatalf("unknown project: nothing=%v %v", nothing, err)
@@ -103,9 +93,6 @@ func TestLookupHostReadsOnlyAndScopesToTheProject(t *testing.T) {
 	testassert.False(t, strings.Join(before, "|") != strings.Join(after, "|"), "the lookup changed the client directory: %v -> %v", before, after)
 }
 
-// The gate of BeginActionGated runs under the lock with the receipt as it stands and before the
-// receipt is written: a refusal leaves a receipt, and the absence of one, exactly as it was, and
-// releases the lock. The directories and the lock file are created before the gate runs.
 func TestBeginActionGatedRefusesBeforeTheReceiptIsWritten(t *testing.T) {
 	session := &Session{Home: t.TempDir(), ServerURL: "http://127.0.0.1:1", Info: api.Project{ID: "p"}}
 	refuse := errors.New("refused")
@@ -118,7 +105,7 @@ func TestBeginActionGatedRefusesBeforeTheReceiptIsWritten(t *testing.T) {
 	testassert.Nil(t, seen[0], "fresh receipt seen as")
 	_, found, err := session.PeekAction("task-launch", "input")
 	testassert.False(t, err != nil || found, "a refused fresh call wrote a receipt: %v %v", found, err)
-	// An existing failed receipt is kept as it is, although BeginAction would start over it.
+
 	journal, _, err := session.BeginAction("task-launch", "input")
 	testassert.NoErr(t, err)
 	journal.Value.Phase = "failed"
@@ -131,14 +118,12 @@ func TestBeginActionGatedRefusesBeforeTheReceiptIsWritten(t *testing.T) {
 	}
 	after, _ := os.ReadFile(journal.Path)
 	testassert.False(t, string(after) != string(before), "the refusal rewrote the failed receipt:\n%s\n%s", before, after)
-	// The lock was released: a call without the gate proceeds.
+
 	again, fresh, err := session.BeginAction("task-launch", "input")
 	testassert.False(t, err != nil || !fresh, "after the refusal: %v %v", fresh, err)
 	_ = again.Close()
 }
 
-// PeekAction and BeginAction take the name and the checks of a receipt from one place: a damaged
-// receipt is refused by both, and Peek creates nothing.
 func TestPeekActionCreatesNothingAndChecksLikeBegin(t *testing.T) {
 	session := &Session{Home: t.TempDir(), ServerURL: "http://127.0.0.1:1", Info: api.Project{ID: "p"}}
 	_, found, err := session.PeekAction("task-launch", "input")
@@ -149,7 +134,6 @@ func TestPeekActionCreatesNothingAndChecksLikeBegin(t *testing.T) {
 	testassert.NoErr(t, err)
 	_ = journal.Close()
 	testassert.
-		// A receipt without a valid execution identity is damaged for both readers.
 		NoErr(t, os.WriteFile(journal.Path, []byte(`{"schema":1,"kind":"task-launch","execution_id":"","phase":"complete"}`), 0o600))
 	testassert.Err(t, testassert.ErrOf3(session.PeekAction("task-launch", "input")), "peek accepted a receipt without an execution identity")
 	testassert.Err(t, testassert.ErrOf3(session.BeginAction("task-launch", "input")), "begin accepted a receipt without an execution identity")
@@ -254,7 +238,7 @@ func TestClientPublicationHistoryCapacityAndRecovery(t *testing.T) {
 	appendID := func(id string) ([]string, error) {
 		return s.publicationHistory("review-assign", "review-assign", raw, id)
 	}
-	// Two writers contend for the last slot. Exactly one may append.
+
 	results := make(chan error, 2)
 	for _, id := range []string{"review-a", "review-b"} {
 		go func() { _, err := appendID(id); results <- err }()
@@ -293,63 +277,29 @@ func TestClientPublicationMaterialConflictPreservesFirstFile(t *testing.T) {
 }
 
 func TestClientPublicationRoutesCannotCross(t *testing.T) {
-	for _, first := range []route.Event{route.Single{Direct: true}, route.Single{Disposition: true, Coordinator: true}, route.Replay{}, route.Choose{Coordinator: true}} {
+	for _, first := range []route.Event{route.Single{Direct: true}, route.Single{Stale: true}, route.Replay{}, route.Single{}} {
 		flow := newPublicationFlow()
 		testassert.NoErr(t, flow.advance(first))
 		original := flow.state
-		for _, event := range []route.Event{route.Replay{}, route.Choose{}, route.Freeze{}, route.Record{}, route.Prepare{}, route.Member{}} {
+		for _, event := range []route.Event{route.Replay{}, route.Single{Direct: true}} {
 			err := flow.advance(event)
 			testassert.False(t, err == nil || flow.state != original, "%T changed terminal phase %v", event, original.Phase)
 		}
 	}
 }
 
-// A stale approval on the first member cannot be masked by a valid approval
-// on the final member. On retry, a previous request counts until superseded.
-type publicationApprovalStub struct {
-	ProjectService
-	requests []api.CollabRequest
-}
-
-func (s *publicationApprovalStub) Show(_ context.Context, id string) (api.Task, error) {
-	return api.Task{TaskID: id, State: "working", Revision: 2, Claim: &api.ClaimView{Generation: 3, Status: api.ClaimActive}}, nil
-}
-func (s *publicationApprovalStub) Publication(context.Context, string) (api.Publication, error) {
-	return api.Publication{}, &api.Error{Code: api.CodeNotFound}
-}
-func (s *publicationApprovalStub) PreparePublication(_ context.Context, p api.PublicationPrepare) (api.Publication, error) {
-	approvals := map[string]api.PublicationApproval{}
-	for i, member := range p.Members {
-		a := api.PublicationApproval{TaskID: member.TaskID, Generation: member.Generation, Revision: member.Revision, Digest: "digest"}
-		if i == 0 {
-			a.Generation--
-		}
-		approvals[member.TaskID] = a
-	}
-	return api.Publication{PublicationPrepare: p, Approvals: approvals, Digest: "digest"}, nil
-}
-func (s *publicationApprovalStub) Requests(context.Context, string) ([]api.CollabRequest, error) {
-	return s.requests, nil
-}
-func (s *publicationApprovalStub) CreateRequest(_ context.Context, _, _ string, r api.NewCollabRequest) (api.CollabRequest, error) {
-	v := api.CollabRequest{Kind: r.Kind, Message: r.Message, TargetGeneration: r.TargetGeneration}
-	s.requests = append(s.requests, v)
-	return v, nil
-}
-
 func TestClientPublicationStaleApprovalRemainsPending(t *testing.T) {
-	t.Setenv(EnvExecutionID, "")
-	s := publicationKernelSession(t)
-	stub := &publicationApprovalStub{}
-	s.Project = stub
-	for i, want := range []int{1, 1, 2} {
-		if i == 2 {
-			stub.requests[0].Status = api.RequestSuperseded
-		}
-		proof, err := s.ReviewAuthority(t.Context(), "review-assign", map[string]string{"run": "r"}, []string{"member-a", "member-b"})
-		var pending *ConfirmationPending
-		testassert.False(t, proof != nil || !errors.As(err, &pending) || len(stub.requests) != want, "retry %d: proof=%+v err=%v requests=%d", i, proof, err, len(stub.requests))
-	}
+	member := api.PublicationMember{TaskID: "20261208-review-task", Generation: 3, Revision: 2}
+	p := api.Publication{PublicationPrepare: api.PublicationPrepare{ID: "review-one", Operation: "review-assign", Members: []api.PublicationMember{member}}, Approvals: map[string]api.PublicationApproval{}, Digest: "digest"}
+	approval := api.PublicationApproval{TaskID: member.TaskID, Generation: member.Generation - 1, Revision: member.Revision, Digest: p.Digest}
+	p.Approvals[member.TaskID] = approval
+	testassert.False(t, MemberConfirmed(p, member))
+	approval.Generation = member.Generation
+	p.Approvals[member.TaskID] = approval
+	approved, err := publicationApproval(p, member)
+	testassert.NoErr(t, err)
+	testassert.True(t, approved)
+
 }
 
 type rebindStub struct {
@@ -400,14 +350,14 @@ func rebindSetup(t *testing.T) (*rebindStub, string) {
 			}
 		})
 	}
-	stub := &rebindStub{protocol: 6, remote: "https://example.invalid/previous"}
+	stub := &rebindStub{protocol: api.ProtocolVersion, remote: "https://example.invalid/previous"}
 	service := httptest.NewServer(http.HandlerFunc(stub.serve))
 	t.Cleanup(service.Close)
 	newPolicyClient(t, service.URL, func(cfg *config.Config) { cfg.Git.BranchMode = "main-only" })
 	repo := t.TempDir()
 	rebindGit(t, repo, "init", "-q", "-b", "main")
 	rebindGit(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-qm", "Initial")
-	// An accessible bare origin keeps these tests independent of the network.
+
 	bare := filepath.Join(t.TempDir(), "origin.git")
 	rebindGit(t, repo, "clone", "-q", "--bare", repo, bare)
 	rebindGit(t, repo, "remote", "add", "origin", bare)

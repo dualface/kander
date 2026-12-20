@@ -129,7 +129,7 @@ func cycleReleased(s Snapshot) (bool, error) {
 func verifyDispatchlessHandoff(tx *Transaction, s Snapshot, releases []DispatchRelease, h lifecycleHandoff) error {
 	for _, r := range releases {
 		if r.Cycle == h.OldCycle {
-			return coordinatorError("dispatchless handoff hides a dispatch release")
+			return recordConflict("dispatchless handoff hides a dispatch release")
 		}
 	}
 	entries, err := tx.listTaskSubdir(s, "dispatches")
@@ -152,7 +152,7 @@ func verifyDispatchlessHandoff(tx *Transaction, s Snapshot, releases []DispatchR
 			return r.CardRevision > receipt.CardRevision && r.CardRevision < h.CardRevision
 		})
 		if !ended {
-			return coordinatorError("dispatchless handoff hides a dispatch binding")
+			return recordConflict("dispatchless handoff hides a dispatch binding")
 		}
 	}
 	return nil
@@ -183,7 +183,7 @@ func lifecycleHandoffs(tx *Transaction, s Snapshot, from string, unrecorded []Ex
 			continue
 		}
 		if h.NewCycle == h.OldCycle || h.NewCycle == "" || strings.TrimSpace(h.Decision) == "" || h.Owner == "" || h.CardRevision > s.Revision || h.CardRevision <= revision {
-			return nil, coordinatorError("invalid lifecycle handoff")
+			return nil, recordConflict("invalid lifecycle handoff")
 		}
 		if h.DispatchID == "" {
 			if err := verifyDispatchlessHandoff(tx, s, releases, h); err != nil {
@@ -201,7 +201,7 @@ func lifecycleHandoffs(tx *Transaction, s Snapshot, from string, unrecorded []Ex
 				}
 			}
 			if !found {
-				return nil, coordinatorError("handoff lacks dispatch release original")
+				return nil, recordConflict("handoff lacks dispatch release original")
 			}
 		}
 		result = append(result, h)

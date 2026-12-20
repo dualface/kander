@@ -1,15 +1,16 @@
 package main
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
 )
 
-// TestCommittedPlanIsValid loads the plan release-gate.yml runs.
 func TestCommittedPlanIsValid(t *testing.T) {
 	plan, err := LoadPlan(filepath.Join("..", "..", filepath.FromSlash(defaultPlan)))
 	if err != nil {
@@ -24,52 +25,51 @@ func TestCommittedPlanIsValid(t *testing.T) {
 	}
 }
 
-func TestWindowsServerRosterTestsHaveDedicatedShards(t *testing.T) {
-	plan, err := LoadPlan(filepath.Join("..", "..", filepath.FromSlash(defaultPlan)))
+func TestCommittedPlanUsesExistingPackagesAndTests(t *testing.T) {
+	root := filepath.Join("..", "..")
+	plan, err := LoadPlan(filepath.Join(root, filepath.FromSlash(defaultPlan)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	windows, err := plan.Platform("windows")
-	if err != nil {
-		t.Fatal(err)
-	}
-	tests := []string{
-		"TestGroupDeliveryRosterBoundaries",
-		"TestMultiTakeoverPaged257RosterAcrossCoordinatorAndTargetTakeover",
-	}
-	shardsByTest := map[string]string{}
-	var ownerSkip *regexp.Regexp
-	for _, shard := range windows.Shards {
-		calls := Calls(windows, &shard, []string{"internal/server"})
-		for _, call := range calls {
-			if !slices.Contains(call.Args, "./internal/server") {
-				continue
-			}
-			if call.Name == "internal-server-owner" {
-				if index := slices.Index(call.Args, "-skip"); index >= 0 {
-					ownerSkip, err = regexp.Compile(call.Args[index+1])
+	tests := map[string]map[string]bool{}
+	for _, platform := range plan.Platforms {
+		for _, shard := range platform.Shards {
+			for _, entry := range shard.Entries {
+				dir := filepath.Join(root, filepath.FromSlash(entry.Package))
+				if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+					t.Errorf("%s shard %s references missing package %s", platform.Name, shard.Name, entry.Package)
+					continue
+				}
+				if len(entry.Tests) == 0 {
+					continue
+				}
+				if _, ok := tests[dir]; !ok {
+					tests[dir] = map[string]bool{}
+					files, err := os.ReadDir(dir)
 					if err != nil {
 						t.Fatal(err)
 					}
+					for _, file := range files {
+						if !strings.HasSuffix(file.Name(), "_test.go") {
+							continue
+						}
+						source, err := parser.ParseFile(token.NewFileSet(), filepath.Join(dir, file.Name()), nil, parser.SkipObjectResolution)
+						if err != nil {
+							t.Fatal(err)
+						}
+						for _, decl := range source.Decls {
+							if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil {
+								tests[dir][fn.Name.Name] = true
+							}
+						}
+					}
+				}
+				for _, name := range entry.Tests {
+					if !tests[dir][name] {
+						t.Errorf("%s shard %s references missing test %s.%s", platform.Name, shard.Name, entry.Package, name)
+					}
 				}
 			}
-			for _, name := range tests {
-				if !slices.Contains(call.Args, exactTests([]string{name})) {
-					continue
-				}
-				if len(calls) != 1 {
-					t.Errorf("%s shares Windows shard %s with other calls", name, shard.Name)
-				}
-				if previous := shardsByTest[name]; previous != "" {
-					t.Errorf("%s is in both Windows shards %s and %s", name, previous, shard.Name)
-				}
-				shardsByTest[name] = shard.Name
-			}
-		}
-	}
-	for _, name := range tests {
-		if shardsByTest[name] == "" || ownerSkip == nil || !ownerSkip.MatchString(name) {
-			t.Errorf("%s needs a dedicated Windows shard and an owner exclusion", name)
 		}
 	}
 }
@@ -85,7 +85,6 @@ func validPlan() *Plan {
 	}}}
 }
 
-// validPlanWithWhole is validPlan plus a platform that runs b whole.
 func validPlanWithWhole() *Plan {
 	plan := validPlan()
 	plan.Platforms = append(plan.Platforms, Platform{Name: "macos", OS: "macos-latest", Parallel: 1, Timeout: "30m",
@@ -93,8 +92,6 @@ func validPlanWithWhole() *Plan {
 	return plan
 }
 
-// TestPlanValidateRefusesPlansThatDropTests checks the rules that keep every
-// test in the gate.
 func TestPlanValidateRefusesPlansThatDropTests(t *testing.T) {
 	if err := validPlanWithWhole().Validate(); err != nil {
 		t.Fatalf("the valid plan: %v", err)
@@ -133,8 +130,6 @@ func TestPlanValidateRefusesPlansThatDropTests(t *testing.T) {
 	}
 }
 
-// TestPlanValidateKeepsASplitPackageWholeOnAnotherPlatform keeps the
-// whole-package checks of a TestMain running somewhere.
 func TestPlanValidateKeepsASplitPackageWholeOnAnotherPlatform(t *testing.T) {
 	plan := validPlan()
 	err := plan.Validate()
@@ -146,7 +141,6 @@ func TestPlanValidateKeepsASplitPackageWholeOnAnotherPlatform(t *testing.T) {
 	}
 }
 
-// TestLoadPlanRefusesUnknownFields keeps a misspelled field from being ignored.
 func TestLoadPlanRefusesUnknownFields(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "plan.json")
 	data := `{"schema":1,"platforms":[{"name":"u","os":"ubuntu-latest","parallel":1,"timeout":"1m","shards":[{"name":"1","common":true,"rest":true,"entries":[],"skips":["TestX"]}]}]}`

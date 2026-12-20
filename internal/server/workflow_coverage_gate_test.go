@@ -179,101 +179,6 @@ func hasFuncDecl(file *ast.File, name string) bool {
 	return false
 }
 
-func exprHasCall(expr ast.Expr) bool {
-	has := false
-	ast.Inspect(expr, func(n ast.Node) bool {
-		if _, ok := n.(*ast.CallExpr); ok {
-			has = true
-			return false
-		}
-		return true
-	})
-	return has
-}
-
-func condOnlyPureChecks(expr ast.Expr) bool {
-	allowed := true
-	ast.Inspect(expr, func(n ast.Node) bool {
-		call, ok := n.(*ast.CallExpr)
-		if !ok {
-			return true
-		}
-		if !exprMatchesSelector(call.Fun, "r", "PathValue") || len(call.Args) != 1 {
-			allowed = false
-			return false
-		}
-		lit, ok := call.Args[0].(*ast.BasicLit)
-		if !ok || lit.Kind != token.STRING {
-			allowed = false
-			return false
-		}
-		return false
-	})
-	return allowed
-}
-
-func isDecodeErrInit(stmt ast.Stmt) bool {
-	as, ok := stmt.(*ast.AssignStmt)
-	if !ok || as.Tok != token.DEFINE || len(as.Lhs) != 1 || len(as.Rhs) != 1 {
-		return false
-	}
-	if !exprMatchesIdent(as.Lhs[0], "err") {
-		return false
-	}
-	call, ok := as.Rhs[0].(*ast.CallExpr)
-	return ok && exprMatchesIdent(call.Fun, "decode")
-}
-
-func isPureErrorGuardIf(st *ast.IfStmt) bool {
-	if st.Else != nil || len(st.Body.List) != 1 {
-		return false
-	}
-	hasDecodeInit := false
-	if st.Init != nil {
-		if !isDecodeErrInit(st.Init) {
-			return false
-		}
-		hasDecodeInit = true
-	}
-	if !condOnlyPureChecks(st.Cond) {
-		return false
-	}
-	ret, ok := st.Body.List[0].(*ast.ReturnStmt)
-	if !ok || len(ret.Results) != 1 {
-		return false
-	}
-	cl, ok := ret.Results[0].(*ast.CompositeLit)
-	if !ok || !exprMatchesIdent(cl.Type, "outcome") || len(cl.Elts) != 1 {
-		return false
-	}
-	kv, ok := cl.Elts[0].(*ast.KeyValueExpr)
-	if !ok || !exprMatchesIdent(kv.Key, "err") {
-		return false
-	}
-	if exprMatchesIdent(kv.Value, "err") {
-		return hasDecodeInit
-	}
-	call, ok := kv.Value.(*ast.CallExpr)
-	if !ok {
-		return false
-	}
-	fnIdent, ok := call.Fun.(*ast.Ident)
-	if !ok {
-		return false
-	}
-	pureErrConstructors := map[string]bool{"apiError": true, "errOwnedRecoveryNotStopped": true}
-
-	if !pureErrConstructors[fnIdent.Name] {
-		return false
-	}
-	for _, arg := range call.Args {
-		if exprHasCall(arg) {
-			return false
-		}
-	}
-	return true
-}
-
 func callTargetLabel(expr ast.Expr) string {
 	switch e := expr.(type) {
 	case *ast.Ident:
@@ -321,13 +226,6 @@ func TestWorkflowCoverageASTGate(t *testing.T) {
 		codeKeys := extractActionDispatchKeys(t, fset, f, "review_actions.go", func(e ast.Expr) bool { return exprMatchesIdent(e, "action") }, nil)
 		docKeys := extractDocSubTableKeys(t, doc, "\n| Review action |")
 		assertKeySetsEqual(t, "review_actions.go action dispatch", codeKeys, docKeys)
-	})
-
-	t.Run("dispatches_dispatch", func(t *testing.T) {
-		fset, f := parseASTFile(t, "dispatches.go")
-		codeKeys := extractActionDispatchKeys(t, fset, f, "dispatches.go", func(e ast.Expr) bool { return exprMatchesIdent(e, "action") }, nil)
-		docKeys := extractDocSubTableKeys(t, doc, "\n| Dispatch action |")
-		assertKeySetsEqual(t, "dispatches.go action dispatch", codeKeys, docKeys)
 	})
 
 	t.Run("review_runtime_dispatch", func(t *testing.T) {
@@ -411,75 +309,6 @@ func TestWorkflowCoverageASTGate(t *testing.T) {
 		assertKeySetsEqual(t, "review_evidence.go kind dispatch", codeKeys, docKeys)
 	})
 
-	t.Run("group_recover_all_branches", func(t *testing.T) {
-		fset, f := parseASTFile(t, "groups.go")
-		var handlerBody *ast.BlockStmt
-		ast.Inspect(f, func(n ast.Node) bool {
-			call, ok := n.(*ast.CallExpr)
-			if !ok || !exprMatchesIdent(call.Fun, "route") || len(call.Args) != 2 {
-				return true
-			}
-			bin, ok := call.Args[0].(*ast.BinaryExpr)
-			if !ok || bin.Op != token.ADD {
-				return true
-			}
-			lit, ok := bin.Y.(*ast.BasicLit)
-			if !ok || lit.Value != `"/recover"` {
-				return true
-			}
-			fnLit, ok := call.Args[1].(*ast.FuncLit)
-			testassert.True(t, ok, "groups.go /recover handler is not a FuncLit: %T", call.Args[1])
-
-			handlerBody = fnLit.Body
-			return false
-		})
-		testassert.NotNil(t, handlerBody, "failed to locate POST /recover handler in groups.go")
-
-		var codeKeys []string
-		for _, stmt := range handlerBody.List {
-			switch st := stmt.(type) {
-			case *ast.SwitchStmt, *ast.TypeSwitchStmt:
-				t.Fatalf("groups.go /recover (%s): unexpected switch statement; register new mode in AST gate and docs", fset.Position(st.Pos()))
-			case *ast.IfStmt:
-				testassert.Nil(t, st.Else, "groups.go /recover (%s): unexpected else branch; classify explicitly", fset.Position(st.Pos()))
-
-				if isPureErrorGuardIf(st) {
-					continue
-				}
-				bin, ok := st.Cond.(*ast.BinaryExpr)
-				if ok && bin.Op == token.NEQ && exprMatchesSelector(bin.X, "input", "Lost") && exprMatchesIdent(bin.Y, "nil") {
-					hasLostCall := false
-					ast.Inspect(st.Body, func(inner ast.Node) bool {
-						if call, ok := inner.(*ast.CallExpr); ok && exprMatchesSelector(call.Fun, "p", "recoverLostMember") {
-							hasLostCall = true
-						}
-						return true
-					})
-					testassert.True(t, hasLostCall, "groups.go /recover (%s): input.Lost != nil branch does not call p.recoverLostMember", fset.Position(st.Pos()))
-
-					codeKeys = append(codeKeys, "lost")
-				} else {
-					t.Fatalf("groups.go /recover (%s): unregistered recovery mode branch in /recover handler", fset.Position(st.Pos()))
-				}
-			case *ast.ReturnStmt:
-				hasOwned := false
-				ast.Inspect(st, func(inner ast.Node) bool {
-					if call, ok := inner.(*ast.CallExpr); ok && exprMatchesSelector(call.Fun, "p", "ownedRecoveryReady") {
-						hasOwned = true
-					}
-					return true
-				})
-				if hasOwned {
-					codeKeys = append(codeKeys, "owned")
-				} else {
-					t.Fatalf("groups.go /recover (%s): fall-through return does not invoke p.ownedRecoveryReady", fset.Position(st.Pos()))
-				}
-			}
-		}
-		docKeys := extractDocSubTableKeys(t, doc, "\n| Group recover mode |")
-		assertKeySetsEqual(t, "groups.go /recover modes", codeKeys, docKeys)
-	})
-
 	t.Run("execution_outside_http_ast_verified_loops", func(t *testing.T) {
 		type loopSpec struct {
 			docLink  string
@@ -560,21 +389,21 @@ func TestWorkflowCoverageASTGate(t *testing.T) {
 		assertKeySetsEqual(t, "Execution outside HTTP AST loops vs doc table", slices.Sorted(maps.Keys(codeLoopLinks)), slices.Sorted(maps.Keys(docLoopLinks)))
 
 		expectedLaunches := map[string]launchSpec{
-			"server.go:Open:go:s.runStartOrderSweeps":                                                         {count: 1, docLink: "../internal/server/start_orders.go"},
-			"server.go:Open:wg.Go:s.eventWorkers.Go(s.runEventRetention)":                                     {count: 1, docLink: "../internal/server/events.go#Server.runEventRetention"},
-			"server.go:Open:wg.Go:s.hookWorkers.Go(s.runHookDispatcher)":                                      {count: 1, docLink: "../internal/server/event_hooks.go#Server.runHookDispatcher"},
-			"server.go:Open:wg.Go:s.openWorkers.Go(s.reopenProject)":                                          {count: 1, docLink: "../internal/server/project_reopen.go"},
+			"server.go:openWithRegistry:go:s.runStartOrderSweeps":                                             {count: 1, docLink: "../internal/server/start_orders.go"},
+			"server.go:openWithRegistry:wg.Go:s.eventWorkers.Go(s.runEventRetention)":                         {count: 1, docLink: "../internal/server/events.go#Server.runEventRetention"},
+			"server.go:openWithRegistry:wg.Go:s.hookWorkers.Go(s.runHookDispatcher)":                          {count: 1, docLink: "../internal/server/event_hooks.go#Server.runHookDispatcher"},
+			"server.go:openWithRegistry:wg.Go:s.openWorkers.Go(s.reopenProject)":                              {count: 1, docLink: "../internal/server/project_reopen.go"},
 			"startup_leases.go:enforceStartupLeasePublicationBarrier:wg.Go:s.openWorkers.Go(s.reopenProject)": {count: 1, docLink: "../internal/server/project_reopen.go"},
-			"gc.go:gcRoute:go:func()":                                                                         {count: 1, docLink: "../internal/server/gc.go#Server.gcRoute"},
-			"gc_command.go:askGC:go:func()":                                                                   {count: 1},
-			"import_emit.go:newImportEmitter:go:e.repeat":                                                     {count: 1},
-			"import_stream.go:streamImport:go:func()":                                                         {count: 1},
-			"import_upload_client.go:uploadImport:go:func()":                                                  {count: 1},
-			"main.go:RunForeground:go:func()":                                                                 {count: 1},
-			"main.go:RunForeground:go:LogCapper.Run":                                                          {count: 1, docLink: "../internal/servicectl/logcap.go#LogCapper.Run"},
-			"main.go:watchImportInterrupt:go:func()":                                                          {count: 1},
-			"startup_progress.go:newStartupProgressTracker:go:t.run":                                          {count: 1},
-			"startup_progress.go:newMigrationProgress:go:mp.runLog":                                           {count: 1},
+			"gc.go:gcRoute:go:func()":                                {count: 1, docLink: "../internal/server/gc.go#Server.gcRoute"},
+			"gc_command.go:askGC:go:func()":                          {count: 1},
+			"import_emit.go:newImportEmitter:go:e.repeat":            {count: 1},
+			"import_stream.go:streamImport:go:func()":                {count: 1},
+			"import_upload_client.go:uploadImport:go:func()":         {count: 1},
+			"main.go:RunForeground:go:func()":                        {count: 1},
+			"main.go:RunForeground:go:LogCapper.Run":                 {count: 1, docLink: "../internal/servicectl/logcap.go#LogCapper.Run"},
+			"main.go:watchImportInterrupt:go:func()":                 {count: 1},
+			"startup_progress.go:newStartupProgressTracker:go:t.run": {count: 1},
+			"startup_progress.go:newMigrationProgress:go:mp.runLog":  {count: 1},
 		}
 		checkGCEntrypoints(t)
 		checkLaunches(t, ".", expectedLaunches, docLoopLinks)

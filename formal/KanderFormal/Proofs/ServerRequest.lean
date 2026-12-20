@@ -7,7 +7,7 @@ open KanderFormal KanderFormal.Machines.ServerRequest KanderFormal.Proofs.Scalar
 theorem create_spec (p : Params) (x : Rq) (he sd : Bool) (tg : Nat) (pr : Bool) (ir : Nat) :
     step M p (enc x) ⟨"create", [boolV he, boolV sd, natV tg, boolV pr, natV ir]⟩ ≠ none ↔
       tg ≤ p "maxGen" ∧ ir ≤ p "maxRev" ∧ 1 ≤ p "maxRev" ∧ x.st = 0 ∧
-        he = true ∧ sd = true ∧ (pr = true ↔ ir ≠ 0) := by
+        he = true ∧ sd = true ∧ pr = false ∧ ir = 0 := by
   rw [step_create, ite_ne_none_iff]
 
 theorem create_result (p : Params) (x : Rq) (he sd : Bool) (tg : Nat) (pr : Bool) (ir : Nat) {s' : State}
@@ -23,51 +23,39 @@ theorem create_refused (p : Params) (x : Rq) (he sd : Bool) (tg : Nat) (pr : Boo
   refine ⟨fun hn => ?_, fun hn => ?_, fun hn => ?_⟩ <;>
     (rw [step_create]; apply ite_none; intro ⟨_, _, _, c4, c5, c6, _⟩; simp_all)
 
-theorem bind_spec (p : Params) (x : Rq) (tk : Bool) (ir ca : Nat) :
-    step M p (enc x) ⟨"bind", [boolV tk, natV ir, natV ca]⟩ ≠ none ↔
-      ir ≤ p "maxRev" ∧ ca ≤ p "maxRev" ∧ tk = true ∧ ir ≠ 0 ∧ ir = ca := by
-  rw [step_bind, ite_ne_none_iff]
-
-theorem bind_refused (p : Params) (x : Rq) (tk : Bool) (ir ca : Nat) :
-    (tk = false → step M p (enc x) ⟨"bind", [boolV tk, natV ir, natV ca]⟩ = none) ∧
-    (ir = 0 → step M p (enc x) ⟨"bind", [boolV tk, natV ir, natV ca]⟩ = none) ∧
-    (ir ≠ ca → step M p (enc x) ⟨"bind", [boolV tk, natV ir, natV ca]⟩ = none) := by
-  refine ⟨fun hn => ?_, fun hn => ?_, fun hn => ?_⟩ <;>
-    (rw [step_bind]; apply ite_none; intro ⟨_, _, c3, c4, c5⟩; simp_all)
+theorem legacy_create_refused (p : Params) (x : Rq) (he sd : Bool) (tg : Nat) (pr : Bool) (ir : Nat)
+    (legacy : pr = true ∨ ir ≠ 0) :
+    step M p (enc x) ⟨"create", [boolV he, boolV sd, natV tg, boolV pr, natV ir]⟩ = none := by
+  rw [step_create]
+  apply ite_none
+  rintro ⟨_, _, _, _, _, _, rfl, rfl⟩
+  simp at legacy
 
 theorem flow {p : Params} {x y : Rq} {e : Event} {s' : State} (hs : x.st < 6)
     (h : step M p (enc x) e = some s') (hy : s' = enc y) :
     y.st = x.st ∨ (x.st = 0 ∧ y.st = 1) ∨ (x.st = 1 ∧ 2 ≤ y.st) ∨ (x.st = 2 ∧ 3 ≤ y.st) := by
   subst hy
-  rcases accepted_cases h with ⟨tk, ir, ca, rfl⟩ | ⟨he, sd, tg, pr, ir, rfl⟩ |
-    ⟨he, sd, tg, ca, sm, rfl⟩ | ⟨ho, cg, an, ex, sn, wi, ca, rfl⟩ | ⟨ho, cg, an, ex, sn, wi, ca, rfl⟩ |
-    ⟨ng, rfl⟩ | ⟨un, ho, cg, wi, ca, ma, rfl⟩ | ⟨co, fo, im, cg, rfl⟩
-  · unpack_step step_bind at h; exact .inl rfl
+  rcases accepted_cases h with ⟨he, sd, tg, pr, ir, rfl⟩ |
+    ⟨ho, cg, an, ex, sn, wi, ca, rfl⟩ | ⟨ho, cg, an, ex, sn, wi, ca, rfl⟩ |
+    ⟨ng, rfl⟩
   · unpack_step step_create at h with hc; exact .inr (.inl ⟨hc.2.2.2.1, rfl⟩)
-  · unpack_step step_recreate at h; exact .inl rfl
   · unpack_step step_answerSame at h; exact .inl rfl
   · unpack_step step_answer at h with hc
     obtain ⟨-, -, -, -, -, ⟨hA, -, hA3, -, hA5, -, -⟩, -, hset⟩ := hc
     dsimp only; omega
   · unpack_step step_supersede at h with hc; dsimp only; omega
-  · unpack_step step_prepare at h with hc; dsimp only; omega
-  · unpack_step step_complete at h with hc; dsimp only; omega
 
 theorem settled_frozen {p : Params} {x : Rq} {e : Event} {s' : State} (hs : x.st < 6) (hx : 3 ≤ x.st)
     (h : step M p (enc x) e = some s') : s' = enc x := by
-  rcases accepted_cases h with ⟨tk, ir, ca, rfl⟩ | ⟨he, sd, tg, pr, ir, rfl⟩ |
-    ⟨he, sd, tg, ca, sm, rfl⟩ | ⟨ho, cg, an, ex, sn, wi, ca, rfl⟩ | ⟨ho, cg, an, ex, sn, wi, ca, rfl⟩ |
-    ⟨ng, rfl⟩ | ⟨un, ho, cg, wi, ca, ma, rfl⟩ | ⟨co, fo, im, cg, rfl⟩
-  · rw [step_bind] at h; exact (ite_some_enc h).2
+  rcases accepted_cases h with ⟨he, sd, tg, pr, ir, rfl⟩ |
+    ⟨ho, cg, an, ex, sn, wi, ca, rfl⟩ | ⟨ho, cg, an, ex, sn, wi, ca, rfl⟩ |
+    ⟨ng, rfl⟩
   · rw [step_create] at h; have := (ite_some_enc h).1.2.2.2.1; omega
-  · rw [step_recreate] at h; exact (ite_some_enc h).2
   · rw [step_answerSame] at h; exact (ite_some_enc h).2
   · rw [step_answer] at h
     obtain ⟨-, -, -, -, -, ⟨-, -, hA3, -, hA5, -, -⟩, -, hset⟩ := (ite_some_enc h).1
     omega
   · rw [step_supersede] at h; have := (ite_some_enc h).1.2.2.2; omega
-  · rw [step_prepare] at h; have := (ite_some_enc h).1.2.2.2.2.2.2.2.1; omega
-  · rw [step_complete] at h; have := (ite_some_enc h).1.2.2.2.2.2.2.1; omega
 
 theorem answer_same_spec (p : Params) (x : Rq) (ho : Bool) (cg an ex : Nat) (sn wi : Bool) (ca : Nat) :
     step M p (enc x) ⟨"answerSame", [boolV ho, natV cg, enumV an, natV ex, boolV sn, boolV wi, natV ca]⟩ ≠ none ↔

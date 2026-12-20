@@ -384,16 +384,6 @@ func TestDeliverRejectionsAndAlreadyDone(t *testing.T) {
 		}
 	})
 
-	t.Run("task group member rejected naming orchestrator without writes", func(t *testing.T) {
-		env := newDeliverTestEnv(t, deliverModeOrigin, "main")
-		task, _, taskDir := env.createCard("grouped", "20261218-demo-group", "", "working", true, true)
-		env.resetWrites()
-		_, err := executeDeliver(t.Context(), env.session, env.cfg, taskDir, task.TaskID, "ref-1")
-		testassert.Err(t, err)
-		testassert.Contains(t, err.Error(), "orchestrator")
-		testassert.Eq(t, len(env.recordedWrites()), 0, "grouped rejection must not write")
-	})
-
 	t.Run("missing holder credential rejected naming holder host without writes", func(t *testing.T) {
 		env := newDeliverTestEnv(t, deliverModeOrigin, "main")
 		task, _, taskDir := env.createCard("no-cred", "", "", "working", false, true)

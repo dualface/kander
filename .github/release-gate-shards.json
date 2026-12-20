@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generated_from": "release-gate run 46132427480 (commit ee6171cc), estimates calibrated on runs 46136634393 and 46139428803; the two internal/fs entries of Windows shard 1 merged into one by hand, other shards unchanged",
+  "generated_from": "release-gate run 46132427480 (commit ee6171cc), estimates calibrated on runs 46136634393 and 46139428803; the two internal/fs entries of Windows shard 1 merged into one by hand, other shards unchanged; removed retired packages and tests without re-estimating timings",
   "platforms": [
     {
       "name": "ubuntu",
@@ -54,12 +54,6 @@
               "package": "internal/servicectl"
             },
             {
-              "package": "internal/statemachine/coordmember"
-            },
-            {
-              "package": "internal/statemachine/dispatch"
-            },
-            {
               "package": "internal/statemachine/executionledger"
             },
             {
@@ -78,19 +72,10 @@
               "package": "internal/statemachine/serverclaim"
             },
             {
-              "package": "internal/statemachine/servergrouplease"
-            },
-            {
-              "package": "internal/statemachine/serverproposal"
-            },
-            {
               "package": "internal/statemachine/startorder"
             },
             {
               "package": "internal/statemachine/vectortest"
-            },
-            {
-              "package": "internal/statemachine/wrapupwitness"
             },
             {
               "package": "internal/takeover"
@@ -173,9 +158,6 @@
             },
             {
               "package": "internal/statemachine/cardlifecycle"
-            },
-            {
-              "package": "internal/statemachine/coordinator"
             },
             {
               "package": "internal/statemachine/example"
@@ -456,26 +438,8 @@
             {
               "package": "internal/board",
               "skip": [
-                "TestAddMembersRefusals",
-                "TestCompletedMemberDoesNotBlockTheOthers",
-                "TestCoordinatorCompletedFixSurvivesClosedBatchRestart",
-                "TestCoordinatorWrapUpRestartsAfterPartialArchive",
-                "TestDispatchKillRecovery",
-                "TestDispatchWrapUpRejectsInsufficientExitFacts",
-                "TestFixDispatchBindsRunOnAdvanceChain",
-                "TestFixProposalNamesEachBatchAndFindingProblem",
-                "TestFixProposalReportsAuthorReferenceProblems",
                 "TestObligationKernelRefinement",
-                "TestOldReclaimKeepsWorkingAfterTheFirstWrite",
-                "TestRecoveredMemberNeedsAnActualReview",
-                "TestRecoveredMemberReachesDone",
-                "TestRemoveMemberRefusesAStartedMember",
-                "TestResetAfterADropOwesTheDroppedRole",
-                "TestReviewKillRestartBoundaries",
-                "TestRoundReasonNamesBothSides",
-                "TestStuckBatchRecoversThroughAdvanceChain",
-                "TestSummaryCacheHotRefreshBudget",
-                "TestWrapUpStructuralCheckFollowsTheCardTarget"
+                "TestOldReclaimKeepsWorkingAfterTheFirstWrite"
               ]
             }
           ]
@@ -487,17 +451,9 @@
             {
               "package": "internal/server",
               "skip": [
-                "TestBareMoveKeepsItsBehaviorWithoutAPreparableProposal",
-                "TestCoordinatorReviewRefusesMembersThatDoNotQualify",
-                "TestCoordinatorReviewRefusesMixedOrMalformedProofs",
-                "TestCoordinatorReviewRefusesMixedProofsWhenRecoveringAPreparedRun",
-                "TestCoordinatorReviewRefusesWithoutAuthority",
-                "TestCoordinatorReviewWritesEveryOperation",
-                "TestGroupDeliveryRosterBoundaries",
                 "TestIntegrationContainmentKindsNeedExactEdges",
                 "TestLargeUploadStagingIsRemovedAtEveryEnd",
                 "TestLivenessObservationsKeepOneReceiptPerExecution",
-                "TestMultiTakeoverPaged257RosterAcrossCoordinatorAndTargetTakeover",
                 "TestUploadOfMoreFilesThanTheOldDefaultLimit"
               ]
             }
@@ -544,26 +500,8 @@
             {
               "package": "internal/board",
               "tests": [
-                "TestAddMembersRefusals",
-                "TestCompletedMemberDoesNotBlockTheOthers",
-                "TestCoordinatorCompletedFixSurvivesClosedBatchRestart",
-                "TestCoordinatorWrapUpRestartsAfterPartialArchive",
-                "TestDispatchKillRecovery",
-                "TestDispatchWrapUpRejectsInsufficientExitFacts",
-                "TestFixDispatchBindsRunOnAdvanceChain",
-                "TestFixProposalNamesEachBatchAndFindingProblem",
-                "TestFixProposalReportsAuthorReferenceProblems",
                 "TestObligationKernelRefinement",
-                "TestOldReclaimKeepsWorkingAfterTheFirstWrite",
-                "TestRecoveredMemberNeedsAnActualReview",
-                "TestRecoveredMemberReachesDone",
-                "TestRemoveMemberRefusesAStartedMember",
-                "TestResetAfterADropOwesTheDroppedRole",
-                "TestReviewKillRestartBoundaries",
-                "TestRoundReasonNamesBothSides",
-                "TestStuckBatchRecoversThroughAdvanceChain",
-                "TestSummaryCacheHotRefreshBudget",
-                "TestWrapUpStructuralCheckFollowsTheCardTarget"
+                "TestOldReclaimKeepsWorkingAfterTheFirstWrite"
               ]
             },
             {
@@ -584,12 +522,6 @@
             {
               "package": "internal/server",
               "tests": [
-                "TestBareMoveKeepsItsBehaviorWithoutAPreparableProposal",
-                "TestCoordinatorReviewRefusesMembersThatDoNotQualify",
-                "TestCoordinatorReviewRefusesMixedOrMalformedProofs",
-                "TestCoordinatorReviewRefusesMixedProofsWhenRecoveringAPreparedRun",
-                "TestCoordinatorReviewRefusesWithoutAuthority",
-                "TestCoordinatorReviewWritesEveryOperation",
                 "TestIntegrationContainmentKindsNeedExactEdges",
                 "TestLivenessObservationsKeepOneReceiptPerExecution"
               ]
@@ -647,30 +579,6 @@
             },
             {
               "package": "rules"
-            }
-          ]
-        },
-        {
-          "name": "7",
-          "estimate_seconds": 795,
-          "entries": [
-            {
-              "package": "internal/server",
-              "tests": [
-                "TestGroupDeliveryRosterBoundaries"
-              ]
-            }
-          ]
-        },
-        {
-          "name": "8",
-          "estimate_seconds": 850,
-          "entries": [
-            {
-              "package": "internal/server",
-              "tests": [
-                "TestMultiTakeoverPaged257RosterAcrossCoordinatorAndTargetTakeover"
-              ]
             }
           ]
         }

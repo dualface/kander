@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -48,7 +47,6 @@ func readyServiceCard(t *testing.T, session *remote.Session, task api.Task) api.
 	return task
 }
 
-// todoServiceCard fills the contract of a new card and moves it to todo.
 func todoServiceCard(t *testing.T, session *remote.Session, task api.Task) {
 	t.Helper()
 	text := strings.ReplaceAll(task.Text, "<FILL_IN>", "filled")
@@ -64,15 +62,13 @@ func todoServiceCard(t *testing.T, session *remote.Session, task api.Task) {
 	runKander(t, "move", task.TaskID, "todo").require(t, "ready")
 }
 
-// recordNoResidualsFixture writes the empty completion record that a card started
-// after the residual ledger's activation needs before done.
-func recordNoResidualsFixture(t *testing.T, session *remote.Session, task api.Task, authorization board.ExecutionAuthorization) {
+func recordNoResidualsFixture(t *testing.T, session *remote.Session, task api.Task) {
 	t.Helper()
 	credential, found, err := session.Credential(task.TaskID)
 	if err != nil || !found {
 		t.Fatalf("credential: %v", err)
 	}
-	if _, err := session.Client.Project(session.Info.ID).RecordResiduals(t.Context(), "", task.TaskID, api.ResidualRecord{None: true, Authorization: authorization}, credential.Claim()); err != nil {
+	if _, err := session.Client.Project(session.Info.ID).RecordResiduals(t.Context(), "", task.TaskID, api.ResidualRecord{None: true}, credential.Claim()); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -83,7 +79,6 @@ func closeNonGitFixturePlan(t *testing.T, session *remote.Session, task api.Task
 	if err != nil || !found {
 		t.Fatalf("credential: %v", err)
 	}
-	// The plan creates a batch, so it carries the current policy revision.
 	policy, err := session.Project.Policy(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -136,7 +131,7 @@ func TestServiceCLIDonePrintsCompletionAndIssueHandoffFromCentralSnapshots(t *te
 	}
 	task = readyServiceCard(t, session, task)
 	closeNonGitFixturePlan(t, session, task)
-	recordNoResidualsFixture(t, session, task, board.ExecutionAuthorization{})
+	recordNoResidualsFixture(t, session, task)
 	output := runKander(t, "move", task.TaskID, "done", "--result", "completed").require(t, "complete")
 	resource := "kander-server:" + session.Info.Name + "/" + task.TaskID
 	if output.stdout != resource+"\n" {
@@ -150,59 +145,5 @@ func TestServiceCLIDonePrintsCompletionAndIssueHandoffFromCentralSnapshots(t *te
 	shown, err := session.Project.Show(t.Context(), task.TaskID)
 	if err != nil || shown.State != "done" || shown.Claim.Status != api.ClaimReleased {
 		t.Fatalf("completion=%+v %v", shown, err)
-	}
-}
-
-func TestServiceCLIDispatchMoveReturnsExactBusinessReceiptAndReplay(t *testing.T) {
-	session, _ := moveServiceFixture(t)
-	task, err := session.Project.NewTask(t.Context(), "", api.NewTask{Type: "chore", Slug: "dispatch-output", Title: "Dispatch output", Language: "en"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	task = readyServiceCard(t, session, task)
-	credential, _, err := session.Credential(task.TaskID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	input := board.DispatchInput{ID: "move-output-round", TaskID: task.TaskID, Kind: "sync", Base: strings.Repeat("a", 40), Message: "Synchronize this exact generation"}
-	dispatch, err := session.Project.DispatchAction(t.Context(), "prepare-output", task.TaskID, "prepare", api.DispatchCommand{Input: &input, CardRevision: task.Revision}, *credential.Claim())
-	if err != nil {
-		t.Fatal(err)
-	}
-	args := []string{"move", task.TaskID, "working", "--dispatch-id", dispatch.Input.ID, "--execution-epoch", strconv.FormatUint(dispatch.Authorization.Epoch, 10)}
-	for _, replayed := range []bool{false, true} {
-		output := runKander(t, args...).require(t, "accept/replay")
-		var receipt api.MoveReceipt
-		if err := json.Unmarshal([]byte(output.stdout), &receipt); err != nil || receipt.Dispatch == nil || receipt.Replayed != replayed || receipt.Dispatch.State != board.DispatchAccepted {
-			t.Fatalf("receipt=%s err=%v", output.stdout, err)
-		}
-		if strings.Contains(output.stderr, "# Kanban Task Completion Report") {
-			t.Fatal("non-terminal move printed completion")
-		}
-	}
-	// The retired reporting switch no longer suppresses the template.
-	path := os.Getenv(config.EnvConfig)
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var doc map[string]any
-	if err := json.Unmarshal(data, &doc); err != nil {
-		t.Fatal(err)
-	}
-	doc["rules"] = map[string]any{"reporting": false}
-	if data, err = json.Marshal(doc); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	other, err := session.Project.NewTask(t.Context(), "", api.NewTask{Type: "chore", Slug: "trashed-output", Title: "Trashed output", Language: "en"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	out := runKander(t, "move", other.TaskID, "trash", "--result", "trashed", "--reason", "test", "--decision", "test").require(t, "terminal move")
-	if !strings.Contains(out.stderr, "# Kanban Task Completion Report") {
-		t.Fatalf("a terminal move with the retired reporting switch printed no template: %s", out.stderr)
 	}
 }

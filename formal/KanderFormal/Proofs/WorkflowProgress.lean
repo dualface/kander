@@ -41,11 +41,11 @@ inductive Admit : Member → Member → Prop
   | archive (stored : Cancellation) : archiveWrite i .cancelled true .authorized = some stored.val →
       Admit (.task .cancel i) (.archived stored)
 
-inductive Finish : Option Wrap → Option Wrap → Prop
-  | advance : wrapStep i j = true → Finish (some i) (some j)
+inductive Finish : Option Completion → Option Completion → Prop
+  | advance : completionStep i j = true → Finish (some i) (some j)
 
-private def wrapGoal : Option Wrap → Goal | some _ => .deliver | none => .cancel
-private def waiting : Goal → Option Wrap | .deliver => some .waiting | .cancel => none
+private def completionGoal : Option Completion → Goal | some _ => .deliver | none => .cancel
+private def waiting : Goal → Option Completion | .deliver => some .waiting | .cancel => none
 
 def handoffRoster := [Goal.deliver, .deliver, .cancel]
 abbrev UploadPage := RosterAssembly.Page (RosterAssembly.VersionedMember × Goal)
@@ -80,8 +80,8 @@ inductive Board where
   | intake (rows : List Member)
   | review (roster : List Goal) (phase : Review)
   | uploading (stored remaining : List UploadPage) (fresh : Bool)
-  | transfer (roster : List Goal) (git : GroupPushRecovery.Snapshot)
-  | wrap (rows : List (Option Wrap))
+  | transfer (roster : List Goal) (git : TargetPushRecovery.Snapshot)
+  | completion (rows : List (Option Completion))
   | received
   | racing (history : List InFlightPush.Event)
   | replacement (contained doneA doneB : Bool)
@@ -91,12 +91,12 @@ def goals : Board → List Goal
   | .intake xs => xs.map Member.goal
   | .uploading stored remaining _ => pageGoals (stored ++ remaining)
   | .review gs _ | .transfer gs _ => gs
-  | .wrap xs => xs.map wrapGoal
+  | .completion xs => xs.map completionGoal
   | .received | .racing _ | .replacement .. => handoffRoster
 
 def initial (gs : List Goal) : Board := .intake (gs.map (.task · .backlog))
 def fits (gs : List Goal) := gs.length ≤ 256
-private def oldIntent := { GroupPushRecovery.start with phase := GroupPushRecovery.Phase.pushing }
+private def oldIntent := { TargetPushRecovery.start with phase := TargetPushRecovery.Phase.pushing }
 
 inductive Step (paged : Bool) : Board → Board → Prop
   | member : One Admit xs ys → Step paged (.intake xs) (.intake ys)
@@ -107,7 +107,7 @@ inductive Step (paged : Bool) : Board → Board → Prop
   | close (ok : closeOK (gs.count .deliver) = true) : Step paged (.review gs .published) (.review gs .closed)
   | seal (ok : sealOK = true) : Step paged (.review gs .closed) (.review gs .sealed)
   | reserve (bounded : fits gs) (ok : reserveOK (gs.count .deliver) = true) :
-      Step paged (.review gs .sealed) (.transfer gs GroupPushRecovery.start)
+      Step paged (.review gs .sealed) (.transfer gs TargetPushRecovery.start)
   | startUpload (wire : paged = true) (large : ¬ fits (pageGoals pages)) (sorted : Ordered pages) :
       Step paged (.review (pageGoals pages) .sealed) (.uploading [] pages true)
   | storePart (index : Nat) (ok : RosterAssembly.appendPage index stored.length
@@ -122,22 +122,22 @@ inductive Step (paged : Bool) : Board → Board → Prop
       Step paged (.uploading stored rest false) (.uploading stored rest true)
   | claimUpload (ticket : RosterAssembly.freshClaim fresh = true) (ready : RosterAssembly.claimReady true (!stored.isEmpty) true true true = true)
       (ok : reserveOK ((pageGoals stored).count .deliver) = true) :
-      Step paged (.uploading stored [] fresh) (.transfer (pageGoals stored) GroupPushRecovery.start)
-  | transport (op : GroupPushRecovery.Op) (ok : GroupPushRecovery.transferNext s op = some t) :
+      Step paged (.uploading stored [] fresh) (.transfer (pageGoals stored) TargetPushRecovery.start)
+  | transport (op : TargetPushRecovery.Op) (ok : TargetPushRecovery.transferNext s op = some t) :
       Step paged (.transfer gs s) (.transfer gs t)
-  | receipts (confirmed : GroupPushRecovery.receiptReady s = true) :
-      Step paged (.transfer gs s) (.wrap (gs.map waiting))
-  | holder : One Finish xs ys → Step paged (.wrap xs) (.wrap ys)
+  | receipts (confirmed : TargetPushRecovery.receiptReady s = true) :
+      Step paged (.transfer gs s) (.completion (gs.map waiting))
+  | holder : One Finish xs ys → Step paged (.completion xs) (.completion ys)
   | receiveOld : Step paged (.transfer handoffRoster oldIntent) .received
-  | applyReceived (ok : GroupPushRecovery.transferNext oldIntent .push = some t) :
+  | applyReceived (ok : TargetPushRecovery.transferNext oldIntent .push = some t) :
       Step paged .received (.transfer handoffRoster t)
-  | takeover (source : GroupDeliveryHandoff.handoffSource = true) : Step paged .received (.racing [])
+  | takeover (source : TargetDeliveryRecovery.handoffSource = true) : Step paged .received (.racing [])
   | race (e : InFlightPush.Event) : Step paged (.racing es) (.racing (es ++ [e]))
   | replacementReceipt (ok : InFlightPush.confirmedMode (InFlightPush.replay es) = some c) :
       Step paged (.racing es) (.replacement c false false)
-  | replacedMember (ok : GroupDeliveryHandoff.memberCompleted c true = true) :
+  | replacedMember (ok : TargetDeliveryRecovery.memberCompleted c true = true) :
       Step paged (.replacement c false b) (.replacement c true b)
-  | unchangedMember (ok : GroupDeliveryHandoff.memberCompleted c false = true) :
+  | unchangedMember (ok : TargetDeliveryRecovery.memberCompleted c false = true) :
       Step paged (.replacement c a false) (.replacement c a true)
 
 private def archivedAsAuthorized : Member → Bool
@@ -148,11 +148,11 @@ private def cancelledOutcome := if readsCancelled authorized.val then some Goal.
 def outcomes : Board → Option (List Goal)
   | .intake xs => if xs.all archivedAsAuthorized then some (List.replicate xs.length .cancel) else none
   | .review .. | .uploading .. | .transfer .. | .received | .racing .. => none
-  | .replacement c a b => if a && b && GroupDeliveryHandoff.inFlightConfirmation c && readsCancelled authorized.val then some handoffRoster else none
-  | .wrap xs => xs.mapM fun | none => cancelledOutcome | some .done => if written then some .deliver else none | _ => none
+  | .replacement c a b => if a && b && TargetDeliveryRecovery.inFlightConfirmation c && readsCancelled authorized.val then some handoffRoster else none
+  | .completion xs => xs.mapM fun | none => cancelledOutcome | some .done => if written then some .deliver else none | _ => none
 
 private theorem goal_expected (g : Goal) : (expected g).goal = g := by cases g <;> rfl
-private theorem goal_waiting (g : Goal) : wrapGoal (waiting g) = g := by cases g <;> rfl
+private theorem goal_waiting (g : Goal) : completionGoal (waiting g) = g := by cases g <;> rfl
 
 theorem step_preserves_intent (h : Step paged s t) : goals s = goals t := by
   cases h with
@@ -160,7 +160,7 @@ theorem step_preserves_intent (h : Step paged s t) : goals s = goals t := by
   | storePart => simp [goals, List.append_assoc]
   | member e => exact e.map_eq Member.goal (by intro _ _ hx; cases hx <;> rfl)
   | receipts => simp [goals, List.map_map, Function.comp_def, goal_waiting]
-  | holder e => exact e.map_eq wrapGoal (by intro _ _ hx; cases hx <;> rfl)
+  | holder e => exact e.map_eq completionGoal (by intro _ _ hx; cases hx <;> rfl)
   | _ => rfl
 
 private theorem path_preserves_intent (h : Path (Step paged) s t) : goals s = goals t := by
@@ -179,10 +179,10 @@ private theorem intake_can_finish (x : Member) : Path Admit x (expected x.goal) 
       | review => exact .nil _
   · exact .nil _
 
-private def finished : Option Wrap → Option Wrap | some _ => some .done | none => none
+private def finished : Option Completion → Option Completion | some _ => some .done | none => none
 
-private theorem wrap_can_finish (x : Option Wrap) : Path Finish x (finished x) := by
-  obtain ⟨a, b, c, _⟩ := wrap_checked
+private theorem completion_can_finish (x : Option Completion) : Path Finish x (finished x) := by
+  obtain ⟨a, b, c, _⟩ := completion_checked
   rcases x with _ | i
   · exact .nil _
   · cases i with
@@ -192,13 +192,13 @@ private theorem wrap_can_finish (x : Option Wrap) : Path Finish x (finished x) :
     | accepted => exact .cons (.advance c) (.nil _)
     | done => exact .nil _
 
-private theorem wrap_outcomes (xs : List (Option Wrap)) :
-    outcomes (.wrap (xs.map finished)) = some (xs.map wrapGoal) := by
+private theorem completion_outcomes (xs : List (Option Completion)) :
+    outcomes (.completion (xs.map finished)) = some (xs.map completionGoal) := by
   induction xs with
   | nil => rfl
   | cons a _ ih =>
-    cases a <;> simp only [outcomes, List.map_cons, List.mapM_cons, finished, wrapGoal,
-      wrap_checked.2.2.2, cancelledOutcome, readsCancelled, authorized, ite_true] at * <;> simp_all
+    cases a <;> simp only [outcomes, List.map_cons, List.mapM_cons, finished, completionGoal,
+      completion_checked.2.2.2, cancelledOutcome, readsCancelled, authorized, ite_true] at * <;> simp_all
 
 private theorem cancelled_outcomes (gs : List Goal) (h : gs.count .deliver = 0) :
     outcomes (.intake (gs.map expected)) = some gs := by
@@ -210,10 +210,10 @@ private theorem cancelled_outcomes (gs : List Goal) (h : gs.count .deliver = 0) 
   exact (List.eq_replicate_iff.mpr ⟨rfl, onlyCancel⟩).symm
 
 private def coherent : Board → Prop
-  | .intake _ | .wrap _ | .received | .racing _ | .replacement .. => True
+  | .intake _ | .completion _ | .received | .racing _ | .replacement .. => True
   | .uploading stored rest _ => 0 < (pageGoals (stored ++ rest)).count .deliver ∧ Ordered (stored ++ rest)
   | .review gs _ => 0 < gs.count .deliver
-  | .transfer gs s => 0 < gs.count .deliver ∧ GroupPushRecovery.Reachable s
+  | .transfer gs s => 0 < gs.count .deliver ∧ TargetPushRecovery.Reachable s
 
 private theorem coherent_step (h : Step paged s t) (hs : coherent s) : coherent t := by
   cases h with
@@ -222,8 +222,8 @@ private theorem coherent_step (h : Step paged s t) (hs : coherent s) : coherent 
   | storePart => simpa [coherent, List.append_assoc] using hs
   | claimUpload => exact ⟨by simpa using hs.1, .initial⟩
   | reserve => exact ⟨hs, .initial⟩
-  | transport op ok => exact ⟨hs.1, GroupPushRecovery.transfer_reachable hs.2 op ok⟩
-  | applyReceived ok => exact ⟨by decide, GroupPushRecovery.transfer_reachable (.step .initial .intent (by decide +kernel)) .push ok⟩
+  | transport op ok => exact ⟨hs.1, TargetPushRecovery.transfer_reachable hs.2 op ok⟩
+  | applyReceived ok => exact ⟨by decide, TargetPushRecovery.transfer_reachable (.step .initial .intent (by decide +kernel)) .push ok⟩
   | member | receipts | holder | receiveOld | takeover | race | replacementReceipt | replacedMember | unchangedMember => trivial
   | _ => exact hs
 
@@ -232,26 +232,26 @@ private theorem coherent_path (p : Path (Step paged) s t) (hs : coherent s) : co
 
 private abbrev CanFinish (paged : Bool) (s : Board) := ∃ t, Path (Step paged) s t ∧ outcomes t = some (goals s)
 
-private theorem finish_wrap (xs : List (Option Wrap)) : CanFinish paged (.wrap xs) :=
-  ⟨_, (normalize finished wrap_can_finish xs).lift Board.wrap Step.holder, wrap_outcomes xs⟩
+private theorem finish_completion (xs : List (Option Completion)) : CanFinish paged (.completion xs) :=
+  ⟨_, (normalize finished completion_can_finish xs).lift Board.completion Step.holder, completion_outcomes xs⟩
 
 private theorem before (p : Path (Step paged) s t) (h : CanFinish paged t) : CanFinish paged s :=
   let ⟨u, q, hu⟩ := h; ⟨u, p.append q, (path_preserves_intent p) ▸ hu⟩
 
-private theorem transfer_path (gs : List Goal) (ops : List GroupPushRecovery.Op)
-    (ok : ops.foldlM GroupPushRecovery.transferNext s = some t) :
+private theorem transfer_path (gs : List Goal) (ops : List TargetPushRecovery.Op)
+    (ok : ops.foldlM TargetPushRecovery.transferNext s = some t) :
     Path (Step paged) (.transfer gs s) (.transfer gs t) := by
   induction ops generalizing s with
   | nil => simp at ok; cases ok; exact .nil _
   | cons e _ ih =>
-    cases hx : GroupPushRecovery.transferNext s e with
+    cases hx : TargetPushRecovery.transferNext s e with
     | none => simp [List.foldlM_cons, hx] at ok
     | some _ => simp [List.foldlM_cons, hx] at ok; exact .cons (.transport e hx) (ih ok)
 
-private theorem finish_transfer (gs : List Goal) (h : GroupPushRecovery.Reachable s) :
+private theorem finish_transfer (gs : List Goal) (h : TargetPushRecovery.Reachable s) :
     CanFinish paged (.transfer gs s) := by
-  obtain ⟨ops, _, ok, ready⟩ := GroupPushRecovery.transfer_can_confirm h
-  exact before ((transfer_path gs ops ok).append (.cons (.receipts ready) (.nil _))) (finish_wrap (gs.map waiting))
+  obtain ⟨ops, _, ok, ready⟩ := TargetPushRecovery.transfer_can_confirm h
+  exact before ((transfer_path gs ops ok).append (.cons (.receipts ready) (.nil _))) (finish_completion (gs.map waiting))
 
 theorem send_prefix (stored front suffix : List UploadPage) (sorted : Ordered (stored ++ front ++ suffix)) :
     Path (Step paged) (.uploading stored (front ++ suffix) fresh) (.uploading (stored ++ front) suffix fresh) := by
@@ -300,8 +300,8 @@ private theorem finish_review (gs : List Goal) (q : Review) (live : 0 < gs.count
   | sealed => exact sealedPath
 
 private theorem finish_replacement (c a b : Bool) : CanFinish paged (.replacement c a b) := by
-  have ok (r : Bool) : GroupDeliveryHandoff.memberCompleted c r = true := by cases c <;> cases r <;> decide +kernel
-  have confirmed : GroupDeliveryHandoff.inFlightConfirmation c = true := by cases c <;> decide +kernel
+  have ok (r : Bool) : TargetDeliveryRecovery.memberCompleted c r = true := by cases c <;> cases r <;> decide +kernel
+  have confirmed : TargetDeliveryRecovery.inFlightConfirmation c = true := by cases c <;> decide +kernel
   refine ⟨.replacement c true true, ?_, by simp [outcomes, goals, confirmed, readsCancelled, authorized]⟩
   cases a <;> cases b
   · exact .cons (.replacedMember (ok true)) (.cons (.unchangedMember (ok false)) (.nil _))
@@ -331,7 +331,7 @@ theorem every_reachable_board_can_finish (gs : List Goal) (limit : Goal.deliver 
     exact before (.cons push (.nil _)) (finish_transfer _ (coherent_step push trivial).2)
   | racing es => exact finish_race es
   | replacement c a b => exact finish_replacement c a b
-  | wrap xs => exact finish_wrap xs
+  | completion xs => exact finish_completion xs
   | transfer _ _ => exact finish_transfer _ h.2
   | review ys q => change ys = gs at eq; subst ys; exact finish_review gs q h (limit (List.count_pos_iff.mp h))
   | intake xs =>
@@ -392,7 +392,7 @@ theorem roster_257_is_a_counterexample :
 theorem mixed_handoff_reachable : Path (Step false) (initial handoffRoster) (.replacement false true false) := by
   have intake : Path (Step false) (initial handoffRoster) (.intake (handoffRoster.map expected)) :=
     (normalize (fun x => expected x.goal) intake_can_finish (handoffRoster.map (Member.task · .backlog))).lift Board.intake Step.member
-  let pushed := { GroupPushRecovery.start with phase := .pushing }
+  let pushed := { TargetPushRecovery.start with phase := .pushing }
   let overlap := [InFlightPush.Event.observe, .applyOld, .applyNew, .confirm]
   exact intake.append (.cons (.openPlan rfl (by decide) review_checked.1)
     (.cons (.publish review_checked.2.1) (.cons (.close (count_checked 1).1)
@@ -402,7 +402,7 @@ theorem mixed_handoff_reachable : Path (Step false) (initial handoffRoster) (.re
       ((race_path [] overlap).append (.cons (.replacementReceipt (by decide +kernel)) (.cons (.replacedMember (by decide +kernel)) (.nil _))))))))))))
 
 theorem stale_upload_cannot_reserve (pages : List UploadPage) :
-    ¬ Step paged (.uploading pages [] false) (.transfer (pageGoals pages) GroupPushRecovery.start) := fun h => by
+    ¬ Step paged (.uploading pages [] false) (.transfer (pageGoals pages) TargetPushRecovery.start) := fun h => by
   cases h with | claimUpload ticket _ _ => simp [RosterAssembly.fresh_claim] at ticket
 
 theorem expiry_preserves_upload (stored rest : List UploadPage) :
@@ -418,17 +418,17 @@ theorem paged_terminal_path (gs : List Goal) (p : Path (Step true) (initial gs) 
 
 structure ReviewedRow where
   version : RosterAssembly.VersionedMember
-  member : Cancellation ⊕ NormalGroup.Contributor
+  member : Cancellation ⊕ ReviewedTransfer.Contributor
 
 def ReviewedRow.goal (r : ReviewedRow) : Goal := match r.member with | .inl _ => .cancel | .inr _ => .deliver
-def ReviewedRow.contributor (r : ReviewedRow) : Option NormalGroup.Contributor := match r.member with | .inl _ => none | .inr c => some c
+def ReviewedRow.contributor (r : ReviewedRow) : Option ReviewedTransfer.Contributor := match r.member with | .inl _ => none | .inr c => some c
 
 theorem reviewed_progress_terminal_path (rows : List ReviewedRow) (pages : List UploadPage)
-    (standing : ∀ c ∈ rows.filterMap ReviewedRow.contributor, NormalGroup.DeliveredMember c)
+    (standing : ∀ c ∈ rows.filterMap ReviewedRow.contributor, ReviewedTransfer.DeliveredMember c)
     (live : 0 < (rows.map ReviewedRow.goal).count .deliver)
     (frozen : pages.flatMap (fun page => page.members) = rows.map fun r => (r.version, r.goal))
     (ordered : Ordered pages) :
-    NormalGroup.reserveWithProgress true true (rows.filterMap ReviewedRow.contributor) = GroupPushRecovery.record .reserved ∧
+    ReviewedTransfer.reserveWithProgress true true (rows.filterMap ReviewedRow.contributor) = TargetPushRecovery.record .reserved ∧
       ∃ t, Path (Step true) (.review (rows.map ReviewedRow.goal) .sealed) t ∧
         outcomes t = some (rows.map ReviewedRow.goal) := by
   have count : (rows.filterMap ReviewedRow.contributor).length = (rows.map ReviewedRow.goal).count .deliver := by
@@ -437,7 +437,7 @@ theorem reviewed_progress_terminal_path (rows : List ReviewedRow) (pages : List 
     | nil => rfl
     | cons r _ ih => cases r with | mk _ m => cases m <;> simp [List.filterMap_cons, ReviewedRow.contributor, ReviewedRow.goal, ih]
   have nonempty : rows.filterMap ReviewedRow.contributor ≠ [] := fun empty => by rw [empty, List.length_nil] at count; omega
-  refine ⟨by rw [NormalGroup.progress_reserves _ nonempty standing]; decide +kernel, ?_⟩
+  refine ⟨by rw [ReviewedTransfer.progress_reserves _ nonempty standing]; decide +kernel, ?_⟩
   have goalEq : pageGoals pages = rows.map ReviewedRow.goal := by
     simpa [pageGoals, List.map_flatMap, List.map_map, Function.comp_def] using congrArg (List.map Prod.snd) frozen
   by_cases small : fits (rows.map ReviewedRow.goal)
@@ -448,17 +448,17 @@ theorem reviewed_progress_terminal_path (rows : List ReviewedRow) (pages : List 
     exact before (.cons start (.nil _)) (finish_upload [] pages (by simpa [goalEq] using live) (by simpa using ordered))
 
 theorem reviewed_roster_terminal_path (p : State) (rows : List ReviewedRow) (pages : List UploadPage)
-    (closedPlan : NormalGroup.closed p = true)
-    (standing : ∀ c ∈ rows.filterMap ReviewedRow.contributor, NormalGroup.DeliveredMember c)
+    (closedPlan : ReviewedTransfer.closed p = true)
+    (standing : ∀ c ∈ rows.filterMap ReviewedRow.contributor, ReviewedTransfer.DeliveredMember c)
     (live : 0 < (rows.map ReviewedRow.goal).count .deliver)
     (frozen : pages.flatMap (fun page => page.members) = rows.map fun r => (r.version, r.goal))
     (ordered : Ordered pages) :
-    NormalGroup.reserveGroup p (rows.filterMap ReviewedRow.contributor) = GroupPushRecovery.record .reserved ∧
+    ReviewedTransfer.reserveTarget p (rows.filterMap ReviewedRow.contributor) = TargetPushRecovery.record .reserved ∧
       ∃ t, Path (Step true) (.review (rows.map ReviewedRow.goal) .sealed) t ∧
         outcomes t = some (rows.map ReviewedRow.goal) := by
   have planned : (lookup "planned" p == some (boolV true)) = true :=
     (Bool.and_eq_true _ _ |>.mp (Bool.and_eq_true _ _ |>.mp closedPlan).1).1
-  change NormalGroup.reserveWithProgress (lookup "planned" p == some (boolV true)) (NormalGroup.closed p) _ = _ ∧ _
+  change ReviewedTransfer.reserveWithProgress (lookup "planned" p == some (boolV true)) (ReviewedTransfer.closed p) _ = _ ∧ _
   rw [planned, closedPlan]; exact reviewed_progress_terminal_path rows pages standing live frozen ordered
 
 theorem lift_terminal_path {σ : Type} (command : σ → σ → Prop) (project : σ → Board)
@@ -480,16 +480,16 @@ theorem lift_terminal_path {σ : Type} (command : σ → σ → Prop) (project :
   obtain ⟨b, result, hb⟩ := liftPath path a rfl
   exact ⟨b, result, by rw [read, hb, done]⟩
 
-theorem intent_alone_cannot_enter_inflight_race (s : GroupPushRecovery.Snapshot) :
+theorem intent_alone_cannot_enter_inflight_race (s : TargetPushRecovery.Snapshot) :
     ¬ Step paged (.transfer handoffRoster s) (.racing []) := fun h => by cases h
 
 theorem expiry_can_restart_then_complete :
-    Path (Step paged) (.wrap [some .prepared]) (.wrap [some .done]) :=
+    Path (Step paged) (.completion [some .prepared]) (.completion [some .done]) :=
   .cons (.holder (.first (.advance expired_checked.1))) <|
     .cons (.holder (.first (.advance expired_checked.2))) <|
-    .cons (.holder (.first (.advance wrap_checked.1))) <|
-    .cons (.holder (.first (.advance wrap_checked.2.1))) <|
-    .cons (.holder (.first (.advance wrap_checked.2.2.1))) (.nil _)
+    .cons (.holder (.first (.advance completion_checked.1))) <|
+    .cons (.holder (.first (.advance completion_checked.2.1))) <|
+    .cons (.holder (.first (.advance completion_checked.2.2.1))) (.nil _)
 
 theorem outcomes_eq_goals {b : Board} {gs : List Goal} (h : outcomes b = some gs) : gs = goals b := by
   cases b with
@@ -509,8 +509,8 @@ theorem outcomes_eq_goals {b : Board} {gs : List Goal} (h : outcomes b = some gs
       exact (List.eq_replicate_iff.mpr ⟨by simp, fun g hg =>
         let ⟨x, hx, hgx⟩ := List.mem_map.mp hg; hgx ▸ each x hx⟩).symm
     · contradiction
-  | wrap xs =>
-    let f : Option Wrap → Option Goal := fun | none => cancelledOutcome | some .done => if written then some .deliver else none | _ => none
+  | completion xs =>
+    let f : Option Completion → Option Goal := fun | none => cancelledOutcome | some .done => if written then some .deliver else none | _ => none
     change xs.mapM f = some gs at h
     have hcan : f none = some .cancel := by decide
     have hdel : f (some .done) = some .deliver := by decide
@@ -522,10 +522,10 @@ theorem outcomes_eq_goals {b : Board} {gs : List Goal} (h : outcomes b = some gs
       | none => cases hx : f x <;> simp [hx, hrest] at h
       | some rest =>
         cases x with
-        | none => simp [hcan, hrest] at h; subst h; simpa [goals, wrapGoal] using congrArg (Goal.cancel :: ·) (ih hrest)
+        | none => simp [hcan, hrest] at h; subst h; simpa [goals, completionGoal] using congrArg (Goal.cancel :: ·) (ih hrest)
         | some w =>
           cases w with
-          | done => simp [hdel, hrest] at h; subst h; simpa [goals, wrapGoal] using congrArg (Goal.deliver :: ·) (ih hrest)
+          | done => simp [hdel, hrest] at h; subst h; simpa [goals, completionGoal] using congrArg (Goal.deliver :: ·) (ih hrest)
           | _ => simp [f] at h
 
 theorem sealed_delivery_paths (gs : List Goal) (pages : List UploadPage)
@@ -542,7 +542,7 @@ theorem sealed_delivery_paths (gs : List Goal) (pages : List UploadPage)
     exact ⟨t, start, path, by simpa [goals, same] using out⟩
 
 theorem transfer_can_finish (gs : List Goal) :
-    ∃ t, Path (Step true) (.transfer gs GroupPushRecovery.start) t ∧ outcomes t = some gs :=
+    ∃ t, Path (Step true) (.transfer gs TargetPushRecovery.start) t ∧ outcomes t = some gs :=
   finish_transfer gs .initial
 
 def audited := [``outcomes_eq_goals, ``sealed_delivery_paths, ``transfer_can_finish, ``reviewed_roster_terminal_path, ``stale_upload_cannot_reserve, ``expiry_preserves_upload, ``send_prefix, ``paged_terminal_path, ``expiry_can_restart_then_complete, ``WorkflowRecords.other_archive_is_not_cancellation, ``WorkflowRecords.expired_checked,

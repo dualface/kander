@@ -56,17 +56,6 @@ theorem step_rollback (p : Params) (x : Card) (hc : x.col < 8) (toTodo owns : Bo
   kander_step_simp [enc, hc]
   cases toTodo <;> cases owns <;> ite_close
 
-theorem step_dispatchMove (p : Params) (x : Card) (authorized : Bool) :
-    step M p (enc x) ⟨"dispatchMove", [boolV authorized]⟩ =
-      if authorized = true ∧ x.col = 2 then some (enc { x with col := 2 }) else none := by
-  kander_step_simp [enc]
-
-theorem step_recover (p : Params) (x : Card) (cas blocked unbound settled : Bool) :
-    step M p (enc x) ⟨"recover", [boolV cas, boolV blocked, boolV unbound, boolV settled]⟩ =
-      if cas = true ∧ blocked = true ∧ unbound = true ∧ settled = true ∧ (x.col = 2 ∨ x.col = 3) then
-        some (enc { x with col := 2 }) else none := by
-  kander_step_simp [enc]
-
 def records (x : Card) (change : Nat) (decision : Bool) : Bool :=
   x.frozen && decision && !decide (change = 0)
 
@@ -86,19 +75,17 @@ theorem step_update (p : Params) (x : Card) (hd : x.dec ≤ p "maxDecision") (ch
   · kander_step_simp [enc, hch]
 
 theorem events_cases {ev : EventDecl} (h : ev ∈ M.events) :
-    ev = moveEvent ∨ ev = rollbackEvent ∨ ev = dispatchMoveEvent ∨ ev = recoverEvent ∨ ev = updateEvent := by
+    ev = moveEvent ∨ ev = rollbackEvent ∨ ev = updateEvent := by
   simpa [cardLifecycleMachine] using h
 
 theorem accepted_cases {p : Params} {s s' : State} {e : Event} (h : step M p s e = some s') :
     (∃ to m, e = ⟨"move", [enumV to, boolV m]⟩) ∨ (∃ t o, e = ⟨"rollback", [boolV t, boolV o]⟩) ∨
-      (∃ au, e = ⟨"dispatchMove", [boolV au]⟩) ∨
-      (∃ b1 b2 b3 b4, e = ⟨"recover", [boolV b1, boolV b2, boolV b3, boolV b4]⟩) ∨
       (∃ ch d, e = ⟨"update", [enumV ch, boolV d]⟩) := by
   obtain ⟨ev, args, hmem, hname, hb⟩ := accepted_event h
   obtain ⟨n, vs⟩ := e
   simp only at hname hb
   subst hname
-  rcases events_cases hmem with rfl | rfl | rfl | rfl | rfl <;> (unpack_bindArgs hb; close_accepted)
+  rcases events_cases hmem with rfl | rfl | rfl <;> (unpack_bindArgs hb; close_accepted)
 
 theorem move_accepted_iff (p : Params) (x : Card) (to : Nat) (m : Bool) :
     (step M p (enc x) ⟨"move", [enumV to, boolV m]⟩).isSome ↔ Table x.col to := by
@@ -122,23 +109,6 @@ theorem rollback_spec {p : Params} {x : Card} {s' : State} {toTodo owns : Bool} 
   obtain ⟨hg, rfl⟩ := ite_some h
   exact ⟨hg.1, hg.2.1, fun ht => by cases toTodo <;> simp_all, rfl⟩
 
-theorem dispatchMove_spec {p : Params} {x : Card} {s' : State} {au : Bool}
-    (h : step M p (enc x) ⟨"dispatchMove", [boolV au]⟩ = some s') :
-    au = true ∧ x.col = 2 ∧ s' = enc x := by
-  rw [step_dispatchMove] at h
-  obtain ⟨⟨h1, h2⟩, rfl⟩ := ite_some h
-  obtain ⟨c, fr, d, ex⟩ := x
-  simp only at h2; subst h2
-  exact ⟨h1, rfl, rfl⟩
-
-theorem recover_spec {p : Params} {x : Card} {s' : State} {cas blocked unbound settled : Bool}
-    (h : step M p (enc x) ⟨"recover", [boolV cas, boolV blocked, boolV unbound, boolV settled]⟩ = some s') :
-    cas = true ∧ blocked = true ∧ unbound = true ∧ settled = true ∧ (x.col = 2 ∨ x.col = 3) ∧
-      s' = enc { x with col := 2 } := by
-  rw [step_recover] at h
-  obtain ⟨hg, rfl⟩ := ite_some h
-  exact ⟨hg.1, hg.2.1, hg.2.2.1, hg.2.2.2.1, hg.2.2.2.2, rfl⟩
-
 theorem frozen_change {p : Params} {x : Card} {s' : State} {change : Nat} {decision : Bool}
     (hd : x.dec ≤ p "maxDecision") (hf : x.frozen = true) (hch : change ≠ 0)
     (h : step M p (enc x) ⟨"update", [enumV change, boolV decision]⟩ = some s') :
@@ -159,11 +129,9 @@ theorem frozen_change {p : Params} {x : Card} {s' : State} {change : Nat} {decis
 
 theorem decisions_only_update {p : Params} {x : Card} {s' : State} {e : Event} (hc : x.col < 8)
     (h : step M p (enc x) e = some s') (hu : e.name ≠ "update") : ∃ y : Card, s' = enc y ∧ y.dec = x.dec := by
-  rcases accepted_cases h with ⟨to, m, rfl⟩ | ⟨t, o, rfl⟩ | ⟨au, rfl⟩ | ⟨b1, b2, b3, b4, rfl⟩ | ⟨ch, d, rfl⟩
+  rcases accepted_cases h with ⟨to, m, rfl⟩ | ⟨t, o, rfl⟩ | ⟨ch, d, rfl⟩
   · rw [step_move] at h; obtain ⟨-, rfl⟩ := ite_some h; exact ⟨_, rfl, rfl⟩
   · rw [step_rollback p x hc] at h; obtain ⟨-, rfl⟩ := ite_some h; exact ⟨_, rfl, rfl⟩
-  · rw [step_dispatchMove] at h; obtain ⟨-, rfl⟩ := ite_some h; exact ⟨_, rfl, rfl⟩
-  · rw [step_recover] at h; obtain ⟨-, rfl⟩ := ite_some h; exact ⟨_, rfl, rfl⟩
   · exact absurd rfl hu
 
 structure Props (x : Card) : Prop where
@@ -187,7 +155,7 @@ theorem step_inv (p : Params) (s s' : State) (e : Event) (hi : Inv p s)
   obtain ⟨x, rfl, hcol, hd⟩ := shape hc
   obtain ⟨P1, P2, P3⟩ := hp x rfl
   intro y hy; subst hy
-  rcases accepted_cases h with ⟨to, m, rfl⟩ | ⟨t, o, rfl⟩ | ⟨au, rfl⟩ | ⟨b1, b2, b3, b4, rfl⟩ | ⟨ch, d, rfl⟩
+  rcases accepted_cases h with ⟨to, m, rfl⟩ | ⟨t, o, rfl⟩ | ⟨ch, d, rfl⟩
   · unpack_step step_move at h with htab
     cases hx : x.exc
     · refine ⟨fun _ => rfl, by simp, fun he => ?_⟩
@@ -200,12 +168,6 @@ theorem step_inv (p : Params) (s s' : State) (e : Event) (hi : Inv p s)
       cases hx : x.exc
       · rfl
       · have := P3 hx; omega
-    props_close
-  · obtain ⟨-, h2, hEq⟩ := dispatchMove_spec h
-    cases enc_inj hEq; exact ⟨P1, P2, P3⟩
-  · obtain ⟨-, -, -, -, h23, hEq⟩ := recover_spec h
-    cases enc_inj hEq
-    have hfr := P1 (by omega)
     props_close
   · unpack_step step_update p x hd at h with hg
     refine ⟨P1, fun hf => ?_, P3⟩

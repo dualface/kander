@@ -239,7 +239,7 @@ func TestExportProjectPublishedReviewClosureRoundTrip(t *testing.T) {
 	planID := "export-review-plan-1"
 	report := []byte("```kander-findings\n{\"FINDINGS\":[],\"NON_BLOCKING\":[]}\n```\n")
 	testassert.NoErr(t, projHandle.writeTx(t.Context(), func(tx *board.Tx) error {
-		plan := board.ReviewPlan{Schema: 1, PlanID: planID, Author: "coordinator", Basis: "export roundtrip", CWD: "/repo", TaskIDs: []string{t2ID}, Batches: []board.ReviewPlanBatch{{BatchID: batchID, TaskIDs: []string{t2ID}, Base: baseSHA, TargetCommit: targetSHA, Requirements: map[string]string{"PMQA": "required", "Security": "N/A: repo exception"}}}}
+		plan := board.ReviewPlan{Schema: 1, PlanID: planID, Author: "owner", Basis: "export roundtrip", CWD: "/repo", TaskIDs: []string{t2ID}, Batches: []board.ReviewPlanBatch{{BatchID: batchID, TaskIDs: []string{t2ID}, Base: baseSHA, TargetCommit: targetSHA, Requirements: map[string]string{"PMQA": "required", "Security": "N/A: repo exception"}}}}
 		if err := tx.CreateReviewPlanFull(plan, nil); err != nil {
 			return err
 		}
@@ -523,19 +523,17 @@ func TestExportCommandCLIAndJSON(t *testing.T) {
 	testassert.Eq(t, code, 2)
 }
 
-func TestExportProjectExcludedMemberStateFilterAndCompactedRunRoundTrip(t *testing.T) {
+func TestExportProjectCompactedRunRoundTrip(t *testing.T) {
 	t.Parallel()
 	dataDir, srv, p, proj, _, _ := seedExportServer(t)
 	defer func() { _ = srv.Close() }()
 
-	groupID := "20261216-export-excl-group"
 	mkMember := func(slug, title string) string {
 		t.Helper()
 		task, err := p.NewTask(t.Context(), "", api.NewTask{Type: "chore", Slug: slug, Title: title, Language: "en"})
 		testassert.NoErr(t, err)
 
 		ready := strings.ReplaceAll(task.Text, board.Placeholder, "Ready group member.")
-		ready = strings.Replace(ready, "- TASK_GROUP:\n", "- TASK_GROUP: "+groupID+"\n", 1)
 		ready = strings.Replace(ready, "## DISCUSSION", "## DISCUSSION\n\nSELF_REVIEW: PASS\nCARD_REVIEW: PASS\n", 1)
 		ready = strings.Replace(ready, "- SIZE: small\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: small\n- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n", 1)
 		task, err = p.PutDocument(t.Context(), "", task.TaskID, api.Document{Path: "spec.md", Text: ready, ExpectedRevision: task.Revision}, nil)
@@ -547,7 +545,6 @@ func TestExportProjectExcludedMemberStateFilterAndCompactedRunRoundTrip(t *testi
 
 		return task.TaskID
 	}
-	t1ID := mkMember("excl-member-one", "Excluded member one")
 	t2ID := mkMember("excl-member-two", "Excluded member two")
 
 	baseSHA := strings.Repeat("a", 40)
@@ -577,22 +574,19 @@ func TestExportProjectExcludedMemberStateFilterAndCompactedRunRoundTrip(t *testi
 		}
 		return proof
 	}
-	proof1 := startMember(t1ID, "exec-m1", false)
 	_ = startMember(t2ID, "exec-m2", true)
 
 	projHandle, err := srv.project(proj.ID)
 	testassert.NoErr(t, err)
 
-	planID := "joint-excl-plan-1"
-	batchID := "joint-excl-b1"
-	runID := "joint-excl-run-1"
+	planID := "ordinary-plan-1"
+	batchID := "ordinary-b1"
+	runID := "ordinary-run-1"
 	report := []byte("```kander-findings\n{\"FINDINGS\":[],\"NON_BLOCKING\":[]}\n```\n")
 	testassert.NoErr(t, projHandle.writeTx(t.Context(), func(tx *board.Tx) error {
-		return tx.CreateReviewPlanFull(board.ReviewPlan{Schema: 1, PlanID: planID, Author: "coordinator", Basis: "joint plan", CWD: "/repo", TaskIDs: []string{t1ID, t2ID}, Batches: []board.ReviewPlanBatch{{BatchID: batchID, TaskIDs: []string{t1ID, t2ID}, Base: baseSHA, TargetCommit: targetSHA, Requirements: map[string]string{"PMQA": "required", "Security": "N/A: repo exception"}}}}, nil)
+		return tx.CreateReviewPlanFull(board.ReviewPlan{Schema: 1, PlanID: planID, Author: "owner", Basis: "single review", CWD: "/repo", TaskIDs: []string{t2ID}, Batches: []board.ReviewPlanBatch{{BatchID: batchID, TaskIDs: []string{t2ID}, Base: baseSHA, TargetCommit: targetSHA, Requirements: map[string]string{"PMQA": "required", "Security": "N/A: repo exception"}}}}, nil)
 	}))
 
-	_, err = p.Move(t.Context(), "", t1ID, api.Move{State: "archived", Result: "cancelled", Reason: "dropped from batch", Decision: "user approved drop"}, &proof1)
-	testassert.NoErr(t, err)
 	testassert.NoErr(t, projHandle.writeTx(t.Context(), func(tx *board.Tx) error {
 		run, _, err := tx.PrepareReviewRunFull(board.ReviewInput{RunID: runID, BatchID: batchID, TaskIDs: []string{t2ID}, Role: "PMQA", Reviewer: "codex", ReportLanguage: "en", Base: baseSHA, Commit: targetSHA, CWD: "/repo"}, nil, nil, nil, map[string][]byte{"task-context.md": []byte("task context"), "review-context.md": []byte("review context")}, "2.0.0")
 		if err != nil {
@@ -608,35 +602,16 @@ func TestExportProjectExcludedMemberStateFilterAndCompactedRunRoundTrip(t *testi
 		return err
 	}))
 
-	t.Run("state-filtered export carries excluded archived member exclusion record", func(t *testing.T) {
-		outDir := filepath.Join(realTempDir(t), "state-review-excl")
-		res, err := ExportProject(t.Context(), ExportOptions{DataDir: dataDir, Project: proj.Name, Out: outDir, States: []string{"review"}})
-		testassert.NoErr(t, err)
-		testassert.Eq(t, res.TaskCount, 1)
-
-		exclFile := filepath.Join(outDir, ".kander", "groups", "00000000-review-archive-group", "exclusions", t1ID+".json")
-		_, err = os.Stat(exclFile)
-		testassert.NoErr(t, err, "excluded member exclusion record must be exported")
-
-		srv2, err := Open(Options{DataDir: realTempDir(t), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
-		testassert.NoErr(t, err)
-
-		defer func() { _ = srv2.Close() }()
-		imported, err := srv2.Import("excl-roundtrip", "", outDir)
-		testassert.NoErr(t, err)
-		testassert.Eq(t, imported.Tasks, 1)
-	})
-
 	t.Run("compacted review run receipt round-trips without missing original errors", func(t *testing.T) {
 		testassert.NoErr(t, projHandle.writeTx(t.Context(), func(tx *board.Tx) error {
-			if err := tx.AssignReviewFindings(board.ReviewAssignment{RunID: runID, BatchID: batchID, Author: "coordinator", Basis: "no findings", Items: map[string][]string{}}); err != nil {
+			if err := tx.AssignReviewFindings(board.ReviewAssignment{RunID: runID, BatchID: batchID, Author: "owner", Basis: "no findings", Items: map[string][]string{}}); err != nil {
 				return err
 			}
 			agg, err := tx.ReadReviewBatchView(batchID)
 			if err != nil {
 				return err
 			}
-			closeReq := board.ReviewCloseRequest{BatchID: batchID, ExpectedRevision: agg.Batch.Revision, ViewHash: board.ReviewViewDigest(agg), Author: "coordinator", Roles: map[string]board.ReviewRoleConclusion{"PMQA": {RunID: runID, PassedAt: targetSHA, Basis: "no findings"}}, Opinions: []board.ReviewOpinion{{Author: "verifier", Basis: "verified"}}}
+			closeReq := board.ReviewCloseRequest{BatchID: batchID, ExpectedRevision: agg.Batch.Revision, ViewHash: board.ReviewViewDigest(agg), Author: "owner", Roles: map[string]board.ReviewRoleConclusion{"PMQA": {RunID: runID, PassedAt: targetSHA, Basis: "no findings"}}, Opinions: []board.ReviewOpinion{{Author: "verifier", Basis: "verified"}}}
 			edges, _, err := board.ReviewClosureEdges(agg, closeReq)
 			if err != nil {
 				return err

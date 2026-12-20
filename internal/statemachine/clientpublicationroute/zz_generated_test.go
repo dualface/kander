@@ -8,16 +8,14 @@ import (
 	"github.com/dualface/kander/v2/internal/statemachine/vectortest"
 )
 
-var phaseNames = [PhaseCount]string{"initial", "eligible", "direct", "denied", "replayed", "coordinator", "joint", "frozen", "recorded", "prepared", "waiting"}
+var phaseNames = [PhaseCount]string{"initial", "direct", "denied", "replayed"}
 
 var vectorParams = []Params{
 	{},
 }
 
 var vectorEvents = []Event{
-	Single{Direct: true, Coordinator: true}, Single{Coordinator: true, Stale: true},
-	Single{Coordinator: true, Disposition: true}, Single{Stale: true}, Replay{}, Choose{Coordinator: true}, Choose{},
-	Freeze{}, Record{}, Prepare{}, Prepare{Published: true}, Member{Pending: true}, Member{},
+	Single{}, Single{Stale: true}, Single{Direct: true}, Single{Direct: true, Stale: true}, Replay{},
 }
 
 func encodeParams(p Params) string {
@@ -33,27 +31,15 @@ func encodeState(s State) string {
 func encodeEvent(e Event) string {
 	switch ev := e.(type) {
 	case Single:
-		return vectortest.Event("single", "direct", vectortest.Bool(ev.Direct), "coordinator", vectortest.Bool(ev.Coordinator), "stale", vectortest.Bool(ev.Stale), "disposition", vectortest.Bool(ev.Disposition))
+		return vectortest.Event("single", "direct", vectortest.Bool(ev.Direct), "stale", vectortest.Bool(ev.Stale))
 	case Replay:
 		return vectortest.Event("replay")
-	case Choose:
-		return vectortest.Event("choose", "coordinator", vectortest.Bool(ev.Coordinator))
-	case Freeze:
-		return vectortest.Event("freeze")
-	case Record:
-		return vectortest.Event("record")
-	case Prepare:
-		return vectortest.Event("prepare", "published", vectortest.Bool(ev.Published))
-	case Member:
-		return vectortest.Event("member", "pending", vectortest.Bool(ev.Pending))
 	}
 	return "null"
 }
 
 func encodeQueries(s State, p Params) string {
-	return vectortest.Object(
-		"canSubmit", vectortest.Bool(CanSubmit(s, p)),
-	)
+	return vectortest.Object()
 }
 
 func TestVectors(t *testing.T) {

@@ -59,7 +59,7 @@ func cardOfTask(task api.Task, local bool, now time.Time) Card {
 	summary := board.TaskSummaryOf(entry, task.Text)
 	item := api.TaskSummary{
 		Revision: task.Revision, TaskID: task.TaskID, Title: summary.Title, State: task.State, Kind: summary.Kind, Type: summary.Type,
-		Difficulty: summary.Difficulty, Risk: summary.Risk, Scale: summary.Scale, TaskGroup: summary.TaskGroup, Owner: summary.Owner,
+		Difficulty: summary.Difficulty, Risk: summary.Risk, Scale: summary.Scale, Owner: summary.Owner,
 		Submitter: summary.Submitter, Request: summary.Request, Assignee: summary.Assignee, DecisionMode: summary.DecisionMode,
 		CreatedAt: summary.CreatedAt, StartedAt: summary.StartedAt, CompletedAt: summary.CompletedAt, Time: summary.Time, Result: summary.Result,
 		Claim: task.Claim, Flow: task.Flow,

@@ -79,79 +79,6 @@ func TestMemberReceiptReferencesItsImmutableConfirmation(t *testing.T) {
 	check(true)
 }
 
-func TestClosedTargetMismatchFormatting(t *testing.T) {
-	t.Parallel()
-	closed := strings.Repeat("a", 40)
-	requested := strings.Repeat("b", 40)
-
-	t.Run("non_closed_status_reports_plan_not_closed_remedy", func(t *testing.T) {
-		msg := closedTargetMismatch("20261207-m1-task", "20261207-g-group", board.ReviewProgress{Status: "pending", PlanID: "plan-open", PlanMembers: []string{"20261207-m1-task", "20261207-m2-task"}, PlanTarget: closed}, requested)
-
-		for _, want := range []string{
-			"integration requires the closed review target " + closed + " of member 20261207-m1-task; the request names " + requested + " (review status pending)",
-			"review plan plan-open (members: 20261207-m1-task, 20261207-m2-task; closed target: " + closed + ")",
-			"this plan is not closed yet; finish and close its open batches",
-		} {
-			testassert.Contains(t, msg, want, "missing %q in %q", want, msg)
-		}
-	})
-
-	t.Run("rebind_cycles_reports_rebind_remedy", func(t *testing.T) {
-		msg := closedTargetMismatch("20261207-m1-task", "20261207-g-group", board.ReviewProgress{Status: "requirements-needed", PlanID: "plan-rebind", PlanMembers: []string{"20261207-m1-task", "20261207-m2-task"}, PlanTarget: closed, RebindCycles: map[string]string{"20261207-m2-task": "cycle-2"}}, requested)
-		for _, want := range []string{"(review status requirements-needed)", "review plan plan-rebind", "rebind with `rebind_cycles` from `kander review progress`"} {
-			testassert.Contains(t, msg, want, "missing %q in %q", want, msg)
-		}
-	})
-
-	t.Run("standalone_closed_mismatch_omits_group_only_remedies", func(t *testing.T) {
-		msg := closedTargetMismatch("20261207-solo-task", "", board.ReviewProgress{Status: "closed", PlanID: "plan-solo", PlanMembers: []string{"20261207-solo-task"}, PlanTarget: closed}, requested)
-
-		for _, want := range []string{"review plan plan-solo (members: 20261207-solo-task; closed target: " + closed + ")", "rerun delivery with commit " + closed, "kander review extend-plan"} {
-			testassert.Contains(t, msg, want, "missing %q in %q", want, msg)
-		}
-		for _, forbid := range []string{"review status", "group delivery", "snippets/failure-recovery.md"} {
-			testassert.NotContains(t, msg, forbid, "unexpected %q in %q", forbid, msg)
-		}
-	})
-}
-
-func TestCoordinatorAuthorityRequiresAnExactDistinctLiveSet(t *testing.T) {
-	t.Parallel()
-	const a = "20261208-first-task"
-	const b = "20261208-second-task"
-	basis := holder{basis: &coordinatorBasis{members: api.CoordinatorBasis{{TaskID: a, Revision: 1, Generation: 1}, {TaskID: b, Revision: 1, Generation: 1}}}}
-
-	stop := errors.New("reached authoritative card reader")
-	for _, tc := range []struct {
-		name  string
-		live  []string
-		reads int
-	}{
-		{"missing", []string{a}, 0},
-		{"duplicate", []string{a, a}, 0},
-		{"unexpected", []string{a, "20261208-third-task"}, 0},
-		{"exact in reverse order", []string{b, a}, 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			reads := 0
-			read := func(string) (board.Snapshot, error) {
-				reads++
-				return board.Snapshot{}, stop
-			}
-			_, err := new(project).coordinatorAuthority(nil, "review-plan", tc.live, basis, read, nil)
-			testassert.Eq(t, reads, tc.reads, "read %d cards, want %d", reads, tc.reads)
-
-			if tc.reads == 1 {
-				testassert.ErrIs(t, err, stop, "unexpected reader result: %v", err)
-
-				return
-			}
-			var failure *api.Error
-			testassert.False(t, !errors.As(err, &failure) || failure.Code != api.CodeEvidenceIncomplete, "expected scope refusal, got %v", err)
-		})
-	}
-}
-
 func openReceiptUnitProject(t *testing.T) *project {
 	t.Helper()
 	dir := FastTempDir(t)
@@ -199,34 +126,23 @@ func scopedReceiptPath(operation, key, token string) string {
 	return receiptScope{key: key, holder: holderDigest(holder{token: token})}.receipt(operation).key()
 }
 
-func legacyReceiptPath(key string) string { return legacyReceipt(key).key() }
-
 func TestRequestShapeAcceptsAndRefuses(t *testing.T) {
 	t.Parallel()
-	wrapUp := &board.DispatchInput{ID: "d", Kind: "wrap-up"}
-	syncDispatch := &board.DispatchInput{ID: "d", Kind: "sync"}
-	valid := func(kind string, dispatch *board.DispatchInput) api.NewCollabRequest {
-		return api.NewCollabRequest{Kind: kind, Message: "hello", FromClient: "host-a", Dispatch: dispatch}
+	valid := func(kind string) api.NewCollabRequest {
+		return api.NewCollabRequest{Kind: kind, Message: "hello", FromClient: "host-a"}
 	}
 	cases := []struct {
 		name    string
 		input   api.NewCollabRequest
 		refused string
 	}{
-		{"note", valid(api.RequestNote, nil), ""},
-		{"wrap-up", valid(api.RequestWrapUp, wrapUp), ""},
-		{"fix", valid(api.RequestFix, nil), ""},
-		{"sync", valid(api.RequestSync, nil), ""},
-		{"review", valid(api.RequestReview, nil), ""},
-		{"stop", valid(api.RequestStop, nil), ""},
-		{"sync dispatch", valid(api.RequestSync, syncDispatch), ""},
-		{"fix kind of a sync dispatch", valid(api.RequestFix, syncDispatch), ""},
-
-		{"legacy wrap-up proposal", valid(api.RequestSync, wrapUp), ""},
-		{"note with dispatch", valid(api.RequestNote, syncDispatch), "a note request carries no dispatch"},
-		{"wrap-up without dispatch", valid(api.RequestWrapUp, nil), "a wrap-up request needs a wrap-up dispatch"},
-		{"wrap-up with sync dispatch", valid(api.RequestWrapUp, syncDispatch), "a wrap-up request needs a wrap-up dispatch"},
-		{"unknown kind", valid("surprise", nil), `unknown request kind "surprise"`},
+		{"note", valid(api.RequestNote), ""},
+		{"review", valid(api.RequestReview), ""},
+		{"stop", valid(api.RequestStop), ""},
+		{"retired fix", valid("fix"), `unknown request kind "fix"`},
+		{"retired sync", valid("sync"), `unknown request kind "sync"`},
+		{"retired wrap-up", valid("wrap-up"), `unknown request kind "wrap-up"`},
+		{"unknown kind", valid("surprise"), `unknown request kind "surprise"`},
 		{"empty message", api.NewCollabRequest{Kind: api.RequestNote, Message: " \t\n", FromClient: "host-a"}, "request needs a message"},
 		{"long message", api.NewCollabRequest{Kind: api.RequestNote, Message: strings.Repeat("a", api.MaxRequestMessage+1), FromClient: "host-a"}, "request message exceeds 64 KiB"},
 		{"bad client", api.NewCollabRequest{Kind: api.RequestNote, Message: "hello", FromClient: "bad client"}, "request needs a valid client identity"},

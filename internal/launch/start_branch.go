@@ -3,6 +3,7 @@ package launch
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
@@ -35,11 +36,8 @@ func startBranch(cfg *config.Config, text string, snapshot *api.BranchSnapshot) 
 	if target == "main" && mainline == "develop" {
 		return "", launchError("launch.start_base_main_in_develop_mode")
 	}
-	if group := taskGroupFrom(text); group != "" {
-		if !board.ValidTaskGroup(group) {
-			return "", launchError("launch.start_base_group_invalid", group)
-		}
-		return "group/" + group, nil
+	if board.TaskGroupFrom(text) != "" || strings.HasPrefix(target, "group/") {
+		return "", launchError("retirement.closed")
 	}
 	if target == "" {
 		return mainline, nil
@@ -58,13 +56,5 @@ func branchSnapshotOf(ctx context.Context, session *remote.Session, task api.Tas
 	if task.Claim != nil && task.Claim.BranchSnapshot != nil {
 		return task.Claim.BranchSnapshot, nil
 	}
-	group := taskGroupFrom(task.Text)
-	if group == "" || !board.ValidTaskGroup(group) {
-		return nil, nil
-	}
-	view, err := session.Project.Group(ctx, group)
-	if err != nil || view.Claim == nil {
-		return nil, err
-	}
-	return view.Claim.BranchSnapshot, nil
+	return nil, nil
 }

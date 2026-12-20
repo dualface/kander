@@ -76,7 +76,7 @@ func okFinalize() reviewrun.Finalize {
 func TestReviewRunEntrancesRefineKernel(t *testing.T) {
 	t.Parallel()
 	root := memBoard(t)
-	ids := []string{gateCard(t, root, "run-kernel-a"), gateCard(t, root, "run-kernel-b")}
+	ids := []string{gateCard(t, root, "run-kernel-a")}
 	gatePlan(t, root, ids, archiveRequirements())
 	input := archiveInput(ids, "kernel-run", "PMQA")
 	prepare := func(in ReviewInput, files map[string][]byte) func() error {
@@ -187,7 +187,7 @@ func TestReviewRunStructuredReportFailureRefinesKernel(t *testing.T) {
 func TestReviewRunPublicationRefinesKernel(t *testing.T) {
 	t.Parallel()
 	root := memBoard(t)
-	ids := []string{gateCard(t, root, "pub-kernel-stays"), gateCard(t, root, "pub-kernel-leaves")}
+	ids := []string{gateCard(t, root, "pub-kernel-stays")}
 	gatePlan(t, root, ids, archiveRequirements())
 	testassert.NoErr(t, testassert.ErrOf3(PrepareReviewRun(root, archiveInput(ids, "pub-kernel", "PMQA"), nil, nil, archiveOriginals(), "test")))
 
@@ -206,8 +206,7 @@ func TestReviewRunPublicationRefinesKernel(t *testing.T) {
 	run.LaunchStatus, run.ExecutionStatus = "started", "ok"
 	testassert.NoErr(t, testassert.ErrOf(FinalizeReviewRun(root, run, structuredReport(emptyFindings()))))
 
-	deadEndExit(t, root, ids[1], "archived")
-	events := map[string]reviewrun.Event{ids[0]: stageFacts, ids[1]: reviewrun.Skip{SameInput: true, GroupOk: true, Excluded: true}}
+	events := map[string]reviewrun.Event{ids[0]: stageFacts}
 
 	refineRun(t, root, "pub-kernel", ids, events, func() error {
 		_, failures, err := PublishReviewRun(root, "pub-kernel")
@@ -216,9 +215,9 @@ func TestReviewRunPublicationRefinesKernel(t *testing.T) {
 		return err
 	})
 	states := runStates(t, root, "pub-kernel", ids)
-	testassert.False(t, !states[ids[0]].Published || states[ids[0]].Skipped || !states[ids[1]].Published || !states[ids[1]].Skipped, "%+v", states)
+	testassert.False(t, !states[ids[0]].Published || states[ids[0]].Skipped, "%+v", states)
 
-	again := map[string]reviewrun.Event{ids[0]: reviewrun.Verify{SameInput: true, GroupOk: true, Integrity: true, Verified: true}, ids[1]: reviewrun.PassSkipped{SameInput: true, GroupOk: true}}
+	again := map[string]reviewrun.Event{ids[0]: reviewrun.Verify{SameInput: true, GroupOk: true, Integrity: true, Verified: true}}
 
 	refineRun(t, root, "pub-kernel", ids, again, func() error {
 		_, failures, err := PublishReviewRun(root, "pub-kernel")
@@ -236,7 +235,7 @@ func TestReviewRunPublicationRefinesKernel(t *testing.T) {
 func TestReviewRunAtomicPublicationRefinesKernel(t *testing.T) {
 	t.Parallel()
 	root := memBoard(t)
-	ids := []string{gateCard(t, root, "atomic-kernel-stays"), gateCard(t, root, "atomic-kernel-leaves")}
+	ids := []string{gateCard(t, root, "atomic-kernel-stays")}
 	gatePlan(t, root, ids, archiveRequirements())
 	testassert.NoErr(t, testassert.ErrOf3(PrepareReviewRun(root, archiveInput(ids, "atomic-kernel", "PMQA"), nil, nil, archiveOriginals(), "test")))
 
@@ -246,8 +245,7 @@ func TestReviewRunAtomicPublicationRefinesKernel(t *testing.T) {
 	run.LaunchStatus, run.ExecutionStatus = "started", "ok"
 	testassert.NoErr(t, testassert.ErrOf(FinalizeReviewRun(root, run, structuredReport(emptyFindings()))))
 
-	deadEndExit(t, root, ids[1], "archived")
-	events := map[string]reviewrun.Event{ids[0]: reviewrun.Stage{SameInput: true, GroupOk: true, MemberOk: true, Integrity: true}, ids[1]: reviewrun.Skip{SameInput: true, GroupOk: true, Excluded: true}}
+	events := map[string]reviewrun.Event{ids[0]: reviewrun.Stage{SameInput: true, GroupOk: true, MemberOk: true, Integrity: true}}
 
 	refineRun(t, root, "atomic-kernel", ids, events, func() error {
 		_, err := PublishReviewRunAtomic(root, "atomic-kernel")

@@ -82,7 +82,7 @@ func evidenceSchemaDocs() map[string]map[string]schemaMeta {
 		"rebind_cycles", "sync_targets", "retarget_batches",
 		"retarget_batches.<key>.previous_base", "retarget_batches.<key>.previous_target",
 		"retarget_batches.<key>.base", "retarget_batches.<key>.target",
-		"add_members", "drop_batches", "release_obligation", "release_obligation.task_ids",
+		"drop_batches", "release_obligation", "release_obligation.task_ids",
 		"decision", "batch", "policy_revision",
 	)
 	addResolveBatchRequestDocs(extendPlan, "resolve_batch")
@@ -104,7 +104,7 @@ func evidenceSchemaDocs() map[string]map[string]schemaMeta {
 	mapLegacy := map[string]schemaMeta{
 		"run_id":                                     {required: true, description: "Review run ID of the legacy unstructured report being mapped."},
 		"report_hash":                                {required: true, description: "SHA-256 hex digest of the stored review report."},
-		"author":                                     {required: true, description: "Human or orchestrator identity attesting the mapping."},
+		"author":                                     {required: true, description: "Identity attesting the mapping."},
 		"basis":                                      {required: true, description: "Explanation and basis for mapping the legacy report."},
 		"complete":                                   {required: true, values: "true", description: "Attestation that every finding in the legacy report is mapped."},
 		"findings":                                   {required: true, description: "Structured findings mapped from the legacy report."},
@@ -146,7 +146,6 @@ func evidenceSchemaDocs() map[string]map[string]schemaMeta {
 	}
 	addReq(disposition, "record_id", "run_id", "finding_id", "batch_id", "task_id", "author", "report_hash", "original", "basis")
 	addOpt(disposition,
-		"authorization", "authorization.dispatch_id", "authorization.epoch",
 		"submitted_revision", "previous_record_id", "recorded_at", "fix_commit", "verification",
 		"waiver", "waiver.decision", "waiver.sent_at", "waiver.timeout_at",
 		"withdrawal", "withdrawal.exclusion_id", "withdrawal.decision",

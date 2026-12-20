@@ -96,12 +96,6 @@ func makeReady(t *testing.T, path string) {
 	writeCardSpec(t, path, text)
 }
 
-func setBranch(t *testing.T, path string) {
-	t.Helper()
-	text := strings.Replace(readCardSpec(t, path), "- TASK_BRANCH:\n", "- TASK_BRANCH: task-branch\n", 1)
-	writeCardSpec(t, path, text)
-}
-
 func envConfig(agent, launcher string, agents map[string]string) *config.Config {
 	cfg := config.DefaultConfig()
 	cfg.WelcomeComplete = true

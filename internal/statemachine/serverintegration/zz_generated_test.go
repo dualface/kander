@@ -78,16 +78,7 @@ var vectorEvents = []Event{
 	Completion{Closed: true, Member: true, PlanIsCommit: true}, Completion{Closed: true, PlanNA: true, NoDelivery: true},
 	Completion{PlanNA: true, NoDelivery: true, Member: true, PlanIsCommit: true},
 	Completion{Closed: true, PlanIsCommit: true}, Completion{Closed: true, EmptyRange: true, NoDelivery: true},
-	Completion{Closed: true, EmptyRange: true}, Completion{EmptyRange: true, NoDelivery: true}, WrapUp{NotRequired: true},
-	WrapUp{IdGiven: true, IdMatch: true, Igen: 1, SrcMatch: true, TgtMatch: true, CwdMatch: true, Member: true, Closed: true, PlanIsSrc: true, ReviewIsSrc: true},
-	WrapUp{IdGiven: true, IdMatch: true, Igen: 2, SrcMatch: true, TgtMatch: true, CwdMatch: true, Member: true, Closed: true, PlanIsSrc: true, ReviewIsSrc: true},
-	WrapUp{IdMatch: true, Igen: 1, SrcMatch: true, TgtMatch: true, CwdMatch: true, Member: true, Closed: true, PlanIsSrc: true, ReviewIsSrc: true},
-	WrapUp{IdGiven: true, IdMatch: true, SrcMatch: true, TgtMatch: true, CwdMatch: true, Member: true, Closed: true, PlanIsSrc: true, ReviewIsSrc: true},
-	WrapUp{IdGiven: true, Igen: 1, SrcMatch: true, TgtMatch: true, CwdMatch: true, Member: true, Closed: true, PlanIsSrc: true, ReviewIsSrc: true},
-	WrapUp{IdGiven: true, IdMatch: true, Igen: 1, TgtMatch: true, CwdMatch: true, Member: true, Closed: true, PlanIsSrc: true, ReviewIsSrc: true},
-	WrapUp{IdGiven: true, IdMatch: true, Igen: 1, SrcMatch: true, TgtMatch: true, CwdMatch: true, Closed: true, PlanIsSrc: true, ReviewIsSrc: true},
-	WrapUp{IdGiven: true, IdMatch: true, Igen: 1, SrcMatch: true, TgtMatch: true, CwdMatch: true, Member: true, Closed: true, PlanIsSrc: true},
-	Expire{}, Startup{},
+	Completion{Closed: true, EmptyRange: true}, Completion{EmptyRange: true, NoDelivery: true}, Expire{}, Startup{},
 }
 
 func encodeParams(p Params) string {
@@ -140,8 +131,6 @@ func encodeEvent(e Event) string {
 		return vectortest.Event("guardRelease", "hdr", vectortest.Bool(ev.Hdr), "g", vectortest.Uint(ev.G), "tg", vectortest.Uint(ev.Tg), "client", vectortest.Bool(ev.Client), "ticket", vectortest.Bool(ev.Ticket))
 	case Completion:
 		return vectortest.Event("completion", "closed", vectortest.Bool(ev.Closed), "planNA", vectortest.Bool(ev.PlanNA), "emptyRange", vectortest.Bool(ev.EmptyRange), "noDelivery", vectortest.Bool(ev.NoDelivery), "member", vectortest.Bool(ev.Member), "planIsCommit", vectortest.Bool(ev.PlanIsCommit))
-	case WrapUp:
-		return vectortest.Event("wrapUp", "notRequired", vectortest.Bool(ev.NotRequired), "idGiven", vectortest.Bool(ev.IdGiven), "idMatch", vectortest.Bool(ev.IdMatch), "igen", vectortest.Uint(ev.Igen), "srcMatch", vectortest.Bool(ev.SrcMatch), "tgtMatch", vectortest.Bool(ev.TgtMatch), "cwdMatch", vectortest.Bool(ev.CwdMatch), "member", vectortest.Bool(ev.Member), "closed", vectortest.Bool(ev.Closed), "planIsSrc", vectortest.Bool(ev.PlanIsSrc), "reviewIsSrc", vectortest.Bool(ev.ReviewIsSrc))
 	case Expire:
 		return vectortest.Event("expire")
 	case Startup:

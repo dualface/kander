@@ -35,7 +35,6 @@ Every active task card must go through an explicit review plan before moving to 
 
 ---
 
-
 ### Rejection grounds and the residual ledger
 
 An author record with the status `rejected` may name its ground: `ground: factual` when the finding is wrong, `ground: scope` when it may be right but is not this card's to fix. The field is refused on any other status. When the card enters `done`, the same transaction copies its findings whose latest record is `unverifiable`, `waived`, `deferred`, or `rejected` with `ground: scope` into the project's residual ledger, and a card started after the ledger's activation needs its completion record (`kander residual record`) before `move done`; see [Distributed server](distributed-server.md#residual-ledger).
@@ -67,9 +66,9 @@ Supply an absolute worktree path as the CWD argument. The client resolves symlin
   "schema": 1,
   "sealed": true,
   "plan_id": "implementation-cycle",
-  "author": "coordinator",
+  "author": "executor",
   "basis": "confirmed task and this repository's AGENTS.md",
-  "cwd": "/absolute/group-worktree",
+  "cwd": "/absolute/task-worktree",
   "report_language": "zh-CN",
   "task_ids": ["20260907-example-task"],
   "batches": [{
@@ -99,15 +98,13 @@ When `kander move <id> working --owner <agent> --decision <reference>` changes `
 {
   "plan_id": "implementation-cycle",
   "expected_revision": 1,
-  "author": "coordinator",
-  "basis": "user designated a new OWNER; all review obligations of the whole group are retained",
+  "author": "executor",
+  "basis": "user designated a new OWNER; all review obligations of the card are retained",
   "rebind_cycles": {"20260907-example-task": "<current cycle digest returned by progress>"}
 }
 ```
 
 A rebind after every batch of the member closed starts a cycle no batch reviews. The plan records in `cycle_batch_from` the position of the first batch that can review the new cycle: the first open batch of the member, or the end of the plan. With no batch from that position on, `kander move <id> done` refuses, so dropping that open batch owes the batch again: `kander review progress` lists `cycle-batch:<task-id>` under `pending` and the action `append-cycle-batch` with `task_id`. Append one batch with `extend-plan` and `batch`. A sealed plan accepts this batch only when it names such a member, and the batch stays subject to the ordinary chain rules: `previous_batch_id` is the last batch, and `base` equals its closed target. The batch can run a review, or it can use the explicit N/A path with every role `N/A: <reason and rule basis>`. A rebind while a batch of the member is open owes no new batch as long as that batch stays in the plan, because it closes in the new cycle.
-
-A member in `done/` stays as it was: a later batch of another member, an open batch that does not name it, and the rebind of another member do not change its `check`, its coordinator mirror, or its completed wrap-up, which stays bound to the plan end of its day.
 
 ### Cycle Binding of Runs
 
@@ -129,33 +126,9 @@ Dropping a batch with a `required` role does not end that review. The plan recor
 - Both `decision` values stay in `plan-history`. As with `--decision`, Kander cannot verify that the user gave them. Neither ends a recovery obligation or the batch a new cycle owes.
 - The plan also records in `dropped_roles`, per member, the roles every dropped batch required of it. This record stays after a `decision`, a release, or a later batch, because a reset voids the review evidence. A reset of the member adds these roles to its recovery obligation, so the result does not depend on the order of the drop and the reset.
 
-### Recovery With No Plan
+### Archived records
 
-`kander coordinator recover` on a member with no plan writes `recovery-reviews/<task-id>.json` with an empty `plan_id`. The record takes its roles from the plan created later, and it keeps the roles a later drop takes out of that plan, also with a `decision`.
-
-- With at least one role, every role needs a closed batch that names the member and requires the role, and its conclusion run must be a run of the current cycle. N/A does not count, and `release_obligation` is refused.
-- With no role, the plan is all N/A, and `kander move <id> done` refuses until `release_obligation` with `{"kind": "recovery", "task_ids": [...]}` and a `decision` records the user decision. That decision stays in the record and in `plan-history`. A required batch appended instead also discharges the record, and a sealed plan accepts that batch.
-
-A reset of a member that has a plan keeps its existing rules: the record names the plan roles and the member's `dropped_roles`, and only a closed batch from its position on discharges it. `release_obligation` does not apply to it.
-
-While a recovery is owed, `kander review progress` lists `recovery-review:<member>` and one `recovery-role:<member>/<role>` for each role still missing. `kander move <id> done` refuses with the same items.
-
-A recovery binds its member. A member in `done/`, or one that moved from `done/` into `archived/`, passed the gate with that recovery discharged and can take no new batch. So `kander review progress` lists neither a recovery nor `append-cycle-batch` for it, and a role a later batch of another member adds to the plan does not block that other member.
-
-### Member Exclusion
-
-A task group can receive new members after all its previous members have been archived. Before archive cleanup removes a grouped member's exclusion, it copies that exclusion into the member's prune receipt. Review and integration can then verify the recorded withdrawal after the service restarts or the group grows.
-
-On boards cleaned by an earlier version, startup can recover the original exclusion from a retained, committed archive transaction. The archived card, revision, operation, decision and exclusion must agree. If both the evidence and the transaction have expired, recovery requires an independent copy of the original evidence.
-
-A `kander move` into `archived/` or `trash/` of a plan or task group member writes `exclusions/<task-id>.json` in the same transaction: exclusion ID, plan, task group, source and target state, result, cycle, reason, and decision reference. Only that move writes the record, and neither state has a way back, so an exclusion cannot be forged to escape a review. A move from `done/` into `archived/` writes none. A move from `done/` into `trash/` does, because the card no longer counts as delivered.
-
-- Plan, batch, closure, assignment, interpretation, and legacy-map writes skip the copies of excluded members and of every archived member, and the validators stop comparing those copies. A copy that exists stays as it is.
-- The seal skips an excluded member: it needs no batch, because a batch can never name it again, and the other members can still seal the plan. This holds for a member that joined with `add_members` and for one the plan named at creation, whether or not any batch named it before it left.
-- Only an excluded member is exempt from the gate. Its cycle needs no rebind, and completion covers the other members. A member archived after `done/` keeps its facts and has no exemption; it only stops owing a recovery (see "Recovery With No Plan").
-- A new run names the batch members that remain. A run prepared before the exclusion takes no copy on the excluded member (`skipped_members`) and settles for the others; a same-ID retry keeps the members of that run. A batch with no member left does not close: the chain continues over it, and wrap-up evidence ends at the last batch with a member. It blocks the other members only through the `withdrawn` records it owes.
-- An assigned finding of an excluded member blocks aggregation, advance, and closure until it has a `withdrawn` record (see "Status Lifecycle"). A finding with no record, or whose latest status is `confirmed` or `unverifiable`, is owed; a latest status of `fixed`, `rejected`, `deferred`, `waived`, or `withdrawn` is not. In a batch with no member left, each such finding blocks `kander move <id> done` of the other members until the record is written. The record needs no closure of that batch. A card already in `done/` stays valid when another member leaves later. A new assignment refuses an excluded member, so a finding of such a batch that was never assigned needs no record and blocks nothing.
-- `kander coordinator reconcile` accepts a terminal member only from what the move wrote. A member archived with `RESULT: completed` needs `FINISHED_AT`, the fact of `done/`. A member with a stored execution chain needs an exclusion whose state, result, and cycle match the card. A member with no stored chain keeps the result check alone.
+The executor owns the plan for one task. Historical multi-card evidence stays read-only. Termination preserves the exclusion record and any unresolved evidence until the archive rules permit pruning. See [Review evidence](review-evidence.md).
 
 ### Incremental Multi-Batch Planning
 
@@ -168,7 +141,7 @@ For multi-step delivery:
 {
   "plan_id": "implementation-cycle",
   "expected_revision": 1,
-  "author": "coordinator",
+  "author": "executor",
   "basis": "previous batch is closed; accepting the next batch's delivery",
   "seal": true,
   "batch": {
@@ -211,7 +184,7 @@ A wrong `base` or `target_commit` normally cannot be repaired: `drop_batches` mu
 {
   "plan_id": "implementation-cycle",
   "expected_revision": 2,
-  "author": "coordinator",
+  "author": "executor",
   "basis": "the target was the commit before the tested one",
   "retarget_batches": {
     "batch-one": {
@@ -231,31 +204,6 @@ A wrong `base` or `target_commit` normally cannot be repaired: `drop_batches` mu
 - When the batch was aggregated and not closed, the same transaction rewrites the aggregate view and its card copies. The batch revision changes, so the old `view_hash` no longer closes the batch: run `review aggregate` again, then `review close` with the new hash. The minimal N/A sequence therefore recovers from a wrong target found only at close.
 - The operation is mutually exclusive with every other `extend-plan` operation. A batch with a run, an advance, or a closure fails and nothing is written.
 
-### Adding a Started Member to an Unsealed Plan
-
-A group plan can be created once the members that are ready for review have started; it does not wait for the last member of the group. `add_members` adds a group member that starts later, while the plan is not sealed. It changes the plan members (`task_ids` of the plan) only. It never changes which cards belong to the group, and a group with a coordinator checkpoint still takes no new group member. A card that depends on work outside the group does not join this way: it moves to a later group or leaves with `coordinator remove-member`, so the anchor rule stays as it is.
-
-```json
-{
-  "plan_id": "implementation-cycle",
-  "expected_revision": 2,
-  "author": "coordinator",
-  "basis": "the third member started",
-  "add_members": ["20261118-third-member-task"]
-}
-```
-
-- Every new member must be in `working/` or `review/`, carry the same non-empty `TASK_GROUP` as the plan members (a plan whose members share no group, such as the plan of one independent card, takes none), belong to no plan, have no member exclusion, have no run in a batch outside the plan, and report in the plan's `report_language`.
-- The board checks the whole group in the same transaction. Another open plan with an active, non-excluded member blocks the addition. A candidate's run must belong to a batch of this plan. An earlier resolution of an outside batch for existing members does not cover the candidate. Any other non-terminal, non-excluded sibling still outside all plans must have no review runs at all. These checks include abandoned runs.
-- The plan must not be sealed, and `expected_revision` must equal the plan revision. The list must not be empty and must hold valid task IDs. The operation is exclusive with every other `extend-plan` operation, including `resolve_batch`.
-- One request is one decision: when a single card fails, nothing is written and the error names the card and the condition that does not hold.
-- One transaction records the cards in `task_ids`, the current execution cycle of each new member (in the plan and in `tracked-cycles/<id>.json`), and the plan pointer `task-plans/<id>.json`, and rewrites the plan copy of every member that still takes one (an excluded or archived member keeps its old copy). The plan revision rises by one, and `plan-history/<plan>/<revision>.json` keeps the previous plan and the request.
-- A new member is in none of the existing batches, so no batch is owed for it. Append a batch that names it with `batch` once its predecessor closed, as for any member; `seal` is refused until every member that is not excluded, the new ones included, is in a batch.
-- **Group plan exclusivity and sealing coverage**: a card with a non-empty `TASK_GROUP` cannot create a new plan while another unsealed plan of the same group still has a non-terminal, non-excluded member (`board.review_evidence_invalid`, naming the existing plan ID and `add_members`; idempotent replay of an existing plan ID is unaffected). All three sealing entrances (`review plan` with `"sealed": true`, plain `seal`, and `batch` with `"seal": true`) refuse to seal a group plan while any non-terminal (`backlog/`, `todo/`, `working/`, `review/`), non-excluded card of the same `TASK_GROUP` outside the plan has no `task-plans/<id>.json` pointer (`board.review_evidence_invalid`, listing the unplanned card IDs and directing started members to `add_members` and unstarted members that should not hold the group up to `kander coordinator remove-member` after a user decision). Terminal cards (`done/`, `archived/`, `trash/`) and cards already pointing to another plan (pre-upgrade two-plan states) do not block sealing, and standalone cards with an empty `TASK_GROUP` are unaffected.
-- In server mode the request runs on the server. The group coordinator writes it in one command, without confirmation, when the conditions of the coordinator write authority hold for every live member, the new members included (all in `review/` and in the group, none with a dispatch in progress). Otherwise the holder of every started new member confirms the same publication with `kander review confirm`, as the holder of every started plan member does. Upgrade the server before the clients: an older server rejects the unknown field `add_members`.
-
----
-
 ### Unplanned Batch Resolution
 
 A run in a batch outside the plan of a member fails `kander check`, `kander review progress`, and `kander move <id> done` with `unplanned execution batch: <batch-id>`. Current binaries refuse such a run before the batch exists, but a run from an older binary stays on the board. The batch cannot join the chain, because a successor's base must equal the closed target of its predecessor. `extend-plan` with `resolve_batch` accepts it instead.
@@ -264,7 +212,7 @@ A run in a batch outside the plan of a member fails `kander check`, `kander revi
 {
   "plan_id": "implementation-cycle",
   "expected_revision": 3,
-  "author": "coordinator",
+  "author": "executor",
   "basis": "batch-three reviewed the range of the old batch",
   "resolve_batch": {
     "batch_id": "old-batch",
@@ -301,7 +249,7 @@ The gate reruns these conditions on the current records. A new run in the batch,
 
 Members in `done/` take the new plan copy like any other plan write, and archived members take none. An excluded member needs no place in the covering batch. A changed execution cycle does not block the resolution, and it must not: `review progress` can name `rebind_cycles` only after the batch is resolved. Rebind afterwards. A member of the batch outside this plan answers in its own plan. A board with a resolution needs a binary that knows `resolved_batches`; v1.0.0 rejects the plan as an unknown field. Archive cleanup removes the plan and `plan-history` with the rest of the evidence.
 
-A card that has no plan yet can still run a review in a batch outside every plan, and that run then blocks its admission: a new plan that includes the card fails with `unplanned execution batch: <batch-id>`, and `extend-plan` with `add_members` refuses it with an error that says `<task-id> has a run in batch <batch-id>, which no batch of plan <plan-id> names`. Neither a resolution nor an abandonment lifts this refusal: a new plan and an added member ignore `resolved_batches`, and admission counts abandoned runs too. The way out is a new plan whose first batch names that batch and repeats its record exactly: the same members (that card only), `base`, `target_commit`, `requirements`, and report language; any other binding fails with `existing batch/plan mismatch`. Once an unsealed active plan already exists for a task group, `kander review` refuses to create or run a new off-plan batch for unplanned members of that group (directing them to `add_members` instead), and `review plan` refuses creating a second parallel plan while that unsealed active group plan exists. When a group member already has an off-plan batch before any group plan exists, the group can adopt that batch as the first batch of one shared group plan naming the member and its siblings together.
+An existing unplanned run prevents the card from entering another plan until the recorded conflict is resolved.
 
 ## 3. Report Extraction and Receiver Interpretation
 
@@ -397,7 +345,7 @@ Findings must be explicitly assigned to task IDs. `items` is keyed by finding ID
 {
   "run_id": "pm-first",
   "batch_id": "batch-one",
-  "author": "coordinator",
+  "author": "executor",
   "basis": "assigned by task scope",
   "items": {
     "PM-01": ["20260907-example-task"]
@@ -435,9 +383,7 @@ A `fixed` record names a `fix_commit`, and closing binds it to the history of th
 - For a must-fix finding of a run that is not the conclusion run, the `fix_commit` is an ancestor of the reviewed commit of the conclusion run.
 - For a mechanical fix in the conclusion run, the `fix_commit` is an ancestor of `passed_at`.
 
-A rebase of the task branch after the record was submitted breaks them: the old commit is no longer in the history. The author then appends a *correction record*. It has a new `record_id`, a `previous_record_id` that names the old record, the same `status`, and a `fix_commit` that is the rewritten commit carrying the same fix. `basis` and `verification` state the old and the new commit and the result of `git patch-id --stable`. The default mapping is the commit with the same patch ID. When the commits do not map one to one, or the record named another commit, the author verifies the finding again on the new delivery commit and writes the evidence. Steps and the lookup of the records are in `rules/snippets/execute-group-member.md` "Author Records After a Rebase". The correction is an ordinary append-only record: the old record stays, and the formats of the record, the dispatch records, `closed.json`, and the Git evidence do not change.
-
-The orchestrator carries the correction in a `--kind sync` dispatch without evidence, which authorizes the current `OWNER` to append records for that round ([Durable Dispatch](durable-dispatch.md)). In server mode the round starts as a collaboration proposal that the holder prepares with `kander dispatch prepare` first, and the holder appends the records through the service with the `authorization` of the prepared round. A round for corrections only needs no rebase and no new commit: the author appends the records and runs `move review` with the unchanged delivery commit. In server mode that move registers the unchanged commit again for the current card version under the current execution generation of the holder, and it publishes the immutable reference of that generation only when the reference does not exist yet; this is expected. A fix dispatch cannot carry it, because it rejects a round that already has a successor run (`superseded review round`). Before it receives a delivery, the orchestrator checks the fix commits of the card's latest `fixed` records with `git merge-base --is-ancestor`. It does not advance the batch target or close the batch until the corrections are verified. `review advance` does not check fix commits, so a stale record is found at the latest when the batch closes.
+Do not rebase after submitting the record. If its commit no longer belongs to the reviewed range, preserve the old evidence and have the current holder append a correction under the disposition rules.
 
 ### Status Lifecycle
 
@@ -449,9 +395,7 @@ The orchestrator carries the correction in a `--kind sync` dispatch without evid
 | `rejected` | Blocking / Non-blocking | Enters unresolved list | Must state its `ground` and basis: `factual` falsifies a material premise; `scope` cites one of the scope grounds of `rules/snippets/fix-round.md`, including the low-tier ground for a stage-one `medium` finding whose realistic trigger and consequence meet the `low` tier. |
 | `waived` | Security only | No | The executing agent records its decision to retain the risk (`accepted-risk`) and the basis. |
 | `deferred` | Non-blocking only | No | Must state rationale. |
-| `withdrawn` | Excluded member only | No | Written by the orchestrator. Requires `withdrawal.exclusion_id` and `withdrawal.decision`. Not a fix. |
-
-A `withdrawn` record goes through `kander review disposition` with the revision of the excluded card. The orchestrator takes `exclusion_id` from `kander review progress <task-id>`, whose `pending` also lists each `withdrawal:<run>/<finding>/<task>` still owed. The original lives in the ledger, because an archived card takes no write. The aggregate view repeats these records in `runs[].withdrawn`, apart from the author dispositions.
+| `withdrawn` | Historical exclusion | No | Retained for audit |
 
 ---
 
@@ -471,7 +415,7 @@ A batch with a planned successor refuses both entrances, because the base of the
 
 The command, and an incremental run with `--advance-file`, refuses while any assigned finding has no author disposition. Mechanical items count. The error lists each `task/run/finding`, and neither the batch nor the plan changes. An assigned finding without a record is a fix round that has not ended, and a target move would overtake it.
 
-A fix dispatch normally binds a run at its base. A batch that an older binary advanced before a fix round ended stays recoverable: the dispatch base equals the current target, and a referenced run may sit on an earlier target of the batch's advance chain. The chain comes from `batch.advances` alone, from the initial target to the current target, with no Git access. A foreign batch, a run outside the chain, a superseded round, and a task outside the run stay rejected. Reconciling the completed fix accepts the same chain and does not depend on the target at reconciliation time.
+The executor fixes confirmed findings in the reviewed checkout and supplies the previous run ID and complete evidence for the incremental review.
 
 ### 2. Incremental Review
 
@@ -521,7 +465,7 @@ kander review close <CWD> <close-request.json>
   "batch_id": "batch-one",
   "expected_revision": 2,
   "view_hash": "<SHA-256 of aggregate's raw output bytes>",
-  "author": "coordinator",
+  "author": "executor",
   "roles": {
     "PMQA": {
       "run_id": "pmqa-fixed",

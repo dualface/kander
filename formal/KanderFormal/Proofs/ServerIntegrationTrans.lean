@@ -63,7 +63,6 @@ theorem accepted_trans {p : Params} {x : It} {s' : State} {v : Ev}
   · rw [step_guard] at h; obtain ⟨_, rfl⟩ := ite_some_enc h; exact ⟨_, rfl, .keep, rfl⟩
   · rw [step_guardRelease] at h; obtain ⟨_, rfl⟩ := ite_some_enc h; exact ⟨_, rfl, .keep, rfl⟩
   · rw [step_completion] at h; obtain ⟨_, rfl⟩ := ite_some_enc h; exact ⟨_, rfl, .keep, rfl⟩
-  · rw [step_wrapUp] at h; obtain ⟨_, rfl⟩ := ite_some_enc h; exact ⟨_, rfl, .keep, rfl⟩
   · rw [step_expire] at h; obtain ⟨hl, rfl⟩ := ite_some_enc h; exact ⟨_, rfl, .expire hl, rfl⟩
   · rw [step_startup] at h; obtain ⟨hs, rfl⟩ := ite_some_enc h; exact ⟨_, rfl, .renew hs, rfl⟩
 

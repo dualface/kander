@@ -2,6 +2,12 @@
 
 Use this procedure on the **server host and every client host** before upgrading an existing installation to a build without group execution. The transitional build supports both the original workflow and an explicit, permanent switch. Installing it leaves existing authority unchanged. Only the administrator can attest that everyone has stopped using the old workflow. Neither command grants execution authority.
 
+## Protocol 17
+
+The removal build uses protocol 17 for both ends of the connection. Complete the following drain and seal with the transitional build before upgrading the server, clients and workers together. A new installation creates a sealed registry. An existing installation with an unsealed or missing registry cannot start. Preserve its files and return to the compatible build for inspection. The removal build checks the seal and every registered project under the server lock before serving requests.
+
+After upgrading, use the inventory commands below for inspection. Old task groups, dispatches, coordinator leases and orchestration sessions confer no authority. Historical cards and retained evidence remain readable. Use a single task or an explicitly authorized [shared worktree handoff](handoff-contract.md) for new work.
+
 ## Prepare and inspect
 
 1. Announce a maintenance window. Stop creating groups, references to groups, orchestration sessions, schedules and remote starts. Restrict access to the service while draining work. Inventory service instances, checkouts, users, client homes, external launchers and machines that may return from offline use. Include hosts outside the heartbeat list.
@@ -78,7 +84,7 @@ After an interruption or an uncertain result, keep writers paused and run inspec
 
 Before sealing, rollback uses the compatible binaries with matching data. After sealing, there is no in-place downgrade. For an authorized rollback, isolate the installation, preserve the post-switch state, reconcile all subsequent work and remote pushes, and restore the **complete matching pre-switch backup** with compatible binaries. Verify it before re-enabling clients. Never replace just the registry or replay old session plans.
 
-## Protocol and history
+## Transitional protocol and history
 
 Upgrade the server to the transitional build first, then clients and workers, and restart them after sealing. Negotiate through `GET /api/v1/version` before opening a session. The compatible range is 5 through 16. Shared task reads, writes and cleanup require at least 15, including lists and snapshots containing shared tasks. Use worker order protocol 5 for all shared orders, including manual starts. Older workers can still receive eligible standalone orders. After sealing the minimum is 16 for all domain requests, including worker heartbeats and retries. An old peer gets HTTP 412 (`protocol_incompatible`). Protocol 16 clients mark an unsealed negotiation with `Kander-Orchestration: compatible` and old coordinator contexts with `Kander-Orchestration: legacy`. This applies to ordinary requests, local online imports and remote upload imports. A sealed server refuses both markers and coordinator proof headers. Embedded callers must renegotiate after restart and discard pre-switch plans. This is a compatibility check within the existing trusted network model.
 

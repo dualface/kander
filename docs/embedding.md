@@ -24,13 +24,13 @@ Use `Request.Pattern` as the route-level policy key. It is the registered Go HTT
 
 `server.Routes()` lists the patterns registered by `Handler()` without opening a data directory. A route's `Authorized` flag means eligible requests go through `Hooks.Authorize` if it is set. Compare your policy table with `Routes()` in a test so that a Kander upgrade cannot silently leave a new pattern unclassified.
 
-`Request.ProjectID`, `Task`, and `Group` come from the matching path parameters. `Request.Project` is the registered project name resolved from that ID without accessing the board. It is empty when the route has no project parameter or the ID is unknown. `Authorize` does not receive query strings, request bodies, headers, or board-derived membership. In particular, `GET /api/v1/projects`, `POST /api/v1/projects`, `GET /api/v1/events`, `GET /api/v1/events/history`, `GET /api/v1/hosts`, `POST /api/v1/hosts/heartbeat`, `POST /api/v1/server/import`, `POST /api/v1/server/gc`, and the four server hook routes (`GET /api/v1/server/hooks`, `GET /api/v1/server/hooks/deliveries`, `POST /api/v1/server/hooks/retry`, `POST /api/v1/server/hooks/reload`) have no path-bound project and need a host-level policy.
+`Request.ProjectID` and `Task` come from the matching path parameters. `Request.Project` is the registered project name resolved from that ID without accessing the board. It is empty when the route has no project parameter or the ID is unknown. `Authorize` does not receive query strings, request bodies, headers, or board-derived membership. In particular, `GET /api/v1/projects`, `POST /api/v1/projects`, `GET /api/v1/events`, `GET /api/v1/events/history`, `GET /api/v1/hosts`, `POST /api/v1/hosts/heartbeat`, `POST /api/v1/server/import`, `POST /api/v1/server/gc`, and the four server hook routes (`GET /api/v1/server/hooks`, `GET /api/v1/server/hooks/deliveries`, `POST /api/v1/server/hooks/retry`, `POST /api/v1/server/hooks/reload`) have no path-bound project and need a host-level policy.
 
 These project routes can select tasks via the body without a `{task}` path parameter. Authorize them at project scope, not for any one task. The table uses the common prefix `/api/v1/projects/{project}`.
 
 | Method and suffix | Body selection |
 | --- | --- |
-| `POST /check` and `POST /snapshot` | Task selection, and group selection for a snapshot |
+| `POST /check` and `POST /snapshot` | Task selection |
 | `POST /reviews/plan` and `POST /reviews/members` | Task members |
 | `POST /reviews/close` | Tasks named in mechanical assessments |
 | `POST /reviews/actions/{action}` | Task members or a task ID, depending on the action |
@@ -42,7 +42,7 @@ These project routes can select tasks via the body without a `{task}` path param
 | `POST /residuals/triage/agent`, `POST /residuals/triage/human`, `POST /residuals/triage/leader` | The tasks of the item IDs in the records; one route per author kind, so proposals, human decisions, and Leader decisions are authorized separately |
 | `POST /residuals/accept/human`, `POST /residuals/accept/leader` | The task in the body, or every task with a pending proposal |
 
-The same project-level limit applies to routes that resolve task membership from a review plan, run, batch, publication, issue, or integration record. The `POST /groups/{group}/claim`, `/facts`, `/reconcile`, `/remove-member`, and `/recover` routes expose the group scope but not individual members selected in their bodies. Project list, creation, and event routes (`GET /events`, `GET /events/history`, and project-scoped `GET /projects/{project}/events` and `GET /projects/{project}/events/history`) are not scoped to a task. The host must not infer task permission from an ID found outside the matched route metadata.
+The same project-level limit applies to routes that resolve task membership from a review plan, run, batch, publication, issue, or integration record. Project list, creation, and event routes (`GET /events`, `GET /events/history`, and project-scoped `GET /projects/{project}/events` and `GET /projects/{project}/events/history`) are not scoped to a task. The host must not infer task permission from an ID found outside the matched route metadata.
 
 ### Assignment authorization
 
@@ -60,7 +60,7 @@ Like `Authorize`, this hook runs outside the board lock and can read `TaskAccess
 2. Hook returns `(value, true)`. Use that value even if the client reports something else.
 3. Hook returns `(_, false)`. Refuse the attributed operation with HTTP 403 and code `attribution_required`. Never fall back to the client value.
 
-The reported caller is also part of the receipt scope of the idempotent writes, whether or not the operation records it: two callers that send the same `Idempotency-Key` never replay or refuse each other's answers, and a caller's retry of the same key and request gets its own first answer. Two kinds of receipt are not scoped by the caller: the liveness slots of task and group observations, which are kept per presented claim token, and a receipt a server before the receipt scopes wrote, which still answers a retry of the same operation and request whoever sends it. This needs the hook to report the same value for the same account on every request; a value that carries a session or request identity makes every retry a new request. See [Idempotency](distributed-server.md#idempotency).
+The reported caller is also part of the receipt scope of the idempotent writes, whether or not the operation records it: two callers that send the same `Idempotency-Key` never replay or refuse each other's answers, and a caller's retry of the same key and request gets its own first answer. Two kinds of receipt are not scoped by the caller: the liveness slots of task observations, which are kept per presented claim token, and a receipt a server before the receipt scopes wrote, which still answers a retry of the same operation and request whoever sends it. This needs the hook to report the same value for the same account on every request; a value that carries a session or request identity makes every retry a new request. See [Idempotency](distributed-server.md#idempotency).
 
 Task creation and issue import use this attribution to populate the immutable `SUBMITTER` header. The two decision write routes use the same attribution for `recorded_by` and also reject a blank attribution. The host can authorize human and Leader writes separately. See [Task decision records](decision-records.md). Task assignment is separate from attribution. `Authorize` receives its task scope and `AuthorizeAssignment` can check the proposed assignee.
 
@@ -114,7 +114,7 @@ Both list methods return `api.TaskSummary` rows. `Difficulty`, `Risk` and `Scale
 
 Use `Project.Document(ctx, taskID, path)` to read `spec.md`, `plan.md`, `report.md`, or an attachment at a path relative to the card directory. A missing document returns an `*api.Error` with the code `not_found`. For decision records and modes, use `Project.RecordDecision`, `Project.Decisions`, and `Project.SetDecisionMode`.
 
-For Protocol 11 event queries, use `Client.Events(ctx, api.EventStreamOptions{...})` and `Client.EventsHistory(ctx, api.EventHistoryOptions{...})` for server-wide reads, or `Project.Events(ctx, cursor, wait)`, `Project.EventsWithOptions(ctx, api.EventStreamOptions{...})`, and `Project.EventsHistory(ctx, api.EventHistoryOptions{...})` for project-scoped reads.
+For Protocol 17 event queries, use `Client.Events(ctx, api.EventStreamOptions{...})` and `Client.EventsHistory(ctx, api.EventHistoryOptions{...})` for server-wide reads, or `Project.Events(ctx, cursor, wait)`, `Project.EventsWithOptions(ctx, api.EventStreamOptions{...})`, and `Project.EventsHistory(ctx, api.EventHistoryOptions{...})` for project-scoped reads.
 
 For idempotent document writes over HTTP (`PUT /api/v1/projects/{project}/tasks/{task}/documents`), reuse the original `Idempotency-Key` and payload after a transport failure. The service replays the recorded result, including a revision conflict. After a conflict, reread the card, reconcile the change and send the new expected revision with a fresh key.
 

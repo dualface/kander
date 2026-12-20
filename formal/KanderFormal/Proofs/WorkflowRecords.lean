@@ -1,13 +1,13 @@
 import KanderFormal.Machines.CompletionEvidence
-import KanderFormal.Proofs.NormalGroup
-import KanderFormal.Proofs.GroupPushRecovery
+import KanderFormal.Proofs.ReviewedTransfer
+import KanderFormal.Proofs.TargetPushRecovery
 
 namespace KanderFormal.Proofs.WorkflowRecords
-open KanderFormal Machines NormalGroup
+open KanderFormal Machines ReviewedTransfer
 
 inductive Intake | backlog | todo | working | review deriving DecidableEq, Repr
 inductive Review | running | published | closed | sealed deriving DecidableEq, Repr
-inductive Wrap | waiting | prepared | expired | accepted | done deriving DecidableEq, Repr
+inductive Completion | waiting | prepared | expired | accepted | done deriving DecidableEq, Repr
 
 private abbrev card := CardLifecycle.cardLifecycleMachine
 private def bounds : Params := fun key => if key == "maxRev" then 3 else 1
@@ -84,30 +84,27 @@ private def batch := (closeBatch touched [copy]).getD []
 def closeOK (count : Nat) := (closeBatch touched (List.replicate count copy)) == some batch
 def sealOK := sealBatch batch == some sealedPlan && closed sealedPlan
 
-def reserveOK (count : Nat) := (GroupPushRecovery.record .reserved).any fun expected =>
-  reserveGroup sealedPlan (List.replicate count copy) == some expected
+def reserveOK (count : Nat) := (TargetPushRecovery.record .reserved).any fun expected =>
+  reserveTarget sealedPlan (List.replicate count copy) == some expected
 
-private def round := (prepareWrap sealedPlan integrated true copy).getD ([], [])
-private def active := (acceptWrap round.2 copy).getD ([], [])
+def written := finish sealedPlan integrated true copy == some completed
 
-def wrapStep (src dst : Wrap) : Bool :=
+def completionStep (src dst : Completion) : Bool :=
   match src, dst with
-  | .waiting, .prepared => GroupPushRecovery.record .integrated == some integrated && prepareWrap sealedPlan integrated true copy == some round
-  | .prepared, .expired => lateWrapRefused round.2
-  | .expired, .waiting => releaseWrap round.2 && GroupPushRecovery.record .integrated == some integrated
-  | .prepared, .accepted => acceptWrap round.2 copy == some active
-  | .accepted, .done => completeWrap sealedPlan round.1 active.1 active.2 true copy == some completed
+  | .waiting, .prepared => TargetPushRecovery.record .integrated == some integrated
+  | .prepared, .expired => finish sealedPlan integrated false copy == none
+  | .expired, .waiting => TargetPushRecovery.record .integrated == some integrated
+  | .prepared, .accepted => closed sealedPlan && roleReady copy.roles
+  | .accepted, .done => written
   | _, _ => false
-
-def written := (completeWrap sealedPlan round.1 active.1 active.2 true copy).any (· == completed)
 
 theorem intake_checked : admission .backlog .todo ∧ admission .todo .working ∧ admission .working .review := by decide +kernel
 theorem withdrawal_checked (i : Intake) : archiveWrite i .cancelled true .authorized = some authorized.val := by cases i <;> decide +kernel
 theorem review_checked : openReview ∧ publicationOK ∧ sealOK := by decide +kernel
-theorem wrap_checked : wrapStep .waiting .prepared ∧ wrapStep .prepared .accepted ∧ wrapStep .accepted .done ∧ written := by decide +kernel
-theorem expired_checked : wrapStep .prepared .expired ∧ wrapStep .expired .waiting := by decide +kernel
+theorem completion_checked : completionStep .waiting .prepared ∧ completionStep .prepared .accepted ∧ completionStep .accepted .done ∧ written := by decide +kernel
+theorem expired_checked : completionStep .prepared .expired ∧ completionStep .expired .waiting := by decide +kernel
 
 theorem count_checked (n : Nat) : closeOK (n+1) ∧ reserveOK (n+1) := by
-  unfold closeOK reserveOK; rw [close_same_batch, reserve_same_group]; decide +kernel
+  unfold closeOK reserveOK; rw [close_same_batch, reserve_same_target]; decide +kernel
 
 end KanderFormal.Proofs.WorkflowRecords

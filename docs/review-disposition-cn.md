@@ -62,9 +62,9 @@ CWD 参数应为工作树的绝对路径。客户端解析符号链接并规范�
   "schema": 1,
   "sealed": true,
   "plan_id": "implementation-cycle",
-  "author": "coordinator",
+  "author": "executor",
   "basis": "已确认的任务与本项目 AGENTS.md 规范",
-  "cwd": "/absolute/group-worktree",
+  "cwd": "/absolute/task-worktree",
   "report_language": "zh-CN",
   "task_ids": ["20260907-example-task"],
   "batches": [{
@@ -94,15 +94,13 @@ CWD 参数应为工作树的绝对路径。客户端解析符号链接并规范�
 {
   "plan_id": "implementation-cycle",
   "expected_revision": 1,
-  "author": "coordinator",
-  "basis": "用户指定了新 OWNER；整个任务组的审查义务全部保留",
+  "author": "executor",
+  "basis": "用户指定了新 OWNER；该卡片的审查义务全部保留",
   "rebind_cycles": {"20260907-example-task": "<progress 返回的当前 cycle 摘要>"}
 }
 ```
 
 成员的全部批次都关闭之后再重绑，新执行周期就没有批次复审。计划在 `cycle_batch_from` 中记录能够复审新周期的第一个批次的位置：该成员第一个未关闭的批次，或者计划末尾。该位置之后没有批次时，`kander move <id> done` 会拒绝，所以移除那个未关闭的批次之后仍然欠一个批次：`kander review progress` 在 `pending` 中列出 `cycle-batch:<task-id>`，并给出带 `task_id` 的动作 `append-cycle-batch`。用 `extend-plan` 的 `batch` 追加一个批次。已封存的计划只在批次包含这样的成员时才接受，并且该批次仍受普通链规则约束：`previous_batch_id` 是最后一个批次，`base` 等于它关闭时的目标。这个批次可以实际复审，也可以走显式 N/A 路径，把每个角色写成 `N/A: <原因与规则依据>`。成员的批次还开着时重绑，只要该批次留在计划中，就不需要新批次，因为它在新周期内关闭。
-
-`done/` 成员不受影响：其他成员的后续批次、不含该成员的未关闭批次、其他成员的重绑，都不改变它的 `check`、coordinator 镜像，以及已完成的 wrap-up。已完成的 wrap-up 仍然绑定当时的计划终点。
 
 ### run 的周期绑定
 
@@ -124,34 +122,9 @@ CWD 参数应为工作树的绝对路径。客户端解析符号链接并规范�
 - 两种 `decision` 都留在 `plan-history`。与 `--decision` 一样，Kander 不能验证它来自用户。它们都不结束恢复义务，也不结束新执行周期欠的批次。
 - 计划还在 `dropped_roles` 中按成员记录每个被删除批次要求它的角色。带 `decision`、解除义务或后续批次关闭之后，这条记录都保留，因为重置会让复审证据失效。成员重置时，这些角色进入它的恢复义务，所以删除与重置的先后不影响结果。
 
-### 没有计划时的恢复
-
-`kander coordinator recover` 处理没有计划的成员时，写入 `plan_id` 为空的 `recovery-reviews/<task-id>.json`。记录的角色来自之后创建的计划，后续删除从计划中拿走的角色也留在记录里，带 `decision` 时同样如此。
-
-- 至少有一个角色时，每个角色都需要包含该成员、要求该角色的已关闭批次，结论 run 必须是当前周期 run。N/A 不算，`release_obligation` 被拒绝。
-- 没有角色时计划全部是 N/A，`kander move <id> done` 拒绝，直到 `release_obligation`（`{"kind": "recovery", "task_ids": [...]}`）加 `decision` 记录用户决定。这个决定留在记录与 `plan-history` 中。改为追加 required 批次也能解除，已封存的计划接受这个批次。
-
-有计划的成员重置时规则不变：记录写明计划的角色与该成员的 `dropped_roles`，只有其位置之后关闭的批次才能解除。`release_obligation` 不适用。
-
-欠恢复义务时，`kander review progress` 列出 `recovery-review:<成员>`，并为每个仍缺的角色列出一条 `recovery-role:<成员>/<角色>`。`kander move <id> done` 用同样的条目拒绝。
-
-恢复义务只绑定它自己的成员。在 `done/` 的成员，或者从 `done/` 进入 `archived/` 的成员，已经带着解除的义务过了闸门，也不能再进新批次。所以 `kander review progress` 不再为它列出恢复义务或 `append-cycle-batch`，其他成员的后续批次给计划增加角色时，也不因此阻塞那个成员。
-
-
-### 成员排除（Member Exclusion）
-
-`kander move` 把 plan 成员或任务组成员移入 `archived/` 或 `trash/` 时，在同一事务中写 `exclusions/<task-id>.json`：排除 ID、计划、任务组、来源与目标状态、结果、执行周期、原因、决定引用。只有这个 move 写这份记录，两个状态都没有回路，所以排除无法伪造来逃避复审。从 `done/` 移入 `archived/` 不写记录。从 `done/` 移入 `trash/` 要写，因为这张卡不再算已交付。
-
-- 计划、批次、关闭、分配、解读、历史映射的写入跳过已排除成员与全部已归档成员的副本，校验也不再比对这些副本。已有的副本保持原样。
-- 封存跳过已排除成员：它不需要被任何批次点名（批次再也不能点名它），其余成员仍可封存计划。这既适用于用 `add_members` 加入的成员，也适用于建计划时就在计划里的成员，无论它离开前是否有批次点名过它。
-- 闸门豁免只给已排除成员。它的执行周期不需要重绑，完成校验只覆盖其余成员。`done/` 之后归档的成员保留自身事实，不享受豁免，只是不再欠恢复义务（见「没有计划时的恢复」）。
-- 新 run 只列仍在批次中的成员。排除之前准备的 run 不向已排除成员写副本（`skipped_members`），并为其余成员结算；同 ID 重试保留该 run 自己的成员。没有成员的批次不关闭：批次链跨过它，wrap-up 证据止于最后一个还有成员的批次。它只通过欠缺的 `withdrawn` 记录阻塞其他成员。
-- 已排除成员的已分配 finding 在写 `withdrawn` 记录之前，继续阻塞聚合、推进与关闭（见「状态流转规则」）。没有记录，或者最新状态是 `confirmed` 或 `unverifiable` 的 finding 算作欠缺；最新状态是 `fixed`、`rejected`、`deferred`、`waived` 或 `withdrawn` 的不算。在没有成员的批次中，这样的 finding 阻塞其他成员的 `kander move <id> done`，直到写入记录。写入记录不需要先关闭该批次。卡已在 `done/` 时，其他成员之后才退出不影响这张卡。新的分配拒绝已排除成员，所以这种批次中从未分配的 finding 不需要记录，也不阻塞。
-- `kander coordinator reconcile` 只接受 move 写下的终态。以 `RESULT: completed` 归档的成员需要 `FINISHED_AT`，这是 `done/` 的事实。有已存执行链的成员需要排除记录，并且记录的状态、结果、执行周期与卡一致。没有已存执行链的成员只校验结果字段。
-
 ### 递增多批次计划（Multi-Batch Planning）
 
-对于分阶段交付的任务组：
+For a new incremental batch, keep the same task ID.
 1. 初始化时设置 `"sealed": false`，仅包含第一批次。
 2. `batch-one` 关闭后，调用 `extend-plan` 追加 `batch-two`。
 3. 在最后一批次指定 `"seal": true` 封存计划。
@@ -160,7 +133,7 @@ CWD 参数应为工作树的绝对路径。客户端解析符号链接并规范�
 {
   "plan_id": "implementation-cycle",
   "expected_revision": 1,
-  "author": "coordinator",
+  "author": "executor",
   "basis": "前一批次已关闭；接收下一批次交付",
   "seal": true,
   "batch": {
@@ -201,7 +174,7 @@ CWD 参数应为工作树的绝对路径。客户端解析符号链接并规范�
 {
   "plan_id": "implementation-cycle",
   "expected_revision": 2,
-  "author": "coordinator",
+  "author": "executor",
   "basis": "目标写成了被测提交的前一个提交",
   "retarget_batches": {
     "batch-one": {
@@ -221,31 +194,6 @@ CWD 参数应为工作树的绝对路径。客户端解析符号链接并规范�
 - 批次已 aggregate 但未关闭时，同一事务重写聚合视图及其卡上副本。批次 revision 变了，旧的 `view_hash` 不能再关闭它：重新运行 `review aggregate`，再用新的哈希 `review close`。所以最小 N/A 序列在 close 时才发现目标写错，也能恢复。
 - 此操作与其他 `extend-plan` 操作互斥。批次已有 run、advance 或关闭记录时失败，不写任何记录。
 
-### 把已启动的成员加入未封存的计划
-
-组计划可以在准备好审核的成员启动后就创建，不必等组里最后一个成员。`add_members` 在计划未封存时，加入后来启动的组成员。它只改变计划成员（计划的 `task_ids`），不改变哪些卡属于这个组；有协调检查点的组仍然不接受新的组成员。依赖组外工作的卡不能这样加入：它进入后续的组，或者用 `coordinator remove-member` 移出，锚点规则保持不变。
-
-```json
-{
-  "plan_id": "implementation-cycle",
-  "expected_revision": 2,
-  "author": "coordinator",
-  "basis": "第三个成员已启动",
-  "add_members": ["20261118-third-member-task"]
-}
-```
-
-- 每个新成员都必须处于 `working/` 或 `review/`，`TASK_GROUP` 与计划成员相同且非空（成员没有共同组的计划，例如一张独立卡的计划，不接受新成员），不属于任何计划，没有成员排除记录，没有计划外批次的运行，并且报告语言与计划的 `report_language` 相同。
-- 看板在同一事务内检查全组。若另一个未封存的计划仍有未排除的非终态成员，加入会被拒绝。候选成员的运行必须属于本计划的批次。为已有成员处理过的计划外批次不覆盖候选成员。其他尚未加入任何计划、未排除的非终态组员不能有任何运行记录。检查也包括已放弃的运行。
-- 上述计划冲突也会阻止新建计划。创建即封存、单独 `seal` 和追加 `batch` 时封存都会检查组内是否还有未排除、未进入终态且无计划指针的卡。已启动的卡用 `add_members` 加入。尚未启动且不应阻塞封存的卡，在用户决定后用 `kander coordinator remove-member` 移出。
-- 计划不能已封存，`expected_revision` 必须等于计划修订号。列表不能为空，且必须是有效的任务 ID。该操作与其他所有 `extend-plan` 操作互斥，包括 `resolve_batch`。
-- 一个请求就是一个决定：有一张卡不满足条件，就什么都不写，错误写出该卡和不满足的条件。
-- 一个事务记录 `task_ids` 中的卡、每个新成员当前的执行周期（写在计划里，也写在 `tracked-cycles/<id>.json`）和计划指针 `task-plans/<id>.json`，并重写每个仍接收副本的成员的计划副本（已排除或已归档的成员保留旧副本）。计划修订号加 1，`plan-history/<plan>/<revision>.json` 保存加入前的计划和这次请求。
-- 新成员不在任何已有批次里，所以没有为它欠下的批次。像其他成员一样，在前一批次关闭后用 `batch` 追加包含它的批次；在每个未被排除的成员（包括新成员）都进入某个批次之前，`seal` 会被拒绝。
-- 服务模式下请求在服务端执行。每个已启动新成员的持有者，和每个已启动计划成员的持有者一样，用 `kander review confirm` 确认同一份发布材料。先升级服务端再升级客户端：旧服务端会拒绝未知字段 `add_members`。
-
----
-
 ### 计划外批次的处理
 
 成员在计划外批次中有 run 时，`kander check`、`kander review progress`、`kander move <id> done` 都报 `unplanned execution batch: <batch-id>`。当前版本在批次产生前就拒绝这样的 run，但旧版本留下的 run 仍在看板上。这种批次不能加入批次链，因为后继批次的 base 必须等于前驱批次关闭时的目标。改用 `extend-plan` 的 `resolve_batch` 接受它。
@@ -254,7 +202,7 @@ CWD 参数应为工作树的绝对路径。客户端解析符号链接并规范�
 {
   "plan_id": "implementation-cycle",
   "expected_revision": 3,
-  "author": "coordinator",
+  "author": "executor",
   "basis": "batch-three reviewed the range of the old batch",
   "resolve_batch": {
     "batch_id": "old-batch",
@@ -291,7 +239,6 @@ CWD 参数应为工作树的绝对路径。客户端解析符号链接并规范�
 
 `done/` 的成员与其他计划写入一样接收新的计划副本，已归档成员不接收。被排除的成员不需要在覆盖批次中。执行周期变化不阻止处理，也不能阻止：批次处理之后 `review progress` 才能给出 `rebind_cycles`，所以重绑在处理之后。批次中不属于本计划的成员由它自己的计划处理。带处理记录的看板需要认识 `resolved_batches` 的版本；v1.0.0 把它当作未知字段并拒绝计划。归档清理与其他证据一起删除计划和 `plan-history`。
 
-还没有计划的卡仍能在所有计划之外的批次中运行审核，这个 run 会阻止它进入计划：建一个含该卡的新计划报 `unplanned execution batch: <batch-id>`，`extend-plan` 的 `add_members` 以含 `<task-id> has a run in batch <batch-id>, which no batch of plan <plan-id> names` 的错误拒绝它。批次处理和放弃都解除不了这个拒绝：新计划和新加入的成员不看 `resolved_batches`，准入也计入已放弃的 run。出路是建一个新计划，让它的第一个批次点名这个批次，并与批次记录完全一致：成员相同（只有该卡），`base`、`target_commit`、`requirements` 与报告语言相同；绑定有任何不同都报 `existing batch/plan mismatch`。这样新计划接收该批次，run 是否已放弃都一样，所以被 `add_members` 拒绝的卡可以用这种方式进入自己的计划。
 
 ## 3. 结构化结论与历史报告映射
 
@@ -352,7 +299,7 @@ kander review aggregate <绝对工作目录> <batch-id>
 {
   "run_id": "pm-first",
   "batch_id": "batch-one",
-  "author": "coordinator",
+  "author": "executor",
   "basis": "按各任务修改范围指派",
   "items": {
     "PM-01": ["20260907-example-task"]
@@ -391,9 +338,9 @@ kander review aggregate <绝对工作目录> <batch-id>
 | `rejected` | 阻塞 / 非阻塞 | 进入未决列表 | 必须陈述客观事实依据。 |
 | `waived` | 仅限 Security | 否 | 任务执行 agent 用 `accepted-risk` 记录保留风险的决定和依据。 |
 | `deferred` | 仅限非阻塞项 | 否 | 延期处理，需记录原因。 |
-| `withdrawn` | 仅限已排除成员 | 否 | 由编排者写入，需要 `withdrawal.exclusion_id` 与 `withdrawal.decision`。不计为修复。 |
+| `withdrawn` | 仅限已排除成员 | 否 | 由执行者写入，需要 `withdrawal.exclusion_id` 与 `withdrawal.decision`。不计为修复。 |
 
-`withdrawn` 记录通过 `kander review disposition` 提交，修订号用已排除卡的修订号。编排者从 `kander review progress <task-id>` 取得 `exclusion_id`，其 `pending` 还列出仍欠的 `withdrawal:<run>/<finding>/<task>`。原件保存在账本中，因为已归档的卡不接受写入。聚合视图在 `runs[].withdrawn` 中单独列出这些记录，与作者处置分开。
+`withdrawn` 记录通过 `kander review disposition` 提交，修订号用已排除卡的修订号。执行者从 `kander review progress <task-id>` 取得 `exclusion_id`，其 `pending` 还列出仍欠的 `withdrawal:<run>/<finding>/<task>`。原件保存在账本中，因为已归档的卡不接受写入。聚合视图在 `runs[].withdrawn` 中单独列出这些记录，与作者处置分开。
 
 ---
 
@@ -465,7 +412,7 @@ kander review close <工作目录> <关闭请求.json>
   "batch_id": "batch-one",
   "expected_revision": 2,
   "view_hash": "<aggregate 输出的 SHA-256>",
-  "author": "coordinator",
+  "author": "executor",
   "roles": {
     "PMQA": {
       "run_id": "pmqa-fixed",

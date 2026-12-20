@@ -260,28 +260,6 @@ func TestClosedProblemTasksNeedsEveryCardClosed(t *testing.T) {
 	}
 }
 
-func groupCard(t *testing.T, root, slug, state, prerequisite string) string {
-	t.Helper()
-	target, err := NewTask(root, "feature", slug, "Card "+slug, "en", false)
-	testassert.NoErr(t, err)
-
-	id := filepath.Base(target)
-	spec := filepath.Join(target, "spec.md")
-	text := strings.ReplaceAll(boardReadPath(t, spec), "<FILL_IN>", "filled")
-	text = strings.Replace(text, "- TASK_GROUP:\n", "- TASK_GROUP: 20261117-import-group\n", 1)
-	text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\n```text\nPREREQUISITES: "+prerequisite+"\n```\n", 1)
-	boardWritePath(t, spec, text)
-	if state != "backlog" {
-		testassert.NoErr(t, boardRenamePath(target, filepath.Join(root, state, id)))
-	}
-	return id
-}
-
-func editPrerequisite(t *testing.T, spec, prerequisite string) {
-	t.Helper()
-	boardWritePath(t, spec, strings.Replace(boardReadPath(t, spec), "PREREQUISITES: N/A", "PREREQUISITES: "+prerequisite, 1))
-}
-
 func TestClassifyImportProblemsOrdersItsResult(t *testing.T) {
 	t.Parallel()
 	b := Board{Entries: map[string]Entry{"a-task": {TaskID: "a-task", State: "done", Path: "/b/done/a-task"}, "b-task": {TaskID: "b-task", State: "archived", Path: "/b/archived/b-task"}, "w-task": {TaskID: "w-task", State: "working", Path: "/b/working/w-task"}}}
@@ -300,8 +278,8 @@ func TestClassifyImportProblemsOrdersItsResult(t *testing.T) {
 
 func TestImportCheckNamesTheCardsOfABatchProblemOnce(t *testing.T) {
 	t.Parallel()
-	root, ids, _ := seedGateCards(t, noReviewRequirements(), "batch-first", "batch-second")
-	first, second := ids[0], ids[1]
+	root, ids, _ := seedGateCards(t, noReviewRequirements(), "batch-first")
+	first := ids[0]
 
 	driftBatchTarget(t, root, "batch", sha("c"))
 	mismatch := sha("b") + " != batch target " + sha("c")
@@ -319,14 +297,13 @@ func TestImportCheckNamesTheCardsOfABatchProblemOnce(t *testing.T) {
 
 		return check
 	}
-	testassert.NoErr(t, boardRenamePath(filepath.Join(root, "working", first), filepath.Join(root, "done", first)))
 
 	warnings, blocking := matching(run())
 	testassert.False(t, len(warnings) != 0 || blocking == 0, "a batch problem with an active member blocks: warnings %+v blocking %d", warnings, blocking)
-	testassert.NoErr(t, boardRenamePath(filepath.Join(root, "working", second), filepath.Join(root, "done", second)))
+	testassert.NoErr(t, boardRenamePath(filepath.Join(root, "working", first), filepath.Join(root, "done", first)))
 
 	warnings, blocking = matching(run())
-	want := []string{first, second}
+	want := []string{first}
 	slices.Sort(want)
 	testassert.False(t, len(warnings) == 0 || blocking != 0, "closed members: warnings %+v blocking %d", warnings, blocking)
 
@@ -342,11 +319,11 @@ func TestImportCheckNamesTheCardsOfABatchProblemOnce(t *testing.T) {
 func TestImportCheckLeavesAnUnrelatedActiveCardOutOfABatchProblem(t *testing.T) {
 	t.Parallel()
 	root := memBoard(t)
-	closed, active := gateCard(t, root, "closed-batch"), gateCard(t, root, "active-batch")
+	closed := gateCard(t, root, "closed-batch")
+	gateCard(t, root, "active-batch")
 	requirements := noReviewRequirements()
-	p := ReviewPlan{Schema: 1, Sealed: true, PlanID: "plan-two-batches", Author: "coordinator", Basis: "two batches of one plan", CWD: "/repo", ReportLanguage: "en", TaskIDs: []string{closed, active}, Batches: []ReviewPlanBatch{
+	p := ReviewPlan{Schema: 1, Sealed: true, PlanID: "plan-two-batches", Author: "coordinator", Basis: "two batches of one plan", CWD: "/repo", ReportLanguage: "en", TaskIDs: []string{closed}, Batches: []ReviewPlanBatch{
 		{BatchID: "first", TaskIDs: []string{closed}, Base: sha("a"), TargetCommit: sha("b"), Requirements: requirements},
-		{BatchID: "second", PreviousBatchID: "first", TaskIDs: []string{active}, Base: sha("b"), TargetCommit: sha("d"), Requirements: requirements},
 	}}
 	testassert.NoErr(t, CreateReviewPlan(root, p))
 
@@ -370,7 +347,7 @@ func TestImportCheckLeavesAnUnrelatedActiveCardOutOfABatchProblem(t *testing.T) 
 
 func TestImportCheckReportsABatchProblemOnceAcrossTheEvidenceAndGateChecks(t *testing.T) {
 	t.Parallel()
-	root, ids, _ := seedGateCards(t, archiveRequirements(), "evidence-first", "evidence-second")
+	root, ids, _ := seedGateCards(t, archiveRequirements(), "evidence-first")
 
 	gateRun(t, root, archiveInput(ids, "evidence-run", "PMQA"), emptyFindings())
 	driftBatchTarget(t, root, "batch", sha("c"))

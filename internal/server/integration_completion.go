@@ -149,54 +149,6 @@ func (p *project) completionIntegration(tx *board.Tx, task string, generation ui
 	return value, nil
 }
 
-func (p *project) wrapUpIntegration(tx *board.Tx, task string, generation uint64, g board.DispatchIntegration) error {
-	notRequired := workflow.CompletionAllows(completionevidence.LocalWrap{Local: p.info.Remote == "", Identity: g.IntegrationID != ""})
-	if !workflow.CompletionAllows(completionevidence.WrapIdentity{
-		Local:      notRequired,
-		Identity:   g.IntegrationID != "",
-		Execution:  g.IntegrationExecution != "",
-		Generation: g.IntegrationGeneration != 0,
-	}) {
-		return apiError(api.CodeEvidenceIncomplete, "distributed wrap-up requires the published integration identity")
-	}
-	var value api.Integration
-	var k *integrationKernel
-	var err error
-	if notRequired {
-		k, err = p.projectIntegration(api.Integration{}, false, nil)
-	} else if value, err = p.integrationExecutionTx(&tx.ReadTx, g.IntegrationID, g.IntegrationExecution); err == nil {
-		k, err = p.projectIntegration(value, true, nil)
-	}
-	if err != nil {
-		return err
-	}
-	member := hasReceiptMember(value.Request.Members, task, generation)
-	event := serverintegration.WrapUp{
-		NotRequired: notRequired, IdGiven: g.IntegrationID != "" && g.IntegrationExecution != "", IdMatch: value.ID == api.IntegrationID(g.TargetRef), Igen: k.generation(g.IntegrationGeneration, value.Generation),
-		SrcMatch: value.Request.Commit == g.SourceCommit, TgtMatch: value.ObservedTarget == g.TargetCommit, CwdMatch: g.CWD == "project:"+p.info.ID, Member: member,
-	}
-	probe := event
-	probe.Member, probe.Closed, probe.PlanIsSrc, probe.ReviewIsSrc = true, true, true, true
-	matches := k.accepts(probe)
-	if workflow.CompletionAllows(completionevidence.ReadWrapReview{Matches: matches, Member: member, Local: notRequired}) {
-		progress, err := tx.IntegrationReview(task)
-		if err != nil {
-			return err
-		}
-		event.Closed, event.PlanIsSrc, event.ReviewIsSrc = progress.Status == "closed", progress.PlanTarget == g.SourceCommit, g.ReviewTarget == g.SourceCommit
-	}
-	if k.accepts(event) {
-		return nil
-	}
-	switch {
-	case !matches:
-		return apiError(api.CodeEvidenceIncomplete, "wrap-up does not match the published final integration")
-	case !member:
-		return apiError(api.CodeLeaseInvalid, "wrap-up integration belongs to another execution")
-	}
-	return apiError(api.CodeEvidenceIncomplete, "wrap-up integration no longer matches the final review target")
-}
-
 func (s *Server) taskIntegrationRoutes(mux *routeTable) {
 	s.projectRoute(mux, "GET /api/v1/projects/{project}/tasks/{task}/integration", func(p *project, r *http.Request) outcome {
 		value, err := p.taskIntegration(r.PathValue("task"))

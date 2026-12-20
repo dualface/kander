@@ -19,8 +19,8 @@ import (
 func combinedHarness(t *testing.T) (*reviewHarness, string, []string, string) {
 	t.Helper()
 	h, root, args := archiveHarness(t)
-	testassert.NoErr(t, os.WriteFile(args[10], []byte(`{"PMQA":"required","Security":"required"}`), 0600))
-	args[14] = "pmqa+security"
+	testassert.NoErr(t, os.WriteFile(args[8], []byte(`{"PMQA":"required","Security":"required"}`), 0600))
+	args[12] = "pmqa+security"
 	launches := filepath.Join(h.root, "launches")
 	original := h.fake + "-original"
 	testassert.NoErr(t, os.Rename(h.fake, original))
@@ -152,7 +152,7 @@ func TestCombinedReviewRefusesBeforeTheReviewerStarts(t *testing.T) {
 	}
 	for name, setup := range map[string]func(t *testing.T, h *reviewHarness, root string, args []string) []string{
 		"security not required": func(t *testing.T, h *reviewHarness, _ string, args []string) []string {
-			testassert.NoErr(t, os.WriteFile(args[10], []byte(`{"PMQA":"required","Security":"N/A: project"}`), 0600))
+			testassert.NoErr(t, os.WriteFile(args[8], []byte(`{"PMQA":"required","Security":"N/A: project"}`), 0600))
 			return args
 		},
 		"reviewers differ": func(t *testing.T, h *reviewHarness, root string, args []string) []string {
@@ -165,14 +165,14 @@ func TestCombinedReviewRefusesBeforeTheReviewerStarts(t *testing.T) {
 		},
 		"orphan run": func(t *testing.T, h *reviewHarness, root string, args []string) []string {
 			single := append([]string(nil), args...)
-			single[6], single[14] = "stable-pmqa", "PMQA"
+			single[4], single[12] = "stable-pmqa", "PMQA"
 			t.Setenv("FAKE_CODEX_REPORT", emptyStructuredReview)
 			code, _, stderr := captureRun(t, single)
 			testassert.False(t, code != 0, "single run %d %s", code, stderr)
 			return args
 		},
 		"base ID too long": func(t *testing.T, h *reviewHarness, root string, args []string) []string {
-			args[6] = strings.Repeat("a", 56)
+			args[4] = strings.Repeat("a", 56)
 			return args
 		},
 	} {
@@ -233,8 +233,8 @@ func TestCombinedReviewRecordsEachRolesPinSources(t *testing.T) {
 
 func TestCombinedReviewKeepsTheFixedMarkerReasonWithProcessEvidence(t *testing.T) {
 	h, root, args := archiveHarness(t)
-	testassert.NoErr(t, os.WriteFile(args[10], []byte(`{"PMQA":"required","Security":"required"}`), 0600))
-	args[14] = "PMQA+Security"
+	testassert.NoErr(t, os.WriteFile(args[8], []byte(`{"PMQA":"required","Security":"required"}`), 0600))
+	args[12] = "PMQA+Security"
 	reviewerChild(t, h, "(sleep 0.7) >/dev/null 2>&1 &")
 	t.Setenv("FAKE_CODEX_REPORT", emptyStructuredReview)
 	code, _, stderr := captureRun(t, args)
@@ -357,24 +357,26 @@ func (s advanceGateStore) Batch(string) (board.ReviewBatch, error)     { return 
 func (s advanceGateStore) Remaining([]string) ([]string, error)        { return s.remaining, nil }
 func (s advanceGateStore) AdvanceBatch(board.ReviewBatchAdvance) error { return nil }
 
-func TestCombinedAdvanceGateDropsExcludedMembers(t *testing.T) {
+func TestCombinedAdvanceGateRequiresOneMatchingTask(t *testing.T) {
 	head, next := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	advance := board.ReviewAdvance{PreviousTarget: head, Target: next, Reason: "retarget", Deliveries: map[string]string{next: "one"}}
 	file := filepath.Join(t.TempDir(), "advance.json")
 	testassert.NoErr(t, os.WriteFile(file, []byte(`{"previous_target":"`+head+`","target":"`+next+`","reason":"retarget","deliveries":{"`+next+`":"one"},"foreign_commits":{}}`), 0600))
-	batch := board.ReviewBatch{PlanID: "plan", BatchID: "batch", TaskIDs: []string{"one", "two", "left"}, TargetCommit: next, Advances: []board.ReviewAdvance{advance}}
-	options := archiveOptions{tasks: []string{"two", "one"}, batchID: "batch", advanceFile: file}
+	batch := board.ReviewBatch{PlanID: "plan", BatchID: "batch", TargetCommit: next, Advances: []board.ReviewAdvance{advance}}
+	options := archiveOptions{tasks: []string{"one"}, batchID: "batch", advanceFile: file}
 	for _, tc := range []struct {
-		remaining []string
-		want      bool
+		planned, remaining []string
+		want               bool
 	}{
-
-		{[]string{"one", "two"}, true},
-
-		{[]string{"one", "two", "left"}, false},
+		{[]string{"one"}, []string{"one"}, true},
+		{[]string{"one"}, nil, false},
+		{[]string{"two"}, []string{"two"}, false},
+		{[]string{"one", "two"}, []string{"one"}, false},
 	} {
+		batch.TaskIDs = tc.planned
 		got, err := advanceCombinedBatch(reviewContext{}, advanceGateStore{batch: batch, remaining: tc.remaining}, options, false, board.ReviewRun{})
-		testassert.False(t, err != nil || got != tc.want, "remaining %v: advanced=%v err=%v", tc.remaining, got, err)
+		testassert.NoErr(t, err)
+		testassert.Eq(t, got, tc.want, "planned %v remaining %v", tc.planned, tc.remaining)
 	}
 }
 

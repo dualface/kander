@@ -738,3 +738,6 @@ func TestServerGCProjectStoreRollsBackAtomically(t *testing.T) {
 	applied, err := f.gc(api.ServerGCRequest{Project: "demo", OlderThan: "1h", LogKeep: 1 << 20})
 	testassert.False(t, err != nil || applied.Incomplete() || len(applied.Projects) != 1 || applied.Projects[0].Compaction.Runs != 1 || applied.Projects[0].Receipts.Files != 1 || applied.Projects[0].Rosters.Rosters != 1, "clean single-tx GC must commit all three targets: %+v err=%v", applied, err)
 }
+func rosterDigestHex(ch byte) string {
+	return strings.Repeat(string(ch), 64)
+}

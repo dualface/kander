@@ -34,7 +34,6 @@ type boardHit struct {
 	State    string
 	Index    int
 	Delta    int
-	Group    string
 	CardLine int
 }
 
@@ -386,11 +385,7 @@ func (c pageContext) assessmentLabel(task Task) string {
 
 func (a *App) cardMetaLine(task Task, width int) string {
 	label := a.Context.assessmentLabel(task)
-	group := compactGroup(task.TaskGroup)
 	prefix := task.Type
-	if group != "" {
-		prefix = group
-	}
 	suffix := label
 	if prefix != "" {
 		suffix = prefix + " / " + label
@@ -403,25 +398,13 @@ func (a *App) cardMetaLine(task Task, width int) string {
 		return full
 	}
 
-	minName := 4
-	if group != "" {
-		minName = min(minName, displayWidth(group))
-	}
-	if width < displayWidth(label+dot)+minName {
+	if width < displayWidth(label+dot)+4 {
 		return label
 	}
-	if group == "" {
-		if displayWidth(lead+label) <= width {
-			return lead + label
-		}
-		return label + dot + owner
+	if displayWidth(lead+label) <= width {
+		return lead + label
 	}
-	remaining := width - displayWidth(label+dot+dot)
-	groupWidth := max(remaining/2, remaining-displayWidth(owner))
-	if groupWidth < minName || remaining < minName+min(4, displayWidth(owner)) {
-		return label + dot + group
-	}
-	return label + dot + clipText(group, groupWidth) + dot + owner
+	return label + dot + owner
 }
 
 func orDash(value string) string {
@@ -680,26 +663,11 @@ func (a *App) handleBoardKey(key string) {
 	case "?":
 		a.openHelp()
 	case "y":
-		if group := a.Model.focusedHeaderGroup(a.Model.CurrentState()); group != "" {
-			a.copyText(group)
-			return
-		}
 		a.copySelectedTaskID()
 	case "m":
-		if a.Model.focusedHeaderGroup(a.Model.CurrentState()) != "" {
-			return
-		}
 		a.openTaskActions()
-	case "z":
-		a.toggleFocusedGroup()
-	case " ", "enter":
-		if group := a.Model.focusedHeaderGroup(a.Model.CurrentState()); group != "" {
-			a.Model.ToggleCollapsed(group)
-			return
-		}
-		if key == "enter" {
-			a.openDetail()
-		}
+	case "enter":
+		a.openDetail()
 	case "g":
 		a.openIssues()
 	case "p", "P":
@@ -722,14 +690,10 @@ func (a *App) moveTask(delta int) {
 }
 
 func (a *App) atPanelEdge(state string, delta int) bool {
-	lines := columnRows(a.Model, state)
-	stops := focusStops(lines)
-	if len(stops) == 0 {
-		return true
-	}
-	a.Model.ensureColumnFocus(state, lines)
-	next := a.Model.focusStopIndex(state, stops) + delta
-	return next < 0 || next >= len(stops)
+	tasks := a.Model.TasksFor(state)
+	a.Model.ensureColumnFocus(state, tasks)
+	next := a.Model.SelectedIndexes[state] + delta
+	return next < 0 || next >= len(tasks)
 }
 
 func (a *App) stackedNeighbor(state string, delta int) string {
@@ -745,27 +709,11 @@ func (a *App) stackedNeighbor(state string, delta int) string {
 		if layout[index].VisualColumn != column {
 			return ""
 		}
-		if len(focusStops(columnRows(a.Model, layout[index].State))) > 0 {
+		if len(a.Model.TasksFor(layout[index].State)) > 0 {
 			return layout[index].State
 		}
 	}
 	return ""
-}
-
-func (a *App) toggleFocusedGroup() {
-	state := a.Model.CurrentState()
-	if group := a.Model.focusedHeaderGroup(state); group != "" {
-		a.Model.ToggleCollapsed(group)
-		return
-	}
-	task := a.Model.SelectedTask()
-	if task == nil || task.TaskGroup == "" {
-		return
-	}
-	if !clusterInColumn(a.Model.TasksFor(state), task.TaskGroup) {
-		return
-	}
-	a.Model.ToggleCollapsed(task.TaskGroup)
 }
 
 func (a *App) handleSearchKey(key string) {

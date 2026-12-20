@@ -11,8 +11,8 @@ import (
 )
 
 type nativeResumeIntent struct {
-	Input              remoteLaunchInput
-	Options            DispatchOptions
+	Input remoteLaunchInput
+
 	NewRound           bool
 	CompletedExecution string
 }
@@ -21,11 +21,10 @@ var afterEarlyNativeGate = func() {}
 
 type nativeResumeReceipt struct {
 	Task, Launcher, Message string
-	Options                 DispatchOptions
 }
 
-func runImplicitNativeResume(ctx context.Context, session *remote.Session, card api.Task, launcher, text, messageFile string, timeout float64, options DispatchOptions) int {
-	logical := nativeResumeReceipt{card.TaskID, launcher, text, options}
+func runImplicitNativeResume(ctx context.Context, session *remote.Session, card api.Task, launcher, text string, timeout float64) int {
+	logical := nativeResumeReceipt{card.TaskID, launcher, text}
 	credential, found, err := session.Credential(card.TaskID)
 	if err != nil {
 		return fail(err)
@@ -136,7 +135,7 @@ func runImplicitNativeResume(ctx context.Context, session *remote.Session, card 
 			}); !ok {
 				return fail(launchError("remote.launch_receipt_damaged"))
 			}
-			return executeRemoteResume(session, saved.Input, saved.Options, saved.NewRound, messageFile, timeout, journal)
+			return executeRemoteResume(session, saved.Input, journal)
 		}
 	}
 	if journal.Value.Phase == "complete" {
@@ -168,7 +167,7 @@ func runImplicitNativeResume(ctx context.Context, session *remote.Session, card 
 		if _, ok := resumeStep(&journal.Value, clientresume.Notify{Continuing: continuation, Launcher: launcher != ""}); !ok {
 			return fail(launchError("remote.launcher_requires_takeover"))
 		}
-		request, err := NotifyRemote(card.TaskID, text, "", "", true, timeout, options)
+		request, err := NotifyRemote(card.TaskID, text, "", "", true, timeout)
 		if err != nil {
 			return fail(err)
 		}
@@ -177,8 +176,8 @@ func runImplicitNativeResume(ctx context.Context, session *remote.Session, card 
 		}
 		return 0
 	}
-	options.Decision = "native-resume:" + journal.Value.ExecutionID
-	return runRemoteResumeLaunch(ctx, session, card, nil, launcher, text, messageFile, timeout, options, journal)
+	decision := "native-resume:" + journal.Value.ExecutionID
+	return runRemoteResumeLaunch(ctx, session, card, nil, launcher, text, decision, "", journal)
 }
 
 func reportNativeReceipt(reader receiptReader, card api.Task, saved nativeResumeIntent) int {
@@ -203,7 +202,7 @@ func reportNativeReceipt(reader receiptReader, card api.Task, saved nativeResume
 	if tier == "" && entry.Kind != "" {
 		tier = executionTier(card.Text, entry.Kind)
 	}
-	return startedExit("resume", entry, tier, agent, plan, outcome, nil)
+	return startedExit("resume", entry, tier, agent, plan, outcome)
 }
 
 func nativeResumeLaunchReceipt(reader receiptReader, task string, existing *remote.LocalAction) (*remote.LocalAction, error) {

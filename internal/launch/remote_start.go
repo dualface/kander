@@ -72,6 +72,9 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 	if err != nil {
 		return result, err
 	}
+	if board.TaskGroupFrom(task.Text) != "" || board.MetadataFrom(task.Text, "DISPATCH_ID") != "" {
+		return result, launchError("retirement.closed")
+	}
 	if input.ExpectedRevision != nil && task.Revision != *input.ExpectedRevision {
 		return result, &api.Error{Code: api.CodeRevisionConflict, Message: t("remote.delivery_card_changed")}
 	}
@@ -83,7 +86,7 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 	snapshot := launchSnapshot(journal.Value)
 	params := receipt.Params{}
 	if receipt.Replay(snapshot, params) {
-		if len(journal.Value.Result) == 0 {
+		if len(journal.Value.Result) == 0 || input.Takeover && (task.Claim == nil || task.Claim.ExecutionID != journal.Value.ExecutionID) {
 			return result, launchError("remote.launch_reconciliation_required", journal.Path)
 		}
 		return completedRemoteLaunch(journal)
@@ -113,7 +116,7 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 	original := task.Text
 	var prereqCheck *api.PrerequisiteAttestation
 	verifyPrereqs := func() error {
-		if input.Takeover || board.TaskGroupFrom(original) != "" {
+		if input.Takeover {
 			return nil
 		}
 		effCfg := *cfg
@@ -315,27 +318,14 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 	case input.Takeover:
 		body, err = takeoverAgentPrompt(task.TaskID, input.Message, paths, board.MetadataFrom(original, board.FieldOwner), task.State, original)
 	default:
-		body, err = startAgentPrompt(task.TaskID, paths, taskGroupFrom(original), original)
+		body, err = startAgentPrompt(task.TaskID, paths, original)
 	}
 	if err != nil {
 		return result, err
 	}
 	if input.Takeover {
 		body = "Read the current task from the configured server before writing. The embedded card is a pre-handoff snapshot. Reconcile existing receipts and pending external effects before continuing; never repeat an already accepted or completed action blindly.\n\n" + body
-		if restart.Dispatch != nil {
-			if restart.Request.Dispatch.Mode == "settle-completed" {
-				body += "\nThe previous dispatch is completed and is settled atomically with this handoff. Do not reuse its authorization or repeat its work.\n"
-			} else {
-				instruction, instructionErr := DispatchInstruction(paths, *restart.Dispatch)
-				if instructionErr != nil {
-					return result, instructionErr
-				}
-				body += "\n\n" + instruction + "\nOriginal dispatch message:\n" + restart.Dispatch.Input.Message + "\n"
-			}
-		}
-		if input.PendingRequest != "" {
-			body = "Begin with read-only reconciliation. Wait for this generation's proposal before any new code changes or external actions: kander request show " + task.TaskID + " " + input.PendingRequest + " --json. It is published after this session is confirmed. Inspect its version and generation, prepare it through the controlled dispatch producer, and accept its business authorization before starting the new round. If it remains absent or is superseded, report the facts and stop; do not invent a replacement.\n\n" + body
-		}
+
 	}
 	if session.Info.Remote != "" {
 		body += "\n\nThe current directory is the worktree and branch prepared for this execution generation. Use this worktree for implementation and keep all predecessor worktrees intact. Task documents and execution authority belong to the configured server project; do not create a local kanban directory.\n"
@@ -417,7 +407,7 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 	}
 	var grant api.ClaimGrant
 	if input.Takeover {
-		request.Decision, request.Dispatch, request.ExpectedGeneration = restart.Request.Decision, restart.Request.Dispatch, restart.Request.ExpectedGeneration
+		request.Decision, request.ExpectedGeneration = restart.Request.Decision, restart.Request.ExpectedGeneration
 		request.ObservationTicket, request.PreviousPresence = restart.Request.ObservationTicket, restart.Request.PreviousPresence
 		if err := freezeRemoteLaunch(journal, task.TaskID, request, restart.Proof, true, taskFile); err != nil {
 			cancel()

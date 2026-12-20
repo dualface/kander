@@ -79,24 +79,7 @@ private theorem replayDelivRel_fact {wdP : Params} {k : SlotKind} {nk : ReqNoteK
   · split at h
     · have h' := h; unpack_step WorkerDelivery.step_recordAck using WorkerDelivery.enc_inj at h with hg
       exact ⟨.step _ hr h', by simp, fun _ _ => ⟨by simp, by simp⟩, fun hL => by have := hLeg hL; omega⟩
-    · split at h
-      · rename_i hC; have h' := h; unpack_step WorkerDelivery.step_rejectProposal using WorkerDelivery.enc_inj at h with hg
-        exact ⟨.step _ hr h', by simp [hg.2.2], fun hne _ => absurd hC.1 hne, fun hL => by have := hLeg hL; omega⟩
-      · split at h
-        · rename_i hC; have h' := h; unpack_step WorkerDelivery.step_recheckReject using WorkerDelivery.enc_inj at h with hg
-          exact ⟨.step _ hr h', by simp, fun hne _ => absurd hC.1 hne, fun hL => by have := hLeg hL; omega⟩
-        · subst h; exact ⟨hr, hStg, fun _ => id, hLeg⟩
-
-private theorem rejectDeliv_fact {wdP : Params} {ldr : Nat} {wd wd' : WorkerDelivery.Wd}
-    (hr : Reachable WD wdP (WorkerDelivery.enc wd))
-    (h : step WD wdP (WorkerDelivery.enc wd) ⟨"rejectProposal", []⟩ = some (WorkerDelivery.enc wd') ∨
-      step WD wdP (WorkerDelivery.enc wd) ⟨"recheckReject", []⟩ = some (WorkerDelivery.enc wd')) :
-    Reachable WD wdP (WorkerDelivery.enc wd') ∧ (wd'.stage ≠ 0 → 0 < ldr) := by
-  rcases h with h1 | h2
-  · have h' := h1; unpack_step WorkerDelivery.step_rejectProposal using WorkerDelivery.enc_inj at h1 with hg
-    exact ⟨.step _ hr h', by simp [hg.2.2]⟩
-  · have h' := h2; unpack_step WorkerDelivery.step_recheckReject using WorkerDelivery.enc_inj at h2
-    exact ⟨.step _ hr h', by simp⟩
+    · subst h; exact ⟨hr, hStg, fun _ => id, hLeg⟩
 
 private theorem step_war_rebuild_shape {wrP : Params} {w w' : WorkerAnswerReplay.War}
     (h : step WAR wrP (WorkerAnswerReplay.enc w) ⟨"rebuild", []⟩ = some (WorkerAnswerReplay.enc w')) :
@@ -457,50 +440,6 @@ theorem step_joint_inv {clP rqP wdP wrP : Params} {s s' : JointState}
             exact ⟨hi.reqRevPos hEx, Nat.le_refl _, fun h => by rcases h with hrb | h34; simp [hNotReb] at hrb; omega⟩
           · simp [hs0] at ha
         · exact hi.openExpRevBound .rejection ha) }
-  | workerSubmitRejection _ _ hProp _ _ hWr =>
-    have hWr' := hWr; unpack_step (WorkerAnswerReplay.step_submit wrP s.rejSlot.war 2 (by decide)) using WorkerAnswerReplay.enc_inj at hWr
-    have hEx : s.req.st ≠ 0 := by rcases hProp.2 with h | h <;> omega
-    preserve_inv { hi with
-      rejReach := .step _ hi.rejReach hWr', absentClean := (fun h0 => absurd h0 hEx),
-      openExpRevBound := (fun k ha => by
-        cases k
-        · exact hi.openExpRevBound .typed ha
-        · exact hi.openExpRevBound .result ha
-        · exact ⟨hi.reqRevPos hEx, Nat.le_refl _, fun h => by rcases h with hrb | h34; simp [JointState.slot] at hrb; dsimp only at h34; rcases hProp.2 with h1 | h2 <;> rcases h34 with h3 | h4 <;> omega⟩),
-      nonResultNotFallbackWait := ⟨hi.nonResultNotFallbackWait.1, by simp⟩ }
-  | workerSendRejectionOk _ _ hRq hWd hWt hWr hWj =>
-    have hWj' := hWj
-    obtain ⟨hWdR, hWdStg⟩ := rejectDeliv_fact hi.delivReach hWd
-    obtain rfl := ServerRequest.enc_inj (ServerRequest.answer_result _ _ _ _ _ _ _ _ _ hRq).symm
-    obtain ⟨htR, _, htA, _⟩ := holderDoneRel_reach hi.typedReach hWt
-    obtain ⟨hrR, hr3, hrA, _⟩ := holderDoneRel_reach hi.resultReach hWr
-    unpack_step (WorkerAnswerReplay.step_sendOk wrP s.rejSlot.war hsrvWJ) using WorkerAnswerReplay.enc_inj at hWj
-    preserve_inv { hi with
-      reqReach := .step _ hi.reqReach hRq, delivReach := hWdR, typedReach := htR, resultReach := hrR, rejReach := .step _ hi.rejReach hWj',
-      reqRevPos := (fun _ => by simp), lastDelivRevBound := ⟨Nat.le_succ_of_le hi.lastDelivRevBound.1, hWdStg, fun _ => Nat.lt_succ_of_le hi.lastDelivRevBound.1⟩,
-      absentClean := (by simp), activeClaimMatchesTarget := (by simp), legacyCoupling := (by simp),
-      holderNoteFinal := (by simp), terminalResultFinal := (fun _ => hr3),
-      openExpRevBound := (fun k ha => by
-        cases k <;> simp only [JointState.slot] at ha ⊢
-        · obtain ⟨h1, h2, _⟩ := hi.openExpRevBound .typed (htA ▸ ha); exact ⟨h1, Nat.le_succ_of_le h2, fun _ => Nat.lt_succ_of_le h2⟩
-        · obtain ⟨h1, h2, _⟩ := hi.openExpRevBound .result (hrA ▸ ha); exact ⟨h1, Nat.le_succ_of_le h2, fun _ => Nat.lt_succ_of_le h2⟩
-        · simp at ha),
-      nonResultNotFallbackWait := ⟨htA ▸ hi.nonResultNotFallbackWait.1, by simp⟩, rejReceiptMeansTerminal := (fun _ => by simp) }
-  | workerSendRejectionLostReply _ _ hRq hWt hWr =>
-    obtain rfl := ServerRequest.enc_inj (ServerRequest.answer_result _ _ _ _ _ _ _ _ _ hRq).symm
-    obtain ⟨htR, _, htA, _⟩ := holderDoneRel_reach hi.typedReach hWt
-    obtain ⟨hrR, hr3, hrA, _⟩ := holderDoneRel_reach hi.resultReach hWr
-    preserve_inv { hi with
-      reqReach := .step _ hi.reqReach hRq, typedReach := htR, resultReach := hrR,
-      reqRevPos := (fun _ => by simp), lastDelivRevBound := ⟨Nat.le_succ_of_le hi.lastDelivRevBound.1, hi.lastDelivRevBound.2.1, fun _ => Nat.lt_succ_of_le hi.lastDelivRevBound.1⟩,
-      absentClean := (by simp), activeClaimMatchesTarget := (by simp), legacyCoupling := (by simp),
-      holderNoteFinal := (by simp), terminalResultFinal := (fun _ => hr3),
-      openExpRevBound := (fun k ha => by
-        cases k <;> simp only [JointState.slot] at ha ⊢
-        · obtain ⟨h1, h2, _⟩ := hi.openExpRevBound .typed (htA ▸ ha); exact ⟨h1, Nat.le_succ_of_le h2, fun _ => Nat.lt_succ_of_le h2⟩
-        · obtain ⟨h1, h2, _⟩ := hi.openExpRevBound .result (hrA ▸ ha); exact ⟨h1, Nat.le_succ_of_le h2, fun _ => Nat.lt_succ_of_le h2⟩
-        · obtain ⟨h1, h2, _⟩ := hi.openExpRevBound .rejection ha; exact ⟨h1, Nat.le_succ_of_le h2, fun _ => Nat.lt_succ_of_le h2⟩),
-      nonResultNotFallbackWait := ⟨htA ▸ hi.nonResultNotFallbackWait.1, hi.nonResultNotFallbackWait.2⟩, rejReceiptMeansTerminal := (fun _ => by simp) }
   | legacyWorkerCommitTyped _ hRq hWd =>
     have hAct := hAnswerAct hRq
     obtain ⟨hCs, hCg, -, -, hTs, hRs, hJs⟩ := hi.activeClaimMatchesTarget hAct
@@ -549,8 +488,6 @@ theorem step_joint_inv {clP rqP wdP wrP : Params} {s s' : JointState}
     have h1 := inv_on_slot_rebuild hi .typed (s.req.rev - 2) .contentKey s.tableRebuilt (by have := hNote.2.1; omega) (by have := hNote.2.2; omega) (by have := hNote.2.2; omega) hWt
     exact inv_on_slot_rebuild h1 .result (s.req.rev - 1) .contentKey true
       (by dsimp only [JointState.setSlot]; have := hNote.2.1; omega) (by have := hNote.2.2; omega) (by dsimp only [JointState.setSlot]; have := hNote.2.2; omega) hWr
-  | workerRebuildRejected rejKey _ hNote _ _ _ hWj =>
-    exact inv_on_slot_rebuild hi .rejection (s.req.rev - 1) rejKey true (by have := hNote.2.1; omega) (by have := hNote.2.2; omega) (by have := hNote.2.2; omega) hWj
   | workerRebuildNone _ => exact { hi with }
   | workerSendRebuiltReceiptHit k hEx hReb _ _ _ hWr =>
     obtain ⟨hA0, -, hSrvFn, _⟩ := step_war_sendOk_clears (slot_reach hi k) hWr

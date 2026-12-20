@@ -2,7 +2,7 @@ name: formal-checks
 
 on:
   push:
-    branches: [v2, 'group/**']
+    branches: [v2]
     paths:
       - 'formal/**'
       - 'internal/statemachine/**'
@@ -32,7 +32,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
-      # Pinned downloads; keep LEAN_VERSION equal to formal/lean-toolchain.
       ELAN_VERSION: v4.2.4
       ELAN_SHA256: 42b94d4244e8353142c456ec0e4ca6528fd898a6c604d4059f494e706e431f63
       LEAN_VERSION: 4.35.0
@@ -54,8 +53,6 @@ jobs:
           echo "${LEAN_SHA256}  lean-${LEAN_VERSION}-linux.tar.zst" | sha256sum -c -
           tar xzf elan-x86_64-unknown-linux-gnu.tar.gz
           ./elan-init -y --default-toolchain none --no-modify-path
-          # Install the verified archive under the name elan resolves for
-          # formal/lean-toolchain, so elan never downloads Lean itself.
           dest="$HOME/.elan/toolchains/leanprover--lean4---v${LEAN_VERSION}"
           mkdir -p "$dest"
           tar --zstd -xf "lean-${LEAN_VERSION}-linux.tar.zst" -C "$dest" --strip-components=1

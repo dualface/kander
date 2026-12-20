@@ -24,7 +24,7 @@ The main path means that the applicable release conditions have been satisfied. 
 - The plan-confirmation, delivery-and-integration, and completion nodes are always visible, because every rule file applies.
 - A role with policy `skip` has no visible node or loop; the surrounding main-path nodes connect directly. `auto` remains visible as conditional because the options page has no concrete task to classify. `required` applies only when review is triggered, subject to higher-precedence instructions.
 - In combined mode, the chart shows one `PMQA+Security` node when both stages can run and the scale has a combined reviewer. The legacy fallback shows the same node when the separate roles select one Agent. The node displays the effective combined model and effort and is `required` only when both stages are required. The loop represents each role’s separate incremental reviews.
-- Self-check, reporting details, collaboration rules, and task-group orchestration do not add nodes. The chart is a main-path overview, not a complete task-group state machine.
+- The chart shows the main workflow. Self-checks, reporting and collaboration rules do not add nodes.
 
 This preview does not infer natural-language project exceptions, user instructions, review-trigger facts, or live execution status. A repository-specific exemption still takes precedence during execution even when its configured role is visible here.
 

@@ -107,8 +107,6 @@ func TestBuiltinAgentArguments(t *testing.T) {
 	}
 }
 
-// The configuration accepts an agent whose program does not resolve, so the
-// launch is the step that refuses it.
 func TestRequireAgentProgramRefusesMissingExecutable(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing-agent")
 	installGlobalAgent(t, "custom", map[string]any{
@@ -197,7 +195,6 @@ func TestNoneSessionArgumentsDoNotReuseTerminalIdentity(t *testing.T) {
 	}
 }
 
-// snapshotHost is one client home against a shared server.
 func snapshotHost(t *testing.T, url, name string) (*remote.Session, *config.Config) {
 	t.Helper()
 	t.Setenv(remote.EnvClientHome, filepath.Join(t.TempDir(), name))
@@ -247,54 +244,6 @@ func policyMode(t *testing.T, session *remote.Session, mode string) {
 	putTestPolicy(t, session, cfg)
 }
 
-// The end-to-end case of the card: a group claimed while the policy says
-// main-develop keeps that branch model after the policy moves to main-only.
-// The coordinator view still shows it, the start branch of a member is
-// computed from it, and the dispatch evidence check accepts develop and
-// refuses main for the group. A group claimed afterwards, by a host whose
-// policy read is stale, gets main-only after the client refreshed it.
-func TestGroupSnapshotKeepsTheMainlineAfterThePolicyChanges(t *testing.T) {
-	url := snapshotServer(t)
-	a, cfgA := snapshotHost(t, url, "host-a")
-	policyMode(t, a, config.GitBranchModeMainDevelop)
-	b, _ := snapshotHost(t, url, "host-b")
-	group := "20261127-snapshot-group"
-	members := []string{readyCard(t, a, "snapshot-one", group).TaskID, readyCard(t, a, "snapshot-two", group).TaskID}
-	testassert.NoErr(t, testassert.ErrOf(b.AcquireCoordinator(t.Context(), board.CoordinatorClaim{GroupID: group, Owner: "codex", Token: "public-label", Basis: "snapshot fixture", Members: members}, "snapshot fixture")))
-
-	policyMode(t, a, config.GitBranchModeMainOnly)
-	testassert.NoErr(t, a.RefreshPolicy(t.Context()))
-	testassert.Eq(t, cfgA.Git.BranchMode, config.GitBranchModeMainOnly, "host A does not work with the new policy")
-	view, err := a.Project.Group(t.Context(), group)
-	testassert.False(t, err != nil || view.Claim == nil || view.Claim.BranchSnapshot == nil || view.Claim.BranchSnapshot.BranchMode != config.GitBranchModeMainDevelop, "coordinator view: %+v %v", view.Claim, err)
-	shown, err := json.Marshal(coordinatorShowResult{CoordinatorCheckpoint: *view.Checkpoint, BranchSnapshot: groupSnapshot(view)})
-	testassert.False(t, err != nil || !strings.Contains(string(shown), `"branch_snapshot":{"branch_mode":"main-develop","policy_revision":1,"scope":"group"}`) || !strings.Contains(string(shown), `"group_id":"`+group+`"`), "coordinator show: %s %v", shown, err)
-	member, err := a.Project.Show(t.Context(), members[0])
-	testassert.NoErr(t, err)
-	snapshot, err := branchSnapshotOf(t.Context(), a, member)
-	testassert.False(t, err != nil || snapshot == nil || snapshot.Scope != api.BranchSnapshotGroup, "member snapshot: %+v %v", snapshot, err)
-	testassert.Eq(t, mainlineFor(cfgA, snapshot), "develop", "member mainline")
-	branch, err := startBranch(cfgA, member.Text, snapshot)
-	testassert.False(t, err != nil || branch != "group/"+group, "member start branch: %s %v", branch, err)
-
-	cwd, first := integrationGit(t)
-	gitIn(t, cwd, "branch", "main", first)
-	useGitBranchMode(t, config.GitBranchModeMainOnly)
-	testassert.NoErr(t, checkIntegrationTarget(t.Context(), targetEvidence(cwd, first, "refs/heads/develop"), "", snapshot, false), "develop refused for the group")
-	testassert.Err(t, checkIntegrationTarget(t.Context(), targetEvidence(cwd, first, "refs/heads/main"), "", snapshot, false), "main accepted for the group")
-
-	// Host B still works with the policy it read before the change.
-	later := "20261127-later-snapshot-group"
-	laterMember := readyCard(t, a, "later-one", later).TaskID
-	grant, err := b.AcquireCoordinator(t.Context(), board.CoordinatorClaim{GroupID: later, Owner: "codex", Token: "public-label", Basis: "snapshot fixture", Members: []string{laterMember}}, "snapshot fixture")
-	testassert.NoErr(t, err, "stale group claim was not retried")
-	if s := grant.Claim.BranchSnapshot; s == nil || s.BranchMode != config.GitBranchModeMainOnly || s.PolicyRevision != b.PolicyRevision() {
-		t.Fatalf("later group snapshot: %+v (host B at revision %d)", s, b.PolicyRevision())
-	}
-}
-
-// Without a snapshot the mainline branch stays that of the configuration;
-// with one, the configuration is not read.
 func TestStartBranchFollowsTheSnapshot(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Git.BranchMode = config.GitBranchModeMainOnly
@@ -309,11 +258,8 @@ func TestStartBranchFollowsTheSnapshot(t *testing.T) {
 	}
 	targetMain := "# Card\n\n- TYPE: Feature\n- INTEGRATION_TARGET: main\n"
 	testassert.Err(t, testassert.ErrOf(startBranch(cfg, targetMain, develop)), "main accepted as a target under a main-develop snapshot")
-	testassert.Err(t, verifyPortableWrapUpTarget(t.TempDir(), "main", "refs/heads/main", develop), "main accepted as a wrap-up target under a main-develop snapshot")
 }
 
-// The launch journal of a claim refused as stale takes the new revision in
-// one save and resends the claim with its key.
 func TestJournaledClaimTakesTheNewPolicyRevision(t *testing.T) {
 	url := snapshotServer(t)
 	session, _ := snapshotHost(t, url, "host-journal")
@@ -340,67 +286,6 @@ func TestJournaledClaimTakesTheNewPolicyRevision(t *testing.T) {
 	testassert.False(t, s == nil || s.BranchMode != config.GitBranchModeMainOnly, "snapshot: %+v", s)
 }
 
-// A card without a declared integration target integrates into the mainline
-// branch of its branch snapshot: a distributed wrap-up receipt for another
-// branch is refused, even after the policy moved to that branch's model. A
-// card claimed before snapshots keeps letting the receipt supply the target.
-func TestPortableWrapUpTargetDefaultsToTheSnapshotMainline(t *testing.T) {
-	cwd, _ := integrationGit(t)
-	refused := launchError("board.dispatch_evidence_invalid", "integration CWD or target ref").Error()
-	develop := &api.BranchSnapshot{BranchMode: config.GitBranchModeMainDevelop, Scope: api.BranchSnapshotGroup}
-	mainOnly := &api.BranchSnapshot{BranchMode: config.GitBranchModeMainOnly, PolicyRevision: 2, Scope: api.BranchSnapshotTask}
-	useGitBranchMode(t, config.GitBranchModeMainOnly)
-	for _, tc := range []struct {
-		name     string
-		snapshot *api.BranchSnapshot
-		ref      string
-		ok       bool
-	}{
-		{"main-develop snapshot, develop", develop, "refs/heads/develop", true},
-		{"main-develop snapshot, main", develop, "refs/heads/main", false},
-		{"main-develop snapshot, other branch", develop, "refs/heads/v2", false},
-		{"main-only snapshot, main", mainOnly, "refs/heads/main", true},
-		{"main-only snapshot, develop", mainOnly, "refs/heads/develop", false},
-		{"no snapshot", nil, "refs/heads/v2", true},
-	} {
-		err := verifyPortableWrapUpTarget(cwd, "", tc.ref, tc.snapshot)
-		testassert.CheckFalse(t, tc.ok && err != nil || !tc.ok && (err == nil || err.Error() != refused), "%s: %v", tc.name, err)
-	}
-	testassert.False(t, !portableTargetNeedsSnapshot("") || !portableTargetNeedsSnapshot("main") || portableTargetNeedsSnapshot("v2"), "the snapshot lookup does not cover the default target")
-}
-
-// The coordinator Git facts of a wrap-up are checked against the group's
-// snapshot through the service: a group claimed under main-develop keeps
-// refusing an integration receipt for main after the policy moved to
-// main-only, before any receipt or Git verification.
-func TestCoordinatorWrapUpFactsRefuseAReceiptOutsideTheSnapshotMainline(t *testing.T) {
-	url := snapshotServer(t)
-	a, _ := snapshotHost(t, url, "host-a")
-	policyMode(t, a, config.GitBranchModeMainDevelop)
-	b, _ := snapshotHost(t, url, "host-b")
-	group := "20261127-wrap-up-target-group"
-	member := readyCard(t, a, "wrap-up-target", group).TaskID
-	testassert.NoErr(t, testassert.ErrOf(b.AcquireCoordinator(t.Context(), board.CoordinatorClaim{GroupID: group, Owner: "codex", Token: "public-label", Basis: "snapshot fixture", Members: []string{member}}, "snapshot fixture")))
-	policyMode(t, a, config.GitBranchModeMainOnly)
-
-	cwd, _ := integrationGit(t)
-	refused := launchError("board.dispatch_evidence_invalid", "integration CWD or target ref").Error()
-	facts := board.CoordinatorGitFacts{Integration: board.DispatchIntegration{TaskID: member, TargetRef: "refs/heads/main"}}
-	err := verifyRemoteCoordinatorGitFacts(t.Context(), a, cwd, facts)
-	testassert.False(t, err == nil || err.Error() != refused, "a receipt for main passed the group's main-develop snapshot: %v", err)
-	// develop passes the target check and reaches the receipt verification,
-	// which refuses this incomplete receipt for its own reason.
-	facts.Integration.TargetRef = "refs/heads/develop"
-	if err := verifyRemoteCoordinatorGitFacts(t.Context(), a, cwd, facts); err == nil || err.Error() == refused {
-		t.Fatalf("develop was refused as the target of the group: %v", err)
-	}
-}
-
-// The review end-to-end case of the card, with two client homes: host A sets a
-// policy that requires PMQA for large tasks while host B's own configuration
-// skips it. B's batch that marks PMQA N/A without a decision record is
-// refused, and the same batch quoting a decision record of the card is
-// accepted and records it.
 func TestReviewPolicyOfOneHostBindsTheBatchesOfAnother(t *testing.T) {
 	url := snapshotServer(t)
 	a, _ := snapshotHost(t, url, "host-a")
@@ -446,7 +331,6 @@ func TestReviewPolicyOfOneHostBindsTheBatchesOfAnother(t *testing.T) {
 	testassert.False(t, err != nil || batch.PolicyRevision != a.PolicyRevision() || batch.RequirementDecisions["PMQA"] != decision.ID, "batch read by host A: %+v %v", batch, err)
 }
 
-// useChatConfig sets the Chat Agent and launcher for PreviewChat/StartChat.
 func useChatConfig(t *testing.T, agent, launcher string) {
 	t.Helper()
 	oldLoad := loadEffective
@@ -458,7 +342,6 @@ func useChatConfig(t *testing.T, agent, launcher string) {
 	t.Cleanup(func() { loadEffective = oldLoad })
 }
 
-// captureTaskFile records the body and path of every task file StartChat creates.
 func captureTaskFile(t *testing.T) (body, path *string) {
 	t.Helper()
 	body, path = new(string), new(string)
@@ -614,8 +497,6 @@ func requireCodeMode(t *testing.T, session *remote.Session, task, intent string)
 	return credential
 }
 
-// A new start of the claude executor follows the host switch, records the
-// intent in the credential, and keeps it out of the receipt key.
 func TestRemoteStartInjectsTheHostSwitch(t *testing.T) {
 	skipOnWindows(t)
 	for _, tc := range []struct {
@@ -635,10 +516,6 @@ func TestRemoteStartInjectsTheHostSwitch(t *testing.T) {
 	}
 }
 
-// A native resume injects what the previous generation recorded, whatever the
-// switch says now; a takeover reads the switch again; a takeover by another
-// agent, a dialect: claude wrapper included, records none, and the native
-// resume after it injects nothing.
 func TestRemoteResumePathsKeepOrReplaceTheIntent(t *testing.T) {
 	skipOnWindows(t)
 	session, card, _ := remoteGitFixture(t, "code-mode-resume")
@@ -665,7 +542,6 @@ func TestRemoteResumePathsKeepOrReplaceTheIntent(t *testing.T) {
 	testassert.Eq(t, RunResumeRemote([]string{card.TaskID, "--agent", "claude", "--decision", "code-mode-takeover", "--message", "Take over"}), 0, "takeover exit")
 	requireCodeMode(t, session, card.TaskID, codeModeOff)
 
-	// An external wrapper agent is another agent: it never takes part.
 	installGlobalAgent(t, "wrapper", map[string]any{
 		"path":           "claude",
 		"args":           map[string]any{"start": []string{"--session-id", "{session}"}, "resume": []string{"--resume", "{session}"}},
@@ -685,8 +561,6 @@ func TestRemoteResumePathsKeepOrReplaceTheIntent(t *testing.T) {
 	requireCodeMode(t, session, card.TaskID, codeModeNone)
 }
 
-// The recovery of a launch that crashed after its claim writes the credential
-// with the intent the launch froze, not with the switch it reads now.
 func TestRemoteLaunchRecoveryWritesTheFrozenIntent(t *testing.T) {
 	skipOnWindows(t)
 	cfg, session, card, _, _ := remoteLifecycleFixture(t, "code-mode-recovery")
@@ -695,8 +569,7 @@ func TestRemoteLaunchRecoveryWritesTheFrozenIntent(t *testing.T) {
 	testassert.NoErr(t, testassert.ErrOf(StartRemote("claude", "tmux", card.TaskID)))
 	credential, _, err := session.Credential(card.TaskID)
 	testassert.NoErr(t, err)
-	// Lose the credential and leave the receipt in the launching phase, as a
-	// crash between the claim and the confirmation would.
+
 	logical := launchReceiptInput{card.TaskID, remoteLaunchInput{Agent: "claude", Launcher: "tmux", TaskID: card.TaskID}}
 	journal, _, err := session.BeginAction("task-launch", logical)
 	testassert.NoErr(t, err)
@@ -713,14 +586,12 @@ func TestRemoteLaunchRecoveryWritesTheFrozenIntent(t *testing.T) {
 	testassert.False(t, err != nil || !found || recovered.CodeMode != codeModeOn || recovered.ExecutionID != credential.ExecutionID, "recovered credential=%+v found=%t err=%v", recovered, found, err)
 }
 
-// A credential that cannot be saved stops the launch before the agent starts.
 func TestRemoteStartStopsWhenTheIntentCannotBeRecorded(t *testing.T) {
 	skipOnWindows(t)
 	cfg, session, card, _, _ := remoteLifecycleFixture(t, "code-mode-record-failure")
 	config.SetExecutorCodeMode(cfg, true)
 	stubAgentVersion(t, "2.1.323", nil)
 	testassert.
-		// A file where the credential directory belongs makes every credential write fail.
 		NoErr(t, os.WriteFile(filepath.Join(session.Home, "executions"), nil, 0o600))
 	log := os.Getenv("KANBAN_TMUX_LOG")
 	before, _ := os.ReadFile(log)
@@ -730,8 +601,6 @@ func TestRemoteStartStopsWhenTheIntentCannotBeRecorded(t *testing.T) {
 	}
 }
 
-// Chat, orchestrator, issue triage, and the local start without a server never
-// inject the variable, whatever the switch says.
 func TestOtherLaunchesNeverInjectCodeMode(t *testing.T) {
 	skipOnWindows(t)
 	root, _, _ := setupBoard(t)
@@ -752,9 +621,6 @@ func TestOtherLaunchesNeverInjectCodeMode(t *testing.T) {
 	check("local start")
 	testassert.NoErr(t, testassert.ErrOf(StartChat(ChatRequest{Root: root, Message: "hello"})))
 	check("chat")
-	second, _ := makeTodo(t, root, "code-mode-orchestrated")
-	testassert.NoErr(t, testassert.ErrOf(startOrchestratorLocal(OrchestrateRequest{Root: root, References: []string{second}, Handover: "Run it.", Agent: "claude", Launcher: "tmux"})))
-	check("orchestrator")
 	request := triageRequest(t, root)
 	request.Agent, request.Launcher = "claude", "tmux"
 	testassert.NoErr(t, testassert.ErrOf(StartTriage(request)))
@@ -762,9 +628,6 @@ func TestOtherLaunchesNeverInjectCodeMode(t *testing.T) {
 	testassert.Eq(t, len(*probed), 0, "probed")
 }
 
-// The first Code Mode dialog of Claude Code blocks the launch on an observable
-// terminal, and the report gives the steps that clear it instead of the general
-// advice to answer the dialog in a manual run, which would not show it.
 func TestCodeModeDialogBlocksTheLaunchWithItsSteps(t *testing.T) {
 	skipOnWindows(t)
 	cfg, _, card, _, _ := remoteLifecycleFixture(t, "code-mode-dialog")

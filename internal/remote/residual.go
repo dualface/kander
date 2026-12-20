@@ -27,9 +27,8 @@ type residualService interface {
 var _ residualService = (*client.Project)(nil)
 
 type residualRecordOptions struct {
-	file, dispatchID string
-	none, schema     bool
-	epoch            uint64
+	file         string
+	none, schema bool
 }
 
 type residualTriageOptions struct {
@@ -55,7 +54,7 @@ func NewResidualCommand() *cobra.Command {
 			if c.Flags().Changed("file") == ro.none {
 				return command.Usage("cli.error_flags_exclusive", "--file, --none")
 			}
-			return command.Together(c, "dispatch-id", "execution-epoch")
+			return nil
 		},
 		RunE: func(_ *cobra.Command, args []string) error {
 			if ro.schema {
@@ -66,8 +65,6 @@ func NewResidualCommand() *cobra.Command {
 	}
 	command.OnceNonEmpty(record.Flags(), &ro.file, "file", "")
 	record.Flags().BoolVar(&ro.none, "none", false, "")
-	command.Once(record.Flags(), &ro.dispatchID, "dispatch-id", "")
-	record.Flags().Uint64Var(&ro.epoch, "execution-epoch", 0, "")
 	record.Flags().BoolVar(&ro.schema, "schema", false, "")
 
 	var filter client.ResidualFilter
@@ -78,7 +75,6 @@ func NewResidualCommand() *cobra.Command {
 	}
 	command.Once(list.Flags(), &filter.State, "state", "")
 	command.Once(list.Flags(), &filter.Task, "task", "")
-	command.Once(list.Flags(), &filter.Group, "group", "")
 	list.Flags().StringArrayVar(&filter.Categories, "category", nil, "")
 	command.Once(list.Flags(), &filter.Source, "source", "")
 	list.Flags().BoolVar(&filter.IncludeDeferred, "include-deferred", false, "")
@@ -176,11 +172,7 @@ func withResidualSession(fn func(context.Context, *Session, residualService) err
 }
 
 func runResidualRecord(id string, o residualRecordOptions) error {
-	authorization, authErr := executionAuthorization(o.dispatchID, o.epoch)
-	if authErr != nil {
-		return command.UsageText(authErr.Error())
-	}
-	req := api.ResidualRecord{None: o.none, Authorization: authorization}
+	req := api.ResidualRecord{None: o.none}
 	if !o.none {
 		file, err := decodeResidualInput[struct {
 			Items []api.ResidualInput `json:"items"`

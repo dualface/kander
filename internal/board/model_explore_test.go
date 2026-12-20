@@ -78,27 +78,12 @@ func (s *modelSearch) worldRoot() string {
 }
 
 func (s *modelSearch) goalReached(w *modelWorld, f *modelFacts) (bool, error) {
-	delivered := false
 	for _, card := range f.cards {
 		if !modelTerminal(card.Entry.State) {
 			return false, nil
 		}
-		delivered = delivered || card.Entry.State == "done"
 	}
-	if !delivered {
-		return true, nil
-	}
-	c, err := w.clone(s.worldRoot())
-	if err != nil {
-		return false, err
-	}
-	defer closeTestStoreForRoot(c.root)
-	err = c.reconcileAll()
-	var infra modelInfraError
-	if errors.As(err, &infra) {
-		return false, err
-	}
-	return err == nil, nil
+	return true, nil
 }
 
 func (n *modelNode) wants(op modelOp, tailOnly bool) bool {
@@ -474,10 +459,6 @@ func (d modelDiagnosis) String() string {
 	return "reconcile=" + d.mirror + " | tails=" + strings.Join(d.tails, ", ") + " | final=" + d.final
 }
 
-func (d modelDiagnosis) has(text string) bool {
-	return strings.Contains(d.mirror, text) || strings.Contains(d.final, text) || slices.ContainsFunc(d.tails, func(tail string) bool { return strings.Contains(tail, text) })
-}
-
 func (s *modelSearch) diagnose(start *modelWorld, n *modelNode) (d modelDiagnosis, err error) {
 	w, err := s.applySeed(start, modelSeed{name: n.seed, steps: n.trace})
 	if err != nil {
@@ -494,9 +475,6 @@ func (s *modelSearch) diagnose(start *modelWorld, n *modelNode) (d modelDiagnosi
 		}
 		return modelSummary(err), nil
 	}
-	if d.mirror, err = check(w.reconcileAll()); err != nil {
-		return d, err
-	}
 	for _, m := range w.members {
 		tail, err := check(w.finishMember(m))
 		if err != nil {
@@ -504,7 +482,6 @@ func (s *modelSearch) diagnose(start *modelWorld, n *modelNode) (d modelDiagnosi
 		}
 		d.tails = append(d.tails, tail)
 	}
-	d.final, err = check(w.reconcileAll())
 	return d, err
 }
 

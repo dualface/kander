@@ -74,7 +74,6 @@ func configuredAgentNames(cfg *config.Config) []string {
 		add(agent)
 	}
 	add(cfg.ChatAgent)
-	add(cfg.OrchestratorAgent)
 	for _, byRole := range cfg.Reviewers {
 		for _, reviewer := range byRole {
 			add(reviewer)

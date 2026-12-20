@@ -4,16 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -58,11 +57,12 @@ func newDeliveryStatsRemoteEnv(t *testing.T, reportedProtocol int) *deliveryStat
 
 	env := &deliveryStatsRemoteEnv{repo: repo, bodies: map[string][]byte{}}
 
+	var protocol atomic.Int32
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v1/version" && reportedProtocol > 0 {
+		if r.URL.Path == "/api/v1/version" && protocol.Load() > 0 {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(api.VersionInfo{
-				Protocol:      reportedProtocol,
+				Protocol:      int(protocol.Load()),
 				MinProtocol:   api.MinProtocolVersion,
 				ServerVersion: "test-proto",
 			})
@@ -125,6 +125,7 @@ func newDeliveryStatsRemoteEnv(t *testing.T, reportedProtocol int) *deliveryStat
 
 	env.session = session
 	env.task = task.TaskID
+	protocol.Store(int32(reportedProtocol))
 	return env
 }
 
@@ -144,8 +145,6 @@ func (e *deliveryStatsRemoteEnv) writeJSON(t *testing.T, name string, v any) str
 	return p
 }
 
-// S1: Plan and extend-plan against protocol 9 server record measured
-// delivery_stats on batch records while aggregate output omits delivery_stats.
 func TestRemoteDeliveryStatsPlanExtendAndAggregate(t *testing.T) {
 	env := newDeliveryStatsRemoteEnv(t, 0)
 	reqs := map[string]string{"PMQA": "N/A: fixture", "Security": "N/A: fixture"}
@@ -163,12 +162,10 @@ func TestRemoteDeliveryStatsPlanExtendAndAggregate(t *testing.T) {
 	testassert.NotNil(t, b1.DeliveryStats, "s1-b1 missing delivery_stats")
 	testassert.False(t, b1.DeliveryStats.Schema != 1 || b1.DeliveryStats.Base != env.base || b1.DeliveryStats.Target != env.c1 || b1.DeliveryStats.ChangedFiles != 2 || b1.DeliveryStats.MarkdownFiles != 1 || b1.DeliveryStats.CountedFiles != 1, "s1-b1 delivery_stats = %+v", b1.DeliveryStats)
 
-	// Aggregate output must not contain delivery_stats.
 	code, aggOut, errText := captureRun(t, []string{"--json", "aggregate", env.repo, "s1-b1"})
 	testassert.Eq(t, code, 0, "aggregate failed (%d): stdout=%s stderr=%s", code, aggOut, errText)
 	testassert.NotContains(t, aggOut, "delivery_stats", "aggregate output contains delivery_stats")
 
-	// Close s1-b1, then extend-plan with s1-b2 on c2.
 	gitRepo(t, env.repo, "checkout", "-q", env.c1)
 	aggResp := testkit.UnmarshalJSON[struct {
 		ViewHash string `json:"view_hash"`
@@ -194,9 +191,6 @@ func TestRemoteDeliveryStatsPlanExtendAndAggregate(t *testing.T) {
 	testassert.False(t, b2.DeliveryStats.Base != env.base || b2.DeliveryStats.Target != env.c2 || b2.DeliveryStats.ChangedFiles != 3 || b2.DeliveryStats.MarkdownFiles != 1 || b2.DeliveryStats.CountedFiles != 2, "s1-b2 delivery_stats = %+v", b2.DeliveryStats)
 }
 
-// S2: Against a server reporting protocol 8 (< 9), Git batches skip
-// measurement, omit delivery_stats from the wire body, emit one notice, and
-// succeed; batchless extend-plan (seal) emits no notice.
 func TestRemoteDeliveryStatsOlderServerProtocolGate(t *testing.T) {
 	env := newDeliveryStatsRemoteEnv(t, 8)
 	reqs := map[string]string{"PMQA": "N/A: fixture", "Security": "N/A: fixture"}
@@ -217,79 +211,18 @@ func TestRemoteDeliveryStatsOlderServerProtocolGate(t *testing.T) {
 		},
 	})
 	code, out, errText := captureRun(t, []string{"--json", "plan", env.repo, planFile})
-	testassert.Eq(t, code, 0, "plan against protocol 8 failed (%d): stdout=%s stderr=%s", code, out, errText)
-	testassert.Eq(t, gitCalls, 0, "expected 0 git measurement calls against protocol 8 server,")
-	resp := testkit.UnmarshalJSON[struct {
-		PlanID  string `json:"plan_id"`
-		Notices []struct {
-			Code    string `json:"code"`
-			Message string `json:"message"`
-		} `json:"notices"`
-	}](t, []byte(out))
-	var dsNotices []string
-	for _, n := range resp.Notices {
-		if n.Code == deliveryStatsNoticeCode {
-			dsNotices = append(dsNotices, n.Message)
+	testassert.NotEq(t, code, 0, "unexpected plan response: %s", out)
+	testassert.Contains(t, errText, "incompatible")
+	testassert.Eq(t, gitCalls, 0)
+	env.mu.Lock()
+	defer env.mu.Unlock()
+	for path := range env.bodies {
+		if strings.Contains(path, "/review") {
+			t.Fatalf("unexpected review request %s", path)
 		}
 	}
-	testassert.Eq(t, len(dsNotices), 1, "expected 1 %s notice, got %+v", deliveryStatsNoticeCode, resp.Notices)
-	env.mu.Lock()
-	planBody := env.bodies["/api/v1/projects/"+env.session.Info.ID+"/reviews/plan"]
-	env.mu.Unlock()
-	testassert.False(t, bytes.Contains(planBody, []byte("delivery_stats")), "wire body to protocol 8 server must omit delivery_stats: %s", planBody)
-
-	// Close s2-b1 and verify extend-plan WITH a Git batch against protocol 8
-	// also skips measurement, omits delivery_stats on the wire, and emits one notice.
-	gitRepo(t, env.repo, "checkout", "-q", env.c1)
-	b1 := env.readBatch(t, "s2-b1")
-	code, aggOut, errText := captureRun(t, []string{"--json", "aggregate", env.repo, "s2-b1"})
-	testassert.Eq(t, code, 0, "aggregate failed (%d): %s %s", code, aggOut, errText)
-	aggResp := testkit.UnmarshalJSON[struct {
-		ViewHash string `json:"view_hash"`
-	}](t, []byte(aggOut))
-	closeFile := env.writeJSON(t, "close-s2.json", board.ReviewCloseRequest{
-		BatchID: "s2-b1", ExpectedRevision: b1.Revision, ViewHash: aggResp.ViewHash, Author: "codex",
-		Roles: map[string]board.ReviewRoleConclusion{}, ResolvedFailures: map[string]string{}, Opinions: []board.ReviewOpinion{},
-	})
-	code, out, errText = captureRun(t, []string{"--json", "close", env.repo, closeFile})
-	testassert.Eq(t, code, 0, "close s2-b1 failed (%d): %s %s", code, out, errText)
-	extFile := env.writeJSON(t, "extend-old.json", board.ReviewPlanExtension{
-		PlanID: "plan-s2", ExpectedRevision: 1, Author: "codex", Basis: "s2 extend",
-		Batch: &board.ReviewPlanBatch{
-			BatchID: "s2-b2", PreviousBatchID: "s2-b1", TaskIDs: []string{env.task},
-			Base: env.c1, TargetCommit: env.c2, Requirements: reqs,
-		},
-	})
-	code, out, errText = captureRun(t, []string{"--json", "extend-plan", env.repo, extFile})
-	testassert.Eq(t, code, 0, "extend-plan against protocol 8 failed (%d): stdout=%s stderr=%s", code, out, errText)
-	testassert.Eq(t, gitCalls, 0, "expected 0 git calls after extend-plan against protocol 8,")
-	resp.Notices = nil
-	testassert.NoErr(t, json.Unmarshal([]byte(out), &resp), "unmarshal extend stdout %q", out)
-	dsNotices = nil
-	for _, n := range resp.Notices {
-		if n.Code == deliveryStatsNoticeCode {
-			dsNotices = append(dsNotices, n.Message)
-		}
-	}
-	testassert.Eq(t, len(dsNotices), 1, "expected 1 %s notice on extend-plan against protocol 8, got %+v", deliveryStatsNoticeCode, resp.Notices)
-	env.mu.Lock()
-	extBody := env.bodies["/api/v1/projects/"+env.session.Info.ID+"/reviews/actions/extend-plan"]
-	env.mu.Unlock()
-	testassert.False(t, bytes.Contains(extBody, []byte("delivery_stats")), "extend-plan wire body to protocol 8 server must omit delivery_stats: %s", extBody)
-	b2 := env.readBatch(t, "s2-b2")
-	testassert.False(t, b2.DeliveryStats != nil, "s2-b2 delivery_stats = %+v, want nil", b2.DeliveryStats)
-
-	// Seal without batch must emit no review_delivery_stats notice.
-	sealFile := env.writeJSON(t, "seal-old.json", board.ReviewPlanExtension{
-		PlanID: "plan-s2", ExpectedRevision: 2, Author: "codex", Basis: "seal", Seal: true,
-	})
-	code, out, errText = captureRun(t, []string{"--json", "extend-plan", env.repo, sealFile})
-	testassert.Eq(t, code, 0, "seal against protocol 8 failed (%d): stdout=%s stderr=%s", code, out, errText)
-	testassert.False(t, strings.Contains(out, deliveryStatsNoticeCode) || strings.Contains(errText, deliveryStatsNoticeCode), "batchless extend-plan against protocol 8 should emit no notice: out=%s err=%s", out, errText)
 }
 
-// S3 & S4: Protocol 9 server accepts requests without delivery_stats (older
-// client) and rejects malformed delivery_stats without writing plan or batch.
 func TestRemoteDeliveryStatsOlderClientAndMalformedRejection(t *testing.T) {
 	t.Run("older client without delivery_stats", func(t *testing.T) {
 		env := newDeliveryStatsRemoteEnv(t, 0)
@@ -307,7 +240,6 @@ func TestRemoteDeliveryStatsOlderClientAndMalformedRejection(t *testing.T) {
 		b := env.readBatch(t, "s3-b1")
 		testassert.Nil(t, b.DeliveryStats, "expected nil delivery_stats,")
 
-		// Close s3-b1 and send extend-plan without delivery_stats (older client).
 		gitRepo(t, env.repo, "checkout", "-q", env.c1)
 		code, aggOut, errText := captureRun(t, []string{"--json", "aggregate", env.repo, "s3-b1"})
 		testassert.Eq(t, code, 0, "aggregate s3-b1 failed (%d): %s %s", code, aggOut, errText)
@@ -403,24 +335,19 @@ func TestRemoteDeliveryStatsOlderClientAndMalformedRejection(t *testing.T) {
 		}
 		proof, err := env.session.ReviewAuthority(t.Context(), "review-plan", validZero, []string{env.task})
 		testassert.NoErr(t, err)
-		// Reverse order first: incomplete fails before receipting, then valid succeeds under the same key.
 		keyReverse := client.NewKey()
 		_, err = env.session.Project.ReviewPlan(t.Context(), keyReverse, incomplete, proof)
 		testassert.False(t, err == nil || !strings.Contains(err.Error(), "delivery_stats") || !strings.Contains(err.Error(), "s4-idem"), "incomplete first attempt: err=%v, want delivery_stats + s4-idem", err)
 		testassert.NoErr(t, testassert.ErrOf(env.session.Project.ReviewPlan(t.Context(), keyReverse, validZero, proof)), "valid retry after incomplete under same key failed")
-		// Forward order: retrying the succeeded key with incomplete JSON is still rejected (never replays 200).
 		_, err = env.session.Project.ReviewPlan(t.Context(), keyReverse, incomplete, proof)
 		testassert.False(t, err == nil || !strings.Contains(err.Error(), "delivery_stats") || !strings.Contains(err.Error(), "s4-idem"), "incomplete retry of succeeded key: err=%v, want delivery_stats + s4-idem", err)
 	})
 }
 
-// S5: End-to-end injected Git failure and timeout on plan and extend-plan
-// succeed, leave delivery_stats absent, and emit one notice per failed batch.
 func TestRemoteDeliveryStatsInjectedFailureAndTimeout(t *testing.T) {
 	env := newDeliveryStatsRemoteEnv(t, 0)
 	reqs := map[string]string{"PMQA": "N/A: fixture", "Security": "N/A: fixture"}
 
-	// Plan with injected Git failure.
 	oldExec := runDeliveryStatsGit
 	t.Cleanup(func() { runDeliveryStatsGit = oldExec })
 	runDeliveryStatsGit = func(context.Context, string, []string, []byte, ...string) ([]byte, []byte, int, error) {
@@ -452,7 +379,6 @@ func TestRemoteDeliveryStatsInjectedFailureAndTimeout(t *testing.T) {
 	b1 := env.readBatch(t, "s5-b1")
 	testassert.Nil(t, b1.DeliveryStats, "s5-b1 delivery_stats")
 
-	// Close s5-b1, then extend-plan with injected timeout.
 	gitRepo(t, env.repo, "checkout", "-q", env.c1)
 	code, aggOut, errText := captureRun(t, []string{"--json", "aggregate", env.repo, "s5-b1"})
 	testassert.Eq(t, code, 0, "aggregate failed (%d): %s %s", code, aggOut, errText)
@@ -500,121 +426,4 @@ func TestRemoteDeliveryStatsInjectedFailureAndTimeout(t *testing.T) {
 	testassert.False(t, len(dsNotices) != 1 || !strings.Contains(dsNotices[0], "s5-b2") || !strings.Contains(dsNotices[0], "deadline"), "unexpected extend-plan timeout notices: %+v", resp.Notices)
 	b2 := env.readBatch(t, "s5-b2")
 	testassert.Nil(t, b2.DeliveryStats, "s5-b2 delivery_stats")
-}
-
-// S6: End-to-end joint publication pending-confirmation retry persists the
-// first frozen payload (both when first measurement succeeded and when first
-// measurement failed and omitted delivery_stats), and subsequent retries after
-// publication reuse the published result without re-confirmation.
-func TestRemoteDeliveryStatsJointPublicationPendingFreezePersistsFirstPayload(t *testing.T) {
-	base := strings.Repeat("a", 40)
-	target := strings.Repeat("b", 40)
-	reqs := map[string]string{"PMQA": "N/A: fixture", "Security": "N/A: fixture"}
-	stats1 := board.ReviewDeliveryStats{
-		Schema: 1, Base: base, Target: target,
-		ChangedFiles: 5, MarkdownFiles: 1, GeneratedFiles: 0, CountedFiles: 4, AddedLines: 10, DeletedLines: 2,
-	}
-	stats2 := board.ReviewDeliveryStats{
-		Schema: 1, Base: base, Target: target,
-		ChangedFiles: 12, MarkdownFiles: 2, GeneratedFiles: 1, CountedFiles: 9, AddedLines: 80, DeletedLines: 20,
-	}
-
-	runCase := func(t *testing.T, planID, batchID string, firstStats, retryStats *board.ReviewDeliveryStats) {
-		t.Helper()
-		t.Setenv(remote.EnvExecutionID, "")
-		t.Setenv(remote.EnvCoordinatorExecutionID, "")
-		t.Setenv(config.EnvLang, "en")
-		t.Setenv(config.EnvLangCLI, "1")
-
-		srv, err := server.Open(server.Options{
-			DataDir: filepath.Join(t.TempDir(), "server"),
-			Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
-		})
-		testassert.NoErr(t, err)
-		httpServer := httptest.NewServer(srv.Handler())
-		t.Cleanup(func() { httpServer.Close(); _ = srv.Close() })
-
-		holderClient, err := client.New(httpServer.URL, "host-holder")
-		testassert.NoErr(t, err)
-		coordClient, err := client.New(httpServer.URL, "host-coord")
-		testassert.NoErr(t, err)
-		info, err := holderClient.Register(t.Context(), "joint-dstats", "")
-		testassert.NoErr(t, err)
-		holder := &remote.Session{Client: holderClient, Project: holderClient.Project(info.ID), Info: info, ServerURL: httpServer.URL, Home: t.TempDir()}
-		coord := &remote.Session{Client: coordClient, Project: coordClient.Project(info.ID), Info: info, ServerURL: httpServer.URL, Home: t.TempDir()}
-
-		const groupID = "20261208-joint-dstats-group"
-		task, err := holder.Project.NewTask(t.Context(), "", api.NewTask{Type: "chore", Slug: "joint-member", Title: "Joint member", Language: "en"})
-		testassert.NoErr(t, err)
-		text := strings.ReplaceAll(task.Text, "<FILL_IN>", "filled")
-		text = strings.Replace(text, "- TASK_GROUP:", "- TASK_GROUP: "+groupID, 1)
-		text = strings.Replace(text, "- SIZE: small\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: small\n- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n", 1)
-		text = strings.Replace(text, "- SIZE: large\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: large\n- DIFFICULTY: hard\n- RISK: high\n- SCALE: M\n", 1)
-		text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: PASS\nCARD_REVIEW: PASS\n", 1)
-		task, err = holder.Project.PutDocument(t.Context(), "", task.TaskID, api.Document{Path: "spec.md", Text: text, ExpectedRevision: task.Revision}, nil)
-		testassert.NoErr(t, err)
-		testassert.NoErr(t, testassert.ErrOf(holder.Project.Move(t.Context(), "", task.TaskID, api.Move{State: "todo"}, nil)))
-		grant, err := holder.Project.Claim(t.Context(), "", task.TaskID, api.ClaimRequest{
-			BranchMode: "main-only", ClientID: holderClient.ClientID(), ExecutionID: "holder-exec", Owner: "codex",
-		})
-		testassert.NoErr(t, err)
-		testassert.NoErr(t, holder.SaveCredential(remote.Credential{ServerURL: holder.ServerURL, ClientID: holderClient.ClientID(), ProjectID: info.ID, TaskID: task.TaskID, ExecutionID: grant.Claim.ExecutionID, Generation: grant.Claim.Generation, Token: grant.Token, RenewedAt: grant.Claim.RenewedAt, TTL: grant.TTL, RenewInterval: grant.RenewInterval}))
-		testassert.NoErr(t, testassert.ErrOf(coord.AcquireCoordinator(t.Context(), board.CoordinatorClaim{GroupID: groupID, Owner: "coordinator", Token: "label", Basis: "joint test", Members: []string{task.TaskID}}, "")))
-
-		makePlan := func(ds *board.ReviewDeliveryStats) board.ReviewPlan {
-			return board.ReviewPlan{
-				Schema: 1, PlanID: planID, Author: "coordinator", Basis: "joint", CWD: "/repo", ReportLanguage: "en",
-				TaskIDs: []string{task.TaskID},
-				Batches: []board.ReviewPlanBatch{{
-					BatchID: batchID, TaskIDs: []string{task.TaskID}, Base: base, TargetCommit: target,
-					Requirements: reqs, DeliveryStats: ds,
-				}},
-			}
-		}
-
-		pubIDPattern := regexp.MustCompile(`review-[0-9a-f]+`)
-		// 1. Coordinator prepares pending publication with firstStats.
-		_, err = sendReviewPlan(t.Context(), coord, makePlan(firstStats))
-		var confirmErr *remote.ConfirmationPending
-		testassert.True(t, errors.As(err, &confirmErr), "first sendReviewPlan err = %v, want ConfirmationPending", err)
-		pubID := pubIDPattern.FindString(confirmErr.Error())
-		if pubID == "" {
-			t.Fatalf("missing publication ID in %q", confirmErr.Error())
-		}
-
-		// 2. Coordinator retries while pending with retryStats -> reuses same publication ID.
-		_, err = sendReviewPlan(t.Context(), coord, makePlan(retryStats))
-		var confirmErr2 *remote.ConfirmationPending
-		testassert.False(t, !errors.As(err, &confirmErr2) || pubIDPattern.FindString(confirmErr2.Error()) != pubID, "pending retry err = %v, want same publication %s", err, pubID)
-
-		// 3. Holder confirms the prepared publication.
-		t.Setenv(remote.EnvExecutionID, grant.Claim.ExecutionID)
-		testassert.NoErr(t, testassert.ErrOf(confirmPublication(t.Context(), holder, pubID, task.TaskID)), "holder confirm")
-		t.Setenv(remote.EnvExecutionID, "")
-		testassert.
-
-			// 4. Coordinator retries with retryStats -> publishes the first frozen payload.
-			NoErr(t, testassert.ErrOf(sendReviewPlan(t.Context(), coord, makePlan(retryStats))), "publish after confirm")
-
-		// 5. Verify the persisted batch record on the server holds firstStats (not retryStats).
-		raw, err := holder.Project.ReviewResource(t.Context(), "batches", batchID)
-		testassert.NoErr(t, err)
-		stored := testkit.UnmarshalJSON[board.ReviewBatch](t, raw)
-		if firstStats == nil {
-			testassert.Nil(t, stored.DeliveryStats, "stored delivery_stats")
-		} else if stored.DeliveryStats == nil || *stored.DeliveryStats != *firstStats {
-			t.Fatalf("stored delivery_stats = %+v, want first frozen %+v", stored.DeliveryStats, *firstStats)
-		}
-		testassert.
-
-			// 6. Rerun again after publication with different stats -> succeeds without re-confirmation.
-			NoErr(t, testassert.ErrOf(sendReviewPlan(t.Context(), coord, makePlan(retryStats))), "post-publish rerun failed")
-	}
-
-	t.Run("first measured payload persisted", func(t *testing.T) {
-		runCase(t, "plan-s6-measured", "s6-b1", &stats1, &stats2)
-	})
-	t.Run("first unmeasured payload persisted", func(t *testing.T) {
-		runCase(t, "plan-s6-unmeasured", "s6-b2", nil, &stats2)
-	})
 }

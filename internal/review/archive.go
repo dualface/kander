@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"sort"
 	"strings"
 
@@ -46,13 +45,13 @@ type archiveExecution struct {
 func archiveError(detail string) error { return newGate(2, "review.archive_invalid", detail) }
 
 type archiveFlags struct {
-	tasks                                                     []string
+	task                                                      string
 	runID, batchID, previousID, requirementsFile, advanceFile string
 	decisions                                                 []string
 }
 
 func (f *archiveFlags) register(c *cobra.Command) {
-	c.Flags().StringArrayVar(&f.tasks, "task", nil, "")
+	command.OnceNonEmpty(c.Flags(), &f.task, "task", "")
 	command.OnceNonEmpty(c.Flags(), &f.runID, "run-id", "")
 	command.OnceNonEmpty(c.Flags(), &f.batchID, "batch-id", "")
 	command.OnceNonEmpty(c.Flags(), &f.previousID, "previous-run-id", "")
@@ -91,16 +90,7 @@ func (f archiveFlags) options(c *cobra.Command) (archiveOptions, error) {
 	if decisions != nil && f.requirementsFile == "" {
 		return options, command.Usage("review.requirement_decision_needs_requirements")
 	}
-	for _, value := range f.tasks {
-		id, err := board.NormalizeTaskID(value)
-		if err != nil {
-			return options, command.UsageText(err.Error())
-		}
-		if !slices.Contains(options.tasks, id) {
-			options.tasks = append(options.tasks, id)
-		}
-	}
-	if len(options.tasks) == 0 {
+	if f.task == "" {
 		for _, name := range []string{"run-id", "batch-id", "previous-run-id", "requirements-file", "advance-file", "requirement-decision"} {
 			if c.Flags().Changed(name) {
 				return options, command.UsageText(archiveError("--task required").Error())
@@ -108,6 +98,11 @@ func (f archiveFlags) options(c *cobra.Command) (archiveOptions, error) {
 		}
 		return options, nil
 	}
+	id, err := board.NormalizeTaskID(f.task)
+	if err != nil {
+		return options, command.UsageText(err.Error())
+	}
+	options.tasks = []string{id}
 	if options.batchID == "" {
 		return options, command.UsageText(archiveError("--batch-id required").Error())
 	}
@@ -125,7 +120,6 @@ func (f archiveFlags) options(c *cobra.Command) (archiveOptions, error) {
 	if options.previousID != "" && !board.ValidReviewID(options.previousID) {
 		return options, command.UsageText(archiveError("previous run ID").Error())
 	}
-	sort.Strings(options.tasks)
 	return options, nil
 }
 

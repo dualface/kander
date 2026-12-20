@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 
@@ -533,7 +532,7 @@ func TestTaskSizeOfACardWithoutSize(t *testing.T) {
 func TestAtomicReviewRunPublicationRollsBackEveryMemberOnReceiptFailure(t *testing.T) {
 	t.Parallel()
 	root := memBoard(t)
-	ids := []string{archiveCard(t, root, "atomic-first"), archiveCard(t, root, "atomic-second")}
+	ids := []string{archiveCard(t, root, "atomic-first")}
 	run := finalizedRun(t, root, archiveInput(ids, "atomic-run", "PMQA"))
 	before := make(map[string]Snapshot)
 	for _, id := range ids {
@@ -586,66 +585,6 @@ func TestIncrementalSupplementCannotReplaceAutomaticSource(t *testing.T) {
 
 	originals["review-context.md"] = merged
 	testassert.NoErr(t, testassert.ErrOf3(PrepareReviewRun(root, input, nil, advance, originals, "test")))
-}
-
-func TestRebindPreservesClosedEvidenceAndTerminalMember(t *testing.T) {
-	t.Parallel()
-	root := memBoard(t)
-	ids := []string{gateCard(t, root, "active"), gateCard(t, root, "complete")}
-	for _, id := range ids {
-		s := transactionSnapshot(t, root, id)
-		text, err := setMetadata(s.Text, FieldStartedAt, "2026-01-01 00:00")
-		testassert.NoErr(t, err)
-
-		text = strings.Replace(text, "## SUMMARY\n\n<FILL_IN>", "## SUMMARY\n\nFixture completion.", 1)
-		testassert.NoErr(t, WithTransaction(root, LockScope{Tasks: []string{id}}, func(tx *Transaction) error {
-			return tx.Put(id, "spec.md", text)
-		}))
-	}
-	p := gatePlan(t, root, ids, noReviewRequirements())
-	closed, err := gateClose(t, root, map[string]ReviewRoleConclusion{})
-	testassert.NoErr(t, err)
-
-	s := transactionSnapshot(t, root, ids[1])
-	testassert.NoErr(t, testassert.ErrOf(MoveWithOptions(s.Entry, root, "done", MoveOptions{Result: "completed"})))
-
-	s = transactionSnapshot(t, root, ids[0])
-	moved, err := MoveWithOptions(s.Entry, root, "review", MoveOptions{})
-	testassert.NoErr(t, err)
-	testassert.NoErr(t, testassert.ErrOf(MoveWithOptions(moved, root, "working", MoveOptions{Owner: "claude", Decision: "user-reclaim"})))
-
-	progress, err := ReviewTaskProgress(root, ids[0])
-	testassert.False(t, err != nil || progress.Status != "requirements-needed", "%+v %v", progress, err)
-
-	x := ReviewPlanExtension{PlanID: p.PlanID, ExpectedRevision: 1, RebindCycles: progress.RebindCycles, Author: "main", Basis: "reclaim keeps closed evidence"}
-	testassert.NoErr(t, ExtendReviewPlan(root, x))
-
-	if progress, err = ReviewTaskProgress(root, ids[0]); err != nil || progress.Status != "pending" || !slices.Contains(progress.Pending, "cycle-batch:"+ids[0]) {
-		t.Fatalf("%+v %v", progress, err)
-	}
-	if progress, err = ReviewTaskProgress(root, ids[1]); err != nil || progress.Status != "closed" {
-		t.Fatalf("%+v %v", progress, err)
-	}
-	testassert.Eq(t, transactionSnapshot(t, root, ids[1]).Entry.State, "done", "terminal member moved during rebind")
-	testassert.NoErr(t, WithTransaction(root, reviewScope(ids, true), func(tx *Transaction) error {
-		var after ReviewClosure
-		ok, err := readReviewJSON(tx, closureName("batch"), &after)
-		if err != nil {
-			return err
-		}
-		testassert.False(t, !ok || !reflect.DeepEqual(after, closed), "closed evidence rewritten")
-		var history struct {
-			Previous   ReviewPlan          `json:"previous"`
-			Request    ReviewPlanExtension `json:"request"`
-			RecordedAt string              `json:"recorded_at"`
-		}
-		ok, err = readReviewJSON(tx, "plan-history/"+p.PlanID+"/2.json", &history)
-		if err != nil {
-			return err
-		}
-		testassert.False(t, !ok || history.Previous.Revision != 1 || !reflect.DeepEqual(history.Previous.Batches, p.Batches), "old plan missing from recovery history")
-		return nil
-	}))
 }
 
 func TestTrackedCycleCorruptionCannotBeRebound(t *testing.T) {

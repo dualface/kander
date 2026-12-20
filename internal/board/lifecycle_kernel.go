@@ -42,15 +42,6 @@ func allowedMove(from, to string) bool {
 	return accepted
 }
 
-func allowedDispatchMove(from string, authorized bool) bool {
-	s, ok := columnState(from)
-	if !ok {
-		return false
-	}
-	_, accepted := lifecycleStep(s, cardlifecycle.DispatchMove{Authorized: authorized})
-	return accepted
-}
-
 func contractDecisionCount(text string) uint64 {
 	body, _ := SectionBody(text, "CONTRACT_DECISIONS")
 	return uint64(strings.Count(body, "```json"))

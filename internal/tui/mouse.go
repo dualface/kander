@@ -16,12 +16,8 @@ func (a *App) boardCardHit(x, y int) *mouseSel {
 		return nil
 	}
 	task := tasks[hit.Index]
-	grouped := clusterInColumn(tasks, task.TaskGroup)
-	contentWidth := boardCardContentWidth(max(1, panel.Width-panelChrome), grouped)
+	contentWidth := max(1, panel.Width-panelChrome)
 	displayCol := x - panel.X - 2
-	if grouped {
-		displayCol -= groupCardInset
-	}
 	lines := a.boardCardLines(task, contentWidth)
 	if len(lines) == 0 {
 		return nil
@@ -153,11 +149,7 @@ func (a *App) handleBoardClick(x, y, bstate int) {
 		if mouseLeftDoubleClicked(bstate) {
 			a.openDetail()
 		}
-	case "header":
-		a.Model.FocusGroupHeader(hit.State, hit.Group)
-		if !mouseLeftDoubleClicked(bstate) {
-			a.Model.ToggleCollapsed(hit.Group)
-		}
+
 	}
 }
 
@@ -259,14 +251,10 @@ func (a *App) hitBoard(x, y int) *boardHit {
 			bodyStart++
 		}
 		if y >= bodyStart && y < bodyStart+panel.BodyHeight && panel.BodyHeight > 0 {
-			lines, scroll := columnWindow(a.Model, panel.State, panel.BodyHeight)
-			if idx := scroll + (y - bodyStart); idx >= 0 && idx < len(lines) {
-				switch line := lines[idx]; line.kind {
-				case "header":
-					return &boardHit{Kind: "header", State: panel.State, Group: line.group}
-				case "card":
-					return &boardHit{Kind: "task", State: panel.State, Index: line.task, CardLine: line.cardLine}
-				}
+			tasks, scroll := columnWindow(a.Model, panel.State, panel.BodyHeight)
+			row := scroll + y - bodyStart
+			if index, line := row/cardHeight, row%cardHeight; index < len(tasks) && line < cardHeight-1 {
+				return &boardHit{Kind: "task", State: panel.State, Index: index, CardLine: line}
 			}
 		}
 		return &boardHit{Kind: "column", State: panel.State}

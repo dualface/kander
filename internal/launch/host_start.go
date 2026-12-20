@@ -63,21 +63,21 @@ func runHostStart(host, agent, launcher string, timeout float64, task string) in
 	if remote.SharedCard(shown) {
 		return fail(launchError("launch.handoff_start_not_enabled", shown.TaskID))
 	}
-	var prereqCheck *api.PrerequisiteAttestation
-	if board.TaskGroupFrom(shown.Text) == "" {
-		effCfg := *cfg
-		if mode := session.BranchMode(); mode != "" {
-			effCfg.Git.BranchMode = mode
-		}
-		ctx, cancel = context.WithTimeout(context.Background(), 2*time.Minute)
-		prereqCheck, err = session.VerifyStandalonePrerequisites(ctx, cwd, &effCfg, shown)
-		cancel()
-		if err != nil {
-			return fail(err)
-		}
-		if session.Client.Protocol() < api.PrerequisiteProtocolVersion {
-			prereqCheck = nil
-		}
+	if board.MetadataFrom(shown.Text, "DISPATCH_ID") != "" {
+		return fail(launchError("retirement.closed"))
+	}
+	effCfg := *cfg
+	if mode := session.BranchMode(); mode != "" {
+		effCfg.Git.BranchMode = mode
+	}
+	ctx, cancel = context.WithTimeout(context.Background(), 2*time.Minute)
+	prereqCheck, err := session.VerifyStandalonePrerequisites(ctx, cwd, &effCfg, shown)
+	cancel()
+	if err != nil {
+		return fail(err)
+	}
+	if session.Client.Protocol() < api.PrerequisiteProtocolVersion {
+		prereqCheck = nil
 	}
 	ctx, cancel = context.WithTimeout(context.Background(), remoteCall)
 	order, err := session.Project.CreateStartOrder(ctx, client.NewKey(), api.NewStartOrder{TaskID: task, Host: host, Agent: agent, Launcher: launcher, PrerequisiteCheck: prereqCheck})

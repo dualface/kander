@@ -319,65 +319,6 @@ func TestBindRefusesACursorThatPinnedNothing(t *testing.T) {
 	testassert.Err(t, testassert.ErrOf(BindExecutionCursor(root, entry)), "a cursor that read no execution was bound")
 }
 
-func TestEmptyAuthorizationCannotWriteABoundCard(t *testing.T) {
-	t.Parallel()
-	root := memBoard(t)
-	moved := startedCard(t, root, "empty-authorization")
-	id := moved.TaskID
-	testassert.NoErr(t, ConfirmTaskStart(root, moved))
-
-	s := bound(t, root, id)
-	d := prepareTestDispatch(t, root, DispatchInput{ID: "later-round", TaskID: id, Kind: "sync", Message: "同步", Base: sha("a")})
-	testassert.Err(t, testassert.ErrOf(RecordExecutionWindow(root, s.Entry, "tmux:old", "")), "an unauthorized cursor wrote WINDOW on a bound card")
-	testassert.Err(t, testassert.ErrOf(RecordExecutionSession(t.Context(), root, s.Entry, "codex", "codex other")), "an unauthorized cursor wrote SESSION on a bound card")
-
-	current := bound(t, root, id)
-	testassert.Eq(t, current.Entry.Version.authorization, d.Authorization, "authorization %+v", current.Entry.Version.authorization)
-	testassert.NoErr(t, testassert.ErrOf(RecordExecutionWindow(root, current.Entry, "tmux:new", "")), "the matching authorization was refused:")
-}
-
-func TestPendingTakeoverDropsTheMirrorDispatchAndKeepsItsPosition(t *testing.T) {
-	t.Parallel()
-	for _, status := range []string{ExecutionPending, ExecutionUnresolved} {
-		t.Run(status, func(t *testing.T) {
-			root := memBoard(t)
-			moved := startedCard(t, root, "waiting-mirror")
-			id := moved.TaskID
-			testassert.NoErr(t, ConfirmTaskStart(root, moved))
-
-			c := coordinatorClaim(t, root, id)
-			d := prepareTestDispatch(t, root, DispatchInput{ID: "held-round", TaskID: id, Kind: "sync", Message: "同步", Base: sha("a")})
-			testassert.NoErr(t, testassert.ErrOf(dispatchMove(t, root, d, "working")))
-
-			c = coordinatorReconcile(t, root, c)
-			testassert.False(t, c.Members[id].Dispatch == nil || c.Members[id].Dispatch.State != DispatchAccepted, "mirror %+v", c.Members[id])
-
-			s := transactionSnapshot(t, root, id)
-			read, err := ReauthorizeDispatch(root, id, d.Input.ID, mustReadDispatch(t, root, id, d.Input.ID).Revision, modelStopped(s))
-			testassert.NoErr(t, err)
-
-			s = bound(t, root, id)
-			testassert.NoErr(t, testassert.ErrOf(BeginTakeover(root, s.Entry, TakeoverInput{Owner: "claude", Session: "claude next", Decision: "user"})))
-
-			if status == ExecutionUnresolved {
-				testassert.NoErr(t, testassert.ErrOf(UnresolveExecution(root, s.Entry, "", "late failure")))
-			}
-			c = coordinatorReconcile(t, root, c)
-			m := c.Members[id]
-			testassert.False(t, !m.AwaitingStart || m.Dispatch != nil || m.DispatchSeq != 0, "mirror %+v", m)
-
-			if status == ExecutionUnresolved {
-				testassert.NoErr(t, testassert.ErrOf(AdoptExecution(root, bound(t, root, id), "user")))
-			} else {
-				testassert.NoErr(t, ConfirmTaskStart(root, s.Entry))
-			}
-			c = coordinatorReconcile(t, root, c)
-			m = c.Members[id]
-			testassert.False(t, m.AwaitingStart || m.Dispatch == nil || m.Dispatch.Epoch != read.Authorization.Epoch, "mirror %+v", m)
-		})
-	}
-}
-
 const legacyAttemptID = "old-attempt"
 
 func legacyRunningCard(t *testing.T, root, slug string) Snapshot {
@@ -456,15 +397,12 @@ func TestFirstWriteKeepsALegacyCardWorking(t *testing.T) {
 				root := memBoard(t)
 				id := fixture.build(t, root, "legacy-first").Entry.TaskID
 				originals := legacyOriginals(t, root, id)
-				c := coordinatorClaim(t, root, id)
 				testassert.NoErr(t, first.write(t, root, bound(t, root, id)))
 
 				requireRecordMatchesCard(t, root, id)
-				testassert.False(t, coordinatorReconcile(t, root, c).Members[id].AwaitingStart)
 				testassert.NoErr(t, testassert.ErrOf(RecordExecutionWindow(root, bound(t, root, id).Entry, "tmux:second", "")), "second write: ")
 
 				requireRecordMatchesCard(t, root, id)
-				prepareTestDispatch(t, root, dispatchInput(transactionSnapshot(t, root, id), "first-write-dispatch"))
 				testassert.DeepEq(t, legacyOriginals(t, root, id), originals, "the attempt originals changed")
 			})
 		}
@@ -495,7 +433,6 @@ func TestTakeoverAroundAFirstWrite(t *testing.T) {
 			t.Run(fixture.name+" "+name, func(t *testing.T) {
 				root := memBoard(t)
 				id := fixture.build(t, root, "legacy-next").Entry.TaskID
-				c := coordinatorClaim(t, root, id)
 				if written {
 					testassert.NoErr(t, testassert.ErrOf(RecordExecutionWindow(root, bound(t, root, id).Entry, "tmux:drifted", "")))
 				}
@@ -503,7 +440,6 @@ func TestTakeoverAroundAFirstWrite(t *testing.T) {
 				testassert.NoErr(t, testassert.ErrOf(BeginTakeover(root, s.Entry, TakeoverInput{Owner: "grok", Session: "grok next"})))
 				testassert.NoErr(t, ConfirmTaskStart(root, s.Entry))
 				testassert.Eq(t, requireRecordMatchesCard(t, root, id).Owner, "grok")
-				testassert.False(t, coordinatorReconcile(t, root, c).Members[id].AwaitingStart)
 			})
 		}
 	}

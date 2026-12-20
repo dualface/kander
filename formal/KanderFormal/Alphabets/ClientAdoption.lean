@@ -3,8 +3,6 @@ import KanderFormal.Proofs.ClientAdoption
 
 namespace KanderFormal.Registry
 
-/-- Explore every input at entry and every event from a successful prefix
-for each non-initial source of a transition. Include all pane retry cuts. -/
 def adoptionTraces : List (List Event) :=
   let t := boolV true
   let f := boolV false
@@ -16,12 +14,6 @@ def adoptionTraces : List (List Event) :=
   let session := marker ++ [⟨"serverSession", []⟩]
   let localDone := session ++ [⟨"localCredential", []⟩]
   let checked := localDone ++ [⟨"recheck", []⟩]
-  let held : List Event := [⟨"member", [t, f, f, f, f]⟩]
-  let proven := held ++ [⟨"memberCredential", [t, t, f, t, t]⟩]
-  let stopped := proven ++ [⟨"memberStop", [t]⟩]
-  let prepared : List Event := [⟨"beginRecovery", [t, f, f, f, f]⟩]
-  let frozen := prepared ++ [⟨"freeze", []⟩]
-  let sent := frozen ++ [⟨"dispatch", []⟩]
   let events := Gen.alphabet Machines.ClientAdoption.clientAdoptionMachine []
   events.flatMap fun e =>
     let prefixes : List (List Event) := match e.name with
@@ -32,15 +24,6 @@ def adoptionTraces : List (List Event) :=
       | "localCredential" => [session, observed ++ [⟨"inspectPane", [f, t, f, t]⟩]]
       | "recheck" => [localDone, known ++ [⟨"paneMarker", [f]⟩]]
       | "serverAdopt" => [checked, observed ++ [⟨"inspectPane", [f, t, f, f]⟩], bare, session, localDone]
-      | "memberCredential" => [held]
-      | "memberStop" => [proven]
-      | "memberRevision" => [stopped]
-      | "authority" => [held, stopped ++ [⟨"memberRevision", [t]⟩],
-          [⟨"member", [t, f, f, t, f]⟩], [⟨"member", [f, f, f, f, f]⟩]]
-      | "freeze" => [prepared, frozen]
-      | "dispatch" => [prepared, frozen, sent ++ [⟨"outcome", [f, f]⟩],
-          sent ++ [⟨"outcome", [t, f]⟩], sent ++ [⟨"outcome", [f, t]⟩]]
-      | "outcome" => [sent]
       | _ => []
     prefixes.map (· ++ [e])
 

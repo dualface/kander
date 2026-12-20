@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/server/eventstore"
 )
 
@@ -250,12 +251,8 @@ func (s *Server) readStreamRoute(r *http.Request, projectID string, withProjects
 	if err := validateEventEntityFilter("task_id", taskID); err != nil {
 		return api.EventPage{}, err
 	}
-	groupID, err := singleQueryParam(q, "group_id")
-	if err != nil {
-		return api.EventPage{}, err
-	}
-	if err := validateEventEntityFilter("group_id", groupID); err != nil {
-		return api.EventPage{}, err
+	if q.Has("group_id") || q.Has("group") {
+		return api.EventPage{}, apiError(api.CodeInvalidRequest, config.Text("board.groups_retired"))
 	}
 	cursor, err := singleQueryParam(q, "cursor")
 	if err != nil {
@@ -265,7 +262,7 @@ func (s *Server) readStreamRoute(r *http.Request, projectID string, withProjects
 	stop := context.AfterFunc(s.shutdown, cancel)
 	defer stop()
 	defer cancel()
-	page, readErr := s.events.read(ctx, eventstore.ReadPageRequest{Cursor: cursor, ProjectID: projectID, Projects: projects, TaskID: taskID, GroupID: groupID, Types: types, Limit: limit}, wait)
+	page, readErr := s.events.read(ctx, eventstore.ReadPageRequest{Cursor: cursor, ProjectID: projectID, Projects: projects, TaskID: taskID, Types: types, Limit: limit}, wait)
 	if readErr != nil {
 		return api.EventPage{}, mapEventStoreError(readErr)
 	}
@@ -480,12 +477,8 @@ func (s *Server) parseEventHistoryRequest(rawQuery string, allowProjects bool) (
 	if err := validateEventEntityFilter("task_id", taskID); err != nil {
 		return eventstore.HistoryRequest{}, err
 	}
-	groupID, err := singleQueryParam(q, "group_id")
-	if err != nil {
-		return eventstore.HistoryRequest{}, err
-	}
-	if err := validateEventEntityFilter("group_id", groupID); err != nil {
-		return eventstore.HistoryRequest{}, err
+	if q.Has("group_id") || q.Has("group") {
+		return eventstore.HistoryRequest{}, apiError(api.CodeInvalidRequest, config.Text("board.groups_retired"))
 	}
 	since, err := parseEventTimeParam(q, "since")
 	if err != nil {
@@ -527,7 +520,7 @@ func (s *Server) parseEventHistoryRequest(rawQuery string, allowProjects bool) (
 		return eventstore.HistoryRequest{}, apiError(api.CodeInvalidRequest, "before_seq cannot be combined with order=asc")
 	}
 	return eventstore.HistoryRequest{
-		Projects: projects, TaskID: taskID, GroupID: groupID, Types: types,
+		Projects: projects, TaskID: taskID, Types: types,
 		Since: since, Until: until, AfterSeq: afterSeq, BeforeSeq: beforeSeq, Order: order, Limit: limit,
 	}, nil
 }

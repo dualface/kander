@@ -114,6 +114,9 @@ func (s *Session) SaveCredential(c Credential) error {
 }
 
 func WriteCredential(home string, c Credential) error {
+	if c.ResourceKind != "" && c.ResourceKind != "integration" {
+		return errors.New(config.Text("retirement.closed"))
+	}
 	return withCredentialLock(home, c, c.ExecutionID, func() error {
 		dir := credentialDir(home, c.ServerURL, c.ProjectID, c.TaskID)
 		released, err := fs.RegularFileExists(home, filepath.Join(dir, c.ExecutionID+".released"))
@@ -404,59 +407,6 @@ func executionContextPath(home, serverURL, project, execution string) string {
 	return filepath.Join(home, "sessions", projectNamespace(serverURL, project), execution+".json")
 }
 
-func SaveExecutionContext(home string, value ExecutionContext) error {
-	if !api.ValidIdentity(value.ProjectID) || !api.ValidIdentity(value.ExecutionID) || !api.ValidIdentity(value.ClientID) {
-		return errors.New("invalid local execution context")
-	}
-	for _, taskID := range value.Tasks {
-		if !api.ValidIdentity(taskID) {
-			return errors.New("invalid local execution context")
-		}
-	}
-	value.Tasks = slices.Clone(value.Tasks)
-	path := executionContextPath(home, value.ServerURL, value.ProjectID, value.ExecutionID)
-	if err := fs.EnsurePrivateDirectory(home, filepath.Dir(path), true); err != nil {
-		return err
-	}
-	return writeJSON(home, path, value)
-}
-
-func RefreshExecutionContext(home string, c *Credential) error {
-	if c.ResourceKind != "group" {
-		return nil
-	}
-	value, found, err := readJSONIfExists[ExecutionContext](home, executionContextPath(home, c.ServerURL, c.ProjectID, c.ExecutionID))
-	if err != nil {
-		return err
-	}
-	if found {
-		if value.ServerURL != c.ServerURL || value.ClientID != c.ClientID || value.ProjectID != c.ProjectID || value.ExecutionID != c.ExecutionID {
-			return errors.New("local execution context identity conflict")
-		}
-	} else {
-
-		credentials, err := Credentials(home)
-		if err != nil {
-			return err
-		}
-		for _, other := range credentials {
-			if other.ResourceKind == "" && other.ProjectID == c.ProjectID && other.ExecutionID == c.ExecutionID && other.ServerURL == c.ServerURL && other.ClientID == c.ClientID {
-				value = ExecutionContext{AgentPID: other.AgentPID, AgentStart: other.AgentStart, BootID: other.BootID, Window: other.Window, Session: other.Session, ProjectDir: other.ProjectDir}
-				break
-			}
-		}
-	}
-	if c.AgentPID == 0 {
-		c.AgentPID = value.AgentPID
-	}
-	for _, pair := range [][2]*string{{&c.AgentStart, &value.AgentStart}, {&c.BootID, &value.BootID}, {&c.Window, &value.Window}, {&c.Session, &value.Session}, {&c.ProjectDir, &value.ProjectDir}} {
-		if *pair[0] == "" {
-			*pair[0] = *pair[1]
-		}
-	}
-	return nil
-}
-
 type RetainedExecution struct {
 	ServerURL   string `json:"server_url"`
 	ClientID    string `json:"client_id"`
@@ -489,18 +439,14 @@ func retainExecution(home string, c Credential, replace bool) error {
 	return writeJSON(home, path, value)
 }
 
-func (s *Session) Retained(task api.Task) (RetainedExecution, error) {
-	return s.retained(task, false)
-}
-
 func (s *Session) RetainedForDismiss(task api.Task) (RetainedExecution, error) {
 	if task.SharedWorktreeID != "" {
 		return RetainedExecution{}, sharedConflict()
 	}
-	return s.retained(task, true)
+	return s.Retained(task)
 }
 
-func (s *Session) retained(task api.Task, dismiss bool) (RetainedExecution, error) {
+func (s *Session) Retained(task api.Task) (RetainedExecution, error) {
 	var value RetainedExecution
 	switch evalRetainedClaimCheck(task, s.Client.ClientID()) {
 	case clientlocalguards.ClaimCheckVerdictNoClaim:
@@ -513,24 +459,10 @@ func (s *Session) retained(task api.Task, dismiss bool) (RetainedExecution, erro
 		return value, LocalExecutionRefused(RefusalForeignClient, task.Claim.ClientID, s.Client.ClientID())
 	}
 	bound := os.Getenv(EnvExecutionID)
-	coordinator := os.Getenv(EnvCoordinatorExecutionID)
-	var credential Credential
-	var found bool
-	var err error
-	switch evalRetainedBindingCheck(dismiss, bound, task.Claim.ExecutionID, coordinator) {
-	case clientlocalguards.BindingCheckVerdictRefuseBoundConflict:
-		return value, LocalExecutionRefused(RefusalBoundExecution, bound, task.Claim.ExecutionID, coordinator)
-	case clientlocalguards.BindingCheckVerdictRefuseBoundNonDismiss, clientlocalguards.BindingCheckVerdictRefuseBoundCoordMismatch:
-		return value, LocalExecutionRefused(RefusalBoundExecution, bound, task.Claim.ExecutionID, RefusalValue(coordinator))
-	case clientlocalguards.BindingCheckVerdictCheckCoordinator:
-		if err := s.allowCoordinator(task.TaskID, task.Text, task.Claim.ExecutionID, bound); err != nil {
-			return value, err
-		}
-
-		credential, found, err = s.credentialFor(task.TaskID, task.Claim.ExecutionID)
-	case clientlocalguards.BindingCheckVerdictLookupOwn:
-		credential, found, err = s.Credential(task.TaskID)
+	if os.Getenv(EnvCoordinatorExecutionID) != "" || evalRetainedBindingCheck(bound, task.Claim.ExecutionID) != clientlocalguards.BindingCheckVerdictLookupOwn {
+		return value, LocalExecutionRefused(RefusalBoundExecution, RefusalValue(bound), task.Claim.ExecutionID)
 	}
+	credential, found, err := s.Credential(task.TaskID)
 	if err != nil {
 		return value, err
 	}
@@ -560,42 +492,21 @@ func (s *Session) SceneIsLocal(task string, claim *api.ClaimView, window, sessio
 }
 
 const (
-	RefusalNoClaim               = "no_claim"
-	RefusalInvalidIdentity       = "invalid_identity"
-	RefusalForeignClient         = "foreign_client"
-	RefusalBoundExecution        = "bound_execution"
-	RefusalCoordinatorStandalone = "coordinator_standalone"
-	RefusalCoordinatorHolder     = "coordinator_not_holder"
-	RefusalRetainedMismatch      = "retained_mismatch"
-	RefusalSceneMismatch         = "scene_mismatch"
-	RefusalSelfClaimed           = "self_claimed"
-	RefusalRecordMismatch        = "record_mismatch"
-	RefusalSessionInvalid        = "session_invalid"
-	RefusalTaskChanged           = "task_changed"
-	RefusalPaneStale             = "pane_stale"
-)
-
-const (
-	reasonMissing           = "missing"
-	reasonNotGroup          = "not_group"
-	reasonLost              = "lost"
-	reasonMismatch          = "mismatch"
-	reasonDamaged           = "damaged"
-	reasonUnreadable        = "unreadable"
-	reasonSessionInvalidID  = "session_invalid_id"
-	reasonSessionUnreadable = "session_unreadable"
-	reasonSessionMissing    = "session_missing"
-	reasonSessionDamaged    = "session_damaged"
-	reasonSessionMismatch   = "session_mismatch"
-	reasonNotInPlan         = "not_in_plan"
+	RefusalNoClaim          = "no_claim"
+	RefusalInvalidIdentity  = "invalid_identity"
+	RefusalForeignClient    = "foreign_client"
+	RefusalBoundExecution   = "bound_execution"
+	RefusalRetainedMismatch = "retained_mismatch"
+	RefusalSceneMismatch    = "scene_mismatch"
+	RefusalSelfClaimed      = "self_claimed"
+	RefusalRecordMismatch   = "record_mismatch"
+	RefusalSessionInvalid   = "session_invalid"
+	RefusalTaskChanged      = "task_changed"
+	RefusalPaneStale        = "pane_stale"
 )
 
 func RefusalText(name string, args ...any) string {
 	return config.Text("remote.local_execution."+name, args...)
-}
-
-func reasonText(name string, args ...any) string {
-	return RefusalText("reason_"+name, args...)
 }
 
 func LocalExecutionRefused(condition string, args ...any) error {
@@ -607,69 +518,6 @@ func RefusalValue(value string) string {
 		return RefusalText("value_empty")
 	}
 	return value
-}
-
-func (s *Session) allowCoordinator(task string, text string, claimExecution, bound string) error {
-	coordinator := os.Getenv(EnvCoordinatorExecutionID)
-	if coordinator == "" || coordinator != bound {
-		return LocalExecutionRefused(RefusalBoundExecution, bound, claimExecution, RefusalValue(coordinator))
-	}
-	group := board.TaskGroupFrom(text)
-	if group == "" {
-		return s.allowCoordinatorStandalone(task, bound)
-	}
-	credential, found, err := s.credentialFor(group, bound)
-	switch evalCoordinatorGroupCheck(err, found, credential.ResourceKind, credential.Lost) {
-	case clientlocalguards.CoordGroupVerdictAllow:
-		return nil
-	case clientlocalguards.CoordGroupVerdictMismatch:
-		return LocalExecutionRefused(RefusalCoordinatorHolder, group, bound, reasonText(reasonMismatch))
-	case clientlocalguards.CoordGroupVerdictDamaged:
-		return LocalExecutionRefused(RefusalCoordinatorHolder, group, bound, reasonText(reasonDamaged))
-	case clientlocalguards.CoordGroupVerdictUnreadable:
-		return LocalExecutionRefused(RefusalCoordinatorHolder, group, bound, reasonText(reasonUnreadable))
-	case clientlocalguards.CoordGroupVerdictMissing:
-		return LocalExecutionRefused(RefusalCoordinatorHolder, group, bound, reasonText(reasonMissing))
-	case clientlocalguards.CoordGroupVerdictNotGroup:
-		return LocalExecutionRefused(RefusalCoordinatorHolder, group, bound, reasonText(reasonNotGroup))
-	default:
-		return LocalExecutionRefused(RefusalCoordinatorHolder, group, bound, reasonText(reasonLost, RefusalValue(credential.LostReason)))
-	}
-}
-
-func (s *Session) allowCoordinatorStandalone(task, bound string) error {
-	execIDValid := api.ValidIdentity(bound)
-	var data []byte
-	var found bool
-	var readErr error
-	if execIDValid {
-		path := executionContextPath(s.Home, s.ServerURL, s.Info.ID, bound)
-		data, found, readErr = fs.ReadRegularFileIfExists(s.Home, path)
-	}
-	var ctx ExecutionContext
-	decoded := execIDValid && readErr == nil && found && json.Unmarshal(data, &ctx) == nil
-	identityMatch := decoded &&
-		ctx.ServerURL == s.ServerURL &&
-		ctx.ClientID == s.Client.ClientID() &&
-		ctx.ProjectID == s.Info.ID &&
-		ctx.ExecutionID == bound
-	inPlan := identityMatch && slices.Contains(ctx.Tasks, task)
-	switch evalCoordinatorStandaloneCheck(execIDValid, readErr != nil, found, decoded, identityMatch, inPlan) {
-	case clientlocalguards.CoordStandaloneVerdictAllow:
-		return nil
-	case clientlocalguards.CoordStandaloneVerdictInvalidExecId:
-		return LocalExecutionRefused(RefusalCoordinatorStandalone, task, bound, reasonText(reasonSessionInvalidID))
-	case clientlocalguards.CoordStandaloneVerdictUnreadable:
-		return LocalExecutionRefused(RefusalCoordinatorStandalone, task, bound, reasonText(reasonSessionUnreadable))
-	case clientlocalguards.CoordStandaloneVerdictMissing:
-		return LocalExecutionRefused(RefusalCoordinatorStandalone, task, bound, reasonText(reasonSessionMissing))
-	case clientlocalguards.CoordStandaloneVerdictDamaged:
-		return LocalExecutionRefused(RefusalCoordinatorStandalone, task, bound, reasonText(reasonSessionDamaged))
-	case clientlocalguards.CoordStandaloneVerdictMismatch:
-		return LocalExecutionRefused(RefusalCoordinatorStandalone, task, bound, reasonText(reasonSessionMismatch))
-	default:
-		return LocalExecutionRefused(RefusalCoordinatorStandalone, task, bound, reasonText(reasonNotInPlan))
-	}
 }
 
 func quoted(value string) string { return fmt.Sprintf("%q", value) }

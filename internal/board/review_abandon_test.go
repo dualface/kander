@@ -448,72 +448,6 @@ func TestAbandonedOffPlanRunAndANewPlan(t *testing.T) {
 	}
 }
 
-func TestAbandonedOffPlanRunAndAddMembers(t *testing.T) {
-	t.Parallel()
-	for _, abandon := range []bool{false, true} {
-		name := "kept"
-		if abandon {
-			name = "abandoned"
-		}
-		t.Run(name, func(t *testing.T) {
-			var run ReviewRun
-			w := newMembersWorldWithPrePlan(t, "probe-join-"+name, false, func(root, second string) {
-				run = strayFinished(t, root, second, "stray")
-			})
-			if abandon {
-				testassert.NoErr(t, AbandonReviewRunWithTransaction(w.root, abandonRequest(run.RunID)))
-			}
-			stray := []string{reviewRunName(run.RunID), reviewBatchName("stray")}
-			before := controlFiles(t, w.root, stray...)
-			err := w.extend(ReviewPlanExtension{AddMembers: []string{w.second}})
-			testassert.Err(t, err, "the card joined the plan")
-
-			want := fmt.Sprintf("%s has a run in batch stray, which no batch of plan %s names", w.second, w.plan.PlanID)
-			testassert.Contains(t, err.Error(), want, "the refusal does not say %q: %v", want, err)
-
-			w.untouched(t, "")
-			for name, was := range controlFiles(t, w.root, stray...) {
-				testassert.Eq(t, was, before[name], "the refused request changed %s", name)
-			}
-			if !abandon {
-				return
-			}
-
-			w.relocate(t, w.first, "archived")
-			testassert.NoErr(t, CreateReviewPlan(w.root, strayAdoptingPlan(w.second, "probe-own")), "the card got no plan of its own")
-
-			id, ok := w.planOf(t, w.second)
-			testassert.False(t, !ok || id != "probe-own", "the plan pointer of the card is %q", id)
-		})
-	}
-}
-
-func TestAbandonedOffPlanResolutionDoesNotExcuseAnAddedMember(t *testing.T) {
-	t.Parallel()
-	var run ReviewRun
-	w := newMembersWorldWithPrePlan(t, "probe-resolved", false, func(root, second string) {
-		run = strayFinished(t, root, second, "stray")
-	})
-	testassert.NoErr(t, AbandonReviewRunWithTransaction(w.root, abandonRequest(run.RunID)))
-
-	p := w.plan
-	p.ResolvedBatches = []ReviewBatchResolution{{Request: ReviewBatchResolutionRequest{BatchID: "stray"}}}
-	err := WithTransaction(w.root, reviewScope([]string{w.first, w.second}, false), func(tx *Transaction) error {
-		group, e := planGroup(tx, p)
-		if e != nil {
-			return e
-		}
-		ev, _, _, e := memberAdditionFacts(tx, p, group, w.second, true)
-		if e != nil {
-			return e
-		}
-		testassert.False(t, ev.CandidateClear, "a resolution of the plan excused the run of an added member")
-
-		return nil
-	})
-	testassert.NoErr(t, err)
-}
-
 func strayAdoptingPlan(id, planID string) ReviewPlan {
 	return ReviewPlan{Schema: 1, PlanID: planID, Author: "coordinator", Basis: "probe", CWD: "/repo", TaskIDs: []string{id}, Batches: []ReviewPlanBatch{{BatchID: "stray", TaskIDs: []string{id}, Base: sha("b"), TargetCommit: sha("c"), Requirements: archiveRequirements()}}}
 }
@@ -579,25 +513,6 @@ func TestChainHeadsIgnoreAbandonedRuns(t *testing.T) {
 	batch := ReviewBatch{BatchID: "b", Requirements: archiveRequirements()}
 	testassert.Len(t, duplicateRunActions(batch, []ReviewRun{root, abandonedRun("twin", "PMQA")}), 0, "an abandoned run is a duplicate head")
 	testassert.Len(t, duplicateRunActions(batch, []ReviewRun{root, plainRun("twin", "PMQA")}), 1, "two live heads are no duplicate")
-}
-
-func TestFixEvidenceIgnoresAnAbandonedSuccessor(t *testing.T) {
-	t.Parallel()
-	run := plainRun("fixed-run", "PMQA")
-	run.TaskIDs = []string{"task"}
-	ref := DispatchFindingReference{FindingRef: FindingRef{RunID: run.RunID, FindingID: "PMQA-001"}}
-	check := func(successor ReviewRun) []string {
-		return fixRunCheck{in: DispatchInput{TaskID: "task"}, runs: []ReviewRun{run, successor}}.problems(run, ref)
-	}
-	live := plainRun("later-run", "PMQA")
-	live.PreviousRunID = run.RunID
-	problems := check(live)
-	testassert.Len(t, problems, 1, "a live successor does not supersede the round")
-	testassert.Contains(t, problems[0], "later-run")
-
-	dead := live
-	dead.Abandonment = &ReviewAbandonment{Decision: "d", Reason: "r"}
-	testassert.Len(t, check(dead), 0, "an abandoned successor superseded the round")
 }
 
 func TestProgressAndPendingDispositionsSkipAnAbandonedRun(t *testing.T) {
@@ -690,21 +605,6 @@ func TestFrozenTaskContextSnapshotSkipsAnAbandonedRun(t *testing.T) {
 	testassert.Eq(t, snapshot(), "", "an abandoned run is a snapshot source")
 }
 
-func TestCoordinatorMirrorSkipsAnAbandonedRun(t *testing.T) {
-	t.Parallel()
-	root := memBoard(t)
-	s := coordinatorCard(t, root, "abandoned-mirror")
-	c := coordinatorClaim(t, root, s.Entry.TaskID)
-	gatePlan(t, root, []string{s.Entry.TaskID}, archiveRequirements())
-	run := mustFinalizeRun(t, root, archiveInput([]string{s.Entry.TaskID}, "mirror-run", "PMQA"), nil, nil, structuredReport(emptyFindings()))
-	testassert.NoErr(t, MoveEntryTo(t, root, s.Entry.TaskID, "working"))
-	testassert.NoErr(t, AbandonReviewRunWithTransaction(root, abandonRequest(run.RunID)))
-
-	c = coordinatorReconcile(t, root, c)
-	m := c.Members[s.Entry.TaskID]
-	testassert.False(t, m.Review == nil || len(m.Review.Runs) != 0, "the mirror kept the abandoned run: %+v", m.Review)
-}
-
 func MoveEntryTo(t *testing.T, root, id, state string) error {
 	t.Helper()
 	s := transactionSnapshot(t, root, id)
@@ -762,16 +662,11 @@ func TestPrepareOfAnAbandonedRunSaysSoAfterTheMembersFinished(t *testing.T) {
 	testassert.ErrContains(t, err, "abandoned", "the abandoned message is hidden by the member state")
 }
 
-func TestAbandonedRunStaysAnUnplannedRunForAddMembers(t *testing.T) {
-	t.Parallel()
-	var run ReviewRun
-	w := newMembersWorldWithPrePlan(t, "abandoned-join", false, func(root, second string) {
-		run = strayFinished(t, root, second, "stray")
-	})
-	testassert.NoErr(t, AbandonReviewRunWithTransaction(w.root, ReviewAbandonRequest{RunID: run.RunID, Decision: "d", Reason: "r"}))
+const absent = "<absent>"
 
-	err := w.extend(ReviewPlanExtension{AddMembers: []string{w.second}})
-	testassert.ErrContains(t, err, w.second, "an abandoned run let its card join the plan")
-	testassert.ErrContains(t, err, "stray", "an abandoned run let its card join the plan")
-	testassert.False(t, testassert.OkOf(w.planOf(t, w.second)), "the card got a plan pointer")
+func shownBytes(raw []byte, exists bool) string {
+	if !exists {
+		return absent
+	}
+	return string(raw)
 }

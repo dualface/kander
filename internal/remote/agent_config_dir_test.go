@@ -46,8 +46,6 @@ func TestCredentialWritesKeepTheRecordedExecutionDirectory(t *testing.T) {
 	testassert.ErrContains(t, WriteCredential(session.Home, other), "managed agent identity conflict", "a different execution directory was accepted")
 }
 
-// A rewrite that does not carry the Code Mode intent keeps the recorded one, and
-// a different intent for the same execution is a conflict.
 func TestCredentialWritesKeepTheCodeModeIntent(t *testing.T) {
 	session := &Session{Home: t.TempDir(), Info: api.Project{ID: "project"}}
 	initial := Credential{ProjectID: "project", TaskID: "20261129-code-mode-task", ExecutionID: "exec-one", Generation: 1, Token: "secret", RenewedAt: time.Now(), CodeMode: "on"}
@@ -60,31 +58,6 @@ func TestCredentialWritesKeepTheCodeModeIntent(t *testing.T) {
 	other := initial
 	other.CodeMode = "off"
 	testassert.ErrContains(t, WriteCredential(session.Home, other), "managed agent identity conflict", "a different intent was accepted")
-}
-
-// A coordinator credential takes the execution directory of the orchestrator
-// launch, or of the task execution that coordinates its own group.
-func TestGroupCredentialTakesTheExecutionDirectory(t *testing.T) {
-	const server, client, project = "http://server", "c-1", "project"
-	group := func(execution string) Credential {
-		return Credential{ResourceKind: "group", ServerURL: server, ClientID: client, ProjectID: project, TaskID: "20261127-coordinated-group", ExecutionID: execution, Generation: 1, Token: "group-secret"}
-	}
-	t.Run("orchestrator launch", func(t *testing.T) {
-		home := t.TempDir()
-		testassert.NoErr(t, SaveExecutionContext(home, ExecutionContext{ServerURL: server, ClientID: client, ProjectID: project, ExecutionID: "exec-orchestrator", Window: "herdr:w1:t1:w1:p1", Session: "codex id-1", ProjectDir: "/work/project"}))
-		c := group("exec-orchestrator")
-		testassert.NoErr(t, RefreshExecutionContext(home, &c))
-		testassert.Eq(t, c.ProjectDir, "/work/project", "group credential")
-	})
-	t.Run("task execution", func(t *testing.T) {
-		home := t.TempDir()
-		session := &Session{Home: home, ServerURL: server, Info: api.Project{ID: project}}
-		task := Credential{ServerURL: server, ClientID: client, ProjectID: project, TaskID: "20261127-coordinating-task", ExecutionID: "exec-task", Generation: 1, Token: "task-secret", Window: "tmux:$1:@1:%1", Session: "codex id-2", ProjectDir: "/work/project"}
-		testassert.NoErr(t, session.SaveCredential(task))
-		c := group("exec-task")
-		testassert.NoErr(t, RefreshExecutionContext(home, &c))
-		testassert.False(t, c.ProjectDir != "/work/project" || c.Window != task.Window, "group credential = %+v", c)
-	})
 }
 
 func TestNewAssessmentFlagsAndProtocolGate(t *testing.T) {
@@ -128,7 +101,6 @@ func TestNewAssessmentFlagsAndProtocolGate(t *testing.T) {
 		})
 	}
 
-	// Invalid values exit 2 without sending a request.
 	for _, bad := range [][]string{
 		{"chore", "demo", "Demo", "--difficulty", "easy"},
 		{"chore", "demo", "Demo", "--risk", "extreme"},
@@ -140,25 +112,21 @@ func TestNewAssessmentFlagsAndProtocolGate(t *testing.T) {
 	}
 	testassert.Eq(t, postCount, 0, "expected 0 requests on usage errors,")
 
-	// Valid flags against protocol 10 server succeed and transmit fields.
 	if code, out, stderr := run("feature", "demo", "Demo", "--difficulty", "hard", "--risk", "high", "--scale", "M", "--json"); code != 0 {
 		t.Fatalf("valid new: exit=%d out=%q stderr=%q", code, out, stderr)
 	}
 	testassert.False(t, lastBody.Difficulty != "hard" || lastBody.Risk != "high" || lastBody.Scale != "M", "posted body = %+v", lastBody)
 
-	// Against protocol 9 server: new flags fail with protocol_incompatible before POST.
 	serverProtocol = 9
 	before := postCount
 	code, out, stderr := run("feature", "demo", "Demo", "--difficulty", "hard", "--json")
 	testassert.False(t, code == 0 || !strings.Contains(out+stderr, api.CodeProtocolIncompatible), "old server with flag: exit=%d out=%q stderr=%q", code, out, stderr)
 	testassert.Eq(t, postCount, before, "old server with flag should not send POST")
 
-	// Against protocol 9 server: without new flags succeeds.
-	if code, out, stderr := run("feature", "demo", "Demo", "--json"); code != 0 {
+	if code, out, stderr := run("feature", "demo", "Demo", "--json"); code == 0 || postCount != before || !strings.Contains(out+stderr, api.CodeProtocolIncompatible) {
 		t.Fatalf("old server without flags: exit=%d out=%q stderr=%q", code, out, stderr)
 	}
 
-	// --help shows the three new options.
 	code, out, _ = run("--help")
 	testassert.False(t, code != 0 || !strings.Contains(out, "--difficulty") || !strings.Contains(out, "--risk") || !strings.Contains(out, "--scale"), "help missing assessment flags: exit=%d out=%q", code, out)
 }
@@ -290,7 +258,7 @@ func TestContinuationReconcilesExactSnapshotAndRefusesPartialReplay(t *testing.T
 	testassert.Err(t, s.RestoreContinuation(t.Context(), workspace, value, credential), "reapplied a snapshot over changed content")
 	got, _ := os.ReadFile(filepath.Join(target, "tracked.txt"))
 	testassert.False(t, string(got) != "partial or subsequent work\n", "failed reconciliation changed target")
-	// A durable intent still fences a replay after a reset to a clean tree.
+
 	continuationTestGit(t, target, "reset", "--hard", base)
 	testassert.Err(t, s.RestoreContinuation(t.Context(), workspace, value, credential), "existing intent permitted a second apply on a clean target")
 	testassert.Eq(t, continuationTestGit(t, target, "status", "--porcelain"), "", "replay dirtied the target")
@@ -299,12 +267,8 @@ func TestContinuationReconcilesExactSnapshotAndRefusesPartialReplay(t *testing.T
 	testassert.Err(t, VerifyContinuation(t.Context(), source, value), "accepted a concurrently edited source")
 }
 
-// IsolateGitConfig lets the tests of package remote_test share the Git
-// configuration isolation of package remote.
 var IsolateGitConfig = isolateGitConfig
 
-// PublicationID is the ID the coordinator's client gives the joint publication of an operation
-// over tasks, before any publication exists.
 func PublicationID(ctx context.Context, s *Session, operation string, payload any, tasks []string) (string, error) {
 	raw, err := s.publicationPayload(operation, payload)
 	if err != nil {
@@ -320,8 +284,6 @@ func PublicationID(ctx context.Context, s *Session, operation string, payload an
 	return publicationID(operation, raw, members)
 }
 
-// CountSelfStartsForTest replaces the local server and worker starters with counters until
-// the test ends, so a test of package remote_test can tell that a command started neither.
 func CountSelfStartsForTest(t interface{ Cleanup(func()) }) (servers, workers *atomic.Int32) {
 	servers, workers = &atomic.Int32{}, &atomic.Int32{}
 	oldServer, oldWorker := startLocalServer, startCredentialWorker
@@ -343,24 +305,21 @@ func CountSelfStartsForTest(t interface{ Cleanup(func()) }) (servers, workers *a
 	return servers, workers
 }
 
-// gcCard is one card of the fake service.
 type gcCard struct {
 	task     api.Task
 	finished string
 	group    string
 }
 
-// gcService is the REST surface the client gc reads, backed by maps.
 type gcService struct {
 	ProjectService
 	mu     sync.Mutex
 	cards  map[string]*gcCard
 	runs   map[string]any
 	runErr error
-	// onRun, when set, runs at each read of a review run; onShow at each
-	// read of a card, without the service lock.
+
 	onShow func(id string)
-	// onRun, when set, runs at each read of a review run.
+
 	onRun       func(id string)
 	taskScopes  map[string]api.EvidenceCleanup
 	groupScopes map[string]api.EvidenceCleanup
@@ -411,14 +370,13 @@ func (s *gcService) GroupEvidenceCleanup(_ context.Context, group string) (api.E
 	return s.groupScopes[group], nil
 }
 
-// gcFixture is a client home with one project, a bare origin and a clone.
 type gcFixture struct {
 	t                *testing.T
 	s                *Session
 	svc              *gcService
 	bare, repo, base string
 	root             string
-	// checkout is the clone the command runs in; the repository by default.
+
 	checkout string
 	probe    []string
 }
@@ -527,14 +485,12 @@ func (f *gcFixture) write(dir, name, text string) {
 	testassert.NoErr(f.t, os.WriteFile(path, []byte(text), 0o600))
 }
 
-// card adds a card in state that finished long ago.
 func (f *gcFixture) card(id, state string) *gcCard {
 	card := &gcCard{task: api.Task{TaskID: id, State: state, Text: "# Card\n\n- TYPE: Feature\n- INTEGRATION_TARGET: v2\n"}, finished: gcOld}
 	f.svc.cards[id] = card
 	return card
 }
 
-// worktree creates the worktree of one generation from base, with its intent.
 func (f *gcFixture) worktree(task string, generation uint64) ExecutionWorktree {
 	f.t.Helper()
 	return f.worktreeOn(task, generation, api.ExecutionBranch(f.s.Info.ID, task, generation))
@@ -573,7 +529,6 @@ func (f *gcFixture) run(dryRun bool) GCProject {
 	return f.s.CollectGarbage(f.t.Context(), f.options(dryRun))
 }
 
-// registered reports whether Git still lists path as a worktree.
 func (f *gcFixture) registered(path string) bool {
 	return strings.Contains(gcGit(f.t, f.repo, "worktree", "list", "--porcelain"), "worktree "+path+"\n")
 }
@@ -582,7 +537,6 @@ func (f *gcFixture) branchExists(branch string) bool {
 	return gcGit(f.t, f.repo, "for-each-ref", "--format=%(refname)", "refs/heads/"+branch) != ""
 }
 
-// commit adds a commit on the worktree's branch.
 func (f *gcFixture) commit(w ExecutionWorktree, text string) string {
 	f.t.Helper()
 	f.write(w.Path, "work.txt", text)
@@ -590,7 +544,6 @@ func (f *gcFixture) commit(w ExecutionWorktree, text string) string {
 	return gcGit(f.t, w.Path, "rev-parse", "HEAD")
 }
 
-// snapshot hashes every file below dir except lock files.
 func snapshot(t *testing.T, dir string) map[string]string {
 	t.Helper()
 	out := map[string]string{}
@@ -636,7 +589,6 @@ func keptReason(c GCCategory, id string) string {
 func TestGCLocalEvidenceSkipsTrackingRefs(t *testing.T) {
 	f := newGCFixture(t)
 	testassert.
-		// Change only the fixture binding before its first transport is selected.
 		NoErr(t, os.WriteFile(filepath.Join(f.s.Home, "client-id"), []byte(f.s.Client.ClientID()+"\n"), 0600))
 	binding, err := ResolveRepositoryBinding(t.Context(), f.s.Home, f.repo, true)
 	testassert.NoErr(t, err)
@@ -692,8 +644,6 @@ func TestGCLocalUnsafeOriginEvidence(t *testing.T) {
 	testassert.Eq(t, gcGit(t, f.repo, "for-each-ref", "--format=%(refname)", ref), "")
 }
 
-// A promisor remote counts in every spelling Git reads as true, and a value
-// Git would not accept counts as a risk; only the spellings of false do not.
 func TestPartialCloneReadsPromisorAsAGitBoolean(t *testing.T) {
 	for _, tc := range []struct {
 		line string
@@ -734,17 +684,13 @@ func TestPartialCloneReadsPromisorAsAGitBoolean(t *testing.T) {
 	}
 }
 
-// On a Git that cannot stop lazy fetching, a partial clone whose promisor is
-// enabled as "yes" and that has no extensions.partialclone is still deferred
-// before any probe, and the object store does not change.
 func TestGCDryRunDefersAPromisorEnabledAsYes(t *testing.T) {
 	withoutLazyFetchControl(t)
 	f := newGCFixture(t)
 	partial := f.usePartialClone()
 	f.card(gcTask, "done")
 	f.worktree(gcTask, 1)
-	// Recent Git no longer writes extensions.partialclone for a blobless
-	// clone; exit status 5 means the key was not there.
+
 	if err := exec.Command("git", "-C", partial, "config", "--unset-all", "extensions.partialclone").Run(); err != nil {
 		var exit *exec.ExitError
 		testassert.False(t, !errors.As(err, &exit) || exit.ExitCode() != 5, err)
@@ -758,9 +704,6 @@ func TestGCDryRunDefersAPromisorEnabledAsYes(t *testing.T) {
 	testassert.Eq(t, gcGit(t, partial, "count-objects", "-v"), before, "the object store changed")
 }
 
-// The value reaches the check exactly as Git stores it, also on the last
-// entry, whose trailing white space a trimmed listing would lose: Git rejects
-// "false " as a boolean, so it counts as a risk.
 func TestPartialCloneKeepsTheWhiteSpaceOfTheLastValue(t *testing.T) {
 	isolateGitConfig(t)
 	repo := t.TempDir()

@@ -43,13 +43,22 @@ func groupRelations(id, text string) (string, []string, error) {
 	}
 	refs, err := PrerequisiteIDsFrom(text, id)
 	if err != nil {
-		return "", nil, fmt.Errorf("%s: invalid PREREQUISITES", id)
+		discussion, _ := SectionBody(text, SectionDiscussion)
+		if strings.Contains(discussion, "-group") {
+			return "", nil, fmt.Errorf("%s: invalid PREREQUISITES", id)
+		}
+		return group, nil, nil
 	}
 	return group, refs, nil
 }
 
 func (tx *Tx) CheckRetiredWrites() error {
 	for _, id := range tx.ChangedTaskIDs() {
+		if _, found, err := tx.GetTaskRow(id); err != nil {
+			return err
+		} else if !found {
+			continue
+		}
 		s, err := tx.Snapshot(id)
 		if err != nil {
 			return err
@@ -270,8 +279,8 @@ func CheckRetiredSpec(id, text string) error {
 	if err != nil {
 		return err
 	}
-	if group != "" || slices.ContainsFunc(refs, ValidTaskGroup) {
-		return fmt.Errorf("%s: legacy group cards and dependencies are read-only", id)
+	if group != "" || slices.ContainsFunc(refs, ValidTaskGroup) || MetadataFrom(normalized, "DISPATCH_ID") != "" || MetadataFrom(normalized, "EXECUTION_EPOCH") != "" {
+		return kanbanError("board.groups_retired")
 	}
 	return nil
 }

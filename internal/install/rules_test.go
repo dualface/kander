@@ -17,21 +17,11 @@ import (
 	"github.com/dualface/kander/v2/rules"
 )
 
-// The golden transcripts pin what kander init writes into the project rules files, what doctor
-// detects there, and what the global injection cleanup and uninstall do to the files earlier
-// releases wrote into the agents' global rules files, for every reference style and file format
-// combination the embedded definitions produce. A refactor of the provider layer must leave
-// them byte for byte unchanged. Regenerate them only for a deliberate change of written output:
-// KANDER_UPDATE_GOLDEN=1 go test -run Golden.
 const (
 	rulesGoldenFile        = "testdata/rules_providers_golden.txt"
 	rulesGoldenSymlinkFile = "testdata/rules_providers_symlink_golden.txt"
 )
 
-// goldenCombo is one agent with its project rules file (project) or its global rules file;
-// together they cover the combinations of reference style and file format: claude-import with
-// markdown, markdown-reference with a .mdc rule (global only), and markdown-reference with
-// markdown. A project combination runs the kander init pipeline, a global one the cleanup.
 type goldenCombo struct {
 	name    string
 	agent   string
@@ -46,7 +36,6 @@ var goldenCombos = []goldenCombo{
 	{"codex-global", "codex", false},
 }
 
-// globalBlock is the reference an earlier release wrote into a global rules file.
 func globalBlock(agent string) string {
 	if referenceStyleFor(agent).Name() == "claude-import" {
 		return "@~/.agents/kander/KANDER-AGENTS.md\n"
@@ -54,7 +43,6 @@ func globalBlock(agent string) string {
 	return "## Kander Rules Entry\n\nAt the start of every session, read `~/.agents/kander/KANDER-AGENTS.md` and follow it as the Kander workflow rules entry.\n"
 }
 
-// comboBlock is the block the combination's file holds when it references the entry.
 func comboBlock(c goldenCombo) string {
 	if c.project {
 		return referenceBlock(c.agent)
@@ -62,11 +50,8 @@ func comboBlock(c goldenCombo) string {
 	return globalBlock(c.agent)
 }
 
-// goldenScenario prepares the rules file of one combination and names what the transcript
-// records for it.
 type goldenScenario struct {
-	name string
-	// content builds the initial rules file; ok=false leaves the file missing.
+	name    string
 	content func(c goldenCombo, block string) (string, bool)
 }
 
@@ -112,10 +97,6 @@ func goldenScenarios() []goldenScenario {
 	}
 }
 
-// goldenEnvironment builds the isolated scope of one combination and returns its paths and
-// the rules file the agent reads there. The temporary home is resolved first, so a TMPDIR that
-// is an alias for another directory cannot make the spelling of a target differ from the real
-// path an uninstall edit uses; the symlink scenarios create their own links below this home.
 func goldenEnvironment(t *testing.T, c goldenCombo) (ProjectRules, string, string) {
 	t.Helper()
 	home := setupInstallHome(t)
@@ -139,26 +120,19 @@ func goldenEnvironment(t *testing.T, c goldenCombo) (ProjectRules, string, strin
 	return project, target, home
 }
 
-// goldenTranscript renders paths and bytes with the temporary home abstracted away, so the
-// transcript is identical on every machine and platform. Only paths and the messages that
-// quote them are normalized; file bytes are written with %q and never altered, so a newline
-// and a literal "\n" stay distinct.
 type goldenTranscript struct {
 	strings.Builder
 	home string
 }
 
-// path renders a filesystem path.
 func (g *goldenTranscript) path(path string) string {
 	return filepath.ToSlash(strings.ReplaceAll(path, g.home, "<HOME>"))
 }
 
-// msg renders a message that quotes paths: the home goes first, then the slash style.
 func (g *goldenTranscript) msg(text string) string {
 	return strings.ReplaceAll(strings.ReplaceAll(text, g.home, "<HOME>"), "\\", "/")
 }
 
-// bytes renders file content losslessly.
 func (g *goldenTranscript) bytes(data []byte) string {
 	return fmt.Sprintf("%q", strings.ReplaceAll(string(data), g.home, "<HOME>"))
 }
@@ -200,16 +174,10 @@ func goldenUninstall(g *goldenTranscript, paths config.InstallPaths, files ...st
 	}
 }
 
-// text renders printed output as one quoted value. Only the home and the slash style of paths
-// are normalized, and the normalization runs on the raw text, so every newline, including
-// trailing ones, stays visible in the transcript.
 func (g *goldenTranscript) text(raw string) string {
 	return fmt.Sprintf("%q", g.msg(raw))
 }
 
-// goldenApplyUninstall runs the real uninstall in the isolated scope and records the plan
-// prompt shown before the confirmation, the printed output, the error, the install_rules switch
-// it writes, and what is left of each file.
 func goldenApplyUninstall(g *goldenTranscript, paths config.InstallPaths, files ...string) {
 	plan := PlanUninstall(context.Background(), paths)
 	g.line("apply uninstall plan prompt: %s", g.text(planText(plan)))
@@ -221,7 +189,6 @@ func goldenApplyUninstall(g *goldenTranscript, paths config.InstallPaths, files 
 		g.line("apply uninstall error: %s", g.text(err.Error()))
 	}
 	g.line("apply uninstall output: %s", g.text(out.String()))
-	// Uninstall never writes the configuration.
 	after, afterErr := os.ReadFile(paths.ConfigPath)
 	g.line("apply uninstall config: unchanged %t", bytes.Equal(before, after) && (beforeErr == nil) == (afterErr == nil))
 	for _, file := range files {
@@ -239,9 +206,6 @@ func goldenApplyUninstall(g *goldenTranscript, paths config.InstallPaths, files 
 	}
 }
 
-// runGoldenScenario records the observable behaviors for one scenario: for a project rules
-// file what doctor detects and what kander init writes, for a global rules file what the
-// cleanup and uninstall plan.
 func runGoldenScenario(t *testing.T, g *goldenTranscript, c goldenCombo, s goldenScenario) {
 	project, target, home := goldenEnvironment(t, c)
 	g.home = home
@@ -269,8 +233,6 @@ func runGoldenScenario(t *testing.T, g *goldenTranscript, c goldenCombo, s golde
 	g.line("detect after ensure: ok=%t detail=%s", ok, g.msg(detail))
 }
 
-// runGoldenApply records what a real uninstall does to the initial content of one global
-// rules file scenario.
 func runGoldenApply(t *testing.T, g *goldenTranscript, c goldenCombo, s goldenScenario) {
 	project, target, home := goldenEnvironment(t, c)
 	g.home = home
@@ -296,7 +258,6 @@ func TestRulesProvidersGolden(t *testing.T) {
 			})
 		}
 	}
-	// An AGENTS.override.md sibling is processed by the same pipeline and never created.
 	t.Run("cursor-project/override", func(t *testing.T) {
 		c := goldenCombos[3]
 		project, target, home := goldenEnvironment(t, c)
@@ -323,15 +284,12 @@ func TestRulesProvidersGolden(t *testing.T) {
 		goldenUninstall(g, project.Paths, target, override)
 		goldenApplyUninstall(g, project.Paths, target, override)
 	})
-	// Coverage order: kander init writes claude-import agents first.
 	t.Run("project-coverage-order", func(t *testing.T) {
 		g.line("== project-coverage-order: %v", ProjectReferenceAgents(nil))
 	})
 	compareGolden(t, rulesGoldenFile, g.String())
 }
 
-// goldenLink builds one symlink arrangement below the target and returns the files the
-// transcript follows afterwards.
 type goldenLink struct {
 	name  string
 	build func(t *testing.T, paths config.InstallPaths, target, home string) []string
@@ -395,16 +353,11 @@ func TestRulesProvidersGoldenSymlinks(t *testing.T) {
 	compareGolden(t, rulesGoldenSymlinkFile, g.String())
 }
 
-// A host whose PATH starts at a Homebrew kander, whose HOMEBREW_PREFIX names that prefix, and
-// whose built-in prefixes hold it must not leak into the golden transcripts: the fixture hides
-// it, so the uninstall plan neither names the prefix nor skips a Homebrew entry.
 func TestRulesProvidersGoldenIgnoresHostHomebrew(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Homebrew links are POSIX")
 	}
 	prefix, link := brewFixture(t, BrewFormulaBeta, "2.0.0-beta.4")
-	// The host environment exists before the fixture runs, as it does on a developer machine: the
-	// Homebrew kander is on PATH, named by HOMEBREW_PREFIX, and under a built-in prefix.
 	oldBuiltin := builtinBrewPrefixes
 	t.Cleanup(func() { builtinBrewPrefixes = oldBuiltin })
 	builtinBrewPrefixes = []string{prefix}
@@ -538,7 +491,6 @@ func TestFileFormatBehaviors(t *testing.T) {
 	testassert.CheckFalse(t, !mdc.OnlyKander("---\nalwaysApply: true\n---") || mdc.OnlyKander("---\nalwaysApply: true\n---\n\nKeep me."), "mdc owns only the frontmatter Kander wrote")
 }
 
-// subdirRuleNames returns the embedded files below templates/ and snippets/.
 func subdirRuleNames() []string {
 	var names []string
 	for _, name := range rules.Names() {
@@ -559,16 +511,13 @@ func TestPerformInstallsTemplatesAndSnippets(t *testing.T) {
 	mustPerform(t, Request{CopyBinary: true, Source: stubBinary(t)})
 	rulesDir := filepath.Join(home, ".agents", "kander")
 	files := readStateFiles(t, rulesDir)
-	for _, name := range []string{"templates/README.md", "snippets/README.md"} {
+	for _, name := range []string{"templates/prompt/head.md", "snippets/README.md"} {
 		testassert.NoErr(t, testassert.ErrOf(os.Stat(filepath.Join(rulesDir, filepath.FromSlash(name)))), "%s not installed", name)
 		want, err := rules.Hash(name)
 		testassert.Eq(t, files[name], testassert.Must(t, want, err), "state key %s", name)
 	}
 }
 
-// An installation made by a release that shipped only top-level rule files has no templates/
-// or snippets/ directory. Doctor reports those files missing and repair installs them; the old
-// files keep their classification.
 func TestInspectRulesReportsSubdirFilesMissingOnOldInstall(t *testing.T) {
 	paths := config.InstallPaths{RulesDir: t.TempDir()}
 	state := rulesState{Files: map[string]string{}}
@@ -596,20 +545,17 @@ func TestInspectRulesReportsSubdirFilesMissingOnOldInstall(t *testing.T) {
 
 func TestReplaceModifiedTemplateBacksUpAndConverges(t *testing.T) {
 	_, paths := installRules(t)
-	edited := modifiedRule(t, paths, "templates/README.md", "local template\n")
-	// Repair never touches a locally modified file.
+	edited := modifiedRule(t, paths, "templates/prompt/head.md", "local template\n")
 	testassert.Len(t, mustRepairRules(t, paths).Rewritten, 0, "repair touched the modified template")
-	result := mustReplaceModified(t, paths, "templates/README.md")
+	result := mustReplaceModified(t, paths, "templates/prompt/head.md")
 	testassert.Len(t, result.Failed, 0)
 	testassert.Len(t, result.Replaced, 1)
 	testassert.Eq(t, testkit.ReadFile(t, result.Replaced[0].Backup), "local template\n", "backup")
 	testassert.Eq(t, filepath.Dir(result.Replaced[0].Backup), filepath.Dir(edited), "backup must sit next to the file")
-	testassert.Eq(t, testkit.ReadFile(t, edited), mustRuleFile(t, "templates/README.md"), "template not restored")
+	testassert.Eq(t, testkit.ReadFile(t, edited), mustRuleFile(t, "templates/prompt/head.md"), "template not restored")
 	testassert.Len(t, mustInspectRules(t, paths).Modified, 0, "after replace")
 }
 
-// installRules writes the embedded rule set into the temp-home rules directory and returns
-// the resolved install paths.
 func installRules(t *testing.T) (string, config.InstallPaths) {
 	t.Helper()
 	home := setupInstallHome(t)
@@ -660,8 +606,6 @@ func TestReplaceModifiedRulesKeepsFailingFileUnconverged(t *testing.T) {
 	}
 	_, paths := installRules(t)
 	modifiedRule(t, paths, "KANDER-CODE-RULES.md", "edited locally\n")
-	// A global-mode symlinked rule file stays user-managed: the inspection classifies it
-	// modified, and the replace reports a per-file failure without touching it.
 	linkTarget := filepath.Join(t.TempDir(), "managed-rules.md")
 	testkit.WriteFile(t, linkTarget, "user managed\n")
 	link := filepath.Join(paths.RulesDir, "KANDER-BASE-RULES.md")
@@ -686,4 +630,75 @@ func TestReplaceModifiedRulesReportsMissingFile(t *testing.T) {
 	result := mustReplaceModified(t, paths, "KANDER-CODE-RULES.md")
 	testassert.Len(t, result.Replaced, 0)
 	testassert.False(t, len(result.Failed) != 1 || result.Failed[0].Name != "KANDER-CODE-RULES.md", "failed=%+v", result.Failed)
+}
+
+func TestUpgradeRemovesOnlyUnchangedRetiredRules(t *testing.T) {
+	paths := config.InstallPaths{RulesDir: t.TempDir()}
+	state := rulesState{Files: map[string]string{}}
+	old := []string{"KANDER-TASK-GROUP-RULES.md", "snippets/commands/README.md", "snippets/commands/coordinator.md", "snippets/orchestrate-sessions.md", "templates/prompt/orchestrate.md"}
+	for _, name := range old {
+		testkit.WriteFile(t, filepath.Join(paths.RulesDir, name), "previous")
+		state.Files[name] = fileHash([]byte("previous"))
+	}
+	edited := "snippets/commands/dispatch.md"
+	state.Files[edited] = fileHash([]byte("previous"))
+	testkit.WriteFile(t, filepath.Join(paths.RulesDir, edited), "user edit")
+	custom := "templates/prompt/local.md"
+	testkit.WriteFile(t, filepath.Join(paths.RulesDir, custom), "custom")
+	state.Files[custom] = fileHash([]byte("custom"))
+	testassert.NoErr(t, saveRulesState(paths, state))
+	repair, err := RepairRules(paths)
+	testassert.NoErr(t, err)
+	testassert.DeepEq(t, repair.Removed, old)
+	files := readStateFiles(t, paths.RulesDir)
+	for _, name := range old {
+		_, err := os.Stat(filepath.Join(paths.RulesDir, name))
+		testassert.True(t, os.IsNotExist(err), name)
+		testassert.NoKey(t, files, name)
+	}
+	testassert.NoKey(t, files, edited)
+	testassert.Eq(t, testkit.ReadFile(t, filepath.Join(paths.RulesDir, edited)), "user edit")
+	testassert.Eq(t, testkit.ReadFile(t, filepath.Join(paths.RulesDir, custom)), "custom")
+	testassert.Eq(t, testkit.ReadFile(t, filepath.Join(paths.RulesDir, "snippets/commands/INDEX.md")), mustRuleFile(t, "snippets/commands/INDEX.md"))
+	repair, err = RepairRules(paths)
+	testassert.NoErr(t, err)
+	testassert.False(t, repair.StateChanged)
+}
+
+func TestUpgradeKeepsUnmanagedAndReplacedRetiredPaths(t *testing.T) {
+	for _, kind := range []string{"unmanaged", "directory", "symlink"} {
+		t.Run(kind, func(t *testing.T) {
+			paths := config.InstallPaths{RulesDir: t.TempDir()}
+			name := "snippets/commands/coordinator.md"
+			path := filepath.Join(paths.RulesDir, name)
+			other := filepath.Join(t.TempDir(), "original")
+			testkit.WriteFile(t, other, "official")
+			if kind != "unmanaged" {
+				testassert.NoErr(t, saveRulesState(paths, rulesState{Files: map[string]string{name: fileHash([]byte("official"))}}))
+			}
+			switch kind {
+			case "directory":
+				testassert.NoErr(t, os.MkdirAll(path, 0o755))
+			case "symlink":
+				symlinkOrSkip(t, other, path)
+			case "unmanaged":
+				testkit.WriteFile(t, path, "official")
+			}
+			result, err := RepairRules(paths)
+			testassert.NoErr(t, err)
+			testassert.Eq(t, len(result.Removed), 0)
+			info, err := os.Lstat(path)
+			testassert.NoErr(t, err)
+			switch kind {
+			case "directory":
+				testassert.True(t, info.IsDir())
+			case "symlink":
+				assertSymlink(t, path)
+			case "unmanaged":
+				testassert.Eq(t, testkit.ReadFile(t, path), "official")
+			}
+			testassert.Eq(t, testkit.ReadFile(t, other), "official")
+			testassert.NoKey(t, readStateFiles(t, paths.RulesDir), name)
+		})
+	}
 }

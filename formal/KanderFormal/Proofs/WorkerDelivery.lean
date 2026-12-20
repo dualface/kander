@@ -50,13 +50,6 @@ theorem step_resume (pm : Params) (x : Wd) :
       else none := by
   kander_step_simp [enc]
 
-theorem step_recheckReject (pm : Params) (x : Wd) :
-    step M pm (enc x) ⟨"recheckReject", []⟩ =
-      if x.srv = 1 ∧ x.delivered = false ∧ x.stage = 1 then
-        some (enc { x with srv := 5, stage := 0 })
-      else none := by
-  kander_step_simp [enc]
-
 theorem step_abortBeforeMark (pm : Params) (x : Wd) :
     step M pm (enc x) ⟨"abortBeforeMark", []⟩ =
       if x.srv = 1 ∧ x.delivered = false ∧ x.stage = 1 then
@@ -88,13 +81,6 @@ theorem step_recordAck (pm : Params) (x : Wd) :
       if x.stage = 3 ∧ (x.srv = 1 ∨ x.srv = 3) then some (enc { x with srv := 4, stage := 0 }) else none := by
   kander_step_simp [enc]
 
-theorem step_rejectProposal (pm : Params) (x : Wd) :
-    step M pm (enc x) ⟨"rejectProposal", []⟩ =
-      if (x.srv = 0 ∨ x.srv = 1) ∧ x.delivered = false ∧ x.stage = 0 then
-        some (enc { x with srv := 5 })
-      else none := by
-  kander_step_simp [enc]
-
 theorem step_holderFinish (pm : Params) (x : Wd) :
     step M pm (enc x) ⟨"holderFinish", []⟩ =
       if x.srv ≠ 5 ∧ x.srv ≠ 6 then some (enc { x with srv := 6, stage := 0 }) else none := by
@@ -105,22 +91,22 @@ theorem step_workerRestart (pm : Params) (x : Wd) :
   kander_step_simp [enc]
 
 private theorem events_cases {ev : EventDecl} (h : ev ∈ M.events) :
-    ev = seedLegacyEvent ∨ ev = reserveEvent ∨ ev = resumeEvent ∨ ev = recheckRejectEvent ∨
+    ev = seedLegacyEvent ∨ ev = reserveEvent ∨ ev = resumeEvent ∨
     ev = abortBeforeMarkEvent ∨ ev = markDeliveredEvent ∨ ev = typePromptEvent ∨
-    ev = recordTypedEvent ∨ ev = recordAckEvent ∨ ev = rejectProposalEvent ∨
+    ev = recordTypedEvent ∨ ev = recordAckEvent ∨
     ev = holderFinishEvent ∨ ev = workerRestartEvent := by
   simpa [workerDeliveryMachine] using h
 
 private theorem accepted_cases {pm : Params} {s s' : State} {e : Event} (h : step M pm s e = some s') :
-    e = ⟨"seedLegacy", []⟩ ∨ e = ⟨"reserve", []⟩ ∨ e = ⟨"resume", []⟩ ∨ e = ⟨"recheckReject", []⟩ ∨
+    e = ⟨"seedLegacy", []⟩ ∨ e = ⟨"reserve", []⟩ ∨ e = ⟨"resume", []⟩ ∨
     e = ⟨"abortBeforeMark", []⟩ ∨ e = ⟨"markDelivered", []⟩ ∨ (∃ ok, e = ⟨"typePrompt", [boolV ok]⟩) ∨
-    e = ⟨"recordTyped", []⟩ ∨ e = ⟨"recordAck", []⟩ ∨ e = ⟨"rejectProposal", []⟩ ∨
+    e = ⟨"recordTyped", []⟩ ∨ e = ⟨"recordAck", []⟩ ∨
     e = ⟨"holderFinish", []⟩ ∨ e = ⟨"workerRestart", []⟩ := by
   obtain ⟨ev, args, hmem, hname, hb⟩ := accepted_event h
   obtain ⟨n, vs⟩ := e
   simp only at hname hb
   subst hname
-  rcases events_cases hmem with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
+  rcases events_cases hmem with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
     (unpack_bindArgs hb; close_accepted)
 
 theorem accepted_result {pm : Params} {x : Wd} {e : Event} {s' : State}
@@ -128,29 +114,25 @@ theorem accepted_result {pm : Params} {x : Wd} {e : Event} {s' : State}
     (e = ⟨"seedLegacy", []⟩ ∧ x.srv = 0 ∧ x.delivered = false ∧ x.stage = 0 ∧ x.typedCount = 0 ∧ s' = enc { x with srv := 2 }) ∨
     (e = ⟨"reserve", []⟩ ∧ x.srv = 0 ∧ x.delivered = false ∧ x.stage = 0 ∧ s' = enc { x with srv := 1, stage := 1 }) ∨
     (e = ⟨"resume", []⟩ ∧ x.srv = 1 ∧ x.delivered = false ∧ x.stage = 0 ∧ s' = enc { x with stage := 1 }) ∨
-    (e = ⟨"recheckReject", []⟩ ∧ x.srv = 1 ∧ x.delivered = false ∧ x.stage = 1 ∧ s' = enc { x with srv := 5, stage := 0 }) ∨
     (e = ⟨"abortBeforeMark", []⟩ ∧ x.srv = 1 ∧ x.delivered = false ∧ x.stage = 1 ∧ s' = enc { x with stage := 0 }) ∨
     (e = ⟨"markDelivered", []⟩ ∧ x.srv = 1 ∧ x.delivered = false ∧ x.stage = 1 ∧ s' = enc { x with delivered := true, stage := 2 }) ∨
     (∃ ok, e = ⟨"typePrompt", [boolV ok]⟩ ∧ x.stage = 2 ∧ x.delivered = true ∧ x.typedCount < pm "maxTyped" ∧
       s' = enc { x with typedCount := x.typedCount + 1, stage := if ok then 3 else 4 }) ∨
     (e = ⟨"recordTyped", []⟩ ∧ x.stage = 3 ∧ x.srv = 1 ∧ s' = enc { x with srv := 3 }) ∨
     (e = ⟨"recordAck", []⟩ ∧ x.stage = 3 ∧ (x.srv = 1 ∨ x.srv = 3) ∧ s' = enc { x with srv := 4, stage := 0 }) ∨
-    (e = ⟨"rejectProposal", []⟩ ∧ (x.srv = 0 ∨ x.srv = 1) ∧ x.delivered = false ∧ x.stage = 0 ∧ s' = enc { x with srv := 5 }) ∨
     (e = ⟨"holderFinish", []⟩ ∧ x.srv ≠ 5 ∧ x.srv ≠ 6 ∧ s' = enc { x with srv := 6, stage := 0 }) ∨
     (e = ⟨"workerRestart", []⟩ ∧ s' = enc { x with stage := 0 }) := by
-  rcases accepted_cases h with rfl | rfl | rfl | rfl | rfl | rfl | ⟨ok, rfl⟩ | rfl | rfl | rfl | rfl | rfl
+  rcases accepted_cases h with rfl | rfl | rfl | rfl | rfl | ⟨ok, rfl⟩ | rfl | rfl | rfl | rfl
   · rw [step_seedLegacy] at h; obtain ⟨⟨c1, c2, c3, c4⟩, rfl⟩ := ite_some_enc h; exact .inl ⟨rfl, c1, c2, c3, c4, rfl⟩
   · rw [step_reserve] at h; obtain ⟨⟨c1, c2, c3⟩, rfl⟩ := ite_some_enc h; exact .inr (.inl ⟨rfl, c1, c2, c3, rfl⟩)
   · rw [step_resume] at h; obtain ⟨⟨c1, c2, c3⟩, rfl⟩ := ite_some_enc h; exact .inr (.inr (.inl ⟨rfl, c1, c2, c3, rfl⟩))
-  · rw [step_recheckReject] at h; obtain ⟨⟨c1, c2, c3⟩, rfl⟩ := ite_some_enc h; exact .inr (.inr (.inr (.inl ⟨rfl, c1, c2, c3, rfl⟩)))
-  · rw [step_abortBeforeMark] at h; obtain ⟨⟨c1, c2, c3⟩, rfl⟩ := ite_some_enc h; exact .inr (.inr (.inr (.inr (.inl ⟨rfl, c1, c2, c3, rfl⟩))))
-  · rw [step_markDelivered] at h; obtain ⟨⟨c1, c2, c3⟩, rfl⟩ := ite_some_enc h; exact .inr (.inr (.inr (.inr (.inr (.inl ⟨rfl, c1, c2, c3, rfl⟩)))))
-  · rw [step_typePrompt] at h; obtain ⟨⟨c1, c2, c3⟩, rfl⟩ := ite_some_enc h; exact .inr (.inr (.inr (.inr (.inr (.inr (.inl ⟨ok, rfl, c1, c2, c3, rfl⟩))))))
-  · rw [step_recordTyped] at h; obtain ⟨⟨c1, c2⟩, rfl⟩ := ite_some_enc h; exact .inr (.inr (.inr (.inr (.inr (.inr (.inr (.inl ⟨rfl, c1, c2, rfl⟩)))))))
-  · rw [step_recordAck] at h; obtain ⟨⟨c1, c2⟩, rfl⟩ := ite_some_enc h; exact .inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inl ⟨rfl, c1, c2, rfl⟩))))))))
-  · rw [step_rejectProposal] at h; obtain ⟨⟨c1, c2, c3⟩, rfl⟩ := ite_some_enc h; exact .inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inl ⟨rfl, c1, c2, c3, rfl⟩)))))))))
-  · rw [step_holderFinish] at h; obtain ⟨⟨c1, c2⟩, rfl⟩ := ite_some_enc h; exact .inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inl ⟨rfl, c1, c2, rfl⟩))))))))))
-  · rw [step_workerRestart] at h; cases h; exact .inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr ⟨rfl, rfl⟩))))))))))
+  · rw [step_abortBeforeMark] at h; obtain ⟨⟨c1, c2, c3⟩, rfl⟩ := ite_some_enc h; exact .inr (.inr (.inr (.inl ⟨rfl, c1, c2, c3, rfl⟩)))
+  · rw [step_markDelivered] at h; obtain ⟨⟨c1, c2, c3⟩, rfl⟩ := ite_some_enc h; exact .inr (.inr (.inr (.inr (.inl ⟨rfl, c1, c2, c3, rfl⟩))))
+  · rw [step_typePrompt] at h; obtain ⟨⟨c1, c2, c3⟩, rfl⟩ := ite_some_enc h; exact .inr (.inr (.inr (.inr (.inr (.inl ⟨ok, rfl, c1, c2, c3, rfl⟩)))))
+  · rw [step_recordTyped] at h; obtain ⟨⟨c1, c2⟩, rfl⟩ := ite_some_enc h; exact .inr (.inr (.inr (.inr (.inr (.inr (.inl ⟨rfl, c1, c2, rfl⟩))))))
+  · rw [step_recordAck] at h; obtain ⟨⟨c1, c2⟩, rfl⟩ := ite_some_enc h; exact .inr (.inr (.inr (.inr (.inr (.inr (.inr (.inl ⟨rfl, c1, c2, rfl⟩)))))))
+  · rw [step_holderFinish] at h; obtain ⟨⟨c1, c2⟩, rfl⟩ := ite_some_enc h; exact .inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inl ⟨rfl, c1, c2, rfl⟩))))))))
+  · rw [step_workerRestart] at h; cases h; exact .inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr ⟨rfl, rfl⟩))))))))
 
 structure Props (x : Wd) : Prop where
   typedLeOne : x.typedCount ≤ 1
@@ -179,15 +161,13 @@ theorem step_inv (pm : Params) (s s' : State) (e : Event) (hi : Inv pm s)
   intro y hy
   rcases accepted_result h with
       ⟨-, c1, c2, c3, c4, rfl⟩ | ⟨-, c1, c2, c3, rfl⟩ | ⟨-, c1, c2, c3, rfl⟩ |
-      ⟨-, c1, c2, c3, rfl⟩ | ⟨-, c1, c2, c3, rfl⟩ | ⟨-, c1, c2, c3, rfl⟩ |
+      ⟨-, c1, c2, c3, rfl⟩ | ⟨-, c1, c2, c3, rfl⟩ |
       ⟨ok, -, c1, c2, c3, rfl⟩ | ⟨-, c1, c2, rfl⟩ | ⟨-, c1, c2, rfl⟩ |
-      ⟨-, c1, c2, c3, rfl⟩ | ⟨-, c1, c2, rfl⟩ | ⟨-, rfl⟩ <;>
+      ⟨-, c1, c2, rfl⟩ | ⟨-, rfl⟩ <;>
     obtain rfl := enc_inj hy
   · props_close
   · props_close
   · props_close
-  · have htc0 : x.typedCount = 0 := Classical.byContradiction fun hne => by have := hTD hne; simp [c2] at this
-    props_close
   · props_close
   · have htc0 : x.typedCount = 0 := Classical.byContradiction fun hne => by have := hTD hne; simp [c2] at this
     props_close
@@ -196,8 +176,6 @@ theorem step_inv (pm : Params) (s s' : State) (e : Event) (hi : Inv pm s)
   · obtain ⟨hdel, htc1⟩ := hPr (.inl c1)
     props_close
   · obtain ⟨hdel, htc1⟩ := hPr (.inl c1)
-    props_close
-  · have htc0 : x.typedCount = 0 := Classical.byContradiction fun hne => by have := hTD hne; simp [c2] at this
     props_close
   · props_close
   · props_close
@@ -219,9 +197,9 @@ theorem typed_implies_delivered {pm : Params} {x : Wd} (hr : Reachable M pm (enc
 theorem delivered_monotone_across_restart {pm : Params} {x y : Wd} {e : Event}
     (hd : x.delivered = true) (h : step M pm (enc x) e = some (enc y)) : y.delivered = true := by
   rcases accepted_result h with
-      ⟨-, -, c2, -, -, hs⟩ | ⟨-, -, c2, -, hs⟩ | ⟨-, -, c2, -, hs⟩ | ⟨-, -, c2, -, hs⟩ |
+      ⟨-, -, c2, -, -, hs⟩ | ⟨-, -, c2, -, hs⟩ | ⟨-, -, c2, -, hs⟩ |
       ⟨-, -, c2, -, hs⟩ | ⟨-, -, c2, -, hs⟩ | ⟨_, -, -, -, -, hs⟩ | ⟨-, -, -, hs⟩ |
-      ⟨-, -, -, hs⟩ | ⟨-, -, c2, -, hs⟩ | ⟨-, -, -, hs⟩ | ⟨-, hs⟩
+      ⟨-, -, -, hs⟩ | ⟨-, -, -, hs⟩ | ⟨-, hs⟩
   all_goals first | (obtain rfl := enc_inj hs; exact hd) | (rw [hd] at c2; cases c2)
 
 theorem legacy_never_resumed_or_typed {pm : Params} {x : Wd} (hr : Reachable M pm (enc x))
@@ -239,9 +217,9 @@ theorem post_mark_restart_never_retypes {pm : Params} {x y : Wd} {e : Event}
     (h : step M pm (enc x) e = some (enc y)) :
     y.delivered = true ∧ y.stage = 0 ∧ y.typedCount = x.typedCount := by
   rcases accepted_result h with
-      ⟨-, -, c2, -, -, hs⟩ | ⟨-, -, c2, -, hs⟩ | ⟨-, -, c2, -, hs⟩ | ⟨-, -, c2, -, hs⟩ |
+      ⟨-, -, c2, -, -, hs⟩ | ⟨-, -, c2, -, hs⟩ | ⟨-, -, c2, -, hs⟩ |
       ⟨-, -, c2, -, hs⟩ | ⟨-, -, c2, -, hs⟩ | ⟨_, -, c1, -, -, hs⟩ | ⟨-, c1, -, hs⟩ |
-      ⟨-, c1, -, hs⟩ | ⟨-, -, c2, -, hs⟩ | ⟨-, -, -, hs⟩ | ⟨-, hs⟩
+      ⟨-, c1, -, hs⟩ | ⟨-, -, -, hs⟩ | ⟨-, hs⟩
   all_goals first
     | (rw [hd] at c2; cases c2)
     | (rw [hi] at c1; cases c1)

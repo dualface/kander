@@ -38,8 +38,6 @@ func batchInputs(count int) []TaskInput {
 	return inputs
 }
 
-// The event log measures actual external command concurrency, including slow
-// commands that are terminated before they can append an end event.
 func installBatchFake(t *testing.T, fast bool) string {
 	t.Helper()
 	installPOSIXFakes(t, true)
@@ -64,10 +62,6 @@ fi
 	return dir
 }
 
-// batchProbeStarted returns nil after the fake command for pane has logged its
-// start and recorded its PID, and an error when that does not happen in time.
-// It never touches a testing.T, so goroutines other than the test's own can
-// call it.
 func batchProbeStarted(dir, pane string) error {
 	path := filepath.Join(dir, pane)
 	deadline := time.Now().Add(5 * time.Second)
@@ -80,13 +74,6 @@ func batchProbeStarted(dir, pane string) error {
 		}
 		time.Sleep(time.Millisecond)
 	}
-}
-
-// waitForBatchProbe fails the test when the probe never starts, so a later kill
-// cannot erase the concurrency evidence. Call it from the test goroutine only.
-func waitForBatchProbe(t *testing.T, dir, pane string) {
-	t.Helper()
-	testassert.NoErr(t, batchProbeStarted(dir, pane))
 }
 
 func assertBatchPeakAndCleanup(t *testing.T, dir string, wantPeak, wantStarts int) {
@@ -256,8 +243,6 @@ func remoteSubscriptionService(t *testing.T) (*remote.Session, *client.Project) 
 	return remoteSubscriptionServiceBehind(t, func(h http.Handler) http.Handler { return h })
 }
 
-// remoteSubscriptionServiceBehind serves the project through wrap(handler), so a test can
-// change what the observer's requests reach.
 func remoteSubscriptionServiceBehind(t *testing.T, wrap func(http.Handler) http.Handler) (*remote.Session, *client.Project) {
 	t.Helper()
 	srv, err := server.Open(server.Options{DataDir: filepath.Join(t.TempDir(), "service"), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
@@ -275,12 +260,11 @@ func remoteSubscriptionServiceBehind(t *testing.T, wrap func(http.Handler) http.
 	service := &remote.Session{ServerURL: httpServer.URL, Client: clients[0], Project: clients[0].Project(info.ID), Info: info, Home: t.TempDir()}
 	return service, clients[1].Project(info.ID)
 }
-func subscriptionRemoteCard(t *testing.T, p *client.Project, slug, group string) api.Task {
+func subscriptionRemoteCard(t *testing.T, p *client.Project, slug string) api.Task {
 	t.Helper()
 	task, err := p.NewTask(t.Context(), "", api.NewTask{Type: "chore", Slug: slug, Title: "Remote subscriber fixture", Language: "en"})
 	testassert.NoErr(t, err)
 	text := strings.ReplaceAll(task.Text, "<FILL_IN>", "filled")
-	text = strings.Replace(text, "- TASK_GROUP:", "- TASK_GROUP: "+group, 1)
 	text = strings.Replace(text, "- SIZE: small\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: small\n- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n", 1)
 	text = strings.Replace(text, "- SIZE: large\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: large\n- DIFFICULTY: hard\n- RISK: high\n- SCALE: M\n", 1)
 	text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: PASS\nCARD_REVIEW: PASS\n", 1)
@@ -288,62 +272,23 @@ func subscriptionRemoteCard(t *testing.T, p *client.Project, slug, group string)
 	testassert.NoErr(t, err)
 	return task
 }
-func TestRemoteSubscriptionWatchesGroupsThroughTheService(t *testing.T) {
-	service, executor := remoteSubscriptionService(t)
-	root := t.TempDir()
-	t.Chdir(root)
-	forbidden := filepath.Join(root, "forbidden-board")
-	t.Setenv(board.EnvBoardDir, forbidden)
-	group := "20261112-remote-watch-group"
-	first := subscriptionRemoteCard(t, executor, "remote-first", group)
-	events := make(runtimeEvents, 64)
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() {
-		done <- subscribeContext(ctx, service.Location(""), subscribeOptions{Watch: []string{group}, Refresh: 0.01, Heartbeat: 0.05, Follow: true}, events, service)
-	}()
-	t.Cleanup(func() {
-		cancel()
-		select {
-		case err := <-done:
-			testassert.CheckFalse(t, err != nil && !errors.Is(err, context.Canceled), err)
-		case <-time.After(3 * time.Second):
-			t.Error("remote subscription did not join")
-		}
-	})
-	initial := nextRuntimeEvent(t, events, func(event groupEvent) bool { return event.Event == "snapshot" })
-	testassert.False(t, initial.Tasks[first.TaskID] != "backlog" || initial.Cursor == "" || !initial.MembershipComplete, "incomplete service snapshot: %+v", initial)
-	second := subscriptionRemoteCard(t, executor, "remote-second", group)
-	changed := nextRuntimeEvent(t, events, func(event groupEvent) bool {
-		return event.Event == "membership-change" && len(event.Memberships[group]) == 2
-	})
-	testassert.False(t, changed.Tasks[second.TaskID] != "backlog" || changed.MembershipVersions[group] == initial.MembershipVersions[group], "new remote member was missed: %+v", changed)
-	testassert.NoErr(t, testassert.ErrOf(executor.Move(t.Context(), "", first.TaskID, api.Move{State: "todo"}, nil)))
-	state := nextRuntimeEvent(t, events, func(event groupEvent) bool {
-		return event.Event == "state-change" && event.Tasks[first.TaskID] == "todo"
-	})
-	testassert.False(t, state.TaskRevisions[first.TaskID] <= initial.TaskRevisions[first.TaskID], "service version was lost")
-	testassert.True(t, os.IsNotExist(testassert.ErrOf(os.Lstat(forbidden))), "subscription used a local board")
-	testassert.True(t, os.IsNotExist(testassert.ErrOf(os.Lstat(filepath.Join(root, "kanban")))), "subscription created local kanban")
-}
 func TestRemoteSubscriptionUsesGenerationBoundAgentObservation(t *testing.T) {
 	service, executor := remoteSubscriptionService(t)
-	group := "20261112-observe-watch-group"
-	task := subscriptionRemoteCard(t, executor, "remote-agent", group)
+
+	task := subscriptionRemoteCard(t, executor, "remote-agent")
 	testassert.NoErr(t, testassert.ErrOf(executor.Move(t.Context(), "", task.TaskID, api.Move{State: "todo"}, nil)))
 	grant, err := executor.Claim(t.Context(), "", task.TaskID, api.ClaimRequest{BranchMode: "main-develop", ClientID: "executor-host", ExecutionID: "remote-agent-execution", Owner: "codex", Start: &api.StartInput{Session: "codex remote-session", Window: "tmux:$999:@999:%999"}})
 	testassert.NoErr(t, err)
 	proof := client.Claim{Token: grant.Token, Generation: grant.Claim.Generation}
 	testassert.NoErr(t, testassert.ErrOf(executor.ObserveAgent(t.Context(), "", task.TaskID, api.AgentObservation{Status: "alive", Reason: "confirmed by the owning worker"}, proof)))
-	subscription, err := newSubscription(subscribeOptions{Watch: []string{group}, Refresh: 0.01, Heartbeat: 0.1})
+	subscription, err := newSubscription(subscribeOptions{Watch: []string{task.TaskID}, Refresh: 0.01, Heartbeat: 0.1})
 	testassert.NoErr(t, err)
 	subscription.service = service
 	facts, err := subscription.readRemote(t.Context())
 	testassert.NoErr(t, err)
 	report := remoteObservation(task.TaskID, facts)
 	testassert.False(t, report.Status != Alive || !report.ObservationValid || report.Channel != "server", "remote pane was probed locally or observation lost: %+v", report)
-	// Simulate a local clock on another host. Freshness uses the service's
-	// observation clock and translates the age only for local display.
+
 	facts.observedAt = facts.observedAt.Add(24 * time.Hour)
 	report = remoteObservation(task.TaskID, facts)
 	testassert.False(t, report.Status != Alive || facts.observedAt.Sub(report.ObservedAt) > time.Minute || report.ObservedAt.After(facts.observedAt), "client wall-clock offset invalidated service facts: %+v", report)
@@ -362,65 +307,24 @@ func TestRemoteCheckReadsServiceEvidenceWithoutLocalKanban(t *testing.T) {
 	cfg.Server.URL = service.ServerURL
 	cfg.Project.Name = service.Info.Name
 	testassert.NoErr(t, testassert.ErrOf(config.Save(cfg)))
-	task := subscriptionRemoteCard(t, executor, "check-remote", "")
+	task := subscriptionRemoteCard(t, executor, "check-remote")
 	code, out, stderr := capture(t, func() int { return RunCheckRemote([]string{task.TaskID}, false) })
 	testassert.Eq(t, code, 0, "remote check: %d %s %s", code, out, stderr)
 	testassert.True(t, os.IsNotExist(testassert.ErrOf(os.Lstat(forbidden))), "check used local board")
 }
 
-func TestRemoteSubscriptionWakesForCoordinatorAuthorityChanges(t *testing.T) {
-	service, executor := remoteSubscriptionService(t)
-	group := "20261112-coordinator-watch-group"
-	task := subscriptionRemoteCard(t, executor, "coordinator-watched", group)
-	events := make(runtimeEvents, 32)
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() {
-		done <- subscribeContext(ctx, service.Location(""), subscribeOptions{Watch: []string{group}, Refresh: 0.01, Heartbeat: 1, Follow: true}, events, service)
-	}()
-	t.Cleanup(func() {
-		cancel()
-		select {
-		case err := <-done:
-			testassert.CheckFalse(t, err != nil && !errors.Is(err, context.Canceled), err)
-		case <-time.After(3 * time.Second):
-			t.Error("group subscription did not join")
-		}
-	})
-	nextRuntimeEvent(t, events, func(event groupEvent) bool { return event.Event == "snapshot" })
-	grant, err := executor.ClaimGroup(t.Context(), "", group, api.GroupClaim{BranchMode: "main-develop", ExecutionID: "watched-coordinator", Request: board.CoordinatorClaim{GroupID: group, Owner: "coordinator", Token: "public-label", Basis: "confirmed subscription fixture", Members: []string{task.TaskID}}}, nil)
-	testassert.NoErr(t, err)
-	claimed := nextRuntimeEvent(t, events, func(event groupEvent) bool {
-		return event.Event == "coordinator-change" && event.Coordinators[group].Claim != nil
-	})
-	testassert.False(t, claimed.Coordinators[group].Claim.Generation != grant.Claim.Generation || claimed.Coordinators[group].Revision != grant.Checkpoint.Revision, "subscription lost coordinator ownership")
-	_, err = executor.ReleaseGroup(t.Context(), "", group, api.GroupRelease{GroupID: group, Reason: "fixture complete", Decision: "explicit release"}, client.Claim{Token: grant.Token, Generation: grant.Claim.Generation})
-	testassert.NoErr(t, err)
-	released := nextRuntimeEvent(t, events, func(event groupEvent) bool {
-		value := event.Coordinators[group]
-		return event.Event == "coordinator-change" && value.Claim != nil && value.Claim.Status == api.ClaimReleased
-	})
-	testassert.Eq(t, released.Coordinators[group].Revision, grant.Checkpoint.Revision, "lease release changed the checkpoint")
-}
-
-// runSingleRemote runs a subscription through the service without Follow. It
-// calls act once the snapshot event was written and returns every event and the
-// result when the subscription ends on its own. A subscription that does not end
-// fails the test.
-func runSingleRemote(t *testing.T, service *remote.Session, opts subscribeOptions, act func()) ([]groupEvent, error) {
+func runSingleRemote(t *testing.T, service *remote.Session, opts subscribeOptions, act func()) ([]subscriptionEvent, error) {
 	t.Helper()
 	return runSingleRemoteObserved(t, service, opts, act, nil)
 }
 
-// runSingleRemoteObserved is runSingleRemote that also calls observe, when it
-// is set, as each event is written.
-func runSingleRemoteObserved(t *testing.T, service *remote.Session, opts subscribeOptions, act func(), observe func(groupEvent)) ([]groupEvent, error) {
+func runSingleRemoteObserved(t *testing.T, service *remote.Session, opts subscribeOptions, act func(), observe func(subscriptionEvent)) ([]subscriptionEvent, error) {
 	t.Helper()
 	opts.Follow = false
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	seen := make(chan struct{})
-	writer := &clockEvents{onEvent: func(event groupEvent) error {
+	writer := &clockEvents{onEvent: func(event subscriptionEvent) error {
 		if observe != nil {
 			observe(event)
 		}
@@ -450,26 +354,15 @@ func runSingleRemoteObserved(t *testing.T, service *remote.Session, opts subscri
 	return nil, nil
 }
 
-func TestSingleEventExitsAfterCoordinatorChange(t *testing.T) {
-	service, executor := remoteSubscriptionService(t)
-	const group = "20261121-single-coordinator-group"
-	task := subscriptionRemoteCard(t, executor, "single-coordinator", group)
-	events, err := runSingleRemote(t, service, subscribeOptions{Watch: []string{group}, Refresh: 0.01, Heartbeat: 3600}, func() {
-		testassert.CheckNoErr(t, testassert.ErrOf(executor.ClaimGroup(t.Context(), "", group, api.GroupClaim{BranchMode: "main-develop", ExecutionID: "single-coordinator-run", Request: board.CoordinatorClaim{GroupID: group, Owner: "coordinator", Token: "public-label", Basis: "confirmed subscription fixture", Members: []string{task.TaskID}}}, nil)))
-	})
-	requireEventNames(t, events, err, "snapshot", "coordinator-change")
-	testassert.NotNil(t, events[1].Coordinators[group].Claim, "coordinator-change lost the claim: %+v", events[1].Coordinators[group])
-}
-
 func TestSingleEventExitsAfterClaimChange(t *testing.T) {
 	service, executor := remoteSubscriptionService(t)
-	const group = "20261121-single-claim-group"
-	task := subscriptionRemoteCard(t, executor, "single-claim", group)
+
+	task := subscriptionRemoteCard(t, executor, "single-claim")
 	testassert.NoErr(t, testassert.ErrOf(executor.Move(t.Context(), "", task.TaskID, api.Move{State: "todo"}, nil)))
 	grant, err := executor.Claim(t.Context(), "", task.TaskID, api.ClaimRequest{BranchMode: "main-develop", ClientID: "executor-host", ExecutionID: "single-claim-run", Owner: "codex", Start: &api.StartInput{Session: "codex single-session", Window: "tmux:$999:@999:%999"}})
 	testassert.NoErr(t, err)
 	proof := client.Claim{Token: grant.Token, Generation: grant.Claim.Generation}
-	events, err := runSingleRemote(t, service, subscribeOptions{Watch: []string{group}, Refresh: 0.01, Heartbeat: 3600}, func() {
+	events, err := runSingleRemote(t, service, subscribeOptions{Watch: []string{task.TaskID}, Refresh: 0.01, Heartbeat: 3600}, func() {
 		testassert.CheckNoErr(t, testassert.ErrOf(executor.ObserveAgent(t.Context(), "", task.TaskID, api.AgentObservation{Status: "alive", Reason: "confirmed by the owning worker"}, proof)))
 	})
 	requireEventNames(t, events, err, "snapshot", "claim-change")
@@ -477,12 +370,9 @@ func TestSingleEventExitsAfterClaimChange(t *testing.T) {
 	testassert.False(t, len(got) != 1 || got[0] != task.TaskID, "claim-change names %v, want %s", got, task.TaskID)
 }
 
-// A reset cursor asks the consumer to read everything again, so it wakes a
-// single-event subscription although no card changed.
 func TestSingleEventExitsAfterSnapshotReset(t *testing.T) {
 	var polls atomic.Int32
-	// The first event request of the observer carries a cursor the server does
-	// not know, which the server answers with a reset page.
+
 	service, executor := remoteSubscriptionServiceBehind(t, func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if strings.HasSuffix(r.URL.Path, "/events") && r.URL.Query().Get("cursor") != "" && polls.Add(1) == 1 {
@@ -493,14 +383,13 @@ func TestSingleEventExitsAfterSnapshotReset(t *testing.T) {
 			next.ServeHTTP(w, r)
 		})
 	})
-	const group = "20261121-single-reset-group"
-	subscriptionRemoteCard(t, executor, "single-reset", group)
-	events, err := runSingleRemote(t, service, subscribeOptions{Watch: []string{group}, Refresh: 0.01, Heartbeat: 3600}, func() {})
+
+	task := subscriptionRemoteCard(t, executor, "single-reset")
+	events, err := runSingleRemote(t, service, subscribeOptions{Watch: []string{task.TaskID}, Refresh: 0.01, Heartbeat: 3600}, func() {})
 	requireEventNames(t, events, err, "snapshot", "snapshot-reset")
 	testassert.True(t, events[1].ReconciliationRequired, "snapshot-reset does not require reconciliation: %+v", events[1])
 }
 
-// A start order of a monitored card wakes the subscription with its order.
 func TestSingleEventExitsAfterStartOrderChange(t *testing.T) {
 	srv, err := server.Open(server.Options{DataDir: filepath.Join(t.TempDir(), "service"), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	testassert.NoErr(t, err)
@@ -513,7 +402,7 @@ func TestSingleEventExitsAfterStartOrderChange(t *testing.T) {
 	host, _ := client.New(httpServer.URL, "c-00000000000b-hostb")
 	testassert.NoErr(t, testassert.ErrOf(host.Heartbeat(t.Context(), api.HostHeartbeat{ClientID: "c-00000000000b-hostb", Name: "hostb", WorkerID: "w-1", Version: "test", Accepting: true, OrderProtocol: api.StartOrderProtocol, Projects: []api.HostProject{{Project: "orders", Agents: []string{"claude"}, Launchers: []string{"tmux-session"}}}}, 0)))
 	project := observer.Project(info.ID)
-	task := subscriptionRemoteCard(t, project, "ordered", "")
+	task := subscriptionRemoteCard(t, project, "ordered")
 	testassert.NoErr(t, testassert.ErrOf(project.Move(t.Context(), "", task.TaskID, api.Move{State: "todo"}, nil)))
 	service := &remote.Session{ServerURL: httpServer.URL, Client: observer, Project: project, Info: info, Home: t.TempDir()}
 	var order api.StartOrder
@@ -527,8 +416,6 @@ func TestSingleEventExitsAfterStartOrderChange(t *testing.T) {
 	testassert.False(t, len(got) != 1 || got[0].OrderID != order.ID || got[0].State != api.StartOrderPending || got[0].TaskID != task.TaskID, "start-order-change = %+v, want order %s", got, order.ID)
 }
 
-// pendingSnapshotRefusals answers the first limit snapshot reads after on() with
-// the refusal a running server gives while a board transaction is unfinished.
 type pendingSnapshotRefusals struct {
 	mu      sync.Mutex
 	enabled bool
@@ -568,44 +455,26 @@ func (p *pendingSnapshotRefusals) wrap(next http.Handler) http.Handler {
 	})
 }
 
-func nextRuntimeEventWithin(t *testing.T, events runtimeEvents, limit time.Duration) groupEvent {
+func nextRuntimeEventWithin(t *testing.T, events runtimeEvents, limit time.Duration) subscriptionEvent {
 	t.Helper()
 	select {
 	case event := <-events:
 		return event
 	case <-time.After(limit):
 		t.Fatal("subscription event deadline")
-		return groupEvent{}
+		return subscriptionEvent{}
 	}
 }
 
 func TestRemoteSubscriptionRetriesTransactionPendingRefusal(t *testing.T) {
-	t.Run("watch-group", func(t *testing.T) {
-		refusals := &pendingSnapshotRefusals{limit: 3}
-		service, executor := remoteSubscriptionServiceBehind(t, refusals.wrap)
-		// One request per read, so every refusal reaches the subscription.
-		service.Client.Retries = 0
-		group := "20261204-pending-watch-group"
-		first := subscriptionRemoteCard(t, executor, "pending-first", group)
-		events, done := runRemotePendingSubscription(t, service, subscribeOptions{Watch: []string{group}, Refresh: 0.1, Heartbeat: 900, Follow: true})
-		initial := nextRuntimeEvent(t, events, func(event groupEvent) bool { return event.Event == "snapshot" })
-		testassert.False(t, initial.Tasks[first.TaskID] != "backlog" || !initial.MembershipComplete, "incomplete service snapshot: %+v", initial)
-		refusals.on()
-		second := subscriptionRemoteCard(t, executor, "pending-second", group)
-		changed := nextRuntimeEventWithin(t, events, 15*time.Second)
-		testassert.False(t, changed.Event != "membership-change" || !changed.MembershipComplete || changed.ReadStatus != "committed" || changed.Tasks[second.TaskID] != "backlog", "first event after the refusals: %+v", changed)
-		testassert.Eq(t, refusals.count(), 3, "refused")
-		assertRunning(t, done)
-	})
-	t.Run("group-members", func(t *testing.T) {
-		// The observer keeps the production client retries: the first read
-		// spends all four attempts, the second succeeds on its third.
+	t.Run("explicit-task", func(t *testing.T) {
+
 		refusals := &pendingSnapshotRefusals{limit: 6}
 		service, executor := remoteSubscriptionServiceBehind(t, refusals.wrap)
-		group := "20261204-pending-member-group"
-		member := subscriptionRemoteCard(t, executor, "pending-member", group)
-		events, done := runRemotePendingSubscription(t, service, subscribeOptions{Group: group, Members: []string{member.TaskID}, Refresh: 0.1, Heartbeat: 900, Follow: true})
-		initial := nextRuntimeEvent(t, events, func(event groupEvent) bool { return event.Event == "snapshot" })
+
+		member := subscriptionRemoteCard(t, executor, "pending-member")
+		events, done := runRemotePendingSubscription(t, service, subscribeOptions{Watch: []string{member.TaskID}, Refresh: 0.1, Heartbeat: 900, Follow: true})
+		initial := nextRuntimeEvent(t, events, func(event subscriptionEvent) bool { return event.Event == "snapshot" })
 		testassert.Eq(t, initial.Tasks[member.TaskID], "backlog", "service snapshot")
 		refusals.on()
 		testassert.NoErr(t, testassert.ErrOf(executor.Move(t.Context(), "", member.TaskID, api.Move{State: "todo"}, nil)))
@@ -616,8 +485,6 @@ func TestRemoteSubscriptionRetriesTransactionPendingRefusal(t *testing.T) {
 	})
 }
 
-// runRemotePendingSubscription runs a service subscription until the test ends;
-// only a cancellation may end it.
 func runRemotePendingSubscription(t *testing.T, service *remote.Session, opts subscribeOptions) (runtimeEvents, <-chan error) {
 	t.Helper()
 	events := make(runtimeEvents, 64)

@@ -43,9 +43,6 @@ case "$1" in
     esac
     command=${command%% *}; command=${command#\'}; command=${command%\'}
     printf '%s' "${command##*/}" > "$dir/command"; printf '%s' "$3" > "$dir/launched"
-    # Only a simple command goes to the background: bash (the sh of macOS)
-    # runs a backgrounded list in a subshell that keeps the caller's output
-    # pipes open while the agent runs, and the caller waits for their end.
     if [ -n "$FAKEMUX_RUN" ]; then
       env -i HOME="$HOME" PATH=/usr/bin:/bin FAKEMUX_PANE="$dir" sh -c "$3" </dev/null >"$dir/agent.out" 2>&1 &
     fi ;;
@@ -61,7 +58,6 @@ case "$1" in
   type)
     dir=$(pane_dir "$2"); printf '%s' "$3" >> "$dir/output"
     [ "$3" = "/exit" ] && printf '1' > "$dir/dead"
-    # Act as the agent: read the notify message file and output its marker.
     message=$(printf '%s' "$3" | grep -o '/[^ ,]*/message\.txt')
     [ -z "$message" ] || grep -o 'KANDER-NOTIFY-ACK:[0-9a-f]*' "$message" >> "$dir/output" ;;
   key) printf '\n' >> "$(pane_dir "$2")/output" ;;
@@ -361,7 +357,6 @@ func fakeMuxFixture(t *testing.T) fakeMux {
 	cfg.Language, cfg.AgentLanguage = "en", "en"
 	cfg.KanbanAgent = "claude"
 	cfg.KanbanAgents = map[string]string{"large": "claude", "small": "claude"}
-	cfg.OrchestratorAgent = "claude"
 	cfg.Launcher = "fakemux"
 	overrideGlobalClaudeForTest(t, "")
 	service := commandService(t, cfg)

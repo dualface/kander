@@ -77,8 +77,8 @@ func (s *Server) reviewRuntimeRoutes(mux *routeTable) {
 		if err := decode(r, &request); err != nil {
 			return outcome{err: err}
 		}
-		if err := holderOf(r).coordinatorConflict(); err != nil {
-			return outcome{err: err}
+		if request.Input.TaskGroup != "" || len(request.Input.TaskIDs) > 1 {
+			return outcome{err: retiredOperation()}
 		}
 		secret, client := r.Header.Get(api.HeaderReviewWriter), r.Header.Get(api.HeaderClientID)
 		hash, err := hex.DecodeString(request.WriterHash)
@@ -301,13 +301,7 @@ func (s *Server) reviewRuntimeRoutes(mux *routeTable) {
 					return err
 				}
 				if action == "finalize" {
-					groupID := ""
-					if len(run.TaskIDs) > 0 {
-						if snap, snapErr := tx.Snapshot(run.TaskIDs[0]); snapErr == nil {
-							groupID = board.TaskGroupFrom(snap.Text)
-						}
-					}
-					ev, err := newReviewRunChangedEvent(p.info, "finalized", run.RunID, run.Role, run.BatchID, groupID, run.TaskIDs, 0, scope.origin, scope.eventActor(writer.ClientID), p.server.now())
+					ev, err := newReviewRunChangedEvent(p.info, "finalized", run.RunID, run.Role, run.BatchID, run.TaskIDs, 0, scope.origin, scope.eventActor(writer.ClientID), p.server.now())
 					if err != nil {
 						return err
 					}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"slices"
 	"time"
@@ -28,7 +29,7 @@ const (
 )
 
 func (s *Session) prepareIntegration(ctx context.Context, dir string, journal *ActionJournal, options IntegrationOptions, actor Credential, carried *api.IntegrationRequest) (request api.IntegrationRequest, adopted bool, err error) {
-	request = api.IntegrationRequest{Purpose: options.Purpose, TargetRef: options.TargetRef, Commit: options.Commit, GroupID: options.GroupID, ExecutionID: NewExecutionID(), ActorExecutionID: actor.ExecutionID, Decision: options.Decision}
+	request = api.IntegrationRequest{Purpose: options.Purpose, TargetRef: options.TargetRef, Commit: options.Commit, ExecutionID: NewExecutionID(), ActorExecutionID: actor.ExecutionID, Decision: options.Decision}
 	defer func() {
 		if err == nil || errors.Is(err, errSimulatedAutoMergeRefCrash) {
 			return
@@ -123,8 +124,8 @@ func (s *Session) prepareIntegration(ctx context.Context, dir string, journal *A
 }
 
 func (s *Session) integrationScopeCurrent(ctx context.Context, input api.IntegrationRequest) (bool, error) {
-	if input.GroupID != "" && len(input.Members) > api.RosterPartLimit {
-		return s.rosterVersionsCurrent(ctx, input, false)
+	if input.GroupID != "" || len(input.Members) != 1 || input.Purpose != "deliver" {
+		return false, integrationFailure("retirement.closed")
 	}
 	for _, member := range input.Members {
 		if input.Purpose != "deliver" && member.DeliveryCommit == "" {
@@ -149,7 +150,6 @@ func (s *Session) Integrate(ctx context.Context, dir string, options Integration
 	if err := validateIntegrationOptions(options); err != nil {
 		return api.Integration{}, err
 	}
-	options.Contributors = slices.Sorted(slices.Values(options.Contributors))
 	journal, fresh, err := s.BeginAction("integration", options.OperationID)
 	if err != nil {
 		return api.Integration{}, err
@@ -159,7 +159,9 @@ func (s *Session) Integrate(ctx context.Context, dir string, options Integration
 	var tracker integrationClientTracker
 	decodedOk := true
 	if !fresh {
-		decodedOk = json.Unmarshal(journal.Value.Result, &state) == nil
+		decoder := json.NewDecoder(bytes.NewReader(journal.Value.Result))
+		decoder.DisallowUnknownFields()
+		decodedOk = decoder.Decode(&state) == nil && decoder.Decode(new(any)) == io.EOF
 	}
 	journalSt, _ := s.evalGuard(integrationclientguards.ResumeJournalGuard{
 		Fresh:       fresh,
@@ -279,29 +281,6 @@ func (s *Session) Integrate(ctx context.Context, dir string, options Integration
 		}
 		knownClaim := attempt.Claimed
 		grant, err := s.Project.ClaimIntegration(ctx, attempt.Key, attempt.Request, *actor.Claim())
-		if api.IsCode(err, api.CodeRosterObservationExpired) && !tracker.refreshed {
-			ok, refreshErr := s.refreshRosterObservation(ctx, dir, attempt)
-			if refreshErr != nil {
-				return api.Integration{}, refreshErr
-			}
-			if _, accepted := s.stepIntegrationClient(&state, &tracker, integrationclient.ClaimRefresh{Ok: ok}, func() {
-				tracker.refreshed = true
-				if !ok {
-					attempt.Failed = true
-					tracker.carriedCleared = false
-					tracker.serverPushing = false
-				}
-			}); !accepted {
-				return api.Integration{}, s.transportFailure("integration_recovery_required")
-			}
-			if saveErr := storeIntegrationOperation(journal, &state); saveErr != nil {
-				return api.Integration{}, saveErr
-			}
-			if !ok {
-				return api.Integration{}, err
-			}
-			grant, err = s.Project.ClaimIntegration(ctx, attempt.Key, attempt.Request, *actor.Claim())
-		}
 		if err != nil {
 			if requestFailureKnown(err) {
 				_, _ = s.stepIntegrationClient(&state, &tracker, integrationclient.Claim{Ok: false}, func() {

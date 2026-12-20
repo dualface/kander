@@ -2,7 +2,7 @@ import KanderFormal.Proofs.UnifiedWorkflowMutation
 
 namespace KanderFormal.Proofs.UnifiedWorkflow
 
-open KanderFormal MultiTakeoverModel StartOrderWorkerProgress
+open KanderFormal TaskBoard StartOrderWorkerProgress
 
 def OpenBinding (s : JointState) : Prop :=
   s.ord.st = 2 ∧ s.ord.bgen ≠ 0
@@ -10,10 +10,9 @@ def OpenBinding (s : JointState) : Prop :=
 def NoBindings (c : ControlPlaneState) (f : JointState) :=
   ∀ id, ¬ OpenBinding (taskOrder c f id)
 
-/-- Expiry affects the lease clock, while the order is keyed by generation. -/
 structure OwnsOrder (m : MemberSlot) (s : JointState) : Prop where
   working : m.card.col = 2
-  group : m.inGroup = true
+  identified : m.identified = true
   held : m.claim.held = true
   active : m.claim.st = 2
   same : m.claim.gen = s.claim.gen
@@ -21,13 +20,12 @@ structure OwnsOrder (m : MemberSlot) (s : JointState) : Prop where
 def OwnsRecord (c : ControlPlaneState) (id : Nat) (s : JointState) :=
   ∃ x, c.execution id = some x ∧ x.generation = s.claim.gen ∧ x.boundOrder = true ∧ x.released = none
 
-def OrdersAligned (c : ControlPlaneState) (f : JointState) (mt : MultiState) : Prop :=
+def OrdersAligned (c : ControlPlaneState) (f : JointState) (mt : BoardState) : Prop :=
   ∀ id, OpenBinding (taskOrder c f id) →
     (∃ m ∈ mt.members, m.taskID = id ∧ OwnsOrder m (taskOrder c f id)) ∧
     OwnsRecord c id (taskOrder c f id)
 
-/-- A plain group step may neither discard nor replace a pending holder. -/
-def OrdersStable (c : ControlPlaneState) (f : JointState) (a b : MultiState) :=
+def OrdersStable (c : ControlPlaneState) (f : JointState) (a b : BoardState) :=
   OrdersAligned c f a → OrdersAligned c f b
 
 theorem OrdersStable.no_orders {c f a b} (none : NoBindings c f) : OrdersStable c f a b :=
@@ -55,7 +53,7 @@ theorem keep_other {ms : List MemberSlot} {i : Nat} {m a : MemberSlot}
     exact diff (Option.some.inj slot)
   exact List.mem_of_getElem? (by rw [setSlot, List.getElem?_set_ne ne.symm, List.getElem?_eq_getElem hj])
 
-theorem OrdersStable.expire {c f} {mt : MultiState} {i : Nat} {m : MemberSlot}
+theorem OrdersStable.expire {c f} {mt : BoardState} {i : Nat} {m : MemberSlot}
     (slot : mt.members[i]? = some m) :
     OrdersStable c f mt {mt with members := setSlot mt.members i {m with claim := {m.claim with live := false}}} := by
   intro aligned id active
@@ -76,13 +74,9 @@ def txnRevision (kind : OrderTxnKind) (rev : Nat) : Nat :=
   | .bind | .takeover true => rev + 1
   | _ => rev
 
-/-- The member kernel transfers the lease. The execution kernel owns
-the optional revision bump when the new launcher changes the text. -/
 def serviceSlot (kind : OrderTxnKind) (m n : MemberSlot) :=
   {n with cardRev := if kind = OrderTxnKind.takeover true then m.cardRev else n.cardRev}
 
-/-- The order journal caches the claim at bind time. Observe lease expiry
-inside the transaction, using the service holder as the clock authority. -/
 def orderSource (kind : OrderTxnKind) (s : JointState) :=
   match kind with
   | .takeover _ => {s with claim := {s.claim with live := false}}
@@ -95,7 +89,7 @@ theorem source_inv {pm s} (kind : OrderTxnKind) (inv : JointInv pm s) :
   | takeover =>
     cases h : s.claim.live with
     | true =>
-      exact step_joint_inv (auth := ⟨true,true⟩) inv
+      exact step_joint_inv (auth := ⟨true⟩) inv
         (.leaseExpire (by rw [ServerClaim.step_expire]; simp [h]))
     | false =>
       have same : {s.claim with live := false} = s.claim := by rw [← h]
@@ -111,7 +105,7 @@ structure TakeoverInput where
 
 def TakeoverInput.checked (q : TakeoverInput) (m : MemberSlot) (s : JointState)
     (old : ExecutionRecord) : Bool :=
-  q.taskID == m.taskID && m.inGroup && m.card.col == 2 && !m.dispatch.bound &&
+  q.taskID == m.taskID && m.identified && m.card.col == 2 &&
   q.revision != 0 && q.revision == m.cardRev && q.revision == revisionOf old.ledger &&
   q.generation == m.claim.gen && m.claim.held && m.claim.st == 2 && !m.claim.live &&
   q.freshExecution && (q.decision.toList.any fun c => !c.isWhitespace) &&
@@ -130,16 +124,11 @@ def StopTicket.Valid (t : StopTicket) (id gen rev : Nat) : Prop :=
   t.taskID = id ∧ t.generation = gen ∧ t.revision = rev ∧
   (t.decision.toList.any fun c => !c.isWhitespace) = true ∧ t.stopped = true ∧ t.fresh = true
 
-/-- Zero omits the optional expected version. The ledger event always
-uses the authoritative todo revision read inside the transaction. -/
 def startBoundLedger (lp : Params) (expected i id gen : Nat) (m n : MemberSlot)
     (prior : Option ExecutionRecord) : Option ExecutionRecord := do
   guard (expected == 0 || expected == m.cardRev)
   runLedger lp true ⟨i,id,gen,gen,.start m.cardRev true⟩ n prior
 
-/-- Claims install the pending ledger and bind the journal in one transaction.
-A stopped executor releases its holder and supersedes the matching journal.
-The release record remains alongside the original execution ledger. -/
 inductive OrderEffect (lp : Params) (c : ControlPlaneState) (id i : Nat)
     (m n : MemberSlot) (s t : JointState) (r : ExecutionRecord) : OrderTxnKind → Prop where
   | bind (old : s.claim = m.claim) (todo : m.card.col = 1) (empty : s.ord.bgen = 0)
@@ -169,7 +158,7 @@ inductive OrderEffect (lp : Params) (c : ControlPlaneState) (id i : Nat)
       (aligned : revisionOf r.ledger = n.cardRev) :
       OrderEffect lp c id i m n s t r (.takeover q.changes)
 
-structure OrderTxn (lp pm : Params) (auth : UserAuthorization) (mt : MultiState)
+structure OrderTxn (lp pm : Params) (auth : UserAuthorization) (mt : BoardState)
     (c : ControlPlaneState) (f : JointState) (id : Nat) where
   kind : OrderTxnKind
   index : Nat
@@ -184,35 +173,33 @@ structure OrderTxn (lp pm : Params) (auth : UserAuthorization) (mt : MultiState)
   revision : after.cardRev = txnRevision kind before.cardRev
   releaseGen : kind = .release → after.claim.gen = before.claim.gen
   scope : OrderClaim mt id (taskOrder c f id).claim
-  service : MultiTakeoverStep mt {mt with members := setSlot mt.members index (serviceSlot kind before after)}
+  goal : after.goal = before.goal
+  valid : SlotInv mt after
+  lease : ∃ e, step ServerClaim.M mt.bounds.claimParams (ServerClaim.enc before.claim) e =
+    some (ServerClaim.enc after.claim)
   order : JointStep pm auth (orderSource kind (taskOrder c f id)) next
   effect : OrderEffect lp c id index before after (taskOrder c f id) next record kind
 
 namespace OrderTxn
 variable {lp pm auth mt c f id} (x : OrderTxn lp pm auth mt c f id)
 
-def board : MultiState := {mt with members := setSlot mt.members x.index x.after}
+def board : BoardState := {mt with members := setSlot mt.members x.index x.after}
 def store (ctrl : ControlPlaneState) : ControlPlaneState :=
   {putOrder ctrl id x.next with execution := fun k => if k = id then some x.record else ctrl.execution k}
 
-open MultiTakeoverProgress
+open TaskBoard
 
 theorem keys : x.board.members.map (·.taskID) = mt.members.map (·.taskID) :=
   setSlot_map_eq _ _ _ _ _ x.slot (x.key.trans x.identity.symm)
 
-theorem intent : goals x.board = goals mt := by
-  have e := (multi_takeover_step_preserves_intent x.service).1.symm
-  simpa only [goals, board, setSlot, List.map_set, serviceSlot] using e
+theorem intent : goals x.board = goals mt :=
+  setSlot_map_eq _ _ _ _ _ x.slot x.goal
 
-theorem preserve (inv : MultiInv mt) : MultiInv x.board := by
-  have mid := step_preserves_inv x.service inv
-  refine { mid with idsOrdered := x.keys.symm ▸ inv.idsOrdered, membersValid := ?_ }
+theorem preserve (inv : BoardInv mt) : BoardInv x.board := by
+  refine ⟨x.keys.symm ▸ inv.idsOrdered, ?_⟩
   intro n h
   rcases mem_setSlot_iff h with rfl | old
-  · have has := mid.membersValid (serviceSlot x.kind x.before x.after)
-      (List.mem_of_getElem? (i := x.index) (List.getElem?_set_self (List.getElem?_eq_some_iff.mp x.slot).1))
-    have pos := (inv.membersValid _ (List.mem_of_getElem? x.slot)).revPos
-    exact {has with revPos := by rw [x.revision]; unfold txnRevision; split <;> omega}
+  · exact {x.valid with}
   exact {inv.membersValid _ old with}
 
 end OrderTxn

@@ -28,7 +28,6 @@ type remoteRestart struct {
 	Request         api.ClaimRequest
 	Proof           *client.Claim
 	Session         AgentSession
-	Dispatch        *board.Dispatch
 	Base, SourceDir string
 }
 
@@ -92,21 +91,8 @@ func prepareRemoteRestart(ctx context.Context, session *remote.Session, task api
 			return out, err
 		}
 	}
-	if id := board.MetadataFrom(task.Text, "DISPATCH_ID"); id != "" {
-		value, err := session.Project.Dispatch(ctx, task.TaskID, id)
-		if err != nil {
-			return out, err
-		}
-		epoch, err := strconv.ParseUint(board.MetadataFrom(task.Text, "EXECUTION_EPOCH"), 10, 64)
-		if !resumeAllows(clientresume.Epoch{Parsed: err == nil, SameEpoch: epoch == value.Authorization.Epoch}) {
-			return out, launchError("board.dispatch_conflict", id)
-		}
-		mode := "retain"
-		if value.State == board.DispatchCompleted {
-			mode = "settle-completed"
-		}
-		out.Dispatch = &value
-		out.Request.Dispatch = &board.DispatchTakeover{Authorization: value.Authorization, Revision: value.Revision, Mode: mode}
+	if board.MetadataFrom(task.Text, "DISPATCH_ID") != "" || input.PendingRequest != "" {
+		return out, launchError("retirement.closed")
 	}
 	out.Base, out.SourceDir = input.Base, cwd
 	if input.Native && credential.Worktree != "" {

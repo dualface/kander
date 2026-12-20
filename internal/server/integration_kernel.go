@@ -30,7 +30,6 @@ var integrationPhases = map[string]serverintegration.Phase{
 }
 
 var integrationPurposes = map[string]serverintegration.Purpose{
-	"initialize": serverintegration.PurposeInitialize, "assemble": serverintegration.PurposeAssemble,
 	"deliver": serverintegration.PurposeDeliver,
 }
 
@@ -153,42 +152,15 @@ func (p *project) integrationActorFactsTx(rd *board.ReadTx, value api.Integratio
 	var claim claimRecord
 	var found bool
 	var err error
-	if value.Request.GroupID != "" {
-		claim, found, err = p.readGroupClaimTx(rd, value.Request.GroupID)
-	} else {
-		claim, found, err = p.readClaimTx(rd, value.Request.Members[0].TaskID)
+	if value.Request.GroupID != "" || len(value.Request.Members) != 1 {
+		return actorFacts{}, retiredOperation()
 	}
+	claim, found, err = p.readClaimTx(rd, value.Request.Members[0].TaskID)
 	if err != nil {
 		return actorFacts{}, err
 	}
 	var standing bool
-	if value.Request.GroupID != "" {
-		standing = p.groupStanding(claim, found, claim.Generation)
-	} else if standing, err = p.standing(claim, found, claim.Generation); err != nil {
-		return actorFacts{}, err
-	}
-	return actorFacts{
-		standing: standing, generation: claim.Generation,
-		exec: claim.ExecutionID == value.Request.ActorExecutionID, client: claim.ClientID == value.ClientID,
-	}, nil
-}
-
-func (p *project) integrationActorFacts(value api.Integration) (actorFacts, error) {
-	var claim claimRecord
-	var found bool
-	var err error
-	if value.Request.GroupID != "" {
-		claim, found, err = p.readGroupClaim(value.Request.GroupID)
-	} else {
-		claim, found, err = p.readClaim(value.Request.Members[0].TaskID)
-	}
-	if err != nil {
-		return actorFacts{}, err
-	}
-	var standing bool
-	if value.Request.GroupID != "" {
-		standing = p.groupStanding(claim, found, claim.Generation)
-	} else if standing, err = p.standing(claim, found, claim.Generation); err != nil {
+	if standing, err = p.standing(claim, found, claim.Generation); err != nil {
 		return actorFacts{}, err
 	}
 	return actorFacts{
@@ -280,38 +252,7 @@ func (p *project) integrationHolderTx(rd *board.ReadTx, id string, h holder) (*i
 		return l, err
 	}
 	if !l.kernel.step(l.require()) {
-		return l, apiError(api.CodeLeaseInvalid, "integration actor lost its task or coordinator authority")
-	}
-	return l, nil
-}
-
-func (p *project) integrationOwner(id string, h holder) (*integrationLease, error) {
-	record, found, err := p.readIntegration(id)
-	if err != nil {
-		return nil, err
-	}
-	k, err := p.projectIntegration(record.Value, found, nil)
-	if err != nil {
-		return nil, err
-	}
-	l := &integrationLease{record: record, found: found, kernel: k}
-	l.headers(h)
-	if !k.step(l.requireOwner()) {
-		return l, l.ownerError(h)
-	}
-	return l, nil
-}
-
-func (p *project) integrationHolder(id string, h holder) (*integrationLease, error) {
-	l, err := p.integrationOwner(id, h)
-	if err != nil {
-		return l, err
-	}
-	if l.actor, err = p.integrationActorFacts(l.record.Value); err != nil {
-		return l, err
-	}
-	if !l.kernel.step(l.require()) {
-		return l, apiError(api.CodeLeaseInvalid, "integration actor lost its task or coordinator authority")
+		return l, apiError(api.CodeLeaseInvalid, "integration actor lost its task authority")
 	}
 	return l, nil
 }
@@ -353,7 +294,7 @@ func (c *integrationClaim) err() error {
 	case c.actorErr != nil:
 		return c.actorErr
 	case c.actor.ClientID != c.h.clientID || c.actor.ExecutionID != c.input.ActorExecutionID:
-		return apiError(api.CodeHeldByOther, "integration actor differs from the presented task or coordinator execution")
+		return apiError(api.CodeHeldByOther, "integration actor differs from the presented task execution")
 	}
 	return apiError(api.CodeInvalidRequest, "invalid integration purpose")
 }

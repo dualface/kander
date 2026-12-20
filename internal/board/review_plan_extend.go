@@ -29,8 +29,6 @@ type ReviewPlanExtension struct {
 
 	RetargetBatches map[string]ReviewBatchRetarget `json:"retarget_batches,omitempty"`
 
-	AddMembers []string `json:"add_members,omitempty"`
-
 	PolicyRevision uint64 `json:"policy_revision,omitzero"`
 }
 
@@ -42,13 +40,6 @@ func (tx *Tx) ExtendReviewPlanFull(x ReviewPlanExtension, attest BatchAttestatio
 	x.Decision = strings.TrimSpace(x.Decision)
 	if err := extensionShape(x); err != nil {
 		return err
-	}
-	added, err := normalizedAddMembers(x)
-	if err != nil {
-		return err
-	}
-	if added != nil {
-		x.AddMembers = added
 	}
 	return tx.runBoardTx(func(tx *Transaction) error {
 		var p ReviewPlan
@@ -119,11 +110,6 @@ func (tx *Tx) ExtendReviewPlanFull(x ReviewPlanExtension, attest BatchAttestatio
 				return err
 			}
 		}
-		if len(added) > 0 {
-			if err = addPlanMembers(tx, pk, &p, x, added); err != nil {
-				return err
-			}
-		}
 		if len(x.DropBatches) > 0 {
 			if err = dropPlanBatches(tx, pk, &p, x.DropBatches, x.Decision); err != nil {
 				return err
@@ -184,14 +170,13 @@ func (tx *Tx) ExtendReviewPlanFull(x ReviewPlanExtension, attest BatchAttestatio
 
 func extensionShape(x ReviewPlanExtension) error {
 	shape := reviewplan.Extend{
-		Rebind:     len(x.RebindCycles) > 0,
-		Sync:       len(x.SyncTargets) > 0,
-		Retarget:   len(x.RetargetBatches) > 0,
-		AddMembers: x.AddMembers != nil,
-		Batch:      x.Batch != nil || x.Seal,
-		Drop:       len(x.DropBatches) > 0,
-		Release:    x.ReleaseObligation != nil,
-		Decision:   x.Decision != "",
+		Rebind:   len(x.RebindCycles) > 0,
+		Sync:     len(x.SyncTargets) > 0,
+		Retarget: len(x.RetargetBatches) > 0,
+		Batch:    x.Batch != nil || x.Seal,
+		Drop:     len(x.DropBatches) > 0,
+		Release:  x.ReleaseObligation != nil,
+		Decision: x.Decision != "",
 	}
 	initial := reviewplan.Initial(reviewplan.Params{})
 	_, accepted := reviewplan.Step(initial, shape, reviewplan.Params{})
@@ -201,7 +186,7 @@ func extensionShape(x ReviewPlanExtension) error {
 	switch {
 	case accepted:
 		return nil
-	case !shape.Rebind && !shape.Sync && !shape.Retarget && !shape.AddMembers && !shape.Batch && !shape.Drop && !shape.Release:
+	case !shape.Rebind && !shape.Sync && !shape.Retarget && !shape.Batch && !shape.Drop && !shape.Release:
 		return reviewError("plan extension provenance")
 	case shape.Decision && !shape.Drop && !shape.Release:
 		return reviewError(t("board.review_decision_unused"))
@@ -265,13 +250,6 @@ func sealFacts(tx *Transaction, p ReviewPlan) (assigned, noDropOwed, groupCovere
 	}
 	if len(owed) > 0 {
 		return assigned, false, false, reviewError(t("board.review_seal_dropped", strings.Join(owed, ", "))), nil
-	}
-	group, _, covered, _, unplanned, err := groupPlanFacts(tx, p)
-	if err != nil {
-		return false, false, false, nil, err
-	}
-	if !covered {
-		return assigned, true, false, unplannedGroupMembersRefusal(group, unplanned), nil
 	}
 	return assigned, true, true, nil, nil
 }

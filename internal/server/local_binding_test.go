@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
@@ -99,7 +98,7 @@ func TestLocalBindingBusyWorkingCard(t *testing.T) {
 
 func TestLocalBindingBlockerCategories(t *testing.T) {
 	t.Parallel()
-	for _, category := range []string{"card", "integration", "lease", "order", "group"} {
+	for _, category := range []string{"card", "integration", "order"} {
 		t.Run(category, func(t *testing.T) {
 			f := newPolicyFixture(t, Hooks{})
 			p := f.policyProject()
@@ -119,11 +118,6 @@ func TestLocalBindingBlockerCategories(t *testing.T) {
 				}))
 
 				selectIDs = func(b BindingBlockers) []string { return b.Integrations }
-			case "lease":
-				want = "20261130-local-group"
-				testassert.NoErr(t, stageGroupClaimFile(p, claimRecord{TaskID: want, Generation: 1, Status: api.ClaimActive, ExpiresAt: p.server.now().Add(-time.Hour)}))
-
-				selectIDs = func(b BindingBlockers) []string { return b.GroupLeases }
 			case "order":
 				want = "so-active"
 				testassert.NoErr(t, p.writeTx(t.Context(), func(tx *board.Tx) error {
@@ -135,19 +129,6 @@ func TestLocalBindingBlockerCategories(t *testing.T) {
 				}))
 
 				selectIDs = func(b BindingBlockers) []string { return b.StartOrders }
-			case "group":
-				want = "20261130-local-group"
-				task, err := f.project.NewTask(t.Context(), "", api.NewTask{Type: "chore", Slug: "member", Title: "Member", Language: "en"})
-				testassert.NoErr(t, err)
-
-				text := strings.Replace(task.Text, "- TASK_GROUP:", "- TASK_GROUP: "+want, 1)
-				testassert.NoErr(t, testassert.ErrOf(f.project.PutDocument(t.Context(), "", task.TaskID, api.Document{Path: "spec.md", Text: text, ExpectedRevision: task.Revision}, nil)))
-				testassert.NoErr(t, p.writeTx(t.Context(), func(tx *board.Tx) error {
-					_, err := tx.ClaimCoordinatorFull(board.CoordinatorClaim{GroupID: want, Owner: "codex", Token: "coordinator-test", Basis: "test", Members: []string{task.TaskID}})
-					return err
-				}))
-
-				selectIDs = func(b BindingBlockers) []string { return b.Groups }
 			}
 			testassert.NoErr(t, p.lockBoard())
 
@@ -156,23 +137,6 @@ func TestLocalBindingBlockerCategories(t *testing.T) {
 			testassert.False(t, err != nil || !slices.Contains(selectIDs(b), want), "blockers %+v %v, want %s", b, err, want)
 			testassert.Contains(t, b.Message(), want, "missing ID: %s", b.Message())
 		})
-	}
-}
-
-func TestLocalBindingTerminalAndEmptyGroups(t *testing.T) {
-	t.Parallel()
-	snapshot := board.Board{Entries: map[string]board.Entry{"done": {State: "done"}, "archived": {State: "archived"}, "trash": {State: "trash"}}}
-	for _, members := range []map[string]board.CoordinatorMember{nil, {"done": {}}, {"done": {}, "archived": {}, "trash": {}}} {
-		active, err := bindingGroupActive(snapshot, board.CoordinatorCheckpoint{GroupID: "group", Members: members})
-		testassert.False(t, err != nil || active, "terminal/empty group: %v %v", active, err)
-	}
-	testassert.Err(t, testassert.ErrOf(bindingGroupActive(snapshot, board.CoordinatorCheckpoint{GroupID: "group", Members: map[string]board.CoordinatorMember{"missing": {}}})), "missing member treated as completed")
-
-	b := BindingBlockers{Cards: []string{"card"}, Integrations: []string{"integration"}, GroupLeases: []string{"lease"}, StartOrders: []string{"order"}, Groups: []string{"group"}}
-	testassert.False(t, strings.Contains(b.Message(), "todo/backlog") || strings.Contains(b.Message(), "repository binding has in-flight work"), "misleading blockers: %s", b.Message())
-
-	for _, text := range []string{"card", "archive or trash", "integration", "release the integration", "lease", "coordinator release", "order", "order cancel", "group", "remaining members"} {
-		testassert.Contains(t, b.Message(), text, "missing %s: %s", text, b.Message())
 	}
 }
 

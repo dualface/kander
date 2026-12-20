@@ -95,7 +95,7 @@ func (s *Server) reviewActionRoutes(mux *routeTable) {
 				if err != nil {
 					return nil, err
 				}
-				return board.ReviewPlanExtensionTasks(plan, request)
+				return plan.TaskIDs, nil
 			}, h, check, func(tx *board.Tx) (any, error) {
 				return map[string]string{"plan_id": request.PlanID}, tx.ExtendReviewPlanFull(request, attest)
 			})

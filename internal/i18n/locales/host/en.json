@@ -66,7 +66,7 @@
   "host.forget_category": "{{.V0}}: {{.V1}} candidate(s), {{.V2}} removed",
   "host.forget_credentials": "Execution credentials",
   "host.forget_host_scans": "Host scan entries",
-  "host.forget_sessions": "Orchestration sessions",
+  "host.forget_sessions": "Legacy session records",
   "host.forget_policy_cache": "Policy caches",
   "host.forget_view_cache": "Board view caches",
   "host.forget_registrations": "Host registrations",

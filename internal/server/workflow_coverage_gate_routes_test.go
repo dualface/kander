@@ -356,13 +356,8 @@ func checkGCCompactionDispatch(t *testing.T) {
 func collaborationActions(file *ast.File) ([]string, error) {
 	actions := map[string]string{
 		"newRequestKernel(frame, nil).step(create)": "create",
-		"newRequestKernel(frame, nil).accepts(frame.bindEvent(input.Dispatch.TaskID == normalized, input.CardRevision))": "bind",
-		"slot.step(serverproposal.Admit{})":     "slot",
-		"slot.accepts(serverproposal.Repeat{})": "slot",
-		"newRequestKernel(oldFrame, &old).accepts(oldFrame.recreateEvent(facts, input.TargetGeneration, same))": "slot",
-		"checkFixProposal(tx, *input.Dispatch)": "fix",
-		"k.step(same)":                          "answer",
-		"k.step(change)":                        "answer",
+		"k.step(same)":   "answer",
+		"k.step(change)": "answer",
 		"newRequestKernel(frame, &request).step(frame.supersedeEvent())": "supersede",
 	}
 	keys := map[string]bool{}
@@ -373,7 +368,7 @@ func collaborationActions(file *ast.File) ([]string, error) {
 			return true
 		}
 		sel, method := ast.Unparen(call.Fun).(*ast.SelectorExpr)
-		if !exprMatchesIdent(ast.Unparen(call.Fun), "checkFixProposal") && (!method || sel.Sel.Name != "step" && sel.Sel.Name != "accepts") {
+		if !method || sel.Sel.Name != "step" && sel.Sel.Name != "accepts" {
 			return true
 		}
 		signature := workflowExpr(call)

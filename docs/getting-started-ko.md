@@ -219,13 +219,7 @@ Kander의 작업 흐름에서는 **가장 뛰어난 모델을 계획 단계에 �
 
 ![c로 대화창을 열고 계획 프롬프트 입력](images/getting-started/04-chat-prompt.png)
 
-한두 번 의견을 주고받은 후에는 다음과 같이 카드를 나누면 좋습니다.
-
-![계획 에이전트가 제시한 카드 분할, 규모 산정, 그룹 구성](images/getting-started/05-plan-cards-and-groups.png)
-
-표에 담긴 의존 관계를 살펴보세요. 계획 에이전트가 A---E로 표시한 다섯 카드를 아래에서는 순서대로 카드 1---5라고 부르겠습니다.
-
-**카드 3과 4(C, D)는 모두 데이터 계층을 변경하므로 순차적으로 실행합니다. 카드 5(E)는 표현 계층만 변경하므로 카드 2(B)가 끝나면 3, 4와 병렬로 진행할 수 있습니다.** 뒤에서 자세히 살펴보겠습니다.
+Plan five cards. Card 1 creates the scaffold. Card 2 defines the interfaces. Cards 3 and 4 both modify storage, so run them in order. Card 5 can run alongside the storage work once card 2 has delivered its interfaces. See [planning and authorization](handoff-contract.md).
 
 표준 라이브러리만 쓸지, SQLite가 안정화된 후 일반 텍스트 구현을 정리할지 등 기술적인 선택 사항은 모델이 먼저 제시합니다. 간단히 답해 결정하면 됩니다.
 
@@ -303,16 +297,13 @@ todo-demo/
 모델과 계획을 확정하면 Kander 규칙을 읽은 에이전트가 코드를 변경하기 전에 표준 실행 옵션을 제시합니다.
 
 1. 계획을 승인하고 보드에 카드를 만든 뒤 현재 세션에서 직접 맡아 실행합니다.
-2. 계획을 승인하고 보드에 카드를 만든 뒤 별도의 실행 에이전트 또는 독립된 오케스트레이션 세션에 맡깁니다.
+2. Create cards and authorize Kander to launch their executors.
 3. 계획을 승인하고 카드만 만들어 지시할 때까지 백로그에 둡니다.
 4. 계획을 승인하고 보드를 건너뛰어 현재 세션에서 직접 변경합니다.
-5. 계획을 더 다듬습니다.
 
-여기서는 카드 5장의 의존 관계와 병렬 실행 조건이 명확하므로 2번을 선택해 독립된 오케스트레이션 세션이 의존 순서에 따라 자동으로 진행하게 하는 것을 권장합니다.
+With option 2, preview the dependencies and authorize the selected cards together. The host schedules them as their prerequisites become available.
 
 > 1---3번을 선택하면 카드가 생성되어 보드에 표시됩니다. 이 실습에서는 4번을 선택하지 마세요.
-
-![계획 승인 후 2번을 선택해 별도 오케스트레이션 세션에 위임](images/getting-started/07-intake-choose-2.png)
 
 실행 방식을 선택하면 에이전트가 카드를 생성하고 자체 리뷰와 독립 리뷰를 진행합니다.
 
@@ -324,7 +315,7 @@ todo-demo/
 
 보드는 백로그(Backlog), 대기 중(Todo), 진행 중(Working), 리뷰 중(Review), 완료(Done)의 다섯 열로 구성됩니다.
 
-새 카드는 먼저 백로그에 들어갑니다. 2번을 선택했다면 오케스트레이션 세션이 곧 카드 1을 진행 중으로 옮깁니다.
+A newly created card stays in backlog until authorized. Creation alone cannot start an executor.
 
 ---
 
@@ -354,27 +345,23 @@ todo-demo/
 2026년 12월 14일 QuickTUI 보드의 카드 2,990장 중 2,877장은 완료됐고 76장은 보관됐으며 12장은 휴지통에 있었습니다. 계속 확인해야 할 나머지 **25장** 중 9장은 진행 중, 2장은 리뷰 중이었습니다. 최근 한 주의 완료 건수를 보려면 완료된 카드를 `finished_at`으로 필터링하세요. 12월 8일부터 14일 오전까지 **161장**이 완료됐습니다. [9개 프로젝트 통계 보기](production-stats-ko.md)
 
 각 에이전트가 하는 일을 보려면 `tmux`에서 `Ctrl+b`를 누른 뒤 `w`를 누르세요. 창 목록을 열어 실행 중인 창을 미리 보고 전환할 수 있습니다.
-
 ![tmux에서 Ctrl+b w로 창 목록 보기](images/getting-started/09-tmux-windows.png)
 
 Kander는 역할마다 별도 창을 할당하고 자동으로 이름을 붙여 서로 간섭하지 않도록 합니다.
 
 - `1:kander`는 터미널 보드의 기본 화면입니다.
 - `2:chat-...`는 방금 계획을 논의한 대화 세션입니다.
-- `3:or-...`는 독립된 오케스트레이션 세션(Orchestrator)입니다. 의존 관계에 따라 카드를 배정하고 진행 상황을 조율합니다.
 - `4:kb-...`는 개별 카드를 실행하는 에이전트 창입니다. 창 이름은 카드 제목에 대응합니다.
 
 커서를 위아래로 움직이면 아래쪽에서 실시간 출력을 미리 볼 수 있습니다. `Enter`를 눌러 해당 창으로 들어가 관찰하거나 직접 개입하세요. `Ctrl+b` + `w`(또는 `Ctrl+b` + `1`)로 보드에 돌아옵니다.
 
-카드 1이 완료되면 같은 그룹의 카드 2가 자동으로 이어받아 표현 계층, 로직 계층, 데이터 계층이 완전히 분리된 기본 웹 화면을 만듭니다.
+After card 1 delivers, Kander can start card 2 under the same authorization.
 
 ---
 
 ## 리뷰 주기
 
-실행 에이전트가 테스트를 통과하고 코드를 커밋하면 카드는 완료 전에 먼저 리뷰 중으로 이동합니다. 이 과정이 Kander가 결과물의 품질을 관리하는 핵심입니다.
-
-![카드 1은 리뷰 중이고 같은 그룹의 카드 2는 이미 진행 중인 상태](images/getting-started/11-board-review.png)
+For a repository-bound task, the executor closes review in the working state. The review column holds the published delivery during integration.
 
 같은 에이전트가 코드와 테스트를 모두 작성하고 '전부 통과했다'고 보고해도 문제가 숨어 있을 수 있습니다. 정상 경로만 테스트했거나 테스트를 통과시키기 위해 검증 조건을 완화했을 수 있습니다.
 
@@ -413,12 +400,10 @@ Kander는 **실행 환경과 리뷰 환경을 물리적으로 분리합니다.**
 
 카드 2를 병합하면 보드에서 두 작업을 동시에 진행할 수 있습니다.
 
-- 데이터 계층에서는 카드 3으로 Python 백엔드가 목록을 일반 텍스트로 저장하도록 하고 `web/store.js`를 HTTP API로 전환합니다. 이어서 같은 그룹의 카드 4로 `app/storage.py`를 `sqlite3`로 이전합니다. 두 카드 모두 데이터 계층을 변경하므로 충돌을 피하기 위해 순차적으로 실행합니다.
+- Storage work runs in order. Card 3 implements text storage and the HTTP API. Card 4 migrates storage to SQLite. Both modify the data layer.
 - 표현 계층에서는 카드 5로 `web/styles.css`와 화면 템플릿만 수정해 현대적인 테마를 적용합니다. 로직 및 데이터 계층 인터페이스를 건드리지 않으므로 카드 2가 끝나자마자 시작해 카드 3, 4와 병렬로 진행할 수 있습니다.
 
-실제 보드를 살펴보세요. 기초 그룹(골격과 프런트엔드 화면)이 끝나고 병렬로 진행한 카드 5가 먼저 리뷰를 통과해 완료됐습니다. 같은 시각 `todo-backend-group`의 텍스트 저장 백엔드와 SQLite 이전 카드 두 장은 독립 리뷰를 받고 있습니다.
-
-![카드 5는 완료되고 백엔드 그룹의 두 카드는 리뷰 중인 상태](images/getting-started/12-board-parallel.png)
+Independent deliveries use separate worktrees. For a complex shared implementation use a [linear handoff](handoff-contract.md) with one writer at a time. Its final executor verifies the entire chain before delivery.
 
 여러 창에서 AI로 카드를 동시에 진행할 때는 파일 쓰기 충돌, 브랜치 혼동, 변경 주체 추적이 특히 어렵습니다. Kander는 세 가지 방법으로 대응합니다.
 
@@ -438,21 +423,17 @@ Kander는 **실행 환경과 리뷰 환경을 물리적으로 분리합니다.**
 2. 카드를 완료로 옮깁니다. Kander가 해당 카드의 리뷰 증빙을 위해 원격 저장소에 만든 참조를 자동으로 정리합니다.
 3. Worktree를 정리합니다. `kander gc`는 종료된 카드의 로컬 Worktree, 작업 브랜치, 실행 기록 중 남아 있는 것을 정리합니다. 기본적으로 종료 후 7일이 지난 카드가 대상입니다. 더 일찍 정리하려면 `kander gc --dry-run --older-than 1h`로 대상을 미리 확인하고 문제가 없을 때 `kander gc --older-than 1h`를 실행합니다.
 
-핵심 카드 5장이 모두 `main`에 병합되면 오케스트레이션 세션이 인도 보고서를 제공합니다. 카드별 상태, 연기한 비차단 항목, 검증하지 못한 경계 조건을 정리하고 실행 세션과 창을 정리할지 묻습니다.
-
-![오케스트레이션 세션의 인도 보고서와 세션 정리 옵션](images/getting-started/13-delivery-report.png)
+Read the executor’s completion report and verify the integrated branch. For a shared checkout use `kander start report <task-id>` to inspect the final report, predecessor cleanup and recovery status.
 
 로컬에서 서버를 실행하고 브라우저로 `http://127.0.0.1:8000`을 엽니다. 완성된 Todo 앱은 현대적인 테마를 적용했고 추가, 필터링, 편집, 삭제, SQLite 영구 저장을 지원합니다.
 
 ![브라우저에서 실행 중인 최종 Todo 앱](images/getting-started/14-todo-app-result.png)
 
-검증을 마치면 오케스트레이션 세션에서 바로 다음 카드를 진행하라고 지시할 수 있습니다. 예를 들어 'SQLite 안정화 후 일반 텍스트 저장 제거' 카드를 시작하고 완료된 작업의 에이전트 세션을 종료합니다.
-
-![오케스트레이션 세션에서 후속 정리 카드를 시작하고 완료된 작업의 에이전트 종료](images/getting-started/15-orchestrator-followup.png)
+Authorize follow-up work separately. Confirm the owning host and terminal state before dismissing a finished executor.
 
 카드 5장을 마치면 SQLite 기반 Todo 앱과 함께 다음 결과를 얻습니다.
 
-- 읽기 쉬운 Git 기록. `git log --graph`에서 골격과 프런트엔드를 순서대로 만든 뒤 테마와 백엔드 작업이 갈라져 병렬로 진행된 과정을 한눈에 볼 수 있습니다. 독립 리뷰에서 발견한 문제의 수정 사항도 라운드마다 별도 커밋으로 남고 최종적으로 `main`에 병합됩니다. 수천 줄의 변경이 한 커밋에 묻히지 않습니다.
+- `git log --graph` shows the independent commits and integrations in the target branch.
 
 ![git log --graph에서 병렬 브랜치, 독립 리뷰 후 수정, 주 브랜치 병합까지 확인](images/getting-started/16-git-log.png)
 

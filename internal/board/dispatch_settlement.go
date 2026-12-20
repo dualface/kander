@@ -2,9 +2,6 @@ package board
 
 import (
 	"reflect"
-	"time"
-
-	dispatchkernel "github.com/dualface/kander/v2/internal/statemachine/dispatch"
 )
 
 type DispatchSettlement struct {
@@ -13,48 +10,6 @@ type DispatchSettlement struct {
 	CardRevision  uint64                 `json:"card_revision"`
 	Decision      string                 `json:"decision_reference,omitempty"`
 	At            string                 `json:"at"`
-}
-
-func (tx *Tx) SettleDispatchFull(task, id string, expected uint64) error {
-	return tx.runBoardTx(func(tx *Transaction) error {
-		d, err := readDispatch(tx, task, id)
-		if err != nil {
-			return err
-		}
-		s, err := tx.Snapshot(task)
-		if err != nil {
-			return err
-		}
-		v := projectDispatch(s, &d)
-		round, epoch := v.pair(d.Authorization)
-		settle := dispatchkernel.Settle{AuthRound: round, AuthEpoch: epoch, Cas: d.Revision == expected, Col: kernelDispatchCol(s.Entry.State), Cycle: true}
-		if !v.allows(v.state, settle) {
-			return dispatchRefusal(id, d, s, expected)
-		}
-		cycleErr := requireDispatchCycle(d, s)
-		settle.Cycle = cycleErr == nil
-		if _, ok := v.next(settle); !ok {
-			return cycleErr
-		}
-		if err = stageDispatchSettlement(tx, s, d, ""); err != nil {
-			return err
-		}
-		text, err := clearDispatchBinding(s.Text)
-		if err != nil {
-			return err
-		}
-		return tx.Put(task, "spec.md", text)
-	})
-}
-
-func stageDispatchSettlement(tx *Transaction, s Snapshot, d Dispatch, decision string) error {
-	settlement := DispatchSettlement{Authorization: d.Authorization, Cycle: planCycle(s), CardRevision: s.Revision + 1, Decision: decision, At: time.Now().UTC().Format(time.RFC3339Nano)}
-	d.Settlement = &settlement
-	d.Revision++
-	if err := tx.Put(s.Entry.TaskID, dispatchPath(d.Input.ID, "settlement"), reviewJSON(settlement)); err != nil {
-		return err
-	}
-	return putDispatch(tx, d)
 }
 
 func validateDispatchSettlement(tx *Transaction, d Dispatch) error {

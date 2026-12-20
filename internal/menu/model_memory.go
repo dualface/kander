@@ -69,7 +69,7 @@ func (s *Session) rememberShownModels(position modelPosition, agent string, show
 
 func (s *Session) rememberModelEdit(field ModelField, value string) {
 	position := modelPosition{kind: field.Kind()}
-	if position.kind == "chat" || position.kind == "orchestrator" {
+	if position.kind == "chat" {
 		s.chooseAgent(position, field.Agent)
 		s.rememberModel(modelMemoryKey{position, field.Agent, field.field, ""}, value)
 		return
@@ -112,9 +112,6 @@ func positionModels(models config.Models, position modelPosition, agent string) 
 	case "chat":
 		entry := models.Chat[agent]
 		return modelPair{entry["model"], entry["effort"]}
-	case "orchestrator":
-		entry := models.Orchestrator[agent]
-		return modelPair{entry["model"], entry["effort"]}
 	default:
 		entry := models.Kanban[agent]
 		return modelPair{config.KanbanModelFor(entry, position.scale), entry[position.scale+"_effort"]}
@@ -124,18 +121,9 @@ func positionModels(models config.Models, position modelPosition, agent string) 
 func (s *Session) switchedModels(position modelPosition, agent string) modelPair {
 	saved := s.savedModels(position, agent)
 	builtin := positionModels(config.DefaultModels(), position, agent)
-	var explicitEntry map[string]string
-	if position.kind == "orchestrator" && s.Config != nil {
-		explicitEntry = s.Config.Models.Orchestrator[agent]
-	}
 	pick := func(field, saved, builtin string) string {
 		if value, ok := s.recalledModel(position, agent, field); ok {
 			return value
-		}
-		if explicitEntry != nil {
-			if value, ok := explicitEntry[field]; ok {
-				return value
-			}
 		}
 		return cmp.Or(saved, builtin)
 	}
@@ -146,42 +134,34 @@ func (s *Session) switchedModels(position modelPosition, agent string) modelPair
 	return picked
 }
 
-func (s *Session) applySingletonModels(fields []ModelField, picked modelPair, section string, resolve func(*config.Config) (string, string, string)) {
-	for _, field := range fields {
+func (s *Session) applyChatModels(picked modelPair) {
+	for _, field := range s.ChatModelFieldsFor() {
 		value := picked.forField(field.field)
 		if value == field.Value() {
 			continue
 		}
 		if !s.EditingOverlay() {
 			field.Set(value)
-		} else if s.inheritSingletonField(field, value, section, resolve) {
+		} else if s.inheritChatField(field, value) {
 			continue
 		}
 		s.writeModelOverride(field, value)
 	}
 }
 
-func (s *Session) inheritSingletonField(field ModelField, want, section string, resolve func(*config.Config) (string, string, string)) bool {
-	path := []string{"models", section, field.Agent, field.field}
+func (s *Session) inheritChatField(field ModelField, want string) bool {
+	path := []string{"models", "chat", field.Agent, field.field}
 	candidate := config.CloneOverlay(s.overlayRaw)
 	config.OverlayDelete(candidate, path...)
 	inherited, err := config.MergeOverlayOnRaw(s.scopeRaw, candidate)
 	if err != nil {
 		return false
 	}
-	_, model, effort := resolve(inherited)
+	_, model, effort := config.ResolveChat(inherited)
 	if (modelPair{model, effort}).forField(field.field) != want {
 		return false
 	}
 	return s.applyOverlayEdit(func(overlay map[string]any) {
 		config.OverlayDelete(overlay, path...)
 	}) == nil
-}
-
-func (s *Session) applyChatModels(picked modelPair) {
-	s.applySingletonModels(s.ChatModelFieldsFor(), picked, "chat", config.ResolveChat)
-}
-
-func (s *Session) applyOrchestratorModels(picked modelPair) {
-	s.applySingletonModels(s.OrchestratorModelFieldsFor(), picked, "orchestrator", config.ResolveOrchestrator)
 }

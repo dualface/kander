@@ -8,16 +8,6 @@ import (
 	"github.com/dualface/kander/v2/internal/statemachine/projectbinding"
 )
 
-// Project registration, repository binding matrix, 5-category in-flight work
-// blockers, fail-closed vs automatic-deferral scan boundary, explicit rebind
-// CAS and uint64 revision ceiling guard, write-ahead audit crash recovery,
-// bindingBroken latch, and local-binding start-order single-host restriction
-// are decided by the generated kernel in internal/statemachine/projectbinding
-// (formal/KanderFormal/Machines/ProjectBinding.lean). This file projects
-// persisted registry and audit state into the kernel while preserving lock
-// ordering (project lock before Server.mu), HTTP status codes, and api.Code*
-// priorities. See docs/formal-verification.md.
-
 func bindingKindOf(remote string) projectbinding.BindingKind {
 	switch {
 	case remote == "":
@@ -124,9 +114,7 @@ func (p *project) decideRegisterExisting(req api.RegisterProject, blockers Bindi
 		ScanStatus:      bindingScanStatusOf(scanErr),
 		HasCards:        len(blockers.Cards) > 0,
 		HasIntegrations: len(blockers.Integrations) > 0,
-		HasGroupLeases:  len(blockers.GroupLeases) > 0,
 		HasStartOrders:  len(blockers.StartOrders) > 0,
-		HasGroups:       len(blockers.Groups) > 0,
 	}, params)
 	if !ok {
 		switch {
@@ -160,9 +148,7 @@ func (p *project) decideRebindCheck(req api.ProjectBindingUpdate, blockers Bindi
 		ScanStatus:      bindingScanStatusOf(scanErr),
 		HasCards:        len(blockers.Cards) > 0,
 		HasIntegrations: len(blockers.Integrations) > 0,
-		HasGroupLeases:  len(blockers.GroupLeases) > 0,
 		HasStartOrders:  len(blockers.StartOrders) > 0,
-		HasGroups:       len(blockers.Groups) > 0,
 		Room:            room,
 	}, params)
 	if !ok {
@@ -226,8 +212,6 @@ func (p *project) decideRebindBegin(expectedRemote, remote, clientID string) (pr
 	return next, params, nil
 }
 
-// decideBindingAuditVoid asks RecoverOpen whether an unvoided binding audit
-// record exceeds the persisted bindingRevision and must be voided on startup.
 func (p *project) decideBindingAuditVoid(r bindingAudit) bool {
 	st, projAttemptRev, params := projectBindingState(p.info.Remote, p.bindingRevision, false, r.Revision)
 	st.Attempt = projectbinding.AttemptStatusUnapplied
@@ -254,8 +238,7 @@ func (p *project) decideBindingApplied(r bindingAudit, voided, receiptMatch bool
 
 func (p *project) requireBoundForStartOrder() error {
 	st, _, params := projectBindingState(p.info.Remote, 0, false, 0)
-	// Local bindings need the concrete host, checked by decideAllowStartHost
-	// after the task and heartbeat lookup. All others can be decided now.
+
 	if projectbinding.IsLocal(st, params) {
 		return nil
 	}

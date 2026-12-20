@@ -19,9 +19,6 @@ func (tx *Tx) RollbackDocumentEntry(entry Entry, text, state, reason string) err
 		if v.advanced || s.Entry.Path != entry.Path {
 			return kanbanError("board.transaction_conflict", entry.TaskID)
 		}
-		if err = tx.requireExecution(s, v.authorization, false); err != nil {
-			return err
-		}
 		if err = tx.requireFullExecution(s); err != nil {
 			return err
 		}
@@ -31,7 +28,7 @@ func (tx *Tx) RollbackDocumentEntry(entry Entry, text, state, reason string) err
 		if state != "" && state != entry.State {
 			k, _ := columnState(s.Entry.State)
 			if _, ok := lifecycleStep(k, cardlifecycle.Rollback{ToTodo: state == "todo", Owns: true}); !ok || state != "todo" {
-				return coordinatorError("start rollback binding")
+				return recordConflict("start rollback binding")
 			}
 		}
 		if err = stageExecutionRollback(tx, s, text, state, reason, v.fence); err != nil {
@@ -59,15 +56,15 @@ type MoveOptions struct {
 	Decision           string
 	DuplicateOf        string
 	ExpectedRevision   *uint64
-	Authorization      ExecutionAuthorization
-	DeliveryCommit     string
-	Disposition        *ArtifactReference
-	Replayed           *bool
-	ServiceCompletion  bool
-	HandoffTransition  bool
-	Pruned             *PruneReport
-	start              *TaskStartInput
-	confirmation       *ConfirmInput
+
+	DeliveryCommit    string
+	Disposition       *ArtifactReference
+	Replayed          *bool
+	ServiceCompletion bool
+	HandoffTransition bool
+	Pruned            *PruneReport
+	start             *TaskStartInput
+	confirmation      *ConfirmInput
 }
 
 func (tx *Tx) moveEntryTx(entry Entry, target string, options MoveOptions) (moved Entry, err error) {
@@ -96,19 +93,13 @@ func (tx *Tx) moveEntryTx(entry Entry, target string, options MoveOptions) (move
 		if e := requireNotArchived(s); e != nil {
 			return e
 		}
-		replayed, settled, e := stageDispatchMove(tx, s, target, options)
-		if e != nil {
+		if e := tx.requireFullExecution(s); e != nil {
 			return e
 		}
-		if options.Replayed != nil {
-			*options.Replayed = replayed
+		if options.Disposition != nil || options.DeliveryCommit != "" {
+			return dispatchError(entry.TaskID)
 		}
-		if replayed {
-			moved = s.Entry
-			return nil
-		}
-		sameColumn := options.Authorization.DispatchID != "" && target == "working" && entry.State == "working"
-		if !allowedMove(entry.State, target) && !(sameColumn && allowedDispatchMove(entry.State, true)) {
+		if !allowedMove(entry.State, target) {
 			return kanbanError("board.move_not_allowed", entry.State, target)
 		}
 		if target == "handed_off" && !options.HandoffTransition {
@@ -120,11 +111,6 @@ func (tx *Tx) moveEntryTx(entry Entry, target string, options MoveOptions) (move
 		updated, e := moveMetadata(s.Text, entry.State, target, options)
 		if e != nil {
 			return e
-		}
-		if settled {
-			if updated, e = clearDispatchBinding(updated); e != nil {
-				return e
-			}
 		}
 		updated, handoff, e := stageReclaim(tx, s, target, updated, options)
 		if e != nil {
@@ -174,7 +160,7 @@ func (tx *Tx) moveEntryTx(entry Entry, target string, options MoveOptions) (move
 		moved.State = target
 		moved.Path = target + "/" + entry.TaskID
 		moved.Document = moved.Path + "/spec.md"
-		moved.Version = &Version{revision: s.Revision + 1, authorization: authFrom(updated), fence: ExecutionFence{RecordID: tx.record.ID, Cycle: planCycle(Snapshot{Entry: s.Entry, Text: updated})}, record: tx.record.ID, pinned: true}
+		moved.Version = &Version{revision: s.Revision + 1, fence: ExecutionFence{RecordID: tx.record.ID, Cycle: planCycle(Snapshot{Entry: s.Entry, Text: updated})}, record: tx.record.ID, pinned: true}
 		return nil
 	})
 	return moved, err

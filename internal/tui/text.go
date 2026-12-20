@@ -156,19 +156,12 @@ func compactTime(value string) string {
 	return value
 }
 
-func compactGroup(value string) string {
-	if hasDigitPrefix(value, 8) {
-		return value[9:]
-	}
-	return value
-}
-
 func taskMatches(task Task, keyword string) bool {
 	needle := strings.ToLower(strings.TrimSpace(keyword))
 	if needle == "" {
 		return true
 	}
-	return strings.Contains(strings.ToLower(strings.Join([]string{task.Title, task.TaskID, task.TaskGroup, task.Type, task.Owner, task.State}, " ")), needle)
+	return strings.Contains(strings.ToLower(strings.Join([]string{task.Title, task.TaskID, task.Type, task.Owner, task.State}, " ")), needle)
 }
 
 func lineMatchIndexes(lines []string, keyword string) []int {

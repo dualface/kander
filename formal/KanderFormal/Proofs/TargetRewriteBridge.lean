@@ -1,5 +1,5 @@
 import KanderFormal.Proofs.TargetRewriteInv
-import KanderFormal.Proofs.GroupPushRecovery
+import KanderFormal.Proofs.TargetPushRecovery
 import KanderFormal.Proofs.InFlightPush
 
 namespace KanderFormal.Proofs.TargetRewriteProgress
@@ -104,7 +104,7 @@ theorem auto_merge_ref_cleanup_and_adoption {Commit : Type}
     fun t m hSt => ⟨{ w with stagedPrepRef := none }, JointStep.abortStagedPrepRef t m hSt, rfl⟩,
     fun pm x ct am hne => prepare_adopt_requires_carried_automerge pm x ct am (.inl hne)⟩
 
-def toGroupPushSnapshot {Commit : Type} (w : World Commit) : GroupPushRecovery.Snapshot where
+def toTargetPushSnapshot {Commit : Type} (w : World Commit) : TargetPushRecovery.Snapshot where
   phase := if w.srv.ph = 3 then .integrated else if w.srv.ph = 2 then .pushing else .reserved
   targetAdvanced := decide (w.srv.ph = 3)
   online := true
@@ -112,25 +112,25 @@ def toGroupPushSnapshot {Commit : Type} (w : World Commit) : GroupPushRecovery.S
   doneA := false
   doneB := false
 
-theorem confirmed_world_refines_group_push_recovery {Commit : Type}
+theorem confirmed_world_refines_target_push_recovery {Commit : Type}
     (tcb : ExternalTCB Commit) (b : Bounds) (reviewed t0 : Commit) (budget : Nat)
     {w : World Commit} (hReach : JointPath tcb b (initialWorld reviewed t0 budget) w)
     (hInt : w.srv.ph = 3) :
     (∃ t mode, w.confirmedTarget = some t ∧ w.confirmedMode = some mode ∧
       ValidConfirmedContainment tcb reviewed t mode ∧ tcb.Anc t w.targetHead) ∧
     (w.srv.st = 3 ∧ w.srv.ob = true) ∧
-    (∃ sRec, GroupPushRecovery.record .integrated = some sRec ∧
+    (∃ sRec, TargetPushRecovery.record .integrated = some sRec ∧
       lookup "status" sRec = some (enumV w.srv.st) ∧
       lookup "phase" sRec = some (enumV w.srv.ph) ∧
       lookup "obs" sRec = some (boolV w.srv.ob)) ∧
     (∃ sDone,
       (if w.client.op = 0 then
-        ((GroupPushRecovery.next (toGroupPushSnapshot w) .replay).bind
-          (fun s1 => (GroupPushRecovery.next s1 .finishA).bind
-            (fun s2 => GroupPushRecovery.next s2 .finishB)))
+        ((TargetPushRecovery.next (toTargetPushSnapshot w) .replay).bind
+          (fun s1 => (TargetPushRecovery.next s1 .finishA).bind
+            (fun s2 => TargetPushRecovery.next s2 .finishB)))
        else
-        ((GroupPushRecovery.next (toGroupPushSnapshot w) .finishA).bind
-          (fun s1 => GroupPushRecovery.next s1 .finishB))) = some sDone ∧
+        ((TargetPushRecovery.next (toTargetPushSnapshot w) .finishA).bind
+          (fun s1 => TargetPushRecovery.next s1 .finishB))) = some sDone ∧
       sDone.phase = .integrated ∧ sDone.targetAdvanced = true ∧
       sDone.doneA = true ∧ sDone.doneB = true) := by
   obtain ⟨hInv, _⟩ := jointPath_preserves_inv (initialWorld_inv tcb b reviewed t0 budget) hReach
@@ -141,15 +141,15 @@ theorem confirmed_world_refines_group_push_recovery {Commit : Type}
   have hOb : w.srv.ob = true := hSiProps.integratedObs hInt
   refine ⟨⟨t, mode, ht, hm, hRevEq ▸ hv, ha⟩, ⟨hSt3, hOb⟩, ?_, ?_⟩
   · rw [hSt3, hInt, hOb]
-    cases hr : GroupPushRecovery.record .integrated with
+    cases hr : TargetPushRecovery.record .integrated with
     | none => exact absurd hr (by decide +kernel)
     | some sRec =>
       exact ⟨sRec, rfl,
-        by simpa [hr] using (show (GroupPushRecovery.record .integrated).bind (lookup "status") = some (enumV 3) by decide +kernel),
-        by simpa [hr] using (show (GroupPushRecovery.record .integrated).bind (lookup "phase") = some (enumV 3) by decide +kernel),
-        by simpa [hr] using (show (GroupPushRecovery.record .integrated).bind (lookup "obs") = some (boolV true) by decide +kernel)⟩
+        by simpa [hr] using (show (TargetPushRecovery.record .integrated).bind (lookup "status") = some (enumV 3) by decide +kernel),
+        by simpa [hr] using (show (TargetPushRecovery.record .integrated).bind (lookup "phase") = some (enumV 3) by decide +kernel),
+        by simpa [hr] using (show (TargetPushRecovery.record .integrated).bind (lookup "obs") = some (boolV true) by decide +kernel)⟩
   · by_cases hop : w.client.op = 0 <;>
-    · simp only [hop, ↓reduceIte, toGroupPushSnapshot, hInt, decide_true]
+    · simp only [hop, ↓reduceIte, toTargetPushSnapshot, hInt, decide_true]
       exact ⟨⟨.integrated, true, true, .received, true, true⟩, by decide +kernel, rfl, rfl, rfl, rfl⟩
 
 private theorem non_contained_inflight_match {Commit : Type}

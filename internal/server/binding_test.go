@@ -7,9 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
@@ -96,7 +96,7 @@ func TestRebindValidationAndRoute(t *testing.T) {
 	}
 	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, f.http.URL+"/api/v1/projects/"+f.info.ID+"/binding", strings.NewReader(`{"expected_remote":"","remote":"https://example.invalid/new"}`))
 	req.Header.Set(api.HeaderClientID, "policy-client")
-	req.Header.Set(api.HeaderProtocol, "6")
+	req.Header.Set(api.HeaderProtocol, strconv.Itoa(api.ProtocolVersion))
 	response, err := http.DefaultClient.Do(req)
 	testassert.NoErr(t, err)
 
@@ -110,7 +110,7 @@ func TestRebindValidationAndRoute(t *testing.T) {
 
 func TestRebindBusyCategories(t *testing.T) {
 	t.Parallel()
-	for _, category := range []string{"card", "integration", "lease", "order", "group"} {
+	for _, category := range []string{"card", "integration", "order"} {
 		t.Run(category, func(t *testing.T) {
 			f := newRebindFixture(t)
 			p := f.policyProject()
@@ -126,10 +126,6 @@ func TestRebindBusyCategories(t *testing.T) {
 					return p.putServiceJSON(tx, integrationName(id), integrationRecord{Value: api.Integration{ID: id, Phase: "pushing", Status: api.ClaimActive}})
 				}))
 
-			case "lease":
-				id = "20261130-binding-group"
-				testassert.NoErr(t, stageGroupClaimFile(p, claimRecord{TaskID: id, Generation: 1, Status: api.ClaimActive, ExpiresAt: p.server.now().Add(time.Hour)}))
-
 			case "order":
 				id = "so-binding"
 				testassert.NoErr(t, p.writeTx(t.Context(), func(tx *board.Tx) error {
@@ -140,17 +136,6 @@ func TestRebindBusyCategories(t *testing.T) {
 					return tx.PutStartOrder(so)
 				}))
 
-			case "group":
-				id = "20261130-binding-group"
-				task, err := f.project.NewTask(t.Context(), "", api.NewTask{Type: "chore", Slug: "member", Title: "Member", Language: "en"})
-				testassert.NoErr(t, err)
-
-				text := strings.Replace(task.Text, "- TASK_GROUP:", "- TASK_GROUP: "+id, 1)
-				testassert.NoErr(t, testassert.ErrOf(f.project.PutDocument(t.Context(), "", task.TaskID, api.Document{Path: "spec.md", Text: text, ExpectedRevision: task.Revision}, nil)))
-				testassert.NoErr(t, p.writeTx(t.Context(), func(tx *board.Tx) error {
-					_, err := tx.ClaimCoordinatorFull(board.CoordinatorClaim{GroupID: id, Owner: "codex", Token: "binding-coordinator", Basis: "test", Members: []string{task.TaskID}})
-					return err
-				}))
 			}
 			before := rebindRecordSnapshot(t, f.data)
 			_, err := f.project.Rebind(t.Context(), "busy-key", api.ProjectBindingUpdate{ExpectedRemote: rebindOldRemote, Remote: "https://example.invalid/new"})
@@ -184,9 +169,9 @@ func TestRebindPersistenceReplayAndPreservedRecords(t *testing.T) {
 	t.Parallel()
 	f := newRebindFixture(t)
 	p := f.policyProject()
-	f.todo("preserved")
+	preserved := f.todo("preserved")
 	testassert.NoErr(t, p.writeTx(t.Context(), func(tx *board.Tx) error {
-		so, err := storedStartOrderFromAPI(api.StartOrder{ID: "so-finished", State: api.StartOrderStarted})
+		so, err := storedStartOrderFromAPI(api.StartOrder{ID: "so-finished", TaskID: preserved, ProjectID: p.info.ID, State: api.StartOrderStarted})
 		if err != nil {
 			return err
 		}

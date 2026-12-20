@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 )
 
 type modelInvariant struct {
@@ -17,15 +16,12 @@ var modelInvariants = []modelInvariant{
 	{id: "I1", check: modelCheckI1, definition: "A card in working or review has exactly one current execution record, with status pending, running or unresolved."},
 	{id: "I2", check: modelCheckI2, definition: "Each execution cycle change has one execution transition record that links the old cycle to the new cycle."},
 	{id: "I3", check: modelCheckI3, definition: "Each OWNER, SESSION or WINDOW change has one execution transition record."},
-	{id: "I4", check: modelCheckI4, definition: "When the execution authorization is set, the dispatch it names exists, that dispatch's execution cycle equals the current cycle, and the card has no other nonterminal dispatch."},
-	{id: "I5", check: modelCheckI5, definition: "When a card enters done, each completed fix or sync dispatch of the card has a later dispatch that replaced it, or a settlement record; a wrap-up dispatch completes on move done and is exempt. When a card enters archived or trash, the same transaction writes the settlement original of a completed binding."},
 	{id: "I6", check: modelCheckI6, definition: "Each review run of a plan member belongs to a batch of that plan. Successful runs of one role form one chain, or carry an explicit replacement record."},
 	{id: "I7", definition: "Before a review batch advances, each assigned finding has an author disposition.", check: modelCheckI7},
 	{id: "I8", check: modelCheckI8, definition: "A member that ends in archived or trash gets a member exclusion record in the same transaction, and later plan writes skip its copy. An excluded member's assigned findings may wait for withdrawal, but they need a withdrawn disposition before aggregation and closure. A done member is not excluded, and archiving it later does not exclude it, but plan writes skip the copies of every archived member."},
-	{id: "I9", check: modelCheckI9, definition: "Each checkpoint mirror has a chain of execution transition and dispatch records to the member's current state. A recovery that moved a mirror has an immutable record: a reset names the recover transition on the chain, and a confirmation names the cycle of the card."},
 	{id: "I10", check: modelCheckI10, definition: "When a card enters done, each batch of its plan that names it is closed, each drop obligation on it is discharged by a later closed batch that requires the role, and its recovery obligation is discharged by actual reviews or, for a member reset with no plan under an all N/A plan, by a recorded decision."},
 	{id: "I11", check: modelCheckI11, definition: "When a card enters done, it has no debt in the operation history: each reset and each dropped required batch has a later closed batch that names the card and requires a role. F.doneOwing tries the move while a debt is open, and a refusal of the review gate must name that debt."},
-	{id: "I12", check: modelCheckI12, definition: "A card that 1.0.0 reclaimed with no handoff and no stored link stays on its chain: its current record has the cycle of the card and no reconcile blocks it for that reclaim. The world records the reclaim where it runs, so the check does not read the mark it proves."},
+	{id: "I12", check: modelCheckI12, definition: "A card that 1.0.0 reclaimed with no handoff and no stored link stays on its chain: its current record has the cycle of the card. The world records the reclaim where it runs, so the check does not read the mark it proves."},
 }
 
 func modelCheckEach(before, after *modelFacts, check func(i int, old *modelMemberFacts, now modelMemberFacts) error) error {
@@ -87,99 +83,6 @@ func modelCheckI3(before, after *modelFacts) error {
 			return nil
 		}
 		return m.ledger.assertCard(m.card)
-	})
-}
-
-func modelCheckI4(before, after *modelFacts) error {
-	return modelCheckEach(before, after, func(_ int, _ *modelMemberFacts, m modelMemberFacts) error {
-		a := authFrom(m.card.Text)
-		if a.DispatchID == "" || modelTerminal(m.card.Entry.State) {
-			return nil
-		}
-		at := slices.IndexFunc(m.rounds, func(d Dispatch) bool { return d.Input.ID == a.DispatchID })
-		if at < 0 {
-			return fmt.Errorf("authorization names a missing dispatch %s", a.DispatchID)
-		}
-		if m.rounds[at].Cycle != planCycle(m.card) {
-			return fmt.Errorf("dispatch %s belongs to another cycle", a.DispatchID)
-		}
-		for i, d := range m.rounds {
-			if i != at && !coordinatorDispatchTerminal(d.State) {
-				return fmt.Errorf("dispatch %s is live beside the bound %s", d.Input.ID, a.DispatchID)
-			}
-		}
-		return nil
-	})
-}
-
-func modelCheckI5(before, after *modelFacts) error {
-	return modelCheckEach(before, after, func(_ int, old *modelMemberFacts, m modelMemberFacts) error {
-		if old == nil || old.card.Entry.State == m.card.Entry.State {
-			return nil
-		}
-		switch m.card.Entry.State {
-		case "done":
-			for i, d := range m.rounds {
-				if d.State == DispatchCompleted && d.Input.Kind != "wrap-up" && d.Settlement == nil && i == len(m.rounds)-1 {
-					return fmt.Errorf("completed dispatch %s has no successor and no settlement", d.Input.ID)
-				}
-			}
-		case "archived", "trash":
-			if !m.chained() {
-				return nil
-			}
-			if a := authFrom(old.card.Text); a.DispatchID != "" {
-				at := slices.IndexFunc(m.rounds, func(d Dispatch) bool { return d.Input.ID == a.DispatchID })
-				if at >= 0 && m.rounds[at].State == DispatchCompleted && m.rounds[at].Settlement == nil {
-					return fmt.Errorf("completed binding %s has no settlement original", a.DispatchID)
-				}
-			}
-		}
-		return nil
-	})
-}
-
-func modelCheckI9(_, after *modelFacts) error {
-	if after.ckpt == nil {
-		return nil
-	}
-	return modelCheckEach(nil, after, func(i int, _ *modelMemberFacts, m modelMemberFacts) error {
-		id := after.world.members[i].id
-		c := after.ckpt.Members[id]
-		if !m.chained() {
-			return nil
-		}
-		for _, r := range after.ckpt.Recoveries {
-			if r.TaskID != id {
-				continue
-			}
-			switch r.Mode {
-			case RecoverReset:
-				if r.TransitionSeq == 0 || r.TransitionSeq > m.ledger.end() || m.ledger.chain[r.TransitionSeq-1].Kind != TransitionRecover || m.ledger.chain[r.TransitionSeq-1].Decision != r.Decision {
-					return fmt.Errorf("reset %s names no recover transition", r.RecoveryID)
-				}
-			case RecoverConfirm:
-				if c.Confirmed != nil && c.Confirmed.RecoveryID == r.RecoveryID && c.Confirmed.Cycle != planCycle(m.card) {
-					return fmt.Errorf("confirmation %s names another cycle", r.RecoveryID)
-				}
-			default:
-				return fmt.Errorf("recovery %s has mode %q", r.RecoveryID, r.Mode)
-			}
-		}
-
-		if c.Blocked != nil || c.Confirmed != nil {
-			return nil
-		}
-		if c.TransitionSeq > m.ledger.end() || c.DispatchSeq > uint64(len(m.rounds)) {
-			return fmt.Errorf("mirror at %d/%d is past the chain %d/%d", c.TransitionSeq, c.DispatchSeq, m.ledger.end(), len(m.rounds))
-		}
-		if c.TransitionSeq > 0 && !c.AwaitingStart && m.ledger.chain[c.TransitionSeq-1].ToCycle != c.Cycle {
-			return fmt.Errorf("mirror cycle is not on the chain at %d", c.TransitionSeq)
-		}
-		if d := c.Dispatch; d != nil && !slices.ContainsFunc(m.rounds, func(r Dispatch) bool { return r.Input.ID == d.ID }) {
-			return fmt.Errorf("mirror names a dispatch outside the chain: %s", d.ID)
-		}
-		return nil
 	})
 }
 
@@ -292,11 +195,6 @@ func modelCheckI12(_, after *modelFacts) error {
 		}
 		if cur := m.ledger.current; cur == nil || cur.Cycle != planCycle(m.card) || cur.Kind != ExecutionReclaim {
 			return fmt.Errorf("an old reclaim left the record %+v off the card", cur)
-		}
-		if after.ckpt != nil {
-			if c := after.ckpt.Members[after.world.members[i].id]; c.Blocked != nil && strings.Contains(c.Blocked.Reason, "lifecycle handoff") {
-				return fmt.Errorf("an old reclaim blocked the member: %s", c.Blocked.Reason)
-			}
 		}
 		return nil
 	})

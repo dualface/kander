@@ -23,7 +23,6 @@ import (
 	"github.com/dualface/kander/v2/internal/testkit"
 )
 
-// identityOf reads the identity marker of a client project directory.
 func identityOf(t *testing.T, dir string) (projectIdentity, bool) {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(dir, projectIdentityName))
@@ -35,8 +34,6 @@ func identityOf(t *testing.T, dir string) (projectIdentity, bool) {
 	return identity, true
 }
 
-// The first LocalDataRoot of a project writes its identity marker; later and
-// concurrent calls never rewrite it.
 func TestLocalDataRootWritesTheIdentityMarkerOnce(t *testing.T) {
 	home := t.TempDir()
 	s := &Session{ServerURL: "http://127.0.0.1:1", Info: api.Project{ID: "p-identity"}, Home: home}
@@ -67,7 +64,7 @@ func TestLocalDataRootWritesTheIdentityMarkerOnce(t *testing.T) {
 	if err != nil || !info.ModTime().Equal(old) || string(after) != string(before) {
 		t.Fatalf("the marker must not be rewritten: %v %v %q", err, info.ModTime(), after)
 	}
-	// Concurrent first calls of another project all succeed with one marker.
+
 	other := &Session{ServerURL: s.ServerURL, Info: api.Project{ID: "p-identity-race"}, Home: home}
 	errs = make(chan error, 8)
 	for range 8 {
@@ -87,8 +84,6 @@ func TestLocalDataRootWritesTheIdentityMarkerOnce(t *testing.T) {
 	}
 }
 
-// The identity marker names the directory's project only when its namespace
-// is the directory's own.
 func TestDirectoryProjectsReadsTheIdentityMarker(t *testing.T) {
 	home := t.TempDir()
 	const server = "http://127.0.0.1:1"
@@ -109,16 +104,11 @@ func TestDirectoryProjectsReadsTheIdentityMarker(t *testing.T) {
 	}
 }
 
-// gcServedProject is a project of the fake server bindToServer starts. A
-// status answers the project's read with that HTTP error.
 type gcServedProject struct {
 	info   api.Project
 	status int
 }
 
-// bindToServer starts a server that serves the projects, each with one done
-// card gcTask, and answers anything else not_found; then it binds the
-// fixture's session to that server. requests lists the paths it was asked.
 func (f *gcFixture) bindToServer(projects ...gcServedProject) (requests func() []string) {
 	f.t.Helper()
 	var mu sync.Mutex
@@ -162,8 +152,6 @@ func (f *gcFixture) bindToServer(projects ...gcServedProject) (requests func() [
 	}
 }
 
-// projectDirectory is the client project directory of project on the bound
-// server, created with or without its identity marker.
 func (f *gcFixture) projectDirectory(project string, marked bool) string {
 	f.t.Helper()
 	dir := filepath.Join(f.s.Home, "projects", projectNamespace(f.s.ServerURL, project))
@@ -174,8 +162,6 @@ func (f *gcFixture) projectDirectory(project string, marked bool) string {
 	return dir
 }
 
-// requestCall writes a terminal request-call record of gcTask older than the
-// retention period into a client project directory.
 func (f *gcFixture) requestCall(dir, project string) string {
 	f.t.Helper()
 	data, _ := json.Marshal(requestCall{Schema: 1, ServerURL: f.s.ServerURL, ProjectID: project, TaskID: gcTask, Phase: "complete", UpdatedAt: time.Now().Add(-30 * 24 * time.Hour)})
@@ -183,8 +169,6 @@ func (f *gcFixture) requestCall(dir, project string) string {
 	return filepath.Join(dir, "request-calls", "a.json")
 }
 
-// allProjects runs `kander gc --json --all-projects --client-only` with the
-// extra arguments and decodes its report.
 func (f *gcFixture) allProjects(c *gcCommand, args ...string) (int, GCReport) {
 	f.t.Helper()
 	code, out, errOut := c.run(f.t, append([]string{"--json", "--all-projects", "--client-only"}, args...)...)
@@ -204,9 +188,6 @@ func projectNames(report GCReport) []string {
 	return names
 }
 
-// A directory whose last record a run removes is matched again by its
-// identity marker in the next run, also when the run itself wrote the marker
-// because the directory predates markers.
 func TestGCAllProjectsMatchesADirectoryAfterItsLastRecordWent(t *testing.T) {
 	for _, marked := range []bool{true, false} {
 		f := newGCFixture(t)
@@ -223,7 +204,6 @@ func TestGCAllProjectsMatchesADirectoryAfterItsLastRecordWent(t *testing.T) {
 	}
 }
 
-// A plan and a declined run write no marker.
 func TestGCAllProjectsWritesNoMarkerWithoutARun(t *testing.T) {
 	f := newGCFixture(t)
 	peer := api.Project{ID: api.ProjectID("peer"), Name: "peer"}
@@ -239,8 +219,6 @@ func TestGCAllProjectsWritesNoMarkerWithoutARun(t *testing.T) {
 	testassert.False(t, found || !exists(t, record), "neither a plan nor a declined run changes the directory")
 }
 
-// When the marker cannot be written the run removes nothing below the
-// directory and reports the failure.
 func TestGCAllProjectsKeepsTheRecordsWhenTheMarkerCannotBeWritten(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("needs POSIX permissions that bind the user")
@@ -258,8 +236,6 @@ func TestGCAllProjectsKeepsTheRecordsWhenTheMarkerCannotBeWritten(t *testing.T) 
 	testassert.False(t, i < 0 || len(report.Projects[i].Errors) != 1 || !strings.Contains(report.Projects[i].Errors[0], projectIdentityName) || report.Projects[i].Journal.Count != 0, "the marker failure is the project's error: %+v", report)
 }
 
-// A directory that holds only a review runtime and its marker is matched
-// without an administration plan, and its finished run is removed.
 func TestGCAllProjectsMatchesADirectoryWithOnlyAReviewRuntime(t *testing.T) {
 	f := newGCFixture(t)
 	peer := api.Project{ID: api.ProjectID("peer"), Name: "peer"}
@@ -273,10 +249,6 @@ func TestGCAllProjectsMatchesADirectoryWithOnlyAReviewRuntime(t *testing.T) {
 	testassert.False(t, code != 0 || i < 0 || report.Projects[i].ReviewRuntime.Count != 1 || exists(t, run), "exit %d: %+v", code, report)
 }
 
-// A marker is only a lead: a project the server refuses to show is unverified
-// (exit 1) and one it does not have is unmatched, and neither directory
-// changes. The marker is the only lead in both directories: a review runtime
-// names no project.
 func TestGCAllProjectsConfirmsTheMarkerWithTheServer(t *testing.T) {
 	f := newGCFixture(t)
 	refused, missing := api.Project{ID: api.ProjectID("refused"), Name: "refused"}, api.ProjectID("gone")
@@ -297,10 +269,6 @@ func TestGCAllProjectsConfirmsTheMarkerWithTheServer(t *testing.T) {
 	}
 }
 
-// An existing marker that names another project is left as it is, and
-// neither the plan nor the run counts or removes anything below its
-// directory, so the record that still names the project keeps the directory
-// matchable.
 func TestGCAllProjectsKeepsTheRecordsBehindAForeignMarker(t *testing.T) {
 	f := newGCFixture(t)
 	peer := api.Project{ID: api.ProjectID("peer"), Name: "peer"}
@@ -323,8 +291,6 @@ func TestGCAllProjectsKeepsTheRecordsBehindAForeignMarker(t *testing.T) {
 	}
 }
 
-// Without a client identity a directory that holds only its marker has no
-// data of the project to report.
 func TestGCWithoutAnIdentityIgnoresTheMarkerAlone(t *testing.T) {
 	f := newGCFixture(t)
 	opts := f.options(false)
@@ -333,10 +299,6 @@ func TestGCWithoutAnIdentityIgnoresTheMarkerAlone(t *testing.T) {
 	testassert.False(t, len(result.Errors) != 0, "result: %+v", result)
 }
 
-// projectWorktree creates the worktree of one generation below main, the way
-// a start of this release does, with its intent. main is a project main
-// worktree, or any other directory to record a path whose main worktree Git
-// does not confirm.
 func (f *gcFixture) projectWorktree(main, task string, generation uint64) ExecutionWorktree {
 	f.t.Helper()
 	value := ExecutionWorktree{
@@ -355,8 +317,6 @@ func (f *gcFixture) projectWorktree(main, task string, generation uint64) Execut
 	return value
 }
 
-// mainOf returns the project main worktree of the fixture repository as Git
-// prints it, which resolves symbolic links such as macOS's /var.
 func (f *gcFixture) mainOf() string {
 	f.t.Helper()
 	listing := gcGit(f.t, f.repo, "worktree", "list", "--porcelain")
@@ -364,8 +324,6 @@ func (f *gcFixture) mainOf() string {
 	return strings.TrimPrefix(first, "worktree ")
 }
 
-// A worktree below the project main worktree goes with its branch and intent,
-// and so does its emptied task directory; the worktrees directory stays.
 func TestGCRemovesProjectWorktreeAndItsEmptiedTaskDirectory(t *testing.T) {
 	f := newGCFixture(t)
 	f.card(gcTask, "done")
@@ -382,9 +340,6 @@ func TestGCRemovesProjectWorktreeAndItsEmptiedTaskDirectory(t *testing.T) {
 	testassert.True(t, exists(t, filepath.Join(main, worktreesDir)), "the worktrees directory of the project stays")
 }
 
-// A path below a directory that is not the main worktree Git reports for the
-// worktree's repository, and a path in neither place, keep the worktree as a
-// damaged intent.
 func TestGCKeepsProjectWorktreeWhoseMainWorktreeGitDoesNotConfirm(t *testing.T) {
 	f := newGCFixture(t)
 	f.card(gcTask, "done")
@@ -408,9 +363,6 @@ func TestGCKeepsProjectWorktreeWhoseMainWorktreeGitDoesNotConfirm(t *testing.T) 
 	}
 }
 
-// A removal interrupted after the worktree directory went finishes on the next
-// run once Git no longer registers the worktree, and empties the task
-// directory below the project main worktree.
 func TestGCFinishesAnInterruptedProjectWorktreeRemoval(t *testing.T) {
 	f := newGCFixture(t)
 	f.card(gcTask, "done")
@@ -474,7 +426,6 @@ func TestGCCommandAsksForOnlyMissingGenerationTaskDirectory(t *testing.T) {
 	}
 }
 
-// runtimeDir creates the local runtime directory of a review run.
 func (f *gcFixture) runtimeDir(run string, pending bool) string {
 	f.t.Helper()
 	dir := filepath.Join(f.root, "review-runtime", run)
@@ -512,13 +463,10 @@ func TestGCReviewRuntimeFollowsTheServerRun(t *testing.T) {
 	testassert.False(t, keptReason(result.ReviewRuntime, "run-gone-pending") != config.Text("gc.client_runtime_pending") || len(result.ReviewRuntime.Kept) != 1, "only the pending finalization is a kept candidate: %+v", result.ReviewRuntime.Kept)
 }
 
-// publishedRun is a finalized run published into its only member.
 func publishedRun() map[string]any {
 	return map[string]any{"phase": "finalized", "task_ids": []string{gcTask}, "published": map[string]bool{gcTask: true}}
 }
 
-// A finalized run that still has to be published keeps its directory: a
-// retry of the publication needs the writer secret the server bound.
 func TestGCReviewRuntimeKeepsTheWriterOfAnUnpublishedRun(t *testing.T) {
 	f := newGCFixture(t)
 	f.svc.runs["run-unpublished"] = map[string]any{"phase": "finalized", "task_ids": []string{gcTask, "20261101-gc-other-task"}, "published": map[string]bool{gcTask: true}}
@@ -531,15 +479,13 @@ func TestGCReviewRuntimeKeepsTheWriterOfAnUnpublishedRun(t *testing.T) {
 	}
 	kept, err := os.ReadFile(filepath.Join(dir, "writer-secret"))
 	testassert.False(t, err != nil || string(kept) != string(secret), "the writer secret must stay as it was: %q %v", kept, err)
-	// Once the publication finished, the directory goes.
+
 	f.svc.runs["run-unpublished"] = map[string]any{"phase": "finalized", "task_ids": []string{gcTask, "20261101-gc-other-task"}, "published": map[string]bool{gcTask: true, "20261101-gc-other-task": true}}
 	if result := f.run(false); result.ReviewRuntime.Count != 1 || exists(t, dir) {
 		t.Fatalf("a published run goes: %+v", result.ReviewRuntime)
 	}
 }
 
-// The server state and the pending record are read under the runtime lock,
-// the lock a reviewer holds while it prepares, finalizes and publishes.
 func TestGCReviewRuntimeDecidesUnderTheRuntimeLock(t *testing.T) {
 	f := newGCFixture(t)
 	dir := f.runtimeDir("run-gone", false)
@@ -560,8 +506,6 @@ func TestGCReviewRuntimeDecidesUnderTheRuntimeLock(t *testing.T) {
 	testassert.False(t, result.ReviewRuntime.Count != 1 || held != 1, "the run was read %d time(s) under the lock: %+v", held, result.ReviewRuntime)
 }
 
-// A reviewer that waits on the run's stable lock while the gc removes the run
-// directory gets that same lock file afterwards: the gc never removes it.
 func TestGCReviewRuntimeKeepsTheStableLockAReviewerWaitsOn(t *testing.T) {
 	f := newGCFixture(t)
 	dir := f.runtimeDir("run-gone", false)
@@ -663,7 +607,6 @@ func TestGCJournalRemovesOnlyTerminalRecordsOfTerminalCards(t *testing.T) {
 	}
 }
 
-// pushEvidence pushes the base commit to ref on the common remote.
 func (f *gcFixture) pushEvidence(ref string) {
 	f.t.Helper()
 	gcGit(f.t, f.repo, "push", "origin", f.base+":"+ref)
@@ -675,8 +618,8 @@ func (f *gcFixture) remoteHas(ref string) bool {
 
 func TestGCDeletesEvidenceRefsOfReadyScopesOnly(t *testing.T) {
 	f := newGCFixture(t)
-	group := "20261101-gc-sample-group"
-	f.card(gcTask, "done").group = group
+
+	f.card(gcTask, "done")
 	waiting := "20261101-gc-waiting-task"
 	f.card(waiting, "done")
 	member := api.DeliveryRef(f.s.Info.ID, gcTask, 1, f.base)
@@ -687,7 +630,7 @@ func TestGCDeletesEvidenceRefsOfReadyScopesOnly(t *testing.T) {
 	}
 	f.svc.taskScopes[gcTask] = api.EvidenceCleanup{Tasks: []string{gcTask}}
 	f.svc.taskScopes[waiting] = api.EvidenceCleanup{Tasks: []string{waiting}}
-	f.svc.groupScopes[group] = api.EvidenceCleanup{Ready: true, Tasks: []string{gcTask}, Sources: []api.EvidenceSource{{ExecutionID: "x-integration", Commit: f.base}}}
+	f.svc.taskScopes[gcTask] = api.EvidenceCleanup{Ready: true, Tasks: []string{gcTask}, Sources: []api.EvidenceSource{{ExecutionID: "x-integration", Commit: f.base}}}
 	gcGit(t, f.repo, "fetch", "origin", "+refs/heads/kander/*:refs/remotes/origin/kander/*")
 	plan := f.run(true)
 	testassert.False(t, plan.EvidenceRefs.Count != 2 || !f.remoteHas(member), "plan: %+v", plan.EvidenceRefs)

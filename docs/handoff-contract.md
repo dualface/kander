@@ -16,7 +16,7 @@ A task card may declare at most one successor in its `spec.md` header:
   - `head`: no incoming edge and one outgoing edge
   - `middle`: one incoming edge and one outgoing edge
   - `tail`: one incoming edge and no outgoing edge
-- Legacy task groups (`TASK_GROUP != ""`) cannot participate in handoffs. Setting `HANDOFF_TO` on a grouped card, pointing `HANDOFF_TO` at a grouped card, or adding `TASK_GROUP` to a card with incoming/outgoing handoff edges is rejected.
+- Historical cards with a task group are read-only. Handoffs connect current cards only.
 
 ## Graph, Dependency, and Prerequisite Rules
 
@@ -40,7 +40,7 @@ When `head` is claimed, the server atomically freezes a `HandoffChainFreeze` rec
 
 While frozen:
 
-- Mutating `HANDOFF_TO`, `INTEGRATION_TARGET`, or `TASK_GROUP` on any chain member is rejected. Adding or changing `HANDOFF_TO` on an already-started card (outside `backlog`/`todo`) is also rejected, and `POST .../handoff` requires a chain frozen at head claim.
+- Mutating `HANDOFF_TO` or `INTEGRATION_TARGET` on any chain member is rejected. Adding or changing `HANDOFF_TO` on an already-started card (outside `backlog`/`todo`) is also rejected, and `POST .../handoff` requires a chain frozen at head claim.
 - Once frozen, every subsequent validation and gate uses the frozen `integration_target` and `branch_mode` rather than recomputing from live policy defaults.
 - Adding an incoming `HANDOFF_TO` edge from an external card to a frozen `head` (or any already-started card) is rejected; concurrent incoming-edge writes serialize with `head` claim under the board lock.
 - Takeover and reclaim of a frozen handoff card verify chain integrity and restrict recovery to the origin host.
@@ -87,7 +87,7 @@ While frozen:
 
 ## Authorized scheduling
 
-Use protocol 15 and a host advertising order protocol 5 for both manual and scheduled handoff orders. Protocol 14 still supports ordinary schedules. Protocol 13 authorizations remain passive. Opening a session, subscribing, creating a task, manually starting a card or satisfying a dependency grants no scheduling authority.
+Use protocol 17 and a host advertising order protocol 5 for both manual and scheduled handoff orders. Opening a session, subscribing, creating a task, manually starting a card or satisfying a dependency grants no scheduling authority.
 
 ### Grant and inspect
 
@@ -119,14 +119,14 @@ Use `Project.RevokeStartAuthorization` with a reason to withdraw the grant. Revo
 
 ## Protocol Compatibility and Error Codes
 
-- **Client protocol**. Protocol 13 introduced handoffs. The transitional server requires protocol 15 for task reads, writes, cleanup and views containing handoff participants, including writes that introduce `HANDOFF_TO`. Older clients remain compatible with standalone and legacy group tasks until [group retirement](group-retirement.md). Sealing raises the server minimum to 16 for every domain request. Incompatible clients receive HTTP 412 (`protocol_incompatible`).
-- **Worker start-order protocol**. Shared orders require client protocol 15 and worker order protocol 5 at creation, heartbeat delivery, acceptance and bound claim. Incompatible workers receive no shared orders or readiness checks. The server rechecks compatibility before replaying an acceptance. Standalone orders keep their existing requirements, including order protocol 3 for passive authorizations and 4 for schedules.
+- **Client protocol**. Protocol 17 requires compatible clients and a [sealed registry](group-retirement.md). Older clients cannot access the live workflow.
+- **Worker start-order protocol**. Shared orders require client protocol 17 and worker order protocol 5 at creation, heartbeat delivery, acceptance and bound claim. Incompatible workers receive no shared orders or readiness checks. The server rechecks compatibility before replaying an acceptance. Standalone orders keep their existing requirements, including order protocol 3 for passive authorizations and 4 for schedules.
 - **Stable error codes**: `handoff_invalid`, `handoff_conflict`, `stop_write_required`, `stop_write_expired`, `authorization_required`, `authorization_revoked`, `contract_drift`.
 - **Canonical events**: `handoff.recorded`, `handoff.stop_write_confirmed`, `handoff.intent_changed`, `handoff.finish_changed`, `start_authorization.created`, `start_authorization.revoked`.
 
 ## Host execution and recovery
 
-The shared runtime uses the protocol 13 claim and writer checks. Use the protocol 15 scheduled driver from the CLI, TUI or Web UI. Direct start, manual claim and ordinary resume refuse these cards.
+The shared runtime retains the claim and writer checks introduced in protocol 13. Use the protocol 17 scheduled driver from the CLI, TUI or Web UI. Direct start, manual claim and ordinary resume refuse these cards.
 
 ### First claim and attachment
 
@@ -167,7 +167,7 @@ The core handoff invariants are formalized and proved in [HandoffContract](../fo
 
 ## Cumulative tail delivery
 
-Use the current client, server and host together. A contract-only claim or old shared fixture without the required frozen evidence cannot authorize completion. Ordinary cards and legacy groups keep their own paths.
+Use the current client, server and host together. A contract-only claim or old shared fixture without the required frozen evidence cannot authorize completion. Ordinary cards keep their own delivery path.
 
 ### Review scope and evidence
 

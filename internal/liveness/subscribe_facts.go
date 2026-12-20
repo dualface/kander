@@ -6,9 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
-	"reflect"
 	"slices"
-	"sort"
 	"time"
 
 	"github.com/dualface/kander/v2/api"
@@ -19,66 +17,42 @@ import (
 const subscriptionReadTimeout = 2 * time.Second
 
 type subscriptionFacts struct {
-	flows        map[string]*api.TaskFlow
-	coordinators map[string]api.CoordinatorSummary
-	claims       map[string]*api.ClaimView
-	cursor       string
-	serverNow    time.Time
-	scanned      board.Board
-	states       map[string]string
-	revisions    map[string]uint64
-	dispatches   map[string]dispatchJSON
-	blocked      map[string]string
-	watched      []string
-	monitored    []string
-	groups       map[string][]string
-	versions     map[string]string
-	observedAt   time.Time
+	flows map[string]*api.TaskFlow
+
+	claims    map[string]*api.ClaimView
+	cursor    string
+	serverNow time.Time
+	scanned   board.Board
+	states    map[string]string
+	revisions map[string]uint64
+
+	watched   []string
+	monitored []string
+
+	observedAt time.Time
 }
 
 type subscription struct {
-	service              *remote.Session
-	cursor               string
-	pageCursor           string
-	opts                 subscribeOptions
-	id                   string
-	seq                  uint64
-	reconciliation       bool
-	last                 subscriptionFacts
-	hasGroups            bool
-	probes               *subscriptionProbes
-	heartbeat            time.Duration
-	attention            map[string]dispatchAttentionKey
-	dispatchProbePending bool
-	overdueBaseline      map[dispatchAttentionKey]struct{}
+	service        *remote.Session
+	cursor         string
+	pageCursor     string
+	opts           subscribeOptions
+	id             string
+	seq            uint64
+	reconciliation bool
+	last           subscriptionFacts
+
+	probes    *subscriptionProbes
+	heartbeat time.Duration
 }
 
 func newSubscription(opts subscribeOptions) (*subscription, error) {
-	watchOnly := opts.Group == "" && len(opts.Members) == 0 && len(opts.Watch) > 0
-	if !watchOnly && !board.ValidTaskGroup(opts.Group) {
-		return nil, fmt.Errorf("%s", t("liveness.invalid_task_group_id", opts.Group))
-	}
-	if !watchOnly && len(opts.Members) == 0 {
+	if len(opts.Watch) == 0 {
 		return nil, fmt.Errorf("%s", t("liveness.subscription_members_required"))
 	}
-	opts.Members = append([]string(nil), opts.Members...)
-	opts.Watch = append([]string(nil), opts.Watch...)
-	for i, value := range opts.Members {
-		id, err := board.NormalizeTaskID(value)
-		if err != nil {
-			return nil, err
-		}
-		opts.Members[i] = id
-	}
-	if !uniqueStrings(opts.Members) {
-		return nil, fmt.Errorf("%s", t("liveness.member_task_ids_must_not_be_repeated"))
-	}
-	session := &subscription{opts: opts, attention: map[string]dispatchAttentionKey{}}
+	opts.Watch = slices.Clone(opts.Watch)
+	session := &subscription{opts: opts}
 	for i, value := range opts.Watch {
-		if board.ValidTaskGroup(value) {
-			session.hasGroups = true
-			continue
-		}
 		id, err := board.NormalizeTaskID(value)
 		if err != nil {
 			return nil, err
@@ -104,124 +78,38 @@ func (s *subscription) readContext(ctx context.Context, _ string) (facts subscri
 }
 
 func (s *subscription) expandFacts(facts subscriptionFacts) (subscriptionFacts, error) {
-	var err error
 	facts.states = map[string]string{}
 	facts.revisions = map[string]uint64{}
-	facts.dispatches = map[string]dispatchJSON{}
-	facts.groups = map[string][]string{}
-	facts.versions = map[string]string{}
-	var membership board.Membership
-	if s.hasGroups {
-		membership = facts.scanned.GroupMembership()
-		var watchedGroups []string
-		for _, reference := range s.opts.Watch {
-			if board.ValidTaskGroup(reference) {
-				watchedGroups = append(watchedGroups, reference)
-			}
-		}
-		if err = membership.ErrFor(watchedGroups...); err != nil {
-			return facts, err
-		}
-	} else if len(facts.scanned.Problems) > 0 {
+	if len(facts.scanned.Problems) > 0 {
 		return facts, fmt.Errorf("%s", facts.scanned.Problems[0].Message)
 	}
-	memberSet := map[string]bool{}
-	for _, id := range s.opts.Members {
-		memberSet[id] = true
-	}
-	watchedSet := map[string]bool{}
-	for _, reference := range s.opts.Watch {
-		expanded := []string{reference}
-		if board.ValidTaskGroup(reference) {
-			expanded = membership.Groups[reference]
-			if len(expanded) == 0 && s.seq == 0 {
-				return facts, fmt.Errorf("%s", t("liveness.watched_task_group_has_no_members", reference))
-			}
-			facts.groups[reference] = append([]string{}, expanded...)
-			facts.versions[reference] = membership.Versions[reference]
-			if len(expanded) == 0 {
-				facts.versions[reference] = "empty"
-			}
-		}
-		for _, id := range expanded {
-			if memberSet[id] {
-				return facts, fmt.Errorf("%s", t("liveness.watched_target_duplicates_a_member_task", id))
-			}
-			if watchedSet[id] {
-				return facts, fmt.Errorf("%s", t("liveness.watched_task_ids_must_not_be_repeated", id))
-			}
-			watchedSet[id] = true
-			facts.watched = append(facts.watched, id)
-		}
-	}
-	sort.Strings(facts.watched)
-	facts.monitored = append(append([]string{}, s.opts.Members...), facts.watched...)
-	sort.Strings(facts.monitored)
+	facts.watched = slices.Clone(s.opts.Watch)
+	slices.Sort(facts.watched)
+	facts.monitored = facts.watched
 	for _, id := range facts.monitored {
-		text, e := facts.scanned.Document(id)
-		if e != nil {
-			return facts, e
-		}
-		if memberSet[id] {
-			actual := board.TaskGroupFrom(text)
-			if actual != s.opts.Group {
-				if actual == "" {
-					actual = "N/A"
-				}
-				return facts, fmt.Errorf("%s", t("liveness.task_does_not_belong_to_the_specified_group_actual", id, actual))
-			}
+		if _, err := facts.scanned.Document(id); err != nil {
+			return facts, err
 		}
 		facts.states[id] = facts.scanned.Entries[id].State
-		revision, e := facts.scanned.Revision(id)
-		if e != nil {
-			return facts, e
+		revision, err := facts.scanned.Revision(id)
+		if err != nil {
+			return facts, err
 		}
 		facts.revisions[id] = revision
-		dispatch, e := facts.scanned.CurrentDispatch(id)
-		if e != nil {
-			return facts, e
-		}
-		if dispatch != nil {
-			facts.dispatches[id] = summarizeDispatch(*dispatch, facts.observedAt)
-		}
 	}
-
 	return facts, nil
 }
-
-func membershipChanged(previous, current subscriptionFacts) bool {
-	return !reflect.DeepEqual(previous.versions, current.versions)
+func (f subscriptionFacts) needsProbe(id string) bool {
+	return f.states[id] == "working"
 }
-
-func removedMembers(previous, current subscriptionFacts) []string {
-	removedSet := map[string]bool{}
-	for group, ids := range previous.groups {
-		present := map[string]bool{}
-		for _, id := range current.groups[group] {
-			present[id] = true
-		}
-		for _, id := range ids {
-			if !present[id] {
-				removedSet[id] = true
-			}
-		}
-	}
-	var removed []string
-	for id := range removedSet {
-		removed = append(removed, id)
-	}
-	sort.Strings(removed)
-	return removed
-}
-
-func (s *subscription) payload(event string, facts subscriptionFacts) groupEvent {
+func (s *subscription) payload(event string, facts subscriptionFacts) subscriptionEvent {
 	s.seq++
-	return groupEvent{
+	return subscriptionEvent{
 		SchemaVersion: 1, SubscriptionID: s.id, Seq: s.seq, ObservedAt: facts.observedAt,
-		Coordinators: facts.coordinators, Claims: facts.claims, Flows: facts.flows, Cursor: facts.cursor, Dispatches: facts.dispatches, Blocked: facts.blocked,
-		Event: event, GroupID: s.opts.Group, Tasks: facts.states, TaskRevisions: facts.revisions,
-		Watched: facts.watched, WatchReferences: s.opts.Watch, Memberships: facts.groups,
-		MembershipVersions: facts.versions, MembershipComplete: true,
+		Claims: facts.claims, Flows: facts.flows, Cursor: facts.cursor,
+		Event: event, Tasks: facts.states, TaskRevisions: facts.revisions,
+		Watched: facts.watched, WatchReferences: s.opts.Watch,
+		MembershipComplete:     true,
 		ReconciliationRequired: s.reconciliation, ReadStatus: "committed",
 	}
 }

@@ -10,14 +10,10 @@ def OrderDrained (a b : JointState) : Prop :=
 
 def orderAt (u : UnifiedState) (id : Nat) := taskOrder u.control u.startOrder id
 
-/-- Each journal that exists at the cut must settle. An absent journal
-stays exactly as it was, including its worker receipt and local claim. -/
 def AllOrdersDrained (u v : UnifiedState) : Prop :=
   v.control.orderTask = u.control.orderTask ∧
   ∀ id, OrderDrained (orderAt u id) (orderAt v id)
 
-/-- Finite support is derived from writes, independently of the current
-member roster. This also covers journals of former group members. -/
 def FiniteOrders (c : ControlPlaneState) : Prop :=
   ∃ keys : List Nat, ∀ id, (c.otherOrders id).ord.st ≠ 0 → id ∈ keys
 
@@ -51,7 +47,7 @@ theorem FiniteOrders.follow {cfg : UnifiedConfig} {u v : UnifiedState}
     | _ => exact h
 
 theorem lift_linked_order_path {cfg : UnifiedConfig} {u : UnifiedState} {id : Nat} {t : JointState}
-    (ready : WritesReady u.control) (done : ∃ gs, MultiTakeoverModel.multiOutcomes u.multiTakeover = some gs)
+    (ready : WritesReady u.control) (done : ∃ gs, TaskBoard.outcomes u.board = some gs)
     (other : id ≠ u.control.orderTask)
     (p : Path (LocalOrderStep cfg) (u.control.otherOrders id) t) :
     WorkflowProgress.Path (UnifiedStep cfg) u { u with control := putOrder u.control id t } := by
@@ -101,7 +97,7 @@ theorem drain_unbound {cfg : UnifiedConfig} {s : JointState}
   exact clear s (by omega)
 
 private theorem drainKeys {cfg : UnifiedConfig} (u : UnifiedState)
-    (ready : WritesReady u.control) (done : ∃ gs, MultiTakeoverModel.multiOutcomes u.multiTakeover = some gs)
+    (ready : WritesReady u.control) (done : ∃ gs, TaskBoard.outcomes u.board = some gs)
     (valid : ∀ id, JointInv cfg.startOrderParams (u.control.otherOrders id)) (idle : ∀ id, id ≠ u.control.orderTask → ¬ OpenBinding (u.control.otherOrders id)) (keys : List Nat) :
     ∃ c, WorkflowProgress.Path (UnifiedStep cfg) u {u with control := c} ∧
       c.requestTask = u.control.requestTask ∧ c.otherRequests = u.control.otherRequests ∧
@@ -143,7 +139,7 @@ private theorem drainKeys {cfg : UnifiedConfig} (u : UnifiedState)
         untouched key (fun m => mem (List.mem_cons_of_mem _ m))
 
 theorem drain_linked_orders {cfg : UnifiedConfig} (u : UnifiedState) (finite : FiniteOrders u.control)
-    (ready : WritesReady u.control) (done : ∃ gs, MultiTakeoverModel.multiOutcomes u.multiTakeover = some gs)
+    (ready : WritesReady u.control) (done : ∃ gs, TaskBoard.outcomes u.board = some gs)
     (valid : ∀ id, JointInv cfg.startOrderParams (u.control.otherOrders id)) (idle : ∀ id, id ≠ u.control.orderTask → ¬ OpenBinding (u.control.otherOrders id)) :
     ∃ c, WorkflowProgress.Path (UnifiedStep cfg) u {u with control := c} ∧
       c.requestTask = u.control.requestTask ∧ c.otherRequests = u.control.otherRequests ∧

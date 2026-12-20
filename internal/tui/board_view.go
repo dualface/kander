@@ -189,8 +189,7 @@ func (a *App) visibleTaskCount() int {
 func (a *App) renderColumnPanel(p palette, col boardLayout, visibleStates int) string {
 	width := col.Width
 	focused := col.State == a.Model.CurrentState()
-	rows, scroll := columnWindow(a.Model, col.State, col.BodyHeight)
-	tasks := a.Model.TasksFor(col.State)
+	tasks, scroll := columnWindow(a.Model, col.State, col.BodyHeight)
 
 	label := a.Context.stateLabel(col.State)
 	single := a.Model.Single || (col.FirstVisual && col.LastVisual && len(a.Model.States()) > 1)
@@ -214,30 +213,12 @@ func (a *App) renderColumnPanel(p palette, col boardLayout, visibleStates int) s
 		}
 		body = append(body, styleFor("dim", p).Render(centerText(a.Context.Empty, width-2)))
 	} else {
-		end := min(scroll+col.BodyHeight, len(rows))
-		scroll = min(scroll, end)
-		rails := columnGroupRails(tasks, themeIsDark(a.themeName()))
-		cards := map[int][]string{}
-		for _, line := range rows[scroll:end] {
-			switch line.kind {
-			case "header":
-				body = append(body, a.renderGroupHeader(p, col.State, line.group, clusterSize(tasks, line.group), contentWidth, focused))
-			case "card":
-				rendered, ok := cards[line.task]
-				if !ok {
-					rendered = a.renderCard(p, col.State, tasks[line.task], contentWidth, focused, rails[line.task])
-					cards[line.task] = rendered
-				}
-				if line.cardLine >= 0 && line.cardLine < len(rendered) {
-					body = append(body, rendered[line.cardLine])
-				}
-			default:
-				gap := ""
-				if line.rail {
-					gap = p.fillLine(1) + p.ink(rails[line.task].color).Render(borderVertical) + p.fillLine(1)
-				}
-				body = append(body, gap)
-			}
+		end := min(scroll+col.BodyHeight, len(tasks)*cardHeight-1)
+		for index := scroll / cardHeight; index*cardHeight < end; index++ {
+			card := a.renderCard(p, col.State, tasks[index], contentWidth, focused)
+			card = append(card, "")
+			base := index * cardHeight
+			body = append(body, card[max(0, scroll-base):min(end-base, cardHeight)]...)
 		}
 	}
 	for i := 0; i < col.BodyHeight; i++ {
@@ -378,18 +359,8 @@ func (a *App) renderColumnTabs(p palette, width int) string {
 	return padLineFill(strings.Join(parts, ""), width, p)
 }
 
-const groupCardInset = 2
-
-func boardCardContentWidth(contentWidth int, grouped bool) int {
-	if grouped {
-		return max(0, contentWidth-groupCardInset)
-	}
-	return max(0, contentWidth)
-}
-
-func (a *App) renderCard(p palette, state string, task Task, contentWidth int, focused bool, rail groupRail) []string {
-	selected := focused && a.Model.cardHighlighted(state, task.TaskID)
-	contentWidth = boardCardContentWidth(contentWidth, rail.member)
+func (a *App) renderCard(p palette, state string, task Task, contentWidth int, focused bool) []string {
+	selected := focused && task.TaskID != "" && a.Model.SelectedIDs[state] == task.TaskID
 	card := a.boardCardLines(task, contentWidth)
 	out := make([]string, 0, len(card))
 	for offset, text := range card {
@@ -409,25 +380,9 @@ func (a *App) renderCard(p palette, state string, task Task, contentWidth int, f
 				rendered = style.Render(" ") + marked
 			}
 		}
-		if !rail.member {
-			out = append(out, rendered)
-			continue
-		}
-		out = append(out, p.fillLine(1)+p.ink(rail.color).Render(borderVertical)+rendered)
+		out = append(out, rendered)
 	}
 	return out
-}
-
-func (a *App) renderGroupHeader(p palette, state, group string, count, contentWidth int, focused bool) string {
-	collapsed := a.Model.groupCollapsed(group)
-	text := groupHeaderText(compactGroup(group), count, contentWidth, collapsed)
-	body := padLine(text, contentWidth) + " "
-	selected := focused && a.Model.focusedHeaderGroup(state) == group
-	style := p.ink(p.Base)
-	if selected {
-		style = cardStyle(p, state, 0, true)
-	}
-	return style.Render(" " + body)
 }
 
 func (a *App) panelTop(p palette, state, label, badge string, width int, focused, moreLeft, moreRight bool) string {

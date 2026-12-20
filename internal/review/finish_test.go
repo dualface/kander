@@ -175,7 +175,7 @@ func (e *compositeReviewEnv) lastCloseRequest() board.ReviewCloseRequest {
 	return board.ReviewCloseRequest{}
 }
 
-func (e *compositeReviewEnv) createWorkingCard(slug, language, group, owner string, setExecEnv bool) (api.Task, remote.Credential) {
+func (e *compositeReviewEnv) createWorkingCard(slug, language, owner string, setExecEnv bool) (api.Task, remote.Credential) {
 	e.t.Helper()
 	task, err := e.session.Project.NewTask(e.t.Context(), "", api.NewTask{
 		Type:     "feature",
@@ -187,12 +187,7 @@ func (e *compositeReviewEnv) createWorkingCard(slug, language, group, owner stri
 	text := strings.ReplaceAll(task.Text, "<FILL_IN>", "filled")
 	text = strings.Replace(text, "- SIZE: small\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: small\n- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n", 1)
 	text = strings.Replace(text, "- SIZE: large\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: large\n- DIFFICULTY: hard\n- RISK: high\n- SCALE: M\n", 1)
-	if group != "" {
-		text = strings.Replace(text, "- TASK_GROUP:", "- TASK_GROUP: "+group, 1)
-		text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: PASS\nCARD_REVIEW: PASS\n", 1)
-	} else {
-		text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: PASS\n", 1)
-	}
+	text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: PASS\n", 1)
 	task, err = e.session.Project.PutDocument(e.t.Context(), "", task.TaskID, api.Document{
 		Path:             "spec.md",
 		Text:             text,
@@ -466,7 +461,7 @@ func TestBuildFinishCloseRequestUnitCases(t *testing.T) {
 
 func TestReviewFinishIntegrationSuccessRerunAndRace(t *testing.T) {
 	env := newCompositeReviewEnv(t, "finish-success", false, false)
-	task, _ := env.createWorkingCard("finish-ok", "en", "", "codex", true)
+	task, _ := env.createWorkingCard("finish-ok", "en", "codex", true)
 	batchID := "finish-ok-b1"
 	plan := board.ReviewPlan{
 		Schema:         1,
@@ -612,7 +607,7 @@ func TestReviewFinishIntegrationSuccessRerunAndRace(t *testing.T) {
 func TestReviewFinishRevisionRaceAndRerun(t *testing.T) {
 	env := newCompositeReviewEnv(t, "finish-rev-race", false, false)
 	gitRepo(t, env.repo, "checkout", "-q", env.c1)
-	task, _ := env.createWorkingCard("rev-race", "en", "", "codex", true)
+	task, _ := env.createWorkingCard("rev-race", "en", "codex", true)
 	batchID := "rev-race-b1"
 	env.createPlan(board.ReviewPlan{
 		Schema:         1,
@@ -686,9 +681,32 @@ func TestReviewFinishRevisionRaceAndRerun(t *testing.T) {
 }
 
 func TestReviewFinishRefusalsWithoutWrites(t *testing.T) {
+	t.Run("retired extension rejected before publication", func(t *testing.T) {
+		env := newCompositeReviewEnv(t, "retired-extension", false, false)
+		path := filepath.Join(t.TempDir(), "extend.json")
+		for _, tc := range []struct{ command, input, want string }{
+			{"extend-plan", `{"plan_id":"plan","expected_revision":1,"author":"owner","basis":"legacy","add_members":["20261219-other-task"]}`, "add_members"},
+			{"extend-plan", `{"plan_id":"plan","expected_revision":1,"batch":{"task_ids":["a","b"]}}`, "review requires one task"},
+			{"extend-plan", `{"plan_id":"plan","expected_revision":1,"release_obligation":{"task_ids":["a","b"]}}`, "review requires one task"},
+			{"disposition", `{"task_id":"20261219-other-task","authorization":{"dispatch_id":"legacy","epoch":1}}`, "authorization"},
+		} {
+			testassert.NoErr(t, os.WriteFile(path, []byte(tc.input), 0600))
+			env.resetWrites()
+			args := []string{"--json", tc.command, env.repo, path}
+			if tc.command == "disposition" {
+				args = append(args, "1")
+			}
+			code, _, stderr := runReviewCmd(args...)
+			testassert.Eq(t, code, 2, stderr)
+			testassert.Contains(t, stderr, tc.want)
+			testassert.Eq(t, len(env.nonProjectWrites()), 0)
+		}
+
+	})
+
 	t.Run("missing and unexpected basis", func(t *testing.T) {
 		env := newCompositeReviewEnv(t, "finish-basis-err", false, false)
-		task, _ := env.createWorkingCard("basis-err", "en", "", "codex", true)
+		task, _ := env.createWorkingCard("basis-err", "en", "codex", true)
 		batchID := "basis-err-b1"
 		env.createPlan(board.ReviewPlan{
 			Schema: 1, Sealed: true, PlanID: "basis-err-plan", Author: "codex", Basis: "test", CWD: env.repo, ReportLanguage: "en",
@@ -713,7 +731,7 @@ func TestReviewFinishRefusalsWithoutWrites(t *testing.T) {
 
 	t.Run("failed run", func(t *testing.T) {
 		env := newCompositeReviewEnv(t, "finish-failed-run", false, false)
-		task, _ := env.createWorkingCard("failed-run", "en", "", "codex", true)
+		task, _ := env.createWorkingCard("failed-run", "en", "codex", true)
 		batchID := "failed-run-b1"
 		env.createPlan(board.ReviewPlan{
 			Schema: 1, Sealed: true, PlanID: "failed-run-plan", Author: "codex", Basis: "test", CWD: env.repo, ReportLanguage: "en",
@@ -734,7 +752,7 @@ func TestReviewFinishRefusalsWithoutWrites(t *testing.T) {
 
 	t.Run("multiple chain heads", func(t *testing.T) {
 		env := newCompositeReviewEnv(t, "finish-multi-head", false, false)
-		task, _ := env.createWorkingCard("multi-head", "en", "", "codex", true)
+		task, _ := env.createWorkingCard("multi-head", "en", "codex", true)
 		batchID := "multi-head-b1"
 		env.createPlan(board.ReviewPlan{
 			Schema: 1, Sealed: true, PlanID: "multi-head-plan", Author: "codex", Basis: "test", CWD: env.repo, ReportLanguage: "en",
@@ -757,7 +775,7 @@ func TestReviewFinishRefusalsWithoutWrites(t *testing.T) {
 
 	t.Run("pending review interpret", func(t *testing.T) {
 		env := newCompositeReviewEnv(t, "finish-interpret", false, false)
-		task, _ := env.createWorkingCard("pending-interp", "en", "", "codex", true)
+		task, _ := env.createWorkingCard("pending-interp", "en", "codex", true)
 		batchID := "pending-interp-b1"
 		env.createPlan(board.ReviewPlan{
 			Schema: 1, Sealed: true, PlanID: "pending-interp-plan", Author: "codex", Basis: "test", CWD: env.repo, ReportLanguage: "en",
@@ -776,7 +794,7 @@ func TestReviewFinishRefusalsWithoutWrites(t *testing.T) {
 
 	t.Run("mechanical entries required", func(t *testing.T) {
 		env := newCompositeReviewEnv(t, "finish-mechanical", false, false)
-		task, _ := env.createWorkingCard("mech-req", "en", "", "codex", true)
+		task, _ := env.createWorkingCard("mech-req", "en", "codex", true)
 		batchID := "mech-req-b1"
 		env.createPlan(board.ReviewPlan{
 			Schema: 1, Sealed: true, PlanID: "mech-req-plan", Author: "codex", Basis: "test", CWD: env.repo, ReportLanguage: "en",
@@ -822,7 +840,7 @@ func TestReviewFinishRefusalsWithoutWrites(t *testing.T) {
 
 	t.Run("off-chain successful run requires superseded_runs", func(t *testing.T) {
 		env := newCompositeReviewEnv(t, "finish-superseded", false, false)
-		task, _ := env.createWorkingCard("superseded-run", "en", "", "codex", true)
+		task, _ := env.createWorkingCard("superseded-run", "en", "codex", true)
 		batchID := "superseded-b1"
 		env.createPlan(board.ReviewPlan{
 			Schema: 1, Sealed: true, PlanID: "superseded-plan", Author: "codex", Basis: "test", CWD: env.repo, ReportLanguage: "en",
@@ -846,7 +864,7 @@ func TestReviewFinishRefusalsWithoutWrites(t *testing.T) {
 
 	t.Run("missing successful run points to kander review", func(t *testing.T) {
 		env := newCompositeReviewEnv(t, "finish-no-run", false, false)
-		task, _ := env.createWorkingCard("no-run", "en", "", "codex", true)
+		task, _ := env.createWorkingCard("no-run", "en", "codex", true)
 		batchID := "no-run-b1"
 		env.createPlan(board.ReviewPlan{
 			Schema: 1, Sealed: true, PlanID: "no-run-plan", Author: "codex", Basis: "test", CWD: env.repo, ReportLanguage: "en",
@@ -862,27 +880,27 @@ func TestReviewFinishRefusalsWithoutWrites(t *testing.T) {
 		testassert.Eq(t, len(env.nonProjectWrites()), 0)
 	})
 
-	t.Run("multi-card task group batch refused", func(t *testing.T) {
-		env := newCompositeReviewEnv(t, "finish-group", false, false)
-		t1, _ := env.createWorkingCard("grp-1", "en", "20261218-demo-group", "codex", false)
-		t2, _ := env.createWorkingCard("grp-2", "en", "20261218-demo-group", "codex", false)
-		batchID := "grp-b1"
-		env.createPlan(board.ReviewPlan{
-			Schema: 1, Sealed: true, PlanID: "grp-plan", Author: "codex", Basis: "group", CWD: env.repo, ReportLanguage: "en",
-			TaskIDs: []string{t1.TaskID, t2.TaskID},
-			Batches: []board.ReviewPlanBatch{{BatchID: batchID, TaskIDs: []string{t1.TaskID, t2.TaskID}, Base: env.base, TargetCommit: env.c2, Requirements: map[string]string{"PMQA": "N/A: docs", "Security": "N/A: docs"}}},
-		})
-
-		env.resetWrites()
-		code, _, stderr := runReviewCmd("--json", "finish", env.repo, batchID)
-		testassert.NotEq(t, code, 0)
-		testassert.Contains(t, stderr, "kander review close")
-		testassert.Eq(t, len(env.nonProjectWrites()), 0)
+	t.Run("multi-card plan refused before publication", func(t *testing.T) {
+		env := newCompositeReviewEnv(t, "finish-multi", false, false)
+		t1, _ := env.createWorkingCard("one", "en", "codex", true)
+		t2, _ := env.createWorkingCard("two", "en", "codex", false)
+		ids := []string{t1.TaskID, t2.TaskID}
+		p := board.ReviewPlan{Schema: 1, Sealed: true, PlanID: "multi-plan", Author: "codex", Basis: "test", CWD: env.repo, ReportLanguage: "en", TaskIDs: ids, Batches: []board.ReviewPlanBatch{{BatchID: "multi-b1", TaskIDs: ids, Base: env.base, TargetCommit: env.c2, Requirements: map[string]string{"PMQA": "required", "Security": "N/A: docs"}}}}
+		for _, want := range []string{"review requires one task", "review batch must use the planned task"} {
+			env.resetWrites()
+			path := filepath.Join(t.TempDir(), "plan.json")
+			testassert.NoErr(t, os.WriteFile(path, testkit.MarshalJSON(t, p), 0600))
+			code, _, stderr := runReviewCmd("--json", "plan", env.repo, path)
+			testassert.Eq(t, code, 2, stderr)
+			testassert.Contains(t, stderr, want)
+			testassert.Eq(t, len(env.nonProjectWrites()), 0)
+			p.TaskIDs = ids[:1]
+		}
 	})
 
 	t.Run("delivery batch dirty worktree and head mismatch refused before write", func(t *testing.T) {
 		env := newCompositeReviewEnv(t, "finish-git-check", false, false)
-		task, _ := env.createWorkingCard("git-check", "en", "", "codex", true)
+		task, _ := env.createWorkingCard("git-check", "en", "codex", true)
 		batchID := "git-check-b1"
 		env.createPlan(board.ReviewPlan{
 			Schema: 1, Sealed: true, PlanID: "git-check-plan", Author: "codex", Basis: "test", CWD: env.repo, ReportLanguage: "en",
@@ -912,7 +930,7 @@ func TestReviewFinishRefusalsWithoutWrites(t *testing.T) {
 func TestReviewFinishNoDeliveryNonGitAndServerOnlyRejection(t *testing.T) {
 	t.Run("no-delivery same-SHA batch closes on dirty worktree ahead of target", func(t *testing.T) {
 		env := newCompositeReviewEnv(t, "finish-nodelivery", false, false)
-		task, _ := env.createWorkingCard("nodelivery", "en", "", "codex", true)
+		task, _ := env.createWorkingCard("nodelivery", "en", "codex", true)
 		batchID := "nodelivery-b1"
 		env.createPlan(board.ReviewPlan{
 			Schema: 1, Sealed: true, PlanID: "nodelivery-plan", Author: "codex", Basis: "no delivery", CWD: env.repo, ReportLanguage: "en",
@@ -933,7 +951,7 @@ func TestReviewFinishNoDeliveryNonGitAndServerOnlyRejection(t *testing.T) {
 		env := newCompositeReviewEnv(t, "finish-nongit", false, false)
 		nonGitDir := t.TempDir()
 		t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(nonGitDir))
-		task, _ := env.createWorkingCard("nongit", "en", "", "codex", true)
+		task, _ := env.createWorkingCard("nongit", "en", "codex", true)
 		batchID := "nongit-b1"
 		env.createPlan(board.ReviewPlan{
 			Schema: 1, Sealed: true, PlanID: "nongit-plan", Author: "codex", Basis: "non-git", CWD: nonGitDir, ReportLanguage: "en",
@@ -951,7 +969,7 @@ func TestReviewFinishNoDeliveryNonGitAndServerOnlyRejection(t *testing.T) {
 
 	t.Run("server-only closure rejection reported with server reason", func(t *testing.T) {
 		env := newCompositeReviewEnv(t, "finish-srv-reject", false, false)
-		task, _ := env.createWorkingCard("srv-reject", "en", "", "codex", true)
+		task, _ := env.createWorkingCard("srv-reject", "en", "codex", true)
 		env.createPlan(board.ReviewPlan{
 			Schema: 1, Sealed: true, PlanID: "srv-reject-plan", Author: "codex", Basis: "two batches", CWD: env.repo, ReportLanguage: "en",
 			TaskIDs: []string{task.TaskID},

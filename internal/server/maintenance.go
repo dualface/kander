@@ -56,6 +56,9 @@ func Maintain(options Options, project string, acknowledged bool) (result Mainte
 	if err != nil {
 		return result, err
 	}
+	return service.finishMaintenance(project)
+}
+func (service *Server) finishMaintenance(project string) (result MaintenanceResult, err error) {
 	defer func() { err = errors.Join(err, service.Close()) }()
 	info, err := service.projectByName(project)
 	if err != nil {

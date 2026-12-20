@@ -23,7 +23,6 @@ const GROUPS: { titleKey: string; items: ShortcutItem[] }[] = [
       { keys: ["m"], labelKey: "web.sc_card_actions" },
       { keys: ["c"], labelKey: "web.sc_chat" },
       { keys: ["a"], labelKey: "web.sc_toggle_archived" },
-      { keys: ["z"], labelKey: "web.sc_toggle_group" },
       { keys: ["y"], labelKey: "web.sc_copy_id" },
       { keys: ["r"], labelKey: "web.sc_refresh" },
     ],

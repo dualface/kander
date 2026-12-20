@@ -18,7 +18,7 @@ func (r *ReadTx) RestoreLauncherCursor(entry Entry, recordID string, revision ui
 		}
 		current := ledger.current
 		if current == nil || current.ID != recordID || !current.StartUnfinished() || revision < current.Revision || revision > snapshot.Revision {
-			return coordinatorError("start recovery cursor binding")
+			return recordConflict("start recovery cursor binding")
 		}
 		v.fence = ExecutionFence{RecordID: current.ID, Cycle: current.Cycle, launcher: true}
 		v.revision, v.advanced = revision, evidence || revision != snapshot.Revision

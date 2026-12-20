@@ -42,7 +42,7 @@ func bothMembers(ids []string, e ...reviewobligation.Event) map[string][]reviewo
 func TestReviewEntrancesRefineKernels(t *testing.T) {
 	t.Parallel()
 	root := memBoard(t)
-	ids := []string{gateCard(t, root, "entrance-a"), gateCard(t, root, "entrance-b")}
+	ids := []string{gateCard(t, root, "entrance-a")}
 	slices.Sort(ids)
 	a, b, c := owedCommit(0), owedCommit(1), owedCommit(2)
 	p := ReviewPlan{Schema: 1, PlanID: "plan-entrance", Author: "coordinator", Basis: "fixture", CWD: "/repo", ReportLanguage: "en", TaskIDs: ids, Batches: []ReviewPlanBatch{{BatchID: "batch", TaskIDs: ids, Base: a, TargetCommit: b, Requirements: archiveRequirements()}, {BatchID: "second", PreviousBatchID: "batch", TaskIDs: ids, Base: b, TargetCommit: c, Requirements: archiveRequirements()}}}
@@ -94,9 +94,9 @@ func TestReviewEntrancesRefineKernels(t *testing.T) {
 		return tryExtendOwed(root, p, ReviewPlanExtension{ReleaseObligation: &ReviewObligationRelease{Kind: releaseRecovery, TaskIDs: ids[:1]}, Decision: "user-decision"})
 	})
 
-	third := owedBatch(p, "third", archiveRequirements(), ids[1])
+	third := owedBatch(p, "third", archiveRequirements(), ids[0])
 	refines(t, root, ids, kernelSteps{
-		members: map[string][]reviewobligation.Event{ids[0]: {reviewobligation.AddBatch{Member: false, Roles: pmqaRoles}}, ids[1]: {reviewobligation.AddBatch{Member: true, Roles: pmqaRoles}}},
+		members: map[string][]reviewobligation.Event{ids[0]: {reviewobligation.AddBatch{Member: true, Roles: pmqaRoles}}},
 
 		plan: extendSteps(reviewplan.Extend{Batch: true}, reviewplan.Admit{Cas: true, BatchOnly: true}, appendFacts(false, false)),
 	}, false, func() error { return tryExtendOwed(root, p, ReviewPlanExtension{Batch: &third}) })
@@ -105,11 +105,11 @@ func TestReviewEntrancesRefineKernels(t *testing.T) {
 	refines(t, root, ids, kernelSteps{plan: extendSteps(reviewplan.Extend{Batch: true}, reviewplan.Admit{Cas: true}, reviewplan.Seal{Cas: true, AllAssigned: true, NoDropOwed: true, GroupCovered: true})}, false, func() error { return tryExtendOwed(root, p, ReviewPlanExtension{Seal: true}) })
 	p = readOwedPlan(t, root, p.PlanID)
 	refines(t, root, ids, kernelSteps{}, true, func() error { return tryExtendOwed(root, p, ReviewPlanExtension{Seal: true}) })
-	extra := owedBatch(p, "extra", archiveRequirements(), ids[1])
+	extra := owedBatch(p, "extra", archiveRequirements(), ids[0])
 	refines(t, root, ids, kernelSteps{}, true, func() error { return tryExtendOwed(root, p, ReviewPlanExtension{Batch: &extra}) })
 
 	fixup := strings.Repeat("e1", 20)
-	advance := ReviewAdvance{PreviousTarget: third.TargetCommit, Target: fixup, Reason: "fixup", Deliveries: map[string]string{fixup: ids[1]}}
+	advance := ReviewAdvance{PreviousTarget: third.TargetCommit, Target: fixup, Reason: "fixup", Deliveries: map[string]string{fixup: ids[0]}}
 	refines(t, root, ids, kernelSteps{}, true, func() error {
 		return AdvanceReviewBatch(root, ReviewBatchAdvance{BatchID: "third", ExpectedRevision: 2, Advance: advance})
 	})
@@ -121,7 +121,7 @@ func TestReviewEntrancesRefineKernels(t *testing.T) {
 
 	refines(t, root, ids, kernelSteps{}, true, func() error { return deadEndDone(t, root, ids[0]) })
 	refines(t, root, ids, kernelSteps{
-		members: map[string][]reviewobligation.Event{ids[0]: {reviewobligation.Close{At: 1, Current: noRoles, Covered: noRoles}}, ids[1]: {reviewobligation.Close{At: 1, Current: pmqaRoles, Covered: pmqaRoles}}},
+		members: map[string][]reviewobligation.Event{ids[0]: {reviewobligation.Close{At: 1, Current: pmqaRoles, Covered: pmqaRoles}}},
 
 		plan: []reviewplan.Event{reviewplan.Run{At: 1}, reviewplan.Aggregate{At: 1, Published: true, Lineage: true, Ledger: true}, closeFacts(1)},
 	}, false, func() error {
@@ -143,11 +143,7 @@ func TestReviewEntrancesRefineKernels(t *testing.T) {
 func TestCycleEntrancesRefineKernels(t *testing.T) {
 	t.Parallel()
 	root := memBoard(t)
-	ids, c := blockedGroup(t, root)
-	refines(t, root, ids[:1], kernelSteps{members: map[string][]reviewobligation.Event{ids[0]: {reviewobligation.Reset{}}}}, false, func() error {
-		recoverMember(t, root, c, ids[0])
-		return nil
-	})
+	ids := []string{gateCard(t, root, "cycle")}
 	p := ReviewPlan{Schema: 1, PlanID: "plan-cycle", Author: "coordinator", Basis: "fixture", CWD: "/repo", ReportLanguage: "en", TaskIDs: ids[:1], Batches: []ReviewPlanBatch{{BatchID: "batch", TaskIDs: ids[:1], Base: "N/A", TargetCommit: "N/A", Requirements: noReviewRequirements()}}}
 	refines(t, root, ids[:1], kernelSteps{
 		members: bothMembers(ids[:1], reviewobligation.Create{}, reviewobligation.AddBatch{Member: true, Roles: noRoles}),
@@ -161,70 +157,6 @@ func TestCycleEntrancesRefineKernels(t *testing.T) {
 		deadEndRebind(t, root, ids[0])
 		return nil
 	})
-}
-
-func TestReleasedRecoveryRefinesKernels(t *testing.T) {
-	t.Parallel()
-	for _, drop := range []string{"dropReleased", "releaseDrop"} {
-		t.Run(drop, func(t *testing.T) {
-			root := memBoard(t)
-			id := recoveredWithoutPlan(t, root)
-			ids := []string{id}
-			p := ReviewPlan{Schema: 1, PlanID: "refinement-plan", Author: "fixture", Basis: "released recovery correspondence", CWD: "/repo", ReportLanguage: "en", TaskIDs: ids, Batches: []ReviewPlanBatch{{BatchID: "batch", TaskIDs: ids, Base: owedCommit(0), TargetCommit: owedCommit(1), Requirements: noReviewRequirements()}}}
-			refines(t, root, ids, kernelSteps{
-				members: bothMembers(ids, reviewobligation.Create{}, reviewobligation.AddBatch{Member: true, Roles: noRoles}),
-				plan:    []reviewplan.Event{reviewplan.Create{Batches: 1, CoversAll: true, Chain: true, NoUnplannedRuns: true, MembersFree: true, GroupFree: true, GroupCovered: true}},
-			}, false, func() error { return CreateReviewPlan(root, p) })
-			refines(t, root, ids, kernelSteps{members: bothMembers(ids, reviewobligation.Close{At: 0, Current: noRoles, Covered: noRoles}), plan: []reviewplan.Event{reviewplan.Aggregate{At: 0, Published: true, Lineage: true, Ledger: true}, closeFacts(0)}}, false, func() error {
-				_, err := deadEndClose(t, root, "batch", map[string]ReviewRoleConclusion{}, nil)
-				return err
-			})
-			p = readOwedPlan(t, root, p.PlanID)
-			refines(t, root, ids, kernelSteps{
-				members: bothMembers(ids, reviewobligation.ReleaseRecovery{}),
-				plan:    extendSteps(reviewplan.Extend{Release: true, Decision: true}, reviewplan.Admit{Cas: true, OtherOp: true}, reviewplan.Release{Cas: true, Decision: true, Members: true, Accepted: true}),
-			}, false, func() error {
-				return tryExtendOwed(root, p, ReviewPlanExtension{ReleaseObligation: &ReviewObligationRelease{Kind: releaseRecovery, TaskIDs: ids}, Decision: "release-no-role-recovery"})
-			})
-			p = readOwedPlan(t, root, p.PlanID)
-			refines(t, root, ids, kernelSteps{}, true, func() error {
-				return tryExtendOwed(root, p, ReviewPlanExtension{ReleaseObligation: &ReviewObligationRelease{Kind: releaseRecovery, TaskIDs: ids}, Decision: "again"})
-			})
-			tail := owedBatch(p, "required-tail", archiveRequirements(), id)
-			refines(t, root, ids, kernelSteps{members: bothMembers(ids, reviewobligation.AddBatch{Member: true, Roles: pmqaRoles}), plan: extendSteps(reviewplan.Extend{Batch: true}, reviewplan.Admit{Cas: true, BatchOnly: true}, appendFacts(false, false))}, false, func() error { return tryExtendOwed(root, p, ReviewPlanExtension{Batch: &tail}) })
-			p = readOwedPlan(t, root, p.PlanID)
-			x := ReviewPlanExtension{DropBatches: []string{"required-tail"}}
-			shape := reviewplan.Extend{Drop: true}
-			if drop == "dropReleased" {
-				x.Decision, shape.Decision = "release-dropped-review-only", true
-			}
-			refines(t, root, ids, kernelSteps{members: bothMembers(ids, reviewobligation.Drop{Keep: 1, Decision: x.Decision != ""}), plan: extendSteps(shape, reviewplan.Admit{Cas: true, OtherOp: true}, reviewplan.Drop{N: 1, Cas: true, Trailing: true, GroupFree: true, NoUnplannedRuns: true})}, false, func() error { return tryExtendOwed(root, p, x) })
-			p = readOwedPlan(t, root, p.PlanID)
-			if drop == "releaseDrop" {
-				refines(t, root, ids, kernelSteps{
-					members: bothMembers(ids, reviewobligation.ReleaseDrop{}),
-					plan:    extendSteps(reviewplan.Extend{Release: true, Decision: true}, reviewplan.Admit{Cas: true, OtherOp: true}, reviewplan.Release{Cas: true, Decision: true, Members: true, Accepted: true}),
-				}, false, func() error { p = releaseDrop(t, root, p, ids); return nil })
-			}
-			p = extendOwed(t, root, p, ReviewPlanExtension{Seal: true})
-			record, ok := recoveryRecord(t, root, id)
-			testassert.False(t, !ok || record.PlanID != "" || record.ReleaseDecision == "" || !slices.Equal(record.Roles, []string{"PMQA"}), "no-plan recovery history lost: %+v", record)
-
-			progress, err := ReviewTaskProgress(root, id)
-			testassert.False(t, err != nil || !slices.Contains(progress.Pending, "recovery-role:"+id+"/PMQA"), "missing production debt: %+v %v", progress, err)
-
-			snap := snapshotKernels(t, root, 0, id)
-			params := reviewobligation.Params{MaxBatch: snap.bound}
-			testassert.False(t, testassert.OkOf(reviewobligation.Step(snap.members[id], reviewobligation.Done{PlanClear: true}, params)), "kernel allowed completion despite the revived recovery debt")
-
-			refines(t, root, ids, kernelSteps{}, true, func() error {
-				err := deadEndDone(t, root, id)
-				testassert.False(t, err != nil && !strings.Contains(err.Error(), "recovery-review:"+id), "done refused for another reason: %v", err)
-
-				return err
-			})
-		})
-	}
 }
 
 func TestResolutionAndSyncRefineKernels(t *testing.T) {

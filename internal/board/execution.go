@@ -150,7 +150,7 @@ func normalizeRecord(r *ExecutionRecord) error {
 			r.Status = ExecutionRunning
 		}
 	default:
-		return coordinatorError("start attempt identity")
+		return recordConflict("start attempt identity")
 	}
 	return nil
 }
@@ -188,12 +188,12 @@ func readExecutionRecord(tx *Transaction, task string) (a ExecutionRecord, exist
 			return a, false, e
 		}
 		if len(entries) != 0 {
-			return a, false, coordinatorError("start pointer missing with retained originals")
+			return a, false, recordConflict("start pointer missing with retained originals")
 		}
 		return a, false, nil
 	}
 	if !validRecord(a, task) {
-		return a, true, coordinatorError("start attempt identity")
+		return a, true, recordConflict("start attempt identity")
 	}
 	first := firstOriginal(a.Kind)
 	original, ok, e := readRecordJSON(tx, executionPath(task, a.ID, first))
@@ -201,18 +201,18 @@ func readExecutionRecord(tx *Transaction, task string) (a ExecutionRecord, exist
 		return a, true, e
 	}
 	if !ok || !sameRecordIdentity(original, a) {
-		return a, true, coordinatorError("start attempt original")
+		return a, true, recordConflict("start attempt original")
 	}
 	if a.Status == ExecutionPending {
 		if a.FinishedRevision != 0 {
-			return a, true, coordinatorError("pending start result")
+			return a, true, recordConflict("pending start result")
 		}
 		return a, true, nil
 	}
 	name := statusOriginal(a.Status)
 	if name == first {
 		if original.Status != a.Status {
-			return a, true, coordinatorError("start result original")
+			return a, true, recordConflict("start result original")
 		}
 		return a, true, nil
 	}
@@ -221,7 +221,7 @@ func readExecutionRecord(tx *Transaction, task string) (a ExecutionRecord, exist
 		return a, true, e
 	}
 	if !ok || !sameRecordIdentity(result, a) || result.Status != a.Status || a.FinishedRevision < a.Revision {
-		return a, true, coordinatorError("start result original")
+		return a, true, recordConflict("start result original")
 	}
 	return a, true, nil
 }
@@ -231,7 +231,7 @@ func putRecordOriginal(tx *Transaction, a ExecutionRecord, name string) error {
 	if _, ok, err := tx.ReadGroup(taskStartGroup, path); err != nil {
 		return err
 	} else if ok {
-		return coordinatorError("immutable start original")
+		return recordConflict("immutable start original")
 	}
 	if err := tx.PutGroup(taskStartGroup, path, reviewJSON(a)); err != nil {
 		return err
@@ -244,7 +244,7 @@ func putRetiredOriginal(tx *Transaction, a ExecutionRecord, name string) error {
 	if _, ok, err := tx.ReadGroup(taskStartGroup, path); err != nil {
 		return err
 	} else if ok {
-		return coordinatorError("immutable start original")
+		return recordConflict("immutable start original")
 	}
 	return tx.PutGroup(taskStartGroup, path, reviewJSON(a))
 }
@@ -296,7 +296,7 @@ func readTransitions(tx *Transaction, task string) ([]ExecutionTransition, error
 		name, ok := strings.CutSuffix(entry.Name, ".json")
 		seq, e := strconv.ParseUint(name, 10, 64)
 		if !ok || e != nil || seq == 0 {
-			return nil, coordinatorError("execution transition name")
+			return nil, recordConflict("execution transition name")
 		}
 		seqs = append(seqs, seq)
 	}
@@ -309,13 +309,13 @@ func readTransitions(tx *Transaction, task string) ([]ExecutionTransition, error
 		}
 		var t ExecutionTransition
 		if !ok {
-			return nil, coordinatorError("execution transition missing")
+			return nil, recordConflict("execution transition missing")
 		}
 		if e = DecodeReviewJSON(b, &t); e != nil {
 			return nil, e
 		}
 		if t.Schema != transitionSchema || t.Seq != seq || t.TaskID != task || !validTransitionKind(t.Kind) || t.ToRecord == "" || i > 0 && seq != seqs[i-1]+1 {
-			return nil, coordinatorError("execution transition sequence")
+			return nil, recordConflict("execution transition sequence")
 		}
 		result = append(result, t)
 	}
@@ -337,7 +337,7 @@ func putTransition(tx *Transaction, l *executionLedger, t ExecutionTransition) e
 	if _, ok, err := tx.ReadGroup(taskStartGroup, path); err != nil {
 		return err
 	} else if ok {
-		return coordinatorError("immutable execution transition")
+		return recordConflict("immutable execution transition")
 	}
 	if err := tx.PutGroup(taskStartGroup, path, reviewJSON(t)); err != nil {
 		return err
@@ -405,7 +405,7 @@ func readExecutionLedger(tx *Transaction, s Snapshot) (executionLedger, error) {
 		return l, err
 	}
 	if len(stored) > 0 && stored[0].Seq != uint64(len(prefix))+1 {
-		return l, coordinatorError("execution transition sequence")
+		return l, recordConflict("execution transition sequence")
 	}
 	l.chain = append(prefix, stored...)
 	l.synthesized = len(prefix)
@@ -422,10 +422,10 @@ func verifyChain(l executionLedger) error {
 		}
 		p := l.chain[i-1]
 		if t.Seq != p.Seq+1 || t.FromCycle != p.ToCycle || t.FromRecord != p.ToRecord {
-			return coordinatorError("execution chain broken")
+			return recordConflict("execution chain broken")
 		}
 		if i > l.synthesized && (t.OldOwner != p.NewOwner || t.OldSession != p.NewSession || t.OldWindow != p.NewWindow) {
-			return coordinatorError("execution chain broken")
+			return recordConflict("execution chain broken")
 		}
 	}
 	return nil
@@ -436,7 +436,7 @@ func (l executionLedger) assertCard(s Snapshot) error {
 	cycle := planCycle(s)
 	if !ok {
 		if cycle != emptyCycle(l.task) || l.current != nil || s.Entry.State == "working" || s.Entry.State == "review" {
-			return coordinatorError("member execution cycle changed without first-start facts: " + l.task)
+			return recordConflict("member execution cycle changed without first-start facts: " + l.task)
 		}
 		return nil
 	}
@@ -449,12 +449,12 @@ func (l executionLedger) assertCard(s Snapshot) error {
 	}
 	if unrecorded {
 		if l.current != nil && l.current.StartUnfinished() {
-			return coordinatorError("pending start facts changed")
+			return recordConflict("pending start facts changed")
 		}
 		return missingHandoffError()
 	}
 	if l.current != nil && (s.Entry.State == "todo" || s.Entry.State == "backlog") && !l.current.ExecutionTerminal() {
-		return coordinatorError("member execution cycle changed without first-start facts: " + l.task)
+		return recordConflict("member execution cycle changed without first-start facts: " + l.task)
 	}
 	return nil
 }
@@ -537,10 +537,10 @@ func stageExecutionMove(tx *Transaction, s Snapshot, target, text string, o Move
 	}
 	var refusal error
 	if s.Entry.State != "review" && l.current != nil && len(l.chain) > l.synthesized && (!l.current.ExecutionTerminal() || s.Revision < l.current.FinishedRevision) {
-		refusal = coordinatorError("unfinished or confirmed prior start")
+		refusal = recordConflict("unfinished or confirmed prior start")
 	}
 	if r.Kind == ExecutionStart && r.Owner == "" {
-		refusal = firstError(refusal, coordinatorError("start owner required"))
+		refusal = firstError(refusal, recordConflict("start owner required"))
 	}
 	var event executionledger.Event
 	switch {
@@ -556,7 +556,7 @@ func stageExecutionMove(tx *Transaction, s Snapshot, target, text string, o Move
 		event = executionledger.Claim{At: k.at(s.Revision), Owner: o.Owner != "", Decision: strings.TrimSpace(o.Decision) != "", Released: released, Chain: refusal == nil}
 	}
 	if !k.step(event) {
-		return firstError(refusal, coordinatorError("execution claim refused"))
+		return firstError(refusal, recordConflict("execution claim refused"))
 	}
 	if err := putRecordOriginal(tx, r, name); err != nil {
 		return err
@@ -582,7 +582,7 @@ func stageExecutionRollback(tx *Transaction, s Snapshot, text, state, reason str
 	}
 	var refusal error
 	if cur.Cycle != planCycle(s) || s.Revision < cur.Revision || cur.Kind == ExecutionStart && state != "todo" {
-		refusal = coordinatorError("start rollback binding")
+		refusal = recordConflict("start rollback binding")
 	}
 	event := executionledger.Rollback{Fence: k.fence(l, s, fence), At: k.at(s.Revision), Launcher: fence.launcher, ToTodo: state == "todo"}
 	var replaced ExecutionRecord
@@ -599,13 +599,13 @@ func stageExecutionRollback(tx *Transaction, s Snapshot, text, state, reason str
 			}
 		}
 		if !ok || status == "" {
-			refusal = firstError(refusal, coordinatorError("start rollback binding"))
+			refusal = firstError(refusal, recordConflict("start rollback binding"))
 		} else {
 			event.RestoredKind, event.RestoredStatus = kernelKinds[replaced.Kind], kernelStatuses[status]
 		}
 	}
 	if !k.step(event) {
-		return firstError(refusal, coordinatorError("start rollback binding"))
+		return firstError(refusal, recordConflict("start rollback binding"))
 	}
 	rolled := *cur
 	rolled.Failure = reason
@@ -639,7 +639,7 @@ func stageWindowRestore(tx *Transaction, s Snapshot, text string, l *executionLe
 		return err
 	}
 	if !accepted {
-		return coordinatorError("start rollback binding")
+		return recordConflict("start rollback binding")
 	}
 	if before == after {
 		return nil

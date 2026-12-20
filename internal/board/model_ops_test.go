@@ -4,10 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
-	"slices"
 	"strings"
-	"time"
 )
 
 const (
@@ -28,7 +25,7 @@ type modelOp struct {
 	apply    func(w *modelWorld, m *modelMember, f *modelFacts) error
 }
 
-var modelAfterAbandon = []string{modelTailOp, "C.reconcile", "T.archive", "T.trash", "R.withdraw", "H.recover"}
+var modelAfterAbandon = []string{modelTailOp, "T.archive", "T.trash", "R.withdraw"}
 
 func modelInState(states ...string) func(*modelFacts, int) bool {
 	return func(f *modelFacts, i int) bool {
@@ -79,10 +76,6 @@ func modelUnresolve(w *modelWorld, m *modelMember, entry Entry, cause string) er
 	return nil
 }
 
-func modelUnfinished(f *modelFacts, i int) bool {
-	return f.world.members[i].launcher == nil && f.attempts[i].StartUnfinished()
-}
-
 func (m *modelMember) adoptable() bool { return m.executor && !m.unproven }
 
 func modelAdopt(w *modelWorld, m *modelMember) error {
@@ -112,7 +105,7 @@ func modelLifecycleOps() []modelOp {
 				if err != nil {
 					return err
 				}
-				m.launcher = &modelCursor{state: moved.State, revision: moved.Version.revision, auth: moved.Version.authorization, fence: moved.Version.fence}
+				m.launcher = &modelCursor{state: moved.State, revision: moved.Version.revision, fence: moved.Version.fence}
 				m.executor, m.unproven, m.self, m.original, m.stranded = true, false, false, s.Text, ""
 				return nil
 			}},
@@ -186,7 +179,7 @@ func modelLifecycleOps() []modelOp {
 				if err != nil {
 					return err
 				}
-				return UpdateDocument(w.root, m.id, UpdateOptions{Document: "spec.md", Text: strings.TrimRight(s.Text, "\n") + "\n\n- progress\n", ExpectedRevision: s.Revision, Authorization: authFrom(s.Text)})
+				return UpdateDocument(w.root, m.id, UpdateOptions{Document: "spec.md", Text: strings.TrimRight(s.Text, "\n") + "\n\n- progress\n", ExpectedRevision: s.Revision})
 			}},
 		{name: "X.done", cli: "kander move <id> done --result completed, with no dispatch",
 			guard: func(f *modelFacts, i int) bool {
@@ -216,26 +209,6 @@ func modelLifecycleOps() []modelOp {
 		{name: "H.takeover", cli: "kander resume --agent <agent> --message ... <id>",
 			guard: modelInState("working"),
 			apply: func(w *modelWorld, m *modelMember, _ *modelFacts) error { return modelTakeover(w, m) }},
-		{name: "H.takeoverBound", cli: "kander resume --agent <agent> --dispatch-id <id>: ReauthorizeDispatch, then the takeover metadata",
-			guard: func(f *modelFacts, i int) bool {
-				return f.cards[i].Entry.State == "working" && f.bound[i] != nil && !f.world.members[i].executor
-			},
-			apply: func(w *modelWorld, m *modelMember, f *modelFacts) error {
-				s, err := w.snapshot(m)
-				if err != nil {
-					return err
-				}
-				d := f.bound[f.index(m)]
-				if d.State == DispatchAccepted {
-					_, err = ReauthorizeDispatch(w.root, m.id, d.Input.ID, d.Revision, modelStopped(s))
-				} else {
-					_, err = ReauthorizeDispatch(w.root, m.id, d.Input.ID, d.Revision)
-				}
-				if err != nil {
-					return err
-				}
-				return modelTakeover(w, m)
-			}},
 		{name: "H.claim", cli: "kander move <id> working --owner <agent>",
 			guard: modelInState("todo"),
 			apply: func(w *modelWorld, m *modelMember, _ *modelFacts) error {
@@ -253,18 +226,6 @@ func modelLifecycleOps() []modelOp {
 			guard: modelInState("review"),
 			apply: func(w *modelWorld, m *modelMember, _ *modelFacts) error {
 				return modelClaim(w, m, MoveOptions{Owner: modelTaker, Decision: "model-decision"})
-			}},
-		{name: "H.return", cli: "self-executed group: kander move <id> working",
-			guard: func(f *modelFacts, i int) bool {
-				return f.world.members[i].self && f.cards[i].Entry.State == "review" && f.bound[i] == nil
-			},
-			apply: func(w *modelWorld, m *modelMember, _ *modelFacts) error {
-				s, err := w.snapshot(m)
-				if err != nil {
-					return err
-				}
-				_, err = MoveEntry(s.Entry, w.root, "working")
-				return err
 			}},
 		{name: "T.archive", cli: "kander move <id> archived --result ... --reason ... --decision ...", abandons: true, narrows: modelAfterAbandon,
 			guard: modelInState("backlog", "todo", "working", "review", "done"),
@@ -295,17 +256,6 @@ func modelLifecycleOps() []modelOp {
 					m.executor, m.self = false, false
 				}
 				return err
-			}},
-		{name: "U.regroup", cli: "kander update <id> --document spec.md --contract-decision-file <f>: rewrite TASK_GROUP; a checkpoint refuses it",
-			guard: func(f *modelFacts, i int) bool {
-				return f.world.group && !f.review.planned() && f.bound[i] == nil && f.cards[i].Entry.State != "archived"
-			},
-			apply: func(w *modelWorld, m *modelMember, _ *modelFacts) error {
-				s, err := w.snapshot(m)
-				if err != nil {
-					return err
-				}
-				return modelRegroup(w, m, s)
 			}},
 		{name: modelTailOp, cli: "the completion tail of one card, ending in kander move <id> done",
 			guard: func(f *modelFacts, i int) bool {
@@ -354,39 +304,7 @@ func modelLifecycleOps() []modelOp {
 					return err
 				})
 			}},
-		{name: "H.recover", cli: "kander coordinator recover <request.json>",
-			guard: func(f *modelFacts, i int) bool { return f.review.planned() && modelRecoverable(f, i) },
-			apply: func(w *modelWorld, m *modelMember, _ *modelFacts) error { return w.recoverMember(m) }},
-		{name: "H.recoverNoPlan", cli: "kander coordinator recover <request.json>: a member with no review plan",
-			guard: func(f *modelFacts, i int) bool { return !f.review.planned() && modelRecoverable(f, i) },
-			apply: func(w *modelWorld, m *modelMember, _ *modelFacts) error { return w.recoverMember(m) }},
-		{name: "C.reconcile", cli: "kander coordinator reconcile <observations.json>", shared: true,
-			guard: func(f *modelFacts, _ int) bool { return f.ckpt != nil },
-			apply: func(w *modelWorld, _ *modelMember, _ *modelFacts) error { return w.reconcile() }},
-		{name: "C.gitRejected", cli: "kander coordinator reconcile, after the Git facts of a wrap-up stopped holding", shared: true,
-			guard: func(f *modelFacts, _ int) bool {
-				return f.ckpt != nil && slices.ContainsFunc(f.bound, func(d *Dispatch) bool { return d != nil && d.Input.Kind == "wrap-up" })
-			},
-			apply: func(w *modelWorld, _ *modelMember, _ *modelFacts) error {
-				return w.reconcileWith(func(context.Context, CoordinatorGitFacts) error {
-					return errors.New("integration left the target branch")
-				})
-			}},
-		{name: "C.claim", cli: "kander coordinator claim <claim.json>: a new coordinator session fences the old one", shared: true,
-			guard: func(f *modelFacts, _ int) bool { return f.ckpt != nil },
-			apply: func(w *modelWorld, _ *modelMember, f *modelFacts) error {
-				_, err := ClaimCoordinator(context.Background(), w.root, CoordinatorClaim{GroupID: coordinatorGroup, ExpectedRevision: f.ckpt.Revision, ExpectedEpoch: f.ckpt.Authority.Epoch, Owner: "coordinator", Token: w.nextID("session"), Basis: "model recovery", Members: checkpointIDs(*f.ckpt)})
-				return err
-			}},
 	}
-}
-
-func modelRegroup(w *modelWorld, m *modelMember, s Snapshot) error {
-	text, err := setMetadata(s.Text, FieldTaskGroup, "20261030-model-other-group")
-	if err != nil {
-		return modelInfra(err)
-	}
-	return UpdateDocument(w.root, m.id, UpdateOptions{Document: "spec.md", Text: text, ExpectedRevision: s.Revision, ContractDecision: "model group change", Authorization: authFrom(s.Text)})
 }
 
 func modelTakeover(w *modelWorld, m *modelMember) error {
@@ -419,10 +337,6 @@ func modelClaim(w *modelWorld, m *modelMember, o MoveOptions) error {
 	return nil
 }
 
-func modelStopped(s Snapshot) WrapUpExitEvidence {
-	return WrapUpExitEvidence{Outcome: "stopped", CardRevision: s.Revision, Session: MetadataFrom(s.Text, FieldSession), Window: MetadataFrom(s.Text, FieldWindow), Owner: MetadataFrom(s.Text, FieldOwner), StartedAt: MetadataFrom(s.Text, FieldStartedAt), ObservedAt: time.Now().UTC()}
-}
-
 func (f *modelFacts) index(m *modelMember) int {
 	for i, member := range f.world.members {
 		if member.id == m.id {
@@ -432,95 +346,7 @@ func (f *modelFacts) index(m *modelMember) int {
 	return -1
 }
 
-func modelDispatchOps() []modelOp {
-	prepare := func(name, cli string, build func(w *modelWorld, m *modelMember) (DispatchInput, error), guard func(*modelFacts, int) bool) modelOp {
-		return modelOp{name: name, cli: cli,
-			guard: func(f *modelFacts, i int) bool {
-				if state := f.cards[i].Entry.State; state != "working" && state != "review" {
-					return false
-				}
-				return (f.bound[i] == nil || coordinatorDispatchTerminal(f.bound[i].State)) && guard(f, i)
-			},
-			apply: func(w *modelWorld, m *modelMember, _ *modelFacts) error {
-				in, err := build(w, m)
-				if err != nil {
-					return err
-				}
-				_, err = PrepareDispatch(w.root, in)
-				return err
-			}}
-	}
-	active := func(f *modelFacts, i int) bool {
-		return f.bound[i] != nil && !coordinatorDispatchTerminal(f.bound[i].State)
-	}
-	end := func(state DispatchState) func(*modelWorld, *modelMember, *modelFacts) error {
-		return func(w *modelWorld, m *modelMember, f *modelFacts) error {
-			d := f.bound[f.index(m)]
-			return EndDispatch(w.root, m.id, d.Input.ID, d.Revision, state, "model", "model-decision")
-		}
-	}
-	return []modelOp{
-		prepare("D.prepareSync", "kander dispatch prepare (sync)", func(w *modelWorld, m *modelMember) (DispatchInput, error) {
-			return w.dispatchInput(m, "sync", modelCommit(1)), nil
-		}, func(*modelFacts, int) bool { return true }),
-		prepare("D.prepareFix", "kander dispatch prepare (fix)", (*modelWorld).fixInput, func(f *modelFacts, i int) bool {
-			_, _, ok := f.review.fixTarget(f.world.members[i].id)
-			return ok
-		}),
-		prepare("D.prepareWrapUp", "kander dispatch prepare (wrap-up)", (*modelWorld).wrapUpInput, func(f *modelFacts, i int) bool {
-			return f.review.closedFor(f.world.members[i].id)
-		}),
-		{name: "D.accept", cli: "executor: kander move <id> working --dispatch-id <id> --execution-epoch <n>",
-			guard: func(f *modelFacts, i int) bool {
-				return active(f, i) && f.bound[i].State == DispatchPrepared
-			},
-			apply: func(w *modelWorld, m *modelMember, f *modelFacts) error {
-				return w.acceptDispatch(m, f.bound[f.index(m)])
-			}},
-		{name: "D.complete", cli: "executor: kander move <id> review|done --dispatch-id <id> --execution-epoch <n> --delivery-commit <sha>",
-			guard: func(f *modelFacts, i int) bool {
-				return active(f, i) && f.bound[i].State == DispatchAccepted && modelLive(f, i)
-			},
-			apply: func(w *modelWorld, m *modelMember, f *modelFacts) error {
-				return w.completeDispatch(m, f.bound[f.index(m)])
-			}},
-		{name: "D.fail", cli: "kander dispatch fail <id> <dispatch> <revision> <reason>", guard: active, apply: end(DispatchFailed)},
-		{name: "D.cancel", cli: "kander dispatch cancel <id> <dispatch> <revision> <reason>", guard: active, apply: end(DispatchCancelled)},
-		{name: "D.settle", cli: "kander dispatch settle <id> <dispatch> <revision>",
-			guard: func(f *modelFacts, i int) bool {
-				state := f.cards[i].Entry.State
-				return f.bound[i] != nil && f.bound[i].State == DispatchCompleted && (state == "working" || state == "review")
-			},
-			apply: func(w *modelWorld, m *modelMember, f *modelFacts) error {
-				d := f.bound[f.index(m)]
-				return SettleDispatch(w.root, m.id, d.Input.ID, d.Revision)
-			}},
-		{name: "D.authorizeWrapUp", cli: "kander dispatch authorize-wrap-up <request.json>",
-			guard: func(f *modelFacts, i int) bool {
-				d := f.bound[i]
-				return active(f, i) && d.Input.Kind == "wrap-up" && d.WrapUpAuthority == nil && !f.world.members[i].executor
-			},
-			apply: func(w *modelWorld, m *modelMember, f *modelFacts) error {
-				s, err := w.snapshot(m)
-				if err != nil {
-					return err
-				}
-				d := f.bound[f.index(m)]
-				if _, err = AuthorizeDispatchWrapUp(w.root, m.id, d.Input.ID, d.Revision, "coordinator", "executor stopped", modelStopped(s)); err != nil {
-					return err
-				}
-				m.self = true
-				return nil
-			}},
-	}
-}
-
 func modelCommit(n int) string { return strings.Repeat(fmt.Sprintf("%x", 0xa+n), 40) }
-
-func (w *modelWorld) dispatchInput(m *modelMember, kind, base string) DispatchInput {
-	created, confirm := modelDispatchWindow()
-	return DispatchInput{ID: w.nextID("dispatch"), TaskID: m.id, Kind: kind, Message: "model dispatch", Base: base, CreatedAt: created, ConfirmBy: confirm}
-}
 
 func (r modelReviewFacts) fixTarget(task string) (modelBatchFacts, modelRunFacts, bool) {
 	for _, b := range r.batches {
@@ -538,83 +364,6 @@ func (r modelReviewFacts) fixTarget(task string) (modelBatchFacts, modelRunFacts
 	return modelBatchFacts{}, modelRunFacts{}, false
 }
 
-func (r modelReviewFacts) closedFor(task string) bool {
-	seen := false
-	for _, b := range r.batches {
-		if containsID(b.members, task) {
-			if !b.closed {
-				return false
-			}
-			seen = true
-		}
-	}
-	return seen
-}
-
-func (w *modelWorld) fixInput(m *modelMember) (DispatchInput, error) {
-	review, err := w.readReview()
-	if err != nil {
-		return DispatchInput{}, err
-	}
-	b, run, ok := review.fixTarget(m.id)
-	if !ok {
-		return DispatchInput{}, reviewError("no assigned finding")
-	}
-	in := w.dispatchInput(m, "fix", b.target)
-	binding := &DispatchFixBinding{BatchID: b.id}
-	for _, finding := range run.findings {
-		if containsID(run.assigned[finding], m.id) {
-			binding.Findings = append(binding.Findings, DispatchFindingReference{FindingRef: FindingRef{run.id, finding}, PreviousRunID: run.previous})
-		}
-	}
-	for _, r := range run.records {
-		if r.TaskID == m.id {
-			binding.Authors = append(binding.Authors, DispatchAuthorReference{Finding: FindingRef{run.id, r.FindingID}, RecordID: r.RecordID, Author: r.Author, Artifact: ArtifactReference{m.id, dispositionPath(r)}})
-		}
-	}
-	in.Evidence.Fix = binding
-	return in, nil
-}
-
-func (w *modelWorld) wrapUpInput(m *modelMember) (DispatchInput, error) {
-	reviewRange, err := DispatchReviewRange(w.root, m.id)
-	if err != nil {
-		return DispatchInput{}, err
-	}
-	in := w.dispatchInput(m, "wrap-up", reviewRange.Descendant)
-	in.Evidence.WrapUp = &DispatchWrapUpBinding{Artifact: ArtifactReference{m.id, dispatchPath(in.ID, "integration")}, Git: DispatchIntegration{DispatchID: in.ID, TaskID: m.id, CWD: w.root, SourceCommit: in.Base, ReviewTarget: in.Base, ReviewBase: reviewRange.Ancestor, TargetCommit: in.Base, TargetRef: "refs/heads/develop", Author: "coordinator", Basis: "structural model; no Git verification claimed", VerifiedAt: time.Now().UTC()}}
-	return in, nil
-}
-
-func (w *modelWorld) acceptDispatch(m *modelMember, d *Dispatch) error {
-	s, err := w.snapshot(m)
-	if err != nil {
-		return err
-	}
-	_, err = MoveWithOptions(s.Entry, w.root, "working", MoveOptions{Authorization: d.Authorization})
-	return err
-}
-
-func (w *modelWorld) completeDispatch(m *modelMember, d *Dispatch) error {
-	if d.Input.Kind == "wrap-up" {
-		if err := w.writeSummary(m); err != nil {
-			return err
-		}
-		s, err := w.snapshot(m)
-		if err != nil {
-			return err
-		}
-		_, err = MoveWithOptions(s.Entry, w.root, "done", MoveOptions{Authorization: d.Authorization, DeliveryCommit: d.Input.Base, Result: "completed"})
-		return err
-	}
-	s, err := w.snapshot(m)
-	if err != nil {
-		return err
-	}
-	_, err = MoveWithOptions(s.Entry, w.root, "review", MoveOptions{Authorization: d.Authorization, DeliveryCommit: w.nextCommit()})
-	return err
-}
-
 func (w *modelWorld) plainDone(m *modelMember) error {
 	if err := w.settleReview(m); err != nil {
 		return err
@@ -630,37 +379,6 @@ func (w *modelWorld) plainDone(m *modelMember) error {
 	return err
 }
 
-func (w *modelWorld) nextRoundInput(m *modelMember) (DispatchInput, error) {
-	review, err := w.readReview()
-	if err != nil {
-		return DispatchInput{}, err
-	}
-	if b, ok := review.openFor(m.id); ok {
-		assignedAny := false
-		for _, r := range b.runs {
-			if r.assigned != nil {
-				continue
-			}
-			if err := w.assign(r, b.id, m.id); err != nil {
-				return DispatchInput{}, err
-			}
-			assignedAny = true
-		}
-		if assignedAny {
-			if review, err = w.readReview(); err != nil {
-				return DispatchInput{}, err
-			}
-		}
-	}
-	if _, _, owes := review.fixTarget(m.id); owes {
-		return w.fixInput(m)
-	}
-	if err := w.settleReview(m); err != nil {
-		return DispatchInput{}, err
-	}
-	return w.wrapUpInput(m)
-}
-
 func (w *modelWorld) writeSummary(m *modelMember) error {
 	s, err := w.snapshot(m)
 	if err != nil {
@@ -670,13 +388,7 @@ func (w *modelWorld) writeSummary(m *modelMember) error {
 	if text == s.Text {
 		return nil
 	}
-	return UpdateDocument(w.root, m.id, UpdateOptions{Document: "spec.md", Text: text, ExpectedRevision: s.Revision, Authorization: authFrom(s.Text)})
-}
-
-func modelRecoverable(f *modelFacts, i int) bool {
-	state := f.cards[i].Entry.State
-	live := state == "working" || state == "review"
-	return f.blocked(i) && (!live || f.bound[i] == nil && f.attempts[i].Status != ExecutionPending && !f.world.members[i].adoptable())
+	return UpdateDocument(w.root, m.id, UpdateOptions{Document: "spec.md", Text: text, ExpectedRevision: s.Revision})
 }
 
 func (w *modelWorld) memberAttempt(m *modelMember) (ExecutionRecord, error) {
@@ -703,109 +415,12 @@ func (w *modelWorld) memberLedger(s Snapshot) (executionLedger, error) {
 	return l, modelInfra(err)
 }
 
-func (w *modelWorld) unblock(m *modelMember) error {
-	if !w.group {
-		return nil
-	}
-	ckpt, err := w.checkpoint()
-	if err != nil || ckpt == nil || ckpt.Members[m.id].Blocked == nil {
-		return err
-	}
-	if err = w.reconcile(); err != nil {
-		return err
-	}
-	ckpt, err = w.checkpoint()
-	if err != nil || ckpt == nil || ckpt.Members[m.id].Blocked == nil {
-		return err
-	}
-	s, err := w.snapshot(m)
-	if err != nil {
-		return err
-	}
-	if !modelTerminal(s.Entry.State) {
-		if a := authFrom(s.Text); a.DispatchID != "" {
-			d, err := ReadDispatch(w.root, m.id, a.DispatchID)
-			if err != nil {
-				return modelInfra(err)
-			}
-			if d.State == DispatchCompleted {
-				err = SettleDispatch(w.root, m.id, d.Input.ID, d.Revision)
-			} else {
-				err = EndDispatch(w.root, m.id, d.Input.ID, d.Revision, DispatchCancelled, "model", "model-decision")
-			}
-			if err != nil {
-				return err
-			}
-		}
-		attempt, err := w.memberAttempt(m)
-		if err != nil {
-			return err
-		}
-		if attempt.Status == ExecutionPending {
-			if err = modelTakeover(w, m); err != nil {
-				return err
-			}
-		}
-	}
-	return w.recoverMember(m)
-}
-
-func (w *modelWorld) recoverMember(m *modelMember) error {
-	c, err := w.checkpoint()
-	if err != nil {
-		return err
-	}
-	s, err := w.snapshot(m)
-	if err != nil {
-		return err
-	}
-	_, err = RecoverCoordinator(context.Background(), w.root, CoordinatorRecover{GroupID: c.GroupID, Member: m.id, ExpectedRevision: c.Revision, ExpectedEpoch: c.Authority.Epoch, Decision: "model-decision", Reason: "model recovery"}, s.Revision)
-	if err != nil {
-		return err
-	}
-	if !modelTerminal(s.Entry.State) {
-		m.launcher, m.executor, m.unproven, m.self, m.stranded = nil, false, false, false, ""
-		return w.oweRecovery(m)
-	}
-	return nil
-}
-
-func (w *modelWorld) planOf(id string) (ReviewPlan, bool, error) {
-	for _, name := range w.plans {
-		p, err := ReadReviewPlan(w.root, name)
-		if err != nil {
-			continue
-		}
-		if containsID(p.TaskIDs, id) {
-			return p, true, nil
-		}
-	}
-	return ReviewPlan{}, false, nil
-}
-
 func modelBatchIDs(batches []ReviewPlanBatch) []string {
 	ids := make([]string, 0, len(batches))
 	for _, b := range batches {
 		ids = append(ids, b.BatchID)
 	}
 	return ids
-}
-
-func (w *modelWorld) oweRecovery(m *modelMember) error {
-	p, planned, err := w.planOf(m.id)
-	if err != nil {
-		return err
-	}
-	item := "recovery-review:" + m.id
-	required := slices.ContainsFunc(p.Batches, func(b ReviewPlanBatch) bool {
-		return slices.Contains(slices.Collect(maps.Values(b.Requirements)), "required")
-	})
-	earlier := slices.ContainsFunc(m.debts, func(d modelDebt) bool { return d.item == item })
-	if planned && !required && !m.dropped && !earlier {
-		return nil
-	}
-	m.debts = append(slices.DeleteFunc(m.debts, func(d modelDebt) bool { return d.item == item }), modelDebt{item, modelBatchIDs(p.Batches)})
-	return nil
 }
 
 func (w *modelWorld) doneOwing(m *modelMember, owed []string) error {
@@ -900,9 +515,7 @@ func (w *modelWorld) finishMember(m *modelMember) error {
 	if err := w.settleStray(); err != nil {
 		return err
 	}
-	if err := w.unblock(m); err != nil {
-		return err
-	}
+
 	for range 10 {
 		s, err := w.snapshot(m)
 		if err != nil {
@@ -946,48 +559,11 @@ func (w *modelWorld) finishMember(m *modelMember) error {
 			}
 			continue
 		}
-		var d *Dispatch
-		if a := authFrom(s.Text); a.DispatchID != "" {
-			read, err := ReadDispatch(w.root, m.id, a.DispatchID)
-			if err != nil {
-				return modelInfra(err)
-			}
-			d = &read
-		}
 		if modelTerminal(s.Entry.State) {
 			return nil
 		}
-		switch {
-		case d != nil && d.State == DispatchPrepared:
-			err = w.acceptDispatch(m, d)
-		case d != nil && d.State == DispatchAccepted:
-			if d.Input.Kind == "wrap-up" {
-				return w.completeDispatch(m, d)
-			}
-			if err = w.startGroupTodoSiblings(m); err == nil {
-				if err = w.settleReview(m); err == nil {
-					err = w.completeDispatch(m, d)
-				}
-			}
-		case s.Entry.State == "working" && !w.group:
+		if s.Entry.State == "working" || s.Entry.State == "review" {
 			return w.plainDone(m)
-		case s.Entry.State == "working":
-			_, err = MoveEntry(s.Entry, w.root, "review")
-		case d == nil && m.self && !w.group:
-			_, err = MoveEntry(s.Entry, w.root, "working")
-		default:
-			var in DispatchInput
-			if err = w.startGroupTodoSiblings(m); err == nil {
-				if in, err = w.nextRoundInput(m); err == nil {
-
-					if err = w.reconcile(); err == nil {
-						_, err = PrepareDispatch(w.root, in)
-					}
-				}
-			}
-		}
-		if err != nil {
-			return err
 		}
 	}
 	return errors.New("completion tail did not converge")

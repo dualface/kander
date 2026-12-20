@@ -2,7 +2,7 @@ import KanderFormal.Proofs.ReviewBatchDispositions
 import KanderFormal.Proofs.ReviewConclusion
 import KanderFormal.Proofs.ReviewCycle
 import KanderFormal.Proofs.ReviewObligationModel
-import KanderFormal.Proofs.NormalGroup
+import KanderFormal.Proofs.ReviewedTransfer
 import KanderFormal.EvalLemmas
 
 namespace KanderFormal.Proofs.ReviewBatchClosure
@@ -131,7 +131,7 @@ theorem close_slot (p : Plan) (slot : Nat) (inCount : slot < p.count)
 
 theorem closed_query (p : Plan) (sealed : p.sealed = true)
     (complete : ∀ i, i < p.count → p.closed[i]? = some true) :
-    NormalGroup.closed p.state = true := by
+    ReviewedTransfer.closed p.state = true := by
   let params : Params := fun key => if key == "maxRev" then 3 else 1
   let env : Env := ⟨reviewPlanMachine, params, p.state, [], []⟩
   let body := notE (.aget (f "closed") (.bvar 0))
@@ -273,11 +273,11 @@ def dropClear (w : SealWindow) (d : Debt) :=
     dropRec := fun role => d.roles.any (fun r => r.val == role), dropFloor := fun _ => d.fromBatch}
   w.excluded d.member || !d.roles.any (fun r => ReviewObligation.dropOwedR isolated false r)
 
-def covered (w : SealWindow) (p : Peer) := p.pointed || !PlanEvidence.accepts "uncovered"
-  [w.memberIDs.contains p.id, p.terminal, w.excluded p.id]
+def covered (w : SealWindow) (p : Peer) :=
+  p.pointed || w.memberIDs.contains p.id || p.terminal || w.excluded p.id
 
 def shape := run reviewPlanMachine (fun _ => 0) (initial reviewPlanMachine (fun _ => 0))
-  ⟨"extend", [false, false, true, false, false, false, false, false, false].map boolV⟩
+  ⟨"extend", [false, false, true, false, false, false, false, false].map boolV⟩
 
 def admit (p : Plan) (cas : Bool) := step reviewPlanMachine (fun _ => p.closed.length) p.state
   ⟨"admit", [cas, false, false, false].map boolV⟩
@@ -315,10 +315,10 @@ theorem finish_seal (p : Plan) (w : SealWindow) (ready : p.sealed = false → Ca
     have allAssigned : assigned w = true := List.all_eq_true.mpr fun id included => by
       cases ex : w.excluded id <;> simp_all [ok.memberAssigned]
     have allPeers : w.peers.all (covered w) = true := List.all_eq_true.mpr fun peer hp => by
-      rw [covered, PlanEvidence.active_uncovered]
+      rw [covered]
       cases pt : peer.pointed <;> cases list : w.memberIDs.contains peer.id
       · rcases ok.peersCovered peer hp pt list with ht | hx <;> simp_all
-      all_goals rfl
+      all_goals simp_all
     have room : ReviewAdvanceEvidence.revisionWritable w.revision = true := by
       have cap := ok.capacity
       rw [ReviewAdvanceEvidence.revision_writable _ (by omega)]
@@ -331,7 +331,7 @@ theorem reach_closed_plan (history : History rs) (inputs : Inputs rs es) (p : Pl
     (slots : ∀ i, i < p.count → p.closed[i]? = some (decide (i < rs.length)))
     (ready : p.sealed = false → CanSeal w) :
     ∃ final, Closures p rs es final ∧ ∃ result,
-      finishSeal final w = some result ∧ NormalGroup.closed result = true := by
+      finishSeal final w = some result ∧ ReviewedTransfer.closed result = true := by
   obtain ⟨final, path, sealed, _, _, all⟩ := close_remaining history inputs p count room slots
   exact ⟨final, path, _, finish_seal final w (sealed ▸ ready), closed_query {final with sealed := true} rfl all⟩
 

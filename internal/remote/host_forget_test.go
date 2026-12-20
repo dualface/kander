@@ -57,7 +57,12 @@ func forgetCredential(t *testing.T, home, server, id string, edit func(*Credenti
 	if edit != nil {
 		edit(&c)
 	}
-	testassert.NoErr(t, WriteCredential(home, c))
+	if c.ResourceKind == "group" {
+		testassert.Err(t, WriteCredential(home, c))
+		forgetWrite(t, filepath.Join(credentialDir(home, server, c.ProjectID, c.TaskID), c.ExecutionID+".json"), c)
+	} else {
+		testassert.NoErr(t, WriteCredential(home, c))
+	}
 	return c
 }
 func forgetSnapshot(t *testing.T, home string) map[string]string {

@@ -18,20 +18,16 @@ import (
 	"github.com/dualface/kander/v2/internal/testkit"
 )
 
-// evidenceRefs lists the refs of the common remote below refs/heads/.
 func (f *integrationFixture) evidenceRefs() []string {
 	f.t.Helper()
 	return strings.Fields(f.remoteRefs("refs/heads/"))
 }
 
-// pushRef writes commit to ref on the common remote from the first clone.
 func (f *integrationFixture) pushRef(commit, ref string) {
 	f.t.Helper()
 	deliveryGit(f.t, f.first, "push", "-q", "origin", commit+":"+ref)
 }
 
-// completeCleaning finishes the fixture card the way kander move done does and
-// returns the cleanup report.
 func (f *integrationFixture) completeCleaning() remote.EvidenceCleanupReport {
 	f.t.Helper()
 	f.credential.Worktree = f.first
@@ -44,10 +40,6 @@ func (f *integrationFixture) completeCleaning() remote.EvidenceCleanupReport {
 	return report
 }
 
-// unrelatedRefs publishes refs a cleanup of the fixture card must keep: the
-// evidence of another card and of another project, a ref below the card's
-// prefix that no DeliveryRef names, the source ref of an execution of another
-// card, a task branch, a group branch and the mainline branch.
 func (f *integrationFixture) unrelatedRefs() []string {
 	f.t.Helper()
 	p, task := f.a.Info.ID, f.task.TaskID
@@ -65,14 +57,10 @@ func (f *integrationFixture) unrelatedRefs() []string {
 	return append(refs, "refs/heads/v2")
 }
 
-// A done standalone card loses the task evidence of every generation and the
-// source ref of every integration execution, including an attempt the moved
-// target retired. Everything else on the remote stays.
 func TestCompletionCleanupDeletesTheEvidenceOfAStandaloneCard(t *testing.T) {
 	f, _ := movingFixture(t)
 	ctx, p, task := t.Context(), f.a.Info.ID, f.task.TaskID
-	// The baseline of the current generation, written the way PublishBaseline
-	// writes it, and an earlier generation that left its own evidence.
+
 	baseline, earlier := api.DeliveryRef(p, task, f.credential.Generation, f.base), api.DeliveryRef(p, task, 7, f.base)
 	f.pushRef(f.base, baseline)
 	f.pushRef(f.base, earlier)
@@ -103,13 +91,11 @@ func TestCompletionCleanupDeletesTheEvidenceOfAStandaloneCard(t *testing.T) {
 	for _, ref := range kept {
 		testassert.True(t, slices.Contains(after, ref), "the cleanup deleted %s", ref)
 	}
-	// Deleting again finds nothing and reports nothing.
+
 	again := f.a.CleanTaskEvidence(ctx, task, f.first)
 	testassert.False(t, again.Err != nil || len(again.Deleted) != 0 || again.Warning() != "", "repeated cleanup: %+v", again)
 }
 
-// A refused deletion keeps the card done and names every ref that stayed; a
-// later run of the same cleanup, as a replayed bound move runs it, finishes it.
 func TestCompletionCleanupRefusedByTheRemoteOnlyWarns(t *testing.T) {
 	f := newIntegrationFixture(t)
 	ctx, p, task := t.Context(), f.a.Info.ID, f.task.TaskID
@@ -131,7 +117,6 @@ func TestCompletionCleanupRefusedByTheRemoteOnlyWarns(t *testing.T) {
 	testassert.False(t, slices.Contains(f.evidenceRefs(), delivery), "the replayed cleanup kept the delivery ref")
 }
 
-// A checkout whose origin is not the registered remote deletes nothing.
 func TestCompletionCleanupNeedsTheRegisteredRemote(t *testing.T) {
 	f := newIntegrationFixture(t)
 	ctx, p, task := t.Context(), f.a.Info.ID, f.task.TaskID
@@ -146,8 +131,6 @@ func TestCompletionCleanupNeedsTheRegisteredRemote(t *testing.T) {
 	testassert.True(t, slices.Contains(f.evidenceRefs(), api.DeliveryRef(p, task, f.credential.Generation, f.commit)), "the delivery ref was deleted")
 }
 
-// completeCleaningWith runs before after the completion gate verified the
-// integration, then the cleanup.
 func (f *integrationFixture) completeCleaningWith(before func()) remote.EvidenceCleanupReport {
 	f.t.Helper()
 	f.credential.Worktree = f.first
@@ -162,145 +145,6 @@ func (f *integrationFixture) completeCleaningWith(before func()) remote.Evidence
 	return f.a.CleanTaskEvidence(f.t.Context(), f.task.TaskID, f.first)
 }
 
-// completeMemberCleaning moves member i to done on its current receipt the way
-// kander move done does and returns the cleanup report.
-func (g *redeliverGroup) completeMemberCleaning(t *testing.T, i int) remote.EvidenceCleanupReport {
-	t.Helper()
-	session, id := g.session(i), g.ids[i]
-	g.owners[i].Worktree = g.dir(i)
-	testassert.NoErr(t, session.SaveCredential(g.owners[i]))
-	current, err := session.Project.Show(t.Context(), id)
-	testassert.NoErr(t, err)
-	testassert.NoErr(t, testassert.ErrOf(session.Project.PutDocument(t.Context(), "", id, api.Document{Path: "report.md", Text: "Completed through a group integration.", ExpectedRevision: current.Revision}, g.owners[i].Claim())))
-	done, report, err := session.MoveTaskCleaningEvidence(t.Context(), id, api.Move{State: "done", Result: "completed"})
-	testassert.False(t, err != nil || done.State != "done", "completion of %s: %+v %v", id, done, err)
-	return report
-}
-
-// reconcileGroup reconciles the group through the service. Each wrap-up fact
-// is verified in Git from the second clone, as the coordinator's client does;
-// it returns the number of facts that needed Git.
-func (g *redeliverGroup) reconcileGroup(t *testing.T, bound map[string]board.CoordinatorObservation) (board.CoordinatorCheckpoint, int) {
-	t.Helper()
-	ctx, s := t.Context(), g.f.a
-	view, err := s.Project.Group(ctx, g.group)
-	testassert.False(t, err != nil || view.Checkpoint == nil, "group: %+v %v", view, err)
-	request := board.CoordinatorReconcile{GroupID: g.group, ExpectedRevision: view.Checkpoint.Revision, Authority: view.Checkpoint.Authority, Members: map[string]board.CoordinatorObservation{}}
-	for id := range view.Checkpoint.Members {
-		card, err := s.Project.Show(ctx, id)
-		testassert.NoErr(t, err)
-		observation := bound[id]
-		observation.Revision = card.Revision
-		request.Members[id] = observation
-	}
-	facts, err := s.Project.CoordinatorFacts(ctx, g.group, request)
-	testassert.NoErr(t, err)
-	checks := []api.CoordinatorGitCheck{}
-	for _, fact := range facts {
-		check := api.CoordinatorGitCheck{Facts: fact}
-		testassert.Nil(t, fact.Delivery, "unexpected delivery fact")
-		if _, err := g.f.b.VerifyWrapUpIntegrationWitness(ctx, g.f.second, fact.Integration); err != nil {
-			check.Error = remote.ServerText(err)
-		}
-		checks = append(checks, check)
-	}
-	proof, err := s.CoordinatorAuthority(g.group, nil)
-	testassert.NoErr(t, err)
-	checkpoint, err := s.Project.CoordinatorAction(ctx, "", g.group, "reconcile", api.GroupReconcile{Request: request, Checks: checks}, proof)
-	testassert.NoErr(t, err)
-	return checkpoint, len(facts)
-}
-
-// The evidence of a task group stays until the group is settled: through the
-// first done member, an archived member, and the wrap-up of the last member,
-// whose first Git verification by reconcile still reads the deliveries of all
-// members and both integration sources. The reconcile that records that
-// verification settles the group and its cleanup deletes the evidence of the
-// done members; a later reconcile needs no Git and blocks no member.
-func TestCompletionCleanupWaitsForTheSettledGroup(t *testing.T) {
-	g := newRedeliverGroup(t, "20261125-cleanup-group")
-	f, ids, ctx, p := g.f, g.ids, t.Context(), g.f.a.Info.ID
-	foreign := api.IntegrationSourceRef(p, "foreign-group-execution", f.base)
-	f.pushRef(f.base, foreign)
-	first, err := f.a.Integrate(ctx, f.first, g.options)
-	testassert.False(t, err != nil || first.Phase != "integrated", "group integration: %+v %v", first, err)
-	group := []string{api.IntegrationSourceRef(p, first.Request.ExecutionID, first.Request.Commit)}
-	for i, id := range ids {
-		group = append(group, api.DeliveryRef(p, id, g.owners[i].Generation, f.commit))
-	}
-	present := func(refs ...string) {
-		t.Helper()
-		listed := f.evidenceRefs()
-		for _, ref := range refs {
-			testassert.True(t, slices.Contains(listed, ref), "%s is gone: %v", ref, listed)
-		}
-	}
-	quiet := func(report remote.EvidenceCleanupReport) {
-		t.Helper()
-		testassert.False(t, report.Err != nil || len(report.Deleted) != 0 || len(report.Kept) != 0, "cleanup of an unsettled group: %+v", report)
-	}
-	present(group...)
-
-	quiet(g.completeMemberCleaning(t, 0))
-	present(group...)
-	testassert.NoErr(t, testassert.ErrOf(f.b.Project.Move(ctx, "", ids[1], api.Move{State: "archived", Result: "cancelled", Reason: "the user dropped this member", Decision: "explicit fixture decision"}, g.owners[1].Claim())))
-	quiet(f.a.CleanTaskEvidence(ctx, ids[1], f.first))
-	present(group...)
-
-	next := g.takeOver(t, 2)
-	g.redeliver(t, ids[2], next)
-	g.options.OperationID = "cleanup-reintegration"
-	second, err := f.a.Integrate(ctx, f.first, g.options)
-	testassert.False(t, err != nil || second.Phase != "integrated", "re-integration: %+v %v", second, err)
-	group = append(group, api.IntegrationSourceRef(p, second.Request.ExecutionID, second.Request.Commit), api.DeliveryRef(p, ids[2], next.Generation, f.commit))
-	present(group...)
-
-	proof := *next.Claim()
-	card, err := f.b.Project.Show(ctx, ids[2])
-	testassert.NoErr(t, err)
-	wrap := board.DispatchIntegration{IntegrationID: second.ID, IntegrationExecution: second.Request.ExecutionID, IntegrationGeneration: second.Generation, DispatchID: "cleanup-wrap-up", TaskID: ids[2], CWD: "project:" + p, SourceCommit: f.commit, ReviewTarget: f.commit, ReviewBase: f.base, TargetCommit: second.ObservedTarget, TargetRef: second.Request.TargetRef, Author: "coordinator", Basis: "receipt of the new generation", VerifiedAt: time.Now().UTC()}
-	input := board.DispatchInput{ID: wrap.DispatchID, TaskID: ids[2], Kind: "wrap-up", Message: "Record completion and clean the execution workspace", Base: f.commit, Evidence: board.DispatchEvidence{WrapUp: &board.DispatchWrapUpBinding{Artifact: board.ArtifactReference{TaskID: ids[2], Path: "dispatches/" + wrap.DispatchID + "/integration.json"}, Git: wrap}}}
-	prepared, err := f.b.Project.DispatchAction(ctx, "", ids[2], "prepare", api.DispatchCommand{Input: &input, CardRevision: card.Revision}, proof)
-	testassert.NoErr(t, err)
-	accepted, err := f.b.Project.Move(ctx, "", ids[2], api.Move{State: "working", Authorization: prepared.Authorization}, &proof)
-	testassert.NoErr(t, err)
-	testassert.NoErr(t, testassert.ErrOf(f.b.Project.PutDocument(ctx, "", ids[2], api.Document{Path: "report.md", Text: "Completed by the new generation.", ExpectedRevision: accepted.Revision, Authorization: prepared.Authorization}, &proof)))
-	completion := api.Move{State: "done", Result: "completed", Authorization: prepared.Authorization, DeliveryCommit: second.Request.Commit}
-	done, report, err := f.b.MoveTaskCleaningEvidence(ctx, ids[2], completion)
-	testassert.False(t, err != nil || done.State != "done", "wrap-up of the last member: %+v %v", done, err)
-	// Every member is finished, but the completed wrap-up has no record yet.
-	quiet(report)
-	present(group...)
-
-	bound := map[string]board.CoordinatorObservation{ids[2]: {DispatchID: prepared.Input.ID, Epoch: prepared.Authorization.Epoch, Base: prepared.Input.Base, DeliveryCommit: second.Request.Commit}}
-	checkpoint, facts := g.reconcileGroup(t, bound)
-	if facts == 0 || len(checkpoint.BlockedMembers()) != 0 {
-		t.Fatalf("first reconcile: %d facts, blocked %v", facts, checkpoint.BlockedMembers())
-	}
-	cleaned := f.a.CleanGroupEvidence(ctx, g.group, f.first)
-	archived := api.DeliveryRef(p, ids[1], g.owners[1].Generation, f.commit)
-	want := slices.DeleteFunc(slices.Clone(group), func(ref string) bool { return ref == archived })
-	slices.Sort(want)
-	testassert.False(t, cleaned.Err != nil || len(cleaned.Kept) != 0 || !slices.Equal(cleaned.Deleted, want), "group cleanup: %+v, want %v", cleaned, want)
-	listed := f.evidenceRefs()
-	for _, ref := range want {
-		testassert.False(t, slices.Contains(listed, ref), "%s survived the group cleanup", ref)
-	}
-	present(archived, foreign, "refs/heads/v2")
-
-	checkpoint, facts = g.reconcileGroup(t, bound)
-	if facts != 0 || len(checkpoint.BlockedMembers()) != 0 {
-		t.Fatalf("reconcile after the cleanup: %d facts, blocked %v", facts, checkpoint.BlockedMembers())
-	}
-	// A replayed completion runs the cleanup again and finds nothing left.
-	replay, report, err := f.b.MoveTaskCleaningEvidence(ctx, ids[2], completion)
-	testassert.False(t, err != nil || replay.MoveReceipt == nil || !replay.MoveReceipt.Replayed, "replayed completion: %+v %v", replay.MoveReceipt, err)
-	testassert.False(t, report.Err != nil || len(report.Deleted) != 0 || len(report.Kept) != 0, "cleanup of the replay: %+v", report)
-}
-
-// A push to origin reaches every push URL it has. A checkout whose origin also
-// pushes to a mirror deletes nothing, in neither repository, and the warning
-// names the refs to check.
 func TestCompletionCleanupRefusesAnExtraPushURL(t *testing.T) {
 	f := newIntegrationFixture(t)
 	ctx, p, task := t.Context(), f.a.Info.ID, f.task.TaskID
@@ -320,11 +164,8 @@ func TestCompletionCleanupRefusesAnExtraPushURL(t *testing.T) {
 	testassert.Eq(t, deliveryGit(t, mirror, "for-each-ref", "--format=%(refname)", delivery), delivery, "the mirror lost the delivery ref")
 }
 
-// A deletion whose push fails and whose result cannot be listed again keeps
-// every listed ref in the warning as unconfirmed, with both errors, and the
-// card stays done.
 func TestCompletionCleanupKeepsUnconfirmedRefsWhenTheRemoteGoesAway(t *testing.T) {
-	// The warning text is asserted in English.
+
 	t.Setenv(config.EnvLang, "en")
 	t.Setenv(config.EnvLangCLI, "1")
 	f := newIntegrationFixture(t)
@@ -352,15 +193,11 @@ exec "$KANDER_TEST_REAL_GIT" "$@"
 	testassert.False(t, err != nil || card.State != "done", "card after an unconfirmed cleanup: %+v %v", card.State, err)
 }
 
-// isolateGlobalGit keeps these tests away from the developer's own Git
-// configuration, such as commit signing and global hooks.
 func isolateGlobalGit(t *testing.T) {
 	t.Helper()
 	remote.IsolateGitConfig(t)
 }
 
-// publishedBaseline claims the fixture task and publishes the baseline of its
-// generation, the state in which the task branch used to be unpushable.
 func (f *integrationFixture) publishedBaseline() api.Task {
 	f.t.Helper()
 	task := f.claimedTask()
@@ -368,8 +205,6 @@ func (f *integrationFixture) publishedBaseline() api.Task {
 	return task
 }
 
-// recordWorktreeIntent leaves the intent of an interrupted first attempt that
-// named branch, as a start of an earlier release would have.
 func (f *integrationFixture) recordWorktreeIntent(task api.Task, branch string) {
 	f.t.Helper()
 	root, err := f.a.LocalDataRoot()
@@ -398,7 +233,7 @@ func TestExecutionBranchPushesAfterBaselineAndDelivery(t *testing.T) {
 	commitFile(t, worktree.Path, "first.txt", "first\n", "First work")
 	deliveryGit(t, worktree.Path, "push", "origin", worktree.Branch)
 	delivered := commitFile(t, worktree.Path, "second.txt", "second\n", "Second work")
-	// The managed worktree is published through the same boundary as `kander move`.
+
 	moved, err := f.a.MoveTask(t.Context(), task.TaskID, api.Move{State: "review", DeliveryCommit: delivered})
 	testassert.False(t, err != nil || moved.State != "review" || moved.Delivery == nil || moved.Delivery.Commit != delivered, "delivery move: %+v %v", moved, err)
 	commitFile(t, worktree.Path, "third.txt", "third\n", "Work after the delivery")
@@ -474,7 +309,7 @@ func TestLegacyTaskBranchPushesToTheTaskNamespaceWithAnExplicitRefspec(t *testin
 	legacy := api.LegacyExecutionBranch(f.a.Info.ID, task.TaskID, f.credential.Generation)
 	deliveryGit(t, f.first, "checkout", "-q", "-b", legacy, f.base)
 	commitFile(t, f.first, "legacy.txt", "legacy\n", "Work on a legacy task branch")
-	// The legacy name still collides with the evidence refs of its generation.
+
 	out, err := exec.CommandContext(t.Context(), "git", "-C", f.first, "push", "origin", legacy).CombinedOutput()
 	testassert.False(t, err == nil, "pushing %s under its own name succeeded: %s", legacy, out)
 	target := "refs/heads/kander-task/" + strings.TrimPrefix(legacy, "kander/")
@@ -489,8 +324,7 @@ func TestIntegrationOfACardRecordingALegacyTaskBranch(t *testing.T) {
 	task := f.publishedBaseline()
 	want := api.LegacyExecutionBranch(f.a.Info.ID, task.TaskID, f.credential.Generation)
 	testassert.True(t, strings.Contains(task.Text, "- TASK_BRANCH: "+want+"\n"), "card does not record %q", want)
-	// The execution of an in-flight card holds the legacy name in its worktree
-	// and credential, as the card does.
+
 	legacy := api.LegacyExecutionBranch(f.a.Info.ID, task.TaskID, f.credential.Generation)
 	f.recordWorktreeIntent(task, legacy)
 	worktree, err := f.a.PrepareWorktree(t.Context(), f.first, f.base, f.credential)
@@ -515,8 +349,7 @@ func TestIntegrationViaCommitPushedOnTheTaskBranchName(t *testing.T) {
 	deliveryGit(t, f.first, "fetch", "-q", "origin")
 	deliveryGit(t, f.first, "merge", "--no-edit", "origin/v2")
 	carrier := deliveryGit(t, f.first, "rev-parse", "HEAD")
-	// The fixture already published the delivery below g1/, which is what made
-	// the legacy name of this branch unpushable.
+
 	branch := api.ExecutionBranch(f.a.Info.ID, f.task.TaskID, f.credential.Generation)
 	deliveryGit(t, f.first, "push", "origin", carrier+":refs/heads/"+branch)
 	testassert.Eq(t, f.targetHead(), foreign, "pushing the task branch moved the target")
@@ -528,50 +361,24 @@ func TestIntegrationViaCommitPushedOnTheTaskBranchName(t *testing.T) {
 	f.complete(result)
 }
 
-func TestIntegrationReceiptGatesDoneAndPortableWrapUp(t *testing.T) {
+func TestIntegrationReceiptGatesDone(t *testing.T) {
 	f := newIntegrationFixture(t)
 	if _, err := f.a.Project.Move(t.Context(), "premature-done", f.task.TaskID, api.Move{State: "done"}, f.credential.Claim()); !api.IsCode(err, api.CodeNotFound) {
 		t.Fatalf("done without final integration: %v", err)
 	}
-	result, err := f.a.Integrate(t.Context(), f.first, f.options("completion-gate"))
-	testassert.NoErr(t, err)
-	g := board.DispatchIntegration{IntegrationID: result.ID, IntegrationExecution: result.Request.ExecutionID, IntegrationGeneration: result.Generation, DispatchID: "portable-wrap", TaskID: f.task.TaskID, CWD: "project:" + f.a.Info.ID, SourceCommit: f.commit, ReviewTarget: f.commit, ReviewBase: f.base, TargetCommit: result.ObservedTarget, TargetRef: result.Request.TargetRef, Author: "coordinator", Basis: "published integration receipt", VerifiedAt: time.Now().UTC()}
-	testassert.NoErr(t, f.b.VerifyWrapUpIntegration(t.Context(), f.second, g))
-	forged := g
-	forged.IntegrationGeneration++
-	testassert.Err(t, f.b.VerifyWrapUpIntegration(t.Context(), f.second, forged), "forged generation accepted")
-	input := board.DispatchInput{ID: g.DispatchID, TaskID: f.task.TaskID, Kind: "wrap-up", Message: "Record completion and clean the execution workspace", Base: f.commit, Evidence: board.DispatchEvidence{WrapUp: &board.DispatchWrapUpBinding{Artifact: board.ArtifactReference{TaskID: f.task.TaskID, Path: "dispatches/" + g.DispatchID + "/integration.json"}, Git: g}}}
-	forgedInput := input
-	copyBinding := *input.Evidence.WrapUp
-	copyBinding.Git = forged
-	forgedInput.Evidence.WrapUp = &copyBinding
-	testassert.Err(t, testassert.ErrOf(f.a.Project.DispatchAction(t.Context(), "forged-wrap-receipt", f.task.TaskID, "prepare", api.DispatchCommand{Input: &forgedInput, CardRevision: f.task.Revision}, *f.credential.Claim())), "service accepted forged published receipt")
-	prepared, err := f.a.Project.DispatchAction(t.Context(), "portable-wrap-receipt", f.task.TaskID, "prepare", api.DispatchCommand{Input: &input, CardRevision: f.task.Revision}, *f.credential.Claim())
-	testassert.False(t, err != nil || prepared.Input.Evidence.WrapUp.Git.TargetRef != "refs/heads/v2", "portable wrap-up: %+v %v", prepared, err)
-	accepted, err := f.a.Project.Move(t.Context(), "accept-portable-wrap", f.task.TaskID, api.Move{State: "working", Authorization: prepared.Authorization}, f.credential.Claim())
-	testassert.NoErr(t, err)
-	_, err = f.a.Project.PutDocument(t.Context(), "wrap-completion-report", f.task.TaskID, api.Document{Path: "report.md", Text: "Verified portable wrap-up through both independent clones.", ExpectedRevision: accepted.Revision, Authorization: prepared.Authorization}, f.credential.Claim())
+	_, err := f.a.Integrate(t.Context(), f.first, f.options("completion-gate"))
 	testassert.NoErr(t, err)
 	f.credential.Worktree = f.first
 	testassert.NoErr(t, f.a.SaveCredential(f.credential))
-	completion := api.Move{State: "done", Result: "completed", Authorization: prepared.Authorization, DeliveryCommit: f.commit}
-	done, err := f.a.MoveTask(t.Context(), f.task.TaskID, completion)
-	testassert.False(t, err != nil || done.MoveReceipt == nil || done.MoveReceipt.Replayed || done.MoveReceipt.Dispatch == nil || done.MoveReceipt.Dispatch.State != board.DispatchCompleted, "wrap-up completion: %+v %v", done, err)
-	replay, err := f.a.MoveTask(t.Context(), f.task.TaskID, completion)
-	testassert.False(t, err != nil || replay.MoveReceipt == nil || !replay.MoveReceipt.Replayed || replay.Revision != done.Revision, "released dispatch receipt: %+v %v", replay, err)
-	testassert.NoErr(t, remote.RemoveCredential(f.a.Home, f.credential))
-	t.Setenv(remote.EnvExecutionID, f.credential.ExecutionID)
-	historical, err := f.a.MoveTask(t.Context(), f.task.TaskID, completion)
-	testassert.False(t, err != nil || historical.MoveReceipt == nil || !historical.MoveReceipt.Replayed || historical.Revision != done.Revision, "released fixed execution could not read the exact completed receipt: %+v %v", historical.MoveReceipt, err)
-	forgedCompletion := completion
-	forgedCompletion.DeliveryCommit = f.base
-	testassert.Err(t, testassert.ErrOf(f.a.Project.Move(t.Context(), "forged-completed-replay", f.task.TaskID, forgedCompletion, f.credential.Claim())), "released holder changed the completion payload")
-	testassert.Err(t, testassert.ErrOf(f.a.Project.PutDocument(t.Context(), "late-after-wrap", f.task.TaskID, api.Document{Path: "late.md", Text: "stale execution", ExpectedRevision: done.Revision, Authorization: prepared.Authorization}, f.credential.Claim())), "receipt replay restored mutation authority")
+	done, err := f.a.MoveTask(t.Context(), f.task.TaskID, api.Move{State: "done", Result: "completed"})
+	testassert.NoErr(t, err)
+	testassert.Err(t, testassert.ErrOf(f.a.Project.Move(t.Context(), "forged-completed-replay", f.task.TaskID, api.Move{State: "working"}, f.credential.Claim())), "released holder changed the completion payload")
+	testassert.Err(t, testassert.ErrOf(f.a.Project.PutDocument(t.Context(), "late-after-wrap", f.task.TaskID, api.Document{Path: "late.md", Text: "stale execution", ExpectedRevision: done.Revision}, f.credential.Claim())), "receipt replay restored mutation authority")
 }
 func TestIntegrationReceiptAllowsDoneButRewoundRemoteBlocksClient(t *testing.T) {
 	f := newIntegrationFixture(t)
 	testassert.NoErr(t, testassert.ErrOf(f.a.Integrate(t.Context(), f.first, f.options("done-after-integration"))))
-	// A client must inspect the real remote even after central publication.
+
 	deliveryGit(t, f.second, "push", "--force-with-lease=refs/heads/v2:"+f.commit, "origin", f.base+":refs/heads/v2")
 	f.credential.Worktree = f.first
 	testassert.NoErr(t, f.a.SaveCredential(f.credential))
@@ -586,22 +393,6 @@ func TestIntegrationReceiptAllowsDoneButRewoundRemoteBlocksClient(t *testing.T) 
 	}
 }
 
-func TestPortableWrapUpAcceptsAlreadyContainedReceipt(t *testing.T) {
-	f := newIntegrationFixture(t)
-	// Another path already published the reviewed commit on the target.
-	deliveryGit(t, f.first, "push", "origin", f.commit+":refs/heads/v2")
-	result, err := f.a.Integrate(t.Context(), f.first, f.options("already-contained"))
-	testassert.False(t, err != nil || !result.Request.AlreadyContained || result.ObservedTarget != f.commit, "already contained integration: %+v %v", result, err)
-	g := board.DispatchIntegration{IntegrationID: result.ID, IntegrationExecution: result.Request.ExecutionID, IntegrationGeneration: result.Generation, DispatchID: "contained-wrap", TaskID: f.task.TaskID, CWD: "project:" + f.a.Info.ID, SourceCommit: f.commit, ReviewTarget: f.commit, ReviewBase: f.base, TargetCommit: result.ObservedTarget, TargetRef: result.Request.TargetRef, Author: "coordinator", Basis: "published integration receipt", VerifiedAt: time.Now().UTC()}
-	testassert.NoErr(t, f.b.VerifyWrapUpIntegration(t.Context(), f.second, g))
-	g.IntegrationExecution = ""
-	if err := f.b.VerifyWrapUpIntegration(t.Context(), f.second, g); !api.IsCode(err, api.CodeEvidenceIncomplete) || !strings.Contains(err.Error(), "integration_execution") {
-		t.Fatalf("missing execution diagnostic: %v", err)
-	}
-}
-
-// closeSameSHANoDeliveryPlan seals a one-batch plan whose base and target are
-// both f.base with every role N/A and closes it with no_delivery evidence.
 func (f *integrationFixture) closeSameSHANoDeliveryPlan(task api.Task) {
 	t, s := f.t, f.a
 	t.Helper()
@@ -689,12 +480,10 @@ func TestBaselineAfterTakeoverDoesNotMaskPriorDelivery(t *testing.T) {
 			task := f.claimedTask()
 			ctx := t.Context()
 
-			// Generation 1 publishes a real delivery on f.commit.
 			delivery, err := f.a.PublishCommit(ctx, f.first, task.TaskID, f.commit, f.credential)
 			testassert.NoErr(t, err)
 			testassert.Eq(t, delivery.Purpose, "delivery", "expected delivery purpose,")
 
-			// Generation 1 releases so host-b takes over in generation 2.
 			own := *f.credential.Claim()
 			state, err := f.a.Project.ExecutionState(ctx, task.TaskID, own)
 			testassert.NoErr(t, err)
@@ -729,7 +518,6 @@ func TestBaselineAfterTakeoverDoesNotMaskPriorDelivery(t *testing.T) {
 			testassert.NoErr(t, err)
 			testassert.False(t, baseline.Purpose != "baseline" || baseline.Commit != baselineCommit, "unexpected gen 2 baseline: %+v", baseline)
 
-			// Close a same-SHA no-delivery plan under generation 2.
 			f.a, f.credential = f.b, next
 			f.closeSameSHANoDeliveryPlan(successor.Task)
 

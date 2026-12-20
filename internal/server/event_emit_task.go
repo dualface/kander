@@ -121,7 +121,7 @@ func newProjectImportedEvent(info api.Project, rec importRecord, origin eventOri
 func newTaskCreatedEvent(info api.Project, snap board.Snapshot, sourceIssue string, origin eventOrigin, actor string, at time.Time) (api.Event, error) {
 	s := board.TaskSummaryOf(snap.Entry, snap.Text)
 	ev := baseEvent(info, api.EventTaskChanged, api.EventTypeTaskCreated, "task", snap.Entry.TaskID, origin, actor, at)
-	ev.TaskID, ev.GroupID, ev.State, ev.Revision = snap.Entry.TaskID, s.TaskGroup, snap.Entry.State, snap.Revision
+	ev.TaskID, ev.State, ev.Revision = snap.Entry.TaskID, snap.Entry.State, snap.Revision
 	return buildEvent(ev, struct {
 		Title       string `json:"title"`
 		TaskType    string `json:"task_type"`
@@ -130,45 +130,42 @@ func newTaskCreatedEvent(info api.Project, snap board.Snapshot, sourceIssue stri
 		Risk        string `json:"risk,omitempty"`
 		Scale       string `json:"scale,omitempty"`
 		Request     bool   `json:"request,omitzero"`
-		TaskGroup   string `json:"task_group,omitempty"`
 		Submitter   string `json:"submitter,omitempty"`
 		Assignee    string `json:"assignee,omitempty"`
 		SourceIssue string `json:"source_issue,omitempty"`
 	}{
 		boundEventText(s.Title, maxEventTextBytes), s.Type, s.Kind, s.Difficulty, s.Risk, s.Scale,
-		s.Request, s.TaskGroup, s.Submitter, s.Assignee, boundEventText(sourceIssue, maxEventTextBytes),
+		s.Request, s.Submitter, s.Assignee, boundEventText(sourceIssue, maxEventTextBytes),
 	})
 }
 
-func newTaskMovedEvent(info api.Project, task api.Task, prevState string, generation uint64, moveResult, reason, dispatchID string, origin eventOrigin, actor string, at time.Time) (api.Event, error) {
+func newTaskMovedEvent(info api.Project, task api.Task, prevState string, generation uint64, moveResult, reason string, origin eventOrigin, actor string, at time.Time) (api.Event, error) {
 	ev := baseEvent(info, api.EventTaskChanged, api.EventTypeTaskMoved, "task", task.TaskID, origin, actor, at)
-	ev.TaskID, ev.GroupID, ev.PrevState, ev.State, ev.Revision, ev.Generation = task.TaskID, board.TaskGroupFrom(task.Text), prevState, task.State, task.Revision, generation
+	ev.TaskID, ev.PrevState, ev.State, ev.Revision, ev.Generation = task.TaskID, prevState, task.State, task.Revision, generation
 	return buildEvent(ev, struct {
-		Result     string `json:"result,omitempty"`
-		Reason     string `json:"reason,omitempty"`
-		DispatchID string `json:"dispatch_id,omitempty"`
-	}{boundEventText(moveResult, maxEventTextBytes), boundEventText(reason, maxEventTextBytes), dispatchID})
+		Result string `json:"result,omitempty"`
+		Reason string `json:"reason,omitempty"`
+	}{boundEventText(moveResult, maxEventTextBytes), boundEventText(reason, maxEventTextBytes)})
 }
 
 func newTaskConfirmedEvent(info api.Project, task api.Task, origin eventOrigin, actor string, at time.Time) (api.Event, error) {
 	ev := baseEvent(info, api.EventTaskChanged, api.EventTypeTaskConfirmed, "task", task.TaskID, origin, actor, at)
-	ev.TaskID, ev.GroupID, ev.PrevState, ev.State, ev.Revision, ev.Data = task.TaskID, board.TaskGroupFrom(task.Text), "backlog", task.State, task.Revision, json.RawMessage("{}")
+	ev.TaskID, ev.PrevState, ev.State, ev.Revision, ev.Data = task.TaskID, "backlog", task.State, task.Revision, json.RawMessage("{}")
 	return ev, nil
 }
 
-func newTaskDocumentUpdatedEvent(info api.Project, taskID, groupID, state string, rev, generation uint64, path, sum string, taskGroupChanged bool, origin eventOrigin, actor string, at time.Time) (api.Event, error) {
+func newTaskDocumentUpdatedEvent(info api.Project, taskID, state string, rev, generation uint64, path, sum string, origin eventOrigin, actor string, at time.Time) (api.Event, error) {
 	ev := baseEvent(info, api.EventTaskChanged, api.EventTypeTaskDocumentUpdated, "task", taskID, origin, actor, at)
-	ev.TaskID, ev.GroupID, ev.State, ev.Revision, ev.Generation = taskID, groupID, state, rev, generation
+	ev.TaskID, ev.State, ev.Revision, ev.Generation = taskID, state, rev, generation
 	return buildEvent(ev, struct {
-		Path             string `json:"path"`
-		Digest           string `json:"digest"`
-		TaskGroupChanged bool   `json:"task_group_changed,omitzero"`
-	}{path, sum, taskGroupChanged})
+		Path   string `json:"path"`
+		Digest string `json:"digest"`
+	}{path, sum})
 }
 
 func newTaskAssignedEvent(info api.Project, task api.Task, prevAssignee, assignee string, origin eventOrigin, actor string, at time.Time) (api.Event, error) {
 	ev := baseEvent(info, api.EventTaskChanged, api.EventTypeTaskAssigned, "task", task.TaskID, origin, actor, at)
-	ev.TaskID, ev.GroupID, ev.State, ev.Revision = task.TaskID, board.TaskGroupFrom(task.Text), task.State, task.Revision
+	ev.TaskID, ev.State, ev.Revision = task.TaskID, task.State, task.Revision
 	if task.Claim != nil {
 		ev.Generation = task.Claim.Generation
 	}
@@ -184,7 +181,7 @@ func newTaskDecisionRecordedEvent(info api.Project, snap board.Snapshot, generat
 		ref = rec.Authorization.Wording
 	}
 	ev := baseEvent(info, api.EventTaskChanged, api.EventTypeTaskDecisionRecorded, "decision", rec.ID, origin, actor, at)
-	ev.TaskID, ev.GroupID, ev.State, ev.Revision, ev.Generation = snap.Entry.TaskID, board.TaskGroupFrom(snap.Text), snap.Entry.State, snap.Revision, generation
+	ev.TaskID, ev.State, ev.Revision, ev.Generation = snap.Entry.TaskID, snap.Entry.State, snap.Revision, generation
 	return buildEvent(ev, struct {
 		DecisionID string           `json:"decision_id"`
 		Kind       api.DecisionKind `json:"kind"`
@@ -195,7 +192,7 @@ func newTaskDecisionRecordedEvent(info api.Project, snap board.Snapshot, generat
 
 func newTaskDecisionModeChangedEvent(info api.Project, snap board.Snapshot, generation uint64, prevMode, mode api.DecisionMode, origin eventOrigin, actor string, at time.Time) (api.Event, error) {
 	ev := baseEvent(info, api.EventTaskChanged, api.EventTypeTaskDecisionModeChanged, "task", snap.Entry.TaskID, origin, actor, at)
-	ev.TaskID, ev.GroupID, ev.State, ev.Revision, ev.Generation = snap.Entry.TaskID, board.TaskGroupFrom(snap.Text), snap.Entry.State, snap.Revision, generation
+	ev.TaskID, ev.State, ev.Revision, ev.Generation = snap.Entry.TaskID, snap.Entry.State, snap.Revision, generation
 	return buildEvent(ev, struct {
 		PrevMode api.DecisionMode `json:"prev_mode"`
 		Mode     api.DecisionMode `json:"mode"`
@@ -204,7 +201,7 @@ func newTaskDecisionModeChangedEvent(info api.Project, snap board.Snapshot, gene
 
 func claimTaskEvent(info api.Project, evType string, task api.Task, r claimRecord, origin eventOrigin, actor string, at time.Time) api.Event {
 	ev := baseEvent(info, api.EventClaimChanged, evType, "claim", r.TaskID, origin, actor, at)
-	ev.TaskID, ev.GroupID, ev.State, ev.Revision, ev.Generation = r.TaskID, board.TaskGroupFrom(task.Text), task.State, task.Revision, r.Generation
+	ev.TaskID, ev.State, ev.Revision, ev.Generation = r.TaskID, task.State, task.Revision, r.Generation
 	return ev
 }
 
@@ -240,9 +237,9 @@ func newClaimConfirmedEvent(info api.Project, task api.Task, action string, clai
 	}{action, claim.ExecutionID, board.MetadataFrom(task.Text, board.FieldSession), board.MetadataFrom(task.Text, board.FieldWindow)})
 }
 
-func newClaimReleasedEvent(info api.Project, taskID, groupID, prevState, state string, rev uint64, claim claimRecord, reason string, origin eventOrigin, actor string, at time.Time) (api.Event, error) {
+func newClaimReleasedEvent(info api.Project, taskID, prevState, state string, rev uint64, claim claimRecord, reason string, origin eventOrigin, actor string, at time.Time) (api.Event, error) {
 	ev := baseEvent(info, api.EventClaimChanged, api.EventTypeClaimReleased, "claim", taskID, origin, actor, at)
-	ev.TaskID, ev.GroupID, ev.PrevState, ev.State, ev.Revision, ev.Generation = taskID, groupID, prevState, state, rev, claim.Generation
+	ev.TaskID, ev.PrevState, ev.State, ev.Revision, ev.Generation = taskID, prevState, state, rev, claim.Generation
 	return buildEvent(ev, struct {
 		Reason      string `json:"reason,omitempty"`
 		ExecutionID string `json:"execution_id"`
@@ -260,7 +257,7 @@ func observationChanged(prev *api.AgentObservation, next api.AgentObservation) b
 	return prev == nil || prev.Status != next.Status || prev.RuntimeState != next.RuntimeState || prev.Reason != next.Reason
 }
 
-func newObservationEvent(info api.Project, kind, evType, subjectKind, subjectID, taskID, groupID string, generation uint64, prev *api.AgentObservation, next api.AgentObservation, origin eventOrigin, actor string, at time.Time) (api.Event, bool, error) {
+func newObservationEvent(info api.Project, kind, evType, subjectKind, subjectID, taskID string, generation uint64, prev *api.AgentObservation, next api.AgentObservation, origin eventOrigin, actor string, at time.Time) (api.Event, bool, error) {
 	if !observationChanged(prev, next) {
 		return api.Event{}, false, nil
 	}
@@ -269,7 +266,7 @@ func newObservationEvent(info api.Project, kind, evType, subjectKind, subjectID,
 		prevStatus, prevRuntime = prev.Status, prev.RuntimeState
 	}
 	ev := baseEvent(info, kind, evType, subjectKind, subjectID, origin, actor, at)
-	ev.TaskID, ev.GroupID, ev.Generation = taskID, groupID, generation
+	ev.TaskID, ev.Generation = taskID, generation
 	ev, err := buildEvent(ev, struct {
 		PrevStatus       string `json:"prev_status"`
 		Status           string `json:"status"`
@@ -280,8 +277,8 @@ func newObservationEvent(info api.Project, kind, evType, subjectKind, subjectID,
 	return ev, err == nil, err
 }
 
-func newClaimObservationChangedEvent(info api.Project, taskID, groupID string, generation uint64, prev *api.AgentObservation, next api.AgentObservation, origin eventOrigin, actor string, at time.Time) (api.Event, bool, error) {
-	return newObservationEvent(info, api.EventClaimChanged, api.EventTypeClaimObservationChanged, "claim", taskID, taskID, groupID, generation, prev, next, origin, actor, at)
+func newClaimObservationChangedEvent(info api.Project, taskID string, generation uint64, prev *api.AgentObservation, next api.AgentObservation, origin eventOrigin, actor string, at time.Time) (api.Event, bool, error) {
+	return newObservationEvent(info, api.EventClaimChanged, api.EventTypeClaimObservationChanged, "claim", taskID, taskID, generation, prev, next, origin, actor, at)
 }
 
 func requestEventBase(info api.Project, evType string, req api.CollabRequest, origin eventOrigin, actor string, at time.Time) api.Event {
@@ -291,47 +288,21 @@ func requestEventBase(info api.Project, evType string, req api.CollabRequest, or
 }
 
 func newRequestCreatedEvent(info api.Project, req api.CollabRequest, origin eventOrigin, actor string, at time.Time) (api.Event, error) {
-	var dispatchID, expiresAt string
-	if req.Dispatch != nil {
-		dispatchID = req.Dispatch.ID
-		if !req.Dispatch.ConfirmBy.IsZero() {
-			expiresAt = req.Dispatch.ConfirmBy.UTC().Format(time.RFC3339Nano)
-		}
-	}
 	return buildEvent(requestEventBase(info, api.EventTypeRequestCreated, req, origin, actor, at), struct {
-		Kind       string `json:"kind"`
-		DispatchID string `json:"dispatch_id,omitempty"`
-		ExpiresAt  string `json:"expires_at,omitempty"`
-	}{req.Kind, dispatchID, expiresAt})
+		Kind string `json:"kind"`
+	}{req.Kind})
 }
 
 func newRequestAnsweredEvent(info api.Project, req api.CollabRequest, origin eventOrigin, actor string, at time.Time) (api.Event, error) {
-	dispatchID := ""
-	if req.Dispatch != nil {
-		dispatchID = req.Dispatch.ID
-	}
 	return buildEvent(requestEventBase(info, api.EventTypeRequestAnswered, req, origin, actor, at), struct {
-		Status     string `json:"status"`
-		DispatchID string `json:"dispatch_id,omitempty"`
-	}{req.Status, dispatchID})
+		Status string `json:"status"`
+	}{req.Status})
 }
 
 func newRequestSupersededEvent(info api.Project, req api.CollabRequest, supersededByGen uint64, origin eventOrigin, actor string, at time.Time) (api.Event, error) {
 	return buildEvent(requestEventBase(info, api.EventTypeRequestSuperseded, req, origin, actor, at), struct {
 		SupersededByGeneration uint64 `json:"superseded_by_generation"`
 	}{supersededByGen})
-}
-
-func newDispatchChangedEvent(info api.Project, action, taskID string, generation uint64, d board.Dispatch, origin eventOrigin, actor string, at time.Time) (api.Event, error) {
-	ev := baseEvent(info, api.EventTaskChanged, api.EventTypeDispatchChanged, "dispatch", d.Input.ID, origin, actor, at)
-	ev.TaskID, ev.Generation, ev.Revision, ev.State = taskID, generation, d.Revision, string(d.State)
-	return buildEvent(ev, struct {
-		Action     string              `json:"action"`
-		DispatchID string              `json:"dispatch_id"`
-		Round      uint64              `json:"round,omitzero"`
-		Phase      board.DispatchState `json:"phase"`
-		Kind       string              `json:"kind,omitempty"`
-	}{action, d.Input.ID, d.Authorization.Epoch, d.State, d.Input.Kind})
 }
 
 func (p *project) moveOutboxDecorator(outbox *outboxCollector, orders orderChanges, scope receiptScope, actor string) func(*board.Tx, *api.Task) error {
@@ -349,36 +320,25 @@ func (p *project) stageNewTaskEvent(tx *board.Tx, snap board.Snapshot, scope rec
 	return p.stageSingleEvent(tx, ev, err)
 }
 
-func (p *project) stagePutDocEvent(tx *board.Tx, task *api.Task, prevGroup string, generation uint64, doc api.Document, scope receiptScope, owner, clientID string) error {
-	nextGroup := board.TaskGroupFrom(task.Text)
-	ev, err := newTaskDocumentUpdatedEvent(p.info, task.TaskID, nextGroup, task.State, task.Revision, generation, doc.Path, doc.SHA256, doc.Path == "spec.md" && prevGroup != nextGroup, scope.origin, scope.eventActor(cmp.Or(owner, validClientID(clientID))), p.server.now())
+func (p *project) stagePutDocEvent(tx *board.Tx, task *api.Task, generation uint64, doc api.Document, scope receiptScope, owner, clientID string) error {
+
+	ev, err := newTaskDocumentUpdatedEvent(p.info, task.TaskID, task.State, task.Revision, generation, doc.Path, doc.SHA256, scope.origin, scope.eventActor(cmp.Or(owner, validClientID(clientID))), p.server.now())
 	return p.stageSingleEvent(tx, ev, err)
 }
 
-func (p *project) collectMoveEvents(outbox *outboxCollector, task *api.Task, from string, req api.Move, claimed bool, claim claimRecord, stagedDispatch *board.Dispatch, scope receiptScope, actor string) error {
+func (p *project) collectMoveEvents(outbox *outboxCollector, task *api.Task, from string, req api.Move, claimed bool, claim claimRecord, scope receiptScope, actor string) error {
 	now := p.server.now()
-	ev, err := newTaskMovedEvent(p.info, *task, from, claim.Generation, req.Result, req.Reason, req.Authorization.DispatchID, scope.origin, actor, now)
+	ev, err := newTaskMovedEvent(p.info, *task, from, claim.Generation, req.Result, req.Reason, scope.origin, actor, now)
 	if err != nil {
 		return err
 	}
 	outbox.add(ev)
 	if claimed && !claimedState(req.State) {
-		relEv, err := newClaimReleasedEvent(p.info, task.TaskID, board.TaskGroupFrom(task.Text), from, task.State, task.Revision, claim, "move:"+req.State, scope.origin, actor, now)
+		relEv, err := newClaimReleasedEvent(p.info, task.TaskID, from, task.State, task.Revision, claim, "move:"+req.State, scope.origin, actor, now)
 		if err != nil {
 			return err
 		}
 		outbox.add(relEv)
-	}
-	if stagedDispatch != nil {
-		action := "complete"
-		if req.State == "working" {
-			action = "accept"
-		}
-		dispEv, err := newDispatchChangedEvent(p.info, action, task.TaskID, claim.Generation, *stagedDispatch, scope.origin, actor, now)
-		if err != nil {
-			return err
-		}
-		outbox.add(dispEv)
 	}
 	return nil
 }
@@ -427,7 +387,7 @@ func (p *project) stageReclaimOutbox(tx *board.Tx, task *api.Task, prev, next cl
 	if err != nil {
 		return err
 	}
-	moveEv, err := newTaskMovedEvent(p.info, *task, "review", next.Generation, "", decision, "", scope.origin, actor, now)
+	moveEv, err := newTaskMovedEvent(p.info, *task, "review", next.Generation, "", decision, scope.origin, actor, now)
 	if err != nil {
 		return err
 	}

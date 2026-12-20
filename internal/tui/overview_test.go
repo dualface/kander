@@ -503,8 +503,8 @@ func TestLoadServerOverviewAgainstRealMultiProjectServer(t *testing.T) {
 
 func TestOverviewTogglePreservesBoardStateInputPriorityAndEmptyWelcome(t *testing.T) {
 	tasks := []Task{
-		{TaskID: "t1", Title: "Alpha one", State: "working", TaskGroup: "20261219-grp"},
-		{TaskID: "t2", Title: "Alpha two", State: "working", TaskGroup: "20261219-grp"},
+		{TaskID: "t1", Title: "Alpha one", State: "working"},
+		{TaskID: "t2", Title: "Alpha two", State: "working"},
 		{TaskID: "t3", Title: "Other review", State: "review"},
 	}
 	app := newOverviewTestApp(t, tasks)
@@ -512,7 +512,6 @@ func TestOverviewTogglePreservesBoardStateInputPriorityAndEmptyWelcome(t *testin
 		return OverviewSnapshot{GeneratedAt: time.Now()}, nil
 	}
 	app.Model.Query = "alpha"
-	app.Model.ToggleCollapsed("20261219-grp")
 	app.Model.ShowArchived = true
 	app.Model.FocusState("working")
 	app.Model.SelectedIDs["working"] = "t2"
@@ -548,7 +547,6 @@ func TestOverviewTogglePreservesBoardStateInputPriorityAndEmptyWelcome(t *testin
 	app.HandleKey("esc")
 	testassert.Nil(t, app.Overview, "Esc should close overview")
 	testassert.Eq(t, app.Model.Query, "alpha")
-	testassert.True(t, app.Model.Collapsed["20261219-grp"])
 	testassert.True(t, app.Model.ShowArchived)
 	testassert.Eq(t, app.Model.CurrentState(), "working")
 	testassert.Eq(t, app.Model.SelectedIDs["working"], "t2")

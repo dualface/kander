@@ -89,13 +89,12 @@ func boundEventText(s string, limit int) string {
 }
 
 var nonMutatingDomainRoutes = map[string]bool{
-	"POST /api/v1/projects/{project}/reviews/members":      true,
-	"POST /api/v1/projects/{project}/check":                true,
-	"POST /api/v1/projects/{project}/snapshot":             true,
-	"POST /api/v1/projects/{project}/groups/{group}/facts": true,
-	"POST /api/v1/projects/{project}/issues/results/view":  true,
-	"POST /api/v1/server/import":                           true,
-	"POST /api/v1/server/gc":                               true,
+	"POST /api/v1/projects/{project}/reviews/members":     true,
+	"POST /api/v1/projects/{project}/check":               true,
+	"POST /api/v1/projects/{project}/snapshot":            true,
+	"POST /api/v1/projects/{project}/issues/results/view": true,
+	"POST /api/v1/server/import":                          true,
+	"POST /api/v1/server/gc":                              true,
 }
 
 func requiresEventProvenance(r *http.Request) bool {

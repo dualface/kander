@@ -126,20 +126,20 @@ func unreachableRemovedBudgetFiles(baseline, current []string, reachableFiles ma
 func TestRemovedStandaloneBudgetFilesAreNamedByNext(t *testing.T) {
 	baselineReviewed := []string{
 		"KANDER-AGENTS.md", "KANDER-BASE-RULES.md", "KANDER-LOADING-RULES.md",
-		"snippets/commands/README.md", "KANDER-CODE-RULES.md", "KANDER-GIT-RULES.md",
+		"snippets/commands/INDEX.md", "KANDER-CODE-RULES.md", "KANDER-GIT-RULES.md",
 		"KANDER-COLLABORATION-RULES.md", "KANDER-KANBAN-RULES.md", "KANDER-REVIEW-RULES.md",
 		"KANDER-REPORTING-RULES.md", "snippets/review-evidence-gate.md", "snippets/git-sync.md",
 		"snippets/git-integrate.md",
 		"snippets/commands/show.md", "snippets/commands/update.md", "snippets/commands/move.md",
 		"snippets/commands/check.md", "snippets/commands/residual.md", "snippets/commands/deliver.md",
 		"snippets/commands/review.md",
-		"KANDER-TASK-INTAKE-RULES.md", "KANDER-TASK-GROUP-RULES.md", "snippets/card-content.md",
+		"KANDER-TASK-INTAKE-RULES.md", "snippets/card-content.md",
 		"snippets/execute-single.md", "snippets/review-run.md", "snippets/review-batches.md",
 		"snippets/fix-round.md",
 	}
 	baselineWithoutReview := []string{
 		"KANDER-AGENTS.md", "KANDER-BASE-RULES.md", "KANDER-LOADING-RULES.md",
-		"snippets/commands/README.md", "KANDER-CODE-RULES.md", "KANDER-GIT-RULES.md",
+		"snippets/commands/INDEX.md", "KANDER-CODE-RULES.md", "KANDER-GIT-RULES.md",
 		"KANDER-COLLABORATION-RULES.md", "KANDER-KANBAN-RULES.md", "KANDER-REVIEW-RULES.md",
 		"KANDER-REPORTING-RULES.md", "snippets/git-sync.md", "snippets/git-integrate.md",
 		"snippets/commands/show.md", "snippets/commands/update.md", "snippets/commands/move.md",

@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dualface/kander/v2/internal/board"
+
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/testassert"
@@ -27,8 +29,6 @@ type scheduledPoll struct {
 	run chan struct{}
 }
 
-// controlPolls advances the worker and service clock only when the test allows
-// a probe, so the work loop can also run while an observer is parked.
 func controlPolls(h *harness, seen func(context.Context, string) (bool, error)) <-chan scheduledPoll {
 	polls := make(chan scheduledPoll)
 	h.loop.o.waitForAckPoll = func(ctx context.Context, at time.Time) bool {
@@ -236,8 +236,7 @@ func TestWorkerClosesRequestFilesOnTerminalStatusOrRetention(t *testing.T) {
 		testassert.NoErr(t, testassert.ErrOf(p.AnswerRequest(t.Context(), "", c.TaskID, items[i].ID, api.CollabAnswer{Status: state}, *c.Claim())))
 	}
 	h.workAfter(16 * time.Second)
-	// A takeover normally removes the credential before a superseded request
-	// is read. Exercise that status explicitly as well.
+
 	h.loop.closeSettledRequestFiles(keyOf(c), []api.CollabRequest{{ID: items[2].ID, Status: api.RequestSuperseded}})
 	for _, item := range items[:3] {
 		requireRequestDirRemoved(t, dir[item.ID])
@@ -254,7 +253,7 @@ func TestWorkerClosesRequestFilesOnTerminalStatusOrRetention(t *testing.T) {
 type answerTap struct {
 	mu      sync.Mutex
 	answers []api.CollabAnswer
-	// sends holds every answer as it arrived, for requireStableSends.
+
 	sends []tappedSend
 	fault func(http.ResponseWriter, *http.Request, http.Handler, api.CollabAnswer) bool
 }
@@ -300,8 +299,6 @@ func (s *answerTap) revisions(note string) []uint64 {
 	return revisions
 }
 
-// withNote returns the sends whose answer has the note, as the gateway tap
-// records them, for requireOneAttempt.
 func (s *answerTap) withNote(note string) []gatewaySend {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -314,7 +311,6 @@ func (s *answerTap) withNote(note string) []gatewaySend {
 	return found
 }
 
-// requireStableSends checks the replay invariant as the gateway tap does.
 func (s *answerTap) requireStableSends(t *testing.T) {
 	t.Helper()
 	s.mu.Lock()
@@ -478,7 +474,7 @@ func TestTransientFailuresKeepTheAnswer(t *testing.T) {
 		{"500 internal", gatewayReply{mode: gatewayRefuse, status: http.StatusInternalServerError, code: api.CodeInternal}},
 		{"403 forbidden", gatewayReply{mode: gatewayRefuse, status: http.StatusForbidden, code: api.CodeForbidden}},
 		{"transport error", gatewayReply{mode: gatewayHangUp}},
-		// A 5xx is transient whatever code its body carries.
+
 		{"503 with revision_conflict", gatewayReply{mode: gatewayRefuse, status: http.StatusServiceUnavailable, code: api.CodeRevisionConflict}},
 		{"502 with not_found", gatewayReply{mode: gatewayRefuse, status: http.StatusBadGateway, code: api.CodeNotFound}},
 	} {
@@ -493,9 +489,7 @@ func TestTransientFailuresKeepTheAnswer(t *testing.T) {
 			open := rig.h.openAttempts(rig.c)
 			testassert.False(t, len(open) != 1 || open[0].kind != answerTyped, "the typed note stays open: %+v", open)
 			rig.h.workAfter(answerBackoffFirst)
-			// The HTTP transport itself may resend a request that carries an
-			// idempotency key after a closed connection, so the test counts
-			// the rounds that sent, not the sends.
+
 			sends := rig.g.sendsOf(rig.r.ID, typedNote)
 			first, last := sends[0], sends[len(sends)-1]
 			testassert.False(t, last.at.Sub(first.at) != answerBackoffFirst, "the typed note is replayed after its backoff: %v", sends)
@@ -528,8 +522,6 @@ func TestDeterministicRefusalsDropTheAnswer(t *testing.T) {
 	}
 }
 
-// alwaysFailingTypedNote is a rig whose typed note never gets past the
-// gateway.
 func alwaysFailingTypedNote(t *testing.T, slug string) *replayRig {
 	return newReplayRig(t, slug, func(send gatewaySend, _ int) gatewayReply {
 		if send.answer.Note == typedNote {
@@ -539,47 +531,6 @@ func alwaysFailingTypedNote(t *testing.T, slug string) *replayRig {
 	})
 }
 
-// A rejection that left the table without reaching Kander leaves the proposal
-// open; the delivery of later renewals does not register it again.
-func TestAClosedRejectionIsNotRegisteredAgain(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		reply gatewayReply
-		wait  time.Duration
-	}{
-		{"refused", gatewayReply{mode: gatewayRefuse, status: http.StatusConflict, code: api.CodeEvidenceIncomplete}, 0},
-		{"abandoned", gatewayReply{mode: gatewayRefuse, status: http.StatusServiceUnavailable, code: api.CodeNotReady}, answerRetention},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			g := newGateway(func(send gatewaySend, _ int) gatewayReply {
-				if strings.HasPrefix(send.answer.Note, expiredNote) {
-					return tc.reply
-				}
-				return gatewayReply{}
-			})
-			h := g.harness(t)
-			_, c := h.claimed("closed-rejection-"+tc.name, true)
-			r := h.proposal(c, "closed-rejection-"+tc.name, 30*time.Second)
-			h.workAfter(31 * time.Second)
-			for left := tc.wait; left > 0; left -= answerBackoffMax {
-				h.workAfter(answerBackoffMax)
-			}
-			testassert.Eq(t, len(h.openAttempts(c)), 0, "the rejection left the table: %+v", h.openAttempts(c))
-			sent := len(expiredSends(g, r.ID))
-			for range 3 {
-				h.workAfter(answerBackoffMax)
-			}
-			testassert.Eq(t, len(expiredSends(g, r.ID)), sent, "the delivery registered the rejection again")
-			got := h.requests(c)[0]
-			testassert.False(t, got.Status != api.RequestOpen, "the proposal stays open for the holder: %+v", got)
-			requireOneAttempt(t, "the rejection", expiredSends(g, r.ID))
-			g.requireStableSends(t)
-		})
-	}
-}
-
-// The retention is checked before each send: a slow call earlier in the round
-// does not carry a later send past it.
 func TestTheRetentionIsCheckedBeforeEverySend(t *testing.T) {
 	var slow atomic.Bool
 	var h *harness
@@ -630,8 +581,7 @@ func TestAnAnswerBacksOffBetweenSends(t *testing.T) {
 	want := []time.Duration{5, 10, 20, 40, 60, 60}
 	testassert.Eq(t, len(sends), len(want)+1, "%d sends in 200 seconds, want %d", len(sends), len(want)+1)
 	for i, gap := range want {
-		// Rounds run every second, so a send that came later than its backoff
-		// allows would show as a longer gap.
+
 		got := sends[i+1].at.Sub(sends[i].at)
 		testassert.False(t, got != gap*time.Second, "gap %d is %s, want %s", i+1, got, gap*time.Second)
 	}
@@ -691,8 +641,6 @@ func TestAnAnswerIsAbandonedAfterItsRetention(t *testing.T) {
 	rig.g.requireStableSends(t)
 }
 
-// The request file and the answer have retentions of their own: a result
-// observed late is still replayed once its file is gone.
 func TestAnAnswerOutlivesItsRequestFile(t *testing.T) {
 	g := newGateway(func(send gatewaySend, _ int) gatewayReply {
 		if send.answer.Note == ackedNote {
@@ -704,8 +652,7 @@ func TestAnAnswerOutlivesItsRequestFile(t *testing.T) {
 	_, c := h.claimed("outlives-file", true)
 	r := h.request(c, "acknowledged late")
 	typedAt := h.now().Add(16 * time.Second)
-	// Seen late in the window, the result is first sent almost two minutes
-	// after the request file started its retention.
+
 	seenAfter := 110 * time.Second
 	polls := controlPolls(h, func(_ context.Context, _ string) (bool, error) {
 		return h.now().Sub(typedAt) >= seenAfter, nil
@@ -777,7 +724,7 @@ func TestFallbackRule(t *testing.T) {
 	first := time.Date(2026, 11, 27, 1, 0, 0, 0, time.UTC)
 	original := &answerAttempt{request: "r1", kind: answerResult, key: "answer-old", firstSent: first, failures: 3,
 		body: api.CollabAnswer{Status: api.RequestAccepted, ExpectedRevision: 2, Note: ackedNote}}
-	current := api.CollabRequest{ID: "r1", TargetGeneration: 2, Status: api.RequestAccepted, Note: typedNote, Revision: 3}
+	current := api.CollabRequest{Kind: api.RequestNote, ID: "r1", TargetGeneration: 2, Status: api.RequestAccepted, Note: typedNote, Revision: 3}
 	for _, tc := range []struct {
 		name   string
 		change func(*api.CollabRequest)
@@ -786,6 +733,8 @@ func TestFallbackRule(t *testing.T) {
 		{"typed", func(*api.CollabRequest) {}, true},
 		{"reserved", func(r *api.CollabRequest) { r.Note = reservationNote }, true},
 		{"answered done", func(r *api.CollabRequest) { r.Status = api.RequestDone }, false},
+		{"legacy dispatch", func(r *api.CollabRequest) { r.Dispatch = &board.DispatchInput{} }, false},
+		{"unknown request", func(r *api.CollabRequest) { r.Kind = "dispatch" }, false},
 		{"another generation", func(r *api.CollabRequest) { r.TargetGeneration = 3 }, false},
 		{"another note", func(r *api.CollabRequest) { r.Note = "holder handled the request" }, false},
 		{"missing", func(r *api.CollabRequest) { r.ID = "r2" }, false},
@@ -807,8 +756,7 @@ func TestFallbackRule(t *testing.T) {
 func TestRebuildConditions(t *testing.T) {
 	c := remote.Credential{ExecutionID: "exec-a", Generation: 2}
 	now := time.Date(2026, 11, 27, 1, 0, 0, 0, time.UTC)
-	base := api.CollabRequest{ID: "r1", TargetGeneration: 2, Status: api.RequestAccepted, Note: ackedNote, Revision: 4, UpdatedAt: now.Add(-10 * time.Minute)}
-	expired := expiredNote + "; delivery was blocked before sending since 2026-11-27T00:00:00Z: busy"
+	base := api.CollabRequest{Kind: api.RequestNote, ID: "r1", TargetGeneration: 2, Status: api.RequestAccepted, Note: ackedNote, Revision: 4, UpdatedAt: now.Add(-10 * time.Minute)}
 	for _, tc := range []struct {
 		name   string
 		change func(*api.CollabRequest)
@@ -818,8 +766,8 @@ func TestRebuildConditions(t *testing.T) {
 		{"unconfirmed", func(r *api.CollabRequest) { r.Note = unconfirmedNote }, []answerKind{answerTyped, answerResult}},
 		{"acknowledged at revision 2", func(r *api.CollabRequest) { r.Revision = 2 }, []answerKind{answerResult}},
 		{"typed", func(r *api.CollabRequest) { r.Note = typedNote }, []answerKind{answerTyped}},
-		{"stale", func(r *api.CollabRequest) { r.Status, r.Note = api.RequestRejected, staleNote }, []answerKind{answerRejection}},
-		{"expired", func(r *api.CollabRequest) { r.Status, r.Note = api.RequestRejected, expired }, []answerKind{answerRejection}},
+		{"legacy dispatch", func(r *api.CollabRequest) { r.Dispatch = &board.DispatchInput{} }, nil},
+		{"unknown request", func(r *api.CollabRequest) { r.Kind = "dispatch" }, nil},
 		{"another generation", func(r *api.CollabRequest) { r.TargetGeneration = 1 }, nil},
 		{"older than the retention", func(r *api.CollabRequest) { r.UpdatedAt = now.Add(-answerRetention - time.Second) }, nil},
 		{"revision 1", func(r *api.CollabRequest) { r.Revision = 1 }, nil},
@@ -845,16 +793,7 @@ func TestRebuildConditions(t *testing.T) {
 					wantRevision, wantNote = r.Revision-2, typedNote
 				}
 				testassert.False(t, a.body.ExpectedRevision != wantRevision || a.body.Note != wantNote || a.body.Status != r.Status, "attempt %d body = %+v", i, a.body)
-				var wantKey string
-				switch {
-				case a.kind != answerRejection:
-					wantKey = contentKey(c.ExecutionID, r.ID, a.body)
-				case r.Note == staleNote:
-					wantKey = staleKey(c.ExecutionID, r.ID)
-				default:
-					wantKey = expiredKey(c.ExecutionID, r.ID, r.Note)
-				}
-				testassert.Eq(t, a.key, wantKey, "attempt %d key = %s, want %s", i, a.key, wantKey)
+				testassert.Eq(t, a.key, contentKey(c.ExecutionID, r.ID, a.body), "attempt %d key = %s, want %s", i, a.key, contentKey(c.ExecutionID, r.ID, a.body))
 			}
 		})
 	}

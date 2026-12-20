@@ -16,7 +16,6 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
-	"github.com/dualface/kander/v2/internal/board/boardtest"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/command/commandtest"
 	"github.com/dualface/kander/v2/internal/config"
@@ -58,27 +57,6 @@ func TestInvalidCardLanguageDeliversNoReminder(t *testing.T) {
 	testassert.NoErr(t, testassert.ErrOf3(capture(t, func() error { return commandStart(root, "claude", "", taskID) })))
 	cmd := lastCommand(t, root)
 	testassert.False(t, strings.Contains(cmd, "follow it exactly. ") || strings.Contains(cmd, "\x1b"), "an invalid card LANGUAGE reached the delivered line: %q", cmd)
-}
-
-func TestOrchestrateLanguageFallsBackToConfigWhenCardsDisagree(t *testing.T) {
-	setupBoard(t)
-	paths := config.InstallPaths{RulesDir: filepath.Join(t.TempDir(), "rules")}
-	got, err := orchestrateLanguage([]string{"- LANGUAGE: ja\n", "- LANGUAGE: ja\n"}, paths)
-	testassert.False(t, err != nil || got != "ja", "shared language=%q err=%v", got, err)
-	if got, err := orchestrateLanguage([]string{"- LANGUAGE: ja\n", "- LANGUAGE: en\n"}, paths); err != nil || got != configuredAgentLanguage(t) {
-		t.Fatalf("mixed languages=%q err=%v", got, err)
-	}
-}
-
-func TestStartOrchestratorCarriesConfiguredLanguageForMixedCards(t *testing.T) {
-	testkit.SkipOnWindows(t, "tmux fakes are POSIX")
-	root, _, _ := setupBoard(t)
-	firstID, _ := makeTodo(t, root, "reminder-first")
-	secondID, secondPath := makeBacklog(t, root, "reminder-second", true)
-	replaceInFile(t, secondPath, "- LANGUAGE: en\n", "- LANGUAGE: ja\n")
-	testassert.NoErr(t, testassert.ErrOf(startOrchestratorLocal(OrchestrateRequest{Root: root, References: []string{firstID, secondID}, Handover: "plan", Agent: "claude", Launcher: "tmux"})))
-	cmd := lastCommand(t, root)
-	assertTaskLanguage(t, cmd, taskFileFromCommand(t, cmd), configuredAgentLanguage(t))
 }
 
 func TestStartChatCarriesTheConfiguredLanguageContract(t *testing.T) {
@@ -377,28 +355,6 @@ func TestRemoteLostClaimResponseRecoversOriginalKeyWithoutLaunching(t *testing.T
 	testassert.True(t, os.IsNotExist(testassert.ErrOf(os.Stat(forbidden))), "local board used")
 }
 
-func TestRemoteOrchestratorUncertainLaunchIsNeverRepeated(t *testing.T) {
-	skipOnWindows(t)
-	_, service, task, _, fakeRoot := remoteLifecycleFixture(t, "orchestrate-action-recovery")
-	request := OrchestrateRequest{References: []string{task.TaskID}, Handover: "Run this confirmed plan once.", Agent: "devin", Launcher: "tmux"}
-	lateDiscoveryFailure(t, func() {})
-	testassert.Err(t, testassert.ErrOf(StartOrchestrator(request)), "late discovery failure accepted")
-	testassert.False(t, containerClosed(fakeRoot), "uncertain orchestrator was closed")
-	log := os.Getenv("KANBAN_TMUX_LOG")
-	first, _ := os.ReadFile(log)
-	testassert.Err(t, testassert.ErrOf(StartOrchestrator(request)), "uncertain launch was replayed")
-	second, _ := os.ReadFile(log)
-	testassert.True(t, bytes.Equal(first, second), "retry touched the terminal")
-	journal, fresh, err := service.BeginAction("orchestrate", struct {
-		References                             []string
-		Handover, Agent, Launcher, OperationID string
-	}{request.References, request.Handover, request.Agent, request.Launcher, request.OperationID})
-	testassert.False(t, err != nil || fresh, "missing durable action: %v", err)
-	defer journal.Close()
-	testassert.False(t, (journal.Value.Phase != "prompt-attempted" && journal.Value.Phase != "launching") || journal.Value.Window == "" || journal.Value.TaskFile == "", "lost recovery facts: %+v", journal.Value)
-	testassert.NoErr(t, testassert.ErrOf(os.Stat(journal.Value.TaskFile)), "uncertain launch lost task file")
-}
-
 func renameRetryAgent(t *testing.T, _ *config.Config) string {
 	t.Helper()
 	freezeClock(t)
@@ -410,24 +366,6 @@ func renameRetryAgent(t *testing.T, _ *config.Config) string {
 	installGlobalAgentDef(t, "claude", def)
 	t.Setenv("KANBAN_TMUX_PANE_OUTPUT", "TRUST_DIALOG")
 	return registerStatusLauncher(t, "status-rename-retry", "claude")
-}
-
-func TestRemoteOrchestratorCanRetryAClosedPaneThatNeverReceivedThePrompt(t *testing.T) {
-	skipOnWindows(t)
-	cfg, service, card, _, fakeRoot := remoteLifecycleFixture(t, "orchestrate-rename-retry")
-	launcher := renameRetryAgent(t, cfg)
-	request := OrchestrateRequest{References: []string{card.TaskID}, Handover: "Continue the plan.", Agent: "claude", Launcher: launcher}
-	if _, err := StartOrchestrator(request); err == nil || err.Error() != config.Text("launch.pane_ready_blocked", "test trust dialog", "TRUST_DIALOG") {
-		t.Fatalf("launch with startup dialog: %v", err)
-	}
-	logical := orchestrateReceiptInput{request.References, request.Handover, request.Agent, request.Launcher, request.OperationID}
-	first, found, err := service.PeekAction("orchestrate", logical)
-	testassert.False(t, err != nil || !found || first.Phase != "failed" || first.TaskFile != "" || !containerClosed(fakeRoot), "first launch not safely closed and recorded: %+v, found=%t, err=%v", first, found, err)
-	t.Setenv("KANBAN_TMUX_PANE_OUTPUT", "READY")
-	testassert.NoErr(t, testassert.ErrOf(StartOrchestrator(request)))
-	next, found, err := service.PeekAction("orchestrate", logical)
-	testassert.False(t, err != nil || !found || next.Phase != "complete" || next.ExecutionID == first.ExecutionID, "same action did not start a new execution: %+v, found=%t, err=%v", next, found, err)
-	t.Cleanup(func() { _ = os.Remove(next.TaskFile) })
 }
 
 func TestIssueResultCanRetryAClosedPaneThatNeverReceivedThePrompt(t *testing.T) {
@@ -533,17 +471,6 @@ func installHerdr(t *testing.T, root, fakeBin string) string {
 	t.Setenv("HERDR_WORKSPACE_ID", "w1")
 	writeFakeHerdr(t, filepath.Join(fakeBin, "herdr"), log)
 	return log
-}
-
-func startThenReview(t *testing.T, root, agent, taskID, path string) string {
-	t.Helper()
-	testassert.NoErr(t, testassert.ErrOf3(capture(t, func() error { return commandStart(root, agent, "", taskID) })))
-	working := filepath.Join(root, "working", filepath.Base(filepath.Dir(path)), "spec.md")
-	setBranch(t, working)
-	loaded, _ := boardtest.LoadBoard(root)
-	entry, _ := board.Locate(loaded, taskID)
-	testassert.NoErr(t, testassert.ErrOf(boardtest.MoveEntry(entry, root, "review")))
-	return working
 }
 
 func taskFileFromCommand(t *testing.T, cmd string) string {

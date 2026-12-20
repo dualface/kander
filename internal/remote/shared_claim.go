@@ -109,7 +109,7 @@ func (s *SharedHost) sharedBase(ctx context.Context, main string, head api.Task,
 		if err != nil {
 			return nil, err
 		}
-		verified, err := s.verifyPrerequisites(ctx, main, cfg, card, nil, scheduled)
+		verified, err := s.verifyPrerequisites(ctx, main, cfg, card, scheduled)
 		if err != nil {
 			return nil, err
 		}

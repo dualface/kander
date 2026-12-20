@@ -9,8 +9,6 @@ import (
 	"github.com/dualface/kander/v2/internal/statemachine/clientresume"
 )
 
-// Stateless predicates use the initial state. Journal events always use
-// the observed command phase, including during the second, locked check.
 func resumeAllows(event clientresume.Event) bool {
 	_, ok := clientresume.Step(clientresume.Initial(clientresume.Params{}), event, clientresume.Params{})
 	return ok
@@ -37,8 +35,6 @@ func resumeStep(action *remote.LocalAction, event clientresume.Event) (clientres
 	return clientresume.Step(s, event, clientresume.Params{})
 }
 
-// A pending decision must reach durable storage before handing control
-// to the child launch. A refused transition cannot mutate the journal.
 func saveResumeStep(journal *remote.ActionJournal, event clientresume.Event, intent *nativeResumeIntent) error {
 	next, ok := resumeStep(&journal.Value, event)
 	if !ok || (next.Phase == clientresume.CommandPhasePrepared) != (intent == nil) {
@@ -71,8 +67,6 @@ func saveResumeStep(journal *remote.ActionJournal, event clientresume.Event, int
 	return journal.SaveDurable()
 }
 
-// Native decisions are keyed by the parent execution ID. Check the
-// frozen identity before reading the child, even on an unlocked peek.
 func resumeIntent(task string, action *remote.LocalAction) (nativeResumeIntent, error) {
 	var saved nativeResumeIntent
 	if action == nil || action.Phase == "prepared" {
@@ -84,9 +78,8 @@ func resumeIntent(task string, action *remote.LocalAction) (nativeResumeIntent, 
 	if err := json.Unmarshal(action.Result, &saved); err != nil {
 		return saved, err
 	}
-	// A pre-handoff legacy record may omit the duplicate option. The
-	// decision in its logical launch input always names the command.
-	if saved.Options.Decision != "" && saved.Options.Decision != saved.Input.Decision {
+
+	if saved.NewRound || saved.Input.PendingRequest != "" {
 		return saved, launchError("remote.launch_receipt_damaged")
 	}
 	if !resumeAllows(clientresume.NativeChild{
@@ -99,9 +92,7 @@ func resumeIntent(task string, action *remote.LocalAction) (nativeResumeIntent, 
 	return saved, nil
 }
 
-// Validate both journals before queueing a proposal. SessionChecked and
-// Interrupt are local execution details excluded from the receipt key.
-func completedResumeChild(reader receiptReader, command *remote.LocalAction, input remoteLaunchInput, options DispatchOptions, newRound bool, result StartResult) (nativeResumeIntent, error) {
+func completedResumeChild(reader receiptReader, command *remote.LocalAction, input remoteLaunchInput, result StartResult) (nativeResumeIntent, error) {
 	saved, err := resumeIntent(input.TaskID, command)
 	if err != nil {
 		return saved, err
@@ -112,7 +103,7 @@ func completedResumeChild(reader receiptReader, command *remote.LocalAction, inp
 	if err != nil {
 		return saved, err
 	}
-	if command.Phase != "pending" || saved.Input != input || saved.Options != options || saved.NewRound != newRound || !found || child.Phase != "complete" || !resumeAllows(clientresume.ValidReceipt{
+	if command.Phase != "pending" || saved.Input != input || !found || child.Phase != "complete" || !resumeAllows(clientresume.ValidReceipt{
 		MatchingTask:      child.TaskID == input.TaskID && result.TaskID == input.TaskID,
 		MatchingExecution: child.ExecutionID != "" && child.ExecutionID == result.executionID,
 	}) {

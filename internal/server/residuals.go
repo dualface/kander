@@ -140,9 +140,8 @@ func parseResidualFilter(rawQuery string) (board.ResidualFilter, error) {
 	if err != nil {
 		return board.ResidualFilter{}, err
 	}
-	group, err := singleQueryParam(q, "group")
-	if err != nil {
-		return board.ResidualFilter{}, err
+	if q.Has("group") || q.Has("group_id") {
+		return board.ResidualFilter{}, apiError(api.CodeInvalidRequest, config.Text("board.groups_retired"))
 	}
 	source, err := singleQueryParam(q, "source")
 	if err != nil {
@@ -152,7 +151,7 @@ func parseResidualFilter(rawQuery string) (board.ResidualFilter, error) {
 	if err != nil {
 		return board.ResidualFilter{}, err
 	}
-	f := board.ResidualFilter{State: state, Task: task, Group: group, Categories: q["category"], Source: source}
+	f := board.ResidualFilter{State: state, Task: task, Categories: q["category"], Source: source}
 	if includeDeferred != "" {
 		include, parseErr := strconv.ParseBool(includeDeferred)
 		if parseErr != nil {
@@ -178,7 +177,7 @@ func (p *project) recordResiduals(scope receiptScope, id string, input api.Resid
 			if err := p.mutationGuardTx(tx, id, h, false); err != nil {
 				return err
 			}
-			items, err := tx.RecordResiduals(id, board.ResidualRecordInput{None: input.None, Items: input.Items, RecordedBy: input.RecordedBy, Authorization: input.Authorization}, p.server.now())
+			items, err := tx.RecordResiduals(id, board.ResidualRecordInput{None: input.None, Items: input.Items, RecordedBy: input.RecordedBy}, p.server.now())
 			if err != nil {
 				return err
 			}

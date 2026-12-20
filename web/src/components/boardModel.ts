@@ -1,6 +1,5 @@
 import { ARCHIVE_STATES, BOARD_STATES, type BoardResponse, type Card } from "../types";
 
-export type Block = { kind: "card"; card: Card } | { kind: "group"; group: string; cards: Card[] };
 export type NavDirection = "left" | "right" | "up" | "down";
 
 export function columnStates(includeArchived: boolean): string[] {
@@ -20,39 +19,11 @@ export function cardsByState(cards: Card[]): Map<string, Card[]> {
   return result;
 }
 
-export function buildBlocks(cards: Card[]): Block[] {
-  const blocks: Block[] = [];
-  const groups = new Map<string, Card[]>();
-  for (const card of cards) {
-    const group = card.task_group ?? "";
-    if (group === "") {
-      blocks.push({ kind: "card", card });
-      continue;
-    }
-    const existing = groups.get(group);
-    if (existing) {
-      existing.push(card);
-    } else {
-      const list = [card];
-      groups.set(group, list);
-      blocks.push({ kind: "group", group, cards: list });
-    }
-  }
-  return blocks;
-}
-
-export function visibleColumns(data: BoardResponse, folded: ReadonlySet<string>): { state: string; cards: Card[] }[] {
+function visibleColumns(data: BoardResponse): { state: string; cards: Card[] }[] {
   const grouped = cardsByState(data.tasks);
   const columns: { state: string; cards: Card[] }[] = [];
   for (const state of columnStates(data.include_archived)) {
-    const visible: Card[] = [];
-    for (const block of buildBlocks(grouped.get(state) ?? [])) {
-      if (block.kind === "card") {
-        visible.push(block.card);
-      } else if (!folded.has(`${state}|${block.group}`)) {
-        visible.push(...block.cards);
-      }
-    }
+    const visible = grouped.get(state) ?? [];
     if (visible.length > 0) {
       columns.push({ state, cards: visible });
     }
@@ -60,21 +31,8 @@ export function visibleColumns(data: BoardResponse, folded: ReadonlySet<string>)
   return columns;
 }
 
-export function allGroupKeys(data: BoardResponse): string[] {
-  const keys = new Set<string>();
-  const grouped = cardsByState(data.tasks);
-  for (const state of columnStates(data.include_archived)) {
-    for (const block of buildBlocks(grouped.get(state) ?? [])) {
-      if (block.kind === "group") {
-        keys.add(`${state}|${block.group}`);
-      }
-    }
-  }
-  return [...keys];
-}
-
-export function moveBoardSelection(data: BoardResponse, folded: ReadonlySet<string>, currentId: string | null, direction: NavDirection): string | null {
-  const columns = visibleColumns(data, folded);
+export function moveBoardSelection(data: BoardResponse, currentId: string | null, direction: NavDirection): string | null {
+  const columns = visibleColumns(data);
   if (columns.length === 0) {
     return null;
   }

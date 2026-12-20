@@ -150,10 +150,6 @@ func (c *indexTestClock) now() time.Time {
 	return time.Unix(c.seconds.Load(), 0).UTC()
 }
 
-func (c *indexTestClock) advance(d time.Duration) {
-	c.seconds.Add(int64(d / time.Second))
-}
-
 func configuredImportTarget() (string, error) {
 	cfg, err := config.Load(true)
 	if err != nil {

@@ -18,7 +18,7 @@ The help of every command is generated from its contract file, `rules/snippets/c
 - `request` is documented in `notify.md`. Its summary and description come from the `## Request command` section. The usage lines, examples, and argument entries of `notify` and `request` are separated by the first word of the line or of the entry name: lines that start with `kander notify` belong to `notify`, lines that start with `kander request` to `request`, and an argument entry belongs to a command when the first word of one of its names is a word of that command's usage lines.
 - A subcommand shows the help of its top-level command: `kander server start --help` prints the `server` help. The `subcommands` field of the JSON help groups the usage lines by subcommand.
 - `worker` is an internal command without a contract. `kander worker --help` prints one line that says so.
-- The command order of the index is the order of the command table of `rules/snippets/commands/README.md`, with `request` after `notify`.
+- The command order of the index is the order of the command table of `rules/snippets/commands/INDEX.md`, with `request` after `notify`.
 
 ## Argument entries
 
@@ -74,7 +74,7 @@ Contract: <rules root>/snippets/commands/<command>.md
 <read sentence>
 ```
 
-The index starts with `Kander: kanban orchestration for coding agents.`, then the usage of the bare command, a `Commands:` list of every visible command with its summary (an alias after a comma: `list, ls`), the global flags, and the hint that names `kander <command> --help` and `kander help --json [<command>]`. The hidden `worker` is not listed.
+The index starts with `Kander: a kanban board for coding agents.`, then the usage of the bare command, a `Commands:` list of every visible command with its summary (an alias after a comma: `list, ls`), the global flags, and the hint that names `kander <command> --help` and `kander help --json [<command>]`. The hidden `worker` is not listed.
 
 ## JSON format
 

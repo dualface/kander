@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"crypto/subtle"
 	"math"
 	"strconv"
@@ -168,15 +167,4 @@ func (p *project) holderDecisionTx(rd *board.ReadTx, task string, h holder, held
 		return r, found, p.holderError(task, r, found, h)
 	}
 	return r, found, nil
-}
-
-func (p *project) holderDecision(task string, h holder, held bool, event holderEvent) (claimRecord, bool, error) {
-	var r claimRecord
-	var found bool
-	err := p.readTx(context.Background(), func(rd *board.ReadTx) error {
-		var e error
-		r, found, e = p.holderDecisionTx(rd, task, h, held, event)
-		return e
-	})
-	return r, found, err
 }

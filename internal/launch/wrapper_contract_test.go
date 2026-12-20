@@ -160,7 +160,7 @@ func TestWrapperAllocateAndCursorDeclarativeContract(t *testing.T) {
 		AgentName:  "plug",
 		AgentDef:   def,
 		TaskID:     "task-42",
-		Kind:       launchKindOrchestrate,
+		Kind:       launchKindCard,
 		Model:      "m-large",
 		Effort:     "high",
 		CWD:        workDir,
@@ -180,9 +180,8 @@ func TestWrapperAllocateAndCursorDeclarativeContract(t *testing.T) {
 	testassert.Eq(t, gotCWD, wantCWD, "helper cwd")
 	wantArgs := []string{"--cwd", workDir, "--task", "task-42", "--model", "m-large", "--effort", "high", "--agent", "plug", "--dir", defDir}
 	testassert.True(t, slices.Equal(got.Args, wantArgs), "helper args = %q, want %q", got.Args, wantArgs)
-	testassert.False(t, got.Env[envKanderAgent] != "plug" || got.Env[envKanderAgentBin] != helperBin || got.Env[envKanderLaunchCWD] != workDir || got.Env[envKanderTaskID] != "task-42" || got.Env[envKanderLaunchKind] != launchKindOrchestrate, "helper env = %#v", got.Env)
+	testassert.False(t, got.Env[envKanderAgent] != "plug" || got.Env[envKanderAgentBin] != helperBin || got.Env[envKanderLaunchCWD] != workDir || got.Env[envKanderTaskID] != "task-42" || got.Env[envKanderLaunchKind] != launchKindCard, "helper env = %#v", got.Env)
 
-	// Built-in cursor must now use declarative allocated + last_line without hook:cursor-create-chat.
 	cursorDef := config.AgentFor("cursor")
 	testassert.False(t, cursorDef.Session.Mode != "allocated" || cursorDef.Session.Allocate == nil || !slices.Equal(cursorDef.Session.Allocate.Command, []string{"{path}", "create-chat"}) || cursorDef.Session.Allocate.Output == nil || cursorDef.Session.Allocate.Output.Parse != process.ParseLastLine, "cursor session definition = %+v", cursorDef.Session)
 	cursorSess, err := newAgentSessionWithContext(sessionLaunch{
@@ -241,7 +240,6 @@ func TestWrapperDiscoveryScriptContractAndPromptFileLifecycle(t *testing.T) {
 		Definition: &def.Session,
 	}
 
-	// Snapshot phase: KANDER_DISCOVERY_PHASE=snapshot, empty launch_start & prompt_file, --prompt-file dropped.
 	prev, err := provider.Snapshot(l)
 	testassert.NoErr(t, err, "Snapshot")
 	_, ok := prev["old-session-1"]
@@ -254,7 +252,6 @@ func TestWrapperDiscoveryScriptContractAndPromptFileLifecycle(t *testing.T) {
 	testassert.True(t, slices.Equal(snapRep.Args, []string{"--phase", "snapshot", "--dir", defDir}), "snapshot args = %q", snapRep.Args)
 	testassert.False(t, snapRep.Env[envKanderDiscoveryPhase] != "snapshot" || snapRep.Env[envKanderLaunchStart] != "" || snapRep.Env[envKanderPromptFile] != "", "snapshot env = %#v", snapRep.Env)
 
-	// Scan phase: creates temp prompt file, passes RFC3339Nano launch_start, cleans up temp prompt file on exit.
 	foundID, err := discoverLaunchSession(provider, l, prev)
 	testassert.NoErr(t, err, "discoverLaunchSession")
 	testassert.Eq(t, foundID, "new-session-2", "foundID")
@@ -271,10 +268,8 @@ func TestWrapperDiscoveryScriptContractAndPromptFileLifecycle(t *testing.T) {
 	testassert.False(t, scanRep.Env[envKanderDiscoveryPhase] != "scan" || scanRep.Env[envKanderLaunchStart] != l.Start.UTC().Format(time.RFC3339Nano), "scan env = %#v", scanRep.Env)
 	testassert.True(t, slices.Equal(scanRep.Args, []string{"--phase", "scan", "--prompt-file", pf, "--dir", defDir}), "scan args = %q", scanRep.Args)
 	testassert.
-		// Owned temporary prompt file must be removed after discovery completes.
 		True(t, os.IsNotExist(testassert.ErrOf(os.Stat(pf))), "discovery temp prompt file %q should be removed after scan", pf)
 
-	// When PromptFile is already owned by launch, discovery must reuse and preserve it.
 	sharedPF, err := writeLaunchPromptFile(l.Prompt, "shared", clientHome)
 	testassert.NoErr(t, err)
 	defer removeLaunchPromptFile(sharedPF)
@@ -301,14 +296,12 @@ func TestSingleLayerEnvPriorityAcrossLaunchers(t *testing.T) {
 	layer2 := map[string]string{"CLAUDE_CONFIG_DIR": "/real/claude", remote.EnvExecutionID: "exec-123"}
 	layer3 := map[string]string{remote.EnvExecutionID: "exec-final"}
 
-	// Direct launcher
 	directInv := process.ProcessInvocation{Argv: []string{"/usr/bin/plug"}}
 	directInv = withInvocationEnvironment(LaunchPlan{Launcher: direct.Foreground}, directInv, layer1)
 	directInv = withInvocationEnvironment(LaunchPlan{Launcher: direct.Foreground}, directInv, layer2)
 	directInv = withInvocationEnvironment(LaunchPlan{Launcher: direct.Foreground}, directInv, layer3)
 	testassert.False(t, directInv.Env["CUSTOM_VAR"] != "/share/agents/data" || directInv.Env[envKanderAgent] != "plug" || directInv.Env["CLAUDE_CONFIG_DIR"] != "/real/claude" || directInv.Env[remote.EnvExecutionID] != "exec-final", "direct env priority wrong: %#v", directInv.Env)
 
-	// POSIX container: must emit exactly ONE env prefix with highest-priority values.
 	runtimeWindows = func() bool { return false }
 	posixInv := process.ProcessInvocation{Argv: []string{"/usr/bin/plug", "--flag"}}
 	posixInv = withInvocationEnvironment(LaunchPlan{Launcher: "tmux"}, posixInv, layer1)
@@ -327,7 +320,6 @@ func TestSingleLayerEnvPriorityAcrossLaunchers(t *testing.T) {
 	}
 	testassert.False(t, strings.Contains(line, "spoofed-agent") || strings.Contains(line, "spoofed-config") || strings.Contains(line, "exec-123"), "POSIX pane command leaked overwritten value: %q", line)
 
-	// Windows PowerShell container
 	runtimeWindows = func() bool { return true }
 	winInv := process.ProcessInvocation{Argv: []string{`C:\bin\plug.exe`, "--flag"}}
 	winInv = withInvocationEnvironment(LaunchPlan{Launcher: "tmux"}, winInv, layer1)
@@ -347,7 +339,6 @@ func TestPromptPlaceholdersRenameMovesPromptAndPruning(t *testing.T) {
 	})
 	cfg := config.DefaultConfig()
 
-	// Normal argv mode with {prompt_file}: writes file, expands in place, attachPromptWithTemplate does not append again.
 	prepared, err := prepareAgentArguments("pfagent", "", "", AgentSession{Agent: "pfagent", Reference: "s1"}, false, cfg, sessionSettingsSpec{
 		LaunchDir:  "/work",
 		Prefix:     "task-pf",
@@ -365,7 +356,6 @@ func TestPromptPlaceholdersRenameMovesPromptAndPruning(t *testing.T) {
 	wantArgs := []string{"--prompt-file", prepared.PromptFile, "--task", "task-pf"}
 	testassert.True(t, slices.Equal(finalArgs, wantArgs), "finalArgs = %q, want %q", finalArgs, wantArgs)
 
-	// renameMovesPrompt() == true: drops --prompt-file and creates no new file.
 	beforeEntries, _ := os.ReadDir(filepath.Join(home, launchPromptsDirName))
 	moved, err := prepareAgentArguments("pfagent", "", "", AgentSession{Agent: "pfagent", Reference: "s1"}, false, cfg, sessionSettingsSpec{
 		LaunchDir:        "/work",
@@ -381,7 +371,6 @@ func TestPromptPlaceholdersRenameMovesPromptAndPruning(t *testing.T) {
 	afterEntries, _ := os.ReadDir(filepath.Join(home, launchPromptsDirName))
 	testassert.Eq(t, len(afterEntries), len(beforeEntries), "MovePromptToPane wrote unexpected file to launch-prompts")
 
-	// 24h pruning removes old .txt files and keeps recent ones.
 	dir := filepath.Join(home, launchPromptsDirName)
 	oldFile := filepath.Join(dir, "stale-00000000.txt")
 	testassert.NoErr(t, os.WriteFile(oldFile, []byte("old"), 0o600))
@@ -416,7 +405,6 @@ func TestWindowsCaseInsensitiveEnvMergeContainerAndDirect(t *testing.T) {
 	}
 	layer3 := map[string]string{remote.EnvExecutionID: "exec-final"}
 
-	// Direct launch: inv.Env and envSlice must retain only the highest-priority casing.
 	directInv := process.ProcessInvocation{Argv: []string{`C:\bin\plug.exe`}}
 	directInv = withInvocationEnvironment(LaunchPlan{Launcher: direct.Foreground}, directInv, layer1)
 	directInv = withInvocationEnvironment(LaunchPlan{Launcher: direct.Foreground}, directInv, layer2)
@@ -428,7 +416,6 @@ func TestWindowsCaseInsensitiveEnvMergeContainerAndDirect(t *testing.T) {
 	serialized := strings.Join(envSlice(directInv.Env), "\n")
 	testassert.False(t, strings.Contains(serialized, "plugin-low") || strings.Contains(serialized, "spoofed-"), "lower-priority value leaked into envSlice:\n%s", serialized)
 
-	// Windows PowerShell container: paneCommand must emit only the winning key/value.
 	winInv := process.ProcessInvocation{Argv: []string{`C:\bin\plug.exe`, "--flag"}}
 	winInv = withInvocationEnvironment(LaunchPlan{Launcher: "tmux"}, winInv, layer1)
 	winInv = withInvocationEnvironment(LaunchPlan{Launcher: "tmux"}, winInv, layer2)
@@ -556,7 +543,6 @@ func TestChatAndTriageInvokeDiscoveredSnapshotAndScanWithoutCardMarker(t *testin
 
 	t.Setenv("TEST_HELPER_MODE", "discover")
 
-	// 1. Chat launch must run snapshot then scan with KANDER_LAUNCH_KIND=chat and write no pane marker.
 	chatLog := filepath.Join(t.TempDir(), "chat-phases.log")
 	t.Setenv("TEST_PHASE_LOG", chatLog)
 	testassert.NoErr(t, testassert.ErrOf(StartChat(ChatRequest{Root: root, Message: "hello chat"})), "StartChat")
@@ -565,7 +551,6 @@ func TestChatAndTriageInvokeDiscoveredSnapshotAndScanWithoutCardMarker(t *testin
 	testassert.True(t, slices.Equal(got, []string{"chat:snapshot", "chat:scan"}), "chat discovery phases = %q, want [chat:snapshot chat:scan]", got)
 	testassert.True(t, os.IsNotExist(testassert.ErrOf(os.Stat(filepath.Join(root, "tmux.log.pane-setopt")))), "chat launch must not set card pane session marker")
 
-	// 2. Triage launch must run snapshot then scan with KANDER_LAUNCH_KIND=triage and write no pane marker.
 	triageLog := filepath.Join(t.TempDir(), "triage-phases.log")
 	t.Setenv("TEST_PHASE_LOG", triageLog)
 	req := triageRequest(t, root)
@@ -660,10 +645,7 @@ func TestRemoteStartDeferredAllocateRecoveryAtBothInterruptPoints(t *testing.T) 
 					deadline := time.Now().Add(10 * time.Second)
 					for time.Now().Before(deadline) {
 						if _, statErr := os.Stat(enteredFile); statErr == nil {
-							// Arm interrupt while allocate is in flight so
-							// journalDeferredAgentSession finishes and saves
-							// AllocationReady, then the next checkpoint stops
-							// before launchAgent sends any command.
+
 							li.receive(os.Interrupt)
 							waitDone <- os.WriteFile(releaseFile, []byte("go\n"), 0o600)
 							return
@@ -679,8 +661,6 @@ func TestRemoteStartDeferredAllocateRecoveryAtBothInterruptPoints(t *testing.T) 
 				testassert.NoErr(t, <-waitDone, "allocator handshake")
 			}
 
-			// Verify the production first-start path persisted claim-pending
-			// with the expected deferred AllocationState and Session.
 			receipt, found, err := session.PeekAction("task-launch", launchReceiptInput{task.TaskID, input})
 			testassert.False(t, err != nil || !found, "PeekAction after first start: found=%v err=%v", found, err)
 			testassert.Eq(t, receipt.Phase, "claim-pending", "receipt.Phase")
@@ -695,9 +675,6 @@ func TestRemoteStartDeferredAllocateRecoveryAtBothInterruptPoints(t *testing.T) 
 			}
 			testassert.Eq(t, countAllocations(), 1, "allocator invocations after first start")
 
-			// Allow rollback on retry and clear interrupt/fail env. Retrying
-			// StartRemote must recover and roll back the claim to todo without
-			// re-running the external allocator or leaving the card stuck.
 			blockRollback.Store(false)
 			t.Setenv("TEST_ALLOC_FAIL", "")
 			t.Setenv("TEST_ALLOC_ENTERED_FILE", "")

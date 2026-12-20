@@ -29,26 +29,25 @@ type ReviewWaiver struct {
 }
 
 type ReviewDisposition struct {
-	Authorization     *ExecutionAuthorization `json:"authorization,omitempty"`
-	SubmittedRevision uint64                  `json:"submitted_revision,omitempty"`
-	RecordID          string                  `json:"record_id"`
-	PreviousRecordID  string                  `json:"previous_record_id,omitempty"`
-	RunID             string                  `json:"run_id"`
-	FindingID         string                  `json:"finding_id"`
-	BatchID           string                  `json:"batch_id"`
-	TaskID            string                  `json:"task_id"`
-	Author            string                  `json:"author"`
-	RecordedAt        string                  `json:"recorded_at"`
-	ReportHash        string                  `json:"report_hash"`
-	Original          string                  `json:"original"`
-	Status            string                  `json:"status"`
-	Ground            string                  `json:"ground,omitempty"`
-	Basis             string                  `json:"basis"`
-	FixCommit         string                  `json:"fix_commit,omitempty"`
-	Mechanical        string                  `json:"mechanical,omitempty"`
-	Verification      string                  `json:"verification,omitempty"`
-	Waiver            *ReviewWaiver           `json:"waiver,omitempty"`
-	Withdrawal        *ReviewWithdrawal       `json:"withdrawal,omitempty"`
+	SubmittedRevision uint64            `json:"submitted_revision,omitempty"`
+	RecordID          string            `json:"record_id"`
+	PreviousRecordID  string            `json:"previous_record_id,omitempty"`
+	RunID             string            `json:"run_id"`
+	FindingID         string            `json:"finding_id"`
+	BatchID           string            `json:"batch_id"`
+	TaskID            string            `json:"task_id"`
+	Author            string            `json:"author"`
+	RecordedAt        string            `json:"recorded_at"`
+	ReportHash        string            `json:"report_hash"`
+	Original          string            `json:"original"`
+	Status            string            `json:"status"`
+	Ground            string            `json:"ground,omitempty"`
+	Basis             string            `json:"basis"`
+	FixCommit         string            `json:"fix_commit,omitempty"`
+	Mechanical        string            `json:"mechanical,omitempty"`
+	Verification      string            `json:"verification,omitempty"`
+	Waiver            *ReviewWaiver     `json:"waiver,omitempty"`
+	Withdrawal        *ReviewWithdrawal `json:"withdrawal,omitempty"`
 }
 
 const (
@@ -375,11 +374,7 @@ func (tx *Tx) SubmitReviewDispositionFull(d ReviewDisposition, expectedRevision 
 		if err != nil {
 			return err
 		}
-		authorization := ExecutionAuthorization{}
-		if d.Authorization != nil {
-			authorization = *d.Authorization
-		}
-		if err = tx.requireExecution(s, authorization, true); err != nil {
+		if err = tx.requireFullExecution(s); err != nil {
 			return err
 		}
 		if err = tx.requireFullExecution(s); err != nil {

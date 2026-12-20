@@ -33,53 +33,20 @@ func init() {
 		ctx, cancel := context.WithTimeout(ctx, subscriptionReadTimeout)
 		defer cancel()
 		var err error
-		if s.hasGroups {
-			err = boardtest.Read(root, func(r *board.ReadTx) error {
-				facts.scanned, err = r.ScanDispatches(nil)
-				return err
-			})
-		} else {
-			ids := append(append([]string{}, s.opts.Members...), s.opts.Watch...)
-			if !uniqueStrings(ids) {
-				return facts, fmt.Errorf("%s", t("liveness.watched_target_duplicates_a_member_task", "--watch"))
-			}
-			err = boardtest.Read(root, func(r *board.ReadTx) error {
-				facts.scanned, err = r.ScanDispatches(ids)
-				return err
-			})
+		ids := s.opts.Watch
+		if !uniqueStrings(ids) {
+			return facts, fmt.Errorf("%s", t("liveness.watched_target_duplicates_a_member_task", "--watch"))
 		}
+		err = boardtest.Read(root, func(r *board.ReadTx) error {
+			facts.scanned, err = r.ScanDispatches(ids)
+			return err
+		})
 		facts.observedAt = nowFn().UTC()
 		if err != nil {
 			return facts, err
 		}
 		facts, err = s.expandFacts(facts)
 		if err != nil {
-			return facts, err
-		}
-		facts.blocked = map[string]string{}
-		addBlocked := func(group string) error {
-			if group == "" {
-				return nil
-			}
-			return boardtest.Read(root, func(r *board.ReadTx) error {
-				cp, ok, e := r.LookupCoordinatorCheckpoint(group)
-				if e != nil || !ok {
-					return e
-				}
-				for id, member := range cp.Members {
-					if member.Blocked != nil {
-						facts.blocked[id] = member.Blocked.Reason
-					}
-				}
-				return nil
-			})
-		}
-		for group := range facts.versions {
-			if err = addBlocked(group); err != nil {
-				return facts, err
-			}
-		}
-		if err = addBlocked(s.opts.Group); err != nil {
 			return facts, err
 		}
 		return facts, nil

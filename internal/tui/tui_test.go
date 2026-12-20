@@ -24,18 +24,16 @@ func TestDisplayHelpers(t *testing.T) {
 	testassert.Eq(t, clipText("任务标题", 5), "任...", "clip")
 	testassert.Eq(t, compactTime("2026-08-21 18:00"), "08-21 18:00")
 	testassert.Eq(t, compactTime("-"), "-")
-	testassert.Eq(t, compactGroup("20260820-terminal-group"), "terminal-group")
 	testassert.Eq(t, clipText("A\rB\x1bC", 10), "A B C")
 	testassert.DeepEq(t, wrapText("任务标题", 4), []string{"任务", "标题"})
-	task := Task{Title: "Alpha", TaskID: "id", TaskGroup: "group-one", Type: "Feature", Owner: "Codex", State: "todo"}
-	for _, kw := range []string{"alpha", "ID", "group-one", "feature", "codex", "todo"} {
+	task := Task{Title: "Alpha", TaskID: "id", Type: "Feature", Owner: "Codex", State: "todo"}
+	for _, kw := range []string{"alpha", "ID", "feature", "codex", "todo"} {
 		testassert.True(t, taskMatches(task, kw), "expected match %q", kw)
 	}
 	testassert.False(t, taskMatches(task, "missing"), "unexpected match")
 }
 
 func TestVisibleColumns(t *testing.T) {
-	// The user configures the number of columns on screen; when the terminal cannot fit desired*minColumnWidth, columns are dropped automatically.
 	for _, tc := range []struct {
 		name                  string
 		width, total, desired int
@@ -43,7 +41,6 @@ func TestVisibleColumns(t *testing.T) {
 	}{
 		{"宽度充裕按用户设定", 160, 5, 3, 3},
 		{"宽度充裕也不超过栏目总数", 400, 2, 5, 2},
-		// 3 columns also take 2 separator columns, so "exactly fits" is minColumnWidth*3+2.
 		{"刚好放下", minColumnWidth*3 + 2, 5, 3, 3},
 		{"差一列就减一栏", minColumnWidth*3 + 1, 5, 3, 2},
 		{"放不下两栏最小宽度就只显示一栏", minColumnWidth * 2, 5, 4, 1},
@@ -56,7 +53,6 @@ func TestVisibleColumns(t *testing.T) {
 	}
 	testassert.Eq(t, visibleColumnCount(400, 4, true, 4, minColumnWidth), 1, "single")
 	testassert.Eq(t, visibleColumnCount(81, 5, false, 4, 40), 2, "min width 40 should fit 2 columns in 81")
-	// The computed column widths must fill the terminal width.
 	layout := columnGeometry(160, 3)
 	total := 0
 	for _, col := range layout {
@@ -67,7 +63,6 @@ func TestVisibleColumns(t *testing.T) {
 		testassert.False(t, col.Width < minColumnWidth, "column narrower than the minimum: %+v", layout)
 	}
 	testassert.Eq(t, total, 160, "columns must fill the width, got %d: %+v", total, layout)
-	// Regression: ignoring the separators while computing the column count makes every column narrower than the user's minimum width.
 	for _, minWidth := range []int{minMinColumnWidth, 40, 48, maxMinColumnWidth} {
 		for width := 40; width <= 400; width++ {
 			count := visibleColumnCount(width, 5, false, maxColumns(), minWidth)
@@ -86,7 +81,7 @@ func TestModelNavigationAndSearch(t *testing.T) {
 	model.SetBoard(BoardPayload{
 		GeneratedAt: "2026-08-20 22:30:00",
 		Tasks: []Task{
-			{TaskID: "20260820-first-task", Title: "第一项", State: "todo", TaskGroup: "20260820-terminal-group", Type: "Feature", Owner: "Codex"},
+			{TaskID: "20260820-first-task", Title: "第一项", State: "todo", Type: "Feature", Owner: "Codex"},
 			{TaskID: "20260820-second-task", Title: "Second item", State: "todo", Type: "Bug"},
 			{TaskID: "20260820-old-task", Title: "Old item", State: "archived", Type: "Chore", Owner: "QA"},
 		},
@@ -96,7 +91,7 @@ func TestModelNavigationAndSearch(t *testing.T) {
 	testassert.Eq(t, model.SelectedTask().TaskID, "20260820-first-task")
 	model.MoveTask(1)
 	testassert.Eq(t, model.SelectedTask().TaskID, "20260820-second-task")
-	model.Query = "terminal-group"
+	model.Query = "first"
 	model.Normalize()
 	todo := model.TasksFor("todo")
 	testassert.False(t, len(todo) != 1 || todo[0].TaskID != "20260820-first-task", "%v", todo)
@@ -277,7 +272,6 @@ func TestColumnCountPrefs(t *testing.T) {
 	testassert.False(t, app.Columns != 2 || len(saved) != 1 || saved[0] != 2, "%d %v", app.Columns, saved)
 	app.handleBoardKey("=")
 	testassert.Eq(t, app.Columns, 3)
-	// The column count is bounded: at least 1, at most all active columns.
 	for range 20 {
 		app.handleBoardKey("-")
 	}
@@ -306,7 +300,6 @@ func TestRenderKeepsFocusColumn(t *testing.T) {
 	for _, state := range []string{"backlog", "todo", "working", "done"} {
 		tasks = append(tasks, Task{TaskID: "20260821-" + state + "-task", Title: state, State: state})
 	}
-	// Only 2 columns on screen, which makes it easy to watch whether the selected column stays visible while moving left and right.
 	app := newApp(false, 30, pageContext{
 		StateLabels: map[string]string{"backlog": "backlog", "todo": "todo", "working": "working", "review": "review", "done": "done"},
 		Empty:       "No tasks",
@@ -319,7 +312,6 @@ func TestRenderKeepsFocusColumn(t *testing.T) {
 	app.Model.MoveColumn(3)
 	headings = viewLine(app, panelTopRow)
 	testassert.False(t, !strings.Contains(headings, "review") || strings.Contains(headings, "backlog"), "focused %q", headings)
-	// A terminal too narrow for the minimum width of 2 columns converges to one column instead of forcing two.
 	app.Width = minColumnWidth + 4
 	testassert.NotContains(t, strings.ToLower(viewLine(app, panelTopRow)+viewLine(app, headerRow)), "too small", "narrow should still render")
 	testassert.Eq(t, len(app.visibleColumnLayout()), 1, "narrow terminal should fall back to one column")
@@ -464,12 +456,10 @@ func TestAutoRefreshInterval(t *testing.T) {
 	testassert.Eq(t, calls, 1, calls)
 }
 
-// stripANSI removes the styling escapes so the rendered visible text can be asserted on.
 func stripANSI(text string) string {
 	return ansi.Strip(text)
 }
 
-// viewLine returns the visible text of line index in the rendered output.
 func viewLine(app *App, index int) string {
 	lines := strings.Split(stripANSI(app.View()), "\n")
 	if index < 0 || index >= len(lines) {
@@ -478,8 +468,6 @@ func viewLine(app *App, index int) string {
 	return lines[index]
 }
 
-// Adjusting the column count from the board UI writes config.json directly; the cached options session must sync its baseline,
-// otherwise a later save would wrongly claim "the config was modified by another process".
 func TestAdjustColumnsKeepsOptionsSessionInSync(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
@@ -532,21 +520,16 @@ const (
 	tinyMaxWidth  = 30
 )
 
-// renderSurvives renders one frame and reports the panic value, if any.
 func renderSurvives(render func() string) (panicked any) {
 	defer func() { panicked = recover() }()
 	render()
 	return nil
 }
 
-// resizeThroughProgram delivers the size the way Bubble Tea does, so the overlays that keep sized
-// forms (the options panel) resize too.
 func resizeThroughProgram(app *App, width, height int) {
 	program{app: app}.Update(tea.WindowSizeMsg{Width: width, Height: height})
 }
 
-// forEachTinySize resizes the app to every height 1..tinyMaxHeight and width 1..tinyMaxWidth and fails
-// for each size whose frame panics. A fresh frame is rendered after every resize.
 func forEachTinySize(t *testing.T, app *App, prepare func(*App), render func() string) {
 	t.Helper()
 	for height := 1; height <= tinyMaxHeight; height++ {
@@ -630,9 +613,9 @@ func TestAssessmentLabelsAndRefresh(t *testing.T) {
 	check("小型", "Standard")
 }
 
-func TestAssessmentNarrowGroup(t *testing.T) {
+func TestAssessmentNarrowCard(t *testing.T) {
 	app := labelTestApp()
-	task := Task{TaskID: strings.Repeat("id", 30), Title: "标题", State: "working", TaskGroup: "20261212-group-very-long-name", Owner: "codex", Time: "2026-12-12 09:00", Difficulty: "hard", Risk: "high", Scale: "M"}
+	task := Task{TaskID: strings.Repeat("id", 30), Title: "标题", State: "working", Owner: "codex", Time: "2026-12-12 09:00", Difficulty: "hard", Risk: "high", Scale: "M"}
 	const label = "Hard / High / M"
 	for width := 1; width <= 100; width++ {
 		lines := app.boardCardLines(task, width)
@@ -643,7 +626,6 @@ func TestAssessmentNarrowGroup(t *testing.T) {
 			testassert.Contains(t, lines[2], label, "width %d", width)
 		}
 		if width == 44 {
-			testassert.Contains(t, lines[2], "group")
 			testassert.Contains(t, lines[2], "codex")
 		}
 	}
@@ -651,19 +633,6 @@ func TestAssessmentNarrowGroup(t *testing.T) {
 	testassert.Contains(t, detailMetaLine(t, app, task), label)
 }
 
-func TestAssessmentSingleMemberShortGroup(t *testing.T) {
-	app := labelTestApp()
-	task := Task{TaskID: "example", State: "working", TaskGroup: "20260930-g1", Owner: "codex", Difficulty: "hard", Risk: "high", Scale: "M"}
-	app.Model.SetBoard(BoardPayload{Tasks: []Task{task}})
-	for _, width := range []int{20, 21, 22, 25} {
-		line := app.boardCardLines(app.Model.Tasks[0], width)[2]
-		testassert.CheckFalse(t, !strings.Contains(line, "Hard / High / M") || !strings.Contains(line, "g1") || displayWidth(line) > width, "width %d: %q", width, line)
-	}
-}
-
-// preserveLanguageSelection restores the bound configuration language and the --lang selection
-// when t ends. Both are process-wide, and the options panel and the startup path replace them.
-// Call it before the first language selection of t.
 func preserveLanguageSelection(t *testing.T) {
 	t.Helper()
 	langtest.PreserveSelection(t, config.CLILanguage, config.ApplyLanguageArgument)
@@ -671,11 +640,6 @@ func preserveLanguageSelection(t *testing.T) {
 	t.Cleanup(func() { config.BindConfigLanguage(&config.Config{Language: bound}) })
 }
 
-// isolateTestConfig redirects scope writes to a temporary file and keeps explicit
-// standalone fixture directories, including their overlays. An inherited overlay
-// location (the repository's main worktree during go test) is replaced with a
-// temporary working directory before loading configuration. t.Chdir restores the
-// package directory after each test.
 func isolateTestConfig(t *testing.T) {
 	t.Helper()
 	t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))
@@ -718,7 +682,6 @@ func mustLoadScope(t *testing.T, allowInvalid bool) *config.Config {
 	return cfg
 }
 
-// welcomeConfig returns a default config with WelcomeComplete enabled and optional mutations.
 func welcomeConfig(customize ...func(*config.Config)) *config.Config {
 	cfg := config.DefaultConfig()
 	cfg.WelcomeComplete = true
@@ -728,7 +691,6 @@ func welcomeConfig(customize ...func(*config.Config)) *config.Config {
 	return cfg
 }
 
-// useColorProfile switches lipgloss to profile for the duration of t.
 func useColorProfile(t *testing.T, profile termenv.Profile) {
 	t.Helper()
 	previous := lipgloss.ColorProfile()
@@ -736,7 +698,6 @@ func useColorProfile(t *testing.T, profile termenv.Profile) {
 	t.Cleanup(func() { lipgloss.SetColorProfile(previous) })
 }
 
-// assertNotExist fails t unless path does not exist.
 func assertNotExist(t *testing.T, path string, msg ...any) {
 	t.Helper()
 	_, err := os.Lstat(path)
@@ -747,7 +708,6 @@ func assertNotExist(t *testing.T, path string, msg ...any) {
 	testassert.True(t, os.IsNotExist(err), msg...)
 }
 
-// editJSONFile reads a JSON object from path, mutates it, and writes it back with mode 0600.
 func editJSONFile(t *testing.T, path string, mutate func(map[string]any)) {
 	t.Helper()
 	obj := testkit.ReadJSON[map[string]any](t, path)
@@ -783,7 +743,6 @@ func sendBoardKeys(app *App, keys ...string) {
 
 func appView(app *App) string { return ansi.Strip(app.View()) }
 
-// readySpecText fills placeholders and self-review markers in a task spec template.
 func readySpecText(text, discussion string) string {
 	text = strings.ReplaceAll(text, "<FILL_IN>", "Ready")
 	text = strings.Replace(text, "- SIZE: small\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: small\n- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n", 1)

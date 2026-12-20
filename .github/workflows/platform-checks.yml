@@ -22,15 +22,9 @@ jobs:
         run: |
           go test ./internal/check -count=1
           go test ./cmd/kander -count=1 -run TestCheck
-      # A checkout that converts line endings would embed CRLF rules and templates.
       - name: Embedded line endings
         if: ${{ !cancelled() }}
         run: go test ./rules ./internal/board ./internal/issue ./internal/config -count=1 -v -run TestEmbeddedFilesUseLF
-      # One command per step: a PowerShell step exits with the last command's code.
-      # The runner temp directory is real on macOS, where the default temp path is
-      # a symlink the board refuses, and it is the fast drive on Windows.
-      # The process tests come first and run past each other's failure, so one run
-      # reports all of them.
       - name: Process identity tests
         env:
           TMPDIR: ${{ runner.temp }}
@@ -44,16 +38,13 @@ jobs:
           TMP: ${{ runner.temp }}
           TEMP: ${{ runner.temp }}
         run: go test -v ./internal/liveness -count=1
-      # Every test of internal/launch/late_failure_test.go.
       - name: Late failure tests
         if: ${{ !cancelled() }}
         env:
           TMPDIR: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
           TEMP: ${{ runner.temp }}
-        run: go test -v ./internal/launch -count=1 -run '^(TestLateFailureKeepsAnExecutorThatWorked|TestLateFailureWithoutEvidenceClosesAndRollsBack|TestStandingIsReadBeforeTheContainerCloses|TestEvidenceSurvivesASuccessfulWindowWrite|TestFailedCloseDoesNotRollBack|TestWriteAfterTheJudgementEndsUnresolved|TestUnreadableStandingKeepsTheContainer|TestSupersededStartExitsNormally|TestLateFailureWithoutAContainer|TestUnresolvedOutputAndExitStatus|TestTakeoverLateFailureEndsUnresolved|TestTakeoverDecisionRequirement|TestResumeRefusesMixedAdoptOptions|TestAdoptKeepsTheExecutor|TestAdoptRefusesAnExecutorWithoutProcessIdentity|TestSessionRepairWaitsForAnUnfinishedStart|TestGroupMemberLeavesUnresolvedByAdoption|TestGroupMemberLeavesUnresolvedByTakeover)$'
-      # The real process table: /proc on Linux and ps on macOS. The POSIX tests do
-      # not build on Windows, so the job-object test keeps the pattern alive there.
+        run: go test -v ./internal/launch -count=1 -run '^(TestUnresolvedOutputAndExitStatus|TestResumeRefusesMixedAdoptOptions|TestLaunchAbandonmentRecovery|TestRefuseBeforeSessionBranches|TestSessionCheckedMarkStaysOutOfTheReceiptKey|TestLaunchReleaseRecovery|TestRemoteAdoptionProvesLocalProcessWithoutReadingBoard)$'
       - name: Reviewer process group tests
         if: ${{ !cancelled() }}
         env:
@@ -67,9 +58,7 @@ jobs:
           TMPDIR: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
           TEMP: ${{ runner.temp }}
-        run: go test ./internal/launch -count=1 -v -run "TestLateFailureKeepsAnExecutorThatWorked|TestStartConfirmsSessionOverExecutorWrite|TestPaneDeliveryExecutorWriteKeepsTheStart|TestTakeoverDiscoverySurvivesExecutorWrite|TestCompletedWrapUpVerifiesGitOnce"
-      # The Windows acceptance set of the herdr-core launcher: real PowerShell for the typed
-      # line, a fake hc for the rest. It runs only here with powershell.exe and cmd.exe.
+        run: go test ./internal/launch -count=1 -v -run "^(TestStartConfirmsSessionOverExecutorWrite|TestPaneDeliveryExecutorWriteKeepsTheStart|TestStartPostLaunchDiscoveryFailureRollsBack|TestRemoteReleaseAndFreshTakeoverAcrossIndependentClones)$"
       - name: Windows herdr-core tests
         if: ${{ runner.os == 'Windows' && !cancelled() }}
         env:
@@ -81,7 +70,6 @@ jobs:
         if: ${{ !cancelled() }}
         run: go test ./cmd/kander -count=1 -v -run TestWorkflowRunPattern
 
-  # The dsh plugin is POSIX only, like the dsh launcher it serves.
   kander-dsh:
     strategy:
       fail-fast: false
@@ -97,23 +85,15 @@ jobs:
         working-directory: integrations/kander-dsh
         run: node --test "test/*.test.mjs"
 
-  # The only full-mode run of the composite state model: its result does not
-  # depend on the platform, and Windows needs over an hour for the default mode
-  # alone. distributed-checks.yml runs the default mode on Linux and macOS. The
-  # step is skipped when no test dependency of the search changed, see
-  # scripts/model-test-scope.sh.
   model-full:
     runs-on: ubuntu-latest
     steps:
-      # The decision needs the history to find the base of the change.
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
       - uses: actions/setup-go@v5
         with:
           go-version: '1.27.3'
-      # Any failure of the decision leaves its output unset, and the search then
-      # runs.
       - name: Decide whether the model search runs
         id: model_scope
         continue-on-error: true

@@ -1,7 +1,6 @@
 import KanderFormal.Proofs.BoardRecovery
 import KanderFormal.Proofs.StartupLeaseOpen
 import KanderFormal.Proofs.ServerClaim
-import KanderFormal.Proofs.ServerGroupLease
 import KanderFormal.Proofs.ServerIntegration
 import KanderFormal.Proofs.ServerIntegrationFlow
 
@@ -139,11 +138,6 @@ theorem serverLoadStep_publish_requires_every_ready_project_live (p : Params) (t
             step Machines.ServerClaim.serverClaimMachine p
               (ServerClaim.enc { cl with live := liveAt (s'.now + dReq) (s'.leaseExp id) })
               ⟨"takeover", [natV expected, boolV fresh, boolV false, natV g, natV tg]⟩ = none) ∧
-        (∀ (gl : ServerGroupLease.Gl), gl.st = 1 →
-          ∀ hdr g tg sc ex ro de,
-            step Machines.ServerGroupLease.serverGroupLeaseMachine p
-              (ServerGroupLease.enc { gl with live := liveAt (s'.now + dReq) (s'.leaseExp id) })
-              ⟨"claim", [boolV hdr, natV g, natV tg, boolV false, boolV sc, natV ex, boolV ro, boolV de]⟩ = none) ∧
         (∀ (it : ServerIntegration.It), it.st = 1 →
           ∀ eg er rg rr se ac am ag pu ct,
             step Machines.ServerIntegration.serverIntegrationMachine p
@@ -168,13 +162,11 @@ theorem serverLoadStep_publish_requires_every_ready_project_live (p : Params) (t
     intro dReq hdReq
     have hlive : liveAt (s.now + dReq) (s.leaseExp id) = true :=
       healthyAt_implies_liveAt_window s.now ttl (s.leaseExp id) dReq hh hdReq
-    refine ⟨hlive, ?_, ?_, ?_⟩
+    refine ⟨hlive, ?_, ?_⟩
     · intro cl hst expected g tg fresh
       rw [ServerClaim.step_takeover]
       have hv : ServerClaim.Valid { cl with live := liveAt (s.now + dReq) (s.leaseExp id) } := ⟨hst, hlive⟩
       simp [hv]
-    · intro gl hst hdr g tg sc ex ro de
-      exact ServerGroupLease.claim_valid_refused p _ hdr g tg sc ex ro de ⟨hst, hlive⟩
     · intro it hst eg er rg rr se ac am ag pu ct
       exact ServerIntegration.claim_valid_refused p _ eg er rg rr se ac am ag pu ct ⟨hst, hlive⟩
 

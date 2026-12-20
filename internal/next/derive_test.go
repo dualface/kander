@@ -786,8 +786,8 @@ func deriveCases() []deriveCase {
 				Task: api.Task{TaskID: testTaskID, State: "working", Revision: 6, Text: strings.Replace(validBacklogCard(), "- TASK_GROUP:\n", "- TASK_GROUP: 20261218-demo-group\n", 1)},
 				CWD:  testCWD,
 			},
-			wantPhase:     "group",
-			wantRead:      &readGroupMember,
+			wantPhase:     "history",
+			wantRead:      nil,
 			wantEmptyCmds: true,
 		},
 		{
@@ -806,9 +806,9 @@ func deriveCases() []deriveCase {
 				},
 				CWD: testCWD,
 			},
-			wantPhase:       "group",
-			wantRead:        &readGroupMember,
-			wantCmdContains: []string{"kander dispatch show " + testTaskID + " dispatch-42"},
+			wantPhase:     "history",
+			wantRead:      nil,
+			wantEmptyCmds: true,
 		},
 		{
 			name: "16c_group_member_without_claim_stays_group",
@@ -816,8 +816,8 @@ func deriveCases() []deriveCase {
 				Task: api.Task{TaskID: testTaskID, State: "review", Revision: 6, Text: strings.Replace(validBacklogCard(), "- TASK_GROUP:\n", "- TASK_GROUP: 20261218-demo-group\n", 1), Claim: nil},
 				CWD:  testCWD,
 			},
-			wantPhase:     "group",
-			wantRead:      &readGroupMember,
+			wantPhase:     "history",
+			wantRead:      nil,
 			wantEmptyCmds: true,
 		},
 		{
@@ -940,5 +940,4 @@ func TestEveryDeriveReadTargetIsRegistered(t *testing.T) {
 		testassert.True(t, strings.TrimSpace(target.File) != "" && strings.TrimSpace(target.Section) != "", "invalid target %+v", target)
 	}
 	testassert.True(t, slices.Contains(registered, readClaimMissing), "missing claim-missing target")
-	testassert.True(t, slices.Contains(registered, readGroupMember), "missing group-member target")
 }

@@ -71,7 +71,6 @@ type Options struct {
 }
 
 type Server struct {
-	groupsRetired           bool
 	offlineImportProject    string
 	initialLoad             bool
 	startupProgressInterval time.Duration
@@ -152,6 +151,31 @@ func (s *Server) now() time.Time { return s.clock().UTC() }
 var ErrDataDirInUse = errors.New("data directory lock is held")
 
 func Open(o Options) (*Server, error) {
+	return openWithRegistry(o, (*Server).loadSealedProjects)
+}
+
+func (s *Server) loadSealedProjects() (registry, error) {
+	if err := s.requireRetiredRegistry(); err != nil {
+		return registry{}, err
+	}
+	reg, sealed, err := readRegistryState(s.data)
+	if err != nil {
+		return registry{}, err
+	}
+	if !sealed {
+		return registry{}, errors.New("missing sealed registry")
+	}
+	report, err := inspectRetirement(context.Background(), s.data, reg, true)
+	if err != nil {
+		return registry{}, err
+	}
+	if !report.ServerReady {
+		return registry{}, fmt.Errorf("legacy group retirement check failed for %s; run kander server retirement --data DIR", report.firstBlocked())
+	}
+	return reg, nil
+}
+
+func openWithRegistry(o Options, readProjects func(*Server) (registry, error)) (*Server, error) {
 	if !filepath.IsAbs(o.DataDir) {
 		return nil, errors.New("server data directory must be an absolute path")
 	}
@@ -232,6 +256,10 @@ func Open(o Options) (*Server, error) {
 		return nil, fmt.Errorf("server data directory %s is in use by another kander server: %w", s.data, ErrDataDirInUse)
 	}
 	s.lock, s.lockFile = lock, file
+	reg, err := readProjects(s)
+	if err != nil {
+		return nil, errors.Join(err, s.Close())
+	}
 	if s.maintenance == nil && s.offlineImportProject == "" {
 		s.startupProgress = newStartupProgressTracker(s)
 	}
@@ -268,7 +296,7 @@ func Open(o Options) (*Server, error) {
 			return failOpen(err)
 		}
 	}
-	if err := s.load(); err != nil {
+	if err := s.load(reg); err != nil {
 		return failOpen(err)
 	}
 	if s.maintenance != nil {
@@ -398,7 +426,7 @@ type registry struct {
 	BindingRevisions map[string]uint64 `json:"binding_revisions,omitempty"`
 }
 
-func (s *Server) load() error {
+func (s *Server) load(reg registry) error {
 	var secret struct {
 		Secret string `json:"secret"`
 	}
@@ -422,25 +450,11 @@ func (s *Server) load() error {
 	if err := s.loadHosts(); err != nil {
 		return err
 	}
-	reg, retired, err := readRegistryState(s.data)
-	if err != nil {
-		return err
-	}
-	s.groupsRetired = retired
 	s.bindingRevisions = reg.BindingRevisions
 	if s.bindingRevisions == nil {
 		s.bindingRevisions = map[string]uint64{}
 	}
 	projects := reg.Projects
-	if retired {
-		report, err := inspectRetirement(context.Background(), s.data, reg, true)
-		if err != nil {
-			return err
-		}
-		if !report.ServerReady {
-			return fmt.Errorf("legacy group retirement check failed for %s; run kander server retirement --data DIR", report.firstBlocked())
-		}
-	}
 	online := s.maintenance == nil && s.offlineImportProject == ""
 	s.initialLoad = online
 	defer func() { s.initialLoad = false }()
@@ -677,7 +691,7 @@ func (s *Server) writeRegistry() error {
 		}
 		return strings.Compare(a.ID, b.ID)
 	})
-	return writeRegistryState(s.data, reg, s.groupsRetired)
+	return writeRegistryState(s.data, reg, true)
 }
 
 func refuseOccupiedProjectDir(root, name string) error {

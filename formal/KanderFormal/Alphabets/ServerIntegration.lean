@@ -1,22 +1,10 @@
 import KanderFormal.Semantics
 import KanderFormal.Proofs.ServerIntegrationFlow
 
-/-
-The differential vector alphabet and the audited theorems of the server
-integration machine. They live in their own file so that the registry stays
-below the file size limit.
--/
 namespace KanderFormal.Registry
 
 open Lean (Name)
 
-/-- The server integration vector alphabet. Owner requests are the headers of
-the first and second generation (`g`, `tg`), with the actor's lease of the same
-generation as the authority; a second family has a stale header, a token of
-another generation, a missing header, another client, or an actor that is not
-current. Claims try the first generation, the next one over a record, a contained
-request, a purpose, and every refusal of the guard; the actions name the
-revisions of the records the claims reach, with and without room. -/
 def integrationEvents : List Event :=
   let t := boolV true
   let x := boolV false
@@ -54,14 +42,8 @@ def integrationEvents : List Event :=
     ⟨"completion", [t, x, x, x, t, t]⟩, ⟨"completion", [t, t, x, t, x, x]⟩, ⟨"completion", [x, t, x, t, t, t]⟩,
     ⟨"completion", [t, x, x, x, x, t]⟩, ⟨"completion", [t, x, t, t, x, x]⟩, ⟨"completion", [t, x, t, x, x, x]⟩,
     ⟨"completion", [x, x, t, t, x, x]⟩,
-    ⟨"wrapUp", [t, x, x, natV 0, x, x, x, x, x, x, x]⟩,
-    ⟨"wrapUp", [x, t, t, natV 1, t, t, t, t, t, t, t]⟩, ⟨"wrapUp", [x, t, t, natV 2, t, t, t, t, t, t, t]⟩,
-    ⟨"wrapUp", [x, x, t, natV 1, t, t, t, t, t, t, t]⟩, ⟨"wrapUp", [x, t, t, natV 0, t, t, t, t, t, t, t]⟩,
-    ⟨"wrapUp", [x, t, x, natV 1, t, t, t, t, t, t, t]⟩, ⟨"wrapUp", [x, t, t, natV 1, x, t, t, t, t, t, t]⟩,
-    ⟨"wrapUp", [x, t, t, natV 1, t, t, t, x, t, t, t]⟩, ⟨"wrapUp", [x, t, t, natV 1, t, t, t, t, t, t, x]⟩,
     ⟨"expire", []⟩, ⟨"startup", []⟩ ]
 
-/-- The theorems of the server integration machine the axiom audit checks. -/
 def serverIntegrationTheorems : List Name := [
   ``KanderFormal.Proofs.ServerIntegration.wellTyped,
   ``KanderFormal.Proofs.ServerIntegration.require_owner_iff,
@@ -95,9 +77,6 @@ def serverIntegrationTheorems : List Name := [
   ``KanderFormal.Proofs.ServerIntegration.completion_needs_receipt,
   ``KanderFormal.Proofs.ServerIntegration.completion_wrong_receipt_refused,
   ``KanderFormal.Proofs.ServerIntegration.completion_delivery_needs_receipt,
-  ``KanderFormal.Proofs.ServerIntegration.wrapup_spec,
-  ``KanderFormal.Proofs.ServerIntegration.wrapup_needs_evidence,
-  ``KanderFormal.Proofs.ServerIntegration.wrapup_not_required,
   ``KanderFormal.Proofs.ServerIntegration.pushing_spec,
   ``KanderFormal.Proofs.ServerIntegration.pushing_result,
   ``KanderFormal.Proofs.ServerIntegration.pushing_refused,

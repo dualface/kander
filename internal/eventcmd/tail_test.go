@@ -23,7 +23,7 @@ func TestTailLiveHeadAnchorNoFalseResetAndLiveResetNotice(t *testing.T) {
 	t0 := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v1/version" {
-			writeJSONResponse(w, http.StatusOK, api.VersionInfo{Protocol: 11, MinProtocol: 5, ServerVersion: "test"})
+			writeJSONResponse(w, http.StatusOK, api.VersionInfo{Protocol: api.ProtocolVersion, MinProtocol: api.MinProtocolVersion, ServerVersion: "test"})
 			return
 		}
 		n := calls.Add(1)
@@ -120,7 +120,7 @@ func TestTailSinceHandoffDedupAndEmptyHeadAndMidReplayEpochChange(t *testing.T) 
 		var streamCalls atomic.Int32
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/api/v1/version" {
-				writeJSONResponse(w, http.StatusOK, api.VersionInfo{Protocol: 11, MinProtocol: 5, ServerVersion: "test"})
+				writeJSONResponse(w, http.StatusOK, api.VersionInfo{Protocol: api.ProtocolVersion, MinProtocol: api.MinProtocolVersion, ServerVersion: "test"})
 				return
 			}
 			if r.URL.Path == "/api/v1/events/history" {
@@ -171,7 +171,7 @@ func TestTailSinceHandoffDedupAndEmptyHeadAndMidReplayEpochChange(t *testing.T) 
 	t.Run("empty history head zero hands off cleanly", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/api/v1/version" {
-				writeJSONResponse(w, http.StatusOK, api.VersionInfo{Protocol: 11, MinProtocol: 5, ServerVersion: "test"})
+				writeJSONResponse(w, http.StatusOK, api.VersionInfo{Protocol: api.ProtocolVersion, MinProtocol: api.MinProtocolVersion, ServerVersion: "test"})
 				return
 			}
 			if r.URL.Path == "/api/v1/events/history" {
@@ -210,7 +210,7 @@ func TestTailSinceHandoffDedupAndEmptyHeadAndMidReplayEpochChange(t *testing.T) 
 		)
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/api/v1/version" {
-				writeJSONResponse(w, http.StatusOK, api.VersionInfo{Protocol: 11, MinProtocol: 5, ServerVersion: "test"})
+				writeJSONResponse(w, http.StatusOK, api.VersionInfo{Protocol: api.ProtocolVersion, MinProtocol: api.MinProtocolVersion, ServerVersion: "test"})
 				return
 			}
 			if r.URL.Path == "/api/v1/events/history" {
@@ -295,7 +295,7 @@ func TestTailDefensiveClientSideFiltering(t *testing.T) {
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v1/version" {
-			writeJSONResponse(w, http.StatusOK, api.VersionInfo{Protocol: 11, MinProtocol: 5, ServerVersion: "test"})
+			writeJSONResponse(w, http.StatusOK, api.VersionInfo{Protocol: api.ProtocolVersion, MinProtocol: api.MinProtocolVersion, ServerVersion: "test"})
 			return
 		}
 		writeJSONResponse(w, http.StatusOK, api.EventPage{
@@ -313,7 +313,7 @@ func TestTailDefensiveClientSideFiltering(t *testing.T) {
 		"tail", "--server", srv.URL, "--all-projects",
 		"--cursor", "ep-f:1",
 		"--task", "target-task",
-		"--group", "grp-1",
+
 		"--type", "task.moved",
 		"--limit", "1",
 		"--json",
@@ -343,7 +343,7 @@ func TestTailSilentReconnectBackoffAndHardError(t *testing.T) {
 		var streamCalls atomic.Int32
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/api/v1/version" {
-				writeJSONResponse(w, http.StatusOK, api.VersionInfo{Protocol: 11, MinProtocol: 5, ServerVersion: "test"})
+				writeJSONResponse(w, http.StatusOK, api.VersionInfo{Protocol: api.ProtocolVersion, MinProtocol: api.MinProtocolVersion, ServerVersion: "test"})
 				return
 			}
 			n := streamCalls.Add(1)
@@ -380,7 +380,7 @@ func TestTailSilentReconnectBackoffAndHardError(t *testing.T) {
 	t.Run("non-transient 403 fails immediately", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/api/v1/version" {
-				writeJSONResponse(w, http.StatusOK, api.VersionInfo{Protocol: 11, MinProtocol: 5, ServerVersion: "test"})
+				writeJSONResponse(w, http.StatusOK, api.VersionInfo{Protocol: api.ProtocolVersion, MinProtocol: api.MinProtocolVersion, ServerVersion: "test"})
 				return
 			}
 			writeJSONResponse(w, http.StatusForbidden, api.Error{Code: api.CodeForbidden, Message: "denied"})
@@ -402,7 +402,7 @@ func TestTailTimeoutAndSignalCancellation(t *testing.T) {
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v1/version" {
-			writeJSONResponse(w, http.StatusOK, api.VersionInfo{Protocol: 11, MinProtocol: 5, ServerVersion: "test"})
+			writeJSONResponse(w, http.StatusOK, api.VersionInfo{Protocol: api.ProtocolVersion, MinProtocol: api.MinProtocolVersion, ServerVersion: "test"})
 			return
 		}
 		select {
@@ -473,7 +473,7 @@ func TestTailTransientRecoveryInAnchorAndHistory(t *testing.T) {
 		)
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/api/v1/version" {
-				writeJSONResponse(w, http.StatusOK, api.VersionInfo{Protocol: 11, MinProtocol: 5, ServerVersion: "test"})
+				writeJSONResponse(w, http.StatusOK, api.VersionInfo{Protocol: api.ProtocolVersion, MinProtocol: api.MinProtocolVersion, ServerVersion: "test"})
 				return
 			}
 			cur := r.URL.Query().Get("cursor")
@@ -530,7 +530,7 @@ func TestTailTransientRecoveryInAnchorAndHistory(t *testing.T) {
 		)
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/api/v1/version" {
-				writeJSONResponse(w, http.StatusOK, api.VersionInfo{Protocol: 11, MinProtocol: 5, ServerVersion: "test"})
+				writeJSONResponse(w, http.StatusOK, api.VersionInfo{Protocol: api.ProtocolVersion, MinProtocol: api.MinProtocolVersion, ServerVersion: "test"})
 				return
 			}
 			if r.URL.Path == "/api/v1/events/history" {
@@ -616,7 +616,7 @@ func TestTailUntrustedTLSFailsImmediatelyWithDiagnostic(t *testing.T) {
 	})
 
 	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		writeJSONResponse(w, http.StatusOK, api.VersionInfo{Protocol: 11, MinProtocol: 5, ServerVersion: "test"})
+		writeJSONResponse(w, http.StatusOK, api.VersionInfo{Protocol: api.ProtocolVersion, MinProtocol: api.MinProtocolVersion, ServerVersion: "test"})
 	}))
 	defer tlsSrv.Close()
 

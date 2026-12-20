@@ -13,10 +13,8 @@ import (
 func staleUnplannedRun(t *testing.T, root string) (string, ReviewRun) {
 	t.Helper()
 	ids := []string{recoveryMember(t, root, "stale-a"), recoveryMember(t, root, "stale-b")}
-	c := coordinatorReconcile(t, root, coordinatorClaim(t, root, ids...))
 	run := preparedRun(t, root, archiveInput(ids[:1], "old-run", "PMQA"), archiveRequirements(), nil, false)
-	staleReclaim(t, root, ids[0])
-	recoverMember(t, root, coordinatorRequestAfter(t, root, c), ids[0])
+	deadEndReclaim(t, root, ids[0])
 	deadEndExit(t, root, ids[1], "archived")
 	return ids[0], run
 }
@@ -67,7 +65,7 @@ func closeWithCurrentRoot(t *testing.T, root, id string, old ReviewRun) {
 func TestRunRecordsTheCycleOfEachMember(t *testing.T) {
 	t.Parallel()
 	root := memBoard(t)
-	ids := []string{recoveryMember(t, root, "bound-a"), recoveryMember(t, root, "bound-b")}
+	ids := []string{recoveryMember(t, root, "bound-a")}
 	stored := mustReadRun(t, root, preparedRun(t, root, archiveInput(ids, "bound", "PMQA"), archiveRequirements(), nil, false).RunID)
 	for _, id := range ids {
 		testassert.Eq(t, stored.MemberCycles[id], planCycle(transactionSnapshot(t, root, id)), "%s: %+v", id, stored.MemberCycles)
@@ -157,40 +155,6 @@ func TestUnboundRunIsNoEvidenceAfterACycleChange(t *testing.T) {
 	}
 }
 
-func TestSharedLegacyReviewAfterOneMemberChangesCycle(t *testing.T) {
-	t.Parallel()
-	root := memBoard(t)
-	ids := []string{recoveryMember(t, root, "stable-cycle"), recoveryMember(t, root, "changed-cycle")}
-	gatePlan(t, root, ids, archiveRequirements())
-	old := preparedRun(t, root, archiveInput(ids, "legacy", "PMQA"), nil, nil, true)
-	deadEndReclaim(t, root, ids[1])
-	deadEndRebind(t, root, ids[1])
-	requireStaleRefusal(t, root, ids[1], old)
-	progress := mustTaskProgress(t, root, ids[0])
-	testassert.False(t, slices.ContainsFunc(progress.NextActions, func(a ReviewNextAction) bool {
-		return a.Action == "rerun-current-cycle" && a.TaskID == ids[0]
-	}), "the unchanged member lost its own review evidence: %+v", progress.NextActions)
-	testassert.NoErr(t, WithTransaction(root, reviewLedgerScope(ids, true), func(tx *Transaction) error {
-		for i, id := range ids {
-			covers, err := runCoversCycle(tx, old, id)
-			if err != nil {
-				return err
-			}
-			testassert.CheckEq(t, covers, (i == 0), "legacy coverage of %s = %v", id, covers)
-		}
-		return nil
-	}))
-
-	next := preparedRun(t, root, archiveInput(ids, "current", "PMQA"), nil, nil, false)
-	assignGate(t, root, next, map[string][]string{})
-	superseded := map[string]ReviewSupersededRun{old.RunID: {Replacement: next.RunID, Basis: "current member cycles"}}
-	testassert.NoErr(t, testassert.ErrOf(deadEndClose(t, root, "batch", map[string]ReviewRoleConclusion{"PMQA": passRole(next)}, superseded)))
-
-	for _, id := range ids {
-		testassert.NoErr(t, deadEndDone(t, root, id), "completing %s", id)
-	}
-}
-
 func TestClosedBatchKeepsItsRunsAfterTheCycleChanges(t *testing.T) {
 	t.Parallel()
 	for name, strip := range map[string]bool{"bound": false, "unbound": true} {
@@ -210,125 +174,6 @@ func TestClosedBatchKeepsItsRunsAfterTheCycleChanges(t *testing.T) {
 			}), "%+v", progress.Pending)
 		})
 	}
-}
-
-func recoveredWithoutPlan(t *testing.T, root string) string {
-	t.Helper()
-	ids, c := blockedGroup(t, root)
-	recoverMember(t, root, c, ids[0])
-	deadEndExit(t, root, ids[1], "archived")
-	return ids[0]
-}
-
-func recoveryRecord(t *testing.T, root, id string) (o RecoveryReview, ok bool) {
-	t.Helper()
-	testassert.NoErr(t, WithTransaction(root, reviewScope(nil, true), func(tx *Transaction) error {
-		var e error
-		ok, e = readReviewJSON(tx, recoveryReviewName(id), &o)
-		return e
-	}))
-
-	return o, ok
-}
-
-func TestResetWithNoPlanLeavesARecovery(t *testing.T) {
-	t.Parallel()
-	root := memBoard(t)
-	id := recoveredWithoutPlan(t, root)
-	o, ok := recoveryRecord(t, root, id)
-	testassert.False(t, !ok || o.PlanID != "" || o.RecoveryID == "", "%+v %v", o, ok)
-}
-
-func TestAllNAPlanAfterAResetNeedsARecordedDecision(t *testing.T) {
-	t.Parallel()
-	root := memBoard(t)
-	id := recoveredWithoutPlan(t, root)
-	p := adoptingPlan(t, root, id, noReviewRequirements())
-	mustCloseNA(t, root, "batch")
-	err := deadEndDone(t, root, id)
-	testassert.False(t, err == nil || !strings.Contains(err.Error(), "recovery-review:"+id) || !strings.Contains(err.Error(), "release_obligation"), "an all N/A plan released the recovery: %v", err)
-
-	release := &ReviewObligationRelease{Kind: releaseRecovery, TaskIDs: []string{id}}
-	testassert.Err(t, tryExtendOwed(root, p, ReviewPlanExtension{ReleaseObligation: release, Decision: " "}), "a blank decision released the recovery")
-
-	p = extendOwed(t, root, p, ReviewPlanExtension{ReleaseObligation: release, Decision: "user-decision-3"})
-	testassert.Eq(t, historyDecision(t, root, p), "user-decision-3")
-	testassert.NoErr(t, deadEndDone(t, root, id))
-}
-
-func TestPlanWithARequiredRoleTakesTheReviewOfAReset(t *testing.T) {
-	t.Parallel()
-	root := memBoard(t)
-	id := recoveredWithoutPlan(t, root)
-	a, b, c := owedCommit(0), owedCommit(1), owedCommit(2)
-	plan := ReviewPlan{Schema: 1, Sealed: true, PlanID: "plan-" + id, Author: "coordinator", Basis: "fixture", CWD: "/repo", ReportLanguage: "en", TaskIDs: []string{id}, Batches: []ReviewPlanBatch{{BatchID: "batch", TaskIDs: []string{id}, Base: a, TargetCommit: b, Requirements: noReviewRequirements()}, {BatchID: "second", PreviousBatchID: "batch", TaskIDs: []string{id}, Base: b, TargetCommit: c, Requirements: archiveRequirements()}}}
-	testassert.NoErr(t, CreateReviewPlan(root, plan))
-
-	p := readOwedPlan(t, root, plan.PlanID)
-	mustCloseNA(t, root, "batch")
-	progress := mustTaskProgress(t, root, id)
-	testassert.True(t, slices.Contains(progress.Pending, "recovery-review:"+id), "an N/A batch discharged a required role: %+v", progress)
-
-	release := &ReviewObligationRelease{Kind: releaseRecovery, TaskIDs: []string{id}}
-	testassert.ErrContains(t, tryExtendOwed(root, p, ReviewPlanExtension{ReleaseObligation: release, Decision: "user-decision"}), "PMQA", "a decision replaced a required role")
-
-	closeOwedBatch(t, root, p.Batches[1])
-	testassert.NoErr(t, deadEndDone(t, root, id))
-}
-
-func TestReviewOfAnEarlierCycleDoesNotDischargeAReset(t *testing.T) {
-	t.Parallel()
-	root := memBoard(t)
-	id := recoveredWithoutPlan(t, root)
-	p := adoptingPlan(t, root, id, archiveRequirements())
-	closeOwedBatch(t, root, p.Batches[0])
-	deadEndReclaim(t, root, id)
-	deadEndRebind(t, root, id)
-	progress := mustTaskProgress(t, root, id)
-	testassert.True(t, slices.Contains(progress.Pending, "recovery-review:"+id), "a conclusion of the earlier cycle discharged the recovery: %+v", progress)
-}
-
-func TestDroppedRoleStaysOnARecoveryWithNoPlan(t *testing.T) {
-	t.Parallel()
-	root := memBoard(t)
-	id := recoveredWithoutPlan(t, root)
-	a, b, c := owedCommit(0), owedCommit(1), owedCommit(2)
-	plan := ReviewPlan{Schema: 1, Sealed: true, PlanID: "plan-" + id, Author: "coordinator", Basis: "fixture", CWD: "/repo", ReportLanguage: "en", TaskIDs: []string{id}, Batches: []ReviewPlanBatch{{BatchID: "batch", TaskIDs: []string{id}, Base: a, TargetCommit: b, Requirements: noReviewRequirements()}, {BatchID: "second", PreviousBatchID: "batch", TaskIDs: []string{id}, Base: b, TargetCommit: c, Requirements: archiveRequirements()}}}
-	testassert.NoErr(t, CreateReviewPlan(root, plan))
-
-	p := extendOwed(t, root, readOwedPlan(t, root, plan.PlanID), ReviewPlanExtension{DropBatches: []string{"second"}, Decision: "user-decision"})
-	release := &ReviewObligationRelease{Kind: releaseRecovery, TaskIDs: []string{id}}
-	testassert.Err(t, tryExtendOwed(root, p, ReviewPlanExtension{ReleaseObligation: release, Decision: "another-decision"}), "a drop turned the plan all N/A and let a decision release the recovery")
-}
-
-func TestSecondResetKeepsTheRolesADropLeftOnTheRecovery(t *testing.T) {
-	t.Parallel()
-	root := memBoard(t)
-	ids, c := blockedGroup(t, root)
-	c = recoverMember(t, root, c, ids[0])
-	deadEndExit(t, root, ids[1], "archived")
-	id := ids[0]
-	a, b, d := owedCommit(0), owedCommit(1), owedCommit(2)
-	security := map[string]string{"PMQA": "N/A: fixture", "Security": "required"}
-	plan := ReviewPlan{Schema: 1, Sealed: true, PlanID: "plan-" + id, Author: "coordinator", Basis: "fixture", CWD: "/repo", ReportLanguage: "en", TaskIDs: []string{id}, Batches: []ReviewPlanBatch{{BatchID: "batch", TaskIDs: []string{id}, Base: a, TargetCommit: b, Requirements: security}, {BatchID: "second", PreviousBatchID: "batch", TaskIDs: []string{id}, Base: b, TargetCommit: d, Requirements: archiveRequirements()}}}
-	testassert.NoErr(t, CreateReviewPlan(root, plan))
-
-	extendOwed(t, root, readOwedPlan(t, root, plan.PlanID), ReviewPlanExtension{DropBatches: []string{"second"}, Decision: "user-decision"})
-	staleReclaim(t, root, id)
-	recoverMember(t, root, coordinatorRequestAfter(t, root, c), id)
-	o, ok := recoveryRecord(t, root, id)
-	testassert.False(t, !ok || o.PlanID != plan.PlanID || o.FromBatch != 1 || !slices.Equal(o.Roles, []string{"PMQA", "Security"}), "the second reset forgot a role: %+v %v", o, ok)
-}
-
-func TestArchiveCleanupRemovesARecoveryWithNoPlan(t *testing.T) {
-	t.Parallel()
-	root := memBoard(t)
-	ids, c := blockedGroup(t, root)
-	recoverMember(t, root, c, ids[0])
-	id := ids[0]
-	deadEndExit(t, root, ids[1], "archived")
-	deadEndExit(t, root, id, "archived")
-	testassert.False(t, testassert.OkOf(recoveryRecord(t, root, id)), "the record of an archived card stayed")
 }
 
 func TestDispositionErrorsNameTheFailingField(t *testing.T) {

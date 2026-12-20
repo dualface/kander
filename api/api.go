@@ -14,11 +14,11 @@ import (
 )
 
 const (
-	ProtocolVersion             = 16
+	ProtocolVersion             = 17
 	RetirementProtocolVersion   = 16
 	FinishProtocolVersion       = 15
 	ScheduleProtocolVersion     = 14
-	MinProtocolVersion          = 5
+	MinProtocolVersion          = ProtocolVersion
 	AssessmentProtocolVersion   = 10
 	EventProtocolVersion        = 11
 	PrerequisiteProtocolVersion = 12
@@ -146,8 +146,7 @@ const (
 func ClaimStands(status string) bool { return status == ClaimActive || status == ClaimLapsed }
 
 type MoveReceipt struct {
-	Dispatch *board.Dispatch `json:"dispatch,omitempty"`
-	Replayed bool            `json:"replayed"`
+	Replayed bool `json:"replayed"`
 }
 
 type Task struct {
@@ -206,9 +205,9 @@ type TaskList struct {
 }
 
 type TaskListOptions struct {
-	State, Assignee, Submitter, Group, Search, Cursor string
-	DecisionMode                                      DecisionMode
-	Limit                                             int
+	State, Assignee, Submitter, Search, Cursor string
+	DecisionMode                               DecisionMode
+	Limit                                      int
 }
 
 const MaxTaskListLimit = 1000
@@ -241,25 +240,24 @@ type Assign struct {
 }
 
 type Document struct {
-	Authorization    board.ExecutionAuthorization `json:"authorization,omitzero"`
-	Path             string                       `json:"path"`
-	Text             string                       `json:"text"`
-	SHA256           string                       `json:"sha256"`
-	ExpectedRevision uint64                       `json:"expected_revision"`
-	ContractDecision string                       `json:"contract_decision,omitempty"`
+	Path             string `json:"path"`
+	Text             string `json:"text"`
+	SHA256           string `json:"sha256"`
+	ExpectedRevision uint64 `json:"expected_revision"`
+	ContractDecision string `json:"contract_decision,omitempty"`
 }
 
 type Move struct {
-	Handoff          *board.HandoffConfirmation   `json:"handoff,omitempty"`
-	Authorization    board.ExecutionAuthorization `json:"authorization,omitzero"`
-	DeliveryCommit   string                       `json:"delivery_commit,omitempty"`
-	Disposition      *board.ArtifactReference     `json:"disposition,omitempty"`
-	State            string                       `json:"state"`
-	Result           string                       `json:"result,omitempty"`
-	Reason           string                       `json:"reason,omitempty"`
-	Decision         string                       `json:"decision,omitempty"`
-	DuplicateOf      string                       `json:"duplicate_of,omitempty"`
-	ExpectedRevision *uint64                      `json:"expected_revision,omitempty"`
+	Handoff *board.HandoffConfirmation `json:"handoff,omitempty"`
+
+	DeliveryCommit   string                   `json:"delivery_commit,omitempty"`
+	Disposition      *board.ArtifactReference `json:"disposition,omitempty"`
+	State            string                   `json:"state"`
+	Result           string                   `json:"result,omitempty"`
+	Reason           string                   `json:"reason,omitempty"`
+	Decision         string                   `json:"decision,omitempty"`
+	DuplicateOf      string                   `json:"duplicate_of,omitempty"`
+	ExpectedRevision *uint64                  `json:"expected_revision,omitempty"`
 }
 
 type Confirm struct {
@@ -281,7 +279,6 @@ type ClaimRequest struct {
 	ExpectedRevision   uint64                   `json:"expected_revision,omitzero"`
 	ObservationTicket  string                   `json:"observation_ticket,omitempty"`
 	PreviousPresence   *AgentObservation        `json:"previous_presence,omitempty"`
-	Dispatch           *board.DispatchTakeover  `json:"dispatch,omitempty"`
 	ClientID           string                   `json:"client_id"`
 	ExecutionID        string                   `json:"execution_id"`
 	Owner              string                   `json:"owner"`
@@ -362,9 +359,6 @@ type Handoff struct {
 }
 
 const (
-	RequestFix    = "fix"
-	RequestSync   = "sync"
-	RequestWrapUp = "wrap-up"
 	RequestReview = "review"
 	RequestStop   = "stop"
 	RequestNote   = "note"
@@ -395,22 +389,12 @@ type CollabRequest struct {
 	UpdatedAt        time.Time            `json:"updated_at"`
 }
 
-func DispatchRequestKind(dispatchKind string) (string, error) {
-	switch dispatchKind {
-	case RequestFix, RequestSync, RequestWrapUp:
-		return dispatchKind, nil
-	}
-	return "", &Error{Code: CodeInvalidRequest, Message: fmt.Sprintf("dispatch kind %q is not fix, sync or wrap-up", dispatchKind)}
-}
-
 type NewCollabRequest struct {
-	AcceptWithin     Duration             `json:"accept_within_ms,omitzero"`
-	Dispatch         *board.DispatchInput `json:"dispatch,omitempty"`
-	CardRevision     uint64               `json:"card_revision,omitzero"`
-	Kind             string               `json:"kind"`
-	Message          string               `json:"message"`
-	FromClient       string               `json:"from_client"`
-	TargetGeneration uint64               `json:"target_generation"`
+	CardRevision     uint64 `json:"card_revision,omitzero"`
+	Kind             string `json:"kind"`
+	Message          string `json:"message"`
+	FromClient       string `json:"from_client"`
+	TargetGeneration uint64 `json:"target_generation"`
 }
 
 type CollabAnswer struct {
@@ -431,7 +415,6 @@ const (
 )
 
 const (
-	EventGroupChanged         = "group_changed"
 	EventTaskChanged          = "task_changed"
 	EventClaimChanged         = "claim_changed"
 	EventRequest              = "request_changed"

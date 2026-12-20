@@ -100,7 +100,7 @@ Environment variables injected after `def.Env` (taking precedence over `def.Env`
 | `KANDER_AGENT_BIN` | Resolved path to the agent executable |
 | `KANDER_LAUNCH_CWD` | Working directory of the launch (worktree or project directory) |
 | `KANDER_TASK_ID` | Task card ID (empty for non-card launches) |
-| `KANDER_LAUNCH_KIND` | Launch kind (`card`, `triage`, `orchestrate`, `chat`) |
+| `KANDER_LAUNCH_KIND` | Launch kind (`card`, `triage`, `chat`) |
 | `KANDER_SESSION_ID` | Known session ID if already allocated/generated (empty before discovery) |
 
 (`KANDER_DISCOVERY_PHASE`, `KANDER_LAUNCH_START`, and `KANDER_PROMPT_FILE` are **not** passed to the main agent process; main launches receive the prompt file path through `{prompt_file}` in `args.start` / `args.resume`.)

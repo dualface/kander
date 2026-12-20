@@ -57,9 +57,9 @@ func (r TaskRow) Position() TaskPosition {
 }
 
 type TaskListQuery struct {
-	State, Assignee, Submitter, Group, Search string
-	DecisionMode                              DecisionMode
-	Limit                                     int
+	State, Assignee, Submitter, Search string
+	DecisionMode                       DecisionMode
+	Limit                              int
 }
 
 type TaskAccess struct {
@@ -172,7 +172,7 @@ func (r *ReadTx) ListTasks(query TaskListQuery, after *TaskPosition) ([]TaskRow,
 	var args []any
 	for _, field := range []struct{ column, value string }{
 		{"state", query.State}, {"assignee", query.Assignee}, {"submitter", query.Submitter},
-		{"task_group", query.Group}, {"decision_mode", string(query.DecisionMode)},
+		{"decision_mode", string(query.DecisionMode)},
 	} {
 		if field.value != "" {
 			conditions = append(conditions, field.column+" = ?")
@@ -237,7 +237,7 @@ func (r *ReadTx) Snapshot(taskID string) (Snapshot, error) {
 	entry := attachSize(Entry{
 		TaskID: id, State: row.Summary.State, Path: row.Summary.State + "/" + id,
 		Document: row.Summary.State + "/" + id + "/spec.md", Kind: row.Summary.Kind,
-		Version: &Version{revision: row.Revision, authorization: authFrom(text)},
+		Version: &Version{revision: row.Revision},
 	}, text)
 	record, err := r.storedRecordID(id)
 	if err != nil {
@@ -479,7 +479,6 @@ func (r *ReadTx) BoardView() (Board, error) {
 		} else {
 			text, _ := normalizeLegacyCard(string(content))
 			entry = attachSize(entry, text)
-			entry.Version.authorization = authFrom(text)
 			b.documents[id] = text
 		}
 		b.revisions[id], b.Entries[id] = rev, entry

@@ -20,7 +20,6 @@ structure ControlPlaneParams where
   reviewCompaction : Params
   clientGC : Params
   startupTTL : Nat
-  checkpointParams : Params := fun _ => 8
   ledgerParams : Params := fun _ => 8
   handoff : Params := fun _ => 2
   shellParams : Shell → Params := fun _ _ => 8
@@ -105,7 +104,7 @@ inductive ImportRoute where
   deriving DecidableEq, Repr
 
 inductive ImportRecordKind where
-  | dispatch | execution | prune | reviewRun | reviewPlan | reviewBatch | reviewTask | group | issueResult
+  | execution | prune | reviewRun | reviewPlan | reviewBatch | reviewTask | issueResult
   | version | operation | runtime
   deriving DecidableEq, Repr
 
@@ -401,6 +400,9 @@ def HandoffStandaloneEvent (e : Event) : Prop :=
   e.name = "replayHandoff" ∨
   e.name = "confirmStopWrite" ∨
   e.name = "grantAuth" ∨
+  e.name = "orderSuccessor" ∨
+  e.name = "revokeAuth" ∨
+  e.name = "releaseOrder" ∨
   e.name = "mutateFrozenEdge" ∨
   e.name = "contractDrift" ∨
   e.name = "controlledUpdate" ∨

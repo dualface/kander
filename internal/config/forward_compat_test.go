@@ -31,6 +31,8 @@ type pathValue struct {
 
 var unknownCases = []pathValue{
 	{[]string{"future_top"}, map[string]any{"enabled": true}},
+	{[]string{"orchestrator_agent"}, map[string]any{"obsolete": true}},
+	{[]string{"models", "orchestrator"}, []any{false, "old"}},
 	{[]string{"kanban_agents", "future_scale"}, "codex"},
 	{[]string{"tui", "future"}, 1},
 	{[]string{"git", "future"}, "x"},
@@ -278,10 +280,11 @@ func TestOverlayUnknownKeysMergeAndSurviveASave(t *testing.T) {
 	r := setupRepo(t)
 	writeJSONFile(t, r.scope, scopeDocument(t))
 	writeJSONFile(t, r.overlay, map[string]any{
-		"tui":          map[string]any{"refresh": 45, "future": true},
-		"future_top":   map[string]any{"x": 1},
-		"kanban_agent": "newagent",
-		"models":       map[string]any{"kanban": map[string]any{"newagent": map[string]any{"large_model": "m"}}},
+		"tui":                map[string]any{"refresh": 45, "future": true},
+		"future_top":         map[string]any{"x": 1},
+		"orchestrator_agent": false,
+		"kanban_agent":       "newagent",
+		"models":             map[string]any{"orchestrator": "old", "kanban": map[string]any{"newagent": map[string]any{"large_model": "m"}}},
 	})
 	cfg := mustLoad(t, false)
 	testassert.Eq(t, cfg.TUI.Refresh, 45, "known overlay values stopped applying")
@@ -289,7 +292,7 @@ func TestOverlayUnknownKeysMergeAndSurviveASave(t *testing.T) {
 	for _, item := range cfg.Ignored {
 		sources[item.PathString()] = item.Source
 	}
-	for _, p := range []string{"future_top", "tui.future", "models.kanban.newagent"} {
+	for _, p := range []string{"future_top", "tui.future", "models.kanban.newagent", "orchestrator_agent", "models.orchestrator"} {
 		testassert.Eq(t, sources[p], r.overlay, "%s must name the overlay as its source", p)
 	}
 
@@ -298,7 +301,7 @@ func TestOverlayUnknownKeysMergeAndSurviveASave(t *testing.T) {
 	OverlaySet(edited, 60, "tui", "refresh")
 	testassert.NoErr(t, testassert.ErrOf(SaveOverlayIfUnchanged(r.overlay, edited, baseline)), "an overlay with unknown keys must be saveable")
 	saved := readScope(t, r.overlay)
-	for _, p := range [][]string{{"future_top", "x"}, {"tui", "future"}, {"kanban_agent"}, {"models", "kanban", "newagent", "large_model"}} {
+	for _, p := range [][]string{{"orchestrator_agent"}, {"models", "orchestrator"}, {"future_top", "x"}, {"tui", "future"}, {"kanban_agent"}, {"models", "kanban", "newagent", "large_model"}} {
 		testassert.True(t, testassert.OkOf(jsonPath(saved, p...)), "overlay save lost %v", p)
 	}
 

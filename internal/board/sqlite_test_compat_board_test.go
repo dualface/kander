@@ -2,7 +2,6 @@ package board
 
 import (
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -80,20 +79,20 @@ func RecordExecutionProcess(root string, entry Entry, process ExecutionProcess) 
 	return storeWrite(root, func(tx *Tx) (ExecutionResult, error) {
 		return tx.executionWrite(entry, func(btx *Transaction, s Snapshot, l *executionLedger) (string, error) {
 			if l.current.Process != nil {
-				return "", coordinatorError("immutable start original")
+				return "", recordConflict("immutable start original")
 			}
 			path := executionPath(l.task, l.current.ID, "process")
 			if _, ok, err := btx.ReadGroup(taskStartGroup, path); err != nil {
 				return "", err
 			} else if ok {
-				return "", coordinatorError("immutable start original")
+				return "", recordConflict("immutable start original")
 			}
 			k, fence, err := fencedLedger(s, l, entry.Version)
 			if err != nil {
 				return "", err
 			}
 			if !k.step(executionledger.Field{Fence: fence, Text: false}) {
-				return "", coordinatorError("start success binding")
+				return "", recordConflict("start success binding")
 			}
 			if err := btx.PutGroup(taskStartGroup, path, reviewJSON(process)); err != nil {
 				return "", err
@@ -115,28 +114,10 @@ func ReadExecutionSnapshot(root, task string, auth ExecutionAuthorization) (Snap
 			if s, e = tx.Snapshot(task); e != nil {
 				return e
 			}
-			return tx.requireExecution(s, auth, false)
+			return tx.requireFullExecution(s)
 		})
 		return s, err
 	})
-}
-func readExecutionView(_ context.Context, root, task string) (ExecutionView, error) {
-	return storeRead(root, func(r *ReadTx) (ExecutionView, error) { return r.readExecutionView(task) })
-}
-func readVersion(root, id string) (versionRecord, error) {
-	return storeRead(root, func(r *ReadTx) (versionRecord, error) {
-		row, found, err := r.GetTaskRow(id)
-		if err != nil {
-			return versionRecord{}, err
-		}
-		if !found {
-			return versionRecord{}, os.ErrNotExist
-		}
-		return versionRecord{Revision: row.Revision, OperationID: row.OperationID, ContractFrozen: row.ContractFrozen}, nil
-	})
-}
-func memberConfirmed(s Snapshot, old CoordinatorMember) bool {
-	return newMirrorKernel(old).confirmed(s, old)
 }
 func BoardPayloadContext(_ context.Context, root string) (BoardView, error) {
 	return storeRead(root, func(r *ReadTx) (BoardView, error) {
@@ -151,27 +132,9 @@ func BoardPayloadContext(_ context.Context, root string) (BoardView, error) {
 		return BoardView{GeneratedAt: time.Now().UTC().Format(time.RFC3339), Root: root, Tasks: tasks}, nil
 	})
 }
-func ReadBlockedMembers(_ context.Context, root, group string, into map[string]string) error {
-	c, err := ReadCoordinatorCheckpoint(root, group)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	for id, m := range c.Members {
-		if m.Blocked != nil {
-			into[id] = m.Blocked.Reason
-		}
-	}
-	return nil
-}
 func (l *sqliteResidualLedger) touch(id string) { l.changed[id] = true }
 func reviewGateScope(root, id string, exclusive bool) (LockScope, error) {
 	return LockScope{Tasks: []string{id}, Groups: []string{reviewControlGroup, taskStartGroup}, ExclusiveBoard: exclusive}, nil
-}
-func dispatchEvidenceScope(root string, in DispatchInput) (LockScope, error) {
-	return LockScope{Tasks: []string{in.TaskID}, Groups: []string{dispatchRegistry, reviewControlGroup, taskStartGroup}}, nil
 }
 func residualPruneGroupEligible(name string) bool {
 	_, ok := stepResidualLedger(residualledger.PruneGroupEligible{ValidTaskGroup: taskGroupRe.MatchString(name), ReservedPrefix: strings.HasPrefix(name, residualReservedPrefix)})

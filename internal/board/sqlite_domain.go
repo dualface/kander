@@ -120,22 +120,10 @@ func (r *ReadTx) ScanDispatches(values []string) (Board, error) {
 	return b, err
 }
 
-func (r *ReadTx) CheckDispatchFixProposal(in DispatchInput) error {
-	return r.runBoardReadTx(func(tx *Transaction) error { return CheckDispatchFixProposal(tx, in) })
-}
-
 func (r *ReadTx) IntegrationReview(id string) (ReviewProgress, error) {
 	var progress ReviewProgress
 	err := r.runBoardReadTx(func(tx *Transaction) error { var e error; progress, e = IntegrationReview(tx, id); return e })
 	return progress, err
-}
-
-func (r *ReadTx) GroupIntegrationReview() func(string) (ReviewProgress, error) {
-	return GroupIntegrationReview(&Transaction{readOnly: true, sqliteRead: r, record: OperationRecord{Schema: 1, Revisions: map[string]uint64{}}})
-}
-
-func (r *ReadTx) IntegrationGroupMembers(group string, ids []string) error {
-	return r.runBoardReadTx(func(tx *Transaction) error { return IntegrationGroupMembers(tx, group, ids) })
 }
 
 func (r *ReadTx) GroupMembership() (Membership, error) {
@@ -149,7 +137,7 @@ func (r *ReadTx) GroupMembership() (Membership, error) {
 func (r *ReadTx) GroupEvidenceSettlement(group string) (GroupEvidenceSettlement, error) {
 	var out GroupEvidenceSettlement
 	if !ValidTaskGroup(group) {
-		return out, coordinatorError("invalid task group: " + group)
+		return out, recordConflict("invalid task group: " + group)
 	}
 	b, err := r.BoardView()
 	if err != nil {

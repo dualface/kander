@@ -15,7 +15,7 @@ func setHeaderField(text, field, value string) string {
 	if re.MatchString(text) {
 		return re.ReplaceAllString(text, line)
 	}
-	return strings.Replace(text, "- TASK_GROUP:", "- "+field+": "+value+"\n- TASK_GROUP:", 1)
+	return strings.Replace(text, "- LANGUAGE:", "- "+field+": "+value+"\n- LANGUAGE:", 1)
 }
 
 func setPrerequisites(text string, ids ...string) string {
@@ -204,17 +204,19 @@ func TestHandoffInvalidGraphsRejected(t *testing.T) {
 			Text:             setHeaderField(tail.Text, FieldTaskGroup, g),
 			ExpectedRevision: tail.Revision,
 			ContractDecision: "DEC-GRP",
-		}), "board.handoff_group_forbidden")
+		}), "board.groups_retired")
 
-		grouped := makeReadyTodoCard(t, root, "grp-member", func(text string) string {
-			return setHeaderField(text, FieldTaskGroup, g)
-		})
+		grouped := makeReadyTodoCard(t, root, "grp-member", nil)
+		testassert.NoErr(t, WithTransaction(root, LockScope{Tasks: []string{grouped.Entry.TaskID}}, func(tx *Transaction) error {
+			return tx.Put(grouped.Entry.TaskID, "spec.md", setHeaderField(grouped.Text, FieldTaskGroup, g))
+		}))
+		grouped = transactionSnapshot(t, root, grouped.Entry.TaskID)
 		requireBoardCode(t, UpdateDocument(root, grouped.Entry.TaskID, UpdateOptions{
 			Document:         "spec.md",
 			Text:             setHeaderField(grouped.Text, FieldHandoffTo, head.Entry.TaskID),
 			ExpectedRevision: grouped.Revision,
 			ContractDecision: "DEC-GRP2",
-		}), "board.handoff_group_forbidden")
+		}), "board.groups_retired")
 
 		other := transactionCard(t, root, "point-to-group", false)
 		requireBoardCode(t, tryUpdate(root, other, setHeaderField(readyText(other), FieldHandoffTo, grouped.Entry.TaskID)), "board.handoff_group_forbidden")

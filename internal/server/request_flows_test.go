@@ -20,45 +20,7 @@ import (
 	"github.com/dualface/kander/v2/internal/testassert"
 )
 
-func TestDispatchRequestIdentityIsUniqueAndUsesServiceDeadline(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	holder, sender := f.project("host-a"), f.project("host-b")
-	card := todoTask(t, holder, "unique-dispatch-proposal")
-	grant, err := claim(t, holder, card.TaskID, "host-a")
-	testassert.NoErr(t, err)
-
-	intent := board.DispatchInput{ID: "unique-proposal", TaskID: card.TaskID, Kind: "sync", Base: strings.Repeat("a", 40), Message: "Inspect the synchronized commit"}
-	input := api.NewCollabRequest{Kind: api.RequestSync, Message: intent.Message, Dispatch: &intent, CardRevision: grant.Task.Revision, TargetGeneration: grant.Claim.Generation, AcceptWithin: api.DurationOf(120 * time.Second)}
-	first, err := sender.CreateRequest(t.Context(), "first-http-key", card.TaskID, input)
-	testassert.NoErr(t, err)
-	testassert.False(t, !first.Dispatch.CreatedAt.Equal(f.clock.now()) || !first.Dispatch.ConfirmBy.Equal(f.clock.now().Add(120*time.Second)), "client clock determined deadline: %+v", first)
-
-	second, err := sender.CreateRequest(t.Context(), "second-http-key", card.TaskID, input)
-	testassert.False(t, err != nil || second.ID != first.ID, "retry duplicated proposal: %+v %v", second, err)
-
-	changed := intent
-	changed.Message = "Different proposed work"
-	other := input
-	other.Dispatch, other.Message = &changed, changed.Message
-	_, err = sender.CreateRequest(t.Context(), "different-material", card.TaskID, other)
-	expectCode(t, err, api.CodeIdempotencyMismatch)
-	invalid := input
-	invalid.AcceptWithin = 1 << 62
-	_, err = sender.CreateRequest(t.Context(), "overflow-window", card.TaskID, invalid)
-	expectCode(t, err, api.CodeInvalidRequest)
-	f.clock.advance(61 * time.Second)
-	proof := client.Claim{Token: grant.Token, Generation: grant.Claim.Generation}
-	testassert.NoErr(t, testassert.ErrOf(holder.Renew(t.Context(), card.TaskID, proof)))
-
-	f.clock.advance(60 * time.Second)
-	_, err = holder.AnswerRequest(t.Context(), "late-reservation", card.TaskID, first.ID, api.CollabAnswer{Status: api.RequestAccepted, ExpectedRevision: first.Revision}, proof)
-	expectCode(t, err, api.CodeEvidenceIncomplete)
-	requests, err := sender.Requests(t.Context(), card.TaskID)
-	testassert.False(t, err != nil || len(requests) != 1, "proposal uniqueness lost: %+v %v", requests, err)
-}
-
-func TestServerCreatesNoteAndWrapUpRequests(t *testing.T) {
+func TestServerCreatesNotesAndRefusesWrapUp(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	holder, sender := f.project("host-a"), f.project("host-b")
@@ -67,26 +29,10 @@ func TestServerCreatesNoteAndWrapUpRequests(t *testing.T) {
 	testassert.NoErr(t, err)
 
 	gen := grant.Claim.Generation
-	note, err := sender.CreateRequest(t.Context(), "note-key", card.TaskID, api.NewCollabRequest{Kind: api.RequestNote, Message: "group branch advanced", TargetGeneration: gen})
+	note, err := sender.CreateRequest(t.Context(), "note-key", card.TaskID, api.NewCollabRequest{Kind: api.RequestNote, Message: "please report progress", TargetGeneration: gen})
 	testassert.False(t, err != nil || note.Kind != api.RequestNote || note.Dispatch != nil, "note: %+v %v", note, err)
 
-	wrapUp := board.DispatchInput{ID: "wrap-up-kind", TaskID: card.TaskID, Kind: "wrap-up", Base: strings.Repeat("a", 40), Message: "Wrap up the delivery"}
-	proposal := api.NewCollabRequest{Kind: api.RequestWrapUp, Message: wrapUp.Message, Dispatch: &wrapUp, CardRevision: grant.Task.Revision, TargetGeneration: gen, AcceptWithin: api.DurationOf(120 * time.Second)}
-	created, err := sender.CreateRequest(t.Context(), "wrap-up-key", card.TaskID, proposal)
-	testassert.False(t, err != nil || created.Kind != api.RequestWrapUp || created.Dispatch == nil || created.Dispatch.Kind != "wrap-up", "wrap-up proposal: %+v %v", created, err)
-
-	other := proposal
-	other.Kind = api.RequestSync
-	again, err := sender.CreateRequest(t.Context(), "wrap-up-retry", card.TaskID, other)
-	testassert.False(t, err != nil || again.ID != created.ID || again.Kind != api.RequestWrapUp, "retry with another kind: %+v %v", again, err)
-
-	withDispatch := proposal
-	withDispatch.Kind = api.RequestNote
-	_, err = sender.CreateRequest(t.Context(), "note-with-dispatch", card.TaskID, withDispatch)
-	expectCode(t, err, api.CodeInvalidRequest)
-	testassert.Contains(t, err.Error(), "note request carries no dispatch", "note with dispatch: %v", err)
-
-	_, err = sender.CreateRequest(t.Context(), "wrap-up-bare", card.TaskID, api.NewCollabRequest{Kind: api.RequestWrapUp, Message: "bare", TargetGeneration: gen})
+	_, err = sender.CreateRequest(t.Context(), "wrap-up-bare", card.TaskID, api.NewCollabRequest{Kind: "wrap-up", Message: "bare", TargetGeneration: gen})
 	expectCode(t, err, api.CodeInvalidRequest)
 	_, err = sender.CreateRequest(t.Context(), "unknown-kind", card.TaskID, api.NewCollabRequest{Kind: "surprise", Message: "x", TargetGeneration: gen})
 	expectCode(t, err, api.CodeInvalidRequest)
@@ -97,7 +43,7 @@ func TestServerCreatesNoteAndWrapUpRequests(t *testing.T) {
 	for _, r := range listed {
 		kinds[r.Kind] = true
 	}
-	testassert.False(t, err != nil || len(listed) != 2 || !kinds[api.RequestNote] || !kinds[api.RequestWrapUp], "listed requests: %+v %v", listed, err)
+	testassert.False(t, err != nil || len(listed) != 1 || !kinds[api.RequestNote], "listed requests: %+v %v", listed, err)
 }
 
 func requestRecordPost(t *testing.T, f *fixture, project, key, body string, status int) *httptest.ResponseRecorder {
@@ -288,7 +234,7 @@ func TestCollaborationAnswerCASAndSettledStateSurviveRestart(t *testing.T) {
 	grant, err := claim(t, a, task.TaskID, "host-a")
 	testassert.NoErr(t, err)
 
-	request, err := b.CreateRequest(t.Context(), "request-cas", task.TaskID, api.NewCollabRequest{Kind: api.RequestFix, Message: "fix the failing case", TargetGeneration: grant.Claim.Generation})
+	request, err := b.CreateRequest(t.Context(), "request-cas", task.TaskID, api.NewCollabRequest{Kind: api.RequestReview, Message: "fix the failing case", TargetGeneration: grant.Claim.Generation})
 	testassert.NoErr(t, err)
 
 	proof := client.Claim{Token: grant.Token, Generation: grant.Claim.Generation}

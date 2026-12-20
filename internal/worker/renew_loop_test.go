@@ -20,12 +20,8 @@ import (
 	"github.com/dualface/kander/v2/internal/testassert"
 )
 
-// waitCap bounds every wait on a channel event. It only matters when the test
-// is about to fail; a passing run never waits for it.
 const waitCap = 30 * time.Second
 
-// isRenewal reports whether the request renews a task, group or integration
-// lease, and names the resource it renews.
 func isRenewal(r *http.Request) (resource string, ok bool) {
 	if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/renew") {
 		return "", false
@@ -34,8 +30,6 @@ func isRenewal(r *http.Request) (resource string, ok bool) {
 	return parts[len(parts)-1], true
 }
 
-// serveWorker runs Serve with the options until the returned stop function is
-// called; stop cancels the worker and waits for it to return.
 func serveWorker(t *testing.T, o Options) (stop func()) {
 	t.Helper()
 	if o.Tick <= 0 {
@@ -56,7 +50,6 @@ func serveWorker(t *testing.T, o Options) (stop func()) {
 	}
 }
 
-// expectRenewalOf waits for one renewal event of each resource.
 func expectRenewalOf(t *testing.T, events <-chan string, resources ...string) {
 	t.Helper()
 	missing := map[string]bool{}
@@ -74,8 +67,6 @@ func expectRenewalOf(t *testing.T, events <-chan string, resources ...string) {
 	}
 }
 
-// renewalEvents wraps the server so every answered renewal is announced on the
-// channel.
 func renewalEvents() (chan string, func(http.Handler) http.Handler) {
 	events := make(chan string, 64)
 	return events, func(next http.Handler) http.Handler {
@@ -91,16 +82,12 @@ func renewalEvents() (chan string, func(http.Handler) http.Handler) {
 	}
 }
 
-// requireRenewedAt checks the lease the server holds, not the local record.
 func requireRenewedAt(t *testing.T, p *client.Project, c remote.Credential, want time.Time) {
 	t.Helper()
 	shown, err := p.Show(t.Context(), c.TaskID)
 	testassert.False(t, err != nil || shown.Claim == nil || !shown.Claim.RenewedAt.Equal(want), "the server did not record the renewal of %s at %v: %+v %v", c.TaskID, want, shown.Claim, err)
 }
 
-// hookGate blocks a worker hook until the test lets it go, and reports the
-// first time the hook is entered. The hook is let go when the test ends, so a
-// test that fails early leaves no goroutine blocked in it.
 type hookGate struct {
 	once    sync.Once
 	opened  sync.Once
@@ -119,7 +106,6 @@ func (g *hookGate) hold() {
 	<-g.release
 }
 
-// let releases the hook, now and for every later call.
 func (g *hookGate) let() { g.opened.Do(func() { close(g.release) }) }
 
 func (g *hookGate) waitEntered(t *testing.T) {
@@ -131,10 +117,6 @@ func (g *hookGate) waitEntered(t *testing.T) {
 	}
 }
 
-// requireRenewalsWhileHeld waits until both credentials are renewed, the hook
-// is blocked, and then makes the leases due again: the work loop stays in the
-// hook, so a renewal that reaches the server now comes from the renewal loop
-// alone.
 func requireRenewalsWhileHeld(t *testing.T, h *harness, events <-chan string, gate *hookGate, p *client.Project, first, second remote.Credential) {
 	t.Helper()
 	expectRenewalOf(t, events, first.TaskID, second.TaskID)
@@ -147,8 +129,6 @@ func requireRenewalsWhileHeld(t *testing.T, h *harness, events <-chan string, ga
 	requireRenewedAt(t, p, second, h.now())
 }
 
-// A slow observation of one credential must not hold back the renewal of any
-// credential, neither in the first batch nor in a later one.
 func TestRenewalDoesNotWaitForAnObservation(t *testing.T) {
 	events, wrap := renewalEvents()
 	h := newHarnessWrapped(t, 0, wrap)
@@ -163,19 +143,17 @@ func TestRenewalDoesNotWaitForAnObservation(t *testing.T) {
 	h.advance(16 * time.Second)
 	stop := serveWorker(t, o)
 	defer stop()
-	defer gate.let() // runs before stop: the worker cannot return from a held hook
+	defer gate.let()
 	requireRenewalsWhileHeld(t, h, events, gate, p, first, second)
 }
 
-// A slow terminal delivery of one credential must not hold back the renewal of
-// any credential, neither in the first batch nor in a later one.
 func TestRenewalDoesNotWaitForADelivery(t *testing.T) {
 	events, wrap := renewalEvents()
 	h := newHarnessWrapped(t, 0, wrap)
 	p, first := h.claimedAs("a-first", "exec-first", true)
 	_, second := h.claimedAs("b-second", "exec-second", true)
 	for _, c := range []remote.Credential{first, second} {
-		testassert.NoErr(t, testassert.ErrOf(h.project("host-b").CreateRequest(t.Context(), "", c.TaskID, api.NewCollabRequest{Kind: api.RequestFix, Message: "fix it", TargetGeneration: 1})))
+		testassert.NoErr(t, testassert.ErrOf(h.project("host-b").CreateRequest(t.Context(), "", c.TaskID, api.NewCollabRequest{Kind: api.RequestNote, Message: "fix it", TargetGeneration: 1})))
 	}
 	gate := newHookGate(t)
 	o := h.workerOptions()
@@ -188,13 +166,10 @@ func TestRenewalDoesNotWaitForADelivery(t *testing.T) {
 	h.advance(16 * time.Second)
 	stop := serveWorker(t, o)
 	defer stop()
-	defer gate.let() // runs before stop: the worker cannot return from a held hook
+	defer gate.let()
 	requireRenewalsWhileHeld(t, h, events, gate, p, first, second)
 }
 
-// renewalGate holds every renewal at the server until want of them are in
-// flight at once, then lets all of them pass. peak is the highest number in
-// flight together.
 type renewalGate struct {
 	mu       sync.Mutex
 	want     int
@@ -238,7 +213,6 @@ func (g *renewalGate) highest() int {
 	return g.peak
 }
 
-// Renewals are made together: the server waits until all four are in flight.
 func TestRenewalsRunConcurrently(t *testing.T) {
 	gate := newRenewalGate(4)
 	h := newHarnessWrapped(t, 0, gate.wrap)
@@ -250,10 +224,6 @@ func TestRenewalsRunConcurrently(t *testing.T) {
 	testassert.Eq(t, gate.highest(), 4, "the four due renewals must be in flight together: peak")
 }
 
-// No more than renewConcurrency renewals are in flight, however many are due.
-// The bubble of synctest runs the calls without a network: it returns from Wait
-// only when every goroutine is blocked, so a call that a missing cap would have
-// started shows up in the count without any wait on the clock.
 func TestRenewalConcurrencyIsLimited(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const due = 12
@@ -280,8 +250,7 @@ func TestRenewalConcurrencyIsLimited(t *testing.T) {
 		mu.Lock()
 		held := inflight
 		mu.Unlock()
-		// The cap is written out here, not read from the constant: a change of
-		// the constant must fail this test.
+
 		const want = 8
 		testassert.Eq(t, held, want, "%d renewals in flight with %d due, want %d", held, due, want)
 		close(release)
@@ -290,28 +259,11 @@ func TestRenewalConcurrencyIsLimited(t *testing.T) {
 	})
 }
 
-// takeOver lets host-b take the task over from the stale host-a execution.
 func (h *harness) takeOver(c remote.Credential) {
 	h.t.Helper()
 	testassert.NoErr(h.t, testassert.ErrOf(h.project("host-b").Takeover(h.t.Context(), "", c.TaskID, api.ClaimRequest{BranchMode: "main-develop", ClientID: "host-b", ExecutionID: "exec-b-" + c.TaskID, Owner: "codex", Decision: "user", ExpectedGeneration: c.Generation})))
 }
 
-// takeOverGroup lets host-b take the group lease over from host-a.
-func (h *harness) takeOverGroup(c remote.Credential, request api.GroupClaim) {
-	h.t.Helper()
-	b := h.project("host-b")
-	view, err := b.Group(h.t.Context(), c.TaskID)
-	testassert.NoErr(h.t, err)
-	request.ExecutionID = "successor-" + c.TaskID
-	request.ExpectedGeneration = c.Generation
-	request.Decision = "explicit takeover"
-	request.Request.ExpectedRevision = view.Checkpoint.Revision
-	request.Request.ExpectedEpoch = view.Checkpoint.Authority.Epoch
-	testassert.NoErr(h.t, testassert.ErrOf(b.ClaimGroup(h.t.Context(), "", c.TaskID, request, nil)))
-}
-
-// A taken-over lease is only marked by the renewal loop; the work loop stops
-// the agent, once.
 func TestRenewalLoopMarksALostLeaseAndTheWorkLoopStopsTheAgent(t *testing.T) {
 	h := newHarness(t)
 	_, c := h.claimed("lost")
@@ -327,10 +279,6 @@ func TestRenewalLoopMarksALostLeaseAndTheWorkLoopStopsTheAgent(t *testing.T) {
 	}
 }
 
-// serveInOrder makes the loops list the credentials sorted by task ID and fails
-// the test unless that is the given order. The directory order of the client
-// home depends on the file system, and a test that blocks one work step needs
-// to know which credentials come after it.
 func serveInOrder(t *testing.T, h *harness, ids ...string) {
 	t.Helper()
 	h.loop.scan = func(home string) ([]remote.Credential, error) {
@@ -347,7 +295,6 @@ func serveInOrder(t *testing.T, h *harness, ids ...string) {
 	testassert.True(t, slices.Equal(got, ids), "the work loop serves credentials in the order %v, not %v", got, ids)
 }
 
-// stepGate is a hookGate for the observation of one task.
 type stepGate struct {
 	*hookGate
 	task string
@@ -363,7 +310,6 @@ func (g *stepGate) hold(c remote.Credential) {
 	}
 }
 
-// background runs fn in a goroutine; the returned function waits for it.
 func background(t *testing.T, fn func()) (wait func()) {
 	t.Helper()
 	done := make(chan struct{})
@@ -378,8 +324,6 @@ func background(t *testing.T, fn func()) (wait func()) {
 	}
 }
 
-// A lease lost during a work round is stopped before the next work step, not
-// after the round.
 func TestLostCredentialIsStoppedBetweenWorkSteps(t *testing.T) {
 	h := newHarness(t)
 	_, x := h.claimedAs("a-x", "exec-x")
@@ -408,7 +352,6 @@ func TestLostCredentialIsStoppedBetweenWorkSteps(t *testing.T) {
 	testassert.Eq(t, stoppedBeforeZ.Load(), 1, "the agent of the lost credential must be stopped before the next work step")
 }
 
-// Without a confirmed renewal the work loop leaves the credential alone.
 func TestWorkLoopSkipsACredentialWhoseRenewalDidNotConfirm(t *testing.T) {
 	h := newHarness(t)
 	var observed atomic.Int32
@@ -426,8 +369,6 @@ func TestWorkLoopSkipsACredentialWhoseRenewalDidNotConfirm(t *testing.T) {
 	}
 }
 
-// recording is a log handler that keeps every record. onHandle, when set, runs
-// before the record is kept and may block the logging call.
 type recording struct {
 	mu       sync.Mutex
 	records  []slog.Record
@@ -447,7 +388,6 @@ func (r *recording) Handle(_ context.Context, rec slog.Record) error {
 func (r *recording) WithAttrs([]slog.Attr) slog.Handler { return r }
 func (r *recording) WithGroup(string) slog.Handler      { return r }
 
-// find returns the records of the level with the message.
 func (r *recording) find(level slog.Level, msg string) []slog.Record {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -460,7 +400,6 @@ func (r *recording) find(level slog.Level, msg string) []slog.Record {
 	return out
 }
 
-// errors returns the records at ERROR level.
 func (r *recording) errors() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -524,7 +463,6 @@ func TestSlowRenewalRoundIsLogged(t *testing.T) {
 	testassert.Eq(t, len(logs.find(slog.LevelWarn, "work round exceeded the renewal interval")), 0, "no work round ran")
 }
 
-// A claim released while its work step runs is not an error of the step.
 func TestWorkStepToleratesAReleasedCredential(t *testing.T) {
 	h := newHarness(t)
 	logs := &recording{}
@@ -550,7 +488,6 @@ func TestWorkStepToleratesAReleasedCredential(t *testing.T) {
 	testassert.False(t, len(got) != 0, "a released credential is not an error of the work step: %v", got)
 }
 
-// Two writers of one credential file keep each other's facts.
 func TestConcurrentWritersKeepEveryFact(t *testing.T) {
 	h := newHarness(t)
 	_, c := h.claimed("writers")
@@ -581,8 +518,6 @@ func TestConcurrentWritersKeepEveryFact(t *testing.T) {
 	testassert.False(t, !slices.Contains(got.Delivered, "request-1") || !got.RenewedAt.Equal(newer.RenewedAt) || !got.Lost, "a writer erased a fact of another: delivered=%v renewed=%v lost=%v", got.Delivered, got.RenewedAt, got.Lost)
 }
 
-// The renewal and the work round rewrite the credential and keep the Code Mode
-// intent the launcher recorded, which the next native resume reads.
 func TestRenewalKeepsTheCodeModeIntent(t *testing.T) {
 	h := newHarness(t)
 	_, c := h.claimed("code-mode")
@@ -597,7 +532,6 @@ func TestRenewalKeepsTheCodeModeIntent(t *testing.T) {
 	testassert.False(t, !got.RenewedAt.Equal(h.now()) || got.CodeMode != "on", "renewed=%v code mode=%q", got.RenewedAt, got.CodeMode)
 }
 
-// credentialOf reads the stored credential of c.
 func (h *harness) credentialOf(c remote.Credential) remote.Credential {
 	for _, got := range mustCredentials(h.t, h.home) {
 		if keyOf(got) == keyOf(c) {
@@ -608,18 +542,16 @@ func (h *harness) credentialOf(c remote.Credential) remote.Credential {
 	return remote.Credential{}
 }
 
-// A task and the group it coordinates share an execution ID and are served as
-// two credentials.
 func TestCredentialsSharingAnExecutionAreServedSeparately(t *testing.T) {
 	h := newHarness(t)
 	_, task := h.claimed("shared", true)
-	group := h.groupClaimedAs("exec-a")
+	_, group := h.claimedAs("another", "exec-a")
 	observed := map[string]int{}
 	h.loop.o.Observe = func(_ context.Context, c remote.Credential) api.AgentObservation {
 		observed[c.TaskID]++
 		return api.AgentObservation{Status: "alive"}
 	}
-	r, err := h.project("host-b").CreateRequest(t.Context(), "", task.TaskID, api.NewCollabRequest{Kind: api.RequestFix, Message: "fix it", TargetGeneration: 1})
+	r, err := h.project("host-b").CreateRequest(t.Context(), "", task.TaskID, api.NewCollabRequest{Kind: api.RequestNote, Message: "fix it", TargetGeneration: 1})
 	testassert.NoErr(t, err)
 	h.advance(16 * time.Second)
 	live, err := h.pass(t.Context())
@@ -628,8 +560,6 @@ func TestCredentialsSharingAnExecutionAreServedSeparately(t *testing.T) {
 	testassert.False(t, len(h.lines) != 1 || !strings.Contains(h.lines[0], r.ID), "the request of the task is delivered once: %q", h.lines)
 }
 
-// The failed renewal of one credential does not hold back another credential
-// of the same execution.
 func TestAFailingRenewalDoesNotPaceACredentialOfTheSameExecution(t *testing.T) {
 	var failing atomic.Pointer[string]
 	h := newHarnessWrapped(t, 0, func(next http.Handler) http.Handler {
@@ -642,7 +572,7 @@ func TestAFailingRenewalDoesNotPaceACredentialOfTheSameExecution(t *testing.T) {
 		})
 	})
 	_, task := h.claimed("failing")
-	group := h.groupClaimedAs("exec-a")
+	_, group := h.claimedAs("another", "exec-a")
 	failing.Store(&task.TaskID)
 	observed := map[string]int{}
 	h.loop.o.Observe = func(_ context.Context, c remote.Credential) api.AgentObservation {
@@ -656,18 +586,15 @@ func TestAFailingRenewalDoesNotPaceACredentialOfTheSameExecution(t *testing.T) {
 	testassert.True(t, got.RenewedAt.Equal(h.now()), "the group lease was not renewed: %v", got.RenewedAt)
 }
 
-// A credential the work round read before it was lost is not served from that
-// stale copy, and its agent is stopped once.
 func TestALostCredentialBehindABlockedStepIsStoppedOnce(t *testing.T) {
 	h := newHarness(t)
 	_, a := h.claimed("a-task")
-	g, request := h.groupClaimedFor("29991231-late-group", "exec-group")
+	_, g := h.claimedAs("z-late", "exec-late")
 	serveInOrder(t, h, a.TaskID, g.TaskID)
 	gate := newStepGate(t, a.TaskID)
 	h.loop.o.Observe = func(_ context.Context, c remote.Credential) api.AgentObservation {
 		if c.TaskID == g.TaskID {
-			// A stale copy of the lost group would be observed as stopped and
-			// stopped a second time.
+
 			return api.AgentObservation{Status: "stopped", Reason: "test"}
 		}
 		gate.hold(c)
@@ -679,7 +606,7 @@ func TestALostCredentialBehindABlockedStepIsStoppedOnce(t *testing.T) {
 	wait := background(t, func() { n, _ := h.loop.workRound(t.Context()); live.Store(int64(n)) })
 	gate.waitEntered(t)
 	h.advance(100 * time.Second)
-	h.takeOverGroup(g, request)
+	h.takeOver(g)
 	h.loop.renewRound(t.Context())
 	gate.let()
 	wait()
@@ -694,8 +621,6 @@ func TestALostCredentialBehindABlockedStepIsStoppedOnce(t *testing.T) {
 	}
 }
 
-// The renewal loop and the work loop both scan the credentials; one failed scan
-// is retried.
 func TestCredentialScanRetriesOnce(t *testing.T) {
 	h := newHarness(t)
 	logs := &recording{}
@@ -717,8 +642,6 @@ func TestCredentialScanRetriesOnce(t *testing.T) {
 	}
 }
 
-// Stopping the renewal loop cancels the renewal in flight; the cancellation is
-// no outage of the server.
 func TestStoppingTheRenewalLoopRecordsNoOutage(t *testing.T) {
 	var held atomic.Int32
 	inflight := make(chan struct{}, 1)
@@ -753,7 +676,6 @@ func TestStoppingTheRenewalLoopRecordsNoOutage(t *testing.T) {
 	waitFor(t, "the renewal of the restarted loop", func() bool { return h.credentialOf(c).RenewedAt.Equal(h.now()) })
 }
 
-// observedBy counts the observations per task.
 type observedBy struct {
 	mu sync.Mutex
 	n  map[string]int
@@ -774,10 +696,6 @@ func (o *observedBy) count(task string) int {
 	return o.n[task]
 }
 
-// A confirmed renewal owes one work step. A later renewal that the server did
-// not confirm, or the release of the claim, withdraws it: the work loop must not
-// serve the credential when it gets to it behind a slow step. The log call that
-// reports the outcome is held, so the work must be withdrawn before it.
 func TestLaterRenewalOutcomeWithdrawsTheOwedWork(t *testing.T) {
 	for outcome, message := range map[string]string{"failure": "renewal failed; retrying", "release": "claim released; credential removed"} {
 		t.Run(outcome, func(t *testing.T) {
@@ -812,7 +730,7 @@ func TestLaterRenewalOutcomeWithdrawsTheOwedWork(t *testing.T) {
 			h.loop.renewRound(t.Context())
 			wait := background(t, func() { _, _ = h.loop.workRound(t.Context()) })
 			gate.waitEntered(t)
-			// b was renewed and is owed a work step behind the blocked step of a.
+
 			if outcome == "failure" {
 				failing.Store(&b.TaskID)
 			} else if _, err := pb.Move(t.Context(), "", b.TaskID, api.Move{State: "trash", Result: "trashed", Reason: "test", Decision: "test"}, b.Claim()); err != nil {
@@ -821,7 +739,7 @@ func TestLaterRenewalOutcomeWithdrawsTheOwedWork(t *testing.T) {
 			h.advance(16 * time.Second)
 			renewed := background(t, func() { h.loop.renewRound(t.Context()) })
 			logGate.waitEntered(t)
-			// The renewal of b is inside its log call; a goes on to b now.
+
 			gate.let()
 			wait()
 			got := observed.count(b.TaskID)
@@ -832,7 +750,6 @@ func TestLaterRenewalOutcomeWithdrawsTheOwedWork(t *testing.T) {
 	}
 }
 
-// A lease lost during the last work step of a round is stopped in that round.
 func TestLostMarkOfTheLastWorkStepIsStoppedInTheSameRound(t *testing.T) {
 	h := newHarness(t)
 	_, c := h.claimed("last-step")

@@ -2,12 +2,16 @@ package remote
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/testassert"
 )
 
@@ -21,7 +25,7 @@ func TestHostRetirementKeepsLocalSessionsAndPendingActions(t *testing.T) {
 	serverURL := "http://retired.invalid"
 	credential := forgetCredential(t, home, serverURL, "legacy", func(c *Credential) { c.ResourceKind = "group" })
 	ctx := ExecutionContext{ExecutionID: "local-only", ServerURL: serverURL, ProjectID: credential.ProjectID, ClientID: credential.ClientID, Tasks: []string{"standalone"}, Window: "private-window", Session: "private-session"}
-	testassert.NoErr(t, SaveExecutionContext(home, ctx))
+	testassert.NoErr(t, seedHistoricalContext(home, ctx))
 	ns := projectNamespace(serverURL, ctx.ProjectID)
 	dir := filepath.Join(home, "projects", ns, "launch-actions")
 	for _, phase := range []string{"launching", "complete"} {
@@ -50,4 +54,21 @@ func TestHostRetirementKeepsLocalSessionsAndPendingActions(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "broken.json") {
 		t.Fatalf("unreadable launch journal: %v", err)
 	}
+}
+
+func seedHistoricalContext(home string, value ExecutionContext) error {
+	if !api.ValidIdentity(value.ProjectID) || !api.ValidIdentity(value.ExecutionID) || !api.ValidIdentity(value.ClientID) {
+		return errors.New("invalid local execution context")
+	}
+	for _, taskID := range value.Tasks {
+		if !api.ValidIdentity(taskID) {
+			return errors.New("invalid local execution context")
+		}
+	}
+	value.Tasks = slices.Clone(value.Tasks)
+	path := executionContextPath(home, value.ServerURL, value.ProjectID, value.ExecutionID)
+	if err := fs.EnsurePrivateDirectory(home, filepath.Dir(path), true); err != nil {
+		return err
+	}
+	return writeJSON(home, path, value)
 }

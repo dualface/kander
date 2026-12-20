@@ -142,7 +142,7 @@ func (s *Server) logRequest(r *http.Request, level slog.Level, status int, elaps
 		return
 	}
 	s.log.Log(r.Context(), level, "request", "method", r.Method, "path", r.URL.Path, "status", status,
-		"client", r.Header.Get(api.HeaderClientID), "group", r.PathValue("group"), "operation", r.Header.Get(api.HeaderOperationID),
+		"client", r.Header.Get(api.HeaderClientID), "operation", r.Header.Get(api.HeaderOperationID),
 		"generation", r.Header.Get(api.HeaderClaimGen), "duration_ms", elapsed.Milliseconds())
 }
 
@@ -209,7 +209,7 @@ func (s *Server) registerRoutes(mux *routeTable) {
 		writeJSONResponse(w, http.StatusOK, api.Health{Status: "ready", Ready: true})
 	})
 	mux.probe("GET /api/v1/version", func(w http.ResponseWriter, r *http.Request) {
-		writeJSONResponse(w, http.StatusOK, api.VersionInfo{Protocol: api.ProtocolVersion, MinProtocol: s.minimumProtocol(), ServerVersion: s.version})
+		writeJSONResponse(w, http.StatusOK, api.VersionInfo{Protocol: api.ProtocolVersion, MinProtocol: api.MinProtocolVersion, ServerVersion: s.version})
 	})
 	mux.HandleFunc("GET /api/v1/projects", s.domain(func(r *http.Request) outcome {
 		q, queryErr := parseQueryValues(r.URL.RawQuery)
@@ -374,9 +374,6 @@ func (s *Server) registerRoutes(mux *routeTable) {
 		if err := decode(r, &req); err != nil {
 			return outcome{err: err}
 		}
-		if s.groupsRetired && (req.Dispatch != nil || req.Kind == api.RequestWrapUp) {
-			return outcome{err: retiredOperation()}
-		}
 		return p.createRequest(scopeOf(r), r.PathValue("task"), req)
 	})
 	s.projectRoute(mux, "POST "+task+"/requests/{request}/answer", func(p *project, r *http.Request) outcome {
@@ -395,8 +392,7 @@ func (s *Server) registerRoutes(mux *routeTable) {
 	s.reviewRuntimeRoutes(mux)
 	s.observationRoutes(mux)
 	s.snapshotRoutes(mux)
-	s.groupRoutes(mux)
-	s.dispatchRoutes(mux)
+
 	s.deliveryRoutes(mux)
 	s.integrationRoutes(mux)
 	s.taskIntegrationRoutes(mux)
@@ -418,7 +414,7 @@ func result(status int, body any, err error) outcome {
 
 func holderOf(r *http.Request) holder {
 	generation, _ := strconv.ParseUint(r.Header.Get(api.HeaderClaimGen), 10, 64)
-	h := holder{publication: r.Header.Get(api.HeaderPublication), token: r.Header.Get(api.HeaderClaimToken), generation: generation, clientID: r.Header.Get(api.HeaderClientID), basis: coordinatorBasisOf(r)}
+	h := holder{publication: r.Header.Get(api.HeaderPublication), token: r.Header.Get(api.HeaderClaimToken), generation: generation, clientID: r.Header.Get(api.HeaderClientID)}
 	if raw := r.Header.Get(api.HeaderClaims); raw != "" {
 		if len(raw) > 64<<10 || json.Unmarshal([]byte(raw), &h.members) != nil || len(h.members) == 0 || len(h.members) > 256 {
 			h.invalid = apiError(api.CodeInvalidRequest, "invalid multi-task claim proofs")
@@ -443,9 +439,6 @@ func (s *Server) projectRoute(mux *routeTable, pattern string, fn func(*project,
 
 	read := strings.HasPrefix(pattern, http.MethodGet+" ") && pattern != projectEvents && pattern != projectEventsHistory && pattern != taskListRoute
 	mux.HandleFunc(pattern, s.domain(func(r *http.Request) outcome {
-		if s.groupsRetired && r.Method != http.MethodGet && (r.PathValue("group") != "" || strings.Contains(pattern, "/dispatches/")) {
-			return outcome{err: retiredOperation()}
-		}
 		p, err := s.project(r.PathValue("project"))
 		if err != nil {
 			return outcome{err: err}
@@ -473,9 +466,9 @@ func (s *Server) domainWithBodyLimit(bodyLimit int64, fn func(*http.Request) out
 		w.Header().Set(api.HeaderProtocol, strconv.Itoa(api.ProtocolVersion))
 		var out outcome
 		switch peer, err := strconv.Atoi(r.Header.Get(api.HeaderProtocol)); {
-		case err != nil || peer < s.minimumProtocol() || peer > api.ProtocolVersion:
+		case err != nil || peer < api.MinProtocolVersion || peer > api.ProtocolVersion:
 			out = outcome{err: apiError(api.CodeProtocolIncompatible, "client protocol "+r.Header.Get(api.HeaderProtocol)+" is not supported; server speaks "+strconv.Itoa(api.ProtocolVersion))}
-		case s.groupsRetired && (r.Header.Get(api.HeaderOrchestration) != "" || r.Header.Get(api.HeaderCoordinatorBasis) != ""):
+		case (r.Header.Get(api.HeaderOrchestration) != "" || r.Header.Get(api.HeaderCoordinatorBasis) != ""):
 			out = outcome{err: retiredOperation()}
 		case !s.ready.Load():
 			out = outcome{err: apiError(api.CodeNotReady, "server is recovering")}
@@ -525,8 +518,6 @@ var pollingRoutes = map[string]bool{
 	"POST /api/v1/projects/{project}/tasks/{task}/renew":               true,
 	"POST /api/v1/projects/{project}/tasks/{task}/observation":         true,
 	"GET /api/v1/projects/{project}/tasks/{task}/requests":             true,
-	"POST /api/v1/projects/{project}/groups/{group}/renew":             true,
-	"POST /api/v1/projects/{project}/groups/{group}/observation":       true,
 	"POST /api/v1/projects/{project}/integrations/{integration}/renew": true,
 	"POST " + api.HostHeartbeatRoute:                                   true,
 }

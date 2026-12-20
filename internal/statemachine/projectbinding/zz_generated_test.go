@@ -39,12 +39,10 @@ var vectorEvents = []Event{
 	RegisterExisting{ReqLocal: ReqMatchSame, ScanStatus: ScanStatusFatalError},
 	RegisterExisting{ReqLocal: ReqMatchSame, HasCards: true},
 	RegisterExisting{ModeLocal: true, ReqLocal: ReqMatchSame, HasIntegrations: true},
-	RegisterExisting{ModeLocal: true, ReqLocal: ReqMatchSame, HasGroupLeases: true},
-	RegisterExisting{ModeLocal: true, ReqLocal: ReqMatchSame, HasStartOrders: true},
-	RegisterExisting{ModeLocal: true, ReqLocal: ReqMatchSame, HasGroups: true}, CommitFirstBind{},
+	RegisterExisting{ModeLocal: true, ReqLocal: ReqMatchSame, HasStartOrders: true}, CommitFirstBind{},
 	CommitFirstBind{Closing: true}, RollbackFirstBind{},
 	RebindCheck{ClientValid: true, TargetValid: true, ExpectedMatch: true, Room: true},
-	RebindCheck{ClientValid: true, TargetValid: true, ExpectedMatch: true, SameTarget: true, ScanStatus: ScanStatusIncompleteInventory, HasCards: true, HasIntegrations: true, HasGroupLeases: true, HasStartOrders: true, HasGroups: true},
+	RebindCheck{ClientValid: true, TargetValid: true, ExpectedMatch: true, SameTarget: true, ScanStatus: ScanStatusIncompleteInventory, HasCards: true, HasIntegrations: true, HasStartOrders: true},
 	RebindCheck{ClientValid: true, TargetValid: true, Room: true},
 	RebindCheck{ClientValid: true, TargetValid: true, ExpectedMatch: true, ScanStatus: ScanStatusIncompleteInventory, Room: true},
 	RebindCheck{ClientValid: true, TargetValid: true, ExpectedMatch: true},
@@ -82,17 +80,17 @@ func encodeEvent(e Event) string {
 	case RegisterNew:
 		return vectortest.Event("registerNew", "nameValid", vectortest.Bool(ev.NameValid), "remoteValid", vectortest.Bool(ev.RemoteValid), "localValid", vectortest.Bool(ev.LocalValid), "modeValid", vectortest.Bool(ev.ModeValid), "modeLocal", vectortest.Bool(ev.ModeLocal), "hasRemote", vectortest.Bool(ev.HasRemote), "hasLocal", vectortest.Bool(ev.HasLocal), "closing", vectortest.Bool(ev.Closing), "unopened", vectortest.Bool(ev.Unopened), "idCollision", vectortest.Bool(ev.IdCollision), "dirOccupied", vectortest.Bool(ev.DirOccupied))
 	case RegisterExisting:
-		return vectortest.Event("registerExisting", "modeLocal", vectortest.Bool(ev.ModeLocal), "reqRemote", vectortest.Str(reqMatchNames[ev.ReqRemote]), "reqLocal", vectortest.Str(reqMatchNames[ev.ReqLocal]), "scanStatus", vectortest.Str(scanStatusNames[ev.ScanStatus]), "hasCards", vectortest.Bool(ev.HasCards), "hasIntegrations", vectortest.Bool(ev.HasIntegrations), "hasGroupLeases", vectortest.Bool(ev.HasGroupLeases), "hasStartOrders", vectortest.Bool(ev.HasStartOrders), "hasGroups", vectortest.Bool(ev.HasGroups))
+		return vectortest.Event("registerExisting", "modeLocal", vectortest.Bool(ev.ModeLocal), "reqRemote", vectortest.Str(reqMatchNames[ev.ReqRemote]), "reqLocal", vectortest.Str(reqMatchNames[ev.ReqLocal]), "scanStatus", vectortest.Str(scanStatusNames[ev.ScanStatus]), "hasCards", vectortest.Bool(ev.HasCards), "hasIntegrations", vectortest.Bool(ev.HasIntegrations), "hasStartOrders", vectortest.Bool(ev.HasStartOrders))
 	case CommitFirstBind:
 		return vectortest.Event("commitFirstBind", "closing", vectortest.Bool(ev.Closing))
 	case RollbackFirstBind:
 		return vectortest.Event("rollbackFirstBind")
 	case RebindCheck:
-		return vectortest.Event("rebindCheck", "clientValid", vectortest.Bool(ev.ClientValid), "targetValid", vectortest.Bool(ev.TargetValid), "expectedMatch", vectortest.Bool(ev.ExpectedMatch), "sameTarget", vectortest.Bool(ev.SameTarget), "scanStatus", vectortest.Str(scanStatusNames[ev.ScanStatus]), "hasCards", vectortest.Bool(ev.HasCards), "hasIntegrations", vectortest.Bool(ev.HasIntegrations), "hasGroupLeases", vectortest.Bool(ev.HasGroupLeases), "hasStartOrders", vectortest.Bool(ev.HasStartOrders), "hasGroups", vectortest.Bool(ev.HasGroups), "room", vectortest.Bool(ev.Room))
+		return vectortest.Event("rebindCheck", "clientValid", vectortest.Bool(ev.ClientValid), "targetValid", vectortest.Bool(ev.TargetValid), "expectedMatch", vectortest.Bool(ev.ExpectedMatch), "sameTarget", vectortest.Bool(ev.SameTarget), "scanStatus", vectortest.Str(scanStatusNames[ev.ScanStatus]), "hasCards", vectortest.Bool(ev.HasCards), "hasIntegrations", vectortest.Bool(ev.HasIntegrations), "hasStartOrders", vectortest.Bool(ev.HasStartOrders), "room", vectortest.Bool(ev.Room))
 	case RebindNoop:
 		return vectortest.Event("rebindNoop", "clientValid", vectortest.Bool(ev.ClientValid), "targetValid", vectortest.Bool(ev.TargetValid), "expectedMatch", vectortest.Bool(ev.ExpectedMatch))
 	case RebindBegin:
-		return vectortest.Event("rebindBegin", "targetKind", vectortest.Str(bindingKindNames[ev.TargetKind]), "clientValid", vectortest.Bool(ev.ClientValid), "targetValid", vectortest.Bool(ev.TargetValid), "expectedMatch", vectortest.Bool(ev.ExpectedMatch), "scanStatus", vectortest.Str(scanStatusNames[ev.ScanStatus]), "hasCards", vectortest.Bool(ev.HasCards), "hasIntegrations", vectortest.Bool(ev.HasIntegrations), "hasGroupLeases", vectortest.Bool(ev.HasGroupLeases), "hasStartOrders", vectortest.Bool(ev.HasStartOrders), "hasGroups", vectortest.Bool(ev.HasGroups), "room", vectortest.Bool(ev.Room))
+		return vectortest.Event("rebindBegin", "targetKind", vectortest.Str(bindingKindNames[ev.TargetKind]), "clientValid", vectortest.Bool(ev.ClientValid), "targetValid", vectortest.Bool(ev.TargetValid), "expectedMatch", vectortest.Bool(ev.ExpectedMatch), "scanStatus", vectortest.Str(scanStatusNames[ev.ScanStatus]), "hasCards", vectortest.Bool(ev.HasCards), "hasIntegrations", vectortest.Bool(ev.HasIntegrations), "hasStartOrders", vectortest.Bool(ev.HasStartOrders), "room", vectortest.Bool(ev.Room))
 	case RebindCommit:
 		return vectortest.Event("rebindCommit")
 	case RebindFinish:

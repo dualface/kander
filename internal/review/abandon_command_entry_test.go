@@ -430,23 +430,23 @@ func TestDevinReviewUsesArgvInstructionWithoutDevinHome(t *testing.T) {
 	testassert.True(t, strings.HasSuffix(instruction, "follow it exactly."), "argv instruction carries extra text: %q", instruction)
 }
 
-func TestGroupReclaimRetainsPlanFailuresAndOriginalAuthorsThroughCLI(t *testing.T) {
+func TestReclaimRetainsPlanFailuresAndOriginalAuthorsThroughCLI(t *testing.T) {
 	h, root, _ := archiveHarness(t)
-	ids := []string{"20260907-archive-test-task", "20260907-other-test-task"}
+	ids := []string{"20260907-archive-test-task"}
 
 	for _, id := range ids {
 		dir := filepath.Join(root, "working", id)
 		testassert.NoErr(t, os.MkdirAll(dir, 0700))
-		text := "# Group review\n\n- TYPE: Chore\n- SIZE: small\n- LANGUAGE: zh-CN\n- TASK_GROUP: 20260907-review-test-group\n- TASK_BRANCH: task\n- OWNER: codex\n- STARTED_AT: 2026-01-01 00:00\n\n## GOAL\n\nReview recovery\n\n## SUMMARY\n\nFixture delivery verified.\n"
+		text := "# Reclaim review\n\n- TYPE: Chore\n- SIZE: small\n- LANGUAGE: zh-CN\n- TASK_BRANCH: task\n- OWNER: codex\n- STARTED_AT: 2026-01-01 00:00\n\n## GOAL\n\nReview recovery\n\n## SUMMARY\n\nFixture delivery verified.\n"
 		testassert.NoErr(t, os.WriteFile(filepath.Join(dir, "spec.md"), []byte(text), 0600))
 		testassert.NoErr(t, boardtest.PutTaskRaw(root, id, "working", text))
 	}
 	requirements := map[string]string{"PMQA": "required", "Security": "N/A: fixture"}
-	p := board.ReviewPlan{Schema: 1, Sealed: true, PlanID: "group-cycle", Author: "coordinator", Basis: "both cards share every review obligation", CWD: h.repo, ReportLanguage: "zh-CN", TaskIDs: ids, Batches: []board.ReviewPlanBatch{{BatchID: "batch", TaskIDs: ids, Base: h.base, TargetCommit: h.head, Requirements: requirements}}}
+	p := board.ReviewPlan{Schema: 1, Sealed: true, PlanID: "reclaim-cycle", Author: "owner", Basis: "preserve review obligations through reclaim", CWD: h.repo, ReportLanguage: "zh-CN", TaskIDs: ids, Batches: []board.ReviewPlanBatch{{BatchID: "batch", TaskIDs: ids, Base: h.base, TargetCommit: h.head, Requirements: requirements}}}
 	commandOK(t, "plan", h.repo, dispositionJSON(t, h, "plan", p))
 	oldPlan, err := boardtest.ReadReviewPlan(root, p.PlanID)
 	testassert.NoErr(t, err)
-	args := []string{"codex", "--task", ids[0], "--task", ids[1], "--batch-id", "batch", "--run-id", "bad", h.repo, h.base, h.head, "PMQA", "group goal"}
+	args := []string{"codex", "--task", ids[0], "--batch-id", "batch", "--run-id", "bad", h.repo, h.base, h.head, "PMQA", "reclaim goal"}
 	t.Setenv("FAKE_CODEX_FAIL", "1")
 	if code, _, _ := captureRun(t, args); code == 0 {
 		t.Fatal("failed process passed")
@@ -457,9 +457,9 @@ func TestGroupReclaimRetainsPlanFailuresAndOriginalAuthorsThroughCLI(t *testing.
 	f := board.ReviewFinding{ID: "PM-01", Tier: "medium", Text: "Potential defect", Evidence: "base.txt:1"}
 	data, _ := json.Marshal(board.ReviewFindings{Findings: []board.ReviewFinding{f}, NonBlocking: []board.ReviewFinding{}})
 	t.Setenv("FAKE_CODEX_REPORT", "```kander-findings\n"+string(data)+"\n```")
-	args[8] = "pm"
+	args[6] = "pm"
 	commandOK(t, args...)
-	commandOK(t, "assign", h.repo, dispositionJSON(t, h, "assign", board.ReviewAssignment{RunID: "pm", BatchID: "batch", Author: "coordinator", Basis: "finding concerns first member", Items: map[string][]string{f.ID: {ids[0]}}}))
+	commandOK(t, "assign", h.repo, dispositionJSON(t, h, "assign", board.ReviewAssignment{RunID: "pm", BatchID: "batch", Author: "owner", Basis: "finding concerns the delivery", Items: map[string][]string{f.ID: {ids[0]}}}))
 	run, err := boardtest.ReadReviewRun(root, "pm")
 	testassert.NoErr(t, err)
 	d := board.ReviewDisposition{RecordID: "old-author", RunID: "pm", FindingID: f.ID, BatchID: "batch", TaskID: ids[0], Author: "codex", ReportHash: run.Hashes["report.md"], Original: f.Text, Status: "confirmed", Basis: "Original author investigation"}
@@ -486,7 +486,7 @@ func TestGroupReclaimRetainsPlanFailuresAndOriginalAuthorsThroughCLI(t *testing.
 	if code, _, _ := captureRun(t, []string{"plan", h.repo, dispositionJSON(t, h, "reset", reset)}); code == 0 {
 		t.Fatal("new plan dropped unresolved earlier cycle")
 	}
-	x := board.ReviewPlanExtension{PlanID: p.PlanID, ExpectedRevision: oldPlan.Revision, RebindCycles: progress.RebindCycles, Author: "coordinator", Basis: "Explicit owner handoff; carry every existing obligation"}
+	x := board.ReviewPlanExtension{PlanID: p.PlanID, ExpectedRevision: oldPlan.Revision, RebindCycles: progress.RebindCycles, Author: "owner", Basis: "Explicit owner handoff; carry every existing obligation"}
 	commandOK(t, "extend-plan", h.repo, dispositionJSON(t, h, "rebind", x))
 	afterPlan, err := boardtest.ReadReviewPlan(root, p.PlanID)
 	testassert.False(t, err != nil || !reflect.DeepEqual(afterPlan.Batches, oldPlan.Batches) || !reflect.DeepEqual(afterPlan.TaskIDs, oldPlan.TaskIDs) || afterPlan.Revision != oldPlan.Revision+1, "rebind changed obligations: %+v %v", afterPlan, err)
@@ -494,9 +494,9 @@ func TestGroupReclaimRetainsPlanFailuresAndOriginalAuthorsThroughCLI(t *testing.
 	if code, _, _ := captureRun(t, []string{"extend-plan", h.repo, dispositionJSON(t, h, "same-cycle", x)}); code == 0 {
 		t.Fatal("same cycle rebind accepted")
 	}
-	for i, id := range ids {
+	for _, id := range ids {
 		s, err = boardtest.ReadSnapshot(root, id)
-		testassert.False(t, err != nil || s.Entry.State != []string{"working", "review"}[i], "rebind moved member: %+v %v", s.Entry, err)
+		testassert.False(t, err != nil || s.Entry.State != "working", "rebind moved member: %+v %v", s.Entry, err)
 		testassert.Contains(t, commandOK(t, "progress", h.repo, id), `"status": "pending"`)
 	}
 	s, err = boardtest.ReadSnapshot(root, ids[0])
@@ -511,7 +511,7 @@ func TestGroupReclaimRetainsPlanFailuresAndOriginalAuthorsThroughCLI(t *testing.
 	commandOK(t, "disposition", h.repo, dispositionJSON(t, h, "new-author", d), itoa(int(s.Revision)))
 	v, err := boardtest.ReadReviewBatchView(root, "batch")
 	testassert.NoErr(t, err)
-	r := board.ReviewCloseRequest{BatchID: "batch", ExpectedRevision: v.Batch.Revision, ViewHash: board.ReviewViewDigest(v), Author: "coordinator", Roles: map[string]board.ReviewRoleConclusion{"PMQA": {RunID: "pm", PassedAt: h.head, Basis: "author evidence independently verified"}}}
+	r := board.ReviewCloseRequest{BatchID: "batch", ExpectedRevision: v.Batch.Revision, ViewHash: board.ReviewViewDigest(v), Author: "owner", Roles: map[string]board.ReviewRoleConclusion{"PMQA": {RunID: "pm", PassedAt: h.head, Basis: "author evidence independently verified"}}}
 	if code, _, _ := captureRun(t, []string{"close", h.repo, dispositionJSON(t, h, "close", r)}); code == 0 {
 		t.Fatal("rebind discarded old failed run")
 	}
@@ -520,9 +520,9 @@ func TestGroupReclaimRetainsPlanFailuresAndOriginalAuthorsThroughCLI(t *testing.
 	testassert.False(t, code == 0 || !strings.Contains(stderr, ids[0]) || !strings.Contains(stderr, "PMQA"), "the run of the old cycle closed the batch: %d %s", code, stderr)
 	clean, _ := json.Marshal(board.ReviewFindings{Findings: []board.ReviewFinding{}, NonBlocking: []board.ReviewFinding{}})
 	t.Setenv("FAKE_CODEX_REPORT", "```kander-findings\n"+string(clean)+"\n```")
-	args[8] = "pm-new-cycle"
+	args[6] = "pm-new-cycle"
 	commandOK(t, args...)
-	commandOK(t, "assign", h.repo, dispositionJSON(t, h, "assign-new", board.ReviewAssignment{RunID: "pm-new-cycle", BatchID: "batch", Author: "coordinator", Basis: "no findings", Items: map[string][]string{}}))
+	commandOK(t, "assign", h.repo, dispositionJSON(t, h, "assign-new", board.ReviewAssignment{RunID: "pm-new-cycle", BatchID: "batch", Author: "owner", Basis: "no findings", Items: map[string][]string{}}))
 	v, err = boardtest.ReadReviewBatchView(root, "batch")
 	testassert.NoErr(t, err)
 	r.ViewHash = board.ReviewViewDigest(v)
@@ -532,7 +532,7 @@ func TestGroupReclaimRetainsPlanFailuresAndOriginalAuthorsThroughCLI(t *testing.
 	r.SupersededRuns = map[string]board.ReviewSupersededRun{"pm": {Replacement: "pm-new-cycle", Basis: "parallel run of the old cycle"}}
 	commandOK(t, "close", h.repo, dispositionJSON(t, h, "close", r))
 	for _, id := range ids {
-		testassert.Eq(t, moveCard(id, "done", board.MoveOptions{Result: "completed"}), 0, "group member cannot finish recovered cycle")
+		testassert.Eq(t, moveCard(id, "done", board.MoveOptions{Result: "completed"}), 0, "card cannot finish recovered cycle")
 	}
 	s, err = boardtest.ReadSnapshot(root, ids[0])
 	testassert.NoErr(t, err)

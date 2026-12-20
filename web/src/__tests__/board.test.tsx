@@ -47,26 +47,11 @@ describe("board", () => {
     await waitFor(() => expect(screen.queryByRole("region", { name: /^Archived/ })).not.toBeInTheDocument());
   });
 
-  it("folds cards of one task group under a collapsible header with a count", async () => {
+  it("shows every task in server order without folding controls", async () => {
     await renderApp(defaultServer());
-    const todo = column("To do");
-    const toggle = within(todo).getByRole("button", { name: /20261215-demo-group/ });
-    expect(toggle).toHaveAttribute("aria-expanded", "true");
-    expect(within(toggle).getByText("2")).toBeInTheDocument();
-    expect(within(todo).getByText(BETA.title)).toBeVisible();
-    expect(within(todo).getByText(GAMMA.title)).toBeVisible();
-    await userEvent.click(toggle);
-    expect(toggle).toHaveAttribute("aria-expanded", "false");
-    expect(within(todo).queryByText(BETA.title)).not.toBeInTheDocument();
-    expect(within(todo).queryByText(GAMMA.title)).not.toBeInTheDocument();
-    expect(within(column("Backlog")).getByText(ALPHA.title)).toBeInTheDocument();
-    await userEvent.click(toggle);
-    expect(within(todo).getByText(BETA.title)).toBeVisible();
-  });
-
-  it("does not put ungrouped cards under a group header", async () => {
-    await renderApp(defaultServer());
-    expect(within(column("Backlog")).queryByRole("button")).not.toBeInTheDocument();
+    const todo = within(column("To do"));
+    expect(todo.getAllByRole("link").map((item) => item.dataset.taskId)).toEqual([BETA.task_id, GAMMA.task_id]);
+    expect(todo.queryByRole("button")).not.toBeInTheDocument();
   });
 
   it("debounces the search box by 300 ms and sends it as q", async () => {

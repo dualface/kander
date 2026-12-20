@@ -6,7 +6,7 @@ The assigned owner follows the user's recorded procedure. While an operation is 
 
 1. Build the specified commit and verify the version before transfer. Run the checklist's read-only readiness checks and, for server projects, the [v2 upgrade checks](server-mode.md#upgrade). Defer while a Kander write or review is running, a review runtime lock is held, or the upgrade could prevent publication of a finalized review. Record the blocker and recheck at the next approved patrol or deployment opportunity.
 2. Perform the prescribed transfer, atomic replacement, and restart. Confirm readiness still holds before replacement or restart. If a step fails, preserve the resulting state and report the failed step and its output immediately.
-3. Verify service and claim health, including running worker versions for server projects. Notify the remote orchestrator when idle, giving the verified version, commits, and resolved items.
+3. Verify service and claim health, including running worker versions for server projects.
 
 ## Interrupted operations
 

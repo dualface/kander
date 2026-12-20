@@ -1,14 +1,12 @@
 package server
 
 import (
-	"context"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/dualface/kander/v2/api"
-	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/testassert"
 )
 
@@ -64,7 +62,7 @@ func TestPendingClaimReceiptAcceptsAResendWithANewerPolicyRevision(t *testing.T)
 	testassert.False(t, err != nil || !found || record.BranchSnapshot == nil || record.BranchSnapshot.BranchMode != "main-only" || record.BranchSnapshot.PolicyRevision != 2, "claim record: %+v %v", record, err)
 }
 
-func TestClaimsOfCardsAndGroupsClaimedBeforeSnapshotsCreateNone(t *testing.T) {
+func TestClaimsOfCardsClaimedBeforeSnapshotsCreateNone(t *testing.T) {
 	t.Parallel()
 	f := newPolicyFixture(t, Hooks{})
 	testassert.NoErr(t, testassert.ErrOf(f.put("policy-1", 0, policyValues("main-only"))))
@@ -83,19 +81,6 @@ func TestClaimsOfCardsAndGroupsClaimedBeforeSnapshotsCreateNone(t *testing.T) {
 	record, _, err := p.readClaim(id)
 	testassert.False(t, err != nil || record.Generation != 2 || record.BranchSnapshot != nil, "old card record: %+v %v", record, err)
 
-	group := "20261127-legacy-group"
-	testassert.NoErr(t, stageGroupClaimFile(p, claimRecord{TaskID: group, ClientID: "old-client", ExecutionID: "old-coordinator", Owner: "claude", Generation: 1, Status: api.ClaimReleased, RenewedAt: now, ExpiresAt: now}))
-	testassert.False(t, p.groupClaimCreatesSnapshot(group), "a group with a group claim record would get a snapshot")
-
-	if snapshot := p.effectiveSnapshot(nil, "# Member\n\n- TYPE: Feature\n- TASK_GROUP: "+group+"\n"); snapshot != nil {
-		t.Fatalf("member of an old group: %+v", snapshot)
-	}
-}
-
-func stageGroupClaimFile(p *project, r claimRecord) error {
-	return p.writeTx(context.Background(), func(tx *board.Tx) error {
-		return p.writeGroupClaimTx(tx, r.TaskID, r)
-	})
 }
 
 func TestMixedSizeBatchUsesTheLargeStages(t *testing.T) {

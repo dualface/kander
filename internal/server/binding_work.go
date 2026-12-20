@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strings"
 
@@ -11,7 +10,7 @@ import (
 )
 
 type BindingBlockers struct {
-	Cards, Integrations, GroupLeases, StartOrders, Groups []string
+	Cards, Integrations, StartOrders []string
 }
 
 type bindingScanError struct{ problem board.Problem }
@@ -21,7 +20,7 @@ func (e *bindingScanError) Error() string {
 }
 
 func (b BindingBlockers) Empty() bool {
-	return len(b.Cards)+len(b.Integrations)+len(b.GroupLeases)+len(b.StartOrders)+len(b.Groups) == 0
+	return len(b.Cards)+len(b.Integrations)+len(b.StartOrders) == 0
 }
 
 func (b BindingBlockers) Message() string {
@@ -32,9 +31,7 @@ func (b BindingBlockers) Message() string {
 	}{
 		{"cards", "complete them, or archive or trash them on the user's decision", b.Cards},
 		{"integrations", "complete or release the integration", b.Integrations},
-		{"group leases", "end the orchestration session or run kander coordinator release", b.GroupLeases},
 		{"start orders", "wait for completion or run kander order cancel", b.StartOrders},
-		{"groups", "complete or archive remaining members", b.Groups},
 	} {
 		if len(item.ids) == 0 {
 			continue
@@ -95,19 +92,6 @@ func (p *project) bindingBlockers() (b BindingBlockers, err error) {
 				b.Integrations = append(b.Integrations, id)
 			}
 		}
-		groupClaims, err := r.ListGroupClaims()
-		if err != nil {
-			return err
-		}
-		for _, sc := range groupClaims {
-			rec, err := groupClaimRecordFromStored(sc)
-			if err != nil {
-				return err
-			}
-			if p.groupStanding(rec, true, rec.Generation) {
-				b.GroupLeases = append(b.GroupLeases, sc.GroupID)
-			}
-		}
 		orders, err := p.openOrdersTx(r)
 		if err != nil {
 			return err
@@ -117,42 +101,10 @@ func (p *project) bindingBlockers() (b BindingBlockers, err error) {
 				b.StartOrders = append(b.StartOrders, id)
 			}
 		}
-		checkpoints, err := r.ListCoordinatorCheckpoints()
-		if err != nil {
-			return err
-		}
-		for _, checkpoint := range checkpoints {
-			for id := range checkpoint.Members {
-				if _, err := snapshot.Document(id); err != nil {
-					return fmt.Errorf("group %s member %s cannot be read: %w", checkpoint.GroupID, id, err)
-				}
-			}
-			active, err := bindingGroupActive(snapshot, checkpoint)
-			if err != nil {
-				return err
-			}
-			if active {
-				b.Groups = append(b.Groups, checkpoint.GroupID)
-			}
-		}
 		if len(membership.Problems) > 0 {
 			return &bindingScanError{problem: membership.Problems[0]}
 		}
 		return nil
 	})
 	return b, err
-}
-
-func bindingGroupActive(snapshot board.Board, checkpoint board.CoordinatorCheckpoint) (bool, error) {
-	active := false
-	for id := range checkpoint.Members {
-		entry, found := snapshot.Entries[id]
-		if !found {
-			return false, fmt.Errorf("group %s member %s cannot be read", checkpoint.GroupID, id)
-		}
-		if entry.State != "done" && entry.State != "archived" && entry.State != "trash" {
-			active = true
-		}
-	}
-	return active, nil
 }

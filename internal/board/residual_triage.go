@@ -43,7 +43,6 @@ func validateResidualFilter(f ResidualFilter) error {
 		id, err := NormalizeTaskID(f.Task)
 		taskValid = err == nil && id == f.Task
 	}
-	groupValid := f.Group == "" || taskGroupRe.MatchString(f.Group)
 	categoriesValid := true
 	badCategory := ""
 	for _, c := range f.Categories {
@@ -52,5 +51,5 @@ func validateResidualFilter(f ResidualFilter) error {
 			break
 		}
 	}
-	return admitResidualListFilter(f, taskValid, groupValid, categoriesValid, badCategory)
+	return admitResidualListFilter(f, taskValid, categoriesValid, badCategory)
 }

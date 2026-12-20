@@ -47,36 +47,7 @@ func LoadWithDisplay(missingOK bool) (LayeredConfig, error) {
 		display.Policy = loaded.Policy
 		display.layered = true
 	}
-	populateEffectiveOrchestratorDisplay(display)
 	return LayeredConfig{Loaded: loaded, Display: display, Language: language}, nil
-}
-
-func populateEffectiveOrchestratorDisplay(cfg *Config) {
-	if cfg == nil {
-		return
-	}
-	if cfg.Models.Orchestrator == nil {
-		cfg.Models.Orchestrator = map[string]map[string]string{}
-	}
-	fill := func(agent string) {
-		if agent == "" || !HasAgent(agent) {
-			return
-		}
-		model, effort := OrchestratorModelFor(cfg, agent)
-		entry := cfg.Models.Orchestrator[agent]
-		if entry == nil {
-			entry = map[string]string{}
-			cfg.Models.Orchestrator[agent] = entry
-		}
-		entry["model"] = model
-		if AgentSupportsEffort(agent) {
-			entry["effort"] = effort
-		}
-	}
-	fill(OrchestratorAgentFor(cfg))
-	for agent := range cfg.Models.Orchestrator {
-		fill(agent)
-	}
 }
 
 func (l layerDocuments) reference(loaded *Config) (*Config, error) {
@@ -93,7 +64,7 @@ func (l layerDocuments) reference(loaded *Config) (*Config, error) {
 	}
 	var overlay *jsonTree
 	if overlayDoc != nil {
-		overlay = l.effectiveOverlayTree(scopeDoc, overlayDoc).clone()
+		overlay = overlayDoc.clone()
 		dropRetiredTreeKeys(overlay)
 		layers = append(layers, overlay)
 	}
@@ -125,9 +96,6 @@ func dropUnknownRolesTree(layer *jsonTree) {
 	}
 	if node, ok := layer.get("chat_agent"); ok && unknown(node) {
 		layer.deleteKey("chat_agent")
-	}
-	if node, ok := layer.get("orchestrator_agent"); ok && unknown(node) {
-		layer.deleteKey("orchestrator_agent")
 	}
 	if agents, ok := layer.get("kanban_agents"); ok && agents.kind == '{' {
 		for _, tier := range ExecutionTiers {
@@ -347,9 +315,6 @@ func FormatConfigLinesFor(cfg *Config, boardPath, stored string, repositoryBindi
 	chatAgent := ChatAgentFor(effective)
 	lines = append(lines, Text("config.chat_agent")+": "+chatAgent)
 	lines = append(lines, Text("config.chat_model")+": "+FormatChatModelSummary(effective, chatAgent, effective.Models.Chat[chatAgent]))
-	orchAgent := OrchestratorAgentFor(effective)
-	lines = append(lines, Text("config.orchestrator_agent")+": "+orchAgent)
-	lines = append(lines, Text("config.orchestrator_model")+": "+FormatOrchestratorModelSummary(effective, orchAgent))
 	lines = append(lines, Text("config.launcher")+": "+effective.Launcher)
 	lines = append(lines, Text("config.extended_launch_timeouts")+": "+FormatSwitch(effective.ExtendedLaunchTimeouts))
 	lines = append(lines, Text("config.executor_code_mode")+": "+FormatSwitch(ExecutorCodeMode(effective)))

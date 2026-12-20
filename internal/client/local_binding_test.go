@@ -12,7 +12,7 @@ import (
 )
 
 func TestLocalRegistrationProtocolGate(t *testing.T) {
-	for _, protocol := range []int{5, 6} {
+	for _, protocol := range []int{5, 6, 16, api.ProtocolVersion} {
 		t.Run(strconv.Itoa(protocol), func(t *testing.T) {
 			var bodies []map[string]any
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -43,7 +43,14 @@ func TestLocalRegistrationProtocolGate(t *testing.T) {
 				t.Fatal(err)
 			}
 			request := api.RegisterProject{Name: "golf", Remote: "https://example.invalid/golf", Local: api.LocalRemote("client", strings.Repeat("a", 64))}
-			if _, err := c.RegisterBinding(t.Context(), request); err != nil {
+			_, err = c.RegisterBinding(t.Context(), request)
+			if protocol < api.MinProtocolVersion {
+				if !api.IsCode(err, api.CodeProtocolIncompatible) || len(bodies) != 0 {
+					t.Fatalf("legacy peer: %v %#v", err, bodies)
+				}
+				return
+			}
+			if err != nil {
 				t.Fatal(err)
 			}
 			if _, found := bodies[0]["local"]; found != (protocol >= 6) {
@@ -54,15 +61,8 @@ func TestLocalRegistrationProtocolGate(t *testing.T) {
 			}
 			request.Mode = "local"
 			_, err = c.RegisterBinding(t.Context(), request)
-			if protocol == 5 {
-				if !api.IsCode(err, api.CodeProtocolIncompatible) || len(bodies) != 1 {
-					t.Fatalf("protocol 5 explicit local: %v %#v", err, bodies)
-				}
-				if _, found := bodies[0]["mode"]; found {
-					t.Fatal("mode sent to protocol 5")
-				}
-			} else if err != nil || bodies[1]["mode"] != "local" {
-				t.Fatalf("protocol 6: %v %#v", err, bodies)
+			if err != nil || bodies[1]["mode"] != "local" {
+				t.Fatalf("current protocol: %v %#v", err, bodies)
 			}
 		})
 	}

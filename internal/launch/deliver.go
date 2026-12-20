@@ -200,7 +200,7 @@ func executeDelivery(ctx context.Context, session *remote.Session, cfg *config.C
 		return result, deliverError("deliver.invalid_state", task.TaskID, task.State)
 	}
 	if group := board.TaskGroupFrom(task.Text); group != "" {
-		return result, deliverError("deliver.task_group_member", task.TaskID, group)
+		return result, deliverError("board.groups_retired")
 	}
 	cred, err := verifyDeliverHolder(session, task)
 	if err != nil {

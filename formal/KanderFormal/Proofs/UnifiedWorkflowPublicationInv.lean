@@ -1,15 +1,8 @@
-import KanderFormal.Proofs.UnifiedWorkflowCoupling
+import KanderFormal.Proofs.ReviewPublicationProgress
 
 namespace KanderFormal.Proofs.UnifiedWorkflow
 open KanderFormal
 
-/-! ## `ReviewPublicationProgress` invariant and preservation across `PubStep` -/
-
-/-- Structural safety invariant for `ReviewPublicationProgress.MultiPubState`:
-`status ∈ {0, 1, 2}`, prepared state (`status = 1`) maintains `ValidPartialPrepared`
-on the current world or a frozen pre-drift snapshot with an outdated member,
-and published state (`status = 2`) carries both
-`material` and `publishedResult`. -/
 def ReviewPubInv (s : ReviewPublicationProgress.MultiPubState) : Prop :=
   s.status < 3 ∧
   (s.status = 1 → ∀ mat, s.material = some mat →

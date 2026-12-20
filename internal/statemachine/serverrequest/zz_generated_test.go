@@ -15,19 +15,10 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	Bind{TaskOk: true, InRev: 1, Card: 1}, Bind{InRev: 1, Card: 1}, Bind{TaskOk: true, Card: 1},
-	Bind{TaskOk: true, InRev: 1, Card: 2}, Create{Held: true, Standing: true, Target: 1},
-	Create{Held: true, Standing: true, Target: 1, Prop: true, InRev: 1},
+	Create{Held: true, Standing: true, Target: 1}, Create{Held: true, Standing: true, Target: 1, Prop: true, InRev: 1},
 	Create{Held: true, Standing: true, Target: 2, Prop: true, InRev: 2},
 	Create{Held: true, Standing: true, Target: 1, Prop: true}, Create{Held: true, Standing: true, Target: 1, InRev: 1},
 	Create{Standing: true, Target: 1}, Create{Held: true, Target: 1}, Create{Held: true, Target: 2},
-	Recreate{Held: true, Standing: true, Target: 1, Card: 1, Same: true},
-	Recreate{Held: true, Standing: true, Target: 1, Card: 2, Same: true},
-	Recreate{Held: true, Standing: true, Target: 1, Card: 1},
-	Recreate{Held: true, Standing: true, Target: 2, Card: 1, Same: true},
-	Recreate{Held: true, Standing: true, Target: 2, Card: 2, Same: true},
-	Recreate{Standing: true, Target: 1, Card: 1, Same: true}, Recreate{Held: true, Target: 1, Card: 1, Same: true},
-	Recreate{Held: true, Target: 2, Card: 1, Same: true},
 	AnswerSame{Holder: true, Cgen: 1, Ans: StatusAccepted, SameNote: true, Window: true, Card: 1},
 	AnswerSame{Holder: true, Cgen: 1, Ans: StatusAccepted, Window: true, Card: 1},
 	AnswerSame{Holder: true, Cgen: 1, Ans: StatusDone, SameNote: true, Window: true, Card: 1},
@@ -57,17 +48,6 @@ var vectorEvents = []Event{
 	Answer{Holder: true, Cgen: 1, Ans: StatusOpen, SameNote: true, Window: true, Card: 1},
 	Answer{Holder: true, Cgen: 1, Ans: StatusSuperseded, SameNote: true, Window: true, Card: 1}, Supersede{Ngen: 1},
 	Supersede{Ngen: 2}, Supersede{Ngen: 3},
-	Prepare{Unique: true, Holder: true, Cgen: 1, Window: true, Card: 1, Material: true},
-	Prepare{Holder: true, Cgen: 1, Window: true, Card: 1, Material: true},
-	Prepare{Unique: true, Cgen: 1, Window: true, Card: 1, Material: true},
-	Prepare{Unique: true, Holder: true, Cgen: 2, Window: true, Card: 1, Material: true},
-	Prepare{Unique: true, Holder: true, Cgen: 1, Card: 1, Material: true},
-	Prepare{Unique: true, Holder: true, Cgen: 1, Window: true, Card: 2, Material: true},
-	Prepare{Unique: true, Holder: true, Cgen: 1, Window: true, Card: 1},
-	Prepare{Unique: true, Holder: true, Cgen: 2, Window: true, Card: 2, Material: true},
-	Complete{Completed: true, Found: true, Match: true, Cgen: 1}, Complete{Found: true, Match: true, Cgen: 1},
-	Complete{Completed: true, Match: true, Cgen: 1}, Complete{Completed: true, Found: true, Cgen: 1},
-	Complete{Completed: true, Found: true, Match: true, Cgen: 2},
 }
 
 func encodeParams(p Params) string {
@@ -89,22 +69,14 @@ func encodeState(s State) string {
 
 func encodeEvent(e Event) string {
 	switch ev := e.(type) {
-	case Bind:
-		return vectortest.Event("bind", "taskOk", vectortest.Bool(ev.TaskOk), "inRev", vectortest.Uint(ev.InRev), "card", vectortest.Uint(ev.Card))
 	case Create:
 		return vectortest.Event("create", "held", vectortest.Bool(ev.Held), "standing", vectortest.Bool(ev.Standing), "target", vectortest.Uint(ev.Target), "prop", vectortest.Bool(ev.Prop), "inRev", vectortest.Uint(ev.InRev))
-	case Recreate:
-		return vectortest.Event("recreate", "held", vectortest.Bool(ev.Held), "standing", vectortest.Bool(ev.Standing), "target", vectortest.Uint(ev.Target), "card", vectortest.Uint(ev.Card), "same", vectortest.Bool(ev.Same))
 	case AnswerSame:
 		return vectortest.Event("answerSame", "holder", vectortest.Bool(ev.Holder), "cgen", vectortest.Uint(ev.Cgen), "ans", vectortest.Str(statusNames[ev.Ans]), "expected", vectortest.Uint(ev.Expected), "sameNote", vectortest.Bool(ev.SameNote), "window", vectortest.Bool(ev.Window), "card", vectortest.Uint(ev.Card))
 	case Answer:
 		return vectortest.Event("answer", "holder", vectortest.Bool(ev.Holder), "cgen", vectortest.Uint(ev.Cgen), "ans", vectortest.Str(statusNames[ev.Ans]), "expected", vectortest.Uint(ev.Expected), "sameNote", vectortest.Bool(ev.SameNote), "window", vectortest.Bool(ev.Window), "card", vectortest.Uint(ev.Card))
 	case Supersede:
 		return vectortest.Event("supersede", "ngen", vectortest.Uint(ev.Ngen))
-	case Prepare:
-		return vectortest.Event("prepare", "unique", vectortest.Bool(ev.Unique), "holder", vectortest.Bool(ev.Holder), "cgen", vectortest.Uint(ev.Cgen), "window", vectortest.Bool(ev.Window), "card", vectortest.Uint(ev.Card), "material", vectortest.Bool(ev.Material))
-	case Complete:
-		return vectortest.Event("complete", "completed", vectortest.Bool(ev.Completed), "found", vectortest.Bool(ev.Found), "match", vectortest.Bool(ev.Match), "cgen", vectortest.Uint(ev.Cgen))
 	}
 	return "null"
 }

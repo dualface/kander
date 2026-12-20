@@ -2,21 +2,16 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
-	"github.com/dualface/kander/v2/internal/statemachine/serverproposal"
 )
 
-var checkFixProposal = (*board.Tx).CheckDispatchFixProposal
-
-var requestKinds = []string{api.RequestFix, api.RequestSync, api.RequestWrapUp, api.RequestReview, api.RequestStop, api.RequestNote}
+var requestKinds = []string{api.RequestReview, api.RequestStop, api.RequestNote}
 
 func requestID(key string) string { return api.CollaborationRequestID(key) }
 
@@ -107,10 +102,7 @@ func checkRequestShape(input api.NewCollabRequest) error {
 		return apiError(api.CodeInvalidRequest, "request needs a message")
 	case len(input.Message) > api.MaxRequestMessage:
 		return apiError(api.CodeInvalidRequest, "request message exceeds 64 KiB")
-	case input.Kind == api.RequestNote && input.Dispatch != nil:
-		return apiError(api.CodeInvalidRequest, "a note request carries no dispatch")
-	case input.Kind == api.RequestWrapUp && (input.Dispatch == nil || input.Dispatch.Kind != "wrap-up"):
-		return apiError(api.CodeInvalidRequest, "a wrap-up request needs a wrap-up dispatch")
+
 	}
 	return nil
 }
@@ -118,9 +110,6 @@ func checkRequestShape(input api.NewCollabRequest) error {
 func (p *project) createRequest(scope receiptScope, id string, input api.NewCollabRequest) outcome {
 	if err := checkRequestShape(input); err != nil {
 		return outcome{err: err}
-	}
-	if input.AcceptWithin != 0 && (input.Dispatch == nil || input.AcceptWithin <= 0 || input.AcceptWithin > api.DurationOf(24*time.Hour) || !input.Dispatch.CreatedAt.IsZero() || !input.Dispatch.ConfirmBy.IsZero()) {
-		return outcome{err: apiError(api.CodeInvalidRequest, "relative acceptance window requires an unstamped dispatch and a duration of at most 24 hours")}
 	}
 	normalized, err := board.NormalizeTaskID(id)
 	if err != nil {
@@ -136,19 +125,6 @@ func (p *project) createRequest(scope receiptScope, id string, input api.NewColl
 		if err != nil {
 			return request, false, "", err
 		}
-		frame := newRequestFrame(0, task.Revision, nil)
-		if input.Dispatch != nil {
-			if input.Dispatch.Message != input.Message {
-				return request, false, "", apiError(api.CodeInvalidRequest, "dispatch proposal message differs from its visible request")
-			}
-			if !newRequestKernel(frame, nil).accepts(frame.bindEvent(input.Dispatch.TaskID == normalized, input.CardRevision)) {
-				return request, false, "", apiError(api.CodeRevisionConflict, bindRefusal(input.Dispatch.TaskID, normalized, input.CardRevision, task.Revision))
-			}
-			raw, err := json.Marshal(input.Dispatch)
-			if err != nil || len(raw) > 512<<10 {
-				return request, false, "", apiError(api.CodeInvalidRequest, "dispatch request exceeds its evidence bound")
-			}
-		}
 		claim, found, err := p.readClaimTx(&tx.ReadTx, normalized)
 		if err != nil {
 			return request, false, "", err
@@ -158,8 +134,8 @@ func (p *project) createRequest(scope receiptScope, id string, input api.NewColl
 			return request, false, "", err
 		}
 		facts := claimFacts{held: claimedState(task.Entry.State), active: found && claim.Status == api.ClaimActive, standing: standing}
-		frame = newRequestFrame(claim.Generation, task.Revision, nil)
-		create := frame.createEvent(facts, input.TargetGeneration, input.Dispatch != nil, input.CardRevision)
+		frame := newRequestFrame(claim.Generation, task.Revision, nil)
+		create := frame.createEvent(facts, input.TargetGeneration)
 		if !newRequestKernel(frame, nil).step(create) {
 			if !facts.held || !facts.active {
 				return request, false, "", apiError(api.CodeClaimRequired, "task has no holder to answer a request")
@@ -173,38 +149,8 @@ func (p *project) createRequest(scope receiptScope, id string, input api.NewColl
 			}
 			return request, false, "", err
 		}
-		if input.Dispatch != nil {
-			previous, err := p.readRequestsTx(&tx.ReadTx, normalized)
-			if err != nil {
-				return request, false, "", err
-			}
-			found := proposalsOf(previous, input.Dispatch.ID)
-			if slot := newProposalSlot(len(found)); !slot.step(serverproposal.Admit{}) {
-				if !slot.accepts(serverproposal.Repeat{}) {
-					return request, false, "", apiError(api.CodeInternal, "dispatch proposal slot refused a creation")
-				}
-				old := found[0]
-				same := old.FromClient == input.FromClient && old.AcceptWithin == input.AcceptWithin && sameRequestedDispatch(old, input)
-				oldFrame := newRequestFrame(claim.Generation, task.Revision, &old)
-				if !newRequestKernel(oldFrame, &old).accepts(oldFrame.recreateEvent(facts, input.TargetGeneration, same)) {
-					return request, false, "", apiError(api.CodeIdempotencyMismatch, "dispatch ID already identifies another immutable proposal")
-				}
-				return old, false, "", nil
-			}
-			if input.Dispatch.Kind == "fix" {
-				if err := checkFixProposal(tx, *input.Dispatch); err != nil {
-					return request, false, "", err
-				}
-			}
-		}
 		now := p.server.now()
-		dispatch := input.Dispatch
-		if dispatch != nil && input.AcceptWithin != 0 {
-			copy := *dispatch
-			copy.CreatedAt, copy.ConfirmBy = now, now.Add(input.AcceptWithin.Std())
-			dispatch = &copy
-		}
-		return api.CollabRequest{AcceptWithin: input.AcceptWithin, Dispatch: dispatch, CardRevision: input.CardRevision, Revision: 1, ID: newID, TaskID: normalized, Kind: input.Kind, Message: input.Message, FromClient: input.FromClient, TargetGeneration: input.TargetGeneration, Status: api.RequestOpen, CreatedAt: now, UpdatedAt: now}, true, input.FromClient, nil
+		return api.CollabRequest{CardRevision: input.CardRevision, Revision: 1, ID: newID, TaskID: normalized, Kind: input.Kind, Message: input.Message, FromClient: input.FromClient, TargetGeneration: input.TargetGeneration, Status: api.RequestOpen, CreatedAt: now, UpdatedAt: now}, true, input.FromClient, nil
 	}, http.StatusCreated)
 }
 
@@ -250,18 +196,12 @@ func (p *project) answerRequest(scope receiptScope, id, requestID string, answer
 		now := p.server.now()
 		leaseBad := request.TargetGeneration != claim.Generation || request.Status == api.RequestSuperseded
 		expectedBad := answer.ExpectedRevision != 0 && answer.ExpectedRevision != request.Revision
-		firstAcceptance := request.Dispatch != nil && request.Status == api.RequestOpen && answer.Status == api.RequestAccepted
-		window := request.Dispatch == nil || request.Dispatch.ConfirmBy.IsZero() || now.Before(request.Dispatch.ConfirmBy)
-		card := request.CardRevision
-		if firstAcceptance && !leaseBad && !expectedBad && window {
-			snapshot, err := tx.Snapshot(normalized)
-			if err != nil {
-				return request, false, "", err
-			}
-			card = snapshot.Revision
+		if request.Dispatch != nil || !slices.Contains(requestKinds, request.Kind) {
+			return request, false, "", retiredOperation()
 		}
+		card := request.CardRevision
 		frame := newRequestFrame(claim.Generation, card, &request)
-		same, change := frame.answerEvents(answerFacts{answer: answer, request: request, window: window, claim: claim.Generation, cardRevision: card})
+		same, change := frame.answerEvents(answerFacts{answer: answer, request: request, window: true, claim: claim.Generation, cardRevision: card})
 		k := newRequestKernel(frame, &request)
 		switch {
 		case k.step(same):
@@ -274,12 +214,6 @@ func (p *project) answerRequest(scope receiptScope, id, requestID string, answer
 			return request, false, "", apiError(api.CodeLeaseInvalid, "request targets another generation")
 		case expectedBad:
 			return request, false, "", apiError(api.CodeRevisionConflict, fmt.Sprintf("request revision changed: the answer has expected_revision %d, the request is at revision %d. Next step: read the request with kander request show %s %s --json, confirm that the answer still holds, and answer again", answer.ExpectedRevision, request.Revision, normalized, request.ID))
-		case firstAcceptance && !window:
-			return request, false, "", apiError(api.CodeEvidenceIncomplete, "dispatch proposal acceptance window has elapsed")
-		case firstAcceptance && card != request.CardRevision:
-			if _, err := tx.Expect(normalized, "", request.CardRevision); err != nil {
-				return request, false, "", err
-			}
 		}
 		return request, false, "", apiError(api.CodeRevisionConflict, "a settled request cannot change its answer")
 	}, http.StatusOK)
@@ -292,6 +226,9 @@ func (p *project) stageSupersedeRequests(tx *board.Tx, task string, generation u
 	}
 	var superseded []api.CollabRequest
 	for _, request := range requests {
+		if request.Dispatch != nil || !slices.Contains(requestKinds, request.Kind) {
+			continue
+		}
 		frame := newRequestFrame(generation, 0, &request)
 		if !newRequestKernel(frame, &request).step(frame.supersedeEvent()) {
 			continue
@@ -324,29 +261,4 @@ func (p *project) recordSupersededRequests(generation uint64, origin eventOrigin
 
 func (p *project) stageSupersedeRequestsWithOutbox(tx *board.Tx, task string, generation uint64, origin eventOrigin, actor string, outbox *outboxCollector) error {
 	return p.recordSupersededRequests(generation, origin, actor, outbox)(p.stageSupersedeRequests(tx, task, generation))
-}
-
-func sameRequestedDispatch(old api.CollabRequest, input api.NewCollabRequest) bool {
-	stored := *old.Dispatch
-	if input.AcceptWithin != 0 {
-		stored.CreatedAt, stored.ConfirmBy = time.Time{}, time.Time{}
-	}
-	left, _ := json.Marshal(stored)
-	right, _ := json.Marshal(input.Dispatch)
-	return string(left) == string(right)
-}
-
-func bindRefusal(proposalTask, task string, named, current uint64) string {
-	var parts []string
-	if proposalTask != task {
-		parts = append(parts, fmt.Sprintf("the proposal names task %s, the request path names task %s", board.RefusalTaskID(proposalTask), task))
-	}
-	if named != current {
-		parts = append(parts, fmt.Sprintf("the request has card_revision %d, the card is at revision %d", named, current))
-	}
-	text := "dispatch request must bind the inspected card version"
-	if len(parts) > 0 {
-		text += ": " + strings.Join(parts, "; ")
-	}
-	return text + ". Next step: read the card with kander show --json " + task + " and propose again against its current revision"
 }

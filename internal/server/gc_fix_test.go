@@ -33,8 +33,6 @@ func noCompaction(context.Context, string, board.CompactionOptions) (board.Compa
 	return board.CompactionReport{}, nil
 }
 
-func receiptFile(root, key string) string { return filepath.Join(root, legacyReceiptPath(key)) }
-
 func fileExists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil

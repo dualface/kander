@@ -18,15 +18,13 @@ func doctorConfigAdjust(agents map[string]agentState, tools TerminalTools, inter
 		return i18n.Text(language, id, args...)
 	}
 	_, overlay, overlayErr := config.ReadOverlay("")
-	decisions := toolRepairDecisions{fields: map[string]string{}, chatExplicit: true, orchestratorExplicit: true}
+	decisions := toolRepairDecisions{fields: map[string]string{}, chatExplicit: true}
 	if scope, raw, loadErr := config.LoadScopeRaw(true); loadErr == nil {
 		chatValue, _ := raw["chat_agent"].(string)
-		orchValue, _ := raw["orchestrator_agent"].(string)
 		decisions.chatExplicit = chatValue != ""
-		decisions.orchestratorExplicit = orchValue != ""
 		if interactive {
 			language = scope.Language
-			decisions.fields = collectToolReplacements(planToolReplacements(scope, agents, decisions.chatExplicit, decisions.orchestratorExplicit), text)
+			decisions.fields = collectToolReplacements(planToolReplacements(scope, agents, decisions.chatExplicit), text)
 		}
 	}
 	var mergeErr error
@@ -70,16 +68,11 @@ type toolReplacement struct {
 }
 
 type toolRepairDecisions struct {
-	fields               map[string]string
-	chatExplicit         bool
-	orchestratorExplicit bool
+	fields       map[string]string
+	chatExplicit bool
 }
 
-func planToolReplacements(cfg *config.Config, agents map[string]agentState, chatExplicit bool, orchestratorExplicit ...bool) []toolReplacement {
-	orchExplicit := chatExplicit
-	if len(orchestratorExplicit) > 0 {
-		orchExplicit = orchestratorExplicit[0]
-	}
+func planToolReplacements(cfg *config.Config, agents map[string]agentState, chatExplicit bool) []toolReplacement {
 	execution := usableAgentNames(config.AgentNames(), agents, false)
 	reviewers := usableAgentNames(config.ReviewAgentNames(), agents, true)
 	var plans []toolReplacement
@@ -97,12 +90,6 @@ func planToolReplacements(cfg *config.Config, agents map[string]agentState, chat
 	if chatExplicit && cfg.ChatAgent != "" && config.HasAgent(cfg.ChatAgent) && !agentUsable(agents[cfg.ChatAgent]) {
 		plans = append(plans, toolReplacement{
 			field: "chat_agent", current: cfg.ChatAgent, candidates: execution,
-			defaultFrom: "kanban_agents.hard",
-		})
-	}
-	if orchExplicit && cfg.OrchestratorAgent != "" && config.HasAgent(cfg.OrchestratorAgent) && !agentUsable(agents[cfg.OrchestratorAgent]) {
-		plans = append(plans, toolReplacement{
-			field: "orchestrator_agent", current: cfg.OrchestratorAgent, candidates: execution,
 			defaultFrom: "kanban_agents.hard",
 		})
 	}
@@ -223,20 +210,6 @@ func repairConfiguredTools(cfg, policy *config.Config, agents map[string]agentSt
 			noCandidate("chat_agent", cfg.ChatAgent)
 		}
 		set("chat_agent", &cfg.ChatAgent, replacement)
-	}
-	if cfg.OrchestratorAgent == "" {
-		cfg.OrchestratorAgent = cfg.KanbanAgents["hard"]
-	}
-	if config.HasAgent(cfg.OrchestratorAgent) && !agentUsable(agents[cfg.OrchestratorAgent]) {
-		preferred := ""
-		if !decisions.orchestratorExplicit {
-			preferred = cfg.KanbanAgents["hard"]
-		}
-		replacement := pick("orchestrator_agent", execution, preferred)
-		if replacement == "" {
-			noCandidate("orchestrator_agent", cfg.OrchestratorAgent)
-		}
-		set("orchestrator_agent", &cfg.OrchestratorAgent, replacement)
 	}
 	for _, scale := range config.TaskScales {
 		if cfg.Reviewers[scale] == nil {

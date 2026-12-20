@@ -3,8 +3,6 @@ import KanderFormal.Proofs.UnifiedWorkflowProgressLifts
 namespace KanderFormal.Proofs.UnifiedWorkflow
 open KanderFormal WorkerRequestProgress
 
-/-- Absence is preserved. An existing protocol must reach a terminal state
-and drain its outstanding local work. -/
 def RequestDrained (a b : WorkerRequestProgress.JointState) : Prop :=
   if a.req.st = 0 then b = a else
   (b.req.st = 3 ∨ b.req.st = 4 ∨ b.req.st = 5) ∧
@@ -18,7 +16,7 @@ def AllRequestsDrained (u v : UnifiedState) :=
   ∀ id, RequestDrained (requestAt u.control u.workerReq id) (requestAt v.control v.workerReq id)
 
 theorem lift_other_request_path {cfg : UnifiedConfig} {u : UnifiedState} {id : RequestKey} {t : JointState}
-    (ready : WritesReady u.control) (done : ∃ gs, MultiTakeoverModel.multiOutcomes u.multiTakeover = some gs)
+    (ready : WritesReady u.control) (done : ∃ gs, TaskBoard.outcomes u.board = some gs)
     (other : id ≠ u.control.requestTask)
     (created : (u.control.otherRequests id).req.st ≠ 0)
     (p : Path (DrainStep cfg.wrClP cfg.wrRqP cfg.wrWdP cfg.wrWrP) (u.control.otherRequests id) t) :
@@ -45,7 +43,7 @@ theorem lift_other_request_path {cfg : UnifiedConfig} {u : UnifiedState} {id : R
     exact .cons edge tail
 
 private theorem drainRequestKeys {cfg : UnifiedConfig} (u : UnifiedState)
-    (ready : WritesReady u.control) (done : ∃ gs, MultiTakeoverModel.multiOutcomes u.multiTakeover = some gs)
+    (ready : WritesReady u.control) (done : ∃ gs, TaskBoard.outcomes u.board = some gs)
     (valid : ∀ id, RequestPrefix cfg (u.control.otherRequests id)) (tcb : RequestBudget cfg u.control) (keys : List RequestKey) :
     ∃ c, WorkflowProgress.Path (UnifiedStep cfg) u {u with control := c} ∧
       c.orderTask = u.control.orderTask ∧ c.otherOrders = u.control.otherOrders ∧
@@ -90,7 +88,7 @@ private theorem drainRequestKeys {cfg : UnifiedConfig} (u : UnifiedState)
         untouched key (fun m => mem (List.mem_cons_of_mem _ m))
 
 theorem drain_other_requests {cfg : UnifiedConfig} (u : UnifiedState) (finite : FiniteRequests u.control)
-    (ready : WritesReady u.control) (done : ∃ gs, MultiTakeoverModel.multiOutcomes u.multiTakeover = some gs)
+    (ready : WritesReady u.control) (done : ∃ gs, TaskBoard.outcomes u.board = some gs)
     (valid : ∀ id, RequestPrefix cfg (u.control.otherRequests id)) (tcb : RequestBudget cfg u.control) :
     ∃ c, WorkflowProgress.Path (UnifiedStep cfg) u {u with control := c} ∧
       c.orderTask = u.control.orderTask ∧ c.otherOrders = u.control.otherOrders ∧

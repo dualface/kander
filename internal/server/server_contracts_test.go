@@ -64,10 +64,7 @@ func TestServerAssessmentProtocolAndCreation(t *testing.T) {
 		t.Fatalf("expected invalid_request, got %s", w.Body.String())
 	}
 
-	w = postWithProtocol(t, f, base+"/tasks", 9, "k-new-p9", api.NewTask{Type: "chore", Slug: "p9-legacy", Title: "P9 legacy", Language: "en"}, http.StatusCreated)
-	testassert.NoErr(t, json.Unmarshal(w.Body.Bytes(), &created))
-	testassert.False(t, strings.Contains(created.Text, "- DIFFICULTY:") || strings.Contains(created.Text, "- RISK:") || strings.Contains(created.Text, "- SCALE:"), "protocol 9 peer should receive legacy template:\n%s", created.Text)
-
+	w = postWithProtocol(t, f, base+"/tasks", 9, "k-new-p9", api.NewTask{Type: "chore", Slug: "p9-legacy", Title: "P9 legacy", Language: "en"}, http.StatusPreconditionFailed)
 	w = postWithProtocol(t, f, base+"/tasks", 9, "k-new-p9-bad", api.NewTask{Type: "chore", Slug: "p9-fields", Title: "P9 fields", Language: "en", Difficulty: "standard"}, http.StatusPreconditionFailed)
 
 	if err := json.Unmarshal(w.Body.Bytes(), &apiErr); err != nil || apiErr.Code != api.CodeProtocolIncompatible {
@@ -109,12 +106,7 @@ func TestServerAssessmentImportProtocol(t *testing.T) {
 	testassert.NoErr(t, err)
 	testassert.False(t, board.MetadataFrom(task.Text, board.FieldSize) != "large" || board.MetadataFrom(task.Text, board.FieldScale) != "M", "protocol 10 imported card:\n%s", task.Text)
 
-	w = postWithProtocol(t, f, base+"/issues/import", 9, "k-imp-9", api.IssueImport{Snapshot: makeSnap(102), Type: "bug", Language: "en"}, http.StatusOK)
-	testassert.NoErr(t, json.Unmarshal(w.Body.Bytes(), &imp))
-
-	task9, err := p.Show(t.Context(), imp.TaskID)
-	testassert.NoErr(t, err)
-	testassert.NotContains(t, task9.Text, "- DIFFICULTY:", "protocol 9 imported card should not carry assessment lines:\n%s", task9.Text)
+	w = postWithProtocol(t, f, base+"/issues/import", 9, "k-imp-9", api.IssueImport{Snapshot: makeSnap(102), Type: "bug", Language: "en"}, http.StatusPreconditionFailed)
 }
 
 func TestServerPutDocumentDerivedSizeAndReplay(t *testing.T) {
@@ -223,45 +215,6 @@ func TestStaleFirstClaimWritesNothing(t *testing.T) {
 	testassert.False(t, err != nil || replay.Claim.Generation != grant.Claim.Generation, "replay of the done receipt: %+v %v", replay, err)
 }
 
-func TestGroupClaimFixesTheSnapshotOfTheGroupForItsMembers(t *testing.T) {
-	english(t)
-	p := newFixture(t).project("host-a")
-	first := putPolicy(t, p, branchPolicy("main-develop"))
-	request := groupRequest(t, p)
-	request.PolicyRevision, request.BranchMode = first, "main-only"
-	grant, err := p.ClaimGroup(t.Context(), "", request.Request.GroupID, request, nil)
-	testassert.NoErr(t, err)
-
-	wantSnapshot(t, "group grant", grant.Claim.BranchSnapshot, "main-develop", first, api.BranchSnapshotGroup)
-
-	second := putPolicy(t, p, branchPolicy("main-only"))
-	view, err := p.Group(t.Context(), request.Request.GroupID)
-	testassert.NoErr(t, err)
-
-	wantSnapshot(t, "group view after a policy change", view.Claim.BranchSnapshot, "main-develop", first, api.BranchSnapshotGroup)
-	member := request.Request.Members[0]
-	memberGrant, err := claimFor(t, p, "", member, "exec-member", first, "main-only")
-	testassert.NoErr(t, err, "member claim with an old revision")
-
-	wantSnapshot(t, "member grant", memberGrant.Claim.BranchSnapshot, "main-develop", first, api.BranchSnapshotGroup)
-	shown, err := p.Show(t.Context(), member)
-	testassert.NoErr(t, err)
-
-	wantSnapshot(t, "member show", shown.Claim.BranchSnapshot, "main-develop", first, api.BranchSnapshotGroup)
-
-	other := todoTask(t, p, "later-group-member", "20261127-later-group")
-	later := request
-	later.ExecutionID = "later-coordinator"
-	later.Request.GroupID, later.Request.Members = "20261127-later-group", []string{other.TaskID}
-	_, err = p.ClaimGroup(t.Context(), "later-key", later.Request.GroupID, later, nil)
-	refusal(t, err, api.CodePolicyRevisionStale, http.StatusConflict, "")
-	later.PolicyRevision = second
-	laterGrant, err := p.ClaimGroup(t.Context(), "later-key", later.Request.GroupID, later, nil)
-	testassert.NoErr(t, err)
-
-	wantSnapshot(t, "later group", laterGrant.Claim.BranchSnapshot, "main-only", second, api.BranchSnapshotGroup)
-}
-
 func TestFirstClaimWithPolicyStillNeedsTheReportedBranchMode(t *testing.T) {
 	english(t)
 	p := newFixture(t).project("host-a")
@@ -279,22 +232,6 @@ func TestFirstClaimWithPolicyStillNeedsTheReportedBranchMode(t *testing.T) {
 
 	wantSnapshot(t, "grant", grant.Claim.BranchSnapshot, "main-only", revision, api.BranchSnapshotTask)
 
-	request := groupRequest(t, p)
-	request.PolicyRevision, request.BranchMode = revision, ""
-	_, err = p.ClaimGroup(t.Context(), "group-empty", request.Request.GroupID, request, nil)
-	refusal(t, err, api.CodeInvalidRequest, http.StatusBadRequest, "", "branch_mode")
-	if view, err := p.Group(t.Context(), request.Request.GroupID); err != nil || view.Claim != nil {
-		t.Fatalf("a refused group claim wrote: %+v %v", view.Claim, err)
-	}
-	request.BranchMode = "main-develop"
-	groupGrant, err := p.ClaimGroup(t.Context(), "group-reported", request.Request.GroupID, request, nil)
-	testassert.NoErr(t, err)
-
-	wantSnapshot(t, "group grant", groupGrant.Claim.BranchSnapshot, "main-only", revision, api.BranchSnapshotGroup)
-	member, err := claimFor(t, p, "member-empty", request.Request.Members[0], "exec-member", revision, "")
-	testassert.NoErr(t, err, "a member claim, which creates no snapshot, needs a branch mode")
-
-	wantSnapshot(t, "member grant", member.Claim.BranchSnapshot, "main-only", revision, api.BranchSnapshotGroup)
 }
 
 func TestPutDocumentReplaysConflictAfterRevisionCatchesUp(t *testing.T) {
@@ -460,14 +397,8 @@ func TestLeaseRenewalsCarryTheCurrentPolicyVersion(t *testing.T) {
 	testassert.NoErr(t, err)
 
 	integrationProof := client.Claim{Token: integration.Token, Generation: integration.Integration.Generation}
-	request := groupRequest(t, p)
-	group, err := p.ClaimGroup(t.Context(), "", request.Request.GroupID, request, nil)
-	testassert.NoErr(t, err)
-
-	groupProof := client.Claim{Token: group.Token, Generation: group.Claim.Generation}
 	renewals := map[string]func() (api.Renewal, error){
-		"task":  func() (api.Renewal, error) { return p.Renew(t.Context(), member.TaskID, taskProof) },
-		"group": func() (api.Renewal, error) { return p.RenewGroup(t.Context(), request.Request.GroupID, groupProof) },
+		"task": func() (api.Renewal, error) { return p.Renew(t.Context(), member.TaskID, taskProof) },
 		"integration": func() (api.Renewal, error) {
 			return p.RenewIntegration(t.Context(), integration.Integration.ID, integrationProof)
 		},

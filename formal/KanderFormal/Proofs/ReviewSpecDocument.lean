@@ -1,6 +1,6 @@
 import KanderFormal.Proofs.ReviewAdvanceEvidence
 
-namespace KanderFormal.Proofs.MultiTakeoverModel
+namespace KanderFormal.Proofs.TaskBoard
 
 structure ContractDecision where
   stamp : Nat
@@ -53,4 +53,4 @@ theorem appended_digest_ne_normalized (received : Nat) (record : ContractDecisio
     (StoredSpec.mk received (some record)).digest ≠ received :=
   Nat.ne_of_gt (extend_bound record.digits (received + 1))
 
-end KanderFormal.Proofs.MultiTakeoverModel
+end KanderFormal.Proofs.TaskBoard

@@ -203,10 +203,10 @@ func TestAgentStatusMarkFollowsWindowAndKeepsGeometry(t *testing.T) {
 	finishQueuedWork(t, app)
 	task := app.Model.Tasks[0]
 	p := themePalette(app.themeName())
-	marked := app.renderCard(p, task.State, task, 30, false, groupRail{})
+	marked := app.renderCard(p, task.State, task, 30, false)
 	plain := task
 	plain.Window = agentWindowTwo
-	unmarked := app.renderCard(p, plain.State, plain, 30, false, groupRail{})
+	unmarked := app.renderCard(p, plain.State, plain, 30, false)
 	testassert.NotContains(t, ansi.Strip(unmarked[0]), agentClassGlyphs[agentWorking], "a status observed at another WINDOW was shown")
 	for index := range marked {
 		testassert.Eq(t, displayWidth(ansi.Strip(marked[index])), displayWidth(ansi.Strip(unmarked[index])), "line %d width %q vs %q", index, ansi.Strip(marked[index]), ansi.Strip(unmarked[index]))

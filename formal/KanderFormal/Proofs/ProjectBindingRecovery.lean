@@ -18,7 +18,7 @@ inductive FaithfulBindingEvent (x : PB) : Event → Prop where
   | rebindBegin (tk : Nat) (htk : tk = 1 ∨ tk = 2) (hnotApp : x.attempt ≠ 2) :
       FaithfulBindingEvent x ⟨"rebindBegin",
         [enumV tk, boolV true, boolV true, boolV true, enumV 0,
-         boolV false, boolV false, boolV false, boolV false, boolV false, boolV true]⟩
+         boolV false, boolV false, boolV false, boolV true]⟩
   | rebindCommit :
       FaithfulBindingEvent x ⟨"rebindCommit", []⟩
   | rebindFinish :
@@ -134,7 +134,7 @@ theorem binding_recovery_with_retry_converges {p : Params} {x : PB} {tk : Nat}
   let z1 := { y with phase := 2, pendingKind := tk, attempt := 1, attemptRev := y.bindingRev + 1 }
   have hs1 : step M p (enc y)
       ⟨"rebindBegin", [enumV tk, boolV true, boolV true, boolV true, enumV 0,
-        boolV false, boolV false, boolV false, boolV false, boolV false, boolV true]⟩ = some (enc z1) := by
+        boolV false, boolV false, boolV false, boolV true]⟩ = some (enc z1) := by
     rw [step_rebindBegin]
     simp [htk_lt, hyreg, hrec.idle, hrec.notBroken, hykind, hreg_kind.2, htk_ne, anyBlocker, hy_lt, z1]
   have hbz1 := bounds_of_reach (.step _ hry hs1)
@@ -175,7 +175,7 @@ theorem witness_binding_first_bind_rollback_keeps_unbound (p : Params) :
   let x1 : PB := { x0 with phase := 1, pendingKind := 2, lastAction := 5 }
   have h1 : step M p (enc x0) ⟨"registerExisting",
       [boolV true, enumV 0, enumV 1, enumV 0,
-       boolV false, boolV false, boolV false, boolV false, boolV false]⟩ = some (enc x1) := by
+       boolV false, boolV false, boolV false]⟩ = some (enc x1) := by
     rw [step_registerExisting p x0 (bounds_of_reach hr0)]
     simp [x0, x1, regExistingGuard, regExistingNext, regWantLocalScan, regWillBindOrigin, regWillBindLocal, anyBlocker]
   let y : PB := { x1 with pendingKind := 0, phase := 0, lastAction := 0 }
@@ -191,7 +191,7 @@ theorem witness_binding_audit_crash_voids_and_retries {p : Params} (hmax : 1 ≤
   let x1 := { x0 with phase := 2, pendingKind := 2, attempt := 1, attemptRev := 1 }
   have h1 : step M p (enc x0) ⟨"rebindBegin",
       [enumV 2, boolV true, boolV true, boolV true, enumV 0,
-       boolV false, boolV false, boolV false, boolV false, boolV false, boolV true]⟩ = some (enc x1) := by
+       boolV false, boolV false, boolV false, boolV true]⟩ = some (enc x1) := by
     rw [step_rebindBegin]; simp [x0, x1, anyBlocker]; omega
   have hr1 : Reachable M p (enc x1) := .step _ (reach_origin p) h1
   obtain ⟨z, ht, hkd, hrev, hph, _, ha⟩ :=
@@ -201,16 +201,16 @@ theorem witness_binding_audit_crash_voids_and_retries {p : Params} (hmax : 1 ≤
 theorem witness_binding_void_failed_broken_restart_converges {p : Params} (hmax : 1 ≤ p "maxRev") :
     ∃ x_broken z,
       Reachable M p (enc x_broken) ∧ x_broken.broken = true ∧
-      (∀ tk cv tv em ss hc hi hgl hso hg rm,
+      (∀ tk cv tv em ss hc hi hso rm,
         step M p (enc x_broken) ⟨"rebindBegin",
           [enumV tk, boolV cv, boolV tv, boolV em, enumV ss,
-           boolV hc, boolV hi, boolV hgl, boolV hso, boolV hg, boolV rm]⟩ = none) ∧
+           boolV hc, boolV hi, boolV hso, boolV rm]⟩ = none) ∧
       FaithfulBindingTrace p x_broken z 1 ∧ z.kind = 2 ∧ z.bindingRev = 1 ∧ z.broken = false ∧ z.attempt = 2 := by
   let x0 : PB := ⟨true, 1, 0, false, 0, 0, 0, 0, 1⟩
   let x1 := { x0 with phase := 2, pendingKind := 2, attempt := 1, attemptRev := 1 }
   have h1 : step M p (enc x0) ⟨"rebindBegin",
       [enumV 2, boolV true, boolV true, boolV true, enumV 0,
-       boolV false, boolV false, boolV false, boolV false, boolV false, boolV true]⟩ = some (enc x1) := by
+       boolV false, boolV false, boolV false, boolV true]⟩ = some (enc x1) := by
     rw [step_rebindBegin]; simp [x0, x1, anyBlocker]; omega
   let x2 := { x1 with phase := 0, pendingKind := 0, broken := true }
   have h2 : step M p (enc x1) ⟨"rebindVoidFailed", []⟩ = some (enc x2) := by
@@ -229,7 +229,7 @@ theorem witness_binding_registry_replaced_replays_no_dup {p : Params} (hmax : 1 
   let x1 := { x0 with phase := 2, pendingKind := 2, attempt := 1, attemptRev := 1 }
   have h1 : step M p (enc x0) ⟨"rebindBegin",
       [enumV 2, boolV true, boolV true, boolV true, enumV 0,
-       boolV false, boolV false, boolV false, boolV false, boolV false, boolV true]⟩ = some (enc x1) := by
+       boolV false, boolV false, boolV false, boolV true]⟩ = some (enc x1) := by
     rw [step_rebindBegin]; simp [x0, x1, anyBlocker]; omega
   have hr1 : Reachable M p (enc x1) := .step _ (reach_origin p) h1
   let x2 := { x1 with kind := 2, pendingKind := 0, bindingRev := 1, phase := 3, attempt := 2, lastAction := 7 }
@@ -248,13 +248,13 @@ theorem witness_binding_noop_at_ceiling_and_real_rebind_refused :
       y_noop.bindingRev = 1 ∧ y_noop.lastAction = 6 ∧
       step M p (enc x_ceil) ⟨"rebindBegin",
         [enumV 1, boolV true, boolV true, boolV true, enumV 0,
-         boolV false, boolV false, boolV false, boolV false, boolV false, boolV true]⟩ = none := by
+         boolV false, boolV false, boolV false, boolV true]⟩ = none := by
   let p : Params := fun _ => 1
   let x0 : PB := ⟨true, 1, 0, false, 0, 0, 0, 0, 1⟩
   let x1 := { x0 with phase := 2, pendingKind := 2, attempt := 1, attemptRev := 1 }
   have h1 : step M p (enc x0) ⟨"rebindBegin",
       [enumV 2, boolV true, boolV true, boolV true, enumV 0,
-       boolV false, boolV false, boolV false, boolV false, boolV false, boolV true]⟩ = some (enc x1) := by
+       boolV false, boolV false, boolV false, boolV true]⟩ = some (enc x1) := by
     rw [step_rebindBegin]; simp [x0, x1, anyBlocker, p]
   have hr1 : Reachable M p (enc x1) := .step _ (reach_origin p) h1
   let x2 := { x1 with kind := 2, pendingKind := 0, bindingRev := 1, phase := 3, attempt := 2, lastAction := 7 }
@@ -374,9 +374,7 @@ structure PendingBindingReq (Remote ReceiptId AttemptId Payload : Type) where
   scanStatus : Nat
   hasCards : Bool
   hasIntegrations : Bool
-  hasGroupLeases : Bool
   hasStartOrders : Bool
-  hasGroups : Bool
   room : Bool
   newAttemptId : AttemptId
   newPayload : Payload
@@ -399,7 +397,7 @@ def bindingRealRebindAllowed {Remote ReceiptId AttemptId Payload : Type}
     req.expectedRemote = disk.remote ∧ disk.kind ≠ 0 ∧
     (req.targetKind = 1 ∨ req.targetKind = 2) ∧
     req.scanStatus = 0 ∧
-    anyBlocker req.hasCards req.hasIntegrations req.hasGroupLeases req.hasStartOrders req.hasGroups = false ∧
+    anyBlocker req.hasCards req.hasIntegrations req.hasStartOrders = false ∧
     req.room = true ∧ disk.bindingRev < p "maxRev"
 
 def rebindCheckEv {Remote ReceiptId AttemptId Payload : Type} [DecidableEq Remote]
@@ -409,7 +407,7 @@ def rebindCheckEv {Remote ReceiptId AttemptId Payload : Type} [DecidableEq Remot
      boolV (decide (req.expectedRemote = disk.remote)),
      boolV (decide (req.targetRemote = disk.remote)),
      enumV req.scanStatus, boolV req.hasCards, boolV req.hasIntegrations,
-     boolV req.hasGroupLeases, boolV req.hasStartOrders, boolV req.hasGroups, boolV req.room]⟩
+     boolV req.hasStartOrders, boolV req.room]⟩
 
 def rebindBeginEv {Remote ReceiptId AttemptId Payload : Type} [DecidableEq Remote]
     (disk : BindingDisk Remote) (req : PendingBindingReq Remote ReceiptId AttemptId Payload) : Event :=
@@ -417,7 +415,7 @@ def rebindBeginEv {Remote ReceiptId AttemptId Payload : Type} [DecidableEq Remot
     [enumV req.targetKind, boolV req.clientValid, boolV req.targetValid,
      boolV (decide (req.expectedRemote = disk.remote)),
      enumV req.scanStatus, boolV req.hasCards, boolV req.hasIntegrations,
-     boolV req.hasGroupLeases, boolV req.hasStartOrders, boolV req.hasGroups, boolV req.room]⟩
+     boolV req.hasStartOrders, boolV req.room]⟩
 
 def settlePendingBinding {Remote ReceiptId AttemptId Payload : Type}
     [DecidableEq Remote] [DecidableEq ReceiptId] [DecidableEq AttemptId]

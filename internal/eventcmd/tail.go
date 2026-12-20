@@ -27,7 +27,6 @@ type tailOptions struct {
 	allProjects bool
 	types       []string
 	task        string
-	group       string
 	cursor      string
 	since       *time.Time
 	limit       int
@@ -55,7 +54,6 @@ func newTailCommand() *cobra.Command {
 	f.BoolVar(&opts.allProjects, "all-projects", false, "")
 	registerTypeFlag(f, &opts.types)
 	command.OnceNonEmpty(f, &opts.task, "task", "")
-	command.OnceNonEmpty(f, &opts.group, "group", "")
 	registerCheckedOnce(f, &opts.cursor, "cursor", func(raw string) error {
 		if _, _, ok := eventstore.ParseCursor(raw); !ok {
 			return command.Usage("events.invalid_cursor", command.Escape(raw))
@@ -80,9 +78,6 @@ func validateTailOptions(c *cobra.Command, opts tailOptions) error {
 
 func matchesClientFilters(ev api.Event, opts tailOptions) bool {
 	if opts.task != "" && ev.TaskID != opts.task {
-		return false
-	}
-	if opts.group != "" && ev.GroupID != opts.group {
 		return false
 	}
 	if len(opts.types) > 0 && !api.MatchEventType(ev.Type, opts.types) {
@@ -193,7 +188,6 @@ func runTail(_ *cobra.Command, opts tailOptions) error {
 			page, ok, callErr := retryTransient(ctx, deadline, finishOnContext, func() (api.EventHistoryPage, error) {
 				return scope.history(ctx, api.EventHistoryOptions{
 					TaskID:   opts.task,
-					GroupID:  opts.group,
 					Types:    opts.types,
 					Since:    opts.since,
 					AfterSeq: afterSeq,
@@ -235,12 +229,11 @@ func runTail(_ *cobra.Command, opts tailOptions) error {
 	default:
 		page, ok, callErr := retryTransient(ctx, deadline, finishOnContext, func() (api.EventPage, error) {
 			return scope.stream(ctx, api.EventStreamOptions{
-				Cursor:  "",
-				Wait:    0,
-				Limit:   1,
-				TaskID:  opts.task,
-				GroupID: opts.group,
-				Types:   opts.types,
+				Cursor: "",
+				Wait:   0,
+				Limit:  1,
+				TaskID: opts.task,
+				Types:  opts.types,
 			})
 		})
 		if !ok {
@@ -273,12 +266,11 @@ func runTail(_ *cobra.Command, opts tailOptions) error {
 				wait = min(wait, time.Duration(secs)*time.Second)
 			}
 			return scope.stream(ctx, api.EventStreamOptions{
-				Cursor:  cursor,
-				Wait:    wait,
-				Limit:   api.DefaultEventLimit,
-				TaskID:  opts.task,
-				GroupID: opts.group,
-				Types:   opts.types,
+				Cursor: cursor,
+				Wait:   wait,
+				Limit:  api.DefaultEventLimit,
+				TaskID: opts.task,
+				Types:  opts.types,
 			})
 		})
 		if !ok {
