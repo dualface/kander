@@ -2,11 +2,16 @@ package launch
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
+
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/command"
+	"github.com/dualface/kander/v2/internal/command/commandtest"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/testassert"
@@ -64,6 +69,11 @@ func newStaleClaimJournalFixture(t *testing.T, slug string, prereq *api.Prerequi
 	return session, probe, task, journal, frozen
 }
 
+func runPlainExit(run func() int) (int, string, string) {
+	c := &cobra.Command{Use: "probe", RunE: func(*cobra.Command, []string) error { return command.Exit(run()) }}
+	return commandtest.Capture(func() int { return commandtest.Run(c) })
+}
+
 func TestClaimJournalPolicyRefreshFailurePersistence(t *testing.T) {
 	errPersist := errors.New("claim journal write failed")
 	errSync := errors.New("claim journal sync failed")
@@ -81,12 +91,12 @@ func TestClaimJournalPolicyRefreshFailurePersistence(t *testing.T) {
 		wantCallbackCalls int
 	}
 	type persistenceMode struct {
-		name           string
-		inject         func(t *testing.T)
-		wantSaveErr    error
-		wantMemory     string
-		wantDisk       string
-		wantJoined     bool
+		name        string
+		inject      func(t *testing.T)
+		wantSaveErr error
+		wantMemory  string
+		wantDisk    string
+		wantWrapped bool
 	}
 
 	branches := []branchCase{
@@ -118,10 +128,10 @@ func TestClaimJournalPolicyRefreshFailurePersistence(t *testing.T) {
 
 	modes := []persistenceMode{
 		{
-			name:       "save-ok",
-			wantMemory: "failed",
-			wantDisk:   "failed",
-			wantJoined: false,
+			name:        "save-ok",
+			wantMemory:  "failed",
+			wantDisk:    "failed",
+			wantWrapped: false,
 		},
 		{
 			name: "save-write-error",
@@ -133,7 +143,7 @@ func TestClaimJournalPolicyRefreshFailurePersistence(t *testing.T) {
 			wantSaveErr: errPersist,
 			wantMemory:  "claim-pending",
 			wantDisk:    "claim-pending",
-			wantJoined:  true,
+			wantWrapped: true,
 		},
 		{
 			name: "save-sync-error",
@@ -143,7 +153,7 @@ func TestClaimJournalPolicyRefreshFailurePersistence(t *testing.T) {
 			wantSaveErr: errSync,
 			wantMemory:  "claim-pending",
 			wantDisk:    "failed",
-			wantJoined:  true,
+			wantWrapped: true,
 		},
 	}
 
@@ -181,17 +191,46 @@ func TestClaimJournalPolicyRefreshFailurePersistence(t *testing.T) {
 				testassert.Err(t, err)
 				testassert.Eq(t, grant.Token, "")
 				testassert.True(t, api.IsCode(err, branch.wantCode), "want code %s, got %v", branch.wantCode, err)
+				var apiErr *api.Error
+				testassert.True(t, errors.As(err, &apiErr), "missing api.Error in %v", err)
+				testassert.True(t, apiErr.Message != "", "empty api.Error message")
 				if branch.wantCause != nil {
 					testassert.True(t, errors.Is(err, branch.wantCause), "missing cause %v in %v", branch.wantCause, err)
 				}
-				_, isJoined := err.(interface{ Unwrap() []error })
-				testassert.Eq(t, isJoined, mode.wantJoined)
+				var failure *command.Failure
+				testassert.Eq(t, errors.As(err, &failure), mode.wantWrapped)
 				if mode.wantSaveErr != nil {
 					testassert.True(t, errors.Is(err, mode.wantSaveErr), "missing save error %v in %v", mode.wantSaveErr, err)
 				} else {
 					testassert.False(t, errors.Is(err, errPersist) || errors.Is(err, errSync), "unexpected save error in %v", err)
 				}
 				testassert.False(t, strings.Contains(err.Error(), claimKey) || strings.Contains(err.Error(), execID), "error leaked claim payload: %v", err)
+
+				plainStatus, plainOut, plainErr := runPlainExit(func() int { return exitLaunch(err) })
+				testassert.Eq(t, plainStatus, 1)
+				testassert.Eq(t, plainOut, "")
+				testassert.True(t, strings.Contains(plainErr, apiErr.Message), "plain stderr missing cause %q: %q", apiErr.Message, plainErr)
+				testassert.False(t, strings.Contains(plainErr, claimKey) || strings.Contains(plainErr, execID), "plain stderr leaked claim payload: %q", plainErr)
+
+				jsonStatus, jsonOut, jsonErr := runJSON(func() int { return exitLaunch(err) })
+				testassert.Eq(t, jsonStatus, 1)
+				testassert.Eq(t, jsonOut, "")
+				var payload struct {
+					Error command.Notice `json:"error"`
+				}
+				testassert.NoErr(t, json.Unmarshal([]byte(jsonErr), &payload))
+				testassert.Eq(t, payload.Error.Code, branch.wantCode)
+				testassert.True(t, strings.Contains(payload.Error.Message, apiErr.Message), "json error missing cause %q: %q", apiErr.Message, payload.Error.Message)
+				testassert.False(t, strings.Contains(payload.Error.Message, claimKey) || strings.Contains(payload.Error.Message, execID), "json error leaked claim payload: %q", payload.Error.Message)
+
+				if mode.wantSaveErr != nil {
+					saveText := mode.wantSaveErr.Error()
+					testassert.True(t, strings.Contains(plainErr, saveText), "plain stderr missing save error %q: %q", saveText, plainErr)
+					testassert.True(t, strings.Contains(payload.Error.Message, saveText), "json error missing save error %q: %q", saveText, payload.Error.Message)
+				} else {
+					testassert.False(t, strings.Contains(plainErr, errPersist.Error()) || strings.Contains(plainErr, errSync.Error()), "plain stderr reported unexpected save error: %q", plainErr)
+					testassert.False(t, strings.Contains(payload.Error.Message, errPersist.Error()) || strings.Contains(payload.Error.Message, errSync.Error()), "json error reported unexpected save error: %q", payload.Error.Message)
+				}
 
 				testassert.Eq(t, len(probe.claimKeys), 1)
 				testassert.Eq(t, probe.policyCalls, branch.wantPolicyCalls)

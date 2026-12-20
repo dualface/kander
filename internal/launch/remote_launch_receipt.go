@@ -12,6 +12,7 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
+	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/remote"
 	receipt "github.com/dualface/kander/v2/internal/statemachine/clientlaunchreceipt"
@@ -110,7 +111,20 @@ func failClaimJournal(journal *remote.ActionJournal, cause error) error {
 	journal.Value.Phase = "failed"
 	if saveErr := saveClaimJournal(journal); saveErr != nil {
 		journal.Value.Phase = previousPhase
-		return errors.Join(cause, saveErr)
+		joined := errors.Join(cause, saveErr)
+		code, causeMsg := command.Describe(cause)
+		_, saveMsg := command.Describe(saveErr)
+		status := 0
+		var failure *command.Failure
+		if errors.As(cause, &failure) {
+			status = failure.Status
+		}
+		return &command.Failure{
+			Code:    code,
+			Status:  status,
+			Message: causeMsg + "\n" + saveMsg,
+			Err:     joined,
+		}
 	}
 	return cause
 }
