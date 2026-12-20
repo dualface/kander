@@ -5,7 +5,7 @@ When review reports findings, verify each as described below. Keep the card in `
 - Once every finding and non-blocking item has a disposition, the next step follows from what changed since the role's last reviewed commit:
   - No commit (every item is `deferred`, `rejected`, or `waived`): the run and its commit stand. Run `review aggregate` again and close the batch on the unchanged target, with `passed_at` the commit of that run. No reviewer runs again.
   - Only qualifying mechanical fixes: run the mechanical-only `review advance`, then aggregate and close with the mechanical assessments (`snippets/review-mechanical.md`).
-  - Any other commit: run the incremental re-review, then handle its report the same way.
+  - Any other commit: run the incremental re-review (`snippets/review-run.md` "Incremental Re-Review"), then handle its report the same way.
 - Non-blocking items are `deferred` by default (`KANDER-REVIEW-RULES.md` "Preconditions and Execution").
 - Before an incremental re-review, close each fix completely. Search the review range for other locations with the same root cause and fix them in the same round. Run items 3 to 6 of `KANDER-CODE-RULES.md` "Delivery Self-Check" on the fix range. Record both under `IMPLEMENTATION`. A fix adds no behavior beyond what closes the recorded trigger of its finding.
 

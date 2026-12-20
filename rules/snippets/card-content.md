@@ -1,8 +1,8 @@
 # Card Content
 
-Read this file before creating, completing, updating, or reviewing a card. It defines the card template, contract content, saved plans, and creation checks in one place. Workflow rules reference these definitions and retain their applicability, authorization, and operational rules. Storage and controlled publication remain in `KANDER-KANBAN-RULES.md` "Entries and Documents". Apply conditional requirements only when their stated workflow applies.
+Read this whole file before creating, completing, or reviewing a card contract. An executing agent that only updates the records of its card reads "Large Task Documents", "Contract and Records", and "Adverse Conditions". It defines the card template, contract content, saved plans, and creation checks in one place. Workflow rules reference these definitions and retain their applicability, authorization, and operational rules. Storage and controlled publication remain in `KANDER-KANBAN-RULES.md` "Entries and Documents". Apply conditional requirements only when their stated workflow applies.
 
-### Small Task Template (`<task-id>/spec.md`)
+## Small Task Template (`<task-id>/spec.md`)
 
 ```markdown
 # <task title>
@@ -65,17 +65,17 @@ Read this file before creating, completing, updating, or reviewing a card. It de
 <actual results, deviations, unresolved issues, and acceptance conclusion; leave empty before completion>
 ```
 
-### Request Record
+## Request Record
 
 Completing and starting a request card is in `snippets/request-cards.md`. On a request card, Kander writes the optional header line `- REQUEST: request.md` immediately after `SUBMITTER` at creation. The record is the submitter's own words. Read it with `kander show --document request.md <task-id>`. Agents must not rewrite it. `USER_DECISIONS` may quote it verbatim and cite `request.md` as the source.
 
 Only the submitter's `kander confirm` admits a request card from `backlog/` to `todo/`. Each confirmation appends a server-owned JSON record to `CONFIRMATIONS`. Keep this section unchanged in full-body replacements, including after a return to `backlog/`. A `SUBMITTER_QUESTIONS: <summary>` line in `DISCUSSION`, optionally prefixed by `- `, rejects confirmation while the summary is non-blank. A bare marker with no summary does not block confirmation.
 
-### Large Task Documents
+## Large Task Documents
 
 - `SCALE` `M` or `L` (`SIZE: large` on a card without the assessment lines, `snippets/card-assessment.md`) selects the `plan.md` and `report.md` documents. `spec.md` holds the metadata and the contract sections `GOAL`, `USER_DECISIONS`, `EXPECTED_OUTCOME`, `ACCEPTANCE_CRITERIA`, `THREAT_MODEL`, `OUT_OF_SCOPE`, `DISCUSSION`. Plan content and storage follow "Required Plan for New Cards". `report.md` is created on completion, never empty, with actual changes, final commits, verification, deviations, unresolved issues, risks, and the acceptance conclusion. Read `plan.md`, `report.md`, and any other attachment with `kander show --document <relative-path> <task-id>`.
 
-### Required Plan for New Cards
+## Required Plan for New Cards
 
 - Every new card must save a detailed plan before creation self-review, even when left in `backlog/`, regardless of the execution choice. Cards predating this requirement need no backfill; a missing plan alone never blocks their continuation or completion.
 - Preserve the confirmed technical approach, ordered steps, affected modules and paths, interfaces, data flows, constraints, dependencies, verification, and applicable release, integration, and rollback steps. Include confirmed choices, trade-offs, and stated reasons. Mark unresolved questions; never present proposals as user decisions.
@@ -83,7 +83,7 @@ Only the submitter's `kander confirm` admits a request card from `backlog/` to `
 - The card and attachments must let an agent outside the discussion execute without recovering the conversation or repeating settled design decisions. Summaries or conversation references alone are insufficient. Use structured prose, not transcripts; compressing execution history must preserve still-applicable plan details.
 - For multiple cards, each saves its own plan and necessary shared decisions, contracts, dependencies, and integration steps. Together they preserve the full confirmed plan. Temporary handover notes never replace these records.
 
-### Contract and Records
+## Contract and Records
 
 - Preserve the generated hard language requirement in `GOAL`. It applies to every conversation related to the task, derives from `LANGUAGE`, and is not a second language setting. Old cards without the sentence remain valid; their task files supply the requirement.
 - `LANGUAGE` is the language for everything written for the user about this card: title and body, records, reports, review reports, and the messages passed to `kander notify` and `kander resume`. `kander new` fills it from the configured `agent_language` or `--language <value>`; it is fixed at creation and overrides the configuration, and an old card without it falls back to the configuration per `KANDER-AGENTS.md` "Language".
@@ -95,7 +95,7 @@ Only the submitter's `kander confirm` admits a request card from `backlog/` to `
 - `OUT_OF_SCOPE` follows "Scope Content"; unconfirmed extended goals are not written into `ACCEPTANCE_CRITERIA`.
 - During implementation, append only key decisions, verification, environment gaps, commits, blockers, and next steps, never the session transcript: at most one dated entry per round, earlier rounds compressed to one summary line each once superseded. Review reports, finding lists, and dispositions are referenced by `reviews/<run_id>/`, never pasted. The unresolved items list in `SUMMARY` (or `report.md`) holds one line per item. A finding names role, tier, status, and the card-relative path of its disposition record. A role not completed, a missing report section, or a verification gap names the run's sidecar or error log with tier and status `N/A`. With no run (a preflight failure, or a gap outside review) the line names the actual command log or the `IMPLEMENTATION` verification record and says "no run produced", never an invented path. A card body above roughly 30 KB signals duplicated history. Stable architecture, APIs, and long-term rules still go into repository documentation or project rules.
 
-### Scope Content
+## Scope Content
 
 - Every card states its boundary truthfully. Declare inclusion or exclusion, with a reason, for each category: existing issues; hardening; shared contracts and documentation; adjacent features.
 - Complete the following detail before `pick`. The same detail applies to a non-kanban review task context. Expand the four categories to: problems predating the change; adverse conditions, cross-platform, and security hardening; syncing shared contracts, public APIs, and architecture documentation; adjacent features and later phases. State categories not required by `ACCEPTANCE_CRITERIA` as excluded and work the card owns as included. One generic exclusion is insufficient. Adverse conditions follow the default of "Adverse Conditions" below.
@@ -111,7 +111,7 @@ Common `OUT_OF_SCOPE` items:
 
 Exclusions exclude only scope, never severity: "do not report high" or "report only doc issues" is forbidden. Exclusion reasons rest on facts (the introducing commit, the triggering premise, the user instruction); "not important" or "later" is forbidden.
 
-### Adverse Conditions
+## Adverse Conditions
 
 Robustness is a requirement that a card states, never a default that the executing agent or a reviewer adds. An adverse condition is a condition outside ordinary use. The classes are a closed list:
 
@@ -127,7 +127,7 @@ Robustness is a requirement that a card states, never a default that the executi
 - A class that the card does not name is outside the contract. The executing agent adds no handling, fallback, retry, or test for it (`KANDER-CODE-RULES.md` "Code Quality"), and a stage-one review finding whose trigger needs it is `low` (`KANDER-REVIEW-RULES.md` "Goals and Boundaries"). Handling that existed before the change stays: a change that removes or weakens it causes a regression.
 - A card with `RISK` `high` or `critical` decides every class before `todo/`: an acceptance criterion names it, or `OUT_OF_SCOPE` excludes it with the reason. Other cards name the classes they need and write no exclusion for the rest.
 
-### Conditional Workflow Fields
+## Conditional Workflow Fields
 
 These formats apply only when the corresponding workflow requires the field. Reading this file grants no execution or integration authorization.
 
@@ -143,7 +143,7 @@ PREREQUISITES: 20260905-contract-task,20260905-foundation-task
 
 - Issue siblings, only when the issue workflow permits splitting: at the start of `DISCUSSION`, next to `PREREQUISITES`, write `SOURCE_ISSUE: <canonical source key> (anchor: <anchor-task-id>)` as a standalone line. The key is `github://HOST/OWNER/NAME/issues/NUMBER`. A `- ` list prefix and a surrounding code block are accepted; other text on the line voids it. Binding, import, and work-set decisions remain in the issue rules.
 
-### Post-Creation Self-Review
+## Post-Creation Self-Review
 
 - After filling in the full contract, the creator self-reviews before `todo/`, fixes problems, and re-checks until it passes. This step is part of card creation and independent of the intake choice and of review. Check against the user's goal, the confirmed plan, and project rules:
   - Goal and outcome are consistent, no confirmed requirement is missing, and no suggestion or assumption is written as a user decision.

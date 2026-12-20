@@ -48,16 +48,16 @@ Phase rules live in `snippets/`; prompts, `kander next`, and rule references nam
 
 | Snippet | Read when |
 | --- | --- |
-| `snippets/card-content.md` | Creating, completing, updating, or reviewing card content |
+| `snippets/card-content.md` | Creating, completing, or reviewing a card contract: full file. Executing a card: the sections its first paragraph names |
 | `snippets/card-assessment.md` | Assessing DIFFICULTY, RISK, and SCALE: creating, reviewing, or raising them |
 | `snippets/scheduled-execution.md` | Scheduling execution or handing off a checkout |
 | `snippets/execute-single.md` | Executing a card (start, resume, takeover) |
 | `snippets/decisions.md` | Applying a user decision or delegated Leader authority |
-| `snippets/failure-recovery.md` | Terminating a card; a stopped or lost executing agent |
+| `snippets/failure-recovery.md` | Terminating a card; a stopped or lost executing agent; a legacy file card |
 | `snippets/review-not-applicable.md` | No review stage applies |
-| `snippets/review-run.md` | Before `kander review` runs a reviewer |
+| `snippets/review-run.md` | Before `kander review` runs a reviewer; sections by the triggers its first paragraph names |
 | `snippets/review-batches.md` | Read `#plan` first, full via `kander next` |
-| `snippets/review-evidence-gate.md` | On `move done` / `kander next` gate |
+| `snippets/review-evidence-gate.md` | On `move done` / `kander next` gate; archived review evidence |
 | `snippets/review-mechanical.md` | A mechanical must-fix finding |
 | `snippets/review-recovery.md` | An evidence command refuses, or `next_actions` is not empty |
 | `snippets/reviewer-isolation.md` | Defining a custom reviewer |

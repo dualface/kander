@@ -11,7 +11,7 @@
 - The board of a project lives in the data directory of its server, one board per project. It is not part of any checkout and is never committed to Git. A checkout reaches it only through the service: `kander init` binds the checkout to a service project (`snippets/commands/init.md`), and every board command sends its request to that service. No board command reads or writes a board directory on the client; `KANBAN_DIR` selects no client board.
 - Host-private client data (execution credentials, receipts, caches, issue takeover evidence) lives in this host's client directory, never in a checkout. Task worktrees create no copies, mirrors, or symlinks of it.
 - Symlinks, junctions, and other reparse points are always unsafe entries, and any failed safety check stops the operation; bypassing it with a file manager or plain path APIs is forbidden.
-- A `kanban/` directory in a checkout is at most a paused v1 board: explicit input for `kander server import` only (`snippets/commands/server.md`). The v1 lookup order (`KANBAN_DIR`, then `kanban/` in the main worktree, then an upward search) only selects the default source of that import. Never commit it or add it to the project `.gitignore`.
+- A `kanban/` directory in a checkout is at most a paused v1 board: explicit input for `kander server import` only (`snippets/commands/server.md`). Never commit it or add it to the project `.gitignore`.
 - Board operations create no branches, commits, pushes, or reviews; the code task a card represents still follows project rules.
 
 ## Command Contract
@@ -52,7 +52,7 @@ any state except archived and trash -> trash          only on explicit user requ
 
 ## Entries and Documents
 
-Before creating, completing, updating, or reviewing card content, read `snippets/card-content.md`. It is the single definition of card content; this section governs storage and controlled publication.
+Before creating, completing, or reviewing a card contract, read `snippets/card-content.md`. Before updating the records of a card that you execute, read its sections "Large Task Documents", "Contract and Records", and "Adverse Conditions". It is the single definition of card content; this section governs storage and controlled publication.
 
 ### Invariants
 
@@ -64,7 +64,7 @@ Before creating, completing, updating, or reviewing card content, read `snippets
 ### Controlled Documents and Recovery
 
 - Read `spec.md` with `kander show <task-id>` and other documents with `kander show --document <relative-path> <task-id>`. The location that `show` prints (`kander-server:<project>/<task-id>`) identifies the card; it is not a file path. Write the ordinary documents (`spec.md`, `plan.md`, `report.md`, ordinary attachments) only with `kander update`.
-- Use `update --document spec.md` for every card body. Both scales accept `plan.md`, `report.md`, and ordinary attachments, including relative subdirectories. Legacy file cards are read-only: mutation commands fail before side effects and direct the caller to offline `kander server maintain --project NAME`; never bypass this with an older binary or direct editing.
+- Use `update --document spec.md` for every card body. Both scales accept `plan.md`, `report.md`, and ordinary attachments, including relative subdirectories. Legacy file cards are read-only: mutation commands fail before side effects and direct the caller to offline `kander server maintain --project NAME`; never bypass this with an older binary or direct editing (`snippets/failure-recovery.md` "Legacy File Cards").
 - Document paths must be canonical, relative, and free of traversal. Never edit managed reviews, decisions, manifests, indexes, or control records through update.
 - A request card's `request.md` is managed and cannot be written through `update`, even with a contract decision. On an ordinary card, `request.md` remains an ordinary attachment.
 - Preserve language, submitter, assignee, decision mode, request metadata, owner, session, window, timestamps, result, execution metadata and all managed sections in full-body replacements. Keep `TASK_BRANCH` and ordinary implementation and summary records current through update.
@@ -78,24 +78,11 @@ Before creating, completing, updating, or reviewing card content, read `snippets
 - Use `kander decision mode` to change `DECISION_MODE`. This managed header is separate from the frozen contract. Cards without the line use `leader`; `assignee` reserves the answer for the assigned person.
 - Archiving and review-evidence cleanup retain the decision files and the `DECISIONS` index. Archived and trashed cards cannot take new records or mode changes.
 
-## Archived Review Evidence
-
-- Task-bound `kander review` uses one `--task` flag before positional arguments; its run/batch and retry protocol is in `snippets/commands/review.md`, and using the command does not require the optional review workflow.
-- Each directory card retains immutable `reviews/<run_id>/` originals, sidecar, and manifest. REVIEWS is a machine-owned section with one JSON line per run (run/batch/role/execution status/base/commit/predecessor and a relative report path). `update` cannot modify it or its attachments; never replace originals with summaries.
-- Archiving cleans up automatically. Anything still shared with another card stays until that card is archived too. The card body and its `REVIEWS` index stay, a per-card receipt lets `check` tell removed evidence from damage, and `move` reports what was removed. A cleanup that fails never undoes the archive; the next archive resumes it.
-- `check` reports missing or conflicting intents, incomplete publication, index/manifest/hash mismatches, language or member conflicts, and broken predecessor chains; it never infers PASS from prose. A failed run with complete evidence stays a recorded failure. After an interrupted publication, retry with the same run ID; the retry never reruns the reviewer.
-
 ## Task Scale
 
 - New cards always use directory form. `snippets/card-assessment.md` defines the header fields `DIFFICULTY`, `RISK`, and `SCALE`, the `SIZE` that Kander derives from them, the card review condition, the documents, and the rules for cards without the fields. `new` and `issue import` write the three lines after `SIZE`, empty unless `--difficulty`, `--risk`, or `--scale` gives a value; `--large` stays for compatibility and must agree with the derived `SIZE`. Every card needs SELF_REVIEW before todo. Never infer scale from a directory or report.md.
 - See `snippets/execute-single.md` for dependencies and `snippets/scheduled-execution.md` for `HANDOFF_TO` and start authorization. Intake guidance belongs to `KANDER-TASK-INTAKE-RULES.md`; a user operating the board directly does not need it.
 - `kander new` creates the template in backlog; the caller fills in the full contract and the detailed plan per `snippets/card-content.md` "Required Plan for New Cards" from confirmed content, in the card's `LANGUAGE`, and never writes suggestions as user decisions.
-
-### Explicit Migration and Maintenance
-
-- Offline `kander server maintain --project NAME` migrates legacy `<task-id>.md` files to `<task-id>/spec.md`, adding `SIZE` and rewriting only the relative links needed to keep their targets; all other bytes are preserved, and repeated maintenance reports zero migrations. `list`, `show`, `check`, and `subscribe` read legacy files without migrating them (missing SIZE means small for a file, large for a directory); read commands never migrate.
-- Before migration, pause all executing agents, external editors, notifications, and archive writers, including older binaries, and keep that window open through recovery and migration. When working or review cards exist and migration is needed, maintenance refuses by default and lists the affected IDs; only after all writers are paused, `kander server maintain --project NAME --maintenance` acknowledges the preconditions, also for recovery of an interrupted migration. No agent is terminated automatically.
-- An interrupted migration leaves a managed pending transaction that only explicit offline service maintenance replays; no reader repairs the board. Never guess a primary copy, delete unknown artifacts, or hide an unfinished operation by renaming it. `guard-write` is only an advisory pre-write check and makes no external write atomic; publish card documents with `update`.
 
 ### Post-Creation Self-Review
 
@@ -107,4 +94,4 @@ The rules an agent needs only in one phase live in `snippets/` and are read when
 
 - Claiming and executing a card: `snippets/execute-single.md`.
 - Termination, cleanup, and failure recovery: `snippets/failure-recovery.md`.
-- The review evidence completion gate: `snippets/review-evidence-gate.md`.
+- The review evidence completion gate and archived review evidence: `snippets/review-evidence-gate.md`.
