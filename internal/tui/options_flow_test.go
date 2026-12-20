@@ -126,9 +126,7 @@ func TestFlowShowsUnsavedModelsAndCLIDefault(t *testing.T) {
 	for _, want := range []string{"unsaved-hard", "unsaved-pm"} {
 		testassert.Contains(t, text, want, "missing %q: %s", want, text)
 	}
-	drivePanel(panel, keyMsg("right"))
-	text = flowReportText(panel)
-	testassert.Contains(t, text, config.Text("flow.cli_default"), "small empty model should show CLI default: %s", text)
+	testassert.Contains(t, text, config.Text("flow.cli_default"), "unset execution model should show CLI default: %s", text)
 }
 
 func TestRenderFlowChartReviewLoops(t *testing.T) {
