@@ -92,7 +92,7 @@ def parseSectionsGo (sec : String) (revBuf : List String) : List String → List
   | l :: rest =>
     match dropPrefix? "## " l with
     | some heading =>
-      (sec, revBuf.reverse) :: parseSectionsGo (trimSpaces heading) [] rest
+      (sec, revBuf.reverse) :: parseSectionsGo (trimTrailingSpaces heading) [] rest
     | none =>
       parseSectionsGo sec (l :: revBuf) rest
 
