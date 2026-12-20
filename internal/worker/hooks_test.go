@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"maps"
@@ -719,7 +720,6 @@ func TestWorkerHooksNotReadyProjectIsolatedAndBackfillsOnRecovery(t *testing.T) 
 	}
 
 	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
 	serveDone := make(chan error, 1)
 	go func() {
 		serveDone <- Serve(ctx, Options{
@@ -732,6 +732,23 @@ func TestWorkerHooksNotReadyProjectIsolatedAndBackfillsOnRecovery(t *testing.T) 
 			Managed:           true,
 			Logger:            slog.New(slog.NewTextHandler(io.Discard, nil)),
 		})
+	}()
+	var stopChecked bool
+	stopWorker := sync.OnceValue(func() error {
+		cancel()
+		timer := time.NewTimer(10 * time.Second)
+		defer timer.Stop()
+		select {
+		case err := <-serveDone:
+			return err
+		case <-timer.C:
+			return errors.New("timed out waiting for Serve exit")
+		}
+	})
+	defer func() {
+		if err := stopWorker(); err != nil && !stopChecked {
+			t.Errorf("Serve exit: %v", err)
+		}
 	}()
 
 	waitForWorkerCondition(t, 10*time.Second, "not_ready project hit during startup", func() bool {
@@ -787,6 +804,11 @@ func TestWorkerHooksNotReadyProjectIsolatedAndBackfillsOnRecovery(t *testing.T) 
 		return false
 	})
 
+	stopChecked = true
+	if err := stopWorker(); err != nil {
+		t.Fatalf("Serve exit: %v", err)
+	}
+
 	snap, err := hooks.InspectReadOnly(t.Context(), filepath.Join(home, hooks.DispatchDBName), hooks.InspectOptions{
 		ServerKey: serverKey,
 		HookName:  "nr-exec",
@@ -797,6 +819,9 @@ func TestWorkerHooksNotReadyProjectIsolatedAndBackfillsOnRecovery(t *testing.T) 
 	}
 	counts := map[string]int{}
 	for _, del := range snap.Deliveries {
+		if del.Status != hooks.DeliveryStatusSucceeded {
+			t.Fatalf("delivery %d status = %q, want %q", del.ID, del.Status, hooks.DeliveryStatusSucceeded)
+		}
 		var ev api.Event
 		if json.Unmarshal([]byte(del.Payload), &ev) == nil {
 			counts[ev.TaskID]++
@@ -806,11 +831,6 @@ func TestWorkerHooksNotReadyProjectIsolatedAndBackfillsOnRecovery(t *testing.T) 
 		if counts[id] != 1 {
 			t.Fatalf("delivery count for %s = %d, want 1 (all counts=%v)", id, counts[id], counts)
 		}
-	}
-
-	cancel()
-	if err := <-serveDone; err != nil {
-		t.Fatalf("Serve exit: %v", err)
 	}
 }
 
