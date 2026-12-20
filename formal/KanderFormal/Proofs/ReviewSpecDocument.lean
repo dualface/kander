@@ -42,15 +42,43 @@ def dropPrefix? (pfx s : String) : Option String :=
 def startsWithStr (pfx s : String) : Bool :=
   (listPrefix pfx.toList s.toList).isSome
 
+def isBlankLine (s : String) : Bool := (trimSpaces s).isEmpty
+
+def trimLeadingSpaces (s : String) : String :=
+  String.ofList (s.toList.dropWhile (fun c => c == ' ' || c == '\t' || c == '\r'))
+
+def trimTrailingSpaces (s : String) : String :=
+  String.ofList (s.toList.reverse.dropWhile (fun c => c == ' ' || c == '\t' || c == '\r')).reverse
+
+def trimSectionLines (ls : List String) : List String :=
+  let ls' := ((ls.dropWhile isBlankLine).reverse.dropWhile isBlankLine).reverse
+  match ls' with
+  | [] => []
+  | [x] => [trimSpaces x]
+  | x :: rest =>
+    match rest.reverse with
+    | [] => [trimSpaces x]
+    | last :: mid => trimLeadingSpaces x :: (mid.reverse ++ [trimTrailingSpaces last])
+
 def isFrozenHeader (line : String) : Bool :=
   startsWithStr "- TASK_GROUP:" line || startsWithStr "- SIZE:" line ||
   startsWithStr "- HANDOFF_TO:" line || startsWithStr "- DIFFICULTY:" line ||
   startsWithStr "- RISK:" line || startsWithStr "- SCALE:" line ||
-  startsWithStr "- INTEGRATION_TARGET:" line || startsWithStr "- REVIEW_" line
+  startsWithStr "- INTEGRATION_TARGET:" line ||
+  startsWithStr "- EXEC_AGENT:" line || startsWithStr "- EXEC_MODEL:" line ||
+  startsWithStr "- EXEC_EFFORT:" line ||
+  startsWithStr "- REVIEW_PMQA_AGENT:" line || startsWithStr "- REVIEW_PMQA_MODEL:" line ||
+  startsWithStr "- REVIEW_PMQA_EFFORT:" line ||
+  startsWithStr "- REVIEW_SECURITY_AGENT:" line || startsWithStr "- REVIEW_SECURITY_MODEL:" line ||
+  startsWithStr "- REVIEW_SECURITY_EFFORT:" line
 
 def isFrozenSection (sec : String) : Bool :=
   sec == "GOAL" || sec == "USER_DECISIONS" || sec == "EXPECTED_OUTCOME" ||
   sec == "ACCEPTANCE_CRITERIA" || sec == "OUT_OF_SCOPE"
+
+def isPrerequisitesMarker (line : String) : Bool :=
+  let t := trimLeadingSpaces line
+  startsWithStr "PREREQUISITES:" t || startsWithStr "- PREREQUISITES:" t
 
 def normalizeAcceptanceTick (line : String) : String :=
   match dropPrefix? "- [x] " line with
@@ -60,30 +88,32 @@ def normalizeAcceptanceTick (line : String) : String :=
     | some rest => "- [ ] " ++ rest
     | none => line
 
-def extractFrozenLinesGo (normalizeTicks : Bool) (sec : String) : List String → List String
-  | [] => []
+def flushFrozenSection (normalizeTicks : Bool) (sec : String) (revBuf : List String) : List String :=
+  let raw := revBuf.reverse
+  if sec == "" then
+    raw.filter isFrozenHeader
+  else if sec == "ACCEPTANCE_CRITERIA" then
+    let body := trimSectionLines raw
+    let normed := if normalizeTicks then body.map normalizeAcceptanceTick else body
+    ("## " ++ sec) :: normed
+  else if isFrozenSection sec then
+    ("## " ++ sec) :: trimSectionLines raw
+  else if sec == "DISCUSSION" then
+    raw.filter isPrerequisitesMarker
+  else []
+
+def extractFrozenLinesGo (normalizeTicks : Bool) (sec : String) (revBuf : List String) : List String → List String
+  | [] => flushFrozenSection normalizeTicks sec revBuf
   | l :: rest =>
     match dropPrefix? "## " l with
     | some heading =>
       let nextSec := trimSpaces heading
-      if isFrozenSection nextSec then l :: extractFrozenLinesGo normalizeTicks nextSec rest
-      else extractFrozenLinesGo normalizeTicks nextSec rest
+      flushFrozenSection normalizeTicks sec revBuf ++ extractFrozenLinesGo normalizeTicks nextSec [] rest
     | none =>
-      if sec == "" then
-        if isFrozenHeader l then l :: extractFrozenLinesGo normalizeTicks sec rest
-        else extractFrozenLinesGo normalizeTicks sec rest
-      else if sec == "ACCEPTANCE_CRITERIA" then
-        (if normalizeTicks then normalizeAcceptanceTick l else l) ::
-          extractFrozenLinesGo normalizeTicks sec rest
-      else if isFrozenSection sec then
-        l :: extractFrozenLinesGo normalizeTicks sec rest
-      else if sec == "DISCUSSION" && startsWithStr "PREREQUISITES:" l then
-        l :: extractFrozenLinesGo normalizeTicks sec rest
-      else
-        extractFrozenLinesGo normalizeTicks sec rest
+      extractFrozenLinesGo normalizeTicks sec (l :: revBuf) rest
 
 def extractFrozenLines (normalizeTicks : Bool) (lines : List String) : List String :=
-  extractFrozenLinesGo normalizeTicks "" lines
+  extractFrozenLinesGo normalizeTicks "" [] lines
 
 def contractDigestOfLines (lines : List String) : List String :=
   extractFrozenLines true lines

@@ -171,6 +171,13 @@ def BoardState.isHandoffPred (mt : BoardState) (id : Nat) : Prop :=
 def BoardState.isHandoffSucc (mt : BoardState) (id : Nat) : Prop :=
   ∃ pred, mt.hasHandoffEdge pred id
 
+inductive BoardState.sameHandoffChain (mt : BoardState) : Nat → Nat → Prop where
+  | refl (a : Nat) : mt.sameHandoffChain a a
+  | fwd {a b c : Nat} (h : mt.hasHandoffEdge a b) (rest : mt.sameHandoffChain b c) :
+      mt.sameHandoffChain a c
+  | bwd {a b c : Nat} (h : mt.hasHandoffEdge b a) (rest : mt.sameHandoffChain b c) :
+      mt.sameHandoffChain a c
+
 theorem BoardState.hasHandoffEdge_distinct {mt : BoardState} {pred succ : Nat}
     (h : mt.hasHandoffEdge pred succ) : pred ≠ succ := h.1
 def specAt (s : BoardState) (k : ScopedKey) := s.specReceipts.find? fun r => r.1.scopedKey == k

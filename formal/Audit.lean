@@ -166,8 +166,10 @@ def transitionDependencies (env : Environment) : NameSet := Id.run do
      ``KanderFormal.Proofs.UnifiedWorkflowRefinement.witness_standalone_auth_then_link_refuses_intent_and_auto_order,
      ``KanderFormal.Proofs.UnifiedWorkflowRefinement.witness_todo_contract_drift_invalidates_auth_vs_valid_controls,
      ``KanderFormal.Proofs.UnifiedWorkflowRefinement.acceptance_tick_preserves_contractDigest,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.frozenHeader_pin_classification,
      ``KanderFormal.Proofs.UnifiedWorkflowRefinement.witness_second_decision_contract_drift_invalidates_auth,
      ``KanderFormal.Proofs.UnifiedWorkflowRefinement.witness_frozen_chain_target_edit_guard,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.witness_exec_pin_drift_and_blank_line_invariance,
      ``KanderFormal.Proofs.UnifiedWorkflowRefinement.witness_standalone_task2_order_and_preempt_claim,
      ``KanderFormal.Proofs.UnifiedWorkflowRefinement.witness_non_default_handoff_edge_and_standalone_task2]
   for n in registered do

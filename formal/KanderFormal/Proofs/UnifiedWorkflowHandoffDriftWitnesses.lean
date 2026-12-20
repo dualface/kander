@@ -44,6 +44,12 @@ private def hdSucc0 : MemberSlot := hdSlot 2 "task-succ" hdLines0
 private def hdOther0 : MemberSlot := hdSlot 3 "task-other"
 private def hdBoard0 : BoardState := ⟨⟨4⟩, [hdPred0, hdSucc0, hdOther0], []⟩
 
+private def hdChain2Pred0 : MemberSlot := hdSlot 3 "task-c2-pred"
+private def hdChain2PredLinked : MemberSlot :=
+  { hdChain2Pred0 with handoffTo := some 4, cardRev := 2, specLines := setHandoffToLine hdChain2Pred0.specLines 4 }
+private def hdChain2Succ0 : MemberSlot := hdSlot 4 "task-c2-succ" hdLines0
+private def hdBoard4 : BoardState := ⟨⟨5⟩, [hdPred0, hdSucc0, hdChain2Pred0, hdChain2Succ0], []⟩
+
 private def hdEdit1 : SpecEdit := {
   key := 11, scope := 1, taskID := 2, expected := 1, generation := 0, tokenGen := 0, holderTask := 0,
   git := ⟨"task-succ", "v2"⟩, digest := hdBody1.original, received := hdBody1.original,
@@ -67,6 +73,11 @@ private def hdEditTarget : SpecEdit := {
   key := 14, scope := 1, taskID := 2, expected := 1, generation := 0, tokenGen := 0, holderTask := 0,
   git := ⟨"task-succ", "main"⟩, digest := hdBodyTarget.original, received := hdBodyTarget.original,
   body := hdBodyTarget, path := "spec.md", decision := "DEC-TARGET" }
+
+private def hdEditTarget4 : SpecEdit := {
+  key := 15, scope := 1, taskID := 4, expected := 1, generation := 0, tokenGen := 0, holderTask := 0,
+  git := ⟨"task-c2-succ", "main"⟩, digest := hdBodyTarget.original, received := hdBodyTarget.original,
+  body := hdBodyTarget, path := "spec.md", decision := "DEC-TARGET-4" }
 
 private def hdAuth0 : HandoffAuthBinding := ⟨2, some 1, none, hdSucc0.contractDigest, "v2"⟩
 private def hdAuth1 : HandoffAuthBinding := ⟨2, some 1, none, hdSucc1.contractDigest, "v2"⟩
@@ -106,36 +117,56 @@ private theorem hdBoard0_inv : BoardInv hdBoard0 := by
       fun _ => ⟨rfl, rfl⟩, (fun h => by cases h), (fun h => by cases h),
       fun _ => ⟨by decide, (fun h => by cases h)⟩⟩
 
-private theorem hdPredClaimed_inv : SlotInv hdBoard0 hdPredClaimed :=
-  ⟨by decide, by decide, by decide, by decide, (fun h => by cases h), fun _ => by decide,
+private theorem hdBoard4_inv : BoardInv hdBoard4 := by
+  refine ⟨by decide, ?_⟩
+  intro m hm
+  simp only [hdBoard4, List.mem_cons, List.not_mem_nil, or_false] at hm
+  rcases hm with rfl | rfl | rfl | rfl <;>
+    exact ⟨by decide, by decide, by decide, by decide, by decide, by decide, by decide,
+      fun _ => ⟨rfl, rfl⟩, (fun h => by cases h), (fun h => by cases h),
+      fun _ => ⟨by decide, (fun h => by cases h)⟩⟩
+
+private theorem hdPredClaimed_inv {b : BoardState} (hGen : hdPredClaimed.claim.gen ≤ b.bounds.maxClaimGen) :
+    SlotInv b hdPredClaimed :=
+  ⟨by decide, by decide, hGen, by decide, (fun h => by cases h), fun _ => by decide,
     by decide, fun _ => ⟨rfl, rfl⟩, (fun h => by cases h), (fun h => by cases h),
     fun _ => ⟨by decide, (fun h => by cases h)⟩⟩
 
-private theorem hdPredHandedOff_inv : SlotInv hdBoard0 hdPredHandedOff :=
-  ⟨by decide, by decide, by decide, by decide, (fun h => by cases h), (fun h => by cases h),
+private theorem hdPredHandedOff_inv {b : BoardState} (hGen : hdPredHandedOff.claim.gen ≤ b.bounds.maxClaimGen) :
+    SlotInv b hdPredHandedOff :=
+  ⟨by decide, by decide, hGen, by decide, (fun h => by cases h), (fun h => by cases h),
     by decide, fun _ => ⟨rfl, rfl⟩, (fun h => by cases h), (fun h => by cases h),
     fun _ => ⟨by decide, (fun h => by cases h)⟩⟩
 
-private def hdProd0 (cfg : UnifiedConfig) : ProdState where
+private def hdProdWith (b : BoardState) (cfg : UnifiedConfig) : ProdState where
   boardFiles := { reviewPub := ReviewPublicationProgress.initialPub fun _ => ⟨1, hdPred0.claim, 1, 1⟩
                   reviewPlan := none, reviewFlow := WorkflowProgress.initial [.deliver], reviews := []
                   ledger := ⟨some "active", 0, fun _ => none, fun _ => none, []⟩
                   anchor := ⟨1, 1, true, 1, false, none⟩, issueSys := none }
-  controlFiles := { board := hdBoard0, claimExpiresAt := fun _ => 100
+  controlFiles := { board := b, claimExpiresAt := fun _ => 100
                     target := TargetRewriteProgress.initialWorld 10 1 0
                     control := servingControlPlane (hdConfig cfg).control 0 (fun _ => 0)
                     targetExpiresAt := 100, projectName := "kander", projectOpen := true }
-  taskIndex := ⟨authoritativeTaskRows (fun _ => 100) hdBoard0, 0⟩
+  taskIndex := ⟨authoritativeTaskRows (fun _ => 100) b, 0⟩
   localJournals := { startOrder := initJoint, workerReq := WorkerRequestProgress.initJoint
                      eventLogCursor := 0, eventRetentionFloor := 0, eventEpoch := 1, eventAt := fun _ => .postProjects }
   env := ⟨0, true, 90⟩
 
-private theorem hdProd0_wf (cfg : UnifiedConfig) : ProdWellFormed (hdConfig cfg) (hdProd0 cfg) :=
-  ⟨⟨hdBoard0_inv, initialPub_inv _, TargetRewriteProgress.initialWorld_inv _ _ _ _ _, .nil _,
+private def hdProd0 (cfg : UnifiedConfig) : ProdState := hdProdWith hdBoard0 cfg
+private def hdProd4 (cfg : UnifiedConfig) : ProdState := hdProdWith hdBoard4 cfg
+
+private theorem hdProdWith_wf {b : BoardState} (hb : BoardInv b) (cfg : UnifiedConfig) :
+    ProdWellFormed (hdConfig cfg) (hdProdWith b cfg) :=
+  ⟨⟨hb, initialPub_inv _, TargetRewriteProgress.initialWorld_inv _ _ _ _ _, .nil _,
     fun _ => init_joint_inv _, init_joint_inv _, FiniteRequests.empty (fun _ => rfl), fun _ => .nil _,
     WorkerRequestProgress.init_joint_inv _ _ _ _, servingControlPlane_inv (hdConfig cfg).control 0 (fun _ => 0),
     by intro _ h; cases h⟩,
    NoBindings.aligned (NoBindings.init (fun _ => rfl)), rfl, Nat.le_refl 0⟩
+
+private theorem hdProd0_wf (cfg : UnifiedConfig) : ProdWellFormed (hdConfig cfg) (hdProd0 cfg) :=
+  hdProdWith_wf hdBoard0_inv cfg
+private theorem hdProd4_wf (cfg : UnifiedConfig) : ProdWellFormed (hdConfig cfg) (hdProd4 cfg) :=
+  hdProdWith_wf hdBoard4_inv cfg
 
 private structure HdEnvInv (p : ProdState) : Prop where
   now0 : p.env.now = 0
@@ -147,6 +178,12 @@ private theorem hd_find_unique_3 {a b c : MemberSlot}
     ∀ m ∈ [a, b, c], [a, b, c].find? (·.taskID == m.taskID) = some m := by
   intro m hm; simp only [List.mem_cons, List.not_mem_nil, or_false] at hm
   rcases hm with rfl | rfl | rfl <;> simp [h1, h2, h3]
+
+private theorem hd_find_unique_4 {a b c d : MemberSlot}
+    (h1 : a.taskID = 1) (h2 : b.taskID = 2) (h3 : c.taskID = 3) (h4 : d.taskID = 4) :
+    ∀ m ∈ [a, b, c, d], [a, b, c, d].find? (·.taskID == m.taskID) = some m := by
+  intro m hm; simp only [List.mem_cons, List.not_mem_nil, or_false] at hm
+  rcases hm with rfl | rfl | rfl | rfl <;> simp [h1, h2, h3, h4]
 
 private theorem hd_lift {cfg : UnifiedConfig} {p : ProdState} {u : UnifiedState} (u' : UnifiedState)
     (entry : ProdWriteEntry) (hProj : project p = u) (hEnv : HdEnvInv p)
@@ -186,11 +223,69 @@ private theorem hd_lift {cfg : UnifiedConfig} {p : ProdState} {u : UnifiedState}
         have hIdEq := beq_iff_eq.mp (List.find?_eq_some_iff_append.mp hf).1
         rw [← hIdEq]; exact hEnv.expPos prev hMem hph
 
-private theorem hd_no_edge0 {mt : BoardState} (hMem : mt.members = [hdPred0, hdSucc0, hdOther0]) :
-    ∀ a b, ¬ mt.hasHandoffEdge a b := by
-  rintro a b ⟨_, ⟨m, hm, _, hTo⟩, _⟩
+private theorem hd_no_edge0 {mt : BoardState} {b : MemberSlot}
+    (hMem : mt.members = [hdPred0, b, hdOther0]) (hToB : b.handoffTo = none) :
+    ∀ a x, ¬ mt.hasHandoffEdge a x := by
+  rintro a x ⟨_, ⟨m, hm, _, hTo⟩, _⟩
   rw [hMem] at hm; simp only [List.mem_cons, List.not_mem_nil, or_false] at hm
-  rcases hm with rfl | rfl | rfl <;> cases hTo
+  rcases hm with rfl | rfl | rfl
+  · cases hTo
+  · rw [hToB] at hTo; cases hTo
+  · cases hTo
+
+private theorem hd4_no_edge0 {mt : BoardState}
+    (hMem : mt.members = [hdPred0, hdSucc0, hdChain2Pred0, hdChain2Succ0]) :
+    ∀ a x, ¬ mt.hasHandoffEdge a x := by
+  rintro a x ⟨_, ⟨m, hm, _, hTo⟩, _⟩
+  rw [hMem] at hm; simp only [List.mem_cons, List.not_mem_nil, or_false] at hm
+  rcases hm with rfl | rfl | rfl | rfl <;> cases hTo
+
+private theorem hd4_no_edge_to4 {mt : BoardState}
+    (hMem : mt.members = [hdPredLinked, hdSucc0, hdChain2Pred0, hdChain2Succ0]) :
+    ∀ a, ¬ mt.hasHandoffEdge a 4 := by
+  rintro a ⟨_, ⟨m, hm, _, hTo⟩, _⟩
+  rw [hMem] at hm; simp only [List.mem_cons, List.not_mem_nil, or_false] at hm
+  rcases hm with rfl | rfl | rfl | rfl <;> cases hTo
+
+private theorem hd4_has_edge_12 {mt : BoardState} {a b c d : MemberSlot}
+    (hMem : mt.members = [a, b, c, d]) (hIdA : a.taskID = 1) (hToA : a.handoffTo = some 2)
+    (hIdB : b.taskID = 2) : mt.hasHandoffEdge 1 2 :=
+  ⟨by decide, ⟨a, by rw [hMem]; simp, hIdA, hToA⟩, ⟨b, by rw [hMem]; simp, hIdB⟩⟩
+
+private theorem hd4_not_succ_1 {mt : BoardState} {a b c d : MemberSlot}
+    (hMem : mt.members = [a, b, c, d]) (hToA : a.handoffTo = some 2) (hToB : b.handoffTo = none)
+    (hToC : c.handoffTo = some 4) (hToD : d.handoffTo = none) : ¬ mt.isHandoffSucc 1 := by
+  rintro ⟨p, _, ⟨m, hm, _, hmTo⟩, _⟩
+  rw [hMem] at hm; simp only [List.mem_cons, List.not_mem_nil, or_false] at hm
+  rcases hm with rfl | rfl | rfl | rfl
+  · rw [hToA] at hmTo; cases hmTo
+  · rw [hToB] at hmTo; cases hmTo
+  · rw [hToC] at hmTo; cases hmTo
+  · rw [hToD] at hmTo; cases hmTo
+
+private theorem hd4_sameChain_12 {mt : BoardState}
+    (hMem : mt.members = [hdPredClaimed, hdSucc0, hdChain2PredLinked, hdChain2Succ0])
+    {a b : Nat} (h : mt.sameHandoffChain a b) (ha : a = 1 ∨ a = 2) : b = 1 ∨ b = 2 := by
+  induction h with
+  | refl _ => exact ha
+  | @fwd x y z hxy _ ih =>
+    apply ih
+    rcases hxy with ⟨_, ⟨m, hm, hmId, hmTo⟩, _⟩
+    rw [hMem] at hm; simp only [List.mem_cons, List.not_mem_nil, or_false] at hm
+    rcases hm with rfl | rfl | rfl | rfl
+    · cases hmTo; exact .inr rfl
+    · cases hmTo
+    · rw [← hmId] at ha; rcases ha with h | h <;> cases h
+    · cases hmTo
+  | @bwd x y z hyx _ ih =>
+    apply ih
+    rcases hyx with ⟨_, ⟨m, hm, hmId, hmTo⟩, _⟩
+    rw [hMem] at hm; simp only [List.mem_cons, List.not_mem_nil, or_false] at hm
+    rcases hm with rfl | rfl | rfl | rfl
+    · exact .inl hmId.symm
+    · cases hmTo
+    · cases hmTo; rcases ha with h | h <;> cases h
+    · cases hmTo
 
 private theorem hd_has_edge_12 {mt : BoardState} {a b : MemberSlot}
     (hMem : mt.members = [a, b, hdOther0]) (hIdA : a.taskID = 1) (hToA : a.handoffTo = some 2)
@@ -243,7 +338,13 @@ private theorem hd_auth_edit2 : hdEdit2.authorized ⟨4⟩ hdSucc1 := by
     (by decide) (by decide) (by decide) (by decide)
     (fun h => (h rfl).elim) rfl rfl (by decide) hUp (by decide)
 
-private theorem hd_auth_target : hdEditTarget.authorized ⟨4⟩ hdSucc0 :=
+private theorem hd_auth_target : hdEditTarget.authorized ⟨5⟩ hdSucc0 :=
+  SpecEdit.authorized_of_unclaimed rfl rfl rfl (show hdBodyTarget.original = hdBodyTarget.original from rfl)
+    (show hdBodyTarget.original = hdBodyTarget.original from rfl)
+    (by decide) (by decide) (by decide) (by decide)
+    (fun _ => by decide) rfl rfl (by decide) (by decide) (by decide)
+
+private theorem hd_auth_target4 : hdEditTarget4.authorized ⟨5⟩ hdChain2Succ0 :=
   SpecEdit.authorized_of_unclaimed rfl rfl rfl (show hdBodyTarget.original = hdBodyTarget.original from rfl)
     (show hdBodyTarget.original = hdBodyTarget.original from rfl)
     (by decide) (by decide) (by decide) (by decide)
@@ -293,7 +394,7 @@ theorem witness_second_decision_contract_drift_invalidates_auth (cfg : UnifiedCo
       ProdWellFormed c pStopWrite := by
   intro c p0
   have hWf0 := hdProd0_wf cfg
-  have hEnv0 : HdEnvInv p0 := ⟨rfl, rfl, fun _ _ _ => by simp [p0, hdProd0]⟩
+  have hEnv0 : HdEnvInv p0 := ⟨rfl, rfl, fun _ _ _ => by simp [p0, hdProd0, hdProdWith]⟩
   have hReady0 : WritesReady (project p0).control :=
     ⟨servingControlPlane_ready c.control 0 (fun _ => 0),
      servingControlPlane_policyBindingReady c.control 0 (fun _ => 0)⟩
@@ -304,7 +405,7 @@ theorem witness_second_decision_contract_drift_invalidates_auth (cfg : UnifiedCo
     succMem := by change hdSucc0 ∈ [hdPred0, hdSucc0, hdOther0]; simp
     distinct := by show (1 : Nat) ≠ 2; decide
     predTodo := rfl, predUnclaimed := rfl, succTodo := rfl, notFrozen := rfl, noPredLink := rfl
-    noExistingIncoming := fun ⟨p, hp⟩ => hd_no_edge0 rfl p 2 hp
+    noExistingIncoming := fun ⟨p, hp⟩ => hd_no_edge0 rfl rfl p 2 hp
     noTwoCycle := by decide
     noOpenSuccOrder := ⟨by show (0 : Nat) ≠ 1; decide, by show (0 : Nat) ≠ 2; decide⟩ }
   let u1 := xLink.apply
@@ -313,7 +414,7 @@ theorem witness_second_decision_contract_drift_invalidates_auth (cfg : UnifiedCo
     hd_lift u1 .putTaskDocument rfl hEnv0 (by decide) ⟨by decide, by decide⟩ (by decide) rfl
       (hd_find_unique_3 rfl rfl rfl) (.linkHandoffEdge xLink hReady0 rfl) hAllow1
 
-  have hFrozen1 : SpecEdit.frozenChainGuard u1 hdSucc0 hdEdit1 := fun _ _ => rfl
+  have hFrozen1 : SpecEdit.frozenChainGuard u1 hdSucc0 hdEdit1 := fun _ => rfl
   have hSync1 : SpecEdit.handoffSync c.control.handoff u1 1 hdSucc0 hdEdit1 u1.control.handoff :=
     .inr ⟨(fun _ h => by cases h), rfl⟩
   let u2 : UnifiedState := { u1 with board := edit u1.board 1 hdSucc0 hdEdit1, control := { u1.control with handoff := u1.control.handoff } }
@@ -343,7 +444,7 @@ theorem witness_second_decision_contract_drift_invalidates_auth (cfg : UnifiedCo
   have hBoardInv3 : BoardInv u3.board := hP3 ▸ (prod_refines_unified_terminal_path path03 hWf0).1.unifiedInv.boardInv
 
   have hFresh2 : freeReceipt u3.board hdEdit2.scopedKey = true := rfl
-  have hFrozen2 : SpecEdit.frozenChainGuard u3 hdSucc1 hdEdit2 := fun _ _ => rfl
+  have hFrozen2 : SpecEdit.frozenChainGuard u3 hdSucc1 hdEdit2 := fun _ => rfl
   have hSync2 : SpecEdit.handoffSync c.control.handoff u3 1 hdSucc1 hdEdit2 u3.control.handoff :=
     .inr ⟨(fun _ h => by cases h), rfl⟩
   let u4 : UnifiedState := { u3 with board := edit u3.board 1 hdSucc1 hdEdit2, control := { u3.control with handoff := u3.control.handoff } }
@@ -368,7 +469,7 @@ theorem witness_second_decision_contract_drift_invalidates_auth (cfg : UnifiedCo
     guard := ⟨rfl, rfl, rfl⟩, lease := hd_sc_claim, card := .inr (by decide)
     contract := .head (hd_has_edge_12 rfl rfl rfl rfl) (hd_not_succ_1 rfl rfl rfl) (.inl rfl)
       rfl rfl true true true hd_hc_claimHead
-    valid := { hdPredClaimed_inv with } }
+    valid := hdPredClaimed_inv (show 1 ≤ 4 by decide) }
   let u5 := wHead.apply
   have hAllow5 : entryAllows .postTaskClaim u4 u5 :=
     .inl ⟨c, wHead, rfl, by show (0 : Nat) ≠ 1; decide, by show (0 : Nat) ≠ 2; decide, rfl⟩
@@ -400,7 +501,7 @@ theorem witness_second_decision_contract_drift_invalidates_auth (cfg : UnifiedCo
     selected := rfl, active := .inr (.inl rfl), id := rfl, standing := rfl, unmodified := rfl, revision := rfl
     guard := ⟨rfl, rfl, rfl, rfl⟩, lease := hd_sc_leave, card := .inr (by decide)
     contract := .first (hd_has_edge_12 rfl rfl rfl rfl) rfl rfl rfl true true true hd_hc_commitHandoff_noAuth
-    valid := { hdPredHandedOff_inv with } }
+    valid := hdPredHandedOff_inv (show 1 ≤ 4 by decide) }
   let xCommit : HandoffCommit c u5 := {
     pred := 1, succ := 2, edge := hd_has_edge_12 rfl rfl rfl rfl, activeEdge := rfl, write := wCommit
     authTargetMatch := ⟨(fun h => by
@@ -459,111 +560,152 @@ theorem witness_second_decision_contract_drift_invalidates_auth (cfg : UnifiedCo
 
 theorem witness_frozen_chain_target_edit_guard (cfg : UnifiedConfig) :
     let c := hdConfig cfg
-    let p0 := hdProd0 cfg
-    ∃ pLinked pAuthed pTargetUnfrozen pClaimed,
+    let p0 := hdProd4 cfg
+    ∃ pLinked1 pLinked2 pAuthed pTargetUnfrozen pClaimed pOtherChainTarget,
       ProdWellFormed c p0 ∧
-      ProdStep c p0 pLinked ∧ entryAllows .putTaskDocument (project p0) (project pLinked) ∧
-      ProdStep c pLinked pAuthed ∧ entryAllows .postStartAuthorizations (project pLinked) (project pAuthed) ∧
+      ProdStep c p0 pLinked1 ∧ entryAllows .putTaskDocument (project p0) (project pLinked1) ∧
+      ProdStep c pLinked1 pLinked2 ∧ entryAllows .putTaskDocument (project pLinked1) (project pLinked2) ∧
+      ProdStep c pLinked2 pAuthed ∧ entryAllows .postStartAuthorizations (project pLinked2) (project pAuthed) ∧
       ProdStep c pAuthed pTargetUnfrozen ∧ entryAllows .putTaskDocument (project pAuthed) (project pTargetUnfrozen) ∧
       ¬ (project pTargetUnfrozen).board.authBindingMatches hdAuth0 ∧
       ProdWellFormed c pTargetUnfrozen ∧
       ProdStep c pAuthed pClaimed ∧ entryAllows .postTaskClaim (project pAuthed) (project pClaimed) ∧
       lookup "frozen" (project pClaimed).control.handoff = some (boolV true) ∧
+      (project pClaimed).board.inFrozenChain (project pClaimed).control 2 ∧
+      ¬ (project pClaimed).board.inFrozenChain (project pClaimed).control 4 ∧
       ¬ SpecEdit.frozenChainGuard (project pClaimed) hdSucc0 hdEditTarget ∧
       (∀ v (n : MemberSlot), v.board.members[1]? = some n → n.git.target ≠ "v2" →
         ¬ entryAllows .putTaskDocument (project pClaimed) v) ∧
-      ProdWellFormed c pClaimed := by
+      ProdStep c pClaimed pOtherChainTarget ∧
+      entryAllows .putTaskDocument (project pClaimed) (project pOtherChainTarget) ∧
+      (project pOtherChainTarget).board.members[3]?.map (·.git.target) = some "main" ∧
+      ProdWellFormed c pOtherChainTarget := by
   intro c p0
-  have hWf0 := hdProd0_wf cfg
-  have hEnv0 : HdEnvInv p0 := ⟨rfl, rfl, fun _ _ _ => by simp [p0, hdProd0]⟩
+  have hWf0 := hdProd4_wf cfg
+  have hEnv0 : HdEnvInv p0 := ⟨rfl, rfl, fun _ _ _ => by simp [p0, hdProd4, hdProdWith]⟩
   have hReady0 : WritesReady (project p0).control :=
     ⟨servingControlPlane_ready c.control 0 (fun _ => 0),
      servingControlPlane_policyBindingReady c.control 0 (fun _ => 0)⟩
   let u0 := project p0
 
-  let xLink : HandoffLinkEdit u0 := {
+  let xLink1 : HandoffLinkEdit u0 := {
     index := 0, pred := hdPred0, succ := hdSucc0, slot := rfl
-    succMem := by change hdSucc0 ∈ [hdPred0, hdSucc0, hdOther0]; simp
+    succMem := by change hdSucc0 ∈ [hdPred0, hdSucc0, hdChain2Pred0, hdChain2Succ0]; simp
     distinct := by show (1 : Nat) ≠ 2; decide
     predTodo := rfl, predUnclaimed := rfl, succTodo := rfl, notFrozen := rfl, noPredLink := rfl
-    noExistingIncoming := fun ⟨p, hp⟩ => hd_no_edge0 rfl p 2 hp
+    noExistingIncoming := fun ⟨p, hp⟩ => hd4_no_edge0 rfl p 2 hp
     noTwoCycle := by decide
     noOpenSuccOrder := ⟨by show (0 : Nat) ≠ 1; decide, by show (0 : Nat) ≠ 2; decide⟩ }
-  let u1 := xLink.apply
-  have hAllow1 : entryAllows .putTaskDocument u0 u1 := .inr (.inr (.inl ⟨xLink, rfl⟩))
+  let u1 := xLink1.apply
+  have hAllow1 : entryAllows .putTaskDocument u0 u1 := .inr (.inr (.inl ⟨xLink1, rfl⟩))
   obtain ⟨p1, hp1, hP1, hEnv1⟩ :=
     hd_lift u1 .putTaskDocument rfl hEnv0 (by decide) ⟨by decide, by decide⟩ (by decide) rfl
-      (hd_find_unique_3 rfl rfl rfl) (.linkHandoffEdge xLink hReady0 rfl) hAllow1
+      (hd_find_unique_4 rfl rfl rfl rfl) (.linkHandoffEdge xLink1 hReady0 rfl) hAllow1
 
-  have hMatch0 : u1.board.authBindingMatches hdAuth0 :=
-    ⟨hdSucc0, by change hdSucc0 ∈ [hdPredLinked, hdSucc0, hdOther0]; simp, rfl, rfl, rfl, rfl,
-      hd_has_edge_12 rfl rfl rfl rfl⟩
-  let xGrant : HandoffGrantAuth c u1 := {
+  let xLink2 : HandoffLinkEdit u1 := {
+    index := 2, pred := hdChain2Pred0, succ := hdChain2Succ0, slot := rfl
+    succMem := by change hdChain2Succ0 ∈ [hdPredLinked, hdSucc0, hdChain2Pred0, hdChain2Succ0]; simp
+    distinct := by show (3 : Nat) ≠ 4; decide
+    predTodo := rfl, predUnclaimed := rfl, succTodo := rfl, notFrozen := rfl, noPredLink := rfl
+    noExistingIncoming := fun ⟨p, hp⟩ => hd4_no_edge_to4 rfl p hp
+    noTwoCycle := by decide
+    noOpenSuccOrder := ⟨by show (0 : Nat) ≠ 1; decide, by show (0 : Nat) ≠ 2; decide⟩ }
+  let u2 := xLink2.apply
+  have hAllow2 : entryAllows .putTaskDocument u1 u2 := .inr (.inr (.inl ⟨xLink2, rfl⟩))
+  obtain ⟨p2, hp2, hP2, hEnv2⟩ :=
+    hd_lift u2 .putTaskDocument hP1 hEnv1 (by decide) ⟨by decide, by decide⟩ (by decide) rfl
+      (hd_find_unique_4 rfl rfl rfl rfl) (.linkHandoffEdge xLink2 hReady0 rfl) hAllow2
+
+  have hMatch0 : u2.board.authBindingMatches hdAuth0 :=
+    ⟨hdSucc0, by change hdSucc0 ∈ [hdPredLinked, hdSucc0, hdChain2PredLinked, hdChain2Succ0]; simp,
+      rfl, rfl, rfl, rfl, hd4_has_edge_12 rfl rfl rfl rfl⟩
+  let xGrant : HandoffGrantAuth c u2 := {
     bindings := [hdAuth0], nonEmpty := by decide
     allMatch := fun b hb => by rcases List.mem_singleton.mp hb with rfl; exact hMatch0
-    handoff := u1.control.handoff
+    handoff := u2.control.handoff
     effect := .inr ⟨(fun _ _ _ h => by cases h), rfl⟩ }
-  let u2 := xGrant.apply
-  have hAllow2 : entryAllows .postStartAuthorizations u1 u2 := ⟨c, xGrant, rfl⟩
-  obtain ⟨p2, hp2, hP2, hEnv2⟩ :=
-    hd_lift u2 .postStartAuthorizations hP1 hEnv1 (by decide) ⟨by decide, by decide⟩ (by decide) rfl
-      (hd_find_unique_3 rfl rfl rfl) (.handoffGrantAuth xGrant hReady0) hAllow2
+  let u3 := xGrant.apply
+  have hAllow3 : entryAllows .postStartAuthorizations u2 u3 := ⟨c, xGrant, rfl⟩
+  obtain ⟨p3, hp3, hP3, hEnv3⟩ :=
+    hd_lift u3 .postStartAuthorizations hP2 hEnv2 (by decide) ⟨by decide, by decide⟩ (by decide) rfl
+      (hd_find_unique_4 rfl rfl rfl rfl) (.handoffGrantAuth xGrant hReady0) hAllow3
 
-  have path02 : WorkflowProgress.Path (ProdStep c) p0 p2 := .cons hp1 (.cons hp2 (.nil _))
-  have hBoardInv2 : BoardInv u2.board := hP2 ▸ (prod_refines_unified_terminal_path path02 hWf0).1.unifiedInv.boardInv
+  have path03 : WorkflowProgress.Path (ProdStep c) p0 p3 := .cons hp1 (.cons hp2 (.cons hp3 (.nil _)))
+  have hBoardInv3 : BoardInv u3.board := hP3 ▸ (prod_refines_unified_terminal_path path03 hWf0).1.unifiedInv.boardInv
 
-  have hFrozenUnf : SpecEdit.frozenChainGuard u2 hdSucc0 hdEditTarget := fun hF _ => by
-    change lookup "frozen" (initial HandoffContract.M c.control.handoff) = some (boolV true) at hF
+  have hFrozenUnf : SpecEdit.frozenChainGuard u3 hdSucc0 hdEditTarget := fun hF => by
+    have h1 := hF.1
+    change lookup "frozen" (initial HandoffContract.M c.control.handoff) = some (boolV true) at h1
     have hFalse : lookup "frozen" (initial HandoffContract.M c.control.handoff) = some (boolV false) := rfl
-    rw [hFalse] at hF; cases hF
-  have hSyncTgt : SpecEdit.handoffSync c.control.handoff u2 1 hdSucc0 hdEditTarget u2.control.handoff :=
+    rw [hFalse] at h1; cases h1
+  have hSyncTgt : SpecEdit.handoffSync c.control.handoff u3 1 hdSucc0 hdEditTarget u3.control.handoff :=
     .inr ⟨(fun _ h => by cases h), rfl⟩
-  let u2T : UnifiedState := { u2 with board := edit u2.board 1 hdSucc0 hdEditTarget, control := { u2.control with handoff := u2.control.handoff } }
-  have hAllow2T : entryAllows .putTaskDocument u2 u2T :=
-    .inr (.inl ⟨c.control.handoff, 1, hdSucc0, hdEditTarget, u2.control.handoff,
+  let u3T : UnifiedState := { u3 with board := edit u3.board 1 hdSucc0 hdEditTarget, control := { u3.control with handoff := u3.control.handoff } }
+  have hAllow3T : entryAllows .putTaskDocument u3 u3T :=
+    .inr (.inl ⟨c.control.handoff, 1, hdSucc0, hdEditTarget, u3.control.handoff,
       rfl, ⟨hd_auth_target, rfl⟩, hFrozenUnf, hSyncTgt, rfl⟩)
-  obtain ⟨p2T, hp2T, hP2T, _⟩ :=
-    hd_lift u2T .putTaskDocument hP2 hEnv2 (by decide) ⟨by decide, by decide⟩ (by decide) rfl
-      (hd_find_unique_3 rfl rfl rfl)
-      (.editSpec 1 hdSucc0 hdEditTarget u2.control.handoff rfl hd_auth_target rfl hFrozenUnf hSyncTgt hReady0) hAllow2T
-  have hNotMatch2T : ¬ u2T.board.authBindingMatches hdAuth0 :=
-    specEdit_contract_change_invalidates_auth hBoardInv2 rfl rfl (.inr (by decide))
+  obtain ⟨p3T, hp3T, hP3T, _⟩ :=
+    hd_lift u3T .putTaskDocument hP3 hEnv3 (by decide) ⟨by decide, by decide⟩ (by decide) rfl
+      (hd_find_unique_4 rfl rfl rfl rfl)
+      (.editSpec 1 hdSucc0 hdEditTarget u3.control.handoff rfl hd_auth_target rfl hFrozenUnf hSyncTgt hReady0) hAllow3T
+  have hNotMatch3T : ¬ u3T.board.authBindingMatches hdAuth0 :=
+    specEdit_contract_change_invalidates_auth hBoardInv3 rfl rfl (.inr (by decide))
 
-  let wHead : TaskWrite c u2 := {
+  let wHead : TaskWrite c u3 := {
     kind := .claim, index := 0, m := hdPredLinked, n := hdPredClaimed
     event := ⟨"claim", [boolV true]⟩, activeEdge := some (1, 2), handoff := HandoffContract.enc hdHC1
     selected := rfl, active := .inl rfl, id := rfl, standing := rfl, unmodified := rfl, revision := rfl
     guard := ⟨rfl, rfl, rfl⟩, lease := hd_sc_claim, card := .inr (by decide)
-    contract := .head (hd_has_edge_12 rfl rfl rfl rfl) (hd_not_succ_1 rfl rfl rfl) (.inl rfl)
+    contract := .head (hd4_has_edge_12 rfl rfl rfl rfl) (hd4_not_succ_1 rfl rfl rfl rfl rfl) (.inl rfl)
       rfl rfl true true true hd_hc_claimHead
-    valid := { hdPredClaimed_inv with } }
-  let u3 := wHead.apply
-  have hAllow3 : entryAllows .postTaskClaim u2 u3 :=
+    valid := hdPredClaimed_inv (show 1 ≤ 5 by decide) }
+  let u4 := wHead.apply
+  have hAllow4 : entryAllows .postTaskClaim u3 u4 :=
     .inl ⟨c, wHead, rfl, by show (0 : Nat) ≠ 1; decide, by show (0 : Nat) ≠ 2; decide, rfl⟩
-  obtain ⟨p3, hp3, hP3, _⟩ :=
-    hd_lift u3 .postTaskClaim hP2 hEnv2 (by decide) ⟨by decide, by decide⟩ (by decide) rfl
-      (hd_find_unique_3 rfl rfl rfl)
+  obtain ⟨p4, hp4, hP4, hEnv4⟩ :=
+    hd_lift u4 .postTaskClaim hP3 hEnv3 (by decide) ⟨by decide, by decide⟩ (by decide) rfl
+      (hd_find_unique_4 rfl rfl rfl rfl)
       (.taskWrite wHead (by show TaskMutation.claim ≠ .handoff; decide)
         (fun _ => ⟨by show (0 : Nat) ≠ 1; decide, by show (0 : Nat) ≠ 2; decide⟩) hReady0 (fun h => by cases h.1) rfl)
-      hAllow3
+      hAllow4
 
-  have hFrozen3 : lookup "frozen" u3.control.handoff = some (boolV true) := by
+  have hFrozen4 : lookup "frozen" u4.control.handoff = some (boolV true) := by
     change lookup "frozen" (HandoffContract.enc hdHC1) = some (boolV true); decide
-  have hSuccInChain3 : u3.board.isHandoffPred hdSucc0.taskID ∨ u3.board.isHandoffSucc hdSucc0.taskID :=
-    .inr ⟨1, hd_has_edge_12 rfl rfl rfl rfl⟩
-  have hGuardReject3 : ¬ SpecEdit.frozenChainGuard u3 hdSucc0 hdEditTarget :=
-    specEdit_frozen_chain_rejects_target_change hFrozen3 hSuccInChain3 (by decide)
-  have hRouteReject3 : ∀ v (n : MemberSlot), v.board.members[1]? = some n → n.git.target ≠ "v2" →
-      ¬ entryAllows .putTaskDocument (project p3) v := by
-    rw [hP3]; intro v n hn hDiff
-    exact route_putTaskDocument_frozen_chain_rejects_target_change rfl hn hFrozen3 hSuccInChain3 hDiff
+  have hInChain2 : u4.board.inFrozenChain u4.control 2 :=
+    ⟨hFrozen4, 1, 2, rfl, .fwd (hd4_has_edge_12 rfl rfl rfl rfl) (.refl 2)⟩
+  have hNotInChain4 : ¬ u4.board.inFrozenChain u4.control 4 := by
+    rintro ⟨_, p, s, hAct, hChain⟩
+    change some (1, 2) = some (p, s) at hAct
+    cases hAct
+    rcases hd4_sameChain_12 rfl hChain (.inl rfl) with h | h <;> cases h
+  have hGuardReject4 : ¬ SpecEdit.frozenChainGuard u4 hdSucc0 hdEditTarget :=
+    specEdit_frozen_chain_rejects_target_change hInChain2 (by decide)
+  have hRouteReject4 : ∀ v (n : MemberSlot), v.board.members[1]? = some n → n.git.target ≠ "v2" →
+      ¬ entryAllows .putTaskDocument (project p4) v := by
+    rw [hP4]; intro v n hn hDiff
+    exact route_putTaskDocument_frozen_chain_rejects_target_change rfl hn hInChain2 hDiff
 
-  refine ⟨p1, p2, p2T, p3, hWf0,
+  have hGuardAllow4 : SpecEdit.frozenChainGuard u4 hdChain2Succ0 hdEditTarget4 :=
+    fun hIn => (hNotInChain4 hIn).elim
+  have hSync4 : SpecEdit.handoffSync c.control.handoff u4 3 hdChain2Succ0 hdEditTarget4 u4.control.handoff :=
+    .inr ⟨(fun _ h _ => by cases h), rfl⟩
+  let u5 : UnifiedState := { u4 with board := edit u4.board 3 hdChain2Succ0 hdEditTarget4, control := { u4.control with handoff := u4.control.handoff } }
+  have hAllow5 : entryAllows .putTaskDocument u4 u5 :=
+    .inr (.inl ⟨c.control.handoff, 3, hdChain2Succ0, hdEditTarget4, u4.control.handoff,
+      rfl, ⟨hd_auth_target4, rfl⟩, hGuardAllow4, hSync4, rfl⟩)
+  obtain ⟨p5, hp5, hP5, _⟩ :=
+    hd_lift u5 .putTaskDocument hP4 hEnv4 (by decide) ⟨by decide, by decide⟩ (by decide) rfl
+      (hd_find_unique_4 rfl rfl rfl rfl)
+      (.editSpec 3 hdChain2Succ0 hdEditTarget4 u4.control.handoff rfl hd_auth_target4 rfl hGuardAllow4 hSync4 hReady0) hAllow5
+
+  refine ⟨p1, p2, p3, p3T, p4, p5, hWf0,
     hp1, hP1.symm ▸ hAllow1, hp2, hP1.symm ▸ hP2.symm ▸ hAllow2,
-    hp2T, hP2.symm ▸ hP2T.symm ▸ hAllow2T, hP2T.symm ▸ hNotMatch2T,
-    (prod_refines_unified_terminal_path (path02.append (.cons hp2T (.nil _))) hWf0).1,
-    hp3, hP2.symm ▸ hP3.symm ▸ hAllow3, hP3.symm ▸ hFrozen3, hP3.symm ▸ hGuardReject3,
-    hRouteReject3,
-    (prod_refines_unified_terminal_path (path02.append (.cons hp3 (.nil _))) hWf0).1⟩
+    hp3, hP2.symm ▸ hP3.symm ▸ hAllow3,
+    hp3T, hP3.symm ▸ hP3T.symm ▸ hAllow3T, hP3T.symm ▸ hNotMatch3T,
+    (prod_refines_unified_terminal_path (path03.append (.cons hp3T (.nil _))) hWf0).1,
+    hp4, hP3.symm ▸ hP4.symm ▸ hAllow4, hP4.symm ▸ hFrozen4,
+    hP4.symm ▸ hInChain2, hP4.symm ▸ hNotInChain4, hP4.symm ▸ hGuardReject4, hRouteReject4,
+    hp5, hP4.symm ▸ hP5.symm ▸ hAllow5, by rw [hP5]; rfl,
+    (prod_refines_unified_terminal_path (path03.append (.cons hp4 (.cons hp5 (.nil _)))) hWf0).1⟩
 
 end KanderFormal.Proofs.UnifiedWorkflowRefinement

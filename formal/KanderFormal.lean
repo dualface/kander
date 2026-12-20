@@ -42,4 +42,5 @@ import KanderFormal.Proofs.UnifiedWorkflowHandoffOrders
 import KanderFormal.Proofs.UnifiedWorkflowHandoffWitnesses
 import KanderFormal.Proofs.UnifiedWorkflowHandoffAuthWitnesses
 import KanderFormal.Proofs.UnifiedWorkflowHandoffDriftWitnesses
+import KanderFormal.Proofs.UnifiedWorkflowHandoffPinWitnesses
 import KanderFormal.Proofs.UnifiedWorkflowHandoffEdgeWitnesses

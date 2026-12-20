@@ -611,7 +611,7 @@ theorem witness_todo_contract_drift_invalidates_auth_vs_valid_controls (cfg : Un
   have hBoardInv2 : BoardInv u2.board := hP2 ▸ hWf2.unifiedInv.boardInv
   have hMatch2 : u2.board.authBindingMatches haAuthLinked2 := ha_auth_linked2_matches rfl rfl rfl
 
-  have hFrozenD : SpecEdit.frozenChainGuard u2 haSucc0 haSuccDriftEdit := fun _ _ => rfl
+  have hFrozenD : SpecEdit.frozenChainGuard u2 haSucc0 haSuccDriftEdit := fun _ => rfl
   have hSyncD : SpecEdit.handoffSync c.control.handoff u2 1 haSucc0 haSuccDriftEdit u2.control.handoff :=
     .inr ⟨(fun _ h => by cases h), rfl⟩
   let u2D : UnifiedState := { u2 with board := edit u2.board 1 haSucc0 haSuccDriftEdit, control := { u2.control with handoff := u2.control.handoff } }
@@ -724,7 +724,7 @@ theorem witness_todo_contract_drift_invalidates_auth_vs_valid_controls (cfg : Un
     rw [hP5D]; intro cfg' x sh hRole
     exact handoffClaimOrder_unmatched_auth_rejects_auto x rfl hNoMatch5D hRole
 
-  have hFrozenN : SpecEdit.frozenChainGuard u2 haSucc0 haSuccNoteEdit := fun _ _ => rfl
+  have hFrozenN : SpecEdit.frozenChainGuard u2 haSucc0 haSuccNoteEdit := fun _ => rfl
   have hSyncN : SpecEdit.handoffSync c.control.handoff u2 1 haSucc0 haSuccNoteEdit u2.control.handoff :=
     .inr ⟨(fun _ h => by cases h), rfl⟩
   let u2N : UnifiedState := { u2 with board := edit u2.board 1 haSucc0 haSuccNoteEdit, control := { u2.control with handoff := u2.control.handoff } }

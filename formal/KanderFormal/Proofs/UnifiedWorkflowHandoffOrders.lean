@@ -680,18 +680,16 @@ theorem specEdit_contract_change_clears_matching_auth {mt : BoardState} {c : Con
   exact specEdit_contract_change_invalidates_auth inv slot hTid (hAllDrift b hb hTid hInc) hMatch
 
 theorem specEdit_frozen_chain_rejects_target_change {u : UnifiedState} {m : MemberSlot} {q : SpecEdit}
-    (hFrozen : lookup "frozen" u.control.handoff = some (boolV true))
-    (hChain : u.board.isHandoffPred m.taskID ∨ u.board.isHandoffSucc m.taskID)
+    (hFrozen : u.board.inFrozenChain u.control m.taskID)
     (hDiff : q.git.target ≠ m.git.target) :
     ¬ SpecEdit.frozenChainGuard u m q :=
-  fun hGuard => hDiff (hGuard hFrozen hChain)
+  fun hGuard => hDiff (hGuard hFrozen)
 
 theorem route_putTaskDocument_frozen_chain_rejects_target_change {u v : UnifiedState}
     {i : Nat} {m n : MemberSlot}
     (hm : u.board.members[i]? = some m)
     (hn : v.board.members[i]? = some n)
-    (hFrozen : lookup "frozen" u.control.handoff = some (boolV true))
-    (hChain : u.board.isHandoffPred m.taskID ∨ u.board.isHandoffSucc m.taskID)
+    (hFrozen : u.board.inFrozenChain u.control m.taskID)
     (hDiff : n.git.target ≠ m.git.target) :
     ¬ entryAllows .putTaskDocument u v := by
   intro hRoute
@@ -703,10 +701,10 @@ theorem route_putTaskDocument_frozen_chain_rejects_target_change {u v : UnifiedS
       have hLt := (List.getElem?_eq_some_iff.mp hSlot).1
       simp only [edit, setSlot, List.getElem?_set_self hLt, Option.some.injEq] at hn
       subst hn
-      exact hDiff (hGuard hFrozen hChain)
+      exact hDiff (hGuard hFrozen)
     · simp only [edit, setSlot, List.getElem?_set_ne (Ne.symm eq), hm, Option.some.injEq] at hn
       subst hn; exact hDiff rfl
-  · rw [x.notFrozen] at hFrozen; cases hFrozen
+  · have h1 := hFrozen.1; rw [x.notFrozen] at h1; cases h1
   · rw [hm] at hn; cases hn; exact hDiff rfl
 
 theorem specEdit_preserves_hasHandoffEdge_iff {mt : BoardState} {i : Nat}

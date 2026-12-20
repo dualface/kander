@@ -836,9 +836,13 @@ theorem PreemptClaimOrder.not_open {cfg u} (x : PreemptClaimOrder cfg u) :
   rw [hEq] at h2
   cases h2
 
+def _root_.KanderFormal.Proofs.TaskBoard.BoardState.inFrozenChain
+    (mt : TaskBoard.BoardState) (c : ControlPlaneState) (id : Nat) : Prop :=
+  lookup "frozen" c.handoff = some (boolV true) ∧
+    ∃ p s, c.handoffActiveEdge = some (p, s) ∧ mt.sameHandoffChain p id
+
 def SpecEdit.frozenChainGuard (u : UnifiedState) (m : MemberSlot) (q : SpecEdit) : Prop :=
-  lookup "frozen" u.control.handoff = some (boolV true) →
-    (u.board.isHandoffPred m.taskID ∨ u.board.isHandoffSucc m.taskID) → q.git.target = m.git.target
+  u.board.inFrozenChain u.control m.taskID → q.git.target = m.git.target
 
 def SpecEdit.handoffSync (pm : Params) (u : UnifiedState) (i : Nat) (m : MemberSlot) (q : SpecEdit)
     (after : State) : Prop :=
