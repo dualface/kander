@@ -33,7 +33,7 @@
 - **独立审查门禁与合并审查模式**：执行与审查物理隔离，支持分阶段（`PMQA` / `Security`）或首轮合并审查（`review_mode: combined`）。PMQA 拦截语义与状态机缺陷及假绿测试。
 - **四档难度路由与冲突感知调度**：基于三维度卡片评估（`DIFFICULTY` / `RISK` / `SCALE`）按 4 档难度路由执行器，静态分析 Git 分支重叠与文件边界，受控并发杜绝写冲突。
 - **终端隔离与本地 Web 看板**：基于 Git Worktree 与 `herdr-core` / `herdr` / `luvus` / `tmux` / `dsh` 隔离并行执行，同时提供终端看板（`kander`）与本地浏览器看板（`kander web`）。
-- **可扩展插件与事件驱动体系**：支持 Schema v2 声明式 Agent 插件与包装脚本（`kander agent`）、Protocol 11 持久化 SQLite 事件流（`kander events`）、服务端/工作站双宿主 Webhook 与 Exec CLI 钩子（`kander hook`），以及完整的 CLI `--json` / `-` `stdin` / `--schema` 与 HTTP `/api/v1` JSON 接口。
+- **可扩展插件与事件驱动体系**：支持 Schema v2 声明式 Agent 插件与包装脚本（`kander agent`）、Protocol 17 持久化 SQLite 事件流（`kander events`）、服务端/工作站双宿主 Webhook 与 Exec CLI 钩子（`kander hook`），以及完整的 CLI `--json` / `-` `stdin` / `--schema` 与 HTTP `/api/v1` JSON 接口。
 - **SQLite 分布式服务端与无感 GitHub 集成**：`kander server`（`project.sqlite` + `events.sqlite`）与 `kander worker` 协调多机执行；复用本机 `gh` 凭据直接在看板内浏览、导入并同步 Issue。
 
 ## 1. 快速开始
@@ -67,7 +67,7 @@ curl -fsSL "https://github.com/dualface/kander/releases/latest/download/kander-l
 
 1. 新建一个 Agent 会话，在里面讨论需求或任务，明确目标与验收条件。推荐使用 Agent 的 Plan 模式。
 2. 任务确认后，Agent（安装 Kander 规则后）会确认是否通过看板流程启动任务，确认后自动创建并启动。
-3. 有多个需求时，对每个需求重复步骤 1-2，持续编排并启动任务。
+3. 有多个需求时，对每个需求重复步骤 1-2，持续调度并启动任务。
 4. 用命令行界面查看任务状态：
 
 ```sh
@@ -83,7 +83,6 @@ kander
 | 按键              | 说明                                      |
 | ----------------- | ----------------------------------------- |
 | `Enter`           | 查看任务详情，支持 Vim 模式浏览           |
-| `Space`           | 在任务组标题上折叠或展开分组              |
 | `m`               | 任务操作菜单（启动、移动、归档）          |
 | `g`               | 打开 GitHub Issues 浮层（查看与一键导入） |
 | `c`               | 调起独立 Chat 会话（即时讨论，不占卡片）  |
@@ -100,7 +99,7 @@ kander
 - `kander doctor`：检查并修复环境依赖、Agent 与 Hook 定义、启动器、托管服务与规则配置。
 - `kander agent <list|show|check|migrate>`：列出内置与全局 Schema v2 Agent 定义、导出规范 JSON（`show [--builtin] <name>`）、校验定义与只读发现探针（`check [--probe-discovery] <name>`），或迁移旧版 `config.json` Agent 配置（`migrate`）。
 - `kander hook <list|show|check|test|deliveries|retry|replay|reload>`：管理 `kander server` 与 `kander worker` 的事件驱动 Webhook / Exec CLI 钩子、查看投递历史、预览/实发测试（支持 `test --event-file -` 与 `--schema`）以及重放历史事件。
-- `kander events <list|tail>`：只读查询 Protocol 11 事件历史（`list`）或以文本/NDJSON 实时跟踪事件流（`tail`），不触发项目注册或服务自启。
+- `kander events <list|tail>`：只读查询 Protocol 17 事件历史（`list`）或以文本/NDJSON 实时跟踪事件流（`tail`），不触发项目注册或服务自启。
 - `kander server <start|stop|restart|status|import|export|maintain|projects|gc>`：运维分布式 SQLite 看板服务端（`project.sqlite` 与 `events.sqlite`），支持 v1 导入、只读目录导出与离线维护。
 - **自动化与脚本支持**：除裸 `kander`、`web`、`worker` 外全部命令均支持全局 `--json`；全部 32 处单文件输入支持 `-` 从 `stdin` 有界读取；全部 25 个 JSON 输入命令支持无项目绑定的 `--schema` 自发现。
 
@@ -116,9 +115,9 @@ kander
 
 **A:** 停止正在处理该任务卡的 Agent，启动新的 Agent，然后要求它接手并继续推进任务卡 `TASK-ID`（将 `TASK-ID` 替换为具体任务卡 ID 即可）。在终端看板中选中任务卡按 `y` 键可直接复制任务卡 ID。
 
-#### Q: 如何让 Agent 接手整个任务组？
+#### Q: 如何在共享工作树上串联多张任务卡连续交接？
 
-**A:** 复制任务卡 ID，启动 Agent，要求它作为主控接手并推进任务卡 `TASK-ID` 所在的任务组。
+**A:** 在前驱卡的 `spec.md` 中通过 `HANDOFF_TO` 声明唯一后继，再使用 `kander start plan` 预览并用 `kander start authorize` 显式授权自动推进；执行中可通过 `kander start status`、`kander start recover` 和 `kander start report` 查看状态、恢复或读取报告（详见 [线性共享工作树交接契约](docs/handoff-contract.md)）。
 
 #### Q: 如何搞清楚未完成任务的状态？
 
@@ -168,7 +167,8 @@ git clone https://github.com/dualface/ste-zh.git ~/.claude/skills/ste
 - [审查机制与完成门禁](docs/review-disposition-cn.md)
 - [卡片事务与崩溃恢复](docs/card-transactions-cn.md)
 - [终端后端与容器定义](docs/terminal-backend-cn.md)
-- [任务持久化派发协议](docs/durable-dispatch-cn.md)
+- [线性共享工作树交接契约](docs/handoff-contract.md)
+- [任务组与编排退役指南](docs/group-retirement.md)
 - [GitHub Issue 导入与结果协议](docs/github-issue-import-cn.md)
 
 ## 7. 许可

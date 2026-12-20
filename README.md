@@ -10,10 +10,10 @@ Strict rule-driven multi-agent parallel development with built-in independent re
 
 </div>
 
-[![Kander - Kanban Orchestration for Multiple AI Agents](docs/star-please.png)](https://github.com/dualface/kander)
+[![Kander - Multi-Agent Kanban Workflow](docs/star-please.png)](https://github.com/dualface/kander)
 
 > **Born from real engineering**  
-> Kander has been used in production on [QuickTUI](https://quicktui.ai/) since August 2026. Code conflicts, race conditions, and complex bugs have shaped its agent orchestration, independent review, and crash recovery.
+> Kander has been used in production on [QuickTUI](https://quicktui.ai/) since August 2026. Code conflicts, race conditions, and complex bugs have shaped its agent scheduling, independent review, and crash recovery.
 >
 > On 2026-12-14, one Kander v2 server hosted **9 projects** and **4,377 task cards**. The QuickTUI board accounted for **2,877** completions. [Project counts and definitions](docs/production-stats.md#kander-v2-server-snapshot)
 >
@@ -32,7 +32,7 @@ Strict rule-driven multi-agent parallel development with built-in independent re
 - **Independent Review Gates & Combined Mode**: Physical isolation between execution and review with separate (`PMQA` / `Security`) or first-round combined (`review_mode: combined`) review. PMQA catches semantic and state-machine bugs, blocking false-green tests.
 - **Four-Tier Routing & Conflict-Aware Scheduling**: 3-axis card assessment (`DIFFICULTY`, `RISK`, `SCALE`) routes execution across four difficulty tiers, while static Git overlap analysis enforces safe parallel execution.
 - **Terminal, Workspace & Browser UI**: Isolated parallel agent execution via Git Worktrees and `herdr-core` / `herdr` / `luvus` / `tmux` / `dsh` containers, paired with both the terminal kanban (`kander`) and the local browser UI (`kander web`).
-- **Extensible Plugin & Event Architecture**: Declarative Schema v2 Agent plugins with wrapper scripts (`kander agent`), persistent Protocol 11 SQLite event logs (`kander events`), dual-host Webhook and Exec CLI event hooks (`kander hook`), and full CLI `--json`, `-` `stdin`, `--schema`, and HTTP `/api/v1` JSON interfaces.
+- **Extensible Plugin & Event Architecture**: Declarative Schema v2 Agent plugins with wrapper scripts (`kander agent`), persistent Protocol 17 SQLite event logs (`kander events`), dual-host Webhook and Exec CLI event hooks (`kander hook`), and full CLI `--json`, `-` `stdin`, `--schema`, and HTTP `/api/v1` JSON interfaces.
 - **SQLite Distributed Server & Zero-Token GitHub Integration**: `kander server` (`project.sqlite` + `events.sqlite`) and `kander worker` coordinate multi-host execution; GitHub integration reuses local `gh` credentials to browse, import, and sync issues directly from the board.
 
 ## 1. Quick Start
@@ -82,7 +82,6 @@ kander
 | Key               | Description                                                             |
 | ----------------- | ----------------------------------------------------------------------- |
 | `Enter`           | View task details with Vim-style navigation                             |
-| `Space`           | Collapse or expand a task group header                                  |
 | `m`               | Task action menu (start, move, archive)                                 |
 | `g`               | Open GitHub Issues overlay (browse and one-click import)                |
 | `c`               | Open standalone Chat session (quick discussion without creating a card) |
@@ -99,7 +98,7 @@ Further reading: [How to Advance Tasks Efficiently](docs/how-to-advance-tasks-ef
 - `kander doctor`: Check and repair environment dependencies, agent and hook definitions, launchers, services, and rules configuration.
 - `kander agent <list|show|check|migrate>`: Inspect built-in and global Schema v2 agent plugins, export canonical JSON (`show [--builtin] <name>`), validate definitions and probe discovery (`check [--probe-discovery] <name>`), or migrate legacy `config.json` agent entries (`migrate`).
 - `kander hook <list|show|check|test|deliveries|retry|replay|reload>`: Manage event-driven Webhook and Exec CLI hooks across `kander server` and `kander worker`, inspect deliveries, dry-run/fire tests (`test --event-file -` / `--schema`), and replay historical events.
-- `kander events <list|tail>`: Query Protocol 11 historical events (`list`) or stream live events as text or NDJSON (`tail`) without triggering project registration or service startup.
+- `kander events <list|tail>`: Query Protocol 17 historical events (`list`) or stream live events as text or NDJSON (`tail`) without triggering project registration or service startup.
 - `kander server <start|stop|restart|status|import|export|maintain|projects|gc>`: Operate the distributed SQLite board server (`project.sqlite` and `events.sqlite`), import v1 boards, export read-only snapshots, and run offline maintenance.
 - **Automation & Scripting**: Every command (except bare `kander`, `web`, and `worker`) supports global `--json` output; all 32 single-file CLI inputs accept `-` for bounded `stdin`; and all 25 JSON-input commands support board-free `--schema` self-discovery.
 
@@ -115,9 +114,9 @@ On the terminal board, press `g` to open the GitHub issue list in an overlay.
 
 **A:** Stop the agent currently working on the card, launch a new agent, and prompt it to take over and continue task card `TASK-ID` (replace `TASK-ID` with the actual card ID). In the terminal kanban board, select the card and press `y` to copy its task ID.
 
-#### Q: How do I instruct an Agent to take over an entire task group?
+#### Q: How do I chain dependent cards on a shared worktree?
 
-**A:** Copy the task card ID, launch an agent, and instruct it to act as the coordinator to take over and advance the task group containing `TASK-ID`.
+**A:** Link cards linearly with `HANDOFF_TO` in `spec.md`, then preview and explicitly authorize the chain with `kander start plan` and `kander start authorize`. Track progress, recover, or inspect the final report with `kander start status`, `kander start recover`, and `kander start report` (see [Linear Worktree Handoff Contract](docs/handoff-contract.md)).
 
 #### Q: How do I check the progress and status of unfinished tasks?
 
@@ -134,7 +133,8 @@ On the terminal board, press `g` to open the GitHub issue list in an overlay.
 - [Review Disposition & Completion Gate](docs/review-disposition.md)
 - [Card Transactions & Crash Recovery](docs/card-transactions.md)
 - [Terminal Backends & Container Definitions](docs/terminal-backend.md)
-- [Durable Dispatch Protocol](docs/durable-dispatch.md)
+- [Linear Worktree Handoff Contract](docs/handoff-contract.md)
+- [Retiring Task Groups & Orchestration](docs/group-retirement.md)
 - [GitHub Issue Import & Result Protocol](docs/github-issue-import.md)
 
 ## 6. License

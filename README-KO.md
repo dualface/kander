@@ -33,7 +33,7 @@ Kander는 여러 에이전트가 규칙에 따라 병렬로 개발할 수 있게
 - **독립 리뷰 게이트 및 통합 리뷰 모드**. 구현과 리뷰를 물리적으로 분리하며, 역할별 분리 리뷰(`PMQA` / `Security`)와 1라운드 통합 리뷰(`review_mode: combined`)를 모두 지원합니다. PMQA는 논리·상태 전이 결함과 형식적인 통과(false-green) 테스트를 차단합니다.
 - **4단계 난이도 라우팅 및 충돌 인식 스케줄링**. 3축 카드 평가(`DIFFICULTY`, `RISK`, `SCALE`)로 4개 난이도 단계별 실행 에이전트를 배정하고, Git 브랜치·파일 겹침을 정적 분석해 안전한 병렬 작업을 조정합니다.
 - **터미널·작업 공간 격리 및 로컬 Web UI**. Git 워크트리와 `herdr-core` / `herdr` / `luvus` / `tmux` / `dsh` 컨테이너로 에이전트를 격리 실행하며, 터미널 칸반(`kander`)과 로컬 브라우저 UI(`kander web`)를 함께 제공합니다.
-- **확장 가능한 플러그인 및 이벤트 아키텍처**. 선언형 Schema v2 에이전트 플러그인과 래퍼 스크립트(`kander agent`), 영구 Protocol 11 SQLite 이벤트 로그(`kander events`), 서버·워커 양쪽에서 동작하는 Webhook 및 Exec CLI 훅(`kander hook`), 그리고 CLI `--json` / `-` `stdin` / `--schema`와 HTTP `/api/v1` JSON API를 제공합니다.
+- **확장 가능한 플러그인 및 이벤트 아키텍처**. 선언형 Schema v2 에이전트 플러그인과 래퍼 스크립트(`kander agent`), 영구 Protocol 17 SQLite 이벤트 로그(`kander events`), 서버·워커 양쪽에서 동작하는 Webhook 및 Exec CLI 훅(`kander hook`), 그리고 CLI `--json` / `-` `stdin` / `--schema`와 HTTP `/api/v1` JSON API를 제공합니다.
 - **SQLite 분산 서버 및 토큰 없는 GitHub 연동**. `kander server`(`project.sqlite` + `events.sqlite`)와 `kander worker`가 멀티 호스트 작업을 조율하며, 기존 `gh` 인증을 그대로 활용해 이슈를 조회·가져오기·동기화합니다.
 
 ## 1. 빠른 시작
@@ -81,7 +81,6 @@ kander
 | 키 | 기능 |
 | --- | --- |
 | `Enter` | 카드 상세 보기 및 Vim 방식으로 탐색 |
-| `Space` | 작업 그룹 헤더 접기/펼치기 |
 | `m` | 카드 메뉴 열기(시작, 이동, 보관) |
 | `g` | GitHub 이슈 목록 열기 및 가져오기 |
 | `c` | 카드를 만들지 않고 별도의 대화 세션 열기 |
@@ -98,7 +97,7 @@ kander
 - `kander doctor`로 의존성, 에이전트·훅 정의, 실행기, 서비스 및 규칙 설정을 점검하고 복구합니다.
 - `kander agent <list|show|check|migrate>`로 내장 및 전역 Schema v2 에이전트 플러그인을 조회(`list`), 출력(`show [--builtin] <name>`), 검증 및 탐색 프로브 실행(`check [--probe-discovery] <name>`), 기존 `config.json` 설정 마이그레이션(`migrate`)합니다.
 - `kander hook <list|show|check|test|deliveries|retry|replay|reload>`로 `kander server`와 `kander worker`의 이벤트 기반 Webhook·Exec CLI 훅을 관리하고, 전달 이력 조회·드라이런/실전 테스트(`test --event-file -`, `--schema`)·과거 이벤트 재처리를 수행합니다.
-- `kander events <list|tail>`로 프로젝트 등록이나 서비스 자동 시작 없이 Protocol 11 과거 이벤트를 조회(`list`)하거나 실시간 이벤트를 텍스트·NDJSON으로 스트리밍(`tail`)합니다.
+- `kander events <list|tail>`로 프로젝트 등록이나 서비스 자동 시작 없이 Protocol 17 과거 이벤트를 조회(`list`)하거나 실시간 이벤트를 텍스트·NDJSON으로 스트리밍(`tail`)합니다.
 - `kander server <start|stop|restart|status|import|export|maintain|projects|gc>`로 분산 SQLite 보드 서버(`project.sqlite`, `events.sqlite`)를 운영하고 v1 가져오기, 읽기 전용 내보내기, 오프라인 유지보수를 실행합니다.
 - **자동화 및 스크립트 지원**: 기본 `kander`, `web`, `worker`를 제외한 모든 명령이 전역 `--json` 출력을 지원합니다. 32개 단일 파일 입력 인자 모두 `-`로 제한된 `stdin` 읽기를 지원하며, 25개 JSON 입력 명령 모두 프로젝트 바인딩 없이 `--schema` 스키마 조회를 제공합니다.
 
@@ -114,9 +113,9 @@ GitHub 저장소를 연결하려면 [GitHub CLI](https://cli.github.com/)가 필
 
 보드에서 카드를 선택하고 `y`로 ID를 복사합니다. 작업 중인 에이전트를 중지하고 새 에이전트에게 “작업 카드 `TASK-ID`를 인계받아 계속 진행해 줘”라고 요청하세요. `TASK-ID` 자리에 복사한 ID를 넣습니다.
 
-#### 작업 그룹 전체를 넘기려면 어떻게 하나요?
+#### 공유 워크트리에서 여러 카드를 순차 인계하려면 어떻게 하나요?
 
-그룹에 속한 카드의 ID를 복사하고 새 에이전트에게 “조정자 역할로 `TASK-ID`가 속한 그룹을 인계받아 진행해 줘”라고 요청하세요.
+선행 카드의 `spec.md`에 `HANDOFF_TO`로 다음 카드 ID를 지정한 뒤 `kander start plan`으로 계획을 확인하고 `kander start authorize`로 실행을 명시적으로 승인합니다. 상태 확인, 복구, 최종 보고서 조회는 `kander start status`, `kander start recover`, `kander start report`를 사용하세요(자세한 내용은 [선형 공유 워크트리 인계 계약](docs/handoff-contract.md) 참고).
 
 #### 끝나지 않은 작업의 진행 상황은 어떻게 확인하나요?
 
@@ -135,7 +134,8 @@ Kander 규칙을 읽은 에이전트에게 미완료 카드의 현재 상태와 
 - [리뷰 의견 처리와 완료 조건](docs/review-disposition.md)
 - [카드 트랜잭션과 장애 복구](docs/card-transactions.md)
 - [터미널 백엔드와 컨테이너 정의](docs/terminal-backend.md)
-- [작업 지시의 영속성과 복구](docs/durable-dispatch.md)
+- [선형 공유 워크트리 인계 계약](docs/handoff-contract.md)
+- [작업 그룹 및 오케스트레이션 종료 절차](docs/group-retirement.md)
 - [GitHub 이슈 가져오기 및 결과 처리](docs/github-issue-import.md)
 
 ## 6. 라이선스

@@ -32,7 +32,7 @@
 - **独立レビューゲートと統合レビューモード**：実装とレビューを物理分離。個別（`PMQA` / `Security`）に加え初回統合レビュー（`review_mode: combined`）に対応し、PMQA が仕様不整合やステートマシン欠陥、誤ったテスト通過（false-green）を阻止。
 - **4 段階難易度ルーティングとコンフリクト検知**：3 軸評価（`DIFFICULTY` / `RISK` / `SCALE`）に基づく 4 段階の実行ルーティングと Git ブランチ重複の静的解析で安全な並行実行を実現。
 - **端末・ワークスペース分離とローカル Web UI**：Git Worktree と `herdr-core` / `herdr` / `luvus` / `tmux` / `dsh` による並行分離に加え、ターミナルカンバン（`kander`）とローカルブラウザ UI（`kander web`）の両方を提供。
-- **拡張可能なプラグイン・イベント基盤**：宣言的 Schema v2 Agent プラグインとラッパースクリプト（`kander agent`）、永続 Protocol 11 SQLite イベントログ（`kander events`）、サーバー/ワーカー両対応の Webhook・Exec CLI フック（`kander hook`）、CLI の `--json` / `-` `stdin` / `--schema` および HTTP `/api/v1` JSON API を完備。
+- **拡張可能なプラグイン・イベント基盤**：宣言的 Schema v2 Agent プラグインとラッパースクリプト（`kander agent`）、永続 Protocol 17 SQLite イベントログ（`kander events`）、サーバー/ワーカー両対応の Webhook・Exec CLI フック（`kander hook`）、CLI の `--json` / `-` `stdin` / `--schema` および HTTP `/api/v1` JSON API を完備。
 - **SQLite 分散サーバーと設定不要の GitHub 連携**：`kander server`（`project.sqlite` + `events.sqlite`）と `kander worker` が複数ホストの実行を調停し、ローカル `gh` 認証で Issue の閲覧・取り込み・進捗同期に対応。
 
 ## 1. クイックスタート
@@ -82,7 +82,6 @@ kander
 | キー              | 説明                                                     |
 | ----------------- | -------------------------------------------------------- |
 | `Enter`           | タスク詳細の表示（Vim スタイルの移動に対応）             |
-| `Space`           | タスクグループ見出しの折りたたみ／展開                   |
 | `m`               | タスク操作メニュー（開始、移動、アーカイブ）             |
 | `g`               | GitHub Issues オーバーレイ（閲覧・ワンクリック取り込み） |
 | `c`               | 独立した Chat セッション起動（タスク化前の簡易相談）     |
@@ -99,7 +98,7 @@ kander
 - `kander doctor`：環境依存、Agent・Hook 定義、ランチャー、サービス、ルール設定の診断と修復。
 - `kander agent <list|show|check|migrate>`：組み込みおよびグローバルの Schema v2 Agent 定義の一覧表示、正規 JSON の出力（`show [--builtin] <name>`）、検証と任意の検出プローブ（`check [--probe-discovery] <name>`）、旧 `config.json` 設定の移行（`migrate`）。
 - `kander hook <list|show|check|test|deliveries|retry|replay|reload>`：`kander server` / `kander worker` のイベント駆動 Webhook・Exec CLI フックを管理し、配信履歴の確認、テスト実行（`test --event-file -` / `--schema` 対応）、過去イベントの再送を行う。
-- `kander events <list|tail>`：Protocol 11 の過去イベント検索（`list`）およびライブイベントのテキスト／NDJSON ストリーミング（`tail`）を、プロジェクト登録やサービス自動起動なしで読み取り専用実行。
+- `kander events <list|tail>`：Protocol 17 の過去イベント検索（`list`）およびライブイベントのテキスト／NDJSON ストリーミング（`tail`）を、プロジェクト登録やサービス自動起動なしで読み取り専用実行。
 - `kander server <start|stop|restart|status|import|export|maintain|projects|gc>`：分散 SQLite ボードサーバー（`project.sqlite` / `events.sqlite`）の運用、v1 取り込み、読み取り専用エクスポート、オフライン保守。
 - **自動化とスクリプト連携**：単体 `kander`、`web`、`worker` を除く全コマンドがグローバル `--json` 出力に対応。32 箇所の単一ファイル入力すべてで `-` による有界 `stdin` をサポートし、25 個の JSON 入力コマンドすべてがプロジェクト未バインドで使える `--schema` 自己記述を提供。
 
@@ -115,9 +114,9 @@ kander
 
 **A:** 現在そのタスクカードを処理している Agent を停止し、新しい Agent を起動して「タスクカード `TASK-ID` を引き継いで進めてください」と指示します（`TASK-ID` を実際のタスク ID に置き換えてください）。ターミナルカンバンでカードを選択して `y` キーを押すと、タスク ID をコピーできます。
 
-#### Q: Agent にタスクグループ全体を引き継がせるにはどうすればよいですか？
+#### Q: 共有ワークツリー上で複数のタスクカードを連続して引き継ぐにはどうすればよいですか？
 
-**A:** タスクカード ID をコピーし、Agent を起動して「タスクカード `TASK-ID` が属するタスクグループの進行役（主控）として引き継ぎ、進めてください」と指示します。
+**A:** 先行カードの `spec.md` に `HANDOFF_TO` で後続カード ID を指定し、`kander start plan` で計画を確認したうえで `kander start authorize` により明示的に認可します。進行確認・復旧・最終レポート参照は `kander start status` / `kander start recover` / `kander start report` を使用します（詳細は [線形共有ワークツリー引き継ぎ契約](docs/handoff-contract.md) を参照）。
 
 #### Q: 未完了タスクの進捗状況を確認するにはどうすればよいですか？
 
@@ -136,7 +135,8 @@ kander
 - [レビュー機構と完了ゲート](docs/review-disposition-ja.md)
 - [カードトランザクションと障害復旧](docs/card-transactions-ja.md)
 - [ターミナルバックエンドとコンテナ定義](docs/terminal-backend-ja.md)
-- [タスク永続化ディスパッチプロトコル](docs/durable-dispatch-ja.md)
+- [線形共有ワークツリー引き継ぎ契約](docs/handoff-contract.md)
+- [タスクグループとオーケストレーションの廃止手順](docs/group-retirement.md)
 - [GitHub Issue 取り込みと結果プロトコル](docs/github-issue-import-ja.md)
 
 ## 6. ライセンス
