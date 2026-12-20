@@ -152,8 +152,8 @@ func (p *project) checkAndBindHandoffBaselineTx(tx *board.Tx, taskID, commit str
 		return nil
 	}
 	if chain.Role == board.HandoffRoleHead {
-		if chain.Freeze.HeadBaseCommit != "" && chain.Freeze.HeadBaseCommit != commit {
-			return apiError(api.CodeHandoffConflict, "baseline commit "+commit+" conflicts with frozen handoff head_base_commit "+chain.Freeze.HeadBaseCommit)
+		if err := checkFrozenHeadBaseCommit(chain, commit); err != nil {
+			return err
 		}
 		if chain.Freeze.HeadBaseCommit == "" {
 			return tx.UpdateChainFreezeWorktree(chain.Members, commit, "")

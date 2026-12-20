@@ -662,12 +662,25 @@ func (p *project) validateAuthorizationForTaskTx(r *board.ReadTx, authID string,
 	return auth, nil
 }
 
+func checkFrozenHeadBaseCommit(chain board.HandoffChainView, baseCommit string) error {
+	if chain.Freeze != nil && chain.Freeze.HeadBaseCommit != "" && baseCommit != "" && baseCommit != chain.Freeze.HeadBaseCommit {
+		return apiError(api.CodeHandoffConflict, "baseline commit "+baseCommit+" conflicts with frozen handoff head_base_commit "+chain.Freeze.HeadBaseCommit)
+	}
+	return nil
+}
+
 func (p *project) checkChainExternalPrerequisitesTx(r *board.ReadTx, snap board.Snapshot, chain board.HandoffChainView, snapshot *api.BranchSnapshot, attest *api.PrerequisiteAttestation) (bool, string, error) {
-	if len(chain.ExternalPrerequisites) == 0 {
+	optionalBase := func() (bool, string, error) {
 		if attest != nil && api.CommitSHA(attest.BaseCommit) {
+			if err := checkFrozenHeadBaseCommit(chain, attest.BaseCommit); err != nil {
+				return false, "", err
+			}
 			return false, attest.BaseCommit, nil
 		}
 		return false, "", nil
+	}
+	if len(chain.ExternalPrerequisites) == 0 {
+		return optionalBase()
 	}
 	var deliveryPrereqs []string
 	for _, prereqID := range chain.ExternalPrerequisites {
@@ -697,10 +710,7 @@ func (p *project) checkChainExternalPrerequisitesTx(r *board.ReadTx, snap board.
 		}
 	}
 	if len(deliveryPrereqs) == 0 {
-		if attest != nil && api.CommitSHA(attest.BaseCommit) {
-			return false, attest.BaseCommit, nil
-		}
-		return false, "", nil
+		return optionalBase()
 	}
 	expectedTarget := chain.IntegrationTarget
 	if expectedTarget == "" {
@@ -716,6 +726,9 @@ func (p *project) checkChainExternalPrerequisitesTx(r *board.ReadTx, snap board.
 			targetLabel = "mainline"
 		}
 		return true, "", apiError(api.CodeBoardRejected, config.Text("board.task_prerequisite_attestation_required", snap.Entry.TaskID, targetLabel, snap.Revision))
+	}
+	if err := checkFrozenHeadBaseCommit(chain, attest.BaseCommit); err != nil {
+		return true, "", err
 	}
 	return true, attest.BaseCommit, nil
 }

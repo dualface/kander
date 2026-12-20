@@ -928,3 +928,51 @@ func TestHandoffDowngradedHostBlocksFailAndClaimAndAuthParamsWithManualOrder(t *
 	testassert.NoErr(t, err)
 	testassert.Eq(t, manualGrant.Claim.Owner, "codex")
 }
+
+func TestHandoffHeadReclaimRejectsConflictingBaseAndAllowsFrozenBase(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	ctx := t.Context()
+	p := f.project("host-reclaim-base")
+
+	ext := completeDeliveredExternalPrereq(t, f, p, "host-reclaim-base", "reclaim-ext")
+	tail := makeHandoffTodo(t, p, "reclaim-tail", func(s string) string {
+		return setSpecPrereqs(setSpecField(s, board.FieldIntegrationTarget, "v2"), ext.TaskID)
+	})
+	head := makeHandoffTodo(t, p, "reclaim-head", func(s string) string {
+		return setSpecField(setSpecField(s, board.FieldIntegrationTarget, "v2"), board.FieldHandoffTo, tail.TaskID)
+	})
+
+	grant1, err := claimHeadWithBase(t, p, head.TaskID, "host-reclaim-base", "exec-reclaim-1", head.Revision, handoffBaseSHA1, []string{ext.TaskID}, "")
+	testassert.NoErr(t, err)
+	claim1 := claimOfGrant(grant1)
+	_, err = p.Execution(ctx, "", head.TaskID, api.ExecutionUpdate{Action: api.ExecutionRollback, Reason: "launch failed"}, claim1)
+	testassert.NoErr(t, err)
+
+	beforeHead, err := p.Show(ctx, head.TaskID)
+	testassert.NoErr(t, err)
+	testassert.Eq(t, beforeHead.State, "todo")
+	testassert.True(t, beforeHead.Revision > head.Revision)
+	beforeHeadFreeze := mustMemberFreeze(t, p, head.TaskID)
+	beforeTailFreeze := mustMemberFreeze(t, p, tail.TaskID)
+	testassert.Eq(t, beforeHeadFreeze.HeadBaseCommit, handoffBaseSHA1)
+	testassert.Eq(t, beforeTailFreeze.HeadBaseCommit, handoffBaseSHA1)
+
+	_, err = claimHeadWithBase(t, p, head.TaskID, "host-reclaim-base", "exec-reclaim-conflict-b", beforeHead.Revision, handoffBaseSHA2, []string{ext.TaskID}, "")
+	expectCode(t, err, api.CodeHandoffConflict)
+
+	afterHead, err := p.Show(ctx, head.TaskID)
+	testassert.NoErr(t, err)
+	testassert.Eq(t, afterHead.State, "todo")
+	testassert.Eq(t, afterHead.Revision, beforeHead.Revision)
+	testassert.True(t, afterHead.Claim != nil && afterHead.Claim.Status == api.ClaimReleased && afterHead.Claim.Generation == grant1.Claim.Generation)
+	testassert.DeepEq(t, mustMemberFreeze(t, p, head.TaskID), beforeHeadFreeze)
+	testassert.DeepEq(t, mustMemberFreeze(t, p, tail.TaskID), beforeTailFreeze)
+
+	grant2, err := claimHeadWithBase(t, p, head.TaskID, "host-reclaim-base", "exec-reclaim-match-a", beforeHead.Revision, handoffBaseSHA1, []string{ext.TaskID}, "")
+	testassert.NoErr(t, err)
+	testassert.Eq(t, grant2.Task.State, "working")
+	testassert.Eq(t, grant2.Claim.Generation, grant1.Claim.Generation+1)
+	testassert.Eq(t, mustMemberFreeze(t, p, head.TaskID).HeadBaseCommit, handoffBaseSHA1)
+	testassert.Eq(t, mustMemberFreeze(t, p, tail.TaskID).HeadBaseCommit, handoffBaseSHA1)
+}

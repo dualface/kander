@@ -1,8 +1,11 @@
 package launch
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -10,8 +13,10 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
@@ -24,11 +29,12 @@ import (
 )
 
 type startBaseFixture struct {
-	cfg     *config.Config
-	session *remote.Session
-	bare    string
-	cwd     string
-	commits map[string]string
+	cfg      *config.Config
+	session  *remote.Session
+	bare     string
+	cwd      string
+	fakeRoot string
+	commits  map[string]string
 }
 
 func newStartBaseFixture(t *testing.T) startBaseFixture {
@@ -41,10 +47,10 @@ func newStartBaseFixture(t *testing.T) startBaseFixture {
 	}
 	bare := filepath.Join(t.TempDir(), "common.git")
 	lifecycleGit(t, source, "clone", "--bare", source, bare)
-	cfg, session, _, _, _ := remoteLifecycleFixture(t, "start-base-unused", bare)
+	cfg, session, _, _, fakeRoot := remoteLifecycleFixture(t, "start-base-unused", bare)
 	cwd, err := os.Getwd()
 	testassert.NoErr(t, err)
-	return startBaseFixture{cfg: cfg, session: session, bare: bare, cwd: cwd, commits: commits}
+	return startBaseFixture{cfg: cfg, session: session, bare: bare, cwd: cwd, fakeRoot: fakeRoot, commits: commits}
 }
 
 func startBaseCommit(t *testing.T, repo, parent, message string) string {
@@ -324,4 +330,263 @@ func TestNativeResumeFlushFailureBeforeHandoff(t *testing.T) {
 	testassert.Eq(t, RunResumeRemote(args), 0, "pending decision could not be retried")
 	current, err = session.Project.Show(t.Context(), task.TaskID)
 	testassert.False(t, err != nil || current.Claim.Generation != before.Generation+1, "retry: %+v %v", current.Claim, err)
+}
+
+type claimCaptureTransport struct {
+	next      http.RoundTripper
+	mu        sync.Mutex
+	claims    []api.ClaimRequest
+	onClaim   func(call int, req api.ClaimRequest)
+}
+
+func (c *claimCaptureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/claim") && r.Body != nil {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		var req api.ClaimRequest
+		if json.Unmarshal(body, &req) == nil {
+			c.mu.Lock()
+			c.claims = append(c.claims, req)
+			n := len(c.claims)
+			cb := c.onClaim
+			c.mu.Unlock()
+			if cb != nil {
+				cb(n, req)
+			}
+		}
+	}
+	return c.next.RoundTrip(r)
+}
+
+func captureClaims(t *testing.T, onClaim func(int, api.ClaimRequest)) *claimCaptureTransport {
+	t.Helper()
+	saved := http.DefaultTransport
+	tr := &claimCaptureTransport{next: saved, onClaim: onClaim}
+	http.DefaultTransport = tr
+	t.Cleanup(func() { http.DefaultTransport = saved })
+	return tr
+}
+
+func (f startBaseFixture) deliverPrerequisiteOnV2(t *testing.T, slug string) (api.Task, string) {
+	t.Helper()
+	ctx := t.Context()
+	prereq := f.todo(t, slug, "- INTEGRATION_TARGET: v2")
+	f.start(t, prereq.TaskID, f.commits["v2"])
+	wt := f.worktree(t, prereq.TaskID)
+	cred, ok, err := f.session.Credential(prereq.TaskID)
+	testassert.NoErr(t, err)
+	testassert.True(t, ok)
+	own := cred.Claim()
+	shown, err := f.session.Project.Show(ctx, prereq.TaskID)
+	testassert.NoErr(t, err)
+	text := strings.ReplaceAll(shown.Text, "- [ ]", "- [x]")
+	text = strings.Replace(text, "## SUMMARY\n", "## SUMMARY\n\nCompleted.\n", 1)
+	_, err = f.session.Project.PutDocument(ctx, "", prereq.TaskID, api.Document{Path: "spec.md", Text: text, ExpectedRevision: shown.Revision}, own)
+	testassert.NoErr(t, err)
+	_, err = f.session.Client.Project(f.session.Info.ID).RecordResiduals(ctx, "", prereq.TaskID, api.ResidualRecord{None: true}, own)
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, os.WriteFile(filepath.Join(wt, slug+".txt"), []byte(slug), 0o600))
+	lifecycleGit(t, wt, "add", slug+".txt")
+	lifecycleGit(t, wt, "-c", "user.name=Agent", "-c", "user.email=test@example.invalid", "commit", "-m", "Deliver "+slug)
+	commit := lifecycleGit(t, wt, "rev-parse", "HEAD")
+	_, err = f.session.PublishCommit(ctx, wt, prereq.TaskID, commit, cred)
+	testassert.NoErr(t, err)
+	_, err = f.session.Project.Move(ctx, "", prereq.TaskID, api.Move{State: "review", DeliveryCommit: commit}, own)
+	testassert.NoErr(t, err)
+	plan := board.ReviewPlan{
+		Schema: 1, PlanID: "plan-" + prereq.TaskID, Sealed: true, Author: "claude", Basis: "fixture",
+		CWD: "project:" + f.session.Info.ID, ReportLanguage: "en", TaskIDs: []string{prereq.TaskID},
+		PolicyRevision: f.session.PolicyRevision(),
+		Batches: []board.ReviewPlanBatch{{
+			BatchID: "batch-" + prereq.TaskID, TaskIDs: []string{prereq.TaskID},
+			Base: f.commits["v2"], TargetCommit: commit,
+			Requirements: map[string]string{"PMQA": "N/A: fixture", "Security": "N/A: fixture"},
+		}},
+	}
+	_, err = f.session.Project.ReviewPlan(ctx, "", plan, own)
+	testassert.NoErr(t, err)
+	raw, err := f.session.Project.ReviewBatchView(ctx, "batch-"+prereq.TaskID)
+	testassert.NoErr(t, err)
+	var view board.ReviewBatchView
+	testassert.NoErr(t, json.Unmarshal(raw, &view))
+	req := board.ReviewCloseRequest{BatchID: view.Batch.BatchID, ExpectedRevision: view.Batch.Revision, ViewHash: board.ReviewViewDigest(view), Author: "claude", Roles: map[string]board.ReviewRoleConclusion{}}
+	edges, _, err := board.ReviewClosureEdges(view, req)
+	testassert.NoErr(t, err)
+	_, err = f.session.Project.ReviewClose(ctx, "", map[string]any{"request": req, "evidence": board.ReviewGitEvidence{CWD: plan.CWD, Head: commit, VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano), Edges: edges}}, own)
+	testassert.NoErr(t, err)
+	_, err = f.session.Integrate(ctx, wt, remote.IntegrationOptions{OperationID: "integrate-" + prereq.TaskID, Purpose: "deliver", TargetRef: "refs/heads/v2", Commit: commit, TaskID: prereq.TaskID, Decision: "deliver"})
+	testassert.NoErr(t, err)
+	done, err := f.session.MoveTask(ctx, prereq.TaskID, api.Move{State: "done", Result: "completed"})
+	testassert.NoErr(t, err)
+	return done, lifecycleGit(t, f.bare, "rev-parse", "refs/heads/v2")
+}
+
+func (f startBaseFixture) todoWithPrereq(t *testing.T, slug, prereqID string, extraHeader ...string) api.Task {
+	t.Helper()
+	ctx := t.Context()
+	card := f.todo(t, slug, append([]string{"- INTEGRATION_TARGET: v2"}, extraHeader...)...)
+	text := strings.Replace(card.Text, "## DISCUSSION\n", "## DISCUSSION\n\n```text\nPREREQUISITES: "+prereqID+"\n```\n", 1)
+	card, err := f.session.Project.PutDocument(ctx, "", card.TaskID, api.Document{Path: "spec.md", Text: text, ExpectedRevision: card.Revision, ContractDecision: "DEC-PREREQ"}, nil)
+	testassert.NoErr(t, err)
+	return card
+}
+
+func (f startBaseFixture) acceptOrderFor(t *testing.T, task api.Task, prereqID, baseCommit string) api.StartOrder {
+	t.Helper()
+	ctx := t.Context()
+	hostName := "start-base-host"
+	_, err := f.session.Client.Heartbeat(ctx, api.HostHeartbeat{
+		ClientID:      f.session.Client.ClientID(),
+		Name:          hostName,
+		WorkerID:      "worker-start-base",
+		Version:       "test",
+		Accepting:     true,
+		OrderProtocol: api.StartOrderProtocol,
+		Projects:      []api.HostProject{{Project: f.session.Info.Name, Agents: []string{"claude"}, Launchers: []string{"tmux"}}},
+	}, 0)
+	testassert.NoErr(t, err)
+	var attest *api.PrerequisiteAttestation
+	if prereqID != "" {
+		attest = &api.PrerequisiteAttestation{TaskRevision: task.Revision, TargetBranch: "v2", BaseCommit: baseCommit, VerifiedIDs: []string{prereqID}}
+	}
+	order, err := f.session.Project.CreateStartOrder(ctx, "", api.NewStartOrder{
+		TaskID: task.TaskID, Host: hostName, Agent: "claude", Launcher: "tmux", PrerequisiteCheck: attest,
+	})
+	testassert.NoErr(t, err)
+	accepted, err := f.session.Project.AcceptStartOrder(ctx, "", order.ID)
+	testassert.NoErr(t, err)
+	return accepted
+}
+
+func TestRemoteStartBaseConsistencyWithAndWithoutOrder(t *testing.T) {
+	skipOnWindows(t)
+	for _, withOrder := range []bool{false, true} {
+		name := "no-order"
+		if withOrder {
+			name = "with-order"
+		}
+		t.Run(name+"/consistent", func(t *testing.T) {
+			f := newStartBaseFixture(t)
+			prereq, baseA := f.deliverPrerequisiteOnV2(t, "base-ok-prereq")
+			dep := f.todoWithPrereq(t, "base-ok-dep", prereq.TaskID)
+			orderID := ""
+			if withOrder {
+				orderID = f.acceptOrderFor(t, dep, prereq.TaskID, baseA).ID
+			}
+			captured := captureClaims(t, nil)
+			wt := f.worktree(t, dep.TaskID)
+			t.Setenv("KANBAN_LAUNCH_CWD", wt)
+			_, err := launchRemote(remoteLaunchInput{Agent: "claude", Launcher: "tmux", TaskID: dep.TaskID, StartOrder: orderID})
+			testassert.NoErr(t, err)
+			testassert.Eq(t, len(captured.claims), 1)
+			testassert.NotNil(t, captured.claims[0].PrerequisiteCheck)
+			testassert.Eq(t, captured.claims[0].PrerequisiteCheck.BaseCommit, baseA)
+			testassert.Eq(t, lifecycleGit(t, wt, "rev-parse", "HEAD"), baseA)
+			cred, found, err := f.session.Credential(dep.TaskID)
+			testassert.NoErr(t, err)
+			testassert.True(t, found)
+			testassert.Eq(t, cred.BaseCommit, baseA)
+			view, err := f.session.Project.Show(t.Context(), dep.TaskID)
+			testassert.NoErr(t, err)
+			testassert.True(t, view.Delivery != nil && view.Delivery.Purpose == "baseline" && view.Delivery.Commit == baseA)
+			if withOrder {
+				order, err := f.session.Project.StartOrder(t.Context(), orderID)
+				testassert.NoErr(t, err)
+				testassert.Eq(t, order.State, api.StartOrderStarted)
+			}
+		})
+
+		t.Run(name+"/branch-moved-before-resolve", func(t *testing.T) {
+			f := newStartBaseFixture(t)
+			prereq, baseA := f.deliverPrerequisiteOnV2(t, "base-move-prereq")
+			dep := f.todoWithPrereq(t, "base-move-dep", prereq.TaskID)
+			orderID := ""
+			if withOrder {
+				orderID = f.acceptOrderFor(t, dep, prereq.TaskID, baseA).ID
+			}
+			baseB := startBaseCommit(t, f.bare, baseA, "advance v2 to B")
+			prevResolve := resolveStartBaseFn
+			t.Cleanup(func() { resolveStartBaseFn = prevResolve })
+			resolveStartBaseFn = func(ctx context.Context, session *remote.Session, cwd, branch string) (string, error) {
+				lifecycleGit(t, f.bare, "update-ref", "refs/heads/v2", baseB)
+				return prevResolve(ctx, session, cwd, branch)
+			}
+			captured := captureClaims(t, nil)
+			t.Setenv("KANBAN_LAUNCH_CWD", f.worktree(t, dep.TaskID))
+			res, err := launchRemote(remoteLaunchInput{Agent: "claude", Launcher: "tmux", TaskID: dep.TaskID, StartOrder: orderID})
+			testassert.True(t, api.IsCode(err, api.CodeRevisionConflict), "want revision_conflict, got %v", err)
+			testassert.Eq(t, len(captured.claims), 0)
+			testassert.True(t, res.Outcome.Container == "" && res.Outcome.Pane == "" && res.Outcome.Process == nil)
+			if raw, readErr := os.ReadFile(filepath.Join(f.fakeRoot, "tmux.log")); readErr == nil {
+				testassert.False(t, strings.Contains(string(raw), dep.TaskID), "executor launched on conflict: %s", string(raw))
+			}
+			f.refused(t, dep.TaskID, err, "")
+			if withOrder {
+				order, err := f.session.Project.StartOrder(t.Context(), orderID)
+				testassert.NoErr(t, err)
+				testassert.Eq(t, order.State, api.StartOrderAccepted)
+				testassert.Eq(t, order.Generation, uint64(0))
+			}
+		})
+
+		t.Run(name+"/branch-moved-on-policy-stale-retry", func(t *testing.T) {
+			f := newStartBaseFixture(t)
+			prereq, baseA := f.deliverPrerequisiteOnV2(t, "base-stale-prereq")
+			dep := f.todoWithPrereq(t, "base-stale-dep", prereq.TaskID)
+			orderID := ""
+			if withOrder {
+				orderID = f.acceptOrderFor(t, dep, prereq.TaskID, baseA).ID
+			}
+			baseB := startBaseCommit(t, f.bare, baseA, "advance v2 on stale retry")
+			captured := captureClaims(t, func(call int, _ api.ClaimRequest) {
+				if call != 1 {
+					return
+				}
+				next := config.Clone(f.cfg)
+				next.ReviewStages["small"]["PMQA"] = "required"
+				putTestPolicy(t, f.session, next)
+				lifecycleGit(t, f.bare, "update-ref", "refs/heads/v2", baseB)
+			})
+			t.Setenv("KANBAN_LAUNCH_CWD", f.worktree(t, dep.TaskID))
+			res, err := launchRemote(remoteLaunchInput{Agent: "claude", Launcher: "tmux", TaskID: dep.TaskID, StartOrder: orderID})
+			testassert.True(t, api.IsCode(err, api.CodeRevisionConflict), "want revision_conflict, got %v", err)
+			testassert.Eq(t, len(captured.claims), 1)
+			testassert.True(t, res.Outcome.Container == "" && res.Outcome.Pane == "" && res.Outcome.Process == nil)
+			if raw, readErr := os.ReadFile(filepath.Join(f.fakeRoot, "tmux.log")); readErr == nil {
+				testassert.False(t, strings.Contains(string(raw), dep.TaskID), "executor launched on stale retry conflict: %s", string(raw))
+			}
+			f.refused(t, dep.TaskID, err, "")
+			if withOrder {
+				order, err := f.session.Project.StartOrder(t.Context(), orderID)
+				testassert.NoErr(t, err)
+				testassert.Eq(t, order.State, api.StartOrderAccepted)
+				testassert.Eq(t, order.Generation, uint64(0))
+			}
+		})
+	}
+}
+
+func TestRemoteStartRefusesHandoffHeadGuardWithoutClaimOrLaunch(t *testing.T) {
+	skipOnWindows(t)
+	f := newStartBaseFixture(t)
+	ctx := t.Context()
+	tail := f.todo(t, "guard-tail", "- INTEGRATION_TARGET: v2")
+	head := f.todo(t, "guard-head", "- INTEGRATION_TARGET: v2", "- HANDOFF_TO: "+tail.TaskID)
+	captured := captureClaims(t, nil)
+	t.Setenv("KANBAN_LAUNCH_CWD", f.worktree(t, head.TaskID))
+	for _, orderID := range []string{"", "so-0123456789abcdef"} {
+		res, err := launchRemote(remoteLaunchInput{Agent: "claude", Launcher: "tmux", TaskID: head.TaskID, StartOrder: orderID})
+		testassert.Err(t, err)
+		testassert.Eq(t, len(captured.claims), 0)
+		testassert.True(t, res.Outcome.Container == "" && res.Outcome.Pane == "" && res.Outcome.Process == nil)
+		testassert.True(t, os.IsNotExist(testassert.ErrOf(os.Stat(filepath.Join(f.fakeRoot, "tmux.log")))))
+		view, showErr := f.session.Project.Show(ctx, head.TaskID)
+		testassert.NoErr(t, showErr)
+		testassert.Eq(t, view.State, "todo")
+		testassert.True(t, view.Claim == nil)
+		testassert.True(t, os.IsNotExist(testassert.ErrOf(os.Stat(f.worktree(t, head.TaskID)))))
+	}
 }

@@ -462,3 +462,46 @@ func withWriteTx(t *testing.T, root string, fn func(*Tx)) {
 	})
 	testassert.NoErr(t, err)
 }
+
+func TestUpdateChainFreezeWorktreeRejectsConflict(t *testing.T) {
+	t.Parallel()
+	root := memBoard(t)
+	tail := makeReadyTodoCard(t, root, "freeze-wt-tail", func(text string) string {
+		return setHeaderField(text, FieldIntegrationTarget, "v2")
+	})
+	head := makeReadyTodoCard(t, root, "freeze-wt-head", func(text string) string {
+		text = setHeaderField(text, FieldIntegrationTarget, "v2")
+		return setHeaderField(text, FieldHandoffTo, tail.Entry.TaskID)
+	})
+	binding := HandoffBindingFact{ProjectID: "p-test", Remote: "origin", Mode: "origin", BindingRevision: 1}
+	baseA := "1111111111111111111111111111111111111111"
+	baseB := "2222222222222222222222222222222222222222"
+
+	withWriteTx(t, root, func(tx *Tx) {
+		chain, err := InspectHandoffChain(&tx.ReadTx, head.Entry.TaskID, binding, "develop")
+		testassert.NoErr(t, err)
+		testassert.NoErr(t, tx.FreezeHandoffChain(chain, binding, "main-develop", "exec-1", time.Now().UTC()))
+		testassert.NoErr(t, tx.UpdateChainFreezeWorktree(chain.Members, baseA, "wt-a"))
+		testassert.NoErr(t, tx.UpdateChainFreezeWorktree(chain.Members, baseA, "wt-a"))
+	})
+
+	err := testStoreWrite(root, func(tx *Tx) error {
+		return tx.UpdateChainFreezeWorktree([]string{head.Entry.TaskID, tail.Entry.TaskID}, baseB, "")
+	})
+	testassert.Err(t, err)
+
+	err = testStoreWrite(root, func(tx *Tx) error {
+		return tx.UpdateChainFreezeWorktree([]string{head.Entry.TaskID, tail.Entry.TaskID}, baseA, "wt-b")
+	})
+	testassert.Err(t, err)
+
+	withReadTx(t, root, func(r *ReadTx) {
+		for _, id := range []string{head.Entry.TaskID, tail.Entry.TaskID} {
+			f, found, err := r.GetHandoffFreeze(id)
+			testassert.NoErr(t, err)
+			testassert.True(t, found)
+			testassert.Eq(t, f.HeadBaseCommit, baseA)
+			testassert.Eq(t, f.WorktreeID, "wt-a")
+		}
+	})
+}

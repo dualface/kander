@@ -21,6 +21,10 @@ import (
 
 const remoteCall = 30 * time.Second
 
+var resolveStartBaseFn = func(ctx context.Context, session *remote.Session, cwd, branch string) (string, error) {
+	return session.ResolveStartBase(ctx, cwd, branch)
+}
+
 func StartRemote(agentOverride, launcherOverride, taskID string) (StartResult, error) {
 	return StartRemoteWithExpectedRevision(agentOverride, launcherOverride, taskID, nil)
 }
@@ -164,7 +168,7 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		}
 		ctx, cancel = context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
-		base, err := session.ResolveStartBase(ctx, cwd, next)
+		base, err := resolveStartBaseFn(ctx, session, cwd, next)
 		if err != nil {
 			return err
 		}
@@ -176,7 +180,19 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		startBase, branch = base, next
 		return nil
 	}
+	checkStartBaseConsistency := func() error {
+		if input.Takeover || startBase == "" || prereqCheck == nil {
+			return nil
+		}
+		if prereqCheck.BaseCommit != startBase || (prereqCheck.TargetBranch != "" && branch != "" && prereqCheck.TargetBranch != branch) {
+			return &api.Error{Code: api.CodeRevisionConflict, Message: t("remote.delivery_card_changed")}
+		}
+		return nil
+	}
 	if err := resolveStartBase(); err != nil {
+		return result, err
+	}
+	if err := checkStartBaseConsistency(); err != nil {
 		return result, err
 	}
 	var restart remoteRestart
@@ -400,10 +416,10 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 	request := api.ClaimRequest{ClientID: session.Client.ClientID(), ExecutionID: execution, Owner: agentName, ExpectedRevision: expectedRevision, Start: &api.StartInput{Session: initialSession, Window: window, ExecResolved: choice.record}, PolicyRevision: session.PolicyRevision(), BranchMode: session.BranchMode(), StartOrderID: input.StartOrder, PrerequisiteCheck: prereqCheck}
 	if input.StartOrder != "" {
 		request.Launcher = plan.Launcher
-		if prereqCheck != nil && prereqCheck.BaseCommit != startBase {
-			cancel()
-			return result, &api.Error{Code: api.CodeRevisionConflict, Message: t("remote.delivery_card_changed")}
-		}
+	}
+	if err := checkStartBaseConsistency(); err != nil {
+		cancel()
+		return result, err
 	}
 	var grant api.ClaimGrant
 	if input.Takeover {
@@ -427,7 +443,10 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 			if err := verifyPrereqs(); err != nil {
 				return err
 			}
-			return resolveStartBase()
+			if err := resolveStartBase(); err != nil {
+				return err
+			}
+			return checkStartBaseConsistency()
 		})
 	}
 	cancel()

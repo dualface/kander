@@ -404,6 +404,12 @@ func (tx *Tx) UpdateChainFreezeWorktree(members []string, headBaseCommit, worktr
 			}
 			continue
 		}
+		if f.HeadBaseCommit != "" && headBaseCommit != "" && f.HeadBaseCommit != headBaseCommit {
+			return kanbanError("board.handoff_frozen_mismatch", m)
+		}
+		if f.WorktreeID != "" && worktreeID != "" && f.WorktreeID != worktreeID {
+			return kanbanError("board.handoff_frozen_mismatch", m)
+		}
 		changed := false
 		if f.HeadBaseCommit == "" && headBaseCommit != "" {
 			f.HeadBaseCommit = headBaseCommit
