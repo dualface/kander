@@ -100,7 +100,7 @@ func removeAnchored(path string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return fs.RemoveNonDirectoryIfExists(anchor, path)
+	return removeEntry(anchor, path)
 }
 
 func fileAnchor(path string) (string, error) {

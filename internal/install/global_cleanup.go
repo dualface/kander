@@ -221,10 +221,10 @@ func CleanLegacy(paths config.InstallPaths) LegacyCleanup {
 		}
 	}
 	apply := func(items []UninstallItem) ([]string, error) {
-		_, changed, err := applyUninstallItems(items, io.Discard)
+		applied, err := applyUninstallItems(items, io.Discard)
 		result.Err = errors.Join(result.Err, err)
-		result.Removed = append(result.Removed, changed...)
-		return changed, err
+		result.Removed = append(result.Removed, applied.changed...)
+		return applied.changed, err
 	}
 	changed, _ := apply(plan.GlobalItems)
 	result.GlobalRulesChanged = len(changed) > 0

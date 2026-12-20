@@ -200,10 +200,23 @@ func planRulesDirRemoval(dir string) ([]UninstallItem, []string) {
 
 var errSkillRemoval = errors.New("skill removal failed")
 
-func applyUninstallItems(items []UninstallItem, out io.Writer) (int, []string, error) {
+type verifiedRemovalOutcome int
+
+const (
+	verifiedRemovalMissing verifiedRemovalOutcome = iota
+	verifiedRemovalRemoved
+	verifiedRemovalKept
+)
+
+type uninstallApplyResult struct {
+	removedRules int
+	changed      []string
+	kept         []UninstallItem
+}
+
+func applyUninstallItems(items []UninstallItem, out io.Writer) (uninstallApplyResult, error) {
 	var failed error
-	var changed []string
-	removedRules := 0
+	var result uninstallApplyResult
 	for _, item := range items {
 		var err error
 		switch item.Action {
@@ -215,19 +228,33 @@ func applyUninstallItems(items []UninstallItem, out io.Writer) (int, []string, e
 		case UninstallRemove:
 			if item.skillDigest != "" {
 				if err = removeSkillFile(item); err != nil {
-					return removedRules, changed, errors.Join(failed, errSkillRemoval, err)
+					return result, errors.Join(failed, errSkillRemoval, err)
 				}
 			} else if item.verifiedDigest != "" {
+				var outcome verifiedRemovalOutcome
+				outcome, err = removeVerifiedRuleFile(item)
+				if err == nil {
+					switch outcome {
+					case verifiedRemovalMissing:
+						continue
+					case verifiedRemovalKept:
+						result.kept = append(result.kept, UninstallItem{
+							Action: UninstallKeep,
+							Path:   item.Path,
+							Reason: config.Text("install.uninstall_not_kander_file"),
+						})
+						continue
+					}
+				}
+			} else {
 				var removed bool
-				removed, err = removeVerifiedRuleFile(item)
+				removed, err = removeUninstallFile(item.Path)
 				if err == nil && !removed {
 					continue
 				}
-			} else {
-				err = removeUninstallFile(item.Path)
 			}
 			if err == nil && item.rules {
-				removedRules++
+				result.removedRules++
 			} else if err == nil {
 				fmt.Fprintln(out, config.Text("install.uninstall_removed", item.Path))
 			}
@@ -238,9 +265,9 @@ func applyUninstallItems(items []UninstallItem, out io.Writer) (int, []string, e
 			failed = errors.Join(failed, fmt.Errorf("%s: %w", item.Path, err))
 			continue
 		}
-		changed = append(changed, item.Path)
+		result.changed = append(result.changed, item.Path)
 	}
-	return removedRules, changed, failed
+	return result, failed
 }
 
 func writeUninstallEdit(item UninstallItem) error {
@@ -248,32 +275,41 @@ func writeUninstallEdit(item UninstallItem) error {
 	return writeAnchored(item.Path, item.content, true)
 }
 
-func removeUninstallFile(path string) error {
+func removeUninstallFile(path string) (bool, error) {
 	observeUninstallWrite(path)
-	_, err := removeAnchored(path)
-	return err
+	return removeAnchored(path)
 }
 
-func removeVerifiedRuleFile(item UninstallItem) (bool, error) {
+func removeVerifiedRuleFile(item UninstallItem) (verifiedRemovalOutcome, error) {
 	info, err := os.Lstat(item.Path)
 	if os.IsNotExist(err) {
-		return false, nil
+		return verifiedRemovalMissing, nil
 	}
 	if err != nil {
-		return false, err
+		return verifiedRemovalMissing, err
 	}
 	if !info.Mode().IsRegular() || kfs.IsReparsePoint(item.Path) {
-		return false, nil
+		return verifiedRemovalKept, nil
 	}
 	data, exists, err := readAnchoredIfExists(item.Path)
-	if err != nil || !exists {
-		return false, err
+	if err != nil {
+		return verifiedRemovalMissing, err
+	}
+	if !exists {
+		return verifiedRemovalMissing, nil
 	}
 	if fileHash(data) != item.verifiedDigest {
-		return false, nil
+		return verifiedRemovalKept, nil
 	}
 	observeUninstallWrite(item.Path)
-	return removeAnchored(item.Path)
+	removed, err := removeAnchored(item.Path)
+	if err != nil {
+		return verifiedRemovalMissing, err
+	}
+	if !removed {
+		return verifiedRemovalMissing, nil
+	}
+	return verifiedRemovalRemoved, nil
 }
 
 var uninstallWriteObserver func(path string)

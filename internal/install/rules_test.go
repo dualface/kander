@@ -808,9 +808,13 @@ func TestUninstallKeepsRetiredRuleModifiedAfterPlan(t *testing.T) {
 	testkit.WriteFile(t, retiredPath, "user saved edit before confirming uninstall")
 
 	var out strings.Builder
-	removedRules, changed, err := applyUninstallItems(planned, &out)
+	applied, err := applyUninstallItems(planned, &out)
 	testassert.NoErr(t, err)
-	testassert.Eq(t, removedRules, 0)
-	testassert.Len(t, changed, 0)
+	testassert.Eq(t, applied.removedRules, 0)
+	testassert.Len(t, applied.changed, 0)
+	testassert.Len(t, applied.kept, 1)
+	testassert.Eq(t, applied.kept[0].Path, retiredPath)
+	testassert.Eq(t, applied.kept[0].Action, UninstallKeep)
+	testassert.Eq(t, applied.kept[0].Reason, config.Text("install.uninstall_not_kander_file"))
 	testassert.Eq(t, testkit.ReadFile(t, retiredPath), "user saved edit before confirming uninstall")
 }

@@ -209,13 +209,13 @@ func applyUninstall(ctx context.Context, plan UninstallPlan, out io.Writer) ([]U
 	failed := unregisterServices(stopCtx, plan.Services, out)
 	failed = errors.Join(failed, stopProcesses(stopCtx, plan.Processes, out))
 	cancel()
-	removedRules, _, err := applyUninstallItems(plan.Items, out)
+	applied, err := applyUninstallItems(plan.Items, out)
 	if err != nil && errors.Is(err, errSkillRemoval) {
 		return nil, errors.Join(failed, err)
 	}
 	failed = errors.Join(failed, err)
-	if removedRules > 0 {
-		fmt.Fprintln(out, config.Text("install.uninstall_rules_removed", removedRules, plan.Paths.RulesDir))
+	if applied.removedRules > 0 {
+		fmt.Fprintln(out, config.Text("install.uninstall_rules_removed", applied.removedRules, plan.Paths.RulesDir))
 	}
 	failed = errors.Join(failed, removeEmptyDirs(plan.Dirs))
 	var outcomes []UninstallItem

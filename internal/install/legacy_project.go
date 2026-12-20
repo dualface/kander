@@ -328,19 +328,9 @@ func RepairLegacyProjectInstall(plan LegacyProjectInstall) (LegacyProjectRepair,
 		out.Migrated, out.ConfigRemoved = migrated, removed
 		failed = errors.Join(failed, err)
 	}
-	_, changed, err := applyUninstallItems(items, io.Discard)
-	removedSet := map[string]bool{}
-	for _, p := range changed {
-		removedSet[p] = true
-	}
-	for _, item := range items {
-		if item.Action == UninstallRemove && item.verifiedDigest != "" && !removedSet[item.Path] {
-			if _, statErr := os.Lstat(item.Path); statErr == nil {
-				out.Kept = append(out.Kept, UninstallItem{Action: UninstallKeep, Path: item.Path, Reason: config.Text("install.uninstall_not_kander_file")})
-			}
-		}
-	}
-	out.Removed = changed
+	applied, err := applyUninstallItems(items, io.Discard)
+	out.Kept = append(out.Kept, applied.kept...)
+	out.Removed = applied.changed
 	failed = errors.Join(failed, err)
 	failed = errors.Join(failed, removeEmptyDirs(plan.Dirs))
 	return out, failed
