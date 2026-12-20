@@ -590,3 +590,114 @@ func TestRemoteStartRefusesHandoffHeadGuardWithoutClaimOrLaunch(t *testing.T) {
 		testassert.True(t, os.IsNotExist(testassert.ErrOf(os.Stat(f.worktree(t, head.TaskID)))))
 	}
 }
+
+func (f startBaseFixture) acceptAutoOrderFor(t *testing.T, task api.Task, authLauncher, orderLauncher string) api.StartOrder {
+	t.Helper()
+	ctx := t.Context()
+	hostName := "start-auto-launcher-host"
+	_, err := f.session.Client.Heartbeat(ctx, api.HostHeartbeat{
+		ClientID:      f.session.Client.ClientID(),
+		Name:          hostName,
+		WorkerID:      "worker-auto-launcher",
+		Version:       "test",
+		Accepting:     true,
+		OrderProtocol: api.StartOrderProtocol,
+		Projects:      []api.HostProject{{Project: f.session.Info.Name, Agents: []string{"claude"}, Launchers: []string{"tmux", "tmux-session"}}},
+	}, 0)
+	testassert.NoErr(t, err)
+	auth, err := f.session.Client.Project(f.session.Info.ID).CreateStartAuthorization(ctx, "", api.NewStartAuthorization{
+		Scope:          board.AuthorizationScopeSingleCard,
+		Source:         board.AuthorizationSourceUser,
+		DecisionRef:    "DEC-LAUNCH-CLIENT-LC",
+		TargetHost:     hostName,
+		TargetClientID: f.session.Client.ClientID(),
+		Agent:          "claude",
+		Launcher:       authLauncher,
+		PolicyRevision: f.session.PolicyRevision(),
+		Cards: []board.AuthorizedCardBinding{
+			{TaskID: task.TaskID, ContractDigest: board.ContractDigest(task.Text), IntegrationTarget: "v2"},
+		},
+	})
+	testassert.NoErr(t, err)
+	order, err := f.session.Project.CreateStartOrder(ctx, "", api.NewStartOrder{
+		TaskID:          task.TaskID,
+		Host:            hostName,
+		Agent:           "claude",
+		Launcher:        orderLauncher,
+		StartMode:       api.StartModeAutoAdvance,
+		AuthorizationID: auth.ID,
+	})
+	testassert.NoErr(t, err)
+	testassert.Eq(t, order.ScheduleAttempt, 0)
+	accepted, err := f.session.Project.AcceptStartOrder(ctx, "", order.ID)
+	testassert.NoErr(t, err)
+	return accepted
+}
+
+func TestRemoteStartOrderAutomaticClaimSendsResolvedLauncher(t *testing.T) {
+	skipOnWindows(t)
+
+	t.Run("auto-resolved-matches", func(t *testing.T) {
+		f := newStartBaseFixture(t)
+		card := f.todo(t, "auto-lc-resolve", "- INTEGRATION_TARGET: v2")
+		order := f.acceptAutoOrderFor(t, card, "tmux", "")
+		testassert.Eq(t, order.Launcher, "tmux")
+
+		f.cfg.Launcher = "auto"
+		for _, key := range []string{"HC_TERMINAL_ID", "HERDR_ENV", "HERDR_WORKSPACE_ID", "HERDR_SOCKET_PATH", "LUVUS_ENV", "LUVUS_PANE_ID"} {
+			t.Setenv(key, "")
+		}
+		t.Setenv("TMUX", "/tmp/tmux-auto-test,1,0")
+		t.Setenv("TMUX_PANE", "%1")
+		captured := captureClaims(t, nil)
+		t.Setenv("KANBAN_LAUNCH_CWD", f.worktree(t, card.TaskID))
+
+		res, err := launchRemote(remoteLaunchInput{Agent: "claude", Launcher: "", TaskID: card.TaskID, StartOrder: order.ID})
+		testassert.NoErr(t, err)
+		testassert.Eq(t, res.Plan.Launcher, "tmux")
+		testassert.Eq(t, len(captured.claims), 1)
+		testassert.Eq(t, captured.claims[0].StartOrderID, order.ID)
+		testassert.Eq(t, captured.claims[0].Launcher, "tmux")
+		afterOrder, err := f.session.Project.StartOrder(t.Context(), order.ID)
+		testassert.NoErr(t, err)
+		testassert.Eq(t, afterOrder.State, api.StartOrderStarted)
+	})
+
+	t.Run("explicit-match", func(t *testing.T) {
+		f := newStartBaseFixture(t)
+		card := f.todo(t, "auto-lc-explicit", "- INTEGRATION_TARGET: v2")
+		order := f.acceptAutoOrderFor(t, card, "tmux", "")
+		captured := captureClaims(t, nil)
+		t.Setenv("KANBAN_LAUNCH_CWD", f.worktree(t, card.TaskID))
+
+		res, err := launchRemote(remoteLaunchInput{Agent: "claude", Launcher: "tmux", TaskID: card.TaskID, StartOrder: order.ID})
+		testassert.NoErr(t, err)
+		testassert.Eq(t, res.Plan.Launcher, "tmux")
+		testassert.Eq(t, len(captured.claims), 1)
+		testassert.Eq(t, captured.claims[0].StartOrderID, order.ID)
+		testassert.Eq(t, captured.claims[0].Launcher, "tmux")
+	})
+
+	t.Run("explicit-mismatch-refused", func(t *testing.T) {
+		f := newStartBaseFixture(t)
+		card := f.todo(t, "auto-lc-mismatch", "- INTEGRATION_TARGET: v2")
+		order := f.acceptAutoOrderFor(t, card, "tmux", "")
+		captured := captureClaims(t, nil)
+		t.Setenv("KANBAN_LAUNCH_CWD", f.worktree(t, card.TaskID))
+
+		res, err := launchRemote(remoteLaunchInput{Agent: "claude", Launcher: "tmux-session", TaskID: card.TaskID, StartOrder: order.ID})
+		testassert.True(t, api.IsCode(err, api.CodeHandoffConflict), "want handoff_conflict, got %v", err)
+		testassert.Eq(t, len(captured.claims), 1)
+		testassert.Eq(t, captured.claims[0].StartOrderID, order.ID)
+		testassert.Eq(t, captured.claims[0].Launcher, "tmux-session")
+		testassert.True(t, res.Outcome.Container == "" && res.Outcome.Pane == "" && res.Outcome.Process == nil)
+		if raw, readErr := os.ReadFile(filepath.Join(f.fakeRoot, "tmux.log")); readErr == nil {
+			testassert.False(t, strings.Contains(string(raw), card.TaskID), "executor launched on launcher conflict: %s", string(raw))
+		}
+		f.refused(t, card.TaskID, err, "")
+		afterOrder, err := f.session.Project.StartOrder(t.Context(), order.ID)
+		testassert.NoErr(t, err)
+		testassert.Eq(t, afterOrder.State, api.StartOrderAccepted)
+		testassert.Eq(t, afterOrder.Generation, uint64(0))
+	})
+}

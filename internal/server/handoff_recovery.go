@@ -333,6 +333,19 @@ func boundOrderFromChanges(orders orderChanges, id string) *api.StartOrder {
 	return nil
 }
 
+func checkBoundAutoOrderLauncher(bound *api.StartOrder, launcher string) error {
+	if bound == nil || bound.Launcher == "" {
+		return nil
+	}
+	if launcher == "" {
+		return apiError(api.CodeHandoffConflict, "claim launcher is required by start order launcher "+bound.Launcher)
+	}
+	if launcher != bound.Launcher {
+		return apiError(api.CodeHandoffConflict, "claim launcher "+launcher+" conflicts with start order launcher "+bound.Launcher)
+	}
+	return nil
+}
+
 func (p *project) checkAndStageClaimHandoffTx(tx *board.Tx, snap board.Snapshot, claim *claimRecord, req api.ClaimRequest, orders orderChanges, scope receiptScope, now time.Time) error {
 	peerProtocol := scope.peerProtocol
 	if err := p.requireHandoffPeerTx(&tx.ReadTx, snap.Entry.TaskID, peerProtocol); err != nil {
@@ -354,11 +367,8 @@ func (p *project) checkAndStageClaimHandoffTx(tx *board.Tx, snap board.Snapshot,
 		if bound.Agent != "" && req.Owner != bound.Agent {
 			return apiError(api.CodeHandoffConflict, "claim owner "+req.Owner+" conflicts with start order agent "+bound.Agent)
 		}
-		if bound.Launcher != "" {
-			if launcherName != "" && launcherName != bound.Launcher {
-				return apiError(api.CodeHandoffConflict, "claim launcher "+launcherName+" conflicts with start order launcher "+bound.Launcher)
-			}
-			launcherName = bound.Launcher
+		if bound.Launcher != "" && launcherName != "" && launcherName != bound.Launcher {
+			return apiError(api.CodeHandoffConflict, "claim launcher "+launcherName+" conflicts with start order launcher "+bound.Launcher)
 		}
 		if bound.StartMode != "" {
 			if startMode != "" && startMode != bound.StartMode {
@@ -443,6 +453,9 @@ func (p *project) checkAndStageClaimHandoffTx(tx *board.Tx, snap board.Snapshot,
 			if err := checkAuthorizationExecutionMatch(auth, targetHostName, req.ClientID, agentName, launcherName); err != nil {
 				return err
 			}
+			if err := checkBoundAutoOrderLauncher(bound, launcherName); err != nil {
+				return err
+			}
 		}
 		_, err := p.checkStandalonePrerequisitesTx(&tx.ReadTx, snap, claim.BranchSnapshot, req.PrerequisiteCheck)
 		return err
@@ -457,6 +470,9 @@ func (p *project) checkAndStageClaimHandoffTx(tx *board.Tx, snap board.Snapshot,
 				return err
 			}
 			if err := checkAuthorizationExecutionMatch(auth, targetHostName, req.ClientID, agentName, launcherName); err != nil {
+				return err
+			}
+			if err := checkBoundAutoOrderLauncher(bound, launcherName); err != nil {
 				return err
 			}
 		}
@@ -496,6 +512,11 @@ func (p *project) checkAndStageClaimHandoffTx(tx *board.Tx, snap board.Snapshot,
 	}
 	if err != nil {
 		return err
+	}
+	if startMode == api.StartModeAutoAdvance || authID != "" || intentKey != "" {
+		if err := checkBoundAutoOrderLauncher(bound, launcherName); err != nil {
+			return err
+		}
 	}
 	if chain.Frozen && chain.Freeze != nil {
 		if headClaim, ok, err := p.readClaimTx(&tx.ReadTx, chain.HeadTaskID); err != nil {
