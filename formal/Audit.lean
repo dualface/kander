@@ -152,6 +152,8 @@ def transitionDependencies (env : Environment) : NameSet := Id.run do
      ``KanderFormal.Proofs.UnifiedWorkflowRefinement.specEdit_todo_contract_change_requires_decision,
      ``KanderFormal.Proofs.UnifiedWorkflowRefinement.specEdit_contract_change_invalidates_auth,
      ``KanderFormal.Proofs.UnifiedWorkflowRefinement.specEdit_contract_change_clears_matching_auth,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.specEdit_frozen_chain_rejects_target_change,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.route_putTaskDocument_frozen_chain_rejects_target_change,
      ``KanderFormal.Proofs.UnifiedWorkflowRefinement.specEdit_preserves_hasHandoffEdge_iff,
      ``KanderFormal.Proofs.UnifiedWorkflowRefinement.specEdit_non_contract_preserves_auth,
      ``KanderFormal.Proofs.UnifiedWorkflowRefinement.route_postTaskHandoff_unmatched_auth_no_pending,
@@ -163,6 +165,9 @@ def transitionDependencies (env : Environment) : NameSet := Id.run do
      ``KanderFormal.Proofs.UnifiedWorkflowRefinement.witness_pre_claim_auth_handoff_pending_and_auto_order,
      ``KanderFormal.Proofs.UnifiedWorkflowRefinement.witness_standalone_auth_then_link_refuses_intent_and_auto_order,
      ``KanderFormal.Proofs.UnifiedWorkflowRefinement.witness_todo_contract_drift_invalidates_auth_vs_valid_controls,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.acceptance_tick_preserves_contractDigest,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.witness_second_decision_contract_drift_invalidates_auth,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.witness_frozen_chain_target_edit_guard,
      ``KanderFormal.Proofs.UnifiedWorkflowRefinement.witness_standalone_task2_order_and_preempt_claim,
      ``KanderFormal.Proofs.UnifiedWorkflowRefinement.witness_non_default_handoff_edge_and_standalone_task2]
   for n in registered do

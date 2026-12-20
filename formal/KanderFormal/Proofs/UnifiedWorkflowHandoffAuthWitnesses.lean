@@ -16,11 +16,14 @@ private def haSlot (id : Nat) (branch : String) : MemberSlot :=
 
 private def haClaim1 : ServerClaim.Cl := ⟨true, 2, 1, true⟩
 private def haClaimRel1 : ServerClaim.Cl := ⟨false, 4, 1, true⟩
+private def haSuccLines0 : List String :=
+  ["- INTEGRATION_TARGET: v2", "## GOAL", "B", "## ACCEPTANCE_CRITERIA", "- [ ] c1", "## IMPLEMENTATION", "n0"]
+
 private def haPred0 : MemberSlot := haSlot 1 "task-pred"
-private def haPredLinked : MemberSlot := { haPred0 with handoffTo := some 2, cardRev := 2, contractDigest := 1 }
+private def haPredLinked : MemberSlot := { haPred0 with handoffTo := some 2, cardRev := 2, specLines := setHandoffToLine haPred0.specLines 2 }
 private def haPredClaimed : MemberSlot := { haPredLinked with card := ⟨2, true, 0, false⟩, claim := haClaim1, cardRev := 3 }
 private def haPredHandedOff : MemberSlot := { haPredClaimed with card := ⟨7, true, 0, false⟩, claim := haClaimRel1, cardRev := 4 }
-private def haSucc0 : MemberSlot := haSlot 2 "task-succ"
+private def haSucc0 : MemberSlot := { haSlot 2 "task-succ" with specLines := haSuccLines0 }
 private def haOther0 : MemberSlot := haSlot 3 "task-other"
 private def haBoard0 : BoardState := ⟨⟨4⟩, [haPred0, haSucc0, haOther0], []⟩
 private def haOrdPending : StartOrderWorkerProgress.JointState := { initJoint with ord := ⟨1, 0⟩ }
@@ -189,8 +192,8 @@ private theorem ha_not_succ_1 {mt : BoardState} {a : MemberSlot}
   · cases hmTo
   · cases hmTo
 
-private def haAuthLinked2 : HandoffAuthBinding := ⟨2, some 1, none, 0, "v2"⟩
-private def haAuthStandalone2 : HandoffAuthBinding := ⟨2, none, none, 0, "v2"⟩
+private def haAuthLinked2 : HandoffAuthBinding := ⟨2, some 1, none, haSucc0.contractDigest, "v2"⟩
+private def haAuthStandalone2 : HandoffAuthBinding := ⟨2, none, none, haSucc0.contractDigest, "v2"⟩
 
 private theorem ha_auth_linked2_matches {mt : BoardState} {a : MemberSlot}
     (hMem : mt.members = [a, haSucc0, haOther0]) (hId : a.taskID = 1) (hTo : a.handoffTo = some 2) :
@@ -464,29 +467,47 @@ theorem witness_standalone_auth_then_link_refuses_intent_and_auto_order (cfg : U
     hRefuseReconcile, hRefuseAuto, hRefuseRoute,
     (prod_refines_unified_terminal_path fullPath hWf0).1⟩
 
+private def haSuccLinesDrift : List String :=
+  ["- INTEGRATION_TARGET: v2", "## GOAL", "B", "## ACCEPTANCE_CRITERIA", "- [ ] c2", "## IMPLEMENTATION", "n0"]
+
+private def haSuccLinesNote : List String :=
+  ["- INTEGRATION_TARGET: v2", "## GOAL", "B", "## ACCEPTANCE_CRITERIA", "- [ ] c1", "## IMPLEMENTATION", "n1"]
+
+private def haSuccBodyDrift : BoardText := ⟨haSuccLinesDrift, false, none⟩
+private def haSuccBodyNote : BoardText := ⟨haSuccLinesNote, false, none⟩
+
 private def haSuccDriftEdit : SpecEdit := {
   key := 1, scope := 1, taskID := 2, expected := 1, generation := 0, tokenGen := 0, holderTask := 0,
-  git := ⟨"task-succ", "v2"⟩, digest := 101, received := 101,
-  path := "spec.md", decision := "DEC-DRIFT", contractDigest := some 1 }
+  git := ⟨"task-succ", "v2"⟩, digest := haSuccBodyDrift.original, received := haSuccBodyDrift.original,
+  body := haSuccBodyDrift, path := "spec.md", decision := "DEC-DRIFT" }
 
 private def haSuccDriftEditNoDecision : SpecEdit := { haSuccDriftEdit with decision := "" }
 
 private def haSuccNoteEdit : SpecEdit := {
   key := 2, scope := 1, taskID := 2, expected := 1, generation := 0, tokenGen := 0, holderTask := 0,
-  git := ⟨"task-succ", "v2"⟩, digest := 102, received := 102,
-  path := "spec.md", decision := "", contractDigest := none }
+  git := ⟨"task-succ", "v2"⟩, digest := haSuccBodyNote.original, received := haSuccBodyNote.original,
+  body := haSuccBodyNote, path := "spec.md", decision := "" }
 
 private def haSuccDrifted : MemberSlot := haSuccDriftEdit.apply haSucc0
 private def haSuccNoted : MemberSlot := haSuccNoteEdit.apply haSucc0
 
-private theorem ha_drift_edit_authorized : haSuccDriftEdit.authorized ⟨4⟩ haSucc0 := by
-  decide
+private theorem ha_drift_edit_authorized : haSuccDriftEdit.authorized ⟨4⟩ haSucc0 :=
+  SpecEdit.authorized_of_unclaimed rfl rfl rfl (show haSuccBodyDrift.original = haSuccBodyDrift.original from rfl)
+    (show haSuccBodyDrift.original = haSuccBodyDrift.original from rfl)
+    (by decide) (by decide) (by decide) (by decide)
+    (fun h => (h rfl).elim) rfl rfl (by decide) (by decide) (by decide)
 
 private theorem ha_drift_edit_requires_decision : ¬ haSuccDriftEditNoDecision.authorized ⟨4⟩ haSucc0 := by
-  decide
+  intro h
+  have hApp := (specEdit_todo_contract_change_requires_decision rfl rfl (by decide) h).1
+  have hFalse : haSuccDriftEditNoDecision.approved = false := by decide
+  rw [hFalse] at hApp; cases hApp
 
-private theorem ha_note_edit_authorized : haSuccNoteEdit.authorized ⟨4⟩ haSucc0 := by
-  decide
+private theorem ha_note_edit_authorized : haSuccNoteEdit.authorized ⟨4⟩ haSucc0 :=
+  SpecEdit.authorized_of_unclaimed rfl rfl rfl (show haSuccBodyNote.original = haSuccBodyNote.original from rfl)
+    (show haSuccBodyNote.original = haSuccBodyNote.original from rfl)
+    (by decide) (by decide) (by decide) (by decide)
+    (fun h => (h rfl).elim) rfl rfl (by decide) (by decide) (by decide)
 
 private theorem ha_has_edge_12_gen {mt : BoardState} {a b : MemberSlot}
     (hMem : mt.members = [a, b, haOther0]) (hIdA : a.taskID = 1) (hToA : a.handoffTo = some 2)
@@ -590,23 +611,25 @@ theorem witness_todo_contract_drift_invalidates_auth_vs_valid_controls (cfg : Un
   have hBoardInv2 : BoardInv u2.board := hP2 ▸ hWf2.unifiedInv.boardInv
   have hMatch2 : u2.board.authBindingMatches haAuthLinked2 := ha_auth_linked2_matches rfl rfl rfl
 
+  have hFrozenD : SpecEdit.frozenChainGuard u2 haSucc0 haSuccDriftEdit := fun _ _ => rfl
   have hSyncD : SpecEdit.handoffSync c.control.handoff u2 1 haSucc0 haSuccDriftEdit u2.control.handoff :=
     .inr ⟨(fun _ h => by cases h), rfl⟩
   let u2D : UnifiedState := { u2 with board := edit u2.board 1 haSucc0 haSuccDriftEdit, control := { u2.control with handoff := u2.control.handoff } }
   have hStep2D : UnifiedStep c u2 u2D :=
-    .editSpec 1 haSucc0 haSuccDriftEdit u2.control.handoff rfl ha_drift_edit_authorized rfl hSyncD hReady0
+    .editSpec 1 haSucc0 haSuccDriftEdit u2.control.handoff rfl ha_drift_edit_authorized rfl hFrozenD hSyncD hReady0
   have hAllow2D : entryAllows .putTaskDocument u2 u2D :=
     .inr (.inl ⟨c.control.handoff, 1, haSucc0, haSuccDriftEdit, u2.control.handoff,
-      rfl, ⟨ha_drift_edit_authorized, rfl⟩, hSyncD, rfl⟩)
+      rfl, ⟨ha_drift_edit_authorized, rfl⟩, hFrozenD, hSyncD, rfl⟩)
   obtain ⟨p2D, hp2D, hP2D, hEnv2D⟩ :=
     ha_lift u2D .putTaskDocument hP2 hEnv2 (by decide) ⟨by decide, by decide⟩ (by decide) rfl
       (ha_find_unique_3 rfl rfl rfl) hStep2D hAllow2D
 
+  have hDriftDigNe : haSuccDriftEdit.body.contractDigest ≠ haAuthLinked2.contractDigest := by decide
   have hDriftNotMatch : ¬ u2D.board.authBindingMatches haAuthLinked2 :=
-    specEdit_contract_change_invalidates_auth hBoardInv2 rfl rfl (.inl (by decide))
+    specEdit_contract_change_invalidates_auth hBoardInv2 rfl rfl (.inl hDriftDigNe)
   have hDriftNoAuth : ¬ u2D.board.hasMatchingAuth u2D.control 1 2 :=
     specEdit_contract_change_clears_matching_auth hBoardInv2 rfl (fun b hb _ _ => by
-      rcases List.mem_singleton.mp hb with rfl; exact .inl (by decide))
+      rcases List.mem_singleton.mp hb with rfl; exact .inl hDriftDigNe)
 
   let wHeadD : TaskWrite c u2D := {
     kind := .claim, index := 0, m := haPredLinked, n := haPredClaimed
@@ -631,9 +654,10 @@ theorem witness_todo_contract_drift_invalidates_auth_vs_valid_controls (cfg : Un
     rcases List.mem_singleton.mp hb with rfl
     change n ∈ [haPredClaimed, haSuccDrifted, haOther0] at hn
     simp only [List.mem_cons, List.not_mem_nil, or_false] at hn
-    rcases hn with rfl | rfl | rfl <;> simp [haPredClaimed, haPredLinked, haPred0, haSuccDrifted,
-      haSuccDriftEdit, haSucc0, haOther0, haSlot, SpecEdit.apply, SpecEdit.targetContractDigest,
-      haAuthLinked2] at hnId hnDig
+    rcases hn with rfl | rfl | rfl
+    · cases hnId
+    · exact hDriftDigNe hnDig
+    · cases hnId
 
   have hNoPending3D : ∀ v, entryAllows .postTaskHandoff (project p3D) v →
       lookup "intentState" v.control.handoff ≠ some (enumV 1) := by
@@ -677,9 +701,10 @@ theorem witness_todo_contract_drift_invalidates_auth_vs_valid_controls (cfg : Un
     rcases List.mem_singleton.mp hb with rfl
     change n ∈ [haPredHandedOff, haSuccDrifted, haOther0] at hn
     simp only [List.mem_cons, List.not_mem_nil, or_false] at hn
-    rcases hn with rfl | rfl | rfl <;> simp [haPredHandedOff, haPredClaimed, haPredLinked, haPred0,
-      haSuccDrifted, haSuccDriftEdit, haSucc0, haOther0, haSlot, SpecEdit.apply,
-      SpecEdit.targetContractDigest, haAuthLinked2] at hnId hnDig
+    rcases hn with rfl | rfl | rfl
+    · cases hnId
+    · exact hDriftDigNe hnDig
+    · cases hnId
 
   have hIntentsNoop5D : ∀ v, entryAllows .postHandoffIntents (project p5D) v → v = project p5D := by
     rw [hP5D]; intro v hR
@@ -699,14 +724,15 @@ theorem witness_todo_contract_drift_invalidates_auth_vs_valid_controls (cfg : Un
     rw [hP5D]; intro cfg' x sh hRole
     exact handoffClaimOrder_unmatched_auth_rejects_auto x rfl hNoMatch5D hRole
 
+  have hFrozenN : SpecEdit.frozenChainGuard u2 haSucc0 haSuccNoteEdit := fun _ _ => rfl
   have hSyncN : SpecEdit.handoffSync c.control.handoff u2 1 haSucc0 haSuccNoteEdit u2.control.handoff :=
     .inr ⟨(fun _ h => by cases h), rfl⟩
   let u2N : UnifiedState := { u2 with board := edit u2.board 1 haSucc0 haSuccNoteEdit, control := { u2.control with handoff := u2.control.handoff } }
   have hStep2N : UnifiedStep c u2 u2N :=
-    .editSpec 1 haSucc0 haSuccNoteEdit u2.control.handoff rfl ha_note_edit_authorized rfl hSyncN hReady0
+    .editSpec 1 haSucc0 haSuccNoteEdit u2.control.handoff rfl ha_note_edit_authorized rfl hFrozenN hSyncN hReady0
   have hAllow2N : entryAllows .putTaskDocument u2 u2N :=
     .inr (.inl ⟨c.control.handoff, 1, haSucc0, haSuccNoteEdit, u2.control.handoff,
-      rfl, ⟨ha_note_edit_authorized, rfl⟩, hSyncN, rfl⟩)
+      rfl, ⟨ha_note_edit_authorized, rfl⟩, hFrozenN, hSyncN, rfl⟩)
   obtain ⟨p2N, hp2N, hP2N, hEnv2N⟩ :=
     ha_lift u2N .putTaskDocument hP2 hEnv2 (by decide) ⟨by decide, by decide⟩ (by decide) rfl
       (ha_find_unique_3 rfl rfl rfl) hStep2N hAllow2N
@@ -732,9 +758,10 @@ theorem witness_todo_contract_drift_invalidates_auth_vs_valid_controls (cfg : Un
         (fun _ => ⟨by show (0 : Nat) ≠ 1; decide, by show (0 : Nat) ≠ 2; decide⟩) hReady0 (fun h => by cases h.1) rfl)
       hAllow3N
 
+  have hNoteDigEq : haSuccNoted.contractDigest = haAuthLinked2.contractDigest := by decide
   have hMatchNoteGen : ∀ {mt : BoardState} {a : MemberSlot}, mt.members = [a, haSuccNoted, haOther0] →
       a.taskID = 1 → a.handoffTo = some 2 → mt.authBindingMatches haAuthLinked2 := fun hm h1 h2 =>
-    ⟨haSuccNoted, by rw [hm]; simp, rfl, rfl, rfl, rfl, ha_has_edge_12_gen hm h1 h2 rfl⟩
+    ⟨haSuccNoted, by rw [hm]; simp, rfl, rfl, hNoteDigEq, rfl, ha_has_edge_12_gen hm h1 h2 rfl⟩
 
   let wCommitN : TaskWrite c u3N := {
     kind := .handoff, index := 0, m := haPredClaimed, n := haPredHandedOff

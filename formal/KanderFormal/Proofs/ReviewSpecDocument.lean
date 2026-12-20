@@ -24,6 +24,102 @@ def BoardText.original (b : BoardText) := bodyID b.lines b.crlf
 def BoardText.normalized (b : BoardText) (crlf : Bool) :=
   bodyID (b.derived.getD b.lines) crlf
 
+def BoardText.effectiveLines (b : BoardText) : List String :=
+  b.derived.getD b.lines
+
+def listPrefix : List Char → List Char → Option (List Char)
+  | [], ys => some ys
+  | x :: xs, y :: ys => if x == y then listPrefix xs ys else none
+  | _ :: _, [] => none
+
+def trimSpaces (s : String) : String :=
+  let cs := s.toList.dropWhile (fun c => c == ' ' || c == '\t' || c == '\r')
+  String.ofList (cs.reverse.dropWhile (fun c => c == ' ' || c == '\t' || c == '\r')).reverse
+
+def dropPrefix? (pfx s : String) : Option String :=
+  (listPrefix pfx.toList s.toList).map String.ofList
+
+def startsWithStr (pfx s : String) : Bool :=
+  (listPrefix pfx.toList s.toList).isSome
+
+def isFrozenHeader (line : String) : Bool :=
+  startsWithStr "- TASK_GROUP:" line || startsWithStr "- SIZE:" line ||
+  startsWithStr "- HANDOFF_TO:" line || startsWithStr "- DIFFICULTY:" line ||
+  startsWithStr "- RISK:" line || startsWithStr "- SCALE:" line ||
+  startsWithStr "- INTEGRATION_TARGET:" line || startsWithStr "- REVIEW_" line
+
+def isFrozenSection (sec : String) : Bool :=
+  sec == "GOAL" || sec == "USER_DECISIONS" || sec == "EXPECTED_OUTCOME" ||
+  sec == "ACCEPTANCE_CRITERIA" || sec == "OUT_OF_SCOPE"
+
+def normalizeAcceptanceTick (line : String) : String :=
+  match dropPrefix? "- [x] " line with
+  | some rest => "- [ ] " ++ rest
+  | none =>
+    match dropPrefix? "- [X] " line with
+    | some rest => "- [ ] " ++ rest
+    | none => line
+
+def extractFrozenLinesGo (normalizeTicks : Bool) (sec : String) : List String → List String
+  | [] => []
+  | l :: rest =>
+    match dropPrefix? "## " l with
+    | some heading =>
+      let nextSec := trimSpaces heading
+      if isFrozenSection nextSec then l :: extractFrozenLinesGo normalizeTicks nextSec rest
+      else extractFrozenLinesGo normalizeTicks nextSec rest
+    | none =>
+      if sec == "" then
+        if isFrozenHeader l then l :: extractFrozenLinesGo normalizeTicks sec rest
+        else extractFrozenLinesGo normalizeTicks sec rest
+      else if sec == "ACCEPTANCE_CRITERIA" then
+        (if normalizeTicks then normalizeAcceptanceTick l else l) ::
+          extractFrozenLinesGo normalizeTicks sec rest
+      else if isFrozenSection sec then
+        l :: extractFrozenLinesGo normalizeTicks sec rest
+      else if sec == "DISCUSSION" && startsWithStr "PREREQUISITES:" l then
+        l :: extractFrozenLinesGo normalizeTicks sec rest
+      else
+        extractFrozenLinesGo normalizeTicks sec rest
+
+def extractFrozenLines (normalizeTicks : Bool) (lines : List String) : List String :=
+  extractFrozenLinesGo normalizeTicks "" lines
+
+def contractDigestOfLines (lines : List String) : List String :=
+  extractFrozenLines true lines
+
+def rawFrozenDigestOfLines (lines : List String) : List String :=
+  extractFrozenLines false lines
+
+def headerLines : List String → List String
+  | [] => []
+  | l :: rest => if startsWithStr "## " l then [] else l :: headerLines rest
+
+def headerFieldValue (pfx : String) (lines : List String) : Option String :=
+  match (headerLines lines).find? (startsWithStr pfx) with
+  | none => none
+  | some l =>
+    match dropPrefix? pfx l with
+    | none => none
+    | some rest =>
+      let v := trimSpaces rest
+      if v.isEmpty then none else some v
+
+def integrationTargetOfLines (lines : List String) : String :=
+  (headerFieldValue "- INTEGRATION_TARGET:" lines).getD ""
+
+def handoffToOfLines (lines : List String) : Option String :=
+  headerFieldValue "- HANDOFF_TO:" lines
+
+def setHandoffToLine (lines : List String) (succID : Nat) : List String :=
+  ("- HANDOFF_TO: " ++ toString succID) :: lines.filter (fun l => !startsWithStr "- HANDOFF_TO:" l)
+
+def BoardText.contractDigest (b : BoardText) : List String :=
+  contractDigestOfLines b.effectiveLines
+
+def BoardText.rawFrozenDigest (b : BoardText) : List String :=
+  rawFrozenDigestOfLines b.effectiveLines
+
 abbrev ScopedKey := Nat × Nat × Nat × Nat × Nat × Nat × String
 
 structure StoredSpec where

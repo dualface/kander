@@ -235,7 +235,7 @@ structure HandoffAuthBinding where
   taskID : Nat
   incomingPred : Option Nat
   outgoingSucc : Option Nat
-  contractDigest : Nat
+  contractDigest : List String
   integrationTarget : String := "v2"
   deriving DecidableEq, Repr
 

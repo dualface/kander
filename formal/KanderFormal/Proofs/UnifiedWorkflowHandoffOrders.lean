@@ -626,16 +626,16 @@ theorem specEdit_todo_contract_change_requires_decision {b : Bounds} {m : Member
     (hChanged : q.contractChanged m = true) (hAuth : q.authorized b m) :
     q.approved = true ∧ (q.apply m).card.dec = m.card.dec + 1 ∧
     (q.apply m).cardRev = m.cardRev + 1 ∧
-    (q.apply m).contractDigest = q.targetContractDigest m ∧
+    (q.apply m).contractDigest = q.body.contractDigest ∧
     (q.apply m).git.target = q.git.target := by
   have hCh2 : q.change m = 2 := by simp [SpecEdit.change, hChanged]
-  have hCard := hAuth.2.2.2.2.2.2.2.2.1
+  have hCard := hAuth.2.2.2.2.2.2.2.2.2.2.1
   rw [hCh2] at hCard
   have hApp : q.approved = true := by
     cases ha : q.approved with
     | true => rfl
     | false =>
-      rw [ha, CardLifecycle.update_todo_other_requires_decision Bounds.cardParams m.card hTodo hFrozen] at hCard
+      rw [ha, CardLifecycle.update_todo_other_requires_decision (Bounds.cardParamsFor m.card) m.card hTodo hFrozen] at hCard
       cases hCard
   have hRec : CardLifecycle.records m.card 2 q.approved = true := by
     simp [CardLifecycle.records, hFrozen, hApp]
@@ -644,7 +644,7 @@ theorem specEdit_todo_contract_change_requires_decision {b : Bounds} {m : Member
 theorem specEdit_contract_change_invalidates_auth {mt : BoardState} {i : Nat}
     {m : MemberSlot} {q : SpecEdit} {b : HandoffAuthBinding}
     (inv : BoardInv mt) (slot : mt.members[i]? = some m) (hId : b.taskID = m.taskID)
-    (hMismatch : q.targetContractDigest m ≠ b.contractDigest ∨ q.git.target ≠ b.integrationTarget) :
+    (hMismatch : q.body.contractDigest ≠ b.contractDigest ∨ q.git.target ≠ b.integrationTarget) :
     ¬ (edit mt i m q).authBindingMatches b := by
   rintro ⟨n, hn, hnId, _, hnDig, hnTgt, _⟩
   obtain ⟨j, hj, rfl⟩ := List.mem_iff_getElem.mp hn
@@ -674,10 +674,40 @@ theorem specEdit_contract_change_clears_matching_auth {mt : BoardState} {c : Con
     {i : Nat} {m : MemberSlot} {q : SpecEdit} {pred : Nat}
     (inv : BoardInv mt) (slot : mt.members[i]? = some m)
     (hAllDrift : ∀ b ∈ c.handoffAuths, b.taskID = m.taskID → b.incomingPred = some pred →
-      q.targetContractDigest m ≠ b.contractDigest ∨ q.git.target ≠ b.integrationTarget) :
+      q.body.contractDigest ≠ b.contractDigest ∨ q.git.target ≠ b.integrationTarget) :
     ¬ (edit mt i m q).hasMatchingAuth c pred m.taskID := by
   rintro ⟨b, hb, hTid, hInc, hMatch⟩
   exact specEdit_contract_change_invalidates_auth inv slot hTid (hAllDrift b hb hTid hInc) hMatch
+
+theorem specEdit_frozen_chain_rejects_target_change {u : UnifiedState} {m : MemberSlot} {q : SpecEdit}
+    (hFrozen : lookup "frozen" u.control.handoff = some (boolV true))
+    (hChain : u.board.isHandoffPred m.taskID ∨ u.board.isHandoffSucc m.taskID)
+    (hDiff : q.git.target ≠ m.git.target) :
+    ¬ SpecEdit.frozenChainGuard u m q :=
+  fun hGuard => hDiff (hGuard hFrozen hChain)
+
+theorem route_putTaskDocument_frozen_chain_rejects_target_change {u v : UnifiedState}
+    {i : Nat} {m n : MemberSlot}
+    (hm : u.board.members[i]? = some m)
+    (hn : v.board.members[i]? = some n)
+    (hFrozen : lookup "frozen" u.control.handoff = some (boolV true))
+    (hChain : u.board.isHandoffPred m.taskID ∨ u.board.isHandoffSucc m.taskID)
+    (hDiff : n.git.target ≠ m.git.target) :
+    ¬ entryAllows .putTaskDocument u v := by
+  intro hRoute
+  rcases hRoute with hCM | ⟨_, j, mj, q, _, hSlot, _, hGuard, _, rfl⟩ | ⟨x, rfl⟩ | ⟨_, _, _, _, _, rfl⟩
+  · rw [hCM, hm] at hn; cases hn; exact hDiff rfl
+  · by_cases eq : i = j
+    · subst eq
+      rw [hSlot] at hm; cases hm
+      have hLt := (List.getElem?_eq_some_iff.mp hSlot).1
+      simp only [edit, setSlot, List.getElem?_set_self hLt, Option.some.injEq] at hn
+      subst hn
+      exact hDiff (hGuard hFrozen hChain)
+    · simp only [edit, setSlot, List.getElem?_set_ne (Ne.symm eq), hm, Option.some.injEq] at hn
+      subst hn; exact hDiff rfl
+  · rw [x.notFrozen] at hFrozen; cases hFrozen
+  · rw [hm] at hn; cases hn; exact hDiff rfl
 
 theorem specEdit_preserves_hasHandoffEdge_iff {mt : BoardState} {i : Nat}
     {m : MemberSlot} {q : SpecEdit} (slot : mt.members[i]? = some m) (a b : Nat) :
@@ -714,7 +744,7 @@ theorem specEdit_non_contract_preserves_auth {mt : BoardState} {i : Nat}
     (hUnchanged : q.contractChanged m = false)
     (hMatch : mt.authBindingMatches b) :
     (edit mt i m q).authBindingMatches b := by
-  have hUn : q.git.target = m.git.target ∧ q.targetContractDigest m = m.contractDigest := by
+  have hUn : q.git.target = m.git.target ∧ q.body.contractDigest = m.contractDigest := by
     simp only [SpecEdit.contractChanged, Bool.or_eq_false_iff, bne_eq_false_iff_eq] at hUnchanged
     exact hUnchanged
   have hLt := (List.getElem?_eq_some_iff.mp slot).1

@@ -217,7 +217,7 @@ theorem unified_step_preserves_inv {cfg : UnifiedConfig} {u v : UnifiedState}
     }
   | attestDelivery _ _ _ valid =>
     exact {hInv with boardInv := (valid.preserve hInv.boardInv).1}
-  | editSpec _ _ q hff slot _ _ sync _ =>
+  | editSpec _ _ q hff slot _ _ _ sync _ =>
     have reach : Reachable HandoffContract.M cfg.control.handoff hff := by
       rcases sync with ⟨_, hs⟩ | ⟨_, rfl⟩
       · exact .step _ hInv.controlInv.handoffReach hs

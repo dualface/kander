@@ -205,7 +205,7 @@ def OnlyIssueSys (u u' : UnifiedState) : Prop := u' = { u with issueSys := u'.is
 def OnlySpecEdit (u v : UnifiedState) : Prop :=
   ∃ (pm : Params) (i : Nat) (m : TaskBoard.MemberSlot) (q : TaskBoard.SpecEdit) (handoff : State),
     u.board.members[i]? = some m ∧ (q.authorized u.board.bounds m ∧ TaskBoard.freeReceipt u.board q.scopedKey = true) ∧
-    SpecEdit.handoffSync pm u i m q handoff ∧
+    SpecEdit.frozenChainGuard u m q ∧ SpecEdit.handoffSync pm u i m q handoff ∧
     v = {u with board := TaskBoard.edit u.board i m q, control := {u.control with handoff := handoff}}
 
 def OnlyShell (entry : ProdWriteEntry) (u u' : UnifiedState) : Prop :=

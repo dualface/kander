@@ -498,7 +498,7 @@ structure HandoffLinkEdit (u : UnifiedState) where
     (taskOrder u.control u.startOrder succ.taskID).ord.st ≠ 2
 
 def HandoffLinkEdit.linked {u : UnifiedState} (x : HandoffLinkEdit u) : MemberSlot :=
-  { x.pred with handoffTo := some x.succ.taskID, cardRev := x.pred.cardRev + 1, contractDigest := x.pred.contractDigest + 1 }
+  { x.pred with handoffTo := some x.succ.taskID, cardRev := x.pred.cardRev + 1, specLines := setHandoffToLine x.pred.specLines x.succ.taskID }
 
 def HandoffLinkEdit.apply {u : UnifiedState} (x : HandoffLinkEdit u) : UnifiedState :=
   { u with board := { u.board with members := setSlot u.board.members x.index x.linked } }
@@ -836,6 +836,10 @@ theorem PreemptClaimOrder.not_open {cfg u} (x : PreemptClaimOrder cfg u) :
   rw [hEq] at h2
   cases h2
 
+def SpecEdit.frozenChainGuard (u : UnifiedState) (m : MemberSlot) (q : SpecEdit) : Prop :=
+  lookup "frozen" u.control.handoff = some (boolV true) →
+    (u.board.isHandoffPred m.taskID ∨ u.board.isHandoffSucc m.taskID) → q.git.target = m.git.target
+
 def SpecEdit.handoffSync (pm : Params) (u : UnifiedState) (i : Nat) (m : MemberSlot) (q : SpecEdit)
     (after : State) : Prop :=
   ((∃ p, u.control.handoffActiveEdge = some (p, m.taskID) ∧
@@ -949,6 +953,7 @@ inductive UnifiedStep (cfg : UnifiedConfig) : UnifiedState → UnifiedState → 
   | editSpec {u : UnifiedState} (i : Nat) (m : MemberSlot) (q : SpecEdit) (handoff : State)
       (slot : u.board.members[i]? = some m)
       (authorized : q.authorized u.board.bounds m) (fresh : freeReceipt u.board q.scopedKey = true)
+      (frozenOk : SpecEdit.frozenChainGuard u m q)
       (sync : SpecEdit.handoffSync cfg.control.handoff u i m q handoff)
       (ready : WritesReady u.control) :
       UnifiedStep cfg u {u with board := edit u.board i m q, control := {u.control with handoff := handoff}}
