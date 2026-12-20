@@ -13,7 +13,7 @@ Ordinary use is one actor that runs a supported operation from start to end, wit
 
 - interruption: a process, host, session, or user stops, cancels, or restarts an operation before the operation ends, or a later operation meets the state that such a stop left
 - io-failure: a network, storage, peer, subprocess, or external service call fails, times out, or returns a partial result
-- concurrency: a second actor, process, or background loop changes the same state at the same time, or two operations interleave in one specific order
+- concurrency: a second actor or process, or a background loop that the delivered code does not start, changes the same state at the same time, or two operations interleave in one specific order
 - timing: a lease, token, timeout, or clock value expires or changes during an operation, or events arrive in an order that ordinary use does not produce
 - scale: an input, data set, or display is larger or smaller than the sizes that the task context or the project documentation states or, when they state none, far outside the sizes in the project's tests, fixtures, and documented examples
 - invalid-state: state or a file is hand-edited, corrupted, or changed by something other than a supported operation
@@ -21,9 +21,9 @@ Ordinary use is one actor that runs a supported operation from start to end, wit
 
 A gate finding names what the review range breaks. It is one of these four:
 
-- commitment: a goal, expected outcome, or acceptance criterion of the task context, quoted. A requirement that you derive from a quality attribute (atomicity, idempotence, durability, thread safety) and that the task context does not state is not a commitment.
+- commitment: a goal, expected outcome, acceptance criterion, or explicit user decision or constraint of the task context, quoted. A requirement that you derive from a quality attribute (atomicity, idempotence, durability, thread safety) and that the task context does not state is not a commitment.
 - base behavior: a behavior that existed and worked at the review base, with the base code or test that shows it.
-- added behavior: a behavior that the range adds and that crashes, hangs, loses or corrupts data, exposes a credential, or returns a wrong result when a user uses what the task delivers.
+- added behavior: a behavior that the range adds and that crashes, hangs, loses or corrupts data, exposes a credential, or gives a wrong result (output, stored state, or side effect) when a user uses what the task delivers.
 - boundary: an explicit architectural boundary (a module responsibility, a dependency direction, or a public interface) or an explicit prohibition that a project rules file or design document states, quoted with its source. A coding convention or a quality preference is not a boundary.
 
 The only gate findings that name none of the four are the two test findings of the role rules (a bug fix without a regression test, false coverage) and mechanical items. Every other item that names none of them is low, recommend, or suggest.
@@ -43,9 +43,9 @@ Breaks: commitment "<quoted text>" | base behavior: <what worked, with the base 
 Gate basis: named "<quoted text>" | project rule "<quoted text>" (<source>) | weakened: <base path and line>
 Trigger: <the exact sequence of inputs, states, or timing that reaches the defect>
 Consequence: <what a user or maintainer loses>
-Closing check: <the scenario and the result to observe at the target commit>
+Closing check: <the scenario and the result that it must give when the finding is fixed>
 
-A low item starts with its `Class`, `Trigger`, and `Consequence` lines only. Start a `Consequence` with "permanent:" when persisted data is lost or corrupted or a credential is exposed. Write `Class: ordinary` only when every step of the trigger is ordinary use as defined above; when one step is not, write the class nearest to that step, also when the wording of the class does not match it exactly. An item without a runtime trigger (a test finding, documentation, dead code) writes `Class: ordinary`. Write `Gate basis` only when the class is not `ordinary`. The closing check gives the exact command, input values, or test steps and the one result to observe; when one root cause has several locations or inputs, it lists each of them. It names no open group of inputs ("all", "any", "every case") and asks for nothing beyond what it lists. An incremental re-review judges the finding by that check and copies it unchanged.
+A low item starts with its `Class`, `Trigger`, and `Consequence` lines only. Start a `Consequence` with "permanent:" when persisted data is lost or corrupted or a credential is exposed. Write `Class: ordinary` only when every step of the trigger is ordinary use as defined above; when one step is not, write the class nearest to that step, also when the wording of the class does not match it exactly. An item without a runtime trigger (a test finding, a boundary, documentation, dead code) writes `Class: ordinary` and `Trigger: none`. Write `Gate basis` only when the class is not `ordinary`. The closing check gives the exact command, input values, or test steps and the one required result; when one root cause has several locations or inputs, it lists each of them. It names no open group of inputs ("all", "any", "every case") and asks for nothing beyond what it lists. An incremental re-review judges the finding by that check and copies it unchanged.
 
 {{else}}Before you report a gate finding, state its trigger, the realistic sequence of inputs, states, or timing that reaches the defect, and its consequence, what a user or maintainer loses. When the trigger needs stacked conditions, a timing window that normal operation does not produce, or state that is already corrupted, or when the consequence is minor and recoverable, report the item as low. {{end}}Mechanical categories follow the rules below.
 
@@ -55,4 +55,4 @@ Blocking, high, and medium are gate findings. After gate findings, always emit a
 
 Use one ID per root cause. When one defect appears at several locations, report one finding that lists every location. Never split one root cause into per-location IDs. If another role on this commit would obviously report the same root cause, still report it, but keep one ID in this report.
 
-List at most five NON-BLOCKING items, each with exact evidence. Do not list unchanged pre-existing conditions, items already covered by the task context's OUT_OF_SCOPE, style preferences without a project rule, or restatements of a gate finding. When more than five candidates exist, keep the five with highest concrete impact and state how many were dropped.
+List at most five NON-BLOCKING items, each with exact evidence. Do not list unchanged {{if .}}conditions that predate the review base{{else}}pre-existing conditions{{end}}, items already covered by the task context's OUT_OF_SCOPE, style preferences without a project rule, or restatements of a gate finding. When more than five candidates exist, keep the five with highest concrete impact and state how many were dropped.

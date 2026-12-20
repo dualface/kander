@@ -117,14 +117,14 @@ Robustness is a requirement that a card states, never a default that the executi
 
 - `interruption`: a process, host, session, or user stops, cancels, or restarts an operation before the operation ends, or a later operation meets the state that such a stop left.
 - `io-failure`: a network, storage, peer, subprocess, or external service call fails, times out, or returns a partial result.
-- `concurrency`: a second actor, process, or background loop changes the same state at the same time, or two operations interleave in one specific order.
+- `concurrency`: a second actor or process, or a background loop that the delivered code does not start, changes the same state at the same time, or two operations interleave in one specific order.
 - `timing`: a lease, token, timeout, or clock value expires or changes during an operation, or events arrive in an order that ordinary use does not produce.
 - `scale`: an input, data set, or display is larger or smaller than the sizes that the card or the project documentation states or, when they state none, far outside the sizes in the project's tests, fixtures, and documented examples.
 - `invalid-state`: state or a file is hand-edited, corrupted, or changed by something other than a supported operation.
 - `version-skew`: a peer, client, server, or stored data comes from another version.
 
 - A card names a class for a behavior when its `GOAL`, `EXPECTED_OUTCOME`, or `ACCEPTANCE_CRITERIA` state the condition itself, or require a result that can be observed only under that condition. A quantifier or a quality word alone (always, never, every, safely, robust) names no class. In a new card, name a class with an acceptance criterion that states the required result of the behavior under the condition. A named class is part of the contract: the executing agent implements and tests it, and the reviewer checks it. The name covers only that behavior in the scenario that the text states: a trigger that also needs a condition the text does not state (a failure, expiry, or stop at one specific moment between two steps, a third actor, another class) is not named. A class that a project rules file (`AGENTS.md`, `CLAUDE.md`) names for this kind of code counts as named.
-- A class that is not named is outside the contract. The executing agent adds no handling, fallback, retry, or test for it (`KANDER-CODE-RULES.md` "Code Quality"), and a stage-one review finding whose trigger needs it is `low` (`KANDER-REVIEW-RULES.md` "Goals and Boundaries"). Existing handling stays: a change that deletes or weakens it causes a regression.
+- A class that is not named is outside the contract. The executing agent adds no handling, fallback, retry, or test for it (`KANDER-CODE-RULES.md` "Code Quality"), and a stage-one review finding whose trigger needs it is `low` (`KANDER-REVIEW-RULES.md` "Goals and Boundaries"). Existing handling stays: a change that breaks it causes a regression.
 - A card with `RISK` `high` or `critical` decides every class before `todo/`: an acceptance criterion names it, or `OUT_OF_SCOPE` excludes it with the reason. Other cards name the classes they need and write no exclusion for the rest.
 
 ## Conditional Workflow Fields
