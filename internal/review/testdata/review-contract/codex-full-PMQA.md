@@ -71,7 +71,7 @@ Ordinary use is one actor that runs a supported operation from start to end, wit
 - io-failure: a network, storage, peer, subprocess, or external service call fails, times out, or returns a partial result
 - concurrency: a second actor, process, or background loop changes the same state at the same time, or two operations interleave in one specific order
 - timing: a lease, token, timeout, or clock value expires or changes during an operation, or events arrive in an order that ordinary use does not produce
-- scale: an input or data set is larger than the size that the task context or the project documentation states or, when they state none, far larger than the sizes in the project's tests, fixtures, and documented examples
+- scale: an input, data set, or display is larger or smaller than the sizes that the task context or the project documentation states or, when they state none, far outside the sizes in the project's tests, fixtures, and documented examples
 - invalid-state: state or a file is hand-edited, corrupted, or changed by something other than a supported operation
 - version-skew: a peer, client, server, or stored data comes from another version
 
@@ -86,7 +86,7 @@ The only gate findings that name none of the four are the two test findings of t
 
 When the trigger of a defect needs an adverse condition, the defect is a gate finding in three cases only:
 
-1. named: the task context names every class that the trigger needs, for the affected behavior. Its goal, expected outcome, or acceptance criteria state the condition itself, or require a result that can be observed only under that condition ("exactly one host accepts an order" needs two hosts; "the write never loses data" does not need a crash). Quote the text. A quantifier or a quality word alone (always, never, every, all, any, safely, reliably, robust, consistent) names no class. A class that is named for one behavior covers no other behavior.
+1. named: the task context names every class that the trigger needs, for the affected behavior. Its goal, expected outcome, or acceptance criteria state the condition itself, or require a result that can be observed only under that condition ("exactly one host accepts an order" needs two hosts; "the write never loses data" does not need a crash). Quote the text. A quantifier or a quality word alone (always, never, every, all, any, safely, reliably, robust, consistent) names no class. A class that is named for one behavior covers no other behavior. The name covers the scenario that the quoted text states, with nothing added: when the trigger also needs a condition that the quoted text does not state (a failure, expiry, or stop at one specific moment between two steps, a third actor, or another class), the trigger is not named.
 2. project rule: a project rules file (AGENTS.md or CLAUDE.md) states the required result under a condition of that class for this kind of code. Quote the text; the limits of case 1 apply.
 3. weakened: the same adverse scenario gave the required result at the review base and gives a wrong result at the target commit, because the range deleted or changed the base code that handled the condition. Cite that base code (path and line at the base) and the change. Find this case from the diff only: a deleted or changed lock, transaction, retry, timeout, error check, cleanup, validation, or version check. An operation that did not exist at the base does not qualify.
 
