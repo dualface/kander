@@ -169,11 +169,13 @@ theorem handoffOrderCreate_targets_succ_unbound_and_preserves_others {cfg : Unif
 theorem handoffOrderCreate_rejects_wrong_card {cfg : UnifiedConfig} {u : UnifiedState}
     (x : HandoffOrderCreate cfg u)
     (wrong : x.taskID ≠ x.succ ∨
-      ∃ p s, u.control.handoffActiveEdge = some (p, s) ∧ x.taskID ≠ s) : False := by
-  rcases wrong with h | ⟨p, s, hAct, hNe⟩
+      (∃ p s, u.control.handoffActiveEdge = some (p, s) ∧ x.taskID ≠ s) ∨
+      (x.auto = true ∧ x.succ ∉ u.control.handoffAuthTargets)) : False := by
+  rcases wrong with h | ⟨p, s, hAct, hNe⟩ | ⟨hAuto, hNotAuth⟩
   · exact h x.isSucc
   · have hEq := Option.some.inj (x.activeEdge.symm.trans hAct)
     exact hNe (x.isSucc.trans (congrArg Prod.snd hEq))
+  · exact hNotAuth (x.autoAuth hAuto)
 
 theorem handoffOrderRelease_unbound_only_and_preserves_others {cfg : UnifiedConfig}
     {u : UnifiedState} (x : HandoffOrderRelease cfg u) :
@@ -235,6 +237,7 @@ theorem handoffClaimOrder_rejects_mismatches {cfg : UnifiedConfig} {u : UnifiedS
     ((∃ sh auto, x.role = .successor sh auto) → x.taskID ≠ x.succ → False) ∧
     ((∃ sh auto, x.role = .successor sh auto) →
       ∀ p s, u.control.handoffActiveEdge = some (p, s) → x.taskID ≠ s → False) ∧
+    ((∃ sh, x.role = .successor sh true) → x.succ ∉ u.control.handoffAuthTargets → False) ∧
     ((∃ g p b, x.role = .head g p b) → x.taskID ≠ x.pred → False) ∧
     (x.orderTask ≠ x.taskID → False) ∧
     (x.requestOrderID ≠ u.control.orderSeq x.orderTask → False) ∧
@@ -242,7 +245,7 @@ theorem handoffClaimOrder_rejects_mismatches {cfg : UnifiedConfig} {u : UnifiedS
     ((taskOrder u.control u.startOrder x.orderTask).ord.bgen ≠ 0 → False) ∧
     ((taskOrder u.control u.startOrder x.orderTask).ord.st ≠ 2 → False) ∧
     (x.nextOrder.ord.bgen ≠ x.after.claim.gen → False) := by
-  refine ⟨?_, ?_, ?_, fun ne => ne x.orderTask_eq, fun ne => ne x.orderIDMatch, x.orderIDPos, ?_, ?_, fun ne => ne x.bound_gen.2.1⟩
+  refine ⟨?_, ?_, ?_, ?_, fun ne => ne x.orderTask_eq, fun ne => ne x.orderIDMatch, x.orderIDPos, ?_, ?_, fun ne => ne x.bound_gen.2.1⟩
   · rintro ⟨sh, auto, h⟩ ne
     have hr := x.roleMatch; rw [h] at hr; exact ne hr.symm
   · rintro hS p s hAct ne
@@ -250,6 +253,8 @@ theorem handoffClaimOrder_rejects_mismatches {cfg : UnifiedConfig} {u : UnifiedS
     rcases hS with ⟨sh, auto, h⟩
     have hr := x.roleMatch; rw [h] at hr
     exact ne (hr.symm.trans (congrArg Prod.snd hEq))
+  · rintro ⟨sh, h⟩ hNotAuth
+    exact hNotAuth (x.succAuth sh h)
   · rintro ⟨g, p, b, h⟩ ne
     have hr := x.roleMatch; rw [h] at hr; exact ne hr.symm
   · intro ne

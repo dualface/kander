@@ -256,6 +256,7 @@ structure ControlPlaneState where
   prepared : Nat → Option PreparedRun := fun _ => none
   orderSeq : Nat → Nat := fun _ => 0
   handoffActiveEdge : Option (Nat × Nat) := none
+  handoffAuthTargets : List Nat := []
   handoff : State
   shell : Shell → State
   policyLog : List (ProjectPolicyDiskRecovery.PolicyAuditLine Nat Nat Nat Nat Nat)
@@ -400,8 +401,6 @@ theorem initialControlPlane_inv (cp : ControlPlaneParams) (t0 : Nat) (exp0 : Str
 
 def HandoffStandaloneEvent (e : Event) : Prop :=
   e.name = "confirmStopWrite" ∨
-  e.name = "grantAuth" ∨
-  e.name = "revokeAuth" ∨
   e.name = "mutateFrozenEdge" ∨
   e.name = "contractDrift" ∨
   e.name = "controlledUpdate" ∨
@@ -420,6 +419,33 @@ inductive ControlPlaneStep (cp : ControlPlaneParams) : ControlPlaneState → Con
       (standalone : HandoffStandaloneEvent e)
       (h : step HandoffContract.M cp.handoff c.handoff e = some s') :
       ControlPlaneStep cp c { c with handoff := s' }
+  | handoffGrantAuth {c : ControlPlaneState} {targets : List Nat} {e : Event} {s' : State}
+      (ready : BusinessReady c)
+      (pol : PolicyBindingReady c)
+      (nonEmpty : targets ≠ [])
+      (matched : ∃ p s, c.handoffActiveEdge = some (p, s) ∧ s ∈ targets)
+      (ev : e.name = "grantAuth")
+      (h : step HandoffContract.M cp.handoff c.handoff e = some s') :
+      ControlPlaneStep cp c { c with handoff := s', handoffAuthTargets := targets ++ c.handoffAuthTargets }
+  | handoffGrantAuthOther {c : ControlPlaneState} {targets : List Nat}
+      (ready : BusinessReady c)
+      (pol : PolicyBindingReady c)
+      (nonEmpty : targets ≠ [])
+      (unmatched : ∀ p s, c.handoffActiveEdge = some (p, s) → s ∉ targets) :
+      ControlPlaneStep cp c { c with handoffAuthTargets := targets ++ c.handoffAuthTargets }
+  | handoffReconcileIntent {c : ControlPlaneState} {e : Event} {s' : State}
+      (ready : BusinessReady c)
+      (pol : PolicyBindingReady c)
+      (matched : ∃ p s, c.handoffActiveEdge = some (p, s) ∧ s ∈ c.handoffAuthTargets)
+      (ev : e.name = "grantAuth")
+      (h : step HandoffContract.M cp.handoff c.handoff e = some s') :
+      ControlPlaneStep cp c { c with handoff := s' }
+  | handoffRevokeAuth {c : ControlPlaneState} {e : Event} {s' : State}
+      (ready : BusinessReady c)
+      (pol : PolicyBindingReady c)
+      (ev : e.name = "revokeAuth")
+      (h : step HandoffContract.M cp.handoff c.handoff e = some s') :
+      ControlPlaneStep cp c { c with handoff := s', handoffAuthTargets := [] }
   | recoverPolicy {c : ControlPlaneState} {x y : ProjectPolicy.PP}
       (disk : ProjectPolicyDiskRecovery.PolicyDisk Nat) (valid : disk.Valid)
       (rev : disk.rev = x.rev) (epoch : disk.epoch.isSome = x.hasEpoch)
@@ -504,6 +530,10 @@ theorem controlPlaneStep_preserves_inv {cp : ControlPlaneParams} {c c' : Control
     · next hj => subst j; exact .step _ (hInv.shellReach k) h.2.2
     · exact hInv.shellReach j
   | handoffStandalone _ _ _ hs => exact { hInv with handoffReach := .step _ hInv.handoffReach hs }
+  | handoffGrantAuth _ _ _ _ _ hs => exact { hInv with handoffReach := .step _ hInv.handoffReach hs }
+  | handoffGrantAuthOther _ _ _ _ => exact { hInv with }
+  | handoffReconcileIntent _ _ _ _ hs => exact { hInv with handoffReach := .step _ hInv.handoffReach hs }
+  | handoffRevokeAuth _ _ _ hs => exact { hInv with handoffReach := .step _ hInv.handoffReach hs }
   | recoverPolicy _ _ _ _ _ h t _ _ =>
     have hr := t.reachable (h ▸ hInv.policyReach)
     exact { hInv with policyReach := hr, policyInv := ProjectPolicy.reachable_inv hr }

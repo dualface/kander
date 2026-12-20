@@ -575,6 +575,7 @@ theorem witness_first_handoff_supersede_replay_and_successor_claim (cfg : Unifie
     headOnly := fun _ => ho_not_succ_1 rfl rfl
     headEdge := fun _ => .inl rfl
     succEdge := fun ⟨_, _, h⟩ => by cases h
+    succAuth := fun _ h => by cases h
     index := 0, before := hoPred0, after := hoPredClaimed
     taskID := 1, orderTask := 1, requestOrderID := 1
     nextOrder := hoOrdBound, record := hoPredRec, handoff := HandoffContract.enc hoHC1
@@ -595,11 +596,12 @@ theorem witness_first_handoff_supersede_replay_and_successor_claim (cfg : Unifie
     ho_lift u5 .postTaskClaim hP4 hEnv4 (by decide) ⟨by decide, by decide⟩ (by decide) rfl
       (ho_find_unique_3 rfl rfl rfl) hStep5 hAllow5
 
-  let u6 : UnifiedState := { u5 with control := { u5.control with handoff := HandoffContract.enc hoHC2 } }
+  let u6 : UnifiedState := { u5 with control := { u5.control with
+    handoff := HandoffContract.enc hoHC2, handoffAuthTargets := [2] } }
   have hStep6 : UnifiedStep c u5 u6 :=
-    .stepControl (.handoffStandalone hReady0.1 hReady0.2 (.inr (.inl rfl)) ho_hc_grantAuth)
+    .stepControl (.handoffGrantAuth (targets := [2]) hReady0.1 hReady0.2 (by decide) ⟨1, 2, rfl, by decide⟩ rfl ho_hc_grantAuth)
   have hAllow6 : entryAllows .postStartAuthorizations u5 u6 :=
-    ⟨c.control.handoff, _, _, ho_hc_grantAuth, rfl, rfl⟩
+    ⟨[2], by decide, .inl ⟨1, 2, rfl, by decide, c.control.handoff, _, _, ho_hc_grantAuth, rfl, rfl⟩⟩
   obtain ⟨p6, hp6, hP6, hEnv6⟩ :=
     ho_lift u6 .postStartAuthorizations hP5 hEnv5 (by decide) ⟨by decide, by decide⟩ (by decide) rfl
       (ho_find_unique_3 rfl rfl rfl) hStep6 hAllow6
@@ -614,6 +616,7 @@ theorem witness_first_handoff_supersede_replay_and_successor_claim (cfg : Unifie
     valid := { hoSlot_handedOff_inv with } }
   let xCommit : HandoffCommit c u6 := {
     pred := 1, succ := 2, edge := ho_has_edge_12 rfl rfl rfl, activeEdge := rfl
+    authTargetMatch := fun _ => List.mem_cons_self
     write := wHandoff, isPred := rfl, isHandoff := rfl
     distinct := by show (1 : Nat) ≠ 2; decide
     succTodo := ⟨hoSucc0, by change hoSucc0 ∈ [hoPredClaimed, hoSucc0, hoOther0]; simp, rfl, rfl⟩
@@ -652,7 +655,8 @@ theorem witness_first_handoff_supersede_replay_and_successor_claim (cfg : Unifie
     predHandedOff := ⟨hoPredHandedOff, by change hoPredHandedOff ∈ [hoPredHandedOff, hoSucc0, hoOther0]; simp, rfl, rfl⟩
     taskID := 2, isSucc := rfl, distinct := by show (1 : Nat) ≠ 2; decide
     target := ⟨hoSucc0, by change hoSucc0 ∈ [hoPredHandedOff, hoSucc0, hoOther0]; simp, rfl, rfl, rfl, rfl⟩
-    sameHost := true, auto := true, handoff := HandoffContract.enc hoHC5, contract := ho_hc_orderSucc
+    sameHost := true, auto := true, autoAuth := fun _ => List.mem_cons_self
+    handoff := HandoffContract.enc hoHC5, contract := ho_hc_orderSucc
     nextOrder := hoOrdPending, order := .fresh (ho_step_create c.startOrderAuth) ho_so_create rfl
     unbound := rfl }
   let u10 := xOrderSucc.apply
@@ -699,7 +703,8 @@ theorem witness_first_handoff_supersede_replay_and_successor_claim (cfg : Unifie
     predHandedOff := ⟨hoPredHandedOff, by change hoPredHandedOff ∈ [hoPredHandedOff, hoSucc0, hoOther0]; simp, rfl, rfl⟩
     taskID := 2, isSucc := rfl, distinct := by show (1 : Nat) ≠ 2; decide
     target := ⟨hoSucc0, by change hoSucc0 ∈ [hoPredHandedOff, hoSucc0, hoOther0]; simp, rfl, rfl, rfl, rfl⟩
-    sameHost := true, auto := true, handoff := HandoffContract.enc hoHC5, contract := ho_hc_orderSucc
+    sameHost := true, auto := true, autoAuth := fun _ => List.mem_cons_self
+    handoff := HandoffContract.enc hoHC5, contract := ho_hc_orderSucc
     nextOrder := hoOrdRetry
     order := .retry ⟨.inr (.inl rfl),
       ⟨hoSucc0, by change hoSucc0 ∈ [hoPredHandedOff, hoSucc0, hoOther0]; simp, rfl, rfl, rfl, rfl, rfl⟩,
@@ -762,6 +767,7 @@ theorem witness_first_handoff_supersede_replay_and_successor_claim (cfg : Unifie
     headOnly := fun ⟨_, _, _, h⟩ => by cases h
     headEdge := fun ⟨_, _, _, h⟩ => by cases h
     succEdge := fun _ => ⟨rfl, ⟨hoPredHandedOff, by change hoPredHandedOff ∈ [hoPredHandedOff, hoSucc0, hoOther0]; simp, rfl, rfl⟩⟩
+    succAuth := fun _ _ => List.mem_cons_self
     index := 1, before := hoSucc0, after := hoSuccClaimed
     taskID := 2, orderTask := 2, requestOrderID := 2
     nextOrder := hoOrdRetryBound, record := hoSuccRec, handoff := HandoffContract.enc hoHC6
@@ -842,11 +848,12 @@ theorem witness_handoff_no_applicable_order_preserves_orders (cfg : UnifiedConfi
     ho_lift u1 .postTaskClaim hU0 hEnv0 (by decide) ⟨by decide, by decide⟩ (by decide) rfl
       (ho_find_unique_3 rfl rfl rfl) hStep1 hAllow1
 
-  let u2 : UnifiedState := { u1 with control := { u1.control with handoff := HandoffContract.enc hoHC2 } }
+  let u2 : UnifiedState := { u1 with control := { u1.control with
+    handoff := HandoffContract.enc hoHC2, handoffAuthTargets := [2] } }
   have hStep2 : UnifiedStep c u1 u2 :=
-    .stepControl (.handoffStandalone hReady0.1 hReady0.2 (.inr (.inl rfl)) ho_hc_grantAuth)
+    .stepControl (.handoffGrantAuth (targets := [2]) hReady0.1 hReady0.2 (by decide) ⟨1, 2, rfl, by decide⟩ rfl ho_hc_grantAuth)
   have hAllow2 : entryAllows .postStartAuthorizations u1 u2 :=
-    ⟨c.control.handoff, _, _, ho_hc_grantAuth, rfl, rfl⟩
+    ⟨[2], by decide, .inl ⟨1, 2, rfl, by decide, c.control.handoff, _, _, ho_hc_grantAuth, rfl, rfl⟩⟩
   obtain ⟨p2, hp2, hP2, hEnv2⟩ :=
     ho_lift u2 .postStartAuthorizations hP1 hEnv1 (by decide) ⟨by decide, by decide⟩ (by decide) rfl
       (ho_find_unique_3 rfl rfl rfl) hStep2 hAllow2
@@ -860,6 +867,7 @@ theorem witness_handoff_no_applicable_order_preserves_orders (cfg : UnifiedConfi
     valid := { hoSlot_handedOff_inv with } }
   let xCommit : HandoffCommit c u2 := {
     pred := 1, succ := 2, edge := ho_has_edge_12 rfl rfl rfl, activeEdge := rfl
+    authTargetMatch := fun _ => List.mem_cons_self
     write := wCommit, isPred := rfl, isHandoff := rfl
     distinct := by show (1 : Nat) ≠ 2; decide
     succTodo := ⟨hoSucc0, by change hoSucc0 ∈ [hoPredClaimed, hoSucc0, hoOther0]; simp, rfl, rfl⟩

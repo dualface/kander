@@ -489,6 +489,8 @@ structure HandoffCommit (cfg : UnifiedConfig) (u : UnifiedState) where
   succ : Nat
   edge : u.board.hasHandoffEdge pred succ
   activeEdge : u.control.handoffActiveEdge = some (pred, succ)
+  authTargetMatch : lookup "authStatus" u.control.handoff = some (enumV 1) →
+    succ ∈ u.control.handoffAuthTargets
   write : TaskWrite cfg u
   isPred : write.m.taskID = pred
   isHandoff : write.kind = .handoff
@@ -561,6 +563,7 @@ structure HandoffOrderCreate (cfg : UnifiedConfig) (u : UnifiedState) where
     m.card.col = 1 ∧ m.claim.held = false
   sameHost : Bool
   auto : Bool
+  autoAuth : auto = true → succ ∈ u.control.handoffAuthTargets
   handoff : State
   contract : step HandoffContract.M cfg.control.handoff u.control.handoff
     ⟨"orderSuccessor", [boolV sameHost, boolV auto]⟩ = some handoff
@@ -644,6 +647,7 @@ structure HandoffClaimOrder (cfg : UnifiedConfig) (u : UnifiedState) where
   succEdge : (∃ sh auto, role = .successor sh auto) →
     u.control.handoffActiveEdge = some (pred, succ) ∧
     ∃ p ∈ u.board.members, p.taskID = pred ∧ p.card.col = 7
+  succAuth : ∀ sh, role = .successor sh true → succ ∈ u.control.handoffAuthTargets
   index : Nat
   before : MemberSlot
   after : MemberSlot

@@ -261,6 +261,31 @@ def HandoffGrantAuthEvent (e : Event) : Prop :=
 def HandoffRevokeAuthEvent (e : Event) : Prop :=
   e.name = "revokeAuth"
 
+def HandoffGrantAuthStep (u u' : UnifiedState) : Prop :=
+  ∃ (targets : List Nat), targets ≠ [] ∧
+    ((∃ p s, u.control.handoffActiveEdge = some (p, s) ∧ s ∈ targets ∧
+      ∃ (pm : Params) (e : Event) (st : State),
+        step HandoffContract.M pm u.control.handoff e = some st ∧
+        HandoffGrantAuthEvent e ∧
+        u' = { u with control := { u.control with
+          handoff := st, handoffAuthTargets := targets ++ u.control.handoffAuthTargets } }) ∨
+     ((∀ p s, u.control.handoffActiveEdge = some (p, s) → s ∉ targets) ∧
+      u' = { u with control := { u.control with
+        handoffAuthTargets := targets ++ u.control.handoffAuthTargets } }))
+
+def HandoffRevokeAuthStep (u u' : UnifiedState) : Prop :=
+  ∃ (pm : Params) (e : Event) (st : State),
+    step HandoffContract.M pm u.control.handoff e = some st ∧
+    HandoffRevokeAuthEvent e ∧
+    u' = { u with control := { u.control with handoff := st, handoffAuthTargets := [] } }
+
+def HandoffReconcileIntentStep (u u' : UnifiedState) : Prop :=
+  ∃ p s, u.control.handoffActiveEdge = some (p, s) ∧ s ∈ u.control.handoffAuthTargets ∧
+    ∃ (pm : Params) (e : Event) (st : State),
+      step HandoffContract.M pm u.control.handoff e = some st ∧
+      HandoffGrantAuthEvent e ∧
+      u' = { u with control := { u.control with handoff := st } }
+
 def HandoffDocEvent (e : Event) : Prop :=
   e.name = "mutateFrozenEdge" ∨ e.name = "contractDrift" ∨ e.name = "controlledUpdate" ∨ e.name = "predWrite"
 
@@ -387,10 +412,10 @@ def entryAllows (entry : ProdWriteEntry) (u u' : UnifiedState) : Prop :=
   | .postStartOrderCancel => OnlyStandaloneOrderEnd OrderCancel u u' ∨ OnlyHandoffOrderRelease .cancel u u'
   | .postTaskHandoff => OnlyHandoffCommit u u' ∨ OnlyHandoffReplay u u'
   | .postTaskHandoffStopWrite => HandoffStep HandoffStopWriteEvent u u'
-  | .postStartAuthorizations => HandoffStep HandoffGrantAuthEvent u u'
+  | .postStartAuthorizations => HandoffGrantAuthStep u u'
   | .postHandoffFinish | .postScheduleCheckFailure => u' = u
-  | .postStartAuthorizationRevoke => HandoffStep HandoffRevokeAuthEvent u u'
-  | .postHandoffIntents => u' = u ∨ HandoffStep HandoffGrantAuthEvent u u'
+  | .postStartAuthorizationRevoke => HandoffRevokeAuthStep u u'
+  | .postHandoffIntents => u' = u ∨ HandoffReconcileIntentStep u u'
   | .loopStartOrderSweeper => OnlyStandaloneOrderEnd OrderSweep u u' ∨ OnlyHandoffOrderRelease .sweep u u' ∨
       HandoffStep HandoffExpireStopWriteEvent u u'
   | .loopWorkerHostAgent => OnlyStartOrder OrderHost u u' ∨ OnlyShell entry u u'
