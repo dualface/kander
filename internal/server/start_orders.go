@@ -409,10 +409,14 @@ func (p *project) orderTransition(scope receiptScope, operation, id, fallbackAct
 	if !found {
 		return outcome{err: apiError(api.CodeNotFound, "start order "+id+" does not exist")}
 	}
-	if err := p.checkOrderHandoffPeerLocked(o, scope.peerProtocol, requireAccepting, requireHostProto, fallbackActor); err != nil {
+	accepting, err := p.orderPeerAcceptingLocked(o, scope.peerProtocol, requireHostProto, fallbackActor)
+	if err != nil {
 		return outcome{err: err}
 	}
 	run := func() outcome {
+		if requireAccepting && !accepting {
+			return outcome{err: apiError(api.CodeHostUnsupported, "host does not support handoff start orders")}
+		}
 		if requireAccepting && o.ScheduleAttempt != 0 {
 			if err := p.readTx(context.Background(), func(r *board.ReadTx) error {
 				return p.checkScheduledOrderTx(r, o, scope.peerProtocol, fallbackActor, false)

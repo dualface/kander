@@ -55,31 +55,32 @@ func (p *project) sharedOrderLocked(o api.StartOrder) (bool, error) {
 	return shared, err
 }
 
-func (p *project) checkOrderHandoffPeerLocked(o api.StartOrder, peerProtocol int, requireAccepting, requireHostProto bool, clientID string) error {
+func (p *project) orderPeerAcceptingLocked(o api.StartOrder, peerProtocol int, requireHostProto bool, clientID string) (bool, error) {
 	shared, err := p.sharedOrderLocked(o)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !shared && !orderNeedsHandoffProtocol(o) && o.ScheduleAttempt == 0 {
-		return nil
+		return true, nil
 	}
 	minimum, orderMinimum := orderProtocols(shared, true, false)
 	if o.ScheduleAttempt != 0 {
 		if err := scheduleProtocol(peerProtocol); err != nil {
-			return err
+			return false, err
 		}
 		orderMinimum = max(orderMinimum, api.ScheduleOrderProtocol)
 	}
 	if peerProtocol > 0 && peerProtocol < minimum {
-		return apiError(api.CodeProtocolIncompatible, "handoff start order "+o.ID+" requires protocol "+strconv.Itoa(minimum))
+		return false, apiError(api.CodeProtocolIncompatible, "handoff start order "+o.ID+" requires protocol "+strconv.Itoa(minimum))
 	}
 	if requireHostProto {
 		host, found := p.server.hostByClient(clientID)
-		if !found || host.OrderProtocol < orderMinimum || (requireAccepting && !host.Accepting) {
-			return apiError(api.CodeHostUnsupported, "host does not support handoff start orders")
+		if !found || host.OrderProtocol < orderMinimum {
+			return false, apiError(api.CodeHostUnsupported, "host does not support handoff start orders")
 		}
+		return host.Accepting, nil
 	}
-	return nil
+	return true, nil
 }
 
 func (p *project) checkHandoffRecoveryTx(r *board.ReadTx, taskID string, previous claimRecord, hasPrevious bool, reqClientID string, peerProtocol int, now time.Time) error {
