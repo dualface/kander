@@ -280,6 +280,7 @@ def HandoffRevokeAuthStep (u u' : UnifiedState) : Prop :=
     u' = { u with control := { u.control with handoff := st, handoffAuthTargets := [] } }
 
 def HandoffReconcileIntentStep (u u' : UnifiedState) : Prop :=
+  lookup "authStatus" u.control.handoff = some (enumV 0) ∧
   ∃ p s, u.control.handoffActiveEdge = some (p, s) ∧ s ∈ u.control.handoffAuthTargets ∧
     ∃ (pm : Params) (e : Event) (st : State),
       step HandoffContract.M pm u.control.handoff e = some st ∧

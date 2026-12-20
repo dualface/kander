@@ -436,6 +436,7 @@ inductive ControlPlaneStep (cp : ControlPlaneParams) : ControlPlaneState → Con
   | handoffReconcileIntent {c : ControlPlaneState} {e : Event} {s' : State}
       (ready : BusinessReady c)
       (pol : PolicyBindingReady c)
+      (notYetActive : lookup "authStatus" c.handoff = some (enumV 0))
       (matched : ∃ p s, c.handoffActiveEdge = some (p, s) ∧ s ∈ c.handoffAuthTargets)
       (ev : e.name = "grantAuth")
       (h : step HandoffContract.M cp.handoff c.handoff e = some s') :
@@ -532,7 +533,7 @@ theorem controlPlaneStep_preserves_inv {cp : ControlPlaneParams} {c c' : Control
   | handoffStandalone _ _ _ hs => exact { hInv with handoffReach := .step _ hInv.handoffReach hs }
   | handoffGrantAuth _ _ _ _ _ hs => exact { hInv with handoffReach := .step _ hInv.handoffReach hs }
   | handoffGrantAuthOther _ _ _ _ => exact { hInv with }
-  | handoffReconcileIntent _ _ _ _ hs => exact { hInv with handoffReach := .step _ hInv.handoffReach hs }
+  | handoffReconcileIntent _ _ _ _ _ hs => exact { hInv with handoffReach := .step _ hInv.handoffReach hs }
   | handoffRevokeAuth _ _ _ hs => exact { hInv with handoffReach := .step _ hInv.handoffReach hs }
   | recoverPolicy _ _ _ _ _ h t _ _ =>
     have hr := t.reachable (h ▸ hInv.policyReach)

@@ -167,8 +167,10 @@ theorem task_handoff_fences_predecessor {cfg : UnifiedConfig} {u : UnifiedState}
     x.n.card.col = 7 ∧ x.n.claim.held = false ∧ x.n.claim.gen = x.m.claim.gen ∧
     x.n.cardRev = x.m.cardRev + 1 ∧
     ∃ pre wt target base,
-      (pre = u.control.handoff ∨ step HandoffContract.M cfg.control.handoff u.control.handoff
-        ⟨"grantAuth",[boolV false,boolV true,boolV true,boolV true]⟩ = some pre) ∧
+      (pre = u.control.handoff ∨
+        (lookup "authStatus" u.control.handoff = some (enumV 0) ∧
+          step HandoffContract.M cfg.control.handoff u.control.handoff
+            ⟨"grantAuth",[boolV false,boolV true,boolV true,boolV true]⟩ = some pre)) ∧
       step HandoffContract.M cfg.control.handoff pre
         ⟨"commitHandoff",[natV x.m.claim.gen,boolV wt,boolV target,boolV base]⟩ = some x.handoff := by
   have gate := x.guard
@@ -188,7 +190,7 @@ theorem task_handoff_fences_predecessor {cfg : UnifiedConfig} {u : UnifiedState}
     cases contract with
     | standalone no => exact (no rfl).elim
     | first _ _ _ _ wt t b h => exact ⟨u.control.handoff,wt,t,b,.inl rfl,h⟩
-    | firstWithAuth _ _ _ _ gOk wt t b h => exact ⟨_,wt,t,b,.inr gOk,h⟩
+    | firstWithAuth _ _ _ _ notAct gOk wt t b h => exact ⟨_,wt,t,b,.inr ⟨notAct,gOk⟩,h⟩
     | head _ _ _ h | successor _ _ _ h => contradiction
   contradiction
 

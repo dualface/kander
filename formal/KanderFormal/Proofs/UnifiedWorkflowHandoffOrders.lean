@@ -577,4 +577,37 @@ theorem unifiedStep_handoff_ordered_blocks_generic_end {cfg : UnifiedConfig} {u 
   | editSpec | reviewWrite | publication | review | integration | residual | complete | issue | stepIssueProvider =>
     exact hNoSameOrd rfl
 
+theorem handoffCommit_drifted_no_pending {cfg : UnifiedConfig} {u : UnifiedState}
+    {hc : HandoffContract.HC} (x : HandoffCommit cfg u)
+    (eqH : u.control.handoff = HandoffContract.enc hc)
+    (hb : HandoffContract.Bounds cfg.control.handoff hc)
+    (hAuth : hc.authStatus = 1) (hDrift : hc.authContractMatch = false) (hInt : hc.intentState = 0) :
+    lookup "intentState" x.write.handoff = some (enumV 0) ∧
+    lookup "authContractMatch" x.write.handoff = some (boolV false) := by
+  have hFence := (task_handoff_fences_predecessor x.write x.isHandoff).2.2.2.2
+  obtain ⟨pre, wt, tg, bs, hPre, hCommit⟩ := hFence
+  rcases hPre with rfl | ⟨hNotAct, _⟩
+  · rw [eqH, HandoffContract.step_commitHandoff _ hc hb _ wt tg bs] at hCommit
+    split at hCommit
+    · have eqAfter := Option.some.inj hCommit
+      rw [← eqAfter, hDrift, hInt]
+      simp [HandoffContract.enc, lookup]
+    · cases hCommit
+  · rw [eqH] at hNotAct
+    simp [HandoffContract.enc, lookup, hAuth, enumV] at hNotAct
+
+theorem handoffOrderCreate_drifted_rejects_auto {cfg : UnifiedConfig} {u : UnifiedState}
+    {hc : HandoffContract.HC} (x : HandoffOrderCreate cfg u)
+    (eqH : u.control.handoff = HandoffContract.enc hc)
+    (hb : HandoffContract.Bounds cfg.control.handoff hc)
+    (hDrift : hc.authContractMatch = false) (hAuto : x.auto = true) : False := by
+  have hStep := x.contract
+  rw [hAuto, eqH, HandoffContract.step_orderSuccessor _ hc hb x.sameHost true] at hStep
+  split at hStep
+  · rename_i ok
+    rcases ok.2.2.2.2.2.2.2.2.2 with hF | ⟨_, hMatch, _⟩
+    · cases hF
+    · rw [hDrift] at hMatch; cases hMatch
+  · cases hStep
+
 end KanderFormal.Proofs.UnifiedWorkflowRefinement

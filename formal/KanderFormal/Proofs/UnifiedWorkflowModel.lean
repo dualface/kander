@@ -322,6 +322,7 @@ inductive ContractUpdate (pm : Params) (mt : BoardState) (taskID : Nat) (kind : 
   | firstWithAuth {pred succ pre after} (hasEdge : mt.hasHandoffEdge pred succ)
       (edgeMatch : beforeEdge = some (pred, succ))
       (transfer : kind = .handoff) (isPred : taskID = pred)
+      (notYetActive : lookup "authStatus" before = some (enumV 0))
       (grantOk : step HandoffContract.M pm before
         ⟨"grantAuth",[boolV false,boolV true,boolV true,boolV true]⟩ = some pre)
       (worktree target base : Bool)

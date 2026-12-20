@@ -143,6 +143,8 @@ def transitionDependencies (env : Environment) : NameSet := Id.run do
      ``KanderFormal.Proofs.UnifiedWorkflowRefinement.route_postTaskClaim_preserves_handoffTo,
      ``KanderFormal.Proofs.UnifiedWorkflowRefinement.route_postStartOrderCancel_fail_sweep_no_bypass,
      ``KanderFormal.Proofs.UnifiedWorkflowRefinement.unifiedStep_handoff_ordered_blocks_generic_end,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.handoffCommit_drifted_no_pending,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.handoffOrderCreate_drifted_rejects_auto,
      ``KanderFormal.Proofs.UnifiedWorkflowRefinement.witness_first_handoff_supersede_replay_and_successor_claim,
      ``KanderFormal.Proofs.UnifiedWorkflowRefinement.witness_handoff_no_applicable_order_preserves_orders,
      ``KanderFormal.Proofs.UnifiedWorkflowRefinement.witness_pre_claim_auth_handoff_pending_and_auto_order,
