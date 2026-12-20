@@ -250,6 +250,35 @@ func assertTCPAddrNotListening(t *testing.T, addr string) {
 	}
 }
 
+func registerLateStartCleanup(t *testing.T, late *lateStartDouble, waitBackground func(), fallbackCancel func(), restoreStarter func()) <-chan struct{} {
+	t.Helper()
+	done := make(chan struct{})
+	t.Cleanup(sync.OnceFunc(func() {
+		defer close(done)
+		waiterDone := make(chan struct{})
+		go func() {
+			late.Close()
+			waitBackground()
+			close(waiterDone)
+		}()
+		select {
+		case <-waiterDone:
+			restoreStarter()
+		case <-time.After(2 * time.Second):
+			if fallbackCancel != nil {
+				fallbackCancel()
+			}
+			select {
+			case <-waiterDone:
+				restoreStarter()
+			case <-time.After(2 * time.Second):
+			}
+			t.Errorf("late start cleanup timed out before fallback cancel")
+		}
+	}))
+	return done
+}
+
 func setupUnreachableLocalServerFixture(t *testing.T, projName string) (home, rootDir, serverURL string) {
 	t.Helper()
 	home = t.TempDir()
@@ -530,24 +559,25 @@ func TestOverviewSwitchBudgetCancelsLocalServerStartupWaitAndReleasesWorkInFligh
 		var registerHits atomic.Int32
 		late := newLateStartDouble(addr, newLateStartTestHandler(projID, "late-start-no-reg", &versionHits, &registerHits))
 
+		fallbackCtx, cancelFallback := context.WithCancel(context.Background())
+		t.Cleanup(cancelFallback)
+
 		var (
 			openMu     sync.Mutex
 			openClosed bool
 			openWG     sync.WaitGroup
 			cmdWG      sync.WaitGroup
 		)
-		stopAll := func() {
+		waitBackground := func() {
 			openMu.Lock()
 			openClosed = true
 			openMu.Unlock()
-			late.Close()
 			cmdWG.Wait()
 			openWG.Wait()
 		}
-		t.Cleanup(stopAll)
 
 		restoreStarter := remote.UseServerStarterForTest(late.Start)
-		t.Cleanup(restoreStarter)
+		registerLateStartCleanup(t, late, waitBackground, cancelFallback, restoreStarter)
 
 		openDone := make(chan error, 1)
 		oldSession := &remote.Session{Info: api.Project{ID: "p-cur", Name: "alpha"}, ServerURL: serverURL}
@@ -562,7 +592,9 @@ func TestOverviewSwitchBudgetCancelsLocalServerStartupWaitAndReleasesWorkInFligh
 		app.remoteSession = oldSession
 		app.projectName = "alpha"
 		app.OpenProjectSession = func(ctx context.Context, root, expectedProjectID, expectedServerURL string) (*remote.Session, []string, error) {
-			return openOverviewProjectWith(ctx, root, expectedProjectID, expectedServerURL, overviewSwitchTimeout, config.LoadFor, func(openCtx context.Context, cfg *config.Config, dir string, options remote.OpenOptions) (*remote.Session, error) {
+			stopForward := context.AfterFunc(ctx, cancelFallback)
+			defer stopForward()
+			return openOverviewProjectWith(fallbackCtx, root, expectedProjectID, expectedServerURL, overviewSwitchTimeout, config.LoadFor, func(openCtx context.Context, cfg *config.Config, dir string, options remote.OpenOptions) (*remote.Session, error) {
 				openMu.Lock()
 				if openClosed {
 					openMu.Unlock()
@@ -671,77 +703,101 @@ func TestOverviewSwitchBudgetCancelsLocalServerStartupWaitAndReleasesWorkInFligh
 		assertTCPAddrNotListening(t, addr)
 
 		late := newLateStartDouble(addr, handler)
-		var (
-			openMu     sync.Mutex
-			openClosed bool
-			openWG     sync.WaitGroup
-			cmdWG      sync.WaitGroup
-		)
-		stopAll := func() {
-			openMu.Lock()
-			openClosed = true
-			openMu.Unlock()
-			late.Close()
-			cmdWG.Wait()
-			openWG.Wait()
-		}
-		t.Cleanup(stopAll)
-
-		restoreStarter := remote.UseServerStarterForTest(late.Start)
-		t.Cleanup(restoreStarter)
+		fallbackCtx, cancelFallback := context.WithCancel(context.Background())
+		defer cancelFallback()
 
 		openDone := make(chan error, 1)
-		oldSession := &remote.Session{Info: api.Project{ID: "p-cur", Name: "alpha"}, ServerURL: serverURL}
-		app := openOverviewWithSnapshot(t, 120, 24, OverviewSnapshot{
-			ServerURL:   serverURL,
-			GeneratedAt: time.Date(2026, 12, 19, 17, 7, 0, 0, time.UTC),
-			Projects: []OverviewProject{
-				{ID: "p-cur", Name: "alpha", Current: true, LocalRoot: t.TempDir()},
-				{ID: projID, Name: "late-start-early-exit", Current: false, LocalRoot: rootDir},
-			},
-		})
-		app.remoteSession = oldSession
-		app.projectName = "alpha"
-		app.OpenProjectSession = func(ctx context.Context, root, expectedProjectID, expectedServerURL string) (*remote.Session, []string, error) {
-			return openOverviewProjectWith(ctx, root, expectedProjectID, expectedServerURL, overviewSwitchTimeout, config.LoadFor, func(openCtx context.Context, cfg *config.Config, dir string, options remote.OpenOptions) (*remote.Session, error) {
-				openMu.Lock()
-				if openClosed {
-					openMu.Unlock()
-					return nil, context.Canceled
-				}
-				openWG.Add(1)
-				openMu.Unlock()
-				defer openWG.Done()
-				s, err := remote.OpenWith(openCtx, cfg, dir, options)
-				openDone <- err
-				return s, err
-			})
-		}
-
-		app.HandleKey("j")
-		app.HandleKey("enter")
-		cmd := app.takePending()
 		done := make(chan tea.Msg, 1)
-		cmdWG.Go(func() { done <- cmd() })
+		var openExited atomic.Bool
+		var cmdExited atomic.Bool
+		var restored atomic.Bool
+		var exitedBeforeRestore atomic.Bool
+		var cleanupDone <-chan struct{}
+
+		t.Run("early return before release triggers automatic cleanup", func(t *testing.T) {
+			var (
+				openMu     sync.Mutex
+				openClosed bool
+				openWG     sync.WaitGroup
+				cmdWG      sync.WaitGroup
+			)
+			waitBackground := func() {
+				openMu.Lock()
+				openClosed = true
+				openMu.Unlock()
+				cmdWG.Wait()
+				openWG.Wait()
+			}
+
+			restoreStarter := remote.UseServerStarterForTest(late.Start)
+			cleanupDone = registerLateStartCleanup(t, late, waitBackground, cancelFallback, func() {
+				exitedBeforeRestore.Store(openExited.Load() && cmdExited.Load())
+				restoreStarter()
+				restored.Store(true)
+			})
+
+			oldSession := &remote.Session{Info: api.Project{ID: "p-cur", Name: "alpha"}, ServerURL: serverURL}
+			app := openOverviewWithSnapshot(t, 120, 24, OverviewSnapshot{
+				ServerURL:   serverURL,
+				GeneratedAt: time.Date(2026, 12, 19, 17, 7, 0, 0, time.UTC),
+				Projects: []OverviewProject{
+					{ID: "p-cur", Name: "alpha", Current: true, LocalRoot: t.TempDir()},
+					{ID: projID, Name: "late-start-early-exit", Current: false, LocalRoot: rootDir},
+				},
+			})
+			app.remoteSession = oldSession
+			app.projectName = "alpha"
+			app.OpenProjectSession = func(ctx context.Context, root, expectedProjectID, expectedServerURL string) (*remote.Session, []string, error) {
+				stopForward := context.AfterFunc(ctx, cancelFallback)
+				defer stopForward()
+				return openOverviewProjectWith(fallbackCtx, root, expectedProjectID, expectedServerURL, overviewSwitchTimeout, config.LoadFor, func(openCtx context.Context, cfg *config.Config, dir string, options remote.OpenOptions) (*remote.Session, error) {
+					openMu.Lock()
+					if openClosed {
+						openMu.Unlock()
+						return nil, context.Canceled
+					}
+					openWG.Add(1)
+					openMu.Unlock()
+					defer openWG.Done()
+					defer openExited.Store(true)
+					s, err := remote.OpenWith(openCtx, cfg, dir, options)
+					openDone <- err
+					return s, err
+				})
+			}
+
+			app.HandleKey("j")
+			app.HandleKey("enter")
+			cmd := app.takePending()
+			cmdWG.Go(func() {
+				defer cmdExited.Store(true)
+				done <- cmd()
+			})
+
+			select {
+			case <-late.started:
+			case <-time.After(5 * time.Second):
+				t.Fatal("local server starter was not entered")
+			}
+		})
 
 		select {
-		case <-late.started:
-		case <-time.After(5 * time.Second):
-			t.Fatal("local server starter was not entered")
+		case <-cleanupDone:
+		default:
+			t.Fatal("automatic cleanup did not complete before early-return subtest ended")
 		}
-
-		stopAll()
-		stopAll()
-
+		testassert.True(t, restored.Load(), "cleanup must restore global starter")
+		testassert.True(t, exitedBeforeRestore.Load(), "cleanup must wait for background switch and OpenWith before restoring global starter")
+		testassert.False(t, late.starterCanceled.Load(), "early-exit cleanup must unblock starter via release, not fallback cancel")
 		select {
 		case <-openDone:
-		case <-time.After(2 * time.Second):
-			t.Fatal("background remote.OpenWith did not exit on early cleanup")
+		default:
+			t.Fatal("background remote.OpenWith did not exit before automatic cleanup returned")
 		}
 		select {
 		case <-done:
-		case <-time.After(2 * time.Second):
-			t.Fatal("switch command did not exit on early cleanup")
+		default:
+			t.Fatal("switch command did not exit before automatic cleanup returned")
 		}
 		assertTCPAddrNotListening(t, addr)
 		testassert.Eq(t, versionHits.Load(), int32(0))

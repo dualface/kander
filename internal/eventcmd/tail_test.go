@@ -54,7 +54,18 @@ func runEventsBounded(t *testing.T, timeout time.Duration, args ...string) bound
 	ctx, cancel := context.WithTimeoutCause(t.Context(), timeout, errEventsSubprocessTimeout)
 	defer cancel()
 
+	var killed atomic.Bool
 	cmd := exec.CommandContext(ctx, exe, args...)
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return os.ErrProcessDone
+		}
+		err := cmd.Process.Kill()
+		if err == nil {
+			killed.Store(true)
+		}
+		return err
+	}
 	cmd.Dir = t.TempDir()
 	cmd.Env = append(os.Environ(), eventsSubprocessEnv+"=1")
 	cmd.WaitDelay = 2 * time.Second
@@ -75,7 +86,7 @@ func runEventsBounded(t *testing.T, timeout time.Duration, args ...string) bound
 	if runErr == nil {
 		return res
 	}
-	if errors.Is(context.Cause(ctx), errEventsSubprocessTimeout) {
+	if killed.Load() && errors.Is(context.Cause(ctx), errEventsSubprocessTimeout) {
 		res.code = -1
 		res.timedOut = true
 		res.err = fmt.Errorf("events subprocess exceeded %v after %v: %w", timeout, elapsed, errors.Join(context.Cause(ctx), runErr))
@@ -84,6 +95,12 @@ func runEventsBounded(t *testing.T, timeout time.Duration, args ...string) bound
 	var exitErr *exec.ExitError
 	if errors.As(runErr, &exitErr) {
 		res.code = exitErr.ExitCode()
+		return res
+	}
+	if errors.Is(context.Cause(ctx), errEventsSubprocessTimeout) {
+		res.code = -1
+		res.timedOut = true
+		res.err = fmt.Errorf("events subprocess exceeded %v after %v: %w", timeout, elapsed, errors.Join(context.Cause(ctx), runErr))
 		return res
 	}
 	res.code = -1

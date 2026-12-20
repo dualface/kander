@@ -114,6 +114,8 @@ type lateStartDouble struct {
 	allow       chan struct{}
 	releaseOnce sync.Once
 
+	starterCanceled atomic.Bool
+
 	mu        sync.Mutex
 	closing   bool
 	srv       *http.Server
@@ -144,6 +146,7 @@ func (d *lateStartDouble) Start(ctx context.Context, _ servicectl.StartOptions) 
 	d.startOnce.Do(func() { close(d.started) })
 	select {
 	case <-ctx.Done():
+		d.starterCanceled.Store(true)
 		return api.ServerInfo{}, ctx.Err()
 	case <-d.allow:
 	}
@@ -251,6 +254,35 @@ func assertTCPAddrNotListening(t *testing.T, addr string) {
 	}
 }
 
+func registerLateStartCleanup(t *testing.T, late *lateStartDouble, waitBackground func(), fallbackCancel func(), restoreStarter func()) <-chan struct{} {
+	t.Helper()
+	done := make(chan struct{})
+	t.Cleanup(sync.OnceFunc(func() {
+		defer close(done)
+		waiterDone := make(chan struct{})
+		go func() {
+			late.Close()
+			waitBackground()
+			close(waiterDone)
+		}()
+		select {
+		case <-waiterDone:
+			restoreStarter()
+		case <-time.After(2 * time.Second):
+			if fallbackCancel != nil {
+				fallbackCancel()
+			}
+			select {
+			case <-waiterDone:
+				restoreStarter()
+			case <-time.After(2 * time.Second):
+			}
+			t.Errorf("late start cleanup timed out before fallback cancel")
+		}
+	}))
+	return done
+}
+
 func TestOpenWithStopAfterStartDeadlineSkipsRegistrationAfterLateStart(t *testing.T) {
 	projName := "late-deadline-proj"
 	home, workDir, addr, cfg := setupLateDeadlineFixture(t, projName)
@@ -262,19 +294,15 @@ func TestOpenWithStopAfterStartDeadlineSkipsRegistrationAfterLateStart(t *testin
 	var registerHits atomic.Int32
 	late := newLateStartDouble(addr, newLateStartTestHandler(projName, &versionHits, &registerHits))
 
-	var openWG sync.WaitGroup
-	stopAll := func() {
-		late.Close()
-		openWG.Wait()
-	}
-	t.Cleanup(stopAll)
-
-	restoreStarter := UseServerStarterForTest(late.Start)
-	t.Cleanup(restoreStarter)
-
+	fallbackCtx, cancelFallback := context.WithCancel(context.Background())
+	t.Cleanup(cancelFallback)
 	timeoutCtx, cancelTimeout := context.WithTimeout(t.Context(), 3*time.Second)
-	defer cancelTimeout()
-	openCtx := servicectl.WithCancelParent(timeoutCtx, t.Context())
+	t.Cleanup(cancelTimeout)
+	openCtx := servicectl.WithCancelParent(timeoutCtx, fallbackCtx)
+
+	var openWG sync.WaitGroup
+	restoreStarter := UseServerStarterForTest(late.Start)
+	registerLateStartCleanup(t, late, openWG.Wait, cancelFallback, restoreStarter)
 
 	type openResult struct {
 		session *Session
@@ -358,40 +386,54 @@ func TestOpenWithStopAfterStartDeadlineEarlyExitCleanup(t *testing.T) {
 	assertTCPAddrNotListening(t, addr)
 
 	late := newLateStartDouble(addr, handler)
-	var openWG sync.WaitGroup
-	stopAll := func() {
-		late.Close()
-		openWG.Wait()
-	}
-	t.Cleanup(stopAll)
-
-	restoreStarter := UseServerStarterForTest(late.Start)
-	t.Cleanup(restoreStarter)
-
-	timeoutCtx, cancelTimeout := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancelTimeout()
-	openCtx := servicectl.WithCancelParent(timeoutCtx, context.Background())
+	fallbackCtx, cancelFallback := context.WithCancel(context.Background())
+	defer cancelFallback()
 
 	done := make(chan error, 1)
-	openWG.Go(func() {
-		_, openErr := OpenWith(openCtx, cfg, workDir, OpenOptions{StopAfterStartDeadline: true})
-		done <- openErr
+	var openExited atomic.Bool
+	var restored atomic.Bool
+	var exitedBeforeRestore atomic.Bool
+	var cleanupDone <-chan struct{}
+
+	t.Run("early return before release triggers automatic cleanup", func(t *testing.T) {
+		timeoutCtx, cancelTimeout := context.WithTimeout(context.Background(), 5*time.Second)
+		t.Cleanup(cancelTimeout)
+		openCtx := servicectl.WithCancelParent(timeoutCtx, fallbackCtx)
+
+		var openWG sync.WaitGroup
+		restoreStarter := UseServerStarterForTest(late.Start)
+		cleanupDone = registerLateStartCleanup(t, late, openWG.Wait, cancelFallback, func() {
+			exitedBeforeRestore.Store(openExited.Load())
+			restoreStarter()
+			restored.Store(true)
+		})
+
+		openWG.Go(func() {
+			defer openExited.Store(true)
+			_, openErr := OpenWith(openCtx, cfg, workDir, OpenOptions{StopAfterStartDeadline: true})
+			done <- openErr
+		})
+
+		select {
+		case <-late.started:
+		case <-time.After(5 * time.Second):
+			t.Fatal("local server starter was not entered")
+		}
 	})
 
 	select {
-	case <-late.started:
-	case <-time.After(5 * time.Second):
-		t.Fatal("local server starter was not entered")
+	case <-cleanupDone:
+	default:
+		t.Fatal("automatic cleanup did not complete before early-return subtest ended")
 	}
-
-	stopAll()
-	stopAll()
-
+	testassert.True(t, restored.Load(), "cleanup must restore global starter")
+	testassert.True(t, exitedBeforeRestore.Load(), "cleanup must wait for background OpenWith before restoring global starter")
+	testassert.False(t, late.starterCanceled.Load(), "early-exit cleanup must unblock starter via release, not fallback cancel")
 	select {
 	case openErr := <-done:
 		testassert.Err(t, openErr)
-	case <-time.After(2 * time.Second):
-		t.Fatal("OpenWith did not exit on early cleanup before release")
+	default:
+		t.Fatal("OpenWith did not exit before automatic cleanup returned")
 	}
 	assertTCPAddrNotListening(t, addr)
 	testassert.Eq(t, versionHits.Load(), int32(0))
