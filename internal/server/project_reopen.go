@@ -2,10 +2,13 @@ package server
 
 import (
 	"errors"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/statemachine/boardrecovery"
 )
 
@@ -28,6 +31,16 @@ func unopenedError(name string) *api.Error {
 	return apiError(api.CodeNotReady, "project "+name+" is not open: the server failed to open it and tries again; the service operator finds the cause in the server log")
 }
 
+var retiredCardPattern = regexp.MustCompile(`[0-9]{8}-[a-z0-9-]+-task`)
+
+func openFailureCause(err error) string {
+	text := []rune(strings.Join(strings.Fields(err.Error()), " "))
+	if len(text) > 300 {
+		return string(text[:300]) + "..."
+	}
+	return string(text)
+}
+
 func unopenedProjectError(u *unopenedProject) *api.Error {
 	if u != nil && errors.Is(u.err, errAutoMigrationFailed) {
 		return apiError(api.CodeNotReady, "project "+u.info.Name+": automatic migration from the legacy v2-beta layout failed; see the server log; restart the server to retry")
@@ -35,7 +48,29 @@ func unopenedProjectError(u *unopenedProject) *api.Error {
 	if u != nil && errors.Is(u.err, errLegacyV2BetaLayout) {
 		return apiError(api.CodeNotReady, "project "+u.info.Name+" uses the legacy v2-beta file layout; start the online server to migrate it automatically, or run `kander server maintain --project "+u.info.Name+" --maintenance` to migrate it to project.sqlite")
 	}
-	return unopenedError(u.info.Name)
+	if u.err == nil {
+		return unopenedError(u.info.Name)
+	}
+	cause := openFailureCause(u.err)
+	if strings.Contains(u.err.Error(), config.Text("board.groups_retired")) {
+		card := "<task-id>"
+		if id := retiredCardPattern.FindString(u.err.Error()); id != "" {
+			card = id
+		}
+		return apiError(api.CodeNotReady, "project "+u.info.Name+" is not open.\n"+
+			"Cause: card "+card+" still belongs to a retired task group and blocks the project's recovery.\n"+
+			"Next steps on the server host:\n"+
+			"  1. Upgrade Kander to the latest version (Homebrew: brew upgrade dualface/tap/kander-beta).\n"+
+			"  2. Restart the server: kander server restart\n"+
+			"  3. Once the project opens, convert or trash the card: kander show "+card)
+	}
+	return apiError(api.CodeNotReady, "project "+u.info.Name+" is not open.\n"+
+		"Cause: "+cause+"\n"+
+		"The server retries every minute.\n"+
+		"Next steps on the server host:\n"+
+		"  1. Find the data directory: kander server status\n"+
+		"  2. Read the errors for "+u.info.Name+" in server.log in that directory and fix the cause.\n"+
+		"  3. Restart the server: kander server restart")
 }
 
 func (s *Server) logOpenFailure(u *unopenedProject) {

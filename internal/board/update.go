@@ -309,7 +309,11 @@ func (tx *Tx) UpdateDocumentFull(id string, o UpdateOptions) error {
 			o.Text = lfLineEndings(o.Text)
 			o.Text = normalizeLegacyInput(o.Text, s.legacy)
 		}
+		converting := o.Document == "spec.md" && ConvertsRetiredSpec(id, s.Text, o.Text)
 		execErr := tx.requireFullExecution(s)
+		if converting {
+			execErr = nil
+		}
 		var pathErr error
 		if execErr == nil {
 			_, pathErr = documentPath(s.Entry, o.Document)
@@ -329,7 +333,7 @@ func (tx *Tx) UpdateDocumentFull(id string, o UpdateOptions) error {
 				state = "frozen"
 			}
 			specErr = CheckRetiredSpec(id, text)
-			if specErr == nil && !slices.Equal(fieldLines(s.Text, FieldTaskGroup), fieldLines(text, FieldTaskGroup)) {
+			if specErr == nil && !converting && !slices.Equal(fieldLines(s.Text, FieldTaskGroup), fieldLines(text, FieldTaskGroup)) {
 				specErr = kanbanError("board.groups_retired")
 			}
 			if specErr == nil {

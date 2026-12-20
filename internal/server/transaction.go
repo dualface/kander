@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/dualface/kander/v2/api"
@@ -218,12 +219,12 @@ func (p *project) taskFromTx(r *board.ReadTx, id string, claim *claimRecord) (ap
 	return t, nil
 }
 
-func (p *project) mutationGuardTx(tx *board.Tx, id string, h holder, terminate bool) error {
+func (p *project) mutationGuardTx(tx *board.Tx, id string, h holder, terminate bool, converting ...bool) error {
 	s, err := tx.Snapshot(id)
 	if err != nil {
 		return err
 	}
-	if !terminate {
+	if !terminate && !slices.Contains(converting, true) {
 		if err := board.CheckRetiredSpec(id, s.Text); err != nil {
 			return apiError(api.CodeBoardRejected, err.Error())
 		}

@@ -1,9 +1,12 @@
 package server
 
 import (
+	"errors"
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/config"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/dualface/kander/v2/internal/testassert"
@@ -60,4 +63,17 @@ func TestAutoSealKeepsAnUnreadableProjectIsolated(t *testing.T) {
 	testassert.True(t, sealed)
 	_, err = opened.project(reg.Projects[0].ID)
 	testassert.True(t, api.IsCode(err, api.CodeNotReady), "unreadable project: %v", err)
+}
+
+func TestUnopenedProjectErrorNamesTheCauseAndTheNextSteps(t *testing.T) {
+	retired := &unopenedProject{info: api.Project{Name: "qp"}, err: errors.New("board_rejected: 20261217-qp-port-audio-task: " + config.Text("board.groups_retired"))}
+	got := unopenedProjectError(retired).Message
+	for _, want := range []string{"card 20261217-qp-port-audio-task", "kander server restart", "kander show 20261217-qp-port-audio-task"} {
+		testassert.True(t, strings.Contains(got, want), "missing %q in %q", want, got)
+	}
+	other := &unopenedProject{info: api.Project{Name: "qp"}, err: errors.New("disk I/O error")}
+	got = unopenedProjectError(other).Message
+	for _, want := range []string{"disk I/O error", "kander server status", "server.log", "kander server restart"} {
+		testassert.True(t, strings.Contains(got, want), "missing %q in %q", want, got)
+	}
 }

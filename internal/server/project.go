@@ -330,7 +330,7 @@ func (p *project) putDocument(scope receiptScope, id string, doc api.Document, h
 				}
 				generation, holderOwner = r.Generation, r.Owner
 			}
-			if err := p.mutationGuardTx(tx, s.Entry.TaskID, h, false); err != nil {
+			if err := p.mutationGuardTx(tx, s.Entry.TaskID, h, false, doc.Path == "spec.md" && board.ConvertsRetiredSpec(s.Entry.TaskID, s.Text, doc.Text)); err != nil {
 				return err
 			}
 			if err := checkSharedDocument(&tx.ReadTx, s, doc); err != nil {

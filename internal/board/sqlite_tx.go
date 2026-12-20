@@ -21,6 +21,7 @@ type Tx struct {
 	opID         string
 	now          time.Time
 	changedTasks map[string]bool
+	contentTasks map[string]bool
 }
 
 func (tx *Tx) markTaskChanged(id string) {
@@ -34,9 +35,20 @@ func (tx *Tx) markTaskChanged(id string) {
 }
 
 func (tx *Tx) ChangedTaskIDs() []string { return sortedMapKeys(tx.changedTasks) }
-func (tx *Tx) OperationID() string      { return tx.opID }
-func (tx *Tx) Now() time.Time           { return tx.now }
-func (tx *Tx) nowText() string          { return tx.now.UTC().Format(time.RFC3339Nano) }
+
+func (tx *Tx) markTaskContentChanged(id string) {
+	tx.markTaskChanged(id)
+	if id == "" {
+		return
+	}
+	if tx.contentTasks == nil {
+		tx.contentTasks = map[string]bool{}
+	}
+	tx.contentTasks[id] = true
+}
+func (tx *Tx) OperationID() string { return tx.opID }
+func (tx *Tx) Now() time.Time      { return tx.now }
+func (tx *Tx) nowText() string     { return tx.now.UTC().Format(time.RFC3339Nano) }
 
 type TaskPosition struct {
 	StateRank    int
@@ -329,7 +341,7 @@ func (tx *Tx) PutTaskRaw(taskID, state string, revision uint64, opID string, con
 	if err := tx.syncHandoffEdgeIndex(id, normalized); err != nil {
 		return err
 	}
-	tx.markTaskChanged(id)
+	tx.markTaskContentChanged(id)
 	return nil
 }
 
@@ -373,7 +385,7 @@ func (tx *Tx) PutDocument(taskID, docPath string, content []byte) error {
 	}
 	_, err = tx.exec.ExecContext(tx.ctx, `UPDATE tasks SET revision = ?, operation_id = ? WHERE task_id = ?`, formatUint64(nextRev), tx.opID, id)
 	if err == nil {
-		tx.markTaskChanged(id)
+		tx.markTaskContentChanged(id)
 	}
 	return err
 }
@@ -393,7 +405,7 @@ func (tx *Tx) PutDocumentNoBump(taskID, docPath string, content []byte) error {
 		`INSERT INTO task_documents (task_id, path, content, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(task_id, path) DO UPDATE SET content = excluded.content, updated_at = excluded.updated_at`,
 		id, docPath, content, tx.nowText())
 	if err == nil {
-		tx.markTaskChanged(id)
+		tx.markTaskContentChanged(id)
 	}
 	return err
 }

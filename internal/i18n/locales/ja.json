@@ -63,7 +63,7 @@
   "menu.agent_default": "空欄 = 組み込み既定値",
   "board.record_conflict": "実行記録の競合または無効な証跡です: {{.V0}}",
   "board.dispatch_evidence_invalid": "派回事実が無効です: {{.V0}}",
-  "board.groups_retired": "以前のタスクグループ情報は読み取り専用です。個別のタスクまたは引き継ぎを使用してください。",
+  "board.groups_retired": "以前のタスクグループ情報は読み取り専用です。\nカードを残すには、TASK_GROUP、グループの前提条件、DISPATCH_ID、EXECUTION_EPOCH を除いた spec.md を書き、次を実行してください：\n  kander update <task-id> --document spec.md --file <新しい spec> --expect-revision <revision> --contract-decision-file <決定ファイル>\nbacklog または todo のカードを破棄するには、次を実行してください：\n  kander move <task-id> trash --result trashed --reason <理由> --decision <決定の参照>",
   "board.dispatch_conflict": "過去のディスパッチ記録は読み取り専用です（{{.V0}}）。",
   "liveness.subscription_writer_unsupported": "購読 Writer は context のキャンセルに対応する必要があります",
   "liveness.subscription_output_failed": "購読の出力に失敗しました",

@@ -1,5 +1,10 @@
 # Changelog
 
+## v2.0.0-beta.27 — 2026-12-21
+
+- Upgrade — A project with a task group card that was still in progress no longer fails to open after the upgrade. Such a card can now be converted into an ordinary card with `kander update <task-id> --document spec.md` by writing a spec without `TASK_GROUP`, group prerequisites, and dispatch fields; it can also still be archived or trashed.
+- Messages — When a project cannot be opened, the error now names the cause and lists the commands to run on the server host. The refusal of a task group card lists the commands that convert or drop it.
+
 ## v2.0.0-beta.26 — 2026-12-21
 
 - Upgrade — The server no longer scans historical task group records when it starts. In beta.25 a historical review record in an older format stopped the whole server from starting; now the server seals the registry and starts, and a project that cannot be opened is reported as not ready on its own while the other projects keep working.

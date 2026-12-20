@@ -63,7 +63,7 @@
   "menu.agent_default": "留空 = 内置默认",
   "board.record_conflict": "执行记录冲突或证据无效：{{.V0}}",
   "board.dispatch_evidence_invalid": "派回证据无效：{{.V0}}",
-  "board.groups_retired": "旧任务组信息只读。请使用普通任务或任务交接。",
+  "board.groups_retired": "旧任务组信息只读。\n要保留这张卡，先写一份不含 TASK_GROUP、组前置、DISPATCH_ID 和 EXECUTION_EPOCH 的 spec.md，再运行：\n  kander update <task-id> --document spec.md --file <新 spec> --expect-revision <revision> --contract-decision-file <决策文件>\n要丢弃 backlog 或 todo 中的卡，运行：\n  kander move <task-id> trash --result trashed --reason <原因> --decision <决策引用>",
   "board.dispatch_conflict": "历史派发记录只读（{{.V0}}）。",
   "liveness.subscription_writer_unsupported": "订阅 Writer 必须支持 context 取消",
   "liveness.subscription_output_failed": "订阅输出失败",

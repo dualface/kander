@@ -63,7 +63,7 @@
   "menu.agent_default": "Empty = built-in default",
   "board.record_conflict": "Execution record conflict or invalid evidence: {{.V0}}",
   "board.dispatch_evidence_invalid": "Invalid dispatch evidence: {{.V0}}",
-  "board.groups_retired": "Legacy task group information is read-only. Use an individual task or a handoff.",
+  "board.groups_retired": "Legacy task group information is read-only.\nTo keep the card, write a spec.md without TASK_GROUP, group PREREQUISITES, DISPATCH_ID, and EXECUTION_EPOCH, then run:\n  kander update <task-id> --document spec.md --file <new-spec> --expect-revision <revision> --contract-decision-file <decision>\nTo drop a backlog or todo card, run:\n  kander move <task-id> trash --result trashed --reason <reason> --decision <reference>",
   "board.dispatch_conflict": "The historical dispatch record is read-only ({{.V0}}).",
   "liveness.subscription_writer_unsupported": "Subscription writer must support context cancellation",
   "liveness.subscription_output_failed": "Subscription output failed",

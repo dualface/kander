@@ -53,7 +53,7 @@ func groupRelations(id, text string) (string, []string, error) {
 }
 
 func (tx *Tx) CheckRetiredWrites() error {
-	for _, id := range tx.ChangedTaskIDs() {
+	for _, id := range sortedMapKeys(tx.contentTasks) {
 		if _, found, err := tx.GetTaskRow(id); err != nil {
 			return err
 		} else if !found {
@@ -67,7 +67,7 @@ func (tx *Tx) CheckRetiredWrites() error {
 			continue
 		}
 		if err := CheckRetiredSpec(id, s.Text); err != nil {
-			return err
+			return fmt.Errorf("%s: %w", id, err)
 		}
 	}
 	return nil
@@ -274,6 +274,10 @@ func (v *RetirementView) checkCheckpoints(tx *Transaction, b Board) error {
 		}
 	}
 	return nil
+}
+
+func ConvertsRetiredSpec(id, old, next string) bool {
+	return CheckRetiredSpec(id, old) != nil && CheckRetiredSpec(id, next) == nil
 }
 
 func CheckRetiredSpec(id, text string) error {
