@@ -219,7 +219,7 @@ git push
 
 ![按 c 打开对话框并输入规划提示词](images/getting-started/04-chat-prompt.png)
 
-Plan five cards. Card 1 creates the scaffold. Card 2 defines the interfaces. Cards 3 and 4 both modify storage, so run them in order. Card 5 can run alongside the storage work once card 2 has delivered its interfaces. See [planning and authorization](handoff-contract.md).
+规划五张卡片：卡片 1 搭建骨架，卡片 2 定义接口；卡片 3 和卡片 4 都修改存储层，按依赖顺序串行；卡片 5 等卡片 2 交付接口后即可与存储路线并行推进。参见[规划与启动授权](handoff-contract.md)。
 
 对于技术细节，比如只用标准库、SQLite 稳定后是否清理纯文本实现，模型会主动列出来让你拍板。你只需简短回复确认：
 
@@ -400,10 +400,10 @@ Kander 的做法是**把执行和审核物理隔离：**
 
 卡片 2 一合并，看板上同时有两条路可以走：
 
-- Storage work runs in order. Card 3 implements text storage and the HTTP API. Card 4 migrates storage to SQLite. Both modify the data layer.
+- 存储路线按顺序串行：卡片 3 实现文本存储与 HTTP API，卡片 4 将存储迁移到 SQLite，两者都修改数据层。
 - 表现层路线：卡片 5 换上现代风格主题，只改 `web/styles.css` 和表现层模板，不动逻辑层和数据层接口。只要卡片 2 完成，它就可以立刻启动，和卡片 3、卡片 4 并行运行。
 
-Independent deliveries use separate worktrees. For a complex shared implementation use a [linear handoff](handoff-contract.md) with one writer at a time. Its final executor verifies the entire chain before delivery.
+各自独立交付的卡片使用独立工作树；对于高度复杂、需要共享同一工作树接力推进的实现，可使用[线性交接](handoff-contract.md)（同一时间仅一个写入者），由末卡在合回前完成整链的累计验证与审核。
 
 在普通的多窗口 AI 开发里，同时跑两张卡最怕三件事：文件写冲突、分支切乱、谁改了什么说不清。Kander 用三层机制兜底：
 

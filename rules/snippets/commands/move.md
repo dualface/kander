@@ -71,6 +71,7 @@ kander move 20261118-example-task archived --result cancelled --reason "Cancelle
 ## Rejections
 
 - A request card entering `todo/` from `backlog/` is refused with `confirmation_required`. Only its submitter can admit it with `kander confirm`.
+- Direct moves into `handed_off/` (`board.handoff_transition_required`), direct moves of a non-tail `HANDOFF_TO` card into `done/` (`board.handoff_non_tail_cannot_complete`), self-claiming (`--owner`) a shared `HANDOFF_TO` card (`launch.handoff_start_not_enabled`) or a retired legacy group card (`board.groups_retired`), or claiming a card with unmet `PREREQUISITES` are refused.
 - A revision conflict: read and reconcile the current document before retrying.
 - A missing gate record, unknown state or missing result or decision.
 - A missing task ID or state, an option without a value, or an unknown option is a usage error.

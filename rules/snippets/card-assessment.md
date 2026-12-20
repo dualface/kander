@@ -35,7 +35,7 @@ The amount of work and coordination. It selects the card documents.
   - The change spans two or more modules, and a later step needs the result of an earlier step. A module is a top-level component of the project: a group of packages, a library, a service, or an application. A single package is not a module by itself. Documentation, the changelog, and the tests of a changed module are not another module.
   - The change migrates existing data, configuration, or a storage format.
   - Verification needs more than one platform, more than one device, or a manual step.
-- `L`: the work has phases, or it carries a release or rollback plan. Work with one goal stays one `L` card, however large. The card states that reason in `plan.md`, and its independent card review must accept that reason.
+- `L`: the work has phases, or it carries a release or rollback plan. A single goal may stay one `L` card (stating that reason in `plan.md`, accepted by independent card review) or split into a linear `HANDOFF_TO` sequence sharing one physical worktree per `KANDER-TASK-INTAKE-RULES.md` and `snippets/scheduled-execution.md`, with no card-count cap.
 
 ### Derived SIZE, Card Review, and Documents
 

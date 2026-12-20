@@ -29,10 +29,10 @@ kander move <task-id> trash --result trashed --reason <理由> --decision <決�
 
 1. **カード構造**：各カードは `tasks` テーブルの 1 行と `task_documents` テーブル内の `spec.md` および任意の添付ファイルとして保存されます（`kander server export` でディレクトリ形式に書き出せます）。
 2. **楽観的排他制御（CAS）**　`kander update` では `--expect-revision` が必須です。`kander move` では任意で、`--owner` と併用できません。保存済みの結果を再送しても版数は変わりません。
-3. **状態の唯一の事実源**：タスクの状態は `tasks.state` 列（`backlog`, `todo`, `working`, `review`, `done`, `archived`, `trash`）のみによって決定されます。
-4. **契約の凍結**：カードが初めて `todo` に入った時点から、タスクサイズ、グループ所属、コア契約の変更が禁止されます。変更には `--contract-decision-file` による決定記録が必須です。唯一の例外として、`working` または `review` のカードは `ACCEPTANCE_CRITERIA` のトップレベル項目の行頭マーカーを `- [ ]` と `- [x]` の間で切り替えられ、決定記録は不要です。`kander move` の遷移表、この凍結、`archived` または `trash` への移動時のメンバー除外は生成された `cardlifecycle` 決定カーネルが判定し、実行台帳の遷移は `executionledger` 決定カーネルが判定します（[形式検証](formal-verification.md#card-lifecycle-execution-ownership-and-server-claims-m1-m2)）。
+3. **状態の唯一の事実源**：タスクの状態は `tasks.state` 列（`backlog`, `todo`, `working`, `handed_off`, `review`, `done`, `archived`, `trash`）のみによって決定されます。
+4. **契約の凍結**：カードが初めて `todo` に入った時点から、タスクサイズ、引き継ぎ関係（`HANDOFF_TO`）、コア契約の変更が禁止されます。変更には `--contract-decision-file` による決定記録が必須です。唯一の例外として、`working` または `review` のカードは `ACCEPTANCE_CRITERIA` のトップレベル項目の行頭マーカーを `- [ ]` と `- [x]` の間で切り替えられ、決定記録は不要です。`kander move` の遷移表、この凍結、`archived` または `trash` への移動時のメンバー除外は生成された `cardlifecycle` 決定カーネルが判定し、実行台帳の遷移は `executionledger` 決定カーネルが判定します（[形式検証](formal-verification.md#card-lifecycle-execution-ownership-and-server-claims-m1-m2)）。
 5. **本文の改行**：`kander update --document spec.md` は保存済み本文と入力の CRLF を LF に揃えてから、管理対象のフィールドとセクション、凍結された契約を比較します。改行だけの違いは変更とみなしません。元の本文に CRLF があれば CRLF で、それ以外は LF で保存します。他の文書と添付ファイルのバイト列は維持します。
-6. **archived は最終状態**：`archived` からの遷移はありません。すべての書き込み操作はコミット済み状態が `archived` のカードを拒否する（`board.archived_final`）ため、update、移動、レビューの公開と interpret、disposition、ディスパッチ記録、WINDOW/SESSION の書き戻しはすべて行を変更する前に失敗します。`archived` への移動自体は移動前の状態を参照します。唯一の例外は [レビュー証跡](review-evidence.md#pruning-on-archive) の archive クリーンアップ（`Tx.PruneArchived`）で、SQLite 書き込みトランザクション内で archived カード配下のレビューコピーを削除し、`spec.md`、`plan.md`、`report.md` やその他の添付文書は書き換えません。
+6. **archived は最終状態**：`archived` からの遷移はありません。すべての書き込み操作はコミット済み状態が `archived` のカードを拒否する（`board.archived_final`）ため、update、移動、レビューの公開と interpret、disposition、WINDOW/SESSION の書き戻しはすべて行を変更する前に失敗します。`archived` への移動自体は移動前の状態を参照します。唯一の例外は [レビュー証跡](review-evidence.md#pruning-on-archive) の archive クリーンアップ（`Tx.PruneArchived`）で、SQLite 書き込みトランザクション内で archived カード配下のレビューコピーを削除し、`spec.md`、`plan.md`、`report.md` やその他の添付文書は書き換えません。
 
 カードに明記された `DIFFICULTY`、`RISK`、`SCALE` はすべて凍結対象です。これらの行は一度書くと削除できません。`todo` 以降は契約変更の決定があっても、文書の更新で確定済みの評価を下げることはできません。難易度と規模から `SIZE` が決まる場合、更新時に自動で算出します。タスク一覧には明記された評価だけを表示します。従来のカードは引き続き `SIZE` で振り分けられます。
 
@@ -54,8 +54,8 @@ kander move <task-id> trash --result trashed --reason <理由> --decision <決�
 | `tasks` | 権威タスク行（`task_id`, `state`, `revision`, `contract_frozen`, ヘッダー/評価/ライフサイクル列）。 |
 | `tasks_fts` | `tasks` と同期する FTS5 trigram 仮想テーブル（タイトルの部分一致検索）。 |
 | `task_documents` | `spec.md`、`plan.md`、`report.md`、レビューコピーおよびバイナリ添付（`BLOB`）。 |
-| `group_documents` | Internal control data and historical evidence |
-| `claims`, `start_orders` | Task claims and authorized starts |
+| `group_documents` | 内部制御データ、レビュー証跡および読み取り専用の履歴記録。 |
+| `claims`, `start_orders` | タスクの担当権リースおよび認可済み開始オーダー。 |
 | `receipts`, `roster_parts`, `import_records` | 冪等レシート、生存名簿パート、v1 インポート記録。 |
 | `project_policy`, `project_policy_audit`, `binding_audit` | プロジェクトポリシー、監査ログ、リポジトリ再バインド監査ログ。 |
 | `event_outbox`, `pending_control_events` | `<data>/events.sqlite` へ再生されるイベントアウトボックスおよび制御イベント引き継ぎ行。 |

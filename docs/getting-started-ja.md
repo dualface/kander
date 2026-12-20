@@ -219,7 +219,7 @@ Web の Todo アプリをゼロから作ります。
 
 ![c でチャットを開き、計画用のプロンプトを入力](images/getting-started/04-chat-prompt.png)
 
-Plan five cards. Card 1 creates the scaffold. Card 2 defines the interfaces. Cards 3 and 4 both modify storage, so run them in order. Card 5 can run alongside the storage work once card 2 has delivered its interfaces. See [planning and authorization](handoff-contract.md).
+5 枚のカードを計画します。カード 1 で土台を作り、カード 2 でインターフェースを定義します。カード 3 と 4 はどちらもストレージ層を変更するため順に実行し、カード 5 はカード 2 の完了後にストレージ側と並行して進めます。詳しくは[計画と開始認可](handoff-contract.md)を参照してください。
 
 標準ライブラリだけを使うか、SQLite が安定した後にプレーンテキスト版を削除するか、といった技術的な選択肢はモデルが提示します。短く答えて決めましょう。
 
@@ -400,10 +400,10 @@ Kander は**実装とレビューの実行環境を分離します。**
 
 カード 2 のマージ後、次の二つを同時に進められます。
 
-- Storage work runs in order. Card 3 implements text storage and the HTTP API. Card 4 migrates storage to SQLite. Both modify the data layer.
+- ストレージ側は順に実行します。カード 3 でテキスト保存と HTTP API を実装し、カード 4 で SQLite に移行します（どちらもデータ層を変更します）。
 - 表示層では、カード 5 が `web/styles.css` と画面テンプレートだけを変更してモダンなテーマを適用します。ロジック層とデータ層のインターフェースには触れないので、カード 2 の完了直後に開始し、3、4 と並行できます。
 
-Independent deliveries use separate worktrees. For a complex shared implementation use a [linear handoff](handoff-contract.md) with one writer at a time. Its final executor verifies the entire chain before delivery.
+個別に納入するカードは別々の worktree を使います。複雑で同一の worktree を引き継いで進める実装には、同時に 1 つのライターのみが書き込む[線形ハンドオフ](handoff-contract.md)を使い、末尾カードが納入前にチェーン全体を累積検証・レビューします。
 
 複数のウィンドウで AI を動かすと、ファイルの書き込み競合、ブランチの取り違え、変更者の追跡が問題になりがちです。Kander は三つの仕組みで対処します。
 

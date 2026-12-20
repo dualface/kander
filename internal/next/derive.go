@@ -31,6 +31,9 @@ var (
 	readDeliverRejections      = ReadTarget{File: "snippets/commands/deliver.md", Section: "Rejections"}
 	readResidualSyntax         = ReadTarget{File: "snippets/commands/residual.md", Section: "Syntax"}
 	readReporting              = ReadTarget{File: "KANDER-REPORTING-RULES.md", Section: "Completion Report"}
+	readScheduledCreate        = ReadTarget{File: "snippets/scheduled-execution.md", Section: "Create and Start Authorization"}
+	readScheduledCheckout      = ReadTarget{File: "snippets/scheduled-execution.md", Section: "Supervised Checkout"}
+	readScheduledRecovery      = ReadTarget{File: "snippets/scheduled-execution.md", Section: "Chain Report, Takeover, and Recovery"}
 )
 
 func AllReadTargets() []ReadTarget {
@@ -56,6 +59,9 @@ func AllReadTargets() []ReadTarget {
 		readDeliverRejections,
 		readResidualSyntax,
 		readReporting,
+		readScheduledCreate,
+		readScheduledCheckout,
+		readScheduledRecovery,
 	}
 }
 
@@ -64,41 +70,83 @@ func readPtr(t ReadTarget) *ReadTarget {
 	return &v
 }
 
+func nonEmptyCommands(actions ...string) []string {
+	var out []string
+	for _, a := range actions {
+		if trimmed := strings.TrimSpace(a); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	if out == nil {
+		return []string{}
+	}
+	return out
+}
+
 func Derive(s Snapshot) Result {
 	res := deriveRaw(s)
 	task := s.Task
 	if f := task.Flow; f != nil && board.TaskGroupFrom(task.Text) == "" {
 		switch {
+		case task.State == "done" && f.Finish == "complete":
+			res.Commands = nonEmptyCommands(f.Action)
 		case task.State == "handed_off" || f.Finish != "":
-			res.Read = nil
 			res.Phase = "handed-off"
+			res.Read = readPtr(readScheduledRecovery)
 			if f.Finish != "" {
 				res.Phase = "handoff-finish"
 			}
-			res.Commands = []string{f.Action}
-			res.Step = fmt.Sprintf("Chain outcome %s. Cleanup %s. %s Preserve the checkout until the original host confirms cleanup.", f.Outcome, f.Finish, f.Reason)
-		case task.State == "todo" || task.State == "backlog" && (f.Status == board.AuthorizationStatusActive || f.Role != board.HandoffRoleStandalone):
+			res.Commands = nonEmptyCommands(f.Action)
+			parts := []string{}
+			if f.Outcome != "" {
+				parts = append(parts, "Chain outcome "+f.Outcome+".")
+			}
+			if f.Finish != "" {
+				parts = append(parts, "Cleanup "+f.Finish+".")
+			}
+			if f.Reason != "" {
+				parts = append(parts, f.Reason)
+			}
+			if f.Finish == "complete" {
+				parts = append(parts, "Cleanup is complete; read the durable chain report if needed.")
+			} else {
+				parts = append(parts, "Preserve the checkout until the original host confirms cleanup.")
+			}
+			res.Step = strings.Join(parts, " ")
+		case (task.State == "todo" || task.State == "backlog") && (f.Status == board.AuthorizationStatusActive || f.Role != board.HandoffRoleStandalone):
 			res.Phase = "schedule"
-			res.Read = nil
-			res.Commands = []string{f.Action}
-			res.Step = fmt.Sprintf("Check authorization %s on %s and the current gate (%s). Preview all unstarted members together. Obtain explicit user or authorized leader confirmation before granting any start.", f.Status, f.Host, f.Reason)
+			res.Read = readPtr(readScheduledCreate)
+			res.Commands = nonEmptyCommands(f.Action)
+			parts := []string{}
+			if f.Status != "" && f.Host != "" {
+				parts = append(parts, fmt.Sprintf("Check authorization %s on %s.", f.Status, f.Host))
+			} else if f.Status != "" {
+				parts = append(parts, fmt.Sprintf("Check authorization %s.", f.Status))
+			}
+			if f.Reason != "" {
+				parts = append(parts, fmt.Sprintf("Current gate: %s.", f.Reason))
+			}
+			parts = append(parts, "Preview all unstarted chain members together and obtain explicit user or authorized leader confirmation before granting any start.")
+			res.Step = strings.Join(parts, " ")
 		case (task.State == "working" || task.State == "review") && (strings.HasPrefix(f.Action, "kander start recover ") || f.Role != board.HandoffRoleStandalone && strings.HasPrefix(f.Action, "kander start status ") && f.Reason != ""):
-			res = Result{TaskID: task.TaskID, State: task.State, Phase: "handoff-recovery", Commands: []string{f.Action}, Step: "Recover on the original host after verifying writer shutdown. " + f.Reason}
+			res = Result{TaskID: task.TaskID, State: task.State, Phase: "handoff-recovery", Commands: nonEmptyCommands(f.Action), Read: readPtr(readScheduledRecovery), Step: "Recover on the original host after verifying writer shutdown. " + f.Reason}
 		case task.State == "working" && f.Next != "" && task.Claim != nil && api.ClaimStands(task.Claim.Status):
-			res = Result{TaskID: task.TaskID, State: task.State, Phase: "handoff-stage", Step: "Implement, verify and commit this stage for " + f.Next + ". Leave the shared checkout clean. Write JSON with acceptance, known_issues and interfaces to KANDER_HANDOFF_STAGE and exit successfully. The host submits after every writer exits. Skip delivery, review and move done."}
+			res = Result{TaskID: task.TaskID, State: task.State, Phase: "handoff-stage", Read: readPtr(readScheduledCheckout), Step: "Implement, verify and commit this stage for " + f.Next + ". Leave the shared checkout clean. Write JSON with acceptance, known_issues and interfaces to KANDER_HANDOFF_STAGE and exit successfully. The host submits after every writer exits. Skip delivery, review and move done."}
 		}
 	}
 	if s.Task.HandoffBase != "" && res.Phase == "implement" {
+		res.Read = readPtr(readScheduledCheckout)
 		res.Step = fmt.Sprintf("Use the %s review policy for the whole chain from %s. Verify every contract and publish handoff/<HEAD>.json with per-criterion evidence. Fix all stages here and request independent incremental review on this tail only. %s", s.Task.HandoffReviewSize, s.Task.HandoffBase, res.Step)
 	}
 	if s.Task.HandoffBase != "" && (s.Task.State == "working" || s.Task.State == "review") {
 		switch res.Phase {
 		case "deliver":
 			res.Commands = nil
-			res.Read = nil
+			res.Read = readPtr(readScheduledCheckout)
 			res.Step = "Record acceptance, the final summary and residuals. Exit successfully for the shared host to verify and deliver the reviewed HEAD. If the target moved, verify the candidate before recovery. Keep the checkout and evidence refs."
 		case "complete", "done":
 			res.Commands = completionCommands(s.Task, s.RecordedResiduals == 0, false)
+			res.Read = readPtr(readScheduledCheckout)
 			res.Step = "Record acceptance, summary or report and residuals on the tail. Have the shared host confirm the closed review and clean HEAD against every handoff and the integration receipt, or confirm an unchanged chain. Exit successfully for supervised completion. Keep all execution records and worktrees for dismissal."
 		}
 	}

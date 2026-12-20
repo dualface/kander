@@ -40,5 +40,14 @@ func RoleReadingBudgets() []RoleReadingBudget {
 		{Name: "card without review", Limit: 100_000, Files: join(standaloneBase, []string{
 			"KANDER-REVIEW-RULES.md#Review Stages", "snippets/review-not-applicable.md#Standalone Cards",
 		})},
+		{Name: "supervised handoff stage", Limit: 100_000, Files: join(every, contracts("next", "show", "update", "check"), []string{
+			"snippets/commands/INDEX.md", "KANDER-CODE-RULES.md", "KANDER-GIT-RULES.md",
+			"KANDER-COLLABORATION-RULES.md", "KANDER-KANBAN-RULES.md", "snippets/git-sync.md",
+			"snippets/card-content.md", "snippets/scheduled-execution.md",
+		})},
+		{Name: "supervised handoff tail", Limit: 155_000, Files: join(standaloneBase, []string{
+			"snippets/scheduled-execution.md", "KANDER-REVIEW-RULES.md",
+			"snippets/review-run.md", "snippets/review-batches.md#plan",
+		})},
 	}
 }

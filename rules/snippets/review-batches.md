@@ -67,8 +67,8 @@ The decoder rejects unknown fields. An ID starts with a lowercase letter or digi
 Required: `plan_id`, `expected_revision`, `author`, and `basis`. Send exactly one of the operations below; only `batch` and `seal` may travel together.
 
 - `batch` needs `batch_id`, `previous_batch_id` equal to the plan's current last batch, `task_ids`, `base`, `target_commit`, and `requirements`. It does not accept `cwd` or `report_language`; those belong on `plan`. The card must be in `working/` or `review/`. A sealed plan takes a `batch` only when its card was rebound and the new cycle has no batch (`snippets/review-recovery.md` "Runs of an Old Execution Cycle").
-- `seal` is refused while a drop obligation has no later batch that requires the role and names the member.
-- `rebind_cycles` maps a task ID to the cycle digest from `review progress` and must name exactly the members whose cycle changed.
+- `seal` is refused while a drop obligation has no later batch that requires the role for the card.
+- `rebind_cycles` maps a task ID to the cycle digest from `review progress` and must name each card whose cycle changed.
 - `sync_targets` maps a batch ID to that batch's current target commit.
 - `retarget_batches` maps a batch ID to `previous_base`, `previous_target`, `base`, and `target`. The previous values must equal the current ones, the batch must have no run, advance, or closure, the chain must stay continuous, and a batch with a planned successor keeps its target. It also works on a sealed plan and on an aggregated batch: aggregate again afterwards, because the old view hash no longer closes it.
 - `drop_batches` lists trailing batches in plan order:
@@ -137,7 +137,7 @@ Required: `record_id`, `run_id`, `finding_id`, `batch_id`, `task_id`, `author`, 
 
 ### advance
 
-Required: `batch_id`, `expected_revision`, and `advance`. `advance` requires `previous_target`, `target`, `reason`, and `deliveries`. `target` equals the clean worktree HEAD. `deliveries` maps a commit in `previous_target..target` to a member task ID. Optional `foreign_commits` maps every other commit in that exact range to a non-empty reason. Each commit appears in exactly one map. Attribute member commits to their owner. Record a clean reception merge in `foreign_commits` with both parent SHAs and its reception purpose.
+Required: `batch_id`, `expected_revision`, and `advance`. `advance` requires `previous_target`, `target`, `reason`, and `deliveries`. `target` equals the clean worktree HEAD. `deliveries` maps each task fix commit in `previous_target..target` to the reviewed card's task ID. Optional `foreign_commits` maps every outside commit in that exact range to a non-empty reason. Each commit appears in exactly one map.
 
 ```json
 {

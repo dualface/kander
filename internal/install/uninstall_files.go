@@ -177,9 +177,22 @@ func planRulesDirRemoval(dir string) ([]UninstallItem, []string) {
 	for _, name := range rules.Names() {
 		known[name] = struct{}{}
 	}
+	retired := map[string]struct{}{}
+	for _, name := range retiredRuleNames {
+		retired[name] = struct{}{}
+	}
+	state, _ := loadRulesState(config.InstallPaths{RulesDir: dir})
 	return walkManagedDir(dir, func(path, rel string, entry fs.DirEntry) UninstallItem {
 		if _, ok := known[rel]; ok && entry.Type().IsRegular() {
 			return UninstallItem{Action: UninstallRemove, Path: path, rules: true}
+		}
+		if _, ok := retired[rel]; ok && entry.Type().IsRegular() && !kfs.IsReparsePoint(path) {
+			if data, exists, err := readAnchoredIfExists(path); err == nil && exists {
+				got := fileHash(data)
+				if stamped, managed := state.Files[rel]; (managed && got == stamped) || (!managed && isPreviousOfficial(rel, got)) {
+					return UninstallItem{Action: UninstallRemove, Path: path, rules: true}
+				}
+			}
 		}
 		return UninstallItem{Action: UninstallKeep, Path: path, Reason: config.Text("install.uninstall_not_kander_file")}
 	})

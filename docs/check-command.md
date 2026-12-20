@@ -10,16 +10,16 @@ kander check overlap --source <ref> [--head <ref>]
 
 Git is invoked with `exec.CommandContext` and a direct argv. There is no shell, and refs are resolved to commit IDs with `--end-of-options` before any diff. Paths are read from `git diff --name-status -z --find-copies-harder`. Every Git subprocess sets `GIT_OPTIONAL_LOCKS=0`, `GIT_TERMINAL_PROMPT=0`, `GIT_NO_LAZY_FETCH=1`, and a C locale so missing objects fail instead of fetching and so error text stays stable. Commit and path fields never include host-absolute paths or timestamps, and invalid-ref errors do not echo the supplied ref.
 
-## Integration target problems
+## Integration target and handoff graph problems
 
-For every card the no-mode form selects (`backlog/`, `todo/`, `working/`, `review/`, and `trash/` by default; `done/` and `archived/` too when a card is named or `--all` is set) it checks the optional `INTEGRATION_TARGET` header line (see [Directory cards](directory-cards.md#integration-target)). Each of these is a problem and makes the exit code non-zero:
+For every card the no-mode form selects (`backlog/`, `todo/`, `working/`, `handed_off/`, `review/`, and `trash/` by default; `done/` and `archived/` too when a card is named or `--all` is set) it checks the optional `INTEGRATION_TARGET` and `HANDOFF_TO` header lines (see [Directory cards](directory-cards.md#integration-target) and [Linear worktree handoff contract](handoff-contract.md)). Each of these is a problem and makes the exit code non-zero:
 
-- the line appears more than once;
-- the value is not a valid branch name.
+- `INTEGRATION_TARGET` appears more than once or is not a valid branch name;
+- `HANDOFF_TO` is repeated, invalid, self-referential, cyclic (including with `PREREQUISITES`), convergent (multiple incoming edges), targets a missing or incompatible card, or disagrees with the chain's `INTEGRATION_TARGET`.
 
 ## Full-board review gate
 
-The review gate checks all selected cards in one read-only `project.sqlite` WAL snapshot (`ReadTx`). It reads the review control group (`00000000-review-archive-group` in `group_documents`), the selected cards, and the other members their plans name from that single consistent snapshot, caching loaded review runs across cards and batches.
+The review gate checks all selected cards in one read-only `project.sqlite` WAL snapshot (`ReadTx`). It reads the review control group (`00000000-review-archive-group` in `group_documents`), the selected cards, and any cards named by retained historical multi-member plans from that single consistent snapshot, caching loaded review runs across cards and batches (new plans bind a single card or chain tail).
 
 ## Liveness results
 

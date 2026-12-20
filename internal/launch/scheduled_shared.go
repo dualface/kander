@@ -140,11 +140,12 @@ func runScheduledWriter(ctx context.Context, s *remote.Session, cfg *config.Conf
 		return err
 	}
 	next := board.HandoffToFrom(card.Text)
-	body += "\nThis is a supervised shared worktree. Stay in this checkout and on its current branch."
+	scheduledRule := rulesPath(paths, "snippets/scheduled-execution.md")
+	body += "\nThis is a supervised shared worktree. Read " + scheduledRule + " first; its stage and tail instructions override standalone deliver, move done, and completion-report instructions above. Stay in this checkout and on its current branch."
 	if next != "" {
 		body += "\nStop after committing and validating your stage. Leave a clean worktree. Write your handoff for " + next + " as a JSON object with nonempty string fields acceptance, known_issues and interfaces to the absolute path in KANDER_HANDOFF_STAGE. Exit successfully. The host submits the handoff after all writers exit. Do not integrate or move the card to review or done."
 	} else {
-		body += "\nYou are the final executor. Use kander start status " + task + " --json to read review.cards and the frozen base. Assess all criteria and submit handoff/<HEAD>.json before cumulative review. Complete verification, close and seal review for the actual baseline and HEAD (also when equal), record residuals and write the final summary in this card’s LANGUAGE. Follow snippets/scheduled-execution.md for translated report_labels before review. Exit successfully only when ready to deliver. Do not run deliver or move done. The host verifies, integrates and reports after all writers exit."
+		body += "\nYou are the final executor. Use kander start status " + task + " --json to read review.cards and the frozen base. Assess all criteria and submit handoff/<HEAD>.json before cumulative review. Complete verification, close and seal review for the actual baseline and HEAD (also when equal), record residuals and write the final summary in this card’s LANGUAGE. Follow " + scheduledRule + " for translated report_labels before review. Exit successfully only when ready to deliver. Do not run deliver or move done. The host verifies, integrates and reports after all writers exit."
 	}
 	file, err := createTaskFile(body+localRepositoryPrompt(s.Info.Remote), "kander-"+task+"-start-", taskFileTrailer(paths))
 	if err != nil {

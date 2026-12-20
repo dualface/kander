@@ -2,8 +2,6 @@ package rules
 
 import "strings"
 
-// CommandSyntaxLines includes additional v2 command forms without rewriting
-// the manually maintained README command index. Both forms drive CLI help.
 func CommandSyntaxLines(contract string) []string {
 	var lines []string
 	inSyntax, inBlock := false, false

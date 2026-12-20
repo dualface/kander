@@ -115,6 +115,12 @@ kander confirm <task-id> --expect-revision <revision>
 kander update <task-id> --document <relative-path> --file <UTF8-input> --expect-revision <revision> [--contract-decision-file <UTF8-decision>]
 kander start [--agent <configured-agent>] [--launcher <launcher>] [task-id]
 kander start --host <host> [--agent <configured-agent>] [--launcher <launcher>] [--timeout SECONDS] <task-id>
+kander start plan [--host <host>] [--agent <configured-agent>] [--launcher <launcher>] <task-id>...
+kander start authorize [--host <host>] [--agent <configured-agent>] [--launcher <launcher>] --confirm DIGEST --by NAME --source user|leader --decision REF <task-id>...
+kander start status <task-id>
+kander start revoke <authorization-id> --reason TEXT
+kander start recover <task-id> [--retry-attempt ID] [--via SHA] [--candidate SHA --verification TEXT]
+kander start report <task-id>
 kander resume [--agent <configured-agent>] [--decision <reference> [--base <full-SHA>]] [--timeout SECONDS] (--message TEXT | --message-file FILE) [--launcher <launcher>] <task-id>
 kander resume --adopt --decision <reference> <task-id>
 kander notify [--pane PANE] [--timeout SECONDS] (--message TEXT | --message-file FILE) <task-id>

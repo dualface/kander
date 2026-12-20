@@ -87,7 +87,7 @@ export function StartDialog({ ctx, taskId, title, onClose }: StartDialogProps) {
 
   const warnings = preview?.warnings ?? [];
   return (
-    <Dialog title={t("web.start_title", title)} onClose={onClose} onSubmit={() => void submit()} submitLabel={t(preview?.plan ? "web.authorize_chain" : "web.start_confirm")} submitDisabled={!preview || loading || dirty || loadError !== "" || blocked !== ""} busy={busy} error={error}>
+    <Dialog title={preview?.plan ? t("web.authorize_chain") : t("web.start_title", title)} onClose={onClose} onSubmit={() => void submit()} submitLabel={t(preview?.plan ? "web.authorize_chain" : "web.start_confirm")} submitDisabled={!preview || loading || dirty || loadError !== "" || blocked !== ""} busy={busy} error={error}>
       <p className="muted">{t("web.start_override_hint")}</p>
       <Field label={t("web.field_agent")}>
         {(props) => <input {...props} type="text" value={agent} placeholder={preview?.agent ?? ""} data-autofocus onChange={(event) => setAgent(event.target.value)} />}
@@ -106,7 +106,7 @@ export function StartDialog({ ctx, taskId, title, onClose }: StartDialogProps) {
           </p>
         )}
         {preview?.plan && !loading && <pre className="chain-report">{preview.plan}</pre>}
-        {preview && !loading && (
+        {preview && !preview.plan && !loading && (
           <dl className="kv">
             <div className="kv-row">
               <dt>{t("web.field_agent")}</dt>

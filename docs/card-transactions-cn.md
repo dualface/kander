@@ -29,10 +29,10 @@ kander move <task-id> trash --result trashed --reason <原因> --decision <决�
 
 1. **卡片存储结构**：每张卡片在 `tasks` 表中占一行，并在 `task_documents` 表中保存 `spec.md` 与可选附件（`kander server export` 可将其导出为目录卡片）。
 2. **乐观并发控制（CAS）**　`kander update` 必须提供 `--expect-revision`。`kander move` 可选用该参数，但不能与 `--owner` 同用。重放已保存的结果不会再次增加版本号。
-3. **状态唯一事实源**：任务状态完全且仅由 `tasks.state` 列决定（`backlog`、`todo`、`working`、`review`、`done`、`archived`、`trash`）。
-4. **合约冻结机制**：卡片首次进入 `todo` 时，任务规模（SIZE）、任务组归属及核心契约被严格冻结，如需修改必须通过 `--contract-decision-file` 记录显式决策。唯一例外：`working` 或 `review` 中的卡片可以把 `ACCEPTANCE_CRITERIA` 顶层条目行首的 `- [ ]` 与 `- [x]` 互相切换，不需要决策记录。`kander move` 的迁移表、这一冻结规则以及迁入 `archived` 或 `trash` 时的成员排除由生成的 `cardlifecycle` 决策核判定，执行账本的转换由 `executionledger` 决策核判定（[形式化验证](formal-verification.md#card-lifecycle-execution-ownership-and-server-claims-m1-m2)）。
+3. **状态唯一事实源**：任务状态完全且仅由 `tasks.state` 列决定（`backlog`、`todo`、`working`、`handed_off`、`review`、`done`、`archived`、`trash`）。
+4. **合约冻结机制**：卡片首次进入 `todo` 时，任务规模（SIZE）、交接关系（`HANDOFF_TO`）及核心契约被严格冻结，如需修改必须通过 `--contract-decision-file` 记录显式决策。唯一例外：`working` 或 `review` 中的卡片可以把 `ACCEPTANCE_CRITERIA` 顶层条目行首的 `- [ ]` 与 `- [x]` 互相切换，不需要决策记录。`kander move` 的迁移表、这一冻结规则以及迁入 `archived` 或 `trash` 时的成员排除由生成的 `cardlifecycle` 决策核判定，执行账本的转换由 `executionledger` 决策核判定（[形式化验证](formal-verification.md#card-lifecycle-execution-ownership-and-server-claims-m1-m2)）。
 5. **正文换行符**：`kander update --document spec.md` 会先将已存正文与提交内容中的 CRLF 统一为 LF，再比较受管字段、受管章节和冻结的契约。单纯的换行符差异不算修改。原文含有 CRLF 时统一以 CRLF 写入，否则使用 LF。其他文档和附件保留原始字节。
-6. **archived 是最终态**：`archived` 没有任何出边。所有写操作都会拒绝已提交状态为 `archived` 的卡片（`board.archived_final`），因此 update、迁移、审核发布与 interpret、disposition、派发记录以及 WINDOW/SESSION 回写都会在修改任何行之前失败。迁入 `archived` 的那次 move 看到的仍是原状态。唯一的例外是 [审核证据](review-evidence.md#pruning-on-archive) 中的 archive 清理（`Tx.PruneArchived`）：它在 SQLite 写事务内删除 archived 卡片的审核副本，从不改写 `spec.md`、`plan.md`、`report.md` 或其他用户附件。
+6. **archived 是最终态**：`archived` 没有任何出边。所有写操作都会拒绝已提交状态为 `archived` 的卡片（`board.archived_final`），因此 update、迁移、审核发布与 interpret、disposition 以及 WINDOW/SESSION 回写都会在修改任何行之前失败。迁入 `archived` 的那次 move 看到的仍是原状态。唯一的例外是 [审核证据](review-evidence.md#pruning-on-archive) 中的 archive 清理（`Tx.PruneArchived`）：它在 SQLite 写事务内删除 archived 卡片的审核副本，从不改写 `spec.md`、`plan.md`、`report.md` 或其他用户附件。
 
 卡片显式填写的 `DIFFICULTY`、`RISK` 和 `SCALE` 都属于冻结契约。一旦存在就不能删除这三行。从 `todo` 起，即使提供契约变更决策，文档更新也不能降低已有的明确评估。当难度和规模足以确定 `SIZE` 时，Kander 会在更新时自动推导。任务列表仅显示显式填写的评估。旧卡仍可按 `SIZE` 路由。
 
@@ -54,8 +54,8 @@ kander move <task-id> trash --result trashed --reason <原因> --decision <决�
 | `tasks` | 权威任务行（`task_id`、`state`、`revision`、`contract_frozen` 及去范式化头部/评估/生命周期列）。 |
 | `tasks_fts` | 与 `tasks` 同步的 FTS5 trigram 虚表，用于高效子串标题搜索。 |
 | `task_documents` | `spec.md`、`plan.md`、`report.md`、审核副本与二进制附件（`BLOB`）。 |
-| `group_documents` | Internal control data and historical evidence |
-| `claims`, `start_orders` | Task claims and authorized starts |
+| `group_documents` | 内部控制记录、审核证据与只读历史记录。 |
+| `claims`, `start_orders` | 任务认领租约与已授权启动订单。 |
 | `receipts`、`roster_parts`、`import_records` | 幂等回执、存活性名册分片与 v1 导入记录。 |
 | `project_policy`、`project_policy_audit`、`binding_audit` | 项目策略、策略审计日志与仓库重绑审计日志。 |
 | `event_outbox`、`pending_control_events` | 回放至 `<data>/events.sqlite` 的事务事件发件箱与控制事件交接行。 |

@@ -13,6 +13,8 @@ missing or invalid, including in older snapshots, the localized SIZE label
 remains visible. Narrow columns prioritize the label and owner over time and
 type. Changing just one assessment field invalidates the board snapshot.
 
+When any card occupies `handed_off`, the board shows the `Handed Off` column alongside the active columns. Cards participating in a shared-worktree handoff chain render their flow status line in the list and detail views, display the durable `handoff_report` when available, and starting a shared handoff card from the `m` action menu previews and confirms authorization for all remaining unstarted stages in the chain.
+
 ## Asynchronous TUI scheduler
 
 Periodic refresh (`r` / the refresh interval), opening or updating a detail, and start-result recovery queue dedicated board/detail reads. They do not occupy the single `pendingWork` slot used by start, Issues, chat, task-action writes, or focus.

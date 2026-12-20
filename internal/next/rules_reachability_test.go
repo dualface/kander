@@ -86,7 +86,7 @@ func TestNextReadTargetsExistInEmbeddedRules(t *testing.T) {
 
 func producedReadTargets() map[ReadTarget]bool {
 	produced := map[ReadTarget]bool{}
-	for _, tc := range deriveCases() {
+	for _, tc := range append(deriveCases(), scheduledDeriveCases()...) {
 		res := Derive(tc.snap)
 		if res.Read != nil {
 			produced[*res.Read] = true

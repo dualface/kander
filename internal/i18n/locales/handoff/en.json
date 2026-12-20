@@ -69,7 +69,7 @@
   "handoff.plan_invalid": "Check the state, dependencies and authorization of {{.V0}} and include every unstarted chain member.",
   "handoff.verify": "Supply the exact candidate commit and verification evidence together.",
   "handoff.candidate": "Verify candidate {{.V0}} before retrying with --candidate and --verification.",
-  "handoff.upgrade": "Upgrade the host, client and server for protocol 15.",
+  "handoff.upgrade": "Upgrade the host, client and server for protocol 17.",
   "handoff.pending_report": "No final report yet. Run kander start status {{.V0}}.",
   "handoff.authorize_chain": "Authorize all listed stages",
   "handoff.authorized": "Start authorized · {{.V0}}"

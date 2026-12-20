@@ -338,9 +338,9 @@ kander review aggregate <绝对工作目录> <batch-id>
 | `rejected` | 阻塞 / 非阻塞 | 进入未决列表 | 必须陈述客观事实依据。 |
 | `waived` | 仅限 Security | 否 | 任务执行 agent 用 `accepted-risk` 记录保留风险的决定和依据。 |
 | `deferred` | 仅限非阻塞项 | 否 | 延期处理，需记录原因。 |
-| `withdrawn` | 仅限已排除成员 | 否 | 由执行者写入，需要 `withdrawal.exclusion_id` 与 `withdrawal.decision`。不计为修复。 |
+| `withdrawn` | 历史排除记录 | 否 | 仅保留用于历史批次审计；新批次绑定单卡或交接末卡。 |
 
-`withdrawn` 记录通过 `kander review disposition` 提交，修订号用已排除卡的修订号。执行者从 `kander review progress <task-id>` 取得 `exclusion_id`，其 `pending` 还列出仍欠的 `withdrawal:<run>/<finding>/<task>`。原件保存在账本中，因为已归档的卡不接受写入。聚合视图在 `runs[].withdrawn` 中单独列出这些记录，与作者处置分开。
+历史 `withdrawn` 记录原件保留在账本中用于只读审计（聚合视图在 `runs[].withdrawn` 中单独列出，与作者处置分开）。
 
 ---
 

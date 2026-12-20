@@ -69,7 +69,7 @@
   "handoff.plan_invalid": "{{.V0}} の状態、依存と承認を確認し、未開始の全カードを指定してください。",
   "handoff.verify": "候補の完全な SHA と検証結果を指定してください。",
   "handoff.candidate": "候補 {{.V0}} を検証後、--candidate と --verification を指定してください。",
-  "handoff.upgrade": "ホスト、クライアントとサーバーをプロトコル 15 に更新してください。",
+  "handoff.upgrade": "ホスト、クライアントとサーバーをプロトコル 17 に更新してください。",
   "handoff.pending_report": "最終報告は未作成です。kander start status {{.V0}} を実行してください。",
   "handoff.authorize_chain": "表示された全段階の開始を承認",
   "handoff.authorized": "開始を承認 · {{.V0}}"

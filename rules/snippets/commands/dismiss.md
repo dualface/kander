@@ -28,7 +28,7 @@ kander dismiss --timeout 180 20261118-example-task
 ## Preconditions
 
 - Confirm dismissal with the user before closing the container.
-- `dismiss` accepts only `done/` or `archived/` cards. It locates the pane by the card `WINDOW` (or a unique session reverse lookup). It requires the agent and session to match, the agent to be idle, and the container to hold only that pane. The agent definition must declare an `exit_command`.
+- `dismiss` accepts only `done/` or `archived/` cards (a `handed_off/` card is refused; wait for tail completion). It locates the pane by the card `WINDOW` (or a unique session reverse lookup). It requires the agent and session to match, the agent to be idle, and the container to hold only that pane. The agent definition must declare an `exit_command`.
 
 ## Effects
 
@@ -40,7 +40,7 @@ kander dismiss --timeout 180 20261118-example-task
 With a configured server, dismissal reads the final task and execution record through REST and requires the exact owning host's private routing. Removing an execution secret keeps a separate token-free record of its final session, window and workspace. The record grants no task write or renewal authority.
 
 - An unbound process on the owning host may dismiss after the checks above.
-- A bound process may act only for its recorded execution. The supervised host handles predecessor cleanup for a shared checkout under `snippets/scheduled-execution.md`.
+- A bound process may act only for its recorded execution. On shared-checkout tail completion, the supervised host automatically dismisses only drained predecessors of that completed chain—excluding unrelated sessions and the tail session itself, and preserving unconfirmed sessions without force-kill (`snippets/scheduled-execution.md`).
 - A refusal describes the failed check without exposing credentials.
 
 A card and execution record whose `SESSION` is only the agent of the retained session (for example `codex`, retained as `codex <id>`), in the same `WINDOW`, belong to an execution started before starts recorded the discovered session; dismissal accepts that pair and identifies the executor by the retained session. Every other difference is still refused as a scene or record mismatch.

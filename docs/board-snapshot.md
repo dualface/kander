@@ -6,7 +6,7 @@
 
 ```text
 kander list [--agent-status] [--assignee NAME] [--submitter NAME]
-            [--search TEXT] [--limit N] [--cursor TOKEN] [backlog|todo|working|review|done|archived|trash]
+            [--search TEXT] [--limit N] [--cursor TOKEN] [backlog|todo|working|handed_off|review|done|archived|trash]
 ```
 
 - With the global `--json` the command prints one JSON object on stdout and exits 0. Without it the table output is unchanged.
@@ -39,7 +39,7 @@ The optional `claim` field is omitted when there is no claim. The remaining keys
 | ------------- | -------------- | ------------------------------------------------------ |
 | `task_id`     | string         | the task ID                                            |
 | `title`       | string         | the card heading                                       |
-| `state`       | string         | `backlog`, `todo`, `working`, `review`, `done`, `archived`, `trash` |
+| `state`       | string         | `backlog`, `todo`, `working`, `handed_off`, `review`, `done`, `archived`, `trash` |
 | `size`        | string         | `small` or `large` (derived from `DIFFICULTY` and `SCALE` on cards with the assessment lines) |
 | `type`        | string         | the `TYPE` field, for example `Feature`                |
 | `owner`       | string         | the `OWNER` field (executing agent)                    |

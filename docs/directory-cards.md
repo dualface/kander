@@ -66,6 +66,10 @@ The optional header line `- INTEGRATION_TARGET: <branch>`, placed after `TASK_BR
 - `kander check` reports a repeated line or invalid value. All stages that share a checkout must agree on the target.
 - The value may equal the mainline branch; that is redundant. In `main-develop` mode the Git verifier refuses `main`. See [Distributed Git integration](distributed-integration.md).
 
+### Linear handoff (`HANDOFF_TO`) and `handed_off` state
+
+The optional header line `- HANDOFF_TO: <task-id>`, placed after `TASK_BRANCH` (or `INTEGRATION_TARGET`), declares the single linear successor of a shared-worktree handoff chain. The tail card omits it. `HANDOFF_TO` freezes with the contract at `todo/` and becomes immutable once chain execution freezes on start; all chain members must share the same `INTEGRATION_TARGET`, form no fan-in or cycles with `PREREQUISITES`, and never include legacy task-group cards. Intermediate stages enter `handed_off/` only through the server's signed handoff transaction after origin-host stop-write confirmation; `handed_off/` is not final delivery and satisfies no `PREREQUISITES`. See [Linear worktree handoff contract](handoff-contract.md).
+
 ## Transitional Reads
 
 A registered project whose directory still holds a legacy v2-beta `board/` layout without `project.sqlite` is migrated automatically into `project.sqlite` when the online server starts (keeping `board.v2-legacy` as a backup); if automatic migration fails, the server reports `not_ready` for that project alone while other projects remain available, and restarting the server retries it. `kander guard-write` refuses every direct write to a bound checkout's `kanban/` directory ([Write guard](kanban-write-guard.md)).

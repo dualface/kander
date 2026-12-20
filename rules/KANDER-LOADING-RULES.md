@@ -15,6 +15,7 @@ The rules root is the directory containing `KANDER-AGENTS.md`:
 | Project overlay | `<main worktree>/.kander-config.json`      |
 
 - Effective configuration = project overlay > scope `config.json` (or `KANDER_CONFIG`) > defaults.
+- Kander defines two core agent roles: execution and review (`KANDER-REVIEW-RULES.md`). Planning, Leader, and Chat are user-selected uses and grant no automatic execution or decision authority.
 - The overlay selects agents, models, and the service; trust it like the repository's own code. Its `agents` keys have no effect: `config_dir` and `executor_code_mode` come only from the scope `config.json`, and executable paths and argv templates only from agent definitions (`snippets/commands/agent.md`).
 - The Kander rules apply in a project whose committed project rules files (`AGENTS.md`, and `CLAUDE.md` for Claude when the project has one; without a `CLAUDE.md` Claude reads `AGENTS.md`) reference the rules entry `~/.agents/kander/KANDER-AGENTS.md`. `kander init` writes that reference.
 

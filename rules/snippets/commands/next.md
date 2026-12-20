@@ -2,7 +2,7 @@
 
 ## Purpose and users
 
-Prints the single next step, exact command lines, and any on-demand rule section for a card. Used by executing agents after each step of a standalone card.
+Prints the single next step, exact command lines, and any on-demand rule section for a card. Used by executing agents on standalone cards and supervised shared-checkout chains.
 
 ## Syntax
 

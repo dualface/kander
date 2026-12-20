@@ -301,9 +301,9 @@ kander review aggregate <絶対作業ディレクトリ> <batch-id>
 | `rejected` | ブロッキング / 非ブロッキング | 未解決リストへ移動 | 客観的事実に基づく理由が必要。 |
 | `waived` | Security のみ | いいえ | 担当エージェントが `accepted-risk` でリスクを受容する判断と根拠を記録する。 |
 | `deferred` | 非ブロッキングのみ | いいえ | 延期理由が必要。 |
-| `withdrawn` | 除外メンバーのみ | いいえ | オーケストレーターが書きます。`withdrawal.exclusion_id` と `withdrawal.decision` が必要。修正としては数えません。 |
+| `withdrawn` | 履歴除外記録 | いいえ | 履歴バッチの監査用に保持。新規バッチは単一カードまたは末尾カードにのみ紐付きます。 |
 
-`withdrawn` レコードは、除外カードのリビジョンを使って `kander review disposition` で提出します。オーケストレーターは `kander review progress <task-id>` から `exclusion_id` を取得します。その `pending` には未処理の `withdrawal:<run>/<finding>/<task>` も示されます。アーカイブ済みカードには書き込めないため、原本は台帳に保存します。集約ビューは `runs[].withdrawn` で、作成者の処置と分けて示します。
+履歴の `withdrawn` レコード原本は読み取り専用監査のため台帳に保持されます（集約ビューは `runs[].withdrawn` で作成者の処置と分けて示します）。
 
 ---
 

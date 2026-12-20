@@ -9,11 +9,6 @@ Launches an ordinary todo card directly, or previews and authorizes scheduled ex
 ```text
 kander start [--agent <configured-agent>] [--launcher <launcher>] [task-id]
 kander start --host <host> [--agent <configured-agent>] [--launcher <launcher>] [--timeout SECONDS] <task-id>
-```
-
-## Additional Syntax
-
-```text
 kander start plan [--host <host>] [--agent <configured-agent>] [--launcher <launcher>] <task-id>...
 kander start authorize [--host <host>] [--agent <configured-agent>] [--launcher <launcher>] --confirm DIGEST --by NAME --source user|leader --decision REF <task-id>...
 kander start status <task-id>
@@ -33,10 +28,13 @@ kander start report <task-id>
 - `--via SHA`: published resolution commit.
 - `--candidate SHA`: exact independently tested candidate.
 - `--verification TEXT`: verification evidence for this candidate.
+- `<authorization-id>`: the scheduled start authorization ID to revoke.
 - `plan`: reads the exact scope, target repository and host, policy, revisions, edges, prerequisites and possible parallel starts. Supply every unstarted member of a chain. Outside prerequisites remain gates only. Creation, preview, status and report never grant a start.
-- `authorize`: requires the same ordered IDs and overrides, the current preview digest, the named decision maker, source and reference to an explicit start and integration decision. The host advances admitted work independently. Omit the launcher for mixed work. A chain uses supervised foreground on its registered Linux host. Ordinary cards use a container launcher. Use `revoke` with a reason to withdraw pending starts, leaving running work intact.
-- `recover`: on the original host replays signed handoff or tail work and resumes pending cleanup. Use `--via` only for a verified conflict resolution and supply the exact new candidate and verification results together after target movement. For a failed writer use the original host’s status and explicitly name the drained attempt with `--retry-attempt` to resume that same authorized execution. Never widen the grant. `status` returns the chain, live grants, schedule, receipts and current review data. `report` reads the durable outcome, predecessor results and cleanup progress.
-
+- `authorize`: requires the same ordered IDs and overrides, the current preview digest, the named decision maker, source and reference to an explicit start and integration decision. The host advances admitted work independently. Omit the launcher for mixed work. A chain uses supervised foreground on its registered Linux host. Ordinary cards use a container launcher.
+- `status`: reads the chain, live authorizations, schedule state, receipts, and current review data for `<task-id>`.
+- `revoke`: withdraws pending starts for `<authorization-id>` with `--reason`, leaving already-running writers intact.
+- `recover`: on the original host replays signed handoff or tail work and resumes pending dismissal or cleanup. Use `--via` only for a verified conflict resolution and supply the exact new candidate and verification results together after target movement. For a failed writer use the original host’s status and explicitly name the drained attempt with `--retry-attempt` to resume that same authorized execution. Never widen the grant.
+- `report`: reads the durable chain outcome, per-stage results, predecessor dismissal results, and cleanup progress for `<task-id>`.
 - `task-id`: the card; without it, the command lists the `todo/` candidates.
 - `--agent <configured-agent>`: the execution agent for this launch only. Default: the agent the card pins, otherwise `kanban_agents.<tier>` for the card's `DIFFICULTY` (see "Start Parameters and Metadata"). A value that differs from a pinned agent is refused (see "Card Pins").
 - `--host <host>`: start the card on the named host instead of this one; see "Starting on Another Host". Use it only when the user or the confirmed plan names the host for the card. A name that is this host's own starts here, as without `--host`.
@@ -165,11 +163,13 @@ A card started before the `kander-task/` namespace records `kander/<project-id>/
 
 - The size, the tier, the actual agent, the resolved launcher, and the container address; `tmux-session` also prints the session name, window id, and an attach hint. With `--json`: `action` (`start`), `task_id`, `size`, `tier`, `agent`, `launcher`, `address` (the complete container address), `replayed` (a receipt of an earlier confirmed start), and `superseded` (a takeover, an adoption, or a release ended the start attempt). A `foreground` or `console` launcher, and a missing task ID that needs the selection prompt, are refused with `interactive_required` and exit status 2 before the card is claimed; when the service project lookup that precedes the refusal gets no answer, the call ends with that error (`unreachable` or `not_ready`, exit status 1) instead, still before the card is claimed, and repeating it once the service answers gives the refusal. Launch warnings are notices with the code `launch_warning`. A late failure that ends unresolved ("Late Failures") is the error object with the code `launch_unresolved` and exit status 3; its message holds the next steps. A start cancelled by a signal ("Signals") is the error object with the code `cancelled` and exit status 128 plus the signal number (130 for SIGINT, 143 for SIGTERM, 129 for SIGHUP). An execution agent, its session allocator, or the launcher's terminal program that is not on `PATH` is the error object with the code `executable_not_found` and exit status 1, whatever the language of the message; a missing environment variable the launcher requires has another code.
 - `--host`: the order is created first, and its ID goes to stderr. With `--json` the result is the order object of `snippets/commands/order.md`, with exit status 0 for `started`, 1 for another final state, and 3 when `--timeout` passed while the order was not final. A server without start orders fails with `start_order_unsupported`.
+- Scheduled subcommands (`plan`, `authorize`, `status`, `revoke`, `recover`, `report`): text mode prints the human-readable preview, authorization ID and status command, schedule/receipt status, revocation summary, recovery result, or durable chain report; with `--json` each prints one structured object (`plan`: `digest`, `plan`, `host`, `tasks`, `chains`; `authorize`: `authorization_id`, `digest`, `host`, `tasks`, `status_command`; `status`: `task_id`, `chain`, `authorizations`, `schedule`, `review`, `finish`, `report_command`; `revoke`: `authorization_id`, `status`, `reason`; `recover`: `task_id`, `action`, `status`, `finish`; `report`: `task_id`, `report`, `outcome`, `finish`).
 
 ## Rejections
 
-- A card outside `todo/`, a failed `todo` gate, an unavailable agent or launcher, a pin violation, or a failed launch that "Late Failures" rolls back (the container is closed and the card rolled back).
-- More than one task ID, an option without a value, or an unknown option is a usage error; so are `--timeout` without `--host`, `--host` without a task ID, and a host name that breaks the host name rule.
+- A card outside `todo/`, a failed `todo` gate, an unavailable agent or launcher, a pin violation, unmet `PREREQUISITES` (incomplete or not contained in the integration target), a shared `HANDOFF_TO` card passed to direct `kander start` or `kander start --host` (use `kander start plan` and `kander start authorize`), or a failed launch that "Late Failures" rolls back (the container is closed and the card rolled back).
+- Scheduled subcommands reject missing/partial chains, stale or mismatched `--confirm` digests (`contract_drift`), unknown or offline hosts, mismatched overrides or launcher constraints, unauthorized or already-revoked grants (`authorization_required`, `authorization_revoked`), non-original hosts on `recover`, undrained or unknown `--retry-attempt` IDs, unpaired `--candidate`/`--verification`, or servers below protocol 17.
+- More than one task ID (for direct `start`), an option without a value, or an unknown option is a usage error; so are `--timeout` without `--host`, `--host` without a task ID, and a host name that breaks the host name rule.
 - In a distributed project, a claim refused twice with `policy_revision_stale` (see "Branch snapshot").
 
 **Late Failures**

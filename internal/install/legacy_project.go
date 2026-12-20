@@ -137,16 +137,16 @@ func (l *LegacyProjectInstall) planRules(dir string) {
 }
 
 func releasedRule(name, path string) bool {
-	want, err := rules.Hash(name)
-	if err != nil {
-		return false
-	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return false
 	}
 	digest := fileHash(data)
-	return digest == want || isPreviousOfficial(name, digest)
+	if isPreviousOfficial(name, digest) {
+		return true
+	}
+	want, err := rules.Hash(name)
+	return err == nil && digest == want
 }
 
 func (l *LegacyProjectInstall) planShare(dir string) {

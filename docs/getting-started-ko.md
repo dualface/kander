@@ -219,7 +219,7 @@ Kander의 작업 흐름에서는 **가장 뛰어난 모델을 계획 단계에 �
 
 ![c로 대화창을 열고 계획 프롬프트 입력](images/getting-started/04-chat-prompt.png)
 
-Plan five cards. Card 1 creates the scaffold. Card 2 defines the interfaces. Cards 3 and 4 both modify storage, so run them in order. Card 5 can run alongside the storage work once card 2 has delivered its interfaces. See [planning and authorization](handoff-contract.md).
+카드 5장을 계획합니다. 카드 1은 기본 골격을 만들고, 카드 2는 인터페이스를 정의합니다. 카드 3과 4는 모두 스토리지 계층을 수정하므로 순서대로 실행하고, 카드 5는 카드 2가 인터페이스를 전달한 뒤 스토리지 작업과 병렬로 진행합니다. 자세한 내용은 [계획 및 시작 승인](handoff-contract.md)을 참고하세요.
 
 표준 라이브러리만 쓸지, SQLite가 안정화된 후 일반 텍스트 구현을 정리할지 등 기술적인 선택 사항은 모델이 먼저 제시합니다. 간단히 답해 결정하면 됩니다.
 
@@ -400,10 +400,10 @@ Kander는 **실행 환경과 리뷰 환경을 물리적으로 분리합니다.**
 
 카드 2를 병합하면 보드에서 두 작업을 동시에 진행할 수 있습니다.
 
-- Storage work runs in order. Card 3 implements text storage and the HTTP API. Card 4 migrates storage to SQLite. Both modify the data layer.
+- 스토리지 작업은 순서대로 진행합니다. 카드 3이 텍스트 저장소와 HTTP API를 구현하고, 카드 4가 저장소를 SQLite로 이전합니다(둘 다 데이터 계층을 수정합니다).
 - 표현 계층에서는 카드 5로 `web/styles.css`와 화면 템플릿만 수정해 현대적인 테마를 적용합니다. 로직 및 데이터 계층 인터페이스를 건드리지 않으므로 카드 2가 끝나자마자 시작해 카드 3, 4와 병렬로 진행할 수 있습니다.
 
-Independent deliveries use separate worktrees. For a complex shared implementation use a [linear handoff](handoff-contract.md) with one writer at a time. Its final executor verifies the entire chain before delivery.
+독립적으로 전달하는 카드는 각자 별도의 worktree를 사용합니다. 복잡하고 하나의 worktree를 공유해 이어받는 구현에는 한 번에 하나의 작성자만 기록하는 [선형 핸드오프](handoff-contract.md)를 사용하며, 마지막 카드가 통합 전에 전체 체인을 누적 검증·리뷰합니다.
 
 여러 창에서 AI로 카드를 동시에 진행할 때는 파일 쓰기 충돌, 브랜치 혼동, 변경 주체 추적이 특히 어렵습니다. Kander는 세 가지 방법으로 대응합니다.
 

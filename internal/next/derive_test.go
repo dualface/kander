@@ -867,7 +867,7 @@ func deriveCases() []deriveCase {
 }
 
 func TestDeriveStepTable(t *testing.T) {
-	for _, tc := range deriveCases() {
+	for _, tc := range append(deriveCases(), scheduledDeriveCases()...) {
 		t.Run(tc.name, func(t *testing.T) {
 			res := Derive(tc.snap)
 			testassert.Eq(t, res.TaskID, tc.snap.Task.TaskID, "task_id")

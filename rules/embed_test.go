@@ -190,7 +190,34 @@ func TestPublishedRulesExcludeRetiredInstructions(t *testing.T) {
 			t.Fatal(err)
 		}
 		text := strings.ToLower(name + "\n" + string(data))
-		for _, retired := range []string{"kander-task-group-rules", "orchestrat", "kander coordinator", "kander dispatch", "--dispatch-id", "--execution-epoch", "--kind sync", "--kind fix", "--kind wrap-up", "--group ", "snippets/commands/readme.md", "templates/readme.md", "execute-group-member", "coordinator-checkpoints", "self-executed-group", "- task_group:", "task_group_id"} {
+		for _, retired := range []string{
+			"kander-task-group-rules",
+			"orchestrat",
+			"orchestrator_agent",
+			"models.orchestrator",
+			"kander coordinator",
+			"kander dispatch",
+			"--dispatch-id",
+			"--execution-epoch",
+			"--kind sync",
+			"--kind fix",
+			"--kind wrap-up",
+			"--group ",
+			"snippets/commands/readme.md",
+			"templates/readme.md",
+			"execute-group-member",
+			"coordinator-checkpoints",
+			"self-executed-group",
+			"- task_group:",
+			"task_group_id",
+			"5. [l5]",
+			"option 5",
+			"reception merge",
+			"group branch",
+			"dispatch-back",
+			"work with one goal stays one l card, however large",
+			"never put the choice to the user as a question",
+		} {
 			if strings.Contains(text, retired) {
 				t.Errorf("%s still mentions %q", name, retired)
 			}

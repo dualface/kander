@@ -702,3 +702,52 @@ func TestUpgradeKeepsUnmanagedAndReplacedRetiredPaths(t *testing.T) {
 		})
 	}
 }
+
+func TestUpgradeRemovesUnstampedOfficialRetiredRuleAndKeepsUserFile(t *testing.T) {
+	paths := config.InstallPaths{RulesDir: t.TempDir()}
+	name := "KANDER-TASK-GROUP-RULES.md"
+	officialBytes := []byte("official-retired-v1")
+	origHashes := previousOfficialHashes[name]
+	previousOfficialHashes[name] = append(append([]string(nil), origHashes...), fileHash(officialBytes))
+	defer func() { previousOfficialHashes[name] = origHashes }()
+
+	retiredPath := filepath.Join(paths.RulesDir, name)
+	userPath := filepath.Join(paths.RulesDir, "snippets/commands/coordinator.md")
+	testkit.WriteFile(t, retiredPath, string(officialBytes))
+	testkit.WriteFile(t, userPath, "user custom notes")
+
+	repair, err := RepairRules(paths)
+	testassert.NoErr(t, err)
+	testassert.True(t, slices.Contains(repair.Removed, name), "removed=%v", repair.Removed)
+	_, err = os.Stat(retiredPath)
+	testassert.True(t, os.IsNotExist(err), "unstamped official retired rule must be removed")
+	testassert.Eq(t, testkit.ReadFile(t, userPath), "user custom notes")
+}
+
+func TestLegacyProjectAndUninstallHandleRetiredOfficialRules(t *testing.T) {
+	dir := t.TempDir()
+	name := "KANDER-TASK-GROUP-RULES.md"
+	officialBytes := []byte("official-retired-legacy")
+	origHashes := previousOfficialHashes[name]
+	previousOfficialHashes[name] = append(append([]string(nil), origHashes...), fileHash(officialBytes))
+	defer func() { previousOfficialHashes[name] = origHashes }()
+
+	officialPath := filepath.Join(dir, name)
+	editedPath := filepath.Join(dir, "snippets/commands/coordinator.md")
+	testkit.WriteFile(t, officialPath, string(officialBytes))
+	testkit.WriteFile(t, editedPath, "edited by user")
+	testassert.NoErr(t, saveRulesState(config.InstallPaths{RulesDir: dir}, rulesState{Files: map[string]string{
+		"snippets/commands/coordinator.md": fileHash([]byte("other-stamped-digest")),
+	}}))
+
+	testassert.True(t, releasedRule(name, officialPath))
+	testassert.False(t, releasedRule("snippets/commands/coordinator.md", editedPath))
+
+	items, _ := planRulesDirRemoval(dir)
+	actions := map[string]UninstallAction{}
+	for _, item := range items {
+		actions[item.Path] = item.Action
+	}
+	testassert.Eq(t, actions[officialPath], UninstallRemove)
+	testassert.Eq(t, actions[editedPath], UninstallKeep)
+}

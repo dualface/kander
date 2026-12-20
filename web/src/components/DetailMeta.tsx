@@ -33,7 +33,7 @@ export function DetailMeta({ detail }: { detail: TaskDetail }) {
           {f.summary && <span>{f.summary}</span>}
           {f.report_command && f.report_command !== f.action && <code>{f.report_command}</code>}
           {f.reason && <strong className="chain-line" data-attention="true">{f.reason}</strong>}
-          <span>{t("web.next_action")} · <code>{f.action}</code></span>
+          {f.action && <span>{t("web.next_action")} · <code>{f.action}</code></span>}
           {detail.handoff_report && (
             <details>
               <summary>{t("web.chain_report")}</summary>

@@ -10,7 +10,7 @@
   "board.handoff_convergence": "任务 {{.V0}} 存在多个入边交接（{{.V1}}）；不允许汇聚",
   "board.handoff_missing_target": "任务 {{.V0}} 的 HANDOFF_TO 目标 {{.V1}} 不存在",
   "board.handoff_broken_chain": "交接链因成员 {{.V0}} 处于 {{.V1}} 而阻断，保留现场且不将前驱转为末卡",
-  "board.handoff_group_forbidden": "任务 {{.V0}} 属于旧版任务组，过渡期不得参与交接",
+  "board.handoff_group_forbidden": "任务 {{.V0}} 属于旧版任务组，不能参与交接",
   "board.handoff_target_mismatch": "交接成员 {{.V0}} 的集成目标为 {{.V1}}，与整链目标 {{.V2}} 不一致",
   "board.handoff_binding_mismatch": "已冻结交接成员 {{.V0}} 的仓库绑定与当前项目不一致",
   "board.handoff_frozen_edge_immutable": "任务 {{.V0}} 所属交接链已冻结，不能修改 {{.V1}}",
@@ -69,7 +69,7 @@
   "handoff.plan_invalid": "请检查 {{.V0}} 的状态、依赖和授权，列出链中所有未启动的卡片。",
   "handoff.verify": "请同时提供候选提交的完整 SHA 和验证证据。",
   "handoff.candidate": "先验证候选提交 {{.V0}}，再用 --candidate 和 --verification 重试。",
-  "handoff.upgrade": "请升级主机、客户端和服务端以支持协议 15。",
+  "handoff.upgrade": "请升级主机、客户端和服务端以支持协议 17。",
   "handoff.pending_report": "最终报告尚未生成。运行 kander start status {{.V0}} 查看进度。",
   "handoff.authorize_chain": "授权启动所列全部阶段",
   "handoff.authorized": "已授权启动 · {{.V0}}"
