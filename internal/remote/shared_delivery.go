@@ -69,7 +69,15 @@ func (t *tailAuthority) checkResults(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	results, err := t.view.Review.CheckResults([]byte(doc.Text), run.Tip, true)
+	h := t.view.Review
+	results, err := h.CheckResults([]byte(doc.Text), run.Tip, true)
+	if err != nil && board.HandoffReportLocale(h.ReportLanguage) == "" {
+		progress, checkErr := t.reviewProgress(ctx)
+		if checkErr != nil || progress.Status != "closed" || progress.PlanID == "" {
+			return errors.Join(err, checkErr)
+		}
+		results, err = h.ForClosedReview().CheckResults([]byte(doc.Text), run.Tip, true)
+	}
 	if err != nil {
 		return err
 	}
@@ -151,15 +159,21 @@ func (t *tailAuthority) signIntegration(ctx context.Context, dir string, r *api.
 	return nil
 }
 
+func (t *tailAuthority) reviewProgress(ctx context.Context) (board.ReviewProgress, error) {
+	var progress board.ReviewProgress
+	raw, err := t.host.Project.ReviewProgress(ctx, t.run.TaskID)
+	if err != nil {
+		return progress, err
+	}
+	err = json.Unmarshal(raw, &progress)
+	return progress, err
+}
+
 func (t *tailAuthority) confirmation(ctx context.Context, task api.Task) (board.HandoffConfirmation, error) {
 	s, run, h := t.host, t.run, t.view.Review
 	result := board.HandoffConfirmation{Head: run.Tip, Branch: run.Branch, Revision: task.Revision, Context: board.ReviewDigest(h.Context()), ResultsDigest: t.resultsDigest}
-	raw, err := s.Project.ReviewProgress(ctx, run.TaskID)
+	progress, err := t.reviewProgress(ctx)
 	if err != nil {
-		return result, err
-	}
-	var progress board.ReviewProgress
-	if err := json.Unmarshal(raw, &progress); err != nil {
 		return result, err
 	}
 	if progress.Status != "closed" || progress.PlanID == "" || task.Claim == nil || task.Claim.ExecutionID != run.ExecutionID || task.Claim.Generation != run.Generation || task.SharedWorktreeID != run.WorktreeID {

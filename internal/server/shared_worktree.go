@@ -170,6 +170,15 @@ func checkSharedDocument(r *board.ReadTx, s board.Snapshot, doc api.Document) er
 				if _, err := h.CheckResults(old, commit, true); err == nil {
 					return tailRefusal()
 				}
+				if _, err := h.ForClosedReview().CheckResults(old, commit, true); err == nil {
+					progress, err := r.ReviewTaskProgress(h.Tail)
+					if err != nil {
+						return err
+					}
+					if progress.Status == "closed" {
+						return tailRefusal()
+					}
+				}
 			}
 		}
 	}

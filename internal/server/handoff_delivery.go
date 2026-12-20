@@ -85,11 +85,12 @@ func (p *project) tailFacts(r *board.ReadTx, f board.HandoffChainFreeze, c claim
 	if !plan.Sealed {
 		return out, tailRefusal()
 	}
-	out.ReviewDigest, err = r.HandoffReviewDigest(plan, h)
+	archived := h.ForClosedReview()
+	out.ReviewDigest, err = r.HandoffReviewDigest(plan, archived)
 	if err != nil {
 		return out, err
 	}
-	out.Results, err = r.HandoffResults(h, head, true)
+	out.Results, err = r.HandoffResults(archived, head, true)
 	if err != nil {
 		return out, err
 	}
