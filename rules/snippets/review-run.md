@@ -23,7 +23,7 @@ Read this file before you run `kander review`.
 **Incremental Re-Review**
 
 - Incremental re-review: for the same role under the same base, the second round and later are always incremental, never full. `reviewed-commit` is the commit that role reviewed last round, strictly between base and new HEAD; task-bound invocations derive it from `--previous-run-id` (an explicit value must match), unbound ones supply it positionally. Only `reviewed-commit..commit` is new material: the reviewer verifies item by item that last round's findings are closed and reports only problems introduced, aggravated, or masked by the fix, or breakage of the touched requirements. Unchanged code is accepted; re-auditing it is forbidden.
-- On a `PMQA` or historical `QA` incremental review, retain the finding ID and lineage for an unresolved root cause. Each new `blocking`, `high`, or `medium` finding identifies the behavior at the previously reviewed commit, the exact change in the fix range, and the newly introduced, worsened, or concealed consequence at the target. Unchanged code supplies context. Non-blocking items in the fix range go in `NON_BLOCKING`. Once prior gate findings are resolved and no new gate finding qualifies, the role passes.
+- On a `PMQA` or historical `QA` incremental review, a prior finding stays open only while the trigger that its report recorded still produces the consequence; it keeps its finding ID and lineage. A new gate finding is `blocking` or `high` and identifies the behavior at the previously reviewed commit, the exact change in the fix range, and the newly introduced, worsened, or concealed consequence at the target. Unchanged code supplies context. Every other defect of the fix range goes in `NON_BLOCKING` as `low`. Once prior gate findings are resolved and no new gate finding qualifies, the role passes.
 - The review context includes every finding from the previous round with the main agent's handling conclusion. Task-bound runs get the original report, author records, and batch view automatically, with positional review-context as a delimited supplement. Unbound runs get the full context from the caller (fix commit and verification for confirmed items, basis for rejected items, the user's decision on unverifiable stage-one gate findings, and the executing agent's decision and rationale for retained Security risks). The reviewer only checks these facts; the main agent must never omit or rewrite last round's list.
 - The first round passes no `reviewed-commit`. A role that PASSed is not re-run (see "Carrying Conclusions Forward"). A base or task context change means a new batch where that role restarts with a full first round. The main agent's verification duty is not reduced by incremental re-review.
 - A fix round for a role that already reported on this base is invalid unless it runs in incremental mode. The tool does not refuse another full first round, but closure accepts a successfully executed run outside the selected conclusion chain only as a qualifying parallel duplicate in `superseded_runs` (`snippets/review-batches.md` "close"), and a full re-run after a fix does not qualify as one, so the batch closes only through a user decision that retires one of the two root runs. The only later full first rounds are the retry of a failed run (bound through `resolved_failures`) and the first round of a new batch. When a run starts while another run of the same role in the batch is outside its predecessor chain, `kander review` prints a warning and continues; resolve a parallel duplicate at close as `snippets/review-batches.md` "close" describes.
@@ -64,7 +64,7 @@ The configuration's `review_mode.large` and `review_mode.small` are `separate` (
 
 ## task context and review context Templates
 
-- Read `snippets/card-content.md` "Scope Content" for `OUT_OF_SCOPE`, for both card-bound and non-kanban task contexts. Reviewer and main agent use those declarations as the review boundary. Record overstepping findings as unresolved and suggest a follow-up card; scope declarations never suppress finding severity.
+- Read `snippets/card-content.md` "Scope Content" for `OUT_OF_SCOPE`, for both card-bound and non-kanban task contexts. Reviewer and main agent use those declarations as the review boundary. Record overstepping findings as unresolved and suggest a follow-up card; scope declarations never suppress finding severity. The one rule that grades by the contract is `snippets/card-content.md` "Adverse Conditions": a stage-one finding whose trigger needs a class that the contract does not name is `low`.
 
 The task context has six fields; keep all of them, write `N/A` when nothing applies, and never fabricate `USER_DECISIONS` or `ACCEPTANCE_CRITERIA`. When using an absolute spec, pass the full contract including any `DISCUSSION`:
 
@@ -77,12 +77,14 @@ THREAT_MODEL: <protected assets, trusted principals and realistic attacker capab
 OUT_OF_SCOPE: <scope declarations per snippets/card-content.md "Scope Content">
 ```
 
-The optional review context for roles in each stage is for evidence and navigation; changing the task context is forbidden:
+The review context for roles in each stage is for evidence and navigation; changing the task context is forbidden. Pass it on every round. In the first round it carries the acceptance evidence and the verification records, so that the reviewer checks the commitments against the evidence the author already has:
 
 ```text
 Fixes included this round: <fixes for findings accepted in earlier rounds; omit in the first round>
+Acceptance evidence: <each acceptance criterion with the test, command, or file that shows it at the delivery commit>
 Review focus: <(1)(2)(3) itemized, pointing at where the real risk is this round>
 Verification records: <commands run and their results, including items that could not be executed and why>
+Known gaps: <what the delivery does not do and where the card records it; omit if none>
 Environment gaps: <actual environment problems affecting verification and substitute evidence; omit if none>
 ```
 

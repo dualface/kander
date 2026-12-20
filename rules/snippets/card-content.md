@@ -98,18 +98,34 @@ Only the submitter's `kander confirm` admits a request card from `backlog/` to `
 ### Scope Content
 
 - Every card states its boundary truthfully. Declare inclusion or exclusion, with a reason, for each category: existing issues; hardening; shared contracts and documentation; adjacent features.
-- Complete the following detail before `pick`. The same detail applies to a non-kanban review task context. Expand the four categories to: problems predating the change; concurrency interleaving, cross-platform, and security hardening; syncing shared contracts, public APIs, and architecture documentation; adjacent features and later phases. State categories not required by `ACCEPTANCE_CRITERIA` as excluded and work the card owns as included. One generic exclusion is insufficient.
+- Complete the following detail before `pick`. The same detail applies to a non-kanban review task context. Expand the four categories to: problems predating the change; adverse conditions, cross-platform, and security hardening; syncing shared contracts, public APIs, and architecture documentation; adjacent features and later phases. State categories not required by `ACCEPTANCE_CRITERIA` as excluded and work the card owns as included. One generic exclusion is insufficient. Adverse conditions follow the default of "Adverse Conditions" below.
 
 Common `OUT_OF_SCOPE` items:
 
 - Existing problems: `<specific item> existed before the change (see <commit>); fixing it would expand this task's scope.`
 - User-decided directions: `This is the direction the user explicitly requested; do not oppose the direction itself on the grounds of <opposing claim>; the user is aware of the trade-off.`
-- Hardening beyond the contract: `Concurrency interleaving, cross-platform or security hardening is not listed in ACCEPTANCE_CRITERIA; this card only guarantees <ACCEPTANCE_CRITERIA>, the rest is handled by <follow-up card>.`
+- Hardening beyond the contract: `Adverse conditions <classes>, cross-platform or security hardening are not listed in ACCEPTANCE_CRITERIA; this card only guarantees <ACCEPTANCE_CRITERIA>, the rest is handled by <follow-up card>.`
 - Theoretical defects with disproportionate cost, excludable only when all three hold (triggering needs an additional precondition already compromised; the consequence is minor or safer; fix complexity clearly exceeds the benefit): `<specific item> requires <premise> to trigger, has consequence <consequence>, and fixing it needs <cost>; not in this round's scope.`
 - Environment verification gaps: `<command> could not be executed because of <reason>; covered by <substitute verification>; do not judge a problem on that basis.`
 - Dropped backward compatibility: `The project has dropped all backward compatibility; do not raise compatibility, migration or fallback issues.`
 
 Exclusions exclude only scope, never severity: "do not report high" or "report only doc issues" is forbidden. Exclusion reasons rest on facts (the introducing commit, the triggering premise, the user instruction); "not important" or "later" is forbidden.
+
+### Adverse Conditions
+
+Robustness is a requirement that a card states, never a default that the executing agent or a reviewer adds. An adverse condition is a condition outside ordinary use. The classes are a closed list:
+
+- `interruption`: a process, host, session, or user stops, cancels, or restarts an operation before the operation ends.
+- `io-failure`: a network, storage, peer, or external service call fails, times out, or returns a partial result.
+- `concurrency`: a second actor changes the same state at the same time, or two operations interleave in one specific order.
+- `timing`: a lease, token, timeout, or clock value expires or changes during an operation, or events arrive in an order that normal operation does not produce.
+- `scale`: an input or data set is larger than the size that the card or the project documentation states.
+- `invalid-state`: state or a file is hand-edited, corrupted, or changed by something other than a supported operation.
+- `version-skew`: a peer, client, server, or stored data comes from another version.
+
+- A card names a class for a behavior when an acceptance criterion states the required result of that behavior under a condition of the class. A named class is part of the contract: the executing agent implements and tests it, and the reviewer checks it. The name covers only the behavior of that criterion.
+- A class that the card does not name is outside the contract. The executing agent adds no handling, fallback, retry, or test for it (`KANDER-CODE-RULES.md` "Code Quality"), and a stage-one review finding whose trigger needs it is `low` (`KANDER-REVIEW-RULES.md` "Goals and Boundaries"). Handling that existed before the change stays: a change that removes or weakens it causes a regression.
+- A card with `RISK` `high` or `critical` decides every class before `todo/`: an acceptance criterion names it, or `OUT_OF_SCOPE` excludes it with the reason. Other cards name the classes they need and write no exclusion for the rest.
 
 ### Conditional Workflow Fields
 
@@ -134,7 +150,8 @@ PREREQUISITES: 20260905-contract-task,20260905-foundation-task
   - The card satisfies "Required Plan for New Cards"; apply its existing-card exemption when relevant.
   - The boundary is clear, scope and exclusions do not conflict, and work necessary to reach the goal is not excluded.
   - Constraints are accurate, actionable, and consistent with user decisions, project rules, and the actual interfaces and environment.
-  - `ACCEPTANCE_CRITERIA` cover the goal and outcome, are decidable, and neither miss key conditions nor add out-of-scope requirements.
+  - `ACCEPTANCE_CRITERIA` cover the goal and outcome, are decidable, and neither miss key conditions nor add out-of-scope requirements. A criterion about a set ("every", "all", "any") lists the members or names the artifact that lists them, so that the executor and the reviewer check the same finite set.
+  - Adverse conditions are decided per "Adverse Conditions": each named class is an acceptance criterion with one checkable result, and a card with `RISK` `high` or `critical` leaves no class undecided.
   - The contract is written for the executing agent and the reviewers, per the writing principles of ASD-STE100 (Simplified Technical English). Each acceptance criterion states one checkable result. A condition comes before the action it limits. One term names one thing across the whole card; a term the reader cannot know is defined at first use.
   - `DIFFICULTY`, `RISK`, and `SCALE` are assessed per `snippets/card-assessment.md`: `SELF_REVIEW` names the matching condition of each field. A card whose planned changes match a higher level is raised before `todo/`; listing such items under `OUT_OF_SCOPE` does not avoid it. A card without the assessment lines justifies `SIZE` per that file's "Cards Without the Fields".
 - Record the conclusion and fixes in `DISCUSSION` as a separate line `SELF_REVIEW: <conclusion>` (ASCII colon, may be a list item); the `todo/` gate checks that the line exists. Fix what existing decisions settle; list ambiguities that need new user decisions explicitly and wait, never fill them in on your own.

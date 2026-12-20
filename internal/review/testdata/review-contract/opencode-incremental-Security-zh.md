@@ -65,7 +65,7 @@ Blocking, high, and medium are gate findings. After gate findings, always emit a
 
 Use one ID per root cause. When one defect appears at several locations, report one finding that lists every location. Never split one root cause into per-location IDs. If another role on this commit would obviously report the same root cause, still report it, but keep one ID in this report.
 
-List at most ten NON-BLOCKING items, each with exact evidence. Do not list unchanged pre-existing conditions, items already covered by the task context's OUT_OF_SCOPE, style preferences without a project rule, or restatements of a gate finding. When more than ten candidates exist, keep the ten with highest concrete impact and state how many were dropped.
+List at most five NON-BLOCKING items, each with exact evidence. Do not list unchanged pre-existing conditions, items already covered by the task context's OUT_OF_SCOPE, style preferences without a project rule, or restatements of a gate finding. When more than five candidates exist, keep the five with highest concrete impact and state how many were dropped.
 
 
 Return the complete review report with every finding, its severity, exact source evidence, and reasoning. Explicitly state when there are no findings in either the gate or non-blocking section. The receiver reads the complete report and is responsible for interpreting its meaning; missing or unreadable content never means zero findings.

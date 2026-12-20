@@ -392,7 +392,7 @@ Do not rebase after submitting the record. If its commit no longer belongs to th
 | `confirmed` | Blocking | **Yes** | Awaiting fix. |
 | `unverifiable` | Blocking | **Yes** | Cannot reproduce. |
 | `fixed` | Blocking / Non-blocking | No | Must supply `fix_commit` (strictly later than target) and `verification`. |
-| `rejected` | Blocking / Non-blocking | Enters unresolved list | Must state its `ground` and basis: `factual` falsifies a material premise; `scope` cites one of the scope grounds of `rules/snippets/fix-round.md`, including the low-tier ground for a stage-one `medium` finding whose realistic trigger and consequence meet the `low` tier. |
+| `rejected` | Blocking / Non-blocking | Enters unresolved list | Must state its `ground` and basis: `factual` falsifies a material premise; `scope` cites one of the scope grounds of `rules/snippets/fix-round.md`: among them the changed-trigger ground for a carried finding that the reviewer keeps open with another trigger after its recorded trigger is closed, and the low-tier ground for a stage-one finding whose realistic trigger and consequence meet the `low` tier, which includes a `medium` or `high` finding whose trigger needs an adverse condition that the card contract does not name. |
 | `waived` | Security only | No | The executing agent records its decision to retain the risk (`accepted-risk`) and the basis. |
 | `deferred` | Non-blocking only | No | Must state rationale. |
 | `withdrawn` | Historical exclusion | No | Retained for audit |
