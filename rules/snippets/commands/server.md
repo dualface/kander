@@ -28,7 +28,7 @@ kander server retirement --data DIR [--seal --hosts-confirmed]
 ## Arguments
 
 - `retirement`: requires an absolute `--data` path to the stopped server. Omit both switches for inspection.
-- `--seal`: seal the registry after repeating the offline inspection under the exclusive data lock. Protocol 17 refuses an existing, unsealed registry. Stop all old processes and inspect their host records first.
+- `--seal`: seal the registry after repeating the offline inspection under the exclusive data lock. Optional: Protocol 17 seals an existing registry by itself on its first start once every project can be read. Stop all old processes and inspect their host records first.
 - `--hosts-confirmed`: attest that all legacy processes, clients and workers have stopped on every relevant host. Supply it only with `--seal`.
 
 - `start`: detach a background server, append stdout and stderr to `<data>/server.log`, and wait for health without a fixed total timeout, showing startup progress on stderr every 5 seconds (silent with `--json`). An existing healthy server is reused; a held lock never starts a second server (waits if `startup-progress.json` is non-final; if absent or final, polls once per second for up to 15 seconds for readiness, non-final progress, or lock release before failing). `--foreground` serves in this process, with JSON logs on stderr and no progress display, until SIGINT, SIGTERM, or authenticated shutdown. Legacy v2-beta `board/` projects migrate automatically at startup. If one project fails to open or migrate, the server still starts and serves others; requests naming it return `not_ready` and `server.log` records the cause.
@@ -110,7 +110,7 @@ kander server gc --yes --older-than 14d --log-keep 128MiB
 
 ## Preconditions
 
-- For retirement, stop the service and prevent automatic restarts. Before sealing, back up the complete data directory, reconcile all pending work using a compatible version and run `kander host retirement` under each relevant account. An unreachable or unverified host blocks confirmation.
+- For retirement, stop the service and prevent automatic restarts. Before sealing or upgrading, back up the complete data directory, reconcile all pending work using a compatible version and run `kander host retirement` under each relevant account. An unreachable or unverified host blocks confirmation.
 
 `stop` and `restart` require a loopback URL. Status and control target `server.url`, defaulting to `http://127.0.0.1:7878`. Maintenance requires that no server holds the data directory lock. Local import requires either a free lock or a loopback server that reports the same data directory. Remote import requires a server that supports uploads. It uses the service's trusted-network boundary and does not require a management key. Shutdown, the local online import endpoint and the gc endpoint require a loopback peer with the management key. `gc` runs offline only when the data directory lock is free; it never waits for the lock.
 

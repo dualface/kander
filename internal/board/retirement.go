@@ -63,6 +63,9 @@ func (tx *Tx) CheckRetiredWrites() error {
 		if err != nil {
 			return err
 		}
+		if s.Entry.State == "archived" || s.Entry.State == "trash" {
+			continue
+		}
 		if err := CheckRetiredSpec(id, s.Text); err != nil {
 			return err
 		}

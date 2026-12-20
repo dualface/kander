@@ -123,6 +123,11 @@ func TestRetirementFinalScanAfterImportAndRestart(t *testing.T) {
 	raw, err = json.Marshal(claimed.body)
 	testassert.NoErr(t, err)
 	testassert.True(t, claimed.status == http.StatusUnprocessableEntity && strings.Contains(string(raw), `"code":"board_rejected"`), "claim of a group card: %d %s", claimed.status, raw)
+	moved := proj.move(receiptScope{key: "late-group-trash"}, id, api.Move{State: "trash", Result: "trashed", Reason: "retired task group", Decision: "user"}, holder{})
+	testassert.True(t, moved.err == nil && moved.status == http.StatusOK, "trash of a group card: %d %v %+v", moved.status, moved.err, moved.body)
+	task, err = proj.show(id)
+	testassert.NoErr(t, err)
+	testassert.Eq(t, task.State, "trash")
 }
 
 func TestRetirementUnreadableProjectAndPendingWork(t *testing.T) {

@@ -1,5 +1,5 @@
 {
-  "retirement.required": "服务端数据尚未封存。请先用过渡版本清结旧任务并运行 kander server retirement，再升级。",
+  "retirement.required": "服务端数据目录缺少项目注册表 (projects.json)。请先从备份恢复，再启动服务端。",
   "retirement.confirm": "退役检查要求用 --data 指定绝对目录。切换时须同时指定 --seal 和 --hosts-confirmed。",
   "retirement.closed": "此服务器已停用任务组和独立编排。",
   "retirement.home": "无法核查客户端目录或已登记的工作区，请核对路径和记录。",

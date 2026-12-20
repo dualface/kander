@@ -165,16 +165,13 @@ func (s *Server) loadSealedProjects() (registry, error) {
 	if !sealed {
 		return registry{}, errors.New("missing sealed registry")
 	}
-	report, err := inspectRetirement(context.Background(), s.data, reg, true)
+	report, err := s.checkRetirementReadable(reg)
 	if err != nil {
 		return registry{}, err
 	}
 	for _, p := range report.Projects {
-		if p.ReadError != "" {
-			return registry{}, fmt.Errorf("project %s cannot be checked: %s", p.Name, p.ReadError)
-		}
 		if len(p.Blockers) > 0 {
-			s.log.Warn("project keeps task group cards; they are read-only history", "project", p.Name, "cards", len(p.Blockers))
+			s.log.Warn("project keeps task group records; group cards can only be archived or trashed", "project", p.Name, "blockers", len(p.Blockers))
 		}
 	}
 	return reg, nil

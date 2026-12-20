@@ -223,7 +223,7 @@ func (p *project) mutationGuardTx(tx *board.Tx, id string, h holder, terminate b
 	if err != nil {
 		return err
 	}
-	{
+	if !terminate {
 		if err := board.CheckRetiredSpec(id, s.Text); err != nil {
 			return apiError(api.CodeBoardRejected, err.Error())
 		}

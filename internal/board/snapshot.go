@@ -93,8 +93,10 @@ func (tx *Tx) moveEntryTx(entry Entry, target string, options MoveOptions) (move
 		if e := requireNotArchived(s); e != nil {
 			return e
 		}
-		if e := tx.requireFullExecution(s); e != nil {
-			return e
+		if target != "archived" && target != "trash" {
+			if e := tx.requireFullExecution(s); e != nil {
+				return e
+			}
 		}
 		if options.Disposition != nil || options.DeliveryCommit != "" {
 			return dispatchError(entry.TaskID)

@@ -1,5 +1,5 @@
 {
-  "retirement.required": "Unsealed server data. Drain legacy work with the transitional build and run kander server retirement before upgrading.",
+  "retirement.required": "The server data directory has no project registry (projects.json). Restore it from a backup before starting the server.",
   "retirement.confirm": "Retirement requires an absolute --data directory. To seal it, supply both --seal and --hosts-confirmed.",
   "retirement.closed": "This server has retired task groups and orchestration.",
   "retirement.home": "Cannot verify the client home or a registered checkout. Check its location and records.",
