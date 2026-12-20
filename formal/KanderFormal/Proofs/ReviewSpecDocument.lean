@@ -77,8 +77,7 @@ def isFrozenSection (sec : String) : Bool :=
   sec == "ACCEPTANCE_CRITERIA" || sec == "OUT_OF_SCOPE"
 
 def isPrerequisitesMarker (line : String) : Bool :=
-  let t := trimLeadingSpaces line
-  startsWithStr "PREREQUISITES:" t || startsWithStr "- PREREQUISITES:" t
+  startsWithStr "PREREQUISITES" (trimSpaces line)
 
 def normalizeAcceptanceTick (line : String) : String :=
   match dropPrefix? "- [x] " line with
@@ -88,45 +87,30 @@ def normalizeAcceptanceTick (line : String) : String :=
     | some rest => "- [ ] " ++ rest
     | none => line
 
-def flushFrozenSection (normalizeTicks : Bool) (sec : String) (revBuf : List String) : List String :=
-  let raw := revBuf.reverse
-  if sec == "" then
-    raw.filter isFrozenHeader
-  else if sec == "ACCEPTANCE_CRITERIA" then
-    let body := trimSectionLines raw
-    let normed := if normalizeTicks then body.map normalizeAcceptanceTick else body
-    ("## " ++ sec) :: normed
-  else if isFrozenSection sec then
-    ("## " ++ sec) :: trimSectionLines raw
-  else if sec == "DISCUSSION" then
-    raw.filter isPrerequisitesMarker
-  else []
-
-def extractFrozenLinesGo (normalizeTicks : Bool) (sec : String) (revBuf : List String) : List String → List String
-  | [] => flushFrozenSection normalizeTicks sec revBuf
+def parseSectionsGo (sec : String) (revBuf : List String) : List String → List (String × List String)
+  | [] => [(sec, revBuf.reverse)]
   | l :: rest =>
     match dropPrefix? "## " l with
     | some heading =>
-      let nextSec := trimSpaces heading
-      flushFrozenSection normalizeTicks sec revBuf ++ extractFrozenLinesGo normalizeTicks nextSec [] rest
+      (sec, revBuf.reverse) :: parseSectionsGo (trimSpaces heading) [] rest
     | none =>
-      extractFrozenLinesGo normalizeTicks sec (l :: revBuf) rest
+      parseSectionsGo sec (l :: revBuf) rest
 
-def extractFrozenLines (normalizeTicks : Bool) (lines : List String) : List String :=
-  extractFrozenLinesGo normalizeTicks "" [] lines
+def parseSections (lines : List String) : List (String × List String) :=
+  parseSectionsGo "" [] lines
 
-def contractDigestOfLines (lines : List String) : List String :=
-  extractFrozenLines true lines
+def findSectionRaw (sec : String) (sections : List (String × List String)) : Option (List String) :=
+  (sections.find? (fun p => p.1 == sec)).map Prod.snd
 
-def rawFrozenDigestOfLines (lines : List String) : List String :=
-  extractFrozenLines false lines
+def findSectionTrimmed (sec : String) (sections : List (String × List String)) : Option (List String) :=
+  (findSectionRaw sec sections).map trimSectionLines
 
 def headerLines : List String → List String
   | [] => []
   | l :: rest => if startsWithStr "## " l then [] else l :: headerLines rest
 
-def headerFieldValue (pfx : String) (lines : List String) : Option String :=
-  match (headerLines lines).find? (startsWithStr pfx) with
+def headerFieldValueFrom (pfx : String) (hdr : List String) : Option String :=
+  match hdr.find? (startsWithStr pfx) with
   | none => none
   | some l =>
     match dropPrefix? pfx l with
@@ -134,6 +118,114 @@ def headerFieldValue (pfx : String) (lines : List String) : Option String :=
     | some rest =>
       let v := trimSpaces rest
       if v.isEmpty then none else some v
+
+def headerFieldValue (pfx : String) (lines : List String) : Option String :=
+  headerFieldValueFrom pfx (headerLines lines)
+
+def splitColonChars : List Char → List Char → Option (String × String)
+  | [], _ => none
+  | c :: cs, acc =>
+    if c == ':' then some (String.ofList acc.reverse, String.ofList cs)
+    else splitColonChars cs (c :: acc)
+
+def parseHeaderEntry (l : String) : Option (String × String × String) :=
+  match dropPrefix? "- " l with
+  | none => none
+  | some rest =>
+    match splitColonChars rest.toList [] with
+    | none => none
+    | some (k, v) => some (k, trimSpaces v, l)
+
+def parseHeaderEntries : List String → List (String × String × String)
+  | [] => []
+  | l :: rest =>
+    match parseHeaderEntry l with
+    | none => parseHeaderEntries rest
+    | some e => e :: parseHeaderEntries rest
+
+def parsedHeaderValue (name : String) (entries : List (String × String × String)) : Option String :=
+  match entries.find? (fun e => e.1 == name) with
+  | none => none
+  | some (_, v, _) => if v.isEmpty then none else some v
+
+def legacyTaskGroupOf (sections : List (String × List String)) : String :=
+  match findSectionTrimmed "DISCUSSION" sections with
+  | none => ""
+  | some disc =>
+    match disc.find? (startsWithStr "TASK_GROUP:") with
+    | none => ""
+    | some l =>
+      match dropPrefix? "TASK_GROUP:" l with
+      | none => ""
+      | some rest => trimSpaces rest
+
+def optHeaderKey (key name : String) (entries : List (String × String × String)) : List String :=
+  match parsedHeaderValue name entries with
+  | none => []
+  | some v => [key ++ v]
+
+def pinHeaderKey (key name : String) (entries : List (String × String × String)) : List String :=
+  let ls := (entries.filter (fun e => e.1 == name)).map (fun e => e.2.2)
+  if ls.isEmpty then [] else key :: ls
+
+def frozenPinSpecs : List (String × String) :=
+  [("KEY:EXEC_AGENT", "EXEC_AGENT"),
+   ("KEY:EXEC_MODEL", "EXEC_MODEL"),
+   ("KEY:EXEC_EFFORT", "EXEC_EFFORT"),
+   ("KEY:REVIEW_PMQA_AGENT", "REVIEW_PMQA_AGENT"),
+   ("KEY:REVIEW_PMQA_MODEL", "REVIEW_PMQA_MODEL"),
+   ("KEY:REVIEW_PMQA_EFFORT", "REVIEW_PMQA_EFFORT"),
+   ("KEY:REVIEW_SECURITY_AGENT", "REVIEW_SECURITY_AGENT"),
+   ("KEY:REVIEW_SECURITY_MODEL", "REVIEW_SECURITY_MODEL"),
+   ("KEY:REVIEW_SECURITY_EFFORT", "REVIEW_SECURITY_EFFORT")]
+
+def frozenSectionSpecs : List (String × String) :=
+  [("GOAL", "## GOAL"),
+   ("USER_DECISIONS", "## USER_DECISIONS"),
+   ("EXPECTED_OUTCOME", "## EXPECTED_OUTCOME"),
+   ("ACCEPTANCE_CRITERIA", "## ACCEPTANCE_CRITERIA"),
+   ("OUT_OF_SCOPE", "## OUT_OF_SCOPE")]
+
+def frozenSectionKey (normalizeTicks : Bool) (spec : String × String) (sections : List (String × List String)) : List String :=
+  match findSectionTrimmed spec.1 sections with
+  | none => []
+  | some body =>
+    let body' := if normalizeTicks && spec.1 == "ACCEPTANCE_CRITERIA" then body.map normalizeAcceptanceTick else body
+    spec.2 :: body'
+
+def lastPrerequisitesLine : List String → Option String → Option String
+  | [], acc => acc
+  | l :: rest, acc =>
+    lastPrerequisitesLine rest (if isPrerequisitesMarker l then some l else acc)
+
+def prerequisitesKey (sections : List (String × List String)) : List String :=
+  match findSectionTrimmed "DISCUSSION" sections with
+  | none => []
+  | some disc =>
+    match lastPrerequisitesLine disc none with
+    | none => []
+    | some l => ["KEY:PREREQUISITES", l]
+
+def extractFrozenLines (normalizeTicks : Bool) (lines : List String) : List String :=
+  let sections := parseSections lines
+  let entries := parseHeaderEntries ((findSectionRaw "" sections).getD [])
+  let tg := (parsedHeaderValue "TASK_GROUP" entries).getD (legacyTaskGroupOf sections)
+  let sz := (parsedHeaderValue "SIZE" entries).getD ""
+  ["KEY:TASK_GROUP=" ++ tg, "KEY:SIZE=" ++ sz] ++
+    optHeaderKey "KEY:HANDOFF_TO=" "HANDOFF_TO" entries ++
+    optHeaderKey "KEY:DIFFICULTY=" "DIFFICULTY" entries ++
+    optHeaderKey "KEY:RISK=" "RISK" entries ++
+    optHeaderKey "KEY:SCALE=" "SCALE" entries ++
+    optHeaderKey "KEY:INTEGRATION_TARGET=" "INTEGRATION_TARGET" entries ++
+    frozenPinSpecs.flatMap (fun p => pinHeaderKey p.1 p.2 entries) ++
+    frozenSectionSpecs.flatMap (fun s => frozenSectionKey normalizeTicks s sections) ++
+    prerequisitesKey sections
+
+def contractDigestOfLines (lines : List String) : List String :=
+  extractFrozenLines true lines
+
+def rawFrozenDigestOfLines (lines : List String) : List String :=
+  extractFrozenLines false lines
 
 def integrationTargetOfLines (lines : List String) : String :=
   (headerFieldValue "- INTEGRATION_TARGET:" lines).getD ""
