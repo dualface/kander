@@ -1,5 +1,16 @@
 # Changelog
 
+## v2.0.0-beta.25 — 2026-12-20
+
+- Upgrade (breaking) — Task groups, coordinator execution, and `kander orchestrate` are retired. The client, the worker, and the server now use protocol 17 and must be upgraded together. An existing server starts only after its project registry is sealed: finish or cancel open group work with the previous build, stop the server, back up the whole data directory, inspect with `kander host retirement` on every host and `kander server retirement --data DIR`, then seal once with `kander server retirement --data DIR --seal --hosts-confirmed`. A new installation starts sealed. After sealing there is no in-place downgrade. Historical group cards and their evidence stay readable. See [Retiring task groups and orchestration](docs/group-retirement.md).
+- Configuration — `orchestrator_agent` and `models.orchestrator` are no longer used. Existing values stay in the files and are reported as ignored. The TUI no longer collapses group headers with `Space`.
+- Shared worktree handoff — Link cards into a linear chain with `- HANDOFF_TO: <task-id>` in the card header. The chain runs in one worktree on one host: each card has its own execution and claim, a finished predecessor waits in `handed_off`, and the tail reviews and delivers the cumulative change. Preview a chain with `kander start plan`, authorize it explicitly with `kander start authorize`, and follow it with `kander start status`, `recover`, `report`, and `revoke`. The TUI and the Web UI show the chain for confirmation before they start it. See [Linear worktree handoff contract](docs/handoff-contract.md).
+- Prerequisites — Standalone cards can list `PREREQUISITES` without a task group. Kander starts or schedules such a card only after the delivery of each prerequisite is confirmed.
+- Recovery — When a start or takeover cannot be recovered, the error now tells you how to check the original launch receipt before you retry, and keeps the cause when the local claim record could not be saved.
+- Web UI — A partial save of Options no longer discards policy edits made while the save was in progress.
+- Install — `kander install`, `kander doctor`, and `kander uninstall` now report a skipped legacy repair separately from a failed removal.
+- Verification — The Lean proofs now cover shared worktree handoffs together with start orders, and show that a contract change of a pending successor invalidates its earlier start authorization.
+
 ## v2.0.0-beta.24 — 2026-12-19
 
 - TUI overview — The server in-flight overview (`p`) now renders each project in its own board-styled panel with the project name (marking the current project with `●` and projects without a local checkout in the header) and in-flight task count (or `!` on read failure). Select a project with `↑`/`↓`/`j`/`k`, `Tab`/`Shift+Tab`, `Home`/`End`, or mouse click, and press `Enter` to switch the TUI directly to another locally registered project's board while keeping UI preferences and chat drafts (projects without a local checkout stay on the current board with a checkout hint).
