@@ -213,7 +213,7 @@ func buildOutboxRecords(info api.Project, opID string, batch stagedOutboxBatch) 
 	for i, ev := range batch.Events {
 		ev.ProjectID, ev.ProjectName, ev.Source = cmp.Or(ev.ProjectID, info.ID), cmp.Or(ev.ProjectName, info.Name), cmp.Or(ev.Source, "api")
 		ev.Data = compactEventData(ev.Data)
-		records[i] = eventstore.Record{OutboxID: outboxRecordID(info.ID, opID, i, batch.ResetProject), Event: ev}
+		records[i] = eventstore.OutboxRecord(outboxRecordID(info.ID, opID, i, batch.ResetProject), ev)
 	}
 	return records
 }

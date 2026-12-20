@@ -14,11 +14,25 @@ import (
 	"github.com/dualface/kander/v2/api"
 )
 
-// Record is one event pending insertion into the store. An empty OutboxID maps
-// to SQL NULL and disables outbox deduplication for that row.
 type Record struct {
-	OutboxID string
-	Event    api.Event
+	OutboxID  string
+	Event     api.Event
+	recovered bool
+}
+
+func OutboxRecord(id string, ev api.Event) Record {
+	return Record{OutboxID: id, Event: ev, recovered: true}
+}
+
+func (r Record) historicalType() bool {
+	if !r.recovered || r.OutboxID == "" {
+		return false
+	}
+	switch r.Event.Type {
+	case "dispatch.changed", "group.claimed", "group.released", "group.reconciled", "group.member_removed", "group.observation_changed":
+		return true
+	}
+	return false
 }
 
 const insertEventSQL = `
@@ -29,9 +43,6 @@ INSERT OR IGNORE INTO events (
 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `
 
-// AppendBatch atomically validates and appends records in one write
-// transaction. Duplicate outbox_id entries are silently ignored and omitted
-// from the returned slice of newly inserted events.
 func (s *Store) AppendBatch(ctx context.Context, records []Record) ([]api.Event, error) {
 	if len(records) == 0 {
 		if s.closed.Load() {
@@ -85,10 +96,6 @@ func (s *Store) AppendBatch(ctx context.Context, records []Record) ([]api.Event,
 	return inserted, nil
 }
 
-// RecordProjectReset inserts marker idempotently and monotonically advances
-// project_resets[projectID] to at least the marker's seq in the same SQLite
-// write transaction. It returns the marker event only when it was newly
-// inserted (empty on duplicate outbox_id replay).
 func (s *Store) RecordProjectReset(ctx context.Context, projectID string, marker Record) ([]api.Event, error) {
 	if strings.TrimSpace(projectID) == "" {
 		return nil, fmt.Errorf("%w: project_id is required", ErrInvalidRecord)
@@ -172,7 +179,7 @@ func prepareRecord(rec Record, defaultNow time.Time) (preparedRecord, error) {
 	if strings.TrimSpace(ev.Kind) == "" {
 		return preparedRecord{}, fmt.Errorf("kind is required")
 	}
-	if !api.ValidEventType(ev.Type) {
+	if !api.ValidEventType(ev.Type) && !rec.historicalType() {
 		return preparedRecord{}, fmt.Errorf("invalid event type %q", ev.Type)
 	}
 	if ev.Hop < 0 {

@@ -25,6 +25,7 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
+	"github.com/dualface/kander/v2/internal/hooks"
 	"github.com/dualface/kander/v2/internal/issue"
 	"github.com/dualface/kander/v2/internal/server/eventstore"
 	"github.com/dualface/kander/v2/internal/testassert"
@@ -740,4 +741,62 @@ func TestEventStoreFailFastAndServerCloseSubscriberRace(t *testing.T) {
 
 		wg.Wait()
 	})
+}
+
+func TestRetiredOutboxRestart(t *testing.T) {
+	dir := FastTempDir(t)
+	s, h := openTest(t, dir, nil)
+	cl, id := prepareTodo(t, h.URL)
+	p, err := s.project(cl.ID())
+	testassert.NoErr(t, err)
+	cursor := mustHeadCursor(t, s.events)
+	group := "20261219-history-group"
+	old := api.Event{Kind: "group_changed", Type: "group.released", GroupID: group}
+	legacy := stagedOutboxBatch{OpID: "last-release", Events: []api.Event{old, {Kind: api.EventTaskChanged, Type: "dispatch.changed", TaskID: id}}}
+	regular := stagedOutboxBatch{OpID: "after-release", Events: []api.Event{{Kind: api.EventTaskChanged, Type: api.EventTypeTaskDocumentUpdated, TaskID: id}}}
+	for _, ev := range legacy.Events {
+		testassert.Err(t, validateStagedEvent(ev))
+		testassert.False(t, api.ValidEventTypeFilter(ev.Type))
+		domain, _, _ := strings.Cut(ev.Type, ".")
+		testassert.False(t, api.ValidEventTypeFilter(domain+".*"))
+		_, err = s.events.store.AppendBatch(t.Context(), []eventstore.Record{{Event: ev, OutboxID: "new-write"}})
+		testassert.True(t, errors.Is(err, eventstore.ErrInvalidRecord))
+	}
+	for _, record := range []eventstore.Record{eventstore.OutboxRecord("", old), eventstore.OutboxRecord("future", api.Event{Kind: "group", Type: "group.unknown"})} {
+		_, err = s.events.store.AppendBatch(t.Context(), []eventstore.Record{record})
+		testassert.True(t, errors.Is(err, eventstore.ErrInvalidRecord))
+	}
+	for i := 0; i < 2; i++ {
+		testassert.NoErr(t, p.writeTx(t.Context(), func(tx *board.Tx) error {
+			for _, b := range []stagedOutboxBatch{legacy, regular} {
+				payload, err := json.Marshal(b)
+				if err != nil {
+					return err
+				}
+				if _, err = tx.EnqueueOutbox(b.OpID, payload); err != nil {
+					return err
+				}
+			}
+			return nil
+		}))
+		h.Close()
+		testassert.NoErr(t, s.Close())
+		s, h = openTest(t, dir, nil)
+		p, err = s.project(cl.ID())
+		testassert.NoErr(t, err)
+		page := mustReadEvents(t, s.events, p.info.ID, cursor, 0)
+		left := outboxFiles(t, p)
+		if len(left) != 0 || len(page.Events) != 3 || page.Events[0].Type != old.Type || page.Events[0].GroupID != group || page.Events[1].Type != "dispatch.changed" || page.Events[2].Type != api.EventTypeTaskDocumentUpdated || page.Events[2].TaskID != id {
+			h.Close()
+			s.Close()
+			t.Fatalf("restart %d: pending %v events %+v", i, left, page.Events)
+		}
+		hook := hooks.Definition{Match: hooks.MatchRule{Events: []string{"task.*"}}}
+		for j, ev := range page.Events {
+			matched, _ := hooks.Matches(hook, serverHookKey, ev)
+			testassert.Eq(t, matched, j == 2, "live hook match for %s", ev.Type)
+		}
+	}
+	h.Close()
+	testassert.NoErr(t, s.Close())
 }

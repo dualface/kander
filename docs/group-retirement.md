@@ -8,6 +8,8 @@ The removal build uses protocol 17 for both ends of the connection. Complete the
 
 After upgrading, use the inventory commands below for inspection. Old task groups, dispatches, coordinator leases and orchestration sessions confer no authority. Historical cards and retained evidence remain readable. Use a single task or an explicitly authorized [shared worktree handoff](handoff-contract.md) for new work.
 
+When a sealed project reopens with pending events from the transitional build, outbox recovery preserves the original event types, order and deduplication keys. Only durable outbox records can replay retired group and dispatch events. New writes and subscription filters still reject these types.
+
 ## Prepare and inspect
 
 1. Announce a maintenance window. Stop creating groups, references to groups, orchestration sessions, schedules and remote starts. Restrict access to the service while draining work. Inventory service instances, checkouts, users, client homes, external launchers and machines that may return from offline use. Include hosts outside the heartbeat list.
