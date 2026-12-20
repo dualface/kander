@@ -194,3 +194,76 @@ func TestRetirementUnpublishedReview(t *testing.T) {
 		testassert.Contains(t, raw, part)
 	}
 }
+
+func TestRetirementSharedWorker(t *testing.T) {
+	f := newFixture(t)
+	p := f.project("requester")
+	h := f.host("worker", "node")
+	h.beat()
+	solo := makeHandoffTodo(t, p, "ordinary", nil)
+	tail := makeHandoffTodo(t, p, "tail", nil)
+	head := makeHandoffTodo(t, p, "head", func(text string) string { return setSpecField(text, board.FieldHandoffTo, tail.TaskID) })
+	base := f.http.URL + "/api/v1/projects/" + p.ID() + "/start-orders"
+	request := api.NewStartOrder{TaskID: head.TaskID, Host: "node"}
+	resp, raw := sendRawProtocolRequest(t, http.MethodPost, base, "legacy", "14", request)
+	testassert.Eq(t, resp.StatusCode, http.StatusPreconditionFailed, "body=%s", raw)
+	o := newOrder(t, p, head.TaskID, "node")
+	ordinary := newOrder(t, p, solo.TaskID, "node")
+	for _, proto := range []string{"13", "14"} {
+		resp, raw = sendRawProtocolRequest(t, http.MethodPost, f.http.URL+api.HostHeartbeatRoute, h.hb.ClientID, proto, h.hb)
+		testassert.Eq(t, resp.StatusCode, http.StatusOK, "body=%s", raw)
+		var result api.HostHeartbeatResult
+		testassert.NoErr(t, json.Unmarshal(raw, &result))
+		testassert.Eq(t, len(result.Orders), 1)
+		testassert.Eq(t, result.Orders[0].ID, ordinary.ID)
+		resp, raw = sendRawProtocolRequest(t, http.MethodPost, base+"/"+o.ID+"/accept", h.hb.ClientID, proto, nil)
+		testassert.Eq(t, resp.StatusCode, http.StatusPreconditionFailed, "body=%s", raw)
+	}
+	h.hb.OrderProtocol = api.ScheduleOrderProtocol
+	testassert.Eq(t, len(h.beat().Orders), 1)
+	_, err := h.project(p.ID()).AcceptStartOrder(t.Context(), "", o.ID)
+	expectCode(t, err, api.CodeHostUnsupported)
+	h.hb.OrderProtocol = api.FinishOrderProtocol
+	testassert.Eq(t, len(h.beat().Orders), 2)
+	_, err = h.project(p.ID()).AcceptStartOrder(t.Context(), "", o.ID)
+	testassert.NoErr(t, err)
+}
+
+func TestRetirementSharedOrderReplay(t *testing.T) {
+	f := newFixture(t)
+	p := f.project("requester")
+	h := f.host("worker", "node")
+	h.beat()
+	tail := makeHandoffTodo(t, p, "tail", nil)
+	head := makeHandoffTodo(t, p, "head", func(text string) string { return setSpecField(text, board.FieldHandoffTo, tail.TaskID) })
+	base := f.http.URL + "/api/v1/projects/" + p.ID() + "/start-orders"
+	request := api.NewStartOrder{TaskID: head.TaskID, Host: "node"}
+	resp, raw := sendRawProtocolRequest(t, http.MethodPost, base, "requester", "15", request)
+	testassert.Eq(t, resp.StatusCode, http.StatusCreated, "body=%s", raw)
+	var o api.StartOrder
+	testassert.NoErr(t, json.Unmarshal(raw, &o))
+	accept := base + "/" + o.ID + "/accept"
+	resp, raw = sendRawProtocolRequest(t, http.MethodPost, accept, h.hb.ClientID, "15", nil)
+	testassert.Eq(t, resp.StatusCode, http.StatusOK, "body=%s", raw)
+	for _, tc := range []struct {
+		method, url, client string
+		body                any
+	}{
+		{http.MethodPost, base, "requester", request},
+		{http.MethodGet, base + "/" + o.ID, "requester", nil},
+		{http.MethodPost, accept, h.hb.ClientID, nil},
+	} {
+		t.Run(tc.method+tc.url, func(t *testing.T) {
+			resp, raw := sendRawProtocolRequest(t, tc.method, tc.url, tc.client, "14", tc.body)
+			testassert.Eq(t, resp.StatusCode, http.StatusPreconditionFailed, "body=%s", raw)
+		})
+	}
+	h.hb.OrderProtocol = api.ScheduleOrderProtocol
+	h.beat()
+	resp, raw = sendRawProtocolRequest(t, http.MethodPost, accept, h.hb.ClientID, "15", nil)
+	testassert.True(t, resp.StatusCode != http.StatusOK, "body=%s", raw)
+	h.hb.OrderProtocol = api.FinishOrderProtocol
+	h.beat()
+	resp, raw = sendRawProtocolRequest(t, http.MethodPost, accept, h.hb.ClientID, "15", nil)
+	testassert.Eq(t, resp.StatusCode, http.StatusOK, "body=%s", raw)
+}

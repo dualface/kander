@@ -352,6 +352,10 @@ func (s *Server) hostRoutes(mux *routeTable) {
 		if err := validHeartbeat(&hb); err != nil {
 			return outcome{err: err}
 		}
+		peer := peerProtocolOf(r)
+		if peer < api.FinishProtocolVersion {
+			hb.OrderProtocol = min(hb.OrderProtocol, api.ScheduleOrderProtocol)
+		}
 		host, err := s.recordHeartbeatContext(r.Context(), hb)
 		if err != nil {
 			return outcome{err: err}
@@ -359,15 +363,15 @@ func (s *Server) hostRoutes(mux *routeTable) {
 		ctx, cancel := context.WithTimeout(r.Context(), min(wait, api.HostHeartbeatMaxWait))
 		defer cancel()
 		defer context.AfterFunc(s.shutdown, cancel)()
-		orders, checks, err := s.waitHostOrders(ctx, hb.ClientID, peerProtocolOf(r) >= api.ScheduleProtocolVersion && hb.OrderProtocol >= api.ScheduleOrderProtocol && host.Conflict == "")
+		orders, checks, err := s.waitHostOrders(ctx, hb.ClientID, peer >= api.ScheduleProtocolVersion && hb.OrderProtocol >= api.ScheduleOrderProtocol && host.Conflict == "", hb.OrderProtocol >= api.FinishOrderProtocol)
 		return result(http.StatusOK, api.HostHeartbeatResult{Host: host, Orders: orders, Checks: checks}, err)
 	}))
 }
 
-func (s *Server) waitHostOrders(ctx context.Context, clientID string, scheduled bool) ([]api.StartOrder, []api.StartCheck, error) {
+func (s *Server) waitHostOrders(ctx context.Context, clientID string, scheduled, shared bool) ([]api.StartOrder, []api.StartCheck, error) {
 	for {
 		changed := s.hosts.changed()
-		orders, checks, err := s.hostOrders(clientID, scheduled)
+		orders, checks, err := s.hostOrders(clientID, scheduled, shared)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -376,25 +380,25 @@ func (s *Server) waitHostOrders(ctx context.Context, clientID string, scheduled 
 		}
 		select {
 		case <-ctx.Done():
-			return s.hostOrders(clientID, scheduled)
+			return s.hostOrders(clientID, scheduled, shared)
 		case <-changed:
 		}
 	}
 }
 
-func (s *Server) hostOrders(clientID string, scheduled bool) ([]api.StartOrder, []api.StartCheck, error) {
+func (s *Server) hostOrders(clientID string, scheduled, shared bool) ([]api.StartOrder, []api.StartCheck, error) {
 	s.mu.Lock()
 	projects := slices.Collect(maps.Values(s.projects))
 	s.mu.Unlock()
 	orders := []api.StartOrder{}
 	var checks []api.StartCheck
 	for _, p := range projects {
-		open, err := p.openOrdersOf(clientID)
+		open, err := p.openOrdersOf(clientID, shared)
 		if err != nil {
 			return nil, nil, err
 		}
 		if scheduled {
-			pending, err := p.readyChecks(clientID)
+			pending, err := p.readyChecks(clientID, shared)
 			if err != nil {
 				return nil, nil, err
 			}

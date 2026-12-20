@@ -284,7 +284,7 @@ func TestHandoffOrderMutationsProtocolCheckBoundAuthDriftAndIntentRecovery(t *te
 	_, err = p.AcceptStartOrder(ctx, "", order1.ID)
 	expectCode(t, err, api.CodeHostUnsupported)
 
-	h.hb.OrderProtocol = api.HandoffStartOrderProtocol
+	h.hb.OrderProtocol = api.FinishOrderProtocol
 	h.beat()
 	_, err = p.AcceptStartOrder(ctx, "", order1.ID)
 	testassert.NoErr(t, err)
@@ -901,7 +901,7 @@ func TestHandoffDowngradedHostBlocksFailAndClaimAndAuthParamsWithManualOrder(t *
 	_, err = p.CancelStartOrder(ctx, "", autoOrder.ID)
 	testassert.NoErr(t, err)
 
-	h.hb.OrderProtocol = api.HandoffStartOrderProtocol
+	h.hb.OrderProtocol = api.FinishOrderProtocol
 	h.beat()
 
 	manualOrder, err := p.CreateStartOrder(ctx, "", api.NewStartOrder{

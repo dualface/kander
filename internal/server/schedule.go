@@ -236,7 +236,7 @@ func (p *project) refreshSchedulesLocked() {
 	}
 }
 
-func (p *project) readyChecks(client string) ([]api.StartCheck, error) {
+func (p *project) readyChecks(client string, shared bool) ([]api.StartCheck, error) {
 	if p.schedulesIdle.Load() {
 		return nil, nil
 	}
@@ -252,7 +252,7 @@ func (p *project) readyChecks(client string) ([]api.StartCheck, error) {
 			}
 			for _, c := range a.Cards {
 				start := a.Schedule[c.TaskID]
-				if start.State == board.ScheduleReady {
+				if start.State == board.ScheduleReady && (shared || c.Role == board.HandoffRoleStandalone) {
 					checks = append(checks, api.StartCheck{ProjectID: a.ProjectID, TaskID: c.TaskID, AuthorizationID: a.ID, Attempt: start.Attempt})
 				}
 			}

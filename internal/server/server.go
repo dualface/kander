@@ -616,7 +616,7 @@ func (s *Server) register(req api.RegisterProject, meta ...registerMeta) (api.Pr
 		_, err := s.decideRegisterNew(ev, req, apiError(api.CodeProjectMismatch, "project "+req.Name+" derives ID "+id+", which project "+other.info.Name+" already uses"))
 		return api.Project{}, false, err
 	}
-	if err := refuseOccupiedProjectDir(s.data, req.Name); err != nil {
+	if err := refuseOccupiedProjectDir(projectRoot(s.data, req.Name), req.Name); err != nil {
 		ev := baseEv
 		ev.DirOccupied = true
 		_, err = s.decideRegisterNew(ev, req, err)
@@ -680,8 +680,7 @@ func (s *Server) writeRegistry() error {
 	return writeRegistryState(s.data, reg, s.groupsRetired)
 }
 
-func refuseOccupiedProjectDir(data, name string) error {
-	root := projectRoot(data, name)
+func refuseOccupiedProjectDir(root, name string) error {
 	if _, err := os.Lstat(root); errors.Is(err, os.ErrNotExist) {
 		return nil
 	} else if err != nil {

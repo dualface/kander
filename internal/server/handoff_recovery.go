@@ -29,40 +29,53 @@ func orderNeedsHandoffProtocol(o api.StartOrder) bool {
 	return o.StartMode == api.StartModeAutoAdvance || o.AuthorizationID != "" || o.IntentDedupeKey != "" || o.HandoffCheck != nil
 }
 
+func orderProtocols(shared, authorized, prerequisites bool) (int, int) {
+	switch {
+	case shared:
+		return api.FinishProtocolVersion, api.FinishOrderProtocol
+	case authorized:
+		return api.HandoffProtocolVersion, api.HandoffStartOrderProtocol
+	case prerequisites:
+		return api.MinProtocolVersion, api.PrerequisiteStartOrderProtocol
+	default:
+		return api.MinProtocolVersion, api.MinStartOrderProtocol
+	}
+}
+
+func (p *project) sharedOrderLocked(o api.StartOrder) (bool, error) {
+	if o.Shared {
+		return true, nil
+	}
+	var shared bool
+	err := p.readTx(context.Background(), func(r *board.ReadTx) error {
+		var err error
+		shared, err = r.IsHandoffParticipant(o.TaskID)
+		return err
+	})
+	return shared, err
+}
+
 func (p *project) checkOrderHandoffPeerLocked(o api.StartOrder, peerProtocol int, requireAccepting, requireHostProto bool, clientID string) error {
+	shared, err := p.sharedOrderLocked(o)
+	if err != nil {
+		return err
+	}
+	if !shared && !orderNeedsHandoffProtocol(o) && o.ScheduleAttempt == 0 {
+		return nil
+	}
+	minimum, orderMinimum := orderProtocols(shared, true, false)
 	if o.ScheduleAttempt != 0 {
-		if o.Shared && peerProtocol < api.FinishProtocolVersion {
-			return apiError(api.CodeProtocolIncompatible, "shared orders require protocol 15")
-		}
 		if err := scheduleProtocol(peerProtocol); err != nil {
 			return err
 		}
-		if requireHostProto {
-			host, ok := p.server.hostByClient(clientID)
-			if !ok || host.OrderProtocol < api.ScheduleOrderProtocol || o.Shared && host.OrderProtocol < api.FinishOrderProtocol {
-				return apiError(api.CodeHostUnsupported, "scheduled orders require host protocol 4")
-			}
-		}
+		orderMinimum = max(orderMinimum, api.ScheduleOrderProtocol)
 	}
-	needs := orderNeedsHandoffProtocol(o)
-	if !needs {
-		if err := p.readTx(context.Background(), func(r *board.ReadTx) error {
-			var e error
-			needs, e = r.IsHandoffParticipant(o.TaskID)
-			return e
-		}); err != nil {
-			return err
-		}
-	}
-	if !needs {
-		return nil
-	}
-	if peerProtocol > 0 && peerProtocol < api.HandoffProtocolVersion {
-		return apiError(api.CodeProtocolIncompatible, "handoff start order "+o.ID+" requires protocol "+strconv.Itoa(api.HandoffProtocolVersion))
+	if peerProtocol > 0 && peerProtocol < minimum {
+		return apiError(api.CodeProtocolIncompatible, "handoff start order "+o.ID+" requires protocol "+strconv.Itoa(minimum))
 	}
 	if requireHostProto {
 		host, found := p.server.hostByClient(clientID)
-		if !found || host.OrderProtocol < api.HandoffStartOrderProtocol || (requireAccepting && !host.Accepting) {
+		if !found || host.OrderProtocol < orderMinimum || (requireAccepting && !host.Accepting) {
 			return apiError(api.CodeHostUnsupported, "host does not support handoff start orders")
 		}
 	}
@@ -409,7 +422,8 @@ func (p *project) checkAndStageClaimHandoffTx(tx *board.Tx, snap board.Snapshot,
 	}
 	if bound != nil && (orderNeedsHandoffProtocol(*bound) || chain.Role != board.HandoffRoleStandalone) {
 		host, found := p.server.hostByClient(req.ClientID)
-		if !found || host.OrderProtocol < api.HandoffStartOrderProtocol {
+		_, required := orderProtocols(chain.Role != board.HandoffRoleStandalone, true, false)
+		if !found || host.OrderProtocol < required {
 			return apiError(api.CodeHostUnsupported, "host does not support handoff start orders")
 		}
 	}

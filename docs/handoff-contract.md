@@ -71,7 +71,7 @@ While frozen:
   - Successor claims inherit the frozen chain's `BranchSnapshot` rather than recomputing from live project policy after a policy switch.
   - Optional `handoff_check` fields match server evidence (`handoff_conflict`).
   - Automatic `StartOrder` creation resolves non-empty authorization constraints (`agent`, `launcher`) against the target host's advertised capabilities and persists them on the order; explicit manual `StartOrder` requests never inherit existing `authorization_id` or `intent_dedupe_key`.
-  - Claims bound to a `StartOrder` inherit the order's `start_mode`, `authorization_id`, `intent_dedupe_key`, `handoff_check`, and execution target, validate actual `owner` and `launcher` against both the order and `StartAuthorization` (failing closed when a constrained field is omitted), and re-verify live host `order_protocol >= 3` on order accept, failure reporting, and bound claim (while keeping user order cancellation available).
+  - Claims bound to a `StartOrder` inherit the order's `start_mode`, `authorization_id`, `intent_dedupe_key`, `handoff_check`, and execution target, validate actual `owner` and `launcher` against both the order and `StartAuthorization` (failing closed when a constrained field is omitted), and re-verify live host `order_protocol >= 5` for shared tasks on order accept, failure reporting, and bound claim (while keeping user order cancellation available).
 
 ## Explicit Start Authorization and Durable Successor Start Intent
 
@@ -87,7 +87,7 @@ While frozen:
 
 ## Authorized scheduling
 
-Use protocol 15 and a host advertising order protocol 5 for scheduled handoffs. Protocol 14 still supports ordinary schedules. Protocol 13 authorizations remain passive. Opening a session, subscribing, creating a task, manually starting a card or satisfying a dependency grants no scheduling authority.
+Use protocol 15 and a host advertising order protocol 5 for both manual and scheduled handoff orders. Protocol 14 still supports ordinary schedules. Protocol 13 authorizations remain passive. Opening a session, subscribing, creating a task, manually starting a card or satisfying a dependency grants no scheduling authority.
 
 ### Grant and inspect
 
@@ -120,7 +120,7 @@ Use `Project.RevokeStartAuthorization` with a reason to withdraw the grant. Revo
 ## Protocol Compatibility and Error Codes
 
 - **Client protocol**. Protocol 13 introduced handoffs. The transitional server requires protocol 15 for task reads, writes, cleanup and views containing handoff participants, including writes that introduce `HANDOFF_TO`. Older clients remain compatible with standalone and legacy group tasks until [group retirement](group-retirement.md). Sealing raises the server minimum to 16 for every domain request. Incompatible clients receive HTTP 412 (`protocol_incompatible`).
-- **Worker start-order protocol**: `api.HandoffStartOrderProtocol = 3` (`api.StartOrderProtocol = 5`). Workers reporting `OrderProtocol < 3` are rejected (`host_unsupported`) for handoff start orders.
+- **Worker start-order protocol**. Shared orders require client protocol 15 and worker order protocol 5 at creation, heartbeat delivery, acceptance and bound claim. Incompatible workers receive no shared orders or readiness checks. The server rechecks compatibility before replaying an acceptance. Standalone orders keep their existing requirements, including order protocol 3 for passive authorizations and 4 for schedules.
 - **Stable error codes**: `handoff_invalid`, `handoff_conflict`, `stop_write_required`, `stop_write_expired`, `authorization_required`, `authorization_revoked`, `contract_drift`.
 - **Canonical events**: `handoff.recorded`, `handoff.stop_write_confirmed`, `handoff.intent_changed`, `handoff.finish_changed`, `start_authorization.created`, `start_authorization.revoked`.
 

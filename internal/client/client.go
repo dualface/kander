@@ -208,13 +208,7 @@ func (c *Client) once(ctx context.Context, in call, target string, payload []byt
 	if err != nil {
 		return false, err
 	}
-	req.Header.Set(api.HeaderProtocol, strconv.Itoa(c.requestProtocol()))
-	if os.Getenv("KANDER_COORDINATOR_EXECUTION_ID") != "" {
-		req.Header.Set(api.HeaderOrchestration, "legacy")
-	} else if c.Protocol() >= api.RetirementProtocolVersion && !c.GroupsRetired() {
-		req.Header.Set(api.HeaderOrchestration, "compatible")
-	}
-	req.Header.Set(api.HeaderClientID, c.clientID)
+	c.setBaseHeaders(req)
 	req.Header.Set(api.HeaderOperationID, operationID(in.key))
 	for k, vals := range in.headers {
 		if len(vals) == 0 {

@@ -494,6 +494,10 @@ func TestHandoffProtocolVersionAndLegacyCompatibility(t *testing.T) {
 	newWorker := f.host("c-000000000011-neww", "neww")
 	newWorker.hb.OrderProtocol = api.HandoffStartOrderProtocol
 	newWorker.beat()
+	_, err = p.CreateStartOrder(ctx, "", api.NewStartOrder{TaskID: head.TaskID, Host: "neww"})
+	expectCode(t, err, api.CodeHostUnsupported)
+	newWorker.hb.OrderProtocol = api.FinishOrderProtocol
+	newWorker.beat()
 	o, err := p.CreateStartOrder(ctx, "", api.NewStartOrder{TaskID: head.TaskID, Host: "neww"})
 	testassert.NoErr(t, err)
 	testassert.Eq(t, o.State, api.StartOrderPending)

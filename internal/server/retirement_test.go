@@ -1,9 +1,11 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -224,9 +226,65 @@ func TestRetirementRechecksNegotiatedSessionAfterSwitch(t *testing.T) {
 	handler.Store(s)
 	_, err = c.Register(t.Context(), "replay", "")
 	testassert.True(t, api.IsCode(err, api.CodeProtocolIncompatible))
+	source, _ := newImportFixture(t, "replay")
+	for _, method := range []string{"local", "upload"} {
+		t.Run(method, func(t *testing.T) {
+			request := api.ImportRequest{Project: method, From: source}
+			var err error
+			if method == "local" {
+				_, err = c.Import(t.Context(), s.adminToken, request)
+			} else {
+				var body bytes.Buffer
+				testassert.NoErr(t, writeBoardUpload(t.Context(), &body, request, nil, nil))
+				_, err = c.UploadImport(t.Context(), method, io.NopCloser(&body), nil, nil)
+			}
+			testassert.True(t, api.IsCode(err, api.CodeProtocolIncompatible), "unexpected import result %v", err)
+			_, err = s.projectByName(method)
+			testassert.True(t, api.IsCode(err, api.CodeNotFound))
+		})
+	}
 	_, err = c.CheckCompatible(t.Context())
 	testassert.NoErr(t, err)
 	testassert.True(t, c.GroupsRetired())
 	_, err = c.Register(t.Context(), "fresh", "")
 	testassert.NoErr(t, err)
+}
+
+func TestRetirementRetryRegistration(t *testing.T) {
+	dir := FastTempDir(t)
+	s, h := openTest(t, dir, nil)
+	prepareTodo(t, h.URL)
+	h.Close()
+	testassert.NoErr(t, s.Close())
+	report, err := runRetirement(t.Context(), dir, true, true)
+	testassert.NoErr(t, err)
+	testassert.True(t, report.Sealed)
+	s, h = openTest(t, dir, nil)
+	req := api.RegisterProject{Name: "retry"}
+	s.registryFault = func() error { return errors.New("injected registry failure") }
+	_, _, err = s.register(req)
+	testassert.Err(t, err)
+	h.Close()
+	testassert.NoErr(t, s.Close())
+	_, err = os.Stat(projectBoardPath(dir, req.Name))
+	testassert.NoErr(t, err)
+	s, h = openTest(t, dir, nil)
+	_, _, err = s.register(req)
+	testassert.NoErr(t, err)
+	h.Close()
+	testassert.NoErr(t, s.Close())
+	saved, err := os.ReadFile(filepath.Join(dir, "projects.json"))
+	testassert.NoErr(t, err)
+	dir2 := projectRoot(dir, "unregistered")
+	testassert.NoErr(t, os.Rename(projectRoot(dir, "demo"), dir2))
+	for range 2 {
+		report, err = runRetirement(t.Context(), dir, true, true)
+		testassert.NoErr(t, err)
+		testassert.True(t, slices.ContainsFunc(report.Projects, func(v retirementProject) bool { return v.Name == filepath.Base(dir2) && v.ReadError != "" }))
+		testassert.False(t, report.ServerReady)
+		testassert.NoErr(t, os.WriteFile(filepath.Join(dir2, board.ProjectStoreFilename), []byte("unreadable"), 0600))
+	}
+	after, err := os.ReadFile(filepath.Join(dir, "projects.json"))
+	testassert.NoErr(t, err)
+	testassert.DeepEq(t, after, saved)
 }

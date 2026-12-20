@@ -134,8 +134,31 @@ func inspectRetirement(ctx context.Context, data string, reg registry, retired b
 		return report, err
 	}
 	for _, entry := range entries {
-		if !registered[entry.Name] {
-			report.Projects = append(report.Projects, retirementProject{Name: entry.Name, ReadError: "unregistered project directory"})
+		if registered[entry.Name] {
+			continue
+		}
+		item := retirementProject{Name: entry.Name}
+		root := filepath.Join(data, "projects", entry.Name)
+		if entry.Kind != fs.KindDirectory {
+			item.ReadError = "invalid project directory"
+		} else if err := refuseOccupiedProjectDir(root, entry.Name); err != nil {
+			item.ReadError = "unregistered project directory is occupied or unreadable"
+		} else {
+			db := filepath.Join(root, board.ProjectStoreFilename)
+			if exists, err := fs.RegularFileExists(root, db); err != nil {
+				item.ReadError = err.Error()
+			} else if exists {
+				err = board.WithReadOnlySnapshotContext(ctx, db, func(r *board.ReadTx) error {
+					item = retirementProject{Name: entry.Name}
+					return item.scan(r, true)
+				})
+				if err != nil {
+					item.ReadError = err.Error()
+				}
+			}
+		}
+		if item.ReadError != "" || len(item.Blockers) > 0 {
+			report.Projects = append(report.Projects, item)
 		}
 	}
 	report.ServerReady = report.firstBlocked() == ""

@@ -99,7 +99,7 @@ func (p *project) openOrdersLocked() (map[string]api.StartOrder, error) {
 	return open, err
 }
 
-func (p *project) openOrdersOf(clientID string) ([]api.StartOrder, error) {
+func (p *project) openOrdersOf(clientID string, shared bool) ([]api.StartOrder, error) {
 	if err := p.lockBoard(); err != nil {
 		return nil, err
 	}
@@ -110,9 +110,19 @@ func (p *project) openOrdersOf(clientID string) ([]api.StartOrder, error) {
 	}
 	var out []api.StartOrder
 	for _, o := range open {
-		if o.TargetClientID == clientID {
-			out = append(out, o)
+		if o.TargetClientID != clientID {
+			continue
 		}
+		if !shared {
+			participant, err := p.sharedOrderLocked(o)
+			if err != nil {
+				return nil, err
+			}
+			if participant {
+				continue
+			}
+		}
+		out = append(out, o)
 	}
 	return out, nil
 }
@@ -262,24 +272,27 @@ func (p *project) createOrder(scope receiptScope, req api.NewStartOrder, request
 		return outcome{err: err}
 	}
 	defer p.unlockBoard()
+	if peerProtocol > 0 && peerProtocol < api.FinishProtocolVersion {
+		if err := p.readTx(context.Background(), func(r *board.ReadTx) error {
+			return p.requireHandoffPeerTx(r, req.TaskID, peerProtocol)
+		}); err != nil {
+			return outcome{err: err}
+		}
+	}
 	run := func() outcome {
 		resolved := req
 		task, host, intent, hasDeliveryPrereqs, needsHandoffProto, err := p.orderTarget(&resolved)
 		if err != nil {
 			return outcome{err: err}
 		}
-		if needsHandoffProto && peerProtocol > 0 && peerProtocol < api.HandoffProtocolVersion {
-			return outcome{err: apiError(api.CodeProtocolIncompatible, "handoff start orders require protocol "+strconv.Itoa(api.HandoffProtocolVersion))}
+		shared := task.Flow != nil && task.Flow.Role != board.HandoffRoleStandalone
+		minimum, requiredOrderProtocol := orderProtocols(shared, needsHandoffProto, hasDeliveryPrereqs)
+		if peerProtocol > 0 && peerProtocol < minimum {
+			return outcome{err: apiError(api.CodeProtocolIncompatible, "handoff start orders require protocol "+strconv.Itoa(minimum))}
 		}
 		now := p.server.now()
 		if now.Sub(host.LastHeartbeat) >= api.HostOnlineWindow {
 			return outcome{err: apiError(api.CodeHostOffline, "host "+host.Name+" sent its last heartbeat at "+host.LastHeartbeat.Format(time.RFC3339))}
-		}
-		requiredOrderProtocol := api.MinStartOrderProtocol
-		if needsHandoffProto {
-			requiredOrderProtocol = api.HandoffStartOrderProtocol
-		} else if hasDeliveryPrereqs {
-			requiredOrderProtocol = api.PrerequisiteStartOrderProtocol
 		}
 		if !host.Accepting || host.OrderProtocol < requiredOrderProtocol {
 			return outcome{err: apiError(api.CodeHostUnsupported, "host "+host.Name+" does not take start orders")}
@@ -389,17 +402,17 @@ func (p *project) orderTransition(scope receiptScope, operation, id, fallbackAct
 		return outcome{err: err}
 	}
 	defer p.unlockBoard()
+	o, found, err := p.readOrder(id)
+	if err != nil {
+		return outcome{err: err}
+	}
+	if !found {
+		return outcome{err: apiError(api.CodeNotFound, "start order "+id+" does not exist")}
+	}
+	if err := p.checkOrderHandoffPeerLocked(o, scope.peerProtocol, requireAccepting, requireHostProto, fallbackActor); err != nil {
+		return outcome{err: err}
+	}
 	run := func() outcome {
-		o, found, err := p.readOrder(id)
-		if err != nil {
-			return outcome{err: err}
-		}
-		if !found {
-			return outcome{err: apiError(api.CodeNotFound, "start order "+id+" does not exist")}
-		}
-		if err := p.checkOrderHandoffPeerLocked(o, scope.peerProtocol, requireAccepting, requireHostProto, fallbackActor); err != nil {
-			return outcome{err: err}
-		}
 		if requireAccepting && o.ScheduleAttempt != 0 {
 			if err := p.readTx(context.Background(), func(r *board.ReadTx) error {
 				return p.checkScheduledOrderTx(r, o, scope.peerProtocol, fallbackActor, false)
@@ -675,6 +688,11 @@ func (s *Server) startOrderRoutes(mux *routeTable) {
 		o, found, err := p.readOrder(r.PathValue("order"))
 		if err == nil && !found {
 			err = apiError(api.CodeNotFound, "start order "+r.PathValue("order")+" does not exist")
+		}
+		if err == nil && peerProtocolOf(r) < api.FinishProtocolVersion {
+			err = p.readTx(r.Context(), func(rd *board.ReadTx) error {
+				return p.requireHandoffPeerTx(rd, o.TaskID, peerProtocolOf(r))
+			})
 		}
 		return result(http.StatusOK, o, err)
 	})
