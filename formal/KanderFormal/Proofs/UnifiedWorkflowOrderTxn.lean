@@ -178,6 +178,7 @@ structure OrderTxn (lp pm : Params) (auth : UserAuthorization) (mt : BoardState)
   lease : ∃ e, step ServerClaim.M mt.bounds.claimParams (ServerClaim.enc before.claim) e =
     some (ServerClaim.enc after.claim)
   order : JointStep pm auth (orderSource kind (taskOrder c f id)) next
+  standaloneBind : kind = .bind → id ≠ c.handoffPred ∧ id ≠ c.handoffSucc
   effect : OrderEffect lp c id index before after (taskOrder c f id) next record kind
 
 namespace OrderTxn

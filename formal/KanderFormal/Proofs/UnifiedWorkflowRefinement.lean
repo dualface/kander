@@ -30,7 +30,8 @@ theorem prod_step_refines_unified {cfg : UnifiedConfig} {p q : ProdState}
     Path (UnifiedStep cfg) (project p) (project q) := by
   cases h with
   | execUnified _ _ h => exact .cons h (.nil _)
-  | expire x _ _ ready settled clear => exact .cons (.taskWrite x ready settled clear) (.nil _)
+  | expire x kind _ ready settled clear =>
+      exact .cons (.taskWrite x (by rw [kind]; decide) (fun h => by rw [kind] at h; cases h) ready settled clear) (.nil _)
   | _ => exact .nil _
 
 theorem prod_step_preserves_inv {cfg : UnifiedConfig} {p q : ProdState}
@@ -182,7 +183,7 @@ theorem task_handoff_fences_predecessor {cfg : UnifiedConfig} {u : UnifiedState}
     generalize he : x.handoff = last at contract ⊢
     cases contract with
     | standalone no => exact (no rfl).elim
-    | first _ wt t b h => exact ⟨wt,t,b,h⟩
+    | first _ _ wt t b h => exact ⟨wt,t,b,h⟩
     | head h | successor h => contradiction
   contradiction
 

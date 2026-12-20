@@ -254,6 +254,8 @@ structure ControlPlaneState where
   batches : Nat → Option RuntimeBatch := fun _ => none
   prepareCount : Nat := 0
   prepared : Nat → Option PreparedRun := fun _ => none
+  handoffPred : Nat := 1
+  handoffSucc : Nat := 2
   handoff : State
   shell : Shell → State
   policyLog : List (ProjectPolicyDiskRecovery.PolicyAuditLine Nat Nat Nat Nat Nat)
@@ -368,6 +370,7 @@ theorem startupLoadStep_preserves_inv {ttl : Nat} {sl sl' : StartupLeaseRecovery
 structure ControlPlaneInv (cp : ControlPlaneParams) (c : ControlPlaneState) : Prop where
   shellReach : ∀ k : Shell, Reachable k.machine (cp.shellParams k) (c.shell k)
   handoffReach : Reachable HandoffContract.M cp.handoff c.handoff
+  handoffDistinct : c.handoffPred ≠ c.handoffSucc
   policyReach : Reachable ProjectPolicy.M cp.policy c.policy
   bindingReach : Reachable ProjectBinding.M cp.binding c.binding
   cardMgmtInv : CardManagement.Inv cp.cardMgmt c.cardMgmt
@@ -384,6 +387,7 @@ theorem initialControlPlane_inv (cp : ControlPlaneParams) (t0 : Nat) (exp0 : Str
     ControlPlaneInv cp (initialControlPlane cp t0 exp0) where
   shellReach := fun _ => .init
   handoffReach := .init
+  handoffDistinct := by simp [initialControlPlane]
   policyReach := .init
   bindingReach := .init
   cardMgmtInv := CardManagement.init cp.cardMgmt
@@ -397,12 +401,9 @@ theorem initialControlPlane_inv (cp : ControlPlaneParams) (t0 : Nat) (exp0 : Str
   startupLeaseInv := initialStartupLeaseInv cp.startupTTL t0 exp0
 
 def HandoffStandaloneEvent (e : Event) : Prop :=
-  e.name = "replayHandoff" ∨
   e.name = "confirmStopWrite" ∨
   e.name = "grantAuth" ∨
-  e.name = "orderSuccessor" ∨
   e.name = "revokeAuth" ∨
-  e.name = "releaseOrder" ∨
   e.name = "mutateFrozenEdge" ∨
   e.name = "contractDrift" ∨
   e.name = "controlledUpdate" ∨

@@ -99,7 +99,26 @@ def transitionDependencies (env : Environment) : NameSet := Id.run do
      ``KanderFormal.Proofs.UnifiedWorkflowRefinement.prodWriteEntry_complete,
      ``KanderFormal.Proofs.UnifiedWorkflowRefinement.retire_old_active,
      ``KanderFormal.Proofs.UnifiedWorkflowRefinement.preserve_current_or_closed,
-     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.preserve_other_task]
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.preserve_other_task,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.handoffCommit_is_pred,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.handoffCommit_supersedes_bound_order_and_preserves_others,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.handoffCommit_no_applicable_order_preserves_all_orders,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.handoffCommit_unbound_order_not_superseded,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.handoffCommit_rejects_wrong_card,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.handoffCommit_rejects_wrong_gen_open_order,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.handoffReplay_noop_and_preserves_orders,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.handoffReplay_rejects_mismatch,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.handoffOrderCreate_targets_succ_unbound_and_preserves_others,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.handoffOrderCreate_rejects_wrong_card,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.handoffOrderRelease_unbound_only_and_preserves_others,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.handoffClaimOrder_successor_binds_exact_task_and_gen,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.handoffClaimOrder_rejects_mismatches,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.route_postTaskHandoff_no_bypass,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.route_postStartOrders_no_bypass,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.route_postTaskClaim_no_bypass,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.route_postStartOrderCancel_fail_no_bypass,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.witness_first_handoff_supersede_replay_and_successor_claim,
+     ``KanderFormal.Proofs.UnifiedWorkflowRefinement.witness_handoff_no_applicable_order_preserves_orders]
   for n in registered do
     match env.find? n with
     | some (.thmInfo _) => pure ()

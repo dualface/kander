@@ -39,8 +39,12 @@ theorem FiniteOrders.follow {cfg : UnifiedConfig} {u v : UnifiedState}
   | cons e _ ih =>
     apply ih
     cases e with
+    | handoffCommit x => exact h.write x.write.m.taskID x.nextOrder
+    | handoffOrderCreate x => exact h.write x.taskID x.nextOrder
+    | handoffOrderRelease x => exact h.write x.taskID x.nextOrder
+    | handoffClaimOrder x => exact h.write x.taskID x.nextOrder
     | orderTxn id x => exact h.write id x.next
-    | reorder id => exact h.write id _
+    | reorder id _ => exact h.write id _
     | stepLinkedOrder id _ step => exact h.write id _
     | executeTaskWrite r x => exact h.write r.taskID x.order.next
     | stepControl change => cases change <;> exact h
@@ -62,7 +66,8 @@ theorem lift_linked_order_path {cfg : UnifiedConfig} {u : UnifiedState} {id : Na
   | @cons a b c step rest ih =>
     subst hS
     let v := {u with control := putOrder u.control id b}
-    have edge : UnifiedStep cfg u v := .stepLinkedOrder id other step.1 (.terminal done) step.2 ready
+    have edge : UnifiedStep cfg u v :=
+      .stepLinkedOrder id other step.1 (.terminal done) step.2.1 (fun h0 h1 => (step.2.2 h0 h1).elim) ready
     have tail := ih (u := v) ready done other (by simp [v, putOrder, other])
     have same : (putOrder v.control id c).otherOrders = (putOrder u.control id c).otherOrders := by
       funext key; by_cases h : key = id <;> simp [v, putOrder, h, other]
@@ -82,7 +87,7 @@ theorem drain_unbound {cfg : UnifiedConfig} {s : JointState}
   have clear : ∀ a : JointState, (a.ord.st = 3 ∨ a.ord.st = 4 ∨ a.ord.st = 5 ∨ a.ord.st = 6) →
       ∃ t, Path (LocalOrderStep cfg) a t ∧ OrderDrained s t := by
     intro a term
-    exact ⟨_, .cons ⟨.workerForgetFinished term, .inr ⟨rfl,rfl,rfl⟩⟩ (.nil _),
+    exact ⟨_, .cons ⟨.workerForgetFinished term, .inr ⟨rfl,rfl,rfl⟩, fun h0 => by omega⟩ (.nil _),
       by rw [OrderDrained, ite_eq_right empty]; exact ⟨term, rfl⟩⟩
   by_cases live : s.ord.st = 1 ∨ s.ord.st = 2
   · have unbound : s.ord.bgen = 0 := by
@@ -93,7 +98,7 @@ theorem drain_unbound {cfg : UnifiedConfig} {s : JointState}
     have cancel : JointStep cfg.startOrderParams cfg.startOrderAuth s a :=
       .cancelOrder (by rw [StartOrder.step_cancel]; simp [unbound,live])
     obtain ⟨t,p,h⟩ := clear a (.inr (.inr (.inl rfl)))
-    exact ⟨t, .cons ⟨cancel, .inl ⟨unbound,unbound,rfl,rfl⟩⟩ p, h⟩
+    exact ⟨t, .cons ⟨cancel, .inl ⟨unbound,unbound,rfl,rfl⟩, fun h0 => by omega⟩ p, h⟩
   exact clear s (by omega)
 
 private theorem drainKeys {cfg : UnifiedConfig} (u : UnifiedState)

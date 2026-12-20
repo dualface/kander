@@ -253,20 +253,22 @@ def TaskMutation.gate (kind : TaskMutation) (m n : MemberSlot) (event : Event) :
   | .handoff => m.card.col = 2 ∧ n.card.col = 7 ∧ event.name = "leave" ∧
       event.args = [natV m.claim.gen,natV m.claim.gen,boolV false]
 
-inductive ContractUpdate (pm : Params) (kind : TaskMutation) (gen : Nat) (before : State) : State → Prop where
-  | standalone (noTransfer : kind ≠ .handoff) : ContractUpdate pm kind gen before before
-  | first {after} (transfer : kind = .handoff) (worktree target base : Bool)
+inductive ContractUpdate (pm : Params) (pred succ taskID : Nat) (kind : TaskMutation) (gen : Nat) (before : State) : State → Prop where
+  | standalone (noTransfer : kind ≠ .handoff)
+      (notHandoffClaim : kind = .claim → taskID ≠ pred ∧ taskID ≠ succ) :
+      ContractUpdate pm pred succ taskID kind gen before before
+  | first {after} (transfer : kind = .handoff) (isPred : taskID = pred) (worktree target base : Bool)
       (ok : step HandoffContract.M pm before
         ⟨"commitHandoff",[natV gen,boolV worktree,boolV target,boolV base]⟩ = some after) :
-      ContractUpdate pm kind gen before after
-  | head {after} (claim : kind = .claim) (graph prereqs binding : Bool)
+      ContractUpdate pm pred succ taskID kind gen before after
+  | head {after} (claim : kind = .claim) (isPred : taskID = pred) (graph prereqs binding : Bool)
       (ok : step HandoffContract.M pm before
         ⟨"claimHead",[boolV graph,boolV prereqs,boolV binding]⟩ = some after) :
-      ContractUpdate pm kind gen before after
-  | successor {after} (claim : kind = .claim) (host auto : Bool)
+      ContractUpdate pm pred succ taskID kind gen before after
+  | successor {after} (claim : kind = .claim) (isSucc : taskID = succ) (host : Bool)
       (ok : step HandoffContract.M pm before
-        ⟨"claimSuccessor",[boolV host,boolV auto]⟩ = some after) :
-      ContractUpdate pm kind gen before after
+        ⟨"claimSuccessor",[boolV host,boolV false]⟩ = some after) :
+      ContractUpdate pm pred succ taskID kind gen before after
 
 structure TaskWrite (cfg : UnifiedConfig) (u : UnifiedState) where
   kind : TaskMutation
@@ -286,7 +288,7 @@ structure TaskWrite (cfg : UnifiedConfig) (u : UnifiedState) where
     some (ServerClaim.enc n.claim)
   card : m.card = n.card ∨ step CardLifecycle.M Bounds.cardParams (CardLifecycle.enc m.card)
     ⟨"move",[enumV n.card.col,boolV true]⟩ = some (CardLifecycle.enc n.card)
-  contract : ContractUpdate cfg.control.handoff kind m.claim.gen u.control.handoff handoff
+  contract : ContractUpdate cfg.control.handoff u.control.handoffPred u.control.handoffSucc m.taskID kind m.claim.gen u.control.handoff handoff
   valid : SlotInv u.board n
 
 def TaskWrite.apply {cfg u} (x : TaskWrite cfg u) :=
@@ -304,10 +306,285 @@ theorem TaskWrite.preserve {cfg u} (x : TaskWrite cfg u) (inv : BoardInv u.board
     · exact {x.valid with}
     · exact {inv.membersValid m old with}
 
+inductive HandoffOrderEffect (pm : Params) (auth : StartOrderWorkerProgress.UserAuthorization)
+    (m n : MemberSlot) (s : StartOrderWorkerProgress.JointState) :
+    StartOrderWorkerProgress.JointState → Prop where
+  | supersede {ord' : StartOrder.Ord}
+      (openBound : OpenBinding s)
+      (sameGen : s.ord.bgen = m.claim.gen)
+      (sameClaim : s.claim = m.claim)
+      (leave : step ServerClaim.M pm (ServerClaim.enc s.claim)
+        ⟨"leave", [natV m.claim.gen, natV m.claim.gen, boolV false]⟩ = some (ServerClaim.enc n.claim))
+      (ordStep : step StartOrder.M pm (StartOrder.enc s.ord)
+        ⟨"supersede", [natV m.claim.gen]⟩ = some (StartOrder.enc ord')) :
+      HandoffOrderEffect pm auth m n s { s with claim := n.claim, ord := ord', execRecord := .ended }
+  | noneApplicable
+      (notOpen : ¬ OpenBinding s)
+      (noSupersede : step StartOrder.M pm (StartOrder.enc s.ord)
+        ⟨"supersede", [natV m.claim.gen]⟩ = none) :
+      HandoffOrderEffect pm auth m n s s
+
+theorem HandoffOrderEffect.preserve_inv {pm auth m n s next}
+    (h : HandoffOrderEffect pm auth m n s next)
+    (inv : StartOrderWorkerProgress.JointInv pm s) :
+    StartOrderWorkerProgress.JointInv pm next := by
+  cases h with
+  | noneApplicable => exact inv
+  | @supersede ord' openBound sameGen sameClaim leave ordStep =>
+    have hGen : s.ord.bgen = s.claim.gen := sameGen.trans (congrArg ServerClaim.Cl.gen sameClaim.symm)
+    have hCl : step ServerClaim.M pm (ServerClaim.enc s.claim)
+        ⟨"leave", [natV s.claim.gen, natV s.claim.gen, boolV false]⟩ = some (ServerClaim.enc n.claim) := by
+      simpa [sameClaim] using leave
+    have hOrd : if s.ord.st = 2 ∧ s.ord.bgen = s.claim.gen ∧ s.ord.bgen ≠ 0 then
+        step StartOrder.M pm (StartOrder.enc s.ord) ⟨"supersede", [natV s.claim.gen]⟩ = some (StartOrder.enc ord')
+      else ord' = s.ord := by
+      rw [ite_eq_left ⟨openBound.1, hGen, openBound.2⟩]
+      simpa [sameClaim] using ordStep
+    exact StartOrderWorkerProgress.step_joint_inv inv
+      (StartOrderWorkerProgress.JointStep.supersedeByLeave (auth := auth) hCl hOrd)
+
+theorem HandoffOrderEffect.not_open {pm auth m n s next}
+    (h : HandoffOrderEffect pm auth m n s next) :
+    ¬ OpenBinding next := by
+  cases h with
+  | noneApplicable notOpen => exact notOpen
+  | @supersede ord' _ _ _ _ ordStep =>
+    rw [StartOrder.step_supersede] at ordStep
+    split at ordStep
+    · have eq := StartOrder.enc_inj (Option.some.inj ordStep)
+      intro active
+      have stEq := congrArg StartOrder.Ord.st eq
+      have h2 := active.1
+      dsimp only at stEq h2
+      omega
+    · cases ordStep
+
+structure HandoffCommit (cfg : UnifiedConfig) (u : UnifiedState) where
+  write : TaskWrite cfg u
+  isHandoff : write.kind = .handoff
+  distinct : u.control.handoffPred ≠ u.control.handoffSucc
+  succTodo : ∃ succ ∈ u.board.members, succ.taskID = u.control.handoffSucc ∧ succ.card.col = 1
+  nextOrder : StartOrderWorkerProgress.JointState
+  orderEffect : HandoffOrderEffect cfg.startOrderParams cfg.startOrderAuth write.m write.n
+    (taskOrder u.control u.startOrder write.m.taskID) nextOrder
+
+def HandoffCommit.apply {cfg u} (x : HandoffCommit cfg u) : UnifiedState :=
+  { u with
+    board := { u.board with members := setSlot u.board.members x.write.index x.write.n }
+    control := { putOrder u.control x.write.m.taskID x.nextOrder with handoff := x.write.handoff }
+    startOrder := putFocus u.control u.startOrder x.write.m.taskID x.nextOrder }
+
+theorem HandoffCommit.preserve {cfg u} (x : HandoffCommit cfg u) (inv : BoardInv u.board) :
+    BoardInv x.apply.board := x.write.preserve inv
+
+structure HandoffReplayTxn (cfg : UnifiedConfig) (u : UnifiedState) where
+  index : Nat
+  m : MemberSlot
+  selected : u.board.members[index]? = some m
+  isPred : m.taskID = u.control.handoffPred
+  handedOff : m.card.col = 7
+  released : m.claim.held = false
+  gen : Nat
+  sameGen : gen = m.claim.gen
+  samePayload : Bool
+  handoff : State
+  contract : step HandoffContract.M cfg.control.handoff u.control.handoff
+    ⟨"replayHandoff", [natV gen, boolV samePayload]⟩ = some handoff
+
+def HandoffReplayTxn.apply {cfg u} (x : HandoffReplayTxn cfg u) : UnifiedState :=
+  { u with control := { u.control with handoff := x.handoff } }
+
+inductive OrderCreateStep (pm : Params) (auth : StartOrderWorkerProgress.UserAuthorization)
+    (mt : BoardState) (id : Nat) (s : StartOrderWorkerProgress.JointState) :
+    StartOrderWorkerProgress.JointState → Prop where
+  | fresh {next : StartOrderWorkerProgress.JointState}
+      (ordCreate : StartOrderWorkerProgress.JointStep pm auth s next)
+      (created : step StartOrder.M pm (StartOrder.enc s.ord) ⟨"create", []⟩ = some (StartOrder.enc next.ord))
+      (frame : next = { s with ord := next.ord }) :
+      OrderCreateStep pm auth mt id s next
+  | retry (ok : CanReorder pm mt id s) :
+      OrderCreateStep pm auth mt id s (retryState s)
+
+theorem OrderCreateStep.preserve_inv {pm auth mt id s next}
+    (h : OrderCreateStep pm auth mt id s next)
+    (inv : StartOrderWorkerProgress.JointInv pm s) :
+    StartOrderWorkerProgress.JointInv pm next := by
+  cases h with
+  | fresh ordCreate => exact StartOrderWorkerProgress.step_joint_inv inv ordCreate
+  | retry ok => exact ok.inv inv auth
+
+structure HandoffOrderCreate (cfg : UnifiedConfig) (u : UnifiedState) where
+  taskID : Nat
+  isSucc : taskID = u.control.handoffSucc
+  distinct : u.control.handoffPred ≠ u.control.handoffSucc
+  target : ∃ m ∈ u.board.members, m.taskID = taskID ∧ m.identified = true ∧
+    m.card.col = 1 ∧ m.claim.held = false
+  sameHost : Bool
+  auto : Bool
+  handoff : State
+  contract : step HandoffContract.M cfg.control.handoff u.control.handoff
+    ⟨"orderSuccessor", [boolV sameHost, boolV auto]⟩ = some handoff
+  nextOrder : StartOrderWorkerProgress.JointState
+  order : OrderCreateStep cfg.startOrderParams cfg.startOrderAuth u.board taskID
+    (taskOrder u.control u.startOrder taskID) nextOrder
+  unbound : nextOrder.ord.bgen = 0
+
+def HandoffOrderCreate.apply {cfg u} (x : HandoffOrderCreate cfg u) : UnifiedState :=
+  { u with
+    control := { putOrder u.control x.taskID x.nextOrder with handoff := x.handoff }
+    startOrder := putFocus u.control u.startOrder x.taskID x.nextOrder }
+
+inductive UnboundOrderEnd where
+  | fail | cancel | sweep
+  deriving DecidableEq
+
+def UnboundOrderEnd.matches (kind : UnboundOrderEnd) (pm : Params)
+    (s t : StartOrderWorkerProgress.JointState) : Prop :=
+  match kind with
+  | .fail =>
+      s.workerPendingOutcome = true ∧ s.workerOutcomeQueued = true ∧
+      t = { s with
+        ord := t.ord, workerPendingOutcome := false, workerOutcomeQueued := false,
+        workerOutcomeDue := false } ∧
+      step StartOrder.M pm (StartOrder.enc s.ord) ⟨"fail", [boolV true]⟩ = some (StartOrder.enc t.ord)
+  | .cancel =>
+      t = { s with ord := t.ord } ∧
+      step StartOrder.M pm (StartOrder.enc s.ord) ⟨"cancel", []⟩ = some (StartOrder.enc t.ord)
+  | .sweep =>
+      t = { s with ord := t.ord } ∧
+      ((s.orderExpired = true ∧
+          step StartOrder.M pm (StartOrder.enc s.ord) ⟨"expire", [boolV true]⟩ = some (StartOrder.enc t.ord)) ∨
+       (s.hostOnline = false ∧
+          step StartOrder.M pm (StartOrder.enc s.ord) ⟨"hostLost", [boolV true]⟩ = some (StartOrder.enc t.ord)))
+
+structure HandoffOrderRelease (cfg : UnifiedConfig) (u : UnifiedState) where
+  kind : UnboundOrderEnd
+  taskID : Nat
+  isSucc : taskID = u.control.handoffSucc
+  unboundBefore : (taskOrder u.control u.startOrder taskID).ord.bgen = 0
+  nextOrder : StartOrderWorkerProgress.JointState
+  ordStep : StartOrderWorkerProgress.JointStep cfg.startOrderParams cfg.startOrderAuth
+    (taskOrder u.control u.startOrder taskID) nextOrder
+  action : kind.matches cfg.startOrderParams (taskOrder u.control u.startOrder taskID) nextOrder
+  unboundAfter : nextOrder.ord.bgen = 0
+  handoff : State
+  contract : step HandoffContract.M cfg.control.handoff u.control.handoff
+    ⟨"releaseOrder", []⟩ = some handoff
+
+def HandoffOrderRelease.apply {cfg u} (x : HandoffOrderRelease cfg u) : UnifiedState :=
+  { u with
+    control := { putOrder u.control x.taskID x.nextOrder with handoff := x.handoff }
+    startOrder := putFocus u.control u.startOrder x.taskID x.nextOrder }
+
+inductive HandoffClaimRole where
+  | head (graph prereqs binding : Bool)
+  | successor (sameHost auto : Bool)
+  deriving DecidableEq
+
+def HandoffClaimRole.target (c : ControlPlaneState) : HandoffClaimRole → Nat
+  | .head .. => c.handoffPred
+  | .successor .. => c.handoffSucc
+
+def HandoffClaimRole.event : HandoffClaimRole → Event
+  | .head g p b => ⟨"claimHead", [boolV g, boolV p, boolV b]⟩
+  | .successor sh auto => ⟨"claimSuccessor", [boolV sh, boolV auto]⟩
+
+structure HandoffClaimOrder (cfg : UnifiedConfig) (u : UnifiedState) where
+  role : HandoffClaimRole
+  index : Nat
+  before : MemberSlot
+  after : MemberSlot
+  taskID : Nat
+  orderTask : Nat
+  nextOrder : StartOrderWorkerProgress.JointState
+  record : ExecutionRecord
+  handoff : State
+  slot : u.board.members[index]? = some before
+  identity : before.taskID = taskID
+  key : after.taskID = taskID
+  roleMatch : role.target u.control = taskID
+  distinct : u.control.handoffPred ≠ u.control.handoffSucc
+  goal : after.goal = before.goal
+  unmodified : after = { before with claim := after.claim, card := after.card, cardRev := after.cardRev }
+  revision : after.cardRev = before.cardRev + 1
+  valid : SlotInv u.board after
+  card : step CardLifecycle.M Bounds.cardParams (CardLifecycle.enc before.card)
+    ⟨"move", [enumV 2, boolV true]⟩ = some (CardLifecycle.enc after.card)
+  lease : step ServerClaim.M u.board.bounds.claimParams (ServerClaim.enc before.claim)
+    ⟨"claim", [boolV true]⟩ = some (ServerClaim.enc after.claim)
+  orderClaim : step StartOrder.M cfg.startOrderParams
+    (StartOrder.enc (taskOrder u.control u.startOrder orderTask).ord)
+    ⟨"claim", [boolV true, boolV (orderTask == taskID), natV after.claim.gen]⟩ =
+    some (StartOrder.enc nextOrder.ord)
+  order : StartOrderWorkerProgress.JointStep cfg.startOrderParams cfg.startOrderAuth
+    (taskOrder u.control u.startOrder orderTask) nextOrder
+  effect : OrderEffect cfg.control.ledgerParams u.control taskID index before after
+    (taskOrder u.control u.startOrder orderTask) nextOrder record .bind
+  contract : step HandoffContract.M cfg.control.handoff u.control.handoff
+    role.event = some handoff
+
+def HandoffClaimOrder.apply {cfg u} (x : HandoffClaimOrder cfg u) : UnifiedState :=
+  { u with
+    board := { u.board with members := setSlot u.board.members x.index x.after }
+    control := { putOrder u.control x.taskID x.nextOrder with
+      execution := fun k => if k = x.taskID then some x.record else u.control.execution k
+      handoff := x.handoff }
+    startOrder := putFocus u.control u.startOrder x.taskID x.nextOrder }
+
+theorem HandoffClaimOrder.orderTask_eq {cfg u} (x : HandoffClaimOrder cfg u) :
+    x.orderTask = x.taskID := by
+  have h := x.orderClaim
+  rw [StartOrder.step_claim] at h
+  split at h
+  · rename_i ok
+    exact beq_iff_eq.mp ok.2.2.2.2.1
+  · cases h
+
+theorem HandoffClaimOrder.bound_gen {cfg u} (x : HandoffClaimOrder cfg u) :
+    x.nextOrder.ord = ⟨2, x.after.claim.gen⟩ ∧ x.nextOrder.ord.bgen = x.after.claim.gen ∧
+    x.after.claim.gen ≠ 0 := by
+  have h := x.orderClaim
+  rw [StartOrder.step_claim] at h
+  split at h
+  · rename_i ok
+    have eq := StartOrder.enc_inj (Option.some.inj h)
+    exact ⟨eq.symm, by rw [← eq], ok.2.2.2.2.2⟩
+  · cases h
+
+theorem HandoffClaimOrder.preserve {cfg u} (x : HandoffClaimOrder cfg u) (inv : BoardInv u.board) :
+    BoardInv x.apply.board := by
+  refine ⟨?_, ?_⟩
+  · change ((u.board.members.set x.index x.after).map (·.taskID)).Pairwise (· < ·)
+    rw [setSlot_map_eq _ _ x.before x.after (·.taskID) x.slot (x.key.trans x.identity.symm)]
+    exact inv.idsOrdered
+  · intro m hm
+    rcases mem_setSlot_iff hm with rfl | old
+    · exact { x.valid with }
+    · exact { inv.membersValid m old with }
+
 inductive UnifiedStep (cfg : UnifiedConfig) : UnifiedState → UnifiedState → Prop where
   | taskWrite {u : UnifiedState} (x : TaskWrite cfg u)
+      (noHandoff : x.kind ≠ .handoff)
+      (noOpenClaimOrder : x.kind = .claim →
+        (taskOrder u.control u.startOrder x.m.taskID).ord.st ≠ 1 ∧
+        (taskOrder u.control u.startOrder x.m.taskID).ord.st ≠ 2)
       (ready : WritesReady u.control) (settled : ¬OpenBinding (taskOrder u.control u.startOrder x.m.taskID))
       (clear : u.issueSys = none) : UnifiedStep cfg u x.apply
+  | handoffCommit {u : UnifiedState} (x : HandoffCommit cfg u)
+      (ready : WritesReady u.control) (clear : u.issueSys = none) :
+      UnifiedStep cfg u x.apply
+  | handoffReplay {u : UnifiedState} (x : HandoffReplayTxn cfg u)
+      (ready : WritesReady u.control) :
+      UnifiedStep cfg u x.apply
+  | handoffOrderCreate {u : UnifiedState} (x : HandoffOrderCreate cfg u)
+      (ready : WritesReady u.control) :
+      UnifiedStep cfg u x.apply
+  | handoffOrderRelease {u : UnifiedState} (x : HandoffOrderRelease cfg u)
+      (ready : WritesReady u.control) :
+      UnifiedStep cfg u x.apply
+  | handoffClaimOrder {u : UnifiedState} (x : HandoffClaimOrder cfg u)
+      (ready : WritesReady u.control) (clear : u.issueSys = none) :
+      UnifiedStep cfg u x.apply
   | orderTxn {u : UnifiedState} (id : Nat)
       (txn : OrderTxn cfg.control.ledgerParams cfg.startOrderParams cfg.startOrderAuth
         u.board u.control u.startOrder id)
@@ -327,6 +604,7 @@ inductive UnifiedStep (cfg : UnifiedConfig) : UnifiedState → UnifiedState → 
       (hNone : u.issueSys = none) (valid : a.Valid u.board m) (ready : WritesReady u.control) :
       UnifiedStep cfg u { u with board := a.apply m u.board }
   | reorder {u : UnifiedState} (id : Nat)
+      (notSucc : id ≠ u.control.handoffSucc)
       (ok : CanReorder cfg.startOrderParams u.board id (taskOrder u.control u.startOrder id))
       (ready : WritesReady u.control) :
       UnifiedStep cfg u (restartOrder u id)
@@ -336,11 +614,13 @@ inductive UnifiedStep (cfg : UnifiedConfig) : UnifiedState → UnifiedState → 
         (u.control.otherOrders id) next)
       (bound : OrderClaim u.board id (u.control.otherOrders id).claim)
       (atomic : OrderFrame (u.control.otherOrders id) next)
+      (noSuccCreate : (u.control.otherOrders id).ord.st = 0 → next.ord.st = 1 → id ≠ u.control.handoffSucc)
       (ready : WritesReady u.control) :
       UnifiedStep cfg u { u with control := putOrder u.control id next }
   | stepStartOrder {u : UnifiedState} {so' : StartOrderWorkerProgress.JointState}
       (h : StartOrderWorkerProgress.JointStep cfg.startOrderParams cfg.startOrderAuth u.startOrder so')
       (bound : OrderClaim u.board u.control.orderTask u.startOrder.claim) (atomic : OrderWritable u so')
+      (noSuccCreate : u.startOrder.ord.st = 0 → so'.ord.st = 1 → u.control.orderTask ≠ u.control.handoffSucc)
       (ready : WritesReady u.control) :
       UnifiedStep cfg u { u with startOrder := so' }
   | notePosted {u : UnifiedState} (n : NoteInput) (t : WorkerRequestProgress.JointState)

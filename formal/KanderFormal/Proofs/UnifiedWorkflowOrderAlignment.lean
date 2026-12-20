@@ -103,25 +103,75 @@ private theorem preserve_execution {u : UnifiedState} {pm auth r}
       exact ⟨work,identified,held,st,gen⟩
     · unfold a; split <;> simp [ExecutionCommit.updated, changeSlot, undo, x.identity]
 
+private theorem preserve_handoff_commit {cfg : UnifiedConfig} {u : UnifiedState}
+    (x : HandoffCommit cfg u) (h : Aligned u) :
+    Aligned x.apply := by
+  apply preserve_others h x.write.index x.write.m.taskID x.write.m x.write.n x.write.selected rfl rfl
+  · intro j other
+    exact ⟨(read_written_order u.control u.startOrder x.write.m.taskID j x.nextOrder).trans (ite_eq_right other), rfl⟩
+  · have eq : taskOrder x.apply.control x.apply.startOrder x.write.m.taskID = x.nextOrder :=
+      (read_written_order u.control u.startOrder x.write.m.taskID x.write.m.taskID x.nextOrder).trans (ite_eq_left rfl)
+    dsimp only
+    rw [eq]
+    intro active
+    exact (x.orderEffect.not_open active).elim
+
+private theorem preserve_handoff_claim_order {cfg : UnifiedConfig} {u : UnifiedState}
+    (x : HandoffClaimOrder cfg u) (h : Aligned u) :
+    Aligned x.apply := by
+  have oeq := x.orderTask_eq
+  apply preserve_others h x.index x.taskID x.before x.after x.slot x.identity rfl
+  · intro j other
+    exact ⟨(read_written_order u.control u.startOrder x.taskID j x.nextOrder).trans (ite_eq_right other),
+      by simp [HandoffClaimOrder.apply, other]⟩
+  · have eq : taskOrder x.apply.control x.apply.startOrder x.taskID = x.nextOrder :=
+      (read_written_order u.control u.startOrder x.taskID x.taskID x.nextOrder).trans (ite_eq_left rfl)
+    dsimp only
+    rw [eq]
+    intro active
+    obtain ⟨own, facts⟩ := effect_active x.effect active
+    exact ⟨own, x.key, x.record, by simp [HandoffClaimOrder.apply], facts⟩
+
 theorem orders_aligned_step {cfg : UnifiedConfig} {u v : UnifiedState}
     (step : UnifiedStep cfg u v) (h : Aligned u) : Aligned v := by
   cases step with
+  | handoffCommit x => exact preserve_handoff_commit x h
+  | handoffReplay x => exact h
+  | handoffOrderCreate x =>
+    intro j
+    have read : taskOrder x.apply.control x.apply.startOrder j =
+        if j = x.taskID then x.nextOrder else taskOrder u.control u.startOrder j :=
+      read_written_order u.control u.startOrder x.taskID j x.nextOrder
+    rw [read]
+    split
+    · intro active; exact (active.2 x.unbound).elim
+    exact h j
+  | handoffOrderRelease x =>
+    intro j
+    have read : taskOrder x.apply.control x.apply.startOrder j =
+        if j = x.taskID then x.nextOrder else taskOrder u.control u.startOrder j :=
+      read_written_order u.control u.startOrder x.taskID j x.nextOrder
+    rw [read]
+    split
+    · intro active; exact (active.2 x.unboundAfter).elim
+    exact h j
+  | handoffClaimOrder x => exact preserve_handoff_claim_order x h
   | orderTxn _ x => exact preserve_order_txn x h
   | executeTaskWrite _ x => exact preserve_execution x h
   | stepControl change => cases change <;> exact h
-  | stepLinkedOrder id other _ _ frame =>
+  | stepLinkedOrder id other _ _ frame _ _ =>
     refine local_keep (u := u) h rfl rfl ?_
     intro j
     by_cases eq : j = id
     · subst j; simpa [taskOrder, putOrder, other] using frame
     exact .inr (by simp [taskOrder, putOrder, eq])
-  | stepStartOrder _ _ frame =>
+  | stepStartOrder _ _ frame _ _ =>
     refine local_keep (u := u) h rfl rfl ?_
     intro j
     by_cases eq : j = u.control.orderTask
     · simpa [taskOrder, eq, OrderWritable] using frame
     exact .inr (by simp [taskOrder, eq])
-  | reorder id ok =>
+  | reorder id _ ok =>
     intro j
     have read := read_written_order u.control u.startOrder id j (retryState (taskOrder u.control u.startOrder id))
     dsimp only [restartOrder]
@@ -138,7 +188,12 @@ theorem orders_aligned_step {cfg : UnifiedConfig} {u v : UnifiedState}
       refine ⟨{m with delivery := a.result m}, List.mem_of_getElem? (i := a.index) ?_, key, {own with}⟩
       simp [Attestation.apply,setSlot,(List.getElem?_eq_some_iff.mp valid.slot).1]
     exact ⟨b,keep_other valid.slot mem eq _,key,own⟩
-  | taskWrite x _ settled | complete x _ settled =>
+  | taskWrite x _ _ _ settled =>
+    intro id active
+    obtain ⟨⟨m,mem,key,own⟩,recd⟩ := h id active
+    have diff : m ≠ x.m := by intro eq; rw [eq] at key; exact settled (key.symm ▸ active)
+    exact ⟨⟨m,keep_other x.selected mem diff _,key,own⟩,recd⟩
+  | complete x _ settled =>
     intro id active
     obtain ⟨⟨m,mem,key,own⟩,recd⟩ := h id active
     have diff : m ≠ x.m := by intro eq; rw [eq] at key; exact settled (key.symm ▸ active)
