@@ -1,5 +1,9 @@
 # Changelog
 
+## v2.0.0-beta.29 — 2026-12-21
+
+- Performance — `kander check` runs faster on large boards, especially those with historical task groups and review records. The server reuses dependency and review data within each check. For default and `--all` checks, the client reads task summaries for agent status and handoff details. If the host forbids listing tasks, the client requests a snapshot under the existing snapshot permissions. Checks with task IDs still request only those cards.
+
 ## v2.0.0-beta.28 — 2026-12-21
 
 - Reviews — First-stage reviews now focus on the task goal. A must-fix finding names what the change breaks: something the card commits to, a behavior that worked before the change, a new behavior that fails in ordinary use, or an explicit project boundary. A problem that only appears under an adverse condition (an interruption, an I/O failure, a second actor, a timing window, an unusual size, invalid state, or a version mismatch) is a must-fix finding only when the card or a project rules file names that condition for that behavior. Otherwise the reviewer reports it as a low-tier item, and the executing agent adds no handling for it. A card with `RISK` `high` or `critical` states which of these conditions it covers before it moves to `todo`.
