@@ -23,7 +23,7 @@ The review gate checks all selected cards in one read-only `project.sqlite` WAL 
 
 ## Liveness results
 
-After structural validation, the default and `--all` forms read the service task summaries for worker observations and handoff flows. They do not download every card body. A check with task IDs reads a snapshot of those tasks only. Both paths use the server observation time and claim from the same response. They print results in task ID order and report liveness only for standalone `working/` cards. Shared handoff members have flow information instead. The client does not probe terminals during this check.
+After structural validation, the default and `--all` forms read the service task summaries for worker observations and handoff flows. The summaries omit card bodies. If an embedding host forbids the list route, the client requests the original full snapshot under that route’s own authorization. Other list errors propagate. A check with task IDs reads a snapshot of those tasks only. Both paths use the server observation time and claim from the same response. They print results in task ID order and report liveness only for standalone `working/` cards. Shared handoff members have flow information instead. The client does not probe terminals during this check.
 
 | Result | Meaning | Next step |
 | --- | --- | --- |

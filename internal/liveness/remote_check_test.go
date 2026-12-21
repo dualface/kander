@@ -1,7 +1,9 @@
 package liveness
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"path/filepath"
@@ -18,13 +20,20 @@ import (
 	"github.com/dualface/kander/v2/internal/command/commandtest"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/server"
 	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 func TestCheckSummaryAndTargetedSnapshot(t *testing.T) {
 	var snapshots, lists atomic.Int32
-	var refuse atomic.Bool
-	service, p := remoteSubscriptionServiceBehind(t, func(h http.Handler) http.Handler {
+	var refuse, denyList, denySnapshot atomic.Bool
+	hooks := server.Hooks{Authorize: func(_ context.Context, request server.Request) error {
+		if denyList.Load() && request.Pattern == "GET /api/v1/projects/{project}/tasks" || denySnapshot.Load() && strings.HasSuffix(request.Pattern, "/snapshot") {
+			return errors.New("denied")
+		}
+		return nil
+	}}
+	service, p := remoteSubscriptionServiceWithHooks(t, hooks, func(h http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch {
 			case strings.HasSuffix(r.URL.Path, "/snapshot"):
@@ -82,7 +91,8 @@ func TestCheckSummaryAndTargetedSnapshot(t *testing.T) {
 			return commandtest.Run(&cobra.Command{Use: "check", RunE: func(*cobra.Command, []string) error { return command.Exit(RunCheckRemote(tasks, all)) }}, "--json")
 		})
 	}
-	for _, all := range []bool{false, true} {
+	verify := func(all bool) {
+		t.Helper()
 		code, out, stderr := run(all)
 		var report checkReport
 		testassert.Eq(t, code, 0, "%s %s", out, stderr)
@@ -94,6 +104,8 @@ func TestCheckSummaryAndTargetedSnapshot(t *testing.T) {
 			}
 		}
 	}
+	verify(false)
+	verify(true)
 	testassert.Eq(t, snapshots.Load(), int32(0))
 	testassert.Eq(t, lists.Load(), int32(2))
 	code, out, stderr := run(false, ids[1])
@@ -101,9 +113,20 @@ func TestCheckSummaryAndTargetedSnapshot(t *testing.T) {
 	testassert.True(t, strings.Contains(out, ids[1]) && !strings.Contains(out, ids[0]), "%s", out)
 	testassert.Eq(t, snapshots.Load(), int32(1))
 	testassert.Eq(t, lists.Load(), int32(2))
+	denyList.Store(true)
+	verify(false)
+	verify(true)
+	testassert.Eq(t, snapshots.Load(), int32(3))
+	denySnapshot.Store(true)
+	code, out, stderr = run(false)
+	testassert.True(t, code != 0 && !strings.Contains(out, "liveness"), "%d %s %s", code, out, stderr)
+	testassert.Eq(t, snapshots.Load(), int32(4))
+	denyList.Store(false)
+	denySnapshot.Store(false)
 	refuse.Store(true)
 	code, out, stderr = run(false)
 	testassert.True(t, code != 0 && !strings.Contains(out, "liveness"), "%d %s %s", code, out, stderr)
+	testassert.Eq(t, snapshots.Load(), int32(4))
 }
 
 func TestCheckFlowsAndLiveness(t *testing.T) {

@@ -122,12 +122,14 @@ func runRemoteCheck(cfg *config.Config, tasks []string, all bool) int {
 func checkTasks(ctx context.Context, project remote.ProjectService, tasks []string) (api.TaskList, error) {
 	if len(tasks) == 0 {
 		list, err := project.List(ctx, "")
-		if err != nil {
+		if err == nil {
+			list.Tasks = slices.DeleteFunc(list.Tasks, func(t api.TaskSummary) bool { return t.State != "working" && t.Flow == nil })
+			slices.SortFunc(list.Tasks, func(a, b api.TaskSummary) int { return strings.Compare(a.TaskID, b.TaskID) })
+			return list, nil
+		}
+		if !api.IsCode(err, api.CodeForbidden) {
 			return api.TaskList{}, err
 		}
-		list.Tasks = slices.DeleteFunc(list.Tasks, func(t api.TaskSummary) bool { return t.State != "working" && t.Flow == nil })
-		slices.SortFunc(list.Tasks, func(a, b api.TaskSummary) int { return strings.Compare(a.TaskID, b.TaskID) })
-		return list, nil
 	}
 	snapshot, err := project.Snapshot(ctx, api.SnapshotQuery{Tasks: tasks})
 	if err != nil {
