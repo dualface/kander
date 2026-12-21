@@ -113,7 +113,7 @@ func ensureLog(ctx context.Context, s svcinstall.Spec) error {
 	}
 }
 
-func sameServiceLog(a, b string) bool {
+func sameServiceDirectory(a, b string) bool {
 	if a == "" || b == "" {
 		return false
 	}
@@ -121,9 +121,42 @@ func sameServiceLog(a, b string) bool {
 		norm := func(p string) string {
 			return strings.ToLower(path.Clean(strings.ReplaceAll(p, `\`, "/")))
 		}
-		return norm(a) == norm(b)
+		if norm(a) == norm(b) {
+			return true
+		}
+	} else if filepath.Clean(a) == filepath.Clean(b) {
+		return true
 	}
-	return filepath.Clean(a) == filepath.Clean(b)
+	idA, errA := fs.DirectoryIdentity(filepath.Dir(a), a)
+	if errA != nil {
+		return false
+	}
+	idB, errB := fs.DirectoryIdentity(filepath.Dir(b), b)
+	return errB == nil && idA == idB
+}
+
+func sameServiceLog(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	if !svcinstall.ManagerStops() {
+		normA := path.Clean(strings.ReplaceAll(a, `\`, "/"))
+		normB := path.Clean(strings.ReplaceAll(b, `\`, "/"))
+		if strings.EqualFold(normA, normB) {
+			return true
+		}
+		if !strings.EqualFold(path.Base(normA), path.Base(normB)) {
+			return false
+		}
+		return sameServiceDirectory(filepath.Dir(a), filepath.Dir(b))
+	}
+	if filepath.Clean(a) == filepath.Clean(b) {
+		return true
+	}
+	if filepath.Base(a) != filepath.Base(b) {
+		return false
+	}
+	return sameServiceDirectory(filepath.Dir(a), filepath.Dir(b))
 }
 
 func Install(ctx context.Context, kind svcinstall.Kind, server ServerOptions) (InstallResult, error) {
@@ -289,7 +322,13 @@ func placeOf(s svcinstall.Spec) (place, error) {
 }
 
 func (p place) same(o place) bool {
-	return p.kind == o.kind && p.home == o.home && p.target == o.target
+	if p.kind != o.kind || p.target != o.target {
+		return false
+	}
+	if p.home == o.home {
+		return true
+	}
+	return p.home != "" && o.home != "" && sameServiceDirectory(p.home, o.home)
 }
 
 func installPlaces(s svcinstall.Spec, prepared svcinstall.Prepared) ([]place, error) {

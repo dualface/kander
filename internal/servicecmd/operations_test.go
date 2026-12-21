@@ -826,12 +826,15 @@ func TestInstallWindowsSchema1CrossPathEnsureLogFailureKeepsOldProcessesRunning(
 				_ = json.NewEncoder(w).Encode(api.ServerInfo{DataDir: oldData, PID: 777})
 			case "/api/v1/health":
 				_ = json.NewEncoder(w).Encode(api.Health{Ready: true})
-			case "/api/v1/admin/shutdown":
+			case "/api/v1/server/shutdown":
 				stopCalled.Store(true)
-				w.WriteHeader(http.StatusOK)
+				w.WriteHeader(http.StatusAccepted)
 			}
 		}))
 		t.Cleanup(oldSrv.Close)
+		if err := fs.WriteTextAtomic(oldData, filepath.Join(oldData, api.AdminTokenFile), `{"token":"`+strings.Repeat("a", 64)+`"}`, false); err != nil {
+			t.Fatal(err)
+		}
 		oldListen := strings.TrimPrefix(oldSrv.URL, "http://")
 		newProbe, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
