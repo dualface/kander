@@ -431,8 +431,8 @@ func TestInstallWindowsSchema1UpgradeStopsUnmanagedBeforeEnsureLogAndRetriesShar
 	logOpenRetryPoll = 5 * time.Millisecond
 	isSharingViolation = func(err error) bool { return errors.Is(err, errSharing) }
 	openAppendLog = func(root, path string) (*fs.AppendFile, error) {
-		if !unmanagedStopped.Load() {
-			t.Errorf("ensureLog called before unmanaged process stopped")
+		if st, _ := remote.InspectWorker(h.home); st.Run == remote.WorkerRunning {
+			t.Errorf("ensureLog called before unmanaged process released worker.lock")
 			return nil, errSharing
 		}
 		if attempts.Add(1) <= 2 {
@@ -446,6 +446,9 @@ func TestInstallWindowsSchema1UpgradeStopsUnmanagedBeforeEnsureLogAndRetriesShar
 	<-stopped
 	if err != nil {
 		t.Fatalf("upgrade install failed: %v", err)
+	}
+	if !unmanagedStopped.Load() {
+		t.Fatal("unmanaged stop watcher did not observe stop request")
 	}
 	if !result.Changed || !result.Restarted || !strings.Contains(result.Stopped, "4242") {
 		t.Fatalf("upgrade result=%+v", result)
@@ -604,6 +607,9 @@ func TestInstallWindowsSchema1UpgradeAcrossClientHomesStopsOldHomeBeforeEnsureLo
 				defer mu.Unlock()
 				return registered, nil
 			case strings.HasPrefix(line, "schtasks /Create"):
+				if st, _ := remote.InspectWorker(oldHome); st.Run == remote.WorkerRunning {
+					t.Errorf("schtasks /Create called before old schema 1 worker released worker.lock")
+				}
 				data, err := os.ReadFile(args[4])
 				if err != nil {
 					return nil, err
@@ -641,12 +647,9 @@ func TestInstallWindowsSchema1UpgradeAcrossClientHomesStopsOldHomeBeforeEnsureLo
 		}
 	}()
 
-	var ensuredAfterStop atomic.Bool
+	var ensuredLog atomic.Bool
 	openAppendLog = func(root, path string) (*fs.AppendFile, error) {
-		if !oldStopped.Load() {
-			t.Errorf("ensureLog called before old schema 1 worker stopped")
-		}
-		ensuredAfterStop.Store(oldStopped.Load())
+		ensuredLog.Store(true)
 		return fs.OpenAppendFile(root, path)
 	}
 
@@ -656,8 +659,8 @@ func TestInstallWindowsSchema1UpgradeAcrossClientHomesStopsOldHomeBeforeEnsureLo
 	if err != nil {
 		t.Fatalf("cross-home schema 1 upgrade failed: %v", err)
 	}
-	if !oldStopped.Load() || !ensuredAfterStop.Load() || !wroteSchema2.Load() {
-		t.Fatalf("stopped=%v ensuredAfterStop=%v wroteSchema2=%v", oldStopped.Load(), ensuredAfterStop.Load(), wroteSchema2.Load())
+	if !oldStopped.Load() || !ensuredLog.Load() || !wroteSchema2.Load() {
+		t.Fatalf("stopped=%v ensuredLog=%v wroteSchema2=%v", oldStopped.Load(), ensuredLog.Load(), wroteSchema2.Load())
 	}
 	if recheck, err := svcinstall.Prepare(t.Context(), svcinstall.Spec{
 		Kind:       svcinstall.KindWorker,
@@ -701,4 +704,198 @@ func TestInstallSystemdEnsureLogFailureKeepsRunningUnmanagedWorker(t *testing.T)
 	if st, err := remote.InspectWorker(h.home); err != nil || st.Run != remote.WorkerRunning {
 		t.Fatalf("unmanaged worker did not keep lock: st=%+v err=%v", st, err)
 	}
+}
+
+func TestInstallWindowsSchema1CrossPathEnsureLogFailureKeepsOldProcessesRunning(t *testing.T) {
+	t.Run("worker", func(t *testing.T) {
+		oldHome := filepath.Join(t.TempDir(), "old-client")
+		newHome := filepath.Join(t.TempDir(), "new-client")
+		t.Setenv(config.EnvClientHome, newHome)
+		t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))
+		t.Setenv("KANDER_MANAGED", "")
+
+		savedEntry, savedPackaged, savedOpen := globalEntry, packaged, openAppendLog
+		t.Cleanup(func() { globalEntry, packaged, openAppendLog = savedEntry, savedPackaged, savedOpen })
+		packaged = func() bool { return false }
+
+		entry := filepath.Join(t.TempDir(), "kander.exe")
+		if err := os.WriteFile(entry, []byte("binary"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		globalEntry = func() (string, error) { return entry, nil }
+
+		if err := os.MkdirAll(oldHome, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		lockFile, err := fs.OpenLockFile(oldHome, filepath.Join(oldHome, remote.WorkerLockName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		lock, taken, err := fs.TryLockExclusive(lockFile)
+		if err != nil || !taken {
+			_ = lockFile.Close()
+			t.Fatalf("worker.lock: %v %v", taken, err)
+		}
+		t.Cleanup(func() {
+			_ = lock.Unlock()
+			_ = lockFile.Close()
+		})
+		if err := remote.WriteWorkerRecord(oldHome, remote.WorkerRecord{Version: "2.0.0-beta.30", PID: 4242, Executable: entry, Managed: false}); err != nil {
+			t.Fatal(err)
+		}
+
+		legacyMarker, err := json.Marshal(struct {
+			Schema int `json:"schema"`
+			svcinstall.Spec
+		}{
+			Schema: 1,
+			Spec: svcinstall.Spec{
+				Kind:       svcinstall.KindWorker,
+				Executable: entry,
+				Args:       remote.WorkerArguments(),
+				ClientHome: oldHome,
+				WorkDir:    oldHome,
+				LogPath:    filepath.Join(oldHome, "worker.log"),
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		registered := []byte("<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n<Task><RegistrationInfo><Description>Kander worker. kander-service: " + string(legacyMarker) + "</Description></RegistrationInfo></Task>\n")
+		var mutated atomic.Bool
+		svcinstall.UseForTest(t, svcinstall.TestPlatform{
+			GOOS: "windows",
+			User: `HOST\alice`,
+			Temp: t.TempDir(),
+			Run: func(_ context.Context, name string, args ...string) ([]byte, error) {
+				line := strings.Join(append([]string{name}, args...), " ")
+				if strings.HasPrefix(line, "schtasks /Query /TN kander-worker /XML") {
+					return registered, nil
+				}
+				if strings.HasPrefix(line, "schtasks /Create") || strings.HasPrefix(line, "schtasks /Run") {
+					mutated.Store(true)
+				}
+				return nil, nil
+			},
+		})
+
+		errPerm := errors.New("access denied")
+		openAppendLog = func(string, string) (*fs.AppendFile, error) {
+			return nil, errPerm
+		}
+
+		_, err = Install(t.Context(), svcinstall.KindWorker, ServerOptions{})
+		if !errors.Is(err, errPerm) {
+			t.Fatalf("err=%v want %v", err, errPerm)
+		}
+		if mutated.Load() {
+			t.Fatal("task was mutated despite ensureLog failure")
+		}
+		if _, found, readErr := remote.ReadWorkerStopRequest(oldHome); readErr != nil || found {
+			t.Fatalf("old worker received stop request: found=%v err=%v", found, readErr)
+		}
+		if st, err := remote.InspectWorker(oldHome); err != nil || st.Run != remote.WorkerRunning {
+			t.Fatalf("old worker did not stay running: st=%+v err=%v", st, err)
+		}
+	})
+
+	t.Run("server", func(t *testing.T) {
+		oldData := filepath.Join(t.TempDir(), "old-data")
+		newData := filepath.Join(t.TempDir(), "new-data")
+		if err := os.MkdirAll(oldData, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv(config.EnvClientHome, filepath.Join(t.TempDir(), "client"))
+		t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))
+		t.Setenv("KANDER_MANAGED", "")
+
+		savedEntry, savedPackaged, savedOpen := globalEntry, packaged, openAppendLog
+		t.Cleanup(func() { globalEntry, packaged, openAppendLog = savedEntry, savedPackaged, savedOpen })
+		packaged = func() bool { return false }
+
+		entry := filepath.Join(t.TempDir(), "kander.exe")
+		if err := os.WriteFile(entry, []byte("binary"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		globalEntry = func() (string, error) { return entry, nil }
+
+		var stopCalled atomic.Bool
+		oldSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			switch req.URL.Path {
+			case "/api/v1/server":
+				_ = json.NewEncoder(w).Encode(api.ServerInfo{DataDir: oldData, PID: 777})
+			case "/api/v1/health":
+				_ = json.NewEncoder(w).Encode(api.Health{Ready: true})
+			case "/api/v1/admin/shutdown":
+				stopCalled.Store(true)
+				w.WriteHeader(http.StatusOK)
+			}
+		}))
+		t.Cleanup(oldSrv.Close)
+		oldListen := strings.TrimPrefix(oldSrv.URL, "http://")
+		newProbe, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		newListen := newProbe.Addr().String()
+		_ = newProbe.Close()
+
+		record, _ := json.Marshal(servicectl.ListenRecord{Listen: oldListen, PID: 777, Managed: false})
+		if err := os.WriteFile(filepath.Join(oldData, servicectl.ListenRecordName), record, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		legacyMarker, err := json.Marshal(struct {
+			Schema int `json:"schema"`
+			svcinstall.Spec
+		}{
+			Schema: 1,
+			Spec: svcinstall.Spec{
+				Kind:       svcinstall.KindServer,
+				Executable: entry,
+				Args:       servicectl.ServerStartArguments(oldData, servicectl.StartOptions{Listen: oldListen, TTL: api.DefaultTTL, Renew: api.DefaultRenewInterval}),
+				WorkDir:    oldData,
+				LogPath:    filepath.Join(oldData, "server.log"),
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		registered := []byte("<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n<Task><RegistrationInfo><Description>Kander server. kander-service: " + string(legacyMarker) + "</Description></RegistrationInfo></Task>\n")
+		var mutated atomic.Bool
+		svcinstall.UseForTest(t, svcinstall.TestPlatform{
+			GOOS: "windows",
+			User: `HOST\alice`,
+			Temp: t.TempDir(),
+			Run: func(_ context.Context, name string, args ...string) ([]byte, error) {
+				line := strings.Join(append([]string{name}, args...), " ")
+				if strings.HasPrefix(line, "schtasks /Query /TN kander-server /XML") {
+					return registered, nil
+				}
+				if strings.HasPrefix(line, "schtasks /Create") || strings.HasPrefix(line, "schtasks /Run") {
+					mutated.Store(true)
+				}
+				return nil, nil
+			},
+		})
+
+		errPerm := errors.New("access denied")
+		openAppendLog = func(string, string) (*fs.AppendFile, error) {
+			return nil, errPerm
+		}
+
+		_, err = Install(t.Context(), svcinstall.KindServer, ServerOptions{Listen: newListen, DataDir: newData, TTL: api.DefaultTTL, Renew: api.DefaultRenewInterval})
+		if !errors.Is(err, errPerm) {
+			t.Fatalf("err=%v want %v", err, errPerm)
+		}
+		if stopCalled.Load() {
+			t.Fatal("old server received shutdown request despite ensureLog failure")
+		}
+		if mutated.Load() {
+			t.Fatal("server task was mutated despite ensureLog failure")
+		}
+		if info, err := servicectl.Info(t.Context(), oldSrv.URL); err != nil || info.PID != 777 {
+			t.Fatalf("old server did not stay reachable: info=%+v err=%v", info, err)
+		}
+	})
 }

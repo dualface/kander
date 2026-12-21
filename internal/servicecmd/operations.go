@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/dualface/kander/v2/api"
@@ -111,6 +113,19 @@ func ensureLog(ctx context.Context, s svcinstall.Spec) error {
 	}
 }
 
+func sameServiceLog(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	if !svcinstall.ManagerStops() {
+		norm := func(p string) string {
+			return strings.ToLower(path.Clean(strings.ReplaceAll(p, `\`, "/")))
+		}
+		return norm(a) == norm(b)
+	}
+	return filepath.Clean(a) == filepath.Clean(b)
+}
+
 func Install(ctx context.Context, kind svcinstall.Kind, server ServerOptions) (InstallResult, error) {
 	if err := svcinstall.Available(ctx); err != nil {
 		return InstallResult{}, err
@@ -125,7 +140,7 @@ func Install(ctx context.Context, kind svcinstall.Kind, server ServerOptions) (I
 	}
 	result := InstallResult{Service: string(kind), Manager: svcinstall.Manager(), Location: prepared.Location,
 		Executable: s.Executable, Args: s.Args, ClientHome: s.ClientHome, Changed: prepared.Changed}
-	deferEnsureLogForUpgrade := !svcinstall.ManagerStops() && prepared.Found && prepared.Changed
+	deferEnsureLogForUpgrade := !svcinstall.ManagerStops() && prepared.Found && prepared.Changed && sameServiceLog(prepared.Previous.LogPath, s.LogPath)
 	if !deferEnsureLogForUpgrade {
 		if err := ensureLog(ctx, s); err != nil {
 			return result, err
