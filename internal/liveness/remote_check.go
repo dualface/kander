@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -111,22 +112,46 @@ func runRemoteCheck(cfg *config.Config, tasks []string, all bool) int {
 	for _, line := range result.Diagnostics {
 		command.Notify("check_diagnostic", line)
 	}
-	query := api.SnapshotQuery{}
-	if len(tasks) > 0 {
-		query.Tasks = tasks
-	}
-	snapshot, err := service.Project.Snapshot(ctx, query)
+	list, err := checkTasks(ctx, service.Project, tasks)
 	if err != nil {
 		return command.Fail(err)
+	}
+	return printCheckReport(result, list)
+}
+
+func checkTasks(ctx context.Context, project remote.ProjectService, tasks []string) (api.TaskList, error) {
+	if len(tasks) == 0 {
+		list, err := project.List(ctx, "")
+		if err != nil {
+			return api.TaskList{}, err
+		}
+		list.Tasks = slices.DeleteFunc(list.Tasks, func(t api.TaskSummary) bool { return t.State != "working" && t.Flow == nil })
+		slices.SortFunc(list.Tasks, func(a, b api.TaskSummary) int { return strings.Compare(a.TaskID, b.TaskID) })
+		return list, nil
+	}
+	snapshot, err := project.Snapshot(ctx, api.SnapshotQuery{Tasks: tasks})
+	if err != nil {
+		return api.TaskList{}, err
 	}
 	scanned, err := board.RestoreView(snapshot.View)
 	if err != nil {
-		return command.Fail(err)
+		return api.TaskList{}, err
 	}
-	facts := subscriptionFacts{scanned: scanned, claims: snapshot.Claims, observedAt: time.Now().UTC(), serverNow: snapshot.ObservedAt}
-	report := checkReport{Flows: snapshot.Flows, ExitCode: result.Code, Output: result.Output, Liveness: []livenessEntry{}}
+	list := api.TaskList{ObservedAt: snapshot.ObservedAt}
 	for _, card := range snapshot.View.Cards {
-		if f := snapshot.Flows[card.TaskID]; f != nil {
+		id := card.TaskID
+		text, _ := scanned.Document(id)
+		list.Tasks = append(list.Tasks, api.TaskSummary{TaskID: id, State: card.State, Owner: board.MetadataFrom(text, board.FieldOwner), Flow: snapshot.Flows[id], Claim: snapshot.Claims[id]})
+	}
+	return list, nil
+}
+
+func printCheckReport(result api.CheckResult, list api.TaskList) int {
+	observedAt := time.Now().UTC()
+	report := checkReport{Flows: map[string]*api.TaskFlow{}, ExitCode: result.Code, Output: result.Output, Liveness: []livenessEntry{}}
+	for _, card := range list.Tasks {
+		if f := card.Flow; f != nil {
+			report.Flows[card.TaskID] = f
 			if !command.JSON() {
 				fmt.Printf("%s\t%s\n", card.TaskID, remote.FlowText(f))
 			}
@@ -137,7 +162,7 @@ func runRemoteCheck(cfg *config.Config, tasks []string, all bool) int {
 		if card.State != "working" {
 			continue
 		}
-		observation := remoteObservation(card.TaskID, facts)
+		observation := claimObservation(card.TaskID, card.Owner, card.Claim, list.ObservedAt, observedAt)
 		if command.JSON() {
 			report.Liveness = append(report.Liveness, livenessEntry{
 				TaskID: observation.TaskID, Agent: observation.Agent, Status: observation.Status, Channel: observation.Channel,

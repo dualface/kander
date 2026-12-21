@@ -23,7 +23,7 @@ The review gate checks all selected cards in one read-only `project.sqlite` WAL 
 
 ## Liveness results
 
-The no-mode form probes `working/` cards and prints one line per card with its status and reason. `internal/liveness` classifies the card; `kander subscribe` reuses the same classifier and result set.
+After structural validation, the default and `--all` forms read the service task summaries for worker observations and handoff flows. They do not download every card body. A check with task IDs reads a snapshot of those tasks only. Both paths use the server observation time and claim from the same response. They print results in task ID order and report liveness only for standalone `working/` cards. Shared handoff members have flow information instead. The client does not probe terminals during this check.
 
 | Result | Meaning | Next step |
 | --- | --- | --- |

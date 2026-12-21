@@ -38,8 +38,14 @@ func (s *subscription) readRemote(ctx context.Context) (subscriptionFacts, error
 func remoteObservation(id string, facts subscriptionFacts) Report {
 	text, _ := facts.scanned.Document(id)
 	entry := facts.scanned.Entries[id]
-	result := Report{TaskID: id, Agent: board.MetadataFrom(text, board.FieldOwner), Status: Unknown, Channel: "server", ObservedAt: facts.observedAt, Identity: identityFrom(entry, text), RuntimeState: "unknown", Detail: t("liveness.subscription_observation_pending")}
-	agent := remote.ClaimAgent(facts.claims[id], facts.serverNow, facts.observedAt)
+	result := claimObservation(id, board.MetadataFrom(text, board.FieldOwner), facts.claims[id], facts.serverNow, facts.observedAt)
+	result.Identity = identityFrom(entry, text)
+	return result
+}
+
+func claimObservation(id, owner string, claim *api.ClaimView, serverNow, observedAt time.Time) Report {
+	result := Report{TaskID: id, Agent: owner, Channel: "server"}
+	agent := remote.ClaimAgent(claim, serverNow, observedAt)
 	result.Status, result.RuntimeState, result.Detail, result.ObservationValid = agent.Status, agent.RuntimeState, agent.Reason, agent.Valid
 	result.ObservedAt, _ = time.Parse(time.RFC3339Nano, agent.ObservedAt)
 	return result
