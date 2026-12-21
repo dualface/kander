@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Launch — Worker-run start orders (from scheduled authorizations or `kander start --host` without an explicit `--launcher`) now fall back from `auto` to the host's highest-priority background-ready launcher (such as `tmux-session`) when no enclosing terminal environment is present. Interactive and other non-order starts keep failing unclaimed without falling back to `tmux-session`.
+
 ## v2.0.0-beta.29 — 2026-12-21
 
 - Performance — `kander check` runs faster on large boards, especially those with historical task groups and review records. The server reuses dependency and review data within each check. For default and `--all` checks, the client reads task summaries for agent status and handoff details. If the host forbids listing tasks, the client requests a snapshot under the existing snapshot permissions. Checks with task IDs still request only those cards.

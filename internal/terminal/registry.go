@@ -127,15 +127,34 @@ func AddressFreeBackend() (Backend, bool) {
 	return FindBackend(func(c Capabilities) bool { return c.AgentIdentity && !c.ProgramStatus })
 }
 
-func BackgroundLaunchers(windows bool, getenv func(string) string, lookPath func(string) (string, error)) []string {
-	var names []string
+func backgroundBackends(windows bool, getenv func(string) string, lookPath func(string) (string, error)) []*DeclarativeBackend {
+	var ready []*DeclarativeBackend
 	for _, backend := range Backends() {
 		declarative, ok := backend.(*DeclarativeBackend)
 		if !ok || !declarative.backgroundReady(windows, getenv, lookPath) {
 			continue
 		}
+		ready = append(ready, declarative)
+	}
+	return ready
+}
+
+func BackgroundLaunchers(windows bool, getenv func(string) string, lookPath func(string) (string, error)) []string {
+	var names []string
+	for _, backend := range backgroundBackends(windows, getenv, lookPath) {
 		names = append(names, backend.Name())
 	}
 	slices.Sort(names)
 	return names
+}
+
+func ResolveBackground(windows bool, getenv func(string) string, lookPath func(string) (string, error)) (Backend, bool) {
+	ready := backgroundBackends(windows, getenv, lookPath)
+	if len(ready) == 0 {
+		return nil, false
+	}
+	slices.SortFunc(ready, func(a, b *DeclarativeBackend) int {
+		return cmp.Or(cmp.Compare(autoPriority(b), autoPriority(a)), cmp.Compare(a.Name(), b.Name()))
+	})
+	return ready[0], true
 }

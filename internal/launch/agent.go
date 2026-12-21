@@ -16,7 +16,11 @@ import (
 )
 
 func prepareAgentLaunch(launcher, projectDir, verb, agent string, cfg *config.Config, warn func(string), check func(LaunchPlan) error) (LaunchPlan, *process.AgentProgram, error) {
-	plan, err := prepareLaunch(launcher, projectDir, verb)
+	return prepareAgentLaunchFor(launcher, projectDir, verb, agent, cfg, warn, check, false)
+}
+
+func prepareAgentLaunchFor(launcher, projectDir, verb, agent string, cfg *config.Config, warn func(string), check func(LaunchPlan) error, allowBackground bool) (LaunchPlan, *process.AgentProgram, error) {
+	plan, err := prepareLaunchFor(launcher, projectDir, verb, allowBackground)
 	if err != nil {
 		return LaunchPlan{}, nil, err
 	}

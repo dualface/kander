@@ -213,7 +213,7 @@ func sessionLauncher(cfg *config.Config, launcherOverride string) (string, error
 	if !config.ValidLauncherName(launcher) {
 		return "", launchError("launch.unknown_launcher", launcher)
 	}
-	return resolveStartLauncher(launcher)
+	return resolveStartLauncher(launcher, false)
 }
 
 func validateTriageEvidence(request issue.TriageLaunch) error {

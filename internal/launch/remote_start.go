@@ -249,7 +249,7 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		launcher = cfg.Launcher
 	}
 	warn := func(message string) { result.Warnings = append(result.Warnings, message) }
-	plan, program, err := prepareAgentLaunch(launcher, projectDir, verb, agentName, cfg, warn, nil)
+	plan, program, err := prepareAgentLaunchFor(launcher, projectDir, verb, agentName, cfg, warn, nil, input.StartOrder != "")
 	if err != nil {
 		return result, err
 	}
@@ -544,7 +544,7 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		if workspaceErr == nil {
 			launchDir = workspace.Path
 			credential.Worktree, credential.Branch, credential.BaseCommit = workspace.Path, workspace.Branch, workspace.Base
-			plan, workspaceErr = prepareLaunch(launcher, projectDir, verb)
+			plan, workspaceErr = prepareLaunch(plan.Launcher, projectDir, verb)
 		}
 		if workspaceErr == nil {
 			workspaceErr = applyAgentDelivery(&plan, cfg, agentName)
@@ -880,7 +880,7 @@ func PreviewRemoteStartWithOptions(ctx context.Context, session *remote.Session,
 	if launcherName == "" {
 		launcherName = cfg.Launcher
 	}
-	launcher, err := resolveStartLauncher(launcherName)
+	launcher, err := resolveStartLauncher(launcherName, false)
 	if err != nil {
 		return StartPreview{}, err
 	}

@@ -85,7 +85,7 @@ func localPreviewStart(root, taskID string) (preview StartPreview, err error) {
 	if err != nil {
 		return StartPreview{}, err
 	}
-	launcher, err := resolveStartLauncher(cfg.Launcher)
+	launcher, err := resolveStartLauncher(cfg.Launcher, false)
 	if err != nil {
 		return StartPreview{}, err
 	}
