@@ -71,6 +71,7 @@ func builtinHooks() []builtinHook {
 		{"herdr-socket-session", herdr.ReportSession},
 		{"herdr-socket-focus", herdr.FocusPane},
 		{"herdr-core-place-tab", herdrcore.PlaceTab},
+		{"herdr-core-background-ready", herdrcore.BackgroundReady},
 	}
 }
 

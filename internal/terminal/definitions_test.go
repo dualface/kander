@@ -12,8 +12,6 @@ import (
 	"github.com/dualface/kander/v2/internal/testassert"
 )
 
-// isolateDefinitions points the user directories at temporary share
-// directories and starts from the given embedded definitions.
 func isolateDefinitions(t *testing.T, embedded ...*loadedDefinition) (global string) {
 	t.Helper()
 	root := t.TempDir()
@@ -85,13 +83,13 @@ func TestDefinitionSearchPathPrecedence(t *testing.T) {
 	testassert.Eq(t, executableOf(t, "faketerm"), "global-term", "global must replace embedded, binary")
 	reports := DefinitionReports()
 	testassert.False(t, len(reports) != 1 || reports[0].Path != globalPath || !reports[0].Active, "reports=%+v", reports)
-	testassert.NoErr(t, // A corrupt global file is reported and the embedded definition stays.
+	testassert.NoErr(t,
 		os.WriteFile(globalPath, []byte(`{"schema_version": 1,`), 0o644))
 	ReloadDefinitions()
 	testassert.Eq(t, executableOf(t, "faketerm"), "embedded-term", "corrupt global file must fall back, binary")
 	reports = DefinitionReports()
 	testassert.False(t, len(reports) != 1 || reports[0].Err == nil || !strings.Contains(reports[0].Err.Error(), globalPath), "reports=%+v", reports)
-	testassert.NoErr(t, // Removing the file restores the embedded definition.
+	testassert.NoErr(t,
 		os.Remove(globalPath))
 	ReloadDefinitions()
 	if got := executableOf(t, "faketerm"); got != "embedded-term" || len(DefinitionReports()) != 0 {
@@ -186,8 +184,6 @@ func TestFixtureDefinitionIsValid(t *testing.T) {
 	testassert.NoErr(t, testassert.ErrOf(DecodeDefinition("/share/terminals/faketerm.json", []byte(fixtureDefinition))))
 }
 
-// Each case changes one thing of the valid fixture; the error must name the
-// file and locate the problem by operation, step and field.
 func TestDefinitionValidationRejects(t *testing.T) {
 	resetLanguage(t)
 	RegisterHook("validate-test-hook", func(context.Context, HookCall) HookResult { return HookResult{Status: HookOK} })
@@ -278,7 +274,7 @@ func TestDefinitionValidationRejects(t *testing.T) {
 			firstStep(r, "create_container")["argv"] = []any{"sh", "-c", "tab {title} && {cwd}"}
 		}, []string{"field argv[2]", "{title} must be the whole template"}},
 		{"unknown hook point", func(r map[string]any) { r["hooks"] = map[string]any{"attach": "validate-test-hook"} }, []string{"field hooks.attach", "unknown mount point"}},
-		{"focus operation is not a mount point", func(r map[string]any) { r["hooks"] = map[string]any{"focus": "validate-test-hook"} }, []string{"field hooks.focus", "unknown mount point (report_session, focus_pane, place_container)"}},
+		{"focus operation is not a mount point", func(r map[string]any) { r["hooks"] = map[string]any{"focus": "validate-test-hook"} }, []string{"field hooks.focus", "unknown mount point (report_session, focus_pane, place_container, background_ready)"}},
 		{"rows split", func(r map[string]any) { object(r, "ops", "reverse_lookup", "rows")["split"] = "json" }, []string{"field rows.split", "json_array:<dotted.path>"}},
 		{"topology row result field", func(r map[string]any) {
 			object(r, "ops", "topology")["rows"] = map[string]any{"from": "topo", "fields": map[string]any{"pane": "raw"}, "match": "prev_ok", "result": map[string]any{"session": "{row.pane}", "pane": "{row.pane}"}}

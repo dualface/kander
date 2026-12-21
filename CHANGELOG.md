@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Worker & Terminal Backends — `kander worker` now dynamically probes live background terminal backends (`terminal.LiveBackgroundLaunchers`) on every heartbeat and reports them to `kander server` without requiring a manual `kander doctor` scan. `herdr-core` now declares `"background": true` with the non-starting `background_ready` hook (`herdr-core-background-ready`, checking the Unix socket on POSIX and `hc server status --json` on Windows), prioritizing a running `herdr-core` (priority 250) over `tmux-session` (priority 0) for background `auto` resolution while falling back cleanly when stopped. Background `herdr-core` launches on POSIX also forward `KANDER_CLIENT_HOME` and automatically place new tabs into the unique Herdr App space matching the project main worktree when `HC_TERMINAL_ID` is absent.
 - Windows services — Scheduled tasks (`\kander-worker` and `\kander-server`) now invoke Kander's internal hidden service runner directly through `conhost.exe --headless` instead of `cmd.exe >> ... 2>&1`, preserving exact `KANDER_MANAGED=1` and `KANDER_CLIENT_HOME` values (including paths with spaces, `&`, and `%`) and opening `worker.log` / `server.log` with shared write access so `kander doctor`, `kander service install`, and log trimming no longer hit `ERROR_SHARING_VIOLATION`. Existing Windows `schema: 1` tasks are detected automatically on upgrade, stopping legacy unmanaged processes before opening the log and rewriting to `schema: 2`.
 
 ## v2.0.0-beta.30 — 2026-12-21

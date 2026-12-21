@@ -3,8 +3,10 @@ package launch
 import (
 	"encoding/json"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -15,6 +17,7 @@ import (
 	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/terminal"
+	"github.com/dualface/kander/v2/internal/terminal/terminaltest"
 	"github.com/dualface/kander/v2/internal/testassert"
 )
 
@@ -23,6 +26,7 @@ func clearAutoLauncherEnv(t *testing.T) {
 	for _, key := range []string{"HC_TERMINAL_ID", "HERDR_ENV", "HERDR_WORKSPACE_ID", "HERDR_SOCKET_PATH", "LUVUS_ENV", "LUVUS_PANE_ID", "TMUX", "TMUX_PANE"} {
 		t.Setenv(key, "")
 	}
+	t.Setenv("HC_SOCKET", filepath.Join(t.TempDir(), "absent-hc.sock"))
 }
 
 func TestWorkerAutoLauncherFallback(t *testing.T) {
@@ -242,5 +246,81 @@ func TestResolveStartLauncherEnvironmentAndPlatform(t *testing.T) {
 
 		_, err = resolveStartLauncher(terminal.Auto, true)
 		testassert.ErrContains(t, err, config.Text("launch.auto_cannot_be_resolved_only_herdr_on_windows"))
+	})
+
+	t.Run("posix worker auto prefers live herdr-core over tmux-session and falls back when down", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("unix socket probe is POSIX-only")
+		}
+		runtimeWindows = func() bool { return false }
+		clearAutoLauncherEnv(t)
+
+		dir, err := os.MkdirTemp("", "hc-*")
+		testassert.NoErr(t, err)
+		t.Cleanup(func() { _ = os.RemoveAll(dir) })
+		sock := filepath.Join(dir, "c.sock")
+		listener, err := net.Listen("unix", sock)
+		testassert.NoErr(t, err)
+		t.Cleanup(func() { _ = listener.Close() })
+		go func() {
+			for {
+				conn, err := listener.Accept()
+				if err != nil {
+					return
+				}
+				_ = conn.Close()
+			}
+		}()
+
+		lookPath = func(name string) (string, error) {
+			if name == "hc" || name == "tmux" {
+				return "/usr/bin/" + name, nil
+			}
+			return "", errors.New("not found")
+		}
+
+		process.SetBaseEnvironment([]string{"HC_SOCKET=" + sock})
+		got, err := resolveStartLauncher(terminal.Auto, true)
+		testassert.NoErr(t, err)
+		testassert.Eq(t, got, "herdr-core")
+
+		process.SetBaseEnvironment([]string{"HC_SOCKET=" + filepath.Join(t.TempDir(), "missing.sock")})
+		got, err = resolveStartLauncher(terminal.Auto, true)
+		testassert.NoErr(t, err)
+		testassert.Eq(t, got, "tmux-session")
+	})
+
+	t.Run("windows worker auto selects live herdr-core via hc server status and fails when down", func(t *testing.T) {
+		runtimeWindows = func() bool { return true }
+		clearAutoLauncherEnv(t)
+		process.SetBaseEnvironment(nil)
+
+		fakeLive := terminaltest.New(t, terminaltest.Reply{
+			Args:   []string{"server", "status", "--json"},
+			Stdout: `{"pid":42,"version":"0.1.21"}`,
+		})
+		lookPath = func(name string) (string, error) {
+			if name == "hc" {
+				return fakeLive.Program, nil
+			}
+			return "", errors.New("not found")
+		}
+		got, err := resolveStartLauncher(terminal.Auto, true)
+		testassert.NoErr(t, err)
+		testassert.Eq(t, got, "herdr-core")
+
+		fakeDown := terminaltest.New(t, terminaltest.Reply{
+			Args:   []string{"server", "status", "--json"},
+			Code:   5,
+			Stderr: `{"error":{"kind":"unavailable","message":"no core"}}`,
+		})
+		lookPath = func(name string) (string, error) {
+			if name == "hc" {
+				return fakeDown.Program, nil
+			}
+			return "", errors.New("not found")
+		}
+		_, err = resolveStartLauncher(terminal.Auto, true)
+		testassert.ErrContains(t, err, config.Text("launch.auto_cannot_be_resolved_not_in_herdr_on_windows"))
 	})
 }

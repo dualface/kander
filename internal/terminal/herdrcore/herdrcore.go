@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 	"unicode"
@@ -33,20 +35,33 @@ const (
 )
 
 var (
-	idPattern     = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
-	errTabMissing = errors.New("herdrcore: the new tab did not appear in the layout")
-	errConflict   = errors.New("herdrcore: the layout document changed")
+	idPattern      = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+	errTabMissing  = errors.New("herdrcore: the new tab did not appear in the layout")
+	errConflict    = errors.New("herdrcore: the layout document changed")
+	errDocNotFound = errors.New("herdrcore: layout document not found")
 )
 
 func PlaceTab(ctx context.Context, call terminal.HookCall) terminal.HookResult {
-	callerID := strings.TrimSpace(call.Getenv("HC_TERMINAL_ID"))
-	if callerID == "" {
+	callerID := ""
+	if call.Getenv != nil {
+		callerID = strings.TrimSpace(call.Getenv("HC_TERMINAL_ID"))
+	}
+	project := strings.TrimSpace(call.Values["project"])
+	if callerID == "" && project == "" {
 		return terminal.HookResult{Status: terminal.HookOK}
 	}
 	ctx, cancel := context.WithTimeout(ctx, totalBudget)
 	defer cancel()
 	h := hc{conn: call.Conn}
-	space, err := h.callerSpace(ctx, callerID)
+	var (
+		space string
+		err   error
+	)
+	if callerID != "" {
+		space, err = h.callerSpace(ctx, callerID)
+	} else {
+		space, err = h.projectSpace(ctx, project, call.Values["pane"])
+	}
 	if err != nil {
 		return degraded("herdr_core.place_failed", probe.FailureDetail(err))
 	}
@@ -123,6 +138,144 @@ func (h hc) callerSpace(ctx context.Context, callerID string) (string, error) {
 	return space, nil
 }
 
+type listedTerminal struct {
+	Address    string `json:"address"`
+	State      string `json:"state"`
+	CWD        string `json:"cwd"`
+	Foreground *struct {
+		CWD string `json:"cwd"`
+	} `json:"foreground"`
+	Labels map[string]any `json:"labels"`
+}
+
+func (h hc) projectSpace(ctx context.Context, project, selfPane string) (string, error) {
+	raw, err := h.rpc(ctx, "terminal.list", map[string]any{})
+	if err != nil {
+		return "", err
+	}
+	var listed struct {
+		Terminals []listedTerminal `json:"terminals"`
+	}
+	if err := json.Unmarshal(raw, &listed); err != nil {
+		return "", fmt.Errorf("terminal.list: %w", err)
+	}
+	foldCase := runtime.GOOS == "windows"
+	projectForms := pathForms(project)
+	spaces := map[string]struct{}{}
+	for _, term := range listed.Terminals {
+		if term.Address == selfPane || strings.Contains(term.Address, "/") || term.State != "live" {
+			continue
+		}
+		space, _ := term.Labels[spaceLabel].(string)
+		if !idPattern.MatchString(space) {
+			continue
+		}
+		cwd := ""
+		if term.Foreground != nil {
+			cwd = strings.TrimSpace(term.Foreground.CWD)
+		}
+		if cwd == "" {
+			cwd = strings.TrimSpace(term.CWD)
+		}
+		if cwd == "" {
+			continue
+		}
+		if pathWithinAny(pathForms(cwd), projectForms, foldCase) {
+			spaces[space] = struct{}{}
+		}
+	}
+	if len(spaces) == 1 {
+		for space := range spaces {
+			return space, nil
+		}
+	}
+	if len(spaces) > 1 {
+		return "", nil
+	}
+	doc, _, err := h.getLayout(ctx)
+	if err != nil {
+		if errors.Is(err, errDocNotFound) {
+			return "", nil
+		}
+		return "", err
+	}
+	return layoutSpaceForProject(doc, projectForms, foldCase), nil
+}
+
+func pathForms(raw string) []string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	cleaned := filepath.Clean(trimmed)
+	if cleaned == "" || cleaned == "." {
+		return nil
+	}
+	forms := []string{cleaned}
+	if resolved, err := filepath.EvalSymlinks(cleaned); err == nil {
+		resolved = filepath.Clean(resolved)
+		if resolved != cleaned {
+			forms = append(forms, resolved)
+		}
+	}
+	return forms
+}
+
+func samePathAny(aForms, bForms []string, foldCase bool) bool {
+	for _, a := range aForms {
+		for _, b := range bForms {
+			if a == b || (foldCase && strings.EqualFold(a, b)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func pathWithinAny(candidateForms, projectForms []string, foldCase bool) bool {
+	prefix := ".." + string(filepath.Separator)
+	for _, candidate := range candidateForms {
+		for _, project := range projectForms {
+			c, p := candidate, project
+			if foldCase {
+				c, p = strings.ToLower(c), strings.ToLower(p)
+			}
+			rel, err := filepath.Rel(p, c)
+			if err != nil {
+				continue
+			}
+			if rel == "." || (rel != ".." && !strings.HasPrefix(rel, prefix) && !filepath.IsAbs(rel)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func layoutSpaceForProject(doc any, projectForms []string, foldCase bool) string {
+	root, _ := doc.(map[string]any)
+	spaces, _ := root["spaces"].([]any)
+	matched := map[string]struct{}{}
+	for _, entry := range spaces {
+		spaceEntry, _ := entry.(map[string]any)
+		id, _ := spaceEntry["id"].(string)
+		folder, _ := spaceEntry["folder"].(string)
+		if !idPattern.MatchString(id) || strings.TrimSpace(folder) == "" {
+			continue
+		}
+		if samePathAny(pathForms(folder), projectForms, foldCase) {
+			matched[id] = struct{}{}
+		}
+	}
+	if len(matched) != 1 {
+		return ""
+	}
+	for id := range matched {
+		return id
+	}
+	return ""
+}
+
 func (h hc) run(ctx context.Context, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, callBudget)
 	defer cancel()
@@ -172,6 +325,9 @@ func (h hc) rpc(ctx context.Context, method string, params any) (json.RawMessage
 		if response.Error != nil {
 			if response.Error.Data.Kind == "conflict" {
 				return nil, errConflict
+			}
+			if response.Error.Data.Kind == "not_found" {
+				return nil, errDocNotFound
 			}
 			return nil, fmt.Errorf("%s: %s", method, response.Error.Message)
 		}

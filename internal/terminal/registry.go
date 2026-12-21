@@ -127,34 +127,59 @@ func AddressFreeBackend() (Backend, bool) {
 	return FindBackend(func(c Capabilities) bool { return c.AgentIdentity && !c.ProgramStatus })
 }
 
-func backgroundBackends(windows bool, getenv func(string) string, lookPath func(string) (string, error)) []*DeclarativeBackend {
-	var ready []*DeclarativeBackend
+type backgroundCandidate struct {
+	backend *DeclarativeBackend
+	program string
+}
+
+func backgroundCandidates(windows bool, getenv func(string) string, lookPath func(string) (string, error)) []backgroundCandidate {
+	var ready []backgroundCandidate
 	for _, backend := range Backends() {
 		declarative, ok := backend.(*DeclarativeBackend)
-		if !ok || !declarative.backgroundReady(windows, getenv, lookPath) {
+		if !ok {
 			continue
 		}
-		ready = append(ready, declarative)
+		program, ok := declarative.backgroundExecutable(windows, getenv, lookPath)
+		if !ok {
+			continue
+		}
+		ready = append(ready, backgroundCandidate{backend: declarative, program: program})
 	}
 	return ready
 }
 
 func BackgroundLaunchers(windows bool, getenv func(string) string, lookPath func(string) (string, error)) []string {
 	var names []string
-	for _, backend := range backgroundBackends(windows, getenv, lookPath) {
-		names = append(names, backend.Name())
+	for _, candidate := range backgroundCandidates(windows, getenv, lookPath) {
+		names = append(names, candidate.backend.Name())
+	}
+	slices.Sort(names)
+	return names
+}
+
+func LiveBackgroundLaunchers(windows bool, getenv func(string) string, lookPath func(string) (string, error)) []string {
+	var names []string
+	for _, candidate := range backgroundCandidates(windows, getenv, lookPath) {
+		if candidate.backend.backgroundLiveReady(candidate.program, windows, getenv) {
+			names = append(names, candidate.backend.Name())
+		}
 	}
 	slices.Sort(names)
 	return names
 }
 
 func ResolveBackground(windows bool, getenv func(string) string, lookPath func(string) (string, error)) (Backend, bool) {
-	ready := backgroundBackends(windows, getenv, lookPath)
+	ready := backgroundCandidates(windows, getenv, lookPath)
 	if len(ready) == 0 {
 		return nil, false
 	}
-	slices.SortFunc(ready, func(a, b *DeclarativeBackend) int {
-		return cmp.Or(cmp.Compare(autoPriority(b), autoPriority(a)), cmp.Compare(a.Name(), b.Name()))
+	slices.SortFunc(ready, func(a, b backgroundCandidate) int {
+		return cmp.Or(cmp.Compare(autoPriority(b.backend), autoPriority(a.backend)), cmp.Compare(a.backend.Name(), b.backend.Name()))
 	})
-	return ready[0], true
+	for _, candidate := range ready {
+		if candidate.backend.backgroundLiveReady(candidate.program, windows, getenv) {
+			return candidate.backend, true
+		}
+	}
+	return nil, false
 }

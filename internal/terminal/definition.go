@@ -32,9 +32,10 @@ const (
 )
 
 const (
-	HookPointReportSession  = "report_session"
-	HookPointFocusPane      = "focus_pane"
-	HookPointPlaceContainer = "place_container"
+	HookPointReportSession   = "report_session"
+	HookPointFocusPane       = "focus_pane"
+	HookPointPlaceContainer  = "place_container"
+	HookPointBackgroundReady = "background_ready"
 )
 
 const (

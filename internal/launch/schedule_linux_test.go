@@ -297,7 +297,7 @@ func TestScheduleConcurrentOrdinaryJoin(t *testing.T) {
 	body := strings.Replace(join.Text, "## DISCUSSION\n", "## DISCUSSION\n\n```text\nPREREQUISITES: "+a.TaskID+", "+b.TaskID+"\n```\n", 1)
 	join, err = s.Project.PutDocument(ctx, "", join.TaskID, api.Document{Path: "spec.md", Text: body, ExpectedRevision: join.Revision}, nil)
 	testassert.NoErr(t, err)
-	req.Launcher = "tmux"
+	req.Launcher = "tmux-session"
 	req.Agent = ""
 	real, err := exec.LookPath("tmux")
 	testassert.NoErr(t, err)

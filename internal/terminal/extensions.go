@@ -90,7 +90,7 @@ func (b *DeclarativeBackend) PlaceContainer(conn Conn, address Address, target T
 	result := runHook(context.Background(), hook, HookCall{
 		Launcher: b.launcher, Point: HookPointPlaceContainer, Conn: conn, Getenv: b.getenv,
 		Values: map[string]string{
-			"container": address.Container, "pane": address.Pane, "title": containerTitle(target, label), "label": label,
+			"container": address.Container, "pane": address.Pane, "title": containerTitle(target, label), "label": label, "project": target.Project,
 		},
 	})
 	switch result.Status {

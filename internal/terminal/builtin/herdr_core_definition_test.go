@@ -31,16 +31,18 @@ func hcGet(state, status string, labels string) string {
 		`,"state":"` + state + `","status":` + status + `,"turn":0}`
 }
 
-// Every operation calls only hc and reads its --json output; the only hook
-// places a new terminal in a tab, no focus and no session report are
-// declared, and the launcher runs on every platform.
 func TestHerdrCoreDefinitionShape(t *testing.T) {
 	def, err := Definition("herdr-core")
 	testassert.NoErr(t, err)
-	testassert.False(t, def.Binary != HerdrCoreExecutable || !reflect.DeepEqual(def.Hooks, map[string]string{terminal.HookPointPlaceContainer: "herdr-core-place-tab"}), "binary=%q hooks=%v", def.Binary, def.Hooks)
+	wantHooks := map[string]string{
+		terminal.HookPointPlaceContainer:  "herdr-core-place-tab",
+		terminal.HookPointBackgroundReady: "herdr-core-background-ready",
+	}
+	testassert.False(t, def.Binary != HerdrCoreExecutable || !reflect.DeepEqual(def.Hooks, wantHooks), "binary=%q hooks=%v", def.Binary, def.Hooks)
 	caps := def.Capabilities
 	testassert.False(t, caps.Focus || caps.SessionReport || !caps.AgentIdentity || !caps.ProgramStatus || caps.ForegroundProcess, "capabilities=%+v", caps)
 	launcher := def.Launchers[HerdrCore]
+	testassert.True(t, launcher.Background, "herdr-core must declare background=true")
 	testassert.False(t, launcher.Requires.Platform != "any" || herdrCoreBackendForTest(t, nil).Capabilities().POSIXOnly, "platform=%q", launcher.Requires.Platform)
 	testassert.Eq(t, launcher.AutoPriority, 250, "auto_priority=%d, want 250, above herdr (200)", launcher.AutoPriority)
 	testassert.False(t, len(launcher.Requires.Env) != 1 || launcher.Requires.Env[0].Name != "HC_TERMINAL_ID" || !launcher.Requires.Env[0].AutoOnly, "env=%+v", launcher.Requires.Env)
@@ -111,10 +113,6 @@ func TestHerdrCoreDefinitionArgvAndParsing(t *testing.T) {
 	}
 }
 
-// The new terminal has no parent, is removed when its program exits, starts
-// in the startup directory with a unique name and a label naming the card,
-// and runs a POSIX shell that inherits the forwarded Kander environment; an
-// unset variable is not forwarded.
 func TestHerdrCoreDefinitionCreate(t *testing.T) {
 	backend := herdrCoreBackendForTest(t, map[string]string{"PATH": "/usr/bin:/home/u/.local/bin", "KANDER_CONFIG": "/cfg/config.json"})
 	r := &recorder{reply: func([]string) probe.Result {
@@ -135,15 +133,19 @@ func TestHerdrCoreDefinitionCreate(t *testing.T) {
 	if parsed, address, ok := terminal.ParseWindow("herdr-core:t8"); !ok || parsed.Name() != HerdrCore || address != got {
 		t.Fatalf("WINDOW herdr-core:t8 parsed as %+v ok=%v", address, ok)
 	}
-	// A second launch of the same card gets another name: a takeover opens
-	// its terminal while the old one still lives.
 	second := &recorder{reply: r.reply}
 	testassert.NoErr(t, testassert.ErrOf(backend.CreateContainer(second.conn(), terminal.Target{}, "/work", "kb-Add herdr-core 启动器")))
 	testassert.NotEq(t, second.calls[0][slices.Index(second.calls[0], "--name")+1], name, "two launches share the name %q", name)
+
+	withClientHome := herdrCoreBackendForTest(t, map[string]string{
+		"PATH":               "/usr/bin",
+		"KANDER_CLIENT_HOME": "/custom/client-home",
+	})
+	third := &recorder{reply: r.reply}
+	testassert.NoErr(t, testassert.ErrOf(withClientHome.CreateContainer(third.conn(), terminal.Target{}, "/work", "kb-client-home")))
+	testassert.True(t, slices.Contains(third.calls[0], "KANDER_CLIENT_HOME=/custom/client-home"), "argv=%q", third.calls[0])
 }
 
-// Prepare does not require HC_TERMINAL_ID: an explicit --launcher herdr-core
-// works outside an hc terminal, only auto needs it.
 func TestHerdrCoreDefinitionPrepareOutsideTerminal(t *testing.T) {
 	backend := herdrCoreBackendForTest(t, nil)
 	request := terminal.PrepareRequest{Getenv: envOf(nil), LookPath: func(string) (string, error) { return "/bin/hc", nil }}
@@ -154,10 +156,6 @@ func TestHerdrCoreDefinitionPrepareOutsideTerminal(t *testing.T) {
 	testassert.False(t, backend.AutoDetect(envOf(nil)) || !backend.AutoDetect(envOf(map[string]string{"HC_TERMINAL_ID": "t3"})), "auto detection does not follow HC_TERMINAL_ID")
 }
 
-// One table covers the OSC 7501 state rules of a herdr-core terminal: a
-// finished or lost terminal is gone whatever its status says; a live one
-// passes Kander's own state words through, reports error as blocked with the
-// reason kept, and names no agent while its status is null.
 func TestHerdrCoreDefinitionStatusRules(t *testing.T) {
 	backend := herdrCoreBackendForTest(t, nil)
 	cases := []struct {
@@ -189,8 +187,6 @@ func TestHerdrCoreDefinitionStatusRules(t *testing.T) {
 	}
 }
 
-// A removed terminal is gone, and closing it is not an error: an exited agent
-// already took its --rm terminal away.
 func TestHerdrCoreDefinitionRemovedTerminal(t *testing.T) {
 	backend := herdrCoreBackendForTest(t, nil)
 	ctx := context.Background()
@@ -204,15 +200,12 @@ func TestHerdrCoreDefinitionRemovedTerminal(t *testing.T) {
 	r.calls = nil
 	testassert.NoErr(t, backend.CloseContainer(ctx, r.conn(), address))
 	assertCalls(t, r.calls, [][]string{{"kill", "--json", "t8"}, {"rm", "--json", "t8"}})
-	// Any other failure still fails the close.
 	r = &recorder{reply: func([]string) probe.Result {
 		return probe.Result{Code: 5, Stderr: `{"error":{"kind":"unavailable","message":"core is down"}}`}
 	}}
 	testassert.Err(t, backend.CloseContainer(ctx, r.conn(), address), "close succeeded while hc is unavailable")
 }
 
-// Without a recorded session the lookup completes with zero matches instead
-// of matching every terminal.
 func TestHerdrCoreDefinitionLookupWithoutReference(t *testing.T) {
 	r := &recorder{reply: func([]string) probe.Result {
 		return probe.Result{Stdout: `{"jsonrpc":"2.0","id":1,"result":{"hidden_finished":0,"terminals":[{"address":"t3","state":"live"},{"address":"t8","state":"live"}]}}`}
@@ -222,8 +215,6 @@ func TestHerdrCoreDefinitionLookupWithoutReference(t *testing.T) {
 	testassert.False(t, !errors.As(err, &match) || match.Matches != 0, "err=%v", err)
 }
 
-// auto prefers herdr-core whenever HC_TERMINAL_ID is present, also for a
-// herdr, luvus or tmux that runs inside an hc terminal.
 func TestHerdrCoreAutoResolution(t *testing.T) {
 	inHC := map[string]string{"HC_TERMINAL_ID": "t3"}
 	with := func(extra map[string]string) map[string]string {
@@ -260,9 +251,6 @@ func TestHerdrCoreAutoResolution(t *testing.T) {
 
 const hcCreated = `{"address":"t9","agent":"sh","cwd":"/work","name":"kb-x-1a2b3c4d","state":"live","turn":0}`
 
-// create_container only creates the terminal: it neither reads the caller nor
-// copies its placement labels or its where label; placement is the
-// place_container hook's job.
 func TestHerdrCoreDefinitionCreateDoesNotPlace(t *testing.T) {
 	backend := herdrCoreBackendForTest(t, map[string]string{"HC_TERMINAL_ID": "t3"})
 	r := &recorder{reply: func(args []string) probe.Result {
@@ -274,10 +262,6 @@ func TestHerdrCoreDefinitionCreateDoesNotPlace(t *testing.T) {
 	testassert.False(t, got != (terminal.Address{Container: "t9", Pane: "t9"}) || len(r.calls) != 1, "address=%+v calls=%q", got, r.calls)
 }
 
-// PlaceContainer reaches the registered hook: the caller is read through hc get,
-// the new terminal gets the caller's space and a tab of its own, and an empty
-// title falls back to the container label. A caller without HC_TERMINAL_ID or
-// without a space leaves the terminal unplaced and the warning empty.
 func TestHerdrCorePlaceContainer(t *testing.T) {
 	address := terminal.Address{Container: "t9", Pane: "t9"}
 	const placed = `{"address":"t3","labels":{"herdr.space":"sp1","herdr.tab":"tbCaller","where":"kander / 1"}}`
@@ -327,8 +311,6 @@ func TestHerdrCorePlaceContainer(t *testing.T) {
 	}
 }
 
-// A hook that degrades becomes the warning; a definition without a
-// place_container hook returns none.
 func TestPlaceContainerWarningAndNoHook(t *testing.T) {
 	failing := terminal.Conn{Program: "hc", Run: func(context.Context, string, []string) (probe.Result, error) {
 		return probe.Result{Code: 3, Stderr: hcNotFound}, nil
@@ -342,10 +324,6 @@ func TestPlaceContainerWarningAndNoHook(t *testing.T) {
 	testassert.Eq(t, placer.PlaceContainer(failing, terminal.Address{}, terminal.Target{Title: "x"}, "x"), "", "tmux placed a container")
 }
 
-// hc wraps text sent from inside an hc terminal in an <hc from="..."> tag,
-// which turns an agent slash command such as /exit into plain prose. The fake
-// rejects a send whose environment still names the sender terminal, as the
-// tag would be added.
 func TestHerdrCoreDeliveryDropsSenderTerminal(t *testing.T) {
 	send := []string{"send", "--json", "t8", "/exit"}
 	fake := terminaltest.New(t,
@@ -484,8 +462,6 @@ func TestHerdrCoreProcessFacts(t *testing.T) {
 	}
 }
 
-// hc can hold a draft for 60 seconds. A shorter caller deadline still wins,
-// and a cancelled send is never retried or converted to success.
 func TestHerdrCoreDeliveryBudget(t *testing.T) {
 	backend := herdrCoreBackendForTest(t, nil)
 	for _, short := range []bool{false, true} {
@@ -504,7 +480,6 @@ func TestHerdrCoreDeliveryBudget(t *testing.T) {
 				<-ctx.Done()
 				return probe.Result{}, ctx.Err()
 			}
-			// The text was delivered, but no working transition was observed.
 			return probe.Result{Stdout: `{"started":false,"status":"idle","turn":1}`}, nil
 		}}
 		err := backend.DeliverText(ctx, conn, "t8", "task")
@@ -513,7 +488,6 @@ func TestHerdrCoreDeliveryBudget(t *testing.T) {
 }
 
 func TestWindowsHerdrCoreAuto(t *testing.T) {
-	// Only the embedded definitions take part, never a user's share directory.
 	saved := terminal.DefinitionDirs
 	terminal.DefinitionDirs = func() []terminal.DefinitionDir { return nil }
 	terminal.ReloadDefinitions()
@@ -572,9 +546,9 @@ func TestWindowsHerdrCoreDefinition(t *testing.T) {
 	calls = nil
 	testassert.NoErr(t, backend.RunCommand(conn, "t8", "", "& 'agent'", false))
 	want := []string{"send", "--json", "t8", "try { " +
-		"$env:KANBAN_DIR='C:\\work\\O\u2019\u2019Brien'; " + // set: assigned
-		"$env:KANDER_CONFIG=$null; " + // unset: removed
-		"$env:KANDER_LANG=$null; " + // empty: removed
+		"$env:KANBAN_DIR='C:\\work\\O\u2019\u2019Brien'; " +
+		"$env:KANDER_CONFIG=$null; " +
+		"$env:KANDER_LANG=$null; " +
 		"$env:KANDER_CLIENT_HOME=$null; " +
 		"& 'agent' } finally { if ($null -eq $LASTEXITCODE) { exit 1 }; exit $LASTEXITCODE }"}
 	testassert.False(t, len(calls) != 1 || !slices.Equal(calls[0], want), "send=%q\nwant %q", calls, want)

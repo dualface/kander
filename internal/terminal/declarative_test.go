@@ -36,8 +36,6 @@ func reply(stdout string, args ...string) terminaltest.Reply {
 	return terminaltest.Reply{Args: args, Stdout: stdout}
 }
 
-// Every Backend operation of the fixture runs through the real process
-// runners against the fake executable.
 func TestDeclarativeBackendOperations(t *testing.T) {
 	resetLanguage(t)
 	ctx := context.Background()
@@ -95,8 +93,6 @@ func TestDeclarativeBackendOperations(t *testing.T) {
 	testassert.ErrIs(t, backend.ReportSession(SessionReport{}), ErrUnsupported, "report")
 }
 
-// declarativeOp builds a backend whose read_output operation is replaced by
-// the given JSON, for exercising one composition feature at a time.
 func declarativeOp(t *testing.T, op string, body string, change func(root map[string]any)) *DeclarativeBackend {
 	t.Helper()
 	data := mutateFixture(t, func(root map[string]any) {
@@ -139,7 +135,6 @@ func TestDeclarativeStepComposition(t *testing.T) {
 	testassert.False(t, err != nil || text != "abc/boom/legacy-value", "text=%q err=%v", text, err)
 	wantCalls(t, fake, []string{"first"}, []string{"optional", "abc"}, []string{"after-failure"}, []string{"meta"}, []string{"legacy"})
 
-	// meta_missing only absorbs a failure its rules classify.
 	fake.SetReplies(t, reply("id=abc", "first"), terminaltest.Reply{Args: []string{"meta"}, Code: 9, Stderr: "denied"})
 	_, err = backend.ReadOutput(ctx, fakeConn(fake), "p1")
 	var commandErr *CommandError
@@ -168,8 +163,6 @@ func TestDeclarativePoll(t *testing.T) {
 	testassert.NoErr(t, json.WaitReady(Conn{Program: fake.Program, Run: SpawnRunner}, "p1", 15000), "json_field poll")
 }
 
-// timedConn records each argv with the time it ran and whether its context
-// had already ended.
 type timedCall struct {
 	args  []string
 	at    time.Time
@@ -197,7 +190,6 @@ func TestDeclarativeStepDelay(t *testing.T) {
 	if gap := calls[1].at.Sub(calls[0].at); gap < 80*time.Millisecond {
 		t.Fatalf("key ran %s after type, want at least 80ms", gap)
 	}
-	// The delay is outside the step timeout, and a skipped step does not wait.
 	testassert.False(t, calls[1].ended, "step timeout counted the delay")
 	if elapsed := time.Since(start); elapsed > 3*time.Second {
 		t.Fatalf("skipped step waited: %s", elapsed)
@@ -214,8 +206,6 @@ func TestDeclarativeStepDelay(t *testing.T) {
 	}
 }
 
-// TestDeclarativeWaitReadyTimeoutInput checks that WaitReady hands its budget
-// to the definition as {timeout_ms}.
 func TestDeclarativeWaitReadyTimeoutInput(t *testing.T) {
 	fake := terminaltest.New(t, reply("", "ready"))
 	backend := declarativeOp(t, OpWaitReady, `{"steps": [{"argv": ["ready", "{pane}", "{timeout_ms}"]}]}`, nil)
@@ -301,7 +291,6 @@ func TestDeclarativeErrorClassification(t *testing.T) {
 	resetLanguage(t)
 	ctx := context.Background()
 	backend := fixtureBackend(t, noEnv)
-	// The gone detail is the step detail: trimmed stderr, or the exit status.
 	for name, tc := range map[string]struct {
 		reply  terminaltest.Reply
 		detail string
@@ -482,8 +471,6 @@ func TestValidateLiteralInput(t *testing.T) {
 	}
 }
 
-// A step with unset_env runs only through RunEnv: a Run that fails the test
-// proves no runner can ignore the list.
 func TestDeclarativeUnsetEnvUsesEnvRunner(t *testing.T) {
 	backend := declarativeOp(t, OpReadOutput, `{
 		"steps":[{"argv":["read","{pane}"],"unset_env":["HC_TERMINAL_ID","HC_OTHER"],"store":"reply"}],
@@ -575,8 +562,6 @@ func placeBackend(t *testing.T, hook string, change func(root map[string]any)) *
 	return backend
 }
 
-// create_container sees the display title as {title}; an empty title is the
-// container label.
 func TestCreateContainerTitleVariable(t *testing.T) {
 	resetLanguage(t)
 	backend := placeBackend(t, "", nil)
@@ -594,9 +579,6 @@ func TestCreateContainerTitleVariable(t *testing.T) {
 	)
 }
 
-// PlaceContainer hands the hook the container, the pane, the title and the
-// label, turns a degraded result into the note and a failed one into its
-// error, and does nothing without a hook.
 func TestPlaceContainerHook(t *testing.T) {
 	resetLanguage(t)
 	var seen []HookCall
@@ -614,7 +596,7 @@ func TestPlaceContainerHook(t *testing.T) {
 		want    string
 		title   string
 	}{
-		{HookResult{Status: HookOK}, Target{Title: "Card"}, "", "Card"},
+		{HookResult{Status: HookOK}, Target{Title: "Card", Project: "/work/repo"}, "", "Card"},
 		{HookResult{Status: HookOK}, Target{}, "", "kb-label"},
 		{HookResult{Status: HookDegraded, Note: "tab not named"}, Target{Title: "Card"}, "tab not named", "Card"},
 		{HookResult{Status: HookFailed, Err: errors.New("hook broke")}, Target{}, "hook broke", "kb-label"},
@@ -622,7 +604,7 @@ func TestPlaceContainerHook(t *testing.T) {
 		outcome, seen = tc.outcome, nil
 		testassert.Eq(t, backend.PlaceContainer(conn, address, tc.target, "kb-label"), tc.want, "warning")
 		testassert.False(t, len(seen) != 1 || seen[0].Point != HookPointPlaceContainer || seen[0].Launcher != "faketerm", "calls=%+v", seen)
-		want := map[string]string{"container": "w1", "pane": "p1", "title": tc.title, "label": "kb-label"}
+		want := map[string]string{"container": "w1", "pane": "p1", "title": tc.title, "label": "kb-label", "project": tc.target.Project}
 		if !reflect.DeepEqual(seen[0].Values, want) {
 			t.Fatalf("values=%v, want %v", seen[0].Values, want)
 		}
@@ -637,8 +619,6 @@ func TestPlaceContainerHook(t *testing.T) {
 	var _ ContainerPlacer = plain
 }
 
-// place_container is a valid mount point; every definition has the container
-// capability it needs, so no separate capability check exists.
 func TestPlaceContainerHookValidation(t *testing.T) {
 	resetLanguage(t)
 	RegisterHook("place-validate-hook", func(context.Context, HookCall) HookResult { return HookResult{Status: HookOK} })

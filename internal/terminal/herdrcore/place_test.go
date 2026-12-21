@@ -30,29 +30,32 @@ const layoutBefore = `{
   "future": {"id": 18446744073709551615, "text": "a<b>&c"}
 }`
 
-// fakeHC plays hc and Herdr App: a label that places a terminal makes the tab
-// appear in the layout document after appearAfter further reads of it.
 type fakeHC struct {
 	t           *testing.T
 	callerGet   string
+	terminals   string
 	getErr      bool
+	listErr     bool
 	labelErr    bool
 	docErr      bool
+	docNotFound bool
+	setErr      bool
 	appearAfter int
 	neverAppear bool
-	conflicts   int    // doc.set calls answered with a conflict before one is accepted
-	insertAfter string // tab Herdr App inserts the new one after; empty appends
-	lateTab     string // tab Herdr App appends to the space while a conflict is answered
+	conflicts   int
+	insertAfter string
+	lateTab     string
 	blockInput  bool
 
-	layout   string
-	version  uint64
-	labels   [][]string
-	gets     int
-	reads    int
-	sets     int
-	pending  string // tab to add once reads reach appearAfter
-	pendingS string
+	layout    string
+	version   uint64
+	labels    [][]string
+	gets      int
+	listCalls int
+	reads     int
+	sets      int
+	pending   string
+	pendingS  string
 }
 
 func (f *fakeHC) conn() terminal.Conn {
@@ -102,25 +105,44 @@ func (f *fakeHC) conn() terminal.Conn {
 			if err := json.Unmarshal([]byte(input), &request); err != nil {
 				f.t.Fatalf("request %q: %v", input, err)
 			}
-			// An event line precedes the response, as the real stream may.
 			event := `{"event":"layout.changed"}` + "\n"
 			reply := func(result string) probe.Result {
-				return probe.Result{Stdout: event + `{"jsonrpc":"2.0","id":` + string(rune('0'+request.ID)) + `,"result":` + result + "}\n"}
+				return probe.Result{Stdout: event + `{"jsonrpc":"2.0","id":` + strconv.Itoa(request.ID) + `,"result":` + result + "}\n"}
 			}
 			fail := func(kind string) probe.Result {
 				return probe.Result{Stdout: event + `{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"m","data":{"kind":"` + kind + `"}}}` + "\n"}
 			}
-			if f.docErr {
-				return fail("internal"), nil
-			}
 			switch request.Method {
+			case "terminal.list":
+				f.listCalls++
+				if f.listErr {
+					return fail("internal"), nil
+				}
+				terms := f.terminals
+				if terms == "" {
+					terms = "[]"
+				}
+				var compact bytes.Buffer
+				if err := json.Compact(&compact, []byte(terms)); err != nil {
+					f.t.Fatalf("compact terminals: %v", err)
+				}
+				return reply(`{"terminals":` + compact.String() + `}`), nil
 			case "doc.get":
+				if f.docErr {
+					return fail("internal"), nil
+				}
+				if f.docNotFound {
+					return fail("not_found"), nil
+				}
 				f.reads++
 				if f.pending != "" && !f.neverAppear && f.reads > f.appearAfter {
 					f.addTab()
 				}
 				return reply(`{"value":` + f.layout + `,"version":` + strconv.FormatUint(f.version, 10) + `}`), nil
 			case "doc.set":
+				if f.docErr || f.setErr {
+					return fail("internal"), nil
+				}
 				f.sets++
 				var params struct {
 					Name    string          `json:"name"`
@@ -152,8 +174,6 @@ func (f *fakeHC) conn() terminal.Conn {
 	}
 }
 
-// addTab plays Herdr App creating the placed tab in its space: after
-// insertAfter when that is set, at the end otherwise.
 func (f *fakeHC) addTab() {
 	doc := decode(f.t, f.layout)
 	spaces := doc["spaces"].([]any)
@@ -177,7 +197,6 @@ func (f *fakeHC) addTab() {
 	f.pending = ""
 }
 
-// appendTab plays Herdr App appending an unrelated tab to a space.
 func (f *fakeHC) appendTab(spaceID, id string) {
 	doc := decode(f.t, f.layout)
 	for _, entry := range doc["spaces"].([]any) {
@@ -208,7 +227,6 @@ func encode(t *testing.T, doc any) string {
 	return strings.TrimSpace(out.String())
 }
 
-// tabName is the name of the tab with the given ID in the stored layout.
 func tabName(t *testing.T, layout, tab string) any {
 	t.Helper()
 	for _, space := range decode(t, layout)["spaces"].([]any) {
@@ -222,7 +240,6 @@ func tabName(t *testing.T, layout, tab string) any {
 	return nil
 }
 
-// tabOrder is the IDs of the tabs of a space in the stored layout, in order.
 func tabOrder(t *testing.T, layout, spaceID string) []string {
 	t.Helper()
 	for _, space := range decode(t, layout)["spaces"].([]any) {
@@ -252,10 +269,14 @@ func newFake(t *testing.T, callerLabels string) *fakeHC {
 }
 
 func place(f *fakeHC, env map[string]string, title, label string) terminal.HookResult {
+	return placeWithProject(f, env, title, label, "")
+}
+
+func placeWithProject(f *fakeHC, env map[string]string, title, label, project string) terminal.HookResult {
 	return PlaceTab(context.Background(), terminal.HookCall{
 		Launcher: "herdr-core", Point: terminal.HookPointPlaceContainer, Conn: f.conn(),
 		Getenv: func(key string) string { return env[key] },
-		Values: map[string]string{"container": "t9", "pane": "t9", "title": title, "label": label},
+		Values: map[string]string{"container": "t9", "pane": "t9", "title": title, "label": label, "project": project},
 	})
 }
 
@@ -269,11 +290,6 @@ func placedLabels(t *testing.T, f *fakeHC) (space, tab string) {
 	return strings.TrimPrefix(args[3], "herdr.space="), strings.TrimPrefix(args[4], "herdr.tab=")
 }
 
-// The new terminal gets the caller's space and a new random tab, whatever tab
-// the caller sits in, and Herdr App's tab is named and ends up last in the
-// space, wherever Herdr App inserted it; nothing else in the layout document
-// changes, including the order of the other tabs and numbers float64 cannot
-// hold.
 func TestPlaceTabNamesNewTab(t *testing.T) {
 	for _, labels := range []string{`{"herdr.space":"sp1","herdr.tab":"tbCaller","where":"w / 1"}`, `{"herdr.space":"sp1"}`} {
 		for _, insertAfter := range []string{"tbCaller", "tbRight"} {
@@ -304,8 +320,6 @@ func TestPlaceTabNamesNewTab(t *testing.T) {
 	}
 }
 
-// Without a caller terminal or a caller space nothing is placed and the
-// result is a plain OK, as before this hook existed.
 func TestPlaceTabWithoutCallerSpace(t *testing.T) {
 	for name, tc := range map[string]struct {
 		env    map[string]string
@@ -329,6 +343,133 @@ func TestPlaceTabWithoutCallerSpace(t *testing.T) {
 	}
 }
 
+func TestPlaceTabProjectSpaceWithoutCallerID(t *testing.T) {
+	t.Run("unique live terminal foreground.cwd wins over cwd and places tab last", func(t *testing.T) {
+		f := newFake(t, `{}`)
+		f.insertAfter = "tbCaller"
+		f.terminals = `[
+			{"address":"t1","state":"live","cwd":"/elsewhere","foreground":{"cwd":"/a"},"labels":{"herdr.space":"sp1"}}
+		]`
+		res := placeWithProject(f, nil, "Worker task", "kb-worker", "/a")
+		testassert.Eq(t, res.Status, terminal.HookOK, "%+v", res)
+		space, tab := placedLabels(t, f)
+		testassert.Eq(t, space, "sp1")
+		testassert.Eq[any](t, tabName(t, f.layout, tab), "Worker task")
+		order := tabOrder(t, f.layout, "sp1")
+		testassert.Eq(t, order[len(order)-1], tab)
+		testassert.Eq(t, f.gets, 0)
+		testassert.Eq(t, f.listCalls, 1)
+	})
+
+	t.Run("worktree subdirectory matches project and multiple terminals in same space stay unique", func(t *testing.T) {
+		f := newFake(t, `{}`)
+		f.terminals = `[
+			{"address":"t1","state":"live","cwd":"/a/worktrees/task-1/g1","labels":{"herdr.space":"sp1"}},
+			{"address":"t2","state":"live","cwd":"/a/internal/worker","labels":{"herdr.space":"sp1"}}
+		]`
+		res := placeWithProject(f, nil, "Subdir task", "kb-sub", "/a")
+		testassert.Eq(t, res.Status, terminal.HookOK, "%+v", res)
+		space, _ := placedLabels(t, f)
+		testassert.Eq(t, space, "sp1")
+	})
+
+	t.Run("excludes self pane, remote panes, finished panes, sibling prefix, and invalid space", func(t *testing.T) {
+		f := newFake(t, `{}`)
+		f.terminals = `[
+			{"address":"t9","state":"live","cwd":"/b","labels":{"herdr.space":"sp1"}},
+			{"address":"remote/t1","state":"live","cwd":"/b","labels":{"herdr.space":"sp1"}},
+			{"address":"t2","state":"finished","cwd":"/b","labels":{"herdr.space":"sp1"}},
+			{"address":"t3","state":"live","cwd":"/b-other","labels":{"herdr.space":"sp1"}},
+			{"address":"t4","state":"live","cwd":"/b","labels":{"herdr.space":"bad space"}}
+		]`
+		res := placeWithProject(f, nil, "Layout fallback", "kb-b", "/b")
+		testassert.Eq(t, res.Status, terminal.HookOK, "%+v", res)
+		space, tab := placedLabels(t, f)
+		testassert.Eq(t, space, "sp2")
+		testassert.Eq[any](t, tabName(t, f.layout, tab), "Layout fallback")
+	})
+
+	t.Run("ambiguous live terminals across two spaces silently skip without polling", func(t *testing.T) {
+		f := newFake(t, `{}`)
+		f.terminals = `[
+			{"address":"t1","state":"live","cwd":"/a","labels":{"herdr.space":"sp1"}},
+			{"address":"t2","state":"live","cwd":"/a/sub","labels":{"herdr.space":"sp2"}}
+		]`
+		res := placeWithProject(f, nil, "Ambiguous", "kb-amb", "/a")
+		testassert.Eq(t, res.Status, terminal.HookOK, "%+v", res)
+		testassert.Len(t, f.labels, 0)
+		testassert.Eq(t, f.reads, 0)
+		testassert.Eq(t, f.sets, 0)
+	})
+
+	t.Run("zero matches in live terminals and layout silently skip without polling", func(t *testing.T) {
+		f := newFake(t, `{}`)
+		f.terminals = `[{"address":"t1","state":"live","cwd":"/other","labels":{"herdr.space":"sp1"}}]`
+		res := placeWithProject(f, nil, "Unmatched", "kb-none", "/unmatched")
+		testassert.Eq(t, res.Status, terminal.HookOK, "%+v", res)
+		testassert.Len(t, f.labels, 0)
+		testassert.Eq(t, f.reads, 1)
+		testassert.Eq(t, f.sets, 0)
+	})
+
+	t.Run("ambiguous layout folder matches silently skip", func(t *testing.T) {
+		f := newFake(t, `{}`)
+		f.layout = `{"spaces":[{"folder":"/dup","id":"sp1","tabs":[]},{"folder":"/dup","id":"sp2","tabs":[]}]}`
+		f.terminals = `[]`
+		res := placeWithProject(f, nil, "Dup", "kb-dup", "/dup")
+		testassert.Eq(t, res.Status, terminal.HookOK, "%+v", res)
+		testassert.Len(t, f.labels, 0)
+		testassert.Eq(t, f.sets, 0)
+	})
+
+	t.Run("missing herdr-app document on layout fallback silently skips", func(t *testing.T) {
+		f := newFake(t, `{}`)
+		f.docNotFound = true
+		f.terminals = `[]`
+		res := placeWithProject(f, nil, "NoApp", "kb-noapp", "/a")
+		testassert.Eq(t, res.Status, terminal.HookOK, "%+v", res)
+		testassert.Len(t, f.labels, 0)
+		testassert.Eq(t, f.sets, 0)
+	})
+
+	t.Run("non-empty HC_TERMINAL_ID keeps caller-only behavior without project fallback", func(t *testing.T) {
+		f := newFake(t, `{}`)
+		f.terminals = `[{"address":"t1","state":"live","cwd":"/a","labels":{"herdr.space":"sp1"}}]`
+		res := placeWithProject(f, callerEnv, "CallerOnly", "kb-caller", "/a")
+		testassert.Eq(t, res.Status, terminal.HookOK, "%+v", res)
+		testassert.Eq(t, f.gets, 1)
+		testassert.Eq(t, f.listCalls, 0)
+		testassert.Len(t, f.labels, 0)
+	})
+
+	t.Run("IO failures in project-space path degrade without failing launch", func(t *testing.T) {
+		cases := map[string]func(*fakeHC){
+			"terminal.list error": func(f *fakeHC) { f.listErr = true },
+			"doc.get fallback error": func(f *fakeHC) {
+				f.terminals = `[]`
+				f.docErr = true
+			},
+			"label error": func(f *fakeHC) {
+				f.terminals = `[{"address":"t1","state":"live","cwd":"/a","labels":{"herdr.space":"sp1"}}]`
+				f.labelErr = true
+			},
+			"doc.set error": func(f *fakeHC) {
+				f.terminals = `[{"address":"t1","state":"live","cwd":"/a","labels":{"herdr.space":"sp1"}}]`
+				f.setErr = true
+			},
+		}
+		for name, setup := range cases {
+			t.Run(name, func(t *testing.T) {
+				f := newFake(t, `{}`)
+				setup(f)
+				res := placeWithProject(f, nil, "IOFail", "kb-io", "/a")
+				testassert.Eq(t, res.Status, terminal.HookDegraded, "%+v", res)
+				testassert.NotEq(t, res.Note, "")
+			})
+		}
+	})
+}
+
 func TestPlaceTabDegrades(t *testing.T) {
 	const placed = `{"herdr.space":"sp1","herdr.tab":"tbCaller"}`
 	cases := map[string]func(*fakeHC){
@@ -348,8 +489,6 @@ func TestPlaceTabDegrades(t *testing.T) {
 	}
 }
 
-// A version conflict rereads the document and tries again, a bounded number of
-// times; the tab's name and place are the only differences that get written.
 func TestPlaceTabRetriesConflicts(t *testing.T) {
 	f0 := newFake(t, `{"herdr.space":"sp1"}`)
 	f0.insertAfter = "tbCaller"
@@ -379,7 +518,6 @@ func TestPlaceTabRetriesConflicts(t *testing.T) {
 	testassert.Eq(t, f.sets, maxConflicts, "sets=%d, want the cap %d", f.sets, maxConflicts)
 }
 
-// The hook stops when its own budget ends, even when hc never answers.
 func TestPlaceTabTotalBudget(t *testing.T) {
 	f := newFake(t, `{"herdr.space":"sp1"}`)
 	f.blockInput = true
@@ -392,8 +530,6 @@ func TestPlaceTabTotalBudget(t *testing.T) {
 	}
 }
 
-// The title is a JSON string value: quotes and backslashes are escaped, control
-// characters are gone, and an empty title falls back to the container label.
 func TestPlaceTabTitleIsData(t *testing.T) {
 	for _, tc := range []struct{ title, label, want string }{
 		{"say \"hi\" \\ <b>\x00\x1b[31m\n tail", "l", `say "hi" \ <b>[31m tail`},

@@ -402,9 +402,10 @@ func (v validator) errorRules(rules ErrorRules) error {
 }
 
 func (v validator) hooks(def *Definition) error {
-	for point, name := range def.Hooks {
-		if point != HookPointReportSession && point != HookPointFocusPane && point != HookPointPlaceContainer {
-			return v.fieldErr("hooks."+point, "unknown mount point (report_session, focus_pane, place_container)")
+	for _, point := range slices.Sorted(maps.Keys(def.Hooks)) {
+		name := def.Hooks[point]
+		if point != HookPointReportSession && point != HookPointFocusPane && point != HookPointPlaceContainer && point != HookPointBackgroundReady {
+			return v.fieldErr("hooks."+point, "unknown mount point (report_session, focus_pane, place_container, background_ready)")
 		}
 		if _, ok := LookupHook(name); !ok {
 			return v.fieldErr("hooks."+point, "hook %q is not registered", name)

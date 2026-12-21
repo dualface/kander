@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -24,6 +25,8 @@ import (
 	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/statemachine/workerguards"
+	"github.com/dualface/kander/v2/internal/terminal"
+	_ "github.com/dualface/kander/v2/internal/terminal/builtin"
 )
 
 const (
@@ -223,6 +226,8 @@ func (h *hostAgent) beat(ctx context.Context, url string) (api.HostHeartbeatResu
 		return api.HostHeartbeatResult{}, nil, err
 	}
 	hb := api.HostHeartbeat{ClientID: id, Name: name, WorkerID: h.workerID, Version: h.o.Version(), Accepting: true, OrderProtocol: api.StartOrderProtocol, Projects: []api.HostProject{}}
+	var liveLaunchers []string
+	probedLaunchers := false
 	for _, reg := range record.Projects {
 		if reg.ServerURL != url {
 			continue
@@ -234,12 +239,15 @@ func (h *hostAgent) beat(ctx context.Context, url string) (api.HostHeartbeatResu
 			h.log.Debug("registered project is not reported", "project", reg.Project, "root", reg.Root, "error", err)
 			continue
 		}
-		project := api.HostProject{Project: reg.Project, Agents: []string{}, Launchers: []string{}}
+		if !probedLaunchers {
+			liveLaunchers = h.liveBackgroundLaunchers(record)
+			probedLaunchers = true
+		}
+		project := api.HostProject{Project: reg.Project, Agents: []string{}, Launchers: slices.Clone(liveLaunchers)}
 		if scan, ok := record.ScanOf(url, reg.Project); ok {
 			for _, agent := range scan.Agents {
 				project.Agents = append(project.Agents, agent.Name)
 			}
-			project.Launchers = append(project.Launchers, scan.Launchers...)
 		}
 		hb.Projects = append(hb.Projects, project)
 	}
@@ -247,6 +255,27 @@ func (h *hostAgent) beat(ctx context.Context, url string) (api.HostHeartbeatResu
 	defer cancel()
 	result, err := c.Heartbeat(callCtx, hb, h.o.HeartbeatWait)
 	return result, c, err
+}
+
+func (h *hostAgent) liveBackgroundLaunchers(record remote.HostRecord) []string {
+	path := process.Getenv("PATH")
+	if (!ownsPath(h.env.source()) || path == "") && record.Scan != nil && record.Scan.Path != "" {
+		path = record.Scan.Path
+	}
+	lookPath := func(name string) (string, error) {
+		return process.LookPathIn(path, name)
+	}
+	getenv := func(name string) string {
+		if name == "PATH" || (runtime.GOOS == "windows" && strings.EqualFold(name, "PATH")) {
+			return path
+		}
+		return process.Getenv(name)
+	}
+	launchers := terminal.LiveBackgroundLaunchers(runtime.GOOS == "windows", getenv, lookPath)
+	if launchers == nil {
+		return []string{}
+	}
+	return launchers
 }
 
 type errRegistration struct{ reason string }

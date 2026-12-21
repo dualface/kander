@@ -19,6 +19,7 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/install"
 	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/terminal"
 	"github.com/dualface/kander/v2/internal/testassert"
 	"github.com/dualface/kander/v2/internal/testkit"
 )
@@ -32,7 +33,6 @@ func TestDoctorJSONReportsInvalidAgentDefinition(t *testing.T) {
 	testkit.WriteConfig(t, filepath.Join(share, config.AgentDefinitionsDirName, "claude.json"), `{invalid`)
 	isolateMenuAgentDirs(t, share)
 
-	// Exercise the diagnostic once Doctor can run without unrelated prompts.
 	stubConfirmations(t, nil)
 	code, out, stderr := runDoctorJSON(t)
 	testassert.Eq(t, code, 1, "stdout=%s stderr=%s", out, stderr)
@@ -51,8 +51,6 @@ func TestDoctorAndPanelProbeAgentOverride(t *testing.T) {
 	h := newHarness(t)
 	path := testkit.WriteExecutable(t, h.fakeBin, "renamed-agent", "#!/bin/sh\necho renamed-version\n")
 	t.Setenv("PATH", h.fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	// Write into the harness's global agents directory so both in-process probes
-	// and the subprocess `kander doctor` load the same definitions.
 	globalPaths, err := config.GlobalInstallPaths()
 	testassert.NoErr(t, err)
 	agentsDir := filepath.Join(globalPaths.ShareDir, config.AgentDefinitionsDirName)
@@ -90,18 +88,6 @@ func TestDoctorAndPanelProbeAgentOverride(t *testing.T) {
 	testassert.True(t, regexp.MustCompile(`helper +renamed-version`).MatchString(out), "%s", out)
 }
 
-// Each fake agent announces itself and then waits until all three have
-// started, so only probes that overlap in time can report the version. The
-// judgment is made from the start markers, not from the clock. The barrier
-// gives up after 300 polls, which is about 3 seconds of nominal sleep, so a
-// sequential findAgents normally fails with a readable value instead of the 5
-// second probe timeout. Under heavy load the polls take longer than nominal: a
-// late third probe can still end the barrier early, and the probe timeout can
-// come first. PATH holds only the fake directory and the reviewer override
-// variables are cleared, so the real agent CLIs of the machine are not probed:
-// limiting PATH alone is not enough, because an absolute <NAME>_REVIEW_BIN does
-// not consult PATH. The scripts call only shell builtins and /bin/sleep because
-// they run with that PATH.
 func TestFindAgentsProbesConcurrently(t *testing.T) {
 	h := newHarness(t)
 	t.Setenv("PATH", h.fakeBin)
@@ -110,8 +96,6 @@ func TestFindAgentsProbesConcurrently(t *testing.T) {
 	}
 	started := filepath.Join(h.root, "probe-started")
 	testassert.NoErr(t, os.MkdirAll(started, 0o755))
-	// The directory sits inside a single-quoted shell string, so escape any
-	// quote that a custom TMPDIR may put in its path.
 	quotedStarted := strings.ReplaceAll(started, "'", `'\''`)
 	cfg := config.DefaultConfig()
 	cfg.WelcomeComplete, cfg.Launcher = true, "foreground"
@@ -177,7 +161,6 @@ func TestPanelCanConfigureUnselectedRenamedBuiltin(t *testing.T) {
 	testassert.Eq(t, config.AgentPath("codex"), wrapper)
 }
 
-// stubOtherBinary makes the running binary another binary beside a Homebrew kander of formula.
 func stubOtherBinary(t *testing.T, formula string) install.OtherBinary {
 	t.Helper()
 	other := install.OtherBinary{
@@ -195,11 +178,8 @@ func lineIndex(lines []ReportLine, match func(string) bool) int {
 	return slices.IndexFunc(lines, func(line ReportLine) bool { return match(line.Text) })
 }
 
-// Another binary only reads: no install step, no repair, no question; the environment section
-// keeps the title and the result lists the facts and the commands.
 func TestDoctorWithAnotherBinaryOnlyReads(t *testing.T) {
 	env := newSetupEnv(t)
-	// No agent CLI runs, so nothing but doctor could write into the home.
 	t.Setenv("PATH", t.TempDir())
 	stubOtherBinary(t, install.BrewFormulaBeta)
 	stubKanderInventory(t, []install.PathKanderBinary{{Path: "/home/u/.local/bin/kander", Version: "2.0.0-beta.4"}})
@@ -212,12 +192,10 @@ func TestDoctorWithAnotherBinaryOnlyReads(t *testing.T) {
 	before := snapshotTree(t, env.home)
 	outcome := runDoctor(directDoctorRun(TerminalTools{}, pathKanderBinaries(), true), reportStyle{}, nil)
 	testassert.True(t, slices.Equal(before, snapshotTree(t, env.home)), "doctor wrote into the home")
-	// Naming the host in the header creates no client identity either.
 	assertNotExists(t, env.client, "doctor created the client home")
 	testassert.False(t, outcome.Healthy)
 	testassert.Len(t, outcome.Steps.Files, 0)
 	testassert.Len(t, outcome.Steps.Services, 0)
-	// The read-only report keeps the section order too: each title at most once.
 	assertSectionsOnceInOrder(t, outcome.Report)
 	title := config.Text("install.brew_other_title")
 	section := lineIndex(outcome.Report, func(text string) bool { return text == "  [!]  "+title })
@@ -233,7 +211,6 @@ func TestDoctorWithAnotherBinaryOnlyReads(t *testing.T) {
 	}
 }
 
-// The warning comes before the version guard, which keeps its diagnostic and still stops doctor.
 func TestDoctorWarnsAnotherBinaryBeforeTheVersionGuard(t *testing.T) {
 	newSetupEnv(t)
 	stubOtherBinary(t, install.BrewFormulaBeta)
@@ -248,7 +225,6 @@ func TestDoctorWarnsAnotherBinaryBeforeTheVersionGuard(t *testing.T) {
 	testassert.Eq(t, outcome.Report[len(outcome.Report)-1].Text, guard)
 }
 
-// doctor --json carries the warning in its lines, one fact or command each, and asks nothing.
 func TestDoctorJSONCarriesTheOtherBinaryWarning(t *testing.T) {
 	h := newHarness(t)
 	h.writeDefault(map[string]any{"launcher": "foreground", "language": "en"})
@@ -271,7 +247,6 @@ func TestDoctorJSONCarriesTheOtherBinaryWarning(t *testing.T) {
 	}
 }
 
-// kander install run by another binary writes nothing and exits non-zero with the brew command.
 func TestInstallWithAnotherBinaryStops(t *testing.T) {
 	preserveBoundLanguage(t)
 	env := newSetupEnv(t)
@@ -287,7 +262,6 @@ func TestInstallWithAnotherBinaryStops(t *testing.T) {
 	}
 }
 
-// Reading the language for the refusal leaves an empty project overlay and takes no lock.
 func TestInstallWithAnotherBinaryKeepsAnEmptyOverlay(t *testing.T) {
 	preserveBoundLanguage(t)
 	env := newSetupEnv(t)
@@ -298,7 +272,6 @@ func TestInstallWithAnotherBinaryKeepsAnEmptyOverlay(t *testing.T) {
 	testkit.WriteFile(t, overlay, "{}\n")
 	stubOtherBinary(t, install.BrewFormulaBeta)
 	flowSeams(t)
-	// The refusal turns the switch on for the process; the test turns it off again afterwards.
 	reset := config.KeepEmptyOverlay()
 	reset()
 	t.Cleanup(reset)
@@ -309,9 +282,6 @@ func TestInstallWithAnotherBinaryKeepsAnEmptyOverlay(t *testing.T) {
 	testassert.True(t, slices.Equal(before, snapshotTree(t, env.home)), "install wrote into the home")
 }
 
-// A scan resolves the agents of each registered project with that checkout's
-// configuration, records only their config_home.env values that are set, and
-// lists only the launchers a process without a terminal can use.
 func TestScanHostRecordsAgentsLaunchersAndPath(t *testing.T) {
 	_, clientHome, _ := isolatedMenuHome(t)
 	bin := t.TempDir()
@@ -353,8 +323,6 @@ func TestScanHostRecordsAgentsLaunchersAndPath(t *testing.T) {
 	for _, name := range []string{"tmux", "foreground", "console", "dsh", "herdr", "herdr-core", "luvus"} {
 		testassert.False(t, slices.Contains(app.Launchers, name), "launcher %s needs a terminal but was recorded: %v", name, app.Launchers)
 	}
-	// The snapshot records the set values of every agent definition, also of grok, which does
-	// not resolve, and nothing else of the environment.
 	testassert.True(t, maps.Equal(scan.Env, map[string]string{"CLAUDE_CONFIG_DIR": "/accounts/two", "GROK_HOME": "/accounts/grok"}), "env snapshot = %v", scan.Env)
 	record, err := remote.ReadHostRecord(clientHome)
 	testassert.NoErr(t, err)
@@ -363,7 +331,6 @@ func TestScanHostRecordsAgentsLaunchersAndPath(t *testing.T) {
 	testassert.True(t, maps.Equal(record.Scan.Env, scan.Env))
 }
 
-// A host without registrations writes no host.json.
 func TestScanHostWithoutProjectsWritesNothing(t *testing.T) {
 	clientHome := t.TempDir()
 	scan, problems, err := scanHost(clientHome, time.Now(), processScanEnvironment())
@@ -373,8 +340,6 @@ func TestScanHostWithoutProjectsWritesNothing(t *testing.T) {
 	assertNotExists(t, filepath.Join(clientHome, remote.HostRecordName), "host.json written")
 }
 
-// doctor registers a bound checkout that has no registration, and leaves a
-// registration of another directory as it is.
 func TestDoctorRegistersABoundCheckoutOnlyWhenMissing(t *testing.T) {
 	_, clientHome, _ := isolatedMenuHome(t)
 	repo := testkit.InitGitRepo(t, testkit.WithDir(filepath.Join(t.TempDir(), "app")))
@@ -400,7 +365,6 @@ func TestDoctorRegistersABoundCheckoutOnlyWhenMissing(t *testing.T) {
 	testassert.Eq(t, reg.Root, root)
 }
 
-// An Options save scans the registered projects again.
 func TestOptionsSaveScansTheHostAgain(t *testing.T) {
 	_, clientHome, _ := isolatedMenuHome(t)
 	t.Chdir(t.TempDir())
@@ -417,4 +381,37 @@ func TestOptionsSaveScansTheHostAgain(t *testing.T) {
 	testassert.NotNil(t, record.Scan)
 	testassert.Len(t, record.Scan.Projects, 1)
 	testassert.Eq(t, record.Scan.Projects[0].Project, "app")
+}
+
+func TestScanHostIncludesHerdrCoreWhenHCOnPath(t *testing.T) {
+	_, clientHome, _ := isolatedMenuHome(t)
+	useDefinitionDirs(t)
+	bin := t.TempDir()
+	testkit.WriteExecutable(t, bin, "hc", "#!/bin/sh\nexit 0\n")
+	testkit.WriteExecutable(t, bin, "tmux", "#!/bin/sh\nexit 0\n")
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git is not installed")
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+filepath.Dir(git))
+	cfg := config.DefaultConfig()
+	cfg.WelcomeComplete = true
+	saveConfig(t, cfg)
+	repo := testkit.InitGitRepo(t, testkit.WithDir(filepath.Join(t.TempDir(), "app")))
+	testassert.NoErr(t, testassert.ErrOf(remote.RegisterProject(clientHome, "http://hosts:7878", "app", repo, time.Now())))
+
+	scan, problems, err := scanHost(clientHome, time.Now(), processScanEnvironment())
+	testassert.NoErr(t, err)
+	testassert.Len(t, problems, 0)
+	testassert.Len(t, scan.Projects, 1)
+	testassert.DeepEq(t, scan.Projects[0].Launchers, []string{"herdr-core", "tmux-session"})
+
+	lookHC := func(name string) (string, error) {
+		if name == "hc" {
+			return `C:\hc.exe`, nil
+		}
+		return "", exec.ErrNotFound
+	}
+	testassert.DeepEq(t, terminal.BackgroundLaunchers(true, func(string) string { return "" }, lookHC), []string{"herdr-core"})
+	testassert.DeepEq(t, terminal.BackgroundLaunchers(false, func(string) string { return "" }, lookHC), []string{"herdr-core"})
 }

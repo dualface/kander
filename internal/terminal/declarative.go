@@ -242,22 +242,46 @@ func (b *DeclarativeBackend) Prepare(request PrepareRequest) (Target, error) {
 	return b.PrepareWithRunner(request, SpawnRunner)
 }
 
-func (b *DeclarativeBackend) backgroundReady(windows bool, getenv func(string) string, lookPath func(string) (string, error)) bool {
+func (b *DeclarativeBackend) backgroundExecutable(windows bool, getenv func(string) string, lookPath func(string) (string, error)) (string, bool) {
 	requires := b.spec.Requires
 	if !b.spec.Background || !b.Capabilities().Container || !b.supportsPlatform(windows) {
-		return false
+		return "", false
+	}
+	if getenv == nil {
+		getenv = func(string) string { return "" }
 	}
 	for _, requirement := range requires.Env {
 		if !requirement.AutoOnly && !requirement.satisfied(getenv) {
-			return false
+			return "", false
 		}
 	}
+	program := b.def.Binary
 	if requires.Binary {
-		if _, err := lookPath(b.def.Binary); err != nil {
-			return false
+		path, err := lookPath(b.def.Binary)
+		if err != nil {
+			return "", false
 		}
+		program = path
 	}
-	return true
+	return program, true
+}
+
+func (b *DeclarativeBackend) backgroundLiveReady(program string, windows bool, getenv func(string) string) bool {
+	hook, ok := b.hook(HookPointBackgroundReady)
+	if !ok {
+		return true
+	}
+	if getenv == nil {
+		getenv = func(string) string { return "" }
+	}
+	result := runHook(context.Background(), hook, HookCall{
+		Launcher: b.launcher,
+		Point:    HookPointBackgroundReady,
+		Conn:     Conn{Program: program, Run: ProbeRunner},
+		Getenv:   b.launcherGetenv(getenv),
+		Values:   map[string]string{"windows": strconv.FormatBool(windows)},
+	})
+	return result.Status == HookOK
 }
 
 func (b *DeclarativeBackend) supportsPlatform(windows bool) bool {

@@ -2,7 +2,6 @@ package menu
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"time"
 
@@ -10,6 +9,7 @@ import (
 	"github.com/dualface/kander/v2/internal/probe"
 	"github.com/dualface/kander/v2/internal/terminal"
 	"github.com/dualface/kander/v2/internal/terminal/builtin"
+	"github.com/dualface/kander/v2/internal/terminal/herdrcore"
 )
 
 func herdrCoreUnsupported() bool {
@@ -87,30 +87,12 @@ var herdrCoreStatusTimeout = 5 * time.Second
 func probeHerdrCoreStatus(program string) (down, unknown string) {
 	ctx, cancel := context.WithTimeout(context.Background(), herdrCoreStatusTimeout)
 	defer cancel()
-	result, err := probe.CaptureContext(ctx, program, []string{"server", "status", "--json"})
-	if err != nil {
-		return "", config.Text("herdr_core.doctor_status_undecidable", probe.FailureDetail(err))
+	status := herdrcore.ProbeWindowsStatus(ctx, program, probe.CaptureContext)
+	if status.Running {
+		return "", ""
 	}
-	if result.Code == 0 {
-		var running struct {
-			PID *int64 `json:"pid"`
-		}
-		if json.Unmarshal([]byte(result.Stdout), &running) == nil && running.PID != nil {
-			return "", ""
-		}
-	} else {
-		for _, output := range []string{result.Stderr, result.Stdout} {
-			var failed struct {
-				Error struct {
-					Kind    string `json:"kind"`
-					Message string `json:"message"`
-				} `json:"error"`
-			}
-			if json.Unmarshal([]byte(output), &failed) == nil && failed.Error.Kind == "unavailable" {
-				return config.Text("herdr_core.doctor_status_unavailable", failed.Error.Message), ""
-			}
-		}
+	if status.Unavailable {
+		return config.Text("herdr_core.doctor_status_unavailable", status.Detail), ""
 	}
-	detail := strings.TrimSpace(result.Stderr + result.Stdout)
-	return "", config.Text("herdr_core.doctor_status_undecidable", detail)
+	return "", config.Text("herdr_core.doctor_status_undecidable", status.Detail)
 }
