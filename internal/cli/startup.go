@@ -76,6 +76,9 @@ func startupExempt(c *cobra.Command) bool {
 	if c.Name() == "forget" && c.HasParent() && c.Parent().Name() == "host" {
 		return true
 	}
+	if c.Name() == "run" && c.HasParent() && c.Parent().Name() == "service" {
+		return true
+	}
 	top := c
 	for top.HasParent() && top.Parent().HasParent() {
 		top = top.Parent()

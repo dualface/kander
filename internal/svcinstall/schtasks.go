@@ -14,12 +14,9 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 )
 
-// schtasks manages scheduled tasks of the user who installs them. A task runs at the logon of
-// that user, so a service on Windows runs only after the user logged in.
 type schtasks struct {
 	run  Runner
 	user string
-	// temp holds the task XML while schtasks reads it.
 	temp string
 }
 
@@ -44,28 +41,71 @@ func (s schtasks) available(ctx context.Context) error {
 	return nil
 }
 
-// cmdQuote quotes one word of the cmd.exe line. validate already refused " and %, which cmd.exe
-// cannot carry inside quotes; a trailing backslash would escape the closing quote of a program
-// that parses its command line the C way.
-func cmdQuote(value string) string { return `"` + value + `"` }
+func escapeWinArg(s string) string {
+	if len(s) == 0 {
+		return `""`
+	}
+	needsQuote := false
+	for i := range len(s) {
+		if s[i] == ' ' || s[i] == '\t' || s[i] == '"' {
+			needsQuote = true
+			break
+		}
+	}
+	if !needsQuote {
+		return s
+	}
+	var b strings.Builder
+	b.WriteByte('"')
+	slashes := 0
+	for i := range len(s) {
+		switch s[i] {
+		case '\\':
+			slashes++
+		case '"':
+			for range slashes*2 + 1 {
+				b.WriteByte('\\')
+			}
+			slashes = 0
+			b.WriteByte('"')
+		default:
+			for range slashes {
+				b.WriteByte('\\')
+			}
+			slashes = 0
+			b.WriteByte(s[i])
+		}
+	}
+	for range slashes * 2 {
+		b.WriteByte('\\')
+	}
+	b.WriteByte('"')
+	return b.String()
+}
 
-// commandLine is the cmd.exe command the task runs: it sets the variables, runs kander, and
-// appends its output to the log, like the detached start does.
-func commandLine(spec Spec) string {
-	var parts []string
-	for _, kv := range environment(spec) {
-		parts = append(parts, `set "`+kv[0]+"="+kv[1]+`"`)
+func WindowsTaskArguments(spec Spec) string {
+	args := []string{
+		"--headless",
+		spec.Executable,
+		"service",
+		"run",
+		"--log",
+		spec.LogPath,
 	}
-	words := []string{cmdQuote(spec.Executable)}
-	for _, arg := range spec.Args {
-		words = append(words, cmdQuote(arg))
+	if spec.ClientHome != "" {
+		args = append(args, "--client-home", spec.ClientHome)
 	}
-	parts = append(parts, strings.Join(words, " ")+" >> "+cmdQuote(spec.LogPath)+" 2>&1")
-	return strings.Join(parts, " && ")
+	args = append(args, "--")
+	args = append(args, spec.Args...)
+	quoted := make([]string, len(args))
+	for i, arg := range args {
+		quoted[i] = escapeWinArg(arg)
+	}
+	return strings.Join(quoted, " ")
 }
 
 func (s schtasks) render(spec Spec) ([]byte, error) {
-	if err := validate(spec, `"%`); err != nil {
+	if err := validate(spec, `"`); err != nil {
 		return nil, err
 	}
 	for _, value := range append([]string{spec.Executable, spec.ClientHome, spec.WorkDir, spec.LogPath}, spec.Args...) {
@@ -73,7 +113,7 @@ func (s schtasks) render(spec Spec) ([]byte, error) {
 			return nil, errors.New(config.Text("service.invalid_value", value))
 		}
 	}
-	mark, err := encodeMarker(spec)
+	mark, err := encodeMarkerWithSchema(schtasksMarkerSchema, spec)
 	if err != nil {
 		return nil, err
 	}
@@ -100,22 +140,18 @@ func (s schtasks) render(spec Spec) ([]byte, error) {
 	b.WriteString("    <Hidden>true</Hidden>\n")
 	b.WriteString("    <RunOnlyIfIdle>false</RunOnlyIfIdle>\n")
 	b.WriteString("    <WakeToRun>false</WakeToRun>\n")
-	// PT0S: no execution time limit; the default of three days would end the service.
 	b.WriteString("    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\n")
 	b.WriteString("    <Priority>7</Priority>\n")
 	b.WriteString("    <RestartOnFailure>\n      <Interval>PT1M</Interval>\n      <Count>999</Count>\n    </RestartOnFailure>\n")
 	b.WriteString("  </Settings>\n")
 	b.WriteString("  <Actions Context=\"Author\">\n    <Exec>\n")
-	// conhost --headless runs cmd.exe without a console window on the desktop of the user.
 	b.WriteString("      <Command>%SystemRoot%\\System32\\conhost.exe</Command>\n")
-	b.WriteString("      <Arguments>" + xmlText("--headless cmd.exe /d /v:off /s /c \""+commandLine(spec)+"\"") + "</Arguments>\n")
+	b.WriteString("      <Arguments>" + xmlText(WindowsTaskArguments(spec)) + "</Arguments>\n")
 	b.WriteString("      <WorkingDirectory>" + xmlText(spec.WorkDir) + "</WorkingDirectory>\n")
 	b.WriteString("    </Exec>\n  </Actions>\n</Task>\n")
 	return []byte(b.String()), nil
 }
 
-// decodeTaskOutput turns the output of schtasks /XML into text: the XML is UTF-16 when it
-// carries a byte order mark or NUL bytes, and the marker itself is plain ASCII either way.
 func decodeTaskOutput(out []byte) string {
 	if bytes.HasPrefix(out, []byte{0xff, 0xfe}) || (len(out) > 1 && bytes.IndexByte(out, 0) >= 0) {
 		out = bytes.TrimPrefix(out, []byte{0xff, 0xfe})
@@ -130,7 +166,6 @@ func decodeTaskOutput(out []byte) string {
 
 var xmlDeclaration = regexp.MustCompile(`^\s*<\?xml[^>]*\?>`)
 
-// taskDescription returns the description of a task XML, with its entities resolved.
 func taskDescription(text string) (string, bool) {
 	var task struct {
 		Description string `xml:"RegistrationInfo>Description"`
@@ -141,8 +176,6 @@ func taskDescription(text string) (string, bool) {
 	return task.Description, true
 }
 
-// read returns the description of the task, which holds the marker. A failed query means no
-// task: schtasks answers a missing task and a failed query with the same exit status.
 func (s schtasks) read(ctx context.Context, k Kind) ([]byte, bool, error) {
 	out, err := s.run(ctx, "schtasks", "/Query", "/TN", s.task(k), "/XML")
 	if err != nil {
@@ -155,7 +188,6 @@ func (s schtasks) read(ctx context.Context, k Kind) ([]byte, bool, error) {
 	return []byte(description), true, nil
 }
 
-// same compares the markers: Task Scheduler stores its own form of the XML.
 func (schtasks) same(installed, rendered []byte) bool {
 	a, ok := decodeMarker(installed)
 	if !ok {
@@ -165,7 +197,6 @@ func (schtasks) same(installed, rendered []byte) bool {
 	return ok && sameMarker(a, b)
 }
 
-// encodeUTF16 is the task XML as schtasks /Create /XML reads it: UTF-16LE with a byte order mark.
 func encodeUTF16(text string) []byte {
 	units := utf16.Encode([]rune(text))
 	out := make([]byte, 2+2*len(units))
@@ -199,12 +230,9 @@ func (s schtasks) start(ctx context.Context, k Kind) error {
 	return err
 }
 
-// stop and restart are left to the Kander protocol: /End would terminate the process tree of
-// the task, and a worker that handed over runs outside the task anyway.
 func (schtasks) stop(context.Context, Kind) error    { return ErrProtocolStop }
 func (schtasks) restart(context.Context, Kind) error { return ErrProtocolStop }
 
-// remove deletes the task; the caller stops the process through the Kander protocol.
 func (s schtasks) remove(ctx context.Context, k Kind) error {
 	_, err := s.schtasks(ctx, "/Delete", "/TN", s.task(k), "/F")
 	return err

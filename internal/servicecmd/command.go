@@ -68,6 +68,7 @@ func NewCommand() *cobra.Command {
 			}
 			return command.Exit(runStatus(kinds))
 		}},
+		newRunCommand(),
 	)
 }
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Windows services — Scheduled tasks (`\kander-worker` and `\kander-server`) now invoke Kander's internal hidden service runner directly through `conhost.exe --headless` instead of `cmd.exe >> ... 2>&1`, preserving exact `KANDER_MANAGED=1` and `KANDER_CLIENT_HOME` values (including paths with spaces, `&`, and `%`) and opening `worker.log` / `server.log` with shared write access so `kander doctor`, `kander service install`, and log trimming no longer hit `ERROR_SHARING_VIOLATION`. Existing Windows `schema: 1` tasks are detected automatically on upgrade, stopping legacy unmanaged processes before opening the log and rewriting to `schema: 2`.
+
 ## v2.0.0-beta.30 — 2026-12-21
 
 - Launch — Worker-run start orders (from scheduled authorizations or `kander start --host` without an explicit `--launcher`) now fall back from `auto` to the host's highest-priority background-ready launcher (such as `tmux-session`) when no enclosing terminal environment is present. Interactive and other non-order starts keep failing unclaimed without falling back to `tmux-session`. Text output for `tmux-session` starts now also prints the resolved launcher name.

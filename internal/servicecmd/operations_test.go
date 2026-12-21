@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -337,5 +338,157 @@ func TestInstallServerRecordsTheServerOptions(t *testing.T) {
 	st := Inspect(t.Context(), []svcinstall.Kind{svcinstall.KindServer})[0]
 	if !st.Running || !st.Managed || st.PID != 99 {
 		t.Fatalf("status %+v", st)
+	}
+}
+
+func TestInstallWindowsSchema1UpgradeStopsUnmanagedBeforeEnsureLogAndRetriesSharing(t *testing.T) {
+	h := newWorkerHost(t)
+	h.hold(false)
+
+	entry := filepath.Join(t.TempDir(), "kander.exe")
+	if err := os.WriteFile(entry, []byte("binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	globalEntry = func() (string, error) { return entry, nil }
+
+	legacyMarker, err := json.Marshal(struct {
+		Schema int `json:"schema"`
+		svcinstall.Spec
+	}{
+		Schema: 1,
+		Spec: svcinstall.Spec{
+			Kind:       svcinstall.KindWorker,
+			Executable: entry,
+			Args:       remote.WorkerArguments(),
+			ClientHome: h.home,
+			WorkDir:    h.home,
+			LogPath:    filepath.Join(h.home, "worker.log"),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	registered := []byte("<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n<Task><RegistrationInfo><Description>Kander worker. kander-service: " + string(legacyMarker) + "</Description></RegistrationInfo></Task>\n")
+	var mu sync.Mutex
+	svcinstall.UseForTest(t, svcinstall.TestPlatform{
+		GOOS: "windows",
+		User: `HOST\alice`,
+		Temp: t.TempDir(),
+		Run: func(_ context.Context, name string, args ...string) ([]byte, error) {
+			line := strings.Join(append([]string{name}, args...), " ")
+			switch {
+			case strings.HasPrefix(line, "schtasks /Query /TN kander-worker /XML"):
+				mu.Lock()
+				defer mu.Unlock()
+				return registered, nil
+			case strings.HasPrefix(line, "schtasks /Create"):
+				data, err := os.ReadFile(args[4])
+				if err != nil {
+					return nil, err
+				}
+				mu.Lock()
+				registered = data
+				mu.Unlock()
+				return nil, nil
+			case line == "schtasks /Run /TN kander-worker":
+				h.release()
+				h.hold(true)
+				return nil, nil
+			}
+			return nil, nil
+		},
+	})
+
+	var unmanagedStopped atomic.Bool
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for {
+			if _, found, _ := remote.ReadWorkerStopRequest(h.home); found {
+				h.release()
+				unmanagedStopped.Store(true)
+				return
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+	}()
+
+	errSharing := errors.New("sharing violation")
+	var attempts atomic.Int32
+	savedOpen, savedCheck, savedTimeout, savedPoll := openAppendLog, isSharingViolation, logOpenRetryTimeout, logOpenRetryPoll
+	t.Cleanup(func() {
+		openAppendLog, isSharingViolation = savedOpen, savedCheck
+		logOpenRetryTimeout, logOpenRetryPoll = savedTimeout, savedPoll
+	})
+	logOpenRetryTimeout = 2 * time.Second
+	logOpenRetryPoll = 5 * time.Millisecond
+	isSharingViolation = func(err error) bool { return errors.Is(err, errSharing) }
+	openAppendLog = func(root, path string) (*fs.AppendFile, error) {
+		if !unmanagedStopped.Load() {
+			t.Errorf("ensureLog called before unmanaged process stopped")
+			return nil, errSharing
+		}
+		if attempts.Add(1) <= 2 {
+			return nil, errSharing
+		}
+		return fs.OpenAppendFile(root, path)
+	}
+
+	result, err := Install(t.Context(), svcinstall.KindWorker, ServerOptions{})
+	<-stopped
+	if err != nil {
+		t.Fatalf("upgrade install failed: %v", err)
+	}
+	if !result.Changed || !result.Restarted || !strings.Contains(result.Stopped, "4242") {
+		t.Fatalf("upgrade result=%+v", result)
+	}
+	if attempts.Load() != 3 {
+		t.Fatalf("ensureLog attempts=%d want 3", attempts.Load())
+	}
+	if status, _ := remote.InspectWorker(h.home); status.Run != remote.WorkerRunning || !status.Record.Managed {
+		t.Fatalf("upgraded worker status=%+v", status)
+	}
+
+	openAppendLog = fs.OpenAppendFile
+	again, err := Install(t.Context(), svcinstall.KindWorker, ServerOptions{})
+	if err != nil {
+		t.Fatalf("idempotent install failed: %v", err)
+	}
+	if again.Changed || again.Restarted || again.Stopped != "" {
+		t.Fatalf("idempotent result=%+v", again)
+	}
+}
+
+func TestEnsureLogRetryBoundsAndImmediateNonSharingError(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "work")
+	s := svcinstall.Spec{WorkDir: dir, LogPath: filepath.Join(dir, "worker.log")}
+	errSharing := errors.New("sharing violation")
+	errOther := errors.New("permission denied")
+
+	savedOpen, savedCheck, savedTimeout, savedPoll := openAppendLog, isSharingViolation, logOpenRetryTimeout, logOpenRetryPoll
+	t.Cleanup(func() {
+		openAppendLog, isSharingViolation = savedOpen, savedCheck
+		logOpenRetryTimeout, logOpenRetryPoll = savedTimeout, savedPoll
+	})
+	logOpenRetryTimeout = 40 * time.Millisecond
+	logOpenRetryPoll = 5 * time.Millisecond
+	isSharingViolation = func(err error) bool { return errors.Is(err, errSharing) }
+
+	var otherCalls int
+	openAppendLog = func(string, string) (*fs.AppendFile, error) {
+		otherCalls++
+		return nil, errOther
+	}
+	if err := ensureLog(t.Context(), s); !errors.Is(err, errOther) || otherCalls != 1 {
+		t.Fatalf("non-sharing error: err=%v calls=%d want 1", err, otherCalls)
+	}
+
+	var shareCalls int
+	openAppendLog = func(string, string) (*fs.AppendFile, error) {
+		shareCalls++
+		return nil, errSharing
+	}
+	if err := ensureLog(t.Context(), s); !errors.Is(err, errSharing) || shareCalls < 2 {
+		t.Fatalf("sharing timeout: err=%v calls=%d want >=2", err, shareCalls)
 	}
 }

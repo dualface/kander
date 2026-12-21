@@ -27,6 +27,8 @@ func TestStartupMaintenanceExemptions(t *testing.T) {
 		{[]string{"install"}, true},
 		{[]string{"uninstall"}, true},
 		{[]string{"guard-write"}, true},
+		{[]string{"service", "run"}, true},
+		{[]string{"service", "status"}, false},
 		{[]string{"doctor"}, false},
 		{[]string{"init"}, false},
 		{[]string{"config"}, false},
@@ -49,7 +51,6 @@ func TestStartupMaintenanceExemptions(t *testing.T) {
 	if !startupExempt(forget) {
 		t.Fatal("host forget must not run automatic writes")
 	}
-	// The server group and the worker come from other packages; their shape decides.
 	server := &cobra.Command{Use: "server"}
 	start := &cobra.Command{Use: "start", RunE: func(*cobra.Command, []string) error { return nil }}
 	start.Flags().Bool("foreground", false, "")
@@ -67,7 +68,6 @@ func TestStartupMaintenanceExemptions(t *testing.T) {
 	}
 }
 
-// stubRefresh replaces the version refresh with one that counts its calls and reports outcome.
 func stubRefresh(t *testing.T, outcome menu.VersionRefresh) *int {
 	t.Helper()
 	calls := new(int)
@@ -77,8 +77,6 @@ func stubRefresh(t *testing.T, outcome menu.VersionRefresh) *int {
 	return calls
 }
 
-// The exempt commands, help in every form, and bare kander (the TUI refreshes itself) never run
-// the version refresh; another command runs it before its body.
 func TestVersionRefreshSkipsExemptCommands(t *testing.T) {
 	resetLang(t)
 	calls := stubRefresh(t, menu.VersionRefresh{Status: menu.VersionRefreshCurrent})
@@ -97,7 +95,7 @@ func TestVersionRefreshSkipsExemptCommands(t *testing.T) {
 		}
 	}
 	root := NewRoot()
-	for _, args := range [][]string{{"uninstall"}, {"guard-write"}, {"version"}} {
+	for _, args := range [][]string{{"uninstall"}, {"guard-write"}, {"version"}, {"service", "run"}} {
 		c, _, err := root.Find(args)
 		if err != nil {
 			t.Fatal(err)
@@ -123,8 +121,6 @@ func TestVersionRefreshSkipsExemptCommands(t *testing.T) {
 	}
 }
 
-// With --json the outcome of the refresh is a notice of the result object and changes none of
-// the command's own fields; without --json it is one line on stderr and stdout is unchanged.
 func TestVersionRefreshOnlyAddsNotices(t *testing.T) {
 	resetLang(t)
 	home := t.TempDir()
@@ -169,8 +165,6 @@ func TestVersionRefreshOnlyAddsNotices(t *testing.T) {
 	}
 }
 
-// No command removes legacy agent-side files before its body runs: only the doctor and install
-// steps do, and report it in the doctor report.
 func TestStartupMaintenanceLeavesLegacyFilesToDoctor(t *testing.T) {
 	resetLang(t)
 	home := t.TempDir()
@@ -257,8 +251,6 @@ func TestStartupBindsEffectiveLanguage(t *testing.T) {
 	}
 }
 
-// host forget has its own no-write validation and planning contract, including when invoked
-// through the full command tree rather than commandtest's smaller implementation tree.
 func TestHostForgetSkipsStartupWrites(t *testing.T) {
 	resetLang(t)
 	t.Chdir(t.TempDir())

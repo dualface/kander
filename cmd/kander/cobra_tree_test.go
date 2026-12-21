@@ -140,6 +140,7 @@ var samplePositionals = map[string][]string{
 	"server stop":              {},
 	"service install server":   {},
 	"service install worker":   {},
+	"service run":              {"worker"},
 	"service status":           {},
 	"service uninstall server": {},
 	"service uninstall worker": {},
@@ -199,8 +200,21 @@ func sampleValue(path, flag string) (string, bool) {
 	if (path == "review skip" || path == "resume") && flag == "base" {
 		return strings.Repeat("a", 40), true
 	}
+	if path == "service run" && flag == "log" {
+		return sampleAbsPath("/tmp/worker.log"), true
+	}
+	if path == "service run" && flag == "client-home" {
+		return sampleAbsPath("/tmp/client"), true
+	}
 	value, ok := sampleValues[flag]
 	return value, ok
+}
+
+func sampleAbsPath(posix string) string {
+	if runtime.GOOS == "windows" {
+		return `C:` + strings.ReplaceAll(posix, "/", `\`)
+	}
+	return posix
 }
 
 func valueFlags(c *cobra.Command) []*pflag.Flag {
@@ -307,6 +321,9 @@ func TestCommandTreeHasEveryCommandPath(t *testing.T) {
 	}
 	if cmd, _, err := root.Find([]string{"worker"}); err != nil || !cmd.Hidden {
 		t.Fatalf("worker must be a hidden command: %v %v", cmd, err)
+	}
+	if cmd, _, err := root.Find([]string{"service", "run"}); err != nil || !cmd.Hidden {
+		t.Fatalf("service run must be a hidden command: %v %v", cmd, err)
 	}
 }
 
@@ -471,6 +488,10 @@ func TestRemovedAndRetiredForms(t *testing.T) {
 	help := runCLI(t, "worker", "--help")
 	if help.code != 0 || strings.Count(strings.TrimSpace(help.stdout), "\n") != 0 || !strings.Contains(help.stdout, "internally") {
 		t.Fatalf("worker --help: exit=%d stdout=%q", help.code, help.stdout)
+	}
+	runHelp := runCLI(t, "service", "run", "--help")
+	if runHelp.code != 0 || strings.Count(strings.TrimSpace(runHelp.stdout), "\n") != 0 || !strings.Contains(runHelp.stdout, "internally") {
+		t.Fatalf("service run --help: exit=%d stdout=%q", runHelp.code, runHelp.stdout)
 	}
 }
 

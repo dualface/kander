@@ -11,11 +11,9 @@ import (
 	"testing"
 )
 
-// fakeManager records every service manager command and answers from a script.
 type fakeManager struct {
-	mu    sync.Mutex
-	calls []string
-	// answer returns the output and error of a command; nil answers every command with success.
+	mu     sync.Mutex
+	calls  []string
 	answer func(line string) ([]byte, error)
 }
 
@@ -51,7 +49,7 @@ func useSystemd(t *testing.T, f *fakeManager) string {
 func TestSystemdInstallIsIdempotent(t *testing.T) {
 	f := &fakeManager{}
 	dir := useSystemd(t, f)
-	ctx := context.Background()
+	ctx := t.Context()
 	prepared, err := Prepare(ctx, linuxWorker)
 	if err != nil || prepared.Found || !prepared.Changed {
 		t.Fatalf("first prepare: %+v %v", prepared, err)
@@ -92,24 +90,23 @@ func TestForeignDefinitionIsNeverChanged(t *testing.T) {
 	if err := os.WriteFile(path, []byte(own), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, err := Prepare(context.Background(), linuxWorker)
+	_, err := Prepare(t.Context(), linuxWorker)
 	var foreign *ForeignError
 	if !errors.As(err, &foreign) || foreign.Location != path {
 		t.Fatalf("a hand-written unit must be refused with its path: %v", err)
 	}
-	inst, found, err := Lookup(context.Background(), KindWorker)
+	inst, found, err := Lookup(t.Context(), KindWorker)
 	if err != nil || !found || inst.Managed {
 		t.Fatalf("lookup of a foreign unit: %+v %v %v", inst, found, err)
 	}
 	if data, _ := os.ReadFile(path); string(data) != own || len(f.commands()) != 0 {
 		t.Fatalf("the unit changed or a command ran: %q %q", data, f.commands())
 	}
-	// A link a dotfile manager placed is not followed and counts as not Kander's.
 	link := filepath.Join(dir, "kander-server.service")
 	if err := os.Symlink(path, link); err != nil {
 		t.Skip("symlinks are not available:", err)
 	}
-	if _, err := Prepare(context.Background(), linuxServer); !errors.As(err, &foreign) {
+	if _, err := Prepare(t.Context(), linuxServer); !errors.As(err, &foreign) {
 		t.Fatalf("a linked unit must be refused: %v", err)
 	}
 }
@@ -119,7 +116,7 @@ func TestSystemdUnavailableRefusesInstall(t *testing.T) {
 		return []byte("Failed to connect to bus: No medium found"), errors.New("exit status 1")
 	}}
 	useSystemd(t, f)
-	err := Available(context.Background())
+	err := Available(t.Context())
 	if err == nil || !strings.Contains(err.Error(), "No medium found") {
 		t.Fatalf("no user instance must refuse: %v", err)
 	}
@@ -139,7 +136,7 @@ func TestSystemdControlStateRemoveAndLinger(t *testing.T) {
 		return nil, nil
 	}}
 	dir := useSystemd(t, f)
-	ctx := context.Background()
+	ctx := t.Context()
 	prepared, _ := Prepare(ctx, linuxWorker)
 	if err := prepared.Write(ctx); err != nil {
 		t.Fatal(err)
@@ -197,7 +194,7 @@ func TestLaunchdLoadsIntoTheGuiDomain(t *testing.T) {
 	}
 	dir := filepath.Join(t.TempDir(), "LaunchAgents")
 	UseForTest(t, TestPlatform{GOOS: "darwin", Dir: dir, UID: "501", Run: f.run})
-	ctx := context.Background()
+	ctx := t.Context()
 	prepared, err := Prepare(ctx, macWorker)
 	if err != nil {
 		t.Fatal(err)
@@ -251,13 +248,12 @@ func TestSchtasksRegistersFromXMLAndLeavesStopsToKander(t *testing.T) {
 			if registered == nil {
 				return []byte("ERROR: The system cannot find the file specified."), errors.New("exit status 1")
 			}
-			// schtasks prints the XML it stores; the marker survives its encoding.
 			return registered, nil
 		}
 		return nil, nil
 	}
 	UseForTest(t, TestPlatform{GOOS: "windows", Run: f.run, User: `HOST\alice`, Temp: temp})
-	ctx := context.Background()
+	ctx := t.Context()
 	if _, found, err := Lookup(ctx, KindWorker); found || err != nil {
 		t.Fatalf("no task yet: %v %v", found, err)
 	}
@@ -304,11 +300,65 @@ func TestSchtasksRegistersFromXMLAndLeavesStopsToKander(t *testing.T) {
 	}
 }
 
+func TestSchtasksUpgradesSchema1AndRefusesForeignTask(t *testing.T) {
+	markV1, err := encodeMarkerWithSchema(1, windowsWorker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyXML := encodeUTF16("<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n<Task><RegistrationInfo><Description>Kander worker. " + xmlText(markV1) + "</Description></RegistrationInfo></Task>\n")
+	registered := legacyXML
+	f := &fakeManager{}
+	f.answer = func(line string) ([]byte, error) {
+		switch {
+		case strings.HasPrefix(line, "schtasks /Query /TN kander-worker /XML"):
+			return registered, nil
+		case strings.HasPrefix(line, "schtasks /Create"):
+			fields := strings.Fields(line)
+			data, err := os.ReadFile(fields[5])
+			if err != nil {
+				return nil, err
+			}
+			registered = data
+		}
+		return nil, nil
+	}
+	UseForTest(t, TestPlatform{GOOS: "windows", Run: f.run, User: `HOST\alice`, Temp: t.TempDir()})
+	ctx := t.Context()
+
+	prepared, err := Prepare(ctx, windowsWorker)
+	if err != nil || !prepared.Found || !prepared.Changed {
+		t.Fatalf("schema 1 prepare: %+v %v", prepared, err)
+	}
+	if prepared.Previous.ClientHome != windowsWorker.ClientHome {
+		t.Fatalf("previous=%+v", prepared.Previous)
+	}
+	if err := prepared.Write(ctx); err != nil {
+		t.Fatal(err)
+	}
+	again, err := Prepare(ctx, windowsWorker)
+	if err != nil || !again.Found || again.Changed {
+		t.Fatalf("schema 2 re-prepare: %+v %v", again, err)
+	}
+
+	f.reset()
+	registered = encodeUTF16("<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n<Task><RegistrationInfo><Description>External task</Description></RegistrationInfo></Task>\n")
+	_, err = Prepare(ctx, windowsWorker)
+	var foreign *ForeignError
+	if !errors.As(err, &foreign) || foreign.Location != `\kander-worker` {
+		t.Fatalf("foreign task error=%v", err)
+	}
+	for _, cmd := range f.commands() {
+		if strings.HasPrefix(cmd, "schtasks /Create") {
+			t.Fatalf("foreign task must not be modified: %q", f.commands())
+		}
+	}
+}
+
 func TestManagedForMatchesTheClientHome(t *testing.T) {
 	f := &fakeManager{}
 	useSystemd(t, f)
 	t.Setenv("HOME", t.TempDir())
-	ctx := context.Background()
+	ctx := t.Context()
 	prepared, _ := Prepare(ctx, linuxWorker)
 	if err := prepared.Write(ctx); err != nil {
 		t.Fatal(err)
@@ -324,7 +374,6 @@ func TestManagedForMatchesTheClientHome(t *testing.T) {
 		t.Fatal("a managed process never goes through the service manager")
 	}
 	t.Setenv("KANDER_MANAGED", "")
-	// Both unset: the definition names no client home and the process uses the default one.
 	server := linuxServer
 	prepared, _ = Prepare(ctx, server)
 	if err := prepared.Write(ctx); err != nil {
@@ -341,10 +390,10 @@ func TestManagedForMatchesTheClientHome(t *testing.T) {
 }
 
 func TestATestBinaryWithoutAPlatformFindsNothing(t *testing.T) {
-	if _, found, err := Lookup(context.Background(), KindWorker); found || err != nil {
+	if _, found, err := Lookup(t.Context(), KindWorker); found || err != nil {
 		t.Fatalf("found %v %v", found, err)
 	}
-	if err := Start(context.Background(), KindWorker); err == nil {
+	if err := Start(t.Context(), KindWorker); err == nil {
 		t.Fatal("a test binary must not run a service manager")
 	}
 }

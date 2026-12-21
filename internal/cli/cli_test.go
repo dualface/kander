@@ -107,6 +107,16 @@ func TestHelpListsAllCommandsAndLang(t *testing.T) {
 	if strings.Contains(out, "worker") {
 		t.Fatalf("help lists the internal worker command\n%s", out)
 	}
+	if strings.Contains(out, "kander service run") {
+		t.Fatalf("help lists the internal service run command\n%s", out)
+	}
+	code, svcHelp, svcErr := captureRun(t, []string{"kander", "service", "--help"})
+	if code != 0 || !onlyFallbackHint(svcErr) {
+		t.Fatalf("service --help code=%d err=%q", code, svcErr)
+	}
+	if strings.Contains(svcHelp, "kander service run") {
+		t.Fatalf("service help lists internal service run command\n%s", svcHelp)
+	}
 }
 
 func TestHelpIgnoresLang(t *testing.T) {

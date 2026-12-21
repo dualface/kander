@@ -1,18 +1,17 @@
 package svcinstall
 
 import (
+	"encoding/xml"
 	"flag"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
 
 var update = flag.Bool("update", false, "rewrite the golden files")
 
-// The specs below are the definitions kander service install writes: the worker with a client
-// home set, the server without one, and a Homebrew entry on macOS (the symlink, never its
-// Cellar target).
 var (
 	linuxWorker = Spec{Kind: KindWorker, Executable: "/home/alice/.local/bin/kander", Args: []string{"worker"},
 		ClientHome: "/srv/kander client", WorkDir: "/srv/kander client", LogPath: "/srv/kander client/worker.log"}
@@ -50,18 +49,19 @@ func golden(t *testing.T, name string, got []byte) {
 
 func TestGoldenDefinitions(t *testing.T) {
 	cases := []struct {
-		name string
-		p    platform
-		spec Spec
-		// must are the lines that keep the agents of a worker alive and the service resident.
-		must []string
+		name   string
+		p      platform
+		spec   Spec
+		schema int
+		must   []string
+		forbid []string
 	}{
-		{"systemd_worker.service.golden", systemd{dir: "/u"}, linuxWorker, []string{"Restart=always", "KillMode=process", `Environment="KANDER_MANAGED=1"`, `Environment="KANDER_CLIENT_HOME=/srv/kander client"`}},
-		{"systemd_server.service.golden", systemd{dir: "/u"}, linuxServer, []string{"Restart=always", `Environment="KANDER_MANAGED=1"`, `"--data" "/home/alice/.local/share/kander-server"`}},
-		{"launchd_worker.plist.golden", launchd{dir: "/l", uid: "501"}, macWorker, []string{"<key>KeepAlive</key>\n\t<true/>", "<key>AbandonProcessGroup</key>\n\t<true/>", "<string>/opt/homebrew/bin/kander</string>", "<key>KANDER_CLIENT_HOME</key>"}},
-		{"launchd_server.plist.golden", launchd{dir: "/l", uid: "501"}, macServer, []string{"<key>KeepAlive</key>", "<key>AbandonProcessGroup</key>", "<key>KANDER_MANAGED</key>"}},
-		{"schtasks_worker.xml.golden", schtasks{user: `HOST\alice`}, windowsWorker, []string{"<LogonTrigger>", "<RestartOnFailure>", "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>", `set "KANDER_MANAGED=1"`, `set "KANDER_CLIENT_HOME=D:\kander client"`}},
-		{"schtasks_server.xml.golden", schtasks{user: `HOST\alice`}, windowsServer, []string{"<LogonTrigger>", "<RestartOnFailure>", "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"}},
+		{"systemd_worker.service.golden", systemd{dir: "/u"}, linuxWorker, markerSchema, []string{"Restart=always", "KillMode=process", `Environment="KANDER_MANAGED=1"`, `Environment="KANDER_CLIENT_HOME=/srv/kander client"`}, nil},
+		{"systemd_server.service.golden", systemd{dir: "/u"}, linuxServer, markerSchema, []string{"Restart=always", `Environment="KANDER_MANAGED=1"`, `"--data" "/home/alice/.local/share/kander-server"`}, nil},
+		{"launchd_worker.plist.golden", launchd{dir: "/l", uid: "501"}, macWorker, markerSchema, []string{"<key>KeepAlive</key>\n\t<true/>", "<key>AbandonProcessGroup</key>\n\t<true/>", "<string>/opt/homebrew/bin/kander</string>", "<key>KANDER_CLIENT_HOME</key>"}, nil},
+		{"launchd_server.plist.golden", launchd{dir: "/l", uid: "501"}, macServer, markerSchema, []string{"<key>KeepAlive</key>", "<key>AbandonProcessGroup</key>", "<key>KANDER_MANAGED</key>"}, nil},
+		{"schtasks_worker.xml.golden", schtasks{user: `HOST\alice`}, windowsWorker, schtasksMarkerSchema, []string{"<LogonTrigger>", "<RestartOnFailure>", "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>", `<Command>%SystemRoot%\System32\conhost.exe</Command>`, `service run --log "D:\kander client\worker.log" --client-home "D:\kander client" -- worker`}, []string{"cmd.exe"}},
+		{"schtasks_server.xml.golden", schtasks{user: `HOST\alice`}, windowsServer, schtasksMarkerSchema, []string{"<LogonTrigger>", "<RestartOnFailure>", "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>", `<Command>%SystemRoot%\System32\conhost.exe</Command>`, `service run --log C:\Users\alice\.local\share\kander-server\server.log -- server start --foreground`}, []string{"cmd.exe"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -75,15 +75,19 @@ func TestGoldenDefinitions(t *testing.T) {
 					t.Fatalf("%s lacks %q", c.name, line)
 				}
 			}
+			for _, line := range c.forbid {
+				if strings.Contains(string(got), line) {
+					t.Fatalf("%s unexpectedly contains %q", c.name, line)
+				}
+			}
 			m, ok := decodeMarker(got)
-			if !ok || !sameMarker(m, marker{Schema: markerSchema, Spec: c.spec}) {
+			if !ok || !sameMarker(m, marker{Schema: c.schema, Spec: c.spec}) {
 				t.Fatalf("the marker does not give the spec back: %+v %v", m, ok)
 			}
 		})
 	}
 }
 
-// A definition without a client home sets none; the server keeps the default kill mode.
 func TestDefinitionsWithoutClientHome(t *testing.T) {
 	for _, p := range []platform{systemd{dir: "/u"}, launchd{dir: "/l", uid: "501"}, schtasks{user: "alice"}} {
 		spec := linuxServer
@@ -97,7 +101,14 @@ func TestDefinitionsWithoutClientHome(t *testing.T) {
 		if strings.Contains(string(got), "KANDER_CLIENT_HOME") {
 			t.Fatalf("%s: a definition without a client home names one", p.name())
 		}
-		if !strings.Contains(string(got), "KANDER_MANAGED") {
+		if p.name() == "schtasks" {
+			if strings.Contains(string(got), "--client-home") {
+				t.Fatalf("schtasks: a definition without a client home sets --client-home")
+			}
+			if !strings.Contains(string(got), "service run --log ") {
+				t.Fatalf("schtasks: missing internal service runner")
+			}
+		} else if !strings.Contains(string(got), "KANDER_MANAGED") {
 			t.Fatalf("%s: no managed mode", p.name())
 		}
 	}
@@ -137,12 +148,110 @@ func TestRenderRefusesValuesTheDefinitionCannotCarry(t *testing.T) {
 	if _, err := (launchd{}).render(relative); err == nil {
 		t.Fatal("a relative executable was accepted")
 	}
-	for _, value := range []string{`D:\50%`, `D:\a"b`, `D:\dir\`} {
+	for _, value := range []string{"D:\\x\ny", "relative\\path", `D:\a"b`, `D:\dir\`} {
 		w := windowsWorker
 		w.ClientHome = value
 		if _, err := (schtasks{user: "a"}).render(w); err == nil {
 			t.Fatalf("schtasks accepted %q", value)
 		}
+	}
+}
+
+func parseWinCommandLine(cmdLine string) []string {
+	var args []string
+	i := 0
+	for i < len(cmdLine) {
+		for i < len(cmdLine) && (cmdLine[i] == ' ' || cmdLine[i] == '\t') {
+			i++
+		}
+		if i >= len(cmdLine) {
+			break
+		}
+		var b strings.Builder
+		inQuotes := false
+		for i < len(cmdLine) {
+			if cmdLine[i] == '\\' {
+				slashes := 0
+				for i < len(cmdLine) && cmdLine[i] == '\\' {
+					slashes++
+					i++
+				}
+				if i < len(cmdLine) && cmdLine[i] == '"' {
+					for range slashes / 2 {
+						b.WriteByte('\\')
+					}
+					if slashes%2 == 1 {
+						b.WriteByte('"')
+						i++
+						continue
+					}
+				} else {
+					for range slashes {
+						b.WriteByte('\\')
+					}
+					continue
+				}
+			}
+			if cmdLine[i] == '"' {
+				if inQuotes && i+1 < len(cmdLine) && cmdLine[i+1] == '"' {
+					b.WriteByte('"')
+					i += 2
+					continue
+				}
+				inQuotes = !inQuotes
+				i++
+				continue
+			}
+			if !inQuotes && (cmdLine[i] == ' ' || cmdLine[i] == '\t') {
+				break
+			}
+			b.WriteByte(cmdLine[i])
+			i++
+		}
+		args = append(args, b.String())
+	}
+	return args
+}
+
+func TestSchtasksCarriesSpecialCharactersRoundTrip(t *testing.T) {
+	spec := Spec{
+		Kind:       KindServer,
+		Executable: `C:\Program Files\Kander & Co\100% bin\kander.exe`,
+		Args:       []string{"server", "start", "--foreground", "--data", `D:\data & logs\50% srv`, "--listen", "127.0.0.1:7878", "--ttl", "1m30s", "--renew", "30s"},
+		ClientHome: `D:\a & b\100% ok`,
+		WorkDir:    `D:\data & logs\50% srv`,
+		LogPath:    `D:\data & logs\50% srv\server.log`,
+	}
+	rendered, err := (schtasks{user: `HOST\alice`}).render(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var task struct {
+		Command   string `xml:"Actions>Exec>Command"`
+		Arguments string `xml:"Actions>Exec>Arguments"`
+		WorkDir   string `xml:"Actions>Exec>WorkingDirectory"`
+	}
+	if err := xml.Unmarshal([]byte(xmlDeclaration.ReplaceAllString(string(rendered), "")), &task); err != nil {
+		t.Fatal(err)
+	}
+	if task.Command != `%SystemRoot%\System32\conhost.exe` {
+		t.Fatalf("command=%q", task.Command)
+	}
+	if task.WorkDir != spec.WorkDir {
+		t.Fatalf("workdir=%q want %q", task.WorkDir, spec.WorkDir)
+	}
+	got := parseWinCommandLine(task.Arguments)
+	want := []string{
+		"--headless",
+		spec.Executable,
+		"service", "run",
+		"--log", spec.LogPath,
+		"--client-home", spec.ClientHome,
+		"--",
+	}
+	want = append(want, spec.Args...)
+	if !slices.Equal(got, want) {
+		t.Fatalf("parsed args:\ngot  %q\nwant %q", got, want)
 	}
 }
 

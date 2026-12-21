@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
-    <Description>Kander worker, managed by Kander: written by kander service install worker; do not edit. kander-service: {"schema":1,"kind":"worker","executable":"C:\\Users\\alice\\.local\\bin\\kander.exe","args":["worker"],"client_home":"D:\\kander client","work_dir":"D:\\kander client","log":"D:\\kander client\\worker.log"}</Description>
+    <Description>Kander worker, managed by Kander: written by kander service install worker; do not edit. kander-service: {"schema":2,"kind":"worker","executable":"C:\\Users\\alice\\.local\\bin\\kander.exe","args":["worker"],"client_home":"D:\\kander client","work_dir":"D:\\kander client","log":"D:\\kander client\\worker.log"}</Description>
     <URI>\kander-worker</URI>
   </RegistrationInfo>
   <Triggers>
@@ -42,7 +42,7 @@
   <Actions Context="Author">
     <Exec>
       <Command>%SystemRoot%\System32\conhost.exe</Command>
-      <Arguments>--headless cmd.exe /d /v:off /s /c "set "KANDER_MANAGED=1" &amp;&amp; set "KANDER_CLIENT_HOME=D:\kander client" &amp;&amp; "C:\Users\alice\.local\bin\kander.exe" "worker" &gt;&gt; "D:\kander client\worker.log" 2&gt;&amp;1"</Arguments>
+      <Arguments>--headless C:\Users\alice\.local\bin\kander.exe service run --log "D:\kander client\worker.log" --client-home "D:\kander client" -- worker</Arguments>
       <WorkingDirectory>D:\kander client</WorkingDirectory>
     </Exec>
   </Actions>

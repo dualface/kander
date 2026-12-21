@@ -15,24 +15,24 @@ import (
 	"github.com/dualface/kander/v2/internal/process"
 )
 
-// markerPrefix starts the Kander marker every definition carries: a comment of the unit or the
-// plist, or the description of the scheduled task. A definition without it is not Kander's and
-// is never changed or deleted.
 const markerPrefix = "kander-service: "
 
-// markerSchema is the revision of the marker and of the definition template. A template change
-// raises it, so an install rewrites a definition an earlier release wrote.
-const markerSchema = 1
+const (
+	markerSchema         = 1
+	schtasksMarkerSchema = 2
+)
 
 type marker struct {
 	Schema int `json:"schema"`
 	Spec
 }
 
-// encodeMarker is the marker line without a line end. The JSON is plain ASCII without a hyphen,
-// so it survives an XML comment (which cannot hold "--") and the code page of schtasks output.
 func encodeMarker(s Spec) (string, error) {
-	data, err := json.Marshal(marker{Schema: markerSchema, Spec: s})
+	return encodeMarkerWithSchema(markerSchema, s)
+}
+
+func encodeMarkerWithSchema(schema int, s Spec) (string, error) {
+	data, err := json.Marshal(marker{Schema: schema, Spec: s})
 	if err != nil {
 		return "", err
 	}
@@ -53,8 +53,6 @@ func encodeMarker(s Spec) (string, error) {
 	return out.String(), nil
 }
 
-// decodeMarker finds the marker in a definition. ok is false when there is none or it does not
-// describe a known schema.
 func decodeMarker(data []byte) (marker, bool) {
 	at := bytes.Index(data, []byte(markerPrefix))
 	if at < 0 {
@@ -75,7 +73,6 @@ func sameMarker(a, b marker) bool {
 		a.ClientHome == b.ClientHome && a.WorkDir == b.WorkDir && a.LogPath == b.LogPath
 }
 
-// environment is the variables a definition sets, in a fixed order.
 func environment(s Spec) [][2]string {
 	env := [][2]string{{process.EnvManaged, "1"}}
 	if s.ClientHome != "" {
@@ -84,8 +81,6 @@ func environment(s Spec) [][2]string {
 	return env
 }
 
-// validate refuses a spec a definition cannot carry safely. forbidden lists the characters the
-// manager's own quoting cannot express.
 func validate(s Spec, forbidden string) error {
 	if _, ok := ParseKind(string(s.Kind)); !ok {
 		return fmt.Errorf("unknown service %q", s.Kind)
@@ -107,8 +102,6 @@ func validate(s Spec, forbidden string) error {
 	return nil
 }
 
-// isAbs accepts an absolute path of either platform, so the definitions of every manager render
-// in tests on any host.
 func isAbs(path string) bool {
 	if filepath.IsAbs(path) || strings.HasPrefix(path, "/") {
 		return true
@@ -116,7 +109,6 @@ func isAbs(path string) bool {
 	return len(path) >= 3 && path[1] == ':' && (path[2] == '\\' || path[2] == '/')
 }
 
-// currentUserName is the account the services run as.
 func currentUserName() string {
 	u, err := user.Current()
 	if err != nil {

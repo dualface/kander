@@ -207,6 +207,7 @@ var requiredFlags = map[string][]string{
 	"server export":   {"--project", "sample", "--out", "/tmp/out", "--data", "/abs/data"},
 	"server import":   {"--project", "sample", "--from", "/abs/board", "--data", "/abs/data"},
 	"server maintain": {"--project", "sample", "--data", "/abs/data"},
+	"service run":     {"--log", sampleAbsPath("/tmp/worker.log")},
 	"issue result":    {"--card", sampleTask},
 	"notify":          {"--message", "text"},
 	"resume":          {"--message", "text"},

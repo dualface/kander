@@ -20,16 +20,20 @@ import (
 func init() { install.RegisterUninstallServices(inspectUninstallServices) }
 
 var (
-	workerStopPoll    = 250 * time.Millisecond
-	workerStopTimeout = 30 * time.Second
-	readyTimeout      = 20 * time.Second
-	readyPoll         = 200 * time.Millisecond
+	workerStopPoll      = 250 * time.Millisecond
+	workerStopTimeout   = 30 * time.Second
+	readyTimeout        = 20 * time.Second
+	readyPoll           = 200 * time.Millisecond
+	logOpenRetryTimeout = 3 * time.Second
+	logOpenRetryPoll    = 50 * time.Millisecond
 )
 
 var (
-	globalEntry      = install.GlobalEntry
-	packaged         = install.Packaged
-	awaitServerReady = defaultAwaitServerReady
+	globalEntry        = install.GlobalEntry
+	packaged           = install.Packaged
+	awaitServerReady   = defaultAwaitServerReady
+	openAppendLog      = fs.OpenAppendFile
+	isSharingViolation = fs.IsSharingViolation
 )
 
 type ServerOptions struct {
@@ -77,18 +81,34 @@ func spec(kind svcinstall.Kind, server ServerOptions) (svcinstall.Spec, error) {
 	return s, nil
 }
 
-func ensureLog(s svcinstall.Spec) error {
+func ensureLog(ctx context.Context, s svcinstall.Spec) error {
 	if err := os.MkdirAll(filepath.Dir(s.WorkDir), 0o700); err != nil {
 		return err
 	}
 	if err := fs.EnsurePrivateDirectory(filepath.Dir(s.WorkDir), s.WorkDir, true); err != nil {
 		return err
 	}
-	log, err := fs.OpenAppendFile(s.WorkDir, s.LogPath)
-	if err != nil {
-		return err
+	deadline := time.Now().Add(logOpenRetryTimeout)
+	for {
+		log, err := openAppendLog(s.WorkDir, s.LogPath)
+		if err == nil {
+			return log.Close()
+		}
+		if !isSharingViolation(err) || !time.Now().Before(deadline) {
+			return err
+		}
+		wait := min(logOpenRetryPoll, time.Until(deadline))
+		if wait <= 0 {
+			return err
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return err
+		case <-timer.C:
+		}
 	}
-	return log.Close()
 }
 
 func Install(ctx context.Context, kind svcinstall.Kind, server ServerOptions) (InstallResult, error) {
@@ -105,9 +125,6 @@ func Install(ctx context.Context, kind svcinstall.Kind, server ServerOptions) (I
 	}
 	result := InstallResult{Service: string(kind), Manager: svcinstall.Manager(), Location: prepared.Location,
 		Executable: s.Executable, Args: s.Args, ClientHome: s.ClientHome, Changed: prepared.Changed}
-	if err := ensureLog(s); err != nil {
-		return result, err
-	}
 	places, err := installPlaces(s, prepared)
 	if err != nil {
 		return result, err
@@ -159,6 +176,12 @@ func Install(ctx context.Context, kind svcinstall.Kind, server ServerOptions) (I
 			result.Stopped = processText(kind, p.pid)
 		}
 	}
+	deferEnsureLog := prepared.Changed && service != nil && !svcinstall.ManagerStops()
+	if !deferEnsureLog {
+		if err := ensureLog(opCtx, s); err != nil {
+			return result, err
+		}
+	}
 	if prepared.Changed {
 		if err := prepared.Write(opCtx); err != nil {
 			return result, err
@@ -170,7 +193,7 @@ func Install(ctx context.Context, kind svcinstall.Kind, server ServerOptions) (I
 	case prepared.Changed && (prepared.Found || service != nil):
 		result.Restarted = true
 		startedNew = true
-		refTime, err = restart(opCtx, kind, service)
+		refTime, err = restart(opCtx, kind, service, s, deferEnsureLog)
 	case service != nil:
 	default:
 		startedNew = true
@@ -347,7 +370,7 @@ func stopDirect(ctx context.Context, s svcinstall.Spec) error {
 	return at.stop(ctx)
 }
 
-func restart(ctx context.Context, kind svcinstall.Kind, service *process) (time.Time, error) {
+func restart(ctx context.Context, kind svcinstall.Kind, service *process, s svcinstall.Spec, prepareLog bool) (time.Time, error) {
 	refTime := time.Now().UTC()
 	err := svcinstall.Restart(ctx, kind)
 	if !errors.Is(err, svcinstall.ErrProtocolStop) {
@@ -355,6 +378,11 @@ func restart(ctx context.Context, kind svcinstall.Kind, service *process) (time.
 	}
 	if service != nil {
 		if err := service.at.stop(ctx); err != nil {
+			return refTime, err
+		}
+	}
+	if prepareLog {
+		if err := ensureLog(ctx, s); err != nil {
 			return refTime, err
 		}
 	}
