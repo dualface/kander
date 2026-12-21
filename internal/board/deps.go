@@ -20,7 +20,17 @@ func taskGroupMembers(documents map[string]string) map[string][]string {
 	return members
 }
 
-func expandLegacyGroupPrerequisites(loadMembership func() Membership, documents map[string]string, prerequisiteIDs []string) (map[string][]string, error) {
+func dependencyMembership(board Board, documents map[string]string) func() Membership {
+	return sync.OnceValue(func() Membership {
+		membership := board.GroupMembership()
+		if len(membership.Groups) == 0 {
+			membership.Groups = taskGroupMembers(documents)
+		}
+		return membership
+	})
+}
+
+func expandLegacyGroupPrerequisites(loadMembership func() Membership, prerequisiteIDs []string) (map[string][]string, error) {
 	var prerequisiteGroups []string
 	for _, id := range prerequisiteIDs {
 		if taskGroupRe.MatchString(id) {
@@ -34,10 +44,7 @@ func expandLegacyGroupPrerequisites(loadMembership func() Membership, documents 
 	if err := membership.ErrFor(prerequisiteGroups...); err != nil {
 		return nil, err
 	}
-	if len(membership.Groups) > 0 {
-		return membership.Groups, nil
-	}
-	return taskGroupMembers(documents), nil
+	return membership.Groups, nil
 }
 
 func TaskDependenciesOf(entry Entry, board Board, documents map[string]string) (TaskDependencies, error) {
@@ -52,7 +59,7 @@ func TaskDependenciesOf(entry Entry, board Board, documents map[string]string) (
 			texts[taskID] = text
 		}
 	}
-	return taskDependencies(entry, board, texts, board.GroupMembership)
+	return taskDependencies(entry, board, texts, dependencyMembership(board, texts))
 }
 
 func taskDependencies(entry Entry, board Board, texts map[string]string, membership func() Membership) (TaskDependencies, error) {
@@ -64,7 +71,7 @@ func taskDependencies(entry Entry, board Board, texts map[string]string, members
 		return TaskDependencies{}, nil
 	}
 	sourceGroup := taskGroupFrom(texts[entry.TaskID])
-	groupMembers, err := expandLegacyGroupPrerequisites(membership, texts, prerequisiteIDs)
+	groupMembers, err := expandLegacyGroupPrerequisites(membership, prerequisiteIDs)
 	if err != nil {
 		return TaskDependencies{}, err
 	}
@@ -213,7 +220,7 @@ func boardDependencies(board Board) dependencyLookup {
 		err  error
 	}
 	cache := make(map[string]result)
-	membership := sync.OnceValue(board.GroupMembership)
+	membership := dependencyMembership(board, board.documents)
 	return func(id string) (TaskDependencies, error) {
 		if r, ok := cache[id]; ok {
 			return r.deps, r.err

@@ -124,3 +124,40 @@ func TestCheckHandoffDependencyScope(t *testing.T) {
 	makeReadyTodoCard(t, root, "check-non-tail", func(text string) string { return setPrerequisites(text, head.Entry.TaskID) })
 	check("check-non-tail-task")
 }
+
+func TestCheckMissingGroupHistory(t *testing.T) {
+	store, err := OpenStore(filepath.Join(t.TempDir(), ProjectStoreFilename))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	const missing = "20261221-retired-group"
+	const count = 745
+	spec := setPrerequisites(testCardSpec("History", ""), missing)
+	err = store.Write(t.Context(), func(tx *Tx) error {
+		for i := range count {
+			if err := tx.PutTaskRaw(fmt.Sprintf("20261221-history-%d-task", i), "done", 1, "seed", true, spec, "null"); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = store.Read(t.Context(), func(r *ReadTx) error {
+		code, _, diagnostics, err := r.CheckBoard(nil, true)
+		if code != 1 || len(diagnostics) != count {
+			t.Fatalf("code %d, %d diagnostics", code, len(diagnostics))
+		}
+		for _, message := range diagnostics {
+			if !strings.Contains(message, missing) {
+				t.Fatal(message)
+			}
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
