@@ -125,6 +125,12 @@ func Install(ctx context.Context, kind svcinstall.Kind, server ServerOptions) (I
 	}
 	result := InstallResult{Service: string(kind), Manager: svcinstall.Manager(), Location: prepared.Location,
 		Executable: s.Executable, Args: s.Args, ClientHome: s.ClientHome, Changed: prepared.Changed}
+	deferEnsureLogForUpgrade := !svcinstall.ManagerStops() && prepared.Found && prepared.Changed
+	if !deferEnsureLogForUpgrade {
+		if err := ensureLog(ctx, s); err != nil {
+			return result, err
+		}
+	}
 	places, err := installPlaces(s, prepared)
 	if err != nil {
 		return result, err
@@ -176,8 +182,8 @@ func Install(ctx context.Context, kind svcinstall.Kind, server ServerOptions) (I
 			result.Stopped = processText(kind, p.pid)
 		}
 	}
-	deferEnsureLog := prepared.Changed && service != nil && !svcinstall.ManagerStops()
-	if !deferEnsureLog {
+	deferEnsureLogInRestart := deferEnsureLogForUpgrade && service != nil
+	if deferEnsureLogForUpgrade && !deferEnsureLogInRestart {
 		if err := ensureLog(opCtx, s); err != nil {
 			return result, err
 		}
@@ -193,7 +199,7 @@ func Install(ctx context.Context, kind svcinstall.Kind, server ServerOptions) (I
 	case prepared.Changed && (prepared.Found || service != nil):
 		result.Restarted = true
 		startedNew = true
-		refTime, err = restart(opCtx, kind, service, s, deferEnsureLog)
+		refTime, err = restart(opCtx, kind, service, s, deferEnsureLogInRestart)
 	case service != nil:
 	default:
 		startedNew = true
@@ -302,6 +308,12 @@ func installPlaces(s svcinstall.Spec, prepared svcinstall.Prepared) ([]place, er
 			return nil, err
 		}
 		previous.discovered = true
+		if !svcinstall.ManagerStops() && prepared.PreviousSchema == 1 {
+			previous.claimed = true
+			if s.Kind == svcinstall.KindServer {
+				previous.dataDir = servicectl.ServiceDataDir(prepared.Previous)
+			}
+		}
 		add(previous)
 	}
 	return places, nil

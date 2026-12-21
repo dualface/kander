@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/servicectl"
@@ -400,6 +401,8 @@ func TestInstallWindowsSchema1UpgradeStopsUnmanagedBeforeEnsureLogAndRetriesShar
 	})
 
 	var unmanagedStopped atomic.Bool
+	watchCtx, cancelWatch := context.WithCancel(t.Context())
+	defer cancelWatch()
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
@@ -409,7 +412,11 @@ func TestInstallWindowsSchema1UpgradeStopsUnmanagedBeforeEnsureLogAndRetriesShar
 				unmanagedStopped.Store(true)
 				return
 			}
-			time.Sleep(2 * time.Millisecond)
+			select {
+			case <-watchCtx.Done():
+				return
+			case <-time.After(2 * time.Millisecond):
+			}
 		}
 	}()
 
@@ -435,6 +442,7 @@ func TestInstallWindowsSchema1UpgradeStopsUnmanagedBeforeEnsureLogAndRetriesShar
 	}
 
 	result, err := Install(t.Context(), svcinstall.KindWorker, ServerOptions{})
+	cancelWatch()
 	<-stopped
 	if err != nil {
 		t.Fatalf("upgrade install failed: %v", err)
@@ -490,5 +498,207 @@ func TestEnsureLogRetryBoundsAndImmediateNonSharingError(t *testing.T) {
 	}
 	if err := ensureLog(t.Context(), s); !errors.Is(err, errSharing) || shareCalls < 2 {
 		t.Fatalf("sharing timeout: err=%v calls=%d want >=2", err, shareCalls)
+	}
+}
+
+func TestInstallWindowsSchema1UpgradeAcrossClientHomesStopsOldHomeBeforeEnsureLog(t *testing.T) {
+	oldHome := filepath.Join(t.TempDir(), "old-client")
+	newHome := filepath.Join(t.TempDir(), "new-client")
+	t.Setenv(config.EnvClientHome, newHome)
+	t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))
+	t.Setenv("KANDER_MANAGED", "")
+
+	savedEntry, savedPackaged := globalEntry, packaged
+	savedPoll, savedReadyPoll, savedReady := workerStopPoll, readyPoll, readyTimeout
+	savedOpen := openAppendLog
+	t.Cleanup(func() {
+		globalEntry, packaged = savedEntry, savedPackaged
+		workerStopPoll, readyPoll, readyTimeout = savedPoll, savedReadyPoll, savedReady
+		openAppendLog = savedOpen
+	})
+	packaged = func() bool { return false }
+	workerStopPoll = 2 * time.Millisecond
+	readyPoll = 2 * time.Millisecond
+	readyTimeout = 2 * time.Second
+
+	entry := filepath.Join(t.TempDir(), "kander.exe")
+	if err := os.WriteFile(entry, []byte("binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	globalEntry = func() (string, error) { return entry, nil }
+
+	var lockMu sync.Mutex
+	type heldLock struct {
+		lock *fs.ExclusiveLock
+		file *os.File
+	}
+	var oldLock, newLock heldLock
+	holdAt := func(home string, managed bool, target *heldLock) {
+		lockMu.Lock()
+		defer lockMu.Unlock()
+		if err := os.MkdirAll(home, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		file, err := fs.OpenLockFile(home, filepath.Join(home, remote.WorkerLockName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		l, taken, err := fs.TryLockExclusive(file)
+		if err != nil || !taken {
+			_ = file.Close()
+			t.Fatalf("worker.lock: %v %v", taken, err)
+		}
+		target.lock = l
+		target.file = file
+		if err := remote.WriteWorkerRecord(home, remote.WorkerRecord{Version: "2.0.0-beta.30", PID: 4242, Executable: entry, Managed: managed}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	releaseAt := func(target *heldLock) {
+		lockMu.Lock()
+		defer lockMu.Unlock()
+		if target.lock != nil {
+			_ = target.lock.Unlock()
+			target.lock = nil
+		}
+		if target.file != nil {
+			_ = target.file.Close()
+			target.file = nil
+		}
+	}
+	t.Cleanup(func() {
+		releaseAt(&oldLock)
+		releaseAt(&newLock)
+	})
+	holdAt(oldHome, false, &oldLock)
+
+	legacyMarker, err := json.Marshal(struct {
+		Schema int `json:"schema"`
+		svcinstall.Spec
+	}{
+		Schema: 1,
+		Spec: svcinstall.Spec{
+			Kind:       svcinstall.KindWorker,
+			Executable: entry,
+			Args:       remote.WorkerArguments(),
+			ClientHome: oldHome,
+			WorkDir:    oldHome,
+			LogPath:    filepath.Join(oldHome, "worker.log"),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	registered := []byte("<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n<Task><RegistrationInfo><Description>Kander worker. kander-service: " + string(legacyMarker) + "</Description></RegistrationInfo></Task>\n")
+	var mu sync.Mutex
+	var wroteSchema2 atomic.Bool
+	svcinstall.UseForTest(t, svcinstall.TestPlatform{
+		GOOS: "windows",
+		User: `HOST\alice`,
+		Temp: t.TempDir(),
+		Run: func(_ context.Context, name string, args ...string) ([]byte, error) {
+			line := strings.Join(append([]string{name}, args...), " ")
+			switch {
+			case strings.HasPrefix(line, "schtasks /Query /TN kander-worker /XML"):
+				mu.Lock()
+				defer mu.Unlock()
+				return registered, nil
+			case strings.HasPrefix(line, "schtasks /Create"):
+				data, err := os.ReadFile(args[4])
+				if err != nil {
+					return nil, err
+				}
+				mu.Lock()
+				registered = data
+				mu.Unlock()
+				wroteSchema2.Store(true)
+				return nil, nil
+			case line == "schtasks /Run /TN kander-worker":
+				holdAt(newHome, true, &newLock)
+				return nil, nil
+			}
+			return nil, nil
+		},
+	})
+
+	var oldStopped atomic.Bool
+	watchCtx, cancelWatch := context.WithCancel(t.Context())
+	defer cancelWatch()
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for {
+			if _, found, _ := remote.ReadWorkerStopRequest(oldHome); found {
+				releaseAt(&oldLock)
+				oldStopped.Store(true)
+				return
+			}
+			select {
+			case <-watchCtx.Done():
+				return
+			case <-time.After(2 * time.Millisecond):
+			}
+		}
+	}()
+
+	var ensuredAfterStop atomic.Bool
+	openAppendLog = func(root, path string) (*fs.AppendFile, error) {
+		if !oldStopped.Load() {
+			t.Errorf("ensureLog called before old schema 1 worker stopped")
+		}
+		ensuredAfterStop.Store(oldStopped.Load())
+		return fs.OpenAppendFile(root, path)
+	}
+
+	result, err := Install(t.Context(), svcinstall.KindWorker, ServerOptions{})
+	cancelWatch()
+	<-stopped
+	if err != nil {
+		t.Fatalf("cross-home schema 1 upgrade failed: %v", err)
+	}
+	if !oldStopped.Load() || !ensuredAfterStop.Load() || !wroteSchema2.Load() {
+		t.Fatalf("stopped=%v ensuredAfterStop=%v wroteSchema2=%v", oldStopped.Load(), ensuredAfterStop.Load(), wroteSchema2.Load())
+	}
+	if recheck, err := svcinstall.Prepare(t.Context(), svcinstall.Spec{
+		Kind:       svcinstall.KindWorker,
+		Executable: entry,
+		Args:       remote.WorkerArguments(),
+		ClientHome: newHome,
+		WorkDir:    newHome,
+		LogPath:    filepath.Join(newHome, "worker.log"),
+	}); err != nil || !recheck.Found || recheck.Changed || recheck.PreviousSchema != 2 {
+		t.Fatalf("schema 2 recheck: %+v %v", recheck, err)
+	}
+	if !result.Changed || !result.Restarted || !strings.Contains(result.Stopped, "4242") {
+		t.Fatalf("result=%+v", result)
+	}
+	if st, _ := remote.InspectWorker(oldHome); st.Run == remote.WorkerRunning {
+		t.Fatalf("old home worker still running: %+v", st)
+	}
+	if st, _ := remote.InspectWorker(newHome); st.Run != remote.WorkerRunning || !st.Record.Managed {
+		t.Fatalf("new home worker status=%+v", st)
+	}
+}
+
+func TestInstallSystemdEnsureLogFailureKeepsRunningUnmanagedWorker(t *testing.T) {
+	h := newWorkerHost(t)
+	h.hold(false)
+
+	errPerm := errors.New("permission denied")
+	savedOpen := openAppendLog
+	t.Cleanup(func() { openAppendLog = savedOpen })
+	openAppendLog = func(string, string) (*fs.AppendFile, error) {
+		return nil, errPerm
+	}
+
+	_, err := Install(t.Context(), svcinstall.KindWorker, ServerOptions{})
+	if !errors.Is(err, errPerm) {
+		t.Fatalf("err=%v want %v", err, errPerm)
+	}
+	if _, found, readErr := remote.ReadWorkerStopRequest(h.home); readErr != nil || found {
+		t.Fatalf("stop request written on ensureLog failure: found=%v err=%v", found, readErr)
+	}
+	if st, err := remote.InspectWorker(h.home); err != nil || st.Run != remote.WorkerRunning {
+		t.Fatalf("unmanaged worker did not keep lock: st=%+v err=%v", st, err)
 	}
 }
