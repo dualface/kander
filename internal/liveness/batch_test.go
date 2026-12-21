@@ -245,7 +245,12 @@ func remoteSubscriptionService(t *testing.T) (*remote.Session, *client.Project) 
 
 func remoteSubscriptionServiceBehind(t *testing.T, wrap func(http.Handler) http.Handler) (*remote.Session, *client.Project) {
 	t.Helper()
-	srv, err := server.Open(server.Options{DataDir: filepath.Join(t.TempDir(), "service"), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	return remoteSubscriptionServiceWithHooks(t, server.Hooks{}, wrap)
+}
+
+func remoteSubscriptionServiceWithHooks(t *testing.T, hooks server.Hooks, wrap func(http.Handler) http.Handler) (*remote.Session, *client.Project) {
+	t.Helper()
+	srv, err := server.Open(server.Options{Hooks: hooks, DataDir: filepath.Join(t.TempDir(), "service"), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	testassert.NoErr(t, err)
 	httpServer := httptest.NewServer(wrap(srv.Handler()))
 	t.Cleanup(func() { httpServer.Close(); _ = srv.Close() })
