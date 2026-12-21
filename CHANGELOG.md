@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## v2.0.0-beta.30 — 2026-12-21
 
-- Launch — Worker-run start orders (from scheduled authorizations or `kander start --host` without an explicit `--launcher`) now fall back from `auto` to the host's highest-priority background-ready launcher (such as `tmux-session`) when no enclosing terminal environment is present. Interactive and other non-order starts keep failing unclaimed without falling back to `tmux-session`.
+- Launch — Worker-run start orders (from scheduled authorizations or `kander start --host` without an explicit `--launcher`) now fall back from `auto` to the host's highest-priority background-ready launcher (such as `tmux-session`) when no enclosing terminal environment is present. Interactive and other non-order starts keep failing unclaimed without falling back to `tmux-session`. Text output for `tmux-session` starts now also prints the resolved launcher name.
 
 ## v2.0.0-beta.29 — 2026-12-21
 
