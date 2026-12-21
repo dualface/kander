@@ -3,6 +3,7 @@ package board
 import (
 	"sort"
 	"strings"
+	"sync"
 )
 
 func taskGroupMembers(documents map[string]string) map[string][]string {
@@ -19,7 +20,7 @@ func taskGroupMembers(documents map[string]string) map[string][]string {
 	return members
 }
 
-func expandLegacyGroupPrerequisites(board Board, documents map[string]string, prerequisiteIDs []string) (map[string][]string, error) {
+func expandLegacyGroupPrerequisites(loadMembership func() Membership, documents map[string]string, prerequisiteIDs []string) (map[string][]string, error) {
 	var prerequisiteGroups []string
 	for _, id := range prerequisiteIDs {
 		if taskGroupRe.MatchString(id) {
@@ -29,7 +30,7 @@ func expandLegacyGroupPrerequisites(board Board, documents map[string]string, pr
 	if len(prerequisiteGroups) == 0 {
 		return nil, nil
 	}
-	membership := board.GroupMembership()
+	membership := loadMembership()
 	if err := membership.ErrFor(prerequisiteGroups...); err != nil {
 		return nil, err
 	}
@@ -51,6 +52,10 @@ func TaskDependenciesOf(entry Entry, board Board, documents map[string]string) (
 			texts[taskID] = text
 		}
 	}
+	return taskDependencies(entry, board, texts, board.GroupMembership)
+}
+
+func taskDependencies(entry Entry, board Board, texts map[string]string, membership func() Membership) (TaskDependencies, error) {
 	prerequisiteIDs, err := prerequisiteIDsFrom(texts[entry.TaskID], entry.TaskID)
 	if err != nil {
 		return TaskDependencies{}, err
@@ -59,7 +64,7 @@ func TaskDependenciesOf(entry Entry, board Board, documents map[string]string) (
 		return TaskDependencies{}, nil
 	}
 	sourceGroup := taskGroupFrom(texts[entry.TaskID])
-	groupMembers, err := expandLegacyGroupPrerequisites(board, texts, prerequisiteIDs)
+	groupMembers, err := expandLegacyGroupPrerequisites(membership, texts, prerequisiteIDs)
 	if err != nil {
 		return TaskDependencies{}, err
 	}
@@ -200,40 +205,30 @@ func contractProblems(board Board) []Problem {
 	return problems
 }
 
+type dependencyLookup func(string) (TaskDependencies, error)
+
+func boardDependencies(board Board) dependencyLookup {
+	type result struct {
+		deps TaskDependencies
+		err  error
+	}
+	cache := make(map[string]result)
+	membership := sync.OnceValue(board.GroupMembership)
+	return func(id string) (TaskDependencies, error) {
+		if r, ok := cache[id]; ok {
+			return r.deps, r.err
+		}
+		if _, err := board.Document(id); err != nil {
+			return TaskDependencies{}, err
+		}
+		deps, err := taskDependencies(board.Entries[id], board, board.documents, membership)
+		cache[id] = result{deps, err}
+		return deps, err
+	}
+}
+
 func dependencyProblems(board Board, selected map[string]struct{}, skipStates map[string]struct{}) []Problem {
-	documents := map[string]string{}
-	documentErrors := map[string]error{}
-	for taskID := range board.Entries {
-		text, err := board.Document(taskID)
-		if err != nil {
-			documentErrors[taskID] = err
-			continue
-		}
-		documents[taskID] = text
-	}
-	resolved := map[string]TaskDependencies{}
-	resolutionErrors := map[string]error{}
-
-	resolve := func(taskID string) (TaskDependencies, bool) {
-		if value, ok := resolved[taskID]; ok {
-			return value, true
-		}
-		if _, ok := resolutionErrors[taskID]; ok {
-			return TaskDependencies{}, false
-		}
-		if err, ok := documentErrors[taskID]; ok {
-			resolutionErrors[taskID] = err
-			return TaskDependencies{}, false
-		}
-		value, err := TaskDependenciesOf(board.Entries[taskID], board, documents)
-		if err != nil {
-			resolutionErrors[taskID] = err
-			return TaskDependencies{}, false
-		}
-		resolved[taskID] = value
-		return value, true
-	}
-
+	resolve := boardDependencies(board)
 	var roots []string
 	if selected != nil {
 		for taskID := range selected {
@@ -305,13 +300,13 @@ func dependencyProblems(board Board, selected map[string]struct{}, skipStates ma
 			}
 		}
 		visiting = append(visiting, taskID)
-		deps, ok := resolve(taskID)
-		if !ok {
+		deps, err := resolve(taskID)
+		if err != nil {
 			if _, seen := reportedErrors[taskID]; !seen {
 				reportedErrors[taskID] = struct{}{}
 				problems = append(problems, Problem{
 					Path:    board.Entries[taskID].Path,
-					Message: resolutionErrors[taskID].Error(),
+					Message: err.Error(),
 				})
 			}
 		} else {
@@ -328,6 +323,6 @@ func dependencyProblems(board Board, selected map[string]struct{}, skipStates ma
 			visit(root)
 		}
 	}
-	problems = append(problems, handoffProblems(board, selected, skipStates)...)
+	problems = append(problems, handoffProblems(board, selected, skipStates, resolve)...)
 	return problems
 }

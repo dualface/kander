@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -303,12 +302,14 @@ func (r *ReadTx) collectBoardProblemsSQLite(taskIDs []string, includeAll, import
 		}
 	}
 	slices.Sort(reviewTasks)
-	reviewProblems, reviewErr := r.checkReviewEvidenceSQLite(reviewTasks)
+	tx := r.boardReadTx().reviewReadView()
+	tx.reviewReads.verified = make(map[checkedPublication]bool)
+	reviewProblems, reviewErr := tx.checkReviewEvidenceSQLite(reviewTasks)
 	if reviewErr != nil {
 		allProblems = append(allProblems, Problem{Path: "", Message: reviewErr.Error()})
 	}
 	allProblems = append(allProblems, reviewProblems...)
-	allProblems = append(allProblems, r.checkReviewGateSQLite(reviewTasks, importHistory)...)
+	allProblems = append(allProblems, tx.checkReviewGateSQLite(reviewTasks, importHistory)...)
 	allProblems = append(allProblems, dependencyProblems(fullBoard, selected, skipStates)...)
 	allProblems = append(allProblems, contractProblems(b)...)
 	allProblems = append(allProblems, integrationTargetProblems(b, fullBoard, includeAll || len(taskIDs) > 0)...)
@@ -344,142 +345,141 @@ func (r *ReadTx) checkBoardSQLite(taskIDs []string, includeAll, importHistory bo
 	return 0, t("board.ok_tasks", itoa(checked)) + "\n" + notes, nil, nil
 }
 
-func (r *ReadTx) checkReviewEvidenceSQLite(ids []string) (problems []Problem, err error) {
+func (tx *Transaction) checkReviewEvidenceSQLite(ids []string) (problems []Problem, err error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
 	ids = slices.Clone(ids)
 	sort.Strings(ids)
-	var active *Transaction
-	add := func(id string, e error) { problems = append(problems, reviewProblem(active, id, id+": "+e.Error(), e)) }
+	add := func(id string, e error) { problems = append(problems, reviewProblem(tx, id, id+": "+e.Error(), e)) }
 	receiverRuns := map[string]ReviewRun{}
-	err = r.runBoardReadTx(func(tx *Transaction) error {
-		active = tx
-		defer func() { active = nil }()
-		runs := map[string]ReviewRun{}
-		entries, e := tx.listGroupSubdir(reviewControlGroup, "runs")
+	runs := map[string]ReviewRun{}
+	byTask := map[string][]string{}
+	index := tx.reviewRuns()
+	if index.err != nil && !isNotExist(index.err) {
+		return nil, index.err
+	}
+	for i := range index.entries {
+		entry := &index.entries[i]
+		if !entry.valid {
+			add(entry.name, reviewError("invalid run entry"))
+			continue
+		}
+		entry.load(tx)
+		if entry.err != nil {
+			add(entry.name, entry.err)
+			continue
+		}
+		run := entry.run
+		if !entry.exists || run.Schema != 1 || run.RunID != entry.name {
+			add(entry.name, reviewError("invalid intent"))
+			continue
+		}
+		runs[entry.name] = run
+		for _, id := range run.TaskIDs {
+			list := byTask[id]
+			if len(list) == 0 || list[len(list)-1] != run.RunID {
+				byTask[id] = append(list, run.RunID)
+			}
+		}
+	}
+	for _, id := range ids {
+		s, e := tx.Snapshot(id)
+		if e != nil {
+			add(id, e)
+			continue
+		}
+		indexes, e := ParseReviewIndexes(s.Text)
+		if e != nil {
+			add(id, e)
+			continue
+		}
+		receipt, e := tx.readPruneReceiptTx(id)
+		if e != nil {
+			add(id, e)
+			continue
+		}
+		pruned := map[string]bool{}
+		for _, runID := range receipt.Runs {
+			pruned[runID] = true
+		}
+		indexed := map[string]bool{}
+		for _, index := range indexes {
+			indexed[index.RunID] = true
+			if pruned[index.RunID] {
+				continue
+			}
+			if run, ok := runs[index.RunID]; !ok || !containsID(run.TaskIDs, id) {
+				add(id, reviewError(index.RunID+": missing intent or membership"))
+			}
+		}
+		archiveEntries, e := tx.listTaskSubdir(s, "reviews")
 		if e != nil && !isNotExist(e) {
-			return e
+			add(id, e)
 		}
-		for _, entry := range entries {
-			if !ValidReviewID(entry.Name) || !entry.IsDir {
-				add(entry.Name, reviewError("invalid run entry"))
+		for _, entry := range archiveEntries {
+			if entry.Name == "plan.json" && !entry.IsDir || entry.Name == "batches" && entry.IsDir {
 				continue
 			}
-			var run ReviewRun
-			_, ok, e := readListedReviewRun(tx, entry.Name, &run)
-			if e != nil {
-				add(entry.Name, e)
-				continue
+			if !entry.IsDir || !indexed[entry.Name] {
+				add(id, reviewError(entry.Name+": unindexed archive"))
 			}
-			if !ok || run.Schema != 1 || run.RunID != entry.Name {
-				add(entry.Name, reviewError("invalid intent"))
-				continue
-			}
-			runs[entry.Name] = run
 		}
-		runIDs := slices.Sorted(maps.Keys(runs))
-		for _, id := range ids {
-			s, e := tx.Snapshot(id)
-			if e != nil {
+		for _, runID := range byTask[id] {
+			run := runs[runID]
+			if pruned[runID] {
+				continue
+			}
+			if _, _, e = tx.sqliteRead.readCompactionReceiptTx(runID, run.TaskIDs); e != nil {
 				add(id, e)
 				continue
 			}
-			indexes, e := ParseReviewIndexes(s.Text)
-			if e != nil {
+			if !reviewRunComplete(run) {
+				add(id, incompletePublication(run))
+				continue
+			}
+			if slices.Contains(run.SkippedMembers, id) {
+				continue
+			}
+			if e = checkRunStructure(tx, run, runs); e != nil {
 				add(id, e)
 				continue
 			}
-			receipt, e := tx.readPruneReceiptTx(id)
-			if e != nil {
-				add(id, e)
+			if TaskGroupFrom(s.Text) != run.TaskGroup {
+				add(id, reviewError(runID+": card group mismatch"))
 				continue
 			}
-			pruned := map[string]bool{}
-			for _, runID := range receipt.Runs {
-				pruned[runID] = true
+			if language := MetadataFrom(s.Text, FieldLanguage); language != "" && language != run.ReportLanguage {
+				add(id, reviewError(runID+": card language mismatch"))
+				continue
 			}
-			indexed := map[string]bool{}
-			for _, index := range indexes {
-				indexed[index.RunID] = true
-				if pruned[index.RunID] {
-					continue
-				}
-				if run, ok := runs[index.RunID]; !ok || !containsID(run.TaskIDs, id) {
-					add(id, reviewError(index.RunID+": missing intent or membership"))
-				}
+			sidecar, ok, e := tx.ReadGroup(reviewControlGroup, "runs/"+runID+"/sidecar.json")
+			if e != nil {
+				add(id, fmt.Errorf("%s: %w", runID, e))
+				continue
 			}
-			archiveEntries, e := tx.listTaskSubdir(s, "reviews")
-			if e != nil && !isNotExist(e) {
+			if !ok {
+				add(id, reviewError(runID+": missing sidecar"))
+				continue
+			}
+			manifest := ReviewManifest{Schema: 1, Input: run.ReviewInput, SidecarHash: ReviewDigest(sidecar), Hashes: run.Hashes}
+			if e = checkCardPublication(tx, id, manifest, sidecar); e != nil {
 				add(id, e)
 			}
-			for _, entry := range archiveEntries {
-				if entry.Name == "plan.json" && !entry.IsDir || entry.Name == "batches" && entry.IsDir {
-					continue
-				}
-				if !entry.IsDir || !indexed[entry.Name] {
-					add(id, reviewError(entry.Name+": unindexed archive"))
-				}
-			}
-			for _, runID := range runIDs {
-				run := runs[runID]
-				if !containsID(run.TaskIDs, id) || pruned[runID] {
-					continue
-				}
-				if _, _, e = r.readCompactionReceiptTx(runID, run.TaskIDs); e != nil {
+			if run.FindingsSchema == FindingsSchemaReceiver && run.ExecutionStatus == "ok" {
+				receiverRuns[runID] = run
+			} else if run.FindingsSchema > 0 && run.ExecutionStatus == "ok" {
+				if _, e := runFindings(tx, run); e != nil {
 					add(id, e)
-					continue
-				}
-				if !reviewRunComplete(run) {
-					add(id, incompletePublication(run))
-					continue
-				}
-				if slices.Contains(run.SkippedMembers, id) {
-					continue
-				}
-				if e = checkRunStructure(tx, run, runs); e != nil {
-					add(id, e)
-					continue
-				}
-				if TaskGroupFrom(s.Text) != run.TaskGroup {
-					add(id, reviewError(runID+": card group mismatch"))
-					continue
-				}
-				if language := MetadataFrom(s.Text, FieldLanguage); language != "" && language != run.ReportLanguage {
-					add(id, reviewError(runID+": card language mismatch"))
-					continue
-				}
-				sidecar, ok, e := tx.ReadGroup(reviewControlGroup, "runs/"+runID+"/sidecar.json")
-				if e != nil {
-					add(id, fmt.Errorf("%s: %w", runID, e))
-					continue
-				}
-				if !ok {
-					add(id, reviewError(runID+": missing sidecar"))
-					continue
-				}
-				manifest := ReviewManifest{Schema: 1, Input: run.ReviewInput, SidecarHash: ReviewDigest(sidecar), Hashes: run.Hashes}
-				if e = verifyCardReview(tx, id, manifest, sidecar); e != nil {
-					add(id, e)
-				}
-				if run.FindingsSchema == FindingsSchemaReceiver && run.ExecutionStatus == "ok" {
-					receiverRuns[runID] = run
-				} else if run.FindingsSchema > 0 && run.ExecutionStatus == "ok" {
-					if _, e := runFindings(tx, run); e != nil {
-						add(id, e)
-					}
 				}
 			}
 		}
-		return nil
-	})
-	if err == nil {
-		for _, run := range receiverRuns {
-			if _, e := r.ReviewNeedsInterpretation(run.RunID); e != nil {
-				for _, id := range ids {
-					if containsID(run.TaskIDs, id) {
-						add(id, e)
-					}
+	}
+	for _, run := range receiverRuns {
+		if _, e := reviewNeedsInterpretation(tx, run); e != nil {
+			for _, id := range ids {
+				if containsID(run.TaskIDs, id) {
+					problems = append(problems, reviewProblem(nil, id, id+": "+e.Error(), e))
 				}
 			}
 		}
@@ -487,25 +487,24 @@ func (r *ReadTx) checkReviewEvidenceSQLite(ids []string) (problems []Problem, er
 	sort.Slice(problems, func(i, j int) bool {
 		return problems[i].Path < problems[j].Path || (problems[i].Path == problems[j].Path && problems[i].Message < problems[j].Message)
 	})
-	return problems, err
+	return problems, nil
 }
 
-func (r *ReadTx) CheckReviewGate(ids []string) []Problem { return r.checkReviewGateSQLite(ids, false) }
+func (r *ReadTx) CheckReviewGate(ids []string) []Problem {
+	return r.boardReadTx().reviewReadView().checkReviewGateSQLite(ids, false)
+}
 
-func (r *ReadTx) checkReviewGateSQLite(ids []string, importHistory bool) []Problem {
+func (tx *Transaction) checkReviewGateSQLite(ids []string, importHistory bool) []Problem {
 	var problems []Problem
-	_ = r.runBoardReadTx(func(tx *Transaction) error {
-		for _, id := range ids {
-			if _, err := validateTaskReviewMode(tx, id, false, importHistory); err != nil {
-				if importHistory {
-					problems = append(problems, reviewProblem(tx, id, err.Error(), err))
-				} else {
-					problems = append(problems, Problem{Path: id, Message: err.Error()})
-				}
+	for _, id := range ids {
+		if _, err := validateTaskReviewMode(tx, id, false, importHistory); err != nil {
+			if importHistory {
+				problems = append(problems, reviewProblem(tx, id, err.Error(), err))
+			} else {
+				problems = append(problems, Problem{Path: id, Message: err.Error()})
 			}
 		}
-		return nil
-	})
+	}
 	return problems
 }
 

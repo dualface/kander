@@ -102,6 +102,10 @@ func checkRunStructure(tx *Transaction, run ReviewRun, runs map[string]ReviewRun
 	if !reflect.DeepEqual(expected, archived) {
 		return reviewError("sidecar/intent conflict")
 	}
+	key := checkedPublication{runID: run.RunID, originals: true}
+	if tx.reviewReads != nil && tx.reviewReads.verified[key] {
+		return nil
+	}
 	files, e := reviewOriginals(tx, run.RunID, true)
 	if e != nil {
 		return e
@@ -118,6 +122,24 @@ func checkRunStructure(tx *Transaction, run ReviewRun, runs map[string]ReviewRun
 			return reviewError("input hash conflict")
 		}
 	}
+	if tx.reviewReads != nil && tx.reviewReads.verified != nil {
+		tx.reviewReads.verified[key] = true
+	}
+	return nil
+}
+
+func checkCardPublication(tx *Transaction, id string, manifest ReviewManifest, sidecar []byte) error {
+	if tx.reviewReads == nil || tx.reviewReads.verified == nil {
+		return verifyCardReview(tx, id, manifest, sidecar)
+	}
+	key := checkedPublication{runID: manifest.Input.RunID, taskID: id}
+	if tx.reviewReads.verified[key] {
+		return nil
+	}
+	if err := verifyCardReview(tx, id, manifest, sidecar); err != nil {
+		return err
+	}
+	tx.reviewReads.verified[key] = true
 	return nil
 }
 
@@ -217,7 +239,7 @@ func verifyPublishedReview(tx *Transaction, run ReviewRun) error {
 			if excluded || slices.Contains(ancestor.SkippedMembers, id) {
 				continue
 			}
-			if err = verifyCardReview(tx, id, manifest, sidecar); err != nil {
+			if err = checkCardPublication(tx, id, manifest, sidecar); err != nil {
 				return err
 			}
 		}

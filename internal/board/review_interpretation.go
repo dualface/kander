@@ -171,21 +171,21 @@ func (tx *Tx) InterpretReviewFull(m ReviewInterpretation) error {
 	})
 }
 
-func (r *ReadTx) ReviewNeedsInterpretation(runID string) (pending bool, err error) {
+func (r *ReadTx) ReviewNeedsInterpretation(runID string) (bool, error) {
 	run, err := r.ReadReviewRun(runID)
 	if err != nil || run.FindingsSchema != FindingsSchemaReceiver || run.ExecutionStatus != "ok" {
 		return false, err
 	}
-	err = r.runBoardReadTx(func(tx *Transaction) error {
-		if err := verifyPublishedReview(tx, run); err != nil {
-			return err
-		}
-		v, err := loadReviewFindings(tx, run)
-		if err != nil {
-			return fmt.Errorf("%s: %w", run.RunID, err)
-		}
-		pending = reviewfindings.Pending(v.state, findingsParams)
-		return nil
-	})
-	return
+	return reviewNeedsInterpretation(r.boardReadTx(), run)
+}
+
+func reviewNeedsInterpretation(tx *Transaction, run ReviewRun) (bool, error) {
+	if err := verifyPublishedReview(tx, run); err != nil {
+		return false, err
+	}
+	v, err := loadReviewFindings(tx, run)
+	if err != nil {
+		return false, fmt.Errorf("%s: %w", run.RunID, err)
+	}
+	return reviewfindings.Pending(v.state, findingsParams), nil
 }

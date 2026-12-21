@@ -8,18 +8,12 @@ import (
 	"strings"
 )
 
-// integrationTargetMaxBytes bounds the branch name a card can declare.
 const integrationTargetMaxBytes = 100
 
 var (
-	// integrationTargetRe is a strict subset of what `git check-ref-format
-	// --branch` accepts: path segments that start with a letter or digit and
-	// hold only letters, digits, '.', '_' and '-'.
 	integrationTargetRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*$`)
 )
 
-// ValidIntegrationTarget reports whether value is a branch name a card may
-// declare as its integration target. It never calls Git.
 func ValidIntegrationTarget(value string) bool {
 	if value == "" || len(value) > integrationTargetMaxBytes || !integrationTargetRe.MatchString(value) {
 		return false
@@ -35,8 +29,6 @@ func ValidIntegrationTarget(value string) bool {
 	return true
 }
 
-// integrationTargetValues returns the value of every target field line in the
-// card header. A line with the same spelling in a body section is ordinary text.
 func integrationTargetValues(text string) []string {
 	matches := metadataValueRe(FieldIntegrationTarget).FindAllStringSubmatch(CardHeader(text), -1)
 	values := make([]string, len(matches))
@@ -46,9 +38,6 @@ func integrationTargetValues(text string) []string {
 	return values
 }
 
-// IntegrationTargetOf reads the integration target field of a card. A missing
-// or empty field returns "": the card integrates into the mainline branch. More
-// than one field line, or a value that is not a valid branch name, is an error.
 func IntegrationTargetOf(text string) (string, error) {
 	values := integrationTargetValues(text)
 	switch {
@@ -62,14 +51,10 @@ func IntegrationTargetOf(text string) (string, error) {
 	return values[0], nil
 }
 
-// integrationTargetProblems reports a duplicated or invalid target field of
-// every selected card and one inconsistency per task group. A default check
-// skips the cards of deferredCheckStates unless all is set. Members are read
-// from full, the whole board, so a check of one member still sees its siblings,
-// and so does the check the orchestrator runs on backlog cards before `pick`.
 func integrationTargetProblems(selected, full Board, all bool) []Problem {
 	var problems []Problem
 	reported := map[string]struct{}{}
+	var groups map[string][]string
 	for _, id := range slices.Sorted(maps.Keys(selected.Entries)) {
 		entry := selected.Entries[id]
 		if _, deferred := deferredCheckStates[entry.State]; deferred && !all {
@@ -90,26 +75,25 @@ func integrationTargetProblems(selected, full Board, all bool) []Problem {
 			continue
 		}
 		reported[group] = struct{}{}
-		if message := integrationTargetMismatch(full, group); message != "" {
+		if groups == nil {
+			groups = taskGroupMembers(full.documents)
+		}
+		if message := integrationTargetMismatch(full, group, groups[group]); message != "" {
 			problems = append(problems, Problem{Path: entry.Document, Message: message})
 		}
 	}
 	return problems
 }
 
-// integrationTargetMismatch names the members of one task group whose target
-// fields differ; a member with no field counts as a value of its own. A member
-// whose field cannot be read is reported by its own check, not compared here.
-func integrationTargetMismatch(board Board, group string) string {
+func integrationTargetMismatch(board Board, group string, ids []string) string {
 	values := map[string]struct{}{}
 	var members []string
-	for _, id := range slices.Sorted(maps.Keys(board.Entries)) {
-		// A trashed card is not a task state; every other card of the group counts.
+	for _, id := range ids {
 		if board.Entries[id].State == "trash" {
 			continue
 		}
 		text, err := board.Document(id)
-		if err != nil || TaskGroupFrom(text) != group {
+		if err != nil {
 			continue
 		}
 		value, err := IntegrationTargetOf(text)

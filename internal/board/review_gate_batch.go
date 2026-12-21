@@ -1,6 +1,12 @@
 package board
 
+type checkedPublication struct {
+	originals     bool
+	runID, taskID string
+}
+
 type lockedReviewReads struct {
+	verified  map[checkedPublication]bool
 	snapshots map[string]Snapshot
 	plans     map[string]ReviewPlan
 	closures  map[string]ReviewClosure

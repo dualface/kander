@@ -429,7 +429,7 @@ func (tx *Tx) UpdateChainFreezeWorktree(members []string, headBaseCommit, worktr
 }
 
 func checkCombinedWaitCycles(view Board, outgoing map[string]string, incoming map[string][]string, roots []string) error {
-	waitEdges := buildCombinedWaitEdges(view, outgoing, incoming)
+	waitEdges := buildCombinedWaitEdges(view, outgoing, incoming, boardDependencies(view))
 	var visiting []string
 	visited := map[string]bool{}
 	var visit func(string) error
@@ -461,7 +461,7 @@ func checkCombinedWaitCycles(view Board, outgoing map[string]string, incoming ma
 	return nil
 }
 
-func buildCombinedWaitEdges(view Board, outgoing map[string]string, incoming map[string][]string) map[string][]string {
+func buildCombinedWaitEdges(view Board, outgoing map[string]string, incoming map[string][]string, resolve dependencyLookup) map[string][]string {
 	edges := map[string][]string{}
 	addEdge := func(from, to string) {
 		if from == "" || to == "" {
@@ -491,8 +491,8 @@ func buildCombinedWaitEdges(view Board, outgoing map[string]string, incoming map
 		}
 		headOf[id] = cur
 	}
-	for id, entry := range view.Entries {
-		deps, err := TaskDependenciesOf(entry, view, view.documents)
+	for id := range view.Entries {
+		deps, err := resolve(id)
 		if err != nil {
 			continue
 		}
@@ -525,7 +525,7 @@ func ValidateExternalPrerequisiteTarget(r *ReadTx, ownerID, prereqID string) err
 	return nil
 }
 
-func handoffProblems(b Board, selected map[string]struct{}, skipStates map[string]struct{}) []Problem {
+func handoffProblems(b Board, selected map[string]struct{}, skipStates map[string]struct{}, resolve dependencyLookup) []Problem {
 	outgoing := map[string]string{}
 	incoming := map[string][]string{}
 	ids := make([]string, 0, len(b.Entries))
@@ -576,6 +576,9 @@ func handoffProblems(b Board, selected map[string]struct{}, skipStates map[strin
 			problems = append(problems, Problem{Path: entry.Path, Message: kanbanError("board.handoff_broken_chain", next, targetEntry.State).Error()})
 		}
 	}
+	if len(outgoing) == 0 {
+		return problems
+	}
 	for dst, srcs := range incoming {
 		if len(srcs) > 1 {
 			slices.Sort(srcs)
@@ -596,7 +599,7 @@ func handoffProblems(b Board, selected map[string]struct{}, skipStates map[strin
 				continue
 			}
 		}
-		deps, err := TaskDependenciesOf(entry, b, b.documents)
+		deps, err := resolve(id)
 		if err != nil {
 			continue
 		}
@@ -609,7 +612,7 @@ func handoffProblems(b Board, selected map[string]struct{}, skipStates map[strin
 			}
 		}
 	}
-	waitEdges := buildCombinedWaitEdges(b, outgoing, incoming)
+	waitEdges := buildCombinedWaitEdges(b, outgoing, incoming, resolve)
 	reportedCycles := map[string]bool{}
 	var visiting []string
 	visited := map[string]bool{}

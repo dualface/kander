@@ -57,7 +57,11 @@ func (tx *Tx) runBoardTx(fn func(*Transaction) error) error {
 }
 
 func (r *ReadTx) runBoardReadTx(fn func(*Transaction) error) error {
-	return fn(&Transaction{readOnly: true, sqliteRead: r, record: OperationRecord{Schema: 1, Revisions: map[string]uint64{}}})
+	return fn(r.boardReadTx())
+}
+
+func (r *ReadTx) boardReadTx() *Transaction {
+	return &Transaction{readOnly: true, sqliteRead: r, record: OperationRecord{Schema: 1, Revisions: map[string]uint64{}}}
 }
 
 func (r *ReadTx) runBoardReadTxMutable(fn func(*Transaction) error) error {

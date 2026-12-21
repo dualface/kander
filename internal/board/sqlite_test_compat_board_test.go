@@ -393,10 +393,10 @@ func ReviewBatchResolutionEdges(root string, x ReviewPlanExtension) ([]ReviewGit
 	return out.Edges, err
 }
 func CheckReviewEvidence(root string, ids []string) ([]Problem, error) {
-	return storeRead(root, func(r *ReadTx) ([]Problem, error) { return r.checkReviewEvidenceSQLite(ids) })
+	return storeRead(root, func(r *ReadTx) ([]Problem, error) { return r.boardReadTx().checkReviewEvidenceSQLite(ids) })
 }
 func CheckReviewGate(root string, ids []string) []Problem {
-	out, _ := storeRead(root, func(r *ReadTx) ([]Problem, error) { return r.checkReviewGateSQLite(ids, false), nil })
+	out, _ := storeRead(root, func(r *ReadTx) ([]Problem, error) { return r.CheckReviewGate(ids), nil })
 	return out
 }
 func CheckBoard(root string, ids []string, includeAll bool) (int, string, []string, error) {
