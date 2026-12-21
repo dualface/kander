@@ -23,6 +23,7 @@
   "launchers": {
     "tmux": {
       "auto_priority": 100,
+      "origin_env": ["TMUX", "TMUX_PANE"],
       "requires": {
         "platform": "posix",
         "binary": true,

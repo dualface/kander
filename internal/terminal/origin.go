@@ -38,7 +38,7 @@ func isDisallowedOriginEnv(name string) bool {
 			return true
 		}
 	}
-	for _, token := range []string{"SECRET", "TOKEN", "PASSWORD", "PASSWD", "CREDENTIAL", "PRIVATE_KEY", "API_KEY", "APIKEY", "ACCESS_KEY", "AUTH_KEY"} {
+	for _, token := range []string{"SECRET", "TOKEN", "PASSWORD", "PASSWD", "CREDENTIAL", "CRED", "PRIVATE_KEY", "API_KEY", "APIKEY", "ACCESS_KEY", "AUTH_KEY", "COOKIE", "AUTH", "URL", "URI", "DSN"} {
 		if strings.Contains(upper, token) {
 			return true
 		}
@@ -56,11 +56,6 @@ func OriginEnvKeys(name string) []string {
 		return nil
 	}
 	seen := map[string]bool{}
-	for _, req := range declarative.spec.Requires.Env {
-		if ValidOriginEnvName(req.Name) {
-			seen[req.Name] = true
-		}
-	}
 	for _, key := range declarative.spec.OriginEnv {
 		if ValidOriginEnvName(key) {
 			seen[key] = true

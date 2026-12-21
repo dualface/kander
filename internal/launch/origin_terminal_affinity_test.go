@@ -3,7 +3,6 @@ package launch
 import (
 	"encoding/json"
 	"errors"
-	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,224 +19,13 @@ import (
 	"github.com/dualface/kander/v2/internal/testassert"
 )
 
-func startUnixSocketListener(t *testing.T, prefix string) (string, func()) {
-	t.Helper()
-	dir, err := os.MkdirTemp("", prefix)
-	testassert.NoErr(t, err)
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	sock := filepath.Join(dir, "s.sock")
-	listener, err := net.Listen("unix", sock)
-	testassert.NoErr(t, err)
-	stop := func() { _ = listener.Close() }
-	t.Cleanup(stop)
-	go func() {
-		for {
-			conn, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			_ = conn.Close()
-		}
-	}()
-	return sock, stop
-}
-
-func writeFakeHC(t *testing.T, dir, logPath, callerSpace string, callerGone bool, liveTerminals string) string {
-	t.Helper()
-	script := filepath.Join(dir, "hc")
-	callerReply := `{"address":"t3","state":"live","labels":{"herdr.space":"` + callerSpace + `"}}`
-	callerExit := "0"
-	if callerGone {
-		callerReply = `{"error":{"kind":"not_found","message":"no terminal"}}`
-		callerExit = "3"
-	} else if callerSpace == "" {
-		callerReply = `{"address":"t3","state":"live","labels":{}}`
-	}
-	if liveTerminals == "" {
-		liveTerminals = `[]`
-	}
-	tabState := filepath.Join(dir, "labeled-tab")
-	body := `#!/bin/sh
-printf '%s | HC_SOCKET=%s HC_SESSION=%s KANDER_START_AUTH=%s\n' "$*" "$HC_SOCKET" "$HC_SESSION" "$KANDER_START_AUTH" >> ` + posixQuote(logPath) + `
-case "$1" in
-run)
-  printf '%s\n' '{"address":"t9"}'
-  ;;
-get)
-  if [ "$3" = "t3" ]; then
-    if [ ` + callerExit + ` -ne 0 ]; then
-      printf '%s\n' '` + callerReply + `' >&2
-      exit ` + callerExit + `
-    fi
-    printf '%s\n' '` + callerReply + `'
-  else
-    printf '%s\n' '{"address":"t9","state":"live","status":null,"labels":{}}'
-  fi
-  ;;
-label)
-  for arg in "$@"; do
-    case "$arg" in
-    herdr.tab=*)
-      printf '%s' "${arg#herdr.tab=}" > ` + posixQuote(tabState) + `
-      ;;
-    esac
-  done
-  printf '%s\n' '{}'
-  ;;
-connect)
-  read -r req
-  case "$req" in
-  *'"method":"terminal.list"'*)
-    printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"terminals":` + liveTerminals + `}}'
-    ;;
-  *'"method":"doc.get"'*)
-    NEW_TAB=""
-    if [ -f ` + posixQuote(tabState) + ` ]; then
-      NEW_TAB=$(cat ` + posixQuote(tabState) + `)
-    fi
-    if [ -n "$NEW_TAB" ]; then
-      printf '{"jsonrpc":"2.0","id":1,"result":{"version":1,"value":{"spaces":[{"id":"sp1","folder":"/proj","tabs":[{"id":"tb0","name":"old","root":null},{"id":"%s","name":"","root":null}]},{"id":"sp2","folder":"/proj2","tabs":[{"id":"tb1","name":"other","root":null},{"id":"%s","name":"","root":null}]}]}}}\n' "$NEW_TAB" "$NEW_TAB"
-    else
-      printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"version":1,"value":{"spaces":[{"id":"sp1","folder":"/proj","tabs":[{"id":"tb0","name":"old","root":null}]},{"id":"sp2","folder":"/proj2","tabs":[{"id":"tb1","name":"other","root":null}]}]}}}'
-    fi
-    ;;
-  *'"method":"doc.set"'*)
-    printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"version":2}}'
-    ;;
-  *)
-    printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{}}'
-    ;;
-  esac
-  ;;
-read)
-  printf '%s\n' '{"complete":true,"how":"screen","text":"$ "}'
-  ;;
-send)
-  printf '%s\n' '{"started":true,"status":null,"turn":0}'
-  ;;
-*)
-  printf '%s\n' '{}'
-  ;;
-esac
-`
-	testassert.NoErr(t, os.WriteFile(script, []byte(body), 0o755))
-	return script
-}
-
-func writeFakeTmuxForAffinity(t *testing.T, dir, logPath string, paneAlive bool) string {
-	t.Helper()
-	script := filepath.Join(dir, "tmux")
-	paneBlock := `printf '$7\n'`
-	if !paneAlive {
-		paneBlock = `printf "can't find pane: %s\n" "$4" >&2; exit 1`
-	}
-	body := `#!/bin/sh
-printf '%s | TMUX=%s KANDER_START_AUTH=%s\n' "$*" "$TMUX" "$KANDER_START_AUTH" >> ` + posixQuote(logPath) + `
-case "$1" in
-display-message)
-  if [ "$2" = "-p" ] && [ "$3" = "-t" ]; then
-    case "$5" in
-    *session_id*)
-      ` + paneBlock + `
-      ;;
-    *pane_current_command*)
-      printf 'claude\t0\t0\n'
-      ;;
-    *pane_current_path*)
-      printf '%s\n' "$KANBAN_LAUNCH_CWD"
-      ;;
-    esac
-  fi
-  ;;
-has-session)
-  exit 1
-  ;;
-new-session)
-  printf '@9\t%%9\n'
-  ;;
-new-window)
-  printf '@8\t%%8\n'
-  ;;
-respawn-pane|set-option|send-keys|kill-window|kill-pane)
-  ;;
-capture-pane)
-  printf '$ \n'
-  ;;
-*)
-  ;;
-esac
-`
-	testassert.NoErr(t, os.WriteFile(script, []byte(body), 0o755))
-	return script
-}
-
-func writeFakeHerdrForAffinity(t *testing.T, dir, logPath string) string {
-	t.Helper()
-	script := filepath.Join(dir, "herdr")
-	body := `#!/bin/sh
-printf '%s | HERDR_SOCKET_PATH=%s KANDER_START_AUTH=%s\n' "$*" "$HERDR_SOCKET_PATH" "$KANDER_START_AUTH" >> ` + posixQuote(logPath) + `
-case "$1 $2" in
-"tab create")
-  printf '%s\n' '{"result":{"tab":{"tab_id":"ws1:t9"},"root_pane":{"pane_id":"ws1:p9"}}}'
-  ;;
-"pane wait-output"|"pane run"|"tab close")
-  printf '%s\n' '{}'
-  ;;
-"pane get")
-  printf '%s\n' '{"result":{"pane":{"pane_id":"ws1:p9","tab_id":"ws1:t9","agent":"claude","agent_status":"idle","agent_session":{"kind":"id","value":"s1"}}}}'
-  ;;
-"pane read")
-  printf '$ \n'
-  ;;
-*)
-  printf '%s\n' '{}'
-  ;;
-esac
-`
-	testassert.NoErr(t, os.WriteFile(script, []byte(body), 0o755))
-	return script
-}
-
-func writeFakeLuvusForAffinity(t *testing.T, dir, logPath string, paneAlive bool) string {
-	t.Helper()
-	script := filepath.Join(dir, "luvus")
-	statusBlock := `printf '%s\n' '{"id":"1","result":{"type":"pane","pane":"3"}}'`
-	if !paneAlive {
-		statusBlock = `printf '%s\n' '{"error":{"code":"not_found"}}'; exit 1`
-	}
-	body := `#!/bin/sh
-printf '%s | LUVUS_PANE_ID=%s KANDER_START_AUTH=%s\n' "$*" "$LUVUS_PANE_ID" "$KANDER_START_AUTH" >> ` + posixQuote(logPath) + `
-case "$1 $2" in
-"pane status")
-  ` + statusBlock + `
-  ;;
-"pane split")
-  printf '%s\n' '{"id":"1","result":{"type":"pane","pane":"7","workspace":"0","tab":"1"}}'
-  ;;
-"agent get")
-  printf '{"id":"1","result":{"type":"agent","pane":"7","agent":"zsh","status":"idle","session":null,"cwd":"%s"}}\n' "$KANBAN_LAUNCH_CWD"
-  ;;
-"pane read")
-  printf '%s\n' '{"id":"1","result":{"text":"$ "}}'
-  ;;
-"pane run"|"pane move"|"pane name"|"pane focus"|"pane close")
-  printf '%s\n' '{"id":"1","result":{}}'
-  ;;
-*)
-  printf '%s\n' '{"id":"1","result":{}}'
-  ;;
-esac
-`
-	testassert.NoErr(t, os.WriteFile(script, []byte(body), 0o755))
-	return script
-}
-
 func TestAuthorizeCapturesAndRevokesOriginTerminalContext(t *testing.T) {
 	skipOnWindows(t)
 
 	setupAuthFixture := func(t *testing.T) (startBaseFixture, api.Task, string) {
 		t.Helper()
 		f := newStartBaseFixture(t)
+		f.cfg.Launcher = terminal.Auto
 		scopeCfg, err := config.LoadScope(false)
 		testassert.NoErr(t, err)
 		scopeCfg.Launcher = terminal.Auto
@@ -402,6 +190,102 @@ func TestAuthorizeCapturesAndRevokesOriginTerminalContext(t *testing.T) {
 		_, ok := remote.LoadAuthTerminalContext(f.session.Home, authOut.ID)
 		testassert.False(t, ok)
 	})
+
+	t.Run("custom definition with DATABASE_URL in requires.env never persists or forwards DATABASE_URL", func(t *testing.T) {
+		f, card, _ := setupAuthFixture(t)
+		clearAutoLauncherEnv(t)
+
+		customDef := `{
+  "schema_version": 1,
+  "name": "dbterm",
+  "binary": "dbterm",
+  "capabilities": {"container": true},
+  "address": [{"name": "pane"}],
+  "errors": {},
+  "launchers": {
+    "dbterm": {
+      "auto_priority": 500,
+      "origin_env": ["DBTERM_PANE"],
+      "requires": {
+        "platform": "posix",
+        "binary": true,
+        "inside_session": true,
+        "env": [{"name": "DBTERM_PANE"}, {"name": "DATABASE_URL"}]
+      }
+    }
+  },
+  "ops": {
+    "create_container": {"steps": [{"argv": ["create"], "store": "c"}], "result": {"container": "{step.c.text}", "pane": "{step.c.text}"}},
+    "run_command": {"steps": [{"argv": ["run", "{pane}", "{command}"]}]},
+    "pane_facts": {"steps": [{"argv": ["facts", "{pane}"], "store": "f"}], "result": {}},
+    "read_output": {"steps": [{"argv": ["read", "{pane}"], "store": "r"}], "result": {"text": "{step.r.text}"}},
+    "deliver_text": {"steps": [{"argv": ["deliver", "{pane}", "{text}"]}]},
+    "topology": {"steps": [{"argv": ["topo", "{pane}"], "store": "t"}], "result": {"container": "{pane}"}},
+    "container_exists": {"steps": [{"argv": ["exists", "{pane}"]}]},
+    "reverse_lookup": {"steps": [{"argv": ["ls"], "store": "l"}], "rows": {"from": "l", "fields": {"pane": "regex:^(.*)$"}, "match": "field:row.pane={agent}", "result": {"container": "{row.pane}", "pane": "{row.pane}"}}},
+    "close_container": {"steps": [{"argv": ["close", "{pane}"]}]}
+  }
+}`
+		installTestTerminalDefinition(t, "dbterm", customDef)
+
+		const secretDSN = "postgres://admin:super-secret-pass@db.internal:5432/prod"
+		t.Setenv("DBTERM_PANE", "p42")
+		t.Setenv("DATABASE_URL", secretDSN)
+
+		digest := planDigest(t, card.TaskID)
+		code, stdout, stderr := commandtest.Capture(func() int {
+			return commandtest.Run(NewStartCommand(), "--json", "authorize", "--confirm", digest, "--by", "tester", "--source", "user", "--decision", "ok", card.TaskID)
+		})
+		testassert.Eq(t, code, 0, "stderr=%s stdout=%s", stderr, stdout)
+		var authOut api.StartAuthorization
+		testassert.NoErr(t, json.Unmarshal([]byte(stdout), &authOut))
+
+		rawContext, err := os.ReadFile(filepath.Join(f.session.Home, "auth-terminals", authOut.ID+".json"))
+		testassert.NoErr(t, err)
+		testassert.NotContains(t, string(rawContext), "DATABASE_URL")
+		testassert.NotContains(t, string(rawContext), "super-secret-pass")
+
+		saved, ok := remote.LoadAuthTerminalContext(f.session.Home, authOut.ID)
+		testassert.True(t, ok)
+		testassert.DeepEq(t, saved.Env, map[string]string{"DBTERM_PANE": "p42"})
+		_, hasDB := saved.Env["DATABASE_URL"]
+		testassert.False(t, hasDB)
+
+		order := f.acceptAutoOrderFor(t, f.todo(t, "dbterm-child", "- INTEGRATION_TARGET: v2"), "", "")
+		t.Setenv("DBTERM_PANE", "")
+		t.Setenv("DATABASE_URL", "")
+		hcSock, _ := startUnixSocketListener(t, "hc-dbterm-*")
+		binDir := t.TempDir()
+		hcLog := filepath.Join(t.TempDir(), "hc.log")
+		dbLog := filepath.Join(t.TempDir(), "dbterm.log")
+		fakeHC := writeFakeHC(t, binDir, hcLog, "", false, "")
+		fakeDBTerm := filepath.Join(binDir, "dbterm")
+		testassert.NoErr(t, os.WriteFile(fakeDBTerm, []byte("#!/bin/sh\nprintf 'DATABASE_URL=%s\n' \"$DATABASE_URL\" >> "+posixQuote(dbLog)+"\nexit 1\n"), 0o755))
+		prevLookPath := lookPath
+		lookPath = func(name string) (string, error) {
+			switch name {
+			case "hc":
+				return fakeHC, nil
+			case "dbterm":
+				return fakeDBTerm, nil
+			default:
+				return "", errors.New("not found")
+			}
+		}
+		t.Cleanup(func() { lookPath = prevLookPath })
+		t.Setenv("HC_SOCKET", hcSock)
+		t.Setenv("KANBAN_LAUNCH_CWD", f.worktree(t, order.TaskID))
+
+		res, err := launchRemote(remoteLaunchInput{Agent: "claude", Launcher: "", TaskID: order.TaskID, StartOrder: order.ID, StartAuth: authOut.ID})
+		testassert.NoErr(t, err)
+		testassert.Eq(t, res.Plan.Launcher, "herdr-core")
+		if data, err := os.ReadFile(dbLog); err == nil {
+			testassert.NotContains(t, string(data), "super-secret-pass")
+		}
+		hcData, err := os.ReadFile(hcLog)
+		testassert.NoErr(t, err)
+		testassert.NotContains(t, string(hcData), "super-secret-pass")
+	})
 }
 
 func TestWorkerOriginTerminalAffinityAndFallbacks(t *testing.T) {
@@ -550,15 +434,18 @@ func TestWorkerOriginTerminalAffinityAndFallbacks(t *testing.T) {
 		}
 	})
 
-	t.Run("herdr origin launches in herdr when socket is alive and falls back to ResolveBackground when closed", func(t *testing.T) {
-		for _, alive := range []bool{true, false} {
-			name := "herdr alive"
-			wantLauncher := "herdr"
-			if !alive {
-				name = "herdr closed falls back to live herdr-core"
-				wantLauncher = "herdr-core"
-			}
-			t.Run(name, func(t *testing.T) {
+	t.Run("herdr origin launches in herdr when socket and workspace are alive and falls back to ResolveBackground when socket or workspace is closed", func(t *testing.T) {
+		for _, tc := range []struct {
+			name           string
+			socketAlive    bool
+			workspaceAlive bool
+			wantLauncher   string
+		}{
+			{"herdr socket and workspace alive", true, true, "herdr"},
+			{"herdr socket closed falls back to live herdr-core", false, true, "herdr-core"},
+			{"herdr socket alive but workspace closed falls back to live herdr-core without tab create", true, false, "herdr-core"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
 				f := newStartBaseFixture(t)
 				card := f.todo(t, "herdr-origin", "- INTEGRATION_TARGET: v2")
 				order := f.acceptAutoOrderFor(t, card, "", "")
@@ -566,7 +453,7 @@ func TestWorkerOriginTerminalAffinityAndFallbacks(t *testing.T) {
 
 				hcSock, _ := startUnixSocketListener(t, "hc-fb-*")
 				herdrSock := filepath.Join(t.TempDir(), "dead-herdr.sock")
-				if alive {
+				if tc.socketAlive {
 					herdrSock, _ = startUnixSocketListener(t, "herdr-live-*")
 				}
 
@@ -574,7 +461,7 @@ func TestWorkerOriginTerminalAffinityAndFallbacks(t *testing.T) {
 				hcLog := filepath.Join(t.TempDir(), "hc.log")
 				herdrLog := filepath.Join(t.TempDir(), "herdr.log")
 				fakeHC := writeFakeHC(t, binDir, hcLog, "", false, "")
-				fakeHerdr := writeFakeHerdrForAffinity(t, binDir, herdrLog)
+				fakeHerdr := writeFakeHerdrForAffinity(t, binDir, herdrLog, tc.workspaceAlive)
 				prevLookPath := lookPath
 				lookPath = func(name string) (string, error) {
 					switch name {
@@ -601,12 +488,18 @@ func TestWorkerOriginTerminalAffinityAndFallbacks(t *testing.T) {
 
 				res, err := launchRemote(remoteLaunchInput{Agent: "claude", Launcher: "", TaskID: card.TaskID, StartOrder: order.ID, StartAuth: authID})
 				testassert.NoErr(t, err)
-				testassert.Eq(t, res.Plan.Launcher, wantLauncher)
-				if alive {
+				testassert.Eq(t, res.Plan.Launcher, tc.wantLauncher)
+				if tc.wantLauncher == "herdr" {
 					data, err := os.ReadFile(herdrLog)
 					testassert.NoErr(t, err)
+					testassert.Contains(t, string(data), "workspace get ws1")
 					testassert.Contains(t, string(data), "--workspace ws1")
 					testassert.Contains(t, string(data), "HERDR_SOCKET_PATH="+herdrSock)
+				} else if tc.socketAlive && !tc.workspaceAlive {
+					data, err := os.ReadFile(herdrLog)
+					testassert.NoErr(t, err)
+					testassert.Contains(t, string(data), "workspace get ws1")
+					testassert.NotContains(t, string(data), "tab create")
 				}
 			})
 		}
@@ -804,5 +697,81 @@ func TestWorkerOriginTerminalAffinityAndFallbacks(t *testing.T) {
 				testassert.NotContains(t, os.Getenv("PATH"), "/evil/bin")
 			})
 		}
+	})
+
+	t.Run("old authorization without local context skips worker non-background auto env and uses ResolveBackground", func(t *testing.T) {
+		f := newStartBaseFixture(t)
+		card := f.todo(t, "old-auth-bg", "- INTEGRATION_TARGET: v2")
+		order := f.acceptAutoOrderFor(t, card, "", "")
+		authID := "sa-legacy-no-file"
+
+		customDef := `{
+  "schema_version": 1,
+  "name": "customterm",
+  "binary": "customterm",
+  "capabilities": {"container": true},
+  "address": [{"name": "pane"}],
+  "errors": {},
+  "launchers": {
+    "customterm": {
+      "auto_priority": 900,
+      "requires": {
+        "platform": "posix",
+        "binary": true,
+        "inside_session": true,
+        "env": [{"name": "CUSTOM_TERM_SOCKET"}]
+      },
+      "ops": {
+        "prepare": {
+          "steps": [{"argv": ["prepare-probe"], "store": "p"}]
+        }
+      }
+    }
+  },
+  "ops": {
+    "create_container": {"steps": [{"argv": ["create"], "store": "c"}], "result": {"container": "{step.c.text}", "pane": "{step.c.text}"}},
+    "run_command": {"steps": [{"argv": ["run", "{pane}", "{command}"]}]},
+    "pane_facts": {"steps": [{"argv": ["facts", "{pane}"], "store": "f"}], "result": {}},
+    "read_output": {"steps": [{"argv": ["read", "{pane}"], "store": "r"}], "result": {"text": "{step.r.text}"}},
+    "deliver_text": {"steps": [{"argv": ["deliver", "{pane}", "{text}"]}]},
+    "topology": {"steps": [{"argv": ["topo", "{pane}"], "store": "t"}], "result": {"container": "{pane}"}},
+    "container_exists": {"steps": [{"argv": ["exists", "{pane}"]}]},
+    "reverse_lookup": {"steps": [{"argv": ["ls"], "store": "l"}], "rows": {"from": "l", "fields": {"pane": "regex:^(.*)$"}, "match": "field:row.pane={agent}", "result": {"container": "{row.pane}", "pane": "{row.pane}"}}},
+    "close_container": {"steps": [{"argv": ["close", "{pane}"]}]}
+  }
+}`
+		installTestTerminalDefinition(t, "customterm", customDef)
+
+		hcSock, _ := startUnixSocketListener(t, "hc-legacy-*")
+		binDir := t.TempDir()
+		hcLog := filepath.Join(t.TempDir(), "hc.log")
+		customLog := filepath.Join(t.TempDir(), "customterm.log")
+		fakeHC := writeFakeHC(t, binDir, hcLog, "", false, "")
+		fakeCustom := filepath.Join(binDir, "customterm")
+		testassert.NoErr(t, os.WriteFile(fakeCustom, []byte("#!/bin/sh\nprintf '%s\n' \"$*\" >> "+posixQuote(customLog)+"\nexit 0\n"), 0o755))
+		prevLookPath := lookPath
+		lookPath = func(name string) (string, error) {
+			switch name {
+			case "hc":
+				return fakeHC, nil
+			case "customterm":
+				return fakeCustom, nil
+			default:
+				return "", errors.New("not found")
+			}
+		}
+		t.Cleanup(func() { lookPath = prevLookPath })
+
+		f.cfg.Launcher = terminal.Auto
+		clearAutoLauncherEnv(t)
+		t.Setenv("CUSTOM_TERM_SOCKET", "/tmp/custom.sock")
+		t.Setenv("HC_SOCKET", hcSock)
+		t.Setenv("KANBAN_LAUNCH_CWD", f.worktree(t, card.TaskID))
+
+		res, err := launchRemote(remoteLaunchInput{Agent: "claude", Launcher: "", TaskID: card.TaskID, StartOrder: order.ID, StartAuth: authID})
+		testassert.NoErr(t, err)
+		testassert.Eq(t, res.Plan.Launcher, "herdr-core")
+		_, statErr := os.Stat(customLog)
+		testassert.True(t, os.IsNotExist(statErr), "custom non-background launcher prepare must not be invoked")
 	})
 }

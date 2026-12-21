@@ -56,6 +56,11 @@ func TestOriginEnvValidationAndKeys(t *testing.T) {
 				want:   "not allowed in origin_env",
 			},
 			{
+				name:   "disallowed DATABASE_URL in origin_env",
+				mutate: func(spec map[string]any) { spec["origin_env"] = []string{"DATABASE_URL"} },
+				want:   "not allowed in origin_env",
+			},
+			{
 				name:   "duplicate in origin_env",
 				mutate: func(spec map[string]any) { spec["origin_env"] = []string{"FAKET_SOCK", "FAKET_SOCK"} },
 				want:   "duplicate environment variable",
@@ -82,20 +87,20 @@ func TestOriginEnvValidationAndKeys(t *testing.T) {
 		}
 	})
 
-	t.Run("OriginEnvKeys merges requires.env and origin_env while excluding disallowed keys", func(t *testing.T) {
+	t.Run("OriginEnvKeys reads explicit origin_env and excludes requires.env preconditions such as DATABASE_URL", func(t *testing.T) {
 		global := isolateDefinitions(t)
 		raw := mutateFixture(t, func(root map[string]any) {
 			root["name"], root["binary"] = "origterm", "origterm"
 			launchers := object(root, "launchers")
 			spec := launchers["faketerm"].(map[string]any)
 			delete(launchers, "faketerm")
-			spec["origin_env"] = []string{"ORIG_SOCKET", "ORIG_SESSION"}
+			spec["origin_env"] = []string{"ORIG_PANE", "ORIG_SOCKET", "ORIG_SESSION"}
 			req := spec["requires"].(map[string]any)
 			req["env"] = []map[string]any{
 				{"name": "ORIG_PANE"},
+				{"name": "DATABASE_URL"},
 				{"name": "PATH"},
 				{"name": "API_SECRET"},
-				{"name": "ORIG_SOCKET"},
 			}
 			launchers["origterm"] = spec
 		})
@@ -108,6 +113,9 @@ func TestOriginEnvValidationAndKeys(t *testing.T) {
 		filtered, ok := FilterOriginEnv("origterm", map[string]string{"ORIG_PANE": "p1", "ORIG_SOCKET": "/tmp/s"})
 		testassert.True(t, ok)
 		testassert.DeepEq(t, filtered, map[string]string{"ORIG_PANE": "p1", "ORIG_SOCKET": "/tmp/s"})
+
+		_, ok = FilterOriginEnv("origterm", map[string]string{"ORIG_PANE": "p1", "DATABASE_URL": "postgres://u:p@db/app"})
+		testassert.False(t, ok)
 
 		_, ok = FilterOriginEnv("origterm", map[string]string{"ORIG_PANE": "p1", "PATH": "/evil"})
 		testassert.False(t, ok)

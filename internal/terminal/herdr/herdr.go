@@ -40,22 +40,54 @@ func FocusPane(ctx context.Context, call terminal.HookCall) terminal.HookResult 
 	return terminal.HookResult{Status: terminal.HookOK}
 }
 
-func CheckOriginReady(ctx context.Context, _ terminal.Conn, getenv func(string) string) bool {
+func CheckOriginReady(ctx context.Context, conn terminal.Conn, getenv func(string) string) bool {
 	if getenv == nil {
-		return true
-	}
-	socketPath := strings.TrimSpace(getenv("HERDR_SOCKET_PATH"))
-	if socketPath == "" {
-		return true
-	}
-	dialCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	conn, err := dialChannel(dialCtx, socketPath)
-	if err != nil {
 		return false
 	}
-	_ = conn.Close()
-	return true
+	workspace := strings.TrimSpace(getenv("HERDR_WORKSPACE_ID"))
+	if workspace == "" {
+		return false
+	}
+	if socketPath := strings.TrimSpace(getenv("HERDR_SOCKET_PATH")); socketPath != "" {
+		dialCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		ch, err := dialChannel(dialCtx, socketPath)
+		cancel()
+		if err != nil {
+			return false
+		}
+		_ = ch.Close()
+	}
+	run := conn.Run
+	if run == nil {
+		run = terminal.ProbeRunner
+	}
+	probeCtx, cancel := probe.WithDefaultTimeout(ctx)
+	defer cancel()
+	res, err := run(probeCtx, conn.Program, []string{"workspace", "get", workspace})
+	if err != nil || res.Code != 0 {
+		return false
+	}
+	var response struct {
+		Error  any `json:"error"`
+		Result *struct {
+			WorkspaceID string `json:"workspace_id"`
+			Workspace   *struct {
+				WorkspaceID string `json:"workspace_id"`
+				ID          string `json:"id"`
+			} `json:"workspace"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(res.Stdout), &response); err != nil || response.Error != nil || response.Result == nil {
+		return false
+	}
+	gotID := response.Result.WorkspaceID
+	if gotID == "" && response.Result.Workspace != nil {
+		gotID = response.Result.Workspace.WorkspaceID
+		if gotID == "" {
+			gotID = response.Result.Workspace.ID
+		}
+	}
+	return gotID == "" || gotID == workspace
 }
 
 func textError(id string, args ...any) *probe.Error {

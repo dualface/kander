@@ -13,6 +13,27 @@ import (
 	"github.com/dualface/kander/v2/internal/terminal/builtin"
 )
 
+func autoUnresolvedError() error {
+	if runtimeWindows() {
+		if backend, ok := terminal.Lookup(builtin.HerdrCore); ok && !terminal.SupportsPlatform(backend, true) {
+			return launchError("launch.auto_cannot_be_resolved_only_herdr_on_windows")
+		}
+		return launchError(
+			"launch.auto_cannot_be_resolved_not_in_herdr_on_windows",
+		)
+	}
+	return launchError(
+		"launch.auto_cannot_be_resolved_not_currently_in_herdr_or",
+	)
+}
+
+func resolveBackgroundStartLauncher() (string, error) {
+	if backend, ok := terminal.ResolveBackground(runtimeWindows(), process.Getenv, lookPath); ok {
+		return backend.Name(), nil
+	}
+	return "", autoUnresolvedError()
+}
+
 func resolveStartLauncher(launcher string, allowBackground bool) (string, error) {
 	if launcher != terminal.Auto {
 		return launcher, nil
@@ -25,17 +46,7 @@ func resolveStartLauncher(launcher string, allowBackground bool) (string, error)
 			return backend.Name(), nil
 		}
 	}
-	if runtimeWindows() {
-		if backend, ok := terminal.Lookup(builtin.HerdrCore); ok && !terminal.SupportsPlatform(backend, true) {
-			return "", launchError("launch.auto_cannot_be_resolved_only_herdr_on_windows")
-		}
-		return "", launchError(
-			"launch.auto_cannot_be_resolved_not_in_herdr_on_windows",
-		)
-	}
-	return "", launchError(
-		"launch.auto_cannot_be_resolved_not_currently_in_herdr_or",
-	)
+	return "", autoUnresolvedError()
 }
 
 func prepareLaunch(launcher, project, command string) (LaunchPlan, error) {
@@ -59,6 +70,11 @@ func prepareLaunchWithOptions(launcher, project, command string, opts launchPrep
 		if plan, ok := tryPrepareOriginAffinity(opts, project, command); ok {
 			return plan, nil
 		}
+		resolved, err := resolveBackgroundStartLauncher()
+		if err != nil {
+			return LaunchPlan{}, err
+		}
+		return prepareResolvedLaunch(resolved, project, command)
 	}
 	resolved, err := resolveStartLauncher(launcher, opts.AllowBackground)
 	if err != nil {
