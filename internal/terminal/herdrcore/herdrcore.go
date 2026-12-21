@@ -35,11 +35,29 @@ const (
 )
 
 var (
-	idPattern      = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
-	errTabMissing  = errors.New("herdrcore: the new tab did not appear in the layout")
-	errConflict    = errors.New("herdrcore: the layout document changed")
-	errDocNotFound = errors.New("herdrcore: layout document not found")
+	idPattern         = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+	errTabMissing     = errors.New("herdrcore: the new tab did not appear in the layout")
+	errConflict       = errors.New("herdrcore: the layout document changed")
+	errDocNotFound    = errors.New("herdrcore: layout document not found")
+	errCallerNotFound = errors.New("herdrcore: caller terminal not found")
 )
+
+func SnapshotCallerSpace(ctx context.Context, conn terminal.Conn, getenv func(string) string) string {
+	if getenv == nil {
+		return ""
+	}
+	callerID := strings.TrimSpace(getenv("HC_TERMINAL_ID"))
+	if callerID == "" {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(ctx, callBudget)
+	defer cancel()
+	space, err := (hc{conn: conn}).callerSpace(ctx, callerID)
+	if err != nil {
+		return ""
+	}
+	return space
+}
 
 func PlaceTab(ctx context.Context, call terminal.HookCall) terminal.HookResult {
 	callerID := ""
@@ -47,7 +65,12 @@ func PlaceTab(ctx context.Context, call terminal.HookCall) terminal.HookResult {
 		callerID = strings.TrimSpace(call.Getenv("HC_TERMINAL_ID"))
 	}
 	project := call.Values["project"]
-	if callerID == "" && project == "" {
+	fallbackSpace := strings.TrimSpace(call.Values["fallback_space"])
+	if !idPattern.MatchString(fallbackSpace) {
+		fallbackSpace = ""
+	}
+	originFallback := call.Values["origin_fallback"] == "true"
+	if callerID == "" && fallbackSpace == "" && project == "" {
 		return terminal.HookResult{Status: terminal.HookOK}
 	}
 	ctx, cancel := context.WithTimeout(ctx, totalBudget)
@@ -59,6 +82,16 @@ func PlaceTab(ctx context.Context, call terminal.HookCall) terminal.HookResult {
 	)
 	if callerID != "" {
 		space, err = h.callerSpace(ctx, callerID)
+		if errors.Is(err, errCallerNotFound) {
+			switch {
+			case fallbackSpace != "":
+				space, err = fallbackSpace, nil
+			case originFallback && project != "":
+				space, err = h.projectSpace(ctx, project, call.Values["pane"])
+			}
+		}
+	} else if fallbackSpace != "" {
+		space = fallbackSpace
 	} else {
 		space, err = h.projectSpace(ctx, project, call.Values["pane"])
 	}
@@ -121,14 +154,22 @@ type hc struct {
 }
 
 func (h hc) callerSpace(ctx context.Context, callerID string) (string, error) {
-	out, err := h.run(ctx, "get", "--json", callerID)
+	ctx, cancel := context.WithTimeout(ctx, callBudget)
+	defer cancel()
+	res, err := h.conn.Run(ctx, h.conn.Program, []string{"get", "--json", callerID})
 	if err != nil {
 		return "", err
+	}
+	if res.Code != 0 {
+		if isHCNotFound(res.Stderr) || isHCNotFound(res.Stdout) {
+			return "", fmt.Errorf("%w: %s", errCallerNotFound, firstText(res.Stderr, res.Stdout))
+		}
+		return "", fmt.Errorf("hc get: exit %d: %s", res.Code, firstText(res.Stderr, res.Stdout))
 	}
 	var caller struct {
 		Labels map[string]any `json:"labels"`
 	}
-	if err := json.Unmarshal([]byte(out), &caller); err != nil {
+	if err := json.Unmarshal([]byte(res.Stdout), &caller); err != nil {
 		return "", fmt.Errorf("hc get: %w", err)
 	}
 	space, _ := caller.Labels[spaceLabel].(string)
@@ -136,6 +177,15 @@ func (h hc) callerSpace(ctx context.Context, callerID string) (string, error) {
 		return "", nil
 	}
 	return space, nil
+}
+
+func isHCNotFound(output string) bool {
+	var failed struct {
+		Error struct {
+			Kind string `json:"kind"`
+		} `json:"error"`
+	}
+	return json.Unmarshal([]byte(output), &failed) == nil && failed.Error.Kind == "not_found"
 }
 
 type listedTerminal struct {

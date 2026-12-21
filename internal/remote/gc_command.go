@@ -204,6 +204,9 @@ func (g *clientGC) pass(ctx context.Context, dryRun bool, plan *GCReport) GCRepo
 		}
 		report.Projects = append(report.Projects, s.CollectGarbage(ctx, opts))
 	}
+	if len(g.sessions) > 0 && len(report.Projects) > 0 {
+		collectAuthTerminals(g.sessions[0].Home, opts.Now, opts.OlderThan, dryRun, &report.Projects[0].Journal, nil)
+	}
 	if !dryRun && g.server != nil && plan.Server.Report != nil {
 		g.callServer(ctx, &report, false)
 	}

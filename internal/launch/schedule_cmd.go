@@ -115,9 +115,15 @@ func (o scheduleOptions) run(ctx context.Context, name string, ids []string) (an
 			}
 		}
 		a, err := plan.authorize(ctx, s, o.confirm, o.by, o.source, o.decision)
+		if err == nil {
+			captureOriginTerminalContext(ctx, s, a)
+		}
 		return a, t("handoff.granted", a.ID, a.TargetHost, strings.Join(ids, ", ")), err
 	case "revoke":
 		a, err := s.Client.Project(s.Info.ID).RevokeStartAuthorization(ctx, client.NewKey(), id, api.RevokeStartAuthorization{Reason: o.reason, RevokedBy: remote.GitSubmitter(ctx)})
+		if err == nil {
+			_ = remote.DeleteAuthTerminalContext(s.Home, id)
+		}
 		return a, a.ID + " · " + a.Status, err
 	}
 	v, err := s.Project.TaskHandoff(ctx, id)

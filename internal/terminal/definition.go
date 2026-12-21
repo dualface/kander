@@ -74,11 +74,13 @@ type AddressField struct {
 }
 
 type LauncherDefinition struct {
-	AutoPriority int           `json:"auto_priority,omitempty"`
-	Requires     Requires      `json:"requires"`
-	Background   bool          `json:"background,omitempty"`
-	StartedLines []MessageLine `json:"started_lines,omitempty"`
-	Ops          map[string]Op `json:"ops,omitempty"`
+	AutoPriority  int           `json:"auto_priority,omitempty"`
+	Requires      Requires      `json:"requires"`
+	Background    bool          `json:"background,omitempty"`
+	OriginEnv     []string      `json:"origin_env,omitempty"`
+	OriginPaneEnv string        `json:"origin_pane_env,omitempty"`
+	StartedLines  []MessageLine `json:"started_lines,omitempty"`
+	Ops           map[string]Op `json:"ops,omitempty"`
 }
 
 type Requires struct {

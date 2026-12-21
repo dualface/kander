@@ -28,6 +28,15 @@ func takeStartOrder() string {
 	return order
 }
 
+func takeStartAuth() string {
+	auth := os.Getenv(process.EnvStartAuth)
+	_ = os.Unsetenv(process.EnvStartAuth)
+	if auth != "" && !api.ValidIdentity(auth) {
+		return ""
+	}
+	return auth
+}
+
 func runHostStart(host, agent, launcher string, timeout float64, task string) int {
 	home, err := remote.Home()
 	if err != nil {

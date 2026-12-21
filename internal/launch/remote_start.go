@@ -17,6 +17,7 @@ import (
 	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/remote"
 	receipt "github.com/dualface/kander/v2/internal/statemachine/clientlaunchreceipt"
+	"github.com/dualface/kander/v2/internal/terminal"
 )
 
 const remoteCall = 30 * time.Second
@@ -249,7 +250,12 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		launcher = cfg.Launcher
 	}
 	warn := func(message string) { result.Warnings = append(result.Warnings, message) }
-	plan, program, err := prepareAgentLaunchFor(launcher, projectDir, verb, agentName, cfg, warn, nil, input.StartOrder != "")
+	prepareOpts := launchPrepareOptions{AllowBackground: input.StartOrder != ""}
+	if launcher == terminal.Auto && input.StartOrder != "" && input.StartAuth != "" && launcherOverride == "" {
+		prepareOpts.OriginHome = session.Home
+		prepareOpts.OriginAuthID = input.StartAuth
+	}
+	plan, program, err := prepareAgentLaunchWithOptions(launcher, projectDir, verb, agentName, cfg, warn, nil, prepareOpts)
 	if err != nil {
 		return result, err
 	}
@@ -544,7 +550,7 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		if workspaceErr == nil {
 			launchDir = workspace.Path
 			credential.Worktree, credential.Branch, credential.BaseCommit = workspace.Path, workspace.Branch, workspace.Base
-			plan, workspaceErr = prepareLaunch(plan.Launcher, projectDir, verb)
+			plan, workspaceErr = reprepareLaunch(plan, projectDir, verb)
 		}
 		if workspaceErr == nil {
 			workspaceErr = applyAgentDelivery(&plan, cfg, agentName)

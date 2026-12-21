@@ -79,4 +79,6 @@ func registerHooks() {
 	for _, entry := range builtinHooks() {
 		terminal.RegisterHook(entry.name, entry.hook)
 	}
+	terminal.RegisterOriginSpaceCapturer("herdr-core-place-tab", herdrcore.SnapshotCallerSpace)
+	terminal.RegisterOriginReadyChecker("herdr-socket-session", herdr.CheckOriginReady)
 }

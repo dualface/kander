@@ -20,7 +20,11 @@ func prepareAgentLaunch(launcher, projectDir, verb, agent string, cfg *config.Co
 }
 
 func prepareAgentLaunchFor(launcher, projectDir, verb, agent string, cfg *config.Config, warn func(string), check func(LaunchPlan) error, allowBackground bool) (LaunchPlan, *process.AgentProgram, error) {
-	plan, err := prepareLaunchFor(launcher, projectDir, verb, allowBackground)
+	return prepareAgentLaunchWithOptions(launcher, projectDir, verb, agent, cfg, warn, check, launchPrepareOptions{AllowBackground: allowBackground})
+}
+
+func prepareAgentLaunchWithOptions(launcher, projectDir, verb, agent string, cfg *config.Config, warn func(string), check func(LaunchPlan) error, opts launchPrepareOptions) (LaunchPlan, *process.AgentProgram, error) {
+	plan, err := prepareLaunchWithOptions(launcher, projectDir, verb, opts)
 	if err != nil {
 		return LaunchPlan{}, nil, err
 	}

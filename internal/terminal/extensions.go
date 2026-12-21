@@ -87,11 +87,18 @@ func (b *DeclarativeBackend) PlaceContainer(conn Conn, address Address, target T
 	if !ok {
 		return ""
 	}
+	values := map[string]string{
+		"container": address.Container, "pane": address.Pane, "title": containerTitle(target, label), "label": label, "project": target.Project,
+	}
+	if target.FallbackSpace != "" {
+		values["fallback_space"] = target.FallbackSpace
+	}
+	if target.OriginFallback {
+		values["origin_fallback"] = "true"
+	}
 	result := runHook(context.Background(), hook, HookCall{
 		Launcher: b.launcher, Point: HookPointPlaceContainer, Conn: conn, Getenv: b.getenv,
-		Values: map[string]string{
-			"container": address.Container, "pane": address.Pane, "title": containerTitle(target, label), "label": label, "project": target.Project,
-		},
+		Values: values,
 	})
 	switch result.Status {
 	case HookDegraded:

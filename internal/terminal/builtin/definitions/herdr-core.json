@@ -37,6 +37,7 @@
     "herdr-core": {
       "auto_priority": 250,
       "background": true,
+      "origin_env": ["HC_SOCKET", "HC_SESSION"],
       "requires": {
         "platform": "any",
         "binary": true,

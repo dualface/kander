@@ -53,6 +53,8 @@ type LaunchPlan struct {
 	programStatusApp    string
 	Launcher            string
 	Target              terminal.Target
+	originBackend       terminal.Backend
+	originEnv           map[string]string
 	PromptDelivery      config.PromptDelivery
 	beforePrompt        func() error
 	beforeAgentCommand  func() error
@@ -63,6 +65,9 @@ type LaunchPlan struct {
 }
 
 func (p LaunchPlan) backend() terminal.Backend {
+	if p.originBackend != nil {
+		return p.originBackend
+	}
 	if backend, ok := terminal.Lookup(p.Launcher); ok {
 		return backend
 	}
@@ -117,10 +122,26 @@ func OpaqueAddress(plan LaunchPlan, outcome LaunchOutcome) string {
 }
 
 func spawnConn(plan LaunchPlan) terminal.Conn {
+	if len(plan.originEnv) > 0 {
+		return terminal.Conn{
+			Program:  plan.Target.Program,
+			Run:      terminal.SpawnRunnerWithEnv(plan.originEnv),
+			RunInput: terminal.ProbeInputRunnerWithEnv(plan.originEnv),
+			RunEnv:   terminal.ProbeEnvRunnerWithEnv(plan.originEnv),
+		}
+	}
 	return terminal.Conn{Program: plan.Target.Program, Run: terminal.SpawnRunner}
 }
 
 func boundedSpawnConn(plan LaunchPlan) terminal.Conn {
+	if len(plan.originEnv) > 0 {
+		return terminal.Conn{
+			Program:  plan.Target.Program,
+			Run:      terminal.SpawnRunnerWithinWithEnv(launchCommandTimeout, plan.originEnv),
+			RunInput: terminal.ProbeInputRunnerWithEnv(plan.originEnv),
+			RunEnv:   terminal.ProbeEnvRunnerWithEnv(plan.originEnv),
+		}
+	}
 	return terminal.Conn{Program: plan.Target.Program, Run: spawnRunnerWithin(launchCommandTimeout)}
 }
 
@@ -133,6 +154,14 @@ func commandContext(deadline time.Time) (context.Context, context.CancelFunc) {
 }
 
 func probeConn(plan LaunchPlan) terminal.Conn {
+	if len(plan.originEnv) > 0 {
+		return terminal.Conn{
+			Program:  plan.Target.Program,
+			Run:      terminal.ProbeRunnerWithEnv(plan.originEnv),
+			RunInput: terminal.ProbeInputRunnerWithEnv(plan.originEnv),
+			RunEnv:   terminal.ProbeEnvRunnerWithEnv(plan.originEnv),
+		}
+	}
 	return terminal.Conn{Program: plan.Target.Program, Run: terminal.ProbeRunner}
 }
 

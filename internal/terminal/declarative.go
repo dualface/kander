@@ -267,6 +267,10 @@ func (b *DeclarativeBackend) backgroundExecutable(windows bool, getenv func(stri
 }
 
 func (b *DeclarativeBackend) backgroundLiveReady(program string, windows bool, getenv func(string) string) bool {
+	return b.backgroundLiveReadyWithEnv(program, windows, getenv, nil)
+}
+
+func (b *DeclarativeBackend) backgroundLiveReadyWithEnv(program string, windows bool, getenv func(string) string, originEnv map[string]string) bool {
 	hook, ok := b.hook(HookPointBackgroundReady)
 	if !ok {
 		return true
@@ -277,7 +281,7 @@ func (b *DeclarativeBackend) backgroundLiveReady(program string, windows bool, g
 	result := runHook(context.Background(), hook, HookCall{
 		Launcher: b.launcher,
 		Point:    HookPointBackgroundReady,
-		Conn:     Conn{Program: program, Run: ProbeRunner},
+		Conn:     Conn{Program: program, Run: ProbeRunnerWithEnv(originEnv), RunInput: ProbeInputRunnerWithEnv(originEnv), RunEnv: ProbeEnvRunnerWithEnv(originEnv)},
 		Getenv:   b.launcherGetenv(getenv),
 		Values:   map[string]string{"windows": strconv.FormatBool(windows)},
 	})

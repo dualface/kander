@@ -207,6 +207,7 @@ func (o resumeOptions) validate(c *cobra.Command, task string) error {
 
 func runStart(agent, launcher string, rest []string) int {
 	order := takeStartOrder()
+	auth := takeStartAuth()
 	var taskID string
 	if len(rest) == 0 && command.JSON() {
 		return command.FailStatus(2, command.Interactive(t("launch.interactive_select_task")))
@@ -239,7 +240,7 @@ func runStart(agent, launcher string, rest []string) int {
 	}
 	interrupt := installLaunchInterrupt()
 	defer interrupt.close()
-	result, err := launchRemote(remoteLaunchInput{Agent: agent, Launcher: launcher, TaskID: taskID, StartOrder: order, Interrupt: interrupt})
+	result, err := launchRemote(remoteLaunchInput{Agent: agent, Launcher: launcher, TaskID: taskID, StartOrder: order, StartAuth: auth, Interrupt: interrupt})
 	interrupt.finish()
 	for _, warning := range result.Warnings {
 		command.Notify("launch_warning", warning)

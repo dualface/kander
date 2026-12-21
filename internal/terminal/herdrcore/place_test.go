@@ -601,3 +601,95 @@ func TestRPCErrors(t *testing.T) {
 	}
 	testassert.Err(t, testassert.ErrOf((hc{conn: conn}).rpc(context.Background(), "doc.get", nil)), "spawn failure not reported")
 }
+
+func TestPlaceTabFallbackSpaceAndSnapshot(t *testing.T) {
+	t.Run("SnapshotCallerSpace reads valid space and ignores errors or invalid values", func(t *testing.T) {
+		f := newFake(t, `{"herdr.space":"sp1"}`)
+		testassert.Eq(t, SnapshotCallerSpace(t.Context(), f.conn(), func(k string) string { return callerEnv[k] }), "sp1")
+
+		f.getErr = true
+		testassert.Eq(t, SnapshotCallerSpace(t.Context(), f.conn(), func(k string) string { return callerEnv[k] }), "")
+
+		f = newFake(t, `{"herdr.space":"bad space"}`)
+		testassert.Eq(t, SnapshotCallerSpace(t.Context(), f.conn(), func(k string) string { return callerEnv[k] }), "")
+		testassert.Eq(t, SnapshotCallerSpace(t.Context(), f.conn(), func(string) string { return "" }), "")
+	})
+
+	t.Run("closed caller terminal uses fallback_space", func(t *testing.T) {
+		f := newFake(t, `{"herdr.space":"sp1"}`)
+		f.getErr = true
+		res := PlaceTab(t.Context(), terminal.HookCall{
+			Launcher: "herdr-core",
+			Point:    terminal.HookPointPlaceContainer,
+			Conn:     f.conn(),
+			Getenv:   func(k string) string { return callerEnv[k] },
+			Values: map[string]string{
+				"container":       "t9",
+				"pane":            "t9",
+				"title":           "Fallback tab",
+				"label":           "kb-fb",
+				"project":         "/b",
+				"fallback_space":  "sp1",
+				"origin_fallback": "true",
+			},
+		})
+		testassert.Eq(t, res.Status, terminal.HookOK, "%+v", res)
+		space, tab := placedLabels(t, f)
+		testassert.Eq(t, space, "sp1")
+		testassert.Eq[any](t, tabName(t, f.layout, tab), "Fallback tab")
+	})
+
+	t.Run("closed caller terminal without fallback_space falls back to project space when origin_fallback is true", func(t *testing.T) {
+		f := newFake(t, `{}`)
+		f.getErr = true
+		f.terminals = `[{"address":"t1","state":"live","cwd":"/b","labels":{"herdr.space":"sp2"}}]`
+		res := PlaceTab(t.Context(), terminal.HookCall{
+			Launcher: "herdr-core",
+			Point:    terminal.HookPointPlaceContainer,
+			Conn:     f.conn(),
+			Getenv:   func(k string) string { return callerEnv[k] },
+			Values: map[string]string{
+				"container":       "t9",
+				"pane":            "t9",
+				"title":           "Project fallback tab",
+				"label":           "kb-pfb",
+				"project":         "/b",
+				"origin_fallback": "true",
+			},
+		})
+		testassert.Eq(t, res.Status, terminal.HookOK, "%+v", res)
+		space, tab := placedLabels(t, f)
+		testassert.Eq(t, space, "sp2")
+		testassert.Eq[any](t, tabName(t, f.layout, tab), "Project fallback tab")
+	})
+
+	t.Run("closed caller terminal without fallback_space or origin_fallback still degrades", func(t *testing.T) {
+		f := newFake(t, `{"herdr.space":"sp1"}`)
+		f.getErr = true
+		res := placeWithProject(f, callerEnv, "Degrade", "kb-deg", "/a")
+		testassert.Eq(t, res.Status, terminal.HookDegraded, "%+v", res)
+		testassert.Len(t, f.labels, 0)
+	})
+
+	t.Run("empty caller ID with valid fallback_space skips terminal.list", func(t *testing.T) {
+		f := newFake(t, `{}`)
+		res := PlaceTab(t.Context(), terminal.HookCall{
+			Launcher: "herdr-core",
+			Point:    terminal.HookPointPlaceContainer,
+			Conn:     f.conn(),
+			Getenv:   func(string) string { return "" },
+			Values: map[string]string{
+				"container":      "t9",
+				"pane":           "t9",
+				"title":          "Direct snapshot",
+				"label":          "kb-ds",
+				"project":        "/b",
+				"fallback_space": "sp1",
+			},
+		})
+		testassert.Eq(t, res.Status, terminal.HookOK, "%+v", res)
+		space, _ := placedLabels(t, f)
+		testassert.Eq(t, space, "sp1")
+		testassert.Eq(t, f.listCalls, 0)
+	})
+}

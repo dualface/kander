@@ -43,6 +43,10 @@ func prepareLaunch(launcher, project, command string) (LaunchPlan, error) {
 }
 
 func prepareLaunchFor(launcher, project, command string, allowBackground bool) (LaunchPlan, error) {
+	return prepareLaunchWithOptions(launcher, project, command, launchPrepareOptions{AllowBackground: allowBackground})
+}
+
+func prepareLaunchWithOptions(launcher, project, command string, opts launchPrepareOptions) (LaunchPlan, error) {
 	if runtimeWindows() && terminal.HasCapability(launcher, func(c terminal.Capabilities) bool { return c.POSIXOnly }) {
 		if launcher == builtin.HerdrCore {
 			return LaunchPlan{}, launchError("terminal.platform_unsupported_posix", launcher)
@@ -51,10 +55,19 @@ func prepareLaunchFor(launcher, project, command string, allowBackground bool) (
 			"launch.windows_does_not_support_the_launcher_use_console_or", launcher,
 		)
 	}
-	resolved, err := resolveStartLauncher(launcher, allowBackground)
+	if launcher == terminal.Auto && opts.OriginAuthID != "" && opts.OriginHome != "" {
+		if plan, ok := tryPrepareOriginAffinity(opts, project, command); ok {
+			return plan, nil
+		}
+	}
+	resolved, err := resolveStartLauncher(launcher, opts.AllowBackground)
 	if err != nil {
 		return LaunchPlan{}, err
 	}
+	return prepareResolvedLaunch(resolved, project, command)
+}
+
+func prepareResolvedLaunch(resolved, project, command string) (LaunchPlan, error) {
 	plan := LaunchPlan{Launcher: resolved}
 	if err := refuseTerminalLauncher(plan); err != nil {
 		return LaunchPlan{}, err

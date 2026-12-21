@@ -331,6 +331,58 @@ func TestStartEnvironmentOfAnOrder(t *testing.T) {
 	testassert.True(t, slices.Equal(got, []string{"start", "--json", "--agent", "codex", "--launcher", "tmux-session", "20261128-x-task"}), "arguments = %v", got)
 }
 
+func TestStartOrderAuthEnvironmentPropagation(t *testing.T) {
+	record := remote.HostRecord{}
+	scan := remote.ProjectScan{}
+	base := []string{"PATH=/usr/bin", process.EnvStartAuth + "=sa-inherited"}
+
+	cases := []struct {
+		name     string
+		order    api.StartOrder
+		wantAuth string
+	}{
+		{
+			name:     "non-shared ordinary order without explicit launcher passes KANDER_START_AUTH",
+			order:    api.StartOrder{ID: "so-1", AuthorizationID: "sa-1234", Shared: false, Launcher: ""},
+			wantAuth: "sa-1234",
+		},
+		{
+			name:     "shared order never passes KANDER_START_AUTH",
+			order:    api.StartOrder{ID: "so-2", AuthorizationID: "sa-1234", Shared: true, Launcher: ""},
+			wantAuth: "",
+		},
+		{
+			name:     "order with explicit launcher never passes KANDER_START_AUTH",
+			order:    api.StartOrder{ID: "so-3", AuthorizationID: "sa-1234", Shared: false, Launcher: "tmux-session"},
+			wantAuth: "",
+		},
+		{
+			name:     "order without authorization id never passes KANDER_START_AUTH",
+			order:    api.StartOrder{ID: "so-4", AuthorizationID: "", Shared: false, Launcher: ""},
+			wantAuth: "",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			auth := startOrderAuth(tc.order)
+			testassert.Eq(t, auth, tc.wantAuth)
+			env := startEnvironmentWithAuth("/client/home", tc.order.ID, auth, record, scan, base, envSourceScanPath)
+			var seen []string
+			for _, entry := range env {
+				if name, val, ok := strings.Cut(entry, "="); ok && name == process.EnvStartAuth {
+					seen = append(seen, val)
+				}
+			}
+			if tc.wantAuth == "" {
+				testassert.Len(t, seen, 0, "unexpected KANDER_START_AUTH in %v", env)
+			} else {
+				testassert.DeepEq(t, seen, []string{tc.wantAuth})
+			}
+		})
+	}
+}
+
 func TestChildFailureTakesTheJSONError(t *testing.T) {
 	exit := exec.Command("false").Run()
 	code, message := childFailure([]byte("note\n{\"error\":{\"code\":\"held_by_other\",\"message\":\"task is already claimed\"}}\n"), exit)

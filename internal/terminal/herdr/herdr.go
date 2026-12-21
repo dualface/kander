@@ -40,6 +40,24 @@ func FocusPane(ctx context.Context, call terminal.HookCall) terminal.HookResult 
 	return terminal.HookResult{Status: terminal.HookOK}
 }
 
+func CheckOriginReady(ctx context.Context, _ terminal.Conn, getenv func(string) string) bool {
+	if getenv == nil {
+		return true
+	}
+	socketPath := strings.TrimSpace(getenv("HERDR_SOCKET_PATH"))
+	if socketPath == "" {
+		return true
+	}
+	dialCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	conn, err := dialChannel(dialCtx, socketPath)
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
+}
+
 func textError(id string, args ...any) *probe.Error {
 	return &probe.Error{Message: config.Text(id, args...)}
 }

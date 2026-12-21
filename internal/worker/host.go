@@ -539,7 +539,7 @@ func (h *hostAgent) run(ctx context.Context, c *client.Client, order api.StartOr
 	scan, _ := record.ScanOf(reg.ServerURL, reg.Project)
 	cmd := exec.Command(exe, startArguments(order)...)
 	cmd.Dir = reg.Root
-	cmd.Env = startEnvironment(h.o.Home, order.ID, record, scan, process.Environ(), h.env.source())
+	cmd.Env = startEnvironmentWithAuth(h.o.Home, order.ID, startOrderAuth(order), record, scan, process.Environ(), h.env.source())
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &limited{w: &stdout, n: startChildOutputLimit}, &limited{w: &stderr, n: startChildOutputLimit}
 	if order.Shared {
@@ -703,8 +703,22 @@ func startArguments(order api.StartOrder) []string {
 	return append(args, order.TaskID)
 }
 
+func startOrderAuth(order api.StartOrder) string {
+	if order.Shared || order.AuthorizationID == "" || order.Launcher != "" {
+		return ""
+	}
+	return order.AuthorizationID
+}
+
 func startEnvironment(home, order string, record remote.HostRecord, scan remote.ProjectScan, base []string, envSource string) []string {
+	return startEnvironmentWithAuth(home, order, "", record, scan, base, envSource)
+}
+
+func startEnvironmentWithAuth(home, order, auth string, record remote.HostRecord, scan remote.ProjectScan, base []string, envSource string) []string {
 	extra := map[string]string{remote.EnvClientHome: home, process.EnvStartOrder: order}
+	if auth != "" {
+		extra[process.EnvStartAuth] = auth
+	}
 	if !ownsPath(envSource) && record.Scan != nil && record.Scan.Path != "" {
 		extra["PATH"] = record.Scan.Path
 	}

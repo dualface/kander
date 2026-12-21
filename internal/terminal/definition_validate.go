@@ -435,6 +435,7 @@ func (v validator) launcher(def *Definition, name string, launcher LauncherDefin
 		return v.fieldErr(field+".auto_priority", "auto resolution needs requires.inside_session")
 	}
 	messageNames := newScope("launcher", "binary", "platform", "name")
+	declaredEnv := map[string]bool{}
 	for index, env := range launcher.Requires.Env {
 		label := field + ".requires.env[" + strconv.Itoa(index) + "]"
 		if !envNamePattern.MatchString(env.Name) {
@@ -445,6 +446,34 @@ func (v validator) launcher(def *Definition, name string, launcher LauncherDefin
 		}
 		if err := v.optionalMessage(label+".message", env.Message, messageNames); err != nil {
 			return err
+		}
+		declaredEnv[env.Name] = true
+	}
+	seenOriginEnv := map[string]bool{}
+	for index, name := range launcher.OriginEnv {
+		label := field + ".origin_env[" + strconv.Itoa(index) + "]"
+		if !envNamePattern.MatchString(name) {
+			return v.fieldErr(label, "invalid environment variable name")
+		}
+		if isDisallowedOriginEnv(name) {
+			return v.fieldErr(label, "environment variable %q is not allowed in origin_env", name)
+		}
+		if seenOriginEnv[name] {
+			return v.fieldErr(label, "duplicate environment variable %q", name)
+		}
+		seenOriginEnv[name] = true
+		declaredEnv[name] = true
+	}
+	if launcher.OriginPaneEnv != "" {
+		label := field + ".origin_pane_env"
+		if !envNamePattern.MatchString(launcher.OriginPaneEnv) {
+			return v.fieldErr(label, "invalid environment variable name")
+		}
+		if isDisallowedOriginEnv(launcher.OriginPaneEnv) {
+			return v.fieldErr(label, "environment variable %q is not allowed in origin_pane_env", launcher.OriginPaneEnv)
+		}
+		if !declaredEnv[launcher.OriginPaneEnv] {
+			return v.fieldErr(label, "must name a variable declared in requires.env or origin_env")
 		}
 	}
 	messages := launcher.Requires.Messages
