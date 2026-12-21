@@ -61,6 +61,9 @@ func OriginEnvKeys(name string) []string {
 			seen[key] = true
 		}
 	}
+	if declarative.spec.OriginPaneEnv != "" && ValidOriginEnvName(declarative.spec.OriginPaneEnv) {
+		seen[declarative.spec.OriginPaneEnv] = true
+	}
 	if len(seen) == 0 {
 		return nil
 	}

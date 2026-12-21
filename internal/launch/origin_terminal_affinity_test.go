@@ -286,6 +286,101 @@ func TestAuthorizeCapturesAndRevokesOriginTerminalContext(t *testing.T) {
 		testassert.NoErr(t, err)
 		testassert.NotContains(t, string(hcData), "super-secret-pass")
 	})
+
+	t.Run("custom definition with origin_pane_env in requires.env and omitted origin_env launches in origin pane", func(t *testing.T) {
+		f, card, _ := setupAuthFixture(t)
+		clearAutoLauncherEnv(t)
+
+		customDef := `{
+  "schema_version": 1,
+  "name": "paneterm",
+  "binary": "paneterm",
+  "capabilities": {"container": true},
+  "address": [{"name": "pane"}],
+  "errors": {},
+  "launchers": {
+    "paneterm": {
+      "auto_priority": 500,
+      "origin_pane_env": "CUSTOM_PANE_ID",
+      "requires": {
+        "platform": "posix",
+        "binary": true,
+        "inside_session": true,
+        "env": [{"name": "CUSTOM_PANE_ID"}]
+      }
+    }
+  },
+  "ops": {
+    "create_container": {"steps": [{"argv": ["create", "{env.CUSTOM_PANE_ID}"], "store": "c"}], "result": {"container": "{step.c.text}", "pane": "{step.c.text}"}},
+    "run_command": {"steps": [{"argv": ["run", "{pane}", "{command}"]}]},
+    "pane_facts": {"steps": [{"argv": ["facts", "{pane}"], "store": "f"}], "result": {}},
+    "read_output": {"steps": [{"argv": ["read", "{pane}"], "store": "r"}], "result": {"text": "{step.r.text}"}},
+    "deliver_text": {"steps": [{"argv": ["deliver", "{pane}", "{text}"]}]},
+    "topology": {"steps": [{"argv": ["topo", "{pane}"], "store": "t"}], "result": {"container": "{pane}"}},
+    "container_exists": {"steps": [{"argv": ["exists", "{pane}"]}]},
+    "reverse_lookup": {"steps": [{"argv": ["ls"], "store": "l"}], "rows": {"from": "l", "fields": {"pane": "regex:^(.*)$"}, "match": "field:row.pane={agent}", "result": {"container": "{row.pane}", "pane": "{row.pane}"}}},
+    "close_container": {"steps": [{"argv": ["close", "{pane}"]}]}
+  }
+}`
+		installTestTerminalDefinition(t, "paneterm", customDef)
+		t.Setenv("CUSTOM_PANE_ID", "p42")
+
+		digest := planDigest(t, card.TaskID)
+		code, stdout, stderr := commandtest.Capture(func() int {
+			return commandtest.Run(NewStartCommand(), "--json", "authorize", "--confirm", digest, "--by", "tester", "--source", "user", "--decision", "ok", card.TaskID)
+		})
+		testassert.Eq(t, code, 0, "stderr=%s stdout=%s", stderr, stdout)
+		var authOut api.StartAuthorization
+		testassert.NoErr(t, json.Unmarshal([]byte(stdout), &authOut))
+
+		saved, ok := remote.LoadAuthTerminalContext(f.session.Home, authOut.ID)
+		testassert.True(t, ok)
+		testassert.Eq(t, saved.Launcher, "paneterm")
+		testassert.DeepEq(t, saved.Env, map[string]string{"CUSTOM_PANE_ID": "p42"})
+
+		orderCard := f.todo(t, "paneterm-run", "- INTEGRATION_TARGET: v2")
+		order := f.acceptAutoOrderFor(t, orderCard, "", "")
+		clearAutoLauncherEnv(t)
+		t.Setenv("CUSTOM_PANE_ID", "")
+
+		hcSock, _ := startUnixSocketListener(t, "hc-paneterm-*")
+		binDir := t.TempDir()
+		hcLog := filepath.Join(t.TempDir(), "hc.log")
+		paneLog := filepath.Join(t.TempDir(), "paneterm.log")
+		fakeHC := writeFakeHC(t, binDir, hcLog, "", false, "")
+		fakePaneTerm := filepath.Join(binDir, "paneterm")
+		testassert.NoErr(t, os.WriteFile(fakePaneTerm, []byte(`#!/bin/sh
+printf '%s | CUSTOM_PANE_ID=%s\n' "$*" "$CUSTOM_PANE_ID" >> `+posixQuote(paneLog)+`
+case "$1" in
+exists) exit 0 ;;
+create) printf 'p99' ;;
+read) printf '$ \n' ;;
+*) exit 0 ;;
+esac
+`), 0o755))
+		prevLookPath := lookPath
+		lookPath = func(name string) (string, error) {
+			switch name {
+			case "hc":
+				return fakeHC, nil
+			case "paneterm":
+				return fakePaneTerm, nil
+			default:
+				return "", errors.New("not found")
+			}
+		}
+		t.Cleanup(func() { lookPath = prevLookPath })
+		t.Setenv("HC_SOCKET", hcSock)
+		t.Setenv("KANBAN_LAUNCH_CWD", f.worktree(t, orderCard.TaskID))
+
+		res, err := launchRemote(remoteLaunchInput{Agent: "claude", Launcher: "", TaskID: orderCard.TaskID, StartOrder: order.ID, StartAuth: authOut.ID})
+		testassert.NoErr(t, err)
+		testassert.Eq(t, res.Plan.Launcher, "paneterm")
+		paneData, err := os.ReadFile(paneLog)
+		testassert.NoErr(t, err)
+		testassert.Contains(t, string(paneData), "exists p42")
+		testassert.Contains(t, string(paneData), "create p42")
+	})
 }
 
 func TestWorkerOriginTerminalAffinityAndFallbacks(t *testing.T) {

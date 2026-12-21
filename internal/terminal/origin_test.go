@@ -122,6 +122,29 @@ func TestOriginEnvValidationAndKeys(t *testing.T) {
 
 		_, ok = FilterOriginEnv("origterm", map[string]string{"ORIG_PANE": "bad\x00val"})
 		testassert.False(t, ok)
+
+		paneOnly := mutateFixture(t, func(root map[string]any) {
+			root["name"], root["binary"] = "paneonly", "paneonly"
+			launchers := object(root, "launchers")
+			spec := launchers["faketerm"].(map[string]any)
+			delete(launchers, "faketerm")
+			spec["origin_pane_env"] = "CUSTOM_PANE_ID"
+			req := spec["requires"].(map[string]any)
+			req["env"] = []map[string]any{
+				{"name": "CUSTOM_PANE_ID"},
+				{"name": "DATABASE_URL"},
+			}
+			launchers["paneonly"] = spec
+		})
+		writeDefinition(t, global, "paneonly", paneOnly)
+		ReloadDefinitions()
+
+		testassert.DeepEq(t, OriginEnvKeys("paneonly"), []string{"CUSTOM_PANE_ID"})
+		filtered, ok = FilterOriginEnv("paneonly", map[string]string{"CUSTOM_PANE_ID": "p42"})
+		testassert.True(t, ok)
+		testassert.DeepEq(t, filtered, map[string]string{"CUSTOM_PANE_ID": "p42"})
+		_, ok = FilterOriginEnv("paneonly", map[string]string{"CUSTOM_PANE_ID": "p42", "DATABASE_URL": "postgres://u:p@db/app"})
+		testassert.False(t, ok)
 	})
 }
 
