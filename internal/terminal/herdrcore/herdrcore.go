@@ -46,7 +46,7 @@ func PlaceTab(ctx context.Context, call terminal.HookCall) terminal.HookResult {
 	if call.Getenv != nil {
 		callerID = strings.TrimSpace(call.Getenv("HC_TERMINAL_ID"))
 	}
-	project := strings.TrimSpace(call.Values["project"])
+	project := call.Values["project"]
 	if callerID == "" && project == "" {
 		return terminal.HookResult{Status: terminal.HookOK}
 	}
@@ -172,10 +172,10 @@ func (h hc) projectSpace(ctx context.Context, project, selfPane string) (string,
 		}
 		cwd := ""
 		if term.Foreground != nil {
-			cwd = strings.TrimSpace(term.Foreground.CWD)
+			cwd = term.Foreground.CWD
 		}
 		if cwd == "" {
-			cwd = strings.TrimSpace(term.CWD)
+			cwd = term.CWD
 		}
 		if cwd == "" {
 			continue
@@ -203,11 +203,10 @@ func (h hc) projectSpace(ctx context.Context, project, selfPane string) (string,
 }
 
 func pathForms(raw string) []string {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
+	if raw == "" {
 		return nil
 	}
-	cleaned := filepath.Clean(trimmed)
+	cleaned := filepath.Clean(raw)
 	if cleaned == "" || cleaned == "." {
 		return nil
 	}
@@ -260,7 +259,7 @@ func layoutSpaceForProject(doc any, projectForms []string, foldCase bool) string
 		spaceEntry, _ := entry.(map[string]any)
 		id, _ := spaceEntry["id"].(string)
 		folder, _ := spaceEntry["folder"].(string)
-		if !idPattern.MatchString(id) || strings.TrimSpace(folder) == "" {
+		if !idPattern.MatchString(id) || folder == "" {
 			continue
 		}
 		if samePathAny(pathForms(folder), projectForms, foldCase) {

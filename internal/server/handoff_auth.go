@@ -743,7 +743,7 @@ func checkAuthorizationExecutionMatch(auth board.StartAuthorization, hostName, c
 	if auth.Agent != "" && auth.Agent != agent {
 		return apiError(api.CodeForbidden, "agent does not match start authorization")
 	}
-	if auth.Launcher != "" && auth.Launcher != launcher {
+	if auth.Launcher != "" && !launcherMatchesPolicy(auth.Launcher, launcher) {
 		return apiError(api.CodeForbidden, "launcher does not match start authorization")
 	}
 	return nil

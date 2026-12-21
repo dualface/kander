@@ -432,6 +432,30 @@ func TestPlaceTabProjectSpaceWithoutCallerID(t *testing.T) {
 		testassert.Eq(t, f.sets, 0)
 	})
 
+	t.Run("trailing whitespace in POSIX directory names is preserved", func(t *testing.T) {
+		const layoutWithSpaces = `{"spaces":[{"folder":"/work/app","id":"sp1","tabs":[{"id":"tb1","name":"a","root":null}]},{"folder":"/work/app ","id":"sp2","tabs":[{"id":"tb2","name":"b","root":null}]}]}`
+		for _, tc := range []struct {
+			name      string
+			terminals string
+		}{
+			{"empty terminal list", `[]`},
+			{"live terminal in untrimmed sibling path", `[{"address":"t1","state":"live","cwd":"/work/app","labels":{"herdr.space":"sp1"}}]`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				f := newFake(t, `{}`)
+				f.layout = layoutWithSpaces
+				f.terminals = tc.terminals
+				res := placeWithProject(f, nil, "Space dir", "kb-space", "/work/app ")
+				testassert.Eq(t, res.Status, terminal.HookOK, "%+v", res)
+				space, tab := placedLabels(t, f)
+				testassert.Eq(t, space, "sp2")
+				testassert.Eq[any](t, tabName(t, f.layout, tab), "Space dir")
+				order := tabOrder(t, f.layout, "sp2")
+				testassert.Eq(t, order[len(order)-1], tab)
+			})
+		}
+	})
+
 	t.Run("non-empty HC_TERMINAL_ID keeps caller-only behavior without project fallback", func(t *testing.T) {
 		f := newFake(t, `{}`)
 		f.terminals = `[{"address":"t1","state":"live","cwd":"/a","labels":{"herdr.space":"sp1"}}]`

@@ -333,6 +333,16 @@ func boundOrderFromChanges(orders orderChanges, id string) *api.StartOrder {
 	return nil
 }
 
+func launcherMatchesPolicy(policy, actual string) bool {
+	if policy == "" {
+		return true
+	}
+	if policy == "auto" {
+		return actual != "" && actual != "foreground" && actual != "console"
+	}
+	return actual == policy
+}
+
 func checkBoundAutoOrderLauncher(bound *api.StartOrder, launcher string) error {
 	if bound == nil || bound.Launcher == "" {
 		return nil
@@ -340,7 +350,7 @@ func checkBoundAutoOrderLauncher(bound *api.StartOrder, launcher string) error {
 	if launcher == "" {
 		return apiError(api.CodeHandoffConflict, "claim launcher is required by start order launcher "+bound.Launcher)
 	}
-	if launcher != bound.Launcher {
+	if !launcherMatchesPolicy(bound.Launcher, launcher) {
 		return apiError(api.CodeHandoffConflict, "claim launcher "+launcher+" conflicts with start order launcher "+bound.Launcher)
 	}
 	return nil
@@ -367,7 +377,7 @@ func (p *project) checkAndStageClaimHandoffTx(tx *board.Tx, snap board.Snapshot,
 		if bound.Agent != "" && req.Owner != bound.Agent {
 			return apiError(api.CodeHandoffConflict, "claim owner "+req.Owner+" conflicts with start order agent "+bound.Agent)
 		}
-		if bound.Launcher != "" && launcherName != "" && launcherName != bound.Launcher {
+		if bound.Launcher != "" && launcherName != "" && !launcherMatchesPolicy(bound.Launcher, launcherName) {
 			return apiError(api.CodeHandoffConflict, "claim launcher "+launcherName+" conflicts with start order launcher "+bound.Launcher)
 		}
 		if bound.StartMode != "" {
@@ -399,7 +409,7 @@ func (p *project) checkAndStageClaimHandoffTx(tx *board.Tx, snap board.Snapshot,
 	}
 	if authID != "" {
 		if bound != nil && bound.ScheduleAttempt != 0 {
-			if scope.clientID != req.ClientID || bound.Shared && req.Launcher != "foreground" || req.Start == nil || req.ExpectedRevision == 0 || bound.Shared != (req.SharedWorktreeID != "") || req.Rebuild != nil || req.Launcher == "" || bound.Launcher != "" && req.Launcher != bound.Launcher {
+			if scope.clientID != req.ClientID || bound.Shared && req.Launcher != "foreground" || req.Start == nil || req.ExpectedRevision == 0 || bound.Shared != (req.SharedWorktreeID != "") || req.Rebuild != nil || req.Launcher == "" || !launcherMatchesPolicy(bound.Launcher, req.Launcher) {
 				return apiError(api.CodeStartOrderRefused, "scheduled claim needs a matching versioned launch")
 			}
 			if err := p.checkScheduledOrderTx(&tx.ReadTx, *bound, peerProtocol, req.ClientID, false); err != nil {

@@ -114,6 +114,38 @@ func TestStartOrderCreationRefusals(t *testing.T) {
 	refuse(api.NewStartOrder{TaskID: task.TaskID, Host: "hostb", Agent: "grok"}, api.CodeHostAgentUnavailable)
 	refuse(api.NewStartOrder{TaskID: task.TaskID, Host: "hostb", Launcher: "herdr"}, api.CodeHostLauncherUnavailable)
 
+	emptyLaunchers := f.host("c-00000000000f-hostf", "hostf", api.HostProject{Project: "demo", Agents: []string{"codex"}, Launchers: []string{}})
+	emptyLaunchers.beat()
+	refuse(api.NewStartOrder{TaskID: task.TaskID, Host: "hostf", Launcher: "auto"}, api.CodeHostLauncherUnavailable)
+
+	hcHost := f.host("c-000000000010-hostg", "hostg", api.HostProject{Project: "demo", Agents: []string{"codex"}, Launchers: []string{"herdr-core"}})
+	hcHost.beat()
+	autoTask := todoTask(t, a, "auto-hc")
+	autoOrder, err := a.CreateStartOrder(t.Context(), "", api.NewStartOrder{TaskID: autoTask.TaskID, Host: "hostg", Launcher: "auto"})
+	testassert.NoErr(t, err)
+	testassert.Eq(t, autoOrder.Launcher, "auto")
+	testassert.Eq(t, autoOrder.TargetHost, "hostg")
+	testassert.Eq(t, autoOrder.State, api.StartOrderPending)
+
+	schedAuto := todoTask(t, a, "sched-auto")
+	reqReady := scheduleRequest(t, a, schedAuto)
+	reqReady.TargetHost = "hostg"
+	reqReady.TargetClientID = "c-000000000010-hostg"
+	reqReady.Launcher = "auto"
+	authReady, err := a.CreateStartAuthorization(t.Context(), "", reqReady)
+	testassert.NoErr(t, err)
+	testassert.Eq(t, authReady.Schedule[schedAuto.TaskID].State, "ready")
+
+	schedWait := todoTask(t, a, "sched-wait")
+	reqWait := scheduleRequest(t, a, schedWait)
+	reqWait.TargetHost = "hostf"
+	reqWait.TargetClientID = "c-00000000000f-hostf"
+	reqWait.Launcher = "auto"
+	authWait, err := a.CreateStartAuthorization(t.Context(), "", reqWait)
+	testassert.NoErr(t, err)
+	testassert.Eq(t, authWait.Schedule[schedWait.TaskID].State, "waiting")
+	testassert.Eq(t, authWait.Schedule[schedWait.TaskID].Reason, api.CodeHostLauncherUnavailable)
+
 	missing := f.host("c-00000000000c-hostc", "hostc", api.HostProject{Project: "other", Agents: []string{}, Launchers: []string{}})
 	missing.beat()
 	refuse(api.NewStartOrder{TaskID: task.TaskID, Host: "hostc"}, api.CodeHostProjectMissing)

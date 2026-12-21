@@ -305,7 +305,11 @@ func (p *project) createOrder(scope receiptScope, req api.NewStartOrder, request
 		if resolved.Agent != "" && !slices.Contains(reported.Agents, resolved.Agent) {
 			return outcome{err: apiError(api.CodeHostAgentUnavailable, "host "+host.Name+" did not report agent "+resolved.Agent)}
 		}
-		if resolved.Launcher != "" && (!shared || resolved.Launcher != "foreground") && !slices.Contains(reported.Launchers, resolved.Launcher) {
+		if resolved.Launcher == "auto" && !shared {
+			if len(reported.Launchers) == 0 {
+				return outcome{err: apiError(api.CodeHostLauncherUnavailable, "host "+host.Name+" reported no background launchers")}
+			}
+		} else if resolved.Launcher != "" && (!shared || resolved.Launcher != "foreground") && !slices.Contains(reported.Launchers, resolved.Launcher) {
 			return outcome{err: apiError(api.CodeHostLauncherUnavailable, "host "+host.Name+" did not report launcher "+resolved.Launcher)}
 		}
 		open, err := p.openOrdersLocked()

@@ -162,6 +162,64 @@ func TestWorkerAutoLauncherFallback(t *testing.T) {
 		testassert.Eq(t, len(captured.claims), 1)
 		testassert.Eq(t, captured.claims[0].Launcher, "tmux-session")
 	})
+
+	t.Run("explicit auto launcher on worker order resolves to live herdr-core", func(t *testing.T) {
+		f := newStartBaseFixture(t)
+		card := f.todo(t, "explicit-auto-hc", "- INTEGRATION_TARGET: v2")
+		order := f.acceptAutoOrderFor(t, card, "", terminal.Auto)
+		testassert.Eq(t, order.Launcher, terminal.Auto)
+
+		dir, err := os.MkdirTemp("", "hc-*")
+		testassert.NoErr(t, err)
+		t.Cleanup(func() { _ = os.RemoveAll(dir) })
+		sock := filepath.Join(dir, "c.sock")
+		listener, err := net.Listen("unix", sock)
+		testassert.NoErr(t, err)
+		t.Cleanup(func() { _ = listener.Close() })
+		go func() {
+			for {
+				conn, err := listener.Accept()
+				if err != nil {
+					return
+				}
+				_ = conn.Close()
+			}
+		}()
+
+		fakeDir := t.TempDir()
+		fakeHC := filepath.Join(fakeDir, "hc")
+		testassert.NoErr(t, os.WriteFile(fakeHC, []byte(`#!/bin/sh
+case "$1" in
+run) printf '%s\n' '{"address":"t8"}' ;;
+connect) printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"terminals":[]}}' ;;
+read) printf '%s\n' '{"complete":true,"how":"screen","text":"$ "}' ;;
+send) printf '%s\n' '{"started":true,"status":null,"turn":0}' ;;
+label) printf '%s\n' '{}' ;;
+get) printf '%s\n' '{"address":"t8","state":"live","status":null,"labels":{}}' ;;
+*) printf '%s\n' '{}' ;;
+esac
+`), 0o755))
+		prevLookPath := lookPath
+		lookPath = func(name string) (string, error) {
+			if name == "hc" {
+				return fakeHC, nil
+			}
+			return "", errors.New("not found")
+		}
+		t.Cleanup(func() { lookPath = prevLookPath })
+
+		f.cfg.Launcher = "tmux"
+		clearAutoLauncherEnv(t)
+		t.Setenv("HC_SOCKET", sock)
+		captured := captureClaims(t, nil)
+		t.Setenv("KANBAN_LAUNCH_CWD", f.worktree(t, card.TaskID))
+
+		res, err := launchRemote(remoteLaunchInput{Agent: "claude", Launcher: terminal.Auto, TaskID: card.TaskID, StartOrder: order.ID})
+		testassert.NoErr(t, err)
+		testassert.Eq(t, res.Plan.Launcher, "herdr-core")
+		testassert.Eq(t, len(captured.claims), 1)
+		testassert.Eq(t, captured.claims[0].Launcher, "herdr-core")
+	})
 }
 
 func TestResolveStartLauncherEnvironmentAndPlatform(t *testing.T) {

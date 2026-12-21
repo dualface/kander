@@ -153,7 +153,11 @@ func (p *project) scheduleGate(r *board.ReadTx, a board.StartAuthorization, c bo
 		if a.Agent != "" && !slices.Contains(project.Agents, a.Agent) {
 			return board.ScheduleWaiting, api.CodeHostAgentUnavailable
 		}
-		if a.Launcher != "" && (c.Role == board.HandoffRoleStandalone || a.Launcher != "foreground") && !slices.Contains(project.Launchers, a.Launcher) {
+		if a.Launcher == "auto" && c.Role == board.HandoffRoleStandalone {
+			if len(project.Launchers) == 0 {
+				return board.ScheduleWaiting, api.CodeHostLauncherUnavailable
+			}
+		} else if a.Launcher != "" && (c.Role == board.HandoffRoleStandalone || a.Launcher != "foreground") && !slices.Contains(project.Launchers, a.Launcher) {
 			return board.ScheduleWaiting, api.CodeHostLauncherUnavailable
 		}
 		return board.ScheduleReady, "host_check_required"
