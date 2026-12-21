@@ -70,6 +70,7 @@ func TestWorkerAutoLauncherFallback(t *testing.T) {
 					testassert.Eq(t, got.Launcher, "tmux-session")
 					testassert.True(t, strings.HasPrefix(got.Address, "tmux-session:"), "address=%q", got.Address)
 				} else {
+					testassert.Contains(t, stdout, "tmux-session", "stdout=%s", stdout)
 					testassert.Contains(t, stdout, "tmux attach -t ", "stdout=%s", stdout)
 				}
 			})
