@@ -564,3 +564,178 @@ func TestProjectReopenPreservesDirAndRenameRevision(t *testing.T) {
 	testassert.Eq(t, rp.committedRenameRev.Load(), uint64(1))
 	_ = bytes.Buffer{}
 }
+
+func TestImportUploadAuthorizeScopeAfterRename(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	var scopes []Request
+	f := newPolicyFixture(t, Hooks{
+		Authorize: func(_ context.Context, r Request) error {
+			mu.Lock()
+			scopes = append(scopes, r)
+			mu.Unlock()
+			return nil
+		},
+	})
+	legacyID := f.info.ID
+
+	_, err := f.project.Rename(t.Context(), "k-auth-upload-rename", api.ProjectRename{
+		ExpectedName: "golf",
+		NewName:      "golf-legacy",
+	})
+	testassert.NoErr(t, err)
+
+	mu.Lock()
+	scopes = nil
+	mu.Unlock()
+
+	source := v1Board(t)
+	created, err := uploadTestBoard(t, f.http.URL, api.ImportRequest{Project: "golf", From: source})
+	testassert.NoErr(t, err)
+	testassert.Eq(t, created.Project.Name, "golf")
+	testassert.True(t, api.ValidProjectID(created.Project.ID) && created.Project.ID != legacyID, "new golf ID = %q, legacyID = %q", created.Project.ID, legacyID)
+
+	mu.Lock()
+	createScopes := append([]Request(nil), scopes...)
+	scopes = nil
+	mu.Unlock()
+	testassert.Eq(t, len(createScopes), 1)
+	testassert.Eq(t, createScopes[0].Pattern, http.MethodPost+" "+api.ImportUploadRoute)
+	testassert.Eq(t, createScopes[0].Project, "golf")
+	testassert.Eq(t, createScopes[0].ProjectID, "")
+
+	merged, err := uploadTestBoard(t, f.http.URL, api.ImportRequest{Project: "golf-legacy", From: v1Board(t)})
+	testassert.NoErr(t, err)
+	testassert.Eq(t, merged.Project.ID, legacyID)
+	testassert.Eq(t, merged.Project.Name, "golf-legacy")
+
+	mu.Lock()
+	existingScopes := append([]Request(nil), scopes...)
+	mu.Unlock()
+	testassert.Eq(t, len(existingScopes), 1)
+	testassert.Eq(t, existingScopes[0].Pattern, http.MethodPost+" "+api.ImportUploadRoute)
+	testassert.Eq(t, existingScopes[0].Project, "golf-legacy")
+	testassert.Eq(t, existingScopes[0].ProjectID, legacyID)
+
+	createDriftCtx := context.WithValue(t.Context(), requestScopeKey{}, Request{
+		Pattern: http.MethodPost + " " + api.ImportUploadRoute,
+		Method:  http.MethodPost,
+		Project: "golf",
+	})
+	_, _, err = f.srv.register(api.RegisterProject{Name: "golf"}, registerMeta{ctx: createDriftCtx})
+	requireAPICode(t, err, api.CodeForbidden, http.StatusForbidden)
+
+	existingDriftCtx := context.WithValue(t.Context(), requestScopeKey{}, Request{
+		Pattern:   http.MethodPost + " " + api.ImportUploadRoute,
+		Method:    http.MethodPost,
+		Project:   "golf",
+		ProjectID: legacyID,
+	})
+	_, _, err = f.srv.register(api.RegisterProject{Name: "golf"}, registerMeta{ctx: existingDriftCtx})
+	requireAPICode(t, err, api.CodeForbidden, http.StatusForbidden)
+
+	renamedAwayCtx := context.WithValue(t.Context(), requestScopeKey{}, Request{
+		Pattern:   http.MethodPost + " " + api.ImportUploadRoute,
+		Method:    http.MethodPost,
+		Project:   "absent-project",
+		ProjectID: legacyID,
+	})
+	_, _, err = f.srv.register(api.RegisterProject{Name: "absent-project"}, registerMeta{ctx: renamedAwayCtx})
+	requireAPICode(t, err, api.CodeForbidden, http.StatusForbidden)
+}
+
+func TestRegisterDuringConcurrentRenameCreatesNewProject(t *testing.T) {
+	t.Parallel()
+	f := newPolicyFixture(t, Hooks{})
+	origID := f.info.ID
+
+	arrived := make(chan struct{}, 1)
+	release := make(chan struct{})
+	f.policyProject().bindingFaultHook = func(stage string) {
+		if stage == "before-lock" {
+			select {
+			case arrived <- struct{}{}:
+			default:
+			}
+			<-release
+		}
+	}
+
+	type regResult struct {
+		info api.Project
+		err  error
+	}
+	done := make(chan regResult, 1)
+	const wantRemote = "https://example.invalid/team/new-golf.git"
+	go func() {
+		info, err := f.client.Register(t.Context(), "golf", wantRemote)
+		done <- regResult{info: info, err: err}
+	}()
+
+	<-arrived
+
+	renamed, err := f.project.Rename(t.Context(), "k-concurrent-reg-rename", api.ProjectRename{
+		ExpectedName: "golf",
+		NewName:      "golf-legacy",
+	})
+	testassert.NoErr(t, err)
+	testassert.Eq(t, renamed.ID, origID)
+	testassert.Eq(t, renamed.Name, "golf-legacy")
+	testassert.Eq(t, renamed.Remote, "")
+
+	close(release)
+	res := <-done
+	testassert.NoErr(t, res.err)
+	testassert.Eq(t, res.info.Name, "golf")
+	testassert.True(t, api.ValidProjectID(res.info.ID) && res.info.ID != origID, "reused golf ID = %q, origID = %q", res.info.ID, origID)
+	testassert.Eq(t, res.info.Remote, wantRemote)
+
+	legacy, err := f.project.Info(t.Context())
+	testassert.NoErr(t, err)
+	testassert.Eq(t, legacy.ID, origID)
+	testassert.Eq(t, legacy.Name, "golf-legacy")
+	testassert.Eq(t, legacy.Remote, "")
+}
+
+func TestStartupBackfillsMissingDirOnSealedLegacyRegistry(t *testing.T) {
+	t.Parallel()
+	dir := FastTempDir(t)
+	s := openIdentityServer(t, dir, nil)
+	orig := registerName(t, s, "golf")
+	testassert.NoErr(t, s.Close())
+
+	raw, err := json.Marshal(retiredRegistry{
+		Format: retiredFormat,
+		Entries: []registryProject{{
+			ID:        orig.ID,
+			Name:      orig.Name,
+			CreatedAt: orig.CreatedAt,
+		}},
+	})
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, writeJSON(dir, "projects.json", registryWire{Projects: raw}))
+
+	beforeBytes, err := os.ReadFile(filepath.Join(dir, "projects.json"))
+	testassert.NoErr(t, err)
+	testassert.False(t, bytes.Contains(beforeBytes, []byte(`"dir"`)), "precondition failed: dir already present: %s", beforeBytes)
+
+	reopened := openIdentityServer(t, dir, nil)
+	defer reopened.Close()
+
+	afterBytes, err := os.ReadFile(filepath.Join(dir, "projects.json"))
+	testassert.NoErr(t, err)
+	var wire registryWire
+	testassert.NoErr(t, json.Unmarshal(afterBytes, &wire))
+	var sealed retiredRegistry
+	testassert.NoErr(t, json.Unmarshal(wire.Projects, &sealed))
+	testassert.Eq(t, sealed.Format, retiredFormat)
+	testassert.Eq(t, len(sealed.Entries), 1)
+	testassert.Eq(t, sealed.Entries[0].ID, orig.ID)
+	testassert.Eq(t, sealed.Entries[0].Name, "golf")
+	testassert.Eq(t, sealed.Entries[0].Dir, api.ProjectDirName("golf"))
+
+	got, err := reopened.projectByName("golf")
+	testassert.NoErr(t, err)
+	testassert.Eq(t, got.ID, orig.ID)
+	testassert.Eq(t, got.BoardPath, orig.BoardPath)
+}

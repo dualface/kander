@@ -423,7 +423,7 @@ var workflowSites = []workflowSite{
 		},
 	}},
 
-	{"server.go", `register`, 6, 0, map[string][]string{
+	{"server.go", `register`, 7, 0, map[string][]string{
 		"projects/create": {
 			`!remoteValid`,
 			`!localValid || !modeValid || (modeLocal && !hasLocal)`,
@@ -435,14 +435,17 @@ var workflowSites = []workflowSite{
 			`require modeLocal := req.Mode == "local"`,
 		},
 		"projects/existing": {
+			`for `,
 			`ok`,
 			`ok`,
+			`errors.Is(err, errRegisterTargetChanged)`,
 			`call s.bindRepository`,
 		},
 	}},
 
 	{"repository_binding.go", `bindRepository`, 4, 0, map[string][]string{
 		"projects/existing": {
+			`!stillOwned`,
 			`switch next.LastAction`,
 			`default`,
 			`call p.decideRegisterExisting`,

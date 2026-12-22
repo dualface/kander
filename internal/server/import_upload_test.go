@@ -328,7 +328,7 @@ func TestUploadRouteIsAReadyAuthorizedDomainRoute(t *testing.T) {
 		s.Handler().ServeHTTP(out, r)
 		testassert.False(t, out.Code != tc.status || strings.Contains(out.Body.String(), "private-text"), "status=%d body=%s", out.Code, out.Body)
 	}
-	testassert.False(t, len(scopes) != 1 || scopes[0].Project != "demo" || scopes[0].ProjectID != api.ProjectID("demo"), "authorization scopes: %+v", scopes)
+	testassert.False(t, len(scopes) != 1 || scopes[0].Project != "demo" || scopes[0].ProjectID != "", "authorization scopes: %+v", scopes)
 	testassert.False(t, strings.Count(log.String(), `"path":"/api/v1/projects/demo/import"`) != 3 || strings.Contains(log.String(), "private-text"), "unexpected access log: %s", log.String())
 }
 

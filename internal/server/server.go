@@ -626,18 +626,29 @@ func (s *Server) register(req api.RegisterProject, meta ...registerMeta) (api.Pr
 		_, err := s.decideRegisterNew(baseEv, req, apiError(api.CodeInvalidRequest, "invalid project name: "+api.ProjectNameRule))
 		return api.Project{}, false, err
 	}
-	s.mu.Lock()
-	if s.closing.Load() {
-		s.mu.Unlock()
-		ev := baseEv
-		ev.Closing = true
-		_, err := s.decideRegisterNew(ev, req, closingError())
-		return api.Project{}, false, err
-	}
-	if id, ok := s.byName[req.Name]; ok {
-		p := s.projects[id]
-		s.mu.Unlock()
-		return s.bindRepository(p, req, meta...)
+	for {
+		s.mu.Lock()
+		if s.closing.Load() {
+			s.mu.Unlock()
+			ev := baseEv
+			ev.Closing = true
+			_, err := s.decideRegisterNew(ev, req, closingError())
+			return api.Project{}, false, err
+		}
+		if err := s.checkAuthorizedUploadTargetLocked(req.Name, meta); err != nil {
+			s.mu.Unlock()
+			return api.Project{}, false, err
+		}
+		if id, ok := s.byName[req.Name]; ok {
+			p := s.projects[id]
+			s.mu.Unlock()
+			info, created, err := s.bindRepository(p, req, meta...)
+			if errors.Is(err, errRegisterTargetChanged) {
+				continue
+			}
+			return info, created, err
+		}
+		break
 	}
 	defer s.mu.Unlock()
 	if uid, ok := s.unopenedByName[req.Name]; ok {

@@ -60,8 +60,6 @@ func (s *Server) requestScope(r *http.Request) Request {
 				req.ProjectID = id
 			} else if id, ok := s.unopenedByName[name]; ok {
 				req.ProjectID = id
-			} else {
-				req.ProjectID = api.ProjectID(name)
 			}
 			s.mu.Unlock()
 		}
@@ -106,6 +104,41 @@ func matchedValue(r *http.Request, name string) string {
 		return r.PathValue(name)
 	}
 	return ""
+}
+
+func authorizedUploadScope(meta []registerMeta) (Request, bool) {
+	if len(meta) == 0 || meta[0].ctx == nil {
+		return Request{}, false
+	}
+	scope, ok := meta[0].ctx.Value(requestScopeKey{}).(Request)
+	if !ok || scope.Pattern != http.MethodPost+" "+api.ImportUploadRoute {
+		return Request{}, false
+	}
+	return scope, true
+}
+
+func (s *Server) checkAuthorizedUploadTargetLocked(name string, meta []registerMeta) error {
+	scope, ok := authorizedUploadScope(meta)
+	if !ok {
+		return nil
+	}
+	if scope.Project != name {
+		return apiError(api.CodeForbidden, requestForbidden)
+	}
+	existingID, exists := s.byName[name]
+	if !exists {
+		existingID, exists = s.unopenedByName[name]
+	}
+	if scope.ProjectID == "" {
+		if exists {
+			return apiError(api.CodeForbidden, requestForbidden)
+		}
+		return nil
+	}
+	if !exists || existingID != scope.ProjectID {
+		return apiError(api.CodeForbidden, requestForbidden)
+	}
+	return nil
 }
 
 type attributionKey struct{}
