@@ -775,6 +775,8 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
     prevTaskIdRef.current = taskId;
     if (taskId === null) {
       setOpenMenuRequest(null);
+    } else if (prev !== taskId) {
+      setSelectedCardId(taskId);
     }
     if (view !== "board" || pendingSearchFocus || prev === null || taskId !== null) {
       return;

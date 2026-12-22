@@ -86,15 +86,6 @@ export function resolveColumnWindow(
     end = Math.max(end, start + COLUMN_PAGE_SIZE);
   }
 
-  if (activeId) {
-    const activeIdx = cards.findIndex((card) => card.task_id === activeId);
-    if (activeIdx !== -1 && (activeIdx < start || activeIdx >= end)) {
-      const winEnd = Math.min(cards.length, Math.max(COLUMN_PAGE_SIZE, activeIdx + 1));
-      start = Math.max(0, winEnd - COLUMN_PAGE_SIZE);
-      end = winEnd;
-    }
-  }
-
   if (selectedId) {
     const selIdx = cards.findIndex((card) => card.task_id === selectedId);
     if (selIdx !== -1) {
@@ -115,6 +106,15 @@ export function resolveColumnWindow(
           end = blockStart + COLUMN_PAGE_SIZE;
         }
       }
+    }
+  }
+
+  if (activeId) {
+    const activeIdx = cards.findIndex((card) => card.task_id === activeId);
+    if (activeIdx !== -1 && (activeIdx < start || activeIdx >= end)) {
+      const winEnd = Math.min(cards.length, Math.max(COLUMN_PAGE_SIZE, activeIdx + 1));
+      start = Math.max(0, winEnd - COLUMN_PAGE_SIZE);
+      end = winEnd;
     }
   }
 

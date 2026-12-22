@@ -189,10 +189,19 @@ export function Board({
     id: null,
     state: null,
   });
+  const [appliedSelected, setAppliedSelected] = useState<{ key: string; id: string | null; state: string | null }>({
+    key: contextKey,
+    id: null,
+    state: null,
+  });
 
   const activeCardState = useMemo(
     () => (activeId !== null ? (data.tasks.find((card) => card.task_id === activeId)?.state ?? null) : null),
     [data.tasks, activeId],
+  );
+  const selectedCardState = useMemo(
+    () => (selectedId !== null ? (data.tasks.find((card) => card.task_id === selectedId)?.state ?? null) : null),
+    [data.tasks, selectedId],
   );
 
   const currentWindows = useMemo(
@@ -204,6 +213,12 @@ export function Board({
     activeCardState !== null &&
     (appliedActive.key !== contextKey || appliedActive.id !== activeId || appliedActive.state !== activeCardState)
       ? activeId
+      : null;
+  const pendingSelectedId =
+    selectedId !== null &&
+    selectedCardState !== null &&
+    (appliedSelected.key !== contextKey || appliedSelected.id !== selectedId || appliedSelected.state !== selectedCardState)
+      ? selectedId
       : null;
 
   const grouped = useMemo(() => cardsByState(data.tasks), [data.tasks]);
@@ -218,10 +233,10 @@ export function Board({
     const next: Record<string, ColumnWindow> = {};
     for (const state of allColumns) {
       const cards = grouped.get(state) ?? [];
-      next[state] = resolveColumnWindow(cards, currentWindows[state], selectedId, pendingActiveId);
+      next[state] = resolveColumnWindow(cards, currentWindows[state], pendingSelectedId, pendingActiveId);
     }
     return next;
-  }, [allColumns, grouped, currentWindows, selectedId, pendingActiveId]);
+  }, [allColumns, grouped, currentWindows, pendingSelectedId, pendingActiveId]);
 
   useEffect(() => {
     setWindowState((previous) => {
@@ -250,14 +265,36 @@ export function Board({
     } else if (pendingActiveId !== null && activeCardState !== null) {
       setAppliedActive({ key: contextKey, id: pendingActiveId, state: activeCardState });
     }
-  }, [contextKey, allColumns, effectiveWindows, activeId, activeCardState, pendingActiveId, appliedActive]);
+    if (selectedId === null) {
+      if (appliedSelected.key !== contextKey || appliedSelected.id !== null || appliedSelected.state !== null) {
+        setAppliedSelected({ key: contextKey, id: null, state: null });
+      }
+    } else if (pendingSelectedId !== null && selectedCardState !== null) {
+      setAppliedSelected({ key: contextKey, id: pendingSelectedId, state: selectedCardState });
+    }
+  }, [
+    contextKey,
+    allColumns,
+    effectiveWindows,
+    activeId,
+    activeCardState,
+    pendingActiveId,
+    appliedActive,
+    selectedId,
+    selectedCardState,
+    pendingSelectedId,
+    appliedSelected,
+  ]);
 
-  const selectedCardState = useMemo(
-    () => (selectedId !== null ? (data.tasks.find((card) => card.task_id === selectedId)?.state ?? null) : null),
-    [data.tasks, selectedId],
-  );
-  const lastActiveScrolledRef = useRef<{ id: string; colKey: string; contextKey: string; state: string | null } | null>(null);
-  const lastSelectedScrolledRef = useRef<{ id: string; colKey: string; contextKey: string; state: string | null } | null>(null);
+  const lastScrollRef = useRef<{
+    activeId: string | null;
+    selectedId: string | null;
+    colKey: string;
+    contextKey: string;
+    activeState: string | null;
+    selectedState: string | null;
+    scrolledId: string | null;
+  } | null>(null);
 
   const scrollCardIntoView = (targetId: string): boolean => {
     if (!boardRef.current) {
@@ -273,54 +310,51 @@ export function Board({
   };
 
   useEffect(() => {
-    if (!activeId) {
-      lastActiveScrolledRef.current = null;
-      return;
-    }
-    const previous = lastActiveScrolledRef.current;
-    if (
-      previous &&
-      previous.id === activeId &&
-      previous.colKey === renderedColumnsKey &&
-      previous.contextKey === contextKey &&
-      previous.state === activeCardState
-    ) {
-      return;
-    }
-    if (scrollCardIntoView(activeId)) {
-      lastActiveScrolledRef.current = {
-        id: activeId,
-        colKey: renderedColumnsKey,
-        contextKey,
-        state: activeCardState,
-      };
-    }
-  }, [activeId, renderedColumnsKey, contextKey, activeCardState]);
+    const prev = lastScrollRef.current;
+    const contextChanged = !prev || prev.colKey !== renderedColumnsKey || prev.contextKey !== contextKey;
+    const activeChanged = activeId !== null && (!prev || prev.activeId !== activeId || prev.activeState !== activeCardState);
+    const selectedChanged = selectedId !== null && (!prev || prev.selectedId !== selectedId || prev.selectedState !== selectedCardState);
 
-  useEffect(() => {
-    if (!selectedId) {
-      lastSelectedScrolledRef.current = null;
+    let target: string | null = null;
+    if (activeId !== null && (activeChanged || contextChanged)) {
+      target = activeId;
+    } else if (selectedId !== null && (selectedChanged || contextChanged)) {
+      target = selectedId;
+    }
+
+    if (target === null) {
+      lastScrollRef.current =
+        activeId === null && selectedId === null
+          ? null
+          : {
+              activeId,
+              selectedId,
+              colKey: renderedColumnsKey,
+              contextKey,
+              activeState: activeCardState,
+              selectedState: selectedCardState,
+              scrolledId: prev?.scrolledId ?? null,
+            };
       return;
     }
-    const previous = lastSelectedScrolledRef.current;
-    if (
-      previous &&
-      previous.id === selectedId &&
-      previous.colKey === renderedColumnsKey &&
-      previous.contextKey === contextKey &&
-      previous.state === selectedCardState
-    ) {
-      return;
-    }
-    if (scrollCardIntoView(selectedId)) {
-      lastSelectedScrolledRef.current = {
-        id: selectedId,
+
+    const sameTarget =
+      !contextChanged &&
+      prev !== null &&
+      prev.scrolledId === target &&
+      (target === activeId ? prev.activeState === activeCardState : prev.selectedState === selectedCardState);
+    if (sameTarget || scrollCardIntoView(target)) {
+      lastScrollRef.current = {
+        activeId,
+        selectedId,
         colKey: renderedColumnsKey,
         contextKey,
-        state: selectedCardState,
+        activeState: activeCardState,
+        selectedState: selectedCardState,
+        scrolledId: target,
       };
     }
-  }, [selectedId, renderedColumnsKey, contextKey, selectedCardState]);
+  }, [activeId, selectedId, renderedColumnsKey, contextKey, activeCardState, selectedCardState]);
 
   const handleShowEarlier = (state: string, nextStart: number) => {
     setWindowState((previous) => {

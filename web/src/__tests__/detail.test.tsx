@@ -2,7 +2,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { splitActions } from "../components/ActionBar";
-import { ALPHA, BETA, DELTA, PROJECT, ZETA, makeDetail, makeMeta } from "../test/fixtures";
+import { ALPHA, BETA, DELTA, PROJECT, ZETA, makeBoard, makeCard, makeDetail, makeMeta } from "../test/fixtures";
 import { defaultServer, failure } from "../test/mocks";
 import { renderApp } from "../test/render";
 import { setViewportWidth } from "../test/viewport";
@@ -492,6 +492,113 @@ describe("card detail", () => {
       });
       await screen.findByRole("heading", { level: 2, name: ZETA.title });
       await waitFor(() => expect(scrolledIds).toContain(ZETA.task_id));
+    } finally {
+      Element.prototype.scrollIntoView = origScrollIntoView;
+    }
+  });
+
+  it("renders, scrolls, and restores focus to card 120 after prerequisite jump and browser back (PMQA-006 scenario 1)", async () => {
+    setViewportWidth(1440);
+    const todo120 = Array.from({ length: 120 }, (_, i) =>
+      makeCard({
+        task_id: `20261222-todo-${String(i + 1).padStart(3, "0")}`,
+        title: `Todo card #${i + 1}`,
+        state: "todo",
+      }),
+    );
+    const cardB = todo120[0];
+    const cardA = todo120[119];
+    const server = defaultServer(todo120, []);
+    server.on("GET", `${BASE}/tasks/${cardA.task_id}`, {
+      body: makeDetail(cardA, {
+        prerequisites: [{ task_id: cardB.task_id, title: cardB.title, state: "todo", satisfied: false }],
+      }),
+    });
+    server.on("GET", `${BASE}/tasks/${cardB.task_id}`, { body: makeDetail(cardB) });
+
+    const scrolledIds: string[] = [];
+    const origScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function () {
+      const id = (this as HTMLElement).dataset?.taskId;
+      if (id) {
+        scrolledIds.push(id);
+      }
+    };
+    try {
+      await renderApp(server, `#/task/${cardA.task_id}`);
+      const panel = await screen.findByRole("complementary", { name: "Task details" });
+      await within(panel).findByRole("heading", { level: 2, name: cardA.title });
+      expect(document.querySelector(`.board [data-task-id="${cardA.task_id}"]`)).not.toBeNull();
+
+      await userEvent.click(within(panel).getByRole("link", { name: new RegExp(cardB.title) }));
+      await within(panel).findByRole("heading", { level: 2, name: cardB.title });
+      expect(document.querySelector(`.board [data-task-id="${cardB.task_id}"]`)).not.toBeNull();
+
+      scrolledIds.length = 0;
+      act(() => {
+        window.location.hash = `#/task/${cardA.task_id}`;
+        window.dispatchEvent(new HashChangeEvent("hashchange"));
+      });
+      await within(panel).findByRole("heading", { level: 2, name: cardA.title });
+      const linkA = document.querySelector(`.board [data-task-id="${cardA.task_id}"]`) as HTMLElement | null;
+      expect(linkA).not.toBeNull();
+      await waitFor(() => expect(scrolledIds.at(-1)).toBe(cardA.task_id));
+
+      await userEvent.click(within(panel).getByRole("button", { name: "Close" }));
+      await waitFor(() => expect(screen.queryByRole("complementary", { name: "Task details" })).not.toBeInTheDocument());
+      expect(document.querySelector(`.board [data-task-id="${cardA.task_id}"]`)).toHaveFocus();
+    } finally {
+      Element.prototype.scrollIntoView = origScrollIntoView;
+    }
+  });
+
+  it("keeps routed card as final scroll target on archive toggle and shared search after browser back (PMQA-006 scenario 2)", async () => {
+    setViewportWidth(1440);
+    const doneA = makeCard({ ...ZETA, title: "Shared keyword done A" });
+    const backlogB = makeCard({ ...ALPHA, title: "Shared keyword backlog B" });
+    const archivedCard = makeCard({ task_id: "20261222-arch-1", title: "Archived item", state: "archived" });
+    const server = defaultServer([backlogB, BETA, DELTA, doneA], [archivedCard]);
+    server.on("GET", `${BASE}/board`, (call) => {
+      const q = (call.search.get("q") ?? "").toLowerCase();
+      const inc = call.search.get("include_archived") === "true";
+      const pool = inc ? [backlogB, BETA, DELTA, doneA, archivedCard] : [backlogB, BETA, DELTA, doneA];
+      const filtered = q ? pool.filter((c) => c.title.toLowerCase().includes(q)) : pool;
+      return { body: makeBoard(filtered, { include_archived: inc, query: q }) };
+    });
+    server.on("GET", `${BASE}/tasks/${doneA.task_id}`, { body: makeDetail(doneA) });
+    server.on("GET", `${BASE}/tasks/${backlogB.task_id}`, { body: makeDetail(backlogB) });
+
+    const scrolledIds: string[] = [];
+    const origScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function () {
+      const id = (this as HTMLElement).dataset?.taskId;
+      if (id) {
+        scrolledIds.push(id);
+      }
+    };
+    try {
+      await renderApp(server);
+      await userEvent.click(screen.getByRole("link", { name: /Shared keyword done A/ }));
+      await screen.findByRole("heading", { level: 2, name: doneA.title });
+
+      await userEvent.click(screen.getByRole("link", { name: /Shared keyword backlog B/ }));
+      await screen.findByRole("heading", { level: 2, name: backlogB.title });
+
+      act(() => {
+        window.location.hash = `#/task/${doneA.task_id}`;
+        window.dispatchEvent(new HashChangeEvent("hashchange"));
+      });
+      await screen.findByRole("heading", { level: 2, name: doneA.title });
+
+      scrolledIds.length = 0;
+      fireEvent.keyDown(window, { key: "a" });
+      await screen.findByRole("region", { name: /^Archived/ });
+      await waitFor(() => expect(scrolledIds.at(-1)).toBe(doneA.task_id));
+
+      scrolledIds.length = 0;
+      fireEvent.change(screen.getByRole("searchbox", { name: "Search tasks" }), { target: { value: "shared keyword" } });
+      await waitFor(() => expect(server.callsTo("GET", `${BASE}/board`).some((c) => c.search.get("q") === "shared keyword")).toBe(true));
+      await waitFor(() => expect(scrolledIds.at(-1)).toBe(doneA.task_id));
     } finally {
       Element.prototype.scrollIntoView = origScrollIntoView;
     }
