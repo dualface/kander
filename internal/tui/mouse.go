@@ -22,7 +22,7 @@ func (a *App) boardCardHit(x, y int) *mouseSel {
 	if len(lines) == 0 {
 		return nil
 	}
-	lineInCard := min(max(hit.CardLine, 0), min(2, len(lines)-1))
+	lineInCard := min(max(hit.CardLine, 0), len(lines)-1)
 	return &mouseSel{
 		Kind: "board", TaskID: task.TaskID, Line: lineInCard,
 		Col: displayColumnToCharIndex(lines[lineInCard], max(0, displayCol)), ContentWidth: contentWidth,
@@ -253,7 +253,7 @@ func (a *App) hitBoard(x, y int) *boardHit {
 		if y >= bodyStart && y < bodyStart+panel.BodyHeight && panel.BodyHeight > 0 {
 			tasks, scroll := columnWindow(a.Model, panel.State, panel.BodyHeight)
 			row := scroll + y - bodyStart
-			if index, line := row/cardHeight, row%cardHeight; index < len(tasks) && line < cardHeight-1 {
+			if index, line, ok := cardRowAt(tasks, row); ok {
 				return &boardHit{Kind: "task", State: panel.State, Index: index, CardLine: line}
 			}
 		}

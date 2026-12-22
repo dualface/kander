@@ -7,13 +7,23 @@ The v2 TUI opens a server session before starting Bubble Tea. [The remote adapte
 The TUI reads exclusively through the server REST session (`Session.ListView` and `Session.TaskView`); no local storage harness or in-process board summary cache is attached.
 
 The remote board reads explicit difficulty, risk and scale from list summaries
-or their cached copies. Detail reads them from the card header. Both display
-the values in that order (for example, Hard / High / M). If any value is
-missing or invalid, including in older snapshots, the localized SIZE label
-remains visible. Narrow columns prioritize the label and owner over time and
-type. Changing just one assessment field invalidates the board snapshot.
+or their cached copies. Detail reads them from the card header. Board cards
+abbreviate card type (`Feature`→`Fe`, `Bug`→`Bu`, `Chore`→`Ch`, `Research`→`Re`;
+other types stay verbatim), difficulty (`routine`→`Ro`, `standard`→`St`,
+`hard`→`Ha`, `frontier`→`Fr`), and risk (`low`→`Lo`, `medium`→`Me`, `high`→`Hi`,
+`critical`→`Cr`) with single-letter scale (`S`, `M`, `L`) joined by `/` without
+spaces (for example, `Fe/Ha/Me/M`). If any assessment value is missing or
+invalid, including in older snapshots, the localized `SIZE` label replaces
+difficulty, risk, and scale while the type still uses its abbreviation. The
+detail view retains the full type, difficulty, and risk names (for example,
+`Hard / High / M`). On both board cards and the detail metadata row, cards with
+no owner and no `active`, `lapsed`, or `lost` claim omit the unassigned
+placeholder; cards with an empty owner and such a claim display only the claim
+host without `@`. Narrow board columns omit type first and then time, keeping
+the assessment label (and executor when space allows) within the content width.
+Changing just one assessment field invalidates the board snapshot.
 
-When any card occupies `handed_off`, the board shows the `Handed Off` column alongside the active columns. Cards participating in a shared-worktree handoff chain render their flow status line in the list and detail views, display the durable `handoff_report` when available, and starting a shared handoff card from the `m` action menu previews and confirms authorization for all remaining unstarted stages in the chain.
+When any card occupies `handed_off`, the board shows the `Handed Off` column alongside the active columns. Board cards always display their metadata row as the third line and append a sanitized fourth flow status line only when `Flow.Role` is not `standalone`, `Flow.Reason` is non-empty, or `Flow.Start` is present with a state other than `confirmed`; cards without that status line stay three lines tall with one blank line between adjacent cards. Column scrolling, paging, click and drag selection, and narrow stacked panel heights account for mixed three-line and four-line cards. Cards participating in a shared-worktree handoff chain also render their flow details in the detail view, display the durable `handoff_report` when available, and starting a shared handoff card from the `m` action menu previews and confirms authorization for all remaining unstarted stages in the chain.
 
 ## Asynchronous TUI scheduler
 

@@ -294,11 +294,14 @@ func TestExecutionLabel(t *testing.T) {
 		{"lost", claimedTask("claude", api.ClaimLost, labelClientID), "claude@lab5900"},
 		{"no host in id", claimedTask("claude", api.ClaimActive, "c-42f1216e5b1c"), "claude@c-42f1216e5b1c"},
 		{"foreign id", claimedTask("claude", api.ClaimActive, "worker-7"), "claude@worker-7"},
-		{"empty owner", claimedTask("", api.ClaimActive, labelClientID), "unassigned@lab5900"},
+		{"empty owner active", claimedTask("", api.ClaimActive, labelClientID), "lab5900"},
+		{"empty owner lapsed", claimedTask("", api.ClaimLapsed, labelClientID), "lab5900"},
+		{"empty owner lost", claimedTask("", api.ClaimLost, labelClientID), "lab5900"},
+		{"empty owner released", claimedTask("", api.ClaimReleased, labelClientID), ""},
 		{"released", claimedTask("claude", api.ClaimReleased, labelClientID), "claude"},
 		{"no claim", claimedTask("claude", "", ""), "claude"},
 		{"empty client id", claimedTask("claude", api.ClaimActive, ""), "claude"},
-		{"no claim no owner", claimedTask("", "", ""), "unassigned"},
+		{"no claim no owner", claimedTask("", "", ""), ""},
 	} {
 		testassert.CheckEq(t, app.executionLabel(tc.task), tc.want, "%s: executionLabel", tc.name)
 	}
@@ -309,6 +312,11 @@ func TestCardMetaLineShowsExecutionHost(t *testing.T) {
 	testassert.Contains(t, app.cardMetaLine(claimedTask("claude", api.ClaimActive, labelClientID), app.Width), " claude@lab5900 ", "card meta line has no execution host")
 	plain := app.cardMetaLine(claimedTask("claude", "", ""), app.Width)
 	testassert.False(t, !strings.Contains(plain, " claude ") || strings.Contains(plain, "@"), "card meta line without claim changed: %q", plain)
+	hostOnly := app.cardMetaLine(claimedTask("", api.ClaimActive, labelClientID), app.Width)
+	testassert.False(t, !strings.Contains(hostOnly, " lab5900 ") || strings.Contains(hostOnly, "@") || strings.Contains(hostOnly, "unassigned"), "empty owner active claim meta: %q", hostOnly)
+	unassigned := app.cardMetaLine(claimedTask("", "", ""), app.Width)
+	dot := app.Glyphs["dot"]
+	testassert.False(t, strings.Contains(unassigned, "unassigned") || strings.Contains(unassigned, dot+" "+dot) || strings.HasPrefix(unassigned, " "+dot) || strings.HasSuffix(unassigned, dot+" "), "unassigned card meta had placeholder or extra dots: %q", unassigned)
 }
 
 func detailMetaLine(t *testing.T, app *App, task Task) string {
@@ -324,6 +332,10 @@ func TestDetailMetaShowsExecutionHost(t *testing.T) {
 	testassert.Contains(t, detailMetaLine(t, app, claimedTask("claude", api.ClaimActive, labelClientID)), " claude@lab5900", "detail metadata row has no execution host")
 	line := detailMetaLine(t, app, claimedTask("claude", api.ClaimReleased, labelClientID))
 	testassert.False(t, !strings.Contains(line, " claude") || strings.Contains(line, "@"), "detail metadata row of a released claim changed: %q", line)
+	hostOnly := detailMetaLine(t, app, claimedTask("", api.ClaimLost, labelClientID))
+	testassert.False(t, !strings.Contains(hostOnly, " lab5900") || strings.Contains(hostOnly, "@") || strings.Contains(hostOnly, "unassigned"), "detail metadata row of empty owner claim: %q", hostOnly)
+	unassigned := detailMetaLine(t, app, claimedTask("", "", ""))
+	testassert.False(t, strings.Contains(unassigned, "unassigned") || strings.Contains(unassigned, "| |"), "detail metadata row of unassigned card: %q", unassigned)
 }
 
 func TestAgentObservableHerdrCoreCard(t *testing.T) {

@@ -588,49 +588,79 @@ func TestPadBlockToleratesNonPositiveSizes(t *testing.T) {
 func TestAssessmentLabelsAndRefresh(t *testing.T) {
 	app := labelTestApp()
 	app.Context.SizeLabels = map[string]string{"large": "大型", "small": "小型"}
-	task := Task{TaskID: "20261212-example-task", State: "backlog", Kind: "large", Difficulty: "hard", Risk: "high", Scale: "M"}
-	check := func(want, absent string) {
+	task := Task{TaskID: "20261212-example-task", State: "backlog", Type: "Feature", Kind: "large", Difficulty: "hard", Risk: "high", Scale: "M"}
+	check := func(wantBoard, wantDetail, absent string) {
 		t.Helper()
-		for _, line := range []string{app.boardCardLines(task, 90)[2], detailMetaLine(t, app, task)} {
-			testassert.False(t, !strings.Contains(line, want) || strings.Contains(line, absent), "want %q without %q in %q", want, absent, line)
-		}
+		boardLine := app.boardCardLines(task, 90)[2]
+		detailLine := detailMetaLine(t, app, task)
+		testassert.False(t, !strings.Contains(boardLine, wantBoard) || strings.Contains(boardLine, absent), "board want %q without %q in %q", wantBoard, absent, boardLine)
+		testassert.False(t, !strings.Contains(detailLine, wantDetail) || strings.Contains(detailLine, absent), "detail want %q without %q in %q", wantDetail, absent, detailLine)
 	}
-	check("Hard / High / M", "大型")
+	check("Fe/Ha/Hi/M", "Hard / High / M", "大型")
 	app.Model.SetBoard(BoardPayload{Tasks: []Task{task}})
 	task.Risk = "critical"
 	testassert.False(t, !app.Model.SetBoard(BoardPayload{Tasks: []Task{task}}) || !app.applyDetailTask(task, nil), "risk-only change ignored")
-	check("Hard / Critical / M", "大型")
+	check("Fe/Ha/Cr/M", "Hard / Critical / M", "大型")
 	task.Risk = ""
-	check("大型", "Hard")
+	check("Fe/大型", "大型", "Hard")
 	task.Risk = "high\x1b[31m"
-	check("大型", "high")
+	check("Fe/大型", "大型", "high")
 	task.Difficulty, task.Risk, task.Scale = "", "", ""
-	check("大型", "Hard")
+	check("Fe/大型", "大型", "Hard")
 	task.Kind = ""
 	app.applyDetailTask(task, nil)
 	testassert.Eq(t, app.Detail.Kind, "large", "lost legacy list size on detail refresh")
 	task.Kind = "small"
-	check("小型", "Standard")
+	check("Fe/小型", "小型", "Standard")
+	task.Type = "Spike"
+	task.Difficulty, task.Risk, task.Scale = "routine", "low", "S"
+	check("Spike/Ro/Lo/S", "Routine / Low / S", "小型")
+	task.Scale = ""
+	check("Spike/小型", "小型", "Ro")
+	for _, tc := range []struct {
+		typ, diff, risk, scale, wantBoard, wantDetail string
+	}{
+		{"Feature", "routine", "low", "S", "Fe/Ro/Lo/S", "Routine / Low / S"},
+		{"Bug", "standard", "medium", "M", "Bu/St/Me/M", "Standard / Medium / M"},
+		{"Chore", "hard", "high", "L", "Ch/Ha/Hi/L", "Hard / High / L"},
+		{"Research", "frontier", "critical", "S", "Re/Fr/Cr/S", "Frontier / Critical / S"},
+	} {
+		sample := Task{TaskID: "20261222-abbr-task", State: "todo", Type: tc.typ, Difficulty: tc.diff, Risk: tc.risk, Scale: tc.scale}
+		testassert.Contains(t, app.boardCardLines(sample, 90)[2], tc.wantBoard, "board abbreviation for %+v", tc)
+		detail := detailMetaLine(t, app, sample)
+		testassert.Contains(t, detail, tc.wantDetail, "detail assessment for %+v", tc)
+		testassert.Contains(t, detail, tc.typ, "detail type for %+v", tc)
+	}
 }
 
 func TestAssessmentNarrowCard(t *testing.T) {
 	app := labelTestApp()
-	task := Task{TaskID: strings.Repeat("id", 30), Title: "标题", State: "working", Owner: "codex", Time: "2026-12-12 09:00", Difficulty: "hard", Risk: "high", Scale: "M"}
-	const label = "Hard / High / M"
+	assigned := Task{
+		TaskID: "20261222-web-uiv2-board-v2-task", Title: "标题", State: "working",
+		Type: "Feature", Owner: "claude", ClaimStatus: "active", ClaimClientID: "c-42f1216e5b1c-center5900",
+		Time: "2026-12-22 11:40", Difficulty: "hard", Risk: "medium", Scale: "M",
+	}
+	testassert.Eq(t, app.boardCardLines(assigned, 44)[2], "12-22 11:40 · claude@center5900 · Fe/Ha/Me/M")
+	testassert.Eq(t, app.boardCardLines(assigned, 43)[2], "12-22 11:40 · claude@center5900 · Ha/Me/M")
+	testassert.Eq(t, app.boardCardLines(assigned, 40)[2], "Ha/Me/M · claude@center5900")
+	testassert.Eq(t, app.boardCardLines(assigned, 13)[2], "Ha/Me/M")
 	for width := 1; width <= 100; width++ {
-		lines := app.boardCardLines(task, width)
-		for _, line := range lines {
-			testassert.False(t, displayWidth(line) > width, "width %d: %q", width, line)
+		for _, line := range app.boardCardLines(assigned, width) {
+			testassert.False(t, displayWidth(line) > width, "assigned width %d: %q", width, line)
 		}
-		if width >= len(label) {
-			testassert.Contains(t, lines[2], label, "width %d", width)
-		}
-		if width == 44 {
-			testassert.Contains(t, lines[2], "codex")
+	}
+	unassigned := assigned
+	unassigned.Owner, unassigned.ClaimStatus, unassigned.ClaimClientID = "", "", ""
+	testassert.Eq(t, app.boardCardLines(unassigned, 44)[2], "12-22 11:40 · Fe/Ha/Me/M")
+	testassert.Eq(t, app.boardCardLines(unassigned, 23)[2], "12-22 11:40 · Ha/Me/M")
+	testassert.Eq(t, app.boardCardLines(unassigned, 20)[2], "Ha/Me/M")
+	for width := 1; width <= 60; width++ {
+		for _, line := range app.boardCardLines(unassigned, width) {
+			testassert.False(t, displayWidth(line) > width, "unassigned width %d: %q", width, line)
 		}
 	}
 	app.Width = 30
-	testassert.Contains(t, detailMetaLine(t, app, task), label)
+	testassert.Contains(t, detailMetaLine(t, app, assigned), "Hard / Medium / M")
 }
 
 func preserveLanguageSelection(t *testing.T) {
