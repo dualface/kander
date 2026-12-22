@@ -83,7 +83,7 @@ func parseTaskSections(text string) ([]TaskSection, AcceptanceProgress) {
 		if !hasSection {
 			return
 		}
-		body := strings.TrimSpace(strings.Join(bodyLines, "\n"))
+		body := trimBlankEdgeLines(bodyLines)
 		sections = append(sections, TaskSection{
 			Key:   key,
 			Title: title,
@@ -108,6 +108,9 @@ func parseTaskSections(text string) ([]TaskSection, AcceptanceProgress) {
 				bodyLines = nil
 				continue
 			}
+			if strings.HasPrefix(line, "# ") {
+				continue
+			}
 		}
 		updateFence(line, &fenceChar, &fenceLen)
 		if hasSection {
@@ -116,6 +119,18 @@ func parseTaskSections(text string) ([]TaskSection, AcceptanceProgress) {
 	}
 	flush()
 	return sections, acceptance
+}
+
+func trimBlankEdgeLines(lines []string) string {
+	start := 0
+	for start < len(lines) && strings.TrimSpace(lines[start]) == "" {
+		start++
+	}
+	end := len(lines)
+	for end > start && strings.TrimSpace(lines[end-1]) == "" {
+		end--
+	}
+	return strings.Join(lines[start:end], "\n")
 }
 
 func countAcceptanceItems(lines []string) AcceptanceProgress {
@@ -129,7 +144,7 @@ func countAcceptanceItems(lines []string) AcceptanceProgress {
 			switch {
 			case strings.HasPrefix(line, "- [ ] "):
 				progress.Total++
-			case strings.HasPrefix(line, "- [x] "), strings.HasPrefix(line, "- [X] "):
+			case strings.HasPrefix(line, "- [x] "):
 				progress.Done++
 				progress.Total++
 			}

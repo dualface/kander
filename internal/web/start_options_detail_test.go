@@ -339,3 +339,48 @@ func TestReadOnlyProjectDetailIncludesSectionsAcceptanceAndPrerequisites(t *test
 		t.Fatalf("readonly prerequisites = %+v, want %+v", detail.Prerequisites, wantPrereqs)
 	}
 }
+
+func TestDetailSectionsSkipH1PreserveIndentAndCountLowercaseOnly(t *testing.T) {
+	h := newHarness(t)
+	h.login()
+
+	h.backend.tasks["20261217-h1-task"] = api.Task{
+		TaskID: "20261217-h1-task", State: "backlog", Revision: 1,
+		Text: "# Card\n\n## GOAL\n\nBefore.\n\n# Appendix\n\nAfter.\n",
+	}
+	var h1Detail TaskDetail
+	if resp := getJSON(t, h, "/api/projects/demo/tasks/20261217-h1-task", &h1Detail); resp.StatusCode != http.StatusOK {
+		t.Fatalf("h1 status = %d", resp.StatusCode)
+	}
+	if len(h1Detail.Sections) != 1 || h1Detail.Sections[0].Key != "GOAL" {
+		t.Fatalf("h1 sections = %+v", h1Detail.Sections)
+	}
+	html := h1Detail.Sections[0].HTML
+	if !strings.Contains(html, "Before.") || !strings.Contains(html, "After.") || strings.Contains(html, "Appendix") || strings.Contains(html, "<h1") {
+		t.Fatalf("h1 html = %q", html)
+	}
+
+	h.backend.tasks["20261217-indent-task"] = api.Task{
+		TaskID: "20261217-indent-task", State: "backlog", Revision: 1,
+		Text: "# Card\n\n## GOAL\n\n    run-one\n    run-two\n",
+	}
+	var indentDetail TaskDetail
+	if resp := getJSON(t, h, "/api/projects/demo/tasks/20261217-indent-task", &indentDetail); resp.StatusCode != http.StatusOK {
+		t.Fatalf("indent status = %d", resp.StatusCode)
+	}
+	if len(indentDetail.Sections) != 1 || !strings.Contains(indentDetail.Sections[0].HTML, "<pre><code>run-one\nrun-two\n</code></pre>") {
+		t.Fatalf("indent html = %q", indentDetail.Sections[0].HTML)
+	}
+
+	h.backend.tasks["20261217-case-task"] = api.Task{
+		TaskID: "20261217-case-task", State: "backlog", Revision: 1,
+		Text: "# Card\n\n## ACCEPTANCE_CRITERIA\n\n- [X] Upper\n- [x] Done\n- [ ] Open\n",
+	}
+	var caseDetail TaskDetail
+	if resp := getJSON(t, h, "/api/projects/demo/tasks/20261217-case-task", &caseDetail); resp.StatusCode != http.StatusOK {
+		t.Fatalf("case status = %d", resp.StatusCode)
+	}
+	if caseDetail.Acceptance != (AcceptanceProgress{Done: 1, Total: 2}) {
+		t.Fatalf("case acceptance = %+v, want {Done:1 Total:2}", caseDetail.Acceptance)
+	}
+}
