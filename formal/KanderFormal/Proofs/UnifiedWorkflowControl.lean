@@ -4,7 +4,7 @@ import KanderFormal.Proofs.UnifiedWorkflowKernels
 import KanderFormal.Proofs.WorkflowProgress
 import KanderFormal.Proofs.StartupLeaseRecovery
 import KanderFormal.Proofs.ProjectPolicyRecovery
-import KanderFormal.Proofs.ProjectBindingRecovery
+import KanderFormal.Proofs.ProjectBindingJournal
 import KanderFormal.Proofs.ProjectRenameJournal
 import KanderFormal.Proofs.BoardImportModel
 
@@ -400,6 +400,9 @@ structure ControlPlaneInv (cp : ControlPlaneParams) (c : ControlPlaneState) : Pr
   renameInv : ProjectRename.Inv cp.rename c.rename
   renameJournal : ∃ x : ProjectRename.PR, c.rename = ProjectRename.enc x ∧
     ∀ name : Nat, ProjectRenameJournal.RenameJournal cp.rename x ⟨name, x.renameRev⟩ c.renameLog
+  bindingJournal : ∃ x : ProjectBinding.PB, c.binding = ProjectBinding.enc x ∧
+    ∀ remote : Nat, ProjectBindingJournal.BindingJournal cp.binding x
+      (ProjectBindingJournal.diskOf x remote) c.bindingLog
   hostRegReach : HostRegistry.RegistryReachable cp.hostMaxR c.hostReg
   issueImportInv : IssueImport.Inv cp.issueImport c.issueImport
   reviewCompactionInv : ReviewCompaction.Inv cp.reviewCompaction c.reviewCompaction
@@ -421,6 +424,7 @@ theorem initialControlPlane_inv (cp : ControlPlaneParams) (t0 : Nat) (exp0 : Str
   renameJournal := ⟨⟨false, 0, false, 0, 0, 0⟩, rfl, fun _ =>
     .settled ⟨⟨Nat.zero_le _, (by intro w h; cases h), List.nodup_nil, List.nodup_nil, List.nodup_nil,
       (by intro r h; cases h)⟩, (by intro w h; cases h)⟩ rfl (by decide)⟩
+  bindingJournal := ⟨_, rfl, ProjectBindingJournal.binding_journal_init cp.binding⟩
   hostRegReach := .init
   issueImportInv := IssueImport.init cp.issueImport
   reviewCompactionInv := ReviewCompaction.init cp.reviewCompaction
@@ -454,6 +458,23 @@ structure RenameSettled (cp : ControlPlaneParams) (c : ControlPlaneState)
   read : ProjectRenameJournal.RenameLogRead cp.rename disk c.renameLog stored
   settled : ProjectRenameRecovery.settleRenameLog cp.rename disk stored = some log'
 
+structure BindingEnabled (cp : ControlPlaneParams) (c : ControlPlaneState) (e : Event) (s : State) : Prop where
+  ready : BusinessReady c
+  policyIdle : lookup "writePhase" c.policy = some (enumV 0)
+  policyClean : lookup "broken" c.policy = some (boolV false)
+  ordinary : e.name ≠ "recoverOpen"
+  accepted : step ProjectBinding.M cp.binding c.binding e = some s
+
+structure BindingSettled (cp : ControlPlaneParams) (c : ControlPlaneState)
+    (disk : ProjectBindingRecovery.BindingDisk Nat)
+    (stored : List (ProjectBindingRecovery.BindingAuditLine Nat Nat Nat))
+    (x : ProjectBinding.PB) (log' : List (ProjectBindingRecovery.BindingAuditLine Nat Nat Nat)) : Prop where
+  encoded : c.binding = ProjectBinding.enc x
+  rev : disk.bindingRev = x.bindingRev
+  kind : disk.kind = x.kind
+  read : ProjectBindingJournal.BindingLogRead cp.binding disk c.bindingLog stored
+  settled : ProjectBindingRecovery.settleBindingLog cp.binding disk stored = some log'
+
 inductive ControlPlaneStep (cp : ControlPlaneParams) : ControlPlaneState → ControlPlaneState → Prop where
   | shell {c : ControlPlaneState} (k : Shell) {e : Event} {s : State}
       (h : ShellEnabled cp c k e s) : ControlPlaneStep cp c (putShell c k s)
@@ -479,16 +500,12 @@ inductive ControlPlaneStep (cp : ControlPlaneParams) : ControlPlaneState → Con
       ControlPlaneStep cp c { c with
         policy := ProjectPolicy.enc y,
         policyLog := ProjectPolicyDiskRecovery.startupVoidPolicyLog cp.policy disk (c.policyLog ++ log) }
-  | recoverBinding {c : ControlPlaneState} {x y : ProjectBinding.PB}
-      (disk : ProjectBindingRecovery.BindingDisk Nat) (valid : disk.Valid)
-      (rev : disk.bindingRev = x.bindingRev) (kind : disk.kind = x.kind)
-      (log : List (ProjectBindingRecovery.BindingAuditLine Nat Nat Nat))
-      (encoded : c.binding = ProjectBinding.enc x)
-      (trace : ProjectBindingRecovery.FaithfulBindingTrace cp.binding x y 0)
-      (idle : y.phase = 0) (clean : y.broken = false) :
+  | recoverBinding {c : ControlPlaneState} {x : ProjectBinding.PB}
+      {disk : ProjectBindingRecovery.BindingDisk Nat}
+      {stored log' : List (ProjectBindingRecovery.BindingAuditLine Nat Nat Nat)}
+      (h : BindingSettled cp c disk stored x log') :
       ControlPlaneStep cp c { c with
-        binding := ProjectBinding.enc y,
-        bindingLog := ProjectBindingRecovery.startupVoidBindingLog cp.binding disk (c.bindingLog ++ log) }
+        binding := ProjectBinding.enc (ProjectBinding.recovered x), bindingLog := log' }
   | recoverRename {c : ControlPlaneState} {x : ProjectRename.PR}
       {disk : ProjectRenameRecovery.RenameDisk Nat}
       {stored log' : List (ProjectRenameRecovery.RenameAuditLine Nat Nat Nat)}
@@ -505,14 +522,14 @@ inductive ControlPlaneStep (cp : ControlPlaneParams) : ControlPlaneState → Con
       ControlPlaneStep cp c { c with serverReceipt := s' }
   | policy {c : ControlPlaneState} {e : Event} {s' : State}
       (ready : BusinessReady c)
+      (ordinary : e.name ≠ "recoverOpen")
       (h : step ProjectPolicy.M cp.policy c.policy e = some s') :
       ControlPlaneStep cp c { c with policy := s' }
-  | binding {c : ControlPlaneState} {e : Event} {s' : State}
-      (ready : BusinessReady c)
-      (policyIdle : lookup "writePhase" c.policy = some (enumV 0))
-      (policyClean : lookup "broken" c.policy = some (boolV false))
-      (h : step ProjectBinding.M cp.binding c.binding e = some s') :
-      ControlPlaneStep cp c { c with binding := s' }
+  | binding {c : ControlPlaneState} {e : Event} {s' : State} {x : ProjectBinding.PB}
+      {rows : List (ProjectBindingRecovery.BindingAuditLine Nat Nat Nat)}
+      (h : BindingEnabled cp c e s') (encoded : c.binding = ProjectBinding.enc x)
+      (written : ProjectBindingJournal.BindingRows x c.bindingLog e rows) :
+      ControlPlaneStep cp c { c with binding := s', bindingLog := c.bindingLog ++ rows }
   | rename {c : ControlPlaneState} {e : Event} {s' : State} {x : ProjectRename.PR}
       {rows : List (ProjectRenameRecovery.RenameAuditLine Nat Nat Nat)}
       (h : RenameEnabled cp c e s') (encoded : c.rename = ProjectRename.enc x)
@@ -566,6 +583,21 @@ theorem rename_settled_log {cp : ControlPlaneParams} {c : ControlPlaneState}
   obtain rfl : r = x.renameRev := h.rev
   exact ProjectRenameJournal.rename_journal_recover (hx ▸ hi.renameReach) (hj name) h.read h.settled
 
+theorem binding_settled_log {cp : ControlPlaneParams} {c : ControlPlaneState}
+    (hi : ControlPlaneInv cp c) {disk : ProjectBindingRecovery.BindingDisk Nat}
+    {stored log' : List (ProjectBindingRecovery.BindingAuditLine Nat Nat Nat)} {x : ProjectBinding.PB}
+    (h : BindingSettled cp c disk stored x log') :
+    log' = ProjectBindingRecovery.startupVoidBindingLog cp.binding disk c.bindingLog ∧
+    ProjectBindingJournal.BindingJournal cp.binding (ProjectBinding.recovered x) disk log' ∧
+    (x.attempt = 1 → ∃ before w, c.bindingLog = before ++ [.write w] ∧ w.rev = x.attemptRev ∧
+      log' = c.bindingLog ++ [.void w.attemptId]) := by
+  obtain ⟨x', hx, hj⟩ := hi.bindingJournal
+  obtain rfl : x = x' := ProjectBinding.enc_inj (h.encoded.symm.trans hx)
+  obtain ⟨remote, k, r⟩ := disk
+  obtain rfl : r = x.bindingRev := h.rev
+  obtain rfl : k = x.kind := h.kind
+  exact ProjectBindingJournal.binding_journal_recover (hx ▸ hi.bindingReach) (hj remote) h.read h.settled
+
 theorem controlPlaneStep_preserves_inv {cp : ControlPlaneParams} {c c' : ControlPlaneState}
     (h : ControlPlaneStep cp c c') (hInv : ControlPlaneInv cp c) :
     ControlPlaneInv cp c' := by
@@ -582,9 +614,28 @@ theorem controlPlaneStep_preserves_inv {cp : ControlPlaneParams} {c c' : Control
   | recoverPolicy _ _ _ _ _ h t _ _ =>
     have hr := t.reachable (h ▸ hInv.policyReach)
     exact { hInv with policyReach := hr, policyInv := ProjectPolicy.reachable_inv hr }
-  | recoverBinding _ _ _ _ _ h t _ _ =>
-    have hr := t.reachable (h ▸ hInv.bindingReach)
-    exact { hInv with bindingReach := hr, bindingInv := ProjectBinding.reachable_inv hr }
+  | recoverBinding h =>
+    rename_i x disk stored log'
+    have hx := h.encoded ▸ hInv.bindingReach
+    have hr := (ProjectBindingRecovery.binding_recovered_settles hx).1.reachable hx
+    exact { hInv with
+      bindingReach := hr
+      bindingInv := ProjectBinding.reachable_inv hr
+      bindingJournal := by
+        refine ⟨_, rfl, fun remote => ?_⟩
+        obtain ⟨x', hx', hj⟩ := hInv.bindingJournal
+        obtain rfl : x = x' := ProjectBinding.enc_inj (h.encoded.symm.trans hx')
+        have valid := ProjectBindingJournal.binding_journal_recoverable hx (hj remote)
+        have same : ProjectBindingRecovery.startupVoidBindingLog cp.binding disk c.bindingLog =
+            ProjectBindingRecovery.startupVoidBindingLog cp.binding
+              (ProjectBindingJournal.diskOf x remote) c.bindingLog := by
+          obtain ⟨_, k, r⟩ := disk
+          obtain rfl : r = x.bindingRev := h.rev
+          obtain rfl : k = x.kind := h.kind
+          rfl
+        rw [(binding_settled_log hInv h).1, same]
+        exact (ProjectBindingJournal.binding_journal_recover hx (hj remote) (.inl rfl)
+          (ProjectBindingRecovery.binding_startupVoidLog_sound_and_idempotent valid).1).2.1 }
   | recoverRename h =>
     rename_i x disk stored log'
     have hx := h.encoded ▸ hInv.renameReach
@@ -609,8 +660,15 @@ theorem controlPlaneStep_preserves_inv {cp : ControlPlaneParams} {c c' : Control
         exact (ProjectRenameJournal.rename_journal_recover hx (hj name) (.inl rfl) settled).2.1 }
   | cardMgmt _ hs => exact { hInv with cardMgmtInv := CardManagement.step_inv _ _ _ _ hInv.cardMgmtInv hs }
   | serverReceipt _ hs => exact { hInv with serverReceiptInv := ServerReceipt.step_inv _ _ _ _ hInv.serverReceiptInv hs }
-  | policy _ hs => exact { hInv with policyReach := .step _ hInv.policyReach hs, policyInv := ProjectPolicy.step_inv _ _ _ _ hInv.policyInv hs }
-  | binding _ _ _ hs => exact { hInv with bindingReach := .step _ hInv.bindingReach hs, bindingInv := ProjectBinding.step_inv _ _ _ _ hInv.bindingInv hs }
+  | policy _ _ hs => exact { hInv with policyReach := .step _ hInv.policyReach hs, policyInv := ProjectPolicy.step_inv _ _ _ _ hInv.policyInv hs }
+  | binding h encoded written =>
+    obtain ⟨x, hx, hj⟩ := hInv.bindingJournal
+    obtain rfl := ProjectBinding.enc_inj (encoded.symm.trans hx)
+    exact { hInv with
+      bindingReach := .step _ hInv.bindingReach h.accepted
+      bindingInv := ProjectBinding.step_inv _ _ _ _ hInv.bindingInv h.accepted
+      bindingJournal := ProjectBindingJournal.binding_journal_step
+        (hx ▸ hInv.bindingReach) hj h.ordinary (hx ▸ h.accepted) written }
   | rename h encoded written =>
     obtain ⟨x, hx, hj⟩ := hInv.renameJournal
     obtain rfl := ProjectRename.enc_inj (encoded.symm.trans hx)
@@ -685,26 +743,47 @@ theorem closing_refuses_shell {c : ControlPlaneState} (cp : ControlPlaneParams)
   intro k e s h
   cases h.1.2
 
+theorem binding_reopen_settles {cp : ControlPlaneParams} {c : ControlPlaneState}
+    (hi : ControlPlaneInv cp c) {x : ProjectBinding.PB} (hx : c.binding = ProjectBinding.enc x)
+    (disk : ProjectBindingRecovery.BindingDisk Nat) (rev : disk.bindingRev = x.bindingRev)
+    (kind : disk.kind = x.kind)
+    {stored : List (ProjectBindingRecovery.BindingAuditLine Nat Nat Nat)}
+    (read : ProjectBindingJournal.BindingLogRead cp.binding disk c.bindingLog stored) :
+    ProjectBindingRecovery.BindingRecordsValid cp.binding disk c.bindingLog ∧
+    BindingSettled cp c disk stored x
+      (ProjectBindingRecovery.startupVoidBindingLog cp.binding disk c.bindingLog) := by
+  have valid : ProjectBindingRecovery.BindingRecordsValid cp.binding disk c.bindingLog := by
+    obtain ⟨x', hx', hj⟩ := hi.bindingJournal
+    obtain rfl : x = x' := ProjectBinding.enc_inj (hx.symm.trans hx')
+    obtain ⟨remote, k, r⟩ := disk
+    obtain rfl : r = x.bindingRev := rev
+    obtain rfl : k = x.kind := kind
+    exact ProjectBindingJournal.binding_journal_recoverable (hx ▸ hi.bindingReach) (hj remote)
+  obtain ⟨settled, _, _, _, _, _, again⟩ :=
+    ProjectBindingRecovery.binding_startupVoidLog_sound_and_idempotent valid
+  exact ⟨valid, hx, rev, kind, read, by rcases read with rfl | rfl <;> assumption⟩
+
 theorem policy_binding_reopen {cp : ControlPlaneParams} {c : ControlPlaneState}
     (hi : ControlPlaneInv cp c) {x : ProjectPolicy.PP} {b : ProjectBinding.PB}
     (hp : c.policy = ProjectPolicy.enc x) (hb : c.binding = ProjectBinding.enc b)
     (pd : ProjectPolicyDiskRecovery.PolicyDisk Nat) (pv : pd.Valid)
     (pr : pd.rev = x.rev) (pe : pd.epoch.isSome = x.hasEpoch)
     (pl : List (ProjectPolicyDiskRecovery.PolicyAuditLine Nat Nat Nat Nat Nat))
-    (bd : ProjectBindingRecovery.BindingDisk Nat) (bv : bd.Valid)
+    (bd : ProjectBindingRecovery.BindingDisk Nat)
     (br : bd.bindingRev = b.bindingRev) (bk : bd.kind = b.kind)
-    (bl : List (ProjectBindingRecovery.BindingAuditLine Nat Nat Nat)) :
+    {stored : List (ProjectBindingRecovery.BindingAuditLine Nat Nat Nat)}
+    (read : ProjectBindingJournal.BindingLogRead cp.binding bd c.bindingLog stored) :
     ∃ d, WorkflowProgress.Path (ControlPlaneStep cp) c d ∧ PolicyBindingReady d ∧
       d.policyLog = ProjectPolicyDiskRecovery.startupVoidPolicyLog cp.policy pd (c.policyLog ++ pl) ∧
-      d.bindingLog = ProjectBindingRecovery.startupVoidBindingLog cp.binding bd (c.bindingLog ++ bl) := by
+      d.bindingLog = ProjectBindingRecovery.startupVoidBindingLog cp.binding bd c.bindingLog := by
   obtain ⟨y, t, recP⟩ := ProjectPolicyRecovery.policy_recovery_converges (x := x) (p := cp.policy)
     (hp ▸ hi.policyReach)
-  obtain ⟨z, u, recB⟩ := ProjectBindingRecovery.binding_recovery_converges (x := b) (p := cp.binding)
-    (hb ▸ hi.bindingReach)
+  have h := (binding_reopen_settles hi hb bd br bk read).2
   refine ⟨_, .cons (.recoverPolicy pd pv pr pe pl hp t recP.idle recP.notBroken)
-    (.cons (.recoverBinding bd bv br bk bl hb u recB.idle recB.notBroken) (.nil _)), ?_, rfl, rfl⟩
-  simp [PolicyBindingReady, ProjectPolicy.enc, ProjectBinding.enc, lookup,
-    recP.idle, recP.notBroken, recB.idle, recB.notBroken]
+    (.cons (.recoverBinding (disk := bd) (stored := stored) (x := b)
+      ⟨h.encoded, h.rev, h.kind, h.read, h.settled⟩) (.nil _)), ?_, rfl, rfl⟩
+  simp [PolicyBindingReady, ProjectPolicy.enc, ProjectBinding.enc, ProjectBinding.recovered, lookup,
+    recP.idle, recP.notBroken]
 
 theorem rename_reopen {cp : ControlPlaneParams} {c : ControlPlaneState}
     (hi : ControlPlaneInv cp c) {x : ProjectRename.PR}
@@ -891,7 +970,8 @@ def controlAudited : List Lean.Name := [
   ``initial_to_servingControlPlane, ``controlPath_inv, ``servingControlPlane_inv,
   ``servingControlPlane_ready, ``servingControlPlane_policyBindingReady, ``shell_conforms,
   ``shell_path, ``startup_refuses_shell, ``closing_refuses_shell,
-  ``policy_binding_reopen, ``rename_settled_log, ``rename_reopen, ``rename_reopen_always_possible,
+  ``binding_settled_log, ``binding_reopen_settles, ``policy_binding_reopen,
+  ``rename_settled_log, ``rename_reopen, ``rename_reopen_always_possible,
   ``rename_lost_row_keeps_closed, ``rename_enabled_steps,
   ``rename_refused_until_reopen,
   ``rename_broken_clears_only_by_settlement, ``witness_rename_void_failed_cut_requires_settlement,

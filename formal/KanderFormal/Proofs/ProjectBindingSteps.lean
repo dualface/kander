@@ -87,6 +87,9 @@ def recoverAttempt (x : PB) : Nat :=
     if 0 < x.attemptRev ∧ x.attemptRev ≤ x.bindingRev then 2 else 3
   else x.attempt
 
+def recovered (x : PB) : PB :=
+  { x with broken := false, phase := 0, pendingKind := 0, attempt := recoverAttempt x }
+
 theorem step_registerNew (p : Params) (x : PB) (nv rv lv mv ml hr hl cl un ic do_ : Bool) :
     step M p (enc x) ⟨"registerNew",
       [boolV nv, boolV rv, boolV lv, boolV mv, boolV ml, boolV hr, boolV hl,

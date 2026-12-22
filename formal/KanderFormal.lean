@@ -23,6 +23,7 @@ import KanderFormal.Proofs.ReviewPublicationProgress
 import KanderFormal.Proofs.ProjectPolicyDiskRecovery
 import KanderFormal.Proofs.ProjectPolicyRecovery
 import KanderFormal.Proofs.ProjectBindingRecovery
+import KanderFormal.Proofs.ProjectBindingJournal
 import KanderFormal.Proofs.ProjectRenameRecovery
 import KanderFormal.Proofs.ProjectRenameJournal
 import KanderFormal.Proofs.TargetRewriteTypes
@@ -37,6 +38,7 @@ import KanderFormal.Proofs.StartOrderWorkerProgress
 import KanderFormal.Proofs.WorkerRequestModel
 import KanderFormal.Proofs.WorkerRequestInv
 import KanderFormal.Proofs.WorkerRequestProgress
+import KanderFormal.Proofs.UnifiedWorkflowBinding
 import KanderFormal.Proofs.UnifiedWorkflow
 import KanderFormal.Proofs.UnifiedWorkflowRequestHandoff
 import KanderFormal.Proofs.UnifiedWorkflowWitness

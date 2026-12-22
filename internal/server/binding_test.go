@@ -306,7 +306,11 @@ func TestRebindHistoricalAuditWithoutDigestRefusesWithEvidenceIncomplete(t *test
 
 	p := f.policyProject()
 	scope := receiptScope{key: "hist-nodigest-key"}
-	testassert.NoErr(t, p.appendBindingAudit(bindingAudit{Attempt: "hist-no-digest", Revision: 1, At: p.server.now(), ClientID: "policy-client", IdempotencyKey: scope.key, Receipt: scope.receipt(bindingOperation).name, OldRemote: rebindOldRemote, NewRemote: req.Remote, Project: rebound}))
+	p.server.mu.Lock()
+	p.bindingRevision = 2
+	p.server.bindingRevisions[p.info.ID] = 2
+	p.server.mu.Unlock()
+	testassert.NoErr(t, p.appendBindingAudit(bindingAudit{Attempt: "hist-no-digest", Revision: 2, At: p.server.now(), ClientID: "policy-client", IdempotencyKey: scope.key, Receipt: scope.receipt(bindingOperation).name, OldRemote: rebindOldRemote, NewRemote: req.Remote, Project: rebound}))
 
 	expectCode(t, testassert.ErrOf(f.project.Rebind(t.Context(), scope.key, req)), api.CodeEvidenceIncomplete)
 
