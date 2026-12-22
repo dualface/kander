@@ -3,49 +3,27 @@ import { errorMessage, type ApiClient } from "./api";
 import { ActionLayer } from "./components/ActionLayer";
 import type { ActionContext, DialogState } from "./components/actionContext";
 import { Board, BoardSkeleton } from "./components/Board";
-import type { AttentionItem } from "./components/AttentionList";
-import {
-  cardsByState,
-  defaultNarrowColumn,
-  displayedColumnStates,
-  moveBoardSelection,
-  moveColumnCardSelection,
-  stepNarrowColumn,
-} from "./components/boardModel";
-import { cardStatus, type CardStatusInfo } from "./components/cardStatus";
-import { parseTimestamp } from "./format";
+import { moveBoardSelection, moveColumnCardSelection, stepNarrowColumn } from "./components/boardModel";
 import { IssuesView } from "./components/issues/IssuesView";
 import { safeExternalUrl } from "./components/issues/safeUrl";
-import type { OptionsController } from "./components/options/OptionsView";
 import { UnsavedChangesDialog } from "./components/options/SaveBar";
-import { isOptionSettingsSection, SettingsView } from "./components/settings/SettingsView";
+import { SettingsView } from "./components/settings/SettingsView";
 import { PageHeader } from "./components/shell/PageHeader";
 import { Sidebar } from "./components/shell/Sidebar";
 import { ShortcutsModal } from "./components/ShortcutsModal";
-import { TaskDetailPanel, type OpenMenuRequest } from "./components/TaskDetailPanel";
+import { TaskDetailPanel } from "./components/TaskDetailPanel";
 import { useBoard } from "./hooks/useBoard";
+import { useBoardViewState } from "./hooks/useBoardViewState";
 import { useDebounced } from "./hooks/useDebounced";
 import { useDebouncedRefresh } from "./hooks/useDebouncedRefresh";
 import { useEventStream } from "./hooks/useEventStream";
-import {
-  closeTaskRoute,
-  currentHistoryIndex,
-  ensureHistoryIndex,
-  navigateSettings,
-  navigateTask,
-  navigateView,
-  parseRoute,
-  setHashChangeGuard,
-  settingsHash,
-  syncHistoryIndex,
-  useAppRoute,
-} from "./hooks/useHashRoute";
+import { closeTaskRoute, navigateTask, useAppRoute } from "./hooks/useHashRoute";
 import { useDetailCollapsesSidebar, useLayoutTier } from "./hooks/useLayoutTier";
+import { useNavigationGuard } from "./hooks/useNavigationGuard";
 import { useShortcuts } from "./hooks/useShortcuts";
 import { useTaskDetail } from "./hooks/useTaskDetail";
 import { useI18n } from "./i18n";
 import type { ActionName, Meta, ProjectEntry, ThemeChoice } from "./types";
-import type { AppView, SettingsSection } from "./typesM2";
 import { AlertDialog, Icon, Toast, type MenuGroup, type ToastMessage } from "./ui";
 
 interface WorkspaceProps {
@@ -56,14 +34,6 @@ interface WorkspaceProps {
   onLanguage: (language: string) => Promise<void>;
   sessionLost: boolean;
 }
-
-type PendingLeaveSource = "options" | "admin";
-
-type PendingLeave =
-  | { kind: "nav"; source: PendingLeaveSource; view: AppView; section?: SettingsSection; focusSearch?: boolean }
-  | { kind: "hash"; source: PendingLeaveSource; hash: string }
-  | { kind: "history"; source: PendingLeaveSource; delta: number; targetIdx: number }
-  | { kind: "project"; source: PendingLeaveSource; projectId: string };
 
 interface IssueRepoSummary {
   owner: string;
@@ -107,15 +77,10 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
 
   const [tick, setTick] = useState(0);
   const [viewRefreshTick, setViewRefreshTick] = useState(0);
-  const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
-  const [pendingFocusTaskId, setPendingFocusTaskId] = useState<string | null>(null);
-  const [narrowColumnChoice, setNarrowColumnChoice] = useState<string | null>(null);
   const [focusingTaskId, setFocusingTaskId] = useState<string | null>(null);
-  const [openMenuRequest, setOpenMenuRequest] = useState<OpenMenuRequest | null>(null);
-  const menuRequestSeqRef = useRef(0);
-  const prevTaskIdRef = useRef<string | null>(taskId);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [pendingSearchFocus, setPendingSearchFocus] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const sidebarButtonRef = useRef<HTMLButtonElement>(null);
   const shellMainRef = useRef<HTMLDivElement>(null);
@@ -125,102 +90,62 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
   const [dialog, setDialog] = useState<DialogState | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [busyAction, setBusyAction] = useState<ActionName | null>(null);
-  const [optionsDirty, setOptionsDirty] = useState(false);
-  const [optionsDiscardTick, setOptionsDiscardTick] = useState(0);
-  const [adminDirty, setAdminDirty] = useState(false);
-  const [adminDiscardTick, setAdminDiscardTick] = useState(0);
-  const [pendingSearchFocus, setPendingSearchFocus] = useState(false);
-  const [pendingLeave, setPendingLeave] = useState<PendingLeave | null>(null);
-  const [leaveBusy, setLeaveBusy] = useState(false);
-  const optionsControllerRef = useRef<OptionsController | null>(null);
-  const layoutTierRef = useRef(layoutTier);
-  const guardRef = useRef<{ source: PendingLeaveSource | null; section: SettingsSection; hash: string }>({
-    source: null,
-    section: "general",
-    hash: settingsHash("general"),
-  });
-  const approvedHashRef = useRef<string | null>(null);
-  const currentHistIdxRef = useRef<number>(0);
-  const revertingToIdxRef = useRef<number | null>(null);
-  const approvedHistoryIdxRef = useRef<number | null>(null);
   const reloadBoard = board.reload;
 
-  const settingsDetailActive = view === "settings" && (layoutTier !== "narrow" || hasExplicitSettingsSection);
-  const currentlyInOptions = settingsDetailActive && isOptionSettingsSection(settingsSection);
-  const currentlyInAdmin = settingsDetailActive && (settingsSection === "agents" || settingsSection === "hooks");
-  const activeGuardSource: PendingLeaveSource | null =
-    optionsDirty && currentlyInOptions ? "options" : adminDirty && currentlyInAdmin ? "admin" : null;
+  const boardView = useBoardViewState({
+    boardData: board.data,
+    query,
+    view,
+    taskId,
+    layoutTier,
+    language,
+    pendingSearchFocus,
+  });
 
-  layoutTierRef.current = layoutTier;
-  guardRef.current = {
-    source: activeGuardSource,
-    section: settingsSection,
-    hash: currentlyInOptions || currentlyInAdmin ? window.location.hash || settingsHash(settingsSection) : guardRef.current.hash,
-  };
+  const {
+    boardNow,
+    groupedCards,
+    displayedCols,
+    activeNarrowColumn,
+    setSelectedCardId,
+    setNarrowColumnChoice,
+    visibleSelectedCardId,
+    statusMap,
+    attentionItems,
+    boardCounts,
+    openMenuRequest,
+    requestOpenMenu,
+    resetForProject,
+  } = boardView;
 
-  useEffect(() => {
-    currentHistIdxRef.current = ensureHistoryIndex(currentHistIdxRef.current);
-  }, [view, taskId, settingsSection, hasExplicitSettingsSection]);
+  const applyProjectChange = useCallback(
+    (nextId: string) => {
+      setSelectedProjectId(nextId);
+      resetForProject();
+      setDialog(null);
+      setIssueRepo(null);
+      if (taskId !== null) {
+        closeTaskRoute();
+      }
+    },
+    [taskId, resetForProject],
+  );
 
-  useEffect(() => {
-    const onPopState = () => {
-      if (revertingToIdxRef.current !== null || approvedHistoryIdxRef.current !== null) {
-        return;
-      }
-      if (guardRef.current.source !== null && window.location.hash !== guardRef.current.hash) {
-        return;
-      }
-      const idx = currentHistoryIndex();
-      if (idx !== null) {
-        currentHistIdxRef.current = idx;
-        syncHistoryIndex(idx);
-      }
-    };
-    window.addEventListener("popstate", onPopState);
-    return () => window.removeEventListener("popstate", onPopState);
+  const requestSearchFocus = useCallback(() => {
+    setPendingSearchFocus(true);
   }, []);
 
-  useEffect(() => {
-    setHashChangeGuard(() => {
-      const nextHash = window.location.hash;
-      const nextIdx = currentHistoryIndex();
-      if (revertingToIdxRef.current !== null && nextIdx === revertingToIdxRef.current) {
-        revertingToIdxRef.current = null;
-        return true;
-      }
-      if (approvedHistoryIdxRef.current !== null && nextIdx === approvedHistoryIdxRef.current) {
-        approvedHistoryIdxRef.current = null;
-        return false;
-      }
-      if (approvedHashRef.current !== null && approvedHashRef.current === nextHash) {
-        approvedHashRef.current = null;
-        return false;
-      }
-      const guard = guardRef.current;
-      if (guard.source === null) {
-        return false;
-      }
-      const nextRoute = parseRoute(nextHash);
-      const staying =
-        nextRoute.view === "settings" &&
-        (layoutTierRef.current !== "narrow" || nextRoute.hasExplicitSettingsSection) &&
-        (guard.source === "options" ? isOptionSettingsSection(nextRoute.settingsSection) : nextRoute.settingsSection === guard.section);
-      if (staying) {
-        return false;
-      }
-      if (nextIdx !== null && currentHistIdxRef.current > 0 && nextIdx !== currentHistIdxRef.current) {
-        const delta = nextIdx - currentHistIdxRef.current;
-        revertingToIdxRef.current = currentHistIdxRef.current;
-        window.history.go(-delta);
-        setPendingLeave({ kind: "history", source: guard.source, delta, targetIdx: nextIdx });
-        return true;
-      }
-      window.history.replaceState(window.history.state, "", guard.hash);
-      setPendingLeave({ kind: "hash", source: guard.source, hash: nextHash });
-      return true;
-    });
-    return () => setHashChangeGuard(null);
-  }, []);
+  const nav = useNavigationGuard({
+    view,
+    taskId,
+    settingsSection,
+    hasExplicitSettingsSection,
+    layoutTier,
+    isReadOnly,
+    selectedProjectId,
+    applyProjectChange,
+    onRequestSearchFocus: requestSearchFocus,
+  });
 
   const hasBoardDetail = view === "board" && taskId !== null;
   const sidebarCollapsed = layoutTier !== "wide" || (hasBoardDetail && detailCollapsesSidebar);
@@ -248,168 +173,6 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
       requestAnimationFrame(() => sidebarButtonRef.current?.focus());
     }
   }, []);
-
-  const performNavigation = useCallback((nextView: AppView, nextSection?: SettingsSection) => {
-    if (nextView === "settings") {
-      navigateSettings(nextSection);
-      return;
-    }
-    navigateView(nextView);
-  }, []);
-
-  const requestNavigation = useCallback(
-    (nextView: AppView, nextSection?: SettingsSection, focusSearch = false) => {
-      if (nextView === "issues" && isReadOnly) {
-        return;
-      }
-      if (
-        nextView === view &&
-        (nextView !== "settings" ||
-          ((nextSection ?? "general") === settingsSection && (nextSection !== undefined) === hasExplicitSettingsSection))
-      ) {
-        return;
-      }
-      const stayingInOptions =
-        nextView === "settings" &&
-        nextSection !== undefined &&
-        isOptionSettingsSection(nextSection);
-      if (optionsDirty && currentlyInOptions && !stayingInOptions) {
-        setPendingLeave({ kind: "nav", source: "options", view: nextView, section: nextSection, focusSearch });
-        return;
-      }
-      if (adminDirty && currentlyInAdmin) {
-        setPendingLeave({ kind: "nav", source: "admin", view: nextView, section: nextSection, focusSearch });
-        return;
-      }
-      performNavigation(nextView, nextSection);
-      if (focusSearch) {
-        setPendingSearchFocus(true);
-      }
-    },
-    [view, settingsSection, hasExplicitSettingsSection, currentlyInOptions, currentlyInAdmin, isReadOnly, optionsDirty, adminDirty, performNavigation],
-  );
-
-  const handleSelectSidebarView = useCallback(
-    (nextView: AppView) => {
-      if (nextView === "settings") {
-        requestNavigation("settings", layoutTier === "narrow" ? undefined : "general");
-        return;
-      }
-      requestNavigation(nextView);
-    },
-    [layoutTier, requestNavigation],
-  );
-
-  const applyProjectChange = useCallback(
-    (nextId: string) => {
-      setSelectedProjectId(nextId);
-      setSelectedCardId(null);
-      setNarrowColumnChoice(null);
-      setDialog(null);
-      setIssueRepo(null);
-      if (taskId !== null) {
-        closeTaskRoute();
-      }
-    },
-    [taskId],
-  );
-
-  const handleProjectChange = (nextId: string) => {
-    if (nextId === selectedProjectId) {
-      return;
-    }
-    if (optionsDirty && currentlyInOptions) {
-      setPendingLeave({ kind: "project", source: "options", projectId: nextId });
-      return;
-    }
-    applyProjectChange(nextId);
-  };
-
-  useEffect(() => {
-    setNarrowColumnChoice(null);
-  }, [query]);
-
-  useEffect(() => {
-    if (taskId === null || !board.data) {
-      return;
-    }
-    const target = board.data.tasks.find((card) => card.task_id === taskId);
-    if (target) {
-      setNarrowColumnChoice(target.state);
-    }
-  }, [taskId, board.data]);
-
-  const boardNow = useMemo(() => parseTimestamp(board.data?.observed_at) ?? new Date(), [board.data]);
-  const groupedCards = useMemo(() => cardsByState(board.data?.tasks ?? []), [board.data?.tasks]);
-  const displayedCols = useMemo(
-    () => (board.data ? displayedColumnStates(board.data, groupedCards) : []),
-    [board.data, groupedCards],
-  );
-  const activeNarrowColumn = useMemo(() => {
-    if (narrowColumnChoice && displayedCols.includes(narrowColumnChoice)) {
-      return narrowColumnChoice;
-    }
-    return defaultNarrowColumn(displayedCols, groupedCards);
-  }, [narrowColumnChoice, displayedCols, groupedCards]);
-
-  const visibleSelectedCardId = useMemo(() => {
-    if (selectedCardId === null || !board.data) {
-      return null;
-    }
-    if (layoutTier === "narrow") {
-      const activeCards = groupedCards.get(activeNarrowColumn) ?? [];
-      return activeCards.some((card) => card.task_id === selectedCardId) ? selectedCardId : null;
-    }
-    return displayedCols.some((state) => (groupedCards.get(state) ?? []).some((card) => card.task_id === selectedCardId))
-      ? selectedCardId
-      : null;
-  }, [selectedCardId, board.data, layoutTier, groupedCards, activeNarrowColumn, displayedCols]);
-
-  useEffect(() => {
-    if (selectedCardId !== null && board.data !== null && visibleSelectedCardId === null) {
-      setSelectedCardId(null);
-    }
-  }, [selectedCardId, board.data, visibleSelectedCardId]);
-
-  const { statusMap, attentionItems } = useMemo(() => {
-    const map = new Map<string, CardStatusInfo>();
-    const attention: AttentionItem[] = [];
-    for (const card of board.data?.tasks ?? []) {
-      const info = cardStatus(card, boardNow, language);
-      if (info) {
-        map.set(card.task_id, info);
-        if (info.needsAttention) {
-          attention.push({ card, status: info });
-        }
-      }
-    }
-    return { statusMap: map, attentionItems: attention };
-  }, [board.data?.tasks, boardNow, language]);
-
-  const executePendingLeave = useCallback(
-    (pending: PendingLeave) => {
-      if (pending.kind === "project") {
-        applyProjectChange(pending.projectId);
-        return;
-      }
-      if (pending.kind === "history") {
-        approvedHistoryIdxRef.current = pending.targetIdx;
-        window.history.go(pending.delta);
-        return;
-      }
-      if (pending.kind === "hash") {
-        const targetHash = pending.hash || "#/";
-        approvedHashRef.current = targetHash;
-        window.location.hash = targetHash;
-        return;
-      }
-      performNavigation(pending.view, pending.section);
-      if (pending.focusSearch) {
-        setPendingSearchFocus(true);
-      }
-    },
-    [applyProjectChange, performNavigation],
-  );
 
   const latest = useRef({ taskId, detail: detail.detail, cards: board.data?.tasks });
   useEffect(() => {
@@ -547,7 +310,7 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
 
   const focusBoardSearch = useCallback(() => {
     if (view !== "board") {
-      requestNavigation("board", undefined, true);
+      nav.requestNavigation("board", undefined, true);
       return;
     }
     if ((layoutTier === "narrow" || layoutTier === "medium") && taskId !== null) {
@@ -556,10 +319,10 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
       return;
     }
     searchInputRef.current?.focus();
-  }, [view, layoutTier, taskId, requestNavigation]);
+  }, [view, layoutTier, taskId, nav]);
 
   useShortcuts({
-    hasOpenModal: shortcutsOpen || dialog !== null || pendingLeave !== null || (sidebarCollapsed && drawerOpen),
+    hasOpenModal: shortcutsOpen || dialog !== null || nav.pendingLeave !== null || (sidebarCollapsed && drawerOpen),
     onBoard: view === "board",
     onNavigate: (direction) => {
       if (!board.data) {
@@ -600,12 +363,11 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
       if (taskId !== targetId) {
         navigateTask(targetId);
       }
-      menuRequestSeqRef.current += 1;
-      setOpenMenuRequest({ taskId: targetId, tick: menuRequestSeqRef.current });
+      requestOpenMenu(targetId);
     },
     onOpenIssues: () => {
       if (!isReadOnly) {
-        requestNavigation("issues");
+        nav.requestNavigation("issues");
       }
     },
     onOpenChat: () => {
@@ -614,7 +376,7 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
       }
     },
     onOpenOptions: () => {
-      requestNavigation("settings", "general");
+      nav.requestNavigation("settings", "general");
     },
     onToggleArchived: () => {
       setIncludeArchived((value) => !value);
@@ -638,10 +400,8 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
         setShortcutsOpen(false);
         return;
       }
-      if (pendingLeave !== null) {
-        if (!leaveBusy) {
-          setPendingLeave(null);
-        }
+      if (nav.pendingLeave !== null) {
+        nav.cancelLeave();
         return;
       }
       if (dialog !== null) {
@@ -657,24 +417,10 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
         return;
       }
       if (view !== "board") {
-        requestNavigation("board");
+        nav.requestNavigation("board");
       }
     },
   });
-
-  const boardCounts = useMemo(() => {
-    const tasks = board.data?.tasks ?? [];
-    let inProgress = 0;
-    let queued = 0;
-    for (const card of tasks) {
-      if (card.state === "working" || card.state === "review") {
-        inProgress += 1;
-      } else if ((card.state === "backlog" || card.state === "todo") && card.flow?.status === "active") {
-        queued += 1;
-      }
-    }
-    return { inProgress, queued };
-  }, [board.data?.tasks]);
 
   const boardMoreGroups = useMemo<readonly MenuGroup[]>(
     () => [
@@ -783,38 +529,6 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
     }
   }, [pendingSearchFocus, view, hideHeaderOnNarrowDetail]);
 
-  const focusBoardCard = (id: string): boolean => {
-    const found = Array.from(document.querySelectorAll<HTMLElement>(".board [data-task-id]")).find((el) => el.dataset.taskId === id);
-    if (!found) return false;
-    found.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-    found.focus();
-    return true;
-  };
-
-  useEffect(() => {
-    const prev = prevTaskIdRef.current;
-    prevTaskIdRef.current = taskId;
-    if (taskId === null) setOpenMenuRequest(null);
-    else if (prev !== taskId) {
-      setSelectedCardId(taskId);
-      setPendingFocusTaskId(null);
-    }
-    if (view !== "board" || pendingSearchFocus || prev === null || taskId !== null || focusBoardCard(prev)) return;
-    const card = board.data?.tasks.find((item) => item.task_id === prev);
-    if (card && displayedCols.includes(card.state)) {
-      if (layoutTier === "narrow" && activeNarrowColumn !== card.state) setNarrowColumnChoice(card.state);
-      setSelectedCardId(prev);
-      setPendingFocusTaskId(prev);
-    }
-  }, [view, taskId, pendingSearchFocus, board.data, displayedCols, layoutTier, activeNarrowColumn]);
-
-  useEffect(() => {
-    if (pendingFocusTaskId === null) return;
-    if (view !== "board" || taskId !== null || pendingSearchFocus || focusBoardCard(pendingFocusTaskId) || (board.data && !board.data.tasks.some((item) => item.task_id === pendingFocusTaskId))) {
-      setPendingFocusTaskId(null);
-    }
-  }, [pendingFocusTaskId, view, taskId, pendingSearchFocus, board.data, selectedCardId, activeNarrowColumn]);
-
   return (
     <div className="app">
       <Sidebar
@@ -823,10 +537,10 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
         open={sidebarCollapsed && drawerOpen}
         onClose={closeDrawer}
         view={view}
-        onSelectView={handleSelectSidebarView}
+        onSelectView={nav.handleSelectSidebarView}
         projects={projects}
         selectedProjectId={currentProject.id}
-        onSelectProject={handleProjectChange}
+        onSelectProject={nav.handleProjectChange}
         readOnly={isReadOnly}
         attentionCount={attentionItems.length}
         chatEnabled={capabilities.chat !== false}
@@ -841,26 +555,43 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
       <div ref={shellMainRef} className="shell-main">
         {!hideHeaderOnNarrowDetail && (
           <PageHeader
-            title={headerTitle} summary={headerSummary} showSidebarButton={sidebarCollapsed}
-            sidebarOpen={sidebarCollapsed && drawerOpen} sidebarId={sidebarId} sidebarButtonRef={sidebarButtonRef}
-            onOpenSidebar={() => setDrawerOpen(true)} showBackButton={showNarrowSettingsBack}
-            backLabel={t("web.settings_back")} onBack={() => requestNavigation("settings", undefined)}
+            title={headerTitle}
+            summary={headerSummary}
+            showSidebarButton={sidebarCollapsed}
+            sidebarOpen={sidebarCollapsed && drawerOpen}
+            sidebarId={sidebarId}
+            sidebarButtonRef={sidebarButtonRef}
+            onOpenSidebar={() => setDrawerOpen(true)}
+            showBackButton={showNarrowSettingsBack}
+            backLabel={t("web.settings_back")}
+            onBack={() => nav.requestNavigation("settings", undefined)}
             showSearch={view === "board" || (view === "issues" && !isReadOnly)}
             searchValue={view === "issues" ? issueSearch : search}
             searchLabel={view === "issues" ? t("web.issues_search_label") : t("web.search_label")}
             searchPlaceholder={view === "issues" ? t("web.issues_search_placeholder") : t("web.search_placeholder")}
-            searchRef={searchInputRef} onSearchChange={view === "issues" ? setIssueSearch : setSearch}
+            searchRef={searchInputRef}
+            onSearchChange={view === "issues" ? setIssueSearch : setSearch}
             moreGroups={view === "board" ? boardMoreGroups : view === "issues" ? issuesMoreGroups : undefined}
           />
         )}
 
         {hasBanners && (
           <div className="shell-banners">
-            {sessionLost && <div className="banner banner-error" role="alert">{t("web.session_lost")}</div>}
-            {isReadOnly && <div className="banner banner-info" role="status">{t("web.readonly_banner", project)}</div>}
+            {sessionLost && (
+              <div className="banner banner-error" role="alert">
+                {t("web.session_lost")}
+              </div>
+            )}
+            {isReadOnly && (
+              <div className="banner banner-info" role="status">
+                {t("web.readonly_banner", project)}
+              </div>
+            )}
             {view === "board" && warnings.length > 0 && (
               <ul className="banner banner-warning" aria-label={t("web.warnings_title")}>
-                {warnings.map((warning) => <li key={warning}>{warning}</li>)}
+                {warnings.map((warning) => (
+                  <li key={warning}>{warning}</li>
+                ))}
               </ul>
             )}
           </div>
@@ -873,31 +604,58 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
                 {board.error !== "" && (
                   <div className="state-box" role="alert">
                     <p>{t("web.board_error", board.error)}</p>
-                    <button type="button" className="button" onClick={() => void reloadBoard()}>{t("web.retry")}</button>
+                    <button type="button" className="button" onClick={() => void reloadBoard()}>
+                      {t("web.retry")}
+                    </button>
                   </div>
                 )}
                 {board.data === null && board.error === "" && <BoardSkeleton />}
                 {board.data !== null && (
                   <Board
-                    data={board.data} query={query} layoutTier={layoutTier} narrowColumn={activeNarrowColumn}
+                    data={board.data}
+                    query={query}
+                    layoutTier={layoutTier}
+                    narrowColumn={activeNarrowColumn}
                     onSelectNarrowColumn={(state) => {
                       setNarrowColumnChoice(state);
                       const colCards = groupedCards.get(state) ?? [];
                       setSelectedCardId(colCards.length > 0 ? colCards[0].task_id : null);
                     }}
-                    activeId={taskId} selectedId={visibleSelectedCardId} onSelect={setSelectedCardId}
-                    attentionItems={attentionItems} statuses={statusMap} now={boardNow} readOnly={isReadOnly}
-                    focusingTaskId={focusingTaskId} onFocusCard={(id) => void runFocus(id)} onViewCard={handleViewAttentionCard}
+                    activeId={taskId}
+                    selectedId={visibleSelectedCardId}
+                    onSelect={setSelectedCardId}
+                    attentionItems={attentionItems}
+                    statuses={statusMap}
+                    now={boardNow}
+                    readOnly={isReadOnly}
+                    focusingTaskId={focusingTaskId}
+                    onFocusCard={(id) => void runFocus(id)}
+                    onViewCard={handleViewAttentionCard}
                   />
                 )}
               </section>
               {taskId !== null && (
                 <TaskDetailPanel
-                  api={api} project={project} taskId={taskId} detail={detail.detail} loading={detail.loading}
-                  error={detail.error} tick={tick} now={boardNow} layoutTier={layoutTier} capabilities={capabilities}
-                  busyAction={busyAction} readOnly={isReadOnly} openMenuRequest={openMenuRequest} onAction={onAction}
-                  onCopyTaskId={copyTaskId} onCopyCommand={copyCommand} onOpenTask={handleViewAttentionCard}
-                  onFocusSearch={focusBoardSearch} onRetry={() => setTick((value) => value + 1)} onClose={closeTaskRoute}
+                  api={api}
+                  project={project}
+                  taskId={taskId}
+                  detail={detail.detail}
+                  loading={detail.loading}
+                  error={detail.error}
+                  tick={tick}
+                  now={boardNow}
+                  layoutTier={layoutTier}
+                  capabilities={capabilities}
+                  busyAction={busyAction}
+                  readOnly={isReadOnly}
+                  openMenuRequest={openMenuRequest}
+                  onAction={onAction}
+                  onCopyTaskId={copyTaskId}
+                  onCopyCommand={copyCommand}
+                  onOpenTask={handleViewAttentionCard}
+                  onFocusSearch={focusBoardSearch}
+                  onRetry={() => setTick((value) => value + 1)}
+                  onClose={closeTaskRoute}
                 />
               )}
             </div>
@@ -905,20 +663,35 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
 
           {view === "issues" && (
             <IssuesView
-              api={api} project={project} readOnly={isReadOnly} search={issueSearch} refreshTick={viewRefreshTick}
-              onRepoChange={setIssueRepo} onToast={setToast} onBoardChanged={refreshAll}
+              api={api}
+              project={project}
+              readOnly={isReadOnly}
+              search={issueSearch}
+              refreshTick={viewRefreshTick}
+              onRepoChange={setIssueRepo}
+              onToast={setToast}
+              onBoardChanged={refreshAll}
             />
           )}
 
           {view === "settings" && (
             <SettingsView
-              api={api} project={project} readOnly={isReadOnly} refreshTick={viewRefreshTick}
-              discardTick={optionsDiscardTick} adminDiscardTick={adminDiscardTick} section={settingsSection}
+              api={api}
+              project={project}
+              readOnly={isReadOnly}
+              refreshTick={viewRefreshTick}
+              discardTick={nav.optionsDiscardTick}
+              adminDiscardTick={nav.adminDiscardTick}
+              section={settingsSection}
               showSectionDetailOnNarrow={hasExplicitSettingsSection}
-              onSelectSection={(nextSection) => requestNavigation("settings", nextSection)}
-              onShowShortcuts={() => setShortcutsOpen(true)} optionsControllerRef={optionsControllerRef}
-              onDirtyChange={setOptionsDirty} onAdminDirtyChange={setAdminDirty} onToast={setToast}
-              theme={theme} onTheme={onTheme}
+              onSelectSection={(nextSection) => nav.requestNavigation("settings", nextSection)}
+              onShowShortcuts={() => setShortcutsOpen(true)}
+              optionsControllerRef={nav.optionsControllerRef}
+              onDirtyChange={nav.setOptionsDirty}
+              onAdminDirtyChange={nav.setAdminDirty}
+              onToast={setToast}
+              theme={theme}
+              onTheme={onTheme}
               language={meta.language}
               languages={meta.supported_languages}
               onLanguage={(next) => void changeLanguage(next)}
@@ -929,49 +702,23 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
 
       <Toast toast={toast} onDismiss={() => setToast(null)} />
       {shortcutsOpen && <ShortcutsModal onClose={() => setShortcutsOpen(false)} />}
-      {pendingLeave !== null && pendingLeave.source === "options" && (
+      {nav.pendingLeave !== null && nav.pendingLeave.source === "options" && (
         <UnsavedChangesDialog
-          busy={leaveBusy}
-          onSave={async () => {
-            const next = pendingLeave;
-            setLeaveBusy(true);
-            const ok = (await optionsControllerRef.current?.save()) ?? false;
-            setLeaveBusy(false);
-            setPendingLeave(null);
-            if (ok) {
-              guardRef.current = { ...guardRef.current, source: null };
-              setOptionsDirty(false);
-              executePendingLeave(next);
-            }
-          }}
-          onDiscard={() => {
-            const next = pendingLeave;
-            setPendingLeave(null);
-            guardRef.current = { ...guardRef.current, source: null };
-            setOptionsDirty(false);
-            setOptionsDiscardTick((value) => value + 1);
-            optionsControllerRef.current?.discard();
-            executePendingLeave(next);
-          }}
-          onKeepEditing={() => setPendingLeave(null)}
+          busy={nav.leaveBusy}
+          onSave={nav.saveOptionsAndLeave}
+          onDiscard={nav.discardOptionsAndLeave}
+          onKeepEditing={nav.cancelLeave}
         />
       )}
-      {pendingLeave !== null && pendingLeave.source === "admin" && (
+      {nav.pendingLeave !== null && nav.pendingLeave.source === "admin" && (
         <AlertDialog
           title={t("web.admin_unsaved_title")}
           description={t("web.admin_unsaved_body")}
           confirmLabel={t("web.opt_unsaved_discard")}
           cancelLabel={t("web.opt_unsaved_keep")}
           danger
-          onClose={() => setPendingLeave(null)}
-          onConfirm={() => {
-            const next = pendingLeave;
-            setPendingLeave(null);
-            guardRef.current = { ...guardRef.current, source: null };
-            setAdminDirty(false);
-            setAdminDiscardTick((value) => value + 1);
-            executePendingLeave(next);
-          }}
+          onClose={nav.cancelLeave}
+          onConfirm={nav.discardAdminAndLeave}
         />
       )}
       <ActionLayer ctx={ctx} dialog={dialog} onClose={() => setDialog(null)} />
