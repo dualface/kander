@@ -13,7 +13,10 @@ import (
 	"github.com/dualface/kander/v2/internal/board"
 )
 
-const serviceGroup = "00000000-service-group"
+const (
+	serviceGroup      = "00000000-service-group"
+	pinnedReaderSlots = 16
+)
 
 func (p *project) readTx(ctx context.Context, fn func(*board.ReadTx) error) error {
 	if ctx == nil {
@@ -28,6 +31,52 @@ func (p *project) readTx(ctx context.Context, fn func(*board.ReadTx) error) erro
 		return p.store.Read(ctx, func(r *board.ReadTx) error { hook(ctx); return fn(r) })
 	}
 	return p.store.Read(ctx, fn)
+}
+
+func (p *project) readPinnedTx(ctx context.Context, onPinned func() error, fn func(*board.ReadTx) error) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if p.pinnedSlots != nil {
+		select {
+		case p.pinnedSlots <- struct{}{}:
+			defer func() { <-p.pinnedSlots }()
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	if err := p.lockBoard(); err != nil {
+		return err
+	}
+	if p.outboxPending && p.store != nil {
+		p.drainOutbox()
+	}
+	unlocked := false
+	unlock := func() {
+		if !unlocked {
+			unlocked = true
+			p.mu.Unlock()
+		}
+	}
+	defer unlock()
+	p.storeMu.RLock()
+	defer p.storeMu.RUnlock()
+	if p.store == nil {
+		return apiError(api.CodeNotReady, "project "+p.currentName()+" store is not open")
+	}
+	return p.store.ReadPinned(ctx, func() error {
+		var err error
+		if onPinned != nil {
+			err = onPinned()
+		}
+		unlock()
+		return err
+	}, func(r *board.ReadTx) error {
+		if hook := p.readTxHook; hook != nil {
+			hook(ctx)
+		}
+		return fn(r)
+	})
 }
 
 func (p *project) writeTx(ctx context.Context, fn func(*board.Tx) error) error {

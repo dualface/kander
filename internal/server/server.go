@@ -555,7 +555,7 @@ func (s *Server) openProject(info api.Project, dir string, bindingRevision, rena
 		return nil, err
 	}
 	info.BoardPath = projectBoardPathForDir(s.data, dir)
-	p := &project{server: s, info: info, dir: dir, root: root, dbPath: info.BoardPath, bindingRevision: bindingRevision, renameRevision: renameRevision, releaseRemarks: s.routeBoardRemarks(info.BoardPath)}
+	p := &project{server: s, info: info, dir: dir, root: root, dbPath: info.BoardPath, bindingRevision: bindingRevision, renameRevision: renameRevision, releaseRemarks: s.routeBoardRemarks(info.BoardPath), pinnedSlots: make(chan struct{}, pinnedReaderSlots)}
 	p.setName(info.Name)
 	p.committedBindingRev.Store(bindingRevision)
 	p.committedRenameRev.Store(renameRevision)
