@@ -7,7 +7,8 @@ import (
 
 type batchError struct {
 	error
-	BatchID string
+	BatchID    string
+	PlanTarget string
 }
 
 func (e *batchError) Unwrap() error { return e.error }

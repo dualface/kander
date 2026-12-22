@@ -239,3 +239,50 @@ func TestCheckListsWarningsAndErrorsTogether(t *testing.T) {
 	testassert.False(t, !strings.Contains(joined, damaged) || !strings.Contains(joined, "report.md: hash mismatch") || strings.Contains(joined, "plan target"), "%s", joined)
 	testassert.Contains(t, c.output, warningCountLine(1))
 }
+
+func TestCheckReportsDamageOfTheRunThatHasATargetMismatch(t *testing.T) {
+	t.Parallel()
+	finding := ReviewFinding{ID: "PMQA-01", Tier: "medium", Text: "finding", Evidence: "a.go:1"}
+	for _, c := range []struct {
+		name, want string
+		schema     int
+		damage     func(t *testing.T, root, card, run string)
+	}{
+		{"card copy", "report.md: hash mismatch", 0, func(t *testing.T, _, card, run string) {
+			boardWritePath(t, card+"/reviews/"+run+"/report.md", "tampered\n")
+		}},
+		{"stored original", "report.md: hash mismatch", 0, func(t *testing.T, root, _, run string) {
+			boardWritePath(t, reviewPath(root, "runs/"+run+"/originals/report.md"), "tampered\n")
+		}},
+		{"unknown commit", "target outside batch", 0, func(t *testing.T, root, _, run string) {
+			path := reviewPath(root, reviewRunName(run))
+			boardWritePath(t, path, strings.ReplaceAll(boardReadPath(t, path), sha("b"), sha("d")))
+		}},
+		{"sidecar", "sidecar schema", 0, func(t *testing.T, root, _, run string) {
+			boardWritePath(t, reviewPath(root, "runs/"+run+"/sidecar.json"), "tampered\n")
+		}},
+		{"interpretation", interpretationName("mismatched-run"), FindingsSchemaReceiver, func(t *testing.T, root, _, run string) {
+			boardWritePath(t, reviewPath(root, interpretationName(run)), "tampered\n")
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			root, id, _ := seedGateBoard(t, "mismatched", archiveRequirements())
+			input := archiveInput([]string{id}, "mismatched-run", "PMQA")
+			input.FindingsSchema = c.schema
+			run := gateRun(t, root, input, ReviewFindings{Findings: []ReviewFinding{finding}, NonBlocking: []ReviewFinding{}})
+			assignGate(t, root, run, map[string][]string{finding.ID: {id}})
+			driftBatchTarget(t, root, "batch", sha("c"))
+			moveGateCard(t, root, id, "done")
+			clean := checkWithWarnings(t, root, nil)
+			testassert.False(t, clean.code != 0 || len(clean.warnings) != 1 || len(clean.diagnostics) != 0, "before the damage: %d %v %v", clean.code, clean.warnings, clean.diagnostics)
+
+			c.damage(t, root, boardCardPath(root, "done", id), run.RunID)
+			got := checkWithWarnings(t, root, nil)
+			testassert.Eq(t, got.code, 1)
+			testassert.DeepEq(t, got.warnings, clean.warnings)
+			joined := strings.Join(got.diagnostics, "\n")
+			testassert.False(t, !strings.Contains(joined, id) || !strings.Contains(joined, c.want) || strings.Contains(joined, "plan target"), "%s", joined)
+		})
+	}
+}

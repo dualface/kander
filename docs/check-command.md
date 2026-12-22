@@ -30,7 +30,7 @@ A structural or review evidence problem is an error, with one exception. A revie
 
 Each checked card and mismatched batch gives one warning, which starts with the ID of the checked card. Every other problem of a finished card stays an error, so `kander check --all` still reports damaged evidence through its exit code. This differs from an import, which accepts any problem of finished cards as a warning (see [Distributed server](distributed-server.md)). The completion gate, `kander review progress` and `kander next` treat every target mismatch as an error.
 
-The review gate of a card stops at its first problem. A card with a target mismatch can have further problems that the check does not list.
+A target mismatch does not end the check of a review run: its originals, card copies, predecessors, sidecar and findings are still verified, and damage there is an error next to the warning. A run that reviewed the plan target of such a batch counts as part of the batch. The review gate of a card, which reads dispositions and closures, still stops at its first problem. A card with a target mismatch can therefore have a problem in those records that the check does not list.
 
 Warnings never change the exit code. The server returns them in the optional `warnings` field of the check result, and the structural report in `output` gets a line with their number. The client prints each one on stderr as `warning: ...`; with `--json` each one is a notice with the code `check_warning`, and errors keep the code `check_diagnostic`. An older client shows only the number.
 

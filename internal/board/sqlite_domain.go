@@ -305,7 +305,11 @@ func (r *ReadTx) collectBoardProblemsSQLite(taskIDs []string, includeAll, import
 	slices.Sort(reviewTasks)
 	tx := r.boardReadTx().reviewReadView()
 	tx.reviewReads.verified = make(map[checkedPublication]bool)
+	if !importHistory {
+		tx.reviewReads.mismatches = make(map[string]*batchError)
+	}
 	reviewProblems, reviewErr := tx.checkReviewEvidenceSQLite(reviewTasks)
+	tx.reviewReads.mismatches = nil
 	if reviewErr != nil {
 		allProblems = append(allProblems, Problem{Path: "", Message: reviewErr.Error()})
 	}
@@ -449,7 +453,11 @@ func (tx *Transaction) checkReviewEvidenceSQLite(ids []string) (problems []Probl
 			if slices.Contains(run.SkippedMembers, id) {
 				continue
 			}
-			if e = checkRunStructure(tx, run, runs); e != nil {
+			e = checkRunStructure(tx, run, runs)
+			if mismatch := tx.deferredTargetMismatch(run.BatchID); mismatch != nil {
+				add(id, fmt.Errorf("%s: %w", runID, mismatch))
+			}
+			if e != nil {
 				add(id, e)
 				continue
 			}
