@@ -12,7 +12,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { Icon, type IconName } from "./Icon";
-import { computeFloatingPosition, isComposingKey, isTopOverlay, popOverlay, pushOverlay, type FloatingPosition } from "./overlay";
+import { computeFloatingPosition, isComposingKey, isEditableElement, isTopOverlay, popOverlay, pushOverlay, type FloatingPosition } from "./overlay";
 
 export interface MenuItem {
   id: string;
@@ -203,6 +203,10 @@ export function Menu({
         return;
       }
       if (menuRef.current?.contains(target) || triggerRef.current?.contains(target)) {
+        return;
+      }
+      if (isEditableElement(target)) {
+        closeMenu(false);
         return;
       }
       event.preventDefault();

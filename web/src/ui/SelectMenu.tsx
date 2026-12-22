@@ -10,7 +10,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { Icon } from "./Icon";
-import { computeFloatingPosition, isComposingKey, isTopOverlay, popOverlay, pushOverlay, type FloatingPosition } from "./overlay";
+import { computeFloatingPosition, isComposingKey, isEditableElement, isTopOverlay, popOverlay, pushOverlay, type FloatingPosition } from "./overlay";
 
 export interface SelectOption {
   value: string;
@@ -203,6 +203,10 @@ export function SelectMenu(props: SelectMenuProps) {
         return;
       }
       if (popupRef.current?.contains(target) || triggerRef.current?.contains(target)) {
+        return;
+      }
+      if (isEditableElement(target)) {
+        closeMenu(false);
         return;
       }
       event.preventDefault();

@@ -82,6 +82,13 @@ export interface FloatingPosition {
   placement: "bottom" | "top";
 }
 
+export function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) {
+    return false;
+  }
+  return Boolean(target.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"]'));
+}
+
 export function computeFloatingPosition(
   anchor: DOMRect,
   popupWidth: number,
@@ -93,12 +100,13 @@ export function computeFloatingPosition(
   const margin = readSpaceToken("--space-8", 8);
   const gap = readSpaceToken("--space-6", 6);
   const maxWidth = Math.max(120, viewportWidth - margin * 2);
+  const maxViewportHeight = Math.max(80, viewportHeight - margin * 2);
   const clampedWidth = Math.min(popupWidth, maxWidth);
-  const spaceBelow = Math.max(0, viewportHeight - anchor.bottom - gap - margin);
-  const spaceAbove = Math.max(0, anchor.top - gap - margin);
+  const spaceBelow = Math.max(0, Math.min(maxViewportHeight, viewportHeight - anchor.bottom - gap - margin));
+  const spaceAbove = Math.max(0, Math.min(maxViewportHeight, anchor.top - gap - margin));
 
   const placement: "bottom" | "top" = popupHeight <= spaceBelow || spaceBelow >= spaceAbove ? "bottom" : "top";
-  const maxHeight = Math.max(80, placement === "bottom" ? spaceBelow : spaceAbove);
+  const maxHeight = Math.min(maxViewportHeight, Math.max(80, placement === "bottom" ? spaceBelow : spaceAbove));
   const effectiveHeight = Math.min(popupHeight, maxHeight);
 
   let top = placement === "bottom" ? anchor.bottom + gap : anchor.top - gap - effectiveHeight;

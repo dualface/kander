@@ -271,11 +271,18 @@ describe("move actions", () => {
     await userEvent.click(within(screen.getByRole("listbox", { name: "Archive result" })).getByRole("option", { name: "Duplicate" }));
     await userEvent.click(within(box).getByRole("combobox", { name: "Archive result" }));
     await userEvent.click(within(screen.getByRole("listbox", { name: "Archive result" })).getByRole("option", { name: "Will not fix" }));
-    await userEvent.type(within(box).getByLabelText("Reason"), "r");
+    await userEvent.keyboard("{ArrowDown}");
+    expect(screen.getByRole("listbox", { name: "Archive result" })).toBeInTheDocument();
+    const reasonBox = within(box).getByLabelText("Reason");
+    await userEvent.click(reasonBox);
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(reasonBox).toHaveFocus();
+    await userEvent.type(reasonBox, "ship");
+    expect(reasonBox).toHaveValue("ship");
     await userEvent.type(within(box).getByLabelText("Decision reference"), "d");
     await userEvent.click(within(box).getByRole("button", { name: "Archive task" }));
     await waitFor(() => expect(server.callsTo("POST", `${TASK_URL}/move`)).toHaveLength(1));
-    expect(server.callsTo("POST", `${TASK_URL}/move`)[0].body).toEqual({ action: "archive", expected_revision: ALPHA.revision, result: "wontfix", reason: "r", decision: "d" });
+    expect(server.callsTo("POST", `${TASK_URL}/move`)[0].body).toEqual({ action: "archive", expected_revision: ALPHA.revision, result: "wontfix", reason: "ship", decision: "d" });
   });
 
   it("trashes with reason and decision, without a result or the archive warning", async () => {

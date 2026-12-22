@@ -126,6 +126,13 @@ describe("Menu", () => {
       expect(top).toBeGreaterThanOrEqual(8);
       expect(top + maxHeight).toBeLessThanOrEqual(760 - 6 + 1);
       expect(top + maxHeight).toBeLessThanOrEqual(844 - 8);
+
+      anchorTop = 950;
+      fireEvent.scroll(window);
+      const offTop = Number.parseFloat(menu.style.top);
+      const offMaxHeight = Number.parseFloat(menu.style.maxHeight);
+      expect(offTop).toBeGreaterThanOrEqual(8);
+      expect(offTop + offMaxHeight).toBeLessThanOrEqual(844 - 8);
     } finally {
       Object.defineProperty(window, "innerWidth", { value: origW, configurable: true });
       Object.defineProperty(window, "innerHeight", { value: origH, configurable: true });
@@ -317,6 +324,13 @@ describe("SelectMenu", () => {
       expect(top).toBeGreaterThanOrEqual(8);
       expect(top + maxHeight).toBeLessThanOrEqual(760 - 6 + 1);
       expect(top + maxHeight).toBeLessThanOrEqual(844 - 8);
+
+      anchorTop = 950;
+      fireEvent.scroll(window);
+      const offTop = Number.parseFloat(popup.style.top);
+      const offMaxHeight = Number.parseFloat(popup.style.maxHeight);
+      expect(offTop).toBeGreaterThanOrEqual(8);
+      expect(offTop + offMaxHeight).toBeLessThanOrEqual(844 - 8);
     } finally {
       Object.defineProperty(window, "innerWidth", { value: origW, configurable: true });
       Object.defineProperty(window, "innerHeight", { value: origH, configurable: true });
