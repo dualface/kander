@@ -1,6 +1,7 @@
 package review
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -100,17 +101,6 @@ func executeReviewDispose(ctx context.Context, session *remote.Session, runID st
 	if !withFile && len(ledger.Findings.Items()) > 0 {
 		return result, command.Usage("review.dispose_file_required", runID, strings.Join(ledger.Undisposed(taskID), ", "))
 	}
-	if ledger.Unverified {
-		view, _, err := remote.CardBatchView(ctx, session.Project, task, run.BatchID)
-		if err != nil {
-			return result, err
-		}
-		for _, other := range view.Runs {
-			if other.Findings != nil && other.Assignment == nil {
-				return result, newGate(2, "review.dispose_history_unreadable", runID, other.Run.RunID)
-			}
-		}
-	}
 	author := strings.TrimSpace(board.MetadataFrom(task.Text, board.FieldOwner))
 	assignment := board.ReviewAssignment{RunID: runID, BatchID: run.BatchID, Author: author, Basis: remote.DisposeAssignmentBasis, Items: map[string][]string{}, Owners: map[string]string{taskID: author}}
 	for _, finding := range ledger.Findings.Items() {
@@ -134,15 +124,6 @@ func executeReviewDispose(ctx context.Context, session *remote.Session, runID st
 		}
 		result.Assigned = true
 		result.CardRevision++
-		if len(records) == 0 {
-			current, err := session.Project.Show(ctx, taskID)
-			if err != nil {
-				return result, disposeStopped(result, err)
-			}
-			if current.Revision != result.CardRevision {
-				return result, disposeStopped(result, command.Coded("board.transaction_conflict", errors.New(config.Text("board.transaction_conflict", taskID))))
-			}
-		}
 	}
 	for _, record := range records {
 		if record == nil {
@@ -150,15 +131,51 @@ func executeReviewDispose(ctx context.Context, session *remote.Session, runID st
 			result.Unwritten = result.Unwritten[1:]
 			continue
 		}
-		payload := map[string]any{"disposition": *record, "expected_revision": result.CardRevision}
-		if _, err := sendEvidenceAction(ctx, session, "disposition", payload, []string{taskID}); err != nil {
+		written, err := submitDisposition(ctx, session, *record, result.CardRevision)
+		if err != nil {
 			return result, disposeStopped(result, err)
 		}
-		result.CardRevision++
-		result.Written = append(result.Written, record.FindingID)
+		if written {
+			result.CardRevision++
+			result.Written = append(result.Written, record.FindingID)
+		} else {
+			result.Skipped = append(result.Skipped, record.FindingID)
+		}
 		result.Unwritten = result.Unwritten[1:]
 	}
+	if len(result.Written) == 0 {
+		current, err := session.Project.Show(ctx, taskID)
+		if err != nil {
+			return result, disposeStopped(result, err)
+		}
+		if current.Revision != result.CardRevision {
+			return result, disposeStopped(result, command.Coded("board.transaction_conflict", errors.New(config.Text("board.transaction_conflict", taskID))))
+		}
+	}
 	return result, nil
+}
+
+func submitDisposition(ctx context.Context, session *remote.Session, record board.ReviewDisposition, revision uint64) (written bool, err error) {
+	send := func() error {
+		_, err := sendEvidenceAction(ctx, session, "disposition", map[string]any{"disposition": record, "expected_revision": revision}, []string{record.TaskID})
+		return err
+	}
+	refused := send()
+	if refused == nil {
+		return true, nil
+	}
+	last, found, err := remote.RefusedPredecessor(ctx, session.Project, record, refused)
+	if err != nil {
+		return false, err
+	}
+	if !found {
+		return false, refused
+	}
+	if reflect.DeepEqual(judgmentOf(last), judgmentOf(record)) {
+		return false, nil
+	}
+	record.PreviousRecordID = last.RecordID
+	return true, send()
 }
 
 func draftDispositions(items []disposeItem, problems []string, run board.ReviewRun, taskID, author string, revision uint64, assignment board.ReviewAssignment, ledger remote.ReviewRunLedger) ([]*board.ReviewDisposition, error) {
@@ -189,8 +206,11 @@ func draftDispositions(items []disposeItem, problems []string, run board.ReviewR
 			Status: item.Status, Ground: item.Ground, Basis: item.Basis, FixCommit: item.FixCommit,
 			Mechanical: item.Mechanical, Verification: item.Verification, Waiver: item.Waiver,
 		}
-		if err := board.ValidateDispositionDraft(record, run, findings[at], assignment, latest.RecordID); err != nil {
+		invalid := board.DispositionDraftProblems(record, run, findings[at], assignment, latest.RecordID)
+		for _, err := range invalid {
 			problems = append(problems, config.Text("review.dispose_invalid_item", i, item.FindingID, err.Error()))
+		}
+		if len(invalid) > 0 {
 			continue
 		}
 		record.SubmittedRevision = 0
@@ -210,39 +230,47 @@ func readDisposeItems(path string) (items []disposeItem, problems []string, err 
 	if raw == nil {
 		return nil, nil, newGate(2, "review.dispose_not_array")
 	}
-	known := map[string]bool{}
-	shape := reflect.TypeFor[disposeItem]()
-	for i := range shape.NumField() {
-		name, _, _ := strings.Cut(shape.Field(i).Tag.Get("json"), ",")
-		known[name] = true
-	}
 	for i, data := range raw {
-		var fields map[string]json.RawMessage
-		if err := json.Unmarshal(data, &fields); err != nil || fields == nil {
-			problems = append(problems, config.Text("review.dispose_item_not_object", i))
-			items = append(items, disposeItem{})
-			continue
+		var id struct {
+			FindingID any `json:"finding_id"`
 		}
-		var id string
-		_ = json.Unmarshal(fields["finding_id"], &id)
-		for _, name := range slices.Sorted(maps.Keys(fields)) {
-			if !known[name] {
-				problems = append(problems, config.Text("review.dispose_unknown_field", i, id, name))
-				delete(fields, name)
-			}
-		}
-		clean, err := json.Marshal(fields)
-		if err != nil {
-			return nil, nil, err
-		}
+		_ = json.Unmarshal(data, &id)
+		name, _ := id.FindingID.(string)
 		var item disposeItem
-		if err := board.DecodeReviewJSON(clean, &item); err != nil {
-			problems = append(problems, config.Text("review.dispose_invalid_item", i, id, err.Error()))
-			item = disposeItem{FindingID: id}
-		}
+		decodeFields(data, reflect.ValueOf(&item).Elem(), "", func(field, reason string) {
+			problems = append(problems, config.Text("review.dispose_invalid_field", i, name, field, reason))
+		})
 		items = append(items, item)
 	}
 	return items, problems, nil
+}
+
+func decodeFields(data json.RawMessage, target reflect.Value, prefix string, report func(field, reason string)) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil || fields == nil {
+		report(cmp.Or(strings.TrimSuffix(prefix, "."), "-"), config.Text("review.dispose_not_object"))
+		return
+	}
+	for i := range target.NumField() {
+		name, _, _ := strings.Cut(target.Type().Field(i).Tag.Get("json"), ",")
+		value, present := fields[name]
+		delete(fields, name)
+		if !present || string(value) == "null" {
+			continue
+		}
+		field := target.Field(i)
+		if field.Kind() == reflect.Pointer {
+			field.Set(reflect.New(field.Type().Elem()))
+			decodeFields(value, field.Elem(), prefix+name+".", report)
+			continue
+		}
+		if err := json.Unmarshal(value, field.Addr().Interface()); err != nil {
+			report(prefix+name, config.Text("review.dispose_not_string"))
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(fields)) {
+		report(prefix+name, config.Text("review.dispose_unknown_field"))
+	}
 }
 
 func judgmentOf(d board.ReviewDisposition) disposeItem {

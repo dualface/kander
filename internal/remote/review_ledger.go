@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,6 +15,8 @@ import (
 )
 
 const DisposeAssignmentBasis = "single-card batch"
+
+var reviewIDWord = regexp.MustCompile(`[a-z0-9][a-z0-9-]*`)
 
 type ReviewRunLedger struct {
 	Findings   board.ReviewFindings
@@ -114,6 +117,29 @@ func readCardRunLedger(ctx context.Context, project ProjectService, taskID strin
 		}
 	}
 	return ledger, nil
+}
+
+func RefusedPredecessor(ctx context.Context, project ProjectService, refused board.ReviewDisposition, cause error) (last board.ReviewDisposition, found bool, err error) {
+	_, detail, matched := strings.Cut(cause.Error(), "disposition predecessor CAS conflict")
+	if !matched {
+		return last, false, nil
+	}
+	tried := map[string]bool{refused.PreviousRecordID: true, refused.RecordID: true}
+	for _, id := range reviewIDWord.FindAllString(detail, -1) {
+		if tried[id] {
+			continue
+		}
+		tried[id] = true
+		var record board.ReviewDisposition
+		found, err := readCardJSON(ctx, project, refused.TaskID, "reviews/"+refused.RunID+"/dispositions/"+id+".json", &record)
+		if err != nil {
+			return last, false, err
+		}
+		if found && record.FindingID == refused.FindingID && record.TaskID == refused.TaskID {
+			return record, true, nil
+		}
+	}
+	return last, false, nil
 }
 
 func CardBatchView(ctx context.Context, project ProjectService, task api.Task, batchID string) (view board.ReviewBatchView, undisposed bool, err error) {

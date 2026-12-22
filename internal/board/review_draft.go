@@ -8,15 +8,27 @@ func TaskCycle(taskID, text string) string {
 	return planCycle(Snapshot{Entry: Entry{TaskID: taskID}, Text: text})
 }
 
-func ValidateDispositionDraft(d ReviewDisposition, run ReviewRun, item ReviewFinding, a ReviewAssignment, last string) error {
+func DispositionDraftProblems(d ReviewDisposition, run ReviewRun, item ReviewFinding, a ReviewAssignment, last string) []error {
+	pair := pairState(a, d.FindingID, d.TaskID, last != "")
+	event := func(gate, security bool) reviewdisposition.Event {
+		return recordEvent(d, gate, security, reviewdisposition.DupNone, chainRef(d.PreviousRecordID, last))
+	}
+	problems := judgmentProblems(d, mustFix(item.Tier), securityReviewRole(run.Role), func(status reviewdisposition.Status, gate, security bool) bool {
+		return submitAllowed(pair, event(gate, security), status)
+	})
+	if err := newWaiverShape(d.Waiver); err != nil {
+		problems = append(problems, err)
+	}
+	if len(problems) > 0 {
+		return problems
+	}
 	if err := validateDisposition(d, run, item, a); err != nil {
-		return err
+		return []error{err}
 	}
-	event := recordEvent(d, mustFix(item.Tier), securityReviewRole(run.Role), reviewdisposition.DupNone, chainRef(d.PreviousRecordID, last))
-	if _, ok := stepPair(pairState(a, d.FindingID, d.TaskID, last != ""), event); !ok {
-		return dispositionRefusal(d, last)
+	if _, ok := stepPair(pair, event(mustFix(item.Tier), securityReviewRole(run.Role))); !ok {
+		return []error{dispositionRefusal(d, last)}
 	}
-	return newWaiverShape(d.Waiver)
+	return nil
 }
 
 func newWaiverShape(w *ReviewWaiver) error {

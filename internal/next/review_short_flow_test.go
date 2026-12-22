@@ -304,7 +304,7 @@ func TestDisposeRefusesTheWholeFileAndListsEveryProblem(t *testing.T) {
 	testkit.WriteFile(t, file, `[{"finding_id":"PMQA-02","status":"deferred","basis":"wording"},{"finding_id":"PMQA-02","status":"deferred","basis":"again"},{"finding_id":"PMQA-09","status":"deferred","basis":"x","author":"codex"},{"finding_id":"PMQA-01","status":"fixed","basis":"no commit"}]`)
 	code, _, stderr := runEmitted(t, pickCommand(t, flow.next(t, "fix-round"), "kander review dispose"), "<absolute-dispositions.json>", file)
 	testassert.Eq(t, code, 2, stderr)
-	for _, want := range []string{"nothing was written; 4 item", "item 2 (PMQA-09): unknown field author", "item 1: finding PMQA-02", "no finding PMQA-09", "item 3 (PMQA-01)"} {
+	for _, want := range []string{"nothing was written; 5 problem", "item 2 (PMQA-09): author: unknown field", "item 1: finding PMQA-02", "no finding PMQA-09", "item 3 (PMQA-01)"} {
 		testassert.Contains(t, stderr, want)
 	}
 	testassert.Eq(t, flow.revision(t), before)
@@ -335,6 +335,41 @@ func TestDisposeOfAnEmptyRunStopsOnAnotherWriter(t *testing.T) {
 	testassert.Contains(t, stderr, "board.transaction_conflict")
 	testassert.Contains(t, stderr, "written: -")
 	flow.run(t, dispose)
+
+	before = flow.revision(t)
+	*flow.before = func(r *http.Request) {
+		if r.Method != http.MethodGet || !strings.HasSuffix(r.URL.Path, "/view") {
+			return
+		}
+		*flow.before = nil
+		_, err := flow.project.PutDocument(t.Context(), client.NewKey(), flow.taskID, api.Document{Path: "plan.md", Text: "A later writer.\n", ExpectedRevision: before}, flow.claim)
+		testassert.CheckNoErr(t, err)
+	}
+	code, _, stderr = runEmitted(t, dispose)
+	testassert.Eq(t, code, 2, stderr)
+	testassert.Contains(t, stderr, "board.transaction_conflict")
+	testassert.Contains(t, stderr, "written: -")
+}
+
+func TestDisposeListsEveryProblemOfOneItem(t *testing.T) {
+	flow := newShortFlow(t, "short-item")
+	flow.firstReview(t, findingsReport(twoFindings))
+	before := flow.revision(t)
+	dispose := pickCommand(t, flow.next(t, "fix-round"), "kander review dispose")
+	for content, wants := range map[string][]string{
+		`[{"finding_id":"PMQA-01","status":12,"basis":"checked","verification":34}]`:                                 {"(PMQA-01): status: must be a string", "(PMQA-01): verification: must be a string"},
+		`[{"finding_id":"PMQA-01","status":"fixed"},7]`:                                                              {"basis is required", "requires fix_commit", "requires verification", "item 1 (): -: must be a JSON object"},
+		`[{"finding_id":"PMQA-02","status":"waived","basis":"x","waiver":{"policy":1,"decision":false,"extra":""}}]`: {"waiver.policy: must be a string", "waiver.decision: must be a string", "waiver.extra: unknown field"},
+	} {
+		file := filepath.Join(t.TempDir(), "dispositions.json")
+		testkit.WriteFile(t, file, content)
+		code, _, stderr := runEmitted(t, dispose, "<absolute-dispositions.json>", file)
+		testassert.Eq(t, code, 2, stderr)
+		for _, want := range wants {
+			testassert.Contains(t, stderr, want)
+		}
+	}
+	testassert.Eq(t, flow.revision(t), before)
 }
 
 func TestAdvanceReasonRefusesCommitsOfTheLocalTarget(t *testing.T) {
@@ -406,13 +441,14 @@ func TestRecordsOfTheJSONCommandsAreNotReportedAsMissing(t *testing.T) {
 	testassert.Contains(t, emitted, security)
 	testassert.NotContains(t, emitted, pmqa)
 	before := flow.revision(t)
-	code, _, stderr := runEmitted(t, disposePMQA)
-	testassert.Eq(t, code, 2, stderr)
-	testassert.Contains(t, stderr, "dispose "+security+" first")
-	testassert.Eq(t, flow.revision(t), before)
-
-	flow.run(t, "kander review dispose "+flow.repo+" "+security+" --file "+write("security.json", []map[string]string{{"finding_id": "SEC-01", "status": "deferred", "basis": "note"}}))
 	result := flow.run(t, disposePMQA)
 	testassert.Eq(t, len(result["written"].([]any)), 0)
 	testassert.Eq(t, result["skipped"].([]any)[0], any("PMQA-01"))
+	testassert.Eq(t, flow.revision(t), before)
+
+	changed := "kander review dispose " + flow.repo + " " + pmqa + " --file " + write("changed.json", []map[string]string{{"finding_id": "PMQA-01", "status": "rejected", "ground": "scope", "basis": "outside this card"}})
+	testassert.Eq(t, flow.run(t, changed)["written"].([]any)[0], any("PMQA-01"))
+	flow.run(t, "kander review dispose "+flow.repo+" "+security+" --file "+write("security.json", []map[string]string{{"finding_id": "SEC-01", "status": "deferred", "basis": "note"}}))
+	testassert.Eq(t, flow.run(t, changed)["skipped"].([]any)[0], any("PMQA-01"))
+	flow.next(t, "review-finish")
 }

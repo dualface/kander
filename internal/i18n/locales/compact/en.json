@@ -21,7 +21,7 @@
   "review.dispose_unknown_finding": "item {{.V0}}: run {{.V2}} has no finding {{.V1}}",
   "review.dispose_duplicate_finding": "item {{.V0}}: finding {{.V1}} is given more than once",
   "review.dispose_invalid_item": "item {{.V0}} ({{.V1}}): {{.V2}}",
-  "review.dispose_refused": "nothing was written; {{.V0}} item(s) are invalid:\n{{.V1}}",
+  "review.dispose_refused": "nothing was written; {{.V0}} problem(s) in the file:\n{{.V1}}",
   "review.dispose_stopped": "{{.V0}}\nwritten: {{.V1}}\nunchanged: {{.V2}}\nnot written: {{.V3}}\nRun the same command again to finish.",
   "review.card_context_unavailable": "no published run of batch {{.V0}} holds the task context it froze; pass the frozen task-context file instead of --card-context",
   "review.advance_reason_multi_card": "batch {{.V0}} has several cards; use --advance-file to attribute each commit",
@@ -30,7 +30,8 @@
   "review.error_log": "the reviewer wrote to stderr; read it with kander show --document reviews/{{.V0}}/error.log {{.V1}}",
   "config.combined_review": "Combined review",
   "review.dispose_not_array": "the --file input must be a JSON array",
-  "review.dispose_item_not_object": "item {{.V0}}: not a JSON object",
-  "review.dispose_unknown_field": "item {{.V0}} ({{.V1}}): unknown field {{.V2}}",
-  "review.dispose_history_unreadable": "the records of run {{.V0}} cannot be read while run {{.V1}} is unassigned; dispose {{.V1}} first, then run this command again"
+  "review.dispose_unknown_field": "unknown field",
+  "review.dispose_invalid_field": "item {{.V0}} ({{.V1}}): {{.V2}}: {{.V3}}",
+  "review.dispose_not_object": "must be a JSON object",
+  "review.dispose_not_string": "must be a string"
 }

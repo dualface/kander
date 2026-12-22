@@ -268,17 +268,19 @@ func (tx *Tx) AssignReviewFindings(a ReviewAssignment) error {
 	})
 }
 
+func submitAllowed(pair reviewdisposition.State, event reviewdisposition.Event, status reviewdisposition.Status) bool {
+	if submit, ok := event.(reviewdisposition.Submit); ok {
+		submit.Status = status
+		event = submit
+	}
+	_, ok := stepPair(pair, event)
+	return ok
+}
+
 func validateDisposition(d ReviewDisposition, run ReviewRun, item ReviewFinding, a ReviewAssignment) error {
 	pair := pairState(a, item.ID, d.TaskID, false)
-	gate, security, withdrawn := mustFix(item.Tier), securityReviewRole(run.Role), d.Status == "withdrawn"
 	allows := func(status reviewdisposition.Status, gate, security bool) bool {
-		e := recordEvent(d, gate, security, reviewdisposition.DupNone, reviewdisposition.RefEmpty)
-		if submit, ok := e.(reviewdisposition.Submit); ok {
-			submit.Status = status
-			e = submit
-		}
-		_, ok := stepPair(pair, e)
-		return ok
+		return submitAllowed(pair, recordEvent(d, gate, security, reviewdisposition.DupNone, reviewdisposition.RefEmpty), status)
 	}
 	switch {
 	case !ValidReviewID(d.RecordID):
@@ -301,62 +303,75 @@ func validateDisposition(d ReviewDisposition, run ReviewRun, item ReviewFinding,
 		return reviewError("disposition report_hash must equal the SHA-256 of report.md")
 	case d.Original != item.Text:
 		return reviewError("disposition original must equal the finding text")
-	case strings.TrimSpace(d.Basis) == "":
-		return reviewError("disposition basis is required")
+	}
+	if problems := judgmentProblems(d, mustFix(item.Tier), securityReviewRole(run.Role), allows); len(problems) > 0 {
+		return problems[0]
+	}
+	return nil
+}
+
+type judgmentCheck func(status reviewdisposition.Status, gate, security bool) bool
+
+func judgmentProblems(d ReviewDisposition, gate, security bool, allows judgmentCheck) (problems []error) {
+	report := func(text string) { problems = append(problems, reviewError(text)) }
+	withdrawn := d.Status == "withdrawn"
+	if strings.TrimSpace(d.Basis) == "" {
+		report("disposition basis is required")
 	}
 	status := kernelDispositionStatus(d.Status)
 	if status == reviewdisposition.StatusOther {
-		return reviewError("disposition status")
+		report("disposition status")
+		return problems
 	}
 	if !gate && !withdrawn && !allows(status, false, true) {
-		return reviewError("non-blocking status")
+		report("non-blocking status")
 	}
 	if withdrawn {
 		if d.Withdrawal == nil || strings.TrimSpace(d.Withdrawal.ExclusionID) == "" || strings.TrimSpace(d.Withdrawal.Decision) == "" {
-			return reviewError("withdrawn requires withdrawal.exclusion_id and withdrawal.decision")
+			report("withdrawn requires withdrawal.exclusion_id and withdrawal.decision")
 		}
 	} else if d.Withdrawal != nil {
-		return reviewError("withdrawal without withdrawn status")
+		report("withdrawal without withdrawn status")
 	}
 	if gate && !withdrawn && !allows(status, true, true) {
-		return reviewError("must-fix cannot be deferred")
+		report("must-fix cannot be deferred")
 	}
 	if d.Status == "fixed" && !validCommit(d.FixCommit) {
-		return reviewError("fixed requires fix_commit as a 40 or 64 character lowercase hex commit")
+		report("fixed requires fix_commit as a 40 or 64 character lowercase hex commit")
 	}
 	if d.Status == "fixed" && strings.TrimSpace(d.Verification) == "" {
-		return reviewError("fixed requires verification")
+		report("fixed requires verification")
 	}
 	if d.Ground != "" && d.Status != "rejected" {
-		return reviewError(t("board.disposition_ground_status"))
+		report(t("board.disposition_ground_status"))
 	}
 	if d.Ground != "" && d.Ground != DispositionGroundFactual && d.Ground != DispositionGroundScope {
-		return reviewError(t("board.disposition_ground_value"))
+		report(t("board.disposition_ground_value"))
 	}
 	if d.Status != "fixed" && (d.FixCommit != "" || d.Mechanical != "") {
-		return reviewError("fix evidence without fixed status")
+		report("fix evidence without fixed status")
 	}
 	if d.Mechanical != "" && !mechanicalCategory(d.Mechanical) {
-		return reviewError("mechanical category")
+		report("mechanical category")
 	}
 	if d.Status == "waived" {
 		if !allows(status, true, security) || d.Waiver == nil || strings.TrimSpace(d.Waiver.Decision) == "" {
-			return reviewError("waiver only for applicable security role decisions")
+			report("waiver only for applicable security role decisions")
 		}
-		if d.Waiver.Policy != "accepted-risk" && d.Waiver.Policy != "timed-out" {
-			return reviewError("waiver policy")
+		if d.Waiver != nil && d.Waiver.Policy != "accepted-risk" && d.Waiver.Policy != "timed-out" {
+			report("waiver policy")
 		}
-		if d.Waiver.Policy == "timed-out" {
+		if d.Waiver != nil && d.Waiver.Policy == "timed-out" {
 			sent, e1 := time.Parse(time.RFC3339Nano, d.Waiver.SentAt)
 			end, e2 := time.Parse(time.RFC3339Nano, d.Waiver.TimeoutAt)
 			if e1 != nil || e2 != nil || end.Sub(sent) < 15*time.Minute || end.After(time.Now()) {
-				return reviewError("security timeout evidence")
+				report("security timeout evidence")
 			}
 		}
 	} else if d.Waiver != nil {
-		return reviewError("waiver without waived status")
+		report("waiver without waived status")
 	}
-	return nil
+	return problems
 }
 
 func (d ReviewDisposition) RejectRetiredFields() error {
