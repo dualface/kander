@@ -6,10 +6,14 @@ export interface ActionContext {
   getRevision: (taskId: string) => number | null;
   onDone: (message: string) => void;
   onChanged: () => void;
+  onMoveSuccess: (taskId: string, action: "pick" | "backlog", revision: number) => void;
+  getChatDraft: (project: string) => string;
+  setChatDraft: (project: string, draft: string) => void;
+  clearChatDraft: (project: string) => void;
 }
 
 export type DialogState =
-  | { kind: "start"; taskId: string; title: string }
-  | { kind: "pick" | "backlog"; taskId: string; title: string }
+  | { kind: "start"; taskId: string; title: string; state: string }
+  | { kind: "confirm_backlog"; taskId: string; title: string; host?: string }
   | { kind: "archive" | "trash"; taskId: string; title: string; state: string }
-  | { kind: "chat"; draft: string };
+  | { kind: "chat"; talkPrompt?: string };

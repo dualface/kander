@@ -176,7 +176,7 @@ describe("board", () => {
     expect(within(attention).queryByText("Blocked auto start card")).not.toBeInTheDocument();
 
     await userEvent.click(within(attention).getByRole("button", { name: "Open window" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("focus failed");
+    expect(await screen.findByRole("alert")).toHaveTextContent("The executing agent for this task does not run on this host.");
     expect(within(attention).getByText("Local blocked card")).toBeInTheDocument();
 
     await userEvent.click(within(attention).getByRole("button", { name: "1 more" }));
@@ -517,7 +517,6 @@ describe("board", () => {
     const panel = screen.getByRole("complementary", { name: "Task details" });
     await userEvent.click(within(panel).getByRole("button", { name: "More actions" }));
     await userEvent.click(within(screen.getByRole("menu", { name: "More actions" })).getByRole("menuitem", { name: "Return to Backlog" }));
-    await userEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Confirm" }));
 
     await waitFor(() => {
       const backlogCol = column("Backlog");

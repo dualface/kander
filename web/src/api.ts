@@ -8,6 +8,7 @@ import type {
   Meta,
   MoveRequest,
   MoveResult,
+  StartOptionsResponse,
   StartPreview,
   StartRequest,
   StartResult,
@@ -188,6 +189,10 @@ export class ApiClient {
 
   eventsUrl(project: string, cursor: string): string {
     return `${this.project(project)}/events${query({ cursor })}`;
+  }
+
+  startOptions(project: string, signal?: AbortSignal): Promise<StartOptionsResponse> {
+    return this.request("GET", `${this.project(project)}/start-options`, undefined, signal);
   }
 
   startPreview(project: string, id: string, agent: string, launcher: string, signal?: AbortSignal): Promise<StartPreview> {

@@ -1,4 +1,4 @@
-import { forwardRef, useId, type InputHTMLAttributes, type TextareaHTMLAttributes } from "react";
+import { forwardRef, useId, type InputHTMLAttributes, type Ref, type TextareaHTMLAttributes } from "react";
 import { useI18n } from "../i18n";
 import { Icon } from "./Icon";
 
@@ -18,10 +18,12 @@ export type TextFieldProps =
   | (TextFieldBaseProps & {
       multiline?: false;
       rows?: never;
+      inputRef?: Ref<HTMLInputElement>;
     } & Omit<InputHTMLAttributes<HTMLInputElement>, "value" | "onChange" | "id" | "className">)
   | (TextFieldBaseProps & {
       multiline: true;
       rows?: number;
+      textareaRef?: Ref<HTMLTextAreaElement>;
     } & Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, "value" | "onChange" | "id" | "className">);
 
 export function TextField(props: TextFieldProps) {
@@ -45,6 +47,7 @@ export function TextField(props: TextFieldProps) {
       inputClassName,
       multiline: _multiline,
       rows = 4,
+      textareaRef,
       ...textareaProps
     } = props;
 
@@ -53,13 +56,9 @@ export function TextField(props: TextFieldProps) {
         <label htmlFor={id} className="ui-field-label">
           {label}
         </label>
-        {hint && (
-          <p id={hintId} className="ui-field-hint">
-            {hint}
-          </p>
-        )}
         <textarea
           {...textareaProps}
+          ref={textareaRef}
           id={id}
           rows={rows}
           value={value}
@@ -69,6 +68,11 @@ export function TextField(props: TextFieldProps) {
           className={["ui-input", "ui-textarea", inputClassName ?? ""].filter(Boolean).join(" ")}
           onChange={(event) => onChange(event.target.value)}
         />
+        {hint && (
+          <p id={hintId} className="ui-field-hint">
+            {hint}
+          </p>
+        )}
         {error && (
           <p id={errorId} className="ui-field-error">
             {error}
@@ -90,6 +94,7 @@ export function TextField(props: TextFieldProps) {
     inputClassName,
     multiline: _multiline,
     type = "text",
+    inputRef,
     ...inputProps
   } = props;
 
@@ -98,13 +103,9 @@ export function TextField(props: TextFieldProps) {
       <label htmlFor={id} className="ui-field-label">
         {label}
       </label>
-      {hint && (
-        <p id={hintId} className="ui-field-hint">
-          {hint}
-        </p>
-      )}
       <input
         {...inputProps}
+        ref={inputRef}
         id={id}
         type={type}
         value={value}
@@ -114,6 +115,11 @@ export function TextField(props: TextFieldProps) {
         className={["ui-input", inputClassName ?? ""].filter(Boolean).join(" ")}
         onChange={(event) => onChange(event.target.value)}
       />
+      {hint && (
+        <p id={hintId} className="ui-field-hint">
+          {hint}
+        </p>
+      )}
       {error && (
         <p id={errorId} className="ui-field-error">
           {error}

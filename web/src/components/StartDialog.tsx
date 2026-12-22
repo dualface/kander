@@ -1,65 +1,154 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { errorMessage, isAbort } from "../api";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { isAbort } from "../api";
 import { useI18n } from "../i18n";
-import type { StartPreview } from "../types";
-import { Button, Sheet, TextField } from "../ui";
+import type { StartOptionsResponse, StartPreview } from "../types";
+import { Banner, Button, SelectMenu, Sheet, Spinner, type SelectOption } from "../ui";
 import type { ActionContext } from "./actionContext";
+import { formatActionError } from "./actionError";
 import { useSubmit } from "./useSubmit";
 
 interface StartDialogProps {
   ctx: ActionContext;
   taskId: string;
   title: string;
+  state: string;
   onClose: () => void;
 }
 
-export function StartDialog({ ctx, taskId, title, onClose }: StartDialogProps) {
+const KNOWN_TIERS = new Set(["routine", "standard", "hard", "frontier"]);
+
+export function StartDialog({ ctx, taskId, title, state, onClose }: StartDialogProps) {
   const { t } = useI18n();
   const [agent, setAgent] = useState("");
   const [launcher, setLauncher] = useState("");
+  const [options, setOptions] = useState<StartOptionsResponse>({ agents: [], launchers: [] });
+  const [optionsError, setOptionsError] = useState("");
+  const [defaultAgent, setDefaultAgent] = useState("");
+  const [defaultLauncher, setDefaultLauncher] = useState("");
   const [preview, setPreview] = useState<StartPreview | null>(null);
-  const [previewed, setPreviewed] = useState({ agent: "", launcher: "" });
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
-  const controller = useRef<AbortController | null>(null);
-  const { busy, error, run } = useSubmit(ctx.onChanged);
+  const previewControllerRef = useRef<AbortController | null>(null);
+  const previewSeqRef = useRef(0);
+  const selectionRef = useRef({ agent: "", launcher: "" });
+  selectionRef.current = { agent, launcher };
 
-  const load = useCallback(
+  const loadPreview = useCallback(
     async (nextAgent: string, nextLauncher: string) => {
-      controller.current?.abort();
+      previewControllerRef.current?.abort();
       const current = new AbortController();
-      controller.current = current;
+      previewControllerRef.current = current;
+      const seq = previewSeqRef.current + 1;
+      previewSeqRef.current = seq;
       setLoading(true);
       setLoadError("");
       try {
         const result = await ctx.api.startPreview(ctx.project, taskId, nextAgent, nextLauncher, current.signal);
-        if (!current.signal.aborted) {
+        if (!current.signal.aborted && seq === previewSeqRef.current) {
           setPreview(result);
-          setPreviewed({ agent: nextAgent, launcher: nextLauncher });
+          if (nextAgent === "") {
+            setDefaultAgent(result.agent);
+          }
+          if (nextLauncher === "") {
+            setDefaultLauncher(result.launcher);
+          }
         }
       } catch (failure) {
-        if (!current.signal.aborted && !isAbort(failure)) {
-          setLoadError(errorMessage(failure));
+        if (!current.signal.aborted && !isAbort(failure) && seq === previewSeqRef.current) {
+          setPreview(null);
+          setLoadError(formatActionError(failure, t));
         }
       } finally {
-        if (!current.signal.aborted) {
+        if (!current.signal.aborted && seq === previewSeqRef.current) {
           setLoading(false);
         }
       }
     },
-    [ctx.api, ctx.project, taskId],
+    [ctx.api, ctx.project, taskId, t],
   );
 
-  useEffect(() => {
-    void load("", "");
-    return () => controller.current?.abort();
-  }, [load]);
+  const handleConflict = useCallback(() => {
+    ctx.onChanged();
+    void loadPreview(selectionRef.current.agent, selectionRef.current.launcher);
+  }, [ctx, loadPreview]);
 
-  const wantedAgent = agent.trim();
-  const wantedLauncher = launcher.trim();
-  const dirty = wantedAgent !== previewed.agent || wantedLauncher !== previewed.launcher;
+  const { busy, error, run } = useSubmit(handleConflict);
+
+  useEffect(() => {
+    const optionsController = new AbortController();
+    setOptionsError("");
+    ctx.api
+      .startOptions(ctx.project, optionsController.signal)
+      .then((result) => {
+        if (!optionsController.signal.aborted) {
+          setOptions({
+            agents: Array.isArray(result.agents) ? result.agents : [],
+            launchers: Array.isArray(result.launchers) ? result.launchers : [],
+          });
+        }
+      })
+      .catch((failure: unknown) => {
+        if (!optionsController.signal.aborted && !isAbort(failure)) {
+          setOptionsError(formatActionError(failure, t));
+        }
+      });
+
+    void loadPreview("", "");
+
+    return () => {
+      optionsController.abort();
+      previewControllerRef.current?.abort();
+    };
+  }, [ctx.api, ctx.project, loadPreview, t]);
+
+  const handleAgentChange = (next: string) => {
+    const normalized = next.trim();
+    if (normalized === agent && loadError === "") {
+      return;
+    }
+    setAgent(normalized);
+    void loadPreview(normalized, launcher);
+  };
+
+  const handleLauncherChange = (next: string) => {
+    const normalized = next.trim();
+    if (normalized === launcher && loadError === "") {
+      return;
+    }
+    setLauncher(normalized);
+    void loadPreview(agent, normalized);
+  };
+
+  const agentOptions = useMemo<SelectOption[]>(() => {
+    const defaultLabel = defaultAgent !== "" ? t("web.start_default_with_value", defaultAgent) : t("web.start_default_option");
+    const list: SelectOption[] = [{ value: "", label: defaultLabel }];
+    const seen = new Set<string>([""]);
+    for (const item of options.agents) {
+      if (item.value === "" || seen.has(item.value)) {
+        continue;
+      }
+      seen.add(item.value);
+      list.push({ value: item.value, label: item.label || item.value });
+    }
+    return list;
+  }, [defaultAgent, options.agents, t]);
+
+  const launcherOptions = useMemo<SelectOption[]>(() => {
+    const defaultLabel = defaultLauncher !== "" ? t("web.start_default_with_value", defaultLauncher) : t("web.start_default_option");
+    const list: SelectOption[] = [{ value: "", label: defaultLabel }];
+    const seen = new Set<string>([""]);
+    for (const item of options.launchers) {
+      if (item.value === "" || seen.has(item.value)) {
+        continue;
+      }
+      seen.add(item.value);
+      list.push({ value: item.value, label: item.label || item.value });
+    }
+    return list;
+  }, [defaultLauncher, options.launchers, t]);
+
   let blocked = "";
-  if (preview && !dirty) {
+  if (preview && !loading) {
     if (!preview.container_supported) {
       blocked = t("web.start_not_container");
     } else if (!preview.startable) {
@@ -74,8 +163,8 @@ export function StartDialog({ ctx, taskId, title, onClose }: StartDialogProps) {
         throw new Error(t("web.task_unknown"));
       }
       const result = await ctx.api.start(ctx.project, taskId, {
-        ...(wantedAgent !== "" ? { agent: wantedAgent } : {}),
-        ...(wantedLauncher !== "" ? { launcher: wantedLauncher } : {}),
+        ...(agent !== "" ? { agent } : {}),
+        ...(launcher !== "" ? { launcher } : {}),
         ...(preview?.digest ? { confirm: preview.digest } : {}),
         expected_revision: revision,
       });
@@ -84,45 +173,60 @@ export function StartDialog({ ctx, taskId, title, onClose }: StartDialogProps) {
       ctx.onDone(`${message} ${warnings}`.trim());
     });
 
+  const effectiveState = preview?.state ?? state;
+  const showBacklogNotice = effectiveState === "backlog" && !preview?.plan;
   const warnings = preview?.warnings ?? [];
+  const tierLabel = preview?.tier ? (KNOWN_TIERS.has(preview.tier) ? t(`web.diff_${preview.tier}`) : preview.tier) : "";
+  const sizeLabel =
+    preview?.size === "small" ? t("web.flow_scale_small") : preview?.size === "large" ? t("web.flow_scale_large") : (preview?.size ?? "");
+
   return (
     <Sheet
       title={preview?.plan ? t("web.authorize_chain") : t("web.start_title", title)}
       onClose={onClose}
       onSubmit={() => void submit()}
       submitLabel={t(preview?.plan ? "web.authorize_chain" : "web.start_confirm")}
-      submitDisabled={!preview || loading || dirty || loadError !== "" || blocked !== ""}
+      submitDisabled={!preview || loading || loadError !== "" || blocked !== ""}
       busy={busy}
       error={error}
     >
-      <p className="muted">{t("web.start_override_hint")}</p>
-      <TextField
+      {showBacklogNotice && <Banner tone="info">{t("web.start_backlog_notice")}</Banner>}
+      {optionsError !== "" && <Banner tone="warning">{t("web.start_options_error", optionsError)}</Banner>}
+      <SelectMenu
         label={t("web.field_agent")}
         value={agent}
-        placeholder={preview?.agent ?? ""}
+        options={agentOptions}
+        allowCustom
+        customPlaceholder={t("web.start_custom_agent_placeholder")}
         autoFocusTarget
-        onChange={setAgent}
+        disabled={busy}
+        onChange={handleAgentChange}
       />
-      <TextField
+      <SelectMenu
         label={t("web.field_launcher")}
         value={launcher}
-        placeholder={preview?.launcher ?? ""}
-        onChange={setLauncher}
+        options={launcherOptions}
+        allowCustom
+        customPlaceholder={t("web.start_custom_launcher_placeholder")}
+        disabled={busy}
+        onChange={handleLauncherChange}
       />
-      <div>
-        <Button variant="secondary" size="sm" disabled={loading || !dirty} onClick={() => void load(wantedAgent, wantedLauncher)}>
-          {t("web.start_refresh")}
-        </Button>
-      </div>
       <div className="preview" aria-live="polite">
-        {loading && <p className="muted">{t("web.start_loading")}</p>}
-        {loadError !== "" && (
-          <p className="inline-error" role="alert">
+        {loading && <Spinner size="row" label={t("web.start_loading")} />}
+        {!loading && loadError !== "" && (
+          <Banner
+            tone="error"
+            action={
+              <Button variant="secondary" size="sm" onClick={() => void loadPreview(agent, launcher)}>
+                {t("web.retry")}
+              </Button>
+            }
+          >
             {loadError}
-          </p>
+          </Banner>
         )}
-        {preview?.plan && !loading && <pre className="chain-report">{preview.plan}</pre>}
-        {preview && !preview.plan && !loading && (
+        {!loading && preview?.plan && <pre className="chain-report">{preview.plan}</pre>}
+        {!loading && preview && !preview.plan && (
           <dl className="kv">
             <div className="kv-row">
               <dt>{t("web.field_agent")}</dt>
@@ -132,25 +236,21 @@ export function StartDialog({ ctx, taskId, title, onClose }: StartDialogProps) {
               <dt>{t("web.field_launcher")}</dt>
               <dd>{preview.launcher}</dd>
             </div>
-            {preview.size && (
+            {sizeLabel !== "" && (
               <div className="kv-row">
                 <dt>{t("web.field_size")}</dt>
-                <dd>{preview.size}</dd>
+                <dd>{sizeLabel}</dd>
               </div>
             )}
-            {preview.tier && (
+            {tierLabel !== "" && (
               <div className="kv-row">
                 <dt>{t("web.field_tier")}</dt>
-                <dd>{preview.tier}</dd>
+                <dd>{tierLabel}</dd>
               </div>
             )}
           </dl>
         )}
-        {blocked !== "" && (
-          <p className="inline-error" role="alert">
-            {blocked}
-          </p>
-        )}
+        {!loading && blocked !== "" && <Banner tone="error">{blocked}</Banner>}
         {!loading && warnings.length > 0 && (
           <ul className="warnings" aria-label={t("web.warnings_title")}>
             {warnings.map((warning) => (

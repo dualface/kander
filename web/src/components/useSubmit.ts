@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiError, errorMessage } from "../api";
+import { ApiError } from "../api";
+import { useI18n } from "../i18n";
+import { formatActionError } from "./actionError";
 
 export function useSubmit(onConflict: () => void) {
+  const { t } = useI18n();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const active = useRef(false);
@@ -24,7 +27,7 @@ export function useSubmit(onConflict: () => void) {
         await job();
       } catch (failure) {
         if (mounted.current) {
-          setError(errorMessage(failure));
+          setError(formatActionError(failure, t));
         }
         if (failure instanceof ApiError && failure.code === "revision_conflict") {
           onConflict();
@@ -36,7 +39,7 @@ export function useSubmit(onConflict: () => void) {
         }
       }
     },
-    [onConflict],
+    [onConflict, t],
   );
   return { busy, error, setError, run };
 }

@@ -19,6 +19,41 @@
   min-height: 96px;
 }
 
+.chat-conflict {
+  display: grid;
+  gap: var(--space-8);
+  padding: var(--space-12);
+  border-radius: var(--radius-tile);
+  background: var(--status-info-soft);
+}
+
+.chat-conflict-text {
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text-primary);
+}
+
+.chat-conflict-preview {
+  margin: 0;
+  padding: var(--space-8) var(--space-10);
+  max-height: 120px;
+  overflow: auto;
+  border-radius: var(--radius-badge);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.chat-conflict-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-8);
+}
+
 .ui-menu {
   position: fixed;
   z-index: 40;

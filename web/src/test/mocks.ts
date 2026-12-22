@@ -8,6 +8,7 @@ export interface Call {
   search: URLSearchParams;
   body: Record<string, unknown> | null;
   headers: Record<string, string>;
+  signal?: AbortSignal | null;
 }
 
 export interface Reply {
@@ -46,6 +47,7 @@ export class MockServer {
         search: url.searchParams,
         body: typeof init?.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : null,
         headers,
+        signal: init?.signal ?? null,
       };
       this.calls.push(call);
       for (let index = this.routes.length - 1; index >= 0; index -= 1) {
@@ -94,6 +96,18 @@ export function defaultServer(cards: Card[] = ACTIVE_CARDS, archived: Card[] = A
   });
   server.on("GET", `${BASE}/events/history`, {
     body: { epoch: "e1", pruned_through_seq: 0, head_seq: 3, has_more: false, events: [{ seq: 3, type: "task.moved", task_id: "x", state: "todo", revision: 4, at: "2026-12-15T10:00:00Z", actor: "dualface" }] },
+  });
+  server.on("GET", `${BASE}/start-options`, {
+    body: {
+      agents: [
+        { value: "agy", label: "agy" },
+        { value: "codex", label: "codex" },
+      ],
+      launchers: [
+        { value: "auto", label: "Auto" },
+        { value: "tmux", label: "tmux" },
+      ],
+    },
   });
   server.on("GET", new RegExp(`^${BASE}/tasks/[^/]+/start-preview$`), { body: { task_id: "x", state: "backlog", size: "M", tier: "standard", agent: "agy", launcher: "tmux", container_supported: true, startable: true, warnings: [] } });
   server.on("GET", `${BASE}/chat/preview`, { body: { agent: "agy", launcher: "tmux", container_supported: true } });

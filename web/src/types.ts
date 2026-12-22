@@ -179,6 +179,16 @@ export interface HistoryResponse {
   events: EventRecord[];
 }
 
+export interface StartOption {
+  value: string;
+  label: string;
+}
+
+export interface StartOptionsResponse {
+  agents: StartOption[];
+  launchers: StartOption[];
+}
+
 export interface StartPreview {
   plan?: string;
   digest?: string;

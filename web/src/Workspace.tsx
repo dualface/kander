@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { errorMessage, type ApiClient } from "./api";
 import { ActionLayer } from "./components/ActionLayer";
-import type { ActionContext, DialogState } from "./components/actionContext";
 import { Board, BoardSkeleton } from "./components/Board";
 import { moveBoardSelection, moveColumnCardSelection, stepNarrowColumn } from "./components/boardModel";
 import { IssuesView } from "./components/issues/IssuesView";
@@ -21,9 +20,10 @@ import { closeTaskRoute, navigateTask, useAppRoute } from "./hooks/useHashRoute"
 import { useDetailCollapsesSidebar, useLayoutTier } from "./hooks/useLayoutTier";
 import { useNavigationGuard } from "./hooks/useNavigationGuard";
 import { useShortcuts } from "./hooks/useShortcuts";
+import { useTaskActions } from "./hooks/useTaskActions";
 import { useTaskDetail } from "./hooks/useTaskDetail";
 import { useI18n } from "./i18n";
-import type { ActionName, Meta, ProjectEntry, ThemeChoice } from "./types";
+import type { Meta, ProjectEntry, ThemeChoice } from "./types";
 import { AlertDialog, Icon, Toast, type MenuGroup, type ToastMessage } from "./ui";
 
 interface WorkspaceProps {
@@ -77,7 +77,6 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
 
   const [tick, setTick] = useState(0);
   const [viewRefreshTick, setViewRefreshTick] = useState(0);
-  const [focusingTaskId, setFocusingTaskId] = useState<string | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [pendingSearchFocus, setPendingSearchFocus] = useState(false);
@@ -87,9 +86,7 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
   const sidebarId = useId();
 
   const detail = useTaskDetail(api, project, view === "board" ? taskId : null, language, tick);
-  const [dialog, setDialog] = useState<DialogState | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
-  const [busyAction, setBusyAction] = useState<ActionName | null>(null);
   const reloadBoard = board.reload;
 
   const boardView = useBoardViewState({
@@ -118,17 +115,37 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
     resetForProject,
   } = boardView;
 
+  const latest = useRef({ taskId, detail: detail.detail, cards: board.data?.tasks });
+  useEffect(() => {
+    latest.current = { taskId, detail: detail.detail, cards: board.data?.tasks };
+  });
+
+  const refreshAll = useCallback(() => {
+    void reloadBoard();
+    setTick((value) => value + 1);
+  }, [reloadBoard]);
+
+  const actions = useTaskActions({
+    api,
+    project,
+    isReadOnly,
+    latestRef: latest,
+    refreshAll,
+    setToast,
+  });
+
   const applyProjectChange = useCallback(
     (nextId: string) => {
       setSelectedProjectId(nextId);
       resetForProject();
-      setDialog(null);
+      actions.closeDialog();
+      setToast(null);
       setIssueRepo(null);
       if (taskId !== null) {
         closeTaskRoute();
       }
     },
-    [taskId, resetForProject],
+    [taskId, resetForProject, actions],
   );
 
   const requestSearchFocus = useCallback(() => {
@@ -174,16 +191,6 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
     }
   }, []);
 
-  const latest = useRef({ taskId, detail: detail.detail, cards: board.data?.tasks });
-  useEffect(() => {
-    latest.current = { taskId, detail: detail.detail, cards: board.data?.tasks };
-  });
-
-  const refreshAll = useCallback(() => {
-    void reloadBoard();
-    setTick((value) => value + 1);
-  }, [reloadBoard]);
-
   const scheduleRefresh = useDebouncedRefresh(300, (ids, projectWide) => {
     void reloadBoard();
     const open = latest.current.taskId;
@@ -205,44 +212,6 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
     },
   });
 
-  const ctx = useMemo<ActionContext>(
-    () => ({
-      api,
-      project,
-      getRevision: (id) => {
-        const current = latest.current;
-        if (current.detail && current.detail.task_id === id) {
-          return current.detail.revision;
-        }
-        return current.cards?.find((card) => card.task_id === id)?.revision ?? null;
-      },
-      onDone: (message) => {
-        setDialog(null);
-        setToast({ kind: "success", text: message });
-        refreshAll();
-      },
-      onChanged: refreshAll,
-    }),
-    [api, project, refreshAll],
-  );
-
-  const runFocus = async (id: string) => {
-    if (isReadOnly) {
-      return;
-    }
-    setBusyAction("focus");
-    setFocusingTaskId(id);
-    try {
-      const result = await api.focus(project, id);
-      setToast({ kind: "success", text: result.message || t("web.focused") });
-    } catch (failure) {
-      setToast({ kind: "error", text: errorMessage(failure) });
-    } finally {
-      setBusyAction(null);
-      setFocusingTaskId(null);
-    }
-  };
-
   const handleViewAttentionCard = (id: string) => {
     const target = board.data?.tasks.find((card) => card.task_id === id);
     if (layoutTier === "narrow" && target) {
@@ -261,36 +230,6 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
   );
   const copyTaskId = useCallback((id: string) => copyToClipboard(id, t("web.copied_task_id", id)), [copyToClipboard, t]);
   const copyCommand = useCallback((cmd: string) => copyToClipboard(cmd, t("web.detail_copied_command")), [copyToClipboard, t]);
-
-  const onAction = (action: ActionName) => {
-    if (isReadOnly) {
-      return;
-    }
-    const current = detail.detail;
-    if (!current) {
-      return;
-    }
-    const base = { taskId: current.task_id, title: current.title };
-    switch (action) {
-      case "start":
-        setDialog({ kind: "start", ...base });
-        break;
-      case "talk":
-        setDialog({ kind: "chat", draft: current.talk_prompt ?? "" });
-        break;
-      case "focus":
-        void runFocus(current.task_id);
-        break;
-      case "pick":
-      case "backlog":
-        setDialog({ kind: action, ...base });
-        break;
-      case "archive":
-      case "trash":
-        setDialog({ kind: action, ...base, state: current.state });
-        break;
-    }
-  };
 
   const changeLanguage = async (next: string) => {
     try {
@@ -322,7 +261,7 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
   }, [view, layoutTier, taskId, nav]);
 
   useShortcuts({
-    hasOpenModal: shortcutsOpen || dialog !== null || nav.pendingLeave !== null || (sidebarCollapsed && drawerOpen),
+    hasOpenModal: shortcutsOpen || actions.dialog !== null || nav.pendingLeave !== null || (sidebarCollapsed && drawerOpen),
     onBoard: view === "board",
     onNavigate: (direction) => {
       if (!board.data) {
@@ -372,7 +311,7 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
     },
     onOpenChat: () => {
       if (!isReadOnly && capabilities.chat !== false) {
-        setDialog({ kind: "chat", draft: "" });
+        actions.openChat();
       }
     },
     onOpenOptions: () => {
@@ -404,8 +343,8 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
         nav.cancelLeave();
         return;
       }
-      if (dialog !== null) {
-        setDialog(null);
+      if (actions.dialog !== null) {
+        actions.closeDialog();
         return;
       }
       if (sidebarCollapsed && drawerOpen) {
@@ -544,11 +483,7 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
         readOnly={isReadOnly}
         attentionCount={attentionItems.length}
         chatEnabled={capabilities.chat !== false}
-        onChat={() => {
-          if (!isReadOnly) {
-            setDialog({ kind: "chat", draft: "" });
-          }
-        }}
+        onChat={actions.openChat}
         onShowShortcuts={() => setShortcutsOpen(true)}
       />
 
@@ -628,8 +563,8 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
                     statuses={statusMap}
                     now={boardNow}
                     readOnly={isReadOnly}
-                    focusingTaskId={focusingTaskId}
-                    onFocusCard={(id) => void runFocus(id)}
+                    focusingTaskId={actions.focusingTaskId}
+                    onFocusCard={(id) => void actions.runFocus(id)}
                     onViewCard={handleViewAttentionCard}
                   />
                 )}
@@ -646,10 +581,10 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
                   now={boardNow}
                   layoutTier={layoutTier}
                   capabilities={capabilities}
-                  busyAction={busyAction}
+                  busyAction={actions.busyAction}
                   readOnly={isReadOnly}
                   openMenuRequest={openMenuRequest}
-                  onAction={onAction}
+                  onAction={actions.onAction}
                   onCopyTaskId={copyTaskId}
                   onCopyCommand={copyCommand}
                   onOpenTask={handleViewAttentionCard}
@@ -721,7 +656,7 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
           onConfirm={nav.discardAdminAndLeave}
         />
       )}
-      <ActionLayer ctx={ctx} dialog={dialog} onClose={() => setDialog(null)} />
+      <ActionLayer ctx={actions.ctx} dialog={actions.dialog} onClose={actions.closeDialog} />
     </div>
   );
 }
