@@ -17,7 +17,18 @@ import { useBoard } from "./hooks/useBoard";
 import { useDebounced } from "./hooks/useDebounced";
 import { useDebouncedRefresh } from "./hooks/useDebouncedRefresh";
 import { useEventStream } from "./hooks/useEventStream";
-import { closeTaskRoute, navigateSettings, navigateTask, navigateView, parseRoute, settingsHash, useAppRoute } from "./hooks/useHashRoute";
+import {
+  closeTaskRoute,
+  currentHistoryIndex,
+  ensureHistoryIndex,
+  navigateSettings,
+  navigateTask,
+  navigateView,
+  parseRoute,
+  setHashChangeGuard,
+  settingsHash,
+  useAppRoute,
+} from "./hooks/useHashRoute";
 import { useDetailCollapsesSidebar, useLayoutTier } from "./hooks/useLayoutTier";
 import { useShortcuts } from "./hooks/useShortcuts";
 import { useTaskDetail } from "./hooks/useTaskDetail";
@@ -38,6 +49,7 @@ interface WorkspaceProps {
 type PendingLeave =
   | { kind: "nav"; view: AppView; section?: SettingsSection; focusSearch?: boolean }
   | { kind: "hash"; hash: string }
+  | { kind: "history"; delta: number; targetIdx: number }
   | { kind: "project"; projectId: string };
 
 interface IssueRepoSummary {
@@ -106,6 +118,9 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
   const layoutTierRef = useRef(layoutTier);
   const lastOptionsHashRef = useRef(settingsHash("general"));
   const approvedHashRef = useRef<string | null>(null);
+  const currentHistIdxRef = useRef<number>(0);
+  const revertingToIdxRef = useRef<number | null>(null);
+  const approvedHistoryIdxRef = useRef<number | null>(null);
   const reloadBoard = board.reload;
 
   const currentlyInOptions =
@@ -121,14 +136,27 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
   }
 
   useEffect(() => {
-    const onHashChange = (event: HashChangeEvent) => {
+    currentHistIdxRef.current = ensureHistoryIndex();
+  }, [view, taskId, settingsSection, hasExplicitSettingsSection]);
+
+  useEffect(() => {
+    setHashChangeGuard(() => {
       const nextHash = window.location.hash;
+      const nextIdx = currentHistoryIndex();
+      if (revertingToIdxRef.current !== null && nextIdx === revertingToIdxRef.current) {
+        revertingToIdxRef.current = null;
+        return true;
+      }
+      if (approvedHistoryIdxRef.current !== null && nextIdx === approvedHistoryIdxRef.current) {
+        approvedHistoryIdxRef.current = null;
+        return false;
+      }
       if (approvedHashRef.current !== null && approvedHashRef.current === nextHash) {
         approvedHashRef.current = null;
-        return;
+        return false;
       }
       if (!optionsDirtyRef.current || !currentlyInOptionsRef.current) {
-        return;
+        return false;
       }
       const nextRoute = parseRoute(nextHash);
       const stayingInOptions =
@@ -136,14 +164,20 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
         isOptionSettingsSection(nextRoute.settingsSection) &&
         (layoutTierRef.current !== "narrow" || nextRoute.hasExplicitSettingsSection);
       if (stayingInOptions) {
-        return;
+        return false;
       }
-      event.stopImmediatePropagation();
-      window.history.replaceState(null, "", lastOptionsHashRef.current);
+      if (nextIdx !== null && currentHistIdxRef.current > 0 && nextIdx !== currentHistIdxRef.current) {
+        const delta = nextIdx - currentHistIdxRef.current;
+        revertingToIdxRef.current = currentHistIdxRef.current;
+        window.history.go(-delta);
+        setPendingLeave({ kind: "history", delta, targetIdx: nextIdx });
+        return true;
+      }
+      window.history.replaceState(window.history.state, "", lastOptionsHashRef.current);
       setPendingLeave({ kind: "hash", hash: nextHash });
-    };
-    window.addEventListener("hashchange", onHashChange, true);
-    return () => window.removeEventListener("hashchange", onHashChange, true);
+      return true;
+    });
+    return () => setHashChangeGuard(null);
   }, []);
 
   const hasBoardDetail = view === "board" && taskId !== null;
@@ -248,6 +282,11 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
     (pending: PendingLeave) => {
       if (pending.kind === "project") {
         applyProjectChange(pending.projectId);
+        return;
+      }
+      if (pending.kind === "history") {
+        approvedHistoryIdxRef.current = pending.targetIdx;
+        window.history.go(pending.delta);
         return;
       }
       if (pending.kind === "hash") {

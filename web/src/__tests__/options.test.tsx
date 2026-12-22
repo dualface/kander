@@ -689,4 +689,134 @@ describe("options and workflow flow view", () => {
       ],
     });
   });
+
+  it("allows clearing a custom-only model value back to empty string and submits value '' on save", async () => {
+    const user = userEvent.setup();
+    const base = makeFullOptionsCatalog("project");
+    const reviewSec = base.sections.find((s) => s.id === "review")!;
+    const droidCatalog: OptionsCatalog = {
+      ...base,
+      sections: base.sections.map((sec) =>
+        sec.id === "review"
+          ? {
+              ...reviewSec,
+              fields: reviewSec.fields.map((f) =>
+                f.id === "review.model.large.PMQA"
+                  ? { ...f, value: "custom-model", choices: [], allow_custom: true, target: { scale: "large", role: "PMQA", agent: "droid" } }
+                  : f.id === "review.reviewer.large.PMQA"
+                    ? { ...f, value: "droid", choices: [{ value: "droid", label: "Droid" }] }
+                    : f,
+              ),
+            }
+          : sec,
+      ),
+    };
+    const server = defaultServer();
+    server.on("GET", "/api/options", { body: droidCatalog });
+    server.on("GET", "/api/workflow/flow", { body: { charts: [makeFlow("large")] } });
+    server.on("PUT", "/api/options", () => ({
+      body: { ...droidCatalog, saved_files: ["project"], policy_written: false },
+    }));
+
+    await renderApp(server, "#/settings/review", false);
+    const modelCombo = await screen.findByRole("combobox", { name: "PMQA model (Large tasks (large))" });
+    expect(modelCombo).toHaveTextContent("custom-model");
+
+    await selectOption(user, "PMQA model (Large tasks (large))", "Default");
+    expect(modelCombo).toHaveTextContent("Default");
+    expect(screen.getByText("1 unsaved")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByText("Options saved.");
+
+    const putCall = server.callsTo("PUT", "/api/options")[0];
+    expect(putCall.body).toEqual({
+      scope: "project",
+      project: PROJECT,
+      changes: [{ id: "review.model.large.PMQA", value: "" }],
+    });
+  });
+
+  it("discloses project TUI override removal in both interface section reset and full project reset dialogs", async () => {
+    const user = userEvent.setup();
+    const base = makeFullOptionsCatalog("project");
+    const withTuiOverride: OptionsCatalog = {
+      ...base,
+      sections: base.sections.map((sec) => (sec.id === "interface" ? { ...sec, has_overrides: true } : sec)),
+    };
+    const server = defaultServer();
+    server.on("GET", "/api/options", { body: withTuiOverride });
+
+    await renderApp(server, "#/settings/general", false);
+    await user.click(await screen.findByRole("button", { name: "Reset section overrides" }));
+    const secDialog = await screen.findByRole("alertdialog", { name: "Reset project overrides?" });
+    expect(within(secDialog).getByText(/TUI theme/i)).toBeInTheDocument();
+    await user.click(within(secDialog).getByRole("button", { name: "Cancel" }));
+
+    await user.click(screen.getByRole("button", { name: "Reset all project overrides" }));
+    const allDialog = await screen.findByRole("alertdialog", { name: "Reset project overrides?" });
+    expect(within(allDialog).getByText(/TUI theme/i)).toBeInTheDocument();
+    expect(within(allDialog).getByText("Web-visible overrides to remove:")).toBeInTheDocument();
+  });
+
+  it("preserves prior history entry on canceled history back traversal and continues history traversal after save", async () => {
+    const user = userEvent.setup();
+    const server = defaultServer();
+    server.on("GET", "/api/options", { body: makeFullOptionsCatalog("project") });
+    server.on("PUT", "/api/options", () => ({
+      body: { ...makeFullOptionsCatalog("project"), saved_files: ["project"], policy_written: false },
+    }));
+
+    const stack: Array<{ hash: string; state: unknown }> = [
+      { hash: "#/issues", state: { kanderHistoryIdx: 101 } },
+      { hash: "#/", state: { kanderHistoryIdx: 102 } },
+      { hash: "#/settings/general", state: { kanderHistoryIdx: 103 } },
+    ];
+    let idx = 2;
+    const origGo = window.history.go.bind(window.history);
+    const origReplace = window.history.replaceState.bind(window.history);
+    window.history.replaceState = ((data: unknown, _unused: string, url?: string | URL | null) => {
+      stack[idx] = { hash: typeof url === "string" && url.includes("#") ? url.slice(url.indexOf("#")) : stack[idx].hash, state: data };
+      origReplace(data, "", stack[idx].hash);
+    }) as typeof window.history.replaceState;
+    window.history.go = ((delta = 0) => {
+      idx += delta;
+      origReplace(stack[idx].state, "", stack[idx].hash);
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    }) as typeof window.history.go;
+
+    try {
+      origReplace(stack[2].state, "", stack[2].hash);
+      await renderApp(server, "#/settings/general", false);
+      await selectOption(user, "CLI & terminal language", "简体中文");
+
+      act(() => {
+        window.history.go(-1);
+      });
+      const firstDialog = await screen.findByRole("alertdialog", { name: "Unsaved changes" });
+      expect(idx).toBe(2);
+      expect(stack[1].hash).toBe("#/");
+      await user.click(within(firstDialog).getByRole("button", { name: "Keep editing" }));
+      expect(window.location.hash).toBe("#/settings/general");
+      expect(stack[1].hash).toBe("#/");
+
+      act(() => {
+        window.history.go(-1);
+      });
+      const secondDialog = await screen.findByRole("alertdialog", { name: "Unsaved changes" });
+      await user.click(within(secondDialog).getByRole("button", { name: "Save" }));
+      await waitFor(() => expect(window.location.hash).toBe("#/"));
+      expect(idx).toBe(1);
+      expect(server.callsTo("PUT", "/api/options")).toHaveLength(1);
+
+      act(() => {
+        window.history.go(-1);
+      });
+      await waitFor(() => expect(window.location.hash).toBe("#/issues"));
+      expect(idx).toBe(0);
+    } finally {
+      window.history.go = origGo;
+      window.history.replaceState = origReplace;
+    }
+  });
 });

@@ -108,13 +108,16 @@ export function OptionFieldRow({
       />
     );
   } else if (choices.length > 0 || field.allow_custom) {
+    const stringOptions = selectOptions.some((option) => option.value === "")
+      ? selectOptions
+      : [{ value: "", label: t("web.opt_val_default") }, ...selectOptions];
     control = (
       <SelectMenu
         id={inputId}
         ariaLabel={text.accessibleLabel}
         align="end"
         value={String(value)}
-        options={selectOptions}
+        options={stringOptions}
         allowCustom={Boolean(field.allow_custom)}
         placeholder={t("web.opt_val_default")}
         customPlaceholder={t("web.opt_custom_placeholder")}

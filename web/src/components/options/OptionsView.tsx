@@ -458,6 +458,9 @@ export function OptionsView({
           onClose={() => setResetSection(null)}
           onConfirm={() => void confirmReset()}
         >
+          {(resetSection === "" || resetSection === "interface") && (
+            <p className="settings-reset-scope-note">{t("web.opt_reset_tui_note")}</p>
+          )}
           {resetPreviewFields.length > 0 && (
             <div className="settings-reset-preview">
               <p className="settings-reset-preview-heading">{t("web.opt_reset_list_heading")}</p>

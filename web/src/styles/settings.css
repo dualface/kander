@@ -156,6 +156,17 @@
   background: var(--fill-pressed);
 }
 
+.settings-reset-scope-note {
+  margin-top: var(--space-8);
+  padding: var(--space-8) var(--space-10);
+  border-radius: var(--radius-tile);
+  background: var(--fill-secondary);
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-primary);
+  text-align: left;
+}
+
 .settings-reset-preview {
   margin-top: var(--space-10);
   text-align: left;
