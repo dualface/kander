@@ -118,7 +118,7 @@ describe("talk and chat actions", () => {
     const server = defaultServer();
     server.on("POST", `${BASE}/chat/start`, failure(500, "internal", "launcher crashed"));
     await renderApp(server);
-    await userEvent.click(screen.getByRole("button", { name: "Chat" }));
+    await userEvent.click(screen.getByRole("button", { name: "New chat" }));
     const message = within(dialog()).getByLabelText("Message");
     expect(message).toHaveValue("");
     await userEvent.type(message, "hello agent");
@@ -131,7 +131,7 @@ describe("talk and chat actions", () => {
   it("requires a non-blank message and does not post an empty chat", async () => {
     const server = defaultServer();
     await renderApp(server);
-    await userEvent.click(screen.getByRole("button", { name: "Chat" }));
+    await userEvent.click(screen.getByRole("button", { name: "New chat" }));
     await within(dialog()).findByText(/Agent: agy/);
     await userEvent.type(within(dialog()).getByLabelText("Message"), "   ");
     await userEvent.click(within(dialog()).getByRole("button", { name: "Start chat" }));
@@ -144,7 +144,7 @@ describe("talk and chat actions", () => {
     const server = defaultServer();
     server.on("GET", `${BASE}/chat/preview`, { body: { agent: "agy", launcher: "plain", container_supported: false } });
     await renderApp(server);
-    await userEvent.click(screen.getByRole("button", { name: "Chat" }));
+    await userEvent.click(screen.getByRole("button", { name: "New chat" }));
     expect(await within(dialog()).findByText("The chat launcher cannot run in a container.")).toBeInTheDocument();
     expect(within(dialog()).getByRole("button", { name: "Start chat" })).toBeDisabled();
   });
@@ -153,7 +153,7 @@ describe("talk and chat actions", () => {
     const server = defaultServer();
     server.on("GET", "/api/meta", { body: makeMeta("en", { capabilities: { events: true, chat: false } }) });
     await renderApp(server);
-    expect(screen.queryByRole("button", { name: "Chat" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "New chat" })).not.toBeInTheDocument();
   });
 });
 
@@ -357,7 +357,7 @@ describe("move actions", () => {
       return { body: { agent: "agy", launcher: "tmux", address: "w2" } };
     });
     await renderApp(server);
-    await userEvent.click(screen.getByRole("button", { name: "Chat" }));
+    await userEvent.click(screen.getByRole("button", { name: "New chat" }));
     await within(dialog()).findByText(/Agent: agy/);
     await userEvent.type(within(dialog()).getByLabelText("Message"), "hello");
     const sendBtn = within(dialog()).getByRole("button", { name: "Start chat" });

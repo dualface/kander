@@ -169,14 +169,14 @@ describe("options and workflow flow view", () => {
     await userEvent.selectOptions(languageSelect, "cn");
     expect(screen.getByText("1 unsaved change(s).")).toBeInTheDocument();
 
-    const nav = screen.getByRole("navigation", { name: "Option sections" });
-    await userEvent.click(within(nav).getByRole("button", { name: /Execution/ }));
+    const nav = screen.getByRole("navigation", { name: "Settings sections" });
+    await userEvent.click(within(nav).getByRole("button", { name: /Execution & Models/ }));
 
     const timeoutToggle = await screen.findByLabelText("extended_launch_timeouts");
     await userEvent.click(timeoutToggle);
     expect(screen.getByText("2 unsaved change(s).")).toBeInTheDocument();
 
-    await userEvent.click(within(nav).getByRole("button", { name: /Interface/ }));
+    await userEvent.click(within(nav).getByRole("button", { name: /Appearance & Language/ }));
     expect(await screen.findByLabelText("language")).toHaveValue("cn");
     expect(screen.getByText("2 unsaved change(s).")).toBeInTheDocument();
     expect(server.callsTo("GET", "/api/options")).toHaveLength(1);

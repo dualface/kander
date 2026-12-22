@@ -8,26 +8,26 @@ import type { IssueActionName, IssueDetailResponse, IssuesListResponse, IssueSta
 import type { ToastMessage } from "../../ui";
 import { IssueActionDialog } from "./IssueActionDialog";
 import { IssueDetailPane } from "./IssueDetailPane";
-import { safeExternalUrl } from "./safeUrl";
 
 interface IssuesViewProps {
   api: ApiClient;
   project: string;
   readOnly: boolean;
+  search: string;
   refreshTick: number;
+  onRepoChange?: (repo: { owner: string; name: string; url?: string } | null) => void;
   onToast: (toast: ToastMessage) => void;
   onBoardChanged: () => void;
 }
 
 const STATES: IssueStateFilter[] = ["open", "closed", "all"];
 
-export function IssuesView({ api, project, readOnly, refreshTick, onToast, onBoardChanged }: IssuesViewProps) {
+export function IssuesView({ api, project, readOnly, search, refreshTick, onRepoChange, onToast, onBoardChanged }: IssuesViewProps) {
   const { t, language } = useI18n();
   const [stateFilter, setStateFilter] = useState<IssueStateFilter>("open");
   const [labelInput, setLabelInput] = useState("");
-  const [searchInput, setSearchInput] = useState("");
   const debouncedLabels = useDebounced(labelInput, 300);
-  const debouncedQuery = useDebounced(searchInput.trim(), 300);
+  const debouncedQuery = useDebounced(search.trim(), 300);
   const [listData, setListData] = useState<IssuesListResponse | null>(null);
   const [listLoading, setListLoading] = useState(false);
   const [listError, setListError] = useState<{ code: string; message: string } | null>(null);
@@ -52,6 +52,7 @@ export function IssuesView({ api, project, readOnly, refreshTick, onToast, onBoa
       try {
         const data = await api.issues(project, { state: stateFilter, labels, q: debouncedQuery }, signal);
         setListData(data);
+        onRepoChange?.(data.repository ?? null);
         setListLoading(false);
       } catch (failure) {
         if (!isAbort(failure)) {
@@ -61,7 +62,7 @@ export function IssuesView({ api, project, readOnly, refreshTick, onToast, onBoa
         }
       }
     },
-    [api, project, readOnly, stateFilter, debouncedLabels, debouncedQuery],
+    [api, project, readOnly, stateFilter, debouncedLabels, debouncedQuery, onRepoChange],
   );
 
   useEffect(() => {
@@ -99,52 +100,16 @@ export function IssuesView({ api, project, readOnly, refreshTick, onToast, onBoa
 
   if (readOnly) {
     return (
-      <main className="page-shell" aria-label={t("web.nav_issues")}>
-        <div className="page-head">
-          <div>
-            <h1 className="page-title">{t("web.issues_title")}</h1>
-            <p className="muted">{t("web.issues_subtitle")}</p>
-          </div>
-        </div>
+      <div className="shell-issues-page" aria-label={t("web.nav_issues")}>
         <div className="banner banner-info" role="status">
           {t("web.issues_readonly_banner")}
         </div>
-      </main>
+      </div>
     );
   }
 
-  const repoUrl = safeExternalUrl(listData?.repository.url);
-
   return (
-    <main className="page-shell" aria-label={t("web.nav_issues")}>
-      <div className="page-head">
-        <div>
-          <h1 className="page-title">{t("web.issues_title")}</h1>
-          <p className="muted">
-            {listData?.repository ? (
-              <>
-                {listData.repository.owner}/{listData.repository.name}
-                {repoUrl && (
-                  <>
-                    {" · "}
-                    <a href={repoUrl} target="_blank" rel="noopener noreferrer" className="external-link">
-                      {t("web.issues_open_repo")}
-                    </a>
-                  </>
-                )}
-              </>
-            ) : (
-              t("web.issues_subtitle")
-            )}
-          </p>
-        </div>
-        <div className="page-actions">
-          <button type="button" className="button" disabled={listLoading} onClick={() => setLocalTick((v) => v + 1)}>
-            {t("web.issues_refresh")}
-          </button>
-        </div>
-      </div>
-
+    <div className="shell-issues-page" aria-label={t("web.nav_issues")}>
       <div className="issues-filters">
         <div className="segmented" role="tablist" aria-label={t("web.issues_state_label")}>
           {STATES.map((item) => (
@@ -163,10 +128,6 @@ export function IssuesView({ api, project, readOnly, refreshTick, onToast, onBoa
         <label className="field">
           <span className="visually-hidden">{t("web.issues_label_filter")}</span>
           <input type="text" value={labelInput} placeholder={t("web.issues_label_placeholder")} onChange={(event) => setLabelInput(event.target.value)} />
-        </label>
-        <label className="field field-search">
-          <span className="visually-hidden">{t("web.issues_search_label")}</span>
-          <input type="search" value={searchInput} placeholder={t("web.issues_search_placeholder")} onChange={(event) => setSearchInput(event.target.value)} />
         </label>
       </div>
 
@@ -280,6 +241,6 @@ export function IssuesView({ api, project, readOnly, refreshTick, onToast, onBoa
           }}
         />
       )}
-    </main>
+    </div>
   );
 }

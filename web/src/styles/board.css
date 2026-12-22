@@ -2,10 +2,13 @@
   display: flex;
   flex: 1;
   min-height: 0;
+  min-width: 0;
+  width: 100%;
   margin-top: var(--space-8);
 }
 
 .board-area {
+  position: relative;
   flex: 1;
   min-width: 0;
   overflow: auto;

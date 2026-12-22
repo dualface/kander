@@ -1,4 +1,4 @@
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { ACTIVE_CARDS, makeBoard, makeCard, makeDetail, makeMeta, PROJECT } from "../test/fixtures";
@@ -44,21 +44,25 @@ function multiProjectServer() {
 }
 
 describe("multi-project read-only switching", () => {
-  it("switches to a read-only project, loads its board and SSE stream, displays read-only banner, and disables write controls", async () => {
+  it("switches to a read-only project from the sidebar list, loads its board and SSE stream, displays read-only banner, and disables write controls", async () => {
     const server = multiProjectServer();
     const user = userEvent.setup();
     await renderApp(server);
 
-    const projectSelect = screen.getByLabelText("Project");
-    expect(projectSelect).toHaveValue("p-1");
-    expect(screen.getByRole("button", { name: "Chat" })).toBeEnabled();
+    const projectList = screen.getByRole("list", { name: "Projects" });
+    const localProjectBtn = within(projectList).getByRole("button", { name: PROJECT });
+    const otherProjectBtn = within(projectList).getByRole("button", { name: new RegExp(OTHER_PROJECT) });
+    expect(localProjectBtn).toHaveAttribute("aria-current", "true");
+    expect(within(otherProjectBtn).getByRole("img", { name: "Read-only" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "New chat" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "Issues" })).toBeEnabled();
 
-    await user.selectOptions(projectSelect, "p-2");
+    await user.click(otherProjectBtn);
 
     expect(await screen.findByText("Remote readonly card")).toBeInTheDocument();
+    expect(otherProjectBtn).toHaveAttribute("aria-current", "true");
     expect(screen.getByText(/Viewing “other-repo” in read-only mode/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Chat" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "New chat" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Issues" })).toBeDisabled();
 
     await waitFor(() => {
@@ -71,7 +75,7 @@ describe("multi-project read-only switching", () => {
     expect(await screen.findByRole("heading", { name: "Remote readonly card" })).toBeInTheDocument();
     expect(screen.getByText("No available actions")).toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "Options & Flow" }));
+    await user.click(screen.getByRole("button", { name: "Settings" }));
     const projectTab = await screen.findByRole("tab", { name: "Project" });
     expect(projectTab).toBeDisabled();
     const globalTab = screen.getByRole("tab", { name: "Global" });
@@ -83,7 +87,8 @@ describe("multi-project read-only switching", () => {
     const user = userEvent.setup();
     await renderApp(server);
 
-    await user.selectOptions(screen.getByLabelText("Project"), "p-2");
+    const projectList = screen.getByRole("list", { name: "Projects" });
+    await user.click(within(projectList).getByRole("button", { name: new RegExp(OTHER_PROJECT) }));
     await screen.findByText("Remote readonly card");
 
     act(() => {

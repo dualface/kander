@@ -35,15 +35,18 @@ describe("board", () => {
     const server = defaultServer();
     await renderApp(server);
     expect(server.callsTo("GET", BOARD)[0].search.get("include_archived")).toBe("false");
-    expect(screen.getByText("7 archived · 1 in trash")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("checkbox", { name: /Show archived and trash/ }));
+    await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+    const menu = screen.getByRole("menu", { name: "More actions" });
+    expect(within(menu).getByText("7 archived · 1 in trash")).toBeInTheDocument();
+    await userEvent.click(within(menu).getByRole("menuitem", { name: /Show archived and trash/ }));
     await waitFor(() => expect(screen.getByRole("region", { name: /^Archived/ })).toBeInTheDocument());
     expect(screen.getByRole("region", { name: /^Trash/ })).toBeInTheDocument();
     expect(within(screen.getByRole("region", { name: /^Archived/ })).getByText("Eta archived")).toBeInTheDocument();
     expect(within(screen.getByRole("region", { name: /^Trash/ })).getByText("Theta trashed")).toBeInTheDocument();
     const last = server.callsTo("GET", BOARD).at(-1);
     expect(last?.search.get("include_archived")).toBe("true");
-    await userEvent.click(screen.getByRole("checkbox", { name: /Show archived and trash/ }));
+    await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+    await userEvent.click(within(screen.getByRole("menu", { name: "More actions" })).getByRole("menuitem", { name: /Show archived and trash/ }));
     await waitFor(() => expect(screen.queryByRole("region", { name: /^Archived/ })).not.toBeInTheDocument());
   });
 

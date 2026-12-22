@@ -128,10 +128,10 @@ export function DoctorView({ api }: DoctorViewProps) {
   };
 
   return (
-    <main className="page-shell" aria-label={t("web.nav_doctor")}>
+    <div className="settings-embedded-page" aria-label={t("web.settings_sec_doctor")}>
       <div className="page-head">
         <div>
-          <h1 className="page-title">{t("web.doctor_title")}</h1>
+          <h2 className="page-title">{t("web.doctor_title")}</h2>
           <p className="muted">{t("web.doctor_subtitle")}</p>
         </div>
         <div className="page-actions">
@@ -185,6 +185,6 @@ export function DoctorView({ api }: DoctorViewProps) {
           </ol>
         )}
       </section>
-    </main>
+    </div>
   );
 }

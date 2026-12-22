@@ -121,7 +121,8 @@ describe("keyboard shortcuts and help modal", () => {
     expect(await screen.findByRole("group", { name: "Board" })).toBeInTheDocument();
 
     fireEvent.keyDown(window, { key: "o" });
-    expect(await screen.findByRole("heading", { name: "Options & Workflow" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: "Settings" })).toBeInTheDocument();
+    expect(window.location.hash).toBe("#/settings/general");
   });
 
   it("never intercepts single-key shortcuts inside input, textarea, select, contenteditable, or during IME composition", async () => {
@@ -135,10 +136,12 @@ describe("keyboard shortcuts and help modal", () => {
     expect(screen.queryByRole("dialog", { name: "Keyboard Shortcuts" })).not.toBeInTheDocument();
     expect(screen.getByRole("group", { name: "Board" })).toBeInTheDocument();
 
-    const themeSelect = screen.getByLabelText("Theme");
-    themeSelect.focus();
-    fireEvent.keyDown(themeSelect, { key: "o" });
+    const selectEl = document.createElement("select");
+    document.body.appendChild(selectEl);
+    selectEl.focus();
+    fireEvent.keyDown(selectEl, { key: "o" });
     expect(screen.getByRole("group", { name: "Board" })).toBeInTheDocument();
+    selectEl.remove();
 
     const textarea = document.createElement("textarea");
     document.body.appendChild(textarea);

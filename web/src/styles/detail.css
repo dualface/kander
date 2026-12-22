@@ -226,13 +226,27 @@
   justify-items: start;
 }
 
-@media (max-width: 960px) {
+@media (max-width: 1043px) and (min-width: 780px) {
+  .workspace.has-detail .detail {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: min(var(--size-split-session-inspector), calc(100vw - var(--space-32)));
+    flex: none;
+    box-shadow: var(--elevation-2);
+    z-index: 30;
+  }
+}
+
+@media (max-width: 779px) {
   .workspace.has-detail .board-area {
     display: none;
   }
 
   .detail {
-    flex-basis: 100%;
+    flex: 1 1 100%;
+    width: 100%;
     border-left: 0;
   }
 }

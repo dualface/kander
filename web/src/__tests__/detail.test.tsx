@@ -27,7 +27,7 @@ describe("card detail", () => {
     expect(await screen.findByRole("heading", { level: 2, name: ALPHA.title })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Close" }));
     expect(window.location.hash).toBe("#/");
-    await waitFor(() => expect(screen.queryByRole("complementary")).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole("complementary", { name: "Task details" })).not.toBeInTheDocument());
   });
 
   it("follows hashchange to another card", async () => {

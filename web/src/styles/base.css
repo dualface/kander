@@ -9,6 +9,7 @@ body,
 #root {
   height: 100%;
   margin: 0;
+  overflow: hidden;
 }
 
 body {
@@ -111,10 +112,10 @@ code {
   background: transparent;
 }
 
-input[type="text"],
-input[type="search"],
+input[type="text"]:not(.ui-input),
+input[type="search"]:not(.ui-search-input),
 select,
-textarea {
+textarea:not(.ui-textarea) {
   min-height: var(--size-control-sm);
   padding: var(--space-6) var(--space-10);
   border: 1px solid var(--separator-strong);
@@ -127,6 +128,34 @@ textarea {
 textarea {
   width: 100%;
   resize: vertical;
+}
+
+.field {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+}
+
+.field-label {
+  color: var(--text-secondary);
+}
+
+.field select {
+  min-height: var(--size-control);
+}
+
+.toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  min-height: var(--size-control);
+  cursor: pointer;
+}
+
+.toggle input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--accent);
 }
 
 [aria-invalid="true"] {

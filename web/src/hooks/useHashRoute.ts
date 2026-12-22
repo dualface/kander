@@ -1,13 +1,38 @@
-import { useSyncExternalStore } from "react";
-import type { AppView } from "../typesM2";
+import { useEffect, useSyncExternalStore } from "react";
+import type { AppView, SettingsSection } from "../typesM2";
 
-const PREFIX = "#/task/";
+const TASK_PREFIX = "#/task/";
+const SETTINGS_PREFIX = "#/settings";
+
+export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
+  "general",
+  "execution",
+  "review",
+  "workflow",
+  "agents",
+  "hooks",
+  "doctor",
+];
+
+const SETTINGS_SECTION_SET = new Set<string>(SETTINGS_SECTIONS);
+
+export interface AppRoute {
+  view: AppView;
+  taskId: string | null;
+  settingsSection: SettingsSection;
+  hasExplicitSettingsSection: boolean;
+  canonicalHash: string | null;
+}
+
+export function isSettingsSection(value: string): value is SettingsSection {
+  return SETTINGS_SECTION_SET.has(value);
+}
 
 export function parseTaskHash(hash: string): string | null {
-  if (!hash.startsWith(PREFIX)) {
+  if (!hash.startsWith(TASK_PREFIX)) {
     return null;
   }
-  const raw = hash.slice(PREFIX.length);
+  const raw = hash.slice(TASK_PREFIX.length);
   if (raw === "") {
     return null;
   }
@@ -19,30 +44,101 @@ export function parseTaskHash(hash: string): string | null {
 }
 
 export function taskHash(id: string): string {
-  return `${PREFIX}${encodeURIComponent(id)}`;
+  return `${TASK_PREFIX}${encodeURIComponent(id)}`;
+}
+
+export function settingsHash(section?: SettingsSection): string {
+  return section ? `${SETTINGS_PREFIX}/${section}` : SETTINGS_PREFIX;
+}
+
+export function parseRoute(hash: string): AppRoute {
+  if (hash === "#/issues" || hash.startsWith("#/issues/")) {
+    return {
+      view: "issues",
+      taskId: null,
+      settingsSection: "general",
+      hasExplicitSettingsSection: false,
+      canonicalHash: null,
+    };
+  }
+  if (hash === "#/options" || hash.startsWith("#/options/")) {
+    return {
+      view: "settings",
+      taskId: null,
+      settingsSection: "general",
+      hasExplicitSettingsSection: true,
+      canonicalHash: settingsHash("general"),
+    };
+  }
+  if (hash === "#/agents" || hash.startsWith("#/agents/")) {
+    return {
+      view: "settings",
+      taskId: null,
+      settingsSection: "agents",
+      hasExplicitSettingsSection: true,
+      canonicalHash: settingsHash("agents"),
+    };
+  }
+  if (hash === "#/hooks" || hash.startsWith("#/hooks/")) {
+    return {
+      view: "settings",
+      taskId: null,
+      settingsSection: "hooks",
+      hasExplicitSettingsSection: true,
+      canonicalHash: settingsHash("hooks"),
+    };
+  }
+  if (hash === "#/doctor" || hash.startsWith("#/doctor/")) {
+    return {
+      view: "settings",
+      taskId: null,
+      settingsSection: "doctor",
+      hasExplicitSettingsSection: true,
+      canonicalHash: settingsHash("doctor"),
+    };
+  }
+  if (hash === SETTINGS_PREFIX || hash === `${SETTINGS_PREFIX}/`) {
+    return {
+      view: "settings",
+      taskId: null,
+      settingsSection: "general",
+      hasExplicitSettingsSection: false,
+      canonicalHash: null,
+    };
+  }
+  if (hash.startsWith(`${SETTINGS_PREFIX}/`)) {
+    const rest = hash.slice(SETTINGS_PREFIX.length + 1);
+    const segment = rest.split("/")[0] ?? "";
+    const resolved: SettingsSection = isSettingsSection(segment) ? segment : "general";
+    return {
+      view: "settings",
+      taskId: null,
+      settingsSection: resolved,
+      hasExplicitSettingsSection: true,
+      canonicalHash: null,
+    };
+  }
+  return {
+    view: "board",
+    taskId: parseTaskHash(hash),
+    settingsSection: "general",
+    hasExplicitSettingsSection: false,
+    canonicalHash: null,
+  };
 }
 
 export function parseViewHash(hash: string): AppView {
-  if (hash === "#/issues" || hash.startsWith("#/issues/")) {
-    return "issues";
-  }
-  if (hash === "#/options" || hash.startsWith("#/options/")) {
-    return "options";
-  }
-  if (hash === "#/doctor" || hash.startsWith("#/doctor/")) {
-    return "doctor";
-  }
-  if (hash === "#/agents" || hash.startsWith("#/agents/")) {
-    return "agents";
-  }
-  if (hash === "#/hooks" || hash.startsWith("#/hooks/")) {
-    return "hooks";
-  }
-  return "board";
+  return parseRoute(hash).view;
 }
 
-export function viewHash(view: AppView): string {
-  return view === "board" ? "#/" : `#/${view}`;
+export function viewHash(view: AppView, settingsSection: SettingsSection = "general"): string {
+  if (view === "board") {
+    return "#/";
+  }
+  if (view === "issues") {
+    return "#/issues";
+  }
+  return settingsHash(settingsSection);
 }
 
 function subscribe(callback: () => void): () => void {
@@ -50,18 +146,34 @@ function subscribe(callback: () => void): () => void {
   return () => window.removeEventListener("hashchange", callback);
 }
 
-export function useTaskRoute(): string | null {
+export function useAppRoute(): AppRoute {
   const hash = useSyncExternalStore(subscribe, () => window.location.hash);
-  return parseTaskHash(hash);
+  const route = parseRoute(hash);
+  const canonicalHash = route.canonicalHash;
+
+  useEffect(() => {
+    if (canonicalHash !== null && window.location.hash !== canonicalHash) {
+      window.history.replaceState(null, "", canonicalHash);
+    }
+  }, [canonicalHash]);
+
+  return route;
+}
+
+export function useTaskRoute(): string | null {
+  return useAppRoute().taskId;
 }
 
 export function useAppView(): AppView {
-  const hash = useSyncExternalStore(subscribe, () => window.location.hash);
-  return parseViewHash(hash);
+  return useAppRoute().view;
 }
 
-export function navigateView(view: AppView): void {
-  window.location.hash = viewHash(view);
+export function navigateView(view: AppView, settingsSection: SettingsSection = "general"): void {
+  window.location.hash = viewHash(view, settingsSection);
+}
+
+export function navigateSettings(section?: SettingsSection): void {
+  window.location.hash = settingsHash(section);
 }
 
 export function navigateTask(id: string): void {

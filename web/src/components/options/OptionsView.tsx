@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ApiError, errorMessage, isAbort, type ApiClient } from "../../api";
 import { useI18n } from "../../i18n";
 import type { OptionChange, OptionField, OptionScope, OptionsCatalog } from "../../typesM2";
@@ -9,8 +9,10 @@ import { WorkflowFlowPanel } from "./WorkflowFlowPanel";
 interface OptionsViewProps {
   api: ApiClient;
   project: string;
+  sectionIds: readonly string[];
   readOnly?: boolean;
   refreshTick?: number;
+  leadingContent?: ReactNode;
   onDirtyChange: (dirty: boolean) => void;
   onToast: (toast: ToastMessage) => void;
 }
@@ -50,10 +52,18 @@ function pruneMatchingDrafts(
   return next;
 }
 
-export function OptionsView({ api, project, readOnly = false, refreshTick = 0, onDirtyChange, onToast }: OptionsViewProps) {
+export function OptionsView({
+  api,
+  project,
+  sectionIds,
+  readOnly = false,
+  refreshTick = 0,
+  leadingContent,
+  onDirtyChange,
+  onToast,
+}: OptionsViewProps) {
   const { t } = useI18n();
   const [scope, setScope] = useState<OptionScope>(readOnly ? "global" : "project");
-  const [sectionId, setSectionId] = useState<string>("interface");
   const [catalog, setCatalog] = useState<OptionsCatalog | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string | boolean | number>>({});
   const [loading, setLoading] = useState(true);
@@ -95,7 +105,6 @@ export function OptionsView({ api, project, readOnly = false, refreshTick = 0, o
         const data = await api.options(targetScope, project, signal);
         setCatalog(data);
         setDrafts({});
-        setSectionId((current) => (data.sections.length > 0 && !data.sections.some((sec) => sec.id === current) ? data.sections[0].id : current));
         setLoading(false);
       } catch (failure) {
         if (!isAbort(failure)) {
@@ -227,13 +236,18 @@ export function OptionsView({ api, project, readOnly = false, refreshTick = 0, o
     }
   };
 
-  const activeSection = catalog?.sections.find((sec) => sec.id === sectionId) ?? catalog?.sections[0] ?? null;
+  const visibleSections = useMemo(
+    () => (catalog ? catalog.sections.filter((sec) => sectionIds.includes(sec.id)) : []),
+    [catalog, sectionIds],
+  );
 
   return (
-    <main className="page-shell" aria-label={t("web.nav_options")}>
+    <div className="settings-embedded-page" aria-label={t("web.opt_title")}>
+      {leadingContent}
+
       <div className="page-head">
         <div>
-          <h1 className="page-title">{t("web.opt_title")}</h1>
+          <h2 className="page-title">{t("web.opt_title")}</h2>
           <p className="muted">{t("web.opt_subtitle")}</p>
         </div>
         <div className="page-actions">
@@ -304,55 +318,35 @@ export function OptionsView({ api, project, readOnly = false, refreshTick = 0, o
       {loading && catalog === null ? (
         <p className="muted state-box">{t("web.loading")}</p>
       ) : (
-        catalog && (
-          <div className="options-layout">
-            <nav className="section-nav" aria-label={t("web.opt_sections_label")}>
-              {catalog.sections.map((section) => (
-                <button
-                  key={section.id}
-                  type="button"
-                  className={activeSection?.id === section.id ? "section-nav-item section-nav-active" : "section-nav-item"}
-                  aria-current={activeSection?.id === section.id ? "true" : undefined}
-                  onClick={() => setSectionId(section.id)}
-                >
-                  <span>{t(`web.opt_sec_${section.id}`)}</span>
-                  {section.has_overrides && <span className="badge">{t("web.opt_source_project")}</span>}
+        catalog &&
+        visibleSections.map((activeSection) => (
+          <section key={activeSection.id} className="panel-card options-form" aria-label={t(`web.opt_sec_${activeSection.id}`)}>
+            <div className="panel-head">
+              <h3 className="panel-title">{t(`web.opt_sec_${activeSection.id}`)}</h3>
+              {scope === "project" && activeSection.has_overrides && (
+                <button type="button" className="button button-quiet" disabled={saving} onClick={() => setResetSection(activeSection.id)}>
+                  {t("web.opt_reset_section")}
                 </button>
-              ))}
-            </nav>
-
-            <section className="panel-card options-form" aria-label={activeSection ? t(`web.opt_sec_${activeSection.id}`) : t("web.opt_title")}>
-              {activeSection && (
-                <>
-                  <div className="panel-head">
-                    <h2 className="panel-title">{t(`web.opt_sec_${activeSection.id}`)}</h2>
-                    {scope === "project" && activeSection.has_overrides && (
-                      <button type="button" className="button button-quiet" disabled={saving} onClick={() => setResetSection(activeSection.id)}>
-                        {t("web.opt_reset_section")}
-                      </button>
-                    )}
-                  </div>
-                  <div className="option-list">
-                    {activeSection.fields.map((field) => {
-                      const hasDraft = Object.prototype.hasOwnProperty.call(drafts, field.id);
-                      const currentValue = hasDraft ? drafts[field.id] : field.value;
-                      return (
-                        <OptionFieldRow
-                          key={field.id}
-                          field={field}
-                          value={currentValue}
-                          dirty={hasDraft && currentValue !== field.value}
-                          policyRevision={catalog.policy_revision}
-                          onChange={onFieldChange}
-                        />
-                      );
-                    })}
-                  </div>
-                </>
               )}
-            </section>
-          </div>
-        )
+            </div>
+            <div className="option-list">
+              {activeSection.fields.map((field) => {
+                const hasDraft = Object.prototype.hasOwnProperty.call(drafts, field.id);
+                const currentValue = hasDraft ? drafts[field.id] : field.value;
+                return (
+                  <OptionFieldRow
+                    key={field.id}
+                    field={field}
+                    value={currentValue}
+                    dirty={hasDraft && currentValue !== field.value}
+                    policyRevision={catalog.policy_revision}
+                    onChange={onFieldChange}
+                  />
+                );
+              })}
+            </div>
+          </section>
+        ))
       )}
 
       <WorkflowFlowPanel api={api} refreshKey={flowTick} />
@@ -384,6 +378,6 @@ export function OptionsView({ api, project, readOnly = false, refreshTick = 0, o
           onConfirm={() => void confirmReset()}
         />
       )}
-    </main>
+    </div>
   );
 }

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ApiClient, ApiError, documentPath } from "../api";
 import { cardsByState, columnStates } from "../components/boardModel";
 import { format, formatTime, isBlank } from "../format";
-import { parseTaskHash, taskHash } from "../hooks/useHashRoute";
+import { parseRoute, parseTaskHash, settingsHash, taskHash } from "../hooks/useHashRoute";
 import { mergeEvents } from "../hooks/useTimeline";
 import { asTheme } from "../theme";
 import { ALPHA, BETA, DELTA, GAMMA } from "../test/fixtures";
@@ -50,6 +50,18 @@ describe("hash route", () => {
     expect(parseTaskHash("#/task/")).toBeNull();
     expect(parseTaskHash("#/task/%E0%A4%A")).toBeNull();
     expect(parseTaskHash("")).toBeNull();
+  });
+
+  it("parses settings sections, falls back unknown sections to general, and maps legacy routes", () => {
+    expect(settingsHash()).toBe("#/settings");
+    expect(settingsHash("review")).toBe("#/settings/review");
+    expect(parseRoute("#/settings")).toMatchObject({ view: "settings", settingsSection: "general", hasExplicitSettingsSection: false, canonicalHash: null });
+    expect(parseRoute("#/settings/doctor")).toMatchObject({ view: "settings", settingsSection: "doctor", hasExplicitSettingsSection: true, canonicalHash: null });
+    expect(parseRoute("#/settings/nope")).toMatchObject({ view: "settings", settingsSection: "general", hasExplicitSettingsSection: true, canonicalHash: null });
+    expect(parseRoute("#/options")).toMatchObject({ view: "settings", settingsSection: "general", canonicalHash: "#/settings/general" });
+    expect(parseRoute("#/agents")).toMatchObject({ view: "settings", settingsSection: "agents", canonicalHash: "#/settings/agents" });
+    expect(parseRoute("#/hooks")).toMatchObject({ view: "settings", settingsSection: "hooks", canonicalHash: "#/settings/hooks" });
+    expect(parseRoute("#/doctor")).toMatchObject({ view: "settings", settingsSection: "doctor", canonicalHash: "#/settings/doctor" });
   });
 });
 

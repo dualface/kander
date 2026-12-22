@@ -49,10 +49,10 @@ export function AgentsView({ api, onToast }: AgentsViewProps) {
   }, [load]);
 
   return (
-    <main className="page-shell" aria-label={t("web.nav_agents")}>
+    <div className="settings-embedded-page" aria-label={t("web.settings_sec_agents")}>
       <div className="page-head">
         <div>
-          <h1 className="page-title">{t("web.agents_title")}</h1>
+          <h2 className="page-title">{t("web.agents_title")}</h2>
           <p className="muted">{data?.user_dir ? t("web.agents_subtitle_dir", data.user_dir) : t("web.agents_subtitle")}</p>
         </div>
         <div className="page-actions">
@@ -136,6 +136,6 @@ export function AgentsView({ api, onToast }: AgentsViewProps) {
           />
         </div>
       )}
-    </main>
+    </div>
   );
 }
