@@ -318,9 +318,21 @@ func judgmentProblems(d ReviewDisposition, gate, security bool, allows judgmentC
 	if strings.TrimSpace(d.Basis) == "" {
 		report("disposition basis is required")
 	}
+	checkGround := func() {
+		if d.Ground != "" && d.Ground != DispositionGroundFactual && d.Ground != DispositionGroundScope {
+			report(t("board.disposition_ground_value"))
+		}
+	}
+	checkMechanical := func() {
+		if d.Mechanical != "" && !mechanicalCategory(d.Mechanical) {
+			report("mechanical category")
+		}
+	}
 	status := kernelDispositionStatus(d.Status)
 	if status == reviewdisposition.StatusOther {
 		report("disposition status")
+		checkGround()
+		checkMechanical()
 		return problems
 	}
 	if !gate && !withdrawn && !allows(status, false, true) {
@@ -345,15 +357,11 @@ func judgmentProblems(d ReviewDisposition, gate, security bool, allows judgmentC
 	if d.Ground != "" && d.Status != "rejected" {
 		report(t("board.disposition_ground_status"))
 	}
-	if d.Ground != "" && d.Ground != DispositionGroundFactual && d.Ground != DispositionGroundScope {
-		report(t("board.disposition_ground_value"))
-	}
+	checkGround()
 	if d.Status != "fixed" && (d.FixCommit != "" || d.Mechanical != "") {
 		report("fix evidence without fixed status")
 	}
-	if d.Mechanical != "" && !mechanicalCategory(d.Mechanical) {
-		report("mechanical category")
-	}
+	checkMechanical()
 	if d.Status == "waived" {
 		if !allows(status, true, security) || d.Waiver == nil || strings.TrimSpace(d.Waiver.Decision) == "" {
 			report("waiver only for applicable security role decisions")

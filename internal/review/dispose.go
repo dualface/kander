@@ -53,7 +53,7 @@ func newDisposeCommand() *cobra.Command {
 		if schema {
 			return command.Exit(printEvidenceSchema("dispose"))
 		}
-		var items []disposeItem
+		var items []*disposeItem
 		var problems []string
 		if file != "" {
 			var err error
@@ -70,7 +70,7 @@ func newDisposeCommand() *cobra.Command {
 	return c
 }
 
-func executeReviewDispose(ctx context.Context, session *remote.Session, runID string, items []disposeItem, problems []string, withFile bool) (disposeResult, error) {
+func executeReviewDispose(ctx context.Context, session *remote.Session, runID string, items []*disposeItem, problems []string, withFile bool) (disposeResult, error) {
 	result := disposeResult{RunID: runID, Written: []string{}, Skipped: []string{}, Unwritten: []string{}}
 	var run board.ReviewRun
 	if err := readRemoteResource(ctx, session, "runs", runID, &run); err != nil {
@@ -176,15 +176,19 @@ func submitDisposition(ctx context.Context, session *remote.Session, record boar
 	return true, send()
 }
 
-func draftDispositions(items []disposeItem, problems []string, run board.ReviewRun, taskID, author string, revision uint64, assignment board.ReviewAssignment, ledger remote.ReviewRunLedger) ([]*board.ReviewDisposition, error) {
+func draftDispositions(items []*disposeItem, problems []string, run board.ReviewRun, taskID, author string, revision uint64, assignment board.ReviewAssignment, ledger remote.ReviewRunLedger) ([]*board.ReviewDisposition, error) {
 	findings := ledger.Findings.Items()
 	seen := map[string]bool{}
 	var records []*board.ReviewDisposition
 	for i, item := range items {
-		at := slices.IndexFunc(findings, func(f board.ReviewFinding) bool { return f.ID == item.FindingID })
-		if at < 0 {
-			problems = append(problems, config.Text("review.dispose_unknown_finding", i, item.FindingID, run.RunID))
+		if item == nil {
 			continue
+		}
+		var finding board.ReviewFinding
+		if at := slices.IndexFunc(findings, func(f board.ReviewFinding) bool { return f.ID == item.FindingID }); at >= 0 {
+			finding = findings[at]
+		} else {
+			problems = append(problems, config.Text("review.dispose_unknown_finding", i, item.FindingID, run.RunID))
 		}
 		if seen[item.FindingID] {
 			problems = append(problems, config.Text("review.dispose_duplicate_finding", i, item.FindingID))
@@ -194,7 +198,7 @@ func draftDispositions(items []disposeItem, problems []string, run board.ReviewR
 		previous := latest.RecordID
 		if ledger.TailUnknown {
 			previous = ""
-		} else if count > 0 && reflect.DeepEqual(item, judgmentOf(latest)) {
+		} else if count > 0 && reflect.DeepEqual(*item, judgmentOf(latest)) {
 			records = append(records, nil)
 			continue
 		}
@@ -202,15 +206,15 @@ func draftDispositions(items []disposeItem, problems []string, run board.ReviewR
 			SubmittedRevision: revision,
 			RecordID:          remote.DispositionRecordID(run.RunID, item.FindingID, taskID, count+1),
 			PreviousRecordID:  previous, RunID: run.RunID, FindingID: item.FindingID, BatchID: run.BatchID, TaskID: taskID,
-			Author: author, ReportHash: run.Hashes["report.md"], Original: findings[at].Text,
+			Author: author, ReportHash: run.Hashes["report.md"], Original: finding.Text,
 			Status: item.Status, Ground: item.Ground, Basis: item.Basis, FixCommit: item.FixCommit,
 			Mechanical: item.Mechanical, Verification: item.Verification, Waiver: item.Waiver,
 		}
-		invalid := board.DispositionDraftProblems(record, run, findings[at], assignment, previous)
+		invalid := board.DispositionDraftProblems(record, run, finding, assignment, previous)
 		for _, err := range invalid {
 			problems = append(problems, config.Text("review.dispose_invalid_item", i, item.FindingID, err.Error()))
 		}
-		if len(invalid) > 0 {
+		if len(problems) > 0 {
 			continue
 		}
 		record.SubmittedRevision = 0
@@ -222,7 +226,7 @@ func draftDispositions(items []disposeItem, problems []string, run board.ReviewR
 	return records, nil
 }
 
-func readDisposeItems(path string) (items []disposeItem, problems []string, err error) {
+func readDisposeItems(path string) (items []*disposeItem, problems []string, err error) {
 	var raw []json.RawMessage
 	if err := readArchiveJSON(path, &raw); err != nil {
 		return nil, nil, err
@@ -236,20 +240,23 @@ func readDisposeItems(path string) (items []disposeItem, problems []string, err 
 		}
 		_ = json.Unmarshal(data, &id)
 		name, _ := id.FindingID.(string)
-		var item disposeItem
-		decodeFields(data, reflect.ValueOf(&item).Elem(), "", func(field, reason string) {
+		item := new(disposeItem)
+		object := decodeFields(data, reflect.ValueOf(item).Elem(), "", func(field, reason string) {
 			problems = append(problems, config.Text("review.dispose_invalid_field", i, name, field, reason))
 		})
+		if !object {
+			item = nil
+		}
 		items = append(items, item)
 	}
 	return items, problems, nil
 }
 
-func decodeFields(data json.RawMessage, target reflect.Value, prefix string, report func(field, reason string)) {
+func decodeFields(data json.RawMessage, target reflect.Value, prefix string, report func(field, reason string)) bool {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(data, &fields); err != nil || fields == nil {
 		report(cmp.Or(strings.TrimSuffix(prefix, "."), "-"), config.Text("review.dispose_not_object"))
-		return
+		return false
 	}
 	for i := range target.NumField() {
 		name, _, _ := strings.Cut(target.Type().Field(i).Tag.Get("json"), ",")
@@ -271,6 +278,7 @@ func decodeFields(data json.RawMessage, target reflect.Value, prefix string, rep
 	for _, name := range slices.Sorted(maps.Keys(fields)) {
 		report(prefix+name, config.Text("review.dispose_unknown_field"))
 	}
+	return true
 }
 
 func judgmentOf(d board.ReviewDisposition) disposeItem {

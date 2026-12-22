@@ -9,17 +9,18 @@ func TaskCycle(taskID, text string) string {
 }
 
 func DispositionDraftProblems(d ReviewDisposition, run ReviewRun, item ReviewFinding, a ReviewAssignment, last string) []error {
+	known := item.ID != "" && item.ID == d.FindingID
 	pair := pairState(a, d.FindingID, d.TaskID, last != "")
 	event := func(gate, security bool) reviewdisposition.Event {
 		return recordEvent(d, gate, security, reviewdisposition.DupNone, chainRef(d.PreviousRecordID, last))
 	}
 	problems := judgmentProblems(d, mustFix(item.Tier), securityReviewRole(run.Role), func(status reviewdisposition.Status, gate, security bool) bool {
-		return submitAllowed(pair, event(gate, security), status)
+		return !known || submitAllowed(pair, event(gate, security), status)
 	})
 	if err := newWaiverShape(d.Waiver); err != nil {
 		problems = append(problems, err)
 	}
-	if len(problems) > 0 {
+	if len(problems) > 0 || !known {
 		return problems
 	}
 	if err := validateDisposition(d, run, item, a); err != nil {
