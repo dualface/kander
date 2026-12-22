@@ -4,6 +4,8 @@
 
 - Server — When a project opens, the server now checks its rename history as strictly as its repository binding history. If two attempts that are not voided share a receipt, only that project stays unavailable with `not_ready`, also when one of them is unfinished. Its records are not changed, and the server log names the cause. Previously the project opened when one of them was unfinished.
 - Server — A rename or rebind whose write of `projects.json` reports an error is now decided by the file on disk. If the file holds the change, the request succeeds. If it holds the previous state, the attempt is voided as before. If it cannot be read, the request fails with a message that asks for a server restart, and the restart settles the attempt. Previously the server always voided the attempt. When the change had already reached the disk, which can happen on Windows, the project was refused after the next restart.
+- Web UI — Aligned `kander web` design tokens, typography, bundled offline fonts (Inter and JetBrains Mono with SIL OFL license texts), and inline SVG icons with QuickTUI UIv2, replacing character status glyphs in agent badges and doctor output while keeping dark-mode tokens defined once via CSS `light-dark()`.
+- Web UI — Added `GET /api/projects/{project}/start-options` to the local `kander web` BFF to return available execution agents and container-capable launchers (plus `auto`), and extended task detail responses (including read-only projects) with sanitized `sections`, `acceptance` progress counts, and resolved `prerequisites`.
 
 ## v2.0.0-beta.32 — 2026-12-22
 

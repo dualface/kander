@@ -71,6 +71,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("GET /api/projects/{project}/tasks/{id}/documents/{path...}", s.readProject(s.handleDocument))
 	mux.HandleFunc("GET /api/projects/{project}/events", s.readProject(s.handleEvents))
 	mux.HandleFunc("GET /api/projects/{project}/events/history", s.readProject(s.handleHistory))
+	mux.HandleFunc("GET /api/projects/{project}/start-options", s.project(s.handleStartOptions))
 	mux.HandleFunc("GET /api/projects/{project}/tasks/{id}/start-preview", s.project(s.handleStartPreview))
 	mux.HandleFunc("POST /api/projects/{project}/tasks/{id}/start", s.project(s.handleStart))
 	mux.HandleFunc("POST /api/projects/{project}/tasks/{id}/move", s.project(s.handleMove))

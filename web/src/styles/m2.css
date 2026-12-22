@@ -47,7 +47,8 @@
 }
 
 .page-title {
-  font-size: 20px;
+  font-size: 24px;
+  line-height: 1.15;
   font-weight: 700;
 }
 
@@ -77,12 +78,14 @@
 }
 
 .panel-title {
-  font-size: 16px;
+  font-size: 17px;
+  line-height: 1.3;
   font-weight: 600;
 }
 
 .subsection-title {
-  font-size: 14px;
+  font-size: 15px;
+  line-height: 1.35;
   font-weight: 600;
 }
 
@@ -213,7 +216,7 @@
 }
 
 .option-field-name {
-  font-family: var(--system-font-mono);
+  font-family: var(--font-mono);
   font-size: 13px;
   font-weight: 600;
 }
@@ -334,7 +337,7 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-6);
-  font-family: var(--system-font-mono);
+  font-family: var(--font-mono);
   font-size: 13px;
 }
 
@@ -348,6 +351,9 @@
 }
 
 .doctor-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
   flex-shrink: 0;
   font-weight: 700;
   min-width: 78px;
@@ -428,7 +434,7 @@
 
 .mono-path,
 .mono-small {
-  font-family: var(--system-font-mono);
+  font-family: var(--font-mono);
   font-size: 12px;
   overflow-wrap: anywhere;
 }
@@ -446,7 +452,7 @@
 }
 
 .code-editor {
-  font-family: var(--system-font-mono);
+  font-family: var(--font-mono);
   font-size: 13px;
   line-height: 1.5;
   background: var(--bg-code);
@@ -457,7 +463,7 @@
   padding: var(--space-10);
   border-radius: var(--radius-segment);
   background: var(--bg-code);
-  font-family: var(--system-font-mono);
+  font-family: var(--font-mono);
   font-size: 12px;
   overflow-x: auto;
 }

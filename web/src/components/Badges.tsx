@@ -1,17 +1,18 @@
 import { useI18n } from "../i18n";
 import type { AgentStatus, Card } from "../types";
+import { Icon, type IconName } from "../ui/Icon";
 
-const GLYPHS: Record<string, string> = {
-  working: "◐",
-  blocked: "!",
-  waiting: "○",
-  lost: "×",
-  unreported: "◌",
-  unknown: "?",
+const AGENT_ICONS: Record<string, IconName> = {
+  working: "spinner",
+  blocked: "warning",
+  waiting: "clock",
+  lost: "error",
+  unreported: "circle-dashed",
+  unknown: "question",
 };
 
 export function agentClass(status: AgentStatus): string {
-  return status.class in GLYPHS ? status.class : "unknown";
+  return status.class in AGENT_ICONS ? status.class : "unknown";
 }
 
 export function AgentStatusView({ status }: { status: AgentStatus }) {
@@ -19,9 +20,7 @@ export function AgentStatusView({ status }: { status: AgentStatus }) {
   const name = agentClass(status);
   return (
     <span className={`agent-status agent-${name}`} title={status.reason || undefined}>
-      <span className="agent-glyph" aria-hidden="true">
-        {GLYPHS[name]}
-      </span>
+      <Icon name={AGENT_ICONS[name]} size={14} />
       <span className="visually-hidden">{t("web.agent_status_label")}: </span>
       {t(`web.agent_${name}`)}
     </span>

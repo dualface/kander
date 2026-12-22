@@ -1,0 +1,55 @@
+# Web UI Design System (`kander web`)
+
+`kander web` aligns its visual language with QuickTUI UIv2. All color, radius, spacing, elevation, typography, control size, and motion tokens live in a single stylesheet, `web/src/styles/tokens.css`, paired with bundled fonts in `web/src/styles/fonts.css` and inline linear SVG icons in `web/src/ui/Icon.tsx`.
+
+## Design Rules
+
+- **Single source of tokens**: `web/src/styles/tokens.css` is the only stylesheet allowed to declare raw colors (`#hex`, `rgb()`, `rgba()`, `hsl()`, `hsla()`). All other stylesheets consume CSS custom properties from `tokens.css`.
+- **Single-source dark theme**: Theme-varying color and elevation tokens are declared once on `:root` using CSS `light-dark(<light>, <dark>)`. `html[data-theme="light"]`, `html[data-theme="dark"]`, and `html[data-theme="auto"]` switch only `color-scheme` (`light`, `dark`, `light dark`), so `data-theme="dark"` and `data-theme="auto"` under dark system preference resolve identically without duplicating dark values.
+- **Typography**: Allowed font sizes are `11`, `12`, `13`, `15`, `17`, `24`, `28`, and `34` px, with `15px` body copy (`line-height: 1.55`) and UIv2 text style utility classes (`.type-*`). UI text uses `Inter` (`--font-sans`), monospaced content uses `JetBrains Mono` (`--font-mono`), and CJK characters fall back to system fonts.
+- **Radii and elevation**: Floating controls, buttons, and filter chips use `--radius-pill` (`999px`); cards use `--radius-card` (`22px`); grouped lists use `--radius-group` (`20px`); menus use `--radius-panel` (`16px`); modal sheets use `--radius-sheet` (`28px`); inputs and tiles use `--radius-tile` (`12px`); status badges use `--radius-badge` (`6px`). Elevation levels are E0 (flat, separated by surface contrast), E1 (`--elevation-1`), and E2 (`--elevation-2`).
+- **Emphasis and contrast**: At most one solid `--accent` primary button per view; secondary actions use `--fill-secondary` or `--accent-soft`. Selection uses `--accent-soft` fill rather than an accent outline; keyboard focus uses `:focus-visible` with a `2px` `--accent` outline. Informational text maintains at least `4.5:1` contrast and icons at least `3:1`: text on `--accent-soft` uses `--text-primary` (reserving `--accent` for icons), `--status-attention` text is placed on `--bg-surface` (pairing `--text-primary`/`--text-secondary` with an attention icon on `--bg-page` or `--bg-sidebar`), and `--text-tertiary` is limited to placeholders, disabled states, and decorative icons.
+- **Status and icons**: Status indicators always pair color with text or with an icon and readable label. Icons are inline linear SVGs (`viewBox="0 0 24 24"`, `stroke-width="1.8"`, round caps and joins) provided by `web/src/ui/Icon.tsx`, avoiding emoji or character glyphs.
+- **Hit targets and motion**: Touch viewports (`<780px`) use at least `44×44` px targets; wider viewports use `44px` (`--size-control`) for primary controls and `36px` (`--size-inline-button`) for inline secondary buttons. All Web motion—including enter/exit transitions and `.icon-spin` loading animations—is capped at `200ms` (`0.2s`), while `--duration-spinner-rotation` (`0.8s`) is preserved in `tokens.css` for UIv2 token parity. Under `prefers-reduced-motion: reduce`, transitions are disabled and `.icon-spin` switches from rotation to a `200ms` opacity fade.
+
+## Token Source and Update Process
+
+Tokens in `web/src/styles/tokens.css` are derived from QuickTUI UIv2 (`tokens.css` generated from `tokens.json`). Every shared custom property keeps its exact UIv2 name and light/dark values.
+
+### Kander-Specific Extension Tokens
+
+Tokens not defined in QuickTUI UIv2 are restricted to kanban column sizing and desktop detail-collapse breakpoints:
+
+| Token | Value | Purpose |
+| --- | --- | --- |
+| `--size-board-column-empty` | `148px` | Width of an empty kanban column |
+| `--size-board-column-min` | `260px` | Minimum width of a populated kanban column |
+| `--size-split-detail-collapse` | `1424px` | Viewport width below which opening card detail collapses the sidebar |
+
+### Updating Tokens
+
+1. Compare the upstream QuickTUI UIv2 `tokens.css` against `web/src/styles/tokens.css`.
+2. Update matching custom properties in `:root` using `light-dark(<light>, <dark>)` for theme-varying values and plain values for theme-invariant dimensions, radii, and typography. Keep dark values written once.
+3. Do not introduce non-UIv2 custom properties outside the kanban column and breakpoint extensions listed above without updating this document.
+4. Run `npm run typecheck`, `npm run test` (including `tokens.test.ts` and `catalog.test.ts`), `npm run build`, and `npm run check:dist` in `web/`, and commit the updated `internal/web/dist/`.
+
+## Bundled Fonts and Licenses
+
+`kander web` operates strictly offline (`default-src 'self'`; no external font hosts). Latin variable-weight WOFF2 fonts and their full SIL Open Font License (OFL) texts are bundled into `internal/web/dist/assets/` and embedded in the `kander` binary via `internal/web/assets.go` (`font/woff2` for `.woff2`, `text/plain; charset=utf-8` for `.txt`):
+
+| Font | Source file | Weights | Embedded asset | License |
+| --- | --- | --- | --- | --- |
+| Inter (Latin) | `web/src/fonts/inter-latin.woff2` | `400 700` | `/assets/inter-latin.woff2` | `/assets/OFL-inter.txt` (SIL OFL 1.1) |
+| JetBrains Mono (Latin) | `web/src/fonts/jetbrains-mono-latin.woff2` | `400 800` | `/assets/jetbrains-mono-latin.woff2` | `/assets/OFL-jetbrainsmono.txt` (SIL OFL 1.1) |
+
+Both font files and license texts are sourced from QuickTUI (`website/fonts/`). CJK fonts are intentionally not bundled due to binary size and fall back to system fonts (`-apple-system`, `SF Pro Text`, `PingFang SC`, `system-ui`, `sans-serif`).
+
+## Breakpoints
+
+Breakpoints follow QuickTUI UIv2 split-view thresholds:
+
+| Tier | Viewport width | Token | Layout |
+| --- | --- | --- | --- |
+| Wide | `>= 1044px` | `--size-split-wide-min` | Persistent `264px` sidebar (`--size-split-sidebar`) plus main content; opening card detail (`560px`, `--size-split-session-inspector`) collapses the sidebar when viewport width is `< 1424px` (`--size-split-detail-collapse`) |
+| Medium | `780px` – `1043px` | `--size-split-medium-min` | Sidebar collapsed by default and opened as an elevated overlay with scrim |
+| Narrow | `< 780px` | `< --size-split-medium-min` | Single-column layout; overlay sidebar; full-page detail, issue detail, and settings sections |

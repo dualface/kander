@@ -33,6 +33,9 @@ describe("doctor view", () => {
     expect(await screen.findByText("worker running")).toBeInTheDocument();
     expect(screen.getByText("codex not in PATH")).toBeInTheDocument();
     expect(screen.getByText("Run kander service install worker")).toBeInTheDocument();
+    expect(document.querySelector('.doctor-level-ok [data-icon="check"]')).toHaveAttribute("aria-hidden", "true");
+    expect(document.querySelector('.doctor-level-warn [data-icon="warning"]')).toHaveAttribute("aria-hidden", "true");
+    expect(document.querySelector('.doctor-level-action [data-icon="arrow-right"]')).toHaveAttribute("aria-hidden", "true");
     expect(screen.getByText("Healthy")).toBeInTheDocument();
     expect(screen.getByText("1 OK · 1 warnings · 0 errors · 1 actions")).toBeInTheDocument();
     expect(stream?.closed).toBe(true);

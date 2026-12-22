@@ -81,18 +81,18 @@ describe("board", () => {
     expect(within(working).getByText("M")).toBeInTheDocument();
     expect(within(working).getByText("agy@center5900")).toBeInTheDocument();
     expect(within(working).getByText("Working")).toBeInTheDocument();
-    expect(within(working).getByText("◐")).toHaveAttribute("aria-hidden", "true");
+    expect(working.querySelector('[data-icon="spinner"]')).toHaveAttribute("aria-hidden", "true");
     expect(within(working).getByText("Difficulty:", { exact: false })).toHaveClass("visually-hidden");
     const review = within(column("Review")).getByRole("link");
     expect(within(review).getByText("codex@lab470")).toBeInTheDocument();
     expect(within(review).getByText("Lost")).toBeInTheDocument();
-    expect(within(review).getByText("×")).toBeInTheDocument();
+    expect(review.querySelector('[data-icon="error"]')).toHaveAttribute("aria-hidden", "true");
     expect(within(review).getByText("Claim lapsed")).toBeInTheDocument();
   });
 
-  it("uses a glyph and a text label for every agent status class", async () => {
+  it("uses an icon and a text label for every agent status class", async () => {
     const classes = ["working", "blocked", "waiting", "lost", "unreported", "unknown"];
-    const glyphs = ["◐", "!", "○", "×", "◌", "?"];
+    const icons = ["spinner", "warning", "clock", "error", "circle-dashed", "question"];
     const labels = ["Working", "Blocked", "Waiting", "Lost", "Unreported", "Unknown"];
     const cards = classes.map((name) => ({
       ...ALPHA,
@@ -104,7 +104,7 @@ describe("board", () => {
     await renderApp(defaultServer(cards, []));
     for (const [index, name] of classes.entries()) {
       const link = screen.getByRole("link", { name: new RegExp(`Status ${name}`) });
-      expect(within(link).getByText(glyphs[index])).toBeInTheDocument();
+      expect(link.querySelector(`[data-icon="${icons[index]}"]`)).toHaveAttribute("aria-hidden", "true");
       expect(within(link).getByText(labels[index])).toBeInTheDocument();
     }
   });
