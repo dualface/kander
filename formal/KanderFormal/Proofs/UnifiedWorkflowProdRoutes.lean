@@ -6,7 +6,7 @@ open KanderFormal UnifiedWorkflow
 
 inductive ProdWriteEntry where
   | postServerImport | postServerGC | postProjectImport | postProjects
-  | putProjectPolicy | postProjectBinding | postTasks | putTaskDocument
+  | putProjectPolicy | postProjectBinding | postProjectRename | postTasks | putTaskDocument
   | postTaskMove | postTaskConfirm | postTaskAssignee | postTaskDecisionHuman
   | postTaskDecisionLeader | postTaskDecisionMode | putTaskResiduals | postResidualsTriageAgent
   | postResidualsTriageHuman | postResidualsTriageLeader | postResidualsAcceptHuman | postResidualsAcceptLeader
@@ -26,7 +26,7 @@ inductive ProdWriteEntry where
 
 def ProdWriteEntry.all : List ProdWriteEntry := [
     .postServerImport, .postServerGC, .postProjectImport, .postProjects,
-    .putProjectPolicy, .postProjectBinding, .postTasks, .putTaskDocument,
+    .putProjectPolicy, .postProjectBinding, .postProjectRename, .postTasks, .putTaskDocument,
     .postTaskMove, .postTaskConfirm, .postTaskAssignee, .postTaskDecisionHuman,
     .postTaskDecisionLeader, .postTaskDecisionMode, .putTaskResiduals, .postResidualsTriageAgent,
     .postResidualsTriageHuman, .postResidualsTriageLeader, .postResidualsAcceptHuman, .postResidualsAcceptLeader,
@@ -43,7 +43,7 @@ def ProdWriteEntry.all : List ProdWriteEntry := [
     .loopOfflineImport, .loopStartupOpenReopen, .loopClientGC, .loopWorkerReclaim,
     .loopOfflineGC ]
 
-theorem prodWriteEntry_count : ProdWriteEntry.all.length = 65 := by decide
+theorem prodWriteEntry_count : ProdWriteEntry.all.length = 66 := by decide
 
 theorem prodWriteEntry_complete (e : ProdWriteEntry) : e ∈ ProdWriteEntry.all := by
   cases e <;> decide
@@ -87,6 +87,7 @@ def shellOwner : Shell → ProdWriteEntry
   | .clientPublicationRoute | .clientPublicationChecks => .postPublications
   | .reviewFindings | .reviewMechanical => .postReviewsBatchAggregate
   | .clientRebind => .postProjectBinding
+  | .clientRename => .postProjectRename
   | .clientGCAdmission => .loopClientGC
   | .clientLaunchReceipt | .clientLaunchControl | .clientWorktree | .clientContinuation
   | .clientAdoption | .clientResume => .loopWorkerHostAgent
@@ -215,6 +216,8 @@ def OnlyPolicy (u u' : UnifiedState) : Prop :=
   u' = { u with control := { u.control with policy := u'.control.policy, policyLog := u'.control.policyLog } }
 def OnlyBinding (u u' : UnifiedState) : Prop :=
   u' = { u with control := { u.control with binding := u'.control.binding, bindingLog := u'.control.bindingLog } }
+def OnlyRename (u u' : UnifiedState) : Prop :=
+  u' = { u with control := { u.control with rename := u'.control.rename, renameLog := u'.control.renameLog } }
 def OnlyHostReg (u u' : UnifiedState) : Prop :=
   u' = { u with control := { u.control with hostReg := u'.control.hostReg } }
 def OnlyIssueImport (u u' : UnifiedState) : Prop :=
@@ -356,6 +359,7 @@ def entryAllows (entry : ProdWriteEntry) (u u' : UnifiedState) : Prop :=
   | .postProjects => OnlyProjectRegistration u u'
   | .putProjectPolicy => OnlyPolicy u u'
   | .postProjectBinding => OnlyBinding u u' ∨ OnlyShell entry u u'
+  | .postProjectRename => OnlyRename u u' ∨ OnlyShell entry u u'
   | .postHostHeartbeat => OnlyHostReg u u'
   | .postIssuesImport => OnlyIssueImport u u'
   | .postTasks => OnlyCardMgmt u u'

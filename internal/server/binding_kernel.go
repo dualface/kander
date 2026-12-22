@@ -115,6 +115,7 @@ func (p *project) decideRegisterExisting(req api.RegisterProject, blockers Bindi
 		HasCards:        len(blockers.Cards) > 0,
 		HasIntegrations: len(blockers.Integrations) > 0,
 		HasStartOrders:  len(blockers.StartOrders) > 0,
+		HasSchedules:    len(blockers.Schedules) > 0,
 	}, params)
 	if !ok {
 		switch {
@@ -149,6 +150,7 @@ func (p *project) decideRebindCheck(req api.ProjectBindingUpdate, blockers Bindi
 		HasCards:        len(blockers.Cards) > 0,
 		HasIntegrations: len(blockers.Integrations) > 0,
 		HasStartOrders:  len(blockers.StartOrders) > 0,
+		HasSchedules:    len(blockers.Schedules) > 0,
 		Room:            room,
 	}, params)
 	if !ok {

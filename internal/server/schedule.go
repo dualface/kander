@@ -26,7 +26,32 @@ func (p *project) scheduleEvent(tx *board.Tx, auth *board.StartAuthorization, id
 	return p.stageOutboxBatch(tx, []api.Event{ev})
 }
 
+func (p *project) isSchedulesIdle() bool {
+	return p.scheduleState.Load()&1 != 0
+}
+
+func (p *project) markSchedulesActive() {
+	for {
+		cur := p.scheduleState.Load()
+		next := (cur &^ 1) + 2
+		if p.scheduleState.CompareAndSwap(cur, next) {
+			return
+		}
+	}
+}
+
+func (p *project) markSchedulesIdleIf(state uint64) {
+	p.scheduleState.CompareAndSwap(state, state|1)
+}
+
 func (p *project) scheduleGate(r *board.ReadTx, a board.StartAuthorization, c board.AuthorizedCardBinding, now time.Time) (string, string) {
+	return p.scheduleGateWith(r, nil, a, c, now)
+}
+
+func (p *project) scheduleGateWith(r *board.ReadTx, graph *board.ScheduleGraph, a board.StartAuthorization, c board.AuthorizedCardBinding, now time.Time) (string, string) {
+	if graph == nil {
+		graph = r.NewScheduleGraph()
+	}
 	id := c.TaskID
 	policy := p.policyView()
 	if a.Status != board.AuthorizationStatusActive {
@@ -48,13 +73,13 @@ func (p *project) scheduleGate(r *board.ReadTx, a board.StartAuthorization, c bo
 	if snap.Revision != a.Schedule[id].Revision {
 		return board.ScheduleBlocked, api.CodeContractDrift
 	}
-	deps, err := r.ScheduleDependencies(id)
+	deps, err := graph.ScheduleDependencies(id)
 	if err != nil || !slices.Equal(c.Prerequisites, deps) {
 		return board.ScheduleBlocked, api.CodeContractDrift
 	}
 	ks := handoffcontract.State{SuccPhase: board.HandoffKernelPhase(snap.Entry.State), AuthStatus: board.HandoffKernelAuthStatus(a.Status), AuthContractMatch: board.ContractDigest(snap.Text) == c.ContractDigest}
 	if c.Role != board.HandoffRoleStandalone {
-		chain, err := board.InspectHandoffChain(r, id, *a.Repository, c.IntegrationTarget)
+		chain, err := graph.InspectHandoffChain(id, *a.Repository, c.IntegrationTarget)
 		if err != nil {
 			return board.ScheduleBlocked, api.CodeHandoffInvalid
 		}
@@ -76,7 +101,7 @@ func (p *project) scheduleGate(r *board.ReadTx, a board.StartAuthorization, c bo
 			if !ok || member.Entry.State != "todo" || member.Revision != a.Schedule[m].Revision || board.ContractDigest(member.Text) != binding.ContractDigest {
 				return board.ScheduleBlocked, api.CodeContractDrift
 			}
-			actual, err := r.ScheduleDependencies(m)
+			actual, err := graph.ScheduleDependencies(m)
 			if err != nil || !slices.Equal(actual, binding.Prerequisites) {
 				return board.ScheduleBlocked, api.CodeContractDrift
 			}
@@ -146,26 +171,64 @@ func (p *project) scheduleGate(r *board.ReadTx, a board.StartAuthorization, c bo
 	if !host.Accepting || host.OrderProtocol < api.ScheduleOrderProtocol || c.Role != board.HandoffRoleStandalone && host.OrderProtocol < api.FinishOrderProtocol {
 		return board.ScheduleWaiting, api.CodeHostUnsupported
 	}
-	for _, project := range host.Projects {
-		if project.Project != p.info.Name {
-			continue
-		}
-		if a.Agent != "" && !slices.Contains(project.Agents, a.Agent) {
-			return board.ScheduleWaiting, api.CodeHostAgentUnavailable
-		}
-		if a.Launcher == "auto" && c.Role == board.HandoffRoleStandalone {
-			if len(project.Launchers) == 0 {
-				return board.ScheduleWaiting, api.CodeHostLauncherUnavailable
-			}
-		} else if a.Launcher != "" && (c.Role == board.HandoffRoleStandalone || a.Launcher != "foreground") && !slices.Contains(project.Launchers, a.Launcher) {
+	project, ok := findHostProject(host.Projects, p.info.ID, p.currentName())
+	if !ok {
+		return board.ScheduleWaiting, api.CodeHostProjectMissing
+	}
+	if a.Agent != "" && !slices.Contains(project.Agents, a.Agent) {
+		return board.ScheduleWaiting, api.CodeHostAgentUnavailable
+	}
+	if a.Launcher == "auto" && c.Role == board.HandoffRoleStandalone {
+		if len(project.Launchers) == 0 {
 			return board.ScheduleWaiting, api.CodeHostLauncherUnavailable
 		}
-		return board.ScheduleReady, "host_check_required"
+	} else if a.Launcher != "" && (c.Role == board.HandoffRoleStandalone || a.Launcher != "foreground") && !slices.Contains(project.Launchers, a.Launcher) {
+		return board.ScheduleWaiting, api.CodeHostLauncherUnavailable
 	}
-	return board.ScheduleWaiting, api.CodeHostProjectMissing
+	return board.ScheduleReady, "host_check_required"
+}
+
+func findHostProject(projects []api.HostProject, projectID, projectName string) (api.HostProject, bool) {
+	for _, hp := range projects {
+		if hp.ProjectID != "" && hp.ProjectID == projectID {
+			return hp, true
+		}
+	}
+	for _, hp := range projects {
+		if hp.ProjectID == "" && hp.Project == projectName {
+			return hp, true
+		}
+	}
+	return api.HostProject{}, false
+}
+
+func (p *project) evaluateScheduledCard(r *board.ReadTx, graph *board.ScheduleGraph, a board.StartAuthorization, c board.AuthorizedCardBinding, start board.ScheduledStart, now time.Time) (board.ScheduledStart, bool) {
+	before := start
+	switch {
+	case start.State == board.ScheduleStarting && start.Generation != 0:
+		if now.Sub(start.UpdatedAt) >= api.StartOrderAcceptWindow {
+			start.Reason = "launch_unconfirmed"
+		}
+	case a.Status != board.AuthorizationStatusActive:
+		start.State, start.Reason = board.ScheduleBlocked, api.CodeAuthorizationRevoked
+	case start.State == board.ScheduleStarting:
+		if state, reason := p.scheduleGateWith(r, graph, a, c, now); state == board.ScheduleBlocked {
+			start.State, start.Reason = state, reason
+		}
+	case start.State == board.ScheduleRetry && now.Before(start.RetryAt):
+		return start, false
+	default:
+		start.State, start.Reason = p.scheduleGateWith(r, graph, a, c, now)
+		start.RetryAt = time.Time{}
+	}
+	return start, start != before
 }
 
 func (p *project) refreshScheduleTx(tx *board.Tx, a *board.StartAuthorization) error {
+	return p.refreshScheduleTxWith(tx, tx.NewScheduleGraph(), a)
+}
+
+func (p *project) refreshScheduleTxWith(tx *board.Tx, graph *board.ScheduleGraph, a *board.StartAuthorization) error {
 	now := p.server.now()
 	changed := false
 	for _, c := range a.Cards {
@@ -173,26 +236,9 @@ func (p *project) refreshScheduleTx(tx *board.Tx, a *board.StartAuthorization) e
 		if !ok || start.State == board.ScheduleConfirmed || start.State == board.ScheduleBlocked {
 			continue
 		}
-		before := start
-		switch {
-		case start.State == board.ScheduleStarting && start.Generation != 0:
-			if now.Sub(start.UpdatedAt) >= api.StartOrderAcceptWindow {
-				start.Reason = "launch_unconfirmed"
-			}
-		case a.Status != board.AuthorizationStatusActive:
-			start.State, start.Reason = board.ScheduleBlocked, api.CodeAuthorizationRevoked
-		case start.State == board.ScheduleStarting:
-			if state, reason := p.scheduleGate(&tx.ReadTx, *a, c, now); state == board.ScheduleBlocked {
-				start.State, start.Reason = state, reason
-			}
-		case start.State == board.ScheduleRetry && now.Before(start.RetryAt):
-			continue
-		default:
-			start.State, start.Reason = p.scheduleGate(&tx.ReadTx, *a, c, now)
-			start.RetryAt = time.Time{}
-		}
-		if start != before {
-			if err := p.scheduleEvent(tx, a, c.TaskID, start); err != nil {
+		next, updated := p.evaluateScheduledCard(&tx.ReadTx, graph, *a, c, start, now)
+		if updated {
+			if err := p.scheduleEvent(tx, a, c.TaskID, next); err != nil {
 				return err
 			}
 			changed = true
@@ -204,28 +250,56 @@ func (p *project) refreshScheduleTx(tx *board.Tx, a *board.StartAuthorization) e
 	return nil
 }
 
-func (p *project) refreshSchedulesLocked() {
-	if p.schedulesIdle.Load() {
+func (p *project) refreshSchedulesIf(refresh *bool) {
+	if *refresh {
+		p.refreshSchedules()
+	}
+}
+
+func (p *project) refreshSchedules() {
+	state := p.scheduleState.Load()
+	if state&1 != 0 {
 		return
 	}
-	idle, notify := true, false
-	err := p.writeTx(context.Background(), func(tx *board.Tx) error {
-		all, err := tx.ListStartAuthorizations()
+	var changedIDs []string
+	otherActive := false
+	err := p.readTx(context.Background(), func(r *board.ReadTx) error {
+		all, err := r.ListStartAuthorizations()
 		if err != nil {
 			return err
 		}
+		graph := r.NewScheduleGraph()
+		now := p.server.now()
 		for i := range all {
-			if len(all[i].Schedule) > 0 {
-				before := all[i].UpdatedAt
-				if err := p.refreshScheduleTx(tx, &all[i]); err != nil {
-					return err
+			a := &all[i]
+			if len(a.Schedule) == 0 {
+				continue
+			}
+			authChanged := false
+			authActive := false
+			for _, c := range a.Cards {
+				start, ok := a.Schedule[c.TaskID]
+				if !ok || start.State == board.ScheduleConfirmed || start.State == board.ScheduleBlocked {
+					continue
 				}
-				notify = notify || !before.Equal(all[i].UpdatedAt)
-				for _, start := range all[i].Schedule {
+				authActive = true
+				if _, updated := p.evaluateScheduledCard(r, graph, *a, c, start, now); updated {
+					authChanged = true
+					break
+				}
+			}
+			if !authActive {
+				for _, start := range a.Schedule {
 					if start.State != board.ScheduleConfirmed && start.State != board.ScheduleBlocked {
-						idle = false
+						authActive = true
+						break
 					}
 				}
+			}
+			if authChanged {
+				changedIDs = append(changedIDs, a.ID)
+			} else if authActive {
+				otherActive = true
 			}
 		}
 		return nil
@@ -234,14 +308,56 @@ func (p *project) refreshSchedulesLocked() {
 		p.log().Warn("scheduled starts will be reconciled on next sweep", "error", err)
 		return
 	}
-	p.schedulesIdle.Store(idle)
+	if len(changedIDs) == 0 {
+		if !otherActive {
+			p.markSchedulesIdleIf(state)
+		}
+		return
+	}
+	if err := p.lockBoard(); err != nil {
+		return
+	}
+	changedActive, notify := false, false
+	err = func() error {
+		defer p.unlockBoard()
+		return p.writeTx(context.Background(), func(tx *board.Tx) error {
+			graph := tx.NewScheduleGraph()
+			for _, id := range changedIDs {
+				a, found, err := tx.GetStartAuthorization(id)
+				if err != nil {
+					return err
+				}
+				if !found || len(a.Schedule) == 0 {
+					continue
+				}
+				before := a.UpdatedAt
+				if err := p.refreshScheduleTxWith(tx, graph, &a); err != nil {
+					return err
+				}
+				notify = notify || !before.Equal(a.UpdatedAt)
+				for _, start := range a.Schedule {
+					if start.State != board.ScheduleConfirmed && start.State != board.ScheduleBlocked {
+						changedActive = true
+					}
+				}
+			}
+			return nil
+		})
+	}()
+	if err != nil {
+		p.log().Warn("scheduled starts will be reconciled on next sweep", "error", err)
+		return
+	}
+	if !otherActive && !changedActive {
+		p.markSchedulesIdleIf(state)
+	}
 	if notify {
 		p.server.hosts.notify()
 	}
 }
 
 func (p *project) readyChecks(client string, shared bool) ([]api.StartCheck, error) {
-	if p.schedulesIdle.Load() {
+	if p.isSchedulesIdle() {
 		return nil, nil
 	}
 	var checks []api.StartCheck

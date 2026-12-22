@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -25,6 +26,7 @@ import (
 	"github.com/dualface/kander/v2/internal/statemachine/boardrecovery"
 	"github.com/dualface/kander/v2/internal/statemachine/projectbinding"
 	"github.com/dualface/kander/v2/internal/statemachine/projectpolicy"
+	"github.com/dualface/kander/v2/internal/statemachine/projectrename"
 	"github.com/dualface/kander/v2/internal/statemachine/reviewpublication"
 )
 
@@ -95,6 +97,8 @@ type Server struct {
 	publicationObserver     func(reviewpublication.State, reviewpublication.Event, reviewpublication.State, bool)
 	policyObserver          func(projectpolicy.State, projectpolicy.Event, projectpolicy.State, bool)
 	bindingObserver         func(projectbinding.State, projectbinding.Event, projectbinding.State, bool)
+	renameObserver          func(projectrename.State, projectrename.Event, projectrename.State, bool)
+	saltedIDFor             func(name string) (id, dir string, err error)
 	publicationFault        func(stage string) error
 	data                    string
 	ttl                     time.Duration
@@ -141,9 +145,11 @@ type Server struct {
 
 	mu               sync.Mutex
 	bindingRevisions map[string]uint64
+	renameRevisions  map[string]uint64
 	projects         map[string]*project
 	byName           map[string]string
 	unopened         map[string]*unopenedProject
+	unopenedByName   map[string]string
 }
 
 func (s *Server) now() time.Time { return s.clock().UTC() }
@@ -191,6 +197,7 @@ func openWithRegistry(o Options, readProjects func(*Server) (registry, error)) (
 		beforeUnlock:            o.beforeUnlock,
 		legacyCleanupRemove:     o.legacyCleanupRemove,
 		unopened:                map[string]*unopenedProject{},
+		unopenedByName:          map[string]string{},
 		remarks:                 o.Remarks,
 		uploadSlots:             make(chan struct{}, maxImportUploads),
 		importLockWait:          ImportTimeout,
@@ -415,8 +422,9 @@ func closingError() *api.Error {
 }
 
 type registry struct {
-	Projects         []api.Project     `json:"projects"`
+	Projects         []registryProject `json:"projects"`
 	BindingRevisions map[string]uint64 `json:"binding_revisions,omitempty"`
+	RenameRevisions  map[string]uint64 `json:"rename_revisions,omitempty"`
 }
 
 func (s *Server) load(reg registry) error {
@@ -447,33 +455,41 @@ func (s *Server) load(reg registry) error {
 	if s.bindingRevisions == nil {
 		s.bindingRevisions = map[string]uint64{}
 	}
-	projects := reg.Projects
+	s.renameRevisions = reg.RenameRevisions
+	if s.renameRevisions == nil {
+		s.renameRevisions = map[string]uint64{}
+	}
+	entries := reg.Projects
+	projects := make([]api.Project, 0, len(entries))
 	online := s.maintenance == nil && s.offlineImportProject == ""
 	s.initialLoad = online
 	defer func() { s.initialLoad = false }()
 	if s.startupProgress != nil {
 		s.startupProgress.setStep(servicectl.StartupStepProjects)
 	}
-	for i, info := range projects {
+	for i, rp := range entries {
+		info := rp.apiProject()
+		projects = append(projects, info)
 		var storeBytes int64
-		if st, statErr := os.Stat(projectBoardPath(s.data, info.Name)); statErr == nil && st.Mode().IsRegular() {
+		if st, statErr := os.Stat(projectBoardPathForDir(s.data, rp.Dir)); statErr == nil && st.Mode().IsRegular() {
 			storeBytes = st.Size()
 		}
 		if s.startupProgress != nil {
-			s.startupProgress.beginProject(i+1, len(projects), info.Name, storeBytes)
+			s.startupProgress.beginProject(i+1, len(entries), info.Name, storeBytes)
 		}
 		if online {
-			s.log.Info("opening project", "index", i+1, "total", len(projects), "project", info.ID, "name", info.Name, "store_bytes", storeBytes)
+			s.log.Info("opening project", "index", i+1, "total", len(entries), "project", info.ID, "name", info.Name, "store_bytes", storeBytes)
 		}
 		openState := boardrecovery.Initial(boardrecovery.Params{})
-		if err := s.attach(info, true); err != nil {
+		if err := s.attach(info, rp.Dir, true); err != nil {
 			offlineTarget := (s.maintenance != nil && s.maintenance.Project == info.Name) || s.offlineImportProject == info.Name
 			next, ok := boardrecovery.Step(openState, boardrecovery.OpenFail{OfflineTarget: offlineTarget}, boardrecovery.Params{})
 			if !ok || next.Phase != boardrecovery.ProjectPhaseUnopened {
 				return err
 			}
-			u := &unopenedProject{info: info, err: err, since: s.now(), attempts: 1}
+			u := &unopenedProject{info: info, dir: rp.Dir, err: err, since: s.now(), attempts: 1}
 			s.unopened[info.ID] = u
+			s.unopenedByName[info.Name] = info.ID
 			s.logOpenFailure(u)
 		} else {
 			params := boardrecovery.Params{}
@@ -494,19 +510,34 @@ func (s *Server) load(reg registry) error {
 
 func readRegistry(data string) ([]api.Project, error) {
 	reg, _, err := readRegistryState(data)
-	return reg.Projects, err
+	if err != nil {
+		return nil, err
+	}
+	out := make([]api.Project, 0, len(reg.Projects))
+	for _, rp := range reg.Projects {
+		out = append(out, rp.apiProject())
+	}
+	return out, nil
+}
+
+func projectRootForDir(data, dir string) string {
+	return filepath.Join(data, "projects", dir)
+}
+
+func projectBoardPathForDir(data, dir string) string {
+	return filepath.Join(projectRootForDir(data, dir), board.ProjectStoreFilename)
 }
 
 func projectRoot(data, name string) string {
-	return filepath.Join(data, "projects", api.ProjectDirName(name))
+	return projectRootForDir(data, api.ProjectDirName(name))
 }
 
 func projectBoardPath(data, name string) string {
-	return filepath.Join(projectRoot(data, name), board.ProjectStoreFilename)
+	return projectBoardPathForDir(data, api.ProjectDirName(name))
 }
 
-func (s *Server) attach(info api.Project, persisted bool) error {
-	p, err := s.openProject(info, s.bindingRevisions[info.ID], persisted)
+func (s *Server) attach(info api.Project, dir string, persisted bool) error {
+	p, err := s.openProject(info, dir, s.bindingRevisions[info.ID], s.renameRevisions[info.ID], persisted)
 	if err != nil {
 		return err
 	}
@@ -515,14 +546,19 @@ func (s *Server) attach(info api.Project, persisted bool) error {
 	return nil
 }
 
-func (s *Server) openProject(info api.Project, bindingRevision uint64, persisted bool) (*project, error) {
-	root := projectRoot(s.data, info.Name)
-	if err := ensureDir(s.data, filepath.Join("projects", api.ProjectDirName(info.Name))); err != nil {
+func (s *Server) openProject(info api.Project, dir string, bindingRevision, renameRevision uint64, persisted bool) (*project, error) {
+	if dir == "" {
+		dir = api.ProjectDirName(info.Name)
+	}
+	root := projectRootForDir(s.data, dir)
+	if err := ensureDir(s.data, filepath.Join("projects", dir)); err != nil {
 		return nil, err
 	}
-	info.BoardPath = projectBoardPath(s.data, info.Name)
-	p := &project{server: s, info: info, root: root, dbPath: info.BoardPath, bindingRevision: bindingRevision, releaseRemarks: s.routeBoardRemarks(info.BoardPath)}
+	info.BoardPath = projectBoardPathForDir(s.data, dir)
+	p := &project{server: s, info: info, dir: dir, root: root, dbPath: info.BoardPath, bindingRevision: bindingRevision, renameRevision: renameRevision, releaseRemarks: s.routeBoardRemarks(info.BoardPath), pinnedSlots: make(chan struct{}, pinnedReaderSlots)}
+	p.setName(info.Name)
 	p.committedBindingRev.Store(bindingRevision)
+	p.committedRenameRev.Store(renameRevision)
 	p.committedBound.Store(persisted && info.Remote != "")
 	if persisted {
 		p.registeredCreatedAt.Store(info.CreatedAt.UTC().UnixNano())
@@ -590,40 +626,46 @@ func (s *Server) register(req api.RegisterProject, meta ...registerMeta) (api.Pr
 		_, err := s.decideRegisterNew(baseEv, req, apiError(api.CodeInvalidRequest, "invalid project name: "+api.ProjectNameRule))
 		return api.Project{}, false, err
 	}
-	s.mu.Lock()
-	if s.closing.Load() {
-		s.mu.Unlock()
-		ev := baseEv
-		ev.Closing = true
-		_, err := s.decideRegisterNew(ev, req, closingError())
-		return api.Project{}, false, err
-	}
-	if id, ok := s.byName[req.Name]; ok {
-		p := s.projects[id]
-		s.mu.Unlock()
-		return s.bindRepository(p, req, meta...)
+	for {
+		s.mu.Lock()
+		if s.closing.Load() {
+			s.mu.Unlock()
+			ev := baseEv
+			ev.Closing = true
+			_, err := s.decideRegisterNew(ev, req, closingError())
+			return api.Project{}, false, err
+		}
+		if err := s.checkAuthorizedUploadTargetLocked(req.Name, meta); err != nil {
+			s.mu.Unlock()
+			return api.Project{}, false, err
+		}
+		if id, ok := s.byName[req.Name]; ok {
+			p := s.projects[id]
+			s.mu.Unlock()
+			info, created, err := s.bindRepository(p, req, meta...)
+			if errors.Is(err, errRegisterTargetChanged) {
+				continue
+			}
+			return info, created, err
+		}
+		break
 	}
 	defer s.mu.Unlock()
-	if u := s.unopened[api.ProjectID(req.Name)]; u != nil && u.info.Name == req.Name {
+	if uid, ok := s.unopenedByName[req.Name]; ok {
+		u := s.unopened[uid]
 		ev := baseEv
 		ev.Unopened = true
 		_, err := s.decideRegisterNew(ev, req, unopenedProjectError(u))
 		return api.Project{}, false, err
 	}
-	id := projectIDFor(req.Name)
-	if other, ok := s.projects[id]; ok {
+	id, dir, err := s.allocateProjectIdentityLocked(req.Name)
+	if err != nil {
 		ev := baseEv
 		ev.IdCollision = true
-		_, err := s.decideRegisterNew(ev, req, apiError(api.CodeProjectMismatch, "project "+req.Name+" derives ID "+id+", which project "+other.info.Name+" already uses"))
+		_, err = s.decideRegisterNew(ev, req, err)
 		return api.Project{}, false, err
 	}
-	if other := s.unopened[id]; other != nil {
-		ev := baseEv
-		ev.IdCollision = true
-		_, err := s.decideRegisterNew(ev, req, apiError(api.CodeProjectMismatch, "project "+req.Name+" derives ID "+id+", which project "+other.info.Name+" already uses"))
-		return api.Project{}, false, err
-	}
-	if err := refuseOccupiedProjectDir(projectRoot(s.data, req.Name), req.Name); err != nil {
+	if err := refuseOccupiedProjectDir(projectRootForDir(s.data, dir), req.Name); err != nil {
 		ev := baseEv
 		ev.DirOccupied = true
 		_, err = s.decideRegisterNew(ev, req, err)
@@ -634,7 +676,7 @@ func (s *Server) register(req api.RegisterProject, meta ...registerMeta) (api.Pr
 		return api.Project{}, false, err
 	}
 	info := api.Project{ID: id, Name: req.Name, Remote: binding, CreatedAt: s.now()}
-	if err := s.attach(info, false); err != nil {
+	if err := s.attach(info, dir, false); err != nil {
 		return api.Project{}, false, err
 	}
 	p := s.projects[info.ID]
@@ -661,24 +703,75 @@ func (s *Server) register(req api.RegisterProject, meta ...registerMeta) (api.Pr
 	return info, true, nil
 }
 
+func (s *Server) projectDirTakenLocked(dir string) bool {
+	target := strings.ToLower(dir)
+	for _, p := range s.projects {
+		if strings.ToLower(p.dir) == target {
+			return true
+		}
+	}
+	for _, u := range s.unopened {
+		if strings.ToLower(u.dir) == target {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) projectIDTakenLocked(id string) bool {
+	return s.projects[id] != nil || s.unopened[id] != nil
+}
+
+func defaultSaltedProjectIdentity(name string) (string, string, error) {
+	salt := make([]byte, 16)
+	if _, err := rand.Read(salt); err != nil {
+		return "", "", err
+	}
+	h := sha256.New()
+	_, _ = h.Write([]byte(name))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write(salt)
+	hash := hex.EncodeToString(h.Sum(nil)[:8])
+	prefix := strings.ToLower(name)
+	prefix = prefix[:min(len(prefix), 48)]
+	return "p-" + hash, prefix + "-" + hash, nil
+}
+
+func (s *Server) allocateProjectIdentityLocked(name string) (string, string, error) {
+	id, dir := projectIDFor(name), api.ProjectDirName(name)
+	if !s.projectIDTakenLocked(id) && !s.projectDirTakenLocked(dir) {
+		return id, dir, nil
+	}
+	gen := s.saltedIDFor
+	if gen == nil {
+		gen = defaultSaltedProjectIdentity
+	}
+	for range 16 {
+		candID, candDir, err := gen(name)
+		if err != nil {
+			return "", "", err
+		}
+		if api.ValidProjectID(candID) && validProjectDirName(candDir) && !s.projectIDTakenLocked(candID) && !s.projectDirTakenLocked(candDir) {
+			return candID, candDir, nil
+		}
+	}
+	return "", "", apiError(api.CodeProjectMismatch, "project "+name+" collided with an existing project identity or directory")
+}
+
 func (s *Server) writeRegistry() error {
 	if s.registryFault != nil {
 		if err := s.registryFault(); err != nil {
 			return err
 		}
 	}
-	reg := registry{BindingRevisions: s.bindingRevisions}
+	reg := registry{BindingRevisions: s.bindingRevisions, RenameRevisions: s.renameRevisions}
 	for _, p := range s.projects {
-		stored := p.info
-		stored.BoardPath = ""
-		reg.Projects = append(reg.Projects, stored)
+		reg.Projects = append(reg.Projects, registryProjectFrom(p.info, p.dir))
 	}
 	for _, u := range s.unopened {
-		stored := u.info
-		stored.BoardPath = ""
-		reg.Projects = append(reg.Projects, stored)
+		reg.Projects = append(reg.Projects, registryProjectFrom(u.info, u.dir))
 	}
-	slices.SortFunc(reg.Projects, func(a, b api.Project) int {
+	slices.SortFunc(reg.Projects, func(a, b registryProject) int {
 		if c := a.CreatedAt.Compare(b.CreatedAt); c != 0 {
 			return c
 		}
@@ -768,8 +861,10 @@ func (s *Server) projectByName(name string) (api.Project, error) {
 	defer s.mu.Unlock()
 	id, ok := s.byName[name]
 	if !ok {
-		if u := s.unopened[api.ProjectID(name)]; u != nil && u.info.Name == name {
-			return api.Project{}, unopenedProjectError(u)
+		if uid, ok := s.unopenedByName[name]; ok {
+			if u := s.unopened[uid]; u != nil {
+				return api.Project{}, unopenedProjectError(u)
+			}
 		}
 		return api.Project{}, apiError(api.CodeNotFound, "project "+name+" is not registered")
 	}

@@ -92,23 +92,25 @@ func listQueryError(key string, args ...any) *api.Error {
 }
 
 func (p *project) list(ctx context.Context, query api.TaskListOptions) (api.TaskList, error) {
-	if err := p.lockBoard(); err != nil {
-		return api.TaskList{}, err
-	}
-	defer p.unlockBoard()
 	after, err := p.pagePosition(query)
 	if err != nil {
 		return api.TaskList{}, err
 	}
-	cursor, _, err := p.server.events.headCursor(ctx)
-	if err != nil {
-		return api.TaskList{}, err
-	}
+	var cursor string
+	var observedAt time.Time
 	var rows []board.TaskRow
 	var more bool
 	var outgoing map[string]string
 	var flows map[string]*api.TaskFlow
-	err = p.readTx(ctx, func(r *board.ReadTx) error {
+	err = p.readPinnedTx(ctx, func() error {
+		var e error
+		cursor, _, e = p.server.events.headCursor(ctx)
+		if e != nil {
+			return e
+		}
+		observedAt = p.server.now()
+		return nil
+	}, func(r *board.ReadTx) error {
 		var e error
 		rows, more, e = r.ListTasks(board.TaskListQuery{
 			State:        query.State,
@@ -131,7 +133,7 @@ func (p *project) list(ctx context.Context, query api.TaskListOptions) (api.Task
 	if err != nil {
 		return api.TaskList{}, err
 	}
-	out := makeTaskList(rows, outgoing, nil, cursor, p.server.now())
+	out := makeTaskList(rows, outgoing, nil, cursor, observedAt)
 	for i, t := range out.Tasks {
 		if f := flows[t.TaskID]; f != nil {
 			out.Tasks[i].Flow = f

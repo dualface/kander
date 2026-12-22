@@ -370,6 +370,7 @@ type pendingCommitCheck struct {
 	Revision        uint64 `json:"revision,omitzero"`
 	Attempt         string `json:"attempt,omitempty"`
 	BindingRevision uint64 `json:"binding_revision,omitzero"`
+	RenameRevision  uint64 `json:"rename_revision,omitzero"`
 	Remote          string `json:"remote,omitempty"`
 	CreatedAtNano   int64  `json:"created_at_nano,omitzero"`
 }
@@ -451,6 +452,18 @@ func (p *project) stageBindingEvent(record bindingAudit, oldRemote, remote strin
 	})
 }
 
+func (p *project) stageRenameEvent(record renameAudit, oldName, newName string, scope receiptScope, clientID string) (string, error) {
+	info := p.info
+	info.Name = newName
+	ev, err := newProjectRenamedEvent(info, record.Revision, oldName, newName, scope.origin, scope.eventActor(validClientID(clientID)), record.At)
+	if err != nil {
+		return "", err
+	}
+	return p.stagePendingControlEvent("rename", pendingCommitCheck{Kind: "rename", RenameRevision: record.Revision, Attempt: record.Attempt}, eventstore.Record{
+		OutboxID: fmt.Sprintf("%s:rename:%d", p.info.ID, record.Revision), Event: ev,
+	})
+}
+
 func (p *project) isPendingControlCommitted(check pendingCommitCheck) (bool, bool) {
 	switch check.Kind {
 	case "register":
@@ -490,6 +503,18 @@ func (p *project) isPendingControlCommitted(check pendingCommitCheck) (bool, boo
 			}
 		}
 		ok := p.committedBindingRev.Load() >= check.BindingRevision
+		return ok, !ok
+	case "rename":
+		if check.Attempt != "" {
+			records, err := p.readRenameAudit()
+			if err != nil {
+				return false, false
+			}
+			if renameVoids(records)[check.Attempt] || !slices.ContainsFunc(records, func(r renameAudit) bool { return r.Void == "" && r.Attempt == check.Attempt }) {
+				return false, true
+			}
+		}
+		ok := p.committedRenameRev.Load() >= check.RenameRevision
 		return ok, !ok
 	default:
 		return true, false

@@ -1,15 +1,26 @@
 package server
 
 import (
+	"errors"
+
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/statemachine/projectbinding"
 )
 
+var errRegisterTargetChanged = errors.New("project name changed before repository binding")
+
 func (s *Server) bindRepository(p *project, req api.RegisterProject, meta ...registerMeta) (api.Project, bool, error) {
+	p.bindingFault("before-lock")
 	if err := p.lockBoard(); err != nil {
 		return api.Project{}, false, err
 	}
 	defer p.unlockBoard()
+	s.mu.Lock()
+	stillOwned := s.byName[req.Name] == p.info.ID
+	s.mu.Unlock()
+	if !stillOwned {
+		return api.Project{}, false, errRegisterTargetChanged
+	}
 	var blockers BindingBlockers
 	var scanErr error
 	if !p.bindingIsBound() && (req.Mode == "local" || req.Remote == "") && req.Local != "" {

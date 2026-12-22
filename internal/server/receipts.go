@@ -181,7 +181,7 @@ func (p *project) idempotentAt(at receiptAt, scope receiptScope, operation strin
 		return p.replayReceipt(slotReceipt)
 	case serverreceipt.ActionCheckGate:
 		active := receipt{Schema: receiptSchema, Key: key, Operation: operation, Digest: digest, Status: receiptDone, CreatedAt: p.server.now()}
-		if (operation == policyOperation || operation == bindingOperation) && applied != nil {
+		if (operation == policyOperation || operation == bindingOperation || operation == renameOperation) && applied != nil {
 			if out, wasApplied := applied(); wasApplied {
 				return p.applyRecoveredOutcome(state, at, active, out)
 			}

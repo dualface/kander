@@ -145,10 +145,12 @@ func (s *Server) enforceStartupLeasePublicationBarrier(projects []api.Project) {
 			s.mu.Unlock()
 			return
 		}
-		delete(s.projects, info.ID)
-		delete(s.byName, info.Name)
-		u := &unopenedProject{info: info, err: err, since: s.now(), attempts: 1}
-		s.unopened[info.ID] = u
+		curInfo := cur.info
+		delete(s.projects, curInfo.ID)
+		delete(s.byName, curInfo.Name)
+		u := &unopenedProject{info: curInfo, dir: cur.dir, err: err, since: s.now(), attempts: 1}
+		s.unopened[curInfo.ID] = u
+		s.unopenedByName[curInfo.Name] = curInfo.ID
 		s.logOpenFailure(u)
 		s.mu.Unlock()
 		p.mu.Lock()

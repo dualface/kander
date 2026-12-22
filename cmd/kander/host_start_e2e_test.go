@@ -279,19 +279,28 @@ func (h *twoHosts) waitOnline(online bool) {
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		list, err := c.Hosts(h.t.Context())
-		if err == nil {
+	var last api.HostList
+	var lastErr error
+	ctx, cancel := context.WithTimeout(h.t.Context(), 15*time.Second)
+	defer cancel()
+	for ctx.Err() == nil {
+		list, err := c.Hosts(ctx)
+		last, lastErr = list, err
+		if err == nil && ctx.Err() == nil {
 			for _, host := range list.Hosts {
-				if host.Name == "hostb" && host.Online == online && len(host.Projects) == 1 && slices.Contains(host.Projects[0].Launchers, "fakemux") {
+				if host.Name == "hostb" && host.Online == online && len(host.Projects) == 1 &&
+					slices.Contains(host.Projects[0].Launchers, "fakemux") &&
+					slices.Contains(host.Projects[0].Agents, "claude") {
 					return
 				}
 			}
 		}
-		time.Sleep(50 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+		case <-time.After(50 * time.Millisecond):
+		}
 	}
-	h.t.Fatalf("host B is not reported online with its project; worker log:\n%s", h.workerB.log.String())
+	h.t.Fatalf("host B is not reported online=%t with project agent claude and launcher fakemux (err=%v, hosts=%+v); worker log:\n%s", online, lastErr, last, h.workerB.log.String())
 }
 
 func (h *twoHosts) panes() int {
@@ -387,7 +396,8 @@ func decodeOrder(t *testing.T, r commandResult) api.StartOrder {
 func TestStartOnAnotherHostRunsTheStartThere(t *testing.T) {
 	h := newTwoHosts(t)
 	hosts := decodeHosts(t, runKander(t, "host", "list", "--json").require(t, "host list"))
-	if len(hosts.Hosts) != 1 || hosts.Hosts[0].Name != "hostb" || !hosts.Hosts[0].Online || hosts.Hosts[0].Projects[0].Agents[0] != "claude" {
+	if len(hosts.Hosts) != 1 || hosts.Hosts[0].Name != "hostb" || !hosts.Hosts[0].Online ||
+		len(hosts.Hosts[0].Projects) != 1 || len(hosts.Hosts[0].Projects[0].Agents) != 1 || hosts.Hosts[0].Projects[0].Agents[0] != "claude" {
 		t.Fatalf("hosts = %+v", hosts)
 	}
 

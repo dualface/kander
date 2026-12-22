@@ -770,11 +770,12 @@ func ResetEvents(options Options) (result ResetEventsResult, err error) {
 			err = errors.Join(err, store.Close())
 		}
 	}()
-	projects, err := readRegistry(dir)
+	reg, _, err := readRegistryState(dir)
 	if err != nil {
 		return result, err
 	}
-	slices.SortFunc(projects, func(a, b api.Project) int { return strings.Compare(a.ID, b.ID) })
+	projects := reg.Projects
+	slices.SortFunc(projects, func(a, b registryProject) int { return strings.Compare(a.ID, b.ID) })
 	for _, info := range projects {
 		drained, drainErr := drainProjectOutboxOffline(dir, info, store, options.resetEventsFault)
 		if drainErr != nil {
@@ -800,8 +801,9 @@ func runFaultHook(fault func(stage, name string) error, stage, name string) erro
 	return nil
 }
 
-func drainProjectOutboxOffline(dataDir string, info api.Project, store *eventstore.Store, fault func(stage, name string) error) (int, error) {
-	root, dbPath := projectRoot(dataDir, info.Name), projectBoardPath(dataDir, info.Name)
+func drainProjectOutboxOffline(dataDir string, rp registryProject, store *eventstore.Store, fault func(stage, name string) error) (int, error) {
+	info := rp.apiProject()
+	root, dbPath := projectRootForDir(dataDir, rp.Dir), projectBoardPathForDir(dataDir, rp.Dir)
 	if hasDB, err := fs.RegularFileExists(root, dbPath); err != nil || !hasDB {
 		return 0, err
 	}

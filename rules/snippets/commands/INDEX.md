@@ -150,7 +150,7 @@ kander review finish <absolute-CWD> <batch-id> [--basis <ROLE>=<text>]...
 kander review skip <absolute-CWD> <task-id> --reason <text> [--base <full-SHA>] [--requirement-decision <ROLE>=<decision-id>]...
 kander review --schema
 kander review <plan|extend-plan|assign|disposition|dispose|interpret|map-legacy|advance|close|abandon> --schema
-kander deliver <task-id> --decision <reference>
+kander deliver <task-id> --decision <reference> [--via-commit <commit>]
 kander issue repo [--repo HOST/OWNER/REPO]
 kander issue list [--repo HOST/OWNER/REPO] [--state open|closed|all] [--label NAME] [--search TEXT] [--limit N]
 kander issue show NUMBER [--repo HOST/OWNER/REPO] [--comments]

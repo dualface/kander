@@ -136,17 +136,16 @@ var workflowEffectPaths = map[string][]string{
 		"call s.decideRegisterNew @ if !remoteValid / _, err := s.decideRegisterNew(baseEv, req, apiError(api.CodeInvalidRequest, \"Git remote must not contain credentials or query parameters\"))",
 		"call s.decideRegisterNew @ after 1 / if !localValid || !modeValid || (modeLocal && !hasLocal) / _, err := s.decideRegisterNew(baseEv, req, apiError(api.CodeInvalidRequest, \"invalid local repository binding or mode\"))",
 		"call s.decideRegisterNew @ after 2 / if !nameValid / _, err := s.decideRegisterNew(baseEv, req, apiError(api.CodeInvalidRequest, \"invalid project name: \"+api.ProjectNameRule))",
-		"call s.decideRegisterNew @ after 3 / if s.closing.Load() / _, err := s.decideRegisterNew(ev, req, closingError())",
-		"call s.bindRepository @ after 4 / if ok / return s.bindRepository(p, req, meta...)",
-		"call s.decideRegisterNew @ after 5 / if u != nil && u.info.Name == req.Name / _, err := s.decideRegisterNew(ev, req, unopenedProjectError(u))",
-		"call s.decideRegisterNew @ after 6 / if ok / _, err := s.decideRegisterNew(ev, req, apiError(api.CodeProjectMismatch, \"project \"+req.Name+\" derives ID \"+id+\", which project \"+other.info.Name+\" already uses\"))",
-		"call s.decideRegisterNew @ after 7 / if other != nil / _, err := s.decideRegisterNew(ev, req, apiError(api.CodeProjectMismatch, \"project \"+req.Name+\" derives ID \"+id+\", which project \"+other.info.Name+\" already uses\"))",
-		"call s.decideRegisterNew @ after 8 / if err != nil / _, err = s.decideRegisterNew(ev, req, err)",
-		"call s.decideRegisterNew @ after 9 / binding, err := s.decideRegisterNew(baseEv, req, nil)",
-		"call s.writeRegistry @ after 12 / init err != nil / err := s.writeRegistry()",
+		"call s.decideRegisterNew @ after 3 / for  / if s.closing.Load() / _, err := s.decideRegisterNew(ev, req, closingError())",
+		"call s.bindRepository @ after 3 / for  / after 2 / if ok / info, created, err := s.bindRepository(p, req, meta...)",
+		"call s.decideRegisterNew @ after 3 / if ok / _, err := s.decideRegisterNew(ev, req, unopenedProjectError(u))",
+		"call s.decideRegisterNew @ after 4 / if err != nil / _, err = s.decideRegisterNew(ev, req, err)",
+		"call s.decideRegisterNew @ after 5 / if err != nil / _, err = s.decideRegisterNew(ev, req, err)",
+		"call s.decideRegisterNew @ after 6 / binding, err := s.decideRegisterNew(baseEv, req, nil)",
+		"call s.writeRegistry @ after 9 / init err != nil / err := s.writeRegistry()",
 	},
 
-	"repository_binding.go bindRepository": {"call p.decideRegisterExisting @ after 2 / next, params, err := p.decideRegisterExisting(req, blockers, scanErr)"},
+	"repository_binding.go bindRepository": {"call p.decideRegisterExisting @ after 3 / next, params, err := p.decideRegisterExisting(req, blockers, scanErr)"},
 
 	"binding.go bindingRoutes": {"call p.rebind @ callback s.projectRoute / after 1 / return p.rebind(scopeOf(r), req, r.Header.Get(api.HeaderClientID))"},
 
@@ -164,6 +163,24 @@ var workflowEffectPaths = map[string][]string{
 		"call p.voidBinding @ after 3 / if err != nil / p.voidBinding(st, params, record)",
 		"call p.server.writeRegistry @ after 4 / init err != nil / err := p.server.writeRegistry()",
 		"call p.voidBinding @ after 4 / if err != nil / p.voidBinding(st, params, record)",
+	},
+
+	"rename.go renameRoutes": {"call p.rename @ callback s.projectRoute / after 1 / return p.rename(scopeOf(r), req, r.Header.Get(api.HeaderClientID))"},
+
+	"rename.go rename": {
+		"call p.decideRenameCheck @ after 2 / if p.renameIsBroken() / return outcome{err: p.decideRenameCheck(req, false, BindingBlockers{}, nil)}",
+		"call p.bindingBlockers @ after 3 / if req.ExpectedName == p.info.Name && req.NewName != p.info.Name / if !nameConflict / blockers, scanErr = p.bindingBlockers()",
+		"call p.decideRenameCheck @ after 3 / after 1 / return p.decideRenameCheck(req, nameConflict, blockers, scanErr)",
+		"call p.decideRenameNoop @ after 3 / if req.NewName == p.info.Name / init err != nil / err := p.decideRenameNoop(req)",
+		"call p.writeRename @ after 3 / after 1 / return p.writeRename(scope, req.ExpectedName, req.NewName, clientID)",
+	},
+
+	"rename.go writeRename": {
+		"call p.appendRenameAudit @ after 4 / init err != nil / err := p.appendRenameAudit(record)",
+		"call p.voidRename @ after 4 / if err != nil / p.voidRename(st, params, record)",
+		"call p.voidRename @ after 5 / if err != nil / p.voidRename(st, params, record)",
+		"call p.server.writeRegistry @ after 6 / init err != nil / err := p.server.writeRegistry()",
+		"call p.voidRename @ after 6 / if err != nil / p.voidRename(st, params, record)",
 	},
 
 	"admin.go \"POST /api/v1/server/import\"": {"require s.importRoute @ s.importRoute"},

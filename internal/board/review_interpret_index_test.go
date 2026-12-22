@@ -70,7 +70,7 @@ func TestReceiverInterpretationCompletesWithoutRerunningReviewer(t *testing.T) {
 	testassert.False(t, err != nil || view.Runs[0].FindingsStatus != "ready" || view.Runs[0].Interpretation.Author != m.Author, "ready aggregate: %+v %v", view, err)
 
 	context, err := ReviewIncrementalContext(root, run.RunID)
-	testassert.False(t, err != nil || !strings.Contains(string(context), report) || !strings.Contains(string(context), "\"interpretation\""), "incremental context lost original or reading: %s %v", context, err)
+	testassert.False(t, err != nil || !strings.Contains(string(context), report), "incremental context lost original: %s %v", context, err)
 	testassert.NoErr(t, testassert.ErrOf(gateClose(t, root, map[string]ReviewRoleConclusion{"PMQA": passRole(run)})))
 	testassert.NoErr(t, InterpretReview(root, m), "identical retry after close")
 

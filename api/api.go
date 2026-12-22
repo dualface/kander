@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	ProtocolVersion             = 17
+	ProtocolVersion             = 18
 	RetirementProtocolVersion   = 16
 	FinishProtocolVersion       = 15
 	ScheduleProtocolVersion     = 14
@@ -59,6 +59,7 @@ const (
 	CodeProtocolIncompatible     = "protocol_incompatible"
 	CodeIdempotencyMismatch      = "idempotency_mismatch"
 	CodeProjectMismatch          = "project_mismatch"
+	CodeProjectExists            = "project_exists"
 	CodeBindingBusy              = "binding_busy"
 	CodeProjectNotEmpty          = "project_not_empty"
 	CodeBoardRejected            = "board_rejected"
@@ -465,6 +466,7 @@ func DurationOf(d time.Duration) Duration { return Duration(d / time.Millisecond
 
 var (
 	projectNameRe = regexp.MustCompile(ProjectNamePattern)
+	projectIDRe   = regexp.MustCompile(`^p-[0-9a-f]{16}$`)
 	identityRe    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
 )
 
@@ -473,6 +475,8 @@ const ProjectNamePattern = `^[A-Za-z][A-Za-z0-9_-]{0,127}$`
 const ProjectNameRule = "a project name starts with an ASCII letter and contains only ASCII letters, digits, '_' and '-', at most 128 characters"
 
 func ValidProjectName(name string) bool { return projectNameRe.MatchString(name) }
+
+func ValidProjectID(id string) bool { return projectIDRe.MatchString(id) }
 
 const projectDirPrefixLimit = 48
 
