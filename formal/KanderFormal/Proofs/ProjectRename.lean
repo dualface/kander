@@ -326,19 +326,60 @@ private def noConflictOrBlockerGuard : Machine :=
     (readyExpr (andE (eq (a "scanStatus") (scanLit "clean"))
       (andE (a "room") (lt (f "renameRev") (p "maxRev")))))
 
+private def noCeilingFixedWidth : Machine :=
+  { M with events := M.events.map fun ev =>
+      if ev.name = "renameBegin" then
+        { ev with
+          guard := readyExpr (andE (notE (a "nameConflict"))
+            (andE (eq (a "scanStatus") (scanLit "clean"))
+              (andE (notE anyBlockerExpr) (a "room")))),
+          assigns := [
+            ("phase", phaseLit "auditAppended"),
+            ("attempt", attemptLit "unapplied"),
+            ("attemptRev", .ite (eq (f "renameRev") (p "maxRev")) (.natLit 0)
+              (.add (f "renameRev") (.natLit 1)))
+          ] }
+      else ev }
+
+theorem idle_at_revision_reachable {p : Params} (n : Nat) (hn : n ≤ p "maxRev") :
+    Reachable M p (enc ⟨true, n, false, 0, if n = 0 then 0 else 2, n⟩) := by
+  induction n with
+  | zero => exact .step ⟨"registerInit", []⟩ .init (by
+      change step M p (enc ⟨false, 0, false, 0, 0, 0⟩) ⟨"registerInit", []⟩ = _
+      rw [step_registerInit]; simp)
+  | succ n ih =>
+    have hr := ih (by omega)
+    let z1 : PR := ⟨true, n, false, 1, 1, n + 1⟩
+    let z2 : PR := ⟨true, n + 1, false, 2, 2, n + 1⟩
+    have hr1 : Reachable M p (enc z1) :=
+      .step (beginEv true true true false 0 false false false false true) hr (by
+        rw [beginEv, step_renameBegin]
+        simp [ReadyFor, RealAllowed, anyBlocker, z1]; omega)
+    have hs2 : step M p (enc z1) ⟨"renameCommit", []⟩ = some (enc z2) := by
+      rw [step_renameCommit p z1 (bounds_of_reach hr1)]; simp [z1, z2]
+    exact .step ⟨"renameFinish", []⟩ (.step _ hr1 hs2) (by
+      rw [step_renameFinish]; simp [z2])
+
 theorem neg_control_drop_rename_ceiling_wraps_to_zero :
-    let maxU64 : UInt64 := UInt64.ofNat (2^64 - 1)
-    maxU64 + 1 = 0 ∧
-    (∀ x : PR, x.attempt = 1 → x.attemptRev = (maxU64 + 1).toNat → recoverAttempt x = 3) ∧
-    (∀ (p : Params) (x : PR) (rm : Bool), (rm = false ∨ x.renameRev = p "maxRev") →
-      Refuses p x (beginEv true true true false 0 false false false false rm)) := by
-  refine ⟨by decide, ?_, ?_⟩
-  · intro x ha hz
-    have hz0 : x.attemptRev = 0 := by rw [hz]; decide
-    simp [recoverAttempt, ha, hz0]
-  · intro p x rm h
-    exact ((rename_enforces_cas_uniqueness_blockers_and_fail_closed p x).2.1
-      true true true false 0 false false false false rm (by rcases h with h | h <;> simp [h])).2
+    let p : Params := fun _ => 2^64 - 1
+    let x : PR := ⟨true, 2^64 - 1, false, 0, 2, 2^64 - 1⟩
+    let y : PR := ⟨true, 2^64 - 1, false, 1, 1, 0⟩
+    let ev := beginEv true true true false 0 false false false false true
+    (∀ n, n ≤ p "maxRev" →
+      (UInt64.ofNat n + 1).toNat = if n = p "maxRev" then 0 else n + 1) ∧
+    Reachable M p (enc x) ∧ Refuses p x ev ∧
+    step noCeilingFixedWidth p (enc x) ev = some (enc y) ∧
+    y.attemptRev = (UInt64.ofNat x.renameRev + 1).toNat ∧ y.attemptRev = 0 ∧
+    recoverAttempt y = 3 ∧ ¬ Inv p (enc y) := by
+  intro p x y ev
+  refine ⟨?_, ?_, refuses_of_none (by decide), by decide, by decide, rfl, by decide, fun h => ?_⟩
+  · intro n hn
+    have hn' : n ≤ 2^64 - 1 := hn
+    show (UInt64.ofNat n + 1).toNat = if n = 2^64 - 1 then 0 else n + 1
+    rw [UInt64.toNat_add, UInt64.toNat_ofNat']
+    split <;> simp <;> omega
+  · simpa [x] using idle_at_revision_reachable (p := p) (2^64 - 1) (Nat.le_refl _)
+  · exact absurd ((props_of_inv h).phaseAudit rfl).2.2.2 (by decide)
 
 theorem neg_control_drop_rename_broken_guard :
     let p : Params := fun _ => 1
@@ -380,6 +421,7 @@ def audited : List Lean.Name := [
   ``rename_begin_accepted_iff_check,
   ``rename_revision_monotonic_and_ceiling_safe,
   ``rename_crash_audit_soundness_and_broken_lock,
+  ``idle_at_revision_reachable,
   ``neg_control_drop_rename_ceiling_wraps_to_zero,
   ``neg_control_drop_rename_broken_guard,
   ``neg_control_drop_rename_conflict_or_blocker_guard

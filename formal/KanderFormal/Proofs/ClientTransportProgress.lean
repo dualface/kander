@@ -242,6 +242,119 @@ theorem rename_cancel_or_refusal_never_syncs {p : Params} {s : State}
     rintro rfl; rcases hs with h | h | h | h <;> simp [enc, enumV] at h
   simp [hne]
 
+def renameOperation (p : Params) : State → List Event → State × Bool
+  | s, [] => (s, true)
+  | s, e :: es =>
+    match step rename p s e with
+    | some s' => renameOperation p s' es
+    | none => (s, false)
+
+theorem renameOperation_halts {p : Params} {es : List Event} {s t : State}
+    (h : renameOperation p s es = (t, false)) (more : List Event) :
+    renameOperation p s (es ++ more) = (t, false) := by
+  induction es generalizing s with
+  | nil => simp [renameOperation] at h
+  | cons e es ih =>
+    simp only [List.cons_append, renameOperation] at h ⊢
+    cases hs : step rename p s e with
+    | none => simpa [hs] using h
+    | some s' => simp only [hs] at h ⊢; exact ih h
+
+inductive RenameRefusal : Event → Prop where
+  | prompt : RenameRefusal ⟨"prompt", [boolV false, boolV false]⟩
+  | cancelled (nameValid live : Bool) :
+      RenameRefusal ⟨"compareSwap", [boolV false, boolV nameValid, boolV live]⟩
+  | invalidName (confirmed live : Bool) :
+      RenameRefusal ⟨"compareSwap", [boolV confirmed, boolV false, boolV live]⟩
+  | conflict (confirmed nameValid : Bool) :
+      RenameRefusal ⟨"compareSwap", [boolV confirmed, boolV nameValid, boolV false]⟩
+  | server : RenameRefusal ⟨"committed", [boolV false]⟩
+
+theorem rename_refusal_not_accepted {p : Params} {s : State} (h : Reachable rename p s)
+    {e : Event} (he : RenameRefusal e) : step rename p s e = none := by
+  obtain ⟨i, rfl, hi⟩ := Rename.reachable_inv h
+  cases he with
+  | prompt => rw [Rename.prompt_spec p i hi]; simp
+  | cancelled => rw [Rename.compareSwap_spec p i hi]; simp
+  | invalidName => rw [Rename.compareSwap_spec p i hi]; simp
+  | conflict => rw [Rename.compareSwap_spec p i hi]; simp
+  | server => rw [Rename.committed_spec p i hi]; simp
+
+private theorem renameOperation_synced {p : Params} {es pre : List Event} {s : State}
+    (run : RenameRun p pre s) (open_ : s ≠ enc 5) (clean : ∀ e ∈ pre, ¬ RenameRefusal e)
+    (h : (renameOperation p s es).1 = enc 5) :
+    ∃ mid post, es = mid ++ ⟨"syncLocal", [boolV true]⟩ :: post ∧
+      RenameSettled (pre ++ mid) ∧ ∀ e ∈ pre ++ mid, ¬ RenameRefusal e := by
+  induction es generalizing pre s with
+  | nil => exact absurd h open_
+  | cons e es ih =>
+    simp only [renameOperation] at h
+    cases hs : step rename p s e with
+    | none => simp only [hs] at h; exact absurd h open_
+    | some s' =>
+      simp only [hs] at h
+      by_cases h5 : s' = enc 5
+      · subst h5
+        obtain ⟨h4, rfl⟩ := (rename_sync_requires_renamed run.reachable).2.2 e hs
+        exact ⟨[], es, rfl, by simpa using (rename_history run).2.2 (.inl h4), by simpa using clean⟩
+      · have clean' : ∀ e' ∈ pre ++ [e], ¬ RenameRefusal e' := by
+          intro e' he' hr
+          rcases List.mem_append.mp he' with h' | h'
+          · exact clean e' h' hr
+          · rw [List.mem_singleton] at h'
+            subst h'
+            rw [rename_refusal_not_accepted run.reachable hr] at hs
+            cases hs
+        obtain ⟨mid, post, rfl, settled, hclean⟩ := ih (.step e run hs) h5 clean' h
+        exact ⟨e :: mid, post, rfl, by simpa using settled, by simpa using hclean⟩
+
+theorem rename_operation_synced_only_without_refusal {p : Params} {es : List Event}
+    (h : (renameOperation p (initial rename p) es).1 = enc 5) :
+    ∃ mid post, es = mid ++ ⟨"syncLocal", [boolV true]⟩ :: post ∧
+      RenameSettled mid ∧ ∀ e ∈ mid, ¬ RenameRefusal e := by
+  have h0 : initial rename p ≠ enc 5 := by
+    intro h; exact absurd (show enc 0 = enc 5 from h) (by simp [enc, enumV])
+  simpa using renameOperation_synced .init h0 (by simp) h
+
+theorem rename_refusal_ends_operation {p : Params} {es more : List Event} {s : State} {e : Event}
+    (run : RenameRun p es s) (before : renameOperation p (initial rename p) es = (s, true))
+    (open_ : s ≠ enc 5) (refused : RenameRefusal e) :
+    renameOperation p (initial rename p) (es ++ e :: more) = (s, false) ∧
+    (renameOperation p (initial rename p) (es ++ e :: more)).1 ≠ enc 5 := by
+  have hstep := rename_refusal_not_accepted run.reachable refused
+  have halt : ∀ (es : List Event) (t : State), renameOperation p t es = (s, true) →
+      renameOperation p t (es ++ e :: more) = (s, false) := by
+    intro es
+    induction es with
+    | nil =>
+      intro t ht
+      have : t = s := by simpa [renameOperation] using ht
+      subst this
+      simp [renameOperation, hstep]
+    | cons e' es ih =>
+      intro t ht
+      simp only [List.cons_append, renameOperation] at ht ⊢
+      cases hs : step rename p t e' with
+      | none => simp [hs] at ht
+      | some t' => simp only [hs] at ht ⊢; exact ih t' ht
+  have hrun := halt es _ before
+  exact ⟨hrun, by rw [hrun]; exact open_⟩
+
+theorem witness_rename_cancel_or_refusal_then_retry_never_syncs (p : Params) :
+    renameOperation p (initial rename p) [
+      ⟨"inspect", [boolV true, boolV true]⟩, ⟨"prompt", [boolV true, boolV false]⟩,
+      ⟨"compareSwap", [boolV false, boolV true, boolV true]⟩,
+      ⟨"compareSwap", [boolV true, boolV true, boolV true]⟩,
+      ⟨"committed", [boolV true]⟩, ⟨"syncLocal", [boolV true]⟩] = (enc 2, false) ∧
+    renameOperation p (initial rename p) [
+      ⟨"inspect", [boolV true, boolV true]⟩, ⟨"prompt", [boolV true, boolV false]⟩,
+      ⟨"compareSwap", [boolV true, boolV true, boolV true]⟩,
+      ⟨"committed", [boolV false]⟩, ⟨"committed", [boolV true]⟩,
+      ⟨"syncLocal", [boolV true]⟩] = (enc 3, false) := by
+  have h0 : initial rename p = enc 0 := rfl
+  rw [h0]
+  simp [renameOperation, Rename.inspect_spec, Rename.prompt_spec, Rename.compareSwap_spec, Rename.committed_spec]
+
 theorem republish (p : Params) (known existsRef key : Bool) :
     (do
       let s ← step delivery p (enc 0) ⟨"authorize", [boolV true, boolV true, boolV true]⟩
@@ -257,7 +370,9 @@ def audited : List Lean.Name := [
   ``intent_projection, ``worktree_restart, ``conflict_refuses_add, ``continuation_retry, ``unsaved_refuses_apply,
   ``terminated_delete, ``unverified_refuses_remove, ``rebind_register, ``rebind_confirm,
   ``rename_confirm, ``rename_sync_requires_renamed, ``rename_prompt_requires_yes_or_interactive,
-  ``reachable_renameRun, ``rename_history, ``rename_cancel_or_refusal_never_syncs, ``republish
+  ``reachable_renameRun, ``rename_history, ``rename_cancel_or_refusal_never_syncs,
+  ``renameOperation_halts, ``rename_refusal_not_accepted, ``rename_operation_synced_only_without_refusal,
+  ``rename_refusal_ends_operation, ``witness_rename_cancel_or_refusal_then_retry_never_syncs, ``republish
 ]
 
 end KanderFormal.Proofs.ClientTransportProgress

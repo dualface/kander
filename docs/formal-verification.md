@@ -131,6 +131,8 @@ The registry declares, per machine, a depth (at least 4 for the example), the pa
 
 `vectortest.Check` checks the header against the Go alphabet and parameter sets, then walks every event sequence of length `depth` from each initial state through the Go `Step`, looks each step up in the Lean rows, and compares the acceptance flag, the next state, and the query results byte for byte through the canonical encoding. It fails on a missing row, a mismatch, a duplicate row, or a row no sequence reaches. For the example this replays 48,312 steps.
 
+A machine can also register targeted traces that go past the depth bound. `Gen/Vectors.lean` writes them to `testdata/traces.jsonl`, every trace once per parameter set. The generated test does not read this file: a hand-written `traces_test.go` in the kernel's package calls `vectortest.ReplayTraces`, which compares each step like `Check` and fails unless every parameter set replays every trace.
+
 ## Commands
 
 ```sh

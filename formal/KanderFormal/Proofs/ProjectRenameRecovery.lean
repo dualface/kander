@@ -222,13 +222,72 @@ def voidedRenameAttempts {ReceiptId AttemptId Payload : Type} [DecidableEq Attem
     (log : List (RenameAuditLine ReceiptId AttemptId Payload)) (aid : AttemptId) : Bool :=
   isVoided renameAuditOps log aid
 
-def UniqueRenameAttemptIds {ReceiptId AttemptId Payload : Type}
-    (log : List (RenameAuditLine ReceiptId AttemptId Payload)) : Prop :=
-  ∀ w1 w2, .write w1 ∈ log → .write w2 ∈ log → w1.attemptId = w2.attemptId → w1 = w2
+def renameWrites {ReceiptId AttemptId Payload : Type}
+    (log : List (RenameAuditLine ReceiptId AttemptId Payload)) :
+    List (RenameAuditWrite ReceiptId AttemptId Payload) :=
+  filterWrites renameAuditOps log fun _ => true
 
-def RenameLogBounded {ReceiptId AttemptId Payload : Type}
-    (p : Params) (log : List (RenameAuditLine ReceiptId AttemptId Payload)) : Prop :=
-  ∀ w, .write w ∈ log → w.rev ≤ p "maxRev"
+def liveAppliedRenames {Name ReceiptId AttemptId Payload : Type} [DecidableEq AttemptId]
+    (disk : RenameDisk Name) (log : List (RenameAuditLine ReceiptId AttemptId Payload)) :
+    List (RenameAuditWrite ReceiptId AttemptId Payload) :=
+  filterWrites renameAuditOps log fun w =>
+    !voidedRenameAttempts log w.attemptId && decide (renameAppliedTo disk w)
+
+structure RenameRecordsValid {Name ReceiptId AttemptId Payload : Type} [DecidableEq AttemptId]
+    (p : Params) (disk : RenameDisk Name)
+    (log : List (RenameAuditLine ReceiptId AttemptId Payload)) : Prop where
+  diskBounded : disk.renameRev ≤ p "maxRev"
+  logBounded : ∀ w ∈ renameWrites log, w.rev ≤ p "maxRev"
+  attemptsUnique : (writeAttemptIds renameAuditOps log).Nodup
+  receiptsUnique : ((liveAppliedRenames disk log).map RenameAuditWrite.receipt).Nodup
+  revisionsUnique : ((liveAppliedRenames disk log).map RenameAuditWrite.rev).Nodup
+
+instance {Name ReceiptId AttemptId Payload : Type} [DecidableEq ReceiptId] [DecidableEq AttemptId]
+    (p : Params) (disk : RenameDisk Name)
+    (log : List (RenameAuditLine ReceiptId AttemptId Payload)) :
+    Decidable (RenameRecordsValid p disk log) :=
+  decidable_of_iff
+    (disk.renameRev ≤ p "maxRev" ∧ (∀ w ∈ renameWrites log, w.rev ≤ p "maxRev") ∧
+      (writeAttemptIds renameAuditOps log).Nodup ∧
+      ((liveAppliedRenames disk log).map RenameAuditWrite.receipt).Nodup ∧
+      ((liveAppliedRenames disk log).map RenameAuditWrite.rev).Nodup)
+    ⟨fun ⟨h1, h2, h3, h4, h5⟩ => ⟨h1, h2, h3, h4, h5⟩, fun ⟨h1, h2, h3, h4, h5⟩ => ⟨h1, h2, h3, h4, h5⟩⟩
+
+theorem mem_renameWrites {ReceiptId AttemptId Payload : Type}
+    {log : List (RenameAuditLine ReceiptId AttemptId Payload)}
+    {w : RenameAuditWrite ReceiptId AttemptId Payload} :
+    w ∈ renameWrites log ↔ .write w ∈ log := by
+  unfold renameWrites
+  rw [filterWrites_mem_iff]
+  simp
+
+theorem mem_liveAppliedRenames {Name ReceiptId AttemptId Payload : Type} [DecidableEq AttemptId]
+    {disk : RenameDisk Name} {log : List (RenameAuditLine ReceiptId AttemptId Payload)}
+    {w : RenameAuditWrite ReceiptId AttemptId Payload} :
+    w ∈ liveAppliedRenames disk log ↔
+      .write w ∈ log ∧ voidedRenameAttempts log w.attemptId = false ∧ renameAppliedTo disk w := by
+  unfold liveAppliedRenames
+  rw [filterWrites_mem_iff]
+  simp
+
+private theorem eq_of_nodup_map {α β : Type} {f : α → β} {xs : List α} (hd : (xs.map f).Nodup)
+    {a b : α} (ha : a ∈ xs) (hb : b ∈ xs) (h : f a = f b) : a = b := by
+  induction xs with
+  | nil => cases ha
+  | cons x xs ih =>
+    simp only [List.map_cons, List.nodup_cons] at hd
+    rcases List.mem_cons.mp ha with ha' | ha' <;> rcases List.mem_cons.mp hb with hb' | hb'
+    · exact ha'.trans hb'.symm
+    · exact absurd (List.mem_map.mpr ⟨b, hb', by rw [← h, ha']⟩) hd.1
+    · exact absurd (List.mem_map.mpr ⟨a, ha', by rw [h, hb']⟩) hd.1
+    · exact ih hd.2 ha' hb'
+
+private theorem filterMap_congr_mem {α β : Type} {f g : α → Option β} {xs : List α}
+    (h : ∀ a ∈ xs, f a = g a) : xs.filterMap f = xs.filterMap g := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih =>
+    simp only [List.filterMap_cons, h x (.head _), ih fun a ha => h a (.tail _ ha)]
 
 def FreshRenameAttempt {ReceiptId AttemptId Payload : Type}
     (log : List (RenameAuditLine ReceiptId AttemptId Payload)) (aid : AttemptId) : Prop :=
@@ -239,23 +298,7 @@ def idleRenameDiskState {Name : Type} (disk : RenameDisk Name) : PR :=
 
 theorem idleRenameDiskState_reachable {Name : Type} {p : Params} (disk : RenameDisk Name)
     (hrev : disk.renameRev ≤ p "maxRev") : Reachable M p (enc (idleRenameDiskState disk)) := by
-  obtain ⟨name, rev⟩ := disk
-  dsimp only at hrev
-  induction rev with
-  | zero => exact reach_idle p
-  | succ n ih =>
-    have hr := ih (by omega)
-    let z1 : PR := ⟨true, n, false, 1, 1, n + 1⟩
-    let z2 : PR := ⟨true, n + 1, false, 2, 2, n + 1⟩
-    have hs1 : step M p (enc (idleRenameDiskState (⟨name, n⟩ : RenameDisk Name))) cleanBegin =
-        some (enc z1) := by
-      rw [cleanBegin, beginEv, step_renameBegin]
-      simp [ReadyFor, RealAllowed, anyBlocker, idleRenameDiskState, z1]; omega
-    have hr1 : Reachable M p (enc z1) := .step _ hr hs1
-    have hs2 : step M p (enc z1) ⟨"renameCommit", []⟩ = some (enc z2) := by
-      rw [step_renameCommit p z1 (bounds_of_reach hr1)]; simp [z1, z2]
-    exact .step ⟨"renameFinish", []⟩ (.step _ hr1 hs2) (by
-      rw [step_renameFinish]; simp [z2, idleRenameDiskState])
+  exact idle_at_revision_reachable disk.renameRev hrev
 
 def reconstructRenameAuditState {Name ReceiptId AttemptId Payload : Type}
     (disk : RenameDisk Name) (w : RenameAuditWrite ReceiptId AttemptId Payload) : PR :=
@@ -274,6 +317,13 @@ def startupVoidRenameLog {Name ReceiptId AttemptId Payload : Type} [DecidableEq 
     (log : List (RenameAuditLine ReceiptId AttemptId Payload)) :
     List (RenameAuditLine ReceiptId AttemptId Payload) :=
   startupVoidLog renameAuditOps (decideRenameAuditVoidKernel p disk) log
+
+def settleRenameLog {Name ReceiptId AttemptId Payload : Type}
+    [DecidableEq ReceiptId] [DecidableEq AttemptId]
+    (p : Params) (disk : RenameDisk Name)
+    (log : List (RenameAuditLine ReceiptId AttemptId Payload)) :
+    Option (List (RenameAuditLine ReceiptId AttemptId Payload)) :=
+  if RenameRecordsValid p disk log then some (startupVoidRenameLog p disk log) else none
 
 def reconstructRenameAppliedState {Name ReceiptId AttemptId Payload : Type}
     (disk : RenameDisk Name) (w : RenameAuditWrite ReceiptId AttemptId Payload)
@@ -321,6 +371,7 @@ inductive RenameSettleResult (Payload : Type) where
   | noop (payload : Payload)
   | committed (payload : Payload)
   | refused
+  | corruptRecords
   deriving DecidableEq, Repr
 
 def renameRequestValid {Name ReceiptId AttemptId Payload : Type}
@@ -357,30 +408,32 @@ def settlePendingRename {Name ReceiptId AttemptId Payload : Type}
     (req : PendingRenameReq Name ReceiptId AttemptId Payload) :
     RenameSettleResult Payload × RenameDisk Name ×
       List (RenameAuditLine ReceiptId AttemptId Payload) × Nat :=
-  let log1 := startupVoidRenameLog p disk log
-  match findRenameApplied p disk log1 req.receipt with
-  | some orig => (.replayed orig, disk, log1, 0)
-  | none =>
-      let s0 := enc (idleRenameDiskState disk)
-      match step M p s0 (renameCheckFor disk req) with
-      | none => (.refused, disk, log1, 0)
-      | some _ =>
-          if req.newName = disk.name then
-            match step M p s0 (renameNoopFor disk req) with
-            | some _ => (.noop req.noopPayload, disk, log1, 0)
-            | none => (.refused, disk, log1, 0)
-          else
-            match step M p s0 (renameBeginFor disk req) with
-            | none => (.refused, disk, log1, 0)
-            | some s1 =>
-                match step M p s1 ⟨"renameCommit", []⟩ with
-                | none => (.refused, disk, log1, 0)
-                | some s2 =>
-                    match step M p s2 ⟨"renameFinish", []⟩ with
-                    | none => (.refused, disk, log1, 0)
-                    | some _ =>
-                        (.committed req.newPayload, ⟨req.newName, disk.renameRev + 1⟩,
-                          log1 ++ [.write ⟨req.newAttemptId, disk.renameRev + 1, req.receipt, req.newPayload⟩], 1)
+  match settleRenameLog p disk log with
+  | none => (.corruptRecords, disk, log, 0)
+  | some log1 =>
+    match findRenameApplied p disk log1 req.receipt with
+    | some orig => (.replayed orig, disk, log1, 0)
+    | none =>
+        let s0 := enc (idleRenameDiskState disk)
+        match step M p s0 (renameCheckFor disk req) with
+        | none => (.refused, disk, log1, 0)
+        | some _ =>
+            if req.newName = disk.name then
+              match step M p s0 (renameNoopFor disk req) with
+              | some _ => (.noop req.noopPayload, disk, log1, 0)
+              | none => (.refused, disk, log1, 0)
+            else
+              match step M p s0 (renameBeginFor disk req) with
+              | none => (.refused, disk, log1, 0)
+              | some s1 =>
+                  match step M p s1 ⟨"renameCommit", []⟩ with
+                  | none => (.refused, disk, log1, 0)
+                  | some s2 =>
+                      match step M p s2 ⟨"renameFinish", []⟩ with
+                      | none => (.refused, disk, log1, 0)
+                      | some _ =>
+                          (.committed req.newPayload, ⟨req.newName, disk.renameRev + 1⟩,
+                            log1 ++ [.write ⟨req.newAttemptId, disk.renameRev + 1, req.receipt, req.newPayload⟩], 1)
 
 theorem rename_disk_recoverOpen_classifies_exact {Name ReceiptId AttemptId Payload : Type}
     {p : Params} {disk : RenameDisk Name}
@@ -414,12 +467,11 @@ theorem rename_disk_recoverOpen_classifies_exact {Name ReceiptId AttemptId Paylo
       exact decide_eq_true (by simp only [recovered, h3]; rfl)
   exact ⟨recovered st, hstep, rfl, rfl, rfl, rfl, ha_app, ha_void, hdec⟩
 
-theorem rename_startupVoidLog_sound_and_idempotent {Name ReceiptId AttemptId Payload : Type}
+private theorem startupVoid_sound {Name ReceiptId AttemptId Payload : Type}
     [DecidableEq AttemptId]
     {p : Params} {disk : RenameDisk Name}
     {log : List (RenameAuditLine ReceiptId AttemptId Payload)}
-    (hrev : disk.renameRev ≤ p "maxRev")
-    (hlog : RenameLogBounded p log) (huniq : UniqueRenameAttemptIds log) :
+    (valid : RenameRecordsValid p disk log) :
     let log' := startupVoidRenameLog p disk log
     (∃ vs, log' = log ++ vs ∧ ∀ v ∈ vs, ∃ aid, v = .void aid) ∧
     (∀ w, .write w ∈ log' ↔ .write w ∈ log) ∧
@@ -428,10 +480,166 @@ theorem rename_startupVoidLog_sound_and_idempotent {Name ReceiptId AttemptId Pay
       voidedRenameAttempts log' w.attemptId = voidedRenameAttempts log w.attemptId) ∧
     startupVoidRenameLog p disk log' = log' :=
   startupVoidLog_sound_and_idempotent renameAuditOps
-    (decideRenameAuditVoidKernel p disk) (renameAppliedTo disk) log huniq
+    (decideRenameAuditVoidKernel p disk) (renameAppliedTo disk) log
+    (fun _ _ h1 h2 h => unique_write_of_nodup renameAuditOps valid.attemptsUnique h1 h2 h)
     (fun w hw => by
-      obtain ⟨_, _, _, _, _, _, _, _, hdec⟩ := rename_disk_recoverOpen_classifies_exact hrev (hlog w hw)
+      obtain ⟨_, _, _, _, _, _, _, _, hdec⟩ := rename_disk_recoverOpen_classifies_exact
+        valid.diskBounded (valid.logBounded w (mem_renameWrites.mpr hw))
       exact hdec)
+
+private theorem liveApplied_settled {Name ReceiptId AttemptId Payload : Type} [DecidableEq AttemptId]
+    {p : Params} {disk : RenameDisk Name}
+    {log : List (RenameAuditLine ReceiptId AttemptId Payload)}
+    (valid : RenameRecordsValid p disk log) :
+    liveAppliedRenames disk (startupVoidRenameLog p disk log) = liveAppliedRenames disk log := by
+  obtain ⟨⟨vs, hvs, hvoid⟩, _, _, happ, _⟩ := startupVoid_sound valid
+  have hnil : ∀ pred, filterWrites renameAuditOps vs pred = [] := fun pred =>
+    filterWrites_eq_nil renameAuditOps fun w hw => by
+      obtain ⟨_, h⟩ := hvoid _ hw; cases h
+  have hsplit : ∀ pred, filterWrites renameAuditOps (log ++ vs) pred =
+      filterWrites renameAuditOps log pred := fun pred => by
+    have := hnil pred
+    unfold filterWrites at this ⊢
+    rw [List.filterMap_append, this, List.append_nil]
+  unfold liveAppliedRenames
+  rw [hvs, hsplit, ← hvs]
+  apply filterMap_congr_mem
+  intro line hline
+  cases line with
+  | void _ => rfl
+  | write w =>
+    by_cases h : renameAppliedTo disk w
+    · simp [happ w hline h]
+    · simp [h]
+
+theorem rename_startupVoidLog_sound_and_idempotent {Name ReceiptId AttemptId Payload : Type}
+    [DecidableEq ReceiptId] [DecidableEq AttemptId]
+    {p : Params} {disk : RenameDisk Name}
+    {log : List (RenameAuditLine ReceiptId AttemptId Payload)}
+    (valid : RenameRecordsValid p disk log) :
+    let log' := startupVoidRenameLog p disk log
+    settleRenameLog p disk log = some log' ∧
+    (∃ vs, log' = log ++ vs ∧ ∀ v ∈ vs, ∃ aid, v = .void aid) ∧
+    (∀ w, .write w ∈ log' ↔ .write w ∈ log) ∧
+    (∀ w, .write w ∈ log → ¬ renameAppliedTo disk w → voidedRenameAttempts log' w.attemptId = true) ∧
+    (∀ w, .write w ∈ log → renameAppliedTo disk w →
+      voidedRenameAttempts log' w.attemptId = voidedRenameAttempts log w.attemptId) ∧
+    RenameRecordsValid p disk log' ∧ settleRenameLog p disk log' = some log' := by
+  dsimp only
+  obtain ⟨⟨vs, hvs, hvoid⟩, hmem, hun, happ, hidem⟩ := startupVoid_sound valid
+  have valid' : RenameRecordsValid p disk (startupVoidRenameLog p disk log) := {
+    diskBounded := valid.diskBounded
+    logBounded := fun w hw => valid.logBounded w (mem_renameWrites.mpr ((hmem w).mp (mem_renameWrites.mp hw)))
+    attemptsUnique := by
+      rw [hvs]; exact nodup_append_voids renameAuditOps valid.attemptsUnique hvoid
+    receiptsUnique := by rw [liveApplied_settled valid]; exact valid.receiptsUnique
+    revisionsUnique := by rw [liveApplied_settled valid]; exact valid.revisionsUnique }
+  exact ⟨ite_eq_left valid, ⟨vs, hvs, hvoid⟩, hmem, hun, happ, valid',
+    (ite_eq_left valid').trans (congrArg some hidem)⟩
+
+theorem rename_single_pending_write_settled {Name ReceiptId AttemptId Payload : Type}
+    [DecidableEq ReceiptId] [DecidableEq AttemptId]
+    {p : Params} {disk : RenameDisk Name} {w : RenameAuditWrite ReceiptId AttemptId Payload}
+    (hdisk : disk.renameRev ≤ p "maxRev") (hw : w.rev ≤ p "maxRev") (pending : disk.renameRev < w.rev) :
+    RenameRecordsValid p disk [.write w] ∧
+      settleRenameLog p disk [.write w] = some [.write w, .void w.attemptId] := by
+  have hna : ¬ renameAppliedTo disk w := fun h => absurd h.2 (Nat.not_le.mpr pending)
+  have hlive : liveAppliedRenames disk [RenameAuditLine.write w] = [] := by
+    have : decide (renameAppliedTo disk w) = false := decide_eq_false hna
+    simp only [liveAppliedRenames, filterWrites, List.filterMap_cons, this, Bool.and_false]
+    rfl
+  have valid : RenameRecordsValid p disk [RenameAuditLine.write w] := {
+    diskBounded := hdisk
+    logBounded := by
+      intro w' h
+      have : w' = w := by simpa using mem_renameWrites.mp h
+      subst this; exact hw
+    attemptsUnique := by simp [writeAttemptIds]
+    receiptsUnique := by rw [hlive]; exact List.nodup_nil
+    revisionsUnique := by rw [hlive]; exact List.nodup_nil }
+  have hk : decideRenameAuditVoidKernel p disk w = true := by
+    obtain ⟨_, _, _, _, _, _, _, _, hdec⟩ := rename_disk_recoverOpen_classifies_exact hdisk hw
+    exact hdec.mpr hna
+  refine ⟨valid, (rename_startupVoidLog_sound_and_idempotent valid).1.trans ?_⟩
+  simp [startupVoidRenameLog, startupVoidLog, newVoidLines, isVoided, hk]
+
+theorem rename_crash_after_audit_append_keeps_records_valid {Name ReceiptId AttemptId Payload : Type}
+    [DecidableEq ReceiptId] [DecidableEq AttemptId]
+    {p : Params} {disk : RenameDisk Name}
+    {log : List (RenameAuditLine ReceiptId AttemptId Payload)}
+    {w : RenameAuditWrite ReceiptId AttemptId Payload}
+    (valid : RenameRecordsValid p disk log) (hfresh : FreshRenameAttempt log w.attemptId)
+    (hrev : w.rev = disk.renameRev + 1) (hroom : disk.renameRev < p "maxRev") :
+    RenameRecordsValid p disk (log ++ [.write w]) ∧
+      ∃ log', settleRenameLog p disk (log ++ [.write w]) = some log' ∧
+        voidedRenameAttempts log' w.attemptId = true := by
+  have hna : ¬ renameAppliedTo disk w := fun h => by have := h.2; omega
+  have hlive : liveAppliedRenames disk (log ++ [.write w]) = liveAppliedRenames disk log := by
+    have hsame : ∀ aid, voidedRenameAttempts (log ++ [RenameAuditLine.write w]) aid =
+        voidedRenameAttempts log aid := by
+      intro aid; simp [voidedRenameAttempts, isVoided]
+    have hd : decide (renameAppliedTo disk w) = false := decide_eq_false hna
+    simp only [liveAppliedRenames, filterWrites, List.filterMap_append, hsame, List.filterMap_cons, hd,
+      Bool.and_false]
+    exact List.append_nil _
+  have valid' : RenameRecordsValid p disk (log ++ [.write w]) := {
+    diskBounded := valid.diskBounded
+    logBounded := by
+      intro w' h
+      rcases List.mem_append.mp (mem_renameWrites.mp h) with h | h
+      · exact valid.logBounded w' (mem_renameWrites.mpr h)
+      · have : w' = w := by simpa using h
+        subst this; omega
+    attemptsUnique := by
+      have hids : writeAttemptIds renameAuditOps (log ++ [RenameAuditLine.write w]) =
+          writeAttemptIds renameAuditOps log ++ [w.attemptId] := by simp [writeAttemptIds]
+      rw [hids, List.nodup_append]
+      refine ⟨valid.attemptsUnique, by simp, ?_⟩
+      intro a ha b hb heq
+      rw [writeAttemptIds, List.mem_filterMap] at ha
+      obtain ⟨line, hline, hid⟩ := ha
+      cases line with
+      | void _ => simp at hid
+      | write w' => exact hfresh.2 w' hline (by simp at hid hb; rw [hid, heq, hb])
+    receiptsUnique := by rw [hlive]; exact valid.receiptsUnique
+    revisionsUnique := by rw [hlive]; exact valid.revisionsUnique }
+  obtain ⟨settled, _, _, hun, _, _, _⟩ := rename_startupVoidLog_sound_and_idempotent valid'
+  exact ⟨valid', _, settled, hun w (by simp) hna⟩
+
+theorem rename_invalid_records_refused {Name ReceiptId AttemptId Payload : Type}
+    [DecidableEq Name] [DecidableEq ReceiptId] [DecidableEq AttemptId]
+    {p : Params} {disk : RenameDisk Name}
+    {log : List (RenameAuditLine ReceiptId AttemptId Payload)} :
+    (settleRenameLog p disk log = none ↔ ¬ RenameRecordsValid p disk log) ∧
+    (¬ RenameRecordsValid p disk log →
+      ∀ req : PendingRenameReq Name ReceiptId AttemptId Payload,
+        settlePendingRename p disk log req = (.corruptRecords, disk, log, 0)) := by
+  have hnone : settleRenameLog p disk log = none ↔ ¬ RenameRecordsValid p disk log := by
+    unfold settleRenameLog; split <;> simp_all
+  exact ⟨hnone, fun h req => by unfold settlePendingRename; rw [hnone.mpr h]⟩
+
+theorem witness_rename_ambiguous_logs_refused :
+    let p : Params := fun _ => 2
+    let sameAttempt : List (RenameAuditLine Nat Nat Nat) := [.write ⟨7, 1, 10, 100⟩, .write ⟨7, 2, 11, 200⟩]
+    let sameReceipt : List (RenameAuditLine Nat Nat Nat) := [.write ⟨1, 1, 9, 100⟩, .write ⟨2, 2, 9, 200⟩]
+    let sameRevision : List (RenameAuditLine Nat Nat Nat) := [.write ⟨1, 1, 9, 100⟩, .write ⟨2, 1, 8, 200⟩]
+    let beyondCeiling : List (RenameAuditLine Nat Nat Nat) := [.write ⟨1, 3, 9, 100⟩]
+    let disk1 : RenameDisk Nat := ⟨0, 1⟩
+    let disk2 : RenameDisk Nat := ⟨0, 2⟩
+    (startupVoidRenameLog p disk1 sameAttempt = sameAttempt ++ [.void 7] ∧
+      findRenameApplied p disk1 (startupVoidRenameLog p disk1 sameAttempt) 10 = none ∧
+      findRenameApplied p disk2 sameReceipt 9 = some 100) ∧
+    (settleRenameLog p disk1 sameAttempt = none ∧ settleRenameLog p disk2 sameReceipt = none ∧
+      settleRenameLog p disk1 sameRevision = none ∧ settleRenameLog p disk1 beyondCeiling = none) ∧
+    ∀ req : PendingRenameReq Nat Nat Nat Nat,
+      settlePendingRename p disk1 sameAttempt req = (.corruptRecords, disk1, sameAttempt, 0) ∧
+      settlePendingRename p disk2 sameReceipt req = (.corruptRecords, disk2, sameReceipt, 0) := by
+  intro p sameAttempt sameReceipt sameRevision beyondCeiling disk1 disk2
+  have h1 : settleRenameLog p disk1 sameAttempt = none := by decide
+  have h2 : settleRenameLog p disk2 sameReceipt = none := by decide
+  exact ⟨by decide, ⟨h1, h2, by decide, by decide⟩, fun req =>
+    ⟨rename_invalid_records_refused.2 (rename_invalid_records_refused (Name := Nat).1.mp h1) req,
+      rename_invalid_records_refused.2 (rename_invalid_records_refused (Name := Nat).1.mp h2) req⟩⟩
 
 private theorem decideRenameAppliedKernel_iff {Name ReceiptId AttemptId Payload : Type}
     [DecidableEq ReceiptId]
@@ -455,17 +663,13 @@ theorem rename_disk_pending_applied_replays_original_no_dup
     {log : List (RenameAuditLine ReceiptId AttemptId Payload)}
     {req : PendingRenameReq Name ReceiptId AttemptId Payload}
     {w0 : RenameAuditWrite ReceiptId AttemptId Payload}
-    (hrev : disk.renameRev ≤ p "maxRev")
-    (hlog : RenameLogBounded p log) (huniq : UniqueRenameAttemptIds log)
+    (valid : RenameRecordsValid p disk log)
     (hw0_mem : .write w0 ∈ log) (hw0_nv : voidedRenameAttempts log w0.attemptId = false)
-    (hw0_app : renameAppliedTo disk w0) (hw0_rec : w0.receipt = req.receipt)
-    (hw0_uniq : ∀ w, .write w ∈ log → voidedRenameAttempts log w.attemptId = false →
-      renameAppliedTo disk w → w.receipt = req.receipt → w = w0) :
+    (hw0_app : renameAppliedTo disk w0) (hw0_rec : w0.receipt = req.receipt) :
     let log1 := startupVoidRenameLog p disk log
     findRenameApplied p disk log1 req.receipt = some w0.payload ∧
     settlePendingRename p disk log req = (.replayed w0.payload, disk, log1, 0) := by
-  obtain ⟨_, hmem_w, _, happ_pres, _⟩ :=
-    rename_startupVoidLog_sound_and_idempotent hrev hlog huniq
+  obtain ⟨hsettle, _, hmem_w, _, happ_pres, _, _⟩ := rename_startupVoidLog_sound_and_idempotent valid
   dsimp only
   let log1 := startupVoidRenameLog p disk log
   have hfind : findRenameApplied p disk log1 req.receipt = some w0.payload := by
@@ -487,9 +691,11 @@ theorem rename_disk_pending_applied_replays_original_no_dup
           have hw_mem := (hmem_w w).mp hline
           have hnv0 : voidedRenameAttempts log w.attemptId = false := by
             rw [← happ_pres w hw_mem happ]; exact hnv1
-          have heq := hw0_uniq w hw_mem hnv0 happ hrec
+          have heq : w = w0 := eq_of_nodup_map valid.receiptsUnique
+            (mem_liveAppliedRenames.mpr ⟨hw_mem, hnv0, happ⟩)
+            (mem_liveAppliedRenames.mpr ⟨hw0_mem, hw0_nv, hw0_app⟩) (hrec.trans hw0_rec.symm)
           subst heq; exact hb.symm
-  exact ⟨hfind, by dsimp [settlePendingRename]; rw [hfind]⟩
+  exact ⟨hfind, by unfold settlePendingRename; rw [hsettle]; dsimp only; rw [hfind]⟩
 
 theorem rename_disk_pending_unapplied_voided_and_guarded
     {Name ReceiptId AttemptId Payload : Type}
@@ -497,8 +703,7 @@ theorem rename_disk_pending_unapplied_voided_and_guarded
     {p : Params} {disk : RenameDisk Name}
     {log : List (RenameAuditLine ReceiptId AttemptId Payload)}
     {req : PendingRenameReq Name ReceiptId AttemptId Payload}
-    (hrev : disk.renameRev ≤ p "maxRev")
-    (hlog : RenameLogBounded p log) (huniq : UniqueRenameAttemptIds log)
+    (valid : RenameRecordsValid p disk log)
     (hnoapp : ∀ w, .write w ∈ log → voidedRenameAttempts log w.attemptId = false →
       w.receipt = req.receipt → ¬ renameAppliedTo disk w) :
     let log1 := startupVoidRenameLog p disk log
@@ -512,8 +717,7 @@ theorem rename_disk_pending_unapplied_voided_and_guarded
           log1 ++ [.write ⟨req.newAttemptId, disk.renameRev + 1, req.receipt, req.newPayload⟩], 1)) ∧
     ((¬ renameRequestValid disk req ∨ (req.newName ≠ disk.name ∧ ¬ realRenameAllowed p disk req)) →
       settlePendingRename p disk log req = (.refused, disk, log1, 0)) := by
-  obtain ⟨_, hmem_w, hunapp, happ_pres, _⟩ :=
-    rename_startupVoidLog_sound_and_idempotent hrev hlog huniq
+  obtain ⟨hsettle, _, hmem_w, hunapp, happ_pres, _, _⟩ := rename_startupVoidLog_sound_and_idempotent valid
   dsimp only
   let log1 := startupVoidRenameLog p disk log
   have hfind : findRenameApplied p disk log1 req.receipt = none := by
@@ -541,7 +745,7 @@ theorem rename_disk_pending_unapplied_voided_and_guarded
     have hnoop : step M p (enc (idleRenameDiskState disk)) (renameNoopFor disk req) =
         some (enc (idleRenameDiskState disk)) := by
       rw [renameNoopFor, noopEv, step_renameNoop, ite_eq_left hready]
-    dsimp only [settlePendingRename]; rw [hfind]; dsimp only; rw [hchk]; dsimp only
+    unfold settlePendingRename; rw [hsettle]; dsimp only; rw [hfind]; dsimp only; rw [hchk]; dsimp only
     rw [ite_eq_left hsame, hnoop]
   · rintro ⟨hne, ⟨hcv, hnv, hexp⟩, hnc, hss0, h1, h2, h3, h4, hrm, hlt⟩
     have hready : ReadyFor (idleRenameDiskState disk) req.clientValid req.nameValid
@@ -558,12 +762,12 @@ theorem rename_disk_pending_unapplied_voided_and_guarded
       rw [renameCheckFor, checkEv, step_renameCheck, ite_eq_left ⟨hss, hready, .inr hreal⟩]
     have hs1 : step M p (enc (idleRenameDiskState disk)) (renameBeginFor disk req) = some (enc st1) := by
       rw [renameBeginFor, beginEv, step_renameBegin, ite_eq_left ⟨hss, hready, hreal⟩]; rfl
-    have hb1 : Bounds p st1 := ⟨hrev, by dsimp [st1]; decide, by dsimp [st1]; decide, hlt⟩
+    have hb1 : Bounds p st1 := ⟨valid.diskBounded, by dsimp [st1]; decide, by dsimp [st1]; decide, hlt⟩
     have hs2 : step M p (enc st1) ⟨"renameCommit", []⟩ = some (enc st2) := by
       rw [step_renameCommit p st1 hb1]; simp [st1, st2]
     have hs3 : step M p (enc st2) ⟨"renameFinish", []⟩ = some (enc { st2 with phase := 0 }) := by
       rw [step_renameFinish]; simp [st2]
-    dsimp only [settlePendingRename]; rw [hfind]; dsimp only; rw [hchk]; dsimp only
+    unfold settlePendingRename; rw [hsettle]; dsimp only; rw [hfind]; dsimp only; rw [hchk]; dsimp only
     rw [ite_eq_right hne, hs1]; dsimp only; rw [hs2]; dsimp only; rw [hs3]
   · intro hbad
     have hbegNone : req.newName ≠ disk.name →
@@ -584,7 +788,7 @@ theorem rename_disk_pending_unapplied_voided_and_guarded
       rcases hbad with h | ⟨h, _⟩
       · exact h ⟨hcv, hnv, of_decide_eq_true hem⟩
       · exact h hsame
-    dsimp only [settlePendingRename]; rw [hfind]; dsimp only
+    unfold settlePendingRename; rw [hsettle]; dsimp only; rw [hfind]; dsimp only
     cases hchk : step M p (enc (idleRenameDiskState disk)) (renameCheckFor disk req) with
     | none => rfl
     | some _ =>
@@ -599,20 +803,18 @@ theorem rename_disk_committed_retry_replays_original
     {p : Params} {disk disk' : RenameDisk Name}
     {log log' : List (RenameAuditLine ReceiptId AttemptId Payload)}
     {req : PendingRenameReq Name ReceiptId AttemptId Payload}
-    (hrev : disk.renameRev ≤ p "maxRev")
-    (hlog : RenameLogBounded p log) (huniq : UniqueRenameAttemptIds log)
+    (valid : RenameRecordsValid p disk log)
     (hnoapp : ∀ w, .write w ∈ log → voidedRenameAttempts log w.attemptId = false →
       w.receipt = req.receipt → ¬ renameAppliedTo disk w)
     (hfresh : FreshRenameAttempt log req.newAttemptId)
     (hne : req.newName ≠ disk.name) (hok : realRenameAllowed p disk req)
     (hset : settlePendingRename p disk log req = (.committed req.newPayload, disk', log', 1)) :
     disk' = ⟨req.newName, disk.renameRev + 1⟩ ∧
-    RenameLogBounded p log' ∧ UniqueRenameAttemptIds log' ∧
+    RenameRecordsValid p disk' log' ∧
     settlePendingRename p disk' log' req =
       (.replayed req.newPayload, disk', startupVoidRenameLog p disk' log', 0) := by
-  obtain ⟨⟨vs, hvs, hvoid⟩, hmem_w, hunapp, happ_pres, _⟩ :=
-    rename_startupVoidLog_sound_and_idempotent hrev hlog huniq
-  have hcommit := (rename_disk_pending_unapplied_voided_and_guarded hrev hlog huniq hnoapp).2.2.2.1 ⟨hne, hok⟩
+  obtain ⟨_, _, hmem_w, hunapp, happ_pres, valid1, _⟩ := rename_startupVoidLog_sound_and_idempotent valid
+  have hcommit := (rename_disk_pending_unapplied_voided_and_guarded valid hnoapp).2.2.2.1 ⟨hne, hok⟩
   rw [hcommit] at hset
   obtain ⟨rfl, rfl⟩ : (⟨req.newName, disk.renameRev + 1⟩ : RenameDisk Name) = disk' ∧
       startupVoidRenameLog p disk log ++
@@ -622,22 +824,7 @@ theorem rename_disk_committed_retry_replays_original
     ⟨req.newAttemptId, disk.renameRev + 1, req.receipt, req.newPayload⟩
   let log1 := startupVoidRenameLog p disk log
   have hlt : disk.renameRev < p "maxRev" := hok.2.2.2.2.2.2.2.2
-  have hmem : ∀ w, RenameAuditLine.write w ∈ log1 ++ [.write row] ↔ .write w ∈ log ∨ w = row := by
-    intro w
-    rw [List.mem_append, hmem_w w]
-    simp
-  have hbound : RenameLogBounded p (log1 ++ [.write row]) := by
-    intro w hw
-    rcases (hmem w).mp hw with h | rfl
-    · exact hlog w h
-    · exact hlt
-  have huniq' : UniqueRenameAttemptIds (log1 ++ [.write row]) := by
-    intro w1 w2 h1 h2 heq
-    rcases (hmem w1).mp h1 with h1 | rfl <;> rcases (hmem w2).mp h2 with h2 | rfl
-    · exact huniq w1 w2 h1 h2 heq
-    · exact absurd heq (hfresh.2 w1 h1)
-    · exact absurd heq.symm (hfresh.2 w2 h2)
-    · rfl
+  let disk1 : RenameDisk Name := ⟨req.newName, disk.renameRev + 1⟩
   have hvoid_app : ∀ aid, voidedRenameAttempts (log1 ++ [.write row]) aid = voidedRenameAttempts log1 aid := by
     intro aid; simp [voidedRenameAttempts, isVoided]
   have hrow_nv : voidedRenameAttempts (log1 ++ [.write row]) row.attemptId = false := by
@@ -666,19 +853,71 @@ theorem rename_disk_committed_retry_replays_original
             split at hs
             · exact hfresh.2 w hl (by simpa using hs)
             · cases hs
-  refine ⟨rfl, hbound, huniq', ?_⟩
-  refine (rename_disk_pending_applied_replays_original_no_dup (w0 := row) (req := req)
-    (disk := ⟨req.newName, disk.renameRev + 1⟩) hlt hbound huniq'
-    ((hmem row).mpr (.inr rfl)) hrow_nv ⟨Nat.succ_pos _, Nat.le_refl _⟩ rfl ?_).2
-  intro w hw hnv _ hrec
-  rcases (hmem w).mp hw with h | h
-  · exfalso
-    rw [hvoid_app] at hnv
-    by_cases happ : renameAppliedTo disk w
-    · exact hnoapp w h (by rw [← happ_pres w h happ]; exact hnv) hrec happ
-    · have := hunapp w h happ
-      rw [hnv] at this; cases this
-  · exact h
+  have hlive : liveAppliedRenames disk1 (log1 ++ [.write row]) = liveAppliedRenames disk log ++ [row] := by
+    have hrow : filterWrites renameAuditOps [RenameAuditLine.write row] (fun w =>
+        !voidedRenameAttempts (log1 ++ [.write row]) w.attemptId && decide (renameAppliedTo disk1 w)) =
+        [row] := by
+      simp [filterWrites, hrow_nv, renameAppliedTo, disk1, row]
+    have hsplit : liveAppliedRenames disk1 (log1 ++ [.write row]) =
+        filterWrites renameAuditOps log1 (fun w =>
+          !voidedRenameAttempts (log1 ++ [.write row]) w.attemptId &&
+            decide (renameAppliedTo disk1 w)) ++ [row] := by
+      rw [← hrow]; exact List.filterMap_append
+    rw [hsplit, ← liveApplied_settled valid]
+    congr 1
+    apply filterMap_congr_mem
+    intro line hline
+    cases line with
+    | void _ => rfl
+    | write w =>
+      have hw := (hmem_w w).mp hline
+      have hv1 := hvoid_app w.attemptId
+      by_cases happ : renameAppliedTo disk w
+      · have happ1 : renameAppliedTo disk1 w := ⟨happ.1, Nat.le_succ_of_le happ.2⟩
+        have e : decide (renameAppliedTo disk w) = true := decide_eq_true happ
+        have e1 : decide (renameAppliedTo disk1 w) = true := decide_eq_true happ1
+        simp only [hv1, e, e1]; rfl
+      · have hv := hunapp w hw happ
+        have hv2 : voidedRenameAttempts log1 w.attemptId = true := hv
+        simp [hv1, hv2, hv]
+  have valid' : RenameRecordsValid p disk1 (log1 ++ [.write row]) := {
+    diskBounded := hlt
+    logBounded := by
+      intro w hw
+      rcases List.mem_append.mp (mem_renameWrites.mp hw) with h | h
+      · exact valid1.logBounded w (mem_renameWrites.mpr h)
+      · have : w = row := by simpa using h
+        subst this; exact hlt
+    attemptsUnique := by
+      have hids : writeAttemptIds renameAuditOps (log1 ++ [RenameAuditLine.write row]) =
+          writeAttemptIds renameAuditOps log1 ++ [req.newAttemptId] := by
+        simp [writeAttemptIds, row]
+      rw [hids, List.nodup_append]
+      refine ⟨valid1.attemptsUnique, by simp, ?_⟩
+      intro a ha b hb heq
+      rw [writeAttemptIds, List.mem_filterMap] at ha
+      obtain ⟨line, hline, hid⟩ := ha
+      cases line with
+      | void _ => simp at hid
+      | write w =>
+        exact hfresh.2 w ((hmem_w w).mp hline) (by simp at hid hb; rw [hid, heq, hb])
+    receiptsUnique := by
+      rw [hlive, List.map_append, List.nodup_append]
+      refine ⟨valid.receiptsUnique, by simp, ?_⟩
+      intro a ha b hb heq
+      obtain ⟨w, hw, rfl⟩ := List.mem_map.mp ha
+      obtain ⟨hm, hnv, happ⟩ := mem_liveAppliedRenames.mp hw
+      exact hnoapp w hm hnv (by simpa [row, heq] using hb) happ
+    revisionsUnique := by
+      rw [hlive, List.map_append, List.nodup_append]
+      refine ⟨valid.revisionsUnique, by simp, ?_⟩
+      intro a ha b hb heq
+      obtain ⟨w, hw, rfl⟩ := List.mem_map.mp ha
+      have hle := (mem_liveAppliedRenames.mp hw).2.2.2
+      have : b = disk.renameRev + 1 := by simpa [row] using hb
+      omega }
+  exact ⟨rfl, valid', (rename_disk_pending_applied_replays_original_no_dup (w0 := row) (req := req)
+    valid' (by simp) hrow_nv ⟨Nat.succ_pos _, Nat.le_refl _⟩ rfl).2⟩
 
 def audited : List Lean.Name := [
   ``rename_recovery_converges,
@@ -690,6 +929,10 @@ def audited : List Lean.Name := [
   ``idleRenameDiskState_reachable,
   ``rename_disk_recoverOpen_classifies_exact,
   ``rename_startupVoidLog_sound_and_idempotent,
+  ``rename_single_pending_write_settled,
+  ``rename_crash_after_audit_append_keeps_records_valid,
+  ``rename_invalid_records_refused,
+  ``witness_rename_ambiguous_logs_refused,
   ``rename_disk_pending_applied_replays_original_no_dup,
   ``rename_disk_pending_unapplied_voided_and_guarded,
   ``rename_disk_committed_retry_replays_original
