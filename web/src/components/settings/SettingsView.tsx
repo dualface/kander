@@ -1,3 +1,4 @@
+import type { MutableRefObject } from "react";
 import type { ApiClient } from "../../api";
 import { useI18n } from "../../i18n";
 import type { ThemeChoice } from "../../types";
@@ -6,7 +7,7 @@ import { Icon, type IconName, type ToastMessage } from "../../ui";
 import { AgentsView } from "../agents/AgentsView";
 import { DoctorView } from "../doctor/DoctorView";
 import { HooksView } from "../hooks/HooksView";
-import { OptionsView } from "../options/OptionsView";
+import { OptionsView, type OptionsController } from "../options/OptionsView";
 import { BrowserPrefs } from "./BrowserPrefs";
 
 export interface SettingsViewProps {
@@ -19,6 +20,7 @@ export interface SettingsViewProps {
   showSectionDetailOnNarrow: boolean;
   onSelectSection: (section: SettingsSection) => void;
   onShowShortcuts: () => void;
+  optionsControllerRef?: MutableRefObject<OptionsController | null>;
   onDirtyChange: (dirty: boolean) => void;
   onToast: (toast: ToastMessage) => void;
   theme: ThemeChoice;
@@ -87,6 +89,7 @@ export function SettingsView({
   showSectionDetailOnNarrow,
   onSelectSection,
   onShowShortcuts,
+  optionsControllerRef,
   onDirtyChange,
   onToast,
   theme,
@@ -140,10 +143,12 @@ export function SettingsView({
             <OptionsView
               api={api}
               project={project}
+              section={section}
               sectionIds={optionSectionIds}
               readOnly={readOnly}
               refreshTick={refreshTick}
               discardTick={discardTick}
+              controllerRef={optionsControllerRef}
               leadingContent={
                 section === "general" ? (
                   <BrowserPrefs

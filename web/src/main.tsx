@@ -6,6 +6,7 @@ import "./styles/tokens.css";
 import "./styles/base.css";
 import "./styles/ui.css";
 import "./styles/shell.css";
+import "./styles/settings.css";
 import "./styles/board.css";
 import "./styles/detail.css";
 import "./styles/dialog.css";

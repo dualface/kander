@@ -76,9 +76,9 @@ describe("multi-project read-only switching", () => {
     expect(screen.getByText("No available actions")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Settings" }));
-    const projectTab = await screen.findByRole("tab", { name: "Project" });
+    const projectTab = await screen.findByRole("tab", { name: "This project" });
     expect(projectTab).toBeDisabled();
-    const globalTab = screen.getByRole("tab", { name: "Global" });
+    const globalTab = screen.getByRole("tab", { name: "Global default" });
     expect(globalTab).toHaveAttribute("aria-selected", "true");
   });
 

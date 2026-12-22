@@ -1,29 +1,59 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { errorMessage, isAbort, type ApiClient } from "../../api";
 import { useI18n } from "../../i18n";
-import type { FlowChart, FlowScale, FlowStep } from "../../typesM2";
+import type { FlowChart, FlowLoop, FlowScale, FlowStep } from "../../typesM2";
+import { Banner, SegmentedControl } from "../../ui";
+import { formatRoleName, formatTierName, type Translate } from "./fieldLabels";
 
 interface WorkflowFlowPanelProps {
   api: ApiClient;
   refreshKey: number;
 }
 
-const NODE_WIDTH = 148;
-const NODE_HEIGHT = 64;
-const NODE_GAP = 40;
-const PAD_X = 24;
-const TOP_Y = 24;
-const LOOP_EXTRA = 54;
+const KNOWN_STEP_KINDS = new Set(["plan", "execute", "integrate", "done"]);
+const KNOWN_STAGE_MODES = new Set(["auto", "required", "skip"]);
 
-function stepSubtitle(step: FlowStep): string {
+function formatStepKind(kind: string, t: Translate): string {
+  if (KNOWN_STEP_KINDS.has(kind)) {
+    return t(`web.flow_step_${kind}`);
+  }
+  return kind;
+}
+
+function formatStagePolicy(mode: string | undefined, t: Translate): string {
+  if (!mode) {
+    return "";
+  }
+  if (KNOWN_STAGE_MODES.has(mode)) {
+    return t(`web.opt_val_stage_${mode}`);
+  }
+  return mode;
+}
+
+function formatLoopLabel(loop: FlowLoop, t: Translate): string {
+  const cond =
+    loop.condition === "needs_fix"
+      ? t("web.flow_loop_needs_fix")
+      : loop.condition === "decide_fix"
+        ? t("web.flow_loop_decide_fix")
+        : loop.condition;
+  const fix =
+    loop.fix === "fix"
+      ? t("web.flow_loop_fix")
+      : loop.fix === "security_fix"
+        ? t("web.flow_loop_security_fix")
+        : loop.fix;
+  return `${cond} → ${fix}`;
+}
+
+function reviewDetailLine(step: FlowStep): string {
   if (step.kind !== "review") {
     return "";
   }
-  const parts = [step.agent, step.model, step.effort].filter((part) => part && part !== "");
-  return parts.join(" · ");
+  return [step.agent, step.model, step.effort].filter((part) => part && part !== "").join(" · ");
 }
 
-function stepClass(step: FlowStep): string {
+function stepNodeClass(step: FlowStep): string {
   if (step.kind === "review") {
     return "flow-node flow-node-review";
   }
@@ -33,65 +63,71 @@ function stepClass(step: FlowStep): string {
   return "flow-node flow-node-core";
 }
 
-function FlowSvg({ chart }: { chart: FlowChart }) {
+function buildFlowSummary(chart: FlowChart, scaleLabel: string, t: Translate): string {
+  const parts = chart.steps.map((step) => {
+    if (step.kind !== "review") {
+      return formatStepKind(step.kind, t);
+    }
+    const role = formatRoleName(step.role ?? step.stage ?? "review", t);
+    const mode = formatStagePolicy(step.mode, t);
+    const detail = reviewDetailLine(step);
+    const loop = step.loop ? formatLoopLabel(step.loop, t) : "";
+    const meta = [mode, detail, loop].filter(Boolean).join(", ");
+    return meta ? `${role} (${meta})` : role;
+  });
+  return `${t("web.flow_diagram_label", scaleLabel)}: ${parts.join(" → ")}`;
+}
+
+function FlowDiagram({ chart, scaleLabel }: { chart: FlowChart; scaleLabel: string }) {
   const { t } = useI18n();
-  const steps = chart.steps;
-  const hasLoop = steps.some((step) => step.loop !== undefined);
-  const width = Math.max(360, PAD_X * 2 + steps.length * NODE_WIDTH + Math.max(0, steps.length - 1) * NODE_GAP);
-  const height = TOP_Y + NODE_HEIGHT + (hasLoop ? LOOP_EXTRA : 24);
+  const descId = useId();
+  const summaryText = useMemo(() => buildFlowSummary(chart, scaleLabel, t), [chart, scaleLabel, t]);
 
   return (
-    <div className="flow-svg-wrap">
-      <svg className="flow-svg" viewBox={`0 0 ${width} ${height}`} width={width} height={height} role="img" aria-label={t("web.flow_svg_label", chart.scale)}>
-        <defs>
-          <marker id={`flow-arrow-${chart.scale}`} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-            <path d="M 0 1 L 10 5 L 0 9 z" className="flow-arrow-head" />
-          </marker>
-        </defs>
-        {steps.map((step, index) => {
-          const x = PAD_X + index * (NODE_WIDTH + NODE_GAP);
-          const y = TOP_Y;
-          const nextX = x + NODE_WIDTH + NODE_GAP;
-          const title = step.kind === "review" ? `${step.role ?? step.stage ?? "review"} (${step.mode ?? ""})` : step.kind;
-          const subtitle = stepSubtitle(step);
+    <figure className="flow-diagram" aria-label={t("web.flow_diagram_label", scaleLabel)} aria-describedby={descId}>
+      <p id={descId} className="visually-hidden">
+        {summaryText}
+      </p>
+      <ol className="flow-steps">
+        {chart.steps.map((step, index) => {
+          const isReview = step.kind === "review";
+          const title = isReview
+            ? formatRoleName(step.role ?? step.stage ?? "review", t)
+            : formatStepKind(step.kind, t);
+          const policyLabel = isReview ? formatStagePolicy(step.mode, t) : "";
+          const details = reviewDetailLine(step);
           return (
-            <g key={`${step.kind}-${step.stage ?? ""}-${index}`}>
-              <rect x={x} y={y} width={NODE_WIDTH} height={NODE_HEIGHT} rx={10} className={stepClass(step)} />
-              <text x={x + NODE_WIDTH / 2} y={y + (subtitle ? 26 : 36)} textAnchor="middle" className="flow-node-title">
-                {title}
-              </text>
-              {subtitle !== "" && (
-                <text x={x + NODE_WIDTH / 2} y={y + 46} textAnchor="middle" className="flow-node-sub">
-                  {subtitle}
-                </text>
+            <li
+              key={`${step.kind}-${step.stage ?? ""}-${step.role ?? ""}-${index}`}
+              className={isReview ? "flow-step flow-step-review" : "flow-step"}
+            >
+              <div className="flow-step-main">
+                <div className={stepNodeClass(step)}>
+                  <span className="flow-node-title">{title}</span>
+                  {policyLabel !== "" && <span className="flow-node-policy">{policyLabel}</span>}
+                </div>
+                {details !== "" && <div className="flow-node-details">{details}</div>}
+                {step.loop && (
+                  <div className="flow-node-loop">
+                    <svg className="flow-loop-icon" viewBox="0 0 16 16" width={14} height={14} aria-hidden="true">
+                      <path d="M12.5 6.5A4.5 4.5 0 1 0 12 10.5M12.5 3.5v3h-3" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
+                    <span>{formatLoopLabel(step.loop, t)}</span>
+                  </div>
+                )}
+              </div>
+              {index < chart.steps.length - 1 && (
+                <span className="flow-connector" aria-hidden="true">
+                  <svg className="flow-connector-svg" viewBox="0 0 20 12" width={20} height={12}>
+                    <path d="M1 6h16M13 2l4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                </span>
               )}
-              {index < steps.length - 1 && (
-                <line
-                  x1={x + NODE_WIDTH}
-                  y1={y + NODE_HEIGHT / 2}
-                  x2={nextX - 2}
-                  y2={y + NODE_HEIGHT / 2}
-                  className="flow-edge"
-                  markerEnd={`url(#flow-arrow-${chart.scale})`}
-                />
-              )}
-              {step.loop && (
-                <g>
-                  <path
-                    d={`M ${x + NODE_WIDTH - 24} ${y + NODE_HEIGHT} C ${x + NODE_WIDTH - 24} ${y + NODE_HEIGHT + 34}, ${x + 24} ${y + NODE_HEIGHT + 34}, ${x + 24} ${y + NODE_HEIGHT + 2}`}
-                    className="flow-loop-edge"
-                    markerEnd={`url(#flow-arrow-${chart.scale})`}
-                  />
-                  <text x={x + NODE_WIDTH / 2} y={y + NODE_HEIGHT + 44} textAnchor="middle" className="flow-loop-label">
-                    {`${step.loop.condition} → ${step.loop.fix}`}
-                  </text>
-                </g>
-              )}
-            </g>
+            </li>
           );
         })}
-      </svg>
-    </div>
+      </ol>
+    </figure>
   );
 }
 
@@ -121,50 +157,44 @@ export function WorkflowFlowPanel({ api, refreshKey }: WorkflowFlowPanelProps) {
     return () => controller.abort();
   }, [api, scale, refreshKey]);
 
+  const scaleOptions = useMemo(
+    () => [
+      { value: "large" as const, label: t("web.flow_scale_large") },
+      { value: "small" as const, label: t("web.flow_scale_small") },
+    ],
+    [t],
+  );
+
+  const scaleLabel = t(`web.flow_scale_${scale}`);
+
   return (
-    <section className="panel-card flow-panel" aria-label={t("web.flow_title")}>
-      <div className="panel-head">
-        <div>
-          <h2 className="panel-title">{t("web.flow_title")}</h2>
-          <p className="muted">{t("web.flow_subtitle")}</p>
+    <section className="flow-panel" aria-label={t("web.flow_title")}>
+      <div className="flow-panel-head">
+        <div className="flow-panel-heading">
+          <h3 className="flow-panel-title">{t("web.flow_title")}</h3>
+          <p className="flow-panel-subtitle">{t("web.flow_subtitle")}</p>
         </div>
-        <div className="segmented" role="group" aria-label={t("web.flow_scale_label")}>
-          {(["large", "small"] as const).map((item) => (
-            <button
-              key={item}
-              type="button"
-              className={scale === item ? "segment segment-active" : "segment"}
-              aria-pressed={scale === item}
-              onClick={() => setScale(item)}
-            >
-              {t(`web.flow_scale_${item}`)}
-            </button>
-          ))}
-        </div>
+        <SegmentedControl label={t("web.flow_scale_label")} value={scale} options={scaleOptions} onChange={setScale} />
       </div>
 
-      {error !== "" && (
-        <p className="inline-error" role="alert">
-          {t("web.flow_error", error)}
-        </p>
-      )}
+      {error !== "" && <Banner tone="error">{t("web.flow_error", error)}</Banner>}
       {loading && chart === null && <p className="muted">{t("web.loading")}</p>}
       {chart !== null && (
-        <>
-          <FlowSvg chart={chart} />
+        <div className="flow-card">
+          <FlowDiagram chart={chart} scaleLabel={scaleLabel} />
           <div className="flow-executions">
-            <h3 className="subsection-title">{t("web.flow_executions_title")}</h3>
+            <h4 className="flow-executions-title">{t("web.flow_executions_title")}</h4>
             <div className="flow-tier-grid">
               {chart.executions.map((exec) => (
                 <div key={exec.tier} className="flow-tier-card">
-                  <span className="badge">{exec.tier}</span>
-                  <strong>{exec.agent}</strong>
-                  <span className="muted">{[exec.model, exec.effort].filter(Boolean).join(" · ") || "—"}</span>
+                  <span className="flow-tier-label">{formatTierName(exec.tier, t)}</span>
+                  <strong className="flow-tier-agent">{exec.agent}</strong>
+                  <span className="flow-tier-model">{[exec.model, exec.effort].filter(Boolean).join(" · ") || "—"}</span>
                 </div>
               ))}
             </div>
           </div>
-        </>
+        </div>
       )}
     </section>
   );
