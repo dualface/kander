@@ -235,6 +235,12 @@ func (r *gateRig) gateCalls(t *testing.T) []string {
 	return r.calls(t, "run list --repo dualface/kander --workflow release-gate.yml")
 }
 
+func (r *gateRig) pushTag(t *testing.T, tag string) {
+	t.Helper()
+	r.git(t, r.work, "tag", "-a", tag, "-m", "kander")
+	r.git(t, r.work, "push", "-q", "origin", tag)
+}
+
 func (r *gateRig) publishUnsigned(t *testing.T) {
 	t.Helper()
 	writePackages(t, filepath.Join(r.state, "assets"), releasePackages)

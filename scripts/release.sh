@@ -2,23 +2,14 @@
 
 set -euo pipefail
 
-REPO_SLUG=dualface/kander
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/release-build.sh
+. "$script_dir/release-build.sh"
+
 TAP_SLUG=dualface/homebrew-tap
 RELEASE_BRANCH=main
 PRERELEASE_BRANCH=v2
 TAP_TARGETS=(darwin-arm64 darwin-amd64 linux-arm64 linux-amd64)
-PACKAGES=(
-	kander-darwin-amd64.tar.gz
-	kander-darwin-arm64.tar.gz
-	kander-linux-amd64.tar.gz
-	kander-linux-arm64.tar.gz
-	kander-windows-amd64.zip
-	kander-windows-arm64.zip
-)
-BUILD_WORKFLOW=release.yml
-BUILD_ARTIFACT=kander-release
-WAIT_TIMEOUT=1200
-WAIT_INTERVAL=15
 
 skip_tag=0
 skip_tap=0
@@ -52,11 +43,6 @@ options:
   -h, --help     show this message
 EOF
 	exit 2
-}
-
-die() {
-	printf 'error: %s\n' "$*" >&2
-	exit 1
 }
 
 step() {
@@ -118,18 +104,23 @@ if [ -z "$checksums_file" ]; then
 	gh auth status >/dev/null 2>&1 || die "gh is not authenticated; run: gh auth login"
 fi
 
-script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(git rev-parse --show-toplevel 2>/dev/null)" || die "not inside a git repository"
 cd "$repo_root"
 
 workdir=
-unpublished=0
+release_outcome=
 cleanup() {
 	local code=$?
 	if [ -n "$workdir" ] && [ -d "$workdir" ]; then rm -rf "$workdir"; fi
-	if [ "$unpublished" -eq 1 ] && [ "$code" -ne 0 ]; then
-		printf '\n%s is tagged but not published. Continue with:\n  KANDER_SIGN_HOST=%q scripts/release.sh --resume %s%s\n' \
-			"$version" "${KANDER_SIGN_HOST:-user@host}" "$([ "$skip_tap" -eq 0 ] || printf -- '--skip-tap ')" "$version" >&2
+	if [ -n "$release_outcome" ] && [ "$code" -ne 0 ]; then
+		if [ "$release_outcome" = unknown ]; then
+			printf '\n%s may already be published. Check it with:\n  gh release view %s --repo %s --json isDraft\nThis command only checks a published release and continues an unpublished one:\n' \
+				"$version" "$version" "$REPO_SLUG" >&2
+		else
+			printf '\n%s is tagged but not published. Continue with:\n' "$version" >&2
+		fi
+		printf '  KANDER_SIGN_HOST=%q scripts/release.sh --resume %s%s\n' \
+			"${KANDER_SIGN_HOST:-user@host}" "$([ "$skip_tap" -eq 0 ] || printf -- '--skip-tap ')" "$version" >&2
 	fi
 }
 trap cleanup EXIT
@@ -141,39 +132,6 @@ fi
 if [ "$dry_run" -eq 1 ]; then
 	printf 'dry run: no tag will be created and nothing will be pushed\n' >&2
 fi
-
-sha256_of() {
-	if command -v sha256sum >/dev/null 2>&1; then
-		sha256sum -- "$1" | awk '{ print $1 }'
-	else
-		shasum -a 256 -- "$1" | awk '{ print $1 }'
-	fi
-}
-
-sha_for() {
-	local file="$1" name="$2" sha
-	sha="$(awk -v want="$name" '
-		$2 == want || $2 == "*" want {
-			if (found++) exit 2
-			value = $1
-		}
-		END {
-			if (found == 1) print value
-			else exit 1
-		}' "$file")" || die "expected exactly one checksum for $name in checksums.txt"
-	[[ "$sha" =~ ^[0-9a-f]{64}$ ]] || die "invalid checksum for $name in checksums.txt"
-	printf '%s' "$sha"
-}
-
-check_packages() {
-	local dir="$1" name want
-	[ -f "$dir/checksums.txt" ] || die "checksums.txt is missing"
-	for name in "${PACKAGES[@]}"; do
-		[ -f "$dir/$name" ] || die "$name is missing"
-		want="$(sha_for "$dir/checksums.txt" "$name")"
-		[ "$(sha256_of "$dir/$name")" = "$want" ] || die "$name does not match checksums.txt"
-	done
-}
 
 release_state() {
 	local rows
@@ -191,29 +149,6 @@ release_state() {
 		}'
 }
 
-find_build() {
-	local commit="$1" deadline runs row status conclusion
-	deadline=$(($(date +%s) + WAIT_TIMEOUT))
-	while :; do
-		runs="$(gh run list --repo "$REPO_SLUG" --workflow "$BUILD_WORKFLOW" --event push --branch "$version" --commit "$commit" \
-			--limit 20 --json databaseId,headSha,headBranch,status,conclusion \
-			--jq '.[] | [.databaseId, .headSha, .headBranch, .status, .conclusion] | @tsv')" ||
-			die "could not query the $BUILD_WORKFLOW runs of $version"
-		row="$(printf '%s\n' "$runs" | awk -F '\t' -v head="$commit" -v tag="$version" \
-			'$2 == head && $3 == tag { print $1, $4, $5; exit }')"
-		read -r build_run status conclusion <<<"$row" || true
-		if [ "$status" = completed ]; then
-			[ "$conclusion" = success ] ||
-				die "the build of $version ended with $conclusion: https://github.com/$REPO_SLUG/actions/runs/$build_run"
-			return
-		fi
-		[ "$(date +%s)" -lt "$deadline" ] ||
-			die "timed out waiting for the build of $version; check: gh run list --repo $REPO_SLUG"
-		printf '  still building, retrying in %ss...\n' "$WAIT_INTERVAL" >&2
-		sleep "$WAIT_INTERVAL"
-	done
-}
-
 check_published() {
 	local dir="$workdir/published" patterns=() name
 	mkdir "$dir"
@@ -224,33 +159,17 @@ check_published() {
 }
 
 publish_release() {
-	local commit state expired packages="$workdir/packages" assets asset name uploaded="$workdir/uploaded" flags
-	commit="$(git ls-remote origin "refs/tags/$version" "refs/tags/$version^{}" | awk -v ref="refs/tags/$version" '
-		$2 == ref { value = $1 }
-		$2 == ref "^{}" { peeled = $1 }
-		END { print peeled != "" ? peeled : value }')" || die "could not read tag $version from origin"
-	[[ "$commit" =~ ^[0-9a-f]{40}$ ]] || die "tag $version does not exist on origin"
+	local state packages="$workdir/packages" assets asset name uploaded="$workdir/uploaded" flags sha uploaded_sha edited=1 attempt
 
-	step "waiting for the build of $version at $commit (timeout ${WAIT_TIMEOUT}s)"
-	find_build "$commit"
-	printf 'built: https://github.com/%s/actions/runs/%s\n' "$REPO_SLUG" "$build_run" >&2
-
-	step "downloading the built packages"
-	expired="$(gh api "repos/$REPO_SLUG/actions/runs/$build_run/artifacts" \
-		--jq ".artifacts[] | select(.name == \"$BUILD_ARTIFACT\") | .expired")" ||
-		die "could not read the artifacts of run $build_run"
-	[ "$expired" = false ] ||
-		die "artifact $BUILD_ARTIFACT of run $build_run has expired or is missing; build it again with: gh run rerun $build_run --repo $REPO_SLUG"
-	mkdir "$packages"
-	gh run download "$build_run" --repo "$REPO_SLUG" --name "$BUILD_ARTIFACT" --dir "$packages" ||
-		die "could not download artifact $BUILD_ARTIFACT of run $build_run"
-	check_packages "$packages"
+	step "downloading the built packages of $version"
+	download_build "$version" "$packages"
 
 	step "signing the macOS packages"
 	"$script_dir/sign-macos.sh" --version "$bare_version" "$packages" || die "the macOS packages are not signed"
 	for name in "${PACKAGES[@]}"; do
-		printf '%s  %s\n' "$(sha256_of "$packages/$name")" "$name"
-	done >"$workdir/checksums.new"
+		sha="$(sha256_of "$packages/$name")" || die "could not hash $name"
+		printf '%s  %s\n' "$sha" "$name" >>"$workdir/checksums.new"
+	done
 	mv "$workdir/checksums.new" "$packages/checksums.txt"
 
 	step "uploading to the draft release $version"
@@ -268,7 +187,10 @@ publish_release() {
 			gh api --method DELETE "repos/$REPO_SLUG/releases/assets/$asset" || die "could not delete an attachment of the draft release $version"
 		done
 		;;
-	published) die "release $version was published in the meantime; check it with --resume" ;;
+	published)
+		release_outcome=
+		die "release $version was published in the meantime; check it with --resume"
+		;;
 	*) die "there is more than one draft release for $version; delete them on https://github.com/$REPO_SLUG/releases" ;;
 	esac
 	(cd "$packages" && gh release upload "$version" --repo "$REPO_SLUG" "${PACKAGES[@]}" checksums.txt) ||
@@ -279,16 +201,30 @@ publish_release() {
 	gh release download "$version" --repo "$REPO_SLUG" --dir "$uploaded" || die "could not download the uploaded packages of $version"
 	for name in "${PACKAGES[@]}" checksums.txt; do
 		[ -f "$uploaded/$name" ] || die "$name is missing from the draft release $version"
-		[ "$(sha256_of "$uploaded/$name")" = "$(sha256_of "$packages/$name")" ] || die "$name in the draft release $version differs from the signed package"
+		uploaded_sha="$(sha256_of "$uploaded/$name")" || die "could not hash $name from the draft release $version"
+		sha="$(sha256_of "$packages/$name")" || die "could not hash $name"
+		[ "$uploaded_sha" = "$sha" ] || die "$name in the draft release $version differs from the signed package"
 	done
 
 	step "publishing $version"
 	flags=(--draft=false --verify-tag)
 	if [ "$prerelease" -eq 1 ]; then flags+=(--prerelease --latest=false); else flags+=(--prerelease=false --latest); fi
-	gh release edit "$version" --repo "$REPO_SLUG" "${flags[@]}" >&2 || die "could not publish $version"
-	state="$(release_state)"
-	[ "$state" = published ] || die "release $version is still a draft"
-	unpublished=0
+	release_outcome=unknown
+	gh release edit "$version" --repo "$REPO_SLUG" "${flags[@]}" >&2 || edited=0
+	for attempt in 1 2 3 4 5; do
+		state="$(release_state)" || state=unknown
+		if [ "$state" = published ] || [ "$attempt" -eq 5 ]; then break; fi
+		sleep 3
+	done
+	case "$state" in
+	published) release_outcome= ;;
+	draft\ *)
+		release_outcome=unpublished
+		[ "$edited" -eq 1 ] || die "could not publish $version"
+		die "release $version is still a draft"
+		;;
+	*) die "could not confirm whether $version was published" ;;
+	esac
 	printf 'published https://github.com/%s/releases/tag/%s\n' "$REPO_SLUG" "$version" >&2
 }
 
@@ -345,7 +281,7 @@ if [ "$skip_tag" -eq 0 ] && [ "$resume" -eq 0 ] && [ "$dry_run" -eq 0 ]; then
 	step "tagging $version at $local_head"
 	git tag -a "$version" -m "kander $bare_version"
 	git push origin "$version"
-	unpublished=1
+	release_outcome=unpublished
 	printf 'pushed tag %s; the Release workflow should start shortly\n' "$version" >&2
 fi
 
@@ -360,7 +296,7 @@ if [ "$resume" -eq 1 ]; then
 		printf 'to update the Homebrew formula: scripts/release.sh --skip-tag %s\n' "$version" >&2
 		exit 0
 	fi
-	unpublished=1
+	release_outcome=unpublished
 fi
 if [ "$skip_tag" -eq 0 ] && [ "$dry_run" -eq 0 ]; then
 	publish_release

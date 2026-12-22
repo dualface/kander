@@ -2,13 +2,16 @@
 
 set -euo pipefail
 
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/release-build.sh
+. "$script_dir/release-build.sh"
+
 TEAM_ID=73D5UVY728
 DEFAULT_IDENTITY="Developer ID Application: YuLei Liao (${TEAM_ID})"
 DEFAULT_IDENTIFIER=io.github.dualface.kander
 CHECK_IDENTIFIER=io.github.dualface.kander.signtest
 SESSION=kander-release-sign
 CONNECT_TIMEOUT=8
-WAIT_TIMEOUT=1200
 ARCHES=(arm64 amd64)
 
 usage() {
@@ -18,7 +21,9 @@ usage: scripts/sign-macos.sh [options] --version <version> <dir>
 
   <dir>            directory with kander-darwin-arm64.tar.gz,
                    kander-darwin-amd64.tar.gz and their checksums.txt; both
-                   archives are replaced by signed ones, checksums.txt is not
+                   archives are replaced by signed ones, checksums.txt is not.
+                   With the release identifier, both must be the ones that the
+                   Release workflow built for tag v<version>
 
 options:
   --check          sign one temporary file on the signing host and stop
@@ -34,11 +39,6 @@ environment:
                         (default: ${DEFAULT_IDENTITY})
 EOF
 	exit 2
-}
-
-die() {
-	printf 'error: %s\n' "$*" >&2
-	exit 1
 }
 
 log() {
@@ -92,26 +92,6 @@ fi
 for tool in ssh scp tar gzip awk; do
 	command -v "$tool" >/dev/null 2>&1 || die "missing required tool: $tool"
 done
-
-sha256_of() {
-	if command -v sha256sum >/dev/null 2>&1; then
-		sha256sum -- "$1" | awk '{ print $1 }'
-	else
-		shasum -a 256 -- "$1" | awk '{ print $1 }'
-	fi
-}
-
-listed_sha() {
-	awk -v want="$2" '
-		$2 == want || $2 == "*" want {
-			found++
-			value = $1
-		}
-		END {
-			if (found != 1) exit 1
-			print value
-		}' "$1"
-}
 
 ssh_options=(-o BatchMode=yes -o "ConnectTimeout=$CONNECT_TIMEOUT" -o ServerAliveInterval=15)
 
@@ -317,8 +297,7 @@ if [ "$check" -eq 0 ]; then
 	for arch in "${ARCHES[@]}"; do
 		name="kander-darwin-$arch.tar.gz"
 		[ -f "$dir/$name" ] || die "no such file: $dir/$name"
-		want="$(listed_sha "$dir/checksums.txt" "$name")" || die "expected exactly one checksum for $name in checksums.txt"
-		[ "$(sha256_of "$dir/$name")" = "$want" ] || die "$name does not match checksums.txt"
+		check_package "$dir" "$dir/checksums.txt" "$name"
 		[ "$(tar -tzf "$dir/$name")" = kander ] || die "$name must contain exactly one file named kander"
 		mkdir "$workdir/$arch"
 		tar -xzf "$dir/$name" -C "$workdir/$arch"
@@ -327,6 +306,19 @@ if [ "$check" -eq 0 ]; then
 		fi
 		mv "$workdir/$arch/kander" "$workdir/in/kander-$arch"
 	done
+	if [ "$identifier" = "$DEFAULT_IDENTIFIER" ]; then
+		for tool in gh git; do
+			command -v "$tool" >/dev/null 2>&1 || die "missing required tool: $tool"
+		done
+		log "comparing the archives with the build of v$version"
+		download_build "v$version" "$workdir/build"
+		for arch in "${ARCHES[@]}"; do
+			name="kander-darwin-$arch.tar.gz"
+			built="$(sha_for "$workdir/build/checksums.txt" "$name")" || exit 1
+			given="$(sha256_of "$dir/$name")" || die "could not hash $name"
+			[ "$given" = "$built" ] || die "$name is not the archive built for v$version; $DEFAULT_IDENTIFIER signs only that one, use --identifier for tests"
+		done
+	fi
 fi
 write_worker >"$workdir/worker.sh"
 
@@ -360,8 +352,9 @@ mkdir "$workdir/out"
 scp -q "${ssh_options[@]}" "$host:$remote_dir/out/sha256.txt" "$workdir/out/sha256.txt" || die "could not fetch the signed files from $host"
 for arch in "${ARCHES[@]}"; do
 	scp -q "${ssh_options[@]}" "$host:$remote_dir/out/$arch.tar" "$workdir/out/$arch.tar" || die "could not fetch the signed files from $host"
-	want="$(listed_sha "$workdir/out/sha256.txt" "$arch.tar")" || die "$host reported no checksum for $arch.tar"
-	[ "$(sha256_of "$workdir/out/$arch.tar")" = "$want" ] || die "$arch.tar changed on the way from $host"
+	want="$(sha_for "$workdir/out/sha256.txt" "$arch.tar")" || die "$host reported no checksum for $arch.tar"
+	got="$(sha256_of "$workdir/out/$arch.tar")" || die "could not hash $arch.tar"
+	[ "$got" = "$want" ] || die "$arch.tar changed on the way from $host"
 	gzip -n -c "$workdir/out/$arch.tar" >"$dir/.kander-darwin-$arch.tar.gz.signed"
 done
 for arch in "${ARCHES[@]}"; do

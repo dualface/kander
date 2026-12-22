@@ -63,6 +63,7 @@ func TestSignMacOSFailureKeepsTheArchives(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newGateRig(t)
+			rig.pushTag(t, gateVersion)
 			dir := rig.signDir(t)
 			before := fileSHA(t, filepath.Join(dir, "kander-darwin-amd64.tar.gz")) + fileSHA(t, filepath.Join(dir, "kander-darwin-arm64.tar.gz"))
 			code, stderr := rig.script(t, []string{tc.env}, "sign-macos.sh", "--version", "2.0.0", dir)
@@ -72,6 +73,46 @@ func TestSignMacOSFailureKeepsTheArchives(t *testing.T) {
 			testassert.Eq(t, after, before, "archives")
 			rig.requireRemoteDirsRemoved(t)
 			rig.requireNoLeftovers(t)
+		})
+	}
+}
+
+func TestSignMacOSKeepsTheReleaseIdentifierForTheTaggedBuild(t *testing.T) {
+	requireReleaseTools(t)
+	for _, tc := range []struct {
+		name, want string
+		tag, local bool
+	}{
+		{"no tag", "tag v2.0.0 does not exist on origin", false, false},
+		{"local build", "kander-darwin-arm64.tar.gz is not the archive built for v2.0.0", true, true},
+		{"tagged build", "", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newGateRig(t)
+			if tc.tag {
+				rig.pushTag(t, gateVersion)
+			}
+			dir := rig.signDir(t)
+			if tc.local {
+				writePackages(t, filepath.Join(rig.state, "artifact"), releasePackages[2:])
+				artifact := filepath.Join(rig.state, "artifact")
+				for _, name := range releasePackages[:2] {
+					writeTestFile(t, filepath.Join(artifact, name), "built by the workflow: "+name)
+					sums := readTestFile(t, filepath.Join(artifact, "checksums.txt"))
+					writeTestFile(t, filepath.Join(artifact, "checksums.txt"), sums+fileSHA(t, filepath.Join(artifact, name))+"  "+name+"\n")
+				}
+			}
+			code, stderr := rig.script(t, nil, "sign-macos.sh", "--version", "2.0.0", dir)
+			rig.requireNoLeftovers(t)
+			if tc.want == "" {
+				testassert.Eq(t, code, 0, "%s", stderr)
+				requireSignedArchive(t, filepath.Join(dir, "kander-darwin-arm64.tar.gz"), "io.github.dualface.kander", "2.0.0")
+				return
+			}
+			testassert.NotEq(t, code, 0)
+			testassert.Contains(t, stderr, tc.want)
+			testassert.Len(t, append(rig.calls(t, "ssh"), rig.calls(t, "scp")...), 0)
 		})
 	}
 }

@@ -75,7 +75,10 @@ func TestReleaseNeedsTheSigningHostBeforeTheTag(t *testing.T) {
 
 func TestReleaseResumesAfterFailure(t *testing.T) {
 	requireReleaseTools(t)
+	hashFailure := "FAKE_SHA_CONTENT=zip of kander-windows-amd64.zip\nFAKE_SHA_FAIL="
 	for _, tc := range []struct{ name, env, want, state string }{
+		{"hash for checksums.txt", hashFailure + "3", "could not hash kander-windows-amd64.zip", "none"},
+		{"hashes of the uploaded package", hashFailure + "4 5", "could not hash kander-windows-amd64.zip from the draft release", "draft"},
 		{"signature check", "FAKE_CODESIGN=invalid", "the macOS packages are not signed", "none"},
 		{"draft creation", "FAKE_GH_FAIL=release create", "could not create the draft release", "none"},
 		{"upload", "FAKE_GH_FAIL=release upload", "could not upload the packages", "draft"},
@@ -86,9 +89,13 @@ func TestReleaseResumesAfterFailure(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newGateRig(t)
-			code, stderr := rig.release(t, []string{tc.env}, gateVersion)
+			code, stderr := rig.release(t, strings.Split(tc.env, "\n"), gateVersion)
 			testassert.NotEq(t, code, 0)
 			testassert.Contains(t, stderr, tc.want)
+			testassert.Contains(t, stderr, "is tagged but not published")
+			if tc.name != "publishing" {
+				testassert.Len(t, rig.calls(t, "release edit"), 0)
+			}
 			testassert.Contains(t, stderr, resumeCommand("--skip-tap v2.0.0\n"))
 			testassert.Eq(t, rig.releaseState(t), tc.state, "release after the failure")
 			writeTestFile(t, filepath.Join(rig.state, "assets", "stray.txt"), "left over")
@@ -99,10 +106,46 @@ func TestReleaseResumesAfterFailure(t *testing.T) {
 			code, stderr = rig.release(t, nil, "--resume", gateVersion)
 			testassert.Eq(t, code, 0, "%s", stderr)
 			rig.requireSignedRelease(t)
-			testassert.Len(t, rig.calls(t, "run download 500"), 2, "artifact downloads")
+			testassert.Len(t, rig.calls(t, "run download 500"), 4, "artifact downloads")
 			rig.requireNoLeftovers(t)
 		})
 	}
+}
+
+func TestReleaseConfirmsWhetherItWasPublished(t *testing.T) {
+	requireReleaseTools(t)
+	for _, tc := range []struct{ name, env, unreadable string }{
+		{"lost response", "FAKE_LOST_PUBLISH=1", ""},
+		{"state unreadable once", "", "1\n"},
+		{"lost response and state unreadable once", "FAKE_LOST_PUBLISH=1", "1\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newGateRig(t)
+			writeTestFile(t, filepath.Join(rig.state, "unreadable"), tc.unreadable)
+			code, stderr := rig.release(t, []string{tc.env}, gateVersion)
+			testassert.Eq(t, code, 0, "%s", stderr)
+			testassert.NotContains(t, stderr, "--resume")
+			rig.requireSignedRelease(t)
+		})
+	}
+	t.Run("state stays unreadable", func(t *testing.T) {
+		t.Parallel()
+		rig := newGateRig(t)
+		writeTestFile(t, filepath.Join(rig.state, "unreadable"), strings.Repeat("1\n", 5))
+		code, stderr := rig.release(t, []string{"FAKE_LOST_PUBLISH=1"}, gateVersion)
+		testassert.NotEq(t, code, 0)
+		testassert.Contains(t, stderr, "could not confirm whether v2.0.0 was published")
+		testassert.Contains(t, stderr, "gh release view v2.0.0 --repo dualface/kander --json isDraft")
+		testassert.NotContains(t, stderr, "is tagged but not published")
+		testassert.Contains(t, stderr, resumeCommand("--skip-tap v2.0.0\n"))
+		uploads := len(rig.calls(t, "release upload"))
+		code, stderr = rig.release(t, nil, "--resume", gateVersion)
+		testassert.Eq(t, code, 0, "%s", stderr)
+		testassert.Contains(t, stderr, "already published")
+		testassert.Len(t, rig.calls(t, "release upload"), uploads)
+		rig.requireSignedRelease(t)
+	})
 }
 
 func TestReleaseResumeStopsWithoutUsableBuild(t *testing.T) {
@@ -131,8 +174,7 @@ func TestReleaseResumeStopsWithoutUsableBuild(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newGateRig(t)
-			rig.git(t, rig.work, "tag", "-a", gateVersion, "-m", "kander")
-			rig.git(t, rig.work, "push", "-q", "origin", gateVersion)
+			rig.pushTag(t, gateVersion)
 			writePackages(t, filepath.Join(rig.state, "assets"), releasePackages)
 			writeTestFile(t, filepath.Join(rig.state, "release"), "draft\n")
 			tc.setup(t, rig)
@@ -159,8 +201,8 @@ func TestReleaseWaitsForTheBuildOfTheTaggedCommit(t *testing.T) {
 	code, stderr := rig.release(t, nil, gateVersion)
 	testassert.Eq(t, code, 0, "%s", stderr)
 	testassert.Contains(t, stderr, "still building")
-	testassert.Len(t, rig.calls(t, "run download"), 1)
-	testassert.Len(t, rig.calls(t, "run download 500"), 1)
+	testassert.Len(t, rig.calls(t, "run download"), 2)
+	testassert.Len(t, rig.calls(t, "run download 500"), 2)
 	rig.requireSignedRelease(t)
 }
 

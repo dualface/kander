@@ -40,6 +40,10 @@ case "$call" in
 "api --paginate")
 	case "$3" in
 	*/releases\?per_page=100)
+		if [ "$release" = published ] && [ -s "$state/unreadable" ]; then
+			sed -i.bak 1d "$state/unreadable"
+			exit 1
+		fi
 		case "$release" in
 		draft) printf '900\ttrue\n' ;;
 		published) printf '900\tfalse\n' ;;
@@ -88,6 +92,7 @@ case "$call" in
 "release edit")
 	[ "$release" = draft ] || exit 1
 	printf 'published\n' >"$state/release"
+	if [ -n "${FAKE_LOST_PUBLISH-}" ]; then exit 1; fi
 	;;
 "release view")
 	[ -n "$release" ] || exit 1
