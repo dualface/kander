@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Server — Background event retention and online `kander server gc` now read pending outbox records through each open project's existing SQLite store instead of reopening `project.sqlite` and its sidecars from disk, and POSIX regular-file existence checks (`internal/fs`) now use `fstatat` without opening and closing file descriptors. Previously, opening and closing `project.sqlite-shm` inside the live server process released SQLite's POSIX WAL shared lock, so another process opening `project.sqlite` could truncate `-shm` and crash `kander server` with `SIGBUS`.
 - Check — `kander check` reads review closures and dispositions that hold the `authorization` object of retired task groups again, instead of failing with `unknown field "authorization"`. Stored evidence is not rewritten, and new dispositions with that object are still refused. A review plan target that differs from its batch target is now a warning when the checked card and every card of the batch are in `done`, `archived` or `trash`. Warnings are listed in full, on stderr or as `check_warning` notices with `--json`, and do not change the exit code. The same mismatch with an active card, and every other problem, still exits 1. A client older than the server shows only the number of warnings.
 
 ## v2.0.0-beta.31 — 2026-12-22
