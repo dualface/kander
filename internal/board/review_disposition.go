@@ -331,8 +331,14 @@ func judgmentProblems(d ReviewDisposition, gate, security bool, allows judgmentC
 	status := kernelDispositionStatus(d.Status)
 	if status == reviewdisposition.StatusOther {
 		report("disposition status")
+		if d.FixCommit != "" && !validCommit(d.FixCommit) {
+			report("fixed requires fix_commit as a 40 or 64 character lowercase hex commit")
+		}
 		checkGround()
 		checkMechanical()
+		if d.Waiver != nil && (!security || strings.TrimSpace(d.Waiver.Decision) == "") {
+			report("waiver only for applicable security role decisions")
+		}
 		return problems
 	}
 	if !gate && !withdrawn && !allows(status, false, true) {
