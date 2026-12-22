@@ -164,7 +164,7 @@ var samplePositionals = map[string][]string{
 
 var sampleValues = map[string]string{
 	"retry-attempt": "attempt1",
-	"by":            "alice", "confirm": "digest", "candidate": strings.Repeat("a", 40), "verification": "passed", "via": strings.Repeat("b", 40),
+	"by":            "alice", "confirm": "digest", "candidate": strings.Repeat("a", 40), "verification": "passed", "via": strings.Repeat("b", 40), "via-commit": strings.Repeat("c", 40),
 	"action": "inspect", "advance-file": "advance.json", "allow-host": "box.example.ts.net", "after-seq": "1", "agent": "claude", "assignee": "alice", "base": "abc123", "basis": "PMQA=verified", "batch-id": "batch-1", "before-seq": "2",
 	"card": sampleTask, "category": "environment", "commit": "HEAD", "contract-decision-file": "decision.md", "cursor": "opaque", "data": "/tmp/data", "decision": "ref-1",
 	"delivery-commit": "abc123", "description-file": "description.md", "difficulty": "standard", "disposition": "reviews/a.json", "document": "plan.md",

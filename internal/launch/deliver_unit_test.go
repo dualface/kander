@@ -2,6 +2,8 @@ package launch
 
 import (
 	"encoding/json"
+	"os/exec"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -26,6 +28,7 @@ func TestDeliverCommandDefinitionAndDecisionValidation(t *testing.T) {
 	testassert.Eq(t, cmd.Annotations[command.NeedsProject], "true", "deliver must require project binding")
 	testassert.True(t, cmd.Flags().Lookup("json") == nil, "deliver must not declare local --json")
 	testassert.True(t, cmd.Flags().Lookup("decision") != nil, "deliver must declare --decision")
+	testassert.True(t, cmd.Flags().Lookup("via-commit") != nil, "deliver must declare --via-commit")
 
 	for _, tc := range []struct {
 		name string
@@ -34,6 +37,9 @@ func TestDeliverCommandDefinitionAndDecisionValidation(t *testing.T) {
 		{"missing decision", []string{"20261218-sample-task"}},
 		{"empty decision", []string{"20261218-sample-task", "--decision", ""}},
 		{"whitespace decision", []string{"20261218-sample-task", "--decision", "   \t "}},
+		{"empty via-commit", []string{"20261218-sample-task", "--decision", "ref-1", "--via-commit", ""}},
+		{"whitespace via-commit", []string{"20261218-sample-task", "--decision", "ref-1", "--via-commit", "  \t "}},
+		{"duplicate via-commit", []string{"20261218-sample-task", "--decision", "ref-1", "--via-commit", "abc", "--via-commit", "def"}},
 		{"missing task", []string{"--decision", "ref-1"}},
 		{"extra positional", []string{"20261218-sample-task", "extra", "--decision", "ref-1"}},
 		{"duplicate decision", []string{"20261218-sample-task", "--decision", "ref-1", "--decision", "ref-2"}},
@@ -292,4 +298,80 @@ func TestDeliverResultJSONEncoding(t *testing.T) {
 	testassert.Contains(t, text, `"deleted_remote_branches":[]`)
 	testassert.Contains(t, text, `"kept_remote_branches":[]`)
 	testassert.Contains(t, text, `"remaining":[]`)
+}
+
+func TestWrapDeliverConflictErrorLocales(t *testing.T) {
+	taskID := "20261222-sample-task"
+	wantCmd := "kander deliver " + taskID + " --decision ref-1 --via-commit <merge-commit>"
+	for _, lang := range []string{"en", "cn", "ja"} {
+		t.Run(lang, func(t *testing.T) {
+			t.Setenv(config.EnvLang, lang)
+			config.ApplyLanguageArgument([]string{"--lang", lang})
+			t.Cleanup(func() { config.ApplyLanguageArgument(nil) })
+
+			originErr := wrapDeliverIntegrationError(
+				deliverError("remote.integration_auto_merge_conflict", "1", "shared.txt"),
+				taskID, "v2", "ref-1", "", "deliver-op", false,
+			)
+			testassert.Contains(t, originErr.Error(), wantCmd)
+			testassert.Contains(t, originErr.Error(), "git fetch origin v2")
+			testassert.Contains(t, originErr.Error(), "FETCH_HEAD")
+			testassert.Contains(t, originErr.Error(), "rules/snippets/git-integrate.md")
+
+			localErr := wrapDeliverIntegrationError(
+				deliverError("remote.local_integration_auto_merge_conflict", "1", "shared.txt"),
+				taskID, "v2", "ref-1", "", "deliver-op", true,
+			)
+			testassert.Contains(t, localErr.Error(), wantCmd)
+			testassert.NotContains(t, localErr.Error(), "FETCH_HEAD")
+			testassert.Contains(t, localErr.Error(), "rules/snippets/git-integrate.md")
+		})
+	}
+}
+
+func TestWrapDeliverConflictErrorPOSIXShellEscaping(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell escaping test")
+	}
+	taskID := "20261222-sample-task"
+	decision := "release $HOME"
+	sha := strings.Repeat("a", 40)
+	for _, lang := range []string{"en", "cn", "ja"} {
+		t.Run(lang, func(t *testing.T) {
+			t.Setenv(config.EnvLang, lang)
+			config.ApplyLanguageArgument([]string{"--lang", lang})
+			t.Cleanup(func() { config.ApplyLanguageArgument(nil) })
+
+			err := wrapDeliverIntegrationError(
+				deliverError("remote.integration_auto_merge_conflict", "1", "shared.txt"),
+				taskID, "v2", decision, "", "deliver-op", false,
+			)
+			msg := err.Error()
+			prefix := "kander deliver " + taskID + " --decision "
+			start := strings.Index(msg, prefix)
+			testassert.True(t, start >= 0, "missing command prefix in %q", msg)
+			suffix := " --via-commit <merge-commit>"
+			end := strings.Index(msg[start:], suffix)
+			testassert.True(t, end > 0, "missing command suffix in %q", msg)
+			cmdStr := strings.Replace(msg[start:start+end+len(suffix)], "<merge-commit>", sha, 1)
+
+			script := "kander() { for a in \"$@\"; do printf '%s\\n' \"$a\"; done; }; " + cmdStr
+			out, runErr := exec.CommandContext(t.Context(), "sh", "-c", script).CombinedOutput()
+			testassert.NoErr(t, runErr)
+			args := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+			testassert.Eq(t, len(args), 6, "args=%q", args)
+			testassert.Eq(t, args[0], "deliver")
+			testassert.Eq(t, args[1], taskID)
+			testassert.Eq(t, args[2], "--decision")
+			testassert.Eq(t, args[3], decision)
+			testassert.Eq(t, args[4], "--via-commit")
+			testassert.Eq(t, args[5], sha)
+		})
+	}
+}
+
+func TestFormatDeliverDecisionArgForWindowsPowerShell(t *testing.T) {
+	testassert.Eq(t, formatDeliverDecisionArgForOS("ref-1", "windows"), "ref-1")
+	testassert.Eq(t, formatDeliverDecisionArgForOS("release $env:USERNAME", "windows"), "'release $env:USERNAME'")
+	testassert.Eq(t, formatDeliverDecisionArgForOS("it's $env:USERNAME", "windows"), "'it''s $env:USERNAME'")
 }
