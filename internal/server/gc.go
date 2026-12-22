@@ -35,14 +35,14 @@ type gcOptions struct {
 }
 
 type gcTarget struct {
-	name, root, db string
-	store          *board.Store
-	enter, lock    func() (unlock func(), err error)
+	id, name, root, db string
+	store              *board.Store
+	enter, lock        func() (unlock func(), err error)
 }
 
 func (p *project) tryLockBoard() error {
 	if !p.mu.TryLock() {
-		return apiError(api.CodeNotReady, "project "+p.info.Name+" was busy; its remaining receipts were skipped")
+		return apiError(api.CodeNotReady, "project "+p.currentName()+" was busy; its remaining receipts were skipped")
 	}
 	if p.server.closing.Load() {
 		p.mu.Unlock()
@@ -90,7 +90,7 @@ func (s *Server) gcTargets(project string) []gcTarget {
 			continue
 		}
 		targets = append(targets, gcTarget{
-			name: info.Name, root: p.root, db: p.dbPath, store: p.store,
+			id: info.ID, name: info.Name, root: p.root, db: p.dbPath, store: p.store,
 			enter: func() (func(), error) {
 				if !p.maintenance.TryLock() {
 					return nil, errGCProjectBusy
@@ -116,7 +116,7 @@ func (g gcRun) run(ctx context.Context, o gcOptions) api.ServerGCReport {
 			report.Errors = append(report.Errors, "gc stopped before project "+target.name+": "+err.Error())
 			break
 		}
-		project := api.ServerGCProject{Name: target.name}
+		project := api.ServerGCProject{ID: target.id, Name: target.name}
 		if leave, err := target.enter(); err != nil {
 			project.Errors = append(project.Errors, err.Error())
 		} else {
@@ -680,13 +680,13 @@ func OpenOfflineGC(dataDir, version string) (*OfflineGC, error) {
 	if err != nil {
 		return nil, err
 	}
-	projects, err := readRegistry(dataDir)
+	reg, _, err := readRegistryState(dataDir)
 	if err != nil {
 		return nil, errors.Join(err, guard.Close())
 	}
 	var targets []gcTarget
-	for _, info := range projects {
-		targets = append(targets, gcTarget{name: info.Name, root: projectRoot(dataDir, info.Name), db: projectBoardPath(dataDir, info.Name), enter: noGCLock, lock: noGCLock})
+	for _, info := range reg.Projects {
+		targets = append(targets, gcTarget{id: info.ID, name: info.Name, root: projectRootForDir(dataDir, info.Dir), db: projectBoardPathForDir(dataDir, info.Dir), enter: noGCLock, lock: noGCLock})
 	}
 	slices.SortFunc(targets, func(a, b gcTarget) int { return strings.Compare(a.name, b.name) })
 	return &OfflineGC{

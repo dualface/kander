@@ -239,6 +239,7 @@ var productionEntries = map[string]string{
 	"POST /api/v1/projects":                                                            "ProdWriteEntry.postProjects",
 	"PUT /api/v1/projects/{project}/policy":                                            "ProdWriteEntry.putProjectPolicy",
 	"POST /api/v1/projects/{project}/binding":                                          "ProdWriteEntry.postProjectBinding",
+	"POST /api/v1/projects/{project}/rename":                                           "ProdWriteEntry.postProjectRename",
 	"POST /api/v1/projects/{project}/tasks":                                            "ProdWriteEntry.postTasks",
 	"PUT /api/v1/projects/{project}/tasks/{task}/documents/{path...}":                  "ProdWriteEntry.putTaskDocument",
 	"POST /api/v1/projects/{project}/tasks/{task}/move":                                "ProdWriteEntry.postTaskMove",

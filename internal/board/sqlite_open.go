@@ -102,6 +102,9 @@ func initAndVerifyStoreDB(ctx context.Context, db *sql.DB, name string, needsIni
 		if err := verifyProjectStoreSchema(ctx, db, name); err != nil {
 			return err
 		}
+		if _, err := db.ExecContext(ctx, renameAuditTableDDL); err != nil {
+			return wrapCorruptErr(name, err)
+		}
 	}
 	return checkStoreFTSIntegrity(ctx, db, name)
 }

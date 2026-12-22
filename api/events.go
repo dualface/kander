@@ -8,6 +8,7 @@ import (
 const (
 	EventTypeProjectRegistered    = "project.registered"
 	EventTypeProjectRebound       = "project.rebound"
+	EventTypeProjectRenamed       = "project.renamed"
 	EventTypeProjectPolicyUpdated = "project.policy_updated"
 	EventTypeProjectImported      = "project.imported"
 
@@ -59,6 +60,7 @@ const (
 var canonicalEventTypes = map[string]struct{}{
 	EventTypeProjectRegistered:         {},
 	EventTypeProjectRebound:            {},
+	EventTypeProjectRenamed:            {},
 	EventTypeProjectPolicyUpdated:      {},
 	EventTypeProjectImported:           {},
 	EventTypeTaskCreated:               {},

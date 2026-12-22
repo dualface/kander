@@ -128,13 +128,13 @@ func resolveOfflineHookPinnedSeq(ctx context.Context, dataDir string, policy eve
 }
 
 func collectPendingReplayOutboxIDs(dataDir string) ([]string, error) {
-	projects, err := readRegistry(dataDir)
+	reg, _, err := readRegistryState(dataDir)
 	if err != nil {
 		return nil, fmt.Errorf("read project registry for outbox protection: %w", err)
 	}
 	var ids []string
-	for _, info := range projects {
-		root := projectRoot(dataDir, info.Name)
+	for _, info := range reg.Projects {
+		root := projectRootForDir(dataDir, info.Dir)
 		if exists, err := fs.DirectoryExists(dataDir, root); err != nil {
 			return nil, err
 		} else if !exists {

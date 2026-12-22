@@ -251,6 +251,7 @@ func (s *Server) registerRoutes(mux *routeTable) {
 	})
 	s.policyRoutes(mux)
 	s.bindingRoutes(mux)
+	s.renameRoutes(mux)
 	const task = "/api/v1/projects/{project}/tasks/{task}"
 	s.projectRoute(mux, taskListRoute, func(p *project, r *http.Request) outcome {
 		query, err := parseTaskList(r.URL.RawQuery)

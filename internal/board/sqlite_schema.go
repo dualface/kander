@@ -58,6 +58,7 @@ CREATE TABLE roster_parts (kind TEXT NOT NULL, subject_key TEXT NOT NULL, part_i
 CREATE TABLE project_policy (id INTEGER PRIMARY KEY CHECK (id = 1), epoch TEXT NOT NULL, revision TEXT NOT NULL, values_json TEXT NOT NULL, updated_at TEXT NOT NULL, updated_by TEXT NOT NULL);
 CREATE TABLE project_policy_audit (seq INTEGER PRIMARY KEY AUTOINCREMENT, attempt TEXT NOT NULL DEFAULT '', epoch TEXT NOT NULL DEFAULT '', revision TEXT NOT NULL DEFAULT '0', void_attempt TEXT NOT NULL DEFAULT '', payload BLOB NOT NULL, created_at TEXT NOT NULL);
 CREATE TABLE binding_audit (seq INTEGER PRIMARY KEY AUTOINCREMENT, attempt TEXT NOT NULL DEFAULT '', revision TEXT NOT NULL DEFAULT '0', void_attempt TEXT NOT NULL DEFAULT '', payload BLOB NOT NULL, created_at TEXT NOT NULL);
+CREATE TABLE rename_audit (seq INTEGER PRIMARY KEY AUTOINCREMENT, attempt TEXT NOT NULL DEFAULT '', revision TEXT NOT NULL DEFAULT '0', void_attempt TEXT NOT NULL DEFAULT '', payload BLOB NOT NULL, created_at TEXT NOT NULL);
 CREATE TABLE import_records (snapshot TEXT PRIMARY KEY, payload BLOB NOT NULL, imported_at TEXT NOT NULL);
 CREATE TABLE event_outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, op_id TEXT NOT NULL, payload BLOB NOT NULL, created_at TEXT NOT NULL);
 CREATE TABLE pending_control_events (seq INTEGER PRIMARY KEY AUTOINCREMENT, event_key TEXT NOT NULL UNIQUE, payload BLOB NOT NULL, created_at TEXT NOT NULL);
@@ -69,6 +70,8 @@ var requiredStoreTables = []string{
 	"project_policy", "project_policy_audit", "binding_audit", "import_records",
 	"event_outbox", "pending_control_events",
 }
+
+const renameAuditTableDDL = `CREATE TABLE IF NOT EXISTS rename_audit (seq INTEGER PRIMARY KEY AUTOINCREMENT, attempt TEXT NOT NULL DEFAULT '', revision TEXT NOT NULL DEFAULT '0', void_attempt TEXT NOT NULL DEFAULT '', payload BLOB NOT NULL, created_at TEXT NOT NULL);`
 
 const taskRowColumns = `task_id, state, state_rank, kind, revision, operation_id, contract_frozen, title, type, difficulty, risk, scale, task_group, submitter, request, assignee, decision_mode, owner, session, window, created_at, started_at, completed_at, display_time, result, claim_json`
 

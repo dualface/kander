@@ -116,14 +116,15 @@ func TestRetirementSharedOrderReplay(t *testing.T) {
 	h.beat()
 	tail := makeHandoffTodo(t, p, "tail", nil)
 	head := makeHandoffTodo(t, p, "head", func(text string) string { return setSpecField(text, board.FieldHandoffTo, tail.TaskID) })
+	proto := strconv.Itoa(api.ProtocolVersion)
 	base := f.http.URL + "/api/v1/projects/" + p.ID() + "/start-orders"
 	request := api.NewStartOrder{TaskID: head.TaskID, Host: "node"}
-	resp, raw := sendRawProtocolRequest(t, http.MethodPost, base, "requester", "17", request)
+	resp, raw := sendRawProtocolRequest(t, http.MethodPost, base, "requester", proto, request)
 	testassert.Eq(t, resp.StatusCode, http.StatusCreated, "body=%s", raw)
 	var o api.StartOrder
 	testassert.NoErr(t, json.Unmarshal(raw, &o))
 	accept := base + "/" + o.ID + "/accept"
-	resp, raw = sendRawProtocolRequest(t, http.MethodPost, accept, h.hb.ClientID, "17", nil)
+	resp, raw = sendRawProtocolRequest(t, http.MethodPost, accept, h.hb.ClientID, proto, nil)
 	testassert.Eq(t, resp.StatusCode, http.StatusOK, "body=%s", raw)
 	for _, tc := range []struct {
 		method, url, client string
@@ -140,11 +141,11 @@ func TestRetirementSharedOrderReplay(t *testing.T) {
 	}
 	h.hb.OrderProtocol = api.ScheduleOrderProtocol
 	h.beat()
-	resp, raw = sendRawProtocolRequest(t, http.MethodPost, accept, h.hb.ClientID, "17", nil)
+	resp, raw = sendRawProtocolRequest(t, http.MethodPost, accept, h.hb.ClientID, proto, nil)
 	testassert.True(t, resp.StatusCode != http.StatusPreconditionFailed, "body=%s", raw)
 	h.hb.OrderProtocol = api.FinishOrderProtocol
 	h.beat()
-	resp, raw = sendRawProtocolRequest(t, http.MethodPost, accept, h.hb.ClientID, "17", nil)
+	resp, raw = sendRawProtocolRequest(t, http.MethodPost, accept, h.hb.ClientID, proto, nil)
 	testassert.Eq(t, resp.StatusCode, http.StatusOK, "body=%s", raw)
 	var accepted api.StartOrder
 	testassert.NoErr(t, json.Unmarshal(raw, &accepted))
@@ -155,19 +156,19 @@ func TestRetirementSharedOrderReplay(t *testing.T) {
 	h.hb.Accepting = false
 	h.beat()
 	t.Run("accepted before pause", func(t *testing.T) {
-		resp, raw := sendRawProtocolRequest(t, http.MethodPost, accept, h.hb.ClientID, "17", nil)
+		resp, raw := sendRawProtocolRequest(t, http.MethodPost, accept, h.hb.ClientID, proto, nil)
 		testassert.Eq(t, resp.StatusCode, http.StatusOK, "body=%s", raw)
 		var replay api.StartOrder
 		testassert.NoErr(t, json.Unmarshal(raw, &replay))
 		testassert.DeepEq(t, replay, accepted)
 	})
-	resp, raw = sendRawProtocolRequest(t, http.MethodPost, paused, h.hb.ClientID, "17", nil)
+	resp, raw = sendRawProtocolRequest(t, http.MethodPost, paused, h.hb.ClientID, proto, nil)
 	testassert.Eq(t, resp.StatusCode, http.StatusUnprocessableEntity, "body=%s", raw)
 	testassert.Contains(t, string(raw), api.CodeHostUnsupported)
 	h.hb.Accepting = true
 	h.beat()
 	t.Run("refused during pause", func(t *testing.T) {
-		resp, raw := sendRawProtocolRequest(t, http.MethodPost, paused, h.hb.ClientID, "17", nil)
+		resp, raw := sendRawProtocolRequest(t, http.MethodPost, paused, h.hb.ClientID, proto, nil)
 		testassert.Eq(t, resp.StatusCode, http.StatusUnprocessableEntity, "body=%s", raw)
 		testassert.Contains(t, string(raw), api.CodeHostUnsupported)
 		got, err := p.StartOrder(t.Context(), pending.ID)

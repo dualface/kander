@@ -297,11 +297,10 @@ func (p *project) createOrder(scope receiptScope, req api.NewStartOrder, request
 		if !host.Accepting || host.OrderProtocol < requiredOrderProtocol {
 			return outcome{err: apiError(api.CodeHostUnsupported, "host "+host.Name+" does not take start orders")}
 		}
-		index := slices.IndexFunc(host.Projects, func(hp api.HostProject) bool { return hp.Project == p.info.Name })
-		if index < 0 {
+		reported, ok := findHostProject(host.Projects, p.info.ID, p.info.Name)
+		if !ok {
 			return outcome{err: apiError(api.CodeHostProjectMissing, "host "+host.Name+" did not report project "+p.info.Name)}
 		}
-		reported := host.Projects[index]
 		if resolved.Agent != "" && !slices.Contains(reported.Agents, resolved.Agent) {
 			return outcome{err: apiError(api.CodeHostAgentUnavailable, "host "+host.Name+" did not report agent "+resolved.Agent)}
 		}

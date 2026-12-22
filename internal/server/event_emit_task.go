@@ -68,6 +68,16 @@ func newProjectReboundEvent(info api.Project, bindingRev uint64, prevRemote, nex
 	}{bindingRev, prevKind, nextKind, prevRemote, nextRemote, nextHost})
 }
 
+func newProjectRenamedEvent(info api.Project, renameRev uint64, oldName, newName string, origin eventOrigin, actor string, at time.Time) (api.Event, error) {
+	ev := baseEvent(info, api.EventProjectChanged, api.EventTypeProjectRenamed, "project", info.ID, origin, actor, at)
+	ev.Revision = renameRev
+	return buildEvent(ev, struct {
+		RenameRevision uint64 `json:"rename_revision"`
+		OldName        string `json:"old_name"`
+		NewName        string `json:"new_name"`
+	}{renameRev, oldName, newName})
+}
+
 func diffPolicyFields(prevRaw, nextRaw json.RawMessage) []string {
 	var prevMap, nextMap map[string]json.RawMessage
 	if len(prevRaw) > 0 {

@@ -69,6 +69,13 @@ type StoredBindingAudit struct {
 	Payload                         []byte
 }
 
+type StoredRenameAudit struct {
+	Seq                             int64
+	Attempt, VoidAttempt, CreatedAt string
+	Revision                        uint64
+	Payload                         []byte
+}
+
 type StoredImportRecord struct {
 	Snapshot, ImportedAt string
 	Payload              []byte
@@ -403,6 +410,31 @@ func (r *ReadTx) ListBindingAudit() ([]StoredBindingAudit, error) {
 		}
 		return item, err
 	}, `SELECT seq, attempt, revision, void_attempt, payload, created_at FROM binding_audit ORDER BY seq`)
+}
+
+func (tx *Tx) AppendRenameAudit(rec StoredRenameAudit) (int64, error) {
+	return tx.execInsertID(`INSERT INTO rename_audit (attempt, revision, void_attempt, payload, created_at) VALUES (?, ?, ?, ?, ?)`,
+		rec.Attempt, formatUint64(rec.Revision), rec.VoidAttempt, rec.Payload, tx.timestampOrNow(rec.CreatedAt))
+}
+
+func (r *ReadTx) ListRenameAudit() ([]StoredRenameAudit, error) {
+	rows, err := queryRows(r, func(s rowScanner) (StoredRenameAudit, error) {
+		var item StoredRenameAudit
+		var revText string
+		err := s.Scan(&item.Seq, &item.Attempt, &revText, &item.VoidAttempt, &item.Payload, &item.CreatedAt)
+		if err == nil {
+			item.Revision, err = parseUint64(revText)
+		}
+		return item, err
+	}, `SELECT seq, attempt, revision, void_attempt, payload, created_at FROM rename_audit ORDER BY seq`)
+	if err != nil && isMissingTableErr(err, "rename_audit") {
+		return nil, nil
+	}
+	return rows, err
+}
+
+func isMissingTableErr(err error, table string) bool {
+	return err != nil && strings.Contains(strings.ToLower(err.Error()), "no such table: "+strings.ToLower(table))
 }
 
 func scanImportRecord(s rowScanner) (StoredImportRecord, error) {

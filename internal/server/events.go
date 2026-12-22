@@ -425,10 +425,8 @@ func (s *Server) resolveEventProjects(raw []string) ([]string, *api.Error) {
 		default:
 			if mapped, ok := s.byName[token]; ok {
 				id = mapped
-			} else if api.ValidProjectName(token) {
-				if u := s.unopened[api.ProjectID(token)]; u != nil && u.info.Name == token {
-					id = u.info.ID
-				}
+			} else if mapped, ok := s.unopenedByName[token]; ok {
+				id = mapped
 			}
 		}
 		if id == "" {
