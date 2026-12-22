@@ -46,7 +46,7 @@ One machine has one global `kander`. Installing v2 replaces the 1.x executable a
 
 ### macOS signature
 
-The macOS packages of a GitHub Release are signed with the Developer ID Application certificate of team `73D5UVY728` and the identifier `io.github.dualface.kander`. `kander-darwin-arm64.tar.gz` and `kander-darwin-amd64.tar.gz` each hold two signed copies of the same executable:
+The macOS packages of a GitHub Release are signed with the Developer ID Application certificate of team `73D5UVY728` and the identifier `io.github.dualface.kander`. `kander-darwin-arm64.tar.gz` and `kander-darwin-amd64.tar.gz` each hold two signed copies of the same executable, which makes them about twice as large as a package with one copy (about 30 MB instead of 15 MB):
 
 - `kander` is the plain executable. Use it for a direct install: `kander install` copies it to `~/.local/bin/kander`, and the copy keeps its signature.
 - `Kander.app` is an application bundle around the executable. The Homebrew formulas install it into the Cellar and link `bin/kander` to `Kander.app/Contents/MacOS/kander`. Do not copy the executable out of the bundle: its signature covers the bundle, and macOS kills the copy at start.
