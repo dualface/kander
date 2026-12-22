@@ -313,7 +313,7 @@ The line number and quote above are illustrative: they must match the actual imm
 
 An empty interpretation requires `no_findings` quoting an explicit no-findings conclusion or two explicit empty arrays, and a `basis` explaining that reading. A missing section, failed parse, or silence never proves zero findings. The tool verifies the original hash, exact quotations, structure, lineage and copies; it cannot prove that a natural-language report was exhaustively or correctly understood. That judgment belongs to the named receiving agent. Unsupported conclusions remain pending for clarification.
 
-`interpretation.json` is an immutable producer-owned attachment under `reviews/<run-id>/` and the run control directory. One transaction publishes it to every member. Identical retries are idempotent, including after closure; changed submissions conflict. No original, manifest, index or execution fact is rewritten. Already valid structured findings cannot be replaced. `aggregate` then reports `findings_status: "ready"` and includes the interpretation; assignment and author dispositions proceed normally. Incremental context and closure retain and validate this record with the original report.
+`interpretation.json` is an immutable producer-owned attachment under `reviews/<run-id>/` and the run control directory. One transaction publishes it to every member. Identical retries are idempotent, including after closure; changed submissions conflict. No original, manifest, index or execution fact is rewritten. Already valid structured findings cannot be replaced. `aggregate` then reports `findings_status: "ready"` and includes the interpretation; assignment and author dispositions proceed normally. Incremental context and closure validate this record with the original report. The automatic incremental context holds the original report but not the interpretation, so a finding ID that the report does not contain belongs in the caller's supplement.
 
 Process failure, empty output, invalid explicit structured lineage, worktree modification, process collection and runtime cleanup still reject execution. Interpretation cannot rescue such failures. Historical `findings_schema: 1` format failures remain failed, with unchanged same-ID replay and replacement-run requirements. Historical closed views gain no new fields. Older binaries reject schema 2 instead of silently accepting it; do not downgrade to rewrite these records.
 
@@ -425,7 +425,13 @@ Run an incremental review pointing to the predecessor run:
 kander review [agent] --task <task-id> --batch-id <batch-id> --previous-run-id <run-id> <CWD> <base-commit> <commit> <role> <task-context>
 ```
 
-The reviewer prompt automatically receives the predecessor report, author dispositions, and the aggregated batch view.
+The reviewer prompt automatically receives a context of three parts, which `internal/board/review_context_render.go` renders:
+
+1. The predecessor report, verbatim and once.
+2. The latest author disposition of each finding of the predecessor, in report order. An entry holds `finding_id`, `status`, `ground`, `basis`, `fix_commit`, `verification`, `mechanical`, `waiver`, and `withdrawal`; empty fields are omitted.
+3. An index of the findings of every earlier run of the same role in the batch: first the predecessor chain from near to far, then the other runs of the role in run ID order. An entry holds `run_id`, `finding_id`, `status`, `ground`, `fix_commit`, and `text`, the first 160 characters of the finding; `basis` is present only for `rejected` and `waived`. The part is omitted when there is no such finding, and abandoned runs are not in it.
+
+Runs of other roles, superseded dispositions, and the aggregated batch view are not in the context. Read them with `kander review aggregate` or from the published card documents. Before it renders, the server still validates the publication, assignment, dispositions, and batch view. A stored run keeps the `review-context.md` it was prepared with, also one in the earlier format with the full records and the batch view; reading, retrying, closing, and checking it compare only its own bytes.
 
 ### 3. Mechanical Fix Closure
 
