@@ -14,10 +14,10 @@ Read the rows marked `both` and the rows of the card's kind: `reviewed` when a r
 | `snippets/execute-core.md` | Session start | both |
 | `KANDER-CODE-RULES.md` | Before changing code or verifying | both |
 | `KANDER-COLLABORATION-RULES.md` | Before you change files, ask the user to choose, or touch credentials | both |
-| `KANDER-GIT-RULES.md#Branches and Worktrees` | Before a Git write | both |
-| `KANDER-GIT-RULES.md#Local Change Protection` | Before a Git write | both |
-| `KANDER-GIT-RULES.md#Commit and Push` | Before a Git write | both |
-| `snippets/git-sync.md` | Before a Git write | both |
+| `KANDER-GIT-RULES.md#Branches and Worktrees` | Before any Git operation | both |
+| `KANDER-GIT-RULES.md#Local Change Protection` | Before any Git operation | both |
+| `KANDER-GIT-RULES.md#Commit and Push` | Before a commit or integration | both |
+| `snippets/git-sync.md` | Around each work item, before review and delivery | both |
 | `KANDER-REVIEW-RULES.md#Review Stages` | next: `implement` | both |
 | `KANDER-REVIEW-RULES.md#Review Profiles` | A review role applies | reviewed |
 | `snippets/review-batches.md#plan` | Before `kander review plan` | reviewed |
