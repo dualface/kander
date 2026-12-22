@@ -2,8 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, errorMessage, isAbort, type ApiClient } from "../../api";
 import { useI18n } from "../../i18n";
 import type { OptionChange, OptionField, OptionScope, OptionsCatalog } from "../../typesM2";
-import { Dialog } from "../Dialog";
-import type { ToastMessage } from "../Toast";
+import { AlertDialog, type ToastMessage } from "../../ui";
 import { OptionFieldRow } from "./OptionFieldRow";
 import { WorkflowFlowPanel } from "./WorkflowFlowPanel";
 
@@ -359,31 +358,31 @@ export function OptionsView({ api, project, readOnly = false, refreshTick = 0, o
       <WorkflowFlowPanel api={api} refreshKey={flowTick} />
 
       {pendingScope !== null && (
-        <Dialog
+        <AlertDialog
           title={t("web.opt_unsaved_title")}
-          submitLabel={t("web.opt_discard_switch")}
+          description={t("web.opt_unsaved_body")}
+          confirmLabel={t("web.opt_discard_switch")}
+          danger
           onClose={() => setPendingScope(null)}
-          onSubmit={() => {
+          onConfirm={() => {
             const next = pendingScope;
             setPendingScope(null);
             setDrafts({});
             setScope(next);
           }}
-        >
-          <p>{t("web.opt_unsaved_body")}</p>
-        </Dialog>
+        />
       )}
 
       {resetSection !== null && (
-        <Dialog
+        <AlertDialog
           title={t("web.opt_reset_title")}
-          submitLabel={t("web.opt_reset_confirm")}
+          description={resetSection === "" ? t("web.opt_reset_all_body") : t("web.opt_reset_section_body", t(`web.opt_sec_${resetSection}`))}
+          confirmLabel={t("web.opt_reset_confirm")}
+          danger
           busy={saving}
           onClose={() => setResetSection(null)}
-          onSubmit={() => void confirmReset()}
-        >
-          <p>{resetSection === "" ? t("web.opt_reset_all_body") : t("web.opt_reset_section_body", t(`web.opt_sec_${resetSection}`))}</p>
-        </Dialog>
+          onConfirm={() => void confirmReset()}
+        />
       )}
     </main>
   );

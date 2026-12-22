@@ -134,7 +134,7 @@ describe("agents view", () => {
     expect(checkCall.headers).toMatchObject(CSRF_HEADER);
 
     await userEvent.click(screen.getByRole("button", { name: "Restore built-in" }));
-    const dialog = await screen.findByRole("dialog", { name: "Restore built-in" });
+    const dialog = await screen.findByRole("alertdialog", { name: "Restore built-in" });
     await userEvent.click(within(dialog).getByRole("button", { name: "Restore built-in" }));
     await screen.findByText("Restored built-in agent “codex”.");
     expect(server.callsTo("DELETE", "/api/agents/codex")[0].headers).toMatchObject(CSRF_HEADER);

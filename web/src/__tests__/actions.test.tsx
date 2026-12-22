@@ -18,6 +18,10 @@ function dialog(): HTMLElement {
   return screen.getByRole("dialog");
 }
 
+function alertDialog(): HTMLElement {
+  return screen.getByRole("alertdialog");
+}
+
 describe("start action", () => {
   it("previews, confirms with expected_revision and the CSRF header, then refreshes", async () => {
     const server = defaultServer();
@@ -181,9 +185,9 @@ describe("move actions", () => {
     server.on("POST", `${TASK_URL}/move`, { body: { task_id: ALPHA.task_id, state: "todo", revision: 5 } });
     await open(server, ["pick"]);
     await userEvent.click(screen.getByRole("button", { name: "Pick to todo" }));
-    expect(within(dialog()).getByText("Move “Alpha backlog item” to to-do?")).toBeInTheDocument();
-    await userEvent.click(within(dialog()).getByRole("button", { name: "Confirm" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(within(alertDialog()).getByText("Move “Alpha backlog item” to to-do?")).toBeInTheDocument();
+    await userEvent.click(within(alertDialog()).getByRole("button", { name: "Confirm" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
     expect(server.callsTo("POST", `${TASK_URL}/move`)[0].body).toEqual({ action: "pick", expected_revision: ALPHA.revision });
     expect(server.callsTo("POST", `${TASK_URL}/move`)[0].headers["X-Kander-CSRF"]).toBe(CSRF);
     expect(screen.getByText("20261215-alpha-task moved to todo")).toBeInTheDocument();
@@ -194,7 +198,7 @@ describe("move actions", () => {
     server.on("POST", `${TASK_URL}/move`, { body: { task_id: ALPHA.task_id, state: "backlog", revision: 5 } });
     await open(server, ["backlog"]);
     await userEvent.click(screen.getByRole("button", { name: "Return to backlog" }));
-    await userEvent.click(within(dialog()).getByRole("button", { name: "Confirm" }));
+    await userEvent.click(within(alertDialog()).getByRole("button", { name: "Confirm" }));
     await waitFor(() => expect(server.callsTo("POST", `${TASK_URL}/move`)).toHaveLength(1));
     expect(server.callsTo("POST", `${TASK_URL}/move`)[0].body).toEqual({ action: "backlog", expected_revision: ALPHA.revision });
   });
@@ -231,10 +235,12 @@ describe("move actions", () => {
     await open(server, ["archive"]);
     await userEvent.click(screen.getByRole("button", { name: "Archive task" }));
     const box = dialog();
-    const result = within(box).getByLabelText("Archive result");
-    expect(within(result).getAllByRole("option").map((option) => option.textContent)).toEqual(["Cancelled", "Duplicate", "Will not fix"]);
+    const result = within(box).getByRole("combobox", { name: "Archive result" });
+    await userEvent.click(result);
+    const listbox = screen.getByRole("listbox", { name: "Archive result" });
+    expect(within(listbox).getAllByRole("option").map((option) => option.textContent)).toEqual(["Cancelled", "Duplicate", "Will not fix"]);
     expect(within(box).queryByLabelText("Replacement task ID")).not.toBeInTheDocument();
-    await userEvent.selectOptions(result, "duplicate");
+    await userEvent.click(within(listbox).getByRole("option", { name: "Duplicate" }));
     expect(within(box).getByLabelText("Replacement task ID")).toBeInTheDocument();
     await userEvent.type(within(box).getByLabelText("Reason"), "superseded");
     await userEvent.type(within(box).getByLabelText("Decision reference"), "dec-1");
@@ -261,13 +267,22 @@ describe("move actions", () => {
     await open(server, ["archive"]);
     await userEvent.click(screen.getByRole("button", { name: "Archive task" }));
     const box = dialog();
-    await userEvent.selectOptions(within(box).getByLabelText("Archive result"), "duplicate");
-    await userEvent.selectOptions(within(box).getByLabelText("Archive result"), "wontfix");
-    await userEvent.type(within(box).getByLabelText("Reason"), "r");
+    await userEvent.click(within(box).getByRole("combobox", { name: "Archive result" }));
+    await userEvent.click(within(screen.getByRole("listbox", { name: "Archive result" })).getByRole("option", { name: "Duplicate" }));
+    await userEvent.click(within(box).getByRole("combobox", { name: "Archive result" }));
+    await userEvent.click(within(screen.getByRole("listbox", { name: "Archive result" })).getByRole("option", { name: "Will not fix" }));
+    await userEvent.keyboard("{ArrowDown}");
+    expect(screen.getByRole("listbox", { name: "Archive result" })).toBeInTheDocument();
+    const reasonBox = within(box).getByLabelText("Reason");
+    await userEvent.click(reasonBox);
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(reasonBox).toHaveFocus();
+    await userEvent.type(reasonBox, "ship");
+    expect(reasonBox).toHaveValue("ship");
     await userEvent.type(within(box).getByLabelText("Decision reference"), "d");
     await userEvent.click(within(box).getByRole("button", { name: "Archive task" }));
     await waitFor(() => expect(server.callsTo("POST", `${TASK_URL}/move`)).toHaveLength(1));
-    expect(server.callsTo("POST", `${TASK_URL}/move`)[0].body).toEqual({ action: "archive", expected_revision: ALPHA.revision, result: "wontfix", reason: "r", decision: "d" });
+    expect(server.callsTo("POST", `${TASK_URL}/move`)[0].body).toEqual({ action: "archive", expected_revision: ALPHA.revision, result: "wontfix", reason: "ship", decision: "d" });
   });
 
   it("trashes with reason and decision, without a result or the archive warning", async () => {
@@ -315,14 +330,48 @@ describe("move actions", () => {
     });
     await open(server, ["pick"]);
     await userEvent.click(screen.getByRole("button", { name: "Pick to todo" }));
-    const confirm = within(dialog()).getByRole("button", { name: "Confirm" });
-    fireEvent.submit(dialog());
-    fireEvent.submit(dialog());
+    const confirm = within(alertDialog()).getByRole("button", { name: "Confirm" });
+    fireEvent.submit(alertDialog());
+    fireEvent.submit(alertDialog());
     fireEvent.click(confirm);
+    await waitFor(() => expect(within(alertDialog()).getByRole("button", { name: "Applying task action…" })).toBeDisabled());
+    await userEvent.tab();
+    expect(alertDialog().contains(document.activeElement)).toBe(true);
+    await userEvent.tab({ shift: true });
+    expect(alertDialog().contains(document.activeElement)).toBe(true);
+    await userEvent.keyboard("{Escape}");
+    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+    release();
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+    expect(server.callsTo("POST", `${TASK_URL}/move`)).toHaveLength(1);
+  });
+
+  it("keeps focus trapped and blocks Escape while chat submission is pending", async () => {
+    const server = defaultServer();
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    server.on("POST", `${BASE}/chat/start`, async () => {
+      await gate;
+      return { body: { agent: "agy", launcher: "tmux", address: "w2" } };
+    });
+    await renderApp(server);
+    await userEvent.click(screen.getByRole("button", { name: "Chat" }));
+    await within(dialog()).findByText(/Agent: agy/);
+    await userEvent.type(within(dialog()).getByLabelText("Message"), "hello");
+    const sendBtn = within(dialog()).getByRole("button", { name: "Start chat" });
+    sendBtn.focus();
+    await userEvent.click(sendBtn);
     await waitFor(() => expect(within(dialog()).getByRole("button", { name: "Applying task action…" })).toBeDisabled());
+    await userEvent.tab();
+    expect(dialog().contains(document.activeElement)).toBe(true);
+    await userEvent.tab({ shift: true });
+    expect(dialog().contains(document.activeElement)).toBe(true);
+    await userEvent.keyboard("{Escape}");
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
     release();
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    expect(server.callsTo("POST", `${TASK_URL}/move`)).toHaveLength(1);
   });
 
   it("refreshes the card and board after a successful move", async () => {
@@ -333,7 +382,7 @@ describe("move actions", () => {
     const detail = server.callsTo("GET", TASK_URL).length;
     server.on("GET", `${BASE}/board`, { body: makeBoard([makeCard({ ...ALPHA, state: "todo", revision: 5 })]) });
     await userEvent.click(screen.getByRole("button", { name: "Pick to todo" }));
-    await userEvent.click(within(dialog()).getByRole("button", { name: "Confirm" }));
+    await userEvent.click(within(alertDialog()).getByRole("button", { name: "Confirm" }));
     await waitFor(() => expect(server.callsTo("GET", `${BASE}/board`).length).toBeGreaterThan(board));
     await waitFor(() => expect(server.callsTo("GET", TASK_URL).length).toBeGreaterThan(detail));
     await waitFor(() => expect(within(screen.getByRole("region", { name: /^To do/ })).getByText(ALPHA.title)).toBeInTheDocument());
@@ -366,8 +415,8 @@ describe("dialog accessibility", () => {
     const server = defaultServer();
     await open(server, ["pick"]);
     await userEvent.click(screen.getByRole("button", { name: "Pick to todo" }));
-    await userEvent.click(within(dialog()).getByRole("button", { name: "Cancel" }));
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    await userEvent.click(within(alertDialog()).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
     expect(server.callsTo("POST", `${TASK_URL}/move`)).toHaveLength(0);
   });
 });
@@ -378,7 +427,7 @@ describe("session loss", () => {
     server.on("POST", `${TASK_URL}/move`, failure(401, "unauthorized", "session expired"));
     await open(server, ["pick"]);
     await userEvent.click(screen.getByRole("button", { name: "Pick to todo" }));
-    await userEvent.click(within(dialog()).getByRole("button", { name: "Confirm" }));
+    await userEvent.click(within(alertDialog()).getByRole("button", { name: "Confirm" }));
     expect(await screen.findByText("The session ended. Restart kander web and open the new URL.")).toBeInTheDocument();
   });
 });

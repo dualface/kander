@@ -2,8 +2,7 @@ import { useEffect, useState } from "react";
 import { ApiError, errorMessage, isAbort, type ApiClient } from "../../api";
 import { useI18n } from "../../i18n";
 import type { HookDetailResponse, HookScope, ValidationIssue } from "../../typesM2";
-import { Dialog } from "../Dialog";
-import type { ToastMessage } from "../Toast";
+import { AlertDialog, type ToastMessage } from "../../ui";
 import { HookTestPanel } from "./HookTestPanel";
 
 interface HookEditorProps {
@@ -279,15 +278,15 @@ export function HookEditor({ api, selected, creatingScope, serverAvailable, onSa
       {!creating && selected && <HookTestPanel api={api} scope={selected.scope} name={selected.name} />}
 
       {confirmDelete && selected && (
-        <Dialog
+        <AlertDialog
           title={t("web.hooks_delete_title")}
-          submitLabel={t("web.delete")}
+          description={t("web.hooks_delete_body", selected.name)}
+          confirmLabel={t("web.delete")}
+          danger
           busy={saving}
           onClose={() => setConfirmDelete(false)}
-          onSubmit={() => void remove()}
-        >
-          <p>{t("web.hooks_delete_body", selected.name)}</p>
-        </Dialog>
+          onConfirm={() => void remove()}
+        />
       )}
     </section>
   );

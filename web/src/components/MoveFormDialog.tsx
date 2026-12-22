@@ -2,9 +2,8 @@ import { useState } from "react";
 import { isBlank } from "../format";
 import { useI18n } from "../i18n";
 import type { MoveRequest } from "../types";
+import { Banner, SelectMenu, Sheet, TextField } from "../ui";
 import type { ActionContext } from "./actionContext";
-import { Dialog } from "./Dialog";
-import { Field } from "./Field";
 import { useSubmit } from "./useSubmit";
 
 interface MoveFormDialogProps {
@@ -73,37 +72,57 @@ export function MoveFormDialog({ ctx, action, taskId, title, state, onClose }: M
     });
   };
 
+  const resultOptions = RESULTS.map((value) => ({
+    value,
+    label: t(`actions.${value}`),
+  }));
+
   return (
-    <Dialog title={`${t(`actions.${action}`)}: ${title}`} onClose={onClose} onSubmit={submit} submitLabel={t(`actions.${action}`)} busy={busy} error={error}>
-      {action === "archive" && (
-        <p className="warning-note" role="note">
-          {t("actions.archive_final_warning")}
-        </p>
-      )}
+    <Sheet
+      title={`${t(`actions.${action}`)}: ${title}`}
+      onClose={onClose}
+      onSubmit={submit}
+      submitLabel={t(`actions.${action}`)}
+      submitVariant={action === "trash" ? "danger" : "primary"}
+      busy={busy}
+      error={error}
+    >
+      {action === "archive" && <Banner tone="warning">{t("actions.archive_final_warning")}</Banner>}
       {needsResult && (
-        <Field label={t("actions.result")}>
-          {(props) => (
-            <select {...props} value={result} data-autofocus onChange={(event) => setResult(event.target.value)}>
-              {RESULTS.map((value) => (
-                <option key={value} value={value}>
-                  {t(`actions.${value}`)}
-                </option>
-              ))}
-            </select>
-          )}
-        </Field>
+        <SelectMenu
+          label={t("actions.result")}
+          value={result}
+          options={resultOptions}
+          autoFocusTarget
+          onChange={setResult}
+        />
       )}
       {duplicate && (
-        <Field label={t("actions.duplicate_of")} error={errors.duplicate_of}>
-          {(props) => <input {...props} type="text" value={duplicateOf} required onChange={(event) => setDuplicateOf(event.target.value)} />}
-        </Field>
+        <TextField
+          label={t("actions.duplicate_of")}
+          value={duplicateOf}
+          error={errors.duplicate_of}
+          required
+          onChange={setDuplicateOf}
+        />
       )}
-      <Field label={t("actions.reason")} error={errors.reason}>
-        {(props) => <textarea {...props} rows={3} value={reason} required data-autofocus={needsResult ? undefined : true} onChange={(event) => setReason(event.target.value)} />}
-      </Field>
-      <Field label={t("actions.decision")} error={errors.decision}>
-        {(props) => <input {...props} type="text" value={decision} required onChange={(event) => setDecision(event.target.value)} />}
-      </Field>
-    </Dialog>
+      <TextField
+        label={t("actions.reason")}
+        multiline
+        rows={3}
+        value={reason}
+        error={errors.reason}
+        required
+        autoFocusTarget={!needsResult}
+        onChange={setReason}
+      />
+      <TextField
+        label={t("actions.decision")}
+        value={decision}
+        error={errors.decision}
+        required
+        onChange={setDecision}
+      />
+    </Sheet>
   );
 }

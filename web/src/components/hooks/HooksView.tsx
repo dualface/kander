@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { errorMessage, isAbort, type ApiClient } from "../../api";
 import { useI18n } from "../../i18n";
 import type { HookScope, HookScopeFilter, HooksListResponse } from "../../typesM2";
-import type { ToastMessage } from "../Toast";
+import type { ToastMessage } from "../../ui";
 import { HookDeliveriesPanel } from "./HookDeliveriesPanel";
 import { HookEditor } from "./HookEditor";
 

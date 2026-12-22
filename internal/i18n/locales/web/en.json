@@ -62,6 +62,7 @@
   "web.detail_loading": "Loading the task…",
   "web.detail_error": "Could not load the task: {{.V0}}",
   "web.close": "Close",
+  "web.clear": "Clear",
   "web.dismiss": "Dismiss",
   "web.meta_state": "State",
   "web.meta_type": "Type",

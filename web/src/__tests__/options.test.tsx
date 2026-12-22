@@ -132,7 +132,7 @@ describe("options and workflow flow view", () => {
     await userEvent.selectOptions(screen.getByLabelText("language"), "cn");
 
     await userEvent.click(screen.getByRole("tab", { name: "Global" }));
-    const dialog = await screen.findByRole("dialog", { name: "Discard unsaved changes?" });
+    const dialog = await screen.findByRole("alertdialog", { name: "Discard unsaved changes?" });
     await userEvent.click(within(dialog).getByRole("button", { name: "Discard & continue" }));
 
     await waitFor(() => expect(server.callsTo("GET", "/api/options").at(-1)?.search.get("scope")).toBe("global"));
@@ -212,7 +212,7 @@ describe("options and workflow flow view", () => {
     expect(screen.queryByText("frontier")).not.toBeInTheDocument();
 
     await userEvent.click(screen.getByRole("button", { name: "Reset project overrides" }));
-    const dialog = await screen.findByRole("dialog", { name: "Reset project overrides?" });
+    const dialog = await screen.findByRole("alertdialog", { name: "Reset project overrides?" });
     await userEvent.click(within(dialog).getByRole("button", { name: "Reset overrides" }));
     await screen.findByText("Project overrides cleared.");
 

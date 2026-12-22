@@ -5,7 +5,7 @@ import { useDebounced } from "../../hooks/useDebounced";
 import { taskHash } from "../../hooks/useHashRoute";
 import { useI18n } from "../../i18n";
 import type { IssueActionName, IssueDetailResponse, IssuesListResponse, IssueStateFilter } from "../../typesM3";
-import type { ToastMessage } from "../Toast";
+import type { ToastMessage } from "../../ui";
 import { IssueActionDialog } from "./IssueActionDialog";
 import { IssueDetailPane } from "./IssueDetailPane";
 import { safeExternalUrl } from "./safeUrl";

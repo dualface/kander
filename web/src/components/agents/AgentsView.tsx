@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { errorMessage, isAbort, type ApiClient } from "../../api";
 import { useI18n } from "../../i18n";
 import type { AgentsListResponse } from "../../typesM2";
-import type { ToastMessage } from "../Toast";
+import type { ToastMessage } from "../../ui";
 import { AgentEditor } from "./AgentEditor";
 
 interface AgentsViewProps {

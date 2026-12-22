@@ -1,5 +1,5 @@
-import { useEffect, useId, useRef, type KeyboardEvent } from "react";
 import { useI18n } from "../i18n";
+import { Button, Sheet } from "../ui";
 
 interface ShortcutItem {
   keys: string[];
@@ -44,63 +44,39 @@ interface ShortcutsModalProps {
 
 export function ShortcutsModal({ onClose }: ShortcutsModalProps) {
   const { t } = useI18n();
-  const titleId = useId();
-  const closeRef = useRef<HTMLButtonElement>(null);
-
-  useEffect(() => {
-    const previous = document.activeElement as HTMLElement | null;
-    closeRef.current?.focus();
-    return () => previous?.focus?.();
-  }, []);
-
-  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "Escape") {
-      event.stopPropagation();
-      event.preventDefault();
-      onClose();
-    }
-  };
 
   return (
-    <div
-      className="dialog-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) {
-          onClose();
-        }
-      }}
+    <Sheet
+      title={t("web.sc_title")}
+      wide
+      onClose={onClose}
+      headerAction={
+        <Button variant="secondary" size="sm" data-autofocus onClick={onClose}>
+          {t("web.close")}
+        </Button>
+      }
     >
-      <div className="dialog dialog-wide" role="dialog" aria-modal="true" aria-labelledby={titleId} onKeyDown={onKeyDown}>
-        <div className="panel-head">
-          <h2 id={titleId} className="dialog-title">
-            {t("web.sc_title")}
-          </h2>
-          <button ref={closeRef} type="button" className="button" onClick={onClose}>
-            {t("web.close")}
-          </button>
-        </div>
-        <div className="shortcuts-grid">
-          {GROUPS.map((group) => (
-            <section key={group.titleKey} className="shortcuts-group">
-              <h3 className="subsection-title">{t(group.titleKey)}</h3>
-              <dl className="shortcuts-list">
-                {group.items.map((item) => (
-                  <div key={item.labelKey} className="shortcut-row">
-                    <dt className="shortcut-keys">
-                      {item.keys.map((key) => (
-                        <kbd key={key} className="kbd">
-                          {key}
-                        </kbd>
-                      ))}
-                    </dt>
-                    <dd className="shortcut-desc">{t(item.labelKey)}</dd>
-                  </div>
-                ))}
-              </dl>
-            </section>
-          ))}
-        </div>
+      <div className="shortcuts-grid">
+        {GROUPS.map((group) => (
+          <section key={group.titleKey} className="shortcuts-group">
+            <h3 className="subsection-title">{t(group.titleKey)}</h3>
+            <dl className="shortcuts-list">
+              {group.items.map((item) => (
+                <div key={item.labelKey} className="shortcut-row">
+                  <dt className="shortcut-keys">
+                    {item.keys.map((key) => (
+                      <kbd key={key} className="kbd">
+                        {key}
+                      </kbd>
+                    ))}
+                  </dt>
+                  <dd className="shortcut-desc">{t(item.labelKey)}</dd>
+                </div>
+              ))}
+            </dl>
+          </section>
+        ))}
       </div>
-    </div>
+    </Sheet>
   );
 }
