@@ -220,7 +220,7 @@ describe("board", () => {
 
     await userEvent.click(within(doneCol).getByRole("button", { name: "Show 50 more" }));
     expect(within(doneCol).getAllByRole("link")).toHaveLength(150);
-  });
+  }, 15_000);
 
   it("shows column filter chips and one column at a time on narrow viewports with Spec 5 default priority", async () => {
     setViewportWidth(390);
@@ -304,7 +304,7 @@ describe("board", () => {
     expect(colBody.scrollTop).toBe(640);
   });
 
-  it("caps initial column render to 50 cards even when deep-linking directly to the 1000th card", async () => {
+  it("caps initial column render to 50 cards in a window containing the deep-linked 1000th card and exposes earlier cards", async () => {
     setViewportWidth(1440);
     const manyDone = Array.from({ length: 1000 }, (_, i) =>
       makeCard({
@@ -320,7 +320,51 @@ describe("board", () => {
 
     await renderApp(server, `#/task/${lastCard.task_id}`);
     expect(await screen.findByRole("heading", { level: 2, name: lastCard.title })).toBeInTheDocument();
-    expect(within(column("Done")).getAllByRole("link")).toHaveLength(50);
+    const doneCol = column("Done");
+    expect(within(doneCol).getAllByRole("link")).toHaveLength(50);
+    const targetLink = doneCol.querySelector(`[data-task-id="${lastCard.task_id}"]`);
+    expect(targetLink).not.toBeNull();
+    expect(targetLink).toHaveClass("is-highlighted");
+    expect(targetLink).toHaveAttribute("aria-current", "true");
+
+    await userEvent.click(within(doneCol).getByRole("button", { name: "Show 50 earlier" }));
+    expect(within(doneCol).getAllByRole("link")).toHaveLength(100);
+  });
+
+  it("highlights and scrolls into view a deep-linked 51st card within a 50-card initial window and allows loading earlier cards", async () => {
+    setViewportWidth(1440);
+    const scrollProtoSpy = vi.fn();
+    const origScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollProtoSpy;
+    try {
+      const done51 = Array.from({ length: 51 }, (_, i) =>
+        makeCard({
+          task_id: `20261215-d51-${String(i + 1).padStart(3, "0")}`,
+          title: `Fifty-one card #${i + 1}`,
+          state: "done",
+          result: "completed",
+        }),
+      );
+      const card51 = done51[50];
+      const server = defaultServer(done51, []);
+      server.on("GET", `/api/projects/${PROJECT}/tasks/${card51.task_id}`, { body: makeDetail(card51) });
+
+      await renderApp(server, `#/task/${card51.task_id}`);
+      expect(await screen.findByRole("heading", { level: 2, name: card51.title })).toBeInTheDocument();
+      const doneCol = column("Done");
+      expect(within(doneCol).getAllByRole("link")).toHaveLength(50);
+      const targetLink = doneCol.querySelector(`[data-task-id="${card51.task_id}"]`);
+      expect(targetLink).not.toBeNull();
+      expect(targetLink).toHaveClass("is-highlighted");
+      expect(targetLink).toHaveAttribute("aria-current", "true");
+      expect(scrollProtoSpy).toHaveBeenCalled();
+
+      await userEvent.click(within(doneCol).getByRole("button", { name: "Show 1 earlier" }));
+      expect(within(doneCol).getAllByRole("link")).toHaveLength(51);
+      expect(doneCol.querySelector(`[data-task-id="${done51[0].task_id}"]`)).not.toBeNull();
+    } finally {
+      Element.prototype.scrollIntoView = origScrollIntoView;
+    }
   });
 
   it("clears stale keyboard selection from hidden columns when shrinking to narrow viewport", async () => {

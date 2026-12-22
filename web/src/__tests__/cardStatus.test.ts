@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import webCn from "../../../internal/i18n/locales/web/zh-CN.json";
 import webEn from "../../../internal/i18n/locales/web/en.json";
-import { cardsByState, defaultNarrowColumn, displayedColumnStates, requiredColumnLimit, stepNarrowColumn } from "../components/boardModel";
+import { cardsByState, defaultNarrowColumn, displayedColumnStates, resolveColumnWindow, stepNarrowColumn } from "../components/boardModel";
 import { cardExecutor, cardStatus, formatCardStatus } from "../components/cardStatus";
 import { format, formatDuration, formatRelativeTime } from "../format";
 import { makeBoard, makeCard } from "../test/fixtures";
@@ -394,9 +394,13 @@ describe("boardModel narrow column defaults and paging", () => {
     expect(stepNarrowColumn(cols, "done", "right")).toBe("done");
 
     const cards = Array.from({ length: 120 }, (_, i) => makeCard({ task_id: `t-${i}`, title: `T${i}`, state: "done" }));
-    expect(requiredColumnLimit(cards, 50, ["t-49"])).toBe(50);
-    expect(requiredColumnLimit(cards, 50, ["t-50"])).toBe(100);
-    expect(requiredColumnLimit(cards, 50, ["t-105"])).toBe(150);
+    expect(resolveColumnWindow(cards, undefined, "t-49", null)).toEqual({ start: 0, end: 50 });
+    expect(resolveColumnWindow(cards, undefined, "t-50", null)).toEqual({ start: 0, end: 100 });
+    expect(resolveColumnWindow(cards, undefined, null, "t-119")).toEqual({ start: 70, end: 120 });
+    expect(resolveColumnWindow(cards, { start: 70, end: 120 }, "t-69", "t-119")).toEqual({ start: 20, end: 120 });
+    expect(resolveColumnWindow(cards, { start: 70, end: 120 }, "t-0", null)).toEqual({ start: 0, end: 50 });
+    expect(resolveColumnWindow(cards.slice(0, 10), { start: 70, end: 120 }, null, null)).toEqual({ start: 0, end: 120 });
+    expect(resolveColumnWindow([], { start: 70, end: 120 }, null, null)).toEqual({ start: 0, end: 50 });
   });
 
   it("formats elapsed durations and relative times by language", () => {

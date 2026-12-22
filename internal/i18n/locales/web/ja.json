@@ -380,6 +380,7 @@
   "web.chain_report": "引き継ぎ報告",
   "web.not_authorized": "未承認",
   "web.board_columns_label": "ボードの列",
+  "web.col_show_earlier": "前の {{.V0}} 件を表示",
   "web.col_show_more": "さらに {{.V0}} 件表示",
   "web.risk_badge_high": "高リスク",
   "web.risk_badge_critical": "重大リスク",

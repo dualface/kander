@@ -380,6 +380,7 @@
   "web.chain_report": "Handoff report",
   "web.not_authorized": "Not authorized",
   "web.board_columns_label": "Board columns",
+  "web.col_show_earlier": "Show {{.V0}} earlier",
   "web.col_show_more": "Show {{.V0}} more",
   "web.risk_badge_high": "High risk",
   "web.risk_badge_critical": "Critical risk",

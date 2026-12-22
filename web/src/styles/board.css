@@ -390,6 +390,10 @@
   color: var(--status-attention);
 }
 
+.column-earlier-wrap {
+  margin-bottom: var(--space-8);
+}
+
 .column-more-wrap {
   margin-top: var(--space-8);
 }

@@ -380,6 +380,7 @@
   "web.chain_report": "交接链报告",
   "web.not_authorized": "未授权",
   "web.board_columns_label": "看板列",
+  "web.col_show_earlier": "再显示前 {{.V0}} 张",
   "web.col_show_more": "再显示 {{.V0}} 张",
   "web.risk_badge_high": "高风险",
   "web.risk_badge_critical": "严重风险",

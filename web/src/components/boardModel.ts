@@ -65,18 +65,55 @@ export function moveColumnCardSelection(cards: readonly Card[], currentId: strin
   return cards[next].task_id;
 }
 
-export function requiredColumnLimit(cards: readonly Card[], currentLimit: number, targetIds: readonly (string | null)[]): number {
-  let limit = currentLimit;
-  for (const id of targetIds) {
-    if (!id) {
-      continue;
-    }
-    const index = cards.findIndex((card) => card.task_id === id);
-    if (index >= limit) {
-      limit = Math.ceil((index + 1) / COLUMN_PAGE_SIZE) * COLUMN_PAGE_SIZE;
+export interface ColumnWindow {
+  start: number;
+  end: number;
+}
+
+export function resolveColumnWindow(
+  cards: readonly Card[],
+  currentWindow: ColumnWindow | undefined,
+  selectedId: string | null,
+  activeId: string | null,
+): ColumnWindow {
+  if (cards.length === 0) {
+    return { start: 0, end: COLUMN_PAGE_SIZE };
+  }
+  let start = currentWindow?.start ?? 0;
+  let end = currentWindow?.end ?? COLUMN_PAGE_SIZE;
+  if (start >= cards.length) {
+    start = Math.max(0, cards.length - COLUMN_PAGE_SIZE);
+    end = Math.max(end, start + COLUMN_PAGE_SIZE);
+  }
+
+  if (activeId) {
+    const activeIdx = cards.findIndex((card) => card.task_id === activeId);
+    if (activeIdx !== -1 && (activeIdx < start || activeIdx >= end)) {
+      const winEnd = Math.min(cards.length, Math.max(COLUMN_PAGE_SIZE, activeIdx + 1));
+      start = Math.max(0, winEnd - COLUMN_PAGE_SIZE);
+      end = winEnd;
     }
   }
-  return limit;
+
+  if (selectedId) {
+    const selIdx = cards.findIndex((card) => card.task_id === selectedId);
+    if (selIdx !== -1) {
+      if (selIdx >= end) {
+        const extra = Math.ceil((selIdx + 1 - end) / COLUMN_PAGE_SIZE) * COLUMN_PAGE_SIZE;
+        end += extra;
+      } else if (selIdx < start) {
+        if (start - selIdx <= COLUMN_PAGE_SIZE) {
+          start = Math.max(0, start - COLUMN_PAGE_SIZE);
+        } else {
+          const blockStart = Math.floor(selIdx / COLUMN_PAGE_SIZE) * COLUMN_PAGE_SIZE;
+          start = blockStart;
+          end = blockStart + COLUMN_PAGE_SIZE;
+        }
+      }
+    }
+  }
+
+  return { start, end };
 }
 
 function visibleColumns(data: BoardResponse): { state: string; cards: Card[] }[] {

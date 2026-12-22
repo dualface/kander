@@ -4,29 +4,40 @@ import { useI18n } from "../i18n";
 import type { BoardResponse, Card } from "../types";
 import { Button, FilterChip } from "../ui";
 import { AttentionList, type AttentionItem } from "./AttentionList";
-import { COLUMN_PAGE_SIZE, cardsByState, displayedColumnStates, requiredColumnLimit } from "./boardModel";
+import {
+  COLUMN_PAGE_SIZE,
+  cardsByState,
+  displayedColumnStates,
+  resolveColumnWindow,
+  type ColumnWindow,
+} from "./boardModel";
 import type { CardStatusInfo } from "./cardStatus";
 import { CardTile } from "./CardTile";
 
 interface ColumnProps {
   state: string;
   cards: Card[];
-  limit: number;
+  window: ColumnWindow;
   statuses: ReadonlyMap<string, CardStatusInfo>;
   now: Date;
   activeId: string | null;
   selectedId: string | null;
   onSelect: (id: string) => void;
-  onShowMore: (state: string, nextLimit: number) => void;
+  onShowEarlier: (state: string, nextStart: number) => void;
+  onShowMore: (state: string, nextEnd: number) => void;
 }
 
-function Column({ state, cards, limit, statuses, now, activeId, selectedId, onSelect, onShowMore }: ColumnProps) {
+function Column({ state, cards, window: colWindow, statuses, now, activeId, selectedId, onSelect, onShowEarlier, onShowMore }: ColumnProps) {
   const { t } = useI18n();
   const headingId = useId();
   const isEmpty = cards.length === 0;
-  const visible = isEmpty ? [] : cards.slice(0, limit);
-  const remaining = cards.length - visible.length;
-  const step = Math.min(COLUMN_PAGE_SIZE, remaining);
+  const start = isEmpty ? 0 : Math.min(colWindow.start, cards.length);
+  const end = isEmpty ? 0 : Math.min(colWindow.end, cards.length);
+  const visible = isEmpty ? [] : cards.slice(start, end);
+  const earlier = start;
+  const remaining = cards.length - end;
+  const earlierStep = Math.min(COLUMN_PAGE_SIZE, earlier);
+  const moreStep = Math.min(COLUMN_PAGE_SIZE, remaining);
 
   return (
     <section
@@ -46,6 +57,18 @@ function Column({ state, cards, limit, statuses, now, activeId, selectedId, onSe
           </div>
         ) : (
           <>
+            {earlier > 0 && (
+              <div className="column-earlier-wrap">
+                <Button
+                  variant="secondary"
+                  fullWidth
+                  className="column-more"
+                  onClick={() => onShowEarlier(state, Math.max(0, start - COLUMN_PAGE_SIZE))}
+                >
+                  {t("web.col_show_earlier", earlierStep)}
+                </Button>
+              </div>
+            )}
             <ul className="card-list">
               {visible.map((card) => (
                 <CardTile
@@ -65,9 +88,9 @@ function Column({ state, cards, limit, statuses, now, activeId, selectedId, onSe
                   variant="secondary"
                   fullWidth
                   className="column-more"
-                  onClick={() => onShowMore(state, limit + COLUMN_PAGE_SIZE)}
+                  onClick={() => onShowMore(state, end + COLUMN_PAGE_SIZE)}
                 >
-                  {t("web.col_show_more", step)}
+                  {t("web.col_show_more", moreStep)}
                 </Button>
               </div>
             )}
@@ -156,10 +179,10 @@ export function Board({
 }: BoardProps) {
   const { t } = useI18n();
   const boardRef = useRef<HTMLDivElement>(null);
-  const [limits, setLimits] = useState<Record<string, number>>({});
+  const [windows, setWindows] = useState<Record<string, ColumnWindow>>({});
 
   useEffect(() => {
-    setLimits({});
+    setWindows({});
   }, [data.project, query]);
 
   const grouped = useMemo(() => cardsByState(data.tasks), [data.tasks]);
@@ -170,31 +193,35 @@ export function Board({
   );
   const renderedColumnsKey = renderedColumns.join(",");
 
-  const effectiveLimits = useMemo(() => {
-    const next: Record<string, number> = {};
+  const effectiveWindows = useMemo(() => {
+    const next: Record<string, ColumnWindow> = {};
     for (const state of allColumns) {
       const cards = grouped.get(state) ?? [];
-      const base = limits[state] ?? COLUMN_PAGE_SIZE;
-      next[state] = requiredColumnLimit(cards, base, [selectedId]);
+      next[state] = resolveColumnWindow(cards, windows[state], selectedId, activeId);
     }
     return next;
-  }, [allColumns, grouped, limits, selectedId]);
+  }, [allColumns, grouped, windows, selectedId, activeId]);
 
   useEffect(() => {
-    setLimits((previous) => {
+    setWindows((previous) => {
       let changed = false;
-      const merged: Record<string, number> = { ...previous };
+      const merged: Record<string, ColumnWindow> = { ...previous };
       for (const state of allColumns) {
-        const eff = effectiveLimits[state] ?? COLUMN_PAGE_SIZE;
-        const prev = previous[state] ?? COLUMN_PAGE_SIZE;
-        if (eff > prev) {
+        const eff = effectiveWindows[state] ?? { start: 0, end: COLUMN_PAGE_SIZE };
+        const prev = previous[state];
+        if (!prev) {
+          if (eff.start !== 0 || eff.end !== COLUMN_PAGE_SIZE) {
+            merged[state] = eff;
+            changed = true;
+          }
+        } else if (eff.start !== prev.start || eff.end !== prev.end) {
           merged[state] = eff;
           changed = true;
         }
       }
       return changed ? merged : previous;
     });
-  }, [allColumns, effectiveLimits]);
+  }, [allColumns, effectiveWindows]);
 
   const focusTargetId = selectedId ?? activeId;
   const lastScrolledRef = useRef<{ id: string; colKey: string } | null>(null);
@@ -220,8 +247,18 @@ export function Board({
     }
   }, [focusTargetId, renderedColumnsKey]);
 
-  const handleShowMore = (state: string, nextLimit: number) => {
-    setLimits((previous) => ({ ...previous, [state]: nextLimit }));
+  const handleShowEarlier = (state: string, nextStart: number) => {
+    setWindows((previous) => {
+      const current = effectiveWindows[state] ?? { start: 0, end: COLUMN_PAGE_SIZE };
+      return { ...previous, [state]: { start: nextStart, end: current.end } };
+    });
+  };
+
+  const handleShowMore = (state: string, nextEnd: number) => {
+    setWindows((previous) => {
+      const current = effectiveWindows[state] ?? { start: 0, end: COLUMN_PAGE_SIZE };
+      return { ...previous, [state]: { start: current.start, end: nextEnd } };
+    });
   };
 
   return (
@@ -266,12 +303,13 @@ export function Board({
             key={state}
             state={state}
             cards={grouped.get(state) ?? []}
-            limit={effectiveLimits[state] ?? COLUMN_PAGE_SIZE}
+            window={effectiveWindows[state] ?? { start: 0, end: COLUMN_PAGE_SIZE }}
             statuses={statuses}
             now={now}
             activeId={activeId}
             selectedId={selectedId}
             onSelect={onSelect}
+            onShowEarlier={handleShowEarlier}
             onShowMore={handleShowMore}
           />
         ))}
