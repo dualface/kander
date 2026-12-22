@@ -99,7 +99,9 @@ type savedIntegrationOperation struct {
 
 func NewDeliverCommand() *cobra.Command {
 	var decision string
-	c := command.RequireProject(&cobra.Command{
+	var viaCommit string
+	var c *cobra.Command
+	c = command.RequireProject(&cobra.Command{
 		Use:  "deliver <task-id>",
 		Args: command.Args(1, 1),
 		PreRunE: func(_ *cobra.Command, _ []string) error {
@@ -107,17 +109,24 @@ func NewDeliverCommand() *cobra.Command {
 			if decision == "" {
 				return command.Usage("deliver.decision_required")
 			}
+			if c.Flags().Changed("via-commit") {
+				viaCommit = strings.TrimSpace(viaCommit)
+				if viaCommit == "" {
+					return command.Usage("deliver.via_commit_required")
+				}
+			}
 			return nil
 		},
 		RunE: func(_ *cobra.Command, args []string) error {
-			return command.Exit(runDeliverCommand(args[0], decision))
+			return command.Exit(runDeliverCommand(args[0], decision, viaCommit))
 		},
 	})
 	command.Once(c.Flags(), &decision, "decision", "")
+	command.Once(c.Flags(), &viaCommit, "via-commit", "")
 	return c
 }
 
-func runDeliverCommand(rawTaskID, decision string) int {
+func runDeliverCommand(rawTaskID, decision, viaCommit string) int {
 	cfg, err := config.Load(false)
 	if err != nil {
 		return fail(err)
@@ -140,7 +149,7 @@ func runDeliverCommand(rawTaskID, decision string) int {
 	defer finishOperation()
 	session.WorkerStarter = startRemoteWorker
 
-	result, err := executeDeliver(ctx, session, cfg, cwd, taskID, decision)
+	result, err := executeDeliverWithVia(ctx, session, cfg, cwd, taskID, decision, viaCommit)
 	if err != nil {
 		return fail(err)
 	}
@@ -149,6 +158,10 @@ func runDeliverCommand(rawTaskID, decision string) int {
 
 func executeDeliver(ctx context.Context, session *remote.Session, cfg *config.Config, cwd, taskID, decision string) (deliverResult, error) {
 	return executeDelivery(ctx, session, cfg, cwd, taskID, decision, "", "")
+}
+
+func executeDeliverWithVia(ctx context.Context, session *remote.Session, cfg *config.Config, cwd, taskID, decision, via string) (deliverResult, error) {
+	return executeDelivery(ctx, session, cfg, cwd, taskID, decision, "", via)
 }
 
 func DeliverShared(ctx context.Context, host *remote.SharedHost, cfg *config.Config, execution remote.SharedExecution, decision, via string, verify remote.VerifyCandidate) (api.Integration, error) {
@@ -236,8 +249,16 @@ func executeDelivery(ctx context.Context, session *remote.Session, cfg *config.C
 
 	operationID := deliverOperationID(task.TaskID, task.Claim.Generation, commit)
 	if via != "" {
-		if !api.CommitSHA(via) || head == "" {
-			return result, deliverError("board.handoff_evidence", taskID)
+		if head != "" {
+			if !api.CommitSHA(via) {
+				return result, deliverError("board.handoff_evidence", taskID)
+			}
+		} else {
+			resolvedVia, err := resolveDeliverViaCommit(ctx, gitDir, task.TaskID, via)
+			if err != nil {
+				return result, err
+			}
+			via = resolvedVia
 		}
 		operationID = deliverOperationID(task.TaskID, task.Claim.Generation, commit+"-"+via)
 	}
@@ -270,9 +291,15 @@ func executeDelivery(ctx context.Context, session *remote.Session, cfg *config.C
 		result.Steps.CheckDelivery = deliverStepPerformed
 		result.DeliveryCheck = &deliverCheckSummary{Status: check.StatusPass, BaseCommit: baseCommit}
 
-		if !intDone && via == "" {
-			if err := session.PreflightDeliverIntegration(ctx, gitDir, task.TaskID, targetRef, commit); err != nil {
-				return result, wrapDeliverIntegrationError(err, task.TaskID, commit, decision, operationID, true)
+		if !intDone {
+			if via == "" {
+				if err := session.PreflightDeliverIntegration(ctx, gitDir, task.TaskID, targetRef, commit); err != nil {
+					return result, wrapDeliverIntegrationError(err, task.TaskID, target, decision, via, operationID, localBound)
+				}
+			} else if head == "" {
+				if err := session.PreflightDeliverVia(ctx, gitDir, task.TaskID, targetRef, commit, via); err != nil {
+					return result, wrapDeliverIntegrationError(err, task.TaskID, target, decision, via, operationID, localBound)
+				}
 			}
 		}
 
@@ -290,6 +317,11 @@ func executeDelivery(ctx context.Context, session *remote.Session, cfg *config.C
 		integration = existingIntegration
 		result.Steps.Integrate = deliverStepAlreadyDone
 	} else {
+		if step3Done && head == "" && via != "" {
+			if err := session.PreflightDeliverVia(ctx, gitDir, task.TaskID, targetRef, commit, via); err != nil {
+				return result, wrapDeliverIntegrationError(err, task.TaskID, target, decision, via, operationID, localBound)
+			}
+		}
 		if session.WorkerStarter == nil {
 			session.WorkerStarter = startRemoteWorker
 		}
@@ -303,7 +335,7 @@ func executeDelivery(ctx context.Context, session *remote.Session, cfg *config.C
 			ViaCommit:   via,
 		})
 		if err != nil {
-			return result, wrapDeliverIntegrationError(err, task.TaskID, commit, decision, operationID, false)
+			return result, wrapDeliverIntegrationError(err, task.TaskID, target, decision, via, operationID, localBound)
 		}
 		integration = integrated
 		result.Steps.Integrate = deliverStepPerformed
@@ -602,26 +634,30 @@ func runDeliverCheck(ctx context.Context, gitDir, expectedRemote string, localBo
 	}
 }
 
-func wrapDeliverIntegrationError(err error, taskID, commit, decision, operationID string, fromWorking bool) error {
+func wrapDeliverIntegrationError(err error, taskID, target, decision, via, operationID string, localBound bool) error {
 	code, msg := command.Describe(err)
 	decisionArg := formatDeliverDecisionArg(decision)
 	if code == "integration_target_checkout_blocked" {
+		rerunArg := decisionArg
+		if via != "" {
+			rerunArg += " --via-commit " + via
+		}
 		return &command.Failure{
 			Code:    "integration_target_checkout_blocked",
 			Status:  1,
-			Message: t("deliver.checkout_blocked", msg, taskID, decisionArg, operationID),
+			Message: t("deliver.checkout_blocked", msg, taskID, rerunArg, operationID),
 			Err:     err,
 		}
 	}
 	if strings.Contains(msg, "via_commit") {
-		wrappedMsg := t("deliver.integration_manual_via", msg, taskID, decisionArg)
-		if fromWorking {
-			wrappedMsg = t("deliver.integration_manual_via_from_working", msg, taskID, commit, decisionArg)
+		key := "deliver.integration_manual_via"
+		if localBound {
+			key = "deliver.integration_manual_via_local"
 		}
 		return &command.Failure{
 			Code:    code,
 			Status:  1,
-			Message: wrappedMsg,
+			Message: t(key, msg, taskID, decisionArg, target),
 			Err:     err,
 		}
 	}

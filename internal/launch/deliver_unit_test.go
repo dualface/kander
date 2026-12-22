@@ -26,6 +26,7 @@ func TestDeliverCommandDefinitionAndDecisionValidation(t *testing.T) {
 	testassert.Eq(t, cmd.Annotations[command.NeedsProject], "true", "deliver must require project binding")
 	testassert.True(t, cmd.Flags().Lookup("json") == nil, "deliver must not declare local --json")
 	testassert.True(t, cmd.Flags().Lookup("decision") != nil, "deliver must declare --decision")
+	testassert.True(t, cmd.Flags().Lookup("via-commit") != nil, "deliver must declare --via-commit")
 
 	for _, tc := range []struct {
 		name string
@@ -34,6 +35,9 @@ func TestDeliverCommandDefinitionAndDecisionValidation(t *testing.T) {
 		{"missing decision", []string{"20261218-sample-task"}},
 		{"empty decision", []string{"20261218-sample-task", "--decision", ""}},
 		{"whitespace decision", []string{"20261218-sample-task", "--decision", "   \t "}},
+		{"empty via-commit", []string{"20261218-sample-task", "--decision", "ref-1", "--via-commit", ""}},
+		{"whitespace via-commit", []string{"20261218-sample-task", "--decision", "ref-1", "--via-commit", "  \t "}},
+		{"duplicate via-commit", []string{"20261218-sample-task", "--decision", "ref-1", "--via-commit", "abc", "--via-commit", "def"}},
 		{"missing task", []string{"--decision", "ref-1"}},
 		{"extra positional", []string{"20261218-sample-task", "extra", "--decision", "ref-1"}},
 		{"duplicate decision", []string{"20261218-sample-task", "--decision", "ref-1", "--decision", "ref-2"}},
@@ -292,4 +296,32 @@ func TestDeliverResultJSONEncoding(t *testing.T) {
 	testassert.Contains(t, text, `"deleted_remote_branches":[]`)
 	testassert.Contains(t, text, `"kept_remote_branches":[]`)
 	testassert.Contains(t, text, `"remaining":[]`)
+}
+
+func TestWrapDeliverConflictErrorLocales(t *testing.T) {
+	taskID := "20261222-sample-task"
+	wantCmd := "kander deliver " + taskID + " --decision ref-1 --via-commit <merge-commit>"
+	for _, lang := range []string{"en", "cn", "ja"} {
+		t.Run(lang, func(t *testing.T) {
+			t.Setenv(config.EnvLang, lang)
+			config.ApplyLanguageArgument([]string{"--lang", lang})
+			t.Cleanup(func() { config.ApplyLanguageArgument(nil) })
+
+			originErr := wrapDeliverIntegrationError(
+				deliverError("remote.integration_auto_merge_conflict", "1", "shared.txt"),
+				taskID, "v2", "ref-1", "", "deliver-op", false,
+			)
+			testassert.Contains(t, originErr.Error(), wantCmd)
+			testassert.Contains(t, originErr.Error(), "origin/v2")
+			testassert.Contains(t, originErr.Error(), "rules/snippets/git-integrate.md")
+
+			localErr := wrapDeliverIntegrationError(
+				deliverError("remote.local_integration_auto_merge_conflict", "1", "shared.txt"),
+				taskID, "v2", "ref-1", "", "deliver-op", true,
+			)
+			testassert.Contains(t, localErr.Error(), wantCmd)
+			testassert.NotContains(t, localErr.Error(), "origin/v2")
+			testassert.Contains(t, localErr.Error(), "rules/snippets/git-integrate.md")
+		})
+	}
 }

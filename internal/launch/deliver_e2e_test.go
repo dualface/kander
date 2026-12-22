@@ -679,7 +679,7 @@ func TestDeliverConflictAndManualViaCommitRerun(t *testing.T) {
 	testassert.Err(t, err)
 	testassert.Contains(t, err.Error(), "rules/snippets/git-integrate.md")
 	testassert.Contains(t, err.Error(), "via_commit")
-	testassert.Contains(t, err.Error(), "kander move")
+	testassert.Contains(t, err.Error(), "kander deliver "+task.TaskID+" --decision ref-conflict --via-commit <merge-commit>")
 	testassert.Eq(t, len(fakeGitCalls(t, gitLog, "push")), 0, "conflict from working must execute zero git push calls")
 	testassert.Eq(t, deliverTestGit(t, env.bareDir, "for-each-ref"), originRefsBefore, "conflict from working must not push any ref to origin")
 	testassert.Eq(t, len(env.recordedWrites()), 0, "conflict preflight from working must make zero server writes")
