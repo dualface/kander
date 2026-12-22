@@ -11,12 +11,20 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/i18n/langtest"
 	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 func pinEnglish(t *testing.T) {
 	t.Helper()
 	langtest.PreserveSelection(t, config.CLILanguage, config.ApplyLanguageArgument)
 	config.ApplyLanguageArgument([]string{"--lang", "en"})
+}
+
+func pinDefaultConfig(t *testing.T) {
+	t.Helper()
+	home := testkit.IsolatedHome(t)
+	testkit.WriteConfig(t, filepath.Join(home, "config.json"), config.DefaultConfig(), testkit.SetConfigEnv())
+	pinEnglish(t)
 }
 
 func TestOpenRequiresBothRoles(t *testing.T) {
@@ -45,7 +53,7 @@ func TestOpenRequiresBothRoles(t *testing.T) {
 }
 
 func TestAdvanceFileAndReasonAreExclusive(t *testing.T) {
-	pinEnglish(t)
+	pinDefaultConfig(t)
 	code, _, stderr := commandtest.Capture(func() int {
 		return commandtest.Run(NewCommand(), "--task", "20261222-open-roles-task", "--batch-id", "batch", "--advance-file", "/tmp/advance.json",
 			"--advance-reason", "fix", "--card-context", t.TempDir(), strings.Repeat("a", 40), strings.Repeat("b", 40), "PMQA")
@@ -56,7 +64,7 @@ func TestAdvanceFileAndReasonAreExclusive(t *testing.T) {
 }
 
 func TestShortFormsNeedATask(t *testing.T) {
-	pinEnglish(t)
+	pinDefaultConfig(t)
 	code, _, stderr := commandtest.Capture(func() int {
 		return commandtest.Run(NewCommand(), "--card-context", t.TempDir(), strings.Repeat("a", 40), strings.Repeat("b", 40), "PMQA")
 	})

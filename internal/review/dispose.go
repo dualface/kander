@@ -143,14 +143,12 @@ func executeReviewDispose(ctx context.Context, session *remote.Session, runID st
 		}
 		result.Unwritten = result.Unwritten[1:]
 	}
-	if len(result.Written) == 0 {
-		current, err := session.Project.Show(ctx, taskID)
-		if err != nil {
-			return result, disposeStopped(result, err)
-		}
-		if current.Revision != result.CardRevision {
-			return result, disposeStopped(result, command.Coded("board.transaction_conflict", errors.New(config.Text("board.transaction_conflict", taskID))))
-		}
+	current, err := session.Project.Show(ctx, taskID)
+	if err != nil {
+		return result, disposeStopped(result, err)
+	}
+	if current.Revision != result.CardRevision {
+		return result, disposeStopped(result, command.Coded("board.transaction_conflict", errors.New(config.Text("board.transaction_conflict", taskID))))
 	}
 	return result, nil
 }
@@ -184,29 +182,31 @@ func draftDispositions(items []disposeItem, problems []string, run board.ReviewR
 	var records []*board.ReviewDisposition
 	for i, item := range items {
 		at := slices.IndexFunc(findings, func(f board.ReviewFinding) bool { return f.ID == item.FindingID })
-		switch {
-		case at < 0:
+		if at < 0 {
 			problems = append(problems, config.Text("review.dispose_unknown_finding", i, item.FindingID, run.RunID))
 			continue
-		case seen[item.FindingID]:
+		}
+		if seen[item.FindingID] {
 			problems = append(problems, config.Text("review.dispose_duplicate_finding", i, item.FindingID))
-			continue
 		}
 		seen[item.FindingID] = true
 		latest, count := ledger.Latest(item.FindingID, taskID)
-		if count > 0 && reflect.DeepEqual(item, judgmentOf(latest)) {
+		previous := latest.RecordID
+		if ledger.TailUnknown {
+			previous = ""
+		} else if count > 0 && reflect.DeepEqual(item, judgmentOf(latest)) {
 			records = append(records, nil)
 			continue
 		}
 		record := board.ReviewDisposition{
 			SubmittedRevision: revision,
 			RecordID:          remote.DispositionRecordID(run.RunID, item.FindingID, taskID, count+1),
-			PreviousRecordID:  latest.RecordID, RunID: run.RunID, FindingID: item.FindingID, BatchID: run.BatchID, TaskID: taskID,
+			PreviousRecordID:  previous, RunID: run.RunID, FindingID: item.FindingID, BatchID: run.BatchID, TaskID: taskID,
 			Author: author, ReportHash: run.Hashes["report.md"], Original: findings[at].Text,
 			Status: item.Status, Ground: item.Ground, Basis: item.Basis, FixCommit: item.FixCommit,
 			Mechanical: item.Mechanical, Verification: item.Verification, Waiver: item.Waiver,
 		}
-		invalid := board.DispositionDraftProblems(record, run, findings[at], assignment, latest.RecordID)
+		invalid := board.DispositionDraftProblems(record, run, findings[at], assignment, previous)
 		for _, err := range invalid {
 			problems = append(problems, config.Text("review.dispose_invalid_item", i, item.FindingID, err.Error()))
 		}

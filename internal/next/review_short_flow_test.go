@@ -273,11 +273,42 @@ func TestDisposeStopsOnAnotherWriterAndResumes(t *testing.T) {
 	testassert.Contains(t, stderr, "written: PMQA-01")
 	testassert.Contains(t, stderr, "not written: PMQA-02")
 
+	before := flow.revision(t)
 	result := flow.run(t, dispose, "<absolute-dispositions.json>", file)
 	testassert.Eq(t, result["written"].([]any)[0], any("PMQA-02"))
 	testassert.Eq(t, result["skipped"].([]any)[0], any("PMQA-01"))
 	testassert.Eq(t, result["assigned"], any(false))
-	testassert.Eq(t, writes, 3)
+	testassert.Eq(t, flow.revision(t), before+1)
+}
+
+func TestDisposeStopsOnAnotherWriterBeforeASkippedLastItem(t *testing.T) {
+	flow := newShortFlow(t, "short-skip-last")
+	flow.firstReview(t, findingsReport(twoFindings))
+	dispose := pickCommand(t, flow.next(t, "fix-round"), "kander review dispose")
+	first, both := filepath.Join(t.TempDir(), "first.json"), filepath.Join(t.TempDir(), "both.json")
+	testkit.WriteFile(t, first, `[{"finding_id":"PMQA-02","status":"deferred","basis":"wording"}]`)
+	testkit.WriteFile(t, both, `[{"finding_id":"PMQA-01","status":"rejected","ground":"factual","basis":"the line is correct"},{"finding_id":"PMQA-02","status":"deferred","basis":"wording"}]`)
+	flow.run(t, dispose, "<absolute-dispositions.json>", first)
+
+	written := false
+	*flow.before = func(r *http.Request) {
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/disposition") {
+			written = true
+			return
+		}
+		if !written {
+			return
+		}
+		*flow.before = nil
+		task, err := flow.project.Show(t.Context(), flow.taskID)
+		testassert.CheckNoErr(t, err)
+		_, err = flow.project.PutDocument(t.Context(), client.NewKey(), flow.taskID, api.Document{Path: "plan.md", Text: "Another writer.\n", ExpectedRevision: task.Revision}, flow.claim)
+		testassert.CheckNoErr(t, err)
+	}
+	code, _, stderr := runEmitted(t, dispose, "<absolute-dispositions.json>", both)
+	testassert.Eq(t, code, 2, stderr)
+	testassert.Contains(t, stderr, "board.transaction_conflict")
+	testassert.Contains(t, stderr, "written: PMQA-01")
 }
 
 func TestAdvanceReasonRefusesCommitsOfOtherAuthors(t *testing.T) {
@@ -357,9 +388,10 @@ func TestDisposeListsEveryProblemOfOneItem(t *testing.T) {
 	before := flow.revision(t)
 	dispose := pickCommand(t, flow.next(t, "fix-round"), "kander review dispose")
 	for content, wants := range map[string][]string{
-		`[{"finding_id":"PMQA-01","status":12,"basis":"checked","verification":34}]`:                                 {"(PMQA-01): status: must be a string", "(PMQA-01): verification: must be a string"},
-		`[{"finding_id":"PMQA-01","status":"fixed"},7]`:                                                              {"basis is required", "requires fix_commit", "requires verification", "item 1 (): -: must be a JSON object"},
-		`[{"finding_id":"PMQA-02","status":"waived","basis":"x","waiver":{"policy":1,"decision":false,"extra":""}}]`: {"waiver.policy: must be a string", "waiver.decision: must be a string", "waiver.extra: unknown field"},
+		`[{"finding_id":"PMQA-01","status":12,"basis":"checked","verification":34}]`:                                                   {"(PMQA-01): status: must be a string", "(PMQA-01): verification: must be a string"},
+		`[{"finding_id":"PMQA-01","status":"fixed"},7]`:                                                                                {"basis is required", "requires fix_commit", "requires verification", "item 1 (): -: must be a JSON object"},
+		`[{"finding_id":"PMQA-01","status":"rejected","basis":"checked"},{"finding_id":"PMQA-01","status":"fixed","basis":"checked"}]`: {"PMQA-01 is given more than once", "requires fix_commit", "requires verification"},
+		`[{"finding_id":"PMQA-02","status":"waived","basis":"x","waiver":{"policy":1,"decision":false,"extra":""}}]`:                   {"waiver.policy: must be a string", "waiver.decision: must be a string", "waiver.extra: unknown field"},
 	} {
 		file := filepath.Join(t.TempDir(), "dispositions.json")
 		testkit.WriteFile(t, file, content)
@@ -429,10 +461,20 @@ func TestRecordsOfTheJSONCommandsAreNotReportedAsMissing(t *testing.T) {
 		return path
 	}
 	flow.run(t, "kander review assign "+flow.repo+" "+write("assign.json", board.ReviewAssignment{RunID: pmqa, BatchID: run.BatchID, Author: "codex", Basis: "by hand", Items: map[string][]string{"PMQA-01": {flow.taskID}}}))
-	flow.run(t, "kander review disposition "+flow.repo+" "+write("record.json", board.ReviewDisposition{
-		RecordID: "pmqa-01-author", RunID: pmqa, FindingID: "PMQA-01", BatchID: run.BatchID, TaskID: flow.taskID, Author: "codex",
-		ReportHash: run.Hashes["report.md"], Original: "Defect", Status: "rejected", Ground: "factual", Basis: "the line is correct",
-	})+" "+strconv.FormatUint(flow.revision(t), 10))
+	record := func(id, previous, basis string) {
+		flow.run(t, "kander review disposition "+flow.repo+" "+write("record.json", board.ReviewDisposition{
+			RecordID: id, PreviousRecordID: previous, RunID: pmqa, FindingID: "PMQA-01", BatchID: run.BatchID, TaskID: flow.taskID, Author: "codex",
+			ReportHash: run.Hashes["report.md"], Original: "Defect", Status: "rejected", Ground: "factual", Basis: basis,
+		})+" "+strconv.FormatUint(flow.revision(t), 10))
+	}
+	last := func() board.ReviewDisposition {
+		ledger, err := remote.ReadReviewRunLedger(t.Context(), flow.project, flow.taskID, run)
+		testassert.NoErr(t, err)
+		latest, _ := ledger.Latest("PMQA-01", flow.taskID)
+		return latest
+	}
+	record("record", "", "an earlier judgment")
+	record("pmqa-01-author", "record", "the line is correct")
 	security := reviewRole("Security", findingsReport(`{"FINDINGS":[],"NON_BLOCKING":[{"id":"SEC-01","tier":"low","text":"Note","evidence":"app.txt:1"}]}`))
 
 	again := write("pmqa.json", []map[string]string{{"finding_id": "PMQA-01", "status": "rejected", "ground": "factual", "basis": "the line is correct"}})
@@ -447,6 +489,17 @@ func TestRecordsOfTheJSONCommandsAreNotReportedAsMissing(t *testing.T) {
 	testassert.Eq(t, flow.revision(t), before)
 
 	changed := "kander review dispose " + flow.repo + " " + pmqa + " --file " + write("changed.json", []map[string]string{{"finding_id": "PMQA-01", "status": "rejected", "ground": "scope", "basis": "outside this card"}})
+	testassert.Eq(t, flow.run(t, changed)["written"].([]any)[0], any("PMQA-01"))
+	testassert.Eq(t, last().PreviousRecordID, "pmqa-01-author")
+
+	record("pmqa-01-correction", last().RecordID, "a correction")
+	testassert.Eq(t, flow.run(t, changed)["written"].([]any)[0], any("PMQA-01"))
+	testassert.Eq(t, last().PreviousRecordID, "pmqa-01-correction")
+
+	earlier := "kander review dispose " + flow.repo + " " + pmqa + " --file " + write("earlier.json", []map[string]string{{"finding_id": "PMQA-01", "status": "rejected", "ground": "factual", "basis": "an earlier judgment"}})
+	tail := last().RecordID
+	testassert.Eq(t, flow.run(t, earlier)["written"].([]any)[0], any("PMQA-01"))
+	testassert.Eq(t, last().PreviousRecordID, tail)
 	testassert.Eq(t, flow.run(t, changed)["written"].([]any)[0], any("PMQA-01"))
 	flow.run(t, "kander review dispose "+flow.repo+" "+security+" --file "+write("security.json", []map[string]string{{"finding_id": "SEC-01", "status": "deferred", "basis": "note"}}))
 	testassert.Eq(t, flow.run(t, changed)["skipped"].([]any)[0], any("PMQA-01"))

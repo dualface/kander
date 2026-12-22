@@ -1,29 +1,29 @@
 package remote
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/i18n"
 )
 
 const DisposeAssignmentBasis = "single-card batch"
 
-var reviewIDWord = regexp.MustCompile(`[a-z0-9][a-z0-9-]*`)
-
 type ReviewRunLedger struct {
-	Findings   board.ReviewFindings
-	Pending    bool
-	Assignment *board.ReviewAssignment
-	Records    []board.ReviewDisposition
-	Unverified bool
+	Findings    board.ReviewFindings
+	Pending     bool
+	Assignment  *board.ReviewAssignment
+	Records     []board.ReviewDisposition
+	Unverified  bool
+	TailUnknown bool
 }
 
 func (l ReviewRunLedger) Latest(findingID, taskID string) (record board.ReviewDisposition, count int) {
@@ -99,7 +99,7 @@ func readCardRunLedger(ctx context.Context, project ProjectService, taskID strin
 	if err != nil || !assigned {
 		return ledger, err
 	}
-	ledger.Assignment = &assignment
+	ledger.Assignment, ledger.TailUnknown = &assignment, true
 	for _, item := range ledger.Findings.Items() {
 		for position := 1; ; position++ {
 			var record board.ReviewDisposition
@@ -120,24 +120,16 @@ func readCardRunLedger(ctx context.Context, project ProjectService, taskID strin
 }
 
 func RefusedPredecessor(ctx context.Context, project ProjectService, refused board.ReviewDisposition, cause error) (last board.ReviewDisposition, found bool, err error) {
-	_, detail, matched := strings.Cut(cause.Error(), "disposition predecessor CAS conflict")
-	if !matched {
-		return last, false, nil
-	}
-	tried := map[string]bool{refused.PreviousRecordID: true, refused.RecordID: true}
-	for _, id := range reviewIDWord.FindAllString(detail, -1) {
-		if tried[id] {
+	previous := cmp.Or(refused.PreviousRecordID, `""`)
+	for _, language := range []string{"en", "cn", "ja"} {
+		before, after, _ := strings.Cut(i18n.Text(language, "board.refusal_disposition_ref", refused.RunID, refused.FindingID, refused.TaskID, previous, "\x00"), "\x00")
+		_, rest, named := strings.Cut(cause.Error(), before)
+		id, _, ended := strings.Cut(rest, after)
+		if !named || !ended || !board.ValidReviewID(id) {
 			continue
 		}
-		tried[id] = true
-		var record board.ReviewDisposition
-		found, err := readCardJSON(ctx, project, refused.TaskID, "reviews/"+refused.RunID+"/dispositions/"+id+".json", &record)
-		if err != nil {
-			return last, false, err
-		}
-		if found && record.FindingID == refused.FindingID && record.TaskID == refused.TaskID {
-			return record, true, nil
-		}
+		found, err := readCardJSON(ctx, project, refused.TaskID, "reviews/"+refused.RunID+"/dispositions/"+id+".json", &last)
+		return last, found, err
 	}
 	return last, false, nil
 }
