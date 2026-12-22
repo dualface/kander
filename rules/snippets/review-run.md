@@ -16,7 +16,7 @@ Read "Before the First Run" before you run `kander review`; it names the conditi
 
 **Review Base**
 
-- The base of a dedicated task branch is the full mainline branch SHA (`KANDER-GIT-RULES.md` "Branches and Worktrees") most recently used to create it from the mainline branch or rebase it onto the mainline branch. The base of a supervised handoff tail is in `snippets/scheduled-execution.md`. Fixes under the same base do not change it.
+- The base of a dedicated task branch is the full mainline branch SHA (`KANDER-GIT-RULES.md` "Branches and Worktrees") most recently used to create it from the mainline branch or rebase it onto the mainline branch. Fixes under the same base do not change it.
 - The base is frozen once review starts; never chase the mainline branch by rebasing before the loop ends. After a clean integration rebase, the base moves to the new base point; an integration merge commit keeps the reviewed history unchanged. Whether to re-review follows the one-time gate in `snippets/git-integrate.md` "Integration and Cleanup".
 
 **Batch and Evidence**

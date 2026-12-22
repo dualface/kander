@@ -1,7 +1,5 @@
 # Git Workflow Rules
 
-- Check the current working tree before any Git operation, and the main worktree before creating a task worktree. Preserve user changes.
-
 ## Branches and Worktrees
 
 - Use the **local path** without `origin`, on a user local-only request, or for a local-bound project (the prompt says so or `kander config` shows `local`), even with `origin` configured. Skip network Git and remote cleanup everywhere. Otherwise use remote.
@@ -10,10 +8,10 @@
   - `main-develop` (default, also when missing): `develop` is the mainline branch and `main` is stable. `main` advances only from `develop` and only with explicit user confirmation; agents never push `main` automatically.
   - `main-only`: `main` is the mainline branch; no `develop` is used.
 - A card's **integration target** is the mainline branch, or the branch named by its optional header line `- INTEGRATION_TARGET: <branch>`; `main` is never a target in `main-develop` mode. Where a rule names the mainline branch for a card, it means this target; `snippets/git-integrate.md` "Integration Target" lists the cases.
-- The first claim freezes the branch mode in the card's snapshot. Switch `git.branch_mode` only while no card without one is in `working/` or `review/`.
 
 ## Initializing Branches
 
+- The first claim freezes the branch mode in the card's snapshot. Switch `git.branch_mode` only while no card without one is in `working/` or `review/`.
 - On the remote path: fetch first and require `origin/main`. In `main-develop` mode, when only `origin/develop` is missing, create it: from the latest `origin/main` when there is no local `develop`, otherwise from the local `develop` after confirming `origin/main` is its ancestor; then push it normally. If the check fails, stop and report.
 - On the local path: require a local `main`; in `main-develop` mode, if `develop` is missing, create it from `main`.
 - In `main-only` mode, never create `develop`; leave an existing one untouched.
@@ -28,8 +26,8 @@
 
 ## Local Change Protection
 
+- Check the current working tree before any Git operation, and the main worktree before creating a task worktree. Preserve user changes.
 - Exception: for local-bound `integration_target_checkout_blocked`, report and stop; never stash, reset or discard changes. Retry the same operation after the user resolves its obstruction.
-
 - All uncommitted changes are user assets: staged, unstaged, and untracked, related to the task or not. Never use `git restore`, `git checkout --`, `git reset --hard`, `git clean`, or equivalents to discard, overwrite, or delete them.
 - Before an operation that needs a clean tree (rebase, merge, fast-forward, branch switch) in a main worktree with uncommitted changes, first `git stash push --include-untracked` and confirm the stash holds everything. Never mix these changes into task commits.
 - Immediately after the operation, `git stash pop --index`. On conflict, keep both the operation result and the original changes, resolve item by item, and restore the original staging state. Until everything is confirmed restored, never drop the stash, clean files, declare completion, or leave; if lossless restoration is impossible, stop and report.
