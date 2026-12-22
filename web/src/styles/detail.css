@@ -389,6 +389,31 @@
   font-weight: 500;
 }
 
+.detail-handoff-members {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.detail-handoff-member-item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.detail-handoff-member-link {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.35;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
 .chain-report {
   margin: 0;
   overflow: auto;

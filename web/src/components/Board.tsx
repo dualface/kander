@@ -252,44 +252,75 @@ export function Board({
     }
   }, [contextKey, allColumns, effectiveWindows, activeId, activeCardState, pendingActiveId, appliedActive]);
 
-  const focusTargetId = selectedId ?? activeId;
-  const focusTargetState = useMemo(
-    () => (focusTargetId !== null ? (data.tasks.find((card) => card.task_id === focusTargetId)?.state ?? null) : null),
-    [data.tasks, focusTargetId],
+  const selectedCardState = useMemo(
+    () => (selectedId !== null ? (data.tasks.find((card) => card.task_id === selectedId)?.state ?? null) : null),
+    [data.tasks, selectedId],
   );
-  const lastScrolledRef = useRef<{ id: string; colKey: string; contextKey: string; state: string | null } | null>(null);
+  const lastActiveScrolledRef = useRef<{ id: string; colKey: string; contextKey: string; state: string | null } | null>(null);
+  const lastSelectedScrolledRef = useRef<{ id: string; colKey: string; contextKey: string; state: string | null } | null>(null);
+
+  const scrollCardIntoView = (targetId: string): boolean => {
+    if (!boardRef.current) {
+      return false;
+    }
+    for (const element of boardRef.current.querySelectorAll<HTMLElement>("[data-task-id]")) {
+      if (element.dataset.taskId === targetId) {
+        element.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+        return true;
+      }
+    }
+    return false;
+  };
+
   useEffect(() => {
-    if (!focusTargetId) {
-      lastScrolledRef.current = null;
+    if (!activeId) {
+      lastActiveScrolledRef.current = null;
       return;
     }
-    const previous = lastScrolledRef.current;
+    const previous = lastActiveScrolledRef.current;
     if (
       previous &&
-      previous.id === focusTargetId &&
+      previous.id === activeId &&
       previous.colKey === renderedColumnsKey &&
       previous.contextKey === contextKey &&
-      previous.state === focusTargetState
+      previous.state === activeCardState
     ) {
       return;
     }
-    if (!boardRef.current) {
+    if (scrollCardIntoView(activeId)) {
+      lastActiveScrolledRef.current = {
+        id: activeId,
+        colKey: renderedColumnsKey,
+        contextKey,
+        state: activeCardState,
+      };
+    }
+  }, [activeId, renderedColumnsKey, contextKey, activeCardState]);
+
+  useEffect(() => {
+    if (!selectedId) {
+      lastSelectedScrolledRef.current = null;
       return;
     }
-    const links = boardRef.current.querySelectorAll<HTMLElement>("[data-task-id]");
-    for (const element of links) {
-      if (element.dataset.taskId === focusTargetId) {
-        element.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-        lastScrolledRef.current = {
-          id: focusTargetId,
-          colKey: renderedColumnsKey,
-          contextKey,
-          state: focusTargetState,
-        };
-        break;
-      }
+    const previous = lastSelectedScrolledRef.current;
+    if (
+      previous &&
+      previous.id === selectedId &&
+      previous.colKey === renderedColumnsKey &&
+      previous.contextKey === contextKey &&
+      previous.state === selectedCardState
+    ) {
+      return;
     }
-  }, [focusTargetId, renderedColumnsKey, contextKey, focusTargetState]);
+    if (scrollCardIntoView(selectedId)) {
+      lastSelectedScrolledRef.current = {
+        id: selectedId,
+        colKey: renderedColumnsKey,
+        contextKey,
+        state: selectedCardState,
+      };
+    }
+  }, [selectedId, renderedColumnsKey, contextKey, selectedCardState]);
 
   const handleShowEarlier = (state: string, nextStart: number) => {
     setWindowState((previous) => {

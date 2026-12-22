@@ -387,16 +387,17 @@ describe("card detail", () => {
     expect(screen.queryByRole("button", { name: "Load older activity" })).not.toBeInTheDocument();
   });
 
-  it("displays handoff chain links, summary, and collapsible report", async () => {
+  it("displays handoff chain links, ordered members, authorization ID, summary, and collapsible report", async () => {
     const server = defaultServer();
     server.on("GET", `${BASE}/tasks/${ALPHA.task_id}`, {
       body: makeDetail(ALPHA, {
         flow: {
-          role: "stage",
-          previous: BETA.task_id,
-          next: DELTA.task_id,
+          role: "head",
+          members: [ALPHA.task_id, BETA.task_id, DELTA.task_id, ZETA.task_id],
+          next: BETA.task_id,
           tail: ZETA.task_id,
-          summary: "stage 2 of 3",
+          authorization: "sa-chain-001",
+          summary: "stage 2 of 4",
           host: "center5900",
           status: "active",
           action: "kander start status",
@@ -407,18 +408,93 @@ describe("card detail", () => {
     await renderApp(server, `#/task/${ALPHA.task_id}`);
     const panel = await screen.findByRole("complementary", { name: "Task details" });
     const handoff = await within(panel).findByRole("region", { name: "Handoff" });
-    expect(within(handoff).getByText("stage 2 of 3")).toBeInTheDocument();
-    expect(within(handoff).getByText(BETA.task_id)).toBeInTheDocument();
-    expect(within(handoff).getByText(DELTA.task_id)).toBeInTheDocument();
-    expect(within(handoff).getByText(ZETA.task_id)).toBeInTheDocument();
+    expect(within(handoff).getByText("sa-chain-001")).toBeInTheDocument();
+    expect(within(handoff).getByText("stage 2 of 4")).toBeInTheDocument();
+    const membersEl = handoff.querySelector(".detail-handoff-members");
+    expect(membersEl).not.toBeNull();
+    const memberOrder = Array.from(membersEl!.querySelectorAll(".detail-handoff-member-item")).map((el) =>
+      el.textContent?.replace(/^\s*→\s*/, "").trim(),
+    );
+    expect(memberOrder).toEqual([ALPHA.task_id, BETA.task_id, DELTA.task_id, ZETA.task_id]);
 
     const reportToggle = within(panel).getByRole("button", { name: "Handoff report" });
     expect(reportToggle).toHaveAttribute("aria-expanded", "false");
     await userEvent.click(reportToggle);
     expect(within(panel).getByText("Completed stage 1 successfully.")).toBeVisible();
 
-    await userEvent.click(within(handoff).getByRole("button", { name: new RegExp(BETA.task_id) }));
-    expect(window.location.hash).toBe(`#/task/${BETA.task_id}`);
+    await userEvent.click(within(membersEl as HTMLElement).getByRole("button", { name: DELTA.task_id }));
+    expect(window.location.hash).toBe(`#/task/${DELTA.task_id}`);
+  });
+
+  it("wraps Tab and Shift+Tab at the selected tab in medium overlay without escaping to tabindex=-1 tabs (PMQA-001)", async () => {
+    setViewportWidth(900);
+    const server = defaultServer();
+    server.on("GET", `${BASE}/tasks/${BETA.task_id}`, {
+      body: makeDetail(BETA, {
+        available_actions: ["backlog"],
+        documents: [{ path: "spec.md", label: "spec.md" }],
+        decisions: [],
+      }),
+    });
+    await renderApp(server, `#/task/${BETA.task_id}`);
+    const overlay = await screen.findByRole("dialog", { name: "Task details" });
+    const decisionsTab = await within(overlay).findByRole("tab", { name: /Decisions/ });
+    await userEvent.click(decisionsTab);
+    expect(decisionsTab).toHaveAttribute("aria-selected", "true");
+    decisionsTab.focus();
+    expect(decisionsTab).toHaveFocus();
+
+    const moreBtn = within(overlay).getByRole("button", { name: "More actions" });
+    fireEvent.keyDown(decisionsTab, { key: "Tab" });
+    expect(moreBtn).toHaveFocus();
+
+    fireEvent.keyDown(moreBtn, { key: "Tab", shiftKey: true });
+    expect(decisionsTab).toHaveFocus();
+  });
+
+  it("dismisses medium detail overlay and focuses board search on / (PMQA-002)", async () => {
+    setViewportWidth(900);
+    await renderApp(defaultServer(), `#/task/${ALPHA.task_id}`);
+    const overlay = await screen.findByRole("dialog", { name: "Task details" });
+    const closeBtn = within(overlay).getByRole("button", { name: "Close" });
+    closeBtn.focus();
+
+    fireEvent.keyDown(closeBtn, { key: "/" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Task details" })).not.toBeInTheDocument());
+    const searchInput = screen.getByRole("searchbox", { name: "Search tasks" });
+    await waitFor(() => expect(searchInput).toHaveFocus());
+    await userEvent.type(searchInput, "beta");
+    expect(searchInput).toHaveValue("beta");
+  });
+
+  it("scrolls the routed card into view when navigating back from another selected card (PMQA-003)", async () => {
+    setViewportWidth(1440);
+    const scrolledIds: string[] = [];
+    const origScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function () {
+      const id = (this as HTMLElement).dataset?.taskId;
+      if (id) {
+        scrolledIds.push(id);
+      }
+    };
+    try {
+      await renderApp(defaultServer());
+      await userEvent.click(screen.getByRole("link", { name: /Zeta finished/ }));
+      await screen.findByRole("heading", { level: 2, name: ZETA.title });
+
+      await userEvent.click(screen.getByRole("link", { name: /Alpha backlog item/ }));
+      await screen.findByRole("heading", { level: 2, name: ALPHA.title });
+
+      scrolledIds.length = 0;
+      act(() => {
+        window.location.hash = `#/task/${ZETA.task_id}`;
+        window.dispatchEvent(new HashChangeEvent("hashchange"));
+      });
+      await screen.findByRole("heading", { level: 2, name: ZETA.title });
+      await waitFor(() => expect(scrolledIds).toContain(ZETA.task_id));
+    } finally {
+      Element.prototype.scrollIntoView = origScrollIntoView;
+    }
   });
 
   it("shows error with retry and never displays previous task content while switching", async () => {

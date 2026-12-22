@@ -504,6 +504,8 @@
   "web.detail_handoff_next": "下一张卡",
   "web.detail_handoff_tail": "尾卡",
   "web.detail_handoff_members": "成员",
+  "web.detail_handoff_auth": "启动授权",
+  "web.detail_handoff_summary": "完成摘要",
   "web.detail_handoff_reason": "原因",
   "web.detail_handoff_report_cmd": "报告命令",
   "web.flow_role_standalone": "独立任务",

@@ -43,6 +43,7 @@ function hasHandoffDetails(detail: TaskDetail): boolean {
   }
   return Boolean(
     (f.role && f.role !== "standalone") ||
+      (f.members && f.members.length > 0) ||
       f.previous ||
       f.next ||
       f.tail ||
@@ -117,7 +118,38 @@ function HandoffSection({
             onClick={() => onOpenTask(flow.tail!)}
           />
         )}
-        {flow?.summary && <ListRow title={t("web.detail_handoff_members")} subtitle={flow.summary} />}
+        {flow?.members && flow.members.length > 0 && (
+          <ListRow
+            title={t("web.detail_handoff_members")}
+            subtitle={
+              <span className="detail-handoff-members">
+                {flow.members.map((memberId, index) => (
+                  <span key={memberId} className="detail-handoff-member-item">
+                    {index > 0 && <span aria-hidden="true"> → </span>}
+                    {memberId === taskId ? (
+                      <strong className="detail-mono-value">{memberId}</strong>
+                    ) : (
+                      <button
+                        type="button"
+                        className="detail-handoff-member-link"
+                        onClick={() => onOpenTask(memberId)}
+                      >
+                        {memberId}
+                      </button>
+                    )}
+                  </span>
+                ))}
+              </span>
+            }
+          />
+        )}
+        {flow?.authorization && (
+          <ListRow
+            title={t("web.detail_handoff_auth")}
+            value={<code className="detail-mono-value">{flow.authorization}</code>}
+          />
+        )}
+        {flow?.summary && <ListRow title={t("web.detail_handoff_summary")} subtitle={flow.summary} />}
         {statusSummary !== "" && <ListRow title={t("web.flow")} subtitle={statusSummary} />}
         {flow?.reason && (
           <ListRow

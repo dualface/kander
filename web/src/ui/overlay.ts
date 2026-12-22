@@ -37,7 +37,9 @@ export function isComposingKey(event: KeyboardEvent | ReactKeyboardEvent): boole
 
 export function focusables(root: HTMLElement): HTMLElement[] {
   return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
-    (element) => !element.hasAttribute("hidden") && element.getAttribute("aria-hidden") !== "true",
+    (element) =>
+      element.getAttribute("tabindex") !== "-1" &&
+      element.closest('[hidden], [inert], [aria-hidden="true"]') === null,
   );
 }
 

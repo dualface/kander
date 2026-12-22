@@ -35,6 +35,7 @@ interface TaskDetailPanelProps {
   onCopyTaskId: (taskId: string) => void;
   onCopyCommand: (command: string) => void;
   onOpenTask: (taskId: string) => void;
+  onFocusSearch: () => void;
   onRetry: () => void;
   onClose: () => void;
 }
@@ -65,6 +66,8 @@ export function TaskDetailPanel(props: TaskDetailPanelProps) {
   const overlayIdRef = useRef<symbol>(Symbol("task-detail-overlay"));
   const onCloseRef = useRef(props.onClose);
   onCloseRef.current = props.onClose;
+  const onFocusSearchRef = useRef(props.onFocusSearch);
+  onFocusSearchRef.current = props.onFocusSearch;
 
   const [localMenuTick, setLocalMenuTick] = useState(0);
   const [jsonDocOpen, setJsonDocOpen] = useState(false);
@@ -124,6 +127,19 @@ export function TaskDetailPanel(props: TaskDetailPanelProps) {
       ) {
         event.preventDefault();
         setLocalMenuTick((value) => value + 1);
+        return;
+      }
+      if (
+        event.key === "/" &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey &&
+        !event.shiftKey &&
+        !isEditableElement(event.target)
+      ) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        onFocusSearchRef.current();
       }
     };
 

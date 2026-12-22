@@ -532,6 +532,19 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
     copyTaskId(targetId);
   };
 
+  const focusBoardSearch = useCallback(() => {
+    if (view !== "board") {
+      requestNavigation("board", undefined, true);
+      return;
+    }
+    if ((layoutTier === "narrow" || layoutTier === "medium") && taskId !== null) {
+      closeTaskRoute();
+      setPendingSearchFocus(true);
+      return;
+    }
+    searchInputRef.current?.focus();
+  }, [view, layoutTier, taskId, requestNavigation]);
+
   useShortcuts({
     hasOpenModal: shortcutsOpen || dialog !== null || pendingLeave !== null || (sidebarCollapsed && drawerOpen),
     onBoard: view === "board",
@@ -565,18 +578,7 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
         navigateTask(targetId);
       }
     },
-    onFocusSearch: () => {
-      if (view !== "board") {
-        requestNavigation("board", undefined, true);
-        return;
-      }
-      if (layoutTier === "narrow" && taskId !== null) {
-        closeTaskRoute();
-        setPendingSearchFocus(true);
-        return;
-      }
-      searchInputRef.current?.focus();
-    },
+    onFocusSearch: focusBoardSearch,
     onOpenActions: () => {
       const targetId = visibleSelectedCardId ?? taskId;
       if (!targetId) {
@@ -896,7 +898,7 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
                   error={detail.error} tick={tick} now={boardNow} layoutTier={layoutTier} capabilities={capabilities}
                   busyAction={busyAction} readOnly={isReadOnly} openMenuRequest={openMenuRequest} onAction={onAction}
                   onCopyTaskId={copyTaskId} onCopyCommand={copyCommand} onOpenTask={handleViewAttentionCard}
-                  onRetry={() => setTick((value) => value + 1)} onClose={closeTaskRoute}
+                  onFocusSearch={focusBoardSearch} onRetry={() => setTick((value) => value + 1)} onClose={closeTaskRoute}
                 />
               )}
             </div>
