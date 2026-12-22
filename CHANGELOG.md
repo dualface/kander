@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Performance — Shortened per-project lock holds in `kander server` so lease renewals, claims, and reads stay fast on large boards with active scheduled starts. `POST /snapshot` and `GET /tasks` now hold the project mutex only long enough to capture the event cursor and pin a SQLite WAL read snapshot (with an expanded reader pool and bounded pinned-read slots), then run the full scan outside the lock against that single committed state. Scheduled-start refreshes reuse a single cached dependency/handoff graph per pass and evaluate unchanged schedules in an unlocked read-only transaction before taking the project lock and write transaction only when a state transition is needed.
 - Check — `kander check` reads review closures and dispositions that hold the `authorization` object of retired task groups again, instead of failing with `unknown field "authorization"`. Stored evidence is not rewritten, and new dispositions with that object are still refused. A review plan target that differs from its batch target is now a warning when the checked card and every card of the batch are in `done`, `archived` or `trash`. Warnings are listed in full, on stderr or as `check_warning` notices with `--json`, and do not change the exit code. The same mismatch with an active card, and every other problem, still exits 1. A client older than the server shows only the number of warnings.
 
 ## v2.0.0-beta.31 — 2026-12-22

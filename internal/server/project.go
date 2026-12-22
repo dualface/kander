@@ -22,7 +22,8 @@ import (
 )
 
 type project struct {
-	schedulesIdle                                   atomic.Bool
+	scheduleState                                   atomic.Uint64
+	pinnedSlots                                     chan struct{}
 	mu                                              sync.Mutex
 	maintenance                                     sync.Mutex
 	server                                          *Server
@@ -379,6 +380,8 @@ func (p *project) move(scope receiptScope, id string, req api.Move, h holder) ou
 	if err := p.lockBoard(); err != nil {
 		return outcome{err: err}
 	}
+	shouldRefresh := false
+	defer p.refreshSchedulesIf(&shouldRefresh)
 	defer p.unlockBoard()
 	run := func() outcome {
 		var updated api.Task
@@ -448,7 +451,7 @@ func (p *project) move(scope receiptScope, id string, req api.Move, h holder) ou
 			return outcome{err: err}
 		}
 		p.orderPublished(orders)
-		p.refreshSchedulesLocked()
+		shouldRefresh = true
 		return outcome{status: http.StatusOK, body: updated}
 	}
 	applied := func() (outcome, bool) {

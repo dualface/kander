@@ -112,10 +112,6 @@ func taskDependencies(entry Entry, board Board, texts map[string]string, members
 }
 
 func ValidateTaskDependencyGraph(board Board, taskID string, documents map[string]string) (TaskDependencies, error) {
-	entry, ok := board.Entries[taskID]
-	if !ok {
-		return TaskDependencies{}, kanbanError("board.task_does_not_exist", taskID)
-	}
 	texts := documents
 	if texts == nil {
 		texts = map[string]string{}
@@ -127,7 +123,31 @@ func ValidateTaskDependencyGraph(board Board, taskID string, documents map[strin
 			texts[id] = text
 		}
 	}
-	rootDeps, err := TaskDependenciesOf(entry, board, texts)
+	return validateTaskDependencyGraphWith(board, taskID, cachedRawDependencies(board, texts))
+}
+
+func cachedRawDependencies(board Board, texts map[string]string) dependencyLookup {
+	type result struct {
+		deps TaskDependencies
+		err  error
+	}
+	cache := make(map[string]result)
+	membership := dependencyMembership(board, texts)
+	return func(id string) (TaskDependencies, error) {
+		if r, ok := cache[id]; ok {
+			return r.deps, r.err
+		}
+		deps, err := taskDependencies(board.Entries[id], board, texts, membership)
+		cache[id] = result{deps, err}
+		return deps, err
+	}
+}
+
+func validateTaskDependencyGraphWith(board Board, taskID string, resolve dependencyLookup) (TaskDependencies, error) {
+	if _, ok := board.Entries[taskID]; !ok {
+		return TaskDependencies{}, kanbanError("board.task_does_not_exist", taskID)
+	}
+	rootDeps, err := resolve(taskID)
 	if err != nil {
 		return TaskDependencies{}, err
 	}
@@ -153,7 +173,7 @@ func ValidateTaskDependencyGraph(board Board, taskID string, documents map[strin
 			deps = rootDeps
 		} else {
 			var err error
-			deps, err = TaskDependenciesOf(board.Entries[currentID], board, texts)
+			deps, err = resolve(currentID)
 			if err != nil {
 				return err
 			}

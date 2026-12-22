@@ -521,7 +521,7 @@ func (s *Server) openProject(info api.Project, bindingRevision uint64, persisted
 		return nil, err
 	}
 	info.BoardPath = projectBoardPath(s.data, info.Name)
-	p := &project{server: s, info: info, root: root, dbPath: info.BoardPath, bindingRevision: bindingRevision, releaseRemarks: s.routeBoardRemarks(info.BoardPath)}
+	p := &project{server: s, info: info, root: root, dbPath: info.BoardPath, bindingRevision: bindingRevision, releaseRemarks: s.routeBoardRemarks(info.BoardPath), pinnedSlots: make(chan struct{}, pinnedReaderSlots)}
 	p.committedBindingRev.Store(bindingRevision)
 	p.committedBound.Store(persisted && info.Remote != "")
 	if persisted {
