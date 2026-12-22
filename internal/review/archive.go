@@ -24,6 +24,8 @@ type archiveOptions struct {
 	runID, batchID, previousID, requirementsFile, advanceFile string
 	decisions                                                 map[string]string
 	authorizeOnly                                             bool
+	cardContext                                               bool
+	advanceReason                                             string
 }
 
 type reviewAuthorizer interface {
@@ -48,6 +50,8 @@ type archiveFlags struct {
 	task                                                      string
 	runID, batchID, previousID, requirementsFile, advanceFile string
 	decisions                                                 []string
+	cardContext                                               bool
+	advanceReason                                             string
 }
 
 func (f *archiveFlags) register(c *cobra.Command) {
@@ -57,6 +61,8 @@ func (f *archiveFlags) register(c *cobra.Command) {
 	command.OnceNonEmpty(c.Flags(), &f.previousID, "previous-run-id", "")
 	command.OnceNonEmpty(c.Flags(), &f.requirementsFile, "requirements-file", "")
 	command.OnceNonEmpty(c.Flags(), &f.advanceFile, "advance-file", "")
+	command.OnceNonEmpty(c.Flags(), &f.advanceReason, "advance-reason", "")
+	c.Flags().BoolVar(&f.cardContext, "card-context", false, "")
 	c.Flags().StringArrayVar(&f.decisions, "requirement-decision", nil, "")
 }
 
@@ -81,7 +87,10 @@ func requirementDecisions(values []string) (map[string]string, error) {
 }
 
 func (f archiveFlags) options(c *cobra.Command) (archiveOptions, error) {
-	options := archiveOptions{runID: f.runID, batchID: f.batchID, previousID: f.previousID, requirementsFile: f.requirementsFile, advanceFile: f.advanceFile}
+	options := archiveOptions{runID: f.runID, batchID: f.batchID, previousID: f.previousID, requirementsFile: f.requirementsFile, advanceFile: f.advanceFile, cardContext: f.cardContext, advanceReason: strings.TrimSpace(f.advanceReason)}
+	if err := command.Exclusive(c, "advance-file", "advance-reason"); err != nil {
+		return options, err
+	}
 	decisions, err := requirementDecisions(f.decisions)
 	if err != nil {
 		return options, err
@@ -91,7 +100,7 @@ func (f archiveFlags) options(c *cobra.Command) (archiveOptions, error) {
 		return options, command.Usage("review.requirement_decision_needs_requirements")
 	}
 	if f.task == "" {
-		for _, name := range []string{"run-id", "batch-id", "previous-run-id", "requirements-file", "advance-file", "requirement-decision"} {
+		for _, name := range []string{"run-id", "batch-id", "previous-run-id", "requirements-file", "advance-file", "advance-reason", "card-context", "requirement-decision"} {
 			if c.Flags().Changed(name) {
 				return options, command.UsageText(archiveError("--task required").Error())
 			}
@@ -139,6 +148,15 @@ func archiveInvocation(ctx *reviewContext, options archiveOptions, arguments []s
 		}
 	}
 	var advance *board.ReviewAdvance
+	if options.advanceReason != "" {
+		var err error
+		if advance, err = deriveReviewAdvance(*ctx, store, options); err != nil {
+			return false, err
+		}
+		if err := validateReviewAdvance(*ctx, *advance, options.tasks); err != nil {
+			return false, err
+		}
+	}
 	if options.advanceFile != "" {
 		advance = &board.ReviewAdvance{}
 		if err := readArchiveJSON(options.advanceFile, advance); err != nil {

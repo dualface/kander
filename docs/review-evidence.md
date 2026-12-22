@@ -9,12 +9,17 @@ kander review [agent] [--task <id>]
   [--previous-run-id <id>]
   [--requirements-file <absolute-json-path>]
   [--requirement-decision <ROLE>=<decision-id>]...
-  [--advance-file <absolute-json-path>]
+  [--advance-file <absolute-json-path> | --advance-reason <text>]
+  [--card-context]
   <CWD> <base> <commit> <role> <task-goal|absolute-spec-path>
   [review-context] [reviewed-commit]
 ```
 
 `kander review --schema` prints the JSON input schemas for `--requirements-file` and `--advance-file` without requiring a project binding. Both `--requirements-file` and `--advance-file` accept `-` to read bounded JSON from `stdin` (at most one `-` per invocation; `<task-goal|absolute-spec-path>` never treats `-` as `stdin`). All options come before the CWD. Repeated task IDs are normalized, sorted, and deduplicated; `--requirement-decision` may be repeated once per role; no other option may be repeated. run/batch IDs are 1–64 lowercase ASCII letters, digits, or hyphens, with the first character restricted to a letter or digit. The run ID may be omitted; it is then generated randomly and printed to stderr. The batch ID is supplied by the caller. Timestamps carry no identity and no causal ordering.
+
+With `--card-context` the task context argument is left out. The client passes the current card body while the batch has no frozen context, and afterwards the context the batch froze: the card body when it still matches the frozen hash, otherwise the `task-context.md` of a published run of the batch. When no published run holds it, the command refuses and asks for the file.
+
+When the reviewer ends successfully, its own stderr is not printed. A task-bound run prints the `kander show --document reviews/<run-id>/error.log <task-id>` command, an unbound run the last 10 lines. The output of a failed or timed-out reviewer is printed in full. The archived `error.log` is complete in every case.
 
 Both creating the intent and publishing to a not-yet-published card require a directory card in working/review. Supply a single `--task <id>`. The final executor of a shared checkout reviews the whole range under the final task ID.
 
@@ -22,7 +27,7 @@ A refusal over an expected value keeps its label as the start of the message and
 
 ## Batches and Predecessors
 
-The requirements file for a new batch must list exactly `PMQA` and `Security`. Each value is required or N/A with a reason:
+The first run of a batch that a plan already names takes the requirements from the plan, and `--requirements-file` may be left out. The requirements file for a new batch must list exactly `PMQA` and `Security`. Each value is required or N/A with a reason:
 
 ```json
 {
@@ -37,7 +42,7 @@ New review runs cover the one task named by their plan and batch. A run cannot c
 
 The task context of a later run must equal the frozen one. The error names the published snapshot, or the run's `inputs/task-context.md` in the control directory before publication. A replay with changed inputs conflicts, and the error names both ways out: restore the inputs, or use a new run ID.
 
-Fixes do not open a new batch. Advancing the target requires an advance file (the board decides the advance through the generated plan kernel; see [Formal verification](formal-verification.md)):
+Fixes do not open a new batch. Advancing the target requires an advance file, or `--advance-reason` for a single-card batch whose range holds only its own commits (the board decides the advance through the generated plan kernel; see [Formal verification](formal-verification.md)):
 
 ```json
 {

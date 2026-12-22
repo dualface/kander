@@ -2,7 +2,7 @@
 
 ## Main Agent Verification Duty
 
-Before the first fix round of a session, read `KANDER-REVIEW-RULES.md` "Goals and Boundaries", "Preconditions and Execution", "Conclusions and Failure Handling", and "Unresolved Items Summary". When review reports findings, verify each as described below. Keep the card in `working/` during the fixes. Record dispositions for each finding and advisory item under the card’s current execution.
+Before the first fix round of a session, read `KANDER-REVIEW-RULES.md` "Goals and Boundaries", "Preconditions and Execution", "Conclusions and Failure Handling", and "Unresolved Items Summary". When review reports findings, verify each as described below. Keep the card in `working/` during the fixes. Record a disposition for each finding and advisory item with `kander review dispose <CWD> <run-id> --file <JSON>`; for a `fixed` finding, commit the fix first.
 
 - Once every finding and non-blocking item has a disposition, the next step follows from what changed since the role's last reviewed commit:
   - No commit (every item is `deferred`, `rejected`, or `waived`): the run and its commit stand. Run `review aggregate` again and close the batch on the unchanged target, with `passed_at` the commit of that run. No reviewer runs again.

@@ -24,6 +24,21 @@ type batchFindingsSummary struct {
 	hasMechanicalFix bool
 	reasons          []string
 	rereviews        []roleRereview
+	disposals        []runDisposal
+}
+
+type runDisposal struct {
+	runID    string
+	findings []string
+}
+
+func (s *batchFindingsSummary) dispose(runID string, findings ...string) {
+	at := slices.IndexFunc(s.disposals, func(d runDisposal) bool { return d.runID == runID })
+	if at < 0 {
+		s.disposals = append(s.disposals, runDisposal{runID: runID})
+		at = len(s.disposals) - 1
+	}
+	s.disposals[at].findings = append(s.disposals[at].findings, findings...)
 }
 
 func inspectBatchFindings(view board.ReviewBatchView, requiredRoles []string) batchFindingsSummary {
@@ -36,6 +51,11 @@ func inspectBatchFindings(view board.ReviewBatchView, requiredRoles []string) ba
 		}
 		allFindings := append(slices.Clone(rv.Findings.Findings), rv.Findings.NonBlocking...)
 		if len(allFindings) == 0 {
+			if rv.Assignment == nil {
+				out.needsAssign = true
+				out.reasons = append(out.reasons, rv.Run.RunID+" has no findings and is unassigned")
+				out.dispose(rv.Run.RunID)
+			}
 			continue
 		}
 		assigned := map[string]bool{}
@@ -54,12 +74,14 @@ func inspectBatchFindings(view board.ReviewBatchView, requiredRoles []string) ba
 			if !assigned[f.ID] {
 				out.needsAssign = true
 				out.reasons = append(out.reasons, rv.Run.RunID+"/"+f.ID+" unassigned")
+				out.dispose(rv.Run.RunID, f.ID)
 				continue
 			}
 			d, hasDisp := latest[f.ID]
 			if !hasDisp {
 				out.needsDisposition = true
 				out.reasons = append(out.reasons, rv.Run.RunID+"/"+f.ID+" undisposed")
+				out.dispose(rv.Run.RunID, f.ID)
 				continue
 			}
 			if !isMustFixTier(f.Tier) {
@@ -69,10 +91,12 @@ func inspectBatchFindings(view board.ReviewBatchView, requiredRoles []string) ba
 			case "confirmed", "unverifiable":
 				out.needsDisposition = true
 				out.reasons = append(out.reasons, rv.Run.RunID+"/"+f.ID+" unresolved ("+d.Status+")")
+				out.dispose(rv.Run.RunID, f.ID)
 			case "fixed":
 				if d.FixCommit == rv.Run.Commit {
 					out.needsDisposition = true
 					out.reasons = append(out.reasons, rv.Run.RunID+"/"+f.ID+" fix_commit equals reviewed commit")
+					out.dispose(rv.Run.RunID, f.ID)
 				} else if isHead && d.Mechanical == "" && slices.Contains(requiredRoles, rv.Run.Role) {
 					out.needsRereview = true
 					roleNeededRereview = true

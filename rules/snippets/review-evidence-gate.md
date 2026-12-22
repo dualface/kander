@@ -16,10 +16,12 @@ When rewritten, `rebased_base` compares the complete patch of base..closed final
 Controlled review evidence commands, all under the single review entry:
 
 ```text
+kander review open <absolute-CWD> <task-id> --role <ROLE>=<requirement>...
 kander review plan <absolute-CWD> <absolute-plan.json>
 kander review extend-plan <absolute-CWD> <absolute-extension.json>
 kander review assign <absolute-CWD> <absolute-assignment.json>
 kander review disposition <absolute-CWD> <absolute-author-record.json> <expected-card-revision>
+kander review dispose <absolute-CWD> <run-id> [--file <JSON>]
 kander review interpret <absolute-CWD> <absolute-interpretation.json>
 kander review map-legacy <absolute-CWD> <absolute-map.json>
 kander review abandon <absolute-CWD> <absolute-abandon.json>

@@ -63,6 +63,7 @@ func main() {
 			out = os.Args[i+1]
 		}
 	}
+	_, _ = os.Stderr.WriteString(os.Getenv("FAKE_REVIEW_STDERR"))
 	if out != "" {
 		_ = os.WriteFile(out, []byte(os.Getenv("FAKE_REVIEW_OUTPUT")), 0o600)
 	}
@@ -282,9 +283,7 @@ func TestIncrementalRereviewCommandPassesRealReviewAdvanceValidation(t *testing.
 	var nextRes next.Result
 	testassert.NoErr(t, json.Unmarshal([]byte(stdout), &nextRes), "stdout=%q", stdout)
 	testassert.Eq(t, nextRes.Phase, "fix-round", "phase")
-	testassert.Contains(t, nextRes.Step, "previous_target: "+commitC, "step previous_target")
-	testassert.Contains(t, nextRes.Step, "target: "+fixSHA, "step target full SHA")
-	testassert.NotContains(t, nextRes.Step, "target: HEAD", "step must not use literal HEAD as target")
+	testassert.Contains(t, nextRes.Step, "moves from "+commitC, "step previous target")
 
 	rereviewCmd := ""
 	for _, cmd := range nextRes.Commands {
@@ -297,30 +296,11 @@ func TestIncrementalRereviewCommandPassesRealReviewAdvanceValidation(t *testing.
 	testassert.Contains(t, rereviewCmd, " "+fixSHA+" ", "emitted command must contain full HEAD SHA")
 	testassert.NotContains(t, rereviewCmd, " HEAD ", "emitted command must not contain literal HEAD")
 
-	frozenDoc, err := proj.Document(t.Context(), grant.Task.TaskID, "reviews/run-pmqa4-1/task-context.md")
-	testassert.NoErr(t, err)
-	frozenPath := filepath.Join(tmpFiles, "task-context.md")
-	testassert.NoErr(t, os.WriteFile(frozenPath, []byte(frozenDoc.Text), 0o600))
-
-	advancePath := filepath.Join(tmpFiles, "advance.json")
-	advanceBytes, err := json.Marshal(map[string]any{
-		"previous_target": commitC,
-		"target":          fixSHA,
-		"reason":          "fix PMQA-01",
-		"deliveries":      map[string]string{fixSHA: grant.Task.TaskID},
-	})
-	testassert.NoErr(t, err)
-	testassert.NoErr(t, os.WriteFile(advancePath, advanceBytes, 0o600))
-
 	quotedArgs, err := parseEmittedCommandArgs(`kander review --task ` + grant.Task.TaskID + ` "/tmp/dir with spaces/repo" ` + baseSHA + ` ` + fixSHA + ` PMQA <frozen-task-context-path>`)
 	testassert.NoErr(t, err)
 	testassert.Eq(t, quotedArgs[4], "/tmp/dir with spaces/repo", "quoted CWD with spaces must stay one arg")
 
-	placeholders := map[string]string{
-		"<absolute-advance.json>":    advancePath,
-		"<frozen-task-context-path>": frozenPath,
-		"[review-context]":           "Fixed PMQA-01",
-	}
+	placeholders := map[string]string{"<reason>": "fix PMQA-01"}
 	parsedCmd, err := parseEmittedCommandArgs(rereviewCmd)
 	testassert.NoErr(t, err, "parse emitted command %q", rereviewCmd)
 	testassert.True(t, len(parsedCmd) >= 3 && parsedCmd[0] == "kander" && parsedCmd[1] == "review", "unexpected command prefix: %v", parsedCmd)

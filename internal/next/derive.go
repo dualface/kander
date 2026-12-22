@@ -340,6 +340,14 @@ func deriveWorking(base Result, s Snapshot) Result {
 	}
 	if !s.Plan.Sealed || slices.Contains(s.Progress.Pending, "unsealed-plan") {
 		base.Phase = "seal"
+		if task.HandoffBase == "" && len(s.Plan.TaskIDs) == 1 {
+			base.Commands = []string{"kander review extend-plan --seal " + cwdArg + " " + s.Plan.PlanID}
+			base.Step = fmt.Sprintf(
+				"All review batches in plan %s for card %s are closed, but the plan is unsealed. If no further commits or contract changes are expected, seal it with kander review extend-plan --seal; otherwise append the next review batch per snippets/review-batches.md.",
+				s.Plan.PlanID, task.TaskID,
+			)
+			return base
+		}
 		base.Commands = []string{
 			"kander review extend-plan " + cwdArg + " <absolute-extension.json>",
 			"kander review extend-plan --schema",
@@ -387,25 +395,26 @@ func deriveImplement(base Result, s Snapshot) Result {
 			skipBaseHint = fmt.Sprintf(" (no start baseline is recorded; determine --base with git merge-base %s HEAD)", s.TargetBranch)
 		}
 	}
-	base.Phase = "implement"
-	base.Commands = []string{
-		"kander check delivery --base " + baseArg + " --commit HEAD --json",
-		"kander review plan " + cwdArg + " <absolute-plan.json>",
-		"kander review plan --schema",
-		skipCmd,
+	openCmds := []string{openCommand(cwdArg, s)}
+	openHow := "record them with kander review open: replace each requirement with required or \"N/A: <reason>\""
+	if task.HandoffBase != "" {
+		openCmds = []string{"kander review plan " + cwdArg + " <absolute-plan.json>", "kander review plan --schema"}
+		openHow = "create an unsealed review plan with kander review plan (snippets/review-batches.md \"plan\")"
 	}
+	base.Phase = "implement"
+	base.Commands = slices.Concat([]string{"kander check delivery --base " + baseArg + " --commit HEAD --json"}, openCmds, []string{skipCmd})
 	if prereqs := cardPrerequisites(task.Text); len(prereqs) > 0 {
 		base.Read = readPtr(readPrerequisites)
 		base.Step = fmt.Sprintf(
-			"Card %s has no review plan yet and lists PREREQUISITES (%s). First verify every prerequisite is done and contained in %s per snippets/execute-single.md; if unmet, stop and report. Otherwise implement, verify, run kander check delivery, and check KANDER-REVIEW-RULES.md \"Review Stages\": when a role applies, create an unsealed review plan (snippets/review-batches.md \"plan\") then rerun kander next %s for the first kander review command; when no role applies, run kander review skip (replace <reason>)%s.",
-			task.TaskID, strings.Join(prereqs, ", "), s.TargetBranch, task.TaskID, skipBaseHint,
+			"Card %s has no review plan yet and lists PREREQUISITES (%s). First verify every prerequisite is done and contained in %s per snippets/execute-single.md; if unmet, stop and report. Otherwise implement, verify, run kander check delivery, and check KANDER-REVIEW-RULES.md \"Review Stages\": when a role applies, %s, then rerun kander next %s for the first kander review command; when no role applies, run kander review skip (replace <reason>)%s.",
+			task.TaskID, strings.Join(prereqs, ", "), s.TargetBranch, openHow, task.TaskID, skipBaseHint,
 		)
 		return base
 	}
 	base.Read = readPtr(readReviewStages)
 	base.Step = fmt.Sprintf(
-		"Card %s has no review plan yet. Implement the contract in this worktree, verify your changes, and run kander check delivery (replace <base-commit> if shown with git merge-base %s HEAD). Then check applicable roles in KANDER-REVIEW-RULES.md \"Review Stages\": when any role applies, create an unsealed review plan via kander review plan (snippets/review-batches.md \"plan\") and rerun kander next %s to get the first kander review command; when no role applies, run kander review skip (replace <reason>; snippets/review-not-applicable.md \"Standalone Cards\")%s.",
-		task.TaskID, s.TargetBranch, task.TaskID, skipBaseHint,
+		"Card %s has no review plan yet. Implement the contract in this worktree, verify your changes, and run kander check delivery (replace <base-commit> if shown with git merge-base %s HEAD). Then check applicable roles in KANDER-REVIEW-RULES.md \"Review Stages\": when any role applies, %s, and rerun kander next %s to get the first kander review command; when no role applies, run kander review skip (replace <reason>; snippets/review-not-applicable.md \"Standalone Cards\")%s.",
+		task.TaskID, s.TargetBranch, openHow, task.TaskID, skipBaseHint,
 	)
 	return base
 }
@@ -462,11 +471,11 @@ func deriveReviewRecovery(base Result, s Snapshot) Result {
 		case "rerun-current-cycle":
 			batchBase, batchCommit := batchRange(s.Plan, act.BatchID)
 			base.Commands = []string{
-				fmt.Sprintf("kander review --task %s --batch-id %s %s %s %s %s <task-goal|absolute-spec-path>", task.TaskID, act.BatchID, cwdArg, batchBase, batchCommit, act.Role),
+				fmt.Sprintf("kander review --task %s --batch-id %s %s", task.TaskID, act.BatchID, reviewArguments(task, "--card-context", "<task-goal|absolute-spec-path>", cwdArg, batchBase, batchCommit, act.Role)),
 			}
 			base.Read = readPtr(readReviewRecoveryCycle)
 			base.Step = fmt.Sprintf(
-				"Batch %s requires rerunning role %s on the current execution cycle for card %s (stale runs: %s). Run kander review with --batch-id %s (replace <task-goal|absolute-spec-path> with the frozen task-context path) per snippets/review-recovery.md.",
+				"Batch %s requires rerunning role %s on the current execution cycle for card %s (stale runs: %s). Run kander review with --batch-id %s and the frozen task context (--card-context, or the frozen task-context path in place of <task-goal|absolute-spec-path>) per snippets/review-recovery.md.",
 				act.BatchID, act.Role, task.TaskID, strings.Join(act.RunIDs, ", "), act.BatchID,
 			)
 		default:
@@ -532,6 +541,17 @@ func deriveUnclosedBatch(base Result, s Snapshot, view board.ReviewBatchView) Re
 	}
 	if len(missingRoles) > 0 {
 		base.Phase = "review-run"
+		if shortForms(task, batch) {
+			for _, role := range missingRoles {
+				base.Commands = append(base.Commands, fmt.Sprintf("kander review --task %s --batch-id %s --card-context %s %s %s %s", task.TaskID, batch.BatchID, cwdArg, batch.Base, batch.TargetCommit, role))
+			}
+			base.Read = readPtr(readReviewRun)
+			base.Step = fmt.Sprintf(
+				"Batch %s needs a successful review run for required role(s): %s over %s..%s. Run each command; Kander supplies the plan's requirements and the task context. Then rerun kander next %s.",
+				batch.BatchID, strings.Join(missingRoles, ", "), batch.Base, batch.TargetCommit, task.TaskID,
+			)
+			return base
+		}
 		firstRun := len(view.Runs) == 0
 		cmds := make([]string, 0, len(missingRoles)+1)
 		for _, role := range missingRoles {
@@ -567,6 +587,9 @@ func deriveUnclosedBatch(base Result, s Snapshot, view board.ReviewBatchView) Re
 	}
 
 	findingsState := inspectBatchFindings(view, requiredRoles)
+	if shortForms(task, batch) && (len(findingsState.disposals) > 0 || findingsState.needsRereview) {
+		return deriveShortFixRound(base, s, batch, findingsState)
+	}
 	if findingsState.needsAssign || findingsState.needsDisposition || findingsState.needsRereview {
 		base.Phase = "fix-round"
 		var cmds []string

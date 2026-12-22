@@ -60,6 +60,7 @@ func runRemoteDisposition(cfg *config.Config, args []string) int {
 
 	var out json.RawMessage
 	var typed any
+	var changed []string
 	switch action {
 	case "confirm":
 		confirmed, confirmErr := confirmPublication(ctx, session, input, args[3])
@@ -80,8 +81,9 @@ func runRemoteDisposition(cfg *config.Config, args []string) int {
 		if err == nil {
 			attachPlanDeliveryStats(ctx, cwd, &p, session.Client.Protocol() >= deliveryStatsProtocol)
 			out, err = sendReviewPlan(ctx, session, p)
+			changed = p.TaskIDs
 		}
-		typed = &map[string]string{}
+		typed = &map[string]any{}
 	case "aggregate":
 		out, err = session.AggregateReview(ctx, input)
 		typed = &board.ReviewBatchView{}
@@ -89,8 +91,11 @@ func runRemoteDisposition(cfg *config.Config, args []string) int {
 		out, err = session.Project.ReviewProgress(ctx, input)
 		typed = &board.ReviewProgress{}
 	case "extend-plan", "advance", "assign", "disposition", "interpret", "map-legacy", "abandon":
-		out, err = remoteEvidenceAction(ctx, session, cwd, action, input, args)
-		typed = &map[string]string{}
+		out, changed, err = remoteEvidenceAction(ctx, session, cwd, action, input, args)
+		if action == "map-legacy" {
+			changed = nil
+		}
+		typed = &map[string]any{}
 	case "close":
 		var r board.ReviewCloseRequest
 		if err = readArchiveJSON(input, &r); err == nil {
@@ -101,6 +106,7 @@ func runRemoteDisposition(cfg *config.Config, args []string) int {
 					payload := map[string]any{"request": r, "evidence": evidence}
 					proof, authorityErr := session.ReviewAuthority(ctx, "review-close:"+r.BatchID, payload, v.Batch.TaskIDs)
 					err = authorityErr
+					changed = v.Batch.TaskIDs
 					if err == nil {
 						out, err = session.Project.ReviewClose(ctx, client.NewKey(), map[string]any{"request": r, "evidence": evidence}, proof)
 					}
@@ -117,6 +123,14 @@ func runRemoteDisposition(cfg *config.Config, args []string) int {
 	}
 	if view, ok := typed.(*board.ReviewBatchView); ok && command.JSON() {
 		return printDisposition(aggregateResult(view))
+	}
+	if revision := cardRevision(ctx, session, changed); revision > 0 {
+		switch value := typed.(type) {
+		case *map[string]any:
+			(*value)["card_revision"] = revision
+		case *board.ReviewClosure:
+			return printDisposition(closureResult{ReviewClosure: *value, CardRevision: revision})
+		}
 	}
 	return printDisposition(typed)
 }
@@ -199,7 +213,7 @@ func readRunBoundAction[T any](input string, runID func(T) string, runMembers fu
 	return request, nil
 }
 
-func remoteEvidenceAction(ctx context.Context, session *remote.Session, cwd, action, input string, args []string) (json.RawMessage, error) {
+func remoteEvidenceAction(ctx context.Context, session *remote.Session, cwd, action, input string, args []string) (json.RawMessage, []string, error) {
 	var payload any
 	var tasks []string
 	var err error
@@ -215,30 +229,31 @@ func remoteEvidenceAction(ctx context.Context, session *remote.Session, cwd, act
 	case "extend-plan":
 		var request board.ReviewPlanExtension
 		if err := readExtensionArchiveJSON(input, &request); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		var plan board.ReviewPlan
 		if err := readRemoteResource(ctx, session, "plans", request.PlanID, &plan); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		tasks = plan.TaskIDs
 		if len(tasks) != 1 {
-			return nil, newGate(2, "review.single_task_required")
+			return nil, nil, newGate(2, "review.single_task_required")
 		}
 		if request.Batch != nil && request.Batch.TaskIDs[0] != tasks[0] || request.ReleaseObligation != nil && request.ReleaseObligation.TaskIDs[0] != tasks[0] {
-			return nil, newGate(2, "review.batch_task_mismatch")
+			return nil, nil, newGate(2, "review.batch_task_mismatch")
 		}
 		if request.ResolveBatch != nil {
-			return remoteResolveBatch(ctx, session, cwd, request)
+			out, err := remoteResolveBatch(ctx, session, cwd, request)
+			return out, tasks, err
 		}
 		if request.Batch != nil && board.ReviewNeedsGit(*request.Batch) {
 			if err := verifyPlannedBatchGit(cwd, *request.Batch); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 		if len(request.RetargetBatches) > 0 {
 			if err := verifyRetargetGit(cwd, plan, request); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 		attachExtensionDeliveryStats(ctx, cwd, plan, &request, session.Client.Protocol() >= deliveryStatsProtocol)
@@ -247,24 +262,24 @@ func remoteEvidenceAction(ctx context.Context, session *remote.Session, cwd, act
 	case "advance":
 		var request board.ReviewBatchAdvance
 		if err := readArchiveJSON(input, &request); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		var batch board.ReviewBatch
 		if err := readRemoteResource(ctx, session, "batches", request.BatchID, &batch); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if batch.PlanID == "" {
-			return nil, archiveError("batch has no review plan")
+			return nil, nil, archiveError("batch has no review plan")
 		}
 		if err := verifyClosureHead(cwd, request.Advance.Target); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if err := validateReviewAdvance(reviewContext{root: cwd, commit: request.Advance.Target}, request.Advance, batch.TaskIDs); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		var plan board.ReviewPlan
 		if err := readRemoteResource(ctx, session, "plans", batch.PlanID, &plan); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		tasks, payload = plan.TaskIDs, request
 	case "assign":
@@ -272,14 +287,14 @@ func remoteEvidenceAction(ctx context.Context, session *remote.Session, cwd, act
 	case "disposition":
 		var request board.ReviewDisposition
 		if err := readArchiveJSON(input, &request); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if err := request.RejectRetiredFields(); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		revision, err := strconv.ParseUint(args[3], 10, 64)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		tasks = []string{request.TaskID}
 		payload = map[string]any{"disposition": request, "expected_revision": revision}
@@ -291,8 +306,13 @@ func remoteEvidenceAction(ctx context.Context, session *remote.Session, cwd, act
 		payload, err = readRunBoundAction(input, func(r board.ReviewAbandonRequest) string { return r.RunID }, runMembers)
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	out, err := sendEvidenceAction(ctx, session, action, payload, tasks)
+	return out, tasks, err
+}
+
+func sendEvidenceAction(ctx context.Context, session *remote.Session, action string, payload any, tasks []string) (json.RawMessage, error) {
 	proof, err := session.ReviewAuthority(ctx, "review-"+action, payload, tasks)
 	if err != nil {
 		return nil, err

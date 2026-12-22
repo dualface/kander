@@ -121,6 +121,8 @@ var samplePositionals = map[string][]string{
 	"review confirm":           {"/abs/repo", "publication-1", sampleTask},
 	"review disposition":       {"/abs/repo", "/abs/record.json", "3"},
 	"review extend-plan":       {"/abs/repo", "/abs/extension.json"},
+	"review dispose":           {"/abs/repo", "run-1"},
+	"review open":              {"/abs/repo", sampleTask},
 	"review finish":            {"/abs/repo", "batch-1"},
 	"review interpret":         {"/abs/repo", "/abs/interpretation.json"},
 	"review map-legacy":        {"/abs/repo", "/abs/map.json"},
@@ -165,7 +167,7 @@ var samplePositionals = map[string][]string{
 var sampleValues = map[string]string{
 	"retry-attempt": "attempt1",
 	"by":            "alice", "confirm": "digest", "candidate": strings.Repeat("a", 40), "verification": "passed", "via": strings.Repeat("b", 40),
-	"action": "inspect", "advance-file": "advance.json", "allow-host": "box.example.ts.net", "after-seq": "1", "agent": "claude", "assignee": "alice", "base": "abc123", "basis": "PMQA=verified", "batch-id": "batch-1", "before-seq": "2",
+	"action": "inspect", "advance-file": "advance.json", "advance-reason": "fix", "role": "PMQA=required", "section": "GOAL", "allow-host": "box.example.ts.net", "after-seq": "1", "agent": "claude", "assignee": "alice", "base": "abc123", "basis": "PMQA=verified", "batch-id": "batch-1", "before-seq": "2",
 	"card": sampleTask, "category": "environment", "commit": "HEAD", "contract-decision-file": "decision.md", "cursor": "opaque", "data": "/tmp/data", "decision": "ref-1",
 	"delivery-commit": "abc123", "description-file": "description.md", "difficulty": "standard", "disposition": "reviews/a.json", "document": "plan.md",
 	"duplicate-of": sampleTask, "event-file": "event.json", "event-id": "ep-1:1", "expect-revision": "3",
@@ -197,7 +199,7 @@ func sampleValue(path, flag string) (string, bool) {
 	if path == "server export" && flag == "state" {
 		return "done", true
 	}
-	if (path == "review skip" || path == "resume") && flag == "base" {
+	if (path == "review skip" || path == "review open" || path == "resume") && flag == "base" {
 		return strings.Repeat("a", 40), true
 	}
 	if path == "service run" && flag == "log" {
@@ -247,16 +249,19 @@ func requiredArguments(leaf leafCommand, skip string) []string {
 var replacedBy = map[string]string{"message-file": "message"}
 
 var flagContexts = map[string][]string{
-	"resume/base":                {"--message", "takeover", "--decision", "reference"},
-	"start recover/candidate":    {"--verification", "verified"},
-	"start recover/verification": {"--candidate", strings.Repeat("a", 40)},
-	"events list/after-seq":      {"--order", "asc"},
-	"hook replay/event-id":       {"--scope", "worker"},
-	"hook replay/server":         {"--scope", "worker", "--since", "2026-12-14T00:00:00Z"},
-	"hook replay/until":          {"--since", "2026-12-14T00:00:00Z", "--scope", "worker"},
-	"hook test/event-file":       {"--scope", "worker"},
-	"residual triage/category":   {"--accept-proposed", "--kind", "human"},
-	"residual triage/task":       {"--accept-proposed", "--kind", "human"},
+	"resume/base":                      {"--message", "takeover", "--decision", "reference"},
+	"start recover/candidate":          {"--verification", "verified"},
+	"start recover/verification":       {"--candidate", strings.Repeat("a", 40)},
+	"review dispose/file":              {},
+	"review open/role":                 {"--role", "Security=required"},
+	"review open/requirement-decision": {"--role", "PMQA=required", "--role", "Security=required"},
+	"events list/after-seq":            {"--order", "asc"},
+	"hook replay/event-id":             {"--scope", "worker"},
+	"hook replay/server":               {"--scope", "worker", "--since", "2026-12-14T00:00:00Z"},
+	"hook replay/until":                {"--since", "2026-12-14T00:00:00Z", "--scope", "worker"},
+	"hook test/event-file":             {"--scope", "worker"},
+	"residual triage/category":         {"--accept-proposed", "--kind", "human"},
+	"residual triage/task":             {"--accept-proposed", "--kind", "human"},
 }
 
 var companionFlags = map[string][]string{
@@ -426,7 +431,7 @@ func TestArgumentErrorsAreLocalizedAndShowTheSyntax(t *testing.T) {
 			t.Run(test.name+"/"+language, func(t *testing.T) {
 				result := runCLI(t, append([]string{"--lang", language}, test.args...)...)
 				code, stderr := result.code, result.stderr
-				if code != 2 || !strings.Contains(stderr, want) || !strings.Contains(stderr, "kander show [--document <relative-path>] <task-id>") {
+				if code != 2 || !strings.Contains(stderr, want) || !strings.Contains(stderr, "kander show [--brief | --section <NAME>... | --document <relative-path>] <task-id>") {
 					t.Fatalf("exit=%d stderr=%s", code, stderr)
 				}
 			})

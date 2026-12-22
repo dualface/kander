@@ -48,16 +48,25 @@ The decisions of this section and of sections 5 and 6 (plan creation, cycle rebi
 ### Plan Management Commands
 
 ```sh
+kander review open <absolute-CWD> <task-id> --role PMQA=<requirement> --role Security=<requirement> [--base <full-SHA>]
 kander review plan <absolute-CWD> <absolute-plan.json>
 kander review extend-plan <absolute-CWD> <absolute-extension.json>
+kander review extend-plan --seal <absolute-CWD> <plan-id>
 kander review progress <absolute-CWD> <task-id>
 kander review --schema
-kander review <plan|extend-plan|assign|disposition|interpret|map-legacy|advance|close|abandon> --schema
+kander review <plan|extend-plan|assign|disposition|dispose|interpret|map-legacy|advance|close|abandon> --schema
 ```
 
 `--schema` prints that command's fields, required flag, type, closed values, and descriptions (structured JSON with `--json`). It requires no project binding, takes no worktree or JSON file, and does not write the board. All JSON file inputs on `review` evidence subcommands (and `--requirements-file` / `--advance-file` on `kander review`, at most one `-` per invocation) also accept `-` to read bounded JSON from `stdin`. An extension file rejects unknown fields such as `cwd` and `report_language`; those belong on the plan file.
 
 Supply an absolute worktree path as the CWD argument. The client resolves symlinks and cleans the path for local Git checks. For `review plan` the JSON `cwd` must also be absolute and resolve to the same directory. The client compares the resolved paths with `board.SameReviewCWD`, which ignores case and slash direction on Windows and respects case on POSIX. The server stores `project:<id>` in the plan, run and closure evidence so clients can use different local paths for the same project.
+
+`review open` and `extend-plan --seal` are client-side short forms for a card outside a shared chain. They send the same requests as `plan` and `extend-plan`, so the server, the stored plan, and every gate are unchanged.
+
+- `review open` needs a card in `working/` with a live claim and at least one `required` role. The plan ID is `open-` plus the first 32 hex digits of the execution cycle, and the batch ID adds `-b1`, so the same call in one cycle finds its own plan and returns it with `created: false`. The author is the claim owner. The base is the recorded start baseline or `--base`, the target is `HEAD`, and the report language comes from the card. Two `N/A` roles are refused in favor of `review skip`.
+- `extend-plan --seal` reads the plan, sends its current revision, and sets only `seal`.
+
+A write of `open`, `plan`, `extend-plan`, `assign`, `disposition`, `dispose`, `interpret`, `advance`, `abandon`, `close`, `finish`, or `skip` that concerns one card returns the new `card_revision`, so the caller needs no `kander show` before its next write.
 
 ### Single-Batch Plan Example
 
@@ -332,10 +341,29 @@ The mapping must contain line-accurate quotes matching the original text and can
 ## 4. Assignment and Author Dispositions
 
 ```sh
+kander review dispose <absolute-CWD> <run-id> [--file <JSON>]
 kander review assign <absolute-CWD> <assignment.json>
 kander review disposition <absolute-CWD> <record.json> <expected-card-revision>
 kander review aggregate <absolute-CWD> <batch-id>
 ```
+
+### Dispose a Whole Run
+
+`review dispose` covers a run of a single-card batch. Its file is an array that holds only the judgment on each finding:
+
+```json
+[
+  {"finding_id": "PMQA-01", "status": "fixed", "basis": "the empty input took the wrong branch", "fix_commit": "<full-fix-sha>", "verification": "go test ./internal/auth"},
+  {"finding_id": "PMQA-02", "status": "deferred", "basis": "wording only"}
+]
+```
+
+- The client reads the published originals of the run from the card, checks every item against the same rules as the board, and refuses the whole file with a list of all problems when one item is invalid, unknown, or repeated. Nothing is written then.
+- It then assigns every finding to the card when the run has no assignment, and writes one ordinary author record per item, in file order. The record ID is derived from the run, the finding, the task, and the position in the record chain; the report hash, the original text, the author, and the predecessor record are filled in.
+- Every record carries the expected card revision. When another writer changes the card, the command stops with the revision conflict error and lists the findings written, unchanged, and not written. After any stop, the same command with the same file finishes the rest: a finding whose latest record holds the same judgment is skipped.
+- A run without findings needs no `--file`; the command only records the empty assignment.
+
+`assign` and `disposition` below remain for batches with several cards and for single corrections.
 
 ### Assignment
 
@@ -411,6 +439,8 @@ kander review advance <absolute-CWD> <advance-request.json>
 
 The request records `{batch_id, expected_revision, advance: {previous_target, target, reason, deliveries, foreign_commits}}`. `deliveries` maps batch-member commit SHAs to task IDs. Optional `foreign_commits` maps other commit SHAs in the range to nonempty reasons. Every commit in the range must appear in exactly one map. Git working tree must be clean.
 
+For a batch with one card, `kander review --previous-run-id <run-id> --advance-reason <text>` builds this request: the previous target comes from the batch, the target is `<commit>`, and every commit of the range is a delivery of the card. It refuses a range with commits that the integration target already holds or that another Git author wrote, because those need a reason in `foreign_commits` through `--advance-file`.
+
 A batch with a planned successor refuses both entrances, because the base of the successor is immutable and must equal the closed target of this batch. The error names the successors. Remove them with `extend-plan` and `drop_batches`, which preserves the retired batch records and reopens a sealed plan. A run or closure prevents removal. A successor whose only history is a target advance may be removed together with other unreviewed trailing batches while their immediate retained predecessor is open. Omit `decision` for this recovery. The original advance remains readable, and all outstanding roles and members carry forward. After the close, append the next batch under a new ID, then seal again. A dropped `required` batch stays owed, so the batch you append must require the role and name the member, and the seal fails without it (see "Dropped Required Batches").
 
 The command, and an incremental run with `--advance-file`, refuses while any assigned finding has no author disposition. Mechanical items count. The error lists each `task/run/finding`, and neither the batch nor the plan changes. An assigned finding without a record is a fix round that has not ended, and a target move would overtake it.
@@ -423,6 +453,7 @@ Run an incremental review pointing to the predecessor run:
 
 ```sh
 kander review [agent] --task <task-id> --batch-id <batch-id> --previous-run-id <run-id> <CWD> <base-commit> <commit> <role> <task-context>
+kander review [agent] --task <task-id> --batch-id <batch-id> --previous-run-id <run-id> --advance-reason <text> --card-context <CWD> <base-commit> <commit> <role>
 ```
 
 The reviewer prompt automatically receives the predecessor report, author dispositions, and the aggregated batch view.

@@ -6,10 +6,10 @@ This file names what every session does first, holds the language, wording, and 
 
 A session that executes a standalone card (Kander started, resumed, or handed it over, or the session claimed it) does step 1, then reads `snippets/execute-core.md` and follows it in place of steps 2 to 4 and of "Before Code Changes". Every other session, a supervised shared checkout included, does all four steps.
 
-1. Run `kander config --json` and read the normalized configuration. `kander` means the global `kander` on PATH; Kander has no project install. If reading or validating the configuration fails, stop the affected Kander operations and report; never guess configuration values. Unrelated work continues.
+1. Run `kander config --json --brief` and read the normalized configuration. `kander` means the global `kander` on PATH; Kander has no project install. If reading or validating the configuration fails, stop the affected Kander operations and report; never guess configuration values. Unrelated work continues.
 2. Read `KANDER-BASE-RULES.md`, the tool protocol.
 3. Read `KANDER-LOADING-RULES.md`. It holds the install paths, the rule file table, and the phase snippet list. Read each other rule file when that table or the task calls for it.
-4. Before running any `kander` command in this session, read `<rules root>/snippets/commands/INDEX.md` once. Before the first use of a command, read its contract file up to `## Output`, unless a snippet you follow says that it replaces the contract; read that section when you use the output, and `## Rejections` when the command refuses or fails. Step 1's `kander config --json` needs neither. Kander names the phase snippet to read in the prompt that starts a phase; read it then.
+4. Before running any `kander` command in this session, read `<rules root>/snippets/commands/INDEX.md` once. Before the first use of a command, read its contract file up to `## Output`, unless a snippet you follow says that it replaces the contract; read that section when you use the output, and `## Rejections` when the command refuses or fails. Step 1's `kander config --json --brief` needs neither. Kander names the phase snippet to read in the prompt that starts a phase; read it then.
 
 Report every tool boundary failure. Bypassing one with ordinary file operations, or by controlling the agent directly, is forbidden. No configuration value changes arguments, data structures, path validation, or process isolation.
 

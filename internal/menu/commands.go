@@ -69,11 +69,19 @@ func NewDoctorCommand() *cobra.Command {
 }
 
 func NewConfigCommand() *cobra.Command {
-	return &cobra.Command{
+	var brief bool
+	c := &cobra.Command{
 		Use:  "config",
 		Args: command.Args(0, 0),
-		RunE: func(*cobra.Command, []string) error { return command.Exit(runConfig()) },
+		RunE: func(*cobra.Command, []string) error {
+			if brief {
+				return command.Exit(runBriefConfig())
+			}
+			return command.Exit(runConfig())
+		},
 	}
+	c.Flags().BoolVar(&brief, "brief", false, "")
+	return c
 }
 
 func Doctor() int {
@@ -145,22 +153,36 @@ func displayAgents(cfg *config.Config) map[string]any {
 	return out
 }
 
-func notifyPolicy(cfg *config.Config) {
-	for _, notice := range cfg.Policy.Notices {
+func notifyPolicy(cfg *config.Config) { notifyAll(policyNotices(cfg)) }
+
+func notifyForwardCompat(cfg *config.Config) { notifyAll(forwardCompatNotices(cfg)) }
+
+func notifyAll(notices []command.Notice) {
+	for _, notice := range notices {
 		command.Notify(notice.Code, notice.Message)
 	}
 }
 
-func notifyForwardCompat(cfg *config.Config) {
-	if cfg == nil {
-		return
+func policyNotices(cfg *config.Config) []command.Notice {
+	var notices []command.Notice
+	for _, notice := range cfg.Policy.Notices {
+		notices = append(notices, command.Notice{Code: notice.Code, Message: notice.Message})
 	}
+	return notices
+}
+
+func forwardCompatNotices(cfg *config.Config) []command.Notice {
+	if cfg == nil {
+		return nil
+	}
+	var notices []command.Notice
 	for _, item := range cfg.Ignored {
-		command.Notify("config_ignored", config.IgnoredNotice(item))
+		notices = append(notices, command.Notice{Code: "config_ignored", Message: config.IgnoredNotice(item)})
 	}
 	for _, notice := range config.UnknownAgentRefNotices(cfg) {
-		command.Notify("agent_unusable", notice)
+		notices = append(notices, command.Notice{Code: "agent_unusable", Message: notice})
 	}
+	return notices
 }
 
 type doctorLine struct {

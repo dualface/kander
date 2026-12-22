@@ -486,7 +486,7 @@ func TestNextSendsZeroServerWritesEndToEnd(t *testing.T) {
 	testassert.NoErr(t, json.Unmarshal([]byte(stdout), &got), "stdout=%q", stdout)
 	testassert.Eq(t, got.TaskID, grant.Task.TaskID, "task_id")
 	testassert.Eq(t, got.Phase, "implement", "working phase without plan")
-	testassert.Contains(t, strings.Join(got.Commands, "\n"), "kander review plan", "recommends review plan")
+	testassert.Contains(t, strings.Join(got.Commands, "\n"), "kander review open", "recommends review open")
 	testassert.Contains(t, strings.Join(got.Commands, "\n"), "kander review skip", "recommends review skip")
 
 	testassert.Eq(t, readCode+plainCode+readTextCode, 0, "kander next --read exit codes; stderr=%s", readStderr)

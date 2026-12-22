@@ -259,15 +259,14 @@ func deriveCases() []deriveCase {
 			wantRead:  &readReviewStages,
 			wantCmdContains: []string{
 				"kander check delivery --base " + testBase + " --commit HEAD --json",
-				"kander review plan " + testCWD + " <absolute-plan.json>",
-				"kander review plan --schema",
+				"kander review open " + testCWD + " " + testTaskID + " --role PMQA=<PMQA-requirement> --role Security=<Security-requirement>",
 				"kander review skip " + testCWD + " " + testTaskID + " --reason <reason>",
 			},
 			wantCmdExcludes: []string{
 				"kander review --task",
 				"--base " + testBase + "\n",
 			},
-			wantStepSubstr: []string{"snippets/review-batches.md \"plan\"", "kander next " + testTaskID},
+			wantStepSubstr: []string{"kander review open", "kander next " + testTaskID},
 		},
 		{
 			name: "4b_working_no_review_plan_with_prerequisites",
@@ -289,7 +288,7 @@ func deriveCases() []deriveCase {
 			wantPhase: "implement",
 			wantRead:  &readPrerequisites,
 			wantCmdContains: []string{
-				"kander review plan " + testCWD + " <absolute-plan.json>",
+				"kander review open " + testCWD + " " + testTaskID + " --role PMQA=",
 				"kander review skip " + testCWD + " " + testTaskID + " --reason <reason>",
 			},
 			wantCmdExcludes: []string{"kander review --task"},
@@ -306,8 +305,7 @@ func deriveCases() []deriveCase {
 			wantPhase: "review-run",
 			wantRead:  &readReviewRun,
 			wantCmdContains: []string{
-				"kander review --task " + testTaskID + " --batch-id batch-1 --requirements-file <absolute-requirements.json> " + testCWD + " " + testBase + " " + testCommit + " PMQA",
-				"kander review --schema",
+				"kander review --task " + testTaskID + " --batch-id batch-1 --card-context " + testCWD + " " + testBase + " " + testCommit + " PMQA",
 			},
 		},
 		{
@@ -349,7 +347,7 @@ func deriveCases() []deriveCase {
 			},
 			wantPhase:       "fix-round",
 			wantRead:        &readFixRound,
-			wantCmdContains: []string{"kander review assign " + testCWD + " <absolute-assignment.json>"},
+			wantCmdContains: []string{"kander review dispose " + testCWD + " run-1 --file <absolute-dispositions.json>", "kander review dispose --schema"},
 		},
 		{
 			name: "6c_working_undisposed_finding",
@@ -370,7 +368,7 @@ func deriveCases() []deriveCase {
 			},
 			wantPhase:       "fix-round",
 			wantRead:        &readFixRound,
-			wantCmdContains: []string{"kander review disposition " + testCWD + " <absolute-author-record.json> 7"},
+			wantCmdContains: []string{"kander review dispose " + testCWD + " run-1 --file <absolute-dispositions.json>"},
 		},
 		{
 			name: "6d_working_fixed_on_head_needs_rereview",
@@ -394,11 +392,10 @@ func deriveCases() []deriveCase {
 			wantPhase: "fix-round",
 			wantRead:  &readFixRound,
 			wantCmdContains: []string{
-				"kander review --task " + testTaskID + " --batch-id batch-1 --previous-run-id run-1 --advance-file <absolute-advance.json> " + testCWD + " " + testBase + " " + testFix + " PMQA",
-				"kander review --schema",
+				"kander review --task " + testTaskID + " --batch-id batch-1 --previous-run-id run-1 --advance-reason <reason> --card-context " + testCWD + " " + testBase + " " + testFix + " PMQA",
 			},
 			wantCmdExcludes: []string{" HEAD "},
-			wantStepSubstr:  []string{"--advance-file", "previous_target: " + testCommit, "target: " + testFix},
+			wantStepSubstr:  []string{"moves from " + testCommit, "--advance-file"},
 		},
 		{
 			name: "7a_working_next_actions_append_cycle_batch",
@@ -466,7 +463,7 @@ func deriveCases() []deriveCase {
 			},
 			wantPhase:       "review-recovery",
 			wantRead:        &readReviewRecoveryCycle,
-			wantCmdContains: []string{"kander review --task " + testTaskID + " --batch-id batch-1 " + testCWD + " " + testBase + " " + testCommit + " PMQA"},
+			wantCmdContains: []string{"kander review --task " + testTaskID + " --batch-id batch-1 --card-context " + testCWD + " " + testBase + " " + testCommit + " PMQA"},
 		},
 		{
 			name: "7e_working_rebind_cycles",
@@ -572,8 +569,7 @@ func deriveCases() []deriveCase {
 				Plan:     &unsealedPlan,
 			},
 			wantPhase:       "seal",
-			wantRead:        &readReviewBatches,
-			wantCmdContains: []string{"kander review extend-plan " + testCWD + " <absolute-extension.json>"},
+			wantCmdContains: []string{"kander review extend-plan --seal " + testCWD + " plan-1"},
 		},
 		{
 			name: "10_working_registered_repo_sealed_delivery",
@@ -867,7 +863,7 @@ func deriveCases() []deriveCase {
 }
 
 func TestDeriveStepTable(t *testing.T) {
-	for _, tc := range append(deriveCases(), scheduledDeriveCases()...) {
+	for _, tc := range allDeriveCases() {
 		t.Run(tc.name, func(t *testing.T) {
 			res := Derive(tc.snap)
 			testassert.Eq(t, res.TaskID, tc.snap.Task.TaskID, "task_id")

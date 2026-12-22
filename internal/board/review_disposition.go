@@ -456,8 +456,8 @@ func appendDisposition(tx *Transaction, run ReviewRun, d *ReviewDisposition) (le
 		return ledger, false, nil
 	}
 
-	if w := d.Waiver; w != nil && (w.Policy != "accepted-risk" || w.SentAt != "" || w.TimeoutAt != "") {
-		return ledger, false, reviewError("new waivers require accepted-risk and omit legacy timestamps")
+	if err := newWaiverShape(d.Waiver); err != nil {
+		return ledger, false, err
 	}
 	d.RecordedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	ledger.Records = append(ledger.Records, *d)

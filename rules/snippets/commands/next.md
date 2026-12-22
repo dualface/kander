@@ -34,7 +34,8 @@ kander next --read 20261118-example-task
 
 - Read-only: sends no write requests to the service beyond opening the bound project session (without starting the credential worker), and runs no mutating Git commands.
 - Inspects the card (`show`, `claim`, `delivery`), review progress and plan/batch state, task integration view, completion document (`SUMMARY` or `report.md`), and residual records to derive one deterministic next step.
-- For a standalone card, covers `backlog`, `todo`, `working`, `review`, `done`, `archived`, and `trash`, recommending `kander review finish`, `kander review skip`, and `kander deliver` where applicable. In a project without a registered repository, directs manual Git integration via `snippets/git-integrate.md` without `kander deliver` or `move review`, checking target containment read-only against `origin/<target>` when `origin` exists or local `<target>` otherwise.
+- For a standalone card, covers `backlog`, `todo`, `working`, `review`, `done`, `archived`, and `trash`, recommending `kander review open`, `kander review dispose`, `kander review finish`, `kander review skip`, and `kander deliver` where applicable. In a project without a registered repository, directs manual Git integration via `snippets/git-integrate.md` without `kander deliver` or `move review`, checking target containment read-only against `origin/<target>` when `origin` exists or local `<target>` otherwise.
+- The review commands of a standalone card take the short forms (`--card-context`, `--advance-reason`, `dispose`, `extend-plan --seal`), so that the only JSON to write is the `dispose` file. A supervised chain and a batch with several cards keep the JSON forms.
 - For a standalone card in `working/` or `review/` without a standing claim, outputs `phase` `claim-missing` with read-only commands and `snippets/failure-recovery.md` "Failure Recovery".
 
 ## Output

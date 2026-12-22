@@ -23,7 +23,7 @@ func newCommand(run func(options archiveOptions, args []string) int) *cobra.Comm
 			if schema {
 				return command.SchemaUsage(c, args)
 			}
-			return reviewArgs(c, args)
+			return reviewArgs(c, flags.positionals(args))
 		},
 		PreRunE: func(c *cobra.Command, args []string) error {
 			if schema {
@@ -45,6 +45,7 @@ func newCommand(run func(options archiveOptions, args []string) int) *cobra.Comm
 		if err != nil {
 			return err
 		}
+		args = flags.positionals(args)
 		_, rest, err := splitAgentArgs(args)
 		var gate *gateError
 		if errors.As(err, &gate) {
@@ -73,6 +74,8 @@ func newCommand(run func(options archiveOptions, args []string) int) *cobra.Comm
 		newEvidenceCommand("progress", "<absolute-CWD> <task-id>", 2),
 		newEvidenceCommand("publication", "<absolute-CWD> <publication-id>", 2),
 		newEvidenceCommand("confirm", "<absolute-CWD> <publication-id> <task-id>", 3),
+		newOpenCommand(),
+		newDisposeCommand(),
 		newFinishCommand(),
 		newSkipCommand(),
 	)
@@ -98,7 +101,7 @@ func reviewArgs(c *cobra.Command, args []string) error {
 }
 
 func newEvidenceCommand(name, use string, arity int) *cobra.Command {
-	var schema bool
+	var schema, seal bool
 	c := &cobra.Command{Use: name + " " + use}
 	if schemaCommand(name) {
 		command.RequireProject(c, "schema")
@@ -121,10 +124,16 @@ func newEvidenceCommand(name, use string, arity int) *cobra.Command {
 		if schema {
 			return command.Exit(printEvidenceSchema(name))
 		}
+		if seal {
+			return runSealCommand(args[0], args[1])
+		}
 		return command.Exit(runDispositionMode(name, args))
 	}
 	if schemaCommand(name) {
 		c.Flags().BoolVar(&schema, "schema", false, "")
+	}
+	if name == "extend-plan" {
+		c.Flags().BoolVar(&seal, "seal", false, "")
 	}
 	return c
 }

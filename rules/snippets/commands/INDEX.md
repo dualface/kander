@@ -49,7 +49,7 @@ Help: `kander help --json [<command>]`; flags: `--lang`, `--json`.
 Omits "Additional Syntax".
 
 ```text
-kander config
+kander config [--brief]
 kander server start [--data DIR] [--listen ADDR] [--ttl D] [--renew D] [--foreground]
 kander server stop
 kander server restart
@@ -95,7 +95,7 @@ kander host forget <server-url> [--dry-run] [--yes]
 kander order show <order-id>
 kander order cancel <order-id>
 kander list [--agent-status] [backlog|todo|working|handed_off|review|done|archived|trash]
-kander show [--document <relative-path>] <task-id>
+kander show [--brief | --section <NAME>... | --document <relative-path>] <task-id>
 kander next [--read] <task-id>
 kander new [--large] [--difficulty <routine|standard|hard|frontier>] [--risk <low|medium|high|critical>] [--scale <S|M|L>] [--language <agent language>] <feature|bug|chore|research> <slug> <title...>
 kander assign <task-id> [<assignee>] [--expect-revision <revision>]
@@ -130,11 +130,14 @@ kander check delivery --base <ref> [--commit <ref>]
 kander check overlap --source <ref> [--head <ref>]
 kander guard-write <path>
 kander subscribe [--follow] [--refresh SECONDS] [--heartbeat SECONDS] --watch <task-id> [--watch <task-id>]...
-kander review [agent] [--task <id>] [--run-id <id>] [--batch-id <id>] [--previous-run-id <id>] [--requirements-file <JSON>] [--requirement-decision <ROLE>=<decision-id>]... [--advance-file <JSON>] <CWD> <base-commit> <commit> <role> <task-goal|absolute-spec-path> [review-context] [reviewed-commit]
+kander review [agent] [--task <id>] [--run-id <id>] [--batch-id <id>] [--previous-run-id <id>] [--requirements-file <JSON>] [--requirement-decision <ROLE>=<decision-id>]... [--advance-file <JSON> | --advance-reason <text>] [--card-context] <CWD> <base-commit> <commit> <role> <task-goal|absolute-spec-path> [review-context] [reviewed-commit]
+kander review open <absolute-CWD> <task-id> --role <ROLE>=<requirement>... [--base <full-SHA>] [--requirement-decision <ROLE>=<decision-id>]...
 kander review plan <absolute-CWD> <absolute-plan.json>
 kander review extend-plan <absolute-CWD> <absolute-extension.json>
+kander review extend-plan --seal <absolute-CWD> <plan-id>
 kander review assign <absolute-CWD> <absolute-assignment.json>
 kander review disposition <absolute-CWD> <absolute-author-record.json> <expected-card-revision>
+kander review dispose <absolute-CWD> <run-id> [--file <JSON>]
 kander review interpret <absolute-CWD> <absolute-interpretation.json>
 kander review map-legacy <absolute-CWD> <absolute-map.json>
 kander review abandon <absolute-CWD> <absolute-abandon.json>
@@ -146,7 +149,7 @@ kander review publication <absolute-CWD> <publication-id>
 kander review finish <absolute-CWD> <batch-id> [--basis <ROLE>=<text>]...
 kander review skip <absolute-CWD> <task-id> --reason <text> [--base <full-SHA>] [--requirement-decision <ROLE>=<decision-id>]...
 kander review --schema
-kander review <plan|extend-plan|assign|disposition|interpret|map-legacy|advance|close|abandon> --schema
+kander review <plan|extend-plan|assign|disposition|dispose|interpret|map-legacy|advance|close|abandon> --schema
 kander deliver <task-id> --decision <reference>
 kander issue repo [--repo HOST/OWNER/REPO]
 kander issue list [--repo HOST/OWNER/REPO] [--state open|closed|all] [--label NAME] [--search TEXT] [--limit N]
