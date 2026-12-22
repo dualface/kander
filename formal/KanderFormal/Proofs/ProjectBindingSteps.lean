@@ -45,8 +45,8 @@ theorem shape {p : Params} {s : State} (h : M.StateConforms p s) :
     ∃ x, s = enc x ∧ Bounds p x := by
   prove_shape
 
-def anyBlocker (hc hi hso : Bool) : Bool :=
-  hc || (hi || hso)
+def anyBlocker (hc hi hso hsch : Bool) : Bool :=
+  hc || (hi || (hso || hsch))
 
 def newKind (ml hr hl : Bool) : Nat :=
   if ml = true ∨ hr = false then (if hl = true then 2 else 0) else 1
@@ -57,21 +57,21 @@ def regWantLocalScan (kind : Nat) (ml : Bool) (rr rl : Nat) : Bool :=
 def regWillBindOrigin (kind : Nat) (ml : Bool) (rr : Nat) : Bool :=
   decide (kind = 0) && !ml && decide (rr ≠ 0)
 
-def regWillBindLocal (kind : Nat) (ml : Bool) (rr rl ss : Nat) (hc hi hso : Bool) : Bool :=
-  regWantLocalScan kind ml rr rl && decide (ss = 0) && !anyBlocker hc hi hso
+def regWillBindLocal (kind : Nat) (ml : Bool) (rr rl ss : Nat) (hc hi hso hsch : Bool) : Bool :=
+  regWantLocalScan kind ml rr rl && decide (ss = 0) && !anyBlocker hc hi hso hsch
 
-abbrev regExistingGuard (x : PB) (ml : Bool) (rr rl ss : Nat) (hc hi hso : Bool) : Prop :=
+abbrev regExistingGuard (x : PB) (ml : Bool) (rr rl ss : Nat) (hc hi hso hsch : Bool) : Prop :=
   rr < 3 ∧ rl < 3 ∧ ss < 3 ∧
   x.registered = true ∧ x.phase = 0 ∧
   (ml = false ∨ rl ≠ 0) ∧
   (x.kind ≠ 2 ∨ rl ≠ 2) ∧
   (x.kind ≠ 1 ∨ (ml = false ∧ rr ≠ 2)) ∧
   (regWantLocalScan x.kind ml rr rl = false ∨
-    (ss ≠ 2 ∧ (ml = false ∨ (ss = 0 ∧ anyBlocker hc hi hso = false))))
+    (ss ≠ 2 ∧ (ml = false ∨ (ss = 0 ∧ anyBlocker hc hi hso hsch = false))))
 
-def regExistingNext (x : PB) (ml : Bool) (rr rl ss : Nat) (hc hi hso : Bool) : PB :=
+def regExistingNext (x : PB) (ml : Bool) (rr rl ss : Nat) (hc hi hso hsch : Bool) : PB :=
   let wo := regWillBindOrigin x.kind ml rr
-  let wl := regWillBindLocal x.kind ml rr rl ss hc hi hso
+  let wl := regWillBindLocal x.kind ml rr rl ss hc hi hso hsch
   { x with
     phase := if wo || wl then 1 else 0
     pendingKind := if wo then 1 else if wl then 2 else 0
@@ -101,12 +101,12 @@ theorem step_registerNew (p : Params) (x : PB) (nv rv lv mv ml hr hl cl un ic do
   cases ml <;> cases hr <;> cases hl <;> ite_close
 
 theorem step_registerExisting (p : Params) (x : PB) (hb : Bounds p x)
-    (ml : Bool) (rr rl ss : Nat) (hc hi hso : Bool) :
+    (ml : Bool) (rr rl ss : Nat) (hc hi hso hsch : Bool) :
     step M p (enc x) ⟨"registerExisting",
       [boolV ml, enumV rr, enumV rl, enumV ss,
-       boolV hc, boolV hi, boolV hso]⟩ =
-      if regExistingGuard x ml rr rl ss hc hi hso then
-        some (enc (regExistingNext x ml rr rl ss hc hi hso))
+       boolV hc, boolV hi, boolV hso, boolV hsch]⟩ =
+      if regExistingGuard x ml rr rl ss hc hi hso hsch then
+        some (enc (regExistingNext x ml rr rl ss hc hi hso hsch))
       else none := by
   let _ := hb
   kander_step_simp [enc, anyBlocker, regExistingGuard, regExistingNext,
@@ -129,13 +129,13 @@ theorem step_rollbackFirstBind (p : Params) (x : PB) :
   kander_step_simp [enc]
 
 theorem step_rebindCheck (p : Params) (x : PB) (cv tv em st : Bool) (ss : Nat)
-    (hc hi hso rm : Bool) :
+    (hc hi hso hsch rm : Bool) :
     step M p (enc x) ⟨"rebindCheck",
       [boolV cv, boolV tv, boolV em, boolV st, enumV ss,
-       boolV hc, boolV hi, boolV hso, boolV rm]⟩ =
+       boolV hc, boolV hi, boolV hso, boolV hsch, boolV rm]⟩ =
       if ss < 3 ∧ x.registered = true ∧ x.phase = 0 ∧ x.broken = false ∧
           cv = true ∧ tv = true ∧ em = true ∧ x.kind ≠ 0 ∧
-          (st = true ∨ (ss = 0 ∧ anyBlocker hc hi hso = false ∧ rm = true ∧ x.bindingRev < p "maxRev")) then
+          (st = true ∨ (ss = 0 ∧ anyBlocker hc hi hso hsch = false ∧ rm = true ∧ x.bindingRev < p "maxRev")) then
         some (enc x)
       else none := by
   kander_step_simp [enc, anyBlocker]
@@ -149,13 +149,13 @@ theorem step_rebindNoop (p : Params) (x : PB) (cv tv em : Bool) :
   kander_step_simp [enc]
 
 theorem step_rebindBegin (p : Params) (x : PB) (tk : Nat) (cv tv em : Bool) (ss : Nat)
-    (hc hi hso rm : Bool) :
+    (hc hi hso hsch rm : Bool) :
     step M p (enc x) ⟨"rebindBegin",
       [enumV tk, boolV cv, boolV tv, boolV em, enumV ss,
-       boolV hc, boolV hi, boolV hso, boolV rm]⟩ =
+       boolV hc, boolV hi, boolV hso, boolV hsch, boolV rm]⟩ =
       if tk < 3 ∧ ss < 3 ∧ x.registered = true ∧ x.phase = 0 ∧ x.broken = false ∧
           cv = true ∧ tv = true ∧ em = true ∧ x.kind ≠ 0 ∧ tk ≠ 0 ∧
-          ss = 0 ∧ anyBlocker hc hi hso = false ∧ rm = true ∧ x.bindingRev < p "maxRev" then
+          ss = 0 ∧ anyBlocker hc hi hso hsch = false ∧ rm = true ∧ x.bindingRev < p "maxRev" then
         some (enc { x with phase := 2, pendingKind := tk, attempt := 1, attemptRev := x.bindingRev + 1 })
       else none := by
   kander_step_simp [enc, anyBlocker]
@@ -229,18 +229,18 @@ theorem accepted_cases {p : Params} {s s' : State} {e : Event} (h : step M p s e
     (∃ nv rv lv mv ml hr hl cl un ic do_,
       e = ⟨"registerNew", [boolV nv, boolV rv, boolV lv, boolV mv, boolV ml, boolV hr, boolV hl,
         boolV cl, boolV un, boolV ic, boolV do_]⟩) ∨
-    (∃ ml rr rl ss hc hi hso, rr < 3 ∧ rl < 3 ∧ ss < 3 ∧
+    (∃ ml rr rl ss hc hi hso hsch, rr < 3 ∧ rl < 3 ∧ ss < 3 ∧
       e = ⟨"registerExisting", [boolV ml, enumV rr, enumV rl, enumV ss,
-        boolV hc, boolV hi, boolV hso]⟩) ∨
+        boolV hc, boolV hi, boolV hso, boolV hsch]⟩) ∨
     (∃ cl, e = ⟨"commitFirstBind", [boolV cl]⟩) ∨
     (e = ⟨"rollbackFirstBind", []⟩) ∨
-    (∃ cv tv em st ss hc hi hso rm, ss < 3 ∧
+    (∃ cv tv em st ss hc hi hso hsch rm, ss < 3 ∧
       e = ⟨"rebindCheck", [boolV cv, boolV tv, boolV em, boolV st, enumV ss,
-        boolV hc, boolV hi, boolV hso, boolV rm]⟩) ∨
+        boolV hc, boolV hi, boolV hso, boolV hsch, boolV rm]⟩) ∨
     (∃ cv tv em, e = ⟨"rebindNoop", [boolV cv, boolV tv, boolV em]⟩) ∨
-    (∃ tk cv tv em ss hc hi hso rm, tk < 3 ∧ ss < 3 ∧
+    (∃ tk cv tv em ss hc hi hso hsch rm, tk < 3 ∧ ss < 3 ∧
       e = ⟨"rebindBegin", [enumV tk, boolV cv, boolV tv, boolV em, enumV ss,
-        boolV hc, boolV hi, boolV hso, boolV rm]⟩) ∨
+        boolV hc, boolV hi, boolV hso, boolV hsch, boolV rm]⟩) ∨
     (e = ⟨"rebindCommit", []⟩) ∨
     (e = ⟨"rebindFinish", []⟩) ∨
     (e = ⟨"rebindVoid", []⟩) ∨

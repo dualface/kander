@@ -15,7 +15,7 @@ kander move <task-id> <backlog|todo|working|review|done|archived|trash> [--owner
 - `task-id`, `state`: the card and its new state (`backlog`, `todo`, `working`, `review`, `done`, `archived`, `trash`).
 - `--owner <agent>`: only with the target `working`: claim the card for this session; writes `OWNER` and `STARTED_AT`. Reclaiming from `review/` requires `--decision`.
 - `--result <result>`: `completed` for `done/`; `cancelled`, `duplicate`, `wontfix`, or `completed` for `archived/`; `trashed` for `trash/`.
-- `--reason <reason> --decision <reference>`: required for `archived/` and `trash/`; they record the user decision. `--decision` is free text that cites the user decision (`KANDER-LOADING-RULES.md` "Rule Wording"): who decided, when, and the words, or the recorded Leader decision it rests on. Kander stores it without checking it, so never pass only the ID of a `kander decision` record.
+- `--reason <reason> --decision <reference>`: required for `archived/` and `trash/`; they record the user decision. `--decision` is free text that cites the user decision (`KANDER-AGENTS.md` "Rule Wording"): who decided, when, and the words, or the recorded Leader decision it rests on. Kander stores it without checking it, so never pass only the ID of a `kander decision` record.
 - `--duplicate-of <task-id>`: the replacement card for `--result duplicate`.
 - `--expect-revision <revision>`: refuse the move unless the card revision from `kander show --json` still matches. Not with `--owner`.
 - `--delivery-commit <full-SHA>`: publish this reviewed commit when moving to `review`.

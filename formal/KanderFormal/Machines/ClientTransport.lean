@@ -78,6 +78,17 @@ def rebind := protocol "clientrebind"
     (.or (atPhase "bound") (.not (arg "requested"))) (phase "registered")
 ]
 
+def rename := protocol "clientrename"
+    ["empty", "inspected", "permitted", "writing", "renamed", "synced"] [
+  move "inspect" "empty" "inspected" ["compatible", "exists"],
+  move "unchanged" "inspected" "renamed" ["sameName"],
+  edge "prompt" (atPhase "inspected") ["yes", "interactive"]
+    (.or (arg "yes") (arg "interactive")) (phase "permitted"),
+  move "compareSwap" "permitted" "writing" ["confirmed", "nameValid", "notCancelled"],
+  move "committed" "writing" "renamed" ["accepted"],
+  move "syncLocal" "renamed" "synced" ["localReady"]
+]
+
 def delivery := protocol "clientdelivery"
     ["empty", "authorized", "missing", "observed", "reusing", "fresh", "publishing", "fetching"] [
   move "authorize" "empty" "authorized" ["credential", "claim", "commit"],

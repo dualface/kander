@@ -1,6 +1,7 @@
 package rules
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -14,12 +15,11 @@ func requiredReading(t *testing.T, name string) int {
 		t.Fatal(err)
 	}
 	if partial {
-		_, rest, found := strings.Cut(string(data), "\n## "+section+"\n")
-		if !found {
-			t.Fatalf("%s has no section %s", name, section)
+		text, err := SectionText(string(data), section)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
 		}
-		body, _, _ := strings.Cut(rest, "\n## ")
-		return len("## "+section+"\n") + len(body)
+		return len(text)
 	}
 	if strings.HasPrefix(name, "snippets/commands/") && name != "snippets/commands/INDEX.md" {
 		before, _, found := strings.Cut(string(data), "\n## Output\n")
@@ -66,6 +66,33 @@ func TestRequiredReadingPerRoleStaysInBudget(t *testing.T) {
 	}
 }
 
+func TestExecuteCoreListsTheRequiredReadingOfTheBudgets(t *testing.T) {
+	data, err := File("snippets/execute-core.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	section, err := SectionText(string(data), "Required Reading")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := map[string][]string{}
+	for _, row := range regexp.MustCompile("(?m)^\\| `([^`]+)` \\| [^|]+ \\| ([a-z ]+) \\|$").FindAllStringSubmatch(section, -1) {
+		listed[row[2]] = append(listed[row[2]], row[1])
+	}
+	for budget, kind := range map[string]string{"reviewed card": "reviewed", "card without review": "no review"} {
+		got := slices.Concat(listed["both"], listed[kind])
+		slices.Sort(got)
+		index := slices.IndexFunc(RoleReadingBudgets(), func(role RoleReadingBudget) bool { return role.Name == budget })
+		want := slices.Sorted(slices.Values(RoleReadingBudgets()[index].Files))
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: execute-core.md lists\n%v\nthe budget lists\n%v", budget, got, want)
+		}
+	}
+	if rows := strings.Count(section, "\n| `"); rows != len(listed["both"])+len(listed["reviewed"])+len(listed["no review"]) {
+		t.Errorf("a Required Reading row names no known card kind: %d rows, parsed %v", rows, listed)
+	}
+}
+
 func TestStandaloneAndBaselineRoleListsStayConsistent(t *testing.T) {
 	byName := map[string]RoleReadingBudget{}
 	for _, role := range RoleReadingBudgets() {
@@ -73,8 +100,8 @@ func TestStandaloneAndBaselineRoleListsStayConsistent(t *testing.T) {
 	}
 
 	for _, name := range []string{"reviewed card", "card without review"} {
-		if !slices.Contains(byName[name].Files, "snippets/commands/next.md") {
-			t.Errorf("%s must include snippets/commands/next.md", name)
+		if !slices.Contains(byName[name].Files, "snippets/execute-core.md") {
+			t.Errorf("%s must include snippets/execute-core.md, which replaces the contract of kander next", name)
 		}
 	}
 	if !slices.Contains(byName["reviewed card"].Files, "snippets/review-batches.md#plan") {
