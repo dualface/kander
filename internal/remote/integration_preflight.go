@@ -122,6 +122,31 @@ func (s *Session) PreflightDeliverVia(ctx context.Context, dir, taskID, targetRe
 	return nil
 }
 
+func (s *Session) ValidateDeliverViaCompleted(ctx context.Context, dir, commit, via string) error {
+	if !api.CommitSHA(via) {
+		return integrationFailure("remote.integration_via_invalid")
+	}
+	if _, err := gitCommand(ctx, dir, "cat-file", "-e", commit+"^{commit}"); err != nil {
+		if err := s.FetchCommit(ctx, dir, commit); err != nil {
+			return err
+		}
+	}
+	if err := s.FetchCommit(ctx, dir, via); err != nil {
+		return errors.Join(err, s.transportFailure("integration_via_unavailable"))
+	}
+	if err := s.transport().Serves(ctx, dir, via); err != nil {
+		return errors.Join(err, s.transportFailure("integration_via_unavailable"))
+	}
+	containsReviewed, err := gitAncestor(ctx, dir, commit, via)
+	if err != nil {
+		return err
+	}
+	if !containsReviewed {
+		return integrationFailure("remote.integration_via_invalid")
+	}
+	return nil
+}
+
 func viaMergedTargetBeyondReviewed(ctx context.Context, dir, target, commit, via string) (bool, error) {
 	res, err := gitStatus(ctx, dir, "merge-base", "--all", target, via)
 	if err != nil {
@@ -136,16 +161,27 @@ func viaMergedTargetBeyondReviewed(ctx context.Context, dir, target, commit, via
 	if res.Code != 0 {
 		return false, integrationFailure("remote.git_unverified")
 	}
+	mbs := make(map[string]struct{})
 	for line := range strings.Lines(res.Stdout) {
-		mb := strings.TrimSpace(line)
-		if mb == "" {
-			continue
+		if mb := strings.TrimSpace(line); mb != "" {
+			mbs[mb] = struct{}{}
 		}
-		inReviewed, err := gitAncestor(ctx, dir, mb, commit)
-		if err != nil {
-			return false, err
-		}
-		if !inReviewed {
+	}
+	if len(mbs) == 0 {
+		return false, nil
+	}
+	fpRes, err := gitStatus(ctx, dir, "rev-list", "--first-parent", target, "^"+commit)
+	if err != nil {
+		return false, err
+	}
+	if fpRes.Overflow {
+		return false, integrationFailure("remote.git_interrupted")
+	}
+	if fpRes.Code != 0 {
+		return false, integrationFailure("remote.git_unverified")
+	}
+	for line := range strings.Lines(fpRes.Stdout) {
+		if _, ok := mbs[strings.TrimSpace(line)]; ok {
 			return true, nil
 		}
 	}

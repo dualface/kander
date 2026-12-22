@@ -2,6 +2,8 @@ package launch
 
 import (
 	"encoding/json"
+	"os/exec"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -312,6 +314,7 @@ func TestWrapDeliverConflictErrorLocales(t *testing.T) {
 				taskID, "v2", "ref-1", "", "deliver-op", false,
 			)
 			testassert.Contains(t, originErr.Error(), wantCmd)
+			testassert.Contains(t, originErr.Error(), "git fetch origin v2")
 			testassert.Contains(t, originErr.Error(), "origin/v2")
 			testassert.Contains(t, originErr.Error(), "rules/snippets/git-integrate.md")
 
@@ -322,6 +325,47 @@ func TestWrapDeliverConflictErrorLocales(t *testing.T) {
 			testassert.Contains(t, localErr.Error(), wantCmd)
 			testassert.NotContains(t, localErr.Error(), "origin/v2")
 			testassert.Contains(t, localErr.Error(), "rules/snippets/git-integrate.md")
+		})
+	}
+}
+
+func TestWrapDeliverConflictErrorPOSIXShellEscaping(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell escaping test")
+	}
+	taskID := "20261222-sample-task"
+	decision := "release $HOME"
+	sha := strings.Repeat("a", 40)
+	for _, lang := range []string{"en", "cn", "ja"} {
+		t.Run(lang, func(t *testing.T) {
+			t.Setenv(config.EnvLang, lang)
+			config.ApplyLanguageArgument([]string{"--lang", lang})
+			t.Cleanup(func() { config.ApplyLanguageArgument(nil) })
+
+			err := wrapDeliverIntegrationError(
+				deliverError("remote.integration_auto_merge_conflict", "1", "shared.txt"),
+				taskID, "v2", decision, "", "deliver-op", false,
+			)
+			msg := err.Error()
+			prefix := "kander deliver " + taskID + " --decision "
+			start := strings.Index(msg, prefix)
+			testassert.True(t, start >= 0, "missing command prefix in %q", msg)
+			suffix := " --via-commit <merge-commit>"
+			end := strings.Index(msg[start:], suffix)
+			testassert.True(t, end > 0, "missing command suffix in %q", msg)
+			cmdStr := strings.Replace(msg[start:start+end+len(suffix)], "<merge-commit>", sha, 1)
+
+			script := "kander() { for a in \"$@\"; do printf '%s\\n' \"$a\"; done; }; " + cmdStr
+			out, runErr := exec.CommandContext(t.Context(), "sh", "-c", script).CombinedOutput()
+			testassert.NoErr(t, runErr)
+			args := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+			testassert.Eq(t, len(args), 6, "args=%q", args)
+			testassert.Eq(t, args[0], "deliver")
+			testassert.Eq(t, args[1], taskID)
+			testassert.Eq(t, args[2], "--decision")
+			testassert.Eq(t, args[3], decision)
+			testassert.Eq(t, args[4], "--via-commit")
+			testassert.Eq(t, args[5], sha)
 		})
 	}
 }

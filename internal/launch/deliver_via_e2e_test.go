@@ -269,6 +269,7 @@ func TestDeliverViaCommitInterruptedBeforeLocalSyncRerun(t *testing.T) {
 
 		deliverTestGit(t, taskDir, "checkout", "-q", "-b", "alt-merge", commit)
 		mergeCommit2 := resolveConflictInWorktree(t, taskDir, "origin/main", "shared.txt", "resolved 2\n", "resolve conflict 2")
+		deliverTestGit(t, taskDir, "push", "origin", mergeCommit2+":refs/heads/alt-merge")
 		deliverTestGit(t, taskDir, "checkout", "-q", ownBranch)
 
 		dirtyPath := filepath.Join(env.mainDir, "dirty.txt")
@@ -293,4 +294,92 @@ func TestDeliverViaCommitInterruptedBeforeLocalSyncRerun(t *testing.T) {
 			testassert.False(t, strings.Contains(joined, "refs/heads/main"), "rerun with different via-commit must not push target branch: %s", joined)
 		}
 	})
+}
+
+func TestDeliverViaCommitSideBranchMergeRejected(t *testing.T) {
+	env := newDeliverTestEnv(t, deliverModeOrigin, "main")
+	task, _, taskDir := env.createCard("via-side-branch", "", "", "working", true, true)
+	commit := deliverTestCommitFile(t, taskDir, "task.txt", "task\n", "task change")
+	env.createPlan(task.TaskID, env.base, commit, true, true)
+	ownBranch := env.pushRemoteTaskBranch(taskDir, task.TaskID, "g1", commit)
+
+	deliverTestGit(t, env.mainDir, "checkout", "-q", "-b", "side-s", env.base)
+	sideS := deliverTestCommitFile(t, env.mainDir, "side.txt", "side\n", "side branch S")
+	deliverTestGit(t, env.mainDir, "checkout", "-q", "main")
+	deliverTestCommitFile(t, env.mainDir, "main-a.txt", "main-a\n", "main commit A")
+	deliverTestGit(t, env.mainDir, "merge", "--no-edit", "side-s")
+	targetT := deliverTestGit(t, env.mainDir, "rev-parse", "HEAD")
+	deliverTestGit(t, env.mainDir, "push", "origin", "main")
+
+	deliverTestGit(t, taskDir, "fetch", "origin", "main")
+	deliverTestGit(t, taskDir, "merge", "--no-edit", sideS)
+	viaV := deliverTestGit(t, taskDir, "rev-parse", "HEAD")
+	deliverTestGit(t, taskDir, "push", "origin", "HEAD:refs/heads/"+ownBranch)
+
+	env.resetWrites()
+	_, err := executeDeliverWithVia(t.Context(), env.session, env.cfg, taskDir, task.TaskID, "ref-side", viaV)
+	testassert.Err(t, err)
+	testassert.Contains(t, err.Error(), "main")
+	testassert.Eq(t, strings.Fields(deliverTestGit(t, env.mainDir, "ls-remote", "--heads", "origin", "refs/heads/main"))[0], targetT)
+	testassert.Eq(t, len(env.recordedWrites()), 0)
+}
+
+func TestDeliverViaCommitCompletedRerunRejectsInvalidVia(t *testing.T) {
+	env := newDeliverTestEnv(t, deliverModeOrigin, "main")
+	task, _, taskDir := env.createCard("via-done-invalid", "", "", "working", true, true)
+	commit := deliverTestCommitFile(t, taskDir, "shared.txt", "task\n", "task change")
+	env.createPlan(task.TaskID, env.base, commit, true, true)
+	ownBranch := env.pushRemoteTaskBranch(taskDir, task.TaskID, "g1", commit)
+
+	foreign := deliverTestCommitFile(t, env.mainDir, "shared.txt", "main\n", "conflicting main change")
+	deliverTestGit(t, env.mainDir, "push", "origin", "main")
+
+	deliverTestGit(t, taskDir, "fetch", "origin", "main")
+	mergeV1 := resolveConflictInWorktree(t, taskDir, "origin/main", "shared.txt", "resolved 1\n", "resolve 1")
+	deliverTestGit(t, taskDir, "push", "origin", "HEAD:refs/heads/"+ownBranch)
+
+	res, err := executeDeliverWithVia(t.Context(), env.session, env.cfg, taskDir, task.TaskID, "ref-1", mergeV1)
+	testassert.NoErr(t, err)
+	testassert.Eq(t, res.Integration.ViaCommit, mergeV1)
+
+	deliverTestGit(t, taskDir, "checkout", "-q", "-b", "no-c", foreign)
+	badV2 := deliverTestCommitFile(t, taskDir, "other.txt", "no-c\n", "missing C")
+	deliverTestGit(t, taskDir, "push", "origin", badV2+":refs/heads/no-c")
+	deliverTestGit(t, taskDir, "checkout", "-q", ownBranch)
+
+	_, err = executeDeliverWithVia(t.Context(), env.session, env.cfg, taskDir, task.TaskID, "ref-1", badV2)
+	testassert.Err(t, err)
+	testassert.Eq(t, strings.Fields(deliverTestGit(t, env.mainDir, "ls-remote", "--heads", "origin", "refs/heads/main"))[0], mergeV1)
+}
+
+func TestDeliverViaCommitFromReviewWithStaleOriginTracking(t *testing.T) {
+	env := newDeliverTestEnv(t, deliverModeOrigin, "main")
+	task, _, taskDir := env.createCard("via-review-stale", "", "", "working", true, true)
+	commit := deliverTestCommitFile(t, taskDir, "shared.txt", "task\n", "task change")
+	env.createPlan(task.TaskID, env.base, commit, true, true)
+	ownBranch := env.pushRemoteTaskBranch(taskDir, task.TaskID, "g1", commit)
+
+	_, err := env.session.MoveTask(t.Context(), task.TaskID, api.Move{State: "review", DeliveryCommit: commit})
+	testassert.NoErr(t, err)
+
+	otherClone := filepath.Join(t.TempDir(), "other-clone")
+	deliverTestGit(t, t.TempDir(), "clone", "-q", env.bareDir, otherClone)
+	deliverTestGit(t, otherClone, "config", "user.name", "Other")
+	deliverTestGit(t, otherClone, "config", "user.email", "other@example.com")
+	deliverTestCommitFile(t, otherClone, "shared.txt", "remote conflict\n", "advance remote main")
+	deliverTestGit(t, otherClone, "push", "-q", "origin", "main")
+	testassert.Eq(t, deliverTestGit(t, taskDir, "rev-parse", "origin/main"), env.base, "origin/main in task worktree must stay stale at B")
+
+	_, err = executeDeliver(t.Context(), env.session, env.cfg, taskDir, task.TaskID, "ref-stale")
+	testassert.Err(t, err)
+	testassert.Contains(t, err.Error(), "git fetch origin main")
+	testassert.Contains(t, err.Error(), "kander deliver "+task.TaskID+" --decision ref-stale --via-commit <merge-commit>")
+
+	deliverTestGit(t, taskDir, "fetch", "origin", "main")
+	mergeCommit := resolveConflictInWorktree(t, taskDir, "origin/main", "shared.txt", "resolved stale\n", "resolve stale")
+	deliverTestGit(t, taskDir, "push", "origin", "HEAD:refs/heads/"+ownBranch)
+
+	res, err := executeDeliverWithVia(t.Context(), env.session, env.cfg, taskDir, task.TaskID, "ref-stale", mergeCommit)
+	testassert.NoErr(t, err)
+	testassert.True(t, res.Integration != nil && res.Integration.Containment == api.IntegrationVia && res.Integration.ViaCommit == mergeCommit)
 }

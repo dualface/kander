@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -311,6 +312,11 @@ func executeDelivery(ctx context.Context, session *remote.Session, cfg *config.C
 
 	var integration api.Integration
 	if intDone {
+		if head == "" && via != "" && via != existingIntegration.Request.ViaCommit && via != existingIntegration.Request.ViaSource {
+			if err := session.ValidateDeliverViaCompleted(ctx, gitDir, commit, via); err != nil {
+				return result, err
+			}
+		}
 		if err := finishDeliverCompletedIntegration(ctx, session, gitDir, operationID, existingIntegration); err != nil {
 			return result, err
 		}
@@ -679,10 +685,28 @@ func buildDeliverRemaining(taskID, target, decision string, needsCleanup bool) [
 }
 
 func formatDeliverDecisionArg(decision string) string {
-	if strings.ContainsAny(decision, " \t\n\r\"'") {
+	if isShellSafeDeliverArg(decision) {
+		return decision
+	}
+	if runtime.GOOS == "windows" {
 		return strconv.Quote(decision)
 	}
-	return decision
+	return "'" + strings.ReplaceAll(decision, "'", `'\''`) + "'"
+}
+
+func isShellSafeDeliverArg(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := range len(s) {
+		b := s[i]
+		if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') ||
+			b == '.' || b == '_' || b == ':' || b == '/' || b == '@' || b == '-' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func deliverError(id string, args ...any) error {
