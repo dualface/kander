@@ -12,6 +12,7 @@ interface OptionsViewProps {
   sectionIds: readonly string[];
   readOnly?: boolean;
   refreshTick?: number;
+  discardTick?: number;
   leadingContent?: ReactNode;
   onDirtyChange: (dirty: boolean) => void;
   onToast: (toast: ToastMessage) => void;
@@ -58,6 +59,7 @@ export function OptionsView({
   sectionIds,
   readOnly = false,
   refreshTick = 0,
+  discardTick = 0,
   leadingContent,
   onDirtyChange,
   onToast,
@@ -95,6 +97,12 @@ export function OptionsView({
     onDirtyChange(isDirty);
     return () => onDirtyChange(false);
   }, [isDirty, onDirtyChange]);
+
+  useEffect(() => {
+    if (discardTick > 0) {
+      setDrafts({});
+    }
+  }, [discardTick]);
 
   const loadCatalog = useCallback(
     async (targetScope: OptionScope, signal?: AbortSignal) => {

@@ -331,6 +331,60 @@ describe("settings view and routing", () => {
     expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Show sidebar" })).toBeInTheDocument();
   });
+
+  it("clears OptionsView drafts when confirming discard on narrow settings Back", async () => {
+    setViewportWidth(390);
+    const server = shellServer();
+    await renderApp(server, "#/settings/general", false);
+    const langSelect = await screen.findByLabelText("language");
+    await userEvent.selectOptions(langSelect, "cn");
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeEnabled();
+
+    await userEvent.click(screen.getByRole("button", { name: "Back to settings" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Discard unsaved changes?" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Discard & continue" }));
+    expect(window.location.hash).toBe("#/settings");
+
+    const settingsNav = screen.getByRole("navigation", { name: "Settings sections" });
+    await userEvent.click(within(settingsNav).getByRole("button", { name: "Appearance & Language" }));
+    expect(await screen.findByLabelText("language")).toHaveValue("en");
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
+  });
+
+  it("returns to board and focuses task search when pressing / from narrow task detail or local Issues", async () => {
+    setViewportWidth(390);
+    const server = shellServer();
+    server.on("GET", `/api/projects/${PROJECT}/issues`, {
+      body: {
+        repository: { host: "github.com", owner: "dualface", name: "kander", url: "https://github.com/dualface/kander", private: false },
+        state: "open",
+        query: "",
+        labels: [],
+        more: false,
+        issues: [],
+        warnings: [],
+      },
+    });
+    await renderApp(server, `#/task/${ALPHA.task_id}`);
+    await screen.findByRole("heading", { level: 2, name: ALPHA.title });
+
+    fireEvent.keyDown(window, { key: "/" });
+    await waitFor(() => expect(window.location.hash).toBe("#/"));
+    const narrowSearch = await screen.findByRole("searchbox", { name: "Search tasks" });
+    await waitFor(() => expect(narrowSearch).toHaveFocus());
+
+    setViewportWidth(1440);
+    act(() => {
+      window.location.hash = "#/issues";
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+    await screen.findByRole("heading", { level: 1, name: "GitHub Issues" });
+
+    fireEvent.keyDown(window, { key: "/" });
+    await waitFor(() => expect(window.location.hash).toBe("#/"));
+    const wideSearch = await screen.findByRole("searchbox", { name: "Search tasks" });
+    await waitFor(() => expect(wideSearch).toHaveFocus());
+  });
 });
 
 describe("default board fixture sanity", () => {

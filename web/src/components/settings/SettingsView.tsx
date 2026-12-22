@@ -14,6 +14,7 @@ export interface SettingsViewProps {
   project: string;
   readOnly: boolean;
   refreshTick: number;
+  discardTick?: number;
   section: SettingsSection;
   showSectionDetailOnNarrow: boolean;
   onSelectSection: (section: SettingsSection) => void;
@@ -81,6 +82,7 @@ export function SettingsView({
   project,
   readOnly,
   refreshTick,
+  discardTick = 0,
   section,
   showSectionDetailOnNarrow,
   onSelectSection,
@@ -141,6 +143,7 @@ export function SettingsView({
               sectionIds={optionSectionIds}
               readOnly={readOnly}
               refreshTick={refreshTick}
+              discardTick={discardTick}
               leadingContent={
                 section === "general" ? (
                   <BrowserPrefs

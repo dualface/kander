@@ -36,6 +36,7 @@ interface WorkspaceProps {
 interface PendingNavigation {
   view: AppView;
   section?: SettingsSection;
+  focusSearch?: boolean;
 }
 
 interface IssueRepoSummary {
@@ -94,6 +95,8 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [busyAction, setBusyAction] = useState<ActionName | null>(null);
   const [optionsDirty, setOptionsDirty] = useState(false);
+  const [optionsDiscardTick, setOptionsDiscardTick] = useState(0);
+  const [pendingSearchFocusTick, setPendingSearchFocusTick] = useState(0);
   const [pendingNav, setPendingNav] = useState<PendingNavigation | null>(null);
   const reloadBoard = board.reload;
 
@@ -133,7 +136,7 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
   }, []);
 
   const requestNavigation = useCallback(
-    (nextView: AppView, nextSection?: SettingsSection) => {
+    (nextView: AppView, nextSection?: SettingsSection, focusSearch = false) => {
       if (nextView === "issues" && isReadOnly) {
         return;
       }
@@ -153,10 +156,13 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
         nextSection !== undefined &&
         isOptionSettingsSection(nextSection);
       if (optionsDirty && currentlyInOptions && !stayingInOptions) {
-        setPendingNav({ view: nextView, section: nextSection });
+        setPendingNav({ view: nextView, section: nextSection, focusSearch });
         return;
       }
       performNavigation(nextView, nextSection);
+      if (focusSearch) {
+        setPendingSearchFocusTick((value) => value + 1);
+      }
     },
     [view, settingsSection, hasExplicitSettingsSection, layoutTier, isReadOnly, optionsDirty, performNavigation],
   );
@@ -320,12 +326,16 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
       }
     },
     onFocusSearch: () => {
-      if (view === "board" || (view === "issues" && !isReadOnly)) {
-        searchInputRef.current?.focus();
-      } else {
-        requestNavigation("board");
-        requestAnimationFrame(() => searchInputRef.current?.focus());
+      if (view !== "board") {
+        requestNavigation("board", undefined, true);
+        return;
       }
+      if (layoutTier === "narrow" && taskId !== null) {
+        closeTaskRoute();
+        setPendingSearchFocusTick((value) => value + 1);
+        return;
+      }
+      searchInputRef.current?.focus();
     },
     onOpenActions: () => {
       const targetId = selectedCardId ?? taskId;
@@ -508,6 +518,12 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
   const hasBanners = sessionLost || isReadOnly || (view === "board" && warnings.length > 0);
   const hideHeaderOnNarrowDetail = layoutTier === "narrow" && hasBoardDetail;
 
+  useEffect(() => {
+    if (pendingSearchFocusTick > 0 && view === "board" && !hideHeaderOnNarrowDetail) {
+      searchInputRef.current?.focus();
+    }
+  }, [pendingSearchFocusTick, view, hideHeaderOnNarrowDetail]);
+
   return (
     <div className="app">
       <Sidebar
@@ -638,6 +654,7 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
               project={project}
               readOnly={isReadOnly}
               refreshTick={viewRefreshTick}
+              discardTick={optionsDiscardTick}
               section={settingsSection}
               showSectionDetailOnNarrow={hasExplicitSettingsSection}
               onSelectSection={(nextSection) => requestNavigation("settings", nextSection)}
@@ -667,7 +684,11 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
             const next = pendingNav;
             setPendingNav(null);
             setOptionsDirty(false);
+            setOptionsDiscardTick((value) => value + 1);
             performNavigation(next.view, next.section);
+            if (next.focusSearch) {
+              setPendingSearchFocusTick((value) => value + 1);
+            }
           }}
         />
       )}
