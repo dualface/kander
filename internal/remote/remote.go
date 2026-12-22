@@ -309,16 +309,23 @@ func configuredProject(ctx context.Context, c *client.Client, cfg *config.Config
 		return c.ProjectByName(ctx, cfg.Project.Name)
 	}
 	info, err := c.Project(cfg.Project.ID).Info(ctx)
-	var refused *api.Error
 	switch {
-	case errors.As(err, &refused) && refused.Code == api.CodeNotFound:
-		return api.Project{}, &api.Error{Code: refused.Code, Status: refused.Status, Message: config.Text("remote.project_id_missing", cfg.Project.Name, cfg.Project.ID)}
+	case api.IsCode(err, api.CodeNotFound):
+		return api.Project{}, projectIDMissingError(cfg, err)
 	case err != nil:
 		return api.Project{}, err
 	case info.Name != cfg.Project.Name:
 		return api.Project{}, projectRenamedError(cfg.Project.Name, info)
 	}
 	return info, nil
+}
+
+func projectIDMissingError(cfg *config.Config, err error) error {
+	missing := &api.Error{Code: api.CodeNotFound, Message: config.Text("remote.project_id_missing", cfg.Project.Name, cfg.Project.ID)}
+	if refused := (*api.Error)(nil); errors.As(err, &refused) {
+		missing.Status = refused.Status
+	}
+	return missing
 }
 
 func projectRenamedError(oldName string, info api.Project) error {

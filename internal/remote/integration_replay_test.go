@@ -655,7 +655,7 @@ func TestLocalInitDeferredAndBindingMismatch(t *testing.T) {
 			args = append(args, "--local")
 		}
 		code, out, errOut := localInitCommand(remote.NewInitCommand, args...)
-		testassert.False(t, code != 1 || !strings.Contains(out+errOut, config.Text("remote.binding_mismatch_"+kind, name)), "mismatch %s: %d %s %s", kind, code, out, errOut)
+		testassert.False(t, code != 1 || !strings.Contains(out+errOut, config.Text("remote.binding_mismatch_"+kind, name, "https://example.invalid/repo")), "mismatch %s: %d %s %s", kind, code, out, errOut)
 	}
 }
 

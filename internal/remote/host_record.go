@@ -241,6 +241,34 @@ func RegisterProjectIfMissing(home, serverURL, projectID, project, root string, 
 
 var errUnchanged = errors.New("unchanged")
 
+func UpdateProjectName(home, serverURL, projectID, project string) (updated bool, err error) {
+	err = UpdateHostRecord(home, func(r *HostRecord) error {
+		updated = false
+		for i, p := range r.Projects {
+			if sameServer(p.ServerURL, serverURL) && p.EffectiveProjectID() == projectID && p.Project != project {
+				r.Projects[i].ProjectID, r.Projects[i].Project = projectID, project
+				updated = true
+			}
+		}
+		if r.Scan != nil {
+			for i, p := range r.Scan.Projects {
+				if sameServer(p.ServerURL, serverURL) && p.EffectiveProjectID() == projectID && p.Project != project {
+					r.Scan.Projects[i].ProjectID, r.Scan.Projects[i].Project = projectID, project
+					updated = true
+				}
+			}
+		}
+		if !updated {
+			return errUnchanged
+		}
+		return nil
+	})
+	if errors.Is(err, errUnchanged) {
+		err = nil
+	}
+	return updated, err
+}
+
 func StoreHostScan(home string, scan HostScan) error {
 	return UpdateHostRecord(home, func(r *HostRecord) error {
 		scan.Projects = slices.DeleteFunc(slices.Clone(scan.Projects), func(p ProjectScan) bool {

@@ -157,19 +157,18 @@ func TestClientHostReadsGeneratedID(t *testing.T) {
 	testassert.False(t, host != want, "ClientHost(%q) = %q, want %q", id, host, want)
 }
 
-func TestClientTransportRefusesPrematureRebindRegistration(t *testing.T) {
+func TestClientTransportRebindOrder(t *testing.T) {
 	r := rebindProtocol{state: clientrebind.Initial(clientrebind.Params{})}
-	register := clientrebind.Register{Requested: true}
+	commit := clientrebind.Committed{Accepted: true}
 	for _, event := range []clientrebind.Event{
-		clientrebind.Inspect{Compatible: true, Repository: true, Bound: true},
+		clientrebind.Inspect{Compatible: true, TargetReady: true, Bound: true},
 		clientrebind.Prompt{Yes: true},
 		clientrebind.CompareSwap{TargetValid: true, Confirmed: true, NotCancelled: true},
-		clientrebind.Committed{Accepted: true},
 	} {
-		testassert.False(t, r.advance(register), "registered before %T", event)
+		testassert.False(t, r.advance(commit), "committed before %T", event)
 		testassert.True(t, r.advance(event), "refused %T", event)
 	}
-	testassert.True(t, r.advance(register), "did not register after commit")
+	testassert.True(t, r.advance(commit), "did not commit after confirmation")
 }
 
 func TestClientTransportEvidenceRequiresCanonicalAndConfirmedTask(t *testing.T) {

@@ -48,7 +48,7 @@ kander move 20261118-example-task archived --result cancelled --reason "Cancelle
 - Moves the whole card with its documents; the task ID never changes. Only `kander` moves cards.
 - Completion writes `RESULT` and `FINISHED_AT` in one transaction.
 - A claim, a reclaim, and a plain move from `todo/` to `working/` write the card's current execution record in the same transaction.
-- A claim (`--owner`) sends the project policy revision and the local `git.branch_mode`. When the policy changed since the client read it, such a first claim is refused with `policy_revision_stale` (HTTP 409) and nothing is written; the client reads the policy again and sends the claim once more with the same idempotency key, and a second refusal exits non-zero and names the server's revision and `kander policy show`.
+- A claim (`--owner`) sends the project policy revision and the local `git.branch_mode`. When the policy changed since the client read it, such a first claim is refused with `policy_revision_stale` (HTTP 409) and nothing is written; the client reads the policy again and sends the claim once more with the same idempotency key, and a second refusal exits non-zero and names the server's revision and `kander project policy show`.
 - The first claim fixes the branch snapshot. Terminating an active plan member writes a member exclusion. A move from `done/` into `archived/` writes none (`snippets/review-evidence-gate.md`).
 - A move into `archived/` deletes the review evidence and control records that belong only to archived cards (`snippets/review-evidence-gate.md` "Archived Review Evidence").
 - A move into `archived/` or `trash/` deletes no Git evidence ref. `kander gc` deletes these refs under its cleanup conditions (`snippets/commands/gc.md` "Evidence refs").

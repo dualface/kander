@@ -218,52 +218,60 @@ namespace Rebind
 
 theorem wellTyped : rebind.wellTyped = true := by decide
 
-def cert := phaseCert rebind 7 wellTyped rfl rfl rfl
+def cert := phaseCert rebind 6 wellTyped rfl rfl rfl
 
 theorem reachable_inv {p : Params} {s : State} (h : Reachable rebind p s) :
-    ∃ i, s = enc i ∧ i < 7 := (cert.reachable h).2
+    ∃ i, s = enc i ∧ i < 6 := (cert.reachable h).2
 
-theorem identity_spec (p : Params) (i : Nat) (hi : i < 7)
+theorem identity_spec (p : Params) (i : Nat) (hi : i < 6)
     (readOnly : Bool) :
     step rebind p (enc i) ⟨"identity", [boolV readOnly]⟩ =
-      if i = 0 ∧ ¬readOnly then some (enc 6) else none := by
+      if i = 0 ∧ ¬readOnly then some (enc 5) else none := by
   have _ := hi; kander_step_simp [enc]
 
-theorem inspect_spec (p : Params) (i : Nat) (hi : i < 7)
-    (compatible repository bound : Bool) :
-    step rebind p (enc i) ⟨"inspect", [boolV compatible, boolV repository, boolV bound]⟩ =
-      if i = 0 ∧ compatible ∧ repository ∧ bound then some (enc 1) else none := by
+theorem inspect_spec (p : Params) (i : Nat) (hi : i < 6)
+    (compatible targetReady bound : Bool) :
+    step rebind p (enc i) ⟨"inspect", [boolV compatible, boolV targetReady, boolV bound]⟩ =
+      if i = 0 ∧ compatible ∧ targetReady ∧ bound then some (enc 1) else none := by
   have _ := hi; kander_step_simp [enc]
 
-theorem unchanged_spec (p : Params) (i : Nat) (hi : i < 7)
+theorem unchanged_spec (p : Params) (i : Nat) (hi : i < 6)
     (sameTarget : Bool) :
     step rebind p (enc i) ⟨"unchanged", [boolV sameTarget]⟩ =
       if i = 1 ∧ sameTarget then some (enc 4) else none := by
   have _ := hi; kander_step_simp [enc]
 
-theorem prompt_spec (p : Params) (i : Nat) (hi : i < 7)
+theorem prompt_spec (p : Params) (i : Nat) (hi : i < 6)
     (yes interactive : Bool) :
     step rebind p (enc i) ⟨"prompt", [boolV yes, boolV interactive]⟩ =
       if i = 1 ∧ (yes ∨ interactive) then some (enc 2) else none := by
   have _ := hi; kander_step_simp [enc]
 
-theorem compareSwap_spec (p : Params) (i : Nat) (hi : i < 7)
+theorem compareSwap_spec (p : Params) (i : Nat) (hi : i < 6)
     (confirmed targetValid notCancelled : Bool) :
     step rebind p (enc i) ⟨"compareSwap", [boolV confirmed, boolV targetValid, boolV notCancelled]⟩ =
       if i = 2 ∧ confirmed ∧ targetValid ∧ notCancelled then some (enc 3) else none := by
   have _ := hi; kander_step_simp [enc]
 
-theorem committed_spec (p : Params) (i : Nat) (hi : i < 7)
+theorem committed_spec (p : Params) (i : Nat) (hi : i < 6)
     (accepted : Bool) :
     step rebind p (enc i) ⟨"committed", [boolV accepted]⟩ =
       if i = 3 ∧ accepted then some (enc 4) else none := by
   have _ := hi; kander_step_simp [enc]
 
-theorem register_spec (p : Params) (i : Nat) (hi : i < 7)
-    (requested : Bool) :
-    step rebind p (enc i) ⟨"register", [boolV requested]⟩ =
-      if i = 4 ∨ (i = 0 ∧ ¬requested) then some (enc 5) else none := by
-  have _ := hi; kander_step_simp [enc]; ite_close
+theorem accepted_cases {p : Params} {s s' : State} {e : Event} (h : step rebind p s e = some s') :
+    (∃ r, e = ⟨"identity", [boolV r]⟩) ∨ (∃ c t b, e = ⟨"inspect", [boolV c, boolV t, boolV b]⟩) ∨
+    (∃ n, e = ⟨"unchanged", [boolV n]⟩) ∨ (∃ y i, e = ⟨"prompt", [boolV y, boolV i]⟩) ∨
+    (∃ c v n, e = ⟨"compareSwap", [boolV c, boolV v, boolV n]⟩) ∨
+    (∃ a, e = ⟨"committed", [boolV a]⟩) := by
+  obtain ⟨ev, args, hmem, hname, hb⟩ := Scalar.accepted_event h
+  obtain ⟨n, vs⟩ := e
+  simp only at hname hb
+  subst hname
+  change ev ∈ [_, _, _, _, _, _] at hmem
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at hmem
+  rcases hmem with rfl | rfl | rfl | rfl | rfl | rfl <;>
+    (unpack_bindArgs hb; close_accepted)
 
 def audited : List Lean.Name := [
   ``wellTyped,
@@ -273,8 +281,7 @@ def audited : List Lean.Name := [
   ``unchanged_spec,
   ``prompt_spec,
   ``compareSwap_spec,
-  ``committed_spec,
-  ``register_spec
+  ``committed_spec
 ]
 
 end Rebind

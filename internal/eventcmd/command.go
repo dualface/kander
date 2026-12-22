@@ -7,5 +7,5 @@ import (
 )
 
 func NewCommand() *cobra.Command {
-	return command.Group("events", newListCommand(), newTailCommand())
+	return command.Group("event", newListCommand(), newTailCommand())
 }

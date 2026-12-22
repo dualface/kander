@@ -66,16 +66,14 @@ def evidence := protocol "clientevidence"
 ]
 
 def rebind := protocol "clientrebind"
-    ["empty", "inspected", "permitted", "writing", "bound", "registered", "identity"] [
+    ["empty", "inspected", "permitted", "writing", "bound", "identity"] [
   edge "identity" (atPhase "empty") ["readOnly"] (.not (arg "readOnly")) (phase "identity"),
-  move "inspect" "empty" "inspected" ["compatible", "repository", "bound"],
+  move "inspect" "empty" "inspected" ["compatible", "targetReady", "bound"],
   move "unchanged" "inspected" "bound" ["sameTarget"],
   edge "prompt" (atPhase "inspected") ["yes", "interactive"]
     (.or (arg "yes") (arg "interactive")) (phase "permitted"),
   move "compareSwap" "permitted" "writing" ["confirmed", "targetValid", "notCancelled"],
-  move "committed" "writing" "bound" ["accepted"],
-  edge "register" (.or (atPhase "bound") (atPhase "empty")) ["requested"]
-    (.or (atPhase "bound") (.not (arg "requested"))) (phase "registered")
+  move "committed" "writing" "bound" ["accepted"]
 ]
 
 def rename := protocol "clientrename"

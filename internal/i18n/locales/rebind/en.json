@@ -1,9 +1,7 @@
 {
-  "remote.rebind_yes_requires_rebind": "--yes requires --rebind.",
-  "remote.rebind_server_old": "The server does not support rebinding. Upgrade the server first (protocol 6 required).",
-  "remote.rebind_no_origin": "This checkout has no origin. Use kander init --rebind --local to bind it locally.",
-  "remote.rebind_project_missing": "Project {{.V0}} is not registered. Run kander init without --rebind first.",
-  "remote.rebind_needs_yes": "kander init --rebind requires a terminal or --yes; --yes confirms only the repository change.",
+  "remote.rebind_no_origin": "This checkout has no origin. Pass --remote <URL>, or run kander project rebind --local to bind this checkout's local repository.",
+  "remote.rebind_project_missing": "Project {{.V0}} is not registered. Run kander init first.",
+  "remote.rebind_needs_yes": "kander project rebind needs --yes when it does not run in a terminal or when --json is given; nothing was changed.",
   "remote.rebind_preview": "Current binding: {{.V0}}\nTarget binding: {{.V1}}",
   "remote.rebind_confirm": "Change the trusted repository? [y/N] ",
   "remote.rebind_local": "local (client {{.V0}}, repository {{.V1}})",
@@ -12,5 +10,10 @@
   "remote.rebind_unchecked": "Cannot compare branch {{.V0}} between the current and target repositories (local binding belongs to another checkout or client, missing branch, unreachable repository, or commit object unavailable locally). Check and synchronize it yourself; no fetch is performed.",
   "remote.rebind_missing_target": "Target branch {{.V0}} is missing commits from the current repository. Synchronize it before rebinding (push when the target is origin). Rebinding will still proceed if confirmed.",
   "remote.rebind_missing_current": "Current branch {{.V0}} is missing commits from the target repository. Synchronize it before rebinding. Rebinding will still proceed if confirmed.",
-  "remote.rebind_project_unbound": "The project is unbound. Run kander init without --rebind first."
+  "remote.rebind_project_unbound": "The project is not bound to a repository. Run kander init first.",
+  "remote.rebind_invalid_remote": "--remote needs one Git remote URL without credentials, a query, or a fragment; use --local for a local repository.",
+  "remote.rebind_done": "Project {{.V0}} ({{.V1}}) is bound to a new repository.",
+  "remote.rebind_unchanged": "Project {{.V0}} ({{.V1}}) is already bound to this repository; nothing was changed.",
+  "remote.rebind_registration_skipped": "{{.V0}} was not registered on this host because its origin is not the project's repository.",
+  "remote.rebind_registration_failed": "The server has already bound project {{.V0}} to {{.V1}}, but this host's registration was not updated: {{.V2}}\nRun the same command again to finish."
 }

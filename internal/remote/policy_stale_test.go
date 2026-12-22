@@ -75,7 +75,7 @@ func TestClaimReadsAStalePolicyAgainAndRetriesOnce(t *testing.T) {
 	url = srv.url()
 	a := newServiceClient(t, url, nil)
 	a.use(t)
-	if code, _, errOut := runService(remote.NewPolicyCommand, "init", "--yes"); code != 0 {
+	if code, _, errOut := runService(policyCommand, "init", "--yes"); code != 0 {
 		t.Fatalf("init: %d %s", code, errOut)
 	}
 	session := openSession(t)
@@ -91,7 +91,7 @@ func TestClaimReadsAStalePolicyAgainAndRetriesOnce(t *testing.T) {
 
 	limit.Store(bumps.Load() + 2)
 	code, _, errOut := runService(remote.NewMoveCommand, second, "working", "--owner", "claude")
-	testassert.False(t, code == 0 || !strings.Contains(errOut, "revision 4") || !strings.Contains(errOut, "kander policy show") || !strings.Contains(errOut, "changed again") || !strings.Contains(errOut, "the request was made with revision") || !strings.Contains(errOut, changedPrefix), "second stale refusal: %d %q", code, errOut)
+	testassert.False(t, code == 0 || !strings.Contains(errOut, "revision 4") || !strings.Contains(errOut, "kander project policy show") || !strings.Contains(errOut, "changed again") || !strings.Contains(errOut, "the request was made with revision") || !strings.Contains(errOut, changedPrefix), "second stale refusal: %d %q", code, errOut)
 	if shown, err := session.Project.Show(t.Context(), second); err != nil || shown.State != "todo" {
 		t.Fatalf("card after two stale refusals: %+v %v", shown, err)
 	}
@@ -134,7 +134,7 @@ func staleClaimIn(t *testing.T, srv *policyServer, lang string, jsonOutput bool)
 	t.Helper()
 	a := newServiceClient(t, srv.url(), nil)
 	a.use(t)
-	if code, _, errOut := runService(remote.NewPolicyCommand, "init", "--yes"); code != 0 {
+	if code, _, errOut := runService(policyCommand, "init", "--yes"); code != 0 {
 		t.Fatalf("init: %d %s", code, errOut)
 	}
 	session := openSession(t)
@@ -166,7 +166,7 @@ func TestSecondStaleRefusalWithTheCurrentRevisionNamesTheCarriedRevision(t *test
 	} {
 		testassert.Contains(t, errOut, want, "message lacks")
 	}
-	testassert.False(t, strings.Contains(errOut, "changed again while") || strings.Contains(errOut, "kander policy show"), "message says the policy changed again: %q", errOut)
+	testassert.False(t, strings.Contains(errOut, "changed again while") || strings.Contains(errOut, "kander project policy show"), "message says the policy changed again: %q", errOut)
 }
 
 func TestSecondStaleRefusalWithTheCurrentRevisionKeepsTheCode(t *testing.T) {
@@ -202,7 +202,7 @@ func TestSecondStaleRefusalWithTheCurrentRevisionHasNoChangedPrefix(t *testing.T
 func TestSecondStaleRefusalWithoutTheServerRevisionKeepsTheChangedMessage(t *testing.T) {
 	code, _, errOut := staleClaim(t, zeroClaimRevision(t, true), false)
 	testassert.NotEq(t, code, 0, "claim succeeded: %q", errOut)
-	for _, want := range []string{"changed again", "server is at revision ?", "the request was made with revision 0", "kander policy show", changedPrefix} {
+	for _, want := range []string{"changed again", "server is at revision ?", "the request was made with revision 0", "kander project policy show", changedPrefix} {
 		testassert.Contains(t, errOut, want, "message lacks")
 	}
 }
@@ -237,7 +237,7 @@ func TestReclaimRetriesStalePolicyWithSameKey(t *testing.T) {
 	url = srv.url()
 	a := newServiceClient(t, url, nil)
 	a.use(t)
-	if code, _, out := runService(remote.NewPolicyCommand, "init", "--yes"); code != 0 {
+	if code, _, out := runService(policyCommand, "init", "--yes"); code != 0 {
 		t.Fatal(out)
 	}
 	id := todoCard(t, openSession(t), "retry-reclaim")

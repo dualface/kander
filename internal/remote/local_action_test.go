@@ -308,6 +308,7 @@ type rebindStub struct {
 	posts         atomic.Int32
 	registrations atomic.Int32
 	policyWrites  atomic.Int32
+	renames       atomic.Int32
 }
 
 func (s *rebindStub) serve(w http.ResponseWriter, r *http.Request) {
@@ -327,6 +328,9 @@ func (s *rebindStub) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		s.remote = req.Remote
 		info.Remote = s.remote
+	case strings.HasSuffix(r.URL.Path, "/rename"):
+		s.renames.Add(1)
+		info.Name = "tennis"
 	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects":
 		s.registrations.Add(1)
 	case r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/policy"):
@@ -371,87 +375,128 @@ func rebindGit(t *testing.T, dir string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-func TestRebindConfirmationAndPolicyIsolation(t *testing.T) {
+func TestRebindConfirmation(t *testing.T) {
 	for _, answer := range []string{"y\n", "Y\n", "n\n", "\n", "yes\n", "y"} {
 		t.Run(strings.ReplaceAll(answer, "\n", "NL"), func(t *testing.T) {
 			stub, _ := rebindSetup(t)
 			policyTerminal = func() bool { return true }
-			policyPromptIn = strings.NewReader(answer + "n\n")
-			if answer == "y" {
-				policyPromptIn = strings.NewReader(answer)
-			}
-			code, out, errOut := runCommand(NewInitCommand, "--rebind")
-			want := int32(0)
+			policyPromptIn = strings.NewReader(answer)
+			code, out, errOut := runCommand(newProjectRebindCommand)
+			want, wantCode := int32(0), 1
 			if answer == "y\n" || answer == "Y\n" {
-				want = 1
+				want, wantCode = 1, 0
 			}
-			testassert.Eq(t, stub.posts.Load(), want, "%q: code %d %s %s posts %d", answer, code, out, errOut, stub.posts.Load())
+			testassert.Eq(t, stub.posts.Load(), want, "%q: code %d %s %s", answer, code, out, errOut)
+			testassert.Eq(t, code, wantCode, "%q: %s %s", answer, out, errOut)
 			testassert.False(t, !strings.Contains(errOut, "Current binding:") || !strings.Contains(errOut, "Target binding:"), "preview: %s", errOut)
-			testassert.Eq(t, stub.policyWrites.Load(), 0, "rebind confirmed policy")
-			testassert.False(t, want == 1 && (code != 0 || !strings.Contains(errOut, "git.branch_mode")), "policy confirmation missing: %d %s %s", code, out, errOut)
-			testassert.False(t, want == 0 && (code != 1 || stub.registrations.Load() != 0), "cancelled init performed work: %d %s %s", code, out, errOut)
+			testassert.False(t, stub.policyWrites.Load() != 0 || stub.registrations.Load() != 0, "rebind registered or wrote a policy")
 		})
 	}
 }
 
-func TestRebindYesDoesNotConfirmPolicy(t *testing.T) {
+func TestCancelledProjectChangesWriteNothing(t *testing.T) {
+	for _, tc := range []struct {
+		build func() *cobra.Command
+		args  []string
+	}{{newProjectRebindCommand, nil}, {newProjectRenameCommand, []string{"tennis"}}} {
+		for _, answer := range []string{"n\n", "\n", "yes\n", ""} {
+			stub, _ := rebindSetup(t)
+			policyTerminal = func() bool { return true }
+			policyPromptIn = strings.NewReader(answer)
+			code, out, errOut := runCommand(tc.build, tc.args...)
+			testassert.False(t, code != 1 || stub.posts.Load() != 0 || stub.renames.Load() != 0, "%q: %d %s %s", answer, code, out, errOut)
+			home, err := Home()
+			testassert.NoErr(t, err)
+			testassert.True(t, os.IsNotExist(testassert.ErrOf(os.Stat(home))), "%q created the client home", answer)
+		}
+	}
 	stub, _ := rebindSetup(t)
 	policyTerminal = func() bool { return true }
-	policyPromptIn = strings.NewReader("n\n")
-	code, out, errOut := runCommand(NewInitCommand, "--rebind", "--yes")
-	testassert.False(t, code != 0 || stub.posts.Load() != 1 || stub.policyWrites.Load() != 0 || !strings.Contains(errOut, "git.branch_mode"), "yes: %d %s %s", code, out, errOut)
+	policyPromptIn = strings.NewReader("y\n")
+	code, _, errOut := runCommand(newProjectRenameCommand, "tennis")
+	testassert.False(t, code != 0 || stub.renames.Load() != 1 || !strings.Contains(errOut, "golf -> tennis") || !strings.Contains(errOut, api.ProjectID("golf")), "confirmed: %d %s", code, errOut)
 }
 
 func TestRebindNoninteractiveAndUsage(t *testing.T) {
-	for _, args := range [][]string{{"--rebind"}, {"--rebind", "--json"}, {"--yes"}, {"--yes=false"}} {
-		t.Run(strings.Join(args, "-"), func(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		code string
+	}{
+		{nil, ""}, {[]string{"--json"}, command.CodeInteractive},
+		{[]string{"--yes", "--local", "--remote", "https://example.invalid/x"}, "--remote, --local"},
+		{[]string{"--yes", "--remote", "https://user:secret@example.invalid/x"}, "--remote"},
+		{[]string{"--yes", "--remote", ""}, "--remote"},
+		{[]string{"--yes", "--remote", api.LocalRemote("other", strings.Repeat("a", 64))}, "--remote"},
+		{[]string{"--yes", "--project", "1bad"}, "1bad"},
+	} {
+		t.Run(strings.Join(tc.args, "-"), func(t *testing.T) {
 			stub, _ := rebindSetup(t)
-			code, out, errOut := runCommand(NewInitCommand, args...)
+			code, out, errOut := runCommand(newProjectRebindCommand, tc.args...)
 			testassert.False(t, code != 2 || stub.posts.Load() != 0 || stub.registrations.Load() != 0, "refusal: %d %s %s", code, out, errOut)
-			testassert.False(t, strings.Contains(strings.Join(args, " "), "--rebind") && !strings.Contains(out+errOut, "--yes"), "missing confirmation hint: %s %s", out, errOut)
-			testassert.False(t, strings.Contains(strings.Join(args, " "), "--json") && !strings.Contains(errOut, command.CodeInteractive), "wrong JSON error: %s", errOut)
+			testassert.Contains(t, out+errOut, tc.code)
+			testassert.NotContains(t, out+errOut, "secret")
 		})
 	}
 }
 
-func TestRebindNoopNoOriginAndOldProtocol(t *testing.T) {
-	for _, scenario := range []string{"same", "no-origin", "old", "local-old"} {
-		t.Run(scenario, func(t *testing.T) {
-			stub, repo := rebindSetup(t)
-			args := []string{"--rebind", "--yes", "--json"}
-			want := 1
-			switch scenario {
-			case "same":
-				stub.remote = rebindGit(t, repo, "remote", "get-url", "origin")
-				want = 0
-			case "no-origin":
-				rebindGit(t, repo, "remote", "remove", "origin")
-			case "old", "local-old":
-				stub.protocol = 5
-				if scenario == "local-old" {
-					args = append(args, "--local")
-				}
-			}
-			code, out, errOut := runCommand(NewInitCommand, args...)
-			testassert.False(t, code != want || stub.posts.Load() != 0, "%s: %d %s %s", scenario, code, out, errOut)
-			testassert.False(t, scenario == "same" && !strings.Contains(out, `"binding":"origin"`), out)
-			testassert.False(t, scenario == "no-origin" && !strings.Contains(out+errOut, "--local"), out+errOut)
-			testassert.False(t, strings.Contains(scenario, "old") && (!strings.Contains(out+errOut, "Upgrade the server first") || stub.registrations.Load() != 0), out+errOut)
-		})
-	}
+func TestRebindNoopAndNoOrigin(t *testing.T) {
+	stub, repo := rebindSetup(t)
+	stub.remote = rebindGit(t, repo, "remote", "get-url", "origin")
+	code, out, errOut := runCommand(newProjectRebindCommand, "--json")
+	testassert.False(t, code != 0 || stub.posts.Load() != 0 || !strings.Contains(out, `"binding":"origin"`) || !strings.Contains(out, `"unchanged":true`), "same: %d %s %s", code, out, errOut)
+	stub.remote = "https://example.invalid/previous"
+	rebindGit(t, repo, "remote", "remove", "origin")
+	code, out, errOut = runCommand(newProjectRebindCommand, "--yes")
+	testassert.False(t, code != 1 || stub.posts.Load() != 0 || !strings.Contains(errOut, "--local"), "no origin: %d %s %s", code, out, errOut)
+	stub.remote = ""
+	code, out, errOut = runCommand(newProjectRebindCommand, "--yes", "--remote", "https://example.invalid/new")
+	testassert.False(t, code != 1 || stub.posts.Load() != 0 || !strings.Contains(errOut, "Run kander init first"), "unbound: %d %s %s", code, out, errOut)
+}
+
+func TestRebindRemoteOutsideACheckout(t *testing.T) {
+	stub, _ := rebindSetup(t)
+	t.Chdir(t.TempDir())
+	code, out, errOut := runCommand(newProjectRebindCommand, "--yes", "--json", "--remote", "https://example.invalid/new")
+	testassert.False(t, code != 0 || stub.posts.Load() != 1 || stub.remote != "https://example.invalid/new", "rebind: %d %s %s", code, out, errOut)
+	testassert.Contains(t, out, "binding_sync_unchecked")
+	testassert.NotContains(t, out, `"registration"`)
+}
+
+func TestRebindRegistersOnlyAMatchingCheckout(t *testing.T) {
+	stub, repo := rebindSetup(t)
+	home, err := Home()
+	testassert.NoErr(t, err)
+	code, out, errOut := runCommand(newProjectRebindCommand, "--yes", "--json", "--remote", "https://example.invalid/new", repo)
+	testassert.False(t, code != 0 || !strings.Contains(out, `"skipped"`), "foreign origin: %d %s %s", code, out, errOut)
+	record, err := ReadHostRecord(home)
+	testassert.False(t, err != nil || len(record.Projects) != 0, "registered a foreign checkout: %+v %v", record.Projects, err)
+	code, out, errOut = runCommand(newProjectRebindCommand, "--yes", "--json", repo)
+	testassert.Eq(t, code, 0, "%s %s", out, errOut)
+	record, err = ReadHostRecord(home)
+	testassert.False(t, err != nil || len(record.Projects) != 1 || record.Projects[0].Root != ProjectDir(repo), "registration: %+v %v", record.Projects, err)
+	testassert.Eq(t, stub.posts.Load(), 2)
+}
+
+func TestRebindReportsAFailedRegistrationAfterTheServerAccepted(t *testing.T) {
+	stub, repo := rebindSetup(t)
+	home, err := Home()
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, os.MkdirAll(filepath.Join(home, HostRecordName), 0o700))
+	code, out, errOut := runCommand(newProjectRebindCommand, "--yes", "--json", repo)
+	testassert.False(t, code != 1 || stub.posts.Load() != 1 || out != "", "rebind: %d %s %s", code, out, errOut)
+	testassert.Contains(t, errOut, codeProjectLocalSyncFailed)
+	testassert.Contains(t, errOut, "server has already bound")
 }
 
 func TestRebindLocalJSONAndMismatchHints(t *testing.T) {
 	stub, _ := rebindSetup(t)
-	code, out, errOut := runCommand(NewInitCommand, "--rebind", "--local", "--yes", "--json")
+	code, out, errOut := runCommand(newProjectRebindCommand, "--local", "--yes", "--json")
 	testassert.False(t, code != 0 || !api.IsLocalRemote(stub.remote) || !strings.Contains(out, `"binding":"local"`), "local: %d %s %s", code, out, errOut)
-	for _, remote := range []string{stub.remote, "https://example.invalid/repo"} {
-		err := bindingMismatchError(api.Project{Name: "golf", Remote: remote})
-		hint := "kander init --rebind"
-		if api.IsLocalRemote(remote) {
-			hint += " --local"
-		}
-		testassert.Contains(t, err.Error(), hint)
+	local := bindingMismatchError(api.Project{Name: "golf", Remote: stub.remote}).Error()
+	testassert.Contains(t, local, "kander project rebind --local")
+	origin := bindingMismatchError(api.Project{Name: "golf", Remote: "https://example.invalid/repo"}).Error()
+	for _, part := range []string{"kander project rebind", "git remote set-url origin", "https://example.invalid/repo"} {
+		testassert.Contains(t, origin, part)
 	}
 }
 
@@ -485,11 +530,11 @@ func TestRebindRefusalCreatesNoClientHome(t *testing.T) {
 			stub, _ := rebindSetup(t)
 			policyTerminal = func() bool { return true }
 			t.Setenv(EnvExecutionID, "agent-execution")
-			args := []string{"--rebind"}
+			args := []string{}
 			if local {
 				args = append(args, "--local")
 			}
-			code, out, errOut := runCommand(NewInitCommand, args...)
+			code, out, errOut := runCommand(newProjectRebindCommand, args...)
 			testassert.False(t, code != 2 || stub.posts.Load() != 0, "refusal: %d %s %s", code, out, errOut)
 			home, err := Home()
 			testassert.NoErr(t, err)
@@ -498,16 +543,18 @@ func TestRebindRefusalCreatesNoClientHome(t *testing.T) {
 	}
 }
 
-func TestRebindGeneratedHelp(t *testing.T) {
-	rebindSetup(t)
-	code, out, errOut := runCommand(NewInitCommand, "--help")
-	testassert.False(t, code != 0 || !strings.Contains(out, "--rebind") || !strings.Contains(out, "--yes"), "help: %d %s %s", code, out, errOut)
+func TestRebindLeftInit(t *testing.T) {
+	stub, _ := rebindSetup(t)
+	for _, flag := range []string{"--rebind", "--yes"} {
+		code, out, errOut := runCommand(NewInitCommand, flag)
+		testassert.False(t, code != 2 || stub.posts.Load() != 0 || stub.registrations.Load() != 0, "%s: %d %s %s", flag, code, out, errOut)
+	}
 }
 
 func TestRebindLocalIdentityChange(t *testing.T) {
 	stub, _ := rebindSetup(t)
 	stub.remote = api.LocalRemote("previous-home", strings.Repeat("b", 64))
-	code, out, errOut := runCommand(NewInitCommand, "--rebind", "--local", "--yes", "--json")
+	code, out, errOut := runCommand(newProjectRebindCommand, "--local", "--yes", "--json")
 	testassert.False(t, code != 0 || !api.IsLocalRemote(stub.remote) || strings.Contains(stub.remote, "previous-home") || stub.posts.Load() != 1, "identity: %d %s %s", code, out, errOut)
 	testassert.NotContains(t, out+errOut, "binding_sync_", "local identity change compared inaccessible old repository")
 }
@@ -556,7 +603,7 @@ func TestRebindWarnsWhenPreviousLocalRepositoryIsAnotherCheckout(t *testing.T) {
 	testassert.NoErr(t, err)
 	cfg.Git.BranchMode = "main-develop"
 	testassert.NoErr(t, testassert.ErrOf(config.Save(cfg)))
-	code, out, errOut := runCommand(NewInitCommand, "--rebind", "--yes", "--json")
+	code, out, errOut := runCommand(newProjectRebindCommand, "--yes", "--json")
 	testassert.False(t, code != 0 || stub.posts.Load() != 1, "rebind: %d %s %s", code, out, errOut)
 	result := testkit.UnmarshalJSON[struct {
 		Notices []command.Notice `json:"notices"`
@@ -586,11 +633,11 @@ func TestRebindUnsafeOrigin(t *testing.T) {
 		t.Run(map[bool]string{false: "origin", true: "local"}[local], func(t *testing.T) {
 			stub, repo := rebindSetup(t)
 			rebindGit(t, repo, "remote", "set-url", "origin", "https://kander-secret-user:kander-secret-token@example.invalid/x.git")
-			args := []string{"--rebind", "--yes", "--json"}
+			args := []string{"--yes", "--json"}
 			if local {
 				args = append(args, "--local")
 			}
-			code, out, errOut := runCommand(NewInitCommand, args...)
+			code, out, errOut := runCommand(newProjectRebindCommand, args...)
 			if local {
 				testassert.False(t, code != 0 || stub.posts.Load() != 1 || !api.IsLocalRemote(stub.remote), "local: %d %s %s", code, out, errOut)
 				home, err := Home()

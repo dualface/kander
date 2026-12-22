@@ -2,7 +2,7 @@
 
 本文档定义 Kander 的任务卡存储模型、SQLite WAL 事务协议、并发隔离以及崩溃恢复保证。
 
-服务端将每个项目的看板与服务控制状态统一存放在 `<data>/projects/<ProjectDirName(project.name)>/project.sqlite`。客户端将修改提交给已绑定的服务端项目。仍使用旧版 v2-beta 文件 `board/` 布局的项目会在在线服务端启动时自动迁移至 `project.sqlite`（旧目录保留为 `board.v2-legacy` 备份）；离线 `kander server maintain --project NAME --maintenance` 保留为可选的手动方式。
+服务端将每个项目的看板与服务控制状态统一存放在 `<data>/projects/<dir>/project.sqlite`（`dir` 是 `projects.json` 中该项目的固定目录名，项目改名后不变）。客户端将修改提交给已绑定的服务端项目。仍使用旧版 v2-beta 文件 `board/` 布局的项目会在在线服务端启动时自动迁移至 `project.sqlite`（旧目录保留为 `board.v2-legacy` 备份）；离线 `kander server maintain --project NAME --maintenance` 保留为可选的手动方式。
 
 任务的唯一身份标识为 `task_id`；`project.sqlite` 中的 `tasks` 行是状态的权威事实源。`internal/board` 始终在 SQLite 事务内解析任务状态，绝不在异步操作后使用过期缓存写入。
 
@@ -57,7 +57,7 @@ kander move <task-id> trash --result trashed --reason <原因> --decision <决�
 | `group_documents` | 内部控制记录、审核证据与只读历史记录。 |
 | `claims`, `start_orders` | 任务认领租约与已授权启动订单。 |
 | `receipts`、`roster_parts`、`import_records` | 幂等回执、存活性名册分片与 v1 导入记录。 |
-| `project_policy`、`project_policy_audit`、`binding_audit` | 项目策略、策略审计日志与仓库重绑审计日志。 |
+| `project_policy`、`project_policy_audit`、`binding_audit`、`rename_audit` | 项目策略、策略审计日志、仓库重绑与项目改名审计日志。 |
 | `event_outbox`、`pending_control_events` | 回放至 `<data>/events.sqlite` 的事务事件发件箱与控制事件交接行。 |
 | `project_meta` | Schema 版本、遗留项激活标记与项目元数据。 |
 

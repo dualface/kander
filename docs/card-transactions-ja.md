@@ -2,7 +2,7 @@
 
 本文書では、Kander のカードストレージモデル、SQLite WAL トランザクションプロトコル、並行分離、およびクラッシュリカバリの保証について定義します。
 
-サーバーは各プロジェクトのボードおよび制御状態を `<data>/projects/<ProjectDirName(project.name)>/project.sqlite` に保存します。クライアントは変更を接続先のプロジェクトに送ります。旧 v2-beta のファイル `board/` レイアウトのままのプロジェクトは、オンラインサーバー起動時に自動的に `project.sqlite` へ移行されます（旧ディレクトリは `board.v2-legacy` として保持）。オフラインの `kander server maintain --project NAME --maintenance` は任意の手動手段として残っています。
+サーバーは各プロジェクトのボードおよび制御状態を `<data>/projects/<dir>/project.sqlite`（`dir` は `projects.json` に記録されたプロジェクトの固定ディレクトリ名で、名前を変更しても変わりません） に保存します。クライアントは変更を接続先のプロジェクトに送ります。旧 v2-beta のファイル `board/` レイアウトのままのプロジェクトは、オンラインサーバー起動時に自動的に `project.sqlite` へ移行されます（旧ディレクトリは `board.v2-legacy` として保持）。オフラインの `kander server maintain --project NAME --maintenance` は任意の手動手段として残っています。
 
 タスクの唯一の識別子は `task_id` であり、`project.sqlite` の `tasks` 行が状態の唯一の事実源です。`internal/board` は各 SQLite トランザクション内でタスク状態を解決し、古いキャッシュに頼って書き込むことは決してありません。
 
@@ -57,7 +57,7 @@ kander move <task-id> trash --result trashed --reason <理由> --decision <決�
 | `group_documents` | 内部制御データ、レビュー証跡および読み取り専用の履歴記録。 |
 | `claims`, `start_orders` | タスクの担当権リースおよび認可済み開始オーダー。 |
 | `receipts`, `roster_parts`, `import_records` | 冪等レシート、生存名簿パート、v1 インポート記録。 |
-| `project_policy`, `project_policy_audit`, `binding_audit` | プロジェクトポリシー、監査ログ、リポジトリ再バインド監査ログ。 |
+| `project_policy`, `project_policy_audit`, `binding_audit`, `rename_audit` | プロジェクトポリシー、監査ログ、リポジトリ再バインドとプロジェクト名変更の監査ログ。 |
 | `event_outbox`, `pending_control_events` | `<data>/events.sqlite` へ再生されるイベントアウトボックスおよび制御イベント引き継ぎ行。 |
 | `project_meta` | スキーマバージョン、残余項目有効化マーカー、プロジェクトメタデータ。 |
 

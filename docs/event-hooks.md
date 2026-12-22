@@ -171,7 +171,7 @@ To prevent feedback loops when a hook invokes `kander` CLI mutations:
 - `kander hook list [--scope worker|server|all] [--data DIR]` — lists hooks, load status, cursor summary, and delivery counts. Uses `GET /api/v1/server/hooks` online for a running local server, or zero-write read-only inspection offline.
 - `kander hook show <name> [--scope worker|server] [--data DIR]` — prints the sanitized definition, cursors, and counts (prefers online `/api/v1/server/hooks` for running servers; never prints expanded env values or literal credentials).
 - `kander hook check [<name>] [--scope worker|server|all] [--data DIR]` — validates schemas, executables, and `secret_file` permissions (prefers online `/api/v1/server/hooks` for running servers); warns when enabled workstation hooks exist without an installed worker service (`kander service install worker`).
-- `kander hook test <name> [--scope worker|server] [--data DIR] [--event-file FILE | --type TYPE ...] [--fire]` / `kander hook test --schema` — dry-runs `match` evaluation, validates env expansion/URL/signing/executable/project-root resolution without side effects, and prints redacted previews in both text and JSON; `--event-file -` reads a single `api.Event` (or single-event `EventHistoryPage` from `kander events list --limit 1 --json`) from `stdin`, `--schema` prints the `api.Event` input schema, and `--fire` executes one live delivery with `source: "hook-test"` and `hop: 0`.
+- `kander hook test <name> [--scope worker|server] [--data DIR] [--event-file FILE | --type TYPE ...] [--fire]` / `kander hook test --schema` — dry-runs `match` evaluation, validates env expansion/URL/signing/executable/project-root resolution without side effects, and prints redacted previews in both text and JSON; `--event-file -` reads a single `api.Event` (or single-event `EventHistoryPage` from `kander event list --limit 1 --json`) from `stdin`, `--schema` prints the `api.Event` input schema, and `--fire` executes one live delivery with `source: "hook-test"` and `hop: 0`.
 - `kander hook deliveries [<name>] [--scope worker|server|all] [--data DIR] [--status ...] [--limit N]` — lists recent deliveries (default 50, max 500).
 - `kander hook retry (<delivery-id> | --hook <name> --dead) [--scope worker|server] [--data DIR]` — requeues failed/dead deliveries online (`POST /api/v1/server/hooks/retry`) or offline under an exclusive `server.lock`.
 - `kander hook replay <name> (--event-id ID | --since TIME [--until TIME]) [--limit N] [--scope worker|server] [--server URL] [--data DIR]` — enqueues historical matching events (default 100, max 1000) atomically using a replay `dedupe_key` that preserves the original `event_id`. `--scope server` is strictly offline and refuses while `kander server` holds `server.lock`. `--scope worker` queries `GET /api/v1/events/history` and falls back to per-project history on `403 forbidden`.
@@ -200,22 +200,22 @@ kander hook replay desktop-alert --scope worker --event-id 'ep-example:42'
 kander hook reload --scope server
 ```
 
-## Inspecting Events (`kander events`)
+## Inspecting Events (`kander event`)
 
-Use the read-only `kander events` command group to query historical Protocol 19 events or follow live events without triggering project registration, service startup, or version refresh:
+Use the read-only `kander event` command group to query historical Protocol 19 events or follow live events without triggering project registration, service startup, or version refresh:
 
 ```sh
 # Query recent historical events for the bound project
-kander events list --type 'task.*' --limit 20
+kander event list --type 'task.*' --limit 20
 
 # Follow live events across all projects as NDJSON
-kander events tail --all-projects --json
+kander event tail --all-projects --json
 
 # Pipe a single persisted event history page directly into hook dry-run testing via stdin
-kander events list --limit 1 --json | kander hook test slack-notify --scope server --event-file -
+kander event list --limit 1 --json | kander hook test slack-notify --scope server --event-file -
 
 # Or pipe the first live matching event directly from tail
-kander events tail --type task.moved --limit 1 --json | kander hook test slack-notify --scope server --event-file -
+kander event tail --type task.moved --limit 1 --json | kander hook test slack-notify --scope server --event-file -
 ```
 
 ## Diagnostics (`kander doctor`)

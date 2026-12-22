@@ -3,7 +3,6 @@ package server
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -19,7 +18,6 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
-	"github.com/dualface/kander/v2/internal/command/commandtest"
 	"github.com/dualface/kander/v2/internal/testassert"
 )
 
@@ -246,15 +244,7 @@ func TestReadyLogNamesEveryProjectBoard(t *testing.T) {
 	}
 }
 
-func runProjectsCommand(t *testing.T, args ...string) (int, string, string) {
-	t.Helper()
-	var stdout, stderr bytes.Buffer
-
-	code, printed, reported := commandtest.Capture(func() int { return commandtest.Run(newProjectsCommand(&stdout, &stderr), args...) })
-	return code, stdout.String() + printed, stderr.String() + reported
-}
-
-func TestProjectsCommandListsWhileServingAndStopped(t *testing.T) {
+func TestListProjectsOfflineWhileServingAndStopped(t *testing.T) {
 	dir := FastTempDir(t)
 
 	fixed := time.Now().UTC()
@@ -273,22 +263,10 @@ func TestProjectsCommandListsWhileServingAndStopped(t *testing.T) {
 	s = open()
 	t.Cleanup(func() { _ = s.Close() })
 	check := func(state string) {
-		code, out, errOut := runProjectsCommand(t, "--data", dir, "--json")
-		testassert.Eq(t, code, 0, "%s: exit %d: %s", state, code, errOut)
-
-		var list projectList
-		if err := json.Unmarshal([]byte(out), &list); err != nil || len(list.Projects) != 1 {
-			t.Fatalf("%s: %v\n%s", state, err, out)
-		}
-		got := list.Projects[0]
+		list, err := ListProjectsOffline(dir)
+		testassert.False(t, err != nil || len(list) != 1, "%s: %+v %v", state, list, err)
+		got := list[0]
 		testassert.False(t, got.Name != "golf" || got.ID != info.ID || got.Remote != info.Remote || !got.CreatedAt.Equal(info.CreatedAt) || got.BoardPath != info.BoardPath, "%s: listed %+v, registered %+v", state, got, info)
-
-		code, out, errOut = runProjectsCommand(t, "--data", dir)
-		testassert.Eq(t, code, 0, "%s: exit %d: %s", state, code, errOut)
-
-		for _, field := range []string{"golf", info.ID, info.Remote, info.CreatedAt.Format(time.RFC3339), info.BoardPath} {
-			testassert.Contains(t, out, field, "%s: output lacks %q:\n%s", state, field, out)
-		}
 	}
 	check("serving")
 	s.Close()
@@ -302,22 +280,22 @@ func TestProjectsCommandListsWhileServingAndStopped(t *testing.T) {
 	testassert.Eq(t, len(after), len(before), "listing changed the file set: %d before, %d after", len(before), len(after))
 }
 
-func TestProjectsCommandWithoutDataListsNothing(t *testing.T) {
+func TestListProjectsOfflineWithoutDataListsNothing(t *testing.T) {
 	dir := filepath.Join(FastTempDir(t), "missing")
-	code, out, errOut := runProjectsCommand(t, "--data", dir, "--json")
-	testassert.False(t, code != 0 || strings.TrimSpace(out) != `{"projects":[]}`, "exit %d: %q %q", code, out, errOut)
+	list, err := ListProjectsOffline(dir)
+	testassert.False(t, err != nil || list == nil || len(list) != 0, "list %v: %v", list, err)
 
 	if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("listing created the data directory: %v", err)
 	}
 }
 
-func TestProjectsCommandRefusesOlderRegistries(t *testing.T) {
+func TestListProjectsOfflineRefusesOlderRegistries(t *testing.T) {
 	dir := FastTempDir(t)
 	testassert.NoErr(t, writeJSON(dir, "projects.json", registry{Projects: []registryProject{{ID: "legacy-invalid-id", Name: "golf"}}}))
 
-	code, _, errOut := runProjectsCommand(t, "--data", dir)
-	testassert.False(t, code == 0 || !strings.Contains(errOut, "remove the data directory and import the boards again"), "exit %d: %s", code, errOut)
+	_, err := ListProjectsOffline(dir)
+	testassert.True(t, err != nil && strings.Contains(err.Error(), "remove the data directory and import the boards again"), "%v", err)
 }
 
 func TestRegistrationReusesAPartlyInitializedDirectory(t *testing.T) {

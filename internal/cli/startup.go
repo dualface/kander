@@ -38,8 +38,20 @@ func startupMaintenance(c *cobra.Command) {
 
 func skipsVersionRefresh(c *cobra.Command) bool {
 	switch topCommandName(c) {
-	case "agent", "hook", "events":
+	case "agent", "hook", "event":
 		return true
+	case "project":
+		return c.Name() == "list" && c.Flags().Changed("data")
+	}
+	return false
+}
+
+func keepsEmptyOverlay(c *cobra.Command) bool {
+	switch topCommandName(c) {
+	case "event":
+		return true
+	case "project":
+		return c.Parent().Name() == "project" && (c.Name() == "list" || c.Name() == "show")
 	}
 	return false
 }
@@ -55,7 +67,7 @@ func topCommandName(c *cobra.Command) string {
 func preserveEmptyOverlayForReadOnlyCommands(root *cobra.Command) {
 	var walk func(c *cobra.Command)
 	walk = func(c *cobra.Command) {
-		if run := c.RunE; run != nil && topCommandName(c) == "events" {
+		if run := c.RunE; run != nil && keepsEmptyOverlay(c) {
 			c.RunE = func(c *cobra.Command, args []string) error {
 				restore := config.KeepEmptyOverlay()
 				defer restore()

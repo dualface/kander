@@ -710,6 +710,10 @@ func TestUpgradeRemovesUnstampedOfficialRetiredRuleAndKeepsUserFile(t *testing.T
 	testassert.True(t, isPreviousOfficial("KANDER-TASK-GROUP-RULES.md", "1365846d0bcc29f0802d35ba3314804e249dfe9db5269e4941c4b8c699374943"))
 	testassert.True(t, isPreviousOfficial("snippets/commands/orchestrate.md", "6a054139a19665b79f1b03dfd3d86bd8e7519fba86fb03c65abed5678f132dc3"))
 
+	for _, name := range []string{"snippets/commands/policy.md", "snippets/commands/events.md"} {
+		testassert.True(t, slices.Contains(retiredRuleNames, name))
+	}
+
 	paths := config.InstallPaths{RulesDir: t.TempDir()}
 	name := "templates/prompt/dispatch-bound.md"
 	officialContent := "This card uses durable dispatch receipts. Follow the dispatch-specific move/update instructions in this message."

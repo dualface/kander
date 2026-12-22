@@ -67,22 +67,45 @@ theorem unverified_refuses_remove {p : Params} {s : State} (h : Reachable eviden
   rw [Evidence.remove_spec p i hi]
   simp
 
-theorem rebind_register {p : Params} {s : State} (h : Reachable rebind p s) :
-    step rebind p s ⟨"register", [boolV true]⟩ ≠ none ↔ s = enc 4 := by
+theorem rebind_commit_requires_confirm {p : Params} {s : State} (h : Reachable rebind p s) :
+    (∀ e, step rebind p s e = some (enc 3) →
+      s = enc 2 ∧ e = ⟨"compareSwap", [boolV true, boolV true, boolV true]⟩) ∧
+    (∀ e, step rebind p s e = some (enc 4) →
+      (s = enc 1 ∧ e = ⟨"unchanged", [boolV true]⟩) ∨ (s = enc 3 ∧ e = ⟨"committed", [boolV true]⟩)) := by
   obtain ⟨i, rfl, hi⟩ := Rebind.reachable_inv h
-  rw [Rebind.register_spec p i hi]
-  split_fin hi <;> decide
+  constructor <;> intro e hs <;> rcases Rebind.accepted_cases hs with
+    ⟨r, rfl⟩ | ⟨c, t, b, rfl⟩ | ⟨n, rfl⟩ | ⟨y, a, rfl⟩ | ⟨c, v, n, rfl⟩ | ⟨a, rfl⟩
+  · rw [Rebind.identity_spec p i hi] at hs; split at hs <;> simp [enc, enumV] at hs
+  · rw [Rebind.inspect_spec p i hi] at hs; split at hs <;> simp [enc, enumV] at hs
+  · rw [Rebind.unchanged_spec p i hi] at hs; split at hs <;> simp [enc, enumV] at hs
+  · rw [Rebind.prompt_spec p i hi] at hs; split at hs <;> simp [enc, enumV] at hs
+  · rw [Rebind.compareSwap_spec p i hi] at hs
+    split at hs
+    · rename_i hc; obtain ⟨rfl, rfl, rfl, rfl⟩ := hc; exact ⟨rfl, rfl⟩
+    · cases hs
+  · rw [Rebind.committed_spec p i hi] at hs; split at hs <;> simp [enc, enumV] at hs
+  · rw [Rebind.identity_spec p i hi] at hs; split at hs <;> simp [enc, enumV] at hs
+  · rw [Rebind.inspect_spec p i hi] at hs; split at hs <;> simp [enc, enumV] at hs
+  · rw [Rebind.unchanged_spec p i hi] at hs
+    split at hs
+    · rename_i hc; obtain ⟨rfl, rfl⟩ := hc; exact .inl ⟨rfl, rfl⟩
+    · cases hs
+  · rw [Rebind.prompt_spec p i hi] at hs; split at hs <;> simp [enc, enumV] at hs
+  · rw [Rebind.compareSwap_spec p i hi] at hs; split at hs <;> simp [enc, enumV] at hs
+  · rw [Rebind.committed_spec p i hi] at hs
+    split at hs
+    · rename_i hc; obtain ⟨rfl, rfl⟩ := hc; exact .inr ⟨rfl, rfl⟩
+    · cases hs
 
-theorem rebind_confirm (p : Params) (confirmed live accepted : Bool) :
+theorem rebind_confirm (p : Params) (yes interactive confirmed live accepted : Bool) :
     (do
       let s ← step rebind p (enc 0) ⟨"inspect", [boolV true, boolV true, boolV true]⟩
-      let s ← step rebind p s ⟨"prompt", [boolV false, boolV true]⟩
+      let s ← step rebind p s ⟨"prompt", [boolV yes, boolV interactive]⟩
       let s ← step rebind p s ⟨"compareSwap", [boolV confirmed, boolV true, boolV live]⟩
-      let s ← step rebind p s ⟨"committed", [boolV accepted]⟩
-      step rebind p s ⟨"register", [boolV true]⟩) =
-      if confirmed && live && accepted then some (enc 5) else none := by
-  cases confirmed <;> cases live <;> cases accepted <;>
-    simp [Rebind.inspect_spec, Rebind.prompt_spec, Rebind.compareSwap_spec, Rebind.committed_spec, Rebind.register_spec]
+      step rebind p s ⟨"committed", [boolV accepted]⟩) =
+      if (yes || interactive) && confirmed && live && accepted then some (enc 4) else none := by
+  cases yes <;> cases interactive <;> cases confirmed <;> cases live <;> cases accepted <;>
+    simp [Rebind.inspect_spec, Rebind.prompt_spec, Rebind.compareSwap_spec, Rebind.committed_spec]
 
 theorem rename_confirm (p : Params) (yes interactive confirmed live accepted localReady : Bool) :
     (do
@@ -368,7 +391,7 @@ theorem republish (p : Params) (known existsRef key : Bool) :
 
 def audited : List Lean.Name := [
   ``intent_projection, ``worktree_restart, ``conflict_refuses_add, ``continuation_retry, ``unsaved_refuses_apply,
-  ``terminated_delete, ``unverified_refuses_remove, ``rebind_register, ``rebind_confirm,
+  ``terminated_delete, ``unverified_refuses_remove, ``rebind_commit_requires_confirm, ``rebind_confirm,
   ``rename_confirm, ``rename_sync_requires_renamed, ``rename_prompt_requires_yes_or_interactive,
   ``reachable_renameRun, ``rename_history, ``rename_cancel_or_refusal_never_syncs,
   ``renameOperation_halts, ``rename_refusal_not_accepted, ``rename_operation_synced_only_without_refusal,

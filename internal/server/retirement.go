@@ -300,7 +300,11 @@ func NewRetirementCommand() *cobra.Command {
 		}
 		report, err := runRetirement(c.Context(), filepath.Clean(data), seal, confirmed)
 		if err != nil {
-			return command.Exit(failProjects(os.Stderr, err))
+			if command.JSON() {
+				return command.Exit(command.Fail(err))
+			}
+			fmt.Fprintln(os.Stderr, "kander server:", err)
+			return command.Exit(1)
 		}
 		code := 0
 		if !report.ServerReady {

@@ -146,7 +146,7 @@ kander init --project todo-demo
 1. 在 `kander server` 上注册 `todo-demo` 项目，并绑定当前仓库的 `origin` 地址。v2 不再在项目目录下生成本地 `kanban/` 目录，看板数据统一由服务端托管在各项目的 `project.sqlite` 数据库中。
 2. 在项目根目录写入稀疏配置文件 `.kander-config.json`，记录项目绑定信息。
 3. 写入项目规则入口引用：在 `AGENTS.md` 中添加指向 `---/.agents/kander/KANDER-AGENTS.md` 的引用。如果项目已有 `CLAUDE.md`，也会按对应格式处理。
-4. 引导初始化项目策略（`kander policy init`），包括分支模式、大小卡的审核阶段开关以及 Agent 对话语言。练手项目可选 `main-only` 分支模式，正式项目常用 `main-develop`。本文选 `main-only`，任务分支直接合入 `main`。
+4. 引导初始化项目策略（`kander project policy init`），包括分支模式、大小卡的审核阶段开关以及 Agent 对话语言。练手项目可选 `main-only` 分支模式，正式项目常用 `main-develop`。本文选 `main-only`，任务分支直接合入 `main`。
 
 **记得提交。** `kander init` 不会自动执行任何 Git 写操作。你需要手动把生成的规则入口提交到仓库。`kander init` 的输出会列出它改动的文件。如果其中有 `CLAUDE.md`，也要一起加进 `git add`：
 
@@ -340,7 +340,7 @@ A newly created card stays in backlog until authorized. Creation alone cannot st
 | `c`     | 拉起一个独立的对话会话（随时讨论，不占卡片） |
 | `r`     | 手动刷新看板状态                             |
 
-在项目目录里运行 `kander list working` 和 `kander list review`，可以分别查看进行中和审核中的卡片。想看整个项目，运行 `kander list --json`；如果想在浏览器里查看看板，也可以运行 `kander web` 启动本地 Web 界面。需要做脚本集成或事件自动化时，所有输入型子命令支持 `--schema` 自描述与 `-` 从标准输入读取，还可以配合 `kander events list/tail`、`kander hook`（Webhook / Exec 事件钩子）与 `kander server export` 使用。按 `state` 分组能看出卡片在哪一列，按 `result` 统计 `completed` 能算出累计完成量。
+在项目目录里运行 `kander list working` 和 `kander list review`，可以分别查看进行中和审核中的卡片。想看整个项目，运行 `kander list --json`；如果想在浏览器里查看看板，也可以运行 `kander web` 启动本地 Web 界面。需要做脚本集成或事件自动化时，所有输入型子命令支持 `--schema` 自描述与 `-` 从标准输入读取，还可以配合 `kander event list/tail`、`kander hook`（Webhook / Exec 事件钩子）与 `kander server export` 使用。按 `state` 分组能看出卡片在哪一列，按 `result` 统计 `completed` 能算出累计完成量。
 
 以 2026 年 12 月 14 日的 QuickTUI 看板为例，2,990 张卡中有 2,877 张已完成，另有 76 张归档、12 张废弃。还需要跟进的是剩下的 **25 张**，其中 9 张进行中、2 张审核中。要看最近一周交付了多少张，再按 `finished_at` 筛选已完成卡。12 月 8 日到 14 日上午，这个看板完成了 **161 张**。[查看 9 个项目的统计明细](production-stats-cn.md)
 

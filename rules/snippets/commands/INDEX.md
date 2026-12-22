@@ -17,9 +17,9 @@ Help: `kander help --json [<command>]`; flags: `--lang`, `--json`.
 | `terminal` | Launchers | user | `snippets/commands/terminal.md` |
 | `agent` | Agents | user | `snippets/commands/agent.md` |
 | `hook` | Hooks | user | `snippets/commands/hook.md` |
-| `events` | Events | user/scripts | `snippets/commands/events.md` |
+| `event` | Events | user/scripts | `snippets/commands/event.md` |
 | `init` | Initialize | user | `snippets/commands/init.md` |
-| `policy` | Policy | user | `snippets/commands/policy.md` |
+| `project` | Projects | user | `snippets/commands/project.md` |
 | `host` | Hosts | user | `snippets/commands/host.md` |
 | `order` | Orders | user | `snippets/commands/order.md` |
 | `list` | Cards | creator/user | `snippets/commands/list.md` |
@@ -58,7 +58,6 @@ kander server import [--data DIR] --project NAME [--git-remote GIT-URL] [--from 
 kander server export [--data DIR] --project NAME --out DIR [--state STATE]... [--include-meta] [--overwrite]
 kander server maintain [--data DIR] --project NAME [--maintenance]
 kander server maintain [--data DIR] --reset-events --maintenance
-kander server projects [--data DIR]
 kander server gc [--data DIR] [--project NAME] [--dry-run] [--yes] [--older-than D] [--log-keep SIZE]
 kander service install server [--listen ADDR] [--data DIR] [--ttl D] [--renew D]
 kander service install worker
@@ -84,12 +83,16 @@ kander hook deliveries [<name>] [--scope worker|server|all] [--data DIR] [--stat
 kander hook retry (<delivery-id> | --hook <name> --dead) [--scope worker|server] [--data DIR]
 kander hook replay <name> (--event-id ID | --since TIME [--until TIME]) [--limit N] [--scope worker|server] [--server URL] [--data DIR]
 kander hook reload [--scope worker|server|all] [--data DIR]
-kander events list [--server <URL>] [--project <name-or-id>]... [--all-projects] [--type <pattern>]... [--task <task-id>] [--since <RFC3339>] [--until <RFC3339>] [--after-seq <N>] [--before-seq <N>] [--order <asc|desc>] [--limit <N>]
-kander events tail [--server <URL>] [--project <name-or-id>]... [--all-projects] [--type <pattern>]... [--task <task-id>] [--cursor <epoch:seq>] [--since <RFC3339>] [--limit <N>] [--timeout <SECONDS>]
-kander init [--server <URL>] [--project <name>] [--local] [--rebind [--yes]] [project-path]
-kander policy show
-kander policy init [--yes]
-kander policy set <key> <value>
+kander event list [--server <URL>] [--project <name-or-id>]... [--all-projects] [--type <pattern>]... [--task <task-id>] [--since <RFC3339>] [--until <RFC3339>] [--after-seq <N>] [--before-seq <N>] [--order <asc|desc>] [--limit <N>]
+kander event tail [--server <URL>] [--project <name-or-id>]... [--all-projects] [--type <pattern>]... [--task <task-id>] [--cursor <epoch:seq>] [--since <RFC3339>] [--limit <N>] [--timeout <SECONDS>]
+kander init [--server <URL>] [--project <name>] [--local] [project-path]
+kander project list [--server <URL> | --data <DIR>]
+kander project show [<name>] [--server <URL>]
+kander project rename <new-name> [--server <URL>] [--project <old-name>] [--yes]
+kander project rebind [--server <URL>] [--project <name>] [--remote <URL> | --local] [--yes] [project-path]
+kander project policy show
+kander project policy init [--yes]
+kander project policy set <key> <value>
 kander host list
 kander host forget <server-url> [--dry-run] [--yes]
 kander order show <order-id>

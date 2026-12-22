@@ -161,7 +161,7 @@ func TestPolicySetChangesOneValueAndKeepsUnknownKeys(t *testing.T) {
 	isolatePolicyCommands(t)
 	fake := &fakePolicyServer{project: true, policy: api.ProjectPolicy{Epoch: "e1", Revision: 4, Values: json.RawMessage(newerPolicyValues)}}
 	newPolicyClient(t, fake.serve(t), nil)
-	code, out, errOut := runCommand(NewPolicyCommand, "set", "issue.result_on_done", "ask")
+	code, out, errOut := runCommand(newPolicyCommand, "set", "issue.result_on_done", "ask")
 	testassert.False(t, code != 0 || !strings.Contains(out, "revision 5"), "set: code=%d out=%q err=%q", code, out, errOut)
 	writes := fake.writes()
 	testassert.False(t, len(writes) != 1 || writes[0].ExpectedRevision != 4, "writes %+v", writes)
@@ -192,7 +192,7 @@ func TestPolicySetRefusesOtherKeysAndValues(t *testing.T) {
 		{"set", "rules.review", "false"},
 		{"set", "git.branch_mode"},
 	} {
-		code, _, errOut := runCommand(NewPolicyCommand, args...)
+		code, _, errOut := runCommand(newPolicyCommand, args...)
 		testassert.CheckFalse(t, code != 2 || errOut == "", "%v: code=%d err=%q", args, code, errOut)
 	}
 	testassert.Eq(t, len(fake.writes()), 0, "a refused set wrote")
@@ -203,7 +203,7 @@ func TestPolicySetReportsAConflictWithoutRetrying(t *testing.T) {
 	fake := &fakePolicyServer{project: true, policy: api.ProjectPolicy{Epoch: "e1", Revision: 1, Values: json.RawMessage(newerPolicyValues)}}
 	fake.race = func() { fake.policy.Revision = 2 }
 	newPolicyClient(t, fake.serve(t), nil)
-	code, _, errOut := runCommand(NewPolicyCommand, "set", "--json", "agent_language", "ja")
+	code, _, errOut := runCommand(newPolicyCommand, "set", "--json", "agent_language", "ja")
 	testassert.False(t, code == 0 || !strings.Contains(errOut, api.CodePolicyRevisionConflict), "code=%d err=%q", code, errOut)
 	testassert.Eq(t, len(fake.writes()), 1, "the conflict was retried")
 }
@@ -213,23 +213,23 @@ func TestPolicyInitNeedsYesOrATerminal(t *testing.T) {
 	fake := &fakePolicyServer{project: true}
 	newPolicyClient(t, fake.serve(t), nil)
 	for _, args := range [][]string{{"init"}, {"init", "--json"}} {
-		code, _, errOut := runCommand(NewPolicyCommand, args...)
+		code, _, errOut := runCommand(newPolicyCommand, args...)
 		testassert.False(t, code != 2 || !strings.Contains(errOut, "--yes"), "%v: code=%d err=%q", args, code, errOut)
 	}
 	policyTerminal = func() bool { return true }
 	policyPromptIn = strings.NewReader("n\n")
-	if code, _, errOut := runCommand(NewPolicyCommand, "init"); code != 1 || !strings.Contains(errOut, "git.branch_mode = main-develop") || !strings.Contains(errOut, "[y/N]") {
+	if code, _, errOut := runCommand(newPolicyCommand, "init"); code != 1 || !strings.Contains(errOut, "git.branch_mode = main-develop") || !strings.Contains(errOut, "[y/N]") {
 		t.Fatalf("declined: code=%d err=%q", code, errOut)
 	}
 	testassert.Eq(t, len(fake.writes()), 0, "a declined or refused init wrote")
 	policyPromptIn = strings.NewReader("y\n")
-	if code, out, errOut := runCommand(NewPolicyCommand, "init"); code != 0 || !strings.Contains(out, "revision 1") {
+	if code, out, errOut := runCommand(newPolicyCommand, "init"); code != 0 || !strings.Contains(out, "revision 1") {
 		t.Fatalf("confirmed: code=%d out=%q err=%q", code, out, errOut)
 	}
 	writes := fake.writes()
 	testassert.False(t, len(writes) != 1 || writes[0].ExpectedRevision != 0, "writes %+v", writes)
 	testassert.NoErr(t, testassert.ErrOf(config.ValidatePolicyValues(writes[0].Values)), "init uploaded values the server refuses")
-	if code, _, errOut := runCommand(NewPolicyCommand, "init", "--yes"); code != 1 || !strings.Contains(errOut, "kander policy set") {
+	if code, _, errOut := runCommand(newPolicyCommand, "init", "--yes"); code != 1 || !strings.Contains(errOut, "kander project policy set") {
 		t.Fatalf("init of a set policy: code=%d err=%q", code, errOut)
 	}
 }
@@ -246,11 +246,11 @@ func TestPolicyCommandsReportAServerWithoutPolicies(t *testing.T) {
 		_, err = Open(c.Context(), cfg, t.TempDir())
 		return err
 	}}
-	if code, _, errOut := runCommand(func() *cobra.Command { return open }); code != 0 || !strings.Contains(errOut, "kander policy init") {
+	if code, _, errOut := runCommand(func() *cobra.Command { return open }); code != 0 || !strings.Contains(errOut, "kander project policy init") {
 		t.Fatalf("open: code=%d remarks=%q", code, errOut)
 	}
 	for _, args := range [][]string{{"show", "--json"}, {"init", "--yes", "--json"}, {"set", "--json", "agent_language", "en"}} {
-		code, _, errOut := runCommand(NewPolicyCommand, args...)
+		code, _, errOut := runCommand(newPolicyCommand, args...)
 		testassert.False(t, code != 1 || !strings.Contains(errOut, CodePolicyUnsupported), "%v: code=%d err=%q", args, code, errOut)
 	}
 }
@@ -261,7 +261,7 @@ func TestInitOffersThePolicyInitializationOnlyInATerminal(t *testing.T) {
 	url := fake.serve(t)
 	newPolicyClient(t, url, func(cfg *config.Config) { cfg.Server.URL, cfg.Project.Name = "", "" })
 	code, out, errOut := runCommand(NewInitCommand, "--server", url, "--project", "golf")
-	if code != 0 || !strings.Contains(out, "golf") || !strings.Contains(errOut, "kander policy init") || len(fake.writes()) != 0 {
+	if code != 0 || !strings.Contains(out, "golf") || !strings.Contains(errOut, "kander project policy init") || len(fake.writes()) != 0 {
 		t.Fatalf("non-interactive init: code=%d out=%q err=%q writes=%d", code, out, errOut, len(fake.writes()))
 	}
 	policyTerminal = func() bool { return true }
@@ -289,7 +289,7 @@ func TestPolicyRemarkIsMadeOncePerCommand(t *testing.T) {
 		return nil
 	}}
 	code, _, errOut := runCommand(func() *cobra.Command { return twice })
-	testassert.False(t, code != 0 || strings.Count(errOut, "kander policy init") != 1, "code=%d err=%q", code, errOut)
+	testassert.False(t, code != 0 || strings.Count(errOut, "kander project policy init") != 1, "code=%d err=%q", code, errOut)
 }
 
 func TestConfigurationReadsAfterOpenUseTheServerAnswerWithoutACache(t *testing.T) {
@@ -330,7 +330,7 @@ func TestServerWithoutPoliciesIsUnsetForLaterReadsOfTheCommand(t *testing.T) {
 	again, err := config.Load(false)
 	testassert.NoErr(t, err)
 	testassert.False(t, cfg.AgentLanguage != "en" || again.AgentLanguage != "en" || again.Policy.Source != config.PolicySourceLocal, "after Open: %q, later read %q %+v", cfg.AgentLanguage, again.AgentLanguage, again.Policy)
-	code, _, errOut := runCommand(NewPolicyCommand, "show", "--json")
+	code, _, errOut := runCommand(newPolicyCommand, "show", "--json")
 	testassert.False(t, code != 1 || !strings.Contains(errOut, CodePolicyUnsupported), "policy show: code=%d err=%q", code, errOut)
 }
 

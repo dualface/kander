@@ -277,17 +277,17 @@ func TestPolicyIsSharedByTwoClients(t *testing.T) {
 	}{{a, "required"}, {b, "skip"}} {
 		c.client.use(t)
 		code, _, errOut := runService(serviceList)
-		testassert.False(t, code != 0 || !strings.Contains(errOut, "kander policy init"), "list: code=%d err=%q", code, errOut)
+		testassert.False(t, code != 0 || !strings.Contains(errOut, "kander project policy init"), "list: code=%d err=%q", code, errOut)
 		cfg := loadedConfig(t)
 		testassert.False(t, cfg.ReviewStages["large"]["PMQA"] != c.mode || cfg.Policy.Status().Source != config.PolicySourceLocal || !hasNotice(cfg, config.NoticePolicyUnset), "unset client: stages %v policy %+v", cfg.ReviewStages, cfg.Policy)
 	}
 
 	a.use(t)
-	if code, out, errOut := runService(remote.NewPolicyCommand, "init", "--yes"); code != 0 || !strings.Contains(out, "revision 1") {
+	if code, out, errOut := runService(policyCommand, "init", "--yes"); code != 0 || !strings.Contains(out, "revision 1") {
 		t.Fatalf("init: code=%d out=%q err=%q", code, out, errOut)
 	}
 	b.use(t)
-	if code, _, errOut := runService(serviceList); code != 0 || strings.Contains(errOut, "kander policy init") {
+	if code, _, errOut := runService(serviceList); code != 0 || strings.Contains(errOut, "kander project policy init") {
 		t.Fatalf("list after init: code=%d err=%q", code, errOut)
 	}
 	cfg := loadedConfig(t)
@@ -320,9 +320,9 @@ func TestPolicyIsSharedByTwoClients(t *testing.T) {
 	}
 
 	a.use(t)
-	_, before, _ := runService(remote.NewPolicyCommand, "show", "--json")
+	_, before, _ := runService(policyCommand, "show", "--json")
 	srv.restart()
-	code, after, errOut := runService(remote.NewPolicyCommand, "show", "--json")
+	code, after, errOut := runService(policyCommand, "show", "--json")
 	testassert.False(t, code != 0 || after != before || !strings.Contains(after, `"revision":2`), "show after restart: code=%d before=%q after=%q err=%q", code, before, after, errOut)
 }
 
@@ -337,7 +337,7 @@ func TestOpenAppliesTheRegistrationPolicyWithoutAnotherRequest(t *testing.T) {
 		})
 	})
 	newServiceClient(t, srv.url(), func(cfg *config.Config) { cfg.Git.BranchMode = "main-only" })
-	code, _, errOut := runService(remote.NewPolicyCommand, "init", "--yes")
+	code, _, errOut := runService(policyCommand, "init", "--yes")
 	testassert.False(t, code != 0, "init: %s", errOut)
 	newServiceClient(t, srv.url(), func(cfg *config.Config) { cfg.Git.BranchMode = "main-develop" })
 	cfg := loadedConfig(t)

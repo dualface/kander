@@ -5,10 +5,12 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/dualface/kander/v2/api"
@@ -27,6 +29,8 @@ type projectIDFixture struct {
 	home   string
 	client *client.Client
 	denied []string
+
+	renamed func()
 }
 
 func newProjectIDFixture(t *testing.T) *projectIDFixture {
@@ -42,7 +46,13 @@ func newProjectIDFixture(t *testing.T) *projectIDFixture {
 		return nil
 	}}})
 	testassert.NoErr(t, err)
-	hs := httptest.NewServer(srv.Handler())
+	handler := srv.Handler()
+	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if f.renamed != nil && strings.HasSuffix(r.URL.Path, "/rename") {
+			f.renamed()
+		}
+		handler.ServeHTTP(w, r)
+	}))
 	t.Cleanup(func() { hs.Close(); srv.Close() })
 	root := t.TempDir()
 	home := filepath.Join(root, "client")

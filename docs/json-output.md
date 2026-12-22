@@ -43,16 +43,17 @@ A failed remote `start` or takeover `resume` adds notice `launch_diagnostics` wi
 | `cancelled` | 130, 128 + signal, 1 | `server import` was interrupted (130); `start` or a `resume` that starts a new execution was cancelled by a signal before the delivery point (128 plus the signal number: 130 SIGINT, 143 SIGTERM, 129 SIGHUP); `host forget` or `server gc` was cancelled (1), nothing is removed |
 | `gc_timeout` | 1 | The `server gc` call timed out; the server may still run the gc |
 | the service code | 2 | `server gc` refused by the service: `invalid_request`, `not_found`, `gc_running`, or the refused administration check (HTTP 403, code `invalid_request`) |
-| `policy_unsupported` | 1 | `policy`: the server keeps no project policies |
-| `policy_already_set` | 1 | `policy init`: the project already has a policy; use `policy set` |
-| `project_policy_unset` | 1 | `policy set`: the project has no policy yet; use `policy init` |
+| `policy_unsupported` | 1 | `project policy`: the server keeps no project policies |
+| `policy_already_set` | 1 | `project policy init`: the project already has a policy; use `project policy set` |
+| `project_policy_unset` | 1 | `project policy set`: the project has no policy yet; use `project policy init` |
+| `project_local_sync_failed` | 1 | `project rename` or `project rebind`: the server accepted the change, but a local file or the host registration was not updated; the message names each file and how to finish |
 | `integration_target_checkout_blocked` | 1 | Local target advancement is blocked by its checked-out worktree; preserve changes and resolve the obstruction before retrying the same integration operation |
-| `timeout` | 3 | `events tail`: `--timeout` expired before `--limit` matching events were received |
+| `timeout` | 3 | `event tail`: `--timeout` expired before `--limit` matching events were received |
 | `failed` | 1 (or 2 for `review` evidence subcommands) | A failure without a more specific class |
 
 `review` evidence subcommands (`plan`, `open`, `extend-plan`, `assign`, `disposition`, `dispose`, `interpret`, `map-legacy`, `abandon`, `aggregate`, `advance`, `close`, `finish`, `skip`, `progress`, `publication`, `confirm`) report runtime and service failures with exit status `2` by contract (`dispositionFailure`), while still emitting the classified error code in the JSON error object.
 
-`binding_busy` is HTTP 409 for a repository binding blocked by in-flight work. The existing error envelope has no extra blocker field: `message` contains `<category> [<ID>, ...]: <action>`, with populated categories separated by semicolons. Categories are cards, integrations, and start orders; IDs within a category are sorted. Each category includes an action to end its work. It follows the ordinary service-code priority below.
+`binding_busy` is HTTP 409 for a repository binding or a project rename blocked by in-flight work. The existing error envelope has no extra blocker field: `message` contains `<category> [<ID>, ...]: <action>`, with populated categories separated by semicolons. Categories are cards, integrations, start orders, and start authorizations; IDs within a category are sorted. Each category includes an action to end its work. It follows the ordinary service-code priority below.
 
 ### Code priority
 
@@ -79,13 +80,17 @@ The repository rebinding route uses `revision_conflict` (HTTP 409) when `expecte
 | `project_policy_unset` | `config`, `init`, any command that opens the service | The project has no project policy; the local values apply |
 | `project_policy_cache_missing` | `config` | No project policy is cached yet |
 | `project_policy_cache_invalid` | `config`, any command that opens the service | The cached policy, or the server's, cannot be used; the local values apply |
-| `project_policy_ignored` | `config`, `policy show`, any command that opens the service | A key of the project policy that this version does not know is ignored |
+| `project_policy_ignored` | `config`, `project policy show`, any command that opens the service | A key of the project policy that this version does not know is ignored |
 | `project_policy_override` | `config`, `doctor` | A configuration file value differs from the project policy, which applies |
-| `project_policy_cache_failed` | `policy`, any command that opens the service | The project policy cache could not be written |
+| `project_policy_cache_failed` | `project policy`, any command that opens the service | The project policy cache could not be written |
 | `project_policy_refresh_failed` | `doctor`, startup refresh | Refreshing the cached project policy failed |
 | `local_binding_deferred` | `init` | Automatic local binding was deferred because the unbound project has in-flight work or the board scan was incomplete |
-| `binding_change` | `init --rebind` | The current and target repository bindings of the requested change |
-| `binding_sync_missing`, `binding_sync_unchecked` | `init --rebind` | A mainline branch lacks commits in the stated direction, or comparison is unavailable; warnings do not block a confirmed change |
+| `binding_change` | `project rebind` | The current and target repository bindings of the requested change |
+| `binding_sync_missing`, `binding_sync_unchecked` | `project rebind` | A mainline branch lacks commits in the stated direction, or comparison is unavailable; warnings do not block a confirmed change |
+| `project_rename` | `project rename` | The old and new name, the project ID and the server of the requested change |
+| `project_rename_followup` | `project rename` | What other checkouts, hosts and event hooks need after the rename |
+| `project_rename_directory_skipped` | `project rename` | The registered checkout cannot be read, so its overlay was not updated |
+| `project_renamed` | `project show` | The configured project ID has another name on the server |
 | `project_policy_init_failed` | `init` | The policy step of `init` failed; the binding stands |
 | `project_rules_commit` | `init` | `init` wrote project rules files (listed in `rules_files`); commit them to the start branch; push only for an origin binding |
 | `project_rules_not_written` | `init` | A project rules file could not be written: an error; the binding stands |
@@ -118,7 +123,7 @@ The repository rebinding route uses `revision_conflict` (HTTP 409) when `expecte
 | `worktree_kept`, `worktree_reclaim_failed`, `worktree_reclaim_pending` | `move done` | Automatic local task worktree cleanup kept, deferred, or failed to remove entries |
 | `gc_close`, `gc_journal` | `gc`, `server gc` | Closing the offline GC target failed, or a launch-failure diagnostic journal entry was handled |
 | `contract_missing`, `contract_outdated` | `help`, `--help` | The installed command contract file is missing or differs from the embedded copy |
-| `event_stream_reset` | `events tail` | The server reset the event stream cursor (epoch change, pruning, or project reset); tail continues from the new cursor |
+| `event_stream_reset` | `event tail` | The server reset the event stream cursor (epoch change, pruning, or project reset); tail continues from the new cursor |
 
 `kander config --brief` merges the notices of one code into one: the message is that of the first notice, followed by the number of further ones. No code appears twice.
 
@@ -126,12 +131,12 @@ A command that makes a remark has to put it through the notice function of `inte
 
 ## Streaming commands
 
-`subscribe --follow`, `events tail`, and `server start` (the foreground form) keep running after they started to write. Their standard output is not buffered.
+`subscribe --follow`, `event tail`, and `server start` (the foreground form) keep running after they started to write. Their standard output is not buffered.
 
 - A failure before the first line leaves standard output empty and writes one error object to standard error.
 - A failure after output started keeps the lines already written and ends standard error with one error object. The exit status is the same as without `--json`.
 - Every other line on standard error is one JSON object: `{"notice":{"code":"...","message":"..."}}`. `server start --foreground` is the exception for its logs, which were JSON lines already.
-- `server start --foreground --json` writes one line to standard output as soon as the server can serve: `listen`, `data_dir`, `pid`, `version`. `subscribe` writes its event lines as described in its contract. `events tail --json` writes one raw `api.Event` object per line (NDJSON) as described in `rules/snippets/commands/events.md`.
+- `server start --foreground --json` writes one line to standard output as soon as the server can serve: `listen`, `data_dir`, `pid`, `version`. `subscribe` writes its event lines as described in its contract. `events tail --json` writes one raw `api.Event` object per line (NDJSON) as described in `rules/snippets/commands/event.md`.
 
 ## Interactive forms
 
@@ -142,8 +147,9 @@ A form that needs an answer in a terminal, or hands the terminal to an agent, is
 | Form | Why |
 | --- | --- |
 | `install` | The wizard asks questions |
-| `kander init --rebind` without `--yes`, when the target differs | Confirms changing the trusted repository; `--yes` only confirms this change and leaves policy initialization independent |
-| `policy init` without `--yes` | Confirms uploading the initial project policy |
+| `project rebind` without `--yes`, when the target differs | Confirms changing the trusted repository; `--yes` only confirms this change and leaves policy initialization independent |
+| `project rename` without `--yes`, when the name differs | Confirms renaming the project for every client |
+| `project policy init` without `--yes` | Confirms uploading the initial project policy |
 | `agent migrate` without `--yes` or `--dry-run` | Confirms migrating legacy `config.json` agent definitions into Schema v2 files |
 | `gc` and `server gc` without `--yes` or `--dry-run` | Confirms reclaiming storage |
 | `host forget` without `--yes` or `--dry-run` | Confirms removing a host's local server records |
@@ -187,7 +193,7 @@ Each command contract describes the result object of every command form in its `
 | `deliver` | `rules/snippets/commands/deliver.md` |
 | `dismiss` | `rules/snippets/commands/dismiss.md` |
 | `doctor` | `rules/snippets/commands/doctor.md` |
-| `events` | `rules/snippets/commands/events.md` |
+| `event` | `rules/snippets/commands/event.md` |
 | `gc` | `rules/snippets/commands/gc.md` |
 | `guard-write` | `rules/snippets/commands/guard-write.md` |
 | `hook` | `rules/snippets/commands/hook.md` |
@@ -202,7 +208,7 @@ Each command contract describes the result object of every command form in its `
 | `notify`, `request` | `rules/snippets/commands/notify.md` |
 | `order` | `rules/snippets/commands/order.md` |
 | `pick` | `rules/snippets/commands/pick.md` |
-| `policy` | `rules/snippets/commands/policy.md` |
+| `project` | `rules/snippets/commands/project.md` |
 | `residual` | `rules/snippets/commands/residual.md`, [Residual ledger objects](#residual-ledger-objects) |
 | `resume` | `rules/snippets/commands/resume.md` |
 | `review` | `rules/snippets/commands/review.md` |

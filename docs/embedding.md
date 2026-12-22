@@ -72,6 +72,10 @@ Classify `POST /api/v1/projects/{project}/tasks/{task}/confirm` separately from 
 
 `POST /api/v1/projects/{project}/binding` is a project-level write that changes which repository the service trusts for Git evidence. It appears in `server.Routes()` with `Authorized: true`. Classify it separately from ordinary task and project writes in `Hooks.Authorize`, and restrict it to callers allowed to change that trust. Its expected-binding comparison, in-flight work check, idempotency and audit trail prevent accidental concurrent changes; they add no authentication to the existing trusted-network service. `api.ProjectBindingUpdate` carries `expected_remote` and the nonempty target `remote` (safe origin URL or local identity). See [Repository rebinding](distributed-server.md#explicit-repository-rebinding).
 
+### Project rename authorization
+
+`POST /api/v1/projects/{project}/rename` is a project-level write that changes the name every client, hook filter and lookup by name uses. It appears in `server.Routes()` with `Authorized: true`. Classify it separately from ordinary project writes in `Hooks.Authorize` and restrict it to project administrators. `Request.ProjectID` identifies the project, and `Request.Project` still holds the old name when the hook runs. Key permissions by `ProjectID`: the name changes, and a later project can take the released one. The body `api.ProjectRename` (`expected_name`, `new_name`) is not passed to the hook. See [Project rename](distributed-server.md#project-rename).
+
 ### Administration
 
 `POST /api/v1/server/shutdown` still requires a loopback peer and the private administration token even when the hook allows it. In embedded mode it cancels the service's shutdown context and wakes event readers. It does not stop the host's listener, release the data-directory lock, or exit the process. Hosts should normally deny the route and manage shutdown themselves.

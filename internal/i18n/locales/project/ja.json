@@ -1,0 +1,20 @@
+{
+  "project.invalid_name": "プロジェクト名 {{.V0}} は無効です。ASCII 英字で始め、続けて最大 127 文字の ASCII 英数字、_、- を使ってください",
+  "project.invalid_server": "--server の値 {{.V0}} は無効です。http または https の URL を指定してください",
+  "project.data_empty": "--data にはデータディレクトリが必要です",
+  "project.cancelled": "キャンセルしました。何も変更していません。",
+  "project.show_name": "プロジェクト: {{.V0}}",
+  "project.show_id": "プロジェクト ID: {{.V0}}",
+  "project.show_policy_unsupported": "サーバーはプロジェクトポリシーを保存していません。",
+  "project.rename_unsupported": "サーバー {{.V0}} はプロジェクト名の変更に対応していません。サーバーを更新してください。",
+  "project.rename_needs_yes": "端末以外で実行する場合や --json を指定する場合、kander project rename には --yes が必要です。何も変更していません。",
+  "project.rename_preview": "{{.V3}} で名前を変更します: {{.V0}} -> {{.V1}}（プロジェクト ID {{.V2}}）。プロジェクト ID、ボード、データディレクトリは変わりません。",
+  "project.rename_confirm": "すべてのクライアントのプロジェクト名を変更しますか？[y/N] ",
+  "project.renamed": "名前を変更しました: {{.V0}} -> {{.V1}}（{{.V2}}）。",
+  "project.rename_unchanged": "プロジェクト名はすでに {{.V1}}（{{.V2}}）です。サーバーは変更していません。",
+  "project.rename_local_synced": "ローカルのプロジェクト設定とホスト登録は新しい名前になりました。",
+  "project.rename_followup": "他の checkout とホストは古い名前のままです。それぞれで kander init --project {{.V0}} を実行してください。match.projects に {{.V1}} を指定したイベント hook も新しい名前に変更してください。",
+  "project.rename_directory_skipped": "登録済みの checkout {{.V0}} を読み取れません（{{.V1}}）。利用可能になったら、そこで kander init --project {{.V2}} を実行してください。",
+  "project.rename_local_failure": "{{.V0}}: {{.V1}}\n  同期するには {{.V3}} で kander init --project {{.V2}} を実行してください",
+  "project.rename_local_failed": "サーバーはプロジェクト名をすでに {{.V0}} に変更しましたが、一部のローカルファイルを更新できませんでした:\n{{.V1}}"
+}

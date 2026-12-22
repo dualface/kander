@@ -91,7 +91,7 @@ This companion document details the `projectpolicy`, `projectbinding`, and `proj
 
 `projectrename` (`formal/KanderFormal/Machines/ProjectRename.lean`, alphabet in `Alphabets/ProjectRename.lean`, generated kernel in `internal/statemachine/projectrename`) formalizes an online change of a project's `name`: the CAS on the expected name, name uniqueness, the 4 in-flight work blockers, the fail-closed scan, the revision ceiling, write-ahead audit crash recovery, the `broken` latch, and pending-receipt replay. The project ID and its directory are not part of the state because a rename never changes them.
 
-No production code calls this kernel yet. The server route, its audit table, and the persisted rename revision are separate work; the table below names the operation each event decides, not an existing Go function.
+The production shell is `internal/server/rename.go` with the adapters in `internal/server/rename_kernel.go`; the table below names the operation each event decides.
 
 | Machine | Definition | Kernel | Scope |
 | --- | --- | --- | --- |

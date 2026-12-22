@@ -595,11 +595,11 @@ func TestReboundProjectStartsAndDeliversInBothModes(t *testing.T) {
 	lifecycleGit(t, f.cwd, "branch", "main", f.commits["v2"])
 	lifecycleGit(t, f.cwd, "push", "origin", "main", "develop", "v2")
 	for _, mode := range []string{"origin", "local"} {
-		args := []string{"--rebind", "--yes", "--json"}
+		args := []string{"rebind", "--yes", "--json"}
 		if mode == "local" {
 			args = append(args, "--local")
 		}
-		code, out, errOut := commandtest.Capture(func() int { return commandtest.Run(remote.NewInitCommand(), args...) })
+		code, out, errOut := commandtest.Capture(func() int { return commandtest.Run(remote.NewProjectCommand(nil), args...) })
 		testassert.Eq(t, code, 0, "rebind %s: %d %s %s", mode, code, out, errOut)
 		session, err := remote.Open(t.Context(), f.cfg, f.cwd)
 		testassert.NoErr(t, err)
