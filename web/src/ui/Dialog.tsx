@@ -9,7 +9,7 @@ import {
 import { createPortal } from "react-dom";
 import { useI18n } from "../i18n";
 import { Button, type ButtonVariant } from "./Button";
-import { focusables, isTopOverlay, popOverlay, pushOverlay, trapTabKey } from "./overlay";
+import { focusables, isComposingKey, isTopOverlay, popOverlay, pushOverlay, trapTabKey } from "./overlay";
 
 export interface SheetProps {
   title: string;
@@ -65,16 +65,38 @@ export function Sheet({
   }, []);
 
   useEffect(() => {
+    if (!busy) {
+      return;
+    }
+    const root = rootRef.current;
+    if (!root) {
+      return;
+    }
+    const active = document.activeElement as HTMLElement | null;
+    if (!active || !root.contains(active) || active.matches(":disabled")) {
+      const next = focusables(root)[0] ?? root;
+      next.focus();
+    }
+  }, [busy]);
+
+  useEffect(() => {
     const id = overlayIdRef.current;
     pushOverlay(id);
 
     const onWindowKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && isTopOverlay(id)) {
+      if (!isTopOverlay(id) || isComposingKey(event)) {
+        return;
+      }
+      if (event.key === "Escape") {
         event.preventDefault();
         event.stopImmediatePropagation();
         if (!busyRef.current) {
           onCloseRef.current();
         }
+        return;
+      }
+      if (event.key === "Tab") {
+        trapTabKey(event, rootRef.current);
       }
     };
 
@@ -230,16 +252,38 @@ export function AlertDialog({
   }, []);
 
   useEffect(() => {
+    if (!busy) {
+      return;
+    }
+    const root = rootRef.current;
+    if (!root) {
+      return;
+    }
+    const active = document.activeElement as HTMLElement | null;
+    if (!active || !root.contains(active) || active.matches(":disabled")) {
+      const next = focusables(root)[0] ?? root;
+      next.focus();
+    }
+  }, [busy]);
+
+  useEffect(() => {
     const id = overlayIdRef.current;
     pushOverlay(id);
 
     const onWindowKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && isTopOverlay(id)) {
+      if (!isTopOverlay(id) || isComposingKey(event)) {
+        return;
+      }
+      if (event.key === "Escape") {
         event.preventDefault();
         event.stopImmediatePropagation();
         if (!busyRef.current) {
           onCloseRef.current();
         }
+        return;
+      }
+      if (event.key === "Tab") {
+        trapTabKey(event, rootRef.current);
       }
     };
 

@@ -1,4 +1,4 @@
-import type { KeyboardEvent } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 
 const FOCUSABLE_SELECTOR =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -28,19 +28,29 @@ export function hasOpenOverlay(): boolean {
   return overlayStack.length > 0;
 }
 
+export function isComposingKey(event: KeyboardEvent | ReactKeyboardEvent): boolean {
+  if ("nativeEvent" in event) {
+    return event.nativeEvent.isComposing || event.keyCode === 229;
+  }
+  return event.isComposing || event.keyCode === 229;
+}
+
 export function focusables(root: HTMLElement): HTMLElement[] {
   return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
     (element) => !element.hasAttribute("hidden") && element.getAttribute("aria-hidden") !== "true",
   );
 }
 
-export function trapTabKey(event: KeyboardEvent<HTMLElement>, root: HTMLElement | null): void {
+export function trapTabKey(event: KeyboardEvent | ReactKeyboardEvent<HTMLElement>, root: HTMLElement | null): void {
   if (event.key !== "Tab" || !root) {
     return;
   }
   const items = focusables(root);
   if (items.length === 0) {
     event.preventDefault();
+    if (document.activeElement !== root) {
+      root.focus();
+    }
     return;
   }
   const first = items[0];
@@ -53,6 +63,15 @@ export function trapTabKey(event: KeyboardEvent<HTMLElement>, root: HTMLElement 
     event.preventDefault();
     first.focus();
   }
+}
+
+function readSpaceToken(name: string, fallback: number): number {
+  if (typeof window === "undefined" || typeof document === "undefined") {
+    return fallback;
+  }
+  const raw = window.getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  const parsed = Number.parseFloat(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
 export interface FloatingPosition {
@@ -71,8 +90,8 @@ export function computeFloatingPosition(
   viewportHeight: number,
   align: "start" | "end" = "start",
 ): FloatingPosition {
-  const margin = 8;
-  const gap = 6;
+  const margin = readSpaceToken("--space-8", 8);
+  const gap = readSpaceToken("--space-6", 6);
   const maxWidth = Math.max(120, viewportWidth - margin * 2);
   const clampedWidth = Math.min(popupWidth, maxWidth);
   const spaceBelow = Math.max(0, viewportHeight - anchor.bottom - gap - margin);

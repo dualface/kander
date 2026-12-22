@@ -12,7 +12,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { Icon, type IconName } from "./Icon";
-import { computeFloatingPosition, isTopOverlay, popOverlay, pushOverlay, type FloatingPosition } from "./overlay";
+import { computeFloatingPosition, isComposingKey, isTopOverlay, popOverlay, pushOverlay, type FloatingPosition } from "./overlay";
 
 export interface MenuItem {
   id: string;
@@ -167,7 +167,8 @@ export function Menu({
     const anchor = trigger.getBoundingClientRect();
     const popupRect = popup?.getBoundingClientRect();
     const width = popupRect && popupRect.width > 0 ? popupRect.width : 270;
-    const height = popupRect && popupRect.height > 0 ? popupRect.height : Math.min(320, flatItems.length * 46 + 16);
+    const naturalHeight = popup ? Math.max(popup.scrollHeight, popupRect?.height ?? 0) : 0;
+    const height = naturalHeight > 0 ? naturalHeight : Math.min(320, flatItems.length * 46 + 16);
     setPos(computeFloatingPosition(anchor, width, height, window.innerWidth, window.innerHeight, align));
   }, [align, flatItems.length]);
 
@@ -186,6 +187,9 @@ export function Menu({
     pushOverlay(id);
 
     const onWindowKeyDown = (event: KeyboardEvent) => {
+      if (isComposingKey(event)) {
+        return;
+      }
       if (event.key === "Escape" && isTopOverlay(id)) {
         event.preventDefault();
         event.stopImmediatePropagation();
@@ -201,6 +205,7 @@ export function Menu({
       if (menuRef.current?.contains(target) || triggerRef.current?.contains(target)) {
         return;
       }
+      event.preventDefault();
       closeMenu(true);
     };
 

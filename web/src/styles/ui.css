@@ -314,8 +314,8 @@
 }
 
 .ui-switch-knob {
-  width: 27px;
-  height: 27px;
+  width: calc(var(--size-toggle-height) - var(--space-2) * 2);
+  height: calc(var(--size-toggle-height) - var(--space-2) * 2);
   border-radius: var(--radius-pill);
   background: var(--fill-knob);
   box-shadow: var(--shadow-knob);
@@ -324,7 +324,7 @@
 }
 
 .ui-switch-on .ui-switch-knob {
-  transform: translateX(20px);
+  transform: translateX(calc(var(--size-toggle-width) - var(--size-toggle-height)));
 }
 
 .ui-switch-text {

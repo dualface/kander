@@ -1,4 +1,5 @@
 import { forwardRef, useId, type InputHTMLAttributes, type TextareaHTMLAttributes } from "react";
+import { useI18n } from "../i18n";
 import { Icon } from "./Icon";
 
 interface TextFieldBaseProps {
@@ -130,9 +131,11 @@ export interface SearchFieldProps extends Omit<InputHTMLAttributes<HTMLInputElem
 }
 
 export const SearchField = forwardRef<HTMLInputElement, SearchFieldProps>(function SearchField(
-  { value, onChange, label, clearLabel = "Clear", placeholder, className, disabled, ...rest },
+  { value, onChange, label, clearLabel, placeholder, className, disabled, ...rest },
   ref,
 ) {
+  const { t } = useI18n();
+  const resolvedClearLabel = clearLabel ?? t("web.clear");
   return (
     <div className={["ui-search", className ?? ""].filter(Boolean).join(" ")}>
       <Icon name="search" size={16} className="ui-search-icon" />
@@ -151,7 +154,7 @@ export const SearchField = forwardRef<HTMLInputElement, SearchFieldProps>(functi
         <button
           type="button"
           className="ui-search-clear"
-          aria-label={clearLabel}
+          aria-label={resolvedClearLabel}
           onClick={() => onChange("")}
         >
           <Icon name="close" size={14} />

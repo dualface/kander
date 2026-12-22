@@ -328,9 +328,43 @@ describe("move actions", () => {
     fireEvent.submit(alertDialog());
     fireEvent.click(confirm);
     await waitFor(() => expect(within(alertDialog()).getByRole("button", { name: "Applying task action…" })).toBeDisabled());
+    await userEvent.tab();
+    expect(alertDialog().contains(document.activeElement)).toBe(true);
+    await userEvent.tab({ shift: true });
+    expect(alertDialog().contains(document.activeElement)).toBe(true);
+    await userEvent.keyboard("{Escape}");
+    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
     release();
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
     expect(server.callsTo("POST", `${TASK_URL}/move`)).toHaveLength(1);
+  });
+
+  it("keeps focus trapped and blocks Escape while chat submission is pending", async () => {
+    const server = defaultServer();
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    server.on("POST", `${BASE}/chat/start`, async () => {
+      await gate;
+      return { body: { agent: "agy", launcher: "tmux", address: "w2" } };
+    });
+    await renderApp(server);
+    await userEvent.click(screen.getByRole("button", { name: "Chat" }));
+    await within(dialog()).findByText(/Agent: agy/);
+    await userEvent.type(within(dialog()).getByLabelText("Message"), "hello");
+    const sendBtn = within(dialog()).getByRole("button", { name: "Start chat" });
+    sendBtn.focus();
+    await userEvent.click(sendBtn);
+    await waitFor(() => expect(within(dialog()).getByRole("button", { name: "Applying task action…" })).toBeDisabled());
+    await userEvent.tab();
+    expect(dialog().contains(document.activeElement)).toBe(true);
+    await userEvent.tab({ shift: true });
+    expect(dialog().contains(document.activeElement)).toBe(true);
+    await userEvent.keyboard("{Escape}");
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    release();
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   });
 
   it("refreshes the card and board after a successful move", async () => {

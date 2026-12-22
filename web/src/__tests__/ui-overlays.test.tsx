@@ -89,9 +89,47 @@ describe("Menu", () => {
 
     await userEvent.click(trigger);
     expect(screen.getByRole("menu")).toBeInTheDocument();
-    fireEvent.mouseDown(screen.getByRole("button", { name: "Outside" }));
+    await userEvent.click(screen.getByRole("button", { name: "Outside" }));
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
     expect(trigger).toHaveFocus();
+  });
+
+  it("flips above and stays within 390x844 viewport after ancestor scroll with 20 items", async () => {
+    const origW = window.innerWidth;
+    const origH = window.innerHeight;
+    Object.defineProperty(window, "innerWidth", { value: 390, configurable: true });
+    Object.defineProperty(window, "innerHeight", { value: 844, configurable: true });
+
+    try {
+      const items = Array.from({ length: 20 }, (_, i) => ({ id: `item-${i}`, label: `Item ${i}`, onSelect: vi.fn() }));
+      render(<Menu label="Scroll menu" triggerLabel="Open" items={items} />);
+      const trigger = screen.getByRole("button", { name: "Open" });
+      let anchorTop = 400;
+      vi.spyOn(trigger, "getBoundingClientRect").mockImplementation(
+        () => ({ top: anchorTop, bottom: anchorTop + 44, left: 16, right: 120, width: 104, height: 44, x: 16, y: anchorTop, toJSON: () => ({}) }) as DOMRect,
+      );
+
+      await userEvent.click(trigger);
+      const menu = screen.getByRole("menu", { name: "Scroll menu" });
+      Object.defineProperty(menu, "scrollHeight", { value: 900, configurable: true });
+      vi.spyOn(menu, "getBoundingClientRect").mockImplementation(() => {
+        const mh = Number.parseFloat(menu.style.maxHeight || "386");
+        return { top: Number.parseFloat(menu.style.top || "450"), bottom: 0, left: 16, right: 286, width: 270, height: Math.min(900, mh), x: 16, y: 0, toJSON: () => ({}) } as DOMRect;
+      });
+
+      anchorTop = 760;
+      fireEvent.scroll(window);
+
+      expect(menu).toHaveAttribute("data-placement", "top");
+      const top = Number.parseFloat(menu.style.top);
+      const maxHeight = Number.parseFloat(menu.style.maxHeight);
+      expect(top).toBeGreaterThanOrEqual(8);
+      expect(top + maxHeight).toBeLessThanOrEqual(760 - 6 + 1);
+      expect(top + maxHeight).toBeLessThanOrEqual(844 - 8);
+    } finally {
+      Object.defineProperty(window, "innerWidth", { value: origW, configurable: true });
+      Object.defineProperty(window, "innerHeight", { value: origH, configurable: true });
+    }
   });
 });
 
@@ -176,12 +214,113 @@ describe("SelectMenu", () => {
     expect(combo).toHaveFocus();
   });
 
-  it("flips above and clamps within viewport when anchor is near bottom-right edge", () => {
+  it("flips above and clamps within viewport when anchor is near bottom-right edge, supports empty option value, IME custom input, and outside click focus restore", async () => {
     const anchor = { top: 760, bottom: 800, left: 900, right: 1000, width: 100, height: 40 } as DOMRect;
     const pos = computeFloatingPosition(anchor, 270, 220, 1024, 820, "start");
     expect(pos.placement).toBe("top");
     expect(pos.top).toBeGreaterThanOrEqual(8);
     expect(pos.left + Math.min(270, pos.maxWidth)).toBeLessThanOrEqual(1024 - 8);
+
+    const onSingleChange = vi.fn();
+    const { unmount } = render(
+      <div>
+        <button type="button">External</button>
+        <SelectMenu
+          label="Status"
+          value=""
+          onChange={onSingleChange}
+          allowCustom
+          customPlaceholder="Custom status"
+          options={[
+            { value: "", label: "All" },
+            { value: "active", label: "Active" },
+          ]}
+        />
+      </div>,
+    );
+    const combo = screen.getByRole("combobox", { name: "Status" });
+    expect(combo).toHaveTextContent("All");
+    await userEvent.click(combo);
+    const listbox = screen.getByRole("listbox", { name: "Status" });
+    expect(within(listbox).getByRole("option", { name: "All" })).toHaveAttribute("aria-selected", "true");
+    expect(within(listbox).getByRole("option", { name: "Active" })).toHaveAttribute("aria-selected", "false");
+
+    const customInput = screen.getByPlaceholderText("Custom status");
+    await userEvent.type(customInput, "测试");
+    fireEvent.keyDown(customInput, { key: "Enter", isComposing: true });
+    expect(onSingleChange).not.toHaveBeenCalled();
+    expect(screen.getByRole("listbox", { name: "Status" })).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "External" }));
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(combo).toHaveFocus();
+
+    await userEvent.click(combo);
+    const customInput2 = screen.getByPlaceholderText("Custom status");
+    await userEvent.type(customInput2, "测试");
+    fireEvent.keyDown(customInput2, { key: "Enter", isComposing: false });
+    expect(onSingleChange).toHaveBeenCalledWith("测试");
+    unmount();
+
+    const onMultiChange = vi.fn();
+    render(
+      <SelectMenu
+        label="Tags"
+        multiple
+        value={[]}
+        onChange={onMultiChange}
+        allowCustom
+        customPlaceholder="Custom tag"
+        options={[{ value: "a", label: "A" }]}
+      />,
+    );
+    await userEvent.click(screen.getByRole("combobox", { name: "Tags" }));
+    const multiCustom = screen.getByPlaceholderText("Custom tag");
+    await userEvent.type(multiCustom, "测试");
+    fireEvent.keyDown(multiCustom, { key: "Enter", isComposing: true });
+    expect(onMultiChange).not.toHaveBeenCalled();
+    expect(screen.getByRole("listbox", { name: "Tags" })).toBeInTheDocument();
+    fireEvent.keyDown(multiCustom, { key: "Enter", isComposing: false });
+    expect(onMultiChange).toHaveBeenCalledWith(["测试"]);
+  });
+
+  it("flips SelectMenu above and stays within 390x844 viewport after ancestor scroll with 20 options", async () => {
+    const origW = window.innerWidth;
+    const origH = window.innerHeight;
+    Object.defineProperty(window, "innerWidth", { value: 390, configurable: true });
+    Object.defineProperty(window, "innerHeight", { value: 844, configurable: true });
+
+    try {
+      const options = Array.from({ length: 20 }, (_, i) => ({ value: `opt-${i}`, label: `Option ${i}` }));
+      render(<SelectMenu label="Scroll select" value="opt-0" onChange={vi.fn()} options={options} />);
+      const trigger = screen.getByRole("combobox", { name: "Scroll select" });
+      let anchorTop = 400;
+      vi.spyOn(trigger, "getBoundingClientRect").mockImplementation(
+        () => ({ top: anchorTop, bottom: anchorTop + 44, left: 16, right: 200, width: 184, height: 44, x: 16, y: anchorTop, toJSON: () => ({}) }) as DOMRect,
+      );
+
+      await userEvent.click(trigger);
+      const listbox = screen.getByRole("listbox", { name: "Scroll select" });
+      const popup = listbox.parentElement as HTMLElement;
+      Object.defineProperty(popup, "scrollHeight", { value: 900, configurable: true });
+      vi.spyOn(popup, "getBoundingClientRect").mockImplementation(() => {
+        const mh = Number.parseFloat(popup.style.maxHeight || "386");
+        return { top: Number.parseFloat(popup.style.top || "450"), bottom: 0, left: 16, right: 286, width: 270, height: Math.min(900, mh), x: 16, y: 0, toJSON: () => ({}) } as DOMRect;
+      });
+
+      anchorTop = 760;
+      fireEvent.scroll(window);
+
+      expect(popup).toHaveAttribute("data-placement", "top");
+      const top = Number.parseFloat(popup.style.top);
+      const maxHeight = Number.parseFloat(popup.style.maxHeight);
+      expect(top).toBeGreaterThanOrEqual(8);
+      expect(top + maxHeight).toBeLessThanOrEqual(760 - 6 + 1);
+      expect(top + maxHeight).toBeLessThanOrEqual(844 - 8);
+    } finally {
+      Object.defineProperty(window, "innerWidth", { value: origW, configurable: true });
+      Object.defineProperty(window, "innerHeight", { value: origH, configurable: true });
+    }
   });
 });
 
@@ -272,6 +411,10 @@ describe("Sheet and AlertDialog", () => {
     expect(within(dialog).queryByRole("button", { name: "OK" })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Set busy" }));
+    await userEvent.keyboard("{Tab}");
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    await userEvent.keyboard("{Shift>}{Tab}{/Shift}");
+    expect(dialog.contains(document.activeElement)).toBe(true);
     await userEvent.keyboard("{Escape}");
     expect(screen.getByRole("alertdialog", { name: "Delete hook?" })).toBeInTheDocument();
   });
@@ -331,6 +474,44 @@ describe("Toast", () => {
     expect(onDismiss).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps pause active when a success toast is replaced while hovered or focused", () => {
+    vi.useFakeTimers();
+    const onDismiss = vi.fn();
+    const { rerender } = render(withI18n(<Toast toast={{ kind: "success", text: "Copied A" }} onDismiss={onDismiss} />));
+    const status = screen.getByRole("status");
+
+    fireEvent.mouseEnter(status);
+    rerender(withI18n(<Toast toast={{ kind: "success", text: "Copied B" }} onDismiss={onDismiss} />));
+    act(() => {
+      vi.advanceTimersByTime(6000);
+    });
+    expect(onDismiss).not.toHaveBeenCalled();
+
+    fireEvent.mouseLeave(status);
+    act(() => {
+      vi.advanceTimersByTime(5000);
+    });
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+
+    onDismiss.mockClear();
+    rerender(withI18n(<Toast toast={{ kind: "success", text: "Copied C" }} onDismiss={onDismiss} />));
+    const dismissBtn = screen.getByRole("button", { name: "Dismiss" });
+    dismissBtn.focus();
+    fireEvent.focus(dismissBtn);
+    rerender(withI18n(<Toast toast={{ kind: "success", text: "Copied D" }} onDismiss={onDismiss} />));
+    act(() => {
+      vi.advanceTimersByTime(6000);
+    });
+    expect(onDismiss).not.toHaveBeenCalled();
+
+    dismissBtn.blur();
+    fireEvent.blur(dismissBtn);
+    act(() => {
+      vi.advanceTimersByTime(5000);
+    });
     expect(onDismiss).toHaveBeenCalledTimes(1);
   });
 });

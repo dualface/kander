@@ -1,6 +1,10 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import webCn from "../../../internal/i18n/locales/web/zh-CN.json";
+import webEn from "../../../internal/i18n/locales/web/en.json";
+import webJa from "../../../internal/i18n/locales/web/ja.json";
+import { I18nProvider } from "../i18n";
 import dialogCss from "../styles/dialog.css?raw";
 import uiCss from "../styles/ui.css?raw";
 import {
@@ -148,12 +152,26 @@ describe("TextField and SearchField", () => {
     expect(textarea.tagName).toBe("TEXTAREA");
   });
 
-  it("clears SearchField when clear button is clicked", async () => {
+  it("clears SearchField when clear button is clicked and localizes default clear label", async () => {
     const onChange = vi.fn();
     render(<SearchField label="Search tasks" value="alpha" onChange={onChange} clearLabel="Clear search" />);
     expect(screen.getByRole("searchbox", { name: "Search tasks" })).toHaveValue("alpha");
     await userEvent.click(screen.getByRole("button", { name: "Clear search" }));
     expect(onChange).toHaveBeenCalledWith("");
+
+    for (const [lang, bundle, expected] of [
+      ["en", webEn, webEn["web.clear"]],
+      ["cn", webCn, webCn["web.clear"]],
+      ["ja", webJa, webJa["web.clear"]],
+    ] as const) {
+      const { unmount } = render(
+        <I18nProvider language={lang} bundle={bundle}>
+          <SearchField label="Search" value="query" onChange={vi.fn()} />
+        </I18nProvider>,
+      );
+      expect(screen.getByRole("button", { name: expected })).toBeInTheDocument();
+      unmount();
+    }
   });
 });
 
@@ -236,5 +254,7 @@ describe("ui.css and dialog.css design constraints", () => {
       }
     }
     expect(dialogCss).toContain("@media (prefers-reduced-motion: reduce)");
+    expect(uiCss).toContain("calc(var(--size-toggle-height) - var(--space-2) * 2)");
+    expect(uiCss).toContain("calc(var(--size-toggle-width) - var(--size-toggle-height))");
   });
 });

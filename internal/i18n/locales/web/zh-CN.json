@@ -62,6 +62,7 @@
   "web.detail_loading": "正在加载任务…",
   "web.detail_error": "无法加载任务：{{.V0}}",
   "web.close": "关闭",
+  "web.clear": "清空",
   "web.dismiss": "忽略",
   "web.meta_state": "状态",
   "web.meta_type": "类型",

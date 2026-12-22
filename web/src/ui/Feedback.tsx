@@ -24,6 +24,7 @@ export function Toast({ toast, onDismiss, durationMs = 5000 }: ToastProps) {
   const onDismissRef = useRef(onDismiss);
   onDismissRef.current = onDismiss;
 
+  const toastElRef = useRef<HTMLDivElement>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const remainingRef = useRef(durationMs);
   const startedAtRef = useRef<number | null>(null);
@@ -63,12 +64,20 @@ export function Toast({ toast, onDismiss, durationMs = 5000 }: ToastProps) {
 
   useEffect(() => {
     clearTimer();
-    hoveredRef.current = false;
-    focusedRef.current = false;
     remainingRef.current = durationMs;
     startedAtRef.current = null;
 
-    if (toast && toast.kind === "success") {
+    if (toast === null) {
+      hoveredRef.current = false;
+      focusedRef.current = false;
+      return clearTimer;
+    }
+
+    if (toastElRef.current) {
+      focusedRef.current = toastElRef.current.contains(document.activeElement);
+    }
+
+    if (toast.kind === "success") {
       startTimer();
     }
     return clearTimer;
@@ -122,6 +131,7 @@ export function Toast({ toast, onDismiss, durationMs = 5000 }: ToastProps) {
   return (
     <div className="ui-toast-region">
       <div
+        ref={toastElRef}
         className={`ui-toast ui-toast-${toast.kind}`}
         role={isError ? "alert" : "status"}
         onMouseEnter={onMouseEnter}
