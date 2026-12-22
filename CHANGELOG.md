@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Agents — An executing agent now reads its rules by phase. The task files of `kander start`, `kander resume`, and takeover point a standalone card at one short core file, `snippets/execute-core.md`, instead of the whole kanban protocol. The core file lists what to read, when to read it, and which condition calls for anything else. The rule text that a card needs falls from about 121 KB to 45 KB with a review, and from about 85 KB to 38 KB without one. No obligation changed.
+- Commands — `kander next --read <task-id>` prints the text of the rule section that the current step names, and `--json` carries it as `read_text`. The output without `--read` is unchanged.
+
 ## v2.0.0-beta.31 — 2026-12-22
 
 - Scheduled Starts & Terminal Affinity — Same-host `kander start authorize` without `--launcher` now captures the caller's whitelisted origin terminal locator variables (`terminal.OriginEnvKeys`) and optional `herdr.space` snapshot in host-private `<client_home>/auth-terminals/<auth-id>.json` (`0600`, 16 KiB read cap, pruned by `kander gc` and deleted on `kander start revoke`). When `kander worker` runs an ordinary start order under effective `launcher: auto`, it launches in the origin backend and session/space/workspace (`herdr-core`, `tmux`, `herdr`, `luvus`, or custom definitions); if the originating pane or workspace closed, `herdr-core` uses the snapshotted or project-matched space, `tmux` falls back to same-family `tmux-session`, and other backends fall back to `terminal.ResolveBackground`. Invalid, symlinked, or untrusted context files are safely ignored, `KANDER_START_AUTH` is stripped before launch, and Protocol 17 wire contracts stay unchanged.
