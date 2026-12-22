@@ -4,6 +4,7 @@
 
 - Check — `kander check` reads review closures and dispositions that hold the `authorization` object of retired task groups again, instead of failing with `unknown field "authorization"`. Stored evidence is not rewritten, and new dispositions with that object are still refused. A review plan target that differs from its batch target is now a warning when the checked card and every card of the batch are in `done`, `archived` or `trash`. Warnings are listed in full, on stderr or as `check_warning` notices with `--json`, and do not change the exit code. The same mismatch with an active card, and every other problem, still exits 1. A client older than the server shows only the number of warnings.
 - Reviews — The context that Kander adds to an incremental re-review is much smaller. It now holds the previous report unchanged, the latest disposition of each of its findings, and a short index of the findings from earlier rounds of the same role. The full author records, the runs of other roles, and the batch view are no longer sent to the reviewer; they stay stored and readable. Reviews that were already recorded keep the context they were run with.
+- Reviews — Reviewers no longer read the installed Kander rules when a project's `AGENTS.md` or `CLAUDE.md` refers to them. Those rules bind only the agent that executes a task. The project's own rules still apply to a review.
 
 ## v2.0.0-beta.31 — 2026-12-22
 

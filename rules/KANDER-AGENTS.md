@@ -1,12 +1,14 @@
 # Kander Workflow Rules Entry
 
-This file is the Kander rules entry. It is short on purpose: it names what every session must do first and where the rest of the rules live. The directory containing this file is the "rules root"; every rule file it names sits in the same directory.
+This is the Kander rules entry: what every session does first and where the other rules live. Its directory is the "rules root" and holds every rule file it names.
+
+A reviewer that `kander review` started stops here: read no other file of this directory and follow the review contract. These rules bind only executing agents.
 
 ## Every Session
 
 1. Run `kander config --json` and read the normalized configuration. `kander` means the global `kander` on PATH; Kander has no project install. If reading or validating the configuration fails, stop the affected Kander operations and report; never guess configuration values. Unrelated work continues.
 2. Read `KANDER-BASE-RULES.md`, the tool protocol.
-3. Read `KANDER-LOADING-RULES.md`. It holds the install paths, the rule file table, the phase snippet list, and the rule precedence. Read each other rule file when that table or the task calls for it.
+3. Read `KANDER-LOADING-RULES.md`. Read each other rule file when its table or the task calls for it.
 4. Before running any `kander` command in this session, read `<rules root>/snippets/commands/INDEX.md` once. Before the first use of a command, read its contract file up to `## Output`, unless a snippet you follow says that it replaces the contract; read that section when you use the output, and `## Rejections` when the command refuses or fails. Step 1's `kander config --json` needs neither. Kander names the phase snippet to read in the prompt that starts a phase; read it then.
 
 ## Before Code Changes
