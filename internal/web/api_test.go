@@ -201,23 +201,44 @@ func TestTaskDetailRendersSanitizedMarkdownAndActions(t *testing.T) {
 	h.login()
 	seedTask(h, "20261217-a-task", "backlog", "")
 	h.backend.documents["20261217-a-task/plan.md"] = api.Document{Path: "plan.md", Text: "# Plan\n\n<img src=x onerror=alert(1)>"}
+	h.backend.documents["20261217-a-task/report.md"] = api.Document{Path: "report.md", Text: "   \n\t  "}
 	h.backend.documents["20261217-a-task/source/github-issue.json"] = api.Document{Path: "source/github-issue.json", Text: "{}"}
 	h.backend.decisions = api.DecisionList{Decisions: []api.DecisionRecord{{ID: "d1", Kind: api.DecisionLeader}}}
+	rawResponse := h.do(http.MethodGet, "/api/projects/demo/tasks/20261217-a-task", "", nil)
+	defer rawResponse.Body.Close()
+	if rawResponse.StatusCode != http.StatusOK {
+		t.Fatalf("detail status = %d", rawResponse.StatusCode)
+	}
+	rawBody, err := io.ReadAll(rawResponse.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rawFields map[string]json.RawMessage
+	if err := json.Unmarshal(rawBody, &rawFields); err != nil {
+		t.Fatal(err)
+	}
+	if _, hasHTML := rawFields["html"]; hasHTML {
+		t.Fatalf("detail json must not include html field: %s", rawBody)
+	}
 	var detail TaskDetail
-	if response := getJSON(t, h, "/api/projects/demo/tasks/20261217-a-task", &detail); response.StatusCode != http.StatusOK {
-		t.Fatalf("detail status = %d", response.StatusCode)
+	if err := json.Unmarshal(rawBody, &detail); err != nil {
+		t.Fatal(err)
 	}
 	if detail.Title != "Add the web thing" || detail.State != "backlog" || detail.Revision != 11 || detail.Difficulty != "frontier" || detail.Risk != "critical" || detail.Scale != "M" {
 		t.Fatalf("detail header = %+v", detail.Card)
 	}
-	for _, banned := range []string{"<script", "javascript:", "onerror", "<img"} {
-		if strings.Contains(strings.ToLower(detail.HTML), banned) {
-			t.Errorf("HTML keeps %q: %s", banned, detail.HTML)
+	if len(detail.Sections) != 1 || detail.Sections[0].Key != "GOAL" {
+		t.Fatalf("detail sections = %+v", detail.Sections)
+	}
+	sectionHTML := detail.Sections[0].HTML
+	for _, banned := range []string{"<script", "javascript:", "onerror", "<img", "<h1"} {
+		if strings.Contains(strings.ToLower(sectionHTML), banned) {
+			t.Errorf("section HTML keeps %q: %s", banned, sectionHTML)
 		}
 	}
-	for _, wanted := range []string{"<h1>", "<table>", `href="https://example.com"`, `type="checkbox"`, "rel="} {
-		if !strings.Contains(detail.HTML, wanted) {
-			t.Errorf("HTML lacks %q: %s", wanted, detail.HTML)
+	for _, wanted := range []string{"<table>", `href="https://example.com"`, `type="checkbox"`, "rel="} {
+		if !strings.Contains(sectionHTML, wanted) {
+			t.Errorf("section HTML lacks %q: %s", wanted, sectionHTML)
 		}
 	}
 	if !strings.Contains(detail.Text, "<script>") {

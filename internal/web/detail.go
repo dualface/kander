@@ -27,7 +27,6 @@ type PrerequisiteRef struct {
 
 type TaskDetail struct {
 	Card
-	HTML             string               `json:"html"`
 	Text             string               `json:"text"`
 	Sections         []TaskSection        `json:"sections"`
 	Acceptance       AcceptanceProgress   `json:"acceptance"`
@@ -93,7 +92,7 @@ func (s *server) buildDetail(ctx context.Context, reader ReadOnlyProject, isLoca
 	sections, acceptance := parseTaskSections(task.Text)
 	prereqIDs, prereqErr := board.PrerequisiteIDsFrom(task.Text, task.TaskID)
 	detail := TaskDetail{
-		Card: card, HTML: RenderMarkdown(task.Text), Text: task.Text,
+		Card: card, Text: task.Text,
 		Sections: sections, Acceptance: acceptance, Prerequisites: make([]PrerequisiteRef, len(prereqIDs)),
 		Documents: []DocumentRef{{Path: "spec.md", Label: "spec.md"}}, Decisions: []api.DecisionRecord{}, AvailableActions: []string{},
 	}
@@ -117,12 +116,14 @@ func (s *server) buildDetail(ctx context.Context, reader ReadOnlyProject, isLoca
 	var wait sync.WaitGroup
 	var mu sync.Mutex
 	probe := func(path string) {
-		_, err := reader.Document(ctx, id, path)
+		doc, err := reader.Document(ctx, id, path)
 		mu.Lock()
 		defer mu.Unlock()
 		switch {
 		case err == nil:
-			detail.Documents = append(detail.Documents, DocumentRef{Path: path, Label: path})
+			if strings.TrimSpace(doc.Text) != "" {
+				detail.Documents = append(detail.Documents, DocumentRef{Path: path, Label: path})
+			}
 		case !api.IsCode(err, api.CodeNotFound):
 			detail.Warnings = append(detail.Warnings, err.Error())
 		}
