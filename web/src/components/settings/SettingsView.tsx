@@ -16,12 +16,14 @@ export interface SettingsViewProps {
   readOnly: boolean;
   refreshTick: number;
   discardTick?: number;
+  adminDiscardTick?: number;
   section: SettingsSection;
   showSectionDetailOnNarrow: boolean;
   onSelectSection: (section: SettingsSection) => void;
   onShowShortcuts: () => void;
   optionsControllerRef?: MutableRefObject<OptionsController | null>;
   onDirtyChange: (dirty: boolean) => void;
+  onAdminDirtyChange?: (dirty: boolean) => void;
   onToast: (toast: ToastMessage) => void;
   theme: ThemeChoice;
   onTheme: (value: ThemeChoice) => void;
@@ -85,12 +87,14 @@ export function SettingsView({
   readOnly,
   refreshTick,
   discardTick = 0,
+  adminDiscardTick = 0,
   section,
   showSectionDetailOnNarrow,
   onSelectSection,
   onShowShortcuts,
   optionsControllerRef,
   onDirtyChange,
+  onAdminDirtyChange,
   onToast,
   theme,
   onTheme,
@@ -164,8 +168,22 @@ export function SettingsView({
               onToast={onToast}
             />
           )}
-          {section === "agents" && <AgentsView api={api} onToast={onToast} />}
-          {section === "hooks" && <HooksView api={api} onToast={onToast} />}
+          {section === "agents" && (
+            <AgentsView
+              api={api}
+              discardTick={adminDiscardTick}
+              onDirtyChange={onAdminDirtyChange}
+              onToast={onToast}
+            />
+          )}
+          {section === "hooks" && (
+            <HooksView
+              api={api}
+              discardTick={adminDiscardTick}
+              onDirtyChange={onAdminDirtyChange}
+              onToast={onToast}
+            />
+          )}
           {section === "doctor" && <DoctorView api={api} />}
         </div>
       </div>

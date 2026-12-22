@@ -36,7 +36,7 @@ import { useTaskDetail } from "./hooks/useTaskDetail";
 import { useI18n } from "./i18n";
 import type { ActionName, Meta, ProjectEntry, ThemeChoice } from "./types";
 import type { AppView, SettingsSection } from "./typesM2";
-import { Icon, Toast, type MenuGroup, type ToastMessage } from "./ui";
+import { AlertDialog, Icon, Toast, type MenuGroup, type ToastMessage } from "./ui";
 
 interface WorkspaceProps {
   api: ApiClient;
@@ -47,11 +47,13 @@ interface WorkspaceProps {
   sessionLost: boolean;
 }
 
+type PendingLeaveSource = "options" | "admin";
+
 type PendingLeave =
-  | { kind: "nav"; view: AppView; section?: SettingsSection; focusSearch?: boolean }
-  | { kind: "hash"; hash: string }
-  | { kind: "history"; delta: number; targetIdx: number }
-  | { kind: "project"; projectId: string };
+  | { kind: "nav"; source: PendingLeaveSource; view: AppView; section?: SettingsSection; focusSearch?: boolean }
+  | { kind: "hash"; source: PendingLeaveSource; hash: string }
+  | { kind: "history"; source: PendingLeaveSource; delta: number; targetIdx: number }
+  | { kind: "project"; source: PendingLeaveSource; projectId: string };
 
 interface IssueRepoSummary {
   owner: string;
@@ -110,14 +112,20 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
   const [busyAction, setBusyAction] = useState<ActionName | null>(null);
   const [optionsDirty, setOptionsDirty] = useState(false);
   const [optionsDiscardTick, setOptionsDiscardTick] = useState(0);
+  const [adminDirty, setAdminDirty] = useState(false);
+  const [adminDiscardTick, setAdminDiscardTick] = useState(0);
   const [pendingSearchFocus, setPendingSearchFocus] = useState(false);
   const [pendingLeave, setPendingLeave] = useState<PendingLeave | null>(null);
   const [leaveBusy, setLeaveBusy] = useState(false);
   const optionsControllerRef = useRef<OptionsController | null>(null);
   const optionsDirtyRef = useRef(false);
   const currentlyInOptionsRef = useRef(false);
+  const adminDirtyRef = useRef(false);
+  const currentlyInAdminRef = useRef(false);
+  const adminSectionRef = useRef<SettingsSection>("agents");
   const layoutTierRef = useRef(layoutTier);
   const lastOptionsHashRef = useRef(settingsHash("general"));
+  const lastAdminHashRef = useRef(settingsHash("agents"));
   const approvedHashRef = useRef<string | null>(null);
   const currentHistIdxRef = useRef<number>(0);
   const revertingToIdxRef = useRef<number | null>(null);
@@ -129,8 +137,19 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
     isOptionSettingsSection(settingsSection) &&
     (layoutTier !== "narrow" || hasExplicitSettingsSection);
 
+  const currentlyInAdmin =
+    view === "settings" &&
+    (settingsSection === "agents" || settingsSection === "hooks") &&
+    (layoutTier !== "narrow" || hasExplicitSettingsSection);
+
   optionsDirtyRef.current = optionsDirty;
   currentlyInOptionsRef.current = currentlyInOptions;
+  adminDirtyRef.current = adminDirty;
+  currentlyInAdminRef.current = currentlyInAdmin;
+  if (currentlyInAdmin) {
+    adminSectionRef.current = settingsSection;
+    lastAdminHashRef.current = window.location.hash || settingsHash(settingsSection);
+  }
   layoutTierRef.current = layoutTier;
   if (currentlyInOptions) {
     lastOptionsHashRef.current = window.location.hash || settingsHash(settingsSection);
@@ -146,6 +165,9 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
         return;
       }
       if (optionsDirtyRef.current && currentlyInOptionsRef.current && window.location.hash !== lastOptionsHashRef.current) {
+        return;
+      }
+      if (adminDirtyRef.current && currentlyInAdminRef.current && window.location.hash !== lastAdminHashRef.current) {
         return;
       }
       const idx = currentHistoryIndex();
@@ -174,26 +196,47 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
         approvedHashRef.current = null;
         return false;
       }
-      if (!optionsDirtyRef.current || !currentlyInOptionsRef.current) {
+      const guardOptions = optionsDirtyRef.current && currentlyInOptionsRef.current;
+      const guardAdmin = adminDirtyRef.current && currentlyInAdminRef.current;
+      if (!guardOptions && !guardAdmin) {
         return false;
       }
       const nextRoute = parseRoute(nextHash);
-      const stayingInOptions =
+      if (guardOptions) {
+        const stayingInOptions =
+          nextRoute.view === "settings" &&
+          isOptionSettingsSection(nextRoute.settingsSection) &&
+          (layoutTierRef.current !== "narrow" || nextRoute.hasExplicitSettingsSection);
+        if (stayingInOptions) {
+          return false;
+        }
+        if (nextIdx !== null && currentHistIdxRef.current > 0 && nextIdx !== currentHistIdxRef.current) {
+          const delta = nextIdx - currentHistIdxRef.current;
+          revertingToIdxRef.current = currentHistIdxRef.current;
+          window.history.go(-delta);
+          setPendingLeave({ kind: "history", source: "options", delta, targetIdx: nextIdx });
+          return true;
+        }
+        window.history.replaceState(window.history.state, "", lastOptionsHashRef.current);
+        setPendingLeave({ kind: "hash", source: "options", hash: nextHash });
+        return true;
+      }
+      const stayingInSameAdmin =
         nextRoute.view === "settings" &&
-        isOptionSettingsSection(nextRoute.settingsSection) &&
+        nextRoute.settingsSection === adminSectionRef.current &&
         (layoutTierRef.current !== "narrow" || nextRoute.hasExplicitSettingsSection);
-      if (stayingInOptions) {
+      if (stayingInSameAdmin) {
         return false;
       }
       if (nextIdx !== null && currentHistIdxRef.current > 0 && nextIdx !== currentHistIdxRef.current) {
         const delta = nextIdx - currentHistIdxRef.current;
         revertingToIdxRef.current = currentHistIdxRef.current;
         window.history.go(-delta);
-        setPendingLeave({ kind: "history", delta, targetIdx: nextIdx });
+        setPendingLeave({ kind: "history", source: "admin", delta, targetIdx: nextIdx });
         return true;
       }
-      window.history.replaceState(window.history.state, "", lastOptionsHashRef.current);
-      setPendingLeave({ kind: "hash", hash: nextHash });
+      window.history.replaceState(window.history.state, "", lastAdminHashRef.current);
+      setPendingLeave({ kind: "hash", source: "admin", hash: nextHash });
       return true;
     });
     return () => setHashChangeGuard(null);
@@ -251,7 +294,11 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
         nextSection !== undefined &&
         isOptionSettingsSection(nextSection);
       if (optionsDirty && currentlyInOptions && !stayingInOptions) {
-        setPendingLeave({ kind: "nav", view: nextView, section: nextSection, focusSearch });
+        setPendingLeave({ kind: "nav", source: "options", view: nextView, section: nextSection, focusSearch });
+        return;
+      }
+      if (adminDirty && currentlyInAdmin) {
+        setPendingLeave({ kind: "nav", source: "admin", view: nextView, section: nextSection, focusSearch });
         return;
       }
       performNavigation(nextView, nextSection);
@@ -259,7 +306,7 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
         setPendingSearchFocus(true);
       }
     },
-    [view, settingsSection, hasExplicitSettingsSection, currentlyInOptions, isReadOnly, optionsDirty, performNavigation],
+    [view, settingsSection, hasExplicitSettingsSection, currentlyInOptions, currentlyInAdmin, isReadOnly, optionsDirty, adminDirty, performNavigation],
   );
 
   const handleSelectSidebarView = useCallback(
@@ -291,7 +338,7 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
       return;
     }
     if (optionsDirty && currentlyInOptions) {
-      setPendingLeave({ kind: "project", projectId: nextId });
+      setPendingLeave({ kind: "project", source: "options", projectId: nextId });
       return;
     }
     applyProjectChange(nextId);
@@ -789,12 +836,14 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
               readOnly={isReadOnly}
               refreshTick={viewRefreshTick}
               discardTick={optionsDiscardTick}
+              adminDiscardTick={adminDiscardTick}
               section={settingsSection}
               showSectionDetailOnNarrow={hasExplicitSettingsSection}
               onSelectSection={(nextSection) => requestNavigation("settings", nextSection)}
               onShowShortcuts={() => setShortcutsOpen(true)}
               optionsControllerRef={optionsControllerRef}
               onDirtyChange={setOptionsDirty}
+              onAdminDirtyChange={setAdminDirty}
               onToast={setToast}
               theme={theme}
               onTheme={onTheme}
@@ -808,7 +857,7 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
 
       <Toast toast={toast} onDismiss={() => setToast(null)} />
       {shortcutsOpen && <ShortcutsModal onClose={() => setShortcutsOpen(false)} />}
-      {pendingLeave !== null && (
+      {pendingLeave !== null && pendingLeave.source === "options" && (
         <UnsavedChangesDialog
           busy={leaveBusy}
           onSave={async () => {
@@ -833,6 +882,24 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
             executePendingLeave(next);
           }}
           onKeepEditing={() => setPendingLeave(null)}
+        />
+      )}
+      {pendingLeave !== null && pendingLeave.source === "admin" && (
+        <AlertDialog
+          title={t("web.admin_unsaved_title")}
+          description={t("web.admin_unsaved_body")}
+          confirmLabel={t("web.opt_unsaved_discard")}
+          cancelLabel={t("web.opt_unsaved_keep")}
+          danger
+          onClose={() => setPendingLeave(null)}
+          onConfirm={() => {
+            const next = pendingLeave;
+            setPendingLeave(null);
+            adminDirtyRef.current = false;
+            setAdminDirty(false);
+            setAdminDiscardTick((value) => value + 1);
+            executePendingLeave(next);
+          }}
         />
       )}
       <ActionLayer ctx={ctx} dialog={dialog} onClose={() => setDialog(null)} />
