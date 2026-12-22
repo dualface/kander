@@ -131,3 +131,22 @@ func TestNamedScopeKeepsTheResolvedProjectAcrossARename(t *testing.T) {
 		t.Fatalf("page=%+v err=%v", page, err)
 	}
 }
+
+func TestNamedProjectEventsAcceptANameThatLooksLikeAnID(t *testing.T) {
+	setupIsolatedEnv(t)
+	const name = "p-00000000000000aa"
+	bound, boundClient := startEventServer(t)
+	other, otherClient := startEventServer(t, "GET /api/v1/projects")
+	project, _ := addEventProject(t, boundClient, name, "bound-task")
+	target, task := addEventProject(t, otherClient, name, "other-task")
+	if target.ID == name {
+		t.Fatal("the name equals the ID")
+	}
+	cfg := config.DefaultConfig()
+	cfg.Server.URL, cfg.Project.Name, cfg.Project.ID = bound.URL, name, project.ID
+	if _, err := config.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	wantEventsOf(t, task, "--server", other.URL)
+	wantEventsOf(t, task, "--server", other.URL, "--project", target.ID)
+}

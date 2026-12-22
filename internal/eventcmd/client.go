@@ -31,7 +31,7 @@ func (s *eventScope) project(ctx context.Context) (*client.Project, error) {
 	if s.projectID == "" {
 		info, err := s.client.ProjectByName(ctx, s.projectName)
 		if api.IsCode(err, api.CodeForbidden) {
-			return s.client.Project(s.projectName), nil
+			return s.client.Project(api.EventProjectNamePrefix + s.projectName), nil
 		}
 		if err != nil {
 			return nil, err

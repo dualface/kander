@@ -613,4 +613,8 @@ func TestHookTestEventUsesTheRealProjectID(t *testing.T) {
 	if ev, err := m.buildTestEvent(hooks.Definition{}, &hookTestEvent{Project: other}); err != nil || ev.ProjectID != other {
 		t.Fatalf("the project ID was not used: %s %v", ev.ProjectID, err)
 	}
+	m.project.Name = "p-00000000000000dd"
+	if ev, err := m.buildTestEvent(hooks.Definition{}, &hookTestEvent{Project: m.project.Name}); err != nil || ev.ProjectID != active {
+		t.Fatalf("the active project name was read as an ID: %s %v", ev.ProjectID, err)
+	}
 }

@@ -128,11 +128,11 @@ func (m *hookManager) buildTestEvent(def hooks.Definition, in *hookTestEvent) (a
 }
 
 func (m *hookManager) testProjectID(project string) (string, error) {
-	if api.ValidProjectID(project) {
-		return project, nil
-	}
 	if m.project.ID != "" && m.project.Name == project {
 		return m.project.ID, nil
+	}
+	if api.ValidProjectID(project) {
+		return project, nil
 	}
 	if home, err := m.clientHome(); err == nil {
 		if record, err := remote.ReadHostRecord(home); err == nil {

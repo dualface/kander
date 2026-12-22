@@ -273,8 +273,8 @@ func (s *Server) resolveEventProjectName(r *http.Request) {
 	if r.Pattern != projectEvents && r.Pattern != projectEventsHistory {
 		return
 	}
-	name := r.PathValue("project")
-	if api.ValidProjectID(name) || !api.ValidProjectName(name) {
+	name, ok := strings.CutPrefix(r.PathValue("project"), api.EventProjectNamePrefix)
+	if !ok {
 		return
 	}
 	s.mu.Lock()

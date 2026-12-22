@@ -85,10 +85,11 @@ func TestEventRoutesAuthorization(t *testing.T) {
 		{"/api/v1/events?wait=0", "GET /api/v1/events", "", ""},
 		{"/api/v1/events/history", "GET /api/v1/events/history", "", ""},
 		{"/api/v1/projects/" + info.ID + "/events/history", "GET /api/v1/projects/{project}/events/history", info.ID, "alpha"},
-		{"/api/v1/projects/alpha/events/history", "GET /api/v1/projects/{project}/events/history", info.ID, "alpha"},
-		{"/api/v1/projects/alpha/events?wait=0", "GET /api/v1/projects/{project}/events", info.ID, "alpha"},
-		{"/api/v1/projects/absent/events?wait=0", "GET /api/v1/projects/{project}/events", "absent", ""},
-		{"/api/v1/projects/alpha", "GET /api/v1/projects/{project}", "alpha", ""},
+		{"/api/v1/projects/name:alpha/events/history", "GET /api/v1/projects/{project}/events/history", info.ID, "alpha"},
+		{"/api/v1/projects/name:alpha/events?wait=0", "GET /api/v1/projects/{project}/events", info.ID, "alpha"},
+		{"/api/v1/projects/name:absent/events?wait=0", "GET /api/v1/projects/{project}/events", "name:absent", ""},
+		{"/api/v1/projects/alpha/events?wait=0", "GET /api/v1/projects/{project}/events", "alpha", ""},
+		{"/api/v1/projects/name:alpha", "GET /api/v1/projects/{project}", "name:alpha", ""},
 	}
 	for _, tc := range cases {
 		code, body := doEventHTTP(t, h.URL, tc.path, api.ProtocolVersion)
