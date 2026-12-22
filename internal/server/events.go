@@ -269,12 +269,29 @@ func (s *Server) readStreamRoute(r *http.Request, projectID string, withProjects
 	return page, nil
 }
 
+func (s *Server) resolveEventProjectName(r *http.Request) {
+	if r.Pattern != projectEvents && r.Pattern != projectEventsHistory {
+		return
+	}
+	name := r.PathValue("project")
+	if api.ValidProjectID(name) || !api.ValidProjectName(name) {
+		return
+	}
+	s.mu.Lock()
+	id := cmp.Or(s.byName[name], s.unopenedByName[name])
+	s.mu.Unlock()
+	if id != "" {
+		r.SetPathValue("project", id)
+	}
+}
+
 func (s *Server) projectEventsRoute(p *project, r *http.Request) outcome {
 	page, err := s.readStreamRoute(r, p.info.ID, false)
 	if err != nil {
 		return outcome{err: err}
 	}
 	policy := p.policyView()
+	page.ProjectID = p.info.ID
 	page.PolicyEpoch, page.PolicyRevision = policy.Epoch, policy.Revision
 	return outcome{status: http.StatusOK, body: page}
 }
@@ -294,6 +311,7 @@ func (s *Server) projectEventsHistoryRoute(p *project, r *http.Request) outcome 
 	if readErr != nil {
 		return outcome{err: mapEventStoreError(readErr)}
 	}
+	page.ProjectID = p.info.ID
 	return outcome{status: http.StatusOK, body: page}
 }
 

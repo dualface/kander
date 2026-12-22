@@ -84,17 +84,50 @@ func TestNamedProjectEventsNeedNoHostLevelRoute(t *testing.T) {
 	setupIsolatedEnv(t)
 	for _, denied := range [][]string{{"GET /api/v1/projects"}, {"GET /api/v1/projects", "GET /api/v1/projects/{project}"}} {
 		hs, c := startEventServer(t, denied...)
-		_, task := addEventProject(t, c, "golf", "golf-task")
-		wantEventsOf(t, task, "--server", hs.URL, "--project", "golf")
+		info, first := addEventProject(t, c, "golf", "first-task")
+		wantEventsOf(t, first, "--server", hs.URL, "--project", "golf")
+		if _, err := c.Project(info.ID).Rename(t.Context(), client.NewKey(), api.ProjectRename{ExpectedName: "golf", NewName: "tennis"}); err != nil {
+			t.Fatal(err)
+		}
+		if code, stdout, stderr := runEvents(t, "list", "--json", "--server", hs.URL, "--project", "golf"); code == 0 || !strings.Contains(stderr, api.CodeNotFound) {
+			t.Fatalf("the released name still resolved: code=%d stdout=%s stderr=%s", code, stdout, stderr)
+		}
+		reused, second := addEventProject(t, c, "golf", "second-task")
+		if reused.ID == info.ID {
+			t.Fatal("the reused name kept the ID")
+		}
+		for name, tasks := range map[string][2]string{"tennis": {first, second}, "golf": {second, first}} {
+			wantEventsOf(t, tasks[0], "--server", hs.URL, "--project", name)
+			cfg := config.DefaultConfig()
+			cfg.Server.URL, cfg.Project.Name, cfg.Project.ID = "http://127.0.0.1:9", name, "p-00000000000000aa"
+			if _, err := config.Save(cfg); err != nil {
+				t.Fatal(err)
+			}
+			wantEventsOf(t, tasks[0], "--server", hs.URL)
+			if code, stdout, stderr := runEvents(t, "list", "--json", "--server", hs.URL, "--project", name); code != 0 || strings.Contains(stdout, tasks[1]) {
+				t.Fatalf("%s showed the other project: code=%d stdout=%s stderr=%s", name, code, stdout, stderr)
+			}
+		}
 	}
+}
+
+func TestNamedScopeKeepsTheResolvedProjectAcrossARename(t *testing.T) {
+	setupIsolatedEnv(t)
 	hs, c := startEventServer(t, "GET /api/v1/projects")
-	info, _ := addEventProject(t, c, "golf", "golf-task")
+	info, first := addEventProject(t, c, "golf", "first-task")
+	scope, err := openReadOnlyScope(hs.URL, []string{"golf"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := scope.stream(t.Context(), api.EventStreamOptions{}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := c.Project(info.ID).Rename(t.Context(), client.NewKey(), api.ProjectRename{ExpectedName: "golf", NewName: "tennis"}); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"golf", "tennis"} {
-		if code, stdout, stderr := runEvents(t, "list", "--json", "--server", hs.URL, "--project", name); code == 0 || !strings.Contains(stdout+stderr, api.CodeForbidden) {
-			t.Fatalf("%s: code=%d stdout=%s stderr=%s", name, code, stdout, stderr)
-		}
+	addEventProject(t, c, "golf", "second-task")
+	page, err := scope.history(t.Context(), api.EventHistoryOptions{Types: []string{"task.created"}})
+	if err != nil || len(page.Events) != 1 || page.Events[0].TaskID != first {
+		t.Fatalf("page=%+v err=%v", page, err)
 	}
 }

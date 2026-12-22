@@ -474,6 +474,7 @@ func (s *Server) domainWithBodyLimit(bodyLimit int64, fn func(*http.Request) out
 		case !s.ready.Load():
 			out = outcome{err: apiError(api.CodeNotReady, "server is recovering")}
 		default:
+			s.resolveEventProjectName(r)
 			if scope, err := s.authorize(r); err != nil {
 				out = outcome{err: err}
 			} else {

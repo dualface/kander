@@ -451,6 +451,7 @@ type Event struct {
 }
 
 type EventPage struct {
+	ProjectID      string  `json:"project_id,omitempty"`
 	Cursor         string  `json:"cursor"`
 	Reset          bool    `json:"reset,omitzero"`
 	HasMore        bool    `json:"has_more,omitzero"`

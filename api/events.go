@@ -158,6 +158,7 @@ func MatchEventType(eventType string, filters []string) bool {
 }
 
 type EventHistoryPage struct {
+	ProjectID     string  `json:"project_id,omitempty"`
 	Epoch         string  `json:"epoch"`
 	PrunedThrough uint64  `json:"pruned_through_seq"`
 	HeadSeq       uint64  `json:"head_seq"`

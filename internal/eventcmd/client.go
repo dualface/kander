@@ -1,6 +1,7 @@
 package eventcmd
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -28,29 +29,16 @@ type eventScope struct {
 
 func (s *eventScope) project(ctx context.Context) (*client.Project, error) {
 	if s.projectID == "" {
-		id, err := s.lookupProjectID(ctx)
+		info, err := s.client.ProjectByName(ctx, s.projectName)
+		if api.IsCode(err, api.CodeForbidden) {
+			return s.client.Project(s.projectName), nil
+		}
 		if err != nil {
 			return nil, err
 		}
-		s.projectID = id
+		s.projectID = info.ID
 	}
 	return s.client.Project(s.projectID), nil
-}
-
-func (s *eventScope) lookupProjectID(ctx context.Context) (string, error) {
-	info, err := s.client.ProjectByName(ctx, s.projectName)
-	if !api.IsCode(err, api.CodeForbidden) {
-		return info.ID, err
-	}
-	id := api.ProjectID(s.projectName)
-	known, knownErr := s.client.Project(id).Info(ctx)
-	switch {
-	case knownErr == nil && known.Name == s.projectName || api.IsCode(knownErr, api.CodeForbidden):
-		return id, nil
-	case knownErr == nil || api.IsCode(knownErr, api.CodeNotFound):
-		return "", err
-	}
-	return "", knownErr
 }
 
 func (s *eventScope) history(ctx context.Context, opts api.EventHistoryOptions) (api.EventHistoryPage, error) {
@@ -62,7 +50,9 @@ func (s *eventScope) history(ctx context.Context, opts api.EventHistoryOptions) 
 	if err != nil {
 		return api.EventHistoryPage{}, err
 	}
-	return project.EventsHistory(ctx, opts)
+	page, err := project.EventsHistory(ctx, opts)
+	s.projectID = cmp.Or(s.projectID, page.ProjectID)
+	return page, err
 }
 
 func (s *eventScope) stream(ctx context.Context, opts api.EventStreamOptions) (api.EventPage, error) {
@@ -74,7 +64,9 @@ func (s *eventScope) stream(ctx context.Context, opts api.EventStreamOptions) (a
 	if err != nil {
 		return api.EventPage{}, err
 	}
-	return project.EventsWithOptions(ctx, opts)
+	page, err := project.EventsWithOptions(ctx, opts)
+	s.projectID = cmp.Or(s.projectID, page.ProjectID)
+	return page, err
 }
 
 func validateProjectFilter(raw string) error {
