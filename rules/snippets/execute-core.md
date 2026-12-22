@@ -16,7 +16,7 @@ Read the rows marked `both` and the rows of the card's kind: `reviewed` when a r
 | `KANDER-COLLABORATION-RULES.md` | Before you change files, ask the user to choose, or touch credentials | both |
 | `KANDER-GIT-RULES.md#Branches and Worktrees` | Before any Git operation | both |
 | `KANDER-GIT-RULES.md#Local Change Protection` | Before any Git operation | both |
-| `KANDER-GIT-RULES.md#Commit and Push` | Before a commit or integration | both |
+| `KANDER-GIT-RULES.md#Commit and Push` | Before a commit, push, or integration | both |
 | `snippets/git-sync.md` | Around each work item, before review and delivery | both |
 | `KANDER-REVIEW-RULES.md#Review Stages` | next: `implement` | both |
 | `KANDER-REVIEW-RULES.md#Review Profiles` | A review role applies | reviewed |
