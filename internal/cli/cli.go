@@ -49,7 +49,6 @@ func init() {
 	Register(remote.NewConfirmCommand)
 	Register(remote.NewGuardWriteCommand)
 	Register(remote.NewRequestCommand)
-	Register(remote.NewPolicyCommand)
 	Register(remote.NewHostCommand)
 	Register(remote.NewOrderCommand)
 }

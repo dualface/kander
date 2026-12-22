@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	ProtocolVersion             = 17
+	ProtocolVersion             = 19
 	RetirementProtocolVersion   = 16
 	FinishProtocolVersion       = 15
 	ScheduleProtocolVersion     = 14
@@ -59,6 +59,7 @@ const (
 	CodeProtocolIncompatible     = "protocol_incompatible"
 	CodeIdempotencyMismatch      = "idempotency_mismatch"
 	CodeProjectMismatch          = "project_mismatch"
+	CodeProjectExists            = "project_exists"
 	CodeBindingBusy              = "binding_busy"
 	CodeProjectNotEmpty          = "project_not_empty"
 	CodeBoardRejected            = "board_rejected"
@@ -118,10 +119,11 @@ type ProjectList struct {
 }
 
 type RegisterProject struct {
-	Name   string `json:"name"`
-	Remote string `json:"remote,omitempty"`
-	Local  string `json:"local,omitempty"`
-	Mode   string `json:"mode,omitempty"`
+	Name      string `json:"name"`
+	ProjectID string `json:"project_id,omitempty"`
+	Remote    string `json:"remote,omitempty"`
+	Local     string `json:"local,omitempty"`
+	Mode      string `json:"mode,omitempty"`
 }
 
 type ClaimView struct {
@@ -449,6 +451,7 @@ type Event struct {
 }
 
 type EventPage struct {
+	ProjectID      string  `json:"project_id,omitempty"`
 	Cursor         string  `json:"cursor"`
 	Reset          bool    `json:"reset,omitzero"`
 	HasMore        bool    `json:"has_more,omitzero"`
@@ -465,6 +468,7 @@ func DurationOf(d time.Duration) Duration { return Duration(d / time.Millisecond
 
 var (
 	projectNameRe = regexp.MustCompile(ProjectNamePattern)
+	projectIDRe   = regexp.MustCompile(`^p-[0-9a-f]{16}$`)
 	identityRe    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
 )
 
@@ -473,6 +477,8 @@ const ProjectNamePattern = `^[A-Za-z][A-Za-z0-9_-]{0,127}$`
 const ProjectNameRule = "a project name starts with an ASCII letter and contains only ASCII letters, digits, '_' and '-', at most 128 characters"
 
 func ValidProjectName(name string) bool { return projectNameRe.MatchString(name) }
+
+func ValidProjectID(id string) bool { return projectIDRe.MatchString(id) }
 
 const projectDirPrefixLimit = 48
 

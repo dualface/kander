@@ -1,6 +1,6 @@
 # Kander Rule Loading
 
-Every session reads this file.
+Every session that `KANDER-AGENTS.md` sends here reads this file.
 
 ## Scope
 
@@ -18,13 +18,6 @@ The rules root is the directory containing `KANDER-AGENTS.md`:
 - Kander defines two core agent roles: execution and review (`KANDER-REVIEW-RULES.md`). Planning, Leader, and Chat are user-selected uses and grant no automatic execution or decision authority.
 - The overlay selects agents, models, and the service; trust it like the repository's own code. Its `agents` keys have no effect: `config_dir` and `executor_code_mode` come only from the scope `config.json`, and executable paths and argv templates only from agent definitions (`snippets/commands/agent.md`).
 - The Kander rules apply in a project whose committed project rules files (`AGENTS.md`, and `CLAUDE.md` for Claude when the project has one; without a `CLAUDE.md` Claude reads `AGENTS.md`) reference the rules entry `~/.agents/kander/KANDER-AGENTS.md`. `kander init` writes that reference.
-
-## Language Details
-
-- `agent_language` governs all user-facing replies, card titles and bodies, execution records, completion and review reports, and `notify`/`resume` messages; if missing or empty, use the language the user writes in.
-- Card `LANGUAGE` overrides configuration; `kander new` freezes it at creation. Cards without it use configuration. New and imported cards state this hard requirement for every related conversation. Task files supply it for old cards; delivery lines need no language suffix.
-- Commit messages, comments, and identifiers follow project conventions.
-- `language` selects only Kander's interface language.
 
 ## Rule Files
 
@@ -48,10 +41,11 @@ Phase rules live in `snippets/`; prompts, `kander next`, and rule references nam
 
 | Snippet | Read when |
 | --- | --- |
-| `snippets/card-content.md` | Creating, completing, or reviewing a card contract: full file. Executing a card: the sections its first paragraph names |
+| `snippets/card-content.md` | Creating, completing, or reviewing a card contract: full file. Executing in a supervised shared checkout, before updating the card records: "Large Task Documents", "Contract and Records", "Adverse Conditions" |
 | `snippets/card-assessment.md` | Assessing DIFFICULTY, RISK, and SCALE: creating, reviewing, or raising them |
 | `snippets/scheduled-execution.md` | Scheduling execution or handing off a checkout |
-| `snippets/execute-single.md` | Executing a card (start, resume, takeover) |
+| `snippets/execute-core.md` | Executing a standalone card (start, resume, takeover, own claim): full file, first |
+| `snippets/execute-single.md` | Claiming a card yourself; prerequisites; delivery without `kander next` |
 | `snippets/decisions.md` | Applying a user decision or delegated Leader authority |
 | `snippets/failure-recovery.md` | Terminating a card; a stopped or lost executing agent; a legacy file card |
 | `snippets/review-not-applicable.md` | No review stage applies |
@@ -67,15 +61,3 @@ Phase rules live in `snippets/`; prompts, `kander next`, and rule references nam
 | `snippets/git-integrate.md` | Integrating a branch into its target (Git rules) |
 | `snippets/fix-round.md` | Verifying and resolving review findings |
 | `snippets/residual-triage.md` | Triaging the residual ledger |
-
-## Rule Wording
-
-In a sentence that directs the agent, `must` marks an obligation, `never` marks a prohibition, and `may` marks a permission. A plain imperative sentence is an obligation. A sentence that describes the behaviour of a tool, the system, or a card uses these words in their ordinary sense, and `can` states a capability.
-
-**User decision.** Where a rule or command needs a user decision, its quote, or its reference, either the user's own decision or a recorded Leader decision satisfies it, the latter only within `snippets/decisions.md` "Adopting a Recommended Option" or "Delegated Decisions". Never present a Leader decision as the user's words. The asking agent never adopts its own recommendation.
-
-## Rule Precedence
-
-- Explicit user instructions in the current session > the project-level `AGENTS.md` or `CLAUDE.md` closest to the target file > the user's own global rules > the Kander rule files and the current scope's configuration > the configuration defaults.
-- A Kander prompt or `kander next` output carries instance facts (task ID, paths, language, size), exact command lines, and which rule file to read; those are authoritative for that step. Obligations and protocol still come from the rule files and the snippets, never from a prompt.
-- When `AGENTS.md` and `CLAUDE.md` in the same directory conflict and no user instruction resolves it, stop only the affected operation and ask the user.

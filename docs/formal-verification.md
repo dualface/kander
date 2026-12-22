@@ -24,7 +24,7 @@ Kander defines and proves state machines in Lean 4 and generates Go decision ker
 | `scripts/formal-gen.sh`, `scripts/formal-check.sh` | Regeneration and the read-only check |
 | `.github/workflows/formal-checks.yml` | The Linux CI job |
 
-The [registry](../formal/KanderFormal/Registry.lean) generates 65 Go packages. The example exercises the toolchain. [The audit](../formal/Audit.lean) follows definitions from `UnifiedStep` and requires all 64 production machines to occur in the transition dependencies.
+The [registry](../formal/KanderFormal/Registry.lean) generates 67 Go packages. The example exercises the toolchain. [The audit](../formal/Audit.lean) follows definitions from `UnifiedStep` and requires all 66 production machines to occur in the transition dependencies.
 
 ## Definition Language
 
@@ -130,6 +130,8 @@ The registry declares, per machine, a depth (at least 4 for the example), the pa
 `Gen/Vectors.lean` evaluates the Lean semantics on every state reachable within `depth - 1` events from each parameter set's initial state, for every event of the alphabet, and writes one JSON line per step: the parameter set index, the state, the event index, whether it was accepted, the next state, and the query results of the state. The first line is a header with the machine name, depth, parameter sets, and alphabet.
 
 `vectortest.Check` checks the header against the Go alphabet and parameter sets, then walks every event sequence of length `depth` from each initial state through the Go `Step`, looks each step up in the Lean rows, and compares the acceptance flag, the next state, and the query results byte for byte through the canonical encoding. It fails on a missing row, a mismatch, a duplicate row, or a row no sequence reaches. For the example this replays 48,312 steps.
+
+A machine can also register targeted traces that go past the depth bound. `Gen/Vectors.lean` writes them to `testdata/traces.jsonl`, every trace once per parameter set. The generated test does not read this file: a hand-written `traces_test.go` in the kernel's package calls `vectortest.ReplayTraces`, which compares each step like `Check` and fails unless every parameter set replays every trace. Every package with a `traces.jsonl` has this test. When a trace uses events outside the registered alphabet, the generator lists them as `traceEvents` in `zz_generated_test.go`, and the hand-written test adds them to `vectorEvents`. `Check` does not walk them, because its work grows with the alphabet size to the power of `depth`: the 246 trace events of `reviewdisposition` would raise its 4.9 million sequences to about 7.4 billion.
 
 ## Commands
 
@@ -491,7 +493,7 @@ Audited theorems (depth 4 differential vectors across `maxAnchors ∈ {1, 2}`): 
 
 ## v2 State Machine Inventory
 
-The table lists each generated package and its authoritative Lean definition. The registry associates each machine with its vector domain and audited theorem names. Additional companions cover [policy and binding](formal-policy-binding.md), [pruning and compaction](formal-prune-compaction-gc.md), [runtime review](formal-verification-client-review-runtime.md), [mechanical review](formal-verification-mechanical.md), [resume](formal-verification-client-resume.md), and [worker and client recovery](formal-verification-worker-client.md).
+The table lists each generated package and its authoritative Lean definition. The registry associates each machine with its vector domain and audited theorem names. Additional companions cover [policy, binding and rename](formal-policy-binding.md), [pruning and compaction](formal-prune-compaction-gc.md), [runtime review](formal-verification-client-review-runtime.md), [mechanical review](formal-verification-mechanical.md), [resume](formal-verification-client-resume.md), and [worker and client recovery](formal-verification-worker-client.md).
 
 | Generated package | Machine source |
 | --- | --- |
@@ -512,6 +514,7 @@ The table lists each generated package and its authoritative Lean definition. Th
 | [`clientpublicationchecks`](../internal/statemachine/clientpublicationchecks) | [ClientPublicationRoute.lean](../formal/KanderFormal/Machines/ClientPublicationRoute.lean) |
 | [`clientpublicationroute`](../internal/statemachine/clientpublicationroute) | [ClientPublicationRoute.lean](../formal/KanderFormal/Machines/ClientPublicationRoute.lean) |
 | [`clientrebind`](../internal/statemachine/clientrebind) | [ClientTransport.lean](../formal/KanderFormal/Machines/ClientTransport.lean) |
+| [`clientrename`](../internal/statemachine/clientrename) | [ClientTransport.lean](../formal/KanderFormal/Machines/ClientTransport.lean) |
 | [`clientrequestreceipt`](../internal/statemachine/clientrequestreceipt) | [ClientRequestReceipt.lean](../formal/KanderFormal/Machines/ClientRequestReceipt.lean) |
 | [`clientresume`](../internal/statemachine/clientresume) | [ClientResume.lean](../formal/KanderFormal/Machines/ClientResume.lean) |
 | [`clientreviewpair`](../internal/statemachine/clientreviewpair) | [ClientReviewPair.lean](../formal/KanderFormal/Machines/ClientReviewPair.lean) |
@@ -535,6 +538,7 @@ The table lists each generated package and its authoritative Lean definition. Th
 | [`planevidence`](../internal/statemachine/planevidence) | [PlanEvidence.lean](../formal/KanderFormal/Machines/PlanEvidence.lean) |
 | [`projectbinding`](../internal/statemachine/projectbinding) | [ProjectBinding.lean](../formal/KanderFormal/Machines/ProjectBinding.lean) |
 | [`projectpolicy`](../internal/statemachine/projectpolicy) | [ProjectPolicy.lean](../formal/KanderFormal/Machines/ProjectPolicy.lean) |
+| [`projectrename`](../internal/statemachine/projectrename) | [ProjectRename.lean](../formal/KanderFormal/Machines/ProjectRename.lean) |
 | [`residualeffective`](../internal/statemachine/residualeffective) | [ResidualEffective.lean](../formal/KanderFormal/Machines/ResidualEffective.lean) |
 | [`residualledger`](../internal/statemachine/residualledger) | [ResidualLedger.lean](../formal/KanderFormal/Machines/ResidualLedger.lean) |
 | [`reviewadvance`](../internal/statemachine/reviewadvance) | [ReviewAdvance.lean](../formal/KanderFormal/Machines/ReviewAdvance.lean) |

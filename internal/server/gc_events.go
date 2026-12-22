@@ -128,13 +128,13 @@ func resolveOfflineHookPinnedSeq(ctx context.Context, dataDir string, policy eve
 }
 
 func collectPendingReplayOutboxIDs(dataDir string) ([]string, error) {
-	projects, err := readRegistry(dataDir)
+	reg, _, err := readRegistryState(dataDir)
 	if err != nil {
 		return nil, fmt.Errorf("read project registry for outbox protection: %w", err)
 	}
 	var ids []string
-	for _, info := range projects {
-		root := projectRoot(dataDir, info.Name)
+	for _, info := range reg.Projects {
+		root := projectRootForDir(dataDir, info.Dir)
 		if exists, err := fs.DirectoryExists(dataDir, root); err != nil {
 			return nil, err
 		} else if !exists {
@@ -197,6 +197,85 @@ func forEachJSONFile(root, dir string, fn func(name string, data []byte) error) 
 	return nil
 }
 
+func collectPendingOutboxIDsFromTx(r *board.ReadTx, projectID string) ([]string, error) {
+	var ids []string
+	rows, err := r.ListOutbox(0)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		if ids, err = appendOutboxBatchIDs(ids, projectID, row.OpID, row.Payload, fmt.Sprintf("outbox %d", row.Seq)); err != nil {
+			return nil, err
+		}
+	}
+	ctrlRows, err := r.ListPendingControlEvents()
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range ctrlRows {
+		if ids, err = appendPendingControlEventID(ids, row.Payload, "pending control event "+row.EventKey); err != nil {
+			return nil, err
+		}
+	}
+	return ids, nil
+}
+
+func (p *project) collectPendingOutboxIDs(ctx context.Context) ([]string, error) {
+	var ids []string
+	err := p.readTx(ctx, func(r *board.ReadTx) error {
+		var readErr error
+		ids, readErr = collectPendingOutboxIDsFromTx(r, p.info.ID)
+		return readErr
+	})
+	return ids, err
+}
+
+func (s *Server) collectUnopenedProjectPendingOutboxIDs(ctx context.Context, u *unopenedProject) ([]string, error) {
+	u.openMu.Lock()
+	defer u.openMu.Unlock()
+	s.mu.Lock()
+	p := s.projects[u.info.ID]
+	s.mu.Unlock()
+	if p != nil {
+		return p.collectPendingOutboxIDs(ctx)
+	}
+	root := projectRootForDir(s.data, u.dir)
+	if exists, err := fs.DirectoryExists(s.data, root); err != nil || !exists {
+		return nil, err
+	}
+	return collectProjectPendingOutboxIDs(root, u.info.ID)
+}
+
+func (s *Server) collectPendingReplayOutboxIDs(ctx context.Context) ([]string, error) {
+	var ids []string
+	for _, info := range s.projectInfos() {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		s.mu.Lock()
+		p := s.projects[info.ID]
+		u := s.unopened[info.ID]
+		s.mu.Unlock()
+		var (
+			projIDs []string
+			err     error
+		)
+		switch {
+		case p != nil:
+			projIDs, err = p.collectPendingOutboxIDs(ctx)
+		case u != nil:
+			projIDs, err = s.collectUnopenedProjectPendingOutboxIDs(ctx, u)
+		default:
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("project %s: %w", info.Name, err)
+		}
+		ids = append(ids, projIDs...)
+	}
+	return ids, nil
+}
+
 func collectProjectPendingOutboxIDs(root, projectID string) ([]string, error) {
 	dbPath := filepath.Join(root, board.ProjectStoreFilename)
 	hasDB, err := fs.RegularFileExists(root, dbPath)
@@ -208,25 +287,9 @@ func collectProjectPendingOutboxIDs(root, projectID string) ([]string, error) {
 	}
 	var ids []string
 	err = board.WithReadOnlySnapshot(dbPath, func(r *board.ReadTx) error {
-		rows, err := r.ListOutbox(0)
-		if err != nil {
-			return err
-		}
-		for _, row := range rows {
-			if ids, err = appendOutboxBatchIDs(ids, projectID, row.OpID, row.Payload, fmt.Sprintf("outbox %d", row.Seq)); err != nil {
-				return err
-			}
-		}
-		ctrlRows, err := r.ListPendingControlEvents()
-		if err != nil {
-			return err
-		}
-		for _, row := range ctrlRows {
-			if ids, err = appendPendingControlEventID(ids, row.Payload, "pending control event "+row.EventKey); err != nil {
-				return err
-			}
-		}
-		return nil
+		var readErr error
+		ids, readErr = collectPendingOutboxIDsFromTx(r, projectID)
+		return readErr
 	})
 	return ids, err
 }
@@ -262,7 +325,12 @@ func (g gcRun) pruneEvents(ctx context.Context, o gcOptions, report *api.ServerG
 			return
 		}
 	}
-	protectedIDs, err := collectPendingReplayOutboxIDs(g.data)
+	var protectedIDs []string
+	if g.collectOutboxIDs != nil {
+		protectedIDs, err = g.collectOutboxIDs(ctx)
+	} else {
+		protectedIDs, err = collectPendingReplayOutboxIDs(g.data)
+	}
 	if err != nil {
 		fail(err)
 		return

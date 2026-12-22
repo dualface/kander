@@ -189,7 +189,7 @@ func TestWorkerHooksRejectsWebhookOnLoadAndReload(t *testing.T) {
 	}
 
 	home := t.TempDir()
-	if _, err := remote.RegisterProject(home, srv.URL, "nowh-proj", t.TempDir(), time.Now()); err != nil {
+	if _, err := remote.RegisterProject(home, srv.URL, api.ProjectID("nowh-proj"), "nowh-proj", t.TempDir(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -292,10 +292,10 @@ func TestWorkerHooksMultiServerProjectCWDAndProcessEnv(t *testing.T) {
 	home := t.TempDir()
 	rootA := t.TempDir()
 	rootB := t.TempDir()
-	if _, err := remote.RegisterProject(home, srvA.URL, "alpha", rootA, time.Now()); err != nil {
+	if _, err := remote.RegisterProject(home, srvA.URL, api.ProjectID("alpha"), "alpha", rootA, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := remote.RegisterProject(home, srvB.URL, "beta", rootB, time.Now()); err != nil {
+	if _, err := remote.RegisterProject(home, srvB.URL, api.ProjectID("beta"), "beta", rootB, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -431,10 +431,10 @@ func TestWorkerHooksFallbackToPerProjectOn403(t *testing.T) {
 	}
 
 	home := t.TempDir()
-	if _, err := remote.RegisterProject(home, srv.URL, "proj-one", t.TempDir(), time.Now()); err != nil {
+	if _, err := remote.RegisterProject(home, srv.URL, api.ProjectID("proj-one"), "proj-one", t.TempDir(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := remote.RegisterProject(home, srv.URL, "proj-two", t.TempDir(), time.Now()); err != nil {
+	if _, err := remote.RegisterProject(home, srv.URL, api.ProjectID("proj-two"), "proj-two", t.TempDir(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -563,10 +563,10 @@ func TestWorkerHooksPerProjectSameEpochResetDoesNotSkipSiblingEvents(t *testing.
 	projAPath.Store("/api/v1/projects/" + projA.ID + "/events")
 
 	home := t.TempDir()
-	if _, err := remote.RegisterProject(home, srv.URL, "proj-a", t.TempDir(), time.Now()); err != nil {
+	if _, err := remote.RegisterProject(home, srv.URL, api.ProjectID("proj-a"), "proj-a", t.TempDir(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := remote.RegisterProject(home, srv.URL, "proj-b", t.TempDir(), time.Now()); err != nil {
+	if _, err := remote.RegisterProject(home, srv.URL, api.ProjectID("proj-b"), "proj-b", t.TempDir(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -695,10 +695,10 @@ func TestWorkerHooksNotReadyProjectIsolatedAndBackfillsOnRecovery(t *testing.T) 
 	projAPath.Store("/api/v1/projects/" + projA.ID + "/events")
 
 	home := t.TempDir()
-	if _, err := remote.RegisterProject(home, srv.URL, "nr-a", t.TempDir(), time.Now()); err != nil {
+	if _, err := remote.RegisterProject(home, srv.URL, api.ProjectID("nr-a"), "nr-a", t.TempDir(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := remote.RegisterProject(home, srv.URL, "nr-b", t.TempDir(), time.Now()); err != nil {
+	if _, err := remote.RegisterProject(home, srv.URL, api.ProjectID("nr-b"), "nr-b", t.TempDir(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -874,10 +874,10 @@ func TestWorkerHooksRevokedProjectPermissionBackfillsWithoutDuplicatingSibling(t
 	projAPath.Store("/api/v1/projects/" + projA.ID + "/events")
 
 	home := t.TempDir()
-	if _, err := remote.RegisterProject(home, srv.URL, "rev-a", t.TempDir(), time.Now()); err != nil {
+	if _, err := remote.RegisterProject(home, srv.URL, api.ProjectID("rev-a"), "rev-a", t.TempDir(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := remote.RegisterProject(home, srv.URL, "rev-b", t.TempDir(), time.Now()); err != nil {
+	if _, err := remote.RegisterProject(home, srv.URL, api.ProjectID("rev-b"), "rev-b", t.TempDir(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 

@@ -445,7 +445,7 @@ func (f startBaseFixture) acceptOrderFor(t *testing.T, task api.Task, prereqID, 
 		Version:       "test",
 		Accepting:     true,
 		OrderProtocol: api.StartOrderProtocol,
-		Projects:      []api.HostProject{{Project: f.session.Info.Name, Agents: []string{"claude"}, Launchers: []string{"tmux"}}},
+		Projects:      []api.HostProject{{Project: f.session.Info.Name, ProjectID: f.session.Info.ID, Agents: []string{"claude"}, Launchers: []string{"tmux"}}},
 	}, 0)
 	testassert.NoErr(t, err)
 	var attest *api.PrerequisiteAttestation
@@ -602,7 +602,7 @@ func (f startBaseFixture) acceptAutoOrderFor(t *testing.T, task api.Task, authLa
 		Version:       "test",
 		Accepting:     true,
 		OrderProtocol: api.StartOrderProtocol,
-		Projects:      []api.HostProject{{Project: f.session.Info.Name, Agents: []string{"claude"}, Launchers: []string{"tmux", "tmux-session"}}},
+		Projects:      []api.HostProject{{Project: f.session.Info.Name, ProjectID: f.session.Info.ID, Agents: []string{"claude"}, Launchers: []string{"tmux", "tmux-session"}}},
 	}, 0)
 	testassert.NoErr(t, err)
 	auth, err := f.session.Client.Project(f.session.Info.ID).CreateStartAuthorization(ctx, "", api.NewStartAuthorization{

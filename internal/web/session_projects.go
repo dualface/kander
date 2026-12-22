@@ -156,13 +156,14 @@ func (b *sessionBackend) listHostRecordProjects(ctx context.Context, out []Proje
 		seenNames[info.Name] = true
 	}
 	for _, reg := range record.Projects {
-		if reg.Project == "" || seenNames[reg.Project] {
+		projectID := reg.EffectiveProjectID()
+		if projectID == "" || seenIDs[projectID] {
 			continue
 		}
 		if config.PolicyOrigin(reg.ServerURL) != origin {
 			continue
 		}
-		proj, err := b.session.Client.ProjectByName(ctx, reg.Project)
+		proj, err := b.session.Client.Project(projectID).Info(ctx)
 		if err != nil || proj.ID == "" {
 			continue
 		}

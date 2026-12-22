@@ -114,7 +114,7 @@ func testRWProjectPolicyHostsStartOrdersAndSubscribe(t *testing.T) {
 	expectCode(t, err, api.CodePolicyRevisionConflict)
 	snapAfterRefusal := captureProjectPolicySnapshot(t, cli, p)
 	testassert.DeepEq(t, snapAfterRefusal, snapBeforeRefusal, "refused PUT /policy mutated project views:\nbefore: %+v\nafter:  %+v", snapBeforeRefusal, snapAfterRefusal)
-	testassert.NoErr(t, testassert.ErrOf(cli.Heartbeat(ctx, api.HostHeartbeat{ClientID: "rw-host-a", Name: "rw-box", WorkerID: "worker-rw-1", Version: "test", Accepting: true, OrderProtocol: api.StartOrderProtocol, Projects: []api.HostProject{{Project: "demo", Agents: []string{"claude"}, Launchers: []string{"tmux"}}}}, 0)))
+	testassert.NoErr(t, testassert.ErrOf(cli.Heartbeat(ctx, api.HostHeartbeat{ClientID: "rw-host-a", Name: "rw-box", WorkerID: "worker-rw-1", Version: "test", Accepting: true, OrderProtocol: api.StartOrderProtocol, Projects: []api.HostProject{{Project: "demo", ProjectID: api.ProjectID("demo"), Agents: []string{"claude"}, Launchers: []string{"tmux"}}}}, 0)))
 
 	hosts, err := cli.Hosts(ctx)
 	testassert.NoErr(t, err, "GET /hosts")

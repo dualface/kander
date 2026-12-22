@@ -2,7 +2,7 @@
 
 This document defines Kander's card storage model, SQLite WAL transaction protocol, concurrency isolation, and crash-recovery guarantees.
 
-The server stores each project's board and server control state in `<data>/projects/<ProjectDirName(project.name)>/project.sqlite`. Clients send edits to the bound service project. Legacy v2-beta projects that still use the file `board/` layout are migrated automatically into `project.sqlite` when the online server starts (preserving `board.v2-legacy` as a backup); offline `kander server maintain --project NAME --maintenance` remains available as an optional manual command.
+The server stores each project's board and server control state in `<data>/projects/<dir>/project.sqlite`, where `dir` is the project's fixed directory name in `projects.json`; a rename does not change it. Clients send edits to the bound service project. Legacy v2-beta projects that still use the file `board/` layout are migrated automatically into `project.sqlite` when the online server starts (preserving `board.v2-legacy` as a backup); offline `kander server maintain --project NAME --maintenance` remains available as an optional manual command.
 
 Task identity is anchored on `task_id`; the `tasks` row in `project.sqlite` is the authoritative state record. `internal/board` resolves tasks inside each SQLite transaction and never relies on stale cached state for asynchronous writes.
 
@@ -57,7 +57,7 @@ Every project runs on one SQLite WAL database (`project.sqlite`, opened via `mod
 | `group_documents` | Internal control records, review evidence and read-only historical records |
 | `claims`, `start_orders` | Task claims and authorized starts |
 | `receipts`, `roster_parts`, `import_records` | Idempotency receipts, liveness roster parts, and v1 import records. |
-| `project_policy`, `project_policy_audit`, `binding_audit` | Project policy, audit trail, and repository rebinding audit trail. |
+| `project_policy`, `project_policy_audit`, `binding_audit`, `rename_audit` | Project policy, audit trail, and the audit trails of repository rebinding and project renames. |
 | `event_outbox`, `pending_control_events` | Transactional event outbox replayed into `<data>/events.sqlite` and control-event handoff rows. |
 | `project_meta` | Schema version, residual activation marker, and project metadata. |
 

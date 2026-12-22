@@ -281,7 +281,7 @@ func newMoveOrderFixture(t *testing.T, moved api.Task) *moveOrderFixture {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/version":
 			_ = json.NewEncoder(rw).Encode(api.VersionInfo{Protocol: api.ProtocolVersion, MinProtocol: api.MinProtocolVersion, ServerVersion: "test"})
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects":
+		case r.URL.Path == "/api/v1/projects":
 			_ = json.NewEncoder(rw).Encode(api.Project{ID: f.s.Info.ID, Name: f.s.Info.Name, Remote: f.bare})
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/tasks/"+gcTask):
 			_ = json.NewEncoder(rw).Encode(api.Task{TaskID: gcTask, State: "review", Revision: 1, Text: "# Card\n"})

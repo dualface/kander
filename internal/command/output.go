@@ -354,6 +354,28 @@ func Notify(code, text string) {
 	}
 }
 
+func MergeNotices(notices []Notice, text func(first Notice, more int) string) []Notice {
+	counts := map[string]int{}
+	var merged []Notice
+	for _, notice := range notices {
+		if counts[notice.Code]++; counts[notice.Code] == 1 {
+			merged = append(merged, notice)
+		}
+	}
+	for i, notice := range merged {
+		if more := counts[notice.Code] - 1; more > 0 {
+			merged[i].Message = text(notice, more)
+		}
+	}
+	return merged
+}
+
+func MergePendingNotices(text func(first Notice, more int) string) {
+	current.mu.Lock()
+	defer current.mu.Unlock()
+	current.notices = MergeNotices(current.notices, text)
+}
+
 func NoticeWriter(code string) io.Writer { return noticeWriter(code) }
 
 type noticeWriter string

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/install"
 	"github.com/dualface/kander/v2/internal/remote"
@@ -25,8 +26,6 @@ func stubKanderInventory(t *testing.T, binaries []install.PathKanderBinary) {
 	stubKanderInventoryPtr(t, &binaries)
 }
 
-// stubKanderInventoryPtr makes the inventory re-read on every call, so a test
-// can model the post-upgrade or post-removal PATH state.
 func stubKanderInventoryPtr(t *testing.T, binaries *[]install.PathKanderBinary) {
 	t.Helper()
 	old := pathKanderBinaries
@@ -248,7 +247,6 @@ func TestReportPathKandersInteractiveChoices(t *testing.T) {
 	}
 }
 
-// A successful keep-one that leaves a single file flips the report healthy.
 func TestReportPathKandersHealthyAfterCleanup(t *testing.T) {
 	inventory := []install.PathKanderBinary{
 		{Path: "/usr/local/bin/kander", Version: "1.0.0"},
@@ -270,7 +268,6 @@ func TestReportPathKandersHealthyAfterCleanup(t *testing.T) {
 	testassert.DeepEq(t, removed, []string{"/usr/local/bin/kander"})
 }
 
-// A successful brew upgrade re-probes before the keep-one question.
 func TestReportPathKandersReprobesAfterBrewUpgrade(t *testing.T) {
 	before := []install.PathKanderBinary{
 		{Path: "/opt/homebrew/bin/kander", Version: "0.9.0", Brew: true},
@@ -305,7 +302,6 @@ func TestReportPathKandersReprobesAfterBrewUpgrade(t *testing.T) {
 	CaptureReport(func() { healthy = reportPathKanders(true, before) })
 	testassert.True(t, brewRan)
 	testassert.Len(t, seenChoices, 2)
-	// The keep-one question must offer the post-upgrade inventory.
 	var keepChoices []choice
 	for _, c := range seenChoices {
 		if len(c) > 2 {
@@ -318,8 +314,6 @@ func TestReportPathKandersReprobesAfterBrewUpgrade(t *testing.T) {
 	testassert.DeepEq(t, removed, []string{"/usr/local/bin/kander"})
 }
 
-// refreshEnv isolates a version refresh: a temporary HOME, client home, and scope config, the
-// running version set to 2.0.0, and the running binary taken as the global entry.
 type refreshEnv struct {
 	home, client string
 	paths        config.InstallPaths
@@ -346,8 +340,6 @@ func newRefreshEnv(t *testing.T) refreshEnv {
 	return refreshEnv{home: home, client: client, paths: paths}
 }
 
-// newRefreshGitEnv sets up a POSIX version-refresh fixture with a registered Git repo, a
-// recorded scan PATH, and a recorded CLAUDE_CONFIG_DIR distinct from this process's env.
 func newRefreshGitEnv(t *testing.T, withClaude bool) (env refreshEnv, recorded, recordedPath, repo string, oldScan time.Time) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
@@ -369,7 +361,7 @@ func newRefreshGitEnv(t *testing.T, withClaude bool) (env refreshEnv, recorded, 
 	cfg.WelcomeComplete = true
 	saveConfig(t, cfg)
 	repo = testkit.InitGitRepo(t, testkit.WithDir(filepath.Join(t.TempDir(), "app")))
-	testassert.NoErr(t, testassert.ErrOf(remote.RegisterProject(env.client, "http://hosts:7878", "app", repo, time.Now())))
+	testassert.NoErr(t, testassert.ErrOf(remote.RegisterProject(env.client, "http://hosts:7878", api.ProjectID("app"), "app", repo, time.Now())))
 	oldScan = time.Now().Add(-time.Hour)
 	testassert.NoErr(t, remote.StoreHostScan(env.client, remote.HostScan{
 		ScannedAt: oldScan, Path: recordedPath,
@@ -382,11 +374,9 @@ func newRefreshGitEnv(t *testing.T, withClaude bool) (env refreshEnv, recorded, 
 	return env, recorded, recordedPath, repo, oldScan
 }
 
-// registerUnscannedProject registers a project without a recorded scan, which the refresh leaves
-// pending for doctor.
 func (e refreshEnv) registerUnscannedProject(t *testing.T) {
 	t.Helper()
-	testassert.NoErr(t, testassert.ErrOf(remote.RegisterProject(e.client, "http://127.0.0.1:7878", "app", t.TempDir(), time.Now())))
+	testassert.NoErr(t, testassert.ErrOf(remote.RegisterProject(e.client, "http://127.0.0.1:7878", api.ProjectID("app"), "app", t.TempDir(), time.Now())))
 }
 
 func (e refreshEnv) recorded(t *testing.T) string {
@@ -408,8 +398,6 @@ func refreshNoticeCodes(r VersionRefresh) []string {
 	return codes
 }
 
-// A version host.json does not record refreshes once: the rules, the leader skill, the version,
-// and the removal of the startup file earlier releases wrote. The next call finds it current.
 func TestVersionRefreshRunsOnceAndRecordsTheVersion(t *testing.T) {
 	env := newRefreshEnv(t)
 	testassert.NoErr(t, os.MkdirAll(filepath.Join(env.home, ".claude"), 0o755))
@@ -437,7 +425,6 @@ func TestVersionRefreshRunsOnceAndRecordsTheVersion(t *testing.T) {
 	assertNotExists(t, env.entry(), "a current version refreshed again")
 }
 
-// A failed step records nothing and reports the failure; the next call tries again.
 func TestVersionRefreshFailureRecordsNothingAndRetries(t *testing.T) {
 	env := newRefreshEnv(t)
 	testkit.WriteFile(t, env.paths.RulesDir, "not a directory")
@@ -453,8 +440,6 @@ func TestVersionRefreshFailureRecordsNothingAndRetries(t *testing.T) {
 	testassert.Eq(t, env.recorded(t), "2.0.0")
 }
 
-// A rule file changed locally is backed up and replaced without a question, and a pending item
-// does not fail the refresh, which records the version and asks nothing.
 func TestVersionRefreshPendingItemsAreNotFailures(t *testing.T) {
 	env := newRefreshEnv(t)
 	testassert.Eq(t, RefreshForVersion().Status, VersionRefreshDone)
@@ -470,8 +455,6 @@ func TestVersionRefreshPendingItemsAreNotFailures(t *testing.T) {
 	testassert.Eq(t, env.recorded(t), "2.1.0")
 }
 
-// The refresh writes no file of the Git checkout it runs in, even one bound to a project with an
-// overlay and a registration on this host.
 func TestVersionRefreshWritesNoGitRepository(t *testing.T) {
 	env := newRefreshEnv(t)
 	if _, err := exec.LookPath("git"); err != nil {
@@ -485,7 +468,7 @@ func TestVersionRefreshWritesNoGitRepository(t *testing.T) {
 		testkit.WithFiles(map[string]string{config.OverlayFilename: `{"project":{"name":"app"}}`, "AGENTS.md": "# App\n"}),
 		testkit.WithInitialCommit(),
 	)
-	testassert.NoErr(t, testassert.ErrOf(remote.RegisterProject(env.client, "http://hosts:7878", "app", repo, time.Now())))
+	testassert.NoErr(t, testassert.ErrOf(remote.RegisterProject(env.client, "http://hosts:7878", api.ProjectID("app"), "app", repo, time.Now())))
 	testassert.NoErr(t, remote.StoreHostScan(env.client, remote.HostScan{Path: os.Getenv("PATH"), Projects: []remote.ProjectScan{}}))
 	t.Chdir(repo)
 	got := RefreshForVersion()
@@ -494,8 +477,6 @@ func TestVersionRefreshWritesNoGitRepository(t *testing.T) {
 	testassert.Eq(t, testkit.RunGit(t, repo, "status", "--porcelain", "--ignored"), "", "the refresh changed the checkout")
 }
 
-// The scan of the refresh resolves the agents with the PATH and the config_home.env values
-// host.json recorded, not with this process's, and keeps both.
 func TestVersionRefreshScansWithTheRecordedPath(t *testing.T) {
 	env, recorded, recordedPath, _, oldScan := newRefreshGitEnv(t, true)
 	got := RefreshForVersion()
@@ -505,18 +486,16 @@ func TestVersionRefreshScansWithTheRecordedPath(t *testing.T) {
 	testassert.NoErr(t, err)
 	testassert.Eq(t, record.Scan.Path, recordedPath)
 	testassert.True(t, record.Scan.ScannedAt.After(oldScan))
-	scan, _ := record.ScanOf("http://hosts:7878", "app")
+	scan, _ := record.ScanOf("http://hosts:7878", api.ProjectID("app"))
 	index := slices.IndexFunc(scan.Agents, func(a remote.AgentScan) bool { return a.Name == "claude" })
 	testassert.True(t, index >= 0, "claude is missing: %+v", scan.Agents)
 	testassert.Eq(t, scan.Agents[index].Path, filepath.Join(recorded, "claude"))
 	testassert.Eq(t, scan.Agents[index].Env["CLAUDE_CONFIG_DIR"], "/recorded/claude")
 }
 
-// A registered project without a recorded PATH skips the scan and names kander doctor as pending;
-// the refresh still completes.
 func TestVersionRefreshWithoutRecordedPathSkipsTheScan(t *testing.T) {
 	env := newRefreshEnv(t)
-	testassert.NoErr(t, testassert.ErrOf(remote.RegisterProject(env.client, "http://hosts:7878", "app", t.TempDir(), time.Now())))
+	testassert.NoErr(t, testassert.ErrOf(remote.RegisterProject(env.client, "http://hosts:7878", api.ProjectID("app"), "app", t.TempDir(), time.Now())))
 	got := RefreshForVersion()
 	testassert.Eq(t, got.Status, VersionRefreshDone)
 	testassert.True(t, slices.Contains(got.Pending, config.Text("versionrefresh.scan_needs_doctor")), "refresh = %+v", got)
@@ -525,7 +504,6 @@ func TestVersionRefreshWithoutRecordedPathSkipsTheScan(t *testing.T) {
 	testassert.Nil(t, record.Scan)
 }
 
-// A binary that is not the global entry only names the mismatch: nothing is written.
 func TestVersionRefreshOutsideTheGlobalEntryOnlyReports(t *testing.T) {
 	env := newRefreshEnv(t)
 	runningFromGlobalEntry = func() (bool, error) { return false, nil }
@@ -546,8 +524,6 @@ func TestVersionRefreshOutsideTheGlobalEntryOnlyReports(t *testing.T) {
 	testassert.Eq(t, refreshNoticeCodes(got)[0], NoticeVersionRefreshFailed)
 }
 
-// A process that finds the lock taken neither waits nor refreshes; after the lock is free, one
-// that finds the version already recorded under the lock does not refresh either.
 func TestVersionRefreshSkipsWhenTheLockIsTaken(t *testing.T) {
 	env := newRefreshEnv(t)
 	release, taken, err := remote.TryVersionRefreshLock(env.client)
@@ -566,8 +542,6 @@ func TestVersionRefreshSkipsWhenTheLockIsTaken(t *testing.T) {
 	assertNotExists(t, env.paths.RulesDir, "a refresh without the lock wrote")
 	testassert.Eq(t, env.recorded(t), "", "a refresh without the lock recorded the version")
 
-	// The global entry check runs before the lock: a process that refreshed in between is seen
-	// by the second read.
 	runningFromGlobalEntry = func() (bool, error) {
 		testassert.NoErr(t, remote.RecordHostVersion(env.client, "2.0.0"))
 		return true, nil
@@ -576,9 +550,6 @@ func TestVersionRefreshSkipsWhenTheLockIsTaken(t *testing.T) {
 	assertNotExists(t, env.paths.RulesDir, "the second read under the lock did not stop the refresh")
 }
 
-// The refresh never reads the terminal and prints nothing itself: with a modified rule file and a
-// project scan left to doctor, it returns with the scan pending, and a stdin that never answers
-// does not hold it.
 func TestVersionRefreshAsksNothing(t *testing.T) {
 	env := newRefreshEnv(t)
 	testassert.Eq(t, RefreshForVersion().Status, VersionRefreshDone)
@@ -609,8 +580,6 @@ func TestVersionRefreshAsksNothing(t *testing.T) {
 	testassert.NotEq(t, len(got.Pending), 0)
 }
 
-// captureProcessOutput runs f with os.Stdout and os.Stderr connected to pipes and returns what
-// was written to them.
 func captureProcessOutput(t *testing.T, f func()) (stdout, stderr string) {
 	t.Helper()
 	read := func(r *os.File, into *string, done chan<- struct{}) {
@@ -640,8 +609,6 @@ func captureProcessOutput(t *testing.T, f func()) (stdout, stderr string) {
 	return stdout, stderr
 }
 
-// The refresh leaves what earlier releases wrote into agent directories to doctor: it removes
-// no global reference, deletes no old marker, and reports no cleanup notice.
 func TestVersionRefreshLeavesTheLegacyCleanupToDoctor(t *testing.T) {
 	env := newRefreshEnv(t)
 	marker := filepath.Join(env.paths.RulesDir, "kander-global-cleanup.json")
@@ -656,9 +623,6 @@ func TestVersionRefreshLeavesTheLegacyCleanupToDoctor(t *testing.T) {
 	testassert.DeepEq(t, refreshNoticeCodes(got), []string{NoticeVersionRefreshed})
 }
 
-// An agent that the recorded PATH does not resolve during one refresh, and a project whose
-// configuration cannot be read during it, lose no config_home.env value: the snapshot stays in
-// host.json, and the next refresh resolves the agent with its recorded value again.
 func TestVersionRefreshKeepsTheEnvSnapshotWhileAnAgentIsUnavailable(t *testing.T) {
 	env, recorded, recordedPath, repo, _ := newRefreshGitEnv(t, false)
 	claudeOf := func() (remote.AgentScan, bool) {
@@ -667,7 +631,7 @@ func TestVersionRefreshKeepsTheEnvSnapshotWhileAnAgentIsUnavailable(t *testing.T
 		testassert.NoErr(t, err)
 		testassert.Eq(t, record.Scan.Path, recordedPath)
 		testassert.Eq(t, record.Scan.Env["CLAUDE_CONFIG_DIR"], "/recorded/claude")
-		scan, _ := record.ScanOf("http://hosts:7878", "app")
+		scan, _ := record.ScanOf("http://hosts:7878", api.ProjectID("app"))
 		index := slices.IndexFunc(scan.Agents, func(a remote.AgentScan) bool { return a.Name == "claude" })
 		if index < 0 {
 			return remote.AgentScan{}, false
@@ -675,11 +639,9 @@ func TestVersionRefreshKeepsTheEnvSnapshotWhileAnAgentIsUnavailable(t *testing.T
 		return scan.Agents[index], true
 	}
 
-	// claude is not on the recorded PATH: it leaves the agent list, its value stays.
 	testassert.Eq(t, RefreshForVersion().Status, VersionRefreshDone)
 	testassert.False(t, testassert.OkOf(claudeOf()), "an unresolvable agent is listed")
 
-	// The project configuration cannot be read: nothing of it is scanned, the value stays.
 	overlay := filepath.Join(repo, config.OverlayFilename)
 	testkit.WriteFile(t, overlay, "{")
 	version.Version = "2.1.0"
@@ -688,7 +650,6 @@ func TestVersionRefreshKeepsTheEnvSnapshotWhileAnAgentIsUnavailable(t *testing.T
 	testassert.Len(t, got.Pending, 1)
 	claudeOf()
 
-	// Both recover: claude resolves again with its recorded value, not this process's.
 	testassert.NoErr(t, os.Remove(overlay))
 	testkit.WriteExecutable(t, recorded, "claude", "#!/bin/sh\nexit 0\n")
 	version.Version = "2.2.0"

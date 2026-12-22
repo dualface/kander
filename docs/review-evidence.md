@@ -9,12 +9,17 @@ kander review [agent] [--task <id>]
   [--previous-run-id <id>]
   [--requirements-file <absolute-json-path>]
   [--requirement-decision <ROLE>=<decision-id>]...
-  [--advance-file <absolute-json-path>]
+  [--advance-file <absolute-json-path> | --advance-reason <text>]
+  [--card-context]
   <CWD> <base> <commit> <role> <task-goal|absolute-spec-path>
   [review-context] [reviewed-commit]
 ```
 
 `kander review --schema` prints the JSON input schemas for `--requirements-file` and `--advance-file` without requiring a project binding. Both `--requirements-file` and `--advance-file` accept `-` to read bounded JSON from `stdin` (at most one `-` per invocation; `<task-goal|absolute-spec-path>` never treats `-` as `stdin`). All options come before the CWD. Repeated task IDs are normalized, sorted, and deduplicated; `--requirement-decision` may be repeated once per role; no other option may be repeated. run/batch IDs are 1–64 lowercase ASCII letters, digits, or hyphens, with the first character restricted to a letter or digit. The run ID may be omitted; it is then generated randomly and printed to stderr. The batch ID is supplied by the caller. Timestamps carry no identity and no causal ordering.
+
+With `--card-context` the task context argument is left out. The client passes the current card body while the batch has no frozen context, and afterwards the context the batch froze: the card body when it still matches the frozen hash, otherwise the `task-context.md` of a published run of the batch. When no published run holds it, the command refuses and asks for the file.
+
+When the reviewer ends successfully, its own stderr is not printed. A task-bound run prints the `kander show --document reviews/<run-id>/error.log <task-id>` command, an unbound run the last 10 lines. The output of a failed or timed-out reviewer is printed in full. The archived `error.log` is complete in every case.
 
 Both creating the intent and publishing to a not-yet-published card require a directory card in working/review. Supply a single `--task <id>`. The final executor of a shared checkout reviews the whole range under the final task ID.
 
@@ -22,7 +27,7 @@ A refusal over an expected value keeps its label as the start of the message and
 
 ## Batches and Predecessors
 
-The requirements file for a new batch must list exactly `PMQA` and `Security`. Each value is required or N/A with a reason:
+The first run of a batch that a plan already names takes the requirements from the plan, and `--requirements-file` may be left out. The requirements file for a new batch must list exactly `PMQA` and `Security`. Each value is required or N/A with a reason:
 
 ```json
 {
@@ -37,7 +42,7 @@ New review runs cover the one task named by their plan and batch. A run cannot c
 
 The task context of a later run must equal the frozen one. The error names the published snapshot, or the run's `inputs/task-context.md` in the control directory before publication. A replay with changed inputs conflicts, and the error names both ways out: restore the inputs, or use a new run ID.
 
-Fixes do not open a new batch. Advancing the target requires an advance file (the board decides the advance through the generated plan kernel; see [Formal verification](formal-verification.md)):
+Fixes do not open a new batch. Advancing the target requires an advance file, or `--advance-reason` for a single-card batch whose range holds only its own commits (the board decides the advance through the generated plan kernel; see [Formal verification](formal-verification.md)):
 
 ```json
 {
@@ -57,7 +62,7 @@ The advance command file wraps this object: `{batch_id, expected_revision, advan
 
 A fresh run never refuses to start because of other runs of its role. After its intent is committed, `kander review` prints a localized stderr warning when the batch holds a run of the same role outside the new run's predecessor chain that is not finalized or is a successful chain head (no other successful run names it as `previous_run_id`). Finalized failures are left out, because a failed run is retried as a fresh run and bound through `resolved_failures`. A failure to read the other runs prints a notice and the run continues. The duplicate is resolved at close through `superseded_runs`; see [Parallel duplicate runs](review-disposition.md#5-parallel-duplicate-runs-and-retired-root-runs).
 
-An incremental round automatically reads the original report and author dispositions via previous-run-id; the caller's review-context is preserved verbatim as a separate supplement. reviewed-commit may be omitted; when passed explicitly it must match. The predecessor must share the same batch/base/role/reviewer and be fully published. For disposition, plans, and batch close, see [Review completion gate](review-disposition.md); this protocol does not auto-pass based on the word PASS appearing in a report.
+An incremental round automatically reads the original report and author dispositions via previous-run-id ([automatic context](review-disposition.md#2-incremental-review)); the caller's review-context is preserved verbatim as a separate supplement. reviewed-commit may be omitted; when passed explicitly it must match. The predecessor must share the same batch/base/role/reviewer and be fully published. For disposition, plans, and batch close, see [Review completion gate](review-disposition.md); this protocol does not auto-pass based on the word PASS appearing in a report.
 
 ## Roles and Historical Compatibility
 
@@ -85,7 +90,7 @@ Existing batches are never checked again. A batch created before the check, incl
 
 ## Delivery Size
 
-When `kander review plan` or `kander review extend-plan` (with `batch`) creates a Git batch against a protocol 9+ server (current servers speak protocol 17; see [Distributed server](distributed-server.md#protocol)), the client measures the cumulative delivery size from the first batch's `base` in the plan to the new batch's `target_commit`, and sends it as `delivery_stats` on that batch. Agents leave `delivery_stats` out of input files; any value supplied in the input file is replaced with the measured value (or cleared if measurement fails). The server never runs Git: it validates the shape of `delivery_stats` and records it on the batch record only. Recording `delivery_stats` has no effect on review requirements, project policy checks, or completion gates.
+When `kander review plan` or `kander review extend-plan` (with `batch`) creates a Git batch against a protocol 9+ server (current servers speak protocol 19; see [Distributed server](distributed-server.md#protocol)), the client measures the cumulative delivery size from the first batch's `base` in the plan to the new batch's `target_commit`, and sends it as `delivery_stats` on that batch. Agents leave `delivery_stats` out of input files; any value supplied in the input file is replaced with the measured value (or cleared if measurement fails). The server never runs Git: it validates the shape of `delivery_stats` and records it on the batch record only. Recording `delivery_stats` has no effect on review requirements, project policy checks, or completion gates.
 
 `delivery_stats` has nine keys: `schema` (1), `base`, `target` (full commit SHAs of the cumulative range), `changed_files`, `markdown_files`, `generated_files`, `counted_files`, `added_lines`, and `deleted_lines`. Measurement runs `git diff --numstat -z -M --no-color --no-ext-diff --no-textconv <base> <target> --` (renames count once using the new path; `changed_files` equals the path count of `git diff --name-only -M`), classifies paths ending with `.md` (case-sensitive) as `markdown_files`, and checks non-Markdown paths for `linguist-generated` (counting `set` and `true` as `generated_files`) with `git -c core.attributesFile= check-attr --source=<target>^{tree} --stdin -z linguist-generated` and `GIT_ATTR_NOSYSTEM=1`. Because `$GIT_DIR/info/attributes` has no disable switch in Git, it is still read by `git check-attr`. On Git versions earlier than 2.40 that exit with code 129 for `--source`, Kander falls back to a private temporary index (`GIT_INDEX_FILE` with `git read-tree <target>` and `git check-attr --cached`) and removes the temporary directory afterwards without touching the repository's index, worktree, or refs. `counted_files` is `changed_files - markdown_files - generated_files`, and `added_lines` / `deleted_lines` sum the numstat line counts of counted files only (binary files count as 0). Measurement shares a 30-second deadline per command with bounded stdout (16 MiB) and stderr (64 KiB) and sets `GIT_TERMINAL_PROMPT=0` and `GIT_NO_LAZY_FETCH=1` (in partial clones, `GIT_NO_LAZY_FETCH=1` takes effect from Git 2.44 onward; earlier Git versions may still fetch missing objects within the 30-second deadline).
 

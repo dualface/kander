@@ -324,7 +324,7 @@ func TestRestartKeepsStateAndRefusesASecondInstance(t *testing.T) {
 func TestProtocolMismatchIsRefused(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	for _, version := range []string{"99", "4", "3", "2", "1"} {
+	for _, version := range []string{"99", "18", "4", "3", "2", "1"} {
 		req, _ := http.NewRequest(http.MethodGet, f.http.URL+"/api/v1/projects?name=demo", nil)
 		req.Header.Set(api.HeaderProtocol, version)
 		resp, err := http.DefaultClient.Do(req)

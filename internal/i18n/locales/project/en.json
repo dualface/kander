@@ -1,0 +1,22 @@
+{
+  "project.invalid_name": "invalid project name {{.V0}}: use an ASCII letter followed by up to 127 ASCII letters, digits, _ or -",
+  "project.invalid_server": "invalid --server value {{.V0}}: use an http or https URL",
+  "project.data_empty": "--data needs a data directory",
+  "project.cancelled": "Cancelled; nothing was changed.",
+  "project.show_name": "Project: {{.V0}}",
+  "project.show_id": "Project ID: {{.V0}}",
+  "project.show_policy_unsupported": "The server keeps no project policies.",
+  "project.rename_unsupported": "The server {{.V0}} does not support renaming projects; upgrade the server.",
+  "project.rename_needs_yes": "kander project rename needs --yes when it does not run in a terminal or when --json is given; nothing was changed.",
+  "project.rename_preview": "Rename {{.V0}} -> {{.V1}} (project ID {{.V2}}) on {{.V3}}. The project ID, board and data directory stay the same.",
+  "project.rename_confirm": "Rename the project for every client? [y/N] ",
+  "project.renamed": "Renamed {{.V0}} -> {{.V1}} ({{.V2}}).",
+  "project.rename_unchanged": "The project is already named {{.V1}} ({{.V2}}); the server was not changed.",
+  "project.rename_local_synced": "The local project binding and host registration use the new name.",
+  "project.rename_followup": "Other checkouts and hosts still use the old name: run kander init --project {{.V0}} in each of them. Event hooks whose match.projects names {{.V1}} need the new name too.",
+  "project.rename_directory_skipped": "The registered checkout {{.V0}} cannot be read ({{.V1}}); when it is available again, run kander init --project {{.V2}} there.",
+  "project.rename_local_preview": "The server already names the project {{.V0}} ({{.V1}}). These local files still need the new name:\n{{.V2}}",
+  "project.rename_local_confirm": "Update these local files? [y/N] ",
+  "project.rename_local_failure": "{{.V0}}: {{.V1}}\n  To sync it, run kander init --project {{.V2}} in {{.V3}}",
+  "project.rename_local_failed": "The server has already renamed the project to {{.V0}}, but not every local file was updated:\n{{.V1}}"
+}

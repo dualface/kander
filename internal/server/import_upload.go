@@ -107,7 +107,7 @@ func (s *Server) handleImportUpload(w http.ResponseWriter, r *http.Request, name
 			return reject(importRejected("source board is missing the directory " + state))
 		}
 	}
-	projectRel := filepath.Join("projects", api.ProjectDirName(name))
+	projectRel := s.uploadStageParent(name)
 	if err := ensureDir(s.data, projectRel); err != nil {
 		s.log.Error("create board upload parent", "error", err)
 		return reject(errors.New("cannot create board upload staging"))
@@ -306,30 +306,58 @@ func safeUploadImportError(err error, data, received, source string) error {
 	return &e
 }
 
+func (s *Server) uploadStageParent(name string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if id, ok := s.byName[name]; ok {
+		return filepath.Join("projects", s.projects[id].dir)
+	}
+	if id, ok := s.unopenedByName[name]; ok {
+		if u := s.unopened[id]; u != nil {
+			return filepath.Join("projects", u.dir)
+		}
+	}
+	dir := api.ProjectDirName(name)
+	if s.projectDirTakenLocked(dir) {
+		return "uploads"
+	}
+	return filepath.Join("projects", dir)
+}
+
 func (s *Server) cleanupUploads() error {
 	projects := filepath.Join(s.data, "projects")
-	exists, err := fs.DirectoryExists(s.data, projects)
-	if err != nil || !exists {
+	if exists, err := fs.DirectoryExists(s.data, projects); err != nil {
 		return err
-	}
-	entries, err := fs.ListDirectory(s.data, projects)
-	if err != nil {
-		return err
-	}
-	for _, entry := range entries {
-		if entry.Kind != fs.KindDirectory {
-			continue
-		}
-		project := filepath.Join(projects, entry.Name)
-		children, err := fs.ListDirectory(s.data, project)
+	} else if exists {
+		entries, err := fs.ListDirectory(s.data, projects)
 		if err != nil {
 			return err
 		}
-		for _, child := range children {
-			if strings.HasPrefix(child.Name, uploadPrefix) {
-				if err := os.RemoveAll(filepath.Join(project, child.Name)); err != nil {
-					return err
-				}
+		for _, entry := range entries {
+			if entry.Kind != fs.KindDirectory {
+				continue
+			}
+			if err := s.removeUploadEntries(filepath.Join(projects, entry.Name)); err != nil {
+				return err
+			}
+		}
+	}
+	uploads := filepath.Join(s.data, "uploads")
+	if exists, err := fs.DirectoryExists(s.data, uploads); err != nil || !exists {
+		return err
+	}
+	return s.removeUploadEntries(uploads)
+}
+
+func (s *Server) removeUploadEntries(parent string) error {
+	children, err := fs.ListDirectory(s.data, parent)
+	if err != nil {
+		return err
+	}
+	for _, child := range children {
+		if strings.HasPrefix(child.Name, uploadPrefix) {
+			if err := os.RemoveAll(filepath.Join(parent, child.Name)); err != nil {
+				return err
 			}
 		}
 	}

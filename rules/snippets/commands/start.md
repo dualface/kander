@@ -151,7 +151,7 @@ For a registered Git remote, start publishes its baseline under a generation-spe
 
 The claim sends the project policy revision and the local effective `git.branch_mode`. The server fixes a branch snapshot on first claim. The claim grant carries it, and `kander show --json` prints it as `claim.branch_snapshot`. A card claimed before snapshots existed has none and keeps using the local `git.branch_mode`.
 
-Only a claim that creates a snapshot checks the revision. When the policy changed since the client read it, the server refuses with `policy_revision_stale` (HTTP 409) and writes nothing. `start` then reads the policy again, first updates its launch journal (the local record of the claim request) with the new revision and branch mode, on a first start resolves the start branch and base again when the new policy changes them, and sends the claim once more with the same claim key. A second stale refusal exits non-zero and names the server's revision and `kander policy show`. An empty or invalid reported branch mode is refused with HTTP 400.
+Only a claim that creates a snapshot checks the revision. When the policy changed since the client read it, the server refuses with `policy_revision_stale` (HTTP 409) and writes nothing. `start` then reads the policy again, first updates its launch journal (the local record of the claim request) with the new revision and branch mode, on a first start resolves the start branch and base again when the new policy changes them, and sends the claim once more with the same claim key. A second stale refusal exits non-zero and names the server's revision and `kander project policy show`. An empty or invalid reported branch mode is refused with HTTP 400.
 
 ## Legacy task branch pushes
 

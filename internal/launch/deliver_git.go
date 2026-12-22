@@ -377,3 +377,14 @@ func hasLocalCommit(ctx context.Context, dir, sha string) bool {
 	res, err := deliverGitCapture(ctx, dir, "cat-file", "-e", sha+"^{commit}")
 	return err == nil && res.Code == 0
 }
+
+func resolveDeliverViaCommit(ctx context.Context, dir, taskID, rawVia string) (string, error) {
+	if rawVia == "" || strings.HasPrefix(rawVia, "-") || strings.ContainsAny(rawVia, " \t\r\n\x00") {
+		return "", deliverError("deliver.via_commit_not_found", taskID, rawVia)
+	}
+	resolved, err := deliverGit(ctx, dir, "rev-parse", "--verify", "--quiet", rawVia+"^{commit}")
+	if err != nil || !api.CommitSHA(resolved) {
+		return "", deliverError("deliver.via_commit_not_found", taskID, rawVia)
+	}
+	return resolved, nil
+}

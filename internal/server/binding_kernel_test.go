@@ -2,7 +2,6 @@ package server
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"math"
 	"net/http"
@@ -225,7 +224,7 @@ func TestBindingKernelRefinement(t *testing.T) {
 			testassert.NoErr(t, err)
 
 			hc.Retries = 0
-			testassert.NoErr(t, testassert.ErrOf(hc.Heartbeat(t.Context(), api.HostHeartbeat{ClientID: h.clientID, WorkerID: "w-" + h.clientID, Version: "2.0.0-test", Name: h.name, Accepting: true, OrderProtocol: api.StartOrderProtocol, Projects: []api.HostProject{{Project: "golf"}}}, 0)))
+			testassert.NoErr(t, testassert.ErrOf(hc.Heartbeat(t.Context(), api.HostHeartbeat{ClientID: h.clientID, WorkerID: "w-" + h.clientID, Version: "2.0.0-test", Name: h.name, Accepting: true, OrderProtocol: api.StartOrderProtocol, Projects: []api.HostProject{{Project: "golf", ProjectID: f.info.ID}}}, 0)))
 		}
 
 		_, err = f.project.CreateStartOrder(t.Context(), "k-so-foreign", api.NewStartOrder{TaskID: taskID, Host: "box-b"})
@@ -251,84 +250,57 @@ func TestBindingRevisionUint64CeilingAndLargeRevision(t *testing.T) {
 	t.Parallel()
 	const originB = "https://example.invalid/team/b.git"
 
-	seedBindingRev := func(t *testing.T, f *policyFixture, rev uint64) {
-		t.Helper()
-		f.close()
-		regPath := filepath.Join(f.data, "projects.json")
-		data, err := os.ReadFile(regPath)
-		testassert.NoErr(t, err)
-
-		var reg registryWire
-		testassert.NoErr(t, json.Unmarshal(data, &reg))
-
-		if reg.BindingRevisions == nil {
-			reg.BindingRevisions = map[string]uint64{}
-		}
-		reg.BindingRevisions[f.info.ID] = rev
-		out, err := json.MarshalIndent(reg, "", "  ")
-		testassert.NoErr(t, err)
-		testassert.NoErr(t, os.WriteFile(regPath, append(out, '\n'), 0o600))
-
-		f.open()
-		if got := f.srv.bindingRevisions[f.info.ID]; got != rev {
-			t.Fatalf("reopened bindingRevision = %d, want %d", got, rev)
-		}
+	raise := func(p *project, rev uint64) {
+		p.server.bindingRevisions[p.info.ID] = rev
+		p.bindingRevision = rev
 	}
 
-	t.Run("revision above uint32 increments normally", func(t *testing.T) {
+	t.Run("revision above uint32 is kept by the kernel and by SQLite", func(t *testing.T) {
 		f := newRebindFixture(t)
-		const highRev uint64 = (uint64(1) << 33) + 5
-		seedBindingRev(t, f, highRev)
-		got, err := f.project.Rebind(t.Context(), "k-high", api.ProjectBindingUpdate{ExpectedRemote: rebindOldRemote, Remote: originB})
-		testassert.False(t, err != nil || got.Remote != originB, "rebind at high rev = %+v %v", got, err)
+		const highRev uint64 = (uint64(1) << 63) + 5
+		p := f.policyProject()
+		for _, rev := range []uint64{highRev, math.MaxUint64} {
+			testassert.NoErr(t, p.appendBindingAudit(bindingAudit{Attempt: "hi", Revision: rev, Receipt: "rcpt"}))
+		}
+		records, err := p.readBindingAudit()
+		testassert.NoErr(t, err)
+		testassert.Eq(t, len(records), 2)
+		testassert.Eq(t, records[0].Revision, highRev)
+		testassert.Eq(t, records[1].Revision, uint64(math.MaxUint64))
 
-		if rev := f.srv.bindingRevisions[f.info.ID]; rev != highRev+1 {
-			t.Fatalf("bindingRevision = %d, want %d", rev, highRev+1)
+		p.server.mu.Lock()
+		defer p.server.mu.Unlock()
+		for _, rev := range []uint64{highRev, math.MaxUint64 - 1} {
+			raise(p, rev)
+			_, _, err = p.decideRebindBegin(rebindOldRemote, originB, "policy-client")
+			testassert.NoErr(t, err)
 		}
 	})
 
 	t.Run("math.MaxUint64 allows no-op, preserves blocker priority, and refuses real rebind without wrap", func(t *testing.T) {
 		f := newRebindFixture(t)
-		seedBindingRev(t, f, math.MaxUint64)
 		steps, mu := attachBindingObserver(f.srv)
-
-		noop, err := f.project.Rebind(t.Context(), "k-ceil-noop", api.ProjectBindingUpdate{ExpectedRemote: rebindOldRemote, Remote: rebindOldRemote})
-		testassert.False(t, err != nil || noop.Remote != rebindOldRemote, "noop at ceiling = %+v %v", noop, err)
-		testassert.Eq(t, f.srv.bindingRevisions[f.info.ID], math.MaxUint64, "noop changed revision to %d", f.srv.bindingRevisions[f.info.ID])
-
 		regPath := filepath.Join(f.data, "projects.json")
 		regBefore, err := os.ReadFile(regPath)
 		testassert.NoErr(t, err)
 
-		auditBefore, err := f.policyProject().readBindingAudit()
-		testassert.NoErr(t, err)
-
-		_, err = f.project.Rebind(t.Context(), "k-ceil-real", api.ProjectBindingUpdate{ExpectedRemote: rebindOldRemote, Remote: originB})
-		requireAPICode(t, err, api.CodeRevisionConflict, http.StatusConflict)
-
-		regAfter, err := os.ReadFile(regPath)
-		testassert.NoErr(t, err)
-
-		auditAfter, err := f.policyProject().readBindingAudit()
-		testassert.NoErr(t, err)
-		testassert.False(t, !bytes.Equal(regBefore, regAfter) || len(auditBefore) != len(auditAfter), "ceiling refusal modified projects.json or binding_audit")
-		testassert.Eq(t, f.srv.bindingRevisions[f.info.ID], math.MaxUint64, "bindingRevision wrapped to %d", f.srv.bindingRevisions[f.info.ID])
-
-		if _, found, err := f.policyProject().readReceipt(receiptScope{key: "k-ceil-real"}.receipt(bindingOperation).key()); err != nil || found {
-			t.Fatalf("expected no receipt after pre-check ceiling refusal, found=%t err=%v", found, err)
-		}
-
 		p := f.policyProject()
 		p.server.mu.Lock()
+		raise(p, math.MaxUint64)
+		testassert.NoErr(t, p.decideRebindNoop(api.ProjectBindingUpdate{ExpectedRemote: rebindOldRemote, Remote: rebindOldRemote}))
+		testassert.NoErr(t, p.decideRebindCheck(api.ProjectBindingUpdate{ExpectedRemote: rebindOldRemote, Remote: rebindOldRemote}, BindingBlockers{Cards: []string{"t-1"}}, nil))
+		requireAPICode(t, p.decideRebindCheck(api.ProjectBindingUpdate{ExpectedRemote: rebindOldRemote, Remote: originB}, BindingBlockers{}, nil), api.CodeRevisionConflict, http.StatusConflict)
+		requireAPICode(t, p.decideRebindCheck(api.ProjectBindingUpdate{ExpectedRemote: rebindOldRemote, Remote: originB}, BindingBlockers{Cards: []string{"t-1"}}, nil), api.CodeBindingBusy, http.StatusConflict)
 		directOut := p.writeBinding(receiptScope{key: "k-direct"}, rebindOldRemote, originB, "policy-client")
+		testassert.Eq(t, p.server.bindingRevisions[p.info.ID], uint64(math.MaxUint64), "bindingRevision wrapped")
 		p.server.mu.Unlock()
 		requireAPICode(t, directOut.err, api.CodeRevisionConflict, http.StatusConflict)
 
-		p.server.mu.Lock()
-		blockerErr := p.decideRebindCheck(api.ProjectBindingUpdate{ExpectedRemote: rebindOldRemote, Remote: originB}, BindingBlockers{Cards: []string{"t-1"}}, nil)
-
-		p.server.mu.Unlock()
-		requireAPICode(t, blockerErr, api.CodeBindingBusy, http.StatusConflict)
+		regAfter, err := os.ReadFile(regPath)
+		testassert.NoErr(t, err)
+		records, err := p.readBindingAudit()
+		testassert.NoErr(t, err)
+		testassert.False(t, !bytes.Equal(regBefore, regAfter) || len(records) != 0, "ceiling refusal modified projects.json or binding_audit")
 
 		mu.Lock()
 		testassert.False(t, !hasObservedBindingStep(*steps, func(s observedBindingStep) bool {
@@ -338,7 +310,6 @@ func TestBindingRevisionUint64CeilingAndLargeRevision(t *testing.T) {
 			ev, ok := s.event.(projectbinding.RebindBegin)
 			return ok && !s.ok && !ev.Room
 		}), "expected refused RebindCheck and RebindBegin with Room=false: %+v", *steps)
-
 		mu.Unlock()
 	})
 }

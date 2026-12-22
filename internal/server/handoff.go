@@ -379,6 +379,8 @@ func (p *project) commitHandoff(scope receiptScope, taskID string, req api.Hando
 	if err := p.lockBoard(); err != nil {
 		return outcome{err: err}
 	}
+	shouldRefresh := false
+	defer p.refreshSchedulesIf(&shouldRefresh)
 	defer p.unlockBoard()
 	if _, err := p.verifySharedProof(id, h.clientID, h.generation, "commit", scope.key, req, req.StopWriteProof); err != nil {
 		return outcome{err: err}
@@ -595,7 +597,7 @@ func (p *project) commitHandoff(scope receiptScope, taskID string, req api.Hando
 			return outcome{err: err}
 		}
 		p.orderPublished(orders)
-		p.refreshSchedulesLocked()
+		shouldRefresh = true
 		return outcome{status: http.StatusOK, body: res}
 	}
 	return p.withStopWriteToken(p.idempotent(scope, "handoff:"+id, req, run, func() (outcome, bool) { return outcome{}, false }))

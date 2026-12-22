@@ -87,7 +87,7 @@ While frozen:
 
 ## Authorized scheduling
 
-Use protocol 17 and a host advertising order protocol 5 for both manual and scheduled handoff orders. Opening a session, subscribing, creating a task, manually starting a card or satisfying a dependency grants no scheduling authority.
+Use protocol 19 and a host advertising order protocol 5 for both manual and scheduled handoff orders. Opening a session, subscribing, creating a task, manually starting a card or satisfying a dependency grants no scheduling authority.
 
 ### Grant and inspect
 
@@ -119,14 +119,14 @@ Use `Project.RevokeStartAuthorization` with a reason to withdraw the grant. Revo
 
 ## Protocol Compatibility and Error Codes
 
-- **Client protocol**. Protocol 17 requires compatible clients and a [sealed registry](group-retirement.md). Older clients cannot access the live workflow.
-- **Worker start-order protocol**. Shared orders require client protocol 17 and worker order protocol 5 at creation, heartbeat delivery, acceptance and bound claim. Incompatible workers receive no shared orders or readiness checks. The server rechecks compatibility before replaying an acceptance. Standalone orders keep their existing requirements, including order protocol 3 for passive authorizations and 4 for schedules.
+- **Client protocol**. Protocol 19 requires compatible clients and a [sealed registry](group-retirement.md). Older clients cannot access the live workflow.
+- **Worker start-order protocol**. Shared orders require client protocol 19 and worker order protocol 5 at creation, heartbeat delivery, acceptance and bound claim. Incompatible workers receive no shared orders or readiness checks. The server rechecks compatibility before replaying an acceptance. Standalone orders keep their existing requirements, including order protocol 3 for passive authorizations and 4 for schedules.
 - **Stable error codes**: `handoff_invalid`, `handoff_conflict`, `stop_write_required`, `stop_write_expired`, `authorization_required`, `authorization_revoked`, `contract_drift`.
 - **Canonical events**: `handoff.recorded`, `handoff.stop_write_confirmed`, `handoff.intent_changed`, `handoff.finish_changed`, `start_authorization.created`, `start_authorization.revoked`.
 
 ## Host execution and recovery
 
-The shared runtime retains the claim and writer checks introduced in protocol 13. Use the protocol 17 scheduled driver from the CLI, TUI or Web UI. Direct start, manual claim and ordinary resume refuse these cards.
+The shared runtime retains the claim and writer checks introduced in protocol 13. Use the protocol 19 scheduled driver from the CLI, TUI or Web UI. Direct start, manual claim and ordinary resume refuse these cards.
 
 ### First claim and attachment
 

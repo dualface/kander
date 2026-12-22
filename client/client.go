@@ -53,6 +53,14 @@ type Project struct {
 	impl *core.Project
 }
 
+func (p *Project) Rebind(ctx context.Context, key string, update api.ProjectBindingUpdate) (api.Project, error) {
+	return p.impl.Rebind(ctx, key, update)
+}
+
+func (p *Project) Rename(ctx context.Context, key string, rename api.ProjectRename) (api.Project, error) {
+	return p.impl.Rename(ctx, key, rename)
+}
+
 func (p *Project) List(ctx context.Context, state string) (api.TaskList, error) {
 	return p.impl.List(ctx, state)
 }

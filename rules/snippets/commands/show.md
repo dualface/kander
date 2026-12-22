@@ -7,12 +7,14 @@ Prints one card, or with `--document` one document of it. Every agent that edits
 ## Syntax
 
 ```text
-kander show [--document <relative-path>] <task-id>
+kander show [--brief | --section <NAME>... | --document <relative-path>] <task-id>
 ```
 
 ## Arguments
 
 - `task-id`: the card.
+- `--brief`: print the state, the revision, the claim, and the header fields, without the body.
+- `--section <NAME>`: repeated; print only the level-2 sections (`## NAME`) of the card with these names, in the given order. `--brief`, `--section`, and `--document` exclude each other.
 - `--document <relative-path>`: print a card document or a managed evidence file. The path follows the rules of `kander update --document`: relative and canonical, with no `.` or `..` segment, no backslash or colon, no segment that starts with `.` or ends with a space or a dot, and `spec.md` in lower case. Given at most once. An empty value is a path error, not a usage error.
 
 ## Examples
@@ -23,6 +25,12 @@ kander show 20261118-example-task
 
 # Print a card as JSON to read its revision
 kander show --json 20261118-example-task
+
+# Read the current revision without the body
+kander show --brief 20261118-example-task
+
+# Print two sections of a card
+kander show --section GOAL --section DISCUSSION 20261118-example-task
 
 # Print the plan document of a card
 kander show --document plan.md 20261118-example-task
@@ -46,6 +54,8 @@ Scheduled or shared cards expose `flow` with previous and next IDs, authorizatio
 - With `--document`, `kander show` prints only the document text, byte for byte, without the state and location header. The text of `spec.md` equals the `text` of `kander show --json`.
 - With `--json`: one object. Without `--document`: `task_id`, `state`, `revision` (the card revision `kander update --expect-revision` expects), `operation_id`, `text` (the body), `observed_at` (RFC 3339), and, when present, `claim` (the claim view), `move_receipt`, and `delivery`.
 - `claim.branch_snapshot` records `branch_mode`, `policy_revision`, and `scope` at the first claim. A legacy record may omit it. The card's mainline branch comes from it (`main` for `main-only`, `develop` otherwise), not from `kander config --json` (`snippets/git-integrate.md` "Integration Target").
+- `--brief` prints the state and location, `Revision: <n>`, the claim, and the header lines. With `--json`: the object of `kander show --json` without `text` and with `header` (map string to string): each header field name with its value.
+- `--section` prints only the named sections with their headings. With `--json`: `task_id`, `state`, `revision` (integer), and `sections` (array of object: `name` and `text`, both string).
 - With `--json` and `--document`: `path` (the requested relative path), `text`, `sha256` (the hex digest of `text`), and `expected_revision` (the card revision).
 
 A shared task may also carry the chain outcome. A tail exposes its cumulative review base and size. A handed-off predecessor retains its state after the tail completes.
@@ -53,5 +63,6 @@ A shared task may also carry the chain outcome. A tail exposes its cumulative re
 ## Rejections
 
 - A missing task ID, a task ID that is an option, more than one task ID, a `--document` without a value, or a repeated `--document` is a usage error; an unknown card is an error.
+- `--brief`, `--section`, and `--document` together are a usage error. A section that the card does not have fails with `section_not_found`; the message lists the existing sections and nothing is printed.
 - A path that is not canonical, or a hidden, absolute, or traversing path, is rejected by the server.
 - A missing document fails with a not-found error that names the path. A document that is not valid UTF-8 fails; nothing is printed.

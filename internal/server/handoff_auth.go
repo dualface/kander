@@ -322,7 +322,7 @@ func (p *project) createStartAuthorization(scope receiptScope, req api.NewStartA
 			return p.stageOperationReceiptStatusTx(tx, scope, "start-authorization-create", req, http.StatusCreated, created)
 		})
 		if err == nil && req.Schedule {
-			p.schedulesIdle.Store(false)
+			p.markSchedulesActive()
 			p.server.hosts.notify()
 		}
 		return result(http.StatusCreated, created, err)

@@ -187,6 +187,15 @@ func evidenceSchemaDocs() map[string]map[string]schemaMeta {
 		}
 	}
 	docs["map-legacy"] = mapLegacy
+	docs["dispose"] = map[string]schemaMeta{}
+	for _, field := range []string{
+		"finding_id", "status", "ground", "basis", "fix_commit", "verification", "mechanical",
+		"waiver", "waiver.policy", "waiver.decision", "waiver.sent_at", "waiver.timeout_at",
+	} {
+		meta := disposition[field]
+		meta.values = strings.TrimSuffix(meta.values, " | withdrawn")
+		docs["dispose"]["[]."+field] = meta
+	}
 	return docs
 }
 

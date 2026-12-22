@@ -30,7 +30,7 @@ kander hook reload [--scope worker|server|all] [--data DIR]
 - `reload`: reload running server hooks online or run an immediate validation pass for worker and offline server scopes.
 - `--scope worker|server|all`: select workstation worker hooks, local server hooks, or both (`list`, `check`, `deliveries`, `reload` default to `all`; `show`, `test`, `retry`, `replay` accept `worker` or `server`).
 - `--data DIR`: server data directory override for server-scope operations; defaults to the configured local server data directory.
-- `--event-file FILE`: read a JSON event payload (a single `Event` object or a single-event history page from `kander events list --json`) from `FILE` (or `-` to read from standard input, at most 1 MiB) for `test`; mutually exclusive with `--type` and inline event fields.
+- `--event-file FILE`: read a JSON event payload (a single `Event` object or a single-event history page from `kander event list --json`) from `FILE` (or `-` to read from standard input, at most 1 MiB) for `test`; mutually exclusive with `--type` and inline event fields.
 - `--schema`: with `test`, print the JSON input schema of `--event-file`; mutually exclusive with positional arguments and other flags.
 - `--type TYPE`: synthetic event type for `test`.
 - `--project NAME`: synthetic event project name for `test`.

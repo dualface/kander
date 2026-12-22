@@ -447,7 +447,7 @@ func TestHostForgetDryRunLeavesEmptyOverlays(t *testing.T) {
 	for _, path := range []string{current, registered} {
 		testassert.NoErr(t, os.WriteFile(path, []byte("{}\n"), 0600))
 	}
-	testassert.NoErr(t, testassert.ErrOf(RegisterProject(home, target, "golf", root, time.Now())))
+	testassert.NoErr(t, testassert.ErrOf(RegisterProject(home, target, api.ProjectID("golf"), "golf", root, time.Now())))
 	code, out, errOut := runForget(t, forgetOpts(), "forget", target, "--dry-run", "--json")
 	testassert.Eq(t, code, 0, "%d %s %s", code, out, errOut)
 	for _, path := range []string{current, registered} {

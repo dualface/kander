@@ -57,7 +57,7 @@ func inspectHostRetirement(home, cwd string) (hostRetirement, error) {
 		if !api.ValidProjectName(p.Project) || !filepath.IsAbs(p.Root) {
 			return report, errors.New(config.Text("retirement.home"))
 		}
-		id := api.ProjectID(p.Project)
+		id := p.EffectiveProjectID()
 		ns := projectNamespace(p.ServerURL, id)
 		if stat, err := os.Stat(p.Root); err != nil || !stat.IsDir() {
 			return report, fmt.Errorf("%s: %w", id, errors.Join(err, errors.New(config.Text("retirement.home"))))

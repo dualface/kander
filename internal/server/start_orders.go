@@ -297,11 +297,10 @@ func (p *project) createOrder(scope receiptScope, req api.NewStartOrder, request
 		if !host.Accepting || host.OrderProtocol < requiredOrderProtocol {
 			return outcome{err: apiError(api.CodeHostUnsupported, "host "+host.Name+" does not take start orders")}
 		}
-		index := slices.IndexFunc(host.Projects, func(hp api.HostProject) bool { return hp.Project == p.info.Name })
-		if index < 0 {
+		reported, ok := findHostProject(host.Projects, p.info.ID)
+		if !ok {
 			return outcome{err: apiError(api.CodeHostProjectMissing, "host "+host.Name+" did not report project "+p.info.Name)}
 		}
-		reported := host.Projects[index]
 		if resolved.Agent != "" && !slices.Contains(reported.Agents, resolved.Agent) {
 			return outcome{err: apiError(api.CodeHostAgentUnavailable, "host "+host.Name+" did not report agent "+resolved.Agent)}
 		}
@@ -591,15 +590,22 @@ func (p *project) orderDecorator(changes orderChanges, collector *outboxCollecto
 }
 
 func (p *project) sweepOrders() error {
+	shouldRefresh, err := p.sweepOpenOrders()
+	if shouldRefresh {
+		p.refreshSchedules()
+	}
+	return err
+}
+
+func (p *project) sweepOpenOrders() (bool, error) {
 	if err := p.lockBoard(); err != nil {
-		return err
+		return false, err
 	}
 	defer p.unlockBoard()
 	open, err := p.openOrdersLocked()
 	if err != nil {
-		return err
+		return false, err
 	}
-	defer p.refreshSchedulesLocked()
 	now := p.server.now()
 	var changes orderChanges
 	for _, id := range slices.Sorted(maps.Keys(open)) {
@@ -625,7 +631,7 @@ func (p *project) sweepOrders() error {
 				return nil
 			})
 			if err != nil {
-				return err
+				return true, err
 			}
 			if blocked != "" && stepOrder(&o, cancelOrderEvent(), 0) {
 				o.UpdatedAt = now
@@ -646,9 +652,9 @@ func (p *project) sweepOrders() error {
 		changes = append(changes, orderChange{prevState: prevState, order: o})
 	}
 	if len(changes) == 0 {
-		return nil
+		return true, nil
 	}
-	return p.commitOrders(changes, serverEventOrigin, "server", func(tx *board.Tx) error {
+	return true, p.commitOrders(changes, serverEventOrigin, "server", func(tx *board.Tx) error {
 		return p.recoverHandoffIntentsForOrdersTx(tx, changes, serverEventOrigin, "server", now)
 	})
 }

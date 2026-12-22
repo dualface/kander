@@ -54,6 +54,6 @@
   "hook.replay_scope_ambiguous_server_unknown": "サーバーに同名の Hook {{.V0}} が存在するか確認できません。--scope worker または --scope server を明示してください。",
   "hook.invalid_event_id": "無効な --event-id {{.V0}}: <epoch>:<正の連番> 形式で指定してください。",
   "hook.test_project_root_missing": "サーバー {{.V1}} 上のプロジェクト {{.V0}} に対する登録済みルートが host.json に見つかりません（exec.cwd \"project\" に必要です）。",
-  "hook.test_project_root_ambiguous": "プロジェクト {{.V0}} は host.json で複数のサーバー登録に一致します。match.servers を絞るか、バインド済みプロジェクトで実行してください。",
+  "hook.test_project_root_ambiguous": "プロジェクト {{.V0}} は host.json の複数の登録に一致します。プロジェクト ID を指定するか、match.servers を絞るか、バインド済みプロジェクトで実行してください。",
   "hook.test_kv_entry": "  {{.V0}} {{.V1}}={{.V2}}"
 }

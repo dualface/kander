@@ -56,7 +56,6 @@ func NewServerCommand(runForeground func(context.Context, server.Options, string
 		server.NewImportCommand(),
 		server.NewExportCommand(),
 		server.NewMaintainCommand(),
-		server.NewProjectsCommand(),
 		server.NewRetirementCommand(),
 		server.NewGCCommand(),
 	)

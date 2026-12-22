@@ -21,7 +21,9 @@ var argumentPattern = regexp.MustCompile(`\.V([0-9]+)`)
 
 var testCatalogFiles = []string{
 	"locales/tiers/%s.json",
+	"locales/compact/%s.json",
 	"locales/assessment/%s.json",
+	"locales/project/%s.json",
 	"locales/rebind/%s.json",
 	"locales/git-transport/%s.json",
 	"locales/launchdiagnostics/%s.json",
@@ -332,13 +334,13 @@ func TestCatalogCallSites(t *testing.T) {
 func TestCatalogsOnlyRecommendSupportedTaskCommands(t *testing.T) {
 	for _, lang := range []string{"en", "zh-CN", "ja"} {
 		messages := readCatalog(t, lang)
-		for _, retired := range []string{"config.orchestrator_agent", "config.orchestrator_model", "review.schema.extend-plan.add_members", "review.schema.disposition.authorization", "deliver.task_group_member"} {
+		for _, retired := range []string{"config.orchestrator_agent", "config.orchestrator_model", "review.schema.extend-plan.add_members", "review.schema.disposition.authorization", "deliver.task_group_member", "remote.rebind_yes_requires_rebind", "remote.rebind_server_old"} {
 			if _, found := messages[retired]; found {
 				t.Errorf("%s retains %s", lang, retired)
 			}
 		}
 		for key, message := range messages {
-			for _, fragment := range []string{"kander coordinator", "kander dispatch", "kander orchestrate", "kander group ", "--kind sync", "--kind wrap-up", "--kind fix", "snippets/execute-group-member.md", "add_members"} {
+			for _, fragment := range []string{"kander coordinator", "kander dispatch", "kander orchestrate", "kander group ", "--kind sync", "--kind wrap-up", "--kind fix", "snippets/execute-group-member.md", "add_members", "kander policy", "kander events", "kander server projects", "--rebind"} {
 				if strings.Contains(message, fragment) {
 					t.Errorf("%s %s still recommends %q", lang, key, fragment)
 				}

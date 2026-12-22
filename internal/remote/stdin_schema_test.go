@@ -133,7 +133,7 @@ func TestServerInteractiveSuppressedWhenStdinConsumed(t *testing.T) {
 
 func TestPolicyInitJSONReportsInteractiveRequired(t *testing.T) {
 	isolatePolicyCommands(t)
-	code, stdout, errOut := runCommand(NewPolicyCommand, "init", "--json")
+	code, stdout, errOut := runCommand(newPolicyCommand, "init", "--json")
 	testassert.Eq(t, code, 2)
 	testassert.Eq(t, stdout, "")
 	var envelope struct {

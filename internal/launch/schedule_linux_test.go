@@ -92,7 +92,7 @@ func newScheduledFixture(t *testing.T, intercept func(string, http.Handler, http
 		testassert.NoErr(t, os.MkdirAll(filepath.Dir(path), 0700))
 		testassert.NoErr(t, os.WriteFile(path, data, 0600))
 	}
-	_, err = remote.RegisterProject(s.Home, s.ServerURL, s.Info.Name, f.cwd, time.Now())
+	_, err = remote.RegisterProject(s.Home, s.ServerURL, api.ProjectID(s.Info.Name), s.Info.Name, f.cwd, time.Now())
 	testassert.NoErr(t, err)
 	host, err := remote.HostName(s.Home)
 	testassert.NoErr(t, err)

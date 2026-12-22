@@ -1,6 +1,6 @@
 import KanderFormal.RegistryTypes
 import KanderFormal.Proofs.ProjectBinding
-import KanderFormal.Proofs.ProjectBindingRecovery
+import KanderFormal.Proofs.ProjectBindingJournal
 
 namespace KanderFormal.Registry
 
@@ -14,30 +14,34 @@ def projectBindingEvents : List Event :=
     ⟨"registerNew", [t, t, t, t, t, t, t, x, x, x, x]⟩,
     ⟨"registerNew", [t, t, t, t, t, t, x, x, x, x, x]⟩,
     ⟨"registerNew", [t, t, t, t, x, t, x, t, x, x, x]⟩,
-    ⟨"registerExisting", [x, e 1, e 0, e 0, x, x, x]⟩,
-    ⟨"registerExisting", [x, e 2, e 0, e 0, x, x, x]⟩,
-    ⟨"registerExisting", [x, e 0, e 1, e 0, x, x, x]⟩,
-    ⟨"registerExisting", [x, e 0, e 2, e 0, x, x, x]⟩,
-    ⟨"registerExisting", [t, e 0, e 1, e 0, x, x, x]⟩,
-    ⟨"registerExisting", [x, e 0, e 1, e 1, x, x, x]⟩,
-    ⟨"registerExisting", [t, e 0, e 1, e 1, x, x, x]⟩,
-    ⟨"registerExisting", [x, e 0, e 1, e 2, x, x, x]⟩,
-    ⟨"registerExisting", [x, e 0, e 1, e 0, t, x, x]⟩,
-    ⟨"registerExisting", [t, e 0, e 1, e 0, x, t, x]⟩,
-    ⟨"registerExisting", [t, e 0, e 1, e 0, x, x, t]⟩,
+    ⟨"registerExisting", [x, e 1, e 0, e 0, x, x, x, x]⟩,
+    ⟨"registerExisting", [x, e 2, e 0, e 0, x, x, x, x]⟩,
+    ⟨"registerExisting", [x, e 0, e 1, e 0, x, x, x, x]⟩,
+    ⟨"registerExisting", [x, e 0, e 2, e 0, x, x, x, x]⟩,
+    ⟨"registerExisting", [t, e 0, e 1, e 0, x, x, x, x]⟩,
+    ⟨"registerExisting", [x, e 0, e 1, e 1, x, x, x, x]⟩,
+    ⟨"registerExisting", [t, e 0, e 1, e 1, x, x, x, x]⟩,
+    ⟨"registerExisting", [x, e 0, e 1, e 2, x, x, x, x]⟩,
+    ⟨"registerExisting", [x, e 0, e 1, e 0, t, x, x, x]⟩,
+    ⟨"registerExisting", [t, e 0, e 1, e 0, x, t, x, x]⟩,
+    ⟨"registerExisting", [t, e 0, e 1, e 0, x, x, t, x]⟩,
+    ⟨"registerExisting", [t, e 0, e 1, e 0, x, x, x, t]⟩,
+    ⟨"registerExisting", [x, e 0, e 1, e 0, x, x, x, t]⟩,
     ⟨"commitFirstBind", [x]⟩,
     ⟨"commitFirstBind", [t]⟩,
     ⟨"rollbackFirstBind", []⟩,
-    ⟨"rebindCheck", [t, t, t, x, e 0, x, x, x, t]⟩,
-    ⟨"rebindCheck", [t, t, t, t, e 1, t, t, t, x]⟩,
-    ⟨"rebindCheck", [t, t, x, x, e 0, x, x, x, t]⟩,
-    ⟨"rebindCheck", [t, t, t, x, e 1, x, x, x, t]⟩,
-    ⟨"rebindCheck", [t, t, t, x, e 0, x, x, x, x]⟩,
+    ⟨"rebindCheck", [t, t, t, x, e 0, x, x, x, x, t]⟩,
+    ⟨"rebindCheck", [t, t, t, t, e 1, t, t, t, t, x]⟩,
+    ⟨"rebindCheck", [t, t, x, x, e 0, x, x, x, x, t]⟩,
+    ⟨"rebindCheck", [t, t, t, x, e 1, x, x, x, x, t]⟩,
+    ⟨"rebindCheck", [t, t, t, x, e 0, x, x, x, x, x]⟩,
+    ⟨"rebindCheck", [t, t, t, x, e 0, x, x, x, t, t]⟩,
     ⟨"rebindNoop", [t, t, t]⟩,
-    ⟨"rebindBegin", [e 1, t, t, t, e 0, x, x, x, t]⟩,
-    ⟨"rebindBegin", [e 2, t, t, t, e 0, x, x, x, t]⟩,
-    ⟨"rebindBegin", [e 2, t, t, t, e 0, x, x, x, x]⟩,
-    ⟨"rebindBegin", [e 2, t, t, t, e 1, x, x, x, t]⟩,
+    ⟨"rebindBegin", [e 1, t, t, t, e 0, x, x, x, x, t]⟩,
+    ⟨"rebindBegin", [e 2, t, t, t, e 0, x, x, x, x, t]⟩,
+    ⟨"rebindBegin", [e 2, t, t, t, e 0, x, x, x, x, x]⟩,
+    ⟨"rebindBegin", [e 2, t, t, t, e 1, x, x, x, x, t]⟩,
+    ⟨"rebindBegin", [e 2, t, t, t, e 0, x, x, x, t, t]⟩,
     ⟨"rebindCommit", []⟩,
     ⟨"rebindFinish", []⟩,
     ⟨"rebindVoid", []⟩,
@@ -58,7 +62,8 @@ def projectBindingEntries : List Entry := [
       natDomain := []
       events := projectBindingEvents
     }
-    theorems := Proofs.ProjectBinding.audited ++ Proofs.ProjectBindingRecovery.audited }
+    theorems := Proofs.ProjectBinding.audited ++ Proofs.ProjectBindingRecovery.audited ++
+      Proofs.ProjectBindingJournal.audited }
 ]
 
 end KanderFormal.Registry

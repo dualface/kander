@@ -134,12 +134,12 @@ func TestProjectGateStandsBehindArgumentsAndBeforeTheWork(t *testing.T) {
 			allSchemaLeaves = append(allSchemaLeaves, leaf)
 		}
 	}
-	if len(allSchemaLeaves) != 15 {
+	if len(allSchemaLeaves) != 16 {
 		paths := make([]string, 0, len(allSchemaLeaves))
 		for _, leaf := range allSchemaLeaves {
 			paths = append(paths, leaf.path)
 		}
-		t.Fatalf("expected 15 commands with --schema, got %d: %v", len(allSchemaLeaves), paths)
+		t.Fatalf("expected 16 commands with --schema, got %d: %v", len(allSchemaLeaves), paths)
 	}
 	for _, leaf := range allSchemaLeaves {
 		cmdArgs := append(strings.Fields(leaf.path), "--schema", "--json")

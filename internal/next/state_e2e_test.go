@@ -24,6 +24,7 @@ import (
 	"github.com/dualface/kander/v2/internal/server"
 	"github.com/dualface/kander/v2/internal/testassert"
 	"github.com/dualface/kander/v2/internal/testkit"
+	"github.com/dualface/kander/v2/rules"
 )
 
 type stubProjectService struct {
@@ -359,6 +360,9 @@ func TestUnregisteredRepoGitContainmentReadOnly(t *testing.T) {
 func TestNextSendsZeroServerWritesEndToEnd(t *testing.T) {
 	t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))
 	t.Setenv(remote.EnvClientHome, filepath.Join(t.TempDir(), "client-home"))
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 
 	srv, err := server.Open(server.Options{DataDir: t.TempDir(), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	testassert.NoErr(t, err)
@@ -456,6 +460,15 @@ func TestNextSendsZeroServerWritesEndToEnd(t *testing.T) {
 	code, stdout, stderr := commandtest.Capture(func() int {
 		return commandtest.Run(NewCommand(), "--json", grant.Task.TaskID)
 	})
+	readCode, readJSON, readStderr := commandtest.Capture(func() int {
+		return commandtest.Run(NewCommand(), "--json", "--read", grant.Task.TaskID)
+	})
+	plainCode, plainText, _ := commandtest.Capture(func() int {
+		return commandtest.Run(NewCommand(), grant.Task.TaskID)
+	})
+	readTextCode, readText, _ := commandtest.Capture(func() int {
+		return commandtest.Run(NewCommand(), "--read", grant.Task.TaskID)
+	})
 
 	mu.Lock()
 	recordWrites = false
@@ -473,8 +486,17 @@ func TestNextSendsZeroServerWritesEndToEnd(t *testing.T) {
 	testassert.NoErr(t, json.Unmarshal([]byte(stdout), &got), "stdout=%q", stdout)
 	testassert.Eq(t, got.TaskID, grant.Task.TaskID, "task_id")
 	testassert.Eq(t, got.Phase, "implement", "working phase without plan")
-	testassert.Contains(t, strings.Join(got.Commands, "\n"), "kander review plan", "recommends review plan")
+	testassert.Contains(t, strings.Join(got.Commands, "\n"), "kander review open", "recommends review open")
 	testassert.Contains(t, strings.Join(got.Commands, "\n"), "kander review skip", "recommends review skip")
+
+	testassert.Eq(t, readCode+plainCode+readTextCode, 0, "kander next --read exit codes; stderr=%s", readStderr)
+	section, _, err := rules.Section("", got.Read.File, got.Read.Section)
+	testassert.NoErr(t, err)
+	testassert.NotContains(t, stdout, "read_text", "without --read")
+	var withRead Result
+	testassert.NoErr(t, json.Unmarshal([]byte(readJSON), &withRead), "stdout=%q", readJSON)
+	testassert.Eq(t, withRead.ReadText, section, "read_text")
+	testassert.Eq(t, readText, plainText+"\n"+section, "text output with --read")
 
 	afterShow, err := proj.Show(t.Context(), grant.Task.TaskID)
 	testassert.NoErr(t, err)

@@ -508,7 +508,7 @@ func TestHandoverDrainsBackgroundWorkUnderLock(t *testing.T) {
 			defer client.SetDefaultTransport(nil)
 			project := r.project("host-a")
 			cred := remote.Credential{ServerURL: r.http.URL, ClientID: "host-a", ProjectID: project.ID()}
-			testassert.NoErr(t, testassert.ErrOf(remote.RegisterProject(r.home, r.http.URL, "demo", t.TempDir(), r.now())))
+			testassert.NoErr(t, testassert.ErrOf(remote.RegisterProject(r.home, r.http.URL, api.ProjectID("demo"), "demo", t.TempDir(), r.now())))
 			lock := &workerLock{home: r.home}
 			testassert.NoErr(t, lock.acquire(ctx))
 			defer lock.release()
@@ -660,7 +660,7 @@ func TestHandoverWaitsForDetachedStart(t *testing.T) {
 			}
 			overlay := fmt.Sprintf(`{"server":{"url":%q},"project":{"name":"app"}}`, h.http.URL)
 			testassert.NoErr(t, os.WriteFile(filepath.Join(root, config.OverlayFilename), []byte(overlay), 0o600))
-			testassert.NoErr(t, testassert.ErrOf(remote.RegisterProject(h.home, h.http.URL, "app", root, h.now())))
+			testassert.NoErr(t, testassert.ErrOf(remote.RegisterProject(h.home, h.http.URL, api.ProjectID("app"), "app", root, h.now())))
 			marker := filepath.Join(t.TempDir(), "child")
 			t.Setenv(probeModeEnv, "pending-start")
 			t.Setenv(probePIDFileEnv, marker)

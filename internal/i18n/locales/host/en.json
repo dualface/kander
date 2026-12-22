@@ -65,6 +65,7 @@
   "host.forget_risk": "This command cannot distinguish a temporarily stopped server from a retired server. Removing credentials fences local agent writes when the server returns; explicit takeover or recovery from a retained worktree may be needed.",
   "host.forget_category": "{{.V0}}: {{.V1}} candidate(s), {{.V2}} removed",
   "host.forget_credentials": "Execution credentials",
+  "host.forget_host_renames": "host rename records",
   "host.forget_host_scans": "Host scan entries",
   "host.forget_sessions": "Legacy session records",
   "host.forget_policy_cache": "Policy caches",
@@ -83,5 +84,8 @@
   "host.forget_next": "  Next step: {{.V0}}",
   "host.forget_question": "Remove these local records? [y/N] ",
   "host.forget_cancelled": "Cancelled; nothing was removed.",
-  "host.forget_removal_options": "Only one credential removal options value is allowed."
+  "host.forget_removal_options": "Only one credential removal options value is allowed.",
+  "host.registration_mismatch": "the registration of project {{.V0}} ({{.V1}}) does not match {{.V2}}: {{.V3}}. Correct the binding in {{.V4}} with kander init; until then this host does not report the project",
+  "host.registration_unchecked": "the registration of project {{.V0}} could not be checked against {{.V1}}: {{.V2}}",
+  "host.registrations_skipped": "skipped checking the names and repository bindings of the projects registered on {{.V0}}"
 }

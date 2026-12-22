@@ -2,6 +2,7 @@ package review
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -29,6 +30,8 @@ type skipResult struct {
 	PlanID  string              `json:"plan_id"`
 	BatchID string              `json:"batch_id"`
 	Closure board.ReviewClosure `json:"closure"`
+
+	CardRevision uint64 `json:"card_revision,omitzero"`
 }
 
 func newSkipCommand() *cobra.Command {
@@ -148,10 +151,6 @@ func executeReviewSkip(ctx context.Context, session *remote.Session, cfg *config
 			return skipResult{}, err
 		}
 	}
-	reportLang := strings.TrimSpace(board.MetadataFrom(task.Text, board.FieldLanguage))
-	if reportLang == "" {
-		reportLang = strings.TrimSpace(cfg.AgentLanguage)
-	}
 	naReason := "N/A: " + reason
 	plan := board.ReviewPlan{
 		Schema:         1,
@@ -160,7 +159,7 @@ func executeReviewSkip(ctx context.Context, session *remote.Session, cfg *config
 		Author:         author,
 		Basis:          "no review role applies: " + reason,
 		CWD:            cwd,
-		ReportLanguage: reportLang,
+		ReportLanguage: planReportLanguage(task, cfg),
 		TaskIDs:        []string{taskID},
 		Batches: []board.ReviewPlanBatch{{
 			BatchID:              batchID,
@@ -194,7 +193,11 @@ func executeReviewSkip(ctx context.Context, session *remote.Session, cfg *config
 	if err != nil {
 		return skipResult{}, err
 	}
-	return skipResult{PlanID: planID, BatchID: batchID, Closure: closure}, nil
+	return skipResult{PlanID: planID, BatchID: batchID, Closure: closure, CardRevision: cardRevision(ctx, session, []string{taskID})}, nil
+}
+
+func planReportLanguage(task api.Task, cfg *config.Config) string {
+	return cmp.Or(strings.TrimSpace(board.MetadataFrom(task.Text, board.FieldLanguage)), strings.TrimSpace(cfg.AgentLanguage))
 }
 
 func recordedSkipBaseline(session *remote.Session, task api.Task) string {

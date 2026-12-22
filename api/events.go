@@ -8,6 +8,7 @@ import (
 const (
 	EventTypeProjectRegistered    = "project.registered"
 	EventTypeProjectRebound       = "project.rebound"
+	EventTypeProjectRenamed       = "project.renamed"
 	EventTypeProjectPolicyUpdated = "project.policy_updated"
 	EventTypeProjectImported      = "project.imported"
 
@@ -59,6 +60,7 @@ const (
 var canonicalEventTypes = map[string]struct{}{
 	EventTypeProjectRegistered:         {},
 	EventTypeProjectRebound:            {},
+	EventTypeProjectRenamed:            {},
 	EventTypeProjectPolicyUpdated:      {},
 	EventTypeProjectImported:           {},
 	EventTypeTaskCreated:               {},
@@ -155,7 +157,10 @@ func MatchEventType(eventType string, filters []string) bool {
 	return false
 }
 
+const EventProjectNamePrefix = "name:"
+
 type EventHistoryPage struct {
+	ProjectID     string  `json:"project_id,omitempty"`
 	Epoch         string  `json:"epoch"`
 	PrunedThrough uint64  `json:"pruned_through_seq"`
 	HeadSeq       uint64  `json:"head_seq"`

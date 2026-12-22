@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -22,6 +23,7 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/hooks"
 	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/server"
@@ -418,19 +420,20 @@ func TestCheckRegistration(t *testing.T) {
 	overlay := `{"server":{"url":"` + h.URL + `"},"project":{"name":"app"}}`
 	testkit.WriteFile(t, filepath.Join(repo, config.OverlayFilename), overlay)
 	reg := remote.ProjectRegistration{ServerURL: h.URL, Project: "app", Root: repo, RegisteredAt: time.Now()}
-	testassert.NoErr(t, checkRegistration(t.Context(), c, reg), "a valid registration")
+	home := t.TempDir()
+	testassert.NoErr(t, remote.CheckRegistration(t.Context(), c, reg, home), "a valid registration")
 	for name, change := range map[string]func(remote.ProjectRegistration) remote.ProjectRegistration{
 		"missing directory": func(r remote.ProjectRegistration) remote.ProjectRegistration { r.Root += "-gone"; return r },
 		"other project":     func(r remote.ProjectRegistration) remote.ProjectRegistration { r.Project = "other"; return r },
 		"not a checkout":    func(r remote.ProjectRegistration) remote.ProjectRegistration { r.Root = t.TempDir(); return r },
 	} {
-		testassert.Err(t, checkRegistration(t.Context(), c, change(reg)), "%s passed the check", name)
+		testassert.Err(t, remote.CheckRegistration(t.Context(), c, change(reg), home), "%s passed the check", name)
 	}
 	if out, err := exec.Command("git", "-C", repo, "remote", "set-url", "origin", "https://example.invalid/fork.git").CombinedOutput(); err != nil {
 		t.Fatalf("git: %v\n%s", err, out)
 	}
-	var mismatch errRegistration
-	if err := checkRegistration(t.Context(), c, reg); !errors.As(err, &mismatch) {
+	var mismatch remote.RegistrationError
+	if err := remote.CheckRegistration(t.Context(), c, reg, home); !errors.As(err, &mismatch) {
 		t.Fatalf("another origin: %v", err)
 	}
 }
@@ -521,7 +524,7 @@ func TestForgetServerCancelsHostHeartbeatAtRescan(t *testing.T) {
 		})
 	})
 	t.Setenv(remote.EnvClientHome, h.home)
-	testassert.NoErr(t, testassert.ErrOf(remote.RegisterProject(h.home, h.http.URL, "test", t.TempDir(), h.now())))
+	testassert.NoErr(t, testassert.ErrOf(remote.RegisterProject(h.home, h.http.URL, api.ProjectID("test"), "test", t.TempDir(), h.now())))
 	h.loop.o.AcceptOrders = true
 	h.loop.o.Version = func() string { return "dev" }
 	h.loop.o.HeartbeatWait = time.Second
@@ -571,16 +574,16 @@ func TestHostRegistrationComparesLocalIdentity(t *testing.T) {
 	overlay := `{"server":{"url":"` + hs.URL + `"},"project":{"name":"local-host"}}`
 	testassert.NoErr(t, os.WriteFile(filepath.Join(repo, config.OverlayFilename), []byte(overlay), 0600))
 	reg := remote.ProjectRegistration{ServerURL: hs.URL, Project: "local-host", Root: repo, RegisteredAt: time.Now()}
-	testassert.NoErr(t, checkRegistrationFor(t.Context(), c, reg, home))
+	testassert.NoErr(t, remote.CheckRegistration(t.Context(), c, reg, home))
 	other := t.TempDir()
 	if out, err := exec.CommandContext(t.Context(), "git", "init", "-q", other).CombinedOutput(); err != nil {
 		t.Fatalf("init %s %v", out, err)
 	}
 	testassert.NoErr(t, os.WriteFile(filepath.Join(other, config.OverlayFilename), []byte(overlay), 0600))
 	reg.Root = other
-	testassert.Err(t, checkRegistrationFor(t.Context(), c, reg, home), "accepted another local repository")
+	testassert.Err(t, remote.CheckRegistration(t.Context(), c, reg, home), "accepted another local repository")
 	reg.Root = repo
-	testassert.Err(t, checkRegistrationFor(t.Context(), c, reg, filepath.Join(t.TempDir(), "missing-home")), "accepted another client home")
+	testassert.Err(t, remote.CheckRegistration(t.Context(), c, reg, filepath.Join(t.TempDir(), "missing-home")), "accepted another client home")
 }
 
 func TestHostRegistrationUnsafeOrigin(t *testing.T) {
@@ -626,11 +629,86 @@ func TestHostRegistrationUnsafeOrigin(t *testing.T) {
 			if origin == "multiple" {
 				git("config", "--add", "remote.origin.url", "https://example.invalid/y.git")
 			}
-			err := checkRegistrationFor(t.Context(), c, reg, home)
+			err := remote.CheckRegistration(t.Context(), c, reg, home)
 			testassert.False(t, local && err != nil, "local %s: %v", origin, err)
 			testassert.False(t, !local && err == nil, "origin binding accepted %s", origin)
 		}
 	}
+}
+
+func TestHeartbeatWarnsOnceForARenamedProject(t *testing.T) {
+	srv, err := server.Open(server.Options{DataDir: t.TempDir(), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	testassert.NoErr(t, err)
+	defer srv.Close()
+	hs := httptest.NewServer(srv.Handler())
+	defer hs.Close()
+	t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))
+	testassert.NoErr(t, testassert.ErrOf(config.Save(config.DefaultConfig())))
+	home := filepath.Join(t.TempDir(), "client")
+	id, err := remote.ClientID(home)
+	testassert.NoErr(t, err)
+	c, err := client.New(hs.URL, id)
+	testassert.NoErr(t, err)
+	const origin = "https://example.invalid/app.git"
+	info, err := c.Register(t.Context(), "golf", origin)
+	testassert.NoErr(t, err)
+	repo := testkit.InitGitRepo(t, testkit.WithDir(filepath.Join(t.TempDir(), "app")))
+	testkit.RunGit(t, repo, "remote", "add", "origin", origin)
+	bind := func(name string) {
+		testkit.WriteFile(t, filepath.Join(repo, config.OverlayFilename), `{"server":{"url":"`+hs.URL+`"},"project":{"name":"`+name+`","id":"`+info.ID+`"}}`)
+		testassert.NoErr(t, testassert.ErrOf(remote.RegisterProject(home, hs.URL, info.ID, name, repo, time.Now())))
+	}
+	bind("golf")
+	var logs bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&logs, nil))
+	agent := &hostAgent{o: Options{Home: home, Logger: log, Version: func() string { return "test" }, HeartbeatWait: 0}, env: &environment{state: environmentState{source: envSourceInherited}}, workerID: "w-test", log: log}
+	reported := func() []api.HostProject {
+		t.Helper()
+		result, _, err := agent.beat(t.Context(), hs.URL)
+		testassert.NoErr(t, err)
+		return result.Host.Projects
+	}
+	testassert.Len(t, reported(), 1)
+	testassert.NoErr(t, testassert.ErrOf(c.Project(info.ID).Rename(t.Context(), client.NewKey(), api.ProjectRename{ExpectedName: "golf", NewName: "tennis"})))
+	for range 3 {
+		testassert.Len(t, reported(), 0)
+	}
+	testassert.Eq(t, strings.Count(logs.String(), "level=WARN"), 1, "%s", logs.String())
+	for _, part := range []string{"project_id=" + info.ID, "project=golf", "tennis"} {
+		testassert.Contains(t, logs.String(), part)
+	}
+	bind("tennis")
+	projects := reported()
+	testassert.Len(t, projects, 1)
+	testassert.Eq(t, projects[0].ProjectID, info.ID)
+	testassert.Eq(t, projects[0].Project, "tennis")
+	record, err := remote.ReadHostRecord(home)
+	testassert.NoErr(t, err)
+	reg, ok := registrationFor(record, c, info.ID)
+	testassert.True(t, ok && reg.Project == "tennis", "%+v", reg)
+	testkit.RunGit(t, repo, "remote", "set-url", "origin", "https://example.invalid/fork.git")
+	testassert.Len(t, reported(), 0)
+	testassert.Eq(t, strings.Count(logs.String(), "level=WARN"), 2, "%s", logs.String())
+}
+
+func TestHookProjectRootFollowsTheProjectID(t *testing.T) {
+	const url, renamed = "http://127.0.0.1:7979", "p-00000000000000aa"
+	key := hooks.NormalizeServerKey(url)
+	projects := []remote.ProjectRegistration{
+		{ServerURL: url, ProjectID: "p-00000000000000bb", Project: "golf", Root: "/w/new"},
+		{ServerURL: url, ProjectID: renamed, Project: "tennis", Root: "/w/old"},
+	}
+	agent := &hookAgent{servers: map[string]hookServerEntry{key: {projects: projects}}}
+	testassert.Eq(t, agent.resolveProjectRoot(key, renamed, "golf"), "/w/old")
+	testassert.Eq(t, agent.resolveProjectRoot(key, "", "golf"), "/w/new")
+	testassert.Eq(t, agent.resolveProjectRoot(key, "p-00000000000000cc", "golf"), "")
+	changed := slices.Clone(projects)
+	changed[0].ProjectID = "p-00000000000000cc"
+	testassert.NotEq(t, hookProjectsSignature(projects), hookProjectsSignature(changed))
+	changed[1].Project = "golf"
+	agent.servers[key] = hookServerEntry{projects: changed}
+	testassert.Eq(t, agent.resolveProjectRoot(key, "", "golf"), "")
+	testassert.Eq(t, agent.resolveProjectRoot(key, renamed, "golf"), "/w/old")
 }
 
 func TestWorkerStopsLateAgentFactsWithoutRepeatingUncertainEffect(t *testing.T) {

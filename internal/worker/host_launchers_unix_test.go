@@ -90,7 +90,7 @@ func TestHostBeatDiscoversLiveBackgroundLaunchers(t *testing.T) {
 		testassert.NoErr(t, err, "git %v: %s", args, out)
 	}
 	testkit.WriteFile(t, filepath.Join(repo, config.OverlayFilename), `{"server":{"url":"`+hs.URL+`"},"project":{"name":"app"}}`)
-	testassert.NoErr(t, testassert.ErrOf(remote.RegisterProject(home, hs.URL, "app", repo, time.Now())))
+	testassert.NoErr(t, testassert.ErrOf(remote.RegisterProject(home, hs.URL, api.ProjectID("app"), "app", repo, time.Now())))
 
 	gitBin, err := exec.LookPath("git")
 	testassert.NoErr(t, err)

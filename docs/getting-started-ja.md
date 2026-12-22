@@ -146,7 +146,7 @@ kander init --project todo-demo
 1. `kander server` に `todo-demo` を登録し、リポジトリの `origin` URL を紐付けます。v2 はボードをサーバーの各プロジェクト用 `project.sqlite` データベースで一元管理するため、手元のプロジェクトには `kanban/` ディレクトリを作りません。
 2. プロジェクトのルートの `.kander-config.json` に紐付けに必要な設定だけを書き込みます。
 3. `AGENTS.md` に `---/.agents/kander/KANDER-AGENTS.md` への参照を追加します。`CLAUDE.md` があれば、そちらも対応する形式で処理します。
-4. `kander policy init` でプロジェクトポリシーを設定するよう案内します。ブランチの運用方式、大小のカードごとのレビュー段階、エージェントの会話言語を決めます。練習用には `main-only`、本番では `main-develop` がよく使われます。ここでは `main-only` を選び、タスクブランチを直接 `main` にマージします。
+4. `kander project policy init` でプロジェクトポリシーを設定するよう案内します。ブランチの運用方式、大小のカードごとのレビュー段階、エージェントの会話言語を決めます。練習用には `main-only`、本番では `main-develop` がよく使われます。ここでは `main-only` を選び、タスクブランチを直接 `main` にマージします。
 
 **コミットを忘れずに。** `kander init` は Git への書き込みを行いません。生成されたルール参照は手動でコミットします。`kander init` が表示する変更ファイルに `CLAUDE.md` があれば、それも `git add` に含めます。
 
@@ -340,7 +340,7 @@ A newly created card stays in backlog until authorized. Creation alone cannot st
 | `c` | カードを使わずに相談できる独立したチャットを開く |
 | `r` | ボードを手動で更新 |
 
-プロジェクトのディレクトリで `kander list working` を実行すると作業中、`kander list review` でレビュー中のカードを確認できます。全件を取得するには `kander list --json` を使います。ブラウザーでボードを見たいときは `kander web` でローカル Web UI も起動できます。スクリプト連携や自動化では、入力を受け取るサブコマンドの `--schema` 自己記述や `-` による標準入力読み込みに加え、`kander events list/tail`、`kander hook`（Webhook / Exec イベントフック）、`kander server export` を活用できます。`state` でグループ化すると列ごとの内訳がわかります。`result` が `completed` のカードを数えると累計完了数がわかります。
+プロジェクトのディレクトリで `kander list working` を実行すると作業中、`kander list review` でレビュー中のカードを確認できます。全件を取得するには `kander list --json` を使います。ブラウザーでボードを見たいときは `kander web` でローカル Web UI も起動できます。スクリプト連携や自動化では、入力を受け取るサブコマンドの `--schema` 自己記述や `-` による標準入力読み込みに加え、`kander event list/tail`、`kander hook`（Webhook / Exec イベントフック）、`kander server export` を活用できます。`state` でグループ化すると列ごとの内訳がわかります。`result` が `completed` のカードを数えると累計完了数がわかります。
 
 2026 年 12 月 14 日の QuickTUI ボードでは 2,990 枚のうち 2,877 枚が完了、76 枚がアーカイブ済み、12 枚がごみ箱にありました。追跡が必要な残り **25 枚**のうち、9 枚が作業中、2 枚がレビュー中です。直近 1 週間の完了数を調べるには、完了カードを `finished_at` で絞り込みます。12 月 8 日から 14 日午前までに **161 枚**が完了しました。[9 プロジェクトの集計を見る](production-stats-ja.md)
 

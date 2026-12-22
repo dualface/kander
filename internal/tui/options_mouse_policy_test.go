@@ -662,7 +662,7 @@ func TestOptionsWithoutAPolicyPointAtPolicyInit(t *testing.T) {
 	readsPolicy(app, config.PolicySnapshot{})
 	panel.session.AttachPolicy(config.PolicySnapshot{})
 	pumpPanel(panel, panel.dispatch(sectionWorkflow))
-	testassert.Contains(t, appView(app), "kander policy init", "the workflow page of a project without a policy does not point at kander policy init")
+	testassert.Contains(t, appView(app), "kander project policy init", "the workflow page of a project without a policy does not point at kander project policy init")
 	setFieldValue(t, panel, gitBranchModeFocusKey, "main-only")
 	driveKeys(panel, "enter")
 	testassert.Nil(t, app.policy.writeFor, "an edit without a policy was sent to the server")

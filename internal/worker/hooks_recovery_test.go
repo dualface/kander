@@ -59,10 +59,10 @@ func TestWorkerHooksIsolatedRecoveryPersistsAcrossWorkerRestart(t *testing.T) {
 	projAPath.Store("/api/v1/projects/" + projA.ID + "/events")
 
 	home := t.TempDir()
-	if _, err := remote.RegisterProject(home, srv.URL, "rec-a", t.TempDir(), time.Now()); err != nil {
+	if _, err := remote.RegisterProject(home, srv.URL, api.ProjectID("rec-a"), "rec-a", t.TempDir(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := remote.RegisterProject(home, srv.URL, "rec-b", t.TempDir(), time.Now()); err != nil {
+	if _, err := remote.RegisterProject(home, srv.URL, api.ProjectID("rec-b"), "rec-b", t.TempDir(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -302,10 +302,10 @@ func TestWorkerHooksSameRoundBackfillAndHealthyEventBothDelivered(t *testing.T) 
 	projBPath.Store("/api/v1/projects/" + projB.ID + "/events")
 
 	home := t.TempDir()
-	if _, err := remote.RegisterProject(home, srv.URL, "sr-a", t.TempDir(), time.Now()); err != nil {
+	if _, err := remote.RegisterProject(home, srv.URL, api.ProjectID("sr-a"), "sr-a", t.TempDir(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := remote.RegisterProject(home, srv.URL, "sr-b", t.TempDir(), time.Now()); err != nil {
+	if _, err := remote.RegisterProject(home, srv.URL, api.ProjectID("sr-b"), "sr-b", t.TempDir(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -527,10 +527,10 @@ func TestWorkerHooksStaleRecoveryCursorFallsBackToSharedCursorBeforeHeadReset(t 
 	headCursor.Store(finalHeadPage.Cursor)
 
 	home := t.TempDir()
-	if _, err := remote.RegisterProject(home, srv.URL, "stale-a", t.TempDir(), time.Now()); err != nil {
+	if _, err := remote.RegisterProject(home, srv.URL, api.ProjectID("stale-a"), "stale-a", t.TempDir(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := remote.RegisterProject(home, srv.URL, "stale-b", t.TempDir(), time.Now()); err != nil {
+	if _, err := remote.RegisterProject(home, srv.URL, api.ProjectID("stale-b"), "stale-b", t.TempDir(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -634,10 +634,10 @@ func TestWorkerHooksBackfillRespectsNewHookActivationFloor(t *testing.T) {
 	projAPath.Store("/api/v1/projects/" + projA.ID + "/events")
 
 	home := t.TempDir()
-	if _, err := remote.RegisterProject(home, srv.URL, "fl-a", t.TempDir(), time.Now()); err != nil {
+	if _, err := remote.RegisterProject(home, srv.URL, api.ProjectID("fl-a"), "fl-a", t.TempDir(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := remote.RegisterProject(home, srv.URL, "fl-b", t.TempDir(), time.Now()); err != nil {
+	if _, err := remote.RegisterProject(home, srv.URL, api.ProjectID("fl-b"), "fl-b", t.TempDir(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 

@@ -197,15 +197,9 @@ func (s *Session) ForgetReleasedCredential(card api.Task) error {
 }
 
 func OpenRegistered(ctx context.Context, home string, reg ProjectRegistration) (*Session, *config.Config, error) {
-	if info, err := os.Stat(reg.Root); err != nil || !info.IsDir() {
-		return nil, nil, errors.New(config.Text("host.check_missing_dir", reg.Root))
-	}
-	cfg, err := config.LoadFor(reg.Root)
+	cfg, err := registrationConfig(reg)
 	if err != nil {
-		return nil, nil, errors.New(config.Text("host.check_config", reg.Root, err.Error()))
-	}
-	if config.ServerURL(cfg) != reg.ServerURL || cfg.Project.Name != reg.Project {
-		return nil, nil, errors.New(config.Text("host.check_binding", reg.Root, reg.Project, reg.ServerURL))
+		return nil, nil, err
 	}
 	id, err := existingClientID(home)
 	if err != nil {
@@ -221,7 +215,7 @@ func OpenRegistered(ctx context.Context, home string, reg ProjectRegistration) (
 	if _, err := c.CheckCompatible(ctx); err != nil {
 		return nil, nil, err
 	}
-	info, err := c.ProjectByName(ctx, reg.Project)
+	info, err := registeredProject(ctx, c, reg)
 	if err != nil {
 		return nil, nil, err
 	}

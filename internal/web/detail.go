@@ -18,10 +18,20 @@ type DocumentRef struct {
 	Label string `json:"label"`
 }
 
+type PrerequisiteRef struct {
+	TaskID    string `json:"task_id"`
+	Title     string `json:"title"`
+	State     string `json:"state"`
+	Satisfied bool   `json:"satisfied"`
+}
+
 type TaskDetail struct {
 	Card
 	HTML             string               `json:"html"`
 	Text             string               `json:"text"`
+	Sections         []TaskSection        `json:"sections"`
+	Acceptance       AcceptanceProgress   `json:"acceptance"`
+	Prerequisites    []PrerequisiteRef    `json:"prerequisites"`
 	Documents        []DocumentRef        `json:"documents"`
 	Decisions        []api.DecisionRecord `json:"decisions"`
 	AvailableActions []string             `json:"available_actions"`
@@ -80,7 +90,16 @@ func (s *server) buildDetail(ctx context.Context, reader ReadOnlyProject, isLoca
 	session := board.MetadataFrom(task.Text, board.FieldSession)
 	local := isLocal && task.Claim != nil && s.backend.SceneIsLocal(task.TaskID, task.Claim, window, session)
 	card := cardOfTask(task, local, s.now())
-	detail := TaskDetail{Card: card, HTML: RenderMarkdown(task.Text), Text: task.Text, Documents: []DocumentRef{{Path: "spec.md", Label: "spec.md"}}, Decisions: []api.DecisionRecord{}, AvailableActions: []string{}}
+	sections, acceptance := parseTaskSections(task.Text)
+	prereqIDs, prereqErr := board.PrerequisiteIDsFrom(task.Text, task.TaskID)
+	detail := TaskDetail{
+		Card: card, HTML: RenderMarkdown(task.Text), Text: task.Text,
+		Sections: sections, Acceptance: acceptance, Prerequisites: make([]PrerequisiteRef, len(prereqIDs)),
+		Documents: []DocumentRef{{Path: "spec.md", Label: "spec.md"}}, Decisions: []api.DecisionRecord{}, AvailableActions: []string{},
+	}
+	if prereqErr != nil {
+		detail.Warnings = append(detail.Warnings, prereqErr.Error())
+	}
 	if isLocal {
 		var problem error
 		if task.State == "backlog" {
@@ -114,6 +133,28 @@ func (s *server) buildDetail(ctx context.Context, reader ReadOnlyProject, isLoca
 	}
 	for _, path := range paths {
 		wait.Go(func() { probe(path) })
+	}
+	for i, prereqID := range prereqIDs {
+		wait.Go(func() {
+			prereqTask, err := reader.Task(ctx, prereqID)
+			if err != nil {
+				mu.Lock()
+				detail.Prerequisites[i] = PrerequisiteRef{TaskID: prereqID}
+				detail.Warnings = append(detail.Warnings, err.Error())
+				mu.Unlock()
+				return
+			}
+			entry := board.Entry{TaskID: prereqTask.TaskID, State: prereqTask.State, Kind: board.MetadataFrom(prereqTask.Text, board.FieldSize)}
+			summary := board.TaskSummaryOf(entry, prereqTask.Text)
+			mu.Lock()
+			detail.Prerequisites[i] = PrerequisiteRef{
+				TaskID:    prereqID,
+				Title:     summary.Title,
+				State:     prereqTask.State,
+				Satisfied: board.TaskSatisfiesPrerequisite(prereqTask.State, prereqTask.Text),
+			}
+			mu.Unlock()
+		})
 	}
 	decisions, decisionErr := reader.Decisions(ctx, id)
 	wait.Wait()

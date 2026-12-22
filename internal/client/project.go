@@ -49,6 +49,10 @@ func (p *Project) Rebind(ctx context.Context, key string, update api.ProjectBind
 	return doJSON[api.Project](ctx, p.c, call{method: http.MethodPost, path: p.path("binding"), body: update, key: key})
 }
 
+func (p *Project) Rename(ctx context.Context, key string, rename api.ProjectRename) (api.Project, error) {
+	return doJSON[api.Project](ctx, p.c, call{method: http.MethodPost, path: p.path("rename"), body: rename, key: key})
+}
+
 func (p *Project) Policy(ctx context.Context) (api.ProjectPolicy, error) {
 	return doJSON[api.ProjectPolicy](ctx, p.c, call{method: http.MethodGet, path: p.path("policy")})
 }

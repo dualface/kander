@@ -35,10 +35,11 @@ An entrance returns `ExecutionResult.Advanced`: the card revision or column diff
 ## Task Files and Command Lines
 
 - `start` and `resume` write the full prompt to a UTF-8 temporary task file on all platforms, containing the task ID, fixed requirements, and the message body. The agent command line receives only one instruction containing that absolute path. The file asks the agent to try to delete it when done; failure to delete or leftover files do not affect the result. These files get no POSIX permission or Windows ACL check or tightening.
+- The task file of a standalone card (`start`, `resume`, and takeover) names two rule files, the rules entry and `snippets/execute-core.md`, and `kander next --read` for the text of the current step (`templates/prompt/rule-loading-core.md`). `execute-core.md` names every other text with its moment or trigger. The task file of a supervised shared checkout, and those of issue sessions, name the rules entry and the command protocol instead (`templates/prompt/rule-loading.md`).
 - The task files of `start`, `resume`, and takeover carry a fixed English waiting reminder (`templates/prompt/waiting.md`): run long commands in the foreground or in a background mode whose completion the runner reports, never detach them with `&` or `nohup`, and never end a turn while waiting on a process the runner will not report.
 - Every filesystem path shown to an agent goes through `process.AgentPath`. This covers:
   - the task file path in the one-line instruction and in the cleanup sentence;
-  - the rules entry, the command contract, and the issue rules path;
+  - the rules entry, the core execution rules, the command protocol, and the issue rules path;
   - the issue evidence files of triage and result sessions;
   - the notify message file in the direct delivery line;
   - the reviewer's one-line prompt pointer.

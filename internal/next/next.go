@@ -15,6 +15,7 @@ import (
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/rules"
 )
 
 const MaxStepBytes = 1500
@@ -31,19 +32,23 @@ type Result struct {
 	Step     string      `json:"step"`
 	Commands []string    `json:"commands"`
 	Read     *ReadTarget `json:"read,omitempty"`
+	ReadText string      `json:"read_text,omitempty"`
 }
 
 func NewCommand() *cobra.Command {
-	return command.RequireProject(&cobra.Command{
+	var read bool
+	c := &cobra.Command{
 		Use:  "next <task-id>",
 		Args: command.Args(1, 1),
 		RunE: func(_ *cobra.Command, args []string) error {
-			return command.Exit(runNextCommand(args[0]))
+			return command.Exit(runNextCommand(args[0], read))
 		},
-	})
+	}
+	c.Flags().BoolVar(&read, "read", false, "")
+	return command.RequireProject(c)
 }
 
-func runNextCommand(rawTaskID string) int {
+func runNextCommand(rawTaskID string, read bool) int {
 	cfg, err := config.Load(false)
 	if err != nil {
 		return command.Fail(err)
@@ -75,7 +80,28 @@ func runNextCommand(rawTaskID string) int {
 		return command.Fail(err)
 	}
 	res := Derive(snap)
+	if read {
+		if err := attachReadText(&res); err != nil {
+			return command.Fail(err)
+		}
+	}
 	return writeOutput(res)
+}
+
+func attachReadText(res *Result) error {
+	if res.Read == nil {
+		return nil
+	}
+	paths, err := config.CurrentInstallPaths()
+	if err != nil {
+		return err
+	}
+	text, _, err := rules.Section(paths.RulesDir, res.Read.File, res.Read.Section)
+	if err != nil {
+		return err
+	}
+	res.ReadText = text
+	return nil
 }
 
 func writeOutput(res Result) int {
@@ -103,6 +129,9 @@ func formatText(res Result) string {
 	}
 	if res.Read != nil {
 		fmt.Fprintf(&b, "\nRead: %s %q\n", res.Read.File, res.Read.Section)
+	}
+	if res.ReadText != "" {
+		fmt.Fprintf(&b, "\n%s", res.ReadText)
 	}
 	return b.String()
 }

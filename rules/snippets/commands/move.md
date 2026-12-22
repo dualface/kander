@@ -15,7 +15,7 @@ kander move <task-id> <backlog|todo|working|review|done|archived|trash> [--owner
 - `task-id`, `state`: the card and its new state (`backlog`, `todo`, `working`, `review`, `done`, `archived`, `trash`).
 - `--owner <agent>`: only with the target `working`: claim the card for this session; writes `OWNER` and `STARTED_AT`. Reclaiming from `review/` requires `--decision`.
 - `--result <result>`: `completed` for `done/`; `cancelled`, `duplicate`, `wontfix`, or `completed` for `archived/`; `trashed` for `trash/`.
-- `--reason <reason> --decision <reference>`: required for `archived/` and `trash/`; they record the user decision. `--decision` is free text that cites the user decision (`KANDER-LOADING-RULES.md` "Rule Wording"): who decided, when, and the words, or the recorded Leader decision it rests on. Kander stores it without checking it, so never pass only the ID of a `kander decision` record.
+- `--reason <reason> --decision <reference>`: required for `archived/` and `trash/`; they record the user decision. `--decision` is free text that cites the user decision (`KANDER-AGENTS.md` "Rule Wording"): who decided, when, and the words, or the recorded Leader decision it rests on. Kander stores it without checking it, so never pass only the ID of a `kander decision` record.
 - `--duplicate-of <task-id>`: the replacement card for `--result duplicate`.
 - `--expect-revision <revision>`: refuse the move unless the card revision from `kander show --json` still matches. Not with `--owner`.
 - `--delivery-commit <full-SHA>`: publish this reviewed commit when moving to `review`.
@@ -48,7 +48,7 @@ kander move 20261118-example-task archived --result cancelled --reason "Cancelle
 - Moves the whole card with its documents; the task ID never changes. Only `kander` moves cards.
 - Completion writes `RESULT` and `FINISHED_AT` in one transaction.
 - A claim, a reclaim, and a plain move from `todo/` to `working/` write the card's current execution record in the same transaction.
-- A claim (`--owner`) sends the project policy revision and the local `git.branch_mode`. When the policy changed since the client read it, such a first claim is refused with `policy_revision_stale` (HTTP 409) and nothing is written; the client reads the policy again and sends the claim once more with the same idempotency key, and a second refusal exits non-zero and names the server's revision and `kander policy show`.
+- A claim (`--owner`) sends the project policy revision and the local `git.branch_mode`. When the policy changed since the client read it, such a first claim is refused with `policy_revision_stale` (HTTP 409) and nothing is written; the client reads the policy again and sends the claim once more with the same idempotency key, and a second refusal exits non-zero and names the server's revision and `kander project policy show`.
 - The first claim fixes the branch snapshot. Terminating an active plan member writes a member exclusion. A move from `done/` into `archived/` writes none (`snippets/review-evidence-gate.md`).
 - A move into `archived/` deletes the review evidence and control records that belong only to archived cards (`snippets/review-evidence-gate.md` "Archived Review Evidence").
 - A move into `archived/` or `trash/` deletes no Git evidence ref. `kander gc` deletes these refs under its cleanup conditions (`snippets/commands/gc.md` "Evidence refs").

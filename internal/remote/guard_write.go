@@ -65,7 +65,7 @@ func runGuardWrite(target string) error {
 		return allowWrite(path)
 	}
 	serverURL := config.ServerURL(cfg)
-	credentials, err := guardTaskCredentials(execution, config.ProjectIDForName(cfg.Project.Name), serverURL)
+	credentials, err := guardTaskCredentials(execution, config.EffectiveProjectID(cfg), serverURL)
 	if err != nil {
 		return fail(err)
 	}

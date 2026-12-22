@@ -641,18 +641,18 @@ func TestGitArgsAddLongPathsOnlyOnWindows(t *testing.T) {
 func TestHostRecordRegistersAndKeepsWhatItDoesNotKnow(t *testing.T) {
 	home := t.TempDir()
 	at := time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)
-	if previous, err := RegisterProject(home, "http://hosts:7878", "quicktui", "/w/one", at); err != nil || previous != "" {
+	if previous, err := RegisterProject(home, "http://hosts:7878", api.ProjectID("quicktui"), "quicktui", "/w/one", at); err != nil || previous != "" {
 		t.Fatalf("first registration: %q %v", previous, err)
 	}
-	if previous, err := RegisterProject(home, "http://hosts:7878", "quicktui", "/w/one", at); err != nil || previous != "" {
+	if previous, err := RegisterProject(home, "http://hosts:7878", api.ProjectID("quicktui"), "quicktui", "/w/one", at); err != nil || previous != "" {
 		t.Fatalf("same registration: %q %v", previous, err)
 	}
-	if previous, err := RegisterProject(home, "http://hosts:7878", "quicktui", "/w/two", at); err != nil || previous != "/w/one" {
+	if previous, err := RegisterProject(home, "http://hosts:7878", api.ProjectID("quicktui"), "quicktui", "/w/two", at); err != nil || previous != "/w/one" {
 		t.Fatalf("replacement: %q %v", previous, err)
 	}
 	testassert.
-		NoErr(t, testassert.ErrOf(RegisterProject(home, "http://other:7878", "quicktui", "/w/three", at)))
-	registered, added, err := RegisterProjectIfMissing(home, "http://hosts:7878", "quicktui", "/w/four", at)
+		NoErr(t, testassert.ErrOf(RegisterProject(home, "http://other:7878", api.ProjectID("quicktui"), "quicktui", "/w/three", at)))
+	registered, added, err := RegisterProjectIfMissing(home, "http://hosts:7878", api.ProjectID("quicktui"), "quicktui", "/w/four", at)
 	testassert.False(t, err != nil || added || registered != "/w/two", "if missing kept=%q added=%v %v", registered, added, err)
 
 	path := filepath.Join(home, HostRecordName)
@@ -666,9 +666,9 @@ func TestHostRecordRegistersAndKeepsWhatItDoesNotKnow(t *testing.T) {
 	testassert.Contains(t, string(data), `"binary": "2.1.0"`, "unknown key lost")
 	record, err := ReadHostRecord(home)
 	testassert.NoErr(t, err)
-	reg, ok := record.Registration("http://hosts:7878", "quicktui")
+	reg, ok := record.Registration("http://hosts:7878", api.ProjectID("quicktui"))
 	testassert.False(t, !ok || reg.Root != "/w/two", "registration = %+v %v", reg, ok)
-	if scan, ok := record.ScanOf("http://hosts:7878", "quicktui"); !ok || scan.Agents[0].Env["CLAUDE_CONFIG_DIR"] != "/c" {
+	if scan, ok := record.ScanOf("http://hosts:7878", api.ProjectID("quicktui")); !ok || scan.Agents[0].Env["CLAUDE_CONFIG_DIR"] != "/c" {
 		t.Fatalf("scan = %+v %v", scan, ok)
 	}
 	urls := record.ServerURLs()
@@ -718,7 +718,7 @@ func TestInitRegistersTheMainWorktree(t *testing.T) {
 	home, _ := Home()
 	record, err := ReadHostRecord(home)
 	testassert.NoErr(t, err)
-	reg, ok := record.Registration(url, "golf")
+	reg, ok := record.Registration(url, api.ProjectID("golf"))
 	testassert.False(t, !ok || reg.Root != root, "registration = %+v %v, want root %s", reg, ok, root)
 
 	other := initRulesRepository(t)

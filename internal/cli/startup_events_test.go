@@ -42,7 +42,7 @@ func TestEventsSkipsVersionRefreshAndBindsLanguage(t *testing.T) {
 	t.Cleanup(func() { refreshForVersion = prevRefresh })
 
 	root := &cobra.Command{Use: "kander"}
-	eventsGroup := &cobra.Command{Use: "events"}
+	eventsGroup := &cobra.Command{Use: "event"}
 	root.AddCommand(eventsGroup)
 	for _, sub := range []string{"list", "tail"} {
 		leaf := &cobra.Command{
@@ -62,7 +62,7 @@ func TestEventsSkipsVersionRefreshAndBindsLanguage(t *testing.T) {
 		config.ApplyLanguageArgument(nil)
 		config.BindConfigLanguage(nil)
 		before := called
-		root.SetArgs([]string{"events", sub})
+		root.SetArgs([]string{"event", sub})
 		_, _, _ = commandtest.Capture(func() int {
 			if err := root.Execute(); err != nil {
 				return 1
@@ -108,7 +108,7 @@ func TestEventsStartupPreservesEmptyOverlay(t *testing.T) {
 	}
 
 	root := &cobra.Command{Use: "kander"}
-	eventsGroup := &cobra.Command{Use: "events"}
+	eventsGroup := &cobra.Command{Use: "event"}
 	root.AddCommand(eventsGroup)
 	leaf := &cobra.Command{
 		Use: "list",
@@ -121,7 +121,7 @@ func TestEventsStartupPreservesEmptyOverlay(t *testing.T) {
 	eventsGroup.AddCommand(leaf)
 	preserveEmptyOverlayForReadOnlyCommands(root)
 
-	root.SetArgs([]string{"events", "list"})
+	root.SetArgs([]string{"event", "list"})
 	code, _, _ := commandtest.Capture(func() int {
 		if err := root.Execute(); err != nil {
 			return 1
