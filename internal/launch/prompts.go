@@ -90,6 +90,20 @@ func rulesAndLanguage(paths config.InstallPaths, language string) (string, error
 	return rules + " " + directive, nil
 }
 
+func coreRulesAndLanguage(paths config.InstallPaths, language string) (string, error) {
+	f := &fragments{paths: paths}
+	rules := f.render("rule-loading-core.md", map[string]string{
+		"AgentsRules": rulesPath(paths, "KANDER-AGENTS.md"),
+		"Command":     commandName,
+		"CoreRules":   rulesPath(paths, "snippets/execute-core.md"),
+	})
+	directive := f.render("language.md", map[string]string{"Language": language})
+	if f.err != nil {
+		return "", f.err
+	}
+	return rules + " " + directive, nil
+}
+
 type sizePromptData struct {
 	Field  string
 	Value  string
@@ -97,7 +111,7 @@ type sizePromptData struct {
 	Size   string
 }
 
-func ruleLoadingWithLanguage(paths config.InstallPaths, cardText string) (string, error) {
+func cardPreamble(paths config.InstallPaths, cardText string, loadRules func(config.InstallPaths, string) (string, error)) (string, error) {
 	lang, err := resolvePromptLanguage(cardText, paths)
 	if err != nil {
 		return "", err
@@ -110,7 +124,7 @@ func ruleLoadingWithLanguage(paths config.InstallPaths, cardText string) (string
 	if a, aErr := board.AssessmentOf(size, cardText); aErr == nil && a.Present && a.Scale != "" {
 		sizeData = sizePromptData{Field: board.FieldScale, Value: a.Scale, Report: a.Scale == "M" || a.Scale == "L", Size: size}
 	}
-	preamble, err := rulesAndLanguage(paths, lang)
+	preamble, err := loadRules(paths, lang)
 	if err != nil {
 		return "", err
 	}
@@ -175,10 +189,22 @@ func headedTaskFileInstruction(paths config.InstallPaths, kind, taskID, target s
 }
 
 func startAgentPrompt(taskID string, paths config.InstallPaths, cardText string) (string, error) {
-	preamble, err := ruleLoadingWithLanguage(paths, cardText)
+	preamble, err := cardPreamble(paths, cardText, coreRulesAndLanguage)
 	if err != nil {
 		return "", err
 	}
+	return renderStartPrompt(taskID, paths, preamble, "")
+}
+
+func sharedStartAgentPrompt(taskID string, paths config.InstallPaths, cardText string) (string, error) {
+	preamble, err := cardPreamble(paths, cardText, rulesAndLanguage)
+	if err != nil {
+		return "", err
+	}
+	return renderStartPrompt(taskID, paths, preamble, phaseSnippets(paths, executeSingleSnippet))
+}
+
+func renderStartPrompt(taskID string, paths config.InstallPaths, preamble, snippets string) (string, error) {
 	f := &fragments{paths: paths}
 	head := f.render("head.md", map[string]any{"Kind": "start", "TaskID": taskID, "Target": "", "Count": 0})
 	agents, err := promptAgents(paths)
@@ -194,7 +220,7 @@ func startAgentPrompt(taskID string, paths config.InstallPaths, cardText string)
 		"Command":       commandName,
 		"TaskID":        taskID,
 		"Agents":        agents,
-		"PhaseSnippets": phaseSnippets(paths, executeSingleSnippet),
+		"PhaseSnippets": snippets,
 	})
 }
 
@@ -203,7 +229,7 @@ func promptStatus(paths config.InstallPaths, taskID, state, cardText string) (st
 }
 
 func resumeData(taskID, message string, paths config.InstallPaths, state, cardText, kind string) (map[string]any, error) {
-	preamble, err := ruleLoadingWithLanguage(paths, cardText)
+	preamble, err := cardPreamble(paths, cardText, coreRulesAndLanguage)
 	if err != nil {
 		return nil, err
 	}
@@ -219,10 +245,6 @@ func resumeData(taskID, message string, paths config.InstallPaths, state, cardTe
 	if err != nil {
 		return nil, err
 	}
-	snippets := phaseSnippets(paths)
-	if state != "review" {
-		snippets = phaseSnippets(paths, executeSingleSnippet)
-	}
 	return map[string]any{
 		"Head":          head,
 		"Status":        status,
@@ -231,7 +253,7 @@ func resumeData(taskID, message string, paths config.InstallPaths, state, cardTe
 		"TaskID":        taskID,
 		"Message":       message,
 		"Agents":        agents,
-		"PhaseSnippets": snippets,
+		"PhaseSnippets": "",
 	}, nil
 }
 

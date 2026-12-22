@@ -20,6 +20,10 @@ def clientTransportEntries : List Entry := [
     source := "KanderFormal/Machines/ClientTransport.lean"
     vectors := { depth := 4, paramSets := [[]], natDomain := [] }
     theorems := Proofs.ClientTransport.Rebind.audited },
+  { machine := Machines.ClientTransport.rename
+    source := "KanderFormal/Machines/ClientTransport.lean"
+    vectors := { depth := 4, paramSets := [[]], natDomain := [] }
+    theorems := Proofs.ClientTransport.Rename.audited },
   { machine := Machines.ClientTransport.delivery
     source := "KanderFormal/Machines/ClientTransport.lean"
     vectors := { depth := 4, paramSets := [[]], natDomain := [] }

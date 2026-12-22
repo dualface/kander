@@ -1,14 +1,13 @@
 # Review Fix Round
 
-When review reports findings, verify each as described below. Keep the card in `working/` during the fixes. Record dispositions for each finding and advisory item under the card’s current execution.
+## Main Agent Verification Duty
+
+Before the first fix round of a session, read `KANDER-REVIEW-RULES.md` "Goals and Boundaries", "Preconditions and Execution", "Conclusions and Failure Handling", and "Unresolved Items Summary". When review reports findings, verify each as described below. Keep the card in `working/` during the fixes. Record dispositions for each finding and advisory item under the card’s current execution.
 
 - Once every finding and non-blocking item has a disposition, the next step follows from what changed since the role's last reviewed commit:
   - No commit (every item is `deferred`, `rejected`, or `waived`): the run and its commit stand. Run `review aggregate` again and close the batch on the unchanged target, with `passed_at` the commit of that run. No reviewer runs again.
   - Only qualifying mechanical fixes: run the mechanical-only `review advance`, then aggregate and close with the mechanical assessments (`snippets/review-mechanical.md`).
   - Any other commit: run the incremental re-review (`snippets/review-run.md` "Incremental Re-Review"), then handle its report the same way.
-
-## Main Agent Verification Duty
-
 - Accepting or rejecting a reviewer conclusion without verification is forbidden. Every finding and every `NON-BLOCKING` item gets a conclusion only after the main agent independently verifies it; the reviewer's wording, tone, confidence, and finding count are not evidence.
 - Verification returns to the facts of the target commit: read the related code and contracts, walk the claimed trigger path, run commands and record output when needed. Concluding from impression or "sounds reasonable" is unverified.
 - For a new incremental PMQA or historical QA gate finding, verify the behavior at the prior reviewed commit, the cited repair change, and its concrete consequence at the target. Apply the scope grounds below against the start of the fix range when the issue already existed there and the fix neither worsened nor concealed it, except when the finding shows that the commitment or behavior that a prior gate finding named still fails with another trigger: fix that finding. A location that the prior report listed for an open root cause belongs to its existing finding. A carried finding is judged by the closing check that its first report recorded, or by the recorded trigger and consequence when that report has no closing check: when the reviewer keeps it open with another trigger, input, or scenario, verify the recorded check, and when it passes, reject the carried item on the changed-trigger scope ground below, unless the reviewer cites a special case of the recorded input or test in the fix range: remove it and fix the cause. Then judge the other trigger as a new finding of this round: when it shows that the commitment or behavior of the carried finding still fails, in ordinary use or under the condition that the quoted commitment states, fix it.

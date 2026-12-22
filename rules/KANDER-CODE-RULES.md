@@ -28,7 +28,7 @@ Before a card moves to `review/`, or a single card requests review, run this che
 3. Comments and documents that describe changed behavior are updated in the same diff.
 4. No dead code: nothing unreachable, uncalled, or unreferenced was added or left behind.
 5. No redundant tests: no duplicated coverage of one behavior, no assertion unrelated to the behavior under test.
-6. The touched modules compile, and the targeted tests for the changed behavior ran at the final delivery commit; cite that commit next to the result. Evidence produced before the last code change is stale and must be rerun.
+6. The touched modules compile, and the targeted tests for the changed behavior ran at the final delivery commit; cite the commands and that commit next to the result. Evidence produced before the last code change is stale and must be rerun.
 7. A claim of "all tests pass" names the command, the commit, and the count; without all three it is treated as not executed.
 
 Items 1, 2 and 6 come from commands, not from reading. In the task worktree, with the local or `origin/` ref of the source branch:
@@ -41,9 +41,7 @@ Never pass the source branch itself: once it advances it is no ancestor of `HEAD
 
 Exit 0 means items 1 and 2 passed. Exit 1 with `status` `fail` means item 1 found whitespace or leftover conflict-marker diagnostics; fix them. Exit 1 with `status` `review-required` (or `fail` that also lists line-count candidates) means item 2 produced candidates: record every `added_over_limit` and `crossed_limit` entry with an explicit disposition (generated file, acceptable exception, or must-split). Kander does not classify source versus generated files. Exit 2 or 3 means the check did not finish; never record PASS.
 
-JSON is the machine-readable contract. Human output is a convenience. Never substitute a Bash or GNU pipeline (`comm`, `xargs`, `awk`, process substitution, `wc`) for this command.
-
-For item 6, record the build and test commands with the commit they ran at.
+Never substitute a Bash or GNU pipeline (`comm`, `xargs`, `awk`, process substitution, `wc`) for this command.
 
 Before a verification starts its own Kander server or worker, or runs `kander` against one, read `snippets/verify-kander-server.md`.
 

@@ -43,7 +43,7 @@ The amount of work and coordination. It selects the card documents.
 - The independent card review of `snippets/card-content.md` "Post-Creation Self-Review" is required when `DIFFICULTY` is `frontier`, `SCALE` is `L`, or `RISK` is `critical`.
 - `DIFFICULTY` selects the execution agent tier (`snippets/commands/start.md` "Start Parameters and Metadata"). `SIZE` still selects the review stage scale (`KANDER-REVIEW-RULES.md` "Review Stages") and the `size` of the board snapshot.
 - `SCALE` selects the documents. For `S`, the plan and the records go into `IMPLEMENTATION`, and completion needs a non-empty `SUMMARY`. For `M` and `L`, the plan goes into `plan.md`, and completion needs a non-empty `report.md`. Kander never adds or removes sections: when `SCALE` is `S` and the card has no `IMPLEMENTATION` and `SUMMARY` sections, add both; when `SCALE` is `M` or `L`, you may remove the empty sections that `kander new` wrote.
-- From `todo/` on, the three fields are frozen with the contract (`snippets/card-content.md` "Contract and Records"). A contract decision may raise a field. Kander refuses a lower value, also with a contract decision.
+- From `todo/` on, the three fields are frozen with the contract (`snippets/execute-core.md` "Card Records"). A contract decision may raise a field. Kander refuses a lower value, also with a contract decision.
 
 ### Cards Without the Fields
 

@@ -7,18 +7,22 @@ Prints the single next step, exact command lines, and any on-demand rule section
 ## Syntax
 
 ```text
-kander next <task-id>
+kander next [--read] <task-id>
 ```
 
 ## Arguments
 
 - `<task-id>`: the card to inspect.
+- `--read`: also print the text of the rule section that the step names. The step, the commands, and the section named are the same as without it.
 
 ## Examples
 
 ```text
 # Print the next step for a card
 kander next 20261118-example-task
+
+# Print the next step with the text of its rule section
+kander next --read 20261118-example-task
 ```
 
 ## Preconditions
@@ -37,8 +41,8 @@ kander next 20261118-example-task
 
 A shared stage yields `handoff-stage`. A confirmed handoff waits for the tail. Scheduled and completed chains expose status, recovery or report commands. Follow `snippets/scheduled-execution.md` for the supervised path.
 
-- Text mode prints `Task`, `State`, `Phase`, the English `step` guidance (at most 1500 bytes), `Commands` (when non-empty), and `Read: <file> "<section>"` (when that step needs a rule section).
-- With `--json`: one object with `task_id` (string), `state` (string), `phase` (string), `step` (English string, at most 1500 bytes), `commands` (string array, `[]` when empty), and optional `read` (`{"file": "...", "section": "..."}`, omitted when no rule file is needed for this step).
+- Text mode prints `Task`, `State`, `Phase`, the English `step` guidance (at most 1500 bytes), `Commands` (when non-empty), and `Read: <file> "<section>"` (when that step needs a rule section). With `--read`, a blank line and the text of that section, heading included, follow the `Read:` line. The text comes from the installed rules root, or from the copy embedded in `kander` when the file is not there.
+- With `--json`: one object with `task_id` (string), `state` (string), `phase` (string), `step` (English string, at most 1500 bytes), `commands` (string array, `[]` when empty), and optional `read` (`{"file": "...", "section": "..."}`, omitted when no rule file is needed for this step). With `--read`, `read_text` (string) carries the text of that section; it is absent when `read` is.
 
 For an internal shared tail the implementation range begins at the head baseline. Delivery and completion point to the shared host. Preserve the shared checkout and refs for dismissal.
 
