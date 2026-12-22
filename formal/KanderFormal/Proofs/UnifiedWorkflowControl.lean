@@ -5,7 +5,7 @@ import KanderFormal.Proofs.WorkflowProgress
 import KanderFormal.Proofs.StartupLeaseRecovery
 import KanderFormal.Proofs.ProjectPolicyRecovery
 import KanderFormal.Proofs.ProjectBindingRecovery
-import KanderFormal.Proofs.ProjectRenameRecovery
+import KanderFormal.Proofs.ProjectRenameJournal
 import KanderFormal.Proofs.BoardImportModel
 
 namespace KanderFormal.Proofs.UnifiedWorkflow
@@ -398,6 +398,10 @@ structure ControlPlaneInv (cp : ControlPlaneParams) (c : ControlPlaneState) : Pr
   policyInv : ProjectPolicy.Inv cp.policy c.policy
   bindingInv : ProjectBinding.Inv cp.binding c.binding
   renameInv : ProjectRename.Inv cp.rename c.rename
+  renameJournal : ∃ (x : ProjectRename.PR) (disk : ProjectRenameRecovery.RenameDisk Nat)
+    (rows : List (ProjectRenameRecovery.RenameAuditLine Nat Nat Nat)),
+    c.rename = ProjectRename.enc x ∧
+      ProjectRenameJournal.RenameJournal cp.rename x disk (c.renameLog ++ rows)
   hostRegReach : HostRegistry.RegistryReachable cp.hostMaxR c.hostReg
   issueImportInv : IssueImport.Inv cp.issueImport c.issueImport
   reviewCompactionInv : ReviewCompaction.Inv cp.reviewCompaction c.reviewCompaction
@@ -416,6 +420,9 @@ theorem initialControlPlane_inv (cp : ControlPlaneParams) (t0 : Nat) (exp0 : Str
   policyInv := ProjectPolicy.init cp.policy
   bindingInv := ProjectBinding.init cp.binding
   renameInv := ProjectRename.init cp.rename
+  renameJournal := ⟨⟨false, 0, false, 0, 0, 0⟩, ⟨0, 0⟩, [], rfl,
+    .settled ⟨⟨Nat.zero_le _, (by intro w h; cases h), List.nodup_nil, List.nodup_nil, List.nodup_nil,
+      (by intro r h; cases h)⟩, (by intro w h; cases h)⟩ rfl (by decide) (fun h => absurd rfl h)⟩
   hostRegReach := .init
   issueImportInv := IssueImport.init cp.issueImport
   reviewCompactionInv := ReviewCompaction.init cp.reviewCompaction
@@ -443,13 +450,11 @@ structure RenameEnabled (cp : ControlPlaneParams) (c : ControlPlaneState) (e : E
 structure RenameSettled (cp : ControlPlaneParams) (c : ControlPlaneState)
     (disk : ProjectRenameRecovery.RenameDisk Nat)
     (log : List (ProjectRenameRecovery.RenameAuditLine Nat Nat Nat))
-    (x y : ProjectRename.PR) (log' : List (ProjectRenameRecovery.RenameAuditLine Nat Nat Nat)) : Prop where
+    (x : ProjectRename.PR) (log' : List (ProjectRenameRecovery.RenameAuditLine Nat Nat Nat)) : Prop where
   encoded : c.rename = ProjectRename.enc x
   rev : disk.renameRev = x.renameRev
+  recorded : ProjectRenameJournal.RenameAttemptRecorded x (c.renameLog ++ log)
   settled : ProjectRenameRecovery.settleRenameLog cp.rename disk (c.renameLog ++ log) = some log'
-  trace : ProjectRenameRecovery.FaithfulRenameTrace cp.rename x y 0
-  idle : y.phase = 0
-  clean : y.broken = false
 
 inductive ControlPlaneStep (cp : ControlPlaneParams) : ControlPlaneState → ControlPlaneState → Prop where
   | shell {c : ControlPlaneState} (k : Shell) {e : Event} {s : State}
@@ -486,11 +491,12 @@ inductive ControlPlaneStep (cp : ControlPlaneParams) : ControlPlaneState → Con
       ControlPlaneStep cp c { c with
         binding := ProjectBinding.enc y,
         bindingLog := ProjectBindingRecovery.startupVoidBindingLog cp.binding disk (c.bindingLog ++ log) }
-  | recoverRename {c : ControlPlaneState} {x y : ProjectRename.PR}
+  | recoverRename {c : ControlPlaneState} {x : ProjectRename.PR}
       {disk : ProjectRenameRecovery.RenameDisk Nat}
       {log log' : List (ProjectRenameRecovery.RenameAuditLine Nat Nat Nat)}
-      (h : RenameSettled cp c disk log x y log') :
-      ControlPlaneStep cp c { c with rename := ProjectRename.enc y, renameLog := log' }
+      (h : RenameSettled cp c disk log x log') :
+      ControlPlaneStep cp c { c with
+        rename := ProjectRename.enc (ProjectRename.recovered x), renameLog := log' }
   | cardMgmt {c : ControlPlaneState} {e : Event} {s' : State}
       (ready : BusinessReady c)
       (h : step CardManagement.M cp.cardMgmt c.cardMgmt e = some s') :
@@ -566,13 +572,25 @@ theorem controlPlaneStep_preserves_inv {cp : ControlPlaneParams} {c c' : Control
     have hr := t.reachable (h ▸ hInv.bindingReach)
     exact { hInv with bindingReach := hr, bindingInv := ProjectBinding.reachable_inv hr }
   | recoverRename h =>
-    have hr := h.trace.reachable (h.encoded ▸ hInv.renameReach)
-    exact { hInv with renameReach := hr, renameInv := ProjectRename.reachable_inv hr }
+    have hx := h.encoded ▸ hInv.renameReach
+    have hr := (ProjectRenameRecovery.rename_recovered_settles hx).1.reachable hx
+    have hj := (ProjectRenameJournal.rename_journal_recover hx h.rev h.recorded h.settled).1
+    exact { hInv with
+      renameReach := hr
+      renameInv := ProjectRename.reachable_inv hr
+      renameJournal := ⟨_, _, [], rfl, by simpa using hj⟩ }
   | cardMgmt _ hs => exact { hInv with cardMgmtInv := CardManagement.step_inv _ _ _ _ hInv.cardMgmtInv hs }
   | serverReceipt _ hs => exact { hInv with serverReceiptInv := ServerReceipt.step_inv _ _ _ _ hInv.serverReceiptInv hs }
   | policy _ hs => exact { hInv with policyReach := .step _ hInv.policyReach hs, policyInv := ProjectPolicy.step_inv _ _ _ _ hInv.policyInv hs }
   | binding _ _ _ hs => exact { hInv with bindingReach := .step _ hInv.bindingReach hs, bindingInv := ProjectBinding.step_inv _ _ _ _ hInv.bindingInv hs }
-  | rename h => exact { hInv with renameReach := .step _ hInv.renameReach h.accepted, renameInv := ProjectRename.step_inv _ _ _ _ hInv.renameInv h.accepted }
+  | rename h =>
+    obtain ⟨x, disk, rows, hx, hj⟩ := hInv.renameJournal
+    obtain ⟨y, disk', more, hy, hj'⟩ := ProjectRenameJournal.rename_journal_step
+      (hx ▸ hInv.renameReach) hj h.ordinary (hx ▸ h.accepted)
+    exact { hInv with
+      renameReach := .step _ hInv.renameReach h.accepted
+      renameInv := ProjectRename.step_inv _ _ _ _ hInv.renameInv h.accepted
+      renameJournal := ⟨y, disk', rows ++ more, hy, by simpa using hj'⟩ }
   | hostHeartbeat inp _ hRes => exact { hInv with hostRegReach := .step inp hInv.hostRegReach hRes }
   | issueImport _ hs => exact { hInv with issueImportInv := IssueImport.step_inv _ _ _ _ hInv.issueImportInv hs }
   | reviewCompaction _ _ _ _ hs => exact { hInv with reviewCompactionInv := ReviewCompaction.step_inv _ _ _ _ hInv.reviewCompactionInv hs }
@@ -665,22 +683,34 @@ theorem rename_reopen {cp : ControlPlaneParams} {c : ControlPlaneState}
     (hx : c.rename = ProjectRename.enc x) (registered : x.registered = true)
     (disk : ProjectRenameRecovery.RenameDisk Nat) (rev : disk.renameRev = x.renameRev)
     (log : List (ProjectRenameRecovery.RenameAuditLine Nat Nat Nat))
-    (valid : ProjectRenameRecovery.RenameRecordsValid cp.rename disk (c.renameLog ++ log)) :
-    ∃ (y : ProjectRename.PR) (d : ControlPlaneState),
+    (valid : ProjectRenameRecovery.RenameRecordsValid cp.rename disk (c.renameLog ++ log))
+    (recorded : ProjectRenameJournal.RenameAttemptRecorded x (c.renameLog ++ log)) :
+    ∃ d : ControlPlaneState,
       ControlPlaneStep cp c d ∧ ControlPlaneInv cp d ∧
-      RenameSettled cp c disk log x y d.renameLog ∧
-      d = { c with rename := ProjectRename.enc y, renameLog := d.renameLog } ∧
+      RenameSettled cp c disk log x d.renameLog ∧
+      d = { c with rename := ProjectRename.enc (ProjectRename.recovered x), renameLog := d.renameLog } ∧
       (∀ w, .write w ∈ c.renameLog ++ log → ¬ ProjectRenameRecovery.renameAppliedTo disk w →
         ProjectRenameRecovery.voidedRenameAttempts d.renameLog w.attemptId = true) ∧
-      ProjectRenameRecovery.RenameRecovered cp.rename x y 0 ∧
+      ProjectRenameRecovery.RenameRecovered cp.rename x (ProjectRename.recovered x) 0 ∧
       RenameReady d ∧ (PolicyBindingReady c → PolicyBindingReady d) := by
-  obtain ⟨y, t, recR⟩ := ProjectRenameRecovery.rename_recovery_converges (x := x) (p := cp.rename)
-    (hx ▸ hi.renameReach)
+  have recR := (ProjectRenameRecovery.rename_recovered_settles (hx ▸ hi.renameReach)).2
   obtain ⟨settled, _, _, voided, _, _, _⟩ :=
     ProjectRenameRecovery.rename_startupVoidLog_sound_and_idempotent valid
-  have h : RenameSettled cp c disk log x y _ := ⟨hx, rev, settled, t, recR.idle, recR.notBroken⟩
-  refine ⟨y, _, .recoverRename h, controlPlaneStep_preserves_inv (.recoverRename h) hi, h, rfl, voided, recR, ?_, id⟩
-  simp [RenameReady, ProjectRename.enc, lookup, recR.idle, recR.notBroken, recR.registeredKept, registered]
+  have h : RenameSettled cp c disk log x _ := ⟨hx, rev, recorded, settled⟩
+  refine ⟨_, .recoverRename h, controlPlaneStep_preserves_inv (.recoverRename h) hi, h, rfl, voided, recR, ?_, id⟩
+  simp [RenameReady, ProjectRename.enc, ProjectRename.recovered, lookup, registered]
+
+theorem rename_reopen_always_possible {cp : ControlPlaneParams} {c : ControlPlaneState}
+    (hi : ControlPlaneInv cp c) (registered : lookup "registered" c.rename = some (boolV true)) :
+    ∃ x disk log d, RenameSettled cp c disk log x d.renameLog ∧ ControlPlaneStep cp c d ∧
+      ControlPlaneInv cp d ∧ RenameReady d := by
+  obtain ⟨x, disk, log, hx, hj⟩ := hi.renameJournal
+  obtain ⟨valid, recorded, rev⟩ :=
+    ProjectRenameJournal.rename_journal_recoverable (hx ▸ hi.renameReach) hj
+  have hreg : x.registered = true := by
+    rw [hx] at registered; simpa [ProjectRename.enc, lookup, boolV] using registered
+  obtain ⟨d, hd, hid, hs, _, _, _, ready, _⟩ := rename_reopen hi hx hreg disk rev log valid recorded
+  exact ⟨x, disk, log, d, hs, hd, hid, ready⟩
 
 theorem rename_refused_until_reopen {cp : ControlPlaneParams} {c : ControlPlaneState}
     (hi : ControlPlaneInv cp c) {x : ProjectRename.PR} (hx : c.rename = ProjectRename.enc x)
@@ -693,17 +723,17 @@ theorem rename_refused_until_reopen {cp : ControlPlaneParams} {c : ControlPlaneS
 theorem rename_broken_clears_only_by_settlement {cp : ControlPlaneParams} {c d : ControlPlaneState}
     (hi : ControlPlaneInv cp c) {x : ProjectRename.PR} (hx : c.rename = ProjectRename.enc x)
     (broken : x.broken = true) (h : ControlPlaneStep cp c d) (changed : d.rename ≠ c.rename) :
-    ∃ disk log y, RenameSettled cp c disk log x y d.renameLog ∧ d.rename = ProjectRename.enc y ∧
-      ProjectRenameRecovery.RenameRecordsValid cp.rename disk (c.renameLog ++ log) := by
+    ∃ disk log, RenameSettled cp c disk log x d.renameLog ∧
+      d.rename = ProjectRename.enc (ProjectRename.recovered x) ∧
+      ∃ w, .write w ∈ d.renameLog ∧ w.rev = x.attemptRev ∧
+        ProjectRenameRecovery.voidedRenameAttempts d.renameLog w.attemptId = true := by
+  have hr : Reachable ProjectRename.M cp.rename (ProjectRename.enc x) := hx ▸ hi.renameReach
   cases h with
   | recoverRename h =>
-    rename_i x' y disk log log'
+    rename_i x' disk log log'
     obtain rfl : x = x' := ProjectRename.enc_inj (hx.symm.trans h.encoded)
-    refine ⟨disk, log, y, h, rfl, ?_⟩
-    apply Classical.byContradiction
-    intro hbad
-    have := (ProjectRenameRecovery.rename_invalid_records_refused (Name := Nat)).1.mpr hbad
-    rw [h.settled] at this; cases this
+    exact ⟨disk, log, h, rfl, (ProjectRenameJournal.rename_journal_recover hr h.rev h.recorded h.settled).2
+      ((ProjectRename.props_of_reach hr).brokenState broken).2.2⟩
   | rename h => exact absurd h (rename_refused_until_reopen hi hx broken _ _)
   | _ => exact absurd rfl changed
 
@@ -716,7 +746,8 @@ theorem witness_rename_void_failed_cut_requires_settlement (cp : ControlPlanePar
     let disk : ProjectRenameRecovery.RenameDisk Nat := ⟨0, 0⟩
     WorkflowProgress.Path (ControlPlaneStep cp) (initialControlPlane cp t0 exp0) c ∧
     (∀ e s, ¬ RenameEnabled cp c e s) ∧
-    (∀ x y log', ¬ RenameSettled cp c disk [.write ⟨1, 3, 9, 100⟩] x y log') ∧
+    (∀ x log', ¬ RenameSettled cp c disk [] x log') ∧
+    (∀ x log', ¬ RenameSettled cp c disk [.write ⟨1, 3, 9, 100⟩] x log') ∧
     ∃ d, ControlPlaneStep cp c d ∧ d.renameLog = [.write ⟨1, 1, 9, 100⟩, .void 1] ∧ RenameReady d := by
   intro c disk
   have path : WorkflowProgress.Path (ControlPlaneStep cp) (initialControlPlane cp t0 exp0) c := by
@@ -736,8 +767,12 @@ theorem witness_rename_void_failed_cut_requires_settlement (cp : ControlPlanePar
     rw [ProjectRename.step_renameVoidFailed]; simp
   have hi := controlPath_inv path (initialControlPlane_inv cp t0 exp0)
   have hx : c.rename = ProjectRename.enc ⟨true, 0, true, 0, 1, 1⟩ := rfl
-  refine ⟨path, rename_refused_until_reopen hi hx rfl, ?_, ?_⟩
-  · intro x y log' h
+  refine ⟨path, rename_refused_until_reopen hi hx rfl, ?_, ?_, ?_⟩
+  · intro x log' h
+    obtain rfl := ProjectRename.enc_inj (hx.symm.trans h.encoded)
+    obtain ⟨w, hw, _⟩ := h.recorded (by decide)
+    cases hw
+  · intro x log' h
     have hs := h.settled
     rw [(ProjectRenameRecovery.rename_invalid_records_refused (Name := Nat)).1.mpr] at hs
     · cases hs
@@ -747,8 +782,9 @@ theorem witness_rename_void_failed_cut_requires_settlement (cp : ControlPlanePar
       exact absurd this (by decide)
   · obtain ⟨valid, settled⟩ := ProjectRenameRecovery.rename_single_pending_write_settled
       (p := cp.rename) (disk := disk) (w := (⟨1, 1, 9, 100⟩ : ProjectRenameRecovery.RenameAuditWrite Nat Nat Nat))
-      (Nat.zero_le _) (by rw [hmax]; decide) (by decide)
-    obtain ⟨_, d, hd, _, hs, _, _, _, ready, _⟩ := rename_reopen hi hx rfl disk rfl [.write ⟨1, 1, 9, 100⟩] valid
+      rfl (by rw [hmax]; decide) (by decide)
+    obtain ⟨d, hd, _, hs, _, _, _, ready, _⟩ := rename_reopen hi hx rfl disk rfl
+      [.write ⟨1, 1, 9, 100⟩] valid (fun _ => ⟨⟨1, 1, 9, 100⟩, by simp, rfl, fun h => absurd h (by decide)⟩)
     exact ⟨d, hd, Option.some.inj (hs.settled.symm.trans settled), ready⟩
 
 theorem malformed_shell_refused (cp : ControlPlaneParams) (t0 : Nat) (exp0 : String → Nat)
@@ -766,7 +802,8 @@ def controlAudited : List Lean.Name := [
   ``initial_to_servingControlPlane, ``controlPath_inv, ``servingControlPlane_inv,
   ``servingControlPlane_ready, ``servingControlPlane_policyBindingReady, ``shell_conforms,
   ``shell_path, ``startup_refuses_shell, ``closing_refuses_shell,
-  ``policy_binding_reopen, ``rename_reopen, ``rename_refused_until_reopen,
+  ``policy_binding_reopen, ``rename_reopen, ``rename_reopen_always_possible,
+  ``rename_refused_until_reopen,
   ``rename_broken_clears_only_by_settlement, ``witness_rename_void_failed_cut_requires_settlement,
   ``malformed_shell_refused
 ]
