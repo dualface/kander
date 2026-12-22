@@ -6,22 +6,24 @@ import { CSRF_HEADER, defaultServer, FakeEventSource, failure } from "../test/mo
 import { renderApp } from "../test/render";
 
 describe("doctor view", () => {
-  it("groups doctor lines cleanly and formats raw output in arrival order", () => {
+  it("groups doctor lines with result action continuations cleanly and formats raw output in arrival order", () => {
     const lines = [
       { seq: 1, level: "ok", section: "services", text: "worker running" },
       { seq: 2, level: "warn", section: "agents", text: "codex not in PATH" },
-      { seq: 3, level: "action", section: "services", text: "restarted worker" },
-      { seq: 4, level: "error", section: "config", text: "missing token" },
-      { seq: 5, level: "note", section: "header", text: "checked 4 items" },
+      { seq: 3, level: "action", section: "result", text: "Tip: Run kander init in projects missing rules:" },
+      { seq: 4, level: "info", section: "result", text: "  cd ~/repo && kander init" },
+      { seq: 5, level: "info", section: "result", text: "" },
+      { seq: 6, level: "error", section: "config", text: "missing token" },
+      { seq: 7, level: "note", section: "header", text: "checked 4 items" },
     ];
     const groups = groupDoctorLines(lines);
-    expect(groups.attention.map((l) => l.seq)).toEqual([2, 4]);
-    expect(groups.handled.map((l) => l.seq)).toEqual([3]);
-    expect(groups.other.map((l) => l.seq)).toEqual([1, 5]);
+    expect(groups.attention.map((l) => l.seq)).toEqual([2, 6]);
+    expect(groups.actions.map((l) => l.seq)).toEqual([3, 4]);
+    expect(groups.other.map((l) => l.seq)).toEqual([1, 5, 7]);
     expect(formatRawDoctorOutput(lines)).toContain("[OK] [services] worker running\n[WARN] [agents] codex not in PATH");
   });
 
-  it("explains checks, repairs, and local file modification before starting without auto-running, streams in arrival order, then groups results and copies raw output", async () => {
+  it("explains read-only checks before starting without auto-running, streams in arrival order, groups pending suggestions and commands under Suggested actions, and copies raw output", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
 
@@ -31,8 +33,8 @@ describe("doctor view", () => {
     await renderApp(server, "#/doctor", false);
     expect(await screen.findByRole("heading", { name: "Diagnostics" })).toBeInTheDocument();
     expect(screen.getByText("What it checks")).toBeInTheDocument();
-    expect(screen.getByText("What it repairs")).toBeInTheDocument();
-    expect(screen.getByText(/may modify local files/i)).toBeInTheDocument();
+    expect(screen.getByText("Read-only in Web UI")).toBeInTheDocument();
+    expect(screen.getByText(/only inspects your setup and does not modify local files/i)).toBeInTheDocument();
     expect(server.callsTo("POST", "/api/doctor/run")).toHaveLength(0);
 
     await userEvent.click(screen.getByRole("button", { name: "Start diagnostics" }));
@@ -45,14 +47,16 @@ describe("doctor view", () => {
     act(() => {
       stream?.emit("line", { seq: 1, level: "ok", section: "services", text: "worker running" });
       stream?.emit("line", { seq: 2, level: "warn", section: "agents", text: "codex not in PATH" });
-      stream?.emit("line", { seq: 3, level: "action", section: "services", text: "Run kander service install worker" });
+      stream?.emit("line", { seq: 3, level: "action", section: "result", text: "Tip: Add Kander rules references with kander init" });
+      stream?.emit("line", { seq: 4, level: "info", section: "result", text: "  cd ~/demo && kander init" });
     });
 
     const liveItems = document.querySelectorAll(".doctor-log li");
     expect(Array.from(liveItems).map((el) => el.textContent)).toEqual([
       expect.stringContaining("worker running"),
       expect.stringContaining("codex not in PATH"),
-      expect.stringContaining("Run kander service install worker"),
+      expect.stringContaining("Add Kander rules references with kander init"),
+      expect.stringContaining("cd ~/demo && kander init"),
     ]);
     expect(screen.getByRole("button", { name: "Stop" })).toBeInTheDocument();
 
@@ -60,15 +64,17 @@ describe("doctor view", () => {
       stream?.emit("done", {
         healthy: true,
         canceled: false,
-        summary: { lines: 3, ok: 1, warnings: 1, errors: 0, actions: 1, truncated: false, conclusion: "ready" },
+        summary: { lines: 4, ok: 1, warnings: 1, errors: 0, actions: 1, truncated: false, conclusion: "ready" },
       });
     });
 
     const attention = await screen.findByRole("region", { name: "Needs attention" });
     expect(within(attention).getByText("codex not in PATH")).toBeVisible();
 
-    const handled = screen.getByRole("region", { name: "Handled" });
-    expect(within(handled).getByText("Run kander service install worker")).toBeVisible();
+    expect(screen.queryByRole("region", { name: "Handled" })).not.toBeInTheDocument();
+    const actions = screen.getByRole("region", { name: "Suggested actions" });
+    expect(within(actions).getByText(/Add Kander rules references with kander init/)).toBeVisible();
+    expect(within(actions).getByText(/cd ~\/demo && kander init/)).toBeVisible();
 
     const otherTrigger = screen.getByRole("button", { name: /Other/ });
     expect(otherTrigger).toHaveAttribute("aria-expanded", "false");
@@ -81,13 +87,13 @@ describe("doctor view", () => {
     expect(document.querySelector('.doctor-level-warn [data-icon="warning"]')).toHaveAttribute("aria-hidden", "true");
     expect(document.querySelector('.doctor-level-action [data-icon="arrow-right"]')).toHaveAttribute("aria-hidden", "true");
     expect(screen.getByText(/Healthy/)).toBeInTheDocument();
-    expect(screen.getByText("1 OK · 1 warnings · 0 errors · 1 actions")).toBeInTheDocument();
+    expect(screen.getByText("1 OK · 1 warnings · 0 errors · 1 suggested actions")).toBeInTheDocument();
     expect(stream?.closed).toBe(true);
 
     const copyBtn = screen.getByRole("button", { name: "Copy raw output" });
     await userEvent.click(copyBtn);
     expect(writeText).toHaveBeenCalledWith(
-      "[OK] [services] worker running\n[WARN] [agents] codex not in PATH\n[ACTION] [services] Run kander service install worker",
+      "[OK] [services] worker running\n[WARN] [agents] codex not in PATH\n[ACTION] [result] Tip: Add Kander rules references with kander init\n[INFO] [result]   cd ~/demo && kander init",
     );
     expect(copyBtn).toBeEnabled();
     expect(screen.getByText("Copied")).toBeInTheDocument();

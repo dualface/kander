@@ -1,4 +1,4 @@
-import { fireEvent, screen, within } from "@testing-library/react";
+import { act, fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import type { AgentDetailResponse, AgentsListResponse } from "../typesM2";
@@ -227,5 +227,26 @@ describe("agents view", () => {
 
     await userEvent.click(screen.getByRole("button", { name: "Back to agents" }));
     expect(await screen.findByRole("complementary", { name: "Agent list" })).toBeInTheDocument();
+  });
+
+  it("keeps detail and unsaved JSON draft intact when shrinking from 900px to 390px", async () => {
+    setViewportWidth(900);
+    const server = defaultServer();
+    server.on("GET", "/api/agents", {
+      body: { ...AGENTS_LIST, agents: [AGENTS_LIST.agents[2], AGENTS_LIST.agents[0]] },
+    });
+    server.on("GET", "/api/agents/my-agent", { body: agentDetail("my-agent", "global", false, false) });
+
+    await renderApp(server, "#/settings/agents", false);
+    const editor = await screen.findByLabelText("Schema v2 JSON");
+    const edited = '{"schema_version":2,"name":"my-agent","draft":"keep-me"}';
+    fireEvent.change(editor, { target: { value: edited } });
+
+    act(() => {
+      setViewportWidth(390);
+    });
+
+    expect(screen.getByLabelText("Schema v2 JSON")).toHaveValue(edited);
+    expect(screen.getByRole("button", { name: "Back to agents" })).toBeInTheDocument();
   });
 });

@@ -10,7 +10,7 @@ interface DoctorViewProps {
 
 export interface DoctorGroups {
   attention: DoctorLine[];
-  handled: DoctorLine[];
+  actions: DoctorLine[];
   other: DoctorLine[];
 }
 
@@ -25,18 +25,35 @@ const LEVEL_ICON: Record<string, IconName> = {
 
 export function groupDoctorLines(lines: readonly DoctorLine[]): DoctorGroups {
   const attention: DoctorLine[] = [];
-  const handled: DoctorLine[] = [];
+  const actions: DoctorLine[] = [];
   const other: DoctorLine[] = [];
+  let resultContinuation: "attention" | "actions" | null = null;
+
   for (const line of lines) {
+    if (line.section !== "result") {
+      resultContinuation = null;
+    }
     if (line.level === "error" || line.level === "warn") {
       attention.push(line);
+      resultContinuation = line.section === "result" ? "attention" : null;
     } else if (line.level === "action") {
-      handled.push(line);
+      actions.push(line);
+      resultContinuation = line.section === "result" ? "actions" : null;
+    } else if (line.section === "result" && line.level === "info" && resultContinuation !== null) {
+      if (line.text.trim() === "") {
+        resultContinuation = null;
+        other.push(line);
+      } else if (resultContinuation === "actions") {
+        actions.push(line);
+      } else {
+        attention.push(line);
+      }
     } else {
+      resultContinuation = null;
       other.push(line);
     }
   }
-  return { attention, handled, other };
+  return { attention, actions, other };
 }
 
 export function formatRawDoctorOutput(lines: readonly DoctorLine[]): string {
@@ -335,12 +352,12 @@ export function DoctorView({ api }: DoctorViewProps) {
               subtitle={t("web.doctor_intro_checks_body")}
             />
             <ListRow
-              icon="settings"
-              title={t("web.doctor_intro_repairs_title")}
-              subtitle={t("web.doctor_intro_repairs_body")}
+              icon="info"
+              title={t("web.doctor_intro_readonly_title")}
+              subtitle={t("web.doctor_intro_readonly_body")}
             />
           </GroupedList>
-          <Banner tone="warning">{t("web.doctor_intro_file_warning")}</Banner>
+          <Banner tone="info">{t("web.doctor_intro_cli_note")}</Banner>
           <div className="doctor-intro-actions">
             <Button variant="primary" icon="play" onClick={() => void startRun()}>
               {t("web.doctor_run")}
@@ -401,16 +418,16 @@ export function DoctorView({ api }: DoctorViewProps) {
             </section>
           )}
 
-          {groups.handled.length > 0 && (
-            <section className="admin-section" aria-label={t("web.doctor_grp_handled")}>
+          {groups.actions.length > 0 && (
+            <section className="admin-section" aria-label={t("web.doctor_grp_actions")}>
               <div className="admin-section-head">
                 <div className="admin-section-title-group">
-                  <h3 className="admin-section-title">{t("web.doctor_grp_handled")}</h3>
-                  <span className="admin-pill admin-pill-info">{groups.handled.length}</span>
+                  <h3 className="admin-section-title">{t("web.doctor_grp_actions")}</h3>
+                  <span className="admin-pill admin-pill-info">{groups.actions.length}</span>
                 </div>
               </div>
               <div className="admin-surface">
-                <DoctorLineList lines={groups.handled} />
+                <DoctorLineList lines={groups.actions} />
               </div>
             </section>
           )}

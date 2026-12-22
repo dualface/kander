@@ -97,6 +97,7 @@ export function HookEditor({
   const [error, setError] = useState("");
   const [issues, setIssues] = useState<ValidationIssue[]>([]);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [pendingNewScope, setPendingNewScope] = useState<HookScope | null>(null);
 
   const creating = creatingScope !== null;
   const requestKey = !creating && selected !== null ? `${selected.scope}:${selected.name}:${discardTick}` : null;
@@ -105,6 +106,7 @@ export function HookEditor({
     setError("");
     setIssues([]);
     setConfirmDelete(false);
+    setPendingNewScope(null);
     if (creatingScope !== null) {
       const template = defaultHookJson(creatingScope, "");
       setDetail(null);
@@ -272,12 +274,17 @@ export function HookEditor({
               value={newScope}
               onChange={(value) => {
                 const next = value as HookScope;
+                if (next === newScope) {
+                  return;
+                }
+                if (rawJson !== savedJson) {
+                  setPendingNewScope(next);
+                  return;
+                }
                 const nextTemplate = defaultHookJson(next, newName);
                 setNewScope(next);
                 setRawJson(nextTemplate);
-                if (newName.trim() === "") {
-                  setSavedJson(nextTemplate);
-                }
+                setSavedJson(nextTemplate);
               }}
               options={[
                 { value: "worker", label: t("web.hooks_scope_worker") },
@@ -386,6 +393,25 @@ export function HookEditor({
           busy={saving}
           onClose={() => setConfirmDelete(false)}
           onConfirm={() => void remove()}
+        />
+      )}
+
+      {pendingNewScope !== null && (
+        <AlertDialog
+          title={t("web.admin_unsaved_title")}
+          description={t("web.admin_unsaved_body")}
+          confirmLabel={t("web.opt_unsaved_discard")}
+          cancelLabel={t("web.opt_unsaved_keep")}
+          danger
+          onClose={() => setPendingNewScope(null)}
+          onConfirm={() => {
+            const next = pendingNewScope;
+            const nextTemplate = defaultHookJson(next, newName);
+            setPendingNewScope(null);
+            setNewScope(next);
+            setRawJson(nextTemplate);
+            setSavedJson(nextTemplate);
+          }}
         />
       )}
     </section>

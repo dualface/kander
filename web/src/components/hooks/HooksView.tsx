@@ -170,9 +170,16 @@ export function HooksView({ api, discardTick = 0, onDirtyChange, onToast }: Hook
     }
   };
 
-  const inNarrowDetail = isNarrow && tab === "hooks" && mobileDetailOpen;
-  const showList = !isNarrow || !mobileDetailOpen;
-  const showDetail = !isNarrow || mobileDetailOpen;
+  useEffect(() => {
+    if (isNarrow && tab === "hooks" && (editorDirty || creatingScope !== null)) {
+      setMobileDetailOpen(true);
+    }
+  }, [isNarrow, tab, editorDirty, creatingScope]);
+
+  const narrowDetailVisible = mobileDetailOpen || editorDirty || creatingScope !== null;
+  const inNarrowDetail = isNarrow && tab === "hooks" && narrowDetailVisible;
+  const showList = !isNarrow || !narrowDetailVisible;
+  const showDetail = !isNarrow || narrowDetailVisible;
   const hooks = data?.hooks ?? [];
 
   return (

@@ -128,8 +128,15 @@ export function AgentsView({ api, discardTick = 0, onDirtyChange, onToast }: Age
     [creating, selected, isNarrow, editorDirty, runItemAction],
   );
 
-  const showList = !isNarrow || !mobileDetailOpen;
-  const showDetail = !isNarrow || mobileDetailOpen;
+  useEffect(() => {
+    if (isNarrow && (editorDirty || creating)) {
+      setMobileDetailOpen(true);
+    }
+  }, [isNarrow, editorDirty, creating]);
+
+  const narrowDetailVisible = mobileDetailOpen || editorDirty || creating;
+  const showList = !isNarrow || !narrowDetailVisible;
+  const showDetail = !isNarrow || narrowDetailVisible;
   const agents = data?.agents ?? [];
 
   return (

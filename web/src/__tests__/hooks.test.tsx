@@ -1,4 +1,4 @@
-import { fireEvent, screen, within } from "@testing-library/react";
+import { act, fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import type { HookDeliveriesResponse, HookDetailResponse, HooksListResponse } from "../typesM2";
@@ -258,5 +258,56 @@ describe("hooks view", () => {
     expect(await screen.findByLabelText("Hook Schema v1 JSON")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Back to hooks" }));
     expect(await screen.findByRole("complementary", { name: "Hook subscriptions" })).toBeInTheDocument();
+  });
+
+  it("guards unsaved JSON edits when changing create-form scope and preserves drafts when shrinking from 900px to 390px", async () => {
+    setViewportWidth(900);
+    const server = defaultServer();
+    server.on("GET", "/api/hooks", {
+      body: {
+        ...HOOKS_LIST,
+        server_scope_available: true,
+        server_scope: { available: true, online: true },
+        hints: [],
+      },
+    });
+    server.on("GET", "/api/hooks/worker/local-exec", { body: HOOK_DETAIL });
+
+    await renderApp(server, "#/settings/hooks", false);
+    const initialEditor = await screen.findByLabelText("Hook Schema v1 JSON");
+    const autoDraft = '{"schema_version":1,"name":"local-exec","draft":"resize-safe"}';
+    fireEvent.change(initialEditor, { target: { value: autoDraft } });
+
+    act(() => {
+      setViewportWidth(390);
+    });
+    expect(screen.getByLabelText("Hook Schema v1 JSON")).toHaveValue(autoDraft);
+    expect(screen.getByRole("button", { name: "Back to hooks" })).toBeInTheDocument();
+
+    act(() => {
+      setViewportWidth(1440);
+    });
+    await userEvent.click(screen.getByRole("button", { name: "New hook" }));
+    const leaveDialog = await screen.findByRole("alertdialog", { name: "Unsaved JSON changes" });
+    await userEvent.click(within(leaveDialog).getByRole("button", { name: "Discard changes" }));
+
+    const createEditor = await screen.findByLabelText("Hook Schema v1 JSON");
+    const workerDraft = (createEditor as HTMLTextAreaElement).value.replace("Local Exec Hook", "Draft");
+    fireEvent.change(createEditor, { target: { value: workerDraft } });
+
+    const scopeCombo = screen.getByRole("combobox", { name: "Hook scope" });
+    await userEvent.click(scopeCombo);
+    await userEvent.click(within(screen.getByRole("listbox", { name: "Hook scope" })).getByRole("option", { name: "Server" }));
+    const keepDialog = await screen.findByRole("alertdialog", { name: "Unsaved JSON changes" });
+    await userEvent.click(within(keepDialog).getByRole("button", { name: "Keep editing" }));
+    expect(scopeCombo).toHaveTextContent("Worker");
+    expect(screen.getByLabelText("Hook Schema v1 JSON")).toHaveValue(workerDraft);
+
+    await userEvent.click(scopeCombo);
+    await userEvent.click(within(screen.getByRole("listbox", { name: "Hook scope" })).getByRole("option", { name: "Server" }));
+    const discardDialog = await screen.findByRole("alertdialog", { name: "Unsaved JSON changes" });
+    await userEvent.click(within(discardDialog).getByRole("button", { name: "Discard changes" }));
+    expect(scopeCombo).toHaveTextContent("Server");
+    expect((screen.getByLabelText("Hook Schema v1 JSON") as HTMLTextAreaElement).value).toContain('"mode": "webhook"');
   });
 });
