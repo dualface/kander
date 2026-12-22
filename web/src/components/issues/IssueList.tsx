@@ -97,7 +97,8 @@ export function IssueList({
           {issues.map((item) => {
             const selected = selectedNumber === item.number;
             const relative = formatRelativeTime(item.updated_at, now, language);
-            const hasTags = item.labels.length > 0 || Boolean(item.bound_card);
+            const labels = item.labels ?? [];
+            const hasTags = labels.length > 0 || Boolean(item.bound_card);
             return (
               <li key={item.number} className="issue-row-item">
                 <button
@@ -129,7 +130,7 @@ export function IssueList({
                           <span>{formatBoundCardState(item.bound_card.state, t)}</span>
                         </span>
                       )}
-                      {item.labels.map((label) => (
+                      {labels.map((label) => (
                         <span key={label} className="issue-label-pill">
                           {label}
                         </span>

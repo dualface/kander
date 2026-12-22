@@ -67,8 +67,8 @@ export function IssuesView({
   const [detail, setDetail] = useState<IssueDetailResponse | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailSlow, setDetailSlow] = useState(false);
-  const [detailError, setDetailError] = useState("");
-  const [activeAction, setActiveAction] = useState<IssueActionName | null>(null);
+  const [detailError, setDetailError] = useState<{ code: string; message: string } | null>(null);
+  const [activeAction, setActiveAction] = useState<{ action: IssueActionName; number: number } | null>(null);
   const [localTick, setLocalTick] = useState(0);
   const [now, setNow] = useState(() => new Date());
 
@@ -110,7 +110,7 @@ export function IssuesView({
         if (!signal?.aborted) {
           setListData(data);
           onRepoChange?.(data.repository ?? null);
-          onKnownLabels(data.issues.flatMap((item) => item.labels));
+          onKnownLabels((data.issues ?? []).flatMap((item) => item.labels ?? []));
           setListLoading(false);
         }
       } catch (failure) {
@@ -127,6 +127,7 @@ export function IssuesView({
   useEffect(() => {
     setListData(null);
     setListError(null);
+    setActiveAction(null);
   }, [project]);
 
   useEffect(() => {
@@ -139,16 +140,16 @@ export function IssuesView({
   }, [loadList, refreshTick, localTick, readOnly]);
 
   useEffect(() => {
+    setActiveAction((current) => (current !== null && current.number === selectedNumber ? current : null));
     if (readOnly || selectedNumber === null) {
       setDetail(null);
-      setDetailError("");
+      setDetailError(null);
       setDetailLoading(false);
-      setActiveAction(null);
       return undefined;
     }
     const controller = new AbortController();
     setDetailLoading(true);
-    setDetailError("");
+    setDetailError(null);
     api
       .issue(project, selectedNumber, controller.signal)
       .then((data) => {
@@ -160,7 +161,8 @@ export function IssuesView({
       })
       .catch((failure: unknown) => {
         if (!controller.signal.aborted && !isAbort(failure)) {
-          setDetailError(errorMessage(failure));
+          const code = failure instanceof ApiError ? failure.code : "error";
+          setDetailError({ code, message: errorMessage(failure) });
           setDetailLoading(false);
         }
       });
@@ -198,23 +200,26 @@ export function IssuesView({
 
   const retryAll = () => setLocalTick((v) => v + 1);
 
-  const renderListError = () => {
-    if (listError === null) {
-      return null;
-    }
-    const isUnavailable = listError.code === "issues_unavailable";
-    const isUnauth = listError.code === "issues_unauthenticated";
+  const listWarnings = listData?.warnings ?? [];
+
+  const renderIssueError = (err: { code: string; message: string }, kind: "list" | "detail") => {
+    const isUnavailable = err.code === "issues_unavailable";
+    const isUnauth = err.code === "issues_unauthenticated";
     const icon = isUnavailable ? "warning" : isUnauth ? "lock" : "error";
     const title = isUnavailable
       ? t("web.issues_unavailable_title")
       : isUnauth
         ? t("web.issues_unauthenticated_title")
-        : t("web.issues_error_title");
+        : kind === "list"
+          ? t("web.issues_error_title")
+          : t("web.issues_detail_error_title");
     const description = isUnavailable
       ? t("web.issues_unavailable")
       : isUnauth
         ? t("web.issues_unauthenticated")
-        : t("web.issues_error", listError.message);
+        : kind === "list"
+          ? t("web.issues_error", err.message)
+          : t("web.issues_detail_error", err.message);
 
     return (
       <div className="issues-error-surface" role="alert">
@@ -224,8 +229,8 @@ export function IssuesView({
           description={
             <>
               <span>{description}</span>
-              {(isUnavailable || isUnauth) && listError.message !== "" && (
-                <span className="issues-error-detail">{listError.message}</span>
+              {(isUnavailable || isUnauth) && err.message !== "" && (
+                <span className="issues-error-detail">{err.message}</span>
               )}
             </>
           }
@@ -277,10 +282,10 @@ export function IssuesView({
         </div>
       )}
 
-      {!narrowDetail && listData && listData.warnings.length > 0 && (
+      {!narrowDetail && listWarnings.length > 0 && (
         <Banner tone="warning">
           <ul className="issue-warnings-list" aria-label={t("web.warnings_title")}>
-            {listData.warnings.map((warning) => (
+            {listWarnings.map((warning) => (
               <li key={warning}>{warning}</li>
             ))}
           </ul>
@@ -288,7 +293,7 @@ export function IssuesView({
       )}
 
       {listError !== null && !narrowDetail ? (
-        renderListError()
+        renderIssueError(listError, "list")
       ) : (
         <div
           className={[
@@ -330,21 +335,8 @@ export function IssuesView({
                   <EmptyState icon="issue" title={t("web.issues_select_hint")} />
                 </div>
               )}
-              {selectedNumber !== null && detailError !== "" && (
-                <div className="issues-error-surface" role="alert">
-                  <EmptyState
-                    icon="error"
-                    title={t("web.issues_detail_error_title")}
-                    description={t("web.issues_detail_error", detailError)}
-                    action={
-                      <Button variant="secondary" size="sm" onClick={retryAll}>
-                        {t("web.retry")}
-                      </Button>
-                    }
-                  />
-                </div>
-              )}
-              {selectedNumber !== null && detailLoading && detail?.number !== selectedNumber && detailError === "" && (
+              {selectedNumber !== null && detailError !== null && renderIssueError(detailError, "detail")}
+              {selectedNumber !== null && detailLoading && detail?.number !== selectedNumber && detailError === null && (
                 <div className="issues-detail-skeleton-wrap">
                   <p className="visually-hidden" role="status" aria-live="polite">
                     {detailSlow ? t("web.issues_waiting_gh") : t("web.loading")}
@@ -363,19 +355,24 @@ export function IssuesView({
                 </div>
               )}
               {detail && detail.number === selectedNumber && (
-                <IssueDetailPane detail={detail} cardTitlesById={cardTitlesById} onAction={setActiveAction} />
+                <IssueDetailPane
+                  detail={detail}
+                  cardTitlesById={cardTitlesById}
+                  onAction={(nextAction) => setActiveAction({ action: nextAction, number: detail.number })}
+                />
               )}
             </section>
           )}
         </div>
       )}
 
-      {activeAction !== null && detail && (
+      {activeAction !== null && detail && detail.number === activeAction.number && selectedNumber === activeAction.number && (
         <IssueActionDialog
+          key={`${activeAction.number}-${activeAction.action}`}
           api={api}
           project={project}
           issue={detail}
-          action={activeAction}
+          action={activeAction.action}
           onClose={() => setActiveAction(null)}
           onDone={({ text, taskId }) => {
             setActiveAction(null);

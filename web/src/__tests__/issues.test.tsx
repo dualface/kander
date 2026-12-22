@@ -24,7 +24,6 @@ function makeListResponse(overrides: Partial<IssuesListResponse> = {}): IssuesLi
     query: "",
     labels: [],
     more: false,
-    warnings: [],
     issues: [
       {
         number: 42,
@@ -92,7 +91,6 @@ function makeDetailResponse(overrides: Partial<IssueDetailResponse> = {}): Issue
     ],
     bound_card: null,
     available_actions: ["import", "takeover"],
-    warnings: [],
     ...overrides,
   };
 }
@@ -194,10 +192,8 @@ describe("GitHub Issues panel", () => {
     expect(window.location.hash).toBe("#/issues/42");
     expect(await screen.findByRole("heading", { level: 2, name: "Fix crash on startup" })).toBeInTheDocument();
 
-    act(() => {
-      window.location.hash = "#/issues/43";
-      window.dispatchEvent(new HashChangeEvent("hashchange"));
-    });
+    window.history.back();
+    await waitFor(() => expect(window.location.hash).toBe("#/issues/43"));
     expect(await screen.findByRole("heading", { level: 2, name: "Unbound enhancement request" })).toBeInTheDocument();
 
     first.unmount();
@@ -209,6 +205,81 @@ describe("GitHub Issues panel", () => {
     await waitFor(() => expect(window.location.hash).toBe("#/issues"));
     expect(await screen.findByText("Select an issue to view details and available actions.")).toBeInTheDocument();
     expect(serverInvalid.callsTo("GET", new RegExp(`^${BASE}/issues/`))).toHaveLength(0);
+  });
+
+  it("closes an open issue action dialog when navigating back to a different issue", async () => {
+    const server = defaultServer();
+    server.on("GET", `${BASE}/issues`, { body: makeListResponse() });
+    server.on("GET", `${BASE}/issues/42`, {
+      body: makeDetailResponse({
+        number: 42,
+        title: "Fix crash on startup",
+        bound_card: null,
+        available_actions: ["import", "takeover"],
+      }),
+    });
+    server.on("GET", `${BASE}/issues/43`, { body: makeDetailResponse({ number: 43, title: "Unbound enhancement request" }) });
+
+    const user = userEvent.setup();
+    await renderApp(server, "#/issues/42", false);
+    expect(await screen.findByRole("heading", { level: 2, name: "Fix crash on startup" })).toBeInTheDocument();
+
+    await user.click(await screen.findByRole("button", { name: /Unbound enhancement request/ }));
+    await waitFor(() => expect(window.location.hash).toBe("#/issues/43"));
+    const detail43 = await screen.findByRole("article", { name: "Issue details" });
+    await user.click(within(detail43).getByRole("button", { name: "Import as task card" }));
+    const dialog = await screen.findByRole("dialog", { name: "Import issue #43" });
+    await user.click(within(dialog).getByRole("combobox", { name: "Type" }));
+    await user.click(within(screen.getByRole("listbox", { name: "Type" })).getByRole("option", { name: "Feature" }));
+
+    window.history.back();
+    await waitFor(() => expect(window.location.hash).toBe("#/issues/42"));
+    expect(await screen.findByRole("heading", { level: 2, name: "Fix crash on startup" })).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("shows distinct error states with Retry on narrow direct detail loads", async () => {
+    setViewportWidth(390);
+    const cases = [
+      {
+        reply: failure(409, "issues_unavailable", "gh missing"),
+        title: "GitHub Issues unavailable",
+        body: /GitHub Issues are unavailable for this repository/,
+      },
+      {
+        reply: failure(409, "issues_unauthenticated", "gh auth failed"),
+        title: "GitHub CLI not signed in",
+        body: /GitHub CLI is not authenticated/,
+      },
+      {
+        reply: failure(502, "issues_provider_error", "upstream detail failure"),
+        title: "Could not load issue",
+        body: /Could not load issue details: upstream detail failure/,
+      },
+    ];
+
+    for (const testCase of cases) {
+      const server = defaultServer();
+      server.on("GET", `${BASE}/issues`, { body: makeListResponse() });
+      let detailAttempts = 0;
+      server.on("GET", `${BASE}/issues/42`, () => {
+        detailAttempts += 1;
+        if (detailAttempts === 1) {
+          return testCase.reply;
+        }
+        return { body: makeDetailResponse({ number: 42, title: "Fix crash on startup" }) };
+      });
+
+      const user = userEvent.setup();
+      const view = await renderApp(server, "#/issues/42", false);
+      expect(await screen.findByRole("heading", { name: testCase.title })).toBeInTheDocument();
+      expect(screen.getByText(testCase.body)).toBeInTheDocument();
+
+      await user.click(screen.getByRole("button", { name: "Retry" }));
+      expect(await screen.findByRole("heading", { level: 2, name: "Fix crash on startup" })).toBeInTheDocument();
+      expect(server.callsTo("GET", `${BASE}/issues/42`).length).toBeGreaterThanOrEqual(2);
+      view.unmount();
+    }
   });
 
   it("renders sanitized HTML, safe external links, cached/warning/comments-not-loaded notices, and bound card links", async () => {

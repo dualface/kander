@@ -36,7 +36,7 @@ export interface IssuesListResponse {
   labels: string[];
   more: boolean;
   issues: IssueListItem[];
-  warnings: string[];
+  warnings?: string[];
 }
 
 export interface IssueComment {
@@ -66,7 +66,7 @@ export interface IssueDetailResponse {
   comments: IssueComment[];
   bound_card?: IssueBoundCard | null;
   available_actions: IssueActionName[];
-  warnings: string[];
+  warnings?: string[];
 }
 
 export interface IssueImportRequest {
@@ -101,5 +101,5 @@ export interface IssueActionResponse {
   agent: string;
   launcher: string;
   address: string;
-  warnings: string[];
+  warnings?: string[];
 }

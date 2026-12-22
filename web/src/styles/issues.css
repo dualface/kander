@@ -123,6 +123,21 @@
   background: var(--fill-secondary);
 }
 
+.issue-row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.issue-row-item:first-child .issue-row {
+  border-top-left-radius: var(--radius-group);
+  border-top-right-radius: var(--radius-group);
+}
+
+.issue-row-item:last-child .issue-row {
+  border-bottom-left-radius: var(--radius-group);
+  border-bottom-right-radius: var(--radius-group);
+}
+
 .issue-row-selected,
 .issue-row-selected:hover {
   background: var(--accent-soft);

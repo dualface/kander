@@ -18,8 +18,13 @@ export function IssueDetailPane({ detail, cardTitlesById, onAction }: IssueDetai
   const externalUrl = safeExternalUrl(detail.url);
   const bound = detail.bound_card ?? null;
   const boundTitle = bound ? cardTitlesById.get(bound.task_id) : undefined;
-  const primaryAction = detail.available_actions[0] ?? null;
-  const secondaryActions = detail.available_actions.slice(1);
+  const availableActions = detail.available_actions ?? [];
+  const warnings = detail.warnings ?? [];
+  const labels = detail.labels ?? [];
+  const assignees = detail.assignees ?? [];
+  const comments = detail.comments ?? [];
+  const primaryAction = availableActions[0] ?? null;
+  const secondaryActions = availableActions.slice(1);
   const moreItems: MenuItem[] = secondaryActions.map((act) => ({
     id: act,
     label: t(`web.issues_act_${act}`),
@@ -59,10 +64,10 @@ export function IssueDetailPane({ detail, cardTitlesById, onAction }: IssueDetai
 
       {detail.from_cache && <Banner tone="info">{t("web.issues_from_cache")}</Banner>}
 
-      {detail.warnings && detail.warnings.length > 0 && (
+      {warnings.length > 0 && (
         <Banner tone="warning">
           <ul className="issue-warnings-list" aria-label={t("web.warnings_title")}>
-            {detail.warnings.map((warning) => (
+            {warnings.map((warning) => (
               <li key={warning}>{warning}</li>
             ))}
           </ul>
@@ -93,19 +98,19 @@ export function IssueDetailPane({ detail, cardTitlesById, onAction }: IssueDetai
         </a>
       )}
 
-      {(detail.labels.length > 0 || detail.assignees.length > 0) && (
+      {(labels.length > 0 || assignees.length > 0) && (
         <div className="issue-detail-taxonomy">
-          {detail.labels.length > 0 && (
+          {labels.length > 0 && (
             <div className="issue-labels">
-              {detail.labels.map((label) => (
+              {labels.map((label) => (
                 <span key={label} className="issue-label-pill">
                   {label}
                 </span>
               ))}
             </div>
           )}
-          {detail.assignees.length > 0 && (
-            <p className="issue-detail-muted">{t("web.issues_assignees", detail.assignees.join(", "))}</p>
+          {assignees.length > 0 && (
+            <p className="issue-detail-muted">{t("web.issues_assignees", assignees.join(", "))}</p>
           )}
         </div>
       )}
@@ -114,14 +119,14 @@ export function IssueDetailPane({ detail, cardTitlesById, onAction }: IssueDetai
         <Markdown html={detail.html} text={detail.body} />
       </div>
 
-      <section className="issue-comments" aria-label={t("web.issues_comments_title", detail.comments.length)}>
-        <h3 className="issue-comments-title">{t("web.issues_comments_title", detail.comments.length)}</h3>
+      <section className="issue-comments" aria-label={t("web.issues_comments_title", comments.length)}>
+        <h3 className="issue-comments-title">{t("web.issues_comments_title", comments.length)}</h3>
         {!detail.comments_loaded && <Banner tone="info">{t("web.issues_comments_not_loaded")}</Banner>}
-        {detail.comments_loaded && detail.comments.length === 0 ? (
+        {detail.comments_loaded && comments.length === 0 ? (
           <p className="issue-comments-empty">{t("web.issues_comments_empty")}</p>
-        ) : detail.comments.length > 0 ? (
+        ) : comments.length > 0 ? (
           <ul className="issue-comment-list">
-            {detail.comments.map((comment, index) => {
+            {comments.map((comment, index) => {
               const commentUrl = safeExternalUrl(comment.url);
               return (
                 <li key={`${comment.author}-${comment.created_at}-${index}`} className="issue-comment">
