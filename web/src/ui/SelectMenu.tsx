@@ -300,9 +300,17 @@ export function SelectMenu(props: SelectMenuProps) {
       return;
     }
     if (event.key === "Tab") {
-      if (!allowCustom) {
-        closeMenu(false);
+      if (allowCustom) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.shiftKey) {
+          closeMenu(true);
+        } else {
+          customInputRef.current?.focus();
+        }
+        return;
       }
+      closeMenu(false);
       return;
     }
     if (event.key === "ArrowDown") {
@@ -522,6 +530,14 @@ export function SelectMenu(props: SelectMenuProps) {
                   event.preventDefault();
                   listboxRef.current?.focus();
                   setActiveIndex(lastEnabled());
+                } else if (event.key === "Tab") {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  if (event.shiftKey) {
+                    listboxRef.current?.focus();
+                  } else {
+                    closeMenu(true);
+                  }
                 }
               }}
             />

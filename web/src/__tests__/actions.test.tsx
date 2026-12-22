@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { ALPHA, BETA, CSRF, DELTA, ZETA, PROJECT, makeBoard, makeCard, makeDetail, makeMeta } from "../test/fixtures";
 import { CSRF_HEADER, defaultServer, failure, type MockServer } from "../test/mocks";
 import { renderApp } from "../test/render";
+import { setViewportWidth } from "../test/viewport";
 
 const BASE = `/api/projects/${PROJECT}`;
 const TASK_URL = `${BASE}/tasks/${ALPHA.task_id}`;
@@ -189,12 +190,46 @@ describe("start action", () => {
     expect(server.callsTo("POST", `${TASK_URL}/start`)[0].body).toEqual({ expected_revision: ALPHA.revision });
   });
 
-  it("displays scheduled plan and submits with confirm digest", async () => {
+  it("lets keyboard users reach custom Agent and Launcher inputs via Enter then Tab inside StartDialog", async () => {
+    const server = defaultServer();
+    const panel = await open(server, ["start"]);
+    await userEvent.click(within(panel).getByRole("button", { name: "Start" }));
+    const box = dialog();
+    await within(box).findByText("Standard");
+
+    const agentCombo = within(box).getByRole("combobox", { name: "Agent" });
+    agentCombo.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(screen.getByRole("listbox", { name: "Agent" })).toBeInTheDocument();
+    await userEvent.tab();
+    const customAgentInput = screen.getByPlaceholderText("Type a custom agent name and press Enter…");
+    expect(customAgentInput).toHaveFocus();
+    await userEvent.type(customAgentInput, "custom-agent{Enter}");
+    await waitFor(() => {
+      const previews = server.callsTo("GET", `${TASK_URL}/start-preview`);
+      expect(previews[previews.length - 1].search.get("agent")).toBe("custom-agent");
+    });
+
+    const launcherCombo = within(box).getByRole("combobox", { name: "Launcher" });
+    launcherCombo.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(screen.getByRole("listbox", { name: "Launcher" })).toBeInTheDocument();
+    await userEvent.tab();
+    const customLauncherInput = screen.getByPlaceholderText("Type a custom launcher name and press Enter…");
+    expect(customLauncherInput).toHaveFocus();
+    await userEvent.type(customLauncherInput, "custom-mux{Enter}");
+    await waitFor(() => {
+      const previews = server.callsTo("GET", `${TASK_URL}/start-preview`);
+      expect(previews[previews.length - 1].search.get("launcher")).toBe("custom-mux");
+    });
+  });
+
+  it("displays scheduled plan together with backlog move notice and submits with confirm digest", async () => {
     const server = defaultServer();
     server.on("GET", `${TASK_URL}/start-preview`, {
       body: {
         task_id: ALPHA.task_id,
-        state: "todo",
+        state: "backlog",
         agent: "agy",
         launcher: "tmux",
         plan: "Stage 1: alpha\nStage 2: beta",
@@ -208,6 +243,7 @@ describe("start action", () => {
     await userEvent.click(within(panel).getByRole("button", { name: "Start" }));
     const box = dialog();
     expect(await within(box).findByText(/Stage 1: alpha/)).toBeInTheDocument();
+    expect(within(box).getByText(/in Backlog.*move it to To do first/i)).toBeInTheDocument();
     await userEvent.click(within(box).getByRole("button", { name: "Authorize all listed stages" }));
     await waitFor(() => expect(server.callsTo("POST", `${TASK_URL}/start`)).toHaveLength(1));
     expect(server.callsTo("POST", `${TASK_URL}/start`)[0].body).toEqual({
@@ -677,6 +713,53 @@ describe("move actions", () => {
     expect(screen.getByRole("dialog")).toBeInTheDocument();
     release();
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  });
+
+  it("lets keyboard users focus and activate Undo while medium (900px) detail overlay stays open", async () => {
+    setViewportWidth(900);
+    const server = defaultServer();
+    let rev = ALPHA.revision;
+    let currentState = "backlog";
+    server.on("GET", TASK_URL, () => ({
+      body: makeDetail(makeCard({ ...ALPHA, state: currentState, revision: rev }), {
+        available_actions: ["pick", "backlog"],
+      }),
+    }));
+    server.on("POST", `${TASK_URL}/move`, (call) => {
+      rev += 1;
+      currentState = call.body?.action === "pick" ? "todo" : "backlog";
+      return { body: { task_id: ALPHA.task_id, state: currentState, revision: rev } };
+    });
+
+    await renderApp(server, `#/task/${ALPHA.task_id}`);
+    const panel = await screen.findByRole("dialog", { name: "Task details" });
+    await within(panel).findByRole("heading", { level: 2, name: ALPHA.title });
+
+    await openMenuAction(panel, "Move to To do");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Undo" })).toBeInTheDocument());
+    expect(screen.getByRole("dialog", { name: "Task details" })).toBeInTheDocument();
+
+    const undoPickBtn = screen.getByRole("button", { name: "Undo" });
+    for (let step = 0; step < 20 && document.activeElement !== undoPickBtn; step += 1) {
+      await userEvent.tab({ shift: true });
+    }
+    expect(undoPickBtn).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => expect(server.callsTo("POST", `${TASK_URL}/move`)).toHaveLength(2));
+    expect(server.callsTo("POST", `${TASK_URL}/move`)[1].body).toEqual({ action: "backlog", expected_revision: ALPHA.revision + 1 });
+    await waitFor(() => expect(screen.getByText("Undone. Returned to Backlog.")).toBeInTheDocument());
+
+    await openMenuAction(panel, "Return to Backlog");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Undo" })).toBeInTheDocument());
+
+    const undoBacklogBtn = screen.getByRole("button", { name: "Undo" });
+    for (let step = 0; step < 20 && document.activeElement !== undoBacklogBtn; step += 1) {
+      await userEvent.tab({ shift: true });
+    }
+    expect(undoBacklogBtn).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => expect(server.callsTo("POST", `${TASK_URL}/move`)).toHaveLength(4));
+    expect(server.callsTo("POST", `${TASK_URL}/move`)[3].body).toEqual({ action: "pick", expected_revision: ALPHA.revision + 3 });
   });
 
   it("refreshes the card and board after a successful direct move", async () => {

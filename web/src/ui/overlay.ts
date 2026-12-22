@@ -43,11 +43,18 @@ export function focusables(root: HTMLElement): HTMLElement[] {
   );
 }
 
-export function trapTabKey(event: KeyboardEvent | ReactKeyboardEvent<HTMLElement>, root: HTMLElement | null): void {
+export function trapTabKey(
+  event: KeyboardEvent | ReactKeyboardEvent<HTMLElement>,
+  root: HTMLElement | null,
+  extraRoots?: readonly (HTMLElement | null)[],
+): void {
   if (event.key !== "Tab" || !root) {
     return;
   }
-  const items = focusables(root);
+  const extraItems = extraRoots
+    ? extraRoots.flatMap((extra) => (extra && !root.contains(extra) ? focusables(extra) : []))
+    : [];
+  const items = [...focusables(root), ...extraItems];
   if (items.length === 0) {
     event.preventDefault();
     if (document.activeElement !== root) {
@@ -57,7 +64,18 @@ export function trapTabKey(event: KeyboardEvent | ReactKeyboardEvent<HTMLElement
   }
   const first = items[0];
   const last = items[items.length - 1];
-  const active = document.activeElement;
+  const active = document.activeElement as HTMLElement | null;
+  if (extraItems.length > 0) {
+    const idx = active ? items.indexOf(active) : -1;
+    event.preventDefault();
+    if (idx === -1) {
+      (event.shiftKey ? last : first).focus();
+    } else {
+      const nextIdx = (idx + (event.shiftKey ? -1 : 1) + items.length) % items.length;
+      items[nextIdx].focus();
+    }
+    return;
+  }
   if (event.shiftKey && (active === first || active === root || !root.contains(active))) {
     event.preventDefault();
     last.focus();

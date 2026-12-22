@@ -114,7 +114,8 @@ export function TaskDetailPanel(props: TaskDetailPanelProps) {
         return;
       }
       if (event.key === "Tab") {
-        trapTabKey(event, panelRef.current);
+        const toastRegion = document.querySelector<HTMLElement>(".ui-toast-region");
+        trapTabKey(event, panelRef.current, toastRegion ? [toastRegion] : undefined);
         return;
       }
       if (
@@ -261,7 +262,7 @@ export function TaskDetailPanel(props: TaskDetailPanelProps) {
   }
 
   const onOverlayKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
-    if (!isMediumOverlay) {
+    if (!isMediumOverlay || event.defaultPrevented) {
       return;
     }
     if (event.key === "Escape" && isTopOverlay(overlayIdRef.current)) {
@@ -271,7 +272,8 @@ export function TaskDetailPanel(props: TaskDetailPanelProps) {
       return;
     }
     if (event.key === "Tab" && isTopOverlay(overlayIdRef.current)) {
-      trapTabKey(event, panelRef.current);
+      const toastRegion = document.querySelector<HTMLElement>(".ui-toast-region");
+      trapTabKey(event, panelRef.current, toastRegion ? [toastRegion] : undefined);
     }
   };
 

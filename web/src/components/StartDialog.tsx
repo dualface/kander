@@ -174,7 +174,7 @@ export function StartDialog({ ctx, taskId, title, state, onClose }: StartDialogP
     });
 
   const effectiveState = preview?.state ?? state;
-  const showBacklogNotice = effectiveState === "backlog" && !preview?.plan;
+  const showBacklogNotice = effectiveState === "backlog";
   const warnings = preview?.warnings ?? [];
   const tierLabel = preview?.tier ? (KNOWN_TIERS.has(preview.tier) ? t(`web.diff_${preview.tier}`) : preview.tier) : "";
   const sizeLabel =

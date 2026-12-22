@@ -108,6 +108,9 @@ export function Sheet({
   }, []);
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
+    if (!isTopOverlay(overlayIdRef.current) || event.defaultPrevented) {
+      return;
+    }
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
@@ -295,6 +298,9 @@ export function AlertDialog({
   }, []);
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLFormElement>) => {
+    if (!isTopOverlay(overlayIdRef.current) || event.defaultPrevented) {
+      return;
+    }
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
