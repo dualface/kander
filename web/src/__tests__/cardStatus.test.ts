@@ -399,6 +399,8 @@ describe("boardModel narrow column defaults and paging", () => {
     expect(resolveColumnWindow(cards, undefined, null, "t-119")).toEqual({ start: 70, end: 120 });
     expect(resolveColumnWindow(cards, { start: 70, end: 120 }, "t-69", "t-119")).toEqual({ start: 20, end: 120 });
     expect(resolveColumnWindow(cards, { start: 70, end: 120 }, "t-0", null)).toEqual({ start: 0, end: 50 });
+    expect(resolveColumnWindow(cards, { start: 50, end: 150 }, "t-74", null)).toEqual({ start: 50, end: 150 });
+    expect(resolveColumnWindow(cards, { start: 0, end: 100 }, "t-74", null)).toEqual({ start: 0, end: 100 });
     expect(resolveColumnWindow(cards.slice(0, 10), { start: 70, end: 120 }, null, null)).toEqual({ start: 0, end: 120 });
     expect(resolveColumnWindow([], { start: 70, end: 120 }, null, null)).toEqual({ start: 0, end: 50 });
   });

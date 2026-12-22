@@ -179,11 +179,22 @@ export function Board({
 }: BoardProps) {
   const { t } = useI18n();
   const boardRef = useRef<HTMLDivElement>(null);
-  const [windows, setWindows] = useState<Record<string, ColumnWindow>>({});
+  const contextKey = `${data.project}\0${query}`;
+  const [windowState, setWindowState] = useState<{ key: string; byState: Record<string, ColumnWindow> }>({
+    key: contextKey,
+    byState: {},
+  });
+  const [appliedActive, setAppliedActive] = useState<{ key: string; id: string | null }>({
+    key: contextKey,
+    id: null,
+  });
 
-  useEffect(() => {
-    setWindows({});
-  }, [data.project, query]);
+  const currentWindows = useMemo(
+    () => (windowState.key === contextKey ? windowState.byState : {}),
+    [windowState, contextKey],
+  );
+  const pendingActiveId =
+    activeId !== null && (appliedActive.key !== contextKey || appliedActive.id !== activeId) ? activeId : null;
 
   const grouped = useMemo(() => cardsByState(data.tasks), [data.tasks]);
   const allColumns = useMemo(() => displayedColumnStates(data, grouped), [data, grouped]);
@@ -197,18 +208,19 @@ export function Board({
     const next: Record<string, ColumnWindow> = {};
     for (const state of allColumns) {
       const cards = grouped.get(state) ?? [];
-      next[state] = resolveColumnWindow(cards, windows[state], selectedId, activeId);
+      next[state] = resolveColumnWindow(cards, currentWindows[state], selectedId, pendingActiveId);
     }
     return next;
-  }, [allColumns, grouped, windows, selectedId, activeId]);
+  }, [allColumns, grouped, currentWindows, selectedId, pendingActiveId]);
 
   useEffect(() => {
-    setWindows((previous) => {
-      let changed = false;
-      const merged: Record<string, ColumnWindow> = { ...previous };
+    setWindowState((previous) => {
+      const base = previous.key === contextKey ? previous.byState : {};
+      let changed = previous.key !== contextKey;
+      const merged: Record<string, ColumnWindow> = { ...base };
       for (const state of allColumns) {
         const eff = effectiveWindows[state] ?? { start: 0, end: COLUMN_PAGE_SIZE };
-        const prev = previous[state];
+        const prev = base[state];
         if (!prev) {
           if (eff.start !== 0 || eff.end !== COLUMN_PAGE_SIZE) {
             merged[state] = eff;
@@ -219,9 +231,16 @@ export function Board({
           changed = true;
         }
       }
-      return changed ? merged : previous;
+      return changed ? { key: contextKey, byState: merged } : previous;
     });
-  }, [allColumns, effectiveWindows]);
+    if (activeId === null) {
+      if (appliedActive.key !== contextKey || appliedActive.id !== null) {
+        setAppliedActive({ key: contextKey, id: null });
+      }
+    } else if (pendingActiveId !== null && data.tasks.some((card) => card.task_id === pendingActiveId)) {
+      setAppliedActive({ key: contextKey, id: pendingActiveId });
+    }
+  }, [contextKey, allColumns, effectiveWindows, activeId, pendingActiveId, appliedActive, data.tasks]);
 
   const focusTargetId = selectedId ?? activeId;
   const lastScrolledRef = useRef<{ id: string; colKey: string } | null>(null);
@@ -248,16 +267,18 @@ export function Board({
   }, [focusTargetId, renderedColumnsKey]);
 
   const handleShowEarlier = (state: string, nextStart: number) => {
-    setWindows((previous) => {
+    setWindowState((previous) => {
+      const base = previous.key === contextKey ? previous.byState : {};
       const current = effectiveWindows[state] ?? { start: 0, end: COLUMN_PAGE_SIZE };
-      return { ...previous, [state]: { start: nextStart, end: current.end } };
+      return { key: contextKey, byState: { ...base, [state]: { start: nextStart, end: current.end } } };
     });
   };
 
   const handleShowMore = (state: string, nextEnd: number) => {
-    setWindows((previous) => {
+    setWindowState((previous) => {
+      const base = previous.key === contextKey ? previous.byState : {};
       const current = effectiveWindows[state] ?? { start: 0, end: COLUMN_PAGE_SIZE };
-      return { ...previous, [state]: { start: current.start, end: nextEnd } };
+      return { key: contextKey, byState: { ...base, [state]: { start: current.start, end: nextEnd } } };
     });
   };
 

@@ -367,6 +367,69 @@ describe("board", () => {
     }
   });
 
+  it("preserves manual Show more and Show earlier expansions after cross-column keyboard navigation while deep-link detail stays open", async () => {
+    setViewportWidth(1440);
+    const todo75 = Array.from({ length: 75 }, (_, i) =>
+      makeCard({
+        task_id: `20261215-todo-${String(i + 1).padStart(4, "0")}`,
+        title: `Todo card #${i + 1}`,
+        state: "todo",
+      }),
+    );
+    const done1000 = Array.from({ length: 1000 }, (_, i) =>
+      makeCard({
+        task_id: `20261215-done-${String(i + 1).padStart(4, "0")}`,
+        title: `Done card #${i + 1}`,
+        state: "done",
+        result: "completed",
+      }),
+    );
+    const allCards = [...todo75, ...done1000];
+    const card1000 = done1000[999];
+
+    const setup = async () => {
+      const server = defaultServer(allCards, []);
+      server.on("GET", `/api/projects/${PROJECT}/tasks/${card1000.task_id}`, { body: makeDetail(card1000) });
+      const rendered = await renderApp(server, `#/task/${card1000.task_id}`);
+      expect(await screen.findByRole("heading", { level: 2, name: card1000.title })).toBeInTheDocument();
+      fireEvent.keyDown(window, { key: "h" });
+      fireEvent.keyDown(window, { key: "l" });
+      const doneCol = column("Done");
+      await waitFor(() => {
+        const ids = within(doneCol)
+          .getAllByRole("link")
+          .map((el) => el.getAttribute("data-task-id"));
+        expect(ids).toHaveLength(50);
+        expect(ids[0]).toBe(done1000[50].task_id);
+        expect(ids[49]).toBe(done1000[99].task_id);
+      });
+      return { rendered, doneCol };
+    };
+
+    const first = await setup();
+    await userEvent.click(within(first.doneCol).getByRole("button", { name: "Show 50 more" }));
+    await waitFor(() => {
+      const ids = within(first.doneCol)
+        .getAllByRole("link")
+        .map((el) => el.getAttribute("data-task-id"));
+      expect(ids).toHaveLength(100);
+      expect(ids[0]).toBe(done1000[50].task_id);
+      expect(ids[99]).toBe(done1000[149].task_id);
+    });
+    first.rendered.unmount();
+
+    const second = await setup();
+    await userEvent.click(within(second.doneCol).getByRole("button", { name: "Show 50 earlier" }));
+    await waitFor(() => {
+      const ids = within(second.doneCol)
+        .getAllByRole("link")
+        .map((el) => el.getAttribute("data-task-id"));
+      expect(ids).toHaveLength(100);
+      expect(ids[0]).toBe(done1000[0].task_id);
+      expect(ids[99]).toBe(done1000[99].task_id);
+    });
+  }, 15_000);
+
   it("clears stale keyboard selection from hidden columns when shrinking to narrow viewport", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });

@@ -99,8 +99,13 @@ export function resolveColumnWindow(
     const selIdx = cards.findIndex((card) => card.task_id === selectedId);
     if (selIdx !== -1) {
       if (selIdx >= end) {
-        const extra = Math.ceil((selIdx + 1 - end) / COLUMN_PAGE_SIZE) * COLUMN_PAGE_SIZE;
-        end += extra;
+        if (selIdx - end < COLUMN_PAGE_SIZE) {
+          end += COLUMN_PAGE_SIZE;
+        } else {
+          const blockStart = Math.floor(selIdx / COLUMN_PAGE_SIZE) * COLUMN_PAGE_SIZE;
+          start = blockStart;
+          end = blockStart + COLUMN_PAGE_SIZE;
+        }
       } else if (selIdx < start) {
         if (start - selIdx <= COLUMN_PAGE_SIZE) {
           start = Math.max(0, start - COLUMN_PAGE_SIZE);
