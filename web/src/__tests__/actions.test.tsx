@@ -1,7 +1,7 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import { ALPHA, CSRF, ZETA, PROJECT, makeBoard, makeCard, makeDetail, makeMeta } from "../test/fixtures";
+import { ALPHA, CSRF, DELTA, ZETA, PROJECT, makeBoard, makeCard, makeDetail, makeMeta } from "../test/fixtures";
 import { CSRF_HEADER, defaultServer, failure, type MockServer } from "../test/mocks";
 import { renderApp } from "../test/render";
 
@@ -11,7 +11,15 @@ const TASK_URL = `${BASE}/tasks/${ALPHA.task_id}`;
 async function open(server: MockServer, actions: string[], extra: Record<string, unknown> = {}, card = ALPHA) {
   server.on("GET", `${BASE}/tasks/${card.task_id}`, { body: makeDetail(card, { available_actions: actions, ...extra }) });
   await renderApp(server, `#/task/${card.task_id}`);
-  await screen.findByRole("group", { name: "Task actions" });
+  const panel = await screen.findByRole("complementary", { name: "Task details" });
+  await within(panel).findByRole("heading", { level: 2, name: card.title });
+  return panel;
+}
+
+async function openMenuAction(panel: HTMLElement, label: string) {
+  await userEvent.click(within(panel).getByRole("button", { name: "More actions" }));
+  const menu = screen.getByRole("menu", { name: "More actions" });
+  await userEvent.click(within(menu).getByRole("menuitem", { name: label }));
 }
 
 function dialog(): HTMLElement {
@@ -26,9 +34,9 @@ describe("start action", () => {
   it("previews, confirms with expected_revision and the CSRF header, then refreshes", async () => {
     const server = defaultServer();
     server.on("POST", `${TASK_URL}/start`, { body: { task_id: ALPHA.task_id, agent: "agy", launcher: "tmux", address: "w1", superseded: false, warnings: ["slow disk"] } });
-    await open(server, ["start", "trash"]);
+    const panel = await open(server, ["start", "trash"]);
     const boardCalls = server.callsTo("GET", `${BASE}/board`).length;
-    await userEvent.click(screen.getByRole("button", { name: "Start task" }));
+    await userEvent.click(within(panel).getByRole("button", { name: "Start" }));
     const box = dialog();
     expect(await within(box).findByText("standard")).toBeInTheDocument();
     expect(within(box).getByText("M")).toBeInTheDocument();
@@ -47,8 +55,8 @@ describe("start action", () => {
   it("disables confirm and says why when the launcher has no container support", async () => {
     const server = defaultServer();
     server.on("GET", `${TASK_URL}/start-preview`, { body: { task_id: ALPHA.task_id, state: "backlog", agent: "agy", launcher: "plain", container_supported: false, startable: true } });
-    await open(server, ["start"]);
-    await userEvent.click(screen.getByRole("button", { name: "Start task" }));
+    const panel = await open(server, ["start"]);
+    await userEvent.click(within(panel).getByRole("button", { name: "Start" }));
     expect(await within(dialog()).findByText("This launcher cannot run the task in a container.")).toBeInTheDocument();
     expect(within(dialog()).getByRole("button", { name: "Start" })).toBeDisabled();
   });
@@ -56,8 +64,8 @@ describe("start action", () => {
   it("disables confirm when the task is not startable and shows the warnings", async () => {
     const server = defaultServer();
     server.on("GET", `${TASK_URL}/start-preview`, { body: { task_id: ALPHA.task_id, state: "backlog", agent: "agy", launcher: "tmux", container_supported: true, startable: false, warnings: ["needs plan"] } });
-    await open(server, ["start"]);
-    await userEvent.click(screen.getByRole("button", { name: "Start task" }));
+    const panel = await open(server, ["start"]);
+    await userEvent.click(within(panel).getByRole("button", { name: "Start" }));
     expect(await within(dialog()).findByText("The task cannot be started right now.")).toBeInTheDocument();
     expect(within(dialog()).getByText("needs plan")).toBeInTheDocument();
     expect(within(dialog()).getByRole("button", { name: "Start" })).toBeDisabled();
@@ -66,8 +74,8 @@ describe("start action", () => {
   it("requires a refreshed preview after an override changes and sends the overrides", async () => {
     const server = defaultServer();
     server.on("POST", `${TASK_URL}/start`, { body: { task_id: ALPHA.task_id, agent: "codex", launcher: "tmux" } });
-    await open(server, ["start"]);
-    await userEvent.click(screen.getByRole("button", { name: "Start task" }));
+    const panel = await open(server, ["start"]);
+    await userEvent.click(within(panel).getByRole("button", { name: "Start" }));
     const box = dialog();
     await within(box).findByText("standard");
     await userEvent.type(within(box).getByLabelText("Agent"), "codex");
@@ -84,8 +92,8 @@ describe("start action", () => {
   it("keeps the dialog open and shows the server error when start fails", async () => {
     const server = defaultServer();
     server.on("POST", `${TASK_URL}/start`, failure(409, "launch_unresolved", "no launcher resolved"));
-    await open(server, ["start"]);
-    await userEvent.click(screen.getByRole("button", { name: "Start task" }));
+    const panel = await open(server, ["start"]);
+    await userEvent.click(within(panel).getByRole("button", { name: "Start" }));
     await within(dialog()).findByText("standard");
     await userEvent.click(within(dialog()).getByRole("button", { name: "Start" }));
     expect(await within(dialog()).findByRole("alert")).toHaveTextContent("no launcher resolved");
@@ -99,8 +107,8 @@ describe("talk and chat actions", () => {
   it("opens the chat dialog prefilled with talk_prompt and sends the message", async () => {
     const server = defaultServer();
     server.on("POST", `${BASE}/chat/start`, { body: { agent: "agy", launcher: "tmux", address: "w2" } });
-    await open(server, ["talk", "pick"], detailExtra);
-    await userEvent.click(screen.getByRole("button", { name: "Talk to an agent" }));
+    const panel = await open(server, ["talk", "pick"], detailExtra);
+    await userEvent.click(within(panel).getByRole("button", { name: "Talk to agent" }));
     const box = dialog();
     const message = within(box).getByLabelText("Message");
     expect(message).toHaveValue(detailExtra.talk_prompt);
@@ -158,13 +166,15 @@ describe("talk and chat actions", () => {
 });
 
 describe("focus action", () => {
+  const DELTA_URL = `${BASE}/tasks/${DELTA.task_id}`;
+
   it("posts focus with the CSRF header and shows the message", async () => {
     const server = defaultServer();
-    server.on("POST", `${TASK_URL}/focus`, { body: { message: "Focused window @3" } });
-    await open(server, ["focus"]);
-    await userEvent.click(screen.getByRole("button", { name: "Focus agent window" }));
+    server.on("POST", `${DELTA_URL}/focus`, { body: { message: "Focused window @3" } });
+    const panel = await open(server, ["focus"], {}, DELTA);
+    await userEvent.click(within(panel).getByRole("button", { name: "Open agent window" }));
     expect(await screen.findByText("Focused window @3")).toBeInTheDocument();
-    const post = server.callsTo("POST", `${TASK_URL}/focus`);
+    const post = server.callsTo("POST", `${DELTA_URL}/focus`);
     expect(post).toHaveLength(1);
     expect(post[0].body).toEqual({});
     expect(post[0].headers["X-Kander-CSRF"]).toBe(CSRF);
@@ -172,9 +182,9 @@ describe("focus action", () => {
 
   it("shows focus errors in an alert", async () => {
     const server = defaultServer();
-    server.on("POST", `${TASK_URL}/focus`, failure(409, "not_local", "the agent runs on another host"));
-    await open(server, ["focus"]);
-    await userEvent.click(screen.getByRole("button", { name: "Focus agent window" }));
+    server.on("POST", `${DELTA_URL}/focus`, failure(409, "not_local", "the agent runs on another host"));
+    const panel = await open(server, ["focus"], {}, DELTA);
+    await userEvent.click(within(panel).getByRole("button", { name: "Open agent window" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("the agent runs on another host");
   });
 });
@@ -183,8 +193,8 @@ describe("move actions", () => {
   it("confirms pick and posts action with expected_revision only", async () => {
     const server = defaultServer();
     server.on("POST", `${TASK_URL}/move`, { body: { task_id: ALPHA.task_id, state: "todo", revision: 5 } });
-    await open(server, ["pick"]);
-    await userEvent.click(screen.getByRole("button", { name: "Pick to todo" }));
+    const panel = await open(server, ["pick"]);
+    await openMenuAction(panel, "Move to To do");
     expect(within(alertDialog()).getByText("Move “Alpha backlog item” to to-do?")).toBeInTheDocument();
     await userEvent.click(within(alertDialog()).getByRole("button", { name: "Confirm" }));
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
@@ -196,8 +206,8 @@ describe("move actions", () => {
   it("confirms backlog", async () => {
     const server = defaultServer();
     server.on("POST", `${TASK_URL}/move`, { body: { task_id: ALPHA.task_id, state: "backlog", revision: 5 } });
-    await open(server, ["backlog"]);
-    await userEvent.click(screen.getByRole("button", { name: "Return to backlog" }));
+    const panel = await open(server, ["backlog"]);
+    await openMenuAction(panel, "Return to Backlog");
     await userEvent.click(within(alertDialog()).getByRole("button", { name: "Confirm" }));
     await waitFor(() => expect(server.callsTo("POST", `${TASK_URL}/move`)).toHaveLength(1));
     expect(server.callsTo("POST", `${TASK_URL}/move`)[0].body).toEqual({ action: "backlog", expected_revision: ALPHA.revision });
@@ -207,8 +217,8 @@ describe("move actions", () => {
     const server = defaultServer();
     const url = `${BASE}/tasks/${ZETA.task_id}/move`;
     server.on("POST", url, { body: { task_id: ZETA.task_id, state: "archived", revision: 9 } });
-    await open(server, ["archive"], {}, ZETA);
-    await userEvent.click(screen.getByRole("button", { name: "Archive task" }));
+    const panel = await open(server, ["archive"], {}, ZETA);
+    await openMenuAction(panel, "Archive");
     const box = dialog();
     expect(within(box).getByText(/Archiving is final and cannot be undone/)).toBeInTheDocument();
     expect(within(box).queryByLabelText("Archive result")).not.toBeInTheDocument();
@@ -232,8 +242,8 @@ describe("move actions", () => {
   it("archives an unfinished card with a result and requires duplicate_of for duplicates", async () => {
     const server = defaultServer();
     server.on("POST", `${TASK_URL}/move`, { body: { task_id: ALPHA.task_id, state: "archived", revision: 9 } });
-    await open(server, ["archive"]);
-    await userEvent.click(screen.getByRole("button", { name: "Archive task" }));
+    const panel = await open(server, ["archive"]);
+    await openMenuAction(panel, "Archive");
     const box = dialog();
     const result = within(box).getByRole("combobox", { name: "Archive result" });
     await userEvent.click(result);
@@ -264,8 +274,8 @@ describe("move actions", () => {
   it("sends a plain cancelled result and no duplicate_of for other results", async () => {
     const server = defaultServer();
     server.on("POST", `${TASK_URL}/move`, { body: { task_id: ALPHA.task_id, state: "archived", revision: 9 } });
-    await open(server, ["archive"]);
-    await userEvent.click(screen.getByRole("button", { name: "Archive task" }));
+    const panel = await open(server, ["archive"]);
+    await openMenuAction(panel, "Archive");
     const box = dialog();
     await userEvent.click(within(box).getByRole("combobox", { name: "Archive result" }));
     await userEvent.click(within(screen.getByRole("listbox", { name: "Archive result" })).getByRole("option", { name: "Duplicate" }));
@@ -288,8 +298,8 @@ describe("move actions", () => {
   it("trashes with reason and decision, without a result or the archive warning", async () => {
     const server = defaultServer();
     server.on("POST", `${TASK_URL}/move`, { body: { task_id: ALPHA.task_id, state: "trash", revision: 9 } });
-    await open(server, ["trash"]);
-    await userEvent.click(screen.getByRole("button", { name: "Move task to trash" }));
+    const panel = await open(server, ["trash"]);
+    await openMenuAction(panel, "Move to Trash");
     const box = dialog();
     expect(within(box).queryByLabelText("Archive result")).not.toBeInTheDocument();
     expect(within(box).queryByText(/Archiving is final/)).not.toBeInTheDocument();
@@ -305,9 +315,9 @@ describe("move actions", () => {
   it("keeps the form input, shows the conflict and reloads on revision_conflict", async () => {
     const server = defaultServer();
     server.on("POST", `${TASK_URL}/move`, failure(409, "revision_conflict", "the card changed to revision 8"));
-    await open(server, ["trash"]);
+    const panel = await open(server, ["trash"]);
     const boardCalls = server.callsTo("GET", `${BASE}/board`).length;
-    await userEvent.click(screen.getByRole("button", { name: "Move task to trash" }));
+    await openMenuAction(panel, "Move to Trash");
     const box = dialog();
     await userEvent.type(within(box).getByLabelText("Reason"), "junk");
     await userEvent.type(within(box).getByLabelText("Decision reference"), "dec-2");
@@ -328,8 +338,8 @@ describe("move actions", () => {
       await gate;
       return { body: { task_id: ALPHA.task_id, state: "todo", revision: 5 } };
     });
-    await open(server, ["pick"]);
-    await userEvent.click(screen.getByRole("button", { name: "Pick to todo" }));
+    const panel = await open(server, ["pick"]);
+    await openMenuAction(panel, "Move to To do");
     const confirm = within(alertDialog()).getByRole("button", { name: "Confirm" });
     fireEvent.submit(alertDialog());
     fireEvent.submit(alertDialog());
@@ -377,11 +387,11 @@ describe("move actions", () => {
   it("refreshes the card and board after a successful move", async () => {
     const server = defaultServer();
     server.on("POST", `${TASK_URL}/move`, { body: { task_id: ALPHA.task_id, state: "todo", revision: 5 } });
-    await open(server, ["pick"]);
+    const panel = await open(server, ["pick"]);
     const board = server.callsTo("GET", `${BASE}/board`).length;
     const detail = server.callsTo("GET", TASK_URL).length;
     server.on("GET", `${BASE}/board`, { body: makeBoard([makeCard({ ...ALPHA, state: "todo", revision: 5 })]) });
-    await userEvent.click(screen.getByRole("button", { name: "Pick to todo" }));
+    await openMenuAction(panel, "Move to To do");
     await userEvent.click(within(alertDialog()).getByRole("button", { name: "Confirm" }));
     await waitFor(() => expect(server.callsTo("GET", `${BASE}/board`).length).toBeGreaterThan(board));
     await waitFor(() => expect(server.callsTo("GET", TASK_URL).length).toBeGreaterThan(detail));
@@ -392,10 +402,9 @@ describe("move actions", () => {
 describe("dialog accessibility", () => {
   it("labels the dialog, focuses inside, traps Tab, closes on Esc and restores focus", async () => {
     const server = defaultServer();
-    await open(server, ["trash"]);
-    const trigger = screen.getByRole("button", { name: "Move task to trash" });
-    trigger.focus();
-    await userEvent.click(trigger);
+    const panel = await open(server, ["trash"]);
+    const moreBtn = within(panel).getByRole("button", { name: "More actions" });
+    await openMenuAction(panel, "Move to Trash");
     const box = screen.getByRole("dialog", { name: "Move task to trash: Alpha backlog item" });
     expect(box).toHaveAttribute("aria-modal", "true");
     expect(within(box).getByLabelText("Reason")).toHaveFocus();
@@ -408,13 +417,13 @@ describe("dialog accessibility", () => {
     expect(document.activeElement).toBe(submit);
     await userEvent.keyboard("{Escape}");
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(trigger).toHaveFocus();
+    expect(moreBtn).toHaveFocus();
   });
 
   it("closes on the Cancel button without posting", async () => {
     const server = defaultServer();
-    await open(server, ["pick"]);
-    await userEvent.click(screen.getByRole("button", { name: "Pick to todo" }));
+    const panel = await open(server, ["pick"]);
+    await openMenuAction(panel, "Move to To do");
     await userEvent.click(within(alertDialog()).getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
     expect(server.callsTo("POST", `${TASK_URL}/move`)).toHaveLength(0);
@@ -425,8 +434,8 @@ describe("session loss", () => {
   it("shows a restart notice when the API answers 401", async () => {
     const server = defaultServer();
     server.on("POST", `${TASK_URL}/move`, failure(401, "unauthorized", "session expired"));
-    await open(server, ["pick"]);
-    await userEvent.click(screen.getByRole("button", { name: "Pick to todo" }));
+    const panel = await open(server, ["pick"]);
+    await openMenuAction(panel, "Move to To do");
     await userEvent.click(within(alertDialog()).getByRole("button", { name: "Confirm" }));
     expect(await screen.findByText("The session ended. Restart kander web and open the new URL.")).toBeInTheDocument();
   });

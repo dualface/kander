@@ -2,7 +2,9 @@ import type { ApiClient } from "../api";
 import { useDocument } from "../hooks/useDocument";
 import { useI18n } from "../i18n";
 import type { TaskDetail } from "../types";
+import { Spinner } from "../ui";
 import { Markdown } from "./Markdown";
+import { OverviewSections } from "./OverviewSections";
 
 interface DocumentViewProps {
   api: ApiClient;
@@ -19,7 +21,7 @@ export function DocumentView({ api, project, detail, path, tick }: DocumentViewP
   const inline = path === OVERVIEW_PATH;
   const remote = useDocument(api, project, detail.task_id, path, !inline, tick);
   if (inline) {
-    return <Markdown html={detail.html} text={detail.text} />;
+    return <OverviewSections detail={detail} />;
   }
   if (remote.error !== "" && !remote.doc) {
     return (
@@ -29,7 +31,7 @@ export function DocumentView({ api, project, detail, path, tick }: DocumentViewP
     );
   }
   if (!remote.doc) {
-    return <p className="muted">{t("web.doc_loading")}</p>;
+    return <Spinner size="page" label={t("web.doc_loading")} />;
   }
   return <Markdown html={remote.doc.html} text={remote.doc.text} />;
 }

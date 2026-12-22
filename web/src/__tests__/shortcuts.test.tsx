@@ -72,8 +72,15 @@ describe("keyboard shortcuts and help modal", () => {
 
     fireEvent.keyDown(window, { key: "m" });
     await waitFor(() => {
-      const actionsGroup = screen.getByRole("group", { name: "Task actions" });
-      expect(actionsGroup.contains(document.activeElement)).toBe(true);
+      const menu = screen.getByRole("menu", { name: "More actions" });
+      const items = within(menu).getAllByRole("menuitem");
+      expect(items.length).toBeGreaterThan(0);
+      expect(items[0]).toHaveFocus();
+    });
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("menu", { name: "More actions" })).not.toBeInTheDocument();
     });
 
     fireEvent.keyDown(window, { key: "Escape" });

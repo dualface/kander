@@ -13,6 +13,7 @@ export interface SegmentedControlProps<T extends string = string> {
   value: T;
   onChange: (value: T) => void;
   label: string;
+  idPrefix?: string;
   className?: string;
 }
 
@@ -21,6 +22,7 @@ export function SegmentedControl<T extends string = string>({
   value,
   onChange,
   label,
+  idPrefix,
   className,
 }: SegmentedControlProps<T>) {
   const buttonRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -64,6 +66,7 @@ export function SegmentedControl<T extends string = string>({
         return (
           <button
             key={option.value}
+            id={idPrefix ? `${idPrefix}-${index}` : undefined}
             ref={(el) => {
               buttonRefs.current[index] = el;
             }}
@@ -73,7 +76,10 @@ export function SegmentedControl<T extends string = string>({
             tabIndex={selected ? 0 : -1}
             disabled={option.disabled}
             className={selected ? "ui-segment ui-segment-selected" : "ui-segment"}
-            onClick={() => onChange(option.value)}
+            onClick={() => {
+              onChange(option.value);
+              buttonRefs.current[index]?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+            }}
             onKeyDown={(event) => onKeyDown(event, index)}
           >
             <span className="ui-segment-label">{option.label}</span>

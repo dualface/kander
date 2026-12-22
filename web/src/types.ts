@@ -110,11 +110,31 @@ export interface DocumentRef {
   label: string;
 }
 
+export interface TaskSection {
+  key: string;
+  title: string;
+  html: string;
+}
+
+export interface AcceptanceProgress {
+  done: number;
+  total: number;
+}
+
+export interface PrerequisiteRef {
+  task_id: string;
+  title: string;
+  state: string;
+  satisfied: boolean;
+}
+
 export type DecisionRecord = Record<string, unknown>;
 
 export interface TaskDetail extends Card {
-  html: string;
   text: string;
+  sections: TaskSection[];
+  acceptance: AcceptanceProgress;
+  prerequisites: PrerequisiteRef[];
   documents: DocumentRef[];
   decisions: DecisionRecord[];
   available_actions: string[];

@@ -1,57 +1,187 @@
 import { formatTime } from "../format";
 import { useI18n } from "../i18n";
-import type { TaskDetail } from "../types";
-import { AssessmentBadges, ExecutionLine } from "./Badges";
+import type { TaskDetail, TaskFlow } from "../types";
+import { Disclosure, GroupedList, ListRow } from "../ui";
+import { cardExecutor } from "./cardStatus";
 
-export function DetailMeta({ detail }: { detail: TaskDetail }) {
-  const { t, language } = useI18n();
+const DIFFICULTY_KEYS: Record<string, string> = {
+  routine: "web.diff_routine",
+  standard: "web.diff_standard",
+  hard: "web.diff_hard",
+  frontier: "web.diff_frontier",
+};
+
+const RISK_KEYS: Record<string, string> = {
+  low: "web.risk_low",
+  medium: "web.risk_medium",
+  high: "web.risk_high",
+  critical: "web.risk_critical",
+};
+
+const RESULT_KEYS: Record<string, string> = {
+  completed: "web.result_completed",
+  cancelled: "web.result_cancelled",
+  duplicate: "web.result_duplicate",
+  wontfix: "web.result_wontfix",
+  trashed: "web.result_trashed",
+};
+
+const FLOW_ROLE_KEYS: Record<string, string> = {
+  standalone: "web.flow_role_standalone",
+  head: "web.flow_role_head",
+  stage: "web.flow_role_stage",
+  tail: "web.flow_role_tail",
+};
+
+function hasHandoffDetails(detail: TaskDetail): boolean {
+  if (detail.handoff_report) {
+    return true;
+  }
   const f = detail.flow;
-  const rows: [string, string][] = [
-    ["web.meta_state", t(`web.col_${detail.state}`)],
+  if (!f) {
+    return false;
+  }
+  return Boolean(
+    (f.role && f.role !== "standalone") ||
+      f.previous ||
+      f.next ||
+      f.tail ||
+      f.summary ||
+      (f.report_command && f.report_command !== f.action),
+  );
+}
+
+function formatExecutor(detail: TaskDetail): string {
+  const exec = cardExecutor(detail);
+  if (exec !== null) {
+    return [exec.agent, exec.host].filter(Boolean).join(" · ");
+  }
+  return detail.owner ?? "";
+}
+
+function formatFlowRole(role: string | undefined, t: (key: string) => string): string {
+  if (!role) {
+    return "";
+  }
+  const key = FLOW_ROLE_KEYS[role];
+  return key ? t(key) : role;
+}
+
+function HandoffSection({
+  flow,
+  report,
+  taskId,
+  onOpenTask,
+}: {
+  flow?: TaskFlow;
+  report?: string;
+  taskId: string;
+  onOpenTask: (id: string) => void;
+}) {
+  const { t } = useI18n();
+  const roleLabel = formatFlowRole(flow?.role, t);
+  const statusSummary = [
+    roleLabel,
+    flow ? (flow.status ?? t("web.not_authorized")) : "",
+    flow?.host,
+    flow?.outcome,
+    flow?.finish,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  return (
+    <div className="detail-handoff">
+      <GroupedList title={t("web.detail_handoff_title")} className="detail-grouped-list">
+        {flow?.previous && (
+          <ListRow
+            title={t("web.detail_handoff_prev")}
+            value={<span className="detail-mono-value">{flow.previous}</span>}
+            chevron
+            onClick={() => onOpenTask(flow.previous!)}
+          />
+        )}
+        {flow?.next && (
+          <ListRow
+            title={t("web.detail_handoff_next")}
+            value={<span className="detail-mono-value">{flow.next}</span>}
+            chevron
+            onClick={() => onOpenTask(flow.next!)}
+          />
+        )}
+        {flow?.tail && flow.tail !== flow.next && flow.tail !== taskId && (
+          <ListRow
+            title={t("web.detail_handoff_tail")}
+            value={<span className="detail-mono-value">{flow.tail}</span>}
+            chevron
+            onClick={() => onOpenTask(flow.tail!)}
+          />
+        )}
+        {flow?.summary && <ListRow title={t("web.detail_handoff_members")} subtitle={flow.summary} />}
+        {statusSummary !== "" && <ListRow title={t("web.flow")} subtitle={statusSummary} />}
+        {flow?.reason && (
+          <ListRow
+            title={t("web.detail_handoff_reason")}
+            subtitle={<span className="detail-handoff-reason">{flow.reason}</span>}
+          />
+        )}
+        {flow?.report_command && flow.report_command !== flow.action && (
+          <ListRow title={t("web.detail_handoff_report_cmd")} subtitle={<code>{flow.report_command}</code>} />
+        )}
+      </GroupedList>
+      {report && (
+        <Disclosure title={t("web.chain_report")} defaultOpen={false} className="detail-section-disclosure">
+          <pre className="chain-report">{report}</pre>
+        </Disclosure>
+      )}
+    </div>
+  );
+}
+
+export function DetailMeta({ detail, onOpenTask }: { detail: TaskDetail; onOpenTask: (id: string) => void }) {
+  const { t, language } = useI18n();
+
+  const diffValue = detail.difficulty ? (DIFFICULTY_KEYS[detail.difficulty] ? t(DIFFICULTY_KEYS[detail.difficulty]) : detail.difficulty) : "";
+  const riskValue = detail.risk ? (RISK_KEYS[detail.risk] ? t(RISK_KEYS[detail.risk]) : detail.risk) : "";
+  const resultValue = detail.result ? (RESULT_KEYS[detail.result] ? t(RESULT_KEYS[detail.result]) : detail.result) : "";
+
+  const rows: Array<[string, string]> = [
     ["web.meta_type", detail.type ?? ""],
-    ["web.meta_kind", detail.kind ?? ""],
-    ["web.meta_owner", detail.owner ?? ""],
-    ["web.meta_assignee", detail.assignee ?? ""],
+    ["web.badge_difficulty", diffValue],
+    ["web.badge_risk", riskValue],
+    ["web.badge_scale", detail.scale ?? ""],
     ["web.meta_submitter", detail.submitter ?? ""],
-    ["web.meta_decision_mode", detail.decision_mode ?? ""],
-    ["web.meta_result", detail.result ?? ""],
+    ["web.meta_assignee", detail.assignee ?? ""],
+    ["web.meta_executor", formatExecutor(detail)],
     ["web.meta_created", formatTime(detail.created_at, language)],
     ["web.meta_started", formatTime(detail.started_at, language)],
     ["web.meta_completed", formatTime(detail.completed_at, language)],
-    ["web.meta_revision", String(detail.revision)],
+    ["web.meta_result", resultValue],
   ];
+  const visibleRows = rows.filter(([, value]) => value !== "");
+  const showHandoff = hasHandoffDetails(detail);
+
+  if (!showHandoff && visibleRows.length === 0) {
+    return null;
+  }
+
   return (
     <div className="detail-meta">
-      <div className="detail-badges">
-        <AssessmentBadges card={detail} />
-        <ExecutionLine card={detail} />
-      </div>
-      {f && (
-        <section className="chain-info" aria-label={t("web.flow")}>
-          <strong>{[f.previous, detail.task_id, f.next].filter(Boolean).join(" → ")}</strong>
-          <span>{[f.role, f.status ?? t("web.not_authorized"), f.authorization, f.host, f.start?.state, f.outcome, f.finish].filter(Boolean).join(" · ")}</span>
-          {f.summary && <span>{f.summary}</span>}
-          {f.report_command && f.report_command !== f.action && <code>{f.report_command}</code>}
-          {f.reason && <strong className="chain-line" data-attention="true">{f.reason}</strong>}
-          {f.action && <span>{t("web.next_action")} · <code>{f.action}</code></span>}
-          {detail.handoff_report && (
-            <details>
-              <summary>{t("web.chain_report")}</summary>
-              <pre className="chain-report">{detail.handoff_report}</pre>
-            </details>
-          )}
-        </section>
+      {showHandoff && (
+        <HandoffSection
+          flow={detail.flow}
+          report={detail.handoff_report}
+          taskId={detail.task_id}
+          onOpenTask={onOpenTask}
+        />
       )}
-      <dl className="kv kv-grid">
-        {rows
-          .filter(([, value]) => value !== "")
-          .map(([key, value]) => (
-            <div key={key} className="kv-row">
-              <dt>{t(key)}</dt>
-              <dd>{value}</dd>
-            </div>
+      {visibleRows.length > 0 && (
+        <GroupedList title={t("web.detail_info_title")} className="detail-grouped-list">
+          {visibleRows.map(([key, value]) => (
+            <ListRow key={key} title={t(key)} value={value} />
           ))}
-      </dl>
+        </GroupedList>
+      )}
     </div>
   );
 }

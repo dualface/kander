@@ -430,6 +430,107 @@ describe("board", () => {
     });
   }, 15_000);
 
+  it("keeps deep-linked card mounted and highlighted after filtered search results arrive (PMQA-008 scenario 1)", async () => {
+    setViewportWidth(1440);
+    const done1000 = Array.from({ length: 1000 }, (_, i) =>
+      makeCard({
+        task_id: `20261215-s1-${String(i + 1).padStart(4, "0")}`,
+        title: i >= 100 ? `Done alpha #${i + 1}` : `Done other #${i + 1}`,
+        state: "done",
+        result: "completed",
+      }),
+    );
+    const card500 = done1000[499];
+    let releaseSearch: () => void = () => undefined;
+    const searchGate = new Promise<void>((resolve) => {
+      releaseSearch = resolve;
+    });
+
+    const server = defaultServer(done1000, []);
+    server.on("GET", `/api/projects/${PROJECT}/tasks/${card500.task_id}`, { body: makeDetail(card500) });
+    server.on("GET", BOARD, async (call) => {
+      const q = (call.search.get("q") ?? "").toLowerCase();
+      if (q === "alpha") {
+        await searchGate;
+        const matched = done1000.filter((c) => c.title.toLowerCase().includes(q));
+        return { body: makeBoard(matched, { query: q }) };
+      }
+      return { body: makeBoard(done1000, { query: "" }) };
+    });
+
+    await renderApp(server, `#/task/${card500.task_id}`);
+    expect(await screen.findByRole("heading", { level: 2, name: card500.title })).toBeInTheDocument();
+    expect(column("Done").querySelector(`[data-task-id="${card500.task_id}"][aria-current="true"]`)).not.toBeNull();
+
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search tasks" }), { target: { value: "alpha" } });
+    await waitFor(() => expect(server.callsTo("GET", BOARD).some((c) => c.search.get("q") === "alpha")).toBe(true));
+
+    releaseSearch();
+    await waitFor(() => {
+      const doneCol = column("Done");
+      expect(within(doneCol).getByText("900")).toBeInTheDocument();
+      const target = doneCol.querySelector(`[data-task-id="${card500.task_id}"]`);
+      expect(target).not.toBeNull();
+      expect(target).toHaveAttribute("aria-current", "true");
+      expect(target).toHaveClass("is-highlighted");
+      expect(within(doneCol).getAllByRole("link").length).toBeLessThanOrEqual(50);
+    });
+    expect(window.location.hash).toBe(`#/task/${card500.task_id}`);
+  }, 15_000);
+
+  it("remounts and highlights open detail card when moved past index 50 in another column (PMQA-008 scenario 2)", async () => {
+    setViewportWidth(1440);
+    const backlog50 = Array.from({ length: 50 }, (_, i) =>
+      makeCard({
+        task_id: `20261215-bl-${String(i + 1).padStart(3, "0")}`,
+        title: `Newer backlog #${i + 1}`,
+        state: "backlog",
+      }),
+    );
+    const todoCard = makeCard({
+      task_id: "20261215-moved-todo-task",
+      title: "Todo card moved to backlog",
+      state: "todo",
+      revision: 4,
+    });
+    let moved = false;
+    const server = defaultServer([...backlog50, todoCard], []);
+    server.on("GET", BOARD, () => {
+      const tasks = moved
+        ? [...backlog50, { ...todoCard, state: "backlog", revision: 5 }]
+        : [...backlog50, todoCard];
+      return { body: makeBoard(tasks, { query: "" }) };
+    });
+    server.on("GET", `/api/projects/${PROJECT}/tasks/${todoCard.task_id}`, () => {
+      const current = moved ? { ...todoCard, state: "backlog", revision: 5 } : todoCard;
+      return { body: makeDetail(current, { available_actions: moved ? ["pick"] : ["backlog"] }) };
+    });
+    server.on("POST", `/api/projects/${PROJECT}/tasks/${todoCard.task_id}/move`, () => {
+      moved = true;
+      return { body: { task_id: todoCard.task_id, state: "backlog", revision: 5 } };
+    });
+
+    await renderApp(server, `#/task/${todoCard.task_id}`);
+    expect(await screen.findByRole("heading", { level: 2, name: todoCard.title })).toBeInTheDocument();
+    expect(column("To do").querySelector(`[data-task-id="${todoCard.task_id}"][aria-current="true"]`)).not.toBeNull();
+
+    const panel = screen.getByRole("complementary", { name: "Task details" });
+    await userEvent.click(within(panel).getByRole("button", { name: "More actions" }));
+    await userEvent.click(within(screen.getByRole("menu", { name: "More actions" })).getByRole("menuitem", { name: "Return to Backlog" }));
+    await userEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Confirm" }));
+
+    await waitFor(() => {
+      const backlogCol = column("Backlog");
+      expect(within(backlogCol).getByText("51")).toBeInTheDocument();
+      const target = backlogCol.querySelector(`[data-task-id="${todoCard.task_id}"]`);
+      expect(target).not.toBeNull();
+      expect(target).toHaveAttribute("aria-current", "true");
+      expect(target).toHaveClass("is-highlighted");
+      expect(within(backlogCol).getAllByRole("link").length).toBeLessThanOrEqual(50);
+    });
+    expect(window.location.hash).toBe(`#/task/${todoCard.task_id}`);
+  }, 15_000);
+
   it("clears stale keyboard selection from hidden columns when shrinking to narrow viewport", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });

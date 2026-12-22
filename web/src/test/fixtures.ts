@@ -529,8 +529,13 @@ export function makeFullOptionsCatalog(scope: OptionScope = "project", overrides
 export function makeDetail(card: Card, overrides: Partial<TaskDetail> = {}): TaskDetail {
   return {
     ...card,
-    html: "<h2>Spec heading</h2><p>Spec body text</p>",
-    text: "## Spec heading\n\nSpec body text",
+    text: "## GOAL\n\nSpec body text",
+    sections: [
+      { key: "GOAL", title: "GOAL", html: "<p>Spec body text</p>" },
+      { key: "DISCUSSION", title: "DISCUSSION", html: "<p>Discussion notes</p>" },
+    ],
+    acceptance: { done: 0, total: 0 },
+    prerequisites: [],
     documents: [
       { path: "spec.md", label: "spec.md" },
       { path: "plan.md", label: "plan.md" },

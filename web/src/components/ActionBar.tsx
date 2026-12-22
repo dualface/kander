@@ -1,6 +1,5 @@
-import { useEffect, useRef } from "react";
-import { useI18n } from "../i18n";
 import type { ActionName, TaskDetail } from "../types";
+import type { IconName } from "../ui";
 
 const CAPABILITY: Record<ActionName, string> = {
   start: "start",
@@ -14,48 +13,74 @@ const CAPABILITY: Record<ActionName, string> = {
 
 const KNOWN = new Set<string>(Object.keys(CAPABILITY));
 
+const SECONDARY_ORDER: Record<ActionName, number> = {
+  pick: 0,
+  backlog: 1,
+  start: 2,
+  talk: 3,
+  focus: 4,
+  archive: 5,
+  trash: 6,
+};
+
+const ACTION_LABEL_KEYS: Record<ActionName, string> = {
+  start: "web.detail_act_start",
+  talk: "web.detail_act_talk",
+  focus: "web.detail_act_focus",
+  pick: "web.detail_act_pick",
+  backlog: "web.detail_act_backlog",
+  archive: "web.detail_act_archive",
+  trash: "web.detail_act_trash",
+};
+
+const ACTION_ICONS: Record<ActionName, IconName> = {
+  start: "play",
+  talk: "chat",
+  focus: "window",
+  pick: "arrow-right",
+  backlog: "back",
+  archive: "archive",
+  trash: "trash",
+};
+
+export interface SplitActionsResult {
+  primary: ActionName | null;
+  secondary: ActionName[];
+}
+
 export function visibleActions(detail: TaskDetail, capabilities: Record<string, boolean>): ActionName[] {
   return detail.available_actions.filter((name): name is ActionName => KNOWN.has(name) && capabilities[CAPABILITY[name as ActionName]] !== false);
 }
 
-interface ActionBarProps {
-  detail: TaskDetail;
-  capabilities: Record<string, boolean>;
-  busy: ActionName | null;
-  readOnly?: boolean;
-  focusTick?: number;
-  onAction: (action: ActionName) => void;
+export function splitActions(state: string, actions: readonly ActionName[]): SplitActionsResult {
+  let primary: ActionName | null = null;
+  if (state === "backlog" || state === "todo") {
+    if (actions.includes("start")) {
+      primary = "start";
+    } else if (actions.includes("talk")) {
+      primary = "talk";
+    }
+  } else if (actions.includes("focus")) {
+    primary = "focus";
+  }
+
+  const seen = new Set<ActionName>();
+  const secondary: ActionName[] = [];
+  for (const action of actions) {
+    if (action === primary || seen.has(action)) {
+      continue;
+    }
+    seen.add(action);
+    secondary.push(action);
+  }
+  secondary.sort((a, b) => SECONDARY_ORDER[a] - SECONDARY_ORDER[b]);
+  return { primary, secondary };
 }
 
-export function ActionBar({ detail, capabilities, busy, readOnly = false, focusTick = 0, onAction }: ActionBarProps) {
-  const { t } = useI18n();
-  const actions = visibleActions(detail, capabilities);
-  const groupRef = useRef<HTMLDivElement>(null);
+export function actionLabelKey(action: ActionName): string {
+  return ACTION_LABEL_KEYS[action];
+}
 
-  useEffect(() => {
-    if (focusTick > 0 && !readOnly) {
-      groupRef.current?.querySelector<HTMLButtonElement>("button:not([disabled])")?.focus();
-    }
-  }, [focusTick, detail.task_id, readOnly]);
-
-  return (
-    <div className="actions-wrap">
-      {detail.start_problem && (
-        <p className="start-problem" role="note">
-          <strong>{t("web.start_problem_title")}</strong> {detail.start_problem}
-        </p>
-      )}
-      {actions.length === 0 ? (
-        <p className="muted">{t("actions.none")}</p>
-      ) : (
-        <div ref={groupRef} className="actions" role="group" aria-label={t("actions.menu")}>
-          {actions.map((name) => (
-            <button key={name} type="button" className={name === "start" ? "button button-primary" : "button"} disabled={readOnly || busy !== null} aria-busy={busy === name} onClick={() => onAction(name)}>
-              {t(name === "talk" ? "web.action_talk" : `actions.${name}`)}
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
-  );
+export function actionIcon(action: ActionName): IconName {
+  return ACTION_ICONS[action];
 }

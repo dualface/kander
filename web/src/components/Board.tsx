@@ -179,22 +179,32 @@ export function Board({
 }: BoardProps) {
   const { t } = useI18n();
   const boardRef = useRef<HTMLDivElement>(null);
-  const contextKey = `${data.project}\0${query}`;
+  const contextKey = `${data.project}\0${data.query ?? ""}`;
   const [windowState, setWindowState] = useState<{ key: string; byState: Record<string, ColumnWindow> }>({
     key: contextKey,
     byState: {},
   });
-  const [appliedActive, setAppliedActive] = useState<{ key: string; id: string | null }>({
+  const [appliedActive, setAppliedActive] = useState<{ key: string; id: string | null; state: string | null }>({
     key: contextKey,
     id: null,
+    state: null,
   });
+
+  const activeCardState = useMemo(
+    () => (activeId !== null ? (data.tasks.find((card) => card.task_id === activeId)?.state ?? null) : null),
+    [data.tasks, activeId],
+  );
 
   const currentWindows = useMemo(
     () => (windowState.key === contextKey ? windowState.byState : {}),
     [windowState, contextKey],
   );
   const pendingActiveId =
-    activeId !== null && (appliedActive.key !== contextKey || appliedActive.id !== activeId) ? activeId : null;
+    activeId !== null &&
+    activeCardState !== null &&
+    (appliedActive.key !== contextKey || appliedActive.id !== activeId || appliedActive.state !== activeCardState)
+      ? activeId
+      : null;
 
   const grouped = useMemo(() => cardsByState(data.tasks), [data.tasks]);
   const allColumns = useMemo(() => displayedColumnStates(data, grouped), [data, grouped]);
@@ -234,23 +244,33 @@ export function Board({
       return changed ? { key: contextKey, byState: merged } : previous;
     });
     if (activeId === null) {
-      if (appliedActive.key !== contextKey || appliedActive.id !== null) {
-        setAppliedActive({ key: contextKey, id: null });
+      if (appliedActive.key !== contextKey || appliedActive.id !== null || appliedActive.state !== null) {
+        setAppliedActive({ key: contextKey, id: null, state: null });
       }
-    } else if (pendingActiveId !== null && data.tasks.some((card) => card.task_id === pendingActiveId)) {
-      setAppliedActive({ key: contextKey, id: pendingActiveId });
+    } else if (pendingActiveId !== null && activeCardState !== null) {
+      setAppliedActive({ key: contextKey, id: pendingActiveId, state: activeCardState });
     }
-  }, [contextKey, allColumns, effectiveWindows, activeId, pendingActiveId, appliedActive, data.tasks]);
+  }, [contextKey, allColumns, effectiveWindows, activeId, activeCardState, pendingActiveId, appliedActive]);
 
   const focusTargetId = selectedId ?? activeId;
-  const lastScrolledRef = useRef<{ id: string; colKey: string } | null>(null);
+  const focusTargetState = useMemo(
+    () => (focusTargetId !== null ? (data.tasks.find((card) => card.task_id === focusTargetId)?.state ?? null) : null),
+    [data.tasks, focusTargetId],
+  );
+  const lastScrolledRef = useRef<{ id: string; colKey: string; contextKey: string; state: string | null } | null>(null);
   useEffect(() => {
     if (!focusTargetId) {
       lastScrolledRef.current = null;
       return;
     }
     const previous = lastScrolledRef.current;
-    if (previous && previous.id === focusTargetId && previous.colKey === renderedColumnsKey) {
+    if (
+      previous &&
+      previous.id === focusTargetId &&
+      previous.colKey === renderedColumnsKey &&
+      previous.contextKey === contextKey &&
+      previous.state === focusTargetState
+    ) {
       return;
     }
     if (!boardRef.current) {
@@ -260,11 +280,16 @@ export function Board({
     for (const element of links) {
       if (element.dataset.taskId === focusTargetId) {
         element.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-        lastScrolledRef.current = { id: focusTargetId, colKey: renderedColumnsKey };
+        lastScrolledRef.current = {
+          id: focusTargetId,
+          colKey: renderedColumnsKey,
+          contextKey,
+          state: focusTargetState,
+        };
         break;
       }
     }
-  }, [focusTargetId, renderedColumnsKey]);
+  }, [focusTargetId, renderedColumnsKey, contextKey, focusTargetState]);
 
   const handleShowEarlier = (state: string, nextStart: number) => {
     setWindowState((previous) => {

@@ -73,8 +73,15 @@ describe("multi-project read-only switching", () => {
     });
 
     await user.click(screen.getByText("Remote readonly card"));
-    expect(await screen.findByRole("heading", { name: "Remote readonly card" })).toBeInTheDocument();
-    expect(screen.getByText("No available actions")).toBeInTheDocument();
+    const detailPanel = await screen.findByRole("complementary", { name: "Task details" });
+    expect(await within(detailPanel).findByRole("heading", { name: "Remote readonly card" })).toBeInTheDocument();
+    expect(within(detailPanel).queryByRole("button", { name: "Start" })).not.toBeInTheDocument();
+    await user.click(within(detailPanel).getByRole("button", { name: "More actions" }));
+    const roMenu = screen.getByRole("menu", { name: "More actions" });
+    expect(within(roMenu).getByRole("menuitem", { name: "Copy task ID" })).toBeInTheDocument();
+    expect(within(roMenu).queryByRole("menuitem", { name: "Archive" })).not.toBeInTheDocument();
+    expect(within(roMenu).queryByRole("menuitem", { name: "Move to Trash" })).not.toBeInTheDocument();
+    await user.keyboard("{Escape}");
 
     await user.click(screen.getByRole("button", { name: "Settings" }));
     const projectTab = await screen.findByRole("tab", { name: "This project" });

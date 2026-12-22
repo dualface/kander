@@ -52,6 +52,7 @@ export interface MenuProps {
   disabled?: boolean;
   triggerLabel?: string;
   triggerIcon?: IconName;
+  openTick?: number;
   renderTrigger?: (ctx: MenuTriggerRenderProps) => ReactNode;
   className?: string;
 }
@@ -70,6 +71,7 @@ export function Menu({
   disabled = false,
   triggerLabel,
   triggerIcon = "more",
+  openTick = 0,
   renderTrigger,
   className,
 }: MenuProps) {
@@ -86,6 +88,7 @@ export function Menu({
   });
   const triggerId = useId();
   const menuId = useId();
+  const lastOpenTickRef = useRef(0);
 
   const normalizedGroups = useMemo<readonly MenuGroup[]>(() => {
     if (groups && groups.length > 0) {
@@ -157,6 +160,13 @@ export function Menu({
     },
     [disabled, flatItems.length, firstEnabled, lastEnabled],
   );
+
+  useEffect(() => {
+    if (openTick > lastOpenTickRef.current) {
+      lastOpenTickRef.current = openTick;
+      openMenu("first");
+    }
+  }, [openTick, openMenu]);
 
   const updatePosition = useCallback(() => {
     const trigger = triggerRef.current;

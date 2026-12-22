@@ -22,7 +22,7 @@ import { isOptionSettingsSection, SettingsView } from "./components/settings/Set
 import { PageHeader } from "./components/shell/PageHeader";
 import { Sidebar } from "./components/shell/Sidebar";
 import { ShortcutsModal } from "./components/ShortcutsModal";
-import { TaskDetailPanel } from "./components/TaskDetailPanel";
+import { TaskDetailPanel, type OpenMenuRequest } from "./components/TaskDetailPanel";
 import { useBoard } from "./hooks/useBoard";
 import { useDebounced } from "./hooks/useDebounced";
 import { useDebouncedRefresh } from "./hooks/useDebouncedRefresh";
@@ -108,7 +108,9 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
   const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
   const [narrowColumnChoice, setNarrowColumnChoice] = useState<string | null>(null);
   const [focusingTaskId, setFocusingTaskId] = useState<string | null>(null);
-  const [focusActionsTick, setFocusActionsTick] = useState(0);
+  const [openMenuRequest, setOpenMenuRequest] = useState<OpenMenuRequest | null>(null);
+  const menuRequestSeqRef = useRef(0);
+  const prevTaskIdRef = useRef<string | null>(taskId);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -474,6 +476,16 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
     navigateTask(id);
   };
 
+  const copyToClipboard = useCallback(
+    (text: string, message: string) => {
+      void navigator.clipboard?.writeText?.(text).catch(() => undefined);
+      setToast({ kind: "success", text: message });
+    },
+    [],
+  );
+  const copyTaskId = useCallback((id: string) => copyToClipboard(id, t("web.copied_task_id", id)), [copyToClipboard, t]);
+  const copyCommand = useCallback((cmd: string) => copyToClipboard(cmd, t("web.detail_copied_command")), [copyToClipboard, t]);
+
   const onAction = (action: ActionName) => {
     if (isReadOnly) {
       return;
@@ -517,10 +529,7 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
     if (!targetId) {
       return;
     }
-    if (navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(targetId).catch(() => undefined);
-    }
-    setToast({ kind: "success", text: t("web.copied_task_id", targetId) });
+    copyTaskId(targetId);
   };
 
   useShortcuts({
@@ -570,13 +579,14 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
     },
     onOpenActions: () => {
       const targetId = visibleSelectedCardId ?? taskId;
-      if (!targetId || isReadOnly) {
+      if (!targetId) {
         return;
       }
       if (taskId !== targetId) {
         navigateTask(targetId);
       }
-      setFocusActionsTick((value) => value + 1);
+      menuRequestSeqRef.current += 1;
+      setOpenMenuRequest({ taskId: targetId, tick: menuRequestSeqRef.current });
     },
     onOpenIssues: () => {
       if (!isReadOnly) {
@@ -758,6 +768,23 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
     }
   }, [pendingSearchFocus, view, hideHeaderOnNarrowDetail]);
 
+  useEffect(() => {
+    const prev = prevTaskIdRef.current;
+    prevTaskIdRef.current = taskId;
+    if (taskId === null) {
+      setOpenMenuRequest(null);
+    }
+    if (view !== "board" || pendingSearchFocus || prev === null || taskId !== null) {
+      return;
+    }
+    for (const el of document.querySelectorAll<HTMLElement>(".board [data-task-id]")) {
+      if (el.dataset.taskId === prev) {
+        el.focus();
+        break;
+      }
+    }
+  }, [view, taskId, pendingSearchFocus]);
+
   return (
     <div className="app">
       <Sidebar
@@ -865,20 +892,11 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
               </section>
               {taskId !== null && (
                 <TaskDetailPanel
-                  api={api}
-                  project={project}
-                  taskId={taskId}
-                  detail={detail.detail}
-                  loading={detail.loading}
-                  error={detail.error}
-                  tick={tick}
-                  capabilities={capabilities}
-                  busyAction={busyAction}
-                  readOnly={isReadOnly}
-                  focusActionsTick={focusActionsTick}
-                  onAction={onAction}
-                  onRetry={() => setTick((value) => value + 1)}
-                  onClose={closeTaskRoute}
+                  api={api} project={project} taskId={taskId} detail={detail.detail} loading={detail.loading}
+                  error={detail.error} tick={tick} now={boardNow} layoutTier={layoutTier} capabilities={capabilities}
+                  busyAction={busyAction} readOnly={isReadOnly} openMenuRequest={openMenuRequest} onAction={onAction}
+                  onCopyTaskId={copyTaskId} onCopyCommand={copyCommand} onOpenTask={handleViewAttentionCard}
+                  onRetry={() => setTick((value) => value + 1)} onClose={closeTaskRoute}
                 />
               )}
             </div>

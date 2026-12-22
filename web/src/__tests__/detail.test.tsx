@@ -1,196 +1,480 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
-import { ALPHA, DELTA, PROJECT, makeDetail, makeMeta } from "../test/fixtures";
+import { describe, expect, it, vi } from "vitest";
+import { splitActions } from "../components/ActionBar";
+import { ALPHA, BETA, DELTA, PROJECT, ZETA, makeDetail, makeMeta } from "../test/fixtures";
 import { defaultServer, failure } from "../test/mocks";
 import { renderApp } from "../test/render";
+import { setViewportWidth } from "../test/viewport";
 
 const BASE = `/api/projects/${PROJECT}`;
 
+describe("splitActions", () => {
+  it("picks start then talk for backlog and todo, focus for other states, and sorts secondary actions", () => {
+    expect(splitActions("backlog", ["trash", "pick", "start", "archive"])).toEqual({
+      primary: "start",
+      secondary: ["pick", "archive", "trash"],
+    });
+    expect(splitActions("backlog", ["archive", "talk", "pick", "trash"])).toEqual({
+      primary: "talk",
+      secondary: ["pick", "archive", "trash"],
+    });
+    expect(splitActions("todo", ["backlog", "start", "trash"])).toEqual({
+      primary: "start",
+      secondary: ["backlog", "trash"],
+    });
+    expect(splitActions("todo", ["focus", "backlog", "archive"])).toEqual({
+      primary: null,
+      secondary: ["backlog", "focus", "archive"],
+    });
+    expect(splitActions("working", ["archive", "focus", "trash"])).toEqual({
+      primary: "focus",
+      secondary: ["archive", "trash"],
+    });
+    expect(splitActions("review", ["focus", "archive"])).toEqual({
+      primary: "focus",
+      secondary: ["archive"],
+    });
+    expect(splitActions("done", ["archive", "trash"])).toEqual({
+      primary: null,
+      secondary: ["archive", "trash"],
+    });
+    expect(splitActions("archived", [])).toEqual({ primary: null, secondary: [] });
+  });
+});
+
 describe("card detail", () => {
-  it("opens from a board card and shows metadata and sanitized markdown html", async () => {
+  it("renders layout in Spec 7 order with status card, sections, acceptance progress, and Details at bottom", async () => {
     const server = defaultServer();
+    server.on("GET", `${BASE}/tasks/${DELTA.task_id}`, {
+      body: makeDetail(DELTA, {
+        submitter: "dualface",
+        assignee: "alice",
+        created_at: "2026-12-14T08:00:00Z",
+        started_at: "2026-12-15T09:00:00Z",
+        acceptance: { done: 2, total: 5 },
+        sections: [
+          { key: "GOAL", title: "GOAL", html: "<p>Goal details</p>" },
+          { key: "EXPECTED_OUTCOME", title: "EXPECTED_OUTCOME", html: "<p>Expected result</p>" },
+          { key: "ACCEPTANCE_CRITERIA", title: "ACCEPTANCE_CRITERIA", html: "<ul><li>One</li></ul>" },
+          { key: "USER_DECISIONS", title: "USER_DECISIONS", html: "<p>Approved</p>" },
+          { key: "SUMMARY", title: "SUMMARY", html: "<p>Done summary</p>" },
+          { key: "THREAT_MODEL", title: "THREAT_MODEL", html: "<p>Threat body</p>" },
+          { key: "OUT_OF_SCOPE", title: "OUT_OF_SCOPE", html: "<p>Not in scope</p>" },
+          { key: "DISCUSSION", title: "DISCUSSION", html: "<p>Discussion notes</p>" },
+          { key: "IMPLEMENTATION", title: "IMPLEMENTATION", html: "<p>Impl notes</p>" },
+          { key: "REVIEWS", title: "REVIEWS", html: "<p>Review notes</p>" },
+          { key: "DECISIONS", title: "DECISIONS", html: "<p>Decision index</p>" },
+          { key: "CONTRACT_DECISIONS", title: "CONTRACT_DECISIONS", html: "<p>Contract diff</p>" },
+          { key: "CONFIRMATIONS", title: "CONFIRMATIONS", html: "<p>Confirm note</p>" },
+          { key: "", title: "Custom Appendix", html: "<p>Extra info</p>" },
+        ],
+        available_actions: ["focus", "archive", "trash"],
+      }),
+    });
+
     await renderApp(server);
     await userEvent.click(screen.getByRole("link", { name: /Delta running work/ }));
     expect(window.location.hash).toBe(`#/task/${DELTA.task_id}`);
     const panel = await screen.findByRole("complementary", { name: "Task details" });
-    expect(await within(panel).findByRole("heading", { level: 2, name: "Spec heading" })).toBeInTheDocument();
-    expect(within(panel).getByText("Spec body text")).toBeInTheDocument();
-    expect(within(panel).getByRole("heading", { level: 2, name: DELTA.title })).toBeInTheDocument();
-    expect(within(panel).getByText("agy@center5900")).toBeInTheDocument();
-    expect(within(panel).getByText("Working", { selector: "dd" })).toBeInTheDocument();
+
+    expect(await within(panel).findByRole("heading", { level: 2, name: DELTA.title })).toBeInTheDocument();
+    expect(within(panel).getByText(DELTA.task_id)).toBeInTheDocument();
+
+    const statusSection = within(panel).getByRole("region", { name: "Task status" });
+    expect(within(statusSection).getByText(/Running/)).toBeInTheDocument();
+    expect(within(statusSection).getByText("agy · center5900")).toBeInTheDocument();
+    expect(within(statusSection).getByRole("button", { name: "Open agent window" })).toBeInTheDocument();
+
+    const progress = within(panel).getByRole("progressbar", { name: /2 of 5/ });
+    expect(progress).toHaveAttribute("aria-valuenow", "2");
+    expect(progress).toHaveAttribute("aria-valuemax", "5");
+    expect(within(panel).getByText("2 / 5")).toBeInTheDocument();
+
+    expect(within(panel).getByRole("heading", { level: 3, name: "Goal" })).toBeInTheDocument();
+    expect(within(panel).getByText("Goal details")).toBeVisible();
+    expect(within(panel).getByRole("heading", { level: 3, name: "Expected outcome" })).toBeInTheDocument();
+    expect(within(panel).getByRole("heading", { level: 3, name: "Acceptance criteria" })).toBeInTheDocument();
+    expect(within(panel).getByRole("heading", { level: 3, name: "User decisions" })).toBeInTheDocument();
+    expect(within(panel).getByRole("heading", { level: 3, name: "Summary" })).toBeInTheDocument();
+
+    const collapsedLabels = [
+      "Threat model",
+      "Out of scope",
+      "Discussion",
+      "Implementation",
+      "Reviews",
+      "Decisions",
+      "Contract decisions",
+      "Confirmations",
+      "Custom Appendix",
+    ];
+    for (const label of collapsedLabels) {
+      const btn = within(panel).getByRole("button", { name: label });
+      expect(btn).toHaveAttribute("aria-expanded", "false");
+    }
+    expect(within(panel).getByText("Extra info")).not.toBeVisible();
+    await userEvent.click(within(panel).getByRole("button", { name: "Custom Appendix" }));
+    expect(within(panel).getByText("Extra info")).toBeVisible();
+
+    const infoSection = within(panel).getByRole("region", { name: "Details" });
+    expect(within(infoSection).getByText("Feature")).toBeInTheDocument();
+    expect(within(infoSection).getByText("Frontier")).toBeInTheDocument();
+    expect(within(infoSection).getByText("Critical")).toBeInTheDocument();
+    expect(within(infoSection).getByText("M")).toBeInTheDocument();
+    expect(within(infoSection).getByText("dualface")).toBeInTheDocument();
+    expect(within(infoSection).getByText("alice")).toBeInTheDocument();
+    expect(within(infoSection).getByText("agy · center5900")).toBeInTheDocument();
+    expect(within(infoSection).queryByText("Completed")).not.toBeInTheDocument();
+
+    const tablist = within(panel).getByRole("tablist", { name: "Task sections" });
+    expect(statusSection.compareDocumentPosition(tablist) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(tablist.compareDocumentPosition(infoSection) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
     expect(server.callsTo("GET", `${BASE}/tasks/${DELTA.task_id}`)[0].search.get("lang")).toBe("en");
   });
 
-  it("restores the detail from the hash on load and closes back to the board", async () => {
-    await renderApp(defaultServer(), `#/task/${ALPHA.task_id}`);
-    expect(await screen.findByRole("heading", { level: 2, name: ALPHA.title })).toBeInTheDocument();
+  it("hides acceptance progress when there are no acceptance items", async () => {
+    const server = defaultServer();
+    server.on("GET", `${BASE}/tasks/${ALPHA.task_id}`, { body: makeDetail(ALPHA, { acceptance: { done: 0, total: 0 } }) });
+    await renderApp(server, `#/task/${ALPHA.task_id}`);
+    const panel = await screen.findByRole("complementary", { name: "Task details" });
+    await within(panel).findByText("Spec body text");
+    expect(within(panel).queryByRole("progressbar")).not.toBeInTheDocument();
+  });
+
+  it("restores focus to the card link in the board when detail closes across wide, medium, and narrow tiers", async () => {
+    setViewportWidth(1440);
+    const first = await renderApp(defaultServer(), `#/task/${ALPHA.task_id}`);
+    await screen.findByRole("heading", { level: 2, name: ALPHA.title });
     await userEvent.click(screen.getByRole("button", { name: "Close" }));
     expect(window.location.hash).toBe("#/");
     await waitFor(() => expect(screen.queryByRole("complementary", { name: "Task details" })).not.toBeInTheDocument());
-  });
+    expect(document.querySelector(`[data-task-id="${ALPHA.task_id}"]`)).toHaveFocus();
+    first.unmount();
 
-  it("follows hashchange to another card", async () => {
+    setViewportWidth(900);
+    const second = await renderApp(defaultServer(), `#/task/${ALPHA.task_id}`);
+    const overlay = await screen.findByRole("dialog", { name: "Task details" });
+    expect(overlay).toHaveAttribute("aria-modal", "true");
+    await userEvent.tab();
+    expect(overlay.contains(document.activeElement)).toBe(true);
+    const scrim = document.querySelector(".detail-scrim");
+    expect(scrim).not.toBeNull();
+    fireEvent.mouseDown(scrim!);
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Task details" })).not.toBeInTheDocument());
+    expect(document.querySelector(`[data-task-id="${ALPHA.task_id}"]`)).toHaveFocus();
+    second.unmount();
+
+    setViewportWidth(390);
     await renderApp(defaultServer(), `#/task/${ALPHA.task_id}`);
     await screen.findByRole("heading", { level: 2, name: ALPHA.title });
-    act(() => {
-      window.location.hash = `#/task/${DELTA.task_id}`;
-    });
-    expect(await screen.findByRole("heading", { level: 2, name: DELTA.title })).toBeInTheDocument();
-    expect(screen.queryByRole("heading", { level: 2, name: ALPHA.title })).not.toBeInTheDocument();
+    const backBtn = screen.getByRole("button", { name: "Back to board" });
+    expect(screen.queryByRole("button", { name: "Close" })).not.toBeInTheDocument();
+    await userEvent.click(backBtn);
+    await waitFor(() => expect(window.location.hash).toBe("#/"));
+    expect(document.querySelector(`[data-task-id="${ALPHA.task_id}"]`)).toHaveFocus();
   });
 
-  it("never renders raw text as html when the server sends no html", async () => {
+  it("shows unsatisfied prerequisites with title and state and opens the clicked prerequisite", async () => {
     const server = defaultServer();
-    server.on("GET", `${BASE}/tasks/${ALPHA.task_id}`, { body: makeDetail(ALPHA, { html: "", text: "<b>literal</b> text" }) });
+    server.on("GET", `${BASE}/tasks/${ALPHA.task_id}`, {
+      body: makeDetail(ALPHA, {
+        flow: { role: "standalone", status: "active", host: "center5900", start: { state: "waiting", attempt: 1, reason: "awaiting_completion" }, action: "kander start status" },
+        prerequisites: [
+          { task_id: ZETA.task_id, title: ZETA.title, state: "done", satisfied: true },
+          { task_id: BETA.task_id, title: BETA.title, state: "todo", satisfied: false },
+        ],
+      }),
+    });
+    await renderApp(server, `#/task/${ALPHA.task_id}`);
+    const panel = await screen.findByRole("complementary", { name: "Task details" });
+    const statusSection = await within(panel).findByRole("region", { name: "Task status" });
+    expect(within(statusSection).getByText("Queued · Waiting for prerequisite")).toBeInTheDocument();
+    expect(within(statusSection).getByText("Authorized to auto-start on center5900")).toBeInTheDocument();
+    expect(within(statusSection).queryByText(ZETA.title)).not.toBeInTheDocument();
+
+    const prereqLink = within(statusSection).getByRole("link", { name: /Beta one/ });
+    expect(within(prereqLink).getByText("To do")).toBeInTheDocument();
+    await userEvent.click(prereqLink);
+    expect(window.location.hash).toBe(`#/task/${BETA.task_id}`);
+    expect(await within(panel).findByRole("heading", { level: 2, name: BETA.title })).toBeInTheDocument();
+  });
+
+  it("orders More menu items per Spec 7, hides Copy command without flow.action, and opens source/github-issue.json from More menu", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+
+    const server = defaultServer();
+    server.on("GET", `${BASE}/tasks/${ALPHA.task_id}`, {
+      body: makeDetail(ALPHA, {
+        available_actions: ["start", "pick", "backlog", "archive", "trash"],
+        flow: undefined,
+      }),
+    });
+    const first = await renderApp(server, `#/task/${ALPHA.task_id}`);
+    const panel = await screen.findByRole("complementary", { name: "Task details" });
+    await within(panel).findByRole("heading", { level: 2, name: ALPHA.title });
+
+    await userEvent.click(within(panel).getByRole("button", { name: "More actions" }));
+    const menu1 = screen.getByRole("menu", { name: "More actions" });
+    expect(within(menu1).getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
+      "Move to To do",
+      "Return to Backlog",
+      "Copy task ID",
+      "Source Issue JSON",
+      "Archive",
+      "Move to Trash",
+    ]);
+    expect(within(menu1).getByRole("separator")).toBeInTheDocument();
+    expect(within(menu1).getByRole("menuitem", { name: "Move to Trash" })).toHaveClass("ui-menu-item-danger");
+
+    await userEvent.click(within(menu1).getByRole("menuitem", { name: "Source Issue JSON" }));
+    const sheet = await screen.findByRole("dialog", { name: "Source Issue JSON" });
+    const rawJson = await within(sheet).findByText('{"number":42}');
+    expect(rawJson.tagName).toBe("PRE");
+    expect(server.callsTo("GET", `${BASE}/tasks/${ALPHA.task_id}/documents/source/github-issue.json`)).toHaveLength(1);
+    await userEvent.keyboard("{Escape}");
+    first.unmount();
+
+    server.on("GET", `${BASE}/tasks/${ALPHA.task_id}`, {
+      body: makeDetail(ALPHA, {
+        available_actions: ["start", "pick", "archive", "trash"],
+        flow: { role: "standalone", status: "active", action: "kander next 20261215-alpha-task" },
+      }),
+    });
+    await renderApp(server, `#/task/${ALPHA.task_id}`);
+    const panel2 = await screen.findByRole("complementary", { name: "Task details" });
+    await within(panel2).findByRole("heading", { level: 2, name: ALPHA.title });
+    await userEvent.click(within(panel2).getByRole("button", { name: "More actions" }));
+    const menu2 = screen.getByRole("menu", { name: "More actions" });
+    expect(within(menu2).getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
+      "Move to To do",
+      "Copy task ID",
+      "Copy command",
+      "Source Issue JSON",
+      "Archive",
+      "Move to Trash",
+    ]);
+    await userEvent.click(within(menu2).getByRole("menuitem", { name: "Copy command" }));
+    expect(writeText).toHaveBeenCalledWith("kander next 20261215-alpha-task");
+    expect(await screen.findByText("Copied command.")).toBeInTheDocument();
+  });
+
+  it("uses readable document segment labels, excludes source/github-issue.json from tabs, and supports Arrow/Home/End keys", async () => {
+    const server = defaultServer();
+    server.on("GET", `${BASE}/tasks/${ALPHA.task_id}`, {
+      body: makeDetail(ALPHA, {
+        documents: [
+          { path: "spec.md", label: "spec.md" },
+          { path: "plan.md", label: "plan.md" },
+          { path: "report.md", label: "report.md" },
+          { path: "request.md", label: "request.md" },
+          { path: "source/github-issue.md", label: "source/github-issue.md" },
+          { path: "source/github-issue.json", label: "source/github-issue.json" },
+        ],
+      }),
+    });
+    await renderApp(server, `#/task/${ALPHA.task_id}`);
+    const tabs = await screen.findByRole("tablist", { name: "Task sections" });
+    expect(within(tabs).getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+      "Overview",
+      "Plan",
+      "Report",
+      "Request",
+      "Source Issue",
+      "Decisions2",
+      "Activity",
+    ]);
+    const overview = within(tabs).getByRole("tab", { name: "Overview" });
+    expect(overview).toHaveAttribute("aria-selected", "true");
+    overview.focus();
+    fireEvent.keyDown(overview, { key: "ArrowRight" });
+    const plan = within(tabs).getByRole("tab", { name: "Plan" });
+    expect(plan).toHaveAttribute("aria-selected", "true");
+    expect(plan).toHaveFocus();
+    expect(await screen.findByRole("heading", { level: 1, name: "Document plan.md" })).toBeInTheDocument();
+
+    fireEvent.keyDown(plan, { key: "End" });
+    const activity = within(tabs).getByRole("tab", { name: "Activity" });
+    expect(activity).toHaveAttribute("aria-selected", "true");
+    expect(activity).toHaveFocus();
+
+    fireEvent.keyDown(activity, { key: "Home" });
+    expect(overview).toHaveAttribute("aria-selected", "true");
+    expect(overview).toHaveFocus();
+  });
+
+  it("never renders raw text as html when the server sends no sections", async () => {
+    const server = defaultServer();
+    server.on("GET", `${BASE}/tasks/${ALPHA.task_id}`, { body: makeDetail(ALPHA, { sections: [], text: "<b>literal</b> text" }) });
     await renderApp(server, `#/task/${ALPHA.task_id}`);
     const literal = await screen.findByText("<b>literal</b> text");
     expect(literal.tagName).toBe("PRE");
     expect(document.querySelector("b")).toBeNull();
   });
 
-  it("switches document tabs and encodes the document path", async () => {
-    const server = defaultServer();
-    await renderApp(server, `#/task/${ALPHA.task_id}`);
-    const tabs = await screen.findByRole("tablist", { name: "Task sections" });
-    expect(within(tabs).getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["spec.md", "plan.md", "source/github-issue.json", "Decisions (2)", "Activity"]);
-    expect(within(tabs).getByRole("tab", { name: "spec.md" })).toHaveAttribute("aria-selected", "true");
-    await userEvent.click(within(tabs).getByRole("tab", { name: "plan.md" }));
-    expect(await screen.findByRole("heading", { level: 1, name: "Document plan.md" })).toBeInTheDocument();
-    expect(screen.queryByText("Spec body text")).not.toBeInTheDocument();
-    expect(server.callsTo("GET", `${BASE}/tasks/${ALPHA.task_id}/documents/plan.md`)).toHaveLength(1);
-    await userEvent.click(within(tabs).getByRole("tab", { name: "source/github-issue.json" }));
-    const raw = await screen.findByText('{"number":42}');
-    expect(raw.tagName).toBe("PRE");
-    expect(server.callsTo("GET", `${BASE}/tasks/${ALPHA.task_id}/documents/source/github-issue.json`)).toHaveLength(1);
-    await userEvent.click(within(tabs).getByRole("tab", { name: "spec.md" }));
-    expect(screen.getByText("Spec body text")).toBeInTheDocument();
-  });
-
-  it("supports arrow keys on the tab list", async () => {
-    await renderApp(defaultServer(), `#/task/${ALPHA.task_id}`);
-    const first = await screen.findByRole("tab", { name: "spec.md" });
-    first.focus();
-    fireEvent.keyDown(first, { key: "ArrowRight" });
-    const second = screen.getByRole("tab", { name: "plan.md" });
-    expect(second).toHaveAttribute("aria-selected", "true");
-    expect(second).toHaveFocus();
-    fireEvent.keyDown(second, { key: "ArrowLeft" });
-    expect(screen.getByRole("tab", { name: "spec.md" })).toHaveAttribute("aria-selected", "true");
-  });
-
-  it("lists decisions with every free-form field and tolerates missing ones", async () => {
+  it("shows readable labels for decisions and activity events, keeps unknown fallbacks, and loads older events", async () => {
     const server = defaultServer();
     server.on("GET", `${BASE}/tasks/${ALPHA.task_id}`, {
       body: makeDetail(ALPHA, {
         decisions: [
-          { id: "d1", kind: "human", created_at: "2026-12-14T08:00:00Z", question: "Ship it?", answer: "Yes, ship", recorded_by: "dualface" },
-          { kind: "leader", reason: "Scope trimmed", nested: { a: 1 } },
+          {
+            id: "d1",
+            kind: "human",
+            created_at: "2026-12-14T08:00:00Z",
+            question: "Ship it?",
+            answer: "Yes, ship",
+            recorded_by: "dualface",
+            channel: "pane",
+            schema: 1,
+            task_id: ALPHA.task_id,
+          },
+          {
+            kind: "leader",
+            reason: "Scope trimmed",
+            authorization: { granted_by: "dualface", date: "2026-12-22", wording: "Proceed" },
+            nested: { a: 1 },
+          },
           {},
         ],
       }),
     });
-    await renderApp(server, `#/task/${ALPHA.task_id}`);
-    await userEvent.click(await screen.findByRole("tab", { name: "Decisions (3)" }));
-    const first = screen.getByTestId("decision-0");
-    expect(within(first).getByText("d1")).toBeInTheDocument();
-    expect(within(first).getByText("human")).toBeInTheDocument();
-    expect(within(first).getByText("question")).toBeInTheDocument();
-    expect(within(first).getByText("Yes, ship")).toBeInTheDocument();
-    expect(within(first).getByText("recorded_by")).toBeInTheDocument();
-    expect(within(first).getByText("dualface")).toBeInTheDocument();
-    const second = screen.getByTestId("decision-1");
-    expect(within(second).getByText("Scope trimmed")).toBeInTheDocument();
-    expect(within(second).getByText('{"a":1}')).toBeInTheDocument();
-    expect(within(screen.getByTestId("decision-2")).getByText("This decision record has no details.")).toBeInTheDocument();
-  });
-
-  it("shows an empty decisions message", async () => {
-    const server = defaultServer();
-    server.on("GET", `${BASE}/tasks/${ALPHA.task_id}`, { body: makeDetail(ALPHA, { decisions: [] }) });
-    await renderApp(server, `#/task/${ALPHA.task_id}`);
-    await userEvent.click(await screen.findByRole("tab", { name: "Decisions (0)" }));
-    expect(screen.getByText("No decisions recorded.")).toBeInTheDocument();
-  });
-
-  it("shows the activity timeline and loads older events with before", async () => {
-    const server = defaultServer();
     server.on("GET", `${BASE}/events/history`, (call) => {
       if (call.search.get("before") === "41") {
-        return { body: { has_more: false, events: [{ seq: 40, type: "task.created", task_id: ALPHA.task_id, actor: "older-actor", at: "2026-12-10T00:00:00Z" }] } };
+        return {
+          body: {
+            has_more: false,
+            events: [
+              { seq: 40, type: "task.created", task_id: ALPHA.task_id, actor: "older-actor", at: "2026-12-10T00:00:00Z" },
+              { seq: 39, type: "custom.unknown_event", task_id: ALPHA.task_id, at: "2026-12-09T00:00:00Z" },
+            ],
+          },
+        };
       }
-      return { body: { has_more: true, next_before_seq: 41, events: [{ seq: 50, type: "task.moved", task_id: ALPHA.task_id, state: "todo", revision: 9, actor: "newer-actor", at: "2026-12-15T00:00:00Z" }] } };
+      return {
+        body: {
+          has_more: true,
+          next_before_seq: 41,
+          events: [{ seq: 50, type: "task.moved", task_id: ALPHA.task_id, state: "todo", revision: 9, actor: "newer-actor", at: "2026-12-15T00:00:00Z" }],
+        },
+      };
     });
+
     await renderApp(server, `#/task/${ALPHA.task_id}`);
-    await userEvent.click(await screen.findByRole("tab", { name: "Activity" }));
-    expect(await screen.findByText("task.moved")).toBeInTheDocument();
+    await userEvent.click(await screen.findByRole("tab", { name: /Decisions/ }));
+    const first = screen.getByTestId("decision-0");
+    expect(within(first).getByText("User decision")).toBeInTheDocument();
+    expect(within(first).getByText("Question")).toBeInTheDocument();
+    expect(within(first).getByText("Yes, ship")).toBeInTheDocument();
+    expect(within(first).getByText("Recorded by")).toBeInTheDocument();
+    expect(within(first).getByText("Terminal pane")).toBeInTheDocument();
+    expect(within(first).queryByText("schema")).not.toBeInTheDocument();
+    const second = screen.getByTestId("decision-1");
+    expect(within(second).getByText("Leader decision")).toBeInTheDocument();
+    expect(within(second).getByText("Authorization")).toBeInTheDocument();
+    expect(within(second).getByText(/dualface · 2026-12-22/)).toBeInTheDocument();
+    expect(within(second).getByText('{"a":1}')).toBeInTheDocument();
+    expect(within(screen.getByTestId("decision-2")).getByText("This decision record has no details.")).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("tab", { name: "Activity" }));
+    expect(await screen.findByText("Status changed")).toBeInTheDocument();
     expect(screen.getByText("newer-actor")).toBeInTheDocument();
     expect(screen.getByText("r9")).toBeInTheDocument();
-    const first = server.callsTo("GET", `${BASE}/events/history`)[0];
-    expect(first.search.get("task")).toBe(ALPHA.task_id);
-    expect(first.search.get("limit")).toBe("50");
-    expect(first.search.has("before")).toBe(false);
     await userEvent.click(screen.getByRole("button", { name: "Load older activity" }));
-    expect(await screen.findByText("task.created")).toBeInTheDocument();
-    expect(server.callsTo("GET", `${BASE}/events/history`).at(-1)?.search.get("before")).toBe("41");
-    const items = screen.getAllByRole("listitem").filter((item) => item.className === "timeline-item");
-    expect(items.map((item) => item.querySelector(".timeline-type")?.textContent)).toEqual(["task.moved", "task.created"]);
+    expect(await screen.findByText("Task created")).toBeInTheDocument();
+    expect(screen.getByText("custom.unknown_event")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Load older activity" })).not.toBeInTheDocument();
   });
 
-  it("shows an empty activity message", async () => {
+  it("displays handoff chain links, summary, and collapsible report", async () => {
     const server = defaultServer();
-    server.on("GET", `${BASE}/events/history`, { body: { has_more: false, events: [] } });
+    server.on("GET", `${BASE}/tasks/${ALPHA.task_id}`, {
+      body: makeDetail(ALPHA, {
+        flow: {
+          role: "stage",
+          previous: BETA.task_id,
+          next: DELTA.task_id,
+          tail: ZETA.task_id,
+          summary: "stage 2 of 3",
+          host: "center5900",
+          status: "active",
+          action: "kander start status",
+        },
+        handoff_report: "Completed stage 1 successfully.",
+      }),
+    });
     await renderApp(server, `#/task/${ALPHA.task_id}`);
-    await userEvent.click(await screen.findByRole("tab", { name: "Activity" }));
-    expect(await screen.findByText("No activity yet.")).toBeInTheDocument();
+    const panel = await screen.findByRole("complementary", { name: "Task details" });
+    const handoff = await within(panel).findByRole("region", { name: "Handoff" });
+    expect(within(handoff).getByText("stage 2 of 3")).toBeInTheDocument();
+    expect(within(handoff).getByText(BETA.task_id)).toBeInTheDocument();
+    expect(within(handoff).getByText(DELTA.task_id)).toBeInTheDocument();
+    expect(within(handoff).getByText(ZETA.task_id)).toBeInTheDocument();
+
+    const reportToggle = within(panel).getByRole("button", { name: "Handoff report" });
+    expect(reportToggle).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(reportToggle);
+    expect(within(panel).getByText("Completed stage 1 successfully.")).toBeVisible();
+
+    await userEvent.click(within(handoff).getByRole("button", { name: new RegExp(BETA.task_id) }));
+    expect(window.location.hash).toBe(`#/task/${BETA.task_id}`);
   });
 
-  it("shows a detail error with retry", async () => {
+  it("shows error with retry and never displays previous task content while switching", async () => {
     const server = defaultServer();
     let fail = true;
+    let releaseDelta: () => void = () => undefined;
+    const deltaGate = new Promise<void>((resolve) => {
+      releaseDelta = resolve;
+    });
     server.on("GET", `${BASE}/tasks/${ALPHA.task_id}`, () => (fail ? failure(404, "not_found", "task not found") : { body: makeDetail(ALPHA) }));
+    server.on("GET", `${BASE}/tasks/${DELTA.task_id}`, async () => {
+      await deltaGate;
+      return { body: makeDetail(DELTA, { sections: [{ key: "GOAL", title: "GOAL", html: "<p>Delta unique body</p>" }] }) };
+    });
+
     await renderApp(server, `#/task/${ALPHA.task_id}`);
     expect(await screen.findByText("Could not load the task: task not found")).toBeInTheDocument();
     fail = false;
-    const retry = within(screen.getByRole("complementary", { name: "Task details" })).getByRole("button", { name: "Retry" });
-    await userEvent.click(retry);
-    expect(await screen.findByText("Spec body text")).toBeInTheDocument();
-    expect(screen.queryByText(/Could not load the task/)).not.toBeInTheDocument();
-  });
+    const panel = screen.getByRole("complementary", { name: "Task details" });
+    await userEvent.click(within(panel).getByRole("button", { name: "Retry" }));
+    expect(await within(panel).findByText("Spec body text")).toBeInTheDocument();
 
-  it("shows the loading state before the detail arrives", async () => {
-    const server = defaultServer();
-    let release: () => void = () => undefined;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
+    act(() => {
+      window.location.hash = `#/task/${DELTA.task_id}`;
     });
-    server.on("GET", `${BASE}/tasks/${ALPHA.task_id}`, async () => {
-      await gate;
-      return { body: makeDetail(ALPHA) };
+    await waitFor(() => expect(within(panel).getByText("Loading the task…")).toBeInTheDocument());
+    expect(within(panel).queryByText("Spec body text")).not.toBeInTheDocument();
+    expect(within(panel).queryByRole("heading", { level: 2, name: ALPHA.title })).not.toBeInTheDocument();
+
+    releaseDelta();
+    expect(await within(panel).findByText("Delta unique body")).toBeInTheDocument();
+  });
+
+  it("shows start_problem and talk as primary action when backlog card cannot start, and respects capabilities", async () => {
+    const server = defaultServer();
+    server.on("GET", `${BASE}/tasks/${ALPHA.task_id}`, {
+      body: makeDetail(ALPHA, {
+        available_actions: ["talk", "pick", "trash"],
+        start_problem: "plan.md is missing",
+        talk_prompt: "Why?",
+      }),
     });
-    await renderApp(server, `#/task/${ALPHA.task_id}`);
-    expect(screen.getByText("Loading the task…")).toBeInTheDocument();
-    release();
-    expect(await screen.findByText("Spec body text")).toBeInTheDocument();
-    expect(screen.queryByText("Loading the task…")).not.toBeInTheDocument();
-  });
+    const first = await renderApp(server, `#/task/${ALPHA.task_id}`);
+    const panel = await screen.findByRole("complementary", { name: "Task details" });
+    expect(await within(panel).findByRole("note")).toHaveTextContent("plan.md is missing");
+    expect(within(panel).getByRole("button", { name: "Talk to agent" })).toBeInTheDocument();
+    first.unmount();
 
-  it("shows the start problem note and talk first when the card cannot start", async () => {
-    const server = defaultServer();
-    server.on("GET", `${BASE}/tasks/${ALPHA.task_id}`, { body: makeDetail(ALPHA, { available_actions: ["talk", "pick", "trash"], start_problem: "plan.md is missing", talk_prompt: "Why?" }) });
-    await renderApp(server, `#/task/${ALPHA.task_id}`);
-    expect(await screen.findByRole("note")).toHaveTextContent("Cannot start yet. plan.md is missing");
-    const group = screen.getByRole("group", { name: "Task actions" });
-    expect(within(group).getAllByRole("button").map((button) => button.textContent)).toEqual(["Talk to an agent", "Pick to todo", "Move task to trash"]);
-  });
-
-  it("hides actions the server does not allow", async () => {
-    const server = defaultServer();
-    server.on("GET", `${BASE}/tasks/${ALPHA.task_id}`, { body: makeDetail(ALPHA, { available_actions: ["start", "focus", "unknown_action"] }) });
-    server.on("GET", "/api/meta", { body: { ...makeMeta("en"), capabilities: { events: false, focus: false } } });
-    await renderApp(server, `#/task/${ALPHA.task_id}`);
-    const group = await screen.findByRole("group", { name: "Task actions" });
-    expect(within(group).getAllByRole("button").map((button) => button.textContent)).toEqual(["Start task"]);
+    const server2 = defaultServer();
+    server2.on("GET", `${BASE}/tasks/${ALPHA.task_id}`, { body: makeDetail(ALPHA, { available_actions: ["start", "focus", "unknown_action"] }) });
+    server2.on("GET", "/api/meta", { body: { ...makeMeta("en"), capabilities: { events: false, focus: false } } });
+    await renderApp(server2, `#/task/${ALPHA.task_id}`);
+    const panel2 = await screen.findByRole("complementary", { name: "Task details" });
+    expect(await within(panel2).findByRole("button", { name: "Start" })).toBeInTheDocument();
+    await userEvent.click(within(panel2).getByRole("button", { name: "More actions" }));
+    const menu = screen.getByRole("menu", { name: "More actions" });
+    expect(within(menu).queryByRole("menuitem", { name: "Open agent window" })).not.toBeInTheDocument();
   });
 });
