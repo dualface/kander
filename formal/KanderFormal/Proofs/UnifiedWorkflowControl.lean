@@ -5,6 +5,7 @@ import KanderFormal.Proofs.WorkflowProgress
 import KanderFormal.Proofs.StartupLeaseRecovery
 import KanderFormal.Proofs.ProjectPolicyRecovery
 import KanderFormal.Proofs.ProjectBindingRecovery
+import KanderFormal.Proofs.ProjectRenameRecovery
 import KanderFormal.Proofs.BoardImportModel
 
 namespace KanderFormal.Proofs.UnifiedWorkflow
@@ -23,6 +24,7 @@ structure ControlPlaneParams where
   ledgerParams : Params := fun _ => 8
   handoff : Params := fun _ => 2
   shellParams : Shell → Params := fun _ _ => 8
+  rename : Params := fun _ => 2
 
 structure StopTicket where
   taskID : Nat
@@ -269,6 +271,8 @@ structure ControlPlaneState where
   shell : Shell → State
   policyLog : List (ProjectPolicyDiskRecovery.PolicyAuditLine Nat Nat Nat Nat Nat)
   bindingLog : List (ProjectBindingRecovery.BindingAuditLine Nat Nat Nat)
+  rename : State
+  renameLog : List (ProjectRenameRecovery.RenameAuditLine Nat Nat Nat)
 
 def BoardMergeAllowed (conflicts skip : Bool) : Prop :=
   let m := Machines.BoardImport.boardImportMachine
@@ -301,6 +305,11 @@ def PolicyBindingReady (c : ControlPlaneState) : Prop :=
   lookup "broken" c.binding = some (boolV false) ∧
   lookup "phase" c.binding = some (enumV 0)
 
+def RenameReady (c : ControlPlaneState) : Prop :=
+  lookup "registered" c.rename = some (boolV true) ∧
+  lookup "broken" c.rename = some (boolV false) ∧
+  lookup "phase" c.rename = some (enumV 0)
+
 def putShell (c : ControlPlaneState) (k : Shell) (s : State) : ControlPlaneState :=
   { c with shell := fun j => if j = k then s else c.shell j }
 
@@ -318,6 +327,8 @@ def initialControlPlane (cp : ControlPlaneParams) (t0 : Nat) (exp0 : String → 
   shell := fun k => initial k.machine (cp.shellParams k)
   policyLog := []
   bindingLog := []
+  rename := initial ProjectRename.M cp.rename
+  renameLog := []
   issueImport := initial IssueImport.M cp.issueImport
   reviewCompaction := initial Machines.ReviewCompaction.reviewCompactionMachine cp.reviewCompaction
   clientGC := initial Machines.ClientGCRemoval.clientGCRemovalMachine cp.clientGC
@@ -381,10 +392,12 @@ structure ControlPlaneInv (cp : ControlPlaneParams) (c : ControlPlaneState) : Pr
   handoffReach : Reachable HandoffContract.M cp.handoff c.handoff
   policyReach : Reachable ProjectPolicy.M cp.policy c.policy
   bindingReach : Reachable ProjectBinding.M cp.binding c.binding
+  renameReach : Reachable ProjectRename.M cp.rename c.rename
   cardMgmtInv : CardManagement.Inv cp.cardMgmt c.cardMgmt
   serverReceiptInv : ServerReceipt.Inv cp.serverReceipt c.serverReceipt
   policyInv : ProjectPolicy.Inv cp.policy c.policy
   bindingInv : ProjectBinding.Inv cp.binding c.binding
+  renameInv : ProjectRename.Inv cp.rename c.rename
   hostRegReach : HostRegistry.RegistryReachable cp.hostMaxR c.hostReg
   issueImportInv : IssueImport.Inv cp.issueImport c.issueImport
   reviewCompactionInv : ReviewCompaction.Inv cp.reviewCompaction c.reviewCompaction
@@ -397,10 +410,12 @@ theorem initialControlPlane_inv (cp : ControlPlaneParams) (t0 : Nat) (exp0 : Str
   handoffReach := .init
   policyReach := .init
   bindingReach := .init
+  renameReach := .init
   cardMgmtInv := CardManagement.init cp.cardMgmt
   serverReceiptInv := ServerReceipt.init cp.serverReceipt
   policyInv := ProjectPolicy.init cp.policy
   bindingInv := ProjectBinding.init cp.binding
+  renameInv := ProjectRename.init cp.rename
   hostRegReach := .init
   issueImportInv := IssueImport.init cp.issueImport
   reviewCompactionInv := ReviewCompaction.init cp.reviewCompaction
@@ -453,6 +468,16 @@ inductive ControlPlaneStep (cp : ControlPlaneParams) : ControlPlaneState → Con
       ControlPlaneStep cp c { c with
         binding := ProjectBinding.enc y,
         bindingLog := ProjectBindingRecovery.startupVoidBindingLog cp.binding disk (c.bindingLog ++ log) }
+  | recoverRename {c : ControlPlaneState} {x y : ProjectRename.PR}
+      (disk : ProjectRenameRecovery.RenameDisk Nat)
+      (rev : disk.renameRev = x.renameRev)
+      (log : List (ProjectRenameRecovery.RenameAuditLine Nat Nat Nat))
+      (encoded : c.rename = ProjectRename.enc x)
+      (trace : ProjectRenameRecovery.FaithfulRenameTrace cp.rename x y 0)
+      (idle : y.phase = 0) (clean : y.broken = false) :
+      ControlPlaneStep cp c { c with
+        rename := ProjectRename.enc y,
+        renameLog := ProjectRenameRecovery.startupVoidRenameLog cp.rename disk (c.renameLog ++ log) }
   | cardMgmt {c : ControlPlaneState} {e : Event} {s' : State}
       (ready : BusinessReady c)
       (h : step CardManagement.M cp.cardMgmt c.cardMgmt e = some s') :
@@ -471,6 +496,12 @@ inductive ControlPlaneStep (cp : ControlPlaneParams) : ControlPlaneState → Con
       (policyClean : lookup "broken" c.policy = some (boolV false))
       (h : step ProjectBinding.M cp.binding c.binding e = some s') :
       ControlPlaneStep cp c { c with binding := s' }
+  | rename {c : ControlPlaneState} {e : Event} {s' : State}
+      (ready : BusinessReady c)
+      (policyIdle : lookup "writePhase" c.policy = some (enumV 0))
+      (bindingIdle : lookup "phase" c.binding = some (enumV 0))
+      (h : step ProjectRename.M cp.rename c.rename e = some s') :
+      ControlPlaneStep cp c { c with rename := s' }
   | hostHeartbeat {c : ControlPlaneState} (inp : HostRegistry.HeartbeatInput)
       {reg' : HostRegistry.HostTable} {ok : Bool}
       (ready : BusinessReady c)
@@ -524,10 +555,14 @@ theorem controlPlaneStep_preserves_inv {cp : ControlPlaneParams} {c c' : Control
   | recoverBinding _ _ _ _ _ h t _ _ =>
     have hr := t.reachable (h ▸ hInv.bindingReach)
     exact { hInv with bindingReach := hr, bindingInv := ProjectBinding.reachable_inv hr }
+  | recoverRename _ _ _ h t _ _ =>
+    have hr := t.reachable (h ▸ hInv.renameReach)
+    exact { hInv with renameReach := hr, renameInv := ProjectRename.reachable_inv hr }
   | cardMgmt _ hs => exact { hInv with cardMgmtInv := CardManagement.step_inv _ _ _ _ hInv.cardMgmtInv hs }
   | serverReceipt _ hs => exact { hInv with serverReceiptInv := ServerReceipt.step_inv _ _ _ _ hInv.serverReceiptInv hs }
   | policy _ hs => exact { hInv with policyReach := .step _ hInv.policyReach hs, policyInv := ProjectPolicy.step_inv _ _ _ _ hInv.policyInv hs }
   | binding _ _ _ hs => exact { hInv with bindingReach := .step _ hInv.bindingReach hs, bindingInv := ProjectBinding.step_inv _ _ _ _ hInv.bindingInv hs }
+  | rename _ _ _ hs => exact { hInv with renameReach := .step _ hInv.renameReach hs, renameInv := ProjectRename.step_inv _ _ _ _ hInv.renameInv hs }
   | hostHeartbeat inp _ hRes => exact { hInv with hostRegReach := .step inp hInv.hostRegReach hRes }
   | issueImport _ hs => exact { hInv with issueImportInv := IssueImport.step_inv _ _ _ _ hInv.issueImportInv hs }
   | reviewCompaction _ _ _ _ hs => exact { hInv with reviewCompactionInv := ReviewCompaction.step_inv _ _ _ _ hInv.reviewCompactionInv hs }
@@ -615,6 +650,39 @@ theorem policy_binding_reopen {cp : ControlPlaneParams} {c : ControlPlaneState}
   simp [PolicyBindingReady, ProjectPolicy.enc, ProjectBinding.enc, lookup,
     recP.idle, recP.notBroken, recB.idle, recB.notBroken]
 
+theorem rename_reopen {cp : ControlPlaneParams} {c : ControlPlaneState}
+    (hi : ControlPlaneInv cp c) {x : ProjectRename.PR}
+    (hx : c.rename = ProjectRename.enc x) (registered : x.registered = true)
+    (disk : ProjectRenameRecovery.RenameDisk Nat) (rev : disk.renameRev = x.renameRev)
+    (log : List (ProjectRenameRecovery.RenameAuditLine Nat Nat Nat)) :
+    ∃ (y : ProjectRename.PR) (d : ControlPlaneState),
+      WorkflowProgress.Path (ControlPlaneStep cp) c d ∧ ControlPlaneInv cp d ∧
+      d = { c with
+        rename := ProjectRename.enc y,
+        renameLog := ProjectRenameRecovery.startupVoidRenameLog cp.rename disk (c.renameLog ++ log) } ∧
+      ProjectRenameRecovery.RenameRecovered cp.rename x y 0 ∧
+      RenameReady d ∧ (PolicyBindingReady c → PolicyBindingReady d) := by
+  obtain ⟨y, t, recR⟩ := ProjectRenameRecovery.rename_recovery_converges (x := x) (p := cp.rename)
+    (hx ▸ hi.renameReach)
+  have path : WorkflowProgress.Path (ControlPlaneStep cp) c { c with
+      rename := ProjectRename.enc y,
+      renameLog := ProjectRenameRecovery.startupVoidRenameLog cp.rename disk (c.renameLog ++ log) } :=
+    .cons (.recoverRename disk rev log hx t recR.idle recR.notBroken) (.nil _)
+  refine ⟨y, _, path, controlPath_inv path hi, rfl, recR, ?_, id⟩
+  simp [RenameReady, ProjectRename.enc, lookup, recR.idle, recR.notBroken, recR.registeredKept, registered]
+
+theorem rename_refused_until_reopen {cp : ControlPlaneParams} {c d : ControlPlaneState}
+    (hi : ControlPlaneInv cp c) {x : ProjectRename.PR} (hx : c.rename = ProjectRename.enc x)
+    (broken : x.broken = true) {e : Event} {s : State}
+    (hs : step ProjectRename.M cp.rename c.rename e = some s) (hd : d = { c with rename := s }) :
+    e = ⟨"recoverOpen", []⟩ ∧ RenameReady d := by
+  have hr : Reachable ProjectRename.M cp.rename (ProjectRename.enc x) := hx ▸ hi.renameReach
+  obtain ⟨_, _, _, _, only, _, _⟩ := (ProjectRename.rename_crash_audit_soundness_and_broken_lock hr).2.1 broken
+  obtain ⟨he, hs'⟩ := only e s (hx ▸ hs)
+  have hreg := ((ProjectRename.props_of_reach hr).brokenState broken).1
+  subst hd hs'
+  exact ⟨he, by simp [RenameReady, ProjectRename.recovered, ProjectRename.enc, lookup, hreg]⟩
+
 theorem malformed_shell_refused (cp : ControlPlaneParams) (t0 : Nat) (exp0 : String → Nat)
     (s : State) : ¬ ShellEnabled cp (servingControlPlane cp t0 exp0) .clientCredential
       ⟨"saveNew", []⟩ s := by
@@ -630,7 +698,7 @@ def controlAudited : List Lean.Name := [
   ``initial_to_servingControlPlane, ``controlPath_inv, ``servingControlPlane_inv,
   ``servingControlPlane_ready, ``servingControlPlane_policyBindingReady, ``shell_conforms,
   ``shell_path, ``startup_refuses_shell, ``closing_refuses_shell,
-  ``policy_binding_reopen, ``malformed_shell_refused
+  ``policy_binding_reopen, ``rename_reopen, ``rename_refused_until_reopen, ``malformed_shell_refused
 ]
 
 end KanderFormal.Proofs.UnifiedWorkflow

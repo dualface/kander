@@ -24,7 +24,7 @@ Kander defines and proves state machines in Lean 4 and generates Go decision ker
 | `scripts/formal-gen.sh`, `scripts/formal-check.sh` | Regeneration and the read-only check |
 | `.github/workflows/formal-checks.yml` | The Linux CI job |
 
-The [registry](../formal/KanderFormal/Registry.lean) generates 65 Go packages. The example exercises the toolchain. [The audit](../formal/Audit.lean) follows definitions from `UnifiedStep` and requires all 64 production machines to occur in the transition dependencies.
+The [registry](../formal/KanderFormal/Registry.lean) generates 67 Go packages. The example exercises the toolchain. [The audit](../formal/Audit.lean) follows definitions from `UnifiedStep` and requires all 66 production machines to occur in the transition dependencies.
 
 ## Definition Language
 
@@ -491,7 +491,7 @@ Audited theorems (depth 4 differential vectors across `maxAnchors ∈ {1, 2}`): 
 
 ## v2 State Machine Inventory
 
-The table lists each generated package and its authoritative Lean definition. The registry associates each machine with its vector domain and audited theorem names. Additional companions cover [policy and binding](formal-policy-binding.md), [pruning and compaction](formal-prune-compaction-gc.md), [runtime review](formal-verification-client-review-runtime.md), [mechanical review](formal-verification-mechanical.md), [resume](formal-verification-client-resume.md), and [worker and client recovery](formal-verification-worker-client.md).
+The table lists each generated package and its authoritative Lean definition. The registry associates each machine with its vector domain and audited theorem names. Additional companions cover [policy, binding and rename](formal-policy-binding.md), [pruning and compaction](formal-prune-compaction-gc.md), [runtime review](formal-verification-client-review-runtime.md), [mechanical review](formal-verification-mechanical.md), [resume](formal-verification-client-resume.md), and [worker and client recovery](formal-verification-worker-client.md).
 
 | Generated package | Machine source |
 | --- | --- |
@@ -512,6 +512,7 @@ The table lists each generated package and its authoritative Lean definition. Th
 | [`clientpublicationchecks`](../internal/statemachine/clientpublicationchecks) | [ClientPublicationRoute.lean](../formal/KanderFormal/Machines/ClientPublicationRoute.lean) |
 | [`clientpublicationroute`](../internal/statemachine/clientpublicationroute) | [ClientPublicationRoute.lean](../formal/KanderFormal/Machines/ClientPublicationRoute.lean) |
 | [`clientrebind`](../internal/statemachine/clientrebind) | [ClientTransport.lean](../formal/KanderFormal/Machines/ClientTransport.lean) |
+| [`clientrename`](../internal/statemachine/clientrename) | [ClientTransport.lean](../formal/KanderFormal/Machines/ClientTransport.lean) |
 | [`clientrequestreceipt`](../internal/statemachine/clientrequestreceipt) | [ClientRequestReceipt.lean](../formal/KanderFormal/Machines/ClientRequestReceipt.lean) |
 | [`clientresume`](../internal/statemachine/clientresume) | [ClientResume.lean](../formal/KanderFormal/Machines/ClientResume.lean) |
 | [`clientreviewpair`](../internal/statemachine/clientreviewpair) | [ClientReviewPair.lean](../formal/KanderFormal/Machines/ClientReviewPair.lean) |
@@ -535,6 +536,7 @@ The table lists each generated package and its authoritative Lean definition. Th
 | [`planevidence`](../internal/statemachine/planevidence) | [PlanEvidence.lean](../formal/KanderFormal/Machines/PlanEvidence.lean) |
 | [`projectbinding`](../internal/statemachine/projectbinding) | [ProjectBinding.lean](../formal/KanderFormal/Machines/ProjectBinding.lean) |
 | [`projectpolicy`](../internal/statemachine/projectpolicy) | [ProjectPolicy.lean](../formal/KanderFormal/Machines/ProjectPolicy.lean) |
+| [`projectrename`](../internal/statemachine/projectrename) | [ProjectRename.lean](../formal/KanderFormal/Machines/ProjectRename.lean) |
 | [`residualeffective`](../internal/statemachine/residualeffective) | [ResidualEffective.lean](../formal/KanderFormal/Machines/ResidualEffective.lean) |
 | [`residualledger`](../internal/statemachine/residualledger) | [ResidualLedger.lean](../formal/KanderFormal/Machines/ResidualLedger.lean) |
 | [`reviewadvance`](../internal/statemachine/reviewadvance) | [ReviewAdvance.lean](../formal/KanderFormal/Machines/ReviewAdvance.lean) |

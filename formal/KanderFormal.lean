@@ -23,6 +23,7 @@ import KanderFormal.Proofs.ReviewPublicationProgress
 import KanderFormal.Proofs.ProjectPolicyDiskRecovery
 import KanderFormal.Proofs.ProjectPolicyRecovery
 import KanderFormal.Proofs.ProjectBindingRecovery
+import KanderFormal.Proofs.ProjectRenameRecovery
 import KanderFormal.Proofs.TargetRewriteTypes
 import KanderFormal.Proofs.TargetRewriteModel
 import KanderFormal.Proofs.TargetRewriteInv
