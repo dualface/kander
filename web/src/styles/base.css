@@ -83,7 +83,6 @@ code {
   color: var(--text-primary);
   font: inherit;
   cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease;
 }
 
 .button:hover:not(:disabled) {
