@@ -8,7 +8,7 @@ import (
 
 var phaseSnippets = []string{
 	"snippets/card-content.md", "snippets/card-assessment.md",
-	"snippets/execute-single.md", "snippets/decisions.md", "snippets/failure-recovery.md",
+	"snippets/execute-core.md", "snippets/execute-single.md", "snippets/decisions.md", "snippets/failure-recovery.md",
 	"snippets/review-evidence-gate.md", "snippets/git-sync.md",
 	"snippets/git-integrate.md",
 	"snippets/review-run.md", "snippets/review-batches.md", "snippets/review-not-applicable.md",
@@ -74,7 +74,8 @@ func TestSplitRuleFilesStayShort(t *testing.T) {
 	if strings.Contains(text, "Reading Map "+"by Role") || !strings.Contains(text, "## Phase Snippets") {
 		t.Fatal("KANDER-LOADING-RULES.md must replace the reading map with the phase snippet list")
 	}
-	if !strings.Contains(text, "instance facts") || !strings.Contains(text, "the snippets") {
+	entry, _ := File("KANDER-AGENTS.md")
+	if !strings.Contains(string(entry), "instance facts") || !strings.Contains(string(entry), "the snippets") {
 		t.Fatal("Rule Precedence must place Kander prompts: instance facts from the prompt, protocol from rules and snippets")
 	}
 	for _, name := range phaseSnippets {
@@ -138,7 +139,7 @@ func TestHandoffWorkflowContractCoverage(t *testing.T) {
 		}
 	}
 	mustContain("KANDER-AGENTS.md", "`agent_language`", "`LANGUAGE`", "snippets/commands/INDEX.md")
-	mustContain("KANDER-LOADING-RULES.md", "two core agent roles", "`agent_language`", "snippets/scheduled-execution.md")
+	mustContain("KANDER-LOADING-RULES.md", "two core agent roles", "snippets/scheduled-execution.md")
 	mustContain("KANDER-TASK-INTAKE-RULES.md",
 		"1. Confirm the plan",
 		"2. Confirm the plan",

@@ -2,7 +2,7 @@
 
 ## Termination and Cleanup
 
-- Archive a `backlog/`, `todo/`, `working/`, `handed_off/`, or `review/` card directly only on a user decision (`KANDER-LOADING-RULES.md` "Rule Wording") that cancels it, judges it a duplicate, declines the fix, or accepts an alternative direction; implementation difficulty, failed verification, or a temporary blocker is not authorization. The result is `cancelled`, `duplicate`, or `wontfix` with a reason (`duplicate` also points to the replacement card); `completed` is used only for `done -> archived`.
+- Archive a `backlog/`, `todo/`, `working/`, `handed_off/`, or `review/` card directly only on a user decision (`KANDER-AGENTS.md` "Rule Wording") that cancels it, judges it a duplicate, declines the fix, or accepts an alternative direction; implementation difficulty, failed verification, or a temporary blocker is not authorization. The result is `cancelled`, `duplicate`, or `wontfix` with a reason (`duplicate` also points to the replacement card); `completed` is used only for `done -> archived`.
 - After a card moves into `archived/` or `trash/`, the agent operating on it reports the result per the `KANDER-REPORTING-RULES.md` template, with the last line stating the actual destination and result.
 - `done/` keeps recently completed items; archive them after the user confirms. Archiving cannot be undone: the card is never moved, edited or reviewed again, so finish every record first. Move a card into `trash/` only when the user explicitly asks to delete that card, using the trash move options to record `RESULT: trashed`, reason, decision reference, and time atomically. Never empty or permanently delete automatically; permanent deletion needs per-item authorization.
 

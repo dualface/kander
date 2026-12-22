@@ -96,7 +96,7 @@ kander order show <order-id>
 kander order cancel <order-id>
 kander list [--agent-status] [backlog|todo|working|handed_off|review|done|archived|trash]
 kander show [--document <relative-path>] <task-id>
-kander next <task-id>
+kander next [--read] <task-id>
 kander new [--large] [--difficulty <routine|standard|hard|frontier>] [--risk <low|medium|high|critical>] [--scale <S|M|L>] [--language <agent language>] <feature|bug|chore|research> <slug> <title...>
 kander assign <task-id> [<assignee>] [--expect-revision <revision>]
 kander decision record <task-id> --kind <human|leader> --file <JSON>

@@ -19,6 +19,7 @@ inductive Shell where
   | clientContinuation
   | clientEvidence
   | clientRebind
+  | clientRename
   | clientDelivery
   | clientLaunchReceipt
   | clientLaunchControl
@@ -43,6 +44,7 @@ def Shell.machine : Shell → Machine
   | .clientContinuation => Machines.ClientTransport.continuation
   | .clientEvidence => Machines.ClientTransport.evidence
   | .clientRebind => Machines.ClientTransport.rebind
+  | .clientRename => Machines.ClientTransport.rename
   | .clientDelivery => Machines.ClientTransport.delivery
   | .clientLaunchReceipt => Machines.ClientLaunchReceipt.receipt
   | .clientLaunchControl => Machines.ClientLaunchReceipt.control
@@ -66,6 +68,7 @@ def Shell.all : List Shell := [
   .clientContinuation,
   .clientEvidence,
   .clientRebind,
+  .clientRename,
   .clientDelivery,
   .clientLaunchReceipt,
   .clientLaunchControl,
@@ -92,6 +95,7 @@ theorem Shell.typed (k : Shell) : k.machine.wellTyped = true := by
   | clientContinuation => exact ClientTransport.Continuation.wellTyped
   | clientEvidence => exact ClientTransport.Evidence.wellTyped
   | clientRebind => exact ClientTransport.Rebind.wellTyped
+  | clientRename => exact ClientTransport.Rename.wellTyped
   | clientDelivery => exact ClientTransport.Delivery.wellTyped
   | clientLaunchReceipt => exact ClientLaunchReceipt.wellTyped
   | clientLaunchControl => exact ClientLaunchReceipt.controlWellTyped
@@ -122,6 +126,7 @@ def dedicatedMachines : List Machine := [
   Machines.ReviewPublication.reviewPublicationMachine,
   Machines.ProjectPolicy.projectPolicyMachine,
   Machines.ProjectBinding.projectBindingMachine,
+  Machines.ProjectRename.projectRenameMachine,
   Machines.IntegrationClient.integrationClientMachine,
   Machines.IntegrationAction.integrationActionMachine,
   Machines.IntegrationClientGuards.integrationClientGuardsMachine,
