@@ -281,11 +281,12 @@ func (h *twoHosts) waitOnline(online bool) {
 	}
 	var last api.HostList
 	var lastErr error
-	deadline := time.Now().Add(15 * time.Second)
-	for time.Now().Before(deadline) {
-		list, err := c.Hosts(h.t.Context())
+	ctx, cancel := context.WithTimeout(h.t.Context(), 15*time.Second)
+	defer cancel()
+	for ctx.Err() == nil {
+		list, err := c.Hosts(ctx)
 		last, lastErr = list, err
-		if err == nil {
+		if err == nil && ctx.Err() == nil {
 			for _, host := range list.Hosts {
 				if host.Name == "hostb" && host.Online == online && len(host.Projects) == 1 &&
 					slices.Contains(host.Projects[0].Launchers, "fakemux") &&
@@ -294,7 +295,10 @@ func (h *twoHosts) waitOnline(online bool) {
 				}
 			}
 		}
-		time.Sleep(50 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+		case <-time.After(50 * time.Millisecond):
+		}
 	}
 	h.t.Fatalf("host B is not reported online=%t with project agent claude and launcher fakemux (err=%v, hosts=%+v); worker log:\n%s", online, lastErr, last, h.workerB.log.String())
 }
