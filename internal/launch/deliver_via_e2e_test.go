@@ -41,11 +41,12 @@ func TestDeliverViaCommitOriginConflictE2E(t *testing.T) {
 	testassert.Eq(t, code, 1, "conflict must fail; stdout=%q stderr=%q", stdout, stderr)
 	expectedCmd := "kander deliver " + task.TaskID + " --decision ref-origin-via --via-commit <merge-commit>"
 	testassert.Contains(t, stderr, expectedCmd)
-	testassert.Contains(t, stderr, "origin/main")
+	testassert.Contains(t, stderr, "git fetch origin main")
+	testassert.Contains(t, stderr, "FETCH_HEAD")
 	testassert.Eq(t, strings.Fields(deliverTestGit(t, env.mainDir, "ls-remote", "--heads", "origin", "refs/heads/main"))[0], foreign)
 
 	deliverTestGit(t, taskDir, "fetch", "origin", "main")
-	mergeCommit := resolveConflictInWorktree(t, taskDir, "origin/main", "shared.txt", "resolved origin version\n", "resolve origin conflict")
+	mergeCommit := resolveConflictInWorktree(t, taskDir, "FETCH_HEAD", "shared.txt", "resolved origin version\n", "resolve origin conflict")
 	deliverTestGit(t, taskDir, "push", "origin", "HEAD:refs/heads/"+ownBranch)
 
 	code, stdout, stderr = commandtest.Capture(func() int {
@@ -350,6 +351,19 @@ func TestDeliverViaCommitCompletedRerunRejectsInvalidVia(t *testing.T) {
 	_, err = executeDeliverWithVia(t.Context(), env.session, env.cfg, taskDir, task.TaskID, "ref-1", badV2)
 	testassert.Err(t, err)
 	testassert.Eq(t, strings.Fields(deliverTestGit(t, env.mainDir, "ls-remote", "--heads", "origin", "refs/heads/main"))[0], mergeV1)
+
+	deliverTestGit(t, taskDir, "checkout", "-q", "-b", "side-only", env.base)
+	sideCommit := deliverTestCommitFile(t, taskDir, "side.txt", "side\n", "unrelated side")
+	deliverTestGit(t, taskDir, "checkout", "-q", "-b", "no-target", commit)
+	deliverTestGit(t, taskDir, "merge", "--no-edit", sideCommit)
+	missingTargetV2 := deliverTestGit(t, taskDir, "rev-parse", "HEAD")
+	deliverTestGit(t, taskDir, "push", "origin", missingTargetV2+":refs/heads/no-target")
+	deliverTestGit(t, taskDir, "checkout", "-q", ownBranch)
+
+	_, err = executeDeliverWithVia(t.Context(), env.session, env.cfg, taskDir, task.TaskID, "ref-1", missingTargetV2)
+	testassert.Err(t, err)
+	testassert.Contains(t, err.Error(), "main")
+	testassert.Eq(t, strings.Fields(deliverTestGit(t, env.mainDir, "ls-remote", "--heads", "origin", "refs/heads/main"))[0], mergeV1)
 }
 
 func TestDeliverViaCommitFromReviewWithStaleOriginTracking(t *testing.T) {
@@ -373,10 +387,11 @@ func TestDeliverViaCommitFromReviewWithStaleOriginTracking(t *testing.T) {
 	_, err = executeDeliver(t.Context(), env.session, env.cfg, taskDir, task.TaskID, "ref-stale")
 	testassert.Err(t, err)
 	testassert.Contains(t, err.Error(), "git fetch origin main")
+	testassert.Contains(t, err.Error(), "FETCH_HEAD")
 	testassert.Contains(t, err.Error(), "kander deliver "+task.TaskID+" --decision ref-stale --via-commit <merge-commit>")
 
 	deliverTestGit(t, taskDir, "fetch", "origin", "main")
-	mergeCommit := resolveConflictInWorktree(t, taskDir, "origin/main", "shared.txt", "resolved stale\n", "resolve stale")
+	mergeCommit := resolveConflictInWorktree(t, taskDir, "FETCH_HEAD", "shared.txt", "resolved stale\n", "resolve stale")
 	deliverTestGit(t, taskDir, "push", "origin", "HEAD:refs/heads/"+ownBranch)
 
 	res, err := executeDeliverWithVia(t.Context(), env.session, env.cfg, taskDir, task.TaskID, "ref-stale", mergeCommit)

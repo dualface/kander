@@ -313,7 +313,7 @@ func executeDelivery(ctx context.Context, session *remote.Session, cfg *config.C
 	var integration api.Integration
 	if intDone {
 		if head == "" && via != "" && via != existingIntegration.Request.ViaCommit && via != existingIntegration.Request.ViaSource {
-			if err := session.ValidateDeliverViaCompleted(ctx, gitDir, commit, via); err != nil {
+			if err := session.ValidateDeliverViaCompleted(ctx, gitDir, task.TaskID, targetRef, commit, existingIntegration.Request.ExpectedTarget, via); err != nil {
 				return result, err
 			}
 		}
@@ -685,11 +685,15 @@ func buildDeliverRemaining(taskID, target, decision string, needsCleanup bool) [
 }
 
 func formatDeliverDecisionArg(decision string) string {
+	return formatDeliverDecisionArgForOS(decision, runtime.GOOS)
+}
+
+func formatDeliverDecisionArgForOS(decision, goos string) string {
 	if isShellSafeDeliverArg(decision) {
 		return decision
 	}
-	if runtime.GOOS == "windows" {
-		return strconv.Quote(decision)
+	if goos == "windows" {
+		return "'" + strings.ReplaceAll(decision, "'", "''") + "'"
 	}
 	return "'" + strings.ReplaceAll(decision, "'", `'\''`) + "'"
 }

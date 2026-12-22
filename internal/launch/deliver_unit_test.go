@@ -315,7 +315,7 @@ func TestWrapDeliverConflictErrorLocales(t *testing.T) {
 			)
 			testassert.Contains(t, originErr.Error(), wantCmd)
 			testassert.Contains(t, originErr.Error(), "git fetch origin v2")
-			testassert.Contains(t, originErr.Error(), "origin/v2")
+			testassert.Contains(t, originErr.Error(), "FETCH_HEAD")
 			testassert.Contains(t, originErr.Error(), "rules/snippets/git-integrate.md")
 
 			localErr := wrapDeliverIntegrationError(
@@ -323,7 +323,7 @@ func TestWrapDeliverConflictErrorLocales(t *testing.T) {
 				taskID, "v2", "ref-1", "", "deliver-op", true,
 			)
 			testassert.Contains(t, localErr.Error(), wantCmd)
-			testassert.NotContains(t, localErr.Error(), "origin/v2")
+			testassert.NotContains(t, localErr.Error(), "FETCH_HEAD")
 			testassert.Contains(t, localErr.Error(), "rules/snippets/git-integrate.md")
 		})
 	}
@@ -368,4 +368,10 @@ func TestWrapDeliverConflictErrorPOSIXShellEscaping(t *testing.T) {
 			testassert.Eq(t, args[5], sha)
 		})
 	}
+}
+
+func TestFormatDeliverDecisionArgForWindowsPowerShell(t *testing.T) {
+	testassert.Eq(t, formatDeliverDecisionArgForOS("ref-1", "windows"), "ref-1")
+	testassert.Eq(t, formatDeliverDecisionArgForOS("release $env:USERNAME", "windows"), "'release $env:USERNAME'")
+	testassert.Eq(t, formatDeliverDecisionArgForOS("it's $env:USERNAME", "windows"), "'it''s $env:USERNAME'")
 }

@@ -122,7 +122,7 @@ func (s *Session) PreflightDeliverVia(ctx context.Context, dir, taskID, targetRe
 	return nil
 }
 
-func (s *Session) ValidateDeliverViaCompleted(ctx context.Context, dir, commit, via string) error {
+func (s *Session) ValidateDeliverViaCompleted(ctx context.Context, dir, taskID, targetRef, commit, expectedTarget, via string) error {
 	if !api.CommitSHA(via) {
 		return integrationFailure("remote.integration_via_invalid")
 	}
@@ -143,6 +143,20 @@ func (s *Session) ValidateDeliverViaCompleted(ctx context.Context, dir, commit, 
 	}
 	if !containsReviewed {
 		return integrationFailure("remote.integration_via_invalid")
+	}
+	if api.CommitSHA(expectedTarget) {
+		if _, err := gitCommand(ctx, dir, "cat-file", "-e", expectedTarget+"^{commit}"); err != nil {
+			if err := s.FetchCommit(ctx, dir, expectedTarget); err != nil {
+				return err
+			}
+		}
+		containsTarget, err := gitAncestor(ctx, dir, expectedTarget, via)
+		if err != nil {
+			return err
+		}
+		if !containsTarget {
+			return integrationFailure("deliver.via_commit_missing_target", taskID, via, strings.TrimPrefix(targetRef, "refs/heads/"), expectedTarget)
+		}
 	}
 	return nil
 }
