@@ -261,22 +261,7 @@ func recordRename(home string, rename ProjectRename) error {
 
 func UpdateProjectName(home, serverURL, projectID, project string) (updated bool, err error) {
 	err = UpdateHostRecord(home, func(r *HostRecord) error {
-		updated = false
-		for i, p := range r.Projects {
-			if sameServer(p.ServerURL, serverURL) && p.EffectiveProjectID() == projectID && p.Project != project {
-				r.Projects[i].ProjectID, r.Projects[i].Project = projectID, project
-				updated = true
-			}
-		}
-		if r.Scan != nil {
-			for i, p := range r.Scan.Projects {
-				if sameServer(p.ServerURL, serverURL) && p.EffectiveProjectID() == projectID && p.Project != project {
-					r.Scan.Projects[i].ProjectID, r.Scan.Projects[i].Project = projectID, project
-					updated = true
-				}
-			}
-		}
-		if !updated {
+		if updated = r.renameProject(serverURL, projectID, project); !updated {
 			return errUnchanged
 		}
 		return nil
@@ -285,6 +270,25 @@ func UpdateProjectName(home, serverURL, projectID, project string) (updated bool
 		err = nil
 	}
 	return updated, err
+}
+
+func (r *HostRecord) renameProject(serverURL, projectID, project string) (updated bool) {
+	for i, p := range r.Projects {
+		if sameServer(p.ServerURL, serverURL) && p.EffectiveProjectID() == projectID && p.Project != project {
+			r.Projects[i].ProjectID, r.Projects[i].Project = projectID, project
+			updated = true
+		}
+	}
+	if r.Scan == nil {
+		return updated
+	}
+	for i, p := range r.Scan.Projects {
+		if sameServer(p.ServerURL, serverURL) && p.EffectiveProjectID() == projectID && p.Project != project {
+			r.Scan.Projects[i].ProjectID, r.Scan.Projects[i].Project = projectID, project
+			updated = true
+		}
+	}
+	return updated
 }
 
 func StoreHostScan(home string, scan HostScan) error {

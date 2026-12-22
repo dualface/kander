@@ -91,12 +91,19 @@ func TestProjectRenameSyncsLocalFilesAndConverges(t *testing.T) {
 		testkit.WriteFile(t, overlay, `{"server":{"url":"`+f.url+`"},"project":{`+stale+`}}`)
 		testassert.NoErr(t, testassert.ErrOf(remote.UpdateProjectName(f.home, f.url, id, "golf")))
 		f.denied = []string{"POST /api/v1/projects/{project}/rename"}
+		before := testkit.ReadFile(t, overlay)
 		code, out, errOut = runProject("rename", "tennis", "--json")
+		testassert.False(t, code != 2 || !strings.Contains(errOut, "interactive_required"), "%d %s %s", code, out, errOut)
+		testassert.Eq(t, testkit.ReadFile(t, overlay), before)
+		testassert.Eq(t, f.record().Projects[0].Project, "golf")
+		code, out, errOut = runProject("rename", "tennis", "--yes", "--json")
 		f.denied = nil
 		testassert.Eq(t, code, 0, "%s: %s", stale, errOut)
 		testassert.Contains(t, out, `"unchanged":true`)
 		testassert.Eq(t, f.config(repo).Project, config.Project{Name: "tennis", ID: id}, stale)
 		testassert.Eq(t, f.record().Projects[0].Project, "tennis")
+		code, _, errOut = runProject("rename", "tennis", "--json")
+		testassert.Eq(t, code, 0, errOut)
 	}
 }
 

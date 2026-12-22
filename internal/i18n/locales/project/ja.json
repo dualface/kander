@@ -15,6 +15,8 @@
   "project.rename_local_synced": "ローカルのプロジェクト設定とホスト登録は新しい名前になりました。",
   "project.rename_followup": "他の checkout とホストは古い名前のままです。それぞれで kander init --project {{.V0}} を実行してください。match.projects に {{.V1}} を指定したイベント hook も新しい名前に変更してください。",
   "project.rename_directory_skipped": "登録済みの checkout {{.V0}} を読み取れません（{{.V1}}）。利用可能になったら、そこで kander init --project {{.V2}} を実行してください。",
+  "project.rename_local_preview": "サーバー上のプロジェクト名はすでに {{.V0}} です（{{.V1}}）。次のローカルファイルは新しい名前への更新が必要です:\n{{.V2}}",
+  "project.rename_local_confirm": "これらのローカルファイルを更新しますか？ [y/N] ",
   "project.rename_local_failure": "{{.V0}}: {{.V1}}\n  同期するには {{.V3}} で kander init --project {{.V2}} を実行してください",
   "project.rename_local_failed": "サーバーはプロジェクト名をすでに {{.V0}} に変更しましたが、一部のローカルファイルを更新できませんでした:\n{{.V1}}"
 }

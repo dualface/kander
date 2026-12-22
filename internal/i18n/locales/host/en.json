@@ -65,6 +65,7 @@
   "host.forget_risk": "This command cannot distinguish a temporarily stopped server from a retired server. Removing credentials fences local agent writes when the server returns; explicit takeover or recovery from a retained worktree may be needed.",
   "host.forget_category": "{{.V0}}: {{.V1}} candidate(s), {{.V2}} removed",
   "host.forget_credentials": "Execution credentials",
+  "host.forget_host_renames": "host rename records",
   "host.forget_host_scans": "Host scan entries",
   "host.forget_sessions": "Legacy session records",
   "host.forget_policy_cache": "Policy caches",

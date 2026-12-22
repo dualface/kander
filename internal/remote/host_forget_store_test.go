@@ -332,3 +332,20 @@ func TestHostForgetDeletionFailureKeepsItemAndContinues(t *testing.T) {
 		t.Fatalf("unexpected failure result %+v", plan)
 	}
 }
+
+func TestForgetServerWithOnlyARenameRecord(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "client")
+	target := "http://retired.example:1"
+	if err := recordRename(home, ProjectRename{ServerURL: target, ProjectID: "p-forget", OldName: "a", NewName: "b"}); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := PlanServerForget(home, target)
+	if err != nil || plan.empty() || plan.HostRenames.Count != 1 {
+		t.Fatalf("%+v %v", plan, err)
+	}
+	plan.Execute(t.Context())
+	record, err := ReadHostRecord(home)
+	if err != nil || len(record.Renames) != 0 || plan.HostRenames.Removed != 1 {
+		t.Fatalf("%+v %+v %v", record.Renames, plan, err)
+	}
+}

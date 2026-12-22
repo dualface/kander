@@ -65,6 +65,7 @@
   "host.forget_risk": "命令无法区分暂时停机与已移除的服务端。删除凭据后，服务端恢复时本机 agent 的写入将被拒绝，任务需要显式接管或从保留的 worktree 恢复。",
   "host.forget_category": "{{.V0}}：候选 {{.V1}}，已删除 {{.V2}}",
   "host.forget_credentials": "执行凭据",
+  "host.forget_host_renames": "本机改名记录",
   "host.forget_host_scans": "host 扫描条目",
   "host.forget_sessions": "旧版会话记录",
   "host.forget_policy_cache": "策略缓存",

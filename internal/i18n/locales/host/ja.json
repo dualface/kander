@@ -65,6 +65,7 @@
   "host.forget_risk": "一時停止と廃止済みのサーバーは区別できません。認証情報を削除すると復旧後のエージェント書き込みは拒否され、引き継ぎや保持した worktree からの復元が必要になる場合があります。",
   "host.forget_category": "{{.V0}}：対象 {{.V1}}、削除済み {{.V2}}",
   "host.forget_credentials": "実行認証情報",
+  "host.forget_host_renames": "ホストの名前変更記録",
   "host.forget_host_scans": "ホストスキャン項目",
   "host.forget_sessions": "旧バージョンのセッション記録",
   "host.forget_policy_cache": "ポリシーキャッシュ",

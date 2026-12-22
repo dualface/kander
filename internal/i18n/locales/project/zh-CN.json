@@ -15,6 +15,8 @@
   "project.rename_local_synced": "本地项目绑定和本机登记已使用新名称。",
   "project.rename_followup": "其他 checkout 和主机仍使用旧名称：请在其中分别运行 kander init --project {{.V0}}。match.projects 中写有 {{.V1}} 的事件 hook 也需要改用新名称。",
   "project.rename_directory_skipped": "无法读取已登记的 checkout {{.V0}}（{{.V1}}）；恢复可用后，请在其中运行 kander init --project {{.V2}}。",
+  "project.rename_local_preview": "服务端上的项目名已经是 {{.V0}}（{{.V1}}）。以下本机文件仍需改用新名称：\n{{.V2}}",
+  "project.rename_local_confirm": "是否更新这些本机文件？[y/N] ",
   "project.rename_local_failure": "{{.V0}}：{{.V1}}\n  请在 {{.V3}} 中运行 kander init --project {{.V2}} 进行同步",
   "project.rename_local_failed": "服务端已将项目改名为 {{.V0}}，但部分本地文件没有更新：\n{{.V1}}"
 }

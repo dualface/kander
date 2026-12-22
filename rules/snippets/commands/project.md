@@ -74,7 +74,7 @@ kander project policy set review_stages.large.Security required
 
 - Changes the project's name for every client. The project ID, the board, and the server data directory stay the same. The old name becomes free for a new project.
 - After the server accepted, writes the new name and the project ID into `.kander-config.json` of this checkout and of the checkout registered for the project on this host, when they are bound to this project, and updates `host.json`. Commits nothing. In every other checkout and on every other host, run `kander init --project <new-name>`; until then their commands fail with the new name in the message. An event hook whose `match.projects` names the project needs the new name.
-- Before the server write, records the project ID and both names in `host.json`, so that the same command finds the project again. Running it again after an interruption is safe: when the project already has the new name, no write is sent and the local files are completed.
+- Before the server write, records the project ID and both names in `host.json`, so that the same command finds the project again. Running it again after an interruption is safe: when the project already has the new name, no write is sent and the local files are completed; that sync needs the confirmation or `--yes` too.
 - A local file that somebody else changed meanwhile is never overwritten. When a local file could not be written, the command fails with `project_local_sync_failed`, says that the server already renamed the project, and names each file with the command that finishes the sync.
 
 ### Rebind

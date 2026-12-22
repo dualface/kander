@@ -106,6 +106,9 @@ func (r *renameProtocol) run(p *projectClient, cfg *config.Config, dir, newName 
 	}
 	if r.advance(clientrename.Unchanged{SameName: info.Name == newName}) {
 		result.Unchanged = true
+		if err := local.confirm(p, info, newName, yes); err != nil {
+			return result, err
+		}
 	} else if err := r.change(p, info, newName, yes); err != nil {
 		return result, err
 	}
@@ -183,6 +186,7 @@ type renameTargets struct {
 	overlays []renameTarget
 	hosted   bool
 	root     string
+	stale    []string
 }
 
 func collectRenameTargets(home, serverURL, dir, projectID, oldName, newName string) (renameTargets, error) {
@@ -211,6 +215,14 @@ func collectRenameTargets(home, serverURL, dir, projectID, oldName, newName stri
 			return out, err
 		}
 		out.add(registered)
+	}
+	for _, target := range out.overlays {
+		if target.overlay != nil {
+			out.stale = append(out.stale, target.path)
+		}
+	}
+	if out.hosted && record.renameProject(serverURL, projectID, newName) {
+		out.stale = append(out.stale, filepath.Join(home, HostRecordName))
 	}
 	return out, nil
 }
@@ -258,6 +270,20 @@ func sameDirectory(a, b string) bool {
 	left, leftErr := os.Stat(a)
 	right, rightErr := os.Stat(b)
 	return leftErr == nil && rightErr == nil && os.SameFile(left, right)
+}
+
+func (t renameTargets) confirm(p *projectClient, info api.Project, newName string, yes bool) error {
+	if yes || len(t.stale) == 0 {
+		return nil
+	}
+	if !policyInteractive() {
+		return command.Interactive(config.Text("project.rename_needs_yes"))
+	}
+	remark("project_rename", config.Text("project.rename_local_preview", newName, info.ID, strings.Join(t.stale, "\n")))
+	if !confirmChange(config.Text("project.rename_local_confirm"), false) {
+		return refusedChange(p.ctx, false)
+	}
+	return nil
 }
 
 func (t renameTargets) sync(home, serverURL, projectID, newName string) (bool, error) {

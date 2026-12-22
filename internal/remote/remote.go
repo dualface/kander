@@ -1,6 +1,7 @@
 package remote
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -210,16 +211,23 @@ func openWith(ctx context.Context, cfg *config.Config, dir string, options OpenO
 	if err != nil {
 		return nil, err
 	}
-	id, err := ClientID(home)
+	known, err := existingClientID(home)
 	if err != nil {
 		return nil, err
 	}
-	c, err := client.New(config.ServerURL(cfg), id)
+	c, err := client.New(config.ServerURL(cfg), cmp.Or(known, client.NewKey()))
 	if err != nil {
 		return nil, err
 	}
 	prompted, err := prepareServerWith(ctx, c, cfg, options)
 	if err != nil {
+		return nil, err
+	}
+	id, err := ClientID(home)
+	if err != nil {
+		return nil, err
+	}
+	if c, err = c.WithIdentity(id); err != nil {
 		return nil, err
 	}
 

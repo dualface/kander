@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/command"
@@ -415,6 +416,25 @@ func TestCancelledProjectChangesWriteNothing(t *testing.T) {
 	policyPromptIn = strings.NewReader("y\n")
 	code, _, errOut := runCommand(newProjectRenameCommand, "tennis")
 	testassert.False(t, code != 0 || stub.renames.Load() != 1 || !strings.Contains(errOut, "golf -> tennis") || !strings.Contains(errOut, api.ProjectID("golf")), "confirmed: %d %s", code, errOut)
+}
+
+func TestUnchangedRenameConfirmsTheLocalSync(t *testing.T) {
+	for _, answer := range []string{"n\n", "y\n"} {
+		stub, repo := rebindSetup(t)
+		home, err := Home()
+		testassert.NoErr(t, err)
+		cfg, err := config.LoadFor(repo)
+		testassert.NoErr(t, err)
+		testassert.NoErr(t, testassert.ErrOf(RegisterProject(home, config.ServerURL(cfg), api.ProjectID("golf"), "old", repo, time.Now())))
+		policyTerminal = func() bool { return true }
+		policyPromptIn = strings.NewReader(answer)
+		code, _, errOut := runCommand(newProjectRenameCommand, "golf")
+		record, err := ReadHostRecord(home)
+		testassert.NoErr(t, err)
+		confirmed := answer == "y\n"
+		testassert.False(t, (code == 0) != confirmed || (record.Projects[0].Project == "golf") != confirmed || stub.renames.Load() != 0, "%q: %d %s %+v", answer, code, errOut, record.Projects)
+		testassert.Contains(t, errOut, HostRecordName)
+	}
 }
 
 func TestRebindNoninteractiveAndUsage(t *testing.T) {

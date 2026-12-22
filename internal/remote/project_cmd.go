@@ -105,7 +105,7 @@ func (p *projectClient) identify() error {
 	if err != nil {
 		return err
 	}
-	c, err := client.New(p.serverURL, id)
+	c, err := p.Client.WithIdentity(id)
 	if err != nil {
 		return err
 	}

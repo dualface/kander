@@ -147,8 +147,8 @@ A form that needs an answer in a terminal, or hands the terminal to an agent, is
 | Form | Why |
 | --- | --- |
 | `install` | The wizard asks questions |
-| `project rebind` without `--yes`, when the target differs | Confirms changing the trusted repository; `--yes` only confirms this change and leaves policy initialization independent |
-| `project rename` without `--yes`, when the name differs | Confirms renaming the project for every client |
+| `project rebind` without `--yes`, when the target differs or a checkout must be registered | Confirms changing the trusted repository or the registration on this host; `--yes` only confirms this change and leaves policy initialization independent |
+| `project rename` without `--yes`, when the name differs or a local file still has the old name | Confirms renaming the project for every client or updating the local files |
 | `project policy init` without `--yes` | Confirms uploading the initial project policy |
 | `agent migrate` without `--yes` or `--dry-run` | Confirms migrating legacy `config.json` agent definitions into Schema v2 files |
 | `gc` and `server gc` without `--yes` or `--dry-run` | Confirms reclaiming storage |

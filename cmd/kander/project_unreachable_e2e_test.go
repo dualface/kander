@@ -59,6 +59,14 @@ func TestProjectWritesOfAnUpgradedBinaryChangeNothingWithoutTheServer(t *testing
 		for path, text := range files {
 			testassert.Eq(t, testkit.ReadFile(t, path), text, "%v changed %s", args, path)
 		}
-		testassert.True(t, os.IsNotExist(testassert.ErrOf(os.Stat(filepath.Join(clientHome, "version-refresh.lock")))), "%v took the refresh lock", args)
+		entries, err := os.ReadDir(clientHome)
+		testassert.False(t, err != nil || len(entries) != 1, "%v wrote into the client home: %v %v", args, entries, err)
+
+		fresh := filepath.Join(home, "fresh-client")
+		c = exec.Command(entry, append([]string{"project", "--json"}, args...)...)
+		c.Dir, c.Env = checkout, append(env, remote.EnvClientHome+"="+fresh)
+		out, err = c.CombinedOutput()
+		testassert.True(t, errors.As(err, &exit) && exit.ExitCode() == 1 && strings.Contains(string(out), `"code":"unreachable"`), "%v: %v %s", args, err, out)
+		testassert.True(t, os.IsNotExist(testassert.ErrOf(os.Stat(fresh))), "%v created the client home", args)
 	}
 }
