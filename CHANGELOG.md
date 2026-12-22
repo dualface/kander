@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Server — When a project opens, the server now checks its rename history as strictly as its repository binding history. If two attempts that are not voided share a receipt, only that project stays unavailable with `not_ready`, also when one of them is unfinished. Its records are not changed, and the server log names the cause. Previously the project opened when one of them was unfinished.
+- Server — A rename or rebind whose write of `projects.json` reports an error is now decided by the file on disk. If the file holds the change, the request succeeds. If it holds the previous state, the attempt is voided as before. If it cannot be read, the request fails with a message that asks for a server restart, and the restart settles the attempt. Previously the server always voided the attempt. When the change had already reached the disk, which can happen on Windows, the project was refused after the next restart.
+
 ## v2.0.0-beta.32 — 2026-12-22
 
 - **Breaking** — Upgrade every client, server, and worker on all hosts together. The protocol moves from 17 to 19, and a side that still runs beta.31 or earlier is refused. Confirm that no task is executing before you upgrade.

@@ -493,7 +493,7 @@ Audited theorems (depth 4 differential vectors across `maxAnchors ∈ {1, 2}`): 
 
 ## v2 State Machine Inventory
 
-The table lists each generated package and its authoritative Lean definition. The registry associates each machine with its vector domain and audited theorem names. Additional companions cover [policy, binding and rename](formal-policy-binding.md), [pruning and compaction](formal-prune-compaction-gc.md), [runtime review](formal-verification-client-review-runtime.md), [mechanical review](formal-verification-mechanical.md), [resume](formal-verification-client-resume.md), and [worker and client recovery](formal-verification-worker-client.md).
+The table lists each generated package and its authoritative Lean definition. The registry associates each machine with its vector domain and audited theorem names. Additional companions cover [policy, binding and rename](formal-policy-binding.md) (with the check of stored audit rows and [failed registry writes](formal-policy-binding.md#failed-registry-writes)), [pruning and compaction](formal-prune-compaction-gc.md), [runtime review](formal-verification-client-review-runtime.md), [mechanical review](formal-verification-mechanical.md), [resume](formal-verification-client-resume.md), and [worker and client recovery](formal-verification-worker-client.md).
 
 | Generated package | Machine source |
 | --- | --- |

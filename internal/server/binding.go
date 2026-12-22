@@ -178,12 +178,16 @@ func (p *project) writeBinding(scope receiptScope, expectedRemote, remote, clien
 	p.bindingRevision = record.Revision
 	p.server.bindingRevisions[p.info.ID] = record.Revision
 	if err := p.server.writeRegistry(); err != nil {
-		p.info.Remote = old
-		p.bindingRevision = revision
-		p.server.bindingRevisions[p.info.ID] = revision
-		p.discardPendingControlEvent(pendingKey)
-		p.voidBinding(st, params, record)
-		return outcome{err: err}
+		if err := p.settleFailedRegistryWrite(err, func(reg registry) map[string]uint64 { return reg.BindingRevisions }, revision, record.Revision, func() {
+			p.info.Remote = old
+			p.bindingRevision = revision
+			p.server.bindingRevisions[p.info.ID] = revision
+		}, func() {
+			p.discardPendingControlEvent(pendingKey)
+			p.voidBinding(st, params, record)
+		}); err != nil {
+			return outcome{err: err}
+		}
 	}
 	p.committedBindingRev.Store(record.Revision)
 	p.committedBound.Store(remote != "")

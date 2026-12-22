@@ -144,8 +144,8 @@ func (p *project) writeRename(scope receiptScope, expectedName, newName, clientI
 			continue
 		}
 		usedAttempts[r.Attempt] = true
-		if !voided[r.Attempt] && r.Revision > 0 && r.Revision <= revision && r.Receipt == wantReceipt {
-			return outcome{err: apiError(api.CodeEvidenceIncomplete, "project rename audit already holds an applied write for this receipt")}
+		if !voided[r.Attempt] && r.Receipt == wantReceipt {
+			return outcome{err: apiError(api.CodeEvidenceIncomplete, "project rename audit already holds a write for this receipt")}
 		}
 	}
 	attempt, err := freshRenameAttemptID(usedAttempts)
@@ -185,15 +185,19 @@ func (p *project) writeRename(scope receiptScope, expectedName, newName, clientI
 	p.renameRevision = record.Revision
 	p.server.renameRevisions[p.info.ID] = record.Revision
 	if err := p.server.writeRegistry(); err != nil {
-		p.info.Name = oldName
-		p.setName(oldName)
-		delete(p.server.byName, newName)
-		p.server.byName[oldName] = p.info.ID
-		p.renameRevision = revision
-		p.server.renameRevisions[p.info.ID] = revision
-		p.discardPendingControlEvent(pendingKey)
-		p.voidRename(st, params, record)
-		return outcome{err: err}
+		if err := p.settleFailedRegistryWrite(err, func(reg registry) map[string]uint64 { return reg.RenameRevisions }, revision, record.Revision, func() {
+			p.info.Name = oldName
+			p.setName(oldName)
+			delete(p.server.byName, newName)
+			p.server.byName[oldName] = p.info.ID
+			p.renameRevision = revision
+			p.server.renameRevisions[p.info.ID] = revision
+		}, func() {
+			p.discardPendingControlEvent(pendingKey)
+			p.voidRename(st, params, record)
+		}); err != nil {
+			return outcome{err: err}
+		}
 	}
 	p.committedRenameRev.Store(record.Revision)
 	st, ok := p.stepRename(st, projectrename.RenameCommit{}, params)
@@ -264,19 +268,22 @@ func validateRenameRecords(diskRev uint64, records []renameAudit) error {
 			return errors.New("corrupt project rename audit: duplicate attempt " + r.Attempt)
 		}
 		seenAttempts[r.Attempt] = true
-		if voided[r.Attempt] || r.Revision == 0 || r.Revision > diskRev {
+		if voided[r.Attempt] {
+			continue
+		}
+		if seenReceipts[r.Receipt] {
+			return errors.New("corrupt project rename audit: duplicate receipt " + r.Receipt)
+		}
+		seenReceipts[r.Receipt] = true
+		if r.Revision == 0 || r.Revision > diskRev {
 			continue
 		}
 		if r.Receipt == "" {
 			return errors.New("corrupt project rename audit: applied write row missing receipt")
 		}
-		if seenReceipts[r.Receipt] {
-			return errors.New("corrupt project rename audit: duplicate applied receipt " + r.Receipt)
-		}
 		if seenRevisions[r.Revision] {
 			return fmt.Errorf("corrupt project rename audit: duplicate applied revision %d", r.Revision)
 		}
-		seenReceipts[r.Receipt] = true
 		seenRevisions[r.Revision] = true
 	}
 	if uint64(len(seenRevisions)) != diskRev {

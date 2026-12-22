@@ -162,7 +162,7 @@ var workflowEffectPaths = map[string][]string{
 		"call p.voidBinding @ after 4 / if err != nil / p.voidBinding(st, params, record)",
 		"call p.voidBinding @ after 5 / if err != nil / p.voidBinding(st, params, record)",
 		"call p.server.writeRegistry @ after 6 / init err != nil / err := p.server.writeRegistry()",
-		"call p.voidBinding @ after 6 / if err != nil / p.voidBinding(st, params, record)",
+		"call p.voidBinding @ after 6 / if err != nil / init err != nil / callback p.settleFailedRegistryWrite / p.voidBinding(st, params, record)",
 	},
 
 	"rename.go renameRoutes": {"call p.rename @ callback s.projectRoute / after 1 / return p.rename(scopeOf(r), req, r.Header.Get(api.HeaderClientID))"},
@@ -180,7 +180,7 @@ var workflowEffectPaths = map[string][]string{
 		"call p.voidRename @ after 4 / if err != nil / p.voidRename(st, params, record)",
 		"call p.voidRename @ after 5 / if err != nil / p.voidRename(st, params, record)",
 		"call p.server.writeRegistry @ after 6 / init err != nil / err := p.server.writeRegistry()",
-		"call p.voidRename @ after 6 / if err != nil / p.voidRename(st, params, record)",
+		"call p.voidRename @ after 6 / if err != nil / init err != nil / callback p.settleFailedRegistryWrite / p.voidRename(st, params, record)",
 	},
 
 	"admin.go \"POST /api/v1/server/import\"": {"require s.importRoute @ s.importRoute"},

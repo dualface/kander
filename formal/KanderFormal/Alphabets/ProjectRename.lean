@@ -2,6 +2,7 @@ import KanderFormal.RegistryTypes
 import KanderFormal.Proofs.ProjectRename
 import KanderFormal.Proofs.ProjectRenameRecovery
 import KanderFormal.Proofs.ProjectRenameJournal
+import KanderFormal.Proofs.ProjectRenameRegistryWrite
 
 namespace KanderFormal.Registry
 
@@ -85,7 +86,7 @@ def projectRenameEntries : List Entry := [
       traces := ProjectRenameAlphabet.traces
     }
     theorems := Proofs.ProjectRename.audited ++ Proofs.ProjectRenameRecovery.audited ++
-      Proofs.ProjectRenameJournal.audited }
+      Proofs.ProjectRenameJournal.audited ++ Proofs.ProjectRenameRegistryWrite.audited }
 ]
 
 end KanderFormal.Registry
