@@ -38,7 +38,9 @@ func TestValidateBindingRecords(t *testing.T) {
 		want    string
 	}{
 		{"duplicate attempt", true, 1, []bindingAudit{{Attempt: "a1", Revision: 1, Receipt: "r1"}, {Attempt: "a1", Revision: 2, Receipt: "r2"}}, "duplicate attempt a1"},
-		{"duplicate receipt", true, 2, []bindingAudit{{Attempt: "a1", Revision: 1, Receipt: "r1"}, {Attempt: "a2", Revision: 2, Receipt: "r1"}}, "duplicate applied receipt r1"},
+		{"duplicate receipt", true, 2, []bindingAudit{{Attempt: "a1", Revision: 1, Receipt: "r1"}, {Attempt: "a2", Revision: 2, Receipt: "r1"}}, "duplicate receipt r1"},
+		{"pending write reuses an applied receipt", true, 1, []bindingAudit{{Attempt: "a1", Revision: 1, Receipt: "r1"}, {Attempt: "a2", Revision: 2, Receipt: "r1"}}, "duplicate receipt r1"},
+		{"two pending writes share a receipt", true, 0, []bindingAudit{{Attempt: "a1", Revision: 1, Receipt: "r1"}, {Attempt: "a2", Revision: 1, Receipt: "r1"}}, "duplicate receipt r1"},
 		{"duplicate revision", true, 1, []bindingAudit{{Attempt: "a1", Revision: 1, Receipt: "r1"}, {Attempt: "a2", Revision: 1, Receipt: "r2"}}, "duplicate applied revision 1"},
 		{"missing revision", true, 2, []bindingAudit{{Attempt: "a2", Revision: 2, Receipt: "r2"}}, "expected 2 applied revisions, found 1"},
 		{"voided applied write", true, 1, []bindingAudit{{Attempt: "a1", Revision: 1, Receipt: "r1"}, {Void: "a1"}}, "expected 1 applied revisions, found 0"},
@@ -81,8 +83,12 @@ func TestCorruptBindingAuditKeepsOnlyThatProjectClosed(t *testing.T) {
 			r.Revision, r.Receipt = 2, "another-receipt"
 			return r
 		}},
-		{"duplicate receipt", "duplicate applied receipt", func(r bindingAudit) any {
+		{"duplicate receipt", "duplicate receipt", func(r bindingAudit) any {
 			r.Attempt = "another-attempt"
+			return r
+		}},
+		{"pending write reuses an applied receipt", "duplicate receipt", func(r bindingAudit) any {
+			r.Attempt, r.Revision = "another-attempt", 2
 			return r
 		}},
 		{"duplicate revision", "duplicate applied revision", func(r bindingAudit) any {

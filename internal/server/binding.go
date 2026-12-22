@@ -152,8 +152,8 @@ func (p *project) writeBinding(scope receiptScope, expectedRemote, remote, clien
 			continue
 		}
 		usedAttempts[r.Attempt] = true
-		if !voided[r.Attempt] && r.Revision > 0 && r.Revision <= revision && r.Receipt == wantReceipt {
-			return outcome{err: apiError(api.CodeEvidenceIncomplete, "repository binding audit already holds an applied write for this receipt")}
+		if !voided[r.Attempt] && r.Receipt == wantReceipt {
+			return outcome{err: apiError(api.CodeEvidenceIncomplete, "repository binding audit already holds a write for this receipt")}
 		}
 	}
 	attempt, err := freshBindingAttemptID(usedAttempts)
@@ -258,16 +258,19 @@ func validateBindingRecords(bound bool, diskRev uint64, records []bindingAudit) 
 			return errors.New("corrupt repository binding audit: duplicate attempt " + r.Attempt)
 		}
 		seenAttempts[r.Attempt] = true
-		if voided[r.Attempt] || r.Revision == 0 || r.Revision > diskRev {
+		if voided[r.Attempt] {
 			continue
 		}
 		if seenReceipts[r.Receipt] {
-			return errors.New("corrupt repository binding audit: duplicate applied receipt " + r.Receipt)
+			return errors.New("corrupt repository binding audit: duplicate receipt " + r.Receipt)
+		}
+		seenReceipts[r.Receipt] = true
+		if r.Revision == 0 || r.Revision > diskRev {
+			continue
 		}
 		if seenRevisions[r.Revision] {
 			return fmt.Errorf("corrupt repository binding audit: duplicate applied revision %d", r.Revision)
 		}
-		seenReceipts[r.Receipt] = true
 		seenRevisions[r.Revision] = true
 	}
 	if uint64(len(seenRevisions)) != diskRev {

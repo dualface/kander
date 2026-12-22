@@ -12,31 +12,69 @@ structure JournalSettled {Remote ReceiptId AttemptId Payload : Type} [DecidableE
   noOrphans : ∀ w, .write w ∈ log → ¬ bindingAppliedTo disk w →
     voidedBindingAttempts log w.attemptId = true
 
-def FreshBindingReceipt {Remote ReceiptId AttemptId Payload : Type} [DecidableEq AttemptId]
-    (disk : BindingDisk Remote) (log : List (BindingAuditLine ReceiptId AttemptId Payload))
-    (receipt : ReceiptId) : Prop :=
-  ∀ w ∈ liveAppliedBindings disk log, w.receipt ≠ receipt
+theorem receipts_unique_append {ReceiptId AttemptId Payload : Type} [DecidableEq AttemptId]
+    {log : List (BindingAuditLine ReceiptId AttemptId Payload)}
+    {w : BindingAuditWrite ReceiptId AttemptId Payload}
+    (unique : ((liveBindings log).map BindingAuditWrite.receipt).Nodup)
+    (hfresh : FreshBindingAttempt log w.attemptId) (hreceipt : FreshBindingReceipt log w.receipt) :
+    ((liveBindings (log ++ [.write w])).map BindingAuditWrite.receipt).Nodup := by
+  have hlive : liveBindings (log ++ [.write w]) = liveBindings log ++ [w] := by
+    unfold liveBindings
+    simp only [voided_append_write]
+    rw [filterWrites_append]
+    exact congrArg _ (by simp [filterWrites, not_voided_of_fresh hfresh])
+  rw [hlive, List.map_append, List.nodup_append]
+  refine ⟨unique, by simp, ?_⟩
+  intro a ha b hb heq
+  obtain ⟨w', hw, rfl⟩ := List.mem_map.mp ha
+  exact hreceipt w' hw (by simpa [heq] using hb)
 
-private theorem voided_append_write {ReceiptId AttemptId Payload : Type} [DecidableEq AttemptId]
-    (log : List (BindingAuditLine ReceiptId AttemptId Payload))
-    (w : BindingAuditWrite ReceiptId AttemptId Payload) (aid : AttemptId) :
-    voidedBindingAttempts (log ++ [.write w]) aid = voidedBindingAttempts log aid := by
-  simp [voidedBindingAttempts, isVoided]
-
-private theorem not_voided_of_fresh {ReceiptId AttemptId Payload : Type} [DecidableEq AttemptId]
-    {log : List (BindingAuditLine ReceiptId AttemptId Payload)} {aid : AttemptId}
-    (h : FreshBindingAttempt log aid) : voidedBindingAttempts log aid = false := by
-  cases hv : voidedBindingAttempts log aid
-  · rfl
-  · exfalso
-    rw [voidedBindingAttempts, isVoided, List.any_eq_true] at hv
-    obtain ⟨line, hline, hmatch⟩ := hv
-    cases line with
-    | write w => simp at hmatch
-    | void a =>
-      have : a = aid := by simpa using hmatch
-      subst this
-      exact h.1 hline
+theorem binding_crash_after_audit_append_keeps_records_valid {Remote ReceiptId AttemptId Payload : Type}
+    [DecidableEq ReceiptId] [DecidableEq AttemptId]
+    {p : Params} {disk : BindingDisk Remote}
+    {log : List (BindingAuditLine ReceiptId AttemptId Payload)}
+    {w : BindingAuditWrite ReceiptId AttemptId Payload}
+    (valid : BindingRecordsValid p disk log) (hfresh : FreshBindingAttempt log w.attemptId)
+    (hreceipt : FreshBindingReceipt log w.receipt)
+    (hrev : w.rev = disk.bindingRev + 1) (hroom : disk.bindingRev < p "maxRev") :
+    BindingRecordsValid p disk (log ++ [.write w]) ∧
+      ∃ log', settleBindingLog p disk (log ++ [.write w]) = some log' ∧
+        voidedBindingAttempts log' w.attemptId = true := by
+  have hna : ¬ bindingAppliedTo disk w := fun h => by have := h.2; omega
+  have hlive : liveAppliedBindings disk (log ++ [.write w]) = liveAppliedBindings disk log := by
+    unfold liveAppliedBindings
+    rw [filterWrites_append, filterWrites_eq_nil bindingAuditOps (log := [.write w]) (by
+      intro w' h
+      have : w' = w := by simpa using h
+      subst this; simp [hna]), List.append_nil]
+    apply filterWrites_congr
+    intro w' _
+    simp [voidedBindingAttempts, isVoided]
+  have valid' : BindingRecordsValid p disk (log ++ [.write w]) := {
+    diskValid := valid.diskValid
+    diskBounded := valid.diskBounded
+    logBounded := by
+      intro w' h
+      rcases List.mem_append.mp (mem_bindingWrites.mp h) with h | h
+      · exact valid.logBounded w' (mem_bindingWrites.mpr h)
+      · have : w' = w := by simpa using h
+        subst this; omega
+    attemptsUnique := by
+      have hids : writeAttemptIds bindingAuditOps (log ++ [BindingAuditLine.write w]) =
+          writeAttemptIds bindingAuditOps log ++ [w.attemptId] := by simp [writeAttemptIds]
+      rw [hids, List.nodup_append]
+      refine ⟨valid.attemptsUnique, by simp, ?_⟩
+      intro a ha b hb heq
+      rw [writeAttemptIds, List.mem_filterMap] at ha
+      obtain ⟨line, hline, hid⟩ := ha
+      cases line with
+      | void _ => simp at hid
+      | write w' => exact hfresh.2 w' hline (by simp at hid hb; rw [hid, heq, hb])
+    receiptsUnique := receipts_unique_append valid.receiptsUnique hfresh hreceipt
+    revisionsUnique := by rw [hlive]; exact valid.revisionsUnique
+    historyComplete := by rw [hlive]; exact valid.historyComplete }
+  obtain ⟨settled, _, _, hun, _, _, _⟩ := binding_startupVoidLog_sound_and_idempotent valid'
+  exact ⟨valid', _, settled, hun w (by simp) hna⟩
 
 theorem journal_settle {Remote ReceiptId AttemptId Payload : Type}
     [DecidableEq ReceiptId] [DecidableEq AttemptId]
@@ -47,38 +85,12 @@ theorem journal_settle {Remote ReceiptId AttemptId Payload : Type}
   obtain ⟨_, _, hmem, hun, _, valid', _⟩ := binding_startupVoidLog_sound_and_idempotent valid
   exact ⟨valid', fun w hw hna => hun w ((hmem w).mp hw) hna⟩
 
-private theorem fresh_after_settle {Remote ReceiptId AttemptId Payload : Type} [DecidableEq AttemptId]
-    {p : Params} {disk : BindingDisk Remote}
-    {log : List (BindingAuditLine ReceiptId AttemptId Payload)} {aid : AttemptId}
-    (h : FreshBindingAttempt log aid) : FreshBindingAttempt (startupVoidBindingLog p disk log) aid := by
-  have hnew : ∀ line ∈ newVoidLines bindingAuditOps (decideBindingAuditVoidKernel p disk) log,
-      ∃ w, .write w ∈ log ∧ line = .void w.attemptId := by
-    intro line hline
-    rw [newVoidLines, List.mem_filterMap] at hline
-    obtain ⟨source, hs, hmap⟩ := hline
-    cases source with
-    | void _ => simp at hmap
-    | write w =>
-      simp only at hmap
-      split at hmap
-      · exact ⟨w, hs, (Option.some.inj hmap).symm⟩
-      · cases hmap
-  refine ⟨fun hv => ?_, fun w hw => ?_⟩
-  · rcases List.mem_append.mp hv with hv | hv
-    · exact h.1 hv
-    · obtain ⟨w, hw, he⟩ := hnew _ hv
-      cases he
-      exact h.2 w hw rfl
-  · rcases List.mem_append.mp hw with hw | hw
-    · exact h.2 w hw
-    · obtain ⟨_, _, he⟩ := hnew _ hw; cases he
-
 theorem journal_commit {Remote ReceiptId AttemptId Payload : Type} [DecidableEq AttemptId]
     {p : Params} {disk : BindingDisk Remote}
     {log : List (BindingAuditLine ReceiptId AttemptId Payload)}
     {w : BindingAuditWrite ReceiptId AttemptId Payload}
     (h : JournalSettled p disk log) (hfresh : FreshBindingAttempt log w.attemptId)
-    (hreceipt : FreshBindingReceipt disk log w.receipt)
+    (hreceipt : FreshBindingReceipt log w.receipt)
     (hrev : w.rev = disk.bindingRev + 1) (hroom : disk.bindingRev < p "maxRev")
     (remote : Remote) {kind : Nat} (bound : kind ≠ 0) (hkind : kind < 3) :
     JournalSettled p ⟨remote, kind, disk.bindingRev + 1⟩ (log ++ [.write w]) ∧
@@ -130,11 +142,7 @@ theorem journal_commit {Remote ReceiptId AttemptId Payload : Type} [DecidableEq 
     cases line with
     | void _ => simp at hid
     | write w' => exact hfresh.2 w' hline (by simp at hid hb; rw [hid, heq, hb])
-  · rw [hlive, List.map_append, List.nodup_append]
-    refine ⟨h.valid.receiptsUnique, by simp, ?_⟩
-    intro a ha b hb heq
-    obtain ⟨w', hw, rfl⟩ := List.mem_map.mp ha
-    exact hreceipt w' hw (by simpa [heq] using hb)
+  · exact receipts_unique_append h.valid.receiptsUnique hfresh hreceipt
   · rw [hlive, List.map_append, List.nodup_append]
     refine ⟨h.valid.revisionsUnique, by simp, ?_⟩
     intro a ha b hb heq
@@ -161,36 +169,77 @@ theorem binding_disk_committed_retry_replays_original
     [DecidableEq Remote] [DecidableEq ReceiptId] [DecidableEq AttemptId]
     {p : Params} {disk disk' : BindingDisk Remote}
     {log log' : List (BindingAuditLine ReceiptId AttemptId Payload)}
-    {req : PendingBindingReq Remote ReceiptId AttemptId Payload}
-    (valid : BindingRecordsValid p disk log)
-    (hnoapp : ∀ w, .write w ∈ log → voidedBindingAttempts log w.attemptId = false →
-      w.receipt = req.receipt → ¬ bindingAppliedTo disk w)
-    (hfresh : FreshBindingAttempt log req.newAttemptId)
-    (hne : req.targetRemote ≠ disk.remote) (hok : bindingRealRebindAllowed p disk req)
-    (hset : settlePendingBinding p disk log req = (.committed req.newPayload, disk', log', 1)) :
-    disk' = ⟨req.targetRemote, req.targetKind, disk.bindingRev + 1⟩ ∧
+    {req : PendingBindingReq Remote ReceiptId AttemptId Payload} {payload : Payload} {commits : Nat}
+    (hset : settlePendingBinding p disk log req = (.committed payload, disk', log', commits)) :
+    (BindingRecordsValid p disk log ∧ FreshBindingAttempt log req.newAttemptId ∧
+      req.targetRemote ≠ disk.remote ∧ bindingRealRebindAllowed p disk req) ∧
+    (payload = req.newPayload ∧ commits = 1 ∧
+      disk' = ⟨req.targetRemote, req.targetKind, disk.bindingRev + 1⟩ ∧
+      log' = startupVoidBindingLog p disk log ++
+        [.write ⟨req.newAttemptId, disk.bindingRev + 1, req.receipt, req.newPayload⟩]) ∧
     BindingRecordsValid p disk' log' ∧
     settlePendingBinding p disk' log' req =
       (.replayed req.newPayload, disk', startupVoidBindingLog p disk' log', 0) := by
-  have hcommit := (binding_disk_pending_unapplied_voided_and_guarded valid hnoapp).2.2.2.1 ⟨hne, hok⟩
-  rw [hcommit] at hset
-  obtain ⟨rfl, rfl⟩ : (⟨req.targetRemote, req.targetKind, disk.bindingRev + 1⟩ : BindingDisk Remote) = disk' ∧
+  have valid : BindingRecordsValid p disk log := by
+    apply Classical.byContradiction; intro h
+    rw [binding_invalid_records_refused.2 h req] at hset; cases hset
+  have hnoapp : ∀ w, .write w ∈ log → voidedBindingAttempts log w.attemptId = false →
+      w.receipt = req.receipt → ¬ bindingAppliedTo disk w := by
+    intro w hw hnv hrec happ
+    rw [(binding_disk_pending_applied_replays_original_no_dup valid hw hnv happ hrec).2] at hset
+    cases hset
+  obtain ⟨_, _, hnoop, hcommit, hrefused⟩ := binding_disk_pending_unapplied_voided_and_guarded valid hnoapp
+  have accepted : ¬ (¬ bindingRequestValid disk req ∨ ¬ req.scanStatus < 3 ∨
+      (req.targetRemote ≠ disk.remote ∧
+        ¬ (bindingRealRebindAllowed p disk req ∧ FreshBindingAttempt log req.newAttemptId))) := by
+    intro h; rw [hrefused h] at hset; cases hset
+  have hreq : bindingRequestValid disk req := Classical.byContradiction fun h => accepted (.inl h)
+  have hss : req.scanStatus < 3 := Classical.byContradiction fun h => accepted (.inr (.inl h))
+  have hne : req.targetRemote ≠ disk.remote := by
+    intro h; rw [hnoop ⟨h, hss, hreq⟩] at hset; cases hset
+  obtain ⟨hok, hfresh⟩ : bindingRealRebindAllowed p disk req ∧ FreshBindingAttempt log req.newAttemptId :=
+    Classical.byContradiction fun h => accepted (.inr (.inr ⟨hne, h⟩))
+  rw [hcommit ⟨hne, hok, hfresh⟩] at hset
+  obtain ⟨rfl, rfl, rfl, rfl⟩ : req.newPayload = payload ∧
+      (⟨req.targetRemote, req.targetKind, disk.bindingRev + 1⟩ : BindingDisk Remote) = disk' ∧
       startupVoidBindingLog p disk log ++
-        [.write ⟨req.newAttemptId, disk.bindingRev + 1, req.receipt, req.newPayload⟩] = log' := by
+        [.write ⟨req.newAttemptId, disk.bindingRev + 1, req.receipt, req.newPayload⟩] = log' ∧
+      1 = commits := by
     simpa using hset
   let row : BindingAuditWrite ReceiptId AttemptId Payload :=
     ⟨req.newAttemptId, disk.bindingRev + 1, req.receipt, req.newPayload⟩
-  obtain ⟨_, htk, _, _, _, hlt⟩ := hok
-  have hreceipt : FreshBindingReceipt disk (startupVoidBindingLog p disk log) row.receipt := by
+  have hsettled := journal_settle valid
+  have hreceipt : FreshBindingReceipt (startupVoidBindingLog p disk log) row.receipt := by
     intro w hw hrec
-    rw [liveApplied_settled valid] at hw
-    obtain ⟨hm, hnv, happ⟩ := mem_liveAppliedBindings.mp hw
+    have happ : bindingAppliedTo disk w := by
+      apply Classical.byContradiction; intro h
+      obtain ⟨hm, hnv⟩ := mem_liveBindings.mp hw
+      rw [hsettled.noOrphans w hm h] at hnv; cases hnv
+    obtain ⟨hm, hnv⟩ := mem_liveBindings.mp ((live_settled valid).subset hw)
     exact hnoapp w hm hnv hrec happ
-  obtain ⟨settled, hrow_nv⟩ := journal_commit (w := row) (journal_settle valid)
-    (fresh_after_settle hfresh) hreceipt rfl hlt req.targetRemote
+  have ⟨_, htk, _, _, _, hlt⟩ := hok
+  obtain ⟨settled, hrow_nv⟩ := journal_commit (w := row) hsettled
+    (fresh_settled.mpr hfresh) hreceipt rfl hlt req.targetRemote
     (kind := req.targetKind) (by omega) (by omega)
-  exact ⟨rfl, settled.valid, (binding_disk_pending_applied_replays_original_no_dup (w0 := row) (req := req)
-    settled.valid (by simp [row]) hrow_nv ⟨Nat.succ_pos _, Nat.le_refl _⟩ rfl).2⟩
+  exact ⟨⟨valid, hfresh, hne, hok⟩, ⟨rfl, rfl, rfl, rfl⟩, settled.valid,
+    (binding_disk_pending_applied_replays_original_no_dup (w0 := row) (req := req)
+      settled.valid (by simp [row]) hrow_nv ⟨Nat.succ_pos _, Nat.le_refl _⟩ rfl).2⟩
+
+theorem witness_binding_reused_attempt_refused :
+    let p : Params := fun _ => 2
+    let disk : BindingDisk Nat := ⟨10, 1, 1⟩
+    let log : List (BindingAuditLine Nat Nat Nat) := [.write ⟨1, 1, 9, 100⟩]
+    let req (aid : Nat) : PendingBindingReq Nat Nat Nat Nat :=
+      ⟨10, 10, 20, 1, true, true, 0, false, false, false, false, true, aid, 200, 300⟩
+    let disk' : BindingDisk Nat := ⟨20, 1, 2⟩
+    let log' : List (BindingAuditLine Nat Nat Nat) := log ++ [.write ⟨2, 2, 10, 200⟩]
+    settlePendingBinding p disk log (req 1) = (.refused, disk, log, 0) ∧
+    settlePendingBinding p disk log (req 2) = (.committed 200, disk', log', 1) ∧
+    BindingRecordsValid p disk' log' ∧
+    settlePendingBinding p disk' log' (req 2) = (.replayed 200, disk', log', 0) ∧
+    settleBindingLog p disk' (log ++ [.write ⟨1, 2, 10, 200⟩]) = none := by
+  intro p disk log req disk' log'
+  exact ⟨by decide, by decide, by decide, by decide, by decide⟩
 
 private theorem pending_settles {Remote ReceiptId AttemptId Payload : Type} [DecidableEq AttemptId]
     {p : Params} {disk : BindingDisk Remote}
@@ -243,7 +292,7 @@ inductive BindingJournal {Remote ReceiptId AttemptId Payload : Type} [DecidableE
       (h : JournalSettled p disk before) (rev : disk.bindingRev = x.bindingRev)
       (kind : disk.kind = x.kind) (unapplied : x.attempt = 1)
       (hfresh : FreshBindingAttempt before w.attemptId)
-      (hreceipt : FreshBindingReceipt disk before w.receipt) (wrev : w.rev = x.attemptRev) :
+      (hreceipt : FreshBindingReceipt before w.receipt) (wrev : w.rev = x.attemptRev) :
       BindingJournal p x disk log
 
 def diskOf (x : PB) (remote : Nat) : BindingDisk Nat := ⟨remote, x.kind, x.bindingRev⟩
@@ -271,11 +320,11 @@ theorem binding_journal_recoverable {Remote ReceiptId AttemptId Payload : Type}
     (hr : Reachable M p (enc x)) (h : BindingJournal p x disk log) : BindingRecordsValid p disk log := by
   cases h with
   | settled h _ _ _ => exact h.valid
-  | pending before w split h rev _ unapplied hfresh _ wrev =>
+  | pending before w split h rev _ unapplied hfresh hreceipt wrev =>
     subst split
     have hatt := ((props_of_reach hr).attemptUnapplied unapplied).2.2.1
     have hbound := (bounds_of_reach hr).2.2.2.2.2.1
-    exact (binding_crash_after_audit_append_keeps_records_valid h.valid hfresh (by omega) (by omega)).1
+    exact (binding_crash_after_audit_append_keeps_records_valid h.valid hfresh hreceipt (by omega) (by omega)).1
 
 private theorem exists_not_mem (l : List Nat) : ∃ n, n ∉ l := by
   have : ∃ b, ∀ a ∈ l, a < b := by
@@ -292,8 +341,8 @@ private theorem exists_not_mem (l : List Nat) : ∃ n, n ∉ l := by
 
 private theorem exists_fresh_attempt (log : List (BindingAuditLine Nat Nat Nat)) :
     ∃ aid, FreshBindingAttempt log aid := by
-  obtain ⟨n, hn⟩ := exists_not_mem (log.map fun | .write w => w.attemptId | .void a => a)
-  exact ⟨n, fun h => hn (List.mem_map.mpr ⟨_, h, rfl⟩), fun w h he => hn (List.mem_map.mpr ⟨_, h, he⟩)⟩
+  obtain ⟨n, hn⟩ := exists_not_mem (log.map bindingLineAttempt)
+  exact ⟨n, freshBindingAttempt_iff.mp hn⟩
 
 private theorem rows_silent {x : PB} {log rows : List (BindingAuditLine Nat Nat Nat)} {e : Event}
     (h : BindingRows x log e rows) (notBegin : e.name ≠ "rebindBegin") (notVoid : e.name ≠ "rebindVoid") :
@@ -336,7 +385,7 @@ theorem binding_journal_step {p : Params} {x : PB}
     rintro rfl; exact ⟨x, rfl, by simpa using h⟩
   have pendingOf : x.attempt = 1 → ∀ remote, ∃ before w, log = before ++ [.write w] ∧
       JournalSettled p (diskOf x remote) before ∧ FreshBindingAttempt before w.attemptId ∧
-      FreshBindingReceipt (diskOf x remote) before w.receipt ∧ w.rev = x.attemptRev := by
+      FreshBindingReceipt before w.receipt ∧ w.rev = x.attemptRev := by
     intro h1 remote
     cases h remote with
     | settled _ _ _ closed => exact absurd h1 closed
@@ -387,8 +436,10 @@ theorem binding_journal_step {p : Params} {x : PB}
       | pending _ _ _ _ _ _ unapplied _ _ _ => exact absurd unapplied hne
       | settled h _ _ _ =>
         refine .pending log w rfl h rfl rfl rfl hfresh (fun w' hw => ?_) rev
-        obtain ⟨hm, hnv, happ⟩ := mem_liveAppliedBindings.mp hw
-        exact hreceipt w' hm hnv happ.1 happ.2
+        obtain ⟨hm, hnv⟩ := mem_liveBindings.mp hw
+        by_cases happ : bindingAppliedTo (diskOf x remote) w'
+        · exact hreceipt w' hm hnv happ.1 happ.2
+        · rw [h.noOrphans w' hm happ] at hnv; cases hnv
   · obtain rfl := rows_silent written (by simp) (by simp)
     unpack_step (step_rebindCommit p x hb) at hs with hg
     obtain ⟨_, _, _, _, hpkne, ha1, harev⟩ := hg
@@ -410,7 +461,7 @@ theorem binding_journal_step {p : Params} {x : PB}
       refine ⟨_, rfl, fun remote => ?_⟩
       have hatt := (P.attemptUnapplied hg.2.2.2).2.2.1
       have hbound := hb.2.2.2.2.2.1
-      obtain ⟨before, w, rfl, hj, hfresh, _, wrev⟩ := pendingOf hg.2.2.2 remote
+      obtain ⟨before, w, rfl, hj, hfresh, hrc, wrev⟩ := pendingOf hg.2.2.2 remote
       have hw : w' = w := by
         rcases List.mem_append.mp mem with mem | mem
         · have hv := hj.noOrphans w' mem fun happ => by have := happ.2; dsimp only [diskOf] at this; omega
@@ -418,7 +469,7 @@ theorem binding_journal_step {p : Params} {x : PB}
           cases live
         · simpa using mem
       subst hw
-      have valid := (binding_crash_after_audit_append_keeps_records_valid hj.valid hfresh
+      have valid := (binding_crash_after_audit_append_keeps_records_valid hj.valid hfresh hrc
         (by dsimp only [diskOf]; omega) (by dsimp only [diskOf]; omega)).1
       have settled := journal_settle valid
       rw [pending_settles hj hfresh (by dsimp only [diskOf]; omega) (by omega)] at settled
@@ -545,9 +596,11 @@ theorem binding_reachable_records_valid {p : Params} {x : PB} {log : List (Bindi
     exact hother
 
 def audited : List Lean.Name := [
+  ``binding_crash_after_audit_append_keeps_records_valid,
   ``journal_settle,
   ``journal_commit,
   ``binding_disk_committed_retry_replays_original,
+  ``witness_binding_reused_attempt_refused,
   ``binding_journal_recoverable,
   ``binding_journal_step,
   ``binding_rows_exist,

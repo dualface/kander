@@ -486,7 +486,7 @@ var workflowSites = []workflowSite{
 		"binding/persist": {
 			`range records`,
 			`r.Void != ""`,
-			`!voided[r.Attempt] && r.Revision > 0 && r.Revision <= revision && r.Receipt == wantReceipt`,
+			`!voided[r.Attempt] && r.Receipt == wantReceipt`,
 			`!ok`,
 			`call p.appendBindingAudit`,
 			`call p.server.writeRegistry`,
