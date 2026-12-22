@@ -87,7 +87,7 @@ func parseTaskSections(text string) ([]TaskSection, AcceptanceProgress) {
 		sections = append(sections, TaskSection{
 			Key:   key,
 			Title: title,
-			HTML:  RenderMarkdown(body),
+			HTML:  renderSectionMarkdown(body),
 		})
 		if key == "ACCEPTANCE_CRITERIA" {
 			acceptance = countAcceptanceItems(bodyLines)
@@ -106,9 +106,6 @@ func parseTaskSections(text string) ([]TaskSection, AcceptanceProgress) {
 					key = ""
 				}
 				bodyLines = nil
-				continue
-			}
-			if strings.HasPrefix(line, "# ") {
 				continue
 			}
 		}

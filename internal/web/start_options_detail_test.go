@@ -383,4 +383,56 @@ func TestDetailSectionsSkipH1PreserveIndentAndCountLowercaseOnly(t *testing.T) {
 	if caseDetail.Acceptance != (AcceptanceProgress{Done: 1, Total: 2}) {
 		t.Fatalf("case acceptance = %+v, want {Done:1 Total:2}", caseDetail.Acceptance)
 	}
+
+	for _, tc := range []struct {
+		id   string
+		text string
+		want []string
+		ban  []string
+	}{
+		{
+			id:   "20261217-h1-space-task",
+			text: "# Card\n\n## GOAL\n\nBefore.\n\n # Appendix\n\nAfter.\n",
+			want: []string{"Before.", "After."},
+			ban:  []string{"Appendix", "<h1"},
+		},
+		{
+			id:   "20261217-h1-setext-task",
+			text: "# Card\n\n## GOAL\n\nBefore.\n\nAppendix\n========\n\nAfter.\n",
+			want: []string{"Before.", "After."},
+			ban:  []string{"Appendix", "<h1"},
+		},
+		{
+			id:   "20261217-h1-indent-task",
+			text: "# Card\n\n## GOAL\n\nBefore.\n# Appendix\n    run-one\n    run-two\n",
+			want: []string{"<p>Before.</p>", "<pre><code>run-one\nrun-two\n</code></pre>"},
+			ban:  []string{"Appendix", "<h1"},
+		},
+		{
+			id:   "20261217-h1-hr-task",
+			text: "# Card\n\n## GOAL\n\nBefore.\n# Appendix\n---\nAfter.\n",
+			want: []string{"<p>Before.</p>", "<hr>", "<p>After.</p>"},
+			ban:  []string{"Appendix", "<h1", "<h2"},
+		},
+	} {
+		h.backend.tasks[tc.id] = api.Task{TaskID: tc.id, State: "backlog", Revision: 1, Text: tc.text}
+		var d TaskDetail
+		if resp := getJSON(t, h, "/api/projects/demo/tasks/"+tc.id, &d); resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s status = %d", tc.id, resp.StatusCode)
+		}
+		if len(d.Sections) != 1 || d.Sections[0].Key != "GOAL" {
+			t.Fatalf("%s sections = %+v", tc.id, d.Sections)
+		}
+		got := d.Sections[0].HTML
+		for _, w := range tc.want {
+			if !strings.Contains(got, w) {
+				t.Errorf("%s html missing %q: %q", tc.id, w, got)
+			}
+		}
+		for _, b := range tc.ban {
+			if strings.Contains(got, b) {
+				t.Errorf("%s html contains %q: %q", tc.id, b, got)
+			}
+		}
+	}
 }
