@@ -42,6 +42,12 @@ a {
   color: var(--accent);
 }
 
+code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
 :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
@@ -239,7 +245,7 @@ textarea {
 }
 
 .icon-spin {
-  animation: icon-spin var(--duration-spinner-rotation) var(--curve-linear) infinite;
+  animation: icon-spin 200ms var(--curve-linear) infinite;
 }
 
 @keyframes icon-spin {
@@ -273,7 +279,7 @@ textarea {
 
   .icon-spin {
     animation-name: icon-pulse !important;
-    animation-duration: var(--duration-spinner-rotation) !important;
+    animation-duration: 200ms !important;
     animation-iteration-count: infinite !important;
   }
 }
