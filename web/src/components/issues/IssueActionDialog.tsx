@@ -2,7 +2,7 @@ import { useState } from "react";
 import { ApiError, errorMessage, type ApiClient } from "../../api";
 import { useI18n } from "../../i18n";
 import type { IssueActionName, IssueDetailResponse } from "../../typesM3";
-import { Dialog } from "../Dialog";
+import { Sheet } from "../../ui";
 
 interface IssueActionDialogProps {
   api: ApiClient;
@@ -97,7 +97,7 @@ export function IssueActionDialog({ api, project, issue, action, onClose, onDone
   const title = t(`web.issues_dialog_${action}_title`, issue.number);
 
   return (
-    <Dialog title={title} submitLabel={t(`web.issues_act_${action}`)} busy={busy} error={error} onClose={onClose} onSubmit={() => void submit()}>
+    <Sheet title={title} submitLabel={t(`web.issues_act_${action}`)} busy={busy} error={error} onClose={onClose} onSubmit={() => void submit()}>
       <p className="muted">{issue.title}</p>
       {action === "import" ? (
         <div className="issue-form">
@@ -163,6 +163,6 @@ export function IssueActionDialog({ api, project, issue, action, onClose, onDone
           </label>
         </div>
       )}
-    </Dialog>
+    </Sheet>
   );
 }

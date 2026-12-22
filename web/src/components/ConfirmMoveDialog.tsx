@@ -1,6 +1,6 @@
 import { useI18n } from "../i18n";
+import { AlertDialog } from "../ui";
 import type { ActionContext } from "./actionContext";
-import { Dialog } from "./Dialog";
 import { useSubmit } from "./useSubmit";
 
 interface ConfirmMoveDialogProps {
@@ -24,10 +24,14 @@ export function ConfirmMoveDialog({ ctx, action, taskId, title, onClose }: Confi
       ctx.onDone(t("actions.moved", taskId, result.state));
     });
   return (
-    <Dialog title={t(`actions.${action}`)} onClose={onClose} onSubmit={() => void submit()} submitLabel={t("web.confirm")} busy={busy} error={error}>
-      <p data-autofocus tabIndex={-1}>
-        {t(action === "pick" ? "web.confirm_pick" : "web.confirm_backlog", title)}
-      </p>
-    </Dialog>
+    <AlertDialog
+      title={t(`actions.${action}`)}
+      description={t(action === "pick" ? "web.confirm_pick" : "web.confirm_backlog", title)}
+      confirmLabel={t("web.confirm")}
+      busy={busy}
+      error={error}
+      onClose={onClose}
+      onConfirm={() => void submit()}
+    />
   );
 }

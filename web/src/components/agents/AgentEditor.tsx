@@ -2,8 +2,7 @@ import { useEffect, useState } from "react";
 import { ApiError, errorMessage, isAbort, type ApiClient } from "../../api";
 import { useI18n } from "../../i18n";
 import type { AgentCheckResponse, AgentDetailResponse, ValidationIssue } from "../../typesM2";
-import { Dialog } from "../Dialog";
-import type { ToastMessage } from "../Toast";
+import { AlertDialog, type ToastMessage } from "../../ui";
 
 interface AgentEditorProps {
   api: ApiClient;
@@ -302,15 +301,15 @@ export function AgentEditor({ api, selectedName, creating, onSaved, onDeleted, o
       )}
 
       {confirmDelete && selectedName && (
-        <Dialog
+        <AlertDialog
           title={detail?.overridden ? t("web.agents_restore_builtin") : t("web.agents_delete_title")}
-          submitLabel={detail?.overridden ? t("web.agents_restore_builtin") : t("web.delete")}
+          description={detail?.overridden ? t("web.agents_restore_body", selectedName) : t("web.agents_delete_body", selectedName)}
+          confirmLabel={detail?.overridden ? t("web.agents_restore_builtin") : t("web.delete")}
+          danger
           busy={saving}
           onClose={() => setConfirmDelete(false)}
-          onSubmit={() => void remove()}
-        >
-          <p>{detail?.overridden ? t("web.agents_restore_body", selectedName) : t("web.agents_delete_body", selectedName)}</p>
-        </Dialog>
+          onConfirm={() => void remove()}
+        />
       )}
     </section>
   );

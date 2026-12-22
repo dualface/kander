@@ -4,6 +4,7 @@ import { App } from "./App";
 import "./styles/fonts.css";
 import "./styles/tokens.css";
 import "./styles/base.css";
+import "./styles/ui.css";
 import "./styles/toolbar.css";
 import "./styles/board.css";
 import "./styles/detail.css";

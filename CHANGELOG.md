@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Web UI — Added the shared QuickTUI UIv2 component library under `web/src/ui/` (buttons, icon buttons, segmented controls, filter chips, grouped lists, keyboard-accessible portal menus and single/multi-select comboboxes with viewport clamping, switches, text/search fields, modal sheets, 270px confirmation alert dialogs, auto-dismissing hover/focus-pausing toasts, banners, empty states, spinners, progress bars, and disclosures) and migrated existing dialogs, toasts, and form fields to it.
 - Web UI — Aligned `kander web` design tokens, typography, bundled offline fonts (Inter and JetBrains Mono with SIL OFL license texts), and inline SVG icons with QuickTUI UIv2, replacing character status glyphs in agent badges and doctor output while keeping dark-mode tokens defined once via CSS `light-dark()`.
 - Web UI — Added `GET /api/projects/{project}/start-options` to the local `kander web` BFF to return available execution agents and container-capable launchers (plus `auto`), and extended task detail responses (including read-only projects) with sanitized `sections`, `acceptance` progress counts, and resolved `prerequisites`.
 

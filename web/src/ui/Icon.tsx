@@ -97,6 +97,8 @@ const ICON_SHAPES = {
   ),
   spinner: <path d="M12 3a9 9 0 1 0 9 9" />,
   "chevrons-up-down": <path d="M8 9l4-4 4 4M8 15l4 4 4-4" />,
+  "chevron-right": <path d="M9 6l6 6-6 6" />,
+  "chevron-down": <path d="M6 9l6 6 6-6" />,
   "arrow-right": <path d="M5 12h14M13 6l6 6-6 6" />,
   refresh: (
     <>

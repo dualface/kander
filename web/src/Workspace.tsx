@@ -5,15 +5,14 @@ import type { ActionContext, DialogState } from "./components/actionContext";
 import { AgentsView } from "./components/agents/AgentsView";
 import { Board } from "./components/Board";
 import { moveBoardSelection } from "./components/boardModel";
-import { Dialog } from "./components/Dialog";
 import { DoctorView } from "./components/doctor/DoctorView";
 import { HooksView } from "./components/hooks/HooksView";
 import { IssuesView } from "./components/issues/IssuesView";
 import { OptionsView } from "./components/options/OptionsView";
 import { ShortcutsModal } from "./components/ShortcutsModal";
 import { TaskDetailPanel } from "./components/TaskDetailPanel";
-import { Toast, type ToastMessage } from "./components/Toast";
 import { Toolbar } from "./components/Toolbar";
+import { AlertDialog, Toast, type ToastMessage } from "./ui";
 import { useBoard } from "./hooks/useBoard";
 import { useDebounced } from "./hooks/useDebounced";
 import { useDebouncedRefresh } from "./hooks/useDebouncedRefresh";
@@ -412,19 +411,19 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
       {view === "hooks" && <HooksView api={api} onToast={setToast} />}
       {shortcutsOpen && <ShortcutsModal onClose={() => setShortcutsOpen(false)} />}
       {pendingView !== null && (
-        <Dialog
+        <AlertDialog
           title={t("web.opt_unsaved_title")}
-          submitLabel={t("web.opt_discard_switch")}
+          description={t("web.opt_unsaved_body")}
+          confirmLabel={t("web.opt_discard_switch")}
+          danger
           onClose={() => setPendingView(null)}
-          onSubmit={() => {
+          onConfirm={() => {
             const next = pendingView;
             setPendingView(null);
             setOptionsDirty(false);
             navigateView(next);
           }}
-        >
-          <p>{t("web.opt_unsaved_body")}</p>
-        </Dialog>
+        />
       )}
       <ActionLayer ctx={ctx} dialog={dialog} onClose={() => setDialog(null)} />
     </div>

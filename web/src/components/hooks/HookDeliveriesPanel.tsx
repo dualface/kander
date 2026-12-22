@@ -3,7 +3,7 @@ import { errorMessage, isAbort, type ApiClient } from "../../api";
 import { formatTime } from "../../format";
 import { useI18n } from "../../i18n";
 import type { HookDelivery, HookScope, HookScopeFilter } from "../../typesM2";
-import type { ToastMessage } from "../Toast";
+import type { ToastMessage } from "../../ui";
 
 interface HookDeliveriesPanelProps {
   api: ApiClient;

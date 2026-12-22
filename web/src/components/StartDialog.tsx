@@ -2,9 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { errorMessage, isAbort } from "../api";
 import { useI18n } from "../i18n";
 import type { StartPreview } from "../types";
+import { Button, Sheet, TextField } from "../ui";
 import type { ActionContext } from "./actionContext";
-import { Dialog } from "./Dialog";
-import { Field } from "./Field";
 import { useSubmit } from "./useSubmit";
 
 interface StartDialogProps {
@@ -87,17 +86,34 @@ export function StartDialog({ ctx, taskId, title, onClose }: StartDialogProps) {
 
   const warnings = preview?.warnings ?? [];
   return (
-    <Dialog title={preview?.plan ? t("web.authorize_chain") : t("web.start_title", title)} onClose={onClose} onSubmit={() => void submit()} submitLabel={t(preview?.plan ? "web.authorize_chain" : "web.start_confirm")} submitDisabled={!preview || loading || dirty || loadError !== "" || blocked !== ""} busy={busy} error={error}>
+    <Sheet
+      title={preview?.plan ? t("web.authorize_chain") : t("web.start_title", title)}
+      onClose={onClose}
+      onSubmit={() => void submit()}
+      submitLabel={t(preview?.plan ? "web.authorize_chain" : "web.start_confirm")}
+      submitDisabled={!preview || loading || dirty || loadError !== "" || blocked !== ""}
+      busy={busy}
+      error={error}
+    >
       <p className="muted">{t("web.start_override_hint")}</p>
-      <Field label={t("web.field_agent")}>
-        {(props) => <input {...props} type="text" value={agent} placeholder={preview?.agent ?? ""} data-autofocus onChange={(event) => setAgent(event.target.value)} />}
-      </Field>
-      <Field label={t("web.field_launcher")}>
-        {(props) => <input {...props} type="text" value={launcher} placeholder={preview?.launcher ?? ""} onChange={(event) => setLauncher(event.target.value)} />}
-      </Field>
-      <button type="button" className="button" disabled={loading || !dirty} onClick={() => void load(wantedAgent, wantedLauncher)}>
-        {t("web.start_refresh")}
-      </button>
+      <TextField
+        label={t("web.field_agent")}
+        value={agent}
+        placeholder={preview?.agent ?? ""}
+        autoFocusTarget
+        onChange={setAgent}
+      />
+      <TextField
+        label={t("web.field_launcher")}
+        value={launcher}
+        placeholder={preview?.launcher ?? ""}
+        onChange={setLauncher}
+      />
+      <div>
+        <Button variant="secondary" size="sm" disabled={loading || !dirty} onClick={() => void load(wantedAgent, wantedLauncher)}>
+          {t("web.start_refresh")}
+        </Button>
+      </div>
       <div className="preview" aria-live="polite">
         {loading && <p className="muted">{t("web.start_loading")}</p>}
         {loadError !== "" && (
@@ -143,6 +159,6 @@ export function StartDialog({ ctx, taskId, title, onClose }: StartDialogProps) {
           </ul>
         )}
       </div>
-    </Dialog>
+    </Sheet>
   );
 }

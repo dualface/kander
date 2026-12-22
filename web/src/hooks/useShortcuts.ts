@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
 import type { NavDirection } from "../components/boardModel";
+import { hasOpenOverlay } from "../ui/overlay";
 
 export interface ShortcutHandlers {
   hasOpenModal: boolean;
@@ -54,7 +55,7 @@ export function useShortcuts(handlers: ShortcutHandlers): void {
       if (isEditableTarget(event.target)) {
         return;
       }
-      if (current.hasOpenModal) {
+      if (current.hasOpenModal || hasOpenOverlay()) {
         return;
       }
       if (event.key === "?") {

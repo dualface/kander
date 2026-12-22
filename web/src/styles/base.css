@@ -172,31 +172,6 @@ textarea {
   color: var(--status-attention);
 }
 
-.toast {
-  display: flex;
-  align-items: center;
-  gap: var(--space-12);
-  margin: var(--space-8) var(--space-16) 0;
-  padding: var(--space-4) var(--space-12);
-  border-radius: var(--radius-segment);
-  box-shadow: var(--elevation-1);
-}
-
-.toast-success {
-  background: var(--status-online-soft);
-  color: var(--status-online);
-}
-
-.toast-error {
-  background: var(--status-failed-soft);
-  color: var(--status-failed);
-}
-
-.toast-text {
-  flex: 1;
-  overflow-wrap: anywhere;
-}
-
 .state-box {
   display: flex;
   flex-direction: column;

@@ -3,9 +3,8 @@ import { errorMessage, isAbort } from "../api";
 import { isBlank } from "../format";
 import { useI18n } from "../i18n";
 import type { ChatPreview } from "../types";
+import { Sheet, TextField } from "../ui";
 import type { ActionContext } from "./actionContext";
-import { Dialog } from "./Dialog";
-import { Field } from "./Field";
 import { useSubmit } from "./useSubmit";
 
 interface ChatDialogProps {
@@ -54,7 +53,15 @@ export function ChatDialog({ ctx, draft, onClose }: ChatDialogProps) {
 
   const blocked = preview !== null && !preview.container_supported ? t("web.chat_not_container") : "";
   return (
-    <Dialog title={t("web.chat_title")} onClose={onClose} onSubmit={submit} submitLabel={t("web.chat_send")} submitDisabled={preview === null || blocked !== ""} busy={busy} error={error || loadError}>
+    <Sheet
+      title={t("web.chat_title")}
+      onClose={onClose}
+      onSubmit={submit}
+      submitLabel={t("web.chat_send")}
+      submitDisabled={preview === null || blocked !== ""}
+      busy={busy}
+      error={error || loadError}
+    >
       <div aria-live="polite">
         {preview === null && loadError === "" && <p className="muted">{t("web.chat_loading")}</p>}
         {preview && (
@@ -68,9 +75,16 @@ export function ChatDialog({ ctx, draft, onClose }: ChatDialogProps) {
           </p>
         )}
       </div>
-      <Field label={t("web.chat_message")} error={fieldError}>
-        {(props) => <textarea {...props} rows={10} value={message} data-autofocus required onChange={(event) => setMessage(event.target.value)} />}
-      </Field>
-    </Dialog>
+      <TextField
+        label={t("web.chat_message")}
+        multiline
+        rows={10}
+        value={message}
+        error={fieldError}
+        autoFocusTarget
+        required
+        onChange={setMessage}
+      />
+    </Sheet>
   );
 }
