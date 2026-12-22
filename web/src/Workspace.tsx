@@ -27,6 +27,7 @@ import {
   parseRoute,
   setHashChangeGuard,
   settingsHash,
+  syncHistoryIndex,
   useAppRoute,
 } from "./hooks/useHashRoute";
 import { useDetailCollapsesSidebar, useLayoutTier } from "./hooks/useLayoutTier";
@@ -138,6 +139,24 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
   useEffect(() => {
     currentHistIdxRef.current = ensureHistoryIndex(currentHistIdxRef.current);
   }, [view, taskId, settingsSection, hasExplicitSettingsSection]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      if (revertingToIdxRef.current !== null || approvedHistoryIdxRef.current !== null) {
+        return;
+      }
+      if (optionsDirtyRef.current && currentlyInOptionsRef.current && window.location.hash !== lastOptionsHashRef.current) {
+        return;
+      }
+      const idx = currentHistoryIndex();
+      if (idx !== null) {
+        currentHistIdxRef.current = idx;
+        syncHistoryIndex(idx);
+      }
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
 
   useEffect(() => {
     setHashChangeGuard(() => {

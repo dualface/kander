@@ -39,6 +39,10 @@ export function currentHistoryIndex(): number | null {
   return null;
 }
 
+export function syncHistoryIndex(pos: number): void {
+  lastHistoryPos = pos;
+}
+
 export function ensureHistoryIndex(previousPos = lastHistoryPos): number {
   const existing = currentHistoryIndex();
   if (existing !== null) {
