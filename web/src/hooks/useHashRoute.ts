@@ -19,7 +19,7 @@ const SETTINGS_SECTION_SET = new Set<string>(SETTINGS_SECTIONS);
 type HashChangeGuard = (event: HashChangeEvent) => boolean;
 
 let activeHashGuard: HashChangeGuard | null = null;
-let historyIndexCounter = 0;
+let lastHistoryPos = 0;
 let lastAllowedHash = "";
 let frozenHash: string | null = null;
 
@@ -27,6 +27,7 @@ export function setHashChangeGuard(guard: HashChangeGuard | null): void {
   activeHashGuard = guard;
   if (guard === null) {
     frozenHash = null;
+    lastHistoryPos = 0;
   }
 }
 
@@ -38,22 +39,21 @@ export function currentHistoryIndex(): number | null {
   return null;
 }
 
-export function ensureHistoryIndex(): number {
+export function ensureHistoryIndex(previousPos = lastHistoryPos): number {
   const existing = currentHistoryIndex();
   if (existing !== null) {
-    if (existing > historyIndexCounter) {
-      historyIndexCounter = existing;
-    }
+    lastHistoryPos = existing;
     return existing;
   }
-  historyIndexCounter += 1;
+  const nextPos = previousPos + 1;
+  lastHistoryPos = nextPos;
   const raw = window.history.state;
   const nextState =
     raw !== null && typeof raw === "object" && !Array.isArray(raw)
-      ? { ...(raw as Record<string, unknown>), kanderHistoryIdx: historyIndexCounter }
-      : { kanderHistoryIdx: historyIndexCounter };
+      ? { ...(raw as Record<string, unknown>), kanderHistoryIdx: nextPos }
+      : { kanderHistoryIdx: nextPos };
   window.history.replaceState(nextState, "", window.location.href);
-  return historyIndexCounter;
+  return nextPos;
 }
 
 export interface AppRoute {

@@ -136,7 +136,7 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
   }
 
   useEffect(() => {
-    currentHistIdxRef.current = ensureHistoryIndex();
+    currentHistIdxRef.current = ensureHistoryIndex(currentHistIdxRef.current);
   }, [view, taskId, settingsSection, hasExplicitSettingsSection]);
 
   useEffect(() => {

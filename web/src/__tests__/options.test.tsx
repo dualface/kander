@@ -819,4 +819,77 @@ describe("options and workflow flow view", () => {
       window.history.replaceState = origReplace;
     }
   });
+
+  it("assigns adjacent history index after branching from a back entry so save and keep editing still work", async () => {
+    const user = userEvent.setup();
+    const server = defaultServer();
+    server.on("GET", "/api/options", { body: makeFullOptionsCatalog("project") });
+    server.on("GET", "/api/workflow/flow", { body: { charts: [makeFlow("large")] } });
+    server.on("PUT", "/api/options", () => ({
+      body: { ...makeFullOptionsCatalog("project"), saved_files: ["project"], policy_written: false },
+    }));
+
+    const stack: Array<{ hash: string; state: unknown }> = [{ hash: "#/issues", state: null }];
+    let idx = 0;
+    const origGo = window.history.go.bind(window.history);
+    const origReplace = window.history.replaceState.bind(window.history);
+    const pushHash = (nextHash: string) => {
+      stack.splice(idx + 1);
+      stack.push({ hash: nextHash, state: null });
+      idx = stack.length - 1;
+      origReplace(null, "", nextHash);
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    };
+    window.history.replaceState = ((data: unknown, _unused: string, url?: string | URL | null) => {
+      stack[idx] = { hash: typeof url === "string" && url.includes("#") ? url.slice(url.indexOf("#")) : stack[idx].hash, state: data };
+      origReplace(data, "", stack[idx].hash);
+    }) as typeof window.history.replaceState;
+    window.history.go = ((delta = 0) => {
+      const target = idx + delta;
+      if (target < 0 || target >= stack.length) {
+        return;
+      }
+      idx = target;
+      origReplace(stack[idx].state, "", stack[idx].hash);
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    }) as typeof window.history.go;
+
+    try {
+      origReplace(null, "", "#/issues");
+      await renderApp(server, "#/issues", false);
+      act(() => pushHash("#/"));
+      await screen.findByRole("group", { name: "Board" });
+      act(() => pushHash("#/settings/review"));
+      await screen.findByRole("figure", { name: "Workflow diagram for Large scale" });
+
+      act(() => window.history.go(-1));
+      await screen.findByRole("group", { name: "Board" });
+      expect(idx).toBe(1);
+
+      act(() => pushHash("#/settings/general"));
+      await selectOption(user, "CLI & terminal language", "简体中文");
+
+      act(() => window.history.go(-1));
+      const keepDialog = await screen.findByRole("alertdialog", { name: "Unsaved changes" });
+      expect(idx).toBe(2);
+      expect(window.location.hash).toBe("#/settings/general");
+      await user.click(within(keepDialog).getByRole("button", { name: "Keep editing" }));
+      expect(window.location.hash).toBe("#/settings/general");
+      expect(screen.getByRole("combobox", { name: "CLI & terminal language" })).toHaveTextContent("简体中文");
+
+      act(() => window.history.go(-1));
+      const saveDialog = await screen.findByRole("alertdialog", { name: "Unsaved changes" });
+      await user.click(within(saveDialog).getByRole("button", { name: "Save" }));
+      await waitFor(() => expect(window.location.hash).toBe("#/"));
+      expect(idx).toBe(1);
+      expect(server.callsTo("PUT", "/api/options")).toHaveLength(1);
+
+      act(() => window.history.go(-1));
+      await waitFor(() => expect(window.location.hash).toBe("#/issues"));
+      expect(idx).toBe(0);
+    } finally {
+      window.history.go = origGo;
+      window.history.replaceState = origReplace;
+    }
+  });
 });
