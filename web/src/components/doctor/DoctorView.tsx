@@ -265,6 +265,14 @@ export function DoctorView({ api }: DoctorViewProps) {
   };
 
   const groups = useMemo(() => groupDoctorLines(lines), [lines]);
+  const attentionCount = useMemo(
+    () => groups.attention.filter((line) => line.level === "error" || line.level === "warn").length,
+    [groups.attention],
+  );
+  const actionsCount = useMemo(
+    () => groups.actions.filter((line) => line.level === "action").length,
+    [groups.actions],
+  );
   const hasResults = !running && (done !== null || lines.length > 0);
   const isIdle = !running && done === null && lines.length === 0;
 
@@ -409,7 +417,7 @@ export function DoctorView({ api }: DoctorViewProps) {
               <div className="admin-section-head">
                 <div className="admin-section-title-group">
                   <h3 className="admin-section-title">{t("web.doctor_grp_attention")}</h3>
-                  <span className="admin-pill admin-pill-error">{groups.attention.length}</span>
+                  <span className="admin-pill admin-pill-error">{attentionCount}</span>
                 </div>
               </div>
               <div className="admin-surface">
@@ -423,7 +431,7 @@ export function DoctorView({ api }: DoctorViewProps) {
               <div className="admin-section-head">
                 <div className="admin-section-title-group">
                   <h3 className="admin-section-title">{t("web.doctor_grp_actions")}</h3>
-                  <span className="admin-pill admin-pill-info">{groups.actions.length}</span>
+                  <span className="admin-pill admin-pill-info">{actionsCount}</span>
                 </div>
               </div>
               <div className="admin-surface">

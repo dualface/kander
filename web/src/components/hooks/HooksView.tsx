@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { errorMessage, isAbort, type ApiClient } from "../../api";
 import { useLayoutTier } from "../../hooks/useLayoutTier";
 import { useI18n } from "../../i18n";
@@ -47,6 +47,8 @@ export function HooksView({ api, discardTick = 0, onDirtyChange, onToast }: Hook
   const [error, setError] = useState("");
   const [selected, setSelected] = useState<{ scope: HookScope; name: string } | null>(null);
   const [creatingScope, setCreatingScope] = useState<HookScope | null>(null);
+  const creatingScopeRef = useRef<HookScope | null>(null);
+  creatingScopeRef.current = creatingScope;
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
   const [editorDirty, setEditorDirty] = useState(false);
   const [localDiscardTick, setLocalDiscardTick] = useState(0);
@@ -77,6 +79,9 @@ export function HooksView({ api, discardTick = 0, onDirtyChange, onToast }: Hook
         const response = await api.hooks(scopeFilter, signal);
         setData(response);
         setSelected((current) => {
+          if (creatingScopeRef.current !== null) {
+            return current;
+          }
           if (current && response.hooks.some((item) => item.scope === current.scope && item.name === current.name)) {
             return current;
           }

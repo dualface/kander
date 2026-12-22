@@ -100,7 +100,12 @@ export function HookEditor({
   const [pendingNewScope, setPendingNewScope] = useState<HookScope | null>(null);
 
   const creating = creatingScope !== null;
-  const requestKey = !creating && selected !== null ? `${selected.scope}:${selected.name}:${discardTick}` : null;
+  const activeSelectedScope = creating ? null : (selected?.scope ?? null);
+  const activeSelectedName = creating ? null : (selected?.name ?? null);
+  const requestKey =
+    activeSelectedScope !== null && activeSelectedName !== null
+      ? `${activeSelectedScope}:${activeSelectedName}:${discardTick}`
+      : null;
 
   useEffect(() => {
     setError("");
@@ -118,7 +123,7 @@ export function HookEditor({
       setLoading(false);
       return;
     }
-    if (!selected) {
+    if (activeSelectedScope === null || activeSelectedName === null) {
       setDetail(null);
       setLoadedKey(null);
       setRawJson("");
@@ -127,10 +132,10 @@ export function HookEditor({
       return;
     }
     const controller = new AbortController();
-    const currentKey = `${selected.scope}:${selected.name}:${discardTick}`;
+    const currentKey = `${activeSelectedScope}:${activeSelectedName}:${discardTick}`;
     setLoading(true);
     api
-      .hook(selected.scope, selected.name, controller.signal)
+      .hook(activeSelectedScope, activeSelectedName, controller.signal)
       .then((data) => {
         const text = JSON.stringify(data.definition, null, 2);
         setDetail(data);
@@ -147,7 +152,7 @@ export function HookEditor({
         }
       });
     return () => controller.abort();
-  }, [api, selected, creatingScope, discardTick]);
+  }, [api, activeSelectedScope, activeSelectedName, creatingScope, discardTick]);
 
   const effectiveLoading = loading || (requestKey !== null && loadedKey !== requestKey);
   const activeScope: HookScope = creating ? newScope : (selected?.scope ?? "worker");

@@ -73,6 +73,7 @@ describe("doctor view", () => {
 
     expect(screen.queryByRole("region", { name: "Handled" })).not.toBeInTheDocument();
     const actions = screen.getByRole("region", { name: "Suggested actions" });
+    expect(within(actions).getByText("1")).toBeInTheDocument();
     expect(within(actions).getByText(/Add Kander rules references with kander init/)).toBeVisible();
     expect(within(actions).getByText(/cd ~\/demo && kander init/)).toBeVisible();
 

@@ -98,8 +98,9 @@ export function AgentEditor({
   const [checkError, setCheckError] = useState("");
   const [checkResult, setCheckResult] = useState<AgentCheckResponse | null>(null);
 
-  const viewBuiltin = !creating && selectedName !== null && viewBuiltinFor === selectedName;
-  const requestKey = !creating && selectedName !== null ? `${selectedName}:${viewBuiltin ? "builtin" : "active"}:${discardTick}` : null;
+  const activeSelectedName = creating ? null : selectedName;
+  const viewBuiltin = activeSelectedName !== null && viewBuiltinFor === activeSelectedName;
+  const requestKey = activeSelectedName !== null ? `${activeSelectedName}:${viewBuiltin ? "builtin" : "active"}:${discardTick}` : null;
 
   useEffect(() => {
     setError("");
@@ -120,7 +121,7 @@ export function AgentEditor({
       setLoading(false);
       return;
     }
-    if (!selectedName) {
+    if (activeSelectedName === null) {
       setDetail(null);
       setLoadedKey(null);
       setRawJson("");
@@ -129,10 +130,10 @@ export function AgentEditor({
       return;
     }
     const controller = new AbortController();
-    const currentKey = `${selectedName}:${viewBuiltin ? "builtin" : "active"}:${discardTick}`;
+    const currentKey = `${activeSelectedName}:${viewBuiltin ? "builtin" : "active"}:${discardTick}`;
     setLoading(true);
     api
-      .agent(selectedName, viewBuiltin, controller.signal)
+      .agent(activeSelectedName, viewBuiltin, controller.signal)
       .then((data) => {
         const text = data.raw || JSON.stringify(data.definition, null, 2);
         setDetail(data);
@@ -149,7 +150,7 @@ export function AgentEditor({
         }
       });
     return () => controller.abort();
-  }, [api, selectedName, creating, viewBuiltin, discardTick]);
+  }, [api, activeSelectedName, creating, viewBuiltin, discardTick]);
 
   const effectiveLoading = loading || (requestKey !== null && loadedKey !== requestKey);
   const isPureBuiltin = !creating && detail !== null && detail.source === "embedded" && !detail.overridden;

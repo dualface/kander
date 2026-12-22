@@ -310,4 +310,41 @@ describe("hooks view", () => {
     expect(scopeCombo).toHaveTextContent("Server");
     expect((screen.getByLabelText("Hook Schema v1 JSON") as HTMLTextAreaElement).value).toContain('"mode": "webhook"');
   });
+
+  it("preserves create-form draft when reloading worker or server hooks with a non-empty list", async () => {
+    setViewportWidth(1440);
+    const server = defaultServer();
+    server.on("GET", "/api/hooks", {
+      body: {
+        ...HOOKS_LIST,
+        server_scope_available: true,
+        server_scope: { available: true, online: true },
+        hints: [],
+      },
+    });
+    server.on("GET", "/api/hooks/worker/local-exec", { body: HOOK_DETAIL });
+    server.on("POST", "/api/hooks/reload", (call) => ({
+      body: { scope: call.body?.scope ?? "worker", online: true, loaded: 2, failed: 0, hooks: [], warnings: [] },
+    }));
+
+    await renderApp(server, "#/settings/hooks", false);
+    await screen.findByLabelText("Hook Schema v1 JSON");
+
+    await userEvent.click(screen.getByRole("button", { name: "New hook" }));
+    const nameInput1 = await screen.findByLabelText("Hook name");
+    await userEvent.type(nameInput1, "draft-hook");
+    const jsonInput1 = screen.getByLabelText("Hook Schema v1 JSON") as HTMLTextAreaElement;
+    const edited1 = jsonInput1.value.replace("Local Exec Hook", "Draft");
+    fireEvent.change(jsonInput1, { target: { value: edited1 } });
+
+    await userEvent.click(screen.getByRole("button", { name: "Validate worker hooks" }));
+    await screen.findByText("Reloaded Worker hooks: 2 loaded, 0 failed.");
+    expect(screen.getByLabelText("Hook name")).toHaveValue("draft-hook");
+    expect(screen.getByLabelText("Hook Schema v1 JSON")).toHaveValue(edited1);
+
+    await userEvent.click(screen.getByRole("button", { name: "Reload server hooks" }));
+    await screen.findByText("Reloaded Server hooks: 2 loaded, 0 failed.");
+    expect(screen.getByLabelText("Hook name")).toHaveValue("draft-hook");
+    expect(screen.getByLabelText("Hook Schema v1 JSON")).toHaveValue(edited1);
+  });
 });
