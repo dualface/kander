@@ -103,7 +103,7 @@ func (in hookTestInput) validate() error {
 	return nil
 }
 
-func (m *hookManager) buildTestEvent(def hooks.Definition, in *hookTestEvent) api.Event {
+func (m *hookManager) buildTestEvent(def hooks.Definition, in *hookTestEvent) (api.Event, error) {
 	ev := api.Event{EventID: "test:0", At: m.now().UTC(), Source: "hook-test"}
 	if in == nil {
 		in = &hookTestEvent{}
@@ -114,33 +114,44 @@ func (m *hookManager) buildTestEvent(def hooks.Definition, in *hookTestEvent) ap
 	}
 	ev.Kind, ev.ProjectName, ev.ProjectID = in.Kind, in.Project, in.ProjectID
 	if ev.ProjectID == "" && in.Project != "" && api.ValidProjectName(in.Project) {
-		ev.ProjectID = m.testProjectID(in.Project)
+		id, err := m.testProjectID(in.Project)
+		if err != nil {
+			return api.Event{}, err
+		}
+		ev.ProjectID = id
 	}
 	ev.TaskID, ev.State, ev.PrevState, ev.Actor, ev.Hop = in.TaskID, in.State, in.PrevState, in.Actor, in.Hop
 	if in.Source != "" {
 		ev.Source = in.Source
 	}
-	return ev
+	return ev, nil
 }
 
-func (m *hookManager) testProjectID(project string) string {
+func (m *hookManager) testProjectID(project string) (string, error) {
 	if api.ValidProjectID(project) {
-		return project
+		return project, nil
 	}
 	if m.project.ID != "" && m.project.Name == project {
-		return m.project.ID
+		return m.project.ID, nil
 	}
 	if home, err := m.clientHome(); err == nil {
 		if record, err := remote.ReadHostRecord(home); err == nil {
-			origin := config.PolicyOrigin(m.serverURL)
+			origin, id := config.PolicyOrigin(m.serverURL), ""
 			for _, reg := range record.Projects {
-				if reg.Project == project && config.PolicyOrigin(reg.ServerURL) == origin {
-					return reg.EffectiveProjectID()
+				if reg.Project != project || config.PolicyOrigin(reg.ServerURL) != origin {
+					continue
 				}
+				if id != "" && id != reg.EffectiveProjectID() {
+					return "", newStatusError(http.StatusBadRequest, "invalid_request", config.Text("hook.test_project_root_ambiguous", project))
+				}
+				id = reg.EffectiveProjectID()
+			}
+			if id != "" {
+				return id, nil
 			}
 		}
 	}
-	return api.ProjectID(project)
+	return api.ProjectID(project), nil
 }
 
 func hookSampleEventType(patterns []string) string {
@@ -201,7 +212,10 @@ func (m *hookManager) dryRun(ctx context.Context, scope, name string, raw json.R
 		return hookTestResult{}, newStatusError(http.StatusUnprocessableEntity, "hook_invalid", message)
 	}
 	def := *rep.Def
-	ev := m.buildTestEvent(def, in.Event)
+	ev, err := m.buildTestEvent(def, in.Event)
+	if err != nil {
+		return hookTestResult{}, err
+	}
 
 	serverURL, serverKey, projectRoot := "", hookServerKey, ""
 	if scope == hookScopeWorker {

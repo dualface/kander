@@ -922,3 +922,33 @@ func TestHookTestResolvesARenamedProjectOffline(t *testing.T) {
 	_, _, err = resolveTestProject("golf", hooks.Definition{}, "server", dataDir)
 	testassert(err != nil, "a corrupt registry was ignored")
 }
+
+func TestHookTestRefusesAReusedNameWithTwoRegistrations(t *testing.T) {
+	_, dataDir, clientHome := setupHookDirs(t)
+	const stale, current, url = "p-00000000000000aa", "p-00000000000000bb", "http://127.0.0.1:7979"
+	cfg := config.DefaultConfig()
+	cfg.Server.URL = url
+	if _, err := config.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := remote.UpdateHostRecord(clientHome, func(r *remote.HostRecord) error {
+		r.Projects = []remote.ProjectRegistration{{ServerURL: url, ProjectID: stale, Project: "golf", Root: "/w/old"}, {ServerURL: url, ProjectID: current, Project: "golf", Root: "/w/new"}, {ServerURL: "http://127.0.0.1:9", ProjectID: "p-00000000000000cc", Project: "chess", Root: "/w/far"}, {ServerURL: url, ProjectID: "p-00000000000000dd", Project: "chess", Root: "/w/near"}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	id, _, err := resolveTestProject("golf", hooks.Definition{}, scopeWorker, dataDir)
+	if err == nil || !strings.Contains(err.Error(), config.Text("hook.test_project_root_ambiguous", "golf")) {
+		t.Fatalf("golf resolved to %s: %v", id, err)
+	}
+	if id, _, err := resolveTestProject("chess", hooks.Definition{}, scopeWorker, dataDir); err != nil || id != "p-00000000000000dd" {
+		t.Fatalf("the configured server did not win: %s %v", id, err)
+	}
+	id, name, err := resolveTestProject(current, hooks.Definition{}, scopeWorker, dataDir)
+	if err != nil || id != current || name != "golf" {
+		t.Fatalf("id=%s name=%s err=%v", id, name, err)
+	}
+	if _, root, err := resolveWorkerTarget(hooks.Definition{}, api.Event{ProjectID: id, ProjectName: name}); err != nil || root != "/w/new" {
+		t.Fatalf("root=%s err=%v", root, err)
+	}
+}

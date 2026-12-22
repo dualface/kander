@@ -421,9 +421,12 @@ func TestScanHostIncludesHerdrCoreWhenHCOnPath(t *testing.T) {
 func TestDoctorReportsARenamedProjectAndKeepsItsScan(t *testing.T) {
 	_, clientHome, _ := isolatedMenuHome(t)
 	const id, origin = "p-00000000000000aa", "https://example.invalid/app.git"
-	reachable := true
+	reachable, hostsDenied := true, false
 	hs := testkit.NewJSONServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case hostsDenied && r.URL.Path == "/api/v1/hosts":
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(api.Error{Code: api.CodeForbidden, Message: "denied"})
 		case !reachable:
 			conn, _, _ := w.(http.Hijacker).Hijack()
 			_ = conn.Close()
@@ -457,7 +460,14 @@ func TestDoctorReportsARenamedProjectAndKeepsItsScan(t *testing.T) {
 	testassert.Contains(t, out, config.Text("config.project_renamed", "tennis"))
 	testassert.Contains(t, out, config.Text("config.project_id")+": "+id)
 
-	reachable = false
+	hostsDenied = true
+	stdout, stderr = captureProcessOutput(t, func() { healthy = reportHost() })
+	testassert.False(t, healthy, "a denied host list hid the renamed project")
+	testassert.Contains(t, stdout+stderr, "kander init --project tennis")
+	testassert.Contains(t, stdout+stderr, strings.TrimSpace(strings.Split(config.Text("host.hosts_unavailable", hs.URL, "\x00"), "\x00")[0]))
+	testassert.NotContains(t, stdout+stderr, config.Text("host.registrations_skipped", hs.URL))
+
+	hostsDenied, reachable = false, false
 	stdout, stderr = captureProcessOutput(t, func() { healthy = reportHost() })
 	testassert.True(t, healthy, "an unreachable server made doctor unhealthy: %s%s", stdout, stderr)
 	testassert.Contains(t, stdout+stderr, config.Text("host.registrations_skipped", hs.URL))

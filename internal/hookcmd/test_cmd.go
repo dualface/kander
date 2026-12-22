@@ -366,16 +366,19 @@ func resolveTestProject(project string, def hooks.Definition, scope, dataDir str
 		return "", "", err
 	}
 	configured := hooks.NormalizeServerKey(configuredServerURL())
-	names := map[string]string{}
+	names, preferred := map[string]string{}, map[string]string{}
 	for _, reg := range record.Projects {
 		regID := reg.EffectiveProjectID()
 		if isID && regID != id || !isID && reg.Project != name || len(def.Match.Servers) > 0 && !matchesServerFilter(def.Match.Servers, reg.ServerURL) {
 			continue
 		}
 		if configured != "" && hooks.NormalizeServerKey(reg.ServerURL) == configured {
-			return regID, reg.Project, nil
+			preferred[regID] = reg.Project
 		}
 		names[regID] = reg.Project
+	}
+	if len(preferred) > 0 {
+		names = preferred
 	}
 	if len(names) > 1 {
 		return "", "", errors.New(config.Text("hook.test_project_root_ambiguous", project))

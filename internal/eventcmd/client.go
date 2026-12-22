@@ -28,13 +28,29 @@ type eventScope struct {
 
 func (s *eventScope) project(ctx context.Context) (*client.Project, error) {
 	if s.projectID == "" {
-		info, err := s.client.ProjectByName(ctx, s.projectName)
+		id, err := s.lookupProjectID(ctx)
 		if err != nil {
 			return nil, err
 		}
-		s.projectID = info.ID
+		s.projectID = id
 	}
 	return s.client.Project(s.projectID), nil
+}
+
+func (s *eventScope) lookupProjectID(ctx context.Context) (string, error) {
+	info, err := s.client.ProjectByName(ctx, s.projectName)
+	if !api.IsCode(err, api.CodeForbidden) {
+		return info.ID, err
+	}
+	id := api.ProjectID(s.projectName)
+	known, knownErr := s.client.Project(id).Info(ctx)
+	switch {
+	case knownErr == nil && known.Name == s.projectName || api.IsCode(knownErr, api.CodeForbidden):
+		return id, nil
+	case knownErr == nil || api.IsCode(knownErr, api.CodeNotFound):
+		return "", err
+	}
+	return "", knownErr
 }
 
 func (s *eventScope) history(ctx context.Context, opts api.EventHistoryOptions) (api.EventHistoryPage, error) {
@@ -119,7 +135,11 @@ func openReadOnlyScope(serverFlag string, projects []string, allProjects bool) (
 	if cfg == nil || cfg.Project.Name == "" {
 		return eventScope{}, command.Coded("not_configured", errors.New(config.Text("remote.not_configured")))
 	}
-	return eventScope{client: c, projectID: cfg.Project.ID, projectName: cfg.Project.Name}, nil
+	scope := eventScope{client: c, projectName: cfg.Project.Name}
+	if config.PolicyOrigin(serverURL) == config.PolicyOrigin(config.ServerURL(cfg)) {
+		scope.projectID = cfg.Project.ID
+	}
+	return scope, nil
 }
 
 func isNonTransientTransportError(err error) bool {

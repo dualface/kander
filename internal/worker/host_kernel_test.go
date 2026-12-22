@@ -705,6 +705,10 @@ func TestHookProjectRootFollowsTheProjectID(t *testing.T) {
 	changed := slices.Clone(projects)
 	changed[0].ProjectID = "p-00000000000000cc"
 	testassert.NotEq(t, hookProjectsSignature(projects), hookProjectsSignature(changed))
+	changed[1].Project = "golf"
+	agent.servers[key] = hookServerEntry{projects: changed}
+	testassert.Eq(t, agent.resolveProjectRoot(key, "", "golf"), "")
+	testassert.Eq(t, agent.resolveProjectRoot(key, renamed, "golf"), "/w/old")
 }
 
 func TestWorkerStopsLateAgentFactsWithoutRepeatingUncertainEffect(t *testing.T) {

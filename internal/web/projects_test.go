@@ -600,8 +600,17 @@ func TestHookTestEventUsesTheRealProjectID(t *testing.T) {
 	m := newHookManager(ProjectInfo{ID: active, Name: "golf", ServerURL: url})
 	m.clientHome = func() (string, error) { return home, nil }
 	for project, want := range map[string]string{"golf": active, "chess": other, other: other, "demo": api.ProjectID("demo")} {
-		if ev := m.buildTestEvent(hooks.Definition{}, &hookTestEvent{Project: project}); ev.ProjectID != want {
-			t.Fatalf("%s: project ID %s, want %s", project, ev.ProjectID, want)
+		if ev, err := m.buildTestEvent(hooks.Definition{}, &hookTestEvent{Project: project}); err != nil || ev.ProjectID != want {
+			t.Fatalf("%s: project ID %s, want %s: %v", project, ev.ProjectID, want, err)
 		}
+	}
+	if _, err := remote.RegisterProject(home, url, "p-00000000000000cc", "chess", "/repo/new-chess", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if ev, err := m.buildTestEvent(hooks.Definition{}, &hookTestEvent{Project: "chess"}); err == nil {
+		t.Fatalf("two registrations named chess resolved to %s", ev.ProjectID)
+	}
+	if ev, err := m.buildTestEvent(hooks.Definition{}, &hookTestEvent{Project: other}); err != nil || ev.ProjectID != other {
+		t.Fatalf("the project ID was not used: %s %v", ev.ProjectID, err)
 	}
 }

@@ -1,11 +1,14 @@
 package remote_test
 
 import (
+	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/dualface/kander/v2/api"
@@ -23,6 +26,7 @@ type projectIDFixture struct {
 	url    string
 	home   string
 	client *client.Client
+	denied []string
 }
 
 func newProjectIDFixture(t *testing.T) *projectIDFixture {
@@ -30,7 +34,13 @@ func newProjectIDFixture(t *testing.T) *projectIDFixture {
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("USERPROFILE", t.TempDir())
-	srv, err := server.Open(server.Options{DataDir: t.TempDir(), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	f := &projectIDFixture{t: t}
+	srv, err := server.Open(server.Options{DataDir: t.TempDir(), Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Hooks: server.Hooks{Authorize: func(_ context.Context, r server.Request) error {
+		if slices.Contains(f.denied, r.Pattern) {
+			return errors.New("denied")
+		}
+		return nil
+	}}})
 	testassert.NoErr(t, err)
 	hs := httptest.NewServer(srv.Handler())
 	t.Cleanup(func() { hs.Close(); srv.Close() })
@@ -43,7 +53,8 @@ func newProjectIDFixture(t *testing.T) *projectIDFixture {
 	testassert.NoErr(t, testassert.ErrOf(config.Save(cfg)))
 	cl, err := client.New(hs.URL, "c-rename-client")
 	testassert.NoErr(t, err)
-	return &projectIDFixture{t: t, url: hs.URL, home: home, client: cl}
+	f.url, f.home, f.client = hs.URL, home, cl
+	return f
 }
 
 func (f *projectIDFixture) init(args ...string) (int, string) {
@@ -197,4 +208,23 @@ func TestMissingProjectIDIsOnlyReplacedByInit(t *testing.T) {
 	code, out := f.init()
 	testassert.Eq(t, code, 0, out)
 	testassert.Eq(t, f.config(repo).Project.ID, api.ProjectID("chess"))
+}
+
+func TestOpenOnlyNeedsTheRegistrationRoute(t *testing.T) {
+	f := newProjectIDFixture(t)
+	repo := f.bind("golf")
+	id := f.config(repo).Project.ID
+	f.denied = []string{"GET /api/v1/projects", "GET /api/v1/projects/{project}"}
+	for _, configured := range []string{id, ""} {
+		cfg := f.config(repo)
+		cfg.Project.ID = configured
+		session, err := remote.OpenWith(t.Context(), cfg, repo, remote.OpenOptions{SkipWorkerStart: true})
+		testassert.NoErr(t, err, "id %q", configured)
+		testassert.Eq(t, session.Info.ID, id)
+	}
+	f.rename(id, "golf", "tennis")
+	_, err := remote.OpenWith(t.Context(), f.config(repo), repo, remote.OpenOptions{SkipWorkerStart: true})
+	testassert.True(t, api.IsCode(err, api.CodeProjectMismatch), "err=%v", err)
+	f.denied = nil
+	testassert.Eq(t, len(f.names()), 1)
 }

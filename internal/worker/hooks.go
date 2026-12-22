@@ -185,12 +185,17 @@ func (h *hookAgent) resolveProjectRoot(serverKey, projectID, projectName string)
 	if !ok {
 		return ""
 	}
-	for _, reg := range projects {
-		if projectID != "" && reg.EffectiveProjectID() == projectID || projectID == "" && projectName != "" && reg.Project == projectName {
-			return reg.Root
+	if projectID != "" {
+		if i := slices.IndexFunc(projects, func(reg remote.ProjectRegistration) bool { return reg.EffectiveProjectID() == projectID }); i >= 0 {
+			return projects[i].Root
 		}
+		return ""
 	}
-	return ""
+	named := slices.DeleteFunc(projects, func(reg remote.ProjectRegistration) bool { return projectName == "" || reg.Project != projectName })
+	if len(named) != 1 {
+		return ""
+	}
+	return named[0].Root
 }
 
 func (h *hookAgent) resolveServerURL(serverKey string) string {

@@ -249,6 +249,9 @@ func openWith(ctx context.Context, cfg *config.Config, dir string, options OpenO
 		return nil, errors.New(config.Text("remote.local_requires_checkout"))
 	}
 	current, lookupErr := configuredProject(ctx, c, cfg)
+	if api.IsCode(lookupErr, api.CodeForbidden) && (!unsafeOrigin || options.LocalBinding) {
+		current, lookupErr = api.Project{ID: cfg.Project.ID}, nil
+	}
 	if lookupErr != nil && (!api.IsCode(lookupErr, api.CodeNotFound) || cfg.Project.ID != "" && !options.ReplaceMissingProject) {
 		return nil, lookupErr
 	}

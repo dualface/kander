@@ -2,6 +2,7 @@ package menu
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"os"
 	"os/exec"
@@ -213,7 +214,7 @@ func registerBoundCheckout(home string, cfg *config.Config) bool {
 	if !ok {
 		return true
 	}
-	registered, added, err := remote.RegisterProjectIfMissing(home, config.ServerURL(cfg), boundProjectID(home, cfg), cfg.Project.Name, root, time.Now())
+	registered, added, err := remote.RegisterProjectIfMissing(home, config.ServerURL(cfg), boundProjectID(home, root, cfg), cfg.Project.Name, root, time.Now())
 	switch {
 	case err != nil:
 		warning(config.Text("host.registration_failed", err.Error()))
@@ -228,7 +229,7 @@ func registerBoundCheckout(home string, cfg *config.Config) bool {
 	return true
 }
 
-func boundProjectID(home string, cfg *config.Config) string {
+func boundProjectID(home, root string, cfg *config.Config) string {
 	if cfg.Project.ID != "" {
 		return cfg.Project.ID
 	}
@@ -237,10 +238,14 @@ func boundProjectID(home string, cfg *config.Config) string {
 		return info.ID
 	}
 	if record, err := remote.ReadHostRecord(home); err == nil {
-		for _, reg := range record.Projects {
-			if reg.ServerURL == url && reg.Project == cfg.Project.Name {
-				return reg.EffectiveProjectID()
-			}
+		named := slices.DeleteFunc(record.Projects, func(reg remote.ProjectRegistration) bool {
+			return reg.ServerURL != url || reg.Project != cfg.Project.Name
+		})
+		if i := slices.IndexFunc(named, func(reg remote.ProjectRegistration) bool { return reg.Root == root }); i >= 0 {
+			return named[i].EffectiveProjectID()
+		}
+		if len(named) == 1 {
+			return named[0].EffectiveProjectID()
 		}
 	}
 	return config.EffectiveProjectID(cfg)
@@ -292,7 +297,12 @@ func reportHostConflicts(home string, record remote.HostRecord) bool {
 		cancel()
 		if err != nil {
 			hint(config.Text("host.hosts_unavailable", url, err.Error()))
-			hint(config.Text("host.registrations_skipped", url))
+			var refused *api.Error
+			if errors.As(err, &refused) && refused.Code != api.CodeProtocolIncompatible {
+				healthy = reportRegistrations(c, home, record) && healthy
+			} else {
+				hint(config.Text("host.registrations_skipped", url))
+			}
 			continue
 		}
 		healthy = reportRegistrations(c, home, record) && healthy
