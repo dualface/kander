@@ -124,6 +124,7 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
     attentionItems,
     boardCounts,
     openMenuRequest,
+    requestFocusCard,
     requestOpenMenu,
     resetForProject,
   } = boardView;
@@ -312,24 +313,38 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
       if (!board.data) {
         return;
       }
+      const activeCardEl =
+        document.activeElement instanceof HTMLElement ? document.activeElement.closest<HTMLElement>(".board .card-tile") : null;
+      const focusedCardId = activeCardEl?.dataset.taskId ?? null;
+      const currentId = visibleSelectedCardId ?? focusedCardId ?? taskId;
       if (layoutTier === "narrow") {
         if (direction === "left" || direction === "right") {
           const nextCol = stepNarrowColumn(displayedCols, activeNarrowColumn, direction);
           setNarrowColumnChoice(nextCol);
           const nextCards = groupedCards.get(nextCol) ?? [];
-          setSelectedCardId(nextCards.length > 0 ? nextCards[0].task_id : null);
+          const nextId = nextCards.length > 0 ? nextCards[0].task_id : null;
+          setSelectedCardId(nextId);
+          if (activeCardEl !== null && nextId !== null) {
+            requestFocusCard(nextId);
+          }
           return;
         }
         const colCards = groupedCards.get(activeNarrowColumn) ?? [];
-        const nextId = moveColumnCardSelection(colCards, visibleSelectedCardId ?? taskId, direction);
+        const nextId = moveColumnCardSelection(colCards, currentId, direction);
         if (nextId !== null) {
           setSelectedCardId(nextId);
+          if (activeCardEl !== null) {
+            requestFocusCard(nextId);
+          }
         }
         return;
       }
-      const nextId = moveBoardSelection(board.data, visibleSelectedCardId ?? taskId, direction);
+      const nextId = moveBoardSelection(board.data, currentId, direction);
       if (nextId !== null) {
         setSelectedCardId(nextId);
+        if (activeCardEl !== null) {
+          requestFocusCard(nextId);
+        }
       }
     },
     onOpenSelected: (focusedTaskId) => {

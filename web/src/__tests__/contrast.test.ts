@@ -128,6 +128,7 @@ describe("token contrast ratios", () => {
       const bgElevatedOnPage = color("--bg-elevated", bgPage);
       const bgFloatingOnPage = color("--bg-floating", bgPage);
       const accentSoftOnSurface = color("--accent-soft", bgSurface);
+      const accentSoftOnElevated = color("--accent-soft", bgElevatedOnPage);
       const accentSoftOnSidebar = color("--accent-soft", bgSidebar);
       const accentSoftOnPage = color("--accent-soft", bgPage);
       const attentionSoftOnSurface = color("--status-attention-soft", bgSurface);
@@ -158,6 +159,7 @@ describe("token contrast ratios", () => {
         ["--text-primary on --fill-field/page", textPrimary, fillFieldOnPage],
         ["--text-primary on --fill-field/surface", textPrimary, fillFieldOnSurface],
         ["--text-primary on --accent-soft/surface", textPrimary, accentSoftOnSurface],
+        ["--text-primary on --accent-soft/elevated", textPrimary, accentSoftOnElevated],
         ["--text-primary on --accent-soft/sidebar", textPrimary, accentSoftOnSidebar],
         ["--text-primary on --accent-soft/page", textPrimary, accentSoftOnPage],
         ["--text-primary on --status-attention-soft/surface", textPrimary, attentionSoftOnSurface],
@@ -180,6 +182,7 @@ describe("token contrast ratios", () => {
         ["--status-failed on --bg-content", failed, bgContent],
         ["--status-failed on --bg-page", failed, bgPage],
         ["--status-failed on --bg-sidebar", failed, bgSidebar],
+        ["--status-failed on --fill-secondary", failed, fillSecondary],
         ["--status-failed on --status-failed-soft/surface", failed, failedSoftOnSurface],
         ["--status-failed on --status-failed-soft/page", failed, failedSoftOnPage],
         ["--accent on --bg-surface", accent, bgSurface],
@@ -203,6 +206,7 @@ describe("token contrast ratios", () => {
         ["--icon-default on --fill-secondary", iconDefault, fillSecondary],
         ["--icon-default on --bg-floating/page", iconDefault, bgFloatingOnPage],
         ["--accent icon on --bg-page", accent, bgPage],
+        ["--accent icon on --fill-secondary", accent, fillSecondary],
         ["--accent icon on --bg-sidebar", accent, bgSidebar],
         ["--accent icon on --accent-soft/surface", accent, accentSoftOnSurface],
         ["--accent icon on --accent-soft/sidebar", accent, accentSoftOnSidebar],

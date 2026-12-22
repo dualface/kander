@@ -87,6 +87,11 @@
 
 .ui-btn-text:hover:not(:disabled) {
   background: var(--fill-secondary);
+  color: var(--text-primary);
+}
+
+.ui-btn-text:hover:not(:disabled) .ui-btn-icon {
+  color: var(--accent);
 }
 
 .ui-btn-label {

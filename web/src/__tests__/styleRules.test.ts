@@ -74,14 +74,86 @@ function extractCssClasses(css: string): string[] {
   return [...classes].sort();
 }
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function collectTokensFromChunk(chunk: string, tokens: Set<string>): void {
+  const withoutInterpExpr = chunk.replace(/\$\{([^}]*)\}/g, (_all, inner: string) => ` ${inner} `);
+  for (const match of withoutInterpExpr.matchAll(/["']([^"'\n]*)["']|`([^`\n]*)`/g)) {
+    const raw = match[1] ?? match[2] ?? "";
+    for (const part of raw.split(/[\s.,:>~+[\]()$?{}"'`]+/)) {
+      if (/^[a-zA-Z_-][a-zA-Z0-9_-]*$/.test(part)) {
+        tokens.add(part);
+      }
+    }
+  }
 }
 
-function isClassUsedLiterally(className: string): boolean {
-  const re = new RegExp(`["'\`\\s]${escapeRegExp(className)}(?=["'\`\\s])`);
-  return re.test(productionText);
+function extractClassCandidates(source: string): Set<string> {
+  const tokens = new Set<string>();
+  const attrRe = /\b(?:className|inputClassName)\s*=\s*(?:"([^"]*)"|'([^']*)'|\{)/g;
+  for (const match of source.matchAll(attrRe)) {
+    if (match[1] !== undefined || match[2] !== undefined) {
+      const value = match[1] ?? match[2] ?? "";
+      for (const part of value.split(/\s+/)) {
+        if (/^[a-zA-Z_-][a-zA-Z0-9_-]*$/.test(part)) {
+          tokens.add(part);
+        }
+      }
+      continue;
+    }
+    let depth = 1;
+    let cursor = (match.index ?? 0) + match[0].length;
+    const start = cursor;
+    while (cursor < source.length && depth > 0) {
+      if (source[cursor] === "{") {
+        depth += 1;
+      } else if (source[cursor] === "}") {
+        depth -= 1;
+      }
+      cursor += 1;
+    }
+    collectTokensFromChunk(source.slice(start, cursor - 1), tokens);
+  }
+
+  const lines = source.split("\n");
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (/\b(?:className|classList|querySelector|closest|[a-zA-Z]*[Cc]lass(?:es)?)\b/.test(line)) {
+      collectTokensFromChunk(lines.slice(i, Math.min(lines.length, i + 14)).join("\n"), tokens);
+    }
+  }
+  return tokens;
 }
+
+function parseMediaRuleDecls(css: string, mediaQuery: string): Map<string, string[]> {
+  const result = new Map<string, string[]>();
+  const escaped = mediaQuery.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const mediaRe = new RegExp(`@media\\s*${escaped}\\s*\\{`, "g");
+  for (const match of css.matchAll(mediaRe)) {
+    let depth = 1;
+    let cursor = (match.index ?? 0) + match[0].length;
+    const start = cursor;
+    while (cursor < css.length && depth > 0) {
+      if (css[cursor] === "{") {
+        depth += 1;
+      } else if (css[cursor] === "}") {
+        depth -= 1;
+      }
+      cursor += 1;
+    }
+    const body = css.slice(start, cursor - 1);
+    for (const rule of body.matchAll(/([^{}]+)\{([^{}]+)\}/g)) {
+      const selectors = rule[1].split(",").map((s) => s.trim());
+      const decl = rule[2];
+      for (const sel of selectors) {
+        const list = result.get(sel) ?? [];
+        list.push(decl);
+        result.set(sel, list);
+      }
+    }
+  }
+  return result;
+}
+
+const usedClassTokens = extractClassCandidates(productionText);
 
 describe("style rules", () => {
   it("removes legacy m2.css and m3.css stylesheets and imports", () => {
@@ -104,7 +176,7 @@ describe("style rules", () => {
         expect(text, `${name} hex color`).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
         expect(text, `${name} rgb/rgba/hsl/hsla`).not.toMatch(/\b(?:rgba?|hsla?)\s*\(/i);
       }
-      for (const match of text.matchAll(/font-size\s*:\s*([^;]+);/g)) {
+      for (const match of text.matchAll(/font-size\s*:\s*([^;}\n]+)/g)) {
         const value = match[1].trim();
         expect(value, `${name}: font-size: ${value}`).toMatch(allowedTokenRe);
       }
@@ -125,7 +197,7 @@ describe("style rules", () => {
     for (const [file, css] of Object.entries(styles)) {
       for (const className of extractCssClasses(css)) {
         declaredAll.add(className);
-        if (!dynamicSet.has(className) && !isClassUsedLiterally(className)) {
+        if (!dynamicSet.has(className) && !usedClassTokens.has(className)) {
           unused.push(`${file}: .${className}`);
         }
       }
@@ -147,15 +219,33 @@ describe("style rules", () => {
     }
   });
 
-  it("enlarges small icon buttons and chips to touch target size under 780px", () => {
-    const uiCss = styles["ui.css"] ?? "";
-    const dialogCss = styles["dialog.css"] ?? "";
-    const narrowBlocks = [...uiCss.matchAll(/@media\s*\(max-width:\s*779px\)\s*\{([\s\S]*?)\n\}/g), ...dialogCss.matchAll(/@media\s*\(max-width:\s*779px\)\s*\{([\s\S]*?)\n\}/g)]
-      .map((m) => m[1])
-      .join("\n");
+  it("enlarges small icon buttons and chips to 44px touch target size under 780px", () => {
+    const tokensCss = styles["tokens.css"] ?? "";
+    expect(tokensCss).toMatch(/--size-control:\s*44px;/);
 
-    for (const selector of [".ui-chip-remove", ".ui-search-clear", ".ui-toast-dismiss", ".ui-toast-action", ".ui-icon-btn-sm", ".ui-btn-sm", ".ui-chip", ".ui-segment", ".ui-disclosure-trigger"]) {
-      expect(narrowBlocks, `${selector} under max-width: 779px`).toContain(selector);
+    const uiRules = parseMediaRuleDecls(styles["ui.css"] ?? "", "(max-width: 779px)");
+    const dialogRules = parseMediaRuleDecls(styles["dialog.css"] ?? "", "(max-width: 779px)");
+    const combinedDecls = (selector: string): string =>
+      [...(uiRules.get(selector) ?? []), ...(dialogRules.get(selector) ?? [])].join("\n");
+
+    for (const selector of [".ui-chip-remove", ".ui-search-clear", ".ui-toast-dismiss", ".ui-icon-btn-sm"]) {
+      const decls = combinedDecls(selector);
+      expect(decls, `${selector} width`).toMatch(/width\s*:\s*var\(--size-control\)/);
+      expect(decls, `${selector} height`).toMatch(/height\s*:\s*var\(--size-control\)/);
+    }
+
+    for (const selector of [
+      ".ui-toast-action",
+      ".ui-btn-sm",
+      ".ui-chip",
+      ".ui-segment",
+      ".ui-disclosure-trigger",
+      ".ui-search",
+      ".ui-search-input",
+      ".ui-select-custom-input",
+    ]) {
+      const decls = combinedDecls(selector);
+      expect(decls, `${selector} min-height`).toMatch(/min-height\s*:\s*var\(--size-control\)/);
     }
   });
 });

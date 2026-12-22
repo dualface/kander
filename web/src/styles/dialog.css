@@ -375,6 +375,11 @@
   font-weight: 600;
 }
 
+.ui-alert-btn-confirm:hover:not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--text-primary);
+}
+
 .ui-alert-btn-danger {
   color: var(--status-failed);
 }

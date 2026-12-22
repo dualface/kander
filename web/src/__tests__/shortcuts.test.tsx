@@ -196,7 +196,7 @@ describe("keyboard shortcuts and help modal", () => {
     expect(within(chips).getByRole("button", { name: /Working/ })).toHaveAttribute("aria-pressed", "true");
   });
 
-  it("opens a Tab-focused card on Enter and ignores ArrowRight already handled by detail tabs", async () => {
+  it("opens a Tab-focused card on Enter, syncs focus on ArrowDown after detail close, and ignores ArrowRight handled by detail tabs (PMQA-001)", async () => {
     setViewportWidth(1440);
     await renderApp(shortcutServer());
 
@@ -212,5 +212,16 @@ describe("keyboard shortcuts and help modal", () => {
     overviewTab.focus();
     fireEvent.keyDown(overviewTab, { key: "ArrowRight" });
     expect(document.querySelector(`[data-task-id="${BETA.task_id}"][data-selected="true"]`)).not.toBeNull();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("complementary", { name: "Task details" })).not.toBeInTheDocument());
+    await waitFor(() => expect(document.querySelector(`.board [data-task-id="${BETA.task_id}"]`)).toHaveFocus());
+
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+    await waitFor(() => expect(document.querySelector(`.board [data-task-id="${GAMMA.task_id}"]`)).toHaveFocus());
+
+    fireEvent.keyDown(document.activeElement!, { key: "Enter" });
+    const panel2 = await screen.findByRole("complementary", { name: "Task details" });
+    expect(await within(panel2).findByRole("heading", { level: 2, name: GAMMA.title })).toBeInTheDocument();
   });
 });

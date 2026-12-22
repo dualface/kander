@@ -182,6 +182,12 @@ export function useBoardViewState({
     }
   }, [pendingFocusTaskId, view, taskId, pendingSearchFocus, boardData, displayedCols, selectedCardId, activeNarrowColumn]);
 
+  const requestFocusCard = useCallback((targetId: string) => {
+    if (!focusBoardCard(targetId)) {
+      setPendingFocusTaskId(targetId);
+    }
+  }, []);
+
   const requestOpenMenu = useCallback((targetId: string) => {
     menuRequestSeqRef.current += 1;
     setOpenMenuRequest({ taskId: targetId, tick: menuRequestSeqRef.current });
@@ -205,6 +211,7 @@ export function useBoardViewState({
     attentionItems,
     boardCounts,
     openMenuRequest,
+    requestFocusCard,
     requestOpenMenu,
     resetForProject,
   };
