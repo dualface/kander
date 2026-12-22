@@ -392,9 +392,9 @@ func TestDisposeListsEveryProblemOfOneItem(t *testing.T) {
 		`[{"finding_id":"PMQA-01","status":"fixed"},7]`:                                                                                                {"basis is required", "requires fix_commit", "requires verification", "item 1 (): -: must be a JSON object"},
 		`[{"finding_id":"PMQA-09","status":"rejected","basis":"checked"},{"finding_id":"PMQA-09","status":"fixed","basis":"checked"}]`:                 {"nothing was written; 5 problem", "item 0: run", "item 1: run", "PMQA-09 is given more than once", "item 1 (PMQA-09): Invalid review evidence: fixed requires fix_commit", "item 1 (PMQA-09): Invalid review evidence: fixed requires verification"},
 		`[{"finding_id":"PMQA-09","status":"waived","basis":"accepted","waiver":{"policy":"accepted-risk","decision":"retain risk"}}]`:                 {"nothing was written; 2 problem", "has no finding PMQA-09", "waiver only for applicable security role decisions"},
-		`[{"finding_id":"PMQA-01","status":"done","basis":"checked","fix_commit":"abc","waiver":{"policy":"accepted-risk","decision":"retain risk"}}]`: {"nothing was written; 3 problem", "disposition status", "requires fix_commit", "waiver only for applicable security role decisions"},
+		`[{"finding_id":"PMQA-01","status":"done","basis":"checked","fix_commit":"abc","waiver":{"policy":"accepted-risk","decision":"retain risk"}}]`: {"nothing was written; 3 problem", "disposition status", "fix evidence without fixed status", "waiver only for applicable security role decisions"},
 		`[{"status":"deferred","basis":"checked"}]`:                                                                                                    {"nothing was written; 1 problem", "has no finding"},
-		`[{"finding_id":"PMQA-01","status":"done","basis":"checked","ground":"other","mechanical":"other"}]`:                                           {"nothing was written; 3 problem", "disposition status", "ground", "mechanical category"},
+		`[{"finding_id":"PMQA-01","status":"done","basis":"checked","ground":"other","mechanical":"other"}]`:                                           {"nothing was written; 6 problem", "disposition status", "requires fix_commit", "requires verification", "ground", "mechanical category"},
 		`[{"finding_id":"PMQA-01","status":"rejected","basis":"checked"},{"finding_id":"PMQA-01","status":"fixed","basis":"checked"}]`:                 {"PMQA-01 is given more than once", "requires fix_commit", "requires verification"},
 		`[{"finding_id":"PMQA-02","status":"waived","basis":"x","waiver":{"policy":1,"decision":false,"extra":""}}]`:                                   {"waiver.policy: must be a string", "waiver.decision: must be a string", "waiver.extra: unknown field"},
 	} {
@@ -506,6 +506,13 @@ func TestRecordsOfTheJSONCommandsAreNotReportedAsMissing(t *testing.T) {
 	testassert.Eq(t, flow.run(t, earlier)["written"].([]any)[0], any("PMQA-01"))
 	testassert.Eq(t, last().PreviousRecordID, tail)
 	testassert.Eq(t, flow.run(t, changed)["written"].([]any)[0], any("PMQA-01"))
+	before = flow.revision(t)
+	code, _, stderr := runEmitted(t, "kander review dispose "+flow.repo+" "+security+" --file "+write("waive.json", []map[string]any{{"finding_id": "SEC-01", "status": "waive", "basis": "accepted", "waiver": map[string]string{"policy": "accepted-risk", "decision": "retain risk"}}}))
+	testassert.Eq(t, code, 2, stderr)
+	testassert.Contains(t, stderr, "nothing was written; 2 problem")
+	testassert.Contains(t, stderr, "disposition status")
+	testassert.Contains(t, stderr, "non-blocking status")
+	testassert.Eq(t, flow.revision(t), before)
 	flow.run(t, "kander review dispose "+flow.repo+" "+security+" --file "+write("security.json", []map[string]string{{"finding_id": "SEC-01", "status": "deferred", "basis": "note"}}))
 	testassert.Eq(t, flow.run(t, changed)["skipped"].([]any)[0], any("PMQA-01"))
 	flow.next(t, "review-finish")

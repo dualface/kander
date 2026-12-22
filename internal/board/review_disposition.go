@@ -1,6 +1,7 @@
 package board
 
 import (
+	"cmp"
 	"fmt"
 	"reflect"
 	"slices"
@@ -318,28 +319,14 @@ func judgmentProblems(d ReviewDisposition, gate, security bool, allows judgmentC
 	if strings.TrimSpace(d.Basis) == "" {
 		report("disposition basis is required")
 	}
-	checkGround := func() {
-		if d.Ground != "" && d.Ground != DispositionGroundFactual && d.Ground != DispositionGroundScope {
-			report(t("board.disposition_ground_value"))
-		}
-	}
-	checkMechanical := func() {
-		if d.Mechanical != "" && !mechanicalCategory(d.Mechanical) {
-			report("mechanical category")
-		}
-	}
 	status := kernelDispositionStatus(d.Status)
 	if status == reviewdisposition.StatusOther {
 		report("disposition status")
-		if d.FixCommit != "" && !validCommit(d.FixCommit) {
-			report("fixed requires fix_commit as a 40 or 64 character lowercase hex commit")
+		if d.Status = impliedStatus(d); d.Status == "" {
+			return problems
 		}
-		checkGround()
-		checkMechanical()
-		if d.Waiver != nil && (!security || strings.TrimSpace(d.Waiver.Decision) == "") {
-			report("waiver only for applicable security role decisions")
-		}
-		return problems
+		d.Basis = cmp.Or(strings.TrimSpace(d.Basis), "-")
+		return append(problems, judgmentProblems(d, gate, security, allows)...)
 	}
 	if !gate && !withdrawn && !allows(status, false, true) {
 		report("non-blocking status")
@@ -363,11 +350,15 @@ func judgmentProblems(d ReviewDisposition, gate, security bool, allows judgmentC
 	if d.Ground != "" && d.Status != "rejected" {
 		report(t("board.disposition_ground_status"))
 	}
-	checkGround()
+	if d.Ground != "" && d.Ground != DispositionGroundFactual && d.Ground != DispositionGroundScope {
+		report(t("board.disposition_ground_value"))
+	}
 	if d.Status != "fixed" && (d.FixCommit != "" || d.Mechanical != "") {
 		report("fix evidence without fixed status")
 	}
-	checkMechanical()
+	if d.Mechanical != "" && !mechanicalCategory(d.Mechanical) {
+		report("mechanical category")
+	}
 	if d.Status == "waived" {
 		if !allows(status, true, security) || d.Waiver == nil || strings.TrimSpace(d.Waiver.Decision) == "" {
 			report("waiver only for applicable security role decisions")
@@ -386,6 +377,18 @@ func judgmentProblems(d ReviewDisposition, gate, security bool, allows judgmentC
 		report("waiver without waived status")
 	}
 	return problems
+}
+
+func impliedStatus(d ReviewDisposition) string {
+	switch {
+	case d.Waiver != nil:
+		return "waived"
+	case d.FixCommit != "" || d.Mechanical != "":
+		return "fixed"
+	case d.Ground != "":
+		return "rejected"
+	}
+	return ""
 }
 
 func (d ReviewDisposition) RejectRetiredFields() error {
