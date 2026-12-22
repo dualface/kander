@@ -5,7 +5,7 @@ import webCn from "../../../internal/i18n/locales/web/zh-CN.json";
 import webEn from "../../../internal/i18n/locales/web/en.json";
 import webJa from "../../../internal/i18n/locales/web/ja.json";
 import type { BoardResponse, Card, Meta, TaskDetail } from "../types";
-import type { OptionField, OptionScope, OptionsCatalog } from "../typesM2";
+import type { OptionField, OptionScope, OptionsCatalog } from "../typesSettings";
 
 export const PROJECT = "kander";
 export const CSRF = "csrf-token-1";

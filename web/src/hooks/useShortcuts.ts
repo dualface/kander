@@ -6,7 +6,7 @@ export interface ShortcutHandlers {
   hasOpenModal: boolean;
   onBoard: boolean;
   onNavigate: (direction: NavDirection) => void;
-  onOpenSelected: () => void;
+  onOpenSelected: (focusedTaskId?: string) => void;
   onFocusSearch: () => void;
   onOpenActions: () => void;
   onOpenIssues: () => void;
@@ -40,7 +40,7 @@ export function useShortcuts(handlers: ShortcutHandlers): void {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.isComposing || event.keyCode === 229) {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) {
         return;
       }
       if (event.ctrlKey || event.metaKey || event.altKey) {
@@ -98,7 +98,11 @@ export function useShortcuts(handlers: ShortcutHandlers): void {
         case "Enter":
           if (current.onBoard) {
             const target = event.target instanceof HTMLElement ? event.target : null;
-            if (!target || target.classList.contains("card-tile") || target.closest("button, a") === null) {
+            const cardTile = target?.closest<HTMLElement>(".card-tile") ?? null;
+            if (cardTile?.dataset.taskId) {
+              event.preventDefault();
+              current.onOpenSelected(cardTile.dataset.taskId);
+            } else if (!target || target.closest("button, a") === null) {
               event.preventDefault();
               current.onOpenSelected();
             }

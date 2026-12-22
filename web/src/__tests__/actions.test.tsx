@@ -798,6 +798,68 @@ describe("move actions", () => {
     await waitFor(() => expect(server.callsTo("GET", TASK_URL).length).toBeGreaterThan(detail));
     await waitFor(() => expect(within(screen.getByRole("region", { name: /^To do/ })).getByText(ALPHA.title)).toBeInTheDocument());
   });
+
+  it("explains submitter re-confirmation before returning a request card to backlog and omits Undo (L-1222-39)", async () => {
+    const server = defaultServer();
+    server.on("POST", `${TASK_URL}/move`, { body: { task_id: ALPHA.task_id, state: "backlog", revision: 6 } });
+    const panel = await open(server, ["backlog"], { state: "todo", request: true });
+
+    await openMenuAction(panel, "Return to Backlog");
+    const confirmBox = await screen.findByRole("alertdialog", { name: "Return request card to Backlog?" });
+    expect(confirmBox).toHaveTextContent("submitter must confirm this request card again before it can return to To do");
+    await userEvent.click(within(confirmBox).getByRole("button", { name: "Cancel" }));
+    expect(server.callsTo("POST", `${TASK_URL}/move`)).toHaveLength(0);
+
+    await openMenuAction(panel, "Return to Backlog");
+    const confirmBox2 = await screen.findByRole("alertdialog", { name: "Return request card to Backlog?" });
+    await userEvent.click(within(confirmBox2).getByRole("button", { name: "Return" }));
+
+    await waitFor(() => expect(server.callsTo("POST", `${TASK_URL}/move`)).toHaveLength(1));
+    expect(server.callsTo("POST", `${TASK_URL}/move`)[0].body).toEqual({
+      action: "backlog",
+      expected_revision: ALPHA.revision,
+    });
+    const toastText = await screen.findByText("Returned to Backlog.");
+    const toast = toastText.closest(".ui-toast") as HTMLElement;
+    expect(toast).not.toBeNull();
+    expect(within(toast).queryByRole("button", { name: "Undo" })).not.toBeInTheDocument();
+  });
+
+  it("explains both auto-start stop and submitter re-confirmation for an active request card and omits Undo (L-1222-39)", async () => {
+    const server = defaultServer();
+    server.on("POST", `${TASK_URL}/move`, { body: { task_id: ALPHA.task_id, state: "backlog", revision: 6 } });
+    const panel = await open(server, ["backlog"], {
+      state: "todo",
+      request: true,
+      flow: { role: "standalone", status: "active", host: "lab-host", action: "kander start status alpha" },
+    });
+
+    await openMenuAction(panel, "Return to Backlog");
+    const confirmBox = await screen.findByRole("alertdialog", { name: "Return to Backlog?" });
+    expect(confirmBox).toHaveTextContent("lab-host");
+    expect(confirmBox).toHaveTextContent("submitter must also confirm this request card again");
+    await userEvent.click(within(confirmBox).getByRole("button", { name: "Return" }));
+
+    await waitFor(() => expect(server.callsTo("POST", `${TASK_URL}/move`)).toHaveLength(1));
+    const toastText = await screen.findByText("Returned to Backlog.");
+    const toast = toastText.closest(".ui-toast") as HTMLElement;
+    expect(toast).not.toBeNull();
+    expect(within(toast).queryByRole("button", { name: "Undo" })).not.toBeInTheDocument();
+  });
+
+  it("keeps direct backlog return with Undo for ordinary non-request cards (L-1222-39)", async () => {
+    const server = defaultServer();
+    server.on("POST", `${TASK_URL}/move`, { body: { task_id: ALPHA.task_id, state: "backlog", revision: 6 } });
+    const panel = await open(server, ["backlog"], { state: "todo", request: false });
+
+    await openMenuAction(panel, "Return to Backlog");
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    await waitFor(() => expect(server.callsTo("POST", `${TASK_URL}/move`)).toHaveLength(1));
+    const toastText = await screen.findByText("Returned to Backlog.");
+    const toast = toastText.closest(".ui-toast") as HTMLElement;
+    expect(toast).not.toBeNull();
+    expect(within(toast).getByRole("button", { name: "Undo" })).toBeInTheDocument();
+  });
 });
 
 describe("dialog accessibility", () => {

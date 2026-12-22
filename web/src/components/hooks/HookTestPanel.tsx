@@ -1,7 +1,7 @@
 import { useId, useState } from "react";
 import { errorMessage, type ApiClient } from "../../api";
 import { useI18n } from "../../i18n";
-import type { HookScope, HookTestResponse } from "../../typesM2";
+import type { HookScope, HookTestResponse } from "../../typesSettings";
 import { Banner, Button, GroupedList, Icon, ListRow } from "../../ui";
 import { parseJsonObject } from "../settings/JsonDefinition";
 

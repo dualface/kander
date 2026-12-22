@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useState } from "react";
 import { errorMessage, isAbort, type ApiClient } from "../../api";
 import { useI18n } from "../../i18n";
-import type { FlowChart, FlowLoop, FlowScale, FlowStep } from "../../typesM2";
+import type { FlowChart, FlowLoop, FlowScale, FlowStep } from "../../typesSettings";
 import { Banner, SegmentedControl } from "../../ui";
 import { formatRoleName, formatTierName, type Translate } from "./fieldLabels";
 

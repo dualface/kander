@@ -1,5 +1,5 @@
 import { useEffect, useSyncExternalStore } from "react";
-import type { AppView, SettingsSection } from "../typesM2";
+import type { AppView, SettingsSection } from "../typesSettings";
 
 const TASK_PREFIX = "#/task/";
 const ISSUES_PREFIX = "#/issues";

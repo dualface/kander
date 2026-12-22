@@ -72,7 +72,7 @@
   border-radius: var(--radius-badge);
   background: var(--fill-secondary);
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: var(--font-size-12);
   line-height: 1.35;
   font-weight: 600;
   white-space: nowrap;
@@ -104,7 +104,7 @@
 }
 
 .detail-title {
-  font-size: 24px;
+  font-size: var(--font-size-24);
   line-height: 1.25;
   font-weight: 700;
   letter-spacing: -0.4px;
@@ -121,7 +121,7 @@
 
 .detail-id-text {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--font-size-12);
   line-height: 1.35;
   color: var(--text-secondary);
   overflow-wrap: anywhere;
@@ -139,7 +139,7 @@
 
 .detail-error-text {
   color: var(--status-failed);
-  font-size: 15px;
+  font-size: var(--font-size-15);
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
@@ -184,6 +184,10 @@
 
 .detail-status-icon-attention {
   background: var(--status-attention-soft);
+  color: var(--text-primary);
+}
+
+.detail-status-icon-attention .icon {
   color: var(--status-attention);
 }
 
@@ -195,7 +199,7 @@
 }
 
 .detail-status-headline {
-  font-size: 15px;
+  font-size: var(--font-size-15);
   line-height: 1.35;
   font-weight: 600;
   color: var(--text-primary);
@@ -203,7 +207,7 @@
 }
 
 .detail-status-sub {
-  font-size: 13px;
+  font-size: var(--font-size-13);
   line-height: 1.4;
   color: var(--text-secondary);
   overflow-wrap: anywhere;
@@ -211,7 +215,7 @@
 
 .detail-start-problem {
   margin-top: var(--space-4);
-  font-size: 13px;
+  font-size: var(--font-size-13);
   line-height: 1.45;
   color: var(--text-primary);
   overflow-wrap: anywhere;
@@ -229,7 +233,7 @@
 }
 
 .detail-prereqs-label {
-  font-size: 12px;
+  font-size: var(--font-size-12);
   line-height: 1.35;
   font-weight: 600;
   color: var(--text-secondary);
@@ -251,7 +255,7 @@
   background: var(--bg-surface);
   color: var(--text-primary);
   text-decoration: none;
-  font-size: 13px;
+  font-size: var(--font-size-13);
   line-height: 1.35;
   transition: background-color 150ms ease;
 }
@@ -313,7 +317,7 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-8);
-  font-size: 13px;
+  font-size: var(--font-size-13);
   line-height: 1.35;
   color: var(--text-secondary);
 }
@@ -339,7 +343,7 @@
 }
 
 .detail-section-title {
-  font-size: 17px;
+  font-size: var(--font-size-17);
   line-height: 1.3;
   font-weight: 600;
   letter-spacing: -0.2px;
@@ -379,7 +383,7 @@
 
 .detail-mono-value {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--font-size-12);
   line-height: 1.35;
   color: var(--text-secondary);
 }
@@ -406,9 +410,9 @@
   border: 0;
   padding: 0;
   background: transparent;
-  color: var(--accent);
+  color: var(--text-primary);
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--font-size-12);
   line-height: 1.35;
   text-decoration: underline;
   cursor: pointer;
@@ -421,7 +425,7 @@
   border-radius: var(--radius-tile);
   background: var(--bg-code);
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--font-size-12);
   line-height: 1.6;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -430,7 +434,7 @@
 .prose {
   min-width: 0;
   color: var(--text-prose);
-  font-size: 15px;
+  font-size: var(--font-size-15);
   line-height: 1.55;
   overflow-wrap: anywhere;
 }
@@ -446,12 +450,12 @@
 
 .prose h2,
 .prose h3 {
-  font-size: 17px;
+  font-size: var(--font-size-17);
   font-weight: 600;
 }
 
 .prose h4 {
-  font-size: 15px;
+  font-size: var(--font-size-15);
   font-weight: 600;
 }
 
@@ -493,7 +497,7 @@
   border-radius: var(--radius-badge);
   background: var(--bg-code);
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--font-size-12);
   line-height: 1.6;
 }
 
@@ -539,7 +543,7 @@
   border-radius: var(--radius-tile);
   background: var(--bg-code);
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--font-size-12);
   line-height: 1.6;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -572,12 +576,12 @@
 
 .decision-id {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--font-size-12);
   color: var(--text-secondary);
 }
 
 .decision-head time {
-  font-size: 12px;
+  font-size: var(--font-size-12);
   color: var(--text-secondary);
 }
 
@@ -596,7 +600,7 @@
 }
 
 .timeline-title {
-  font-size: 15px;
+  font-size: var(--font-size-15);
   line-height: 1.35;
   font-weight: 500;
   color: var(--text-primary);
@@ -613,7 +617,7 @@
 .timeline-actor,
 .timeline-row-meta time {
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: var(--font-size-12);
   line-height: 1.35;
 }
 
@@ -652,5 +656,12 @@
 
   .detail-prereq-link {
     min-height: var(--size-control);
+  }
+
+  .detail-handoff-member-link {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--size-control);
+    padding: 0 var(--space-6);
   }
 }

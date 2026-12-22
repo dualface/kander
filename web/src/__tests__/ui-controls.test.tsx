@@ -244,7 +244,16 @@ describe("Banner, EmptyState, Spinner, and ProgressBar", () => {
 
 describe("ui.css and dialog.css design constraints", () => {
   it("uses only allowed font sizes and includes reduced-motion rules", () => {
-    const allowed = new Set(["11px", "12px", "13px", "15px", "17px", "24px", "28px", "34px"]);
+    const allowed = new Set([
+      "var(--font-size-11)",
+      "var(--font-size-12)",
+      "var(--font-size-13)",
+      "var(--font-size-15)",
+      "var(--font-size-17)",
+      "var(--font-size-24)",
+      "var(--font-size-28)",
+      "var(--font-size-34)",
+    ]);
     for (const [name, css] of [
       ["ui.css", uiCss],
       ["dialog.css", dialogCss],

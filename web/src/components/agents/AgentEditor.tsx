@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { ApiError, errorMessage, isAbort, type ApiClient } from "../../api";
 import { useI18n } from "../../i18n";
-import type { AgentCheckResponse, AgentDetailResponse, AgentSource, ValidationIssue } from "../../typesM2";
+import type { AgentCheckResponse, AgentDetailResponse, AgentSource, ValidationIssue } from "../../typesSettings";
 import { AlertDialog, Banner, Button, EmptyState, GroupedList, Icon, ListRow, Switch, TextField, type IconName, type ToastMessage } from "../../ui";
 import { JsonDefinition, parseJsonObject, readRecord, readString } from "../settings/JsonDefinition";
 

@@ -40,7 +40,7 @@ import type {
   OptionsWriteRequest,
   OptionsWriteResponse,
   ValidationIssue,
-} from "./typesM2";
+} from "./typesSettings";
 import type {
   IssueActionRequest,
   IssueActionResponse,
@@ -49,7 +49,7 @@ import type {
   IssueImportResponse,
   IssueStateFilter,
   IssuesListResponse,
-} from "./typesM3";
+} from "./typesIssues";
 
 export interface ApiErrorMeta {
   policyWritten?: boolean;

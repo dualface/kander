@@ -1,4 +1,4 @@
-import type { OptionChoice, OptionField } from "../../typesM2";
+import type { OptionChoice, OptionField } from "../../typesSettings";
 
 export type Translate = (key: string, ...args: Array<string | number>) => string;
 

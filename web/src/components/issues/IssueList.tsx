@@ -1,6 +1,6 @@
 import { formatRelativeTime } from "../../format";
 import { useI18n } from "../../i18n";
-import type { IssueListItem } from "../../typesM3";
+import type { IssueListItem } from "../../typesIssues";
 import { Banner, Button, EmptyState, Icon } from "../../ui";
 
 const KNOWN_COLUMN_STATES = new Set(["backlog", "todo", "working", "handed_off", "review", "done", "archived", "trash"]);

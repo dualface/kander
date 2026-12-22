@@ -5,7 +5,7 @@ import { ACTIVE_CARDS, ALPHA, BETA, DELTA, EPSILON, makeBoard, makeCard, makeMet
 import { defaultServer, FakeEventSource } from "../test/mocks";
 import { renderApp } from "../test/render";
 import { setViewportWidth } from "../test/viewport";
-import type { OptionsCatalog } from "../typesM2";
+import type { OptionsCatalog } from "../typesSettings";
 
 const FULL_CATALOG: OptionsCatalog = {
   scope: "project",

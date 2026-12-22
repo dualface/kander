@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 import { ApiError, errorMessage, isAbort, type ApiClient } from "../../api";
 import { useI18n } from "../../i18n";
-import type { OptionChange, OptionField, OptionScope, OptionsCatalog, SettingsSection } from "../../typesM2";
+import type { OptionChange, OptionField, OptionScope, OptionsCatalog, SettingsSection } from "../../typesSettings";
 import { AlertDialog, Banner, Button, Disclosure, GroupedList, SegmentedControl, type ToastMessage } from "../../ui";
 import { groupOptionFields } from "./fieldGroups";
 import { dependentAgentFieldId, formatFieldText, formatIgnoredReason } from "./fieldLabels";
@@ -240,7 +240,17 @@ export function OptionsView({
   }, [api, catalog, changes, fieldsById, onToast, project, scope, t]);
 
   const discard = useCallback(() => {
+    const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const fromSaveBar = active !== null && active.closest(".settings-savebar") !== null;
     setDrafts({});
+    if (fromSaveBar) {
+      requestAnimationFrame(() => {
+        const target = document.querySelector<HTMLElement>(
+          '.settings-content-inner button:not(:disabled), .settings-content-inner input:not(:disabled), .settings-content-inner [role="switch"]:not(:disabled)',
+        );
+        target?.focus();
+      });
+    }
   }, []);
 
   useEffect(() => {

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { ApiError, errorMessage, isAbort, type ApiClient } from "../../api";
 import { useI18n } from "../../i18n";
-import type { HookDetailResponse, HookScope, ValidationIssue } from "../../typesM2";
+import type { HookDetailResponse, HookScope, ValidationIssue } from "../../typesSettings";
 import {
   AlertDialog,
   Banner,

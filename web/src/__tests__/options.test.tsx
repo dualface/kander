@@ -6,7 +6,7 @@ import { formatChoiceLabel, formatFieldText, type Translate } from "../component
 import { LOCALE_BUNDLES, makeFullOptionsCatalog, makeMeta, PROJECT } from "../test/fixtures";
 import { CSRF_HEADER, defaultServer, failure, type Reply } from "../test/mocks";
 import { renderApp } from "../test/render";
-import type { FlowChart, OptionField, OptionsCatalog } from "../typesM2";
+import type { FlowChart, OptionField, OptionsCatalog } from "../typesSettings";
 
 function makeTranslator(lang: "en" | "cn" | "ja"): Translate {
   const bundle = LOCALE_BUNDLES[lang];

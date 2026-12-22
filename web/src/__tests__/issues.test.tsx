@@ -5,7 +5,7 @@ import { ALPHA, PROJECT } from "../test/fixtures";
 import { CSRF_HEADER, defaultServer, failure } from "../test/mocks";
 import { renderApp } from "../test/render";
 import { setViewportWidth } from "../test/viewport";
-import type { IssueDetailResponse, IssuesListResponse } from "../typesM3";
+import type { IssueDetailResponse, IssuesListResponse } from "../typesIssues";
 
 const BASE = `/api/projects/${PROJECT}`;
 

@@ -12,8 +12,6 @@ import "./styles/board.css";
 import "./styles/detail.css";
 import "./styles/dialog.css";
 import "./styles/issues.css";
-import "./styles/m2.css";
-import "./styles/m3.css";
 
 const root = document.getElementById("root");
 if (root) {

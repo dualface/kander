@@ -75,17 +75,21 @@ export function useTaskActions({
   );
 
   const handleMoveSuccess = useCallback(
-    (id: string, action: "pick" | "backlog", newRevision: number) => {
+    (id: string, action: "pick" | "backlog", newRevision: number, allowUndo = true) => {
       const reverseAction: "pick" | "backlog" = action === "pick" ? "backlog" : "pick";
       const targetProject = project;
       setDialog(null);
       setToast({
         kind: "success",
         text: action === "pick" ? t("web.moved_to_todo") : t("web.moved_to_backlog"),
-        action: {
-          label: t("web.undo"),
-          onClick: () => void runUndoMove(targetProject, id, reverseAction, newRevision),
-        },
+        ...(allowUndo
+          ? {
+              action: {
+                label: t("web.undo"),
+                onClick: () => void runUndoMove(targetProject, id, reverseAction, newRevision),
+              },
+            }
+          : {}),
       });
       refreshAll();
     },
@@ -198,14 +202,17 @@ export function useTaskActions({
         case "pick":
           void runDirectMove(current.task_id, "pick");
           break;
-        case "backlog":
-          if (current.flow?.status === "active") {
+        case "backlog": {
+          const activeFlow = current.flow?.status === "active";
+          const isRequest = Boolean(current.request);
+          if (activeFlow || isRequest) {
             setToast(null);
-            setDialog({ kind: "confirm_backlog", ...base, host: current.flow.host });
+            setDialog({ kind: "confirm_backlog", ...base, activeFlow, host: current.flow?.host, isRequest });
           } else {
             void runDirectMove(current.task_id, "backlog");
           }
           break;
+        }
         case "archive":
         case "trash":
           setToast(null);

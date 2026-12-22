@@ -5,7 +5,7 @@ import { cardStatus, type CardStatusInfo } from "../components/cardStatus";
 import type { OpenMenuRequest } from "../components/TaskDetailPanel";
 import { parseTimestamp } from "../format";
 import type { BoardResponse } from "../types";
-import type { AppView } from "../typesM2";
+import type { AppView } from "../typesSettings";
 import type { LayoutTier } from "./useLayoutTier";
 
 interface UseBoardViewStateArgs {
@@ -16,6 +16,7 @@ interface UseBoardViewStateArgs {
   layoutTier: LayoutTier;
   language: string;
   pendingSearchFocus: boolean;
+  onFocusSearchFallback: () => void;
 }
 
 function focusBoardCard(id: string): boolean {
@@ -28,6 +29,16 @@ function focusBoardCard(id: string): boolean {
   return true;
 }
 
+function focusFirstVisibleBoardCard(): string | null {
+  const first = document.querySelector<HTMLElement>(".board [data-task-id]");
+  if (!first) {
+    return null;
+  }
+  first.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  first.focus();
+  return first.dataset.taskId ?? null;
+}
+
 export function useBoardViewState({
   boardData,
   query,
@@ -36,6 +47,7 @@ export function useBoardViewState({
   layoutTier,
   language,
   pendingSearchFocus,
+  onFocusSearchFallback,
 }: UseBoardViewStateArgs) {
   const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
   const [pendingFocusTaskId, setPendingFocusTaskId] = useState<string | null>(null);
@@ -43,6 +55,8 @@ export function useBoardViewState({
   const [openMenuRequest, setOpenMenuRequest] = useState<OpenMenuRequest | null>(null);
   const menuRequestSeqRef = useRef(0);
   const prevTaskIdRef = useRef<string | null>(taskId);
+  const onFocusSearchFallbackRef = useRef(onFocusSearchFallback);
+  onFocusSearchFallbackRef.current = onFocusSearchFallback;
 
   useEffect(() => {
     setNarrowColumnChoice(null);
@@ -138,6 +152,13 @@ export function useBoardViewState({
       }
       setSelectedCardId(prev);
       setPendingFocusTaskId(prev);
+      return;
+    }
+    const fallbackId = focusFirstVisibleBoardCard();
+    if (fallbackId !== null) {
+      setSelectedCardId(fallbackId);
+    } else {
+      onFocusSearchFallbackRef.current();
     }
   }, [view, taskId, pendingSearchFocus, boardData, displayedCols, layoutTier, activeNarrowColumn]);
 
@@ -145,16 +166,21 @@ export function useBoardViewState({
     if (pendingFocusTaskId === null) {
       return;
     }
-    if (
-      view !== "board" ||
-      taskId !== null ||
-      pendingSearchFocus ||
-      focusBoardCard(pendingFocusTaskId) ||
-      (boardData && !boardData.tasks.some((item) => item.task_id === pendingFocusTaskId))
-    ) {
+    if (view !== "board" || taskId !== null || pendingSearchFocus || focusBoardCard(pendingFocusTaskId)) {
+      setPendingFocusTaskId(null);
+      return;
+    }
+    const card = boardData?.tasks.find((item) => item.task_id === pendingFocusTaskId);
+    if (boardData && (!card || !displayedCols.includes(card.state))) {
+      const fallbackId = focusFirstVisibleBoardCard();
+      if (fallbackId !== null) {
+        setSelectedCardId(fallbackId);
+      } else {
+        onFocusSearchFallbackRef.current();
+      }
       setPendingFocusTaskId(null);
     }
-  }, [pendingFocusTaskId, view, taskId, pendingSearchFocus, boardData, selectedCardId, activeNarrowColumn]);
+  }, [pendingFocusTaskId, view, taskId, pendingSearchFocus, boardData, displayedCols, selectedCardId, activeNarrowColumn]);
 
   const requestOpenMenu = useCallback((targetId: string) => {
     menuRequestSeqRef.current += 1;

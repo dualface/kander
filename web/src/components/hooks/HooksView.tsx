@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { errorMessage, isAbort, type ApiClient } from "../../api";
 import { useLayoutTier } from "../../hooks/useLayoutTier";
 import { useI18n } from "../../i18n";
-import type { HookScope, HookScopeFilter, HooksListResponse } from "../../typesM2";
+import type { HookScope, HookScopeFilter, HooksListResponse } from "../../typesSettings";
 import {
   AlertDialog,
   Banner,

@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, type KeyboardEvent as ReactKeyboardEvent } fr
 import { createPortal } from "react-dom";
 import { useI18n } from "../../i18n";
 import type { ProjectEntry } from "../../types";
-import type { AppView } from "../../typesM2";
+import type { AppView } from "../../typesSettings";
 import { Icon, IconButton } from "../../ui";
 import { focusables, isComposingKey, isTopOverlay, popOverlay, pushOverlay, trapTabKey } from "../../ui/overlay";
 

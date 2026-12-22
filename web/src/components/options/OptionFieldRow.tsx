@@ -1,6 +1,6 @@
 import { useId } from "react";
 import { useI18n } from "../../i18n";
-import type { OptionField } from "../../typesM2";
+import type { OptionField } from "../../typesSettings";
 import { ListRow, SelectMenu, Switch } from "../../ui";
 import { formatChoiceLabel, formatFieldText } from "./fieldLabels";
 

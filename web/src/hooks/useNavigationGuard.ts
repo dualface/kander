@@ -12,7 +12,7 @@ import {
   syncHistoryIndex,
 } from "./useHashRoute";
 import type { LayoutTier } from "./useLayoutTier";
-import type { AppView, SettingsSection } from "../typesM2";
+import type { AppView, SettingsSection } from "../typesSettings";
 
 export type PendingLeaveSource = "options" | "admin";
 

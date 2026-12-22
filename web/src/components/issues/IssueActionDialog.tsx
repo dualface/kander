@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { ApiError, errorMessage, type ApiClient } from "../../api";
 import { useI18n } from "../../i18n";
-import type { IssueActionName, IssueDetailResponse } from "../../typesM3";
+import type { IssueActionName, IssueDetailResponse } from "../../typesIssues";
 import { SelectMenu, Sheet, Switch, type SelectOption } from "../../ui";
 import { AgentLauncherFields } from "../AgentLauncherFields";
 import importOptions from "./importOptions.json";

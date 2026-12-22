@@ -1,4 +1,4 @@
-import type { OptionField } from "../../typesM2";
+import type { OptionField } from "../../typesSettings";
 import { formatScaleName, formatTierName, type Translate } from "./fieldLabels";
 
 export interface OptionFieldGroup {

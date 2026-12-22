@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import type { HookDeliveriesResponse, HookDetailResponse, HooksListResponse } from "../typesM2";
+import type { HookDeliveriesResponse, HookDetailResponse, HooksListResponse } from "../typesSettings";
 import { CSRF_HEADER, defaultServer } from "../test/mocks";
 import { renderApp } from "../test/render";
 import { setViewportWidth } from "../test/viewport";

@@ -1,6 +1,6 @@
 import { useId, useRef, type ReactNode } from "react";
 import { useI18n } from "../../i18n";
-import type { ValidationIssue } from "../../typesM2";
+import type { ValidationIssue } from "../../typesSettings";
 import { Banner, Spinner } from "../../ui";
 
 export type TranslateFn = (key: string, ...args: (string | number)[]) => string;

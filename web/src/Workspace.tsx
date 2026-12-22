@@ -24,8 +24,8 @@ import { useTaskActions } from "./hooks/useTaskActions";
 import { useTaskDetail } from "./hooks/useTaskDetail";
 import { useI18n } from "./i18n";
 import type { Meta, ProjectEntry, ThemeChoice } from "./types";
-import type { IssueStateFilter } from "./typesM3";
-import { AlertDialog, Icon, Toast, type MenuGroup, type ToastMessage } from "./ui";
+import type { IssueStateFilter } from "./typesIssues";
+import { AlertDialog, Button, Icon, Toast, type MenuGroup, type ToastMessage } from "./ui";
 
 interface WorkspaceProps {
   api: ApiClient;
@@ -93,6 +93,14 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const reloadBoard = board.reload;
 
+  const focusSearchFallback = useCallback(() => {
+    if (searchInputRef.current) {
+      searchInputRef.current.focus();
+    } else {
+      setPendingSearchFocus(true);
+    }
+  }, []);
+
   const boardView = useBoardViewState({
     boardData: board.data,
     query,
@@ -101,6 +109,7 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
     layoutTier,
     language,
     pendingSearchFocus,
+    onFocusSearchFallback: focusSearchFallback,
   });
 
   const {
@@ -323,8 +332,8 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
         setSelectedCardId(nextId);
       }
     },
-    onOpenSelected: () => {
-      const targetId = visibleSelectedCardId ?? taskId;
+    onOpenSelected: (focusedTaskId) => {
+      const targetId = focusedTaskId ?? visibleSelectedCardId ?? taskId;
       if (targetId) {
         navigateTask(targetId);
       }
@@ -582,9 +591,9 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
                 {board.error !== "" && (
                   <div className="state-box" role="alert">
                     <p>{t("web.board_error", board.error)}</p>
-                    <button type="button" className="button" onClick={() => void reloadBoard()}>
+                    <Button variant="secondary" onClick={() => void reloadBoard()}>
                       {t("web.retry")}
-                    </button>
+                    </Button>
                   </div>
                 )}
                 {board.data === null && board.error === "" && <BoardSkeleton />}

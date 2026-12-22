@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, errorMessage, type ApiClient } from "../../api";
 import { useI18n } from "../../i18n";
-import type { DoctorDone, DoctorLine } from "../../typesM2";
+import type { DoctorDone, DoctorLine } from "../../typesSettings";
 import { Banner, Button, Disclosure, GroupedList, Icon, ListRow, Spinner, type BannerTone, type IconName } from "../../ui";
 
 interface DoctorViewProps {
@@ -101,7 +101,7 @@ function legacyCopyText(text: string): boolean {
   const field = document.createElement("textarea");
   field.value = text;
   field.setAttribute("readonly", "");
-  field.className = "sr-only";
+  field.className = "visually-hidden";
   document.body.append(field);
   field.select();
   try {

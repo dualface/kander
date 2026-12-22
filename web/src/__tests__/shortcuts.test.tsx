@@ -195,4 +195,22 @@ describe("keyboard shortcuts and help modal", () => {
     fireEvent.keyDown(window, { key: "ArrowLeft" });
     expect(within(chips).getByRole("button", { name: /Working/ })).toHaveAttribute("aria-pressed", "true");
   });
+
+  it("opens a Tab-focused card on Enter and ignores ArrowRight already handled by detail tabs", async () => {
+    setViewportWidth(1440);
+    await renderApp(shortcutServer());
+
+    const betaLink = document.querySelector<HTMLElement>(`.board [data-task-id="${BETA.task_id}"]`);
+    expect(betaLink).not.toBeNull();
+    betaLink?.focus();
+    fireEvent.keyDown(betaLink!, { key: "Enter" });
+
+    const panel = await screen.findByRole("complementary", { name: "Task details" });
+    expect(await within(panel).findByRole("heading", { level: 2, name: BETA.title })).toBeInTheDocument();
+
+    const overviewTab = within(panel).getByRole("tab", { name: "Overview" });
+    overviewTab.focus();
+    fireEvent.keyDown(overviewTab, { key: "ArrowRight" });
+    expect(document.querySelector(`[data-task-id="${BETA.task_id}"][data-selected="true"]`)).not.toBeNull();
+  });
 });

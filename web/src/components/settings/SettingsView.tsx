@@ -2,7 +2,7 @@ import type { MutableRefObject } from "react";
 import type { ApiClient } from "../../api";
 import { useI18n } from "../../i18n";
 import type { ThemeChoice } from "../../types";
-import type { SettingsSection } from "../../typesM2";
+import type { SettingsSection } from "../../typesSettings";
 import { Icon, type IconName, type ToastMessage } from "../../ui";
 import { AgentsView } from "../agents/AgentsView";
 import { DoctorView } from "../doctor/DoctorView";

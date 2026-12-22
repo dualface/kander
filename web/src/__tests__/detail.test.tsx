@@ -759,4 +759,86 @@ describe("card detail", () => {
     const menu = screen.getByRole("menu", { name: "More actions" });
     expect(within(menu).queryByRole("menuitem", { name: "Open agent window" })).not.toBeInTheDocument();
   });
+
+  it("falls back focus to the first visible card or search box without clearing search when detail card is filtered out (L-1222-38)", async () => {
+    setViewportWidth(1440);
+    const cardA = makeCard({ task_id: "20261222-filter-a-task", title: "Alpha detail card", state: "backlog" });
+    const cardB = makeCard({ task_id: "20261222-filter-b-task", title: "Beta visible card", state: "todo" });
+    const server = defaultServer([cardA, cardB], []);
+    server.on("GET", `${BASE}/board`, (req) => {
+      const q = req.search.get("q") ?? "";
+      const tasks = q === "Beta" ? [cardB] : q === "nomatch" ? [] : [cardA, cardB];
+      return { body: makeBoard(tasks, { query: q }) };
+    });
+    server.on("GET", `${BASE}/tasks/${cardA.task_id}`, { body: makeDetail(cardA) });
+
+    await renderApp(server, `#/task/${cardA.task_id}`);
+    const panel = await screen.findByRole("complementary", { name: "Task details" });
+    await within(panel).findByRole("heading", { level: 2, name: cardA.title });
+
+    const searchBox = screen.getByRole("searchbox", { name: "Search tasks" });
+    fireEvent.change(searchBox, { target: { value: "Beta" } });
+    await waitFor(() => expect(document.querySelector(`.board [data-task-id="${cardA.task_id}"]`)).toBeNull());
+
+    await userEvent.click(within(panel).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("complementary", { name: "Task details" })).not.toBeInTheDocument());
+    expect(searchBox).toHaveValue("Beta");
+    await waitFor(() => {
+      const linkB = document.querySelector(`.board [data-task-id="${cardB.task_id}"]`);
+      expect(linkB).not.toBeNull();
+      expect(linkB).toHaveFocus();
+    });
+
+    act(() => {
+      window.location.hash = `#/task/${cardA.task_id}`;
+    });
+    const panel2 = await screen.findByRole("complementary", { name: "Task details" });
+    await within(panel2).findByRole("heading", { level: 2, name: cardA.title });
+
+    fireEvent.change(searchBox, { target: { value: "nomatch" } });
+    await waitFor(() => expect(document.querySelector(".board [data-task-id]")).toBeNull());
+
+    await userEvent.click(within(panel2).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("complementary", { name: "Task details" })).not.toBeInTheDocument());
+    expect(searchBox).toHaveValue("nomatch");
+    await waitFor(() => expect(searchBox).toHaveFocus());
+  });
+
+  it("falls back focus without re-showing archived columns when an open archived card is hidden via a (L-1222-38)", async () => {
+    setViewportWidth(1440);
+    const activeCard = makeCard({ task_id: "20261222-active-todo-task", title: "Visible todo card", state: "todo" });
+    const archivedCard = makeCard({ task_id: "20261222-arch-a-task", title: "Archived detail card", state: "archived", result: "completed" });
+    const server = defaultServer([activeCard], []);
+    server.on("GET", `${BASE}/board`, (req) => {
+      const inc = req.search.get("include_archived") === "true";
+      return {
+        body: makeBoard(inc ? [activeCard, archivedCard] : [activeCard], {
+          include_archived: inc,
+          archived_count: 1,
+        }),
+      };
+    });
+    server.on("GET", `${BASE}/tasks/${archivedCard.task_id}`, { body: makeDetail(archivedCard) });
+
+    await renderApp(server, "#/");
+    await screen.findByText(activeCard.title);
+
+    fireEvent.keyDown(window, { key: "a" });
+    const archivedLink = await screen.findByRole("link", { name: /Archived detail card/ });
+    await userEvent.click(archivedLink);
+    const panel = await screen.findByRole("complementary", { name: "Task details" });
+    await within(panel).findByRole("heading", { level: 2, name: archivedCard.title });
+
+    fireEvent.keyDown(window, { key: "a" });
+    await waitFor(() => expect(document.querySelector(`.board [data-task-id="${archivedCard.task_id}"]`)).toBeNull());
+
+    await userEvent.click(within(panel).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("complementary", { name: "Task details" })).not.toBeInTheDocument());
+    expect(screen.queryByRole("region", { name: /^Archived/ })).not.toBeInTheDocument();
+    await waitFor(() => {
+      const linkActive = document.querySelector(`.board [data-task-id="${activeCard.task_id}"]`);
+      expect(linkActive).not.toBeNull();
+      expect(linkActive).toHaveFocus();
+    });
+  });
 });

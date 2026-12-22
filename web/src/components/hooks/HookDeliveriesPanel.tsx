@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { errorMessage, isAbort, type ApiClient } from "../../api";
 import { formatTime } from "../../format";
 import { useI18n } from "../../i18n";
-import type { HookDelivery, HookScope, HookScopeFilter } from "../../typesM2";
+import type { HookDelivery, HookScope, HookScopeFilter } from "../../typesSettings";
 import {
   Banner,
   Button,

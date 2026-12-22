@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { errorMessage, isAbort, type ApiClient } from "../../api";
 import { useLayoutTier } from "../../hooks/useLayoutTier";
 import { useI18n } from "../../i18n";
-import type { AgentSource, AgentsListResponse } from "../../typesM2";
+import type { AgentSource, AgentsListResponse } from "../../typesSettings";
 import { AlertDialog, Banner, Button, EmptyState, GroupedList, ListRow, Spinner, type ToastMessage } from "../../ui";
 import { AgentEditor } from "./AgentEditor";
 

@@ -3,7 +3,7 @@ import { ApiError, errorMessage, isAbort, type ApiClient } from "../../api";
 import { useDebounced } from "../../hooks/useDebounced";
 import type { LayoutTier } from "../../hooks/useLayoutTier";
 import { useI18n } from "../../i18n";
-import type { IssueActionName, IssueDetailResponse, IssuesListResponse, IssueStateFilter } from "../../typesM3";
+import type { IssueActionName, IssueDetailResponse, IssuesListResponse, IssueStateFilter } from "../../typesIssues";
 import { Banner, Button, EmptyState, FilterChip, SegmentedControl, SelectMenu, type SegmentOption, type SelectOption, type ToastMessage } from "../../ui";
 import { IssueActionDialog } from "./IssueActionDialog";
 import { IssueDetailPane } from "./IssueDetailPane";

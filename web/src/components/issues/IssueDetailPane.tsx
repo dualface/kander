@@ -1,7 +1,7 @@
 import { formatTime } from "../../format";
 import { taskHash } from "../../hooks/useHashRoute";
 import { useI18n } from "../../i18n";
-import type { IssueActionName, IssueDetailResponse } from "../../typesM3";
+import type { IssueActionName, IssueDetailResponse } from "../../typesIssues";
 import { Banner, Button, Icon, Menu, type MenuItem } from "../../ui";
 import { Markdown } from "../Markdown";
 import { formatBoundCardState } from "./IssueList";
