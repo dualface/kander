@@ -86,7 +86,7 @@
 
 .card-id {
   color: var(--text-secondary);
-  font-family: var(--system-font-mono);
+  font-family: var(--font-mono);
   font-size: 12px;
   overflow-wrap: anywhere;
 }
@@ -130,7 +130,7 @@
 }
 
 .execution-label {
-  font-family: var(--system-font-mono);
+  font-family: var(--font-mono);
   font-size: 12px;
   color: var(--text-secondary);
 }
@@ -145,11 +145,6 @@
   line-height: 20px;
   background: var(--fill-tertiary);
   color: var(--text-secondary);
-}
-
-.agent-glyph {
-  font-family: var(--system-font-mono);
-  font-weight: 700;
 }
 
 .agent-working {
@@ -191,7 +186,8 @@
 .chain-line {
   color: var(--text-secondary);
   overflow-wrap: anywhere;
-  font-size: 0.8125rem;
+  font-size: 13px;
+  line-height: 1.45;
 }
 
 .chain-line[data-attention="true"] {

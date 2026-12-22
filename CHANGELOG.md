@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Web UI — Aligned `kander web` design tokens, typography, bundled offline fonts (Inter and JetBrains Mono with SIL OFL license texts), and inline SVG icons with QuickTUI UIv2, replacing character status glyphs in agent badges and doctor output while keeping dark-mode tokens defined once via CSS `light-dark()`.
 - Check — `kander check` reads review closures and dispositions that hold the `authorization` object of retired task groups again, instead of failing with `unknown field "authorization"`. Stored evidence is not rewritten, and new dispositions with that object are still refused. A review plan target that differs from its batch target is now a warning when the checked card and every card of the batch are in `done`, `archived` or `trash`. Warnings are listed in full, on stderr or as `check_warning` notices with `--json`, and do not change the exit code. The same mismatch with an active card, and every other problem, still exits 1. A client older than the server shows only the number of warnings.
 
 ## v2.0.0-beta.31 — 2026-12-22

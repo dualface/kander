@@ -82,7 +82,7 @@
 }
 
 .issue-number {
-  font-family: var(--system-font-mono);
+  font-family: var(--font-mono);
   font-weight: 600;
   color: var(--text-secondary);
 }
@@ -239,7 +239,7 @@
   border: 1px solid var(--separator);
   border-radius: var(--radius-badge);
   background: var(--fill-secondary);
-  font-family: var(--system-font-mono);
+  font-family: var(--font-mono);
   font-size: 12px;
   font-weight: 600;
   color: var(--text-primary);

@@ -2,18 +2,19 @@ import { useEffect, useRef, useState } from "react";
 import { ApiError, errorMessage, type ApiClient } from "../../api";
 import { useI18n } from "../../i18n";
 import type { DoctorDone, DoctorLine } from "../../typesM2";
+import { Icon, type IconName } from "../../ui/Icon";
 
 interface DoctorViewProps {
   api: ApiClient;
 }
 
-const LEVEL_GLYPH: Record<string, string> = {
-  ok: "✓",
-  warn: "!",
-  error: "✗",
-  action: "→",
-  note: "•",
-  info: "i",
+const LEVEL_ICON: Record<string, IconName> = {
+  ok: "check",
+  warn: "warning",
+  error: "error",
+  action: "arrow-right",
+  note: "info",
+  info: "info",
 };
 
 function levelClass(level: string): string {
@@ -169,11 +170,12 @@ export function DoctorView({ api }: DoctorViewProps) {
         {lines.length > 0 && (
           <ol className="doctor-log" aria-live="polite">
             {lines.map((line) => {
-              const glyph = LEVEL_GLYPH[line.level] ?? "i";
+              const iconName = LEVEL_ICON[line.level] ?? "info";
               return (
                 <li key={line.seq} className={levelClass(line.level)}>
                   <span className="doctor-badge">
-                    <span aria-hidden="true">{glyph}</span> {t(levelKey(line.level))}
+                    <Icon name={iconName} size={14} />
+                    <span>{t(levelKey(line.level))}</span>
                   </span>
                   {line.section !== "" && <span className="badge doctor-section">{line.section}</span>}
                   <span className="doctor-text">{line.text}</span>

@@ -5,7 +5,7 @@
   display: grid;
   place-items: center;
   padding: var(--space-16);
-  background: rgba(0, 0, 0, 0.4);
+  background: var(--bg-scrim);
 }
 
 .dialog {
@@ -18,7 +18,7 @@
   padding: var(--space-20);
   border-radius: var(--radius-card);
   background: var(--bg-surface);
-  box-shadow: var(--elevation-1);
+  box-shadow: var(--elevation-2);
 }
 
 .dialog:focus {

@@ -14,9 +14,9 @@ body,
 body {
   background: var(--bg-page);
   color: var(--text-primary);
-  font-family: var(--system-font-sans);
-  font-size: 14px;
-  line-height: 1.45;
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.55;
   font-variant-numeric: tabular-nums;
   -webkit-text-size-adjust: 100%;
 }
@@ -85,7 +85,7 @@ a {
 }
 
 .button:disabled {
-  opacity: 0.55;
+  opacity: var(--opacity-busy);
   cursor: not-allowed;
 }
 
@@ -232,6 +232,35 @@ textarea {
   white-space: pre-wrap;
 }
 
+.icon {
+  display: inline-block;
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+
+.icon-spin {
+  animation: icon-spin var(--duration-spinner-rotation) var(--curve-linear) infinite;
+}
+
+@keyframes icon-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes icon-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: var(--opacity-disabled);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -240,5 +269,11 @@ textarea {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+
+  .icon-spin {
+    animation-name: icon-pulse !important;
+    animation-duration: var(--duration-spinner-rotation) !important;
+    animation-iteration-count: infinite !important;
   }
 }

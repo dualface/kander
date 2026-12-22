@@ -1,12 +1,13 @@
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, extname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const webDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const committed = resolve(webDir, "..", "internal", "web", "dist");
 const viteBin = resolve(webDir, "node_modules", "vite", "bin", "vite.js");
+const binaryExtensions = new Set([".woff2", ".woff", ".png", ".ico"]);
 
 function listFiles(root) {
   const found = [];
@@ -49,7 +50,7 @@ function compare(temp) {
     if (!left.equals(right)) {
       problems.push(`content differs: ${name}`);
     }
-    if (left.includes(13)) {
+    if (!binaryExtensions.has(extname(name).toLowerCase()) && left.includes(13)) {
       problems.push(`CR byte in build output: ${name}`);
     }
   }
