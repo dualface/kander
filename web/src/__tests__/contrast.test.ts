@@ -236,5 +236,9 @@ describe("token contrast ratios", () => {
         expect(hasAttentionSoftBg && hasAttentionColor, `${path}: ${block.trim()}`).toBe(false);
       }
     }
+    const issuesCss = Object.entries(rawStyles).find(([p]) => p.endsWith("issues.css"))?.[1] ?? "";
+    expect(issuesCss).toMatch(/\.issue-comment\s+a\s*,\s*\.issue-comment\s+\.external-link\s*\{[^}]*color\s*:\s*var\(--text-primary\)/);
+    const dialogCss = Object.entries(rawStyles).find(([p]) => p.endsWith("dialog.css"))?.[1] ?? "";
+    expect(dialogCss).toMatch(/\.ui-alert-btn-confirm:hover:not\(:disabled\)\s*\{[^}]*background\s*:\s*var\(--accent-soft\)[^}]*color\s*:\s*var\(--text-primary\)/);
   });
 });

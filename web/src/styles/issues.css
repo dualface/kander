@@ -468,6 +468,16 @@
   overflow-wrap: anywhere;
 }
 
+.issue-comment a,
+.issue-comment .external-link {
+  color: var(--text-primary);
+  text-decoration: underline;
+}
+
+.issue-comment .issue-external-link .icon {
+  color: var(--accent);
+}
+
 .issue-comment-head {
   display: flex;
   flex-wrap: wrap;

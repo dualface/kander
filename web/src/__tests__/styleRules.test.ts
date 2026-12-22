@@ -86,6 +86,20 @@ function collectTokensFromChunk(chunk: string, tokens: Set<string>): void {
   }
 }
 
+function sliceBalanced(source: string, openIndex: number, openCh: string, closeCh: string): string {
+  let depth = 1;
+  let cursor = openIndex + 1;
+  while (cursor < source.length && depth > 0) {
+    if (source[cursor] === openCh) {
+      depth += 1;
+    } else if (source[cursor] === closeCh) {
+      depth -= 1;
+    }
+    cursor += 1;
+  }
+  return source.slice(openIndex + 1, cursor - 1);
+}
+
 function extractClassCandidates(source: string): Set<string> {
   const tokens = new Set<string>();
   const attrRe = /\b(?:className|inputClassName)\s*=\s*(?:"([^"]*)"|'([^']*)'|\{)/g;
@@ -99,27 +113,28 @@ function extractClassCandidates(source: string): Set<string> {
       }
       continue;
     }
-    let depth = 1;
-    let cursor = (match.index ?? 0) + match[0].length;
-    const start = cursor;
-    while (cursor < source.length && depth > 0) {
-      if (source[cursor] === "{") {
-        depth += 1;
-      } else if (source[cursor] === "}") {
-        depth -= 1;
-      }
-      cursor += 1;
-    }
-    collectTokensFromChunk(source.slice(start, cursor - 1), tokens);
+    const openIdx = (match.index ?? 0) + match[0].length - 1;
+    collectTokensFromChunk(sliceBalanced(source, openIdx, "{", "}"), tokens);
   }
 
-  const lines = source.split("\n");
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i];
-    if (/\b(?:className|classList|querySelector|closest|[a-zA-Z]*[Cc]lass(?:es)?)\b/.test(line)) {
-      collectTokensFromChunk(lines.slice(i, Math.min(lines.length, i + 14)).join("\n"), tokens);
-    }
+  for (const match of source.matchAll(/\b(?:const|let)\s+[a-zA-Z0-9_]*[Cc]lass(?:Name|es)?\s*=\s*([^;]+);/g)) {
+    collectTokensFromChunk(match[1], tokens);
   }
+
+  for (const match of source.matchAll(/\bfunction\s+[a-zA-Z0-9_]*Class\s*\([^)]*\)[^{]*\{/g)) {
+    const openIdx = (match.index ?? 0) + match[0].length - 1;
+    collectTokensFromChunk(sliceBalanced(source, openIdx, "{", "}"), tokens);
+  }
+
+  for (const match of source.matchAll(/\.className\s*=\s*([^;]+);/g)) {
+    collectTokensFromChunk(match[1], tokens);
+  }
+
+  for (const match of source.matchAll(/\b(?:querySelector|querySelectorAll|closest)\s*(?:<[^>]*>)?\s*\(/g)) {
+    const openIdx = (match.index ?? 0) + match[0].length - 1;
+    collectTokensFromChunk(sliceBalanced(source, openIdx, "(", ")"), tokens);
+  }
+
   return tokens;
 }
 

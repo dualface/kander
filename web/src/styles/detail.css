@@ -513,6 +513,10 @@
   background: transparent;
 }
 
+.prose a code {
+  color: var(--text-primary);
+}
+
 .prose blockquote {
   padding-left: var(--space-12);
   border-left: 3px solid var(--separator-strong);
