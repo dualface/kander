@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Check — `kander check` reads review closures and dispositions that hold the `authorization` object of retired task groups again, instead of failing with `unknown field "authorization"`. Stored evidence is not rewritten, and new dispositions with that object are still refused. A review plan target that differs from its batch target is now a warning when the checked card and every card of the batch are in `done`, `archived` or `trash`. Warnings are listed in full, on stderr or as `check_warning` notices with `--json`, and do not change the exit code. The same mismatch with an active card, and every other problem, still exits 1. A client older than the server shows only the number of warnings.
+
 ## v2.0.0-beta.31 — 2026-12-22
 
 - Scheduled Starts & Terminal Affinity — Same-host `kander start authorize` without `--launcher` now captures the caller's whitelisted origin terminal locator variables (`terminal.OriginEnvKeys`) and optional `herdr.space` snapshot in host-private `<client_home>/auth-terminals/<auth-id>.json` (`0600`, 16 KiB read cap, pruned by `kander gc` and deleted on `kander start revoke`). When `kander worker` runs an ordinary start order under effective `launcher: auto`, it launches in the origin backend and session/space/workspace (`herdr-core`, `tmux`, `herdr`, `luvus`, or custom definitions); if the originating pane or workspace closed, `herdr-core` uses the snapshotted or project-matched space, `tmux` falls back to same-family `tmux-session`, and other backends fall back to `terminal.ResolveBackground`. Invalid, symlinked, or untrusted context files are safely ignored, `KANDER_START_AUTH` is stripped before launch, and Protocol 17 wire contracts stay unchanged.

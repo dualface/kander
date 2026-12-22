@@ -98,7 +98,8 @@ The repository rebinding route uses `revision_conflict` (HTTP 409) when `expecte
 | `launch_diagnostics` | failed `start` or takeover `resume` | Stable launch failure code and absolute path of the host-private diagnostic file |
 | `project_rules_check_skipped` | `start` | The executing agent is not checked for the project reference: it is not a built-in agent with a project rules file |
 | `project_install_retired` | every command except `version`, `help`, `install`, `uninstall`, `worker`, `host forget`, the foreground server, and `guard-write` | The binary runs from a retired project install; it uses the global paths, and `kander doctor` cleans up |
-| `check_diagnostic` | `check` | A diagnostic line of the structural check |
+| `check_diagnostic` | `check` | An error of the structural check; it makes the exit code 1 |
+| `check_warning` | `check` | A warning of the structural check: a review plan target that differs from its batch and concerns only cards in `done`, `archived` or `trash`; it does not change the exit code |
 | `launch_warning` | `start`, `resume`, `issue triage` | A warning of the launch |
 | `host_registration_skipped` | `init` | The directory is not in a Git checkout, so this host registers no project directory for starts other hosts direct here |
 | `rules_embedded_fallback` | any command that renders a rules template | The installed copy of a template is missing and the embedded one was used; run `kander doctor` |

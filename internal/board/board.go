@@ -72,6 +72,7 @@ type Problem struct {
 	Message      string
 	RelatedPaths []string
 	Key          string
+	mismatch     *targetMismatch
 }
 
 type TaskDependencies struct {

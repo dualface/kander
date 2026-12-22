@@ -75,6 +75,20 @@ func TestBuildSchemaHandlesTopLevelSliceAndMap(t *testing.T) {
 	}
 }
 
+func TestBuildSchemaLeavesOutHiddenFields(t *testing.T) {
+	type nested struct {
+		ID string `json:"id"`
+	}
+	type stored struct {
+		Retired *nested `json:"retired,omitempty" schema:"-"`
+		Name    string  `json:"name"`
+	}
+	doc, err := command.BuildSchema("stored", reflect.TypeFor[stored](), map[string]command.SchemaFieldMeta{"name": {Description: "Name."}})
+	if err != nil || len(doc.Fields) != 1 || doc.Fields[0].Name != "name" {
+		t.Fatalf("hidden field listed: %+v %v", doc, err)
+	}
+}
+
 func TestBuildSchemaRejectsMissingAndExtraFields(t *testing.T) {
 	type small struct {
 		Name string `json:"name"`

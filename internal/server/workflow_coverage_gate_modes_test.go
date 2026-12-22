@@ -294,7 +294,7 @@ var workflowSites = []workflowSite{
 		},
 	}},
 
-	{"review_actions.go", `"POST " + base + "/actions/{action}"`, 12, 1, map[string][]string{
+	{"review_actions.go", `"POST " + base + "/actions/{action}"`, 13, 1, map[string][]string{
 		"reviews/actions": {
 			`switch action`,
 			`case "resolution-facts"`,

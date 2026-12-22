@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -146,4 +147,64 @@ func TestCheckFlowsAndLiveness(t *testing.T) {
 	testassert.Eq(t, code, 1)
 	testassert.NoErr(t, json.Unmarshal([]byte(out), &report))
 	testassert.True(t, report.ExitCode == 1 && report.Output == result.Output && len(report.Flows) == 3 && len(report.Liveness) == 1 && report.Liveness[0].TaskID == "solo", "%s", out)
+}
+
+func warningLine(text string) string { return t("check.warning", text) + "\n" }
+
+func TestCheckPrintsWarningsApartFromDiagnostics(t *testing.T) {
+	var body atomic.Value
+	service, _ := remoteSubscriptionServiceWithHooks(t, server.Hooks{}, func(h http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/check") {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = fmt.Fprint(w, body.Load())
+				return
+			}
+			h.ServeHTTP(w, r)
+		})
+	})
+	root := t.TempDir()
+	t.Chdir(root)
+	t.Setenv(remote.EnvClientHome, service.Home)
+	t.Setenv(config.EnvConfig, filepath.Join(root, "config.json"))
+	cfg := config.DefaultConfig()
+	cfg.WelcomeComplete = true
+	cfg.Server.URL = service.ServerURL
+	cfg.Project.Name = service.Info.Name
+	testassert.NoErr(t, testassert.ErrOf(config.Save(cfg)))
+	run := func(args ...string) (int, string, string) {
+		return commandtest.Capture(func() int {
+			return commandtest.Run(&cobra.Command{Use: "check", RunE: func(*cobra.Command, []string) error { return command.Exit(RunCheckRemote(nil, true)) }}, args...)
+		})
+	}
+	for _, tc := range []struct {
+		name, body, text string
+		code             int
+		notices          []command.Notice
+	}{
+		{"warnings only", `{"code":0,"output":"ok\n","diagnostics":null,"warnings":["card-a: drift"]}`, warningLine("card-a: drift"), 0,
+			[]command.Notice{{Code: "check_warning", Message: "card-a: drift"}}},
+		{"both", `{"code":1,"output":"bad\n","diagnostics":["invalid: card-b"],"warnings":["card-a: drift","card-c: drift"]}`, "invalid: card-b\n" + warningLine("card-a: drift") + warningLine("card-c: drift"), 1,
+			[]command.Notice{{Code: "check_diagnostic", Message: "invalid: card-b"}, {Code: "check_warning", Message: "card-a: drift"}, {Code: "check_warning", Message: "card-c: drift"}}},
+		{"a server without warnings", `{"code":1,"output":"bad\n","diagnostics":["invalid: card-b"]}`, "invalid: card-b\n", 1,
+			[]command.Notice{{Code: "check_diagnostic", Message: "invalid: card-b"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body.Store(tc.body)
+			code, out, stderr := run()
+			testassert.Eq(t, code, tc.code)
+			testassert.True(t, strings.HasSuffix(stderr, tc.text) && strings.Count(stderr, "card-") == len(tc.notices), "%q", stderr)
+			testassert.True(t, out == "ok\n" || out == "bad\n", "%q", out)
+
+			code, out, stderr = run("--json")
+			var report struct {
+				checkReport
+				Notices []command.Notice `json:"notices"`
+			}
+			testassert.NoErr(t, json.Unmarshal([]byte(out), &report), "%s %s", out, stderr)
+			testassert.False(t, code != tc.code || report.ExitCode != tc.code, "exit %d, exit_code %d", code, report.ExitCode)
+			notices := slices.DeleteFunc(report.Notices, func(n command.Notice) bool { return !strings.HasPrefix(n.Code, "check_") })
+			testassert.DeepEq(t, notices, tc.notices)
+		})
+	}
 }

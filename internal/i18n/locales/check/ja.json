@@ -23,5 +23,7 @@
   "check.overlap_paths": "重複パス:",
   "check.parse_tree_entry": "git tree entry 出力が無効です",
   "check.parse_truncated": "git name-status 出力が切り詰められました",
-  "check.status": "{{.V0}} チェック: {{.V1}}"
+  "check.status": "{{.V0}} チェック: {{.V1}}",
+  "check.warning": "警告: {{.V0}}",
+  "check.warning_count": "警告: {{.V0}} 件 (終了状態のカードのみ, 終了コードには影響しません)"
 }

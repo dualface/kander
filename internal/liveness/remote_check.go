@@ -109,14 +109,24 @@ func runRemoteCheck(cfg *config.Config, tasks []string, all bool) int {
 	if err != nil {
 		return command.Fail(err)
 	}
-	for _, line := range result.Diagnostics {
-		command.Notify("check_diagnostic", line)
-	}
+	notifyCheckFindings(result)
 	list, err := checkTasks(ctx, service.Project, tasks)
 	if err != nil {
 		return command.Fail(err)
 	}
 	return printCheckReport(result, list)
+}
+
+func notifyCheckFindings(result api.CheckResult) {
+	for _, line := range result.Diagnostics {
+		command.Notify("check_diagnostic", line)
+	}
+	for _, line := range result.Warnings {
+		if !command.JSON() {
+			line = t("check.warning", line)
+		}
+		command.Notify("check_warning", line)
+	}
 }
 
 func checkTasks(ctx context.Context, project remote.ProjectService, tasks []string) (api.TaskList, error) {

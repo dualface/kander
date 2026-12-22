@@ -649,6 +649,7 @@ func TestEvidenceSchemaPrintsEveryField(t *testing.T) {
 		testassert.Contains(t, extend, "field: "+field+"\n", "extend-plan is missing")
 	}
 	testassert.Contains(t, schemaOutput(t, "advance"), "field: advance.foreign_commits\nrequired: no\n", "foreign commits")
+	testassert.NotContains(t, schemaOutput(t, "disposition"), "authorization", "retired field")
 	testassert.Contains(t, schemaOutput(t, "disposition"), "values: confirmed | fixed | rejected | unverifiable | waived | deferred | withdrawn\n", "status values")
 	testassert.Contains(t, schemaOutput(t, "close"), "field: roles.<key>.passed_at\nrequired: yes\n", "passed_at")
 	testassert.Contains(t, schemaOutput(t, "close"), ":(literal)PATH", "diff hash command")

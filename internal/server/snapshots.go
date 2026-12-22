@@ -18,13 +18,13 @@ func (s *Server) snapshotRoutes(mux *routeTable) {
 		}
 		var code int
 		var output string
-		var diagnostics []string
+		var diagnostics, warnings []string
 		err := p.readTx(r.Context(), func(rd *board.ReadTx) error {
 			var e error
-			code, output, diagnostics, e = rd.CheckBoard(query.Tasks, query.All)
+			code, output, diagnostics, warnings, e = rd.CheckBoard(query.Tasks, query.All)
 			return e
 		})
-		return result(http.StatusOK, api.CheckResult{Code: code, Output: output, Diagnostics: diagnostics}, err)
+		return result(http.StatusOK, api.CheckResult{Code: code, Output: output, Diagnostics: diagnostics, Warnings: warnings}, err)
 	})
 
 	s.projectRoute(mux, "POST /api/v1/projects/{project}/snapshot", func(p *project, r *http.Request) outcome {

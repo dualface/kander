@@ -274,6 +274,9 @@ func remoteEvidenceAction(ctx context.Context, session *remote.Session, cwd, act
 		if err := readArchiveJSON(input, &request); err != nil {
 			return nil, err
 		}
+		if err := request.RejectRetiredFields(); err != nil {
+			return nil, err
+		}
 		revision, err := strconv.ParseUint(args[3], 10, 64)
 		if err != nil {
 			return nil, err

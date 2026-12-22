@@ -23,5 +23,7 @@
   "check.overlap_paths": "重叠路径:",
   "check.parse_tree_entry": "git tree entry 输出无效",
   "check.parse_truncated": "git name-status 输出被截断",
-  "check.status": "{{.V0}} 检查: {{.V1}}"
+  "check.status": "{{.V0}} 检查: {{.V1}}",
+  "check.warning": "警告: {{.V0}}",
+  "check.warning_count": "警告: {{.V0}} 条 (只涉及终态卡, 不计入退出码)"
 }

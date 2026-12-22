@@ -247,7 +247,7 @@ func TestImportKeepsANoDeliveryClosureOfAnUnfinishedCard(t *testing.T) {
 	proj, err := s.project(result.Project.ID)
 	testassert.NoErr(t, err)
 	testassert.NoErr(t, proj.readTx(t.Context(), func(r *board.ReadTx) error {
-		if code, _, problems, err := r.CheckBoard([]string{id}, false); err != nil || code != 0 {
+		if code, _, problems, _, err := r.CheckBoard([]string{id}, false); err != nil || code != 0 {
 			t.Fatalf("the imported board does not check: %d %v %v", code, problems, err)
 		}
 		progress, err := r.ReviewTaskProgress(id)
