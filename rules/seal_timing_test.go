@@ -6,7 +6,7 @@ import (
 )
 
 func TestSingleCardSealTimingKeepsNAPlansSealed(t *testing.T) {
-	data, err := File("snippets/execute-single.md")
+	data, err := File("snippets/execute-core.md")
 	if err != nil {
 		t.Fatal(err)
 	}

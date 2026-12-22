@@ -554,7 +554,7 @@ func TestRenderedPromptCommandLinesAreAccepted(t *testing.T) {
 
 func TestEveryPromptTemplateThatNamesACommandIsRendered(t *testing.T) {
 	rendered := map[string]bool{
-		"refine.md": true, "reporting.md": true, "result.md": true, "resume.md": true, "rule-loading.md": true,
+		"refine.md": true, "reporting.md": true, "result.md": true, "resume.md": true, "rule-loading.md": true, "rule-loading-core.md": true,
 		"self-move-review.md": true, "start.md": true, "takeover.md": true, "triage.md": true,
 	}
 	files, err := filepath.Glob(filepath.Join("..", "..", "rules", "templates", "prompt", "*.md"))

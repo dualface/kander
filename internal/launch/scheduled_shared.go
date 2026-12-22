@@ -135,7 +135,7 @@ func runScheduledWriter(ctx context.Context, s *remote.Session, cfg *config.Conf
 	if err != nil {
 		return err
 	}
-	body, err := startAgentPrompt(task, paths, card.Text)
+	body, err := sharedStartAgentPrompt(task, paths, card.Text)
 	if err != nil {
 		return err
 	}
