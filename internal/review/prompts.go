@@ -9,12 +9,9 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 )
 
-// reviewTemplatesDir holds the reviewer prompt templates below the rules root; roles/*.md
-// include each other, so the directory is rendered as one template set.
 const reviewTemplatesDir = "templates/review"
 
 type reviewContractData struct {
-	// Deprecated: retained only for previously installed templates. Always false.
 	OmittedDiffs              bool
 	Role                      string
 	Scope                     string
@@ -36,6 +33,7 @@ type reviewBootstrapData struct {
 	TaskContext            string
 	AutomaticReviewContext string
 	CallerReviewContext    string
+	RulesRoot              string
 }
 
 type incrementalScopeData struct {
@@ -65,7 +63,6 @@ var roleTemplates = map[string]string{
 	"Hacker":   "role-hacker.md",
 }
 
-// roleRules renders the review-focus text of one role; an unknown role has none.
 func roleRules(role string) (string, error) {
 	name, ok := roleTemplates[role]
 	if !ok {
@@ -79,8 +76,6 @@ func lastMessageOutputContract() (string, error) {
 	return strings.TrimSpace(text), err
 }
 
-// roleContract is the part of a review contract that depends on the role: its scope, its review
-// focus, and its tier rules.
 type roleContract struct {
 	Scope     string
 	RoleRules string
@@ -115,7 +110,6 @@ func buildRoleContract(ctx reviewContext, role string) (roleContract, error) {
 	return roleContract{Scope: scope, RoleRules: roles, TierRules: tiers}, nil
 }
 
-// sharedContract is the part of a review contract every role shares.
 type sharedContract struct {
 	StructuredFindingRules    string
 	ReportLanguageRule        string
@@ -166,7 +160,6 @@ func buildReviewContract(ctx reviewContext) (string, error) {
 	})
 }
 
-// combinedContractData fills review-contract-combined.md.
 type combinedContractData struct {
 	Scope                     string
 	Roles                     []combinedRoleContractData
@@ -183,9 +176,6 @@ type combinedRoleContractData struct {
 	TierRules string
 }
 
-// buildCombinedReviewContract renders the contract of a combined review: the rules of both roles
-// and the report layout that splits it into one part per role. A combined review is a first round,
-// so both roles share the full-review scope.
 func buildCombinedReviewContract(ctx reviewContext) (string, error) {
 	shared, err := buildSharedContract(ctx)
 	if err != nil {
@@ -217,6 +207,7 @@ func reportLanguageRule(language string) (string, error) {
 
 func buildPrompt(ctx reviewContext, evidenceFile, taskContext string) (string, error) {
 	automatic, caller := reviewPromptContext(ctx)
+	rulesRoot, _ := config.ContractRoot()
 	return renderReviewTemplate("bootstrap.md", reviewBootstrapData{
 		Role:                   ctx.role,
 		Root:                   ctx.root,
@@ -227,11 +218,10 @@ func buildPrompt(ctx reviewContext, evidenceFile, taskContext string) (string, e
 		TaskContext:            taskContext,
 		AutomaticReviewContext: automatic,
 		CallerReviewContext:    caller,
+		RulesRoot:              rulesRoot,
 	})
 }
 
-// reviewPromptContext unwraps the producer framing while preserving every byte
-// of the automatic and caller-supplied contexts.
 func reviewPromptContext(ctx reviewContext) (automatic, caller string) {
 	if ctx.archive == nil || ctx.archive.run.PreviousRunID == "" {
 		return "", ctx.reviewContext

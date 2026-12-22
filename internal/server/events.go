@@ -192,7 +192,7 @@ func (s *Server) pruneEventsOnce(ctx context.Context) {
 	if s.events == nil {
 		return
 	}
-	protectedIDs, err := collectPendingReplayOutboxIDs(s.data)
+	protectedIDs, err := s.collectPendingReplayOutboxIDs(ctx)
 	if err != nil {
 		s.log.Error("event retention outbox scan failed", "error", err)
 		return

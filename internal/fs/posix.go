@@ -226,12 +226,30 @@ func ReadRegularFile(root, path string) ([]byte, error) {
 }
 
 func RegularFileExists(root, path string) (bool, error) {
-	fd, _, err := openPosixRegular(root, path, "exists", unix.O_RDONLY|unix.O_NONBLOCK, true)
-	if err != nil || fd < 0 {
+	parent, err := openPosixParent(root, path)
+	if err != nil {
+		if isNotExist(err) {
+			return false, nil
+		}
 		return false, err
 	}
-	unix.Close(fd)
-	return true, nil
+	defer parent.close()
+	var st unix.Stat_t
+	err = unix.Fstatat(parent.parentFD, parent.name, &st, unix.AT_SYMLINK_NOFOLLOW)
+	if err == unix.ENOENT {
+		return false, nil
+	}
+	if err != nil {
+		return false, mapOpenErr("exists", parent.path, err)
+	}
+	switch st.Mode & unix.S_IFMT {
+	case unix.S_IFREG:
+		return true, nil
+	case unix.S_IFLNK:
+		return false, failClosed("exists", parent.path, "symlink is not allowed")
+	default:
+		return false, failClosed("fstat", parent.path, "task document is not a regular file")
+	}
 }
 
 func OpenRegularFileIfExists(root, path string) (*os.File, error) {

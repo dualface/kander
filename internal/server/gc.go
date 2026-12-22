@@ -58,6 +58,7 @@ type gcRun struct {
 	events            *eventHub
 	eventMaxRows      int64
 	minPinnedEventSeq func() uint64
+	collectOutboxIDs  func(context.Context) ([]string, error)
 }
 
 func validGC(req api.ServerGCRequest, known func(string) bool) (gcOptions, error) {
@@ -625,6 +626,7 @@ func (s *Server) gcRoute(r *http.Request) outcome {
 			run := gcRun{
 				data: s.data, version: s.version, now: s.now, targets: s.gcTargets(o.project),
 				events: s.events, eventMaxRows: s.eventMaxRows, minPinnedEventSeq: s.minPinnedEventSeq,
+				collectOutboxIDs: s.collectPendingReplayOutboxIDs,
 			}
 			return run.run(s.shutdown, o)
 		}()

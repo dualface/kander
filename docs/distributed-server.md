@@ -144,6 +144,8 @@ On the server host, run `kander server status --json` to find the running instan
 
 Run `kander list --json` from a checkout already bound to the project to read its cards. For a report across the registry, use each project's `id` with `GET /api/v1/projects/{project}/tasks` and a supported `Kander-Protocol` header. An unfiltered request without `limit` returns cards in every state, including `archived` and `trash`. Use `state` for the current board column, `result` for the outcome, and `completed_at` for the recorded completion time (`finished_at` in CLI JSON).
 
+While `kander server` is running, always read project boards, card documents, and event history through `kander` commands (such as `kander list`, `kander show`, `kander events`, and `kander server export`) or the server HTTP API rather than opening `project.sqlite` or `events.sqlite` directly with external SQLite tools.
+
 The [Kander v2 server snapshot](production-stats.md#kander-v2-server-snapshot) shows a report for nine registered projects, with both cumulative completions and completions in date windows.
 
 ## Task queries and FTS5 search

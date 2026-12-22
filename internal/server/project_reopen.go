@@ -4,6 +4,7 @@ import (
 	"errors"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/dualface/kander/v2/api"
@@ -19,6 +20,7 @@ const (
 )
 
 type unopenedProject struct {
+	openMu     sync.Mutex
 	info       api.Project
 	dir        string
 	err        error
@@ -115,47 +117,55 @@ func (s *Server) reopenProject(u *unopenedProject) {
 			return
 		case <-timer.C:
 		}
-		s.mu.Lock()
+		if done := s.tryReopenProject(u, &delay); done {
+			return
+		}
+	}
+}
+
+func (s *Server) tryReopenProject(u *unopenedProject, delay *time.Duration) bool {
+	u.openMu.Lock()
+	defer u.openMu.Unlock()
+	s.mu.Lock()
+	if s.closing.Load() {
+		s.mu.Unlock()
+		return true
+	}
+	revision := s.bindingRevisions[u.info.ID]
+	renameRev := s.renameRevisions[u.info.ID]
+	s.mu.Unlock()
+	p, err := s.openProject(u.info, u.dir, revision, renameRev, true)
+	s.mu.Lock()
+	u.attempts++
+	if err == nil && !p.startupLeaseHealthy(s.now()) {
+		err = errors.New("startup lease reserve below threshold before project publication")
+	}
+	if err != nil {
+		s.discardUnpublished(u.info.ID, p)
 		if s.closing.Load() {
 			s.mu.Unlock()
-			return
+			return true
 		}
-		revision := s.bindingRevisions[u.info.ID]
-		renameRev := s.renameRevisions[u.info.ID]
+		limit := openRetryMax
+		if err.Error() == u.err.Error() {
+			limit = openRetryRepeatMax
+		}
+		*delay, u.err = min(2*(*delay), limit), err
+		s.logOpenFailure(u)
 		s.mu.Unlock()
-		p, err := s.openProject(u.info, u.dir, revision, renameRev, true)
-		s.mu.Lock()
-		u.attempts++
-		if err == nil && !p.startupLeaseHealthy(s.now()) {
-			err = errors.New("startup lease reserve below threshold before project publication")
-		}
-		if err != nil {
-			s.discardUnpublished(u.info.ID, p)
-			if s.closing.Load() {
-				s.mu.Unlock()
-				return
-			}
-			limit := openRetryMax
-			if err.Error() == u.err.Error() {
-				limit = openRetryRepeatMax
-			}
-			delay, u.err = min(2*delay, limit), err
-			s.logOpenFailure(u)
-			s.mu.Unlock()
-			continue
-		}
-		next, _ := boardrecovery.Step(boardrecovery.Initial(boardrecovery.Params{}), boardrecovery.ReopenPublish{Closing: s.closing.Load()}, boardrecovery.Params{})
-		if !boardrecovery.ServesRequests(next, boardrecovery.Params{}) {
-			s.mu.Unlock()
-			s.discardUnpublished(u.info.ID, p)
-			return
-		}
-		s.projects[u.info.ID], s.byName[u.info.Name] = p, u.info.ID
-		delete(s.unopened, u.info.ID)
-		delete(s.unopenedByName, u.info.Name)
-		s.mu.Unlock()
-		s.hosts.notify()
-		s.log.Info("project opened", "project", u.info.ID, "name", u.info.Name, "attempts", u.attempts, "failing_since", u.since)
-		return
+		return false
 	}
+	next, _ := boardrecovery.Step(boardrecovery.Initial(boardrecovery.Params{}), boardrecovery.ReopenPublish{Closing: s.closing.Load()}, boardrecovery.Params{})
+	if !boardrecovery.ServesRequests(next, boardrecovery.Params{}) {
+		s.mu.Unlock()
+		s.discardUnpublished(u.info.ID, p)
+		return true
+	}
+	s.projects[u.info.ID], s.byName[u.info.Name] = p, u.info.ID
+	delete(s.unopened, u.info.ID)
+	delete(s.unopenedByName, u.info.Name)
+	s.mu.Unlock()
+	s.hosts.notify()
+	s.log.Info("project opened", "project", u.info.ID, "name", u.info.Name, "attempts", u.attempts, "failing_since", u.since)
+	return true
 }

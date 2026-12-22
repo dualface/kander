@@ -1,9 +1,6 @@
 package board
 
-import (
-	"fmt"
-	"strings"
-)
+import "strings"
 
 func (r *ReadTx) ReadReviewInputFull(id, name string) (data []byte, err error) {
 	frozen := name == "task-context.md" || name == "review-context.md"
@@ -96,6 +93,10 @@ func incrementalReviewContext(tx *Transaction, run ReviewRun) (data []byte, err 
 		if e != nil {
 			return e
 		}
+		findings, e := runFindings(tx, run)
+		if e != nil {
+			return e
+		}
 
 		var published ReviewBatchView
 		exists, e := readReviewJSON(tx, "dispositions/"+b.BatchID+".json", &published)
@@ -117,7 +118,7 @@ func incrementalReviewContext(tx *Transaction, run ReviewRun) (data []byte, err 
 				}
 			}
 		}
-		data = []byte(fmt.Sprintf("PREVIOUS_RUN_ID: %s\nPrior report (verbatim):\n%s\nAuthor records (verbatim JSON):\n%s\nCurrent batch disposition (tool generated):\n%s", run.RunID, report, reviewJSON(ledger), reviewJSON(view)))
+		data = renderIncrementalContext(run, report, findings, ledger.Records, view)
 		return nil
 	}()
 	return
