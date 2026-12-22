@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
-import { ACTIVE_CARDS, ALPHA, BETA, DELTA, EPSILON, PROJECT, ZETA, makeBoard, makeCard } from "../test/fixtures";
+import { describe, expect, it, vi } from "vitest";
+import { ACTIVE_CARDS, ALPHA, BETA, DELTA, EPSILON, PROJECT, ZETA, makeBoard, makeCard, makeDetail } from "../test/fixtures";
 import { defaultServer, failure } from "../test/mocks";
 import { renderApp } from "../test/render";
 import { setViewportWidth } from "../test/viewport";
@@ -271,6 +271,78 @@ describe("board", () => {
 
     act(() => releaseRefresh());
     expect(await screen.findByText(BETA.title)).toBeInTheDocument();
+  });
+
+  it("keeps column scroll position unchanged when refreshing while a card is selected", async () => {
+    const manyDone = Array.from({ length: 100 }, (_, i) =>
+      makeCard({
+        task_id: `20261215-scroll-${String(i + 1).padStart(3, "0")}`,
+        title: `Scroll card #${i + 1}`,
+        state: "done",
+        result: "completed",
+      }),
+    );
+    const server = defaultServer(manyDone, []);
+    await renderApp(server);
+
+    const scrollSpy = vi.fn();
+    const firstCard = column("Done").querySelector('[data-task-id="20261215-scroll-001"]') as HTMLElement;
+    expect(firstCard).not.toBeNull();
+    firstCard.scrollIntoView = scrollSpy;
+
+    fireEvent.keyDown(window, { key: "j" });
+    expect(firstCard).toHaveAttribute("data-selected", "true");
+    expect(scrollSpy).toHaveBeenCalledTimes(1);
+
+    const colBody = column("Done").querySelector(".column-body") as HTMLElement;
+    colBody.scrollTop = 640;
+
+    const beforeCalls = server.callsTo("GET", BOARD).length;
+    fireEvent.keyDown(window, { key: "r" });
+    await waitFor(() => expect(server.callsTo("GET", BOARD).length).toBeGreaterThan(beforeCalls));
+    expect(scrollSpy).toHaveBeenCalledTimes(1);
+    expect(colBody.scrollTop).toBe(640);
+  });
+
+  it("caps initial column render to 50 cards even when deep-linking directly to the 1000th card", async () => {
+    setViewportWidth(1440);
+    const manyDone = Array.from({ length: 1000 }, (_, i) =>
+      makeCard({
+        task_id: `20261215-deep-${String(i + 1).padStart(4, "0")}`,
+        title: `Deep card #${i + 1}`,
+        state: "done",
+        result: "completed",
+      }),
+    );
+    const lastCard = manyDone[999];
+    const server = defaultServer(manyDone, []);
+    server.on("GET", `/api/projects/${PROJECT}/tasks/${lastCard.task_id}`, { body: makeDetail(lastCard) });
+
+    await renderApp(server, `#/task/${lastCard.task_id}`);
+    expect(await screen.findByRole("heading", { level: 2, name: lastCard.title })).toBeInTheDocument();
+    expect(within(column("Done")).getAllByRole("link")).toHaveLength(50);
+  });
+
+  it("clears stale keyboard selection from hidden columns when shrinking to narrow viewport", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+
+    setViewportWidth(900);
+    await renderApp(defaultServer([BETA, DELTA], []));
+
+    fireEvent.keyDown(window, { key: "j" });
+    expect(document.querySelector(`[data-task-id="${BETA.task_id}"][data-selected="true"]`)).not.toBeNull();
+
+    setViewportWidth(390);
+    await waitFor(() => expect(screen.getByRole("region", { name: /^Working/ })).toBeInTheDocument());
+    expect(screen.queryByRole("region", { name: /^To do/ })).not.toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "y" });
+    expect(writeText).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(window, { key: "Enter" });
+    expect(window.location.hash).not.toBe(`#/task/${BETA.task_id}`);
+    expect(screen.queryByRole("heading", { level: 2, name: BETA.title })).not.toBeInTheDocument();
   });
 
   it("debounces the search box by 300 ms and sends it as q", async () => {

@@ -89,7 +89,7 @@
 }
 
 .attention-toggle-row {
-  color: var(--accent);
+  color: var(--text-primary);
   font-weight: 600;
 }
 
@@ -273,10 +273,12 @@
   color: var(--status-attention);
 }
 
+.card-tile:hover .card-status-attention,
 .card-tile.is-highlighted .card-status-attention {
   color: var(--text-primary);
 }
 
+.card-tile:hover .card-status-attention .card-status-icon,
 .card-tile.is-highlighted .card-status-attention .card-status-icon {
   color: var(--status-attention);
 }
@@ -394,7 +396,7 @@
 
 .column-more {
   background: var(--bg-surface);
-  color: var(--accent);
+  color: var(--text-primary);
 }
 
 .column-more:hover:not(:disabled) {

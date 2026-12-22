@@ -231,6 +231,25 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
     return defaultNarrowColumn(displayedCols, groupedCards);
   }, [narrowColumnChoice, displayedCols, groupedCards]);
 
+  const visibleSelectedCardId = useMemo(() => {
+    if (selectedCardId === null || !board.data) {
+      return null;
+    }
+    if (layoutTier === "narrow") {
+      const activeCards = groupedCards.get(activeNarrowColumn) ?? [];
+      return activeCards.some((card) => card.task_id === selectedCardId) ? selectedCardId : null;
+    }
+    return displayedCols.some((state) => (groupedCards.get(state) ?? []).some((card) => card.task_id === selectedCardId))
+      ? selectedCardId
+      : null;
+  }, [selectedCardId, board.data, layoutTier, groupedCards, activeNarrowColumn, displayedCols]);
+
+  useEffect(() => {
+    if (selectedCardId !== null && board.data !== null && visibleSelectedCardId === null) {
+      setSelectedCardId(null);
+    }
+  }, [selectedCardId, board.data, visibleSelectedCardId]);
+
   const { statusMap, attentionItems } = useMemo(() => {
     const map = new Map<string, CardStatusInfo>();
     const attention: AttentionItem[] = [];
@@ -363,7 +382,7 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
   };
 
   const copySelectedTaskId = () => {
-    const targetId = selectedCardId ?? taskId;
+    const targetId = visibleSelectedCardId ?? taskId;
     if (!targetId) {
       return;
     }
@@ -389,19 +408,19 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
           return;
         }
         const colCards = groupedCards.get(activeNarrowColumn) ?? [];
-        const nextId = moveColumnCardSelection(colCards, selectedCardId ?? taskId, direction);
+        const nextId = moveColumnCardSelection(colCards, visibleSelectedCardId ?? taskId, direction);
         if (nextId !== null) {
           setSelectedCardId(nextId);
         }
         return;
       }
-      const nextId = moveBoardSelection(board.data, selectedCardId ?? taskId, direction);
+      const nextId = moveBoardSelection(board.data, visibleSelectedCardId ?? taskId, direction);
       if (nextId !== null) {
         setSelectedCardId(nextId);
       }
     },
     onOpenSelected: () => {
-      const targetId = selectedCardId ?? taskId;
+      const targetId = visibleSelectedCardId ?? taskId;
       if (targetId) {
         navigateTask(targetId);
       }
@@ -419,7 +438,7 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
       searchInputRef.current?.focus();
     },
     onOpenActions: () => {
-      const targetId = selectedCardId ?? taskId;
+      const targetId = visibleSelectedCardId ?? taskId;
       if (!targetId || isReadOnly) {
         return;
       }
@@ -699,7 +718,7 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
                       setSelectedCardId(colCards.length > 0 ? colCards[0].task_id : null);
                     }}
                     activeId={taskId}
-                    selectedId={selectedCardId}
+                    selectedId={visibleSelectedCardId}
                     onSelect={setSelectedCardId}
                     attentionItems={attentionItems}
                     statuses={statusMap}

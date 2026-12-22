@@ -164,17 +164,21 @@ export function Board({
 
   const grouped = useMemo(() => cardsByState(data.tasks), [data.tasks]);
   const allColumns = useMemo(() => displayedColumnStates(data, grouped), [data, grouped]);
-  const renderedColumns = layoutTier === "narrow" ? allColumns.filter((state) => state === narrowColumn) : allColumns;
+  const renderedColumns = useMemo(
+    () => (layoutTier === "narrow" ? allColumns.filter((state) => state === narrowColumn) : allColumns),
+    [layoutTier, allColumns, narrowColumn],
+  );
+  const renderedColumnsKey = renderedColumns.join(",");
 
   const effectiveLimits = useMemo(() => {
     const next: Record<string, number> = {};
     for (const state of allColumns) {
       const cards = grouped.get(state) ?? [];
       const base = limits[state] ?? COLUMN_PAGE_SIZE;
-      next[state] = requiredColumnLimit(cards, base, [selectedId, activeId]);
+      next[state] = requiredColumnLimit(cards, base, [selectedId]);
     }
     return next;
-  }, [allColumns, grouped, limits, selectedId, activeId]);
+  }, [allColumns, grouped, limits, selectedId]);
 
   useEffect(() => {
     setLimits((previous) => {
@@ -193,18 +197,28 @@ export function Board({
   }, [allColumns, effectiveLimits]);
 
   const focusTargetId = selectedId ?? activeId;
+  const lastScrolledRef = useRef<{ id: string; colKey: string } | null>(null);
   useEffect(() => {
-    if (!focusTargetId || !boardRef.current) {
+    if (!focusTargetId) {
+      lastScrolledRef.current = null;
+      return;
+    }
+    const previous = lastScrolledRef.current;
+    if (previous && previous.id === focusTargetId && previous.colKey === renderedColumnsKey) {
+      return;
+    }
+    if (!boardRef.current) {
       return;
     }
     const links = boardRef.current.querySelectorAll<HTMLElement>("[data-task-id]");
     for (const element of links) {
       if (element.dataset.taskId === focusTargetId) {
         element.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+        lastScrolledRef.current = { id: focusTargetId, colKey: renderedColumnsKey };
         break;
       }
     }
-  }, [focusTargetId, renderedColumns]);
+  }, [focusTargetId, renderedColumnsKey]);
 
   const handleShowMore = (state: string, nextLimit: number) => {
     setLimits((previous) => ({ ...previous, [state]: nextLimit }));
