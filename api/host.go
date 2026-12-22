@@ -49,6 +49,7 @@ func ValidHostName(name string) bool { return hostNameRe.MatchString(name) }
 
 type HostProject struct {
 	Project   string   `json:"project"`
+	ProjectID string   `json:"project_id,omitempty"`
 	Agents    []string `json:"agents"`
 	Launchers []string `json:"launchers"`
 }

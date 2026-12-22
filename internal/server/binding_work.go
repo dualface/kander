@@ -10,7 +10,7 @@ import (
 )
 
 type BindingBlockers struct {
-	Cards, Integrations, StartOrders []string
+	Cards, Integrations, StartOrders, Schedules []string
 }
 
 type bindingScanError struct{ problem board.Problem }
@@ -20,7 +20,7 @@ func (e *bindingScanError) Error() string {
 }
 
 func (b BindingBlockers) Empty() bool {
-	return len(b.Cards)+len(b.Integrations)+len(b.StartOrders) == 0
+	return len(b.Cards)+len(b.Integrations)+len(b.StartOrders)+len(b.Schedules) == 0
 }
 
 func (b BindingBlockers) Message() string {
@@ -32,6 +32,7 @@ func (b BindingBlockers) Message() string {
 		{"cards", "complete them, or archive or trash them on the user's decision", b.Cards},
 		{"integrations", "complete or release the integration", b.Integrations},
 		{"start orders", "wait for completion or run kander order cancel", b.StartOrders},
+		{"start authorizations", "wait for scheduled starts to finish or run kander start revoke", b.Schedules},
 	} {
 		if len(item.ids) == 0 {
 			continue
@@ -99,6 +100,21 @@ func (p *project) bindingBlockers() (b BindingBlockers, err error) {
 		for id, order := range orders {
 			if order.State == api.StartOrderPending || order.State == api.StartOrderAccepted {
 				b.StartOrders = append(b.StartOrders, id)
+			}
+		}
+		auths, err := r.ListStartAuthorizations()
+		if err != nil {
+			return err
+		}
+		for _, auth := range auths {
+			if auth.Status != board.AuthorizationStatusActive {
+				continue
+			}
+			for _, start := range auth.Schedule {
+				if start.State != board.ScheduleConfirmed && start.State != board.ScheduleBlocked {
+					b.Schedules = append(b.Schedules, auth.ID)
+					break
+				}
 			}
 		}
 		if len(membership.Problems) > 0 {

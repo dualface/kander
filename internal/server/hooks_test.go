@@ -49,7 +49,7 @@ func TestEveryRegisteredRoutePassesAuthorizationExceptProbes(t *testing.T) {
 				case "{name}":
 					part = "test-name"
 					if route.Pattern == http.MethodPost+" "+api.ImportUploadRoute {
-						want.Project, want.ProjectID = part, api.ProjectID(part)
+						want.Project = part
 					}
 				case "{task}":
 					want.Task, part = task, task

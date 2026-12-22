@@ -251,6 +251,7 @@ func (s *Server) registerRoutes(mux *routeTable) {
 	})
 	s.policyRoutes(mux)
 	s.bindingRoutes(mux)
+	s.renameRoutes(mux)
 	const task = "/api/v1/projects/{project}/tasks/{task}"
 	s.projectRoute(mux, taskListRoute, func(p *project, r *http.Request) outcome {
 		query, err := parseTaskList(r.URL.RawQuery)
@@ -478,8 +479,7 @@ func (s *Server) domainWithBodyLimit(bodyLimit int64, fn func(*http.Request) out
 			} else {
 				r.Body = http.MaxBytesReader(w, r.Body, bodyLimit)
 				request := s.withAttribution(r)
-				if s.hooks.AuthorizeAssignment != nil && s.hooks.Authorize != nil {
-
+				if s.hooks.Authorize != nil {
 					request = request.WithContext(context.WithValue(request.Context(), requestScopeKey{}, scope))
 				}
 				if requiresEventProvenance(request) {

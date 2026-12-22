@@ -171,23 +171,35 @@ func (p *project) scheduleGateWith(r *board.ReadTx, graph *board.ScheduleGraph, 
 	if !host.Accepting || host.OrderProtocol < api.ScheduleOrderProtocol || c.Role != board.HandoffRoleStandalone && host.OrderProtocol < api.FinishOrderProtocol {
 		return board.ScheduleWaiting, api.CodeHostUnsupported
 	}
-	for _, project := range host.Projects {
-		if project.Project != p.info.Name {
-			continue
-		}
-		if a.Agent != "" && !slices.Contains(project.Agents, a.Agent) {
-			return board.ScheduleWaiting, api.CodeHostAgentUnavailable
-		}
-		if a.Launcher == "auto" && c.Role == board.HandoffRoleStandalone {
-			if len(project.Launchers) == 0 {
-				return board.ScheduleWaiting, api.CodeHostLauncherUnavailable
-			}
-		} else if a.Launcher != "" && (c.Role == board.HandoffRoleStandalone || a.Launcher != "foreground") && !slices.Contains(project.Launchers, a.Launcher) {
+	project, ok := findHostProject(host.Projects, p.info.ID, p.currentName())
+	if !ok {
+		return board.ScheduleWaiting, api.CodeHostProjectMissing
+	}
+	if a.Agent != "" && !slices.Contains(project.Agents, a.Agent) {
+		return board.ScheduleWaiting, api.CodeHostAgentUnavailable
+	}
+	if a.Launcher == "auto" && c.Role == board.HandoffRoleStandalone {
+		if len(project.Launchers) == 0 {
 			return board.ScheduleWaiting, api.CodeHostLauncherUnavailable
 		}
-		return board.ScheduleReady, "host_check_required"
+	} else if a.Launcher != "" && (c.Role == board.HandoffRoleStandalone || a.Launcher != "foreground") && !slices.Contains(project.Launchers, a.Launcher) {
+		return board.ScheduleWaiting, api.CodeHostLauncherUnavailable
 	}
-	return board.ScheduleWaiting, api.CodeHostProjectMissing
+	return board.ScheduleReady, "host_check_required"
+}
+
+func findHostProject(projects []api.HostProject, projectID, projectName string) (api.HostProject, bool) {
+	for _, hp := range projects {
+		if hp.ProjectID != "" && hp.ProjectID == projectID {
+			return hp, true
+		}
+	}
+	for _, hp := range projects {
+		if hp.ProjectID == "" && hp.Project == projectName {
+			return hp, true
+		}
+	}
+	return api.HostProject{}, false
 }
 
 func (p *project) evaluateScheduledCard(r *board.ReadTx, graph *board.ScheduleGraph, a board.StartAuthorization, c board.AuthorizedCardBinding, start board.ScheduledStart, now time.Time) (board.ScheduledStart, bool) {

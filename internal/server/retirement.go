@@ -8,7 +8,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -22,60 +25,136 @@ import (
 
 const retiredFormat = "retired-groups-v1"
 
+var projectDirNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$`)
+
+func validProjectDirName(dir string) bool {
+	return projectDirNameRe.MatchString(dir) && dir != "." && dir != ".." && !strings.HasSuffix(dir, ".")
+}
+
+type registryProject struct {
+	ID        string             `json:"id"`
+	Name      string             `json:"name"`
+	Dir       string             `json:"dir,omitempty"`
+	Remote    string             `json:"remote,omitempty"`
+	CreatedAt time.Time          `json:"created_at"`
+	BoardPath string             `json:"board_path,omitempty"`
+	Policy    *api.ProjectPolicy `json:"policy,omitempty"`
+}
+
+func (p registryProject) apiProject() api.Project {
+	return api.Project{
+		ID:        p.ID,
+		Name:      p.Name,
+		Remote:    p.Remote,
+		CreatedAt: p.CreatedAt,
+		BoardPath: p.BoardPath,
+		Policy:    p.Policy,
+	}
+}
+
+func registryProjectFrom(info api.Project, dir string) registryProject {
+	return registryProject{
+		ID:        info.ID,
+		Name:      info.Name,
+		Dir:       dir,
+		Remote:    info.Remote,
+		CreatedAt: info.CreatedAt,
+	}
+}
+
 type retiredRegistry struct {
-	Format  string        `json:"format"`
-	Entries []api.Project `json:"entries"`
+	Format  string            `json:"format"`
+	Entries []registryProject `json:"entries"`
 }
 
 type registryWire struct {
 	Projects         json.RawMessage   `json:"projects"`
 	BindingRevisions map[string]uint64 `json:"binding_revisions,omitempty"`
+	RenameRevisions  map[string]uint64 `json:"rename_revisions,omitempty"`
 }
 
 func readRegistryState(data string) (registry, bool, error) {
+	reg, retired, _, err := readRegistryStateWithMeta(data)
+	return reg, retired, err
+}
+
+func readRegistryStateWithMeta(data string) (registry, bool, bool, error) {
 	var wire registryWire
 	found, err := readJSON(data, "projects.json", &wire)
 	if err != nil || !found {
-		return registry{}, false, err
+		return registry{}, false, false, err
 	}
-	reg := registry{BindingRevisions: wire.BindingRevisions}
+	reg := registry{BindingRevisions: wire.BindingRevisions, RenameRevisions: wire.RenameRevisions}
 	retired := bytes.HasPrefix(wire.Projects, []byte("{"))
 	if retired {
 		var value retiredRegistry
 		if err := json.Unmarshal(wire.Projects, &value); err != nil || value.Format != retiredFormat || value.Entries == nil {
-			return reg, false, errors.New("invalid projects.json retirement format")
+			return reg, false, false, errors.New("invalid projects.json retirement format")
 		}
 		reg.Projects = value.Entries
 	} else if err := json.Unmarshal(wire.Projects, &reg.Projects); err != nil || reg.Projects == nil {
-		return reg, false, errors.New("invalid projects.json registry")
+		return reg, false, false, errors.New("invalid projects.json registry")
 	}
 	ids := map[string]bool{}
+	names := map[string]bool{}
+	dirs := map[string]bool{}
+	missingDir := false
 	for i, info := range reg.Projects {
-		if !api.ValidProjectName(info.Name) || info.ID != api.ProjectID(info.Name) {
-			return registry{}, false, errors.New("server data directory " + data + " holds project " + info.ID + " (" + info.Name + ") from an older development build; remove the data directory and import the boards again")
+		if !api.ValidProjectName(info.Name) || !api.ValidProjectID(info.ID) {
+			return registry{}, false, false, errors.New("server data directory " + data + " holds project " + info.ID + " (" + info.Name + ") with an invalid project identity; remove the data directory and import the boards again")
+		}
+		dir := info.Dir
+		if dir == "" {
+			missingDir = true
+			dir = api.ProjectDirName(info.Name)
+		}
+		if !validProjectDirName(dir) {
+			return registry{}, false, false, fmt.Errorf("invalid project directory %q for project %s in projects.json", dir, info.ID)
 		}
 		if ids[info.ID] {
-			return registry{}, false, fmt.Errorf("duplicate project %s in projects.json", info.ID)
+			return registry{}, false, false, fmt.Errorf("duplicate project %s in projects.json", info.ID)
+		}
+		if names[info.Name] {
+			return registry{}, false, false, fmt.Errorf("duplicate project name %s in projects.json", info.Name)
+		}
+		lowerDir := strings.ToLower(dir)
+		if dirs[lowerDir] {
+			return registry{}, false, false, fmt.Errorf("duplicate project directory %s in projects.json", dir)
 		}
 		ids[info.ID] = true
-		reg.Projects[i].BoardPath = projectBoardPath(data, info.Name)
+		names[info.Name] = true
+		dirs[lowerDir] = true
+		reg.Projects[i].Dir = dir
+		reg.Projects[i].BoardPath = projectBoardPathForDir(data, dir)
 	}
-	return reg, retired, nil
+	return reg, retired, missingDir, nil
 }
 
 func writeRegistryState(data string, reg registry, retired bool) error {
-	if !retired {
-		return writeJSON(data, "projects.json", reg)
+	entries := make([]registryProject, len(reg.Projects))
+	for i, p := range reg.Projects {
+		p.BoardPath = ""
+		if p.Dir == "" {
+			p.Dir = api.ProjectDirName(p.Name)
+		}
+		entries[i] = p
 	}
-	entries := append([]api.Project{}, reg.Projects...)
-	for i := range entries {
-		entries[i].BoardPath = ""
+	if !retired {
+		return writeJSON(data, "projects.json", registry{
+			Projects:         entries,
+			BindingRevisions: reg.BindingRevisions,
+			RenameRevisions:  reg.RenameRevisions,
+		})
 	}
 	raw, err := json.Marshal(retiredRegistry{Format: retiredFormat, Entries: entries})
 	if err != nil {
 		return err
 	}
-	return writeJSON(data, "projects.json", registryWire{Projects: raw, BindingRevisions: reg.BindingRevisions})
+	return writeJSON(data, "projects.json", registryWire{
+		Projects:         raw,
+		BindingRevisions: reg.BindingRevisions,
+		RenameRevisions:  reg.RenameRevisions,
+	})
 }
 
 type retirementReport struct {
@@ -114,9 +193,9 @@ func inspectRetirement(ctx context.Context, data string, reg registry, retired b
 		if err := ctx.Err(); err != nil {
 			return report, err
 		}
-		registered[api.ProjectDirName(info.Name)] = true
+		registered[strings.ToLower(info.Dir)] = true
 		item := retirementProject{Name: info.Name, ID: info.ID}
-		err := board.WithReadOnlySnapshotContext(ctx, projectBoardPath(data, info.Name), func(r *board.ReadTx) error {
+		err := board.WithReadOnlySnapshotContext(ctx, projectBoardPathForDir(data, info.Dir), func(r *board.ReadTx) error {
 			item = retirementProject{Name: info.Name, ID: info.ID}
 			if value, _, err := r.GetMeta(v2BetaMigrationMetaKey); err != nil {
 				return err
@@ -135,7 +214,7 @@ func inspectRetirement(ctx context.Context, data string, reg registry, retired b
 		return report, err
 	}
 	for _, entry := range entries {
-		if registered[entry.Name] {
+		if registered[strings.ToLower(entry.Name)] {
 			continue
 		}
 		item := retirementProject{Name: entry.Name}
@@ -236,9 +315,18 @@ func NewRetirementCommand() *cobra.Command {
 }
 
 func (s *Server) requireRetiredRegistry() error {
-	reg, sealed, err := readRegistryState(s.data)
-	if err != nil || sealed {
+	reg, sealed, missingDir, err := readRegistryStateWithMeta(s.data)
+	if err != nil {
 		return err
+	}
+	if sealed {
+		if !missingDir {
+			return nil
+		}
+		if err := writeRegistryState(s.data, reg, true); err != nil {
+			return err
+		}
+		return fs.SyncTree(s.data, s.data, []string{"projects.json"}, nil)
 	}
 	raw, found, err := fs.ReadRegularFileIfExists(s.data, filepath.Join(s.data, "projects.json"))
 	if err != nil {

@@ -127,17 +127,19 @@ func TestRegistrationRefusesALeftoverDirectoryWithTasks(t *testing.T) {
 	}
 }
 
-func TestRegistrationRefusesAnIDOwnedByAnotherName(t *testing.T) {
+func TestRegistrationHandlesIDCollisionAndRefusesExhaustedCollision(t *testing.T) {
 	dir := FastTempDir(t)
 	s := openIdentityServer(t, dir, nil)
 	defer s.Close()
-	registerName(t, s, "golf")
-	registry, err := os.ReadFile(filepath.Join(dir, "projects.json"))
-	testassert.NoErr(t, err)
+	golf := registerName(t, s, "golf")
 
 	original := projectIDFor
-	projectIDFor = func(string) string { return api.ProjectID("golf") }
+	projectIDFor = func(string) string { return golf.ID }
 	t.Cleanup(func() { projectIDFor = original })
+
+	s.saltedIDFor = func(string) (string, string, error) { return golf.ID, api.ProjectDirName("golf"), nil }
+	registryBefore, err := os.ReadFile(filepath.Join(dir, "projects.json"))
+	testassert.NoErr(t, err)
 	_, _, err = s.register(api.RegisterProject{Name: "tennis"})
 	var apiErr *api.Error
 	testassert.False(t, !errors.As(err, &apiErr) || apiErr.Code != api.CodeProjectMismatch, "err = %v", err)
@@ -146,20 +148,47 @@ func TestRegistrationRefusesAnIDOwnedByAnotherName(t *testing.T) {
 		t.Fatalf("directory created for a refused name: %v", err)
 	}
 	after, err := os.ReadFile(filepath.Join(dir, "projects.json"))
-	testassert.False(t, err != nil || !bytes.Equal(after, registry), "registry changed: %v", err)
+	testassert.False(t, err != nil || !bytes.Equal(after, registryBefore), "registry changed: %v", err)
+
+	s.saltedIDFor = nil
+	tennis, created, err := s.register(api.RegisterProject{Name: "tennis"})
+	testassert.NoErr(t, err)
+	testassert.True(t, created, "expected tennis to be created with salted ID")
+	testassert.True(t, api.ValidProjectID(tennis.ID) && tennis.ID != golf.ID, "salted ID = %q, golf = %q", tennis.ID, golf.ID)
+	testassert.True(t, strings.HasPrefix(filepath.Base(filepath.Dir(tennis.BoardPath)), "tennis-"), "salted board path = %q", tennis.BoardPath)
 }
 
-func TestOpenRefusesRegistriesFromOlderBuilds(t *testing.T) {
+func TestOpenRefusesInvalidRegistriesAndAllowsDecoupledIDs(t *testing.T) {
 	t.Parallel()
-	for name, entry := range map[string]api.Project{"random ID": {ID: "p-945270e12a51f03a", Name: "golf"}, "invalid name": {ID: api.ProjectID("go.lf"), Name: "go.lf"}} {
+	for name, entries := range map[string][]registryProject{
+		"invalid ID":           {{ID: "not-a-project-id", Name: "golf"}},
+		"invalid name":         {{ID: api.ProjectID("go.lf"), Name: "go.lf"}},
+		"invalid dir":          {{ID: "p-945270e12a51f03a", Name: "golf", Dir: "../escape"}},
+		"duplicate ID":         {{ID: "p-945270e12a51f03a", Name: "golf", Dir: "golf-a"}, {ID: "p-945270e12a51f03a", Name: "tennis", Dir: "tennis-b"}},
+		"duplicate name":       {{ID: "p-945270e12a51f03a", Name: "golf", Dir: "golf-a"}, {ID: "p-145270e12a51f03b", Name: "golf", Dir: "golf-b"}},
+		"duplicate dir folded": {{ID: "p-945270e12a51f03a", Name: "golf", Dir: "Golf-a"}, {ID: "p-145270e12a51f03b", Name: "tennis", Dir: "golf-a"}},
+	} {
 		t.Run(name, func(t *testing.T) {
 			dir := FastTempDir(t)
-			testassert.NoErr(t, writeJSON(dir, "projects.json", registry{Projects: []api.Project{entry}}))
+			testassert.NoErr(t, writeJSON(dir, "projects.json", registry{Projects: entries}))
 
 			_, err := Open(Options{DataDir: dir, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
-			testassert.False(t, err == nil || !strings.Contains(err.Error(), "remove the data directory and import the boards again"), "err = %v", err)
+			testassert.Err(t, err)
 		})
 	}
+
+	t.Run("decoupled valid ID opens with default dir fallback", func(t *testing.T) {
+		dir := FastTempDir(t)
+		entry := registryProject{ID: "p-945270e12a51f03a", Name: "golf"}
+		testassert.NoErr(t, writeJSON(dir, "projects.json", registry{Projects: []registryProject{entry}}))
+		s, err := Open(Options{DataDir: dir, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+		testassert.NoErr(t, err)
+		defer s.Close()
+		got, err := s.projectByName("golf")
+		testassert.NoErr(t, err)
+		testassert.Eq(t, got.ID, "p-945270e12a51f03a")
+		testassert.Eq(t, got.BoardPath, projectBoardPath(dir, "golf"))
+	})
 }
 
 func TestRegistryNeverStoresTheBoardPath(t *testing.T) {
@@ -285,7 +314,7 @@ func TestProjectsCommandWithoutDataListsNothing(t *testing.T) {
 
 func TestProjectsCommandRefusesOlderRegistries(t *testing.T) {
 	dir := FastTempDir(t)
-	testassert.NoErr(t, writeJSON(dir, "projects.json", registry{Projects: []api.Project{{ID: "p-945270e12a51f03a", Name: "golf"}}}))
+	testassert.NoErr(t, writeJSON(dir, "projects.json", registry{Projects: []registryProject{{ID: "legacy-invalid-id", Name: "golf"}}}))
 
 	code, _, errOut := runProjectsCommand(t, "--data", dir)
 	testassert.False(t, code == 0 || !strings.Contains(errOut, "remove the data directory and import the boards again"), "exit %d: %s", code, errOut)

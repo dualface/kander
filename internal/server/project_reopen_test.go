@@ -133,7 +133,7 @@ func registeredAlpha(t *testing.T, reg registry) api.Project {
 	t.Helper()
 	for _, p := range reg.Projects {
 		if p.Name == "alpha" {
-			return p
+			return p.apiProject()
 		}
 	}
 	t.Fatal("registry lost alpha")

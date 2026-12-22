@@ -423,7 +423,7 @@ var workflowSites = []workflowSite{
 		},
 	}},
 
-	{"server.go", `register`, 5, 0, map[string][]string{
+	{"server.go", `register`, 7, 0, map[string][]string{
 		"projects/create": {
 			`!remoteValid`,
 			`!localValid || !modeValid || (modeLocal && !hasLocal)`,
@@ -435,16 +435,17 @@ var workflowSites = []workflowSite{
 			`require modeLocal := req.Mode == "local"`,
 		},
 		"projects/existing": {
+			`for `,
 			`ok`,
-			`u != nil && u.info.Name == req.Name`,
 			`ok`,
-			`other != nil`,
+			`errors.Is(err, errRegisterTargetChanged)`,
 			`call s.bindRepository`,
 		},
 	}},
 
 	{"repository_binding.go", `bindRepository`, 4, 0, map[string][]string{
 		"projects/existing": {
+			`!stillOwned`,
 			`switch next.LastAction`,
 			`default`,
 			`call p.decideRegisterExisting`,
@@ -487,6 +488,44 @@ var workflowSites = []workflowSite{
 			`call p.appendBindingAudit`,
 			`call p.server.writeRegistry`,
 			`call p.voidBinding`,
+		},
+	}},
+
+	{"rename.go", `renameRoutes`, 1, 0, map[string][]string{
+		"rename/update": {
+			`route "POST /api/v1/projects/{project}/rename"`,
+			`call p.rename`,
+		},
+	}},
+
+	{"rename.go", `rename`, 4, 0, map[string][]string{
+		"rename/update": {
+			`!api.ValidIdentity(clientID) || !api.ValidProjectName(req.NewName) || req.ExpectedName == ""`,
+			`p.renameIsBroken()`,
+			`req.ExpectedName == p.info.Name && req.NewName != p.info.Name`,
+			`!nameConflict`,
+			`call p.bindingBlockers`,
+			`call p.decideRenameCheck`,
+			`call p.writeRename`,
+		},
+		"rename/noop": {
+			`req.NewName == p.info.Name`,
+			`range records`,
+			`r.Void != ""`,
+			`p.decideRenameApplied(r, voided[r.Attempt], r.Receipt == wantReceipt)`,
+			`call p.decideRenameNoop`,
+		},
+	}},
+
+	{"rename.go", `writeRename`, 7, 0, map[string][]string{
+		"rename/persist": {
+			`range records`,
+			`r.Void != ""`,
+			`!voided[r.Attempt] && r.Revision > 0 && r.Revision <= revision && r.Receipt == wantReceipt`,
+			`!ok`,
+			`call p.appendRenameAudit`,
+			`call p.server.writeRegistry`,
+			`call p.voidRename`,
 		},
 	}},
 
