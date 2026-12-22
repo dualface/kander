@@ -53,11 +53,11 @@ theorem step_inv (p : Params) (s s' : State) (e : Event)
   have hb' : Bounds p x := ⟨hk, hrev, hph, hpk, hatt, harev, hla⟩
   rcases accepted_cases hs with
     ⟨nv, rv, lv, mv, ml, hr, hl, cl, un, ic, do_, rfl⟩ |
-    ⟨ml, rr, rl, ss, hc, hi_, hso, hrr, hrl, hss, rfl⟩ |
+    ⟨ml, rr, rl, ss, hc, hi_, hso, hsch, hrr, hrl, hss, rfl⟩ |
     ⟨cl, rfl⟩ | rfl |
-    ⟨cv, tv, em, st, ss, hc, hi_, hso, rm, hss, rfl⟩ |
+    ⟨cv, tv, em, st, ss, hc, hi_, hso, hsch, rm, hss, rfl⟩ |
     ⟨cv, tv, em, rfl⟩ |
-    ⟨tk, cv, tv, em, ss, hc, hi_, hso, rm, htk, hss, rfl⟩ |
+    ⟨tk, cv, tv, em, ss, hc, hi_, hso, hsch, rm, htk, hss, rfl⟩ |
     rfl | rfl | rfl | rfl | rfl | ⟨rm, rfl⟩ | ⟨sh, rfl⟩
   · unpack_step step_registerNew at hs with hg
     obtain ⟨_, _, hbr, _, hpk0, ha0, har0, _⟩ := P.unregClean hg.1
@@ -72,7 +72,7 @@ theorem step_inv (p : Params) (s s' : State) (e : Event)
       · dsimp [regExistingNext]
         refine ⟨hk, hrev, ?_, ?_, hatt, harev, ?_⟩ <;> grind
       · dsimp [regExistingNext]; props_close
-    · have hnext : regExistingNext x ml rr rl ss hc hi_ hso =
+    · have hnext : regExistingNext x ml rr rl ss hc hi_ hso hsch =
           { x with phase := 0, pendingKind := 0, lastAction := 2 } := by
         simp [regExistingNext, regWillBindOrigin, regWillBindLocal, regWantLocalScan, hkx0]
       rw [hnext]
@@ -165,89 +165,89 @@ theorem bounds_of_reach {p : Params} {x : PB} (h : Reachable M p (enc x)) : Boun
 
 theorem bound_project_never_silently_rebound_by_register {p : Params} {x : PB}
     (hr : Reachable M p (enc x)) :
-    (x.kind = 1 → ∀ ml rr rl ss hc hi hso,
+    (x.kind = 1 → ∀ ml rr rl ss hc hi hso hsch,
       (ml = true ∨ rr = 2) →
       step M p (enc x) ⟨"registerExisting",
         [boolV ml, enumV rr, enumV rl, enumV ss,
-         boolV hc, boolV hi, boolV hso]⟩ = none) ∧
-    (x.kind = 2 → ∀ ml rr rl ss hc hi hso,
+         boolV hc, boolV hi, boolV hso, boolV hsch]⟩ = none) ∧
+    (x.kind = 2 → ∀ ml rr rl ss hc hi hso hsch,
       rl = 2 →
       step M p (enc x) ⟨"registerExisting",
         [boolV ml, enumV rr, enumV rl, enumV ss,
-         boolV hc, boolV hi, boolV hso]⟩ = none) ∧
-    (∀ rr ss hc hi hso,
+         boolV hc, boolV hi, boolV hso, boolV hsch]⟩ = none) ∧
+    (∀ rr ss hc hi hso hsch,
       step M p (enc x) ⟨"registerExisting",
         [boolV true, enumV rr, enumV 0, enumV ss,
-         boolV hc, boolV hi, boolV hso]⟩ = none) ∧
-    (x.kind ≠ 0 → ∀ ml rr rl ss hc hi hso s',
+         boolV hc, boolV hi, boolV hso, boolV hsch]⟩ = none) ∧
+    (x.kind ≠ 0 → ∀ ml rr rl ss hc hi hso hsch s',
       step M p (enc x) ⟨"registerExisting",
         [boolV ml, enumV rr, enumV rl, enumV ss,
-         boolV hc, boolV hi, boolV hso]⟩ = some s' →
+         boolV hc, boolV hi, boolV hso, boolV hsch]⟩ = some s' →
       s' = enc { x with phase := 0, pendingKind := 0, lastAction := 2 }) := by
   have hb := bounds_of_reach hr
   refine ⟨?_, ?_, ?_, ?_⟩
-  · intro hk1 ml rr rl ss hc hi hso hbad
+  · intro hk1 ml rr rl ss hc hi hso hsch hbad
     rw [step_registerExisting p x hb]; apply ite_none; intro hg; rcases hbad with rfl | rfl <;> simp_all [regExistingGuard]
-  · intro hk2 ml rr rl ss hc hi hso hrl2
+  · intro hk2 ml rr rl ss hc hi hso hsch hrl2
     rw [step_registerExisting p x hb]; apply ite_none; intro hg; simp_all [regExistingGuard]
-  · intro rr ss hc hi hso
+  · intro rr ss hc hi hso hsch
     rw [step_registerExisting p x hb]; apply ite_none; intro hg; simp_all [regExistingGuard]
-  · intro hkne ml rr rl ss hc hi hso s' hs
+  · intro hkne ml rr rl ss hc hi hso hsch s' hs
     unpack_step (step_registerExisting p x hb) at hs
     simp [regExistingNext, regWillBindOrigin, regWillBindLocal, regWantLocalScan, hkne]
 
 theorem rebind_enforces_cas_nonempty_blockers_and_fail_closed {p : Params} {x : PB}
     (hr : Reachable M p (enc x)) :
-    (∀ tk cv tv em ss hc hi hso rm,
+    (∀ tk cv tv em ss hc hi hso hsch rm,
       (x.kind = 0 ∨ em = false ∨ ss = 1 ∨ ss = 2 ∨
-       hc = true ∨ hi = true ∨ hso = true) →
+       hc = true ∨ hi = true ∨ hso = true ∨ hsch = true) →
       step M p (enc x) ⟨"rebindBegin",
         [enumV tk, boolV cv, boolV tv, boolV em, enumV ss,
-         boolV hc, boolV hi, boolV hso, boolV rm]⟩ = none) ∧
-    (∀ cv tv em ss hc hi hso rm,
+         boolV hc, boolV hi, boolV hso, boolV hsch, boolV rm]⟩ = none) ∧
+    (∀ cv tv em ss hc hi hso hsch rm,
       (x.kind = 0 ∨ em = false ∨ ss = 1 ∨ ss = 2 ∨
-       hc = true ∨ hi = true ∨ hso = true) →
+       hc = true ∨ hi = true ∨ hso = true ∨ hsch = true) →
       step M p (enc x) ⟨"rebindCheck",
         [boolV cv, boolV tv, boolV em, boolV false, enumV ss,
-         boolV hc, boolV hi, boolV hso, boolV rm]⟩ = none) ∧
+         boolV hc, boolV hi, boolV hso, boolV hsch, boolV rm]⟩ = none) ∧
     (x.registered = true → x.phase = 0 → x.kind = 0 →
-      ∀ ml rl hc hi hso, rl = 1 ∨ rl = 2 →
+      ∀ ml rl hc hi hso hsch, rl = 1 ∨ rl = 2 →
       step M p (enc x) ⟨"registerExisting",
         [boolV ml, enumV 0, enumV rl, enumV 2,
-         boolV hc, boolV hi, boolV hso]⟩ = none) ∧
+         boolV hc, boolV hi, boolV hso, boolV hsch]⟩ = none) ∧
     (x.registered = true → x.phase = 0 → x.kind = 0 →
-      ∀ rl ss hc hi hso, (rl = 1 ∨ rl = 2) → (ss = 0 ∨ ss = 1) →
-      (ss = 1 ∨ hc = true ∨ hi = true ∨ hso = true) →
+      ∀ rl ss hc hi hso hsch, (rl = 1 ∨ rl = 2) → (ss = 0 ∨ ss = 1) →
+      (ss = 1 ∨ hc = true ∨ hi = true ∨ hso = true ∨ hsch = true) →
       step M p (enc x) ⟨"registerExisting",
         [boolV true, enumV 0, enumV rl, enumV ss,
-         boolV hc, boolV hi, boolV hso]⟩ = none ∧
+         boolV hc, boolV hi, boolV hso, boolV hsch]⟩ = none ∧
       step M p (enc x) ⟨"registerExisting",
         [boolV false, enumV 0, enumV rl, enumV ss,
-         boolV hc, boolV hi, boolV hso]⟩ =
+         boolV hc, boolV hi, boolV hso, boolV hsch]⟩ =
         some (enc { x with phase := 0, pendingKind := 0, lastAction := 3 })) := by
   have hb := bounds_of_reach hr
   refine ⟨?_, ?_, ?_, ?_⟩
-  · intro tk cv tv em ss hc hi hso rm hbad
+  · intro tk cv tv em ss hc hi hso hsch rm hbad
     rw [step_rebindBegin]; apply ite_none; intro hg
-    rcases hbad with hk0 | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> simp_all [anyBlocker]
-  · intro cv tv em ss hc hi hso rm hbad
+    rcases hbad with hk0 | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> simp_all [anyBlocker]
+  · intro cv tv em ss hc hi hso hsch rm hbad
     rw [step_rebindCheck]; apply ite_none; intro hg
-    rcases hbad with hk0 | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> simp_all [anyBlocker]
-  · intro hreg hph0 hk0 ml rl hc hi hso hrl
+    rcases hbad with hk0 | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> simp_all [anyBlocker]
+  · intro hreg hph0 hk0 ml rl hc hi hso hsch hrl
     rw [step_registerExisting p x hb]; apply ite_none; intro hg
     rcases hrl with rfl | rfl <;> simp_all [regExistingGuard, regWantLocalScan]
-  · intro hreg hph0 hk0 rl ss hc hi hso hrl hss hblk
+  · intro hreg hph0 hk0 rl ss hc hi hso hsch hrl hss hblk
     have hrlne : rl ≠ 0 := by omega
     have hssne2 : ss ≠ 2 := by omega
-    have hnotclean : ss ≠ 0 ∨ anyBlocker hc hi hso = true := by
-      rcases hblk with rfl | rfl | rfl | rfl | rfl | rfl <;> simp [anyBlocker]
+    have hnotclean : ss ≠ 0 ∨ anyBlocker hc hi hso hsch = true := by
+      rcases hblk with rfl | rfl | rfl | rfl | rfl <;> simp [anyBlocker]
     constructor
     · rw [step_registerExisting p x hb]; apply ite_none; intro hg
       rcases hnotclean with hne0 | hab1 <;> simp_all [regExistingGuard, regWantLocalScan]
     · rw [step_registerExisting p x hb]
-      have hguard : regExistingGuard x false 0 rl ss hc hi hso :=
+      have hguard : regExistingGuard x false 0 rl ss hc hi hso hsch :=
         ⟨by omega, by omega, by omega, hreg, hph0, .inl rfl, .inl (by omega), .inl (by omega), .inr ⟨hssne2, .inl rfl⟩⟩
-      have hwl : regWillBindLocal 0 false 0 rl ss hc hi hso = false := by
+      have hwl : regWillBindLocal 0 false 0 rl ss hc hi hso hsch = false := by
         rcases hnotclean with hne0 | hab1 <;> simp [regWillBindLocal, *]
       simp [hguard, regExistingNext, regWillBindOrigin, hk0, hwl, hrlne, hssne2]
 
@@ -255,16 +255,16 @@ theorem binding_revision_monotonic_and_ceiling_safe {p : Params} {x y : PB} {e :
     (hr : Reachable M p (enc x)) (hs : step M p (enc x) e = some (enc y)) :
     x.bindingRev ≤ y.bindingRev ∧ y.bindingRev ≤ x.bindingRev + 1 ∧ y.bindingRev ≤ p "maxRev" ∧
     (e.name ≠ "rebindCommit" → y.bindingRev = x.bindingRev) ∧
-    (∀ tk cv tv em ss hc hi hso rm,
+    (∀ tk cv tv em ss hc hi hso hsch rm,
       (rm = false ∨ x.bindingRev = p "maxRev") →
       step M p (enc x) ⟨"rebindBegin",
         [enumV tk, boolV cv, boolV tv, boolV em, enumV ss,
-         boolV hc, boolV hi, boolV hso, boolV rm]⟩ = none) ∧
-    (∀ cv tv em ss hc hi hso rm,
+         boolV hc, boolV hi, boolV hso, boolV hsch, boolV rm]⟩ = none) ∧
+    (∀ cv tv em ss hc hi hso hsch rm,
       (rm = false ∨ x.bindingRev = p "maxRev") →
       step M p (enc x) ⟨"rebindCheck",
         [boolV cv, boolV tv, boolV em, boolV false, enumV ss,
-         boolV hc, boolV hi, boolV hso, boolV rm]⟩ = none) ∧
+         boolV hc, boolV hi, boolV hso, boolV hsch, boolV rm]⟩ = none) ∧
     (x.registered = true → x.phase = 0 → x.broken = false → x.kind ≠ 0 →
       step M p (enc x) ⟨"rebindNoop", [boolV true, boolV true, boolV true]⟩ =
         some (enc { x with lastAction := 6 })) := by
@@ -275,11 +275,11 @@ theorem binding_revision_monotonic_and_ceiling_safe {p : Params} {x y : PB} {e :
       (e.name ≠ "rebindCommit" → y.bindingRev = x.bindingRev) := by
     rcases accepted_cases hs with
       ⟨nv, rv, lv, mv, ml, hr_, hl, cl, un, ic, do_, rfl⟩ |
-      ⟨ml, rr, rl, ss, hc, hi_, hso, hrr, hrl, hss, rfl⟩ |
+      ⟨ml, rr, rl, ss, hc, hi_, hso, hsch, hrr, hrl, hss, rfl⟩ |
       ⟨cl, rfl⟩ | rfl |
-      ⟨cv, tv, em, st, ss, hc, hi_, hso, rm, hss, rfl⟩ |
+      ⟨cv, tv, em, st, ss, hc, hi_, hso, hsch, rm, hss, rfl⟩ |
       ⟨cv, tv, em, rfl⟩ |
-      ⟨tk, cv, tv, em, ss, hc, hi_, hso, rm, htk, hss, rfl⟩ |
+      ⟨tk, cv, tv, em, ss, hc, hi_, hso, hsch, rm, htk, hss, rfl⟩ |
       rfl | rfl | rfl | rfl | rfl | ⟨rm, rfl⟩ | ⟨sh, rfl⟩
     · unpack_step step_registerNew at hs with hg
       have := (P.unregClean hg.1).2.1; exact ⟨by dsimp; omega, by dsimp; omega, fun _ => by dsimp; omega⟩
@@ -298,9 +298,9 @@ theorem binding_revision_monotonic_and_ceiling_safe {p : Params} {x y : PB} {e :
     · unpack_step step_checkApplied at hs; exact ⟨Nat.le_refl _, by omega, fun _ => rfl⟩
     · unpack_step step_allowStartHost at hs; exact ⟨Nat.le_refl _, by omega, fun _ => rfl⟩
   refine ⟨hmono.1, hmono.2.1, hby.2.1, hmono.2.2, ?_, ?_, ?_⟩
-  · intro tk cv tv em ss hc hi hso rm hceil
+  · intro tk cv tv em ss hc hi hso hsch rm hceil
     rw [step_rebindBegin]; apply ite_none; intro hg; rcases hceil with rfl | heq <;> simp_all <;> omega
-  · intro cv tv em ss hc hi hso rm hceil
+  · intro cv tv em ss hc hi hso hsch rm hceil
     rw [step_rebindCheck]; apply ite_none; intro hg; rcases hceil with rfl | heq <;> simp_all <;> omega
   · intro hreg hph0 hbr hkne; rw [step_rebindNoop]; simp [hreg, hph0, hbr, hkne]
 
@@ -308,15 +308,15 @@ theorem binding_crash_audit_soundness_and_broken_lock {p : Params} {x : PB}
     (hr : Reachable M p (enc x)) :
     (x.phase = 0 → x.broken = false → x.attempt ≠ 1) ∧
     (x.broken = true →
-      (∀ cv tv em st ss hc hi hso rm,
+      (∀ cv tv em st ss hc hi hso hsch rm,
         step M p (enc x) ⟨"rebindCheck",
           [boolV cv, boolV tv, boolV em, boolV st, enumV ss,
-           boolV hc, boolV hi, boolV hso, boolV rm]⟩ = none) ∧
+           boolV hc, boolV hi, boolV hso, boolV hsch, boolV rm]⟩ = none) ∧
       (∀ cv tv em, step M p (enc x) ⟨"rebindNoop", [boolV cv, boolV tv, boolV em]⟩ = none) ∧
-      (∀ tk cv tv em ss hc hi hso rm,
+      (∀ tk cv tv em ss hc hi hso hsch rm,
         step M p (enc x) ⟨"rebindBegin",
           [enumV tk, boolV cv, boolV tv, boolV em, enumV ss,
-           boolV hc, boolV hi, boolV hso, boolV rm]⟩ = none) ∧
+           boolV hc, boolV hi, boolV hso, boolV hsch, boolV rm]⟩ = none) ∧
       step M p (enc x) ⟨"rebindCommit", []⟩ = none ∧
       step M p (enc x) ⟨"rebindFinish", []⟩ = none ∧
       step M p (enc x) ⟨"rebindVoid", []⟩ = none ∧
@@ -336,9 +336,9 @@ theorem binding_crash_audit_soundness_and_broken_lock {p : Params} {x : PB}
   · intro hph0 hbr ha1
     rcases (P.attemptUnapplied ha1).2.2.2 with h2 | ⟨_, hbr1⟩ <;> simp_all
   · intro hbr
-    refine ⟨fun _ _ _ _ _ _ _ _ _ => by rw [step_rebindCheck]; simp [hbr],
+    refine ⟨fun _ _ _ _ _ _ _ _ _ _ => by rw [step_rebindCheck]; simp [hbr],
       fun _ _ _ => by rw [step_rebindNoop]; simp [hbr],
-      fun _ _ _ _ _ _ _ _ _ => by rw [step_rebindBegin]; simp [hbr],
+      fun _ _ _ _ _ _ _ _ _ _ => by rw [step_rebindBegin]; simp [hbr],
       by rw [step_rebindCommit p x hb]; simp [hbr],
       by rw [step_rebindFinish]; simp [hbr],
       by rw [step_rebindVoid]; simp [hbr],
@@ -374,13 +374,13 @@ theorem neg_control_drop_binding_ceiling_wraps_to_zero :
     (∀ p : Params, ∀ x : PB,
       step M p (enc x) ⟨"rebindBegin",
         [enumV 1, boolV true, boolV true, boolV true, enumV 0,
-         boolV false, boolV false, boolV false, boolV false]⟩ = none) :=
+         boolV false, boolV false, boolV false, boolV false, boolV false]⟩ = none) :=
   ⟨by decide, fun _ _ => by rw [step_rebindBegin]; simp⟩
 
 theorem neg_control_drop_binding_broken_guard (p : Params) (x : PB) (hbr : x.broken = true) :
     step M p (enc x) ⟨"rebindBegin",
       [enumV 1, boolV true, boolV true, boolV true, enumV 0,
-       boolV false, boolV false, boolV false, boolV true]⟩ = none ∧
+       boolV false, boolV false, boolV false, boolV false, boolV true]⟩ = none ∧
     step M p (enc x) ⟨"rebindNoop", [boolV true, boolV true, boolV true]⟩ = none :=
   ⟨by rw [step_rebindBegin]; simp [hbr], by rw [step_rebindNoop]; simp [hbr]⟩
 
@@ -388,14 +388,14 @@ theorem neg_control_drop_incomplete_scan_fail_closed {p : Params} {x : PB}
     (hr : Reachable M p (enc x)) (hreg : x.registered = true) (hph0 : x.phase = 0) :
     step M p (enc x) ⟨"rebindBegin",
       [enumV 1, boolV true, boolV true, boolV true, enumV 1,
-       boolV false, boolV false, boolV false, boolV true]⟩ = none ∧
+       boolV false, boolV false, boolV false, boolV false, boolV true]⟩ = none ∧
     (x.kind = 0 →
       step M p (enc x) ⟨"registerExisting",
         [boolV true, enumV 0, enumV 1, enumV 1,
-         boolV false, boolV false, boolV false]⟩ = none) :=
+         boolV false, boolV false, boolV false, boolV false]⟩ = none) :=
   ⟨by rw [step_rebindBegin]; simp,
    fun hk0 => ((rebind_enforces_cas_nonempty_blockers_and_fail_closed hr).2.2.2
-     hreg hph0 hk0 1 1 false false false (.inl rfl) (.inr rfl) (.inl rfl)).1⟩
+     hreg hph0 hk0 1 1 false false false false (.inl rfl) (.inr rfl) (.inl rfl)).1⟩
 
 theorem neg_control_drop_local_start_host_check (p : Params) (x : PB) (hk2 : x.kind = 2) :
     step M p (enc x) ⟨"allowStartHost", [boolV false]⟩ = none := by

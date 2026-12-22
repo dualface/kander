@@ -3,12 +3,12 @@ package vectortest
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
+	"io"
 	"os"
 	"testing"
 )
 
-// ReplayTraces checks long Lean paths without enumerating every possible
-// event sequence at their depth. Events come from the machine's alphabet.
 func ReplayTraces[P, S, E any](t testing.TB, path string, m Machine[P, S, E]) {
 	t.Helper()
 	f, err := os.Open(path)
@@ -16,15 +16,21 @@ func ReplayTraces[P, S, E any](t testing.TB, path string, m Machine[P, S, E]) {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	scan := bufio.NewScanner(f)
+	if _, err := CheckTraces(f, m); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func CheckTraces[P, S, E any](r io.Reader, m Machine[P, S, E]) (int, error) {
+	scan := bufio.NewScanner(r)
 	scan.Buffer(nil, maxLineBytes)
 	var h struct {
 		Machine string
 		Params  []json.RawMessage
 		Traces  int
 	}
-	if !scan.Scan() || json.Unmarshal(scan.Bytes(), &h) != nil || h.Machine != m.Name || h.Traces < 1 || len(h.Params) != len(m.Params) {
-		t.Fatalf("invalid %s trace header", m.Name)
+	if !scan.Scan() || json.Unmarshal(scan.Bytes(), &h) != nil || h.Machine != m.Name || h.Traces < 1 || len(h.Params) == 0 || len(h.Params) != len(m.Params) {
+		return 0, fmt.Errorf("invalid %s trace header", m.Name)
 	}
 	events := map[string]E{}
 	for _, e := range m.Events {
@@ -32,11 +38,11 @@ func ReplayTraces[P, S, E any](t testing.TB, path string, m Machine[P, S, E]) {
 	}
 	for i, p := range m.Params {
 		if m.EncodeParams(p) != string(h.Params[i]) {
-			t.Fatalf("unexpected trace parameters at %d", i)
+			return 0, fmt.Errorf("unexpected trace parameters at %d", i)
 		}
 	}
 	var state S
-	trace, step, pi := -1, 0, -1
+	trace, step, pi, steps := h.Traces-1, 0, -1, 0
 	for scan.Scan() {
 		var row struct {
 			Params, Trace, Step         int
@@ -44,33 +50,39 @@ func ReplayTraces[P, S, E any](t testing.TB, path string, m Machine[P, S, E]) {
 			Accepted                    bool
 		}
 		if err := json.Unmarshal(scan.Bytes(), &row); err != nil {
-			t.Fatal(err)
+			return steps, err
 		}
 		if row.Step == 0 {
-			if row.Trace != trace+1 || row.Params < 0 || row.Params >= len(m.Params) {
-				t.Fatalf("invalid trace start: %s", scan.Bytes())
+			nextParams, nextTrace := pi, trace+1
+			if nextTrace == h.Traces {
+				nextParams, nextTrace = pi+1, 0
 			}
-			trace, step, pi = row.Trace, 0, row.Params
+			if row.Params != nextParams || row.Trace != nextTrace || nextParams >= len(m.Params) {
+				return steps, fmt.Errorf("invalid trace start: %s", scan.Bytes())
+			}
+			pi, trace, step = nextParams, nextTrace, 0
 			state = m.Initial(m.Params[pi])
 		}
 		if pi < 0 || row.Trace != trace || row.Params != pi || row.Step != step || m.EncodeState(state) != string(row.State) || m.EncodeQueries(state, m.Params[pi]) != string(row.Queries) {
-			t.Fatalf("trace precondition mismatch: %s", scan.Bytes())
+			return steps, fmt.Errorf("trace precondition mismatch: %s", scan.Bytes())
 		}
 		ev, ok := events[string(row.Event)]
 		if !ok {
-			t.Fatalf("trace event missing from alphabet: %s", row.Event)
+			return steps, fmt.Errorf("trace event missing from alphabet: %s", row.Event)
 		}
 		next, accepted := m.Step(state, ev, m.Params[pi])
 		if accepted != row.Accepted || m.EncodeState(next) != string(row.Next) {
-			t.Fatalf("trace %d step %d got (%s, %v), want (%s, %v)", trace, step, m.EncodeState(next), accepted, row.Next, row.Accepted)
+			return steps, fmt.Errorf("parameters %d trace %d step %d got (%s, %v), want (%s, %v)", pi, trace, step, m.EncodeState(next), accepted, row.Next, row.Accepted)
 		}
 		state = next
 		step++
+		steps++
 	}
 	if err := scan.Err(); err != nil {
-		t.Fatal(err)
+		return steps, err
 	}
-	if trace+1 != h.Traces {
-		t.Fatalf("found %d traces, want %d", trace+1, h.Traces)
+	if pi != len(m.Params)-1 || trace != h.Traces-1 {
+		return steps, fmt.Errorf("traces end at parameters %d trace %d, want parameters %d trace %d", pi, trace, len(m.Params)-1, h.Traces-1)
 	}
+	return steps, nil
 }
