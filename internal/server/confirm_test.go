@@ -26,7 +26,7 @@ const confirmPattern = "POST /api/v1/projects/{project}/tasks/{task}/confirm"
 func TestConfirmRouteInventory(t *testing.T) {
 	t.Parallel()
 	routes := publicserver.Routes()
-	testassert.Eq(t, len(routes), 105, "routes = %d, want 105", len(routes))
+	testassert.Eq(t, len(routes), 106, "routes = %d, want 106", len(routes))
 
 	var hasConfirm, hasReclaim bool
 	for _, route := range routes {
