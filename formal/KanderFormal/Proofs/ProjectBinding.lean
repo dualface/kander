@@ -368,14 +368,75 @@ theorem binding_local_start_host_restriction {p : Params} {x : PB}
     fun hk1 _ => by rw [step_allowStartHost]; simp [hreg, hk1],
     fun hk2 => ⟨by rw [step_allowStartHost]; simp [hreg, hk2], by rw [step_allowStartHost]; simp [hreg, hk2]⟩⟩
 
+private def noCeilingFixedWidth : Machine :=
+  { M with events := M.events.map fun ev =>
+      if ev.name = "rebindBegin" then
+        { ev with
+          guard :=
+            andE (f "registered") (andE (phaseIs "idle") (andE (notE (f "broken"))
+              (andE (a "clientValid") (andE (a "targetValid") (andE (a "expectedMatch")
+                (andE (notE (kindIs "unbound")) (andE (ne (a "targetKind") (kindLit "unbound"))
+                  (andE (eq (a "scanStatus") (scanLit "clean"))
+                    (andE (notE anyBlockerExpr) (a "room")))))))))),
+          assigns := [
+            ("phase", phaseLit "rebindAuditAppended"),
+            ("pendingKind", a "targetKind"),
+            ("attempt", attemptLit "unapplied"),
+            ("attemptRev", .ite (eq (f "bindingRev") (p "maxRev")) (.natLit 0)
+              (.add (f "bindingRev") (.natLit 1)))
+          ] }
+      else ev }
+
+abbrev cleanBegin (tk : Nat) : Event :=
+  ⟨"rebindBegin", [enumV tk, boolV true, boolV true, boolV true, enumV 0,
+    boolV false, boolV false, boolV false, boolV false, boolV true]⟩
+
+theorem idle_at_revision_reachable {p : Params} (k n : Nat) (hk : k < 3) (hk0 : k = 0 → n = 0)
+    (hn : n ≤ p "maxRev") :
+    Reachable M p (enc ⟨true, k, n, false, 0, 0, if n = 0 then 0 else 2, n, if n = 0 then 1 else 7⟩) := by
+  have created : ∀ ml hr hl, (ml = false ∨ hl = true) →
+      Reachable M p (enc ⟨true, newKind ml hr hl, 0, false, 0, 0, 0, 0, 1⟩) := fun ml hr hl hm =>
+    .step ⟨"registerNew", [boolV true, boolV true, boolV true, boolV true, boolV ml,
+        boolV hr, boolV hl, boolV false, boolV false, boolV false, boolV false]⟩ .init (by
+      change step M p (enc ⟨false, 0, 0, false, 0, 0, 0, 0, 0⟩) _ = _
+      rw [step_registerNew]; simp [hm])
+  induction n generalizing k with
+  | zero =>
+    split_fin hk
+    · exact created false false false (.inl rfl)
+    · exact created false true false (.inl rfl)
+    · exact created true false true (.inr rfl)
+  | succ n ih =>
+    have hkne : k ≠ 0 := fun h => by have := hk0 h; omega
+    have hr := ih 1 (by decide) (fun h => by cases h) (by omega)
+    let z1 : PB := ⟨true, 1, n, false, 2, k, 1, n + 1, if n = 0 then 1 else 7⟩
+    let z2 : PB := ⟨true, k, n + 1, false, 3, 0, 2, n + 1, 7⟩
+    have hr1 : Reachable M p (enc z1) := .step (cleanBegin k) hr (by
+      rw [cleanBegin, step_rebindBegin]; simp [anyBlocker, z1, hk, hkne]; omega)
+    have hs2 : step M p (enc z1) ⟨"rebindCommit", []⟩ = some (enc z2) := by
+      rw [step_rebindCommit p z1 (bounds_of_reach hr1)]; simp [z1, z2, hkne]
+    exact .step ⟨"rebindFinish", []⟩ (.step _ hr1 hs2) (by
+      rw [step_rebindFinish]; simp [z2])
+
 theorem neg_control_drop_binding_ceiling_wraps_to_zero :
-    let maxU64 : UInt64 := UInt64.ofNat (2^64 - 1)
-    maxU64 + 1 = 0 ∧
-    (∀ p : Params, ∀ x : PB,
-      step M p (enc x) ⟨"rebindBegin",
-        [enumV 1, boolV true, boolV true, boolV true, enumV 0,
-         boolV false, boolV false, boolV false, boolV false, boolV false]⟩ = none) :=
-  ⟨by decide, fun _ _ => by rw [step_rebindBegin]; simp⟩
+    let p : Params := fun _ => 2^64 - 1
+    let x : PB := ⟨true, 1, 2^64 - 1, false, 0, 0, 2, 2^64 - 1, 7⟩
+    let y : PB := ⟨true, 1, 2^64 - 1, false, 2, 1, 1, 0, 7⟩
+    (∀ n, n ≤ p "maxRev" →
+      (UInt64.ofNat n + 1).toNat = if n = p "maxRev" then 0 else n + 1) ∧
+    Reachable M p (enc x) ∧ step M p (enc x) (cleanBegin 1) = none ∧
+    step noCeilingFixedWidth p (enc x) (cleanBegin 1) = some (enc y) ∧
+    y.attemptRev = (UInt64.ofNat x.bindingRev + 1).toNat ∧ y.attemptRev = 0 ∧
+    recoverAttempt y = 3 ∧ ¬ Inv p (enc y) := by
+  intro p x y
+  refine ⟨?_, ?_, by decide, by decide, by decide, rfl, by decide, fun h => ?_⟩
+  · intro n hn
+    have hn' : n ≤ 2^64 - 1 := hn
+    show (UInt64.ofNat n + 1).toNat = if n = 2^64 - 1 then 0 else n + 1
+    rw [UInt64.toNat_add, UInt64.toNat_ofNat']
+    split <;> simp <;> omega
+  · simpa [x] using idle_at_revision_reachable (p := p) 1 (2^64 - 1) (by decide) (fun h => by cases h) (Nat.le_refl _)
+  · exact absurd ((props_of_inv h).phaseRebindAudit rfl).2.2.2.2.2 (by decide)
 
 theorem neg_control_drop_binding_broken_guard (p : Params) (x : PB) (hbr : x.broken = true) :
     step M p (enc x) ⟨"rebindBegin",
@@ -409,6 +470,7 @@ def audited : List Lean.Name := [
   ``binding_revision_monotonic_and_ceiling_safe,
   ``binding_crash_audit_soundness_and_broken_lock,
   ``binding_local_start_host_restriction,
+  ``idle_at_revision_reachable,
   ``neg_control_drop_binding_ceiling_wraps_to_zero,
   ``neg_control_drop_binding_broken_guard,
   ``neg_control_drop_incomplete_scan_fail_closed,

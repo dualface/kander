@@ -28,6 +28,11 @@ var vectorEvents = []Event{
 	PreflightResume{RecordValid: true, LockHeld: true, RepoOk: true},
 }
 
+var traceEvents = []Event{
+	PreflightResume{LockHeld: true, RepoOk: true}, PreflightResume{RecordValid: true, RepoOk: true},
+	PreflightResume{RecordValid: true, LockHeld: true},
+}
+
 func encodeParams(p Params) string {
 	return vectortest.Object()
 }

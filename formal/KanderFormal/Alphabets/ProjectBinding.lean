@@ -1,6 +1,6 @@
 import KanderFormal.RegistryTypes
 import KanderFormal.Proofs.ProjectBinding
-import KanderFormal.Proofs.ProjectBindingRecovery
+import KanderFormal.Proofs.ProjectBindingJournal
 
 namespace KanderFormal.Registry
 
@@ -62,7 +62,8 @@ def projectBindingEntries : List Entry := [
       natDomain := []
       events := projectBindingEvents
     }
-    theorems := Proofs.ProjectBinding.audited ++ Proofs.ProjectBindingRecovery.audited }
+    theorems := Proofs.ProjectBinding.audited ++ Proofs.ProjectBindingRecovery.audited ++
+      Proofs.ProjectBindingJournal.audited }
 ]
 
 end KanderFormal.Registry

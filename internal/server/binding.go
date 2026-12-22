@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -73,6 +75,9 @@ func (p *project) rebind(scope receiptScope, req api.ProjectBindingUpdate, clien
 		if err != nil {
 			return outcome{err: err}, true
 		}
+		if err := validateBindingRecords(p.bindingIsBound(), p.server.bindingRevisions[p.info.ID], records); err != nil {
+			return outcome{err: apiError(api.CodeEvidenceIncomplete, err.Error())}, true
+		}
 		voided := bindingVoids(records)
 		wantReceipt := scope.receipt(bindingOperation).name
 		wantDigest := requestDigest(bindingOperation, req)
@@ -130,14 +135,34 @@ func (p *project) writeBinding(scope receiptScope, expectedRemote, remote, clien
 	if err != nil {
 		return outcome{err: err}
 	}
-	attempt, err := newPolicyID()
+	records, err := p.readBindingAudit()
 	if err != nil {
 		return outcome{err: err}
 	}
 	revision := p.server.bindingRevisions[p.info.ID]
+	if err := validateBindingRecords(p.bindingIsBound(), revision, records); err != nil {
+		return outcome{err: apiError(api.CodeEvidenceIncomplete, err.Error())}
+	}
+	voided := bindingVoids(records)
+	wantReceipt := scope.receipt(bindingOperation).name
+	usedAttempts := map[string]bool{}
+	for _, r := range records {
+		if r.Void != "" {
+			usedAttempts[r.Void] = true
+			continue
+		}
+		usedAttempts[r.Attempt] = true
+		if !voided[r.Attempt] && r.Receipt == wantReceipt {
+			return outcome{err: apiError(api.CodeEvidenceIncomplete, "repository binding audit already holds a write for this receipt")}
+		}
+	}
+	attempt, err := freshBindingAttemptID(usedAttempts)
+	if err != nil {
+		return outcome{err: err}
+	}
 	next := p.view()
 	next.Remote = remote
-	record := bindingAudit{Attempt: attempt, Revision: revision + 1, At: p.server.now(), ClientID: clientID, IdempotencyKey: scope.key, Receipt: scope.receipt(bindingOperation).name, Digest: requestDigest(bindingOperation, api.ProjectBindingUpdate{ExpectedRemote: expectedRemote, Remote: remote}), OldRemote: p.info.Remote, NewRemote: remote, Project: next}
+	record := bindingAudit{Attempt: attempt, Revision: revision + 1, At: p.server.now(), ClientID: clientID, IdempotencyKey: scope.key, Receipt: wantReceipt, Digest: requestDigest(bindingOperation, api.ProjectBindingUpdate{ExpectedRemote: expectedRemote, Remote: remote}), OldRemote: p.info.Remote, NewRemote: remote, Project: next}
 	if err := p.appendBindingAudit(record); err != nil {
 		p.voidBinding(st, params, record)
 		return outcome{err: err}
@@ -173,6 +198,19 @@ func (p *project) writeBinding(scope receiptScope, expectedRemote, remote, clien
 	return outcome{status: http.StatusOK, body: next}
 }
 
+func freshBindingAttemptID(used map[string]bool) (string, error) {
+	for range 16 {
+		id, err := newPolicyID()
+		if err != nil {
+			return "", err
+		}
+		if !used[id] {
+			return id, nil
+		}
+	}
+	return "", errors.New("could not allocate a fresh repository binding attempt ID")
+}
+
 func (p *project) bindingFault(stage string) {
 	if p.bindingFaultHook != nil {
 		p.bindingFaultHook(stage)
@@ -198,9 +236,55 @@ func bindingVoids(records []bindingAudit) map[string]bool {
 	return voided
 }
 
+func validateBindingRecords(bound bool, diskRev uint64, records []bindingAudit) error {
+	if !bound && diskRev > 0 {
+		return fmt.Errorf("corrupt repository binding audit: unbound project at revision %d", diskRev)
+	}
+	voided := bindingVoids(records)
+	seenAttempts := map[string]bool{}
+	seenReceipts := map[string]bool{}
+	seenRevisions := map[uint64]bool{}
+	for _, r := range records {
+		if r.Void != "" {
+			if r.Attempt != "" {
+				return errors.New("corrupt repository binding audit: row has both attempt and void")
+			}
+			continue
+		}
+		if r.Attempt == "" {
+			return errors.New("corrupt repository binding audit: write row missing attempt")
+		}
+		if seenAttempts[r.Attempt] {
+			return errors.New("corrupt repository binding audit: duplicate attempt " + r.Attempt)
+		}
+		seenAttempts[r.Attempt] = true
+		if voided[r.Attempt] {
+			continue
+		}
+		if seenReceipts[r.Receipt] {
+			return errors.New("corrupt repository binding audit: duplicate receipt " + r.Receipt)
+		}
+		seenReceipts[r.Receipt] = true
+		if r.Revision == 0 || r.Revision > diskRev {
+			continue
+		}
+		if seenRevisions[r.Revision] {
+			return fmt.Errorf("corrupt repository binding audit: duplicate applied revision %d", r.Revision)
+		}
+		seenRevisions[r.Revision] = true
+	}
+	if uint64(len(seenRevisions)) != diskRev {
+		return fmt.Errorf("corrupt repository binding audit: expected %d applied revisions, found %d", diskRev, len(seenRevisions))
+	}
+	return nil
+}
+
 func (p *project) openBindingAudit() error {
 	records, err := p.readBindingAudit()
 	if err != nil {
+		return err
+	}
+	if err := validateBindingRecords(p.bindingIsBound(), p.bindingRevision, records); err != nil {
 		return err
 	}
 	voided := bindingVoids(records)
@@ -224,8 +308,7 @@ func (p *project) readBindingAudit() ([]bindingAudit, error) {
 		for _, row := range rows {
 			var record bindingAudit
 			if err := json.Unmarshal(row.Payload, &record); err != nil {
-				p.log().Warn("skipped a damaged repository binding audit line", "error", err)
-				continue
+				return fmt.Errorf("corrupt repository binding audit row %d: %w", row.Seq, err)
 			}
 			records = append(records, record)
 		}
