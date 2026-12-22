@@ -486,3 +486,15 @@ func TestConfigBriefTextIsShorterThanTheFullSummary(t *testing.T) {
 	testassert.True(t, len(brief.stdout) < len(full.stdout), "brief=%q", brief.stdout)
 	testassert.True(t, strings.Count(brief.stderr, "\n") < strings.Count(full.stderr, "\n"), "brief stderr=%q", brief.stderr)
 }
+
+func TestConfigBriefTextShowsTheCombinedReview(t *testing.T) {
+	testkit.WriteConfig(t, filepath.Join(t.TempDir(), "config.json"), forwardCompatDocument(t, true), testkit.SetConfigEnv())
+	cfg, err := config.Load(true)
+	testassert.NoErr(t, err)
+	cfg.CombinedReview = map[string]map[string]string{"large": {"agent": "codex", "model": "sample-model", "effort": "high"}}
+	_, err = config.Save(cfg)
+	testassert.NoErr(t, err)
+	brief := runConfigCommand(t, "--brief")
+	testassert.Eq(t, brief.code, 0, "stderr=%q", brief.stderr)
+	testassert.Contains(t, brief.stdout, config.Text("config.combined_review")+" "+config.Text("config.large")+": codex sample-model high")
+}

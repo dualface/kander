@@ -133,7 +133,14 @@ func outsideCommits(root, revisions, cardText string) ([]string, error) {
 	if start < 0 || end < start {
 		return nil, archiveError("git author identity required")
 	}
-	own, err := gitText(root, "log", "--format=%H %ae", revisions, "--not", "--glob=refs/heads/"+branch, "--glob=refs/remotes/*/"+branch)
+	arguments := []string{"log", "--format=%H %ae", revisions, "--not", "--glob=refs/remotes/*/" + branch}
+	local := "refs/heads/" + branch
+	if _, _, code, err := gitCommand([]string{"show-ref", "--verify", "--quiet", local}, root, ""); err != nil {
+		return nil, err
+	} else if code == 0 {
+		arguments = append(arguments, local)
+	}
+	own, err := gitText(root, arguments...)
 	if err != nil {
 		return nil, err
 	}

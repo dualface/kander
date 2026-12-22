@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -299,11 +301,118 @@ func TestDisposeRefusesTheWholeFileAndListsEveryProblem(t *testing.T) {
 	flow.firstReview(t, findingsReport(twoFindings))
 	before := flow.revision(t)
 	file := filepath.Join(t.TempDir(), "dispositions.json")
-	testkit.WriteFile(t, file, `[{"finding_id":"PMQA-02","status":"deferred","basis":"wording"},{"finding_id":"PMQA-02","status":"deferred","basis":"again"},{"finding_id":"PMQA-09","status":"deferred","basis":"x"},{"finding_id":"PMQA-01","status":"fixed","basis":"no commit"}]`)
+	testkit.WriteFile(t, file, `[{"finding_id":"PMQA-02","status":"deferred","basis":"wording"},{"finding_id":"PMQA-02","status":"deferred","basis":"again"},{"finding_id":"PMQA-09","status":"deferred","basis":"x","author":"codex"},{"finding_id":"PMQA-01","status":"fixed","basis":"no commit"}]`)
 	code, _, stderr := runEmitted(t, pickCommand(t, flow.next(t, "fix-round"), "kander review dispose"), "<absolute-dispositions.json>", file)
 	testassert.Eq(t, code, 2, stderr)
-	for _, want := range []string{"nothing was written; 3 item", "item 1: finding PMQA-02", "no finding PMQA-09", "item 3 (PMQA-01)"} {
+	for _, want := range []string{"nothing was written; 4 item", "item 2 (PMQA-09): unknown field author", "item 1: finding PMQA-02", "no finding PMQA-09", "item 3 (PMQA-01)"} {
 		testassert.Contains(t, stderr, want)
 	}
 	testassert.Eq(t, flow.revision(t), before)
+}
+
+func TestDisposeOfAnEmptyRunStopsOnAnotherWriter(t *testing.T) {
+	flow := newShortFlow(t, "short-empty")
+	flow.firstReview(t, findingsReport(`{"FINDINGS":[],"NON_BLOCKING":[]}`))
+	dispose := pickCommand(t, flow.next(t, "fix-round"), "kander review dispose")
+	before := flow.revision(t)
+	file := filepath.Join(t.TempDir(), "null.json")
+	testkit.WriteFile(t, file, "null")
+	code, _, stderr := runEmitted(t, dispose+" --file "+file)
+	testassert.Eq(t, code, 2, stderr)
+	testassert.Contains(t, stderr, "must be a JSON array")
+	testassert.Eq(t, flow.revision(t), before)
+
+	*flow.before = func(r *http.Request) {
+		if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/assign") {
+			return
+		}
+		*flow.before = nil
+		_, err := flow.project.PutDocument(t.Context(), client.NewKey(), flow.taskID, api.Document{Path: "plan.md", Text: "Another writer.\n", ExpectedRevision: before}, flow.claim)
+		testassert.CheckNoErr(t, err)
+	}
+	code, _, stderr = runEmitted(t, dispose)
+	testassert.Eq(t, code, 2, stderr)
+	testassert.Contains(t, stderr, "board.transaction_conflict")
+	testassert.Contains(t, stderr, "written: -")
+	flow.run(t, dispose)
+}
+
+func TestAdvanceReasonRefusesCommitsOfTheLocalTarget(t *testing.T) {
+	flow := newShortFlow(t, "short-local")
+	flow.firstReview(t, findingsReport(`{"FINDINGS":[],"NON_BLOCKING":[{"id":"PMQA-02","tier":"low","text":"Wording","evidence":"app.txt:1"}]}`))
+	file := filepath.Join(t.TempDir(), "dispositions.json")
+	testkit.WriteFile(t, file, `[{"finding_id":"PMQA-02","status":"deferred","basis":"wording only"}]`)
+	flow.run(t, pickCommand(t, flow.next(t, "fix-round"), "kander review dispose"), "<absolute-dispositions.json>", file)
+	target := e2eGit(t, flow.repo, "rev-parse", "HEAD")
+	independent := e2eGit(t, flow.repo, "commit-tree", flow.base+"^{tree}", "-p", flow.base, "-m", "Independent work")
+	e2eGit(t, flow.repo, "update-ref", "refs/heads/main", independent)
+	e2eGit(t, flow.repo, "merge", "--no-ff", "-m", "Merge main", "main")
+	head := e2eGit(t, flow.repo, "rev-parse", "HEAD")
+	raw, err := flow.project.ReviewProgress(t.Context(), flow.taskID)
+	testassert.NoErr(t, err)
+	var progress board.ReviewProgress
+	testassert.NoErr(t, json.Unmarshal(raw, &progress))
+	batch := progress.PlanID + "-b1"
+	task, err := flow.project.Show(t.Context(), flow.taskID)
+	testassert.NoErr(t, err)
+	runs, err := board.ParseReviewIndexes(task.Text)
+	testassert.NoErr(t, err)
+	code, _, stderr := runEmitted(t, "kander review --task "+flow.taskID+" --batch-id "+batch+" --previous-run-id "+runs[0].RunID+" --advance-reason <reason> --card-context "+flow.repo+" "+flow.base+" "+head+" PMQA", "<reason>", "merge")
+	testassert.Eq(t, code, 2, stderr)
+	testassert.Contains(t, stderr, independent)
+	testassert.NotContains(t, stderr, head)
+	rawBatch, err := flow.project.ReviewResource(t.Context(), "batches", batch)
+	testassert.NoErr(t, err)
+	var stored board.ReviewBatch
+	testassert.NoErr(t, json.Unmarshal(rawBatch, &stored))
+	testassert.Eq(t, stored.TargetCommit, target)
+}
+
+func TestRecordsOfTheJSONCommandsAreNotReportedAsMissing(t *testing.T) {
+	flow := newShortFlow(t, "short-mixed")
+	flow.run(t, pickCommand(t, flow.next(t, "implement"), "kander review open"), "<PMQA-requirement>", "required", "<Security-requirement>", "required")
+	commands := flow.next(t, "review-run")
+	reviewRole := func(role, report string) string {
+		t.Setenv("FAKE_REVIEW_OUTPUT", report)
+		at := slices.IndexFunc(commands, func(cmd string) bool { return strings.HasSuffix(cmd, " "+role) })
+		testassert.True(t, at >= 0, "%v", commands)
+		code, result, stderr := runEmitted(t, commands[at])
+		testassert.Eq(t, code, 0, stderr)
+		return result["run_id"].(string)
+	}
+	pmqa := reviewRole("PMQA", findingsReport(`{"FINDINGS":[{"id":"PMQA-01","tier":"high","text":"Defect","evidence":"app.txt:1"}],"NON_BLOCKING":[]}`))
+	rawRun, err := flow.project.ReviewResource(t.Context(), "runs", pmqa)
+	testassert.NoErr(t, err)
+	var run board.ReviewRun
+	testassert.NoErr(t, json.Unmarshal(rawRun, &run))
+	directory := t.TempDir()
+	write := func(name string, value any) string {
+		data, err := json.Marshal(value)
+		testassert.NoErr(t, err)
+		path := filepath.Join(directory, name)
+		testkit.WriteFile(t, path, string(data))
+		return path
+	}
+	flow.run(t, "kander review assign "+flow.repo+" "+write("assign.json", board.ReviewAssignment{RunID: pmqa, BatchID: run.BatchID, Author: "codex", Basis: "by hand", Items: map[string][]string{"PMQA-01": {flow.taskID}}}))
+	flow.run(t, "kander review disposition "+flow.repo+" "+write("record.json", board.ReviewDisposition{
+		RecordID: "pmqa-01-author", RunID: pmqa, FindingID: "PMQA-01", BatchID: run.BatchID, TaskID: flow.taskID, Author: "codex",
+		ReportHash: run.Hashes["report.md"], Original: "Defect", Status: "rejected", Ground: "factual", Basis: "the line is correct",
+	})+" "+strconv.FormatUint(flow.revision(t), 10))
+	security := reviewRole("Security", findingsReport(`{"FINDINGS":[],"NON_BLOCKING":[{"id":"SEC-01","tier":"low","text":"Note","evidence":"app.txt:1"}]}`))
+
+	again := write("pmqa.json", []map[string]string{{"finding_id": "PMQA-01", "status": "rejected", "ground": "factual", "basis": "the line is correct"}})
+	disposePMQA := "kander review dispose " + flow.repo + " " + pmqa + " --file " + again
+	emitted := strings.Join(flow.next(t, "fix-round"), "\n")
+	testassert.Contains(t, emitted, security)
+	testassert.NotContains(t, emitted, pmqa)
+	before := flow.revision(t)
+	code, _, stderr := runEmitted(t, disposePMQA)
+	testassert.Eq(t, code, 2, stderr)
+	testassert.Contains(t, stderr, "dispose "+security+" first")
+	testassert.Eq(t, flow.revision(t), before)
+
+	flow.run(t, "kander review dispose "+flow.repo+" "+security+" --file "+write("security.json", []map[string]string{{"finding_id": "SEC-01", "status": "deferred", "basis": "note"}}))
+	result := flow.run(t, disposePMQA)
+	testassert.Eq(t, len(result["written"].([]any)), 0)
+	testassert.Eq(t, result["skipped"].([]any)[0], any("PMQA-01"))
 }

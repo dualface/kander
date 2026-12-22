@@ -27,5 +27,10 @@
   "review.advance_reason_multi_card": "バッチ {{.V0}} には複数のカードがあります。--advance-file で各コミットの帰属を指定してください",
   "review.advance_reason_foreign": "範囲に他の作者のコミットがあります: {{.V0}}。--advance-file を使い、foreign_commits にそれぞれの理由を書いてください",
   "review.combined_short_forms_refused": "--card-context と --advance-reason は PMQA+Security の統合レビューでは使えません",
-  "review.error_log": "レビュアーが stderr に出力しました。kander show --document reviews/{{.V0}}/error.log {{.V1}} で確認できます"
+  "review.error_log": "レビュアーが stderr に出力しました。kander show --document reviews/{{.V0}}/error.log {{.V1}} で確認できます",
+  "config.combined_review": "統合レビュー",
+  "review.dispose_not_array": "--file の内容は JSON 配列である必要があります",
+  "review.dispose_item_not_object": "項目 {{.V0}}：JSON オブジェクトではありません",
+  "review.dispose_unknown_field": "項目 {{.V0}}（{{.V1}}）：不明なフィールド {{.V2}}",
+  "review.dispose_history_unreadable": "実行 {{.V1}} が未割り当ての間は実行 {{.V0}} の記録を読み取れません。先に {{.V1}} を処置してから、このコマンドを再実行してください"
 }

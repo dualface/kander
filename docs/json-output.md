@@ -108,7 +108,7 @@ The repository rebinding route uses `revision_conflict` (HTTP 409) when `expecte
 | `server_log` | `server start --foreground` | A log line written before the server can serve, among them one warning per setting the configuration holds that this version ignores |
 | `issue_result_handoff` | `move` | The move made the work set of a GitHub issue ready for its result |
 | `review_archive_identity`, `review_card_published`, `review_interpretation_pending`, `review_process_evidence`, `review_output`, `review_error` | `review` | The remarks of a review run |
-| `review_error_log` | `review` | A successful reviewer wrote to its stderr: for a task-bound run the command that reads the archived `error.log`, for an unbound run the last 10 lines |
+| `review_error_log` | `review` | A successful reviewer of a task-bound run wrote to its stderr: the command that reads the archived `error.log`. An unbound run puts the last 10 lines into `review_output` |
 | `card_revision_unavailable` | `review` evidence subcommands that write | The write stands, but the card revision after it could not be read, so `card_revision` is left out |
 | `review_delivery_stats` | `review open`, `review plan`, `review extend-plan` | Delivery size (`delivery_stats`) was not measured for a new Git batch (measurement failed, timed out, or server protocol is older than 9); the plan was still created or extended |
 | `version_refreshed`, `version_refresh_failed`, `version_refresh_skipped` | startup version refresh | Status of automatic rules-root refresh when running a newer global `kander` |

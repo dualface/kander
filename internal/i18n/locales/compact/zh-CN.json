@@ -27,5 +27,10 @@
   "review.advance_reason_multi_card": "批次 {{.V0}} 含多张卡；改用 --advance-file 写明每个提交的归属",
   "review.advance_reason_foreign": "范围内有其他作者的提交：{{.V0}}。改用 --advance-file，并在 foreign_commits 中逐个写明原因",
   "review.combined_short_forms_refused": "--card-context 和 --advance-reason 不适用于 PMQA+Security 合并审查",
-  "review.error_log": "审查程序输出了 stderr；用 kander show --document reviews/{{.V0}}/error.log {{.V1}} 读取"
+  "review.error_log": "审查程序输出了 stderr；用 kander show --document reviews/{{.V0}}/error.log {{.V1}} 读取",
+  "config.combined_review": "合并审查",
+  "review.dispose_not_array": "--file 的内容必须是 JSON 数组",
+  "review.dispose_item_not_object": "第 {{.V0}} 项：不是 JSON 对象",
+  "review.dispose_unknown_field": "第 {{.V0}} 项（{{.V1}}）：未知字段 {{.V2}}",
+  "review.dispose_history_unreadable": "运行 {{.V1}} 尚未分配时无法读取运行 {{.V0}} 的处置记录；请先处置 {{.V1}}，再重新运行本命令"
 }

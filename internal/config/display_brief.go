@@ -1,6 +1,10 @@
 package config
 
-import "cmp"
+import (
+	"cmp"
+	"slices"
+	"strings"
+)
 
 func FormatBriefConfigLines(cfg *Config, stored string) ([]string, error) {
 	effective, err := Effective(cfg)
@@ -20,5 +24,19 @@ func FormatBriefConfigLines(cfg *Config, stored string) ([]string, error) {
 		lines = append(lines, Text("config.review_stages")+": "+summary)
 	}
 	lines = append(lines, FormatReviewModeSummary(effective)...)
+	lines = append(lines, formatCombinedReviewSummary(effective)...)
 	return append(lines, Text("policy.config_line")+": "+FormatPolicyStatus(cfg.Policy.Status())), nil
+}
+
+func formatCombinedReviewSummary(cfg *Config) []string {
+	var lines []string
+	for _, scale := range []string{"large", "small"} {
+		group := cfg.CombinedReview[scale]
+		if group["agent"] == "" {
+			continue
+		}
+		value := strings.Join(slices.DeleteFunc([]string{group["agent"], group["model"], group["effort"]}, func(part string) bool { return part == "" }), " ")
+		lines = append(lines, Text("config.combined_review")+" "+Text("config."+scale)+": "+value)
+	}
+	return lines
 }

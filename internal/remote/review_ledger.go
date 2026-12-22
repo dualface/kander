@@ -13,11 +13,14 @@ import (
 	"github.com/dualface/kander/v2/internal/board"
 )
 
+const DisposeAssignmentBasis = "single-card batch"
+
 type ReviewRunLedger struct {
 	Findings   board.ReviewFindings
 	Pending    bool
 	Assignment *board.ReviewAssignment
 	Records    []board.ReviewDisposition
+	Unverified bool
 }
 
 func (l ReviewRunLedger) Latest(findingID, taskID string) (record board.ReviewDisposition, count int) {
@@ -106,6 +109,9 @@ func readCardRunLedger(ctx context.Context, project ProjectService, taskID strin
 			}
 			ledger.Records = append(ledger.Records, record)
 		}
+		if _, count := ledger.Latest(item.ID, taskID); count == 0 && assignment.Basis != DisposeAssignmentBasis {
+			ledger.Unverified = true
+		}
 	}
 	return ledger, nil
 }
@@ -143,11 +149,14 @@ func CardBatchView(ctx context.Context, project ProjectService, task api.Task, b
 			if err != nil {
 				return view, false, err
 			}
-			rv.Findings, rv.Assignment, rv.Records = &ledger.Findings, ledger.Assignment, ledger.Records
+			rv.Assignment, rv.Records = ledger.Assignment, ledger.Records
+			if !ledger.Unverified {
+				rv.Findings = &ledger.Findings
+			}
 			if ledger.Pending {
 				rv.FindingsStatus = "pending"
 			}
-			undisposed = undisposed || ledger.Pending || ledger.Assignment == nil || len(ledger.Undisposed(task.TaskID)) > 0
+			undisposed = undisposed || !ledger.Unverified && (ledger.Pending || ledger.Assignment == nil || len(ledger.Undisposed(task.TaskID)) > 0)
 		}
 		view.Runs = append(view.Runs, rv)
 	}

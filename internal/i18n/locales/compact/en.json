@@ -27,5 +27,10 @@
   "review.advance_reason_multi_card": "batch {{.V0}} has several cards; use --advance-file to attribute each commit",
   "review.advance_reason_foreign": "the range holds commits of other authors: {{.V0}}. Use --advance-file and give each of them a reason in foreign_commits",
   "review.combined_short_forms_refused": "--card-context and --advance-reason do not apply to a PMQA+Security run",
-  "review.error_log": "the reviewer wrote to stderr; read it with kander show --document reviews/{{.V0}}/error.log {{.V1}}"
+  "review.error_log": "the reviewer wrote to stderr; read it with kander show --document reviews/{{.V0}}/error.log {{.V1}}",
+  "config.combined_review": "Combined review",
+  "review.dispose_not_array": "the --file input must be a JSON array",
+  "review.dispose_item_not_object": "item {{.V0}}: not a JSON object",
+  "review.dispose_unknown_field": "item {{.V0}} ({{.V1}}): unknown field {{.V2}}",
+  "review.dispose_history_unreadable": "the records of run {{.V0}} cannot be read while run {{.V1}} is unassigned; dispose {{.V1}} first, then run this command again"
 }
