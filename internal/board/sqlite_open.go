@@ -18,7 +18,10 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const sqliteReaderConns = 4
+const (
+	sqliteReaderConns     = 32
+	sqliteReaderIdleConns = 8
+)
 
 var sqliteSidecars = [...]string{"", "-wal", "-shm", "-journal"}
 var memoryStoreSeq atomic.Uint64
@@ -86,6 +89,7 @@ func OpenStore(dbPath string) (*Store, error) {
 		return nil, errors.Join(err, writer.Close())
 	}
 	reader.SetMaxOpenConns(sqliteReaderConns)
+	reader.SetMaxIdleConns(sqliteReaderIdleConns)
 	return &Store{writer: writer, reader: reader, path: absPath, now: time.Now}, nil
 }
 
@@ -125,6 +129,7 @@ func OpenMemory() (*Store, error) {
 		return nil, errors.Join(err, writer.Close())
 	}
 	reader.SetMaxOpenConns(sqliteReaderConns)
+	reader.SetMaxIdleConns(sqliteReaderIdleConns)
 	return &Store{writer: writer, reader: reader, path: ":memory:" + name, memory: true, now: time.Now}, nil
 }
 
@@ -250,6 +255,31 @@ func (s *Store) Read(ctx context.Context, fn func(*ReadTx) error) error {
 		return err
 	}
 	defer sqlTx.Rollback()
+	return fn(&ReadTx{ctx: ctx, q: sqlTx})
+}
+
+func (s *Store) ReadPinned(ctx context.Context, onPinned func() error, fn func(*ReadTx) error) error {
+	ctx = ctxOrBg(ctx)
+	if s.closed.Load() {
+		return ErrStoreClosed
+	}
+	sqlTx, err := s.reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		if s.closed.Load() {
+			return ErrStoreClosed
+		}
+		return err
+	}
+	defer sqlTx.Rollback()
+	var one int
+	if err := sqlTx.QueryRowContext(ctx, `SELECT 1 FROM sqlite_schema LIMIT 1`).Scan(&one); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if onPinned != nil {
+		if err := onPinned(); err != nil {
+			return err
+		}
+	}
 	return fn(&ReadTx{ctx: ctx, q: sqlTx})
 }
 

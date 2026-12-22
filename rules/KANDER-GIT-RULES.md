@@ -4,7 +4,7 @@
 
 - Use the **local path** without `origin`, on a user local-only request, or for a local-bound project (the prompt says so or `kander config` shows `local`), even with `origin` configured. Skip network Git and remote cleanup everywhere. Otherwise use remote.
 - Local-bound projects never push; `via_commit` only needs a local commit. Kander owns the evidence below `refs/heads/kander/` and `refs/kander/evidence/` and deletes it; never edit it. Git hooks run normally.
-- `git.branch_mode` (`kander config --json`) selects the **mainline branch**, the default integration target:
+- `git.branch_mode` (`kander config --json --brief`) selects the **mainline branch**, the default integration target:
   - `main-develop` (default, also when missing): `develop` is the mainline branch and `main` is stable. `main` advances only from `develop` and only with explicit user confirmation; agents never push `main` automatically.
   - `main-only`: `main` is the mainline branch; no `develop` is used.
 - A card's **integration target** is the mainline branch, or the branch named by its optional header line `- INTEGRATION_TARGET: <branch>`; `main` is never a target in `main-develop` mode. Where a rule names the mainline branch for a card, it means this target; `snippets/git-integrate.md` "Integration Target" lists the cases.

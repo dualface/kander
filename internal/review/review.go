@@ -69,6 +69,10 @@ func runReview(options archiveOptions, args []string) (exitCode int) {
 	}
 	agent, rest, _ := splitAgentArgs(args)
 	if role, _ := parseReviewRole(rest[3]); role == combinedReviewRole {
+		if options.cardContext || options.advanceReason != "" {
+			userError(config.Text("review.combined_short_forms_refused"))
+			return 2
+		}
 		return runCombinedReview(options, agent, rest)
 	}
 	archiveRoot := ""
@@ -107,6 +111,15 @@ func runReview(options archiveOptions, args []string) (exitCode int) {
 			userError(err.Error())
 			return 2
 		}
+	}
+	if options.cardContext {
+		path, remove, err := writeCardContext(stores[0], options)
+		if err != nil {
+			userError(err.Error())
+			return 2
+		}
+		defer remove()
+		rest[4] = path
 	}
 	if len(options.tasks) == 1 {
 		args, err := options.handoffArguments(stores[0], rest, &pinning)

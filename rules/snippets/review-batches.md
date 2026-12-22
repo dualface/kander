@@ -4,7 +4,7 @@ When no role runs, read only `snippets/review-not-applicable.md`.
 
 ## Controlled Plans, Author Dispositions, and Batch Closure
 
-- Before completing an active card, establish a machine-readable execution review plan with `kander review plan <CWD> <absolute-plan.json>`. The plan names the cycle, author and basis, worktree, language, task ID, ordered batch IDs, each batch base/target, and every role requirement in the exact two-key set (`required` or `N/A: <reason and applicable rule basis>`, resolved through the existing precedence). Inapplicable review needs explicit N/A records; empty indexes never imply exemption. Completed historical cards may remain `legacy-untracked` without an invented PASS.
+- Before completing an active card, establish a machine-readable execution review plan: `kander review open` for a standalone card with one batch, `kander review plan <CWD> <absolute-plan.json>` otherwise. The plan names the cycle, author and basis, worktree, language, task ID, ordered batch IDs, each batch base/target, and every role requirement in the exact two-key set (`required` or `N/A: <reason and applicable rule basis>`, resolved through the existing precedence). Inapplicable review needs explicit N/A records; empty indexes never imply exemption. Completed historical cards may remain `legacy-untracked` without an invented PASS.
 - Create a plan with a required role unsealed. The explicit all-N/A path in `snippets/review-not-applicable.md` can start sealed.
   - Create the plan unsealed in `working/` or `review/` before the first batch runs.
   - Append each later batch with `review extend-plan <CWD> <absolute-request.json>` and the expected plan revision, after its predecessor closes and before its first run.
@@ -30,6 +30,8 @@ When no role runs, read only `snippets/review-not-applicable.md`.
 - `check` and `move done` share structural validation: pending author conclusions are legitimate progress, malformed existing evidence is an error, and structural validation never asserts integration. Integration authorization, delivery checks, rebase handling, and final Git verification remain mandatory. For a non-Git workflow with every role explicitly N/A, base and target_commit may both be N/A and the closure records Git as inapplicable; required roles always need real commit targets.
 
 ## plan
+
+Write this JSON only when `kander review open` does not cover the plan.
 
 Required: `schema` (`1`), `plan_id`, `author`, `basis`, `cwd` (the same directory as the command CWD per "CWD equivalence"; stored in its resolved form), `task_ids`, and `batches`. Each batch requires `batch_id`, `task_ids`, `base`, `target_commit`, and `requirements`. `requirements` has exactly `PMQA` and `Security`; each value is `required` or `N/A: ` plus a non-empty reason. The first batch omits `previous_batch_id`; each later batch sets it to the preceding `batch_id`. `report_language` is optional when the card has `LANGUAGE`. `sealed` is optional and indicates the plan is final; for a standalone card with a required role, omit `sealed` or set `"sealed": false` and seal after the last batch closes. `base` and `target_commit` may be `N/A` only when every role is `N/A`. Unknown fields are rejected; IDs match `[a-z0-9][a-z0-9-]{0,63}`; commits are 40 or 64 lowercase hex characters (run `kander review plan --schema` for the full schema). Bind the plan and each batch to exactly one task ID. A supervised final executor reviews the cumulative change under its own task ID.
 

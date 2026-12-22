@@ -20,7 +20,6 @@ Read the rows marked `both` and the rows of the card's kind: `reviewed` when a r
 | `snippets/git-sync.md` | Around each work item, before review and delivery | both |
 | `KANDER-REVIEW-RULES.md#Review Stages` | next: `implement` | both |
 | `KANDER-REVIEW-RULES.md#Review Profiles` | A review role applies | reviewed |
-| `snippets/review-batches.md#plan` | Before `kander review plan` | reviewed |
 | `snippets/review-run.md#Before the First Run` | next: `review-run` | reviewed |
 | `snippets/review-not-applicable.md#Standalone Cards` | No role applies | no review |
 | `snippets/commands/residual.md#Syntax` | next: `complete` | both |
@@ -28,7 +27,7 @@ Read the rows marked `both` and the rows of the card's kind: `reviewed` when a r
 
 ## Guided Loop
 
-1. Run `kander config --json` and `kander show <task-id>`, and read the project rules. When `DISCUSSION` links `plan.md`, read it with `kander show --document plan.md <task-id>` before implementing.
+1. Run `kander config --json --brief` and `kander show <task-id>`, and read the project rules. When `DISCUSSION` links `plan.md`, read it with `kander show --document plan.md <task-id>` before implementing.
 2. Run `kander next --read <task-id>`. It prints the phase, the step, the exact command lines, and the rule text for the step.
 3. Do the step, then run `kander next <task-id>`. When it prints a phase new to this session, run it again with `--read`. In phase `seal` the step is complete without the section.
 
@@ -40,14 +39,15 @@ Read the rows marked `both` and the rows of the card's kind: `reviewed` when a r
 
 - Deliver per the contract, user and project rules, Kander rules, and any user review, PR, or acceptance gate.
 - Run long commands (builds, full test suites, `kander review`) in the foreground or a runner-reported background mode (Claude Code: `run_in_background`). Never detach with `&`, `nohup`, `setsid`, `disown`, or `( … ) &`, and never end the turn while a long command runs unless the runner reports completion.
-- When a review role runs, create the card's review plan unsealed and seal it only after its last batch closed, when no further commit or contract change is expected (before `review/` in a registered repo, or manual Git integration otherwise); the explicit N/A plan of `snippets/review-not-applicable.md` stays sealed at creation. A sealed plan takes no new batch except one for a card `review progress` lists as `append-cycle-batch` (`seal` omitted or `false`); later commits or frozen-field changes belong to a new card.
+- When a review role runs, create the card's review plan unsealed (`kander review open`, each role `required` or `"N/A: <reason>"`) and seal it only after its last batch closed, when no further commit or contract change is expected (before `review/` in a registered repo, or manual Git integration otherwise); the explicit N/A plan of `snippets/review-not-applicable.md` stays sealed at creation. A sealed plan takes no new batch except one for a card `review progress` lists as `append-cycle-batch` (`seal` omitted or `false`); later commits or frozen-field changes belong to a new card.
+- Handle findings with `kander review dispose` and one JSON file per run.
 - After delivery, complete the card in this order: tick the met acceptance criteria (leave an unmet one `- [ ]` with the reason in the completion document), write `SUMMARY` or `report.md`, record residuals (`kander residual record <task-id> --file <JSON>` or `--none`), satisfy the review gate (a sealed closed plan or `kander review skip`), run `kander move <task-id> done --result completed` and `kander check <task-id>`, and report from the printed template.
 - On failure or pause, keep the actual state and record the blocker and the unblocking condition; write `N/A` for inapplicable steps and never mark unexecuted checks passed.
 - A completed card remains closed. Create a new card for further work.
 
 ## Card Records
 
-- Write card documents only with `kander update`. Write `kander show --json <task-id>` to a file, edit a copy of its text in a separate UTF-8 file, and publish that with `kander update <task-id> --document <relative-path> --file <UTF8-input> --expect-revision <revision>`. After a revision conflict, read the card again and reconcile first. After a lost response, read the card and repeat the command only when its effect is missing.
+- Write card documents only with `kander update`. Write `kander show --json <task-id>` to a file, edit a copy of its text in a separate UTF-8 file, and publish that with `kander update <task-id> --document <relative-path> --file <UTF8-input> --expect-revision <revision>`. Take the next revision from the `revision` or `card_revision` that the last write command returned, or from `kander show --brief <task-id>`. After a revision conflict, read the card again and reconcile first. After a lost response, read the card and repeat the command only when its effect is missing.
 - A `spec.md` update replaces the whole body. Keep the managed header lines and sections exactly as `kander show` prints them, and keep `TASK_BRANCH` and the implementation and summary records current.
 - Once a card enters `todo/`, `GOAL`, `USER_DECISIONS`, `EXPECTED_OUTCOME`, `ACCEPTANCE_CRITERIA`, `OUT_OF_SCOPE`, `SIZE`, `DIFFICULTY`, `RISK`, `SCALE`, `INTEGRATION_TARGET`, and `HANDOFF_TO` are frozen; changing any needs an explicit user decision first. One exception: while the card is in `working/` or `review/`, the executing agent ticks acceptance criteria through ordinary `update`, without a decision file. A tick toggles only the line-start marker of a top-level item between `- [ ] ` and `- [x] `; any other change, including an uppercase `[X]` or an indented item, is a contract change. `THREAT_MODEL` is part of the review task context but not frozen on standalone cards; refine it through ordinary `update` and note the change in `DISCUSSION`.
 - Never put tokens, credentials, sensitive service addresses, or personal data that should not stay on this machine in a card.
@@ -62,7 +62,7 @@ Read the rows marked `both` and the rows of the card's kind: `reviewed` when a r
 - Search first, then read files by line range.
 - Never reread a file or a rule whose unchanged text is still in the context.
 - Combine independent read-only queries into one call.
-- Read the full card only at the first execution and after someone else changed it.
+- Read the full card only at the first execution and after someone else changed it; otherwise use `kander show --section <NAME> <task-id>` or `--brief`.
 
 After a context compaction, read only this file again, then run `kander next --read <task-id>`. Read another rule again only when its moment or trigger returns.
 
@@ -88,6 +88,7 @@ Read the named text when its condition arrives, before acting; after a missed on
 | You need a command form that neither this file nor `kander next` shows | `snippets/commands/INDEX.md`, then the contract up to `## Output`: `snippets/commands/next.md`, `snippets/commands/show.md`, `snippets/commands/check.md`, … |
 | More than one review role runs, or the reviewer is not the configured one | `KANDER-REVIEW-RULES.md` |
 | A review report arrives | `KANDER-REVIEW-RULES.md#Conclusions and Failure Handling`, `KANDER-REVIEW-RULES.md#Unresolved Items Summary` |
+| You write a review plan by hand (several batches, or `kander review open` refuses) | `snippets/review-batches.md#plan` |
 | `kander move <task-id> done` or a review evidence command refuses | `snippets/review-evidence-gate.md`, `snippets/review-recovery.md` |
 | The card is terminated, or the executor is lost | `snippets/failure-recovery.md` |
 | A new bug or feature request, or other new work outside this card | `KANDER-TASK-INTAKE-RULES.md` |

@@ -256,7 +256,7 @@ func TestEveryArgumentEntryParses(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range []string{"config", "install", "version"} {
+	for _, name := range []string{"install", "version"} {
 		if contract := parsedContracts(t)[name]; len(contract.Arguments) != 0 {
 			t.Errorf("%s: want no arguments, got %+v", name, contract.Arguments)
 		}

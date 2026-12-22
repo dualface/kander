@@ -466,7 +466,7 @@ var workflowSites = []workflowSite{
 		},
 	}},
 
-	{"binding.go", `rebind`, 3, 0, map[string][]string{
+	{"binding.go", `rebind`, 4, 0, map[string][]string{
 		"binding/update": {
 			`!api.ValidIdentity(clientID) || (!api.IsLocalRemote(req.Remote) && !api.SafeGitRemote(req.Remote))`,
 			`p.bindingIsBroken()`,
@@ -484,8 +484,11 @@ var workflowSites = []workflowSite{
 		},
 	}},
 
-	{"binding.go", `writeBinding`, 5, 0, map[string][]string{
+	{"binding.go", `writeBinding`, 7, 0, map[string][]string{
 		"binding/persist": {
+			`range records`,
+			`r.Void != ""`,
+			`!voided[r.Attempt] && r.Receipt == wantReceipt`,
 			`!ok`,
 			`call p.appendBindingAudit`,
 			`call p.server.writeRegistry`,

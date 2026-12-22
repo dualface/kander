@@ -584,7 +584,7 @@ func TestEvidenceRemoteFullAndIncremental(t *testing.T) {
 	assignment := board.ReviewAssignment{RunID: "first", BatchID: "remote-batch", Author: "tester",
 		Basis: "empty structured report", Items: map[string][]string{}}
 	assignmentFile := writeEvidenceTestJSON(t, h.root, "assignment.json", assignment)
-	testassert.NoErr(t, testassert.ErrOf(remoteEvidenceAction(t.Context(), session, h.repo, "assign", assignmentFile, nil)))
+	testassert.NoErr(t, testassert.ErrOf3(remoteEvidenceAction(t.Context(), session, h.repo, "assign", assignmentFile, nil)))
 
 	target := commitFile(t, h.repo, path, generated("fixed"), "fix generated line")
 	advance := board.ReviewAdvance{PreviousTarget: h.head, Target: target, Reason: "fix generated line",

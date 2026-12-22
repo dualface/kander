@@ -104,8 +104,8 @@ func TestStandaloneAndBaselineRoleListsStayConsistent(t *testing.T) {
 			t.Errorf("%s must include snippets/execute-core.md, which replaces the contract of kander next", name)
 		}
 	}
-	if !slices.Contains(byName["reviewed card"].Files, "snippets/review-batches.md#plan") {
-		t.Errorf("reviewed card must include snippets/review-batches.md#plan")
+	if slices.Contains(byName["reviewed card"].Files, "snippets/review-batches.md#plan") {
+		t.Errorf("reviewed card must not include snippets/review-batches.md#plan, which kander review open replaces")
 	}
 	if !slices.Contains(byName["card without review"].Files, "KANDER-REVIEW-RULES.md#Review Stages") {
 		t.Errorf("card without review must include KANDER-REVIEW-RULES.md#Review Stages")

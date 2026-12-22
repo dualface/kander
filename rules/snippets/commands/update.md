@@ -15,7 +15,7 @@ kander update <task-id> --document <relative-path> --file <UTF8-input> --expect-
 - `task-id`: the card.
 - `--document <relative-path>`: `spec.md` for the body, or another canonical relative path without traversal.
 - `--file <UTF8-input>`: the replacement content, prepared in a separate UTF-8 file or `-` to read from standard input (at most 4 MiB).
-- `--expect-revision <revision>`: the revision read from `kander show --json`.
+- `--expect-revision <revision>`: the revision that the last write command returned, or the one from `kander show --brief`.
 - `--contract-decision-file <UTF8-decision>`: a user-authorized contract change after `todo/` (file path or `-` to read from standard input, at most 1 MiB; at most one input option may be `-`); Kander records the decision and the old and new frozen fields in `CONTRACT_DECISIONS`.
 
 ## Examples
@@ -27,7 +27,7 @@ kander update 20261118-example-task --document spec.md --file /tmp/spec.md --exp
 
 ## Preconditions
 
-- Obtain the revision from `kander show --json <task-id>` first; prepare the replacement in a separate file.
+- Obtain the revision from the last write command or `kander show --brief <task-id>` first; prepare the replacement in a separate file.
 - After `todo/`, the frozen fields (`GOAL`, `USER_DECISIONS`, `EXPECTED_OUTCOME`, `ACCEPTANCE_CRITERIA`, `OUT_OF_SCOPE`, `SIZE`, `DIFFICULTY`, `RISK`, `SCALE`, `INTEGRATION_TARGET`, `HANDOFF_TO`) change only with `--contract-decision-file`. Once a handoff chain freezes on start, `HANDOFF_TO`, `INTEGRATION_TARGET`, frozen contract fields, and `THREAT_MODEL` become immutable for that chain (`board.handoff_frozen_edge_immutable`), and `HANDOFF_TO` cannot be edited outside `backlog/` or `todo/`. For `DIFFICULTY`, `RISK`, and `SCALE`, a contract decision may only raise a field; lowering is refused (`snippets/card-assessment.md`). One exception: in `working/` or `review/`, an update whose only frozen difference toggles line-start markers of top-level acceptance items between `- [ ] ` and `- [x] ` needs no decision file and records no `CONTRACT_DECISIONS` entry.
 - A card that still belongs to a retired task group accepts only a `spec.md` update that removes `TASK_GROUP`, group entries of `PREREQUISITES`, `DISPATCH_ID`, and `EXECUTION_EPOCH`; afterwards it is an ordinary card. The usual holder and contract-decision rules apply.
 - Never writes managed `reviews/`, `decisions/`, manifests, indexes, or control records; dedicated producers own them.

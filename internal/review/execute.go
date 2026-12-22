@@ -298,13 +298,8 @@ func executeInRuntime(ctx reviewContext, runtimeDir *fs.TempDir, abort <-chan os
 		printFile(outputRoot, outputFile, reportStream())
 		return exitCode
 	}
-	errorOutput, readErr := fs.ReadRegularFile(outputRoot, errorFile)
-	if readErr != nil {
-		return fail(readErr)
-	}
-	if len(errorOutput) > 0 {
-		_, _ = remarkStream().Write(errorOutput)
-		syncStream(remarkStream())
+	if err := reportReviewerRemarks(ctx, outputRoot, errorFile); err != nil {
+		return fail(err)
 	}
 	outputPrinted = true
 	if err := parseReviewOutput(ctx, outputRoot, outputFile, stdoutFile); err != nil {

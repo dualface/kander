@@ -158,11 +158,11 @@ var workflowEffectPaths = map[string][]string{
 	},
 
 	"binding.go writeBinding": {
-		"call p.appendBindingAudit @ after 2 / init err != nil / err := p.appendBindingAudit(record)",
-		"call p.voidBinding @ after 2 / if err != nil / p.voidBinding(st, params, record)",
-		"call p.voidBinding @ after 3 / if err != nil / p.voidBinding(st, params, record)",
-		"call p.server.writeRegistry @ after 4 / init err != nil / err := p.server.writeRegistry()",
+		"call p.appendBindingAudit @ after 4 / init err != nil / err := p.appendBindingAudit(record)",
 		"call p.voidBinding @ after 4 / if err != nil / p.voidBinding(st, params, record)",
+		"call p.voidBinding @ after 5 / if err != nil / p.voidBinding(st, params, record)",
+		"call p.server.writeRegistry @ after 6 / init err != nil / err := p.server.writeRegistry()",
+		"call p.voidBinding @ after 6 / if err != nil / p.voidBinding(st, params, record)",
 	},
 
 	"rename.go renameRoutes": {"call p.rename @ callback s.projectRoute / after 1 / return p.rename(scopeOf(r), req, r.Header.Get(api.HeaderClientID))"},

@@ -590,15 +590,22 @@ func (p *project) orderDecorator(changes orderChanges, collector *outboxCollecto
 }
 
 func (p *project) sweepOrders() error {
+	shouldRefresh, err := p.sweepOpenOrders()
+	if shouldRefresh {
+		p.refreshSchedules()
+	}
+	return err
+}
+
+func (p *project) sweepOpenOrders() (bool, error) {
 	if err := p.lockBoard(); err != nil {
-		return err
+		return false, err
 	}
 	defer p.unlockBoard()
 	open, err := p.openOrdersLocked()
 	if err != nil {
-		return err
+		return false, err
 	}
-	defer p.refreshSchedulesLocked()
 	now := p.server.now()
 	var changes orderChanges
 	for _, id := range slices.Sorted(maps.Keys(open)) {
@@ -624,7 +631,7 @@ func (p *project) sweepOrders() error {
 				return nil
 			})
 			if err != nil {
-				return err
+				return true, err
 			}
 			if blocked != "" && stepOrder(&o, cancelOrderEvent(), 0) {
 				o.UpdatedAt = now
@@ -645,9 +652,9 @@ func (p *project) sweepOrders() error {
 		changes = append(changes, orderChange{prevState: prevState, order: o})
 	}
 	if len(changes) == 0 {
-		return nil
+		return true, nil
 	}
-	return p.commitOrders(changes, serverEventOrigin, "server", func(tx *board.Tx) error {
+	return true, p.commitOrders(changes, serverEventOrigin, "server", func(tx *board.Tx) error {
 		return p.recoverHandoffIntentsForOrdersTx(tx, changes, serverEventOrigin, "server", now)
 	})
 }

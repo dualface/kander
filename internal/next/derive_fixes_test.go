@@ -63,7 +63,7 @@ func TestDerivePMQARegressions(t *testing.T) {
 			wantPhase: "implement",
 			wantRead:  &readReviewStages,
 			wantCmdContains: []string{
-				"kander review plan " + testCWD + " <absolute-plan.json>",
+				"kander review open " + testCWD + " " + testTaskID + " --role PMQA=<PMQA-requirement> --role Security=<Security-requirement> --base " + testBase,
 				"kander review skip " + testCWD + " " + testTaskID + " --reason <reason> --base " + testBase,
 			},
 			wantCmdExcludes: []string{"kander review --task"},
@@ -120,7 +120,7 @@ func TestDerivePMQARegressions(t *testing.T) {
 			wantPhase: "review-run",
 			wantRead:  &readReviewRun,
 			wantCmdContains: []string{
-				"kander review --task " + testTaskID + " --batch-id batch-1 " + testCWD + " " + testBase + " " + testCommit + " Security <frozen-task-context-path>",
+				"kander review --task " + testTaskID + " --batch-id batch-1 --card-context " + testCWD + " " + testBase + " " + testCommit + " Security",
 			},
 			wantCmdExcludes: []string{"--requirements-file", "kander review --schema"},
 		},
@@ -146,9 +146,9 @@ func TestDerivePMQARegressions(t *testing.T) {
 			wantPhase: "fix-round",
 			wantRead:  &readFixRound,
 			wantCmdContains: []string{
-				"kander review --task " + testTaskID + " --batch-id batch-1 --previous-run-id run-1 " + testCWD + " " + testBase + " " + testFix + " PMQA <frozen-task-context-path> [review-context] " + testCommit,
+				"kander review --task " + testTaskID + " --batch-id batch-1 --previous-run-id run-1 --card-context " + testCWD + " " + testBase + " " + testFix + " PMQA",
 			},
-			wantCmdExcludes: []string{"--advance-file", " HEAD ", "kander review --schema"},
+			wantCmdExcludes: []string{"--advance-file", "--advance-reason", " HEAD ", "kander review --schema"},
 		},
 		{
 			name: "6f_working_fixed_unknown_head_prompts_rev_parse",
@@ -172,11 +172,10 @@ func TestDerivePMQARegressions(t *testing.T) {
 			wantPhase: "fix-round",
 			wantRead:  &readFixRound,
 			wantCmdContains: []string{
-				"kander review --task " + testTaskID + " --batch-id batch-1 --previous-run-id run-1 --advance-file <absolute-advance.json> " + testCWD + " " + testBase + " <full-HEAD-SHA> PMQA <frozen-task-context-path> [review-context] " + testCommit,
-				"kander review --schema",
+				"kander review --task " + testTaskID + " --batch-id batch-1 --previous-run-id run-1 --advance-reason <reason> --card-context " + testCWD + " " + testBase + " <full-HEAD-SHA> PMQA",
 			},
 			wantCmdExcludes: []string{" HEAD "},
-			wantStepSubstr:  []string{"git rev-parse HEAD", "target: <full-HEAD-SHA>"},
+			wantStepSubstr:  []string{"git rev-parse HEAD", "moves from " + testCommit},
 		},
 		{
 			name: "12c_review_registered_repo_local_sync_incomplete_stays_deliver",

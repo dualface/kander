@@ -50,7 +50,7 @@ A failed remote `start` or takeover `resume` adds notice `launch_diagnostics` wi
 | `timeout` | 3 | `events tail`: `--timeout` expired before `--limit` matching events were received |
 | `failed` | 1 (or 2 for `review` evidence subcommands) | A failure without a more specific class |
 
-`review` evidence subcommands (`plan`, `extend-plan`, `assign`, `disposition`, `interpret`, `map-legacy`, `abandon`, `aggregate`, `advance`, `close`, `finish`, `skip`, `progress`, `publication`, `confirm`) report runtime and service failures with exit status `2` by contract (`dispositionFailure`), while still emitting the classified error code in the JSON error object.
+`review` evidence subcommands (`plan`, `open`, `extend-plan`, `assign`, `disposition`, `dispose`, `interpret`, `map-legacy`, `abandon`, `aggregate`, `advance`, `close`, `finish`, `skip`, `progress`, `publication`, `confirm`) report runtime and service failures with exit status `2` by contract (`dispositionFailure`), while still emitting the classified error code in the JSON error object.
 
 `binding_busy` is HTTP 409 for a repository binding blocked by in-flight work. The existing error envelope has no extra blocker field: `message` contains `<category> [<ID>, ...]: <action>`, with populated categories separated by semicolons. Categories are cards, integrations, and start orders; IDs within a category are sorted. Each category includes an action to end its work. It follows the ordinary service-code priority below.
 
@@ -58,7 +58,7 @@ A failed remote `start` or takeover `resume` adds notice `launch_diagnostics` wi
 
 The code of a failure is the first of these that applies:
 
-1. The code the command gave it: `usage`, `interactive_required`, `launch_unresolved`, `rules_reference_missing`, `main_worktree_missing`, `start_order_unsupported`, `check_<kind>`, `review_failed`, `server_not_running`, `server_reachable`, `server_configured`, `server_in_use`, `service_foreign_definition`, `reconcile_verify_interrupted`, `reconcile_not_sent`, `reconcile_result_unknown`, `policy_unsupported`, `policy_already_set`, `project_policy_unset`, `cancelled`, `gc_timeout`, `integration_target_checkout_blocked`, `timeout`.
+1. The code the command gave it: `usage`, `interactive_required`, `launch_unresolved`, `rules_reference_missing`, `main_worktree_missing`, `start_order_unsupported`, `check_<kind>`, `review_failed`, `server_not_running`, `server_reachable`, `server_configured`, `server_in_use`, `service_foreign_definition`, `reconcile_verify_interrupted`, `reconcile_not_sent`, `reconcile_result_unknown`, `policy_unsupported`, `policy_already_set`, `project_policy_unset`, `cancelled`, `gc_timeout`, `integration_target_checkout_blocked`, `section_not_found`, `timeout`.
 2. A service error: the board code when the service reports one, otherwise the service code. The message of a service error that carries a board code is the text the service sent; its language is decided by the service, not by `--lang`. Any other service error has a message of the client (`--lang`) followed by the service text.
 3. An unreachable service: `unreachable`.
 4. A checkout without a binding: `not_configured`.
@@ -108,7 +108,9 @@ The repository rebinding route uses `revision_conflict` (HTTP 409) when `expecte
 | `server_log` | `server start --foreground` | A log line written before the server can serve, among them one warning per setting the configuration holds that this version ignores |
 | `issue_result_handoff` | `move` | The move made the work set of a GitHub issue ready for its result |
 | `review_archive_identity`, `review_card_published`, `review_interpretation_pending`, `review_process_evidence`, `review_output`, `review_error` | `review` | The remarks of a review run |
-| `review_delivery_stats` | `review plan`, `review extend-plan` | Delivery size (`delivery_stats`) was not measured for a new Git batch (measurement failed, timed out, or server protocol is older than 9); the plan was still created or extended |
+| `review_error_log` | `review` | A successful reviewer of a task-bound run wrote to its stderr: the command that reads the archived `error.log`. An unbound run puts the last 10 lines into `review_output` |
+| `card_revision_unavailable` | `review` evidence subcommands that write | The write stands, but the card revision after it could not be read, so `card_revision` is left out |
+| `review_delivery_stats` | `review open`, `review plan`, `review extend-plan` | Delivery size (`delivery_stats`) was not measured for a new Git batch (measurement failed, timed out, or server protocol is older than 9); the plan was still created or extended |
 | `version_refreshed`, `version_refresh_failed`, `version_refresh_skipped` | startup version refresh | Status of automatic rules-root refresh when running a newer global `kander` |
 | `server_self_started` | any command opening a local loopback server | Local `kander server` was started automatically in the background |
 | `worker_version_warning` | `move --owner`, `start`, `resume` | The running background worker is a different `kander` version |
@@ -117,6 +119,8 @@ The repository rebinding route uses `revision_conflict` (HTTP 409) when `expecte
 | `gc_close`, `gc_journal` | `gc`, `server gc` | Closing the offline GC target failed, or a launch-failure diagnostic journal entry was handled |
 | `contract_missing`, `contract_outdated` | `help`, `--help` | The installed command contract file is missing or differs from the embedded copy |
 | `event_stream_reset` | `events tail` | The server reset the event stream cursor (epoch change, pruning, or project reset); tail continues from the new cursor |
+
+`kander config --brief` merges the notices of one code into one: the message is that of the first notice, followed by the number of further ones. No code appears twice.
 
 A command that makes a remark has to put it through the notice function of `internal/command`; it never writes to standard error itself.
 
@@ -165,7 +169,7 @@ A run refused because an interactive doctor would ask something has neither: it 
 
 ## Input schemas (`--schema`) and `stdin` (`-`)
 
-- **Input schema discovery (`--schema`)**: JSON inputs (`decision record`, `residual record|triage`, `review` and its 9 evidence subcommands `plan|extend-plan|assign|disposition|interpret|map-legacy|abandon|advance|close`, `issue result`, and `hook test`) accept `--schema` without requiring a project binding. With `--json`, single-payload commands return a `SchemaDocument` (`schema_version: 1`, `command`, `root_type`, `fields[]`; `review` evidence subcommands also preserve the plain-text `schema` field), and dual-payload commands (`review` root and `issue result` without `--action`) return a `MultiSchemaDocument` (`schema_version: 1`, `command`, `inputs`).
+- **Input schema discovery (`--schema`)**: JSON inputs (`decision record`, `residual record|triage`, `review` and its 10 evidence subcommands `plan|extend-plan|assign|disposition|dispose|interpret|map-legacy|abandon|advance|close`, `issue result`, and `hook test`) accept `--schema` without requiring a project binding. With `--json`, single-payload commands return a `SchemaDocument` (`schema_version: 1`, `command`, `root_type`, `fields[]`; `review` evidence subcommands also preserve the plain-text `schema` field), and dual-payload commands (`review` root and `issue result` without `--action`) return a `MultiSchemaDocument` (`schema_version: 1`, `command`, `inputs`).
 - **Bounded `stdin` input (`-`)**: Single-file CLI input flags and positional file arguments (except `review`'s free-text `<task-goal|absolute-spec-path>`) accept `-` to read from `stdin` once under explicit size bounds (`new --description-file` 128 KiB; `issue result --file` 64 KiB; `update --file` 4 MiB; other JSON and message files 1 MiB, with `notify`/`resume` also enforcing `api.MaxRequestMessage` after trimming). At most one file input per invocation may be `-`; passing two or more `-` inputs fails argument validation with `usage` (exit 2).
 
 ## Where the result objects are

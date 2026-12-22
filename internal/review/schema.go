@@ -12,7 +12,7 @@ import (
 	"github.com/dualface/kander/v2/internal/i18n"
 )
 
-var schemaCommands = []string{"plan", "extend-plan", "assign", "disposition", "interpret", "map-legacy", "advance", "close", "abandon"}
+var schemaCommands = []string{"plan", "extend-plan", "assign", "disposition", "dispose", "interpret", "map-legacy", "advance", "close", "abandon"}
 
 type schemaMeta struct {
 	required    bool
@@ -45,6 +45,8 @@ func schemaRoot(name string) (reflect.Type, bool) {
 		return reflect.TypeFor[board.ReviewAssignment](), true
 	case "disposition":
 		return reflect.TypeFor[board.ReviewDisposition](), true
+	case "dispose":
+		return reflect.TypeFor[[]disposeItem](), true
 	case "advance":
 		return reflect.TypeFor[board.ReviewBatchAdvance](), true
 	case "close":

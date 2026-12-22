@@ -4,6 +4,7 @@ package menu
 
 import (
 	"encoding/json"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -449,4 +450,51 @@ func TestDoctorWarnsAboutOverlayAndMisplacedExecutorCodeMode(t *testing.T) {
 		misplacedWarned = misplacedWarned || strings.Contains(line.Text, "agents.codex.executor_code_mode")
 	}
 	testassert.True(t, overlayWarned && misplacedWarned, "overlay=%t misplaced=%t: %+v", overlayWarned, misplacedWarned, lines)
+}
+
+func TestConfigBriefKeepsTheWorkflowKeysAndMergesNotices(t *testing.T) {
+	testkit.WriteConfig(t, filepath.Join(t.TempDir(), "config.json"), forwardCompatDocument(t, true), testkit.SetConfigEnv())
+	full := runConfigCommand(t, "--json")
+	brief := runConfigCommand(t, "--json", "--brief")
+	testassert.Eq(t, brief.code, 0, "stderr=%q", brief.stderr)
+	testassert.Eq(t, brief.stderr, "")
+	var all, short map[string]json.RawMessage
+	testassert.NoErr(t, json.Unmarshal([]byte(full.stdout), &all))
+	testassert.NoErr(t, json.Unmarshal([]byte(brief.stdout), &short))
+	want := []string{"agent_language", "git", "issue", "kanban_agents", "language", "launcher", "notices", "project_policy", "review_mode", "review_stages", "reviewers"}
+	testassert.Eq(t, strings.Join(slices.Sorted(maps.Keys(short)), " "), strings.Join(want, " "))
+	for key, value := range short {
+		if key != "notices" {
+			testassert.Eq(t, string(value), string(all[key]), key)
+		}
+	}
+	var notices []command.Notice
+	testassert.NoErr(t, json.Unmarshal(short["notices"], &notices))
+	seen := map[string]string{}
+	for _, notice := range notices {
+		testassert.Eq(t, seen[notice.Code], "", "repeated %s", notice.Code)
+		seen[notice.Code] = notice.Message
+	}
+	testassert.True(t, strings.Contains(seen["config_ignored"], "and 5 more") && seen["agent_unusable"] != "", "notices=%v", seen)
+}
+
+func TestConfigBriefTextIsShorterThanTheFullSummary(t *testing.T) {
+	testkit.WriteConfig(t, filepath.Join(t.TempDir(), "config.json"), forwardCompatDocument(t, true), testkit.SetConfigEnv())
+	full := runConfigCommand(t)
+	brief := runConfigCommand(t, "--brief")
+	testassert.Eq(t, brief.code, 0, "stderr=%q", brief.stderr)
+	testassert.True(t, len(brief.stdout) < len(full.stdout), "brief=%q", brief.stdout)
+	testassert.True(t, strings.Count(brief.stderr, "\n") < strings.Count(full.stderr, "\n"), "brief stderr=%q", brief.stderr)
+}
+
+func TestConfigBriefTextShowsTheCombinedReview(t *testing.T) {
+	testkit.WriteConfig(t, filepath.Join(t.TempDir(), "config.json"), forwardCompatDocument(t, true), testkit.SetConfigEnv())
+	cfg, err := config.Load(true)
+	testassert.NoErr(t, err)
+	cfg.CombinedReview = map[string]map[string]string{"large": {"agent": "codex", "model": "sample-model", "effort": "high"}}
+	_, err = config.Save(cfg)
+	testassert.NoErr(t, err)
+	brief := runConfigCommand(t, "--brief")
+	testassert.Eq(t, brief.code, 0, "stderr=%q", brief.stderr)
+	testassert.Contains(t, brief.stdout, config.Text("config.combined_review")+" "+config.Text("config.large")+": codex sample-model high")
 }

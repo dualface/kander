@@ -230,23 +230,24 @@ func collectWorkingDetails(ctx context.Context, session *remote.Session, git git
 	if batchID := firstUnclosedBatch(*snap.Plan, *snap.Progress); batchID != "" {
 		rawView, err := session.Project.ReviewBatchView(ctx, batchID)
 		if err != nil {
-			if api.IsCode(err, api.CodeBoardRejected) {
+			if !api.IsCode(err, api.CodeBoardRejected) {
+				return err
+			}
+			view, undisposed, cardErr := remote.CardBatchView(ctx, session.Project, snap.Task, batchID)
+			if cardErr != nil || !undisposed {
 				snap.ReviewGateError = err.Error()
 				return nil
 			}
-			return err
+			snap.BatchView = &view
+			probeHead(ctx, git, snap)
+			return nil
 		}
 		var view board.ReviewBatchView
 		if err := json.Unmarshal(rawView, &view); err != nil {
 			return nextError("next.invalid_review_response", snap.Task.TaskID, err.Error())
 		}
 		snap.BatchView = &view
-		if git != nil {
-			if head, err := git.Head(ctx, snap.CWD); err == nil && api.CommitSHA(head) {
-				snap.GitHead = head
-				snap.IsGitWorktree = true
-			}
-		}
+		probeHead(ctx, git, snap)
 		return nil
 	}
 	if snap.Progress.Status == "closed" && snap.Plan.Sealed && !isNoDeliveryPlan(snap.Plan.Batches) && snap.Remote == "" {
@@ -255,6 +256,16 @@ func collectWorkingDetails(ctx context.Context, session *remote.Session, git git
 		}
 	}
 	return nil
+}
+
+func probeHead(ctx context.Context, git gitReader, snap *Snapshot) {
+	if git == nil {
+		return
+	}
+	if head, err := git.Head(ctx, snap.CWD); err == nil && api.CommitSHA(head) {
+		snap.GitHead = head
+		snap.IsGitWorktree = true
+	}
 }
 
 func collectReviewDetails(ctx context.Context, session *remote.Session, git gitReader, snap *Snapshot) error {
