@@ -1,19 +1,29 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 import { ApiError, errorMessage, isAbort, type ApiClient } from "../../api";
 import { useI18n } from "../../i18n";
-import type { OptionChange, OptionField, OptionScope, OptionsCatalog } from "../../typesM2";
-import { AlertDialog, type ToastMessage } from "../../ui";
+import type { OptionChange, OptionField, OptionScope, OptionsCatalog, SettingsSection } from "../../typesM2";
+import { AlertDialog, Banner, Button, Disclosure, GroupedList, SegmentedControl, type ToastMessage } from "../../ui";
+import { groupOptionFields } from "./fieldGroups";
+import { dependentAgentFieldId, formatFieldText, formatIgnoredReason } from "./fieldLabels";
 import { OptionFieldRow } from "./OptionFieldRow";
+import { SaveBar, UnsavedChangesDialog } from "./SaveBar";
 import { WorkflowFlowPanel } from "./WorkflowFlowPanel";
+
+export interface OptionsController {
+  save: () => Promise<boolean>;
+  discard: () => void;
+}
 
 interface OptionsViewProps {
   api: ApiClient;
   project: string;
+  section: SettingsSection;
   sectionIds: readonly string[];
   readOnly?: boolean;
   refreshTick?: number;
   discardTick?: number;
   leadingContent?: ReactNode;
+  controllerRef?: MutableRefObject<OptionsController | null>;
   onDirtyChange: (dirty: boolean) => void;
   onToast: (toast: ToastMessage) => void;
 }
@@ -56,11 +66,13 @@ function pruneMatchingDrafts(
 export function OptionsView({
   api,
   project,
+  section,
   sectionIds,
   readOnly = false,
   refreshTick = 0,
   discardTick = 0,
   leadingContent,
+  controllerRef,
   onDirtyChange,
   onToast,
 }: OptionsViewProps) {
@@ -91,6 +103,7 @@ export function OptionsView({
     return list;
   }, [drafts, fieldsById]);
 
+  const dirtyIds = useMemo(() => new Set(changes.map((item) => item.id)), [changes]);
   const isDirty = changes.length > 0;
 
   useEffect(() => {
@@ -161,9 +174,12 @@ export function OptionsView({
     });
   };
 
-  const save = async () => {
+  const save = useCallback(async (): Promise<boolean> => {
     if (!catalog || changes.length === 0) {
-      return;
+      return true;
+    }
+    if (savingRef.current) {
+      return false;
     }
     savingRef.current = true;
     setSaving(true);
@@ -182,6 +198,7 @@ export function OptionsView({
       setDrafts({});
       setFlowTick((value) => value + 1);
       onToast({ kind: "success", text: result.policy_written ? t("web.opt_saved_with_policy") : t("web.opt_saved") });
+      return true;
     } catch (failure) {
       if (failure instanceof ApiError && failure.code === "policy_revision_conflict") {
         setPolicyConflict(true);
@@ -198,9 +215,9 @@ export function OptionsView({
             ...current,
             policy_revision: nextRevision,
             policy: current.policy ? { ...current.policy, revision: nextRevision } : current.policy,
-            sections: current.sections.map((section) => ({
-              ...section,
-              fields: section.fields.map((field) =>
+            sections: current.sections.map((sec) => ({
+              ...sec,
+              fields: sec.fields.map((field) =>
                 field.policy_backed && Object.prototype.hasOwnProperty.call(appliedValues, field.id)
                   ? { ...field, value: appliedValues[field.id] }
                   : field,
@@ -215,11 +232,26 @@ export function OptionsView({
         setDrafts((current) => pruneMatchingDrafts(current, fieldsById));
         setError(errorMessage(failure));
       }
+      return false;
     } finally {
       savingRef.current = false;
       setSaving(false);
     }
-  };
+  }, [api, catalog, changes, fieldsById, onToast, project, scope, t]);
+
+  const discard = useCallback(() => {
+    setDrafts({});
+  }, []);
+
+  useEffect(() => {
+    if (!controllerRef) {
+      return;
+    }
+    controllerRef.current = { save, discard };
+    return () => {
+      controllerRef.current = null;
+    };
+  }, [controllerRef, save, discard]);
 
   const confirmReset = async () => {
     if (resetSection === null) {
@@ -249,142 +281,203 @@ export function OptionsView({
     [catalog, sectionIds],
   );
 
-  return (
-    <div className="settings-embedded-page" aria-label={t("web.opt_title")}>
-      {leadingContent}
+  const visibleFields = useMemo(() => visibleSections.flatMap((sec) => sec.fields), [visibleSections]);
+  const groups = useMemo(() => groupOptionFields(sectionIds, visibleFields, t), [sectionIds, visibleFields, t]);
 
-      <div className="page-head">
-        <div>
-          <h2 className="page-title">{t("web.opt_title")}</h2>
-          <p className="muted">{t("web.opt_subtitle")}</p>
-        </div>
-        <div className="page-actions">
-          <div className="segmented" role="tablist" aria-label={t("web.opt_scope_label")}>
-            {(["project", "global"] as const).map((item) => (
-              <button
-                key={item}
-                type="button"
-                role="tab"
-                aria-selected={scope === item}
-                disabled={item === "project" && readOnly}
-                className={scope === item ? "segment segment-active" : "segment"}
-                onClick={() => requestScopeChange(item)}
-              >
-                {t(`web.opt_scope_${item}`)}
-              </button>
-            ))}
-          </div>
-          {scope === "project" && (
-            <button type="button" className="button" disabled={readOnly || saving || loading} onClick={() => setResetSection("")}>
-              {t("web.opt_reset_all")}
-            </button>
-          )}
-          <button type="button" className="button button-primary" disabled={(scope === "project" && readOnly) || !isDirty || saving} aria-busy={saving} onClick={() => void save()}>
-            {saving ? t("actions.running") : t("web.opt_save")}
-          </button>
-        </div>
+  const overriddenSections = useMemo(
+    () => visibleSections.filter((sec) => sec.has_overrides),
+    [visibleSections],
+  );
+
+  const resetPreviewFields = useMemo(() => {
+    if (!catalog || resetSection === null) {
+      return [];
+    }
+    const targetSections =
+      resetSection === "" ? catalog.sections : catalog.sections.filter((sec) => sec.id === resetSection);
+    return targetSections.flatMap((sec) => sec.fields.filter((field) => field.overridden));
+  }, [catalog, resetSection]);
+
+  const scopeOptions = useMemo(
+    () => [
+      { value: "project" as const, label: t("web.opt_scope_project"), disabled: readOnly },
+      { value: "global" as const, label: t("web.opt_scope_global") },
+    ],
+    [readOnly, t],
+  );
+
+  const showFlowPanel = sectionIds.includes("review");
+
+  return (
+    <div
+      className={isDirty ? "settings-embedded-page settings-has-savebar" : "settings-embedded-page"}
+      aria-label={t(`web.settings_sec_${section}`)}
+    >
+      <div className="settings-section-head">
+        <h2 className="settings-section-title">{t(`web.settings_sec_${section}`)}</h2>
+        <SegmentedControl
+          label={t("web.opt_scope_label")}
+          value={scope}
+          options={scopeOptions}
+          onChange={requestScopeChange}
+        />
       </div>
 
-      {isDirty && (
-        <div className="banner banner-warning" role="status">
-          <span>{t("web.opt_unsaved_count", changes.length)}</span>
-          <button type="button" className="button button-quiet" onClick={() => setDrafts({})}>
-            {t("web.opt_discard")}
-          </button>
-        </div>
-      )}
-
       {policyConflict && (
-        <div className="banner banner-error banner-row" role="alert">
-          <span>{t("web.opt_policy_conflict")}</span>
-          <button type="button" className="button" onClick={() => setReloadTick((value) => value + 1)}>
-            {t("web.opt_reload")}
-          </button>
-        </div>
+        <Banner
+          tone="error"
+          action={
+            <Button variant="secondary" size="sm" onClick={() => setReloadTick((value) => value + 1)}>
+              {t("web.opt_reload")}
+            </Button>
+          }
+        >
+          {t("web.opt_policy_conflict")}
+        </Banner>
       )}
 
-      {!policyConflict && error !== "" && (
-        <div className="banner banner-error" role="alert">
-          {error}
-        </div>
-      )}
-
-      {catalog && catalog.ignored.length > 0 && (
-        <div className="banner banner-info" role="status">
-          {t("web.opt_ignored_notice", catalog.ignored.map((item) => item.path).join(", "))}
-        </div>
-      )}
+      {!policyConflict && error !== "" && <Banner tone="error">{error}</Banner>}
 
       {catalog && catalog.warnings.length > 0 && (
-        <ul className="banner banner-warning" aria-label={t("web.warnings_title")}>
-          {catalog.warnings.map((warning, idx) => (
-            <li key={`${warning.level}-${idx}`}>{warning.text}</li>
-          ))}
-        </ul>
+        <Banner tone="warning">
+          <ul className="settings-warning-list" aria-label={t("web.warnings_title")}>
+            {catalog.warnings.map((warning, idx) => (
+              <li key={`${warning.level}-${idx}`}>{warning.text}</li>
+            ))}
+          </ul>
+        </Banner>
       )}
+
+      {leadingContent}
 
       {loading && catalog === null ? (
         <p className="muted state-box">{t("web.loading")}</p>
       ) : (
-        catalog &&
-        visibleSections.map((activeSection) => (
-          <section key={activeSection.id} className="panel-card options-form" aria-label={t(`web.opt_sec_${activeSection.id}`)}>
-            <div className="panel-head">
-              <h3 className="panel-title">{t(`web.opt_sec_${activeSection.id}`)}</h3>
-              {scope === "project" && activeSection.has_overrides && (
-                <button type="button" className="button button-quiet" disabled={saving} onClick={() => setResetSection(activeSection.id)}>
-                  {t("web.opt_reset_section")}
-                </button>
-              )}
-            </div>
-            <div className="option-list">
-              {activeSection.fields.map((field) => {
-                const hasDraft = Object.prototype.hasOwnProperty.call(drafts, field.id);
-                const currentValue = hasDraft ? drafts[field.id] : field.value;
-                return (
-                  <OptionFieldRow
-                    key={field.id}
-                    field={field}
-                    value={currentValue}
-                    dirty={hasDraft && currentValue !== field.value}
-                    policyRevision={catalog.policy_revision}
-                    onChange={onFieldChange}
-                  />
-                );
-              })}
-            </div>
-          </section>
+        groups.map((group) => (
+          <GroupedList key={group.id} title={group.title}>
+            {group.fields.map((field) => {
+              const hasDraft = Object.prototype.hasOwnProperty.call(drafts, field.id);
+              const currentValue = hasDraft ? drafts[field.id] : field.value;
+              const dirty = hasDraft && currentValue !== field.value;
+              const agentDep = dependentAgentFieldId(field);
+              const pendingUpdate = !hasDraft && agentDep !== null && dirtyIds.has(agentDep);
+              return (
+                <OptionFieldRow
+                  key={field.id}
+                  field={field}
+                  value={currentValue}
+                  dirty={dirty}
+                  pendingUpdate={pendingUpdate}
+                  policyRevision={catalog?.policy_revision ?? 0}
+                  onChange={onFieldChange}
+                />
+              );
+            })}
+          </GroupedList>
         ))
       )}
 
-      <WorkflowFlowPanel api={api} refreshKey={flowTick} />
+      {showFlowPanel && <WorkflowFlowPanel api={api} refreshKey={flowTick} />}
+
+      {catalog && catalog.ignored.length > 0 && (
+        <div className="settings-ignored-box">
+          <Disclosure title={t("web.opt_ignored_count", catalog.ignored.length)}>
+            <ul className="settings-ignored-list">
+              {catalog.ignored.map((item, idx) => (
+                <li key={`${item.path}-${idx}`} className="settings-ignored-item">
+                  <code className="settings-ignored-path">{item.path}</code>
+                  <span className="settings-ignored-reason">{formatIgnoredReason(item.kind, t)}</span>
+                </li>
+              ))}
+            </ul>
+          </Disclosure>
+        </div>
+      )}
+
+      {scope === "project" && !readOnly && catalog && (
+        <div className="settings-reset-bar">
+          {overriddenSections.map((sec) => (
+            <Button
+              key={sec.id}
+              variant="secondary"
+              size="sm"
+              disabled={saving || loading}
+              onClick={() => setResetSection(sec.id)}
+            >
+              {visibleSections.length > 1
+                ? t("web.opt_reset_section_named", t(`web.opt_sec_${sec.id}`))
+                : t("web.opt_reset_section")}
+            </Button>
+          ))}
+          <Button variant="secondary" size="sm" disabled={saving || loading} onClick={() => setResetSection("")}>
+            {t("web.opt_reset_all")}
+          </Button>
+        </div>
+      )}
+
+      <SaveBar
+        count={changes.length}
+        saving={saving}
+        disabled={scope === "project" && readOnly}
+        onSave={() => void save()}
+        onDiscard={discard}
+      />
 
       {pendingScope !== null && (
-        <AlertDialog
-          title={t("web.opt_unsaved_title")}
-          description={t("web.opt_unsaved_body")}
-          confirmLabel={t("web.opt_discard_switch")}
-          danger
-          onClose={() => setPendingScope(null)}
-          onConfirm={() => {
-            const next = pendingScope;
+        <UnsavedChangesDialog
+          busy={saving}
+          onSave={async () => {
+            const target = pendingScope;
+            const ok = await save();
+            setPendingScope(null);
+            if (ok) {
+              setScope(target);
+            }
+          }}
+          onDiscard={() => {
+            const target = pendingScope;
             setPendingScope(null);
             setDrafts({});
-            setScope(next);
+            setScope(target);
           }}
+          onKeepEditing={() => setPendingScope(null)}
         />
       )}
 
       {resetSection !== null && (
         <AlertDialog
           title={t("web.opt_reset_title")}
-          description={resetSection === "" ? t("web.opt_reset_all_body") : t("web.opt_reset_section_body", t(`web.opt_sec_${resetSection}`))}
+          description={
+            resetSection === ""
+              ? t("web.opt_reset_all_body")
+              : t("web.opt_reset_section_body", t(`web.opt_sec_${resetSection}`))
+          }
           confirmLabel={t("web.opt_reset_confirm")}
           danger
           busy={saving}
           onClose={() => setResetSection(null)}
           onConfirm={() => void confirmReset()}
-        />
+        >
+          {(resetSection === "" || resetSection === "interface") && (
+            <p className="settings-reset-scope-note">{t("web.opt_reset_tui_note")}</p>
+          )}
+          {resetPreviewFields.length > 0 && (
+            <div className="settings-reset-preview">
+              <p className="settings-reset-preview-heading">{t("web.opt_reset_list_heading")}</p>
+              <ul className="settings-reset-list">
+                {resetPreviewFields.map((field) => {
+                  const label = formatFieldText(field, t);
+                  return (
+                    <li key={field.id} className="settings-reset-list-item">
+                      <span>{label.accessibleLabel}</span>
+                      {label.known && <code className="option-row-key">{field.id}</code>}
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          )}
+        </AlertDialog>
       )}
     </div>
   );

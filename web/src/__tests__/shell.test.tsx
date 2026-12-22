@@ -274,15 +274,15 @@ describe("settings view and routing", () => {
   it("renders review together with review_stages under #/settings/review and falls back unknown sections to general", async () => {
     const server = shellServer();
     await renderApp(server, "#/settings/review", false);
-    expect(await screen.findByLabelText("review.mode.large")).toBeInTheDocument();
-    expect(screen.getByLabelText("review_stages.large.PMQA")).toBeInTheDocument();
+    expect(await screen.findByRole("combobox", { name: "Review mode (Large tasks (large))" })).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "PMQA stage policy (Large tasks (large))" })).toBeInTheDocument();
 
     act(() => {
       window.location.hash = "#/settings/unknown-section";
       window.dispatchEvent(new HashChangeEvent("hashchange"));
     });
     expect(await screen.findByRole("heading", { name: "This browser" })).toBeInTheDocument();
-    expect(screen.getByLabelText("language")).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "CLI & terminal language" })).toBeInTheDocument();
   });
 
   it("groups settings sections per Spec 8 and opens Shortcuts modal from Help group", async () => {
@@ -301,19 +301,20 @@ describe("settings view and routing", () => {
   it("prompts before leaving unsaved options to another settings category or view", async () => {
     const server = shellServer();
     await renderApp(server, "#/settings/general", false);
-    const langSelect = await screen.findByLabelText("language");
-    await userEvent.selectOptions(langSelect, "cn");
+    const langCombo = await screen.findByRole("combobox", { name: "CLI & terminal language" });
+    await userEvent.click(langCombo);
+    await userEvent.click(within(screen.getByRole("listbox", { name: "CLI & terminal language" })).getByRole("option", { name: "中文" }));
 
     const settingsNav = screen.getByRole("navigation", { name: "Settings sections" });
     await userEvent.click(within(settingsNav).getByRole("button", { name: "Diagnostics" }));
-    const dialog = await screen.findByRole("alertdialog", { name: "Discard unsaved changes?" });
-    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Unsaved changes" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Keep editing" }));
     expect(window.location.hash).toBe("#/settings/general");
-    expect(screen.getByLabelText("language")).toHaveValue("cn");
+    expect(screen.getByRole("combobox", { name: "CLI & terminal language" })).toHaveTextContent("中文");
 
     await userEvent.click(within(settingsNav).getByRole("button", { name: "Diagnostics" }));
-    const confirmDialog = await screen.findByRole("alertdialog", { name: "Discard unsaved changes?" });
-    await userEvent.click(within(confirmDialog).getByRole("button", { name: "Discard & continue" }));
+    const confirmDialog = await screen.findByRole("alertdialog", { name: "Unsaved changes" });
+    await userEvent.click(within(confirmDialog).getByRole("button", { name: "Discard changes" }));
     expect(await screen.findByRole("heading", { name: "Read-Only Doctor" })).toBeInTheDocument();
     expect(window.location.hash).toBe("#/settings/doctor");
   });
@@ -336,19 +337,20 @@ describe("settings view and routing", () => {
     setViewportWidth(390);
     const server = shellServer();
     await renderApp(server, "#/settings/general", false);
-    const langSelect = await screen.findByLabelText("language");
-    await userEvent.selectOptions(langSelect, "cn");
-    expect(screen.getByRole("button", { name: "Save changes" })).toBeEnabled();
+    const langCombo = await screen.findByRole("combobox", { name: "CLI & terminal language" });
+    await userEvent.click(langCombo);
+    await userEvent.click(within(screen.getByRole("listbox", { name: "CLI & terminal language" })).getByRole("option", { name: "中文" }));
+    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
 
     await userEvent.click(screen.getByRole("button", { name: "Back to settings" }));
-    const dialog = await screen.findByRole("alertdialog", { name: "Discard unsaved changes?" });
-    await userEvent.click(within(dialog).getByRole("button", { name: "Discard & continue" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Unsaved changes" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Discard changes" }));
     expect(window.location.hash).toBe("#/settings");
 
     const settingsNav = screen.getByRole("navigation", { name: "Settings sections" });
     await userEvent.click(within(settingsNav).getByRole("button", { name: "Appearance & Language" }));
-    expect(await screen.findByLabelText("language")).toHaveValue("en");
-    expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
+    expect(await screen.findByRole("combobox", { name: "CLI & terminal language" })).toHaveTextContent("English");
+    expect(screen.queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
   });
 
   it("returns to board and focuses task search when pressing / from narrow task detail or local Issues", async () => {

@@ -16,6 +16,50 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
 
 const SETTINGS_SECTION_SET = new Set<string>(SETTINGS_SECTIONS);
 
+type HashChangeGuard = (event: HashChangeEvent) => boolean;
+
+let activeHashGuard: HashChangeGuard | null = null;
+let lastHistoryPos = 0;
+let lastAllowedHash = "";
+let frozenHash: string | null = null;
+
+export function setHashChangeGuard(guard: HashChangeGuard | null): void {
+  activeHashGuard = guard;
+  if (guard === null) {
+    frozenHash = null;
+    lastHistoryPos = 0;
+  }
+}
+
+export function currentHistoryIndex(): number | null {
+  const state = window.history.state as { kanderHistoryIdx?: unknown } | null;
+  if (state && typeof state.kanderHistoryIdx === "number") {
+    return state.kanderHistoryIdx;
+  }
+  return null;
+}
+
+export function syncHistoryIndex(pos: number): void {
+  lastHistoryPos = pos;
+}
+
+export function ensureHistoryIndex(previousPos = lastHistoryPos): number {
+  const existing = currentHistoryIndex();
+  if (existing !== null) {
+    lastHistoryPos = existing;
+    return existing;
+  }
+  const nextPos = previousPos + 1;
+  lastHistoryPos = nextPos;
+  const raw = window.history.state;
+  const nextState =
+    raw !== null && typeof raw === "object" && !Array.isArray(raw)
+      ? { ...(raw as Record<string, unknown>), kanderHistoryIdx: nextPos }
+      : { kanderHistoryIdx: nextPos };
+  window.history.replaceState(nextState, "", window.location.href);
+  return nextPos;
+}
+
 export interface AppRoute {
   view: AppView;
   taskId: string | null;
@@ -142,18 +186,30 @@ export function viewHash(view: AppView, settingsSection: SettingsSection = "gene
 }
 
 function subscribe(callback: () => void): () => void {
-  window.addEventListener("hashchange", callback);
-  return () => window.removeEventListener("hashchange", callback);
+  lastAllowedHash = window.location.hash;
+  frozenHash = null;
+  const handler = (event: HashChangeEvent) => {
+    if (activeHashGuard && activeHashGuard(event)) {
+      frozenHash = window.location.hash === lastAllowedHash ? null : lastAllowedHash;
+      return;
+    }
+    frozenHash = null;
+    lastAllowedHash = window.location.hash;
+    callback();
+  };
+  window.addEventListener("hashchange", handler);
+  return () => window.removeEventListener("hashchange", handler);
 }
 
 export function useAppRoute(): AppRoute {
-  const hash = useSyncExternalStore(subscribe, () => window.location.hash);
+  const hash = useSyncExternalStore(subscribe, () => (frozenHash !== null ? frozenHash : window.location.hash));
   const route = parseRoute(hash);
   const canonicalHash = route.canonicalHash;
 
   useEffect(() => {
     if (canonicalHash !== null && window.location.hash !== canonicalHash) {
-      window.history.replaceState(null, "", canonicalHash);
+      window.history.replaceState(window.history.state, "", canonicalHash);
+      lastAllowedHash = canonicalHash;
     }
   }, [canonicalHash]);
 

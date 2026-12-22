@@ -16,6 +16,8 @@ import { cardStatus, type CardStatusInfo } from "./components/cardStatus";
 import { parseTimestamp } from "./format";
 import { IssuesView } from "./components/issues/IssuesView";
 import { safeExternalUrl } from "./components/issues/safeUrl";
+import type { OptionsController } from "./components/options/OptionsView";
+import { UnsavedChangesDialog } from "./components/options/SaveBar";
 import { isOptionSettingsSection, SettingsView } from "./components/settings/SettingsView";
 import { PageHeader } from "./components/shell/PageHeader";
 import { Sidebar } from "./components/shell/Sidebar";
@@ -25,14 +27,26 @@ import { useBoard } from "./hooks/useBoard";
 import { useDebounced } from "./hooks/useDebounced";
 import { useDebouncedRefresh } from "./hooks/useDebouncedRefresh";
 import { useEventStream } from "./hooks/useEventStream";
-import { closeTaskRoute, navigateSettings, navigateTask, navigateView, useAppRoute } from "./hooks/useHashRoute";
+import {
+  closeTaskRoute,
+  currentHistoryIndex,
+  ensureHistoryIndex,
+  navigateSettings,
+  navigateTask,
+  navigateView,
+  parseRoute,
+  setHashChangeGuard,
+  settingsHash,
+  syncHistoryIndex,
+  useAppRoute,
+} from "./hooks/useHashRoute";
 import { useDetailCollapsesSidebar, useLayoutTier } from "./hooks/useLayoutTier";
 import { useShortcuts } from "./hooks/useShortcuts";
 import { useTaskDetail } from "./hooks/useTaskDetail";
 import { useI18n } from "./i18n";
 import type { ActionName, Meta, ProjectEntry, ThemeChoice } from "./types";
 import type { AppView, SettingsSection } from "./typesM2";
-import { AlertDialog, Icon, Toast, type MenuGroup, type ToastMessage } from "./ui";
+import { Icon, Toast, type MenuGroup, type ToastMessage } from "./ui";
 
 interface WorkspaceProps {
   api: ApiClient;
@@ -43,11 +57,11 @@ interface WorkspaceProps {
   sessionLost: boolean;
 }
 
-interface PendingNavigation {
-  view: AppView;
-  section?: SettingsSection;
-  focusSearch?: boolean;
-}
+type PendingLeave =
+  | { kind: "nav"; view: AppView; section?: SettingsSection; focusSearch?: boolean }
+  | { kind: "hash"; hash: string }
+  | { kind: "history"; delta: number; targetIdx: number }
+  | { kind: "project"; projectId: string };
 
 interface IssueRepoSummary {
   owner: string;
@@ -109,8 +123,93 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
   const [optionsDirty, setOptionsDirty] = useState(false);
   const [optionsDiscardTick, setOptionsDiscardTick] = useState(0);
   const [pendingSearchFocus, setPendingSearchFocus] = useState(false);
-  const [pendingNav, setPendingNav] = useState<PendingNavigation | null>(null);
+  const [pendingLeave, setPendingLeave] = useState<PendingLeave | null>(null);
+  const [leaveBusy, setLeaveBusy] = useState(false);
+  const optionsControllerRef = useRef<OptionsController | null>(null);
+  const optionsDirtyRef = useRef(false);
+  const currentlyInOptionsRef = useRef(false);
+  const layoutTierRef = useRef(layoutTier);
+  const lastOptionsHashRef = useRef(settingsHash("general"));
+  const approvedHashRef = useRef<string | null>(null);
+  const currentHistIdxRef = useRef<number>(0);
+  const revertingToIdxRef = useRef<number | null>(null);
+  const approvedHistoryIdxRef = useRef<number | null>(null);
   const reloadBoard = board.reload;
+
+  const currentlyInOptions =
+    view === "settings" &&
+    isOptionSettingsSection(settingsSection) &&
+    (layoutTier !== "narrow" || hasExplicitSettingsSection);
+
+  optionsDirtyRef.current = optionsDirty;
+  currentlyInOptionsRef.current = currentlyInOptions;
+  layoutTierRef.current = layoutTier;
+  if (currentlyInOptions) {
+    lastOptionsHashRef.current = window.location.hash || settingsHash(settingsSection);
+  }
+
+  useEffect(() => {
+    currentHistIdxRef.current = ensureHistoryIndex(currentHistIdxRef.current);
+  }, [view, taskId, settingsSection, hasExplicitSettingsSection]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      if (revertingToIdxRef.current !== null || approvedHistoryIdxRef.current !== null) {
+        return;
+      }
+      if (optionsDirtyRef.current && currentlyInOptionsRef.current && window.location.hash !== lastOptionsHashRef.current) {
+        return;
+      }
+      const idx = currentHistoryIndex();
+      if (idx !== null) {
+        currentHistIdxRef.current = idx;
+        syncHistoryIndex(idx);
+      }
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
+  useEffect(() => {
+    setHashChangeGuard(() => {
+      const nextHash = window.location.hash;
+      const nextIdx = currentHistoryIndex();
+      if (revertingToIdxRef.current !== null && nextIdx === revertingToIdxRef.current) {
+        revertingToIdxRef.current = null;
+        return true;
+      }
+      if (approvedHistoryIdxRef.current !== null && nextIdx === approvedHistoryIdxRef.current) {
+        approvedHistoryIdxRef.current = null;
+        return false;
+      }
+      if (approvedHashRef.current !== null && approvedHashRef.current === nextHash) {
+        approvedHashRef.current = null;
+        return false;
+      }
+      if (!optionsDirtyRef.current || !currentlyInOptionsRef.current) {
+        return false;
+      }
+      const nextRoute = parseRoute(nextHash);
+      const stayingInOptions =
+        nextRoute.view === "settings" &&
+        isOptionSettingsSection(nextRoute.settingsSection) &&
+        (layoutTierRef.current !== "narrow" || nextRoute.hasExplicitSettingsSection);
+      if (stayingInOptions) {
+        return false;
+      }
+      if (nextIdx !== null && currentHistIdxRef.current > 0 && nextIdx !== currentHistIdxRef.current) {
+        const delta = nextIdx - currentHistIdxRef.current;
+        revertingToIdxRef.current = currentHistIdxRef.current;
+        window.history.go(-delta);
+        setPendingLeave({ kind: "history", delta, targetIdx: nextIdx });
+        return true;
+      }
+      window.history.replaceState(window.history.state, "", lastOptionsHashRef.current);
+      setPendingLeave({ kind: "hash", hash: nextHash });
+      return true;
+    });
+    return () => setHashChangeGuard(null);
+  }, []);
 
   const hasBoardDetail = view === "board" && taskId !== null;
   const sidebarCollapsed = layoutTier !== "wide" || (hasBoardDetail && detailCollapsesSidebar);
@@ -159,16 +258,12 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
       ) {
         return;
       }
-      const currentlyInOptions =
-        view === "settings" &&
-        isOptionSettingsSection(settingsSection) &&
-        (layoutTier !== "narrow" || hasExplicitSettingsSection);
       const stayingInOptions =
         nextView === "settings" &&
         nextSection !== undefined &&
         isOptionSettingsSection(nextSection);
       if (optionsDirty && currentlyInOptions && !stayingInOptions) {
-        setPendingNav({ view: nextView, section: nextSection, focusSearch });
+        setPendingLeave({ kind: "nav", view: nextView, section: nextSection, focusSearch });
         return;
       }
       performNavigation(nextView, nextSection);
@@ -176,7 +271,7 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
         setPendingSearchFocus(true);
       }
     },
-    [view, settingsSection, hasExplicitSettingsSection, layoutTier, isReadOnly, optionsDirty, performNavigation],
+    [view, settingsSection, hasExplicitSettingsSection, currentlyInOptions, isReadOnly, optionsDirty, performNavigation],
   );
 
   const handleSelectSidebarView = useCallback(
@@ -190,18 +285,29 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
     [layoutTier, requestNavigation],
   );
 
+  const applyProjectChange = useCallback(
+    (nextId: string) => {
+      setSelectedProjectId(nextId);
+      setSelectedCardId(null);
+      setNarrowColumnChoice(null);
+      setDialog(null);
+      setIssueRepo(null);
+      if (taskId !== null) {
+        closeTaskRoute();
+      }
+    },
+    [taskId],
+  );
+
   const handleProjectChange = (nextId: string) => {
     if (nextId === selectedProjectId) {
       return;
     }
-    setSelectedProjectId(nextId);
-    setSelectedCardId(null);
-    setNarrowColumnChoice(null);
-    setDialog(null);
-    setIssueRepo(null);
-    if (taskId !== null) {
-      closeTaskRoute();
+    if (optionsDirty && currentlyInOptions) {
+      setPendingLeave({ kind: "project", projectId: nextId });
+      return;
     }
+    applyProjectChange(nextId);
   };
 
   useEffect(() => {
@@ -264,6 +370,31 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
     }
     return { statusMap: map, attentionItems: attention };
   }, [board.data?.tasks, boardNow, language]);
+
+  const executePendingLeave = useCallback(
+    (pending: PendingLeave) => {
+      if (pending.kind === "project") {
+        applyProjectChange(pending.projectId);
+        return;
+      }
+      if (pending.kind === "history") {
+        approvedHistoryIdxRef.current = pending.targetIdx;
+        window.history.go(pending.delta);
+        return;
+      }
+      if (pending.kind === "hash") {
+        const targetHash = pending.hash || "#/";
+        approvedHashRef.current = targetHash;
+        window.location.hash = targetHash;
+        return;
+      }
+      performNavigation(pending.view, pending.section);
+      if (pending.focusSearch) {
+        setPendingSearchFocus(true);
+      }
+    },
+    [applyProjectChange, performNavigation],
+  );
 
   const latest = useRef({ taskId, detail: detail.detail, cards: board.data?.tasks });
   useEffect(() => {
@@ -393,7 +524,7 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
   };
 
   useShortcuts({
-    hasOpenModal: shortcutsOpen || dialog !== null || pendingNav !== null || (sidebarCollapsed && drawerOpen),
+    hasOpenModal: shortcutsOpen || dialog !== null || pendingLeave !== null || (sidebarCollapsed && drawerOpen),
     onBoard: view === "board",
     onNavigate: (direction) => {
       if (!board.data) {
@@ -482,8 +613,10 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
         setShortcutsOpen(false);
         return;
       }
-      if (pendingNav !== null) {
-        setPendingNav(null);
+      if (pendingLeave !== null) {
+        if (!leaveBusy) {
+          setPendingLeave(null);
+        }
         return;
       }
       if (dialog !== null) {
@@ -775,6 +908,7 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
               showSectionDetailOnNarrow={hasExplicitSettingsSection}
               onSelectSection={(nextSection) => requestNavigation("settings", nextSection)}
               onShowShortcuts={() => setShortcutsOpen(true)}
+              optionsControllerRef={optionsControllerRef}
               onDirtyChange={setOptionsDirty}
               onToast={setToast}
               theme={theme}
@@ -789,23 +923,31 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
 
       <Toast toast={toast} onDismiss={() => setToast(null)} />
       {shortcutsOpen && <ShortcutsModal onClose={() => setShortcutsOpen(false)} />}
-      {pendingNav !== null && (
-        <AlertDialog
-          title={t("web.opt_unsaved_title")}
-          description={t("web.opt_unsaved_body")}
-          confirmLabel={t("web.opt_discard_switch")}
-          danger
-          onClose={() => setPendingNav(null)}
-          onConfirm={() => {
-            const next = pendingNav;
-            setPendingNav(null);
-            setOptionsDirty(false);
-            setOptionsDiscardTick((value) => value + 1);
-            performNavigation(next.view, next.section);
-            if (next.focusSearch) {
-              setPendingSearchFocus(true);
+      {pendingLeave !== null && (
+        <UnsavedChangesDialog
+          busy={leaveBusy}
+          onSave={async () => {
+            const next = pendingLeave;
+            setLeaveBusy(true);
+            const ok = (await optionsControllerRef.current?.save()) ?? false;
+            setLeaveBusy(false);
+            setPendingLeave(null);
+            if (ok) {
+              optionsDirtyRef.current = false;
+              setOptionsDirty(false);
+              executePendingLeave(next);
             }
           }}
+          onDiscard={() => {
+            const next = pendingLeave;
+            setPendingLeave(null);
+            optionsDirtyRef.current = false;
+            setOptionsDirty(false);
+            setOptionsDiscardTick((value) => value + 1);
+            optionsControllerRef.current?.discard();
+            executePendingLeave(next);
+          }}
+          onKeepEditing={() => setPendingLeave(null)}
         />
       )}
       <ActionLayer ctx={ctx} dialog={dialog} onClose={() => setDialog(null)} />

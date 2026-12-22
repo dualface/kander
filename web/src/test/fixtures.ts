@@ -5,6 +5,7 @@ import webCn from "../../../internal/i18n/locales/web/zh-CN.json";
 import webEn from "../../../internal/i18n/locales/web/en.json";
 import webJa from "../../../internal/i18n/locales/web/ja.json";
 import type { BoardResponse, Card, Meta, TaskDetail } from "../types";
+import type { OptionField, OptionScope, OptionsCatalog } from "../typesM2";
 
 export const PROJECT = "kander";
 export const CSRF = "csrf-token-1";
@@ -72,6 +73,455 @@ export function makeBoard(tasks: Card[], overrides: Partial<BoardResponse> = {})
     trash_count: 1,
     archived_count: 7,
     tasks,
+    ...overrides,
+  };
+}
+
+export const LOCALE_BUNDLES = BUNDLES;
+
+export function makeFullOptionsCatalog(scope: OptionScope = "project", overrides: Partial<OptionsCatalog> = {}): OptionsCatalog {
+  const isProject = scope === "project";
+  const baseSource = isProject ? "inherited" : "global";
+  const tiers = ["frontier", "hard", "standard", "routine"] as const;
+  const executionFields: OptionField[] = [];
+  for (const tier of tiers) {
+    executionFields.push(
+      {
+        id: `execution.agent.${tier}`,
+        section: "execution",
+        type: "enum",
+        value: tier === "frontier" || tier === "hard" ? "claude" : "codex",
+        choices: [
+          { value: "claude", label: "Claude" },
+          { value: "codex", label: "Codex" },
+          { value: "agyc", label: "AGY" },
+        ],
+        source: tier === "hard" && isProject ? "project" : baseSource,
+        policy_backed: false,
+        overridden: tier === "hard" && isProject,
+        target: { tier },
+      },
+      {
+        id: `execution.model.${tier}`,
+        section: "execution",
+        type: "string",
+        value: tier === "frontier" || tier === "hard" ? "opus" : "gpt-5.4",
+        choices: [
+          { value: "opus", label: "opus" },
+          { value: "sonnet", label: "sonnet" },
+          { value: "gpt-5.4", label: "gpt-5.4" },
+        ],
+        allow_custom: true,
+        source: baseSource,
+        policy_backed: false,
+        overridden: false,
+        target: { tier, agent: tier === "frontier" || tier === "hard" ? "claude" : "codex" },
+      },
+      {
+        id: `execution.effort.${tier}`,
+        section: "execution",
+        type: "string",
+        value: tier === "frontier" ? "xhigh" : "high",
+        choices: [
+          { value: "medium", label: "medium" },
+          { value: "high", label: "high" },
+          { value: "xhigh", label: "xhigh" },
+        ],
+        allow_custom: true,
+        source: baseSource,
+        policy_backed: false,
+        overridden: false,
+        target: { tier, agent: tier === "frontier" || tier === "hard" ? "claude" : "codex" },
+      },
+    );
+  }
+  executionFields.push(
+    {
+      id: "chat.agent",
+      section: "execution",
+      type: "enum",
+      value: "claude",
+      choices: [
+        { value: "claude", label: "Claude" },
+        { value: "codex", label: "Codex" },
+      ],
+      source: baseSource,
+      policy_backed: false,
+      overridden: false,
+    },
+    {
+      id: "chat.model",
+      section: "execution",
+      type: "string",
+      value: "opus",
+      choices: [
+        { value: "opus", label: "opus" },
+        { value: "sonnet", label: "sonnet" },
+      ],
+      allow_custom: true,
+      source: baseSource,
+      policy_backed: false,
+      overridden: false,
+      target: { agent: "claude" },
+    },
+    {
+      id: "chat.effort",
+      section: "execution",
+      type: "string",
+      value: "high",
+      choices: [
+        { value: "medium", label: "medium" },
+        { value: "high", label: "high" },
+      ],
+      allow_custom: true,
+      source: baseSource,
+      policy_backed: false,
+      overridden: false,
+      target: { agent: "claude" },
+    },
+    {
+      id: "launcher",
+      section: "execution",
+      type: "enum",
+      value: "auto",
+      choices: [
+        { value: "auto", label: "auto" },
+        { value: "tmux", label: "tmux" },
+        { value: "herdr-core", label: "herdr-core" },
+      ],
+      source: baseSource,
+      policy_backed: false,
+      overridden: false,
+    },
+    {
+      id: "extended_launch_timeouts",
+      section: "execution",
+      type: "bool",
+      value: false,
+      source: isProject ? "project" : "global",
+      policy_backed: false,
+      overridden: isProject,
+    },
+  );
+  if (!isProject) {
+    executionFields.push({
+      id: "executor_code_mode",
+      section: "execution",
+      type: "bool",
+      value: false,
+      source: "global",
+      policy_backed: false,
+      overridden: false,
+    });
+  }
+
+  return {
+    scope,
+    project: PROJECT,
+    policy_backed: true,
+    policy_revision: 3,
+    policy: { bound: true, backed: true, revision: 3 },
+    files: {
+      global: "/home/u/.config/kander/config.json",
+      project: "/work/kander/.kander-config.json",
+      project_exists: true,
+    },
+    sections: [
+      {
+        id: "interface",
+        has_overrides: false,
+        fields: [
+          {
+            id: "language",
+            section: "interface",
+            type: "enum",
+            value: "en",
+            choices: [
+              { value: "en", label: "English" },
+              { value: "cn", label: "简体中文" },
+              { value: "ja", label: "日本語" },
+            ],
+            source: baseSource,
+            policy_backed: false,
+            overridden: false,
+          },
+          {
+            id: "agent_language",
+            section: "interface",
+            type: "enum",
+            value: "en",
+            choices: [
+              { value: "en", label: "English" },
+              { value: "ja", label: "日本語" },
+              { value: "zh-CN", label: "简体中文" },
+            ],
+            source: "policy",
+            policy_backed: true,
+            overridden: false,
+          },
+        ],
+      },
+      {
+        id: "execution",
+        has_overrides: isProject,
+        fields: executionFields,
+      },
+      {
+        id: "review",
+        has_overrides: false,
+        fields: [
+          {
+            id: "review.mode.large",
+            section: "review",
+            type: "enum",
+            value: "separate",
+            choices: [
+              { value: "separate", label: "separate" },
+              { value: "combined", label: "combined" },
+            ],
+            source: baseSource,
+            policy_backed: false,
+            overridden: false,
+            target: { scale: "large" },
+          },
+          {
+            id: "review.reviewer.large.PMQA",
+            section: "review",
+            type: "enum",
+            value: "codex",
+            choices: [
+              { value: "codex", label: "Codex" },
+              { value: "claude", label: "Claude" },
+            ],
+            source: baseSource,
+            policy_backed: false,
+            overridden: false,
+            target: { scale: "large", role: "PMQA" },
+          },
+          {
+            id: "review.model.large.PMQA",
+            section: "review",
+            type: "string",
+            value: "gpt-5.4",
+            choices: [
+              { value: "gpt-5.4", label: "gpt-5.4" },
+              { value: "opus", label: "opus" },
+            ],
+            allow_custom: true,
+            source: baseSource,
+            policy_backed: false,
+            overridden: false,
+            target: { scale: "large", role: "PMQA", agent: "codex" },
+          },
+          {
+            id: "review.effort.large.PMQA",
+            section: "review",
+            type: "string",
+            value: "high",
+            choices: [
+              { value: "medium", label: "medium" },
+              { value: "high", label: "high" },
+            ],
+            allow_custom: true,
+            source: baseSource,
+            policy_backed: false,
+            overridden: false,
+            target: { scale: "large", role: "PMQA", agent: "codex" },
+          },
+          {
+            id: "review.reviewer.large.Security",
+            section: "review",
+            type: "enum",
+            value: "codex",
+            choices: [
+              { value: "codex", label: "Codex" },
+              { value: "claude", label: "Claude" },
+            ],
+            source: baseSource,
+            policy_backed: false,
+            overridden: false,
+            target: { scale: "large", role: "Security" },
+          },
+          {
+            id: "review.model.large.Security",
+            section: "review",
+            type: "string",
+            value: "gpt-5.4",
+            choices: [{ value: "gpt-5.4", label: "gpt-5.4" }],
+            allow_custom: true,
+            source: baseSource,
+            policy_backed: false,
+            overridden: false,
+            target: { scale: "large", role: "Security", agent: "codex" },
+          },
+          {
+            id: "review.effort.large.Security",
+            section: "review",
+            type: "string",
+            value: "medium",
+            choices: [{ value: "medium", label: "medium" }],
+            allow_custom: true,
+            source: baseSource,
+            policy_backed: false,
+            overridden: false,
+            target: { scale: "large", role: "Security", agent: "codex" },
+          },
+          {
+            id: "review.mode.small",
+            section: "review",
+            type: "enum",
+            value: "combined",
+            choices: [
+              { value: "separate", label: "separate" },
+              { value: "combined", label: "combined" },
+            ],
+            source: baseSource,
+            policy_backed: false,
+            overridden: false,
+            target: { scale: "small" },
+          },
+          {
+            id: "review.reviewer.small.PMQA+Security",
+            section: "review",
+            type: "enum",
+            value: "codex",
+            choices: [
+              { value: "codex", label: "Codex" },
+              { value: "claude", label: "Claude" },
+            ],
+            source: baseSource,
+            policy_backed: false,
+            overridden: false,
+            target: { scale: "small", role: "PMQA+Security" },
+          },
+          {
+            id: "review.model.small.PMQA+Security",
+            section: "review",
+            type: "string",
+            value: "gpt-5.4",
+            choices: [{ value: "gpt-5.4", label: "gpt-5.4" }],
+            allow_custom: true,
+            source: baseSource,
+            policy_backed: false,
+            overridden: false,
+            target: { scale: "small", role: "PMQA+Security", agent: "codex" },
+          },
+          {
+            id: "review.effort.small.PMQA+Security",
+            section: "review",
+            type: "string",
+            value: "medium",
+            choices: [{ value: "medium", label: "medium" }],
+            allow_custom: true,
+            source: baseSource,
+            policy_backed: false,
+            overridden: false,
+            target: { scale: "small", role: "PMQA+Security", agent: "codex" },
+          },
+        ],
+      },
+      {
+        id: "review_stages",
+        has_overrides: false,
+        fields: [
+          {
+            id: "review_stages.large.PMQA",
+            section: "review_stages",
+            type: "enum",
+            value: "required",
+            choices: [
+              { value: "auto", label: "auto" },
+              { value: "required", label: "required" },
+              { value: "skip", label: "skip" },
+            ],
+            source: "policy",
+            policy_backed: true,
+            overridden: false,
+            target: { scale: "large", role: "PMQA" },
+          },
+          {
+            id: "review_stages.large.Security",
+            section: "review_stages",
+            type: "enum",
+            value: "skip",
+            choices: [
+              { value: "auto", label: "auto" },
+              { value: "required", label: "required" },
+              { value: "skip", label: "skip" },
+            ],
+            source: "policy",
+            policy_backed: true,
+            overridden: false,
+            target: { scale: "large", role: "Security" },
+          },
+          {
+            id: "review_stages.small.PMQA",
+            section: "review_stages",
+            type: "enum",
+            value: "auto",
+            choices: [
+              { value: "auto", label: "auto" },
+              { value: "required", label: "required" },
+              { value: "skip", label: "skip" },
+            ],
+            source: "policy",
+            policy_backed: true,
+            overridden: false,
+            target: { scale: "small", role: "PMQA" },
+          },
+          {
+            id: "review_stages.small.Security",
+            section: "review_stages",
+            type: "enum",
+            value: "skip",
+            choices: [
+              { value: "auto", label: "auto" },
+              { value: "required", label: "required" },
+              { value: "skip", label: "skip" },
+            ],
+            source: "policy",
+            policy_backed: true,
+            overridden: false,
+            target: { scale: "small", role: "Security" },
+          },
+        ],
+      },
+      {
+        id: "workflow",
+        has_overrides: false,
+        fields: [
+          {
+            id: "git.branch_mode",
+            section: "workflow",
+            type: "enum",
+            value: "main-only",
+            choices: [
+              { value: "main-develop", label: "main-develop" },
+              { value: "main-only", label: "main-only" },
+            ],
+            source: "policy",
+            policy_backed: true,
+            overridden: false,
+          },
+          {
+            id: "issue.result_on_done",
+            section: "workflow",
+            type: "enum",
+            value: "auto",
+            choices: [
+              { value: "auto", label: "auto" },
+              { value: "ask", label: "ask" },
+              { value: "off", label: "off" },
+            ],
+            source: "policy",
+            policy_backed: true,
+            overridden: false,
+          },
+        ],
+      },
+    ],
+    warnings: [],
+    ignored: [{ path: "future_key", kind: "field" }],
     ...overrides,
   };
 }
