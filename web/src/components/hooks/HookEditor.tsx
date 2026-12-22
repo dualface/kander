@@ -2,7 +2,26 @@ import { useEffect, useState } from "react";
 import { ApiError, errorMessage, isAbort, type ApiClient } from "../../api";
 import { useI18n } from "../../i18n";
 import type { HookDetailResponse, HookScope, ValidationIssue } from "../../typesM2";
-import { AlertDialog, type ToastMessage } from "../../ui";
+import {
+  AlertDialog,
+  Banner,
+  Button,
+  EmptyState,
+  GroupedList,
+  Icon,
+  ListRow,
+  SelectMenu,
+  TextField,
+  type ToastMessage,
+} from "../../ui";
+import {
+  JsonDefinition,
+  parseJsonObject,
+  readBoolean,
+  readRecord,
+  readString,
+  readStringArray,
+} from "../settings/JsonDefinition";
 import { HookTestPanel } from "./HookTestPanel";
 
 interface HookEditorProps {
@@ -10,6 +29,9 @@ interface HookEditorProps {
   selected: { scope: HookScope; name: string } | null;
   creatingScope: HookScope | null;
   serverAvailable: boolean;
+  discardTick?: number;
+  onBack?: () => void;
+  onDirtyChange?: (dirty: boolean) => void;
   onSaved: (scope: HookScope, name: string) => void;
   onDeleted: () => void;
   onToast: (toast: ToastMessage) => void;
@@ -43,8 +65,7 @@ function defaultHookJson(scope: HookScope, name: string): string {
       mode: "exec",
       match: { events: ["task.moved"] },
       exec: {
-        command: "./notify.sh",
-        args: ["--task", "{{.TaskID}}"],
+        command: ["./notify.sh", "--task", "{{.TaskID}}"],
       },
     },
     null,
@@ -52,66 +73,113 @@ function defaultHookJson(scope: HookScope, name: string): string {
   );
 }
 
-export function HookEditor({ api, selected, creatingScope, serverAvailable, onSaved, onDeleted, onToast }: HookEditorProps) {
+export function HookEditor({
+  api,
+  selected,
+  creatingScope,
+  serverAvailable,
+  discardTick = 0,
+  onBack,
+  onDirtyChange,
+  onSaved,
+  onDeleted,
+  onToast,
+}: HookEditorProps) {
   const { t } = useI18n();
   const [detail, setDetail] = useState<HookDetailResponse | null>(null);
+  const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [newName, setNewName] = useState("");
   const [newScope, setNewScope] = useState<HookScope>("worker");
   const [rawJson, setRawJson] = useState("");
+  const [savedJson, setSavedJson] = useState("");
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [issues, setIssues] = useState<ValidationIssue[]>([]);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [pendingNewScope, setPendingNewScope] = useState<HookScope | null>(null);
 
   const creating = creatingScope !== null;
+  const activeSelectedScope = creating ? null : (selected?.scope ?? null);
+  const activeSelectedName = creating ? null : (selected?.name ?? null);
+  const requestKey =
+    activeSelectedScope !== null && activeSelectedName !== null
+      ? `${activeSelectedScope}:${activeSelectedName}:${discardTick}`
+      : null;
 
   useEffect(() => {
     setError("");
     setIssues([]);
     setConfirmDelete(false);
+    setPendingNewScope(null);
     if (creatingScope !== null) {
+      const template = defaultHookJson(creatingScope, "");
       setDetail(null);
+      setLoadedKey(null);
       setNewName("");
       setNewScope(creatingScope);
-      setRawJson(defaultHookJson(creatingScope, ""));
+      setRawJson(template);
+      setSavedJson(template);
+      setLoading(false);
       return;
     }
-    if (!selected) {
+    if (activeSelectedScope === null || activeSelectedName === null) {
       setDetail(null);
+      setLoadedKey(null);
       setRawJson("");
+      setSavedJson("");
+      setLoading(false);
       return;
     }
     const controller = new AbortController();
+    const currentKey = `${activeSelectedScope}:${activeSelectedName}:${discardTick}`;
     setLoading(true);
     api
-      .hook(selected.scope, selected.name, controller.signal)
+      .hook(activeSelectedScope, activeSelectedName, controller.signal)
       .then((data) => {
+        const text = JSON.stringify(data.definition, null, 2);
         setDetail(data);
-        setRawJson(JSON.stringify(data.definition, null, 2));
+        setLoadedKey(currentKey);
+        setRawJson(text);
+        setSavedJson(text);
         setLoading(false);
       })
       .catch((failure) => {
         if (!isAbort(failure)) {
+          setLoadedKey(currentKey);
           setError(errorMessage(failure));
           setLoading(false);
         }
       });
     return () => controller.abort();
-  }, [api, selected, creatingScope]);
+  }, [api, activeSelectedScope, activeSelectedName, creatingScope, discardTick]);
+
+  const effectiveLoading = loading || (requestKey !== null && loadedKey !== requestKey);
+  const activeScope: HookScope = creating ? newScope : (selected?.scope ?? "worker");
+  const scopeBlocked = activeScope === "server" && !serverAvailable;
+  const isDirty = !effectiveLoading && !scopeBlocked && (creating ? newName.trim() !== "" || rawJson !== savedJson : rawJson !== savedJson);
+
+  useEffect(() => {
+    onDirtyChange?.(isDirty);
+  }, [isDirty, onDirtyChange]);
 
   if (!creating && !selected) {
     return (
-      <section className="panel-card editor-empty">
-        <p className="muted">{t("web.hooks_select_hint")}</p>
+      <section className="admin-surface">
+        <EmptyState icon="refresh" title={t("web.hooks_select_hint")} />
       </section>
     );
   }
 
-  const activeScope: HookScope = creating ? newScope : (selected?.scope ?? "worker");
   const activeName = creating ? newName.trim() : (selected?.name ?? "");
-  const scopeBlocked = activeScope === "server" && !serverAvailable;
   const hasRedacted = rawJson.includes("<redacted>");
+
+  const def = detail?.definition;
+  const summaryName = readString(def, "name");
+  const summaryMode = readString(def, "mode");
+  const summaryEnabled = readBoolean(def, "enabled");
+  const summaryEvents = readStringArray(readRecord(def, "match"), "events");
+  const envRefs = detail?.env_references ? Object.entries(detail.env_references).filter(([, vars]) => vars.length > 0) : [];
 
   const save = async () => {
     setError("");
@@ -124,23 +192,18 @@ export function HookEditor({ api, selected, creatingScope, serverAvailable, onSa
       setError(t("web.hooks_redacted_new_error"));
       return;
     }
-    let parsed: Record<string, unknown>;
-    try {
-      const value = JSON.parse(rawJson);
-      if (typeof value !== "object" || value === null || Array.isArray(value)) {
-        setError(t("web.json_object_required"));
-        return;
-      }
-      parsed = value as Record<string, unknown>;
-    } catch (failure) {
-      setError(t("web.json_parse_error", errorMessage(failure)));
+    const parsed = parseJsonObject(rawJson, t);
+    if (!parsed.ok) {
+      setError(parsed.error);
       return;
     }
     setSaving(true);
     try {
-      const saved = await api.saveHook(activeScope, activeName, parsed);
+      const saved = await api.saveHook(activeScope, activeName, parsed.value);
+      const text = JSON.stringify(saved.hook.definition, null, 2);
       setDetail(saved.hook);
-      setRawJson(JSON.stringify(saved.hook.definition, null, 2));
+      setRawJson(text);
+      setSavedJson(text);
       onToast({ kind: "success", text: saved.created ? t("web.hooks_created", saved.name) : t("web.hooks_saved", saved.name) });
       onSaved(saved.scope, saved.name);
     } catch (failure) {
@@ -164,6 +227,7 @@ export function HookEditor({ api, selected, creatingScope, serverAvailable, onSa
     try {
       await api.deleteHook(selected.scope, selected.name);
       setConfirmDelete(false);
+      onDirtyChange?.(false);
       onToast({ kind: "success", text: t("web.hooks_deleted", selected.name) });
       onDeleted();
     } catch (failure) {
@@ -173,107 +237,155 @@ export function HookEditor({ api, selected, creatingScope, serverAvailable, onSa
     }
   };
 
-  const envRefs = detail?.env_references ? Object.entries(detail.env_references) : [];
-
   return (
-    <section className="panel-card editor-pane" aria-label={creating ? t("web.hooks_new") : activeName}>
-      <div className="panel-head">
-        <div className="editor-title-group">
-          <h2 className="panel-title">{creating ? t("web.hooks_new") : activeName}</h2>
-          <span className="badge">{t(`web.hooks_scope_${activeScope}`)}</span>
-          {detail && <span className="badge">{detail.mode}</span>}
+    <section className="admin-detail-pane" aria-label={creating ? t("web.hooks_new") : activeName}>
+      {onBack && (
+        <div className="admin-back-row">
+          <Button variant="text" size="sm" icon="back" onClick={onBack}>
+            {t("web.hooks_back_list")}
+          </Button>
         </div>
-        <div className="page-actions">
+      )}
+
+      <div className="admin-detail-head">
+        <div className="admin-detail-title-group">
+          <h2 className="admin-detail-title">{creating ? t("web.hooks_new") : activeName}</h2>
+          <span className="admin-pill admin-pill-muted">{t(`web.hooks_scope_${activeScope}`)}</span>
+          {summaryMode !== undefined && <span className="admin-pill admin-pill-muted">{summaryMode}</span>}
+        </div>
+        <div className="admin-page-actions">
           {!creating && (
-            <button type="button" className="button" disabled={scopeBlocked || saving} onClick={() => setConfirmDelete(true)}>
+            <Button variant="secondary" size="sm" disabled={scopeBlocked || saving} onClick={() => setConfirmDelete(true)}>
               {t("web.delete")}
-            </button>
+            </Button>
           )}
-          <button type="button" className="button button-primary" disabled={scopeBlocked || saving || loading} aria-busy={saving} onClick={() => void save()}>
+          <Button variant="primary" size="sm" disabled={scopeBlocked || saving || effectiveLoading} busy={saving} onClick={() => void save()}>
             {saving ? t("actions.running") : t("web.save")}
-          </button>
+          </Button>
         </div>
       </div>
 
       {creating && (
-        <div className="inline-fields">
-          <label className="form-field">
-            <span>{t("web.hooks_name_label")}</span>
-            <input type="text" value={newName} placeholder="my-hook" onChange={(event) => setNewName(event.target.value)} />
-          </label>
-          <label className="form-field">
-            <span>{t("web.hooks_scope_label")}</span>
-            <select
+        <div className="admin-surface">
+          <div className="admin-inline-fields">
+            <TextField
+              label={t("web.hooks_name_label")}
+              value={newName}
+              placeholder="my-hook"
+              onChange={setNewName}
+            />
+            <SelectMenu
+              label={t("web.hooks_scope_label")}
               value={newScope}
-              onChange={(event) => {
-                const next = event.target.value as HookScope;
+              onChange={(value) => {
+                const next = value as HookScope;
+                if (next === newScope) {
+                  return;
+                }
+                if (rawJson !== savedJson) {
+                  setPendingNewScope(next);
+                  return;
+                }
+                const nextTemplate = defaultHookJson(next, newName);
                 setNewScope(next);
-                setRawJson(defaultHookJson(next, newName));
+                setRawJson(nextTemplate);
+                setSavedJson(nextTemplate);
               }}
-            >
-              <option value="worker">{t("web.hooks_scope_worker")}</option>
-              <option value="server" disabled={!serverAvailable}>
-                {t("web.hooks_scope_server")}
-              </option>
-            </select>
-          </label>
+              options={[
+                { value: "worker", label: t("web.hooks_scope_worker") },
+                { value: "server", label: t("web.hooks_scope_server"), disabled: !serverAvailable },
+              ]}
+            />
+          </div>
         </div>
       )}
 
-      {!creating && hasRedacted && (
-        <div className="banner banner-info" role="status">
-          {t("web.hooks_redacted_notice")}
-        </div>
-      )}
-
-      {envRefs.length > 0 && (
-        <div className="env-refs">
-          <h3 className="subsection-title">{t("web.hooks_env_refs_title")}</h3>
-          <dl className="kv">
-            {envRefs.map(([fieldPath, vars]) => (
-              <div key={fieldPath} className="kv-row">
-                <dt>
-                  <code>{fieldPath}</code>
-                </dt>
-                <dd>{vars.map((name) => `\${${name}}`).join(", ")}</dd>
-              </div>
-            ))}
-          </dl>
-        </div>
-      )}
-
-      {error !== "" && (
-        <div className="banner banner-error" role="alert">
-          <p>{error}</p>
-          {issues.length > 0 && (
-            <ul className="issue-list">
-              {issues.map((issue, idx) => (
-                <li key={`${issue.field ?? "err"}-${idx}`}>
-                  {issue.field ? <code>{issue.field}</code> : null}
-                  {issue.field ? ": " : ""}
-                  {issue.message}
-                </li>
-              ))}
-            </ul>
+      {!creating && detail && (
+        <GroupedList title={t("web.admin_summary_title")}>
+          {summaryName !== undefined && (
+            <ListRow
+              className="admin-summary-row"
+              title={t("web.admin_summary_name")}
+              trailing={<span className="admin-summary-value admin-mono">{summaryName}</span>}
+            />
           )}
-        </div>
+          <ListRow
+            className="admin-summary-row"
+            title={t("web.hooks_summary_scope")}
+            trailing={<span className="admin-pill admin-pill-muted">{t(`web.hooks_scope_${detail.scope}`)}</span>}
+          />
+          {summaryMode !== undefined && (
+            <ListRow
+              className="admin-summary-row"
+              title={t("web.hooks_summary_mode")}
+              trailing={<span className="admin-summary-value admin-mono">{summaryMode}</span>}
+            />
+          )}
+          {summaryEnabled !== undefined && (
+            <ListRow
+              className="admin-summary-row"
+              title={t("web.hooks_summary_enabled")}
+              trailing={
+                <span className={summaryEnabled ? "admin-pill admin-pill-ok" : "admin-pill admin-pill-muted"}>
+                  <Icon name={summaryEnabled ? "check" : "circle-dashed"} size={13} />
+                  <span>{summaryEnabled ? t("web.opt_enabled") : t("web.opt_disabled")}</span>
+                </span>
+              }
+            />
+          )}
+          {summaryEvents !== undefined && (
+            <ListRow
+              className="admin-summary-row"
+              title={t("web.hooks_summary_events")}
+              trailing={
+                <span className="admin-summary-chips">
+                  {summaryEvents.map((eventName) => (
+                    <code key={eventName} className="admin-pill admin-mono">
+                      {eventName}
+                    </code>
+                  ))}
+                </span>
+              }
+            />
+          )}
+          {envRefs.length > 0 && (
+            <ListRow
+              className="admin-summary-row"
+              title={t("web.hooks_env_refs_title")}
+              subtitle={
+                <div className="admin-env-list">
+                  {envRefs.map(([fieldPath, vars]) => (
+                    <div key={fieldPath} className="admin-env-row">
+                      <code className="admin-mono">{fieldPath}</code>
+                      <span className="admin-env-vars">
+                        {vars.map((varName) => (
+                          <code key={varName} className="admin-pill admin-mono">
+                            {`\${${varName}}`}
+                          </code>
+                        ))}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              }
+            />
+          )}
+        </GroupedList>
       )}
 
-      {loading ? (
-        <p className="muted">{t("web.loading")}</p>
-      ) : (
-        <label className="form-field">
-          <span>{t("web.hooks_json_label")}</span>
-          <textarea
-            className="code-editor"
-            rows={14}
-            value={rawJson}
-            readOnly={scopeBlocked}
-            spellCheck={false}
-            onChange={(event) => setRawJson(event.target.value)}
-          />
-        </label>
-      )}
+      <JsonDefinition
+        title={t("web.admin_definition_title")}
+        label={t("web.hooks_json_label")}
+        value={rawJson}
+        onChange={setRawJson}
+        readOnly={scopeBlocked}
+        loading={effectiveLoading}
+        rows={14}
+        dirty={isDirty}
+        error={error}
+        issues={issues}
+        notice={!creating && hasRedacted ? <Banner tone="info">{t("web.hooks_redacted_notice")}</Banner> : undefined}
+      />
 
       {!creating && selected && <HookTestPanel api={api} scope={selected.scope} name={selected.name} />}
 
@@ -286,6 +398,25 @@ export function HookEditor({ api, selected, creatingScope, serverAvailable, onSa
           busy={saving}
           onClose={() => setConfirmDelete(false)}
           onConfirm={() => void remove()}
+        />
+      )}
+
+      {pendingNewScope !== null && (
+        <AlertDialog
+          title={t("web.admin_unsaved_title")}
+          description={t("web.admin_unsaved_body")}
+          confirmLabel={t("web.opt_unsaved_discard")}
+          cancelLabel={t("web.opt_unsaved_keep")}
+          danger
+          onClose={() => setPendingNewScope(null)}
+          onConfirm={() => {
+            const next = pendingNewScope;
+            const nextTemplate = defaultHookJson(next, newName);
+            setPendingNewScope(null);
+            setNewScope(next);
+            setRawJson(nextTemplate);
+            setSavedJson(nextTemplate);
+          }}
         />
       )}
     </section>

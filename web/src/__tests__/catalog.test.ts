@@ -84,7 +84,9 @@ describe("web catalogs", () => {
       ...["plan", "execute", "integrate", "done"].map((name) => `web.flow_step_${name}`),
       ...["ok", "warn", "error", "action", "note", "info"].map((name) => `web.doc_lvl_${name}`),
       ...["embedded", "global", "global_overrides_embedded"].map((name) => `web.agents_src_${name}`),
+      ...["pass", "warn", "fail", "skip"].map((name) => `web.agents_step_${name}`),
       ...["all", "worker", "server"].map((name) => `web.hooks_scope_${name}`),
+      ...["dead", "retry_wait", "pending", "running", "succeeded"].map((name) => `web.hooks_delivery_status_${name}`),
       ...["start", "focus", "pick", "backlog", "archive", "trash", "cancelled", "duplicate", "wontfix"].map((name) => `actions.${name}`),
     ];
     for (const key of expected) {

@@ -267,7 +267,7 @@ describe("settings view and routing", () => {
       window.location.hash = "#/doctor";
       window.dispatchEvent(new HashChangeEvent("hashchange"));
     });
-    expect(await screen.findByRole("heading", { name: "Read-Only Doctor" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Diagnostics" })).toBeInTheDocument();
     expect(window.location.hash).toBe("#/settings/doctor");
   });
 
@@ -315,7 +315,7 @@ describe("settings view and routing", () => {
     await userEvent.click(within(settingsNav).getByRole("button", { name: "Diagnostics" }));
     const confirmDialog = await screen.findByRole("alertdialog", { name: "Unsaved changes" });
     await userEvent.click(within(confirmDialog).getByRole("button", { name: "Discard changes" }));
-    expect(await screen.findByRole("heading", { name: "Read-Only Doctor" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Diagnostics" })).toBeInTheDocument();
     expect(window.location.hash).toBe("#/settings/doctor");
   });
 
@@ -323,7 +323,7 @@ describe("settings view and routing", () => {
     setViewportWidth(390);
     const server = shellServer();
     await renderApp(server, "#/settings/doctor", false);
-    expect(await screen.findByRole("heading", { name: "Read-Only Doctor" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 2, name: "Diagnostics" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 1, name: "Diagnostics" })).toBeInTheDocument();
 
     const backBtn = screen.getByRole("button", { name: "Back to settings" });

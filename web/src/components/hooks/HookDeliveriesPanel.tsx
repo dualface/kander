@@ -3,7 +3,18 @@ import { errorMessage, isAbort, type ApiClient } from "../../api";
 import { formatTime } from "../../format";
 import { useI18n } from "../../i18n";
 import type { HookDelivery, HookScope, HookScopeFilter } from "../../typesM2";
-import type { ToastMessage } from "../../ui";
+import {
+  Banner,
+  Button,
+  EmptyState,
+  GroupedList,
+  Icon,
+  ListRow,
+  SelectMenu,
+  Spinner,
+  type IconName,
+  type ToastMessage,
+} from "../../ui";
 
 interface HookDeliveriesPanelProps {
   api: ApiClient;
@@ -13,6 +24,24 @@ interface HookDeliveriesPanelProps {
 }
 
 const STATUSES = ["", "dead", "retry_wait", "pending", "running", "succeeded"] as const;
+
+function deliveryStatusMeta(status: string, dead: boolean): { icon: IconName; pillClass: string; key: string | null } {
+  if (dead || status === "dead") {
+    return { icon: "error", pillClass: "admin-pill admin-pill-error", key: "web.hooks_delivery_status_dead" };
+  }
+  switch (status) {
+    case "retry_wait":
+      return { icon: "clock", pillClass: "admin-pill admin-pill-attention", key: "web.hooks_delivery_status_retry_wait" };
+    case "pending":
+      return { icon: "circle-dashed", pillClass: "admin-pill admin-pill-muted", key: "web.hooks_delivery_status_pending" };
+    case "running":
+      return { icon: "spinner", pillClass: "admin-pill admin-pill-info", key: "web.hooks_delivery_status_running" };
+    case "succeeded":
+      return { icon: "check", pillClass: "admin-pill admin-pill-ok", key: "web.hooks_delivery_status_succeeded" };
+    default:
+      return { icon: "info", pillClass: "admin-pill admin-pill-muted", key: null };
+  }
+}
 
 export function HookDeliveriesPanel({ api, scopeFilter, serverAvailable, onToast }: HookDeliveriesPanelProps) {
   const { t, language } = useI18n();
@@ -75,85 +104,85 @@ export function HookDeliveriesPanel({ api, scopeFilter, serverAvailable, onToast
     }
   };
 
+  const statusOptions = STATUSES.map((item) => ({
+    value: item,
+    label: item === "" ? t("web.hooks_status_all") : t(`web.hooks_delivery_status_${item}`),
+  }));
+
   return (
-    <section className="panel-card" aria-label={t("web.hooks_tab_deliveries")}>
-      <div className="panel-head">
-        <label className="field">
-          <span className="field-label">{t("web.hooks_status_filter")}</span>
-          <select value={status} onChange={(event) => setStatus(event.target.value)}>
-            {STATUSES.map((item) => (
-              <option key={item || "all"} value={item}>
-                {item === "" ? t("web.hooks_status_all") : item}
-              </option>
-            ))}
-          </select>
-        </label>
-        <div className="page-actions">
-          <button type="button" className="button" disabled={busyId !== null} onClick={() => void retryAllDlq("worker")}>
+    <section className="admin-section" aria-label={t("web.hooks_tab_deliveries")}>
+      <div className="admin-toolbar">
+        <div className="admin-delivery-filter">
+          <SelectMenu
+            ariaLabel={t("web.hooks_status_filter")}
+            value={status}
+            onChange={setStatus}
+            options={statusOptions}
+          />
+        </div>
+        <div className="admin-page-actions">
+          <Button variant="secondary" size="sm" disabled={busyId !== null} onClick={() => void retryAllDlq("worker")}>
             {t("web.hooks_retry_dlq_worker")}
-          </button>
-          <button type="button" className="button" disabled={!serverAvailable || busyId !== null} onClick={() => void retryAllDlq("server")}>
+          </Button>
+          <Button variant="secondary" size="sm" disabled={!serverAvailable || busyId !== null} onClick={() => void retryAllDlq("server")}>
             {t("web.hooks_retry_dlq_server")}
-          </button>
+          </Button>
         </div>
       </div>
 
-      {error !== "" && (
-        <div className="banner banner-error" role="alert">
-          {error}
-        </div>
-      )}
+      {error !== "" && <Banner tone="error">{error}</Banner>}
 
       {loading && deliveries.length === 0 ? (
-        <p className="muted">{t("web.loading")}</p>
-      ) : deliveries.length === 0 ? (
-        <p className="muted">{t("web.hooks_deliveries_empty")}</p>
-      ) : (
-        <div className="table-wrap">
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th>{t("web.hooks_col_scope")}</th>
-                <th>{t("web.hooks_col_hook")}</th>
-                <th>{t("web.hooks_col_event")}</th>
-                <th>{t("web.hooks_col_status")}</th>
-                <th>{t("web.hooks_col_attempts")}</th>
-                <th>{t("web.hooks_col_error")}</th>
-                <th>{t("web.hooks_col_updated")}</th>
-                <th>{t("web.hooks_col_action")}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {deliveries.map((item) => (
-                <tr key={`${item.scope}-${item.id}`}>
-                  <td>
-                    <span className="badge">{t(`web.hooks_scope_${item.scope}`)}</span>
-                  </td>
-                  <td>{item.hook_name}</td>
-                  <td>
-                    <code>{item.event_type}</code>
-                  </td>
-                  <td>
-                    <span className={item.dead ? "badge badge-err" : item.status === "succeeded" ? "badge badge-ok" : "badge"}>{item.status}</span>
-                  </td>
-                  <td>{`${item.attempts}/${item.max_attempts}`}</td>
-                  <td className="error-cell">{item.last_error || "—"}</td>
-                  <td>{formatTime(item.updated_at, language)}</td>
-                  <td>
-                    <button
-                      type="button"
-                      className="button button-quiet"
-                      disabled={(item.scope === "server" && !serverAvailable) || busyId !== null}
-                      onClick={() => void retrySingle(item)}
-                    >
-                      {t("web.retry")}
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+        <div className="admin-surface admin-loading-state">
+          <Spinner size="page" label={t("web.loading")} />
         </div>
+      ) : deliveries.length === 0 ? (
+        <div className="admin-surface">
+          <EmptyState icon="refresh" title={t("web.hooks_deliveries_empty")} />
+        </div>
+      ) : (
+        <GroupedList ariaLabel={t("web.hooks_tab_deliveries")}>
+          {deliveries.map((item) => {
+            const meta = deliveryStatusMeta(item.status, item.dead);
+            return (
+              <ListRow
+                key={`${item.scope}-${item.id}`}
+                className="admin-delivery-row"
+                title={
+                  <span className="admin-delivery-head">
+                    <span>{item.hook_name}</span>
+                    <span className="admin-pill admin-pill-muted">{t(`web.hooks_scope_${item.scope}`)}</span>
+                    <code className="admin-pill admin-mono">{item.event_type}</code>
+                  </span>
+                }
+                subtitle={
+                  <span className="admin-delivery-sub">
+                    <span className="admin-delivery-meta">
+                      <span className={meta.pillClass}>
+                        <Icon name={meta.icon} size={13} />
+                        <span>{meta.key ? t(meta.key) : item.status}</span>
+                      </span>
+                      <span>{t("web.hooks_attempts_value", item.attempts, item.max_attempts)}</span>
+                      <span>{formatTime(item.updated_at, language)}</span>
+                    </span>
+                    {item.last_error !== "" && <span className="admin-delivery-error">{item.last_error}</span>}
+                  </span>
+                }
+                trailing={
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={(item.scope === "server" && !serverAvailable) || busyId !== null}
+                    busy={busyId === item.id}
+                    onClick={() => void retrySingle(item)}
+                  >
+                    {t("web.retry")}
+                  </Button>
+                }
+              />
+            );
+          })}
+        </GroupedList>
       )}
     </section>
   );
