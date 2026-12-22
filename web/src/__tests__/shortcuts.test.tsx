@@ -1,8 +1,9 @@
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ALPHA, BETA, GAMMA, PROJECT } from "../test/fixtures";
 import { defaultServer } from "../test/mocks";
 import { renderApp } from "../test/render";
+import { setViewportWidth } from "../test/viewport";
 
 const BASE = `/api/projects/${PROJECT}`;
 
@@ -161,5 +162,30 @@ describe("keyboard shortcuts and help modal", () => {
     fireEvent.keyDown(window, { key: "g", isComposing: true });
     expect(screen.queryByRole("dialog", { name: "Keyboard Shortcuts" })).not.toBeInTheDocument();
     expect(screen.getByRole("group", { name: "Board" })).toBeInTheDocument();
+  });
+
+  it("switches columns with h/l and left/right arrows on narrow viewports", async () => {
+    setViewportWidth(390);
+    await renderApp(shortcutServer());
+
+    const chips = screen.getByRole("group", { name: "Board columns" });
+    expect(within(chips).getByRole("button", { name: /Working/ })).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.keyDown(window, { key: "h" });
+    expect(within(chips).getByRole("button", { name: /To do/ })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("region", { name: /^To do/ })).toBeInTheDocument();
+    expect(document.querySelector(`[data-task-id="${BETA.task_id}"][data-selected="true"]`)).not.toBeNull();
+
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    expect(document.querySelector(`[data-task-id="${GAMMA.task_id}"][data-selected="true"]`)).not.toBeNull();
+
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    expect(within(chips).getByRole("button", { name: /Working/ })).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.keyDown(window, { key: "l" });
+    expect(within(chips).getByRole("button", { name: /Review/ })).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.keyDown(window, { key: "ArrowLeft" });
+    expect(within(chips).getByRole("button", { name: /Working/ })).toHaveAttribute("aria-pressed", "true");
   });
 });

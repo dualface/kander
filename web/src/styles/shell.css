@@ -158,6 +158,21 @@
   white-space: nowrap;
 }
 
+.sidebar-attention-pill {
+  min-width: var(--size-badge);
+  height: var(--size-badge);
+  padding: 0 var(--space-6);
+  border-radius: var(--radius-pill);
+  background: var(--status-attention);
+  color: var(--text-on-fill);
+  font-size: 12px;
+  line-height: 1;
+  font-weight: 600;
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
 .sidebar-project-active {
   background: var(--bg-surface);
   color: var(--text-primary);

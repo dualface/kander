@@ -1,9 +1,10 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import { ACTIVE_CARDS, ALPHA, BETA, DELTA, EPSILON, GAMMA, PROJECT, makeBoard } from "../test/fixtures";
+import { ACTIVE_CARDS, ALPHA, BETA, DELTA, EPSILON, PROJECT, ZETA, makeBoard, makeCard } from "../test/fixtures";
 import { defaultServer, failure } from "../test/mocks";
 import { renderApp } from "../test/render";
+import { setViewportWidth } from "../test/viewport";
 
 const BOARD = `/api/projects/${PROJECT}/board`;
 
@@ -12,21 +13,36 @@ function column(name: string): HTMLElement {
 }
 
 describe("board", () => {
-  it("keeps a handed-off predecessor visible with its successor and recovery reason", async () => {
-    const card = { ...DELTA, state: "handed_off", flow: { role: "head", next: ALPHA.task_id, status: "active", action: "kander start status", reason: "stop_write_required" } };
-    await renderApp(defaultServer([card], []));
-    expect(within(column("Handed off")).getByText(/stop_write_required/)).toHaveTextContent(ALPHA.task_id);
+  it("shows handed_off column only when occupied with readable status and hides it when empty", async () => {
+    const handed = makeCard({
+      ...DELTA,
+      state: "handed_off",
+      flow: { role: "head", next: ALPHA.task_id, status: "active", action: "kander start status", reason: "stop_write_required" },
+    });
+    const view = await renderApp(defaultServer([handed], []));
+    const col = column("Handed off");
+    expect(within(col).getByText("Handed off, waiting for follow-up tasks")).toBeInTheDocument();
+    expect(col.textContent).not.toContain("stop_write_required");
+    expect(col.textContent).not.toContain("standalone");
+    view.unmount();
+
+    await renderApp(defaultServer([ALPHA], []));
+    expect(screen.queryByRole("region", { name: /^Handed off/ })).not.toBeInTheDocument();
   });
 
-  it("renders the five columns in order and puts each card in its column", async () => {
-    await renderApp(defaultServer());
-    const headings = screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent);
-    expect(headings).toEqual(["Backlog1", "To do2", "Working1", "Review1", "Done1"]);
-    expect(within(column("Backlog")).getByText(ALPHA.title)).toBeInTheDocument();
+  it("renders columns in order, distinguishes empty and populated columns, and puts each card in its column", async () => {
+    await renderApp(defaultServer([BETA, DELTA, ZETA], []));
+    const boardGroup = screen.getByRole("group", { name: "Board" });
+    const headings = within(boardGroup).getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent);
+    expect(headings).toEqual(["Backlog0", "To do1", "Working1", "Review0", "Done1"]);
+    expect(column("Backlog")).toHaveClass("column-is-empty");
+    expect(column("To do")).toHaveClass("column-has-cards");
+    expect(column("Working")).toHaveClass("column-has-cards");
+    expect(column("Review")).toHaveClass("column-is-empty");
+    expect(column("Done")).toHaveClass("column-has-cards");
     expect(within(column("To do")).getByText(BETA.title)).toBeInTheDocument();
     expect(within(column("Working")).getByText(DELTA.title)).toBeInTheDocument();
-    expect(within(column("Review")).getByText(EPSILON.title)).toBeInTheDocument();
-    expect(within(column("Done")).getByText("Zeta finished")).toBeInTheDocument();
+    expect(within(column("Done")).getByText(ZETA.title)).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: /^Archived/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("region", { name: /^Trash/ })).not.toBeInTheDocument();
   });
@@ -50,11 +66,211 @@ describe("board", () => {
     await waitFor(() => expect(screen.queryByRole("region", { name: /^Archived/ })).not.toBeInTheDocument());
   });
 
-  it("shows every task in server order without folding controls", async () => {
-    await renderApp(defaultServer());
-    const todo = within(column("To do"));
-    expect(todo.getAllByRole("link").map((item) => item.dataset.taskId)).toEqual([BETA.task_id, GAMMA.task_id]);
-    expect(todo.queryByRole("button")).not.toBeInTheDocument();
+  it("shows tasks in server order and hides raw enum values and done claim status", async () => {
+    const queued = makeCard({
+      task_id: "20261215-queued-task",
+      title: "Queued work",
+      state: "todo",
+      type: "Feature",
+      difficulty: "hard",
+      risk: "high",
+      scale: "M",
+      flow: { role: "standalone", status: "active", start: { state: "waiting", attempt: 1, reason: "awaiting_completion" }, action: "kander start status" },
+    });
+    const mediumRisk = makeCard({
+      task_id: "20261215-med-task",
+      title: "Medium risk work",
+      state: "todo",
+      type: "Bug",
+      difficulty: "routine",
+      risk: "medium",
+      scale: "S",
+    });
+    const doneReleased = makeCard({
+      task_id: "20261215-done-rel-task",
+      title: "Finished chore work",
+      state: "done",
+      type: "Chore",
+      result: "completed",
+      completed_at: "2026-12-13T10:00:00Z",
+      claim: { status: "released", client_id: "c1", host: "center5900", owner: "claude", generation: 1 },
+    });
+
+    await renderApp(defaultServer([queued, mediumRisk, DELTA, doneReleased], []));
+    const boardGroup = screen.getByRole("group", { name: "Board" });
+    const text = boardGroup.textContent ?? "";
+    expect(text).not.toContain("standalone");
+    expect(text).not.toContain("awaiting_completion");
+    expect(text).not.toContain("frontier");
+    expect(text).not.toContain("critical");
+    expect(text).not.toContain("hard");
+    expect(text).not.toContain("Claim released");
+
+    const todoLinks = within(column("To do")).getAllByRole("link");
+    expect(todoLinks.map((item) => item.dataset.taskId)).toEqual([queued.task_id, mediumRisk.task_id]);
+    expect(within(todoLinks[0]).getByText("Queued · Waiting for prerequisite")).toBeInTheDocument();
+    expect(within(todoLinks[0]).getByText("Feature · M")).toBeInTheDocument();
+    expect(within(todoLinks[0]).getByText("High risk")).toBeInTheDocument();
+    expect(todoLinks[0]).toHaveAccessibleDescription(queued.task_id);
+    expect(within(todoLinks[0]).queryByText(queued.task_id)).not.toBeInTheDocument();
+
+    expect(within(todoLinks[1]).getByText("Bug · S")).toBeInTheDocument();
+    expect(todoLinks[1].querySelector(".card-risk-badge")).toBeNull();
+
+    const workingLink = within(column("Working")).getByRole("link");
+    expect(within(workingLink).getByText("agy · center5900")).toBeInTheDocument();
+    expect(within(workingLink).getByText("Critical risk")).toBeInTheDocument();
+    expect(within(workingLink).getByText("Running")).toBeInTheDocument();
+    expect(workingLink.querySelector('[data-icon="spinner"]')).toHaveAttribute("aria-hidden", "true");
+    expect(workingLink).toHaveAccessibleDescription(DELTA.task_id);
+
+    const doneLink = within(column("Done")).getByRole("link");
+    expect(within(doneLink).getByText(/Chore · 2 days ago/)).toBeInTheDocument();
+    expect(doneLink.textContent).not.toContain("claude");
+    expect(doneLink.textContent).not.toContain("released");
+  });
+
+  it("renders the attention list, sidebar count badge, row cap/expand, and focus/view buttons", async () => {
+    const localBlocked = makeCard({
+      task_id: "att-1",
+      title: "Local blocked card",
+      state: "working",
+      local: true,
+      claim: { status: "active", client_id: "c1", host: "center5900", owner: "claude", generation: 1 },
+      agent_status: { class: "blocked", status: "alive", runtime_state: "blocked", reason: "", valid: true },
+    });
+    const remoteLapsed = makeCard({
+      task_id: "att-2",
+      title: "Remote lapsed card",
+      state: "review",
+      local: false,
+      claim: { status: "lapsed", client_id: "c2", host: "lab470", owner: "codex", generation: 1 },
+    });
+    const waitingInput = makeCard({
+      task_id: "att-3",
+      title: "Waiting input card",
+      state: "working",
+      local: false,
+      agent_status: { class: "waiting", status: "alive", runtime_state: "idle", reason: "", valid: true },
+    });
+    const blockedStart = makeCard({
+      task_id: "att-4",
+      title: "Blocked auto start card",
+      state: "todo",
+      local: false,
+      flow: { role: "standalone", status: "active", start: { state: "blocked", attempt: 1, reason: "contract_drift" }, action: "" },
+    });
+
+    const server = defaultServer([localBlocked, remoteLapsed, waitingInput, blockedStart, ALPHA], []);
+    server.on("POST", `/api/projects/${PROJECT}/tasks/att-1/focus`, failure(409, "not_local", "focus failed"));
+    await renderApp(server);
+
+    const sidebar = screen.getByRole("complementary", { name: "Sidebar" });
+    const boardNav = within(sidebar).getByRole("button", { name: "Board" });
+    expect(within(boardNav).getByText("4")).toBeInTheDocument();
+
+    const attention = screen.getByRole("region", { name: "Needs your attention · 4" });
+    expect(within(attention).getByText("Local blocked card")).toBeInTheDocument();
+    expect(within(attention).getByText("Remote lapsed card")).toBeInTheDocument();
+    expect(within(attention).getByText("Waiting input card")).toBeInTheDocument();
+    expect(within(attention).queryByText("Blocked auto start card")).not.toBeInTheDocument();
+
+    await userEvent.click(within(attention).getByRole("button", { name: "Open window" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("focus failed");
+    expect(within(attention).getByText("Local blocked card")).toBeInTheDocument();
+
+    await userEvent.click(within(attention).getByRole("button", { name: "1 more" }));
+    expect(within(attention).getByText("Blocked auto start card")).toBeInTheDocument();
+    expect(within(attention).getByText("Cannot auto-start · Card changed after authorization")).toBeInTheDocument();
+
+    const viewButtons = within(attention).getAllByRole("button", { name: "View" });
+    await userEvent.click(viewButtons[0]);
+    expect(window.location.hash).toBe("#/task/att-2");
+  });
+
+  it("hides the attention list and sidebar count badge when no cards need attention", async () => {
+    await renderApp(defaultServer([ALPHA, BETA, DELTA, ZETA], []));
+    expect(screen.queryByRole("region", { name: /Needs your attention/ })).not.toBeInTheDocument();
+    const sidebar = screen.getByRole("complementary", { name: "Sidebar" });
+    const boardNav = within(sidebar).getByRole("button", { name: "Board" });
+    expect(boardNav.querySelector(".sidebar-attention-pill")).toBeNull();
+  });
+
+  it("caps initial column rendering to 50 cards for a 1000-card column, loads 50 more on click, and auto-expands on keyboard navigation to card 51", async () => {
+    const manyDone = Array.from({ length: 1000 }, (_, i) =>
+      makeCard({
+        task_id: `20261215-done-${String(i + 1).padStart(4, "0")}`,
+        title: `Done card #${i + 1}`,
+        state: "done",
+        result: "completed",
+      }),
+    );
+    await renderApp(defaultServer(manyDone, []));
+
+    const doneCol = column("Done");
+    expect(within(doneCol).getAllByRole("link")).toHaveLength(50);
+
+    for (let step = 0; step < 51; step += 1) {
+      fireEvent.keyDown(window, { key: "j" });
+    }
+    const card51 = within(doneCol).getByRole("link", { name: /Done card #51/ });
+    expect(card51).toHaveAttribute("data-selected", "true");
+    expect(card51).toHaveClass("is-highlighted");
+    expect(within(doneCol).getAllByRole("link")).toHaveLength(100);
+
+    await userEvent.click(within(doneCol).getByRole("button", { name: "Show 50 more" }));
+    expect(within(doneCol).getAllByRole("link")).toHaveLength(150);
+  });
+
+  it("shows column filter chips and one column at a time on narrow viewports with Spec 5 default priority", async () => {
+    setViewportWidth(390);
+    await renderApp(defaultServer([ALPHA, BETA, DELTA, EPSILON, ZETA], []));
+
+    const chips = screen.getByRole("group", { name: "Board columns" });
+    expect(within(chips).getByRole("button", { name: /Working/ })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("region", { name: /^Working/ })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: /^To do/ })).not.toBeInTheDocument();
+
+    await userEvent.click(within(chips).getByRole("button", { name: /To do/ }));
+    expect(within(chips).getByRole("button", { name: /To do/ })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("region", { name: /^To do/ })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: /^Working/ })).not.toBeInTheDocument();
+  });
+
+  it("shows skeleton placeholder cards on initial load and preserves rendered board on refresh", async () => {
+    const server = defaultServer([ALPHA, DELTA], []);
+    let releaseInitial: () => void = () => undefined;
+    let releaseRefresh: () => void = () => undefined;
+    let callCount = 0;
+    server.on("GET", BOARD, async () => {
+      callCount += 1;
+      if (callCount === 1) {
+        await new Promise<void>((resolve) => {
+          releaseInitial = resolve;
+        });
+        return { body: makeBoard([ALPHA, DELTA]) };
+      }
+      await new Promise<void>((resolve) => {
+        releaseRefresh = resolve;
+      });
+      return { body: makeBoard([ALPHA, DELTA, BETA]) };
+    });
+
+    await renderApp(server, "", false);
+    expect(await screen.findByRole("status", { name: "Loading the board…" })).toBeInTheDocument();
+    expect(document.querySelectorAll(".skeleton-card").length).toBeGreaterThan(0);
+
+    act(() => releaseInitial());
+    expect(await screen.findByText(ALPHA.title)).toBeInTheDocument();
+    expect(document.querySelectorAll(".skeleton-card")).toHaveLength(0);
+
+    fireEvent.keyDown(window, { key: "r" });
+    await waitFor(() => expect(callCount).toBe(2));
+    expect(screen.getByText(ALPHA.title)).toBeInTheDocument();
+    expect(document.querySelectorAll(".skeleton-card")).toHaveLength(0);
+
+    act(() => releaseRefresh());
+    expect(await screen.findByText(BETA.title)).toBeInTheDocument();
   });
 
   it("debounces the search box by 300 ms and sends it as q", async () => {
@@ -74,42 +290,6 @@ describe("board", () => {
     await renderApp(defaultServer());
     fireEvent.change(screen.getByRole("searchbox", { name: "Search tasks" }), { target: { value: "nothing-matches" } });
     expect(await screen.findByText("No tasks match “nothing-matches”.")).toBeInTheDocument();
-  });
-
-  it("shows assessment badges, the execution label and agent status as text", async () => {
-    await renderApp(defaultServer());
-    const working = within(column("Working")).getByRole("link");
-    expect(within(working).getByText("frontier")).toBeInTheDocument();
-    expect(within(working).getByText("critical")).toBeInTheDocument();
-    expect(within(working).getByText("M")).toBeInTheDocument();
-    expect(within(working).getByText("agy@center5900")).toBeInTheDocument();
-    expect(within(working).getByText("Working")).toBeInTheDocument();
-    expect(working.querySelector('[data-icon="spinner"]')).toHaveAttribute("aria-hidden", "true");
-    expect(within(working).getByText("Difficulty:", { exact: false })).toHaveClass("visually-hidden");
-    const review = within(column("Review")).getByRole("link");
-    expect(within(review).getByText("codex@lab470")).toBeInTheDocument();
-    expect(within(review).getByText("Lost")).toBeInTheDocument();
-    expect(review.querySelector('[data-icon="error"]')).toHaveAttribute("aria-hidden", "true");
-    expect(within(review).getByText("Claim lapsed")).toBeInTheDocument();
-  });
-
-  it("uses an icon and a text label for every agent status class", async () => {
-    const classes = ["working", "blocked", "waiting", "lost", "unreported", "unknown"];
-    const icons = ["spinner", "warning", "clock", "error", "circle-dashed", "question"];
-    const labels = ["Working", "Blocked", "Waiting", "Lost", "Unreported", "Unknown"];
-    const cards = classes.map((name) => ({
-      ...ALPHA,
-      task_id: `20261215-status-${name}`,
-      title: `Status ${name}`,
-      state: "working",
-      agent_status: { class: name, status: "alive", runtime_state: name, reason: "", valid: true },
-    }));
-    await renderApp(defaultServer(cards, []));
-    for (const [index, name] of classes.entries()) {
-      const link = screen.getByRole("link", { name: new RegExp(`Status ${name}`) });
-      expect(link.querySelector(`[data-icon="${icons[index]}"]`)).toHaveAttribute("aria-hidden", "true");
-      expect(within(link).getByText(labels[index])).toBeInTheDocument();
-    }
   });
 
   it("shows an error state with retry and recovers", async () => {

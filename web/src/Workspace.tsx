@@ -2,8 +2,18 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { errorMessage, type ApiClient } from "./api";
 import { ActionLayer } from "./components/ActionLayer";
 import type { ActionContext, DialogState } from "./components/actionContext";
-import { Board } from "./components/Board";
-import { moveBoardSelection } from "./components/boardModel";
+import { Board, BoardSkeleton } from "./components/Board";
+import type { AttentionItem } from "./components/AttentionList";
+import {
+  cardsByState,
+  defaultNarrowColumn,
+  displayedColumnStates,
+  moveBoardSelection,
+  moveColumnCardSelection,
+  stepNarrowColumn,
+} from "./components/boardModel";
+import { cardStatus, type CardStatusInfo } from "./components/cardStatus";
+import { parseTimestamp } from "./format";
 import { IssuesView } from "./components/issues/IssuesView";
 import { safeExternalUrl } from "./components/issues/safeUrl";
 import { isOptionSettingsSection, SettingsView } from "./components/settings/SettingsView";
@@ -82,6 +92,8 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
   const [tick, setTick] = useState(0);
   const [viewRefreshTick, setViewRefreshTick] = useState(0);
   const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
+  const [narrowColumnChoice, setNarrowColumnChoice] = useState<string | null>(null);
+  const [focusingTaskId, setFocusingTaskId] = useState<string | null>(null);
   const [focusActionsTick, setFocusActionsTick] = useState(0);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -184,12 +196,55 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
     }
     setSelectedProjectId(nextId);
     setSelectedCardId(null);
+    setNarrowColumnChoice(null);
     setDialog(null);
     setIssueRepo(null);
     if (taskId !== null) {
       closeTaskRoute();
     }
   };
+
+  useEffect(() => {
+    setNarrowColumnChoice(null);
+  }, [query]);
+
+  useEffect(() => {
+    if (taskId === null || !board.data) {
+      return;
+    }
+    const target = board.data.tasks.find((card) => card.task_id === taskId);
+    if (target) {
+      setNarrowColumnChoice(target.state);
+    }
+  }, [taskId, board.data]);
+
+  const boardNow = useMemo(() => parseTimestamp(board.data?.observed_at) ?? new Date(), [board.data]);
+  const groupedCards = useMemo(() => cardsByState(board.data?.tasks ?? []), [board.data?.tasks]);
+  const displayedCols = useMemo(
+    () => (board.data ? displayedColumnStates(board.data, groupedCards) : []),
+    [board.data, groupedCards],
+  );
+  const activeNarrowColumn = useMemo(() => {
+    if (narrowColumnChoice && displayedCols.includes(narrowColumnChoice)) {
+      return narrowColumnChoice;
+    }
+    return defaultNarrowColumn(displayedCols, groupedCards);
+  }, [narrowColumnChoice, displayedCols, groupedCards]);
+
+  const { statusMap, attentionItems } = useMemo(() => {
+    const map = new Map<string, CardStatusInfo>();
+    const attention: AttentionItem[] = [];
+    for (const card of board.data?.tasks ?? []) {
+      const info = cardStatus(card, boardNow, language);
+      if (info) {
+        map.set(card.task_id, info);
+        if (info.needsAttention) {
+          attention.push({ card, status: info });
+        }
+      }
+    }
+    return { statusMap: map, attentionItems: attention };
+  }, [board.data?.tasks, boardNow, language]);
 
   const latest = useRef({ taskId, detail: detail.detail, cards: board.data?.tasks });
   useEffect(() => {
@@ -248,6 +303,7 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
       return;
     }
     setBusyAction("focus");
+    setFocusingTaskId(id);
     try {
       const result = await api.focus(project, id);
       setToast({ kind: "success", text: result.message || t("web.focused") });
@@ -255,7 +311,17 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
       setToast({ kind: "error", text: errorMessage(failure) });
     } finally {
       setBusyAction(null);
+      setFocusingTaskId(null);
     }
+  };
+
+  const handleViewAttentionCard = (id: string) => {
+    const target = board.data?.tasks.find((card) => card.task_id === id);
+    if (layoutTier === "narrow" && target) {
+      setNarrowColumnChoice(target.state);
+    }
+    setSelectedCardId(id);
+    navigateTask(id);
   };
 
   const onAction = (action: ActionName) => {
@@ -312,6 +378,21 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
     onBoard: view === "board",
     onNavigate: (direction) => {
       if (!board.data) {
+        return;
+      }
+      if (layoutTier === "narrow") {
+        if (direction === "left" || direction === "right") {
+          const nextCol = stepNarrowColumn(displayedCols, activeNarrowColumn, direction);
+          setNarrowColumnChoice(nextCol);
+          const nextCards = groupedCards.get(nextCol) ?? [];
+          setSelectedCardId(nextCards.length > 0 ? nextCards[0].task_id : null);
+          return;
+        }
+        const colCards = groupedCards.get(activeNarrowColumn) ?? [];
+        const nextId = moveColumnCardSelection(colCards, selectedCardId ?? taskId, direction);
+        if (nextId !== null) {
+          setSelectedCardId(nextId);
+        }
         return;
       }
       const nextId = moveBoardSelection(board.data, selectedCardId ?? taskId, direction);
@@ -538,6 +619,7 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
         selectedProjectId={currentProject.id}
         onSelectProject={handleProjectChange}
         readOnly={isReadOnly}
+        attentionCount={attentionItems.length}
         chatEnabled={capabilities.chat !== false}
         onChat={() => {
           if (!isReadOnly) {
@@ -604,14 +686,28 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
                     </button>
                   </div>
                 )}
-                {board.data === null && board.error === "" && <p className="muted state-box">{t("web.board_loading")}</p>}
+                {board.data === null && board.error === "" && <BoardSkeleton />}
                 {board.data !== null && (
                   <Board
                     data={board.data}
                     query={query}
+                    layoutTier={layoutTier}
+                    narrowColumn={activeNarrowColumn}
+                    onSelectNarrowColumn={(state) => {
+                      setNarrowColumnChoice(state);
+                      const colCards = groupedCards.get(state) ?? [];
+                      setSelectedCardId(colCards.length > 0 ? colCards[0].task_id : null);
+                    }}
                     activeId={taskId}
                     selectedId={selectedCardId}
                     onSelect={setSelectedCardId}
+                    attentionItems={attentionItems}
+                    statuses={statusMap}
+                    now={boardNow}
+                    readOnly={isReadOnly}
+                    focusingTaskId={focusingTaskId}
+                    onFocusCard={(id) => void runFocus(id)}
+                    onViewCard={handleViewAttentionCard}
                   />
                 )}
               </section>
