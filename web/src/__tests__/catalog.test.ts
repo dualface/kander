@@ -49,6 +49,7 @@ describe("web catalogs", () => {
     const expected = [
       ...["backlog", "todo", "working", "handed_off", "review", "done", "archived", "trash"].map((name) => `web.col_${name}`),
       ...["difficulty", "risk", "scale"].map((name) => `web.badge_${name}`),
+      ...["bug", "chore", "feature", "research"].map((name) => `web.type_${name}`),
       ...["routine", "standard", "hard", "frontier"].map((name) => `web.diff_${name}`),
       ...["low", "medium", "high", "critical"].map((name) => `web.risk_${name}`),
       ...["completed", "cancelled", "duplicate", "wontfix", "trashed"].map((name) => `web.result_${name}`),

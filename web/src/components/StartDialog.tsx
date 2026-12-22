@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { isAbort } from "../api";
 import { useI18n } from "../i18n";
-import type { StartOptionsResponse, StartPreview } from "../types";
-import { Banner, Button, SelectMenu, Sheet, Spinner, type SelectOption } from "../ui";
+import type { StartPreview } from "../types";
+import { Banner, Button, Sheet, Spinner } from "../ui";
 import type { ActionContext } from "./actionContext";
 import { formatActionError } from "./actionError";
+import { AgentLauncherFields } from "./AgentLauncherFields";
 import { useSubmit } from "./useSubmit";
 
 interface StartDialogProps {
@@ -21,8 +22,6 @@ export function StartDialog({ ctx, taskId, title, state, onClose }: StartDialogP
   const { t } = useI18n();
   const [agent, setAgent] = useState("");
   const [launcher, setLauncher] = useState("");
-  const [options, setOptions] = useState<StartOptionsResponse>({ agents: [], launchers: [] });
-  const [optionsError, setOptionsError] = useState("");
   const [defaultAgent, setDefaultAgent] = useState("");
   const [defaultLauncher, setDefaultLauncher] = useState("");
   const [preview, setPreview] = useState<StartPreview | null>(null);
@@ -75,31 +74,12 @@ export function StartDialog({ ctx, taskId, title, state, onClose }: StartDialogP
   const { busy, error, run } = useSubmit(handleConflict);
 
   useEffect(() => {
-    const optionsController = new AbortController();
-    setOptionsError("");
-    ctx.api
-      .startOptions(ctx.project, optionsController.signal)
-      .then((result) => {
-        if (!optionsController.signal.aborted) {
-          setOptions({
-            agents: Array.isArray(result.agents) ? result.agents : [],
-            launchers: Array.isArray(result.launchers) ? result.launchers : [],
-          });
-        }
-      })
-      .catch((failure: unknown) => {
-        if (!optionsController.signal.aborted && !isAbort(failure)) {
-          setOptionsError(formatActionError(failure, t));
-        }
-      });
-
     void loadPreview("", "");
 
     return () => {
-      optionsController.abort();
       previewControllerRef.current?.abort();
     };
-  }, [ctx.api, ctx.project, loadPreview, t]);
+  }, [loadPreview]);
 
   const handleAgentChange = (next: string) => {
     const normalized = next.trim();
@@ -118,34 +98,6 @@ export function StartDialog({ ctx, taskId, title, state, onClose }: StartDialogP
     setLauncher(normalized);
     void loadPreview(agent, normalized);
   };
-
-  const agentOptions = useMemo<SelectOption[]>(() => {
-    const defaultLabel = defaultAgent !== "" ? t("web.start_default_with_value", defaultAgent) : t("web.start_default_option");
-    const list: SelectOption[] = [{ value: "", label: defaultLabel }];
-    const seen = new Set<string>([""]);
-    for (const item of options.agents) {
-      if (item.value === "" || seen.has(item.value)) {
-        continue;
-      }
-      seen.add(item.value);
-      list.push({ value: item.value, label: item.label || item.value });
-    }
-    return list;
-  }, [defaultAgent, options.agents, t]);
-
-  const launcherOptions = useMemo<SelectOption[]>(() => {
-    const defaultLabel = defaultLauncher !== "" ? t("web.start_default_with_value", defaultLauncher) : t("web.start_default_option");
-    const list: SelectOption[] = [{ value: "", label: defaultLabel }];
-    const seen = new Set<string>([""]);
-    for (const item of options.launchers) {
-      if (item.value === "" || seen.has(item.value)) {
-        continue;
-      }
-      seen.add(item.value);
-      list.push({ value: item.value, label: item.label || item.value });
-    }
-    return list;
-  }, [defaultLauncher, options.launchers, t]);
 
   let blocked = "";
   if (preview && !loading) {
@@ -191,25 +143,17 @@ export function StartDialog({ ctx, taskId, title, state, onClose }: StartDialogP
       error={error}
     >
       {showBacklogNotice && <Banner tone="info">{t("web.start_backlog_notice")}</Banner>}
-      {optionsError !== "" && <Banner tone="warning">{t("web.start_options_error", optionsError)}</Banner>}
-      <SelectMenu
-        label={t("web.field_agent")}
-        value={agent}
-        options={agentOptions}
-        allowCustom
-        customPlaceholder={t("web.start_custom_agent_placeholder")}
-        autoFocusTarget
+      <AgentLauncherFields
+        api={ctx.api}
+        project={ctx.project}
+        agent={agent}
+        launcher={launcher}
+        defaultAgent={defaultAgent}
+        defaultLauncher={defaultLauncher}
         disabled={busy}
-        onChange={handleAgentChange}
-      />
-      <SelectMenu
-        label={t("web.field_launcher")}
-        value={launcher}
-        options={launcherOptions}
-        allowCustom
-        customPlaceholder={t("web.start_custom_launcher_placeholder")}
-        disabled={busy}
-        onChange={handleLauncherChange}
+        autoFocusAgent
+        onAgentChange={handleAgentChange}
+        onLauncherChange={handleLauncherChange}
       />
       <div className="preview" aria-live="polite">
         {loading && <Spinner size="row" label={t("web.start_loading")} />}

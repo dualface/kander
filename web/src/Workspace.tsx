@@ -16,7 +16,7 @@ import { useBoardViewState } from "./hooks/useBoardViewState";
 import { useDebounced } from "./hooks/useDebounced";
 import { useDebouncedRefresh } from "./hooks/useDebouncedRefresh";
 import { useEventStream } from "./hooks/useEventStream";
-import { closeTaskRoute, navigateTask, useAppRoute } from "./hooks/useHashRoute";
+import { closeIssueRoute, closeTaskRoute, navigateIssue, navigateTask, useAppRoute } from "./hooks/useHashRoute";
 import { useDetailCollapsesSidebar, useLayoutTier } from "./hooks/useLayoutTier";
 import { useNavigationGuard } from "./hooks/useNavigationGuard";
 import { useShortcuts } from "./hooks/useShortcuts";
@@ -24,6 +24,7 @@ import { useTaskActions } from "./hooks/useTaskActions";
 import { useTaskDetail } from "./hooks/useTaskDetail";
 import { useI18n } from "./i18n";
 import type { Meta, ProjectEntry, ThemeChoice } from "./types";
+import type { IssueStateFilter } from "./typesM3";
 import { AlertDialog, Icon, Toast, type MenuGroup, type ToastMessage } from "./ui";
 
 interface WorkspaceProps {
@@ -66,12 +67,15 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
   const [search, setSearch] = useState("");
   const query = useDebounced(search.trim(), 300);
   const [issueSearch, setIssueSearch] = useState("");
+  const [issueStateFilter, setIssueStateFilter] = useState<IssueStateFilter>("open");
+  const [issueLabels, setIssueLabels] = useState<string[]>([]);
+  const [issueKnownLabels, setIssueKnownLabels] = useState<string[]>([]);
   const [issueRepo, setIssueRepo] = useState<IssueRepoSummary | null>(null);
   const [includeArchived, setIncludeArchived] = useState(false);
 
   const board = useBoard(api, project, includeArchived, query);
   const route = useAppRoute();
-  const { view, taskId, settingsSection, hasExplicitSettingsSection } = route;
+  const { view, taskId, issueNumber, settingsSection, hasExplicitSettingsSection } = route;
   const layoutTier = useLayoutTier();
   const detailCollapsesSidebar = useDetailCollapsesSidebar();
 
@@ -141,12 +145,43 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
       actions.closeDialog();
       setToast(null);
       setIssueRepo(null);
+      setIssueSearch("");
+      setIssueStateFilter("open");
+      setIssueLabels([]);
+      setIssueKnownLabels([]);
       if (taskId !== null) {
         closeTaskRoute();
+      } else if (issueNumber !== null) {
+        closeIssueRoute();
       }
     },
-    [taskId, resetForProject, actions],
+    [taskId, issueNumber, resetForProject, actions],
   );
+
+  const mergeIssueKnownLabels = useCallback((labels: readonly string[]) => {
+    setIssueKnownLabels((previous) => {
+      let changed = false;
+      const seen = new Set(previous);
+      for (const label of labels) {
+        if (label !== "" && !seen.has(label)) {
+          seen.add(label);
+          changed = true;
+        }
+      }
+      if (!changed) {
+        return previous;
+      }
+      return Array.from(seen).sort((a, b) => a.localeCompare(b));
+    });
+  }, []);
+
+  const cardTitlesById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const card of board.data?.tasks ?? []) {
+      map.set(card.task_id, card.title);
+    }
+    return map;
+  }, [board.data?.tasks]);
 
   const requestSearchFocus = useCallback(() => {
     setPendingSearchFocus(true);
@@ -155,6 +190,7 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
   const nav = useNavigationGuard({
     view,
     taskId,
+    issueNumber,
     settingsSection,
     hasExplicitSettingsSection,
     layoutTier,
@@ -175,7 +211,7 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
 
   useEffect(() => {
     setDrawerOpen(false);
-  }, [view, taskId, settingsSection, hasExplicitSettingsSection]);
+  }, [view, taskId, issueNumber, settingsSection, hasExplicitSettingsSection]);
 
   useEffect(() => {
     const el = shellMainRef.current;
@@ -355,6 +391,10 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
         closeTaskRoute();
         return;
       }
+      if (view === "issues" && issueNumber !== null) {
+        closeIssueRoute();
+        return;
+      }
       if (view !== "board") {
         nav.requestNavigation("board");
       }
@@ -407,11 +447,14 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
 
   const repoUrl = safeExternalUrl(issueRepo?.url);
   const showNarrowSettingsBack = layoutTier === "narrow" && view === "settings" && hasExplicitSettingsSection;
+  const showNarrowIssueBack = layoutTier === "narrow" && view === "issues" && issueNumber !== null && !isReadOnly;
   const headerTitle =
     view === "board"
       ? project
       : view === "issues"
-        ? t("web.issues_title")
+        ? showNarrowIssueBack
+          ? t("web.issues_detail_heading", issueNumber)
+          : t("web.issues_title")
         : showNarrowSettingsBack
           ? t(`web.settings_sec_${settingsSection}`)
           : t("web.settings_title");
@@ -435,7 +478,7 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
           </>
         )}
       </>
-    ) : view === "issues" ? (
+    ) : view === "issues" && !showNarrowIssueBack ? (
       issueRepo && !isReadOnly ? (
         <>
           <span>
@@ -497,10 +540,10 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
             sidebarId={sidebarId}
             sidebarButtonRef={sidebarButtonRef}
             onOpenSidebar={() => setDrawerOpen(true)}
-            showBackButton={showNarrowSettingsBack}
-            backLabel={t("web.settings_back")}
-            onBack={() => nav.requestNavigation("settings", undefined)}
-            showSearch={view === "board" || (view === "issues" && !isReadOnly)}
+            showBackButton={showNarrowSettingsBack || showNarrowIssueBack}
+            backLabel={showNarrowIssueBack ? t("web.issues_back") : t("web.settings_back")}
+            onBack={showNarrowIssueBack ? closeIssueRoute : () => nav.requestNavigation("settings", undefined)}
+            showSearch={view === "board" || (view === "issues" && !isReadOnly && !showNarrowIssueBack)}
             searchValue={view === "issues" ? issueSearch : search}
             searchLabel={view === "issues" ? t("web.issues_search_label") : t("web.search_label")}
             searchPlaceholder={view === "issues" ? t("web.issues_search_placeholder") : t("web.search_placeholder")}
@@ -601,9 +644,25 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
               api={api}
               project={project}
               readOnly={isReadOnly}
+              layoutTier={layoutTier}
+              selectedNumber={issueNumber}
               search={issueSearch}
+              stateFilter={issueStateFilter}
+              selectedLabels={issueLabels}
+              knownLabels={issueKnownLabels}
+              cardTitlesById={cardTitlesById}
               refreshTick={viewRefreshTick}
+              onSelectIssue={(num) => {
+                if (issueNumber !== num) {
+                  navigateIssue(num);
+                }
+              }}
+              onStateFilterChange={setIssueStateFilter}
+              onSelectedLabelsChange={setIssueLabels}
+              onClearSearch={() => setIssueSearch("")}
+              onKnownLabels={mergeIssueKnownLabels}
               onRepoChange={setIssueRepo}
+              onOpenTask={navigateTask}
               onToast={setToast}
               onBoardChanged={refreshAll}
             />

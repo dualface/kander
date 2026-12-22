@@ -1,8 +1,15 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { ApiError, errorMessage, type ApiClient } from "../../api";
 import { useI18n } from "../../i18n";
 import type { IssueActionName, IssueDetailResponse } from "../../typesM3";
-import { Sheet } from "../../ui";
+import { SelectMenu, Sheet, Switch, type SelectOption } from "../../ui";
+import { AgentLauncherFields } from "../AgentLauncherFields";
+import importOptions from "./importOptions.json";
+
+export interface IssueActionResult {
+  text: string;
+  taskId?: string;
+}
 
 interface IssueActionDialogProps {
   api: ApiClient;
@@ -10,13 +17,15 @@ interface IssueActionDialogProps {
   issue: IssueDetailResponse;
   action: IssueActionName;
   onClose: () => void;
-  onDone: (message: string) => void;
+  onDone: (result: IssueActionResult) => void;
 }
 
-const TYPES = ["", "Feature", "Bug", "Chore", "Refactor", "Docs", "Test"];
-const DIFFICULTIES = ["", "trivial", "normal", "hard", "frontier"];
-const RISKS = ["", "low", "medium", "high", "critical"];
-const SCALES = ["", "XS", "S", "M", "L"];
+function isSizeDecided(difficulty: string, scale: string): boolean {
+  if (difficulty === "hard" || difficulty === "frontier" || scale === "L") {
+    return true;
+  }
+  return (difficulty === "routine" || difficulty === "standard") && (scale === "S" || scale === "M");
+}
 
 export function IssueActionDialog({ api, project, issue, action, onClose, onDone }: IssueActionDialogProps) {
   const { t } = useI18n();
@@ -30,6 +39,40 @@ export function IssueActionDialog({ api, project, issue, action, onClose, onDone
   const [launcher, setLauncher] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+
+  const sizeDecided = isSizeDecided(difficulty, scale);
+
+  const typeOptions = useMemo<SelectOption[]>(
+    () => [
+      { value: "", label: t("web.issues_default_backend") },
+      ...importOptions.types.map((value) => ({ value, label: t(`web.type_${value}`) })),
+    ],
+    [t],
+  );
+
+  const difficultyOptions = useMemo<SelectOption[]>(
+    () => [
+      { value: "", label: t("web.issues_default_backend") },
+      ...importOptions.difficulties.map((value) => ({ value, label: t(`web.diff_${value}`) })),
+    ],
+    [t],
+  );
+
+  const riskOptions = useMemo<SelectOption[]>(
+    () => [
+      { value: "", label: t("web.issues_default_backend") },
+      ...importOptions.risks.map((value) => ({ value, label: t(`web.risk_${value}`) })),
+    ],
+    [t],
+  );
+
+  const scaleOptions = useMemo<SelectOption[]>(
+    () => [
+      { value: "", label: t("web.issues_default_backend") },
+      ...importOptions.scales.map((value) => ({ value, label: value })),
+    ],
+    [t],
+  );
 
   const formatActionError = (failure: unknown): string => {
     if (failure instanceof ApiError) {
@@ -65,10 +108,13 @@ export function IssueActionDialog({ api, project, issue, action, onClose, onDone
           difficulty: difficulty || undefined,
           risk: risk || undefined,
           scale: scale || undefined,
-          large,
+          large: sizeDecided ? false : large,
           comments,
         });
-        onDone(t("web.issues_imported", issue.number, res.task_id));
+        const text = res.existing
+          ? t("web.issues_imported_existing", issue.number, res.task_id)
+          : t("web.issues_imported", issue.number, res.task_id);
+        onDone({ text, taskId: res.task_id });
         return;
       }
       const req = {
@@ -77,16 +123,16 @@ export function IssueActionDialog({ api, project, issue, action, onClose, onDone
       };
       if (action === "takeover") {
         const res = await api.takeoverIssue(project, issue.number, req);
-        onDone(t("web.issues_action_started", t("web.issues_act_takeover"), issue.number, res.agent, res.launcher));
+        onDone({ text: t("web.issues_action_started", t("web.issues_act_takeover"), issue.number, res.agent, res.launcher) });
         return;
       }
       if (action === "refine") {
         const res = await api.refineIssue(project, issue.number, req);
-        onDone(t("web.issues_action_started", t("web.issues_act_refine"), issue.number, res.agent, res.launcher));
+        onDone({ text: t("web.issues_action_started", t("web.issues_act_refine"), issue.number, res.agent, res.launcher) });
         return;
       }
       const res = await api.resultIssue(project, issue.number, req);
-      onDone(t("web.issues_action_started", t("web.issues_act_result"), issue.number, res.agent, res.launcher));
+      onDone({ text: t("web.issues_action_started", t("web.issues_act_result"), issue.number, res.agent, res.launcher) });
     } catch (failure) {
       setError(formatActionError(failure));
     } finally {
@@ -98,69 +144,66 @@ export function IssueActionDialog({ api, project, issue, action, onClose, onDone
 
   return (
     <Sheet title={title} submitLabel={t(`web.issues_act_${action}`)} busy={busy} error={error} onClose={onClose} onSubmit={() => void submit()}>
-      <p className="muted">{issue.title}</p>
+      <p className="issue-dialog-subtitle">{issue.title}</p>
       {action === "import" ? (
         <div className="issue-form">
-          <label className="form-field">
-            <span>{t("web.meta_type")}</span>
-            <select value={cardType} onChange={(event) => setCardType(event.target.value)} data-autofocus>
-              {TYPES.map((value) => (
-                <option key={value || "default"} value={value}>
-                  {value || t("web.issues_default_option")}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="form-field">
-            <span>{t("web.badge_difficulty")}</span>
-            <select value={difficulty} onChange={(event) => setDifficulty(event.target.value)}>
-              {DIFFICULTIES.map((value) => (
-                <option key={value || "default"} value={value}>
-                  {value || t("web.issues_default_option")}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="form-field">
-            <span>{t("web.badge_risk")}</span>
-            <select value={risk} onChange={(event) => setRisk(event.target.value)}>
-              {RISKS.map((value) => (
-                <option key={value || "default"} value={value}>
-                  {value || t("web.issues_default_option")}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="form-field">
-            <span>{t("web.badge_scale")}</span>
-            <select value={scale} onChange={(event) => setScale(event.target.value)}>
-              {SCALES.map((value) => (
-                <option key={value || "default"} value={value}>
-                  {value || t("web.issues_default_option")}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="toggle">
-            <input type="checkbox" checked={large} onChange={(event) => setLarge(event.target.checked)} />
-            <span>{t("web.issues_import_large")}</span>
-          </label>
-          <label className="toggle">
-            <input type="checkbox" checked={comments} onChange={(event) => setComments(event.target.checked)} />
-            <span>{t("web.issues_import_comments")}</span>
-          </label>
+          <SelectMenu
+            label={t("web.meta_type")}
+            value={cardType}
+            options={typeOptions}
+            autoFocusTarget
+            disabled={busy}
+            onChange={setCardType}
+          />
+          <SelectMenu
+            label={t("web.badge_difficulty")}
+            value={difficulty}
+            options={difficultyOptions}
+            disabled={busy}
+            onChange={setDifficulty}
+          />
+          <SelectMenu
+            label={t("web.badge_risk")}
+            value={risk}
+            options={riskOptions}
+            disabled={busy}
+            onChange={setRisk}
+          />
+          <SelectMenu
+            label={t("web.badge_scale")}
+            value={scale}
+            options={scaleOptions}
+            disabled={busy}
+            onChange={setScale}
+          />
+          {!sizeDecided && (
+            <Switch
+              checked={large}
+              onChange={setLarge}
+              label={t("web.issues_import_large")}
+              disabled={busy}
+            />
+          )}
+          <Switch
+            checked={comments}
+            onChange={setComments}
+            label={t("web.issues_import_comments")}
+            disabled={busy}
+          />
         </div>
       ) : (
         <div className="issue-form">
-          <p>{t(`web.issues_dialog_${action}_body`)}</p>
-          <label className="form-field">
-            <span>{t("web.field_agent")}</span>
-            <input type="text" value={agent} placeholder={t("web.issues_default_option")} onChange={(event) => setAgent(event.target.value)} data-autofocus />
-          </label>
-          <label className="form-field">
-            <span>{t("web.field_launcher")}</span>
-            <input type="text" value={launcher} placeholder={t("web.issues_default_option")} onChange={(event) => setLauncher(event.target.value)} />
-          </label>
+          <p className="issue-dialog-desc">{t(`web.issues_dialog_${action}_body`)}</p>
+          <AgentLauncherFields
+            api={api}
+            project={project}
+            agent={agent}
+            launcher={launcher}
+            onAgentChange={setAgent}
+            onLauncherChange={setLauncher}
+            disabled={busy}
+            autoFocusAgent
+          />
         </div>
       )}
     </Sheet>

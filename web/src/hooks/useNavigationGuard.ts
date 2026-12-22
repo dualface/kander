@@ -25,6 +25,7 @@ export type PendingLeave =
 interface UseNavigationGuardArgs {
   view: AppView;
   taskId: string | null;
+  issueNumber: number | null;
   settingsSection: SettingsSection;
   hasExplicitSettingsSection: boolean;
   layoutTier: LayoutTier;
@@ -37,6 +38,7 @@ interface UseNavigationGuardArgs {
 export function useNavigationGuard({
   view,
   taskId,
+  issueNumber,
   settingsSection,
   hasExplicitSettingsSection,
   layoutTier,
@@ -78,7 +80,7 @@ export function useNavigationGuard({
 
   useEffect(() => {
     currentHistIdxRef.current = ensureHistoryIndex(currentHistIdxRef.current);
-  }, [view, taskId, settingsSection, hasExplicitSettingsSection]);
+  }, [view, taskId, issueNumber, settingsSection, hasExplicitSettingsSection]);
 
   useEffect(() => {
     const onPopState = () => {
@@ -155,6 +157,7 @@ export function useNavigationGuard({
       }
       if (
         nextView === view &&
+        (nextView !== "issues" || issueNumber === null) &&
         (nextView !== "settings" ||
           ((nextSection ?? "general") === settingsSection && (nextSection !== undefined) === hasExplicitSettingsSection))
       ) {
@@ -179,6 +182,7 @@ export function useNavigationGuard({
     },
     [
       view,
+      issueNumber,
       settingsSection,
       hasExplicitSettingsSection,
       currentlyInOptions,

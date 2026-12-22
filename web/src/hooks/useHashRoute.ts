@@ -2,6 +2,7 @@ import { useEffect, useSyncExternalStore } from "react";
 import type { AppView, SettingsSection } from "../typesM2";
 
 const TASK_PREFIX = "#/task/";
+const ISSUES_PREFIX = "#/issues";
 const SETTINGS_PREFIX = "#/settings";
 
 export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
@@ -63,6 +64,7 @@ export function ensureHistoryIndex(previousPos = lastHistoryPos): number {
 export interface AppRoute {
   view: AppView;
   taskId: string | null;
+  issueNumber: number | null;
   settingsSection: SettingsSection;
   hasExplicitSettingsSection: boolean;
   canonicalHash: string | null;
@@ -70,6 +72,18 @@ export interface AppRoute {
 
 export function isSettingsSection(value: string): value is SettingsSection {
   return SETTINGS_SECTION_SET.has(value);
+}
+
+export function parseIssueNumber(raw: string): number | null {
+  if (!/^[1-9]\d*$/.test(raw)) {
+    return null;
+  }
+  const parsed = Number(raw);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+export function issueHash(number: number): string {
+  return `${ISSUES_PREFIX}/${number}`;
 }
 
 export function parseTaskHash(hash: string): string | null {
@@ -96,19 +110,43 @@ export function settingsHash(section?: SettingsSection): string {
 }
 
 export function parseRoute(hash: string): AppRoute {
-  if (hash === "#/issues" || hash.startsWith("#/issues/")) {
+  if (hash === ISSUES_PREFIX) {
     return {
       view: "issues",
       taskId: null,
+      issueNumber: null,
       settingsSection: "general",
       hasExplicitSettingsSection: false,
       canonicalHash: null,
+    };
+  }
+  if (hash.startsWith(`${ISSUES_PREFIX}/`)) {
+    const rest = hash.slice(ISSUES_PREFIX.length + 1);
+    const parsed = parseIssueNumber(rest);
+    if (parsed !== null) {
+      return {
+        view: "issues",
+        taskId: null,
+        issueNumber: parsed,
+        settingsSection: "general",
+        hasExplicitSettingsSection: false,
+        canonicalHash: null,
+      };
+    }
+    return {
+      view: "issues",
+      taskId: null,
+      issueNumber: null,
+      settingsSection: "general",
+      hasExplicitSettingsSection: false,
+      canonicalHash: ISSUES_PREFIX,
     };
   }
   if (hash === "#/options" || hash.startsWith("#/options/")) {
     return {
       view: "settings",
       taskId: null,
+      issueNumber: null,
       settingsSection: "general",
       hasExplicitSettingsSection: true,
       canonicalHash: settingsHash("general"),
@@ -118,6 +156,7 @@ export function parseRoute(hash: string): AppRoute {
     return {
       view: "settings",
       taskId: null,
+      issueNumber: null,
       settingsSection: "agents",
       hasExplicitSettingsSection: true,
       canonicalHash: settingsHash("agents"),
@@ -127,6 +166,7 @@ export function parseRoute(hash: string): AppRoute {
     return {
       view: "settings",
       taskId: null,
+      issueNumber: null,
       settingsSection: "hooks",
       hasExplicitSettingsSection: true,
       canonicalHash: settingsHash("hooks"),
@@ -136,6 +176,7 @@ export function parseRoute(hash: string): AppRoute {
     return {
       view: "settings",
       taskId: null,
+      issueNumber: null,
       settingsSection: "doctor",
       hasExplicitSettingsSection: true,
       canonicalHash: settingsHash("doctor"),
@@ -145,6 +186,7 @@ export function parseRoute(hash: string): AppRoute {
     return {
       view: "settings",
       taskId: null,
+      issueNumber: null,
       settingsSection: "general",
       hasExplicitSettingsSection: false,
       canonicalHash: null,
@@ -157,6 +199,7 @@ export function parseRoute(hash: string): AppRoute {
     return {
       view: "settings",
       taskId: null,
+      issueNumber: null,
       settingsSection: resolved,
       hasExplicitSettingsSection: true,
       canonicalHash: null,
@@ -165,6 +208,7 @@ export function parseRoute(hash: string): AppRoute {
   return {
     view: "board",
     taskId: parseTaskHash(hash),
+    issueNumber: null,
     settingsSection: "general",
     hasExplicitSettingsSection: false,
     canonicalHash: null,
@@ -238,4 +282,12 @@ export function navigateTask(id: string): void {
 
 export function closeTaskRoute(): void {
   window.location.hash = "#/";
+}
+
+export function navigateIssue(number: number): void {
+  window.location.hash = issueHash(number);
+}
+
+export function closeIssueRoute(): void {
+  window.location.hash = ISSUES_PREFIX;
 }

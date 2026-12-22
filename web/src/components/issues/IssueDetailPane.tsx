@@ -2,91 +2,112 @@ import { formatTime } from "../../format";
 import { taskHash } from "../../hooks/useHashRoute";
 import { useI18n } from "../../i18n";
 import type { IssueActionName, IssueDetailResponse } from "../../typesM3";
+import { Banner, Button, Icon, Menu, type MenuItem } from "../../ui";
 import { Markdown } from "../Markdown";
+import { formatBoundCardState } from "./IssueList";
 import { safeExternalUrl } from "./safeUrl";
 
 interface IssueDetailPaneProps {
   detail: IssueDetailResponse;
+  cardTitlesById: ReadonlyMap<string, string>;
   onAction: (action: IssueActionName) => void;
 }
 
-export function IssueDetailPane({ detail, onAction }: IssueDetailPaneProps) {
+export function IssueDetailPane({ detail, cardTitlesById, onAction }: IssueDetailPaneProps) {
   const { t, language } = useI18n();
   const externalUrl = safeExternalUrl(detail.url);
   const bound = detail.bound_card ?? null;
+  const boundTitle = bound ? cardTitlesById.get(bound.task_id) : undefined;
+  const primaryAction = detail.available_actions[0] ?? null;
+  const secondaryActions = detail.available_actions.slice(1);
+  const moreItems: MenuItem[] = secondaryActions.map((act) => ({
+    id: act,
+    label: t(`web.issues_act_${act}`),
+    onSelect: () => onAction(act),
+  }));
 
   return (
-    <article className="panel-card issue-detail" aria-label={t("web.issues_detail_label")}>
-      <div className="panel-head">
-        <div>
-          <h2 className="panel-title">
-            #{detail.number} {detail.title}
-          </h2>
-          <div className="issue-meta">
-            <span className={`badge issue-state-${detail.state}`}>{t(`web.issues_state_${detail.state}`)}</span>
-            {detail.author && <span className="muted">{t("web.issues_author", detail.author)}</span>}
-            {detail.updated_at && <span className="muted">{formatTime(detail.updated_at, language)}</span>}
+    <article className="issue-detail" aria-label={t("web.issues_detail_label")}>
+      <header className="issue-detail-header">
+        <div className="issue-detail-heading-block">
+          <div className="issue-detail-meta">
+            <span className={`issue-state-pill issue-state-${detail.state}`}>{t(`web.issues_state_${detail.state}`)}</span>
+            <span className="issue-detail-number">#{detail.number}</span>
+            {detail.author && <span className="issue-detail-muted">{t("web.issues_author", detail.author)}</span>}
+            {detail.updated_at && <span className="issue-detail-muted">{formatTime(detail.updated_at, language)}</span>}
             {externalUrl && (
-              <a href={externalUrl} target="_blank" rel="noopener noreferrer" className="external-link">
-                {t("web.issues_open_github")}
+              <a href={externalUrl} target="_blank" rel="noopener noreferrer" className="external-link issue-external-link">
+                <span>{t("web.issues_open_github")}</span>
+                <Icon name="external" size={14} />
               </a>
             )}
           </div>
+          <h2 className="issue-detail-title">{detail.title}</h2>
         </div>
-        {detail.available_actions.length > 0 && (
-          <div className="actions" role="group" aria-label={t("actions.menu")}>
-            {detail.available_actions.map((action, index) => (
-              <button key={action} type="button" className={index === 0 ? "button button-primary" : "button"} onClick={() => onAction(action)}>
-                {t(`web.issues_act_${action}`)}
-              </button>
-            ))}
+
+        {(primaryAction !== null || moreItems.length > 0) && (
+          <div className="issue-detail-actions" role="group" aria-label={t("actions.menu")}>
+            {primaryAction !== null && (
+              <Button variant="primary" size="sm" onClick={() => onAction(primaryAction)}>
+                {t(`web.issues_act_${primaryAction}`)}
+              </Button>
+            )}
+            {moreItems.length > 0 && <Menu label={t("web.more_actions")} align="end" items={moreItems} />}
           </div>
         )}
-      </div>
+      </header>
 
-      {detail.from_cache && (
-        <div className="banner banner-info" role="status">
-          {t("web.issues_from_cache")}
-        </div>
-      )}
+      {detail.from_cache && <Banner tone="info">{t("web.issues_from_cache")}</Banner>}
 
       {detail.warnings && detail.warnings.length > 0 && (
-        <ul className="warnings" aria-label={t("web.warnings_title")}>
-          {detail.warnings.map((warning) => (
-            <li key={warning}>{warning}</li>
-          ))}
-        </ul>
+        <Banner tone="warning">
+          <ul className="issue-warnings-list" aria-label={t("web.warnings_title")}>
+            {detail.warnings.map((warning) => (
+              <li key={warning}>{warning}</li>
+            ))}
+          </ul>
+        </Banner>
       )}
 
       {bound && (
-        <div className="bound-card-bar">
-          <span className="badge badge-type">{t("web.issues_bound_badge")}</span>
-          <a href={taskHash(bound.task_id)} className="bound-card-link">
-            {bound.task_id}
-          </a>
-          <span className="badge">{bound.state}</span>
-          {bound.work_total > 0 && (
-            <span className="muted">
-              {t("web.issues_work_progress", bound.work_done, bound.work_total)}
+        <a href={taskHash(bound.task_id)} className="issue-bound-card">
+          <span className="issue-bound-card-icon" aria-hidden="true">
+            <Icon name="board" size={16} />
+          </span>
+          <span className="issue-bound-card-text">
+            <span className="issue-bound-card-title">{boundTitle ?? bound.task_id}</span>
+            <span className="issue-bound-card-sub">
+              {boundTitle ? <span className="issue-bound-card-id">{bound.task_id}</span> : <span>{t("web.issues_bound_badge")}</span>}
+              {bound.work_total > 0 && (
+                <>
+                  <span className="issue-meta-sep" aria-hidden="true">
+                    ·
+                  </span>
+                  <span>{t("web.issues_work_progress", bound.work_done, bound.work_total)}</span>
+                </>
+              )}
             </span>
+          </span>
+          <span className="issue-bound-pill">{formatBoundCardState(bound.state, t)}</span>
+          <Icon name="chevron-right" size={16} className="issue-bound-card-chevron" />
+        </a>
+      )}
+
+      {(detail.labels.length > 0 || detail.assignees.length > 0) && (
+        <div className="issue-detail-taxonomy">
+          {detail.labels.length > 0 && (
+            <div className="issue-labels">
+              {detail.labels.map((label) => (
+                <span key={label} className="issue-label-pill">
+                  {label}
+                </span>
+              ))}
+            </div>
+          )}
+          {detail.assignees.length > 0 && (
+            <p className="issue-detail-muted">{t("web.issues_assignees", detail.assignees.join(", "))}</p>
           )}
         </div>
-      )}
-
-      {detail.labels.length > 0 && (
-        <div className="issue-labels">
-          {detail.labels.map((label) => (
-            <span key={label} className="badge">
-              {label}
-            </span>
-          ))}
-        </div>
-      )}
-
-      {detail.assignees.length > 0 && (
-        <p className="muted">
-          {t("web.issues_assignees", detail.assignees.join(", "))}
-        </p>
       )}
 
       <div className="issue-body">
@@ -94,21 +115,23 @@ export function IssueDetailPane({ detail, onAction }: IssueDetailPaneProps) {
       </div>
 
       <section className="issue-comments" aria-label={t("web.issues_comments_title", detail.comments.length)}>
-        <h3 className="subsection-title">{t("web.issues_comments_title", detail.comments.length)}</h3>
-        {detail.comments.length === 0 ? (
-          <p className="muted">{t("web.issues_comments_empty")}</p>
-        ) : (
+        <h3 className="issue-comments-title">{t("web.issues_comments_title", detail.comments.length)}</h3>
+        {!detail.comments_loaded && <Banner tone="info">{t("web.issues_comments_not_loaded")}</Banner>}
+        {detail.comments_loaded && detail.comments.length === 0 ? (
+          <p className="issue-comments-empty">{t("web.issues_comments_empty")}</p>
+        ) : detail.comments.length > 0 ? (
           <ul className="issue-comment-list">
             {detail.comments.map((comment, index) => {
               const commentUrl = safeExternalUrl(comment.url);
               return (
                 <li key={`${comment.author}-${comment.created_at}-${index}`} className="issue-comment">
                   <div className="issue-comment-head">
-                    <strong>{comment.author}</strong>
-                    {comment.created_at && <span className="muted">{formatTime(comment.created_at, language)}</span>}
+                    <strong className="issue-comment-author">{comment.author}</strong>
+                    {comment.created_at && <span className="issue-detail-muted">{formatTime(comment.created_at, language)}</span>}
                     {commentUrl && (
-                      <a href={commentUrl} target="_blank" rel="noopener noreferrer" className="external-link">
-                        {t("web.issues_comment_link")}
+                      <a href={commentUrl} target="_blank" rel="noopener noreferrer" className="external-link issue-external-link">
+                        <span>{t("web.issues_comment_link")}</span>
+                        <Icon name="external" size={12} />
                       </a>
                     )}
                   </div>
@@ -117,7 +140,7 @@ export function IssueDetailPane({ detail, onAction }: IssueDetailPaneProps) {
               );
             })}
           </ul>
-        )}
+        ) : null}
       </section>
     </article>
   );
