@@ -241,7 +241,7 @@ theorem witness_binding_reused_attempt_refused :
   intro p disk log req disk' log'
   exact ⟨by decide, by decide, by decide, by decide, by decide⟩
 
-private theorem pending_settles {Remote ReceiptId AttemptId Payload : Type} [DecidableEq AttemptId]
+theorem pending_settles {Remote ReceiptId AttemptId Payload : Type} [DecidableEq AttemptId]
     {p : Params} {disk : BindingDisk Remote}
     {before : List (BindingAuditLine ReceiptId AttemptId Payload)}
     {w : BindingAuditWrite ReceiptId AttemptId Payload}

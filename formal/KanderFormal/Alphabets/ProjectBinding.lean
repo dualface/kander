@@ -1,6 +1,7 @@
 import KanderFormal.RegistryTypes
 import KanderFormal.Proofs.ProjectBinding
 import KanderFormal.Proofs.ProjectBindingJournal
+import KanderFormal.Proofs.ProjectBindingRegistryWrite
 
 namespace KanderFormal.Registry
 
@@ -63,7 +64,7 @@ def projectBindingEntries : List Entry := [
       events := projectBindingEvents
     }
     theorems := Proofs.ProjectBinding.audited ++ Proofs.ProjectBindingRecovery.audited ++
-      Proofs.ProjectBindingJournal.audited }
+      Proofs.ProjectBindingJournal.audited ++ Proofs.ProjectBindingRegistryWrite.audited }
 ]
 
 end KanderFormal.Registry

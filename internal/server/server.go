@@ -94,6 +94,8 @@ type Server struct {
 	upload                  uploadLimits
 	createFault             func(api.Task)
 	registryFault           func() error
+	registryReplacedFault   func() error
+	registryReadFault       func() error
 	publicationObserver     func(reviewpublication.State, reviewpublication.Event, reviewpublication.State, bool)
 	policyObserver          func(projectpolicy.State, projectpolicy.Event, projectpolicy.State, bool)
 	bindingObserver         func(projectbinding.State, projectbinding.Event, projectbinding.State, bool)
@@ -784,7 +786,13 @@ func (s *Server) writeRegistry() error {
 		}
 		return strings.Compare(a.ID, b.ID)
 	})
-	return writeRegistryState(s.data, reg, true)
+	if err := writeRegistryState(s.data, reg, true); err != nil {
+		return err
+	}
+	if s.registryReplacedFault != nil {
+		return s.registryReplacedFault()
+	}
+	return nil
 }
 
 func refuseOccupiedProjectDir(root, name string) error {

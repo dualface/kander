@@ -484,7 +484,7 @@ var workflowSites = []workflowSite{
 		},
 	}},
 
-	{"binding.go", `writeBinding`, 7, 0, map[string][]string{
+	{"binding.go", `writeBinding`, 8, 0, map[string][]string{
 		"binding/persist": {
 			`range records`,
 			`r.Void != ""`,
@@ -522,11 +522,11 @@ var workflowSites = []workflowSite{
 		},
 	}},
 
-	{"rename.go", `writeRename`, 7, 0, map[string][]string{
+	{"rename.go", `writeRename`, 8, 0, map[string][]string{
 		"rename/persist": {
 			`range records`,
 			`r.Void != ""`,
-			`!voided[r.Attempt] && r.Revision > 0 && r.Revision <= revision && r.Receipt == wantReceipt`,
+			`!voided[r.Attempt] && r.Receipt == wantReceipt`,
 			`!ok`,
 			`call p.appendRenameAudit`,
 			`call p.server.writeRegistry`,

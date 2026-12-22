@@ -57,6 +57,8 @@ def transitionDependencies (env : Environment) : NameSet := Id.run do
     KanderFormal.Proofs.WorkerRequestProgress.audited ++
     KanderFormal.Proofs.UnifiedWorkflow.controlAudited ++
     KanderFormal.Proofs.UnifiedWorkflow.bindingControlAudited ++
+    KanderFormal.Proofs.UnifiedWorkflow.registryWriteAudited ++
+    KanderFormal.Proofs.RegistryReadBack.audited ++
     [``KanderFormal.Proofs.UnifiedWorkflow.unified_safety_invariants,
      ``KanderFormal.Proofs.UnifiedWorkflow.unifiedStep_startup_publish_protects_leases,
      ``KanderFormal.Proofs.UnifiedWorkflow.OrdersStable.expire,
