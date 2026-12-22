@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v2.0.0-beta.32 — 2026-12-22
 
 - **Breaking** — Upgrade every client, server, and worker on all hosts together. The protocol moves from 17 to 19, and a side that still runs beta.31 or earlier is refused. Confirm that no task is executing before you upgrade.
 - **Breaking** — Project and event commands moved, without aliases. `kander policy` is now `kander project policy`, `kander server projects` is `kander project list --data <DIR>`, `kander init --rebind [--local] [--yes]` is `kander project rebind [--local] [--yes]`, and `kander events list|tail` is `kander event list|tail`. Options, output, and JSON of the policy and event commands are unchanged. The old forms are unknown commands or options and exit 2, so update scripts and hooks that call them.
