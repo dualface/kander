@@ -96,7 +96,7 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
   const [busyAction, setBusyAction] = useState<ActionName | null>(null);
   const [optionsDirty, setOptionsDirty] = useState(false);
   const [optionsDiscardTick, setOptionsDiscardTick] = useState(0);
-  const [pendingSearchFocusTick, setPendingSearchFocusTick] = useState(0);
+  const [pendingSearchFocus, setPendingSearchFocus] = useState(false);
   const [pendingNav, setPendingNav] = useState<PendingNavigation | null>(null);
   const reloadBoard = board.reload;
 
@@ -161,7 +161,7 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
       }
       performNavigation(nextView, nextSection);
       if (focusSearch) {
-        setPendingSearchFocusTick((value) => value + 1);
+        setPendingSearchFocus(true);
       }
     },
     [view, settingsSection, hasExplicitSettingsSection, layoutTier, isReadOnly, optionsDirty, performNavigation],
@@ -332,7 +332,7 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
       }
       if (layoutTier === "narrow" && taskId !== null) {
         closeTaskRoute();
-        setPendingSearchFocusTick((value) => value + 1);
+        setPendingSearchFocus(true);
         return;
       }
       searchInputRef.current?.focus();
@@ -519,10 +519,11 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
   const hideHeaderOnNarrowDetail = layoutTier === "narrow" && hasBoardDetail;
 
   useEffect(() => {
-    if (pendingSearchFocusTick > 0 && view === "board" && !hideHeaderOnNarrowDetail) {
+    if (pendingSearchFocus && view === "board" && !hideHeaderOnNarrowDetail) {
+      setPendingSearchFocus(false);
       searchInputRef.current?.focus();
     }
-  }, [pendingSearchFocusTick, view, hideHeaderOnNarrowDetail]);
+  }, [pendingSearchFocus, view, hideHeaderOnNarrowDetail]);
 
   return (
     <div className="app">
@@ -687,7 +688,7 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
             setOptionsDiscardTick((value) => value + 1);
             performNavigation(next.view, next.section);
             if (next.focusSearch) {
-              setPendingSearchFocusTick((value) => value + 1);
+              setPendingSearchFocus(true);
             }
           }}
         />

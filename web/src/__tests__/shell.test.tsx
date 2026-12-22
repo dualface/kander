@@ -385,6 +385,64 @@ describe("settings view and routing", () => {
     const wideSearch = await screen.findByRole("searchbox", { name: "Search tasks" });
     await waitFor(() => expect(wideSearch).toHaveFocus());
   });
+
+  it("consumes / search focus once so subsequent returns to board do not hijack shortcuts like o", async () => {
+    setViewportWidth(1440);
+    const server = shellServer();
+    server.on("GET", `/api/projects/${PROJECT}/issues`, {
+      body: {
+        repository: { host: "github.com", owner: "dualface", name: "kander", url: "https://github.com/dualface/kander", private: false },
+        state: "open",
+        query: "",
+        labels: [],
+        more: false,
+        issues: [],
+        warnings: [],
+      },
+    });
+    await renderApp(server, "#/settings/general", false);
+    await screen.findByRole("heading", { name: "This browser" });
+
+    fireEvent.keyDown(window, { key: "/" });
+    const search1 = await screen.findByRole("searchbox", { name: "Search tasks" });
+    await waitFor(() => expect(search1).toHaveFocus());
+
+    const sidebar = screen.getByRole("complementary", { name: "Sidebar" });
+    await userEvent.click(within(sidebar).getByRole("button", { name: "Issues" }));
+    await screen.findByRole("heading", { level: 1, name: "GitHub Issues" });
+
+    await userEvent.click(within(sidebar).getByRole("button", { name: "Board" }));
+    await screen.findByRole("group", { name: "Board" });
+    expect(screen.getByRole("searchbox", { name: "Search tasks" })).not.toHaveFocus();
+
+    fireEvent.keyDown(window, { key: "o" });
+    await waitFor(() => expect(window.location.hash).toBe("#/settings/general"));
+    await screen.findByRole("heading", { name: "This browser" });
+
+    setViewportWidth(390);
+    act(() => {
+      window.location.hash = `#/task/${ALPHA.task_id}`;
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+    await screen.findByRole("heading", { level: 2, name: ALPHA.title });
+
+    fireEvent.keyDown(window, { key: "/" });
+    const narrowSearch = await screen.findByRole("searchbox", { name: "Search tasks" });
+    await waitFor(() => expect(narrowSearch).toHaveFocus());
+    expect(narrowSearch).toHaveValue("");
+
+    await userEvent.click(screen.getByText(ALPHA.title));
+    await screen.findByRole("heading", { level: 2, name: ALPHA.title });
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(window.location.hash).toBe("#/"));
+    const searchAfterEsc = await screen.findByRole("searchbox", { name: "Search tasks" });
+    expect(searchAfterEsc).not.toHaveFocus();
+    expect(searchAfterEsc).toHaveValue("");
+
+    fireEvent.keyDown(window, { key: "o" });
+    await waitFor(() => expect(window.location.hash).toBe("#/settings/general"));
+  });
 });
 
 describe("default board fixture sanity", () => {

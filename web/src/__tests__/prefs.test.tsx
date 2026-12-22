@@ -37,7 +37,7 @@ describe("theme", () => {
     const server = prefsServer({ theme_default: "dark" });
     await renderApp(server, "#/settings/general", false);
     expect(await screen.findByRole("heading", { name: "This browser" })).toBeInTheDocument();
-    expect(document.documentElement.dataset.theme).toBe("dark");
+    await waitFor(() => expect(document.documentElement.dataset.theme).toBe("dark"));
     expect(screen.getByRole("combobox", { name: "Theme" })).toHaveTextContent("Dark");
   });
 
