@@ -136,7 +136,7 @@ A command that makes a remark has to put it through the notice function of `inte
 - A failure before the first line leaves standard output empty and writes one error object to standard error.
 - A failure after output started keeps the lines already written and ends standard error with one error object. The exit status is the same as without `--json`.
 - Every other line on standard error is one JSON object: `{"notice":{"code":"...","message":"..."}}`. `server start --foreground` is the exception for its logs, which were JSON lines already.
-- `server start --foreground --json` writes one line to standard output as soon as the server can serve: `listen`, `data_dir`, `pid`, `version`. `subscribe` writes its event lines as described in its contract. `events tail --json` writes one raw `api.Event` object per line (NDJSON) as described in `rules/snippets/commands/event.md`.
+- `server start --foreground --json` writes one line to standard output as soon as the server can serve: `listen`, `data_dir`, `pid`, `version`. `subscribe` writes its event lines as described in its contract. `event tail --json` writes one raw `api.Event` object per line (NDJSON) as described in `rules/snippets/commands/event.md`.
 
 ## Interactive forms
 

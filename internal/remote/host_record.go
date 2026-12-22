@@ -35,6 +35,7 @@ type HostRecord struct {
 	InstalledVersion string                `json:"installed_version,omitempty"`
 	Projects         []ProjectRegistration `json:"projects"`
 	Scan             *HostScan             `json:"scan,omitempty"`
+	Renames          []ProjectRename       `json:"renames,omitempty"`
 
 	extra map[string]json.RawMessage
 }
@@ -49,6 +50,13 @@ type ProjectRegistration struct {
 
 func (p ProjectRegistration) EffectiveProjectID() string {
 	return effectiveProjectID(p.ProjectID, p.Project)
+}
+
+type ProjectRename struct {
+	ServerURL string `json:"server_url"`
+	ProjectID string `json:"project_id"`
+	OldName   string `json:"old_name"`
+	NewName   string `json:"new_name"`
 }
 
 type HostScan struct {
@@ -141,7 +149,7 @@ func (r *HostRecord) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &all); err != nil {
 		return err
 	}
-	for _, key := range []string{"schema", "version", "installed_version", "projects", "scan"} {
+	for _, key := range []string{"schema", "version", "installed_version", "projects", "scan", "renames"} {
 		delete(all, key)
 	}
 	*r = HostRecord(p)
@@ -240,6 +248,16 @@ func RegisterProjectIfMissing(home, serverURL, projectID, project, root string, 
 }
 
 var errUnchanged = errors.New("unchanged")
+
+func recordRename(home string, rename ProjectRename) error {
+	return UpdateHostRecord(home, func(r *HostRecord) error {
+		r.Renames = slices.DeleteFunc(r.Renames, func(known ProjectRename) bool {
+			return sameServer(known.ServerURL, rename.ServerURL) && known.ProjectID == rename.ProjectID
+		})
+		r.Renames = append(r.Renames, rename)
+		return nil
+	})
+}
 
 func UpdateProjectName(home, serverURL, projectID, project string) (updated bool, err error) {
 	err = UpdateHostRecord(home, func(r *HostRecord) error {
@@ -349,6 +367,9 @@ func ForgetHostServer(home, serverURL string) error {
 		before := len(r.Projects)
 		r.Projects = slices.DeleteFunc(r.Projects, func(p ProjectRegistration) bool { return match(p.ServerURL) })
 		changed := len(r.Projects) != before
+		before = len(r.Renames)
+		r.Renames = slices.DeleteFunc(r.Renames, func(p ProjectRename) bool { return match(p.ServerURL) })
+		changed = changed || len(r.Renames) != before
 		if r.Scan != nil {
 			scanBefore := len(r.Scan.Projects)
 			r.Scan.Projects = slices.DeleteFunc(r.Scan.Projects, func(p ProjectScan) bool { return match(p.ServerURL) })

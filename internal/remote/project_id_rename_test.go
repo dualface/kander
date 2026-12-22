@@ -30,7 +30,8 @@ type projectIDFixture struct {
 	client *client.Client
 	denied []string
 
-	renamed func()
+	renamed     func()
+	interrupted bool
 }
 
 func newProjectIDFixture(t *testing.T) *projectIDFixture {
@@ -50,6 +51,11 @@ func newProjectIDFixture(t *testing.T) *projectIDFixture {
 	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if f.renamed != nil && strings.HasSuffix(r.URL.Path, "/rename") {
 			f.renamed()
+		}
+		if f.interrupted && strings.HasSuffix(r.URL.Path, "/rename") {
+			handler.ServeHTTP(httptest.NewRecorder(), r)
+			f.denied = []string{"POST /api/v1/projects/{project}/rename"}
+			panic(http.ErrAbortHandler)
 		}
 		handler.ServeHTTP(w, r)
 	}))

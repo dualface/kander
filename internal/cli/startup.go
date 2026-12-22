@@ -41,19 +41,19 @@ func skipsVersionRefresh(c *cobra.Command) bool {
 	case "agent", "hook", "event":
 		return true
 	case "project":
-		return c.Name() == "list" && c.Flags().Changed("data")
+		switch c.Name() {
+		case "rename", "rebind", "init", "set":
+			return true
+		case "list":
+			return c.Flags().Changed("data")
+		}
 	}
 	return false
 }
 
 func keepsEmptyOverlay(c *cobra.Command) bool {
-	switch topCommandName(c) {
-	case "event":
-		return true
-	case "project":
-		return c.Parent().Name() == "project" && (c.Name() == "list" || c.Name() == "show")
-	}
-	return false
+	top := topCommandName(c)
+	return top == "event" || top == "project"
 }
 
 func topCommandName(c *cobra.Command) string {

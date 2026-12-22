@@ -74,6 +74,7 @@ func TestHostForgetStoresDryRunRetentionAndIdempotency(t *testing.T) {
 	if err := UpdateHostRecord(home, func(r *HostRecord) error {
 		r.Projects = []ProjectRegistration{{ServerURL: target, Project: "golf", Root: root}, {ServerURL: other, Project: "other", Root: root}}
 		r.Scan = &scan
+		r.Renames = []ProjectRename{{ServerURL: target, ProjectID: "p-forget", OldName: "a", NewName: "b"}, {ServerURL: other, ProjectID: "p-other", OldName: "a", NewName: "b"}}
 		r.extra = map[string]json.RawMessage{"future": json.RawMessage(`{"keep":true}`)}
 		return nil
 	}); err != nil {
@@ -123,6 +124,10 @@ func TestHostForgetStoresDryRunRetentionAndIdempotency(t *testing.T) {
 				t.Fatal("missing recovery facts")
 			}
 		}
+	}
+	forgotten, err := ReadHostRecord(home)
+	if err != nil || len(forgotten.Renames) != 1 || forgotten.Renames[0].ServerURL != other {
+		t.Fatalf("renames %+v %v", forgotten.Renames, err)
 	}
 	credentials, err := Credentials(home)
 	if err != nil || len(credentials) != 1 || credentials[0].ExecutionID != foreign.ExecutionID {

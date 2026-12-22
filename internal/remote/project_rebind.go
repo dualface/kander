@@ -1,6 +1,7 @@
 package remote
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -134,7 +135,7 @@ func (r *rebindProtocol) run(p *projectClient, cfg *config.Config, o rebindOptio
 		return rebindResult{}, err
 	}
 	result.Remote, result.Binding = info.Remote, bindingKind(info.Remote)
-	result.Registration, err = o.register(p, info, target, repository.Origin)
+	result.Registration, err = o.register(p, info, target, repository.Origin, result.Unchanged)
 	return result, err
 }
 
@@ -174,18 +175,46 @@ func (r *rebindProtocol) change(p *projectClient, cfg *config.Config, o rebindOp
 	return bound, target, nil
 }
 
-func (o rebindOptions) register(p *projectClient, info api.Project, target, origin string) (*registrationResult, error) {
+func (o rebindOptions) register(p *projectClient, info api.Project, target, origin string, unchanged bool) (*registrationResult, error) {
 	if !o.local && !o.explicitPath {
 		return nil, nil
 	}
-	if _, ok := RegistrationRoot(o.dir); ok && !o.local && origin != target {
+	root, ok := RegistrationRoot(o.dir)
+	if ok && !o.local && origin != target {
 		return &registrationResult{Skipped: config.Text("remote.rebind_registration_skipped", o.dir)}, nil
+	}
+	if ok {
+		wanted := ProjectRegistration{ServerURL: p.serverURL, ProjectID: info.ID, Project: info.Name, Root: root}
+		if _, err := registrationConfig(wanted); err != nil {
+			return &registrationResult{Skipped: err.Error()}, nil
+		}
+		record, err := ReadHostRecord(p.home)
+		if err != nil {
+			return nil, registrationFailed(info, err)
+		}
+		known, _ := record.Registration(p.serverURL, info.ID)
+		if known.Root == root && known.Project == info.Name {
+			return &registrationResult{Root: root}, nil
+		}
+		if unchanged && !o.yes {
+			if !policyInteractive() {
+				return nil, command.Interactive(config.Text("remote.rebind_needs_yes"))
+			}
+			remark("host_registration_change", config.Text("remote.rebind_registration_preview", info.Name, cmp.Or(known.Root, "-"), root))
+			if !confirmChange(config.Text("remote.rebind_registration_confirm"), false) {
+				return nil, refusedChange(p.ctx, false)
+			}
+		}
 	}
 	registration, err := registerCheckout(p.home, p.serverURL, info, o.dir)
 	if err != nil {
-		return nil, command.Coded(codeProjectLocalSyncFailed, errors.New(config.Text("remote.rebind_registration_failed", info.Name, ReadableBinding(info.Remote), err.Error())))
+		return nil, registrationFailed(info, err)
 	}
 	return &registration, nil
+}
+
+func registrationFailed(info api.Project, err error) error {
+	return command.Coded(codeProjectLocalSyncFailed, errors.New(config.Text("remote.rebind_registration_failed", info.Name, ReadableBinding(info.Remote), err.Error())))
 }
 
 func (r rebindResult) report() error {

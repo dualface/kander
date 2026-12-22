@@ -15,5 +15,7 @@
   "remote.rebind_done": "プロジェクト {{.V0}}（{{.V1}}）を新しいリポジトリに設定しました。",
   "remote.rebind_unchanged": "プロジェクト {{.V0}}（{{.V1}}）はすでにこのリポジトリに設定されています。変更はありません。",
   "remote.rebind_registration_skipped": "origin がプロジェクトのリポジトリと異なるため、{{.V0}} はこのホストに登録していません。",
+  "remote.rebind_registration_preview": "このホストに登録済みの {{.V0}} のディレクトリ: {{.V1}}\n新しいディレクトリ: {{.V2}}",
+  "remote.rebind_registration_confirm": "新しいディレクトリを登録しますか？ [y/N] ",
   "remote.rebind_registration_failed": "サーバーはプロジェクト {{.V0}} をすでに {{.V1}} に設定しましたが、このホストの登録を更新できませんでした: {{.V2}}\n同じコマンドを再実行して完了してください。"
 }

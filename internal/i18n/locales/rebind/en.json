@@ -15,5 +15,7 @@
   "remote.rebind_done": "Project {{.V0}} ({{.V1}}) is bound to a new repository.",
   "remote.rebind_unchanged": "Project {{.V0}} ({{.V1}}) is already bound to this repository; nothing was changed.",
   "remote.rebind_registration_skipped": "{{.V0}} was not registered on this host because its origin is not the project's repository.",
+  "remote.rebind_registration_preview": "Directory of {{.V0}} on this host: {{.V1}}\nNew directory: {{.V2}}",
+  "remote.rebind_registration_confirm": "Register the new directory? [y/N] ",
   "remote.rebind_registration_failed": "The server has already bound project {{.V0}} to {{.V1}}, but this host's registration was not updated: {{.V2}}\nRun the same command again to finish."
 }

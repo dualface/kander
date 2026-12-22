@@ -100,6 +100,61 @@ func TestProjectRenameSyncsLocalFilesAndConverges(t *testing.T) {
 	}
 }
 
+func TestProjectRenameConvergesAfterALaterNameWithoutARegistration(t *testing.T) {
+	f := newProjectIDFixture(t)
+	id := api.ProjectID("golf")
+	testassert.NoErr(t, testassert.ErrOf(f.client.Register(t.Context(), "golf", "")))
+	t.Chdir(t.TempDir())
+	args := func(from, to string) []string {
+		return []string{"rename", to, "--project", from, "--server", f.url, "--yes", "--json"}
+	}
+	code, _, errOut := runProject(args("golf", "tennis")...)
+	testassert.Eq(t, code, 0, errOut)
+	f.interrupted = true
+	code, out, errOut := runProject(args("tennis", "squash")...)
+	f.interrupted = false
+	testassert.False(t, code != 1 || out != "", "%d %s %s", code, out, errOut)
+	testassert.DeepEq(t, f.names(), []string{"squash"})
+	f.denied = []string{"POST /api/v1/projects/{project}/rename"}
+	code, out, errOut = runProject(args("tennis", "squash")...)
+	testassert.Eq(t, code, 0, errOut)
+	testassert.Contains(t, out, `"unchanged":true`)
+	testassert.Contains(t, out, id)
+}
+
+func TestProjectRebindRegistersOnlyACheckoutOfTheProject(t *testing.T) {
+	f := newProjectIDFixture(t)
+	golf := f.bind("golf")
+	chess := f.bind("chess")
+	testkit.RunGit(t, chess, "remote", "set-url", "origin", "https://example.invalid/shared.git")
+	before := f.record().Projects
+	code, out, errOut := runProject("rebind", "--project", "golf", "--remote", "https://example.invalid/shared.git", "--yes", "--json", chess)
+	testassert.Eq(t, code, 0, errOut)
+	testassert.Contains(t, out, `"skipped"`)
+	testassert.DeepEq(t, f.record().Projects, before)
+
+	testkit.RunGit(t, golf, "remote", "set-url", "origin", "https://example.invalid/shared.git")
+	testassert.NoErr(t, remote.UpdateHostRecord(f.home, func(r *remote.HostRecord) error {
+		for i := range r.Projects {
+			if r.Projects[i].Project == "golf" {
+				r.Projects[i].Root = chess
+			}
+		}
+		return nil
+	}))
+	stale := f.record().Projects
+	code, out, errOut = runProject("rebind", "--json", golf)
+	testassert.False(t, code != 2 || !strings.Contains(errOut, "interactive_required"), "%d %s %s", code, out, errOut)
+	testassert.DeepEq(t, f.record().Projects, stale)
+	for _, args := range [][]string{{"rebind", "--yes", "--json", golf}, {"rebind", "--json", golf}} {
+		code, out, errOut = runProject(args...)
+		testassert.Eq(t, code, 0, errOut)
+		testassert.Contains(t, out, `"unchanged":true`)
+		registration, _ := f.record().Registration(f.url, api.ProjectID("golf"))
+		testassert.Eq(t, registration.Root, remote.ProjectDir(golf))
+	}
+}
+
 func TestProjectRenameSyncsTheRegisteredCheckout(t *testing.T) {
 	f := newProjectIDFixture(t)
 	repo := f.bind("golf")

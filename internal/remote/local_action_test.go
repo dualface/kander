@@ -477,6 +477,24 @@ func TestRebindRegistersOnlyAMatchingCheckout(t *testing.T) {
 	testassert.Eq(t, stub.posts.Load(), 2)
 }
 
+func TestUnchangedRebindConfirmsANewRegistration(t *testing.T) {
+	for _, answer := range []string{"n\n", "y\n"} {
+		stub, repo := rebindSetup(t)
+		stub.remote = "https://example.invalid/new"
+		rebindGit(t, repo, "remote", "set-url", "origin", stub.remote)
+		policyTerminal = func() bool { return true }
+		policyPromptIn = strings.NewReader(answer)
+		code, out, errOut := runCommand(newProjectRebindCommand, repo)
+		home, err := Home()
+		testassert.NoErr(t, err)
+		record, err := ReadHostRecord(home)
+		testassert.NoErr(t, err)
+		confirmed := answer == "y\n"
+		testassert.False(t, (code == 0) != confirmed || (len(record.Projects) == 1) != confirmed || stub.posts.Load() != 0, "%q: %d %s %s %+v", answer, code, out, errOut, record.Projects)
+		testassert.Contains(t, errOut, ProjectDir(repo))
+	}
+}
+
 func TestRebindReportsAFailedRegistrationAfterTheServerAccepted(t *testing.T) {
 	stub, repo := rebindSetup(t)
 	home, err := Home()

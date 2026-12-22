@@ -19,15 +19,16 @@ func TestProjectCommandsStartupRules(t *testing.T) {
 	}
 	leaves["list"].Flags().String("data", "", "")
 	project.AddCommand(policy)
-	policyShow := &cobra.Command{Use: "show"}
-	policy.AddCommand(policyShow)
+	for _, name := range []string{"show", "init", "set"} {
+		leaves["policy "+name] = &cobra.Command{Use: name}
+		policy.AddCommand(leaves["policy "+name])
+	}
 
 	for name, leaf := range leaves {
-		testassert.False(t, skipsVersionRefresh(leaf), name)
-		testassert.Eq(t, keepsEmptyOverlay(leaf), name == "list" || name == "show", name)
+		reads := name == "list" || name == "show" || name == "policy show"
+		testassert.Eq(t, skipsVersionRefresh(leaf), !reads, name)
+		testassert.True(t, keepsEmptyOverlay(leaf), name)
 	}
-	testassert.False(t, keepsEmptyOverlay(policyShow))
-	testassert.False(t, skipsVersionRefresh(policyShow))
 	testassert.NoErr(t, leaves["list"].Flags().Set("data", "/srv/kander"))
 	testassert.True(t, skipsVersionRefresh(leaves["list"]))
 }

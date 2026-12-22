@@ -132,6 +132,9 @@ func (r *renameProtocol) change(p *projectClient, info api.Project, newName stri
 	if !yes {
 		p.renewBudget()
 	}
+	if err := recordRename(p.home, ProjectRename{ServerURL: p.serverURL, ProjectID: info.ID, OldName: info.Name, NewName: newName}); err != nil {
+		return err
+	}
 	_, err := p.Project(info.ID).Rename(p.ctx, client.NewKey(), api.ProjectRename{ExpectedName: info.Name, NewName: newName})
 	if !r.advance(clientrename.Committed{Accepted: err == nil}) {
 		return err
@@ -151,14 +154,22 @@ func (p *projectClient) renameSubject(cfg *config.Config, newName string) (api.P
 	if readErr != nil {
 		return api.Project{}, readErr
 	}
-	id := api.ProjectID(cfg.Project.Name)
-	if i := slices.IndexFunc(record.Projects, func(r ProjectRegistration) bool {
-		return sameServer(r.ServerURL, p.serverURL) && r.Project == cfg.Project.Name
-	}); i >= 0 {
-		id = record.Projects[i].EffectiveProjectID()
+	var ids []string
+	for _, r := range record.Renames {
+		if sameServer(r.ServerURL, p.serverURL) && r.OldName == cfg.Project.Name && r.NewName == newName {
+			ids = append(ids, r.ProjectID)
+		}
 	}
-	if renamed, idErr := p.Project(id).Info(p.ctx); idErr == nil && renamed.Name == newName {
-		return renamed, nil
+	for _, r := range record.Projects {
+		if sameServer(r.ServerURL, p.serverURL) && r.Project == cfg.Project.Name {
+			ids = append(ids, r.EffectiveProjectID())
+		}
+	}
+	for _, id := range append(ids, api.ProjectID(cfg.Project.Name)) {
+		renamed, idErr := p.Project(id).Info(p.ctx)
+		if idErr == nil && renamed.Name == newName {
+			return renamed, nil
+		}
 	}
 	return api.Project{}, err
 }
