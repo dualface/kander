@@ -26,8 +26,6 @@ import (
 	"github.com/dualface/kander/v2/internal/testkit"
 )
 
-// stubStartupInstall makes the startup install check of Run decide check, so a test decides
-// whether the install flow runs; the flow itself answers confirmed.
 func stubStartupInstall(t *testing.T, check menu.StartupInstall, confirmed bool) *int {
 	t.Helper()
 	runs := new(int)
@@ -38,15 +36,11 @@ func stubStartupInstall(t *testing.T, check menu.StartupInstall, confirmed bool)
 	return runs
 }
 
-// stampStartupVersion makes the startup install check find nothing to do, so Run opens the board
-// directly, matching the behavior these tests assert.
 func stampStartupVersion(t *testing.T) {
 	t.Helper()
 	stubStartupInstall(t, menu.StartupInstall{}, false)
 }
 
-// stubDoctorAck replaces the Enter wait so a TTY-backed test run never blocks
-// on os.Stdin; the real doctor still runs where the test needs it.
 func stubDoctorAck(t *testing.T) {
 	t.Helper()
 	old := confirmDoctorContinue
@@ -74,6 +68,7 @@ func setupStartupRun(t *testing.T, opts startupRunOpts) (cfgPath, cwd string, ca
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	t.Setenv(config.EnvClientHome, filepath.Join(home, ".local", "share", "kander", "client"))
 	installtest.IsolateAgentConfigEnv(t)
 	if opts.language != "" {
 		t.Setenv(config.EnvLang, opts.language)
@@ -137,11 +132,6 @@ func TestPostInstallOpensInterfaceWithoutBoard(t *testing.T) {
 	testassert.True(t, captured.shouldShowWelcome(), "empty board should show welcome after options close")
 }
 
-// TestPostInstallFirstLaunchCreatesConfigInInstallLanguage covers a fresh install:
-// the handoff carries the wizard language only as KANDER_LANG, and the config
-// doctor creates must still use it without leaving a CLI override behind.
-// A process started by the install handoff runs neither the startup install check nor the
-// first-launch doctor: the install steps just ran.
 func TestPostInstallSkipsStartupInstallAndDoctor(t *testing.T) {
 	startupGateTestEnv(t)
 	t.Setenv(install.EnvPostInstall, "1")
@@ -158,9 +148,6 @@ func TestPostInstallSkipsStartupInstallAndDoctor(t *testing.T) {
 	testassert.Eq(t, Run(), 0, "Run exit")
 }
 
-// TestMissingConfigOpensInterfaceWithoutWizard covers a bare first launch with no
-// scope config: skip the install wizard and PATH copy prompt, tolerate a missing
-// board, run doctor, and open the interface options section.
 func TestMissingConfigOpensInterfaceWithoutWizard(t *testing.T) {
 	cfgPath, _, capturedPtr := setupStartupRun(t, startupRunOpts{
 		language: "cn",
@@ -182,9 +169,6 @@ func TestMissingConfigOpensInterfaceWithoutWizard(t *testing.T) {
 	testassert.True(t, captured.shouldShowWelcome(), "empty board should show welcome after options close")
 }
 
-// TestExistingConfigWithEmptyServiceShowsWelcome covers a normal launch with a
-// scope config already present but no kanban/ in the CWD: the TUI must still
-// start and show the empty-board welcome instead of exiting.
 func TestExistingConfigWithEmptyServiceShowsWelcome(t *testing.T) {
 	_, _, capturedPtr := setupStartupRun(t, startupRunOpts{
 		writeConfig: true, language: "cn", skipInstall: true, stampVer: true,
@@ -202,8 +186,6 @@ func TestExistingConfigWithEmptyServiceShowsWelcome(t *testing.T) {
 	testassert.Err(t, testassert.ErrOf(captured.GetTask("any")), "detail lookup must refuse without a board")
 }
 
-// TestExistingConfigDoesNotOpenOptions keeps the normal board entry when a scope
-// config already exists and this is not a post-install handoff.
 func TestExistingConfigDoesNotOpenOptions(t *testing.T) {
 	_, cwd, capturedPtr := setupStartupRun(t, startupRunOpts{
 		writeConfig: true, language: "cn", skipInstall: true, stampVer: true,
@@ -218,9 +200,6 @@ func TestExistingConfigDoesNotOpenOptions(t *testing.T) {
 	testassert.True(t, captured.shouldShowWelcome(), "empty board with an existing config should show welcome")
 }
 
-// startupGateTestEnv builds the common fixture: temp HOME, an existing config,
-// interactive TTY stubs, and stubbed doctor/ack hooks. It returns flags recording
-// whether the startup doctor and the report acknowledgement ran.
 func startupGateTestEnv(t *testing.T) (doctorRan, ackRan *bool) {
 	t.Helper()
 	setupStartupRun(t, startupRunOpts{writeConfig: true, skipInstall: true})
@@ -234,9 +213,6 @@ func startupGateTestEnv(t *testing.T) (doctorRan, ackRan *bool) {
 	return doctorRan, ackRan
 }
 
-// The install flow runs when the startup check enters it, and the board opens afterwards whether
-// the person confirmed or cancelled; the report waits for the acknowledgement only after a
-// confirmed install. A binary that is not the global entry only reports the version mismatch.
 func TestStartupInstallRunsTheFlowAndOpensTheBoard(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -305,7 +281,6 @@ func TestRemoteBoardReadsAndActionsWithoutLocalBoard(t *testing.T) {
 	source, err := app.LoadTaskActions(task.TaskID)
 	testassert.NoErr(t, err)
 	testassert.NoErr(t, testassert.ErrOf3(runTaskAction(source, actionPick, board.MoveOptions{})))
-	// The dialog's captured revision must fence a later action.
 	err = testassert.ErrOf3(runTaskAction(source, actionBacklog, board.MoveOptions{}))
 	testassert.True(t, api.IsCode(err, api.CodeRevisionConflict), "stale action was not rejected: %v", err)
 	payload, err = app.GetBoardCtx(t.Context())
@@ -434,7 +409,6 @@ func TestIssueResultChangedTargetNeverLaunches(t *testing.T) {
 			sendKeys(t, app, "s")
 			switch change {
 			case "state":
-				// A sibling added after the dialog opened makes the work set incomplete.
 				app.Issues.index[key] = issue.LocalCard{TaskID: "completed", State: "done", WorkDone: 1, WorkTotal: 2}
 			case "binding":
 				app.Issues.index[key] = issue.LocalCard{TaskID: "other", State: "done", WorkDone: 1, WorkTotal: 1, WorkReady: true}
