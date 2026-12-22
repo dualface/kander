@@ -217,6 +217,12 @@ func TestPublishedRulesExcludeRetiredInstructions(t *testing.T) {
 			"dispatch-back",
 			"work with one goal stays one l card, however large",
 			"never put the choice to the user as a question",
+			"snippets/commands/policy.md",
+			"snippets/commands/events.md",
+			"kander policy",
+			"kander events",
+			"kander server projects",
+			"--rebind",
 		} {
 			if strings.Contains(text, retired) {
 				t.Errorf("%s still mentions %q", name, retired)

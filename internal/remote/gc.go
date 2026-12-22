@@ -387,7 +387,7 @@ func openGC(ctx context.Context) (*Session, *config.Config, error) {
 	if _, err := c.CheckCompatible(ctx); err != nil {
 		return nil, nil, unreachableWithSources(err, cfg, "")
 	}
-	info, err := c.ProjectByName(ctx, cfg.Project.Name)
+	info, err := configuredProject(ctx, c, cfg)
 	if err != nil {
 		return nil, nil, unreachableWithSources(err, cfg, "")
 	}

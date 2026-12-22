@@ -69,10 +69,10 @@ func (h *hostAgent) retryHandoff(ctx context.Context, job handoffJob, record rem
 	if err != nil {
 		return err
 	}
-	if err := checkRegistrationFor(ctx, s.Client, reg, h.o.Home); err != nil {
+	if err := remote.CheckRegistration(ctx, s.Client, reg, h.o.Home); err != nil {
 		return err
 	}
-	scan, _ := record.ScanOf(reg.ServerURL, reg.Project)
+	scan, _ := record.ScanOf(reg.ServerURL, reg.EffectiveProjectID())
 	env := process.DaemonEnvironmentOf(startEnvironment(h.o.Home, "", record, scan, process.Environ(), h.env.source()))
 	var root string
 	for _, entry := range env {

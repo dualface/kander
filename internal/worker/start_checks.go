@@ -69,7 +69,7 @@ func (h *hostAgent) prepareOrder(ctx context.Context, c *client.Client, check ap
 	if !found {
 		return api.NewStartOrder{}, &api.Error{Code: api.CodeHostProjectMissing}
 	}
-	if err := checkRegistrationFor(ctx, c, reg, h.o.Home); err != nil {
+	if err := remote.CheckRegistration(ctx, c, reg, h.o.Home); err != nil {
 		return api.NewStartOrder{}, err
 	}
 	session, cfg, err := remote.OpenRegistered(ctx, h.o.Home, reg)

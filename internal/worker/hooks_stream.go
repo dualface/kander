@@ -21,30 +21,26 @@ func (h *hookAgent) watchServer(ctx context.Context, serverKey string, entry hoo
 	defer close(done)
 
 	log := h.log.With("server", serverKey)
-	projectNames := make([]string, 0, len(entry.projects))
 	projectIDs := make([]string, 0, len(entry.projects))
 	projectIDSet := make(map[string]struct{}, len(entry.projects))
-	seenName := make(map[string]struct{}, len(entry.projects))
 	for _, reg := range entry.projects {
-		if reg.Project == "" {
+		pid := reg.EffectiveProjectID()
+		if pid == "" {
 			continue
 		}
-		if _, dup := seenName[reg.Project]; dup {
+		if _, dup := projectIDSet[pid]; dup {
 			continue
 		}
-		seenName[reg.Project] = struct{}{}
-		pid := api.ProjectID(reg.Project)
-		projectNames = append(projectNames, reg.Project)
 		projectIDs = append(projectIDs, pid)
 		projectIDSet[pid] = struct{}{}
 	}
-	if len(projectNames) == 0 {
+	if len(projectIDs) == 0 {
 		return
 	}
 
 	var (
 		cl                     *client.Client
-		perProject             = len(projectNames) > api.MaxEventProjectFilters
+		perProject             = len(projectIDs) > api.MaxEventProjectFilters
 		loadedRecovery         bool
 		cursor                 string
 		currentEpoch           string
@@ -133,7 +129,7 @@ func (h *hookAgent) watchServer(ctx context.Context, serverKey string, entry hoo
 		if !perProject {
 			if cursor == "" || regVer != knownRegVer {
 				if cursor == "" || h.needsTailInit(ctx, serverKey) {
-					page, err := h.pollGlobalEvents(ctx, cl, "", 0, projectNames)
+					page, err := h.pollGlobalEvents(ctx, cl, "", 0, projectIDs)
 					if shouldFallbackToPerProject(err) {
 						perProject = true
 						backoff = 0
@@ -170,7 +166,7 @@ func (h *hookAgent) watchServer(ctx context.Context, serverKey string, entry hoo
 				knownRegVer = regVer
 			}
 
-			page, err := h.pollGlobalEvents(ctx, cl, cursor, h.o.HookEventWait, projectNames)
+			page, err := h.pollGlobalEvents(ctx, cl, cursor, h.o.HookEventWait, projectIDs)
 			if shouldFallbackToPerProject(err) {
 				perProject = true
 				backoff = 0

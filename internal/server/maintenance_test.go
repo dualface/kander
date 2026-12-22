@@ -77,7 +77,7 @@ func seedLegacyV2BetaProject(t *testing.T, dataDir, name string) (api.Project, s
 
 	reg, _, regErr := readRegistryState(dataDir)
 	testassert.NoErr(t, regErr)
-	reg.Projects = append(reg.Projects, info)
+	reg.Projects = append(reg.Projects, registryProjectFrom(info, api.ProjectDirName(info.Name)))
 	testassert.NoErr(t, writeJSON(dataDir, "projects.json", reg))
 
 	return info, taskID, report

@@ -2,6 +2,7 @@ package menu
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"os"
 	"os/exec"
@@ -19,27 +20,19 @@ import (
 	"github.com/dualface/kander/v2/internal/terminal"
 )
 
-// projectScanProblem is a registered project the scan could not read the
-// configuration of; its scan lists nothing.
 type projectScanProblem struct {
 	Project, Root, Error string
 }
 
-// scanEnvironment is where a scan resolves executables and reads variables: the PATH it
-// searches and records, the config_home.env values it records for an agent, and the variables a
-// launcher requires.
 type scanEnvironment struct {
 	path        string
 	resolve     func(def config.AgentDefinition) (*process.AgentProgram, error)
 	lookPath    func(name string) (string, error)
 	agentEnv    func(name string) string
 	launcherEnv func(name string) string
-	// recordedEnv is the config_home.env snapshot a scan writes back unchanged; nil means the
-	// scan records the values agentEnv has for every agent definition.
 	recordedEnv map[string]string
 }
 
-// processScanEnvironment is the environment of this process: what kander doctor scans with.
 func processScanEnvironment() scanEnvironment {
 	return scanEnvironment{
 		path:        os.Getenv("PATH"),
@@ -50,13 +43,6 @@ func processScanEnvironment() scanEnvironment {
 	}
 }
 
-// recordedScanEnvironment is the environment the last scan of record recorded: its PATH and
-// its config_home.env snapshot. The version refresh scans with it, because the process that
-// triggers the refresh may be a sandboxed agent or a start the worker spawned, whose PATH and
-// variables are narrower than the ones kander doctor ran with, and writes both back unchanged.
-// A record written before the snapshot existed falls back to the values of its agent entries. A
-// launcher variable is read from this process: no background launcher requires one. ok is false
-// without a recorded PATH.
 func recordedScanEnvironment(record remote.HostRecord) (scanEnvironment, bool) {
 	if record.Scan == nil || record.Scan.Path == "" {
 		return scanEnvironment{}, false
@@ -81,11 +67,6 @@ func recordedScanEnvironment(record remote.HostRecord) (scanEnvironment, bool) {
 	}, true
 }
 
-// scanHost scans this host for every project registered in host.json of home
-// and stores the result there: per project, the agents of its effective
-// configuration whose executable resolves (with the values of their
-// config_home.env variables), the launchers a process without a terminal can
-// start, the PATH the scan searched, the config_home.env snapshot, and the time.
 func scanHost(home string, now time.Time, env scanEnvironment) (remote.HostScan, []projectScanProblem, error) {
 	record, err := remote.ReadHostRecord(home)
 	if err != nil {
@@ -93,7 +74,6 @@ func scanHost(home string, now time.Time, env scanEnvironment) (remote.HostScan,
 	}
 	scan := remote.HostScan{ScannedAt: now.UTC(), Projects: []remote.ProjectScan{}}
 	if len(record.Projects) == 0 {
-		// A host without a registered project has nothing to scan.
 		return scan, nil, nil
 	}
 	scan = remote.HostScan{ScannedAt: now.UTC(), Path: env.path, Env: maps.Clone(env.recordedEnv), Projects: []remote.ProjectScan{}}
@@ -106,7 +86,7 @@ func scanHost(home string, now time.Time, env scanEnvironment) (remote.HostScan,
 	}
 	var problems []projectScanProblem
 	for _, reg := range record.Projects {
-		entry := remote.ProjectScan{ServerURL: reg.ServerURL, Project: reg.Project, Agents: []remote.AgentScan{}, Launchers: launchers}
+		entry := remote.ProjectScan{ServerURL: reg.ServerURL, ProjectID: reg.EffectiveProjectID(), Project: reg.Project, Agents: []remote.AgentScan{}, Launchers: launchers}
 		cfg, err := config.LoadFor(reg.Root)
 		if err != nil {
 			problems = append(problems, projectScanProblem{Project: reg.Project, Root: reg.Root, Error: err.Error()})
@@ -126,8 +106,6 @@ func scanHost(home string, now time.Time, env scanEnvironment) (remote.HostScan,
 	return scan, problems, nil
 }
 
-// recordConfigEnv adds to into the config_home.env values getenv has for every agent of cfg,
-// whether its executable resolves or not.
 func recordConfigEnv(cfg *config.Config, getenv func(string) string, into map[string]string) {
 	for _, name := range config.AgentNames() {
 		spec, ok := config.RulesSpec(name)
@@ -142,8 +120,6 @@ func recordConfigEnv(cfg *config.Config, getenv func(string) string, into map[st
 	}
 }
 
-// scanAgents resolves the executable of every agent of cfg. An agent records
-// only the config_home.env variables of its definition that are set.
 func scanAgents(cfg *config.Config, env scanEnvironment) []remote.AgentScan {
 	agents := []remote.AgentScan{}
 	for _, name := range config.AgentNames() {
@@ -171,9 +147,6 @@ func scanAgents(cfg *config.Config, env scanEnvironment) []remote.AgentScan {
 	return agents
 }
 
-// refreshHostScan scans this host again after a configuration change, when it
-// has a project registered. A failure only skips the refresh: the next
-// kander doctor scans again.
 func refreshHostScan() {
 	home, err := remote.Home()
 	if err != nil {
@@ -186,10 +159,6 @@ func refreshHostScan() {
 	_, _, _ = scanHost(home, time.Now(), processScanEnvironment())
 }
 
-// reportHost registers the bound checkout of the current directory when it
-// has no registration yet, scans this host, and reports the host conflicts the
-// servers of the registered projects see. It is unhealthy when the scan or a
-// registration failed, or a server reports a conflict of this host.
 func reportHost() bool {
 	home, err := remote.Home()
 	if err != nil {
@@ -235,9 +204,6 @@ func listText(names []string) string {
 	return strings.Join(names, ", ")
 }
 
-// registerBoundCheckout adds the registration of the bound checkout of the
-// current directory. An existing registration is never replaced: when it names
-// another directory, both are reported.
 func registerBoundCheckout(home string, cfg *config.Config) bool {
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -248,7 +214,7 @@ func registerBoundCheckout(home string, cfg *config.Config) bool {
 	if !ok {
 		return true
 	}
-	registered, added, err := remote.RegisterProjectIfMissing(home, config.ServerURL(cfg), cfg.Project.Name, root, time.Now())
+	registered, added, err := remote.RegisterProjectIfMissing(home, config.ServerURL(cfg), boundProjectID(home, root, cfg), cfg.Project.Name, root, time.Now())
 	switch {
 	case err != nil:
 		warning(config.Text("host.registration_failed", err.Error()))
@@ -263,10 +229,49 @@ func registerBoundCheckout(home string, cfg *config.Config) bool {
 	return true
 }
 
-// reportHostConflicts asks each server of the registered projects for its
-// hosts: another client ID with the name of this host, or two workers of this
-// client ID, is a conflict. A server that does not answer is reported and does
-// not count as a conflict.
+func boundProjectID(home, root string, cfg *config.Config) string {
+	if cfg.Project.ID != "" {
+		return cfg.Project.ID
+	}
+	url := config.ServerURL(cfg)
+	if info, err := lookupProject(url, "", cfg.Project.Name); err == nil {
+		return info.ID
+	}
+	if record, err := remote.ReadHostRecord(home); err == nil {
+		named := slices.DeleteFunc(record.Projects, func(reg remote.ProjectRegistration) bool {
+			return reg.ServerURL != url || reg.Project != cfg.Project.Name
+		})
+		if i := slices.IndexFunc(named, func(reg remote.ProjectRegistration) bool { return reg.Root == root }); i >= 0 {
+			return named[i].EffectiveProjectID()
+		}
+		if len(named) == 1 {
+			return named[0].EffectiveProjectID()
+		}
+	}
+	return config.EffectiveProjectID(cfg)
+}
+
+func reportRegistrations(c *client.Client, home string, record remote.HostRecord) bool {
+	healthy := true
+	for _, reg := range record.Projects {
+		if reg.ServerURL != c.ServerURL() {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err := remote.CheckRegistration(ctx, c, reg, home)
+		undecided := remote.RegistrationUndecided(ctx, err)
+		cancel()
+		switch {
+		case undecided:
+			hint(config.Text("host.registration_unchecked", reg.Project, reg.ServerURL, err.Error()))
+		case err != nil:
+			healthy = false
+			warning(config.Text("host.registration_mismatch", reg.Project, reg.EffectiveProjectID(), reg.ServerURL, err.Error(), reg.Root))
+		}
+	}
+	return healthy
+}
+
 func reportHostConflicts(home string, record remote.HostRecord) bool {
 	id, err := remote.ClientID(home)
 	if err != nil {
@@ -292,8 +297,15 @@ func reportHostConflicts(home string, record remote.HostRecord) bool {
 		cancel()
 		if err != nil {
 			hint(config.Text("host.hosts_unavailable", url, err.Error()))
+			var refused *api.Error
+			if errors.As(err, &refused) && refused.Code != api.CodeProtocolIncompatible {
+				healthy = reportRegistrations(c, home, record) && healthy
+			} else {
+				hint(config.Text("host.registrations_skipped", url))
+			}
 			continue
 		}
+		healthy = reportRegistrations(c, home, record) && healthy
 		self := slices.IndexFunc(list.Hosts, func(h api.Host) bool { return h.ClientID == id })
 		for _, h := range list.Hosts {
 			if h.Name == name && h.ClientID != id {

@@ -103,7 +103,7 @@ func applySessionPolicyWith(cfg *config.Config, info api.Project, cacheErr error
 	}
 }
 
-func NewPolicyCommand() *cobra.Command {
+func newPolicyCommand() *cobra.Command {
 	show := &cobra.Command{
 		Use:  "show",
 		Args: command.Args(0, 0),
@@ -191,18 +191,22 @@ func runPolicyShow() error {
 			fmt.Fprintln(stdout, config.Text("policy.show_unset"))
 			return nil
 		}
-		fmt.Fprintln(stdout, config.Text("policy.show_version", policy.Revision, policy.Epoch))
-		fmt.Fprintln(stdout, config.Text("policy.show_updated", policy.UpdatedBy, policy.UpdatedAt.Format("2006-01-02 15:04:05Z07:00")))
-		values, ignored, err := config.ReadPolicyValues(policy.Values)
-		if err != nil {
-			return fail(err)
-		}
-		printPolicyValues(stdout, values)
-		for _, path := range ignored {
-			remark(config.NoticePolicyIgnored, config.Text("policy.ignored_key", path))
-		}
-		return nil
+		return printPolicy(policy)
 	})
+}
+
+func printPolicy(policy api.ProjectPolicy) error {
+	fmt.Fprintln(stdout, config.Text("policy.show_version", policy.Revision, policy.Epoch))
+	fmt.Fprintln(stdout, config.Text("policy.show_updated", policy.UpdatedBy, policy.UpdatedAt.Format("2006-01-02 15:04:05Z07:00")))
+	values, ignored, err := config.ReadPolicyValues(policy.Values)
+	if err != nil {
+		return fail(err)
+	}
+	printPolicyValues(stdout, values)
+	for _, path := range ignored {
+		remark(config.NoticePolicyIgnored, config.Text("policy.ignored_key", path))
+	}
+	return nil
 }
 
 func runPolicyInit(yes bool) error {

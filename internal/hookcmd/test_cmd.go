@@ -2,6 +2,7 @@ package hookcmd
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/hooks"
 	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/servicectl"
 )
 
 type testOptions struct {
@@ -93,8 +95,8 @@ func resolveWorkerTarget(def hooks.Definition, ev api.Event) (serverURL string, 
 		if len(def.Match.Servers) > 0 && !matchesServerFilter(def.Match.Servers, reg.ServerURL) {
 			continue
 		}
-		if (ev.ProjectName != "" && reg.Project == ev.ProjectName) ||
-			(ev.ProjectID != "" && api.ProjectID(reg.Project) == ev.ProjectID) {
+		if ev.ProjectID != "" && reg.EffectiveProjectID() == ev.ProjectID ||
+			ev.ProjectID == "" && ev.ProjectName != "" && reg.Project == ev.ProjectName {
 			matched = append(matched, reg)
 		}
 	}
@@ -153,7 +155,7 @@ func runTest(opts testOptions, out, diagnostics io.Writer) error {
 	}
 	def := *rep.Def
 
-	ev, err := buildTestEvent(opts, def)
+	ev, err := buildTestEvent(opts, def, resolved.scope, dataDir)
 	if err != nil {
 		return fail(diagnostics, err)
 	}
@@ -287,7 +289,7 @@ func runTest(opts testOptions, out, diagnostics io.Writer) error {
 	return command.Exit(exitCode)
 }
 
-func buildTestEvent(opts testOptions, def hooks.Definition) (api.Event, error) {
+func buildTestEvent(opts testOptions, def hooks.Definition, scope, dataDir string) (api.Event, error) {
 	if opts.hasEventFile {
 		data, err := command.ReadInput(opts.eventFile, command.MaxJSONInputBytes)
 		if err != nil {
@@ -316,20 +318,16 @@ func buildTestEvent(opts testOptions, def hooks.Definition) (api.Event, error) {
 	if evType == "" {
 		evType = sampleEventTypeForHook(def.Match.Events)
 	}
-	projectID := ""
-	if opts.project != "" {
-		if api.ValidProjectName(opts.project) {
-			projectID = api.ProjectID(opts.project)
-		} else {
-			projectID = opts.project
-		}
+	projectID, projectName, err := resolveTestProject(opts.project, def, scope, dataDir)
+	if err != nil {
+		return api.Event{}, err
 	}
 	return api.Event{
 		EventID:     "test:0",
 		Seq:         0,
 		At:          nowFunc().UTC(),
 		ProjectID:   projectID,
-		ProjectName: opts.project,
+		ProjectName: projectName,
 		Type:        evType,
 		TaskID:      opts.task,
 		State:       opts.state,
@@ -337,6 +335,58 @@ func buildTestEvent(opts testOptions, def hooks.Definition) (api.Event, error) {
 		Source:      "hook-test",
 		Hop:         0,
 	}, nil
+}
+
+func resolveTestProject(project string, def hooks.Definition, scope, dataDir string) (id, name string, err error) {
+	isID := api.ValidProjectID(project)
+	switch {
+	case isID:
+		id = project
+	case api.ValidProjectName(project):
+		name = project
+	default:
+		return project, project, nil
+	}
+	if scope != scopeWorker {
+		registered, found, err := servicectl.FindRegisteredProject(dataDir, id, name)
+		if err != nil {
+			return "", "", err
+		}
+		if found {
+			return registered.ID, registered.Name, nil
+		}
+		return cmp.Or(id, api.ProjectID(project)), project, nil
+	}
+	home, err := clientHomeDir()
+	if err != nil {
+		return "", "", err
+	}
+	record, err := remote.ReadHostRecord(home)
+	if err != nil {
+		return "", "", err
+	}
+	configured := hooks.NormalizeServerKey(configuredServerURL())
+	names, preferred := map[string]string{}, map[string]string{}
+	for _, reg := range record.Projects {
+		regID := reg.EffectiveProjectID()
+		if isID && regID != id || !isID && reg.Project != name || len(def.Match.Servers) > 0 && !matchesServerFilter(def.Match.Servers, reg.ServerURL) {
+			continue
+		}
+		if configured != "" && hooks.NormalizeServerKey(reg.ServerURL) == configured {
+			preferred[regID] = reg.Project
+		}
+		names[regID] = reg.Project
+	}
+	if len(preferred) > 0 {
+		names = preferred
+	}
+	if len(names) > 1 {
+		return "", "", errors.New(config.Text("hook.test_project_root_ambiguous", project))
+	}
+	for regID, regName := range names {
+		return regID, regName, nil
+	}
+	return cmp.Or(id, api.ProjectID(project)), project, nil
 }
 
 func decodeTestEvent(data []byte, source string) (api.Event, error) {

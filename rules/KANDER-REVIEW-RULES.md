@@ -82,7 +82,7 @@ Once triggered, `review_stages.<large|small>` (`kander config`; legacy flat `{ro
 - `skip`: N/A unless a higher tier explicitly requires it.
 - `required`: runs once triggered unless a higher tier explicitly skips it.
 
-Record skipped roles N/A in delivery notes with basis. When tier 1 or 2 marks N/A a role required by project policy (`kander policy show`), record that decision with `kander decision record` on a member card first and pass `--requirement-decision <ROLE>=<id>` or `requirement_decisions` (`snippets/commands/review.md`), else the server refuses with `policy_requirement_unmet`.
+Record skipped roles N/A in delivery notes with basis. When tier 1 or 2 marks N/A a role required by project policy (`kander project policy show`), record that decision with `kander decision record` on a member card first and pass `--requirement-decision <ROLE>=<id>` or `requirement_decisions` (`snippets/commands/review.md`), else the server refuses with `policy_requirement_unmet`.
 
 ## Review Profiles
 

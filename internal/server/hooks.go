@@ -10,14 +10,12 @@ import (
 	"github.com/dualface/kander/v2/internal/board"
 )
 
-// Hooks are the embedding host's extensions to the request pipeline.
 type Hooks struct {
 	Authorize           func(context.Context, Request) error
 	AuthorizeAssignment func(context.Context, Assignment) error
 	Attribution         func(context.Context) (string, bool)
 }
 
-// Request contains the matched route and its path-bound authorization scope.
 type Request struct {
 	Pattern   string
 	Method    string
@@ -27,13 +25,11 @@ type Request struct {
 	Group     string
 }
 
-// Assignment contains the request scope and the normalized assignee.
 type Assignment struct {
 	Request  Request
 	Assignee string
 }
 
-// ErrAssigneeRejected identifies a policy rejection of an invalid assignee.
 var ErrAssigneeRejected = errors.New("assignee rejected by the embedding host")
 
 const requestForbidden = "request forbidden by the embedding host"
@@ -46,7 +42,6 @@ func (s *Server) authorize(r *http.Request) (Request, *api.Error) {
 	}
 	req := s.requestScope(r)
 	if err := s.hooks.Authorize(r.Context(), req); err != nil {
-		// The policy error may contain private information from the host.
 		return req, apiError(api.CodeForbidden, requestForbidden)
 	}
 	return req, nil
@@ -59,12 +54,18 @@ func (s *Server) requestScope(r *http.Request) Request {
 	}
 	if r.Pattern == http.MethodPost+" "+api.ImportUploadRoute {
 		if name := r.PathValue("name"); api.ValidProjectName(name) {
-			req.Project, req.ProjectID = name, api.ProjectID(name)
+			req.Project = name
+			s.mu.Lock()
+			if id, ok := s.byName[name]; ok {
+				req.ProjectID = id
+			} else if id, ok := s.unopenedByName[name]; ok {
+				req.ProjectID = id
+			}
+			s.mu.Unlock()
 		}
 		return req
 	}
 	if req.ProjectID != "" {
-		// Resolve only registry metadata, without opening or locking a board.
 		s.mu.Lock()
 		if p := s.projects[req.ProjectID]; p != nil {
 			req.Project = p.info.Name
@@ -83,7 +84,6 @@ func (s *Server) authorizeAssignment(r *http.Request, assignee string) *api.Erro
 	}
 	value, err := board.NormalizeAssignee(assignee)
 	if err != nil {
-		// Keep board validation and receipts on their existing path.
 		return nil
 	}
 	req, ok := r.Context().Value(requestScopeKey{}).(Request)
@@ -100,11 +100,45 @@ func (s *Server) authorizeAssignment(r *http.Request, assignee string) *api.Erro
 }
 
 func matchedValue(r *http.Request, name string) string {
-	// A host router can leave values in the request that this route didn't match.
 	if strings.Contains(r.Pattern, "/{"+name+"}") {
 		return r.PathValue(name)
 	}
 	return ""
+}
+
+func authorizedUploadScope(meta []registerMeta) (Request, bool) {
+	if len(meta) == 0 || meta[0].ctx == nil {
+		return Request{}, false
+	}
+	scope, ok := meta[0].ctx.Value(requestScopeKey{}).(Request)
+	if !ok || scope.Pattern != http.MethodPost+" "+api.ImportUploadRoute {
+		return Request{}, false
+	}
+	return scope, true
+}
+
+func (s *Server) checkAuthorizedUploadTargetLocked(name string, meta []registerMeta) error {
+	scope, ok := authorizedUploadScope(meta)
+	if !ok {
+		return nil
+	}
+	if scope.Project != name {
+		return apiError(api.CodeForbidden, requestForbidden)
+	}
+	existingID, exists := s.byName[name]
+	if !exists {
+		existingID, exists = s.unopenedByName[name]
+	}
+	if scope.ProjectID == "" {
+		if exists {
+			return apiError(api.CodeForbidden, requestForbidden)
+		}
+		return nil
+	}
+	if !exists || existingID != scope.ProjectID {
+		return apiError(api.CodeForbidden, requestForbidden)
+	}
+	return nil
 }
 
 type attributionKey struct{}
@@ -122,9 +156,6 @@ func (s *Server) withAttribution(r *http.Request) *http.Request {
 	return r.WithContext(context.WithValue(r.Context(), attributionKey{}, callerAttribution{value: value, found: found}))
 }
 
-// attribution selects the host's caller when a hook is configured. An
-// explicit absence from the host never falls back to a client claim.
-// Attributed writes must call this before touching board state.
 func attribution(r *http.Request, clientValue string) (string, error) {
 	caller, hooked := r.Context().Value(attributionKey{}).(callerAttribution)
 	switch {

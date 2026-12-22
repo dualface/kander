@@ -298,6 +298,7 @@ func setupUnreachableLocalServerFixture(t *testing.T, projName string) (home, ro
 	projStoreDir := filepath.Join(dataDir, "projects", api.ProjectDirName(projName))
 	testassert.NoErr(t, os.MkdirAll(projStoreDir, 0o700))
 	testassert.NoErr(t, os.WriteFile(filepath.Join(projStoreDir, board.ProjectStoreFilename), []byte("stub"), 0o600))
+	testassert.NoErr(t, os.WriteFile(filepath.Join(dataDir, "projects.json"), []byte(`{"projects":[{"id":"`+api.ProjectID(projName)+`","name":"`+projName+`","dir":"`+api.ProjectDirName(projName)+`"}]}`), 0o600))
 
 	cfgPath := filepath.Join(home, ".config", "kander", "config.json")
 	cfg := config.DefaultConfig()

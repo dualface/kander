@@ -1,14 +1,14 @@
-# kander events
+# kander event
 
 ## Purpose and users
 
-Queries persisted Protocol 17 event history and tails live server event streams read-only. Used by users, scripts, and integrations without triggering project registration or service startup.
+Queries persisted event history and tails live server event streams read-only. Used by users, scripts, and integrations without triggering project registration or service startup.
 
 ## Syntax
 
 ```text
-kander events list [--server <URL>] [--project <name-or-id>]... [--all-projects] [--type <pattern>]... [--task <task-id>] [--since <RFC3339>] [--until <RFC3339>] [--after-seq <N>] [--before-seq <N>] [--order <asc|desc>] [--limit <N>]
-kander events tail [--server <URL>] [--project <name-or-id>]... [--all-projects] [--type <pattern>]... [--task <task-id>] [--cursor <epoch:seq>] [--since <RFC3339>] [--limit <N>] [--timeout <SECONDS>]
+kander event list [--server <URL>] [--project <name-or-id>]... [--all-projects] [--type <pattern>]... [--task <task-id>] [--since <RFC3339>] [--until <RFC3339>] [--after-seq <N>] [--before-seq <N>] [--order <asc|desc>] [--limit <N>]
+kander event tail [--server <URL>] [--project <name-or-id>]... [--all-projects] [--type <pattern>]... [--task <task-id>] [--cursor <epoch:seq>] [--since <RFC3339>] [--limit <N>] [--timeout <SECONDS>]
 ```
 
 ## Arguments
@@ -33,32 +33,32 @@ kander events tail [--server <URL>] [--project <name-or-id>]... [--all-projects]
 
 ```text
 # List the 20 most recent task events for the bound project
-kander events list --type task.* --limit 20
+kander event list --type task.* --limit 20
 
 # Query historical events across all projects as JSON
-kander events list --all-projects --since 2026-12-17T00:00:00Z --json
+kander event list --all-projects --since 2026-12-17T00:00:00Z --json
 
 # Stream live events for one project as NDJSON
-kander events tail --project demo --type task.moved --json
+kander event tail --project demo --type task.moved --json
 
 # Replay events from a timestamp and stop after 5 matching events or 30 seconds
-kander events tail --all-projects --since 2026-12-17T00:00:00Z --limit 5 --timeout 30 --json
+kander event tail --all-projects --since 2026-12-17T00:00:00Z --limit 5 --timeout 30 --json
 ```
 
 ## Preconditions
 
-- A reachable Protocol 17 Kander server.
+- A reachable compatible Kander server.
 - Without `--project` or `--all-projects`, the current checkout must be bound to a service project (`kander init`). Passing `--project` or `--all-projects` works from any directory without a project binding.
 
 ## Effects
 
 - Strictly read-only: never invokes project registration, never creates `<client-home>/client-id`, never auto-starts `kander server` or `kander worker`, and skips startup version-refresh rule writes.
-- Single-project targets (default bound project or one `--project`) derive the project ID locally and call `/api/v1/projects/{id}/events*` to respect per-project embedder authorization. Multiple `--project` values or `--all-projects` call `/api/v1/events*`.
+- Single-project targets (default bound project or one `--project`) use the bound project ID or ask the server for the ID of the current name, and call `/api/v1/projects/{id}/events*` to respect per-project embedder authorization. Multiple `--project` values or `--all-projects` call `/api/v1/events*`.
 - On `tail`, omitting both `--cursor` and `--since` anchors to the live head without emitting `event_stream_reset`. Subsequent server cursor resets emit an `event_stream_reset` notice and continue from the new cursor. Transient transport errors reconnect silently with bounded exponential backoff (`250ms` to `5s`).
 
 ## Distributed project
 
-`kander events` reads the server's durable Protocol 17 event store directly over `/api/v1/projects/{id}/events*` or `/api/v1/events*` using a static read-only client identity without writing host-private state.
+`kander event` reads the server's durable event store directly over `/api/v1/projects/{id}/events*` or `/api/v1/events*` using a static read-only client identity without writing host-private state.
 
 ## Output
 
@@ -72,4 +72,4 @@ A `handoff.finish_changed` event carries `summary` and `report_command` for the 
 
 - Invalid flag values (`--server`, `--project`, `--type`, `--since`, `--until`, `--after-seq`, `--before-seq`, `--order`, `--limit`, `--cursor`, `--timeout`), too many filter values, conflicting combinations (`--project` with `--all-projects`, `--after-seq` with `--before-seq`, `--after-seq` with `--order desc`, `--before-seq` with `--order asc`, `--since` after `--until`, `--cursor` with `--since`), duplicate once-only flags, or unexpected positional arguments exit `2` (`usage`).
 - Omitting both `--project` and `--all-projects` in an unbound checkout exits `1` (`not_configured`).
-- Servers incompatible with Protocol 17 exit `1` (`protocol_incompatible`); unreachable servers or authorization errors exit `1` with the corresponding classified code.
+- Servers with an incompatible protocol exit `1` (`protocol_incompatible`); unreachable servers or authorization errors exit `1` with the corresponding classified code.

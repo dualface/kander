@@ -31,6 +31,12 @@ func TestRetiredCommandsAndEffectiveConfig(t *testing.T) {
 		code, _, _ := run(name)
 		testassert.Eq(t, code, 2)
 	}
+	for _, args := range [][]string{
+		{"policy", "show"}, {"events", "list", "--all-projects"}, {"server", "projects"}, {"init", "--rebind"}, {"init", "--yes"},
+	} {
+		code, out, _ := run(args...)
+		testassert.False(t, code != 2 || out != "", "%v: %d %s", args, code, out)
+	}
 	code, out, _ := run("config", "--json")
 	testassert.Eq(t, code, 0)
 	testassert.NotContains(t, out, "orchestrator")

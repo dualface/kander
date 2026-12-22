@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"maps"
@@ -85,6 +86,12 @@ func newReopenFixture(t *testing.T, conflict bool) *reopenFixture {
 		}
 	}
 
+	alpha, err := s.project(f.alpha.ID)
+	testassert.NoErr(t, err)
+	for rev := uint64(1); rev <= 7; rev++ {
+		id := fmt.Sprintf("bind-%d", rev)
+		testassert.NoErr(t, alpha.appendBindingAudit(bindingAudit{Attempt: id, Revision: rev, Receipt: id, Project: f.alpha}))
+	}
 	s.mu.Lock()
 	s.bindingRevisions[f.alpha.ID] = 7
 	err = s.writeRegistry()
@@ -133,7 +140,7 @@ func registeredAlpha(t *testing.T, reg registry) api.Project {
 	t.Helper()
 	for _, p := range reg.Projects {
 		if p.Name == "alpha" {
-			return p
+			return p.apiProject()
 		}
 	}
 	t.Fatal("registry lost alpha")

@@ -286,11 +286,18 @@ func FormatReviewStagesSummary(stages map[string]map[string]string) []string {
 	}
 }
 
-func FormatConfigLines(cfg *Config, boardPath string) ([]string, error) {
-	return FormatConfigLinesFor(cfg, boardPath, ConfiguredLanguage())
+type ServerProject struct {
+	ID        string
+	Name      string
+	BoardPath string
+	Binding   string
 }
 
-func FormatConfigLinesFor(cfg *Config, boardPath, stored string, repositoryBinding ...string) ([]string, error) {
+func FormatConfigLines(cfg *Config, boardPath string) ([]string, error) {
+	return FormatConfigLinesFor(cfg, ServerProject{BoardPath: boardPath}, ConfiguredLanguage())
+}
+
+func FormatConfigLinesFor(cfg *Config, project ServerProject, stored string) ([]string, error) {
 	effective, err := Effective(cfg)
 	if err != nil {
 		return nil, err
@@ -344,12 +351,12 @@ func FormatConfigLinesFor(cfg *Config, boardPath, stored string, repositoryBindi
 	}
 	lines = append(lines, Text("config.server_url")+": "+serverURL)
 	lines = append(lines, Text("config.project_name")+": "+cmp.Or(binding.Project.Name, "-"))
-	lines = append(lines, Text("config.server_board_path")+": "+cmp.Or(boardPath, Text("config.server_board_unavailable")))
-	kind := "unbound"
-	if len(repositoryBinding) > 0 && repositoryBinding[0] != "" {
-		kind = repositoryBinding[0]
+	lines = append(lines, Text("config.project_id")+": "+cmp.Or(binding.Project.ID, project.ID, "-"))
+	if project.Name != "" && project.Name != binding.Project.Name {
+		lines = append(lines, Text("config.project_renamed", project.Name))
 	}
-	lines = append(lines, Text("config.repository_binding")+": "+kind)
+	lines = append(lines, Text("config.server_board_path")+": "+cmp.Or(project.BoardPath, Text("config.server_board_unavailable")))
+	lines = append(lines, Text("config.repository_binding")+": "+cmp.Or(project.Binding, Text("config.server_board_unavailable")))
 	lines = append(lines, Text("policy.config_line")+": "+FormatPolicyStatus(cfg.Policy.Status()))
 	lines = append(lines, Text("config.git_branch_mode")+": "+effective.Git.BranchMode)
 	language := cmp.Or(stored, ResolveLanguage())

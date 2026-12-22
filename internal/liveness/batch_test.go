@@ -405,7 +405,7 @@ func TestSingleEventExitsAfterStartOrderChange(t *testing.T) {
 	info, err := observer.Register(t.Context(), "orders", "https://example.invalid/orders.git")
 	testassert.NoErr(t, err)
 	host, _ := client.New(httpServer.URL, "c-00000000000b-hostb")
-	testassert.NoErr(t, testassert.ErrOf(host.Heartbeat(t.Context(), api.HostHeartbeat{ClientID: "c-00000000000b-hostb", Name: "hostb", WorkerID: "w-1", Version: "test", Accepting: true, OrderProtocol: api.StartOrderProtocol, Projects: []api.HostProject{{Project: "orders", Agents: []string{"claude"}, Launchers: []string{"tmux-session"}}}}, 0)))
+	testassert.NoErr(t, testassert.ErrOf(host.Heartbeat(t.Context(), api.HostHeartbeat{ClientID: "c-00000000000b-hostb", Name: "hostb", WorkerID: "w-1", Version: "test", Accepting: true, OrderProtocol: api.StartOrderProtocol, Projects: []api.HostProject{{Project: "orders", ProjectID: api.ProjectID("orders"), Agents: []string{"claude"}, Launchers: []string{"tmux-session"}}}}, 0)))
 	project := observer.Project(info.ID)
 	task := subscriptionRemoteCard(t, project, "ordered")
 	testassert.NoErr(t, testassert.ErrOf(project.Move(t.Context(), "", task.TaskID, api.Move{State: "todo"}, nil)))

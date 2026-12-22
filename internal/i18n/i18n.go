@@ -13,8 +13,10 @@ import (
 var catalogs embed.FS
 
 var catalogFiles = []string{
+	"locales/compact/en.json", "locales/compact/zh-CN.json", "locales/compact/ja.json",
 	"locales/tiers/en.json", "locales/tiers/zh-CN.json", "locales/tiers/ja.json",
 	"locales/assessment/en.json", "locales/assessment/zh-CN.json", "locales/assessment/ja.json",
+	"locales/project/en.json", "locales/project/zh-CN.json", "locales/project/ja.json",
 	"locales/rebind/en.json", "locales/rebind/zh-CN.json", "locales/rebind/ja.json",
 	"locales/git-transport/en.json", "locales/git-transport/zh-CN.json", "locales/git-transport/ja.json",
 	"locales/launchdiagnostics/en.json", "locales/launchdiagnostics/zh-CN.json", "locales/launchdiagnostics/ja.json",

@@ -327,7 +327,7 @@ func TestUnsafeOriginRefusesOtherBindings(t *testing.T) {
 				cfg := originConfig(t)
 				_, err = remote.Open(t.Context(), cfg, repo)
 				if kind == "other-local" {
-					testassert.False(t, !api.IsCode(err, api.CodeProjectMismatch) || !strings.Contains(err.Error(), "kander init --rebind --local"), "mismatch: %v", err)
+					testassert.False(t, !api.IsCode(err, api.CodeProjectMismatch) || !strings.Contains(err.Error(), "kander project rebind --local"), "mismatch: %v", err)
 					return
 				}
 				testassert.ErrIs(t, err, remote.ErrUnsafeOrigin, "open")

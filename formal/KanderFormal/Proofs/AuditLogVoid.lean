@@ -160,6 +160,51 @@ theorem filterWrites_eq_nil {Line Write AttemptId : Type}
   · simp [ops.asWrite_mkWrite, h w hline]
   · simp [ops.asWrite_mkVoid]
 
+theorem filterWrites_append {Line Write AttemptId : Type}
+    (ops : AuditLineOps Line Write AttemptId) (log rest : List Line) (pred : Write → Bool) :
+    filterWrites ops (log ++ rest) pred = filterWrites ops log pred ++ filterWrites ops rest pred :=
+  List.filterMap_append
+
+theorem filterWrites_congr {Line Write AttemptId : Type}
+    (ops : AuditLineOps Line Write AttemptId) {log : List Line} {pred pred' : Write → Bool}
+    (h : ∀ w, ops.mkWrite w ∈ log → pred w = pred' w) :
+    filterWrites ops log pred = filterWrites ops log pred' := by
+  induction log with
+  | nil => rfl
+  | cons line rest ih =>
+    have hrest := ih fun w hw => h w (.tail _ hw)
+    simp only [filterWrites, List.filterMap_cons] at hrest ⊢
+    rw [hrest]
+    rcases ops.line_cases line with ⟨w, rfl⟩ | ⟨a, rfl⟩
+    · simp only [ops.asWrite_mkWrite, h w (.head _)]
+    · simp only [ops.asWrite_mkVoid]
+
+theorem filterWrites_sublist {Line Write AttemptId : Type}
+    (ops : AuditLineOps Line Write AttemptId) {log : List Line} {pred pred' : Write → Bool}
+    (h : ∀ w, ops.mkWrite w ∈ log → pred w = true → pred' w = true) :
+    (filterWrites ops log pred).Sublist (filterWrites ops log pred') := by
+  induction log with
+  | nil => exact .slnil
+  | cons line rest ih =>
+    have hrest := ih fun w hw => h w (.tail _ hw)
+    have split : ∀ q, filterWrites ops (line :: rest) q =
+        filterWrites ops [line] q ++ filterWrites ops rest q := filterWrites_append ops [line] rest
+    rw [split, split]
+    refine List.Sublist.append ?_ hrest
+    rcases ops.line_cases line with ⟨w, rfl⟩ | ⟨a, rfl⟩
+    · cases hp : pred w
+      · simp [filterWrites, ops.asWrite_mkWrite, hp]
+      · simp [filterWrites, ops.asWrite_mkWrite, hp, h w (.head _) hp]
+    · simp [filterWrites, ops.asWrite_mkVoid]
+
+theorem eq_of_nodup_image {α β : Type} {g : α → β} {xs : List α} (hd : (xs.map g).Nodup)
+    {a b : α} (ha : a ∈ xs) (hb : b ∈ xs) (h : g a = g b) : a = b := by
+  obtain ⟨i, hi, rfl⟩ := List.mem_iff_getElem.mp ha
+  obtain ⟨j, hj, rfl⟩ := List.mem_iff_getElem.mp hb
+  have hij : i = j := (List.Nodup.getElem_inj hd (hi := by simpa using hi) (hj := by simpa using hj)).mp
+    (by simpa using h)
+  subst hij; rfl
+
 theorem filterWrites_eq_singleton {Line Write AttemptId : Type}
     (ops : AuditLineOps Line Write AttemptId) {log : List Line} {pred : Write → Bool} {w0 : Write}
     (hd : (writeAttemptIds ops log).Nodup) (hm : ops.mkWrite w0 ∈ log) (hp : pred w0 = true)

@@ -89,7 +89,7 @@ func runFinishCommand(cwd, batchID string, bases map[string]string) error {
 		}
 		return command.Exit(dispositionFailure(err))
 	}
-	return command.Exit(printDisposition(closure))
+	return command.Exit(printDisposition(closureResult{ReviewClosure: closure, CardRevision: cardRevision(ctx, session, closure.View.Batch.TaskIDs)}))
 }
 
 func executeReviewFinish(ctx context.Context, session *remote.Session, cwd, batchID string, bases map[string]string) (board.ReviewClosure, error) {

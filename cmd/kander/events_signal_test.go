@@ -76,7 +76,7 @@ func TestEventsTailInterruptExitsZero(t *testing.T) {
 		"USERPROFILE="+home,
 		config.EnvConfig+"="+filepath.Join(home, "config.json"),
 		remote.EnvClientHome+"="+filepath.Join(home, "client-home"),
-		eventsSignalChildArgs+"=events tail --server "+httpSrv.URL+" --all-projects --since "+since+" --json",
+		eventsSignalChildArgs+"=event tail --server "+httpSrv.URL+" --all-projects --since "+since+" --json",
 	)
 	var stderrBuf bytes.Buffer
 	cmd.Stderr = &stderrBuf
@@ -123,10 +123,10 @@ func TestEventsTailInterruptExitsZero(t *testing.T) {
 	select {
 	case err := <-done:
 		if err != nil {
-			t.Fatalf("events tail did not exit 0 on SIGINT: %v; stderr=%q", err, stderrBuf.String())
+			t.Fatalf("event tail did not exit 0 on SIGINT: %v; stderr=%q", err, stderrBuf.String())
 		}
 	case <-time.After(15 * time.Second):
-		t.Fatalf("events tail did not exit after SIGINT; stderr=%q", stderrBuf.String())
+		t.Fatalf("event tail did not exit after SIGINT; stderr=%q", stderrBuf.String())
 	}
 	if strings.TrimSpace(stderrBuf.String()) != "" {
 		t.Fatalf("unexpected stderr on clean SIGINT exit: %q", stderrBuf.String())

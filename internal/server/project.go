@@ -22,17 +22,21 @@ import (
 )
 
 type project struct {
-	schedulesIdle                                   atomic.Bool
+	scheduleState                                   atomic.Uint64
+	pinnedSlots                                     chan struct{}
 	mu                                              sync.Mutex
 	maintenance                                     sync.Mutex
 	server                                          *Server
 	info                                            api.Project
+	dir                                             string
+	nameValue                                       atomic.Pointer[string]
 	root                                            string
 	dbPath                                          string
 	storeMu                                         sync.RWMutex
 	store                                           *board.Store
 	outboxPending                                   bool
 	outboxSeq, controlEventSeq, committedBindingRev atomic.Uint64
+	committedRenameRev                              atomic.Uint64
 	registeredCreatedAt                             atomic.Int64
 	committedBound, registeredCommitted             atomic.Bool
 	starts                                          map[string]startCursor
@@ -43,10 +47,24 @@ type project struct {
 	policy                                          atomic.Pointer[api.ProjectPolicy]
 	bindingBroken                                   bool
 	bindingRevision                                 uint64
+	renameBroken                                    bool
+	renameRevision                                  uint64
 	bindingFaultHook, policyFaultHook               func(string)
+	renameFaultHook                                 func(string)
 	readTxHook                                      func(context.Context)
 	closeStoreHook                                  func()
 	openOrders                                      map[string]api.StartOrder
+}
+
+func (p *project) setName(name string) {
+	p.nameValue.Store(&name)
+}
+
+func (p *project) currentName() string {
+	if ptr := p.nameValue.Load(); ptr != nil {
+		return *ptr
+	}
+	return p.info.Name
 }
 
 func (p *project) log() *slog.Logger { return p.server.log.With("project", p.info.ID) }
@@ -155,6 +173,9 @@ func (p *project) open() error {
 			return err
 		}
 		if err := p.openBindingAudit(); err != nil {
+			return err
+		}
+		if err := p.openRenameAudit(); err != nil {
 			return err
 		}
 		if err := p.openPolicy(); err != nil {
@@ -379,6 +400,8 @@ func (p *project) move(scope receiptScope, id string, req api.Move, h holder) ou
 	if err := p.lockBoard(); err != nil {
 		return outcome{err: err}
 	}
+	shouldRefresh := false
+	defer p.refreshSchedulesIf(&shouldRefresh)
 	defer p.unlockBoard()
 	run := func() outcome {
 		var updated api.Task
@@ -448,7 +471,7 @@ func (p *project) move(scope receiptScope, id string, req api.Move, h holder) ou
 			return outcome{err: err}
 		}
 		p.orderPublished(orders)
-		p.refreshSchedulesLocked()
+		shouldRefresh = true
 		return outcome{status: http.StatusOK, body: updated}
 	}
 	applied := func() (outcome, bool) {

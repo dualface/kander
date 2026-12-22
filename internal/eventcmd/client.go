@@ -1,6 +1,7 @@
 package eventcmd
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -19,43 +20,57 @@ import (
 const readOnlyClientID = "readonly-events"
 
 type eventScope struct {
-	client    *client.Client
-	global    bool
-	projectID string
-	projects  []string
+	client      *client.Client
+	global      bool
+	projectID   string
+	projectName string
+	projects    []string
 }
 
-func (s eventScope) history(ctx context.Context, opts api.EventHistoryOptions) (api.EventHistoryPage, error) {
+func (s *eventScope) project(ctx context.Context) (*client.Project, error) {
+	if s.projectID == "" {
+		info, err := s.client.ProjectByName(ctx, s.projectName)
+		if api.IsCode(err, api.CodeForbidden) {
+			return s.client.Project(api.EventProjectNamePrefix + s.projectName), nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		s.projectID = info.ID
+	}
+	return s.client.Project(s.projectID), nil
+}
+
+func (s *eventScope) history(ctx context.Context, opts api.EventHistoryOptions) (api.EventHistoryPage, error) {
 	if s.global {
 		opts.Projects = s.projects
 		return s.client.EventsHistory(ctx, opts)
 	}
-	return s.client.Project(s.projectID).EventsHistory(ctx, opts)
+	project, err := s.project(ctx)
+	if err != nil {
+		return api.EventHistoryPage{}, err
+	}
+	page, err := project.EventsHistory(ctx, opts)
+	s.projectID = cmp.Or(s.projectID, page.ProjectID)
+	return page, err
 }
 
-func (s eventScope) stream(ctx context.Context, opts api.EventStreamOptions) (api.EventPage, error) {
+func (s *eventScope) stream(ctx context.Context, opts api.EventStreamOptions) (api.EventPage, error) {
 	if s.global {
 		opts.Projects = s.projects
 		return s.client.Events(ctx, opts)
 	}
-	return s.client.Project(s.projectID).EventsWithOptions(ctx, opts)
-}
-
-func isProjectID(s string) bool {
-	if len(s) != 18 || !strings.HasPrefix(s, "p-") {
-		return false
+	project, err := s.project(ctx)
+	if err != nil {
+		return api.EventPage{}, err
 	}
-	for i := 2; i < len(s); i++ {
-		b := s[i]
-		if (b < '0' || b > '9') && (b < 'a' || b > 'f') {
-			return false
-		}
-	}
-	return true
+	page, err := project.EventsWithOptions(ctx, opts)
+	s.projectID = cmp.Or(s.projectID, page.ProjectID)
+	return page, err
 }
 
 func validateProjectFilter(raw string) error {
-	if isProjectID(raw) || api.ValidProjectName(raw) {
+	if api.ValidProjectID(raw) || api.ValidProjectName(raw) {
 		return nil
 	}
 	return command.Usage("events.invalid_project", command.Escape(raw))
@@ -104,16 +119,19 @@ func openReadOnlyScope(serverFlag string, projects []string, allProjects bool) (
 		return eventScope{client: c, global: true, projects: projects}, nil
 	}
 	if len(projects) == 1 {
-		projID := projects[0]
-		if !isProjectID(projID) {
-			projID = api.ProjectID(projID)
+		if api.ValidProjectID(projects[0]) {
+			return eventScope{client: c, projectID: projects[0]}, nil
 		}
-		return eventScope{client: c, projectID: projID}, nil
+		return eventScope{client: c, projectName: projects[0]}, nil
 	}
 	if cfg == nil || cfg.Project.Name == "" {
 		return eventScope{}, command.Coded("not_configured", errors.New(config.Text("remote.not_configured")))
 	}
-	return eventScope{client: c, projectID: api.ProjectID(cfg.Project.Name)}, nil
+	scope := eventScope{client: c, projectName: cfg.Project.Name}
+	if config.PolicyOrigin(serverURL) == config.PolicyOrigin(config.ServerURL(cfg)) {
+		scope.projectID = cfg.Project.ID
+	}
+	return scope, nil
 }
 
 func isNonTransientTransportError(err error) bool {

@@ -244,52 +244,6 @@ func runList(options api.TaskListOptions, agentStatus bool, observe board.AgentS
 
 func emit(value any) error { return command.Exit(command.Object(value)) }
 
-func NewShowCommand() *cobra.Command {
-	var document string
-	c := command.RequireProject(&cobra.Command{
-		Use:  "show <task-id>",
-		Args: command.Args(1, 1),
-	})
-	c.RunE = func(_ *cobra.Command, args []string) error {
-		return runShow(args[0], document, c.Flags().Changed("document"))
-	}
-	command.Once(c.Flags(), &document, "document", "")
-	return c
-}
-
-func runShow(task, document string, withDocument bool) error {
-	return withOperationSession(func(ctx context.Context, s *Session) error {
-		if withDocument {
-			d, err := s.Project.Document(ctx, task, document)
-			if err != nil {
-				return fail(err)
-			}
-			if command.JSON() {
-				return emitResult(d)
-			}
-			io.WriteString(stdout, d.Text)
-			return nil
-		}
-		t, err := s.Project.Show(ctx, task)
-		if err != nil {
-			return fail(err)
-		}
-		if command.JSON() {
-			return emitResult(t)
-		}
-		fmt.Fprintln(stdout, config.Text("board.show_location", t.State, location(s, t.TaskID)))
-		if t.Claim != nil {
-			fmt.Fprintln(stdout, config.Text("remote.claim_line", t.Claim.Owner, t.Claim.ClientID, t.Claim.Generation, t.Claim.Status, t.Claim.ExpiresAt.Local().Format(time.DateTime)))
-		}
-		if t.Flow != nil {
-			fmt.Fprintln(stdout, FlowText(t.Flow))
-		}
-		fmt.Fprintln(stdout)
-		io.WriteString(stdout, t.Text)
-		return nil
-	})
-}
-
 func NewNewCommand() *cobra.Command {
 	var large bool
 	var language, descriptionFile string

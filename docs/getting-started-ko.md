@@ -146,7 +146,7 @@ kander init --project todo-demo
 1. `kander server`에 `todo-demo`를 등록하고 현재 저장소의 `origin` URL을 연결합니다. v2는 보드를 서버의 프로젝트별 `project.sqlite` 데이터베이스에서 통합 관리하므로 로컬 프로젝트에 `kanban/` 디렉터리를 만들지 않습니다.
 2. 프로젝트 루트의 `.kander-config.json`에 연결에 필요한 설정만 기록합니다.
 3. `AGENTS.md`에 `---/.agents/kander/KANDER-AGENTS.md` 참조를 추가합니다. 기존 `CLAUDE.md`가 있으면 해당 형식에 맞게 처리합니다.
-4. `kander policy init`으로 프로젝트 정책을 설정하도록 안내합니다. 브랜치 모델, 카드 규모별 리뷰 단계 사용 여부, 에이전트 대화 언어를 정합니다. 연습용으로는 `main-only`, 실제 프로젝트에서는 흔히 `main-develop`을 씁니다. 여기서는 `main-only`를 선택해 작업 브랜치를 `main`에 직접 병합합니다.
+4. `kander project policy init`으로 프로젝트 정책을 설정하도록 안내합니다. 브랜치 모델, 카드 규모별 리뷰 단계 사용 여부, 에이전트 대화 언어를 정합니다. 연습용으로는 `main-only`, 실제 프로젝트에서는 흔히 `main-develop`을 씁니다. 여기서는 `main-only`를 선택해 작업 브랜치를 `main`에 직접 병합합니다.
 
 **꼭 커밋하세요.** `kander init`은 Git에 직접 쓰지 않습니다. 생성된 규칙 참조는 직접 커밋해야 합니다. `kander init`이 출력하는 변경 파일 목록에 `CLAUDE.md`가 있다면 `git add`에 포함하세요.
 
@@ -340,7 +340,7 @@ A newly created card stays in backlog until authorized. Creation alone cannot st
 | `c` | 카드를 차지하지 않고 자유롭게 논의할 별도 대화 세션 열기 |
 | `r` | 보드 상태 수동 새로고침 |
 
-프로젝트 디렉터리에서 `kander list working`을 실행하면 진행 중인 카드, `kander list review`를 실행하면 리뷰 중인 카드를 볼 수 있습니다. 전체 프로젝트는 `kander list --json`으로 확인하고, 브라우저에서 보드를 보려면 `kander web`으로 로컬 웹 UI를 열 수도 있습니다. 스크립트 자동화나 이벤트 연동이 필요하면 입력 명령의 `--schema` 및 `-` 표준 입력 지원과 함께 `kander events list/tail`, `kander hook`(Webhook / Exec 이벤트 훅), `kander server export`를 활용할 수 있습니다. `state`로 묶으면 열별 분포를 알 수 있고 `result`가 `completed`인 카드를 세면 누적 완료 건수를 알 수 있습니다.
+프로젝트 디렉터리에서 `kander list working`을 실행하면 진행 중인 카드, `kander list review`를 실행하면 리뷰 중인 카드를 볼 수 있습니다. 전체 프로젝트는 `kander list --json`으로 확인하고, 브라우저에서 보드를 보려면 `kander web`으로 로컬 웹 UI를 열 수도 있습니다. 스크립트 자동화나 이벤트 연동이 필요하면 입력 명령의 `--schema` 및 `-` 표준 입력 지원과 함께 `kander event list/tail`, `kander hook`(Webhook / Exec 이벤트 훅), `kander server export`를 활용할 수 있습니다. `state`로 묶으면 열별 분포를 알 수 있고 `result`가 `completed`인 카드를 세면 누적 완료 건수를 알 수 있습니다.
 
 2026년 12월 14일 QuickTUI 보드의 카드 2,990장 중 2,877장은 완료됐고 76장은 보관됐으며 12장은 휴지통에 있었습니다. 계속 확인해야 할 나머지 **25장** 중 9장은 진행 중, 2장은 리뷰 중이었습니다. 최근 한 주의 완료 건수를 보려면 완료된 카드를 `finished_at`으로 필터링하세요. 12월 8일부터 14일 오전까지 **161장**이 완료됐습니다. [9개 프로젝트 통계 보기](production-stats-ko.md)
 

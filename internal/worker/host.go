@@ -53,6 +53,7 @@ type hostAgent struct {
 	activeOrders  int
 	checking      map[hostCheck]bool
 	known         map[string]string
+	unreported    map[string]string
 	reconcile     map[string]orderReconciliation
 	outcomes      map[string]*orderOutcome
 	loops         map[string]context.CancelFunc
@@ -233,18 +234,23 @@ func (h *hostAgent) beat(ctx context.Context, url string) (api.HostHeartbeatResu
 			continue
 		}
 		checkCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		err := checkRegistrationFor(checkCtx, c, reg, h.o.Home)
+		err := remote.CheckRegistration(checkCtx, c, reg, h.o.Home)
+		undecided := remote.RegistrationUndecided(checkCtx, err)
 		cancel()
+		if undecided {
+			h.log.Debug("registered project could not be checked", "project_id", reg.EffectiveProjectID(), "project", reg.Project, "root", reg.Root, "error", err)
+			continue
+		}
+		h.noteRegistration(reg, err)
 		if err != nil {
-			h.log.Debug("registered project is not reported", "project", reg.Project, "root", reg.Root, "error", err)
 			continue
 		}
 		if !probedLaunchers {
 			liveLaunchers = h.liveBackgroundLaunchers(record)
 			probedLaunchers = true
 		}
-		project := api.HostProject{Project: reg.Project, Agents: []string{}, Launchers: slices.Clone(liveLaunchers)}
-		if scan, ok := record.ScanOf(url, reg.Project); ok {
+		project := api.HostProject{Project: reg.Project, ProjectID: reg.EffectiveProjectID(), Agents: []string{}, Launchers: slices.Clone(liveLaunchers)}
+		if scan, ok := record.ScanOf(url, reg.EffectiveProjectID()); ok {
 			for _, agent := range scan.Agents {
 				project.Agents = append(project.Agents, agent.Name)
 			}
@@ -255,6 +261,25 @@ func (h *hostAgent) beat(ctx context.Context, url string) (api.HostHeartbeatResu
 	defer cancel()
 	result, err := c.Heartbeat(callCtx, hb, h.o.HeartbeatWait)
 	return result, c, err
+}
+
+func (h *hostAgent) noteRegistration(reg remote.ProjectRegistration, err error) {
+	key := reg.ServerURL + "\x00" + reg.EffectiveProjectID()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if err == nil {
+		delete(h.unreported, key)
+		return
+	}
+	reason := err.Error()
+	if h.unreported[key] == reason {
+		return
+	}
+	if h.unreported == nil {
+		h.unreported = map[string]string{}
+	}
+	h.unreported[key] = reason
+	h.log.Warn("registered project is not reported", "project_id", reg.EffectiveProjectID(), "project", reg.Project, "root", reg.Root, "server", reg.ServerURL, "error", reason)
 }
 
 func (h *hostAgent) liveBackgroundLaunchers(record remote.HostRecord) []string {
@@ -276,56 +301,6 @@ func (h *hostAgent) liveBackgroundLaunchers(record remote.HostRecord) []string {
 		return []string{}
 	}
 	return launchers
-}
-
-type errRegistration struct{ reason string }
-
-func (e errRegistration) Error() string { return e.reason }
-
-func checkRegistration(ctx context.Context, c *client.Client, reg remote.ProjectRegistration) error {
-	home, err := remote.Home()
-	if err != nil {
-		return err
-	}
-	return checkRegistrationFor(ctx, c, reg, home)
-}
-func checkRegistrationFor(ctx context.Context, c *client.Client, reg remote.ProjectRegistration, home string) error {
-	info, err := os.Stat(reg.Root)
-	if err != nil || !info.IsDir() {
-		return errRegistration{config.Text("host.check_missing_dir", reg.Root)}
-	}
-	if _, ok := remote.RegistrationRoot(reg.Root); !ok {
-		return errRegistration{config.Text("host.check_not_git", reg.Root)}
-	}
-	cfg, err := config.LoadFor(reg.Root)
-	if err != nil {
-		return errRegistration{config.Text("host.check_config", reg.Root, err.Error())}
-	}
-	if config.ServerURL(cfg) != reg.ServerURL || cfg.Project.Name != reg.Project {
-		return errRegistration{config.Text("host.check_binding", reg.Root, reg.Project, reg.ServerURL)}
-	}
-	project, err := c.ProjectByName(ctx, reg.Project)
-	if err != nil {
-		return err
-	}
-	if api.IsLocalRemote(project.Remote) {
-		binding, bindingErr := remote.ResolveRepositoryBinding(ctx, home, reg.Root, true)
-		if bindingErr != nil && !errors.Is(bindingErr, remote.ErrUnsafeOrigin) {
-			return bindingErr
-		}
-		if binding.Local != project.Remote {
-			return errRegistration{config.Text("host.check_local", reg.Root)}
-		}
-		return nil
-	}
-	origin, err := remote.ResolveGitRemote(ctx, reg.Root)
-	if err != nil {
-		return err
-	}
-	if project.Remote == "" || origin != project.Remote {
-		return errRegistration{config.Text("host.check_remote", reg.Root, origin, project.Remote)}
-	}
-	return nil
 }
 
 func (h *hostAgent) takeOrders(ctx context.Context, log *slog.Logger, c *client.Client, orders []api.StartOrder) bool {
@@ -525,7 +500,7 @@ func (h *hostAgent) run(ctx context.Context, c *client.Client, order api.StartOr
 		return
 	}
 	checkCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	err = checkRegistrationFor(checkCtx, c, reg, h.o.Home)
+	err = remote.CheckRegistration(checkCtx, c, reg, h.o.Home)
 	cancel()
 	if err != nil {
 		h.fail(ctx, log, project, order, "registration_invalid", err.Error())
@@ -536,7 +511,7 @@ func (h *hostAgent) run(ctx context.Context, c *client.Client, order api.StartOr
 		h.fail(ctx, log, project, order, "executable_unknown", err.Error())
 		return
 	}
-	scan, _ := record.ScanOf(reg.ServerURL, reg.Project)
+	scan, _ := record.ScanOf(reg.ServerURL, reg.EffectiveProjectID())
 	cmd := exec.Command(exe, startArguments(order)...)
 	cmd.Dir = reg.Root
 	cmd.Env = startEnvironmentWithAuth(h.o.Home, order.ID, startOrderAuth(order), record, scan, process.Environ(), h.env.source())
@@ -681,7 +656,7 @@ func (h *hostAgent) dropOutcome(id string) {
 
 func registrationFor(record remote.HostRecord, c *client.Client, projectID string) (remote.ProjectRegistration, bool) {
 	for _, reg := range record.Projects {
-		if config.ProjectIDForName(reg.Project) == projectID && c.ServerURL() == reg.ServerURL {
+		if reg.EffectiveProjectID() == projectID && c.ServerURL() == reg.ServerURL {
 			return reg, true
 		}
 	}

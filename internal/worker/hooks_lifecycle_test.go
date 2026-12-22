@@ -33,7 +33,7 @@ func TestWorkerHooksRestartPreservesProjectRootForPersistedDueExec(t *testing.T)
 
 	home := t.TempDir()
 	projectRoot := t.TempDir()
-	if _, err := remote.RegisterProject(home, srv.URL, "restart-proj", projectRoot, time.Now()); err != nil {
+	if _, err := remote.RegisterProject(home, srv.URL, api.ProjectID("restart-proj"), "restart-proj", projectRoot, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -136,10 +136,10 @@ func TestWorkerHooksGlobal404AndFilterLimitIsolateStaleProject(t *testing.T) {
 		}
 
 		home := t.TempDir()
-		if _, err := remote.RegisterProject(home, srv.URL, "alpha-live", t.TempDir(), time.Now()); err != nil {
+		if _, err := remote.RegisterProject(home, srv.URL, api.ProjectID("alpha-live"), "alpha-live", t.TempDir(), time.Now()); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := remote.RegisterProject(home, srv.URL, "ghost-deleted", t.TempDir(), time.Now()); err != nil {
+		if _, err := remote.RegisterProject(home, srv.URL, api.ProjectID("ghost-deleted"), "ghost-deleted", t.TempDir(), time.Now()); err != nil {
 			t.Fatal(err)
 		}
 
@@ -203,12 +203,12 @@ func TestWorkerHooksGlobal404AndFilterLimitIsolateStaleProject(t *testing.T) {
 		}
 
 		home := t.TempDir()
-		if _, err := remote.RegisterProject(home, srv.URL, "alpha-65", t.TempDir(), time.Now()); err != nil {
+		if _, err := remote.RegisterProject(home, srv.URL, api.ProjectID("alpha-65"), "alpha-65", t.TempDir(), time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		for i := range api.MaxEventProjectFilters {
 			name := fmt.Sprintf("stale-%02d", i)
-			if _, err := remote.RegisterProject(home, srv.URL, name, t.TempDir(), time.Now()); err != nil {
+			if _, err := remote.RegisterProject(home, srv.URL, api.ProjectID(name), name, t.TempDir(), time.Now()); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -268,7 +268,7 @@ func TestWorkerHooksUnmanagedIdleExitUnchanged(t *testing.T) {
 	}
 
 	home := t.TempDir()
-	if _, err := remote.RegisterProject(home, srv.URL, "idle-proj", t.TempDir(), time.Now()); err != nil {
+	if _, err := remote.RegisterProject(home, srv.URL, api.ProjectID("idle-proj"), "idle-proj", t.TempDir(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -318,7 +318,7 @@ func TestWorkerHooksHandoverStopsBeforeLockReleaseAndRestartsOnFailure(t *testin
 	}
 
 	home := t.TempDir()
-	if _, err := remote.RegisterProject(home, srv.URL, "ho-proj", t.TempDir(), time.Now()); err != nil {
+	if _, err := remote.RegisterProject(home, srv.URL, api.ProjectID("ho-proj"), "ho-proj", t.TempDir(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -579,7 +579,7 @@ func TestWorkerHooksDefaultsToUserHooksDir(t *testing.T) {
 	}
 
 	home := t.TempDir()
-	if _, err := remote.RegisterProject(home, srv.URL, "userdir-proj", t.TempDir(), time.Now()); err != nil {
+	if _, err := remote.RegisterProject(home, srv.URL, api.ProjectID("userdir-proj"), "userdir-proj", t.TempDir(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 

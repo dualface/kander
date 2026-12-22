@@ -112,14 +112,18 @@ func prepareServerWith(ctx context.Context, c *client.Client, cfg *config.Config
 			return false, pathErr
 		}
 		unavailable := command.Coded(CodeUnreachable, errors.New(config.Text("remote.server_not_running", target, dir)))
-		projectDir := filepath.Join(dir, "projects", api.ProjectDirName(cfg.Project.Name))
-		storePath := filepath.Join(projectDir, board.ProjectStoreFilename)
-		legacyBoard := filepath.Join(projectDir, "board")
+		storePath := filepath.Join(dir, "projects")
 
 		selfStart, awaited := false, false
-		hasStore, storeErr := fs.RegularFileExists(dir, storePath)
-		hasLegacy, legacyErr := fs.DirectoryExists(dir, legacyBoard)
-		if (storeErr == nil && hasStore) || (legacyErr == nil && hasLegacy) {
+		hasBoard := false
+		if project, found, registryErr := servicectl.FindRegisteredProject(dir, cfg.Project.ID, cfg.Project.Name); registryErr == nil && found {
+			projectDir := filepath.Join(storePath, project.Dir)
+			storePath = filepath.Join(projectDir, board.ProjectStoreFilename)
+			hasStore, storeErr := fs.RegularFileExists(dir, storePath)
+			hasLegacy, legacyErr := fs.DirectoryExists(dir, filepath.Join(projectDir, "board"))
+			hasBoard = storeErr == nil && hasStore || legacyErr == nil && hasLegacy
+		}
+		if hasBoard {
 			selfStart = true
 			if !serverStartAllowed() {
 				return false, unavailable

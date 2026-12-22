@@ -42,7 +42,11 @@ func TestAllReviewSchemasCompleteAndWorkWithoutConfig(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			doc, err := EvidenceSchemaDocument(name)
 			testassert.NoErr(t, err)
-			testassert.Eq(t, doc.RootType, "object")
+			rootType := "object"
+			if name == "dispose" {
+				rootType = "array"
+			}
+			testassert.Eq(t, doc.RootType, rootType)
 			testassert.True(t, len(doc.Fields) > 0, "empty fields")
 			testassert.True(t, strings.HasPrefix(doc.Schema, "command: "+name+"\n"), "text header")
 

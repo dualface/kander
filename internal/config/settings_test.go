@@ -96,7 +96,7 @@ func TestExecutorCodeMode(t *testing.T) {
 		doc["agents"] = map[string]any{"claude": map[string]any{"executor_code_mode": true}}
 		on := mustValidate(t, doc)
 		testassert.True(t, ExecutorCodeMode(on))
-		lines, err := FormatConfigLinesFor(on, "", "")
+		lines, err := FormatConfigLinesFor(on, ServerProject{}, "")
 		testassert.NoErr(t, err)
 		testassert.True(t, slices.Contains(lines, Text("config.executor_code_mode")+": "+FormatSwitch(true)), "kander config does not show the switch: %q", lines)
 	})

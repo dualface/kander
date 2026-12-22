@@ -45,8 +45,7 @@ func RoleReadingBudgets() []RoleReadingBudget {
 			"KANDER-KANBAN-RULES.md", "snippets/card-content.md", "snippets/card-assessment.md",
 		})},
 		{Name: "reviewed card", Limit: 45_000, Files: join(standaloneBase, []string{
-			"KANDER-REVIEW-RULES.md#Review Profiles", "snippets/review-batches.md#plan",
-			"snippets/review-run.md#Before the First Run",
+			"KANDER-REVIEW-RULES.md#Review Profiles", "snippets/review-run.md#Before the First Run",
 		})},
 		{Name: "card without review", Limit: 40_000, Files: join(standaloneBase, []string{
 			"snippets/review-not-applicable.md#Standalone Cards",

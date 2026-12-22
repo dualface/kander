@@ -74,7 +74,7 @@ func TestEmbeddedCLIAddsCommandAndRoutesNativeCallsThroughTransport(t *testing.T
 		t.Fatalf("native list exit = %d, stdout = %q, stderr = %q", code, stdout, stderr)
 	}
 	want := []string{
-		"GET /api/v1/version", "POST /api/v1/projects",
+		"GET /api/v1/version", "GET /api/v1/projects", "POST /api/v1/projects",
 		"GET /api/v1/projects/" + api.ProjectID(cfg.Project.Name) + "/tasks",
 	}
 	if !slices.Equal(transport.calls, want) {

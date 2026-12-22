@@ -14,6 +14,7 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/hooks"
 	"github.com/dualface/kander/v2/internal/menu"
 	"github.com/dualface/kander/v2/internal/remote"
 )
@@ -92,20 +93,12 @@ func (b *fakeMultiProjectBackend) WriteOptionsPolicy(context.Context, uint64, js
 
 func TestSessionBackendProjectsDiscoveryViaHostRecord(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects" {
-			switch r.URL.Query().Get("name") {
-			case "demo":
-				writeJSON(w, http.StatusOK, api.Project{ID: "p-demo", Name: "demo"})
-			case "alpha":
-				writeJSON(w, http.StatusOK, api.Project{ID: "p-alpha", Name: "alpha"})
-			case "beta":
-				writeJSON(w, http.StatusOK, api.Project{ID: "p-beta", Name: "beta"})
-			default:
-				writeJSON(w, http.StatusNotFound, api.Error{Code: api.CodeNotFound, Message: "missing"})
-			}
+		names := map[string]string{"p-demo": "demo", "p-00000000000000aa": "alpha", "p-00000000000000bb": "beta"}
+		if id := strings.TrimPrefix(r.URL.Path, "/api/v1/projects/"); r.Method == http.MethodGet && names[id] != "" {
+			writeJSON(w, http.StatusOK, api.Project{ID: id, Name: names[id]})
 			return
 		}
-		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/p-alpha/tasks" {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/p-00000000000000aa/tasks" {
 			writeJSON(w, http.StatusOK, api.TaskList{Cursor: "c-alpha", Tasks: []api.TaskSummary{{TaskID: "20261217-alpha-task", Title: "Alpha card", State: "todo"}}})
 			return
 		}
@@ -116,15 +109,15 @@ func TestSessionBackendProjectsDiscoveryViaHostRecord(t *testing.T) {
 	home := t.TempDir()
 	now := time.Now().UTC()
 	for _, entry := range []struct {
-		url, name, root string
+		url, id, name, root string
 	}{
-		{server.URL, "demo", "/repo/demo"},
-		{strings.ToUpper(server.URL) + "/", "alpha", "/repo/alpha"},
-		{server.URL, "beta", "/repo/beta"},
-		{server.URL, "deleted-proj", "/repo/deleted"},
-		{"http://127.0.0.1:9999", "other-server", "/repo/other"},
+		{server.URL, "p-demo", "demo", "/repo/demo"},
+		{strings.ToUpper(server.URL) + "/", "p-00000000000000aa", "old-alpha", "/repo/alpha"},
+		{server.URL, "p-00000000000000bb", "beta", "/repo/beta"},
+		{server.URL, api.ProjectID("deleted-proj"), "deleted-proj", "/repo/deleted"},
+		{"http://127.0.0.1:9999", api.ProjectID("other-server"), "other-server", "/repo/other"},
 	} {
-		if _, err := remote.RegisterProject(home, entry.url, entry.name, entry.root, now); err != nil {
+		if _, err := remote.RegisterProject(home, entry.url, entry.id, entry.name, entry.root, now); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -149,14 +142,14 @@ func TestSessionBackendProjectsDiscoveryViaHostRecord(t *testing.T) {
 	if projects[0] != (ProjectOption{ID: "p-demo", Name: "demo", IsLocalCWD: true}) {
 		t.Fatalf("first project must be active cwd: %+v", projects[0])
 	}
-	if projects[1].Name != "alpha" || projects[1].ID != "p-alpha" || projects[1].IsLocalCWD {
+	if projects[1].Name != "alpha" || projects[1].ID != "p-00000000000000aa" || projects[1].IsLocalCWD {
 		t.Fatalf("second project = %+v", projects[1])
 	}
-	if projects[2].Name != "beta" || projects[2].ID != "p-beta" || projects[2].IsLocalCWD {
+	if projects[2].Name != "beta" || projects[2].ID != "p-00000000000000bb" || projects[2].IsLocalCWD {
 		t.Fatalf("third project = %+v", projects[2])
 	}
 
-	ro, found, err := sb.OpenReadOnlyProject(t.Context(), "p-alpha")
+	ro, found, err := sb.OpenReadOnlyProject(t.Context(), "p-00000000000000aa")
 	if err != nil || !found || ro.Info().Name != "alpha" {
 		t.Fatalf("open by id = %v %v %v", ro, found, err)
 	}
@@ -172,7 +165,7 @@ func TestSessionBackendProjectsDiscoveryViaHostRecord(t *testing.T) {
 func TestReadOnlyProjectReadsAndNeverObservesLocalAgents(t *testing.T) {
 	now := time.Now().UTC()
 	ro := &fakeReadOnlyProject{
-		info: ProjectInfo{ID: "p-alpha", Name: "alpha", ServerURL: "http://127.0.0.1:7979"},
+		info: ProjectInfo{ID: "p-00000000000000aa", Name: "alpha", ServerURL: "http://127.0.0.1:7979"},
 		list: api.TaskList{
 			ObservedAt: now,
 			Cursor:     "ro-cur-1",
@@ -217,11 +210,11 @@ func TestReadOnlyProjectReadsAndNeverObservesLocalAgents(t *testing.T) {
 
 	var meta MetaResponse
 	getJSON(t, h, "/api/meta", &meta)
-	if len(meta.Projects) != 2 || !meta.Projects[0].IsLocalCWD || meta.Projects[1].ID != "p-alpha" || meta.Projects[1].IsLocalCWD {
+	if len(meta.Projects) != 2 || !meta.Projects[0].IsLocalCWD || meta.Projects[1].ID != "p-00000000000000aa" || meta.Projects[1].IsLocalCWD {
 		t.Fatalf("meta projects = %+v", meta.Projects)
 	}
 
-	for _, ref := range []string{"alpha", "p-alpha"} {
+	for _, ref := range []string{"alpha", "p-00000000000000aa"} {
 		var board BoardResponse
 		resp := getJSON(t, h, "/api/projects/"+ref+"/board", &board)
 		if resp.StatusCode != http.StatusOK || board.Project != "alpha" || len(board.Tasks) != 1 {
@@ -236,7 +229,7 @@ func TestReadOnlyProjectReadsAndNeverObservesLocalAgents(t *testing.T) {
 		t.Fatalf("ObserveAgents must never be called for read-only project: %+v", h.backend.observeSeen)
 	}
 
-	resp := h.do(http.MethodGet, "/api/projects/p-alpha/tasks/20261217-ro-task", "", nil)
+	resp := h.do(http.MethodGet, "/api/projects/p-00000000000000aa/tasks/20261217-ro-task", "", nil)
 	raw, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -254,7 +247,7 @@ func TestReadOnlyProjectReadsAndNeverObservesLocalAgents(t *testing.T) {
 	}
 
 	var doc DocumentResponse
-	if r := getJSON(t, h, "/api/projects/p-alpha/tasks/20261217-ro-task/documents/plan.md", &doc); r.StatusCode != http.StatusOK || doc.Text != "# RO Plan" {
+	if r := getJSON(t, h, "/api/projects/p-00000000000000aa/tasks/20261217-ro-task/documents/plan.md", &doc); r.StatusCode != http.StatusOK || doc.Text != "# RO Plan" {
 		t.Fatalf("ro doc = %d %+v", r.StatusCode, doc)
 	}
 
@@ -265,7 +258,7 @@ func TestReadOnlyProjectReadsAndNeverObservesLocalAgents(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, h.server.URL+"/api/projects/p-alpha/events", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, h.server.URL+"/api/projects/p-00000000000000aa/events", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -298,7 +291,7 @@ func TestReadOnlyProjectReadsAndNeverObservesLocalAgents(t *testing.T) {
 }
 
 func TestReadOnlyProjectRefusesAllLocalWriteRoutes(t *testing.T) {
-	ro := &fakeReadOnlyProject{info: ProjectInfo{ID: "p-alpha", Name: "alpha", ServerURL: "http://127.0.0.1:7979"}}
+	ro := &fakeReadOnlyProject{info: ProjectInfo{ID: "p-00000000000000aa", Name: "alpha", ServerURL: "http://127.0.0.1:7979"}}
 	h := newHarnessWrapped(t, func(fb *fakeBackend) Backend {
 		return &fakeMultiProjectBackend{
 			fakeBackend: fb,
@@ -346,7 +339,7 @@ func TestReadOnlyProjectRefusesAllLocalWriteRoutes(t *testing.T) {
 	}
 
 	for _, c := range cases {
-		for _, roRef := range []string{"alpha", "p-alpha"} {
+		for _, roRef := range []string{"alpha", "p-00000000000000aa"} {
 			body := strings.ReplaceAll(c.body, "PROJECT", roRef)
 			resp := send(c.method, c.path(roRef), body)
 			if resp.StatusCode != http.StatusForbidden || errorCode(t, resp) != "readonly_project" {
@@ -374,8 +367,8 @@ func TestSessionBackendListsAndOpensServerProjectsWithoutHostRecord(t *testing.T
 				Projects: []api.Project{
 					{ID: "p-zebra", Name: "zebra"},
 					{ID: "p-demo", Name: "demo"},
-					{ID: "p-alpha", Name: "alpha"},
-					{ID: "p-alpha", Name: "alpha"},
+					{ID: "p-00000000000000aa", Name: "alpha"},
+					{ID: "p-00000000000000aa", Name: "alpha"},
 					{ID: "", Name: "broken"},
 				},
 			})
@@ -384,19 +377,19 @@ func TestSessionBackendListsAndOpensServerProjectsWithoutHostRecord(t *testing.T
 			case "demo":
 				writeJSON(w, http.StatusOK, api.Project{ID: "p-demo", Name: "demo"})
 			case "alpha":
-				writeJSON(w, http.StatusOK, api.Project{ID: "p-alpha", Name: "alpha"})
+				writeJSON(w, http.StatusOK, api.Project{ID: "p-00000000000000aa", Name: "alpha"})
 			case "zebra":
 				writeJSON(w, http.StatusOK, api.Project{ID: "p-zebra", Name: "zebra"})
 			default:
 				writeJSON(w, http.StatusNotFound, api.Error{Code: api.CodeNotFound, Message: "missing"})
 			}
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/p-alpha/tasks":
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/p-00000000000000aa/tasks":
 			writeJSON(w, http.StatusOK, api.TaskList{
 				ObservedAt: now,
 				Cursor:     "1:1",
 				Tasks:      []api.TaskSummary{{TaskID: taskID, Title: "Remote card", State: "todo", Revision: 3}},
 			})
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/p-alpha/tasks/"+taskID:
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/p-00000000000000aa/tasks/"+taskID:
 			writeJSON(w, http.StatusOK, api.Task{
 				TaskID:     taskID,
 				State:      "todo",
@@ -404,13 +397,13 @@ func TestSessionBackendListsAndOpensServerProjectsWithoutHostRecord(t *testing.T
 				ObservedAt: now,
 				Text:       "# Remote card\n\n- TYPE: Feature\n- SIZE: small\n- DIFFICULTY: standard\n- RISK: low\n- SCALE: M\n\n## GOAL\n\nBrowse remote project.",
 			})
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/p-alpha/tasks/"+taskID+"/decisions":
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/p-00000000000000aa/tasks/"+taskID+"/decisions":
 			writeJSON(w, http.StatusOK, api.DecisionList{Decisions: []api.DecisionRecord{{ID: "d-1", Kind: api.DecisionLeader}}})
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/p-alpha/tasks/"+taskID+"/documents/plan.md":
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/p-00000000000000aa/tasks/"+taskID+"/documents/plan.md":
 			writeJSON(w, http.StatusOK, api.Document{Path: "plan.md", Text: "# Remote Plan", SHA256: "abc", ExpectedRevision: 3})
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/p-alpha/events/history":
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/p-00000000000000aa/events/history":
 			writeJSON(w, http.StatusOK, api.EventHistoryPage{HeadSeq: 5, Events: []api.Event{{Seq: 5, Type: "task.moved", TaskID: taskID}}})
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/p-alpha/events":
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/p-00000000000000aa/events":
 			if !eventSent {
 				eventSent = true
 				writeJSON(w, http.StatusOK, api.EventPage{Cursor: "1:6", Events: []api.Event{{Seq: 6, Type: "task.moved", TaskID: taskID}}})
@@ -446,7 +439,7 @@ func TestSessionBackendListsAndOpensServerProjectsWithoutHostRecord(t *testing.T
 	}
 	wantProjects := []ProjectOption{
 		{ID: "p-demo", Name: "demo", IsLocalCWD: true},
-		{ID: "p-alpha", Name: "alpha", IsLocalCWD: false},
+		{ID: "p-00000000000000aa", Name: "alpha", IsLocalCWD: false},
 		{ID: "p-zebra", Name: "zebra", IsLocalCWD: false},
 	}
 	if len(meta.Projects) != len(wantProjects) {
@@ -458,7 +451,7 @@ func TestSessionBackendListsAndOpensServerProjectsWithoutHostRecord(t *testing.T
 		}
 	}
 
-	for _, ref := range []string{"alpha", "p-alpha"} {
+	for _, ref := range []string{"alpha", "p-00000000000000aa"} {
 		var board BoardResponse
 		if resp := getJSON(t, h, "/api/projects/"+ref+"/board", &board); resp.StatusCode != http.StatusOK || board.Project != "alpha" || len(board.Tasks) != 1 || board.Tasks[0].TaskID != taskID {
 			t.Fatalf("board(%s) = %d %+v", ref, resp.StatusCode, board)
@@ -492,7 +485,7 @@ func TestSessionBackendListsAndOpensServerProjectsWithoutHostRecord(t *testing.T
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, h.server.URL+"/api/projects/p-alpha/events", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, h.server.URL+"/api/projects/p-00000000000000aa/events", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -550,9 +543,9 @@ func TestSessionBackendFallsBackToHostRecordWhenProjectListTimesOut(t *testing.T
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects" && !r.URL.Query().Has("name"):
 			<-r.Context().Done()
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects" && r.URL.Query().Get("name") == "alpha":
-			writeJSON(w, http.StatusOK, api.Project{ID: "p-alpha", Name: "alpha"})
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/p-alpha/tasks":
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/p-00000000000000aa":
+			writeJSON(w, http.StatusOK, api.Project{ID: "p-00000000000000aa", Name: "alpha"})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/p-00000000000000aa/tasks":
 			writeJSON(w, http.StatusOK, api.TaskList{Cursor: "1:1", Tasks: []api.TaskSummary{{TaskID: "20261218-alpha-task", Title: "Alpha card", State: "todo"}}})
 		default:
 			writeJSON(w, http.StatusNotFound, api.Error{Code: api.CodeNotFound, Message: "missing"})
@@ -562,7 +555,7 @@ func TestSessionBackendFallsBackToHostRecordWhenProjectListTimesOut(t *testing.T
 
 	home := t.TempDir()
 	now := time.Now().UTC()
-	if _, err := remote.RegisterProject(home, srv.URL, "alpha", "/repo/alpha", now); err != nil {
+	if _, err := remote.RegisterProject(home, srv.URL, "p-00000000000000aa", "alpha", "/repo/alpha", now); err != nil {
 		t.Fatal(err)
 	}
 
@@ -582,18 +575,46 @@ func TestSessionBackendFallsBackToHostRecordWhenProjectListTimesOut(t *testing.T
 	ctx, cancel := context.WithTimeout(t.Context(), 400*time.Millisecond)
 	defer cancel()
 	projects := sb.ListProjects(ctx)
-	if len(projects) != 2 || projects[0] != (ProjectOption{ID: "p-demo", Name: "demo", IsLocalCWD: true}) || projects[1] != (ProjectOption{ID: "p-alpha", Name: "alpha", IsLocalCWD: false}) {
+	if len(projects) != 2 || projects[0] != (ProjectOption{ID: "p-demo", Name: "demo", IsLocalCWD: true}) || projects[1] != (ProjectOption{ID: "p-00000000000000aa", Name: "alpha", IsLocalCWD: false}) {
 		t.Fatalf("projects after list timeout = %+v", projects)
 	}
 
 	openCtx, openCancel := context.WithTimeout(t.Context(), 400*time.Millisecond)
 	defer openCancel()
 	ro, found, err := sb.OpenReadOnlyProject(openCtx, "alpha")
-	if err != nil || !found || ro.Info().ID != "p-alpha" {
+	if err != nil || !found || ro.Info().ID != "p-00000000000000aa" {
 		t.Fatalf("OpenReadOnlyProject after list timeout = %v %v %v", ro, found, err)
 	}
 	list, err := ro.List(t.Context(), "")
 	if err != nil || len(list.Tasks) != 1 || list.Tasks[0].TaskID != "20261218-alpha-task" {
 		t.Fatalf("readonly list after fallback = %+v %v", list, err)
+	}
+}
+
+func TestHookTestEventUsesTheRealProjectID(t *testing.T) {
+	home := t.TempDir()
+	const url, active, other = "http://127.0.0.1:7979", "p-00000000000000aa", "p-00000000000000bb"
+	if _, err := remote.RegisterProject(home, url, other, "chess", "/repo/chess", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	m := newHookManager(ProjectInfo{ID: active, Name: "golf", ServerURL: url})
+	m.clientHome = func() (string, error) { return home, nil }
+	for project, want := range map[string]string{"golf": active, "chess": other, other: other, "demo": api.ProjectID("demo")} {
+		if ev, err := m.buildTestEvent(hooks.Definition{}, &hookTestEvent{Project: project}); err != nil || ev.ProjectID != want {
+			t.Fatalf("%s: project ID %s, want %s: %v", project, ev.ProjectID, want, err)
+		}
+	}
+	if _, err := remote.RegisterProject(home, url, "p-00000000000000cc", "chess", "/repo/new-chess", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if ev, err := m.buildTestEvent(hooks.Definition{}, &hookTestEvent{Project: "chess"}); err == nil {
+		t.Fatalf("two registrations named chess resolved to %s", ev.ProjectID)
+	}
+	if ev, err := m.buildTestEvent(hooks.Definition{}, &hookTestEvent{Project: other}); err != nil || ev.ProjectID != other {
+		t.Fatalf("the project ID was not used: %s %v", ev.ProjectID, err)
+	}
+	m.project.Name = "p-00000000000000dd"
+	if ev, err := m.buildTestEvent(hooks.Definition{}, &hookTestEvent{Project: m.project.Name}); err != nil || ev.ProjectID != active {
+		t.Fatalf("the active project name was read as an ID: %s %v", ev.ProjectID, err)
 	}
 }

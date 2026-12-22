@@ -150,11 +150,16 @@ func validHeartbeat(hb *api.HostHeartbeat) error {
 		return apiError(api.CodeInvalidRequest, "too many projects in one heartbeat")
 	}
 	seen := map[string]bool{}
+	seenIDs := map[string]bool{}
 	for i, p := range hb.Projects {
 		if !api.ValidProjectName(p.Project) || seen[p.Project] {
 			return apiError(api.CodeInvalidRequest, "invalid or repeated project name")
 		}
 		seen[p.Project] = true
+		if !api.ValidProjectID(p.ProjectID) || seenIDs[p.ProjectID] {
+			return apiError(api.CodeInvalidRequest, "missing, invalid or repeated project_id")
+		}
+		seenIDs[p.ProjectID] = true
 		if len(p.Agents) > maxHostNames || len(p.Launchers) > maxHostNames {
 			return apiError(api.CodeInvalidRequest, "too many agents or launchers in one heartbeat")
 		}

@@ -22,6 +22,7 @@ const (
 type unopenedProject struct {
 	openMu     sync.Mutex
 	info       api.Project
+	dir        string
 	err        error
 	since      time.Time
 	attempts   int
@@ -131,8 +132,9 @@ func (s *Server) tryReopenProject(u *unopenedProject, delay *time.Duration) bool
 		return true
 	}
 	revision := s.bindingRevisions[u.info.ID]
+	renameRev := s.renameRevisions[u.info.ID]
 	s.mu.Unlock()
-	p, err := s.openProject(u.info, revision, true)
+	p, err := s.openProject(u.info, u.dir, revision, renameRev, true)
 	s.mu.Lock()
 	u.attempts++
 	if err == nil && !p.startupLeaseHealthy(s.now()) {
@@ -161,6 +163,7 @@ func (s *Server) tryReopenProject(u *unopenedProject, delay *time.Duration) bool
 	}
 	s.projects[u.info.ID], s.byName[u.info.Name] = p, u.info.ID
 	delete(s.unopened, u.info.ID)
+	delete(s.unopenedByName, u.info.Name)
 	s.mu.Unlock()
 	s.hosts.notify()
 	s.log.Info("project opened", "project", u.info.ID, "name", u.info.Name, "attempts", u.attempts, "failing_since", u.since)

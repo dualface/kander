@@ -270,7 +270,7 @@ func (g *clientGC) selectProjects(ctx context.Context, report *GCReport) {
 	planned := map[string]string{}
 	if plan := report.Server.Report; plan != nil {
 		for _, project := range plan.Projects {
-			planned[projectNamespace(bound.ServerURL, api.ProjectID(project.Name))] = project.Name
+			planned[projectNamespace(bound.ServerURL, project.ID)] = project.ID
 		}
 	}
 	for _, name := range names {
@@ -283,12 +283,7 @@ func (g *clientGC) selectProjects(ctx context.Context, report *GCReport) {
 			report.Unmatched = append(report.Unmatched, name)
 			continue
 		case len(ids) != 1 && planned[name] != "":
-			info, err := bound.Client.ProjectByName(ctx, planned[name])
-			if err != nil || projectNamespace(bound.ServerURL, info.ID) != name {
-				report.Unverified = append(report.Unverified, GCEntry{ID: name, Reason: errors.Join(err, errors.New(config.Text("gc.client_directory_unidentified"))).Error()})
-				continue
-			}
-			ids = []string{info.ID}
+			ids = []string{planned[name]}
 		case len(ids) != 1:
 			report.Unverified = append(report.Unverified, GCEntry{ID: name, Reason: config.Text("gc.client_directory_unidentified")})
 			continue
@@ -381,7 +376,7 @@ func registeredRoot(s *Session) string {
 	if err != nil {
 		return ""
 	}
-	registration, _ := record.Registration(s.ServerURL, s.Info.Name)
+	registration, _ := record.Registration(s.ServerURL, s.Info.ID)
 	return registration.Root
 }
 

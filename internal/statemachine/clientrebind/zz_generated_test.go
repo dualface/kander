@@ -8,22 +8,21 @@ import (
 	"github.com/dualface/kander/v2/internal/statemachine/vectortest"
 )
 
-var phaseNames = [PhaseCount]string{"empty", "inspected", "permitted", "writing", "bound", "registered", "identity"}
+var phaseNames = [PhaseCount]string{"empty", "inspected", "permitted", "writing", "bound", "identity"}
 
 var vectorParams = []Params{
 	{},
 }
 
 var vectorEvents = []Event{
-	Identity{}, Identity{ReadOnly: true}, Inspect{}, Inspect{Bound: true}, Inspect{Repository: true},
-	Inspect{Repository: true, Bound: true}, Inspect{Compatible: true}, Inspect{Compatible: true, Bound: true},
-	Inspect{Compatible: true, Repository: true}, Inspect{Compatible: true, Repository: true, Bound: true}, Unchanged{},
+	Identity{}, Identity{ReadOnly: true}, Inspect{}, Inspect{Bound: true}, Inspect{TargetReady: true},
+	Inspect{TargetReady: true, Bound: true}, Inspect{Compatible: true}, Inspect{Compatible: true, Bound: true},
+	Inspect{Compatible: true, TargetReady: true}, Inspect{Compatible: true, TargetReady: true, Bound: true}, Unchanged{},
 	Unchanged{SameTarget: true}, Prompt{}, Prompt{Interactive: true}, Prompt{Yes: true},
 	Prompt{Yes: true, Interactive: true}, CompareSwap{}, CompareSwap{NotCancelled: true}, CompareSwap{TargetValid: true},
 	CompareSwap{TargetValid: true, NotCancelled: true}, CompareSwap{Confirmed: true},
 	CompareSwap{Confirmed: true, NotCancelled: true}, CompareSwap{Confirmed: true, TargetValid: true},
 	CompareSwap{Confirmed: true, TargetValid: true, NotCancelled: true}, Committed{}, Committed{Accepted: true},
-	Register{}, Register{Requested: true},
 }
 
 func encodeParams(p Params) string {
@@ -41,7 +40,7 @@ func encodeEvent(e Event) string {
 	case Identity:
 		return vectortest.Event("identity", "readOnly", vectortest.Bool(ev.ReadOnly))
 	case Inspect:
-		return vectortest.Event("inspect", "compatible", vectortest.Bool(ev.Compatible), "repository", vectortest.Bool(ev.Repository), "bound", vectortest.Bool(ev.Bound))
+		return vectortest.Event("inspect", "compatible", vectortest.Bool(ev.Compatible), "targetReady", vectortest.Bool(ev.TargetReady), "bound", vectortest.Bool(ev.Bound))
 	case Unchanged:
 		return vectortest.Event("unchanged", "sameTarget", vectortest.Bool(ev.SameTarget))
 	case Prompt:
@@ -50,8 +49,6 @@ func encodeEvent(e Event) string {
 		return vectortest.Event("compareSwap", "confirmed", vectortest.Bool(ev.Confirmed), "targetValid", vectortest.Bool(ev.TargetValid), "notCancelled", vectortest.Bool(ev.NotCancelled))
 	case Committed:
 		return vectortest.Event("committed", "accepted", vectortest.Bool(ev.Accepted))
-	case Register:
-		return vectortest.Event("register", "requested", vectortest.Bool(ev.Requested))
 	}
 	return "null"
 }

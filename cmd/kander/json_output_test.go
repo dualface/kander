@@ -176,11 +176,11 @@ func TestJSONBoardCommands(t *testing.T) {
 	if bound["project_name"] != "command-fixture" {
 		t.Fatalf("init: %v", bound)
 	}
-	policy := requireResult(t, runKander(t, "policy", "init", "--yes", "--json"), "policy init", "epoch", "revision", "values")
+	policy := requireResult(t, runKander(t, "project", "policy", "init", "--yes", "--json"), "project policy init", "epoch", "revision", "values")
 	if policy["revision"] != float64(1) {
 		t.Fatalf("policy init: %v", policy)
 	}
-	shownPolicy := requireResult(t, runKander(t, "policy", "show", "--json"), "policy show", "epoch", "revision", "values", "updated_at")
+	shownPolicy := requireResult(t, runKander(t, "project", "policy", "show", "--json"), "project policy show", "epoch", "revision", "values", "updated_at")
 	if shownPolicy["epoch"] != policy["epoch"] {
 		t.Fatalf("policy show: %v", shownPolicy)
 	}
@@ -490,7 +490,7 @@ func TestJSONServerCommands(t *testing.T) {
 		t.Fatalf("second stop: %v", again)
 	}
 
-	listed := requireResult(t, runServerJSON(t, "projects", "--json", "--data", dir), "projects", "projects")
+	listed := requireResult(t, runKander(t, "project", "list", "--json", "--data", dir), "projects", "projects")
 	if projects, ok := listed["projects"].([]any); !ok || len(projects) != 0 {
 		t.Fatalf("projects: %v", listed)
 	}
@@ -512,7 +512,7 @@ func TestJSONServerCommands(t *testing.T) {
 	if _, ok := imported["files"].(float64); !ok {
 		t.Fatalf("import: files %v", imported["files"])
 	}
-	listed = requireResult(t, runServerJSON(t, "projects", "--json", "--data", dir), "projects after import", "projects")
+	listed = requireResult(t, runKander(t, "project", "list", "--json", "--data", dir), "projects after import", "projects")
 	if projects, _ := listed["projects"].([]any); len(projects) != 1 || projects[0].(map[string]any)["name"] != "json-demo" {
 		t.Fatalf("projects after import: %v", listed)
 	}

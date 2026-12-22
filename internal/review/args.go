@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/process"
@@ -21,7 +22,6 @@ func addReviewGitSafeDirectory(goos string, readGroups []string, worktree string
 	if goos != "windows" || len(readGroups) == 0 {
 		return
 	}
-	// Use Git's legacy single-quoted key=value format, also parsed by older Git.
 	entry := "'safe.directory=" + strings.ReplaceAll(worktree, "'", `'\''`) + "'"
 	if current := env[gitConfigParameters]; current != "" {
 		entry = current + " " + entry
@@ -99,8 +99,6 @@ func reviewerArguments(ctx reviewContext, runtime, outputFile, promptFile string
 	return inv, cwd, nil
 }
 
-// syncStream only syncs regular files. On Windows, FlushFileBuffers on the write end of a pipe blocks until the read
-// end has drained everything, and it is meaningless on a console handle; os.File writes are unbuffered anyway, so no extra flush is needed.
 func syncStream(writer io.Writer) {
 	stream, ok := writer.(*os.File)
 	if !ok {
@@ -136,6 +134,24 @@ func printErrorTail(runtime, path string) {
 		start = len(lines) - 10
 	}
 	fmt.Fprintln(remarkStream(), strings.Join(lines[start:], "\n"))
+}
+
+func reportReviewerRemarks(ctx reviewContext, runtime, path string) error {
+	data, err := fs.ReadRegularFile(runtime, path)
+	if err != nil || len(data) == 0 {
+		return err
+	}
+	if ctx.archive == nil {
+		lines := strings.Split(strings.TrimRight(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n"), "\n")
+		stream := remarkStream()
+		fmt.Fprintln(stream, strings.Join(lines[max(0, len(lines)-10):], "\n"))
+		syncStream(stream)
+		return nil
+	}
+	for _, execution := range ctx.archive.executions() {
+		command.Notify("review_error_log", config.Text("review.error_log", execution.run.RunID, execution.run.TaskIDs[0]))
+	}
+	return nil
 }
 
 func parseReviewOutput(ctx reviewContext, runtime, outputFile, stdoutFile string) error {

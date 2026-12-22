@@ -64,6 +64,15 @@ func New(serverURL, clientID string) (*Client, error) {
 
 func (c *Client) ClientID() string { return c.clientID }
 
+func (c *Client) WithIdentity(clientID string) (*Client, error) {
+	if !api.ValidIdentity(clientID) {
+		return nil, fmt.Errorf("client id %q is not a valid identity", clientID)
+	}
+	identified := *c
+	identified.clientID = clientID
+	return &identified, nil
+}
+
 func (c *Client) ServerURL() string { return c.base.String() }
 
 func (c *Client) ProxyConfigured() (bool, error) {

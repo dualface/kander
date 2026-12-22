@@ -12,19 +12,12 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 )
 
-// jsonRun holds what one review run reports with --json: the reviewer's report, the messages
-// userError collects, and the runs published to the archive. runReview resets it.
 var jsonRun struct {
-	report   bytes.Buffer
-	messages []string
-	// runs are the runs of the archive in the order they were first recorded: one, or the PMQA and
-	// Security runs of a combined review.
-	runs []board.ReviewRun
-	// published holds the IDs of the runs whose evidence reached every card. A run that was only
-	// prepared (recordRun) is a diagnostic of a failure, never a result.
+	report    bytes.Buffer
+	messages  []string
+	runs      []board.ReviewRun
 	published map[string]bool
-	// combined is set for a combined review, whose result lists its runs.
-	combined bool
+	combined  bool
 }
 
 func resetJSONRun() {
@@ -32,8 +25,6 @@ func resetJSONRun() {
 	jsonRun.messages, jsonRun.runs, jsonRun.published, jsonRun.combined = nil, nil, nil, false
 }
 
-// reportStream is where the report of a review goes: stdout, or with --json the report field
-// of the result object.
 func reportStream() io.Writer {
 	if command.JSON() {
 		return &jsonRun.report
@@ -41,7 +32,6 @@ func reportStream() io.Writer {
 	return os.Stdout
 }
 
-// remarkStream is where the remarks of a review run go: stderr, or with --json notices.
 func remarkStream() io.Writer {
 	if command.JSON() {
 		return command.NoticeWriter("review_output")
@@ -49,8 +39,6 @@ func remarkStream() io.Writer {
 	return os.Stderr
 }
 
-// recordRun keeps a run of the archive for the result object, or for the diagnostic of a
-// failure before the evidence was published. A later record of the same run replaces it.
 func recordRun(run board.ReviewRun) {
 	for i := range jsonRun.runs {
 		if jsonRun.runs[i].RunID == run.RunID {
@@ -61,7 +49,6 @@ func recordRun(run board.ReviewRun) {
 	jsonRun.runs = append(jsonRun.runs, run)
 }
 
-// markPublished records that the evidence of run reached every card.
 func markPublished(runID string) {
 	if jsonRun.published == nil {
 		jsonRun.published = map[string]bool{}
@@ -69,7 +56,6 @@ func markPublished(runID string) {
 	jsonRun.published[runID] = true
 }
 
-// allPublished reports whether the review recorded runs and published each of them.
 func allPublished() bool {
 	for _, run := range jsonRun.runs {
 		if !jsonRun.published[run.RunID] {
@@ -79,8 +65,6 @@ func allPublished() bool {
 	return len(jsonRun.runs) > 0
 }
 
-// reviewResult is the result object of kander review. The run fields appear when the review
-// was bound to cards with --task: the fields of the single run, or Runs for a combined review.
 type reviewResult struct {
 	ExitCode        int              `json:"exit_code"`
 	RunID           string           `json:"run_id,omitempty"`
@@ -92,7 +76,6 @@ type reviewResult struct {
 	Report          string           `json:"report"`
 }
 
-// reviewRunState is one run of a combined review in the result object.
 type reviewRunState struct {
 	Role            string `json:"role"`
 	RunID           string `json:"run_id"`
@@ -100,9 +83,6 @@ type reviewRunState struct {
 	FailureReason   string `json:"failure_reason"`
 }
 
-// reviewExit ends a review with its exit status. With --json a review that published a run, or
-// that succeeded, is the result object with that status; any other failure is the error object
-// with the messages the run reported.
 func reviewExit(code int) int {
 	if !command.JSON() {
 		return code

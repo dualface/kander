@@ -292,7 +292,7 @@ func OpenReadOnly(ctx context.Context, cfg *config.Config, dir string) (*Session
 	if _, err := c.CheckCompatible(ctx); err != nil {
 		return nil, unreachableWithSources(err, cfg, dir)
 	}
-	info, err := c.ProjectByName(ctx, cfg.Project.Name)
+	info, err := configuredProject(ctx, c, cfg)
 	if err != nil {
 		return nil, unreachableWithSources(err, cfg, dir)
 	}

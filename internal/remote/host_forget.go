@@ -169,7 +169,7 @@ func printForget(w io.Writer, p *ServerForgetPlan, plan bool) {
 	for _, c := range []struct {
 		key   string
 		value ForgetCategory
-	}{{"credentials", p.Credentials}, {"host_scans", p.HostScans}, {"sessions", p.Sessions}, {"policy_cache", p.PolicyCache}, {"view_cache", p.ViewCache}} {
+	}{{"credentials", p.Credentials}, {"host_scans", p.HostScans}, {"host_renames", p.HostRenames}, {"sessions", p.Sessions}, {"policy_cache", p.PolicyCache}, {"view_cache", p.ViewCache}} {
 		fmt.Fprintln(w, config.Text("host.forget_category", config.Text("host.forget_"+c.key), c.value.Count, c.value.Removed))
 		for _, e := range c.value.Entries {
 			printForgetEntry(w, e)
@@ -268,6 +268,7 @@ type ServerForgetPlan struct {
 		Removed int                  `json:"removed"`
 	} `json:"host_registrations"`
 	HostScans          ForgetCategory    `json:"host_scans"`
+	HostRenames        ForgetCategory    `json:"host_renames"`
 	Sessions           ForgetCategory    `json:"sessions"`
 	PolicyCache        ForgetCategory    `json:"policy_cache"`
 	ViewCache          ForgetCategory    `json:"view_cache"`
@@ -280,7 +281,7 @@ type ServerForgetPlan struct {
 }
 
 func (p *ServerForgetPlan) categories() []*ForgetCategory {
-	return []*ForgetCategory{&p.Credentials, &p.HostScans, &p.Sessions, &p.PolicyCache, &p.ViewCache}
+	return []*ForgetCategory{&p.Credentials, &p.HostScans, &p.HostRenames, &p.Sessions, &p.PolicyCache, &p.ViewCache}
 }
 
 func (p *ServerForgetPlan) empty() bool {
@@ -331,7 +332,7 @@ func PlanServerForget(home, serverURL string) (*ServerForgetPlan, error) {
 		if !p.owns(r.ServerURL) {
 			continue
 		}
-		p.identify(r.ServerURL, api.ProjectID(r.Project))
+		p.identify(r.ServerURL, r.EffectiveProjectID())
 		entry := ForgetRegistration{Project: r.Project, Root: r.Root}
 		exists, readErr := fs.DirectoryExists(filepath.VolumeName(r.Root)+string(filepath.Separator), r.Root)
 		if readErr == nil && exists {
@@ -352,9 +353,15 @@ func PlanServerForget(home, serverURL string) (*ServerForgetPlan, error) {
 	if host.Scan != nil {
 		for _, s := range host.Scan.Projects {
 			if p.owns(s.ServerURL) {
-				p.identify(s.ServerURL, api.ProjectID(s.Project))
+				p.identify(s.ServerURL, s.EffectiveProjectID())
 				p.HostScans.add(ForgetEntry{Path: filepath.Join(home, HostRecordName), TaskID: s.Project})
 			}
+		}
+	}
+	for _, r := range host.Renames {
+		if p.owns(r.ServerURL) {
+			p.identify(r.ServerURL, r.ProjectID)
+			p.HostRenames.add(ForgetEntry{Path: filepath.Join(home, HostRecordName), TaskID: r.NewName})
 		}
 	}
 	var files []forgetFile
@@ -387,7 +394,7 @@ func PlanServerForget(home, serverURL string) (*ServerForgetPlan, error) {
 				}
 			}
 			for _, reg := range host.Projects {
-				if p.owns(reg.ServerURL) && config.PolicyCachePath(home, reg.ServerURL, api.ProjectID(reg.Project)) == f.Path {
+				if p.owns(reg.ServerURL) && config.PolicyCachePath(home, reg.ServerURL, reg.EffectiveProjectID()) == f.Path {
 					known = true
 				}
 			}
@@ -635,13 +642,14 @@ func (p *ServerForgetPlan) Execute(ctx context.Context) {
 			}
 		}
 	}
-	if p.HostRegistrations.Count+p.HostScans.Count > 0 {
+	if p.HostRegistrations.Count+p.HostScans.Count+p.HostRenames.Count > 0 {
 		if err := ForgetHostServer(p.home, p.ServerURL); err != nil {
 			p.Kept = append(p.Kept, ForgetEntry{Path: filepath.Join(p.home, HostRecordName), Reason: err.Error(), NextStep: config.Text("host.forget_inspect")})
 			p.Errors = append(p.Errors, err.Error())
 		} else {
 			p.HostRegistrations.Removed = p.HostRegistrations.Count
 			p.HostScans.Removed = p.HostScans.Count
+			p.HostRenames.Removed = p.HostRenames.Count
 		}
 	}
 	p.RetainedExecutions = 0

@@ -156,8 +156,8 @@ func TestLocalBindingPersistenceAndListing(t *testing.T) {
 	if got := s.projects[api.ProjectID("golf")].info.Remote; got != local {
 		t.Fatalf("reopened: %s", got)
 	}
-	code, out, errOut := runProjectsCommand(t, "--data", dir)
-	testassert.False(t, code != 0 || !strings.Contains(out, "local (client client, repository bbbbbbbbbbbb)"), "listing: %d %s %s", code, out, errOut)
+	list, err := ListProjectsOffline(dir)
+	testassert.False(t, err != nil || len(list) != 1 || list[0].Remote != local, "listing: %+v %v", list, err)
 }
 
 func TestLocalBindingValidationAndRegistryFailure(t *testing.T) {

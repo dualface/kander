@@ -74,6 +74,7 @@ func TestHostForgetStoresDryRunRetentionAndIdempotency(t *testing.T) {
 	if err := UpdateHostRecord(home, func(r *HostRecord) error {
 		r.Projects = []ProjectRegistration{{ServerURL: target, Project: "golf", Root: root}, {ServerURL: other, Project: "other", Root: root}}
 		r.Scan = &scan
+		r.Renames = []ProjectRename{{ServerURL: target, ProjectID: "p-forget", OldName: "a", NewName: "b"}, {ServerURL: other, ProjectID: "p-other", OldName: "a", NewName: "b"}}
 		r.extra = map[string]json.RawMessage{"future": json.RawMessage(`{"keep":true}`)}
 		return nil
 	}); err != nil {
@@ -123,6 +124,10 @@ func TestHostForgetStoresDryRunRetentionAndIdempotency(t *testing.T) {
 				t.Fatal("missing recovery facts")
 			}
 		}
+	}
+	forgotten, err := ReadHostRecord(home)
+	if err != nil || len(forgotten.Renames) != 1 || forgotten.Renames[0].ServerURL != other {
+		t.Fatalf("renames %+v %v", forgotten.Renames, err)
 	}
 	credentials, err := Credentials(home)
 	if err != nil || len(credentials) != 1 || credentials[0].ExecutionID != foreign.ExecutionID {
@@ -325,5 +330,22 @@ func TestHostForgetDeletionFailureKeepsItemAndContinues(t *testing.T) {
 	plan.Execute(t.Context())
 	if plan.Credentials.Removed != 1 || plan.Sessions.Removed != 0 || plan.status() != 1 || len(plan.Kept) != 1 || plan.Kept[0].Path != path || plan.Kept[0].NextStep == "" {
 		t.Fatalf("unexpected failure result %+v", plan)
+	}
+}
+
+func TestForgetServerWithOnlyARenameRecord(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "client")
+	target := "http://retired.example:1"
+	if err := recordRename(home, ProjectRename{ServerURL: target, ProjectID: "p-forget", OldName: "a", NewName: "b"}); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := PlanServerForget(home, target)
+	if err != nil || plan.empty() || plan.HostRenames.Count != 1 {
+		t.Fatalf("%+v %v", plan, err)
+	}
+	plan.Execute(t.Context())
+	record, err := ReadHostRecord(home)
+	if err != nil || len(record.Renames) != 0 || plan.HostRenames.Removed != 1 {
+		t.Fatalf("%+v %+v %v", record.Renames, plan, err)
 	}
 }

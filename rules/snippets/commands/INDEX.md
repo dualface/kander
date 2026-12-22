@@ -17,9 +17,9 @@ Help: `kander help --json [<command>]`; flags: `--lang`, `--json`.
 | `terminal` | Launchers | user | `snippets/commands/terminal.md` |
 | `agent` | Agents | user | `snippets/commands/agent.md` |
 | `hook` | Hooks | user | `snippets/commands/hook.md` |
-| `events` | Events | user/scripts | `snippets/commands/events.md` |
+| `event` | Events | user/scripts | `snippets/commands/event.md` |
 | `init` | Initialize | user | `snippets/commands/init.md` |
-| `policy` | Policy | user | `snippets/commands/policy.md` |
+| `project` | Projects | user | `snippets/commands/project.md` |
 | `host` | Hosts | user | `snippets/commands/host.md` |
 | `order` | Orders | user | `snippets/commands/order.md` |
 | `list` | Cards | creator/user | `snippets/commands/list.md` |
@@ -49,7 +49,7 @@ Help: `kander help --json [<command>]`; flags: `--lang`, `--json`.
 Omits "Additional Syntax".
 
 ```text
-kander config
+kander config [--brief]
 kander server start [--data DIR] [--listen ADDR] [--ttl D] [--renew D] [--foreground]
 kander server stop
 kander server restart
@@ -58,7 +58,6 @@ kander server import [--data DIR] --project NAME [--git-remote GIT-URL] [--from 
 kander server export [--data DIR] --project NAME --out DIR [--state STATE]... [--include-meta] [--overwrite]
 kander server maintain [--data DIR] --project NAME [--maintenance]
 kander server maintain [--data DIR] --reset-events --maintenance
-kander server projects [--data DIR]
 kander server gc [--data DIR] [--project NAME] [--dry-run] [--yes] [--older-than D] [--log-keep SIZE]
 kander service install server [--listen ADDR] [--data DIR] [--ttl D] [--renew D]
 kander service install worker
@@ -84,18 +83,22 @@ kander hook deliveries [<name>] [--scope worker|server|all] [--data DIR] [--stat
 kander hook retry (<delivery-id> | --hook <name> --dead) [--scope worker|server] [--data DIR]
 kander hook replay <name> (--event-id ID | --since TIME [--until TIME]) [--limit N] [--scope worker|server] [--server URL] [--data DIR]
 kander hook reload [--scope worker|server|all] [--data DIR]
-kander events list [--server <URL>] [--project <name-or-id>]... [--all-projects] [--type <pattern>]... [--task <task-id>] [--since <RFC3339>] [--until <RFC3339>] [--after-seq <N>] [--before-seq <N>] [--order <asc|desc>] [--limit <N>]
-kander events tail [--server <URL>] [--project <name-or-id>]... [--all-projects] [--type <pattern>]... [--task <task-id>] [--cursor <epoch:seq>] [--since <RFC3339>] [--limit <N>] [--timeout <SECONDS>]
-kander init [--server <URL>] [--project <name>] [--local] [--rebind [--yes]] [project-path]
-kander policy show
-kander policy init [--yes]
-kander policy set <key> <value>
+kander event list [--server <URL>] [--project <name-or-id>]... [--all-projects] [--type <pattern>]... [--task <task-id>] [--since <RFC3339>] [--until <RFC3339>] [--after-seq <N>] [--before-seq <N>] [--order <asc|desc>] [--limit <N>]
+kander event tail [--server <URL>] [--project <name-or-id>]... [--all-projects] [--type <pattern>]... [--task <task-id>] [--cursor <epoch:seq>] [--since <RFC3339>] [--limit <N>] [--timeout <SECONDS>]
+kander init [--server <URL>] [--project <name>] [--local] [project-path]
+kander project list [--server <URL> | --data <DIR>]
+kander project show [<name>] [--server <URL>]
+kander project rename <new-name> [--server <URL>] [--project <old-name>] [--yes]
+kander project rebind [--server <URL>] [--project <name>] [--remote <URL> | --local] [--yes] [project-path]
+kander project policy show
+kander project policy init [--yes]
+kander project policy set <key> <value>
 kander host list
 kander host forget <server-url> [--dry-run] [--yes]
 kander order show <order-id>
 kander order cancel <order-id>
 kander list [--agent-status] [backlog|todo|working|handed_off|review|done|archived|trash]
-kander show [--document <relative-path>] <task-id>
+kander show [--brief | --section <NAME>... | --document <relative-path>] <task-id>
 kander next [--read] <task-id>
 kander new [--large] [--difficulty <routine|standard|hard|frontier>] [--risk <low|medium|high|critical>] [--scale <S|M|L>] [--language <agent language>] <feature|bug|chore|research> <slug> <title...>
 kander assign <task-id> [<assignee>] [--expect-revision <revision>]
@@ -130,11 +133,14 @@ kander check delivery --base <ref> [--commit <ref>]
 kander check overlap --source <ref> [--head <ref>]
 kander guard-write <path>
 kander subscribe [--follow] [--refresh SECONDS] [--heartbeat SECONDS] --watch <task-id> [--watch <task-id>]...
-kander review [agent] [--task <id>] [--run-id <id>] [--batch-id <id>] [--previous-run-id <id>] [--requirements-file <JSON>] [--requirement-decision <ROLE>=<decision-id>]... [--advance-file <JSON>] <CWD> <base-commit> <commit> <role> <task-goal|absolute-spec-path> [review-context] [reviewed-commit]
+kander review [agent] [--task <id>] [--run-id <id>] [--batch-id <id>] [--previous-run-id <id>] [--requirements-file <JSON>] [--requirement-decision <ROLE>=<decision-id>]... [--advance-file <JSON> | --advance-reason <text>] [--card-context] <CWD> <base-commit> <commit> <role> <task-goal|absolute-spec-path> [review-context] [reviewed-commit]
+kander review open <absolute-CWD> <task-id> --role <ROLE>=<requirement>... [--base <full-SHA>] [--requirement-decision <ROLE>=<decision-id>]...
 kander review plan <absolute-CWD> <absolute-plan.json>
 kander review extend-plan <absolute-CWD> <absolute-extension.json>
+kander review extend-plan --seal <absolute-CWD> <plan-id>
 kander review assign <absolute-CWD> <absolute-assignment.json>
 kander review disposition <absolute-CWD> <absolute-author-record.json> <expected-card-revision>
+kander review dispose <absolute-CWD> <run-id> [--file <JSON>]
 kander review interpret <absolute-CWD> <absolute-interpretation.json>
 kander review map-legacy <absolute-CWD> <absolute-map.json>
 kander review abandon <absolute-CWD> <absolute-abandon.json>
@@ -146,8 +152,8 @@ kander review publication <absolute-CWD> <publication-id>
 kander review finish <absolute-CWD> <batch-id> [--basis <ROLE>=<text>]...
 kander review skip <absolute-CWD> <task-id> --reason <text> [--base <full-SHA>] [--requirement-decision <ROLE>=<decision-id>]...
 kander review --schema
-kander review <plan|extend-plan|assign|disposition|interpret|map-legacy|advance|close|abandon> --schema
-kander deliver <task-id> --decision <reference>
+kander review <plan|extend-plan|assign|disposition|dispose|interpret|map-legacy|advance|close|abandon> --schema
+kander deliver <task-id> --decision <reference> [--via-commit <commit>]
 kander issue repo [--repo HOST/OWNER/REPO]
 kander issue list [--repo HOST/OWNER/REPO] [--state open|closed|all] [--label NAME] [--search TEXT] [--limit N]
 kander issue show NUMBER [--repo HOST/OWNER/REPO] [--comments]

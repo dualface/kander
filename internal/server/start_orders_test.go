@@ -24,7 +24,7 @@ func (f *fixture) host(clientID, name string, projects ...api.HostProject) *orde
 	}
 	c.Backoff = time.Millisecond
 	if projects == nil {
-		projects = []api.HostProject{{Project: "demo", Agents: []string{"claude", "codex"}, Launchers: []string{"tmux-session"}}}
+		projects = []api.HostProject{{Project: "demo", ProjectID: api.ProjectID("demo"), Agents: []string{"claude", "codex"}, Launchers: []string{"tmux-session"}}}
 	}
 	return &orderHost{t: f.t, c: c, hb: api.HostHeartbeat{ClientID: clientID, Name: name, WorkerID: "w-" + clientID, Version: "test", Accepting: true, OrderProtocol: api.StartOrderProtocol, Projects: projects}}
 }
@@ -114,11 +114,11 @@ func TestStartOrderCreationRefusals(t *testing.T) {
 	refuse(api.NewStartOrder{TaskID: task.TaskID, Host: "hostb", Agent: "grok"}, api.CodeHostAgentUnavailable)
 	refuse(api.NewStartOrder{TaskID: task.TaskID, Host: "hostb", Launcher: "herdr"}, api.CodeHostLauncherUnavailable)
 
-	emptyLaunchers := f.host("c-00000000000f-hostf", "hostf", api.HostProject{Project: "demo", Agents: []string{"codex"}, Launchers: []string{}})
+	emptyLaunchers := f.host("c-00000000000f-hostf", "hostf", api.HostProject{Project: "demo", ProjectID: api.ProjectID("demo"), Agents: []string{"codex"}, Launchers: []string{}})
 	emptyLaunchers.beat()
 	refuse(api.NewStartOrder{TaskID: task.TaskID, Host: "hostf", Launcher: "auto"}, api.CodeHostLauncherUnavailable)
 
-	hcHost := f.host("c-000000000010-hostg", "hostg", api.HostProject{Project: "demo", Agents: []string{"codex"}, Launchers: []string{"herdr-core"}})
+	hcHost := f.host("c-000000000010-hostg", "hostg", api.HostProject{Project: "demo", ProjectID: api.ProjectID("demo"), Agents: []string{"codex"}, Launchers: []string{"herdr-core"}})
 	hcHost.beat()
 	autoTask := todoTask(t, a, "auto-hc")
 	autoOrder, err := a.CreateStartOrder(t.Context(), "", api.NewStartOrder{TaskID: autoTask.TaskID, Host: "hostg", Launcher: "auto"})
@@ -146,7 +146,7 @@ func TestStartOrderCreationRefusals(t *testing.T) {
 	testassert.Eq(t, authWait.Schedule[schedWait.TaskID].State, "waiting")
 	testassert.Eq(t, authWait.Schedule[schedWait.TaskID].Reason, api.CodeHostLauncherUnavailable)
 
-	missing := f.host("c-00000000000c-hostc", "hostc", api.HostProject{Project: "other", Agents: []string{}, Launchers: []string{}})
+	missing := f.host("c-00000000000c-hostc", "hostc", api.HostProject{Project: "other", ProjectID: api.ProjectID("other"), Agents: []string{}, Launchers: []string{}})
 	missing.beat()
 	refuse(api.NewStartOrder{TaskID: task.TaskID, Host: "hostc"}, api.CodeHostProjectMissing)
 
@@ -180,7 +180,7 @@ func TestStartOrderCreationRefusals(t *testing.T) {
 	info, err := c.Register(t.Context(), "noremote", "")
 	testassert.NoErr(t, err)
 
-	b.hb.Projects = append(b.hb.Projects, api.HostProject{Project: "noremote", Agents: []string{"claude"}, Launchers: []string{}})
+	b.hb.Projects = append(b.hb.Projects, api.HostProject{Project: "noremote", ProjectID: api.ProjectID("noremote"), Agents: []string{"claude"}, Launchers: []string{}})
 	b.beat()
 	noRemote := c.Project(info.ID)
 	local := todoTask(t, noRemote, "local")

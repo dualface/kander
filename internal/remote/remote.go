@@ -1,6 +1,7 @@
 package remote
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -177,6 +178,8 @@ type OpenOptions struct {
 
 	LocalBinding bool
 
+	ReplaceMissingProject bool
+
 	SkipWorkerStart bool
 
 	StopAfterStartDeadline bool
@@ -208,16 +211,23 @@ func openWith(ctx context.Context, cfg *config.Config, dir string, options OpenO
 	if err != nil {
 		return nil, err
 	}
-	id, err := ClientID(home)
+	known, err := existingClientID(home)
 	if err != nil {
 		return nil, err
 	}
-	c, err := client.New(config.ServerURL(cfg), id)
+	c, err := client.New(config.ServerURL(cfg), cmp.Or(known, client.NewKey()))
 	if err != nil {
 		return nil, err
 	}
 	prompted, err := prepareServerWith(ctx, c, cfg, options)
 	if err != nil {
+		return nil, err
+	}
+	id, err := ClientID(home)
+	if err != nil {
+		return nil, err
+	}
+	if c, err = c.WithIdentity(id); err != nil {
 		return nil, err
 	}
 
@@ -243,23 +253,23 @@ func openWith(ctx context.Context, cfg *config.Config, dir string, options OpenO
 	if err != nil && !unsafeOrigin {
 		return nil, err
 	}
-	if unsafeOrigin && !options.LocalBinding {
-		current, lookupErr := c.ProjectByName(ctx, cfg.Project.Name)
-		switch {
-		case lookupErr == nil && api.IsLocalRemote(current.Remote):
-
-		case lookupErr == nil && current.Remote != "":
-			return nil, ErrUnsafeOrigin
-		case lookupErr == nil || api.IsCode(lookupErr, api.CodeNotFound):
-			return nil, unsafeUnboundOriginError{}
-		default:
-			return nil, lookupErr
-		}
-	}
 	if options.LocalBinding && repository.Local == "" {
 		return nil, errors.New(config.Text("remote.local_requires_checkout"))
 	}
-	request := api.RegisterProject{Name: cfg.Project.Name, Remote: repository.Origin, Local: repository.Local}
+	current, lookupErr := configuredProject(ctx, c, cfg)
+	if api.IsCode(lookupErr, api.CodeForbidden) && (!unsafeOrigin || options.LocalBinding) {
+		current, lookupErr = api.Project{ID: cfg.Project.ID}, nil
+	}
+	if lookupErr != nil && (!api.IsCode(lookupErr, api.CodeNotFound) || cfg.Project.ID != "" && !options.ReplaceMissingProject) {
+		return nil, lookupErr
+	}
+	if unsafeOrigin && !options.LocalBinding && !api.IsLocalRemote(current.Remote) {
+		if current.Remote != "" {
+			return nil, ErrUnsafeOrigin
+		}
+		return nil, unsafeUnboundOriginError{}
+	}
+	request := api.RegisterProject{Name: cfg.Project.Name, ProjectID: current.ID, Remote: repository.Origin, Local: repository.Local}
 	if options.LocalBinding {
 		request.Mode = "local"
 	}
@@ -268,17 +278,12 @@ func openWith(ctx context.Context, cfg *config.Config, dir string, options OpenO
 		return nil, ctx.Err()
 	}
 
-	var info api.Project
-	cacheErr, err := RefreshPolicy(ctx, home, config.ServerURL(cfg), config.ProjectIDForName(cfg.Project.Name), func() (*api.ProjectPolicy, error) {
-		var err error
-		info, err = c.RegisterBinding(ctx, request)
-		return info.Policy, err
-	})
+	info, cacheErr, err := registerProject(ctx, c, home, config.ServerURL(cfg), request)
 	if err != nil {
 		if options.LocalBinding && api.IsCode(err, api.CodeProtocolIncompatible) {
 			return nil, errors.New(config.Text("remote.local_server_old"))
 		}
-		return nil, localizedBindingMismatch(ctx, c, cfg.Project.Name, err)
+		return nil, localizedBindingMismatch(ctx, c, cfg, err)
 	}
 
 	if unsafeOrigin && !api.IsLocalRemote(info.Remote) {
@@ -289,6 +294,50 @@ func openWith(ctx context.Context, cfg *config.Config, dir string, options OpenO
 	}
 	applySessionPolicyWith(cfg, info, cacheErr, options.QuietPolicy, options.OnRemark)
 	return &Session{afterQuestion: prompted, operationBudget: operationBudget, ServerURL: config.ServerURL(cfg), Client: c, Project: c.Project(info.ID), Info: info, Home: home, config: cfg, localBindingDeferred: c.Protocol() >= 6 && repository.Local != "" && info.Remote == ""}, nil
+}
+
+func registerProject(ctx context.Context, c *client.Client, home, serverURL string, request api.RegisterProject) (info api.Project, cacheErr, err error) {
+	if request.ProjectID == "" {
+		if info, err = c.RegisterBinding(ctx, request); err != nil {
+			return api.Project{}, nil, err
+		}
+		cacheErr, err = RefreshPolicy(ctx, home, serverURL, info.ID, func() (*api.ProjectPolicy, error) { return info.Policy, nil })
+		return info, cacheErr, err
+	}
+	cacheErr, err = RefreshPolicy(ctx, home, serverURL, request.ProjectID, func() (*api.ProjectPolicy, error) {
+		var err error
+		info, err = c.RegisterBinding(ctx, request)
+		return info.Policy, err
+	})
+	return info, cacheErr, err
+}
+
+func configuredProject(ctx context.Context, c *client.Client, cfg *config.Config) (api.Project, error) {
+	if cfg.Project.ID == "" {
+		return c.ProjectByName(ctx, cfg.Project.Name)
+	}
+	info, err := c.Project(cfg.Project.ID).Info(ctx)
+	switch {
+	case api.IsCode(err, api.CodeNotFound):
+		return api.Project{}, projectIDMissingError(cfg, err)
+	case err != nil:
+		return api.Project{}, err
+	case info.Name != cfg.Project.Name:
+		return api.Project{}, projectRenamedError(cfg.Project.Name, info)
+	}
+	return info, nil
+}
+
+func projectIDMissingError(cfg *config.Config, err error) error {
+	missing := &api.Error{Code: api.CodeNotFound, Message: config.Text("remote.project_id_missing", cfg.Project.Name, cfg.Project.ID)}
+	if refused := (*api.Error)(nil); errors.As(err, &refused) {
+		missing.Status = refused.Status
+	}
+	return missing
+}
+
+func projectRenamedError(oldName string, info api.Project) error {
+	return &api.Error{Code: api.CodeProjectMismatch, Message: config.Text("remote.project_renamed", oldName, info.ID, info.Name)}
 }
 
 type Credential struct {

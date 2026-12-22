@@ -1,6 +1,7 @@
 package board
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -124,14 +125,19 @@ func resolveMemberTarget(text, defaultTarget string) (string, error) {
 }
 
 func InspectHandoffChain(r *ReadTx, taskID string, binding HandoffBindingFact, defaultTarget string) (HandoffChainView, error) {
+	return r.NewScheduleGraph().InspectHandoffChain(taskID, binding, defaultTarget)
+}
+
+func (g *ScheduleGraph) InspectHandoffChain(taskID string, binding HandoffBindingFact, defaultTarget string) (HandoffChainView, error) {
 	id, err := NormalizeTaskID(taskID)
 	if err != nil {
 		return HandoffChainView{}, err
 	}
-	view, err := r.BoardView()
-	if err != nil {
+	if err := g.ensureLoaded(); err != nil {
 		return HandoffChainView{}, err
 	}
+	r := g.r
+	view := g.view
 	entry, ok := view.Entries[id]
 	if !ok {
 		return HandoffChainView{}, kanbanError("board.task_does_not_exist", id)
@@ -144,16 +150,19 @@ func InspectHandoffChain(r *ReadTx, taskID string, binding HandoffBindingFact, d
 	if err != nil {
 		return HandoffChainView{}, err
 	}
-	outgoing, incoming, err := r.AllHandoffEdges()
-	if err != nil {
-		return HandoffChainView{}, err
-	}
+	outgoing, incoming, waitEdges := g.outgoing, g.incoming, g.waitEdges
 	if rootOut != "" && outgoing[id] != rootOut {
+		outgoing = maps.Clone(g.outgoing)
+		incoming = make(map[string][]string, len(g.incoming)+1)
+		for k, v := range g.incoming {
+			incoming[k] = slices.Clone(v)
+		}
 		outgoing[id] = rootOut
 		if !slices.Contains(incoming[rootOut], id) {
 			incoming[rootOut] = append(incoming[rootOut], id)
 			slices.Sort(incoming[rootOut])
 		}
+		waitEdges = buildCombinedWaitEdges(view, outgoing, incoming, g.resolveWait)
 	}
 	freeze, frozen, err := r.GetHandoffFreeze(id)
 	if err != nil {
@@ -283,7 +292,7 @@ func InspectHandoffChain(r *ReadTx, taskID string, binding HandoffBindingFact, d
 		} else if t != chainTarget {
 			return HandoffChainView{}, kanbanError("board.handoff_target_mismatch", m, t, chainTarget)
 		}
-		deps, err := TaskDependenciesOf(view.Entries[m], view, view.documents)
+		deps, err := g.resolveRaw(m)
 		if err != nil {
 			return HandoffChainView{}, err
 		}
@@ -301,7 +310,7 @@ func InspectHandoffChain(r *ReadTx, taskID string, binding HandoffBindingFact, d
 		}
 	}
 
-	if err := checkCombinedWaitCycles(view, outgoing, incoming, members); err != nil {
+	if err := checkCombinedWaitCyclesWithEdges(waitEdges, members); err != nil {
 		return HandoffChainView{}, err
 	}
 
@@ -430,6 +439,10 @@ func (tx *Tx) UpdateChainFreezeWorktree(members []string, headBaseCommit, worktr
 
 func checkCombinedWaitCycles(view Board, outgoing map[string]string, incoming map[string][]string, roots []string) error {
 	waitEdges := buildCombinedWaitEdges(view, outgoing, incoming, boardDependencies(view))
+	return checkCombinedWaitCyclesWithEdges(waitEdges, roots)
+}
+
+func checkCombinedWaitCyclesWithEdges(waitEdges map[string][]string, roots []string) error {
 	var visiting []string
 	visited := map[string]bool{}
 	var visit func(string) error

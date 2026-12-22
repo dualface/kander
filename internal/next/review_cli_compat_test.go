@@ -3,6 +3,7 @@ package next_test
 import (
 	"encoding/json"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -49,6 +50,9 @@ func TestEmittedReviewCommandsPassReviewCLIArgumentParsing(t *testing.T) {
 
 	replacer := strings.NewReplacer(
 		"<absolute-plan.json>", "/tmp/plan.json",
+		"<PMQA-requirement>", "required",
+		"<Security-requirement>", "required",
+		"<absolute-dispositions.json>", "/tmp/dispositions.json",
 		"<absolute-requirements.json>", "/tmp/req.json",
 		"<absolute-advance.json>", "/tmp/advance.json",
 		"<task-goal|absolute-spec-path>", "/tmp/spec.md",
@@ -103,6 +107,12 @@ func TestEmittedReviewCommandsPassReviewCLIArgumentParsing(t *testing.T) {
 			},
 		},
 	}
+	undisposed := snaps[len(snaps)-1]
+	view := *undisposed.BatchView
+	view.Runs = slices.Clone(view.Runs)
+	view.Runs[0].Records = nil
+	undisposed.BatchView = &view
+	snaps = append(snaps, undisposed)
 
 	checked := 0
 	for _, snap := range snaps {

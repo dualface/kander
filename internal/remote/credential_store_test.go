@@ -607,7 +607,7 @@ func TestGCCommandAllProjectsMatchesRequestCallsAndThePlan(t *testing.T) {
 	f.write(filepath.Join(f.s.Home, "projects", projectNamespace(server.URL, requester.ID), "request-calls"), "a.json", string(call))
 	f.write(filepath.Join(f.s.Home, "projects", projectNamespace(server.URL, planned.ID), "launch-actions"), "a.json", `{"schema":1,"phase":"complete","task_id":"`+gcTask+`"}`)
 	c := &gcCommand{f: f, server: func(_ context.Context, req api.ServerGCRequest) (api.ServerGCReport, error) {
-		return api.ServerGCReport{DryRun: req.DryRun, Projects: []api.ServerGCProject{{Name: "demo"}, {Name: planned.Name}}}, nil
+		return api.ServerGCReport{DryRun: req.DryRun, Projects: []api.ServerGCProject{{Name: "demo"}, {ID: planned.ID, Name: planned.Name}}}, nil
 	}}
 	code, out, errOut := c.run(t, "--json", "--dry-run", "--all-projects")
 	var report GCReport

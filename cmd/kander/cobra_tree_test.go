@@ -24,7 +24,7 @@ import (
 
 const sampleTask = "20261118-sample-task"
 
-var groups = map[string]bool{"agent": true, "decision": true, "events": true, "hook": true, "host": true, "issue": true, "order": true, "policy": true, "residual": true, "server": true, "service": true, "service install": true, "service uninstall": true, "terminal": true}
+var groups = map[string]bool{"agent": true, "decision": true, "event": true, "hook": true, "host": true, "issue": true, "order": true, "project": true, "project policy": true, "residual": true, "server": true, "service": true, "service install": true, "service uninstall": true, "terminal": true}
 
 type leafCommand struct {
 	*cobra.Command
@@ -69,8 +69,8 @@ var samplePositionals = map[string][]string{
 	"deliver":                  {sampleTask},
 	"dismiss":                  {sampleTask},
 	"doctor":                   {},
-	"events list":              {},
-	"events tail":              {},
+	"event list":               {},
+	"event tail":               {},
 	"guard-write":              {"main.go"},
 	"gc":                       {},
 	"hook check":               {},
@@ -100,9 +100,13 @@ var samplePositionals = map[string][]string{
 	"host retirement":          {},
 	"order cancel":             {"so-0123456789abcdef"},
 	"order show":               {"so-0123456789abcdef"},
-	"policy init":              {},
-	"policy set":               {"git.branch_mode", "main-only"},
-	"policy show":              {},
+	"project policy init":      {},
+	"project policy set":       {"git.branch_mode", "main-only"},
+	"project policy show":      {},
+	"project list":             {},
+	"project show":             {},
+	"project rename":           {"tennis"},
+	"project rebind":           {},
 	"request":                  {sampleTask, "note", "please"},
 	"residual list":            {},
 	"residual record":          {sampleTask},
@@ -121,6 +125,8 @@ var samplePositionals = map[string][]string{
 	"review confirm":           {"/abs/repo", "publication-1", sampleTask},
 	"review disposition":       {"/abs/repo", "/abs/record.json", "3"},
 	"review extend-plan":       {"/abs/repo", "/abs/extension.json"},
+	"review dispose":           {"/abs/repo", "run-1"},
+	"review open":              {"/abs/repo", sampleTask},
 	"review finish":            {"/abs/repo", "batch-1"},
 	"review interpret":         {"/abs/repo", "/abs/interpretation.json"},
 	"review map-legacy":        {"/abs/repo", "/abs/map.json"},
@@ -132,7 +138,6 @@ var samplePositionals = map[string][]string{
 	"server gc":                {},
 	"server import":            {},
 	"server maintain":          {},
-	"server projects":          {},
 	"server retirement":        {},
 	"server restart":           {},
 	"server start":             {},
@@ -163,9 +168,9 @@ var samplePositionals = map[string][]string{
 }
 
 var sampleValues = map[string]string{
-	"retry-attempt": "attempt1",
-	"by":            "alice", "confirm": "digest", "candidate": strings.Repeat("a", 40), "verification": "passed", "via": strings.Repeat("b", 40),
-	"action": "inspect", "advance-file": "advance.json", "allow-host": "box.example.ts.net", "after-seq": "1", "agent": "claude", "assignee": "alice", "base": "abc123", "basis": "PMQA=verified", "batch-id": "batch-1", "before-seq": "2",
+	"retry-attempt": "attempt1", "remote": "https://example.invalid/app.git",
+	"by": "alice", "confirm": "digest", "candidate": strings.Repeat("a", 40), "verification": "passed", "via": strings.Repeat("b", 40), "via-commit": strings.Repeat("c", 40),
+	"action": "inspect", "advance-file": "advance.json", "advance-reason": "fix", "role": "PMQA=required", "section": "GOAL", "allow-host": "box.example.ts.net", "after-seq": "1", "agent": "claude", "assignee": "alice", "base": "abc123", "basis": "PMQA=verified", "batch-id": "batch-1", "before-seq": "2",
 	"card": sampleTask, "category": "environment", "commit": "HEAD", "contract-decision-file": "decision.md", "cursor": "opaque", "data": "/tmp/data", "decision": "ref-1",
 	"delivery-commit": "abc123", "description-file": "description.md", "difficulty": "standard", "disposition": "reviews/a.json", "document": "plan.md",
 	"duplicate-of": sampleTask, "event-file": "event.json", "event-id": "ep-1:1", "expect-revision": "3",
@@ -185,10 +190,10 @@ func sampleValue(path, flag string) (string, bool) {
 	if path == "hook test" && flag == "type" {
 		return "task.moved", true
 	}
-	if (path == "events list" || path == "events tail") && flag == "type" {
+	if (path == "event list" || path == "event tail") && flag == "type" {
 		return "task.moved", true
 	}
-	if path == "events tail" && flag == "cursor" {
+	if path == "event tail" && flag == "cursor" {
 		return "ep-1:1", true
 	}
 	if path == "hook test" && flag == "state" {
@@ -197,7 +202,7 @@ func sampleValue(path, flag string) (string, bool) {
 	if path == "server export" && flag == "state" {
 		return "done", true
 	}
-	if (path == "review skip" || path == "resume") && flag == "base" {
+	if (path == "review skip" || path == "review open" || path == "resume") && flag == "base" {
 		return strings.Repeat("a", 40), true
 	}
 	if path == "service run" && flag == "log" {
@@ -247,16 +252,19 @@ func requiredArguments(leaf leafCommand, skip string) []string {
 var replacedBy = map[string]string{"message-file": "message"}
 
 var flagContexts = map[string][]string{
-	"resume/base":                {"--message", "takeover", "--decision", "reference"},
-	"start recover/candidate":    {"--verification", "verified"},
-	"start recover/verification": {"--candidate", strings.Repeat("a", 40)},
-	"events list/after-seq":      {"--order", "asc"},
-	"hook replay/event-id":       {"--scope", "worker"},
-	"hook replay/server":         {"--scope", "worker", "--since", "2026-12-14T00:00:00Z"},
-	"hook replay/until":          {"--since", "2026-12-14T00:00:00Z", "--scope", "worker"},
-	"hook test/event-file":       {"--scope", "worker"},
-	"residual triage/category":   {"--accept-proposed", "--kind", "human"},
-	"residual triage/task":       {"--accept-proposed", "--kind", "human"},
+	"resume/base":                      {"--message", "takeover", "--decision", "reference"},
+	"start recover/candidate":          {"--verification", "verified"},
+	"start recover/verification":       {"--candidate", strings.Repeat("a", 40)},
+	"review dispose/file":              {},
+	"review open/role":                 {"--role", "Security=required"},
+	"review open/requirement-decision": {"--role", "PMQA=required", "--role", "Security=required"},
+	"event list/after-seq":             {"--order", "asc"},
+	"hook replay/event-id":             {"--scope", "worker"},
+	"hook replay/server":               {"--scope", "worker", "--since", "2026-12-14T00:00:00Z"},
+	"hook replay/until":                {"--since", "2026-12-14T00:00:00Z", "--scope", "worker"},
+	"hook test/event-file":             {"--scope", "worker"},
+	"residual triage/category":         {"--accept-proposed", "--kind", "human"},
+	"residual triage/task":             {"--accept-proposed", "--kind", "human"},
 }
 
 var companionFlags = map[string][]string{
@@ -426,7 +434,7 @@ func TestArgumentErrorsAreLocalizedAndShowTheSyntax(t *testing.T) {
 			t.Run(test.name+"/"+language, func(t *testing.T) {
 				result := runCLI(t, append([]string{"--lang", language}, test.args...)...)
 				code, stderr := result.code, result.stderr
-				if code != 2 || !strings.Contains(stderr, want) || !strings.Contains(stderr, "kander show [--document <relative-path>] <task-id>") {
+				if code != 2 || !strings.Contains(stderr, want) || !strings.Contains(stderr, "kander show [--brief | --section <NAME>... | --document <relative-path>] <task-id>") {
 					t.Fatalf("exit=%d stderr=%s", code, stderr)
 				}
 			})

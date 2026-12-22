@@ -98,7 +98,7 @@ func TestReclaimMovesReviewCardClearsSessionAndSupersedesPriorWork(t *testing.T)
 	hb := api.HostHeartbeat{
 		ClientID: "c-000000000001-hosta", Name: "hosta", WorkerID: "w-hosta", Version: "test",
 		Accepting: true, OrderProtocol: api.StartOrderProtocol,
-		Projects: []api.HostProject{{Project: "demo", Agents: []string{"claude", "codex"}, Launchers: []string{"tmux-session"}}},
+		Projects: []api.HostProject{{Project: "demo", ProjectID: api.ProjectID("demo"), Agents: []string{"claude", "codex"}, Launchers: []string{"tmux-session"}}},
 	}
 	testassert.NoErr(t, testassert.ErrOf(cA.Heartbeat(ctx, hb, 0)))
 

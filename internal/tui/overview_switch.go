@@ -37,15 +37,15 @@ type overviewSwitchResult struct {
 	err       error
 }
 
-func resolveOverviewLocalRoot(projects []remote.ProjectRegistration, projectName, serverURL string, isDir func(string) bool) string {
-	if projectName == "" || serverURL == "" || isDir == nil {
+func resolveOverviewLocalRoot(projects []remote.ProjectRegistration, projectID, serverURL string, isDir func(string) bool) string {
+	if projectID == "" || serverURL == "" || isDir == nil {
 		return ""
 	}
 	origin := config.PolicyOrigin(serverURL)
 	var best remote.ProjectRegistration
 	found := false
 	for _, reg := range projects {
-		if reg.Project != projectName {
+		if reg.EffectiveProjectID() != projectID {
 			continue
 		}
 		if config.PolicyOrigin(reg.ServerURL) != origin {
@@ -89,7 +89,7 @@ func populateOverviewLocalRoots(snapshot *OverviewSnapshot, home, serverURL stri
 		return
 	}
 	for i := range snapshot.Projects {
-		snapshot.Projects[i].LocalRoot = resolveOverviewLocalRoot(record.Projects, snapshot.Projects[i].Name, serverURL, isExistingDir)
+		snapshot.Projects[i].LocalRoot = resolveOverviewLocalRoot(record.Projects, snapshot.Projects[i].ID, serverURL, isExistingDir)
 	}
 }
 
