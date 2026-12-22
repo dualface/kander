@@ -19,6 +19,7 @@ import (
 func TestEmittedReviewCommandsPassReviewCLIArgumentParsing(t *testing.T) {
 	cfgPath := filepath.Join(t.TempDir(), "config.json")
 	t.Setenv(config.EnvConfig, cfgPath)
+	t.Setenv(config.EnvClientHome, filepath.Join(t.TempDir(), "client-home"))
 	cfg := config.DefaultConfig()
 	cfg.Server.URL = "http://127.0.0.1:1"
 	cfg.Project.Name = "compat-demo"

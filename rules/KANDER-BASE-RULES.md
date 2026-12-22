@@ -2,9 +2,6 @@
 
 This file constrains the tool. Communication style, architecture, code verification, Git, and review flows are in the other rule files that `KANDER-LOADING-RULES.md` lists.
 
-- English wording that a rule file gives for text shown to the user (option lists, report templates, example questions) fixes the meaning, numbering, and order, not the words. Present that text in the language of `KANDER-LOADING-RULES.md` "Language Details". Keep identifiers, command lines, paths, SHAs, card states, and fixed values such as `None` and `N/A` verbatim.
-- Tool boundary failures must be reported. Bypassing them with ordinary file operations, or by controlling the agent directly, is forbidden. No configuration value changes arguments, data structures, path validation, or process isolation.
-
 ## Single Review
 
 - `kander review` is a single-review tool that can be invoked explicitly; its contract, including run and batch identity, publication, and reviewer isolation, is `snippets/commands/review.md`. `KANDER-REVIEW-RULES.md` decides when a review applies and what evidence it needs.

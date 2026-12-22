@@ -279,6 +279,78 @@ def audited : List Lean.Name := [
 
 end Rebind
 
+namespace Rename
+
+theorem wellTyped : rename.wellTyped = true := by decide
+
+def cert := phaseCert rename 6 wellTyped rfl rfl rfl
+
+theorem reachable_inv {p : Params} {s : State} (h : Reachable rename p s) :
+    ∃ i, s = enc i ∧ i < 6 := (cert.reachable h).2
+
+theorem inspect_spec (p : Params) (i : Nat) (hi : i < 6)
+    (compatible present : Bool) :
+    step rename p (enc i) ⟨"inspect", [boolV compatible, boolV present]⟩ =
+      if i = 0 ∧ compatible ∧ present then some (enc 1) else none := by
+  have _ := hi; kander_step_simp [enc]
+
+theorem unchanged_spec (p : Params) (i : Nat) (hi : i < 6)
+    (sameName : Bool) :
+    step rename p (enc i) ⟨"unchanged", [boolV sameName]⟩ =
+      if i = 1 ∧ sameName then some (enc 4) else none := by
+  have _ := hi; kander_step_simp [enc]
+
+theorem prompt_spec (p : Params) (i : Nat) (hi : i < 6)
+    (yes interactive : Bool) :
+    step rename p (enc i) ⟨"prompt", [boolV yes, boolV interactive]⟩ =
+      if i = 1 ∧ (yes ∨ interactive) then some (enc 2) else none := by
+  have _ := hi; kander_step_simp [enc]
+
+theorem compareSwap_spec (p : Params) (i : Nat) (hi : i < 6)
+    (confirmed nameValid notCancelled : Bool) :
+    step rename p (enc i) ⟨"compareSwap", [boolV confirmed, boolV nameValid, boolV notCancelled]⟩ =
+      if i = 2 ∧ confirmed ∧ nameValid ∧ notCancelled then some (enc 3) else none := by
+  have _ := hi; kander_step_simp [enc]
+
+theorem committed_spec (p : Params) (i : Nat) (hi : i < 6)
+    (accepted : Bool) :
+    step rename p (enc i) ⟨"committed", [boolV accepted]⟩ =
+      if i = 3 ∧ accepted then some (enc 4) else none := by
+  have _ := hi; kander_step_simp [enc]
+
+theorem syncLocal_spec (p : Params) (i : Nat) (hi : i < 6)
+    (localReady : Bool) :
+    step rename p (enc i) ⟨"syncLocal", [boolV localReady]⟩ =
+      if i = 4 ∧ localReady then some (enc 5) else none := by
+  have _ := hi; kander_step_simp [enc]
+
+theorem accepted_cases {p : Params} {s s' : State} {e : Event} (h : step rename p s e = some s') :
+    (∃ c x, e = ⟨"inspect", [boolV c, boolV x]⟩) ∨ (∃ n, e = ⟨"unchanged", [boolV n]⟩) ∨
+    (∃ y i, e = ⟨"prompt", [boolV y, boolV i]⟩) ∨
+    (∃ c v n, e = ⟨"compareSwap", [boolV c, boolV v, boolV n]⟩) ∨
+    (∃ a, e = ⟨"committed", [boolV a]⟩) ∨ (∃ l, e = ⟨"syncLocal", [boolV l]⟩) := by
+  obtain ⟨ev, args, hmem, hname, hb⟩ := Scalar.accepted_event h
+  obtain ⟨n, vs⟩ := e
+  simp only at hname hb
+  subst hname
+  change ev ∈ [_, _, _, _, _, _] at hmem
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at hmem
+  rcases hmem with rfl | rfl | rfl | rfl | rfl | rfl <;>
+    (unpack_bindArgs hb; close_accepted)
+
+def audited : List Lean.Name := [
+  ``wellTyped,
+  ``reachable_inv,
+  ``inspect_spec,
+  ``unchanged_spec,
+  ``prompt_spec,
+  ``compareSwap_spec,
+  ``committed_spec,
+  ``syncLocal_spec
+]
+
+end Rename
+
 namespace Delivery
 
 theorem wellTyped : delivery.wellTyped = true := by decide

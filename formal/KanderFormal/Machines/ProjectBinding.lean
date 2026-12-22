@@ -37,12 +37,14 @@ def boolArg (n : String) : ArgDecl := { name := n, ty := .scalar .bool }
 def blockerArgs : List ArgDecl := [
   boolArg "hasCards",
   boolArg "hasIntegrations",
-  boolArg "hasStartOrders"
+  boolArg "hasStartOrders",
+  boolArg "hasSchedules"
 ]
 
 def anyBlockerExpr : Expr :=
   orE (a "hasCards")
-    (orE (a "hasIntegrations") (a "hasStartOrders"))
+    (orE (a "hasIntegrations")
+      (orE (a "hasStartOrders") (a "hasSchedules")))
 
 def registerNewEvent : EventDecl where
   name := "registerNew"

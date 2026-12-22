@@ -306,7 +306,7 @@ func waitingReminder(t *testing.T) string {
 func TestExecutionPromptsCarryTheReportAndWaitingReminders(t *testing.T) {
 	waiting := waitingReminder(t)
 	card := "- LANGUAGE: en\n- SIZE: small\n"
-	preamble, err := rulesAndLanguage(goldenPaths, "en")
+	preamble, err := coreRulesAndLanguage(goldenPaths, "en")
 	testassert.NoErr(t, err)
 	reporting, err := render(goldenPaths, "reporting.md", nil)
 	testassert.NoErr(t, err)
