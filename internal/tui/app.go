@@ -383,28 +383,93 @@ func (c pageContext) assessmentLabel(task Task) string {
 	return t("tui.assessment", title(task.Difficulty), title(task.Risk), task.Scale)
 }
 
+func shortTypeLabel(value string) string {
+	switch value {
+	case "Feature":
+		return "Fe"
+	case "Bug":
+		return "Bu"
+	case "Chore":
+		return "Ch"
+	case "Research":
+		return "Re"
+	default:
+		return value
+	}
+}
+
+func shortDifficultyLabel(value string) string {
+	switch value {
+	case "routine":
+		return "Ro"
+	case "standard":
+		return "St"
+	case "hard":
+		return "Ha"
+	case "frontier":
+		return "Fr"
+	default:
+		return ""
+	}
+}
+
+func shortRiskLabel(value string) string {
+	switch value {
+	case "low":
+		return "Lo"
+	case "medium":
+		return "Me"
+	case "high":
+		return "Hi"
+	case "critical":
+		return "Cr"
+	default:
+		return ""
+	}
+}
+
+func (c pageContext) shortAssessmentLabel(task Task) string {
+	if !board.ValidDifficulty(task.Difficulty) || !board.ValidRisk(task.Risk) || !board.ValidScale(task.Scale) {
+		return c.sizeLabel(task.Kind)
+	}
+	return shortDifficultyLabel(task.Difficulty) + "/" + shortRiskLabel(task.Risk) + "/" + task.Scale
+}
+
+func joinDot(dot string, parts ...string) string {
+	var out []string
+	for _, part := range parts {
+		if part != "" {
+			out = append(out, part)
+		}
+	}
+	return strings.Join(out, dot)
+}
+
 func (a *App) cardMetaLine(task Task, width int) string {
-	label := a.Context.assessmentLabel(task)
-	prefix := task.Type
+	label := a.Context.shortAssessmentLabel(task)
 	suffix := label
-	if prefix != "" {
-		suffix = prefix + " / " + label
+	if prefix := shortTypeLabel(task.Type); prefix != "" {
+		suffix = prefix + "/" + label
 	}
 	dot := " " + a.Glyphs["dot"] + " "
+	stamp := compactTime(orDash(task.Time))
 	owner := a.executionLabel(task)
-	lead := compactTime(orDash(task.Time)) + dot + owner + dot
-	full := lead + suffix
+	full := joinDot(dot, stamp, owner, suffix)
 	if displayWidth(full) <= width {
 		return full
 	}
-
-	if width < displayWidth(label+dot)+4 {
+	noType := joinDot(dot, stamp, owner, label)
+	if displayWidth(noType) <= width {
+		return noType
+	}
+	if owner == "" {
 		return label
 	}
-	if displayWidth(lead+label) <= width {
-		return lead + label
+	noTime := label + dot + owner
+	if displayWidth(noTime) <= width || width >= displayWidth(label+dot)+4 {
+		return noTime
 	}
-	return label + dot + owner
+	return label
 }
 
 func orDash(value string) string {
@@ -414,38 +479,56 @@ func orDash(value string) string {
 	return value
 }
 
+func cardHasStatusLine(task Task) bool {
+	f := task.Flow
+	if f == nil {
+		return false
+	}
+	if f.Role != board.HandoffRoleStandalone {
+		return true
+	}
+	if f.Reason != "" {
+		return true
+	}
+	return f.Start != nil && f.Start.State != board.ScheduleConfirmed
+}
+
+func cardFlowStatusText(f *board.TaskFlow) string {
+	status := f.Status
+	if status == "" {
+		status = t("handoff.not_authorized")
+	}
+	if f.Start != nil {
+		status += " · " + f.Start.State
+	}
+	if f.Finish != "" {
+		status = f.Outcome + " · " + f.Finish
+	}
+	if f.Reason != "" {
+		status = "! " + f.Reason + " · " + status
+	}
+	if f.Next != "" {
+		status += " → " + f.Next
+	} else if f.Previous != "" {
+		status += " ← " + f.Previous
+	}
+	return sanitizeOverviewText(status)
+}
+
 func (a *App) boardCardLines(task Task, contentWidth int) []string {
 	title := task.Title
 	if title == "" {
 		title = task.TaskID
 	}
-	meta := a.cardMetaLine(task, contentWidth)
-	if f := task.Flow; f != nil {
-		status := f.Status
-		if status == "" {
-			status = t("handoff.not_authorized")
-		}
-		if f.Start != nil {
-			status += " · " + f.Start.State
-		}
-		if f.Finish != "" {
-			status = f.Outcome + " · " + f.Finish
-		}
-		if f.Reason != "" {
-			status = "! " + f.Reason + " · " + status
-		}
-		if f.Next != "" {
-			status += " → " + f.Next
-		} else if f.Previous != "" {
-			status += " ← " + f.Previous
-		}
-		meta = sanitizeOverviewText(status)
-	}
-	return []string{
+	lines := []string{
 		clipText(a.agentMarkText(task)+title, contentWidth),
 		clipText(task.TaskID, contentWidth),
-		clipText(meta, contentWidth),
+		clipText(a.cardMetaLine(task, contentWidth), contentWidth),
 	}
+	if cardHasStatusLine(task) {
+		lines = append(lines, clipText(cardFlowStatusText(task.Flow), contentWidth))
+	}
+	return lines
 }
 
 func (a *App) detailBodyHeight() int {

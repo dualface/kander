@@ -57,7 +57,7 @@ func effectiveDesiredColumns(total, desired int) int {
 }
 
 func columnBodyLines(model *BoardModel, state string) int {
-	return max(1, len(model.TasksFor(state))*cardHeight-1)
+	return max(1, columnTotalRows(model.TasksFor(state)))
 }
 
 func panelMinimumHeight(model *BoardModel, state string, skipTop bool) int {

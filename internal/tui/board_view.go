@@ -213,12 +213,24 @@ func (a *App) renderColumnPanel(p palette, col boardLayout, visibleStates int) s
 		}
 		body = append(body, styleFor("dim", p).Render(centerText(a.Context.Empty, width-2)))
 	} else {
-		end := min(scroll+col.BodyHeight, len(tasks)*cardHeight-1)
-		for index := scroll / cardHeight; index*cardHeight < end; index++ {
-			card := a.renderCard(p, col.State, tasks[index], contentWidth, focused)
-			card = append(card, "")
-			base := index * cardHeight
-			body = append(body, card[max(0, scroll-base):min(end-base, cardHeight)]...)
+		total := columnTotalRows(tasks)
+		end := min(scroll+col.BodyHeight, total)
+		base := 0
+		for _, task := range tasks {
+			slot := cardLineCount(task) + 1
+			if base >= end {
+				break
+			}
+			if base+slot > scroll {
+				card := a.renderCard(p, col.State, task, contentWidth, focused)
+				card = append(card, "")
+				from := max(0, scroll-base)
+				to := min(end-base, len(card))
+				if from < to {
+					body = append(body, card[from:to]...)
+				}
+			}
+			base += slot
 		}
 	}
 	for i := 0; i < col.BodyHeight; i++ {

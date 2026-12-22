@@ -94,7 +94,7 @@ func (m *BoardModel) Normalize() {
 	for _, state := range allStates {
 		tasks := m.TasksFor(state)
 		m.ensureColumnFocus(state, tasks)
-		m.Scrolls[state] = min(max(m.Scrolls[state], 0), max(0, len(tasks)*cardHeight-1))
+		m.Scrolls[state] = min(max(m.Scrolls[state], 0), max(0, columnTotalRows(tasks)-1))
 	}
 }
 

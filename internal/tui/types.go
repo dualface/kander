@@ -9,7 +9,6 @@ import (
 )
 
 const (
-	cardHeight          = 4
 	minColumnWidth      = config.DefaultTUIMinColumnWidth
 	minMinColumnWidth   = config.MinTUIMinColumnWidth
 	maxMinColumnWidth   = config.MaxTUIMinColumnWidth

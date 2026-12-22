@@ -29,17 +29,81 @@ func (m *BoardModel) MoveFocusEdge(last bool) {
 	}
 }
 
+func cardLineCount(task Task) int {
+	if cardHasStatusLine(task) {
+		return 4
+	}
+	return 3
+}
+
+func cardStartRow(tasks []Task, index int) int {
+	limit := min(max(index, 0), len(tasks))
+	row := 0
+	for i := range limit {
+		row += cardLineCount(tasks[i]) + 1
+	}
+	return row
+}
+
+func columnTotalRows(tasks []Task) int {
+	if len(tasks) == 0 {
+		return 0
+	}
+	total := 0
+	for _, task := range tasks {
+		total += cardLineCount(task) + 1
+	}
+	return total - 1
+}
+
+func cardRowAt(tasks []Task, row int) (int, int, bool) {
+	if row < 0 {
+		return 0, 0, false
+	}
+	cursor := 0
+	for i, task := range tasks {
+		height := cardLineCount(task)
+		if row < cursor+height {
+			return i, row - cursor, true
+		}
+		if row == cursor+height {
+			return 0, 0, false
+		}
+		cursor += height + 1
+	}
+	return 0, 0, false
+}
+
+func pageStep(tasks []Task, current, direction, body int) int {
+	dir := 1
+	if direction < 0 {
+		dir = -1
+	}
+	used, count := 0, 0
+	for i := current; i >= 0 && i < len(tasks); i += dir {
+		slot := cardLineCount(tasks[i]) + 1
+		if used+slot > body {
+			break
+		}
+		used += slot
+		count++
+	}
+	return max(1, count)
+}
+
 func columnWindow(m *BoardModel, state string, bodyHeight int) ([]Task, int) {
 	tasks := m.TasksFor(state)
 	m.ensureColumnFocus(state, tasks)
 	scroll := 0
 	if len(tasks) > 0 {
-		start := m.SelectedIndexes[state] * cardHeight
+		selected := m.SelectedIndexes[state]
+		start := cardStartRow(tasks, selected)
+		height := cardLineCount(tasks[selected])
 		scroll = start
-		if bodyHeight >= cardHeight-1 {
+		if bodyHeight >= height {
 			scroll = max(0, min(start, m.Scrolls[state]))
-			scroll = max(scroll, start+cardHeight-1-bodyHeight)
-			scroll = min(scroll, max(0, len(tasks)*cardHeight-1-bodyHeight))
+			scroll = max(scroll, start+height-bodyHeight)
+			scroll = min(scroll, max(0, columnTotalRows(tasks)-bodyHeight))
 		}
 	}
 	m.Scrolls[state] = scroll
@@ -64,8 +128,8 @@ func (a *App) pageFocus(direction int) {
 	}
 	a.Model.ensureColumnFocus(state, tasks)
 	current := a.Model.SelectedIndexes[state]
-	next := min(max(0, current+direction*max(1, body/cardHeight)), len(tasks)-1)
+	next := min(max(0, current+direction*pageStep(tasks, current, direction, body)), len(tasks)-1)
 	a.Model.SelectTaskIndex(state, next)
-	scroll := a.Model.Scrolls[state] + (next-current)*cardHeight
-	a.Model.Scrolls[state] = max(0, min(scroll, len(tasks)*cardHeight-1-max(body, 1)))
+	scroll := a.Model.Scrolls[state] + cardStartRow(tasks, next) - cardStartRow(tasks, current)
+	a.Model.Scrolls[state] = max(0, min(scroll, columnTotalRows(tasks)-max(body, 1)))
 }
