@@ -14,8 +14,6 @@ import (
 	"github.com/dualface/kander/v2/internal/version"
 )
 
-// brewFixture lays a Homebrew prefix out in a temporary directory: the Cellar binary of formula
-// and version, and the relative bin link Homebrew writes. It returns the prefix and the link.
 func brewFixture(t *testing.T, formula, version string) (prefix, link string) {
 	t.Helper()
 	prefix = t.TempDir()
@@ -25,8 +23,17 @@ func brewFixture(t *testing.T, formula, version string) (prefix, link string) {
 	return prefix, link
 }
 
-// brewLookupHost isolates the test from the host and restores the real lookup with no built-in
-// prefix, an empty PATH, and another binary running, so only the fixture can be found.
+func brewAppFixture(t *testing.T, formula, version string) (prefix, link string) {
+	t.Helper()
+	prefix = t.TempDir()
+	keg := filepath.Join(prefix, "Cellar", formula, version)
+	writeFakeKander(t, filepath.Join(keg, "Kander.app", "Contents", "MacOS"))
+	mustSymlink(t, filepath.Join("..", "Kander.app", "Contents", "MacOS", binaryName()), filepath.Join(keg, "bin", binaryName()))
+	link = filepath.Join(prefix, "bin", binaryName())
+	mustSymlink(t, filepath.Join("..", "Cellar", formula, version, "bin", binaryName()), link)
+	return prefix, link
+}
+
 func brewLookupHost(t *testing.T) (running string) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
@@ -55,6 +62,29 @@ func TestFindBrewKanderOffPath(t *testing.T) {
 	testassert.False(t, !ok || found.Link != link || found.Formula != BrewFormulaStable || found.Version != "2.0.0", "stable formula: %+v %v", found, ok)
 }
 
+func TestFindBrewKanderInAppBundle(t *testing.T) {
+	brewLookupHost(t)
+	prefix, link := brewAppFixture(t, BrewFormulaBeta, "2.0.0-beta.4")
+	resolved := mustEvalSymlinks(t, link)
+	testassert.True(t, strings.HasSuffix(filepath.ToSlash(resolved), "/2.0.0-beta.4/Kander.app/Contents/MacOS/kander"), "resolved %s", resolved)
+	want := BrewKander{Link: link, Resolved: resolved, Formula: BrewFormulaBeta, Version: "2.0.0-beta.4"}
+
+	setRunningExecutable(t, resolved)
+	found, ok := FindBrewKander()
+	testassert.True(t, ok, "the running binary of the app bundle is not a Homebrew kander")
+	testassert.True(t, sameResolvedFile(found.Link, link), "link %s", found.Link)
+
+	t.Setenv("HOMEBREW_PREFIX", prefix)
+	found, ok = FindBrewKander()
+	testassert.True(t, ok, "not found")
+	testassert.Eq(t, found, want)
+	testassert.True(t, mustRunningFromGlobalEntry(t), "the app bundle binary runs from the global entry")
+	testassert.False(t, testassert.OkOf(RunningOtherBinary()), "the app bundle binary is another binary")
+	entry, err := GlobalEntry()
+	testassert.NoErr(t, err)
+	testassert.Eq(t, entry, link)
+}
+
 func TestFindBrewKanderRejectsOtherFiles(t *testing.T) {
 	brewLookupHost(t)
 	for name, layout := range map[string]func(prefix, bin string){
@@ -64,6 +94,10 @@ func TestFindBrewKanderRejectsOtherFiles(t *testing.T) {
 		},
 		"another formula": func(prefix, bin string) {
 			dir := filepath.Join(prefix, "Cellar", "kander-dev", "1.0.0", "bin")
+			mustSymlink(t, writeFakeKander(t, dir), filepath.Join(bin, binaryName()))
+		},
+		"another app bundle": func(prefix, bin string) {
+			dir := filepath.Join(prefix, "Cellar", "kander", "2.0.0", "Other.app", "Contents", "MacOS")
 			mustSymlink(t, writeFakeKander(t, dir), filepath.Join(bin, binaryName()))
 		},
 		"the Cellar of another prefix": func(prefix, bin string) {
@@ -82,7 +116,6 @@ func TestFindBrewKanderRejectsOtherFiles(t *testing.T) {
 	}
 }
 
-// The lookup reads metadata and links only: no probe of a found binary and no brew command runs.
 func TestFindBrewKanderRunsNothing(t *testing.T) {
 	brewLookupHost(t)
 	prefix, link := brewFixture(t, BrewFormulaBeta, "2.0.0-beta.4")
@@ -112,7 +145,6 @@ func TestFindBrewKanderPrefixOrder(t *testing.T) {
 	testassert.False(t, !ok || found.Link != firstLink, "HOMEBREW_PREFIX comes first: %+v %v", found, ok)
 }
 
-// A prefix reached through a link (macOS /var is /private/var) still matches its Cellar.
 func TestFindBrewKanderPrefixThroughLink(t *testing.T) {
 	brewLookupHost(t)
 	prefix, _ := brewFixture(t, BrewFormulaBeta, "2.0.0-beta.4")
@@ -139,7 +171,6 @@ func TestGlobalEntryPrefersHomebrew(t *testing.T) {
 	testassert.False(t, mustRunningFromGlobalEntry(t), "copied entry beside a Homebrew kander")
 }
 
-// Uninstall finds a Homebrew kander off PATH and leaves it to brew.
 func TestUninstallPlanSkipsHomebrewOffPath(t *testing.T) {
 	brewLookupHost(t)
 	home := setupInstallHome(t)
@@ -154,8 +185,6 @@ func TestUninstallPlanSkipsHomebrewOffPath(t *testing.T) {
 	testassert.False(t, items[idx].Action != UninstallSkip || items[idx].Reason != config.Text("install.uninstall_binary_brew", BrewFormulaBeta), "plan: %+v", items)
 }
 
-// A Homebrew kander is the global entry: the startup never offers a copy and install never
-// copies, also when another kander comes first on PATH or none is on PATH.
 func TestHomebrewHostNeverCopies(t *testing.T) {
 	brewLookupHost(t)
 	setupInstallHome(t)
@@ -183,8 +212,6 @@ func TestHomebrewHostNeverCopies(t *testing.T) {
 	}
 }
 
-// Launching through the Homebrew link or its Cellar path is the Homebrew kander; any other file
-// is another binary.
 func TestRunningOtherBinary(t *testing.T) {
 	running := brewLookupHost(t)
 	testassert.False(t, testassert.OkOf(RunningOtherBinary()), "another binary without a Homebrew kander")
@@ -377,10 +404,8 @@ func TestPathKanderBinaries(t *testing.T) {
 	t.Run("deduplicates same file", func(t *testing.T) {
 		dir := t.TempDir()
 		writeFakeKander(t, dir)
-		// The same directory twice must not yield two entries.
 		t.Setenv("PATH", dir+string(os.PathListSeparator)+dir)
 		testassert.Len(t, PathKanderBinaries(), 1)
-		// A symlinked alias to the same file counts once too.
 		alias := t.TempDir()
 		symlinkOrSkip(t, filepath.Join(dir, binaryName()), filepath.Join(alias, binaryName()))
 		t.Setenv("PATH", dir+string(os.PathListSeparator)+alias)
@@ -416,8 +441,6 @@ func TestRemoveKanderBinary(t *testing.T) {
 	testassert.Err(t, RemoveKanderBinary(path), "removing a missing file must report an error")
 }
 
-// PathKanderExecutables searches the PATH it is given, not the process PATH, and executes no
-// candidate.
 func TestPathKanderExecutablesSearchesTheGivenPathWithoutProbing(t *testing.T) {
 	stubPathKanderVersion(t, func(string) string { t.Fatal("a candidate was executed"); return "" })
 	if runtime.GOOS == "windows" {
@@ -438,6 +461,7 @@ func TestBrewFormulaName(t *testing.T) {
 	}{
 		{"/opt/homebrew/Cellar/kander-beta/2.0.0-beta.4/bin/kander", BrewFormulaBeta},
 		{"/home/linuxbrew/.linuxbrew/Cellar/kander-beta/2.0.0-beta.5/bin/kander", BrewFormulaBeta},
+		{"/opt/homebrew/Cellar/kander-beta/2.0.0-beta.5/Kander.app/Contents/MacOS/kander", BrewFormulaBeta},
 		{"/opt/homebrew/Cellar/kander/1.6.3/bin/kander", BrewFormulaStable},
 		{"/usr/local/Cellar/kander/2.0.0/bin/kander", BrewFormulaStable},
 		{"/opt/homebrew/Cellar/kander-custom/2.0.0/bin/kander", BrewFormulaStable},

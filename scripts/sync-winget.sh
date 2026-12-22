@@ -1,27 +1,4 @@
 #!/usr/bin/env bash
-# Generate WinGet manifests for a GitHub Release and open a PR against
-# microsoft/winget-pkgs.
-#
-#   scripts/sync-winget.sh v2.1.0
-#   scripts/sync-winget.sh v2.1.0-beta.3
-#
-# A release (v2.Y.Z) goes to the package Dualface.Kander, a prerelease
-# (v2.Y.Z-(alpha|beta|rc).N) to Dualface.Kander.Beta, so a prerelease never
-# replaces a release for `winget install Dualface.Kander`. This mirrors the
-# Homebrew formulas kander and kander-beta.
-#
-# The Release workflow runs this after publishing archives when WINGET_TOKEN
-# is set. That secret must be a classic PAT with the public_repo and workflow
-# scopes: it forks microsoft/winget-pkgs, syncs the fork (which may carry
-# upstream workflow changes), and opens a pull request. GITHUB_TOKEN cannot,
-# and a fine-grained PAT cannot open a PR on another owner's repository.
-# Without it, or when the workflow step fails, repair by hand:
-#
-#   scripts/sync-winget.sh v2.1.0
-#
-# kander is a single self-contained binary; the installer wizard runs on its
-# first launch, so the manifests point at the release zips as portable nested
-# installers.
 
 set -euo pipefail
 
@@ -30,8 +7,6 @@ WINGET_UPSTREAM=microsoft/winget-pkgs
 WINGET_FORK=dualface/winget-pkgs
 STABLE_PACKAGE_ID=Dualface.Kander
 BETA_PACKAGE_ID=Dualface.Kander.Beta
-# Dualface.Kander.Beta lives below Dualface.Kander, as winget-pkgs nests
-# channel packages (manifests/g/Google/Chrome/Beta).
 STABLE_PACKAGE_PATH=manifests/d/Dualface/Kander
 BETA_PACKAGE_PATH=manifests/d/Dualface/Kander/Beta
 ZIP_AMD64=kander-windows-amd64.zip
@@ -105,7 +80,6 @@ done
 
 [ -n "$version" ] || usage
 
-# The same tag pattern as the Release workflow and scripts/release.sh.
 if ! [[ "$version" =~ ^v2\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(alpha|beta|rc)\.(0|[1-9][0-9]*))?$ ]]; then
 	die "version must look like v2.1.0 or v2.1.0-beta.3, got: $version"
 fi
@@ -128,10 +102,6 @@ else
 	MONIKER=kander
 fi
 
-# package_kind prints the PR kind for a winget-pkgs tree at $1: New version
-# when the package already has a version directory there. The stable package
-# directory also holds Beta/, the Dualface.Kander.Beta package, which is not a
-# version of Dualface.Kander.
 package_kind() {
 	local dir="$1/${PACKAGE_PATH}" entry name
 	if [ -d "$dir" ]; then
@@ -176,20 +146,22 @@ if [ -n "$checksums_file" ]; then
 	cp "$checksums_file" "$workdir/checksums.txt"
 elif [ "$skip_wait" -eq 1 ]; then
 	step "reading checksums.txt from $version"
+	draft="$(gh release view "$version" --repo "$REPO_SLUG" --json isDraft --jq .isDraft)" || die "release $version does not exist"
+	[ "$draft" = false ] || die "release $version is a draft; publish it first"
 	gh release download "$version" --repo "$REPO_SLUG" --pattern checksums.txt --dir "$workdir"
 else
 	step "waiting for release assets"
 	deadline=$(($(date +%s) + 1200))
 	while :; do
-		if gh release view "$version" --repo "$REPO_SLUG" --json assets \
-			--jq '[.assets[].name] | index("checksums.txt")' 2>/dev/null | grep -q '^[0-9]'; then
+		if gh release view "$version" --repo "$REPO_SLUG" --json isDraft,assets \
+			--jq 'select(.isDraft == false) | [.assets[].name] | index("checksums.txt")' 2>/dev/null | grep -q '^[0-9]'; then
 			printf 'release %s is published with checksums.txt\n' "$version" >&2
 			break
 		fi
 		if [ "$(date +%s)" -ge "$deadline" ]; then
 			die "timed out waiting for $version; check: gh run list --repo $REPO_SLUG"
 		fi
-		printf '  still building, retrying in 15s...\n' >&2
+		printf '  not published yet, retrying in 15s...\n' >&2
 		sleep 15
 	done
 	gh release download "$version" --repo "$REPO_SLUG" --pattern checksums.txt --dir "$workdir"
@@ -310,9 +282,6 @@ fi
 
 branch="${PACKAGE_ID}-${bare_version}"
 
-# A rerun for the same tag finds the open PR from this fork branch, whoever
-# opened it, before the fork is touched: report it instead of opening another
-# one or pushing over its branch.
 step "looking for an open pull request from ${WINGET_FORK%%/*}:${branch}"
 existing_pr="$(gh api "repos/${WINGET_UPSTREAM}/pulls?state=open&head=${WINGET_FORK%%/*}:${branch}" \
 	--jq '.[0].html_url // empty')"
@@ -325,8 +294,6 @@ step "preparing $WINGET_FORK"
 if ! gh repo view "$WINGET_FORK" >/dev/null 2>&1; then
 	gh repo fork "$WINGET_UPSTREAM" --clone=false --default-branch-only
 fi
-# A stale fork lacks earlier merged versions, which makes the PR title
-# claim a new package and bases the branch on an old tree.
 gh repo sync "$WINGET_FORK" --source "$WINGET_UPSTREAM"
 
 pkgs="$workdir/winget-pkgs"
@@ -355,8 +322,6 @@ if git -C "$pkgs" diff --cached --quiet; then
 fi
 
 git -C "$pkgs" commit --quiet -m "${PACKAGE_ID} version ${bare_version}"
-# The branch belongs to this package version alone; a failed earlier run may
-# have pushed it already.
 git -C "$pkgs" push --quiet --force --set-upstream origin "$branch"
 
 pr_url="$(

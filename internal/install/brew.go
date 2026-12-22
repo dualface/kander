@@ -25,6 +25,8 @@ type BrewKander struct {
 
 var builtinBrewPrefixes = []string{"/opt/homebrew", "/usr/local", "/home/linuxbrew/.linuxbrew"}
 
+var brewAppDir = filepath.Join("Kander.app", "Contents", "MacOS")
+
 var hostBrewSearch = "yes"
 
 var brewPrefixes = defaultBrewPrefixes
@@ -131,12 +133,11 @@ func cellarKander(resolved string) (prefix, formula, version string, ok bool) {
 	if filepath.Base(resolved) != binaryName() {
 		return "", "", "", false
 	}
-	bin := filepath.Dir(resolved)
-	versionDir := filepath.Dir(bin)
+	versionDir, inKeg := kegOf(filepath.Dir(resolved))
 	formulaDir := filepath.Dir(versionDir)
 	cellar := filepath.Dir(formulaDir)
 	formula = filepath.Base(formulaDir)
-	if filepath.Base(bin) != "bin" || filepath.Base(cellar) != "Cellar" ||
+	if !inKeg || filepath.Base(cellar) != "Cellar" ||
 		(formula != BrewFormulaStable && formula != BrewFormulaBeta) {
 		return "", "", "", false
 	}
@@ -145,6 +146,15 @@ func cellarKander(resolved string) (prefix, formula, version string, ok bool) {
 		return "", "", "", false
 	}
 	return filepath.Dir(cellar), formula, version, true
+}
+
+func kegOf(dir string) (keg string, ok bool) {
+	for _, layout := range []string{"bin", brewAppDir} {
+		if rest, found := strings.CutSuffix(dir, string(filepath.Separator)+layout); found {
+			return rest, true
+		}
+	}
+	return "", false
 }
 
 func executableFile(path string) bool {

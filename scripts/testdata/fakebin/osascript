@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [ -n "${FAKE_OSASCRIPT_FAIL-}" ]; then exit 1; fi
+last="${*: -1}"
+case "$last" in
+exec\ *)
+	sh -c "$last"
+	echo 77
+	;;
+*) echo closed ;;
+esac

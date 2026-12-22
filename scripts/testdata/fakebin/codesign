@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+set -euo pipefail
+target="${*: -1}"
+file="$target"
+if [ -d "$target" ]; then file="$target/Contents/MacOS/kander"; fi
+mode="${FAKE_CODESIGN-}"
+if [ "${target##*/}" = probe ]; then mode="${FAKE_CODESIGN_PROBE-}"; fi
+printf 'codesign %s\n' "$*" >>"$FAKE_LOG"
+case "$1" in
+--force)
+	if [ "$mode" = no-identity ]; then
+		echo "$3: no identity found" >&2
+		exit 1
+	fi
+	[ "$2" = --sign ] && [ "$4" = --identifier ] && [ "$6" = --timestamp ] || exit 1
+	if [ -d "$target" ]; then
+		grep -Fq "<string>$5</string>" "$target/Contents/Info.plist" || exit 1
+	fi
+	printf '\nsigned:%s\n' "$5" >>"$file"
+	;;
+--verify)
+	[ "$mode" != invalid ] && grep -aq '^signed:' "$file"
+	;;
+--display)
+	team=73D5UVY728
+	identifier="$(grep -a '^signed:' "$file" | tail -n 1 | cut -d: -f2)"
+	authority="Developer ID Application: YuLei Liao (73D5UVY728)"
+	stamp="Timestamp=23 Dec 2026 at 3:32:10 AM"
+	case "$mode" in
+	wrong-team) team=AAAAAAAAAA ;;
+	wrong-identifier) identifier=a.out ;;
+	wrong-authority) authority="Apple Distribution: YuLei Liao (73D5UVY728)" ;;
+	no-timestamp) stamp="Signed Time=23 Dec 2026 at 3:32:10 AM" ;;
+	esac
+	printf 'Identifier=%s\nAuthority=%s\n%s\nTeamIdentifier=%s\n' "$identifier" "$authority" "$stamp" "$team" >&2
+	;;
+*) exit 1 ;;
+esac

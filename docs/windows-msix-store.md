@@ -64,18 +64,18 @@ pwsh packaging/msix/build-msix.ps1 -Version 1.0.0 -BinDir bin -OutDir out -TestI
 | --- | --- | --- |
 | push touching `packaging/msix/` or the workflow | test, signed | run artifact, version `0.0.1` |
 | `workflow_dispatch` (ref, version, test_identity) | test or Store | run artifact |
-| called by Release for a stable `vX.Y.Z` tag | Store | attached to that GitHub Release |
+| called by Release published for a stable `vX.Y.Z` tag | Store | attached to that GitHub Release |
 
 - The Store identity comes from the repository variables `KANDER_MSIX_IDENTITY_NAME`, `KANDER_MSIX_PUBLISHER`, and `KANDER_MSIX_PUBLISHER_DISPLAY_NAME` (Settings > Secrets and variables > Actions > Variables; they are public values, not secrets).
-- When Release calls the workflow while a variable is unset, the job emits a notice and builds nothing; the release itself still succeeds. A manual Store build with unset variables fails.
-- Release calls the workflow only for tags without `-`.
+- When Release published calls the workflow while a variable is unset, the job emits a notice and builds nothing; the release is already published and stays unchanged. A manual Store build with unset variables fails.
+- `release-published.yml` runs when a GitHub Release is published. It calls the workflow only for tags without `-` and grants it `contents: write`, which attaching the bundle needs. Pushing a tag alone builds no bundle.
 - GitHub offers `workflow_dispatch` only for workflow files on the default branch (`main`), so manual runs need a release that contains this file.
 
 ## Getting the First Store Upload Bundle
 
 1. In Partner Center, create a product of type **MSIX or PWA app** (not "EXE or MSI app") and reserve the name Kander.
 2. Copy the three package identity values from the product's identity page and store them as the repository variables above, for example `gh variable set KANDER_MSIX_IDENTITY_NAME --repo dualface/kander --body '...'`.
-3. Release a new version through the normal release order in `AGENTS.md` "Releases" (this needs the `develop` to `main` fast-forward and the tag). The version needs a first part of at least 1, so the first Store release cannot be a `0.Y.Z` tag. The Release workflow attaches `kander_<X.Y.Z>.0.msixbundle` to the GitHub Release; for a `0.Y.Z` tag with the variables set, the MSIX job fails on the version rule and the release itself stays published.
+3. Release a new version through the normal release order in `AGENTS.md` "Releases" (this needs the `develop` to `main` fast-forward and the tag). The version needs a first part of at least 1, so the first Store release cannot be a `0.Y.Z` tag. After the release is published, the Release published workflow attaches `kander_<X.Y.Z>.0.msixbundle` to the GitHub Release; for a `0.Y.Z` tag with the variables set, the MSIX job fails on the version rule and the release itself stays published.
 4. After a release that contains `msix.yml`, `workflow_dispatch` with `test_identity` off can rebuild the Store bundle for an existing tag as a run artifact, for example after the variables were set too late.
 5. Upload the bundle in a new submission and fill in the submission materials below. The first submission is manual.
 

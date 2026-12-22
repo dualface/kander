@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'ssh %s\n' "$*" >>"$FAKE_LOG"
+if [ -n "${FAKE_SSH_FAIL-}" ]; then
+	echo "ssh: connect to host mac port 22: Connection refused" >&2
+	exit 255
+fi
+while [ "$1" = -o ]; do shift 2; done
+shift
+exec sh -c "$*"
