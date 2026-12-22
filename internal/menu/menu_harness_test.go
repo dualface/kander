@@ -108,11 +108,9 @@ func newHarness(t *testing.T) *harness {
 	fakeBin := filepath.Join(root, "bin")
 	testassert.NoErr(t, os.MkdirAll(fakeBin, 0o755))
 	testassert.NoErr(t, copyFile(testKander, filepath.Join(fakeBin, "kander"), 0o755))
-	// In-process probes (the herdr default install directory and friends) also
-	// read HOME/USERPROFILE/LOCALAPPDATA, so isolate those to the temp dir too
-	// instead of letting them reach the developer's real home.
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	t.Setenv(config.EnvClientHome, filepath.Join(home, ".local", "share", "kander", "client"))
 	installtest.IsolateAgentConfigEnv(t)
 	t.Setenv("LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))
 	cfg := filepath.Join(home, ".config", "kander", "config.json")
@@ -351,8 +349,6 @@ func (h *harness) runBinOnTTY(bin, answers string, args ...string) (int, string)
 		mu.Unlock()
 		h.t.Fatalf("timeout: %s", out)
 	}
-	// Closing the slave lets the reader drain buffered output before EOF or EIO.
-	// Bound the wait in case another process inherited the terminal.
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
