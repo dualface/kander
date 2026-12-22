@@ -312,13 +312,15 @@ export function Board({
   useEffect(() => {
     const prev = lastScrollRef.current;
     const contextChanged = !prev || prev.colKey !== renderedColumnsKey || prev.contextKey !== contextKey;
-    const activeChanged = activeId !== null && (!prev || prev.activeId !== activeId || prev.activeState !== activeCardState);
-    const selectedChanged = selectedId !== null && (!prev || prev.selectedId !== selectedId || prev.selectedState !== selectedCardState);
+    const activeVisible = activeId !== null && activeCardState !== null && renderedColumns.includes(activeCardState);
+    const selectedVisible = selectedId !== null && selectedCardState !== null && renderedColumns.includes(selectedCardState);
+    const activeChanged = activeVisible && (!prev || prev.activeId !== activeId || prev.activeState !== activeCardState);
+    const selectedChanged = selectedVisible && (!prev || prev.selectedId !== selectedId || prev.selectedState !== selectedCardState);
 
     let target: string | null = null;
-    if (activeId !== null && (activeChanged || contextChanged)) {
+    if (activeVisible && (activeChanged || contextChanged)) {
       target = activeId;
-    } else if (selectedId !== null && (selectedChanged || contextChanged)) {
+    } else if (selectedVisible && (selectedChanged || contextChanged)) {
       target = selectedId;
     }
 
@@ -354,7 +356,7 @@ export function Board({
         scrolledId: target,
       };
     }
-  }, [activeId, selectedId, renderedColumnsKey, contextKey, activeCardState, selectedCardState]);
+  }, [activeId, selectedId, renderedColumns, renderedColumnsKey, contextKey, activeCardState, selectedCardState]);
 
   const handleShowEarlier = (state: string, nextStart: number) => {
     setWindowState((previous) => {

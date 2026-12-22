@@ -604,6 +604,105 @@ describe("card detail", () => {
     }
   });
 
+  it("scrolls keyboard-selected search results when open detail card is filtered out (PMQA-009)", async () => {
+    setViewportWidth(1440);
+    const backlogA = makeCard({ ...ALPHA, title: "Backlog only A" });
+    const todoB = makeCard({ ...BETA, title: "Shared result B" });
+    const doneC = makeCard({ ...ZETA, title: "Shared result C" });
+    const server = defaultServer([backlogA, todoB, doneC], []);
+    server.on("GET", `${BASE}/board`, (call) => {
+      const q = (call.search.get("q") ?? "").toLowerCase();
+      const pool = [backlogA, todoB, doneC];
+      const filtered = q ? pool.filter((c) => c.title.toLowerCase().includes(q)) : pool;
+      return { body: makeBoard(filtered, { query: q }) };
+    });
+    server.on("GET", `${BASE}/tasks/${backlogA.task_id}`, { body: makeDetail(backlogA) });
+
+    const scrolledIds: string[] = [];
+    const origScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function () {
+      const id = (this as HTMLElement).dataset?.taskId;
+      if (id) {
+        scrolledIds.push(id);
+      }
+    };
+    try {
+      await renderApp(server, `#/task/${backlogA.task_id}`);
+      const panel = await screen.findByRole("complementary", { name: "Task details" });
+      await within(panel).findByRole("heading", { level: 2, name: backlogA.title });
+
+      const searchBox = screen.getByRole("searchbox", { name: "Search tasks" });
+      fireEvent.change(searchBox, { target: { value: "shared" } });
+      await waitFor(() => expect(document.querySelector(`.board [data-task-id="${backlogA.task_id}"]`)).toBeNull());
+      expect(document.querySelector(`.board [data-task-id="${todoB.task_id}"]`)).not.toBeNull();
+      expect(document.querySelector(`.board [data-task-id="${doneC.task_id}"]`)).not.toBeNull();
+
+      searchBox.blur();
+      scrolledIds.length = 0;
+      fireEvent.keyDown(window, { key: "j" });
+      await waitFor(() => expect(scrolledIds.at(-1)).toBe(todoB.task_id));
+
+      fireEvent.keyDown(window, { key: "l" });
+      await waitFor(() => expect(scrolledIds.at(-1)).toBe(doneC.task_id));
+      expect(within(panel).getByRole("heading", { level: 2, name: backlogA.title })).toBeInTheDocument();
+    } finally {
+      Element.prototype.scrollIntoView = origScrollIntoView;
+    }
+  });
+
+  it("remounts, scrolls, and focuses card 1000 on detail close after h/l shifted column window (PMQA-010)", async () => {
+    setViewportWidth(1440);
+    const todo75 = Array.from({ length: 75 }, (_, i) =>
+      makeCard({
+        task_id: `20261222-p10-todo-${String(i + 1).padStart(4, "0")}`,
+        title: `Todo card #${i + 1}`,
+        state: "todo",
+      }),
+    );
+    const done1000 = Array.from({ length: 1000 }, (_, i) =>
+      makeCard({
+        task_id: `20261222-p10-done-${String(i + 1).padStart(4, "0")}`,
+        title: `Done card #${i + 1}`,
+        state: "done",
+        result: "completed",
+      }),
+    );
+    const cardA = done1000[999];
+    const server = defaultServer([...todo75, ...done1000], []);
+    server.on("GET", `${BASE}/tasks/${cardA.task_id}`, { body: makeDetail(cardA) });
+
+    const scrolledIds: string[] = [];
+    const origScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function () {
+      const id = (this as HTMLElement).dataset?.taskId;
+      if (id) {
+        scrolledIds.push(id);
+      }
+    };
+    try {
+      await renderApp(server, `#/task/${cardA.task_id}`);
+      const panel = await screen.findByRole("complementary", { name: "Task details" });
+      await within(panel).findByRole("heading", { level: 2, name: cardA.title });
+
+      fireEvent.keyDown(window, { key: "h" });
+      fireEvent.keyDown(window, { key: "l" });
+      await waitFor(() => expect(document.querySelector(`.board [data-task-id="${cardA.task_id}"]`)).toBeNull());
+      expect(document.querySelector(`.board [data-task-id="${done1000[74].task_id}"][data-selected="true"]`)).not.toBeNull();
+
+      scrolledIds.length = 0;
+      await userEvent.click(within(panel).getByRole("button", { name: "Close" }));
+      await waitFor(() => expect(screen.queryByRole("complementary", { name: "Task details" })).not.toBeInTheDocument());
+      await waitFor(() => {
+        const linkA = document.querySelector(`.board [data-task-id="${cardA.task_id}"]`);
+        expect(linkA).not.toBeNull();
+        expect(linkA).toHaveFocus();
+      });
+      expect(scrolledIds).toContain(cardA.task_id);
+    } finally {
+      Element.prototype.scrollIntoView = origScrollIntoView;
+    }
+  }, 15_000);
+
   it("shows error with retry and never displays previous task content while switching", async () => {
     const server = defaultServer();
     let fail = true;

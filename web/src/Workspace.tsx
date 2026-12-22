@@ -106,6 +106,7 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
   const [tick, setTick] = useState(0);
   const [viewRefreshTick, setViewRefreshTick] = useState(0);
   const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
+  const [pendingFocusTaskId, setPendingFocusTaskId] = useState<string | null>(null);
   const [narrowColumnChoice, setNarrowColumnChoice] = useState<string | null>(null);
   const [focusingTaskId, setFocusingTaskId] = useState<string | null>(null);
   const [openMenuRequest, setOpenMenuRequest] = useState<OpenMenuRequest | null>(null);
@@ -770,24 +771,37 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
     }
   }, [pendingSearchFocus, view, hideHeaderOnNarrowDetail]);
 
+  const focusBoardCard = (id: string): boolean => {
+    const found = Array.from(document.querySelectorAll<HTMLElement>(".board [data-task-id]")).find((el) => el.dataset.taskId === id);
+    if (!found) return false;
+    found.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    found.focus();
+    return true;
+  };
+
   useEffect(() => {
     const prev = prevTaskIdRef.current;
     prevTaskIdRef.current = taskId;
-    if (taskId === null) {
-      setOpenMenuRequest(null);
-    } else if (prev !== taskId) {
+    if (taskId === null) setOpenMenuRequest(null);
+    else if (prev !== taskId) {
       setSelectedCardId(taskId);
+      setPendingFocusTaskId(null);
     }
-    if (view !== "board" || pendingSearchFocus || prev === null || taskId !== null) {
-      return;
+    if (view !== "board" || pendingSearchFocus || prev === null || taskId !== null || focusBoardCard(prev)) return;
+    const card = board.data?.tasks.find((item) => item.task_id === prev);
+    if (card && displayedCols.includes(card.state)) {
+      if (layoutTier === "narrow" && activeNarrowColumn !== card.state) setNarrowColumnChoice(card.state);
+      setSelectedCardId(prev);
+      setPendingFocusTaskId(prev);
     }
-    for (const el of document.querySelectorAll<HTMLElement>(".board [data-task-id]")) {
-      if (el.dataset.taskId === prev) {
-        el.focus();
-        break;
-      }
+  }, [view, taskId, pendingSearchFocus, board.data, displayedCols, layoutTier, activeNarrowColumn]);
+
+  useEffect(() => {
+    if (pendingFocusTaskId === null) return;
+    if (view !== "board" || taskId !== null || pendingSearchFocus || focusBoardCard(pendingFocusTaskId) || (board.data && !board.data.tasks.some((item) => item.task_id === pendingFocusTaskId))) {
+      setPendingFocusTaskId(null);
     }
-  }, [view, taskId, pendingSearchFocus]);
+  }, [pendingFocusTaskId, view, taskId, pendingSearchFocus, board.data, selectedCardId, activeNarrowColumn]);
 
   return (
     <div className="app">
