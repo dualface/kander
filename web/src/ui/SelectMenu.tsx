@@ -10,7 +10,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { Icon } from "./Icon";
-import { computeFloatingPosition, isComposingKey, isEditableElement, isTopOverlay, popOverlay, pushOverlay, type FloatingPosition } from "./overlay";
+import { computeFloatingPosition, focusables, isComposingKey, isEditableElement, isTopOverlay, popOverlay, pushOverlay, type FloatingPosition } from "./overlay";
 
 export interface SelectOption {
   value: string;
@@ -300,9 +300,9 @@ export function SelectMenu(props: SelectMenuProps) {
       return;
     }
     if (event.key === "Tab") {
+      event.preventDefault();
+      event.stopPropagation();
       if (allowCustom) {
-        event.preventDefault();
-        event.stopPropagation();
         if (event.shiftKey) {
           closeMenu(true);
         } else {
@@ -310,7 +310,20 @@ export function SelectMenu(props: SelectMenuProps) {
         }
         return;
       }
-      closeMenu(false);
+      const trigger = triggerRef.current;
+      const container = trigger?.closest<HTMLElement>('[role="dialog"], [role="alertdialog"]');
+      if (trigger && container) {
+        const items = focusables(container);
+        const idx = items.indexOf(trigger);
+        closeMenu(false);
+        if (idx !== -1 && items.length > 0) {
+          items[(idx + (event.shiftKey ? -1 : 1) + items.length) % items.length].focus();
+        } else {
+          trigger.focus();
+        }
+        return;
+      }
+      closeMenu(true);
       return;
     }
     if (event.key === "ArrowDown") {

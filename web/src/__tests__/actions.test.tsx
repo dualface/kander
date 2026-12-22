@@ -650,6 +650,30 @@ describe("move actions", () => {
     expect(server.callsTo("POST", `${TASK_URL}/move`)[0].body).toEqual({ action: "archive", expected_revision: ALPHA.revision, result: "wontfix", reason: "ship", decision: "d" });
   });
 
+  it("closes non-custom Archive result menu on Tab and Shift+Tab while keeping focus inside the archive sheet", async () => {
+    const server = defaultServer();
+    const panel = await open(server, ["archive"]);
+    await openMenuAction(panel, "Archive");
+    const box = dialog();
+    const resultCombo = within(box).getByRole("combobox", { name: "Archive result" });
+
+    resultCombo.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(screen.getByRole("listbox", { name: "Archive result" })).toBeInTheDocument();
+    await userEvent.tab();
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(box.contains(document.activeElement)).toBe(true);
+    expect(within(box).getByLabelText("Reason")).toHaveFocus();
+
+    resultCombo.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(screen.getByRole("listbox", { name: "Archive result" })).toBeInTheDocument();
+    await userEvent.tab({ shift: true });
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(box.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
   it("trashes with consequence warning, decision hint, reason and decision", async () => {
     const server = defaultServer();
     server.on("POST", `${TASK_URL}/move`, { body: { task_id: ALPHA.task_id, state: "trash", revision: 9 } });
