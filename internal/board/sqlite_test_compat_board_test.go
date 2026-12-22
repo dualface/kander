@@ -405,7 +405,7 @@ func CheckBoard(root string, ids []string, includeAll bool) (int, string, []stri
 	var stderr []string
 	err := testStoreRead(root, func(r *ReadTx) error {
 		var e error
-		code, stdout, stderr, e = r.CheckBoard(ids, includeAll)
+		code, stdout, stderr, _, e = r.CheckBoard(ids, includeAll)
 		return e
 	})
 	return code, stdout, stderr, err

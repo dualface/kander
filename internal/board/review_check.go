@@ -45,7 +45,7 @@ func checkRunStructure(tx *Transaction, run ReviewRun, runs map[string]ReviewRun
 	}
 	if batch.PlanID != "" {
 		p, e := batchPlan(tx, batch)
-		if e != nil {
+		if e != nil && !tx.deferTargetMismatch(e) {
 			return e
 		}
 		if !SameReviewCWD(p.CWD, run.CWD) {
@@ -66,6 +66,9 @@ func checkRunStructure(tx *Transaction, run ReviewRun, runs map[string]ReviewRun
 	targets, err := reviewBatchTargets(batch)
 	if err != nil {
 		return err
+	}
+	if mismatch := tx.deferredTargetMismatch(batch.BatchID); mismatch != nil {
+		targets = append(targets, mismatch.PlanTarget)
 	}
 	if !slices.Contains(targets, run.Commit) {
 		return reviewError("target outside batch")

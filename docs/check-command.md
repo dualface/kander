@@ -21,6 +21,21 @@ For every card the no-mode form selects (`backlog/`, `todo/`, `working/`, `hande
 
 The review gate checks all selected cards in one read-only `project.sqlite` WAL snapshot (`ReadTx`). It reads the review control group (`00000000-review-archive-group` in `group_documents`), the selected cards, and any cards named by retained historical multi-member plans from that single consistent snapshot, caching loaded review runs across cards and batches (new plans bind a single card or chain tail).
 
+## Errors and warnings
+
+A structural or review evidence problem is an error, with one exception. A review plan records a target commit for each batch, and the batch records its own. When the two differ, the check reports `plan target X != batch target Y for B`. The cards concerned are the checked card and every card in the `task_ids` of the batch:
+
+- When all of them are in `done/`, `archived/` or `trash/`, the mismatch is a warning. Those cards cannot be corrected any more.
+- When one of them is in `backlog/`, `todo/`, `working/`, `handed_off/` or `review/`, or is not on the board, the mismatch is an error.
+
+Each checked card and mismatched batch gives one warning, which starts with the ID of the checked card. Every other problem of a finished card stays an error, so `kander check --all` still reports damaged evidence through its exit code. This differs from an import, which accepts any problem of finished cards as a warning (see [Distributed server](distributed-server.md)). The completion gate, `kander review progress` and `kander next` treat every target mismatch as an error.
+
+A target mismatch does not end the check of a review run: its originals, card copies, predecessors, sidecar and findings are still verified, and damage there is an error next to the warning. A run that reviewed the plan target of such a batch counts as part of the batch. The review gate of a card, which reads dispositions and closures, still stops at its first problem. A card with a target mismatch can therefore have a problem in those records that the check does not list.
+
+Warnings never change the exit code. The server returns them in the optional `warnings` field of the check result, and the structural report in `output` gets a line with their number. The client prints each one on stderr as `warning: ...`; with `--json` each one is a notice with the code `check_warning`, and errors keep the code `check_diagnostic`. An older client shows only the number.
+
+Disposition records written before task groups were retired can hold an `authorization` object. The check reads them with that object, because closure copies and view digests cover it. It grants nothing, and new dispositions that carry it are refused.
+
 ## Liveness results
 
 After structural validation, the default and `--all` forms read the service task summaries for worker observations and handoff flows. The summaries omit card bodies. If an embedding host forbids the list route, the client requests the original full snapshot under that route’s own authorization. Other list errors propagate. A check with task IDs reads a snapshot of those tasks only. Both paths use the server observation time and claim from the same response. They print results in task ID order and report liveness only for standalone `working/` cards. Shared handoff members have flow information instead. The client does not probe terminals during this check.
@@ -38,6 +53,8 @@ After structural validation, the default and `--all` forms read the service task
 `unprobeable` and `unknown` never read as alive, and their `observation_valid` is false. The process identity check is described in [Launch, delivery, and terminal cleanup](launch-and-delivery.md#process-identity). A probe writes no card and does not change the exit code.
 
 ## Exit codes
+
+The no-mode form exits 1 when it lists at least one error and 0 when it lists none, with or without warnings. With `--json`, `exit_code` is the same number. `delivery` and `overlap` use this table:
 
 | Code | Meaning |
 | --- | --- |

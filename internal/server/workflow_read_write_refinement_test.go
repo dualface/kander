@@ -451,7 +451,7 @@ func testRWTaskClaimViewVsVisibleClaimAndExecutionState(t *testing.T) {
 	var storedClaims []board.StoredClaim
 	testassert.NoErr(t, st.Read(ctx, func(r *board.ReadTx) error {
 		var e error
-		wantCode, wantOut, wantErrs, e = r.CheckBoard(nil, false)
+		wantCode, wantOut, wantErrs, _, e = r.CheckBoard(nil, false)
 		if e != nil {
 			return e
 		}

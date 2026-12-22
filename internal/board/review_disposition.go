@@ -29,25 +29,26 @@ type ReviewWaiver struct {
 }
 
 type ReviewDisposition struct {
-	SubmittedRevision uint64            `json:"submitted_revision,omitempty"`
-	RecordID          string            `json:"record_id"`
-	PreviousRecordID  string            `json:"previous_record_id,omitempty"`
-	RunID             string            `json:"run_id"`
-	FindingID         string            `json:"finding_id"`
-	BatchID           string            `json:"batch_id"`
-	TaskID            string            `json:"task_id"`
-	Author            string            `json:"author"`
-	RecordedAt        string            `json:"recorded_at"`
-	ReportHash        string            `json:"report_hash"`
-	Original          string            `json:"original"`
-	Status            string            `json:"status"`
-	Ground            string            `json:"ground,omitempty"`
-	Basis             string            `json:"basis"`
-	FixCommit         string            `json:"fix_commit,omitempty"`
-	Mechanical        string            `json:"mechanical,omitempty"`
-	Verification      string            `json:"verification,omitempty"`
-	Waiver            *ReviewWaiver     `json:"waiver,omitempty"`
-	Withdrawal        *ReviewWithdrawal `json:"withdrawal,omitempty"`
+	Authorization     *ExecutionAuthorization `json:"authorization,omitempty" schema:"-"`
+	SubmittedRevision uint64                  `json:"submitted_revision,omitempty"`
+	RecordID          string                  `json:"record_id"`
+	PreviousRecordID  string                  `json:"previous_record_id,omitempty"`
+	RunID             string                  `json:"run_id"`
+	FindingID         string                  `json:"finding_id"`
+	BatchID           string                  `json:"batch_id"`
+	TaskID            string                  `json:"task_id"`
+	Author            string                  `json:"author"`
+	RecordedAt        string                  `json:"recorded_at"`
+	ReportHash        string                  `json:"report_hash"`
+	Original          string                  `json:"original"`
+	Status            string                  `json:"status"`
+	Ground            string                  `json:"ground,omitempty"`
+	Basis             string                  `json:"basis"`
+	FixCommit         string                  `json:"fix_commit,omitempty"`
+	Mechanical        string                  `json:"mechanical,omitempty"`
+	Verification      string                  `json:"verification,omitempty"`
+	Waiver            *ReviewWaiver           `json:"waiver,omitempty"`
+	Withdrawal        *ReviewWithdrawal       `json:"withdrawal,omitempty"`
 }
 
 const (
@@ -358,7 +359,17 @@ func validateDisposition(d ReviewDisposition, run ReviewRun, item ReviewFinding,
 	return nil
 }
 
+func (d ReviewDisposition) RejectRetiredFields() error {
+	if d.Authorization != nil {
+		return reviewError("disposition authorization is a retired field and cannot be submitted")
+	}
+	return nil
+}
+
 func (tx *Tx) SubmitReviewDispositionFull(d ReviewDisposition, expectedRevision uint64) error {
+	if err := d.RejectRetiredFields(); err != nil {
+		return err
+	}
 	if _, err := tx.ReadReviewRun(d.RunID); err != nil {
 		return err
 	}

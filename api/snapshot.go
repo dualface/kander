@@ -27,4 +27,5 @@ type CheckResult struct {
 	Code        int      `json:"code"`
 	Output      string   `json:"output"`
 	Diagnostics []string `json:"diagnostics"`
+	Warnings    []string `json:"warnings,omitempty"`
 }

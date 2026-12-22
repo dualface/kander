@@ -40,7 +40,7 @@ func BenchmarkCheckHistory(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
 				err := store.Read(b.Context(), func(r *ReadTx) error {
-					code, out, diagnostics, err := r.CheckBoard(mode.ids, mode.all)
+					code, out, diagnostics, _, err := r.CheckBoard(mode.ids, mode.all)
 					if code != 0 || len(diagnostics) != 0 {
 						b.Fatalf("%s %v", out, diagnostics[:min(3, len(diagnostics))])
 					}
@@ -78,7 +78,7 @@ func TestCheckReadsReviewEvidenceOncePerSnapshot(t *testing.T) {
 	err := testStoreRead(root, func(r *ReadTx) error {
 		q := checkDocumentReads{r.q, map[string]int{}}
 		r.q = q
-		code, _, issues, err := r.CheckBoard(nil, true)
+		code, _, issues, _, err := r.CheckBoard(nil, true)
 		if err != nil {
 			return err
 		}
@@ -146,7 +146,7 @@ func TestCheckMissingGroupHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = store.Read(t.Context(), func(r *ReadTx) error {
-		code, _, diagnostics, err := r.CheckBoard(nil, true)
+		code, _, diagnostics, _, err := r.CheckBoard(nil, true)
 		if code != 1 || len(diagnostics) != count {
 			t.Fatalf("code %d, %d diagnostics", code, len(diagnostics))
 		}

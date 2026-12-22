@@ -130,6 +130,9 @@ func (s *Server) reviewActionRoutes(mux *routeTable) {
 			if err := decode(r, &request); err != nil {
 				return outcome{err: err}
 			}
+			if err := request.Disposition.RejectRetiredFields(); err != nil {
+				return outcome{err: apiError(api.CodeInvalidRequest, err.Error())}
+			}
 			return p.reviewWrite(scope, "review-disposition", request, func(*board.ReadTx) ([]string, error) { return []string{request.Disposition.TaskID}, nil }, h, func(tx *board.Tx) (any, error) {
 				return map[string]string{"record_id": request.Disposition.RecordID}, tx.SubmitReviewDispositionFull(request.Disposition, request.ExpectedRevision)
 			})

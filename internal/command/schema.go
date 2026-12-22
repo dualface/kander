@@ -90,7 +90,7 @@ func walkSchemaStruct(t reflect.Type, prefix string, rows *[]SchemaWalkRow) {
 	for i := range t.NumField() {
 		field := t.Field(i)
 		tag := field.Tag.Get("json")
-		if tag == "-" {
+		if tag == "-" || field.Tag.Get("schema") == "-" {
 			continue
 		}
 		if field.Anonymous {

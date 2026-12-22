@@ -183,12 +183,13 @@ func (r *ReadTx) GroupEvidenceSettlement(group string) (GroupEvidenceSettlement,
 	return out, nil
 }
 
-func (r *ReadTx) CheckBoard(taskIDs []string, includeAll bool) (int, string, []string, error) {
+func (r *ReadTx) CheckBoard(taskIDs []string, includeAll bool) (int, string, []string, []string, error) {
 	return r.checkBoardSQLite(taskIDs, includeAll, false)
 }
 
 func (r *ReadTx) CheckBoardForImport() (int, string, []string, error) {
-	return r.checkBoardSQLite(nil, true, true)
+	code, output, diagnostics, _, err := r.checkBoardSQLite(nil, true, true)
+	return code, output, diagnostics, err
 }
 
 func (r *ReadTx) CheckBoardForImportProblems() (ImportCheck, error) {
@@ -304,7 +305,11 @@ func (r *ReadTx) collectBoardProblemsSQLite(taskIDs []string, includeAll, import
 	slices.Sort(reviewTasks)
 	tx := r.boardReadTx().reviewReadView()
 	tx.reviewReads.verified = make(map[checkedPublication]bool)
+	if !importHistory {
+		tx.reviewReads.mismatches = make(map[string]*batchError)
+	}
 	reviewProblems, reviewErr := tx.checkReviewEvidenceSQLite(reviewTasks)
+	tx.reviewReads.mismatches = nil
 	if reviewErr != nil {
 		allProblems = append(allProblems, Problem{Path: "", Message: reviewErr.Error()})
 	}
@@ -316,10 +321,14 @@ func (r *ReadTx) collectBoardProblemsSQLite(taskIDs []string, includeAll, import
 	return fullBoard, b, allProblems, nil
 }
 
-func (r *ReadTx) checkBoardSQLite(taskIDs []string, includeAll, importHistory bool) (int, string, []string, error) {
-	_, b, allProblems, err := r.collectBoardProblemsSQLite(taskIDs, includeAll, importHistory)
+func (r *ReadTx) checkBoardSQLite(taskIDs []string, includeAll, importHistory bool) (int, string, []string, []string, error) {
+	fullBoard, b, allProblems, err := r.collectBoardProblemsSQLite(taskIDs, includeAll, importHistory)
 	if err != nil {
-		return 1, "", nil, err
+		return 1, "", nil, nil, err
+	}
+	var warnings []string
+	if !importHistory {
+		allProblems, warnings = splitTargetMismatches(fullBoard, allProblems)
 	}
 	checked := 0
 	if len(taskIDs) > 0 || includeAll {
@@ -335,14 +344,17 @@ func (r *ReadTx) checkBoardSQLite(taskIDs []string, includeAll, importHistory bo
 	if noteErr != nil && !slices.ContainsFunc(allProblems, func(p Problem) bool { return p.Message == noteErr.Error() }) {
 		allProblems = append(allProblems, Problem{Path: "", Message: noteErr.Error()})
 	}
+	if len(warnings) > 0 {
+		notes = t("check.warning_count", itoa(len(warnings))) + "\n" + notes
+	}
 	var stderr []string
 	for _, problem := range allProblems {
 		stderr = append(stderr, t("board.invalid", problem.Message))
 	}
 	if len(allProblems) > 0 {
-		return 1, t("board.checked_valid_invalid", itoa(checked), itoa(len(allProblems))) + "\n" + notes, stderr, nil
+		return 1, t("board.checked_valid_invalid", itoa(checked), itoa(len(allProblems))) + "\n" + notes, stderr, warnings, nil
 	}
-	return 0, t("board.ok_tasks", itoa(checked)) + "\n" + notes, nil, nil
+	return 0, t("board.ok_tasks", itoa(checked)) + "\n" + notes, nil, warnings, nil
 }
 
 func (tx *Transaction) checkReviewEvidenceSQLite(ids []string) (problems []Problem, err error) {
@@ -441,7 +453,11 @@ func (tx *Transaction) checkReviewEvidenceSQLite(ids []string) (problems []Probl
 			if slices.Contains(run.SkippedMembers, id) {
 				continue
 			}
-			if e = checkRunStructure(tx, run, runs); e != nil {
+			e = checkRunStructure(tx, run, runs)
+			if mismatch := tx.deferredTargetMismatch(run.BatchID); mismatch != nil {
+				add(id, fmt.Errorf("%s: %w", runID, mismatch))
+			}
+			if e != nil {
 				add(id, e)
 				continue
 			}
@@ -501,7 +517,7 @@ func (tx *Transaction) checkReviewGateSQLite(ids []string, importHistory bool) [
 			if importHistory {
 				problems = append(problems, reviewProblem(tx, id, err.Error(), err))
 			} else {
-				problems = append(problems, Problem{Path: id, Message: err.Error()})
+				problems = append(problems, Problem{Path: id, Message: err.Error(), mismatch: readTargetMismatch(tx, id, err)})
 			}
 		}
 	}
