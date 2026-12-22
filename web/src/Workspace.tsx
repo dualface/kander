@@ -2,8 +2,18 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { errorMessage, type ApiClient } from "./api";
 import { ActionLayer } from "./components/ActionLayer";
 import type { ActionContext, DialogState } from "./components/actionContext";
-import { Board } from "./components/Board";
-import { moveBoardSelection } from "./components/boardModel";
+import { Board, BoardSkeleton } from "./components/Board";
+import type { AttentionItem } from "./components/AttentionList";
+import {
+  cardsByState,
+  defaultNarrowColumn,
+  displayedColumnStates,
+  moveBoardSelection,
+  moveColumnCardSelection,
+  stepNarrowColumn,
+} from "./components/boardModel";
+import { cardStatus, type CardStatusInfo } from "./components/cardStatus";
+import { parseTimestamp } from "./format";
 import { IssuesView } from "./components/issues/IssuesView";
 import { safeExternalUrl } from "./components/issues/safeUrl";
 import type { OptionsController } from "./components/options/OptionsView";
@@ -98,6 +108,8 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
   const [tick, setTick] = useState(0);
   const [viewRefreshTick, setViewRefreshTick] = useState(0);
   const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
+  const [narrowColumnChoice, setNarrowColumnChoice] = useState<string | null>(null);
+  const [focusingTaskId, setFocusingTaskId] = useState<string | null>(null);
   const [focusActionsTick, setFocusActionsTick] = useState(0);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -118,42 +130,30 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
   const [pendingLeave, setPendingLeave] = useState<PendingLeave | null>(null);
   const [leaveBusy, setLeaveBusy] = useState(false);
   const optionsControllerRef = useRef<OptionsController | null>(null);
-  const optionsDirtyRef = useRef(false);
-  const currentlyInOptionsRef = useRef(false);
-  const adminDirtyRef = useRef(false);
-  const currentlyInAdminRef = useRef(false);
-  const adminSectionRef = useRef<SettingsSection>("agents");
   const layoutTierRef = useRef(layoutTier);
-  const lastOptionsHashRef = useRef(settingsHash("general"));
-  const lastAdminHashRef = useRef(settingsHash("agents"));
+  const guardRef = useRef<{ source: PendingLeaveSource | null; section: SettingsSection; hash: string }>({
+    source: null,
+    section: "general",
+    hash: settingsHash("general"),
+  });
   const approvedHashRef = useRef<string | null>(null);
   const currentHistIdxRef = useRef<number>(0);
   const revertingToIdxRef = useRef<number | null>(null);
   const approvedHistoryIdxRef = useRef<number | null>(null);
   const reloadBoard = board.reload;
 
-  const currentlyInOptions =
-    view === "settings" &&
-    isOptionSettingsSection(settingsSection) &&
-    (layoutTier !== "narrow" || hasExplicitSettingsSection);
+  const settingsDetailActive = view === "settings" && (layoutTier !== "narrow" || hasExplicitSettingsSection);
+  const currentlyInOptions = settingsDetailActive && isOptionSettingsSection(settingsSection);
+  const currentlyInAdmin = settingsDetailActive && (settingsSection === "agents" || settingsSection === "hooks");
+  const activeGuardSource: PendingLeaveSource | null =
+    optionsDirty && currentlyInOptions ? "options" : adminDirty && currentlyInAdmin ? "admin" : null;
 
-  const currentlyInAdmin =
-    view === "settings" &&
-    (settingsSection === "agents" || settingsSection === "hooks") &&
-    (layoutTier !== "narrow" || hasExplicitSettingsSection);
-
-  optionsDirtyRef.current = optionsDirty;
-  currentlyInOptionsRef.current = currentlyInOptions;
-  adminDirtyRef.current = adminDirty;
-  currentlyInAdminRef.current = currentlyInAdmin;
-  if (currentlyInAdmin) {
-    adminSectionRef.current = settingsSection;
-    lastAdminHashRef.current = window.location.hash || settingsHash(settingsSection);
-  }
   layoutTierRef.current = layoutTier;
-  if (currentlyInOptions) {
-    lastOptionsHashRef.current = window.location.hash || settingsHash(settingsSection);
-  }
+  guardRef.current = {
+    source: activeGuardSource,
+    section: settingsSection,
+    hash: currentlyInOptions || currentlyInAdmin ? window.location.hash || settingsHash(settingsSection) : guardRef.current.hash,
+  };
 
   useEffect(() => {
     currentHistIdxRef.current = ensureHistoryIndex(currentHistIdxRef.current);
@@ -164,10 +164,7 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
       if (revertingToIdxRef.current !== null || approvedHistoryIdxRef.current !== null) {
         return;
       }
-      if (optionsDirtyRef.current && currentlyInOptionsRef.current && window.location.hash !== lastOptionsHashRef.current) {
-        return;
-      }
-      if (adminDirtyRef.current && currentlyInAdminRef.current && window.location.hash !== lastAdminHashRef.current) {
+      if (guardRef.current.source !== null && window.location.hash !== guardRef.current.hash) {
         return;
       }
       const idx = currentHistoryIndex();
@@ -196,47 +193,27 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
         approvedHashRef.current = null;
         return false;
       }
-      const guardOptions = optionsDirtyRef.current && currentlyInOptionsRef.current;
-      const guardAdmin = adminDirtyRef.current && currentlyInAdminRef.current;
-      if (!guardOptions && !guardAdmin) {
+      const guard = guardRef.current;
+      if (guard.source === null) {
         return false;
       }
       const nextRoute = parseRoute(nextHash);
-      if (guardOptions) {
-        const stayingInOptions =
-          nextRoute.view === "settings" &&
-          isOptionSettingsSection(nextRoute.settingsSection) &&
-          (layoutTierRef.current !== "narrow" || nextRoute.hasExplicitSettingsSection);
-        if (stayingInOptions) {
-          return false;
-        }
-        if (nextIdx !== null && currentHistIdxRef.current > 0 && nextIdx !== currentHistIdxRef.current) {
-          const delta = nextIdx - currentHistIdxRef.current;
-          revertingToIdxRef.current = currentHistIdxRef.current;
-          window.history.go(-delta);
-          setPendingLeave({ kind: "history", source: "options", delta, targetIdx: nextIdx });
-          return true;
-        }
-        window.history.replaceState(window.history.state, "", lastOptionsHashRef.current);
-        setPendingLeave({ kind: "hash", source: "options", hash: nextHash });
-        return true;
-      }
-      const stayingInSameAdmin =
+      const staying =
         nextRoute.view === "settings" &&
-        nextRoute.settingsSection === adminSectionRef.current &&
-        (layoutTierRef.current !== "narrow" || nextRoute.hasExplicitSettingsSection);
-      if (stayingInSameAdmin) {
+        (layoutTierRef.current !== "narrow" || nextRoute.hasExplicitSettingsSection) &&
+        (guard.source === "options" ? isOptionSettingsSection(nextRoute.settingsSection) : nextRoute.settingsSection === guard.section);
+      if (staying) {
         return false;
       }
       if (nextIdx !== null && currentHistIdxRef.current > 0 && nextIdx !== currentHistIdxRef.current) {
         const delta = nextIdx - currentHistIdxRef.current;
         revertingToIdxRef.current = currentHistIdxRef.current;
         window.history.go(-delta);
-        setPendingLeave({ kind: "history", source: "admin", delta, targetIdx: nextIdx });
+        setPendingLeave({ kind: "history", source: guard.source, delta, targetIdx: nextIdx });
         return true;
       }
-      window.history.replaceState(window.history.state, "", lastAdminHashRef.current);
-      setPendingLeave({ kind: "hash", source: "admin", hash: nextHash });
+      window.history.replaceState(window.history.state, "", guard.hash);
+      setPendingLeave({ kind: "hash", source: guard.source, hash: nextHash });
       return true;
     });
     return () => setHashChangeGuard(null);
@@ -324,6 +301,7 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
     (nextId: string) => {
       setSelectedProjectId(nextId);
       setSelectedCardId(null);
+      setNarrowColumnChoice(null);
       setDialog(null);
       setIssueRepo(null);
       if (taskId !== null) {
@@ -343,6 +321,67 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
     }
     applyProjectChange(nextId);
   };
+
+  useEffect(() => {
+    setNarrowColumnChoice(null);
+  }, [query]);
+
+  useEffect(() => {
+    if (taskId === null || !board.data) {
+      return;
+    }
+    const target = board.data.tasks.find((card) => card.task_id === taskId);
+    if (target) {
+      setNarrowColumnChoice(target.state);
+    }
+  }, [taskId, board.data]);
+
+  const boardNow = useMemo(() => parseTimestamp(board.data?.observed_at) ?? new Date(), [board.data]);
+  const groupedCards = useMemo(() => cardsByState(board.data?.tasks ?? []), [board.data?.tasks]);
+  const displayedCols = useMemo(
+    () => (board.data ? displayedColumnStates(board.data, groupedCards) : []),
+    [board.data, groupedCards],
+  );
+  const activeNarrowColumn = useMemo(() => {
+    if (narrowColumnChoice && displayedCols.includes(narrowColumnChoice)) {
+      return narrowColumnChoice;
+    }
+    return defaultNarrowColumn(displayedCols, groupedCards);
+  }, [narrowColumnChoice, displayedCols, groupedCards]);
+
+  const visibleSelectedCardId = useMemo(() => {
+    if (selectedCardId === null || !board.data) {
+      return null;
+    }
+    if (layoutTier === "narrow") {
+      const activeCards = groupedCards.get(activeNarrowColumn) ?? [];
+      return activeCards.some((card) => card.task_id === selectedCardId) ? selectedCardId : null;
+    }
+    return displayedCols.some((state) => (groupedCards.get(state) ?? []).some((card) => card.task_id === selectedCardId))
+      ? selectedCardId
+      : null;
+  }, [selectedCardId, board.data, layoutTier, groupedCards, activeNarrowColumn, displayedCols]);
+
+  useEffect(() => {
+    if (selectedCardId !== null && board.data !== null && visibleSelectedCardId === null) {
+      setSelectedCardId(null);
+    }
+  }, [selectedCardId, board.data, visibleSelectedCardId]);
+
+  const { statusMap, attentionItems } = useMemo(() => {
+    const map = new Map<string, CardStatusInfo>();
+    const attention: AttentionItem[] = [];
+    for (const card of board.data?.tasks ?? []) {
+      const info = cardStatus(card, boardNow, language);
+      if (info) {
+        map.set(card.task_id, info);
+        if (info.needsAttention) {
+          attention.push({ card, status: info });
+        }
+      }
+    }
+    return { statusMap: map, attentionItems: attention };
+  }, [board.data?.tasks, boardNow, language]);
 
   const executePendingLeave = useCallback(
     (pending: PendingLeave) => {
@@ -426,6 +465,7 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
       return;
     }
     setBusyAction("focus");
+    setFocusingTaskId(id);
     try {
       const result = await api.focus(project, id);
       setToast({ kind: "success", text: result.message || t("web.focused") });
@@ -433,7 +473,17 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
       setToast({ kind: "error", text: errorMessage(failure) });
     } finally {
       setBusyAction(null);
+      setFocusingTaskId(null);
     }
+  };
+
+  const handleViewAttentionCard = (id: string) => {
+    const target = board.data?.tasks.find((card) => card.task_id === id);
+    if (layoutTier === "narrow" && target) {
+      setNarrowColumnChoice(target.state);
+    }
+    setSelectedCardId(id);
+    navigateTask(id);
   };
 
   const onAction = (action: ActionName) => {
@@ -475,7 +525,7 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
   };
 
   const copySelectedTaskId = () => {
-    const targetId = selectedCardId ?? taskId;
+    const targetId = visibleSelectedCardId ?? taskId;
     if (!targetId) {
       return;
     }
@@ -492,13 +542,28 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
       if (!board.data) {
         return;
       }
-      const nextId = moveBoardSelection(board.data, selectedCardId ?? taskId, direction);
+      if (layoutTier === "narrow") {
+        if (direction === "left" || direction === "right") {
+          const nextCol = stepNarrowColumn(displayedCols, activeNarrowColumn, direction);
+          setNarrowColumnChoice(nextCol);
+          const nextCards = groupedCards.get(nextCol) ?? [];
+          setSelectedCardId(nextCards.length > 0 ? nextCards[0].task_id : null);
+          return;
+        }
+        const colCards = groupedCards.get(activeNarrowColumn) ?? [];
+        const nextId = moveColumnCardSelection(colCards, visibleSelectedCardId ?? taskId, direction);
+        if (nextId !== null) {
+          setSelectedCardId(nextId);
+        }
+        return;
+      }
+      const nextId = moveBoardSelection(board.data, visibleSelectedCardId ?? taskId, direction);
       if (nextId !== null) {
         setSelectedCardId(nextId);
       }
     },
     onOpenSelected: () => {
-      const targetId = selectedCardId ?? taskId;
+      const targetId = visibleSelectedCardId ?? taskId;
       if (targetId) {
         navigateTask(targetId);
       }
@@ -516,7 +581,7 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
       searchInputRef.current?.focus();
     },
     onOpenActions: () => {
-      const targetId = selectedCardId ?? taskId;
+      const targetId = visibleSelectedCardId ?? taskId;
       if (!targetId || isReadOnly) {
         return;
       }
@@ -718,6 +783,7 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
         selectedProjectId={currentProject.id}
         onSelectProject={handleProjectChange}
         readOnly={isReadOnly}
+        attentionCount={attentionItems.length}
         chatEnabled={capabilities.chat !== false}
         onChat={() => {
           if (!isReadOnly) {
@@ -784,14 +850,28 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
                     </button>
                   </div>
                 )}
-                {board.data === null && board.error === "" && <p className="muted state-box">{t("web.board_loading")}</p>}
+                {board.data === null && board.error === "" && <BoardSkeleton />}
                 {board.data !== null && (
                   <Board
                     data={board.data}
                     query={query}
+                    layoutTier={layoutTier}
+                    narrowColumn={activeNarrowColumn}
+                    onSelectNarrowColumn={(state) => {
+                      setNarrowColumnChoice(state);
+                      const colCards = groupedCards.get(state) ?? [];
+                      setSelectedCardId(colCards.length > 0 ? colCards[0].task_id : null);
+                    }}
                     activeId={taskId}
-                    selectedId={selectedCardId}
+                    selectedId={visibleSelectedCardId}
                     onSelect={setSelectedCardId}
+                    attentionItems={attentionItems}
+                    statuses={statusMap}
+                    now={boardNow}
+                    readOnly={isReadOnly}
+                    focusingTaskId={focusingTaskId}
+                    onFocusCard={(id) => void runFocus(id)}
+                    onViewCard={handleViewAttentionCard}
                   />
                 )}
               </section>
@@ -867,7 +947,7 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
             setLeaveBusy(false);
             setPendingLeave(null);
             if (ok) {
-              optionsDirtyRef.current = false;
+              guardRef.current = { ...guardRef.current, source: null };
               setOptionsDirty(false);
               executePendingLeave(next);
             }
@@ -875,7 +955,7 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
           onDiscard={() => {
             const next = pendingLeave;
             setPendingLeave(null);
-            optionsDirtyRef.current = false;
+            guardRef.current = { ...guardRef.current, source: null };
             setOptionsDirty(false);
             setOptionsDiscardTick((value) => value + 1);
             optionsControllerRef.current?.discard();
@@ -895,7 +975,7 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
           onConfirm={() => {
             const next = pendingLeave;
             setPendingLeave(null);
-            adminDirtyRef.current = false;
+            guardRef.current = { ...guardRef.current, source: null };
             setAdminDirty(false);
             setAdminDiscardTick((value) => value + 1);
             executePendingLeave(next);

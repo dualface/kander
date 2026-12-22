@@ -1,9 +1,10 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import { ACTIVE_CARDS, makeBoard, makeCard, makeDetail, makeMeta, PROJECT } from "../test/fixtures";
+import { ACTIVE_CARDS, makeBoard, makeCard, makeDetail, makeFullOptionsCatalog, makeMeta, PROJECT } from "../test/fixtures";
 import { defaultServer, FakeEventSource } from "../test/mocks";
 import { renderApp } from "../test/render";
+import { setViewportWidth } from "../test/viewport";
 
 const OTHER_PROJECT = "other-repo";
 const OTHER_CARD = makeCard({ task_id: "20261217-remote-task", title: "Remote readonly card", state: "todo", local: false });
@@ -98,5 +99,57 @@ describe("multi-project read-only switching", () => {
 
     expect(await screen.findByText(/GitHub Issues are only available for the active local project/)).toBeInTheDocument();
     expect(server.callsTo("GET", `/api/projects/${OTHER_PROJECT}/issues`)).toHaveLength(0);
+  });
+
+  it("resets narrow column choice on direct project switch and after discarding unsaved settings changes", async () => {
+    setViewportWidth(390);
+    const otherDone = makeCard({ task_id: "20261217-remote-done-task", title: "Remote done card", state: "done", result: "completed", local: false });
+    const server = multiProjectServer();
+    server.on("GET", `/api/projects/${OTHER_PROJECT}/board`, {
+      body: makeBoard([OTHER_CARD, otherDone], { project: OTHER_PROJECT, cursor: "cursor-other-1" }),
+    });
+    server.on("GET", "/api/options", (call) => ({
+      body: makeFullOptionsCatalog((call.search.get("scope") as "project" | "global") ?? "project"),
+    }));
+
+    const user = userEvent.setup();
+    const first = await renderApp(server);
+
+    const chipsGroup = screen.getByRole("group", { name: "Board columns" });
+    await user.click(within(chipsGroup).getByRole("button", { name: /^Done/ }));
+    expect(screen.getByRole("region", { name: /^Done/ })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Show sidebar" }));
+    const drawer = screen.getByRole("dialog", { name: "Sidebar" });
+    await user.click(within(drawer).getByRole("button", { name: new RegExp(OTHER_PROJECT) }));
+
+    expect(await screen.findByRole("region", { name: /^To do/ })).toBeInTheDocument();
+    expect(screen.getByText("Remote readonly card")).toBeInTheDocument();
+    first.unmount();
+
+    await renderApp(server);
+    const chipsGroup2 = screen.getByRole("group", { name: "Board columns" });
+    await user.click(within(chipsGroup2).getByRole("button", { name: /^Done/ }));
+    expect(screen.getByRole("region", { name: /^Done/ })).toBeInTheDocument();
+
+    setViewportWidth(1440);
+    await user.click(await screen.findByRole("button", { name: "Settings" }));
+
+    const combo = await screen.findByRole("combobox", { name: "CLI & terminal language" });
+    await user.click(combo);
+    const listbox = screen.getByRole("listbox", { name: "CLI & terminal language" });
+    await user.click(within(listbox).getByRole("option", { name: "简体中文" }));
+
+    const projectList = screen.getByRole("list", { name: "Projects" });
+    await user.click(within(projectList).getByRole("button", { name: new RegExp(OTHER_PROJECT) }));
+
+    const leaveDialog = await screen.findByRole("alertdialog", { name: "Unsaved changes" });
+    await user.click(within(leaveDialog).getByRole("button", { name: "Discard changes" }));
+
+    await user.click(screen.getByRole("button", { name: /^Board/ }));
+    setViewportWidth(390);
+
+    expect(await screen.findByRole("region", { name: /^To do/ })).toBeInTheDocument();
+    expect(screen.getByText("Remote readonly card")).toBeInTheDocument();
   });
 });

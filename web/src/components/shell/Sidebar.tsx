@@ -17,6 +17,7 @@ export interface SidebarProps {
   selectedProjectId: string;
   onSelectProject: (id: string) => void;
   readOnly: boolean;
+  attentionCount?: number;
   chatEnabled: boolean;
   onChat: () => void;
   onShowShortcuts: () => void;
@@ -35,12 +36,14 @@ export function Sidebar({
   selectedProjectId,
   onSelectProject,
   readOnly,
+  attentionCount = 0,
   chatEnabled,
   onChat,
   onShowShortcuts,
 }: SidebarProps) {
   const { t } = useI18n();
   const projectsHeadingId = useId();
+  const attentionBadgeId = useId();
   const drawerRef = useRef<HTMLDivElement>(null);
   const overlayIdRef = useRef<symbol>(Symbol("sidebar-drawer"));
   const onCloseRef = useRef(onClose);
@@ -135,6 +138,7 @@ export function Sidebar({
           type="button"
           className={view === "board" ? "sidebar-item sidebar-item-active" : "sidebar-item"}
           aria-current={view === "board" ? "page" : undefined}
+          aria-describedby={attentionCount > 0 ? attentionBadgeId : undefined}
           onClick={() => {
             closeAfterSelect();
             onSelectView("board");
@@ -142,7 +146,17 @@ export function Sidebar({
         >
           <Icon name="board" size={18} className="sidebar-item-icon" />
           <span className="sidebar-item-label">{t("web.nav_board")}</span>
+          {attentionCount > 0 && (
+            <span className="sidebar-attention-pill" aria-hidden="true">
+              {attentionCount}
+            </span>
+          )}
         </button>
+        {attentionCount > 0 && (
+          <span id={attentionBadgeId} className="visually-hidden">
+            {t("web.attention_heading", attentionCount)}
+          </span>
+        )}
         <button
           type="button"
           className={view === "issues" ? "sidebar-item sidebar-item-active" : "sidebar-item"}
