@@ -28,24 +28,21 @@ import (
 )
 
 const (
-	sqliteShmDMSOffset     int64 = 128
-	sqliteMainSharedStart  int64 = 1073741826
-	sqliteMainSharedEnd    int64 = 1073742335
-	externalSQLiteEnvFlag        = "KANDER_TEST_EXTERNAL_SQLITE"
-	externalSQLiteEnvPath        = "KANDER_TEST_DB_PATH"
-	externalSQLiteEnvMode        = "KANDER_TEST_DB_MODE"
-	externalSQLiteEnvIters       = "KANDER_TEST_DB_ITERS"
+	sqliteShmDMSOffset      int64 = 128
+	sqliteMainSharedStart   int64 = 1073741826
+	sqliteMainSharedEnd     int64 = 1073742335
+	procLocksRereadTimeout        = 2 * time.Second
+	procLocksRereadInterval       = 5 * time.Millisecond
+	externalSQLiteEnvFlag         = "KANDER_TEST_EXTERNAL_SQLITE"
+	externalSQLiteEnvPath         = "KANDER_TEST_DB_PATH"
+	externalSQLiteEnvMode         = "KANDER_TEST_DB_MODE"
+	externalSQLiteEnvIters        = "KANDER_TEST_DB_ITERS"
 )
 
-func hasProcPOSIXReadLock(t *testing.T, pid int, path string, wantStart, wantEnd int64) bool {
+func hasProcPOSIXReadLockOnce(t *testing.T, pidStr string, wantMajor, wantMinor, wantIno uint64, wantStart, wantEnd int64) bool {
 	t.Helper()
-	var st unix.Stat_t
-	testassert.NoErr(t, unix.Stat(path, &st), "stat %s", path)
-	wantMajor := uint64(unix.Major(uint64(st.Dev)))
-	wantMinor := uint64(unix.Minor(uint64(st.Dev)))
 	data, err := os.ReadFile("/proc/locks")
 	testassert.NoErr(t, err)
-	pidStr := strconv.Itoa(pid)
 	for line := range strings.SplitSeq(string(data), "\n") {
 		fields := strings.Fields(line)
 		if len(fields) < 8 || fields[1] != "POSIX" || fields[3] != "READ" || fields[4] != pidStr {
@@ -61,7 +58,7 @@ func hasProcPOSIXReadLock(t *testing.T, pid int, path string, wantStart, wantEnd
 		if err1 != nil || err2 != nil || err3 != nil {
 			continue
 		}
-		if major != wantMajor || minor != wantMinor || ino != st.Ino {
+		if major != wantMajor || minor != wantMinor || ino != wantIno {
 			continue
 		}
 		start, err := strconv.ParseInt(fields[6], 10, 64)
@@ -82,6 +79,26 @@ func hasProcPOSIXReadLock(t *testing.T, pid int, path string, wantStart, wantEnd
 		}
 	}
 	return false
+}
+
+func hasProcPOSIXReadLock(t *testing.T, pid int, path string, wantStart, wantEnd int64) bool {
+	t.Helper()
+	var st unix.Stat_t
+	testassert.NoErr(t, unix.Stat(path, &st), "stat %s", path)
+	wantMajor := uint64(unix.Major(uint64(st.Dev)))
+	wantMinor := uint64(unix.Minor(uint64(st.Dev)))
+	pidStr := strconv.Itoa(pid)
+	deadline := time.Now().Add(procLocksRereadTimeout)
+	for {
+		if hasProcPOSIXReadLockOnce(t, pidStr, wantMajor, wantMinor, st.Ino, wantStart, wantEnd) {
+			return true
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return false
+		}
+		time.Sleep(min(procLocksRereadInterval, remaining))
+	}
 }
 
 func assertStoreLocksHeld(t *testing.T, label, dbPath string) {
@@ -352,4 +369,43 @@ func TestLiveStoreSurvivesExternalSQLiteReaders(t *testing.T) {
 
 	assertSQLiteQuickCheckOK(t, dbPath)
 	assertSQLiteQuickCheckOK(t, eventsDB)
+}
+
+func TestHasProcPOSIXReadLockReportsMissingAndReleased(t *testing.T) {
+	t.Parallel()
+	t.Run("unlocked", func(t *testing.T) {
+		t.Parallel()
+		path := filepath.Join(FastTempDir(t), "unlocked.shm")
+		f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
+		testassert.NoErr(t, err)
+		defer f.Close()
+		_, err = f.Write(make([]byte, 256))
+		testassert.NoErr(t, err)
+		testassert.False(t, hasProcPOSIXReadLock(t, os.Getpid(), path, sqliteShmDMSOffset, sqliteShmDMSOffset), "expected missing POSIX READ lock on unlocked file")
+	})
+	t.Run("released", func(t *testing.T) {
+		t.Parallel()
+		path := filepath.Join(FastTempDir(t), "released.shm")
+		f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
+		testassert.NoErr(t, err)
+		defer f.Close()
+		_, err = f.Write(make([]byte, 256))
+		testassert.NoErr(t, err)
+		lock := unix.Flock_t{
+			Type:   unix.F_RDLCK,
+			Whence: io.SeekStart,
+			Start:  sqliteShmDMSOffset,
+			Len:    1,
+		}
+		testassert.NoErr(t, unix.FcntlFlock(f.Fd(), unix.F_SETLK, &lock))
+		testassert.True(t, hasProcPOSIXReadLock(t, os.Getpid(), path, sqliteShmDMSOffset, sqliteShmDMSOffset), "expected POSIX READ lock while held")
+		unlock := unix.Flock_t{
+			Type:   unix.F_UNLCK,
+			Whence: io.SeekStart,
+			Start:  sqliteShmDMSOffset,
+			Len:    1,
+		}
+		testassert.NoErr(t, unix.FcntlFlock(f.Fd(), unix.F_SETLK, &unlock))
+		testassert.False(t, hasProcPOSIXReadLock(t, os.Getpid(), path, sqliteShmDMSOffset, sqliteShmDMSOffset), "expected missing POSIX READ lock after release")
+	})
 }
