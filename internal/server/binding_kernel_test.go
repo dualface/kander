@@ -225,7 +225,7 @@ func TestBindingKernelRefinement(t *testing.T) {
 			testassert.NoErr(t, err)
 
 			hc.Retries = 0
-			testassert.NoErr(t, testassert.ErrOf(hc.Heartbeat(t.Context(), api.HostHeartbeat{ClientID: h.clientID, WorkerID: "w-" + h.clientID, Version: "2.0.0-test", Name: h.name, Accepting: true, OrderProtocol: api.StartOrderProtocol, Projects: []api.HostProject{{Project: "golf"}}}, 0)))
+			testassert.NoErr(t, testassert.ErrOf(hc.Heartbeat(t.Context(), api.HostHeartbeat{ClientID: h.clientID, WorkerID: "w-" + h.clientID, Version: "2.0.0-test", Name: h.name, Accepting: true, OrderProtocol: api.StartOrderProtocol, Projects: []api.HostProject{{Project: "golf", ProjectID: f.info.ID}}}, 0)))
 		}
 
 		_, err = f.project.CreateStartOrder(t.Context(), "k-so-foreign", api.NewStartOrder{TaskID: taskID, Host: "box-b"})

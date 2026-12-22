@@ -297,7 +297,7 @@ func (p *project) createOrder(scope receiptScope, req api.NewStartOrder, request
 		if !host.Accepting || host.OrderProtocol < requiredOrderProtocol {
 			return outcome{err: apiError(api.CodeHostUnsupported, "host "+host.Name+" does not take start orders")}
 		}
-		reported, ok := findHostProject(host.Projects, p.info.ID, p.info.Name)
+		reported, ok := findHostProject(host.Projects, p.info.ID)
 		if !ok {
 			return outcome{err: apiError(api.CodeHostProjectMissing, "host "+host.Name+" did not report project "+p.info.Name)}
 		}

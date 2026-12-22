@@ -83,5 +83,8 @@
   "host.forget_next": "  下一步：{{.V0}}",
   "host.forget_question": "删除这些本机记录？[y/N] ",
   "host.forget_cancelled": "已取消，未删除任何内容。",
-  "host.forget_removal_options": "执行凭据删除选项只能给出一组。"
+  "host.forget_removal_options": "执行凭据删除选项只能给出一组。",
+  "host.registration_mismatch": "项目 {{.V0}}（{{.V1}}）的登记与 {{.V2}} 不一致：{{.V3}}。请在 {{.V4}} 中用 kander init 修正绑定；在此之前本机不会上报该项目",
+  "host.registration_unchecked": "无法与 {{.V1}} 核对项目 {{.V0}} 的登记：{{.V2}}",
+  "host.registrations_skipped": "已跳过 {{.V0}} 上已登记项目的名称与仓库绑定核对"
 }

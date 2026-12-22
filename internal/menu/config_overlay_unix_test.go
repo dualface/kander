@@ -22,10 +22,10 @@ import (
 )
 
 func TestConfigShowsRepositoryBindingFromItsSingleProjectLookup(t *testing.T) {
-	for _, tc := range []struct{ kind, binding string }{
-		{"local", api.LocalRemote("client", strings.Repeat("a", 64))},
-		{"origin", "https://example.invalid/project.git"},
-		{"unbound", ""},
+	for _, tc := range []struct{ kind, binding, shown string }{
+		{"local", api.LocalRemote("client", strings.Repeat("a", 64)), "local (client client, repository aaaaaaaaaaaa)"},
+		{"origin", "https://example.invalid/project.git", "https://example.invalid/project.git"},
+		{"unbound", "", "unbound"},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			h := newHarness(t)
@@ -38,7 +38,8 @@ func TestConfigShowsRepositoryBindingFromItsSingleProjectLookup(t *testing.T) {
 			}))
 			cwd := bindProject(t, h, hs.URL, "golf")
 			out, _ := h.mustRunIn(cwd, "config")
-			testassert.Contains(t, out, "Repository binding: "+tc.kind)
+			testassert.Contains(t, out, "Repository binding: "+tc.shown)
+			testassert.Contains(t, out, "Project ID: "+api.ProjectID("golf"))
 			testassert.Eq(t, calls.Load(), int32(1), "project lookups")
 			h.mustRunIn(cwd, "config", "--json")
 			testassert.Eq(t, calls.Load(), int32(1), "JSON config queried service")
@@ -48,7 +49,6 @@ func TestConfigShowsRepositoryBindingFromItsSingleProjectLookup(t *testing.T) {
 
 const configBoardPath = "/srv/kander/projects/golf-625fe74cad4600b5/board"
 
-// projectServer answers GET /api/v1/projects?name=golf and records every request.
 type projectServer struct {
 	*httptest.Server
 	mu       sync.Mutex
@@ -78,7 +78,6 @@ func (s *projectServer) seen() []string {
 	return slices.Clone(s.requests)
 }
 
-// bindProject writes a project overlay holding the binding and returns the checkout.
 func bindProject(t *testing.T, h *harness, url, name string) string {
 	t.Helper()
 	dir := filepath.Join(h.root, "checkout")
@@ -93,7 +92,6 @@ func bindProject(t *testing.T, h *harness, url, name string) string {
 	return dir
 }
 
-// homeFiles lists every file below the harness home except the scope config.
 func homeFiles(t *testing.T, h *harness) []string {
 	t.Helper()
 	var files []string
@@ -153,7 +151,6 @@ func TestConfigJSONDoesNotContactTheServer(t *testing.T) {
 	testassert.Len(t, srv.seen(), 0, "config --json contacted the server")
 }
 
-// The binding is in force before the welcome completes, so config shows it.
 func TestConfigShowsTheBindingBeforeTheWelcomeCompletes(t *testing.T) {
 	h := newHarness(t)
 	h.writeDefault(map[string]any{"language": "en", "welcome_complete": false})
@@ -328,10 +325,6 @@ func TestWizardLanguageDefaultsToTheConfiguredLanguage(t *testing.T) {
 	testassert.Eq(t, ui.defaults[config.Text("install.choose_language")], "ja", "language default")
 }
 
-// TestOptionsAndDoctorCompatWithLegacyInstallRules verifies that legacy install_rules keys in
-// scope config.json and project .kander-config.json produce no config_ignored notices, keep
-// custom agents usable, and are dropped on Options scope and overlay saves without writing
-// anything into agent directories.
 func TestOptionsAndDoctorCompatWithLegacyInstallRules(t *testing.T) {
 	preserveBoundLanguage(t)
 	isolateOverlay(t)
@@ -354,17 +347,14 @@ func TestOptionsAndDoctorCompatWithLegacyInstallRules(t *testing.T) {
 	loaded := mustLoad(t, false)
 	testassert.Len(t, loaded.Ignored, 0)
 
-	// kander config --json emits no install_rules key and no config_ignored notice for it.
 	code, stdout, stderr := commandtest.Capture(func() int { return commandtest.Run(NewConfigCommand(), "--json") })
 	testassert.Eq(t, code, 0, "stderr=%q stdout=%s", stderr, stdout)
 	testassert.Eq(t, stderr, "")
 	testassert.NotContains(t, stdout, "install_rules")
 	testassert.NotContains(t, stdout, "config_ignored")
 
-	// Doctor does not report legacy install_rules as ignored.
 	testassert.Eq(t, reportText(CaptureReport(func() { reportIgnoredConfig(loaded) })), "", "doctor reported legacy install_rules as forward-compat issue")
 
-	// Options saves drop legacy install_rules from both scope config.json and project overlay.
 	session := mustSession(t, loaded)
 	session.AttachOverlay(config.OverlayLocation{Path: overlayPath}, mustReadOverlay(t, overlayPath))
 	session.SetTUIField("theme", "dark")

@@ -83,5 +83,8 @@
   "host.forget_next": "  Next step: {{.V0}}",
   "host.forget_question": "Remove these local records? [y/N] ",
   "host.forget_cancelled": "Cancelled; nothing was removed.",
-  "host.forget_removal_options": "Only one credential removal options value is allowed."
+  "host.forget_removal_options": "Only one credential removal options value is allowed.",
+  "host.registration_mismatch": "the registration of project {{.V0}} ({{.V1}}) does not match {{.V2}}: {{.V3}}. Correct the binding in {{.V4}} with kander init; until then this host does not report the project",
+  "host.registration_unchecked": "the registration of project {{.V0}} could not be checked against {{.V1}}: {{.V2}}",
+  "host.registrations_skipped": "skipped checking the names and repository bindings of the projects registered on {{.V0}}"
 }

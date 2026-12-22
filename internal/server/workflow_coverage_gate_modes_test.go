@@ -428,6 +428,7 @@ var workflowSites = []workflowSite{
 			`!remoteValid`,
 			`!localValid || !modeValid || (modeLocal && !hasLocal)`,
 			`!nameValid`,
+			`req.ProjectID != "" && !api.ValidProjectID(req.ProjectID)`,
 			`s.closing.Load()`,
 			`call s.decideRegisterNew`,
 			`call s.writeRegistry`,
@@ -436,6 +437,7 @@ var workflowSites = []workflowSite{
 		},
 		"projects/existing": {
 			`for `,
+			`req.ProjectID != "" && s.byName[req.Name] != req.ProjectID && s.unopenedByName[req.Name] != req.ProjectID`,
 			`ok`,
 			`ok`,
 			`errors.Is(err, errRegisterTargetChanged)`,

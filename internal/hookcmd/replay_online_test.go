@@ -885,3 +885,40 @@ func TestHookReplayOfflinePersistedCustomHooksDirDisambiguation(t *testing.T) {
 		t.Fatalf("stray .json file should not block explicit offline server replay of valid hook: code=%d stdout=%s stderr=%q", code, stdout, stderr)
 	}
 }
+
+func TestHookTestResolvesARenamedProjectOffline(t *testing.T) {
+	_, dataDir, clientHome := setupHookDirs(t)
+	const renamed, reused = "p-00000000000000aa", "p-00000000000000bb"
+	testassert := func(ok bool, format string, args ...any) {
+		t.Helper()
+		if !ok {
+			t.Fatalf(format, args...)
+		}
+	}
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	registry := filepath.Join(dataDir, "projects.json")
+	if err := os.WriteFile(registry, []byte(`{"projects":[{"id":"`+renamed+`","name":"tennis"},{"id":"`+reused+`","name":"golf"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := remote.UpdateHostRecord(clientHome, func(r *remote.HostRecord) error {
+		r.Projects = []remote.ProjectRegistration{{ServerURL: "http://127.0.0.1:7979", ProjectID: renamed, Project: "tennis", Root: "/w/old"}, {ServerURL: "http://127.0.0.1:7979", ProjectID: reused, Project: "golf", Root: "/w/new"}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, scope := range []string{scopeWorker, "server"} {
+		for project, want := range map[string][2]string{"tennis": {renamed, "tennis"}, "golf": {reused, "golf"}, renamed: {renamed, "tennis"}, "demo": {api.ProjectID("demo"), "demo"}, "p-00000000000000cc": {"p-00000000000000cc", "p-00000000000000cc"}} {
+			id, name, err := resolveTestProject(project, hooks.Definition{}, scope, dataDir)
+			testassert(err == nil && id == want[0] && name == want[1], "%s %s: got %s %s %v", scope, project, id, name, err)
+		}
+	}
+	_, root, err := resolveWorkerTarget(hooks.Definition{}, api.Event{ProjectID: renamed, ProjectName: "golf"})
+	testassert(err == nil && root == "/w/old", "root=%s err=%v", root, err)
+	if err := os.WriteFile(registry, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = resolveTestProject("golf", hooks.Definition{}, "server", dataDir)
+	testassert(err != nil, "a corrupt registry was ignored")
+}

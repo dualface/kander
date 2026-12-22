@@ -306,7 +306,8 @@ func (s PolicyState) Applied() bool {
 }
 
 func applyPolicyCache(cfg *Config, layers []policyLayer) {
-	if cfg.Project.Name == "" {
+	projectID := EffectiveProjectID(cfg)
+	if projectID == "" {
 		return
 	}
 	home, err := ClientHome()
@@ -314,7 +315,7 @@ func applyPolicyCache(cfg *Config, layers []policyLayer) {
 		cfg.Policy.Notices = []PolicyNotice{{NoticePolicyCacheInvalid, Text("policy.cache_invalid", err.Error())}}
 		return
 	}
-	serverURL, projectID := ServerURL(cfg), ProjectIDForName(cfg.Project.Name)
+	serverURL := ServerURL(cfg)
 	if snapshot, ok := rememberedPolicy(home, serverURL, projectID); ok {
 
 		ApplyServerPolicy(cfg, snapshot)

@@ -214,7 +214,7 @@ func TestLocalServerQuestionPrecedesTUIAndOutlives15Seconds(t *testing.T) {
 	session := startPTYAt(t, t.TempDir(), bin, env, "--lang", "en")
 	session.mustWaitForPlain("[Y/n]", 10*time.Second, "no question")
 	out := session.text()
-	for _, part := range []string{target, filepath.Join(home, ".local", "share", "kander-server"), "server.log", "startup-question-"} {
+	for _, part := range []string{target, filepath.Join(home, ".local", "share", "kander-server"), "server.log", filepath.Join("kander-server", "projects")} {
 		testassert.Contains(t, out, part, "missing storage path %s", part)
 	}
 	session.mu.Lock()

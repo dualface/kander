@@ -408,7 +408,7 @@ func TestSilentWriteRoutesEmitZeroEvents(t *testing.T) {
 		return err
 	})
 
-	hb := api.HostHeartbeat{ClientID: "host-silent", Name: "silent-box", WorkerID: "worker-silent", Version: "v2.0.0-test", Accepting: true, OrderProtocol: api.StartOrderProtocol, Projects: []api.HostProject{{Project: info.Name}}}
+	hb := api.HostHeartbeat{ClientID: "host-silent", Name: "silent-box", WorkerID: "worker-silent", Version: "v2.0.0-test", Accepting: true, OrderProtocol: api.StartOrderProtocol, Projects: []api.HostProject{{Project: info.Name, ProjectID: info.ID}}}
 	testassert.NoErr(t, testassert.ErrOf(c.Heartbeat(ctx, hb, 0)))
 
 	assertZeroEvents("steady host heartbeat", func() error {
@@ -621,7 +621,7 @@ func TestHostOnlineOfflineTransitionsAndLateFirstBindingEvent(t *testing.T) {
 	testassert.False(t, bindData["prev_remote"] != "" || bindData["remote"] != "https://example.invalid/late-bind.git" || bindData["prev_kind"] != "none" || bindData["kind"] != "origin", "unexpected late first-binding data: %v", bindData)
 
 	cursor = mustHeadCursor(t, s.events)
-	hb := api.HostHeartbeat{ClientID: "host-life", Name: "life-box", WorkerID: "worker-life", Version: "v2.0.0-test", Accepting: true, OrderProtocol: api.StartOrderProtocol, Projects: []api.HostProject{{Project: info.Name}}}
+	hb := api.HostHeartbeat{ClientID: "host-life", Name: "life-box", WorkerID: "worker-life", Version: "v2.0.0-test", Accepting: true, OrderProtocol: api.StartOrderProtocol, Projects: []api.HostProject{{Project: info.Name, ProjectID: info.ID}}}
 	testassert.NoErr(t, testassert.ErrOf(c.Heartbeat(ctx, hb, 0)))
 
 	onlinePage, err := s.events.store.ReadPage(ctx, eventstore.ReadPageRequest{Cursor: cursor})

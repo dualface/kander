@@ -146,7 +146,7 @@ func (p *project) scheduleGate(r *board.ReadTx, a board.StartAuthorization, c bo
 	if !host.Accepting || host.OrderProtocol < api.ScheduleOrderProtocol || c.Role != board.HandoffRoleStandalone && host.OrderProtocol < api.FinishOrderProtocol {
 		return board.ScheduleWaiting, api.CodeHostUnsupported
 	}
-	project, ok := findHostProject(host.Projects, p.info.ID, p.info.Name)
+	project, ok := findHostProject(host.Projects, p.info.ID)
 	if !ok {
 		return board.ScheduleWaiting, api.CodeHostProjectMissing
 	}
@@ -163,16 +163,9 @@ func (p *project) scheduleGate(r *board.ReadTx, a board.StartAuthorization, c bo
 	return board.ScheduleReady, "host_check_required"
 }
 
-func findHostProject(projects []api.HostProject, projectID, projectName string) (api.HostProject, bool) {
-	for _, hp := range projects {
-		if hp.ProjectID != "" && hp.ProjectID == projectID {
-			return hp, true
-		}
-	}
-	for _, hp := range projects {
-		if hp.ProjectID == "" && hp.Project == projectName {
-			return hp, true
-		}
+func findHostProject(projects []api.HostProject, projectID string) (api.HostProject, bool) {
+	if i := slices.IndexFunc(projects, func(hp api.HostProject) bool { return hp.ProjectID == projectID }); i >= 0 {
+		return projects[i], true
 	}
 	return api.HostProject{}, false
 }

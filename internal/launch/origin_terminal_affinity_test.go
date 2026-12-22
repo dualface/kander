@@ -35,7 +35,7 @@ func TestAuthorizeCapturesAndRevokesOriginTerminalContext(t *testing.T) {
 		testassert.NoErr(t, err)
 		initTestPolicy(t, f.session)
 		card := f.todo(t, "auth-origin", "- INTEGRATION_TARGET: v2")
-		_, err = remote.RegisterProject(f.session.Home, f.session.ServerURL, f.session.Info.Name, f.cwd, time.Now())
+		_, err = remote.RegisterProject(f.session.Home, f.session.ServerURL, api.ProjectID(f.session.Info.Name), f.session.Info.Name, f.cwd, time.Now())
 		testassert.NoErr(t, err)
 		hostName, err := remote.HostName(f.session.Home)
 		testassert.NoErr(t, err)
@@ -46,7 +46,7 @@ func TestAuthorizeCapturesAndRevokesOriginTerminalContext(t *testing.T) {
 			Version:       "dev",
 			Accepting:     true,
 			OrderProtocol: api.StartOrderProtocol,
-			Projects:      []api.HostProject{{Project: f.session.Info.Name, Agents: []string{"claude"}, Launchers: []string{"herdr-core", "tmux-session"}}},
+			Projects:      []api.HostProject{{Project: f.session.Info.Name, ProjectID: f.session.Info.ID, Agents: []string{"claude"}, Launchers: []string{"herdr-core", "tmux-session"}}},
 		}, 0)
 		testassert.NoErr(t, err)
 		t.Chdir(f.cwd)
@@ -176,7 +176,7 @@ func TestAuthorizeCapturesAndRevokesOriginTerminalContext(t *testing.T) {
 			Version:       "dev",
 			Accepting:     true,
 			OrderProtocol: api.StartOrderProtocol,
-			Projects:      []api.HostProject{{Project: f.session.Info.Name, Agents: []string{"claude"}, Launchers: []string{"tmux-session"}}},
+			Projects:      []api.HostProject{{Project: f.session.Info.Name, ProjectID: f.session.Info.ID, Agents: []string{"claude"}, Launchers: []string{"tmux-session"}}},
 		}, 0)
 		testassert.NoErr(t, err)
 

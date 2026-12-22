@@ -79,7 +79,7 @@ func TestScheduledStartCLIEndToEndJSONContracts(t *testing.T) {
 		Version:       "dev",
 		Accepting:     true,
 		OrderProtocol: api.FinishOrderProtocol,
-		Projects:      []api.HostProject{{Project: s.Info.Name, Agents: []string{"claude"}, Launchers: []string{"foreground", "tmux"}}},
+		Projects:      []api.HostProject{{Project: s.Info.Name, ProjectID: s.Info.ID, Agents: []string{"claude"}, Launchers: []string{"foreground", "tmux"}}},
 	}
 	_, err = s.Client.Heartbeat(ctx, hb, 0)
 	testassert.NoErr(t, err)

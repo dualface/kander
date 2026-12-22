@@ -246,5 +246,10 @@
   "server.startup_phase_writing": "書き込み",
   "server.startup_phase_checking": "検証",
   "server.startup_phase_finishing": "仕上げ",
-  "server.startup_project_migrated": "kander server: {{.V0}} 移行完了、{{.V1}} ファイル、所要 {{.V2}}"
+  "server.startup_project_migrated": "kander server: {{.V0}} 移行完了、{{.V1}} ファイル、所要 {{.V2}}",
+  "config.project_id_invalid": "project.id は 'p-' に続く 16 桁の小文字 16 進数である必要があります",
+  "config.project_id": "プロジェクト ID",
+  "config.project_renamed": "サーバーでこのプロジェクトの名前が {{.V0}} に変更されています。この checkout で kander init --project {{.V0}} を実行して新しい名前に合わせてください。",
+  "remote.project_renamed": "プロジェクト {{.V0}}（{{.V1}}）はサーバーで {{.V2}} に名前が変更されています。この checkout のメイン worktree で kander init --project {{.V2}} を実行して新しい名前に合わせてください。",
+  "remote.project_id_missing": "この checkout がプロジェクト {{.V0}} に記録している ID {{.V1}} のプロジェクトはサーバーにありません。server.url を確認するか、メイン worktree で kander init を実行してプロジェクトを設定し直してください。"
 }

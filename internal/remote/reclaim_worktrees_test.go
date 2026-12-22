@@ -293,12 +293,19 @@ func countStarts() *atomic.Int32 {
 	return &calls
 }
 
+func writeProjectRegistry(t *testing.T, dir, projects string) {
+	t.Helper()
+	testassert.NoErr(t, os.MkdirAll(dir, 0o700))
+	testassert.NoErr(t, os.WriteFile(filepath.Join(dir, "projects.json"), []byte(`{"projects":`+projects+`}`), 0o600))
+}
+
 func createBoard(t *testing.T, cfg *config.Config) string {
 	t.Helper()
 	dir, err := servicectl.DataDir("")
 	testassert.NoErr(t, err)
 	board := filepath.Join(dir, "projects", api.ProjectDirName(cfg.Project.Name), "board")
 	testassert.NoErr(t, os.MkdirAll(board, 0o700))
+	writeProjectRegistry(t, dir, `[{"id":"`+api.ProjectID(cfg.Project.Name)+`","name":"`+cfg.Project.Name+`"}]`)
 	return dir
 }
 
@@ -563,7 +570,7 @@ func TestLocalServerStartPromptDecisions(t *testing.T) {
 				t.Fatalf("input=%q available=%v err=%v", input, available.Load(), err)
 			}
 			dir, _ := servicectl.DataDir("")
-			for _, part := range []string{cfg.Server.URL, dir, filepath.Join(dir, "projects", api.ProjectDirName("gate"), "project.sqlite"), filepath.Join(dir, "server.log"), "[Y/n]"} {
+			for _, part := range []string{cfg.Server.URL, dir, filepath.Join(dir, "projects"), filepath.Join(dir, "server.log"), "[Y/n]"} {
 				testassert.Contains(t, out.String(), part, "prompt missing")
 			}
 		})

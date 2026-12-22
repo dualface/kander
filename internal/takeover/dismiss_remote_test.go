@@ -81,6 +81,9 @@ func newRemoteDismissAt(t *testing.T, slug, window string) *remoteDismiss {
 	mux.HandleFunc("GET /api/v1/version", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(api.VersionInfo{Protocol: api.ProtocolVersion, MinProtocol: api.MinProtocolVersion})
 	})
+	mux.HandleFunc("GET /api/v1/projects", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(project)
+	})
 	mux.HandleFunc("POST /api/v1/projects", func(w http.ResponseWriter, r *http.Request) { _ = json.NewEncoder(w).Encode(project) })
 	mux.HandleFunc("GET /api/v1/projects/{project}/tasks/{task}", func(w http.ResponseWriter, r *http.Request) {
 		d.shows++

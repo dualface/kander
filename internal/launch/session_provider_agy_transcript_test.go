@@ -29,7 +29,6 @@ import (
 
 const agyTestPrompt = "Read the UTF-8 task file /tmp/kander-task-start-123.md and follow it."
 
-// agyBrainDir is the brain directory below the current test home.
 func agyBrainDir(t *testing.T) string {
 	t.Helper()
 	root, err := agyBrainRoot()
@@ -37,8 +36,6 @@ func agyBrainDir(t *testing.T) string {
 	return root
 }
 
-// agyHome points the user home at a temporary directory and returns the brain
-// directory below it.
 func agyHome(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
@@ -47,8 +44,6 @@ func agyHome(t *testing.T) string {
 	return agyBrainDir(t)
 }
 
-// agyTranscriptLine is the first transcript line agy writes for a user request,
-// followed by the newline that ends it.
 func agyTranscriptLine(request string) string {
 	return agyTranscriptRecord("USER_EXPLICIT", "USER_INPUT", "<USER_REQUEST>\n"+request+"\n</USER_REQUEST>") + "\n"
 }
@@ -77,15 +72,12 @@ func newAgyScan(root string, previous map[string]struct{}, prompt string) *agyTr
 	return &agyTranscriptScan{root: root, previous: previous, prompt: prompt, settled: map[string]struct{}{}}
 }
 
-// discoverNewAgySession runs Antigravity conversation discovery for a launch
-// that sent prompt, with the given wait.
 func discoverNewAgySession(previous map[string]struct{}, prompt string, wait time.Duration) (string, error) {
 	def := &config.AgentSessionDefinition{Mode: "hook:agy-transcript"}
 	l := sessionLaunch{TaskID: "task", Prompt: prompt, Definition: def, Budget: fixedBudget(wait)}
 	return discoverLaunchSession(mustSessionProvider(def), l, previous)
 }
 
-// frozenDiscoveryClock makes discovery waits take no real time.
 func frozenDiscoveryClock(t *testing.T) {
 	t.Helper()
 	previousNow, previousSleep := nowFn, sleepFn
@@ -121,7 +113,6 @@ func TestAgySnapshotToleratesMissingRoot(t *testing.T) {
 func TestAgyDiscoveryPicksTheNewConversationOfTheLaunchInstruction(t *testing.T) {
 	root := agyHome(t)
 	def := &config.AgentSessionDefinition{Mode: "hook:agy-transcript"}
-	// An earlier launch of the same task used the same instruction text.
 	writeAgyTranscript(t, root, "0d1c-old", agyTranscriptLine(agyTestPrompt))
 	previous, err := sessionDiscoverSnapshot(def, "task", true, nil, "", fixedBudget(time.Second))
 	testassert.NoErr(t, err)
@@ -247,8 +238,6 @@ func TestAgyDiscoveryBindsNothingWithoutALaunchInstruction(t *testing.T) {
 	testassert.False(t, err == nil, "an empty instruction bound %q", got)
 }
 
-// writeUnreadableAgyTranscript writes a transcript of the launch that this user
-// cannot open.
 func writeUnreadableAgyTranscript(t *testing.T, root, id string) {
 	t.Helper()
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
@@ -272,7 +261,6 @@ func TestAgyDiscoveryReportsTheReadErrorWithoutAMatch(t *testing.T) {
 	testassert.ErrIs(t, testassert.ErrOf(discoverNewAgySession(map[string]struct{}{}, agyTestPrompt, time.Second)), os.ErrPermission)
 }
 
-// scriptedScan returns one scripted result per poll and the last one after that.
 type scriptedScan struct {
 	results []scanResult
 	polls   int
@@ -294,7 +282,6 @@ var testFailures = discoveryFailures{
 	Several: "launch.multiple_new_sessions_appeared_during_launch",
 }
 
-// recordSleeps replaces the clock with one that only moves when slept on.
 func recordSleeps(t *testing.T) *[]time.Duration {
 	t.Helper()
 	previousNow, previousSleep := nowFn, sleepFn
@@ -361,8 +348,6 @@ func TestWaitForSessionCandidatesWithoutWaitReportsNone(t *testing.T) {
 	testassert.False(t, err == nil || err.Error() != want || scan.polls != 0, "err=%v polls=%d", err, scan.polls)
 }
 
-// Every discovering provider uses the shared loop and so waits at least one
-// poll: its wait is positive even before the launch budget raises it.
 func TestSessionProvidersWaitAtLeastOnePoll(t *testing.T) {
 	for mode, provider := range sessionProviders {
 		discoverer, ok := provider.(sessionDiscoverer)
@@ -376,10 +361,6 @@ func TestSessionProvidersWaitAtLeastOnePoll(t *testing.T) {
 	}
 }
 
-// The hook list in internal/config and the providers here describe the same
-// mechanisms: one provider per hook, with the capabilities the flags declare.
-// ResolveEmptyReference is not compared: the resolver capability is not ported
-// to this branch, and internal/liveness is the only consumer of that flag.
 func TestSessionProvidersMatchTheRegisteredHooks(t *testing.T) {
 	for _, hook := range config.RegisteredSessionHooks() {
 		mode := "hook:" + hook.Name
@@ -412,7 +393,6 @@ func TestSessionProvidersMatchTheRegisteredHooks(t *testing.T) {
 		testassert.CheckFalse(t, isHook && !registered, "provider %q is not registered in config", name)
 		testassert.CheckEq(t, provider.Mode(), mode, "provider registered as")
 	}
-	// discovered is a plain mode, not a hook, with the same discovery flags.
 	def := &config.AgentSessionDefinition{Mode: "discovered"}
 	testassert.CheckFalse(t, !config.SessionDiscoversAfterStart(def) || !sessionDiscovers(sessionProviders["discovered"]) || !config.SessionPersistsAfterStart(def) || !sessionPersists(sessionProviders["discovered"]), "discovered provider and config flags disagree")
 }
@@ -423,8 +403,6 @@ func TestOnlyTheNoneProviderIsNotResumable(t *testing.T) {
 	}
 }
 
-// An unknown agent is reported as an unavailable agent, never as an
-// unsupported one.
 func TestMissingSessionProviderReportsTheUnavailableAgent(t *testing.T) {
 	cfg := config.DefaultConfig()
 	want := config.UnavailableAgentError("ghost").Error()
@@ -440,7 +418,6 @@ func TestMissingSessionProviderReportsTheUnavailableAgent(t *testing.T) {
 	}
 }
 
-// promptProvider records the launch facts it is handed.
 type promptProvider struct{ seen *sessionLaunch }
 
 func (promptProvider) Mode() string    { return "test-prompt" }
@@ -502,7 +479,7 @@ func (r *breakpointRig) advance(d time.Duration) {
 
 func (r *breakpointRig) heartbeatTarget(t *testing.T) {
 	t.Helper()
-	testassert.NoErr(t, testassert.ErrOf(r.target.Client.Heartbeat(t.Context(), api.HostHeartbeat{ClientID: r.target.Client.ClientID(), Name: r.hostName, WorkerID: "worker-" + r.hostName, Version: "test", Accepting: true, OrderProtocol: api.StartOrderProtocol, Projects: []api.HostProject{{Project: r.projectName, Agents: []string{"codex", "claude"}, Launchers: []string{"tmux-session"}}}}, 0)), "heartbeat failed")
+	testassert.NoErr(t, testassert.ErrOf(r.target.Client.Heartbeat(t.Context(), api.HostHeartbeat{ClientID: r.target.Client.ClientID(), Name: r.hostName, WorkerID: "worker-" + r.hostName, Version: "test", Accepting: true, OrderProtocol: api.StartOrderProtocol, Projects: []api.HostProject{{Project: r.projectName, ProjectID: api.ProjectID(r.projectName), Agents: []string{"codex", "claude"}, Launchers: []string{"tmux-session"}}}}, 0)), "heartbeat failed")
 }
 
 func newBreakpointRig(t *testing.T) *breakpointRig {
@@ -527,8 +504,6 @@ func newBreakpointRig(t *testing.T) *breakpointRig {
 	rig.srv = srv
 	rig.httpServer = httpServer
 
-	// Initialize a minimal git repo with an origin remote so the project
-	// supports distributed start orders.
 	repoDir := t.TempDir()
 	for _, args := range [][]string{
 		{"init", "-b", "main"},
@@ -568,10 +543,6 @@ func (r *breakpointRig) acceptOrder(t *testing.T, slug string) (api.Task, api.St
 	return task, accepted
 }
 
-// TestStartOrderBreakpointFreezeBeforeClaimBind covers the PMQA-001 crash cut
-// between local freezeRemoteLaunch (saving durable claim-pending receipt with
-// frozen ClaimKey) and server Claim: the order stays accepted/unbound (gen=0)
-// and worker settle (FailStartOrder) cleanly transitions it to failed.
 func TestStartOrderBreakpointFreezeBeforeClaimBind(t *testing.T) {
 	rig := newBreakpointRig(t)
 	task, order := rig.acceptOrder(t, "bp-freeze-before-bind")
@@ -589,7 +560,6 @@ func TestStartOrderBreakpointFreezeBeforeClaimBind(t *testing.T) {
 	testassert.NoErr(t, err)
 	testassert.NoErr(t, freezeRemoteLaunch(journal, task.TaskID, req, nil, false, ""))
 	testassert.NoErr(
-		// Crash cut BEFORE claimJournaled: persist and release journal lock.
 		t, journal.Close())
 
 	saved, found, err := rig.target.PeekAction("bp-freeze-cut", task.TaskID)
@@ -597,18 +567,11 @@ func TestStartOrderBreakpointFreezeBeforeClaimBind(t *testing.T) {
 	currentOrder, err := rig.target.Project.StartOrder(t.Context(), order.ID)
 	testassert.NoErr(t, err)
 	testassert.False(t, currentOrder.State != api.StartOrderAccepted || currentOrder.Generation != 0, "crash before Claim must leave order accepted and unbound, got %+v", currentOrder)
-	// Worker settle reports pre-claim failure cleanly on unbound order.
 	failed, err := rig.target.Project.FailStartOrder(t.Context(), "", order.ID, api.StartOrderFailure{Code: "launch_failed", Message: "crashed after freeze before claim"})
 	testassert.NoErr(t, err, "FailStartOrder on unbound order failed")
 	testassert.False(t, failed.State != api.StartOrderFailed || failed.Generation != 0, "expected failed unbound order, got %+v", failed)
 }
 
-// TestStartOrderBreakpointBoundClaimPendingRecoversViaRollback covers the
-// PMQA-001 crash cut after server Claim bound Generation=1 while the durable
-// receipt is still claim-pending (AgentCommandPending): FailStartOrder is
-// refused on the bound order, and recoverRemoteLaunch replays the frozen
-// ClaimKey, proves no executor was delivered, and rolls back the generation,
-// failing the order with OrderReasonRolledBack.
 func TestStartOrderBreakpointBoundClaimPendingRecoversViaRollback(t *testing.T) {
 	rig := newBreakpointRig(t)
 	task, order := rig.acceptOrder(t, "bp-bound-claim-pending")
@@ -632,14 +595,11 @@ func TestStartOrderBreakpointBoundClaimPendingRecoversViaRollback(t *testing.T) 
 		t.Fatal(err)
 	}
 	testassert.
-		// Crash cut BEFORE advancing receipt to launching.
 		NoErr(t, journal.Close())
 
-	// Bound order refuses worker FailStartOrder.
 	if _, err := rig.target.Project.FailStartOrder(t.Context(), "", order.ID, api.StartOrderFailure{Code: "launch_failed"}); !api.IsCode(err, api.CodeStartOrderRefused) {
 		t.Fatalf("expected CodeStartOrderRefused on bound order, got %v", err)
 	}
-	// Recovery child reopens the frozen claim-pending journal and rolls back.
 	reopened, fresh, err := rig.target.BeginAction("bp-bound-pending", task.TaskID)
 	testassert.False(t, err != nil || fresh, "expected reopened existing journal, fresh=%v err=%v", fresh, err)
 	defer reopened.Close()
@@ -650,14 +610,6 @@ func TestStartOrderBreakpointBoundClaimPendingRecoversViaRollback(t *testing.T) 
 	testassert.False(t, afterOrder.State != api.StartOrderFailed || afterOrder.Reason == nil || afterOrder.Reason.Code != api.OrderReasonRolledBack || afterOrder.Generation != grant.Claim.Generation, "expected failed(launch_rolled_back) bound order, got %+v", afterOrder)
 }
 
-// TestStartOrderBreakpointBoundLaunchingUnresolvedAndTakeoverRetires covers the
-// PMQA-001 crash cut after saving the durable launching receipt (before confirm):
-//   - worker FailStartOrder is refused on the bound order;
-//   - recoverRemoteLaunch conservatively marks the journal unresolved without
-//     rolling back or double-launching;
-//   - standalone retirement after lease TTL expiry proceeds via explicit
-//     user-authorized Takeover, superseding the order (OrderReasonSuperseded) and
-//     advancing the card to Generation 2.
 func TestStartOrderBreakpointBoundLaunchingUnresolvedAndTakeoverRetires(t *testing.T) {
 	rig := newBreakpointRig(t)
 	task, order := rig.acceptOrder(t, "bp-bound-launching")
@@ -680,7 +632,6 @@ func TestStartOrderBreakpointBoundLaunchingUnresolvedAndTakeoverRetires(t *testi
 		_ = journal.Close()
 		t.Fatal(err)
 	}
-	// Crash after the command boundary but before ExecutionConfirm.
 	journal.Value.Phase = "launching"
 	journal.Value.AgentCommand = remote.AgentCommandSent
 	if err := journal.SaveDurable(); err != nil {
@@ -689,13 +640,10 @@ func TestStartOrderBreakpointBoundLaunchingUnresolvedAndTakeoverRetires(t *testi
 	}
 	testassert.NoErr(t, journal.Close())
 
-	// Worker settle cannot fail a bound order.
 	if _, err := rig.target.Project.FailStartOrder(t.Context(), "", order.ID, api.StartOrderFailure{Code: "launch_failed"}); !api.IsCode(err, api.CodeStartOrderRefused) {
 		t.Fatalf("expected CodeStartOrderRefused on bound launching order, got %v", err)
 	}
 
-	// Recovery child sees Phase=launching, marks journal unresolved, and refuses
-	// to roll back or start a second executor.
 	reopened, fresh, err := rig.target.BeginAction("bp-bound-launching", task.TaskID)
 	testassert.False(t, err != nil || fresh, "expected reopened existing journal, fresh=%v err=%v", fresh, err)
 	err = recoverRemoteLaunch(t.Context(), rig.target, reopened)
@@ -710,16 +658,12 @@ func TestStartOrderBreakpointBoundLaunchingUnresolvedAndTakeoverRetires(t *testi
 	}
 	testassert.NoErr(t, reopened.Close())
 
-	// Even after advancing past HostOnlineWindow + StartOrderAcceptWindow + lease TTL,
-	// automatic server sweep does NOT expire or host-lost-fail a bound order.
 	rig.advance(180 * time.Second)
 	rig.heartbeatTarget(t)
 	stillBound, err := rig.requester.Project.StartOrder(t.Context(), order.ID)
 	testassert.NoErr(t, err)
 	testassert.False(t, stillBound.State != api.StartOrderAccepted || stillBound.Generation != grant.Claim.Generation, "bound order must remain accepted until explicit takeover, got %+v", stillBound)
 
-	// Standalone retirement proceeds via explicit user-authorized Takeover once
-	// the lease TTL expired, superseding the bound order and advancing to gen 2.
 	shown, err := rig.requester.Project.Show(t.Context(), task.TaskID)
 	testassert.NoErr(t, err)
 	takeoverGrant, err := rig.requester.Project.Takeover(t.Context(), "", task.TaskID, api.ClaimRequest{
@@ -739,7 +683,6 @@ func TestStartOrderBreakpointBoundLaunchingUnresolvedAndTakeoverRetires(t *testi
 	testassert.False(t, superseded.State != api.StartOrderFailed || superseded.Reason == nil || superseded.Reason.Code != api.OrderReasonSuperseded, "expected bound order failed(superseded) after standalone Takeover, got %+v", superseded)
 }
 
-// Both observers reopen the same receipt after the starter releases its lock.
 func TestStartOrderBreakpointRecoveryMatchesStopProof(t *testing.T) {
 	for _, phase := range []string{"claim-pending", "launching", "prompt-attempted", "unresolved", "unknown"} {
 		for _, window := range []string{"", "tmux:$1:@1:%1"} {

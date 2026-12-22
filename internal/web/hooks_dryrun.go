@@ -10,7 +10,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/hooks"
+	"github.com/dualface/kander/v2/internal/remote"
 )
 
 type hookTestEvent struct {
@@ -112,13 +114,33 @@ func (m *hookManager) buildTestEvent(def hooks.Definition, in *hookTestEvent) ap
 	}
 	ev.Kind, ev.ProjectName, ev.ProjectID = in.Kind, in.Project, in.ProjectID
 	if ev.ProjectID == "" && in.Project != "" && api.ValidProjectName(in.Project) {
-		ev.ProjectID = api.ProjectID(in.Project)
+		ev.ProjectID = m.testProjectID(in.Project)
 	}
 	ev.TaskID, ev.State, ev.PrevState, ev.Actor, ev.Hop = in.TaskID, in.State, in.PrevState, in.Actor, in.Hop
 	if in.Source != "" {
 		ev.Source = in.Source
 	}
 	return ev
+}
+
+func (m *hookManager) testProjectID(project string) string {
+	if api.ValidProjectID(project) {
+		return project
+	}
+	if m.project.ID != "" && m.project.Name == project {
+		return m.project.ID
+	}
+	if home, err := m.clientHome(); err == nil {
+		if record, err := remote.ReadHostRecord(home); err == nil {
+			origin := config.PolicyOrigin(m.serverURL)
+			for _, reg := range record.Projects {
+				if reg.Project == project && config.PolicyOrigin(reg.ServerURL) == origin {
+					return reg.EffectiveProjectID()
+				}
+			}
+		}
+	}
+	return api.ProjectID(project)
 }
 
 func hookSampleEventType(patterns []string) string {

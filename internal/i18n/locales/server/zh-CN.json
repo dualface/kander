@@ -246,5 +246,10 @@
   "server.startup_phase_writing": "写入",
   "server.startup_phase_checking": "校验",
   "server.startup_phase_finishing": "收尾",
-  "server.startup_project_migrated": "kander server：{{.V0}} 迁移完成，{{.V1}} 个文件，用时 {{.V2}}"
+  "server.startup_project_migrated": "kander server：{{.V0}} 迁移完成，{{.V1}} 个文件，用时 {{.V2}}",
+  "config.project_id_invalid": "project.id 必须是 'p-' 加 16 位小写十六进制数字",
+  "config.project_id": "项目 ID",
+  "config.project_renamed": "服务端已将该项目改名为 {{.V0}}。请在此 checkout 中运行 kander init --project {{.V0}} 同步新名称。",
+  "remote.project_renamed": "项目 {{.V0}}（{{.V1}}）已在服务端改名为 {{.V2}}。请在此 checkout 的主 worktree 中运行 kander init --project {{.V2}} 同步新名称。",
+  "remote.project_id_missing": "服务端没有 ID 为 {{.V1}} 的项目，而此 checkout 为项目 {{.V0}} 记录了该 ID。请检查 server.url，或在主 worktree 中运行 kander init 重新绑定项目。"
 }

@@ -114,7 +114,7 @@ Both list methods return `api.TaskSummary` rows. `Difficulty`, `Risk` and `Scale
 
 Use `Project.Document(ctx, taskID, path)` to read `spec.md`, `plan.md`, `report.md`, or an attachment at a path relative to the card directory. A missing document returns an `*api.Error` with the code `not_found`. For decision records and modes, use `Project.RecordDecision`, `Project.Decisions`, and `Project.SetDecisionMode`.
 
-For Protocol 17 event queries, use `Client.Events(ctx, api.EventStreamOptions{...})` and `Client.EventsHistory(ctx, api.EventHistoryOptions{...})` for server-wide reads, or `Project.Events(ctx, cursor, wait)`, `Project.EventsWithOptions(ctx, api.EventStreamOptions{...})`, and `Project.EventsHistory(ctx, api.EventHistoryOptions{...})` for project-scoped reads.
+For Protocol 19 event queries, use `Client.Events(ctx, api.EventStreamOptions{...})` and `Client.EventsHistory(ctx, api.EventHistoryOptions{...})` for server-wide reads, or `Project.Events(ctx, cursor, wait)`, `Project.EventsWithOptions(ctx, api.EventStreamOptions{...})`, and `Project.EventsHistory(ctx, api.EventHistoryOptions{...})` for project-scoped reads.
 
 For idempotent document writes over HTTP (`PUT /api/v1/projects/{project}/tasks/{task}/documents`), reuse the original `Idempotency-Key` and payload after a transport failure. The service replays the recorded result, including a revision conflict. After a conflict, reread the card, reconcile the change and send the new expected revision with a fresh key.
 

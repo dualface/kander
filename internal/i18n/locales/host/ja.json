@@ -83,5 +83,8 @@
   "host.forget_next": "  次の手順：{{.V0}}",
   "host.forget_question": "これらのローカル記録を削除しますか？ [y/N] ",
   "host.forget_cancelled": "キャンセルしました。何も削除していません。",
-  "host.forget_removal_options": "認証情報の削除オプションは 1 つだけ指定できます。"
+  "host.forget_removal_options": "認証情報の削除オプションは 1 つだけ指定できます。",
+  "host.registration_mismatch": "プロジェクト {{.V0}}（{{.V1}}）の登録が {{.V2}} と一致しません: {{.V3}}。{{.V4}} で kander init を使って設定を修正してください。それまでこのホストはプロジェクトを報告しません",
+  "host.registration_unchecked": "プロジェクト {{.V0}} の登録を {{.V1}} と照合できませんでした: {{.V2}}",
+  "host.registrations_skipped": "{{.V0}} に登録されたプロジェクトの名前とリポジトリの紐づけの確認をスキップしました"
 }

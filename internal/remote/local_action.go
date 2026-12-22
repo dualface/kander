@@ -202,7 +202,7 @@ func LookupHost(ctx context.Context, cfg *config.Config) (host *ReadOnlyHost, no
 	if err != nil {
 		return nil, false, err
 	}
-	project, err := c.ProjectByName(ctx, cfg.Project.Name)
+	project, err := configuredProject(ctx, c, cfg)
 	if err != nil {
 		var refused *api.Error
 		if errors.As(err, &refused) && refused.Code == api.CodeNotFound {

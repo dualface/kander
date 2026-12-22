@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	ProtocolVersion             = 18
+	ProtocolVersion             = 19
 	RetirementProtocolVersion   = 16
 	FinishProtocolVersion       = 15
 	ScheduleProtocolVersion     = 14
@@ -119,10 +119,11 @@ type ProjectList struct {
 }
 
 type RegisterProject struct {
-	Name   string `json:"name"`
-	Remote string `json:"remote,omitempty"`
-	Local  string `json:"local,omitempty"`
-	Mode   string `json:"mode,omitempty"`
+	Name      string `json:"name"`
+	ProjectID string `json:"project_id,omitempty"`
+	Remote    string `json:"remote,omitempty"`
+	Local     string `json:"local,omitempty"`
+	Mode      string `json:"mode,omitempty"`
 }
 
 type ClaimView struct {

@@ -331,7 +331,7 @@ func PlanServerForget(home, serverURL string) (*ServerForgetPlan, error) {
 		if !p.owns(r.ServerURL) {
 			continue
 		}
-		p.identify(r.ServerURL, api.ProjectID(r.Project))
+		p.identify(r.ServerURL, r.EffectiveProjectID())
 		entry := ForgetRegistration{Project: r.Project, Root: r.Root}
 		exists, readErr := fs.DirectoryExists(filepath.VolumeName(r.Root)+string(filepath.Separator), r.Root)
 		if readErr == nil && exists {
@@ -352,7 +352,7 @@ func PlanServerForget(home, serverURL string) (*ServerForgetPlan, error) {
 	if host.Scan != nil {
 		for _, s := range host.Scan.Projects {
 			if p.owns(s.ServerURL) {
-				p.identify(s.ServerURL, api.ProjectID(s.Project))
+				p.identify(s.ServerURL, s.EffectiveProjectID())
 				p.HostScans.add(ForgetEntry{Path: filepath.Join(home, HostRecordName), TaskID: s.Project})
 			}
 		}
@@ -387,7 +387,7 @@ func PlanServerForget(home, serverURL string) (*ServerForgetPlan, error) {
 				}
 			}
 			for _, reg := range host.Projects {
-				if p.owns(reg.ServerURL) && config.PolicyCachePath(home, reg.ServerURL, api.ProjectID(reg.Project)) == f.Path {
+				if p.owns(reg.ServerURL) && config.PolicyCachePath(home, reg.ServerURL, reg.EffectiveProjectID()) == f.Path {
 					known = true
 				}
 			}

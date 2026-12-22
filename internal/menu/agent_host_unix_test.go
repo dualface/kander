@@ -5,6 +5,7 @@ package menu
 import (
 	"encoding/json"
 	"maps"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/command/commandtest"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/install"
@@ -302,10 +304,10 @@ func TestScanHostRecordsAgentsLaunchersAndPath(t *testing.T) {
 	cfg.WelcomeComplete = true
 	saveConfig(t, cfg)
 	repo := testkit.InitGitRepo(t, testkit.WithDir(filepath.Join(t.TempDir(), "app")))
-	testassert.NoErr(t, testassert.ErrOf(remote.RegisterProject(clientHome, "http://hosts:7878", "app", repo, time.Now())))
+	testassert.NoErr(t, testassert.ErrOf(remote.RegisterProject(clientHome, "http://hosts:7878", api.ProjectID("app"), "app", repo, time.Now())))
 	broken := testkit.InitGitRepo(t, testkit.WithDir(filepath.Join(t.TempDir(), "broken")))
 	testkit.WriteFile(t, filepath.Join(broken, config.OverlayFilename), "{")
-	testassert.NoErr(t, testassert.ErrOf(remote.RegisterProject(clientHome, "http://hosts:7878", "gone", broken, time.Now())))
+	testassert.NoErr(t, testassert.ErrOf(remote.RegisterProject(clientHome, "http://hosts:7878", api.ProjectID("gone"), "gone", broken, time.Now())))
 
 	scan, problems, err := scanHost(clientHome, time.Now(), processScanEnvironment())
 	testassert.NoErr(t, err)
@@ -349,18 +351,18 @@ func TestDoctorRegistersABoundCheckoutOnlyWhenMissing(t *testing.T) {
 	root := remote.ProjectDir(repo)
 
 	elsewhere := t.TempDir()
-	testassert.NoErr(t, testassert.ErrOf(remote.RegisterProject(clientHome, "http://hosts:7878", "app", elsewhere, time.Now())))
+	testassert.NoErr(t, testassert.ErrOf(remote.RegisterProject(clientHome, "http://hosts:7878", api.ProjectID("app"), "app", elsewhere, time.Now())))
 	testassert.True(t, registerBoundCheckout(clientHome, cfg), "a registration elsewhere is not a failure")
 	record, err := remote.ReadHostRecord(clientHome)
 	testassert.NoErr(t, err)
-	reg, _ := record.Registration("http://hosts:7878", "app")
+	reg, _ := record.Registration("http://hosts:7878", api.ProjectID("app"))
 	testassert.Eq(t, reg.Root, elsewhere, "doctor replaced the registration")
 
 	testassert.NoErr(t, os.Remove(filepath.Join(clientHome, remote.HostRecordName)))
 	testassert.True(t, registerBoundCheckout(clientHome, cfg), "registration failed")
 	record, err = remote.ReadHostRecord(clientHome)
 	testassert.NoErr(t, err)
-	reg, ok := record.Registration("http://hosts:7878", "app")
+	reg, ok := record.Registration("http://hosts:7878", api.ProjectID("app"))
 	testassert.True(t, ok)
 	testassert.Eq(t, reg.Root, root)
 }
@@ -372,7 +374,7 @@ func TestOptionsSaveScansTheHostAgain(t *testing.T) {
 	cfg.WelcomeComplete = true
 	saveConfig(t, cfg)
 	repo := testkit.InitGitRepo(t, testkit.WithDir(filepath.Join(t.TempDir(), "app")))
-	testassert.NoErr(t, testassert.ErrOf(remote.RegisterProject(clientHome, "http://hosts:7878", "app", repo, time.Now())))
+	testassert.NoErr(t, testassert.ErrOf(remote.RegisterProject(clientHome, "http://hosts:7878", api.ProjectID("app"), "app", repo, time.Now())))
 	session := mustSession(t, cfg)
 	session.SetTUIField("theme", "dark")
 	saveSession(t, session)
@@ -398,7 +400,7 @@ func TestScanHostIncludesHerdrCoreWhenHCOnPath(t *testing.T) {
 	cfg.WelcomeComplete = true
 	saveConfig(t, cfg)
 	repo := testkit.InitGitRepo(t, testkit.WithDir(filepath.Join(t.TempDir(), "app")))
-	testassert.NoErr(t, testassert.ErrOf(remote.RegisterProject(clientHome, "http://hosts:7878", "app", repo, time.Now())))
+	testassert.NoErr(t, testassert.ErrOf(remote.RegisterProject(clientHome, "http://hosts:7878", api.ProjectID("app"), "app", repo, time.Now())))
 
 	scan, problems, err := scanHost(clientHome, time.Now(), processScanEnvironment())
 	testassert.NoErr(t, err)
@@ -414,4 +416,55 @@ func TestScanHostIncludesHerdrCoreWhenHCOnPath(t *testing.T) {
 	}
 	testassert.DeepEq(t, terminal.BackgroundLaunchers(true, func(string) string { return "" }, lookHC), []string{"herdr-core"})
 	testassert.DeepEq(t, terminal.BackgroundLaunchers(false, func(string) string { return "" }, lookHC), []string{"herdr-core"})
+}
+
+func TestDoctorReportsARenamedProjectAndKeepsItsScan(t *testing.T) {
+	_, clientHome, _ := isolatedMenuHome(t)
+	const id, origin = "p-00000000000000aa", "https://example.invalid/app.git"
+	reachable := true
+	hs := testkit.NewJSONServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case !reachable:
+			conn, _, _ := w.(http.Hijacker).Hijack()
+			_ = conn.Close()
+		case r.URL.Path == "/api/v1/projects/"+id:
+			_ = json.NewEncoder(w).Encode(api.Project{ID: id, Name: "tennis", Remote: origin})
+		case r.URL.Path == "/api/v1/hosts":
+			_ = json.NewEncoder(w).Encode(api.HostList{})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(api.Error{Code: api.CodeNotFound, Message: r.URL.Path})
+		}
+	}))
+	cfg := config.DefaultConfig()
+	cfg.WelcomeComplete = true
+	saveConfig(t, cfg)
+	repo := testkit.InitGitRepo(t, testkit.WithDir(filepath.Join(t.TempDir(), "app")))
+	testkit.RunGit(t, repo, "remote", "add", "origin", origin)
+	testkit.WriteFile(t, filepath.Join(repo, config.OverlayFilename), `{"server":{"url":"`+hs.URL+`"},"project":{"name":"golf","id":"`+id+`"}}`)
+	t.Chdir(repo)
+
+	var healthy bool
+	stdout, stderr := captureProcessOutput(t, func() { healthy = reportHost() })
+	testassert.False(t, healthy, "a renamed project was healthy")
+	testassert.Contains(t, stdout+stderr, "kander init --project tennis")
+	record, err := remote.ReadHostRecord(clientHome)
+	testassert.NoErr(t, err)
+	_, ok := record.ScanOf(hs.URL, id)
+	testassert.True(t, ok, "the scan was dropped: %+v", record.Scan)
+
+	out := captureStdoutOf(t, func() { testassert.NoErr(t, printConfig(mustLoad(t, false), "en")) })
+	testassert.Contains(t, out, config.Text("config.project_renamed", "tennis"))
+	testassert.Contains(t, out, config.Text("config.project_id")+": "+id)
+
+	reachable = false
+	stdout, stderr = captureProcessOutput(t, func() { healthy = reportHost() })
+	testassert.True(t, healthy, "an unreachable server made doctor unhealthy: %s%s", stdout, stderr)
+	testassert.Contains(t, stdout+stderr, config.Text("host.registrations_skipped", hs.URL))
+}
+
+func captureStdoutOf(t *testing.T, f func()) string {
+	t.Helper()
+	out, _ := captureProcessOutput(t, f)
+	return out
 }

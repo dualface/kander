@@ -403,7 +403,7 @@ func TestLegacySchema1StoreWithoutRenameAuditUpgradesSafely(t *testing.T) {
 	testassert.Eq(t, p.info.Name, "golf-upgraded")
 }
 
-func TestHostProjectIDValidationAndTransitionalMatching(t *testing.T) {
+func TestHostProjectIDValidationAndMatching(t *testing.T) {
 	t.Parallel()
 	f := newRebindFixture(t)
 	taskID := f.todo("host-match")
@@ -464,11 +464,24 @@ func TestHostProjectIDValidationAndTransitionalMatching(t *testing.T) {
 		Accepting: true, OrderProtocol: api.StartOrderProtocol,
 		Projects: []api.HostProject{{Project: "golf-v2"}},
 	}, 0)
-	testassert.NoErr(t, err)
+	requireAPICode(t, err, api.CodeInvalidRequest, http.StatusBadRequest)
+}
 
-	orderFallback, err := f.project.CreateStartOrder(t.Context(), "k-order-fallback", api.NewStartOrder{TaskID: taskID, Host: "box-a"})
+func TestRegisterRefusesAnIDThatNoLongerOwnsTheName(t *testing.T) {
+	t.Parallel()
+	f := newRebindFixture(t)
+	testassert.NoErr(t, testassert.ErrOf(f.project.Rename(t.Context(), "k-register-rename", api.ProjectRename{ExpectedName: "golf", NewName: "tennis"})))
+	c, err := client.New(f.http.URL, "register-client")
 	testassert.NoErr(t, err)
-	testassert.Eq(t, orderFallback.TargetClientID, "host-a")
+	for _, request := range []api.RegisterProject{{Name: "golf", ProjectID: f.info.ID}, {Name: "tennis", ProjectID: "p-0000000000000001"}} {
+		_, err = c.RegisterBinding(t.Context(), request)
+		requireAPICode(t, err, api.CodeProjectMismatch, http.StatusConflict)
+	}
+	_, err = c.RegisterBinding(t.Context(), api.RegisterProject{Name: "tennis", ProjectID: "bad"})
+	requireAPICode(t, err, api.CodeInvalidRequest, http.StatusBadRequest)
+	info, err := c.RegisterBinding(t.Context(), api.RegisterProject{Name: "tennis", ProjectID: f.info.ID})
+	testassert.NoErr(t, err)
+	testassert.Eq(t, info.ID, f.info.ID)
 }
 
 func TestProjectRenameConcurrentReadsNoRace(t *testing.T) {

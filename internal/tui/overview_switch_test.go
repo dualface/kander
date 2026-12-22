@@ -92,10 +92,14 @@ func TestResolveOverviewLocalRootAndLoaderHostRecord(t *testing.T) {
 		{ServerURL: "http://127.0.0.1:7979", Project: "different-name", Root: "/work/other", RegisteredAt: newer},
 	}
 
-	testassert.Eq(t, resolveOverviewLocalRoot(regs, "alpha", "http://127.0.0.1:7979", isDir), "/work/alpha-new")
-	testassert.Eq(t, resolveOverviewLocalRoot(regs, "wrong-name", "http://127.0.0.1:7979", isDir), "")
-	testassert.Eq(t, resolveOverviewLocalRoot(regs, "other-origin", "http://127.0.0.1:7979", isDir), "")
-	testassert.Eq(t, resolveOverviewLocalRoot(regs, "missing-dir", "http://127.0.0.1:7979", isDir), "")
+	testassert.Eq(t, resolveOverviewLocalRoot(regs, api.ProjectID("alpha"), "http://127.0.0.1:7979", isDir), "/work/alpha-new")
+	testassert.Eq(t, resolveOverviewLocalRoot(regs, api.ProjectID("wrong-name"), "http://127.0.0.1:7979", isDir), "")
+	testassert.Eq(t, resolveOverviewLocalRoot(regs, api.ProjectID("other-origin"), "http://127.0.0.1:7979", isDir), "")
+	testassert.Eq(t, resolveOverviewLocalRoot(regs, api.ProjectID("missing-dir"), "http://127.0.0.1:7979", isDir), "")
+
+	renamed := []remote.ProjectRegistration{{ServerURL: "http://127.0.0.1:7979", ProjectID: "p-00000000000000aa", Project: "alpha", Root: "/work/alpha-old"}}
+	testassert.Eq(t, resolveOverviewLocalRoot(renamed, "p-00000000000000aa", "http://127.0.0.1:7979", isDir), "/work/alpha-old")
+	testassert.Eq(t, resolveOverviewLocalRoot(renamed, api.ProjectID("alpha"), "http://127.0.0.1:7979", isDir), "")
 
 	home := t.TempDir()
 	t.Setenv(remote.EnvClientHome, home)

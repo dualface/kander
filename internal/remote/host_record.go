@@ -41,9 +41,14 @@ type HostRecord struct {
 
 type ProjectRegistration struct {
 	ServerURL    string    `json:"server_url"`
+	ProjectID    string    `json:"project_id,omitempty"`
 	Project      string    `json:"project"`
 	Root         string    `json:"root"`
 	RegisteredAt time.Time `json:"registered_at"`
+}
+
+func (p ProjectRegistration) EffectiveProjectID() string {
+	return effectiveProjectID(p.ProjectID, p.Project)
 }
 
 type HostScan struct {
@@ -56,9 +61,21 @@ type HostScan struct {
 
 type ProjectScan struct {
 	ServerURL string      `json:"server_url"`
+	ProjectID string      `json:"project_id,omitempty"`
 	Project   string      `json:"project"`
 	Agents    []AgentScan `json:"agents"`
 	Launchers []string    `json:"launchers"`
+}
+
+func (p ProjectScan) EffectiveProjectID() string {
+	return effectiveProjectID(p.ProjectID, p.Project)
+}
+
+func effectiveProjectID(id, name string) string {
+	if id != "" || name == "" {
+		return id
+	}
+	return api.ProjectID(name)
 }
 
 type AgentScan struct {
@@ -67,16 +84,20 @@ type AgentScan struct {
 	Env  map[string]string `json:"env,omitempty"`
 }
 
-func (r HostRecord) Registration(serverURL, project string) (ProjectRegistration, bool) {
-	if i := slices.IndexFunc(r.Projects, func(p ProjectRegistration) bool { return p.ServerURL == serverURL && p.Project == project }); i >= 0 {
+func (r HostRecord) Registration(serverURL, projectID string) (ProjectRegistration, bool) {
+	if i := slices.IndexFunc(r.Projects, func(p ProjectRegistration) bool {
+		return p.ServerURL == serverURL && p.EffectiveProjectID() == projectID
+	}); i >= 0 {
 		return r.Projects[i], true
 	}
 	return ProjectRegistration{}, false
 }
 
-func (r HostRecord) ScanOf(serverURL, project string) (ProjectScan, bool) {
+func (r HostRecord) ScanOf(serverURL, projectID string) (ProjectScan, bool) {
 	if r.Scan != nil {
-		if i := slices.IndexFunc(r.Scan.Projects, func(p ProjectScan) bool { return p.ServerURL == serverURL && p.Project == project }); i >= 0 {
+		if i := slices.IndexFunc(r.Scan.Projects, func(p ProjectScan) bool {
+			return p.ServerURL == serverURL && p.EffectiveProjectID() == projectID
+		}); i >= 0 {
 			return r.Scan.Projects[i], true
 		}
 	}
@@ -146,7 +167,20 @@ func ReadHostRecord(home string) (HostRecord, error) {
 	if r.Schema != hostRecordSchema {
 		return HostRecord{}, ErrHostRecordSchema
 	}
+	r.fillProjectIDs()
 	return r, nil
+}
+
+func (r *HostRecord) fillProjectIDs() {
+	for i, p := range r.Projects {
+		r.Projects[i].ProjectID = p.EffectiveProjectID()
+	}
+	if r.Scan == nil {
+		return
+	}
+	for i, p := range r.Scan.Projects {
+		r.Scan.Projects[i].ProjectID = p.EffectiveProjectID()
+	}
 }
 
 func UpdateHostRecord(home string, change func(*HostRecord) error) error {
@@ -162,16 +196,17 @@ func UpdateHostRecord(home string, change func(*HostRecord) error) error {
 			return err
 		}
 		record.Schema = hostRecordSchema
+		record.fillProjectIDs()
 		return writeJSONIndent(home, filepath.Join(home, HostRecordName), record)
 	})
 }
 
-func RegisterProject(home, serverURL, project, root string, now time.Time) (previous string, err error) {
+func RegisterProject(home, serverURL, projectID, project, root string, now time.Time) (previous string, err error) {
 	err = UpdateHostRecord(home, func(r *HostRecord) error {
 		previous = ""
-		entry := ProjectRegistration{ServerURL: serverURL, Project: project, Root: root, RegisteredAt: now.UTC()}
+		entry := ProjectRegistration{ServerURL: serverURL, ProjectID: projectID, Project: project, Root: root, RegisteredAt: now.UTC()}
 		for i, p := range r.Projects {
-			if p.ServerURL == serverURL && p.Project == project {
+			if p.ServerURL == serverURL && p.EffectiveProjectID() == projectID {
 				if p.Root != root {
 					previous = p.Root
 				}
@@ -188,14 +223,14 @@ func RegisterProject(home, serverURL, project, root string, now time.Time) (prev
 	return previous, err
 }
 
-func RegisterProjectIfMissing(home, serverURL, project, root string, now time.Time) (registered string, added bool, err error) {
+func RegisterProjectIfMissing(home, serverURL, projectID, project, root string, now time.Time) (registered string, added bool, err error) {
 	err = UpdateHostRecord(home, func(r *HostRecord) error {
-		if existing, ok := r.Registration(serverURL, project); ok {
+		if existing, ok := r.Registration(serverURL, projectID); ok {
 			registered = existing.Root
 			return errUnchanged
 		}
 		registered, added = root, true
-		r.Projects = append(r.Projects, ProjectRegistration{ServerURL: serverURL, Project: project, Root: root, RegisteredAt: now.UTC()})
+		r.Projects = append(r.Projects, ProjectRegistration{ServerURL: serverURL, ProjectID: projectID, Project: project, Root: root, RegisteredAt: now.UTC()})
 		return nil
 	})
 	if errors.Is(err, errUnchanged) {
@@ -209,7 +244,7 @@ var errUnchanged = errors.New("unchanged")
 func StoreHostScan(home string, scan HostScan) error {
 	return UpdateHostRecord(home, func(r *HostRecord) error {
 		scan.Projects = slices.DeleteFunc(slices.Clone(scan.Projects), func(p ProjectScan) bool {
-			_, registered := r.Registration(p.ServerURL, p.Project)
+			_, registered := r.Registration(p.ServerURL, p.EffectiveProjectID())
 			return !registered
 		})
 		r.Scan = &scan

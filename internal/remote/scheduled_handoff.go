@@ -57,7 +57,7 @@ func PendingScheduledHandoffs(home string, reg ProjectRegistration) ([]string, e
 	return pendingMarkers(home, reg, "scheduled-handoffs")
 }
 func pendingMarkers(home string, reg ProjectRegistration, subdir string) ([]string, error) {
-	dir := filepath.Join(home, "projects", projectNamespace(reg.ServerURL, api.ProjectID(reg.Project)), subdir)
+	dir := filepath.Join(home, "projects", projectNamespace(reg.ServerURL, reg.EffectiveProjectID()), subdir)
 	items, err := fs.ListDirectory(home, dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil

@@ -108,6 +108,7 @@ type Server struct {
 
 type Project struct {
 	Name string `json:"name,omitempty"`
+	ID   string `json:"id,omitempty"`
 }
 
 const projectNamePattern = `^[A-Za-z][A-Za-z0-9_-]{0,127}$`
@@ -115,6 +116,24 @@ const projectNamePattern = `^[A-Za-z][A-Za-z0-9_-]{0,127}$`
 var projectNameRe = regexp.MustCompile(projectNamePattern)
 
 func ValidProjectName(name string) bool { return projectNameRe.MatchString(name) }
+
+const projectIDPattern = `^p-[0-9a-f]{16}$`
+
+var projectIDRe = regexp.MustCompile(projectIDPattern)
+
+func ValidProjectID(id string) bool { return projectIDRe.MatchString(id) }
+
+func EffectiveProjectID(cfg *Config) string {
+	switch {
+	case cfg == nil:
+		return ""
+	case cfg.Project.ID != "":
+		return cfg.Project.ID
+	case cfg.Project.Name != "":
+		return ProjectIDForName(cfg.Project.Name)
+	}
+	return ""
+}
 
 func validateServer(raw any) (Server, error) {
 	return validateSingleFieldObject(raw, "config.server_must_be_a_json_object", "url", Server{}, func(val any, dst *Server) error {
@@ -129,12 +148,23 @@ func validateServer(raw any) (Server, error) {
 }
 
 func validateProject(raw any) (Project, error) {
-	return validateSingleFieldObject(raw, "config.project_must_be_a_json_object", "name", Project{}, func(val any, dst *Project) error {
+	project, err := validateSingleFieldObject(raw, "config.project_must_be_a_json_object", "name", Project{}, func(val any, dst *Project) error {
 		text, ok := val.(string)
 		if !ok || !ValidProjectName(text) {
 			return configErrorf("config.project_name_invalid")
 		}
 		dst.Name = text
+		return nil
+	})
+	if err != nil {
+		return Project{}, err
+	}
+	return validateSingleFieldObject(raw, "config.project_must_be_a_json_object", "id", project, func(val any, dst *Project) error {
+		text, ok := val.(string)
+		if !ok || text != "" && !ValidProjectID(text) {
+			return configErrorf("config.project_id_invalid")
+		}
+		dst.ID = text
 		return nil
 	})
 }

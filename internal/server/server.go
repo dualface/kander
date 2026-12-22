@@ -626,6 +626,9 @@ func (s *Server) register(req api.RegisterProject, meta ...registerMeta) (api.Pr
 		_, err := s.decideRegisterNew(baseEv, req, apiError(api.CodeInvalidRequest, "invalid project name: "+api.ProjectNameRule))
 		return api.Project{}, false, err
 	}
+	if req.ProjectID != "" && !api.ValidProjectID(req.ProjectID) {
+		return api.Project{}, false, apiError(api.CodeInvalidRequest, "invalid project_id")
+	}
 	for {
 		s.mu.Lock()
 		if s.closing.Load() {
@@ -638,6 +641,10 @@ func (s *Server) register(req api.RegisterProject, meta ...registerMeta) (api.Pr
 		if err := s.checkAuthorizedUploadTargetLocked(req.Name, meta); err != nil {
 			s.mu.Unlock()
 			return api.Project{}, false, err
+		}
+		if req.ProjectID != "" && s.byName[req.Name] != req.ProjectID && s.unopenedByName[req.Name] != req.ProjectID {
+			s.mu.Unlock()
+			return api.Project{}, false, apiError(api.CodeProjectMismatch, "project "+req.ProjectID+" is not named "+req.Name)
 		}
 		if id, ok := s.byName[req.Name]; ok {
 			p := s.projects[id]

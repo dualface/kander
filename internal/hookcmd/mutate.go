@@ -557,7 +557,7 @@ func fetchWorkerReplayEvents(ctx context.Context, c *client.Client, serverURL st
 	var projects []string
 	for _, reg := range hostRec.Projects {
 		if hooks.NormalizeServerKey(reg.ServerURL) == normTarget {
-			projects = append(projects, reg.Project)
+			projects = append(projects, reg.EffectiveProjectID())
 		}
 	}
 	slices.Sort(projects)
@@ -568,8 +568,7 @@ func fetchWorkerReplayEvents(ctx context.Context, c *client.Client, serverURL st
 
 	seen := map[string]struct{}{}
 	var combined []api.Event
-	for _, projName := range projects {
-		projID := api.ProjectID(projName)
+	for _, projID := range projects {
 		projEvents, pErr := queryHistoryEndpoint(ctx, func(ctx context.Context, q api.EventHistoryOptions) (api.EventHistoryPage, error) {
 			return c.Project(projID).EventsHistory(ctx, q)
 		}, serverURL, def, opts, limit)

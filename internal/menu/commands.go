@@ -12,6 +12,7 @@ import (
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/remote"
 )
 
 func prepareLanguage() {
@@ -22,32 +23,32 @@ const configBoardTimeout = 3 * time.Second
 
 const configClientID = "config-readonly"
 
-func serverProjectDetails(cfg *config.Config) (string, string) {
-	if cfg == nil || cfg.Project.Name == "" {
-		return "", "unbound"
+func serverProjectDetails(cfg *config.Config) config.ServerProject {
+	if cfg == nil || config.EffectiveProjectID(cfg) == "" {
+		return config.ServerProject{Binding: remote.ReadableBinding("")}
 	}
-	c, err := client.New(config.ServerURL(cfg), configClientID)
+	info, err := lookupProject(config.ServerURL(cfg), cfg.Project.ID, cfg.Project.Name)
 	if err != nil {
-		return "", "unavailable"
+		return config.ServerProject{}
+	}
+	return config.ServerProject{ID: info.ID, Name: info.Name, BoardPath: info.BoardPath, Binding: remote.ReadableBinding(info.Remote)}
+}
+
+func lookupProject(serverURL, id, name string) (api.Project, error) {
+	c, err := client.New(serverURL, configClientID)
+	if err != nil {
+		return api.Project{}, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), configBoardTimeout)
 	defer cancel()
-	info, err := c.ProjectByName(ctx, cfg.Project.Name)
-	if err != nil {
-		return "", "unavailable"
+	if id != "" {
+		return c.Project(id).Info(ctx)
 	}
-	kind := "unbound"
-	if api.IsLocalRemote(info.Remote) {
-		kind = "local"
-	} else if info.Remote != "" {
-		kind = "origin"
-	}
-	return info.BoardPath, kind
+	return c.ProjectByName(ctx, name)
 }
 
 func printConfig(cfg *config.Config, language string) error {
-	path, kind := serverProjectDetails(cfg)
-	lines, err := config.FormatConfigLinesFor(cfg, path, language, kind)
+	lines, err := config.FormatConfigLinesFor(cfg, serverProjectDetails(cfg), language)
 	if err != nil {
 		return err
 	}

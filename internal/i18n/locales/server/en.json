@@ -246,5 +246,10 @@
   "server.startup_phase_writing": "writing",
   "server.startup_phase_checking": "checking",
   "server.startup_phase_finishing": "finishing",
-  "server.startup_project_migrated": "kander server: {{.V0}} migrated, {{.V1}} files, {{.V2}}"
+  "server.startup_project_migrated": "kander server: {{.V0}} migrated, {{.V1}} files, {{.V2}}",
+  "config.project_id_invalid": "project.id must be 'p-' followed by 16 lowercase hexadecimal digits",
+  "config.project_id": "Project ID",
+  "config.project_renamed": "The server has renamed this project to {{.V0}}. Run kander init --project {{.V0}} in this checkout to follow the new name.",
+  "remote.project_renamed": "Project {{.V0}} ({{.V1}}) has been renamed to {{.V2}} on the server. Run kander init --project {{.V2}} in the main worktree of this checkout to follow the new name.",
+  "remote.project_id_missing": "The server has no project with ID {{.V1}}, which this checkout records for project {{.V0}}. Check server.url, or run kander init in the main worktree to bind the project again."
 }

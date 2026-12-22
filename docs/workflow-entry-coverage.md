@@ -240,7 +240,7 @@ The collaboration table above separately identifies the request protocol steps.
 | `publications/repeat` | Separate an identical approval from a conflicting approval and a new approval. |
 | `publications/prepare` | Validate the material and distinguish a new identity from a preparation retry. |
 | `projects/create` | Registration reports creation separately from an existing project. |
-| `projects/existing` | Resolve a registered or unavailable project and check its binding. |
+| `projects/existing` | Resolve a registered or unavailable project, refuse a `project_id` that does not hold the name, and check its binding. |
 | `binding/update` | Validate and serialize the repository change. |
 | `binding/noop` | Same-target retries inspect audit records, voids and operation identity. |
 | `binding/persist` | Stage the audit, publish the registry and void failed writes. |

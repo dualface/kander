@@ -64,6 +64,10 @@ func runInit(args []string, url string, urlGiven bool, name string, nameGiven bo
 	if err != nil {
 		return fail(err)
 	}
+	raw, err := config.LoadScopeDocument(false)
+	if err != nil {
+		return fail(err)
+	}
 	overlay := config.CloneOverlay(baseline)
 	if urlGiven {
 		config.OverlaySet(overlay, url, "server", "url")
@@ -71,13 +75,16 @@ func runInit(args []string, url string, urlGiven bool, name string, nameGiven bo
 	if nameGiven {
 		config.OverlaySet(overlay, name, "project", "name")
 	}
-	raw, err := config.LoadScopeDocument(false)
-	if err != nil {
-		return fail(err)
+	retarget := (urlGiven || nameGiven) && bindingTargetChanged(raw, baseline, overlay)
+	if retarget {
+		config.OverlayDelete(overlay, "project", "id")
 	}
 	cfg, err := config.MergeOverlayOnRaw(raw, overlay)
 	if err != nil {
 		return fail(err)
+	}
+	if retarget {
+		cfg.Project.ID = ""
 	}
 	ctx, cancel := commandContext()
 	defer cancel()
@@ -96,7 +103,7 @@ func runInit(args []string, url string, urlGiven bool, name string, nameGiven bo
 	if !protocol.advance(clientrebind.Register{Requested: rebind}) {
 		return fail(errors.New(config.Text("remote.rebind_project_unbound")))
 	}
-	session, err := OpenWith(ctx, cfg, dir, OpenOptions{QuietPolicy: true, LocalBinding: local})
+	session, err := OpenWith(ctx, cfg, dir, OpenOptions{QuietPolicy: true, LocalBinding: local, ReplaceMissingProject: true})
 	if err != nil {
 		return fail(err)
 	}
@@ -104,7 +111,9 @@ func runInit(args []string, url string, urlGiven bool, name string, nameGiven bo
 		remark("local_binding_deferred", config.Text("remote.local_binding_deferred"))
 	}
 
-	if urlGiven || nameGiven {
+	if urlGiven || nameGiven || cfg.Project.ID != session.Info.ID {
+		config.OverlaySet(overlay, session.Info.Name, "project", "name")
+		config.OverlaySet(overlay, session.Info.ID, "project", "id")
 		if _, err := config.SaveOverlayIfUnchanged(location.Path, overlay, baseline); err != nil {
 			return fail(err)
 		}
@@ -120,7 +129,7 @@ func runInit(args []string, url string, urlGiven bool, name string, nameGiven bo
 		return command.Exit(command.Result(bindResult{Binding: bindingKind(session.Info.Remote), ProjectName: session.Info.Name, ProjectID: session.Info.ID, ServerURL: session.ServerURL, BoardPath: session.Info.BoardPath, RulesFiles: rules.Written, Registration: &registration}))
 	}
 	fmt.Fprintln(stdout, config.Text("remote.project_bound", session.Info.Name, session.Info.ID, session.ServerURL))
-	fmt.Fprintln(stdout, config.Text("remote.project_repository_binding", readableBinding(session.Info.Remote)))
+	fmt.Fprintln(stdout, config.Text("remote.project_repository_binding", ReadableBinding(session.Info.Remote)))
 	if session.Info.BoardPath != "" {
 		fmt.Fprintln(stdout, config.Text("remote.project_board_path", session.Info.BoardPath))
 	}
@@ -130,12 +139,23 @@ func runInit(args []string, url string, urlGiven bool, name string, nameGiven bo
 	return nil
 }
 
+func bindingTargetChanged(raw, baseline, overlay map[string]any) bool {
+	previous, err := config.MergeOverlayOnRaw(raw, baseline)
+	if err != nil {
+		return true
+	}
+	target := config.CloneOverlay(overlay)
+	config.OverlayDelete(target, "project", "id")
+	next, err := config.MergeOverlayOnRaw(raw, target)
+	return err != nil || config.ServerURL(previous) != config.ServerURL(next) || previous.Project.Name != next.Project.Name
+}
+
 func registerCheckout(session *Session, dir string) (registrationResult, error) {
 	root, ok := RegistrationRoot(dir)
 	if !ok {
 		return registrationResult{Skipped: config.Text("host.registration_not_git", dir)}, nil
 	}
-	previous, err := RegisterProject(session.Home, session.ServerURL, session.Info.Name, root, time.Now())
+	previous, err := RegisterProject(session.Home, session.ServerURL, session.Info.ID, session.Info.Name, root, time.Now())
 	if err != nil {
 		return registrationResult{}, err
 	}
@@ -347,7 +367,7 @@ func (r *rebindProtocol) rebindCheckout(ctx context.Context, cfg *config.Config,
 	} else if target == "" {
 		return errors.New(config.Text("remote.rebind_no_origin"))
 	}
-	info, err := c.ProjectByName(ctx, cfg.Project.Name)
+	info, err := configuredProject(ctx, c, cfg)
 	if api.IsCode(err, api.CodeNotFound) {
 		return errors.New(config.Text("remote.rebind_project_missing", cfg.Project.Name))
 	}
@@ -387,7 +407,7 @@ func (r *rebindProtocol) rebindCheckout(ctx context.Context, cfg *config.Config,
 		config.ApplyServerPolicy(cfg, PolicySnapshot(*info.Policy))
 	}
 	rebindWarnings(ctx, dir, repository.Local, info.Remote, target, cfg.Git.BranchMode)
-	remark("binding_change", config.Text("remote.rebind_preview", readableBinding(info.Remote), readableBinding(target)))
+	remark("binding_change", config.Text("remote.rebind_preview", ReadableBinding(info.Remote), ReadableBinding(target)))
 	if !yes {
 		fmt.Fprint(stderr, config.Text("remote.rebind_confirm"))
 	}
@@ -414,7 +434,7 @@ func (r *rebindProtocol) rebindCheckout(ctx context.Context, cfg *config.Config,
 	return nil
 }
 
-func readableBinding(remote string) string {
+func ReadableBinding(remote string) string {
 	if id, digest, local := api.ParseLocalRemote(remote); local {
 		return config.Text("remote.rebind_local", id, digest[:12])
 	}
@@ -549,11 +569,14 @@ func repositoryPathDigest(path, goos string) string {
 	return hex.EncodeToString(digest[:])
 }
 
-func localizedBindingMismatch(ctx context.Context, c *client.Client, name string, err error) error {
+func localizedBindingMismatch(ctx context.Context, c *client.Client, cfg *config.Config, err error) error {
 	if !api.IsCode(err, api.CodeProjectMismatch) {
 		return err
 	}
-	info, readErr := c.ProjectByName(ctx, name)
+	info, readErr := configuredProject(ctx, c, cfg)
+	if api.IsCode(readErr, api.CodeProjectMismatch) {
+		return readErr
+	}
 	if readErr != nil || info.Remote == "" {
 		return err
 	}

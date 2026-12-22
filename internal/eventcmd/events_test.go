@@ -51,27 +51,6 @@ func writeJSONResponse(w http.ResponseWriter, status int, payload any) {
 	_ = json.NewEncoder(w).Encode(payload)
 }
 
-func TestIsProjectID(t *testing.T) {
-	cases := []struct {
-		in   string
-		want bool
-	}{
-		{api.ProjectID("demo"), true},
-		{"p-0123456789abcdef", true},
-		{"p-0123456789abcde", false},
-		{"p-0123456789abcdef0", false},
-		{"p-0123456789ABCDEF", false},
-		{"p-0123456789abcdeg", false},
-		{"demo", false},
-		{"", false},
-	}
-	for _, tc := range cases {
-		if got := isProjectID(tc.in); got != tc.want {
-			t.Errorf("isProjectID(%q) = %v, want %v", tc.in, got, tc.want)
-		}
-	}
-}
-
 func TestFlagValidationMatrix(t *testing.T) {
 	setupIsolatedEnv(t)
 
@@ -158,23 +137,27 @@ func TestScopeRoutingAndReadOnlyInvariants(t *testing.T) {
 		queries     []string
 		clientIDs   []string
 		sawRegister bool
-		sawLookup   bool
 	)
+	alphaID, demoID := "p-00000000000000a1", "p-00000000000000d1"
+	serverIDs := map[string]string{"bound-alpha": alphaID, "demo": demoID}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		paths = append(paths, r.URL.Path)
 		queries = append(queries, r.URL.RawQuery)
 		clientIDs = append(clientIDs, r.Header.Get(api.HeaderClientID))
 		if r.URL.Path == "/api/v1/projects" {
-			if r.Method == http.MethodPost {
+			if r.Method != http.MethodGet {
 				sawRegister = true
-			} else {
-				sawLookup = true
 			}
 		}
 		mu.Unlock()
 		if r.URL.Path == "/api/v1/version" {
 			writeJSONResponse(w, http.StatusOK, api.VersionInfo{Protocol: api.ProtocolVersion, MinProtocol: api.MinProtocolVersion, ServerVersion: "test"})
+			return
+		}
+		if r.URL.Path == "/api/v1/projects" {
+			name := r.URL.Query().Get("name")
+			writeJSONResponse(w, http.StatusOK, api.Project{ID: serverIDs[name], Name: name})
 			return
 		}
 		writeJSONResponse(w, http.StatusOK, api.EventHistoryPage{
@@ -192,8 +175,6 @@ func TestScopeRoutingAndReadOnlyInvariants(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	alphaID := api.ProjectID("bound-alpha")
-	demoID := api.ProjectID("demo")
 	explicitID := "p-0123456789abcdef"
 
 	cases := []struct {
@@ -269,8 +250,8 @@ func TestScopeRoutingAndReadOnlyInvariants(t *testing.T) {
 		})
 	}
 
-	if sawRegister || sawLookup {
-		t.Fatalf("unexpected project route hits: register=%v lookup=%v", sawRegister, sawLookup)
+	if sawRegister {
+		t.Fatal("events registered a project")
 	}
 	if _, err := os.Stat(clientHome); !os.IsNotExist(err) {
 		t.Fatalf("client home %q should not be created, stat err=%v", clientHome, err)

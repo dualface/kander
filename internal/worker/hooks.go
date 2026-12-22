@@ -12,7 +12,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/hooks"
 	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/remote"
@@ -186,18 +185,9 @@ func (h *hookAgent) resolveProjectRoot(serverKey, projectID, projectName string)
 	if !ok {
 		return ""
 	}
-	if projectName != "" {
-		for _, reg := range projects {
-			if reg.Project == projectName {
-				return reg.Root
-			}
-		}
-	}
-	if projectID != "" {
-		for _, reg := range projects {
-			if api.ProjectID(reg.Project) == projectID {
-				return reg.Root
-			}
+	for _, reg := range projects {
+		if projectID != "" && reg.EffectiveProjectID() == projectID || projectID == "" && projectName != "" && reg.Project == projectName {
+			return reg.Root
 		}
 	}
 	return ""
@@ -316,13 +306,13 @@ func (h *hookAgent) supervise(ctx context.Context) {
 }
 
 func hookProjectsSignature(projects []remote.ProjectRegistration) string {
-	names := make([]string, 0, len(projects))
+	keys := make([]string, 0, len(projects))
 	for _, p := range projects {
-		names = append(names, p.Project)
+		keys = append(keys, p.EffectiveProjectID()+"\x00"+p.Project)
 	}
-	slices.Sort(names)
-	names = slices.Compact(names)
-	return strings.Join(names, "\x00")
+	slices.Sort(keys)
+	keys = slices.Compact(keys)
+	return strings.Join(keys, "\x00")
 }
 
 func (h *hookAgent) reconcileLoops(ctx context.Context, desired map[string]hookServerEntry) {
