@@ -31,6 +31,11 @@ var skippedScanDirs = map[string]struct{}{
 	"target":       {},
 }
 
+type ScanIssue struct {
+	Path string
+	Err  error
+}
+
 type Candidate struct {
 	Root             string
 	BoardDir         string
@@ -160,7 +165,7 @@ func buildCandidate(ctx context.Context, root, boardDir string) Candidate {
 		}
 	}
 	hasLegacy := false
-	if hasGit {
+	if hasGit || !hasAnyGitEntry(root) {
 		hasLegacy = install.InspectLegacyProjectInstall(root).Found()
 	}
 	return Candidate{
@@ -177,12 +182,18 @@ func buildCandidate(ctx context.Context, root, boardDir string) Candidate {
 }
 
 func ScanParentDir(ctx context.Context, parent string) ([]Candidate, error) {
+	candidates, _, err := ScanParentDirWithIssues(ctx, parent)
+	return candidates, err
+}
+
+func ScanParentDirWithIssues(ctx context.Context, parent string) ([]Candidate, []ScanIssue, error) {
 	abs, err := expandDir(parent)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	seen := map[string]struct{}{}
 	var out []Candidate
+	var issues []ScanIssue
 	addCand := func(cand Candidate) {
 		key := filepath.Clean(cand.Root)
 		if runtime.GOOS == "windows" {
@@ -211,6 +222,7 @@ func ScanParentDir(ctx context.Context, parent string) ([]Candidate, error) {
 		}
 		entries, err := os.ReadDir(dir)
 		if err != nil {
+			issues = append(issues, ScanIssue{Path: dir, Err: err})
 			return
 		}
 		for _, entry := range entries {
@@ -241,7 +253,10 @@ func ScanParentDir(ctx context.Context, parent string) ([]Candidate, error) {
 		}
 		return cmp.Compare(a.Root, b.Root)
 	})
-	return out, nil
+	slices.SortFunc(issues, func(a, b ScanIssue) int {
+		return cmp.Compare(a.Path, b.Path)
+	})
+	return out, issues, nil
 }
 
 func boundProjectName(root string) string {
@@ -301,6 +316,23 @@ func safeMainWorktree(dir string) (string, error) {
 		return "", err
 	}
 	return mainRoot, nil
+}
+
+func hasAnyGitEntry(dir string) bool {
+	cur := dir
+	for {
+		dotGit := filepath.Join(cur, ".git")
+		if _, err := os.Lstat(dotGit); err == nil {
+			return true
+		} else if !os.IsNotExist(err) {
+			return true
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return false
+		}
+		cur = parent
+	}
 }
 
 func isGitDirNoFollow(dir string) bool {

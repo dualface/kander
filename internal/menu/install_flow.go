@@ -108,8 +108,9 @@ func runInstallFlowOutcome(ui install.WizardUI, handoff bool) (int, StartupInsta
 		fmt.Fprintln(os.Stderr, err)
 		return 1, StartupInstallOutcome{Confirmed: true}
 	}
+	pending := v1MigrationPendingCurrent()
 	var preSummary *config.V1ConfigSummary
-	if in.V1Upgrade {
+	if in.V1Upgrade || pending {
 		if inspected, ierr := config.InspectV1ConfigMigration(); ierr == nil {
 			preSummary = &inspected
 		}
@@ -126,10 +127,10 @@ func runInstallFlowOutcome(ui install.WizardUI, handoff bool) (int, StartupInsta
 	}
 	docOutcome := installDoctor(doctorRun{Source: SetupInstall, Language: choice.Language, Server: server,
 		Interactive: true, Tools: installTools(), Binaries: pathKanderBinaries(),
-		DeferLegacyProjectRepair: in.V1Upgrade}, installReport)
+		DeferLegacyProjectRepair: in.V1Upgrade || pending}, installReport)
 	printBinaryResult(result, in.Upgrade)
 	outcome := StartupInstallOutcome{Confirmed: true}
-	if in.V1Upgrade && PostV1InstallGuide != nil && !v1MigrationGuided() {
+	if (in.V1Upgrade || pending) && PostV1InstallGuide != nil && !v1MigrationGuided() {
 		cwd, _ := os.Getwd()
 		guide := PostV1InstallGuide(ui, PostV1GuideInput{
 			PreSummary:     preSummary,
@@ -184,8 +185,9 @@ func shellQuoteArg(s string) string {
 	safe := true
 	for i := range len(s) {
 		c := s[i]
+		isWinSep := runtime.GOOS == "windows" && c == '\\'
 		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
-			c == '/' || c == '\\' || c == '.' || c == '_' || c == '-' || c == ':' || c == '=' || c == '~') {
+			c == '/' || isWinSep || c == '.' || c == '_' || c == '-' || c == ':' || c == '=' || c == '~') {
 			safe = false
 			break
 		}
@@ -276,6 +278,14 @@ func v1MigrationGuided() bool {
 	}
 	record, err := remote.ReadHostRecord(home)
 	return err == nil && record.V1MigrationGuidedAt != ""
+}
+
+func v1MigrationPendingCurrent() bool {
+	home, err := remote.Home()
+	if err != nil {
+		return false
+	}
+	return v1MigrationPending(home)
 }
 
 func markV1MigrationPending() {

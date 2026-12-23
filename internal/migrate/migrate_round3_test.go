@@ -8,7 +8,9 @@ import (
 	"log/slog"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -368,4 +370,191 @@ func TestExplicitInvalidScanAndFromExit2WithSyntax(t *testing.T) {
 	})
 	testassert.Eq(t, code, 2, "existing non-v1 --from must exit 2")
 	testassert.Contains(t, stderr, "kander migrate [--guide] [--scan <dir>] [--from <project-dir>]")
+}
+
+func TestNonGitDirMigratesLegacyKanderConfigIntoOverlay(t *testing.T) {
+	home, cfgPath, _ := isolateMigrateEnv(t)
+	serverDataDir := filepath.Join(home, ".local", "share", "kander-server")
+	store, err := server.Open(server.Options{
+		DataDir: serverDataDir,
+		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	testassert.NoErr(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+	httpServer := httptest.NewServer(store.Handler())
+	t.Cleanup(httpServer.Close)
+
+	baseCfg := config.DefaultConfig()
+	baseCfg.WelcomeComplete = true
+	baseCfg.Server.URL = httpServer.URL
+	rawCfg, err := json.Marshal(baseCfg)
+	testassert.NoErr(t, err)
+	testkit.WriteFile(t, cfgPath, string(rawCfg)+"\n")
+
+	plainDir := filepath.Join(home, "works", "plain-v1")
+	writeV1Card(t, filepath.Join(plainDir, "kanban"), "todo", "20260105-plain-task", "Non-git with .kander/config.json")
+	testkit.WriteFile(t, filepath.Join(plainDir, ".kander", "config.json"), `{"launcher":"tmux"}`)
+
+	ui := &fakeUI{
+		t:       t,
+		selects: []string{"clean", "skip"},
+		inputs:  []string{"plain-v1"},
+	}
+	var out, errOut bytes.Buffer
+	res, err := Run(t.Context(), RunOptions{
+		UI:         ui,
+		FromDir:    plainDir,
+		CWD:        plainDir,
+		Out:        &out,
+		Err:        &errOut,
+		MarkGuided: func(time.Time) error { return nil },
+	})
+	testassert.NoErr(t, err)
+	testassert.Len(t, res.Imported, 1)
+	testassert.NoErr(t, res.Imported[0].Err, "out=%s err=%s", out.String(), errOut.String())
+	overlay, err := config.ReadOverlayFile(filepath.Join(plainDir, config.OverlayFilename))
+	testassert.NoErr(t, err)
+	launcherVal, ok := config.OverlayGet(overlay, "launcher")
+	testassert.True(t, ok && launcherVal == "tmux", "launcher migrated from .kander/config.json: %+v", overlay)
+	projVal, ok := config.OverlayGet(overlay, "project", "name")
+	testassert.True(t, ok && projVal == "plain-v1", "project binding present in overlay: %+v", overlay)
+}
+
+func TestSafeOriginWithWorkingCardWarnsBeforeLocalAndAllowsOriginOrSkip(t *testing.T) {
+	home, cfgPath, _ := isolateMigrateEnv(t)
+	serverDataDir := filepath.Join(home, ".local", "share", "kander-server")
+	store, err := server.Open(server.Options{
+		DataDir: serverDataDir,
+		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	testassert.NoErr(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+	httpServer := httptest.NewServer(store.Handler())
+	t.Cleanup(httpServer.Close)
+
+	baseCfg := config.DefaultConfig()
+	baseCfg.WelcomeComplete = true
+	baseCfg.Server.URL = httpServer.URL
+	rawCfg, err := json.Marshal(baseCfg)
+	testassert.NoErr(t, err)
+	testkit.WriteFile(t, cfgPath, string(rawCfg)+"\n")
+
+	repo := filepath.Join(home, "works", "origin-working")
+	initGitRepoWithOrigin(t, repo, "https://github.com/example/origin-working.git")
+	writeV1Card(t, filepath.Join(repo, "kanban"), "working", "20260106-working-task", "Active task in working/.")
+
+	uiSkip := &fakeUI{
+		t:       t,
+		selects: []string{"local", "skip"},
+		inputs:  []string{"origin-working"},
+	}
+	resSkip, err := Run(t.Context(), RunOptions{
+		UI:         uiSkip,
+		FromDir:    repo,
+		CWD:        repo,
+		Out:        io.Discard,
+		Err:        io.Discard,
+		MarkGuided: func(time.Time) error { return nil },
+	})
+	testassert.NoErr(t, err)
+	testassert.Len(t, resSkip.Imported, 1)
+	testassert.Eq(t, resSkip.Imported[0].Tasks, 0, "skipping on local/working warning must not write to server")
+
+	cli, err := client.New(httpServer.URL, "check-origin-working")
+	testassert.NoErr(t, err)
+	projsBefore, err := cli.Projects(t.Context())
+	testassert.NoErr(t, err)
+	testassert.Len(t, projsBefore.Projects, 0, "no project must be created when skipped")
+
+	uiOrigin := &fakeUI{
+		t:       t,
+		selects: []string{"local", "origin", "skip"},
+		inputs:  []string{"origin-working"},
+	}
+	var out, errOut bytes.Buffer
+	resOrigin, err := Run(t.Context(), RunOptions{
+		UI:         uiOrigin,
+		FromDir:    repo,
+		CWD:        repo,
+		Out:        &out,
+		Err:        &errOut,
+		MarkGuided: func(time.Time) error { return nil },
+	})
+	testassert.NoErr(t, err)
+	testassert.Len(t, resOrigin.Imported, 1)
+	testassert.NoErr(t, resOrigin.Imported[0].Err, "out=%s err=%s", out.String(), errOut.String())
+	testassert.Eq(t, resOrigin.Imported[0].Binding, "origin")
+	projsAfter, err := cli.Projects(t.Context())
+	testassert.NoErr(t, err)
+	testassert.Len(t, projsAfter.Projects, 1)
+	workingList, err := cli.Project(projsAfter.Projects[0].ID).List(t.Context(), "working")
+	testassert.NoErr(t, err)
+	testassert.Len(t, workingList.Tasks, 1)
+	testassert.Eq(t, workingList.Tasks[0].TaskID, "20260106-working-task")
+}
+
+func TestScanReportsUnreadableSubdirAndMigratesReadableSiblings(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("requires non-root POSIX chmod permissions")
+	}
+	home, cfgPath, _ := isolateMigrateEnv(t)
+	baseCfg := config.DefaultConfig()
+	baseCfg.WelcomeComplete = true
+	rawCfg, err := json.Marshal(baseCfg)
+	testassert.NoErr(t, err)
+	testkit.WriteFile(t, cfgPath, string(rawCfg)+"\n")
+
+	oldDir := filepath.Join(home, "old")
+	teamDir := filepath.Join(oldDir, "team")
+	writeV1Card(t, filepath.Join(teamDir, "demo", "kanban"), "todo", "20260107-hidden-task", "Inside unreadable dir.")
+	otherDir := filepath.Join(oldDir, "other")
+	writeV1Card(t, filepath.Join(otherDir, "kanban"), "todo", "20260108-other-task", "Readable sibling.")
+
+	testassert.NoErr(t, os.Chmod(teamDir, 0o111))
+	t.Cleanup(func() { _ = os.Chmod(teamDir, 0o755) })
+
+	ui := &fakeUI{
+		t:            t,
+		multiSelects: [][]string{{otherDir}},
+		selects:      []string{"skip"},
+		inputs:       []string{"other"},
+	}
+	var out, errOut bytes.Buffer
+	res, err := Run(t.Context(), RunOptions{
+		UI:      ui,
+		ScanDir: oldDir,
+		Out:     &out,
+		Err:     &errOut,
+		RunImport: func(_ context.Context, _ server.ImportOptions) (server.ImportOutcome, error) {
+			return server.ImportOutcome{Result: server.ImportOutcome{}.Result}, nil
+		},
+		RunInit: func(_ context.Context, opts remote.InitOptions) (remote.InitOutcome, error) {
+			return remote.InitOutcome{ProjectName: opts.ProjectName, ServerURL: "http://127.0.0.1:7878", Binding: "local"}, nil
+		},
+		MarkGuided: func(time.Time) error { return nil },
+	})
+	testassert.NoErr(t, err)
+	testassert.Len(t, res.Imported, 1)
+	testassert.NoErr(t, res.Imported[0].Err)
+	testassert.Eq(t, res.Imported[0].Root, otherDir)
+	testassert.Contains(t, errOut.String(), teamDir)
+	testassert.Contains(t, errOut.String(), "kander migrate --scan")
+}
+
+func TestShellQuoteProtectsPOSIXBackslashPaths(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX literal backslash directory name")
+	}
+	parent := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(parent); err == nil {
+		parent = resolved
+	}
+	target := filepath.Join(parent, `demo\west`)
+	testassert.NoErr(t, os.MkdirAll(target, 0o755))
+	quoted := shellQuote(target)
+	testassert.True(t, strings.HasPrefix(quoted, "'") && strings.HasSuffix(quoted, "'"), "POSIX path with backslash must be single-quoted: %s", quoted)
+	cmd := exec.Command("sh", "-c", "cd "+quoted+" && pwd -P")
+	got, err := cmd.CombinedOutput()
+	testassert.NoErr(t, err, "POSIX cd on backslash path failed: %s", string(got))
+	testassert.Eq(t, strings.TrimSpace(string(got)), target)
 }

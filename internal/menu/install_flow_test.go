@@ -707,3 +707,44 @@ func TestV1UpgradePersistsPendingFlagBeforeGuideAndClearsWhenGuided(t *testing.T
 	testassert.True(t, outcome.V1Guided)
 	testassert.False(t, v1MigrationPending(env.client), "completed/cancelled guide must clear v1_migration_pending")
 }
+
+func TestReRunningInstallFlowResumesPendingV1GuideOnce(t *testing.T) {
+	env := newSetupEnv(t)
+	quietWizardLanguage(t)
+	stubServices(t, &fakeServices{})
+	flowSeams(t)
+
+	testassert.NoErr(t, remote.UpdateHostRecord(env.client, func(r *remote.HostRecord) error {
+		r.InstalledVersion = "2.0.0"
+		r.V1MigrationPending = true
+		return nil
+	}))
+
+	oldDetect, oldGuide := detectV1, PostV1InstallGuide
+	detectV1 = func(string) install.V1Detection { return install.V1Detection{} }
+	calls := 0
+	PostV1InstallGuide = func(_ install.WizardUI, _ PostV1GuideInput) PostV1GuideResult {
+		calls++
+		testassert.NoErr(t, remote.UpdateHostRecord(env.client, func(r *remote.HostRecord) error {
+			r.V1MigrationPending = false
+			r.V1MigrationGuidedAt = "2026-12-23T12:30:00Z"
+			return nil
+		}))
+		return PostV1GuideResult{Ran: true, BoundCWD: false}
+	}
+	t.Cleanup(func() {
+		detectV1 = oldDetect
+		PostV1InstallGuide = oldGuide
+	})
+
+	code, outcome := runInstallFlowOutcome(newScriptUI(t, "", "local", "", ""), false)
+	testassert.Eq(t, code, 0)
+	testassert.True(t, outcome.V1Guided, "re-running kander install while v1_migration_pending is true must resume guide")
+	testassert.Eq(t, calls, 1)
+	testassert.False(t, v1MigrationPending(env.client))
+
+	code, outcome = runInstallFlowOutcome(newScriptUI(t, "", "local", "", ""), false)
+	testassert.Eq(t, code, 0)
+	testassert.False(t, outcome.V1Guided, "second run after guidance must not repeat guide")
+	testassert.Eq(t, calls, 1)
+}

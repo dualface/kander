@@ -176,10 +176,14 @@ func scanAndMigrate(
 	results *[]ProjectImportResult,
 	out, errOut io.Writer,
 ) error {
-	candidates, err := ScanParentDir(ctx, parent)
+	candidates, issues, err := ScanParentDirWithIssues(ctx, parent)
 	if err != nil {
 		fmt.Fprintln(errOut, config.Text("migrate.scan_dir_invalid"))
 		return nil
+	}
+	for _, issue := range issues {
+		retryCmd := "kander migrate --scan " + shellQuote(issue.Path)
+		fmt.Fprintln(errOut, config.Text("migrate.scan_dir_read_failed", issue.Path, issue.Err.Error(), retryCmd))
 	}
 	if len(candidates) == 0 {
 		fmt.Fprintln(out, config.Text("migrate.scan_none_found", parent))
@@ -298,7 +302,26 @@ func migrateOneProject(
 			return result, err
 		}
 		if mode == "local" {
-			explicitLocal = true
+			if hasV1WorkingCards(cand.BoardDir) {
+				resolve, rerr := ui.Select(
+					config.Text("migrate.local_working_conflict_title", name),
+					config.Text("migrate.local_working_conflict_body", cand.RemoteURL),
+					[]install.WizardOption{
+						{Label: config.Text("migrate.binding_mode_origin", cand.RemoteURL), Value: "origin"},
+						{Label: config.Text("migrate.local_working_skip"), Value: "skip"},
+					},
+					"origin",
+				)
+				if rerr != nil {
+					return result, rerr
+				}
+				if resolve == "skip" {
+					return result, nil
+				}
+				gitRemote = cand.RemoteURL
+			} else {
+				explicitLocal = true
+			}
 		} else {
 			gitRemote = cand.RemoteURL
 		}
@@ -659,8 +682,9 @@ func shellQuote(s string) string {
 	safe := true
 	for i := range len(s) {
 		c := s[i]
+		isWinSep := runtime.GOOS == "windows" && c == '\\'
 		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
-			c == '/' || c == '\\' || c == '.' || c == '_' || c == '-' || c == ':' || c == '=' || c == '~') {
+			c == '/' || isWinSep || c == '.' || c == '_' || c == '-' || c == ':' || c == '=' || c == '~') {
 			safe = false
 			break
 		}
@@ -672,4 +696,34 @@ func shellQuote(s string) string {
 		return `"` + strings.ReplaceAll(s, `"`, `\"`) + `"`
 	}
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+func hasV1WorkingCards(boardDir string) bool {
+	workingDir := filepath.Join(boardDir, "working")
+	if !rawPathSafe(workingDir) {
+		return false
+	}
+	info, err := os.Lstat(workingDir)
+	if err != nil || !info.IsDir() || kfs.IsReparsePoint(workingDir) {
+		return false
+	}
+	entries, err := os.ReadDir(workingDir)
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		cardDir := filepath.Join(workingDir, entry.Name())
+		if kfs.IsReparsePoint(cardDir) {
+			continue
+		}
+		specPath := filepath.Join(cardDir, "spec.md")
+		sinfo, serr := os.Lstat(specPath)
+		if serr == nil && sinfo.Mode().IsRegular() && !kfs.IsReparsePoint(specPath) {
+			return true
+		}
+	}
+	return false
 }
