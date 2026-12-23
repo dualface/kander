@@ -81,6 +81,11 @@ func TestDetectV1InstallationCleanAndV2Suppression(t *testing.T) {
 	suppressedByService := DetectV1Installation(cwd)
 	testassert.False(t, suppressedByService.Detected, "managed v2 worker service must suppress v1 detection")
 
+	otherHome := filepath.Join(t.TempDir(), "custom-client-home")
+	otherUnit := fmt.Sprintf("# kander-service: {\"schema\":1,\"kind\":\"worker\",\"client_home\":%q}\n[Unit]\nDescription=Kander worker\n", otherHome)
+	testassert.NoErr(t, os.WriteFile(unitPath, []byte(otherUnit), 0o600), "write managed worker unit for custom client home")
+	testassert.False(t, DetectV1Installation(cwd).Detected, "managed v2 worker with custom client_home must also suppress v1 detection")
+
 	testassert.NoErr(t, os.Remove(unitPath), "remove worker unit")
 	testassert.True(t, DetectV1Installation(cwd).Detected, "detected again after removing worker unit")
 }
@@ -140,14 +145,18 @@ func TestDetectV1InstallationRejectsAncestorAndRootSymlinks(t *testing.T) {
 	t.Run("config parent symlink", func(t *testing.T) {
 		isolateV1Home(t)
 		realDir := t.TempDir()
-		testassert.NoErr(t, os.WriteFile(filepath.Join(realDir, "config.json"), []byte(`{"language":"en"}`), 0o600), "write real config")
+		customClaude := t.TempDir()
+		testassert.NoErr(t, os.WriteFile(filepath.Join(customClaude, "CLAUDE.md"), []byte("@~/.agents/kander/KANDER-AGENTS.md\n"), 0o600), "write claude rules")
+		cfgJSON := fmt.Sprintf(`{"language":"en","agents":{"claude":{"config_dir":%q}}}`, customClaude)
+		testassert.NoErr(t, os.WriteFile(filepath.Join(realDir, "config.json"), []byte(cfgJSON), 0o600), "write real config")
 		linkDir := filepath.Join(t.TempDir(), "linked-cfg-dir")
 		testassert.NoErr(t, os.Symlink(realDir, linkDir), "symlink config parent")
 		t.Setenv(config.EnvConfig, filepath.Join(linkDir, "config.json"))
 
 		det := DetectV1Installation(t.TempDir())
-		testassert.False(t, det.Detected, "symlinked config parent must not detect v1")
+		testassert.False(t, det.Detected, "symlinked config parent must not detect v1 or read config_dir")
 		testassert.False(t, det.HasScopeConfig, "symlinked config parent must not count as scope config")
+		testassert.False(t, det.HasLegacyGlobalInjections, "symlinked config must not redirect global injection lookup")
 	})
 
 	t.Run("cwd symlink to repo with kanban", func(t *testing.T) {
@@ -172,5 +181,38 @@ func TestDetectV1InstallationRejectsAncestorAndRootSymlinks(t *testing.T) {
 		det := DetectV1Installation(t.TempDir())
 		testassert.False(t, det.Detected, "symlinked ~/.claude must not detect v1")
 		testassert.False(t, det.HasLegacyGlobalInjections, "symlinked ~/.claude must not report global injection")
+	})
+
+	t.Run("chained symlink to rules entry", func(t *testing.T) {
+		home := isolateV1Home(t)
+		rulesDir := filepath.Join(home, ".agents", "kander")
+		testassert.NoErr(t, os.MkdirAll(rulesDir, 0o755), "mkdir rules dir")
+		entry := filepath.Join(rulesDir, "KANDER-AGENTS.md")
+		testassert.NoErr(t, os.WriteFile(entry, []byte("# entry\n"), 0o600), "write entry")
+		midLink := filepath.Join(t.TempDir(), "mid-link")
+		testassert.NoErr(t, os.Symlink(entry, midLink), "create intermediate symlink")
+		claudeDir := filepath.Join(home, ".claude")
+		testassert.NoErr(t, os.MkdirAll(claudeDir, 0o755), "mkdir .claude")
+		testassert.NoErr(t, os.Symlink(midLink, filepath.Join(claudeDir, "CLAUDE.md")), "create chained symlink")
+
+		det := DetectV1Installation(t.TempDir())
+		testassert.False(t, det.Detected, "two-hop symlink must not detect v1")
+		testassert.False(t, det.HasLegacyGlobalInjections, "two-hop symlink must not resolve target identity")
+	})
+
+	t.Run("symlinked git info exclude", func(t *testing.T) {
+		isolateV1Home(t)
+		repo := t.TempDir()
+		initV1TestGitRepo(t, repo)
+		outside := filepath.Join(t.TempDir(), "outside-exclude")
+		testassert.NoErr(t, os.WriteFile(outside, []byte("/.kander/\n"), 0o600), "write external exclude")
+		excludePath := filepath.Join(repo, ".git", "info", "exclude")
+		_ = os.Remove(excludePath)
+		testassert.NoErr(t, os.MkdirAll(filepath.Dir(excludePath), 0o755), "mkdir git info")
+		testassert.NoErr(t, os.Symlink(outside, excludePath), "symlink git info exclude")
+
+		det := DetectV1Installation(repo)
+		testassert.False(t, det.HasLegacyProjectInstall, "symlinked .git/info/exclude must be rejected")
+		testassert.False(t, det.Detected, "symlinked .git/info/exclude must not detect v1")
 	})
 }
