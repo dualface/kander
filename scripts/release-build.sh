@@ -89,7 +89,7 @@ download_build() {
 	commit="$(git ls-remote origin "refs/tags/$tag" "refs/tags/$tag^{}" | awk -v ref="refs/tags/$tag" '
 		$2 == ref { value = $1 }
 		$2 == ref "^{}" { peeled = $1 }
-		END { print peeled != "" ? peeled : value }')" || die "could not read tag $tag from origin"
+		END { print (peeled != "" ? peeled : value) }')" || die "could not read tag $tag from origin"
 	[[ "$commit" =~ ^[0-9a-f]{40}$ ]] || die "tag $tag does not exist on origin"
 
 	printf 'waiting for the build of %s at %s (timeout %ss)\n' "$tag" "$commit" "$WAIT_TIMEOUT" >&2
