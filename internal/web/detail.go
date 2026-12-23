@@ -10,6 +10,7 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/i18n"
 )
 
@@ -103,6 +104,9 @@ func (s *server) buildDetail(ctx context.Context, reader ReadOnlyProject, isLoca
 		var problem error
 		if task.State == "backlog" {
 			problem = s.backend.StartProblem(task)
+			if problem == nil && board.IsLegacyGroupCard(task.Text) {
+				problem = board.CheckLegacyGroupCard(task.TaskID, task.Text)
+			}
 		}
 		detail.AvailableActions = boardActions(task, local, window, problem)
 		if detail.AvailableActions == nil {
@@ -110,7 +114,15 @@ func (s *server) buildDetail(ctx context.Context, reader ReadOnlyProject, isLoca
 		}
 		if problem != nil {
 			detail.StartProblem = problem.Error()
-			detail.TalkPrompt = i18n.Text(lang, "actions.talk_prompt", task.TaskID, s.backend.Location(task.TaskID), problem.Error())
+			if board.IsLegacyGroupCard(task.Text) {
+				groupIDs := board.LegacyGroupIDsOf(task.Text)
+				if len(groupIDs) == 0 {
+					groupIDs = []string{task.TaskID}
+				}
+				detail.TalkPrompt = config.LegacyGroupConversionPrompt(lang, s.backend.Project().Name, groupIDs)
+			} else {
+				detail.TalkPrompt = i18n.Text(lang, "actions.talk_prompt", task.TaskID, s.backend.Location(task.TaskID), problem.Error())
+			}
 		}
 	}
 	var wait sync.WaitGroup
@@ -136,6 +148,10 @@ func (s *server) buildDetail(ctx context.Context, reader ReadOnlyProject, isLoca
 		wait.Go(func() { probe(path) })
 	}
 	for i, prereqID := range prereqIDs {
+		if board.ValidTaskGroup(prereqID) {
+			detail.Prerequisites[i] = PrerequisiteRef{TaskID: prereqID, Title: prereqID, State: "group"}
+			continue
+		}
 		wait.Go(func() {
 			prereqTask, err := reader.Task(ctx, prereqID)
 			if err != nil {

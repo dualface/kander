@@ -7,6 +7,7 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/config"
 )
 
 var (
@@ -34,6 +35,7 @@ var (
 	readScheduledCreate        = ReadTarget{File: "snippets/scheduled-execution.md", Section: "Create and Start Authorization"}
 	readScheduledCheckout      = ReadTarget{File: "snippets/scheduled-execution.md", Section: "Supervised Checkout"}
 	readScheduledRecovery      = ReadTarget{File: "snippets/scheduled-execution.md", Section: "Chain Report, Takeover, and Recovery"}
+	readLegacyGroupConversion  = ReadTarget{File: config.LegacyGroupConversionGuideRelPath, Section: "Converting Unfinished Legacy Task Groups"}
 )
 
 func AllReadTargets() []ReadTarget {
@@ -62,6 +64,7 @@ func AllReadTargets() []ReadTarget {
 		readScheduledCreate,
 		readScheduledCheckout,
 		readScheduledRecovery,
+		readLegacyGroupConversion,
 	}
 }
 
@@ -86,7 +89,7 @@ func nonEmptyCommands(actions ...string) []string {
 func Derive(s Snapshot) Result {
 	res := deriveRaw(s)
 	task := s.Task
-	if f := task.Flow; f != nil && board.TaskGroupFrom(task.Text) == "" {
+	if f := task.Flow; f != nil && !board.IsLegacyGroupCard(task.Text) {
 		switch {
 		case task.State == "done" && f.Finish == "complete":
 			res.Commands = nonEmptyCommands(f.Action)
@@ -161,9 +164,19 @@ func deriveRaw(s Snapshot) Result {
 	task := s.Task
 	base := Result{TaskID: task.TaskID, State: task.State, Commands: []string{}}
 
-	if group := board.TaskGroupFrom(task.Text); group != "" {
-		base.Phase = "history"
-		base.Step = "This legacy group card is read-only."
+	if board.IsLegacyGroupCard(task.Text) {
+		if task.State == "done" || task.State == "archived" || task.State == "trash" {
+			base.Phase = "history"
+			base.Step = "This legacy group card is read-only."
+			return base
+		}
+		base.Phase = "convert"
+		groupIDs := board.LegacyGroupIDsOf(task.Text)
+		if len(groupIDs) == 0 {
+			groupIDs = []string{task.TaskID}
+		}
+		base.Step = config.LegacyGroupConversionPrompt("", s.ProjectName, groupIDs)
+		base.Read = readPtr(readLegacyGroupConversion)
 		return base
 	}
 

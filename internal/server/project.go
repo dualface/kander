@@ -344,14 +344,21 @@ func (p *project) putDocument(scope receiptScope, id string, doc api.Document, h
 			}
 			var generation uint64
 			var holderOwner string
+			converting := doc.Path == "spec.md" && board.ConvertsRetiredSpec(s.Entry.TaskID, s.Text, doc.Text)
 			if claimedState(s.Entry.State) {
-				r, err := p.requireHolderTx(&tx.ReadTx, s.Entry.TaskID, h)
+				unclaimed, err := p.allowsUnclaimedConversionTx(&tx.ReadTx, s.Entry.TaskID, h, converting)
 				if err != nil {
 					return err
 				}
-				generation, holderOwner = r.Generation, r.Owner
+				if !unclaimed {
+					r, err := p.requireHolderTx(&tx.ReadTx, s.Entry.TaskID, h)
+					if err != nil {
+						return err
+					}
+					generation, holderOwner = r.Generation, r.Owner
+				}
 			}
-			if err := p.mutationGuardTx(tx, s.Entry.TaskID, h, false, doc.Path == "spec.md" && board.ConvertsRetiredSpec(s.Entry.TaskID, s.Text, doc.Text)); err != nil {
+			if err := p.mutationGuardTx(tx, s.Entry.TaskID, h, false, converting); err != nil {
 				return err
 			}
 			if err := checkSharedDocument(&tx.ReadTx, s, doc); err != nil {
@@ -632,7 +639,7 @@ func (p *project) claim(scope receiptScope, id string, req api.ClaimRequest) out
 }
 
 func (p *project) readClaimableTx(r *board.ReadTx, snap board.Snapshot) (claimRecord, bool, error) {
-	if err := board.CheckRetiredSpec(snap.Entry.TaskID, snap.Text); err != nil {
+	if err := board.CheckLegacyGroupCard(snap.Entry.TaskID, snap.Text); err != nil {
 		return claimRecord{}, false, apiError(api.CodeBoardRejected, err.Error())
 	}
 	return p.readClaimTx(r, snap.Entry.TaskID)
@@ -790,8 +797,8 @@ func (p *project) takeover(scope receiptScope, id string, req api.ClaimRequest, 
 			if _, err := tx.BindExecutionCursor(snapshot.Entry); err != nil {
 				return err
 			}
-			if board.MetadataFrom(snapshot.Text, "DISPATCH_ID") != "" {
-				return retiredOperation()
+			if err := board.CheckLegacyGroupCard(snapshot.Entry.TaskID, snapshot.Text); err != nil {
+				return apiError(api.CodeBoardRejected, err.Error())
 			}
 			orders, err = p.supersedeOrdersTx(&tx.ReadTx, previous, "a takeover")
 			if err != nil {

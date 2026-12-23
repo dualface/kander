@@ -66,7 +66,7 @@ func (tx *Tx) CheckRetiredWrites() error {
 		if s.Entry.State == "archived" || s.Entry.State == "trash" {
 			continue
 		}
-		if err := CheckRetiredSpec(id, s.Text); err != nil {
+		if err := CheckLegacyGroupCard(id, s.Text); err != nil {
 			return fmt.Errorf("%s: %w", id, err)
 		}
 	}
@@ -276,20 +276,138 @@ func (v *RetirementView) checkCheckpoints(tx *Transaction, b Board) error {
 	return nil
 }
 
-func ConvertsRetiredSpec(id, old, next string) bool {
-	return CheckRetiredSpec(id, old) != nil && CheckRetiredSpec(id, next) == nil
+type LegacyGroupSummary struct {
+	GroupID           string
+	UnfinishedMembers []string
+	ReferencingTasks  []string
 }
 
-func CheckRetiredSpec(id, text string) error {
+func IsLegacyGroupCard(text string) bool {
 	normalized, _ := normalizeLegacyCard(text)
-	group, refs, err := groupRelations(id, normalized)
-	if err != nil {
-		return err
+	if len(fieldLines(normalized, FieldTaskGroup)) > 1 {
+		return true
 	}
-	if group != "" || slices.ContainsFunc(refs, ValidTaskGroup) || MetadataFrom(normalized, "DISPATCH_ID") != "" || MetadataFrom(normalized, "EXECUTION_EPOCH") != "" {
+	if TaskGroupFrom(normalized) != "" {
+		return true
+	}
+	if MetadataFrom(normalized, "DISPATCH_ID") != "" || len(fieldLines(normalized, "DISPATCH_ID")) > 1 {
+		return true
+	}
+	if MetadataFrom(normalized, "EXECUTION_EPOCH") != "" || len(fieldLines(normalized, "EXECUTION_EPOCH")) > 1 {
+		return true
+	}
+	return false
+}
+
+func LegacyGroupIDsOf(text string) []string {
+	normalized, _ := normalizeLegacyCard(text)
+	raw := declaredGroups(normalized)
+	out := make([]string, 0, len(raw))
+	for _, g := range raw {
+		if trimmed := strings.TrimSpace(g); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+func CheckLegacyGroupCard(id, text string) error {
+	if IsLegacyGroupCard(text) {
 		return kanbanError("board.groups_retired")
 	}
 	return nil
+}
+
+func CheckAddedGroupPrerequisites(id, old, next string) error {
+	oldNorm, _ := normalizeLegacyCard(old)
+	nextNorm, _ := normalizeLegacyCard(next)
+	nextRefs, err := PrerequisiteIDsFrom(nextNorm, id)
+	if err != nil {
+		return nil
+	}
+	var oldGroupRefs map[string]struct{}
+	if oldNorm != "" {
+		if oldRefs, err := PrerequisiteIDsFrom(oldNorm, id); err == nil {
+			oldGroupRefs = make(map[string]struct{}, len(oldRefs))
+			for _, ref := range oldRefs {
+				if ValidTaskGroup(ref) {
+					oldGroupRefs[ref] = struct{}{}
+				}
+			}
+		}
+	}
+	for _, ref := range nextRefs {
+		if !ValidTaskGroup(ref) {
+			continue
+		}
+		if _, existed := oldGroupRefs[ref]; !existed {
+			return kanbanError("legacy_group.new_group_ref_forbidden", ref)
+		}
+	}
+	return nil
+}
+
+func ConvertsRetiredSpec(id, old, next string) bool {
+	return IsLegacyGroupCard(old) && !IsLegacyGroupCard(next)
+}
+
+func CheckRetiredSpec(id, text string) error {
+	return CheckLegacyGroupCard(id, text)
+}
+
+func (b Board) UnfinishedLegacyTaskGroups() []LegacyGroupSummary {
+	unfinished := map[string][]string{}
+	referencing := map[string][]string{}
+	for _, id := range slices.Sorted(maps.Keys(b.Entries)) {
+		entry := b.Entries[id]
+		if _, closed := closedImportStates[entry.State]; closed {
+			continue
+		}
+		text, err := b.Document(id)
+		if err != nil {
+			continue
+		}
+		if IsLegacyGroupCard(text) {
+			groups := LegacyGroupIDsOf(text)
+			if len(groups) == 0 {
+				unfinished[""] = append(unfinished[""], id)
+			} else {
+				for _, g := range groups {
+					unfinished[g] = append(unfinished[g], id)
+				}
+			}
+			continue
+		}
+		refs, err := PrerequisiteIDsFrom(text, id)
+		if err != nil {
+			continue
+		}
+		for _, ref := range refs {
+			if ValidTaskGroup(ref) {
+				referencing[ref] = append(referencing[ref], id)
+			}
+		}
+	}
+	if len(unfinished) == 0 {
+		return nil
+	}
+	out := make([]LegacyGroupSummary, 0, len(unfinished))
+	for _, g := range slices.Sorted(maps.Keys(unfinished)) {
+		members := slices.Compact(slices.Clone(unfinished[g]))
+		refs := referencing[g]
+		if len(refs) == 0 {
+			refs = []string{}
+		} else {
+			refs = slices.Compact(slices.Clone(refs))
+		}
+		out = append(out, LegacyGroupSummary{
+			GroupID:           g,
+			UnfinishedMembers: members,
+			ReferencingTasks:  refs,
+		})
+	}
+	return out
 }
 
 func (v *RetirementView) checkRuns(tx *Transaction, cutover bool) error {

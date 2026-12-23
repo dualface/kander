@@ -340,7 +340,7 @@ func TestStartProblemChecksInOrderWithoutTheConfiguration(t *testing.T) {
 	}{
 		{"todo gate first", directory, strings.Replace(startProblemCard, "Goal", "<FILL_IN>", 1), "GOAL"},
 		{"card form next", legacy, startProblemCard, "kander server maintain --project NAME"},
-		{"group card startable whatever the retired switches say", directory, startProblemCard, ""},
+		{"group card blocked whatever the retired switches say", directory, startProblemCard, "TASK_GROUP"},
 		{"startable without group", directory, strings.Replace(startProblemCard, "GROUP", "", 1), ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

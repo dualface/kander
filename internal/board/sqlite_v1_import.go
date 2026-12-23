@@ -316,7 +316,7 @@ func v1OwnersForKey(key ImportRecordKey, files []string, fileData map[string][]b
 				Members map[string]json.RawMessage `json:"members"`
 			}
 			if err := json.Unmarshal(fileData[p], &facts); err != nil {
-				return nil, invalid()
+				continue
 			}
 			ids = append(ids, slices.Collect(maps.Keys(facts.Members))...)
 			if facts.TaskID != "" {
@@ -365,7 +365,7 @@ func v1OwnersForKey(key ImportRecordKey, files []string, fileData map[string][]b
 			}
 		}
 		if metadata == "" {
-			if len(refs) > 0 {
+			if len(refs) > 0 || key.Kind == "dispatch" {
 				return refs, nil
 			}
 			return nil, invalid()
@@ -382,7 +382,7 @@ func v1OwnersForKey(key ImportRecordKey, files []string, fileData map[string][]b
 				return append(slices.Clone(refs), facts.TaskIDs...), nil
 			}
 		}
-		if len(refs) > 0 {
+		if len(refs) > 0 || key.Kind == "dispatch" {
 			return refs, nil
 		}
 	}

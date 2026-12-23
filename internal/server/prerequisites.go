@@ -9,9 +9,16 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 )
 
+func legacyGroupIDsForTask(taskID, text string) []string {
+	if groups := board.LegacyGroupIDsOf(text); len(groups) > 0 {
+		return groups
+	}
+	return []string{taskID}
+}
+
 func (p *project) checkStandalonePrerequisitesTx(r *board.ReadTx, snap board.Snapshot, snapshot *api.BranchSnapshot, attest *api.PrerequisiteAttestation) (bool, error) {
-	if board.TaskGroupFrom(snap.Text) != "" {
-		return false, retiredOperation()
+	if board.IsLegacyGroupCard(snap.Text) {
+		return false, apiError(api.CodeBoardRejected, config.LegacyGroupConversionPrompt("", p.currentName(), legacyGroupIDsForTask(snap.Entry.TaskID, snap.Text)))
 	}
 	rootID := snap.Entry.TaskID
 	directRaw, err := board.PrerequisiteIDsFrom(snap.Text, rootID)
@@ -22,30 +29,79 @@ func (p *project) checkStandalonePrerequisitesTx(r *board.ReadTx, snap board.Sna
 		return false, nil
 	}
 	snapshots := map[string]board.Snapshot{rootID: snap}
+	var membershipLoaded bool
+	var membership board.Membership
+	loadMembership := func() (board.Membership, error) {
+		if membershipLoaded {
+			return membership, nil
+		}
+		m, err := r.GroupMembership()
+		if err != nil {
+			return board.Membership{}, err
+		}
+		membership = m
+		membershipLoaded = true
+		return membership, nil
+	}
 	expandIDs := func(ownerID string, raw []string) ([]string, error) {
 		var expanded []string
 		seen := make(map[string]struct{}, len(raw))
-		for _, ref := range raw {
-			if board.ValidTaskGroup(ref) {
-				return nil, retiredOperation()
-			}
+		addTask := func(ref string) error {
 			if _, ok := snapshots[ref]; !ok {
 				exists, err := r.TaskExists(ref)
 				if err != nil {
-					return nil, err
+					return err
 				}
 				if !exists {
-					return nil, apiError(api.CodeBoardRejected, config.Text("board.task_references_a_missing_prerequisite_id", ownerID, ref))
+					return apiError(api.CodeBoardRejected, config.Text("board.task_references_a_missing_prerequisite_id", ownerID, ref))
 				}
 				targetSnap, err := r.Snapshot(ref)
 				if err != nil {
-					return nil, err
+					return err
 				}
 				snapshots[ref] = targetSnap
 			}
 			if _, dup := seen[ref]; !dup {
 				seen[ref] = struct{}{}
 				expanded = append(expanded, ref)
+			}
+			return nil
+		}
+		for _, ref := range raw {
+			if board.ValidTaskGroup(ref) {
+				m, err := loadMembership()
+				if err != nil {
+					return nil, err
+				}
+				if err := m.ErrFor(ref); err != nil {
+					return nil, apiError(api.CodeBoardRejected, err.Error()+"\n\n"+config.LegacyGroupConversionPrompt("", p.currentName(), []string{ref}))
+				}
+				members := m.Groups[ref]
+				if len(members) == 0 {
+					return nil, apiError(api.CodeBoardRejected, config.Text("board.task_references_a_missing_prerequisite_id", ownerID, ref)+"\n\n"+config.LegacyGroupConversionPrompt("", p.currentName(), []string{ref}))
+				}
+				var unfinished []string
+				for _, mid := range members {
+					if err := addTask(mid); err != nil {
+						return nil, err
+					}
+					if ownerID == rootID {
+						complete, err := r.PrerequisiteComplete(snapshots[mid])
+						if err != nil {
+							return nil, err
+						}
+						if !complete {
+							unfinished = append(unfinished, mid)
+						}
+					}
+				}
+				if ownerID == rootID && len(unfinished) > 0 {
+					return nil, apiError(api.CodeBoardRejected, config.LegacyGroupPrereqUnfinishedError("", rootID, p.currentName(), ref, unfinished))
+				}
+				continue
+			}
+			if err := addTask(ref); err != nil {
+				return nil, err
 			}
 		}
 		return expanded, nil

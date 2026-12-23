@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/launch"
 	"github.com/dualface/kander/v2/internal/liveness"
 )
@@ -278,6 +279,37 @@ func TestTaskDetailRendersSanitizedMarkdownAndActions(t *testing.T) {
 	invalid := h.do(http.MethodGet, "/api/projects/demo/tasks/not%20an%20id", "", nil)
 	if invalid.StatusCode != http.StatusBadRequest || errorCode(t, invalid) != "invalid_task_id" {
 		t.Fatalf("invalid id status = %d", invalid.StatusCode)
+	}
+}
+
+func TestTaskDetailLegacyGroupTalkPromptAndGroupPrerequisite(t *testing.T) {
+	h := newHarness(t)
+	h.login()
+	group := "20261219-web-legacy-group"
+	seedTask(h, "20261219-web-lg-task", "backlog", "- TASK_GROUP: "+group+"\n")
+	for _, lang := range []string{"en", "cn", "ja"} {
+		var detail TaskDetail
+		getJSON(t, h, "/api/projects/demo/tasks/20261219-web-lg-task?lang="+lang, &detail)
+		if strings.Join(detail.AvailableActions, ",") != "talk,pick,archive,trash" {
+			t.Fatalf("lang=%s actions = %v", lang, detail.AvailableActions)
+		}
+		want := config.LegacyGroupConversionPrompt(lang, "demo", []string{group})
+		if detail.TalkPrompt != want {
+			t.Fatalf("lang=%s talk_prompt = %q, want %q", lang, detail.TalkPrompt, want)
+		}
+	}
+
+	seedTask(h, "20261219-web-ord-task", "backlog", "")
+	ord := h.backend.tasks["20261219-web-ord-task"]
+	ord.Text += "\n## DISCUSSION\n\n```text\nPREREQUISITES: " + group + "\n```\n"
+	h.backend.tasks["20261219-web-ord-task"] = ord
+	var ordDetail TaskDetail
+	getJSON(t, h, "/api/projects/demo/tasks/20261219-web-ord-task?lang=en", &ordDetail)
+	if len(ordDetail.Warnings) != 0 {
+		t.Fatalf("unexpected warnings for group prerequisite: %v", ordDetail.Warnings)
+	}
+	if len(ordDetail.Prerequisites) != 1 || ordDetail.Prerequisites[0].TaskID != group || ordDetail.Prerequisites[0].State != "group" {
+		t.Fatalf("prerequisites = %+v", ordDetail.Prerequisites)
 	}
 }
 

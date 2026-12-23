@@ -198,6 +198,11 @@ func (r *ReadTx) CheckBoardForImportProblems() (ImportCheck, error) {
 	if err != nil {
 		return ImportCheck{}, err
 	}
+	legacyProblems, err := r.collectLegacyGroupImportProblems(fullBoard)
+	if err != nil {
+		return ImportCheck{}, err
+	}
+	allProblems = append(allProblems, legacyProblems...)
 	return classifyImportProblems(fullBoard, allProblems), nil
 }
 
@@ -380,12 +385,22 @@ func (tx *Transaction) checkReviewEvidenceSQLite(ids []string) (problems []Probl
 		}
 		entry.load(tx)
 		if entry.err != nil {
-			add(entry.name, entry.err)
+			p := reviewProblem(tx, entry.name, entry.name+": "+entry.err.Error(), entry.err)
+			if entry.run.TaskGroup != "" {
+				p.legacyGroup = true
+				p.RelatedPaths = append(p.RelatedPaths, entry.run.TaskIDs...)
+			}
+			problems = append(problems, p)
 			continue
 		}
 		run := entry.run
 		if !entry.exists || run.Schema != 1 || run.RunID != entry.name {
-			add(entry.name, reviewError("invalid intent"))
+			p := reviewProblem(tx, entry.name, entry.name+": "+reviewError("invalid intent").Error(), reviewError("invalid intent"))
+			if run.TaskGroup != "" {
+				p.legacyGroup = true
+				p.RelatedPaths = append(p.RelatedPaths, run.TaskIDs...)
+			}
+			problems = append(problems, p)
 			continue
 		}
 		runs[entry.name] = run

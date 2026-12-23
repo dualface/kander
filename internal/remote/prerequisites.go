@@ -26,12 +26,19 @@ func ResolveTaskIntegrationTarget(taskText string, claim *api.ClaimView, cfg *co
 	return config.MainlineBranch(cfg), nil
 }
 
+func legacyGroupIDsForTask(taskID, text string) []string {
+	if groups := board.LegacyGroupIDsOf(text); len(groups) > 0 {
+		return groups
+	}
+	return []string{taskID}
+}
+
 func (s *Session) VerifyStandalonePrerequisites(ctx context.Context, dir string, cfg *config.Config, task api.Task) (*api.PrerequisiteAttestation, error) {
 	return s.verifyPrerequisites(ctx, dir, cfg, task, false)
 }
 func (s *Session) verifyPrerequisites(ctx context.Context, dir string, cfg *config.Config, task api.Task, scheduled bool) (*api.PrerequisiteAttestation, error) {
-	if board.TaskGroupFrom(task.Text) != "" {
-		return nil, errors.New(config.Text("retirement.closed"))
+	if board.IsLegacyGroupCard(task.Text) {
+		return nil, errors.New(config.LegacyGroupConversionPrompt("", s.Info.Name, legacyGroupIDsForTask(task.TaskID, task.Text)))
 	}
 	rootID := task.TaskID
 	directRaw, err := board.PrerequisiteIDsFrom(task.Text, rootID)
@@ -42,27 +49,88 @@ func (s *Session) verifyPrerequisites(ctx context.Context, dir string, cfg *conf
 		return nil, nil
 	}
 	tasks := map[string]api.Task{rootID: task}
+	var membershipLoaded bool
+	var membership board.Membership
+	loadMembership := func() (board.Membership, error) {
+		if membershipLoaded {
+			return membership, nil
+		}
+		snap, err := s.Project.Snapshot(ctx, api.SnapshotQuery{})
+		if err != nil {
+			return board.Membership{}, err
+		}
+		view, err := board.RestoreView(snap.View)
+		if err != nil {
+			return board.Membership{}, err
+		}
+		for _, card := range snap.View.Cards {
+			if _, ok := tasks[card.TaskID]; !ok {
+				tasks[card.TaskID] = api.Task{
+					TaskID:   card.TaskID,
+					State:    card.State,
+					Revision: card.Revision,
+					Text:     card.Text,
+					Claim:    snap.Claims[card.TaskID],
+				}
+			}
+		}
+		membership = view.GroupMembership()
+		membershipLoaded = true
+		return membership, nil
+	}
 
 	expandIDs := func(ownerID string, raw []string) ([]string, error) {
 		var expanded []string
 		seen := make(map[string]struct{}, len(raw))
-		for _, ref := range raw {
-			if board.ValidTaskGroup(ref) {
-				return nil, errors.New(config.Text("retirement.closed"))
-			}
+		addTask := func(ref string) error {
 			if _, ok := tasks[ref]; !ok {
 				shown, err := s.Project.Show(ctx, ref)
 				if err != nil {
 					if api.IsCode(err, api.CodeNotFound) {
-						return nil, &api.Error{Code: api.CodeBoardRejected, Message: config.Text("board.task_references_a_missing_prerequisite_id", ownerID, ref)}
+						return &api.Error{Code: api.CodeBoardRejected, Message: config.Text("board.task_references_a_missing_prerequisite_id", ownerID, ref)}
 					}
-					return nil, err
+					return err
 				}
 				tasks[ref] = shown
 			}
 			if _, dup := seen[ref]; !dup {
 				seen[ref] = struct{}{}
 				expanded = append(expanded, ref)
+			}
+			return nil
+		}
+		for _, ref := range raw {
+			if board.ValidTaskGroup(ref) {
+				m, err := loadMembership()
+				if err != nil {
+					return nil, err
+				}
+				if err := m.ErrFor(ref); err != nil {
+					return nil, &api.Error{Code: api.CodeBoardRejected, Message: err.Error() + "\n\n" + config.LegacyGroupConversionPrompt("", s.Info.Name, []string{ref})}
+				}
+				members := m.Groups[ref]
+				if len(members) == 0 {
+					return nil, &api.Error{Code: api.CodeBoardRejected, Message: config.Text("board.task_references_a_missing_prerequisite_id", ownerID, ref) + "\n\n" + config.LegacyGroupConversionPrompt("", s.Info.Name, []string{ref})}
+				}
+				var unfinished []string
+				for _, mid := range members {
+					if err := addTask(mid); err != nil {
+						return nil, err
+					}
+					if ownerID == rootID {
+						memberTask := tasks[mid]
+						if !board.TaskSatisfiesPrerequisite(memberTask.State, memberTask.Text) {
+							unfinished = append(unfinished, mid)
+						}
+					}
+				}
+				if ownerID == rootID && len(unfinished) > 0 {
+					return nil, &api.Error{Code: api.CodeBoardRejected, Message: config.LegacyGroupPrereqUnfinishedError("", rootID, s.Info.Name, ref, unfinished)}
+				}
+				continue
+			}
+			if err := addTask(ref); err != nil {
+				return nil, err
 			}
 		}
 		return expanded, nil

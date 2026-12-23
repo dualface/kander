@@ -115,6 +115,7 @@ func (g execGitReader) MergeBase(ctx context.Context, dir, refA, refB string) (s
 
 type Snapshot struct {
 	Task                api.Task
+	ProjectName         string
 	CWD                 string
 	Remote              string
 	TargetBranch        string
@@ -146,11 +147,12 @@ func collectState(ctx context.Context, session *remote.Session, cfg *config.Conf
 	}
 	absCWD := resolveCWD(session, task.TaskID, cwd)
 	snap := Snapshot{
-		Task:   task,
-		CWD:    absCWD,
-		Remote: strings.TrimSpace(session.Info.Remote),
+		Task:        task,
+		ProjectName: session.Info.Name,
+		CWD:         absCWD,
+		Remote:      strings.TrimSpace(session.Info.Remote),
 	}
-	if board.TaskGroupFrom(task.Text) != "" {
+	if board.IsLegacyGroupCard(task.Text) {
 		return snap, nil
 	}
 	switch task.State {

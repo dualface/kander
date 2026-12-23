@@ -61,3 +61,4 @@ Phase rules live in `snippets/`; prompts, `kander next`, and rule references nam
 | `snippets/git-integrate.md` | Integrating a branch into its target (Git rules) |
 | `snippets/fix-round.md` | Verifying and resolving review findings |
 | `snippets/residual-triage.md` | Triaging the residual ledger |
+| `snippets/legacy-group-conversion.md` | Converting unfinished legacy task groups to standalone cards |

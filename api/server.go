@@ -16,17 +16,24 @@ type ImportRequest struct {
 }
 
 type ImportResult struct {
-	Project          Project          `json:"project"`
-	Source           string           `json:"source"`
-	Files            int              `json:"files"`
-	Tasks            int              `json:"tasks"`
-	Snapshot         string           `json:"snapshot"`
-	Existing         bool             `json:"existing,omitzero"`
-	DefaultedSize    []string         `json:"defaulted_size,omitempty"`
-	Warnings         []ImportWarning  `json:"warnings,omitempty"`
-	AddedTasks       int              `json:"added_tasks,omitzero"`
-	ExistingTasks    []string         `json:"existing_tasks,omitempty"`
-	SkippedConflicts []ImportConflict `json:"skipped_conflicts,omitempty"`
+	Project              Project                     `json:"project"`
+	Source               string                      `json:"source"`
+	Files                int                         `json:"files"`
+	Tasks                int                         `json:"tasks"`
+	Snapshot             string                      `json:"snapshot"`
+	Existing             bool                        `json:"existing,omitzero"`
+	DefaultedSize        []string                    `json:"defaulted_size,omitempty"`
+	Warnings             []ImportWarning             `json:"warnings,omitempty"`
+	UnfinishedTaskGroups []ImportUnfinishedTaskGroup `json:"unfinished_task_groups,omitempty"`
+	AddedTasks           int                         `json:"added_tasks,omitzero"`
+	ExistingTasks        []string                    `json:"existing_tasks,omitempty"`
+	SkippedConflicts     []ImportConflict            `json:"skipped_conflicts,omitempty"`
+}
+
+type ImportUnfinishedTaskGroup struct {
+	GroupID           string   `json:"group_id"`
+	UnfinishedMembers []string `json:"unfinished_members"`
+	ReferencingTasks  []string `json:"referencing_tasks"`
 }
 
 type ImportConflict struct {

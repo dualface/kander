@@ -73,6 +73,7 @@ type Problem struct {
 	RelatedPaths []string
 	Key          string
 	mismatch     *targetMismatch
+	legacyGroup  bool
 }
 
 type TaskDependencies struct {

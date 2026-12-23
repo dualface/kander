@@ -52,7 +52,17 @@ func StartProblem(entry board.Entry, text string) error {
 	if problem := board.ValidateTodoContract(entry.Kind, text); problem != nil {
 		return problem
 	}
-	return board.ValidateMutable(entry, text)
+	if problem := board.ValidateMutable(entry, text); problem != nil {
+		return problem
+	}
+	return board.CheckLegacyGroupCard(entry.TaskID, text)
+}
+
+func legacyGroupIDsForTask(taskID, text string) []string {
+	if groups := board.LegacyGroupIDsOf(text); len(groups) > 0 {
+		return groups
+	}
+	return []string{taskID}
 }
 
 func parentDir(p string) string {

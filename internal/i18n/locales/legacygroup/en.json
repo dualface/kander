@@ -1,0 +1,7 @@
+{
+  "legacy_group.convert_prompt": "In Kander project {{.V0}}, task group(s) {{.V1}} are unfinished. Kander v2 no longer executes legacy task groups. Read the conversion guide at {{.V2}} and help me convert these legacy task group cards into standalone cards (or end unneeded ones per the guide). Ask me before changing or ending cards, and do not start execution until I confirm.",
+  "legacy_group.import_notice": "Notice: Kander v2 no longer executes legacy task groups. Copy the prompt below to an Agent to convert the unfinished task group(s) into standalone cards:\n\n{{.V0}}",
+  "legacy_group.prereq_unfinished": "Task {{.V0}} cannot start because prerequisite task group {{.V1}} still has unfinished member(s): {{.V2}}.\n\n{{.V3}}",
+  "legacy_group.conversion_blocked_by_dependents": "Cannot convert legacy task group member {{.V0}} out of {{.V1}} while unfinished ordinary card(s) still reference that group in PREREQUISITES: {{.V2}}. First update PREREQUISITES on those ordinary card(s) to list the concrete member task IDs, then convert this member.",
+  "legacy_group.new_group_ref_forbidden": "Cannot add a new task group reference ({{.V0}}) in PREREQUISITES; legacy task groups are retired."
+}

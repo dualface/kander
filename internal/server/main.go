@@ -31,11 +31,8 @@ import (
 	"github.com/dualface/kander/v2/internal/version"
 )
 
-// DefaultListen binds loopback; serving a LAN is an explicit choice because
-// the first version has no authentication.
 const DefaultListen = api.DefaultListen
 
-// RunForeground serves until cancellation, a signal, or authenticated shutdown.
 func RunForeground(ctx context.Context, options Options, listen string) error {
 	s, err := Open(options)
 	if err != nil {
@@ -47,17 +44,12 @@ func RunForeground(ctx context.Context, options Options, listen string) error {
 		return err
 	}
 	s.listen = listener.Addr().String()
-	// The record lets an offline command that finds the data directory lock
-	// held reach this server even when it listens on another address than the
-	// configured one. A failure to write it only costs that convenience.
 	if err := writeJSON(s.data, servicectl.ListenRecordName, servicectl.ListenRecord{Listen: s.listen, PID: os.Getpid(), Managed: process.Managed()}); err != nil {
 		s.log.Warn("record listen address", "error", err)
 	}
 	defer func() {
 		_, _ = fs.RemoveRegularFileIfExists(filepath.Dir(s.data), filepath.Join(s.data, servicectl.ListenRecordName))
 	}()
-	// The HTTP server's own messages go to stderr like the default, through the
-	// writer a trim of the log holds back.
 	httpServer := &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second, ErrorLog: log.New(servicectl.Stderr, "", log.LstdFlags)}
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -80,13 +72,7 @@ func RunForeground(ctx context.Context, options Options, listen string) error {
 	if options.Ready != nil {
 		options.Ready(s.listen)
 	}
-	// Re-enforce the startup lease publication barrier immediately before
-	// Serve begins accepting HTTP requests (sharing s.servingOnce with
-	// Handler()) so port binding, listen-record writes, or Ready callbacks
-	// cannot erode active lease reserve.
 	s.activateServing()
-	// A background start points stderr at <data>/server.log, which then has a
-	// size cap; the capper stops with the server and is waited for.
 	capped := make(chan struct{})
 	go func() {
 		defer close(capped)
@@ -104,9 +90,6 @@ func RunForeground(ctx context.Context, options Options, listen string) error {
 
 func dataDir(value string) (string, error) { return servicectl.DataDir(value) }
 
-// NewImportCommand builds `kander server import`. A remote target receives a
-// board upload. A local target uses offline import or its administration route.
-// Without --from the source is the board v1 commands locate.
 func NewImportCommand() *cobra.Command {
 	var o importOptions
 	c := &cobra.Command{
@@ -135,17 +118,24 @@ func NewImportCommand() *cobra.Command {
 	return c
 }
 
-// importOptions are the flags of `kander server import`.
 type importOptions struct {
 	data, name, remote, from string
 	skipConflicts            bool
 }
 
-// importCommand runs the import with its streams and interrupt source given. A receive on
-// signals is one Ctrl+C.
+func importUnfinishedGroupIDs(groups []api.ImportUnfinishedTaskGroup) []string {
+	ids := make([]string, 0, len(groups))
+	for _, g := range groups {
+		if g.GroupID != "" {
+			ids = append(ids, g.GroupID)
+		} else if len(g.UnfinishedMembers) > 0 {
+			ids = append(ids, g.UnfinishedMembers[0])
+		}
+	}
+	return ids
+}
+
 func importCommand(o importOptions, target string, stdout, stderr io.Writer, tty bool, signals chan os.Signal) int {
-	// The log lines share stderr with the status line, so they go through the reporter. With
-	// --json there is no progress and no log: the result or the error object says it all.
 	if command.JSON() {
 		stderr = io.Discard
 	}
@@ -198,12 +188,19 @@ func importCommand(o importOptions, target string, stdout, stderr io.Writer, tty
 		}
 		err = localizeImportError(err)
 		if upload && client.IsUnreachable(err) {
-			// A remote target that cannot be reached names where its address comes from.
 			code, message := command.Describe(err)
 			err = &command.Failure{Code: code, Message: config.WithServerURLSources(message, target, ""), Err: err}
 		}
 		logger.Error("import failed", "error", err)
 		return fail(err)
+	}
+	if len(result.UnfinishedTaskGroups) > 0 {
+		notice := config.LegacyGroupImportNotice("", result.Project.Name, importUnfinishedGroupIDs(result.UnfinishedTaskGroups))
+		if command.JSON() {
+			command.Notify("legacy_task_groups", notice)
+		} else {
+			fmt.Fprintln(stderr, notice)
+		}
 	}
 	if command.JSON() {
 		return command.Result(result)
@@ -213,8 +210,6 @@ func importCommand(o importOptions, target string, stdout, stderr io.Writer, tty
 	return 0
 }
 
-// localizeImportError renders a server-side cancellation in the language of
-// this process, keeping its code and status. The server message says why.
 func localizeImportError(err error) error {
 	var canceled *api.Error
 	if !errors.As(err, &canceled) || canceled.Code != api.CodeImportCanceled {
@@ -225,10 +220,6 @@ func localizeImportError(err error) error {
 	return &local
 }
 
-// importInterrupt turns the first Ctrl+C into a cancellation of the import
-// context, and gives a second Ctrl+C its default effect: the process ends. An
-// offline import that has copied everything does not cancel, because
-// validation and publication do not observe cancellation and must finish.
 type importInterrupt struct {
 	ctx        context.Context
 	signals    chan os.Signal
@@ -247,7 +238,6 @@ func watchImportInterrupt(report *importReporter, signals chan os.Signal) *impor
 		case <-ctx.Done():
 			return
 		}
-		// Stopping the delivery restores the default effect of the signal.
 		signal.Stop(signals)
 		switch {
 		case w.offline.Load() && report.PastCopy():
@@ -264,13 +254,10 @@ func watchImportInterrupt(report *importReporter, signals chan os.Signal) *impor
 	return w
 }
 
-// cancelled reports whether an interrupt cancelled the import.
 func (w *importInterrupt) cancelled() bool { return w.hit.Load() }
 
 func (w *importInterrupt) stop() { w.cancel() }
 
-// importSource resolves --from, or the v1 board location when it is omitted,
-// to an existing directory. Links are refused later by the board reads.
 func importSource(from string) (string, error) {
 	var path string
 	var err error
@@ -288,7 +275,6 @@ func importSource(from string) (string, error) {
 	return path, nil
 }
 
-// importTarget returns the configured server URL; tests replace it.
 var importTarget = func() (string, error) {
 	cfg, err := config.Load(true)
 	if err != nil {
@@ -297,8 +283,6 @@ var importTarget = func() (string, error) {
 	return config.ServerURL(cfg), nil
 }
 
-// importRun carries what an import reports to. offline is set once the import
-// runs in this process, which decides how an interrupt is handled.
 type importRun struct {
 	logger     *slog.Logger
 	report     func(api.ImportProgress)
@@ -306,11 +290,8 @@ type importRun struct {
 	uploadSent *atomic.Bool
 }
 
-// importOpen opens the data directory for an offline import; tests replace it.
 var importOpen = Open
 
-// importBoard imports offline under the data directory lock, or through the
-// running server that holds it, and says which one it used.
 func importBoard(ctx context.Context, target, dir string, request api.ImportRequest, run importRun) (result api.ImportResult, online bool, err error) {
 	s, err := importOpen(Options{DataDir: dir, Logger: run.logger, Version: version.String(), offlineImportProject: request.Project})
 	if err == nil {

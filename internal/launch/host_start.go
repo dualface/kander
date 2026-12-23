@@ -2,6 +2,7 @@ package launch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"time"
@@ -72,8 +73,8 @@ func runHostStart(host, agent, launcher string, timeout float64, task string) in
 	if remote.SharedCard(shown) {
 		return fail(launchError("launch.handoff_start_not_enabled", shown.TaskID))
 	}
-	if board.MetadataFrom(shown.Text, "DISPATCH_ID") != "" {
-		return fail(launchError("retirement.closed"))
+	if board.IsLegacyGroupCard(shown.Text) {
+		return fail(errors.New(config.LegacyGroupConversionPrompt("", session.Info.Name, legacyGroupIDsForTask(shown.TaskID, shown.Text))))
 	}
 	effCfg := *cfg
 	if mode := session.BranchMode(); mode != "" {

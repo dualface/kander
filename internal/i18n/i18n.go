@@ -14,6 +14,7 @@ var catalogs embed.FS
 
 var catalogFiles = []string{
 	"locales/compact/en.json", "locales/compact/zh-CN.json", "locales/compact/ja.json",
+	"locales/legacygroup/en.json", "locales/legacygroup/zh-CN.json", "locales/legacygroup/ja.json",
 	"locales/tiers/en.json", "locales/tiers/zh-CN.json", "locales/tiers/ja.json",
 	"locales/assessment/en.json", "locales/assessment/zh-CN.json", "locales/assessment/ja.json",
 	"locales/project/en.json", "locales/project/zh-CN.json", "locales/project/ja.json",

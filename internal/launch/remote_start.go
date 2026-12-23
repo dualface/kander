@@ -77,8 +77,8 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 	if err != nil {
 		return result, err
 	}
-	if board.TaskGroupFrom(task.Text) != "" || board.MetadataFrom(task.Text, "DISPATCH_ID") != "" {
-		return result, launchError("retirement.closed")
+	if board.IsLegacyGroupCard(task.Text) {
+		return result, errors.New(config.LegacyGroupConversionPrompt("", session.Info.Name, legacyGroupIDsForTask(task.TaskID, task.Text)))
 	}
 	if input.ExpectedRevision != nil && task.Revision != *input.ExpectedRevision {
 		return result, &api.Error{Code: api.CodeRevisionConflict, Message: t("remote.delivery_card_changed")}

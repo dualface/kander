@@ -1,6 +1,6 @@
 # Commands
 
-Read contracts to `## Output` first.
+Read contracts to `## Output` first. Legacy task group conversion: `snippets/legacy-group-conversion.md`.
 
 Help: `kander help --json [<command>]`; flags: `--lang`, `--json`.
 
