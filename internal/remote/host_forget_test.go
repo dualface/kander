@@ -240,6 +240,191 @@ func TestHostForgetProbeAndNoPlanOnRefusal(t *testing.T) {
 		testassert.False(t, p.Result != "refused", "%+v", p)
 	})
 }
+
+func TestHostForgetAllowNonKander(t *testing.T) {
+	t.Run("non-kander HTTP responses classify as non_kander and require --allow-non-kander", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			status int
+			body   string
+		}{
+			{"401 unauthorized json", http.StatusUnauthorized, `{"error":"unauthorized"}`},
+			{"404 html", http.StatusNotFound, `<html><body>Not Found</body></html>`},
+			{"200 empty json", http.StatusOK, `{}`},
+			{"200 html", http.StatusOK, `<html><body>hello</body></html>`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				home := forgetSetup(t)
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.WriteHeader(tc.status)
+					_, _ = io.WriteString(w, tc.body)
+				}))
+				defer srv.Close()
+
+				p := probeForgetServer(t.Context(), srv.URL, time.Second)
+				testassert.Eq(t, p.Result, "non_kander")
+
+				forgetCredential(t, home, srv.URL, "nk", nil)
+				before := forgetSnapshot(t, home)
+
+				code, out, errOut := runForget(t, forgetOpts(), "forget", srv.URL, "--dry-run", "--json")
+				testassert.Eq(t, code, 1, "default run must refuse non_kander: out=%s err=%s", out, errOut)
+				testassert.Eq(t, out, "")
+				testassert.Contains(t, errOut, "server_reachable")
+				testassert.Contains(t, errOut, "--allow-non-kander")
+				testassert.DeepEq(t, before, forgetSnapshot(t, home), "refusal changed records")
+
+				code, out, errOut = runForget(t, forgetOpts(), "forget", srv.URL, "--allow-non-kander", "--dry-run", "--json")
+				testassert.Eq(t, code, 0, "dry-run with --allow-non-kander failed: out=%s err=%s", out, errOut)
+				testassert.Contains(t, out, `"result":"non_kander"`)
+				testassert.DeepEq(t, before, forgetSnapshot(t, home), "dry-run changed records")
+
+				code, out, errOut = runForget(t, forgetOpts(), "forget", srv.URL, "--allow-non-kander", "--yes", "--json")
+				testassert.Eq(t, code, 0, "--yes with --allow-non-kander failed: out=%s err=%s", out, errOut)
+				testassert.Contains(t, out, `"removed":1`)
+			})
+		}
+	})
+
+	t.Run("real Kander server responses stay reachable and are refused even with --allow-non-kander", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			status int
+			body   string
+		}{
+			{"200 valid VersionInfo", http.StatusOK, `{"protocol":19,"min_protocol":19,"server_version":"2.0.0-beta.32"}`},
+			{"403 structured Kander error", http.StatusForbidden, `{"code":"forbidden","message":"denied"}`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				home := forgetSetup(t)
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(tc.status)
+					_, _ = io.WriteString(w, tc.body)
+				}))
+				defer srv.Close()
+
+				p := probeForgetServer(t.Context(), srv.URL, time.Second)
+				testassert.Eq(t, p.Result, "reachable")
+
+				forgetCredential(t, home, srv.URL, "real", nil)
+				before := forgetSnapshot(t, home)
+				code, out, errOut := runForget(t, forgetOpts(), "forget", srv.URL, "--allow-non-kander", "--yes", "--json")
+				testassert.Eq(t, code, 1, "real Kander server must be refused even with --allow-non-kander: out=%s err=%s", out, errOut)
+				testassert.Eq(t, out, "")
+				testassert.Contains(t, errOut, "server_reachable")
+				testassert.DeepEq(t, before, forgetSnapshot(t, home), "refusal changed records")
+			})
+		}
+	})
+
+	t.Run("configured, proxy, connected, and refused stay blocked even with --allow-non-kander", func(t *testing.T) {
+		t.Run("configured server", func(t *testing.T) {
+			home := forgetSetup(t)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = io.WriteString(w, `{"error":"unauthorized"}`)
+			}))
+			defer srv.Close()
+			cfg := config.DefaultConfig()
+			cfg.Server.URL = srv.URL
+			_, err := config.Save(cfg)
+			testassert.NoErr(t, err)
+			forgetCredential(t, home, srv.URL, "cfg", nil)
+			code, _, errOut := runForget(t, forgetOpts(), "forget", srv.URL, "--allow-non-kander", "--yes", "--json")
+			testassert.Eq(t, code, 1)
+			testassert.Contains(t, errOut, "server_configured")
+		})
+
+		t.Run("proxy configured", func(t *testing.T) {
+			home := forgetSetup(t)
+			target := closedForgetURL(t)
+			forgetCredential(t, home, target, "proxy", nil)
+			proxy, _ := url.Parse("http://127.0.0.1:1")
+			transport := http.DefaultTransport.(*http.Transport).Clone()
+			transport.Proxy = http.ProxyURL(proxy)
+			client.SetDefaultTransport(transport)
+			defer client.SetDefaultTransport(nil)
+			code, _, errOut := runForget(t, forgetOpts(), "forget", target, "--allow-non-kander", "--yes", "--json")
+			testassert.Eq(t, code, 1)
+			testassert.Contains(t, errOut, "server_reachable")
+		})
+
+		t.Run("connected without HTTP answer", func(t *testing.T) {
+			home := forgetSetup(t)
+			l, err := net.Listen("tcp", "127.0.0.1:0")
+			testassert.NoErr(t, err)
+			defer l.Close()
+			done := make(chan struct{})
+			defer close(done)
+			go func() {
+				conn, err := l.Accept()
+				if err != nil {
+					return
+				}
+				defer conn.Close()
+				<-done
+			}()
+			target := "http://" + l.Addr().String()
+			forgetCredential(t, home, target, "conn", nil)
+			opts := forgetOpts()
+			opts.timeout = 50 * time.Millisecond
+			code, _, errOut := runForget(t, opts, "forget", target, "--allow-non-kander", "--yes", "--json")
+			testassert.Eq(t, code, 1)
+			testassert.Contains(t, errOut, "server_reachable")
+			testassert.Contains(t, errOut, "connected")
+		})
+	})
+
+	t.Run("interactive second probe switching from non_kander to reachable or refused aborts without deleting", func(t *testing.T) {
+		for _, secondResult := range []string{"reachable", "refused", "cancel"} {
+			t.Run(secondResult, func(t *testing.T) {
+				home := forgetSetup(t)
+				var isKander atomic.Bool
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if isKander.Load() {
+						w.Header().Set("Content-Type", "application/json")
+						_, _ = io.WriteString(w, `{"protocol":19,"min_protocol":19,"server_version":"2.0.0-beta.32"}`)
+						return
+					}
+					w.WriteHeader(http.StatusUnauthorized)
+					_, _ = io.WriteString(w, `{"error":"unauthorized"}`)
+				}))
+				defer srv.Close()
+				forgetCredential(t, home, srv.URL, "second", nil)
+				before := forgetSnapshot(t, home)
+
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				o := forgetOpts()
+				o.terminal = func() bool { return true }
+				var probes atomic.Int32
+				o.probe = func(pctx context.Context, target string, d time.Duration) ForgetProbe {
+					n := probes.Add(1)
+					if n == 2 && secondResult == "refused" {
+						return ForgetProbe{Result: "refused", Error: "temporary dns error"}
+					}
+					if n == 2 && secondResult == "cancel" {
+						cancel()
+						return ForgetProbe{Result: "non_kander"}
+					}
+					return probeForgetServer(pctx, target, d)
+				}
+				o.confirm = func(context.Context) (bool, error) {
+					if secondResult == "reachable" {
+						isKander.Store(true)
+					}
+					return true, nil
+				}
+
+				code, _, _ := runForgetContext(t, ctx, o, "forget", srv.URL, "--allow-non-kander")
+				testassert.Eq(t, code, 1)
+				testassert.Eq(t, probes.Load(), int32(2))
+				testassert.DeepEq(t, before, forgetSnapshot(t, home), "aborted second probe changed records")
+			})
+		}
+	})
+}
 func TestHostForgetProbeClassification(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -466,7 +651,7 @@ func TestHostForgetProbeDropsURLAuthentication(t *testing.T) {
 	testassert.NoErr(t, err)
 	target.User = url.UserPassword("test-user", "test-secret")
 	p := probeForgetServer(t.Context(), target.String(), time.Second)
-	testassert.False(t, p.Result != "reachable", "%+v", p)
+	testassert.False(t, p.Result != "non_kander", "%+v", p)
 }
 
 type partialAnswerErrReader struct {

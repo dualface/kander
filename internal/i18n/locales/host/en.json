@@ -52,6 +52,8 @@
   "host.forget_interactive": "host forget requires a terminal or --yes or --dry-run; JSON requires --yes or --dry-run.",
   "host.forget_configured": "Cannot forget {{.V0}}: it is the server configured for this directory. Change the binding first.",
   "host.forget_reachable": "Cannot forget {{.V0}}: probe {{.V1}}; {{.V2}}. Only a connection that was never established permits removal.",
+  "host.forget_non_kander": "Cannot forget {{.V0}}: probe non_kander; {{.V1}}. The endpoint returned a non-Kander HTTP response. If this port is now used by another service (not a Kander server behind an auth proxy), pass --allow-non-kander.",
+  "host.forget_non_kander_response": "HTTP 200 response does not contain a valid Kander VersionInfo",
   "host.forget_proxy": "An HTTP proxy is configured; the target connectivity cannot be verified.",
   "host.forget_missing_root": "The registered directory is missing.",
   "host.forget_damaged": "The record cannot be decoded or has missing identity fields.",
