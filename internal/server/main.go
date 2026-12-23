@@ -90,6 +90,43 @@ func RunForeground(ctx context.Context, options Options, listen string) error {
 
 func dataDir(value string) (string, error) { return servicectl.DataDir(value) }
 
+type ImportOptions struct {
+	Target        string
+	DataDir       string
+	Project       string
+	Remote        string
+	From          string
+	SkipConflicts bool
+	Stderr        io.Writer
+	TTY           bool
+}
+
+type ImportOutcome struct {
+	Result     api.ImportResult
+	Online     bool
+	Uploaded   bool
+	Cancelled  bool
+	LateCancel bool
+}
+
+func RunImport(ctx context.Context, opts ImportOptions) (ImportOutcome, error) {
+	target := opts.Target
+	if target == "" {
+		var err error
+		target, err = importTarget()
+		if err != nil {
+			return ImportOutcome{}, err
+		}
+	}
+	opts.Target = target
+	if opts.Stderr == nil {
+		opts.Stderr = io.Discard
+	}
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt)
+	defer signal.Stop(signals)
+	return runImportWithSignals(ctx, opts, signals)
+}
 func NewImportCommand() *cobra.Command {
 	var o importOptions
 	c := &cobra.Command{
@@ -135,67 +172,96 @@ func importUnfinishedGroupIDs(groups []api.ImportUnfinishedTaskGroup) []string {
 	return ids
 }
 
+func runImportWithSignals(parent context.Context, opts ImportOptions, signals chan os.Signal) (ImportOutcome, error) {
+	if parent == nil {
+		parent = context.Background()
+	}
+	stderr := opts.Stderr
+	if stderr == nil {
+		stderr = io.Discard
+	}
+	report := newImportReporter(stderr, opts.TTY)
+	logger := slog.New(slog.NewJSONHandler(report, nil))
+	upload := !servicectl.Local(opts.Target)
+	outcome := ImportOutcome{Uploaded: upload}
+	var dir string
+	if !upload {
+		var err error
+		dir, err = dataDir(opts.DataDir)
+		if err != nil {
+			logger.Error("data directory", "error", err)
+			return outcome, err
+		}
+	}
+	source, err := importSource(opts.From)
+	if err != nil {
+		logger.Error("source board", "error", err)
+		return outcome, err
+	}
+	interrupt := watchImportInterrupt(parent, report, signals)
+	defer interrupt.stop()
+	request := api.ImportRequest{Project: opts.Project, Remote: opts.Remote, From: source, SkipConflicts: opts.SkipConflicts}
+	run := importRun{logger: logger, report: report.Report, offline: &interrupt.offline, uploadSent: &interrupt.uploadSent}
+	var result api.ImportResult
+	var online bool
+	if upload {
+		result, err = uploadImport(interrupt.ctx, opts.Target, request, run)
+	} else {
+		result, online, err = importBoard(interrupt.ctx, opts.Target, dir, request, run)
+	}
+	outcome.Online = online
+	report.Finish()
+	if err != nil {
+		if interrupt.cancelled() {
+			outcome.Cancelled = true
+			outcome.LateCancel = (upload && interrupt.uploadSent.Load()) || (online && (report.PastCopy() || !report.Seen()))
+			key := "server.import_cancelled"
+			if outcome.LateCancel {
+				key = "server.import_cancelled_late"
+			}
+			report.Notice(config.Text(key))
+			return outcome, command.Coded("cancelled", errors.New(config.Text(key)))
+		}
+		err = localizeImportError(err)
+		if upload && client.IsUnreachable(err) {
+			code, message := command.Describe(err)
+			err = &command.Failure{Code: code, Message: config.WithServerURLSources(message, opts.Target, ""), Err: err}
+		}
+		logger.Error("import failed", "error", err)
+		return outcome, err
+	}
+	outcome.Result = result
+	return outcome, nil
+}
+
 func importCommand(o importOptions, target string, stdout, stderr io.Writer, tty bool, signals chan os.Signal) int {
 	if command.JSON() {
 		stderr = io.Discard
 	}
-	report := newImportReporter(stderr, tty)
-	logger := slog.New(slog.NewJSONHandler(report, nil))
-	fail := func(err error) int {
+	outcome, err := runImportWithSignals(context.Background(), ImportOptions{
+		Target:        target,
+		DataDir:       o.data,
+		Project:       o.name,
+		Remote:        o.remote,
+		From:          o.from,
+		SkipConflicts: o.skipConflicts,
+		Stderr:        stderr,
+		TTY:           tty,
+	}, signals)
+	if err != nil {
+		if outcome.Cancelled {
+			if command.JSON() {
+				return command.FailStatus(130, err)
+			}
+			return 130
+		}
 		if command.JSON() {
 			return command.Fail(err)
 		}
 		return 1
 	}
-	upload := !servicectl.Local(target)
-	var dir string
-	if !upload {
-		var err error
-		dir, err = dataDir(o.data)
-		if err != nil {
-			logger.Error("data directory", "error", err)
-			return fail(err)
-		}
-	}
-	source, err := importSource(o.from)
-	if err != nil {
-		logger.Error("source board", "error", err)
-		return fail(err)
-	}
-	interrupt := watchImportInterrupt(report, signals)
-	defer interrupt.stop()
-	request := api.ImportRequest{Project: o.name, Remote: o.remote, From: source, SkipConflicts: o.skipConflicts}
-	run := importRun{logger: logger, report: report.Report, offline: &interrupt.offline, uploadSent: &interrupt.uploadSent}
-	var result api.ImportResult
-	var online bool
-	if upload {
-		result, err = uploadImport(interrupt.ctx, target, request, run)
-	} else {
-		result, online, err = importBoard(interrupt.ctx, target, dir, request, run)
-	}
-	report.Finish()
-	if err != nil {
-		if interrupt.cancelled() {
-			key := "server.import_cancelled"
-			if (upload && interrupt.uploadSent.Load()) || (online && (report.PastCopy() || !report.Seen())) {
-				key = "server.import_cancelled_late"
-			}
-			report.Notice(config.Text(key))
-			if command.JSON() {
-				return command.FailStatus(130, command.Coded("cancelled", errors.New(config.Text(key))))
-			}
-			return 130
-		}
-		err = localizeImportError(err)
-		if upload && client.IsUnreachable(err) {
-			code, message := command.Describe(err)
-			err = &command.Failure{Code: code, Message: config.WithServerURLSources(message, target, ""), Err: err}
-		}
-		logger.Error("import failed", "error", err)
-		return fail(err)
-	}
-	if len(result.UnfinishedTaskGroups) > 0 {
-		notice := config.LegacyGroupImportNotice("", result.Project.Name, importUnfinishedGroupIDs(result.UnfinishedTaskGroups))
+	if len(outcome.Result.UnfinishedTaskGroups) > 0 {
+		notice := config.LegacyGroupImportNotice("", outcome.Result.Project.Name, importUnfinishedGroupIDs(outcome.Result.UnfinishedTaskGroups))
 		if command.JSON() {
 			command.Notify("legacy_task_groups", notice)
 		} else {
@@ -203,9 +269,9 @@ func importCommand(o importOptions, target string, stdout, stderr io.Writer, tty
 		}
 	}
 	if command.JSON() {
-		return command.Result(result)
+		return command.Result(outcome.Result)
 	}
-	out, _ := json.MarshalIndent(result, "", "  ")
+	out, _ := json.MarshalIndent(outcome.Result, "", "  ")
 	fmt.Fprintln(stdout, string(out))
 	return 0
 }
@@ -229,8 +295,8 @@ type importInterrupt struct {
 	hit        atomic.Bool
 }
 
-func watchImportInterrupt(report *importReporter, signals chan os.Signal) *importInterrupt {
-	ctx, cancel := context.WithCancel(context.Background())
+func watchImportInterrupt(parent context.Context, report *importReporter, signals chan os.Signal) *importInterrupt {
+	ctx, cancel := context.WithCancel(parent)
 	w := &importInterrupt{ctx: ctx, cancel: cancel, signals: signals}
 	go func() {
 		select {

@@ -22,6 +22,60 @@ import (
 	"github.com/dualface/kander/v2/internal/statemachine/clientrebind"
 )
 
+type InitPolicyMode int
+
+const (
+	InitPolicyDefault InitPolicyMode = iota
+	InitPolicyAuto
+	InitPolicySkip
+)
+
+type InitOptions struct {
+	Dir          string
+	ServerURL    string
+	ServerURLSet bool
+	ProjectName  string
+	ProjectSet   bool
+	Local        bool
+	PolicyMode   InitPolicyMode
+	OnRemark     func(code, text string)
+	BeforePolicy func(InitOutcome)
+}
+
+type InitRulesFallback struct {
+	Declared string
+	Target   string
+}
+
+type InitRulesVia struct {
+	Target  string
+	Imports string
+}
+
+type InitRegistration struct {
+	Root     string
+	Replaced string
+	Skipped  string
+}
+
+type InitOutcome struct {
+	Binding              string
+	ProjectName          string
+	ProjectID            string
+	ServerURL            string
+	BoardPath            string
+	Remote               string
+	ReadableBinding      string
+	LocalBindingDeferred bool
+	Registration         InitRegistration
+	RulesWritten         []string
+	RulesPresent         []string
+	RulesVia             []InitRulesVia
+	RulesFallback        []InitRulesFallback
+	PolicyWritten        *api.ProjectPolicy
+	PolicyUnset          bool
+}
+
 func NewInitCommand() *cobra.Command {
 	var url, name string
 	var local bool
@@ -38,76 +92,202 @@ func NewInitCommand() *cobra.Command {
 	return c
 }
 
-func runInit(args []string, url string, urlGiven bool, name string, nameGiven, local bool) error {
-	dir, err := projectDirectory(args)
-	if err != nil {
-		return fail(err)
+func RunInit(ctx context.Context, opts InitOptions) (InitOutcome, error) {
+	dir := opts.Dir
+	if dir == "" {
+		var err error
+		dir, err = projectDirectory(nil)
+		if err != nil {
+			return InitOutcome{}, err
+		}
+	}
+	emit := func(code, text string) {
+		if opts.OnRemark != nil {
+			opts.OnRemark(code, text)
+		}
 	}
 	location, err := config.ResolveOverlayLocation(dir)
 	if err != nil {
-		return fail(err)
+		return InitOutcome{}, err
 	}
 	baseline, err := config.ReadOverlayFile(location.Path)
 	if err != nil {
-		return fail(err)
+		return InitOutcome{}, err
 	}
 	raw, err := config.LoadScopeDocument(false)
 	if err != nil {
-		return fail(err)
+		return InitOutcome{}, err
 	}
 	overlay := config.CloneOverlay(baseline)
-	if urlGiven {
-		config.OverlaySet(overlay, url, "server", "url")
+	if opts.ServerURLSet {
+		config.OverlaySet(overlay, opts.ServerURL, "server", "url")
 	}
-	if nameGiven {
-		config.OverlaySet(overlay, name, "project", "name")
+	if opts.ProjectSet {
+		config.OverlaySet(overlay, opts.ProjectName, "project", "name")
 	}
-	retarget := (urlGiven || nameGiven) && bindingTargetChanged(raw, baseline, overlay)
+	retarget := (opts.ServerURLSet || opts.ProjectSet) && bindingTargetChanged(raw, baseline, overlay)
 	if retarget {
 		config.OverlayDelete(overlay, "project", "id")
 	}
 	cfg, err := config.MergeOverlayOnRaw(raw, overlay)
 	if err != nil {
-		return fail(err)
+		return InitOutcome{}, err
 	}
 	if retarget {
 		cfg.Project.ID = ""
 	}
-	ctx, cancel := commandContext()
-	defer cancel()
-	session, err := OpenWith(ctx, cfg, dir, OpenOptions{QuietPolicy: true, LocalBinding: local, ReplaceMissingProject: true})
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = commandContext()
+		defer cancel()
+	}
+	session, err := OpenWith(ctx, cfg, dir, OpenOptions{QuietPolicy: true, LocalBinding: opts.Local, ReplaceMissingProject: true, OnRemark: opts.OnRemark})
 	if err != nil {
-		return fail(err)
+		return InitOutcome{}, err
 	}
 	if session.localBindingDeferred {
-		remark("local_binding_deferred", config.Text("remote.local_binding_deferred"))
+		emit("local_binding_deferred", config.Text("remote.local_binding_deferred"))
 	}
 
-	if urlGiven || nameGiven || cfg.Project.ID != session.Info.ID {
+	if opts.ServerURLSet || opts.ProjectSet || cfg.Project.ID != session.Info.ID {
 		config.OverlaySet(overlay, session.Info.Name, "project", "name")
 		config.OverlaySet(overlay, session.Info.ID, "project", "id")
 		if _, err := config.SaveOverlayIfUnchanged(location.Path, overlay, baseline); err != nil {
-			return fail(err)
+			return InitOutcome{}, err
 		}
 	}
 	registration, err := registerCheckout(session.Home, session.ServerURL, session.Info, dir)
 	if err != nil {
+		return InitOutcome{}, err
+	}
+	rules := writeProjectReferencesWith(dir, cfg, emit)
+	local := bindingKind(session.Info.Remote) != "origin"
+	if len(rules.Written) > 0 {
+		id := "projectrules.init_commit_hint"
+		if local {
+			id += "_local"
+		}
+		emit(noticeRulesCommit, config.Text(id))
+	}
+	outcome := InitOutcome{
+		Binding:              bindingKind(session.Info.Remote),
+		ProjectName:          session.Info.Name,
+		ProjectID:            session.Info.ID,
+		ServerURL:            session.ServerURL,
+		BoardPath:            session.Info.BoardPath,
+		Remote:               session.Info.Remote,
+		ReadableBinding:      ReadableBinding(session.Info.Remote),
+		LocalBindingDeferred: session.localBindingDeferred,
+		Registration: InitRegistration{
+			Root:     registration.Root,
+			Replaced: registration.Replaced,
+			Skipped:  registration.Skipped,
+		},
+		RulesWritten:  rules.Written,
+		RulesPresent:  rules.Present,
+		RulesVia:      rules.Via,
+		RulesFallback: rules.Fallback,
+	}
+	if opts.BeforePolicy != nil {
+		opts.BeforePolicy(outcome)
+	}
+	writtenPolicy, policyUnset := initPolicyStepWith(ctx, session, cfg, opts.PolicyMode, emit)
+	outcome.PolicyWritten = writtenPolicy
+	outcome.PolicyUnset = policyUnset
+	return outcome, nil
+}
+
+func runInit(args []string, url string, urlGiven bool, name string, nameGiven, local bool) error {
+	dir, err := projectDirectory(args)
+	if err != nil {
 		return fail(err)
 	}
-	if command.JSON() {
-		rules := writeProjectReferences(dir, cfg)
-		rules.report(bindingKind(session.Info.Remote) != "origin")
-		initPolicyStep(ctx, session, cfg)
-		return command.Exit(command.Result(bindResult{Binding: bindingKind(session.Info.Remote), ProjectName: session.Info.Name, ProjectID: session.Info.ID, ServerURL: session.ServerURL, BoardPath: session.Info.BoardPath, RulesFiles: rules.Written, Registration: &registration}))
+	ctx, cancel := commandContext()
+	defer cancel()
+	isJSON := command.JSON()
+	var prePolicyRemarks []struct{ code, text string }
+	var postPolicyRemarks []struct{ code, text string }
+	beforePolicyCalled := false
+	emitCollected := func(items []struct{ code, text string }, skipCode string) {
+		for _, item := range items {
+			if skipCode != "" && item.code == skipCode {
+				continue
+			}
+			remark(item.code, item.text)
+		}
 	}
-	fmt.Fprintln(stdout, config.Text("remote.project_bound", session.Info.Name, session.Info.ID, session.ServerURL))
-	fmt.Fprintln(stdout, config.Text("remote.project_repository_binding", ReadableBinding(session.Info.Remote)))
-	if session.Info.BoardPath != "" {
-		fmt.Fprintln(stdout, config.Text("remote.project_board_path", session.Info.BoardPath))
+	outcome, err := RunInit(ctx, InitOptions{
+		Dir:          dir,
+		ServerURL:    url,
+		ServerURLSet: urlGiven,
+		ProjectName:  name,
+		ProjectSet:   nameGiven,
+		Local:        local,
+		PolicyMode:   InitPolicyDefault,
+		OnRemark: func(code, text string) {
+			entry := struct{ code, text string }{code: code, text: text}
+			if beforePolicyCalled {
+				postPolicyRemarks = append(postPolicyRemarks, entry)
+			} else {
+				prePolicyRemarks = append(prePolicyRemarks, entry)
+			}
+		},
+		BeforePolicy: func(o InitOutcome) {
+			beforePolicyCalled = true
+			if isJSON {
+				return
+			}
+			for _, item := range prePolicyRemarks {
+				if item.code == "local_binding_deferred" {
+					remark(item.code, item.text)
+				}
+			}
+			fmt.Fprintln(stdout, config.Text("remote.project_bound", o.ProjectName, o.ProjectID, o.ServerURL))
+			fmt.Fprintln(stdout, config.Text("remote.project_repository_binding", o.ReadableBinding))
+			if o.BoardPath != "" {
+				fmt.Fprintln(stdout, config.Text("remote.project_board_path", o.BoardPath))
+			}
+			reg := registrationResult{
+				Root:     o.Registration.Root,
+				Replaced: o.Registration.Replaced,
+				Skipped:  o.Registration.Skipped,
+			}
+			reg.report()
+			rules := initRules{
+				Written:  o.RulesWritten,
+				Present:  o.RulesPresent,
+				Via:      o.RulesVia,
+				Fallback: o.RulesFallback,
+			}
+			rules.printReport()
+			emitCollected(prePolicyRemarks, "local_binding_deferred")
+		},
+	})
+	if err != nil {
+		return fail(err)
 	}
-	registration.report()
-	writeProjectReferences(dir, cfg).report(bindingKind(session.Info.Remote) != "origin")
-	initPolicyStep(ctx, session, cfg)
+	reg := registrationResult{
+		Root:     outcome.Registration.Root,
+		Replaced: outcome.Registration.Replaced,
+		Skipped:  outcome.Registration.Skipped,
+	}
+	if isJSON {
+		emitCollected(prePolicyRemarks, "")
+		emitCollected(postPolicyRemarks, "")
+		return command.Exit(command.Result(bindResult{
+			Binding:      outcome.Binding,
+			ProjectName:  outcome.ProjectName,
+			ProjectID:    outcome.ProjectID,
+			ServerURL:    outcome.ServerURL,
+			BoardPath:    outcome.BoardPath,
+			RulesFiles:   outcome.RulesWritten,
+			Registration: &reg,
+		}))
+	}
+	emitCollected(postPolicyRemarks, "")
+	if outcome.PolicyWritten != nil {
+		fmt.Fprintln(stdout, config.Text("policy.written", outcome.PolicyWritten.Revision, outcome.PolicyWritten.Epoch))
+	}
 	return nil
 }
 
@@ -145,21 +325,37 @@ func (r registrationResult) report() {
 	}
 }
 
-func initPolicyStep(ctx context.Context, session *Session, cfg *config.Config) {
+func initPolicyStepWith(ctx context.Context, session *Session, cfg *config.Config, mode InitPolicyMode, emit func(code, text string)) (*api.ProjectPolicy, bool) {
 	policy := session.Info.Policy
 	if policy != nil && policy.Revision > 0 {
-		return
+		return nil, false
 	}
-	if policy == nil || !policyInteractive() {
-		remark(config.NoticePolicyUnset, config.Text("policy.unset"))
-		return
+	if policy == nil {
+		emit(config.NoticePolicyUnset, config.Text("policy.unset"))
+		return nil, true
 	}
-	written, err := initializePolicy(ctx, session, config.LocalPolicyValues(cfg), true)
-	switch {
-	case err != nil:
-		remark("project_policy_init_failed", config.Text("policy.init_failed", err.Error()))
-	case written != nil:
-		fmt.Fprintln(stdout, config.Text("policy.written", written.Revision, written.Epoch))
+	switch mode {
+	case InitPolicySkip:
+		emit(config.NoticePolicyUnset, config.Text("policy.unset"))
+		return nil, true
+	case InitPolicyAuto:
+		written, err := initializePolicy(ctx, session, config.LocalPolicyValues(cfg), false)
+		if err != nil {
+			emit("project_policy_init_failed", config.Text("policy.init_failed", err.Error()))
+			return nil, true
+		}
+		return written, written == nil
+	default:
+		if !policyInteractive() {
+			emit(config.NoticePolicyUnset, config.Text("policy.unset"))
+			return nil, true
+		}
+		written, err := initializePolicy(ctx, session, config.LocalPolicyValues(cfg), true)
+		if err != nil {
+			emit("project_policy_init_failed", config.Text("policy.init_failed", err.Error()))
+			return nil, true
+		}
+		return written, written == nil
 	}
 }
 
@@ -174,118 +370,94 @@ const (
 )
 
 type initRules struct {
-	Written []string
-
-	Present []string
-
-	Via []initRulesVia
-
-	Fallback []initRulesFallback
+	Written  []string
+	Present  []string
+	Via      []InitRulesVia
+	Fallback []InitRulesFallback
 }
 
-type initRulesFallback struct {
-	Declared string
-	Target   string
-}
-
-type initRulesVia struct {
-	Target  string
-	Imports string
-}
-
-func writeProjectReferences(dir string, cfg *config.Config) initRules {
+func writeProjectReferencesWith(dir string, cfg *config.Config, emit func(code, text string)) initRules {
 	var out initRules
 	main, err := config.MainWorktree(dir)
 	if err != nil {
-		remark(noticeRulesNotWritten, config.Text("projectrules.init_failed", dir, err.Error()))
+		emit(noticeRulesNotWritten, config.Text("projectrules.init_failed", dir, err.Error()))
 		return out
 	}
 	if main == "" {
-		remark(noticeRulesNotGit, config.Text("projectrules.init_not_git", dir))
+		emit(noticeRulesNotGit, config.Text("projectrules.init_not_git", dir))
 		return out
 	}
 	paths, err := config.GlobalInstallPaths()
 	if err == nil {
 		var project install.ProjectRules
 		if project, err = install.NewProjectRules(main, paths); err == nil {
-			out.collect(install.EnsureProjectReferences(project, cfg))
+			out.collect(install.EnsureProjectReferences(project, cfg), emit)
 			return out
 		}
 	}
-	remark(noticeRulesNotWritten, config.Text("projectrules.init_failed", main, err.Error()))
+	emit(noticeRulesNotWritten, config.Text("projectrules.init_failed", main, err.Error()))
 	return out
 }
 
-func (r *initRules) collect(results []install.AgentIntegration) {
+func (r *initRules) collect(results []install.AgentIntegration, emit func(code, text string)) {
 	for _, item := range results {
 		label := install.AgentLabelList([]string{item.Agent})
 		if item.Err != nil {
-			remark(noticeRulesNotWritten, config.Text("projectrules.init_failed", item.Target, item.Err.Error()))
+			emit(noticeRulesNotWritten, config.Text("projectrules.init_failed", item.Target, item.Err.Error()))
 			continue
 		}
-		r.add(label, item.IntegrationOutcome)
+		r.add(label, item.IntegrationOutcome, emit)
 		if item.Override != nil {
-			r.add(label, *item.Override)
+			r.add(label, *item.Override, emit)
 		}
 	}
 }
 
-func (r *initRules) add(label string, outcome install.IntegrationOutcome) {
+func (r *initRules) add(label string, outcome install.IntegrationOutcome, emit func(code, text string)) {
 	switch outcome.Status {
 	case install.IntegrationPresent:
 		r.Present = append(r.Present, outcome.Target)
 	case install.IntegrationFallback:
-
 		if outcome.Inactive {
-			remark(noticeRulesFallbackUnloaded, config.Text("projectrules.init_fallback_unloaded", filepath.Clean(outcome.Declared), filepath.Clean(outcome.Target)))
+			emit(noticeRulesFallbackUnloaded, config.Text("projectrules.init_fallback_unloaded", filepath.Clean(outcome.Declared), filepath.Clean(outcome.Target)))
 			return
 		}
-		r.Fallback = append(r.Fallback, initRulesFallback{Declared: outcome.Declared, Target: outcome.Target})
+		r.Fallback = append(r.Fallback, InitRulesFallback{Declared: outcome.Declared, Target: outcome.Target})
 		return
 	case install.IntegrationDelegated:
 		r.Present = append(r.Present, outcome.Target)
-		r.Via = append(r.Via, initRulesVia{Target: outcome.Target, Imports: outcome.Imports})
+		r.Via = append(r.Via, InitRulesVia{Target: outcome.Target, Imports: outcome.Imports})
 	default:
 		r.Written = append(r.Written, outcome.Target)
 	}
 	if outcome.Inactive {
-		remark(noticeRulesReferenceInactive, config.Text("menu.rules_reference_inactive", label, outcome.Target))
+		emit(noticeRulesReferenceInactive, config.Text("menu.rules_reference_inactive", label, outcome.Target))
 	}
-
 	if outcome.Kept {
-		remark(noticeRulesImportInactive, config.Text("projectrules.init_import_inactive", filepath.Clean(outcome.Target), filepath.Clean(outcome.Imports)))
+		emit(noticeRulesImportInactive, config.Text("projectrules.init_import_inactive", filepath.Clean(outcome.Target), filepath.Clean(outcome.Imports)))
 	}
 	if outcome.Duplicate {
-		remark(noticeRulesDuplicateLeft, config.Text("projectrules.init_duplicate_left", filepath.Clean(outcome.Target), filepath.Clean(outcome.Imports)))
+		emit(noticeRulesDuplicateLeft, config.Text("projectrules.init_duplicate_left", filepath.Clean(outcome.Target), filepath.Clean(outcome.Imports)))
 	}
 }
 
-func (r initRules) report(local bool) {
-	if !command.JSON() {
-		if len(r.Written) == 0 {
-			for _, path := range r.Present {
-				if !slices.ContainsFunc(r.Via, func(item initRulesVia) bool { return item.Target == path }) {
-					fmt.Fprintln(stdout, config.Text("projectrules.init_present", filepath.Clean(path)))
-				}
-			}
-		} else {
-			for _, path := range r.Written {
-				fmt.Fprintln(stdout, config.Text("projectrules.init_written", filepath.Clean(path)))
+func (r initRules) printReport() {
+	if len(r.Written) == 0 {
+		for _, path := range r.Present {
+			if !slices.ContainsFunc(r.Via, func(item InitRulesVia) bool { return item.Target == path }) {
+				fmt.Fprintln(stdout, config.Text("projectrules.init_present", filepath.Clean(path)))
 			}
 		}
-		for _, item := range r.Via {
-			fmt.Fprintln(stdout, config.Text("projectrules.init_via", filepath.Clean(item.Target), filepath.Clean(item.Imports)))
-		}
-		for _, item := range r.Fallback {
-			fmt.Fprintln(stdout, config.Text("projectrules.init_fallback", filepath.Clean(item.Declared), filepath.Clean(item.Target)))
+	} else {
+		for _, path := range r.Written {
+			fmt.Fprintln(stdout, config.Text("projectrules.init_written", filepath.Clean(path)))
 		}
 	}
-	if len(r.Written) > 0 {
-		id := "projectrules.init_commit_hint"
-		if local {
-			id += "_local"
-		}
-		remark(noticeRulesCommit, config.Text(id))
+	for _, item := range r.Via {
+		fmt.Fprintln(stdout, config.Text("projectrules.init_via", filepath.Clean(item.Target), filepath.Clean(item.Imports)))
+	}
+	for _, item := range r.Fallback {
+		fmt.Fprintln(stdout, config.Text("projectrules.init_fallback", filepath.Clean(item.Declared), filepath.Clean(item.Target)))
 	}
 }
 
