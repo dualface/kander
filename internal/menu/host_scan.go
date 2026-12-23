@@ -304,6 +304,7 @@ func reportHostConflicts(home string, record remote.HostRecord) hostReportResult
 		if err != nil {
 			warning(err.Error())
 			res.healthy = false
+			res.fatal = true
 			continue
 		}
 		c.Retries = 0
