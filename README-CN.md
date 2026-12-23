@@ -33,7 +33,7 @@
 - **独立审查门禁与合并审查模式**：执行与审查物理隔离，支持分阶段（`PMQA` / `Security`）或首轮合并审查（`review_mode: combined`）。PMQA 拦截语义与状态机缺陷及假绿测试。
 - **四档难度路由与冲突感知调度**：基于三维度卡片评估（`DIFFICULTY` / `RISK` / `SCALE`）按 4 档难度路由执行器，静态分析 Git 分支重叠与文件边界，受控并发杜绝写冲突。
 - **终端隔离与本地 Web 看板**：基于 Git Worktree 与 `herdr-core` / `herdr` / `luvus` / `tmux` / `dsh` 隔离并行执行，同时提供终端看板（`kander`）与本地浏览器看板（`kander web`）。
-- **可扩展插件与事件驱动体系**：支持 Schema v2 声明式 Agent 插件与包装脚本（`kander agent`）、Protocol 17 持久化 SQLite 事件流（`kander events`）、服务端/工作站双宿主 Webhook 与 Exec CLI 钩子（`kander hook`），以及完整的 CLI `--json` / `-` `stdin` / `--schema` 与 HTTP `/api/v1` JSON 接口。
+- **可扩展插件与事件驱动体系**：支持 Schema v2 声明式 Agent 插件与包装脚本（`kander agent`）、Protocol 19 持久化 SQLite 事件流（`kander event`）、服务端/工作站双宿主 Webhook 与 Exec CLI 钩子（`kander hook`），以及完整的 CLI `--json` / `-` `stdin` / `--schema` 与 HTTP `/api/v1` JSON 接口。
 - **SQLite 分布式服务端与无感 GitHub 集成**：`kander server`（`project.sqlite` + `events.sqlite`）与 `kander worker` 协调多机执行；复用本机 `gh` 凭据直接在看板内浏览、导入并同步 Issue。
 
 ## 1. 快速开始
@@ -95,11 +95,11 @@ kander
 ## 2. 常用命令
 
 - `kander`：打开交互式终端看板。
-- `kander web [--listen ADDR] [--no-open]`：启动仅限本机回环的 Web 看板（看板、GitHub Issues、设置、工作流视图、Doctor、Agents 与 Hooks 管理）。
+- `kander web [--listen ADDR] [--allow-host NAME]... [--no-open]`：启动本地 Web 看板（看板、GitHub Issues、设置、工作流视图、Doctor、Agents 与 Hooks 管理）。默认只监听本机回环地址；可用 `--listen` 开放给可信的局域网、Tailscale 或 VPN 网络，用 `--allow-host` 允许更多主机名访问。连接是明文 HTTP，不要暴露在公网服务器上。
 - `kander doctor`：检查并修复环境依赖、Agent 与 Hook 定义、启动器、托管服务与规则配置。
 - `kander agent <list|show|check|migrate>`：列出内置与全局 Schema v2 Agent 定义、导出规范 JSON（`show [--builtin] <name>`）、校验定义与只读发现探针（`check [--probe-discovery] <name>`），或迁移旧版 `config.json` Agent 配置（`migrate`）。
 - `kander hook <list|show|check|test|deliveries|retry|replay|reload>`：管理 `kander server` 与 `kander worker` 的事件驱动 Webhook / Exec CLI 钩子、查看投递历史、预览/实发测试（支持 `test --event-file -` 与 `--schema`）以及重放历史事件。
-- `kander events <list|tail>`：只读查询 Protocol 17 事件历史（`list`）或以文本/NDJSON 实时跟踪事件流（`tail`），不触发项目注册或服务自启。
+- `kander event <list|tail>`：只读查询 Protocol 19 事件历史（`list`）或以文本/NDJSON 实时跟踪事件流（`tail`），不触发项目注册或服务自启。
 - `kander server <start|stop|restart|status|import|export|maintain|projects|gc>`：运维分布式 SQLite 看板服务端（`project.sqlite` 与 `events.sqlite`），支持 v1 导入、只读目录导出与离线维护。
 - **自动化与脚本支持**：除裸 `kander`、`web`、`worker` 外全部命令均支持全局 `--json`；全部 32 处单文件输入支持 `-` 从 `stdin` 有界读取；全部 25 个 JSON 输入命令支持无项目绑定的 `--schema` 自发现。
 
@@ -161,7 +161,7 @@ git clone https://github.com/dualface/ste-zh.git ~/.claude/skills/ste
 - [多模型路由指南](docs/multi-model-routing-cn.md)
 - [本地 Web 看板（`kander web`）](docs/web-ui.md)
 - [Agent 定义与插件体系](docs/agent-definitions.md)
-- [事件驱动 Hook 与事件流（`kander hook` / `kander events`）](docs/event-hooks.md)
+- [事件驱动 Hook 与事件流（`kander hook` / `kander event`）](docs/event-hooks.md)
 - [结构化 JSON 输出、`stdin` 与 `--schema`](docs/json-output.md)
 - [分布式服务端与 HTTP `/api/v1`](docs/distributed-server.md)
 - [审查机制与完成门禁](docs/review-disposition-cn.md)

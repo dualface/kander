@@ -32,7 +32,7 @@
 - **独立レビューゲートと統合レビューモード**：実装とレビューを物理分離。個別（`PMQA` / `Security`）に加え初回統合レビュー（`review_mode: combined`）に対応し、PMQA が仕様不整合やステートマシン欠陥、誤ったテスト通過（false-green）を阻止。
 - **4 段階難易度ルーティングとコンフリクト検知**：3 軸評価（`DIFFICULTY` / `RISK` / `SCALE`）に基づく 4 段階の実行ルーティングと Git ブランチ重複の静的解析で安全な並行実行を実現。
 - **端末・ワークスペース分離とローカル Web UI**：Git Worktree と `herdr-core` / `herdr` / `luvus` / `tmux` / `dsh` による並行分離に加え、ターミナルカンバン（`kander`）とローカルブラウザ UI（`kander web`）の両方を提供。
-- **拡張可能なプラグイン・イベント基盤**：宣言的 Schema v2 Agent プラグインとラッパースクリプト（`kander agent`）、永続 Protocol 17 SQLite イベントログ（`kander events`）、サーバー/ワーカー両対応の Webhook・Exec CLI フック（`kander hook`）、CLI の `--json` / `-` `stdin` / `--schema` および HTTP `/api/v1` JSON API を完備。
+- **拡張可能なプラグイン・イベント基盤**：宣言的 Schema v2 Agent プラグインとラッパースクリプト（`kander agent`）、永続 Protocol 19 SQLite イベントログ（`kander event`）、サーバー/ワーカー両対応の Webhook・Exec CLI フック（`kander hook`）、CLI の `--json` / `-` `stdin` / `--schema` および HTTP `/api/v1` JSON API を完備。
 - **SQLite 分散サーバーと設定不要の GitHub 連携**：`kander server`（`project.sqlite` + `events.sqlite`）と `kander worker` が複数ホストの実行を調停し、ローカル `gh` 認証で Issue の閲覧・取り込み・進捗同期に対応。
 
 ## 1. クイックスタート
@@ -94,11 +94,11 @@ kander
 ## 2. 主なコマンド
 
 - `kander`：対話型ターミナルカンバンを開く。
-- `kander web [--listen ADDR] [--no-open]`：ループバック専用のローカル Web UI（ボード、GitHub Issues、設定、ワークフロー、Doctor、Agents、Hooks 管理）を起動。
+- `kander web [--listen ADDR] [--allow-host NAME]... [--no-open]`：ローカル Web UI（ボード、GitHub Issues、設定、ワークフロー、Doctor、Agents、Hooks 管理）を起動。既定ではループバックのみで待ち受け、`--listen` で信頼できる LAN・Tailscale・VPN ネットワークに公開し、`--allow-host` で許可するホスト名を追加できます。通信は平文の HTTP のため、公開サーバーでは使用しないでください。
 - `kander doctor`：環境依存、Agent・Hook 定義、ランチャー、サービス、ルール設定の診断と修復。
 - `kander agent <list|show|check|migrate>`：組み込みおよびグローバルの Schema v2 Agent 定義の一覧表示、正規 JSON の出力（`show [--builtin] <name>`）、検証と任意の検出プローブ（`check [--probe-discovery] <name>`）、旧 `config.json` 設定の移行（`migrate`）。
 - `kander hook <list|show|check|test|deliveries|retry|replay|reload>`：`kander server` / `kander worker` のイベント駆動 Webhook・Exec CLI フックを管理し、配信履歴の確認、テスト実行（`test --event-file -` / `--schema` 対応）、過去イベントの再送を行う。
-- `kander events <list|tail>`：Protocol 17 の過去イベント検索（`list`）およびライブイベントのテキスト／NDJSON ストリーミング（`tail`）を、プロジェクト登録やサービス自動起動なしで読み取り専用実行。
+- `kander event <list|tail>`：Protocol 19 の過去イベント検索（`list`）およびライブイベントのテキスト／NDJSON ストリーミング（`tail`）を、プロジェクト登録やサービス自動起動なしで読み取り専用実行。
 - `kander server <start|stop|restart|status|import|export|maintain|projects|gc>`：分散 SQLite ボードサーバー（`project.sqlite` / `events.sqlite`）の運用、v1 取り込み、読み取り専用エクスポート、オフライン保守。
 - **自動化とスクリプト連携**：単体 `kander`、`web`、`worker` を除く全コマンドがグローバル `--json` 出力に対応。32 箇所の単一ファイル入力すべてで `-` による有界 `stdin` をサポートし、25 個の JSON 入力コマンドすべてがプロジェクト未バインドで使える `--schema` 自己記述を提供。
 
@@ -129,7 +129,7 @@ kander
 - [モデルの振り分け](docs/multi-model-routing-ja.md)
 - [ローカル Web UI（`kander web`）](docs/web-ui.md)
 - [Agent 定義とプラグイン](docs/agent-definitions.md)
-- [イベント駆動フックとイベントストリーム（`kander hook` / `kander events`）](docs/event-hooks.md)
+- [イベント駆動フックとイベントストリーム（`kander hook` / `kander event`）](docs/event-hooks.md)
 - [構造化 JSON 出力・`stdin`・`--schema`](docs/json-output.md)
 - [分散サーバーと HTTP `/api/v1`](docs/distributed-server.md)
 - [レビュー機構と完了ゲート](docs/review-disposition-ja.md)

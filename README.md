@@ -32,7 +32,7 @@ Strict rule-driven multi-agent parallel development with built-in independent re
 - **Independent Review Gates & Combined Mode**: Physical isolation between execution and review with separate (`PMQA` / `Security`) or first-round combined (`review_mode: combined`) review. PMQA catches semantic and state-machine bugs, blocking false-green tests.
 - **Four-Tier Routing & Conflict-Aware Scheduling**: 3-axis card assessment (`DIFFICULTY`, `RISK`, `SCALE`) routes execution across four difficulty tiers, while static Git overlap analysis enforces safe parallel execution.
 - **Terminal, Workspace & Browser UI**: Isolated parallel agent execution via Git Worktrees and `herdr-core` / `herdr` / `luvus` / `tmux` / `dsh` containers, paired with both the terminal kanban (`kander`) and the local browser UI (`kander web`).
-- **Extensible Plugin & Event Architecture**: Declarative Schema v2 Agent plugins with wrapper scripts (`kander agent`), persistent Protocol 17 SQLite event logs (`kander events`), dual-host Webhook and Exec CLI event hooks (`kander hook`), and full CLI `--json`, `-` `stdin`, `--schema`, and HTTP `/api/v1` JSON interfaces.
+- **Extensible Plugin & Event Architecture**: Declarative Schema v2 Agent plugins with wrapper scripts (`kander agent`), persistent Protocol 19 SQLite event logs (`kander event`), dual-host Webhook and Exec CLI event hooks (`kander hook`), and full CLI `--json`, `-` `stdin`, `--schema`, and HTTP `/api/v1` JSON interfaces.
 - **SQLite Distributed Server & Zero-Token GitHub Integration**: `kander server` (`project.sqlite` + `events.sqlite`) and `kander worker` coordinate multi-host execution; GitHub integration reuses local `gh` credentials to browse, import, and sync issues directly from the board.
 
 ## 1. Quick Start
@@ -94,11 +94,11 @@ Further reading: [How to Advance Tasks Efficiently](docs/how-to-advance-tasks-ef
 ## 2. Key Commands
 
 - `kander`: Open the interactive terminal kanban board.
-- `kander web [--listen ADDR] [--no-open]`: Start the loopback-only local Web UI (board, GitHub issues, options, workflow flow, doctor, agents, and hooks).
+- `kander web [--listen ADDR] [--allow-host NAME]... [--no-open]`: Start the local Web UI (board, GitHub issues, options, workflow flow, doctor, agents, and hooks). It listens on loopback by default; use `--listen` to serve a trusted LAN, Tailscale, or VPN network, and `--allow-host` to accept additional host names. The connection is plain HTTP, so never expose it on a public server.
 - `kander doctor`: Check and repair environment dependencies, agent and hook definitions, launchers, services, and rules configuration.
 - `kander agent <list|show|check|migrate>`: Inspect built-in and global Schema v2 agent plugins, export canonical JSON (`show [--builtin] <name>`), validate definitions and probe discovery (`check [--probe-discovery] <name>`), or migrate legacy `config.json` agent entries (`migrate`).
 - `kander hook <list|show|check|test|deliveries|retry|replay|reload>`: Manage event-driven Webhook and Exec CLI hooks across `kander server` and `kander worker`, inspect deliveries, dry-run/fire tests (`test --event-file -` / `--schema`), and replay historical events.
-- `kander events <list|tail>`: Query Protocol 17 historical events (`list`) or stream live events as text or NDJSON (`tail`) without triggering project registration or service startup.
+- `kander event <list|tail>`: Query Protocol 19 historical events (`list`) or stream live events as text or NDJSON (`tail`) without triggering project registration or service startup.
 - `kander server <start|stop|restart|status|import|export|maintain|projects|gc>`: Operate the distributed SQLite board server (`project.sqlite` and `events.sqlite`), import v1 boards, export read-only snapshots, and run offline maintenance.
 - **Automation & Scripting**: Every command (except bare `kander`, `web`, and `worker`) supports global `--json` output; all 32 single-file CLI inputs accept `-` for bounded `stdin`; and all 25 JSON-input commands support board-free `--schema` self-discovery.
 

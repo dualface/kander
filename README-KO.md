@@ -33,7 +33,7 @@ Kander는 여러 에이전트가 규칙에 따라 병렬로 개발할 수 있게
 - **독립 리뷰 게이트 및 통합 리뷰 모드**. 구현과 리뷰를 물리적으로 분리하며, 역할별 분리 리뷰(`PMQA` / `Security`)와 1라운드 통합 리뷰(`review_mode: combined`)를 모두 지원합니다. PMQA는 논리·상태 전이 결함과 형식적인 통과(false-green) 테스트를 차단합니다.
 - **4단계 난이도 라우팅 및 충돌 인식 스케줄링**. 3축 카드 평가(`DIFFICULTY`, `RISK`, `SCALE`)로 4개 난이도 단계별 실행 에이전트를 배정하고, Git 브랜치·파일 겹침을 정적 분석해 안전한 병렬 작업을 조정합니다.
 - **터미널·작업 공간 격리 및 로컬 Web UI**. Git 워크트리와 `herdr-core` / `herdr` / `luvus` / `tmux` / `dsh` 컨테이너로 에이전트를 격리 실행하며, 터미널 칸반(`kander`)과 로컬 브라우저 UI(`kander web`)를 함께 제공합니다.
-- **확장 가능한 플러그인 및 이벤트 아키텍처**. 선언형 Schema v2 에이전트 플러그인과 래퍼 스크립트(`kander agent`), 영구 Protocol 17 SQLite 이벤트 로그(`kander events`), 서버·워커 양쪽에서 동작하는 Webhook 및 Exec CLI 훅(`kander hook`), 그리고 CLI `--json` / `-` `stdin` / `--schema`와 HTTP `/api/v1` JSON API를 제공합니다.
+- **확장 가능한 플러그인 및 이벤트 아키텍처**. 선언형 Schema v2 에이전트 플러그인과 래퍼 스크립트(`kander agent`), 영구 Protocol 19 SQLite 이벤트 로그(`kander event`), 서버·워커 양쪽에서 동작하는 Webhook 및 Exec CLI 훅(`kander hook`), 그리고 CLI `--json` / `-` `stdin` / `--schema`와 HTTP `/api/v1` JSON API를 제공합니다.
 - **SQLite 분산 서버 및 토큰 없는 GitHub 연동**. `kander server`(`project.sqlite` + `events.sqlite`)와 `kander worker`가 멀티 호스트 작업을 조율하며, 기존 `gh` 인증을 그대로 활용해 이슈를 조회·가져오기·동기화합니다.
 
 ## 1. 빠른 시작
@@ -93,11 +93,11 @@ kander
 ## 2. 주요 명령
 
 - `kander`로 대화형 터미널 칸반 보드를 엽니다.
-- `kander web [--listen ADDR] [--no-open]`으로 로컬 루프백 전용 웹 UI(보드, GitHub 이슈, 설정, 워크플로, Doctor, Agents, Hooks 관리)를 실행합니다.
+- `kander web [--listen ADDR] [--allow-host NAME]... [--no-open]`으로 로컬 웹 UI(보드, GitHub 이슈, 설정, 워크플로, Doctor, Agents, Hooks 관리)를 실행합니다. 기본적으로 루프백 주소에서만 수신하며, `--listen`으로 신뢰할 수 있는 LAN, Tailscale 또는 VPN 네트워크에 공개하고 `--allow-host`로 허용할 호스트 이름을 추가할 수 있습니다. 연결은 암호화되지 않은 HTTP이므로 공개 서버에 노출하지 마세요.
 - `kander doctor`로 의존성, 에이전트·훅 정의, 실행기, 서비스 및 규칙 설정을 점검하고 복구합니다.
 - `kander agent <list|show|check|migrate>`로 내장 및 전역 Schema v2 에이전트 플러그인을 조회(`list`), 출력(`show [--builtin] <name>`), 검증 및 탐색 프로브 실행(`check [--probe-discovery] <name>`), 기존 `config.json` 설정 마이그레이션(`migrate`)합니다.
 - `kander hook <list|show|check|test|deliveries|retry|replay|reload>`로 `kander server`와 `kander worker`의 이벤트 기반 Webhook·Exec CLI 훅을 관리하고, 전달 이력 조회·드라이런/실전 테스트(`test --event-file -`, `--schema`)·과거 이벤트 재처리를 수행합니다.
-- `kander events <list|tail>`로 프로젝트 등록이나 서비스 자동 시작 없이 Protocol 17 과거 이벤트를 조회(`list`)하거나 실시간 이벤트를 텍스트·NDJSON으로 스트리밍(`tail`)합니다.
+- `kander event <list|tail>`로 프로젝트 등록이나 서비스 자동 시작 없이 Protocol 19 과거 이벤트를 조회(`list`)하거나 실시간 이벤트를 텍스트·NDJSON으로 스트리밍(`tail`)합니다.
 - `kander server <start|stop|restart|status|import|export|maintain|projects|gc>`로 분산 SQLite 보드 서버(`project.sqlite`, `events.sqlite`)를 운영하고 v1 가져오기, 읽기 전용 내보내기, 오프라인 유지보수를 실행합니다.
 - **자동화 및 스크립트 지원**: 기본 `kander`, `web`, `worker`를 제외한 모든 명령이 전역 `--json` 출력을 지원합니다. 32개 단일 파일 입력 인자 모두 `-`로 제한된 `stdin` 읽기를 지원하며, 25개 JSON 입력 명령 모두 프로젝트 바인딩 없이 `--schema` 스키마 조회를 제공합니다.
 
@@ -128,7 +128,7 @@ Kander 규칙을 읽은 에이전트에게 미완료 카드의 현재 상태와 
 - [여러 모델에 작업 배정하기](docs/multi-model-routing-ko.md)
 - [로컬 웹 UI(`kander web`)](docs/web-ui.md)
 - [에이전트 정의와 플러그인](docs/agent-definitions.md)
-- [이벤트 기반 훅과 이벤트 스트림(`kander hook` / `kander events`)](docs/event-hooks.md)
+- [이벤트 기반 훅과 이벤트 스트림(`kander hook` / `kander event`)](docs/event-hooks.md)
 - [구조화된 JSON 출력, `stdin` 및 `--schema`](docs/json-output.md)
 - [분산 서버 및 HTTP `/api/v1`](docs/distributed-server.md)
 - [리뷰 의견 처리와 완료 조건](docs/review-disposition.md)
