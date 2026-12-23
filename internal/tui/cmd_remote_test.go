@@ -263,6 +263,7 @@ func TestStartupInstallV1GuidedUnboundExitsCleanly(t *testing.T) {
 		wantSub  string
 	}{
 		{"with imported projects", []string{"/tmp/v1-demo"}, "cd /tmp/v1-demo && kander"},
+		{"with spaced project path", []string{"/tmp/old projects/v1 demo"}, "cd '/tmp/old projects/v1 demo' && kander"},
 		{"without imported projects", nil, "kander migrate"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

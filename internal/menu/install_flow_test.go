@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -606,4 +607,60 @@ func TestInstallFlowCancelOnBoundCWDStillHandsOff(t *testing.T) {
 	testassert.True(t, gotInput.ConfigRepaired)
 	testassert.Eq(t, gotInput.BackupPath, "/tmp/config.json.bak.1")
 	testassert.True(t, slices.Equal(*order, []string{"copy", "steps", "report", "steps-end", "v1-guide", "handoff"}), "bound cwd after cancel must still handoff: %v", *order)
+}
+
+func TestV1UpgradeFlowDoctorNeverExecutesLegacyProjectBinaryOrMutatesLegacyConfig(t *testing.T) {
+	if os.PathSeparator == '\\' {
+		t.Skip("POSIX shell sentinel script")
+	}
+	for _, handoff := range []bool{false, true} {
+		t.Run(map[bool]string{false: "bare-startup", true: "kander-install"}[handoff], func(t *testing.T) {
+			env := newSetupEnv(t)
+			quietWizardLanguage(t)
+			stubServices(t, &fakeServices{})
+
+			repo := filepath.Join(env.home, "legacy-repo")
+			testassert.NoErr(t, os.MkdirAll(repo, 0o755))
+			initGitRepoForMenuTest(t, repo)
+			sentinel := filepath.Join(t.TempDir(), "invoked")
+			binPath := filepath.Join(repo, ".kander", "bin", "kander")
+			testkit.WriteFile(t, binPath, "#!/bin/sh\necho ran >> "+sentinel+"\n")
+			testassert.NoErr(t, os.Chmod(binPath, 0o755))
+			origCfg := `{"launcher":"tmux"}`
+			cfgFile := filepath.Join(repo, ".kander", "config.json")
+			testkit.WriteFile(t, cfgFile, origCfg)
+			testkit.WriteFile(t, filepath.Join(repo, "kanban", "todo", "20260101-demo", "spec.md"), "# Demo\n")
+			t.Chdir(repo)
+
+			oldBin, oldReq, oldRep, oldHand, oldTools, oldGuide := installBinary, installRequest, installReport, installHandoff, installTools, PostV1InstallGuide
+			installBinary = func(install.Request) (install.Result, error) {
+				return install.Result{RunBinary: "/bin/kander"}, nil
+			}
+			installRequest = func() install.Request { return install.Request{} }
+			installReport = func(ReportLine) {}
+			installHandoff = func(string, string) error { return nil }
+			installTools = func() TerminalTools { return TerminalTools{} }
+			PostV1InstallGuide = func(_ install.WizardUI, _ PostV1GuideInput) PostV1GuideResult {
+				return PostV1GuideResult{Ran: true, BoundCWD: false}
+			}
+			t.Cleanup(func() {
+				installBinary, installRequest, installReport = oldBin, oldReq, oldRep
+				installHandoff, installTools, PostV1InstallGuide = oldHand, oldTools, oldGuide
+			})
+
+			code, outcome := runInstallFlowOutcome(newScriptUI(t, "", "local", "", ""), handoff)
+			testassert.Eq(t, code, 0)
+			testassert.True(t, outcome.V1Guided)
+			_, statErr := os.Stat(sentinel)
+			testassert.True(t, os.IsNotExist(statErr), "doctor must not execute .kander/bin/kander during v1 first-run upgrade")
+			testassert.Eq(t, testkit.ReadFile(t, cfgFile), origCfg, ".kander/config.json must stay intact until user chooses cleanup in migrate wizard")
+		})
+	}
+}
+
+func initGitRepoForMenuTest(t *testing.T, dir string) {
+	t.Helper()
+	cmd := exec.Command("git", "init", dir)
+	out, err := cmd.CombinedOutput()
+	testassert.NoErr(t, err, "git init: %s", string(out))
 }

@@ -27,8 +27,9 @@ type doctorRun struct {
 	Tools      TerminalTools
 	Binaries   []install.PathKanderBinary
 
-	ReadOnly      bool
-	QuietProgress bool
+	ReadOnly                 bool
+	DeferLegacyProjectRepair bool
+	QuietProgress            bool
 }
 
 type doctorOutcome struct {
@@ -156,7 +157,7 @@ func doctorChecks(run doctorRun, steps *SetupResult) (healthy bool, init bool, i
 		healthy = false
 		warning(config.Text("setup.host_unhealthy"))
 	}
-	if !reportLegacyProjectInstall(!run.ReadOnly) {
+	if !reportLegacyProjectInstall(!run.ReadOnly && !run.DeferLegacyProjectRepair) {
 		healthy = false
 	}
 

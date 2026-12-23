@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/dualface/kander/v2/api"
@@ -33,6 +34,7 @@ type ProjectImportResult struct {
 func runProjectStep(ctx context.Context, ui install.WizardUI, opts RunOptions, out, errOut io.Writer) ([]ProjectImportResult, error) {
 	var results []ProjectImportResult
 	importedRoots := map[string]bool{}
+	boundOverlays := map[string]string{}
 	if opts.FromDir != "" {
 		cand, ok, err := InspectProjectDir(ctx, opts.FromDir)
 		if err != nil {
@@ -41,7 +43,7 @@ func runProjectStep(ctx context.Context, ui install.WizardUI, opts RunOptions, o
 		if !ok {
 			return results, errors.New(config.Text("migrate.manual_path_not_v1", opts.FromDir, "kanban/"))
 		}
-		res, err := migrateOneProject(ctx, ui, cand, opts, out, errOut)
+		res, err := migrateOneProject(ctx, ui, cand, opts, boundOverlays, out, errOut)
 		if err != nil {
 			return results, err
 		}
@@ -52,7 +54,7 @@ func runProjectStep(ctx context.Context, ui install.WizardUI, opts RunOptions, o
 		if _, err := expandDir(opts.ScanDir); err != nil {
 			return results, errors.New(config.Text("migrate.scan_dir_invalid"))
 		}
-		if err := scanAndMigrate(ctx, ui, opts.ScanDir, opts, importedRoots, &results, out, errOut); err != nil {
+		if err := scanAndMigrate(ctx, ui, opts.ScanDir, opts, importedRoots, boundOverlays, &results, out, errOut); err != nil {
 			return results, err
 		}
 		return results, nil
@@ -99,7 +101,7 @@ func runProjectStep(ctx context.Context, ui install.WizardUI, opts RunOptions, o
 		case "done":
 			return results, nil
 		case "cwd":
-			res, err := migrateOneProject(ctx, ui, cwdCand, opts, out, errOut)
+			res, err := migrateOneProject(ctx, ui, cwdCand, opts, boundOverlays, out, errOut)
 			if err != nil {
 				return results, err
 			}
@@ -122,7 +124,7 @@ func runProjectStep(ctx context.Context, ui install.WizardUI, opts RunOptions, o
 			if err != nil {
 				return results, err
 			}
-			if err := scanAndMigrate(ctx, ui, dir, opts, importedRoots, &results, out, errOut); err != nil {
+			if err := scanAndMigrate(ctx, ui, dir, opts, importedRoots, boundOverlays, &results, out, errOut); err != nil {
 				return results, err
 			}
 		case "manual":
@@ -149,7 +151,7 @@ func runProjectStep(ctx context.Context, ui install.WizardUI, opts RunOptions, o
 				fmt.Fprintln(errOut, config.Text("migrate.manual_path_not_v1", dir, reason))
 				continue
 			}
-			res, err := migrateOneProject(ctx, ui, cand, opts, out, errOut)
+			res, err := migrateOneProject(ctx, ui, cand, opts, boundOverlays, out, errOut)
 			if err != nil {
 				return results, err
 			}
@@ -167,6 +169,7 @@ func scanAndMigrate(
 	parent string,
 	opts RunOptions,
 	importedRoots map[string]bool,
+	boundOverlays map[string]string,
 	results *[]ProjectImportResult,
 	out, errOut io.Writer,
 ) error {
@@ -204,7 +207,7 @@ func scanAndMigrate(
 		if !ok {
 			continue
 		}
-		res, err := migrateOneProject(ctx, ui, cand, opts, out, errOut)
+		res, err := migrateOneProject(ctx, ui, cand, opts, boundOverlays, out, errOut)
 		if err != nil {
 			return err
 		}
@@ -232,9 +235,33 @@ func migrateOneProject(
 	ui install.WizardUI,
 	cand Candidate,
 	opts RunOptions,
+	boundOverlays map[string]string,
 	out, errOut io.Writer,
 ) (ProjectImportResult, error) {
 	result := ProjectImportResult{Root: cand.Root}
+
+	overlayLoc, overlayErr := config.ResolveOverlayLocation(cand.Root)
+	if overlayErr == nil && overlayLoc.Path != "" {
+		overlayKey := normalizePathKey(overlayLoc.Path)
+		overlayOwnerDir := filepath.Dir(overlayLoc.Path)
+		if prevProject, taken := boundOverlays[overlayKey]; taken {
+			msg := config.Text("migrate.shared_overlay_conflict", cand.Root, overlayLoc.Path, prevProject)
+			fmt.Fprintln(errOut, msg)
+			result.Err = errors.New(msg)
+			return result, nil
+		}
+		if !sameDir(overlayOwnerDir, cand.Root) {
+			enclosing := boundProjectName(overlayOwnerDir)
+			if enclosing == "" {
+				enclosing = overlayOwnerDir
+			}
+			msg := config.Text("migrate.shared_overlay_conflict", cand.Root, overlayLoc.Path, enclosing)
+			fmt.Fprintln(errOut, msg)
+			result.Err = errors.New(msg)
+			return result, nil
+		}
+	}
+
 	name, err := ui.Input(
 		config.Text("migrate.project_name_title", cand.Root),
 		config.Text("migrate.project_name_desc"),
@@ -297,21 +324,24 @@ func migrateOneProject(
 		policyMode = remote.InitPolicySkip
 	}
 
+	gitRemote := ""
+	if !localMode {
+		gitRemote = cand.RemoteURL
+	}
+	manualImportCmd := formatManualImportCommand(cand.Root, name, cand.BoardDir, gitRemote)
+	manualInitCmd := formatManualInitCommand(cand.Root, name, localMode)
+
 	fmt.Fprintln(out, config.Text("migrate.import_starting", cand.BoardDir, name))
 	targetURL, targetErr := resolveCandidateServerURL(cand.Root)
 	if targetErr != nil {
 		fmt.Fprintln(errOut, config.Text("migrate.import_failed", name, targetErr.Error()))
-		fmt.Fprintln(errOut, config.Text("migrate.import_manual_hint", name, cand.BoardDir))
+		fmt.Fprintln(errOut, config.Text("migrate.import_manual_hint", manualImportCmd))
 		result.Err = targetErr
 		return result, nil
 	}
 	importFn := opts.RunImport
 	if importFn == nil {
 		importFn = server.RunImport
-	}
-	gitRemote := ""
-	if !localMode {
-		gitRemote = cand.RemoteURL
 	}
 	importOpts := server.ImportOptions{
 		Target:  targetURL,
@@ -322,6 +352,9 @@ func migrateOneProject(
 		TTY:     opts.ErrTTY,
 	}
 	impOutcome, impErr := importFn(ctx, importOpts)
+	if impOutcome.Cancelled {
+		return result, install.ErrWizardCancelled
+	}
 	if impErr != nil {
 		fmt.Fprintln(errOut, config.Text("migrate.import_failed", name, impErr.Error()))
 		if api.IsCode(impErr, api.CodeBoardRejected) {
@@ -340,10 +373,13 @@ func migrateOneProject(
 			if retry == "retry" {
 				importOpts.SkipConflicts = true
 				impOutcome, impErr = importFn(ctx, importOpts)
+				if impOutcome.Cancelled {
+					return result, install.ErrWizardCancelled
+				}
 			}
 		}
 		if impErr != nil {
-			fmt.Fprintln(errOut, config.Text("migrate.import_manual_hint", name, cand.BoardDir))
+			fmt.Fprintln(errOut, config.Text("migrate.import_manual_hint", manualImportCmd))
 			result.Err = impErr
 			return result, nil
 		}
@@ -376,7 +412,7 @@ func migrateOneProject(
 			switch code {
 			case "project_rules_not_written", "project_rules_not_git", "project_policy_init_failed":
 				hasFailureRemark = true
-				fmt.Fprintln(errOut, config.Text("migrate.init_remark_warning", name, text, cand.Root))
+				fmt.Fprintln(errOut, config.Text("migrate.init_remark_warning", name, text, manualInitCmd))
 			default:
 				if text != "" {
 					fmt.Fprintln(out, text)
@@ -385,9 +421,12 @@ func migrateOneProject(
 		},
 	})
 	if initErr != nil {
-		fmt.Fprintln(errOut, config.Text("migrate.init_failed", name, initErr.Error(), cand.Root))
+		fmt.Fprintln(errOut, config.Text("migrate.init_failed", name, initErr.Error(), manualInitCmd))
 		result.Err = initErr
 		return result, nil
+	}
+	if overlayErr == nil && overlayLoc.Path != "" {
+		boundOverlays[normalizePathKey(overlayLoc.Path)] = initOutcome.ProjectName
 	}
 	result.Binding = initOutcome.Binding
 	result.RulesWritten = initOutcome.RulesWritten
@@ -396,18 +435,19 @@ func migrateOneProject(
 	result.HadInitWarning = hasFailureRemark
 	fmt.Fprintln(out, config.Text("migrate.project_done_summary", initOutcome.ProjectName, initOutcome.ServerURL))
 	if len(initOutcome.RulesWritten) > 0 {
-		var rels []string
+		var quotedRels []string
 		for _, p := range initOutcome.RulesWritten {
 			if rel, rerr := filepath.Rel(cand.Root, p); rerr == nil && !strings.HasPrefix(rel, "..") {
-				rels = append(rels, filepath.ToSlash(rel))
+				quotedRels = append(quotedRels, shellQuote(filepath.ToSlash(rel)))
 			} else {
-				rels = append(rels, p)
+				quotedRels = append(quotedRels, shellQuote(p))
 			}
 		}
+		quotedRoot := shellQuote(cand.Root)
 		if initOutcome.Binding == "origin" {
-			fmt.Fprintln(out, config.Text("migrate.project_git_commit_origin", cand.Root, strings.Join(rels, " ")))
+			fmt.Fprintln(out, config.Text("migrate.project_git_commit_origin", cand.Root, quotedRoot, strings.Join(quotedRels, " ")))
 		} else {
-			fmt.Fprintln(out, config.Text("migrate.project_git_commit_local", cand.Root, strings.Join(rels, " ")))
+			fmt.Fprintln(out, config.Text("migrate.project_git_commit_local", cand.Root, quotedRoot, strings.Join(quotedRels, " ")))
 		}
 	}
 	fmt.Fprintln(out, config.Text("migrate.project_backup_note", cand.BoardDir))
@@ -431,43 +471,27 @@ func handleLegacyProjectInstall(ui install.WizardUI, cand Candidate, out, errOut
 		return nil
 	}
 	plan := install.InspectLegacyProjectInstall(cand.Root)
+	configFailed := false
+	if plan.Config != nil && plan.Config.Err != nil {
+		configFailed = true
+		fmt.Fprintln(errOut, config.Text("migrate.legacy_project_config_failed", plan.Config.Path, plan.Config.Err.Error()))
+	}
 	repaired, rerr := install.RepairLegacyProjectInstallNoExec(plan)
 	if rerr != nil {
 		fmt.Fprintln(errOut, config.Text("migrate.legacy_project_failed", cand.Root, rerr.Error()))
 		return nil
 	}
-	migrated := "-"
-	if len(repaired.Migrated) > 0 {
-		migrated = strings.Join(repaired.Migrated, ", ")
+	if !configFailed {
+		migrated := "-"
+		if len(repaired.Migrated) > 0 {
+			migrated = strings.Join(repaired.Migrated, ", ")
+		}
+		fmt.Fprintln(out, config.Text("migrate.legacy_project_repaired", cand.Root, migrated))
 	}
-	fmt.Fprintln(out, config.Text("migrate.legacy_project_repaired", cand.Root, migrated))
 	for _, kept := range repaired.Kept {
 		fmt.Fprintln(out, config.Text("migrate.legacy_project_kept", kept.Path, kept.Reason))
 	}
 	return nil
-}
-
-func resolveCandidateServerURL(root string) (string, error) {
-	location, err := config.ResolveOverlayLocation(root)
-	if err != nil {
-		return "", err
-	}
-	overlay, err := config.ReadOverlayFile(location.Path)
-	if err != nil {
-		return "", err
-	}
-	raw, err := config.LoadScopeDocument(true)
-	if err != nil {
-		return "", err
-	}
-	cfg, err := config.MergeOverlayOnRaw(raw, overlay)
-	if err != nil {
-		return "", err
-	}
-	if url := strings.TrimSpace(cfg.Server.URL); url != "" {
-		return url, nil
-	}
-	return config.DefaultServerURL, nil
 }
 
 func handleLegacyTerminals(ui install.WizardUI, files []string, out, errOut io.Writer) error {
@@ -497,29 +521,121 @@ func handleLegacyTerminals(ui install.WizardUI, files []string, out, errOut io.W
 	}
 	destDir := filepath.Join(paths.ShareDir, "terminals")
 	if err := kfs.EnsureInheritedDirectoryPath(destDir); err != nil {
-		fmt.Fprintln(errOut, err.Error())
+		fmt.Fprintln(errOut, config.Text("migrate.legacy_terminals_write_failed", files[0], destDir, err.Error()))
 		return nil
 	}
 	copied := 0
+	skippedExisting := 0
+	failed := 0
 	for _, src := range files {
 		if !rawPathSafe(src) {
+			failed++
+			fmt.Fprintln(errOut, config.Text("migrate.legacy_terminals_read_failed", src, "path contains symlink or reparse point"))
 			continue
 		}
 		anchor, err := volumeAnchor(src)
 		if err != nil {
+			failed++
+			fmt.Fprintln(errOut, config.Text("migrate.legacy_terminals_read_failed", src, err.Error()))
 			continue
 		}
 		data, found, err := kfs.ReadRegularFileIfExists(anchor, src)
-		if err != nil || !found {
+		if err != nil {
+			failed++
+			fmt.Fprintln(errOut, config.Text("migrate.legacy_terminals_read_failed", src, err.Error()))
+			continue
+		}
+		if !found {
+			failed++
+			fmt.Fprintln(errOut, config.Text("migrate.legacy_terminals_read_failed", src, os.ErrNotExist.Error()))
 			continue
 		}
 		dest := filepath.Join(destDir, filepath.Base(src))
-		if err := kfs.WriteBytesAtomicInherited(paths.ShareDir, dest, data, false); err == nil {
-			copied++
+		if werr := kfs.WriteBytesAtomicInherited(paths.ShareDir, dest, data, false); werr != nil {
+			if errors.Is(werr, os.ErrExist) {
+				skippedExisting++
+				continue
+			}
+			failed++
+			fmt.Fprintln(errOut, config.Text("migrate.legacy_terminals_write_failed", src, dest, werr.Error()))
+			continue
 		}
+		copied++
 	}
 	if copied > 0 {
 		fmt.Fprintln(out, config.Text("migrate.legacy_terminals_copied", copied, destDir))
 	}
+	if skippedExisting > 0 && failed == 0 && copied == 0 {
+		fmt.Fprintln(out, config.Text("migrate.legacy_terminals_skipped_existing", skippedExisting, destDir))
+	}
 	return nil
+}
+
+func resolveCandidateServerURL(root string) (string, error) {
+	location, err := config.ResolveOverlayLocation(root)
+	if err != nil {
+		return "", err
+	}
+	overlay, err := config.ReadOverlayFile(location.Path)
+	if err != nil {
+		return "", err
+	}
+	raw, err := config.LoadScopeDocument(true)
+	if err != nil {
+		return "", err
+	}
+	cfg, err := config.MergeOverlayOnRaw(raw, overlay)
+	if err != nil {
+		return "", err
+	}
+	if url := strings.TrimSpace(cfg.Server.URL); url != "" {
+		return url, nil
+	}
+	return config.DefaultServerURL, nil
+}
+
+func formatManualImportCommand(root, name, boardDir, gitRemote string) string {
+	cmd := "cd " + shellQuote(root) + " && kander server import --project " + shellQuote(name) + " --from " + shellQuote(boardDir)
+	if gitRemote != "" {
+		cmd += " --git-remote " + shellQuote(gitRemote)
+	}
+	return cmd
+}
+
+func formatManualInitCommand(root, name string, localMode bool) string {
+	cmd := "cd " + shellQuote(root) + " && kander init --project " + shellQuote(name)
+	if localMode {
+		cmd += " --local"
+	}
+	return cmd
+}
+
+func normalizePathKey(p string) string {
+	clean := filepath.Clean(p)
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(clean)
+	}
+	return clean
+}
+
+func shellQuote(s string) string {
+	if s == "" {
+		return "''"
+	}
+	safe := true
+	for i := range len(s) {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '/' || c == '\\' || c == '.' || c == '_' || c == '-' || c == ':' || c == '=' || c == '~') {
+			safe = false
+			break
+		}
+	}
+	if safe {
+		return s
+	}
+	if runtime.GOOS == "windows" {
+		return `"` + strings.ReplaceAll(s, `"`, `\"`) + `"`
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

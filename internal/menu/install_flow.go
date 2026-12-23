@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"strings"
 	"time"
 
@@ -121,7 +122,8 @@ func runInstallFlowOutcome(ui install.WizardUI, handoff bool) (int, StartupInsta
 		server = ServerChoice{Mode: ServerModeNone}
 	}
 	docOutcome := installDoctor(doctorRun{Source: SetupInstall, Language: choice.Language, Server: server,
-		Interactive: true, Tools: installTools(), Binaries: pathKanderBinaries()}, installReport)
+		Interactive: true, Tools: installTools(), Binaries: pathKanderBinaries(),
+		DeferLegacyProjectRepair: in.V1Upgrade}, installReport)
 	printBinaryResult(result, in.Upgrade)
 	outcome := StartupInstallOutcome{Confirmed: true}
 	if in.V1Upgrade && PostV1InstallGuide != nil && !v1MigrationGuided() {
@@ -164,12 +166,34 @@ func PrintV1FirstRunSummary(w io.Writer, imported []string, cancelled bool) {
 	if len(imported) > 0 {
 		var lines []string
 		for _, root := range imported {
-			lines = append(lines, "  cd "+root+" && kander")
+			lines = append(lines, "  cd "+shellQuoteArg(root)+" && kander")
 		}
 		fmt.Fprintln(w, config.Text("migrate.first_run_open_imported", strings.Join(lines, "\n")))
 		return
 	}
 	fmt.Fprintln(w, config.Text("migrate.first_run_next_unbound"))
+}
+
+func shellQuoteArg(s string) string {
+	if s == "" {
+		return "''"
+	}
+	safe := true
+	for i := range len(s) {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '/' || c == '\\' || c == '.' || c == '_' || c == '-' || c == ':' || c == '=' || c == '~') {
+			safe = false
+			break
+		}
+	}
+	if safe {
+		return s
+	}
+	if runtime.GOOS == "windows" {
+		return `"` + strings.ReplaceAll(s, `"`, `\"`) + `"`
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 func upgradeText(upgrade bool, key, upgradeKey string) string {

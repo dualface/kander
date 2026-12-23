@@ -90,6 +90,7 @@ var samplePositionals = map[string][]string{
 	"issue show":               {"42"},
 	"issue triage":             {"42"},
 	"list":                     {},
+	"migrate":                  {},
 	"move":                     {sampleTask, "working"},
 	"new":                      {"chore", "slug", "A", "title"},
 	"next":                     {sampleTask},
@@ -179,7 +180,7 @@ var sampleValues = map[string]string{
 	"message-file": "message.md", "older-than": "7d", "operation-id": "operation-1", "order": "desc", "out": "/tmp/out", "owner": "codex", "pane": "pane-1", "prev-state": "todo", "previous-run-id": "run-0",
 	"project": "demo", "reason": "because", "refresh": "2", "git-remote": "https://example.com/r.git", "renew": "10s",
 	"repo": "github.com/owner/repo", "requirement-decision": "PMQA=decision-1", "requirements-file": "requirements.json", "result": "completed", "risk": "low", "run-id": "run-1",
-	"scale": "S", "scope": "worker", "search": "query", "server": "http://127.0.0.1:7878", "since": "2026-12-14T00:00:00Z", "source": "HEAD", "state": "open", "status": "dead", "submitter": "bob", "task": sampleTask,
+	"scale": "S", "scan": "/tmp/workspace", "scope": "worker", "search": "query", "server": "http://127.0.0.1:7878", "since": "2026-12-14T00:00:00Z", "source": "HEAD", "state": "open", "status": "dead", "submitter": "bob", "task": sampleTask,
 	"timeout": "5", "ttl": "60s", "type": "feature", "until": "2026-12-15T00:00:00Z", "watch": sampleTask,
 }
 
