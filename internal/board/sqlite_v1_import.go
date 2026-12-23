@@ -368,31 +368,27 @@ func v1OwnersForKey(key ImportRecordKey, files []string, fileData map[string][]b
 				break
 			}
 		}
-		if metadata == "" {
-			if len(refs) > 0 || key.Kind == "dispatch" {
-				return refs, nil
+		if metadata != "" {
+			var facts struct {
+				TaskID  string   `json:"task_id"`
+				TaskIDs []string `json:"task_ids"`
 			}
-			if key.Kind == "review-run" {
-				if ids, ok := legacyReviewSidecarOwners(files, fileData, groups); ok {
-					return ids, nil
+			if json.Unmarshal(fileData[metadata], &facts) == nil {
+				if key.Kind == "dispatch" && facts.TaskID != "" {
+					return append(slices.Clone(refs), facts.TaskID), nil
 				}
-			}
-			return nil, invalid()
-		}
-		var facts struct {
-			TaskID  string   `json:"task_id"`
-			TaskIDs []string `json:"task_ids"`
-		}
-		if json.Unmarshal(fileData[metadata], &facts) == nil {
-			if key.Kind == "dispatch" && facts.TaskID != "" {
-				return append(slices.Clone(refs), facts.TaskID), nil
-			}
-			if len(facts.TaskIDs) > 0 {
-				return append(slices.Clone(refs), facts.TaskIDs...), nil
+				if len(facts.TaskIDs) > 0 {
+					return append(slices.Clone(refs), facts.TaskIDs...), nil
+				}
 			}
 		}
 		if len(refs) > 0 || key.Kind == "dispatch" {
 			return refs, nil
+		}
+		if key.Kind == "review-run" {
+			if ids, ok := legacyReviewSidecarOwners(files, fileData, groups); ok {
+				return ids, nil
+			}
 		}
 	}
 	return nil, invalid()
