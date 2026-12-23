@@ -1,5 +1,6 @@
-import { useId, useMemo } from "react";
+import { useId, useMemo, useRef } from "react";
 import { parseTimestamp } from "../../format";
+import { useOverviewFocusPreserve } from "../../hooks/useOverviewFocusPreserve";
 import { useI18n } from "../../i18n";
 import type { OverviewProject, OverviewResponse } from "../../types";
 import { Banner, Button, EmptyState, Icon } from "../../ui";
@@ -19,11 +20,13 @@ export interface ProjectsViewProps {
 export function ProjectsView({ data, loading, error, onRetry, onOpenProject, onOpenInflight }: ProjectsViewProps) {
   const { t, language } = useI18n();
   const idPrefix = useId();
+  const pageRef = useRef<HTMLDivElement>(null);
   const now = useMemo(() => parseTimestamp(data?.observed_at) ?? new Date(), [data]);
   const projects = useMemo(() => sortOverviewProjects(data?.projects ?? []), [data?.projects]);
+  const focusHandlers = useOverviewFocusPreserve(pageRef, [data, error]);
 
   return (
-    <div className="overview-page" aria-busy={loading}>
+    <div ref={pageRef} className="overview-page" tabIndex={-1} aria-busy={loading} {...focusHandlers}>
       {data === null && error !== "" && (
         <div className="state-box" role="alert">
           <p>{t("web.overview_error", error)}</p>

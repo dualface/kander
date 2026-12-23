@@ -25,6 +25,34 @@ let activeHashGuard: HashChangeGuard | null = null;
 let lastHistoryPos = 0;
 let lastAllowedHash = "";
 let frozenHash: string | null = null;
+const routeListeners = new Set<() => void>();
+
+function notifyRouteListeners(): void {
+  for (const listener of routeListeners) {
+    listener();
+  }
+}
+
+export function currentHistoryProjectId(): string | null {
+  const state = window.history.state as { kanderProjectId?: unknown } | null;
+  if (state && typeof state.kanderProjectId === "string" && state.kanderProjectId !== "") {
+    return state.kanderProjectId;
+  }
+  return null;
+}
+
+export function stampHistoryProjectId(projectId: string): void {
+  if (!projectId || currentHistoryProjectId() === projectId) {
+    return;
+  }
+  const raw = window.history.state;
+  const nextState =
+    raw !== null && typeof raw === "object" && !Array.isArray(raw)
+      ? { ...(raw as Record<string, unknown>), kanderProjectId: projectId }
+      : { kanderProjectId: projectId };
+  window.history.replaceState(nextState, "", window.location.href);
+  notifyRouteListeners();
+}
 
 export function setHashChangeGuard(guard: HashChangeGuard | null): void {
   activeHashGuard = guard;
@@ -66,6 +94,7 @@ export function ensureHistoryIndex(previousPos = lastHistoryPos): number {
 export interface AppRoute {
   view: AppView;
   taskId: string | null;
+  taskProjectId: string | null;
   issueNumber: number | null;
   settingsSection: SettingsSection;
   hasExplicitSettingsSection: boolean;
@@ -111,11 +140,12 @@ export function settingsHash(section?: SettingsSection): string {
   return section ? `${SETTINGS_PREFIX}/${section}` : SETTINGS_PREFIX;
 }
 
-export function parseRoute(hash: string): AppRoute {
+export function parseRoute(hash: string, taskProjectId: string | null = null): AppRoute {
   if (hash === PROJECTS_PREFIX || hash === `${PROJECTS_PREFIX}/`) {
     return {
       view: "projects",
       taskId: null,
+      taskProjectId: null,
       issueNumber: null,
       settingsSection: "general",
       hasExplicitSettingsSection: false,
@@ -126,6 +156,7 @@ export function parseRoute(hash: string): AppRoute {
     return {
       view: "inflight",
       taskId: null,
+      taskProjectId: null,
       issueNumber: null,
       settingsSection: "general",
       hasExplicitSettingsSection: false,
@@ -136,6 +167,7 @@ export function parseRoute(hash: string): AppRoute {
     return {
       view: "issues",
       taskId: null,
+      taskProjectId: null,
       issueNumber: null,
       settingsSection: "general",
       hasExplicitSettingsSection: false,
@@ -149,6 +181,7 @@ export function parseRoute(hash: string): AppRoute {
       return {
         view: "issues",
         taskId: null,
+        taskProjectId: null,
         issueNumber: parsed,
         settingsSection: "general",
         hasExplicitSettingsSection: false,
@@ -158,6 +191,7 @@ export function parseRoute(hash: string): AppRoute {
     return {
       view: "issues",
       taskId: null,
+      taskProjectId: null,
       issueNumber: null,
       settingsSection: "general",
       hasExplicitSettingsSection: false,
@@ -168,6 +202,7 @@ export function parseRoute(hash: string): AppRoute {
     return {
       view: "settings",
       taskId: null,
+      taskProjectId: null,
       issueNumber: null,
       settingsSection: "general",
       hasExplicitSettingsSection: true,
@@ -178,6 +213,7 @@ export function parseRoute(hash: string): AppRoute {
     return {
       view: "settings",
       taskId: null,
+      taskProjectId: null,
       issueNumber: null,
       settingsSection: "agents",
       hasExplicitSettingsSection: true,
@@ -188,6 +224,7 @@ export function parseRoute(hash: string): AppRoute {
     return {
       view: "settings",
       taskId: null,
+      taskProjectId: null,
       issueNumber: null,
       settingsSection: "hooks",
       hasExplicitSettingsSection: true,
@@ -198,6 +235,7 @@ export function parseRoute(hash: string): AppRoute {
     return {
       view: "settings",
       taskId: null,
+      taskProjectId: null,
       issueNumber: null,
       settingsSection: "doctor",
       hasExplicitSettingsSection: true,
@@ -208,6 +246,7 @@ export function parseRoute(hash: string): AppRoute {
     return {
       view: "settings",
       taskId: null,
+      taskProjectId: null,
       issueNumber: null,
       settingsSection: "general",
       hasExplicitSettingsSection: false,
@@ -221,15 +260,18 @@ export function parseRoute(hash: string): AppRoute {
     return {
       view: "settings",
       taskId: null,
+      taskProjectId: null,
       issueNumber: null,
       settingsSection: resolved,
       hasExplicitSettingsSection: true,
       canonicalHash: null,
     };
   }
+  const parsedTaskId = parseTaskHash(hash);
   return {
     view: "board",
-    taskId: parseTaskHash(hash),
+    taskId: parsedTaskId,
+    taskProjectId: parsedTaskId !== null ? taskProjectId : null,
     issueNumber: null,
     settingsSection: "general",
     hasExplicitSettingsSection: false,
@@ -260,7 +302,8 @@ export function viewHash(view: AppView, settingsSection: SettingsSection = "gene
 function subscribe(callback: () => void): () => void {
   lastAllowedHash = window.location.hash;
   frozenHash = null;
-  const handler = (event: HashChangeEvent) => {
+  routeListeners.add(callback);
+  const hashHandler = (event: HashChangeEvent) => {
     if (activeHashGuard && activeHashGuard(event)) {
       frozenHash = window.location.hash === lastAllowedHash ? null : lastAllowedHash;
       return;
@@ -269,13 +312,35 @@ function subscribe(callback: () => void): () => void {
     lastAllowedHash = window.location.hash;
     callback();
   };
-  window.addEventListener("hashchange", handler);
-  return () => window.removeEventListener("hashchange", handler);
+  const popHandler = () => {
+    if (activeHashGuard && window.location.hash !== lastAllowedHash) {
+      return;
+    }
+    frozenHash = null;
+    lastAllowedHash = window.location.hash;
+    callback();
+  };
+  window.addEventListener("hashchange", hashHandler);
+  window.addEventListener("popstate", popHandler);
+  return () => {
+    routeListeners.delete(callback);
+    window.removeEventListener("hashchange", hashHandler);
+    window.removeEventListener("popstate", popHandler);
+  };
+}
+
+function routeSnapshot(): string {
+  const hash = frozenHash !== null ? frozenHash : window.location.hash;
+  const projectId = frozenHash !== null ? "" : (currentHistoryProjectId() ?? "");
+  return `${hash}\0${projectId}`;
 }
 
 export function useAppRoute(): AppRoute {
-  const hash = useSyncExternalStore(subscribe, () => (frozenHash !== null ? frozenHash : window.location.hash));
-  const route = parseRoute(hash);
+  const snapshot = useSyncExternalStore(subscribe, routeSnapshot);
+  const sep = snapshot.indexOf("\0");
+  const hash = sep >= 0 ? snapshot.slice(0, sep) : snapshot;
+  const projectId = sep >= 0 && snapshot.slice(sep + 1) !== "" ? snapshot.slice(sep + 1) : null;
+  const route = parseRoute(hash, projectId);
   const canonicalHash = route.canonicalHash;
 
   useEffect(() => {
@@ -304,8 +369,24 @@ export function navigateSettings(section?: SettingsSection): void {
   window.location.hash = settingsHash(section);
 }
 
-export function navigateTask(id: string): void {
-  window.location.hash = taskHash(id);
+export function navigateTask(id: string, projectId?: string): void {
+  const target = taskHash(id);
+  if (projectId) {
+    if (window.location.hash !== target) {
+      window.history.pushState({ kanderProjectId: projectId }, "", target);
+    } else {
+      const raw = window.history.state;
+      const nextState =
+        raw !== null && typeof raw === "object" && !Array.isArray(raw)
+          ? { ...(raw as Record<string, unknown>), kanderProjectId: projectId }
+          : { kanderProjectId: projectId };
+      window.history.replaceState(nextState, "", target);
+    }
+    lastAllowedHash = target;
+    notifyRouteListeners();
+    return;
+  }
+  window.location.hash = target;
 }
 
 export function closeTaskRoute(): void {

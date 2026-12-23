@@ -60,11 +60,15 @@ export function useOverview(api: ApiClient, active: boolean, eventsEnabled: bool
     };
   }, [active, refreshTick, reload]);
 
-  const scheduleRefresh = useDebouncedRefresh(300, () => {
-    if (activeRef.current) {
-      void reload();
-    }
-  });
+  const scheduleRefresh = useDebouncedRefresh(
+    300,
+    () => {
+      if (activeRef.current) {
+        void reload();
+      }
+    },
+    1000,
+  );
 
   const connection = useEventStream({
     enabled: active && eventsEnabled && state.data !== null,

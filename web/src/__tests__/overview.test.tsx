@@ -1,6 +1,6 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ALPHA, DELTA, EPSILON, makeBoard, makeCard, makeDetail, makeFullOptionsCatalog, makeMeta, PROJECT } from "../test/fixtures";
 import { defaultServer, failure, FakeEventSource } from "../test/mocks";
 import { renderApp } from "../test/render";
@@ -37,6 +37,21 @@ const NEW_PROJECT_TASK = makeCard({
   claim: { status: "active", client_id: "c-f", host: "lab3", owner: "agy", generation: 1 },
   agent_status: { class: "working", status: "alive", runtime_state: "working", reason: "running", valid: true },
   local: false,
+});
+
+const ZETA_WORK = makeCard({
+  task_id: "20261223-zeta-work-task",
+  title: "Zeta working task",
+  state: "working",
+  owner: "codex",
+  execution_label: "codex@lab9",
+  claim: { status: "active", client_id: "c-z", host: "lab9", owner: "codex", generation: 1 },
+  agent_status: { class: "working", status: "alive", runtime_state: "working", reason: "building", valid: true },
+  local: false,
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 function makeOverview(overrides: Partial<OverviewResponse> = {}): OverviewResponse {
@@ -103,6 +118,15 @@ function overviewServer(overview: OverviewResponse = makeOverview(), language = 
   server.on("GET", "/api/projects/fresh-repo/events/history", {
     body: { epoch: "e3", pruned_through_seq: 0, head_seq: 1, has_more: false, events: [] },
   });
+  server.on("GET", "/api/projects/zeta/board", {
+    body: makeBoard([ZETA_WORK], { project: "zeta", cursor: "c-zeta" }),
+  });
+  server.on("GET", `/api/projects/zeta/tasks/${ZETA_WORK.task_id}`, {
+    body: makeDetail(ZETA_WORK, { available_actions: [] }),
+  });
+  server.on("GET", "/api/projects/zeta/events/history", {
+    body: { epoch: "e4", pruned_through_seq: 0, head_seq: 1, has_more: false, events: [] },
+  });
   server.on("GET", "/api/options", (call) => ({
     body: makeFullOptionsCatalog((call.search.get("scope") as "project" | "global") ?? "project"),
   }));
@@ -124,13 +148,13 @@ describe("cross-project overview views", () => {
     const inflightNav = within(sidebar).getByRole("button", { name: "In flight" });
     expect(projectsNav).toHaveAttribute("aria-current", "page");
     expect(await screen.findByRole("heading", { level: 1, name: "Projects" })).toBeInTheDocument();
-    expect(screen.getByText("3 projects · 9 not started · 4 in flight")).toBeInTheDocument();
+    expect(await screen.findByText("3 projects · 9 not started · 4 in flight")).toBeInTheDocument();
 
     await user.click(inflightNav);
     expect(window.location.hash).toBe("#/inflight");
     expect(inflightNav).toHaveAttribute("aria-current", "page");
     expect(await screen.findByRole("heading", { level: 1, name: "In flight" })).toBeInTheDocument();
-    expect(screen.getByText("2 active projects · 2 working · 2 in review")).toBeInTheDocument();
+    expect(await screen.findByText("2 active projects · 2 working · 2 in review")).toBeInTheDocument();
 
     act(() => {
       window.location.hash = "#/projects/";
@@ -392,5 +416,182 @@ describe("cross-project overview views", () => {
 
     fireEvent.keyDown(window, { key: "r" });
     await waitFor(() => expect(server.callsTo("GET", "/api/overview").length).toBeGreaterThanOrEqual(2));
+  });
+
+  it("bounds overview refresh latency under continuous 200ms SSE frames while coalescing initial burst (PMQA-001)", async () => {
+    const server = overviewServer();
+    await renderApp(server, "#/inflight", false);
+    await screen.findByText(ALPHA_WORK.title);
+
+    const stream = await waitFor(() => {
+      const found = FakeEventSource.instances.find((es) => es.url.startsWith("/api/overview/events"));
+      expect(found).toBeDefined();
+      return found!;
+    });
+
+    const alphaMovedToReview = {
+      ...ALPHA_WORK,
+      state: "review",
+      agent_status: { class: "working", status: "alive", runtime_state: "working", reason: "reviewing", valid: true },
+    };
+    server.on("GET", "/api/overview", {
+      body: makeOverview({
+        cursor: "e1:99",
+        projects: [
+          {
+            id: "p-alpha",
+            name: "alpha",
+            is_local_cwd: false,
+            counts: { backlog: 2, todo: 1, working: 0, review: 2 },
+            inflight: [alphaMovedToReview, ALPHA_REVIEW],
+          },
+        ],
+      }),
+    });
+
+    vi.useFakeTimers();
+    const callsBefore = server.callsTo("GET", "/api/overview").length;
+
+    act(() => {
+      stream.emit("events", { cursor: "e1:11", events: [{ seq: 11, type: "task.moved", task_id: ALPHA_WORK.task_id }] });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    act(() => {
+      stream.emit("events", { cursor: "e1:12", events: [{ seq: 12, type: "task.moved", task_id: ALPHA_WORK.task_id }] });
+    });
+    expect(server.callsTo("GET", "/api/overview")).toHaveLength(callsBefore);
+
+    for (let t = 400; t <= 1000; t += 200) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(200);
+      });
+      if (t < 1000) {
+        act(() => {
+          stream.emit("events", { cursor: `e1:${12 + t / 200}`, events: [{ seq: 12 + t / 200, type: "task.moved", task_id: ALPHA_WORK.task_id }] });
+        });
+      }
+    }
+    expect(server.callsTo("GET", "/api/overview")).toHaveLength(callsBefore + 1);
+
+    for (let t = 1200; t <= 6000; t += 200) {
+      act(() => {
+        stream.emit("events", { cursor: `e1:${20 + t / 200}`, events: [{ seq: 20 + t / 200, type: "task.moved", task_id: ALPHA_WORK.task_id }] });
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(200);
+      });
+      if (t === 5000) {
+        const alphaRegion = screen.getByRole("region", { name: "alpha" });
+        const row = within(alphaRegion).getByRole("button", { name: new RegExp(ALPHA_WORK.title) });
+        expect(row).toHaveTextContent("Review");
+      }
+    }
+    vi.useRealTimers();
+  });
+
+  it("preserves keyboard focus inside overview view when retrying from the refresh error banner succeeds (PMQA-002)", async () => {
+    for (const hash of ["#/projects", "#/inflight"] as const) {
+      const server = overviewServer();
+      const user = userEvent.setup();
+      const rendered = await renderApp(server, hash, false);
+      if (hash === "#/projects") {
+        await screen.findByText("3 projects · 9 not started · 4 in flight");
+      } else {
+        await screen.findByText("2 active projects · 2 working · 2 in review");
+      }
+
+      const stream = await waitFor(() => {
+        const found = FakeEventSource.instances.find((es) => es.url.startsWith("/api/overview/events") && !es.closed);
+        expect(found).toBeDefined();
+        return found!;
+      });
+
+      server.on("GET", "/api/overview", failure(502, "unreachable", "bad gateway"));
+      act(() => {
+        stream.emit("events", { cursor: "e1:20", events: [{ seq: 20, type: "task.moved", task_id: DELTA.task_id }] });
+      });
+
+      const alertBanner = await screen.findByRole("alert");
+      const retryBtn = within(alertBanner).getByRole("button", { name: "Retry" });
+      retryBtn.focus();
+      expect(document.activeElement).toBe(retryBtn);
+
+      server.on("GET", "/api/overview", { body: makeOverview() });
+      await user.keyboard("{Enter}");
+
+      await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+      const pageEl = document.querySelector<HTMLElement>(".overview-page")!;
+      expect(document.activeElement).not.toBe(document.body);
+      expect(pageEl.contains(document.activeElement)).toBe(true);
+      expect(document.activeElement?.tagName).toBe("BUTTON");
+      rendered.unmount();
+    }
+  });
+
+  it("restores the bound project when traversing browser history across cross-project task details (PMQA-003)", async () => {
+    const overview = makeOverview({
+      projects: [
+        {
+          id: "p-1",
+          name: PROJECT,
+          is_local_cwd: true,
+          counts: { backlog: 1, todo: 0, working: 0, review: 0 },
+          inflight: [],
+        },
+        {
+          id: "p-alpha",
+          name: "alpha",
+          is_local_cwd: false,
+          counts: { backlog: 0, todo: 0, working: 1, review: 0 },
+          inflight: [ALPHA_WORK],
+        },
+        {
+          id: "p-zeta",
+          name: "zeta",
+          is_local_cwd: false,
+          counts: { backlog: 0, todo: 0, working: 1, review: 0 },
+          inflight: [ZETA_WORK],
+        },
+      ],
+    });
+    const server = overviewServer(overview);
+    const user = userEvent.setup();
+    await renderApp(server, "#/inflight", false);
+
+    const alphaRegion = await screen.findByRole("region", { name: "alpha" });
+    await user.click(within(alphaRegion).getByRole("button", { name: new RegExp(ALPHA_WORK.title) }));
+    const detail1 = await screen.findByRole("complementary", { name: "Task details" });
+    expect(await within(detail1).findByRole("heading", { name: ALPHA_WORK.title })).toBeInTheDocument();
+
+    const sidebar = screen.getByRole("complementary", { name: "Sidebar" });
+    await user.click(within(sidebar).getByRole("button", { name: "In flight" }));
+    const zetaRegion = await screen.findByRole("region", { name: "zeta" });
+    await user.click(within(zetaRegion).getByRole("button", { name: new RegExp(ZETA_WORK.title) }));
+    const detail2 = await screen.findByRole("complementary", { name: "Task details" });
+    expect(await within(detail2).findByRole("heading", { name: ZETA_WORK.title })).toBeInTheDocument();
+
+    act(() => {
+      window.history.back();
+    });
+    expect(await screen.findByRole("heading", { level: 1, name: "In flight" })).toBeInTheDocument();
+
+    act(() => {
+      window.history.back();
+    });
+    const detailBack = await screen.findByRole("complementary", { name: "Task details" });
+    expect(await within(detailBack).findByRole("heading", { name: ALPHA_WORK.title })).toBeInTheDocument();
+
+    act(() => {
+      window.history.forward();
+    });
+    expect(await screen.findByRole("heading", { level: 1, name: "In flight" })).toBeInTheDocument();
+
+    act(() => {
+      window.history.forward();
+    });
+    const detailFwd = await screen.findByRole("complementary", { name: "Task details" });
+    expect(await within(detailFwd).findByRole("heading", { name: ZETA_WORK.title })).toBeInTheDocument();
   });
 });

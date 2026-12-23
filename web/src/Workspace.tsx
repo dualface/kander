@@ -19,7 +19,7 @@ import { useBoardViewState } from "./hooks/useBoardViewState";
 import { useDebounced } from "./hooks/useDebounced";
 import { useDebouncedRefresh } from "./hooks/useDebouncedRefresh";
 import { useEventStream } from "./hooks/useEventStream";
-import { closeIssueRoute, closeTaskRoute, navigateIssue, navigateTask, navigateView, useAppRoute } from "./hooks/useHashRoute";
+import { closeIssueRoute, closeTaskRoute, navigateIssue, navigateTask, navigateView, stampHistoryProjectId, useAppRoute } from "./hooks/useHashRoute";
 import { useDetailCollapsesSidebar, useLayoutTier } from "./hooks/useLayoutTier";
 import { useNavigationGuard } from "./hooks/useNavigationGuard";
 import { useOverview } from "./hooks/useOverview";
@@ -75,7 +75,14 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
     return merged;
   }, [meta.active_project.id, meta.active_project.name, meta.projects, extraProjects]);
   const [selectedProjectId, setSelectedProjectId] = useState(meta.active_project.id);
-  const currentProject = projects.find((item) => item.id === selectedProjectId) ?? projects[0];
+  const route = useAppRoute();
+  const { view, taskId, taskProjectId, issueNumber, settingsSection, hasExplicitSettingsSection } = route;
+  const isOverviewView = view === "projects" || view === "inflight";
+  const effectiveProjectId =
+    view === "board" && taskId !== null && taskProjectId !== null && projects.some((item) => item.id === taskProjectId)
+      ? taskProjectId
+      : selectedProjectId;
+  const currentProject = projects.find((item) => item.id === effectiveProjectId) ?? projects[0];
   const project = currentProject.name;
   const isReadOnly = !currentProject.is_local_cwd;
   const capabilities = meta.capabilities;
@@ -90,9 +97,6 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
   const [includeArchived, setIncludeArchived] = useState(false);
 
   const board = useBoard(api, project, includeArchived, query);
-  const route = useAppRoute();
-  const { view, taskId, issueNumber, settingsSection, hasExplicitSettingsSection } = route;
-  const isOverviewView = view === "projects" || view === "inflight";
   const layoutTier = useLayoutTier();
   const detailCollapsesSidebar = useDetailCollapsesSidebar();
 
@@ -233,13 +237,26 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
         }
       }
       if (nextTaskId) {
-        navigateTask(nextTaskId);
+        navigateTask(nextTaskId, nextId);
       } else {
         navigateView("board");
       }
     },
     [selectedProjectId, resetProjectState, reloadBoard],
   );
+
+  useEffect(() => {
+    if (view !== "board" || taskId === null) {
+      return;
+    }
+    if (taskProjectId !== null && projects.some((item) => item.id === taskProjectId)) {
+      if (taskProjectId !== selectedProjectId) {
+        resetProjectState(taskProjectId);
+      }
+      return;
+    }
+    stampHistoryProjectId(currentProject.id);
+  }, [view, taskId, taskProjectId, selectedProjectId, currentProject.id, projects, resetProjectState]);
 
   const mergeIssueKnownLabels = useCallback((labels: readonly string[]) => {
     setIssueKnownLabels((previous) => {

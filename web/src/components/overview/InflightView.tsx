@@ -1,5 +1,6 @@
-import { useId, useMemo } from "react";
+import { useId, useMemo, useRef } from "react";
 import { parseTimestamp } from "../../format";
+import { useOverviewFocusPreserve } from "../../hooks/useOverviewFocusPreserve";
 import { useI18n } from "../../i18n";
 import type { OverviewProject, OverviewResponse } from "../../types";
 import { Banner, Button, EmptyState, GroupedList, Icon, ListRow } from "../../ui";
@@ -20,8 +21,10 @@ export interface InflightViewProps {
 export function InflightView({ data, loading, error, onRetry, onOpenProject, onOpenTask }: InflightViewProps) {
   const { t, language } = useI18n();
   const idPrefix = useId();
+  const pageRef = useRef<HTMLDivElement>(null);
   const now = useMemo(() => parseTimestamp(data?.observed_at) ?? new Date(), [data]);
   const sortedProjects = useMemo(() => sortOverviewProjects(data?.projects ?? []), [data?.projects]);
+  const focusHandlers = useOverviewFocusPreserve(pageRef, [data, error]);
 
   const { activeGroups, failedProjects } = useMemo(() => {
     const groups: Array<{ project: OverviewProject; tasks: ReturnType<typeof sortInflightCards> }> = [];
@@ -40,7 +43,7 @@ export function InflightView({ data, loading, error, onRetry, onOpenProject, onO
   }, [sortedProjects]);
 
   return (
-    <div className="overview-page" aria-busy={loading}>
+    <div ref={pageRef} className="overview-page" tabIndex={-1} aria-busy={loading} {...focusHandlers}>
       {data === null && error !== "" && (
         <div className="state-box" role="alert">
           <p>{t("web.overview_error", error)}</p>
