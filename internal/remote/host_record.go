@@ -35,8 +35,8 @@ type HostRecord struct {
 	InstalledVersion    string                `json:"installed_version,omitempty"`
 	V1MigrationGuidedAt string                `json:"v1_migration_guided_at,omitempty"`
 	Projects            []ProjectRegistration `json:"projects"`
-	Scan             *HostScan             `json:"scan,omitempty"`
-	Renames          []ProjectRename       `json:"renames,omitempty"`
+	Scan                *HostScan             `json:"scan,omitempty"`
+	Renames             []ProjectRename       `json:"renames,omitempty"`
 
 	extra map[string]json.RawMessage
 }
