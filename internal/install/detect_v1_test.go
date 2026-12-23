@@ -185,6 +185,38 @@ func TestDetectV1InstallationSeparateGitDirExcludeWithoutSpawningGit(t *testing.
 	testassert.True(t, det.Detected, "separate-git-dir info/exclude must trigger v1 detection")
 }
 
+func TestDetectV1InstallationLinkedWorktreeMainKanderDir(t *testing.T) {
+	isolateV1Home(t)
+	base := t.TempDir()
+	mainRepo := filepath.Join(base, "main")
+	linkedWT := filepath.Join(base, "linked")
+	initV1TestGitRepo(t, mainRepo)
+
+	commitCmd := exec.Command("git", "-C", mainRepo, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "init")
+	out, err := commitCmd.CombinedOutput()
+	testassert.NoErr(t, err, "git commit: %s", string(out))
+
+	wtCmd := exec.Command("git", "-C", mainRepo, "worktree", "add", "-b", "linked-wt", linkedWT)
+	out, err = wtCmd.CombinedOutput()
+	testassert.NoErr(t, err, "git worktree add: %s", string(out))
+
+	testassert.NoErr(t, os.MkdirAll(filepath.Join(mainRepo, ".kander", "rules"), 0o755), "mkdir main .kander/rules")
+	testassert.NoErr(t, os.WriteFile(filepath.Join(mainRepo, ".kander", "rules", "KANDER-AGENTS.md"), []byte("v1"), 0o600), "write main legacy rule")
+
+	det := DetectV1Installation(linkedWT)
+	testassert.True(t, det.HasLegacyProjectInstall, "linked worktree must detect legacy .kander in main worktree")
+	testassert.True(t, det.Detected, "linked worktree must trigger v1 detection when main worktree has .kander")
+
+	wtGitDir := filepath.Join(mainRepo, ".git", "worktrees", "linked")
+	commonFile := filepath.Join(wtGitDir, "commondir")
+	testassert.NoErr(t, os.WriteFile(commonFile, []byte(filepath.ToSlash(filepath.Join(mainRepo, ".git"))+"\n"), 0o600), "write forward-slash absolute commondir")
+	testassert.NoErr(t, os.WriteFile(filepath.Join(linkedWT, ".git"), []byte("gitdir: "+filepath.ToSlash(wtGitDir)+"\n"), 0o600), "write forward-slash absolute gitdir")
+
+	detForward := DetectV1Installation(linkedWT)
+	testassert.True(t, detForward.HasLegacyProjectInstall, "linked worktree with forward-slash gitdir and commondir must detect legacy .kander in main worktree")
+	testassert.True(t, detForward.Detected, "linked worktree with forward-slash gitdir and commondir must trigger v1 detection")
+}
+
 func TestDetectV1InstallationRejectsAncestorAndRootSymlinks(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("symlink test requires unix permissions")

@@ -101,10 +101,13 @@ func TestLegacyGroupOrdinaryCardReferencingUnfinishedGroup(t *testing.T) {
 		BranchMode: "main-only", ClientID: "host-a", ExecutionID: "exec-wait-1", Owner: "codex",
 	})
 	testassert.Eq(t, claimed.status, http.StatusUnprocessableEntity)
-	raw, _ := json.Marshal(claimed.body)
-	testassert.Contains(t, string(raw), mTodo)
-	testassert.Contains(t, string(raw), group)
-	testassert.Contains(t, string(raw), config.LegacyGroupConversionGuideRelPath)
+	raw, err := json.Marshal(claimed.body)
+	testassert.NoErr(t, err)
+	var apiErr api.Error
+	testassert.NoErr(t, json.Unmarshal(raw, &apiErr))
+	testassert.Contains(t, apiErr.Message, mTodo)
+	testassert.Contains(t, apiErr.Message, group)
+	testassert.Contains(t, apiErr.Message, filepath.FromSlash(config.LegacyGroupConversionGuideRelPath))
 }
 
 func TestLegacyGroupWorkingCardConvertWithoutClaim(t *testing.T) {

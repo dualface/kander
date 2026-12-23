@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -164,6 +165,7 @@ func rawPathSafe(raw string) bool {
 	if raw == "" {
 		return false
 	}
+	raw = filepath.FromSlash(raw)
 	var current string
 	var rest string
 	if filepath.IsAbs(raw) {
@@ -172,7 +174,11 @@ func rawPathSafe(raw string) bool {
 			return false
 		}
 		current = anchor
-		rest = strings.TrimPrefix(raw, anchor)
+		var ok bool
+		rest, ok = trimAnchorPrefix(raw, anchor)
+		if !ok {
+			return false
+		}
 	} else {
 		wd, err := os.Getwd()
 		if err != nil || !rawPathSafe(wd) {
@@ -212,6 +218,31 @@ func rawPathSafe(raw string) bool {
 	return true
 }
 
+func trimAnchorPrefix(path, anchor string) (string, bool) {
+	if rest, ok := strings.CutPrefix(path, anchor); ok {
+		return rest, true
+	}
+	if runtime.GOOS == "windows" {
+		if len(path) >= len(anchor) && strings.EqualFold(path[:len(anchor)], anchor) {
+			return path[len(anchor):], true
+		}
+		if strings.EqualFold(path+`\`, anchor) {
+			return "", true
+		}
+	}
+	return "", false
+}
+
+func joinRawPath(base, rel string) string {
+	if base == "" {
+		return rel
+	}
+	if strings.HasSuffix(base, string(os.PathSeparator)) {
+		return base + rel
+	}
+	return base + string(os.PathSeparator) + rel
+}
+
 func findNoFollowGitMainWorktree(cwd string) (mainRoot, commonDir string, ok bool) {
 	abs, err := filepath.Abs(cwd)
 	if err != nil || !rawPathSafe(abs) {
@@ -242,8 +273,9 @@ func findNoFollowGitMainWorktree(cwd string) (mainRoot, commonDir string, ok boo
 				if target == "" {
 					return "", "", false
 				}
+				target = filepath.FromSlash(target)
 				if !filepath.IsAbs(target) {
-					target = filepath.Join(cur, target)
+					target = joinRawPath(cur, target)
 				}
 				if !rawPathSafe(target) {
 					return "", "", false
@@ -267,9 +299,9 @@ func findNoFollowGitMainWorktree(cwd string) (mainRoot, commonDir string, ok boo
 				if rel == "" {
 					return "", "", false
 				}
-				candidate := rel
+				candidate := filepath.FromSlash(rel)
 				if !filepath.IsAbs(candidate) {
-					candidate = filepath.Join(gitDir, candidate)
+					candidate = joinRawPath(gitDir, candidate)
 				}
 				if !rawPathSafe(candidate) {
 					return "", "", false

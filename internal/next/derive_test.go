@@ -2,12 +2,14 @@ package next
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/testassert"
 )
 
@@ -786,7 +788,7 @@ func deriveCases() []deriveCase {
 			wantPhase:      "convert",
 			wantRead:       &readLegacyGroupConversion,
 			wantEmptyCmds:  true,
-			wantStepSubstr: []string{"demo", "20261218-demo-group", "snippets/legacy-group-conversion.md"},
+			wantStepSubstr: []string{"demo", "20261218-demo-group", filepath.FromSlash(config.LegacyGroupConversionGuideRelPath)},
 		},
 		{
 			name: "16b_group_member_with_dispatch_id",
@@ -808,7 +810,7 @@ func deriveCases() []deriveCase {
 			wantPhase:      "convert",
 			wantRead:       &readLegacyGroupConversion,
 			wantEmptyCmds:  true,
-			wantStepSubstr: []string{"demo", "20261218-demo-group", "snippets/legacy-group-conversion.md"},
+			wantStepSubstr: []string{"demo", "20261218-demo-group", filepath.FromSlash(config.LegacyGroupConversionGuideRelPath)},
 		},
 		{
 			name: "16c_group_member_without_claim_stays_group",
@@ -820,7 +822,7 @@ func deriveCases() []deriveCase {
 			wantPhase:      "convert",
 			wantRead:       &readLegacyGroupConversion,
 			wantEmptyCmds:  true,
-			wantStepSubstr: []string{"demo", "20261218-demo-group", "snippets/legacy-group-conversion.md"},
+			wantStepSubstr: []string{"demo", "20261218-demo-group", filepath.FromSlash(config.LegacyGroupConversionGuideRelPath)},
 		},
 		{
 			name: "16d_group_member_done_stays_history",

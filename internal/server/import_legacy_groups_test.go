@@ -620,7 +620,7 @@ func TestLegacyGroupImportUnfinishedJSONAndStderrAllLocales(t *testing.T) {
 			wantPrompt := config.LegacyGroupConversionPrompt("", "demo", []string{group})
 			testassert.Contains(t, wantPrompt, "demo")
 			testassert.Contains(t, wantPrompt, group)
-			testassert.Contains(t, wantPrompt, config.LegacyGroupConversionGuideRelPath)
+			testassert.Contains(t, wantPrompt, filepath.FromSlash(config.LegacyGroupConversionGuideRelPath))
 			testassert.Contains(t, stderr.String(), wantPrompt)
 			testassert.NotContains(t, stdout.String(), wantPrompt)
 
