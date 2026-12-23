@@ -150,6 +150,36 @@ func TestDetectV1InstallationProjectArtifactsAndSymlinkSafety(t *testing.T) {
 	testassert.True(t, detLegacyProj.Detected, "legacy project triggers detection")
 }
 
+func TestDetectV1InstallationSeparateGitDirExcludeWithoutSpawningGit(t *testing.T) {
+	isolateV1Home(t)
+	base := t.TempDir()
+	metaDir := filepath.Join(base, "metadata")
+	repo := filepath.Join(base, "repo")
+	cmd := exec.Command("git", "init", "--separate-git-dir", metaDir, repo)
+	out, err := cmd.CombinedOutput()
+	testassert.NoErr(t, err, "git init --separate-git-dir: %s", string(out))
+
+	excludePath := filepath.Join(metaDir, "info", "exclude")
+	testassert.NoErr(t, os.MkdirAll(filepath.Dir(excludePath), 0o755), "mkdir info")
+	testassert.NoErr(t, os.WriteFile(excludePath, []byte("/.kander/\n"), 0o600), "write exclude")
+
+	if runtime.GOOS != "windows" {
+		gitStubDir := t.TempDir()
+		gitMarker := filepath.Join(t.TempDir(), "git-invoked")
+		stubScript := fmt.Sprintf("#!/bin/sh\necho called > %q\nexit 1\n", gitMarker)
+		testassert.NoErr(t, os.WriteFile(filepath.Join(gitStubDir, "git"), []byte(stubScript), 0o755), "write git stub")
+		t.Setenv("PATH", gitStubDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		t.Cleanup(func() {
+			_, statErr := os.Stat(gitMarker)
+			testassert.True(t, os.IsNotExist(statErr), "git subprocess must not be invoked")
+		})
+	}
+
+	det := DetectV1Installation(repo)
+	testassert.True(t, det.HasLegacyProjectInstall, "separate-git-dir info/exclude must detect legacy project install")
+	testassert.True(t, det.Detected, "separate-git-dir info/exclude must trigger v1 detection")
+}
+
 func TestDetectV1InstallationRejectsAncestorAndRootSymlinks(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("symlink test requires unix permissions")

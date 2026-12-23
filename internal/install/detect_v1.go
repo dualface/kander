@@ -238,24 +238,31 @@ func findNoFollowGitMainWorktree(cwd string) (mainRoot, commonDir string, ok boo
 				if err != nil {
 					return "", "", false
 				}
-				common := gitDir
 				commonFile := filepath.Join(gitDir, "commondir")
-				if rawPathSafe(commonFile) {
-					if cdata, cfound, cerr := readAnchoredIfExists(commonFile); cerr == nil && cfound {
-						rel := strings.TrimSpace(string(cdata))
-						if rel != "" {
-							candidate := rel
-							if !filepath.IsAbs(candidate) {
-								candidate = filepath.Join(gitDir, candidate)
-							}
-							if !rawPathSafe(candidate) {
-								return "", "", false
-							}
-							if resolved, rerr := filepath.Abs(candidate); rerr == nil {
-								common = resolved
-							}
-						}
-					}
+				if _, lerr := os.Lstat(commonFile); os.IsNotExist(lerr) {
+					return cur, gitDir, true
+				}
+				if !rawPathSafe(commonFile) {
+					return "", "", false
+				}
+				cdata, cfound, cerr := readAnchoredIfExists(commonFile)
+				if cerr != nil || !cfound {
+					return "", "", false
+				}
+				rel := strings.TrimSpace(string(cdata))
+				if rel == "" {
+					return "", "", false
+				}
+				candidate := rel
+				if !filepath.IsAbs(candidate) {
+					candidate = filepath.Join(gitDir, candidate)
+				}
+				if !rawPathSafe(candidate) {
+					return "", "", false
+				}
+				common, rerr := filepath.Abs(candidate)
+				if rerr != nil {
+					return "", "", false
 				}
 				if filepath.Base(common) != ".git" {
 					return "", "", false
