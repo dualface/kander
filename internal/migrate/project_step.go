@@ -21,6 +21,7 @@ import (
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/server"
 	"github.com/dualface/kander/v2/internal/servicectl"
+	"github.com/dualface/kander/v2/internal/svcinstall"
 )
 
 type ProjectImportResult struct {
@@ -746,6 +747,12 @@ func sameLocalPort(listen, targetURL string) bool {
 
 func defaultStartLocalServer(ctx context.Context, startOpts servicectl.StartOptions, errOut io.Writer, errTTY bool) (api.ServerInfo, error) {
 	ctl := servicectl.Controller{}
+	availCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	availErr := svcinstall.Available(availCtx)
+	cancel()
+	if availErr != nil {
+		ctl.Unmanaged = true
+	}
 	if errOut != nil {
 		display := servicectl.NewStartupDisplay(errOut, errTTY)
 		defer display.Finish()

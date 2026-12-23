@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"io"
 	"log/slog"
 	"net"
@@ -23,9 +24,44 @@ import (
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/server"
 	"github.com/dualface/kander/v2/internal/servicectl"
+	"github.com/dualface/kander/v2/internal/svcinstall"
 	"github.com/dualface/kander/v2/internal/testassert"
 	"github.com/dualface/kander/v2/internal/testkit"
+	"github.com/dualface/kander/v2/internal/version"
 )
+
+func TestMain(m *testing.M) {
+	if len(os.Args) > 2 && os.Args[1] == "server" && os.Args[2] == "start" {
+		os.Exit(runTestHelperServer(os.Args[3:]))
+	}
+	os.Exit(m.Run())
+}
+
+func runTestHelperServer(args []string) int {
+	fs := flag.NewFlagSet("server-start", flag.ContinueOnError)
+	var dataDir, listen string
+	var ttl, renew time.Duration
+	var foreground bool
+	fs.StringVar(&dataDir, "data", "", "")
+	fs.StringVar(&listen, "listen", api.DefaultListen, "")
+	fs.DurationVar(&ttl, "ttl", api.DefaultTTL, "")
+	fs.DurationVar(&renew, "renew", api.DefaultRenewInterval, "")
+	fs.BoolVar(&foreground, "foreground", false, "")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	err := server.RunForeground(context.Background(), server.Options{
+		DataDir:       dataDir,
+		TTL:           ttl,
+		RenewInterval: renew,
+		Version:       version.String(),
+		Logger:        slog.New(slog.NewJSONHandler(io.Discard, nil)),
+	}, listen)
+	if err != nil {
+		return 1
+	}
+	return 0
+}
 
 func writeV1GroupCard(t *testing.T, boardDir, state, taskID, groupID, goal string) {
 	t.Helper()
@@ -458,4 +494,101 @@ func TestWizardDoesNotStartLocalServerForRemoteOrNoServerPolicy(t *testing.T) {
 		testassert.Eq(t, startCalls, 0, "HostInstallPolicy.NoServer must forbid starting local server")
 		testassert.Contains(t, errOut.String(), "kander migrate --from")
 	})
+}
+
+func TestWizardStartsRealLocalServerWithStaleUnitAndUnavailableSystemd(t *testing.T) {
+	home, cfgPath, clientHome := isolateMigrateEnv(t)
+
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	testassert.NoErr(t, err)
+	addr := probe.Addr().String()
+	testassert.NoErr(t, probe.Close())
+	targetURL := "http://" + addr
+
+	baseCfg := config.DefaultConfig()
+	baseCfg.WelcomeComplete = true
+	baseCfg.Server.URL = targetURL
+	rawCfg, err := json.Marshal(baseCfg)
+	testassert.NoErr(t, err)
+	testkit.WriteFile(t, cfgPath, string(rawCfg)+"\n")
+
+	unitDir := filepath.Join(home, ".config", "systemd", "user")
+	setupMode := true
+	var systemctlCalls []string
+	svcinstall.UseForTest(t, svcinstall.TestPlatform{
+		GOOS: "linux",
+		Dir:  unitDir,
+		User: "tester",
+		Run: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+			joined := strings.Join(args, " ")
+			if setupMode {
+				return nil, nil
+			}
+			systemctlCalls = append(systemctlCalls, joined)
+			return []byte("Failed to connect to bus: No medium found"), errors.New("exit status 1")
+		},
+	})
+
+	serverDataDir := filepath.Join(home, ".local", "share", "kander-server")
+	exe, err := os.Executable()
+	testassert.NoErr(t, err)
+	prepared, err := svcinstall.Prepare(t.Context(), svcinstall.Spec{
+		Kind:       svcinstall.KindServer,
+		Executable: exe,
+		Args:       servicectl.ServerStartArguments(serverDataDir, servicectl.StartOptions{Listen: addr, TTL: api.DefaultTTL, Renew: api.DefaultRenewInterval}),
+		WorkDir:    serverDataDir,
+		LogPath:    filepath.Join(serverDataDir, "server.log"),
+		ClientHome: clientHome,
+	})
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, prepared.Write(t.Context()))
+	setupMode = false
+
+	_, foundManaged, merr := svcinstall.ManagedFor(t.Context(), svcinstall.KindServer)
+	testassert.NoErr(t, merr)
+	testassert.True(t, foundManaged, "stale Kander unit must match isolated client home")
+	testassert.Err(t, svcinstall.Available(t.Context()), "systemd user instance must report unavailable")
+
+	repo := filepath.Join(home, "works", "stale-unit-proj")
+	initGitRepoWithOrigin(t, repo, "https://github.com/example/stale-unit-proj.git")
+	writeV1Card(t, filepath.Join(repo, "kanban"), "todo", "20261223-real-start-task", "Imported after direct local start.")
+
+	t.Cleanup(func() {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_, _ = servicectl.Controller{Unmanaged: true}.Stop(stopCtx, targetURL)
+	})
+
+	ui := &fakeUI{
+		t:       t,
+		selects: []string{"origin", "skip"},
+		inputs:  []string{"stale-unit-proj"},
+	}
+	var out, errOut bytes.Buffer
+	res, err := Run(t.Context(), RunOptions{
+		UI:         ui,
+		FromDir:    repo,
+		CWD:        repo,
+		Out:        &out,
+		Err:        &errOut,
+		MarkGuided: func(time.Time) error { return nil },
+	})
+	testassert.NoErr(t, err)
+	testassert.Len(t, res.Imported, 1)
+	testassert.NoErr(t, res.Imported[0].Err, "out=%s err=%s", out.String(), errOut.String())
+	testassert.Eq(t, res.Imported[0].Binding, "origin")
+	testassert.Eq(t, boundProjectName(repo), "stale-unit-proj")
+
+	for _, call := range systemctlCalls {
+		testassert.NotContains(t, call, "start ", "must not invoke unavailable systemctl start: %v", systemctlCalls)
+	}
+
+	cli, err := client.New(targetURL, "check-real-start")
+	testassert.NoErr(t, err)
+	proj, err := cli.ProjectByName(t.Context(), "stale-unit-proj")
+	testassert.NoErr(t, err)
+	tasks, err := cli.Project(proj.ID).List(t.Context(), "todo")
+	testassert.NoErr(t, err)
+	testassert.Len(t, tasks.Tasks, 1)
+	testassert.Eq(t, tasks.Tasks[0].TaskID, "20261223-real-start-task")
 }

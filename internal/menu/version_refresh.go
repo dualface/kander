@@ -164,7 +164,7 @@ func (r *VersionRefresh) runSteps(record remote.HostRecord) {
 	var steps SetupResult
 	setupOpts := SetupOptions{Source: SetupRefresh}
 	if v1Pending {
-		setupOpts.AfterConfigRepair = func(backupPath string) {
+		setupOpts.OnConfigBackup = func(backupPath string) {
 			savePendingV1Migration(preSummary, backupPath)
 		}
 	}

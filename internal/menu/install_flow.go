@@ -129,9 +129,15 @@ func runInstallFlowOutcome(ui install.WizardUI, handoff bool) (int, StartupInsta
 	if install.CurrentHostInstallPolicy().NoServer {
 		server = ServerChoice{Mode: ServerModeNone}
 	}
+	var onConfigBackup func(string)
+	if (in.V1Upgrade || pending) && !v1MigrationGuided() {
+		onConfigBackup = func(backupPath string) {
+			savePendingV1Migration(preSummary, backupPath)
+		}
+	}
 	docOutcome := installDoctor(doctorRun{Source: SetupInstall, Language: choice.Language, Server: server,
 		Interactive: true, Tools: installTools(), Binaries: pathKanderBinaries(),
-		DeferLegacyProjectRepair: in.V1Upgrade || pending}, installReport)
+		DeferLegacyProjectRepair: in.V1Upgrade || pending, OnConfigBackup: onConfigBackup}, installReport)
 	backupPath := cmp.Or(savedBackup, docOutcome.Steps.ConfigBackupPath)
 	if (in.V1Upgrade || pending) && !v1MigrationGuided() {
 		savePendingV1Migration(preSummary, backupPath)

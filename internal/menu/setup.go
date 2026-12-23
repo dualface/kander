@@ -38,14 +38,14 @@ type ServerChoice struct {
 }
 
 type SetupOptions struct {
-	Language          string
-	Server            ServerChoice
-	Source            SetupSource
-	Interactive       bool
-	AdjustConfig      func(*config.Config)
-	AfterConfigRepair func(backupPath string)
-	ReportServices    func([]ServiceOutcome)
-	QuietProgress     bool
+	Language       string
+	Server         ServerChoice
+	Source         SetupSource
+	Interactive    bool
+	AdjustConfig   func(*config.Config)
+	OnConfigBackup func(backupPath string)
+	ReportServices func([]ServiceOutcome)
+	QuietProgress  bool
 }
 
 type FileOp string
@@ -112,9 +112,6 @@ func RunInstallSteps(opts SetupOptions) SetupResult {
 	}
 	result.syncRules(paths)
 	result.repairConfig(opts)
-	if opts.AfterConfigRepair != nil {
-		opts.AfterConfigRepair(result.ConfigBackupPath)
-	}
 	if opts.Source != SetupRefresh {
 		result.cleanLegacy(paths)
 	}
@@ -212,7 +209,7 @@ func (r *SetupResult) repairConfig(opts SetupOptions) {
 		}
 	}
 	var changes []string
-	_, result, err := config.Repair(func(cfg *config.Config) {
+	_, result, err := config.RepairWithBackupHook(func(cfg *config.Config) {
 		if opts.Source == SetupInstall {
 			if opts.Language != "" && cfg.Language != opts.Language {
 				cfg.Language = opts.Language
@@ -226,7 +223,7 @@ func (r *SetupResult) repairConfig(opts SetupOptions) {
 		if opts.AdjustConfig != nil {
 			opts.AdjustConfig(cfg)
 		}
-	})
+	}, opts.OnConfigBackup)
 	if err != nil {
 		r.fail(errors.New(config.Text("menu.config_repair_failed") + err.Error()))
 		return

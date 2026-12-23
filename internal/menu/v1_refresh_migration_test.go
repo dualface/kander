@@ -160,6 +160,89 @@ func TestVersionRefreshInterruptionResumesSameBackupAndSummary(t *testing.T) {
 	testassert.True(t, slices.Contains(resumedInput.PreSummary.RetiredKeys, "install_rules"))
 }
 
+func TestVersionRefreshInterruptionRightAfterConfigReplacePreservesOriginalBackup(t *testing.T) {
+	env := newRefreshEnv(t)
+	quietWizardLanguage(t)
+	stubServices(t, &fakeServices{})
+	flowSeams(t)
+
+	cfgPath, err := config.ConfigPath()
+	testassert.NoErr(t, err)
+	testkit.WriteFile(t, cfgPath, sampleV1Config)
+
+	type simulatedCrash struct{}
+	var crashedBackup string
+	config.SetRepairAfterReplaceHookForTest(t, func(backupPath string) {
+		crashedBackup = backupPath
+		panic(simulatedCrash{})
+	})
+
+	crashed := false
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				if _, ok := r.(simulatedCrash); ok {
+					crashed = true
+					return
+				}
+				panic(r)
+			}
+		}()
+		RefreshForVersion()
+	}()
+	testassert.True(t, crashed, "simulated crash must fire right after config.json replacement")
+	testassert.NotEq(t, crashedBackup, "", "backup must have been created before crash")
+
+	config.SetRepairAfterReplaceHookForTest(t, nil)
+
+	rewrittenData, err := os.ReadFile(cfgPath)
+	testassert.NoErr(t, err)
+	testassert.NotContains(t, string(rewrittenData), `"install_rules"`, "config.json must already be replaced before crash")
+
+	rec, err := remote.ReadHostRecord(env.client)
+	testassert.NoErr(t, err)
+	testassert.Eq(t, rec.Version, "", "crashed refresh must not have recorded version yet")
+	testassert.True(t, rec.V1MigrationPending, "v1_migration_pending must already be persisted before config replacement")
+	testassert.Eq(t, rec.V1MigrationBackupPath, crashedBackup, "original backup path must already be persisted before config replacement")
+
+	laterBackup := filepath.Join(filepath.Dir(cfgPath), "config.json.bak.later")
+	testkit.WriteFile(t, laterBackup, `{"language":"en","kanban_agents":{"routine":"codex"}}`)
+	installDoctor = func(_ doctorRun, show func(ReportLine)) doctorOutcome {
+		show(ReportLine{Level: LevelOK, Text: "installed"})
+		return doctorOutcome{
+			Healthy: true,
+			Steps: SetupResult{
+				ConfigRepaired:   true,
+				ConfigBackupPath: laterBackup,
+			},
+		}
+	}
+
+	oldGuide := PostV1InstallGuide
+	var gotInput PostV1GuideInput
+	PostV1InstallGuide = func(_ install.WizardUI, in PostV1GuideInput) PostV1GuideResult {
+		gotInput = in
+		return PostV1GuideResult{Ran: true, BoundCWD: false}
+	}
+	t.Cleanup(func() { PostV1InstallGuide = oldGuide })
+
+	check := CheckStartupInstall()
+	testassert.True(t, check.Enter)
+	testassert.True(t, check.V1MigrationPending)
+
+	code, outcome := runInstallFlowOutcome(newScriptUI(t, "", "local", "", ""), false)
+	testassert.Eq(t, code, 0)
+	testassert.True(t, outcome.V1Guided)
+	testassert.Eq(t, gotInput.BackupPath, crashedBackup, "bare kander must show original refresh backup, not later repair backup")
+	backupBytes, err := os.ReadFile(gotInput.BackupPath)
+	testassert.NoErr(t, err)
+	testassert.Eq(t, string(backupBytes), sampleV1Config)
+	testassert.NotNil(t, gotInput.PreSummary)
+	testassert.True(t, slices.Contains(gotInput.PreSummary.LegacyExecutionTiers, "kanban_agents.large"))
+	testassert.True(t, slices.Contains(gotInput.PreSummary.LegacyExecutionTiers, "kanban_agents.small"))
+	testassert.True(t, slices.Contains(gotInput.PreSummary.RetiredKeys, "install_rules"))
+}
+
 func TestVersionRefreshDoesNotRecordPendingForFreshOrGuidedHost(t *testing.T) {
 	t.Run("fresh machine without v1 traces", func(t *testing.T) {
 		env := newRefreshEnv(t)
