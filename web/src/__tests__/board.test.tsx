@@ -239,6 +239,27 @@ describe("board", () => {
     expect(within(chips).getByRole("button", { name: /To do/ })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByRole("region", { name: /^To do/ })).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: /^Working/ })).not.toBeInTheDocument();
+
+    const scrollSpy = vi.fn();
+    const origScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollSpy;
+    try {
+      scrollSpy.mockClear();
+      fireEvent.keyDown(window, { key: "ArrowRight" });
+      await waitFor(() => expect(within(chips).getByRole("button", { name: /Working/ })).toHaveAttribute("aria-pressed", "true"));
+      expect(scrollSpy).toHaveBeenCalledWith({ block: "nearest", inline: "nearest" });
+      const rightTarget = scrollSpy.mock.contexts.at(-1) as HTMLElement | undefined;
+      expect(rightTarget).toBe(within(chips).getByRole("button", { name: /Working/ }));
+
+      scrollSpy.mockClear();
+      fireEvent.keyDown(window, { key: "ArrowLeft" });
+      await waitFor(() => expect(within(chips).getByRole("button", { name: /To do/ })).toHaveAttribute("aria-pressed", "true"));
+      expect(scrollSpy).toHaveBeenCalledWith({ block: "nearest", inline: "nearest" });
+      const leftTarget = scrollSpy.mock.contexts.at(-1) as HTMLElement | undefined;
+      expect(leftTarget).toBe(within(chips).getByRole("button", { name: /To do/ }));
+    } finally {
+      Element.prototype.scrollIntoView = origScrollIntoView;
+    }
   });
 
   it("shows skeleton placeholder cards on initial load and preserves rendered board on refresh", async () => {

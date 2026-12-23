@@ -13,16 +13,16 @@
 }
 
 @media (hover: hover) and (pointer: fine) and (forced-colors: none) {
+  .board {
+    padding-right: var(--space-14);
+    margin-right: calc(var(--space-14) * -1);
+  }
+
+  .column-body {
+    margin-right: calc(var(--space-14) * -1);
+  }
+
   @supports selector(::-webkit-scrollbar) {
-    .board {
-      padding-right: var(--space-14);
-      margin-right: calc(var(--space-14) * -1);
-    }
-
-    .column-body {
-      margin-right: calc(var(--space-14) * -1);
-    }
-
     .shell-sidebar,
     .settings-nav-pane,
     .settings-content-pane,

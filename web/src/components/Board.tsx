@@ -179,6 +179,7 @@ export function Board({
 }: BoardProps) {
   const { t } = useI18n();
   const boardRef = useRef<HTMLDivElement>(null);
+  const chipsRef = useRef<HTMLDivElement>(null);
   const contextKey = `${data.project}\0${data.query ?? ""}`;
   const [windowState, setWindowState] = useState<{ key: string; byState: Record<string, ColumnWindow> }>({
     key: contextKey,
@@ -358,6 +359,14 @@ export function Board({
     }
   }, [activeId, selectedId, renderedColumns, renderedColumnsKey, contextKey, activeCardState, selectedCardState]);
 
+  useEffect(() => {
+    if (layoutTier !== "narrow") {
+      return;
+    }
+    const activeChip = chipsRef.current?.querySelector<HTMLElement>('[aria-pressed="true"]');
+    activeChip?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [layoutTier, narrowColumn, allColumns]);
+
   const handleShowEarlier = (state: string, nextStart: number) => {
     setWindowState((previous) => {
       const base = previous.key === contextKey ? previous.byState : {};
@@ -386,7 +395,7 @@ export function Board({
       />
 
       {layoutTier === "narrow" && (
-        <div className="board-chips" role="group" aria-label={t("web.board_columns_label")}>
+        <div ref={chipsRef} className="board-chips" role="group" aria-label={t("web.board_columns_label")}>
           {allColumns.map((state) => (
             <FilterChip
               key={state}

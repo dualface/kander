@@ -311,20 +311,31 @@ describe("style rules", () => {
     const scrollbarCss = styles["scrollbar.css"] ?? "";
     expect(scrollbarCss).toMatch(/@property\s+--scrollbar-thumb\s*\{[^}]*syntax:\s*"<color>"[^}]*inherits:\s*true[^}]*initial-value:\s*transparent/s);
 
-    const overflowSelectors = new Set<string>();
-    const overflowDeclRe = /\boverflow(?:-[xy])?\s*:\s*[^;}\n]*\b(?:auto|scroll)\b/;
-    for (const [file, css] of Object.entries(styles)) {
-      if (file === "scrollbar.css") {
-        continue;
-      }
+    const overflowDeclRe = /\boverflow(?:-[xy])?\s*:\s*[^;}]*\b(?:auto|scroll)\b/;
+    const collectOverflowSelectors = (css: string): string[] => {
+      const found: string[] = [];
       for (const rule of parseStyleRules(css)) {
         if (overflowDeclRe.test(rule.declarations)) {
           for (const sel of rule.selectors) {
             if (sel !== ".board-chips") {
-              overflowSelectors.add(sel);
+              found.push(sel);
             }
           }
         }
+      }
+      return found;
+    };
+
+    expect(collectOverflowSelectors(".board-note {\n  overflow: hidden\n    auto;\n}")).toEqual([".board-note"]);
+    expect(collectOverflowSelectors(".board-note {\n  overflow: hidden;\n  width: auto;\n}")).toEqual([]);
+
+    const overflowSelectors = new Set<string>();
+    for (const [file, css] of Object.entries(styles)) {
+      if (file === "scrollbar.css") {
+        continue;
+      }
+      for (const sel of collectOverflowSelectors(css)) {
+        overflowSelectors.add(sel);
       }
     }
     overflowSelectors.add("textarea");
@@ -334,6 +345,24 @@ describe("style rules", () => {
     const SUPPORTS_NOT_WEBKIT = "@supports not selector(::-webkit-scrollbar)";
 
     const scrollbarRules = parseStyleRules(scrollbarCss);
+    const fineOnlyRules = scrollbarRules.filter(
+      (r) => r.atRules.length === 1 && r.atRules[0] === FINE_POINTER_MEDIA,
+    );
+    expect(
+      fineOnlyRules.some(
+        (r) =>
+          r.selectors.includes(".board") &&
+          /padding-right\s*:\s*var\(--space-14\)/.test(r.declarations) &&
+          /margin-right\s*:\s*calc\(var\(--space-14\)\s*\*\s*-1\)/.test(r.declarations),
+      ),
+    ).toBe(true);
+    expect(
+      fineOnlyRules.some(
+        (r) =>
+          r.selectors.includes(".column-body") &&
+          /margin-right\s*:\s*calc\(var\(--space-14\)\s*\*\s*-1\)/.test(r.declarations),
+      ),
+    ).toBe(true);
     const webkitBase = new Set<string>();
     const webkitVisible = new Set<string>();
     const webkitBar = new Set<string>();
