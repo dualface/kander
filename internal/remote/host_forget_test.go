@@ -252,6 +252,7 @@ func TestHostForgetAllowNonKander(t *testing.T) {
 			{"404 html", http.StatusNotFound, `<html><body>Not Found</body></html>`},
 			{"200 empty json", http.StatusOK, `{}`},
 			{"200 html", http.StatusOK, `<html><body>hello</body></html>`},
+			{"201 version-shaped json", http.StatusCreated, `{"protocol":19,"min_protocol":19,"server_version":"test"}`},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				home := forgetSetup(t)
@@ -293,6 +294,7 @@ func TestHostForgetAllowNonKander(t *testing.T) {
 			body   string
 		}{
 			{"200 valid VersionInfo", http.StatusOK, `{"protocol":19,"min_protocol":19,"server_version":"2.0.0-beta.32"}`},
+			{"200 structured Kander error", http.StatusOK, `{"code":"forbidden","message":"denied"}`},
 			{"403 structured Kander error", http.StatusForbidden, `{"code":"forbidden","message":"denied"}`},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -376,15 +378,30 @@ func TestHostForgetAllowNonKander(t *testing.T) {
 		})
 	})
 
-	t.Run("interactive second probe switching from non_kander to reachable or refused aborts without deleting", func(t *testing.T) {
-		for _, secondResult := range []string{"reachable", "refused", "cancel"} {
+	t.Run("interactive second probe switching from non_kander to reachable, truncated body, or refused aborts without deleting", func(t *testing.T) {
+		for _, secondResult := range []string{"reachable", "truncated", "refused", "cancel"} {
 			t.Run(secondResult, func(t *testing.T) {
 				home := forgetSetup(t)
-				var isKander atomic.Bool
+				var mode atomic.Int32
 				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					if isKander.Load() {
+					switch mode.Load() {
+					case 1:
 						w.Header().Set("Content-Type", "application/json")
 						_, _ = io.WriteString(w, `{"protocol":19,"min_protocol":19,"server_version":"2.0.0-beta.32"}`)
+						return
+					case 2:
+						hijacker, ok := w.(http.Hijacker)
+						if !ok {
+							t.Error("hijack unsupported")
+							return
+						}
+						conn, rw, err := hijacker.Hijack()
+						if err != nil {
+							return
+						}
+						_, _ = rw.WriteString("HTTP/1.1 200 OK\r\nContent-Length: 40\r\nConnection: close\r\n\r\n{\"proto")
+						_ = rw.Flush()
+						_ = conn.Close()
 						return
 					}
 					w.WriteHeader(http.StatusUnauthorized)
@@ -399,20 +416,30 @@ func TestHostForgetAllowNonKander(t *testing.T) {
 				o := forgetOpts()
 				o.terminal = func() bool { return true }
 				var probes atomic.Int32
+				var secondProbe ForgetProbe
 				o.probe = func(pctx context.Context, target string, d time.Duration) ForgetProbe {
 					n := probes.Add(1)
 					if n == 2 && secondResult == "refused" {
-						return ForgetProbe{Result: "refused", Error: "temporary dns error"}
+						secondProbe = ForgetProbe{Result: "refused", Error: "temporary dns error"}
+						return secondProbe
 					}
 					if n == 2 && secondResult == "cancel" {
 						cancel()
-						return ForgetProbe{Result: "non_kander"}
+						secondProbe = ForgetProbe{Result: "non_kander"}
+						return secondProbe
 					}
-					return probeForgetServer(pctx, target, d)
+					res := probeForgetServer(pctx, target, d)
+					if n == 2 {
+						secondProbe = res
+					}
+					return res
 				}
 				o.confirm = func(context.Context) (bool, error) {
-					if secondResult == "reachable" {
-						isKander.Store(true)
+					switch secondResult {
+					case "reachable":
+						mode.Store(1)
+					case "truncated":
+						mode.Store(2)
 					}
 					return true, nil
 				}
@@ -420,6 +447,9 @@ func TestHostForgetAllowNonKander(t *testing.T) {
 				code, _, _ := runForgetContext(t, ctx, o, "forget", srv.URL, "--allow-non-kander")
 				testassert.Eq(t, code, 1)
 				testassert.Eq(t, probes.Load(), int32(2))
+				if secondResult == "truncated" {
+					testassert.Eq(t, secondProbe.Result, "refused")
+				}
 				testassert.DeepEq(t, before, forgetSnapshot(t, home), "aborted second probe changed records")
 			})
 		}

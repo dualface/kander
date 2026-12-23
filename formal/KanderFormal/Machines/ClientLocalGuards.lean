@@ -191,8 +191,8 @@ def forgetDialFailureCheckEvent : EventDecl where
 
 def forgetProbeClassifyEvent : EventDecl where
   name := "forgetProbeClassify"
-  args := [boolArg "proxyConfigured", boolArg "answered", boolArg "kanderAnswer", boolArg "connected",
-    boolArg "errNil", enumArg "dnsState" "probeDnsState",
+  args := [boolArg "proxyConfigured", boolArg "answered", boolArg "incompleteAnswer", boolArg "kanderAnswer",
+    boolArg "connected", boolArg "errNil", enumArg "dnsState" "probeDnsState",
     boolArg "dialStarted", boolArg "allDialConfirmed"]
   guard := tt
   assigns := [(
@@ -200,7 +200,9 @@ def forgetProbeClassifyEvent : EventDecl where
     .ite (a "proxyConfigured")
       (fpvLit "refused")
       (.ite (a "answered")
-        (.ite (a "kanderAnswer") (fpvLit "reachable") (fpvLit "nonKander"))
+        (.ite (a "incompleteAnswer")
+          (fpvLit "refused")
+          (.ite (a "kanderAnswer") (fpvLit "reachable") (fpvLit "nonKander")))
         (.ite (a "connected")
           (fpvLit "connected")
           (.ite (a "errNil")

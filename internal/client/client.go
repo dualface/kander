@@ -320,6 +320,36 @@ func IsValidVersionInfo(v api.VersionInfo) bool {
 	return v.Protocol > 0 && v.MinProtocol > 0 && strings.TrimSpace(v.ServerVersion) != ""
 }
 
+type VersionProbeResult struct {
+	Status int
+	Body   []byte
+}
+
+func (c *Client) ProbeVersion(ctx context.Context) (VersionProbeResult, error) {
+	u := *c.base
+	u.RawPath = c.base.EscapedPath() + "/api/v1/version"
+	var err error
+	if u.Path, err = url.PathUnescape(u.RawPath); err != nil {
+		return VersionProbeResult{}, fmt.Errorf("request path %q: %w", "/api/v1/version", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return VersionProbeResult{}, err
+	}
+	c.setBaseHeaders(req)
+	req.Header.Set(api.HeaderOperationID, operationID(""))
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return VersionProbeResult{}, &TransportError{Err: err}
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return VersionProbeResult{Status: resp.StatusCode}, &TransportError{Err: err}
+	}
+	return VersionProbeResult{Status: resp.StatusCode, Body: data}, nil
+}
+
 func (c *Client) Version(ctx context.Context) (api.VersionInfo, error) {
 	return doJSON[api.VersionInfo](ctx, c, call{method: http.MethodGet, path: "/api/v1/version"})
 }

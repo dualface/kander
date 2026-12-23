@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -482,7 +483,7 @@ func TestClientLocalGuardsHostForgetFailClosedAndTOCTOU(t *testing.T) {
 		t.Fatalf("interactive non-empty plan got=%v want ProbeConfirmProbeExecute", got)
 	}
 
-	if got := evalForgetProbeClassify(true, false, false, false, false, clientlocalguards.ProbeDnsStateNotFound, true, true); got != clientlocalguards.ForgetProbeVerdictRefused {
+	if got := evalForgetProbeClassify(true, false, false, false, false, false, clientlocalguards.ProbeDnsStateNotFound, true, true); got != clientlocalguards.ForgetProbeVerdictRefused {
 		t.Fatalf("proxy configured must always refuse, got=%v", got)
 	}
 	if got := classifyForgetProbe(forgetTrace{answered: true, kanderAnswer: true}, nil); got != "reachable" {
@@ -490,6 +491,9 @@ func TestClientLocalGuardsHostForgetFailClosedAndTOCTOU(t *testing.T) {
 	}
 	if got := classifyForgetProbe(forgetTrace{answered: true, kanderAnswer: false}, nil); got != "non_kander" {
 		t.Fatalf("non-kander answered probe got=%q want non_kander", got)
+	}
+	if got := classifyForgetProbe(forgetTrace{answered: true, incompleteAnswer: true}, io.ErrUnexpectedEOF); got != "refused" {
+		t.Fatalf("incomplete HTTP answer must fail closed (refused), got=%q", got)
 	}
 	if !evalForgetProbeAllow(clientlocalguards.ForgetProbeVerdictNotConnected, false) {
 		t.Fatal("not_connected must be allowed without --allow-non-kander")

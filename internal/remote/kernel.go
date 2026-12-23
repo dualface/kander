@@ -304,10 +304,11 @@ func evalForgetDialFailure(isDialRefusal, resolved, isTimeout bool) bool {
 	return ok
 }
 
-func evalForgetProbeClassify(proxyConfigured, answered, kanderAnswer, connected, errNil bool, dnsState clientlocalguards.ProbeDnsState, dialStarted, allDialConfirmed bool) clientlocalguards.ForgetProbeVerdict {
+func evalForgetProbeClassify(proxyConfigured, answered, incompleteAnswer, kanderAnswer, connected, errNil bool, dnsState clientlocalguards.ProbeDnsState, dialStarted, allDialConfirmed bool) clientlocalguards.ForgetProbeVerdict {
 	st, _ := stepClientLocalGuards(clientlocalguards.ForgetProbeClassify{
 		ProxyConfigured:  proxyConfigured,
 		Answered:         answered,
+		IncompleteAnswer: incompleteAnswer,
 		KanderAnswer:     kanderAnswer,
 		Connected:        connected,
 		ErrNil:           errNil,

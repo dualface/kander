@@ -142,12 +142,12 @@ theorem forgetDialFailureCheck_iff (pm : Params) (x : Clg) (dr res to : Bool) :
       (dr = true ∨ (res = true ∧ to = true)) := by
   kander_step_simp [enc]
 
-theorem forgetProbeClassify_spec (pm : Params) (x : Clg) (px an ka co en : Bool) (ds : Nat) (hds : ds < 3)
+theorem forgetProbeClassify_spec (pm : Params) (x : Clg) (px an ia ka co en : Bool) (ds : Nat) (hds : ds < 3)
     (st dc : Bool) :
-    step M pm (enc x) ⟨"forgetProbeClassify", [boolV px, boolV an, boolV ka, boolV co, boolV en, enumV ds, boolV st, boolV dc]⟩ =
+    step M pm (enc x) ⟨"forgetProbeClassify", [boolV px, boolV an, boolV ia, boolV ka, boolV co, boolV en, enumV ds, boolV st, boolV dc]⟩ =
       some (enc { x with forgetProbe :=
         if px then 3
-        else if an then (if ka then 0 else 4)
+        else if an then (if ia then 3 else if ka then 0 else 4)
         else if co then 1
         else if en then 3
         else if ds = 1 then 2
@@ -155,26 +155,26 @@ theorem forgetProbeClassify_spec (pm : Params) (x : Clg) (px an ka co en : Bool)
         else if st && dc then 2
         else 3 }) := by
   kander_step_simp [enc, hds]
-  cases px <;> cases an <;> cases ka <;> cases co <;> cases en <;> split_fin hds <;> cases st <;> cases dc <;> simp
+  cases px <;> cases an <;> cases ia <;> cases ka <;> cases co <;> cases en <;> split_fin hds <;> cases st <;> cases dc <;> simp
 
-theorem forgetProbeClassify_not_connected_iff (pm : Params) (x : Clg) (px an ka co en : Bool)
+theorem forgetProbeClassify_not_connected_iff (pm : Params) (x : Clg) (px an ia ka co en : Bool)
     (ds : Nat) (hds : ds < 3) (st dc : Bool) :
-    step M pm (enc x) ⟨"forgetProbeClassify", [boolV px, boolV an, boolV ka, boolV co, boolV en, enumV ds, boolV st, boolV dc]⟩ =
+    step M pm (enc x) ⟨"forgetProbeClassify", [boolV px, boolV an, boolV ia, boolV ka, boolV co, boolV en, enumV ds, boolV st, boolV dc]⟩ =
       some (enc { x with forgetProbe := 2 }) ↔
       (px = false ∧ an = false ∧ co = false ∧ en = false ∧
         (ds = 1 ∨ (ds = 0 ∧ st = true ∧ dc = true))) := by
-  rw [forgetProbeClassify_spec pm x px an ka co en ds hds st dc]
-  cases px <;> cases an <;> cases ka <;> cases co <;> cases en
+  rw [forgetProbeClassify_spec pm x px an ia ka co en ds hds st dc]
+  cases px <;> cases an <;> cases ia <;> cases ka <;> cases co <;> cases en
   all_goals try (simp [enc, enumV]; done)
   all_goals (split_fin hds <;> (try (cases st <;> cases dc)) <;> simp [enc, enumV])
 
-theorem forgetProbeClassify_non_kander_iff (pm : Params) (x : Clg) (px an ka co en : Bool)
+theorem forgetProbeClassify_non_kander_iff (pm : Params) (x : Clg) (px an ia ka co en : Bool)
     (ds : Nat) (hds : ds < 3) (st dc : Bool) :
-    step M pm (enc x) ⟨"forgetProbeClassify", [boolV px, boolV an, boolV ka, boolV co, boolV en, enumV ds, boolV st, boolV dc]⟩ =
+    step M pm (enc x) ⟨"forgetProbeClassify", [boolV px, boolV an, boolV ia, boolV ka, boolV co, boolV en, enumV ds, boolV st, boolV dc]⟩ =
       some (enc { x with forgetProbe := 4 }) ↔
-      (px = false ∧ an = true ∧ ka = false) := by
-  rw [forgetProbeClassify_spec pm x px an ka co en ds hds st dc]
-  cases px <;> cases an <;> cases ka <;> cases co <;> cases en
+      (px = false ∧ an = true ∧ ia = false ∧ ka = false) := by
+  rw [forgetProbeClassify_spec pm x px an ia ka co en ds hds st dc]
+  cases px <;> cases an <;> cases ia <;> cases ka <;> cases co <;> cases en
   all_goals try (simp [enc, enumV]; done)
   all_goals (split_fin hds <;> (try (cases st <;> cases dc)) <;> simp [enc, enumV])
 
