@@ -454,6 +454,57 @@ func TestHostForgetAllowNonKander(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("probe clears URL query parameters and refuses oversized error bodies", func(t *testing.T) {
+		t.Run("strips URL query before probing version", func(t *testing.T) {
+			home := forgetSetup(t)
+			var seenQuery string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				seenQuery = r.URL.RawQuery
+				if r.URL.RawQuery != "" {
+					w.WriteHeader(http.StatusUnauthorized)
+					_, _ = io.WriteString(w, `{"error":"unauthorized"}`)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"protocol":19,"min_protocol":19,"server_version":"2.0.0-beta.32"}`)
+			}))
+			defer srv.Close()
+			target := srv.URL + "?view=summary"
+			p := probeForgetServer(t.Context(), target, time.Second)
+			testassert.Eq(t, seenQuery, "")
+			testassert.Eq(t, p.Result, "reachable")
+
+			forgetCredential(t, home, target, "query", nil)
+			before := forgetSnapshot(t, home)
+			code, out, errOut := runForget(t, forgetOpts(), "forget", target, "--allow-non-kander", "--yes", "--json")
+			testassert.Eq(t, code, 1, "out=%s err=%s", out, errOut)
+			testassert.Eq(t, out, "")
+			testassert.Contains(t, errOut, "server_reachable")
+			testassert.DeepEq(t, before, forgetSnapshot(t, home), "refusal changed records")
+		})
+
+		t.Run("refuses oversized probe response body", func(t *testing.T) {
+			home := forgetSetup(t)
+			oversized := `{"code":"forbidden","message":"` + strings.Repeat("a", 1<<20) + `"}`
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, oversized)
+			}))
+			defer srv.Close()
+			p := probeForgetServer(t.Context(), srv.URL, time.Second)
+			testassert.Eq(t, p.Result, "refused")
+
+			forgetCredential(t, home, srv.URL, "huge", nil)
+			before := forgetSnapshot(t, home)
+			code, out, errOut := runForget(t, forgetOpts(), "forget", srv.URL, "--allow-non-kander", "--yes", "--json")
+			testassert.Eq(t, code, 1, "out=%s err=%s", out, errOut)
+			testassert.Eq(t, out, "")
+			testassert.Contains(t, errOut, "server_reachable")
+			testassert.DeepEq(t, before, forgetSnapshot(t, home), "refusal changed records")
+		})
+	})
 }
 func TestHostForgetProbeClassification(t *testing.T) {
 	for _, tc := range []struct {

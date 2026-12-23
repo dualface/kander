@@ -332,6 +332,7 @@ func (c *Client) ProbeVersion(ctx context.Context) (VersionProbeResult, error) {
 	if u.Path, err = url.PathUnescape(u.RawPath); err != nil {
 		return VersionProbeResult{}, fmt.Errorf("request path %q: %w", "/api/v1/version", err)
 	}
+	u.RawQuery = ""
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		return VersionProbeResult{}, err
@@ -343,9 +344,13 @@ func (c *Client) ProbeVersion(ctx context.Context) (VersionProbeResult, error) {
 		return VersionProbeResult{}, &TransportError{Err: err}
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	const probeBodyLimit = 1 << 20
+	data, err := io.ReadAll(io.LimitReader(resp.Body, probeBodyLimit+1))
 	if err != nil {
 		return VersionProbeResult{Status: resp.StatusCode}, &TransportError{Err: err}
+	}
+	if len(data) > probeBodyLimit {
+		return VersionProbeResult{Status: resp.StatusCode}, &TransportError{Err: errors.New("probe response exceeds size limit")}
 	}
 	return VersionProbeResult{Status: resp.StatusCode, Body: data}, nil
 }
