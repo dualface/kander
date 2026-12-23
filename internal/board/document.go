@@ -96,10 +96,14 @@ func PrerequisiteIDsFrom(text, taskID string) ([]string, error) {
 }
 
 func TaskSatisfiesPrerequisite(state, text string) bool {
+	return TaskSummarySatisfiesPrerequisite(state, MetadataFrom(text, FieldResult))
+}
+
+func TaskSummarySatisfiesPrerequisite(state, result string) bool {
 	if state == "done" {
 		return true
 	}
-	return state == "archived" && strings.TrimSpace(MetadataFrom(text, FieldResult)) == "completed"
+	return state == "archived" && strings.TrimSpace(result) == "completed"
 }
 
 func prerequisiteIDsFrom(text, taskID string) ([]string, error) {

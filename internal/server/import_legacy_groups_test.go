@@ -431,6 +431,7 @@ func TestLegacyGroupImportInvalidStateWarnings(t *testing.T) {
 	writeImportFixture(t, source, "review/"+brokenEvCard+"/spec.md", brokenSpec)
 	writeImportFixture(t, source, "review/"+brokenEvCard+"/dispatches/d-broken-1/state.json", "{not-json")
 	writeImportFixture(t, source, ".kander/groups/00000000-dispatch-group/d-broken-1.json", "{not-json")
+	writeImportFixture(t, source, ".kander/groups/00000000-review-archive-group/runs/run-broken-1/sidecar.json", `{"schema":1,"run_id":"run-broken-1","batch_id":"batch-broken-1","role":"PMQA","task_group":"`+evGroup+`","task_ids":["`+brokenEvCard+`"]}`)
 
 	writeImportFixture(t, source, ".kander/groups/"+badCPGroup+"/checkpoint.json", "{unparseable")
 	mismatchCP := legacyCheckpointJSON(t, mismatchGroup, map[string]board.CoordinatorMember{
@@ -439,30 +440,40 @@ func TestLegacyGroupImportInvalidStateWarnings(t *testing.T) {
 	writeImportFixture(t, source, ".kander/groups/"+mismatchGroup+"/checkpoint.json", mismatchCP)
 	writeImportFixture(t, source, ".kander/groups/"+mismatchGroup+"/checkpoints/1.json", mismatchCP)
 
-	dir := FastTempDir(t)
-	s, h := openTest(t, dir, nil)
-	defer func() { h.Close(); testassert.NoErr(t, s.Close()) }()
+	for _, method := range []string{"local", "upload"} {
+		t.Run(method, func(t *testing.T) {
+			dir := FastTempDir(t)
+			s, h := openTest(t, dir, nil)
+			defer func() { h.Close(); testassert.NoErr(t, s.Close()) }()
 
-	res, err := s.Import("demo", "", source)
-	testassert.NoErr(t, err)
-	testassert.Eq(t, res.Tasks, 5)
+			var res api.ImportResult
+			var err error
+			if method == "local" {
+				res, err = s.Import("demo", "", source)
+			} else {
+				res, err = uploadTestBoard(t, h.URL, api.ImportRequest{Project: "demo", From: source})
+			}
+			testassert.NoErr(t, err)
+			testassert.Eq(t, res.Tasks, 5)
 
-	var msgs []string
-	for _, w := range res.Warnings {
-		msgs = append(msgs, w.Message)
-	}
-	joined := strings.Join(msgs, "\n")
-	for _, want := range []string{
-		badCPGroup,
-		"20261219-ghost-member-task",
-		mismatchCard,
-		"duplicate TASK_GROUP",
-		"invalid TASK_GROUP",
-		emptyGroup,
-		"run-broken-1",
-		brokenEvCard,
-	} {
-		testassert.Contains(t, joined, want, "warnings missing %q:\n%s", want, joined)
+			var msgs []string
+			for _, w := range res.Warnings {
+				msgs = append(msgs, w.Message)
+			}
+			joined := strings.Join(msgs, "\n")
+			for _, want := range []string{
+				badCPGroup,
+				"20261219-ghost-member-task",
+				mismatchCard,
+				"duplicate TASK_GROUP",
+				"invalid TASK_GROUP",
+				emptyGroup,
+				"run-broken-1",
+				brokenEvCard,
+			} {
+				testassert.Contains(t, joined, want, "warnings missing %q:\n%s", want, joined)
+			}
+		})
 	}
 }
 
@@ -480,6 +491,52 @@ func TestLegacyGroupImportOrdinaryCardProblemStillBlocks(t *testing.T) {
 	_, err := s.Import("demo", "", source)
 	testassert.Err(t, err)
 	testassert.True(t, api.IsCode(err, api.CodeBoardRejected), "want board_rejected, got %v", err)
+
+	ordSidecarSource := filepath.Join(FastTempDir(t), "kanban-ord-sidecar")
+	v1InitDir(t, ordSidecarSource)
+	ordRevIndex := `{"run_id":"run-ord-broken-1","batch_id":"batch-ord-broken-1","role":"PMQA","execution_status":"ok","base":"` + strings.Repeat("a", 40) + `","commit":"` + strings.Repeat("b", 40) + `","report":"reviews/run-ord-broken-1/report.md"}`
+	writeImportFixture(t, ordSidecarSource, "review/20261219-ord-broken-rev-task/spec.md", legacyGroupSpec("Ord broken rev", "small", "", "review", "", "")+"\n## REVIEWS\n\n- "+ordRevIndex+"\n")
+	writeImportFixture(t, ordSidecarSource, ".kander/groups/00000000-review-archive-group/runs/run-ord-broken-1/sidecar.json", `{"schema":1,"run_id":"run-ord-broken-1","batch_id":"batch-ord-broken-1","role":"PMQA","task_ids":["20261219-ord-broken-rev-task"]}`)
+	_, err = s.Import("demo-ord-sidecar", "", ordSidecarSource)
+	testassert.Err(t, err)
+	testassert.True(t, api.IsCode(err, api.CodeBoardRejected), "ordinary card missing run.json should still reject, got %v", err)
+}
+
+func TestLegacyGroupImportSkipConflictsRetainsSourceUnfinishedGroup(t *testing.T) {
+	dir := FastTempDir(t)
+	s, h := openTest(t, dir, nil)
+	defer func() { h.Close(); testassert.NoErr(t, s.Close()) }()
+
+	destSrc := filepath.Join(FastTempDir(t), "dest-kanban")
+	v1InitDir(t, destSrc)
+	memberID := "20261219-merge-member-task"
+	extraID := "20261219-merge-extra-task"
+	groupID := "20261219-merge-group"
+	writeImportFixture(t, destSrc, "todo/"+memberID+"/spec.md", legacyGroupSpec("Destination ordinary", "small", "", "todo", "", ""))
+	_, err := s.Import("demo", "", destSrc)
+	testassert.NoErr(t, err)
+
+	mergeSrc := filepath.Join(FastTempDir(t), "merge-kanban")
+	v1InitDir(t, mergeSrc)
+	writeImportFixture(t, mergeSrc, "todo/"+memberID+"/spec.md", legacyGroupSpec("Source legacy member", "small", groupID, "todo", "", ""))
+	writeImportFixture(t, mergeSrc, "todo/"+extraID+"/spec.md", legacyGroupSpec("Source new ordinary", "small", "", "todo", "", ""))
+
+	req := api.ImportRequest{Project: "demo", From: mergeSrc, SkipConflicts: true}
+	first, err := s.importV1Board(t.Context(), req, nil)
+	testassert.NoErr(t, err)
+	testassert.False(t, first.Existing)
+	testassert.Eq(t, first.AddedTasks, 1)
+	testassert.DeepEq(t, first.SkippedConflicts, []api.ImportConflict{{Kind: "task", ID: memberID}})
+	testassert.Eq(t, len(first.UnfinishedTaskGroups), 1)
+	testassert.Eq(t, first.UnfinishedTaskGroups[0].GroupID, groupID)
+	testassert.DeepEq(t, first.UnfinishedTaskGroups[0].UnfinishedMembers, []string{memberID})
+	testassert.Eq(t, len(first.UnfinishedTaskGroups[0].ReferencingTasks), 0)
+
+	replay, err := s.importV1Board(t.Context(), req, nil)
+	testassert.NoErr(t, err)
+	testassert.True(t, replay.Existing)
+	testassert.DeepEq(t, replay.SkippedConflicts, []api.ImportConflict{{Kind: "task", ID: memberID}})
+	testassert.DeepEq(t, replay.UnfinishedTaskGroups, first.UnfinishedTaskGroups)
 }
 
 func TestLegacyGroupImportUnfinishedJSONAndStderrAllLocales(t *testing.T) {

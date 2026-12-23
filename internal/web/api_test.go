@@ -286,6 +286,8 @@ func TestTaskDetailLegacyGroupTalkPromptAndGroupPrerequisite(t *testing.T) {
 	h := newHarness(t)
 	h.login()
 	group := "20261219-web-legacy-group"
+	doneMember := "20261219-web-done-member-task"
+	todoMember := "20261219-web-todo-member-task"
 	seedTask(h, "20261219-web-lg-task", "backlog", "- TASK_GROUP: "+group+"\n")
 	for _, lang := range []string{"en", "cn", "ja"} {
 		var detail TaskDetail
@@ -299,17 +301,48 @@ func TestTaskDetailLegacyGroupTalkPromptAndGroupPrerequisite(t *testing.T) {
 		}
 	}
 
+	seedTask(h, doneMember, "done", "- TASK_GROUP: "+group+"\n- RESULT: completed\n")
+	seedTask(h, todoMember, "todo", "- TASK_GROUP: "+group+"\n")
 	seedTask(h, "20261219-web-ord-task", "backlog", "")
 	ord := h.backend.tasks["20261219-web-ord-task"]
 	ord.Text += "\n## DISCUSSION\n\n```text\nPREREQUISITES: " + group + "\n```\n"
 	h.backend.tasks["20261219-web-ord-task"] = ord
-	var ordDetail TaskDetail
-	getJSON(t, h, "/api/projects/demo/tasks/20261219-web-ord-task?lang=en", &ordDetail)
-	if len(ordDetail.Warnings) != 0 {
-		t.Fatalf("unexpected warnings for group prerequisite: %v", ordDetail.Warnings)
+
+	h.backend.list = api.TaskList{
+		ObservedAt: time.Now(),
+		Tasks: []api.TaskSummary{
+			{TaskID: doneMember, Title: "Done member", State: "done", TaskGroup: group, Result: "completed"},
+			{TaskID: "20261219-web-ord-task", Title: "Ordinary", State: "backlog"},
+		},
 	}
-	if len(ordDetail.Prerequisites) != 1 || ordDetail.Prerequisites[0].TaskID != group || ordDetail.Prerequisites[0].State != "group" {
-		t.Fatalf("prerequisites = %+v", ordDetail.Prerequisites)
+	var doneDetail TaskDetail
+	getJSON(t, h, "/api/projects/demo/tasks/20261219-web-ord-task?lang=en", &doneDetail)
+	if len(doneDetail.Warnings) != 0 {
+		t.Fatalf("unexpected warnings for completed group prerequisite: %v", doneDetail.Warnings)
+	}
+	if len(doneDetail.Prerequisites) != 1 || doneDetail.Prerequisites[0].TaskID != doneMember || doneDetail.Prerequisites[0].State != "done" || !doneDetail.Prerequisites[0].Satisfied {
+		t.Fatalf("completed group prerequisites = %+v", doneDetail.Prerequisites)
+	}
+
+	h.backend.list = api.TaskList{
+		ObservedAt: time.Now(),
+		Tasks: []api.TaskSummary{
+			{TaskID: todoMember, Title: "Todo member", State: "todo", TaskGroup: group},
+			{TaskID: "20261219-web-ord-task", Title: "Ordinary", State: "backlog"},
+		},
+	}
+	var todoDetail TaskDetail
+	getJSON(t, h, "/api/projects/demo/tasks/20261219-web-ord-task?lang=en", &todoDetail)
+	if len(todoDetail.Warnings) != 0 {
+		t.Fatalf("unexpected warnings for unfinished group prerequisite: %v", todoDetail.Warnings)
+	}
+	if len(todoDetail.Prerequisites) != 1 || todoDetail.Prerequisites[0].TaskID != todoMember || todoDetail.Prerequisites[0].State != "todo" || todoDetail.Prerequisites[0].Satisfied {
+		t.Fatalf("unfinished group prerequisites = %+v", todoDetail.Prerequisites)
+	}
+	var memberDetail TaskDetail
+	resp := getJSON(t, h, "/api/projects/demo/tasks/"+todoDetail.Prerequisites[0].TaskID+"?lang=en", &memberDetail)
+	if resp.StatusCode != http.StatusOK || memberDetail.TaskID != todoMember {
+		t.Fatalf("opening member card failed: status=%d task=%q", resp.StatusCode, memberDetail.TaskID)
 	}
 }
 

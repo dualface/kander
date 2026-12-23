@@ -356,36 +356,37 @@ func CheckRetiredSpec(id, text string) error {
 	return CheckLegacyGroupCard(id, text)
 }
 
-func (b Board) UnfinishedLegacyTaskGroups() []LegacyGroupSummary {
+type legacyGroupCardItem struct {
+	id    string
+	state string
+	text  string
+}
+
+func summarizeUnfinishedLegacyTaskGroups(items []legacyGroupCardItem) []LegacyGroupSummary {
 	unfinished := map[string][]string{}
 	referencing := map[string][]string{}
-	for _, id := range slices.Sorted(maps.Keys(b.Entries)) {
-		entry := b.Entries[id]
-		if _, closed := closedImportStates[entry.State]; closed {
+	for _, item := range items {
+		if _, closed := closedImportStates[item.state]; closed {
 			continue
 		}
-		text, err := b.Document(id)
-		if err != nil {
-			continue
-		}
-		if IsLegacyGroupCard(text) {
-			groups := LegacyGroupIDsOf(text)
+		if IsLegacyGroupCard(item.text) {
+			groups := LegacyGroupIDsOf(item.text)
 			if len(groups) == 0 {
-				unfinished[""] = append(unfinished[""], id)
+				unfinished[""] = append(unfinished[""], item.id)
 			} else {
 				for _, g := range groups {
-					unfinished[g] = append(unfinished[g], id)
+					unfinished[g] = append(unfinished[g], item.id)
 				}
 			}
 			continue
 		}
-		refs, err := PrerequisiteIDsFrom(text, id)
+		refs, err := PrerequisiteIDsFrom(item.text, item.id)
 		if err != nil {
 			continue
 		}
 		for _, ref := range refs {
 			if ValidTaskGroup(ref) {
-				referencing[ref] = append(referencing[ref], id)
+				referencing[ref] = append(referencing[ref], item.id)
 			}
 		}
 	}
@@ -408,6 +409,27 @@ func (b Board) UnfinishedLegacyTaskGroups() []LegacyGroupSummary {
 		})
 	}
 	return out
+}
+
+func (b Board) UnfinishedLegacyTaskGroups() []LegacyGroupSummary {
+	items := make([]legacyGroupCardItem, 0, len(b.Entries))
+	for _, id := range slices.Sorted(maps.Keys(b.Entries)) {
+		text, err := b.Document(id)
+		if err != nil {
+			continue
+		}
+		items = append(items, legacyGroupCardItem{id: id, state: b.Entries[id].State, text: text})
+	}
+	return summarizeUnfinishedLegacyTaskGroups(items)
+}
+
+func UnfinishedLegacyTaskGroupsFromSnapshot(snap V1DirectorySnapshot) []LegacyGroupSummary {
+	items := make([]legacyGroupCardItem, 0, len(snap.Cards))
+	for _, id := range slices.Sorted(maps.Keys(snap.Cards)) {
+		card := snap.Cards[id]
+		items = append(items, legacyGroupCardItem{id: id, state: card.State, text: card.Spec})
+	}
+	return summarizeUnfinishedLegacyTaskGroups(items)
 }
 
 func (v *RetirementView) checkRuns(tx *Transaction, cutover bool) error {

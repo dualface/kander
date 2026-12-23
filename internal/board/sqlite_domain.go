@@ -373,6 +373,43 @@ func (tx *Transaction) checkReviewEvidenceSQLite(ids []string) (problems []Probl
 	receiverRuns := map[string]ReviewRun{}
 	runs := map[string]ReviewRun{}
 	byTask := map[string][]string{}
+	legacyRunOwners := map[string][]string{}
+	for _, id := range ids {
+		s, e := tx.Snapshot(id)
+		if e != nil || !IsLegacyGroupCard(s.Text) {
+			continue
+		}
+		runIDs, _ := legacyReviewRefsFromSpec(s.Text)
+		for _, runID := range runIDs {
+			legacyRunOwners[runID] = append(legacyRunOwners[runID], id)
+		}
+		if entries, e := tx.listTaskSubdir(s, "reviews"); e == nil {
+			for _, entry := range entries {
+				if entry.IsDir && ValidReviewID(entry.Name) {
+					legacyRunOwners[entry.Name] = append(legacyRunOwners[entry.Name], id)
+				}
+			}
+		}
+	}
+	markLegacyRunProblem := func(p *Problem, runID string, run ReviewRun) {
+		if run.TaskGroup != "" {
+			p.legacyGroup = true
+			p.RelatedPaths = append(p.RelatedPaths, run.TaskIDs...)
+		}
+		if owners := legacyRunOwners[runID]; len(owners) > 0 {
+			p.legacyGroup = true
+			p.RelatedPaths = append(p.RelatedPaths, owners...)
+		}
+		if !p.legacyGroup {
+			if raw, ok, e := tx.ReadGroup(reviewControlGroup, "runs/"+runID+"/sidecar.json"); e == nil && ok {
+				var sidecar ReviewRun
+				if json.Unmarshal(raw, &sidecar) == nil && sidecar.TaskGroup != "" {
+					p.legacyGroup = true
+					p.RelatedPaths = append(p.RelatedPaths, sidecar.TaskIDs...)
+				}
+			}
+		}
+	}
 	index := tx.reviewRuns()
 	if index.err != nil && !isNotExist(index.err) {
 		return nil, index.err
@@ -386,20 +423,14 @@ func (tx *Transaction) checkReviewEvidenceSQLite(ids []string) (problems []Probl
 		entry.load(tx)
 		if entry.err != nil {
 			p := reviewProblem(tx, entry.name, entry.name+": "+entry.err.Error(), entry.err)
-			if entry.run.TaskGroup != "" {
-				p.legacyGroup = true
-				p.RelatedPaths = append(p.RelatedPaths, entry.run.TaskIDs...)
-			}
+			markLegacyRunProblem(&p, entry.name, entry.run)
 			problems = append(problems, p)
 			continue
 		}
 		run := entry.run
 		if !entry.exists || run.Schema != 1 || run.RunID != entry.name {
 			p := reviewProblem(tx, entry.name, entry.name+": "+reviewError("invalid intent").Error(), reviewError("invalid intent"))
-			if run.TaskGroup != "" {
-				p.legacyGroup = true
-				p.RelatedPaths = append(p.RelatedPaths, run.TaskIDs...)
-			}
+			markLegacyRunProblem(&p, entry.name, run)
 			problems = append(problems, p)
 			continue
 		}

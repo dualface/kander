@@ -1,12 +1,18 @@
 package launch
 
 import (
+	"encoding/json"
+	"io"
+	"log/slog"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/command/commandtest"
@@ -161,4 +167,212 @@ func TestStartOrdinaryCardWithCompletedAndUnfinishedGroupPrerequisite(t *testing
 	testassert.Contains(t, err.Error(), openMember)
 	testassert.Contains(t, err.Error(), wantPrompt)
 	testassert.True(t, board.IsLegacyGroupCard(legacyCLISpec("Open m1", openGroup, "todo", "", "")))
+}
+
+func TestLegacyGroupResumeGuideCommandsForWorkingReviewAndBoundRepo(t *testing.T) {
+	skipOnWindows(t)
+	group := "20261219-conv-resume-group"
+	workingID := "20261219-conv-working-task"
+	reviewID := "20261219-conv-review-task"
+
+	t.Run("unregistered_working_and_review_to_done", func(t *testing.T) {
+		setupBoard(t)
+		cwd := t.TempDir()
+		t.Chdir(cwd)
+		t.Setenv("KANBAN_LAUNCH_CWD", cwd)
+		t.Setenv(board.EnvBoardDir, filepath.Join(cwd, "forbidden-board"))
+		t.Setenv(remote.EnvClientHome, filepath.Join(t.TempDir(), "client"))
+
+		srv, err := server.Open(server.Options{Now: remoteFixtureNow, DataDir: filepath.Join(t.TempDir(), "server"), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+		testassert.NoErr(t, err)
+		httpServer := httptest.NewServer(srv.Handler())
+		t.Cleanup(func() { httpServer.Close(); _ = srv.Close() })
+
+		cfg := envConfig("codex", "tmux", nil)
+		cfg.Server.URL, cfg.Project.Name = httpServer.URL, "conv-resume-demo"
+		loadEffective = func() (*config.Config, error) { return cfg, nil }
+		testassert.NoErr(t, testassert.ErrOf(config.Save(cfg)))
+		previousWorker := ensureRemoteWorker
+		ensureRemoteWorker = func(string) (string, error) { return "", nil }
+		t.Cleanup(func() { ensureRemoteWorker = previousWorker })
+
+		src := filepath.Join(t.TempDir(), "kanban")
+		for _, state := range []string{"backlog", "todo", "working", "review", "done", "archived", "trash"} {
+			testassert.NoErr(t, os.MkdirAll(filepath.Join(src, state), 0o700))
+		}
+		for rel, body := range map[string]string{
+			"working/" + workingID + "/spec.md":                   legacyCLISpec("Conv working", group, "working", "", ""),
+			"working/" + workingID + "/dispatches/d-1/state.json": `{"schema":1}`,
+			"review/" + reviewID + "/spec.md":                     legacyCLISpec("Conv review", group, "review", "", ""),
+			"review/" + reviewID + "/dispatches/d-2/state.json":   `{"schema":1}`,
+		} {
+			p := filepath.Join(src, filepath.FromSlash(rel))
+			testassert.NoErr(t, os.MkdirAll(filepath.Dir(p), 0o700))
+			testassert.NoErr(t, os.WriteFile(p, []byte(body), 0o600))
+		}
+		_, err = srv.Import("conv-resume-demo", "", src)
+		testassert.NoErr(t, err)
+
+		session, err := remote.OpenWith(t.Context(), cfg, cwd, remote.OpenOptions{SkipWorkerStart: true})
+		testassert.NoErr(t, err)
+		initTestPolicy(t, session)
+
+		decisionFile := filepath.Join(t.TempDir(), "decision.txt")
+		testassert.NoErr(t, os.WriteFile(decisionFile, []byte("user approved conversion to standalone"), 0o600))
+		reportFile := filepath.Join(t.TempDir(), "report.md")
+		testassert.NoErr(t, os.WriteFile(reportFile, []byte("# Report\n\nDone.\n"), 0o600))
+
+		for _, tc := range []struct {
+			id    string
+			state string
+		}{
+			{workingID, "working"},
+			{reviewID, "review"},
+		} {
+			before, err := session.Project.Show(t.Context(), tc.id)
+			testassert.NoErr(t, err)
+			converted := strings.Replace(before.Text, "- TASK_GROUP: "+group+"\n", "- TASK_GROUP:\n", 1)
+			converted = strings.Replace(converted, "- [ ] Done", "- [x] Done", 1)
+			specFile := filepath.Join(t.TempDir(), tc.id+"-spec.md")
+			testassert.NoErr(t, os.WriteFile(specFile, []byte(converted), 0o600))
+
+			code, _, stderr := commandtest.Capture(func() int {
+				return commandtest.Run(remote.NewUpdateCommand(), tc.id, "--document", "spec.md", "--file", specFile, "--expect-revision", strconv.FormatUint(before.Revision, 10), "--contract-decision-file", decisionFile)
+			})
+			testassert.Eq(t, code, 0, "convert %s failed: %s", tc.id, stderr)
+
+			code, _, stderr = commandtest.Capture(func() int {
+				return RunResumeRemote([]string{"--agent", "claude", "--decision", "user approved takeover", "--message", "Continue standalone", tc.id})
+			})
+			testassert.Eq(t, code, 0, "resume %s failed: %s", tc.id, stderr)
+
+			afterResume, err := session.Project.Show(t.Context(), tc.id)
+			testassert.NoErr(t, err)
+			testassert.NotNil(t, afterResume.Claim)
+			testassert.Eq(t, afterResume.Claim.Status, api.ClaimActive)
+
+			cred, found, err := session.Credential(tc.id)
+			testassert.NoErr(t, err)
+			testassert.True(t, found, "resume must write local credential for %s", tc.id)
+
+			planID := "plan-" + tc.state
+			batchID := "batch-" + tc.state
+			plan := board.ReviewPlan{
+				Schema: 1, PlanID: planID, TaskIDs: []string{tc.id}, CWD: cwd,
+				ReportLanguage: "en", Author: afterResume.Claim.Owner, Basis: "test conversion completion", Sealed: true,
+				PolicyRevision: session.PolicyRevision(),
+				Batches: []board.ReviewPlanBatch{{
+					BatchID: batchID, TaskIDs: []string{tc.id}, Base: "N/A", TargetCommit: "N/A",
+					Requirements: map[string]string{
+						"PMQA":     "N/A: test conversion completion",
+						"Security": "N/A: test conversion completion",
+					},
+				}},
+			}
+			_, err = session.Project.ReviewPlan(t.Context(), "plan-"+tc.id, plan, cred.Claim())
+			testassert.NoErr(t, err)
+			_, err = session.Project.ReviewAggregate(t.Context(), "agg-"+tc.id, batchID, cred.Claim())
+			testassert.NoErr(t, err)
+			rawView, err := session.Project.ReviewBatchView(t.Context(), batchID)
+			testassert.NoErr(t, err)
+			var view board.ReviewBatchView
+			testassert.NoErr(t, json.Unmarshal(rawView, &view))
+			closeReq := board.ReviewCloseRequest{
+				BatchID: view.Batch.BatchID, ExpectedRevision: view.Batch.Revision,
+				ViewHash: board.ReviewViewDigest(view), Author: afterResume.Claim.Owner,
+				Roles: map[string]board.ReviewRoleConclusion{},
+			}
+			edges, _, err := board.ReviewClosureEdges(view, closeReq)
+			testassert.NoErr(t, err)
+			evidence := board.ReviewGitEvidence{
+				CWD: cwd, Head: "N/A", NotApplicable: "no git worktree", VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano), Edges: edges,
+			}
+			_, err = session.Project.ReviewClose(t.Context(), "close-"+tc.id, map[string]any{"request": closeReq, "evidence": evidence}, cred.Claim())
+			testassert.NoErr(t, err)
+			code, _, stderr = commandtest.Capture(func() int {
+				return commandtest.Run(remote.NewResidualCommand(), "record", tc.id, "--none")
+			})
+			testassert.Eq(t, code, 0, "residual %s failed: %s", tc.id, stderr)
+
+			afterPlan, err := session.Project.Show(t.Context(), tc.id)
+			testassert.NoErr(t, err)
+			code, _, stderr = commandtest.Capture(func() int {
+				return commandtest.Run(remote.NewUpdateCommand(), tc.id, "--document", "report.md", "--file", reportFile, "--expect-revision", strconv.FormatUint(afterPlan.Revision, 10))
+			})
+			testassert.Eq(t, code, 0, "report %s failed: %s", tc.id, stderr)
+
+			code, _, stderr = commandtest.Capture(func() int {
+				return commandtest.Run(remote.NewMoveCommand(), tc.id, "done", "--result", "completed")
+			})
+			testassert.Eq(t, code, 0, "done %s failed: %s", tc.id, stderr)
+
+			finalTask, err := session.Project.Show(t.Context(), tc.id)
+			testassert.NoErr(t, err)
+			testassert.Eq(t, finalTask.State, "done")
+		}
+	})
+
+	t.Run("bound_repo_without_delivery_requires_and_accepts_base", func(t *testing.T) {
+		setupBoard(t)
+		sourceRepo, head := integrationGit(t)
+		lifecycleGit(t, sourceRepo, "branch", "v2", head)
+		bare := filepath.Join(t.TempDir(), "common.git")
+		lifecycleGit(t, sourceRepo, "clone", "--bare", sourceRepo, bare)
+
+		cwd := t.TempDir()
+		lifecycleGit(t, cwd, "clone", "--branch", "v2", bare, cwd)
+		t.Chdir(cwd)
+		t.Setenv("KANBAN_LAUNCH_CWD", taskWorktreePath(t, workingID, "g1"))
+		t.Setenv(board.EnvBoardDir, filepath.Join(cwd, "forbidden-board"))
+		t.Setenv(remote.EnvClientHome, filepath.Join(t.TempDir(), "client"))
+
+		srv, err := server.Open(server.Options{Now: remoteFixtureNow, DataDir: filepath.Join(t.TempDir(), "server"), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+		testassert.NoErr(t, err)
+		httpServer := httptest.NewServer(srv.Handler())
+		t.Cleanup(func() { httpServer.Close(); _ = srv.Close() })
+
+		cfg := envConfig("codex", "tmux", nil)
+		cfg.Server.URL, cfg.Project.Name = httpServer.URL, "conv-bound-demo"
+		loadEffective = func() (*config.Config, error) { return cfg, nil }
+		testassert.NoErr(t, testassert.ErrOf(config.Save(cfg)))
+		previousWorker := ensureRemoteWorker
+		ensureRemoteWorker = func(string) (string, error) { return "", nil }
+		t.Cleanup(func() { ensureRemoteWorker = previousWorker })
+
+		src := filepath.Join(t.TempDir(), "kanban")
+		for _, state := range []string{"backlog", "todo", "working", "review", "done", "archived", "trash"} {
+			testassert.NoErr(t, os.MkdirAll(filepath.Join(src, state), 0o700))
+		}
+		testassert.NoErr(t, os.MkdirAll(filepath.Join(src, "working", workingID), 0o700))
+		testassert.NoErr(t, os.WriteFile(filepath.Join(src, "working", workingID, "spec.md"), []byte(legacyCLISpec("Conv bound working", group, "working", "", "")), 0o600))
+		_, err = srv.Import("conv-bound-demo", bare, src)
+		testassert.NoErr(t, err)
+
+		session, err := remote.OpenWith(t.Context(), cfg, cwd, remote.OpenOptions{SkipWorkerStart: true})
+		testassert.NoErr(t, err)
+		initTestPolicy(t, session)
+
+		before, err := session.Project.Show(t.Context(), workingID)
+		testassert.NoErr(t, err)
+		converted := strings.Replace(before.Text, "- TASK_GROUP: "+group+"\n", "- TASK_GROUP:\n", 1)
+		specFile := filepath.Join(t.TempDir(), workingID+"-spec.md")
+		testassert.NoErr(t, os.WriteFile(specFile, []byte(converted), 0o600))
+		decisionFile := filepath.Join(t.TempDir(), "decision.txt")
+		testassert.NoErr(t, os.WriteFile(decisionFile, []byte("user approved conversion"), 0o600))
+
+		code, _, stderr := commandtest.Capture(func() int {
+			return commandtest.Run(remote.NewUpdateCommand(), workingID, "--document", "spec.md", "--file", specFile, "--expect-revision", strconv.FormatUint(before.Revision, 10), "--contract-decision-file", decisionFile)
+		})
+		testassert.Eq(t, code, 0, "convert bound working failed: %s", stderr)
+
+		code, _, stderr = commandtest.Capture(func() int {
+			return RunResumeRemote([]string{"--agent", "claude", "--decision", "user approved takeover", "--base", head, "--message", "Continue standalone", workingID})
+		})
+		testassert.Eq(t, code, 0, "bound repo resume with --base failed: %s", stderr)
+
+		afterResume, err := session.Project.Show(t.Context(), workingID)
+		testassert.NoErr(t, err)
+		testassert.NotNil(t, afterResume.Claim)
+		testassert.Eq(t, afterResume.Claim.Status, api.ClaimActive)
+	})
 }

@@ -54,7 +54,9 @@ When converting a card in place, prepare a UTF-8 `spec.md` that removes `TASK_GR
 - **`working` (imported without an active claim)**:
   - If the card has **no** conflicting group review plan or dispatch release gate, convert in place (allowed without an active claim when converting a retired spec; `--expect-revision` and `--contract-decision-file` remain required):
     `kander update <task-id> --document spec.md --file <new-spec> --expect-revision <rev> --contract-decision-file <decision-file>`
-    Then take over execution with `kander resume --adopt --decision "<decision-ref>" <task-id>` (or `kander resume --decision "<decision-ref>" --message "..." <task-id>`) and finish normally.
+    Then take over execution with an explicit agent:
+    `kander resume --agent <configured-agent> --decision "<decision-ref>" [--base <full-SHA>] --message "<message>" <task-id>`
+    (Imported cards have no local execution credentials, so `--adopt` and native `kander resume` without `--agent` are rejected. In a project bound to a Git repository without a recorded delivery commit on the card, pass `--base <full-SHA>` naming the commit to branch from.) Then finish normally.
   - If the card already has a group review plan or dispatch release records that would block in-place completion (or the user prefers a clean standalone card), replace it:
     1. Create a new standalone card with `kander new <type> <slug> "<title>"` and copy the remaining contract into it with `kander update`.
     2. Point dependent ordinary cards' `PREREQUISITES` to the new task ID.
@@ -64,7 +66,9 @@ When converting a card in place, prepare a UTF-8 `spec.md` that removes `TASK_GR
 - **`review` (imported without an active claim)**:
   - If the card has **no** conflicting group review plan or dispatch release gate, convert in place with:
     `kander update <task-id> --document spec.md --file <new-spec> --expect-revision <rev> --contract-decision-file <decision-file>`
-    Then adopt or take over with `kander resume --adopt --decision "<decision-ref>" <task-id>` (or `kander resume --decision "<decision-ref>" --message "..." <task-id>`) to complete review, delivery, and `kander move <task-id> done --result completed`.
+    Then take over execution with an explicit agent:
+    `kander resume --agent <configured-agent> --decision "<decision-ref>" [--base <full-SHA>] --message "<message>" <task-id>`
+    (Pass `--base <full-SHA>` when the project is bound to a Git repository and the card has no recorded delivery commit; if the card has no closed review plan yet, move it back to `working` with `kander move <task-id> working` to open or skip review.) Complete review, delivery, and `kander move <task-id> done --result completed`.
   - If the card already has a group review plan or dispatch records that block in-place completion, create a replacement standalone card with `kander new` + `kander update`, update any dependents, and archive the old card with:
     `kander move <old-task-id> archived --result cancelled --reason "<reason>" --decision "<decision-ref>"`
 

@@ -582,7 +582,7 @@ var workflowSites = []workflowSite{
 		},
 	}},
 
-	{"migrate.go", `importPreparedSource`, 31, 0, map[string][]string{
+	{"migrate.go", `importPreparedSource`, 30, 0, map[string][]string{
 		"import/stage": {
 			`!api.ValidProjectName(req.Project)`,
 			`req.Remote != "" && !api.SafeGitRemote(req.Remote)`,

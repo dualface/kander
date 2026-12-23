@@ -333,10 +333,7 @@ func (s *Server) importPreparedSource(ctx context.Context, req api.ImportRequest
 			})
 		}
 
-		unfinishedGroups, err := collectImportUnfinishedTaskGroups(&tx.ReadTx, snap)
-		if err != nil {
-			return err
-		}
+		unfinishedGroups := collectImportUnfinishedTaskGroups(snap)
 
 		if err := ctx.Err(); err != nil {
 			return err
@@ -480,41 +477,18 @@ func importPathsOverlap(first, second string) bool {
 	return contains(first, second) || contains(second, first)
 }
 
-func collectImportUnfinishedTaskGroups(r *board.ReadTx, snap board.V1DirectorySnapshot) ([]api.ImportUnfinishedTaskGroup, error) {
-	sourceGroups := map[string]bool{}
-	for _, card := range snap.Cards {
-		if card.State == "done" || card.State == "archived" || card.State == "trash" {
-			continue
-		}
-		if !board.IsLegacyGroupCard(card.Spec) {
-			continue
-		}
-		groups := board.LegacyGroupIDsOf(card.Spec)
-		if len(groups) == 0 {
-			sourceGroups[""] = true
-		} else {
-			for _, g := range groups {
-				sourceGroups[g] = true
-			}
-		}
+func collectImportUnfinishedTaskGroups(snap board.V1DirectorySnapshot) []api.ImportUnfinishedTaskGroup {
+	groups := board.UnfinishedLegacyTaskGroupsFromSnapshot(snap)
+	if len(groups) == 0 {
+		return nil
 	}
-	if len(sourceGroups) == 0 {
-		return nil, nil
-	}
-	view, err := r.BoardView()
-	if err != nil {
-		return nil, err
-	}
-	var out []api.ImportUnfinishedTaskGroup
-	for _, g := range view.UnfinishedLegacyTaskGroups() {
-		if !sourceGroups[g.GroupID] {
-			continue
-		}
+	out := make([]api.ImportUnfinishedTaskGroup, 0, len(groups))
+	for _, g := range groups {
 		out = append(out, api.ImportUnfinishedTaskGroup{
 			GroupID:           g.GroupID,
 			UnfinishedMembers: g.UnfinishedMembers,
 			ReferencingTasks:  g.ReferencingTasks,
 		})
 	}
-	return out, nil
+	return out
 }

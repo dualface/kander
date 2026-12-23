@@ -229,6 +229,10 @@ func ReadV1Directory(ctx context.Context, root string, progress func(done, total
 		} else {
 			card.Revision = 1
 		}
+		if IsLegacyGroupCard(card.Spec) {
+			taskPlanRaw := out.SharedFiles[".kander/groups/"+reviewControlGroup+"/task-plans/"+id+".json"]
+			addLegacyReviewRefs(card, taskPlanRaw, out.CardRefs)
+		}
 		out.Cards[id] = card
 	}
 	slices.Sort(out.DefaultedSize)
@@ -368,6 +372,11 @@ func v1OwnersForKey(key ImportRecordKey, files []string, fileData map[string][]b
 			if len(refs) > 0 || key.Kind == "dispatch" {
 				return refs, nil
 			}
+			if key.Kind == "review-run" {
+				if ids, ok := legacyReviewSidecarOwners(files, fileData, groups); ok {
+					return ids, nil
+				}
+			}
 			return nil, invalid()
 		}
 		var facts struct {
@@ -433,6 +442,91 @@ func uniqueSortedIDs(ids []string) []string {
 	out := slices.Clone(ids)
 	slices.Sort(out)
 	return slices.Compact(out)
+}
+
+func legacyReviewRefsFromSpec(spec string) (runs, batches []string) {
+	start, end, found, err := reviewSectionBounds(spec)
+	if err != nil || !found {
+		return nil, nil
+	}
+	for line := range strings.SplitSeq(spec[start:end], "\n") {
+		line = strings.TrimSpace(line)
+		raw, ok := strings.CutPrefix(line, "- ")
+		if !ok {
+			continue
+		}
+		var item struct {
+			RunID   string `json:"run_id"`
+			BatchID string `json:"batch_id"`
+		}
+		if json.Unmarshal([]byte(raw), &item) != nil {
+			continue
+		}
+		if ValidReviewID(item.RunID) {
+			runs = append(runs, item.RunID)
+		}
+		if ValidReviewID(item.BatchID) {
+			batches = append(batches, item.BatchID)
+		}
+	}
+	return runs, batches
+}
+
+func addLegacyReviewRefs(card V1Card, taskPlanRaw []byte, refs map[ImportRecordKey][]string) {
+	runs, batches := legacyReviewRefsFromSpec(card.Spec)
+	for _, runID := range runs {
+		refs[ImportRecordKey{"review-run", runID}] = append(refs[ImportRecordKey{"review-run", runID}], card.TaskID)
+	}
+	for _, batchID := range batches {
+		refs[ImportRecordKey{"review-batch", batchID}] = append(refs[ImportRecordKey{"review-batch", batchID}], card.TaskID)
+	}
+	for _, raw := range [][]byte{card.Documents["reviews/plan.json"], taskPlanRaw} {
+		if len(raw) == 0 {
+			continue
+		}
+		var plan struct {
+			PlanID         string `json:"plan_id"`
+			CurrentBatchID string `json:"current_batch_id"`
+			Batches        []struct {
+				BatchID string `json:"batch_id"`
+			} `json:"batches"`
+		}
+		if json.Unmarshal(raw, &plan) != nil {
+			continue
+		}
+		if ValidReviewID(plan.PlanID) {
+			refs[ImportRecordKey{"review-plan", plan.PlanID}] = append(refs[ImportRecordKey{"review-plan", plan.PlanID}], card.TaskID)
+		}
+		if ValidReviewID(plan.CurrentBatchID) {
+			refs[ImportRecordKey{"review-batch", plan.CurrentBatchID}] = append(refs[ImportRecordKey{"review-batch", plan.CurrentBatchID}], card.TaskID)
+		}
+		for _, b := range plan.Batches {
+			if ValidReviewID(b.BatchID) {
+				refs[ImportRecordKey{"review-batch", b.BatchID}] = append(refs[ImportRecordKey{"review-batch", b.BatchID}], card.TaskID)
+			}
+		}
+	}
+}
+
+func legacyReviewSidecarOwners(files []string, fileData map[string][]byte, groups map[string][]string) ([]string, bool) {
+	for _, file := range files {
+		if !strings.HasSuffix(file, "/sidecar.json") {
+			continue
+		}
+		var sidecar struct {
+			TaskGroup string   `json:"task_group"`
+			TaskIDs   []string `json:"task_ids"`
+		}
+		if json.Unmarshal(fileData[file], &sidecar) != nil || sidecar.TaskGroup == "" {
+			continue
+		}
+		ids := slices.Clone(sidecar.TaskIDs)
+		if len(ids) == 0 {
+			ids = slices.Clone(groups[sidecar.TaskGroup])
+		}
+		return ids, true
+	}
+	return nil, false
 }
 
 func classifyLegacyBoardRecord(rel string) ImportRecordKey {
