@@ -85,12 +85,9 @@ func deliverDispatchContext(parent context.Context, root, task, id, paneOverride
 			deliveryErr = launch.PrintDispatchResult(current)
 		}
 	}()
-	// Accepted retries may recover the same payload only after a fresh stopped
-	// observation. An explicit pane override cannot prove the old executor exited.
+
 	if d.State == board.DispatchAccepted && paneOverride == "" {
-		// Recovery reauthorizes the dispatch; refuse first when the
-		// configured launcher could not run the agent. The receipt is still
-		// returned by the deferred reconciliation.
+
 		card, err := board.ReadSnapshot(root, task)
 		if err != nil {
 			return err
@@ -133,7 +130,7 @@ func deliverDispatchContext(parent context.Context, root, task, id, paneOverride
 		if ctx.Err() != nil {
 			return notifyError("launch.dispatch_pending", id)
 		}
-		// Receipt reconciliation precedes every observation and retry.
+
 		d, err = board.ReadDispatch(root, task, id)
 		if err != nil {
 			return err
@@ -197,20 +194,17 @@ func deliverDispatchContext(parent context.Context, root, task, id, paneOverride
 			if _, err = board.RecordExecutionWindow(root, s.Entry, target.Window, ""); err != nil {
 				return err
 			}
-			// The entrance writes on the latest snapshot; the attempt below
-			// compares the revision, so it needs that one.
+
 			if s, err = board.ReadExecutionSnapshot(root, task, authorization); err != nil {
 				return err
 			}
 		}
-		// The receipt, not the marker, settles a dispatch; the marker only keeps
-		// the agent-visible protocol identical to direct delivery.
+
 		path, err := writeNotifyMessage(withAckRequest(ackMarker(), message))
 		if err != nil {
 			return err
 		}
-		// A persisted unknown precedes the actual send. Retain payload after this
-		// point: a transport error may still have delivered its pathname.
+
 		d, err = board.BeginDispatchAttempt(root, task, id, d.Revision, s.Revision)
 		if err != nil {
 			cleanup := removeNotifyMessage(path)
@@ -285,8 +279,9 @@ func dispatchTarget(ctx context.Context, value, override, task, text string) (Di
 		return DirectTarget{}, false, err
 	}
 	if backend.Capabilities().AgentIdentity {
+		match := found.MatchAgent(session.Agent)
 		proven := false
-		if !found.Gone && found.MatchAgent(session.Agent) == terminal.AgentMatches && session.Reference != "" {
+		if !found.Gone && (match == terminal.AgentMatches || match == terminal.AgentUnreported) && session.Reference != "" {
 			verdict, _ := terminal.MatchAgentSession(ctx, session.Agent, found.AgentSessionKind, found.AgentSession, session.Reference)
 			proven = verdict == terminal.SessionMatches
 		}
@@ -297,7 +292,7 @@ func dispatchTarget(ctx context.Context, value, override, task, text string) (Di
 			return DirectTarget{}, false, notifyError("launch.dispatch_recovery_unproven", task, "tab")
 		}
 		window := terminal.FormatAddress(backend, terminal.Address{Container: found.Container, Pane: pane})
-		return DirectTarget{Backend: backend, Program: program, PaneID: pane, Window: window}, !acceptsDelivery(found.AgentStatus), nil
+		return DirectTarget{Backend: backend, Program: program, PaneID: pane, Window: window}, match != terminal.AgentUnreported && !acceptsDelivery(found.AgentStatus), nil
 	}
 	expected, err := agentCommandName(session.Agent)
 	if err != nil {

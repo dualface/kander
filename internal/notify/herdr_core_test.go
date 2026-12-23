@@ -24,9 +24,6 @@ func writeFakeHCStatus(t *testing.T, fakeBin, status string) string {
 	return program
 }
 
-// Nothing is delivered to a herdr-core terminal before it reports its program
-// status: an unreported terminal is busy (retried), another app is stale, and
-// the declared app in an accepting state is ready.
 func TestHerdrCoreNotifyProbeWaitsForProgramStatus(t *testing.T) {
 	_, fakeBin := setupBoard(t)
 	backend, ok := terminal.Lookup(builtin.HerdrCore)
@@ -47,8 +44,50 @@ func TestHerdrCoreNotifyProbeWaitsForProgramStatus(t *testing.T) {
 	}
 }
 
-// A --pane override names a pane of the card's own agent-aware terminal; a
-// card without such a WINDOW keeps the herdr fallback.
+func TestHerdrCoreNotifyUnreportedAgentByMarker(t *testing.T) {
+	_, fakeBin := setupBoard(t)
+	backend, ok := terminal.Lookup(builtin.HerdrCore)
+	if !ok {
+		t.Fatal("herdr-core is not registered")
+	}
+	for _, tc := range []struct {
+		status, reference, want string
+		target                  bool
+	}{
+		{"null", "s1", "ready", true},
+		{"null", "other", "stale", false},
+		{"null", "", "uncertain", false},
+		{`{"app":"claude-code","state":"idle"}`, "s1", "stale", false},
+	} {
+		program := writeFakeHCStatus(t, fakeBin, tc.status)
+		session := liveness.TaskSession{Agent: "cursor", Reference: tc.reference}
+		if got := AgentNotifyProbe(backend, program, "t8", session, 0); got.State != tc.want {
+			t.Fatalf("status %s reference %q: probe=%+v, want %s", tc.status, tc.reference, got, tc.want)
+		}
+		if _, err := AgentNotifyTarget(backend, program, "t8", session); (err == nil) != tc.target {
+			t.Fatalf("status %s reference %q: target err=%v, want accepted %v", tc.status, tc.reference, err, tc.target)
+		}
+	}
+}
+
+func TestHerdrCoreDispatchTargetUnreportedAgent(t *testing.T) {
+	_, fakeBin := setupBoard(t)
+	writeFakeHCStatus(t, fakeBin, "null")
+	card := "# Task\n\n- SESSION: cursor s1\n- WINDOW: herdr-core:t8\n"
+	target, busy, err := dispatchTarget(t.Context(), "herdr-core:t8", "", "20261223-test-task", card)
+	if err != nil || busy || target.PaneID != "t8" || target.Window != "herdr-core:t8" {
+		t.Fatalf("target=%+v busy=%v err=%v", target, busy, err)
+	}
+	mismatch := "# Task\n\n- SESSION: cursor other\n- WINDOW: herdr-core:t8\n"
+	if _, _, err := dispatchTarget(t.Context(), "herdr-core:t8", "", "20261223-test-task", mismatch); err == nil {
+		t.Fatal("mismatched session marker passed dispatchTarget")
+	}
+	writeFakeHCStatus(t, fakeBin, `{"app":"claude-code","state":"idle"}`)
+	if _, _, err := dispatchTarget(t.Context(), "herdr-core:t8", "", "20261223-test-task", card); err == nil {
+		t.Fatal("other reporting app passed dispatchTarget for unreported agent")
+	}
+}
+
 func TestOverrideBackendPrefersTheWindowBackend(t *testing.T) {
 	core, _, _ := terminal.ParseWindow("herdr-core:t8")
 	if got, ok := overrideBackend(core, true); !ok || got.Name() != builtin.HerdrCore {
@@ -65,29 +104,18 @@ func TestOverrideBackendPrefersTheWindowBackend(t *testing.T) {
 	}
 }
 
-// useHerdrCoreRecovery configures herdr-core as the recovery launcher for an
-// agent that declares it does not report its program status.
-func useHerdrCoreRecovery(t *testing.T) {
-	t.Helper()
+func TestNotifyRefusesUnknownAgentRecoveryBeforeDispatch(t *testing.T) {
+	root, _ := setupBoard(t)
 	cfg, err := config.Load(false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	cfg.Launcher = "herdr-core"
-	cfg.Agents = map[string]config.AgentDefinition{"claude": {ProgramStatus: &config.ProgramStatus{Reports: false}}}
 	if _, err := config.Save(cfg); err != nil {
 		t.Fatal(err)
 	}
-}
-
-// A durable notify whose executor stopped would end in a recovery the
-// configured launcher refuses; it is refused before the dispatch exists. A
-// live executor still gets direct delivery.
-func TestNotifyRefusesUnrunnableRecoveryBeforeDispatch(t *testing.T) {
-	root, _ := setupBoard(t)
-	useHerdrCoreRecovery(t)
 	taskID, path := makeReview(t, root, "pstatus-notify")
-	setWindow(t, path, "herdr:w1:t9:w1:p9")
+	setExecutionFields(t, path, "futurecli session-1", "herdr:w1:t9:w1:p9")
 	t.Setenv("KANBAN_HERDR_STALE_PANE", "w1:p9")
 	t.Setenv("KANBAN_HERDR_LIST_JSON", `{"id":"cli:pane:list","result":{"type":"pane_list","panes":[]}}`)
 	before, err := board.ReadSnapshot(root, taskID)
@@ -97,24 +125,11 @@ func TestNotifyRefusesUnrunnableRecoveryBeforeDispatch(t *testing.T) {
 	_, _, err = capture(t, func() error {
 		return commandNotify(root, taskID, "sync", "", "", true, 61, launch.DispatchOptions{Kind: "sync", Base: strings.Repeat("a", 40)})
 	})
-	if err == nil || err.Error() != config.Text("program_status.agent_not_reporting", "herdr-core", "claude") {
+	if err == nil || !strings.Contains(err.Error(), "futurecli") {
 		t.Fatalf("err=%v", err)
 	}
 	after, err := board.ReadSnapshot(root, taskID)
 	if err != nil || after.Revision != before.Revision || board.MetadataFrom(after.Text, "DISPATCH_ID") != "" {
 		t.Fatalf("dispatch written before the refusal: %v\n%s", err, after.Text)
-	}
-	// An explicit pane override names the live executor: it is validated and
-	// delivered to without observing the stopped recorded address.
-	if _, _, err = capture(t, func() error { return commandNotify(root, taskID, "x", "", "w1:p8", true, 61) }); err != nil {
-		t.Fatalf("pane override not delivered to: %v", err)
-	}
-	// The fake herdr reports an agentless pane once a prompt was delivered.
-	if err := os.Remove(filepath.Join(root, "herdr.log.prompt")); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("KANBAN_HERDR_STALE_PANE", "")
-	if _, _, err = capture(t, func() error { return commandNotify(root, taskID, "x", "", "", true, 61) }); err != nil {
-		t.Fatalf("live executor not delivered to: %v", err)
 	}
 }

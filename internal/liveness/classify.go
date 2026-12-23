@@ -93,7 +93,7 @@ func staleReport(ctx context.Context, entry board.Entry, session TaskSession, ch
 	newWindow := terminal.FormatAddress(backend, address)
 	runtimeState := Unknown
 	if backend.Capabilities().AgentIdentity {
-		// An agent-aware backend revalidates the found pane before reporting drift.
+
 		pane, err := backend.PaneFacts(ctx, terminal.Conn{Program: program, Run: terminal.ProbeRunner}, address.Pane)
 		if err != nil {
 			return lookupFailure(&probe.Error{Message: t(
@@ -102,16 +102,14 @@ func staleReport(ctx context.Context, entry board.Entry, session TaskSession, ch
 		if pane.Gone {
 			return report(entry, &sess, Stopped, channel, container, detail, "")
 		}
-		switch pane.MatchAgent(session.Agent) {
+		match := pane.MatchAgent(session.Agent)
+		switch match {
 		case terminal.AgentDiffers:
 			return report(entry, &sess, Stopped, channel, container, detail, "")
 		case terminal.AgentUndecided:
 			return sawExecutor(ctx, lookupFailure(&probe.Error{Message: t("program_status.unreported")}), newWindow)
 		}
 		if session.Reference != "" {
-			// A pane found by session must keep a decidable identity: an
-			// empty or unresolvable report means the identity changed or is
-			// unverifiable, so drift is never attached on that evidence.
 			verdict, detail := terminal.MatchAgentSession(ctx, session.Agent, pane.AgentSessionKind, pane.AgentSession, session.Reference)
 			switch verdict {
 			case terminal.SessionDiffers:
@@ -123,7 +121,9 @@ func staleReport(ctx context.Context, entry board.Entry, session TaskSession, ch
 		}
 		status := pane.AgentStatus
 		runtimeState = status
-		if status != "idle" && status != "working" && status != "blocked" && status != "done" {
+		if match == terminal.AgentUnreported {
+			runtimeState = RuntimeUnreported
+		} else if status != "idle" && status != "working" && status != "blocked" && status != "done" {
 			if status == "" {
 				status = "N/A"
 			}
@@ -158,7 +158,7 @@ func probeTaskLiveness(ctx context.Context, entry board.Entry, text string, sear
 	case caps.ForegroundProcess:
 		return classifyProcessPane(ctx, entry, *session, backend, address, search)
 	default:
-		// A container whose panes report neither identity has nothing to classify.
+
 		return report(entry, session, Unknown, window, window, t("liveness.this_launcher_has_no_probeable_address"), "")
 	}
 }
@@ -195,9 +195,9 @@ func classifyAgentFacts(ctx context.Context, entry board.Entry, session TaskSess
 			"liveness.agent_mismatch_expected_actual", session.Agent, actual,
 		), program, backend, search)
 	case terminal.AgentUndecided:
-		// A program status pane that has not reported names no agent yet:
-		// neither the expected agent nor proof of another one.
 		return sawExecutor(ctx, report(entry, &session, Unknown, channel, container, t("program_status.unreported"), ""), "")
+	case terminal.AgentUnreported:
+		return classifyUnreportedAgent(ctx, entry, session, backend, address, program, pane, search)
 	}
 	actualSession := pane.AgentSession
 	if session.Reference != "" && (actualSession != "" || pane.AgentSessionKind != "") {
@@ -233,6 +233,25 @@ func classifyAgentFacts(ctx context.Context, entry board.Entry, session TaskSess
 	}
 	out := report(entry, &session, Alive, channel, container, detail, "")
 	out.RuntimeState = status
+	return out
+}
+
+func classifyUnreportedAgent(ctx context.Context, entry board.Entry, session TaskSession, backend terminal.Backend, address terminal.Address, program string, pane terminal.PaneFacts, search staleSearch) Report {
+	channel, container := backend.Name(), address.Container
+	if session.Reference == "" {
+		return sawExecutor(ctx, report(entry, &session, Unknown, channel, container, t("program_status.unreported_without_session"), ""), "")
+	}
+	verdict, detail := terminal.MatchAgentSession(ctx, session.Agent, pane.AgentSessionKind, pane.AgentSession, session.Reference)
+	switch verdict {
+	case terminal.SessionDiffers:
+		return staleReport(ctx, entry, session, channel, container, t("liveness.session_identity_mismatch"), program, backend, search)
+	case terminal.SessionUncertain:
+		return sawExecutor(ctx, report(entry, &session, Unknown, channel, container, t(
+			"liveness.session_identity_uncertain", detail,
+		), ""), "")
+	}
+	out := report(entry, &session, Alive, channel, container, t("program_status.agent_alive_unreported"), "")
+	out.RuntimeState = RuntimeUnreported
 	return out
 }
 

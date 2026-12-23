@@ -41,9 +41,7 @@ func agentWaitExit(backend terminal.Backend, program string, address terminal.Ad
 		if remaining <= 0 {
 			return false, takeoverError("takeover.timed_out_waiting_for_the_agent_to_exit", paneID)
 		}
-		// Only the pane get command is bounded by the remaining budget: a
-		// response that arrived in time is classified even if the budget
-		// expires while it is parsed.
+
 		budget := remaining
 		conn := terminal.Conn{Program: program, Run: func(_ context.Context, name string, args []string) (probe.Result, error) {
 			ctx, cancel := probe.TimeoutContext(budget)
@@ -83,9 +81,14 @@ func agentWaitExit(backend terminal.Backend, program string, address terminal.Ad
 				"takeover.the_pane_changed_to_another_agent_while_waiting_for", session.Agent, pane.ReportedAgent(),
 			)
 		}
+		if match == terminal.AgentUnreported && pane.AgentSession == "" {
+			if err := validateAgentContainer(backend, program, address, pane); err != nil {
+				return false, err
+			}
+			return true, nil
+		}
 		if match == terminal.AgentUndecided {
-			// The pane reports no program status at the moment; the agent
-			// has not exited, so keep waiting.
+
 			if remaining := deadline.Sub(nowFn()); remaining > 0 {
 				sleepFn(min(pollInterval, remaining))
 			}

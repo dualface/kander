@@ -47,7 +47,8 @@ func AgentNotifyTarget(backend terminal.Backend, program, paneID string, session
 	if err != nil {
 		return terminal.PaneFacts{}, err
 	}
-	switch pane.MatchAgent(session.Agent) {
+	match := pane.MatchAgent(session.Agent)
+	switch match {
 	case terminal.AgentDiffers:
 		return terminal.PaneFacts{}, notifyError(
 			"notify.agent_mismatch_task_pane", session.Agent, orNA(pane.ReportedAgent()),
@@ -55,12 +56,12 @@ func AgentNotifyTarget(backend terminal.Backend, program, paneID string, session
 	case terminal.AgentUndecided:
 		return terminal.PaneFacts{}, notifyError("program_status.pane_unreported", paneID)
 	}
-	if pane.AgentStatus != "idle" && pane.AgentStatus != "done" {
+	if match != terminal.AgentUnreported && pane.AgentStatus != "idle" && pane.AgentStatus != "done" {
 		return terminal.PaneFacts{}, notifyError(
 			"notify.pane_status_does_not_accept_delivery", paneID, orNA(pane.AgentStatus),
 		)
 	}
-	verdict, detail := matchSession(session, pane)
+	verdict, detail := matchSession(session, pane, match)
 	switch verdict {
 	case terminal.SessionDiffers:
 		return terminal.PaneFacts{}, notifyError(
@@ -74,9 +75,10 @@ func AgentNotifyTarget(backend terminal.Backend, program, paneID string, session
 	return pane, nil
 }
 
-// matchSession resolves the reported pane session identity against the card
-// reference within the default probe budget.
-func matchSession(session liveness.TaskSession, pane terminal.PaneFacts) (terminal.SessionMatch, string) {
+func matchSession(session liveness.TaskSession, pane terminal.PaneFacts, match terminal.AgentMatch) (terminal.SessionMatch, string) {
+	if match == terminal.AgentUnreported && session.Reference == "" {
+		return terminal.SessionUncertain, t("program_status.unreported_without_session")
+	}
 	ctx, cancel := probe.WithDefaultTimeout(context.Background())
 	defer cancel()
 	return terminal.MatchAgentSession(ctx, session.Agent, pane.AgentSessionKind, pane.AgentSession, session.Reference)
@@ -98,17 +100,16 @@ func AgentNotifyProbe(backend terminal.Backend, program, paneID string, session 
 			"launch.pane_does_not_exist", paneID, pane.GoneDetail,
 		)}
 	}
-	switch pane.MatchAgent(session.Agent) {
+	match := pane.MatchAgent(session.Agent)
+	switch match {
 	case terminal.AgentDiffers:
 		return TargetProbe{State: "stale", Detail: t(
 			"notify.agent_mismatch_task_pane", session.Agent, orNA(pane.ReportedAgent()),
 		)}
 	case terminal.AgentUndecided:
-		// Nothing is delivered before the pane reports its program status;
-		// the wait loop retries until it does or the timeout ends.
 		return TargetProbe{State: "busy", Detail: t("program_status.pane_unreported", paneID)}
 	}
-	verdict, detail := matchSession(session, pane)
+	verdict, detail := matchSession(session, pane, match)
 	switch verdict {
 	case terminal.SessionDiffers:
 		return TargetProbe{State: "stale", Detail: t(
@@ -119,7 +120,7 @@ func AgentNotifyProbe(backend terminal.Backend, program, paneID string, session 
 			"notify.session_uncertain_task_pane", detail,
 		)}
 	}
-	if !acceptsDelivery(pane.AgentStatus) {
+	if match != terminal.AgentUnreported && !acceptsDelivery(pane.AgentStatus) {
 		return TargetProbe{State: "busy", Detail: t(
 			"notify.pane_status_does_not_accept_delivery", paneID, orNA(pane.AgentStatus),
 		)}

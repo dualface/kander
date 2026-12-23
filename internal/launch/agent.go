@@ -32,14 +32,11 @@ func launchAgent(
 	stop := func() string { return "" }
 	sendAttempted := false
 	fail := func(err error) error {
-		// Pane delivery fails before the prompt is sent (blocked or ready
-		// timeout). That outcome is known, so close the container even on a
-		// durable dispatch instead of leaving a stuck tab and an unrolled card.
+
 		if sendAttempted && len(durable) > 0 && durable[0] && plan.PromptDelivery.Mode != "pane" {
 			return &LaunchFailure{Err: err, DeliveryUnknown: true, Outcome: running}
 		}
-		// This is the last moment the judgement can change anything: past it the
-		// executor is gone.
+
 		if verdict := plan.judgeFailure(); verdict != verdictCleanup {
 			return &LaunchFailure{Err: err, Verdict: verdict, Outcome: running}
 		}
@@ -104,8 +101,7 @@ func launchAgent(
 		}
 		return ""
 	}
-	// Placement only warns: a terminal that sits in no tab, or in a tab with the
-	// default name, still runs the agent.
+
 	if placer, ok := backend.(terminal.ContainerPlacer); ok {
 		if note := placer.PlaceContainer(conn, address, plan.Target, name); note != "" {
 			plan.warn(t("launch.warning_container_placement", note))
@@ -127,16 +123,14 @@ func launchAgent(
 	}
 	switch watchPaneEntry(plan, address.Pane, startupDir) {
 	case paneUnconfirmed:
-		// The agent may be running, so a durable dispatch stays DeliveryUnknown.
+
 		return LaunchOutcome{}, fail(launchError("launch.agent_start_unconfirmed", startupDir))
 	case paneGone:
-		// The window went with its only pane, which leaves nothing to close.
+
 		stop = func() string { return "" }
 		fallthrough
 	case paneDead:
-		// No agent is left in the pane to reach, so the delivery is not open:
-		// fail applies the judgement, and the dispatch receipts cover an agent
-		// that started and exited between two polls.
+
 		sendAttempted = false
 		return LaunchOutcome{}, fail(launchError("launch.pane_ended_before_agent_started", startupDir))
 	}
@@ -179,9 +173,7 @@ func launchAgent(
 // reportAgentSession reports the session identity out of band within a short
 // budget. A failure only warns: it never fails the launch or closes the pane.
 func reportAgentSession(plan LaunchPlan, pane string, session AgentSession, warn func(string)) {
-	// An agent declaring session.file reports a path-kind identity through
-	// its own integration; an early id-kind report races that native report
-	// and reads back as a false mismatch, so it is skipped entirely.
+
 	if session.Reference == "" || plan.sessionFileDeclared {
 		return
 	}
@@ -366,11 +358,11 @@ func validateResumedAgentReceipt(plan LaunchPlan, outcome LaunchOutcome, session
 			if err == nil && !pane.Gone {
 				ref := pane.AgentSession
 				status := pane.AgentStatus
-				// An unresolved reported identity counts as unconfirmed, not as
-				// a mismatch: the loop keeps polling until the deadline.
-				if pane.MatchAgent(session.Agent) == terminal.AgentMatches &&
+				match := pane.MatchAgent(session.Agent)
+				if (match == terminal.AgentMatches &&
 					(session.Reference == "" || ref == "" || verdict == terminal.SessionMatches) &&
-					(status == "idle" || status == "working" || status == "blocked") {
+					(status == "idle" || status == "working" || status == "blocked")) ||
+					(match == terminal.AgentUnreported && session.Reference != "" && verdict == terminal.SessionMatches) {
 					ok = true
 				}
 			}

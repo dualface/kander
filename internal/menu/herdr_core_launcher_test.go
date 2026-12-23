@@ -12,8 +12,6 @@ import (
 	"github.com/dualface/kander/internal/config"
 )
 
-// fakeHC answers --version only: doctor must not ask hc about the core,
-// because every hc command starts a missing one.
 const fakeHC = `#!/bin/sh
 case "$1" in
 --version) printf '%s\n' 'hc 0.1.17' ;;
@@ -21,8 +19,6 @@ case "$1" in
 esac
 `
 
-// listenCore serves a fake core socket for the doctor subprocess and returns
-// its path.
 func listenCore(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "core.sock")
@@ -54,7 +50,7 @@ func TestDoctorReportsMissingHC(t *testing.T) {
 	if !strings.Contains(out, "hc: not installed") && !strings.Contains(out, config.Text("menu.not_installed", "hc")) {
 		t.Fatalf("missing hc not reported: %s", out)
 	}
-	// Doctor repairs a herdr-core launcher without hc like any unavailable launcher.
+
 	if cfg := readDoctorConfig(t, h); cfg.Launcher == "herdr-core" {
 		t.Fatalf("launcher=%s", cfg.Launcher)
 	}
@@ -76,8 +72,6 @@ func TestDoctorReportsHerdrCoreNotRunning(t *testing.T) {
 	}
 }
 
-// With herdr-core configured, doctor names the execution agents (both task
-// scales and the chat agent) that do not report through OSC 7501.
 func TestDoctorListsHerdrCoreAgentsWithoutProgramStatus(t *testing.T) {
 	h := newHarness(t)
 	h.installFake(true)
@@ -89,7 +83,7 @@ func TestDoctorListsHerdrCoreAgentsWithoutProgramStatus(t *testing.T) {
 		"kanban_agents": map[string]any{"large": "claude", "small": "cursor"}, "chat_agent": "opencode"})
 	h.writeConfig(payload)
 	code, _, out := h.run("doctor")
-	if code == 0 || !strings.Contains(out, "herdr-core cannot run them: cursor, opencode") {
+	if code != 0 || !strings.Contains(out, "(program_status): cursor, opencode.") || !strings.Contains(out, "herdr-core: running") {
 		t.Fatalf("%d %s", code, out)
 	}
 	payload["kanban_agents"] = map[string]any{"large": "claude", "small": "claude"}

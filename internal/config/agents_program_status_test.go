@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// Every built-in agent declares OSC 7501; only agents whose report was
-// observed in herdr-core declare that they send it.
 func TestEmbeddedAgentsDeclareProgramStatus(t *testing.T) {
 	want := map[string]ProgramStatus{
 		"claude":   {Reports: true, App: "claude-code"},
@@ -18,7 +16,7 @@ func TestEmbeddedAgentsDeclareProgramStatus(t *testing.T) {
 		"devin":    {Reports: true, App: "devin"},
 		"opencode": {Reports: false},
 		"droid":    {Reports: false},
-		"agy":      {Reports: false},
+		"agy":      {Reports: true, App: "antigravity"},
 	}
 	for _, name := range ExecutionAgents {
 		got := AgentFor(nil, name).ProgramStatus

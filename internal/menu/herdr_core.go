@@ -53,8 +53,7 @@ func validateHerdrCoreLauncher(cfg *config.Config, tools TerminalTools) bool {
 		warning(config.Text("herdr_core.doctor_launcher_not_running", tools.HerdrCoreDown))
 	}
 	if missing := agentsWithoutProgramStatus(cfg); len(missing) > 0 {
-		healthy = false
-		warning(config.Text("herdr_core.doctor_agents_unreported", strings.Join(missing, ", ")))
+		hint(config.Text("herdr_core.doctor_agents_unreported", strings.Join(missing, ", ")))
 	}
 	if healthy {
 		hint(config.Text("herdr_core.doctor_ready"))

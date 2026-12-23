@@ -21,29 +21,17 @@ func applyAgentDelivery(plan *LaunchPlan, cfg *config.Config, agent string) erro
 	} else {
 		plan.PromptDelivery = config.PromptDelivery{Mode: "argv"}
 	}
-	if err := rejectUnreportedAgent(plan, definition); err != nil {
-		return err
-	}
+	bindProgramStatusApp(plan, definition)
 	return rejectPaneDirectLauncher(*plan)
 }
 
-// rejectUnreportedAgent refuses, before any side effect, an agent that a
-// program status terminal cannot identify: the terminal names the agent only
-// through its OSC 7501 reports, so an agent without a reporting declaration
-// could never be observed, notified or dismissed there.
-func rejectUnreportedAgent(plan *LaunchPlan, definition config.AgentDefinition) error {
+func bindProgramStatusApp(plan *LaunchPlan, definition config.AgentDefinition) {
 	if !plan.capabilities().ProgramStatus {
-		return nil
+		return
 	}
-	if definition.ProgramStatus == nil {
-		return launchError("program_status.agent_undeclared", plan.Launcher, plan.agent)
+	if app, ok := config.ProgramStatusApp(definition); ok {
+		plan.programStatusApp = app
 	}
-	app, ok := config.ProgramStatusApp(definition)
-	if !ok {
-		return launchError("program_status.agent_not_reporting", plan.Launcher, plan.agent)
-	}
-	plan.programStatusApp = app
-	return nil
 }
 
 func clonePlanDelivery(src *config.PromptDelivery) *config.PromptDelivery {
@@ -80,7 +68,7 @@ func attachPrompt(plan *LaunchPlan, args []string, prompt string) []string {
 }
 
 func completePaneDelivery(plan LaunchPlan, outcome LaunchOutcome) error {
-	if plan.capabilities().ProgramStatus {
+	if plan.capabilities().ProgramStatus && plan.programStatusApp != "" {
 		if err := waitProgramStatus(plan, outcome); err != nil {
 			return err
 		}
@@ -98,13 +86,8 @@ func completePaneDelivery(plan LaunchPlan, outcome LaunchOutcome) error {
 	return nil
 }
 
-// waitAgentRecognized waits, within the ready deadline, until a backend that
-// reports agent identity names an agent in the pane. herdr routes `agent
-// prompt` only to panes it has recognized, which can lag behind the TUI ready
-// mark. A pane that stays unrecognized is delivered to anyway, so the delivery
-// primitive reports its own error.
 func waitAgentRecognized(plan LaunchPlan, outcome LaunchOutcome, deadline time.Time) {
-	if !plan.capabilities().AgentIdentity {
+	if caps := plan.capabilities(); !caps.AgentIdentity || caps.ProgramStatus {
 		return
 	}
 	for {
@@ -235,8 +218,7 @@ func readPaneOutput(plan LaunchPlan, outcome LaunchOutcome) (string, error) {
 }
 
 func deliverPromptToPane(plan LaunchPlan, outcome LaunchOutcome) error {
-	// A backend that waits on the agent TUI itself runs unbounded; typed keys
-	// are bounded per command.
+
 	conn := boundedSpawnConn(plan)
 	if plan.capabilities().WaitOutput {
 		conn = spawnConn(plan)

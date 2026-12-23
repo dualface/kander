@@ -20,6 +20,8 @@ const (
 	AliveOrphaned    = "alive-orphaned"
 	IdentityMismatch = "identity-mismatch"
 	Unprobeable      = "unprobeable"
+
+	RuntimeUnreported = "unreported"
 )
 
 var (

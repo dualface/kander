@@ -28,23 +28,25 @@ const (
 	agentBlocked
 	agentWaiting
 	agentLost
+	agentUnreported
 )
 
-// agentClassGlyphs keep every class distinguishable without color.
 var agentClassGlyphs = map[agentClass]string{
-	agentWorking: "◐",
-	agentBlocked: "!",
-	agentWaiting: "○",
-	agentLost:    "×",
-	agentUnknown: "?",
+	agentWorking:    "◐",
+	agentBlocked:    "!",
+	agentWaiting:    "○",
+	agentLost:       "×",
+	agentUnreported: "◌",
+	agentUnknown:    "?",
 }
 
 var agentClassLabels = map[agentClass]string{
-	agentWorking: "tui.agent_status_working",
-	agentBlocked: "tui.agent_status_blocked",
-	agentWaiting: "tui.agent_status_waiting",
-	agentLost:    "tui.agent_status_lost",
-	agentUnknown: "tui.agent_status_unknown",
+	agentWorking:    "tui.agent_status_working",
+	agentBlocked:    "tui.agent_status_blocked",
+	agentWaiting:    "tui.agent_status_waiting",
+	agentLost:       "tui.agent_status_lost",
+	agentUnreported: "tui.agent_status_unreported",
+	agentUnknown:    "tui.agent_status_unknown",
 }
 
 // agentStatus is the last observation of one card. window ties it to the
@@ -92,8 +94,9 @@ func agentClassOf(report liveness.Report) agentClass {
 		case "blocked":
 			return agentBlocked
 		case "idle", "done":
-			// herdr "done" means the agent finished its turn, not the card.
 			return agentWaiting
+		case liveness.RuntimeUnreported:
+			return agentUnreported
 		}
 	}
 	return agentUnknown
@@ -225,6 +228,8 @@ func agentClassColor(p palette, class agentClass) lipgloss.Color {
 		return p.Warn
 	case agentWaiting:
 		return p.Accent
+	case agentUnreported:
+		return p.Base
 	}
 	return p.Dim
 }
@@ -282,7 +287,7 @@ func (a *App) agentStatusLine(task Task) string {
 // agentStatusHelpEntries is the help legend of the card marks.
 func agentStatusHelpEntries() []helpEntry {
 	entries := make([]helpEntry, 0, len(agentClassGlyphs))
-	for _, class := range []agentClass{agentWorking, agentBlocked, agentWaiting, agentLost, agentUnknown} {
+	for _, class := range []agentClass{agentWorking, agentBlocked, agentWaiting, agentLost, agentUnreported, agentUnknown} {
 		entries = append(entries, helpEntry{agentClassGlyphs[class], t(agentClassLabels[class])})
 	}
 	return entries

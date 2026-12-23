@@ -176,7 +176,7 @@ func Start(root, agentOverride, launcherOverride, taskID string) (result StartRe
 		failure := asLaunchFailure(err)
 		result.Outcome = failure.Outcome
 		err = settleFailedLaunch(root, plan, moved, entry.State, failure, original)
-		// Only a finished rollback leaves no executor to read the task file.
+
 		taskFileHandedOff = err != failure.Err
 	} else {
 		taskFileHandedOff = true
@@ -225,9 +225,7 @@ func PreviewStart(root, taskID string) (preview StartPreview, err error) {
 	if err != nil {
 		return StartPreview{}, err
 	}
-	// The TUI moves a backlog card to todo after this preview, so an agent the
-	// launcher cannot run is refused here, before that move.
-	if err := programStatusPreflight(cfg, launcher, agent); err != nil {
+	if err := agentPreflight(cfg, agent); err != nil {
 		return StartPreview{}, err
 	}
 	return StartPreview{TaskID: taskID, State: snapshot.Entry.State, Size: snapshot.Entry.Kind, Agent: agent, Launcher: launcher}, nil

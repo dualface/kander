@@ -79,7 +79,7 @@ func PrepareAction(root string, s board.Snapshot, message string, o DispatchOpti
 			return board.Dispatch{}, true, err
 		}
 	}
-	// Print identity even if later preparation fails, and always before a send.
+
 	fmt.Fprintln(os.Stdout, t("launch.dispatch_id", o.ID))
 	if o.Base == "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -91,7 +91,7 @@ func PrepareAction(root string, s board.Snapshot, message string, o DispatchOpti
 		o.Base = strings.TrimSpace(string(b))
 	}
 	in := board.DispatchInput{ID: o.ID, TaskID: s.Entry.TaskID, Kind: o.Kind, Message: message, Base: o.Base, Evidence: evidence}
-	// Defaults are persisted by the board; only this new request supplies a deadline.
+
 	in.CreatedAt = time.Now().UTC()
 	in.ConfirmBy = in.CreatedAt.Add(time.Duration(timeout * float64(time.Second)))
 	d, err := PrepareBoundDispatch(root, in)
@@ -186,10 +186,9 @@ func commandResume(root string, agent *string, launcher, task, message, messageF
 	if err != nil {
 		return err
 	}
-	// A new dispatch is the first write of this resume; a retry of an existing
-	// one is checked by resumeDispatch after its receipt is reconciled.
+
 	if !dispatchExists(root, task, o.ID) {
-		if err = launchPreflight(cfg, launcher, agent, s.Text); err != nil {
+		if err = launchPreflight(cfg, agent, s.Text); err != nil {
 			return err
 		}
 	}
@@ -233,7 +232,7 @@ func resumeDispatch(parent context.Context, root string, agent *string, launcher
 	if d.State == board.DispatchCompleted || d.State == board.DispatchAccepted && agent == nil {
 		return PrintDispatchResult(d)
 	}
-	// Everything below may reauthorize the dispatch or launch an agent.
+
 	cfg, err := loadEffective()
 	if err != nil {
 		return err
@@ -242,7 +241,7 @@ func resumeDispatch(parent context.Context, root string, agent *string, launcher
 	if err != nil {
 		return err
 	}
-	if err := launchPreflight(cfg, launcher, agent, card.Text); err != nil {
+	if err := launchPreflight(cfg, agent, card.Text); err != nil {
 		return err
 	}
 	if d.State != board.DispatchAccepted {
@@ -250,8 +249,7 @@ func resumeDispatch(parent context.Context, root string, agent *string, launcher
 			return err
 		}
 	}
-	// Accepted work may outlive the original deadline. Observe and fence it
-	// before attaching the new epoch's budget to delivery and launch validation.
+
 	if d.State == board.DispatchAccepted {
 		next, err := RecoverAcceptedDispatch(parent, root, d)
 		if err != nil {
@@ -280,8 +278,7 @@ func resumeDispatch(parent context.Context, root string, agent *string, launcher
 	if err != nil {
 		return err
 	}
-	// Legacy launch now operates on the current fenced snapshot; its rollback
-	// cannot erase a receipt consumed while launch/liveness validation ran.
+
 	paths, err := currentInstallPaths()
 	if err != nil {
 		return err
@@ -327,8 +324,7 @@ func ParseDispatchOptions(args []string) ([]string, DispatchOptions, error) {
 		field, ok := values[name]
 		if !ok {
 			rest = append(rest, args[i])
-			// Preserve the value boundary owned by the notify/resume parser.
-			// A message or path may itself look like a dispatch control option.
+
 			if !inline && i+1 < len(args) {
 				switch name {
 				case "--message", "--message-file", "--timeout", "--agent", "--launcher", "--pane", "--decision":
@@ -384,8 +380,7 @@ func validateResumedDispatch(root string, entry board.Entry, text string, plan L
 	if err = validateResumedAgentReceipt(plan, outcome, session, timeout, receipt); err != nil {
 		return err
 	}
-	// Process liveness can consume the entire acceptance budget. Reconcile once
-	// more before reporting pending; preserve any executor whose delivery is unknown.
+
 	consumed, err := receipt()
 	if err != nil {
 		return err

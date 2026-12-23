@@ -48,7 +48,7 @@ func TestChatAndStartPreflightJudgeTheirOwnAgent(t *testing.T) {
 	if _, _, err := chatDefaults(cfg); err == nil || !strings.Contains(err.Error(), "newagent") {
 		t.Fatalf("an unknown Chat Agent must be refused: %v", err)
 	}
-	if err := programStatusPreflight(cfg, "foreground", "newagent"); err == nil || !strings.Contains(err.Error(), "newagent") {
+	if err := agentPreflight(cfg, "newagent"); err == nil || !strings.Contains(err.Error(), "newagent") {
 		t.Fatalf("the shared preflight must refuse an unknown agent first: %v", err)
 	}
 }
