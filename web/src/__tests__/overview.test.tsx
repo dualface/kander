@@ -594,4 +594,124 @@ describe("cross-project overview views", () => {
     const detailFwd = await screen.findByRole("complementary", { name: "Task details" });
     expect(await within(detailFwd).findByRole("heading", { name: ZETA_WORK.title })).toBeInTheDocument();
   });
+
+  it("lets an in-flight 1300ms overview fetch finish under continuous 200ms SSE frames and updates within 5s (PMQA-005)", async () => {
+    const server = overviewServer();
+    await renderApp(server, "#/inflight", false);
+    await screen.findByText(ALPHA_WORK.title);
+
+    const stream = await waitFor(() => {
+      const found = FakeEventSource.instances.find((es) => es.url.startsWith("/api/overview/events"));
+      expect(found).toBeDefined();
+      return found!;
+    });
+
+    const alphaMovedToReview = {
+      ...ALPHA_WORK,
+      state: "review",
+      agent_status: { class: "working", status: "alive", runtime_state: "working", reason: "reviewing", valid: true },
+    };
+    const nextPayload = makeOverview({
+      cursor: "e1:99",
+      projects: [
+        {
+          id: "p-alpha",
+          name: "alpha",
+          is_local_cwd: false,
+          counts: { backlog: 2, todo: 1, working: 0, review: 2 },
+          inflight: [alphaMovedToReview, ALPHA_REVIEW],
+        },
+      ],
+    });
+
+    vi.useFakeTimers();
+    let overviewCalls = 0;
+    server.on("GET", "/api/overview", (call) => {
+      overviewCalls += 1;
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => resolve({ body: nextPayload }), 1300);
+        call.signal?.addEventListener("abort", () => {
+          clearTimeout(timer);
+          const abortErr = new Error("Aborted");
+          abortErr.name = "AbortError";
+          reject(abortErr);
+        });
+      });
+    });
+
+    for (let t = 0; t <= 6000; t += 200) {
+      if (t !== 1000) {
+        act(() => {
+          stream.emit("events", { cursor: `e1:${30 + t / 200}`, events: [{ seq: 30 + t / 200, type: "task.moved", task_id: ALPHA_WORK.task_id }] });
+        });
+      }
+      if (t === 200) {
+        expect(overviewCalls).toBe(0);
+      }
+      if (t === 1000) {
+        expect(overviewCalls).toBe(1);
+      }
+      if (t === 5000) {
+        const alphaRegion = screen.getByRole("region", { name: "alpha" });
+        const row = within(alphaRegion).getByRole("button", { name: new RegExp(ALPHA_WORK.title) });
+        expect(row).toHaveTextContent("Review");
+      }
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(200);
+      });
+    }
+    vi.useRealTimers();
+  });
+
+  it("keeps focus on the nearest same-card/adjacent control with preventScroll when a mid-list item disappears on refresh (PMQA-006)", async () => {
+    const server = overviewServer();
+    await renderApp(server, "#/projects", false);
+    const cards = await screen.findAllByRole("article");
+    const alphaCard = cards[1];
+    const alphaAttention = within(alphaCard).getByRole("button", { name: /1 need attention.*alpha/ });
+    alphaAttention.focus();
+    expect(document.activeElement).toBe(alphaAttention);
+
+    const stream = await waitFor(() => {
+      const found = FakeEventSource.instances.find((es) => es.url.startsWith("/api/overview/events") && !es.closed);
+      expect(found).toBeDefined();
+      return found!;
+    });
+
+    server.on("GET", "/api/overview", {
+      body: makeOverview({
+        cursor: "e1:40",
+        projects: [
+          {
+            id: "p-1",
+            name: PROJECT,
+            is_local_cwd: true,
+            counts: { backlog: 1, todo: 3, working: 1, review: 1 },
+            inflight: [EPSILON, DELTA],
+          },
+          {
+            id: "p-alpha",
+            name: "alpha",
+            is_local_cwd: false,
+            counts: { backlog: 2, todo: 1, working: 1, review: 0 },
+            inflight: [ALPHA_WORK],
+          },
+          {
+            id: "p-zeta",
+            name: "zeta",
+            is_local_cwd: false,
+            counts: { backlog: 0, todo: 2, working: 0, review: 0 },
+            inflight: [],
+          },
+        ],
+      }),
+    });
+
+    act(() => {
+      stream.emit("events", { cursor: "e1:40", events: [{ seq: 40, type: "task.moved", task_id: ALPHA_REVIEW.task_id }] });
+    });
+
+    await waitFor(() => expect(within(screen.getAllByRole("article")[1]).queryByRole("button", { name: /need attention/ })).not.toBeInTheDocument());
+    expect(document.activeElement).toBe(within(screen.getAllByRole("article")[1]).getByRole("button", { name: "Open alpha board" }));
+  });
 });

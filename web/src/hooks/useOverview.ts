@@ -21,6 +21,8 @@ export function useOverview(api: ApiClient, active: boolean, eventsEnabled: bool
   const sequence = useRef(0);
   const controller = useRef<AbortController | null>(null);
   const activeRef = useRef(active);
+  const inFlightRef = useRef(false);
+  const pendingEventRefreshRef = useRef(false);
   activeRef.current = active;
 
   const reload = useCallback(async (): Promise<OverviewResponse | null> => {
@@ -28,6 +30,7 @@ export function useOverview(api: ApiClient, active: boolean, eventsEnabled: bool
     const current = new AbortController();
     controller.current = current;
     const id = ++sequence.current;
+    inFlightRef.current = true;
     setState((previous) => ({ ...previous, loading: true }));
     try {
       const data = await api.overview(current.signal);
@@ -42,12 +45,22 @@ export function useOverview(api: ApiClient, active: boolean, eventsEnabled: bool
       }
       setState((previous) => ({ ...previous, loading: false, error: errorMessage(error) }));
       return null;
+    } finally {
+      if (id === sequence.current) {
+        inFlightRef.current = false;
+        if (pendingEventRefreshRef.current && activeRef.current) {
+          pendingEventRefreshRef.current = false;
+          void reload();
+        }
+      }
     }
   }, [api]);
 
   useEffect(() => {
     if (!active) {
       sequence.current += 1;
+      inFlightRef.current = false;
+      pendingEventRefreshRef.current = false;
       controller.current?.abort();
       controller.current = null;
       return;
@@ -55,6 +68,8 @@ export function useOverview(api: ApiClient, active: boolean, eventsEnabled: bool
     void reload();
     return () => {
       sequence.current += 1;
+      inFlightRef.current = false;
+      pendingEventRefreshRef.current = false;
       controller.current?.abort();
       controller.current = null;
     };
@@ -63,9 +78,14 @@ export function useOverview(api: ApiClient, active: boolean, eventsEnabled: bool
   const scheduleRefresh = useDebouncedRefresh(
     300,
     () => {
-      if (activeRef.current) {
-        void reload();
+      if (!activeRef.current) {
+        return;
       }
+      if (inFlightRef.current) {
+        pendingEventRefreshRef.current = true;
+        return;
+      }
+      void reload();
     },
     1000,
   );
