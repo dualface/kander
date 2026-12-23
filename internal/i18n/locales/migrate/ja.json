@@ -8,7 +8,12 @@
   "migrate.config_summary_header": "既存のグローバル設定（{{.V0}}）：",
   "migrate.config_preserved": "保持された設定：{{.V0}}",
   "migrate.config_tiers_folded": "自動移行された実行ティア（large/small -> routine/standard/hard/frontier）：{{.V0}}",
-  "migrate.config_retired_dropped": "削除された廃止キー（元のファイルはバックアップ済み）：{{.V0}}",
+  "migrate.config_tiers_pending": "未変換の実行ティア（large/small -> routine/standard/hard/frontier、ディスク上は未変更）：{{.V0}}",
+  "migrate.config_retired_dropped": "削除された廃止キー：{{.V0}}",
+  "migrate.config_retired_pending": "ディスク上に残っている廃止キー（未削除）：{{.V0}}",
+  "migrate.config_backup_created": "設定のバックアップ先：{{.V0}}",
+  "migrate.config_backup_not_needed": "設定の修復が完了しました（追加バックアップ不要）。",
+  "migrate.config_not_modified": "読み取り専用チェックのみ実行しました：config.json は変更されず、バックアップも作成されていません（修復するには kander doctor を実行してください）。",
   "migrate.config_policy_note": "Project Policy とローカル設定の境界：\nv2 ではプロジェクト共通のレビュー設定（review_stages、review_mode、reviewers、combined_review）はサーバーに保存され、各プロジェクトのバインド時にローカル設定から自動初期化されます。個人の好み（言語、launcher、TUI テーマ、agents.<name>.config_dir）はローカルに残ります。",
   "migrate.agents_found_title": "旧インライン Agent 定義が見つかりました",
   "migrate.agents_found_body": "v2 ではカスタム Agent を config.json ではなく ~/.local/share/kander/agents/<name>.json から読み込みます。\n検出された項目：\n{{.V0}}",
@@ -49,6 +54,7 @@
   "migrate.legacy_project_clean": ".kander/ を整理し .kander/config.json を移行する（推奨）",
   "migrate.legacy_project_skip": "今回は .kander/ をそのまま残す",
   "migrate.legacy_project_repaired": "{{.V0}} の旧 .kander/ を整理しました（移行キー：{{.V1}}）。",
+  "migrate.legacy_project_kept": "{{.V0}} は実行せずに保持しました（{{.V1}}）。不要であれば手動で削除してください。",
   "migrate.legacy_project_failed": "{{.V0}} の .kander/ の整理が一部失敗しました：{{.V1}}",
   "migrate.legacy_terminals_title": ".kander/share/terminals/ にカスタム端末定義が見つかりました",
   "migrate.legacy_terminals_body": "v2 は ~/.local/share/kander/terminals/ からカスタム端末定義を読み込みます。\n対象ファイル：\n{{.V0}}",
@@ -69,6 +75,7 @@
   "migrate.import_retry_skip_project": "このプロジェクトをスキップして続行（後で kander server import で再試行可能）",
   "migrate.import_manual_hint": "ソース側の問題を修正後、手動で再試行できます：\n  kander server import --project {{.V0}} --from {{.V1}}",
   "migrate.init_failed": "プロジェクト {{.V0}} のバインドに失敗しました：{{.V1}}（cd {{.V2}} && kander init --project {{.V0}} で再試行できます）。",
+  "migrate.init_remark_warning": "プロジェクト {{.V0}} の初期化警告：{{.V1}}（cd {{.V2}} && kander init --project {{.V0}} または kander project policy init で修復できます）。",
   "migrate.project_done_summary": "プロジェクト {{.V0}} の移行とバインドが完了しました（{{.V1}}）。",
   "migrate.project_git_commit_origin": "{{.V0}} でルールファイルをコミット＆プッシュしてください（コミット後にタスク worktree がルールを読み込みます）：\n  cd {{.V0}}\n  git add {{.V1}} && git commit -m \"chore: add Kander v2 project rules reference\" && git push",
   "migrate.project_git_commit_local": "{{.V0}} でルールファイルをコミットしてください（コミット後にタスク worktree がルールを読み込みます）：\n  cd {{.V0}}\n  git add {{.V1}} && git commit -m \"chore: add Kander v2 project rules reference\"",
@@ -91,5 +98,7 @@
   "migrate.guide_doc_started": "docs/getting-started-ja.md             Kander v2 入門ガイド",
   "migrate.first_run_complete_header": "Kander v2 アップグレードガイドが完了しました。",
   "migrate.first_run_open_imported": "移行済みプロジェクトのボードは次のコマンドで開けます：\n{{.V0}}",
-  "migrate.first_run_next_unbound": "カレントディレクトリはまだ v2 プロジェクトにバインドされていません：\n  kander migrate                      旧 v1 プロジェクトをインポート\n  kander init --project <name>        現在のリポジトリを v2 にバインド"
+  "migrate.first_run_next_unbound": "カレントディレクトリはまだ v2 プロジェクトにバインドされていません：\n  kander migrate                      旧 v1 プロジェクトをインポート\n  kander init --project <name>        現在のリポジトリを v2 にバインド",
+  "migrate.mark_guided_failed": "警告：初回ガイド完了状態を host.json に記録できませんでした：{{.V0}}（いつでも kander migrate を再実行できます）。",
+  "migrate.first_run_error": "移行ウィザードでエラーが発生しました：{{.V0}}（いつでも kander migrate を再実行できます）。"
 }

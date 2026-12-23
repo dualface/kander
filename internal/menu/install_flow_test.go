@@ -527,10 +527,10 @@ func TestInstallFlowChainsPostV1GuideOnce(t *testing.T) {
 		return install.V1Detection{Detected: true, HasScopeConfig: true}
 	}
 	guideCalls := 0
-	var gotSummary *config.V1ConfigSummary
-	PostV1InstallGuide = func(_ install.WizardUI, preSummary *config.V1ConfigSummary, _ string) PostV1GuideResult {
+	var gotInput PostV1GuideInput
+	PostV1InstallGuide = func(_ install.WizardUI, in PostV1GuideInput) PostV1GuideResult {
 		guideCalls++
-		gotSummary = preSummary
+		gotInput = in
 		*order = append(*order, "v1-guide")
 		return PostV1GuideResult{Ran: true, BoundCWD: false, Imported: []string{"/tmp/demo-v1"}}
 	}
@@ -549,8 +549,8 @@ func TestInstallFlowChainsPostV1GuideOnce(t *testing.T) {
 	testassert.True(t, outcome.V1Guided)
 	testassert.False(t, outcome.BoundCWD)
 	testassert.Eq(t, guideCalls, 1)
-	testassert.NotNil(t, gotSummary)
-	testassert.True(t, slices.Contains(gotSummary.RetiredKeys, "install_rules"))
+	testassert.NotNil(t, gotInput.PreSummary)
+	testassert.True(t, slices.Contains(gotInput.PreSummary.RetiredKeys, "install_rules"))
 	testassert.True(t, slices.Equal(*order, []string{"copy", "steps", "report", "steps-end", "v1-guide"}), "unbound handoff must skip installHandoff: %v", *order)
 	testassert.Contains(t, stderr, "/tmp/demo-v1")
 
@@ -563,4 +563,47 @@ func TestInstallFlowChainsPostV1GuideOnce(t *testing.T) {
 	testassert.Eq(t, code, 0)
 	testassert.False(t, outcome.V1Guided)
 	testassert.Eq(t, guideCalls, 1, "already-guided host must not repeat PostV1InstallGuide")
+}
+
+func TestInstallFlowCancelOnBoundCWDStillHandsOff(t *testing.T) {
+	newSetupEnv(t)
+	quietWizardLanguage(t)
+	stubServices(t, &fakeServices{})
+	order := flowSeams(t)
+	installDoctor = func(run doctorRun, show func(ReportLine)) doctorOutcome {
+		*order = append(*order, "steps")
+		show(ReportLine{Level: LevelOK, Text: "line"})
+		*order = append(*order, "steps-end")
+		return doctorOutcome{
+			Healthy: true,
+			Steps: SetupResult{
+				ConfigRepaired:   true,
+				ConfigBackupPath: "/tmp/config.json.bak.1",
+			},
+		}
+	}
+
+	oldDetect, oldGuide := detectV1, PostV1InstallGuide
+	detectV1 = func(string) install.V1Detection {
+		return install.V1Detection{Detected: true, HasScopeConfig: true}
+	}
+	var gotInput PostV1GuideInput
+	PostV1InstallGuide = func(_ install.WizardUI, in PostV1GuideInput) PostV1GuideResult {
+		gotInput = in
+		*order = append(*order, "v1-guide")
+		return PostV1GuideResult{Ran: true, Cancelled: true, BoundCWD: true}
+	}
+	t.Cleanup(func() {
+		detectV1 = oldDetect
+		PostV1InstallGuide = oldGuide
+	})
+
+	code, outcome := runInstallFlowOutcome(newScriptUI(t, "", "local", "", ""), true)
+	testassert.Eq(t, code, 0)
+	testassert.True(t, outcome.V1Guided)
+	testassert.True(t, outcome.Cancelled)
+	testassert.True(t, outcome.BoundCWD)
+	testassert.True(t, gotInput.ConfigRepaired)
+	testassert.Eq(t, gotInput.BackupPath, "/tmp/config.json.bak.1")
+	testassert.True(t, slices.Equal(*order, []string{"copy", "steps", "report", "steps-end", "v1-guide", "handoff"}), "bound cwd after cancel must still handoff: %v", *order)
 }

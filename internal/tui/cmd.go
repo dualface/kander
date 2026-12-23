@@ -81,6 +81,8 @@ var runningOtherBinary = install.RunningOtherBinary
 func Run() int {
 	postInstall := os.Getenv(install.EnvPostInstall) != ""
 	_ = os.Unsetenv(install.EnvPostInstall)
+	postCopy := os.Getenv(install.EnvPostCopy) != ""
+	_ = os.Unsetenv(install.EnvPostCopy)
 
 	if err := requireTerminal(); err != nil {
 		return fail(err)
@@ -90,7 +92,7 @@ func Run() int {
 		return fail(err)
 	}
 	skipStartup := postInstall || warnOtherBinary()
-	if !skipStartup && configExists {
+	if !skipStartup && !postCopy && configExists {
 		if handled, code := checkStartupCopy(); handled {
 			return code
 		}

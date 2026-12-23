@@ -296,6 +296,45 @@ func TestStartupInstallV1GuidedUnboundExitsCleanly(t *testing.T) {
 	}
 }
 
+func TestPostCopyStillEntersStartupInstallAndV1Guide(t *testing.T) {
+	setupStartupRun(t, startupRunOpts{
+		writeConfig: true,
+		language:    "en",
+		skipInstall: true,
+		checkCopy: func() (bool, int) {
+			t.Fatal("post-copy startup must not repeat startup binary copy")
+			return true, 1
+		},
+	})
+	t.Setenv(install.EnvPostCopy, "1")
+	oldCheck, oldRun, oldRes, oldOut := checkStartupInstall, runStartupInstall, runStartupInstallResult, doctorAckOut
+	installChecked := false
+	installRan := false
+	checkStartupInstall = func() menu.StartupInstall {
+		installChecked = true
+		return menu.StartupInstall{Enter: true, StepsPending: true}
+	}
+	runStartupInstall = nil
+	runStartupInstallResult = func() menu.StartupInstallOutcome {
+		installRan = true
+		return menu.StartupInstallOutcome{
+			Confirmed: true,
+			V1Guided:  true,
+			BoundCWD:  false,
+		}
+	}
+	var out strings.Builder
+	doctorAckOut = &out
+	t.Cleanup(func() {
+		checkStartupInstall, runStartupInstall, runStartupInstallResult, doctorAckOut = oldCheck, oldRun, oldRes, oldOut
+	})
+	testassert.Eq(t, Run(), 0, "post-copy v1 first-run must exit 0 cleanly in unbound cwd")
+	testassert.True(t, installChecked, "post-copy must still run CheckStartupInstall")
+	testassert.True(t, installRan, "post-copy must still enter startup install and v1 guide")
+	testassert.Eq(t, os.Getenv(install.EnvPostCopy), "", "KANDER_POST_COPY must be cleared")
+	testassert.Contains(t, out.String(), "kander migrate")
+}
+
 func TestRemoteBoardReadsAndActionsWithoutLocalBoard(t *testing.T) {
 	store, err := server.Open(server.Options{DataDir: t.TempDir(), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	testassert.NoErr(t, err)

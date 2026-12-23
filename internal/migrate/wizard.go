@@ -20,6 +20,8 @@ import (
 type RunOptions struct {
 	UI               install.WizardUI
 	PreRepairSummary *config.V1ConfigSummary
+	ConfigRepaired   bool
+	BackupPath       string
 	ScanDir          string
 	FromDir          string
 	FirstRun         bool
@@ -33,10 +35,11 @@ type RunOptions struct {
 }
 
 type RunResult struct {
-	Imported  []ProjectImportResult
-	BoundCWD  bool
-	Cancelled bool
-	Completed bool
+	Imported       []ProjectImportResult
+	BoundCWD       bool
+	Cancelled      bool
+	Completed      bool
+	GuideRecordErr error
 }
 
 func (r RunResult) HasFailure() bool {
@@ -70,19 +73,25 @@ func Run(ctx context.Context, opts RunOptions) (RunResult, error) {
 	opts.CWD = cwd
 
 	var result RunResult
-	mark := func() {
+	mark := func() error {
 		fn := opts.MarkGuided
 		if fn == nil {
 			fn = defaultMarkGuided
 		}
-		_ = fn(time.Now().UTC())
+		if err := fn(time.Now().UTC()); err != nil {
+			result.GuideRecordErr = err
+			fmt.Fprintln(errOut, config.Text("migrate.mark_guided_failed", err.Error()))
+			return err
+		}
+		return nil
 	}
 	handleCancel := func(err error) (RunResult, error) {
+		result.BoundCWD = isCWDBound(cwd, result.Imported)
 		if errors.Is(err, install.ErrWizardCancelled) {
 			result.Cancelled = true
 			fmt.Fprintln(errOut, config.Text("migrate.cancelled_hint"))
 			if opts.FirstRun {
-				mark()
+				_ = mark()
 			}
 			return result, nil
 		}
@@ -90,7 +99,7 @@ func Run(ctx context.Context, opts RunOptions) (RunResult, error) {
 	}
 
 	if opts.FromDir == "" && opts.ScanDir == "" {
-		if err := runConfigStep(opts.UI, opts.PreRepairSummary, out); err != nil {
+		if err := runConfigStep(opts.UI, opts.PreRepairSummary, opts.ConfigRepaired, opts.BackupPath, out); err != nil {
 			return handleCancel(err)
 		}
 	}
@@ -110,7 +119,9 @@ func Run(ctx context.Context, opts RunOptions) (RunResult, error) {
 	}
 
 	result.Completed = true
-	mark()
+	if markErr := mark(); markErr != nil {
+		return result, markErr
+	}
 	return result, nil
 }
 

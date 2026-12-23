@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	"fmt"
 	"os"
 
 	"golang.org/x/term"
@@ -15,16 +16,21 @@ import (
 
 func init() {
 	cli.Register(migrate.NewCommand)
-	menu.PostV1InstallGuide = func(ui install.WizardUI, preSummary *config.V1ConfigSummary, cwd string) menu.PostV1GuideResult {
-		res, _ := migrate.Run(context.Background(), migrate.RunOptions{
+	menu.PostV1InstallGuide = func(ui install.WizardUI, in menu.PostV1GuideInput) menu.PostV1GuideResult {
+		res, err := migrate.Run(context.Background(), migrate.RunOptions{
 			UI:               ui,
-			PreRepairSummary: preSummary,
+			PreRepairSummary: in.PreSummary,
+			ConfigRepaired:   in.ConfigRepaired,
+			BackupPath:       in.BackupPath,
 			FirstRun:         true,
-			CWD:              cwd,
+			CWD:              in.CWD,
 			Out:              os.Stderr,
 			Err:              os.Stderr,
 			ErrTTY:           term.IsTerminal(int(os.Stderr.Fd())),
 		})
+		if err != nil && res.GuideRecordErr == nil {
+			fmt.Fprintln(os.Stderr, config.Text("migrate.first_run_error", err.Error()))
+		}
 		var imported []string
 		for _, item := range res.Imported {
 			if item.Err == nil && item.Root != "" {
@@ -32,10 +38,11 @@ func init() {
 			}
 		}
 		return menu.PostV1GuideResult{
-			Ran:       true,
-			Cancelled: res.Cancelled,
-			BoundCWD:  res.BoundCWD,
-			Imported:  imported,
+			Ran:            true,
+			Cancelled:      res.Cancelled,
+			BoundCWD:       res.BoundCWD,
+			Imported:       imported,
+			GuideRecordErr: res.GuideRecordErr,
 		}
 	}
 }

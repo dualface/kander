@@ -8,7 +8,12 @@
   "migrate.config_summary_header": "已检测全局配置（{{.V0}}）：",
   "migrate.config_preserved": "已保留的个人/模型设置：{{.V0}}",
   "migrate.config_tiers_folded": "已自动折叠旧执行档位（large/small -> routine/standard/hard/frontier）：{{.V0}}",
-  "migrate.config_retired_dropped": "已清理的退役配置键（原文件已自动备份）：{{.V0}}",
+  "migrate.config_tiers_pending": "磁盘中待折叠的旧执行档位（large/small -> routine/standard/hard/frontier，尚未写回）：{{.V0}}",
+  "migrate.config_retired_dropped": "已清理的退役配置键：{{.V0}}",
+  "migrate.config_retired_pending": "磁盘中待清理的退役配置键（尚未移除）：{{.V0}}",
+  "migrate.config_backup_created": "原配置已备份至：{{.V0}}",
+  "migrate.config_backup_not_needed": "配置修复已完成，无需额外创建备份文件。",
+  "migrate.config_not_modified": "当前为只读检查：尚未修改 config.json，也未创建备份文件（可运行 kander doctor 执行修复）。",
   "migrate.config_policy_note": "项目策略（Project Policy）与本地配置边界：\nv2 中团队/项目的审核策略（review_stages、review_mode、reviewers、combined_review）统一保存在服务端，并在各项目绑定时从现有本地配置自动初始化；个人偏好（语言、launcher、TUI 主题、agents.<name>.config_dir）仍保留在本地。",
   "migrate.agents_found_title": "检测到旧版内联 Agent 定义",
   "migrate.agents_found_body": "v2 改为从 ~/.local/share/kander/agents/<name>.json 加载自定义 Agent，不再读取 config.json 中的旧版内联字段。\n检测到以下条目：\n{{.V0}}",
@@ -49,6 +54,7 @@
   "migrate.legacy_project_clean": "清理 .kander/ 并迁移 .kander/config.json（推荐）",
   "migrate.legacy_project_skip": "暂时保留 .kander/",
   "migrate.legacy_project_repaired": "已清理 {{.V0}} 中的旧 .kander/（已迁移配置键：{{.V1}}）。",
+  "migrate.legacy_project_kept": "已保留 {{.V0}} 且未执行该文件（{{.V1}}）；确认无用后可手动删除。",
   "migrate.legacy_project_failed": "清理 {{.V0}} 中的 .kander/ 未完全成功：{{.V1}}",
   "migrate.legacy_terminals_title": "在 .kander/share/terminals/ 发现自定义终端定义",
   "migrate.legacy_terminals_body": "v2 仅从全局目录 ~/.local/share/kander/terminals/ 读取自定义终端定义。\n发现以下文件：\n{{.V0}}",
@@ -69,6 +75,7 @@
   "migrate.import_retry_skip_project": "跳过此项目并继续（稍后可手动运行 kander server import）",
   "migrate.import_manual_hint": "修复源看板问题后可手动重试：\n  kander server import --project {{.V0}} --from {{.V1}}",
   "migrate.init_failed": "绑定项目 {{.V0}} 失败：{{.V1}}（可稍后运行 cd {{.V2}} && kander init --project {{.V0}}）。",
+  "migrate.init_remark_warning": "项目 {{.V0}} 初始化提醒：{{.V1}}（可运行 cd {{.V2}} && kander init --project {{.V0}} 或 kander project policy init 修复）。",
   "migrate.project_done_summary": "项目 {{.V0}} 已完成导入并绑定（{{.V1}}）。",
   "migrate.project_git_commit_origin": "请在 {{.V0}} 中提交并推送规则文件（提交后新开的任务 worktree 才会加载 Kander 规则）：\n  cd {{.V0}}\n  git add {{.V1}} && git commit -m \"chore: add Kander v2 project rules reference\" && git push",
   "migrate.project_git_commit_local": "请在 {{.V0}} 中提交规则文件（提交后新开的任务 worktree 才会加载 Kander 规则）：\n  cd {{.V0}}\n  git add {{.V1}} && git commit -m \"chore: add Kander v2 project rules reference\"",
@@ -91,5 +98,7 @@
   "migrate.guide_doc_started": "docs/getting-started-cn.md             Kander v2 从零上手教程",
   "migrate.first_run_complete_header": "Kander v2 升级向导已完成。",
   "migrate.first_run_open_imported": "可通过以下命令进入已迁移项目的看板：\n{{.V0}}",
-  "migrate.first_run_next_unbound": "当前目录尚未绑定到 v2 项目，可运行：\n  kander migrate                      继续导入旧版 v1 项目\n  kander init --project <name>        将当前仓库绑定到 v2"
+  "migrate.first_run_next_unbound": "当前目录尚未绑定到 v2 项目，可运行：\n  kander migrate                      继续导入旧版 v1 项目\n  kander init --project <name>        将当前仓库绑定到 v2",
+  "migrate.mark_guided_failed": "警告：未能将首次引导完成状态写入 host.json：{{.V0}}（可随时重新运行 kander migrate）。",
+  "migrate.first_run_error": "升级向导执行出错：{{.V0}}（可随时重新运行 kander migrate）。"
 }

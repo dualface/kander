@@ -60,7 +60,9 @@ func NewCommand() *cobra.Command {
 				ErrTTY:  term.IsTerminal(int(os.Stderr.Fd())),
 			})
 			if err != nil {
-				fmt.Fprintln(os.Stderr, err)
+				if res.GuideRecordErr == nil {
+					fmt.Fprintln(os.Stderr, err)
+				}
 				return command.Exit(1)
 			}
 			if res.Cancelled || (fromSet && res.HasFailure()) {

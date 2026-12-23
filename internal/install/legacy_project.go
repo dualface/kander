@@ -310,11 +310,27 @@ type LegacyProjectRepair struct {
 }
 
 func RepairLegacyProjectInstall(plan LegacyProjectInstall) (LegacyProjectRepair, error) {
+	return repairLegacyProjectInstall(plan, true)
+}
+
+func RepairLegacyProjectInstallNoExec(plan LegacyProjectInstall) (LegacyProjectRepair, error) {
+	return repairLegacyProjectInstall(plan, false)
+}
+
+func repairLegacyProjectInstall(plan LegacyProjectInstall, probeBinary bool) (LegacyProjectRepair, error) {
 	var out LegacyProjectRepair
 	var failed error
 	items := make([]UninstallItem, 0, len(plan.Items))
 	for _, item := range plan.Items {
 		if item.Action == UninstallRemove && item.Reason == legacyBinaryCheck {
+			if !probeBinary {
+				out.Kept = append(out.Kept, UninstallItem{
+					Action: UninstallKeep,
+					Path:   item.Path,
+					Reason: config.Text("projectrules.legacy_binary_unconfirmed"),
+				})
+				continue
+			}
 			if reason := confirmKanderBinary(item.Path); reason != "" {
 				out.Kept = append(out.Kept, UninstallItem{Action: UninstallKeep, Path: item.Path, Reason: reason})
 				continue

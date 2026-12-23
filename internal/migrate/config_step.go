@@ -9,14 +9,14 @@ import (
 	"github.com/dualface/kander/v2/internal/install"
 )
 
-func runConfigStep(ui install.WizardUI, preSummary *config.V1ConfigSummary, out io.Writer) error {
+func runConfigStep(ui install.WizardUI, preSummary *config.V1ConfigSummary, repaired bool, backupPath string, out io.Writer) error {
 	var summary config.V1ConfigSummary
 	if preSummary != nil {
 		summary = *preSummary
 	} else if inspected, err := config.InspectV1ConfigMigration(); err == nil {
 		summary = inspected
 	}
-	if err := ui.Note(config.Text("migrate.step_config_title"), formatConfigSummary(summary)); err != nil {
+	if err := ui.Note(config.Text("migrate.step_config_title"), formatConfigSummary(summary, repaired, backupPath)); err != nil {
 		return err
 	}
 	plan, err := config.PlanLegacyAgentMigration("", false, true)
@@ -67,7 +67,7 @@ func runConfigStep(ui install.WizardUI, preSummary *config.V1ConfigSummary, out 
 	return nil
 }
 
-func formatConfigSummary(summary config.V1ConfigSummary) string {
+func formatConfigSummary(summary config.V1ConfigSummary, repaired bool, backupPath string) string {
 	var parts []string
 	if !summary.Exists {
 		parts = append(parts, config.Text("migrate.config_no_file"))
@@ -77,10 +77,26 @@ func formatConfigSummary(summary config.V1ConfigSummary) string {
 			parts = append(parts, "  - "+config.Text("migrate.config_preserved", strings.Join(summary.PreservedKeys, ", ")))
 		}
 		if len(summary.LegacyExecutionTiers) > 0 {
-			parts = append(parts, "  - "+config.Text("migrate.config_tiers_folded", strings.Join(summary.LegacyExecutionTiers, ", ")))
+			key := "migrate.config_tiers_pending"
+			if repaired {
+				key = "migrate.config_tiers_folded"
+			}
+			parts = append(parts, "  - "+config.Text(key, strings.Join(summary.LegacyExecutionTiers, ", ")))
 		}
 		if len(summary.RetiredKeys) > 0 {
-			parts = append(parts, "  - "+config.Text("migrate.config_retired_dropped", strings.Join(summary.RetiredKeys, ", ")))
+			key := "migrate.config_retired_pending"
+			if repaired {
+				key = "migrate.config_retired_dropped"
+			}
+			parts = append(parts, "  - "+config.Text(key, strings.Join(summary.RetiredKeys, ", ")))
+		}
+		switch {
+		case backupPath != "":
+			parts = append(parts, "  - "+config.Text("migrate.config_backup_created", backupPath))
+		case repaired:
+			parts = append(parts, "  - "+config.Text("migrate.config_backup_not_needed"))
+		case len(summary.LegacyExecutionTiers) > 0 || len(summary.RetiredKeys) > 0:
+			parts = append(parts, "  - "+config.Text("migrate.config_not_modified"))
 		}
 	}
 	parts = append(parts, "", config.Text("migrate.config_policy_note"))

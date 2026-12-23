@@ -18,14 +18,16 @@ import (
 )
 
 type ProjectImportResult struct {
-	Root          string
-	ProjectName   string
-	Binding       string
-	Tasks         int
-	Existing      bool
-	RulesWritten  []string
-	PolicyWritten bool
-	Err           error
+	Root           string
+	ProjectName    string
+	Binding        string
+	Tasks          int
+	Existing       bool
+	RulesWritten   []string
+	PolicyWritten  bool
+	Remarks        []string
+	HadInitWarning bool
+	Err            error
 }
 
 func runProjectStep(ctx context.Context, ui install.WizardUI, opts RunOptions, out, errOut io.Writer) ([]ProjectImportResult, error) {
@@ -296,6 +298,13 @@ func migrateOneProject(
 	}
 
 	fmt.Fprintln(out, config.Text("migrate.import_starting", cand.BoardDir, name))
+	targetURL, targetErr := resolveCandidateServerURL(cand.Root)
+	if targetErr != nil {
+		fmt.Fprintln(errOut, config.Text("migrate.import_failed", name, targetErr.Error()))
+		fmt.Fprintln(errOut, config.Text("migrate.import_manual_hint", name, cand.BoardDir))
+		result.Err = targetErr
+		return result, nil
+	}
 	importFn := opts.RunImport
 	if importFn == nil {
 		importFn = server.RunImport
@@ -305,6 +314,7 @@ func migrateOneProject(
 		gitRemote = cand.RemoteURL
 	}
 	importOpts := server.ImportOptions{
+		Target:  targetURL,
 		Project: name,
 		Remote:  gitRemote,
 		From:    cand.BoardDir,
@@ -353,12 +363,26 @@ func migrateOneProject(
 	if initFn == nil {
 		initFn = remote.RunInit
 	}
+	var remarks []string
+	var hasFailureRemark bool
 	initOutcome, initErr := initFn(ctx, remote.InitOptions{
 		Dir:         cand.Root,
 		ProjectName: name,
 		ProjectSet:  true,
 		Local:       localMode,
 		PolicyMode:  policyMode,
+		OnRemark: func(code, text string) {
+			remarks = append(remarks, text)
+			switch code {
+			case "project_rules_not_written", "project_rules_not_git", "project_policy_init_failed":
+				hasFailureRemark = true
+				fmt.Fprintln(errOut, config.Text("migrate.init_remark_warning", name, text, cand.Root))
+			default:
+				if text != "" {
+					fmt.Fprintln(out, text)
+				}
+			}
+		},
 	})
 	if initErr != nil {
 		fmt.Fprintln(errOut, config.Text("migrate.init_failed", name, initErr.Error(), cand.Root))
@@ -368,6 +392,8 @@ func migrateOneProject(
 	result.Binding = initOutcome.Binding
 	result.RulesWritten = initOutcome.RulesWritten
 	result.PolicyWritten = initOutcome.PolicyWritten != nil
+	result.Remarks = remarks
+	result.HadInitWarning = hasFailureRemark
 	fmt.Fprintln(out, config.Text("migrate.project_done_summary", initOutcome.ProjectName, initOutcome.ServerURL))
 	if len(initOutcome.RulesWritten) > 0 {
 		var rels []string
@@ -405,7 +431,7 @@ func handleLegacyProjectInstall(ui install.WizardUI, cand Candidate, out, errOut
 		return nil
 	}
 	plan := install.InspectLegacyProjectInstall(cand.Root)
-	repaired, rerr := install.RepairLegacyProjectInstall(plan)
+	repaired, rerr := install.RepairLegacyProjectInstallNoExec(plan)
 	if rerr != nil {
 		fmt.Fprintln(errOut, config.Text("migrate.legacy_project_failed", cand.Root, rerr.Error()))
 		return nil
@@ -415,7 +441,33 @@ func handleLegacyProjectInstall(ui install.WizardUI, cand Candidate, out, errOut
 		migrated = strings.Join(repaired.Migrated, ", ")
 	}
 	fmt.Fprintln(out, config.Text("migrate.legacy_project_repaired", cand.Root, migrated))
+	for _, kept := range repaired.Kept {
+		fmt.Fprintln(out, config.Text("migrate.legacy_project_kept", kept.Path, kept.Reason))
+	}
 	return nil
+}
+
+func resolveCandidateServerURL(root string) (string, error) {
+	location, err := config.ResolveOverlayLocation(root)
+	if err != nil {
+		return "", err
+	}
+	overlay, err := config.ReadOverlayFile(location.Path)
+	if err != nil {
+		return "", err
+	}
+	raw, err := config.LoadScopeDocument(true)
+	if err != nil {
+		return "", err
+	}
+	cfg, err := config.MergeOverlayOnRaw(raw, overlay)
+	if err != nil {
+		return "", err
+	}
+	if url := strings.TrimSpace(cfg.Server.URL); url != "" {
+		return url, nil
+	}
+	return config.DefaultServerURL, nil
 }
 
 func handleLegacyTerminals(ui install.WizardUI, files []string, out, errOut io.Writer) error {

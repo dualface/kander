@@ -20,22 +20,31 @@ import (
 	"github.com/dualface/kander/v2/internal/version"
 )
 
+type PostV1GuideInput struct {
+	PreSummary     *config.V1ConfigSummary
+	ConfigRepaired bool
+	BackupPath     string
+	CWD            string
+}
+
 type PostV1GuideResult struct {
-	Ran       bool
-	Cancelled bool
-	BoundCWD  bool
-	Imported  []string
+	Ran            bool
+	Cancelled      bool
+	BoundCWD       bool
+	Imported       []string
+	GuideRecordErr error
 }
 
 type StartupInstallOutcome struct {
-	Confirmed bool
-	V1Guided  bool
-	Cancelled bool
-	BoundCWD  bool
-	Imported  []string
+	Confirmed      bool
+	V1Guided       bool
+	Cancelled      bool
+	BoundCWD       bool
+	Imported       []string
+	GuideRecordErr error
 }
 
-var PostV1InstallGuide func(ui install.WizardUI, preSummary *config.V1ConfigSummary, cwd string) PostV1GuideResult
+var PostV1InstallGuide func(ui install.WizardUI, in PostV1GuideInput) PostV1GuideResult
 
 func NewInstallCommand() *cobra.Command {
 	return &cobra.Command{
@@ -111,18 +120,24 @@ func runInstallFlowOutcome(ui install.WizardUI, handoff bool) (int, StartupInsta
 	if install.CurrentHostInstallPolicy().NoServer {
 		server = ServerChoice{Mode: ServerModeNone}
 	}
-	installDoctor(doctorRun{Source: SetupInstall, Language: choice.Language, Server: server,
+	docOutcome := installDoctor(doctorRun{Source: SetupInstall, Language: choice.Language, Server: server,
 		Interactive: true, Tools: installTools(), Binaries: pathKanderBinaries()}, installReport)
 	printBinaryResult(result, in.Upgrade)
 	outcome := StartupInstallOutcome{Confirmed: true}
 	if in.V1Upgrade && PostV1InstallGuide != nil && !v1MigrationGuided() {
 		cwd, _ := os.Getwd()
-		guide := PostV1InstallGuide(ui, preSummary, cwd)
+		guide := PostV1InstallGuide(ui, PostV1GuideInput{
+			PreSummary:     preSummary,
+			ConfigRepaired: docOutcome.Steps.ConfigRepaired,
+			BackupPath:     docOutcome.Steps.ConfigBackupPath,
+			CWD:            cwd,
+		})
 		if guide.Ran {
 			outcome.V1Guided = true
 			outcome.Cancelled = guide.Cancelled
 			outcome.BoundCWD = guide.BoundCWD
 			outcome.Imported = guide.Imported
+			outcome.GuideRecordErr = guide.GuideRecordErr
 		}
 	}
 	if !handoff {

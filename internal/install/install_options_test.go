@@ -81,7 +81,10 @@ func TestStartupCopyIsOptionalAndBinaryOnly(t *testing.T) {
 			handoff = func(path string, argv, env []string) error {
 				starts++
 				testassert.Eq(t, path, dest, "handoff=%s", path)
-				assertHandoffInvocation(t, path, config.ResolveLanguage(), argv, env)
+				testassert.DeepEq(t, argv, []string{path}, "copy handoff argv")
+				testassert.True(t, slices.Contains(env, EnvPostCopy+"=1"), "missing %s in env: %v", EnvPostCopy, env)
+				testassert.False(t, slices.Contains(env, EnvPostInstall+"=1"), "startup copy must not set %s: %v", EnvPostInstall, env)
+				testassert.True(t, slices.Contains(env, config.EnvLang+"="+config.ResolveLanguage()), "missing %s in env: %v", config.EnvLang, env)
 				return nil
 			}
 			handled, code := copyForStartup(paths)
@@ -136,8 +139,6 @@ func TestGlobalNoCopyIgnoresBinaryDestinationDirectory(t *testing.T) {
 	assertDir(t, dest, "destination changed")
 }
 
-// codexOverrideSetup prepares a project and returns its AGENTS.md target together with the
-// AGENTS.override.md sibling path.
 func codexOverrideSetup(t *testing.T) (ProjectRules, string, string) {
 	t.Helper()
 	project, _ := projectFixture(t)
@@ -288,9 +289,6 @@ func globalExtensionPaths(t *testing.T, home string) config.InstallPaths {
 	return config.InstallPaths{RulesDir: filepath.Join(home, ".agents", "kander")}
 }
 
-// withReleasedExtensionHash registers content's digest as a released pi extension hash for
-// the duration of t so tests can exercise released-digest cleanup without shipping the
-// retired TypeScript payload in the repository.
 func withReleasedExtensionHash(t *testing.T, content []byte) {
 	t.Helper()
 	digest := fileHash(content)
@@ -363,7 +361,6 @@ func TestCleanLegacyPiExtension(t *testing.T) {
 		released := []byte("// kander-rules symlink fixture\n")
 		withReleasedExtensionHash(t, released)
 
-		// A symlinked extensions/ directory refuses cleanup and never deletes the target.
 		realDir := filepath.Join(home, "elsewhere")
 		realFile := filepath.Join(realDir, "kander-rules.ts")
 		testkit.WriteFile(t, realFile, string(released))
@@ -373,7 +370,6 @@ func TestCleanLegacyPiExtension(t *testing.T) {
 		testassert.False(t, len(res.Kept) == 0 || !strings.Contains(res.Kept[0].Reason, extDir), "symlinked dir not reported as kept: %+v", res)
 		testassert.Eq(t, testkit.ReadFile(t, realFile), string(released), "deleted through symlinked extensions dir")
 
-		// A symlinked target file refuses cleanup as well.
 		testassert.NoErr(t, os.Remove(extDir))
 		outside := filepath.Join(home, "outside.ts")
 		testkit.WriteFile(t, outside, string(released))
@@ -452,7 +448,6 @@ func TestHostWizardSkipsServerAndListsOnlyEnabledServices(t *testing.T) {
 	}
 }
 
-// stubPackaged makes the process look like a Microsoft Store install.
 func stubPackaged(t *testing.T, value bool) {
 	t.Helper()
 	previous := packaged
@@ -461,7 +456,6 @@ func stubPackaged(t *testing.T, value bool) {
 }
 
 func TestPackagedIsFalseForTestProcess(t *testing.T) {
-	// go test binaries never carry MSIX package identity on any platform.
 	testassert.False(t, Packaged(), "Packaged() = true on %s test process", runtime.GOOS)
 }
 
@@ -482,8 +476,6 @@ func TestStoreInstallSkipsStartupCopy(t *testing.T) {
 		return false, nil
 	}
 
-	// Control: without package identity the startup copy goes on to resolve
-	// the running executable, so the zero count below comes from the gate.
 	stubPackaged(t, false)
 	CheckStartupCopy()
 	testassert.NotEq(t, lookups, 0, "unpackaged startup copy never resolved the executable")
@@ -497,8 +489,6 @@ func TestStoreInstallSkipsStartupCopy(t *testing.T) {
 func TestStoreInstallGlobalDefaultsDoNotCopy(t *testing.T) {
 	source := stubBinary(t)
 	mockCurrentBinary(t, source)
-	// A mismatched PATH copies for an ordinary install; see
-	// TestGlobalInstallDefaultsCopyAndDeleteWithoutPrompt.
 	t.Setenv("PATH", t.TempDir())
 	stubPackaged(t, true)
 	req := InstallRequest()

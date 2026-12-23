@@ -193,9 +193,6 @@ func ScanParentDir(ctx context.Context, parent string) ([]Candidate, error) {
 		directBoard := filepath.Join(dir, "kanban")
 		if install.IsV1BoardDir(directBoard) {
 			addCand(buildCandidate(ctx, dir, directBoard))
-			if depth > 0 {
-				return
-			}
 		}
 		if depth >= maxScanDepth {
 			return

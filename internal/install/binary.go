@@ -371,7 +371,7 @@ func copyForStartup(paths config.InstallPaths) (bool, int) {
 		}
 		CleanupStaleBinary(paths)
 		WarnPath(dest)
-		return launchInstalled(dest, config.ResolveLanguage())
+		return launchCopied(dest, config.ResolveLanguage())
 	}()
 	if copyErr != nil {
 		fmt.Fprintln(os.Stderr, config.Text("install.copy_failed", copyErr.Error()))

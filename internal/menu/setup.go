@@ -72,12 +72,14 @@ type FileRecord struct {
 }
 
 type SetupResult struct {
-	Files         []FileRecord
-	Services      []ServiceOutcome
-	Failures      []string
-	Pending       []string
-	Cleanup       install.LegacyCleanup
-	ConfigChanges []string
+	Files            []FileRecord
+	Services         []ServiceOutcome
+	Failures         []string
+	Pending          []string
+	Cleanup          install.LegacyCleanup
+	ConfigChanges    []string
+	ConfigRepaired   bool
+	ConfigBackupPath string
 	HostUnhealthy bool
 	Completed     bool
 }
@@ -226,6 +228,8 @@ func (r *SetupResult) repairConfig(opts SetupOptions) {
 		return
 	}
 	r.ConfigChanges = changes
+	r.ConfigRepaired = true
+	r.ConfigBackupPath = result.BackupPath
 	switch {
 	case result.Created:
 		r.add(fileGroupConfig, FileCreate, result.Path, strings.Join(changes, ", "))

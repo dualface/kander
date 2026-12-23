@@ -8,7 +8,12 @@
   "migrate.config_summary_header": "Existing global configuration ({{.V0}}):",
   "migrate.config_preserved": "Preserved settings: {{.V0}}",
   "migrate.config_tiers_folded": "Auto-upgraded execution tiers (large/small -> routine/standard/hard/frontier): {{.V0}}",
-  "migrate.config_retired_dropped": "Retired keys cleaned up (original backed up): {{.V0}}",
+  "migrate.config_tiers_pending": "Pending execution tiers on disk (large/small -> routine/standard/hard/frontier, not yet rewritten): {{.V0}}",
+  "migrate.config_retired_dropped": "Retired keys cleaned up: {{.V0}}",
+  "migrate.config_retired_pending": "Retired keys still on disk (not yet removed): {{.V0}}",
+  "migrate.config_backup_created": "Configuration backup saved at: {{.V0}}",
+  "migrate.config_backup_not_needed": "Configuration repaired without creating a separate backup file.",
+  "migrate.config_not_modified": "Read-only check: config.json was not modified and no backup was created (run 'kander doctor' to apply repair).",
   "migrate.config_policy_note": "Project Policy vs. Local Config:\nIn v2, shared review settings (review_stages, review_mode, reviewers, combined_review) live on the server as Project Policy and initialize automatically when you bind each project. Personal preferences (language, launcher, TUI theme, agents.<name>.config_dir) stay local.",
   "migrate.agents_found_title": "Legacy Inline Agent Definitions Detected",
   "migrate.agents_found_body": "v2 loads custom agents from ~/.local/share/kander/agents/<name>.json instead of inline config.json entries.\nDetected entries:\n{{.V0}}",
@@ -49,6 +54,7 @@
   "migrate.legacy_project_clean": "Clean retired .kander/ and migrate .kander/config.json (Recommended)",
   "migrate.legacy_project_skip": "Keep .kander/ as is for now",
   "migrate.legacy_project_repaired": "Cleaned retired .kander/ in {{.V0}} (migrated keys: {{.V1}}).",
+  "migrate.legacy_project_kept": "Kept {{.V0}} without executing it ({{.V1}}); remove manually if no longer needed.",
   "migrate.legacy_project_failed": "Could not fully clean .kander/ in {{.V0}}: {{.V1}}",
   "migrate.legacy_terminals_title": "Custom terminal definitions found in .kander/share/terminals/",
   "migrate.legacy_terminals_body": "v2 loads custom terminal definitions from ~/.local/share/kander/terminals/.\nFiles found:\n{{.V0}}",
@@ -69,6 +75,7 @@
   "migrate.import_retry_skip_project": "Skip this project and continue (retry later with 'kander server import')",
   "migrate.import_manual_hint": "To retry manually after fixing source cards:\n  kander server import --project {{.V0}} --from {{.V1}}",
   "migrate.init_failed": "Binding project {{.V0}} failed: {{.V1}} (retry with 'cd {{.V2}} && kander init --project {{.V0}}').",
+  "migrate.init_remark_warning": "Post-binding warning for {{.V0}}: {{.V1}} (retry with 'cd {{.V2}} && kander init --project {{.V0}}' or 'kander project policy init').",
   "migrate.project_done_summary": "Project {{.V0}} migrated and bound ({{.V1}}).",
   "migrate.project_git_commit_origin": "Next step in {{.V0}} (commit & push rules files so task worktrees load Kander rules):\n  cd {{.V0}}\n  git add {{.V1}} && git commit -m \"chore: add Kander v2 project rules reference\" && git push",
   "migrate.project_git_commit_local": "Next step in {{.V0}} (commit rules files so task worktrees load Kander rules):\n  cd {{.V0}}\n  git add {{.V1}} && git commit -m \"chore: add Kander v2 project rules reference\"",
@@ -91,5 +98,7 @@
   "migrate.guide_doc_started": "docs/getting-started-cn.md             End-to-end v2 walkthrough (also -ja.md, -ko.md)",
   "migrate.first_run_complete_header": "Kander v2 upgrade guide completed.",
   "migrate.first_run_open_imported": "Open your migrated project board with:\n{{.V0}}",
-  "migrate.first_run_next_unbound": "The current directory is not bound to a v2 project yet. Run:\n  kander migrate                      Import old v1 projects\n  kander init --project <name>        Bind the current repository to v2"
+  "migrate.first_run_next_unbound": "The current directory is not bound to a v2 project yet. Run:\n  kander migrate                      Import old v1 projects\n  kander init --project <name>        Bind the current repository to v2",
+  "migrate.mark_guided_failed": "Warning: failed to record first-run guide completion in host.json: {{.V0}} (you can re-run 'kander migrate' anytime).",
+  "migrate.first_run_error": "Migration guide encountered an error: {{.V0}} (re-run 'kander migrate' anytime)."
 }
