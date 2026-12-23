@@ -132,6 +132,8 @@ func defaultMarkGuided(now time.Time) error {
 	}
 	return remote.UpdateHostRecord(home, func(r *remote.HostRecord) error {
 		r.V1MigrationPending = false
+		r.V1MigrationBackupPath = ""
+		r.V1MigrationSummary = nil
 		r.V1MigrationGuidedAt = now.UTC().Format(time.RFC3339)
 		return nil
 	})
@@ -146,7 +148,7 @@ func isCWDBound(cwd string, imported []ProjectImportResult) bool {
 		cwdTarget = mainRoot
 	}
 	for _, item := range imported {
-		if item.Err == nil && sameDir(item.Root, cwdTarget) {
+		if item.Err == nil && !item.Skipped && sameDir(item.Root, cwdTarget) {
 			return true
 		}
 	}

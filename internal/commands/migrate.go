@@ -33,7 +33,7 @@ func init() {
 		}
 		var imported []string
 		for _, item := range res.Imported {
-			if item.Err == nil && item.Root != "" {
+			if item.Err == nil && !item.Skipped && item.Root != "" {
 				imported = append(imported, item.Root)
 			}
 		}

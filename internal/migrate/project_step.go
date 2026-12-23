@@ -26,6 +26,7 @@ type ProjectImportResult struct {
 	Binding          string
 	Tasks            int
 	Existing         bool
+	Skipped          bool
 	SkippedConflicts []string
 	RulesWritten     []string
 	PolicyWritten    bool
@@ -109,7 +110,7 @@ func runProjectStep(ctx context.Context, ui install.WizardUI, opts RunOptions, o
 				return results, err
 			}
 			results = append(results, res)
-			if res.Err == nil {
+			if res.Err == nil && !res.Skipped {
 				importedRoots[cwdCand.Root] = true
 			}
 		case "scan":
@@ -159,7 +160,7 @@ func runProjectStep(ctx context.Context, ui install.WizardUI, opts RunOptions, o
 				return results, err
 			}
 			results = append(results, res)
-			if res.Err == nil {
+			if res.Err == nil && !res.Skipped {
 				importedRoots[cand.Root] = true
 			}
 		}
@@ -219,7 +220,7 @@ func scanAndMigrate(
 			return err
 		}
 		*results = append(*results, res)
-		if res.Err == nil {
+		if res.Err == nil && !res.Skipped {
 			importedRoots[cand.Root] = true
 		}
 	}
@@ -316,6 +317,7 @@ func migrateOneProject(
 					return result, rerr
 				}
 				if resolve == "skip" {
+					result.Skipped = true
 					return result, nil
 				}
 				gitRemote = cand.RemoteURL
@@ -325,6 +327,29 @@ func migrateOneProject(
 		} else {
 			gitRemote = cand.RemoteURL
 		}
+	} else if cand.UnsafeOrigin {
+		if hasV1WorkingCards(cand.BoardDir) {
+			fmt.Fprintln(errOut, config.Text("migrate.unsafe_origin_working_blocked", name, cand.Root))
+			result.Skipped = true
+			return result, nil
+		}
+		mode, err := ui.Select(
+			config.Text("migrate.unsafe_origin_title", name),
+			config.Text("migrate.unsafe_origin_body"),
+			[]install.WizardOption{
+				{Label: config.Text("migrate.binding_mode_local"), Value: "local"},
+				{Label: config.Text("migrate.local_working_skip"), Value: "skip"},
+			},
+			"local",
+		)
+		if err != nil {
+			return result, err
+		}
+		if mode == "skip" {
+			result.Skipped = true
+			return result, nil
+		}
+		explicitLocal = true
 	}
 
 	if cand.HasLegacyInstall {
@@ -358,7 +383,15 @@ func migrateOneProject(
 	targetURL, targetErr := resolveCandidateServerURL(cand.Root)
 	var targetDataDir string
 	if targetErr == nil && servicectl.Local(targetURL) {
-		targetDataDir = resolveRunningLocalDataDir(ctx, targetURL)
+		var probeErr error
+		targetDataDir, probeErr = probeRunningLocalDataDir(ctx, targetURL)
+		if probeErr != nil && opts.RunImport == nil {
+			manualImportCmd := formatManualImportCommand(cand.Root, name, cand.BoardDir, gitRemote, "")
+			fmt.Fprintln(errOut, config.Text("migrate.import_server_unreachable", name, targetURL, probeErr.Error()))
+			fmt.Fprintln(errOut, config.Text("migrate.import_manual_hint", manualImportCmd))
+			result.Err = probeErr
+			return result, nil
+		}
 	}
 	manualImportCmd := formatManualImportCommand(cand.Root, name, cand.BoardDir, gitRemote, targetDataDir)
 	manualInitCmd := formatManualInitCommand(cand.Root, name, explicitLocal)
@@ -636,14 +669,14 @@ func resolveCandidateServerURL(root string) (string, error) {
 	return config.DefaultServerURL, nil
 }
 
-func resolveRunningLocalDataDir(ctx context.Context, targetURL string) string {
+func probeRunningLocalDataDir(ctx context.Context, targetURL string) (string, error) {
 	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	info, err := servicectl.Info(probeCtx, targetURL)
 	if err != nil {
-		return ""
+		return "", err
 	}
-	return strings.TrimSpace(info.DataDir)
+	return strings.TrimSpace(info.DataDir), nil
 }
 
 func formatManualImportCommand(root, name, boardDir, gitRemote, dataDir string) string {

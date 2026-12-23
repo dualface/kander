@@ -32,9 +32,11 @@ type HostRecord struct {
 
 	Version string `json:"version,omitempty"`
 
-	InstalledVersion    string                `json:"installed_version,omitempty"`
-	V1MigrationPending  bool                  `json:"v1_migration_pending,omitzero"`
-	V1MigrationGuidedAt string                `json:"v1_migration_guided_at,omitempty"`
+	InstalledVersion      string                  `json:"installed_version,omitempty"`
+	V1MigrationPending    bool                    `json:"v1_migration_pending,omitzero"`
+	V1MigrationBackupPath string                  `json:"v1_migration_backup_path,omitempty"`
+	V1MigrationSummary    *config.V1ConfigSummary `json:"v1_migration_summary,omitempty"`
+	V1MigrationGuidedAt   string                  `json:"v1_migration_guided_at,omitempty"`
 	Projects            []ProjectRegistration `json:"projects"`
 	Scan             *HostScan             `json:"scan,omitempty"`
 	Renames          []ProjectRename       `json:"renames,omitempty"`
@@ -151,7 +153,7 @@ func (r *HostRecord) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &all); err != nil {
 		return err
 	}
-	for _, key := range []string{"schema", "version", "installed_version", "v1_migration_pending", "v1_migration_guided_at", "projects", "scan", "renames"} {
+	for _, key := range []string{"schema", "version", "installed_version", "v1_migration_pending", "v1_migration_backup_path", "v1_migration_summary", "v1_migration_guided_at", "projects", "scan", "renames"} {
 		delete(all, key)
 	}
 	*r = HostRecord(p)

@@ -42,6 +42,7 @@ type Candidate struct {
 	SuggestedName    string
 	RemoteURL        string
 	SafeOrigin       bool
+	UnsafeOrigin     bool
 	AlreadyBound     bool
 	BoundProject     string
 	HasLegacyInstall bool
@@ -125,12 +126,12 @@ func inspectProjectDir(ctx context.Context, dir string, allowClimb bool) (Candid
 	root := abs
 	boardDir := ""
 	switch {
-	case install.IsV1BoardDir(abs):
-		boardDir = abs
-		root = filepath.Dir(abs)
 	case install.IsV1BoardDir(filepath.Join(abs, "kanban")):
 		boardDir = filepath.Join(abs, "kanban")
 		root = abs
+	case install.IsV1BoardDir(abs):
+		boardDir = abs
+		root = filepath.Dir(abs)
 	case allowClimb:
 		if mainRoot, mainErr := safeMainWorktree(abs); mainErr == nil && mainRoot != "" {
 			root = mainRoot
@@ -154,14 +155,19 @@ func buildCandidate(ctx context.Context, root, boardDir string) Candidate {
 	}
 	var originURL string
 	var safeOrigin bool
+	var unsafeOrigin bool
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	hasGit := isGitDirNoFollow(root)
 	if hasGit {
-		if remoteURL, rerr := remote.ResolveGitRemote(ctx, root); rerr == nil && remoteURL != "" && api.SafeGitRemote(remoteURL) {
+		remoteURL, rerr := remote.ResolveGitRemote(ctx, root)
+		switch {
+		case rerr == nil && remoteURL != "" && api.SafeGitRemote(remoteURL):
 			originURL = remoteURL
 			safeOrigin = true
+		case errors.Is(rerr, remote.ErrUnsafeOrigin) || (rerr == nil && remoteURL != "" && !api.SafeGitRemote(remoteURL)):
+			unsafeOrigin = true
 		}
 	}
 	hasLegacy := false
@@ -174,6 +180,7 @@ func buildCandidate(ctx context.Context, root, boardDir string) Candidate {
 		SuggestedName:    suggested,
 		RemoteURL:        originURL,
 		SafeOrigin:       safeOrigin,
+		UnsafeOrigin:     unsafeOrigin,
 		AlreadyBound:     boundName != "",
 		BoundProject:     boundName,
 		HasLegacyInstall: hasLegacy,
@@ -209,13 +216,12 @@ func ScanParentDirWithIssues(ctx context.Context, parent string) ([]Candidate, [
 		if !rawPathSafe(dir) {
 			return
 		}
-		if depth == 0 && install.IsV1BoardDir(dir) {
-			addCand(buildCandidate(ctx, filepath.Dir(dir), dir))
-			return
-		}
 		directBoard := filepath.Join(dir, "kanban")
 		if install.IsV1BoardDir(directBoard) {
 			addCand(buildCandidate(ctx, dir, directBoard))
+		} else if depth == 0 && install.IsV1BoardDir(dir) {
+			addCand(buildCandidate(ctx, filepath.Dir(dir), dir))
+			return
 		}
 		if depth >= maxScanDepth {
 			return

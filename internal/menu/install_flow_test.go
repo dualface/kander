@@ -748,3 +748,53 @@ func TestReRunningInstallFlowResumesPendingV1GuideOnce(t *testing.T) {
 	testassert.False(t, outcome.V1Guided, "second run after guidance must not repeat guide")
 	testassert.Eq(t, calls, 1)
 }
+
+func TestPendingV1GuideRestoresPreRepairSummaryAndBackupPathAfterCrash(t *testing.T) {
+	newSetupEnv(t)
+	quietWizardLanguage(t)
+	stubServices(t, &fakeServices{})
+	flowSeams(t)
+
+	cfgPath, err := config.ConfigPath()
+	testassert.NoErr(t, err)
+	testkit.WriteFile(t, cfgPath, `{"language":"en","install_rules":true,"kanban_agents":{"large":"claude"}}`+"\n")
+
+	installDoctor = func(_ doctorRun, show func(ReportLine)) doctorOutcome {
+		show(ReportLine{Level: LevelOK, Text: "line"})
+		testkit.WriteFile(t, cfgPath, `{"language":"en"}`+"\n")
+		return doctorOutcome{
+			Healthy: true,
+			Steps: SetupResult{
+				ConfigRepaired:   true,
+				ConfigBackupPath: "/tmp/real-config.json.bak.20261223",
+			},
+		}
+	}
+
+	oldDetect, oldGuide := detectV1, PostV1InstallGuide
+	detectV1 = func(string) install.V1Detection {
+		return install.V1Detection{Detected: true, HasScopeConfig: true}
+	}
+	PostV1InstallGuide = func(_ install.WizardUI, _ PostV1GuideInput) PostV1GuideResult {
+		return PostV1GuideResult{Ran: false}
+	}
+	t.Cleanup(func() {
+		detectV1 = oldDetect
+		PostV1InstallGuide = oldGuide
+	})
+
+	code, _ := runInstallFlowOutcome(newScriptUI(t, "", "local", "", ""), false)
+	testassert.Eq(t, code, 0)
+
+	var resumedInput PostV1GuideInput
+	PostV1InstallGuide = func(_ install.WizardUI, in PostV1GuideInput) PostV1GuideResult {
+		resumedInput = in
+		return PostV1GuideResult{Ran: true, BoundCWD: false}
+	}
+	outcome := RunPendingV1Guide()
+	testassert.True(t, outcome.V1Guided)
+	testassert.NotNil(t, resumedInput.PreSummary, "resumed pending guide must restore pre-repair V1ConfigSummary")
+	testassert.True(t, slices.Contains(resumedInput.PreSummary.RetiredKeys, "install_rules"))
+	testassert.True(t, slices.Contains(resumedInput.PreSummary.LegacyExecutionTiers, "kanban_agents.large"))
+	testassert.Eq(t, resumedInput.BackupPath, "/tmp/real-config.json.bak.20261223", "resumed pending guide must restore actual backup path")
+}
