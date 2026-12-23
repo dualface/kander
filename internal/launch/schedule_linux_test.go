@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/command/commandtest"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/handoffproof"
@@ -28,14 +30,76 @@ import (
 	"github.com/dualface/kander/v2/internal/worker"
 )
 
+type scheduleCommandFailure struct {
+	Command string `json:"command"`
+	TaskID  string `json:"task_id,omitempty"`
+	Code    string `json:"code"`
+}
+
+func scheduleCommandName(args []string, startOrder string) string {
+	if len(args) > 0 && args[0] == "--json" {
+		args = args[1:]
+	}
+	if len(args) > 0 && args[0] == "recover" {
+		return "recover"
+	}
+	if startOrder != "" {
+		return "start-order"
+	}
+	return "start"
+}
+
+func scheduleCommandTaskID(args []string) string {
+	if len(args) == 0 {
+		return ""
+	}
+	return args[len(args)-1]
+}
+
+func scheduleCommandErrorCode(stderr string) string {
+	var code string
+	_, stopWriteMessage := command.Describe(&api.Error{Code: api.CodeStopWriteRequired, Message: config.Text("remote.shared_stop_required")})
+	stopWriteLine := "kander: " + stopWriteMessage
+	for line := range strings.SplitSeq(stderr, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "{") {
+			var envelope struct {
+				Error struct {
+					Code string `json:"code"`
+				} `json:"error"`
+			}
+			if json.Unmarshal([]byte(line), &envelope) == nil && envelope.Error.Code != "" {
+				code = envelope.Error.Code
+			}
+			continue
+		}
+		if code == "" && line == stopWriteLine {
+			code = api.CodeStopWriteRequired
+		}
+	}
+	return code
+}
+
+func recordScheduleCommandFailure(t *testing.T, path, cmd, taskID, code string) {
+	t.Helper()
+	raw, err := json.Marshal(scheduleCommandFailure{Command: cmd, TaskID: taskID, Code: code})
+	testassert.NoErr(t, err)
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	testassert.NoErr(t, err)
+	_, err = file.Write(append(raw, '\n'))
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, file.Close())
+}
+
 func TestScheduleCommandHelper(t *testing.T) {
 	if len(os.Args) < 5 || os.Args[2] != "--" || os.Args[3] != "start" {
 		return
 	}
-	if os.Args[4] == "--json" {
+	args := os.Args[4:]
+	if args[0] == "--json" {
 		t.Setenv("TMUX", "/tmp/fake-tmux,1,0")
 		t.Setenv("TMUX_PANE", "%7")
-		id := os.Args[len(os.Args)-1]
+		id := args[len(args)-1]
 		generation := "g1"
 		if strings.HasSuffix(id, "-join-task") {
 			generation = "g2"
@@ -50,7 +114,22 @@ func TestScheduleCommandHelper(t *testing.T) {
 		t.Setenv("KANBAN_LAUNCH_CWD", taskWorktreePath(t, id, generation))
 		t.Setenv("KANBAN_TMUX_LOG", os.Getenv("SCHEDULE_TEST")+"/"+id)
 	}
-	testassert.Eq(t, commandtest.Run(NewStartCommand(), os.Args[4:]...), 0)
+	cmdName := scheduleCommandName(args, os.Getenv("KANDER_START_ORDER"))
+	runArgs := args
+	if cmdName == "recover" && !slices.Contains(runArgs, "--json") {
+		runArgs = append([]string{"--json"}, runArgs...)
+	}
+	code, stdout, stderr := commandtest.Capture(func() int {
+		return commandtest.Run(NewStartCommand(), runArgs...)
+	})
+	_, _ = os.Stdout.WriteString(stdout)
+	_, _ = os.Stderr.WriteString(stderr)
+	if code != 0 {
+		if logPath := os.Getenv("SCHEDULE_FAILURE_LOG"); logPath != "" {
+			recordScheduleCommandFailure(t, logPath, cmdName, scheduleCommandTaskID(args), scheduleCommandErrorCode(stderr))
+		}
+	}
+	testassert.Eq(t, code, 0)
 }
 
 func newScheduledFixture(t *testing.T, intercept func(string, http.Handler, http.ResponseWriter, *http.Request) bool) (startBaseFixture, string, api.NewStartAuthorization, *atomic.Bool) {
@@ -102,7 +181,7 @@ func newScheduledFixture(t *testing.T, intercept func(string, http.Handler, http
 	exe, err := os.Executable()
 	testassert.NoErr(t, err)
 	script := filepath.Join(bin, "start")
-	testassert.NoErr(t, os.WriteFile(script, []byte(fmt.Sprintf("#!/bin/sh\nexec %q -test.run=^TestScheduleCommandHelper$ -- \"$@\" >>%q 2>&1\n", exe, bin+"/output")), 0700))
+	testassert.NoErr(t, os.WriteFile(script, []byte(fmt.Sprintf("#!/bin/sh\nSCHEDULE_FAILURE_LOG=%q exec %q -test.run=^TestScheduleCommandHelper$ -- \"$@\" >>%q 2>&1\n", bin+"/output.failures", exe, bin+"/output")), 0700))
 	t.Setenv("SCHEDULE_TEST", bin)
 	return f, bin, req, &dropped
 }

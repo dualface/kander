@@ -1,6 +1,7 @@
 package launch
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/testassert"
@@ -206,7 +208,7 @@ echo '{"acceptance":"implemented","known_issues":"none","interfaces":"stage"}' >
 	testassert.NoErr(t, os.Rename(bin+"/start", bin+"/driver"))
 	script, err := os.ReadFile(bin + "/driver")
 	testassert.NoErr(t, err)
-	testassert.NoErr(t, os.WriteFile(bin+"/interrupt", []byte(strings.Replace(string(script), bin+"/output", bin+"/interrupt-log", 1)), 0700))
+	testassert.NoErr(t, os.WriteFile(bin+"/interrupt", []byte(strings.ReplaceAll(string(script), bin+"/output", bin+"/interrupt-log")), 0700))
 	testassert.NoErr(t, os.WriteFile(bin+"/start", []byte(`#!/bin/sh
 for arg do :; done
 test "$(git config --global --get handoff.verified)" = yes || exit 61
@@ -274,8 +276,90 @@ exec "$SCHEDULE_TEST/driver" "$@"
 	}
 }
 
+func scheduledFinishFailure(output, helper, failures []byte, tailIDs []string) (bool, int) {
+	if bytes.Contains(helper, []byte("--- FAIL:")) {
+		return true, 0
+	}
+	tolerated := 0
+	for line := range bytes.SplitSeq(failures, []byte("\n")) {
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 {
+			continue
+		}
+		var rec scheduleCommandFailure
+		if err := json.Unmarshal(line, &rec); err != nil {
+			return true, tolerated
+		}
+		isRecover := rec.Command == "recover"
+		isTailOrder := rec.Command == "start-order" && slices.Contains(tailIDs, rec.TaskID)
+		if rec.Code != api.CodeStopWriteRequired || (!isRecover && !isTailOrder) {
+			return true, tolerated
+		}
+		tolerated++
+	}
+	if bytes.Count(output, []byte("--- FAIL:")) > tolerated {
+		return true, tolerated
+	}
+	return false, tolerated
+}
+
+func TestScheduledFinishFailureClassification(t *testing.T) {
+	tailIDs := []string{"20261223-code-tail-task", "20261223-same-tail-task"}
+	failOutput := []byte("--- FAIL: TestScheduleCommandHelper (0.01s)\n")
+	doubleFailOutput := append(bytes.Clone(failOutput), failOutput...)
+	toleratedRecover := []byte(`{"command":"recover","task_id":"20261223-code-tail-task","code":"stop_write_required"}` + "\n")
+	toleratedTailOrder := []byte(`{"command":"start-order","task_id":"20261223-same-tail-task","code":"stop_write_required"}` + "\n")
+	doubleTolerated := append(bytes.Clone(toleratedTailOrder), toleratedRecover...)
+
+	cases := []struct {
+		name      string
+		output    []byte
+		helper    []byte
+		failures  []byte
+		wantFail  bool
+		wantCount int
+	}{
+		{name: "clean", wantFail: false, wantCount: 0},
+		{name: "single tolerated recover refusal", output: failOutput, failures: toleratedRecover, wantFail: false, wantCount: 1},
+		{name: "single tolerated tail start-order refusal", output: failOutput, failures: toleratedTailOrder, wantFail: false, wantCount: 1},
+		{name: "multiple tolerated tail and recover refusals", output: doubleFailOutput, failures: doubleTolerated, wantFail: false, wantCount: 2},
+		{name: "tolerated record before output flush", failures: toleratedTailOrder, wantFail: false, wantCount: 1},
+		{name: "recover other error code", output: failOutput, failures: []byte(`{"command":"recover","task_id":"20261223-code-tail-task","code":"handoff_conflict"}` + "\n"), wantFail: true, wantCount: 0},
+		{name: "recover empty error code", output: failOutput, failures: []byte(`{"command":"recover","task_id":"20261223-code-tail-task","code":""}` + "\n"), wantFail: true, wantCount: 0},
+		{name: "tail start-order other error code", output: failOutput, failures: []byte(`{"command":"start-order","task_id":"20261223-same-tail-task","code":"handoff_conflict"}` + "\n"), wantFail: true, wantCount: 0},
+		{name: "tail start-order empty error code", output: failOutput, failures: []byte(`{"command":"start-order","task_id":"20261223-same-tail-task","code":""}` + "\n"), wantFail: true, wantCount: 0},
+		{name: "non-tail start-order with stop_write_required", output: failOutput, failures: []byte(`{"command":"start-order","task_id":"20261223-same-mid-task","code":"stop_write_required"}` + "\n"), wantFail: true, wantCount: 0},
+		{name: "tolerated then recover other error", output: doubleFailOutput, failures: append(bytes.Clone(toleratedRecover), []byte(`{"command":"recover","task_id":"20261223-code-tail-task","code":"failed"}`+"\n")...), wantFail: true, wantCount: 1},
+		{name: "non-order start with stop_write_required", output: failOutput, failures: []byte(`{"command":"start","task_id":"20261223-same-tail-task","code":"stop_write_required"}` + "\n"), wantFail: true, wantCount: 0},
+		{name: "non-order start with other error", output: failOutput, failures: []byte(`{"command":"start","task_id":"20261223-solo-task","code":"failed"}` + "\n"), wantFail: true, wantCount: 0},
+		{name: "helper failure with tolerated output", output: failOutput, helper: []byte("--- FAIL: TestScheduledTailHelper (0.01s)\n"), failures: toleratedRecover, wantFail: true, wantCount: 0},
+		{name: "unmatched output failure", output: failOutput, wantFail: true, wantCount: 0},
+		{name: "extra unmatched output failure", output: doubleFailOutput, failures: toleratedRecover, wantFail: true, wantCount: 1},
+		{name: "malformed failure record", output: failOutput, failures: []byte("not-json\n"), wantFail: true, wantCount: 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			failed, count := scheduledFinishFailure(tc.output, tc.helper, tc.failures, tailIDs)
+			testassert.Eq(t, failed, tc.wantFail)
+			testassert.Eq(t, count, tc.wantCount)
+		})
+	}
+	testassert.Eq(t, scheduleCommandName([]string{"recover", "task-1"}, ""), "recover")
+	testassert.Eq(t, scheduleCommandName([]string{"--json", "recover", "task-1"}, ""), "recover")
+	testassert.Eq(t, scheduleCommandName([]string{"--agent", "claude", "--launcher", "foreground", "task-1"}, "so-1"), "start-order")
+	testassert.Eq(t, scheduleCommandName([]string{"--json", "--agent", "claude", "task-1"}, "so-1"), "start-order")
+	testassert.Eq(t, scheduleCommandName([]string{"--json", "task-1"}, ""), "start")
+	testassert.Eq(t, scheduleCommandTaskID([]string{"--agent", "claude", "--launcher", "foreground", "task-1"}), "task-1")
+	stderr := "notice line\n" + `{"error":{"code":"stop_write_required","message":"本地化拒绝消息"}}` + "\n"
+	testassert.Eq(t, scheduleCommandErrorCode(stderr), api.CodeStopWriteRequired)
+	_, stopWriteMsg := command.Describe(&api.Error{Code: api.CodeStopWriteRequired, Message: config.Text("remote.shared_stop_required")})
+	testassert.Eq(t, scheduleCommandErrorCode("notice\nkander: "+stopWriteMsg+"\n"), api.CodeStopWriteRequired)
+	testassert.Eq(t, scheduleCommandErrorCode("kander: plain localized error\n"), "")
+}
+
 func waitScheduledFinish(t *testing.T, ctx context.Context, s *remote.Session, bin string, ids []string) {
 	t.Helper()
+	tailIDs := []string{ids[2], ids[5]}
 	deadline := time.Now().Add(80 * time.Second)
 	for {
 		var states []string
@@ -294,12 +378,18 @@ func waitScheduledFinish(t *testing.T, ctx context.Context, s *remote.Session, b
 			ready = ready && c.Flow.Finish == "complete"
 		}
 		data, _ := os.ReadFile(filepath.Join(bin, "log"))
+		output, _ := os.ReadFile(bin + "/output")
+		failures, _ := os.ReadFile(bin + "/output.failures")
+		helper, _ := os.ReadFile(bin + "/helper")
+		failed, tolerated := scheduledFinishFailure(output, helper, failures, tailIDs)
+		if failed {
+			t.Fatalf("%v\n%s\n%s\n%s", states, data, helper, output)
+		}
 		if ready && len(strings.Fields(string(data))) == 3*len(ids) {
+			t.Logf("scheduled finish tolerated %s refusals: %d", api.CodeStopWriteRequired, tolerated)
 			break
 		}
-		output, _ := os.ReadFile(bin + "/output")
-		helper, _ := os.ReadFile(bin + "/helper")
-		if time.Now().After(deadline) || strings.Contains(string(output)+string(helper), "--- FAIL:") {
+		if time.Now().After(deadline) {
 			t.Fatalf("%v\n%s\n%s\n%s", states, data, helper, output)
 		}
 		time.Sleep(250 * time.Millisecond)
