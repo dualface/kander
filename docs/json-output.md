@@ -147,6 +147,7 @@ A form that needs an answer in a terminal, or hands the terminal to an agent, is
 | Form | Why |
 | --- | --- |
 | `install` | The wizard asks questions |
+| `migrate` without `--guide` | The v1 -> v2 migration wizard asks questions (`--guide --json` prints the localized `{title, sections}` guide object without a terminal) |
 | `project rebind` without `--yes`, when the target differs or a checkout must be registered | Confirms changing the trusted repository or the registration on this host; `--yes` only confirms this change and leaves policy initialization independent |
 | `project rename` without `--yes`, when the name differs or a local file still has the old name | Confirms renaming the project for every client or updating the local files |
 | `project policy init` without `--yes` | Confirms uploading the initial project policy |
@@ -202,6 +203,7 @@ Each command contract describes the result object of every command form in its `
 | `install` | `rules/snippets/commands/install.md` |
 | `issue` | `rules/snippets/commands/issue.md` |
 | `list` | `rules/snippets/commands/list.md`, `docs/board-snapshot.md` |
+| `migrate` | `rules/snippets/commands/migrate.md` (`--guide --json`: `{"title", "sections": [{"title", "items"}]}`) |
 | `move` | `rules/snippets/commands/move.md` |
 | `new` | `rules/snippets/commands/new.md` |
 | `next` | `rules/snippets/commands/next.md` |

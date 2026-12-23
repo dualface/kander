@@ -1,0 +1,149 @@
+# Upgrading Kander from 1.x to 2.0
+
+English | [简体中文](upgrade-v1-to-v2-cn.md) | [日本語](upgrade-v1-to-v2-ja.md)
+
+This guide walks Kander 1.x users through upgrading to Kander 2.0: upgrading the binary, running the first-launch upgrade wizard (configuration migration, importing old v1 `kanban/` boards, and binding projects), learning the core v2 workflow changes, and troubleshooting common upgrade issues.
+
+## Before You Upgrade
+
+1. **Stop active v1 execution agents** in repositories you plan to import so no in-flight process writes to `kanban/` while importing.
+2. **One global `kander` binary per machine:** Installing v2 replaces the 1.x binary at the global path.
+   - **Homebrew**: If 1.x was installed via Homebrew (`dualface/tap/kander`), upgrade with `brew update && brew upgrade dualface/tap/kander` (or uninstall the old formula before installing `kander-beta` so `PATH` does not contain two `kander` binaries).
+   - **WinGet**: Stop running `kander` processes, run `winget upgrade --id Dualface.Kander`, and then run `kander` or `kander doctor`.
+   - **Direct release archive**: Download the v2 archive and run its `./kander install`.
+   - See [Installation and permission boundaries](install-and-permissions.md#upgrades) for full platform details.
+3. **Your old `kanban/` folders are never deleted automatically.** Kander v2 imports a snapshot into `kander server` (`project.sqlite`) and leaves every original `kanban/` folder untouched as a local backup until you choose to archive or remove it yourself.
+
+## First Launch After Upgrading (Automatic Wizard)
+
+When you launch bare `kander` or `kander install` for the first time after upgrading from Kander 1.x, Kander detects existing v1 traces (a v1 global `config.json` without a v2 `server` section, legacy flat rules under `~/.agents/`, legacy global agent rule injections, a retired `.kander/` project install, or an unbound v1 `kanban/` in the current directory) while no v2 installation is recorded yet.
+
+1. **Base installation & service setup**: You confirm interface language, server mode (a local `kander server` on this host or connecting to an existing server), and managed background services (`server` and `worker`). During a v1 upgrade, `doctor` automatically repairs global `config.json` (with a backup) and cleans legacy global agent rule injections, while deferring repository `.kander/` cleanup until you choose in the migration wizard.
+2. **Automatic handoff into the 3-step v1 -> v2 Migration Wizard** (the same wizard as `kander migrate`):
+   - **Step 1/3 · Configuration Migration**: Shows preserved settings, auto-upgraded execution tiers, retired keys cleaned up, and the actual backup path. If legacy Schema v1 inline `agents.<name>` definitions exist in `config.json`, offers migrating them to `~/.local/share/kander/agents/<name>.json`. Explains the boundary between server-side **Project Policy** and local configuration.
+   - **Step 2/3 · Import Old v1 Projects**: Detects an unbound v1 `kanban/` in the current directory and loops to let you scan a parent directory (up to 2 levels deep, skipping symlinks) or enter project paths manually.
+   - **Step 3/3 · Kander v2 Usage Guide**: Displays localized v2 highlights, everyday commands, and documentation pointers.
+3. **Clean completion or resumption**:
+   - Once completed (or explicitly cancelled during first run), Kander records `v1_migration_guided_at` in `host.json` so subsequent launches do not repeat the wizard.
+   - If the terminal is closed mid-wizard before completing or cancelling, Kander remembers `v1_migration_pending` (along with the pre-repair config summary and backup path) and resumes the guide on your next launch of `kander` or `kander install`.
+   - If the current directory is bound to a v2 project, Kander opens its board directly. If the current directory is still unbound, Kander prints the `cd <project> && kander` commands for your imported projects (or next-step hints) and exits cleanly with status `0`.
+
+## Re-Running the Migration Wizard Anytime (`kander migrate`)
+
+You can re-run the upgrade wizard or jump straight to specific actions at any time without needing a project binding:
+
+```text
+# Run the full interactive 3-step v1 -> v2 migration wizard
+kander migrate
+
+# Print the v1 -> v2 usage guide non-interactively (works in scripts and CI)
+kander migrate --guide
+
+# Print the usage guide as structured JSON ({title, sections})
+kander migrate --guide --json
+
+# Scan a parent directory (up to 2 levels deep) for v1 kanban/ boards
+kander migrate --scan ~/works
+
+# Import and bind one specific old v1 project directory
+kander migrate --from ~/works/demo-app
+```
+
+> Note: Running `kander migrate --json` without `--guide` is refused with `interactive_required` (exit status `2`) before making any changes. See [Structured JSON output](json-output.md) and `rules/snippets/commands/migrate.md`.
+
+## Configuration Migration Reference
+
+| Category | v1 Behavior | v2 Behavior | What You Need to Do |
+| --- | --- | --- | --- |
+| Personal preferences (`language`, `agent_language`, `launcher`, `tui.*`, `agents.<name>.config_dir`, `agents.claude.executor_code_mode`) | Global `config.json` | Preserved in global `config.json` | Nothing; kept automatically. |
+| Execution tiers (`kanban_agents.large`/`small`, `models.kanban.<agent>.large_*`/`small_*`) | Two tiers (`large` / `small`) | Four tiers (`routine` / `standard` / `hard` / `frontier`) | Auto-folded on repair (`large` -> `hard`/`frontier`, `small` -> `routine`/`standard`); original backed up to `config.json.bak.<timestamp>`. |
+| Retired keys (`install_rules`, `rules`, `agents.<name>.install_rules`) | Controlled global rule injection | Retired (project opt-in via `kander init` only) | Dropped automatically during repair; original backed up. |
+| Custom inline agents in `config.json` (`agents.<name>.dialect`, `path`, `args`, ...) | Inline Schema v1 fields | Standalone Schema v2 JSON files in `~/.local/share/kander/agents/<name>.json` | Accept migration in Step 1 of `kander migrate`, or run `kander agent migrate` later. See [Agent definitions](agent-definitions.md). |
+| Team/project review settings (`review_stages`, `review_mode`, `reviewers`, `combined_review`, `git.branch_mode`, `issue.result_on_done`) | Local config / project overlay | Shared **Project Policy** stored on `kander server` (`kander project policy show\|set`) | Automatically initialized from effective local config when you bind each project (or run `kander project policy init`). See [Project policy](project-policy.md). |
+| Global agent rule injections (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.cursor/rules/kander.mdc`, flat `~/.agents/*.md`, pi extension, `kander-leader` skill) | Written globally by v1 | Cleaned automatically by `kander install` / `kander doctor`; Kander never edits agent global directories anymore | Run `kander init` per repository and commit `AGENTS.md`/`CLAUDE.md`. |
+| Retired project-level `.kander/` install | `.kander/bin/`, `.kander/rules/`, `.kander/config.json`, `.kander/share/terminals/` | Single global install only | Choose cleanup in `kander migrate` (moves allowed `.kander/config.json` keys into `.kander-config.json`, copies `.kander/share/terminals/*.json` into `~/.local/share/kander/terminals/` without overwriting, and never executes repo-local `.kander/bin/kander`). |
+
+## Importing Old v1 Projects
+
+### Option A: Interactive Import with `kander migrate` (Recommended)
+
+In Step 2 of `kander migrate` (or via `kander migrate --scan <dir>` / `kander migrate --from <dir>`):
+
+1. Pick projects to migrate (current directory, depth-2 workspace scan multi-select, or manual path).
+2. Confirm the project name (`^[A-Za-z][A-Za-z0-9_-]{0,127}$`) and binding mode:
+   - **Origin binding** (recommended for Git repos with a safe `origin` remote): enables multi-host collaboration.
+   - **Local-only binding (`--local`)**: for single-host repos without a shared remote or with multi-URL/credentialed `origin`.
+3. Optionally clean retired `.kander/` project files and copy `.kander/share/terminals/*.json` into `~/.local/share/kander/terminals/`.
+4. Choose whether to initialize server **Project Policy** automatically.
+5. Kander imports the v1 `kanban/` board into the target server (works for local running servers with default or custom `--data` directories as well as remote servers via upload) and binds the checkout (`.kander-config.json`, host registration in `host.json`, and `AGENTS.md`/`CLAUDE.md` rules references).
+6. **Commit the rules files yourself** using the printed rules-only Git command (so pre-staged changes are not swept in):
+
+```text
+cd /path/to/your-repo
+git add -- AGENTS.md && git commit --only -m "chore: add Kander v2 project rules reference" -- AGENTS.md && git push
+```
+
+*(Omit `&& git push` for local-only bindings.)*
+
+7. **Verify and retire old `kanban/`**: Open the v2 board (`kander` or `kander list`) and verify all cards are present. Once satisfied, archive or remove the untouched local `kanban/` directory manually.
+
+### Option B: Manual CLI Import (Scriptable / Remote Upload)
+
+If you prefer running the underlying steps explicitly:
+
+```text
+# 1. Import the v1 board into kander server (local online/offline or remote upload)
+cd /path/to/your-repo
+kander server import --project demo-app --from /path/to/your-repo/kanban --git-remote https://github.com/org/demo-app.git
+
+# 2. Bind the checkout, write AGENTS.md/CLAUDE.md references, and initialize Project Policy
+kander init --project demo-app
+kander project policy init
+
+# 3. Commit the project rules files so task worktrees load Kander v2 rules
+git add -- AGENTS.md && git commit --only -m "chore: add Kander v2 project rules reference" -- AGENTS.md && git push
+```
+
+See [Distributed server](distributed-server.md) for offline import, `--data`, `--skip-conflicts`, and remote server upload details.
+
+## Key Changes in Kander v2 & Everyday Commands
+
+- **Client-server + Worker architecture**: Board state lives in `kander server` (per-project SQLite WAL databases), not local `kanban/` folders. The background `kander worker` handles lease renewal, host heartbeats, and remote start orders.
+- **Explicit per-project opt-in**: Kander no longer writes into `~/.claude` or `~/.codex`. Enable each repo with `kander init --project <name>` and commit `AGENTS.md`/`CLAUDE.md`.
+- **Cross-project Overview & Web UI**: Press `p` in the TUI to switch projects in Cross-Project Overview, run `kander web` for the browser kanban board, and inspect connected hosts with `kander host list`.
+- **In-flight v1 cards (`working/` / `review/`)**: Imported at generation `0`. To take over an imported in-flight card with a new v2 agent session, run:
+
+```text
+kander resume --agent <agent> --decision "user: take over v1 card" --message "Continue work" <task-id>
+```
+
+### Everyday Command Quick Reference
+
+| Command | Purpose |
+| --- | --- |
+| `kander` | Open the terminal kanban board (press `p` for Cross-Project Overview) |
+| `kander web` | Open the browser Web UI board |
+| `kander init --project <name> [--local]` | Bind a checkout to v2 and write `AGENTS.md`/`CLAUDE.md` rules references |
+| `kander migrate [--guide] [--scan <dir>] [--from <dir>]` | Import additional v1 projects or print this usage guide |
+| `kander project policy show \| set \| init` | View or update server-side Project Policy |
+| `kander doctor` | Inspect installation health, rules, services, and agent availability |
+| `kander service status` | Check managed `server` and `worker` background services |
+| `kander host list` | Inspect online hosts and registered project checkouts |
+
+For a full walkthrough of daily v2 workflows, see [Getting Started (CN)](getting-started-cn.md), [Getting Started (JA)](getting-started-ja.md), or [Getting Started (KO)](getting-started-ko.md).
+
+## Troubleshooting & Rollback
+
+- **Import rejected with `board_rejected` (card conflicts or validation errors)**:
+  - When merging into an existing non-empty project, `kander migrate` offers retrying with `--skip-conflicts` (keeping existing destination cards and reporting added vs. skipped card IDs).
+  - If source cards fail validation, fix the source files under `kanban/` and re-run the printed `kander server import ...` command or `kander migrate --from <project-dir>`.
+- **Target local server unreachable**:
+  - When a checkout points to a local loopback server that is stopped, `kander migrate` refuses to silently write into the default data directory. Start your server (`kander server start` or `kander service status`) and re-run `kander migrate --from <project-dir>`.
+- **`binding_busy` when choosing `--local` with active `working/` cards**:
+  - Kander server refuses `--local` binding while tasks are in `working/`. Either bind to `origin`, or skip the project until the cards leave `working/` and re-run `kander migrate --from <project-dir>`.
+- **Same project name already bound to another repository**:
+  - `kander migrate` checks the target server before importing and refuses cross-repository collisions. Choose a distinct project name or inspect the existing project with `kander project show <name>`.
+- **Two `kander` binaries on `PATH` (e.g. Homebrew + `~/.local/bin/kander`)**:
+  - Run `kander doctor` to identify all executables on `PATH` and remove stale copies.
+- **Rolling back to v1**:
+  - Because v2 never deletes your `kanban/` folders and saves backups of modified `config.json` files (`config.json.bak.<timestamp>`), you can restore the backup `config.json`, uninstall v2 (`kander uninstall`), and reinstall Kander 1.x at any time without losing your original v1 boards.
