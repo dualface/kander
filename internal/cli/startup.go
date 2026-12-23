@@ -38,7 +38,7 @@ func startupMaintenance(c *cobra.Command) {
 
 func skipsVersionRefresh(c *cobra.Command) bool {
 	switch topCommandName(c) {
-	case "agent", "hook", "event":
+	case "agent", "hook", "event", "migrate":
 		return true
 	case "project":
 		switch c.Name() {
@@ -53,7 +53,7 @@ func skipsVersionRefresh(c *cobra.Command) bool {
 
 func keepsEmptyOverlay(c *cobra.Command) bool {
 	top := topCommandName(c)
-	return top == "event" || top == "project"
+	return top == "event" || top == "project" || top == "migrate"
 }
 
 func topCommandName(c *cobra.Command) string {

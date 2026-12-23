@@ -256,6 +256,46 @@ func TestUnconfiguredTUIDoesNotOpenLocalBoard(t *testing.T) {
 	assertNotExist(t, root, "unconfigured TUI used KANBAN_DIR")
 }
 
+func TestStartupInstallV1GuidedUnboundExitsCleanly(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		imported []string
+		wantSub  string
+	}{
+		{"with imported projects", []string{"/tmp/v1-demo"}, "cd /tmp/v1-demo && kander"},
+		{"without imported projects", nil, "kander migrate"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, ackRan := startupGateTestEnv(t)
+			oldCheck, oldRun, oldRes, oldOut := checkStartupInstall, runStartupInstall, runStartupInstallResult, doctorAckOut
+			checkStartupInstall = func() menu.StartupInstall { return menu.StartupInstall{Enter: true, StepsPending: true} }
+			runStartupInstall = nil
+			runStartupInstallResult = func() menu.StartupInstallOutcome {
+				return menu.StartupInstallOutcome{
+					Confirmed: true,
+					V1Guided:  true,
+					BoundCWD:  false,
+					Imported:  tc.imported,
+				}
+			}
+			var out strings.Builder
+			doctorAckOut = &out
+			t.Cleanup(func() {
+				checkStartupInstall, runStartupInstall, runStartupInstallResult, doctorAckOut = oldCheck, oldRun, oldRes, oldOut
+			})
+			opened := false
+			oldBoard := runBoardTUI
+			runBoardTUI = func(*App) error { opened = true; return nil }
+			t.Cleanup(func() { runBoardTUI = oldBoard })
+
+			testassert.Eq(t, Run(), 0, "unbound v1 first-run must exit 0 cleanly")
+			testassert.False(t, *ackRan, "v1 guided flow must not ask for extra doctor ack")
+			testassert.False(t, opened, "unbound directory must not open TUI")
+			testassert.Contains(t, out.String(), tc.wantSub)
+		})
+	}
+}
+
 func TestRemoteBoardReadsAndActionsWithoutLocalBoard(t *testing.T) {
 	store, err := server.Open(server.Options{DataDir: t.TempDir(), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	testassert.NoErr(t, err)

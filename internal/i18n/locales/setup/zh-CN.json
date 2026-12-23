@@ -72,6 +72,7 @@
   "setup.wizard_listen_loopback": "只监听本机（{{.V0}}）",
   "setup.wizard_listen_scope": "server 监听范围",
   "setup.wizard_notice": "Kander 不会改动各 Agent 的全局配置文件（~/.claude、~/.codex 等），\n只会删除旧版本在这些位置写入的内容。",
+  "setup.wizard_notice_v1_upgrade": "检测到本机存在 Kander 1.x 配置或旧看板。\n完成 v2 基础服务安装后，将自动引导您完成配置迁移、旧项目导入与 v2 使用指引。",
   "setup.wizard_retry": "重新输入",
   "setup.wizard_server_local": "在本机安装 server",
   "setup.wizard_server_mode": "Kander server",

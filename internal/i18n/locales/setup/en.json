@@ -72,6 +72,7 @@
   "setup.wizard_listen_loopback": "This host only ({{.V0}})",
   "setup.wizard_listen_scope": "Server listen scope",
   "setup.wizard_notice": "Kander does not change the global configuration files of the agents\n(~/.claude, ~/.codex, and so on). It only removes what earlier\nreleases wrote there.",
+  "setup.wizard_notice_v1_upgrade": "Kander 1.x settings or boards were detected on this host.\nAfter installing the v2 services, Kander will guide you through\nconfiguration migration, old project import, and a v2 usage guide.",
   "setup.wizard_retry": "Enter again",
   "setup.wizard_server_local": "Install a server on this host",
   "setup.wizard_server_mode": "Kander server",

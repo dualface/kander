@@ -511,3 +511,56 @@ func hideHostHomebrew() {
 	install.HideBrewKanderForTests()
 	install.HideWingetKanderForTests()
 }
+
+func TestInstallFlowChainsPostV1GuideOnce(t *testing.T) {
+	env := newSetupEnv(t)
+	quietWizardLanguage(t)
+	stubServices(t, &fakeServices{})
+	order := flowSeams(t)
+
+	cfgPath, err := config.ConfigPath()
+	testassert.NoErr(t, err)
+	testkit.WriteFile(t, cfgPath, `{"language":"en","install_rules":true,"kanban_agents":{"large":"claude"}}`+"\n")
+
+	oldDetect, oldGuide := detectV1, PostV1InstallGuide
+	detectV1 = func(string) install.V1Detection {
+		return install.V1Detection{Detected: true, HasScopeConfig: true}
+	}
+	guideCalls := 0
+	var gotSummary *config.V1ConfigSummary
+	PostV1InstallGuide = func(_ install.WizardUI, preSummary *config.V1ConfigSummary, _ string) PostV1GuideResult {
+		guideCalls++
+		gotSummary = preSummary
+		*order = append(*order, "v1-guide")
+		return PostV1GuideResult{Ran: true, BoundCWD: false, Imported: []string{"/tmp/demo-v1"}}
+	}
+	t.Cleanup(func() {
+		detectV1 = oldDetect
+		PostV1InstallGuide = oldGuide
+	})
+
+	var code int
+	var outcome StartupInstallOutcome
+	_, stderr := captureProcessOutput(t, func() {
+		code, outcome = runInstallFlowOutcome(newScriptUI(t, "", "local", "", ""), true)
+	})
+	testassert.Eq(t, code, 0)
+	testassert.True(t, outcome.Confirmed)
+	testassert.True(t, outcome.V1Guided)
+	testassert.False(t, outcome.BoundCWD)
+	testassert.Eq(t, guideCalls, 1)
+	testassert.NotNil(t, gotSummary)
+	testassert.True(t, slices.Contains(gotSummary.RetiredKeys, "install_rules"))
+	testassert.True(t, slices.Equal(*order, []string{"copy", "steps", "report", "steps-end", "v1-guide"}), "unbound handoff must skip installHandoff: %v", *order)
+	testassert.Contains(t, stderr, "/tmp/demo-v1")
+
+	testassert.NoErr(t, remote.UpdateHostRecord(env.client, func(r *remote.HostRecord) error {
+		r.V1MigrationGuidedAt = "2026-12-23T00:00:00Z"
+		return nil
+	}))
+	*order = nil
+	code, outcome = runInstallFlowOutcome(newScriptUI(t, "", "local", "", ""), false)
+	testassert.Eq(t, code, 0)
+	testassert.False(t, outcome.V1Guided)
+	testassert.Eq(t, guideCalls, 1, "already-guided host must not repeat PostV1InstallGuide")
+}

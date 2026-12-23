@@ -57,7 +57,9 @@ func DetectV1Installation(cwd string) V1Detection {
 	var agentConfigDirs map[string]string
 	if cfgPath, err := config.ConfigPath(); err == nil && cfgPath != "" && rawPathSafe(cfgPath) {
 		if data, found, err := readAnchoredIfExists(cfgPath); err == nil && found {
-			out.HasScopeConfig = true
+			if !configLooksV2(data) {
+				out.HasScopeConfig = true
+			}
 			agentConfigDirs = parseAgentConfigDirs(data)
 		}
 	}
@@ -80,6 +82,18 @@ func DetectV1Installation(cwd string) V1Detection {
 	}
 	out.Detected = out.HasScopeConfig || out.HasLegacyFlatRules || out.HasLegacyGlobalInjections || out.HasLegacyProjectInstall || out.CWDV1BoardDir != ""
 	return out
+}
+
+func configLooksV2(data []byte) bool {
+	var raw struct {
+		Server  map[string]any `json:"server"`
+		Host    map[string]any `json:"host"`
+		Project map[string]any `json:"project"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return false
+	}
+	return len(raw.Server) > 0 || len(raw.Host) > 0 || len(raw.Project) > 0
 }
 
 func parseAgentConfigDirs(data []byte) map[string]string {

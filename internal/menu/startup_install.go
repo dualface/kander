@@ -10,28 +10,17 @@ import (
 	"github.com/dualface/kander/v2/internal/svcinstall"
 )
 
-// StartupInstall is the decision of bare kander before the board opens.
 type StartupInstall struct {
-	// NotGlobalEntry means the running binary is not the global entry: it never enters the
-	// install flow and only reports a version mismatch through the version refresh.
 	NotGlobalEntry bool
-	// Enter means at least one condition holds and the install flow runs.
-	Enter bool
-	// StepsPending: the install steps of this version have not completed (host.json).
-	StepsPending bool
-	// Upgrades lists the local worker and server of an older or development version.
-	Upgrades []install.ProcessUpgrade
-	// NoServices: the service manager works and every expected service is undefined.
-	NoServices bool
+	Enter          bool
+	StepsPending   bool
+	Upgrades       []install.ProcessUpgrade
+	NoServices     bool
 }
 
-// CheckStartupInstall decides whether bare kander enters the install flow. Only the global entry
-// does, and only while it holds the version refresh lock for the check: a process that finds the
-// lock taken leaves the flow to the next start. A failed check enters nothing.
 func CheckStartupInstall() StartupInstall {
 	var out StartupInstall
 	if testing.Testing() && !versionRefreshInjected.Load() {
-		// A test of another package must never look at the real host.
 		return out
 	}
 	global, err := runningFromGlobalEntry()
@@ -58,9 +47,6 @@ func CheckStartupInstall() StartupInstall {
 	return out
 }
 
-// servicesMissing keeps the standard two-service rule unless the host opts out.
-// With host controls it checks only services the install steps would install.
-// An empty set or an unusable service manager never counts as missing.
 func servicesMissing() bool {
 	kinds := svcinstall.Kinds
 	policy := install.CurrentHostInstallPolicy()
@@ -90,9 +76,11 @@ func servicesMissing() bool {
 	return true
 }
 
-// RunStartupInstall runs the install flow of bare kander in this process, without a handoff:
-// the board opens afterwards either way. It reports whether the person confirmed.
 func RunStartupInstall() bool {
-	_, confirmed := runInstallFlow(install.TerminalWizardUI{}, false)
-	return confirmed
+	return RunStartupInstallResult().Confirmed
+}
+
+func RunStartupInstallResult() StartupInstallOutcome {
+	_, outcome := runInstallFlowOutcome(install.TerminalWizardUI{}, false)
+	return outcome
 }

@@ -72,6 +72,7 @@
   "setup.wizard_listen_loopback": "このホストのみ（{{.V0}}）",
   "setup.wizard_listen_scope": "server の待ち受け範囲",
   "setup.wizard_notice": "Kander は各 Agent のグローバル設定ファイル（~/.claude、~/.codex など）を\n変更しません。以前のリリースがそこに書いた内容だけを削除します。",
+  "setup.wizard_notice_v1_upgrade": "このホストで Kander 1.x の設定または旧ボードを検出しました。\nv2 サービスのインストール完了後、設定移行・旧プロジェクトのインポート・利用ガイドへ案内します。",
   "setup.wizard_retry": "もう一度入力",
   "setup.wizard_server_local": "このホストに server をインストール",
   "setup.wizard_server_mode": "Kander server",

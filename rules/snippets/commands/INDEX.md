@@ -12,6 +12,7 @@ Help: `kander help --json [<command>]`; flags: `--lang`, `--json`.
 | `doctor` | Repair | user | `snippets/commands/doctor.md` |
 | `version` | Version | user | `snippets/commands/version.md` |
 | `install` | Installer | user | `snippets/commands/install.md` |
+| `migrate` | v1 migration | user | `snippets/commands/migrate.md` |
 | `uninstall` | Uninstall | user | `snippets/commands/uninstall.md` |
 | `gc` | Reclaim | user | `snippets/commands/gc.md` |
 | `terminal` | Launchers | user | `snippets/commands/terminal.md` |
@@ -66,6 +67,7 @@ kander service status [server|worker]
 kander doctor [--files]
 kander version
 kander install
+kander migrate [--guide] [--scan <dir>] [--from <project-dir>]
 kander uninstall [--yes]
 kander gc [--dry-run] [--yes] [--older-than D] [--all-projects] [--client-only]
 kander terminal list

@@ -101,6 +101,11 @@ func TestDetectV1InstallationCleanAndV2Suppression(t *testing.T) {
 
 	testassert.NoErr(t, os.Remove(unitPath), "remove worker unit")
 	testassert.True(t, DetectV1Installation(cwd).Detected, "detected again after removing worker unit")
+
+	testassert.NoErr(t, os.WriteFile(cfgPath, []byte(`{"server":{"url":"http://127.0.0.1:7878"}}`), 0o600), "write v2-shaped config")
+	v2CfgOnly := DetectV1Installation(cwd)
+	testassert.False(t, v2CfgOnly.HasScopeConfig, "v2-shaped config.json with server section must not count as v1 scope config")
+	testassert.False(t, v2CfgOnly.Detected, "v2-shaped config.json alone must not detect v1")
 }
 
 func TestDetectV1InstallationFlatRulesAndGlobalInjection(t *testing.T) {

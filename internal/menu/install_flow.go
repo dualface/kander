@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -18,11 +20,23 @@ import (
 	"github.com/dualface/kander/v2/internal/version"
 )
 
-// kander install informs, asks, and confirms; everything it writes after the confirmation is the
-// binary copy and the install steps doctor shares. The command lives here rather than in
-// internal/install because the steps need servicecmd, which imports install.
+type PostV1GuideResult struct {
+	Ran       bool
+	Cancelled bool
+	BoundCWD  bool
+	Imported  []string
+}
 
-// NewInstallCommand builds kander install.
+type StartupInstallOutcome struct {
+	Confirmed bool
+	V1Guided  bool
+	Cancelled bool
+	BoundCWD  bool
+	Imported  []string
+}
+
+var PostV1InstallGuide func(ui install.WizardUI, preSummary *config.V1ConfigSummary, cwd string) PostV1GuideResult
+
 func NewInstallCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:  "install",
@@ -36,13 +50,7 @@ func NewInstallCommand() *cobra.Command {
 	}
 }
 
-// RunInstall is kander install: the wizard, then the copy, the install steps with the doctor
-// report, and the handoff to the installed entry. Another binary beside a Homebrew kander stops
-// before the wizard with a non-zero status.
 func RunInstall() int {
-	// Another binary beside a Homebrew kander is not the global entry: it writes nothing, not
-	// even the removal of an empty project overlay while it reads the language, and points at brew
-	// and the Homebrew kander instead.
 	if other, ok := runningOtherBinary(); ok {
 		config.KeepEmptyOverlay()
 		prepareLanguage()
@@ -54,11 +62,10 @@ func RunInstall() int {
 		return 1
 	}
 	prepareLanguage()
-	code, _ := runInstallFlow(install.TerminalWizardUI{}, true)
+	code, _ := runInstallFlowOutcome(install.TerminalWizardUI{}, true)
 	return code
 }
 
-// Seams of the install flow; tests record the order and keep the host untouched.
 var (
 	installWizard  = install.RunWizard
 	installBinary  = install.Perform
@@ -67,26 +74,35 @@ var (
 	installReport  = printReportLine
 	installHandoff = install.Handoff
 	installTools   = CheckTerminalTools
+	detectV1       = install.DetectV1Installation
 )
 
-// runInstallFlow runs the wizard and, after the confirmation, the binary copy, the install steps
-// with their report, and with handoff the start of the installed entry. confirmed is false when
-// the person cancelled; nothing was written then.
 func runInstallFlow(ui install.WizardUI, handoff bool) (code int, confirmed bool) {
+	code, outcome := runInstallFlowOutcome(ui, handoff)
+	return code, outcome.Confirmed
+}
+
+func runInstallFlowOutcome(ui install.WizardUI, handoff bool) (int, StartupInstallOutcome) {
 	in := wizardInput()
 	choice, err := installWizard(ui, in)
 	if errors.Is(err, install.ErrWizardCancelled) {
 		fmt.Fprintln(os.Stderr, upgradeText(in.Upgrade, "setup.install_cancelled", "setup.upgrade_cancelled"))
-		return 1, false
+		return 1, StartupInstallOutcome{}
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		return 1, false
+		return 1, StartupInstallOutcome{}
 	}
 	result, err := installBinary(installRequest())
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		return 1, true
+		return 1, StartupInstallOutcome{Confirmed: true}
+	}
+	var preSummary *config.V1ConfigSummary
+	if in.V1Upgrade {
+		if inspected, ierr := config.InspectV1ConfigMigration(); ierr == nil {
+			preSummary = &inspected
+		}
 	}
 	server := ServerChoice{Mode: ServerModeRemote, URL: choice.URL}
 	if choice.Local {
@@ -95,21 +111,52 @@ func runInstallFlow(ui install.WizardUI, handoff bool) (code int, confirmed bool
 	if install.CurrentHostInstallPolicy().NoServer {
 		server = ServerChoice{Mode: ServerModeNone}
 	}
-	// The report shows each line while doctor runs; the entry follows it.
 	installDoctor(doctorRun{Source: SetupInstall, Language: choice.Language, Server: server,
 		Interactive: true, Tools: installTools(), Binaries: pathKanderBinaries()}, installReport)
 	printBinaryResult(result, in.Upgrade)
+	outcome := StartupInstallOutcome{Confirmed: true}
+	if in.V1Upgrade && PostV1InstallGuide != nil && !v1MigrationGuided() {
+		cwd, _ := os.Getwd()
+		guide := PostV1InstallGuide(ui, preSummary, cwd)
+		if guide.Ran {
+			outcome.V1Guided = true
+			outcome.Cancelled = guide.Cancelled
+			outcome.BoundCWD = guide.BoundCWD
+			outcome.Imported = guide.Imported
+		}
+	}
 	if !handoff {
-		return 0, true
+		return 0, outcome
+	}
+	if outcome.V1Guided && !outcome.BoundCWD {
+		PrintV1FirstRunSummary(os.Stderr, outcome.Imported, outcome.Cancelled)
+		return 0, outcome
 	}
 	if err := installHandoff(result.RunBinary, choice.Language); err != nil {
 		fmt.Fprintln(os.Stderr, config.Text("install.failed_handoff", err.Error()))
-		return 1, true
+		return 1, outcome
 	}
-	return 0, true
+	return 0, outcome
 }
 
-// upgradeText is the text of key, or of upgradeKey when the flow upgrades an earlier install.
+func PrintV1FirstRunSummary(w io.Writer, imported []string, cancelled bool) {
+	if w == nil {
+		w = os.Stderr
+	}
+	if !cancelled {
+		fmt.Fprintln(w, config.Text("migrate.first_run_complete_header"))
+	}
+	if len(imported) > 0 {
+		var lines []string
+		for _, root := range imported {
+			lines = append(lines, "  cd "+root+" && kander")
+		}
+		fmt.Fprintln(w, config.Text("migrate.first_run_open_imported", strings.Join(lines, "\n")))
+		return
+	}
+	fmt.Fprintln(w, config.Text("migrate.first_run_next_unbound"))
+}
+
 func upgradeText(upgrade bool, key, upgradeKey string) string {
 	if upgrade {
 		return config.Text(upgradeKey)
@@ -117,7 +164,6 @@ func upgradeText(upgrade bool, key, upgradeKey string) string {
 	return config.Text(key)
 }
 
-// printBinaryResult reports the global entry after the report.
 func printBinaryResult(result install.Result, upgrade bool) {
 	fmt.Fprintln(os.Stderr, upgradeText(upgrade, "install.installed", "install.upgraded"))
 	fmt.Fprintln(os.Stderr, "  "+config.Text("setup.entry_label")+"  "+tildePath(result.RunBinary)+" ("+version.String()+")")
@@ -131,9 +177,6 @@ func printBinaryResult(result install.Result, upgrade bool) {
 	}
 }
 
-// wizardInput collects the defaults of the wizard: the configured language and server, the
-// Kander-managed worker and server services of this host with the listen address of the server,
-// and the processes the steps will restart.
 func wizardInput() install.WizardInput {
 	policy := install.CurrentHostInstallPolicy()
 	in := install.WizardInput{Version: version.String(), Language: config.ResolveLanguage(),
@@ -163,7 +206,9 @@ func wizardInput() install.WizardInput {
 		in.WorkerService = true
 	}
 	in.Upgrades = pendingUpgrades(in.ServerURL)
-	in.Upgrade = in.WorkerService || in.ServerService || len(in.Upgrades) > 0 || installRecorded()
+	cwd, _ := os.Getwd()
+	in.V1Upgrade = detectV1(cwd).Detected
+	in.Upgrade = in.WorkerService || in.ServerService || len(in.Upgrades) > 0 || installRecorded() || in.V1Upgrade
 	if !in.NoServer {
 		in.TestServer = func(url string) (install.ServerProbe, error) {
 			info, err := probeServer(url)
@@ -173,8 +218,6 @@ func wizardInput() install.WizardInput {
 	return in
 }
 
-// installRecorded reports whether host.json records a completed install of any version. A
-// client home or host.json that cannot be read counts as no record.
 func installRecorded() bool {
 	home, err := remote.Home()
 	if err != nil {
@@ -184,7 +227,15 @@ func installRecorded() bool {
 	return err == nil && record.InstalledVersion != ""
 }
 
-// pendingUpgrades lists the local worker and server that run an older or development version.
+func v1MigrationGuided() bool {
+	home, err := remote.Home()
+	if err != nil {
+		return false
+	}
+	record, err := remote.ReadHostRecord(home)
+	return err == nil && record.V1MigrationGuidedAt != ""
+}
+
 func pendingUpgrades(serverURL string) []install.ProcessUpgrade {
 	var out []install.ProcessUpgrade
 	running := version.String()

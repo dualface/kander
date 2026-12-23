@@ -330,6 +330,9 @@ func languageLabel(lang string) string {
 
 func wizardNotice(in WizardInput) string {
 	lines := []string{config.Text("setup.wizard_notice")}
+	if in.V1Upgrade {
+		lines = append(lines, "", config.Text("setup.wizard_notice_v1_upgrade"))
+	}
 	if len(in.Upgrades) > 0 {
 		lines = append(lines, "", config.Text("setup.wizard_upgrades"))
 		for _, up := range in.Upgrades {

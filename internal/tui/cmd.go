@@ -55,9 +55,10 @@ var runStartupDoctor = firstLaunchDoctor
 var confirmDoctorContinue = waitDoctorAck
 
 var (
-	refreshForVersion   = menu.RefreshForVersion
-	checkStartupInstall = menu.CheckStartupInstall
-	runStartupInstall   = menu.RunStartupInstall
+	refreshForVersion       = menu.RefreshForVersion
+	checkStartupInstall     = menu.CheckStartupInstall
+	runStartupInstall       func() bool
+	runStartupInstallResult = menu.RunStartupInstallResult
 )
 
 var (
@@ -95,6 +96,7 @@ func Run() int {
 		}
 	}
 	entered := false
+	var installOutcome menu.StartupInstallOutcome
 	if !skipStartup {
 		check := checkStartupInstall()
 		if check.NotGlobalEntry {
@@ -104,7 +106,12 @@ func Run() int {
 		}
 		if check.Enter {
 			entered = true
-			if runStartupInstall() {
+			if runStartupInstall != nil {
+				installOutcome.Confirmed = runStartupInstall()
+			} else {
+				installOutcome = runStartupInstallResult()
+			}
+			if installOutcome.Confirmed && !installOutcome.V1Guided {
 				confirmDoctorContinue()
 			}
 		}
@@ -129,6 +136,10 @@ func Run() int {
 	cfg, err := config.Load(true)
 	if err != nil {
 		return fail(err)
+	}
+	if installOutcome.V1Guided && remote.RequireBinding(cfg) != nil {
+		menu.PrintV1FirstRunSummary(doctorAckOut, installOutcome.Imported, installOutcome.Cancelled)
+		return 0
 	}
 	cwd, err := os.Getwd()
 	if err != nil {
