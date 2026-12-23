@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dualface/kander/v2/internal/launch"
 	"github.com/dualface/kander/v2/internal/liveness"
@@ -12,9 +13,6 @@ import (
 	"github.com/dualface/kander/v2/internal/terminal/builtin"
 )
 
-// writeFakeHC installs an hc whose terminal t8 runs claude with session s1
-// until the agent receives /exit; then the --rm terminal is gone. status
-// sets the reported OSC 7501 status of the live terminal.
 func writeFakeHC(t *testing.T, fakeBin, root, status string) string {
 	t.Helper()
 	log := filepath.Join(root, "hc.log")
@@ -37,24 +35,42 @@ esac
 	return log
 }
 
-// While the marker of an agent that never reports still matches, the exit
-// wait keeps waiting until its timeout.
 func TestAgentWaitExitKeepsWaitingForUnreportedAgent(t *testing.T) {
 	root, fakeBin := setupBoard(t)
-	writeFakeHC(t, fakeBin, root, "null")
+	log := writeFakeHC(t, fakeBin, root, "null")
 	backend, ok := terminal.Lookup(builtin.HerdrCore)
 	if !ok {
 		t.Fatal("herdr-core is not registered")
 	}
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	prevNow, prevSleep := nowFn, sleepFn
+	sleeps := 0
+	nowFn = func() time.Time { return now }
+	sleepFn = func(d time.Duration) {
+		sleeps++
+		if sleeps == 1 {
+			now = now.Add(d)
+			return
+		}
+		now = now.Add(time.Minute)
+	}
+	t.Cleanup(func() {
+		nowFn = prevNow
+		sleepFn = prevSleep
+	})
 	address := terminal.Address{Container: "t8", Pane: "t8"}
-	_, err := agentWaitExit(backend, filepath.Join(fakeBin, "hc"), address, launch.AgentSession{Agent: "cursor", Reference: "s1"}, 0.3, nil)
+	_, err := agentWaitExit(backend, filepath.Join(fakeBin, "hc"), address, launch.AgentSession{Agent: "cursor", Reference: "s1"}, 60, nil)
 	if want := takeoverError("takeover.timed_out_waiting_for_the_agent_to_exit", "t8"); err == nil || err.Error() != want.Error() {
 		t.Fatalf("err=%v, want %v", err, want)
 	}
+	if sleeps != 2 {
+		t.Fatalf("sleeps=%d, want 2", sleeps)
+	}
+	if calls := mustReadFile(t, log); strings.Count("\n"+calls, "\nget ") != 2 {
+		t.Fatalf("probes=%d, want 2\n%s", strings.Count("\n"+calls, "\nget "), calls)
+	}
 }
 
-// A cleared session marker means the agent that never reports left its pane:
-// the exit wait ends with the pane still there.
 func TestAgentWaitExitEndsWhenUnreportedMarkerIsCleared(t *testing.T) {
 	root, fakeBin := setupBoard(t)
 	writeFakeHC(t, fakeBin, root, "null")
@@ -78,9 +94,6 @@ func TestAgentWaitExitEndsWhenUnreportedMarkerIsCleared(t *testing.T) {
 	}
 }
 
-// The dismiss checks accept the pane of an agent that never reports by its
-// session marker, without a status, and refuse a pane of another session;
-// they send nothing either way.
 func TestDismissChecksUnreportedAgentByMarker(t *testing.T) {
 	root, fakeBin := setupBoard(t)
 	log := writeFakeHC(t, fakeBin, root, "null")
@@ -101,8 +114,6 @@ func TestDismissChecksUnreportedAgentByMarker(t *testing.T) {
 	}
 }
 
-// An agent that never reports gets its exit command without a status check,
-// and the send ends once its terminal is gone.
 func TestDismissSendsTheExitCommandToAnUnreportedAgent(t *testing.T) {
 	root, fakeBin := setupBoard(t)
 	log := writeFakeHC(t, fakeBin, root, "null")
@@ -123,8 +134,6 @@ func TestDismissSendsTheExitCommandToAnUnreportedAgent(t *testing.T) {
 	}
 }
 
-// A terminal that has not reported its program status yet does not tell which
-// agent runs there, so the dismiss checks refuse it and send nothing.
 func TestDismissRefusesATerminalWithoutAProgramStatus(t *testing.T) {
 	root, fakeBin := setupBoard(t)
 	log := writeFakeHC(t, fakeBin, root, "null")

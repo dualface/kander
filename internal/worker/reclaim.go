@@ -117,12 +117,12 @@ func (w *loop) reclaimTargets(ctx context.Context, log *slog.Logger) []reclaimTa
 		}
 		pending[key] = reg
 		go func() {
-			defer w.reclaimOpening.Delete(opening)
 			p := reclaimProject{key: key, reg: reg}
 			p.session, p.cfg, p.err = open(openCtx, w.o.Home, reg)
 			if p.err == nil {
 				p.tasks, p.err = p.session.WorktreeTasks()
 			}
+			w.reclaimOpening.Delete(opening)
 			results <- p
 		}()
 	}
