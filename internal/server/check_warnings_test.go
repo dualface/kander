@@ -3,6 +3,7 @@ package server
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
@@ -35,16 +36,32 @@ func TestCheckRouteReturnsTerminalTargetMismatchAsWarning(t *testing.T) {
 			return err
 		}
 		roles := map[string]string{"PMQA": "N/A: fixture", "Security": "N/A: fixture"}
-		plan := board.ReviewPlan{Schema: 1, Sealed: true, PlanID: "plan", Author: "owner", Basis: "fixture", CWD: "/repo", ReportLanguage: "en", TaskIDs: []string{id}, Batches: []board.ReviewPlanBatch{{BatchID: "batch", TaskIDs: []string{id}, Base: strings.Repeat("a", 40), TargetCommit: planned, Requirements: roles}}}
+		plan := board.ReviewPlan{Schema: 1, Sealed: true, PlanID: "plan", Author: "owner", Basis: "fixture", CWD: "/repo", ReportLanguage: "en", TaskIDs: []string{id}, Batches: []board.ReviewPlanBatch{{BatchID: "batch", TaskIDs: []string{id}, Base: strings.Repeat("a", 40), TargetCommit: drifted, Requirements: roles}}}
 		if err := tx.CreateReviewPlanFull(plan, nil); err != nil {
 			return err
 		}
-		const group = "00000000-review-archive-group"
-		raw, _, err := tx.ReadGroupDocument(group, "batches/batch.json")
+		view, err := tx.ReadReviewBatchView("batch")
 		if err != nil {
 			return err
 		}
-		return tx.PutGroupDocument(group, "batches/batch.json", []byte(strings.ReplaceAll(string(raw), planned, drifted)))
+		req := board.ReviewCloseRequest{BatchID: "batch", ExpectedRevision: view.Batch.Revision, ViewHash: board.ReviewViewDigest(view), Author: "owner", Roles: map[string]board.ReviewRoleConclusion{}}
+		edges, _, err := board.ReviewClosureEdges(view, req)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.CloseReviewBatchFull(req, board.ReviewGitEvidence{CWD: "/repo", Head: drifted, VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano), Edges: edges}); err != nil {
+			return err
+		}
+		const group = "00000000-review-archive-group"
+		raw, _, err := tx.ReadGroupDocument(group, "plans/plan.json")
+		if err != nil {
+			return err
+		}
+		driftedPlan := []byte(strings.ReplaceAll(string(raw), drifted, planned))
+		if err := tx.PutDocument(id, "reviews/plan.json", driftedPlan); err != nil {
+			return err
+		}
+		return tx.PutGroupDocument(group, "plans/plan.json", driftedPlan)
 	}))
 
 	active, err := p.Check(t.Context(), api.CheckQuery{All: true})

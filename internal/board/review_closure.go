@@ -786,7 +786,7 @@ func verifyClosureIntegrity(tx *Transaction, c ReviewClosure) error {
 		return reviewError("closed batch target mismatch")
 	}
 	p, err := batchPlan(tx, b)
-	if err != nil {
+	if err != nil && !tx.deferTargetMismatch(err) {
 		return err
 	}
 	if noGitReviewBatch(b.Base, b.TargetCommit, b.Requirements) != (strings.TrimSpace(c.Git.NotApplicable) != "") {

@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -512,8 +513,22 @@ func (r *ReadTx) CheckReviewGate(ids []string) []Problem {
 
 func (tx *Transaction) checkReviewGateSQLite(ids []string, importHistory bool) []Problem {
 	var problems []Problem
+	if !importHistory {
+		tx = tx.reviewReadView()
+		defer func() { tx.reviewReads.mismatches = nil }()
+	}
 	for _, id := range ids {
-		if _, err := validateTaskReviewMode(tx, id, false, importHistory); err != nil {
+		if !importHistory {
+			tx.reviewReads.mismatches = make(map[string]*batchError)
+		}
+		_, err := validateTaskReviewMode(tx, id, false, importHistory)
+		if !importHistory {
+			for _, batchID := range slices.Sorted(maps.Keys(tx.reviewReads.mismatches)) {
+				mismatch := tx.reviewReads.mismatches[batchID]
+				problems = append(problems, Problem{Path: id, Message: mismatch.Error(), mismatch: readTargetMismatch(tx, id, mismatch)})
+			}
+		}
+		if err != nil {
 			if importHistory {
 				problems = append(problems, reviewProblem(tx, id, err.Error(), err))
 			} else {

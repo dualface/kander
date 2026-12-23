@@ -126,7 +126,7 @@ func storeSharedMismatch(t *testing.T, root string, ids, members []string) strin
 		if _, err := readReviewJSON(tx, planName(id), &plan); err != nil {
 			return err
 		}
-		plan.TaskIDs, plan.Batches[0].TaskIDs = ids, members
+		plan.TaskIDs, plan.Batches[0].TaskIDs, plan.Batches[0].TargetCommit = ids, members, sha("c")
 		for _, task := range ids {
 			card, err := tx.Snapshot(task)
 			if err != nil {
@@ -155,6 +155,8 @@ func storeSharedMismatch(t *testing.T, root string, ids, members []string) strin
 		}
 		return tx.PutGroup(reviewControlGroup, planName(id), reviewJSON(plan))
 	}))
+	mustCloseNA(t, root, "batch")
+	driftPlanTarget(t, root, ids, id, "batch", sha("b"))
 	return "plan target " + sha("b") + " != batch target " + sha("c") + " for batch"
 }
 
@@ -216,9 +218,12 @@ func TestCheckGradesTargetMismatchByCheckedCardOutsideTheBatch(t *testing.T) {
 
 func TestCheckListsWarningsAndErrorsTogether(t *testing.T) {
 	t.Parallel()
-	root, id, _ := seedGateBoard(t, "mismatched", archiveRequirements())
-	gateRun(t, root, archiveInput([]string{id}, "mismatched-run", "PMQA"), emptyFindings())
-	driftBatchTarget(t, root, "batch", sha("c"))
+	root, id, plan := seedGateBoard(t, "mismatched", archiveRequirements())
+	mismatchedRun := gateRun(t, root, archiveInput([]string{id}, "mismatched-run", "PMQA"), emptyFindings())
+	assignGate(t, root, mismatchedRun, map[string][]string{})
+	testassert.NoErr(t, AdvanceReviewBatch(root, ReviewBatchAdvance{BatchID: "batch", ExpectedRevision: 1, Advance: ReviewAdvance{PreviousTarget: sha("b"), Target: sha("c"), Reason: "member fix", Deliveries: map[string]string{sha("c"): id}}}))
+	testassert.NoErr(t, testassert.ErrOf(gateClose(t, root, map[string]ReviewRoleConclusion{"PMQA": passRole(mismatchedRun)})))
+	driftPlanTarget(t, root, []string{id}, plan.PlanID, "batch", sha("b"))
 	moveGateCard(t, root, id, "done")
 
 	clean := checkWithWarnings(t, root, nil)
@@ -267,12 +272,16 @@ func TestCheckReportsDamageOfTheRunThatHasATargetMismatch(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			root, id, _ := seedGateBoard(t, "mismatched", archiveRequirements())
+			root, id, plan := seedGateBoard(t, "mismatched", archiveRequirements())
 			input := archiveInput([]string{id}, "mismatched-run", "PMQA")
 			input.FindingsSchema = c.schema
 			run := gateRun(t, root, input, ReviewFindings{Findings: []ReviewFinding{finding}, NonBlocking: []ReviewFinding{}})
 			assignGate(t, root, run, map[string][]string{finding.ID: {id}})
-			driftBatchTarget(t, root, "batch", sha("c"))
+			gateRecord(t, root, run, id, finding, "rejected")
+			mustPublishDisposition(t, root, "batch")
+			testassert.NoErr(t, AdvanceReviewBatch(root, ReviewBatchAdvance{BatchID: "batch", ExpectedRevision: 1, Advance: ReviewAdvance{PreviousTarget: sha("b"), Target: sha("c"), Reason: "member fix", Deliveries: map[string]string{sha("c"): id}}}))
+			testassert.NoErr(t, testassert.ErrOf(gateClose(t, root, map[string]ReviewRoleConclusion{"PMQA": passRole(run)})))
+			driftPlanTarget(t, root, []string{id}, plan.PlanID, "batch", sha("b"))
 			moveGateCard(t, root, id, "done")
 			clean := checkWithWarnings(t, root, nil)
 			testassert.False(t, clean.code != 0 || len(clean.warnings) != 1 || len(clean.diagnostics) != 0, "before the damage: %d %v %v", clean.code, clean.warnings, clean.diagnostics)
@@ -285,4 +294,228 @@ func TestCheckReportsDamageOfTheRunThatHasATargetMismatch(t *testing.T) {
 			testassert.False(t, !strings.Contains(joined, id) || !strings.Contains(joined, c.want) || strings.Contains(joined, "plan target"), "%s", joined)
 		})
 	}
+}
+
+func driftPlanTarget(t *testing.T, root string, ids []string, planID, batchID, target string) {
+	t.Helper()
+	testassert.NoErr(t, WithTransaction(root, reviewScope(ids, false), func(tx *Transaction) error {
+		var p ReviewPlan
+		ok, err := readReviewJSON(tx, planName(planID), &p)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return reviewError("missing plan")
+		}
+		found := false
+		for i := range p.Batches {
+			if p.Batches[i].BatchID == batchID {
+				p.Batches[i].TargetCommit = target
+				found = true
+				break
+			}
+		}
+		if !found {
+			return reviewError("missing plan batch")
+		}
+		if err := putPlanCopies(tx, p); err != nil {
+			return err
+		}
+		return tx.PutGroup(reviewControlGroup, planName(planID), reviewJSON(p))
+	}))
+}
+
+func closedMismatchedBatch(t *testing.T, slug string) (root, id string, run ReviewRun, record ReviewDisposition, clean checkedBoard) {
+	t.Helper()
+	root, id, plan := seedGateBoard(t, slug, archiveRequirements())
+	finding := ReviewFinding{ID: "PMQA-01", Tier: "medium", Text: "finding", Evidence: "a.go:1"}
+	run = gateRun(t, root, archiveInput([]string{id}, "mismatched-run", "PMQA"), ReviewFindings{Findings: []ReviewFinding{finding}, NonBlocking: []ReviewFinding{}})
+	assignGate(t, root, run, map[string][]string{finding.ID: {id}})
+	record = gateRecord(t, root, run, id, finding, "rejected")
+	mustPublishDisposition(t, root, "batch")
+	testassert.NoErr(t, testassert.ErrOf(gateClose(t, root, map[string]ReviewRoleConclusion{"PMQA": passRole(run)})))
+	driftPlanTarget(t, root, []string{id}, plan.PlanID, "batch", sha("e"))
+	moveGateCard(t, root, id, "done")
+	clean = checkWithWarnings(t, root, nil)
+	wantWarning := "plan target " + sha("e") + " != batch target " + sha("b") + " for batch"
+	testassert.False(t, clean.code != 0 || len(clean.warnings) != 1 || len(clean.diagnostics) != 0 || !strings.HasPrefix(clean.warnings[0], id+": ") || !strings.Contains(clean.warnings[0], wantWarning), "before damage: %d %v %v", clean.code, clean.warnings, clean.diagnostics)
+	return root, id, run, record, clean
+}
+
+func twoBatchClosedPlan(t *testing.T, slug string) (root, id, planID string) {
+	t.Helper()
+	root = memBoard(t)
+	id = gateCard(t, root, slug)
+	ids := []string{id}
+	plan := ReviewPlan{
+		Schema:         1,
+		PlanID:         "plan-" + id,
+		TaskIDs:        ids,
+		Sealed:         true,
+		Author:         "coordinator",
+		Basis:          "two closed batches",
+		CWD:            "/repo",
+		ReportLanguage: "en",
+		Batches: []ReviewPlanBatch{
+			{BatchID: "b1", Base: sha("a"), TargetCommit: sha("b"), TaskIDs: ids, Requirements: archiveRequirements()},
+			{BatchID: "b2", PreviousBatchID: "b1", Base: sha("b"), TargetCommit: sha("c"), TaskIDs: ids, Requirements: archiveRequirements()},
+		},
+	}
+	testassert.NoErr(t, CreateReviewPlan(root, plan))
+	for _, b := range plan.Batches {
+		input := archiveInput(ids, "review-"+b.BatchID, "PMQA")
+		input.BatchID, input.Base, input.Commit = b.BatchID, b.Base, b.TargetCommit
+		run := gateRun(t, root, input, emptyFindings())
+		assignGate(t, root, run, map[string][]string{})
+		closeNamedBatch(t, root, b.BatchID, map[string]ReviewRoleConclusion{"PMQA": passRole(run)}, nil)
+	}
+	return root, id, plan.PlanID
+}
+
+func TestCheckReportsGateDamageBehindTargetMismatch(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		want   string
+		damage func(t *testing.T, root, id string, run ReviewRun, record ReviewDisposition)
+	}{
+		{
+			name: "closure view",
+			want: "closure evidence changed",
+			damage: func(t *testing.T, root, id string, _ ReviewRun, record ReviewDisposition) {
+				for _, path := range []string{reviewPath(root, closureName("batch")), boardCardPath(root, "done", id) + "/reviews/batches/batch/closed.json"} {
+					before := boardReadPath(t, path)
+					after := strings.ReplaceAll(before, record.Basis, "tampered closure view")
+					testassert.NotEq(t, after, before, "basis missing in %s", path)
+					boardWritePath(t, path, after)
+				}
+			},
+		},
+		{
+			name: "disposition record",
+			want: "author original mismatch",
+			damage: func(t *testing.T, root, id string, run ReviewRun, record ReviewDisposition) {
+				path := boardCardPath(root, "done", id) + "/reviews/" + run.RunID + "/dispositions/" + record.RecordID + ".json"
+				boardWritePath(t, path, "tampered\n")
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root, id, run, record, clean := closedMismatchedBatch(t, "gate-damage-"+strings.ReplaceAll(tc.name, " ", "-"))
+			tc.damage(t, root, id, run, record)
+			got := checkWithWarnings(t, root, nil)
+			testassert.Eq(t, got.code, 1)
+			testassert.DeepEq(t, got.warnings, clean.warnings)
+			joined := strings.Join(got.diagnostics, "\n")
+			testassert.False(t, !strings.Contains(joined, tc.want) || strings.Contains(joined, "plan target"), "%s", joined)
+		})
+	}
+	t.Run("unclosed disposition record", func(t *testing.T) {
+		t.Parallel()
+		root, id, _ := seedGateBoard(t, "gate-damage-unclosed-disposition", archiveRequirements())
+		finding := ReviewFinding{ID: "PMQA-01", Tier: "medium", Text: "finding", Evidence: "a.go:1"}
+		run := gateRun(t, root, archiveInput([]string{id}, "mismatched-run", "PMQA"), ReviewFindings{Findings: []ReviewFinding{finding}, NonBlocking: []ReviewFinding{}})
+		assignGate(t, root, run, map[string][]string{finding.ID: {id}})
+		record := gateRecord(t, root, run, id, finding, "rejected")
+		driftBatchTarget(t, root, "batch", sha("c"))
+		moveGateCard(t, root, id, "trash")
+		clean := checkWithWarnings(t, root, nil)
+		testassert.False(t, clean.code != 0 || len(clean.warnings) != 1 || len(clean.diagnostics) != 0, "before damage: %d %v %v", clean.code, clean.warnings, clean.diagnostics)
+
+		boardWritePath(t, boardCardPath(root, "trash", id)+"/reviews/"+run.RunID+"/dispositions/"+record.RecordID+".json", "tampered\n")
+		got := checkWithWarnings(t, root, nil)
+		testassert.Eq(t, got.code, 1)
+		testassert.DeepEq(t, got.warnings, clean.warnings)
+		joined := strings.Join(got.diagnostics, "\n")
+		testassert.False(t, !strings.Contains(joined, "author original mismatch") || strings.Contains(joined, "plan target"), "%s", joined)
+	})
+}
+
+func TestCheckReportsSecondBatchClosureDamageBehindFirstBatchMismatch(t *testing.T) {
+	t.Parallel()
+	root, id, planID := twoBatchClosedPlan(t, "two-batch-damage")
+	driftPlanTarget(t, root, []string{id}, planID, "b1", sha("e"))
+	moveGateCard(t, root, id, "done")
+	clean := checkWithWarnings(t, root, nil)
+	wantWarning := "plan target " + sha("e") + " != batch target " + sha("b") + " for b1"
+	testassert.False(t, clean.code != 0 || len(clean.warnings) != 1 || len(clean.diagnostics) != 0 || !strings.HasPrefix(clean.warnings[0], id+": ") || !strings.Contains(clean.warnings[0], wantWarning), "before damage: %d %v %v", clean.code, clean.warnings, clean.diagnostics)
+
+	for _, path := range []string{reviewPath(root, closureName("b2")), boardCardPath(root, "done", id) + "/reviews/batches/b2/closed.json"} {
+		before := boardReadPath(t, path)
+		after := strings.Replace(before, "按任务范围明确归属", "tampered closure view", 1)
+		testassert.NotEq(t, after, before, "assignment basis missing in %s", path)
+		boardWritePath(t, path, after)
+	}
+	got := checkWithWarnings(t, root, nil)
+	testassert.Eq(t, got.code, 1)
+	testassert.DeepEq(t, got.warnings, clean.warnings)
+	joined := strings.Join(got.diagnostics, "\n")
+	testassert.False(t, !strings.Contains(joined, "closure evidence changed") || strings.Contains(joined, "plan target"), "%s", joined)
+}
+
+func TestCheckWarnsForEachMismatchedBatchInAPlan(t *testing.T) {
+	t.Parallel()
+	root := memBoard(t)
+	id := gateCard(t, root, "two-batch-mismatches")
+	ids := []string{id}
+	plan := ReviewPlan{
+		Schema:         1,
+		PlanID:         "plan-" + id,
+		TaskIDs:        ids,
+		Sealed:         true,
+		Author:         "coordinator",
+		Basis:          "two N/A batches",
+		CWD:            "/repo",
+		ReportLanguage: "en",
+		Batches: []ReviewPlanBatch{
+			{BatchID: "b1", Base: sha("a"), TargetCommit: sha("b"), TaskIDs: ids, Requirements: noReviewRequirements()},
+			{BatchID: "b2", PreviousBatchID: "b1", Base: sha("b"), TargetCommit: sha("c"), TaskIDs: ids, Requirements: noReviewRequirements()},
+		},
+	}
+	testassert.NoErr(t, CreateReviewPlan(root, plan))
+	mustCloseNA(t, root, "b1")
+	mustCloseNA(t, root, "b2")
+	driftPlanTarget(t, root, ids, plan.PlanID, "b1", sha("e"))
+	driftPlanTarget(t, root, ids, plan.PlanID, "b2", sha("f"))
+	moveGateCard(t, root, id, "done")
+	got := checkWithWarnings(t, root, nil)
+	testassert.False(t, got.code != 0 || len(got.diagnostics) != 0, "%d %v", got.code, got.diagnostics)
+	testassert.Len(t, got.warnings, 2, "%v", got.warnings)
+	for i, want := range []string{
+		"plan target " + sha("e") + " != batch target " + sha("b") + " for b1",
+		"plan target " + sha("f") + " != batch target " + sha("c") + " for b2",
+	} {
+		testassert.False(t, !strings.HasPrefix(got.warnings[i], id+": ") || !strings.Contains(got.warnings[i], want), "%d: %q", i, got.warnings[i])
+	}
+	testassert.Contains(t, got.output, warningCountLine(2))
+}
+
+func TestDeferredTargetMismatchIsNotCachedInClosedPlans(t *testing.T) {
+	t.Parallel()
+	root, first, second, mismatch := mismatchedPair(t)
+	planID := "plan-" + first
+
+	testassert.NoErr(t, testStoreRead(root, func(r *ReadTx) error {
+		tx := r.boardReadTx().reviewReadView()
+		closedPlans := map[string]ReviewProgress{}
+
+		tx.reviewReads.mismatches = make(map[string]*batchError)
+		progress, err := validateReviewMember(tx, first, false, false, closedPlans)
+		testassert.NoErr(t, err)
+		testassert.Eq(t, progress.Status, "closed")
+		testassert.NotNil(t, tx.deferredTargetMismatch("batch"))
+		_, cached := closedPlans[planID]
+		testassert.False(t, cached, "mismatched plan entered closedPlans cache")
+
+		tx.reviewReads.mismatches = make(map[string]*batchError)
+		_, err = validateReviewMember(tx, second, false, false, closedPlans)
+		testassert.NoErr(t, err)
+		testassert.NotNil(t, tx.deferredTargetMismatch("batch"))
+
+		tx.reviewReads.mismatches = make(map[string]*batchError)
+		_, err = validateReviewMember(tx, first, true, false, closedPlans)
+		testassert.ErrContains(t, err, mismatch)
+		return nil
+	}))
 }

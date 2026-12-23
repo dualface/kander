@@ -50,6 +50,13 @@ func validateTaskReviewMode(tx *Transaction, id string, completion, importHistor
 
 func validateReviewMember(tx *Transaction, id string, completion, importHistory bool, closedPlans map[string]ReviewProgress) (progress ReviewProgress, err error) {
 	tx = tx.reviewReadView()
+	if (completion || importHistory) && tx.reviewReads.mismatches != nil {
+		reads := *tx.reviewReads
+		reads.mismatches = nil
+		copyTx := *tx
+		copyTx.reviewReads = &reads
+		tx = &copyTx
+	}
 	progress.TaskID = id
 	s, err := tx.Snapshot(id)
 	if err != nil {
@@ -195,13 +202,16 @@ func validateReviewMember(tx *Transaction, id string, completion, importHistory 
 			progress.BatchPolicies[b.BatchID] = ReviewBatchPolicy{PolicyRevision: b.PolicyRevision, RequirementDecisions: b.RequirementDecisions}
 		}
 		if pb.TargetCommit != b.TargetCommit {
-			progress.PlanTarget = pb.TargetCommit
-			progress.BatchTarget = b.TargetCommit
-			progress.BatchID = b.BatchID
-			progress.Status = "plan-target-mismatch"
-			return progress, planBatchTargetMismatch(pb.TargetCommit, b.TargetCommit, b.BatchID)
+			mismatch := planBatchTargetMismatch(pb.TargetCommit, b.TargetCommit, b.BatchID)
+			if !tx.deferTargetMismatch(mismatch) {
+				progress.PlanTarget = pb.TargetCommit
+				progress.BatchTarget = b.TargetCommit
+				progress.BatchID = b.BatchID
+				progress.Status = "plan-target-mismatch"
+				return progress, mismatch
+			}
 		}
-		if _, e = batchPlan(tx, b); e != nil {
+		if _, e = batchPlan(tx, b); e != nil && !tx.deferTargetMismatch(e) {
 			return progress, e
 		}
 		if allowsPlanEvidence(planevidence.BrokenChain{
@@ -311,7 +321,7 @@ func validateReviewMember(tx *Transaction, id string, completion, importHistory 
 		previous = b.TargetCommit
 	}
 	progress, err = finishReviewMember(progress, own, completion, historical)
-	if err == nil && closedPlans != nil && !historical && progress.Status == "closed" {
+	if err == nil && closedPlans != nil && !historical && progress.Status == "closed" && len(tx.reviewReads.mismatches) == 0 {
 		closedPlans[p.PlanID] = progress
 	}
 	return progress, err
