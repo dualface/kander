@@ -78,6 +78,7 @@ type SetupResult struct {
 	Pending       []string
 	Cleanup       install.LegacyCleanup
 	ConfigChanges []string
+	HostUnhealthy bool
 	Completed     bool
 }
 
@@ -263,7 +264,11 @@ func (r *SetupResult) cleanLegacy(paths config.InstallPaths) {
 
 func runHostStep(home string, source SetupSource, r *SetupResult) {
 	if source != SetupRefresh {
-		if !reportHost() {
+		res := runHostReport()
+		if !res.healthy {
+			r.HostUnhealthy = true
+		}
+		if res.fatal {
 			r.Failures = append(r.Failures, config.Text("setup.host_unhealthy"))
 		}
 		return
