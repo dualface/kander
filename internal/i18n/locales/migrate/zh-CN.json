@@ -83,6 +83,8 @@
   "migrate.import_warnings": "导入告警（{{.V0}} 条）：已记录历史终态卡或临时残留提示，稍后可运行 kander check --all 查看。",
   "migrate.import_failed": "导入 {{.V0}} 失败：{{.V1}}",
   "migrate.import_binding_conflict": "已拒绝导入到现有项目 {{.V0}}：该项目已绑定到其他仓库（{{.V1}}）。请改用不同的项目名称，或先运行 kander project show {{.V0}} 核对绑定后再重试。",
+  "migrate.import_server_starting": "本机服务端尚未运行，正在 {{.V0}} 启动 kander server...",
+  "migrate.import_server_start_failed": "为项目 {{.V0}} 在 {{.V1}} 启动本机服务端失败（{{.V2}}）。请先手动启动服务端，再运行以下命令重试：\n  {{.V3}}",
   "migrate.import_server_unreachable": "项目 {{.V0}} 的目标本机服务端 {{.V1}} 不可达（{{.V2}}）。请先启动该服务端，再运行以下命令重试（自动探测实际数据目录）：\n  {{.V3}}",
   "migrate.import_retry_title": "导入 {{.V0}} 遇到冲突或校验拒绝",
   "migrate.import_retry_skip_conflicts": "使用 --skip-conflicts 重试导入（保留目标项目已有卡片）",

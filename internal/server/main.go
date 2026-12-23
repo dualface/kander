@@ -160,7 +160,7 @@ type importOptions struct {
 	skipConflicts            bool
 }
 
-func importUnfinishedGroupIDs(groups []api.ImportUnfinishedTaskGroup) []string {
+func ImportUnfinishedGroupIDs(groups []api.ImportUnfinishedTaskGroup) []string {
 	ids := make([]string, 0, len(groups))
 	for _, g := range groups {
 		if g.GroupID != "" {
@@ -261,7 +261,7 @@ func importCommand(o importOptions, target string, stdout, stderr io.Writer, tty
 		return 1
 	}
 	if len(outcome.Result.UnfinishedTaskGroups) > 0 {
-		notice := config.LegacyGroupImportNotice("", outcome.Result.Project.Name, importUnfinishedGroupIDs(outcome.Result.UnfinishedTaskGroups))
+		notice := config.LegacyGroupImportNotice("", outcome.Result.Project.Name, ImportUnfinishedGroupIDs(outcome.Result.UnfinishedTaskGroups))
 		if command.JSON() {
 			command.Notify("legacy_task_groups", notice)
 		} else {

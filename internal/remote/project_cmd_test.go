@@ -90,14 +90,14 @@ func TestProjectRenameSyncsLocalFilesAndConverges(t *testing.T) {
 	for _, stale := range []string{`"name":"golf","id":"` + id + `"`, `"name":"golf"`} {
 		testkit.WriteFile(t, overlay, `{"server":{"url":"`+f.url+`"},"project":{`+stale+`}}`)
 		testassert.NoErr(t, testassert.ErrOf(remote.UpdateProjectName(f.home, f.url, id, "golf")))
-		f.denied = []string{"POST /api/v1/projects/{project}/rename"}
+		f.setDenied("POST /api/v1/projects/{project}/rename")
 		before := testkit.ReadFile(t, overlay)
 		code, out, errOut = runProject("rename", "tennis", "--json")
 		testassert.False(t, code != 2 || !strings.Contains(errOut, "interactive_required"), "%d %s %s", code, out, errOut)
 		testassert.Eq(t, testkit.ReadFile(t, overlay), before)
 		testassert.Eq(t, f.record().Projects[0].Project, "golf")
 		code, out, errOut = runProject("rename", "tennis", "--yes", "--json")
-		f.denied = nil
+		f.setDenied()
 		testassert.Eq(t, code, 0, "%s: %s", stale, errOut)
 		testassert.Contains(t, out, `"unchanged":true`)
 		testassert.Eq(t, f.config(repo).Project, config.Project{Name: "tennis", ID: id}, stale)
@@ -117,12 +117,12 @@ func TestProjectRenameConvergesAfterALaterNameWithoutARegistration(t *testing.T)
 	}
 	code, _, errOut := runProject(args("golf", "tennis")...)
 	testassert.Eq(t, code, 0, errOut)
-	f.interrupted = true
+	f.setInterrupted(true)
 	code, out, errOut := runProject(args("tennis", "squash")...)
-	f.interrupted = false
+	f.setInterrupted(false)
 	testassert.False(t, code != 1 || out != "", "%d %s %s", code, out, errOut)
 	testassert.DeepEq(t, f.names(), []string{"squash"})
-	f.denied = []string{"POST /api/v1/projects/{project}/rename"}
+	f.setDenied("POST /api/v1/projects/{project}/rename")
 	code, out, errOut = runProject(args("tennis", "squash")...)
 	testassert.Eq(t, code, 0, errOut)
 	testassert.Contains(t, out, `"unchanged":true`)
@@ -214,7 +214,7 @@ func TestProjectRenameReportsALocalFailureAfterTheServerRename(t *testing.T) {
 	repo := f.bind("golf")
 	overlay := filepath.Join(repo, config.OverlayFilename)
 	edited := `{"server":{"url":"` + f.url + `"},"project":{"name":"golf"},"language":"ja"}`
-	f.renamed = func() { testkit.WriteFile(t, overlay, edited) }
+	f.setRenamed(func() { testkit.WriteFile(t, overlay, edited) })
 	code, out, errOut := runProject("rename", "tennis", "--yes", "--json")
 	testassert.False(t, code != 1 || out != "", "%d %s %s", code, out, errOut)
 	for _, part := range []string{"project_local_sync_failed", "already renamed the project to tennis", "kander init --project tennis"} {
@@ -223,7 +223,7 @@ func TestProjectRenameReportsALocalFailureAfterTheServerRename(t *testing.T) {
 	testassert.Eq(t, testkit.ReadFile(t, overlay), edited, "a concurrent edit was overwritten")
 	testassert.Eq(t, f.record().Projects[0].Project, "tennis", "the host registration was not updated")
 
-	f.renamed = nil
+	f.setRenamed(nil)
 	code, _, errOut = runProject("rename", "tennis", "--yes", "--json")
 	testassert.Eq(t, code, 0, errOut)
 	testassert.Eq(t, f.config(repo).Project, config.Project{Name: "tennis", ID: api.ProjectID("golf")})

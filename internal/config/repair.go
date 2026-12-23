@@ -3,6 +3,7 @@ package config
 import (
 	"maps"
 	"slices"
+	"testing"
 
 	"github.com/dualface/kander/v2/internal/fs"
 )
@@ -14,7 +15,20 @@ type RepairResult struct {
 	Changed    bool
 }
 
+var repairAfterReplaceHook func(backupPath string)
+
+func SetRepairAfterReplaceHookForTest(t testing.TB, hook func(backupPath string)) {
+	t.Helper()
+	prev := repairAfterReplaceHook
+	repairAfterReplaceHook = hook
+	t.Cleanup(func() { repairAfterReplaceHook = prev })
+}
+
 func Repair(adjust func(*Config)) (*Config, RepairResult, error) {
+	return RepairWithBackupHook(adjust, nil)
+}
+
+func RepairWithBackupHook(adjust func(*Config), beforeReplace func(backupPath string)) (*Config, RepairResult, error) {
 	path, err := ConfigPath()
 	result := RepairResult{Path: path}
 	if err != nil {
@@ -23,13 +37,13 @@ func Repair(adjust func(*Config)) (*Config, RepairResult, error) {
 	var cfg *Config
 	err = withConfigLock(path, func() error {
 		var repairErr error
-		cfg, result, repairErr = repairAt(path, adjust)
+		cfg, result, repairErr = repairAt(path, adjust, beforeReplace)
 		return repairErr
 	})
 	return cfg, result, err
 }
 
-func repairAt(path string, adjust func(*Config)) (*Config, RepairResult, error) {
+func repairAt(path string, adjust func(*Config), beforeReplace func(string)) (*Config, RepairResult, error) {
 	result := RepairResult{Path: path}
 	abs, anchor, err := resolveFileAnchor(path)
 	if err != nil {
@@ -86,10 +100,16 @@ func repairAt(path string, adjust func(*Config)) (*Config, RepairResult, error) 
 			return nil, result, err
 		}
 		result.BackupPath = backup
+		if beforeReplace != nil {
+			beforeReplace(backup)
+		}
 	}
 
 	if err := writeTextAtomicAt(path, string(payload), true); err != nil {
 		return nil, result, err
+	}
+	if repairAfterReplaceHook != nil {
+		repairAfterReplaceHook(result.BackupPath)
 	}
 	result.Created = !exists
 	result.Changed = true

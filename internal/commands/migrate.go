@@ -18,15 +18,16 @@ func init() {
 	cli.Register(migrate.NewCommand)
 	menu.PostV1InstallGuide = func(ui install.WizardUI, in menu.PostV1GuideInput) menu.PostV1GuideResult {
 		res, err := migrate.Run(context.Background(), migrate.RunOptions{
-			UI:               ui,
-			PreRepairSummary: in.PreSummary,
-			ConfigRepaired:   in.ConfigRepaired,
-			BackupPath:       in.BackupPath,
-			FirstRun:         true,
-			CWD:              in.CWD,
-			Out:              os.Stderr,
-			Err:              os.Stderr,
-			ErrTTY:           term.IsTerminal(int(os.Stderr.Fd())),
+			UI:                ui,
+			PreRepairSummary:  in.PreSummary,
+			ConfigRepaired:    in.ConfigRepaired,
+			BackupPath:        in.BackupPath,
+			LocalServerListen: in.LocalServerListen,
+			FirstRun:          true,
+			CWD:               in.CWD,
+			Out:               os.Stderr,
+			Err:               os.Stderr,
+			ErrTTY:            term.IsTerminal(int(os.Stderr.Fd())),
 		})
 		if err != nil && res.GuideRecordErr == nil {
 			fmt.Fprintln(os.Stderr, config.Text("migrate.first_run_error", err.Error()))

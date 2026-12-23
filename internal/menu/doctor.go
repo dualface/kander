@@ -30,6 +30,7 @@ type doctorRun struct {
 	ReadOnly                 bool
 	DeferLegacyProjectRepair bool
 	QuietProgress            bool
+	OnConfigBackup           func(backupPath string)
 }
 
 type doctorOutcome struct {
@@ -140,7 +141,7 @@ func doctorChecks(run doctorRun, steps *SetupResult) (healthy bool, init bool, i
 			servicesHealthy = reportServiceOutcomes(outcomes)
 		}
 		*steps = RunInstallSteps(SetupOptions{Language: run.Language, Server: run.Server, Source: run.Source,
-			Interactive: interactive, AdjustConfig: adjust, ReportServices: reportServices, QuietProgress: run.QuietProgress})
+			Interactive: interactive, AdjustConfig: adjust, OnConfigBackup: run.OnConfigBackup, ReportServices: reportServices, QuietProgress: run.QuietProgress})
 		if !servicesReported {
 
 			reportServices(steps.Services)
