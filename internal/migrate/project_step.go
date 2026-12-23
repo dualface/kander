@@ -1,10 +1,12 @@
 package migrate
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -19,6 +21,7 @@ import (
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/server"
 	"github.com/dualface/kander/v2/internal/servicectl"
+	"github.com/dualface/kander/v2/internal/svcinstall"
 )
 
 type ProjectImportResult struct {
@@ -381,16 +384,49 @@ func migrateOneProject(
 		policyMode = remote.InitPolicySkip
 	}
 
-	targetURL, targetErr := resolveCandidateServerURL(cand.Root)
+	targetURL, overlayServerOverride, targetErr := resolveCandidateServerTarget(cand.Root)
 	var targetDataDir string
 	if targetErr == nil && servicectl.Local(targetURL) {
 		var probeErr error
 		targetDataDir, probeErr = probeRunningLocalDataDir(ctx, targetURL)
-		if probeErr != nil && opts.RunImport == nil {
-			retryCmd := "kander migrate --from " + shellQuote(cand.Root)
-			fmt.Fprintln(errOut, config.Text("migrate.import_server_unreachable", name, targetURL, probeErr.Error(), retryCmd))
-			result.Err = probeErr
-			return result, nil
+		if probeErr != nil && (opts.RunImport == nil || opts.StartLocalServer != nil) {
+			if !overlayServerOverride && !install.CurrentHostInstallPolicy().NoServer {
+				listen := resolveLocalServerListen(targetURL, opts.LocalServerListen)
+				fmt.Fprintln(out, config.Text("migrate.import_server_starting", listen))
+				startOpts := servicectl.StartOptions{
+					Listen: listen,
+					TTL:    api.DefaultTTL,
+					Renew:  api.DefaultRenewInterval,
+				}
+				var info api.ServerInfo
+				var startErr error
+				if opts.StartLocalServer != nil {
+					info, startErr = opts.StartLocalServer(ctx, startOpts)
+				} else {
+					info, startErr = defaultStartLocalServer(ctx, startOpts, errOut, opts.ErrTTY)
+				}
+				if startErr != nil {
+					retryCmd := "kander migrate --from " + shellQuote(cand.Root)
+					fmt.Fprintln(errOut, config.Text("migrate.import_server_start_failed", name, listen, startErr.Error(), retryCmd))
+					result.Err = startErr
+					return result, nil
+				}
+				if probedDir, reProbeErr := probeRunningLocalDataDir(ctx, targetURL); reProbeErr == nil {
+					targetDataDir = probedDir
+					probeErr = nil
+				} else if strings.TrimSpace(info.DataDir) != "" && (info.Listen == "" || sameLocalPort(info.Listen, targetURL)) {
+					targetDataDir = strings.TrimSpace(info.DataDir)
+					probeErr = nil
+				} else {
+					probeErr = reProbeErr
+				}
+			}
+			if probeErr != nil {
+				retryCmd := "kander migrate --from " + shellQuote(cand.Root)
+				fmt.Fprintln(errOut, config.Text("migrate.import_server_unreachable", name, targetURL, probeErr.Error(), retryCmd))
+				result.Err = probeErr
+				return result, nil
+			}
 		}
 	}
 	manualImportCmd := formatManualImportCommand(cand.Root, name, cand.BoardDir, gitRemote, targetDataDir)
@@ -476,6 +512,10 @@ func migrateOneProject(
 	}
 	if len(impOutcome.Result.Warnings) > 0 {
 		fmt.Fprintln(out, config.Text("migrate.import_warnings", len(impOutcome.Result.Warnings)))
+	}
+	if len(impOutcome.Result.UnfinishedTaskGroups) > 0 {
+		projectName := cmp.Or(impOutcome.Result.Project.Name, name)
+		fmt.Fprintln(out, config.LegacyGroupImportNotice("", projectName, server.ImportUnfinishedGroupIDs(impOutcome.Result.UnfinishedTaskGroups)))
 	}
 
 	initFn := opts.RunInit
@@ -654,27 +694,71 @@ func handleLegacyTerminals(ui install.WizardUI, files []string, out, errOut io.W
 	return nil
 }
 
-func resolveCandidateServerURL(root string) (string, error) {
+func resolveCandidateServerTarget(root string) (targetURL string, overlayServerOverride bool, err error) {
 	location, err := config.ResolveOverlayLocation(root)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	overlay, err := config.ReadOverlayFile(location.Path)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	raw, err := config.LoadScopeDocument(true)
 	if err != nil {
-		return "", err
+		return "", false, err
+	}
+	scopeCfg, err := config.MergeOverlayOnRaw(raw, nil)
+	if err != nil {
+		return "", false, err
 	}
 	cfg, err := config.MergeOverlayOnRaw(raw, overlay)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
-	if url := strings.TrimSpace(cfg.Server.URL); url != "" {
-		return url, nil
+	scopeURL := cmp.Or(strings.TrimSpace(scopeCfg.Server.URL), config.DefaultServerURL)
+	targetURL = cmp.Or(strings.TrimSpace(cfg.Server.URL), config.DefaultServerURL)
+	if rawURL, ok := config.OverlayGet(overlay, "server", "url"); ok {
+		if s, ok := rawURL.(string); ok && strings.TrimSpace(s) != "" && strings.TrimSpace(s) != scopeURL {
+			overlayServerOverride = true
+		}
 	}
-	return config.DefaultServerURL, nil
+	return targetURL, overlayServerOverride, nil
+}
+
+func resolveLocalServerListen(targetURL, chosenListen string) string {
+	chosenListen = strings.TrimSpace(chosenListen)
+	if chosenListen != "" && sameLocalPort(chosenListen, targetURL) {
+		return chosenListen
+	}
+	return servicectl.ListenAddress(targetURL)
+}
+
+func sameLocalPort(listen, targetURL string) bool {
+	_, listenPort, err := net.SplitHostPort(strings.TrimSpace(listen))
+	if err != nil || listenPort == "" {
+		return false
+	}
+	_, targetPort, err := net.SplitHostPort(servicectl.ListenAddress(targetURL))
+	if err != nil || targetPort == "" {
+		return false
+	}
+	return listenPort == targetPort
+}
+
+func defaultStartLocalServer(ctx context.Context, startOpts servicectl.StartOptions, errOut io.Writer, errTTY bool) (api.ServerInfo, error) {
+	ctl := servicectl.Controller{}
+	availCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	availErr := svcinstall.Available(availCtx)
+	cancel()
+	if availErr != nil {
+		ctl.Unmanaged = true
+	}
+	if errOut != nil {
+		display := servicectl.NewStartupDisplay(errOut, errTTY)
+		defer display.Finish()
+		ctl.Progress = display.Update
+	}
+	return ctl.Start(ctx, startOpts)
 }
 
 func probeRunningLocalDataDir(ctx context.Context, targetURL string) (string, error) {

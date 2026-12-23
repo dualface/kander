@@ -12,6 +12,7 @@ import (
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/install"
+	"github.com/dualface/kander/v2/internal/remote"
 )
 
 func NewCommand() *cobra.Command {
@@ -65,14 +66,24 @@ func NewCommand() *cobra.Command {
 				fmt.Fprintln(os.Stderr, err)
 				return command.Exit(1)
 			}
-			res, err := Run(context.Background(), RunOptions{
+			runOpts := RunOptions{
 				UI:      install.TerminalWizardUI{},
 				ScanDir: scanDir,
 				FromDir: fromDir,
 				Out:     os.Stdout,
 				Err:     os.Stderr,
 				ErrTTY:  term.IsTerminal(int(os.Stderr.Fd())),
-			})
+			}
+			if !scanSet && !fromSet {
+				if home, herr := remote.Home(); herr == nil {
+					if rec, rerr := remote.ReadHostRecord(home); rerr == nil && rec.V1MigrationPending && rec.V1MigrationGuidedAt == "" {
+						runOpts.PreRepairSummary = rec.V1MigrationSummary
+						runOpts.BackupPath = rec.V1MigrationBackupPath
+						runOpts.ConfigRepaired = rec.V1MigrationBackupPath != ""
+					}
+				}
+			}
+			res, err := Run(context.Background(), runOpts)
 			if err != nil {
 				if res.GuideRecordErr == nil {
 					fmt.Fprintln(os.Stderr, err)

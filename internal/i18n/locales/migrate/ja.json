@@ -83,6 +83,8 @@
   "migrate.import_warnings": "インポート警告（{{.V0}} 件）：完了済みカードや一時ファイルの通知があります。後で kander check --all で確認できます。",
   "migrate.import_failed": "{{.V0}} のインポートに失敗しました：{{.V1}}",
   "migrate.import_binding_conflict": "既存プロジェクト {{.V0}} へのインポートを中止しました：別のリポジトリ（{{.V1}}）に既にバインドされています。別のプロジェクト名を選ぶか kander project show {{.V0}} で確認してから再試行してください。",
+  "migrate.import_server_starting": "ローカルサーバーが起動していません。{{.V0}} で kander server を起動しています...",
+  "migrate.import_server_start_failed": "{{.V0}} のローカルサーバー（{{.V1}}）の起動に失敗しました（{{.V2}}）。手動でサーバーを起動してから次のコマンドで再試行してください：\n  {{.V3}}",
   "migrate.import_server_unreachable": "{{.V0}} の対象ローカルサーバー {{.V1}} に接続できません（{{.V2}}）。対象サーバーを起動してから次のコマンドで再試行してください：\n  {{.V3}}",
   "migrate.import_retry_title": "{{.V0}} のインポートで競合または検証拒否が発生しました",
   "migrate.import_retry_skip_conflicts": "--skip-conflicts 付きで再試行する（既存カードを保持）",

@@ -43,6 +43,7 @@ type SetupOptions struct {
 	Source         SetupSource
 	Interactive    bool
 	AdjustConfig   func(*config.Config)
+	OnConfigBackup func(backupPath string)
 	ReportServices func([]ServiceOutcome)
 	QuietProgress  bool
 }
@@ -208,7 +209,7 @@ func (r *SetupResult) repairConfig(opts SetupOptions) {
 		}
 	}
 	var changes []string
-	_, result, err := config.Repair(func(cfg *config.Config) {
+	_, result, err := config.RepairWithBackupHook(func(cfg *config.Config) {
 		if opts.Source == SetupInstall {
 			if opts.Language != "" && cfg.Language != opts.Language {
 				cfg.Language = opts.Language
@@ -222,7 +223,7 @@ func (r *SetupResult) repairConfig(opts SetupOptions) {
 		if opts.AdjustConfig != nil {
 			opts.AdjustConfig(cfg)
 		}
-	})
+	}, opts.OnConfigBackup)
 	if err != nil {
 		r.fail(errors.New(config.Text("menu.config_repair_failed") + err.Error()))
 		return

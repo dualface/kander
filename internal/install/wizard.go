@@ -70,8 +70,21 @@ func runForm(field huh.Field) error {
 	return err
 }
 
+var noteDescriptionReplacer = strings.NewReplacer(
+	`\`, `\\`,
+	`_`, `\_`,
+	`*`, `\*`,
+	"`", "\\`",
+)
+
+var runWizardForm = runForm
+
+func newNoteField(title, body string) *huh.Note {
+	return huh.NewNote().Title(title).Description(noteDescriptionReplacer.Replace(body)).Next(true)
+}
+
 func (TerminalWizardUI) Note(title, body string) error {
-	return runForm(huh.NewNote().Title(title).Description(body).Next(true))
+	return runWizardForm(newNoteField(title, body))
 }
 
 func (TerminalWizardUI) Select(title, body string, options []WizardOption, value string) (string, error) {
