@@ -693,5 +693,22 @@
   "web.ev_handoff_intent_changed": "引き継ぎ予定が変化",
   "web.ev_start_authorization_scheduled_start_changed": "スケジュール開始が変化",
   "web.ev_start_authorization_created": "自動開始を承認",
-  "web.ev_start_authorization_revoked": "開始承認を取消"
+  "web.ev_start_authorization_revoked": "開始承認を取消",
+  "web.nav_projects": "プロジェクト",
+  "web.nav_inflight": "進行中のタスク",
+  "web.overview_projects_summary": "プロジェクト {{.V0}} · 未開始 {{.V1}} · 進行中 {{.V2}}",
+  "web.overview_inflight_summary": "稼働中プロジェクト {{.V0}} · 作業中 {{.V1}} · レビュー {{.V2}}",
+  "web.overview_summary_incomplete": "不完全（{{.V0}} 件読み込み失敗）",
+  "web.overview_error": "概要を読み込めませんでした: {{.V0}}",
+  "web.overview_badge_current": "現在",
+  "web.overview_unstarted_label": "未開始",
+  "web.overview_inflight_label": "進行中",
+  "web.overview_unstarted_breakdown": "バックログ {{.V0}} · 未着手 {{.V1}}",
+  "web.overview_inflight_breakdown": "作業中 {{.V0}} · レビュー {{.V1}}",
+  "web.overview_project_attention": "要対応 {{.V0}} 件",
+  "web.overview_project_error": "読み込み失敗: {{.V0}}",
+  "web.overview_projects_empty": "表示できるプロジェクトがありません。",
+  "web.overview_inflight_empty": "すべてのプロジェクトに進行中のタスクはありません。",
+  "web.overview_failed_projects_notice": "次のプロジェクトは読み込みに失敗したため一覧に含まれていません: {{.V0}}",
+  "web.overview_open_project_board": "{{.V0}} のボードを開く"
 }

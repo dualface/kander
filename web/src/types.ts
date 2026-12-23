@@ -106,6 +106,28 @@ export interface BoardResponse {
   tasks: Card[];
 }
 
+export interface OverviewCounts {
+  backlog: number;
+  todo: number;
+  working: number;
+  review: number;
+}
+
+export interface OverviewProject {
+  id: string;
+  name: string;
+  is_local_cwd: boolean;
+  counts?: OverviewCounts;
+  inflight?: Card[];
+  error?: string;
+}
+
+export interface OverviewResponse {
+  cursor?: string;
+  observed_at?: string;
+  projects: OverviewProject[];
+}
+
 export interface DocumentRef {
   path: string;
   label: string;

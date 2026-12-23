@@ -693,5 +693,22 @@
   "web.ev_handoff_intent_changed": "Handoff intent updated",
   "web.ev_start_authorization_scheduled_start_changed": "Scheduled start updated",
   "web.ev_start_authorization_created": "Start authorized",
-  "web.ev_start_authorization_revoked": "Start authorization revoked"
+  "web.ev_start_authorization_revoked": "Start authorization revoked",
+  "web.nav_projects": "Projects",
+  "web.nav_inflight": "In flight",
+  "web.overview_projects_summary": "{{.V0}} projects · {{.V1}} not started · {{.V2}} in flight",
+  "web.overview_inflight_summary": "{{.V0}} active projects · {{.V1}} working · {{.V2}} in review",
+  "web.overview_summary_incomplete": "Incomplete ({{.V0}} failed)",
+  "web.overview_error": "Could not load overview: {{.V0}}",
+  "web.overview_badge_current": "Current",
+  "web.overview_unstarted_label": "Not started",
+  "web.overview_inflight_label": "In flight",
+  "web.overview_unstarted_breakdown": "Backlog {{.V0}} · To do {{.V1}}",
+  "web.overview_inflight_breakdown": "Working {{.V0}} · Review {{.V1}}",
+  "web.overview_project_attention": "{{.V0}} need attention",
+  "web.overview_project_error": "Failed to load: {{.V0}}",
+  "web.overview_projects_empty": "No projects available.",
+  "web.overview_inflight_empty": "No in-flight tasks across any project.",
+  "web.overview_failed_projects_notice": "Failed to load the following projects: {{.V0}}",
+  "web.overview_open_project_board": "Open {{.V0}} board"
 }

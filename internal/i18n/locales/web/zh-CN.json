@@ -693,5 +693,22 @@
   "web.ev_handoff_intent_changed": "移交意图变化",
   "web.ev_start_authorization_scheduled_start_changed": "计划启动变化",
   "web.ev_start_authorization_created": "已授权自动启动",
-  "web.ev_start_authorization_revoked": "已撤销启动授权"
+  "web.ev_start_authorization_revoked": "已撤销启动授权",
+  "web.nav_projects": "项目",
+  "web.nav_inflight": "在途任务",
+  "web.overview_projects_summary": "{{.V0}} 个项目 · {{.V1}} 个未启动 · {{.V2}} 个在途",
+  "web.overview_inflight_summary": "{{.V0}} 个项目有在途 · {{.V1}} 个进行中 · {{.V2}} 个审核中",
+  "web.overview_summary_incomplete": "汇总不完整（{{.V0}} 个项目读取失败）",
+  "web.overview_error": "无法加载跨项目总览：{{.V0}}",
+  "web.overview_badge_current": "当前",
+  "web.overview_unstarted_label": "未启动",
+  "web.overview_inflight_label": "在途",
+  "web.overview_unstarted_breakdown": "待规划 {{.V0}} · 待办 {{.V1}}",
+  "web.overview_inflight_breakdown": "进行中 {{.V0}} · 审核中 {{.V1}}",
+  "web.overview_project_attention": "{{.V0}} 项需要处理",
+  "web.overview_project_error": "读取失败：{{.V0}}",
+  "web.overview_projects_empty": "暂无可显示的项目。",
+  "web.overview_inflight_empty": "当前所有项目均无在途任务。",
+  "web.overview_failed_projects_notice": "以下项目读取失败，未计入列表：{{.V0}}",
+  "web.overview_open_project_board": "打开 {{.V0}} 的看板"
 }

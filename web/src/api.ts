@@ -8,6 +8,7 @@ import type {
   Meta,
   MoveRequest,
   MoveResult,
+  OverviewResponse,
   StartOptionsResponse,
   StartPreview,
   StartRequest,
@@ -169,6 +170,14 @@ export class ApiClient {
 
   meta(lang?: string): Promise<Meta> {
     return this.request("GET", `/api/meta${query({ lang })}`);
+  }
+
+  overview(signal?: AbortSignal): Promise<OverviewResponse> {
+    return this.request("GET", "/api/overview", undefined, signal);
+  }
+
+  overviewEventsUrl(cursor: string): string {
+    return `/api/overview/events${query({ cursor })}`;
   }
 
   board(project: string, includeArchived: boolean, q: string, signal?: AbortSignal): Promise<BoardResponse> {

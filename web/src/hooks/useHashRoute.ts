@@ -1,6 +1,8 @@
 import { useEffect, useSyncExternalStore } from "react";
 import type { AppView, SettingsSection } from "../typesSettings";
 
+const PROJECTS_PREFIX = "#/projects";
+const INFLIGHT_PREFIX = "#/inflight";
 const TASK_PREFIX = "#/task/";
 const ISSUES_PREFIX = "#/issues";
 const SETTINGS_PREFIX = "#/settings";
@@ -110,6 +112,26 @@ export function settingsHash(section?: SettingsSection): string {
 }
 
 export function parseRoute(hash: string): AppRoute {
+  if (hash === PROJECTS_PREFIX || hash === `${PROJECTS_PREFIX}/`) {
+    return {
+      view: "projects",
+      taskId: null,
+      issueNumber: null,
+      settingsSection: "general",
+      hasExplicitSettingsSection: false,
+      canonicalHash: hash === `${PROJECTS_PREFIX}/` ? PROJECTS_PREFIX : null,
+    };
+  }
+  if (hash === INFLIGHT_PREFIX || hash === `${INFLIGHT_PREFIX}/`) {
+    return {
+      view: "inflight",
+      taskId: null,
+      issueNumber: null,
+      settingsSection: "general",
+      hasExplicitSettingsSection: false,
+      canonicalHash: hash === `${INFLIGHT_PREFIX}/` ? INFLIGHT_PREFIX : null,
+    };
+  }
   if (hash === ISSUES_PREFIX) {
     return {
       view: "issues",
@@ -220,6 +242,12 @@ export function parseViewHash(hash: string): AppView {
 }
 
 export function viewHash(view: AppView, settingsSection: SettingsSection = "general"): string {
+  if (view === "projects") {
+    return PROJECTS_PREFIX;
+  }
+  if (view === "inflight") {
+    return INFLIGHT_PREFIX;
+  }
   if (view === "board") {
     return "#/";
   }

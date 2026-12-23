@@ -22,6 +22,7 @@ import (
 type fakeReadOnlyProject struct {
 	info      ProjectInfo
 	list      api.TaskList
+	listErr   error
 	tasks     map[string]api.Task
 	documents map[string]api.Document
 	decisions api.DecisionList
@@ -31,6 +32,9 @@ type fakeReadOnlyProject struct {
 
 func (p *fakeReadOnlyProject) Info() ProjectInfo { return p.info }
 func (p *fakeReadOnlyProject) List(context.Context, string) (api.TaskList, error) {
+	if p.listErr != nil {
+		return api.TaskList{}, p.listErr
+	}
 	return p.list, nil
 }
 func (p *fakeReadOnlyProject) Task(_ context.Context, id string) (api.Task, error) {
@@ -64,8 +68,12 @@ func (p *fakeReadOnlyProject) EventHistory(context.Context, api.EventHistoryOpti
 
 type fakeMultiProjectBackend struct {
 	*fakeBackend
-	projects []ProjectOption
-	readonly map[string]*fakeReadOnlyProject
+	projects      []ProjectOption
+	readonly      map[string]*fakeReadOnlyProject
+	openErr       map[string]error
+	overviewPages chan api.EventPage
+	overviewErr   chan error
+	overviewCalls []api.EventStreamOptions
 }
 
 func (b *fakeMultiProjectBackend) ListProjects(context.Context) []ProjectOption {
@@ -73,12 +81,32 @@ func (b *fakeMultiProjectBackend) ListProjects(context.Context) []ProjectOption 
 }
 
 func (b *fakeMultiProjectBackend) OpenReadOnlyProject(_ context.Context, ref string) (ReadOnlyProject, bool, error) {
+	if err := b.openErr[ref]; err != nil {
+		return nil, false, err
+	}
 	for _, ro := range b.readonly {
 		if ro.info.ID == ref || ro.info.Name == ref {
 			return ro, true, nil
 		}
 	}
 	return nil, false, nil
+}
+
+func (b *fakeMultiProjectBackend) OverviewEventStream(ctx context.Context, options api.EventStreamOptions) (api.EventPage, error) {
+	b.mu.Lock()
+	b.overviewCalls = append(b.overviewCalls, options)
+	b.mu.Unlock()
+	if b.overviewPages == nil && b.overviewErr == nil {
+		return b.EventStream(ctx, options)
+	}
+	select {
+	case page := <-b.overviewPages:
+		return page, nil
+	case err := <-b.overviewErr:
+		return api.EventPage{}, err
+	case <-ctx.Done():
+		return api.EventPage{}, ctx.Err()
+	}
 }
 
 func (b *fakeMultiProjectBackend) OpenOptionsSession() (*menu.Session, error) {

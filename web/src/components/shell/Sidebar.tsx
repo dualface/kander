@@ -136,6 +136,30 @@ export function Sidebar({
       <nav className="sidebar-nav" aria-label={t("web.nav_label")}>
         <button
           type="button"
+          className={view === "projects" ? "sidebar-item sidebar-item-active" : "sidebar-item"}
+          aria-current={view === "projects" ? "page" : undefined}
+          onClick={() => {
+            closeAfterSelect();
+            onSelectView("projects");
+          }}
+        >
+          <Icon name="grid" size={18} className="sidebar-item-icon" />
+          <span className="sidebar-item-label">{t("web.nav_projects")}</span>
+        </button>
+        <button
+          type="button"
+          className={view === "inflight" ? "sidebar-item sidebar-item-active" : "sidebar-item"}
+          aria-current={view === "inflight" ? "page" : undefined}
+          onClick={() => {
+            closeAfterSelect();
+            onSelectView("inflight");
+          }}
+        >
+          <Icon name="activity" size={18} className="sidebar-item-icon" />
+          <span className="sidebar-item-label">{t("web.nav_inflight")}</span>
+        </button>
+        <button
+          type="button"
           className={view === "board" ? "sidebar-item sidebar-item-active" : "sidebar-item"}
           aria-current={view === "board" ? "page" : undefined}
           aria-describedby={attentionCount > 0 ? attentionBadgeId : undefined}

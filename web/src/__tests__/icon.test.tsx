@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import { Icon, ICON_NAMES, type IconName } from "../ui/Icon";
 
 const REQUIRED_ICONS: IconName[] = [
+  "grid",
+  "activity",
   "board",
   "issue",
   "settings",

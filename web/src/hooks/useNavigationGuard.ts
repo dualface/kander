@@ -20,7 +20,8 @@ export type PendingLeave =
   | { kind: "nav"; source: PendingLeaveSource; view: AppView; section?: SettingsSection; focusSearch?: boolean }
   | { kind: "hash"; source: PendingLeaveSource; hash: string }
   | { kind: "history"; source: PendingLeaveSource; delta: number; targetIdx: number }
-  | { kind: "project"; source: PendingLeaveSource; projectId: string };
+  | { kind: "project"; source: PendingLeaveSource; projectId: string }
+  | { kind: "project-dest"; source: PendingLeaveSource; projectId: string; taskId?: string };
 
 interface UseNavigationGuardArgs {
   view: AppView;
@@ -32,6 +33,7 @@ interface UseNavigationGuardArgs {
   isReadOnly: boolean;
   selectedProjectId: string;
   applyProjectChange: (nextId: string) => void;
+  applyProjectDestination: (nextId: string, nextTaskId?: string) => void;
   onRequestSearchFocus: () => void;
 }
 
@@ -45,6 +47,7 @@ export function useNavigationGuard({
   isReadOnly,
   selectedProjectId,
   applyProjectChange,
+  applyProjectDestination,
   onRequestSearchFocus,
 }: UseNavigationGuardArgs) {
   const [optionsDirty, setOptionsDirty] = useState(false);
@@ -208,6 +211,10 @@ export function useNavigationGuard({
 
   const handleProjectChange = useCallback(
     (nextId: string) => {
+      if (view === "projects" || view === "inflight") {
+        applyProjectDestination(nextId);
+        return;
+      }
       if (nextId === selectedProjectId) {
         return;
       }
@@ -217,13 +224,32 @@ export function useNavigationGuard({
       }
       applyProjectChange(nextId);
     },
-    [selectedProjectId, optionsDirty, currentlyInOptions, applyProjectChange],
+    [view, selectedProjectId, optionsDirty, currentlyInOptions, applyProjectChange, applyProjectDestination],
+  );
+
+  const requestProjectDestination = useCallback(
+    (nextId: string, nextTaskId?: string) => {
+      if (optionsDirty && currentlyInOptions) {
+        setPendingLeave({ kind: "project-dest", source: "options", projectId: nextId, taskId: nextTaskId });
+        return;
+      }
+      if (adminDirty && currentlyInAdmin) {
+        setPendingLeave({ kind: "project-dest", source: "admin", projectId: nextId, taskId: nextTaskId });
+        return;
+      }
+      applyProjectDestination(nextId, nextTaskId);
+    },
+    [optionsDirty, currentlyInOptions, adminDirty, currentlyInAdmin, applyProjectDestination],
   );
 
   const executePendingLeave = useCallback(
     (pending: PendingLeave) => {
       if (pending.kind === "project") {
         applyProjectChange(pending.projectId);
+        return;
+      }
+      if (pending.kind === "project-dest") {
+        applyProjectDestination(pending.projectId, pending.taskId);
         return;
       }
       if (pending.kind === "history") {
@@ -242,7 +268,7 @@ export function useNavigationGuard({
         onRequestSearchFocus();
       }
     },
-    [applyProjectChange, performNavigation, onRequestSearchFocus],
+    [applyProjectChange, applyProjectDestination, performNavigation, onRequestSearchFocus],
   );
 
   const saveOptionsAndLeave = useCallback(async () => {
@@ -301,6 +327,7 @@ export function useNavigationGuard({
     pendingLeave,
     leaveBusy,
     requestNavigation,
+    requestProjectDestination,
     handleSelectSidebarView,
     handleProjectChange,
     saveOptionsAndLeave,

@@ -7,7 +7,7 @@ interface Options {
   startCursor: string;
   url: (cursor: string) => string;
   onEvents: (frame: EventsFrame) => void;
-  onReset: () => Promise<string>;
+  onReset: (cursor?: string) => Promise<string>;
 }
 
 const MIN_DELAY = 1000;
@@ -65,15 +65,27 @@ export function useEventStream(options: Options): ConnectionState {
         setState("live");
         latest.current.onEvents(frame);
       });
-      stream.addEventListener("reset", () => {
+      stream.addEventListener("reset", (event) => {
         if (!active()) {
           return;
+        }
+        let resetCursor: string | undefined;
+        try {
+          const raw = (event as MessageEvent<string>).data;
+          if (raw) {
+            const parsed = JSON.parse(raw) as { cursor?: string };
+            if (typeof parsed.cursor === "string" && parsed.cursor !== "") {
+              resetCursor = parsed.cursor;
+            }
+          }
+        } catch {
+          resetCursor = undefined;
         }
         stream.close();
         setState("connecting");
         let wait = 0;
         latest.current
-          .onReset()
+          .onReset(resetCursor)
           .then((next) => {
             if (next) {
               cursor = next;

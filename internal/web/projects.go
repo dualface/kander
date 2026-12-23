@@ -28,6 +28,10 @@ type projectsBackend interface {
 	OpenReadOnlyProject(ctx context.Context, ref string) (ReadOnlyProject, bool, error)
 }
 
+type overviewEventsBackend interface {
+	OverviewEventStream(ctx context.Context, options api.EventStreamOptions) (api.EventPage, error)
+}
+
 type activeProjectReader struct {
 	backend Backend
 }

@@ -66,6 +66,8 @@ func (s *server) release(key string) {
 func (s *server) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/meta", s.handleMeta)
+	mux.HandleFunc("GET /api/overview", s.handleOverview)
+	mux.HandleFunc("GET /api/overview/events", s.handleOverviewEvents)
 	mux.HandleFunc("GET /api/projects/{project}/board", s.readProject(s.handleBoard))
 	mux.HandleFunc("GET /api/projects/{project}/tasks/{id}", s.readProject(s.handleTask))
 	mux.HandleFunc("GET /api/projects/{project}/tasks/{id}/documents/{path...}", s.readProject(s.handleDocument))

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Web UI — Added two cross-project overview views at the top of the `kander web` sidebar: `Projects` (`#/projects`), showing every project on the connected server in an equal-width card grid with current/read-only badges, unstarted (`backlog` and `todo` breakdown) and in-flight counts, attention shortcuts, and per-project error/retry cards; and `In flight` (`#/inflight`), listing only projects with active `working`/`review` tasks, readable status lines, executor/host info, highlighted attention rows, direct task-detail/board navigation with browser Back support, and bottom failure notices. Backed by read-only `GET /api/overview` (preserving local-only agent observation) and cross-project SSE `GET /api/overview/events` for live debounced updates without polling.
 - Web UI — Restyled `kander web` scrollbars in fine-pointer environments to thin rounded pills that stay hidden at rest, fade in on hover or active scrolling (hiding 800ms after scrolling stops) without shifting content width, deepen on thumb hover/drag, hide scrollbars on narrow board filter chips, and leave touch and forced-colors scrollbars native. Equalized all board columns (including empty, archived/trash, and skeleton columns) to share available width from a `260px` minimum, and halved task card corner radius (`--radius-card`) from `22px` to `11px`.
 
 ## v2.0.0-beta.33 — 2026-12-23

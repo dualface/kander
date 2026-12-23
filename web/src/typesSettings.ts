@@ -1,4 +1,4 @@
-export type AppView = "board" | "issues" | "settings";
+export type AppView = "projects" | "inflight" | "board" | "issues" | "settings";
 export type SettingsSection = "general" | "execution" | "review" | "workflow" | "agents" | "hooks" | "doctor";
 
 export type OptionScope = "global" | "project";

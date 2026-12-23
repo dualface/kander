@@ -12,6 +12,7 @@ import "./styles/board.css";
 import "./styles/detail.css";
 import "./styles/dialog.css";
 import "./styles/issues.css";
+import "./styles/overview.css";
 import "./styles/scrollbar.css";
 
 const root = document.getElementById("root");

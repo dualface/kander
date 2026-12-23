@@ -192,3 +192,10 @@ func (b *sessionBackend) OpenReadOnlyProject(ctx context.Context, ref string) (R
 	}
 	return nil, false, nil
 }
+
+func (b *sessionBackend) OverviewEventStream(ctx context.Context, options api.EventStreamOptions) (api.EventPage, error) {
+	if b.session == nil || b.session.Client == nil {
+		return api.EventPage{}, errEventsUnavailable
+	}
+	return b.session.Client.Events(ctx, options)
+}

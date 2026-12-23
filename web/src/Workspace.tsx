@@ -6,6 +6,9 @@ import { moveBoardSelection, moveColumnCardSelection, stepNarrowColumn } from ".
 import { IssuesView } from "./components/issues/IssuesView";
 import { safeExternalUrl } from "./components/issues/safeUrl";
 import { UnsavedChangesDialog } from "./components/options/SaveBar";
+import { InflightView } from "./components/overview/InflightView";
+import { summarizeOverview } from "./components/overview/model";
+import { ProjectsView } from "./components/overview/ProjectsView";
 import { SettingsView } from "./components/settings/SettingsView";
 import { PageHeader } from "./components/shell/PageHeader";
 import { Sidebar } from "./components/shell/Sidebar";
@@ -16,14 +19,15 @@ import { useBoardViewState } from "./hooks/useBoardViewState";
 import { useDebounced } from "./hooks/useDebounced";
 import { useDebouncedRefresh } from "./hooks/useDebouncedRefresh";
 import { useEventStream } from "./hooks/useEventStream";
-import { closeIssueRoute, closeTaskRoute, navigateIssue, navigateTask, useAppRoute } from "./hooks/useHashRoute";
+import { closeIssueRoute, closeTaskRoute, navigateIssue, navigateTask, navigateView, useAppRoute } from "./hooks/useHashRoute";
 import { useDetailCollapsesSidebar, useLayoutTier } from "./hooks/useLayoutTier";
 import { useNavigationGuard } from "./hooks/useNavigationGuard";
+import { useOverview } from "./hooks/useOverview";
 import { useShortcuts } from "./hooks/useShortcuts";
 import { useTaskActions } from "./hooks/useTaskActions";
 import { useTaskDetail } from "./hooks/useTaskDetail";
 import { useI18n } from "./i18n";
-import type { Meta, ProjectEntry, ThemeChoice } from "./types";
+import type { Meta, OverviewProject, ProjectEntry, ThemeChoice } from "./types";
 import type { IssueStateFilter } from "./typesIssues";
 import { AlertDialog, Button, Icon, Toast, type MenuGroup, type ToastMessage } from "./ui";
 
@@ -54,10 +58,22 @@ function nextTheme(current: ThemeChoice): ThemeChoice {
 
 export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }: WorkspaceProps) {
   const { t, language } = useI18n();
-  const projects = useMemo<ProjectEntry[]>(
-    () => (meta.projects && meta.projects.length > 0 ? meta.projects : [{ id: meta.active_project.id, name: meta.active_project.name, is_local_cwd: true }]),
-    [meta.active_project.id, meta.active_project.name, meta.projects],
-  );
+  const [extraProjects, setExtraProjects] = useState<ProjectEntry[]>([]);
+  const projects = useMemo<ProjectEntry[]>(() => {
+    const base =
+      meta.projects && meta.projects.length > 0
+        ? meta.projects
+        : [{ id: meta.active_project.id, name: meta.active_project.name, is_local_cwd: true }];
+    const seen = new Set(base.map((item) => item.id));
+    const merged = [...base];
+    for (const item of extraProjects) {
+      if (!seen.has(item.id)) {
+        seen.add(item.id);
+        merged.push(item);
+      }
+    }
+    return merged;
+  }, [meta.active_project.id, meta.active_project.name, meta.projects, extraProjects]);
   const [selectedProjectId, setSelectedProjectId] = useState(meta.active_project.id);
   const currentProject = projects.find((item) => item.id === selectedProjectId) ?? projects[0];
   const project = currentProject.name;
@@ -76,6 +92,7 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
   const board = useBoard(api, project, includeArchived, query);
   const route = useAppRoute();
   const { view, taskId, issueNumber, settingsSection, hasExplicitSettingsSection } = route;
+  const isOverviewView = view === "projects" || view === "inflight";
   const layoutTier = useLayoutTier();
   const detailCollapsesSidebar = useDetailCollapsesSidebar();
 
@@ -88,6 +105,36 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
   const sidebarButtonRef = useRef<HTMLButtonElement>(null);
   const shellMainRef = useRef<HTMLDivElement>(null);
   const sidebarId = useId();
+
+  const overview = useOverview(api, isOverviewView, capabilities.events !== false, viewRefreshTick);
+  const overviewSummary = useMemo(
+    () => (overview.data ? summarizeOverview(overview.data.projects) : null),
+    [overview.data],
+  );
+
+  const registerProjects = useCallback((entries: readonly ProjectEntry[]) => {
+    setExtraProjects((previous) => {
+      const byId = new Map(previous.map((item) => [item.id, item]));
+      let changed = false;
+      for (const entry of entries) {
+        if (!entry.id || !entry.name) {
+          continue;
+        }
+        const existing = byId.get(entry.id);
+        if (!existing || existing.name !== entry.name || existing.is_local_cwd !== entry.is_local_cwd) {
+          byId.set(entry.id, { id: entry.id, name: entry.name, is_local_cwd: entry.is_local_cwd });
+          changed = true;
+        }
+      }
+      return changed ? Array.from(byId.values()) : previous;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (overview.data?.projects && overview.data.projects.length > 0) {
+      registerProjects(overview.data.projects);
+    }
+  }, [overview.data, registerProjects]);
 
   const detail = useTaskDetail(api, project, view === "board" ? taskId : null, language, tick);
   const [toast, setToast] = useState<ToastMessage | null>(null);
@@ -148,7 +195,7 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
     setToast,
   });
 
-  const applyProjectChange = useCallback(
+  const resetProjectState = useCallback(
     (nextId: string) => {
       setSelectedProjectId(nextId);
       resetForProject();
@@ -159,13 +206,39 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
       setIssueStateFilter("open");
       setIssueLabels([]);
       setIssueKnownLabels([]);
+    },
+    [resetForProject, actions],
+  );
+
+  const applyProjectChange = useCallback(
+    (nextId: string) => {
+      resetProjectState(nextId);
       if (taskId !== null) {
         closeTaskRoute();
       } else if (issueNumber !== null) {
         closeIssueRoute();
       }
     },
-    [taskId, issueNumber, resetForProject, actions],
+    [taskId, issueNumber, resetProjectState],
+  );
+
+  const applyProjectDestination = useCallback(
+    (nextId: string, nextTaskId?: string) => {
+      if (nextId !== selectedProjectId) {
+        resetProjectState(nextId);
+      } else {
+        void reloadBoard();
+        if (nextTaskId) {
+          setTick((value) => value + 1);
+        }
+      }
+      if (nextTaskId) {
+        navigateTask(nextTaskId);
+      } else {
+        navigateView("board");
+      }
+    },
+    [selectedProjectId, resetProjectState, reloadBoard],
   );
 
   const mergeIssueKnownLabels = useCallback((labels: readonly string[]) => {
@@ -207,8 +280,25 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
     isReadOnly,
     selectedProjectId,
     applyProjectChange,
+    applyProjectDestination,
     onRequestSearchFocus: requestSearchFocus,
   });
+
+  const handleOpenOverviewProject = useCallback(
+    (target: OverviewProject) => {
+      registerProjects([target]);
+      nav.requestProjectDestination(target.id);
+    },
+    [registerProjects, nav],
+  );
+
+  const handleOpenOverviewTask = useCallback(
+    (target: OverviewProject, targetTaskId: string) => {
+      registerProjects([target]);
+      nav.requestProjectDestination(target.id, targetTaskId);
+    },
+    [registerProjects, nav],
+  );
 
   const hasBoardDetail = view === "board" && taskId !== null;
   const sidebarCollapsed = layoutTier !== "wide" || (hasBoardDetail && detailCollapsesSidebar);
@@ -246,7 +336,7 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
   });
 
   const connection = useEventStream({
-    enabled: capabilities.events !== false && board.data !== null,
+    enabled: capabilities.events !== false && board.data !== null && !isOverviewView,
     streamKey: project,
     startCursor: board.data?.cursor ?? "",
     url: (cursor) => api.eventsUrl(project, cursor),
@@ -469,38 +559,116 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
     [isReadOnly, t],
   );
 
+  const overviewMoreGroups = useMemo<readonly MenuGroup[]>(
+    () => [
+      {
+        id: "overview-actions",
+        items: [
+          {
+            id: "refresh",
+            label: t("web.refresh"),
+            icon: "refresh",
+            onSelect: () => void overview.reload(),
+          },
+        ],
+      },
+    ],
+    [t, overview.reload],
+  );
+
   const repoUrl = safeExternalUrl(issueRepo?.url);
   const showNarrowSettingsBack = layoutTier === "narrow" && view === "settings" && hasExplicitSettingsSection;
   const showNarrowIssueBack = layoutTier === "narrow" && view === "issues" && issueNumber !== null && !isReadOnly;
   const headerTitle =
-    view === "board"
-      ? project
-      : view === "issues"
-        ? showNarrowIssueBack
-          ? t("web.issues_detail_heading", issueNumber)
-          : t("web.issues_title")
-        : showNarrowSettingsBack
-          ? t(`web.settings_sec_${settingsSection}`)
-          : t("web.settings_title");
+    view === "projects"
+      ? t("web.nav_projects")
+      : view === "inflight"
+        ? t("web.nav_inflight")
+        : view === "board"
+          ? project
+          : view === "issues"
+            ? showNarrowIssueBack
+              ? t("web.issues_detail_heading", issueNumber)
+              : t("web.issues_title")
+            : showNarrowSettingsBack
+              ? t(`web.settings_sec_${settingsSection}`)
+              : t("web.settings_title");
+
+  const renderConnectionBadge = (conn: typeof connection, hasPrefix: boolean) =>
+    capabilities.events !== false ? (
+      <>
+        {hasPrefix && (
+          <span className="page-header-sep" aria-hidden="true">
+            ·
+          </span>
+        )}
+        <span className={`page-header-conn page-header-conn-${conn}`} role="status" aria-label={t("web.conn_label")}>
+          {conn === "reconnecting" && <Icon name="warning" size={14} />}
+          <span>{t(`web.conn_${conn}`)}</span>
+        </span>
+      </>
+    ) : null;
 
   const headerSummary =
-    view === "board" ? (
+    view === "projects" ? (
+      <>
+        {overviewSummary !== null && (
+          <>
+            <span>
+              {t(
+                "web.overview_projects_summary",
+                overviewSummary.totalProjects,
+                overviewSummary.unstartedTotal,
+                overviewSummary.inflightTotal,
+              )}
+            </span>
+            {overviewSummary.failedCount > 0 && (
+              <>
+                <span className="page-header-sep" aria-hidden="true">
+                  ·
+                </span>
+                <span className="overview-summary-incomplete">
+                  {t("web.overview_summary_incomplete", overviewSummary.failedCount)}
+                </span>
+              </>
+            )}
+          </>
+        )}
+        {overviewSummary === null && overview.loading && <span>{t("web.loading")}</span>}
+        {renderConnectionBadge(overview.connection, overviewSummary !== null || overview.loading)}
+      </>
+    ) : view === "inflight" ? (
+      <>
+        {overviewSummary !== null && (
+          <>
+            <span>
+              {t(
+                "web.overview_inflight_summary",
+                overviewSummary.activeProjectsCount,
+                overviewSummary.workingTotal,
+                overviewSummary.reviewTotal,
+              )}
+            </span>
+            {overviewSummary.failedCount > 0 && (
+              <>
+                <span className="page-header-sep" aria-hidden="true">
+                  ·
+                </span>
+                <span className="overview-summary-incomplete">
+                  {t("web.overview_summary_incomplete", overviewSummary.failedCount)}
+                </span>
+              </>
+            )}
+          </>
+        )}
+        {overviewSummary === null && overview.loading && <span>{t("web.loading")}</span>}
+        {renderConnectionBadge(overview.connection, overviewSummary !== null || overview.loading)}
+      </>
+    ) : view === "board" ? (
       <>
         {board.data !== null && <span>{t("web.board_summary", boardCounts.inProgress, boardCounts.queued)}</span>}
         {board.data === null && board.loading && <span>{t("web.loading")}</span>}
-        {capabilities.events !== false && (
-          <>
-            {(board.data !== null || board.loading) && (
-              <span className="page-header-sep" aria-hidden="true">
-                ·
-              </span>
-            )}
-            <span className={`page-header-conn page-header-conn-${connection}`} role="status" aria-label={t("web.conn_label")}>
-              {connection === "reconnecting" && <Icon name="warning" size={14} />}
-              <span>{t(`web.conn_${connection}`)}</span>
-            </span>
-          </>
-        )}
+        {renderConnectionBadge(connection, board.data !== null || board.loading)}
       </>
     ) : view === "issues" && !showNarrowIssueBack ? (
       issueRepo && !isReadOnly ? (
@@ -525,7 +693,8 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
     ) : undefined;
 
   const warnings = board.data?.warnings ?? [];
-  const hasBanners = sessionLost || isReadOnly || (view === "board" && warnings.length > 0);
+  const showReadOnlyBanner = isReadOnly && !isOverviewView;
+  const hasBanners = sessionLost || showReadOnlyBanner || (view === "board" && warnings.length > 0);
   const hideHeaderOnNarrowDetail = layoutTier === "narrow" && hasBoardDetail;
 
   useEffect(() => {
@@ -573,7 +742,15 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
             searchPlaceholder={view === "issues" ? t("web.issues_search_placeholder") : t("web.search_placeholder")}
             searchRef={searchInputRef}
             onSearchChange={view === "issues" ? setIssueSearch : setSearch}
-            moreGroups={view === "board" ? boardMoreGroups : view === "issues" ? issuesMoreGroups : undefined}
+            moreGroups={
+              isOverviewView
+                ? overviewMoreGroups
+                : view === "board"
+                  ? boardMoreGroups
+                  : view === "issues"
+                    ? issuesMoreGroups
+                    : undefined
+            }
           />
         )}
 
@@ -584,7 +761,7 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
                 {t("web.session_lost")}
               </div>
             )}
-            {isReadOnly && (
+            {showReadOnlyBanner && (
               <div className="banner banner-info" role="status">
                 {t("web.readonly_banner", project)}
               </div>
@@ -600,6 +777,28 @@ export function Workspace({ api, meta, theme, onTheme, onLanguage, sessionLost }
         )}
 
         <main className="shell-content">
+          {view === "projects" && (
+            <ProjectsView
+              data={overview.data}
+              loading={overview.loading}
+              error={overview.error}
+              onRetry={() => void overview.reload()}
+              onOpenProject={handleOpenOverviewProject}
+              onOpenInflight={() => nav.requestNavigation("inflight")}
+            />
+          )}
+
+          {view === "inflight" && (
+            <InflightView
+              data={overview.data}
+              loading={overview.loading}
+              error={overview.error}
+              onRetry={() => void overview.reload()}
+              onOpenProject={handleOpenOverviewProject}
+              onOpenTask={handleOpenOverviewTask}
+            />
+          )}
+
           {view === "board" && (
             <div className={taskId === null ? "workspace" : "workspace has-detail"}>
               <section className="board-area" aria-busy={board.loading}>

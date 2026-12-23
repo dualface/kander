@@ -18,6 +18,10 @@ const (
 	eventPageLimit      = 200
 )
 
+type eventStreamer interface {
+	EventStream(ctx context.Context, options api.EventStreamOptions) (api.EventPage, error)
+}
+
 type streamItem struct {
 	page api.EventPage
 	err  error
@@ -35,7 +39,7 @@ func writeSSE(w http.ResponseWriter, flusher http.Flusher, event string, value a
 	return nil
 }
 
-func (s *server) pollEvents(ctx context.Context, reader ReadOnlyProject, cursor string, types []string, out chan<- streamItem) {
+func (s *server) pollEvents(ctx context.Context, reader eventStreamer, cursor string, types []string, out chan<- streamItem) {
 	defer close(out)
 	for ctx.Err() == nil {
 		page, err := reader.EventStream(ctx, api.EventStreamOptions{Cursor: cursor, Wait: eventWait, Limit: eventPageLimit, Types: types})
@@ -70,6 +74,10 @@ func (s *server) pollEvents(ctx context.Context, reader ReadOnlyProject, cursor 
 }
 
 func (s *server) handleEvents(w http.ResponseWriter, r *http.Request, reader ReadOnlyProject, _ bool) {
+	s.serveEvents(w, r, reader)
+}
+
+func (s *server) serveEvents(w http.ResponseWriter, r *http.Request, reader eventStreamer) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeJSONError(w, http.StatusInternalServerError, "internal", "streaming unsupported")
@@ -85,7 +93,7 @@ func (s *server) handleEvents(w http.ResponseWriter, r *http.Request, reader Rea
 	}
 	var types []string
 	if raw := strings.TrimSpace(r.URL.Query().Get("types")); raw != "" {
-		for _, pattern := range strings.Split(raw, ",") {
+		for pattern := range strings.SplitSeq(raw, ",") {
 			pattern = strings.TrimSpace(pattern)
 			if !api.ValidEventTypeFilter(pattern) {
 				writeJSONError(w, http.StatusBadRequest, "invalid_request", "unknown event type filter")
