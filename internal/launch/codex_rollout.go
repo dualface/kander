@@ -22,10 +22,11 @@ const (
 )
 
 type rolloutSession struct {
-	id      string
-	stale   bool
-	bound   bool
-	limited bool
+	id       string
+	stale    bool
+	bound    bool
+	limited  bool
+	complete bool
 }
 
 func readRolloutSession(ctx context.Context, root string, observed process.OpenFile, prefixes []string, cwd string, floor time.Time, firstUserOnly bool) (rolloutSession, error) {
@@ -113,6 +114,7 @@ type rolloutStream struct {
 	count     int
 	responded bool
 	limited   bool
+	eof       bool
 }
 
 func newRolloutStream(file io.Reader) *rolloutStream {
@@ -121,7 +123,11 @@ func newRolloutStream(file io.Reader) *rolloutStream {
 }
 
 func (s *rolloutStream) next(ctx context.Context, record *rolloutRecord) bool {
-	if ctx.Err() != nil || s.responded && s.count >= codexLegacyRecords {
+	if ctx.Err() != nil {
+		return false
+	}
+	if s.responded && s.count >= codexLegacyRecords {
+		s.eof = true
 		return false
 	}
 	if s.count == codexMaxRecords {
@@ -129,7 +135,11 @@ func (s *rolloutStream) next(ctx context.Context, record *rolloutRecord) bool {
 		return false
 	}
 	if err := s.decoder.Decode(record); err != nil {
-		s.limited = s.input.N == 0 && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF))
+		if s.input.N == 0 && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)) {
+			s.limited = true
+		} else if errors.Is(err, io.EOF) {
+			s.eof = true
+		}
 		return false
 	}
 	s.count++
@@ -139,6 +149,27 @@ func (s *rolloutStream) next(ctx context.Context, record *rolloutRecord) bool {
 	return ctx.Err() == nil
 }
 
+func (s *rolloutStream) hasIncompleteTail(ctx context.Context) (bool, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		if s.count == codexMaxRecords {
+			return false, nil
+		}
+		var discard json.RawMessage
+		err := s.decoder.Decode(&discard)
+		if err == nil {
+			s.count++
+			continue
+		}
+		if errors.Is(err, io.EOF) || s.input.N == 0 {
+			return false, nil
+		}
+		return true, nil
+	}
+}
+
 func scanRollout(ctx context.Context, file io.Reader, prefixes []string, cwd string, floor time.Time, firstUserOnly bool) (rolloutSession, error) {
 	stream := newRolloutStream(file)
 	var session rolloutSession
@@ -146,6 +177,7 @@ func scanRollout(ctx context.Context, file io.Reader, prefixes []string, cwd str
 		var record rolloutRecord
 		if !stream.next(ctx, &record) {
 			session.limited = stream.limited
+			session.complete = stream.eof || stream.responded
 			return session, ctx.Err()
 		}
 		if stream.count == 1 {
@@ -163,15 +195,27 @@ func scanRollout(ctx context.Context, file io.Reader, prefixes []string, cwd str
 			}
 			continue
 		}
+		if stream.responded {
+			session.complete = true
+			return session, nil
+		}
 		bound, stop := record.matchUserPrompt(ctx, prefixes, firstUserOnly)
 		if err := ctx.Err(); err != nil {
 			return rolloutSession{}, err
 		}
 		if bound {
+			incomplete, err := stream.hasIncompleteTail(ctx)
+			if err != nil {
+				return rolloutSession{}, err
+			}
+			if incomplete {
+				return rolloutSession{}, nil
+			}
 			session.bound = true
 			return session, nil
 		}
 		if stop {
+			session.complete = true
 			return session, nil
 		}
 	}

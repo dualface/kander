@@ -250,6 +250,12 @@ func (s *codexRolloutScan) check(ctx context.Context, path string, entry os.DirE
 	}
 	s.opened++
 	session, err := readRolloutSession(ctx, s.root, process.OpenFile{Path: path, Info: info}, s.prefixes, s.cwd, s.launchStart, s.firstUserOnly)
+	if session.limited {
+		s.reason = rolloutLimit
+		s.settled[path] = rolloutLimit
+	} else if session.id != "" && !session.stale && !session.bound && session.complete {
+		s.reason = max(s.reason, rolloutPromptMismatch)
+	}
 	if err != nil {
 		var mismatch *sessionDirectoryMismatch
 		if errors.As(err, &mismatch) {
@@ -260,8 +266,6 @@ func (s *codexRolloutScan) check(ctx context.Context, path string, entry os.DirE
 		return "", err
 	}
 	if session.limited {
-		s.reason = rolloutLimit
-		s.settled[path] = rolloutLimit
 		return "", nil
 	}
 	if session.id == "" {

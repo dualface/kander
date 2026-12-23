@@ -165,6 +165,45 @@ func TestCodexPartialRollout(t *testing.T) {
 	}
 }
 
+func TestCodexPartialTrailingRecordAfterPrompt(t *testing.T) {
+	root, cwd := codexScanFixture(t)
+	start := time.Now()
+	file := codexRolloutAt(t, "task", "trailing", "trailing-session", "", start)
+	insertCodexContext(t, file.Path, `{"type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"`+strings.Repeat("x", 2<<20)+`"}]}}`+"\n")
+	completeBody, err := os.ReadFile(file.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	incompleteBody := append(append([]byte{}, completeBody...), []byte(`{"type":"turn_context"`)...)
+	if err := os.WriteFile(file.Path, incompleteBody, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	scan := newCodexRolloutScan(root, codexPromptPrefixes("task"), start, cwd)
+	if ids, err := scan.candidates(t.Context(), start); err != nil || len(ids) != 0 {
+		t.Fatalf("incomplete tail=%v err=%v", ids, err)
+	}
+	if _, settled := scan.settled[file.Path]; settled {
+		t.Fatalf("rollout with incomplete trailing record must not be permanently settled")
+	}
+	if err := os.WriteFile(file.Path, append(incompleteBody, []byte("}\n")...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ids, err := scan.candidates(t.Context(), start); err != nil || len(ids) != 1 || ids[0] != "trailing-session" {
+		t.Fatalf("completed tail=%v err=%v", ids, err)
+	}
+	largeTail := append(append([]byte{}, completeBody...), []byte(`{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"`+strings.Repeat("y", codexMaxBytes)+`"}]}}`+"\n")...)
+	if err := os.WriteFile(file.Path, largeTail, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	adopt, err := (codexSessionProvider{}).AdoptionScan("task", cwd, "", start)
+	if err != nil {
+		t.Fatalf("AdoptionScan: %v", err)
+	}
+	if ids, err := adopt.Candidates(t.Context()); err != nil || len(ids) != 1 || ids[0] != "trailing-session" {
+		t.Fatalf("large valid tail=%v err=%v", ids, err)
+	}
+}
+
 func TestCodexByteBudget(t *testing.T) {
 	root, cwd := codexScanFixture(t)
 	start := time.Now()
@@ -188,6 +227,9 @@ func TestCodexExtendedScanExcludesLaterConversation(t *testing.T) {
 	for name, prefix := range map[string]string{
 		"assistant before legacy cap": `{"type":"response_item","payload":{"type":"message","role":"assistant"}}` + "\n" + strings.Repeat("{\"type\":\"world_state\"}\n", 80),
 		"assistant after legacy cap":  strings.Repeat("{\"type\":\"world_state\"}\n", 70) + `{"type":"response_item","payload":{"type":"message","role":"assistant"}}` + "\n",
+		"assistant before prompt within 64 after 1 MiB": `{"type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"` + strings.Repeat("x", (1<<20)+1024) + `"}]}}` + "\n" +
+			`{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"unrelated initial message"}]}}` + "\n" +
+			`{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"reply"}]}}` + "\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			root, cwd := codexScanFixture(t)
@@ -256,5 +298,38 @@ func TestCodexDeadlineAfterNewLimit(t *testing.T) {
 	}
 	if ids, err := scan.Candidates(t.Context()); err != nil || len(ids) != 1 || ids[0] != "second" {
 		t.Fatalf("retry=%v err=%v", ids, err)
+	}
+}
+
+type deadlineAtErrCall struct {
+	context.Context
+	trigger int
+	calls   int
+}
+
+func (c *deadlineAtErrCall) Err() error {
+	c.calls++
+	if c.calls >= c.trigger {
+		return context.DeadlineExceeded
+	}
+	return c.Context.Err()
+}
+
+func TestCodexDeadlineImmediatelyAfterByteLimit(t *testing.T) {
+	root, cwd := codexScanFixture(t)
+	start := time.Now()
+	file := codexRolloutAt(t, "task", "first", "first", "unrelated", start)
+	scan := codexScanner{newCodexRolloutScan(root, codexPromptPrefixes("task"), start, cwd)}
+	if _, err := scan.Candidates(t.Context()); err == nil || err.Error() != config.Text("launch.codex_rollout_prompt_mismatch") {
+		t.Fatalf("initial scan: %v", err)
+	}
+	insertCodexContext(t, file.Path, `{"type":"world_state","payload":{"context":"`+strings.Repeat("x", codexMaxBytes)+`"}}`+"\n")
+	ctx := &deadlineAtErrCall{Context: t.Context(), trigger: 5}
+	ids, err := scan.Candidates(ctx)
+	if len(ids) != 0 || err == nil || err.Error() != config.Text("launch.codex_rollout_limit", codexMaxBytes>>20, codexMaxRecords) {
+		t.Fatalf("ids=%v err=%v calls=%d", ids, err, ctx.calls)
+	}
+	if ctx.calls != 5 {
+		t.Fatalf("expected deadline on exact post-limit ctx.Err check (call 5), got %d", ctx.calls)
 	}
 }
