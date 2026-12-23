@@ -18,8 +18,17 @@
     margin-right: calc(var(--space-14) * -1);
   }
 
+  .column {
+    container-type: inline-size;
+  }
+
   .column-body {
     margin-right: calc(var(--space-14) * -1);
+  }
+
+  .column-body > * {
+    width: 100cqi;
+    max-width: 100%;
   }
 
   @supports selector(::-webkit-scrollbar) {

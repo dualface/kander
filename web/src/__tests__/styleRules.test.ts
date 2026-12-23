@@ -330,10 +330,7 @@ describe("style rules", () => {
     expect(collectOverflowSelectors(".board-note {\n  overflow: hidden;\n  width: auto;\n}")).toEqual([]);
 
     const overflowSelectors = new Set<string>();
-    for (const [file, css] of Object.entries(styles)) {
-      if (file === "scrollbar.css") {
-        continue;
-      }
+    for (const css of Object.values(styles)) {
       for (const sel of collectOverflowSelectors(css)) {
         overflowSelectors.add(sel);
       }
@@ -358,9 +355,22 @@ describe("style rules", () => {
     ).toBe(true);
     expect(
       fineOnlyRules.some(
+        (r) => r.selectors.includes(".column") && /container-type\s*:\s*inline-size/.test(r.declarations),
+      ),
+    ).toBe(true);
+    expect(
+      fineOnlyRules.some(
         (r) =>
           r.selectors.includes(".column-body") &&
           /margin-right\s*:\s*calc\(var\(--space-14\)\s*\*\s*-1\)/.test(r.declarations),
+      ),
+    ).toBe(true);
+    expect(
+      fineOnlyRules.some(
+        (r) =>
+          r.selectors.includes(".column-body > *") &&
+          /width\s*:\s*100cqi/.test(r.declarations) &&
+          /max-width\s*:\s*100%/.test(r.declarations),
       ),
     ).toBe(true);
     const webkitBase = new Set<string>();

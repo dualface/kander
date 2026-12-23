@@ -228,7 +228,8 @@ describe("board", () => {
 
   it("shows column filter chips and one column at a time on narrow viewports with Spec 5 default priority", async () => {
     setViewportWidth(390);
-    await renderApp(defaultServer([ALPHA, BETA, DELTA, EPSILON, ZETA], []));
+    const server = defaultServer([ALPHA, BETA, DELTA, EPSILON, ZETA], []);
+    await renderApp(server);
 
     const chips = screen.getByRole("group", { name: "Board columns" });
     expect(within(chips).getByRole("button", { name: /Working/ })).toHaveAttribute("aria-pressed", "true");
@@ -257,6 +258,11 @@ describe("board", () => {
       expect(scrollSpy).toHaveBeenCalledWith({ block: "nearest", inline: "nearest" });
       const leftTarget = scrollSpy.mock.contexts.at(-1) as HTMLElement | undefined;
       expect(leftTarget).toBe(within(chips).getByRole("button", { name: /To do/ }));
+
+      scrollSpy.mockClear();
+      fireEvent.keyDown(window, { key: "r" });
+      await waitFor(() => expect(server.callsTo("GET", BOARD).length).toBeGreaterThanOrEqual(2));
+      expect(scrollSpy).not.toHaveBeenCalled();
     } finally {
       Element.prototype.scrollIntoView = origScrollIntoView;
     }

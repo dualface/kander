@@ -224,6 +224,7 @@ export function Board({
 
   const grouped = useMemo(() => cardsByState(data.tasks), [data.tasks]);
   const allColumns = useMemo(() => displayedColumnStates(data, grouped), [data, grouped]);
+  const allColumnsKey = allColumns.join(",");
   const renderedColumns = useMemo(
     () => (layoutTier === "narrow" ? allColumns.filter((state) => state === narrowColumn) : allColumns),
     [layoutTier, allColumns, narrowColumn],
@@ -365,7 +366,7 @@ export function Board({
     }
     const activeChip = chipsRef.current?.querySelector<HTMLElement>('[aria-pressed="true"]');
     activeChip?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-  }, [layoutTier, narrowColumn, allColumns]);
+  }, [layoutTier, narrowColumn, allColumnsKey]);
 
   const handleShowEarlier = (state: string, nextStart: number) => {
     setWindowState((previous) => {
