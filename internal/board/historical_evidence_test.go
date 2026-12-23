@@ -432,32 +432,10 @@ func TestCheckReportsGateDamageBehindTargetMismatch(t *testing.T) {
 	})
 }
 
-func TestCheckReportsSecondBatchClosureDamageBehindFirstBatchMismatch(t *testing.T) {
-	t.Parallel()
-	root, id, planID := twoBatchClosedPlan(t, "two-batch-damage")
-	driftPlanTarget(t, root, []string{id}, planID, "b1", sha("e"))
-	moveGateCard(t, root, id, "done")
-	clean := checkWithWarnings(t, root, nil)
-	wantWarning := "plan target " + sha("e") + " != batch target " + sha("b") + " for b1"
-	testassert.False(t, clean.code != 0 || len(clean.warnings) != 1 || len(clean.diagnostics) != 0 || !strings.HasPrefix(clean.warnings[0], id+": ") || !strings.Contains(clean.warnings[0], wantWarning), "before damage: %d %v %v", clean.code, clean.warnings, clean.diagnostics)
-
-	for _, path := range []string{reviewPath(root, closureName("b2")), boardCardPath(root, "done", id) + "/reviews/batches/b2/closed.json"} {
-		before := boardReadPath(t, path)
-		after := strings.Replace(before, "按任务范围明确归属", "tampered closure view", 1)
-		testassert.NotEq(t, after, before, "assignment basis missing in %s", path)
-		boardWritePath(t, path, after)
-	}
-	got := checkWithWarnings(t, root, nil)
-	testassert.Eq(t, got.code, 1)
-	testassert.DeepEq(t, got.warnings, clean.warnings)
-	joined := strings.Join(got.diagnostics, "\n")
-	testassert.False(t, !strings.Contains(joined, "closure evidence changed") || strings.Contains(joined, "plan target"), "%s", joined)
-}
-
-func TestCheckWarnsForEachMismatchedBatchInAPlan(t *testing.T) {
-	t.Parallel()
-	root := memBoard(t)
-	id := gateCard(t, root, "two-batch-mismatches")
+func twoBatchClosedNAPlan(t *testing.T, slug string) (root, id, planID string) {
+	t.Helper()
+	root = memBoard(t)
+	id = gateCard(t, root, slug)
 	ids := []string{id}
 	plan := ReviewPlan{
 		Schema:         1,
@@ -476,8 +454,55 @@ func TestCheckWarnsForEachMismatchedBatchInAPlan(t *testing.T) {
 	testassert.NoErr(t, CreateReviewPlan(root, plan))
 	mustCloseNA(t, root, "b1")
 	mustCloseNA(t, root, "b2")
-	driftPlanTarget(t, root, ids, plan.PlanID, "b1", sha("e"))
-	driftPlanTarget(t, root, ids, plan.PlanID, "b2", sha("f"))
+	return root, id, plan.PlanID
+}
+
+func TestCheckReportsSecondBatchClosureDamageBehindFirstBatchMismatch(t *testing.T) {
+	t.Parallel()
+	t.Run("closure view", func(t *testing.T) {
+		t.Parallel()
+		root, id, planID := twoBatchClosedPlan(t, "two-batch-damage")
+		driftPlanTarget(t, root, []string{id}, planID, "b1", sha("e"))
+		moveGateCard(t, root, id, "done")
+		clean := checkWithWarnings(t, root, nil)
+		wantWarning := "plan target " + sha("e") + " != batch target " + sha("b") + " for b1"
+		testassert.False(t, clean.code != 0 || len(clean.warnings) != 1 || len(clean.diagnostics) != 0 || !strings.HasPrefix(clean.warnings[0], id+": ") || !strings.Contains(clean.warnings[0], wantWarning), "before damage: %d %v %v", clean.code, clean.warnings, clean.diagnostics)
+
+		for _, path := range []string{reviewPath(root, closureName("b2")), boardCardPath(root, "done", id) + "/reviews/batches/b2/closed.json"} {
+			before := boardReadPath(t, path)
+			after := strings.Replace(before, "按任务范围明确归属", "tampered closure view", 1)
+			testassert.NotEq(t, after, before, "assignment basis missing in %s", path)
+			boardWritePath(t, path, after)
+		}
+		got := checkWithWarnings(t, root, nil)
+		testassert.Eq(t, got.code, 1)
+		testassert.DeepEq(t, got.warnings, clean.warnings)
+		joined := strings.Join(got.diagnostics, "\n")
+		testassert.False(t, !strings.Contains(joined, "closure evidence changed") || strings.Contains(joined, "plan target"), "%s", joined)
+	})
+	t.Run("unreadable closure", func(t *testing.T) {
+		t.Parallel()
+		root, id, planID := twoBatchClosedNAPlan(t, "two-batch-unreadable-closure")
+		driftPlanTarget(t, root, []string{id}, planID, "b1", sha("e"))
+		moveGateCard(t, root, id, "done")
+		clean := checkWithWarnings(t, root, nil)
+		wantWarning := "plan target " + sha("e") + " != batch target " + sha("b") + " for b1"
+		testassert.False(t, clean.code != 0 || len(clean.warnings) != 1 || len(clean.diagnostics) != 0 || !strings.HasPrefix(clean.warnings[0], id+": ") || !strings.Contains(clean.warnings[0], wantWarning), "before damage: %d %v %v", clean.code, clean.warnings, clean.diagnostics)
+
+		boardWritePath(t, reviewPath(root, closureName("b2")), "tampered\n")
+		got := checkWithWarnings(t, root, nil)
+		testassert.Eq(t, got.code, 1)
+		testassert.DeepEq(t, got.warnings, clean.warnings)
+		joined := strings.Join(got.diagnostics, "\n")
+		testassert.False(t, !strings.Contains(joined, closureName("b2")) || strings.Contains(joined, "plan target"), "%s", joined)
+	})
+}
+
+func TestCheckWarnsForEachMismatchedBatchInAPlan(t *testing.T) {
+	t.Parallel()
+	root, id, planID := twoBatchClosedNAPlan(t, "two-batch-mismatches")
+	driftPlanTarget(t, root, []string{id}, planID, "b1", sha("e"))
+	driftPlanTarget(t, root, []string{id}, planID, "b2", sha("f"))
 	moveGateCard(t, root, id, "done")
 	got := checkWithWarnings(t, root, nil)
 	testassert.False(t, got.code != 0 || len(got.diagnostics) != 0, "%d %v", got.code, got.diagnostics)

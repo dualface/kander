@@ -97,6 +97,7 @@ func validateReviewMember(tx *Transaction, id string, completion, importHistory 
 		}
 		return finishReviewMember(shared, own, completion, historical)
 	}
+	collectPlanTargetMismatches(tx, p)
 	if err = checkUnplannedReviewRunsMode(tx, p, importHistory); err != nil {
 		return progress, err
 	}
@@ -325,6 +326,19 @@ func validateReviewMember(tx *Transaction, id string, completion, importHistory 
 		closedPlans[p.PlanID] = progress
 	}
 	return progress, err
+}
+
+func collectPlanTargetMismatches(tx *Transaction, p ReviewPlan) {
+	if tx.reviewReads == nil || tx.reviewReads.mismatches == nil {
+		return
+	}
+	for _, pb := range p.Batches {
+		var b ReviewBatch
+		ok, e := readReviewJSON(tx, reviewBatchName(pb.BatchID), &b)
+		if e == nil && ok && pb.TargetCommit != b.TargetCommit {
+			tx.deferTargetMismatch(planBatchTargetMismatch(pb.TargetCommit, b.TargetCommit, b.BatchID))
+		}
+	}
 }
 
 func assignedReviewMember(tx *Transaction, p ReviewPlan, id string, progress *ReviewProgress) (*memberKernel, error) {
