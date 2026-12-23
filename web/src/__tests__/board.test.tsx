@@ -228,7 +228,13 @@ describe("board", () => {
 
   it("shows column filter chips and one column at a time on narrow viewports with Spec 5 default priority", async () => {
     setViewportWidth(390);
+    let boardCalls = 0;
     const server = defaultServer([ALPHA, BETA, DELTA, EPSILON, ZETA], []);
+    server.on("GET", BOARD, () => {
+      boardCalls += 1;
+      const beta = boardCalls >= 2 ? { ...BETA, title: "Beta one refreshed" } : BETA;
+      return { body: makeBoard([ALPHA, beta, DELTA, EPSILON, ZETA]) };
+    });
     await renderApp(server);
 
     const chips = screen.getByRole("group", { name: "Board columns" });
@@ -261,7 +267,7 @@ describe("board", () => {
 
       scrollSpy.mockClear();
       fireEvent.keyDown(window, { key: "r" });
-      await waitFor(() => expect(server.callsTo("GET", BOARD).length).toBeGreaterThanOrEqual(2));
+      expect(await screen.findByText("Beta one refreshed")).toBeInTheDocument();
       expect(scrollSpy).not.toHaveBeenCalled();
     } finally {
       Element.prototype.scrollIntoView = origScrollIntoView;

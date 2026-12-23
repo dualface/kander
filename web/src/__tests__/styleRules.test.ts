@@ -59,7 +59,14 @@ function parseStyleRules(css: string): ParsedStyleRule[] {
       const prelude = input.slice(cursor, openIdx).trim();
       const body = sliceBalanced(input, openIdx, "{", "}");
       cursor = openIdx + body.length + 2;
-      if (prelude.startsWith("@media") || prelude.startsWith("@supports") || prelude.startsWith("@layer")) {
+      if (
+        prelude.startsWith("@media") ||
+        prelude.startsWith("@supports") ||
+        prelude.startsWith("@layer") ||
+        prelude.startsWith("@container") ||
+        prelude.startsWith("@scope") ||
+        prelude.startsWith("@starting-style")
+      ) {
         walk(body, [...atRules, prelude.replace(/\s+/g, " ")]);
       } else if (prelude.startsWith("@")) {
         continue;
@@ -328,6 +335,11 @@ describe("style rules", () => {
 
     expect(collectOverflowSelectors(".board-note {\n  overflow: hidden\n    auto;\n}")).toEqual([".board-note"]);
     expect(collectOverflowSelectors(".board-note {\n  overflow: hidden;\n  width: auto;\n}")).toEqual([]);
+    expect(
+      collectOverflowSelectors(
+        "@container (max-width: 320px) {\n  .column-empty-box {\n    max-height: 120px;\n    overflow-y: auto;\n  }\n}",
+      ),
+    ).toEqual([".column-empty-box"]);
 
     const overflowSelectors = new Set<string>();
     for (const css of Object.values(styles)) {
