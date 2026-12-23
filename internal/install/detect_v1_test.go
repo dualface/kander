@@ -1,6 +1,8 @@
 package install
 
 import (
+	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -8,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/svcinstall"
 	"github.com/dualface/kander/v2/internal/testassert"
 )
 
@@ -18,6 +21,7 @@ func isolateV1Home(t *testing.T) string {
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
+	t.Setenv(config.EnvClientHome, "")
 	t.Setenv(config.EnvConfig, "")
 	t.Setenv("CODEX_HOME", "")
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
@@ -39,7 +43,7 @@ func TestDetectV1InstallationCleanAndV2Suppression(t *testing.T) {
 	isolateV1Home(t)
 	cwd := t.TempDir()
 
-	clean := DetectV1Installation(cwd, false)
+	clean := DetectV1Installation(cwd)
 	testassert.False(t, clean.Detected, "clean host must not detect v1")
 
 	cfgPath, err := config.ConfigPath()
@@ -47,12 +51,38 @@ func TestDetectV1InstallationCleanAndV2Suppression(t *testing.T) {
 	testassert.NoErr(t, os.MkdirAll(filepath.Dir(cfgPath), 0o755), "mkdir config")
 	testassert.NoErr(t, os.WriteFile(cfgPath, []byte(`{"language":"en"}`), 0o600), "write config")
 
-	detected := DetectV1Installation(cwd, false)
-	testassert.True(t, detected.Detected, "scope config triggers v1 detection")
+	detected := DetectV1Installation(cwd)
+	testassert.True(t, detected.Detected, "scope config triggers v1 detection when neither host record nor service exists")
 	testassert.True(t, detected.HasScopeConfig, "has scope config")
 
-	suppressed := DetectV1Installation(cwd, true)
-	testassert.False(t, suppressed.Detected, "v2 install suppresses v1 detection")
+	clientHome, err := config.ClientHome()
+	testassert.NoErr(t, err, "client home")
+	testassert.NoErr(t, os.MkdirAll(clientHome, 0o700), "mkdir client home")
+	hostPath := filepath.Join(clientHome, "host.json")
+	testassert.NoErr(t, os.WriteFile(hostPath, []byte(`{"schema":1,"installed_version":"2.0.0","projects":[]}`), 0o600), "write host.json")
+
+	suppressedByHost := DetectV1Installation(cwd)
+	testassert.False(t, suppressedByHost.Detected, "v2 installed_version must suppress v1 detection")
+
+	testassert.NoErr(t, os.Remove(hostPath), "remove host.json")
+	testassert.True(t, DetectV1Installation(cwd).Detected, "detected again after removing host.json")
+
+	unitDir := filepath.Join(t.TempDir(), "systemd-user")
+	svcinstall.UseForTest(t, svcinstall.TestPlatform{
+		GOOS: "linux",
+		Dir:  unitDir,
+		Run:  func(context.Context, string, ...string) ([]byte, error) { return nil, nil },
+	})
+	unitPath := svcinstall.Location(svcinstall.KindWorker)
+	testassert.NoErr(t, os.MkdirAll(filepath.Dir(unitPath), 0o755), "mkdir systemd user dir")
+	unit := fmt.Sprintf("# kander-service: {\"schema\":1,\"kind\":\"worker\",\"client_home\":%q}\n[Unit]\nDescription=Kander worker\n", clientHome)
+	testassert.NoErr(t, os.WriteFile(unitPath, []byte(unit), 0o600), "write managed worker unit")
+
+	suppressedByService := DetectV1Installation(cwd)
+	testassert.False(t, suppressedByService.Detected, "managed v2 worker service must suppress v1 detection")
+
+	testassert.NoErr(t, os.Remove(unitPath), "remove worker unit")
+	testassert.True(t, DetectV1Installation(cwd).Detected, "detected again after removing worker unit")
 }
 
 func TestDetectV1InstallationFlatRulesAndGlobalInjection(t *testing.T) {
@@ -63,7 +93,7 @@ func TestDetectV1InstallationFlatRulesAndGlobalInjection(t *testing.T) {
 	testassert.NoErr(t, os.MkdirAll(agentsDir, 0o755), "mkdir .agents")
 	testassert.NoErr(t, os.WriteFile(filepath.Join(agentsDir, "KANDER-AGENTS.md"), []byte("v1"), 0o600), "write flat rule")
 
-	det := DetectV1Installation(cwd, false)
+	det := DetectV1Installation(cwd)
 	testassert.True(t, det.Detected, "flat rule detected")
 	testassert.True(t, det.HasLegacyFlatRules, "has legacy flat rules")
 
@@ -72,7 +102,7 @@ func TestDetectV1InstallationFlatRulesAndGlobalInjection(t *testing.T) {
 	testassert.NoErr(t, os.MkdirAll(claudeDir, 0o755), "mkdir .claude")
 	testassert.NoErr(t, os.WriteFile(filepath.Join(claudeDir, "CLAUDE.md"), []byte("@~/.agents/kander/KANDER-AGENTS.md\n"), 0o600), "write legacy claude injection")
 
-	det = DetectV1Installation(cwd, false)
+	det = DetectV1Installation(cwd)
 	testassert.True(t, det.Detected, "global injection detected")
 	testassert.True(t, det.HasLegacyGlobalInjections, "has legacy global injections")
 }
@@ -86,28 +116,61 @@ func TestDetectV1InstallationProjectArtifactsAndSymlinkSafety(t *testing.T) {
 	testassert.NoErr(t, os.MkdirAll(filepath.Join(boardDir, "todo"), 0o755), "mkdir kanban/todo")
 	testassert.True(t, IsV1BoardDir(boardDir), "valid v1 board dir")
 
-	det := DetectV1Installation(repo, false)
+	det := DetectV1Installation(repo)
 	testassert.True(t, det.Detected, "v1 board detected")
 	testassert.Eq(t, det.CWDV1BoardDir, boardDir, "cwd v1 board dir")
 
 	testassert.NoErr(t, os.WriteFile(filepath.Join(repo, config.OverlayFilename), []byte(`{"project":{"name":"demo"}}`), 0o600), "bind overlay")
-	detBound := DetectV1Installation(repo, false)
+	detBound := DetectV1Installation(repo)
 	testassert.Eq(t, detBound.CWDV1BoardDir, "", "bound project must not report unbound v1 board")
 	testassert.False(t, detBound.Detected, "bound project without other v1 traces")
 
 	testassert.NoErr(t, os.MkdirAll(filepath.Join(repo, ".kander", "rules"), 0o755), "mkdir .kander/rules")
 	testassert.NoErr(t, os.WriteFile(filepath.Join(repo, ".kander", "rules", "KANDER-AGENTS.md"), []byte("v1"), 0o600), "write legacy .kander rule")
-	detLegacyProj := DetectV1Installation(repo, false)
+	detLegacyProj := DetectV1Installation(repo)
 	testassert.True(t, detLegacyProj.HasLegacyProjectInstall, "legacy .kander detected")
 	testassert.True(t, detLegacyProj.Detected, "legacy project triggers detection")
+}
 
-	if runtime.GOOS != "windows" {
-		linkRepo := t.TempDir()
-		targetBoard := filepath.Join(t.TempDir(), "real-kanban")
-		testassert.NoErr(t, os.MkdirAll(filepath.Join(targetBoard, "backlog"), 0o755), "mkdir target")
-		testassert.NoErr(t, os.Symlink(targetBoard, filepath.Join(linkRepo, "kanban")), "symlink kanban")
-		testassert.False(t, IsV1BoardDir(filepath.Join(linkRepo, "kanban")), "symlink kanban must be rejected")
-		detLink := DetectV1Installation(linkRepo, false)
-		testassert.False(t, detLink.Detected, "symlink kanban must not trigger detection")
+func TestDetectV1InstallationRejectsAncestorAndRootSymlinks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink test requires unix permissions")
 	}
+
+	t.Run("config parent symlink", func(t *testing.T) {
+		isolateV1Home(t)
+		realDir := t.TempDir()
+		testassert.NoErr(t, os.WriteFile(filepath.Join(realDir, "config.json"), []byte(`{"language":"en"}`), 0o600), "write real config")
+		linkDir := filepath.Join(t.TempDir(), "linked-cfg-dir")
+		testassert.NoErr(t, os.Symlink(realDir, linkDir), "symlink config parent")
+		t.Setenv(config.EnvConfig, filepath.Join(linkDir, "config.json"))
+
+		det := DetectV1Installation(t.TempDir())
+		testassert.False(t, det.Detected, "symlinked config parent must not detect v1")
+		testassert.False(t, det.HasScopeConfig, "symlinked config parent must not count as scope config")
+	})
+
+	t.Run("cwd symlink to repo with kanban", func(t *testing.T) {
+		isolateV1Home(t)
+		realRepo := t.TempDir()
+		initV1TestGitRepo(t, realRepo)
+		testassert.NoErr(t, os.MkdirAll(filepath.Join(realRepo, "kanban", "todo"), 0o755), "mkdir kanban/todo")
+		linkCWD := filepath.Join(t.TempDir(), "linked-repo")
+		testassert.NoErr(t, os.Symlink(realRepo, linkCWD), "symlink cwd")
+
+		testassert.False(t, IsV1BoardDir(filepath.Join(linkCWD, "kanban")), "ancestor symlink board must be rejected")
+		det := DetectV1Installation(linkCWD)
+		testassert.False(t, det.Detected, "symlinked cwd must not detect v1")
+	})
+
+	t.Run("global agent config dir symlink", func(t *testing.T) {
+		home := isolateV1Home(t)
+		realClaude := t.TempDir()
+		testassert.NoErr(t, os.WriteFile(filepath.Join(realClaude, "CLAUDE.md"), []byte("@~/.agents/kander/KANDER-AGENTS.md\n"), 0o600), "write real claude rules")
+		testassert.NoErr(t, os.Symlink(realClaude, filepath.Join(home, ".claude")), "symlink .claude")
+
+		det := DetectV1Installation(t.TempDir())
+		testassert.False(t, det.Detected, "symlinked ~/.claude must not detect v1")
+		testassert.False(t, det.HasLegacyGlobalInjections, "symlinked ~/.claude must not report global injection")
+	})
 }

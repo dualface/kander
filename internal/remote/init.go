@@ -39,6 +39,7 @@ type InitOptions struct {
 	Local        bool
 	PolicyMode   InitPolicyMode
 	OnRemark     func(code, text string)
+	BeforePolicy func(InitOutcome)
 }
 
 type InitRulesFallback struct {
@@ -168,7 +169,6 @@ func RunInit(ctx context.Context, opts InitOptions) (InitOutcome, error) {
 		}
 		emit(noticeRulesCommit, config.Text(id))
 	}
-	writtenPolicy, policyUnset := initPolicyStepWith(ctx, session, cfg, opts.PolicyMode, emit)
 	outcome := InitOutcome{
 		Binding:              bindingKind(session.Info.Remote),
 		ProjectName:          session.Info.Name,
@@ -187,9 +187,13 @@ func RunInit(ctx context.Context, opts InitOptions) (InitOutcome, error) {
 		RulesPresent:  rules.Present,
 		RulesVia:      rules.Via,
 		RulesFallback: rules.Fallback,
-		PolicyWritten: writtenPolicy,
-		PolicyUnset:   policyUnset,
 	}
+	if opts.BeforePolicy != nil {
+		opts.BeforePolicy(outcome)
+	}
+	writtenPolicy, policyUnset := initPolicyStepWith(ctx, session, cfg, opts.PolicyMode, emit)
+	outcome.PolicyWritten = writtenPolicy
+	outcome.PolicyUnset = policyUnset
 	return outcome, nil
 }
 
@@ -200,7 +204,18 @@ func runInit(args []string, url string, urlGiven bool, name string, nameGiven, l
 	}
 	ctx, cancel := commandContext()
 	defer cancel()
-	var deferredRemarks []struct{ code, text string }
+	isJSON := command.JSON()
+	var prePolicyRemarks []struct{ code, text string }
+	var postPolicyRemarks []struct{ code, text string }
+	beforePolicyCalled := false
+	emitCollected := func(items []struct{ code, text string }, skipCode string) {
+		for _, item := range items {
+			if skipCode != "" && item.code == skipCode {
+				continue
+			}
+			remark(item.code, item.text)
+		}
+	}
 	outcome, err := RunInit(ctx, InitOptions{
 		Dir:          dir,
 		ServerURL:    url,
@@ -210,7 +225,42 @@ func runInit(args []string, url string, urlGiven bool, name string, nameGiven, l
 		Local:        local,
 		PolicyMode:   InitPolicyDefault,
 		OnRemark: func(code, text string) {
-			deferredRemarks = append(deferredRemarks, struct{ code, text string }{code: code, text: text})
+			entry := struct{ code, text string }{code: code, text: text}
+			if beforePolicyCalled {
+				postPolicyRemarks = append(postPolicyRemarks, entry)
+			} else {
+				prePolicyRemarks = append(prePolicyRemarks, entry)
+			}
+		},
+		BeforePolicy: func(o InitOutcome) {
+			beforePolicyCalled = true
+			if isJSON {
+				return
+			}
+			for _, item := range prePolicyRemarks {
+				if item.code == "local_binding_deferred" {
+					remark(item.code, item.text)
+				}
+			}
+			fmt.Fprintln(stdout, config.Text("remote.project_bound", o.ProjectName, o.ProjectID, o.ServerURL))
+			fmt.Fprintln(stdout, config.Text("remote.project_repository_binding", o.ReadableBinding))
+			if o.BoardPath != "" {
+				fmt.Fprintln(stdout, config.Text("remote.project_board_path", o.BoardPath))
+			}
+			reg := registrationResult{
+				Root:     o.Registration.Root,
+				Replaced: o.Registration.Replaced,
+				Skipped:  o.Registration.Skipped,
+			}
+			reg.report()
+			rules := initRules{
+				Written:  o.RulesWritten,
+				Present:  o.RulesPresent,
+				Via:      o.RulesVia,
+				Fallback: o.RulesFallback,
+			}
+			rules.printReport()
+			emitCollected(prePolicyRemarks, "local_binding_deferred")
 		},
 	})
 	if err != nil {
@@ -221,13 +271,9 @@ func runInit(args []string, url string, urlGiven bool, name string, nameGiven, l
 		Replaced: outcome.Registration.Replaced,
 		Skipped:  outcome.Registration.Skipped,
 	}
-	if command.JSON() {
-		for _, item := range deferredRemarks {
-			remark(item.code, item.text)
-		}
-		if reg.Skipped != "" {
-			remark("host_registration_skipped", reg.Skipped)
-		}
+	if isJSON {
+		emitCollected(prePolicyRemarks, "")
+		emitCollected(postPolicyRemarks, "")
 		return command.Exit(command.Result(bindResult{
 			Binding:      outcome.Binding,
 			ProjectName:  outcome.ProjectName,
@@ -238,29 +284,7 @@ func runInit(args []string, url string, urlGiven bool, name string, nameGiven, l
 			Registration: &reg,
 		}))
 	}
-	for _, item := range deferredRemarks {
-		if item.code == "local_binding_deferred" {
-			remark(item.code, item.text)
-		}
-	}
-	fmt.Fprintln(stdout, config.Text("remote.project_bound", outcome.ProjectName, outcome.ProjectID, outcome.ServerURL))
-	fmt.Fprintln(stdout, config.Text("remote.project_repository_binding", outcome.ReadableBinding))
-	if outcome.BoardPath != "" {
-		fmt.Fprintln(stdout, config.Text("remote.project_board_path", outcome.BoardPath))
-	}
-	reg.report()
-	rules := initRules{
-		Written:  outcome.RulesWritten,
-		Present:  outcome.RulesPresent,
-		Via:      outcome.RulesVia,
-		Fallback: outcome.RulesFallback,
-	}
-	rules.printReport()
-	for _, item := range deferredRemarks {
-		if item.code != "local_binding_deferred" {
-			remark(item.code, item.text)
-		}
-	}
+	emitCollected(postPolicyRemarks, "")
 	if outcome.PolicyWritten != nil {
 		fmt.Fprintln(stdout, config.Text("policy.written", outcome.PolicyWritten.Revision, outcome.PolicyWritten.Epoch))
 	}

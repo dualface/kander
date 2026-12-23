@@ -17,6 +17,7 @@ type V1ConfigSummary struct {
 }
 
 var v1PreservedTopKeys = map[string]struct{}{
+	"welcome_complete":         {},
 	"language":                 {},
 	"agent_language":           {},
 	"launcher":                 {},

@@ -67,6 +67,7 @@ func TestInspectV1ConfigMigration(t *testing.T) {
 		"launcher",
 		"models",
 		"tui",
+		"welcome_complete",
 	}), "preserved keys: %v", summary.PreservedKeys)
 	testassert.True(t, slices.Equal(summary.LegacyExecutionTiers, []string{
 		"kanban_agents.large",
