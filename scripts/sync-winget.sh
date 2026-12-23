@@ -12,6 +12,7 @@ BETA_PACKAGE_PATH=manifests/d/Dualface/Kander/Beta
 ZIP_AMD64=kander-windows-amd64.zip
 ZIP_ARM64=kander-windows-arm64.zip
 MANIFEST_VERSION=1.10.0
+MAX_PR_FILES=20
 
 skip_wait=0
 dry_run=0
@@ -28,7 +29,7 @@ usage: scripts/sync-winget.sh [options] <version>
 options:
   --skip-wait      do not wait for checksums.txt on the GitHub Release
   --dry-run        print the manifest path and the manifests on stdout; do not
-                   fork or open a PR
+                   fork, push, or open or update a PR
   --checksums F    read checksums from local file F instead of the release
   --release-date D YYYY-MM-DD for ReleaseDate (default: the GitHub Release day)
   --existing-tree DIR
@@ -94,12 +95,14 @@ if [[ "$version" == *-* ]]; then
 	PACKAGE_PATH=$BETA_PACKAGE_PATH
 	PACKAGE_NAME="Kander Beta"
 	MONIKER=kander-beta
+	PACKAGE_VERSION_PATTERN='\A[0-9]+[.][0-9]+[.][0-9]+-(alpha|beta|rc)[.][0-9]+\z'
 else
 	prerelease=0
 	PACKAGE_ID=$STABLE_PACKAGE_ID
 	PACKAGE_PATH=$STABLE_PACKAGE_PATH
 	PACKAGE_NAME=Kander
 	MONIKER=kander
+	PACKAGE_VERSION_PATTERN='\A[0-9]+[.][0-9]+[.][0-9]+\z'
 fi
 
 package_kind() {
@@ -128,6 +131,10 @@ fi
 if [ "$need_gh" -eq 1 ]; then
 	command -v gh >/dev/null 2>&1 || die "missing required tool: gh"
 	gh auth status >/dev/null 2>&1 || die "gh is not authenticated; run: gh auth login"
+fi
+
+if [ "$dry_run" -ne 1 ]; then
+	command -v jq >/dev/null 2>&1 || die "missing required tool: jq"
 fi
 
 repo_root="$(git rev-parse --show-toplevel 2>/dev/null)" || die "not inside a git repository"
@@ -280,15 +287,63 @@ if [ "$dry_run" -eq 1 ]; then
 	exit 0
 fi
 
-branch="${PACKAGE_ID}-${bare_version}"
+pr_body="$(
+	cat <<EOF
+This PR adds portable WinGet manifests for kander ${bare_version}.
 
-step "looking for an open pull request from ${WINGET_FORK%%/*}:${branch}"
-existing_pr="$(gh api "repos/${WINGET_UPSTREAM}/pulls?state=open&head=${WINGET_FORK%%/*}:${branch}" \
-	--jq '.[0].html_url // empty')"
-if [ -n "$existing_pr" ]; then
-	printf 'a pull request for %s %s is already open: %s\n' "$PACKAGE_ID" "$bare_version" "$existing_pr" >&2
-	exit 0
-fi
+- Installers: GitHub Release \`${ZIP_AMD64}\` (x64) and \`${ZIP_ARM64}\` (arm64)
+- Each zip holds a single self-contained \`kander.exe\`, exposed as the \`kander\` command
+
+Checksums: https://github.com/${REPO_SLUG}/releases/download/${version}/checksums.txt
+EOF
+)"
+
+step "looking for an open pull request for $PACKAGE_ID"
+gh api graphql -f query="{user(login:\"${WINGET_FORK%%/*}\"){pullRequests(states:OPEN,first:100,orderBy:{field:CREATED_AT,direction:DESC}){nodes{number url title body headRefName headRefOid headRepository{nameWithOwner} baseRepository{nameWithOwner} files(first:${MAX_PR_FILES}){totalCount nodes{path}}}}}}" \
+	>"$workdir/query.json" || die "could not query the open pull requests of ${WINGET_FORK%%/*}"
+jq -e --arg upstream "$WINGET_UPSTREAM" --arg fork "$WINGET_FORK" --arg prefix "${PACKAGE_ID}-" '
+	.data.user.pullRequests.nodes | map(select(
+		.baseRepository.nameWithOwner == $upstream
+		and .headRepository.nameWithOwner == $fork
+		and (.headRefName | startswith($prefix) and (ltrimstr($prefix) | test("\\A[0-9]")))
+	))' "$workdir/query.json" >"$workdir/prs.json" || die "could not read the open pull requests of ${WINGET_FORK%%/*}"
+
+pr_field() {
+	jq -r ".[0].$1" "$workdir/prs.json"
+}
+
+pr_number=
+pr_version=
+case "$(jq length "$workdir/prs.json")" in
+0)
+	branch="${PACKAGE_ID}-${bare_version}"
+	;;
+1)
+	pr_number="$(pr_field number)"
+	pr_url="$(pr_field url)"
+	branch="$(pr_field headRefName)"
+	expected_oid="$(pr_field headRefOid)"
+	pr_version="$(jq -r --arg dir "${PACKAGE_PATH}/" --arg pattern "$PACKAGE_VERSION_PATTERN" '
+		.[0].files
+		| if .totalCount == (.nodes | length) then [.nodes[].path] else [] end
+		| map(if startswith($dir) then ltrimstr($dir) | split("/") else [] end)
+		| map(if length > 1 then .[0] else "" end)
+		| unique
+		| if length == 1 and (.[0] | test($pattern)) then .[0] else "" end
+	' "$workdir/prs.json")"
+	[ -n "$pr_version" ] ||
+		die "$pr_url does not change exactly one version directory of $PACKAGE_ID with at most $MAX_PR_FILES files; fix or close it, then run this again"
+	newer="$(jq -nr --arg open "$pr_version" --arg this "$bare_version" '
+		def key: [scan("[0-9]+|[a-z]+") | tonumber? // .];
+		($open | key) > ($this | key)')"
+	[ "$newer" = false ] || die "$pr_url already submits $pr_version, which is newer than $bare_version"
+	printf 'updating %s (version %s)\n' "$pr_url" "$pr_version" >&2
+	;;
+*)
+	jq -r '.[].url' "$workdir/prs.json" >&2
+	die "more than one open pull request for $PACKAGE_ID; close all but one, then run this again"
+	;;
+esac
 
 step "preparing $WINGET_FORK"
 if ! gh repo view "$WINGET_FORK" >/dev/null 2>&1; then
@@ -309,36 +364,55 @@ for _ in 1 2 3 4 5 6; do
 done
 [ "$cloned" -eq 1 ] || die "could not clone $WINGET_FORK"
 git -C "$pkgs" sparse-checkout set "$PACKAGE_PATH"
-pr_kind="$(package_kind "$pkgs")"
-dest="$pkgs/${PACKAGE_PATH}/${bare_version}"
-mkdir -p "$dest"
-cp "$manifest_dir"/*.yaml "$dest/"
+pr_title="$(package_kind "$pkgs"): ${PACKAGE_ID} version ${bare_version}"
+dest="${PACKAGE_PATH}/${bare_version}"
+mkdir -p "$pkgs/$dest"
+cp "$manifest_dir"/*.yaml "$pkgs/$dest/"
+git -C "$pkgs" add "$dest"
 
-git -C "$pkgs" checkout -B "$branch"
-git -C "$pkgs" add "${PACKAGE_PATH}/${bare_version}"
-if git -C "$pkgs" diff --cached --quiet; then
-	printf 'manifests already match %s; nothing to push\n' "$bare_version" >&2
-	exit 0
+push_needed=1
+if [ "$pr_version" = "$bare_version" ]; then
+	git -C "$pkgs" fetch --quiet --depth 1 origin "$expected_oid"
+	new_tree="$(git -C "$pkgs" write-tree)"
+	new_manifests="$(git -C "$pkgs" rev-parse --verify "${new_tree}:${dest}")"
+	open_manifests="$(git -C "$pkgs" rev-parse --verify --quiet "${expected_oid}:${dest}")" || open_manifests=
+	if [ "$new_manifests" = "$open_manifests" ]; then
+		printf 'the pull request already holds these manifests; nothing to push\n' >&2
+		push_needed=0
+	fi
 fi
 
-git -C "$pkgs" commit --quiet -m "${PACKAGE_ID} version ${bare_version}"
-git -C "$pkgs" push --quiet --force --set-upstream origin "$branch"
+if [ "$push_needed" -eq 1 ]; then
+	if git -C "$pkgs" diff --cached --quiet; then
+		[ -z "$pr_number" ] ||
+			die "$WINGET_UPSTREAM already holds these manifests of $bare_version; close $pr_url"
+		printf '%s already holds these manifests of %s %s; no pull request is needed\n' \
+			"$WINGET_UPSTREAM" "$PACKAGE_ID" "$bare_version" >&2
+		exit 0
+	fi
+	if [ -z "$pr_number" ]; then
+		expected_oid="$(git -C "$pkgs" ls-remote origin "refs/heads/$branch" |
+			awk -v ref="refs/heads/$branch" '$2 == ref { print $1 }')"
+	fi
+	git -C "$pkgs" commit --quiet -m "${PACKAGE_ID} version ${bare_version}"
+	git -C "$pkgs" push --quiet --force-with-lease="refs/heads/${branch}:${expected_oid}" \
+		origin "HEAD:refs/heads/${branch}" ||
+		die "could not push to $WINGET_FORK; when its branch changed meanwhile, check that change, then run this again"
+fi
 
-pr_url="$(
-	gh pr create --repo "$WINGET_UPSTREAM" \
-		--head "dualface:${branch}" \
-		--title "${pr_kind}: ${PACKAGE_ID} version ${bare_version}" \
-		--body "$(
-			cat <<EOF
-This PR adds portable WinGet manifests for kander ${bare_version}.
-
-- Installers: GitHub Release \`${ZIP_AMD64}\` (x64) and \`${ZIP_ARM64}\` (arm64)
-- Each zip holds a single self-contained \`kander.exe\`, exposed as the \`kander\` command
-
-Checksums: https://github.com/${REPO_SLUG}/releases/download/${version}/checksums.txt
-EOF
-		)"
-)"
+if [ -z "$pr_number" ]; then
+	pr_url="$(gh pr create --repo "$WINGET_UPSTREAM" --head "${WINGET_FORK%%/*}:${branch}" \
+		--title "$pr_title" --body "$pr_body")"
+else
+	current="$(jq --arg title "$pr_title" --arg body "$pr_body" \
+		'.[0] | .title == $title and (.body // "" | gsub("\r"; "") | contains($body))' "$workdir/prs.json")"
+	if [ "$current" != true ]; then
+		gh api --method PATCH "repos/${WINGET_UPSTREAM}/pulls/${pr_number}" \
+			-f title="$pr_title" -f body="$pr_body" --silent
+	fi
+	pr_state="$(gh api "repos/${WINGET_UPSTREAM}/pulls/${pr_number}" --jq .state)"
+	[ "$pr_state" = open ] || die "$pr_url is no longer open; run this again to open a new pull request"
+fi
 
 step "done"
 cat >&2 <<EOF
