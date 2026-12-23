@@ -3,6 +3,7 @@ package install
 import (
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -12,11 +13,9 @@ import (
 	"github.com/mattn/go-runewidth"
 )
 
-// recordingWizardUI answers the wizard from fixed values and records each page it was shown, with
-// the interface language the page was rendered in.
 type recordingWizardUI struct {
-	language string // answer of the language page
-	cancelAt string // title of the page whose call fails with ErrWizardCancelled
+	language string
+	cancelAt string
 	pages    []wizardPage
 }
 
@@ -48,20 +47,28 @@ func (u *recordingWizardUI) Select(title, body string, options []WizardOption, v
 	return value, nil
 }
 
+func (u *recordingWizardUI) MultiSelect(title, body string, options []WizardOption, defaults []string) ([]string, error) {
+	page := wizardPage{kind: "multiselect", title: title, body: body}
+	for _, option := range options {
+		page.labels = append(page.labels, option.Label)
+	}
+	u.pages = append(u.pages, page)
+	if title == u.cancelAt {
+		return nil, ErrWizardCancelled
+	}
+	return slices.Clone(defaults), nil
+}
+
 func (u *recordingWizardUI) Input(title, body, value string, _ func(string) error) (string, error) {
 	u.pages = append(u.pages, wizardPage{kind: "input", title: title, body: body})
 	return value, nil
 }
 
-// upgradeBothInput is a host that runs both Kander services, so the wizard asks no server
-// question and the pages are the language, the notice, and the confirmation.
 func upgradeBothInput() WizardInput {
 	return WizardInput{Version: "2.0.0-test", Language: "cn", WorkerService: true, ServerService: true,
 		Manager: "systemd", Upgrades: []ProcessUpgrade{{Name: "worker", Version: "2.0.0-beta.5", PID: 4242}}}
 }
 
-// isolateLanguage restores the interface language of the process after t: t.Setenv puts both
-// language variables back, and the cleanup drops the --lang override the test applied.
 func isolateLanguage(t *testing.T) {
 	t.Helper()
 	t.Setenv(config.EnvLang, os.Getenv(config.EnvLang))
@@ -74,8 +81,6 @@ func useLanguage(t *testing.T, lang string) {
 	config.ApplyLanguageArgument([]string{"kander", "--lang", lang})
 }
 
-// The wizard asks for the language first and shows the notice in the chosen language, whatever
-// language the process started in.
 func TestRunWizardShowsTheNoticeInTheChosenLanguage(t *testing.T) {
 	isolateLanguage(t)
 	for _, tc := range []struct{ start, chosen string }{{"en", "cn"}, {"cn", "en"}} {
@@ -94,8 +99,6 @@ func TestRunWizardShowsTheNoticeInTheChosenLanguage(t *testing.T) {
 	}
 }
 
-// Leaving the language page ends the wizard before the notice; leaving the notice ends it
-// before the confirmation.
 func TestRunWizardCancelBeforeTheNotice(t *testing.T) {
 	isolateLanguage(t)
 	useLanguage(t, "en")
@@ -109,43 +112,47 @@ func TestRunWizardCancelBeforeTheNotice(t *testing.T) {
 	testassert.False(t, len(ui.pages) != 2 || ui.pages[1].kind != "note", "cancelled notice: pages %+v", ui.pages)
 }
 
-// An upgrade of an earlier install names the title, the confirmation page, its confirm option,
-// and the cancel option of a failed connection test as an upgrade; a first install keeps the
-// installation texts.
 func TestRunWizardSpeaksOfAnUpgrade(t *testing.T) {
 	isolateLanguage(t)
 	useLanguage(t, "en")
-	for _, upgrade := range []bool{false, true} {
+	for _, tc := range []struct {
+		name      string
+		upgrade   bool
+		v1Upgrade bool
+		wantUp    bool
+	}{
+		{"fresh", false, false, false},
+		{"v2-upgrade", true, false, true},
+		{"v1-upgrade", false, true, true},
+	} {
 		key := func(installKey, upgradeKey string) string {
-			if upgrade {
+			if tc.wantUp {
 				return upgradeKey
 			}
 			return installKey
 		}
 		in := upgradeBothInput()
-		in.Upgrade = upgrade
+		in.Upgrade = tc.upgrade
+		in.V1Upgrade = tc.v1Upgrade
 		ui := &recordingWizardUI{language: "en"}
-		testassert.NoErr(t, testassert.ErrOf(RunWizard(ui, in)), "upgrade %v", upgrade)
-		testassert.Eq(t, ui.pages[1].title, config.Text(key("setup.wizard_title", "setup.wizard_title_upgrade"), in.Version), "upgrade %v title", upgrade)
+		testassert.NoErr(t, testassert.ErrOf(RunWizard(ui, in)), "%s", tc.name)
+		testassert.Eq(t, ui.pages[1].title, config.Text(key("setup.wizard_title", "setup.wizard_title_upgrade"), in.Version), "%s title", tc.name)
 		confirm := ui.pages[len(ui.pages)-1]
-		testassert.Eq(t, confirm.title, config.Text(key("setup.wizard_confirm", "setup.wizard_confirm_upgrade")), "upgrade %v confirm title", upgrade)
-		testassert.False(t, len(confirm.labels) == 0 || confirm.labels[0] != config.Text(key("setup.wizard_install", "setup.wizard_upgrade")), "upgrade %v confirm options %q", upgrade, confirm.labels)
+		testassert.Eq(t, confirm.title, config.Text(key("setup.wizard_confirm", "setup.wizard_confirm_upgrade")), "%s confirm title", tc.name)
+		testassert.False(t, len(confirm.labels) == 0 || confirm.labels[0] != config.Text(key("setup.wizard_install", "setup.wizard_upgrade")), "%s confirm options %q", tc.name, confirm.labels)
 
 		failing := WizardInput{Version: "2.0.0-test", Language: "en", WorkerService: true, RemoteDefault: true,
-			ServerURL: "http://192.0.2.10:7878", Upgrade: upgrade,
+			ServerURL: "http://192.0.2.10:7878", Upgrade: tc.upgrade, V1Upgrade: tc.v1Upgrade,
 			TestServer: func(string) (ServerProbe, error) { return ServerProbe{}, errors.New("connection refused") }}
 		failed := config.Text("setup.wizard_test_failed")
 		ui = &recordingWizardUI{language: "en", cancelAt: failed}
-		testassert.ErrIs(t, testassert.ErrOf(RunWizard(ui, failing)), ErrWizardCancelled, "upgrade %v failed test", upgrade)
+		testassert.ErrIs(t, testassert.ErrOf(RunWizard(ui, failing)), ErrWizardCancelled, "%s failed test", tc.name)
 		page := ui.pages[len(ui.pages)-1]
 		wantCancel := config.Text(key("setup.wizard_cancel_install", "setup.wizard_cancel_upgrade"))
-		testassert.False(t, page.title != failed || len(page.labels) != 2 || page.labels[1] != wantCancel, "upgrade %v failed test page %+v, want cancel %q", upgrade, page, wantCancel)
+		testassert.False(t, page.title != failed || len(page.labels) != 2 || page.labels[1] != wantCancel, "%s failed test page %+v, want cancel %q", tc.name, page, wantCancel)
 	}
 }
 
-// Every continuation line of the confirmation summary starts at the value column of the line it
-// continues, in every interface language, and the every-interface warning shows only for a
-// listen address that other hosts can reach.
 func TestConfirmSummaryAlignsContinuationLines(t *testing.T) {
 	langtest.PreserveSelection(t, config.CLILanguage, config.ApplyLanguageArgument)
 	config.ApplyLanguageArgument(nil)

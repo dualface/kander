@@ -56,6 +56,7 @@ type WizardOption struct {
 type WizardUI interface {
 	Note(title, body string) error
 	Select(title, body string, options []WizardOption, value string) (string, error)
+	MultiSelect(title, body string, options []WizardOption, defaults []string) ([]string, error)
 	Input(title, body, value string, validate func(string) error) (string, error)
 }
 
@@ -84,6 +85,20 @@ func (TerminalWizardUI) Select(title, body string, options []WizardOption, value
 	}
 	err := runForm(field)
 	return value, err
+}
+
+func (TerminalWizardUI) MultiSelect(title, body string, options []WizardOption, defaults []string) ([]string, error) {
+	items := make([]huh.Option[string], 0, len(options))
+	for _, option := range options {
+		items = append(items, huh.NewOption(option.Label, option.Value))
+	}
+	selected := slices.Clone(defaults)
+	field := huh.NewMultiSelect[string]().Title(title).Options(items...).Value(&selected)
+	if body != "" {
+		field = field.Description(body)
+	}
+	err := runForm(field)
+	return selected, err
 }
 
 func (TerminalWizardUI) Input(title, body, value string, validate func(string) error) (string, error) {
@@ -121,10 +136,13 @@ type WizardInput struct {
 	Upgrades                     []ProcessUpgrade
 	TestServer                   func(serverURL string) (ServerProbe, error)
 	Upgrade                      bool
+	V1Upgrade                    bool
 }
 
+func (in WizardInput) isUpgrade() bool { return in.Upgrade || in.V1Upgrade }
+
 func (in WizardInput) text(key, upgradeKey string, args ...any) string {
-	if in.Upgrade {
+	if in.isUpgrade() {
 		key = upgradeKey
 	}
 	return config.Text(key, args...)

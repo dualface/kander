@@ -65,6 +65,15 @@ func (u *scriptUI) Select(title, body string, options []install.WizardOption, va
 	return answer, nil
 }
 
+func (u *scriptUI) MultiSelect(title, body string, options []install.WizardOption, defaults []string) ([]string, error) {
+	u.shown = append(u.shown, "multiselect:"+title)
+	u.bodies[title] = body
+	for _, option := range options {
+		u.options[title] = append(u.options[title], option.Value)
+	}
+	return slices.Clone(defaults), nil
+}
+
 func (u *scriptUI) Input(title, body, value string, validate func(string) error) (string, error) {
 	u.shown = append(u.shown, "input:"+title)
 	u.defaults[title] = value

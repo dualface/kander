@@ -31,11 +31,8 @@ import (
 	"github.com/dualface/kander/v2/internal/version"
 )
 
-// DefaultListen binds loopback; serving a LAN is an explicit choice because
-// the first version has no authentication.
 const DefaultListen = api.DefaultListen
 
-// RunForeground serves until cancellation, a signal, or authenticated shutdown.
 func RunForeground(ctx context.Context, options Options, listen string) error {
 	s, err := Open(options)
 	if err != nil {
@@ -47,17 +44,12 @@ func RunForeground(ctx context.Context, options Options, listen string) error {
 		return err
 	}
 	s.listen = listener.Addr().String()
-	// The record lets an offline command that finds the data directory lock
-	// held reach this server even when it listens on another address than the
-	// configured one. A failure to write it only costs that convenience.
 	if err := writeJSON(s.data, servicectl.ListenRecordName, servicectl.ListenRecord{Listen: s.listen, PID: os.Getpid(), Managed: process.Managed()}); err != nil {
 		s.log.Warn("record listen address", "error", err)
 	}
 	defer func() {
 		_, _ = fs.RemoveRegularFileIfExists(filepath.Dir(s.data), filepath.Join(s.data, servicectl.ListenRecordName))
 	}()
-	// The HTTP server's own messages go to stderr like the default, through the
-	// writer a trim of the log holds back.
 	httpServer := &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second, ErrorLog: log.New(servicectl.Stderr, "", log.LstdFlags)}
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -80,13 +72,7 @@ func RunForeground(ctx context.Context, options Options, listen string) error {
 	if options.Ready != nil {
 		options.Ready(s.listen)
 	}
-	// Re-enforce the startup lease publication barrier immediately before
-	// Serve begins accepting HTTP requests (sharing s.servingOnce with
-	// Handler()) so port binding, listen-record writes, or Ready callbacks
-	// cannot erode active lease reserve.
 	s.activateServing()
-	// A background start points stderr at <data>/server.log, which then has a
-	// size cap; the capper stops with the server and is waited for.
 	capped := make(chan struct{})
 	go func() {
 		defer close(capped)
@@ -104,9 +90,44 @@ func RunForeground(ctx context.Context, options Options, listen string) error {
 
 func dataDir(value string) (string, error) { return servicectl.DataDir(value) }
 
-// NewImportCommand builds `kander server import`. A remote target receives a
-// board upload. A local target uses offline import or its administration route.
-// Without --from the source is the board v1 commands locate.
+type ImportOptions struct {
+	Target        string
+	DataDir       string
+	Project       string
+	Remote        string
+	From          string
+	SkipConflicts bool
+	Stderr        io.Writer
+	TTY           bool
+}
+
+type ImportOutcome struct {
+	Result     api.ImportResult
+	Online     bool
+	Uploaded   bool
+	Cancelled  bool
+	LateCancel bool
+}
+
+func RunImport(ctx context.Context, opts ImportOptions) (ImportOutcome, error) {
+	target := opts.Target
+	if target == "" {
+		var err error
+		target, err = importTarget()
+		if err != nil {
+			return ImportOutcome{}, err
+		}
+	}
+	opts.Target = target
+	if opts.Stderr == nil {
+		opts.Stderr = io.Discard
+	}
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt)
+	defer signal.Stop(signals)
+	return runImportWithSignals(ctx, opts, signals)
+}
+
 func NewImportCommand() *cobra.Command {
 	var o importOptions
 	c := &cobra.Command{
@@ -135,86 +156,107 @@ func NewImportCommand() *cobra.Command {
 	return c
 }
 
-// importOptions are the flags of `kander server import`.
 type importOptions struct {
 	data, name, remote, from string
 	skipConflicts            bool
 }
 
-// importCommand runs the import with its streams and interrupt source given. A receive on
-// signals is one Ctrl+C.
+func runImportWithSignals(parent context.Context, opts ImportOptions, signals chan os.Signal) (ImportOutcome, error) {
+	if parent == nil {
+		parent = context.Background()
+	}
+	stderr := opts.Stderr
+	if stderr == nil {
+		stderr = io.Discard
+	}
+	report := newImportReporter(stderr, opts.TTY)
+	logger := slog.New(slog.NewJSONHandler(report, nil))
+	upload := !servicectl.Local(opts.Target)
+	outcome := ImportOutcome{Uploaded: upload}
+	var dir string
+	if !upload {
+		var err error
+		dir, err = dataDir(opts.DataDir)
+		if err != nil {
+			logger.Error("data directory", "error", err)
+			return outcome, err
+		}
+	}
+	source, err := importSource(opts.From)
+	if err != nil {
+		logger.Error("source board", "error", err)
+		return outcome, err
+	}
+	interrupt := watchImportInterrupt(parent, report, signals)
+	defer interrupt.stop()
+	request := api.ImportRequest{Project: opts.Project, Remote: opts.Remote, From: source, SkipConflicts: opts.SkipConflicts}
+	run := importRun{logger: logger, report: report.Report, offline: &interrupt.offline, uploadSent: &interrupt.uploadSent}
+	var result api.ImportResult
+	var online bool
+	if upload {
+		result, err = uploadImport(interrupt.ctx, opts.Target, request, run)
+	} else {
+		result, online, err = importBoard(interrupt.ctx, opts.Target, dir, request, run)
+	}
+	outcome.Online = online
+	report.Finish()
+	if err != nil {
+		if interrupt.cancelled() {
+			outcome.Cancelled = true
+			outcome.LateCancel = (upload && interrupt.uploadSent.Load()) || (online && (report.PastCopy() || !report.Seen()))
+			key := "server.import_cancelled"
+			if outcome.LateCancel {
+				key = "server.import_cancelled_late"
+			}
+			report.Notice(config.Text(key))
+			return outcome, command.Coded("cancelled", errors.New(config.Text(key)))
+		}
+		err = localizeImportError(err)
+		if upload && client.IsUnreachable(err) {
+			code, message := command.Describe(err)
+			err = &command.Failure{Code: code, Message: config.WithServerURLSources(message, opts.Target, ""), Err: err}
+		}
+		logger.Error("import failed", "error", err)
+		return outcome, err
+	}
+	outcome.Result = result
+	return outcome, nil
+}
+
 func importCommand(o importOptions, target string, stdout, stderr io.Writer, tty bool, signals chan os.Signal) int {
-	// The log lines share stderr with the status line, so they go through the reporter. With
-	// --json there is no progress and no log: the result or the error object says it all.
 	if command.JSON() {
 		stderr = io.Discard
 	}
-	report := newImportReporter(stderr, tty)
-	logger := slog.New(slog.NewJSONHandler(report, nil))
-	fail := func(err error) int {
+	outcome, err := runImportWithSignals(context.Background(), ImportOptions{
+		Target:        target,
+		DataDir:       o.data,
+		Project:       o.name,
+		Remote:        o.remote,
+		From:          o.from,
+		SkipConflicts: o.skipConflicts,
+		Stderr:        stderr,
+		TTY:           tty,
+	}, signals)
+	if err != nil {
+		if outcome.Cancelled {
+			if command.JSON() {
+				return command.FailStatus(130, err)
+			}
+			return 130
+		}
 		if command.JSON() {
 			return command.Fail(err)
 		}
 		return 1
 	}
-	upload := !servicectl.Local(target)
-	var dir string
-	if !upload {
-		var err error
-		dir, err = dataDir(o.data)
-		if err != nil {
-			logger.Error("data directory", "error", err)
-			return fail(err)
-		}
-	}
-	source, err := importSource(o.from)
-	if err != nil {
-		logger.Error("source board", "error", err)
-		return fail(err)
-	}
-	interrupt := watchImportInterrupt(report, signals)
-	defer interrupt.stop()
-	request := api.ImportRequest{Project: o.name, Remote: o.remote, From: source, SkipConflicts: o.skipConflicts}
-	run := importRun{logger: logger, report: report.Report, offline: &interrupt.offline, uploadSent: &interrupt.uploadSent}
-	var result api.ImportResult
-	var online bool
-	if upload {
-		result, err = uploadImport(interrupt.ctx, target, request, run)
-	} else {
-		result, online, err = importBoard(interrupt.ctx, target, dir, request, run)
-	}
-	report.Finish()
-	if err != nil {
-		if interrupt.cancelled() {
-			key := "server.import_cancelled"
-			if (upload && interrupt.uploadSent.Load()) || (online && (report.PastCopy() || !report.Seen())) {
-				key = "server.import_cancelled_late"
-			}
-			report.Notice(config.Text(key))
-			if command.JSON() {
-				return command.FailStatus(130, command.Coded("cancelled", errors.New(config.Text(key))))
-			}
-			return 130
-		}
-		err = localizeImportError(err)
-		if upload && client.IsUnreachable(err) {
-			// A remote target that cannot be reached names where its address comes from.
-			code, message := command.Describe(err)
-			err = &command.Failure{Code: code, Message: config.WithServerURLSources(message, target, ""), Err: err}
-		}
-		logger.Error("import failed", "error", err)
-		return fail(err)
-	}
 	if command.JSON() {
-		return command.Result(result)
+		return command.Result(outcome.Result)
 	}
-	out, _ := json.MarshalIndent(result, "", "  ")
+	out, _ := json.MarshalIndent(outcome.Result, "", "  ")
 	fmt.Fprintln(stdout, string(out))
 	return 0
 }
 
-// localizeImportError renders a server-side cancellation in the language of
-// this process, keeping its code and status. The server message says why.
 func localizeImportError(err error) error {
 	var canceled *api.Error
 	if !errors.As(err, &canceled) || canceled.Code != api.CodeImportCanceled {
@@ -225,10 +267,6 @@ func localizeImportError(err error) error {
 	return &local
 }
 
-// importInterrupt turns the first Ctrl+C into a cancellation of the import
-// context, and gives a second Ctrl+C its default effect: the process ends. An
-// offline import that has copied everything does not cancel, because
-// validation and publication do not observe cancellation and must finish.
 type importInterrupt struct {
 	ctx        context.Context
 	signals    chan os.Signal
@@ -238,8 +276,8 @@ type importInterrupt struct {
 	hit        atomic.Bool
 }
 
-func watchImportInterrupt(report *importReporter, signals chan os.Signal) *importInterrupt {
-	ctx, cancel := context.WithCancel(context.Background())
+func watchImportInterrupt(parent context.Context, report *importReporter, signals chan os.Signal) *importInterrupt {
+	ctx, cancel := context.WithCancel(parent)
 	w := &importInterrupt{ctx: ctx, cancel: cancel, signals: signals}
 	go func() {
 		select {
@@ -247,7 +285,6 @@ func watchImportInterrupt(report *importReporter, signals chan os.Signal) *impor
 		case <-ctx.Done():
 			return
 		}
-		// Stopping the delivery restores the default effect of the signal.
 		signal.Stop(signals)
 		switch {
 		case w.offline.Load() && report.PastCopy():
@@ -264,13 +301,10 @@ func watchImportInterrupt(report *importReporter, signals chan os.Signal) *impor
 	return w
 }
 
-// cancelled reports whether an interrupt cancelled the import.
 func (w *importInterrupt) cancelled() bool { return w.hit.Load() }
 
 func (w *importInterrupt) stop() { w.cancel() }
 
-// importSource resolves --from, or the v1 board location when it is omitted,
-// to an existing directory. Links are refused later by the board reads.
 func importSource(from string) (string, error) {
 	var path string
 	var err error
@@ -288,7 +322,6 @@ func importSource(from string) (string, error) {
 	return path, nil
 }
 
-// importTarget returns the configured server URL; tests replace it.
 var importTarget = func() (string, error) {
 	cfg, err := config.Load(true)
 	if err != nil {
@@ -297,8 +330,6 @@ var importTarget = func() (string, error) {
 	return config.ServerURL(cfg), nil
 }
 
-// importRun carries what an import reports to. offline is set once the import
-// runs in this process, which decides how an interrupt is handled.
 type importRun struct {
 	logger     *slog.Logger
 	report     func(api.ImportProgress)
@@ -306,11 +337,8 @@ type importRun struct {
 	uploadSent *atomic.Bool
 }
 
-// importOpen opens the data directory for an offline import; tests replace it.
 var importOpen = Open
 
-// importBoard imports offline under the data directory lock, or through the
-// running server that holds it, and says which one it used.
 func importBoard(ctx context.Context, target, dir string, request api.ImportRequest, run importRun) (result api.ImportResult, online bool, err error) {
 	s, err := importOpen(Options{DataDir: dir, Logger: run.logger, Version: version.String(), offlineImportProject: request.Project})
 	if err == nil {

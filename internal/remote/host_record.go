@@ -32,8 +32,9 @@ type HostRecord struct {
 
 	Version string `json:"version,omitempty"`
 
-	InstalledVersion string                `json:"installed_version,omitempty"`
-	Projects         []ProjectRegistration `json:"projects"`
+	InstalledVersion    string                `json:"installed_version,omitempty"`
+	V1MigrationGuidedAt string                `json:"v1_migration_guided_at,omitempty"`
+	Projects            []ProjectRegistration `json:"projects"`
 	Scan             *HostScan             `json:"scan,omitempty"`
 	Renames          []ProjectRename       `json:"renames,omitempty"`
 
@@ -149,7 +150,7 @@ func (r *HostRecord) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &all); err != nil {
 		return err
 	}
-	for _, key := range []string{"schema", "version", "installed_version", "projects", "scan", "renames"} {
+	for _, key := range []string{"schema", "version", "installed_version", "v1_migration_guided_at", "projects", "scan", "renames"} {
 		delete(all, key)
 	}
 	*r = HostRecord(p)
