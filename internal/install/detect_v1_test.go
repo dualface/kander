@@ -2,6 +2,7 @@ package install
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -37,6 +38,18 @@ func initV1TestGitRepo(t *testing.T, dir string) {
 	cmd := exec.Command("git", "init", dir)
 	out, err := cmd.CombinedOutput()
 	testassert.NoErr(t, err, "git init: %s", string(out))
+}
+
+func validConfigJSONWithClaudeDir(t *testing.T, claudeDir string) []byte {
+	t.Helper()
+	cfg := config.DefaultConfig()
+	cfg.WelcomeComplete = true
+	cfg.Agents = map[string]config.AgentHostSettings{
+		"claude": {ConfigDir: claudeDir},
+	}
+	data, err := json.Marshal(cfg)
+	testassert.NoErr(t, err, "marshal valid config")
+	return data
 }
 
 func TestDetectV1InstallationCleanAndV2Suppression(t *testing.T) {
@@ -147,8 +160,7 @@ func TestDetectV1InstallationRejectsAncestorAndRootSymlinks(t *testing.T) {
 		realDir := t.TempDir()
 		customClaude := t.TempDir()
 		testassert.NoErr(t, os.WriteFile(filepath.Join(customClaude, "CLAUDE.md"), []byte("@~/.agents/kander/KANDER-AGENTS.md\n"), 0o600), "write claude rules")
-		cfgJSON := fmt.Sprintf(`{"language":"en","agents":{"claude":{"config_dir":%q}}}`, customClaude)
-		testassert.NoErr(t, os.WriteFile(filepath.Join(realDir, "config.json"), []byte(cfgJSON), 0o600), "write real config")
+		testassert.NoErr(t, os.WriteFile(filepath.Join(realDir, "config.json"), validConfigJSONWithClaudeDir(t, customClaude), 0o600), "write real config")
 		linkDir := filepath.Join(t.TempDir(), "linked-cfg-dir")
 		testassert.NoErr(t, os.Symlink(realDir, linkDir), "symlink config parent")
 		t.Setenv(config.EnvConfig, filepath.Join(linkDir, "config.json"))
@@ -157,6 +169,24 @@ func TestDetectV1InstallationRejectsAncestorAndRootSymlinks(t *testing.T) {
 		testassert.False(t, det.Detected, "symlinked config parent must not detect v1 or read config_dir")
 		testassert.False(t, det.HasScopeConfig, "symlinked config parent must not count as scope config")
 		testassert.False(t, det.HasLegacyGlobalInjections, "symlinked config must not redirect global injection lookup")
+	})
+
+	t.Run("config dotdot after symlink", func(t *testing.T) {
+		isolateV1Home(t)
+		base := t.TempDir()
+		scopeDir := filepath.Join(base, "scope")
+		otherSubdir := filepath.Join(base, "other", "subdir")
+		customClaude := t.TempDir()
+		testassert.NoErr(t, os.MkdirAll(scopeDir, 0o755), "mkdir scope")
+		testassert.NoErr(t, os.MkdirAll(otherSubdir, 0o755), "mkdir other/subdir")
+		testassert.NoErr(t, os.WriteFile(filepath.Join(customClaude, "CLAUDE.md"), []byte("@~/.agents/kander/KANDER-AGENTS.md\n"), 0o600), "write claude rules")
+		testassert.NoErr(t, os.WriteFile(filepath.Join(base, "other", "config.json"), validConfigJSONWithClaudeDir(t, customClaude), 0o600), "write other/config.json")
+		testassert.NoErr(t, os.Symlink(otherSubdir, filepath.Join(scopeDir, "link")), "symlink scope/link")
+		t.Setenv(config.EnvConfig, scopeDir+string(os.PathSeparator)+"link"+string(os.PathSeparator)+".."+string(os.PathSeparator)+"config.json")
+
+		det := DetectV1Installation(t.TempDir())
+		testassert.False(t, det.HasLegacyGlobalInjections, "dotdot after symlink must not redirect global injection lookup")
+		testassert.False(t, det.Detected, "dotdot after symlink must not detect v1")
 	})
 
 	t.Run("cwd symlink to repo with kanban", func(t *testing.T) {
@@ -200,6 +230,22 @@ func TestDetectV1InstallationRejectsAncestorAndRootSymlinks(t *testing.T) {
 		testassert.False(t, det.HasLegacyGlobalInjections, "two-hop symlink must not resolve target identity")
 	})
 
+	t.Run("symlinked dot git directory", func(t *testing.T) {
+		isolateV1Home(t)
+		repo := t.TempDir()
+		initV1TestGitRepo(t, repo)
+		excludePath := filepath.Join(repo, ".git", "info", "exclude")
+		testassert.NoErr(t, os.MkdirAll(filepath.Dir(excludePath), 0o755), "mkdir git info")
+		testassert.NoErr(t, os.WriteFile(excludePath, []byte("/.kander/\n"), 0o600), "write exclude")
+		externalGit := filepath.Join(t.TempDir(), "external.git")
+		testassert.NoErr(t, os.Rename(filepath.Join(repo, ".git"), externalGit), "move .git outside repo")
+		testassert.NoErr(t, os.Symlink(externalGit, filepath.Join(repo, ".git")), "symlink .git")
+
+		det := DetectV1Installation(repo)
+		testassert.False(t, det.HasLegacyProjectInstall, "symlinked .git must skip git metadata inspection")
+		testassert.False(t, det.Detected, "symlinked .git must not detect v1")
+	})
+
 	t.Run("symlinked git info exclude", func(t *testing.T) {
 		isolateV1Home(t)
 		repo := t.TempDir()
@@ -214,5 +260,32 @@ func TestDetectV1InstallationRejectsAncestorAndRootSymlinks(t *testing.T) {
 		det := DetectV1Installation(repo)
 		testassert.False(t, det.HasLegacyProjectInstall, "symlinked .git/info/exclude must be rejected")
 		testassert.False(t, det.Detected, "symlinked .git/info/exclude must not detect v1")
+	})
+
+	t.Run("symlinked xdg config home service unit", func(t *testing.T) {
+		isolateV1Home(t)
+		cfgDir := t.TempDir()
+		cfgPath := filepath.Join(cfgDir, "config.json")
+		testassert.NoErr(t, os.WriteFile(cfgPath, []byte(`{"language":"en"}`), 0o600), "write valid config")
+		t.Setenv(config.EnvConfig, cfgPath)
+
+		realXDG := t.TempDir()
+		unitDir := filepath.Join(realXDG, "systemd", "user")
+		testassert.NoErr(t, os.MkdirAll(unitDir, 0o755), "mkdir real systemd user dir")
+		unit := "# kander-service: {\"schema\":1,\"kind\":\"worker\"}\n[Unit]\nDescription=Kander worker\n"
+		testassert.NoErr(t, os.WriteFile(filepath.Join(unitDir, "kander-worker.service"), []byte(unit), 0o600), "write real unit")
+
+		linkXDG := filepath.Join(t.TempDir(), "xdg-link")
+		testassert.NoErr(t, os.Symlink(realXDG, linkXDG), "symlink xdg config home")
+		t.Setenv("XDG_CONFIG_HOME", linkXDG)
+		svcinstall.UseForTest(t, svcinstall.TestPlatform{
+			GOOS: "linux",
+			Dir:  filepath.Join(linkXDG, "systemd", "user"),
+			Run:  func(context.Context, string, ...string) ([]byte, error) { return nil, nil },
+		})
+
+		det := DetectV1Installation(t.TempDir())
+		testassert.True(t, det.HasScopeConfig, "valid scope config must be detected")
+		testassert.True(t, det.Detected, "symlinked XDG_CONFIG_HOME service unit must not suppress v1 detection")
 	})
 }

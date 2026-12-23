@@ -28,18 +28,11 @@ var v1BoardStateDirs = []string{"backlog", "todo", "working", "review", "done", 
 const v1ServiceLookupTimeout = 5 * time.Second
 
 func IsV1BoardDir(path string) bool {
-	if path == "" {
+	if !rawPathSafe(path) {
 		return false
 	}
 	abs, err := filepath.Abs(path)
 	if err != nil {
-		return false
-	}
-	anchor, err := fileAnchor(abs)
-	if err != nil {
-		return false
-	}
-	if err := rejectReparseChain(anchor, abs); err != nil {
 		return false
 	}
 	info, err := os.Lstat(abs)
@@ -61,24 +54,24 @@ func DetectV1Installation(cwd string) V1Detection {
 		return V1Detection{}
 	}
 	var out V1Detection
-	safeConfigPath := ""
-	if cfgPath, err := config.ConfigPath(); err == nil && cfgPath != "" && pathChainSafe(cfgPath) {
-		safeConfigPath = cfgPath
-		if _, found, err := readAnchoredIfExists(cfgPath); err == nil && found {
+	var agentConfigDirs map[string]string
+	if cfgPath, err := config.ConfigPath(); err == nil && cfgPath != "" && rawPathSafe(cfgPath) {
+		if data, found, err := readAnchoredIfExists(cfgPath); err == nil && found {
 			out.HasScopeConfig = true
+			agentConfigDirs = parseAgentConfigDirs(data)
 		}
 	}
 	if paths, err := config.GlobalInstallPaths(); err == nil {
-		safePaths := paths
-		safePaths.ConfigPath = safeConfigPath
-		out.HasLegacyFlatRules = hasLegacyFlatRules(safePaths)
-		out.HasLegacyGlobalInjections = hasLegacyGlobalInjections(safePaths)
+		out.HasLegacyFlatRules = hasLegacyFlatRules(paths)
+		out.HasLegacyGlobalInjections = hasLegacyGlobalInjections(paths, agentConfigDirs)
 	}
-	if cwd != "" && pathChainSafe(cwd) {
+	if cwd != "" && rawPathSafe(cwd) {
 		targetDir := cwd
-		if mainRoot, err := config.MainWorktree(cwd); err == nil && mainRoot != "" && pathChainSafe(mainRoot) {
-			targetDir = mainRoot
-			out.HasLegacyProjectInstall = hasNoFollowLegacyProjectInstall(mainRoot)
+		if gitEntrySafe(cwd) {
+			if mainRoot, err := config.MainWorktree(cwd); err == nil && mainRoot != "" && rawPathSafe(mainRoot) {
+				targetDir = mainRoot
+				out.HasLegacyProjectInstall = hasNoFollowLegacyProjectInstall(mainRoot)
+			}
 		}
 		if !checkoutBoundToV2(targetDir) {
 			boardDir := filepath.Join(targetDir, "kanban")
@@ -88,6 +81,24 @@ func DetectV1Installation(cwd string) V1Detection {
 		}
 	}
 	out.Detected = out.HasScopeConfig || out.HasLegacyFlatRules || out.HasLegacyGlobalInjections || out.HasLegacyProjectInstall || out.CWDV1BoardDir != ""
+	return out
+}
+
+func parseAgentConfigDirs(data []byte) map[string]string {
+	var raw struct {
+		Agents map[string]struct {
+			ConfigDir string `json:"config_dir"`
+		} `json:"agents"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil || len(raw.Agents) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(raw.Agents))
+	for name, entry := range raw.Agents {
+		if entry.ConfigDir != "" {
+			out[name] = entry.ConfigDir
+		}
+	}
 	return out
 }
 
@@ -102,10 +113,14 @@ func hasV2Installation() bool {
 }
 
 func hostHasInstalledVersion(home string) bool {
-	if !pathChainSafe(home) {
+	if !rawPathSafe(home) {
 		return false
 	}
-	data, found, err := kfs.ReadRegularFileIfExists(home, filepath.Join(home, "host.json"))
+	hostPath := filepath.Join(home, "host.json")
+	if !rawPathSafe(hostPath) {
+		return false
+	}
+	data, found, err := kfs.ReadRegularFileIfExists(home, hostPath)
 	if err != nil || !found {
 		return false
 	}
@@ -122,6 +137,10 @@ func hasManagedV2Service() bool {
 	ctx, cancel := context.WithTimeout(context.Background(), v1ServiceLookupTimeout)
 	defer cancel()
 	for _, kind := range svcinstall.Kinds {
+		loc := svcinstall.Location(kind)
+		if filepath.IsAbs(loc) && !rawPathSafe(loc) {
+			continue
+		}
 		if inst, found, err := svcinstall.Lookup(ctx, kind); err == nil && found && inst.Managed {
 			return true
 		}
@@ -129,33 +148,118 @@ func hasManagedV2Service() bool {
 	return false
 }
 
-func pathChainSafe(path string) bool {
-	abs, err := filepath.Abs(path)
-	if err != nil {
+func rawPathSafe(raw string) bool {
+	if raw == "" {
 		return false
 	}
-	anchor, err := fileAnchor(abs)
-	if err != nil {
-		return false
-	}
-	return rejectReparseChain(anchor, abs) == nil
-}
-
-func safeAgentConfigRoot(agent string, paths config.InstallPaths) (string, bool) {
-	if paths.ConfigPath != "" && pathChainSafe(paths.ConfigPath) {
-		root, _, err := agentConfigRoot(agent, paths)
-		if err != nil || root == "" || !pathChainSafe(root) {
-			return "", false
+	var current string
+	var rest string
+	if filepath.IsAbs(raw) {
+		anchor, err := fileAnchor(raw)
+		if err != nil {
+			return false
 		}
-		return root, true
+		current = anchor
+		rest = strings.TrimPrefix(raw, anchor)
+	} else {
+		wd, err := os.Getwd()
+		if err != nil || !rawPathSafe(wd) {
+			return false
+		}
+		current = wd
+		rest = raw
 	}
-	return safeAgentEnvOrDefaultRoot(agent)
+	missing := false
+	for part := range strings.SplitSeq(filepath.ToSlash(rest), "/") {
+		switch part {
+		case "", ".":
+			continue
+		case "..":
+			if missing {
+				return false
+			}
+			current = filepath.Dir(current)
+		default:
+			current = filepath.Join(current, part)
+			if missing {
+				continue
+			}
+			info, err := os.Lstat(current)
+			if err != nil {
+				if os.IsNotExist(err) {
+					missing = true
+					continue
+				}
+				return false
+			}
+			if info.Mode()&os.ModeSymlink != 0 || kfs.IsReparsePoint(current) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
-func safeAgentEnvOrDefaultRoot(agent string) (string, bool) {
+func gitEntrySafe(cwd string) bool {
+	abs, err := filepath.Abs(cwd)
+	if err != nil {
+		return false
+	}
+	cur := abs
+	for {
+		dotGit := filepath.Join(cur, ".git")
+		info, err := os.Lstat(dotGit)
+		if err == nil {
+			if info.Mode()&os.ModeSymlink != 0 || kfs.IsReparsePoint(dotGit) {
+				return false
+			}
+			if info.IsDir() {
+				return true
+			}
+			if info.Mode().IsRegular() {
+				data, found, err := readAnchoredIfExists(dotGit)
+				if err != nil || !found {
+					return false
+				}
+				line, _, _ := strings.Cut(string(data), "\n")
+				line = strings.TrimSpace(line)
+				target, ok := strings.CutPrefix(line, "gitdir:")
+				if !ok {
+					return false
+				}
+				target = strings.TrimSpace(target)
+				if target == "" {
+					return false
+				}
+				if !filepath.IsAbs(target) {
+					target = filepath.Join(cur, target)
+				}
+				return rawPathSafe(target)
+			}
+			return false
+		}
+		if !os.IsNotExist(err) {
+			return false
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return true
+		}
+		cur = parent
+	}
+}
+
+func safeAgentConfigRoot(agent string, configuredDirs map[string]string) (string, bool) {
 	spec, ok := config.RulesSpec(agent)
 	if !ok {
 		return "", false
+	}
+	if configured := configuredDirs[agent]; configured != "" {
+		root, err := config.ExpandConfigDir(configured)
+		if err != nil || root == "" || !rawPathSafe(root) {
+			return "", false
+		}
+		return root, true
 	}
 	configEnv := spec.LegacyConfigEnv
 	configHome := spec.LegacyConfigHome
@@ -169,13 +273,13 @@ func safeAgentEnvOrDefaultRoot(agent string) (string, bool) {
 			continue
 		}
 		root, err := config.ExpandConfigDir(value)
-		if err != nil {
+		if err != nil || !rawPathSafe(root) {
 			return "", false
 		}
 		if env.Join != "" {
 			root = filepath.Join(root, filepath.FromSlash(env.Join))
 		}
-		if !pathChainSafe(root) {
+		if !rawPathSafe(root) {
 			return "", false
 		}
 		return root, true
@@ -188,15 +292,31 @@ func safeAgentEnvOrDefaultRoot(agent string) (string, bool) {
 		return "", false
 	}
 	root := filepath.Join(home, filepath.FromSlash(configHome))
-	if !pathChainSafe(root) {
+	if !rawPathSafe(root) {
 		return "", false
 	}
 	return root, true
 }
 
+func safeGlobalAgentTarget(agent, relative string, configuredDirs map[string]string) (string, bool) {
+	spec, ok := config.RulesSpec(agent)
+	if !ok {
+		return "", false
+	}
+	root, ok := safeAgentConfigRoot(agent, configuredDirs)
+	if !ok {
+		return "", false
+	}
+	configHome := spec.LegacyConfigHome
+	if configHome == "" {
+		configHome = spec.ConfigHome
+	}
+	return filepath.Join(root, filepath.FromSlash(strings.TrimPrefix(relative, configHome+"/"))), true
+}
+
 func hasLegacyFlatRules(paths config.InstallPaths) bool {
 	dir := legacyRulesDir(paths)
-	if dir == "" || !pathChainSafe(dir) {
+	if dir == "" || !rawPathSafe(dir) {
 		return false
 	}
 	if info, err := os.Lstat(dir); err != nil || !info.IsDir() || kfs.IsReparsePoint(dir) {
@@ -222,29 +342,13 @@ func hasLegacyFlatRules(paths config.InstallPaths) bool {
 	return false
 }
 
-func safeGlobalAgentTarget(agent, relative string, paths config.InstallPaths) (string, bool) {
-	spec, ok := config.RulesSpec(agent)
-	if !ok {
-		return "", false
-	}
-	root, ok := safeAgentConfigRoot(agent, paths)
-	if !ok {
-		return "", false
-	}
-	configHome := spec.LegacyConfigHome
-	if configHome == "" {
-		configHome = spec.ConfigHome
-	}
-	return filepath.Join(root, filepath.FromSlash(strings.TrimPrefix(relative, configHome+"/"))), true
-}
-
-func hasLegacyGlobalInjections(paths config.InstallPaths) bool {
+func hasLegacyGlobalInjections(paths config.InstallPaths, configuredDirs map[string]string) bool {
 	for _, agent := range config.EmbeddedAgentNames() {
 		spec, ok := config.RulesSpec(agent)
 		if !ok || strings.TrimSpace(spec.Global) == "" {
 			continue
 		}
-		target, ok := safeGlobalAgentTarget(agent, spec.Global, paths)
+		target, ok := safeGlobalAgentTarget(agent, spec.Global, configuredDirs)
 		if !ok {
 			continue
 		}
@@ -255,15 +359,15 @@ func hasLegacyGlobalInjections(paths config.InstallPaths) bool {
 			return true
 		}
 	}
-	if hasNoFollowPiExtension(paths) {
+	if hasNoFollowPiExtension(configuredDirs) {
 		return true
 	}
-	return hasNoFollowLeaderSkill(paths)
+	return hasNoFollowLeaderSkill(paths, configuredDirs)
 }
 
-func hasNoFollowPiExtension(paths config.InstallPaths) bool {
-	target, ok := safeGlobalAgentTarget("pi", piGlobalExtensionRelative, paths)
-	if !ok || !pathChainSafe(target) {
+func hasNoFollowPiExtension(configuredDirs map[string]string) bool {
+	target, ok := safeGlobalAgentTarget("pi", piGlobalExtensionRelative, configuredDirs)
+	if !ok || !rawPathSafe(target) {
 		return false
 	}
 	data, found, err := readAnchoredIfExists(target)
@@ -273,17 +377,17 @@ func hasNoFollowPiExtension(paths config.InstallPaths) bool {
 	return classifyExtensionContent(data) != ExtensionModified
 }
 
-func hasNoFollowLeaderSkill(paths config.InstallPaths) bool {
+func hasNoFollowLeaderSkill(paths config.InstallPaths, configuredDirs map[string]string) bool {
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
 		return false
 	}
 	dirs := []string{filepath.Join(home, ".agents", "skills", leaderName)}
-	if claudeRoot, ok := safeAgentConfigRoot("claude", paths); ok {
+	if claudeRoot, ok := safeAgentConfigRoot("claude", configuredDirs); ok {
 		dirs = append(dirs, filepath.Join(claudeRoot, "skills", leaderName))
 	}
 	for _, dir := range dirs {
-		if !pathChainSafe(dir) {
+		if !rawPathSafe(dir) {
 			continue
 		}
 		info, err := os.Lstat(dir)
@@ -302,7 +406,7 @@ func hasNoFollowLeaderSkill(paths config.InstallPaths) bool {
 
 func hasNoFollowLegacyRulesRef(target string, paths config.InstallPaths) bool {
 	dir := filepath.Dir(target)
-	if !pathChainSafe(dir) {
+	if !rawPathSafe(dir) {
 		return false
 	}
 	info, err := os.Lstat(target)
@@ -342,7 +446,7 @@ func directLinkToRulesEntry(target string, paths config.InstallPaths) bool {
 }
 
 func hasNoFollowLegacyProjectInstall(root string) bool {
-	if !pathChainSafe(root) {
+	if !rawPathSafe(root) {
 		return false
 	}
 	plan := LegacyProjectInstall{Root: root}
@@ -359,7 +463,7 @@ func hasNoFollowLegacyProjectInstall(root string) bool {
 		filepath.Join(root, ".agents", "skills", leaderName),
 		filepath.Join(root, ".claude", "skills", leaderName),
 	} {
-		if !pathChainSafe(dir) {
+		if !rawPathSafe(dir) {
 			continue
 		}
 		items, _ := planLeaderRemoval(dir, legacyScope)
@@ -374,7 +478,7 @@ func hasNoFollowLegacyProjectInstall(root string) bool {
 
 func hasNoFollowLegacyExclude(root string) bool {
 	exclude, err := config.GitInfoExcludePath(root)
-	if err != nil || exclude == "" || !pathChainSafe(exclude) {
+	if err != nil || exclude == "" || !rawPathSafe(exclude) {
 		return false
 	}
 	data, found, err := readAnchoredIfExists(exclude)
@@ -391,7 +495,7 @@ func hasNoFollowLegacyExclude(root string) bool {
 
 func checkoutBoundToV2(dir string) bool {
 	overlayPath := filepath.Join(dir, config.OverlayFilename)
-	if !pathChainSafe(overlayPath) {
+	if !rawPathSafe(overlayPath) {
 		return false
 	}
 	info, err := os.Lstat(overlayPath)
