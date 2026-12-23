@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.6.6 — 2026-12-23
+
+- The built-in `agy` agent definition now declares OSC 7501 program status reports with app `antigravity` (observed with agy 1.5.19 in herdr-core). When `launcher: auto` selects `herdr-core`, `agy` now starts without being refused, reports its status on the TUI board, and uses the normal reporting-agent state checks for `notify` and `kander doctor`.
+- The `herdr-core` launcher now also runs agents that do not report OSC 7501 program status (such as `cursor`, `droid`, `opencode`, and custom unreported agents) instead of refusing them at launch. Kander proves their terminals by the `kander.session` label written at launch, waits for the screen `ready` mark for pane-delivered prompts, reports runtime state `unreported` (`◌` in the TUI, excluded from blocked counts), delivers `notify`/`dismiss`/takeover without waiting for an idle state, ends exit waits when the terminal disappears or its session label is cleared, and reports unreported execution agents as a healthy hint in `kander doctor`.
+
 ## v1.6.5 — 2026-12-17
 
 - Fixed a problem where Codex started successfully but Kander could not identify the session because a large startup context pushed the task prompt past the first 1 MiB or 64 records. Kander now scans up to 8 MiB or 512 records per rollout file, whichever comes first. Session lookup, adoption and repair use the same limits.
