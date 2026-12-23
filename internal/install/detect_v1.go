@@ -67,11 +67,9 @@ func DetectV1Installation(cwd string) V1Detection {
 	}
 	if cwd != "" && rawPathSafe(cwd) {
 		targetDir := cwd
-		if gitEntrySafe(cwd) {
-			if mainRoot, err := config.MainWorktree(cwd); err == nil && mainRoot != "" && rawPathSafe(mainRoot) {
-				targetDir = mainRoot
-				out.HasLegacyProjectInstall = hasNoFollowLegacyProjectInstall(mainRoot)
-			}
+		if mainRoot, commonDir, ok := findNoFollowGitMainWorktree(cwd); ok {
+			targetDir = mainRoot
+			out.HasLegacyProjectInstall = hasNoFollowLegacyProjectInstall(mainRoot, commonDir)
 		}
 		if !checkoutBoundToV2(targetDir) {
 			boardDir := filepath.Join(targetDir, "kanban")
@@ -200,10 +198,10 @@ func rawPathSafe(raw string) bool {
 	return true
 }
 
-func gitEntrySafe(cwd string) bool {
+func findNoFollowGitMainWorktree(cwd string) (mainRoot, commonDir string, ok bool) {
 	abs, err := filepath.Abs(cwd)
-	if err != nil {
-		return false
+	if err != nil || !rawPathSafe(abs) {
+		return "", "", false
 	}
 	cur := abs
 	for {
@@ -211,39 +209,71 @@ func gitEntrySafe(cwd string) bool {
 		info, err := os.Lstat(dotGit)
 		if err == nil {
 			if info.Mode()&os.ModeSymlink != 0 || kfs.IsReparsePoint(dotGit) {
-				return false
+				return "", "", false
 			}
 			if info.IsDir() {
-				return true
+				return cur, dotGit, true
 			}
 			if info.Mode().IsRegular() {
 				data, found, err := readAnchoredIfExists(dotGit)
 				if err != nil || !found {
-					return false
+					return "", "", false
 				}
 				line, _, _ := strings.Cut(string(data), "\n")
-				line = strings.TrimSpace(line)
-				target, ok := strings.CutPrefix(line, "gitdir:")
-				if !ok {
-					return false
+				target, hasPrefix := strings.CutPrefix(strings.TrimSpace(line), "gitdir:")
+				if !hasPrefix {
+					return "", "", false
 				}
 				target = strings.TrimSpace(target)
 				if target == "" {
-					return false
+					return "", "", false
 				}
 				if !filepath.IsAbs(target) {
 					target = filepath.Join(cur, target)
 				}
-				return rawPathSafe(target)
+				if !rawPathSafe(target) {
+					return "", "", false
+				}
+				gitDir, err := filepath.Abs(target)
+				if err != nil {
+					return "", "", false
+				}
+				common := gitDir
+				commonFile := filepath.Join(gitDir, "commondir")
+				if rawPathSafe(commonFile) {
+					if cdata, cfound, cerr := readAnchoredIfExists(commonFile); cerr == nil && cfound {
+						rel := strings.TrimSpace(string(cdata))
+						if rel != "" {
+							candidate := rel
+							if !filepath.IsAbs(candidate) {
+								candidate = filepath.Join(gitDir, candidate)
+							}
+							if !rawPathSafe(candidate) {
+								return "", "", false
+							}
+							if resolved, rerr := filepath.Abs(candidate); rerr == nil {
+								common = resolved
+							}
+						}
+					}
+				}
+				if filepath.Base(common) != ".git" {
+					return "", "", false
+				}
+				root := filepath.Dir(common)
+				if !rawPathSafe(root) {
+					return "", "", false
+				}
+				return root, common, true
 			}
-			return false
+			return "", "", false
 		}
 		if !os.IsNotExist(err) {
-			return false
+			return "", "", false
 		}
 		parent := filepath.Dir(cur)
 		if parent == cur {
-			return true
+			return "", "", false
 		}
 		cur = parent
 	}
@@ -445,7 +475,7 @@ func directLinkToRulesEntry(target string, paths config.InstallPaths) bool {
 	return false
 }
 
-func hasNoFollowLegacyProjectInstall(root string) bool {
+func hasNoFollowLegacyProjectInstall(root, commonDir string) bool {
 	if !rawPathSafe(root) {
 		return false
 	}
@@ -473,12 +503,15 @@ func hasNoFollowLegacyProjectInstall(root string) bool {
 	if plan.Found() {
 		return true
 	}
-	return hasNoFollowLegacyExclude(root)
+	return hasNoFollowLegacyExclude(commonDir)
 }
 
-func hasNoFollowLegacyExclude(root string) bool {
-	exclude, err := config.GitInfoExcludePath(root)
-	if err != nil || exclude == "" || !rawPathSafe(exclude) {
+func hasNoFollowLegacyExclude(commonDir string) bool {
+	if commonDir == "" {
+		return false
+	}
+	exclude := filepath.Join(commonDir, "info", "exclude")
+	if !rawPathSafe(exclude) {
 		return false
 	}
 	data, found, err := readAnchoredIfExists(exclude)

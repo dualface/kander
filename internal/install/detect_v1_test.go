@@ -241,9 +241,39 @@ func TestDetectV1InstallationRejectsAncestorAndRootSymlinks(t *testing.T) {
 		testassert.NoErr(t, os.Rename(filepath.Join(repo, ".git"), externalGit), "move .git outside repo")
 		testassert.NoErr(t, os.Symlink(externalGit, filepath.Join(repo, ".git")), "symlink .git")
 
+		gitStubDir := t.TempDir()
+		gitMarker := filepath.Join(t.TempDir(), "git-invoked")
+		stubScript := fmt.Sprintf("#!/bin/sh\necho called > %q\nexit 1\n", gitMarker)
+		testassert.NoErr(t, os.WriteFile(filepath.Join(gitStubDir, "git"), []byte(stubScript), 0o755), "write git stub")
+		t.Setenv("PATH", gitStubDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
 		det := DetectV1Installation(repo)
 		testassert.False(t, det.HasLegacyProjectInstall, "symlinked .git must skip git metadata inspection")
 		testassert.False(t, det.Detected, "symlinked .git must not detect v1")
+		_, statErr := os.Stat(gitMarker)
+		testassert.True(t, os.IsNotExist(statErr), "git subprocess must not be invoked when detecting v1")
+	})
+
+	t.Run("symlinked dot git config does not spawn git or read external config", func(t *testing.T) {
+		isolateV1Home(t)
+		repo := t.TempDir()
+		initV1TestGitRepo(t, repo)
+		externalCfg := filepath.Join(t.TempDir(), "external-git-config")
+		gitCfgPath := filepath.Join(repo, ".git", "config")
+		testassert.NoErr(t, os.Rename(gitCfgPath, externalCfg), "move .git/config outside repo")
+		testassert.NoErr(t, os.Symlink(externalCfg, gitCfgPath), "symlink .git/config")
+
+		gitStubDir := t.TempDir()
+		gitMarker := filepath.Join(t.TempDir(), "git-invoked")
+		stubScript := fmt.Sprintf("#!/bin/sh\necho called > %q\nexit 1\n", gitMarker)
+		testassert.NoErr(t, os.WriteFile(filepath.Join(gitStubDir, "git"), []byte(stubScript), 0o755), "write git stub")
+		t.Setenv("PATH", gitStubDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+		det := DetectV1Installation(repo)
+		testassert.False(t, det.HasLegacyProjectInstall, "symlinked .git/config must not produce legacy project detection")
+		testassert.False(t, det.Detected, "symlinked .git/config must not detect v1")
+		_, statErr := os.Stat(gitMarker)
+		testassert.True(t, os.IsNotExist(statErr), "git subprocess must not be invoked or read external .git/config")
 	})
 
 	t.Run("symlinked git info exclude", func(t *testing.T) {
