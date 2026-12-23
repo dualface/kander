@@ -18,10 +18,17 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	tmp, err := os.MkdirTemp("", "kander-board-test-*")
+	if err != nil {
+		panic(err)
+	}
+	_ = os.Setenv(config.EnvConfig, filepath.Join(tmp, "config.json"))
 	_ = os.Setenv(config.EnvLang, "en")
 	_ = os.Setenv(config.EnvLangCLI, "1")
 	config.ApplyLanguageArgument([]string{"kander", "--lang", "en"})
-	os.Exit(m.Run())
+	code := m.Run()
+	_ = os.RemoveAll(tmp)
+	os.Exit(code)
 }
 
 func resetLang(t *testing.T) {
