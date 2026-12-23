@@ -159,27 +159,39 @@ func refreshHostScan() {
 	_, _, _ = scanHost(home, time.Now(), processScanEnvironment())
 }
 
+type hostReportResult struct {
+	healthy bool
+	fatal   bool
+}
+
 func reportHost() bool {
+	return runHostReport().healthy
+}
+
+func runHostReport() hostReportResult {
 	home, err := remote.Home()
 	if err != nil {
 		warning(err.Error())
-		return false
+		return hostReportResult{healthy: false, fatal: true}
 	}
-	healthy := true
+	res := hostReportResult{healthy: true}
 	if cfg, err := config.Load(false); err == nil && cfg.Project.Name != "" {
-		healthy = registerBoundCheckout(home, cfg) && healthy
+		if !registerBoundCheckout(home, cfg) {
+			res.healthy = false
+			res.fatal = true
+		}
 	}
 	scan, problems, err := scanHost(home, time.Now(), processScanEnvironment())
 	if err != nil {
 		warning(config.Text("host.scan_failed", err.Error()))
-		return false
+		return hostReportResult{healthy: false, fatal: true}
 	}
 	if len(scan.Projects) == 0 {
 		hint(config.Text("host.scan_no_projects"))
-		return healthy
+		return res
 	}
 	for _, problem := range problems {
-		healthy = false
+		res.healthy = false
 		warning(config.Text("host.scan_project_failed", problem.Project, problem.Root, problem.Error))
 	}
 	for _, p := range scan.Projects {
@@ -192,9 +204,12 @@ func reportHost() bool {
 	record, err := remote.ReadHostRecord(home)
 	if err != nil {
 		warning(err.Error())
-		return false
+		return hostReportResult{healthy: false, fatal: true}
 	}
-	return reportHostConflicts(home, record) && healthy
+	conflicts := reportHostConflicts(home, record)
+	res.healthy = conflicts.healthy && res.healthy
+	res.fatal = conflicts.fatal || res.fatal
+	return res
 }
 
 func listText(names []string) string {
@@ -272,23 +287,23 @@ func reportRegistrations(c *client.Client, home string, record remote.HostRecord
 	return healthy
 }
 
-func reportHostConflicts(home string, record remote.HostRecord) bool {
+func reportHostConflicts(home string, record remote.HostRecord) hostReportResult {
 	id, err := remote.ClientID(home)
 	if err != nil {
 		warning(err.Error())
-		return false
+		return hostReportResult{healthy: false, fatal: true}
 	}
 	name, err := remote.HostName(home)
 	if err != nil {
 		warning(err.Error())
-		return false
+		return hostReportResult{healthy: false, fatal: true}
 	}
-	healthy := true
+	res := hostReportResult{healthy: true}
 	for _, url := range record.ServerURLs() {
 		c, err := client.New(url, id)
 		if err != nil {
 			warning(err.Error())
-			healthy = false
+			res.healthy = false
 			continue
 		}
 		c.Retries = 0
@@ -299,17 +314,17 @@ func reportHostConflicts(home string, record remote.HostRecord) bool {
 			hint(config.Text("host.hosts_unavailable", url, err.Error()))
 			var refused *api.Error
 			if client.IsKanderAPIError(err) && errors.As(err, &refused) && refused.Code != api.CodeProtocolIncompatible {
-				healthy = reportRegistrations(c, home, record) && healthy
+				res.healthy = reportRegistrations(c, home, record) && res.healthy
 			} else {
 				hint(config.Text("host.registrations_skipped", url))
 			}
 			continue
 		}
-		healthy = reportRegistrations(c, home, record) && healthy
+		res.healthy = reportRegistrations(c, home, record) && res.healthy
 		self := slices.IndexFunc(list.Hosts, func(h api.Host) bool { return h.ClientID == id })
 		for _, h := range list.Hosts {
 			if h.Name == name && h.ClientID != id {
-				healthy = false
+				res.healthy = false
 				warning(config.Text("host.name_conflict", url, name, h.ClientID))
 			}
 		}
@@ -317,11 +332,11 @@ func reportHostConflicts(home string, record remote.HostRecord) bool {
 		case self < 0:
 			hint(config.Text("host.not_reported", url, name))
 		case list.Hosts[self].Conflict == api.ConflictClientID:
-			healthy = false
+			res.healthy = false
 			warning(config.Text("host.client_id_conflict", url, id))
 		default:
 			success(config.Text("host.reported", url, name))
 		}
 	}
-	return healthy
+	return res
 }

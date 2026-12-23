@@ -152,6 +152,10 @@ func doctorChecks(run doctorRun, steps *SetupResult) (healthy bool, init bool, i
 		}
 	}
 	enterSection(sectionHost)
+	if steps.HostUnhealthy && !slices.Contains(steps.Failures, config.Text("setup.host_unhealthy")) {
+		healthy = false
+		warning(config.Text("setup.host_unhealthy"))
+	}
 	if !reportLegacyProjectInstall(!run.ReadOnly) {
 		healthy = false
 	}
