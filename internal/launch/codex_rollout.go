@@ -109,12 +109,13 @@ func (r *rolloutRecord) matchUserPrompt(ctx context.Context, prefixes []string, 
 }
 
 type rolloutStream struct {
-	input     *io.LimitedReader
-	decoder   *json.Decoder
-	count     int
-	responded bool
-	limited   bool
-	eof       bool
+	input      *io.LimitedReader
+	decoder    *json.Decoder
+	count      int
+	responded  bool
+	limited    bool
+	eof        bool
+	incomplete bool
 }
 
 func newRolloutStream(file io.Reader) *rolloutStream {
@@ -139,6 +140,8 @@ func (s *rolloutStream) next(ctx context.Context, record *rolloutRecord) bool {
 			s.limited = true
 		} else if errors.Is(err, io.EOF) {
 			s.eof = true
+		} else if s.input.N > 0 {
+			s.incomplete = true
 		}
 		return false
 	}
@@ -151,22 +154,13 @@ func (s *rolloutStream) next(ctx context.Context, record *rolloutRecord) bool {
 
 func (s *rolloutStream) hasIncompleteTail(ctx context.Context) (bool, error) {
 	for {
-		if err := ctx.Err(); err != nil {
-			return false, err
+		var record rolloutRecord
+		if !s.next(ctx, &record) {
+			if err := ctx.Err(); err != nil {
+				return false, err
+			}
+			return s.incomplete, nil
 		}
-		if s.count == codexMaxRecords {
-			return false, nil
-		}
-		var discard json.RawMessage
-		err := s.decoder.Decode(&discard)
-		if err == nil {
-			s.count++
-			continue
-		}
-		if errors.Is(err, io.EOF) || s.input.N == 0 {
-			return false, nil
-		}
-		return true, nil
 	}
 }
 

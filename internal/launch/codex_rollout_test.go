@@ -204,6 +204,50 @@ func TestCodexPartialTrailingRecordAfterPrompt(t *testing.T) {
 	}
 }
 
+func TestCodexAssistantCapsPostPromptTailAtLegacyWindow(t *testing.T) {
+	freezeClock(t)
+	_, cwd := codexScanFixture(t)
+	start := nowFn()
+	const task = "task-1"
+	file := codexRolloutAt(t, task, "responded", "responded-session", "", start)
+	base, err := os.ReadFile(file.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tail strings.Builder
+	tail.WriteString(`{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}}` + "\n")
+	tail.WriteString(strings.Repeat(`{"type":"world_state"}`+"\n", codexLegacyRecords-3))
+	tail.WriteString(`{"type":"turn_context"`)
+	if err := os.WriteFile(file.Path, append(base, []byte(tail.String())...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	id, err := discoverNewCodexSession(task, start, cwd, time.Second)
+	if err != nil || id != "responded-session" {
+		t.Fatalf("discovery id=%q err=%v", id, err)
+	}
+	adopt, err := (codexSessionProvider{}).AdoptionScan(task, cwd, "", start)
+	if err != nil {
+		t.Fatalf("AdoptionScan: %v", err)
+	}
+	if ids, err := adopt.Candidates(t.Context()); err != nil || len(ids) != 1 || ids[0] != "responded-session" {
+		t.Fatalf("adoption=%v err=%v", ids, err)
+	}
+	raw, err := os.ReadFile(file.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream := newRolloutStream(bytes.NewReader(raw))
+	for {
+		var record rolloutRecord
+		if !stream.next(t.Context(), &record) {
+			break
+		}
+	}
+	if stream.count != codexLegacyRecords || stream.incomplete {
+		t.Fatalf("count=%d incomplete=%t, want %d and false", stream.count, stream.incomplete, codexLegacyRecords)
+	}
+}
+
 func TestCodexByteBudget(t *testing.T) {
 	root, cwd := codexScanFixture(t)
 	start := time.Now()
