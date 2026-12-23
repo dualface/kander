@@ -203,6 +203,69 @@ func TestDecodeAdminErrorAndDoJSONEnvelopeCodes(t *testing.T) {
 			t.Fatalf("doJSON route_not_found = %v, want route_not_found", err)
 		}
 	})
+
+	t.Run("admin calls classify non-kander responses and preserve unsupported sentinels", func(t *testing.T) {
+		const (
+			body401 = `{"error":"unauthorized"}`
+			body404 = `<html><body>Not Found</body></html>`
+			body405 = "method not allowed"
+		)
+		var status int
+		var body string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(body))
+		}))
+		defer srv.Close()
+		c, err := New(srv.URL, "host-a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Retries = 0
+		assertNonKander := func(t *testing.T, err error, wantStatus int, wantBody string, wantSentinel error) {
+			t.Helper()
+			if err == nil {
+				t.Fatalf("expected error for status %d", wantStatus)
+			}
+			if !IsNonKanderHTTP(err) {
+				t.Fatalf("IsNonKanderHTTP(%v) = false, want true", err)
+			}
+			if IsKanderAPIError(err) {
+				t.Fatalf("IsKanderAPIError(%v) = true, want false", err)
+			}
+			var apiErr *api.Error
+			if !errors.As(err, &apiErr) {
+				t.Fatalf("errors.As(*api.Error) failed for %v", err)
+			}
+			if apiErr.Status != wantStatus || apiErr.Message != wantBody {
+				t.Fatalf("api.Error = %+v, want status=%d message=%q", apiErr, wantStatus, wantBody)
+			}
+			if wantSentinel != nil && !errors.Is(err, wantSentinel) {
+				t.Fatalf("errors.Is(%v, %v) = false, want true", err, wantSentinel)
+			}
+		}
+
+		status, body = http.StatusUnauthorized, body401
+		assertNonKander(t, c.Shutdown(t.Context(), "tok"), http.StatusUnauthorized, body401, nil)
+		_, err = c.UploadImport(t.Context(), "demo", io.NopCloser(strings.NewReader("")), nil, nil)
+		assertNonKander(t, err, http.StatusUnauthorized, body401, nil)
+
+		for _, tc := range []struct {
+			status int
+			body   string
+		}{
+			{http.StatusNotFound, body404},
+			{http.StatusMethodNotAllowed, body405},
+		} {
+			status, body = tc.status, tc.body
+			_, err = c.Import(t.Context(), "tok", api.ImportRequest{Project: "demo", From: "/kanban"})
+			assertNonKander(t, err, tc.status, tc.body, ErrImportUnsupported)
+			_, err = c.UploadImport(t.Context(), "demo", io.NopCloser(strings.NewReader("")), nil, nil)
+			assertNonKander(t, err, tc.status, tc.body, ErrImportUnsupported)
+			_, err = c.ServerGC(t.Context(), "tok", api.ServerGCRequest{Project: "demo"})
+			assertNonKander(t, err, tc.status, tc.body, ErrGCUnsupported)
+		}
+	})
 }
 
 func TestProjectsListsAllServerProjects(t *testing.T) {

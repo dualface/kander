@@ -71,6 +71,14 @@ func (c *Client) setBaseHeaders(req *http.Request) {
 	req.Header.Set(api.HeaderClientID, c.clientID)
 }
 
+type unsupportedNonKanderError struct {
+	sentinel  error
+	nonKander *NonKanderHTTPError
+}
+
+func (e *unsupportedNonKanderError) Error() string   { return e.sentinel.Error() }
+func (e *unsupportedNonKanderError) Unwrap() []error { return []error{e.sentinel, e.nonKander} }
+
 func decodeAdminError(status int, data []byte, unsupportedErr error) error {
 	e := &api.Error{Status: status}
 	if json.Unmarshal(data, e) == nil && strings.TrimSpace(e.Code) != "" {
@@ -80,11 +88,12 @@ func decodeAdminError(status int, data []byte, unsupportedErr error) error {
 		}
 		return e
 	}
-	if status == http.StatusNotFound || status == http.StatusMethodNotAllowed {
-		return unsupportedErr
-	}
 	e.Code, e.Message = api.CodeInternal, strings.TrimSpace(string(data))
-	return &NonKanderHTTPError{API: e}
+	nonKander := &NonKanderHTTPError{API: e}
+	if status == http.StatusNotFound || status == http.StatusMethodNotAllowed {
+		return &unsupportedNonKanderError{sentinel: unsupportedErr, nonKander: nonKander}
+	}
+	return nonKander
 }
 
 func (c *Client) Shutdown(ctx context.Context, token string) error {
@@ -99,7 +108,19 @@ func (c *Client) Shutdown(ctx context.Context, token string) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusAccepted {
-		return &api.Error{Code: api.CodeInvalidRequest, Message: "server shutdown refused", Status: resp.StatusCode}
+		data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		if err != nil {
+			return &TransportError{Err: err}
+		}
+		e := &api.Error{Status: resp.StatusCode}
+		if json.Unmarshal(data, e) == nil && strings.TrimSpace(e.Code) != "" {
+			return e
+		}
+		msg := strings.TrimSpace(string(data))
+		if msg == "" {
+			msg = "server shutdown refused"
+		}
+		return &NonKanderHTTPError{API: &api.Error{Code: api.CodeInvalidRequest, Message: msg, Status: resp.StatusCode}}
 	}
 	return nil
 }
@@ -185,21 +206,37 @@ func (c *Client) UploadImport(ctx context.Context, project string, archive io.Re
 	defer resp.Body.Close()
 	switch resp.StatusCode {
 	case http.StatusNotFound, http.StatusMethodNotAllowed:
-		return out, ErrImportUnsupported
+		data, err := io.ReadAll(io.LimitReader(resp.Body, importLineLimit))
+		if err != nil {
+			return out, &TransportError{Err: err}
+		}
+		e := &api.Error{Status: resp.StatusCode}
+		if json.Unmarshal(data, e) == nil && strings.TrimSpace(e.Code) != "" {
+			return out, ErrImportUnsupported
+		}
+		e.Code, e.Message = api.CodeInternal, strings.TrimSpace(string(data))
+		return out, &unsupportedNonKanderError{sentinel: ErrImportUnsupported, nonKander: &NonKanderHTTPError{API: e}}
 	case http.StatusOK:
 		if !importStreamed(resp) {
-			return out, &api.Error{Code: api.CodeInternal, Message: "unexpected board upload response"}
+			return out, &NonKanderHTTPError{API: &api.Error{Code: api.CodeInternal, Status: resp.StatusCode, Message: "unexpected board upload response"}}
 		}
 		watch.stream()
 		out, err := readImportStream(resp.Body, progress, watch.alive)
 		return out, watch.failure(ctx, err)
 	default:
-		e := &api.Error{Status: resp.StatusCode}
-		d := json.NewDecoder(io.LimitReader(resp.Body, importLineLimit))
-		if err := d.Decode(e); err != nil || e.Code == "" {
-			return out, &api.Error{Code: api.CodeInternal, Status: resp.StatusCode, Message: "board upload refused"}
+		data, err := io.ReadAll(io.LimitReader(resp.Body, importLineLimit))
+		if err != nil {
+			return out, &TransportError{Err: err}
 		}
-		return out, e
+		e := &api.Error{Status: resp.StatusCode}
+		if json.Unmarshal(data, e) == nil && strings.TrimSpace(e.Code) != "" {
+			return out, e
+		}
+		msg := strings.TrimSpace(string(data))
+		if msg == "" {
+			msg = "board upload refused"
+		}
+		return out, &NonKanderHTTPError{API: &api.Error{Code: api.CodeInternal, Status: resp.StatusCode, Message: msg}}
 	}
 }
 
