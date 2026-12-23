@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" | head -n 1 >>"$FAKE_LOG"
+call="$1 ${2-}"
+if [ "${FAKE_GH_FAIL-}" = "$call" ]; then
+	echo "gh: $call failed" >&2
+	exit 1
+fi
+store="$FAKE_STATE/prs.json"
+
+update_store() {
+	jq "$@" "$store" >"$store.new"
+	mv "$store.new" "$store"
+}
+
+value() {
+	local name="$1"
+	shift
+	while [ $# -gt 0 ]; do
+		case "$1" in
+		"$name") printf '%s' "$2" && return ;;
+		"$name="*) printf '%s' "${1#*=}" && return ;;
+		esac
+		shift
+	done
+	exit 98
+}
+
+case "$call" in
+"auth status" | "repo view") ;;
+"api graphql")
+	query="$(value query "$@")"
+	case "$query" in *'user(login:"dualface")'*states:OPEN,first:100*) ;; *) exit 98 ;; esac
+	jq --arg query "$query" '{data: {user: {pullRequests: {nodes: map(
+		select(.state == "open")
+		| with_entries(select(.key as $key | $query | contains($key)))
+	)}}}}' "$store"
+	;;
+"repo sync")
+	[ "$3 $4 $5" = "dualface/winget-pkgs --source microsoft/winget-pkgs" ] || exit 98
+	git -C "$FAKE_FORK" fetch --quiet "$FAKE_UPSTREAM" master:master
+	;;
+"repo clone")
+	[ "$3" = dualface/winget-pkgs ] && [ "$5" = -- ] || exit 98
+	dir="$4"
+	shift 5
+	git clone "$@" "file://$FAKE_FORK" "$dir"
+	;;
+"pr create")
+	[ "$(value --repo "$@")" = microsoft/winget-pkgs ] || exit 98
+	head="$(value --head "$@")"
+	update_store --arg head "${head#dualface:}" --arg title "$(value --title "$@")" --arg body "$(value --body "$@")" '
+		. + [{number: 900, url: "https://github.com/microsoft/winget-pkgs/pull/900", state: "open",
+			title: $title, body: $body, headRefName: $head,
+			headRepository: {nameWithOwner: "dualface/winget-pkgs"},
+			baseRepository: {nameWithOwner: "microsoft/winget-pkgs"}}]'
+	echo https://github.com/microsoft/winget-pkgs/pull/900
+	;;
+"api --method")
+	[ "$3" = PATCH ] || exit 98
+	update_store --argjson number "${4#repos/microsoft/winget-pkgs/pulls/}" \
+		--arg title "$(value title "$@")" --arg body "$(value body "$@")" \
+		'map(if .number == $number then .title = $title | .body = $body else . end)'
+	;;
+"api repos/microsoft/winget-pkgs/pulls/"*)
+	jq -r --argjson number "${2##*/}" ".[] | select(.number == \$number) | $(value --jq "$@")" "$store"
+	;;
+*)
+	echo "unexpected gh call: $*" >&2
+	exit 99
+	;;
+esac
+
+hook="$FAKE_STATE/after-$1-$2"
+if [ -f "$hook" ]; then bash "$hook"; fi

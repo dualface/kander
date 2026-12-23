@@ -91,7 +91,7 @@ jobs:
           TAG: ${{ needs.resolve.outputs.tag }}
         run: |
           if [ -z "${WINGET_TOKEN}" ]; then
-            echo "::notice::WINGET_TOKEN is not set; no WinGet pull request is opened for this release."
+            echo "::notice::WINGET_TOKEN is not set; no WinGet pull request is opened or updated for this release."
             exit 0
           fi
           export GH_TOKEN="${WINGET_TOKEN}"
@@ -101,7 +101,7 @@ jobs:
           status=0
           ./scripts/sync-winget.sh --skip-wait "${TAG}" || status=$?
           if [ "${status}" -ne 0 ]; then
-            echo "::warning::Submitting the WinGet package failed (exit ${status}, see the log above). Check whether WINGET_TOKEN has expired or lacks the public_repo and workflow scopes, then run scripts/sync-winget.sh ${TAG} by hand."
+            echo "::warning::Opening or updating the WinGet pull request failed (exit ${status}, see the log above). Fix the pull request that the log names, or check whether WINGET_TOKEN has expired or lacks the public_repo and workflow scopes, then run scripts/sync-winget.sh ${TAG} by hand."
             exit 0
           fi
 
