@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/dualface/kander/v2/api"
@@ -28,10 +29,47 @@ type projectIDFixture struct {
 	url    string
 	home   string
 	client *client.Client
-	denied []string
 
+	mu          sync.Mutex
+	denied      []string
 	renamed     func()
 	interrupted bool
+}
+
+func (f *projectIDFixture) setDenied(patterns ...string) {
+	f.mu.Lock()
+	f.denied = slices.Clone(patterns)
+	f.mu.Unlock()
+}
+
+func (f *projectIDFixture) isDenied(pattern string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Contains(f.denied, pattern)
+}
+
+func (f *projectIDFixture) setRenamed(fn func()) {
+	f.mu.Lock()
+	f.renamed = fn
+	f.mu.Unlock()
+}
+
+func (f *projectIDFixture) onRenamed() func() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.renamed
+}
+
+func (f *projectIDFixture) setInterrupted(v bool) {
+	f.mu.Lock()
+	f.interrupted = v
+	f.mu.Unlock()
+}
+
+func (f *projectIDFixture) isInterrupted() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.interrupted
 }
 
 func newProjectIDFixture(t *testing.T) *projectIDFixture {
@@ -41,7 +79,7 @@ func newProjectIDFixture(t *testing.T) *projectIDFixture {
 	t.Setenv("USERPROFILE", t.TempDir())
 	f := &projectIDFixture{t: t}
 	srv, err := server.Open(server.Options{DataDir: t.TempDir(), Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Hooks: server.Hooks{Authorize: func(_ context.Context, r server.Request) error {
-		if slices.Contains(f.denied, r.Pattern) {
+		if f.isDenied(r.Pattern) {
 			return errors.New("denied")
 		}
 		return nil
@@ -49,12 +87,12 @@ func newProjectIDFixture(t *testing.T) *projectIDFixture {
 	testassert.NoErr(t, err)
 	handler := srv.Handler()
 	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if f.renamed != nil && strings.HasSuffix(r.URL.Path, "/rename") {
-			f.renamed()
+		if renamed := f.onRenamed(); renamed != nil && strings.HasSuffix(r.URL.Path, "/rename") {
+			renamed()
 		}
-		if f.interrupted && strings.HasSuffix(r.URL.Path, "/rename") {
+		if f.isInterrupted() && strings.HasSuffix(r.URL.Path, "/rename") {
 			handler.ServeHTTP(httptest.NewRecorder(), r)
-			f.denied = []string{"POST /api/v1/projects/{project}/rename"}
+			f.setDenied("POST /api/v1/projects/{project}/rename")
 			panic(http.ErrAbortHandler)
 		}
 		handler.ServeHTTP(w, r)
@@ -230,7 +268,7 @@ func TestOpenOnlyNeedsTheRegistrationRoute(t *testing.T) {
 	f := newProjectIDFixture(t)
 	repo := f.bind("golf")
 	id := f.config(repo).Project.ID
-	f.denied = []string{"GET /api/v1/projects", "GET /api/v1/projects/{project}"}
+	f.setDenied("GET /api/v1/projects", "GET /api/v1/projects/{project}")
 	for _, configured := range []string{id, ""} {
 		cfg := f.config(repo)
 		cfg.Project.ID = configured
@@ -241,6 +279,6 @@ func TestOpenOnlyNeedsTheRegistrationRoute(t *testing.T) {
 	f.rename(id, "golf", "tennis")
 	_, err := remote.OpenWith(t.Context(), f.config(repo), repo, remote.OpenOptions{SkipWorkerStart: true})
 	testassert.True(t, api.IsCode(err, api.CodeProjectMismatch), "err=%v", err)
-	f.denied = nil
+	f.setDenied()
 	testassert.Eq(t, len(f.names()), 1)
 }
