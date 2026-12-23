@@ -304,3 +304,45 @@ func TestRecoveryPreflightAllowsUnreportedAndRefusesUnknown(t *testing.T) {
 		t.Fatalf("unknown agent recovery accepted: %v", err)
 	}
 }
+
+func TestHerdrCoreAutoStartsBuiltInAgy(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake hc of this fixture is a POSIX shell script")
+	}
+	root, _, bin := setupBoard(t)
+	if err := os.WriteFile(filepath.Join(bin, "agy"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := envConfig("agy", "auto", nil)
+	loadEffective = func() (*config.Config, error) { return cfg, nil }
+	log, _ := writeStatefulHC(t, bin, root)
+	t.Setenv("HC_TERMINAL_ID", "t2b")
+	previous := newShellInvocation
+	newShellInvocation = func(p process.AgentProgram, args []string, env map[string]string) (process.ProcessInvocation, error) {
+		writeAgyTranscript(t, agyBrainDir(t), "agy-herdr-core", agyTranscriptLine(args[len(args)-1]))
+		return previous(p, args, env)
+	}
+	t.Cleanup(func() { newShellInvocation = previous })
+	taskID, _ := makeTodo(t, root, "pstatus-agy-auto")
+	if _, _, err := capture(t, func() error { return commandStart(root, "", "", taskID) }); err != nil {
+		calls, _ := os.ReadFile(log)
+		t.Fatalf("start agy under auto/herdr-core: %v\n%s", err, calls)
+	}
+	snapshot, err := board.ReadSnapshot(root, taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.Entry.State != "working" ||
+		board.MetadataFrom(snapshot.Text, board.FieldWindow) != "herdr-core:t8" ||
+		board.MetadataFrom(snapshot.Text, board.FieldSession) != "agy agy-herdr-core" {
+		t.Fatalf("state=%s window=%q session=%q\n%s",
+			snapshot.Entry.State,
+			board.MetadataFrom(snapshot.Text, board.FieldWindow),
+			board.MetadataFrom(snapshot.Text, board.FieldSession),
+			snapshot.Text,
+		)
+	}
+	if calls := mustRead(t, log); !strings.Contains(calls, "label --json t8 kander.session=agy-herdr-core") {
+		t.Fatalf("session label missing:\n%s", calls)
+	}
+}
