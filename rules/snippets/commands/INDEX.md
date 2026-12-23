@@ -1,6 +1,6 @@
 # Commands
 
-Read contracts to `## Output` first.
+Read to `## Output`. Legacy groups: `snippets/legacy-group-conversion.md`.
 
 Help: `kander help --json [<command>]`; flags: `--lang`, `--json`.
 
@@ -12,7 +12,7 @@ Help: `kander help --json [<command>]`; flags: `--lang`, `--json`.
 | `doctor` | Repair | user | `snippets/commands/doctor.md` |
 | `version` | Version | user | `snippets/commands/version.md` |
 | `install` | Installer | user | `snippets/commands/install.md` |
-| `migrate` | v1 migration | user | `snippets/commands/migrate.md` |
+| `migrate` | Migrate | user | `snippets/commands/migrate.md` |
 | `uninstall` | Uninstall | user | `snippets/commands/uninstall.md` |
 | `gc` | Reclaim | user | `snippets/commands/gc.md` |
 | `terminal` | Launchers | user | `snippets/commands/terminal.md` |

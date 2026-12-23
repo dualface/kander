@@ -2,6 +2,7 @@ package board
 
 import (
 	"encoding/json"
+	"maps"
 	"reflect"
 	"regexp"
 	"slices"
@@ -137,7 +138,13 @@ var managedFields = []string{FieldOwner, FieldSession, FieldWindow, FieldStarted
 var frozenSections = []string{SectionGoal, SectionUserDecisions, SectionExpectedOutcome, SectionAcceptanceCriteria, SectionOutOfScope}
 
 func frozenContract(text string) map[string]string {
-	fields := map[string]string{"TASK_GROUP": TaskGroupFrom(text), "SIZE": MetadataFrom(text, "SIZE")}
+	group := TaskGroupFrom(text)
+	if group == "" {
+		if lines := fieldLines(text, FieldTaskGroup); len(lines) > 1 {
+			group = strings.Join(lines, "\n")
+		}
+	}
+	fields := map[string]string{"TASK_GROUP": group, "SIZE": MetadataFrom(text, "SIZE")}
 	if handoffTo := HandoffToFrom(text); handoffTo != "" {
 		fields[FieldHandoffTo] = handoffTo
 	}
@@ -175,6 +182,7 @@ func fieldLines(text, name string) []string {
 	return FieldLineRe(name).FindAllString(CardHeader(text), -1)
 }
 func validSpecUpdate(id, old, next, state, decision string) (string, error) {
+	converting := ConvertsRetiredSpec(id, old, next)
 
 	for _, field := range append(append([]string(nil), managedFields...), FieldTaskGroup, FieldHandoffTo, "SIZE", FieldDifficulty, FieldRisk, FieldScale, FieldType, FieldTaskBranch, FieldIntegrationTarget) {
 		if len(fieldLines(next, field)) > 1 {
@@ -206,6 +214,9 @@ func validSpecUpdate(id, old, next, state, decision string) (string, error) {
 	}
 
 	for _, field := range managedFields {
+		if converting && (field == "DISPATCH_ID" || field == "EXECUTION_EPOCH") && len(fieldLines(next, field)) == 0 {
+			continue
+		}
 		if !reflect.DeepEqual(fieldLines(old, field), fieldLines(next, field)) {
 			return "", withUpdateHint(kanbanError("board.transaction_managed", field), managedFieldHint(field))
 		}
@@ -332,9 +343,15 @@ func (tx *Tx) UpdateDocumentFull(id string, o UpdateOptions) error {
 			if version.ContractFrozen && state == "backlog" {
 				state = "frozen"
 			}
-			specErr = CheckRetiredSpec(id, text)
-			if specErr == nil && !converting && !slices.Equal(fieldLines(s.Text, FieldTaskGroup), fieldLines(text, FieldTaskGroup)) {
+			specErr = CheckLegacyGroupCard(id, text)
+			if specErr == nil {
+				specErr = CheckAddedGroupPrerequisites(id, s.Text, text)
+			}
+			if specErr == nil && !converting && len(fieldLines(text, FieldTaskGroup)) > len(fieldLines(s.Text, FieldTaskGroup)) {
 				specErr = kanbanError("board.groups_retired")
+			}
+			if specErr == nil && converting {
+				specErr = tx.checkLegacyGroupConversionDependents(id, s.Text)
 			}
 			if specErr == nil {
 				specErr = rejectFrozenHandoffMutation(tx, s, text)
@@ -398,4 +415,58 @@ func contractDecisionRecord(decision string, before, after map[string]string) st
 	}{nowStamp(), decision, before, after}
 	b, _ := json.MarshalIndent(record, "", "  ")
 	return "```json\n" + string(b) + "\n```"
+}
+
+func (tx *Transaction) checkLegacyGroupConversionDependents(id, oldText string) error {
+	groups := LegacyGroupIDsOf(oldText)
+	if len(groups) == 0 {
+		return nil
+	}
+	groupSet := make(map[string]struct{}, len(groups))
+	for _, g := range groups {
+		if ValidTaskGroup(g) {
+			groupSet[g] = struct{}{}
+		}
+	}
+	if len(groupSet) == 0 {
+		return nil
+	}
+	b, err := tx.sqliteRead.BoardView()
+	if err != nil {
+		return err
+	}
+	var dependents []string
+	matched := map[string]struct{}{}
+	for _, otherID := range slices.Sorted(maps.Keys(b.Entries)) {
+		if otherID == id {
+			continue
+		}
+		if _, closed := closedImportStates[b.Entries[otherID].State]; closed {
+			continue
+		}
+		otherText, err := b.Document(otherID)
+		if err != nil || IsLegacyGroupCard(otherText) {
+			continue
+		}
+		refs, err := PrerequisiteIDsFrom(otherText, otherID)
+		if err != nil {
+			continue
+		}
+		for _, ref := range refs {
+			if _, ok := groupSet[ref]; ok {
+				dependents = append(dependents, otherID)
+				matched[ref] = struct{}{}
+				break
+			}
+		}
+	}
+	if len(dependents) == 0 {
+		return nil
+	}
+	return kanbanError(
+		"legacy_group.conversion_blocked_by_dependents",
+		id,
+		strings.Join(slices.Sorted(maps.Keys(matched)), ", "),
+		strings.Join(dependents, ", "),
+	)
 }

@@ -1,6 +1,7 @@
 package web
 
 import (
+	"cmp"
 	"context"
 	"net/http"
 	"slices"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/i18n"
 )
 
@@ -93,7 +95,7 @@ func (s *server) buildDetail(ctx context.Context, reader ReadOnlyProject, isLoca
 	prereqIDs, prereqErr := board.PrerequisiteIDsFrom(task.Text, task.TaskID)
 	detail := TaskDetail{
 		Card: card, Text: task.Text,
-		Sections: sections, Acceptance: acceptance, Prerequisites: make([]PrerequisiteRef, len(prereqIDs)),
+		Sections: sections, Acceptance: acceptance, Prerequisites: []PrerequisiteRef{},
 		Documents: []DocumentRef{{Path: "spec.md", Label: "spec.md"}}, Decisions: []api.DecisionRecord{}, AvailableActions: []string{},
 	}
 	if prereqErr != nil {
@@ -103,6 +105,9 @@ func (s *server) buildDetail(ctx context.Context, reader ReadOnlyProject, isLoca
 		var problem error
 		if task.State == "backlog" {
 			problem = s.backend.StartProblem(task)
+			if problem == nil && board.IsLegacyGroupCard(task.Text) {
+				problem = board.CheckLegacyGroupCard(task.TaskID, task.Text)
+			}
 		}
 		detail.AvailableActions = boardActions(task, local, window, problem)
 		if detail.AvailableActions == nil {
@@ -110,7 +115,15 @@ func (s *server) buildDetail(ctx context.Context, reader ReadOnlyProject, isLoca
 		}
 		if problem != nil {
 			detail.StartProblem = problem.Error()
-			detail.TalkPrompt = i18n.Text(lang, "actions.talk_prompt", task.TaskID, s.backend.Location(task.TaskID), problem.Error())
+			if board.IsLegacyGroupCard(task.Text) {
+				groupIDs := board.LegacyGroupIDsOf(task.Text)
+				if len(groupIDs) == 0 {
+					groupIDs = []string{task.TaskID}
+				}
+				detail.TalkPrompt = config.LegacyGroupConversionPrompt(lang, s.backend.Project().Name, groupIDs)
+			} else {
+				detail.TalkPrompt = i18n.Text(lang, "actions.talk_prompt", task.TaskID, s.backend.Location(task.TaskID), problem.Error())
+			}
 		}
 	}
 	var wait sync.WaitGroup
@@ -135,7 +148,74 @@ func (s *server) buildDetail(ctx context.Context, reader ReadOnlyProject, isLoca
 	for _, path := range paths {
 		wait.Go(func() { probe(path) })
 	}
-	for i, prereqID := range prereqIDs {
+	var groupMembers map[string][]api.TaskSummary
+	var groupListErr error
+	if slices.ContainsFunc(prereqIDs, board.ValidTaskGroup) {
+		list, err := reader.List(ctx, "")
+		if err != nil {
+			groupListErr = err
+			mu.Lock()
+			detail.Warnings = append(detail.Warnings, err.Error())
+			mu.Unlock()
+		} else {
+			groupMembers = map[string][]api.TaskSummary{}
+			for _, item := range list.Tasks {
+				if item.TaskGroup != "" {
+					groupMembers[item.TaskGroup] = append(groupMembers[item.TaskGroup], item)
+				}
+			}
+			for g := range groupMembers {
+				slices.SortFunc(groupMembers[g], func(a, b api.TaskSummary) int { return cmp.Compare(a.TaskID, b.TaskID) })
+			}
+		}
+	}
+	type prereqSlot struct {
+		ref   PrerequisiteRef
+		fetch bool
+	}
+	var slots []prereqSlot
+	seenPrereq := map[string]struct{}{}
+	for _, prereqID := range prereqIDs {
+		if board.ValidTaskGroup(prereqID) {
+			if groupListErr != nil {
+				continue
+			}
+			members := groupMembers[prereqID]
+			if len(members) == 0 {
+				mu.Lock()
+				detail.Warnings = append(detail.Warnings, i18n.Text(lang, "board.task_references_a_missing_prerequisite_id", task.TaskID, prereqID))
+				mu.Unlock()
+				continue
+			}
+			for _, member := range members {
+				if _, dup := seenPrereq[member.TaskID]; dup {
+					continue
+				}
+				seenPrereq[member.TaskID] = struct{}{}
+				slots = append(slots, prereqSlot{
+					ref: PrerequisiteRef{
+						TaskID:    member.TaskID,
+						Title:     member.Title,
+						State:     member.State,
+						Satisfied: board.TaskSummarySatisfiesPrerequisite(member.State, member.Result),
+					},
+				})
+			}
+			continue
+		}
+		if _, dup := seenPrereq[prereqID]; dup {
+			continue
+		}
+		seenPrereq[prereqID] = struct{}{}
+		slots = append(slots, prereqSlot{ref: PrerequisiteRef{TaskID: prereqID}, fetch: true})
+	}
+	detail.Prerequisites = make([]PrerequisiteRef, len(slots))
+	for i, slot := range slots {
+		if !slot.fetch {
+			detail.Prerequisites[i] = slot.ref
+			continue
+		}
+		prereqID := slot.ref.TaskID
 		wait.Go(func() {
 			prereqTask, err := reader.Task(ctx, prereqID)
 			if err != nil {

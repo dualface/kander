@@ -10,6 +10,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/launch"
 	"github.com/dualface/kander/v2/internal/remote"
 )
@@ -170,6 +171,15 @@ func (a *App) handleTaskActionKey(key string) tea.Cmd {
 
 func (a *App) talkAboutStartProblem(source taskActionSource) {
 	entry := source.snapshot.Entry
+	if board.IsLegacyGroupCard(source.snapshot.Text) {
+		groupIDs := board.LegacyGroupIDsOf(source.snapshot.Text)
+		if len(groupIDs) == 0 {
+			groupIDs = []string{entry.TaskID}
+		}
+		a.chatDraft = config.LegacyGroupConversionPrompt("", a.projectName, groupIDs)
+		a.openChat()
+		return
+	}
 	a.chatDraft = t("actions.talk_prompt", entry.TaskID, entry.Path, source.startProblem.Error())
 	a.openChat()
 }

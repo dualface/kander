@@ -19,16 +19,17 @@ import (
 )
 
 type importRecord struct {
-	Snapshot         string               `json:"snapshot"`
-	Source           string               `json:"source"`
-	Files            int                  `json:"files"`
-	Tasks            int                  `json:"tasks"`
-	ImportedAt       time.Time            `json:"imported_at"`
-	DefaultedSize    []string             `json:"defaulted_size,omitempty"`
-	Warnings         []api.ImportWarning  `json:"warnings,omitempty"`
-	AddedTasks       int                  `json:"added_tasks,omitzero"`
-	ExistingTasks    []string             `json:"existing_tasks,omitempty"`
-	SkippedConflicts []api.ImportConflict `json:"skipped_conflicts,omitempty"`
+	Snapshot             string                          `json:"snapshot"`
+	Source               string                          `json:"source"`
+	Files                int                             `json:"files"`
+	Tasks                int                             `json:"tasks"`
+	ImportedAt           time.Time                       `json:"imported_at"`
+	DefaultedSize        []string                        `json:"defaulted_size,omitempty"`
+	Warnings             []api.ImportWarning             `json:"warnings,omitempty"`
+	UnfinishedTaskGroups []api.ImportUnfinishedTaskGroup `json:"unfinished_task_groups,omitempty"`
+	AddedTasks           int                             `json:"added_tasks,omitzero"`
+	ExistingTasks        []string                        `json:"existing_tasks,omitempty"`
+	SkippedConflicts     []api.ImportConflict            `json:"skipped_conflicts,omitempty"`
 }
 
 func (r importRecord) existing(info api.Project, source string) api.ImportResult {
@@ -40,8 +41,8 @@ func (r importRecord) existing(info api.Project, source string) api.ImportResult
 func (r importRecord) result(info api.Project, source string) api.ImportResult {
 	return api.ImportResult{
 		Project: info, Source: source, Files: r.Files, Tasks: r.Tasks, Snapshot: r.Snapshot,
-		DefaultedSize: r.DefaultedSize, Warnings: r.Warnings, AddedTasks: r.AddedTasks,
-		ExistingTasks: r.ExistingTasks, SkippedConflicts: r.SkippedConflicts,
+		DefaultedSize: r.DefaultedSize, Warnings: r.Warnings, UnfinishedTaskGroups: r.UnfinishedTaskGroups,
+		AddedTasks: r.AddedTasks, ExistingTasks: r.ExistingTasks, SkippedConflicts: r.SkippedConflicts,
 	}
 }
 
@@ -182,21 +183,9 @@ func (s *Server) importPreparedSource(ctx context.Context, req api.ImportRequest
 		return result, err
 	}
 
-	{
-		for id, card := range snap.Cards {
-			if err := board.CheckRetiredSpec(id, card.Spec); err != nil {
-				return result, importRejected(err.Error())
-			}
-			for name := range card.Documents {
-				if strings.HasPrefix(name, "dispatches/") {
-					return result, importRejected("legacy dispatches are retired")
-				}
-			}
-		}
-		for path := range snap.SharedFiles {
-			if group, _, ok := sharedRecordLocation(path); ok && (group == serviceGroup || group == "00000000-dispatch-group" || board.ValidTaskGroup(group) && !strings.HasPrefix(group, "00000000-")) {
-				return result, importRejected("legacy group records are retired")
-			}
+	for path := range snap.SharedFiles {
+		if group, _, ok := sharedRecordLocation(path); ok && group == serviceGroup {
+			return result, importRejected("service control records cannot be imported from a v1 board")
 		}
 	}
 	info, _, err := s.register(api.RegisterProject{Name: req.Project, Remote: req.Remote}, registerMeta{ctx: ctx})
@@ -228,7 +217,7 @@ func (s *Server) importPreparedSource(ctx context.Context, req api.ImportRequest
 	}
 	actor := resolveEventActor(ctx, "server")
 
-	txErr := p.writeTx(ctx, func(tx *board.Tx) error {
+	txErr := p.writeImportTx(ctx, func(tx *board.Tx) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -344,6 +333,8 @@ func (s *Server) importPreparedSource(ctx context.Context, req api.ImportRequest
 			})
 		}
 
+		unfinishedGroups := collectImportUnfinishedTaskGroups(snap)
+
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -359,15 +350,16 @@ func (s *Server) importPreparedSource(ctx context.Context, req api.ImportRequest
 		}
 		now := p.server.now()
 		rec := importRecord{
-			Snapshot:         snapshotKey,
-			Source:           displaySource,
-			Files:            snap.FileCount,
-			Tasks:            plan.tasks,
-			ImportedAt:       now,
-			DefaultedSize:    plan.defaultedSize,
-			Warnings:         warnings,
-			ExistingTasks:    plan.existingCards,
-			SkippedConflicts: plan.skipped,
+			Snapshot:             snapshotKey,
+			Source:               displaySource,
+			Files:                snap.FileCount,
+			Tasks:                plan.tasks,
+			ImportedAt:           now,
+			DefaultedSize:        plan.defaultedSize,
+			Warnings:             warnings,
+			UnfinishedTaskGroups: unfinishedGroups,
+			ExistingTasks:        plan.existingCards,
+			SkippedConflicts:     plan.skipped,
 		}
 		if plan.merge {
 			rec.AddedTasks = len(plan.addedCards)
@@ -483,4 +475,20 @@ func importPathsOverlap(first, second string) bool {
 		return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 	}
 	return contains(first, second) || contains(second, first)
+}
+
+func collectImportUnfinishedTaskGroups(snap board.V1DirectorySnapshot) []api.ImportUnfinishedTaskGroup {
+	groups := board.UnfinishedLegacyTaskGroupsFromSnapshot(snap)
+	if len(groups) == 0 {
+		return nil
+	}
+	out := make([]api.ImportUnfinishedTaskGroup, 0, len(groups))
+	for _, g := range groups {
+		out = append(out, api.ImportUnfinishedTaskGroup{
+			GroupID:           g.GroupID,
+			UnfinishedMembers: g.UnfinishedMembers,
+			ReferencingTasks:  g.ReferencingTasks,
+		})
+	}
+	return out
 }

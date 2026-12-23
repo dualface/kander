@@ -569,8 +569,8 @@ func claim(ctx context.Context, s *Session, cfg *config.Config, task, owner, dec
 			return fail(&api.Error{Code: api.CodeHandoffInvalid, Message: config.Text("launch.handoff_start_not_enabled", current.TaskID)})
 		}
 		req.ExpectedRevision = current.Revision
-		if board.TaskGroupFrom(current.Text) != "" {
-			return fail(errors.New(config.Text("board.groups_retired")))
+		if board.IsLegacyGroupCard(current.Text) {
+			return fail(errors.New(config.LegacyGroupConversionPrompt("", s.Info.Name, legacyGroupIDsForTask(current.TaskID, current.Text))))
 		}
 		{
 			var cwdErr error
@@ -641,20 +641,26 @@ func NewPickCommand() *cobra.Command {
 
 func runPick(args []string) error {
 	return withOperationSession(func(ctx context.Context, session *Session) error {
-		var task api.TaskSummary
+		var current api.Task
 		var err error
 		if len(args) == 0 {
+			var task api.TaskSummary
 			task, err = SelectTask(ctx, session, "backlog", os.Stdin, stdout)
+			if err != nil {
+				return fail(err)
+			}
+			current, err = session.Project.Show(ctx, task.TaskID)
 		} else {
-			var current api.Task
 			current, err = session.Project.Show(ctx, args[0])
-			task = api.TaskSummary{TaskID: current.TaskID, Revision: current.Revision, State: current.State}
 		}
 		if err != nil {
 			return fail(err)
 		}
-		revision := task.Revision
-		moved, err := session.MoveTask(ctx, task.TaskID, api.Move{State: "todo", ExpectedRevision: &revision})
+		if board.IsLegacyGroupCard(current.Text) && current.State != "done" && current.State != "archived" && current.State != "trash" {
+			return fail(errors.New(config.LegacyGroupConversionPrompt("", session.Info.Name, legacyGroupIDsForTask(current.TaskID, current.Text))))
+		}
+		revision := current.Revision
+		moved, err := session.MoveTask(ctx, current.TaskID, api.Move{State: "todo", ExpectedRevision: &revision})
 		if err != nil {
 			return fail(err)
 		}

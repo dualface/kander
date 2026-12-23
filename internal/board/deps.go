@@ -1,10 +1,18 @@
 package board
 
 import (
+	"errors"
 	"sort"
 	"strings"
 	"sync"
 )
+
+type legacyGroupProblemError struct {
+	err error
+}
+
+func (e *legacyGroupProblemError) Error() string { return e.err.Error() }
+func (e *legacyGroupProblemError) Unwrap() error { return e.err }
 
 func taskGroupMembers(documents map[string]string) map[string][]string {
 	members := map[string][]string{}
@@ -71,29 +79,34 @@ func taskDependencies(entry Entry, board Board, texts map[string]string, members
 		return TaskDependencies{}, nil
 	}
 	sourceGroup := taskGroupFrom(texts[entry.TaskID])
+	for _, prerequisiteID := range prerequisiteIDs {
+		if taskGroupRe.MatchString(prerequisiteID) {
+			continue
+		}
+		if _, ok := board.Entries[prerequisiteID]; !ok {
+			return TaskDependencies{}, kanbanError(
+				"board.task_references_a_missing_prerequisite_id", entry.TaskID, prerequisiteID,
+			)
+		}
+	}
 	groupMembers, err := expandLegacyGroupPrerequisites(membership, prerequisiteIDs)
 	if err != nil {
-		return TaskDependencies{}, err
+		return TaskDependencies{}, &legacyGroupProblemError{err: err}
 	}
 	var internalTasks, externalTasks, groups, expanded []string
 	for _, prerequisiteID := range prerequisiteIDs {
 		if taskGroupRe.MatchString(prerequisiteID) {
 			members := groupMembers[prerequisiteID]
 			if len(members) == 0 {
-				return TaskDependencies{}, kanbanError(
-					"board.task_references_a_missing_prerequisite_id", entry.TaskID, prerequisiteID,
-				)
+				return TaskDependencies{}, &legacyGroupProblemError{
+					err: kanbanError("board.task_references_a_missing_prerequisite_id", entry.TaskID, prerequisiteID),
+				}
 			}
 			groups = append(groups, prerequisiteID)
 			expanded = append(expanded, members...)
 			continue
 		}
-		prerequisite, ok := board.Entries[prerequisiteID]
-		if !ok {
-			return TaskDependencies{}, kanbanError(
-				"board.task_references_a_missing_prerequisite_id", entry.TaskID, prerequisiteID,
-			)
-		}
+		prerequisite := board.Entries[prerequisiteID]
 		prerequisiteGroup := taskGroupFrom(texts[prerequisite.TaskID])
 		if sourceGroup != "" && prerequisiteGroup == sourceGroup {
 			internalTasks = append(internalTasks, prerequisiteID)
@@ -331,9 +344,11 @@ func dependencyProblems(board Board, selected map[string]struct{}, skipStates ma
 		if err != nil {
 			if _, seen := reportedErrors[taskID]; !seen {
 				reportedErrors[taskID] = struct{}{}
+				var lgErr *legacyGroupProblemError
 				problems = append(problems, Problem{
-					Path:    board.Entries[taskID].Path,
-					Message: err.Error(),
+					Path:        board.Entries[taskID].Path,
+					Message:     err.Error(),
+					legacyGroup: errors.As(err, &lgErr),
 				})
 			}
 		} else {

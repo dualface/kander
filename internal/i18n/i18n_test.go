@@ -22,6 +22,7 @@ var argumentPattern = regexp.MustCompile(`\.V([0-9]+)`)
 var testCatalogFiles = []string{
 	"locales/tiers/%s.json",
 	"locales/compact/%s.json",
+	"locales/legacygroup/%s.json",
 	"locales/assessment/%s.json",
 	"locales/project/%s.json",
 	"locales/rebind/%s.json",

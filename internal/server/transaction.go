@@ -80,6 +80,14 @@ func (p *project) readPinnedTx(ctx context.Context, onPinned func() error, fn fu
 }
 
 func (p *project) writeTx(ctx context.Context, fn func(*board.Tx) error) error {
+	return p.writeTxMode(ctx, true, fn)
+}
+
+func (p *project) writeImportTx(ctx context.Context, fn func(*board.Tx) error) error {
+	return p.writeTxMode(ctx, false, fn)
+}
+
+func (p *project) writeTxMode(ctx context.Context, checkRetired bool, fn func(*board.Tx) error) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -92,8 +100,10 @@ func (p *project) writeTx(ctx context.Context, fn func(*board.Tx) error) error {
 		if err := fn(tx); err != nil {
 			return err
 		}
-		if err := tx.CheckRetiredWrites(); err != nil {
-			return apiError(api.CodeBoardRejected, err.Error())
+		if checkRetired {
+			if err := tx.CheckRetiredWrites(); err != nil {
+				return apiError(api.CodeBoardRejected, err.Error())
+			}
 		}
 		return nil
 	})
@@ -268,17 +278,34 @@ func (p *project) taskFromTx(r *board.ReadTx, id string, claim *claimRecord) (ap
 	return t, nil
 }
 
+func (p *project) allowsUnclaimedConversionTx(r *board.ReadTx, id string, h holder, converting bool) (bool, error) {
+	if !converting || h.token != "" || h.generation != 0 || h.invalid != nil || h.members != nil {
+		return false, nil
+	}
+	claim, found, err := p.readClaimTx(r, id)
+	if err != nil {
+		return false, err
+	}
+	return !found || (claim.Status != api.ClaimActive && claim.Status != claimPending), nil
+}
+
 func (p *project) mutationGuardTx(tx *board.Tx, id string, h holder, terminate bool, converting ...bool) error {
 	s, err := tx.Snapshot(id)
 	if err != nil {
 		return err
 	}
-	if !terminate && !slices.Contains(converting, true) {
-		if err := board.CheckRetiredSpec(id, s.Text); err != nil {
+	isConverting := slices.Contains(converting, true)
+	if !terminate && !isConverting {
+		if err := board.CheckLegacyGroupCard(id, s.Text); err != nil {
 			return apiError(api.CodeBoardRejected, err.Error())
 		}
 	}
 	if !claimedState(s.Entry.State) && h.token == "" && h.generation == 0 {
+		return nil
+	}
+	if unclaimed, err := p.allowsUnclaimedConversionTx(&tx.ReadTx, id, h, isConverting); err != nil {
+		return err
+	} else if unclaimed {
 		return nil
 	}
 	_, _, err = p.holderDecisionTx(&tx.ReadTx, id, h, claimedState(s.Entry.State), writeEvent(terminate))

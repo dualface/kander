@@ -167,7 +167,7 @@ var workflowSites = []workflowSite{
 		"takeover/replace": {`call p.takeover`},
 	}},
 
-	{"project.go", `takeover`, 18, 0, map[string][]string{
+	{"project.go", `takeover`, 19, 0, map[string][]string{
 		"takeover/replace": {
 			`strings.TrimSpace(req.Decision) == ""`,
 			`req.StartOrderID != ""`,
@@ -183,7 +183,6 @@ var workflowSites = []workflowSite{
 			`err != nil || !found || r.ExecutionID != req.ExecutionID || r.Generation != req.ExpectedGeneration+1`,
 			`call tx.BeginTakeoverEntry`,
 			`call p.validObservationTicket`,
-			`board.MetadataFrom(snapshot.Text, "DISPATCH_ID") != ""`,
 		},
 		"takeover/restart": {
 			`ownedRestart`,
@@ -583,7 +582,7 @@ var workflowSites = []workflowSite{
 		},
 	}},
 
-	{"migrate.go", `importPreparedSource`, 31, 0, map[string][]string{
+	{"migrate.go", `importPreparedSource`, 30, 0, map[string][]string{
 		"import/stage": {
 			`!api.ValidProjectName(req.Project)`,
 			`req.Remote != "" && !api.SafeGitRemote(req.Remote)`,
@@ -595,11 +594,8 @@ var workflowSites = []workflowSite{
 			`ctx.Err() != nil`,
 			`!uploaded`,
 			`else`,
-			`range snap.Cards`,
-			`range card.Documents`,
-			`strings.HasPrefix(name, "dispatches/")`,
 			`range snap.SharedFiles`,
-			`ok && (group == serviceGroup || group == "00000000-dispatch-group" || board.ValidTaskGroup(group) && !strings.HasPrefix(group, "00000000-"))`,
+			`ok && group == serviceGroup`,
 			`uploaded && upload.digest != "" && len(snap.Remnants) == 0`,
 			`ctx == nil || ctx.Value(eventOriginKey{}) == nil`,
 			`range plan.addedCards`,

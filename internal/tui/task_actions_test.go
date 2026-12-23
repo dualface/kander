@@ -217,6 +217,23 @@ func TestTaskActionTalkPrefillsChat(t *testing.T) {
 	testassert.Nil(t, app.Chat, "chat did not close")
 }
 
+func TestTaskActionTalkLegacyGroupPrefillsSharedPrompt(t *testing.T) {
+	group := "20261219-tui-legacy-group"
+	problem := board.CheckLegacyGroupCard("20260914-action-task", "- TASK_GROUP: "+group+"\n")
+	app, source, sent := talkTestApp(t, problem)
+	app.projectName = "demo"
+	source.startProblem = problem
+	source.snapshot.Text = "# Legacy\n\n- TASK_GROUP: " + group + "\n"
+	app.LoadTaskActions = func(string) (taskActionSource, error) { return source, nil }
+	chooseTaskAction(t, app, actionTalk)
+	want := config.LegacyGroupConversionPrompt("", "demo", []string{group})
+	testassert.False(t, app.Chat == nil || app.Chat.input.Value() != want, "legacy group chat draft mismatch: got %q want %q", app.Chat.input.Value(), want)
+	runPendingWork(t, app)
+	app.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	runPendingWork(t, app)
+	testassert.DeepEq(t, *sent, []string{want})
+}
+
 func TestTaskActionTalkSelectionChanged(t *testing.T) {
 	app, _, sent := talkTestApp(t, errors.New("blocked"))
 	app.Update(keyMsg("m"))

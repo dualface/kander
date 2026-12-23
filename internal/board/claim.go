@@ -132,6 +132,9 @@ func verifyDispatchlessHandoff(tx *Transaction, s Snapshot, releases []DispatchR
 			return recordConflict("dispatchless handoff hides a dispatch release")
 		}
 	}
+	if !IsLegacyGroupCard(s.Text) {
+		return nil
+	}
 	entries, err := tx.listTaskSubdir(s, "dispatches")
 	if errors.Is(err, os.ErrNotExist) {
 		return nil

@@ -127,7 +127,6 @@ func RunImport(ctx context.Context, opts ImportOptions) (ImportOutcome, error) {
 	defer signal.Stop(signals)
 	return runImportWithSignals(ctx, opts, signals)
 }
-
 func NewImportCommand() *cobra.Command {
 	var o importOptions
 	c := &cobra.Command{
@@ -159,6 +158,18 @@ func NewImportCommand() *cobra.Command {
 type importOptions struct {
 	data, name, remote, from string
 	skipConflicts            bool
+}
+
+func importUnfinishedGroupIDs(groups []api.ImportUnfinishedTaskGroup) []string {
+	ids := make([]string, 0, len(groups))
+	for _, g := range groups {
+		if g.GroupID != "" {
+			ids = append(ids, g.GroupID)
+		} else if len(g.UnfinishedMembers) > 0 {
+			ids = append(ids, g.UnfinishedMembers[0])
+		}
+	}
+	return ids
 }
 
 func runImportWithSignals(parent context.Context, opts ImportOptions, signals chan os.Signal) (ImportOutcome, error) {
@@ -248,6 +259,14 @@ func importCommand(o importOptions, target string, stdout, stderr io.Writer, tty
 			return command.Fail(err)
 		}
 		return 1
+	}
+	if len(outcome.Result.UnfinishedTaskGroups) > 0 {
+		notice := config.LegacyGroupImportNotice("", outcome.Result.Project.Name, importUnfinishedGroupIDs(outcome.Result.UnfinishedTaskGroups))
+		if command.JSON() {
+			command.Notify("legacy_task_groups", notice)
+		} else {
+			fmt.Fprintln(stderr, notice)
+		}
 	}
 	if command.JSON() {
 		return command.Result(outcome.Result)
