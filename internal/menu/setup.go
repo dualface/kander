@@ -38,13 +38,14 @@ type ServerChoice struct {
 }
 
 type SetupOptions struct {
-	Language       string
-	Server         ServerChoice
-	Source         SetupSource
-	Interactive    bool
-	AdjustConfig   func(*config.Config)
-	ReportServices func([]ServiceOutcome)
-	QuietProgress  bool
+	Language          string
+	Server            ServerChoice
+	Source            SetupSource
+	Interactive       bool
+	AdjustConfig      func(*config.Config)
+	AfterConfigRepair func(backupPath string)
+	ReportServices    func([]ServiceOutcome)
+	QuietProgress     bool
 }
 
 type FileOp string
@@ -111,6 +112,9 @@ func RunInstallSteps(opts SetupOptions) SetupResult {
 	}
 	result.syncRules(paths)
 	result.repairConfig(opts)
+	if opts.AfterConfigRepair != nil {
+		opts.AfterConfigRepair(result.ConfigBackupPath)
+	}
 	if opts.Source != SetupRefresh {
 		result.cleanLegacy(paths)
 	}

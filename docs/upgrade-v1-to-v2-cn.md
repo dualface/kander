@@ -25,7 +25,8 @@
    - **第 3/3 步 · Kander v2 使用指引**：以当前界面语言展示 v1 → v2 核心变化、日常高频命令与文档入口。
 3. **持久化状态与平滑退出**：
    - 向导完成或你在首次启动时主动取消后，Kander 会在 `host.json` 写入 `v1_migration_guided_at`，后续启动不再重复弹出。
-   - 若向导运行中途被强杀或关闭终端，Kander 会保留 `v1_migration_pending`（连同修复前的配置摘要与实际备份路径），下次重新运行 `kander` 或 `kander install` 时自动衔接恢复。
+   - 若在运行裸 `kander` 或 `kander install` 前先运行了 `kander list` 等普通子命令，自动版本刷新会在改写 1.x `config.json` 前记录 `v1_migration_pending`、改写前的配置摘要以及原始 1.x 备份路径到 `host.json`，确保后续向导第 1 步仍展示原始 1.x 备份与已折叠/已清理键。
+   - 若向导运行中途被强杀或关闭终端（包括版本刷新已改写配置但向导尚未完成时），Kander 会保留 `v1_migration_pending` 以及同一份原始备份路径与修复前摘要，下次重新运行 `kander` 或 `kander install` 时自动衔接恢复。
    - 若当前目录已绑定到 v2 项目，结束后直接进入看板；若当前目录仍未绑定，则输出已迁移项目的 `cd <目录> && kander` 入口命令（或下一步提示）并以状态码 `0` 正常退出。
 
 ## 随时独立重跑：`kander migrate`
@@ -75,8 +76,9 @@ kander migrate --from ~/works/demo-app
    - **仅本机绑定（`--local`）**：适用于单机仓库，或 `origin` 含多 URL / 凭据的场景。
 3. 若检测到旧 `.kander/` 或 `.kander/share/terminals/`，按提示选择清理配置或复制自定义终端定义。
 4. 选择是否自动将本地有效审核配置初始化为服务端 **Project Policy**。
-5. 向导会自动探测本机运行中服务端的实际数据目录（兼容自定义 `--data` 端口）或上传至远端服务端完成导入，随后执行绑定（写入 `.kander-config.json`、登记 `host.json`、写入 `AGENTS.md`/`CLAUDE.md` 规则引用）。
-6. **按提示手动提交规则文件**（命令限定了 `--only`，不会把你此前暂存的其他代码一并提交）：
+5. 向导会自动探测本机运行中服务端的实际数据目录（兼容自定义 `--data` 端口）或上传至远端服务端完成导入，随后执行绑定（写入 `.kander-config.json`、登记 `host.json`、写入 `AGENTS.md`/`CLAUDE.md` 规则引用）。在本机服务器模式且没有可用服务管理器（或本机服务端尚未启动）且未被 `HostInstallPolicy` 禁用时，向导会在导入前沿用所选监听地址自动启动本机 `kander server`。
+6. **处理未完成的旧版任务组**：若导入的 v1 看板包含未完成任务组（`unfinished_task_groups`），`kander migrate` 会输出与 `kander server import` 相同的提示与可复制给 Agent 的转换提示词（指向 `rules/snippets/legacy-group-conversion.md`），不阻塞导入或其他非任务组卡片（即使后续绑定失败也会输出）。
+7. **按提示手动提交规则文件**（命令限定了 `--only`，不会把你此前暂存的其他代码一并提交）：
 
 ```text
 cd /path/to/your-repo
@@ -85,7 +87,7 @@ git add -- AGENTS.md && git commit --only -m "chore: add Kander v2 project rules
 
 *（本机绑定模式无需 `&& git push`。）*
 
-7. **核对并处理旧 `kanban/`**：运行 `kander` 或 `kander list` 确认所有历史卡片都在 v2 看板中后，再自行归档或移除保留在本地的旧 `kanban/` 目录。
+8. **核对并处理旧 `kanban/`**：运行 `kander` 或 `kander list` 确认所有历史卡片都在 v2 看板中后，再自行归档或移除保留在本地的旧 `kanban/` 目录。
 
 ### 方式二：手动命令行导入（适合脚本化或远端服务端上传）
 
@@ -135,8 +137,9 @@ kander resume --agent <agent> --decision "user: take over v1 card" --message "Co
 - **导入提示 `board_rejected`（冲突或源卡校验失败）**：
   - 向已有项目合入时，`kander migrate` 会提供 `--skip-conflicts` 重试选项（保留目标已有卡片，并输出新增数量与跳过的冲突卡 ID）。
   - 若源卡片格式不合规，修复 `kanban/` 下对应文件后重新执行提示的 `kander server import ...` 或 `kander migrate --from <项目目录>`。
-- **本机目标服务端不可达**：
-  - 若目标配置指向尚未启动的本机回环地址，`kander migrate` 会拒绝静默写入默认数据目录。请先启动目标服务端（`kander server start` 或检查 `kander service status`），再运行 `kander migrate --from <项目目录>`。
+- **本机目标服务端不可达或启动失败**：
+  - 当目标指向本机默认配置的服务端、没有可用服务管理器且未被 `HostInstallPolicy` 禁用时，`kander migrate` 会在导入前沿用已选监听地址自动启动 `kander server`；若启动失败，会输出失败原因和 `kander migrate --from <项目目录>` 重试命令，且不影响其余项目。
+  - 若项目 overlay 指向另一处尚未启动的本机回环地址（或嵌入方通过 `HostInstallPolicy` 禁用了服务端），`kander migrate` 会拒绝静默写入默认数据目录。请先启动目标服务端（`kander server start` 或检查 `kander service status`），再运行 `kander migrate --from <项目目录>`。
 - **含 `working/` 卡片时选择 `--local` 被提示受限**：
   - 服务端在存在 `working/` 进行中卡片时会以 `binding_busy` 拒绝 `--local` 绑定。请改选 `origin` 绑定，或先跳过待卡片离开 `working/` 后重试。
 - **同名项目已绑定到其他仓库**：

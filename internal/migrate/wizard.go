@@ -11,27 +11,31 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/install"
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/server"
+	"github.com/dualface/kander/v2/internal/servicectl"
 )
 
 type RunOptions struct {
-	UI               install.WizardUI
-	PreRepairSummary *config.V1ConfigSummary
-	ConfigRepaired   bool
-	BackupPath       string
-	ScanDir          string
-	FromDir          string
-	FirstRun         bool
-	CWD              string
-	Out              io.Writer
-	Err              io.Writer
-	ErrTTY           bool
-	RunImport        func(context.Context, server.ImportOptions) (server.ImportOutcome, error)
-	RunInit          func(context.Context, remote.InitOptions) (remote.InitOutcome, error)
-	MarkGuided       func(time.Time) error
+	UI                install.WizardUI
+	PreRepairSummary  *config.V1ConfigSummary
+	ConfigRepaired    bool
+	BackupPath        string
+	LocalServerListen string
+	ScanDir           string
+	FromDir           string
+	FirstRun          bool
+	CWD               string
+	Out               io.Writer
+	Err               io.Writer
+	ErrTTY            bool
+	RunImport         func(context.Context, server.ImportOptions) (server.ImportOutcome, error)
+	RunInit           func(context.Context, remote.InitOptions) (remote.InitOutcome, error)
+	StartLocalServer  func(context.Context, servicectl.StartOptions) (api.ServerInfo, error)
+	MarkGuided        func(time.Time) error
 }
 
 type RunResult struct {

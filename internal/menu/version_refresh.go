@@ -13,70 +13,43 @@ import (
 	"github.com/dualface/kander/v2/internal/version"
 )
 
-// The version refresh brings what a kander version writes outside its binary up to that version
-// the first time the global entry runs a subcommand with a version host.json does not record. It
-// runs the install steps without the services and without a question (RunInstallSteps with
-// SetupRefresh); what doctor would have to ask about is listed as pending. It never records the
-// install completion: bare kander still enters the install flow for the new version.
-
-// VersionRefreshStatus says what one call of RefreshForVersion did.
 type VersionRefreshStatus int
 
 const (
-	// VersionRefreshCurrent means host.json already records the running version, or the call
-	// was not made (a test without the refresh injected).
 	VersionRefreshCurrent VersionRefreshStatus = iota
-	// VersionRefreshNotGlobalEntry means the running binary is not the global entry, so it only
-	// names the mismatch.
 	VersionRefreshNotGlobalEntry
-	// VersionRefreshBusy means another kander process holds the refresh lock.
 	VersionRefreshBusy
-	// VersionRefreshDone means every step succeeded and host.json records the running version.
 	VersionRefreshDone
-	// VersionRefreshFailed means a step failed; nothing was recorded, so the next command tries
-	// again.
 	VersionRefreshFailed
-	// VersionRefreshCheckFailed means the check before the steps failed (host.json, the global
-	// entry, or the lock could not be read); no step ran.
 	VersionRefreshCheckFailed
 )
 
-// VersionRefresh is the outcome of one RefreshForVersion call.
 type VersionRefresh struct {
-	Status VersionRefreshStatus
-	// Running is the version of this binary; Recorded the version host.json held.
-	Running, Recorded string
-	// Executable is the running binary, named when it is not the global entry.
+	Status     VersionRefreshStatus
+	Running    string
+	Recorded   string
 	Executable string
-	// Elapsed is how long the steps took.
-	Elapsed time.Duration
-	// Pending lists what kander doctor would ask about or must run for; it is not a failure.
-	Pending []string
-	// Failures lists the failed steps.
-	Failures []string
-	// Steps is what the install steps did.
-	Steps SetupResult
+	Elapsed    time.Duration
+	Pending    []string
+	Failures   []string
+	Steps      SetupResult
 }
 
-// VersionRefreshNotice is one line of the outcome with its --json notice code.
 type VersionRefreshNotice struct {
 	Code string
 	Text string
 }
 
-// Ran reports whether the steps ran, to the end or to a failure.
 func (r VersionRefresh) Ran() bool {
 	return r.Status == VersionRefreshDone || r.Status == VersionRefreshFailed
 }
 
-// Notice codes of the version refresh.
 const (
 	NoticeVersionRefreshed      = "version_refreshed"
 	NoticeVersionRefreshFailed  = "version_refresh_failed"
 	NoticeVersionRefreshSkipped = "version_refresh_skipped"
 )
 
-// Notices renders the outcome as one line for the refresh itself. A refresh that was not needed or found the lock taken renders nothing.
 func (r VersionRefresh) Notices() []VersionRefreshNotice {
 	var out []VersionRefreshNotice
 	elapsed := r.Elapsed.Round(100 * time.Millisecond).String()
@@ -105,26 +78,18 @@ func (r VersionRefresh) withPending(text string) string {
 	return text + " " + config.Text("versionrefresh.pending", oneLine(r.Pending))
 }
 
-// oneLine joins items into one line of text.
 func oneLine(items []string) string {
 	return strings.Join(strings.Fields(strings.Join(items, "; ")), " ")
 }
 
-// Seams of the refresh: tests decide whether the running binary is the global entry, and only a
-// test that injects the refresh lets RefreshForVersion run at all.
 var (
 	runningFromGlobalEntry = install.RunningFromGlobalEntry
 	versionRefreshInjected atomic.Bool
 )
 
-// RefreshForVersion runs the version refresh when host.json records another version than the
-// running one, or none. Only the global entry refreshes; another binary only reports the
-// mismatch. The refresh holds a lock and never waits for it: a process that finds it taken skips
-// the refresh. It never fails the caller: the outcome carries what to report.
 func RefreshForVersion() VersionRefresh {
 	out := VersionRefresh{Running: version.String()}
 	if testing.Testing() && !versionRefreshInjected.Load() {
-		// A test of another package that runs a command must never touch the real home.
 		return out
 	}
 	home, err := remote.Home()
@@ -157,7 +122,6 @@ func RefreshForVersion() VersionRefresh {
 		return out
 	}
 	defer release()
-	// Another process may have finished the refresh between the first read and the lock.
 	if record, err = remote.ReadHostRecord(home); err != nil {
 		return out.failBefore(err)
 	}
@@ -181,20 +145,36 @@ func (r VersionRefresh) failBefore(err error) VersionRefresh {
 	return r
 }
 
-// runSteps runs the install steps as the version refresh: no services, no questions, and
-// config.json repaired only when it exists. What doctor would ask about is pending.
 func (r *VersionRefresh) runSteps(record remote.HostRecord) {
+	var v1Pending bool
+	var preSummary *config.V1ConfigSummary
+	if record.V1MigrationGuidedAt == "" {
+		cwd, _ := os.Getwd()
+		if record.V1MigrationPending || detectV1(cwd).Detected {
+			v1Pending = true
+			if record.V1MigrationSummary != nil {
+				copied := *record.V1MigrationSummary
+				preSummary = &copied
+			} else if inspected, err := config.InspectV1ConfigMigration(); err == nil {
+				preSummary = &inspected
+			}
+			savePendingV1Migration(preSummary, record.V1MigrationBackupPath)
+		}
+	}
 	var steps SetupResult
-	// The refresh reports through notices; the lines the steps write are dropped.
-	CaptureReport(func() { steps = RunInstallSteps(SetupOptions{Source: SetupRefresh}) })
+	setupOpts := SetupOptions{Source: SetupRefresh}
+	if v1Pending {
+		setupOpts.AfterConfigRepair = func(backupPath string) {
+			savePendingV1Migration(preSummary, backupPath)
+		}
+	}
+	CaptureReport(func() { steps = RunInstallSteps(setupOpts) })
 	r.Steps = steps
 	r.Failures = append(r.Failures, steps.Failures...)
 	r.Pending = append(r.Pending, steps.Pending...)
 	r.addPending(record)
 }
 
-// addPending lists what an interactive doctor would ask about: the cleanup of
-// other kander executables on PATH.
 func (r *VersionRefresh) addPending(record remote.HostRecord) {
 	pathList := os.Getenv("PATH")
 	if record.Scan != nil && record.Scan.Path != "" {

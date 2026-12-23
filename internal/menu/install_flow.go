@@ -1,6 +1,7 @@
 package menu
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -22,10 +23,11 @@ import (
 )
 
 type PostV1GuideInput struct {
-	PreSummary     *config.V1ConfigSummary
-	ConfigRepaired bool
-	BackupPath     string
-	CWD            string
+	PreSummary        *config.V1ConfigSummary
+	ConfigRepaired    bool
+	BackupPath        string
+	LocalServerListen string
+	CWD               string
 }
 
 type PostV1GuideResult struct {
@@ -130,10 +132,7 @@ func runInstallFlowOutcome(ui install.WizardUI, handoff bool) (int, StartupInsta
 	docOutcome := installDoctor(doctorRun{Source: SetupInstall, Language: choice.Language, Server: server,
 		Interactive: true, Tools: installTools(), Binaries: pathKanderBinaries(),
 		DeferLegacyProjectRepair: in.V1Upgrade || pending}, installReport)
-	backupPath := docOutcome.Steps.ConfigBackupPath
-	if backupPath == "" {
-		backupPath = savedBackup
-	}
+	backupPath := cmp.Or(savedBackup, docOutcome.Steps.ConfigBackupPath)
 	if (in.V1Upgrade || pending) && !v1MigrationGuided() {
 		savePendingV1Migration(preSummary, backupPath)
 	}
@@ -142,10 +141,11 @@ func runInstallFlowOutcome(ui install.WizardUI, handoff bool) (int, StartupInsta
 	if (in.V1Upgrade || pending) && PostV1InstallGuide != nil && !v1MigrationGuided() {
 		cwd, _ := os.Getwd()
 		guide := PostV1InstallGuide(ui, PostV1GuideInput{
-			PreSummary:     preSummary,
-			ConfigRepaired: docOutcome.Steps.ConfigRepaired || pending,
-			BackupPath:     backupPath,
-			CWD:            cwd,
+			PreSummary:        preSummary,
+			ConfigRepaired:    docOutcome.Steps.ConfigRepaired || pending,
+			BackupPath:        backupPath,
+			LocalServerListen: server.Listen,
+			CWD:               cwd,
 		})
 		if guide.Ran {
 			outcome.V1Guided = true
@@ -260,7 +260,8 @@ func wizardInput() install.WizardInput {
 	}
 	in.Upgrades = pendingUpgrades(in.ServerURL)
 	cwd, _ := os.Getwd()
-	in.V1Upgrade = detectV1(cwd).Detected
+	pendingV1, _, _ := readPendingV1Migration()
+	in.V1Upgrade = detectV1(cwd).Detected || pendingV1
 	in.Upgrade = in.WorkerService || in.ServerService || len(in.Upgrades) > 0 || installRecorded() || in.V1Upgrade
 	if !in.NoServer {
 		in.TestServer = func(url string) (install.ServerProbe, error) {

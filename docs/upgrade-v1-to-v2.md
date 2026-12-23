@@ -25,7 +25,8 @@ When you launch bare `kander` or `kander install` for the first time after upgra
    - **Step 3/3 · Kander v2 Usage Guide**: Displays localized v2 highlights, everyday commands, and documentation pointers.
 3. **Clean completion or resumption**:
    - Once completed (or explicitly cancelled during first run), Kander records `v1_migration_guided_at` in `host.json` so subsequent launches do not repeat the wizard.
-   - If the terminal is closed mid-wizard before completing or cancelling, Kander remembers `v1_migration_pending` (along with the pre-repair config summary and backup path) and resumes the guide on your next launch of `kander` or `kander install`.
+   - If you run an ordinary subcommand such as `kander list` before launching bare `kander` or `kander install`, automatic version refresh inspects the 1.x `config.json` before rewriting it and records `v1_migration_pending`, the pre-repair summary, and the original 1.x backup path in `host.json`, so Step 1 of the wizard still shows the original 1.x backup and folded/retired keys.
+   - If the terminal is closed mid-wizard before completing or cancelling (including after version refresh has rewritten `config.json`), Kander keeps `v1_migration_pending` with the same original backup path and pre-repair config summary and resumes the guide on your next launch of `kander` or `kander install`.
    - If the current directory is bound to a v2 project, Kander opens its board directly. If the current directory is still unbound, Kander prints the `cd <project> && kander` commands for your imported projects (or next-step hints) and exits cleanly with status `0`.
 
 ## Re-Running the Migration Wizard Anytime (`kander migrate`)
@@ -75,8 +76,9 @@ In Step 2 of `kander migrate` (or via `kander migrate --scan <dir>` / `kander mi
    - **Local-only binding (`--local`)**: for single-host repos without a shared remote or with multi-URL/credentialed `origin`.
 3. Optionally clean retired `.kander/` project files and copy `.kander/share/terminals/*.json` into `~/.local/share/kander/terminals/`.
 4. Choose whether to initialize server **Project Policy** automatically.
-5. Kander imports the v1 `kanban/` board into the target server (works for local running servers with default or custom `--data` directories as well as remote servers via upload) and binds the checkout (`.kander-config.json`, host registration in `host.json`, and `AGENTS.md`/`CLAUDE.md` rules references).
-6. **Commit the rules files yourself** using the printed rules-only Git command (so pre-staged changes are not swept in):
+5. Kander imports the v1 `kanban/` board into the target server (works for local running servers with default or custom `--data` directories as well as remote servers via upload) and binds the checkout (`.kander-config.json`, host registration in `host.json`, and `AGENTS.md`/`CLAUDE.md` rules references). When targeting the local server on a host without a service manager (or with the local server stopped) and server management is not disabled by `HostInstallPolicy`, the wizard automatically starts the local `kander server` on your chosen listen address before importing.
+6. **Convert any unfinished legacy task groups**: If the imported v1 board contains unfinished task groups (`unfinished_task_groups`), `kander migrate` prints the same localized notice and copy-pasteable Agent conversion prompt (`rules/snippets/legacy-group-conversion.md`) as `kander server import` without blocking the import or ordinary cards (even if binding fails).
+7. **Commit the rules files yourself** using the printed rules-only Git command (so pre-staged changes are not swept in):
 
 ```text
 cd /path/to/your-repo
@@ -85,7 +87,7 @@ git add -- AGENTS.md && git commit --only -m "chore: add Kander v2 project rules
 
 *(Omit `&& git push` for local-only bindings.)*
 
-7. **Verify and retire old `kanban/`**: Open the v2 board (`kander` or `kander list`) and verify all cards are present. Once satisfied, archive or remove the untouched local `kanban/` directory manually.
+8. **Verify and retire old `kanban/`**: Open the v2 board (`kander` or `kander list`) and verify all cards are present. Once satisfied, archive or remove the untouched local `kanban/` directory manually.
 
 ### Option B: Manual CLI Import (Scriptable / Remote Upload)
 
@@ -137,8 +139,9 @@ For a full walkthrough of daily v2 workflows, see [Getting Started (CN)](getting
 - **Import rejected with `board_rejected` (card conflicts or validation errors)**:
   - When merging into an existing non-empty project, `kander migrate` offers retrying with `--skip-conflicts` (keeping existing destination cards and reporting added vs. skipped card IDs).
   - If source cards fail validation, fix the source files under `kanban/` and re-run the printed `kander server import ...` command or `kander migrate --from <project-dir>`.
-- **Target local server unreachable**:
-  - When a checkout points to a local loopback server that is stopped, `kander migrate` refuses to silently write into the default data directory. Start your server (`kander server start` or `kander service status`) and re-run `kander migrate --from <project-dir>`.
+- **Target local server unreachable or fails to start**:
+  - When targeting the host's configured local server without a service manager (and not disabled by `HostInstallPolicy`), `kander migrate` attempts to start `kander server` automatically on the chosen listen address before importing. If starting fails, it prints the reason and the `kander migrate --from <project-dir>` retry command without blocking remaining projects.
+  - When a checkout overlay points to a separate unreachable local loopback server (or local server startup is disabled by `HostInstallPolicy`), `kander migrate` refuses to silently write into the default data directory. Start your server (`kander server start` or `kander service status`) and re-run `kander migrate --from <project-dir>`.
 - **`binding_busy` when choosing `--local` with active `working/` cards**:
   - Kander server refuses `--local` binding while tasks are in `working/`. Either bind to `origin`, or skip the project until the cards leave `working/` and re-run `kander migrate --from <project-dir>`.
 - **Same project name already bound to another repository**:
