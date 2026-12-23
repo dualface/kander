@@ -11,11 +11,12 @@ import (
 )
 
 type StartupInstall struct {
-	NotGlobalEntry bool
-	Enter          bool
-	StepsPending   bool
-	Upgrades       []install.ProcessUpgrade
-	NoServices     bool
+	NotGlobalEntry     bool
+	Enter              bool
+	StepsPending       bool
+	V1MigrationPending bool
+	Upgrades           []install.ProcessUpgrade
+	NoServices         bool
 }
 
 func CheckStartupInstall() StartupInstall {
@@ -41,10 +42,16 @@ func CheckStartupInstall() StartupInstall {
 	}
 	defer release()
 	out.StepsPending, _ = setupStepsNeeded(home)
+	out.V1MigrationPending = v1MigrationPending(home)
 	out.Upgrades = pendingUpgrades(ConfiguredServer().URL)
 	out.NoServices = servicesMissing()
-	out.Enter = out.StepsPending || len(out.Upgrades) > 0 || out.NoServices
+	out.Enter = out.StepsPending || out.V1MigrationPending || len(out.Upgrades) > 0 || out.NoServices
 	return out
+}
+
+func v1MigrationPending(home string) bool {
+	record, err := remote.ReadHostRecord(home)
+	return err == nil && record.V1MigrationPending && record.V1MigrationGuidedAt == ""
 }
 
 func servicesMissing() bool {

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/config"
@@ -16,19 +17,21 @@ import (
 	"github.com/dualface/kander/v2/internal/install"
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/server"
+	"github.com/dualface/kander/v2/internal/servicectl"
 )
 
 type ProjectImportResult struct {
-	Root           string
-	ProjectName    string
-	Binding        string
-	Tasks          int
-	Existing       bool
-	RulesWritten   []string
-	PolicyWritten  bool
-	Remarks        []string
-	HadInitWarning bool
-	Err            error
+	Root             string
+	ProjectName      string
+	Binding          string
+	Tasks            int
+	Existing         bool
+	SkippedConflicts []string
+	RulesWritten     []string
+	PolicyWritten    bool
+	Remarks          []string
+	HadInitWarning   bool
+	Err              error
 }
 
 func runProjectStep(ctx context.Context, ui install.WizardUI, opts RunOptions, out, errOut io.Writer) ([]ProjectImportResult, error) {
@@ -36,7 +39,7 @@ func runProjectStep(ctx context.Context, ui install.WizardUI, opts RunOptions, o
 	importedRoots := map[string]bool{}
 	boundOverlays := map[string]string{}
 	if opts.FromDir != "" {
-		cand, ok, err := InspectProjectDir(ctx, opts.FromDir)
+		cand, ok, err := InspectExplicitProjectDir(ctx, opts.FromDir)
 		if err != nil {
 			return results, errors.New(config.Text("migrate.manual_path_not_v1", opts.FromDir, err.Error()))
 		}
@@ -142,7 +145,7 @@ func runProjectStep(ctx context.Context, ui install.WizardUI, opts RunOptions, o
 			if err != nil {
 				return results, err
 			}
-			cand, ok, err := InspectProjectDir(ctx, dir)
+			cand, ok, err := InspectExplicitProjectDir(ctx, dir)
 			if err != nil || !ok {
 				reason := "kanban/"
 				if err != nil {
@@ -279,7 +282,8 @@ func migrateOneProject(
 	name = strings.TrimSpace(name)
 	result.ProjectName = name
 
-	localMode := true
+	explicitLocal := false
+	gitRemote := ""
 	if cand.SafeOrigin {
 		mode, err := ui.Select(
 			config.Text("migrate.binding_mode_title", name),
@@ -293,7 +297,11 @@ func migrateOneProject(
 		if err != nil {
 			return result, err
 		}
-		localMode = mode == "local"
+		if mode == "local" {
+			explicitLocal = true
+		} else {
+			gitRemote = cand.RemoteURL
+		}
 	}
 
 	if cand.HasLegacyInstall {
@@ -324,15 +332,15 @@ func migrateOneProject(
 		policyMode = remote.InitPolicySkip
 	}
 
-	gitRemote := ""
-	if !localMode {
-		gitRemote = cand.RemoteURL
+	targetURL, targetErr := resolveCandidateServerURL(cand.Root)
+	var targetDataDir string
+	if targetErr == nil && servicectl.Local(targetURL) {
+		targetDataDir = resolveRunningLocalDataDir(ctx, targetURL)
 	}
-	manualImportCmd := formatManualImportCommand(cand.Root, name, cand.BoardDir, gitRemote)
-	manualInitCmd := formatManualInitCommand(cand.Root, name, localMode)
+	manualImportCmd := formatManualImportCommand(cand.Root, name, cand.BoardDir, gitRemote, targetDataDir)
+	manualInitCmd := formatManualInitCommand(cand.Root, name, explicitLocal)
 
 	fmt.Fprintln(out, config.Text("migrate.import_starting", cand.BoardDir, name))
-	targetURL, targetErr := resolveCandidateServerURL(cand.Root)
 	if targetErr != nil {
 		fmt.Fprintln(errOut, config.Text("migrate.import_failed", name, targetErr.Error()))
 		fmt.Fprintln(errOut, config.Text("migrate.import_manual_hint", manualImportCmd))
@@ -345,6 +353,7 @@ func migrateOneProject(
 	}
 	importOpts := server.ImportOptions{
 		Target:  targetURL,
+		DataDir: targetDataDir,
 		Project: name,
 		Remote:  gitRemote,
 		From:    cand.BoardDir,
@@ -386,7 +395,17 @@ func migrateOneProject(
 	}
 	result.Tasks = impOutcome.Result.Tasks
 	result.Existing = impOutcome.Result.Existing
-	if impOutcome.Result.Existing {
+	if len(impOutcome.Result.SkippedConflicts) > 0 {
+		var skippedIDs []string
+		for _, c := range impOutcome.Result.SkippedConflicts {
+			if c.ID != "" {
+				skippedIDs = append(skippedIDs, c.ID)
+			}
+		}
+		result.Tasks = impOutcome.Result.AddedTasks
+		result.SkippedConflicts = skippedIDs
+		fmt.Fprintln(out, config.Text("migrate.import_success_with_skips", name, impOutcome.Result.AddedTasks, strings.Join(skippedIDs, ", ")))
+	} else if impOutcome.Result.Existing {
 		fmt.Fprintln(out, config.Text("migrate.import_existing", name, impOutcome.Result.Tasks))
 	} else {
 		fmt.Fprintln(out, config.Text("migrate.import_success", name, impOutcome.Result.Tasks))
@@ -405,7 +424,7 @@ func migrateOneProject(
 		Dir:         cand.Root,
 		ProjectName: name,
 		ProjectSet:  true,
-		Local:       localMode,
+		Local:       explicitLocal,
 		PolicyMode:  policyMode,
 		OnRemark: func(code, text string) {
 			remarks = append(remarks, text)
@@ -594,8 +613,23 @@ func resolveCandidateServerURL(root string) (string, error) {
 	return config.DefaultServerURL, nil
 }
 
-func formatManualImportCommand(root, name, boardDir, gitRemote string) string {
+func resolveRunningLocalDataDir(ctx context.Context, targetURL string) string {
+	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	info, err := servicectl.Info(probeCtx, targetURL)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(info.DataDir)
+}
+
+func formatManualImportCommand(root, name, boardDir, gitRemote, dataDir string) string {
 	cmd := "cd " + shellQuote(root) + " && kander server import --project " + shellQuote(name) + " --from " + shellQuote(boardDir)
+	if dataDir != "" {
+		if defDir, err := servicectl.DataDir(""); err != nil || normalizePathKey(defDir) != normalizePathKey(dataDir) {
+			cmd += " --data " + shellQuote(dataDir)
+		}
+	}
 	if gitRemote != "" {
 		cmd += " --git-remote " + shellQuote(gitRemote)
 	}

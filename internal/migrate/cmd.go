@@ -30,11 +30,25 @@ func NewCommand() *cobra.Command {
 			if scanSet && fromSet {
 				return command.Usage("migrate.flag_conflict_scan_from")
 			}
-			if scanSet && strings.TrimSpace(scanDir) == "" {
-				return command.Usage("migrate.scan_dir_invalid")
+			if scanSet {
+				if strings.TrimSpace(scanDir) == "" {
+					return command.Usage("migrate.scan_dir_invalid")
+				}
+				if _, err := expandDir(scanDir); err != nil {
+					return command.Usage("migrate.scan_dir_invalid")
+				}
 			}
-			if fromSet && strings.TrimSpace(fromDir) == "" {
-				return command.Usage("migrate.scan_dir_invalid")
+			if fromSet {
+				if strings.TrimSpace(fromDir) == "" {
+					return command.Usage("migrate.scan_dir_invalid")
+				}
+				_, ok, err := InspectExplicitProjectDir(context.Background(), fromDir)
+				if err != nil {
+					return command.Usage("migrate.manual_path_not_v1", fromDir, err.Error())
+				}
+				if !ok {
+					return command.Usage("migrate.manual_path_not_v1", fromDir, "kanban/")
+				}
 			}
 			if guide {
 				doc := BuildGuide()

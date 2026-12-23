@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -257,13 +258,17 @@ func TestUnconfiguredTUIDoesNotOpenLocalBoard(t *testing.T) {
 }
 
 func TestStartupInstallV1GuidedUnboundExitsCleanly(t *testing.T) {
+	spacedWant := "cd '/tmp/old projects/v1 demo' && kander"
+	if runtime.GOOS == "windows" {
+		spacedWant = `cd "/tmp/old projects/v1 demo" && kander`
+	}
 	for _, tc := range []struct {
 		name     string
 		imported []string
 		wantSub  string
 	}{
 		{"with imported projects", []string{"/tmp/v1-demo"}, "cd /tmp/v1-demo && kander"},
-		{"with spaced project path", []string{"/tmp/old projects/v1 demo"}, "cd '/tmp/old projects/v1 demo' && kander"},
+		{"with spaced project path", []string{"/tmp/old projects/v1 demo"}, spacedWant},
 		{"without imported projects", nil, "kander migrate"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -334,6 +339,50 @@ func TestPostCopyStillEntersStartupInstallAndV1Guide(t *testing.T) {
 	testassert.True(t, installRan, "post-copy must still enter startup install and v1 guide")
 	testassert.Eq(t, os.Getenv(install.EnvPostCopy), "", "KANDER_POST_COPY must be cleared")
 	testassert.Contains(t, out.String(), "kander migrate")
+}
+
+func TestPendingV1MigrationResumesAfterInterruptedFirstRun(t *testing.T) {
+	setupStartupRun(t, startupRunOpts{writeConfig: true, language: "en", skipInstall: true})
+	home, err := remote.Home()
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, remote.UpdateHostRecord(home, func(r *remote.HostRecord) error {
+		r.InstalledVersion = "2.0.0"
+		r.V1MigrationPending = true
+		return nil
+	}))
+
+	oldCheck, oldRun, oldRes, oldPending, oldOut := checkStartupInstall, runStartupInstall, runStartupInstallResult, runPendingV1Guide, doctorAckOut
+	checkStartupInstall = func() menu.StartupInstall {
+		return menu.StartupInstall{Enter: true, V1MigrationPending: true}
+	}
+	runStartupInstall = nil
+	runStartupInstallResult = func() menu.StartupInstallOutcome {
+		t.Fatal("pending v1 migration must resume guide directly without repeating base install")
+		return menu.StartupInstallOutcome{}
+	}
+	pendingCalled := false
+	runPendingV1Guide = func() menu.StartupInstallOutcome {
+		pendingCalled = true
+		_ = remote.UpdateHostRecord(home, func(r *remote.HostRecord) error {
+			r.V1MigrationPending = false
+			r.V1MigrationGuidedAt = "2026-12-23T12:00:00Z"
+			return nil
+		})
+		return menu.StartupInstallOutcome{Confirmed: true, V1Guided: true, Cancelled: true, BoundCWD: false}
+	}
+	var out strings.Builder
+	doctorAckOut = &out
+	t.Cleanup(func() {
+		checkStartupInstall, runStartupInstall, runStartupInstallResult, runPendingV1Guide, doctorAckOut = oldCheck, oldRun, oldRes, oldPending, oldOut
+	})
+
+	testassert.Eq(t, Run(), 0, "resumed pending v1 guide must exit 0 in unbound cwd")
+	testassert.True(t, pendingCalled)
+	testassert.Contains(t, out.String(), "kander migrate")
+	rec, err := remote.ReadHostRecord(home)
+	testassert.NoErr(t, err)
+	testassert.False(t, rec.V1MigrationPending)
+	testassert.NotEq(t, rec.V1MigrationGuidedAt, "")
 }
 
 func TestRemoteBoardReadsAndActionsWithoutLocalBoard(t *testing.T) {

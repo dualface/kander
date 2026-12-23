@@ -424,7 +424,7 @@ func TestRunWizardEndToEnd(t *testing.T) {
 	testassert.NoErr(t, testassert.ErrOf(os.Stat(filepath.Join(repo, "AGENTS.md"))), "AGENTS.md written")
 
 	testassert.Contains(t, out.String(), "git add")
-	testassert.Contains(t, out.String(), "kander takeover")
+	testassert.Contains(t, out.String(), "kander resume --agent")
 
 	cli, err := client.New(httpServer.URL, "test-check")
 	testassert.NoErr(t, err)

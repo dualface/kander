@@ -59,6 +59,7 @@ var (
 	checkStartupInstall     = menu.CheckStartupInstall
 	runStartupInstall       func() bool
 	runStartupInstallResult = menu.RunStartupInstallResult
+	runPendingV1Guide       = menu.RunPendingV1Guide
 )
 
 var (
@@ -108,9 +109,12 @@ func Run() int {
 		}
 		if check.Enter {
 			entered = true
-			if runStartupInstall != nil {
+			switch {
+			case runStartupInstall != nil:
 				installOutcome.Confirmed = runStartupInstall()
-			} else {
+			case check.V1MigrationPending && !check.StepsPending && len(check.Upgrades) == 0 && !check.NoServices:
+				installOutcome = runPendingV1Guide()
+			default:
 				installOutcome = runStartupInstallResult()
 			}
 			if installOutcome.Confirmed && !installOutcome.V1Guided {

@@ -664,3 +664,46 @@ func initGitRepoForMenuTest(t *testing.T, dir string) {
 	out, err := cmd.CombinedOutput()
 	testassert.NoErr(t, err, "git init: %s", string(out))
 }
+
+func TestV1UpgradePersistsPendingFlagBeforeGuideAndClearsWhenGuided(t *testing.T) {
+	env := newSetupEnv(t)
+	quietWizardLanguage(t)
+	stubServices(t, &fakeServices{})
+	flowSeams(t)
+
+	oldDetect, oldGuide := detectV1, PostV1InstallGuide
+	detectV1 = func(string) install.V1Detection {
+		return install.V1Detection{Detected: true, HasScopeConfig: true}
+	}
+	pendingDuringGuide := false
+	PostV1InstallGuide = func(_ install.WizardUI, _ PostV1GuideInput) PostV1GuideResult {
+		rec, err := remote.ReadHostRecord(env.client)
+		testassert.NoErr(t, err)
+		pendingDuringGuide = rec.V1MigrationPending
+		return PostV1GuideResult{Ran: true, BoundCWD: false}
+	}
+	t.Cleanup(func() {
+		detectV1 = oldDetect
+		PostV1InstallGuide = oldGuide
+	})
+
+	code, _ := runInstallFlowOutcome(newScriptUI(t, "", "local", "", ""), false)
+	testassert.Eq(t, code, 0)
+	testassert.True(t, pendingDuringGuide, "v1_migration_pending must be persisted in host.json before entering PostV1InstallGuide")
+	testassert.True(t, v1MigrationPending(env.client), "unmarked host must stay pending so interrupted terminals resume migration")
+
+	resumed := false
+	PostV1InstallGuide = func(_ install.WizardUI, _ PostV1GuideInput) PostV1GuideResult {
+		resumed = true
+		testassert.NoErr(t, remote.UpdateHostRecord(env.client, func(r *remote.HostRecord) error {
+			r.V1MigrationPending = false
+			r.V1MigrationGuidedAt = "2026-12-23T12:00:00Z"
+			return nil
+		}))
+		return PostV1GuideResult{Ran: true, Cancelled: true, BoundCWD: false}
+	}
+	outcome := RunPendingV1Guide()
+	testassert.True(t, resumed)
+	testassert.True(t, outcome.V1Guided)
+	testassert.False(t, v1MigrationPending(env.client), "completed/cancelled guide must clear v1_migration_pending")
+}

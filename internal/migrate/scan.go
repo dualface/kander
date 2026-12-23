@@ -105,16 +105,28 @@ func expandDir(raw string) (string, error) {
 }
 
 func InspectProjectDir(ctx context.Context, dir string) (Candidate, bool, error) {
+	return inspectProjectDir(ctx, dir, true)
+}
+
+func InspectExplicitProjectDir(ctx context.Context, dir string) (Candidate, bool, error) {
+	return inspectProjectDir(ctx, dir, false)
+}
+
+func inspectProjectDir(ctx context.Context, dir string, allowClimb bool) (Candidate, bool, error) {
 	abs, err := expandDir(dir)
 	if err != nil {
 		return Candidate{}, false, err
 	}
 	root := abs
 	boardDir := ""
-	if install.IsV1BoardDir(abs) {
+	switch {
+	case install.IsV1BoardDir(abs):
 		boardDir = abs
 		root = filepath.Dir(abs)
-	} else {
+	case install.IsV1BoardDir(filepath.Join(abs, "kanban")):
+		boardDir = filepath.Join(abs, "kanban")
+		root = abs
+	case allowClimb:
 		if mainRoot, mainErr := safeMainWorktree(abs); mainErr == nil && mainRoot != "" {
 			root = mainRoot
 		}

@@ -131,6 +131,7 @@ func defaultMarkGuided(now time.Time) error {
 		return err
 	}
 	return remote.UpdateHostRecord(home, func(r *remote.HostRecord) error {
+		r.V1MigrationPending = false
 		r.V1MigrationGuidedAt = now.UTC().Format(time.RFC3339)
 		return nil
 	})

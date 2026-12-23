@@ -113,6 +113,9 @@ func runInstallFlowOutcome(ui install.WizardUI, handoff bool) (int, StartupInsta
 		if inspected, ierr := config.InspectV1ConfigMigration(); ierr == nil {
 			preSummary = &inspected
 		}
+		if !v1MigrationGuided() {
+			markV1MigrationPending()
+		}
 	}
 	server := ServerChoice{Mode: ServerModeRemote, URL: choice.URL}
 	if choice.Local {
@@ -273,6 +276,44 @@ func v1MigrationGuided() bool {
 	}
 	record, err := remote.ReadHostRecord(home)
 	return err == nil && record.V1MigrationGuidedAt != ""
+}
+
+func markV1MigrationPending() {
+	home, err := remote.Home()
+	if err != nil {
+		return
+	}
+	_ = remote.UpdateHostRecord(home, func(r *remote.HostRecord) error {
+		if r.V1MigrationGuidedAt == "" {
+			r.V1MigrationPending = true
+		}
+		return nil
+	})
+}
+
+func RunPendingV1Guide() StartupInstallOutcome {
+	outcome := StartupInstallOutcome{Confirmed: true}
+	if PostV1InstallGuide == nil || v1MigrationGuided() {
+		return outcome
+	}
+	var preSummary *config.V1ConfigSummary
+	if inspected, err := config.InspectV1ConfigMigration(); err == nil {
+		preSummary = &inspected
+	}
+	cwd, _ := os.Getwd()
+	guide := PostV1InstallGuide(install.TerminalWizardUI{}, PostV1GuideInput{
+		PreSummary:     preSummary,
+		ConfigRepaired: true,
+		CWD:            cwd,
+	})
+	if guide.Ran {
+		outcome.V1Guided = true
+		outcome.Cancelled = guide.Cancelled
+		outcome.BoundCWD = guide.BoundCWD
+		outcome.Imported = guide.Imported
+		outcome.GuideRecordErr = guide.GuideRecordErr
+	}
+	return outcome
 }
 
 func pendingUpgrades(serverURL string) []install.ProcessUpgrade {
