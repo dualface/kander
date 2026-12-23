@@ -2,17 +2,14 @@ package launch
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/dualface/kander/v2/internal/config"
-	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/process"
 )
 
@@ -63,6 +60,35 @@ func (codexSessionProvider) rolloutScan(task, cwd string, floor time.Time) (*cod
 type codexScanner struct{ *codexRolloutScan }
 
 func (s codexScanner) Candidates(ctx context.Context) ([]string, error) {
+	previous := s.reason
+	ids, err := s.candidates(ctx, nowFn())
+	if err != nil {
+		if !errors.Is(err, context.DeadlineExceeded) {
+			s.reason = previous
+			return nil, err
+		}
+		s.reason = max(previous, s.reason)
+		if s.reason == rolloutIgnored {
+			return nil, err
+		}
+	}
+	if len(ids) > 0 {
+		return ids, nil
+	}
+	switch s.reason {
+	case rolloutLimit:
+		return nil, launchError("launch.codex_rollout_limit", codexMaxBytes>>20, codexMaxRecords)
+	case rolloutPromptMismatch:
+		return nil, launchError("launch.codex_rollout_prompt_mismatch")
+	case rolloutDirectoryMismatch:
+		return nil, launchError("launch.codex_rollout_directory_mismatch")
+	}
+	return nil, nil
+}
+
+type codexAdoptionScanner struct{ *codexRolloutScan }
+
+func (s codexAdoptionScanner) Candidates(ctx context.Context) ([]string, error) {
 	return s.candidates(ctx, nowFn())
 }
 
@@ -78,7 +104,7 @@ func (p codexSessionProvider) AdoptionScan(task, cwd, taskFile string, floor tim
 			return nil, err
 		}
 	}
-	return codexScanner{scan}, nil
+	return codexAdoptionScanner{scan}, nil
 }
 
 func adoptionTaskFilePrefixes(task, taskFile string) ([]string, error) {
@@ -138,13 +164,23 @@ func codexRolloutNameTime(base string) (time.Time, bool) {
 	return named, err == nil
 }
 
+type rolloutRejection uint8
+
+const (
+	rolloutIgnored rolloutRejection = iota
+	rolloutDirectoryMismatch
+	rolloutPromptMismatch
+	rolloutLimit
+)
+
 type codexRolloutScan struct {
 	root          string
 	prefixes      []string
 	launchStart   time.Time
 	cwd           string
 	firstUserOnly bool
-	settled       map[string]struct{}
+	reason        rolloutRejection
+	settled       map[string]rolloutRejection
 
 	opened int
 }
@@ -155,11 +191,12 @@ func newCodexRolloutScan(root string, prefixes []string, launchStart time.Time, 
 		prefixes:    prefixes,
 		launchStart: launchStart.Truncate(time.Millisecond),
 		cwd:         cwd,
-		settled:     map[string]struct{}{},
+		settled:     map[string]rolloutRejection{},
 	}
 }
 
 func (s *codexRolloutScan) candidates(ctx context.Context, now time.Time) ([]string, error) {
+	s.reason = rolloutIgnored
 	var sessions []string
 	seen := map[string]struct{}{}
 	for _, day := range codexCandidateDays(s.launchStart, now) {
@@ -191,16 +228,17 @@ func (s *codexRolloutScan) candidates(ctx context.Context, now time.Time) ([]str
 }
 
 func (s *codexRolloutScan) check(ctx context.Context, path string, entry os.DirEntry) (string, error) {
-	if _, ok := s.settled[path]; ok {
+	if reason, ok := s.settled[path]; ok {
+		s.reason = max(s.reason, reason)
 		return "", nil
 	}
 	base := entry.Name()
 	if !entry.Type().IsRegular() || !strings.HasPrefix(base, "rollout-") || !strings.HasSuffix(base, ".jsonl") {
-		s.settled[path] = struct{}{}
+		s.settled[path] = rolloutIgnored
 		return "", nil
 	}
 	if named, ok := codexRolloutNameTime(base); ok && named.Before(s.launchStart.Add(-codexRolloutNameSkew)) {
-		s.settled[path] = struct{}{}
+		s.settled[path] = rolloutIgnored
 		return "", nil
 	}
 	info, err := entry.Info()
@@ -211,23 +249,34 @@ func (s *codexRolloutScan) check(ctx context.Context, path string, entry os.DirE
 		return "", err
 	}
 	s.opened++
-	session, err := s.readSession(ctx, process.OpenFile{Path: path, Info: info})
+	session, err := readRolloutSession(ctx, s.root, process.OpenFile{Path: path, Info: info}, s.prefixes, s.cwd, s.launchStart, s.firstUserOnly)
+	if session.limited {
+		s.reason = rolloutLimit
+		s.settled[path] = rolloutLimit
+	} else if session.id != "" && !session.stale && !session.bound && session.complete {
+		s.reason = max(s.reason, rolloutPromptMismatch)
+	}
 	if err != nil {
 		var mismatch *sessionDirectoryMismatch
 		if errors.As(err, &mismatch) {
-			s.settled[path] = struct{}{}
+			s.reason = max(s.reason, rolloutDirectoryMismatch)
+			s.settled[path] = rolloutDirectoryMismatch
 			return "", nil
 		}
 		return "", err
 	}
+	if session.limited {
+		return "", nil
+	}
 	if session.id == "" {
 		return "", nil
 	}
-	if session.created.IsZero() || session.created.Before(s.launchStart) {
-		s.settled[path] = struct{}{}
+	if session.stale {
+		s.settled[path] = rolloutIgnored
 		return "", nil
 	}
 	if !session.bound {
+		s.reason = max(s.reason, rolloutPromptMismatch)
 		return "", nil
 	}
 	return session.id, nil
@@ -280,111 +329,4 @@ func startsWithAny(text string, prefixes []string) bool {
 		}
 	}
 	return false
-}
-
-type rolloutSession struct {
-	id string
-
-	created time.Time
-
-	bound bool
-}
-
-func (s *codexRolloutScan) readSession(ctx context.Context, observed process.OpenFile) (rolloutSession, error) {
-	file, err := fs.OpenRegularFileIfExists(s.root, observed.Path)
-	if err != nil || file == nil {
-		return rolloutSession{}, launchError("launch.session_repair_binding_missing")
-	}
-	defer file.Close()
-	info, err := file.Stat()
-	if err != nil || observed.Info == nil || !os.SameFile(info, observed.Info) {
-		return rolloutSession{}, launchError("launch.session_repair_changed")
-	}
-	decoder := json.NewDecoder(io.LimitReader(file, 1<<20))
-	var session rolloutSession
-	for index := range 64 {
-		if err := ctx.Err(); err != nil {
-			return rolloutSession{}, err
-		}
-		var record struct {
-			Type      string `json:"type"`
-			Timestamp string `json:"timestamp"`
-			Payload   struct {
-				ID        string `json:"id"`
-				CWD       string `json:"cwd"`
-				Timestamp string `json:"timestamp"`
-				Type      string `json:"type"`
-				Role      string `json:"role"`
-				Message   string `json:"message"`
-				Content   []struct {
-					Text string `json:"text"`
-					Type string `json:"type"`
-				} `json:"content"`
-			} `json:"payload"`
-		}
-		if err := decoder.Decode(&record); err != nil {
-			return session, nil
-		}
-		if index == 0 {
-			if record.Type != "session_meta" || !config.ValidSessionReference(record.Payload.ID) {
-				return rolloutSession{}, nil
-			}
-			if !matchesSessionDirectory(record.Payload.CWD, s.cwd) {
-				return rolloutSession{}, &sessionDirectoryMismatch{launchError("launch.session_repair_directory_mismatch")}
-			}
-			session.id = record.Payload.ID
-			session.created = rolloutCreatedAt(record.Payload.Timestamp, record.Timestamp)
-			continue
-		}
-		if record.Type == "event_msg" && record.Payload.Type == "user_message" {
-			session.bound = startsWithAny(record.Payload.Message, s.prefixes)
-			if session.bound || s.firstUserOnly {
-				return session, nil
-			}
-		}
-		if record.Type == "response_item" && record.Payload.Role == "user" {
-			contextOnly := len(record.Payload.Content) > 0
-			for _, content := range record.Payload.Content {
-				if content.Type == "input_text" || content.Type == "text" {
-					if s.firstUserOnly && isCodexStartupContext(content.Text) {
-						continue
-					}
-					session.bound = startsWithAny(content.Text, s.prefixes)
-					if session.bound || s.firstUserOnly {
-						return session, nil
-					}
-				} else {
-					contextOnly = false
-				}
-			}
-			if s.firstUserOnly && !contextOnly {
-				return session, nil
-			}
-		}
-	}
-	return session, nil
-}
-
-func isCodexStartupContext(text string) bool {
-	text = strings.TrimSpace(text)
-	if strings.HasPrefix(text, "<environment_context>") && strings.HasSuffix(text, "</environment_context>") {
-		return true
-	}
-	rest, ok := strings.CutPrefix(text, "# AGENTS.md instructions")
-	return ok && (strings.HasPrefix(rest, " for ") || strings.HasPrefix(rest, "\n\n")) &&
-		strings.Contains(rest, "\n<INSTRUCTIONS>\n") && strings.HasSuffix(rest, "</INSTRUCTIONS>")
-}
-
-func rolloutCreatedAt(payload, record string) time.Time {
-	for _, value := range []string{payload, record} {
-		if value == "" {
-			continue
-		}
-		created, err := time.Parse(time.RFC3339Nano, value)
-		if err != nil {
-			return time.Time{}
-		}
-		return created
-	}
-	return time.Time{}
 }
