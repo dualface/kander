@@ -102,7 +102,7 @@ func (s *Server) handleImportUpload(w http.ResponseWriter, r *http.Request, name
 	if m.Project != name {
 		return reject(invalidUpload())
 	}
-	for _, state := range board.States {
+	for _, state := range v1RequiredStateDirectories {
 		if _, ok := slices.BinarySearch(m.Directories, state); !ok {
 			return reject(importRejected("source board is missing the directory " + state))
 		}

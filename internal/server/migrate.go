@@ -77,8 +77,18 @@ func checkNoPendingV1Operations(source string) error {
 	return nil
 }
 
+var v1RequiredStateDirectories = []string{
+	"backlog",
+	"todo",
+	"working",
+	"review",
+	"done",
+	"archived",
+	"trash",
+}
+
 func checkV1StateDirectories(source string) error {
-	for _, state := range board.States {
+	for _, state := range v1RequiredStateDirectories {
 		exists, err := fs.DirectoryExists(source, filepath.Join(source, state))
 		if err != nil {
 			return err

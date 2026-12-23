@@ -572,7 +572,7 @@ var workflowSites = []workflowSite{
 			`default`,
 			`!stopShutdown()`,
 			`m.Project != name`,
-			`range board.States`,
+			`range v1RequiredStateDirectories`,
 			`!ok`,
 			`call receiveUpload`,
 			`call s.importPreparedSource`,
