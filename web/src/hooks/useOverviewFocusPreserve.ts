@@ -37,14 +37,14 @@ function pickFallbackControl(container: HTMLElement, saved: SavedFocus): HTMLEle
     return null;
   }
   const hasGeometry = container.getBoundingClientRect().height > 0;
+  let inSection: HTMLElement[] = [];
   if (saved.section && saved.section.isConnected && container.contains(saved.section)) {
-    const inSection = Array.from(saved.section.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
-    if (inSection.length > 0) {
-      const visibleInSection = hasGeometry ? inSection.filter((el) => isInContainerViewport(el, container)) : [];
+    inSection = Array.from(saved.section.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
+    if (hasGeometry && inSection.length > 0) {
+      const visibleInSection = inSection.filter((el) => isInContainerViewport(el, container));
       if (visibleInSection.length > 0) {
         return pickNearestByTop(visibleInSection, saved.top);
       }
-      return inSection[Math.min(saved.index, inSection.length - 1)] ?? inSection[0];
     }
   }
   if (hasGeometry) {
@@ -52,6 +52,9 @@ function pickFallbackControl(container: HTMLElement, saved: SavedFocus): HTMLEle
     if (visible.length > 0) {
       return pickNearestByTop(visible, saved.top);
     }
+  }
+  if (inSection.length > 0) {
+    return inSection[Math.min(saved.index, inSection.length - 1)] ?? inSection[0];
   }
   return all[Math.min(saved.index, all.length - 1)] ?? all[0];
 }
@@ -83,6 +86,13 @@ export function useOverviewFocusPreserve(containerRef: RefObject<HTMLElement | n
     const next = event.relatedTarget;
     if (target instanceof HTMLElement && target.isConnected && (!(next instanceof Node) || !event.currentTarget.contains(next))) {
       savedFocusRef.current = null;
+    }
+  };
+
+  const onScroll = () => {
+    const saved = savedFocusRef.current;
+    if (saved && saved.element.isConnected) {
+      saved.top = saved.element.getBoundingClientRect().top;
     }
   };
 
@@ -127,5 +137,5 @@ export function useOverviewFocusPreserve(containerRef: RefObject<HTMLElement | n
     savedFocusRef.current = null;
   }, deps);
 
-  return { onFocusCapture, onBlurCapture };
+  return { onFocusCapture, onBlurCapture, onScroll };
 }

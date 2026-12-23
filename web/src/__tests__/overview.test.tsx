@@ -714,4 +714,76 @@ describe("cross-project overview views", () => {
     await waitFor(() => expect(within(screen.getAllByRole("article")[1]).queryByRole("button", { name: /need attention/ })).not.toBeInTheDocument());
     expect(document.activeElement).toBe(within(screen.getAllByRole("article")[1]).getByRole("button", { name: "Open alpha board" }));
   });
+
+  it("issues a follow-up read during a slow 2700ms fetch so a fresh state change displays within 5s without stale overwrite (PMQA-007)", async () => {
+    const server = overviewServer();
+    await renderApp(server, "#/inflight", false);
+    await screen.findByText(ALPHA_WORK.title);
+
+    const stream = await waitFor(() => {
+      const found = FakeEventSource.instances.find((es) => es.url.startsWith("/api/overview/events"));
+      expect(found).toBeDefined();
+      return found!;
+    });
+
+    const workingSnapshot = makeOverview({
+      cursor: "e1:50",
+      projects: [
+        {
+          id: "p-alpha",
+          name: "alpha",
+          is_local_cwd: false,
+          counts: { backlog: 2, todo: 1, working: 1, review: 1 },
+          inflight: [ALPHA_WORK, ALPHA_REVIEW],
+        },
+      ],
+    });
+    const reviewSnapshot = makeOverview({
+      cursor: "e1:51",
+      projects: [
+        {
+          id: "p-alpha",
+          name: "alpha",
+          is_local_cwd: false,
+          counts: { backlog: 2, todo: 1, working: 0, review: 2 },
+          inflight: [{ ...ALPHA_WORK, state: "review" }, ALPHA_REVIEW],
+        },
+      ],
+    });
+
+    vi.useFakeTimers();
+    let currentServerSnapshot = workingSnapshot;
+    server.on("GET", "/api/overview", (call) => {
+      const captured = currentServerSnapshot;
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => resolve({ body: captured }), 2700);
+        call.signal?.addEventListener("abort", () => {
+          clearTimeout(timer);
+          const abortErr = new Error("Aborted");
+          abortErr.name = "AbortError";
+          reject(abortErr);
+        });
+      });
+    });
+
+    act(() => {
+      stream.emit("events", { cursor: "e1:50", events: [{ seq: 50, type: "task.moved", task_id: ALPHA_WORK.task_id }] });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+
+    currentServerSnapshot = reviewSnapshot;
+    act(() => {
+      stream.emit("events", { cursor: "e1:51", events: [{ seq: 51, type: "task.moved", task_id: ALPHA_WORK.task_id }] });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+
+    const alphaRegion = screen.getByRole("region", { name: "alpha" });
+    const row = within(alphaRegion).getByRole("button", { name: new RegExp(ALPHA_WORK.title) });
+    expect(row).toHaveTextContent("Review");
+    vi.useRealTimers();
+  });
 });
