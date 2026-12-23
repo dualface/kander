@@ -30,16 +30,20 @@ describe("board", () => {
     expect(screen.queryByRole("region", { name: /^Handed off/ })).not.toBeInTheDocument();
   });
 
-  it("renders columns in order, distinguishes empty and populated columns, and puts each card in its column", async () => {
+  it("renders columns in order with uniform column classes and puts each card in its column", async () => {
     await renderApp(defaultServer([BETA, DELTA, ZETA], []));
     const boardGroup = screen.getByRole("group", { name: "Board" });
     const headings = within(boardGroup).getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent);
     expect(headings).toEqual(["Backlog0", "To do1", "Working1", "Review0", "Done1"]);
-    expect(column("Backlog")).toHaveClass("column-is-empty");
-    expect(column("To do")).toHaveClass("column-has-cards");
-    expect(column("Working")).toHaveClass("column-has-cards");
-    expect(column("Review")).toHaveClass("column-is-empty");
-    expect(column("Done")).toHaveClass("column-has-cards");
+    for (const name of ["Backlog", "To do", "Working", "Review", "Done"]) {
+      const col = column(name);
+      expect(col).toHaveClass("column");
+      expect(col).not.toHaveClass("column-is-empty");
+      expect(col).not.toHaveClass("column-has-cards");
+    }
+    expect(column("Backlog")).toHaveAttribute("data-empty", "true");
+    expect(column("To do")).toHaveAttribute("data-empty", "false");
+    expect(column("Review")).toHaveAttribute("data-empty", "true");
     expect(within(column("To do")).getByText(BETA.title)).toBeInTheDocument();
     expect(within(column("Working")).getByText(DELTA.title)).toBeInTheDocument();
     expect(within(column("Done")).getByText(ZETA.title)).toBeInTheDocument();

@@ -94,7 +94,7 @@
   --radius-tile: 12px;
   --radius-panel: 16px;
   --radius-group: 20px;
-  --radius-card: 22px;
+  --radius-card: 11px;
   --radius-composer: 26px;
   --radius-sheet: 28px;
   --radius-pill: 999px;
@@ -133,7 +133,6 @@
   --size-split-session-inspector: 560px;
   --size-settings-pad-sidebar: 300px;
   --size-readable-max: 720px;
-  --size-board-column-empty: 148px;
   --size-board-column-min: 260px;
   --stroke-hairline: 1;
   --stroke-icon-light: 1.8;

@@ -33,42 +33,58 @@ const DYNAMIC_CLASS_GROUPS: ReadonlyArray<{ prefix: string; names: readonly stri
   { prefix: "ui-toast-${", names: ["ui-toast-success", "ui-toast-error"] },
 ];
 
-function extractCssClasses(css: string): string[] {
-  const withoutKeyframes = css.replace(/@keyframes\s+[^{]+\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/g, "");
-  const selectors: string[] = [];
-  let depth = 0;
-  let token = "";
-  let inMediaPrelude = false;
+interface ParsedStyleRule {
+  selectors: string[];
+  declarations: string;
+  atRules: string[];
+}
 
-  for (let i = 0; i < withoutKeyframes.length; i += 1) {
-    const ch = withoutKeyframes[i];
-    if (ch === "{") {
-      const trimmed = token.trim();
-      if (trimmed.startsWith("@media") || trimmed.startsWith("@supports") || trimmed.startsWith("@layer")) {
-        inMediaPrelude = true;
-      } else if (depth === 0 || (depth === 1 && inMediaPrelude)) {
-        selectors.push(trimmed);
+function parseStyleRules(css: string): ParsedStyleRule[] {
+  const withoutKeyframes = css.replace(/@keyframes\s+[^{]+\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/g, "");
+  const rules: ParsedStyleRule[] = [];
+
+  function walk(input: string, atRules: string[]): void {
+    let cursor = 0;
+    while (cursor < input.length) {
+      while (cursor < input.length && /\s/.test(input[cursor])) {
+        cursor += 1;
       }
-      depth += 1;
-      token = "";
-    } else if (ch === "}") {
-      depth -= 1;
-      if (depth === 0) {
-        inMediaPrelude = false;
+      if (cursor >= input.length) {
+        break;
       }
-      token = "";
-    } else if (ch === ";" && depth > (inMediaPrelude ? 1 : 0)) {
-      token = "";
-    } else {
-      token += ch;
+      const openIdx = input.indexOf("{", cursor);
+      if (openIdx === -1) {
+        break;
+      }
+      const prelude = input.slice(cursor, openIdx).trim();
+      const body = sliceBalanced(input, openIdx, "{", "}");
+      cursor = openIdx + body.length + 2;
+      if (prelude.startsWith("@media") || prelude.startsWith("@supports") || prelude.startsWith("@layer")) {
+        walk(body, [...atRules, prelude.replace(/\s+/g, " ")]);
+      } else if (prelude.startsWith("@")) {
+        continue;
+      } else if (prelude !== "") {
+        const selectors = prelude
+          .split(",")
+          .map((sel) => sel.trim().replace(/\s+/g, " "))
+          .filter((sel) => sel !== "");
+        rules.push({ selectors, declarations: body, atRules });
+      }
     }
   }
 
+  walk(withoutKeyframes, []);
+  return rules;
+}
+
+function extractCssClasses(css: string): string[] {
   const classes = new Set<string>();
-  for (const selector of selectors) {
-    const cleaned = selector.replace(/\[[^\]]*\]/g, "");
-    for (const match of cleaned.matchAll(/\.([a-zA-Z_-][a-zA-Z0-9_-]*)/g)) {
-      classes.add(match[1]);
+  for (const rule of parseStyleRules(css)) {
+    for (const selector of rule.selectors) {
+      const cleaned = selector.replace(/\[[^\]]*\]/g, "");
+      for (const match of cleaned.matchAll(/\.([a-zA-Z_-][a-zA-Z0-9_-]*)/g)) {
+        classes.add(match[1]);
+      }
     }
   }
   return [...classes].sort();
@@ -262,5 +278,139 @@ describe("style rules", () => {
       const decls = combinedDecls(selector);
       expect(decls, `${selector} min-height`).toMatch(/min-height\s*:\s*var\(--size-control\)/);
     }
+  });
+
+  it("uses one equal-width rule for all board columns and --radius-card for cards, skeletons, and empty boxes", () => {
+    const boardCss = styles["board.css"] ?? "";
+    expect(boardCss).not.toContain(".column-is-empty");
+    expect(boardCss).not.toContain(".column-has-cards");
+    expect(boardCss).not.toContain("--size-board-column-empty");
+
+    const boardRules = parseStyleRules(boardCss);
+    const columnDecls = boardRules
+      .filter((r) => r.atRules.length === 0 && r.selectors.includes(".column"))
+      .map((r) => r.declarations)
+      .join("\n");
+    expect(columnDecls).toMatch(/flex\s*:\s*1\s+0\s+var\(--size-board-column-min\)/);
+    expect(columnDecls).toMatch(/min-width\s*:\s*var\(--size-board-column-min\)/);
+
+    for (const selector of [".card-tile", ".skeleton-card", ".column-empty-box"]) {
+      const decls = boardRules
+        .filter((r) => r.atRules.length === 0 && r.selectors.includes(selector))
+        .map((r) => r.declarations)
+        .join("\n");
+      expect(decls, `${selector} border-radius`).toMatch(/border-radius\s*:\s*var\(--radius-card\)/);
+    }
+  });
+
+  it("covers every overflow auto/scroll selector and textarea with fine-pointer and @supports-guarded scrollbar rules", () => {
+    const mainSource = allSources["../main.tsx"] ?? "";
+    const cssImports = [...mainSource.matchAll(/import\s+["']\.\/styles\/([^"']+)["'];/g)].map((m) => m[1]);
+    expect(cssImports.at(-1)).toBe("scrollbar.css");
+
+    const scrollbarCss = styles["scrollbar.css"] ?? "";
+    expect(scrollbarCss).toMatch(/@property\s+--scrollbar-thumb\s*\{[^}]*syntax:\s*"<color>"[^}]*inherits:\s*true[^}]*initial-value:\s*transparent/s);
+
+    const overflowSelectors = new Set<string>();
+    const overflowDeclRe = /\boverflow(?:-[xy])?\s*:\s*[^;}\n]*\b(?:auto|scroll)\b/;
+    for (const [file, css] of Object.entries(styles)) {
+      if (file === "scrollbar.css") {
+        continue;
+      }
+      for (const rule of parseStyleRules(css)) {
+        if (overflowDeclRe.test(rule.declarations)) {
+          for (const sel of rule.selectors) {
+            if (sel !== ".board-chips") {
+              overflowSelectors.add(sel);
+            }
+          }
+        }
+      }
+    }
+    overflowSelectors.add("textarea");
+
+    const FINE_POINTER_MEDIA = "@media (hover: hover) and (pointer: fine) and (forced-colors: none)";
+    const SUPPORTS_WEBKIT = "@supports selector(::-webkit-scrollbar)";
+    const SUPPORTS_NOT_WEBKIT = "@supports not selector(::-webkit-scrollbar)";
+
+    const scrollbarRules = parseStyleRules(scrollbarCss);
+    const webkitBase = new Set<string>();
+    const webkitVisible = new Set<string>();
+    const webkitBar = new Set<string>();
+    const webkitThumb = new Set<string>();
+    const webkitThumbHover = new Set<string>();
+    const webkitThumbActive = new Set<string>();
+    const firefoxBase = new Set<string>();
+    const firefoxVisible = new Set<string>();
+
+    for (const rule of scrollbarRules) {
+      const inFine = rule.atRules.includes(FINE_POINTER_MEDIA);
+      const inWebkit = rule.atRules.includes(SUPPORTS_WEBKIT);
+      const inNotWebkit = rule.atRules.includes(SUPPORTS_NOT_WEBKIT);
+
+      if (/\bscrollbar-width\s*:\s*thin\b/.test(rule.declarations) || /\bscrollbar-color\s*:/.test(rule.declarations)) {
+        expect(inFine && inNotWebkit, `standard scrollbar rule must be inside fine-pointer + @supports not webkit: ${rule.selectors.join(", ")}`).toBe(true);
+      }
+
+      for (const sel of rule.selectors) {
+        if (sel.includes("::-webkit-scrollbar") && !sel.startsWith(".board-chips")) {
+          expect(inFine && inWebkit, `webkit scrollbar rule must be inside fine-pointer + @supports webkit: ${sel}`).toBe(true);
+        }
+      }
+
+      if (inFine && inWebkit) {
+        if (/--scrollbar-thumb\s*:\s*var\(--clear\)/.test(rule.declarations)) {
+          for (const sel of rule.selectors) {
+            webkitBase.add(sel);
+          }
+        }
+        if (/--scrollbar-thumb\s*:\s*var\(--handle\)/.test(rule.declarations)) {
+          for (const sel of rule.selectors) {
+            webkitVisible.add(sel);
+          }
+        }
+        for (const sel of rule.selectors) {
+          if (sel.endsWith("::-webkit-scrollbar")) {
+            webkitBar.add(sel.slice(0, -"::-webkit-scrollbar".length));
+          } else if (sel.endsWith("::-webkit-scrollbar-thumb")) {
+            webkitThumb.add(sel.slice(0, -"::-webkit-scrollbar-thumb".length));
+          } else if (sel.endsWith("::-webkit-scrollbar-thumb:hover")) {
+            webkitThumbHover.add(sel.slice(0, -"::-webkit-scrollbar-thumb:hover".length));
+          } else if (sel.endsWith("::-webkit-scrollbar-thumb:active")) {
+            webkitThumbActive.add(sel.slice(0, -"::-webkit-scrollbar-thumb:active".length));
+          }
+        }
+      }
+
+      if (inFine && inNotWebkit) {
+        if (/\bscrollbar-width\s*:\s*thin\b/.test(rule.declarations)) {
+          for (const sel of rule.selectors) {
+            firefoxBase.add(sel);
+          }
+        }
+        if (/scrollbar-color\s*:\s*var\(--handle\)/.test(rule.declarations)) {
+          for (const sel of rule.selectors) {
+            firefoxVisible.add(sel);
+          }
+        }
+      }
+    }
+
+    for (const sel of overflowSelectors) {
+      expect(webkitBase.has(sel), `missing webkit base scrollbar rule for ${sel}`).toBe(true);
+      expect(webkitVisible.has(`${sel}:hover`), `missing webkit :hover scrollbar rule for ${sel}`).toBe(true);
+      expect(webkitVisible.has(`${sel}[data-scrolling]`), `missing webkit [data-scrolling] scrollbar rule for ${sel}`).toBe(true);
+      expect(webkitBar.has(sel), `missing ::-webkit-scrollbar rule for ${sel}`).toBe(true);
+      expect(webkitThumb.has(sel), `missing ::-webkit-scrollbar-thumb rule for ${sel}`).toBe(true);
+      expect(webkitThumbHover.has(sel), `missing ::-webkit-scrollbar-thumb:hover rule for ${sel}`).toBe(true);
+      expect(webkitThumbActive.has(sel), `missing ::-webkit-scrollbar-thumb:active rule for ${sel}`).toBe(true);
+      expect(firefoxBase.has(sel), `missing firefox base scrollbar rule for ${sel}`).toBe(true);
+      expect(firefoxVisible.has(`${sel}:hover`), `missing firefox :hover scrollbar rule for ${sel}`).toBe(true);
+      expect(firefoxVisible.has(`${sel}[data-scrolling]`), `missing firefox [data-scrolling] scrollbar rule for ${sel}`).toBe(true);
+    }
+
+    const chipRules = scrollbarRules.filter((r) => r.atRules.length === 0);
+    expect(chipRules.some((r) => r.selectors.includes(".board-chips") && /scrollbar-width\s*:\s*none/.test(r.declarations))).toBe(true);
+    expect(chipRules.some((r) => r.selectors.includes(".board-chips::-webkit-scrollbar") && /display\s*:\s*none/.test(r.declarations))).toBe(true);
   });
 });

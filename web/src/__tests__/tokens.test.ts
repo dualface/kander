@@ -116,7 +116,7 @@ describe("design tokens", () => {
     expect(light.get("--elevation-2")).toBe("0 8px 28px rgba(0, 0, 0, 0.12), 0 0 0 1px rgba(0, 0, 0, 0.05)");
     expect(dark.get("--elevation-2")).toBe("0 8px 28px rgba(0, 0, 0, 0.4), 0 0 0 1px rgba(255, 255, 255, 0.08)");
 
-    expect(props.get("--radius-card")).toBe("22px");
+    expect(props.get("--radius-card")).toBe("11px");
     expect(props.get("--radius-group")).toBe("20px");
     expect(props.get("--radius-panel")).toBe("16px");
     expect(props.get("--radius-sheet")).toBe("28px");
@@ -124,7 +124,7 @@ describe("design tokens", () => {
     expect(props.get("--radius-badge")).toBe("6px");
     expect(props.get("--radius-pill")).toBe("999px");
     expect(props.get("--size-control")).toBe("44px");
-    expect(props.get("--size-board-column-empty")).toBe("148px");
+    expect(props.get("--size-board-column-empty")).toBeUndefined();
     expect(props.get("--size-board-column-min")).toBe("260px");
     expect(props.get("--size-split-medium-min")).toBe("780px");
     expect(props.get("--size-split-wide-min")).toBe("1044px");

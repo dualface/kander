@@ -3,11 +3,13 @@ import { ApiClient } from "./api";
 import { I18nProvider } from "./i18n";
 import { useTheme } from "./theme";
 import { useMeta } from "./hooks/useMeta";
+import { useScrollActivity } from "./hooks/useScrollActivity";
 import { Workspace } from "./Workspace";
 
 const LANGUAGE_TAGS: Record<string, string> = { cn: "zh-CN", en: "en", ja: "ja" };
 
 export function App() {
+  useScrollActivity();
   const api = useMemo(() => new ApiClient(), []);
   const [sessionLost, setSessionLost] = useState(false);
   useEffect(() => {

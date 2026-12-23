@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Web UI — Restyled `kander web` scrollbars in fine-pointer environments to thin rounded pills that stay hidden at rest, fade in on hover or active scrolling (hiding 800ms after scrolling stops) without shifting content width, deepen on thumb hover/drag, hide scrollbars on narrow board filter chips, and leave touch and forced-colors scrollbars native. Equalized all board columns (including empty, archived/trash, and skeleton columns) to share available width from a `260px` minimum, and halved task card corner radius (`--radius-card`) from `22px` to `11px`.
+
 ## v2.0.0-beta.33 — 2026-12-23
 
 - Releases — A new version now updates the open WinGet pull request of its package (`Dualface.Kander` or `Dualface.Kander.Beta`) instead of opening another one. `scripts/sync-winget.sh` opens a new pull request only when the package has none open.

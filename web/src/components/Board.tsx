@@ -41,7 +41,7 @@ function Column({ state, cards, window: colWindow, statuses, now, activeId, sele
 
   return (
     <section
-      className={`column column-${state} ${isEmpty ? "column-is-empty" : "column-has-cards"}`}
+      className={`column column-${state}`}
       aria-labelledby={headingId}
       data-state={state}
       data-empty={isEmpty ? "true" : "false"}
@@ -116,7 +116,7 @@ export function BoardSkeleton() {
       <span className="visually-hidden">{t("web.board_loading")}</span>
       <div className="board" aria-hidden="true">
         {SKELETON_COLUMNS.map((col) => (
-          <div key={col.id} className={`column ${col.cards === 0 ? "column-is-empty" : "column-has-cards"}`}>
+          <div key={col.id} className="column">
             <div className="column-title">
               <span className="skeleton-bar skeleton-col-title" />
             </div>
