@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -482,11 +483,35 @@ func TestClientLocalGuardsHostForgetFailClosedAndTOCTOU(t *testing.T) {
 		t.Fatalf("interactive non-empty plan got=%v want ProbeConfirmProbeExecute", got)
 	}
 
-	if got := evalForgetProbeClassify(true, false, false, false, clientlocalguards.ProbeDnsStateNotFound, true, true); got != clientlocalguards.ForgetProbeVerdictRefused {
+	if got := evalForgetProbeClassify(true, false, false, false, false, false, clientlocalguards.ProbeDnsStateNotFound, true, true); got != clientlocalguards.ForgetProbeVerdictRefused {
 		t.Fatalf("proxy configured must always refuse, got=%v", got)
 	}
-	if got := classifyForgetProbe(forgetTrace{answered: true}, nil); got != "reachable" {
-		t.Fatalf("answered probe got=%q want reachable", got)
+	if got := classifyForgetProbe(forgetTrace{answered: true, kanderAnswer: true}, nil); got != "reachable" {
+		t.Fatalf("kander answered probe got=%q want reachable", got)
+	}
+	if got := classifyForgetProbe(forgetTrace{answered: true, kanderAnswer: false}, nil); got != "non_kander" {
+		t.Fatalf("non-kander answered probe got=%q want non_kander", got)
+	}
+	if got := classifyForgetProbe(forgetTrace{answered: true, incompleteAnswer: true}, io.ErrUnexpectedEOF); got != "refused" {
+		t.Fatalf("incomplete HTTP answer must fail closed (refused), got=%q", got)
+	}
+	if !evalForgetProbeAllow(clientlocalguards.ForgetProbeVerdictNotConnected, false) {
+		t.Fatal("not_connected must be allowed without --allow-non-kander")
+	}
+	if evalForgetProbeAllow(clientlocalguards.ForgetProbeVerdictNonKander, false) {
+		t.Fatal("non_kander must be refused without --allow-non-kander")
+	}
+	if !evalForgetProbeAllow(clientlocalguards.ForgetProbeVerdictNonKander, true) {
+		t.Fatal("non_kander must be allowed with --allow-non-kander")
+	}
+	for _, v := range []clientlocalguards.ForgetProbeVerdict{
+		clientlocalguards.ForgetProbeVerdictReachable,
+		clientlocalguards.ForgetProbeVerdictConnected,
+		clientlocalguards.ForgetProbeVerdictRefused,
+	} {
+		if evalForgetProbeAllow(v, true) {
+			t.Fatalf("verdict %v must never be allowed even with --allow-non-kander", v)
+		}
 	}
 	if got := classifyForgetProbe(forgetTrace{connected: true}, errors.New("reset")); got != "connected" {
 		t.Fatalf("connected probe got=%q want connected", got)

@@ -52,6 +52,8 @@
   "host.forget_interactive": "host forget には端末、--yes、または --dry-run が必要です。JSON には --yes または --dry-run が必要です。",
   "host.forget_configured": "{{.V0}} は現在のディレクトリに設定されたサーバーです。先に接続設定を変更してください。",
   "host.forget_reachable": "{{.V0}} を削除できません：探査 {{.V1}}；{{.V2}}。接続が確立されなかった場合のみ削除できます。",
+  "host.forget_non_kander": "{{.V0}} を削除できません：探査 non_kander；{{.V1}}。接続先は Kander 以外の HTTP 応答を返しました。認証プロキシ配下の Kander サーバーではなく別サービスがポートを使用していることを確認した場合のみ --allow-non-kander を指定してください。",
+  "host.forget_non_kander_response": "HTTP 200 応答に有効な Kander VersionInfo が含まれていません",
   "host.forget_proxy": "HTTP プロキシが設定されているため、対象への接続を確認できません。",
   "host.forget_missing_root": "登録ディレクトリが存在しません。",
   "host.forget_damaged": "レコードを解釈できないか、識別情報がありません。",

@@ -52,6 +52,8 @@
   "host.forget_interactive": "host forget 需要终端，或 --yes、--dry-run；JSON 需要 --yes 或 --dry-run。",
   "host.forget_configured": "无法忘掉 {{.V0}}：当前目录仍配置了此服务端。请先改绑定。",
   "host.forget_reachable": "无法忘掉 {{.V0}}：探测 {{.V1}}；{{.V2}}。只有连接未建立才允许删除。",
+  "host.forget_non_kander": "无法忘掉 {{.V0}}：探测 non_kander；{{.V1}}。该地址返回了非 Kander HTTP 响应；若确认该端口已被其他非 Kander 服务占用（而非套在鉴权反代后的真实 Kander 服务端），可传入 --allow-non-kander。",
+  "host.forget_non_kander_response": "HTTP 200 响应未包含有效的 Kander VersionInfo",
   "host.forget_proxy": "配置了 HTTP 代理，无法确认目标连接状态。",
   "host.forget_missing_root": "注册目录不存在。",
   "host.forget_damaged": "记录无法解码或缺少身份字段。",

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/http/httptrace"
 	"net/url"
 	"os"
@@ -31,11 +32,11 @@ import (
 )
 
 type forgetOptions struct {
-	dryRun, yes bool
-	terminal    func() bool
-	confirm     func(context.Context) (bool, error)
-	probe       func(context.Context, string, time.Duration) ForgetProbe
-	timeout     time.Duration
+	dryRun, yes, allowNonKander bool
+	terminal                    func() bool
+	confirm                     func(context.Context) (bool, error)
+	probe                       func(context.Context, string, time.Duration) ForgetProbe
+	timeout                     time.Duration
 }
 
 func newHostForgetCommand() *cobra.Command {
@@ -61,6 +62,7 @@ func hostForgetCommand(o forgetOptions) *cobra.Command {
 	}
 	c.Flags().BoolVar(&o.dryRun, "dry-run", false, "")
 	c.Flags().BoolVar(&o.yes, "yes", false, "")
+	c.Flags().BoolVar(&o.allowNonKander, "allow-non-kander", false, "")
 	return c
 }
 
@@ -103,8 +105,12 @@ func runHostForget(ctx context.Context, target string, o forgetOptions, out io.W
 			command.Fail(command.Coded("cancelled", fmt.Errorf("%s", config.Text("host.forget_cancelled"))))
 			return false
 		}
-		if result.Result == "not_connected" {
+		if evalForgetProbeAllow(forgetProbeVerdictOf(result.Result), o.allowNonKander) {
 			return true
+		}
+		if result.Result == "non_kander" {
+			command.Fail(command.Coded("server_reachable", fmt.Errorf("%s", config.Text("host.forget_non_kander", target, result.Error))))
+			return false
 		}
 		command.Fail(command.Coded("server_reachable", fmt.Errorf("%s", config.Text("host.forget_reachable", target, result.Result, result.Error))))
 		return false
@@ -684,9 +690,9 @@ type ForgetProbe struct {
 }
 
 type forgetTrace struct {
-	connected, answered, resolved, started bool
-	dialErrors                             []error
-	dnsError                               error
+	connected, answered, incompleteAnswer, kanderAnswer, resolved, started bool
+	dialErrors                                                             []error
+	dnsError                                                               error
 }
 
 func classifyForgetProbe(t forgetTrace, err error) string {
@@ -709,7 +715,7 @@ func classifyForgetProbe(t forgetTrace, err error) string {
 			}
 		}
 	}
-	return forgetProbeString(evalForgetProbeClassify(false, t.answered, t.connected, err == nil, dnsState, t.started, allDialConfirmed))
+	return forgetProbeString(evalForgetProbeClassify(false, t.answered, t.incompleteAnswer, t.kanderAnswer, t.connected, err == nil, dnsState, t.started, allDialConfirmed))
 }
 
 func forgetProbeString(v clientlocalguards.ForgetProbeVerdict) string {
@@ -720,8 +726,25 @@ func forgetProbeString(v clientlocalguards.ForgetProbeVerdict) string {
 		return "connected"
 	case clientlocalguards.ForgetProbeVerdictNotConnected:
 		return "not_connected"
+	case clientlocalguards.ForgetProbeVerdictNonKander:
+		return "non_kander"
 	default:
 		return "refused"
+	}
+}
+
+func forgetProbeVerdictOf(result string) clientlocalguards.ForgetProbeVerdict {
+	switch result {
+	case "reachable":
+		return clientlocalguards.ForgetProbeVerdictReachable
+	case "connected":
+		return clientlocalguards.ForgetProbeVerdictConnected
+	case "not_connected":
+		return clientlocalguards.ForgetProbeVerdictNotConnected
+	case "non_kander":
+		return clientlocalguards.ForgetProbeVerdictNonKander
+	default:
+		return clientlocalguards.ForgetProbeVerdictRefused
 	}
 }
 
@@ -747,7 +770,7 @@ func probeForgetServer(ctx context.Context, raw string, timeout time.Duration) F
 		return ForgetProbe{Result: "refused", Error: err.Error()}
 	}
 	if proxy {
-		verdict := evalForgetProbeClassify(true, false, false, false, clientlocalguards.ProbeDnsStateNone, false, false)
+		verdict := evalForgetProbeClassify(true, false, false, false, false, false, clientlocalguards.ProbeDnsStateNone, false, false)
 		return ForgetProbe{Result: forgetProbeString(verdict), Error: config.Text("host.forget_proxy")}
 	}
 	c.Retries = 0
@@ -775,16 +798,39 @@ func probeForgetServer(ctx context.Context, raw string, timeout time.Duration) F
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	_, err = c.Version(httptrace.WithClientTrace(ctx, trace))
+	res, err := c.ProbeVersion(httptrace.WithClientTrace(ctx, trace))
 	mu.Lock()
 	defer mu.Unlock()
-	var response *api.Error
-	if err == nil || errors.As(err, &response) && response.Status > 0 {
+	var probeDetail string
+	if err == nil {
 		state.answered = true
+		var v api.VersionInfo
+		var apiErr api.Error
+		switch {
+		case res.Status == http.StatusOK && json.Unmarshal(res.Body, &v) == nil && client.IsValidVersionInfo(v):
+			state.kanderAnswer = true
+		case json.Unmarshal(res.Body, &apiErr) == nil && strings.TrimSpace(apiErr.Code) != "":
+			state.kanderAnswer = true
+			apiErr.Status = res.Status
+			probeDetail = apiErr.Error()
+		default:
+			if msg := strings.TrimSpace(string(res.Body)); msg != "" {
+				probeDetail = fmt.Sprintf("HTTP %d: %s", res.Status, msg)
+			} else if res.Status == http.StatusOK {
+				probeDetail = config.Text("host.forget_non_kander_response")
+			} else {
+				probeDetail = fmt.Sprintf("HTTP %d", res.Status)
+			}
+		}
+	} else if res.Status > 0 || state.answered {
+		state.answered = true
+		state.incompleteAnswer = true
 	}
 	result := ForgetProbe{Result: classifyForgetProbe(state, err)}
 	if err != nil {
 		result.Error = err.Error()
+	} else if probeDetail != "" {
+		result.Error = probeDetail
 	}
 	return result
 }

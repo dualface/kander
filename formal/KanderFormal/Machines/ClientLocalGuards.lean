@@ -191,8 +191,8 @@ def forgetDialFailureCheckEvent : EventDecl where
 
 def forgetProbeClassifyEvent : EventDecl where
   name := "forgetProbeClassify"
-  args := [boolArg "proxyConfigured", boolArg "answered", boolArg "connected",
-    boolArg "errNil", enumArg "dnsState" "probeDnsState",
+  args := [boolArg "proxyConfigured", boolArg "answered", boolArg "incompleteAnswer", boolArg "kanderAnswer",
+    boolArg "connected", boolArg "errNil", enumArg "dnsState" "probeDnsState",
     boolArg "dialStarted", boolArg "allDialConfirmed"]
   guard := tt
   assigns := [(
@@ -200,7 +200,9 @@ def forgetProbeClassifyEvent : EventDecl where
     .ite (a "proxyConfigured")
       (fpvLit "refused")
       (.ite (a "answered")
-        (fpvLit "reachable")
+        (.ite (a "incompleteAnswer")
+          (fpvLit "refused")
+          (.ite (a "kanderAnswer") (fpvLit "reachable") (fpvLit "nonKander")))
         (.ite (a "connected")
           (fpvLit "connected")
           (.ite (a "errNil")
@@ -213,6 +215,13 @@ def forgetProbeClassifyEvent : EventDecl where
                   (fpvLit "notConnected")
                   (fpvLit "refused")))))))
   )]
+
+def forgetProbeAllowEvent : EventDecl where
+  name := "forgetProbeAllow"
+  args := [enumArg "verdict" "forgetProbeVerdict", boolArg "allowNonKander"]
+  guard := orE (eq (a "verdict") (fpvLit "notConnected"))
+    (andE (a "allowNonKander") (eq (a "verdict") (fpvLit "nonKander")))
+  assigns := []
 
 def forgetPolicyFileEvent : EventDecl where
   name := "forgetPolicyFile"
@@ -309,7 +318,7 @@ def clientLocalGuardsMachine : Machine where
     { name := "forgetGateVerdict", ctors := ["refuseInteractive", "refuseConfigured", "outputEmpty",
         "probeThenOutput", "probeThenExecute", "probeConfirmProbeExecute"] },
     { name := "probeDnsState", ctors := ["none", "notFound", "other"] },
-    { name := "forgetProbeVerdict", ctors := ["reachable", "connected", "notConnected", "refused"] },
+    { name := "forgetProbeVerdict", ctors := ["reachable", "connected", "notConnected", "refused", "nonKander"] },
     { name := "forgetPolicyVerdict", ctors := ["skip", "keepDamaged", "keepDecodeError", "removePolicy"] },
     { name := "forgetTree", ctors := ["executions", "sessions", "cache", "retainedExecutions", "projects"] },
     { name := "forgetRecordVerdict", ctors := ["skip", "keepDamaged", "keepIdentityMismatch",
@@ -348,6 +357,7 @@ def clientLocalGuardsMachine : Machine where
     forgetRunGateEvent,
     forgetDialFailureCheckEvent,
     forgetProbeClassifyEvent,
+    forgetProbeAllowEvent,
     forgetPolicyFileEvent,
     forgetRecordFileEvent,
     forgetExecuteCheckEvent,

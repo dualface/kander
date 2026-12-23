@@ -94,7 +94,7 @@ kander project policy show
 kander project policy init [--yes]
 kander project policy set <key> <value>
 kander host list
-kander host forget <server-url> [--dry-run] [--yes]
+kander host forget <server-url> [--dry-run] [--yes] [--allow-non-kander]
 kander order show <order-id>
 kander order cancel <order-id>
 kander list [--agent-status] [backlog|todo|working|handed_off|review|done|archived|trash]

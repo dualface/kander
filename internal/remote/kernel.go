@@ -304,10 +304,12 @@ func evalForgetDialFailure(isDialRefusal, resolved, isTimeout bool) bool {
 	return ok
 }
 
-func evalForgetProbeClassify(proxyConfigured, answered, connected, errNil bool, dnsState clientlocalguards.ProbeDnsState, dialStarted, allDialConfirmed bool) clientlocalguards.ForgetProbeVerdict {
+func evalForgetProbeClassify(proxyConfigured, answered, incompleteAnswer, kanderAnswer, connected, errNil bool, dnsState clientlocalguards.ProbeDnsState, dialStarted, allDialConfirmed bool) clientlocalguards.ForgetProbeVerdict {
 	st, _ := stepClientLocalGuards(clientlocalguards.ForgetProbeClassify{
 		ProxyConfigured:  proxyConfigured,
 		Answered:         answered,
+		IncompleteAnswer: incompleteAnswer,
+		KanderAnswer:     kanderAnswer,
 		Connected:        connected,
 		ErrNil:           errNil,
 		DnsState:         dnsState,
@@ -315,6 +317,14 @@ func evalForgetProbeClassify(proxyConfigured, answered, connected, errNil bool, 
 		AllDialConfirmed: allDialConfirmed,
 	})
 	return st.ForgetProbe
+}
+
+func evalForgetProbeAllow(verdict clientlocalguards.ForgetProbeVerdict, allowNonKander bool) bool {
+	_, ok := stepClientLocalGuards(clientlocalguards.ForgetProbeAllow{
+		Verdict:        verdict,
+		AllowNonKander: allowNonKander,
+	})
+	return ok
 }
 
 func evalForgetPolicyFile(identified, matchesKnownPath, pathCanonical, hasDecodeError bool) clientlocalguards.ForgetPolicyVerdict {
