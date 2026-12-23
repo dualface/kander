@@ -2,6 +2,7 @@ package client
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -264,6 +265,59 @@ func TestDecodeAdminErrorAndDoJSONEnvelopeCodes(t *testing.T) {
 			assertNonKander(t, err, tc.status, tc.body, ErrImportUnsupported)
 			_, err = c.ServerGC(t.Context(), "tok", api.ServerGCRequest{Project: "demo"})
 			assertNonKander(t, err, tc.status, tc.body, ErrGCUnsupported)
+		}
+	})
+
+	t.Run("truncated error bodies preserve status, unsupported sentinel, and read error", func(t *testing.T) {
+		var status int
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hijacker, ok := w.(http.Hijacker)
+			if !ok {
+				t.Fatal("response writer does not support hijacking")
+			}
+			conn, rw, err := hijacker.Hijack()
+			if err != nil {
+				t.Fatalf("hijack: %v", err)
+			}
+			_, _ = rw.WriteString(fmt.Sprintf("HTTP/1.1 %d %s\r\nContent-Length: 20\r\nConnection: close\r\n\r\nx", status, http.StatusText(status)))
+			_ = rw.Flush()
+			_ = conn.Close()
+		}))
+		defer srv.Close()
+		c, err := New(srv.URL, "host-a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Retries = 0
+		assertTruncated := func(t *testing.T, err error, wantStatus int, wantSentinel error) {
+			t.Helper()
+			if err == nil {
+				t.Fatalf("expected error for status %d", wantStatus)
+			}
+			var apiErr *api.Error
+			if !errors.As(err, &apiErr) || apiErr.Status != wantStatus {
+				t.Fatalf("errors.As(*api.Error) = %#v, want status=%d", apiErr, wantStatus)
+			}
+			if !IsNonKanderHTTP(err) || IsKanderAPIError(err) {
+				t.Fatalf("classification = nonKander:%v kander:%v for %v", IsNonKanderHTTP(err), IsKanderAPIError(err), err)
+			}
+			if !errors.Is(err, io.ErrUnexpectedEOF) {
+				t.Fatalf("expected io.ErrUnexpectedEOF cause in %v", err)
+			}
+			if wantSentinel != nil && !errors.Is(err, wantSentinel) {
+				t.Fatalf("errors.Is(%v, %v) = false, want true", err, wantSentinel)
+			}
+		}
+
+		status = http.StatusUnauthorized
+		assertTruncated(t, c.Shutdown(t.Context(), "tok"), http.StatusUnauthorized, nil)
+		_, err = c.UploadImport(t.Context(), "demo", io.NopCloser(strings.NewReader("")), nil, nil)
+		assertTruncated(t, err, http.StatusUnauthorized, nil)
+
+		for _, code := range []int{http.StatusNotFound, http.StatusMethodNotAllowed} {
+			status = code
+			_, err = c.UploadImport(t.Context(), "demo", io.NopCloser(strings.NewReader("")), nil, nil)
+			assertTruncated(t, err, code, ErrImportUnsupported)
 		}
 	})
 }
