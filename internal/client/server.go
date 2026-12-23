@@ -73,7 +73,7 @@ func (c *Client) setBaseHeaders(req *http.Request) {
 
 func decodeAdminError(status int, data []byte, unsupportedErr error) error {
 	e := &api.Error{Status: status}
-	if json.Unmarshal(data, e) == nil && e.Code != "" {
+	if json.Unmarshal(data, e) == nil && strings.TrimSpace(e.Code) != "" {
 		if (status == http.StatusNotFound && e.Code == api.CodeRouteNotFound) ||
 			(status == http.StatusMethodNotAllowed && e.Code == api.CodeMethodNotAllowed) {
 			return unsupportedErr
@@ -84,7 +84,7 @@ func decodeAdminError(status int, data []byte, unsupportedErr error) error {
 		return unsupportedErr
 	}
 	e.Code, e.Message = api.CodeInternal, strings.TrimSpace(string(data))
-	return e
+	return &NonKanderHTTPError{API: e}
 }
 
 func (c *Client) Shutdown(ctx context.Context, token string) error {

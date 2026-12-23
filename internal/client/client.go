@@ -240,8 +240,9 @@ func (c *Client) once(ctx context.Context, in call, target string, payload []byt
 	}
 	if resp.StatusCode >= 300 {
 		e := &api.Error{Status: resp.StatusCode}
-		if json.Unmarshal(data, e) != nil || e.Code == "" {
+		if json.Unmarshal(data, e) != nil || strings.TrimSpace(e.Code) == "" {
 			e.Code, e.Message = api.CodeInternal, strings.TrimSpace(string(data))
+			return resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusGatewayTimeout, &NonKanderHTTPError{API: e}
 		}
 		return e.Code == api.CodeNotReady || resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusGatewayTimeout, e
 	}
@@ -295,6 +296,28 @@ func (e *TransportError) Unwrap() error { return e.Err }
 func IsUnreachable(err error) bool {
 	var t *TransportError
 	return errors.As(err, &t)
+}
+
+type NonKanderHTTPError struct{ API *api.Error }
+
+func (e *NonKanderHTTPError) Error() string { return e.API.Error() }
+func (e *NonKanderHTTPError) Unwrap() error { return e.API }
+
+func IsNonKanderHTTP(err error) bool {
+	var nonKander *NonKanderHTTPError
+	return errors.As(err, &nonKander)
+}
+
+func IsKanderAPIError(err error) bool {
+	if IsNonKanderHTTP(err) {
+		return false
+	}
+	var apiErr *api.Error
+	return errors.As(err, &apiErr)
+}
+
+func IsValidVersionInfo(v api.VersionInfo) bool {
+	return v.Protocol > 0 && v.MinProtocol > 0 && strings.TrimSpace(v.ServerVersion) != ""
 }
 
 func (c *Client) Version(ctx context.Context) (api.VersionInfo, error) {

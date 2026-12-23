@@ -473,6 +473,44 @@ func TestDoctorReportsARenamedProjectAndKeepsItsScan(t *testing.T) {
 	testassert.Contains(t, stdout+stderr, config.Text("host.registrations_skipped", hs.URL))
 }
 
+func TestDoctorSkipsRegistrationsWhenServerReturnsNonKanderHTTP(t *testing.T) {
+	_, clientHome, _ := isolatedMenuHome(t)
+	const id, origin = "p-00000000000000bb", "https://example.invalid/app.git"
+	realServer := testkit.NewJSONServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/projects/" + id:
+			_ = json.NewEncoder(w).Encode(api.Project{ID: id, Name: "quicktui", Remote: origin})
+		case "/api/v1/hosts":
+			_ = json.NewEncoder(w).Encode(api.HostList{})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(api.Error{Code: api.CodeNotFound, Message: r.URL.Path})
+		}
+	}))
+	nonKander := testkit.NewJSONServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":"unauthorized"}`))
+	}))
+	cfg := config.DefaultConfig()
+	cfg.WelcomeComplete = true
+	cfg.Server.URL = realServer.URL
+	saveConfig(t, cfg)
+	repo := testkit.InitGitRepo(t, testkit.WithDir(filepath.Join(t.TempDir(), "quicktui-mono")))
+	testkit.RunGit(t, repo, "remote", "add", "origin", origin)
+	testkit.WriteFile(t, filepath.Join(repo, config.OverlayFilename), `{"server":{"url":"`+realServer.URL+`"},"project":{"name":"quicktui","id":"`+id+`"}}`)
+	_, _, err := remote.RegisterProjectIfMissing(clientHome, nonKander.URL, id, "quicktui", repo, time.Now())
+	testassert.NoErr(t, err)
+	t.Chdir(repo)
+
+	var healthy bool
+	stdout, stderr := captureProcessOutput(t, func() { healthy = reportHost() })
+	combined := stdout + stderr
+	testassert.True(t, healthy, "non-kander HTTP 401 made doctor unhealthy: %s", combined)
+	testassert.Contains(t, combined, strings.TrimSpace(strings.Split(config.Text("host.hosts_unavailable", nonKander.URL, "\x00"), "\x00")[0]))
+	testassert.Contains(t, combined, config.Text("host.registrations_skipped", nonKander.URL))
+	testassert.NotContains(t, combined, config.Text("host.check_binding", repo, "quicktui", nonKander.URL))
+}
+
 func captureStdoutOf(t *testing.T, f func()) string {
 	t.Helper()
 	out, _ := captureProcessOutput(t, f)

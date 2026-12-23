@@ -298,7 +298,7 @@ func reportHostConflicts(home string, record remote.HostRecord) bool {
 		if err != nil {
 			hint(config.Text("host.hosts_unavailable", url, err.Error()))
 			var refused *api.Error
-			if errors.As(err, &refused) && refused.Code != api.CodeProtocolIncompatible {
+			if client.IsKanderAPIError(err) && errors.As(err, &refused) && refused.Code != api.CodeProtocolIncompatible {
 				healthy = reportRegistrations(c, home, record) && healthy
 			} else {
 				hint(config.Text("host.registrations_skipped", url))
