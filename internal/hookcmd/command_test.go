@@ -22,6 +22,7 @@ import (
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/server/eventstore"
 	"github.com/dualface/kander/v2/internal/servicectl"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 func runHookCmd(t *testing.T, args ...string) (int, string, string) {
@@ -37,6 +38,7 @@ func runHookCmd(t *testing.T, args ...string) (int, string, string) {
 
 func setupHookDirs(t *testing.T) (userDir, dataDir, clientHome string) {
 	t.Helper()
+	testkit.IsolatedHome(t)
 	userDir = filepath.Join(t.TempDir(), "user-hooks")
 	dataDir = filepath.Join(t.TempDir(), "server-data")
 	clientHome = filepath.Join(t.TempDir(), "client-home")

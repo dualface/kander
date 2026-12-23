@@ -18,6 +18,7 @@ import (
 	"github.com/dualface/kander/v2/internal/hooks"
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/servicectl"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 func TestHookOnlineServerAdminRoutes(t *testing.T) {
@@ -924,12 +925,23 @@ func TestHookTestResolvesARenamedProjectOffline(t *testing.T) {
 }
 
 func TestHookTestRefusesAReusedNameWithTwoRegistrations(t *testing.T) {
+	testkit.IsolatedHome(t)
+	const sentinel = "{\"language\":\"cn\",\"agent_language\":\"zh-CN\"}\n"
+	outerConfigPath, err := config.ConfigPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, outerConfigPath, sentinel)
+
 	_, dataDir, clientHome := setupHookDirs(t)
 	const stale, current, url = "p-00000000000000aa", "p-00000000000000bb", "http://127.0.0.1:7979"
 	cfg := config.DefaultConfig()
 	cfg.Server.URL = url
 	if _, err := config.Save(cfg); err != nil {
 		t.Fatal(err)
+	}
+	if got := testkit.ReadFile(t, outerConfigPath); got != sentinel {
+		t.Fatalf("outer config.json was modified: got %q, want %q", got, sentinel)
 	}
 	if err := remote.UpdateHostRecord(clientHome, func(r *remote.HostRecord) error {
 		r.Projects = []remote.ProjectRegistration{{ServerURL: url, ProjectID: stale, Project: "golf", Root: "/w/old"}, {ServerURL: url, ProjectID: current, Project: "golf", Root: "/w/new"}, {ServerURL: "http://127.0.0.1:9", ProjectID: "p-00000000000000cc", Project: "chess", Root: "/w/far"}, {ServerURL: url, ProjectID: "p-00000000000000dd", Project: "chess", Root: "/w/near"}}
