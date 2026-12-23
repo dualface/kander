@@ -37,9 +37,9 @@ type HostRecord struct {
 	V1MigrationBackupPath string                  `json:"v1_migration_backup_path,omitempty"`
 	V1MigrationSummary    *config.V1ConfigSummary `json:"v1_migration_summary,omitempty"`
 	V1MigrationGuidedAt   string                  `json:"v1_migration_guided_at,omitempty"`
-	Projects            []ProjectRegistration `json:"projects"`
-	Scan             *HostScan             `json:"scan,omitempty"`
-	Renames          []ProjectRename       `json:"renames,omitempty"`
+	Projects              []ProjectRegistration   `json:"projects"`
+	Scan                  *HostScan               `json:"scan,omitempty"`
+	Renames               []ProjectRename         `json:"renames,omitempty"`
 
 	extra map[string]json.RawMessage
 }

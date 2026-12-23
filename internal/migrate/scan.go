@@ -110,15 +110,19 @@ func expandDir(raw string) (string, error) {
 	return abs, nil
 }
 
-func InspectProjectDir(ctx context.Context, dir string) (Candidate, bool, error) {
-	return inspectProjectDir(ctx, dir, true)
-}
-
 func InspectExplicitProjectDir(ctx context.Context, dir string) (Candidate, bool, error) {
-	return inspectProjectDir(ctx, dir, false)
+	return inspectProjectDir(ctx, dir, false, true)
 }
 
-func inspectProjectDir(ctx context.Context, dir string, allowClimb bool) (Candidate, bool, error) {
+func InspectAutoCWDProjectDir(ctx context.Context, dir string) (Candidate, bool, error) {
+	return inspectProjectDir(ctx, dir, true, false)
+}
+
+func InspectProjectDir(ctx context.Context, dir string) (Candidate, bool, error) {
+	return inspectProjectDir(ctx, dir, true, true)
+}
+
+func inspectProjectDir(ctx context.Context, dir string, allowClimb, allowDirectBoard bool) (Candidate, bool, error) {
 	abs, err := expandDir(dir)
 	if err != nil {
 		return Candidate{}, false, err
@@ -129,7 +133,7 @@ func inspectProjectDir(ctx context.Context, dir string, allowClimb bool) (Candid
 	case install.IsV1BoardDir(filepath.Join(abs, "kanban")):
 		boardDir = filepath.Join(abs, "kanban")
 		root = abs
-	case install.IsV1BoardDir(abs):
+	case allowDirectBoard && install.IsV1BoardDir(abs):
 		boardDir = abs
 		root = filepath.Dir(abs)
 	case allowClimb:
@@ -266,7 +270,10 @@ func ScanParentDirWithIssues(ctx context.Context, parent string) ([]Candidate, [
 }
 
 func boundProjectName(root string) string {
-	overlayPath := filepath.Join(root, config.OverlayFilename)
+	return boundProjectNameAt(filepath.Join(root, config.OverlayFilename))
+}
+
+func boundProjectNameAt(overlayPath string) string {
 	if !rawPathSafe(overlayPath) {
 		return ""
 	}

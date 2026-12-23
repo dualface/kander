@@ -119,8 +119,10 @@ func Run(ctx context.Context, opts RunOptions) (RunResult, error) {
 	}
 
 	result.Completed = true
-	if markErr := mark(); markErr != nil {
-		return result, markErr
+	if opts.FirstRun || (opts.FromDir == "" && opts.ScanDir == "") {
+		if markErr := mark(); markErr != nil {
+			return result, markErr
+		}
 	}
 	return result, nil
 }
@@ -148,11 +150,25 @@ func isCWDBound(cwd string, imported []ProjectImportResult) bool {
 		cwdTarget = mainRoot
 	}
 	for _, item := range imported {
-		if item.Err == nil && !item.Skipped && sameDir(item.Root, cwdTarget) {
+		if item.Err == nil && !item.Skipped && (sameDir(item.Root, cwdTarget) || isSubdir(item.Root, cwd)) {
 			return true
 		}
 	}
-	return boundProjectName(cwdTarget) != ""
+	if boundProjectName(cwdTarget) != "" {
+		return true
+	}
+	if loc, err := config.ResolveOverlayLocation(cwd); err == nil && loc.Path != "" {
+		return boundProjectNameAt(loc.Path) != ""
+	}
+	return false
+}
+
+func isSubdir(parent, child string) bool {
+	rel, err := filepath.Rel(filepath.Clean(parent), filepath.Clean(child))
+	if err != nil || rel == "." {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 func sameDir(a, b string) bool {

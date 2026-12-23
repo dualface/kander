@@ -16,6 +16,7 @@ import (
 
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/server"
 	"github.com/dualface/kander/v2/internal/testassert"
 	"github.com/dualface/kander/v2/internal/testkit"
@@ -151,7 +152,7 @@ func TestUnreachableLocalLoopbackDoesNotWriteDefaultDataDirAndContinues(t *testi
 	testassert.Err(t, res.Imported[0].Err, "unreachable custom loopback server must fail project 1")
 	testassert.NoErr(t, res.Imported[1].Err, "project 2 must still succeed: out=%s err=%s", out.String(), errOut.String())
 	testassert.Contains(t, errOut.String(), deadURL)
-	testassert.Contains(t, errOut.String(), "kander server import")
+	testassert.Contains(t, errOut.String(), "kander migrate --from")
 
 	_, statErr := os.Stat(defaultDataDir)
 	testassert.True(t, os.IsNotExist(statErr), "default data dir must not be created when target loopback server is unreachable")
@@ -285,4 +286,124 @@ func TestSkippedWorkingLocalProjectDoesNotCountAsBoundCWD(t *testing.T) {
 	testassert.Len(t, res.Imported, 1)
 	testassert.True(t, res.Imported[0].Skipped, "skipped project must set Skipped=true")
 	testassert.False(t, res.BoundCWD, "skipped project must not mark BoundCWD=true")
+}
+
+func TestImportRefusesSameNameDifferentRepoBeforeWritingCards(t *testing.T) {
+	home, cfgPath, _ := isolateMigrateEnv(t)
+	serverDataDir := filepath.Join(home, ".local", "share", "kander-server")
+	store, err := server.Open(server.Options{
+		DataDir: serverDataDir,
+		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	testassert.NoErr(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+	httpServer := httptest.NewServer(store.Handler())
+	t.Cleanup(httpServer.Close)
+
+	baseCfg := config.DefaultConfig()
+	baseCfg.WelcomeComplete = true
+	baseCfg.Server.URL = httpServer.URL
+	rawCfg, err := json.Marshal(baseCfg)
+	testassert.NoErr(t, err)
+	testkit.WriteFile(t, cfgPath, string(rawCfg)+"\n")
+
+	repoA := filepath.Join(home, "works", "repo-a")
+	initGitRepoWithOrigin(t, repoA, "https://github.com/example/repo-a.git")
+	writeV1Card(t, filepath.Join(repoA, "kanban"), "todo", "20260120-a-task", "Task from repo A.")
+	uiA := &fakeUI{t: t, selects: []string{"origin", "skip"}, inputs: []string{"demo"}}
+	resA, err := Run(t.Context(), RunOptions{
+		UI:         uiA,
+		FromDir:    repoA,
+		CWD:        repoA,
+		Out:        io.Discard,
+		Err:        io.Discard,
+		MarkGuided: func(time.Time) error { return nil },
+	})
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, resA.Imported[0].Err)
+
+	repoB := filepath.Join(home, "works", "repo-b")
+	initGitRepoWithOrigin(t, repoB, "https://github.com/example/repo-b.git")
+	writeV1Card(t, filepath.Join(repoB, "kanban"), "todo", "20260121-b-task", "Task from repo B.")
+	uiB := &fakeUI{t: t, selects: []string{"local", "skip"}, inputs: []string{"demo"}}
+	var errOutB bytes.Buffer
+	resB, err := Run(t.Context(), RunOptions{
+		UI:         uiB,
+		FromDir:    repoB,
+		CWD:        repoB,
+		Out:        io.Discard,
+		Err:        &errOutB,
+		MarkGuided: func(time.Time) error { return nil },
+	})
+	testassert.NoErr(t, err)
+	testassert.Len(t, resB.Imported, 1)
+	testassert.Err(t, resB.Imported[0].Err, "repo B using existing origin-bound project name demo with --local must be refused before importing")
+	testassert.Contains(t, errOutB.String(), "https://github.com/example/repo-a.git")
+
+	cli, err := client.New(httpServer.URL, "check-cross-repo")
+	testassert.NoErr(t, err)
+	proj, err := cli.ProjectByName(t.Context(), "demo")
+	testassert.NoErr(t, err)
+	tasks, err := cli.Project(proj.ID).List(t.Context(), "todo")
+	testassert.NoErr(t, err)
+	testassert.Len(t, tasks.Tasks, 1, "repo A board must NOT receive repo B cards")
+	testassert.Eq(t, tasks.Tasks[0].TaskID, "20260120-a-task")
+}
+
+func TestTargetedScanOrFromDoesNotMarkFullFirstRunGuided(t *testing.T) {
+	home, cfgPath, clientHome := isolateMigrateEnv(t)
+	baseCfg := config.DefaultConfig()
+	baseCfg.WelcomeComplete = true
+	rawCfg, err := json.Marshal(baseCfg)
+	testassert.NoErr(t, err)
+	testkit.WriteFile(t, cfgPath, string(rawCfg)+"\n")
+
+	ws := filepath.Join(home, "ws")
+	repo := filepath.Join(ws, "old-app")
+	writeV1Card(t, filepath.Join(repo, "kanban"), "todo", "20260122-scan-task", "Scan candidate.")
+
+	ui := &fakeUI{
+		t:            t,
+		multiSelects: [][]string{{}},
+	}
+	res, err := Run(t.Context(), RunOptions{
+		UI:      ui,
+		ScanDir: ws,
+		Out:     io.Discard,
+		Err:     io.Discard,
+	})
+	testassert.NoErr(t, err)
+	testassert.True(t, res.Completed)
+
+	rec, err := remote.ReadHostRecord(clientHome)
+	testassert.NoErr(t, err)
+	testassert.Eq(t, rec.V1MigrationGuidedAt, "", "targeted --scan must not suppress first-run full upgrade guide")
+}
+
+func TestAutoCWDDiscoveryIgnoresPlainTodoDirWithoutKanban(t *testing.T) {
+	home, _, _ := isolateMigrateEnv(t)
+	repo := filepath.Join(home, "works", "plain-checkout")
+	initGitRepoWithOrigin(t, repo, "")
+	testassert.NoErr(t, os.MkdirAll(filepath.Join(repo, "todo"), 0o755))
+
+	_, ok, err := InspectAutoCWDProjectDir(t.Context(), repo)
+	testassert.NoErr(t, err)
+	testassert.False(t, ok, "checkout with plain todo/ and no kanban/ must not match auto CWD discovery")
+
+	writeV1Card(t, filepath.Join(repo, "kanban"), "todo", "20260123-cwd-task", "Valid board.")
+	cand, ok, err := InspectAutoCWDProjectDir(t.Context(), repo)
+	testassert.NoErr(t, err)
+	testassert.True(t, ok)
+	testassert.Eq(t, cand.Root, repo)
+	testassert.Eq(t, cand.BoardDir, filepath.Join(repo, "kanban"))
+}
+
+func TestBoundCWDDetectsParentOverlayFromNonGitSubdir(t *testing.T) {
+	home, _, _ := isolateMigrateEnv(t)
+	projectRoot := filepath.Join(home, "works", "nongit-root")
+	docsDir := filepath.Join(projectRoot, "docs")
+	testassert.NoErr(t, os.MkdirAll(docsDir, 0o755))
+	testkit.WriteFile(t, filepath.Join(projectRoot, config.OverlayFilename), `{"project":{"name":"nongit-root"}}`)
+
+	testassert.True(t, isCWDBound(docsDir, nil), "non-git docs/ subdir must detect parent .kander-config.json binding")
 }

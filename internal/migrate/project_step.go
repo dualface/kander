@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/config"
 	kfs "github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/install"
@@ -72,7 +73,7 @@ func runProjectStep(ctx context.Context, ui install.WizardUI, opts RunOptions, o
 		var cwdCand Candidate
 		hasCWDCand := false
 		if cwd != "" {
-			if cand, ok, err := InspectProjectDir(ctx, cwd); err == nil && ok && !cand.AlreadyBound && !importedRoots[cand.Root] {
+			if cand, ok, err := InspectAutoCWDProjectDir(ctx, cwd); err == nil && ok && !cand.AlreadyBound && !importedRoots[cand.Root] {
 				cwdCand = cand
 				hasCWDCand = true
 				options = append(options, install.WizardOption{
@@ -386,15 +387,22 @@ func migrateOneProject(
 		var probeErr error
 		targetDataDir, probeErr = probeRunningLocalDataDir(ctx, targetURL)
 		if probeErr != nil && opts.RunImport == nil {
-			manualImportCmd := formatManualImportCommand(cand.Root, name, cand.BoardDir, gitRemote, "")
-			fmt.Fprintln(errOut, config.Text("migrate.import_server_unreachable", name, targetURL, probeErr.Error()))
-			fmt.Fprintln(errOut, config.Text("migrate.import_manual_hint", manualImportCmd))
+			retryCmd := "kander migrate --from " + shellQuote(cand.Root)
+			fmt.Fprintln(errOut, config.Text("migrate.import_server_unreachable", name, targetURL, probeErr.Error(), retryCmd))
 			result.Err = probeErr
 			return result, nil
 		}
 	}
 	manualImportCmd := formatManualImportCommand(cand.Root, name, cand.BoardDir, gitRemote, targetDataDir)
 	manualInitCmd := formatManualInitCommand(cand.Root, name, explicitLocal)
+
+	if targetErr == nil && opts.RunImport == nil {
+		if conflictErr := checkExistingProjectBinding(ctx, targetURL, name, cand.Root, gitRemote, explicitLocal); conflictErr != nil {
+			fmt.Fprintln(errOut, conflictErr.Error())
+			result.Err = conflictErr
+			return result, nil
+		}
+	}
 
 	fmt.Fprintln(out, config.Text("migrate.import_starting", cand.BoardDir, name))
 	if targetErr != nil {
@@ -677,6 +685,44 @@ func probeRunningLocalDataDir(ctx context.Context, targetURL string) (string, er
 		return "", err
 	}
 	return strings.TrimSpace(info.DataDir), nil
+}
+
+func checkExistingProjectBinding(ctx context.Context, targetURL, name, root, gitRemote string, explicitLocal bool) error {
+	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	home, err := remote.Home()
+	if err != nil {
+		return nil
+	}
+	id, err := remote.ClientID(home)
+	if err != nil {
+		id = "kander-migrate"
+	}
+	cli, err := client.New(targetURL, id)
+	if err != nil {
+		return nil
+	}
+	existing, err := cli.ProjectByName(probeCtx, name)
+	if err != nil || existing.Remote == "" {
+		return nil
+	}
+	if !api.IsLocalRemote(existing.Remote) {
+		if explicitLocal || gitRemote == "" || gitRemote != existing.Remote {
+			return errors.New(config.Text("migrate.import_binding_conflict", name, existing.Remote))
+		}
+		return nil
+	}
+	if gitRemote != "" {
+		return errors.New(config.Text("migrate.import_binding_conflict", name, existing.Remote))
+	}
+	repo, rerr := remote.ResolveRepositoryBinding(probeCtx, home, root, false)
+	if rerr != nil && !errors.Is(rerr, remote.ErrUnsafeOrigin) {
+		return nil
+	}
+	if repo.Local == "" || repo.Local != existing.Remote {
+		return errors.New(config.Text("migrate.import_binding_conflict", name, existing.Remote))
+	}
+	return nil
 }
 
 func formatManualImportCommand(root, name, boardDir, gitRemote, dataDir string) string {

@@ -80,8 +80,8 @@ type SetupResult struct {
 	ConfigChanges    []string
 	ConfigRepaired   bool
 	ConfigBackupPath string
-	HostUnhealthy bool
-	Completed     bool
+	HostUnhealthy    bool
+	Completed        bool
 }
 
 func (r *SetupResult) add(group string, op FileOp, path, note string) {
