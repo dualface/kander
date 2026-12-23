@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -118,7 +120,9 @@ func TestScheduledTailHelper(t *testing.T) {
 
 func TestScheduledAutomaticFinish(t *testing.T) {
 	var interrupt atomic.Pointer[string]
+	var retainedFinish atomic.Bool
 	f, bin, _, _ := newScheduledFixture(t, func(bin string, _ http.Handler, w http.ResponseWriter, r *http.Request) bool {
+		recordRetainedFinish(r, &retainedFinish)
 		path := interrupt.Load()
 		if path != nil && r.Method == "GET" && strings.HasSuffix(r.URL.Path, "-code-tail-task/handoff") {
 			paths, _ := filepath.Glob(filepath.Join(*path, "*.json"))
@@ -254,7 +258,7 @@ exec "$SCHEDULE_TEST/driver" "$@"
 	testassert.True(t, pending.Completion == nil && pending.Finish == nil && pending.State == "working")
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	startScheduleWorker(t, s, bin)
-	waitScheduledFinish(t, ctx, s, bin, ids)
+	waitScheduledFinish(t, ctx, s, bin, ids, &retainedFinish)
 	recovered, err := os.ReadFile(bin + "/recovered")
 	testassert.NoErr(t, err)
 	testassert.Contains(t, string(recovered), ids[2])
@@ -276,11 +280,26 @@ exec "$SCHEDULE_TEST/driver" "$@"
 	}
 }
 
-func scheduledFinishFailure(output, helper, failures []byte, tailIDs []string) (bool, int) {
-	if bytes.Contains(helper, []byte("--- FAIL:")) {
+func recordRetainedFinish(r *http.Request, retained *atomic.Bool) {
+	if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/finish") || r.Body == nil {
+		return
+	}
+	body, err := io.ReadAll(r.Body)
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	if err != nil {
+		return
+	}
+	var req api.HandoffFinishRequest
+	if json.Unmarshal(body, &req) == nil && req.State == "retained" {
+		retained.Store(true)
+	}
+}
+
+func scheduledFinishFailure(output, helper, failures []byte, tailIDs []string, retainedFinish bool) (bool, int) {
+	if retainedFinish || bytes.Contains(helper, []byte("--- FAIL:")) {
 		return true, 0
 	}
-	tolerated := 0
+	toleratedByID := map[string]bool{}
 	for line := range bytes.SplitSeq(failures, []byte("\n")) {
 		line = bytes.TrimSpace(line)
 		if len(line) == 0 {
@@ -288,62 +307,106 @@ func scheduledFinishFailure(output, helper, failures []byte, tailIDs []string) (
 		}
 		var rec scheduleCommandFailure
 		if err := json.Unmarshal(line, &rec); err != nil {
-			return true, tolerated
+			return true, len(toleratedByID)
 		}
 		isRecover := rec.Command == "recover"
 		isTailOrder := rec.Command == "start-order" && slices.Contains(tailIDs, rec.TaskID)
-		if rec.Code != api.CodeStopWriteRequired || (!isRecover && !isTailOrder) {
-			return true, tolerated
+		if rec.Invocation == "" || rec.Code != api.CodeStopWriteRequired || (!isRecover && !isTailOrder) {
+			return true, len(toleratedByID)
 		}
-		tolerated++
+		toleratedByID[rec.Invocation] = true
 	}
-	if bytes.Count(output, []byte("--- FAIL:")) > tolerated {
-		return true, tolerated
+	topFails := 0
+	const subtestPrefix = "--- FAIL: TestScheduleCommandHelper/"
+	const topPrefix = "--- FAIL: TestScheduleCommandHelper "
+	for line := range bytes.SplitSeq(output, []byte("\n")) {
+		trimmed := strings.TrimSpace(string(line))
+		if !strings.HasPrefix(trimmed, "--- FAIL:") {
+			continue
+		}
+		if rest, ok := strings.CutPrefix(trimmed, subtestPrefix); ok {
+			invID, _, _ := strings.Cut(rest, " ")
+			if invID == "" || !toleratedByID[invID] {
+				return true, len(toleratedByID)
+			}
+			continue
+		}
+		if trimmed == "--- FAIL: TestScheduleCommandHelper" || strings.HasPrefix(trimmed, topPrefix) {
+			topFails++
+			continue
+		}
+		return true, len(toleratedByID)
 	}
-	return false, tolerated
+	if topFails > len(toleratedByID) {
+		return true, len(toleratedByID)
+	}
+	return false, len(toleratedByID)
 }
 
 func TestScheduledFinishFailureClassification(t *testing.T) {
 	tailIDs := []string{"20261223-code-tail-task", "20261223-same-tail-task"}
-	failOutput := []byte("--- FAIL: TestScheduleCommandHelper (0.01s)\n")
-	doubleFailOutput := append(bytes.Clone(failOutput), failOutput...)
-	toleratedRecover := []byte(`{"command":"recover","task_id":"20261223-code-tail-task","code":"stop_write_required"}` + "\n")
-	toleratedTailOrder := []byte(`{"command":"start-order","task_id":"20261223-same-tail-task","code":"stop_write_required"}` + "\n")
-	doubleTolerated := append(bytes.Clone(toleratedTailOrder), toleratedRecover...)
+	failFor := func(invID string) []byte {
+		return []byte("--- FAIL: TestScheduleCommandHelper (0.01s)\n    --- FAIL: TestScheduleCommandHelper/" + invID + " (0.00s)\n")
+	}
+	failA := failFor("inv-a")
+	failB := failFor("inv-b")
+	doubleFailAB := append(bytes.Clone(failA), failB...)
+	toleratedRecoverA := []byte(`{"invocation":"inv-a","command":"recover","task_id":"20261223-code-tail-task","code":"stop_write_required"}` + "\n")
+	toleratedRecoverB := []byte(`{"invocation":"inv-b","command":"recover","task_id":"20261223-code-tail-task","code":"stop_write_required"}` + "\n")
+	toleratedTailOrderA := []byte(`{"invocation":"inv-a","command":"start-order","task_id":"20261223-same-tail-task","code":"stop_write_required"}` + "\n")
+	doubleToleratedAB := append(bytes.Clone(toleratedTailOrderA), toleratedRecoverB...)
 
 	cases := []struct {
-		name      string
-		output    []byte
-		helper    []byte
-		failures  []byte
-		wantFail  bool
-		wantCount int
+		name           string
+		output         []byte
+		helper         []byte
+		failures       []byte
+		retainedFinish bool
+		wantFail       bool
+		wantCount      int
 	}{
 		{name: "clean", wantFail: false, wantCount: 0},
-		{name: "single tolerated recover refusal", output: failOutput, failures: toleratedRecover, wantFail: false, wantCount: 1},
-		{name: "single tolerated tail start-order refusal", output: failOutput, failures: toleratedTailOrder, wantFail: false, wantCount: 1},
-		{name: "multiple tolerated tail and recover refusals", output: doubleFailOutput, failures: doubleTolerated, wantFail: false, wantCount: 2},
-		{name: "tolerated record before output flush", failures: toleratedTailOrder, wantFail: false, wantCount: 1},
-		{name: "recover other error code", output: failOutput, failures: []byte(`{"command":"recover","task_id":"20261223-code-tail-task","code":"handoff_conflict"}` + "\n"), wantFail: true, wantCount: 0},
-		{name: "recover empty error code", output: failOutput, failures: []byte(`{"command":"recover","task_id":"20261223-code-tail-task","code":""}` + "\n"), wantFail: true, wantCount: 0},
-		{name: "tail start-order other error code", output: failOutput, failures: []byte(`{"command":"start-order","task_id":"20261223-same-tail-task","code":"handoff_conflict"}` + "\n"), wantFail: true, wantCount: 0},
-		{name: "tail start-order empty error code", output: failOutput, failures: []byte(`{"command":"start-order","task_id":"20261223-same-tail-task","code":""}` + "\n"), wantFail: true, wantCount: 0},
-		{name: "non-tail start-order with stop_write_required", output: failOutput, failures: []byte(`{"command":"start-order","task_id":"20261223-same-mid-task","code":"stop_write_required"}` + "\n"), wantFail: true, wantCount: 0},
-		{name: "tolerated then recover other error", output: doubleFailOutput, failures: append(bytes.Clone(toleratedRecover), []byte(`{"command":"recover","task_id":"20261223-code-tail-task","code":"failed"}`+"\n")...), wantFail: true, wantCount: 1},
-		{name: "non-order start with stop_write_required", output: failOutput, failures: []byte(`{"command":"start","task_id":"20261223-same-tail-task","code":"stop_write_required"}` + "\n"), wantFail: true, wantCount: 0},
-		{name: "non-order start with other error", output: failOutput, failures: []byte(`{"command":"start","task_id":"20261223-solo-task","code":"failed"}` + "\n"), wantFail: true, wantCount: 0},
-		{name: "helper failure with tolerated output", output: failOutput, helper: []byte("--- FAIL: TestScheduledTailHelper (0.01s)\n"), failures: toleratedRecover, wantFail: true, wantCount: 0},
-		{name: "unmatched output failure", output: failOutput, wantFail: true, wantCount: 0},
-		{name: "extra unmatched output failure", output: doubleFailOutput, failures: toleratedRecover, wantFail: true, wantCount: 1},
-		{name: "malformed failure record", output: failOutput, failures: []byte("not-json\n"), wantFail: true, wantCount: 0},
+		{name: "single tolerated recover refusal", output: failA, failures: toleratedRecoverA, wantFail: false, wantCount: 1},
+		{name: "single tolerated tail start-order refusal", output: failA, failures: toleratedTailOrderA, wantFail: false, wantCount: 1},
+		{name: "multiple tolerated tail and recover refusals", output: doubleFailAB, failures: doubleToleratedAB, wantFail: false, wantCount: 2},
+		{name: "tolerated record before output flush", failures: toleratedRecoverB, wantFail: false, wantCount: 1},
+		{name: "unmatched A failure with tolerated B record before B flush", output: failA, failures: toleratedRecoverB, wantFail: true, wantCount: 1},
+		{name: "recover stop_write_required with retained finish dismissal failure", output: failA, failures: toleratedRecoverA, retainedFinish: true, wantFail: true, wantCount: 0},
+		{name: "recover other error code", output: failA, failures: []byte(`{"invocation":"inv-a","command":"recover","task_id":"20261223-code-tail-task","code":"handoff_conflict"}` + "\n"), wantFail: true, wantCount: 0},
+		{name: "recover empty error code", output: failA, failures: []byte(`{"invocation":"inv-a","command":"recover","task_id":"20261223-code-tail-task","code":""}` + "\n"), wantFail: true, wantCount: 0},
+		{name: "missing invocation id", output: failA, failures: []byte(`{"command":"recover","task_id":"20261223-code-tail-task","code":"stop_write_required"}` + "\n"), wantFail: true, wantCount: 0},
+		{name: "tail start-order other error code", output: failA, failures: []byte(`{"invocation":"inv-a","command":"start-order","task_id":"20261223-same-tail-task","code":"handoff_conflict"}` + "\n"), wantFail: true, wantCount: 0},
+		{name: "tail start-order empty error code", output: failA, failures: []byte(`{"invocation":"inv-a","command":"start-order","task_id":"20261223-same-tail-task","code":""}` + "\n"), wantFail: true, wantCount: 0},
+		{name: "non-tail start-order with stop_write_required", output: failA, failures: []byte(`{"invocation":"inv-a","command":"start-order","task_id":"20261223-same-mid-task","code":"stop_write_required"}` + "\n"), wantFail: true, wantCount: 0},
+		{name: "tolerated then recover other error", output: doubleFailAB, failures: append(bytes.Clone(toleratedRecoverA), []byte(`{"invocation":"inv-b","command":"recover","task_id":"20261223-code-tail-task","code":"failed"}`+"\n")...), wantFail: true, wantCount: 1},
+		{name: "non-order start with stop_write_required", output: failA, failures: []byte(`{"invocation":"inv-a","command":"start","task_id":"20261223-same-tail-task","code":"stop_write_required"}` + "\n"), wantFail: true, wantCount: 0},
+		{name: "non-order start with other error", output: failA, failures: []byte(`{"invocation":"inv-a","command":"start","task_id":"20261223-solo-task","code":"failed"}` + "\n"), wantFail: true, wantCount: 0},
+		{name: "helper failure with tolerated output", output: failA, helper: []byte("--- FAIL: TestScheduledTailHelper (0.01s)\n"), failures: toleratedRecoverA, wantFail: true, wantCount: 0},
+		{name: "unmatched output failure", output: failA, wantFail: true, wantCount: 0},
+		{name: "extra unmatched output failure", output: doubleFailAB, failures: toleratedRecoverA, wantFail: true, wantCount: 1},
+		{name: "malformed failure record", output: failA, failures: []byte("not-json\n"), wantFail: true, wantCount: 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			failed, count := scheduledFinishFailure(tc.output, tc.helper, tc.failures, tailIDs)
+			failed, count := scheduledFinishFailure(tc.output, tc.helper, tc.failures, tailIDs, tc.retainedFinish)
 			testassert.Eq(t, failed, tc.wantFail)
 			testassert.Eq(t, count, tc.wantCount)
 		})
 	}
+	var retained atomic.Bool
+	cleanReq := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/tasks/t1/finish", strings.NewReader(`{"state":"cleaning"}`))
+	recordRetainedFinish(cleanReq, &retained)
+	testassert.False(t, retained.Load())
+	cleanBody, err := io.ReadAll(cleanReq.Body)
+	testassert.NoErr(t, err)
+	testassert.Eq(t, string(cleanBody), `{"state":"cleaning"}`)
+	retainedReq := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/tasks/t1/finish", strings.NewReader(`{"state":"retained","reason":"dismissal_unconfirmed"}`))
+	recordRetainedFinish(retainedReq, &retained)
+	testassert.True(t, retained.Load())
+	retainedBody, err := io.ReadAll(retainedReq.Body)
+	testassert.NoErr(t, err)
+	testassert.Eq(t, string(retainedBody), `{"state":"retained","reason":"dismissal_unconfirmed"}`)
+
 	testassert.Eq(t, scheduleCommandName([]string{"recover", "task-1"}, ""), "recover")
 	testassert.Eq(t, scheduleCommandName([]string{"--json", "recover", "task-1"}, ""), "recover")
 	testassert.Eq(t, scheduleCommandName([]string{"--agent", "claude", "--launcher", "foreground", "task-1"}, "so-1"), "start-order")
@@ -357,7 +420,7 @@ func TestScheduledFinishFailureClassification(t *testing.T) {
 	testassert.Eq(t, scheduleCommandErrorCode("kander: plain localized error\n"), "")
 }
 
-func waitScheduledFinish(t *testing.T, ctx context.Context, s *remote.Session, bin string, ids []string) {
+func waitScheduledFinish(t *testing.T, ctx context.Context, s *remote.Session, bin string, ids []string, retainedFinish *atomic.Bool) {
 	t.Helper()
 	tailIDs := []string{ids[2], ids[5]}
 	deadline := time.Now().Add(80 * time.Second)
@@ -381,7 +444,7 @@ func waitScheduledFinish(t *testing.T, ctx context.Context, s *remote.Session, b
 		output, _ := os.ReadFile(bin + "/output")
 		failures, _ := os.ReadFile(bin + "/output.failures")
 		helper, _ := os.ReadFile(bin + "/helper")
-		failed, tolerated := scheduledFinishFailure(output, helper, failures, tailIDs)
+		failed, tolerated := scheduledFinishFailure(output, helper, failures, tailIDs, retainedFinish.Load())
 		if failed {
 			t.Fatalf("%v\n%s\n%s\n%s", states, data, helper, output)
 		}

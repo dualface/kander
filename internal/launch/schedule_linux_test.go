@@ -31,9 +31,10 @@ import (
 )
 
 type scheduleCommandFailure struct {
-	Command string `json:"command"`
-	TaskID  string `json:"task_id,omitempty"`
-	Code    string `json:"code"`
+	Invocation string `json:"invocation"`
+	Command    string `json:"command"`
+	TaskID     string `json:"task_id,omitempty"`
+	Code       string `json:"code"`
 }
 
 func scheduleCommandName(args []string, startOrder string) string {
@@ -80,9 +81,9 @@ func scheduleCommandErrorCode(stderr string) string {
 	return code
 }
 
-func recordScheduleCommandFailure(t *testing.T, path, cmd, taskID, code string) {
+func recordScheduleCommandFailure(t *testing.T, path, invocation, cmd, taskID, code string) {
 	t.Helper()
-	raw, err := json.Marshal(scheduleCommandFailure{Command: cmd, TaskID: taskID, Code: code})
+	raw, err := json.Marshal(scheduleCommandFailure{Invocation: invocation, Command: cmd, TaskID: taskID, Code: code})
 	testassert.NoErr(t, err)
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 	testassert.NoErr(t, err)
@@ -95,41 +96,44 @@ func TestScheduleCommandHelper(t *testing.T) {
 	if len(os.Args) < 5 || os.Args[2] != "--" || os.Args[3] != "start" {
 		return
 	}
-	args := os.Args[4:]
-	if args[0] == "--json" {
-		t.Setenv("TMUX", "/tmp/fake-tmux,1,0")
-		t.Setenv("TMUX_PANE", "%7")
-		id := args[len(args)-1]
-		generation := "g1"
-		if strings.HasSuffix(id, "-join-task") {
-			generation = "g2"
-			defer func() {
-				file, err := os.OpenFile(filepath.Join(os.Getenv("SCHEDULE_TEST"), "join-exited"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
-				testassert.NoErr(t, err)
-				_, err = file.WriteString("x")
-				testassert.NoErr(t, err)
-				testassert.NoErr(t, file.Close())
-			}()
+	invID := fmt.Sprintf("inv-%d-%d", os.Getpid(), time.Now().UnixNano())
+	t.Run(invID, func(t *testing.T) {
+		args := os.Args[4:]
+		if args[0] == "--json" {
+			t.Setenv("TMUX", "/tmp/fake-tmux,1,0")
+			t.Setenv("TMUX_PANE", "%7")
+			id := args[len(args)-1]
+			generation := "g1"
+			if strings.HasSuffix(id, "-join-task") {
+				generation = "g2"
+				defer func() {
+					file, err := os.OpenFile(filepath.Join(os.Getenv("SCHEDULE_TEST"), "join-exited"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+					testassert.NoErr(t, err)
+					_, err = file.WriteString("x")
+					testassert.NoErr(t, err)
+					testassert.NoErr(t, file.Close())
+				}()
+			}
+			t.Setenv("KANBAN_LAUNCH_CWD", taskWorktreePath(t, id, generation))
+			t.Setenv("KANBAN_TMUX_LOG", os.Getenv("SCHEDULE_TEST")+"/"+id)
 		}
-		t.Setenv("KANBAN_LAUNCH_CWD", taskWorktreePath(t, id, generation))
-		t.Setenv("KANBAN_TMUX_LOG", os.Getenv("SCHEDULE_TEST")+"/"+id)
-	}
-	cmdName := scheduleCommandName(args, os.Getenv("KANDER_START_ORDER"))
-	runArgs := args
-	if cmdName == "recover" && !slices.Contains(runArgs, "--json") {
-		runArgs = append([]string{"--json"}, runArgs...)
-	}
-	code, stdout, stderr := commandtest.Capture(func() int {
-		return commandtest.Run(NewStartCommand(), runArgs...)
+		cmdName := scheduleCommandName(args, os.Getenv("KANDER_START_ORDER"))
+		runArgs := args
+		if cmdName == "recover" && !slices.Contains(runArgs, "--json") {
+			runArgs = append([]string{"--json"}, runArgs...)
+		}
+		code, stdout, stderr := commandtest.Capture(func() int {
+			return commandtest.Run(NewStartCommand(), runArgs...)
+		})
+		_, _ = os.Stdout.WriteString(stdout)
+		_, _ = os.Stderr.WriteString(stderr)
+		if code != 0 {
+			if logPath := os.Getenv("SCHEDULE_FAILURE_LOG"); logPath != "" {
+				recordScheduleCommandFailure(t, logPath, invID, cmdName, scheduleCommandTaskID(args), scheduleCommandErrorCode(stderr))
+			}
+		}
+		testassert.Eq(t, code, 0)
 	})
-	_, _ = os.Stdout.WriteString(stdout)
-	_, _ = os.Stderr.WriteString(stderr)
-	if code != 0 {
-		if logPath := os.Getenv("SCHEDULE_FAILURE_LOG"); logPath != "" {
-			recordScheduleCommandFailure(t, logPath, cmdName, scheduleCommandTaskID(args), scheduleCommandErrorCode(stderr))
-		}
-	}
-	testassert.Eq(t, code, 0)
 }
 
 func newScheduledFixture(t *testing.T, intercept func(string, http.Handler, http.ResponseWriter, *http.Request) bool) (startBaseFixture, string, api.NewStartAuthorization, *atomic.Bool) {
