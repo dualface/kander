@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -160,7 +161,38 @@ func TestVersionRefreshInterruptionResumesSameBackupAndSummary(t *testing.T) {
 	testassert.True(t, slices.Contains(resumedInput.PreSummary.RetiredKeys, "install_rules"))
 }
 
+const (
+	refreshCrashChildEnv = "KANDER_TEST_REFRESH_CRASH_BACKUP_FILE"
+	refreshCrashExitCode = 42
+)
+
 func TestVersionRefreshInterruptionRightAfterConfigReplacePreservesOriginalBackup(t *testing.T) {
+	if crashOut := os.Getenv(refreshCrashChildEnv); crashOut != "" {
+		stubRunningVersion(t, "2.0.0")
+		versionRefreshInjected.Store(true)
+		oldGlobal := runningFromGlobalEntry
+		runningFromGlobalEntry = func() (bool, error) { return true, nil }
+		t.Cleanup(func() {
+			versionRefreshInjected.Store(false)
+			runningFromGlobalEntry = oldGlobal
+		})
+		stubDoctorAgentChoice(t, func(string, []choice, string) (string, error) {
+			t.Fatal("the version refresh asked a question")
+			return "", nil
+		})
+		quietWizardLanguage(t)
+		stubServices(t, &fakeServices{})
+		flowSeams(t)
+		config.SetRepairAfterReplaceHookForTest(t, func(backupPath string) {
+			if err := os.WriteFile(crashOut, []byte(backupPath), 0o600); err != nil {
+				os.Exit(1)
+			}
+			os.Exit(refreshCrashExitCode)
+		})
+		RefreshForVersion()
+		os.Exit(1)
+	}
+
 	env := newRefreshEnv(t)
 	quietWizardLanguage(t)
 	stubServices(t, &fakeServices{})
@@ -170,30 +202,16 @@ func TestVersionRefreshInterruptionRightAfterConfigReplacePreservesOriginalBacku
 	testassert.NoErr(t, err)
 	testkit.WriteFile(t, cfgPath, sampleV1Config)
 
-	type simulatedCrash struct{}
-	var crashedBackup string
-	config.SetRepairAfterReplaceHookForTest(t, func(backupPath string) {
-		crashedBackup = backupPath
-		panic(simulatedCrash{})
-	})
-
-	crashed := false
-	func() {
-		defer func() {
-			if r := recover(); r != nil {
-				if _, ok := r.(simulatedCrash); ok {
-					crashed = true
-					return
-				}
-				panic(r)
-			}
-		}()
-		RefreshForVersion()
-	}()
-	testassert.True(t, crashed, "simulated crash must fire right after config.json replacement")
+	crashOut := filepath.Join(t.TempDir(), "crashed-backup.txt")
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestVersionRefreshInterruptionRightAfterConfigReplacePreservesOriginalBackup$", "-test.count=1")
+	cmd.Env = append(os.Environ(), refreshCrashChildEnv+"="+crashOut)
+	out, err := cmd.CombinedOutput()
+	var exitErr *exec.ExitError
+	testassert.True(t, errors.As(err, &exitErr) && exitErr.ExitCode() == refreshCrashExitCode, "simulated crash must exit %d right after config.json replacement: err=%v output=%s", refreshCrashExitCode, err, string(out))
+	crashedBackupBytes, err := os.ReadFile(crashOut)
+	testassert.NoErr(t, err)
+	crashedBackup := string(crashedBackupBytes)
 	testassert.NotEq(t, crashedBackup, "", "backup must have been created before crash")
-
-	config.SetRepairAfterReplaceHookForTest(t, nil)
 
 	rewrittenData, err := os.ReadFile(cfgPath)
 	testassert.NoErr(t, err)

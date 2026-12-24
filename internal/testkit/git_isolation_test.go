@@ -77,3 +77,17 @@ func TestBuildGitTemplatesIsolatesExternalConfigAndDates(t *testing.T) {
 
 	testassert.DeepEq(t, readBytes(extCfg), beforeCfg, "external GIT_CONFIG bytes must remain unchanged after RunGit")
 }
+
+func TestDirSnapshotMaterializeRewritesEscapedBackslashes(t *testing.T) {
+	src := t.TempDir()
+	oldBare := `C:\Users\dualf\AppData\Local\Temp\kander-gc-tpl-123\origin.git`
+	newBare := `C:\Users\dualf\AppData\Local\Temp\kg456\origin.git`
+	WriteFile(t, filepath.Join(src, ".git", "config"), "[remote \"origin\"]\n\turl = C:\\\\Users\\\\dualf\\\\AppData\\\\Local\\\\Temp\\\\kander-gc-tpl-123\\\\origin.git\n")
+	snap, err := SnapshotDir(src)
+	testassert.NoErr(t, err)
+	dst := t.TempDir()
+	snap.Materialize(t, dst, oldBare, newBare)
+	got := ReadFile(t, filepath.Join(dst, ".git", "config"))
+	testassert.Contains(t, got, `url = C:\\Users\\dualf\\AppData\\Local\\Temp\\kg456\\origin.git`)
+	testassert.NotContains(t, got, "kander-gc-tpl-123")
+}

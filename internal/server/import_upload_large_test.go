@@ -294,16 +294,10 @@ func TestUploadOfMoreFilesThanTheOldDefaultLimit(t *testing.T) {
 	defer local.Close()
 	s, url, _, _ := openLogged(t, t.TempDir())
 
-	var (
-		expected, uploaded api.ImportResult
-		localErr, upErr    error
-		wg                 sync.WaitGroup
-	)
-	wg.Go(func() { expected, localErr = local.Import("demo", "", source) })
-	wg.Go(func() { uploaded, upErr = uploadTestBoard(t, url, api.ImportRequest{Project: "demo", From: source}) })
-	wg.Wait()
-	testassert.NoErr(t, localErr)
-	testassert.False(t, upErr != nil || uploaded.Files <= oldLimit, "upload: %d files, %v", uploaded.Files, upErr)
+	expected, err := local.Import("demo", "", source)
+	testassert.NoErr(t, err)
+	uploaded, err := uploadTestBoard(t, url, api.ImportRequest{Project: "demo", From: source})
+	testassert.False(t, err != nil || uploaded.Files <= oldLimit, "upload: %d files, %v", uploaded.Files, err)
 
 	sameImportOutcome(t, expected, uploaded)
 	assertUploadClean(t, s.data, "demo")

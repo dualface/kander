@@ -159,7 +159,7 @@ func TestDeliveryCrossesIndependentClonesAndMissingRemoteBlocks(t *testing.T) {
 	t.Cleanup(httpServer.Close)
 	a, _ := client.New(httpServer.URL, "host-a")
 	b, _ := client.New(httpServer.URL, "host-b")
-	info, err := a.Register(t.Context(), "clone-delivery", bare)
+	info, err := a.Register(t.Context(), "clone-delivery", deliveryGit(t, first, "remote", "get-url", "origin"))
 	testassert.NoErr(t, err)
 	sa := &remote.Session{Client: a, Project: a.Project(info.ID), Info: info, ServerURL: httpServer.URL, Home: filepath.Join(root, "client first")}
 	sb := &remote.Session{Client: b, Project: b.Project(info.ID), Info: info, ServerURL: httpServer.URL, Home: filepath.Join(root, "client second")}
@@ -384,7 +384,7 @@ func newIntegrationGitFixtureWithHooks(t *testing.T, hooks server.Hooks) *integr
 	ca, _ := client.New(hs.URL, "host-a")
 	cb, _ := client.New(hs.URL, "host-b")
 	ca.Retries, cb.Retries = 0, 0
-	info, err := ca.Register(t.Context(), "integration-clones", f.bare)
+	info, err := ca.Register(t.Context(), "integration-clones", deliveryGit(t, f.first, "remote", "get-url", "origin"))
 	testassert.NoErr(t, err)
 	homes := shortTempDir(t)
 	f.a = &remote.Session{Client: ca, Project: ca.Project(info.ID), Info: info, ServerURL: hs.URL, Home: filepath.Join(homes, "a"), WorkerStarter: func(string) error { return nil }}

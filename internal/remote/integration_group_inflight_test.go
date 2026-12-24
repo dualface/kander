@@ -127,7 +127,7 @@ func TestLocalIntegrationRetriesTheSameOperationAfterCheckoutObstruction(t *test
 	opts := f.options("retry-local-obstruction")
 	_, err := f.a.Integrate(t.Context(), f.first, opts)
 	code, message := command.Describe(err)
-	testassert.False(t, code != "integration_target_checkout_blocked" || !strings.Contains(message, f.second), "refusal: %s %s (%v)", code, message, err)
+	testassert.False(t, code != "integration_target_checkout_blocked" || !strings.Contains(message, remote.ProjectDir(f.second)), "refusal: %s %s (%v)", code, message, err)
 	testassert.Eq(t, deliveryGit(t, f.second, "rev-parse", "HEAD"), f.base)
 	testassert.Eq(t, deliveryGit(t, f.second, "ls-files", "--stage"), index, "index changed")
 	data, err := os.ReadFile(file)
