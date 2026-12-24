@@ -60,7 +60,7 @@ curl -fsSL "https://github.com/dualface/kander/releases/latest/download/kander-l
 
 **Windows** — install with WinGet (`winget install Dualface.Kander` or `Dualface.Kander.Beta`) or download `kander-windows-amd64.zip` from [Releases](https://github.com/dualface/kander/releases), unzip it, and run `kander.exe`.
 
-On first launch, if not yet installed, an interactive wizard starts. Once installation finishes, it is ready to use.
+On first launch, if not yet installed, an interactive wizard starts. Once installation finishes, it is ready to use. Upgrading from Kander 1.x? The first launch automatically walks you through migrating configuration, importing existing `kanban/` boards, and reviewing v2 changes (re-run anytime with `kander migrate`); see [Upgrading Kander from 1.x to 2.0](docs/upgrade-v1-to-v2.md).
 
 Four steps to get going:
 
@@ -96,6 +96,7 @@ Further reading: [How to Advance Tasks Efficiently](docs/how-to-advance-tasks-ef
 - `kander`: Open the interactive terminal kanban board.
 - `kander web [--listen ADDR] [--allow-host NAME]... [--no-open]`: Start the local Web UI (board, GitHub issues, options, workflow flow, doctor, agents, and hooks). It listens on loopback by default; use `--listen` to serve a trusted LAN, Tailscale, or VPN network, and `--allow-host` to accept additional host names. The connection is plain HTTP, so never expose it on a public server.
 - `kander doctor`: Check and repair environment dependencies, agent and hook definitions, launchers, services, and rules configuration.
+- `kander migrate [--guide] [--scan <dir>] [--from <project-dir>]`: Run or re-run the interactive Kander 1.x to 2.0 upgrade wizard (configuration migration summary, batch v1 `kanban/` project import and binding, and localized v2 usage guide; `--guide` prints the usage guide directly and supports `--json`).
 - `kander agent <list|show|check|migrate>`: Inspect built-in and global Schema v2 agent plugins, export canonical JSON (`show [--builtin] <name>`), validate definitions and probe discovery (`check [--probe-discovery] <name>`), or migrate legacy `config.json` agent entries (`migrate`).
 - `kander hook <list|show|check|test|deliveries|retry|replay|reload>`: Manage event-driven Webhook and Exec CLI hooks across `kander server` and `kander worker`, inspect deliveries, dry-run/fire tests (`test --event-file -` / `--schema`), and replay historical events.
 - `kander event <list|tail>`: Query Protocol 19 historical events (`list`) or stream live events as text or NDJSON (`tail`) without triggering project registration or service startup.
@@ -124,6 +125,7 @@ On the terminal board, press `g` to open the GitHub issue list in an overlay.
 
 ## 5. Advanced Documentation
 
+- [Upgrading Kander from 1.x to 2.0](docs/upgrade-v1-to-v2.md)
 - [Multi-Model Routing](docs/multi-model-routing.md)
 - [Local Web UI (`kander web`)](docs/web-ui.md)
 - [Agent Definitions & Plugins](docs/agent-definitions.md)

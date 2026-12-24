@@ -60,7 +60,7 @@ curl -fsSL "https://github.com/dualface/kander/releases/latest/download/kander-l
 
 **Windows** — WinGet（`winget install Dualface.Kander` または `Dualface.Kander.Beta`）でインストールするか、[Releases](https://github.com/dualface/kander/releases) から `kander-windows-amd64.zip` をダウンロードし、展開して `kander.exe` を実行してください。
 
-初回起動時にまだインストールされていなければ対話ウィザードが始まります。インストールが完了すればすぐに使えます。
+初回起動時にまだインストールされていなければ対話ウィザードが始まります。インストールが完了すればすぐに使えます。Kander 1.x からアップグレードした場合、初回起動時に自動でアップグレードウィザードが開き、設定移行・旧 `kanban/` プロジェクトの取り込みとバインド・v2 の使い方を確認できます（いつでも `kander migrate` で再実行可能）。詳細は [Kander 1.x から 2.0 へのアップグレードガイド](docs/upgrade-v1-to-v2-ja.md) を参照してください。
 
 4 ステップで始められます:
 
@@ -96,6 +96,7 @@ kander
 - `kander`：対話型ターミナルカンバンを開く。
 - `kander web [--listen ADDR] [--allow-host NAME]... [--no-open]`：ローカル Web UI（ボード、GitHub Issues、設定、ワークフロー、Doctor、Agents、Hooks 管理）を起動。既定ではループバックのみで待ち受け、`--listen` で信頼できる LAN・Tailscale・VPN ネットワークに公開し、`--allow-host` で許可するホスト名を追加できます。通信は平文の HTTP のため、公開サーバーでは使用しないでください。
 - `kander doctor`：環境依存、Agent・Hook 定義、ランチャー、サービス、ルール設定の診断と修復。
+- `kander migrate [--guide] [--scan <dir>] [--from <project-dir>]`：Kander 1.x → 2.0 の対話型アップグレードウィザードを実行・再実行（設定移行サマリー、旧 `kanban/` プロジェクトの一括スキャン取り込みとバインド、v2 利用ガイドの表示。`--guide` は利用ガイドを直接出力し `--json` にも対応）。
 - `kander agent <list|show|check|migrate>`：組み込みおよびグローバルの Schema v2 Agent 定義の一覧表示、正規 JSON の出力（`show [--builtin] <name>`）、検証と任意の検出プローブ（`check [--probe-discovery] <name>`）、旧 `config.json` 設定の移行（`migrate`）。
 - `kander hook <list|show|check|test|deliveries|retry|replay|reload>`：`kander server` / `kander worker` のイベント駆動 Webhook・Exec CLI フックを管理し、配信履歴の確認、テスト実行（`test --event-file -` / `--schema` 対応）、過去イベントの再送を行う。
 - `kander event <list|tail>`：Protocol 19 の過去イベント検索（`list`）およびライブイベントのテキスト／NDJSON ストリーミング（`tail`）を、プロジェクト登録やサービス自動起動なしで読み取り専用実行。
@@ -125,6 +126,7 @@ kander
 ## 5. 応用ドキュメント
 
 - [Kander v2 入門](docs/getting-started-ja.md)
+- [Kander 1.x から 2.0 へのアップグレードガイド](docs/upgrade-v1-to-v2-ja.md)
 - [開発者 1 人と 6 つのエージェント](docs/one-developer-six-agents-ja.md)
 - [モデルの振り分け](docs/multi-model-routing-ja.md)
 - [ローカル Web UI（`kander web`）](docs/web-ui.md)
