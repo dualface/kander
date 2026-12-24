@@ -271,7 +271,13 @@ func (s DirSnapshot) Materialize(tb testing.TB, dst string, oldPath, newPath str
 		}
 		data := e.data
 		if oldPath != "" && filepath.ToSlash(e.rel) == ".git/config" {
-			str := strings.ReplaceAll(string(data), oldPath, newPath)
+			str := string(data)
+			escapedOld := strings.ReplaceAll(oldPath, `\`, `\\`)
+			escapedNew := strings.ReplaceAll(newPath, `\`, `\\`)
+			if escapedOld != oldPath {
+				str = strings.ReplaceAll(str, escapedOld, escapedNew)
+			}
+			str = strings.ReplaceAll(str, oldPath, newPath)
 			str = strings.ReplaceAll(str, filepath.ToSlash(oldPath), filepath.ToSlash(newPath))
 			data = []byte(str)
 		}

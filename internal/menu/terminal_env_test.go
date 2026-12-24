@@ -16,6 +16,9 @@ func TestMain(m *testing.M) {
 	terminaltest.ClearEnv()
 	langtest.Clear()
 	hideHostHomebrew()
+	if os.Getenv(refreshCrashChildEnv) != "" {
+		os.Exit(m.Run())
+	}
 	leave, err := enterNeutralDir()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

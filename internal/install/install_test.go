@@ -32,12 +32,6 @@ func setupInstallHome(t *testing.T) string {
 	return home
 }
 
-// isolateHostHomebrew hides a Homebrew kander of the host from the test: every lookup goes
-// through the findBrewKander hook, which by default searches the Homebrew prefixes and the host
-// PATH, so the hook reports none for the duration of the test. The built-in prefix list and
-// HOMEBREW_PREFIX are cleared as well, so a test that restores the real lookup for its own
-// fixture (useBrewLookup) still never reads a host prefix. PATH itself stays, because tests still
-// run git and other host tools from it.
 func isolateHostHomebrew(t *testing.T) {
 	t.Helper()
 	oldFind, oldBuiltin := findBrewKander, builtinBrewPrefixes
@@ -47,8 +41,6 @@ func isolateHostHomebrew(t *testing.T) {
 	t.Setenv("HOMEBREW_PREFIX", "")
 }
 
-// useBrewLookup restores the real Homebrew lookup after isolateHostHomebrew, for a test whose
-// fixture is the Homebrew kander.
 func useBrewLookup(t *testing.T) {
 	t.Helper()
 	old := findBrewKander
@@ -196,11 +188,11 @@ func TestPerformAgentsEntryHandling(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		setup func(t *testing.T, agents string)
-		want  string // non-empty means the file stays with this content; empty means removed
+		want  string
 	}{
 		{"preserves local", func(t *testing.T, agents string) { testkit.WriteFile(t, agents, "local-rules\n") }, "local-rules\n"},
 		{"removes current official copy", func(t *testing.T, agents string) {
-			// The Windows hard-link fallback of earlier installers is indistinguishable from a copy.
+
 			testkit.WriteFile(t, agents, mustRuleFile(t, "KANDER-AGENTS.md"))
 		}, ""},
 		{"removes previous official copy", func(t *testing.T, agents string) {
@@ -302,7 +294,7 @@ func TestRepairRulesLeavesModifiedFile(t *testing.T) {
 	testassert.DeepEq(t, mustRepairRules(t, paths).Rewritten, []string{"KANDER-AGENTS.md"})
 	testassert.NoErr(t, testassert.ErrOf(os.Stat(filepath.Join(home, ".agents", "kander", "KANDER-AGENTS.md"))))
 	testassert.Eq(t, testkit.ReadFile(t, edited), "edited locally\n", "overwrote modified file")
-	// A second repair must be silent: nothing left to rewrite.
+
 	testassert.Len(t, mustRepairRules(t, paths).Rewritten, 0, "second repair rewrote files")
 }
 
@@ -358,8 +350,7 @@ func TestGlobalSymlinkRuleIsNotFalseStamped(t *testing.T) {
 }
 
 func TestWriteBinaryBusyRenameAside(t *testing.T) {
-	// Also covers restoring the busy original when writing the replacement fails, so
-	// the install never leaves the entry missing.
+
 	for _, tc := range []struct {
 		name     string
 		failNext bool
@@ -415,14 +406,13 @@ func TestHandoffStartsTheInstalledEntry(t *testing.T) {
 		return nil
 	}
 	t.Cleanup(func() { handoff = defaultHandoff })
-	// The wizard marks the installer's own environment as a CLI language override.
+
 	t.Setenv(config.EnvLangCLI, "1")
 	t.Setenv(config.EnvLang, "ja")
 	testassert.NoErr(t, Handoff(result.RunBinary, "cn"))
 	testassert.False(t, calls != 1 || gotDest != dest, "first handoff: calls=%d dest=%q", calls, gotDest)
 	assertHandoffInvocation(t, dest, "cn", gotArgv, gotEnv)
 
-	// Re-install from the destination itself (same file); handoff must still run.
 	same := mustPerform(t, Request{CopyBinary: true, Source: dest})
 	calls, gotArgv, gotEnv = 0, nil, nil
 	testassert.NoErr(t, Handoff(same.RunBinary, "en"))
@@ -444,15 +434,11 @@ func TestWizardDefaultKeepsJapanese(t *testing.T) {
 	testassert.True(t, supportedLanguage(lang), "wizard must accept ja as a default language")
 }
 
-// testInstall is a binary installation plus the rules and the legacy cleanup that the install
-// steps of internal/menu add after it.
 type testInstall struct {
 	Result
 	LegacyCleanup LegacyCleanup
 }
 
-// performForTest is the fixture of the tests that need an installed rules root: Perform, then
-// the rules repair and the legacy cleanup the install steps run.
 func performForTest(req Request) (testInstall, error) {
 	result, err := Perform(req)
 	out := testInstall{Result: result}
@@ -485,15 +471,13 @@ func TestLooksLikeModule(t *testing.T) {
 func TestInstallIgnoresObsoleteServerSibling(t *testing.T) {
 	setupInstallHome(t)
 	source := stubBinary(t)
-	// A directory at the obsolete name used to fail companion preflight.
+
 	testassert.NoErr(t, os.Mkdir(filepath.Join(filepath.Dir(source), componentBinaryName("kander-server")), 0o700))
 	result := mustPerform(t, Request{CopyBinary: true, Source: source})
 	assertNotExist(t, filepath.Join(result.Paths.BinDir, componentBinaryName("kander-server")), "installer copied obsolete component")
 	testassert.NoErr(t, testassert.ErrOf(os.Stat(result.DestBinary)))
 }
 
-// RemoveStartupState removes only the startup version file of earlier releases; a missing file is
-// not an error.
 func TestRemoveStartupState(t *testing.T) {
 	paths := config.InstallPaths{RulesDir: t.TempDir()}
 	state := filepath.Join(paths.RulesDir, startupStateFileName)
@@ -514,9 +498,6 @@ func setRunningExecutable(t *testing.T, path string) {
 	t.Cleanup(func() { lookupExecutable = old })
 }
 
-// The running binary is the global entry when both resolve to one file: the copied entry, or a
-// Cellar binary that the Homebrew bin link on PATH points at. Another binary is not, and a host
-// without a global entry has none to be.
 func TestRunningFromGlobalEntry(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Homebrew links and executable bits are POSIX")
@@ -589,14 +570,12 @@ func TestRunCopyYesNoLineInput(t *testing.T) {
 		text := out.String()
 		testassert.False(t, !strings.Contains(text, config.Text("install.copy_question")) || !strings.Contains(text, config.Text("install.copy_yn")), "prompt missing question or y/n: %s", text)
 	}
-	// EOF with io.Discard declines cleanly.
+
 	copyPromptIn, copyPromptOut = strings.NewReader(""), io.Discard
 	got, err := runCopyYesNo(pathCheck{Current: "cur"}, "dest")
 	testassert.False(t, err != nil || got, "EOF must decline: got=%v err=%v", got, err)
 }
 
-// assertHandoffInvocation checks that the installed binary starts without a
-// --lang override and with exactly one KANDER_LANG default for the wizard language.
 func assertHandoffInvocation(t *testing.T, dest, lang string, argv, env []string) {
 	t.Helper()
 	testassert.DeepEq(t, argv, []string{dest}, "handoff argv")
@@ -611,9 +590,6 @@ func assertHandoffInvocation(t *testing.T, dest, lang string, argv, env []string
 	testassert.True(t, slices.Contains(env, EnvPostInstall+"=1"), "missing %s in env: %v", EnvPostInstall, env)
 }
 
-// TestHandoffLanguageLetsConfigLanguageWin replays the handed-off process from
-// the argv and environment launchInstalled passes, so a reintroduced --lang
-// would pin the install language above the config language again.
 func TestHandoffLanguageLetsConfigLanguageWin(t *testing.T) {
 	setupInstallHome(t)
 	for _, name := range []string{"LC_ALL", "LC_MESSAGES", "LANG"} {
@@ -631,9 +607,12 @@ func TestHandoffLanguageLetsConfigLanguageWin(t *testing.T) {
 
 	for _, entry := range gotEnv {
 		name, value, _ := strings.Cut(entry, "=")
+		if name == "" {
+			continue
+		}
 		t.Setenv(name, value)
 	}
-	// Startup applies argv the same way cli.Run does.
+
 	config.ApplyLanguageArgument(gotArgv)
 	t.Cleanup(func() { config.BindConfigLanguage(nil) })
 	testassert.Eq(t, config.ResolveLanguage(), "ja", "without a config language ResolveLanguage")

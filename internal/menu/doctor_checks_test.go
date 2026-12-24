@@ -326,7 +326,7 @@ func TestEnvDiffReportConsistentAndSkipped(t *testing.T) {
 	t.Setenv("PATH", "/only/bin")
 	var env []string
 	for _, entry := range os.Environ() {
-		if name, _, _ := strings.Cut(entry, "="); envNamesCompared(name) {
+		if name, _, _ := strings.Cut(entry, "="); name != "" && envNamesCompared(name) {
 			env = append(env, entry)
 		}
 	}

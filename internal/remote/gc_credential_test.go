@@ -28,14 +28,11 @@ func (f *gcFixture) credentialPath(w ExecutionWorktree) string {
 	return filepath.Join(credentialDir(f.s.Home, f.s.ServerURL, f.s.Info.ID, gcTask), w.ExecutionID+".json")
 }
 
-// sealStop records a successful stop of the current target of c.
 func sealStop(c *Credential) {
 	target := c.StopTarget()
 	c.StopAttempts, c.StopResult = []string{target}, "stopped: "+target
 }
 
-// lostCredential writes the credential of a taken-over execution whose
-// terminal the worker already stopped, changed by change, and returns its path.
 func (f *gcFixture) lostCredential(w ExecutionWorktree, change ...func(*Credential)) string {
 	f.t.Helper()
 	c := Credential{ServerURL: f.s.ServerURL, ClientID: f.s.Client.ClientID(), ProjectID: f.s.Info.ID, TaskID: gcTask, ExecutionID: w.ExecutionID,
@@ -87,8 +84,6 @@ func TestGCTreatsASafelyStoppedLostCredentialAsNotHeld(t *testing.T) {
 	}
 }
 
-// The credential is the newest record of its execution: an older retained
-// record of the same execution is not probed as well.
 func TestGCProbesTheCredentialInPlaceOfItsRetainedRecord(t *testing.T) {
 	f := newGCFixture(t)
 	f.card(gcTask, "done")
@@ -107,8 +102,6 @@ func TestGCProbesTheCredentialInPlaceOfItsRetainedRecord(t *testing.T) {
 	testassert.False(t, result.Worktrees.Count != 1 || !slices.Equal(windows, []string{gcPane}), "windows %v, result %+v", windows, result.Worktrees)
 }
 
-// Every condition of a safe stop is needed; without one the credential still
-// holds the worktree, as before.
 func TestGCKeepsTheWorktreeOfALostCredentialThatIsNotSafelyStopped(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -154,9 +147,9 @@ func TestGCKeepsTheWorktreeWhileTheLaunchIsNotComplete(t *testing.T) {
 	cases := []struct {
 		name     string
 		receipts map[string]string
-		// record is the receipt the reason names; empty for the plain credential reason.
+
 		record string
-		// keep says the worktree stays.
+
 		keep bool
 	}{
 		{"claim pending", map[string]string{"a.json": `{"schema":1,"kind":"task-launch","execution_id":"x-gc-1","task_id":"` + gcTask + `","phase":"claim-pending"}`}, "", true},
@@ -229,7 +222,6 @@ func TestGCKeepsTheWorktreeOfACredentialThatCannotBeRead(t *testing.T) {
 	}
 }
 
-// A dry run and a real run judge the credential alike.
 func TestGCDryRunAndRunGiveTheSameReasonForTheCredential(t *testing.T) {
 	for _, status := range []string{"alive", "unknown"} {
 		f := newGCFixture(t)
@@ -244,8 +236,6 @@ func TestGCDryRunAndRunGiveTheSameReasonForTheCredential(t *testing.T) {
 	}
 }
 
-// The automatic reclaim shares the judgment: a stopped executor of a lost
-// credential does not hold the worktree of a finished card.
 func TestReclaimRemovesTheWorktreeOfASafelyStoppedLostCredential(t *testing.T) {
 	f := newGCFixture(t)
 	f.card(gcTask, "done")
@@ -263,9 +253,6 @@ func TestReclaimRemovesTheWorktreeOfASafelyStoppedLostCredential(t *testing.T) {
 	testassert.False(t, len(report.Removed) != 0 || len(report.Kept) != 1 || report.Kept[0].Wait != WorktreeWaitExecutor, "report: %+v", report)
 }
 
-// moveTargetPast integrates tip and then moves the integration target past it
-// from another clone, so the fixture's repository lacks the target commit and
-// a dry run must defer the worktree to the fetch of a run.
 func (f *gcFixture) moveTargetPast(w ExecutionWorktree, tip string) {
 	f.t.Helper()
 	other := filepath.Join(f.t.TempDir(), "other")
@@ -279,9 +266,6 @@ func (f *gcFixture) moveTargetPast(w ExecutionWorktree, tip string) {
 	gcGit(f.t, other, "push", "origin", "HEAD:refs/heads/v2")
 }
 
-// The integration fetch changes only its own tracking ref: a configured
-// refmap that maps the target onto a local branch, tag following and tag
-// pruning leave the user's refs alone.
 func TestGCIntegrationFetchChangesNoOtherRef(t *testing.T) {
 	f := newGCFixture(t)
 	f.card(gcTask, "done")
@@ -303,8 +287,6 @@ func TestGCIntegrationFetchChangesNoOtherRef(t *testing.T) {
 	testassert.Eq(t, gcGit(t, f.repo, "tag"), "local-only", "no tag may be fetched or pruned")
 }
 
-// Stale tracking refs below the project's evidence prefix go, also when no
-// remote ref was deleted in the same run; other refs stay.
 func TestGCRemovesStaleEvidenceTrackingRefs(t *testing.T) {
 	f := newGCFixture(t)
 	live := api.DeliveryRef(f.s.Info.ID, gcTask, 1, f.base)
@@ -322,8 +304,6 @@ func TestGCRemovesStaleEvidenceTrackingRefs(t *testing.T) {
 	testassert.False(t, strings.Contains(after, stale) || !strings.Contains(after, "refs/remotes/origin/kander/"+strings.TrimPrefix(live, "refs/heads/kander/")) || !strings.Contains(after, "refs/remotes/origin/feature"), "only the stale tracking ref goes:\n%s", after)
 }
 
-// A standalone card's integration source ref belongs to the card's scope: it
-// goes when it is the only evidence ref left.
 func TestGCDeletesTheIntegrationSourceOfAStandaloneCard(t *testing.T) {
 	f := newGCFixture(t)
 	f.card(gcTask, "done")
@@ -336,8 +316,6 @@ func TestGCDeletesTheIntegrationSourceOfAStandaloneCard(t *testing.T) {
 	testassert.False(t, result.EvidenceRefs.Count != 1 || result.Incomplete() || f.remoteHas(source), "result: %+v", result)
 }
 
-// Without a client project directory the bound project's evidence refs are
-// still handled through the checkout; the directory is not created.
 func TestGCHandlesEvidenceRefsWithoutAProjectDirectory(t *testing.T) {
 	f := newGCFixture(t)
 	f.card(gcTask, "done")
@@ -351,8 +329,6 @@ func TestGCHandlesEvidenceRefsWithoutAProjectDirectory(t *testing.T) {
 	testassert.False(t, result.EvidenceRefs.Count != 1 || result.Incomplete() || f.remoteHas(ref), "result: %+v", result)
 }
 
-// A plan whose only items are a deferred worktree or an emptied task
-// directory still runs: the deferred worktree is judged after the fetch.
 func TestGCCommandRunsAPlanWithOnlyDeferredOrDirectoryWork(t *testing.T) {
 	t.Run("deferred", func(t *testing.T) {
 		f := newGCFixture(t)
@@ -374,8 +350,6 @@ func TestGCCommandRunsAPlanWithOnlyDeferredOrDirectoryWork(t *testing.T) {
 	})
 }
 
-// interruptAfterWorktree leaves what a run interrupted right after the
-// worktree removal leaves: the removal record, the branch and the intent.
 func (f *gcFixture) interruptAfterWorktree(w ExecutionWorktree, tip string) string {
 	f.t.Helper()
 	record := gcRemoval{Schema: 1, Repository: f.repo, Path: w.Path, Branch: w.Branch, Tip: tip, ExecutionID: w.ExecutionID, Generation: w.Generation}
@@ -408,8 +382,6 @@ func TestGCKeepsABranchThatMovedAfterAnInterruptedRemoval(t *testing.T) {
 	testassert.False(t, keptReason(result.Branches, w.Branch) != config.Text("gc.client_branch_moved", f.base, moved) || !f.branchExists(w.Branch) || exists(t, record), "result: %+v", result)
 }
 
-// usePartialClone makes the fixture work in a blobless partial clone of its
-// origin, whose promisor remote would serve missing objects on demand.
 func (f *gcFixture) usePartialClone() string {
 	f.t.Helper()
 	gcGit(f.t, f.bare, "config", "uploadpack.allowFilter", "true")
@@ -422,17 +394,12 @@ func (f *gcFixture) usePartialClone() string {
 	return partial
 }
 
-// withoutLazyFetchControl stands for a Git older than 2.45, which cannot be
-// kept from fetching lazily.
 func withoutLazyFetchControl(t *testing.T) {
 	previous := gcLazyFetchControl
 	t.Cleanup(func() { gcLazyFetchControl = previous })
 	gcLazyFetchControl = func() bool { return false }
 }
 
-// A Git that cannot be kept from fetching lazily runs no probe in a partial
-// clone's dry run: the worktree is deferred before any of them, and the object
-// store does not change. A full clone has nothing to fetch lazily.
 func TestGCDryRunDefersAPartialCloneWhenGitCannotStopLazyFetch(t *testing.T) {
 	withoutLazyFetchControl(t)
 	f := newGCFixture(t)
@@ -451,8 +418,6 @@ func TestGCDryRunDefersAPartialCloneWhenGitCannotStopLazyFetch(t *testing.T) {
 	}
 }
 
-// A dry run in a partial clone never fetches a missing object lazily: the
-// worktree is deferred and the object store does not change.
 func TestGCDryRunNeverFetchesLazilyInAPartialClone(t *testing.T) {
 	f := newGCFixture(t)
 	partial := f.usePartialClone()
@@ -471,8 +436,6 @@ func TestGCDryRunNeverFetchesLazilyInAPartialClone(t *testing.T) {
 	testassert.NotNil(t, probe.Run(), "the target commit must still be missing")
 }
 
-// A journal record that cannot be read or decoded is a kept entry with the
-// reason, never silently skipped.
 func TestGCReportsJournalRecordsItCannotRead(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("needs POSIX permissions that bind the user")
@@ -488,8 +451,6 @@ func TestGCReportsJournalRecordsItCannotRead(t *testing.T) {
 	testassert.False(t, keptReason(result.Journal, "launch-actions/damaged.json") == "" || keptReason(result.Journal, "request-calls/locked.json") == "" || !result.Incomplete(), "result: %+v", result.Journal)
 }
 
-// The working directory guard compares physical paths: a checkout entered
-// through a symbolic link still protects its worktree.
 func TestGCKeepsTheWorktreeTheCommandEnteredThroughALink(t *testing.T) {
 	f := newGCFixture(t)
 	f.card(gcTask, "done")
@@ -503,8 +464,6 @@ func TestGCKeepsTheWorktreeTheCommandEnteredThroughALink(t *testing.T) {
 	testassert.False(t, keptReason(result.Worktrees, gcTask+"/g1") != config.Text("gc.client_inside") || !f.registered(w.Path), "result: %+v", result.Worktrees)
 }
 
-// Integration evidence counts only from the project's common remote: a clone
-// whose origin is a fork keeps the worktree even when the fork integrated it.
 func TestGCKeepsAWorktreeWhoseCloneTracksAnotherRemote(t *testing.T) {
 	f := newGCFixture(t)
 	f.card(gcTask, "done")
@@ -516,11 +475,9 @@ func TestGCKeepsAWorktreeWhoseCloneTracksAnotherRemote(t *testing.T) {
 	gcGit(t, f.repo, "push", "origin", tip+":refs/heads/v2")
 	f.checkout = ""
 	result := f.run(false)
-	testassert.False(t, !strings.HasPrefix(keptReason(result.Worktrees, gcTask+"/g1"), strings.SplitN(config.Text("gc.client_origin_unverified", f.repo, "x"), ":", 2)[0]) || !f.registered(w.Path) || !f.branchExists(w.Branch), "result: %+v", result.Worktrees)
+	testassert.False(t, !strings.HasPrefix(keptReason(result.Worktrees, gcTask+"/g1"), strings.SplitN(config.Text("gc.client_origin_unverified", ProjectDir(f.repo), "x"), ":", 2)[0]) || !f.registered(w.Path) || !f.branchExists(w.Branch), "result: %+v", result.Worktrees)
 }
 
-// gcCLI runs `kander gc` with the production open against a fake server and
-// records the requests it makes.
 func gcCLI(t *testing.T, home string, project api.Project) (run func(args ...string) (int, string, string), methods func() []string) {
 	t.Helper()
 	var mu sync.Mutex
@@ -563,9 +520,6 @@ func gcCLI(t *testing.T, home string, project api.Project) (run func(args ...str
 		}
 }
 
-// On a host that never ran a client command, a dry run creates no client
-// identity or directory and sends only reads; the server part is still
-// planned, because a local server can hold data without a client here.
 func TestGCCommandCreatesNothingOnAnEmptyHome(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "client")
 	run, methods := gcCLI(t, home, api.Project{ID: "p-gcopen", Name: "demo"})
@@ -589,9 +543,6 @@ func TestGCCommandCreatesNothingOnAnEmptyHome(t *testing.T) {
 	}
 }
 
-// Without a client identity the local categories cannot tell this host's
-// claims and credentials: local data of the project is reported and kept,
-// while the evidence refs are still handled through the checkout.
 func TestGCReportsLocalDataItCannotJudgeWithoutAnIdentity(t *testing.T) {
 	f := newGCFixture(t)
 	f.card(gcTask, "done")
@@ -607,8 +558,6 @@ func TestGCReportsLocalDataItCannotJudgeWithoutAnIdentity(t *testing.T) {
 	testassert.False(t, !f.registered(w.Path) || !sameSnapshot(before, snapshot(t, f.root)), "the local data must stay")
 }
 
-// With a client identity the plan only reads: it registers no project,
-// starts no worker and writes nothing below the client directory.
 func TestGCCommandOnlyReadsWhilePlanning(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "client")
 	testassert.NoErr(t, os.MkdirAll(home, 0o700))
@@ -626,11 +575,6 @@ func TestGCCommandOnlyReadsWhilePlanning(t *testing.T) {
 	}
 }
 
-// A failed `git worktree remove` whose worktree directory is gone and whose
-// registration Git dropped finishes the removal: the branch, the intent and
-// the record go in the same run, and the Git error is reported. A Git wrapper
-// runs the real removal and then reports an error, the way a removal that
-// finished before its process was reaped does.
 func TestGCFinishesARemovalWhoseGitErrorLeftNoDirectory(t *testing.T) {
 	f := newGCFixture(t)
 	f.card(gcTask, "done")
@@ -645,12 +589,8 @@ exit $code
 	testassert.False(t, f.registered(w.Path) || f.branchExists(w.Branch) || exists(t, filepath.Join(f.root, "worktree-intents", gcTask, "g1.json")) || exists(t, filepath.Join(f.root, "gc-removals", gcTask, "g1.json")), "worktree, branch, intent and record must go: %+v", result)
 }
 
-// gcRemoveFailure is the stderr line the Git wrappers print for a failed
-// removal.
 const gcRemoveFailure = "fatal: simulated worktree removal failure"
 
-// wrapGit puts a POSIX shell script named git first on PATH for the rest of
-// the test. The script body sees the real Git as $real.
 func wrapGit(t *testing.T, body string) {
 	t.Helper()
 	testkit.SkipOnWindows(t, "the Git wrapper is a POSIX shell script")

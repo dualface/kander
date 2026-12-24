@@ -321,7 +321,7 @@ func (f *gcFixture) mainOf() string {
 	f.t.Helper()
 	listing := gcGit(f.t, f.repo, "worktree", "list", "--porcelain")
 	first, _, _ := strings.Cut(listing, "\n")
-	return strings.TrimPrefix(first, "worktree ")
+	return filepath.Clean(strings.TrimPrefix(first, "worktree "))
 }
 
 func TestGCRemovesProjectWorktreeAndItsEmptiedTaskDirectory(t *testing.T) {

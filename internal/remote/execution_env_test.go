@@ -13,6 +13,7 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	maybeRunSpyGit()
 	clearExecutionEnv()
 	langtest.Clear()
 	install.HideBrewKanderForTests()

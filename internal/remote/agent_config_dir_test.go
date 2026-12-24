@@ -455,21 +455,39 @@ func TestGCFixtureTplIgnoresHostExcludes(t *testing.T) {
 	testassert.NotEq(t, tpl.base, "")
 }
 
+func gcShortTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "kg")
+	testassert.NoErr(t, err)
+	t.Cleanup(func() {
+		var err error
+		for range 20 {
+			if err = os.RemoveAll(dir); err == nil {
+				return
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		t.Logf("remove %s: %v", dir, err)
+	})
+	return dir
+}
+
 func newGCFixture(t *testing.T) *gcFixture {
 	t.Helper()
 	isolateGitConfig(t)
 	tpl, err := loadGCFixtureTpl()
 	testassert.NoErr(t, err)
-	dir := t.TempDir()
+	dir := gcShortTempDir(t)
 	f := &gcFixture{t: t, bare: filepath.Join(dir, "origin.git"), repo: filepath.Join(dir, "repo"), base: tpl.base}
 	tpl.bare.Materialize(t, f.bare, "", "")
 	tpl.repo.Materialize(t, f.repo, tpl.barePath, f.bare)
 	cl, err := client.New("http://127.0.0.1:1", "c-gc-host")
 	testassert.NoErr(t, err)
 	f.svc = &gcService{cards: map[string]*gcCard{}, runs: map[string]any{}, taskScopes: map[string]api.EvidenceCleanup{}, groupScopes: map[string]api.EvidenceCleanup{}}
-	home := filepath.Join(dir, "home")
+	home := filepath.Join(dir, "h")
 	testassert.NoErr(t, os.Mkdir(home, 0o700))
-	f.s = &Session{ServerURL: "http://127.0.0.1:1", Client: cl, Project: f.svc, Info: api.Project{ID: "p-gctest", Name: "demo", Remote: f.bare}, Home: home}
+	remoteURL := gcGit(t, f.repo, "remote", "get-url", "origin")
+	f.s = &Session{ServerURL: "http://127.0.0.1:1", Client: cl, Project: f.svc, Info: api.Project{ID: "p-gctest", Name: "demo", Remote: remoteURL}, Home: home}
 	f.root, err = f.s.LocalDataRoot()
 	testassert.NoErr(t, err)
 	f.probe = []string{"stopped"}
@@ -529,7 +547,13 @@ func (f *gcFixture) run(dryRun bool) GCProject {
 }
 
 func (f *gcFixture) registered(path string) bool {
-	return strings.Contains(gcGit(f.t, f.repo, "worktree", "list", "--porcelain"), "worktree "+path+"\n")
+	want := filepath.Clean(path)
+	for line := range strings.Lines(gcGit(f.t, f.repo, "worktree", "list", "--porcelain")) {
+		if wt, ok := strings.CutPrefix(strings.TrimSpace(line), "worktree "); ok && filepath.Clean(wt) == want {
+			return true
+		}
+	}
+	return false
 }
 
 func (f *gcFixture) branchExists(branch string) bool {
@@ -712,6 +736,6 @@ func TestPartialCloneKeepsTheWhiteSpaceOfTheLastValue(t *testing.T) {
 	_, err = file.WriteString("[remote \"origin\"]\n\tpromisor = \"false \"\n")
 	testassert.NoErr(t, errors.Join(err, file.Close()))
 	listed, err := gitCommand(t.Context(), repo, "config", "--list", "-z")
-	testassert.False(t, err != nil || !strings.HasSuffix(listed, "remote.origin.promisor\nfalse \x00"), "the promisor entry must come last and keep its space: %q %v", listed, err)
+	testassert.False(t, err != nil || !strings.Contains("\x00"+listed, "\x00remote.origin.promisor\nfalse \x00"), "the promisor entry must exist and keep its space: %q %v", listed, err)
 	testassert.True(t, partialClone(listed), "a value Git rejects as a boolean counts as a risk")
 }

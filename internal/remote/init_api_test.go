@@ -110,7 +110,7 @@ func TestInitPrintsBindingAndRulesBeforePolicyPrompt(t *testing.T) {
 
 	preOut := outBuf.String()
 	testassert.Contains(t, preOut, config.Text("remote.project_bound", "golf", api.ProjectID("golf"), url))
-	testassert.Contains(t, preOut, config.Text("host.registration_written", repo))
+	testassert.Contains(t, preOut, config.Text("host.registration_written", ProjectDir(repo)))
 	testassert.Contains(t, preOut, config.Text("projectrules.init_written", filepath.Join(repo, "AGENTS.md")))
 
 	_, err := io.WriteString(pw, "n\n")
