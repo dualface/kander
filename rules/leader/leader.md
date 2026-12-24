@@ -18,7 +18,8 @@ Use Kander's channels for card work and the messaging tool for peers. Inspect a 
 1. Use the named project or the current repository. Run the leader on its designated host and main worktree (the first entry of `git worktree list --porcelain` there). For projects with several checkouts or hosts, use the location identified by the user or shared project instructions. If ambiguous, settle it once before claiming. An empty file in another checkout grants no ownership.
 2. Follow the scope's `KANDER-AGENTS.md` and read the effective configuration. Match the command root's advertised server capability to its installed `server.md` contract. If both are absent, use v1. If both are present, use the [v2 procedures](references/server-mode.md) and resolve any missing effective project binding before board work. If they disagree or the capability is unknown, report the installation mismatch and pause affected board operations.
 3. Read `Leader session` in the main worktree’s `.kander-leader-state.md` if present and use the ownership rule below to claim or resume. A named successor follows the [handover](references/handover.md). Other sessions report the existing live owner and stop. On taking ownership, record the session identity, mode, and dated user delegation. An explicit leadership delegation (the user directly assigns the project-leader role) delegates in-scope technical decisions. Quote the delegation and its limits. On resume, use the existing decisions. For leader reports, honor the user's latest explicit language choice, then the recorded choice. If neither exists, use `agent_language` or, if empty, the user's language. At the first opportunity after blocking decisions, offer the user's language (recommended), the configured language, or another choice. Record the answer. Card-related communication and evidence follow the card's `LANGUAGE`, falling back to Kander's configured language.
-4. Resume from leader state, the board index, and current owner reports. Restore supervision and report changes, blockers, and decisions needed. After context compaction, continue as the same leader. Before the next scheduling decision, consult the board and leader state as needed for open work, pending questions, and active authorizations.
+4. If another session held the role before you, or files of an earlier leader remain, do the [takeover cleanup](#takeover-cleanup) before any other leader work. Skip it when the same session resumes, including after context compaction.
+5. Resume from leader state, the board index, and current owner reports. Restore supervision and report changes, blockers, and decisions needed. After context compaction, continue as the same leader. Before the next scheduling decision, consult the board and leader state as needed for open work, pending questions, and active authorizations.
 
 A live leader initiates a [session handover](references/handover.md) only at the user's explicit request. If the recorded owner has exited, use the ownership recovery rule below.
 
@@ -30,6 +31,26 @@ A live leader initiates a [session handover](references/handover.md) only at the
 - Keep unanswered questions. On resolution, replace each with any pending action, its owner, and its card or reference. Remove applied decisions once required evidence is on the card. Prune finished actions and obsolete contacts as work changes and before handover. Link to board details.
 
 Keep the checklist, deployment procedure, queue, feedback originals, and card briefs in `.kander-leader/`. Before writing either path, ensure both are ignored using the main worktree's local Git exclude file. Keep bulky artifacts outside the repository and link them only while needed.
+
+### Takeover cleanup
+
+Remove what earlier leaders left behind and nobody needs any more, so that you start from current facts only. Do this once per takeover, and only after the state file records you as the owner: a successor that waits for the commit changes nothing.
+
+1. **Reconcile first.** An interrupted transfer, or an operation of the previous owner whose outcome is uncertain, is not obsolete until you have settled it.
+2. **Sort** every entry of `.kander-leader-state.md` and every file in `.kander-leader/`. The current state is authoritative: open an old file only when a current entry refers to it, and check work items against the board.
+
+   | Remove | Keep |
+   | --- | --- |
+   | Settled transfers: earlier owners' session IDs, PIDs, and terminal addresses, successor IDs, `handing over to` and "awaiting activation" entries, handover briefs, patrol job IDs of ended sessions | Your own owner entry, `owner.lock`, and the entry of a transfer that is still in progress |
+   | Authorizations that are used up, expired, revoked, or superseded | Active authorizations, standing user instructions, and their limits, verbatim with date and source; the report language choice |
+   | Finished or withdrawn work with its queue entries, briefs, plans, and feedback originals; applied decisions whose evidence is on the card | Open work, unanswered questions, pending user decisions, decisions whose evidence is still missing, and every decision reference that [unattended mode](#unattended-mode) retains while it is on |
+   | Contacts of ended sessions, superseded checklists and procedures | The current checklist and deployment procedure, the patrol approval, interval, and idle time |
+   | Histories, archives, and copies of earlier state | A file that a kept entry still needs |
+
+3. **Apply.** Copy a kept item that exists only in a file you will remove into the current state. Then, under the ownership lock, reread the state, confirm that you are still the recorded owner, replace the state file atomically, and delete the obsolete files. Delete them instead of archiving them. Drop links that no longer resolve.
+4. **Report** in one line what you removed and what you kept because its status is unclear.
+
+Both paths are ignored by Git, so a deletion cannot be undone. When you cannot verify that an item is obsolete, keep it, and remove it once that is settled. The cleanup covers only these two paths: never remove cards, branches, worktrees, terminals, or files outside them as part of it, and keep a file that no leader created.
 
 ## Decisions and reporting
 
