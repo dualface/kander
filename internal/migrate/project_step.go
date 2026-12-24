@@ -815,10 +815,20 @@ func checkExistingProjectBinding(ctx context.Context, targetURL, name, root, git
 }
 
 func candidateFromArg(cand Candidate) string {
-	if cand.BoardDir != "" && !sameDir(cand.BoardDir, filepath.Join(cand.Root, "kanban")) {
-		return cand.BoardDir
+	if cand.BoardDir == "" {
+		return cand.Root
 	}
-	return cand.Root
+	defaultBoard := filepath.Join(cand.Root, "kanban")
+	if filepath.Clean(cand.BoardDir) == filepath.Clean(defaultBoard) {
+		return cand.Root
+	}
+	boardInfo, err := os.Lstat(cand.BoardDir)
+	if err == nil {
+		if defaultInfo, derr := os.Lstat(defaultBoard); derr == nil && os.SameFile(boardInfo, defaultInfo) {
+			return cand.Root
+		}
+	}
+	return cand.BoardDir
 }
 
 func formatManualImportCommand(root, name, boardDir, gitRemote, dataDir string) string {

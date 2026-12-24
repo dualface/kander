@@ -540,3 +540,20 @@ func TestUnreadableLegacyTerminalsCustomBoardRetryUsesBoardPath(t *testing.T) {
 	testassert.NoErr(t, candRetry.LegacyTerminalsErr)
 	testassert.Len(t, candRetry.LegacyTerminals, 1)
 }
+
+func TestCandidateFromArgRespectsFilesystemCaseSensitivity(t *testing.T) {
+	demo := filepath.Join(t.TempDir(), "demo")
+	upperBoard := filepath.Join(demo, "KANBAN")
+	testassert.NoErr(t, os.MkdirAll(filepath.Join(upperBoard, "todo"), 0o755))
+	lowerBoard := filepath.Join(demo, "kanban")
+
+	cand := Candidate{Root: demo, BoardDir: upperBoard}
+	upperInfo, err := os.Lstat(upperBoard)
+	testassert.NoErr(t, err)
+	if lowerInfo, lerr := os.Lstat(lowerBoard); lerr == nil && os.SameFile(upperInfo, lowerInfo) {
+		testassert.Eq(t, candidateFromArg(cand), demo)
+	} else {
+		testassert.Eq(t, candidateFromArg(cand), upperBoard)
+	}
+	testassert.Eq(t, candidateFromArg(Candidate{Root: demo, BoardDir: lowerBoard}), demo)
+}
