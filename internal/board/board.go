@@ -84,9 +84,11 @@ type TaskDependencies struct {
 	ExpandedTaskIDs []string
 }
 
-func nowStamp() string          { return time.Now().Format("2006-01-02 15:04") }
-func todayPrefix() string       { return time.Now().Format("20060102") }
-func isWindows() bool           { return runtime.GOOS == "windows" }
+func nowStamp() string           { return time.Now().Format("2006-01-02 15:04") }
+func todayPrefix() string        { return time.Now().Format("20060102") }
+func isWindows() bool            { return runtime.GOOS == "windows" }
+func ValidTaskID(id string) bool { return taskIDRe.MatchString(id) }
+
 func isNotExist(err error) bool { return errors.Is(err, os.ErrNotExist) }
 
 func stateIndex(state string) int {

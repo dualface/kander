@@ -140,8 +140,8 @@ kander resume --agent <agent> --decision "user: take over v1 card" --message "Co
 - **本机目标服务端不可达或启动失败**：
   - 当目标指向本机默认配置的服务端、没有可用服务管理器且未被 `HostInstallPolicy` 禁用时，`kander migrate` 会在导入前沿用已选监听地址自动启动 `kander server`；若启动失败，会输出失败原因和 `kander migrate --from <项目目录>` 重试命令，且不影响其余项目。
   - 若项目 overlay 指向另一处尚未启动的本机回环地址（或嵌入方通过 `HostInstallPolicy` 禁用了服务端），`kander migrate` 会拒绝静默写入默认数据目录。请先启动目标服务端（`kander server start` 或检查 `kander service status`），再运行 `kander migrate --from <项目目录>`。
-- **含 `working/` 卡片时选择 `--local` 被提示受限**：
-  - 服务端在存在 `working/` 进行中卡片时会以 `binding_busy` 拒绝 `--local` 绑定。请改选 `origin` 绑定，或先跳过待卡片离开 `working/` 后重试。
+- **含 `working/` 或 `review/` 活动卡时选择 `--local` 被提示受限**：
+  - 服务端在存在 `working/` 或 `review/` 活动卡（目录卡或单文件卡）时会以 `binding_busy` 拒绝 `--local` 绑定。请改选 `origin` 绑定，或先跳过待卡片移出 `working/` 和 `review/` 后再运行 `kander migrate --from <项目目录>`。
 - **同名项目已绑定到其他仓库**：
   - `kander migrate` 会在导入前只读检查服务端绑定，拒绝跨仓库误导入到已有看板。请更换项目名或先运行 `kander project show <name>` 核对。
 - **`PATH` 中同时存在多个 `kander`（例如 Homebrew 与 `~/.local/bin/kander`）**：

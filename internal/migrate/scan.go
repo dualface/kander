@@ -37,16 +37,17 @@ type ScanIssue struct {
 }
 
 type Candidate struct {
-	Root             string
-	BoardDir         string
-	SuggestedName    string
-	RemoteURL        string
-	SafeOrigin       bool
-	UnsafeOrigin     bool
-	AlreadyBound     bool
-	BoundProject     string
-	HasLegacyInstall bool
-	LegacyTerminals  []string
+	Root               string
+	BoardDir           string
+	SuggestedName      string
+	RemoteURL          string
+	SafeOrigin         bool
+	UnsafeOrigin       bool
+	AlreadyBound       bool
+	BoundProject       string
+	HasLegacyInstall   bool
+	LegacyTerminals    []string
+	LegacyTerminalsErr error
 }
 
 func SanitizeProjectName(base string) string {
@@ -178,17 +179,19 @@ func buildCandidate(ctx context.Context, root, boardDir string) Candidate {
 	if hasGit || !hasAnyGitEntry(root) {
 		hasLegacy = install.InspectLegacyProjectInstall(root).Found()
 	}
+	legacyTerminals, legacyTerminalsErr := findLegacyTerminals(root)
 	return Candidate{
-		Root:             root,
-		BoardDir:         boardDir,
-		SuggestedName:    suggested,
-		RemoteURL:        originURL,
-		SafeOrigin:       safeOrigin,
-		UnsafeOrigin:     unsafeOrigin,
-		AlreadyBound:     boundName != "",
-		BoundProject:     boundName,
-		HasLegacyInstall: hasLegacy,
-		LegacyTerminals:  findLegacyTerminals(root),
+		Root:               root,
+		BoardDir:           boardDir,
+		SuggestedName:      suggested,
+		RemoteURL:          originURL,
+		SafeOrigin:         safeOrigin,
+		UnsafeOrigin:       unsafeOrigin,
+		AlreadyBound:       boundName != "",
+		BoundProject:       boundName,
+		HasLegacyInstall:   hasLegacy,
+		LegacyTerminals:    legacyTerminals,
+		LegacyTerminalsErr: legacyTerminalsErr,
 	}
 }
 
@@ -223,7 +226,7 @@ func ScanParentDirWithIssues(ctx context.Context, parent string) ([]Candidate, [
 		directBoard := filepath.Join(dir, "kanban")
 		if install.IsV1BoardDir(directBoard) {
 			addCand(buildCandidate(ctx, dir, directBoard))
-		} else if depth == 0 && install.IsV1BoardDir(dir) {
+		} else if depth == 0 && filepath.Base(dir) == "kanban" && install.IsV1BoardDir(dir) {
 			addCand(buildCandidate(ctx, filepath.Dir(dir), dir))
 			return
 		}
@@ -293,18 +296,24 @@ func boundProjectNameAt(overlayPath string) string {
 	return name
 }
 
-func findLegacyTerminals(root string) []string {
+func findLegacyTerminals(root string) ([]string, error) {
 	dir := filepath.Join(root, config.LegacyProjectInstallDirname, "share", "terminals")
 	if !rawPathSafe(dir) {
-		return nil
+		return nil, nil
 	}
 	info, err := os.Lstat(dir)
-	if err != nil || !info.IsDir() || kfs.IsReparsePoint(dir) {
-		return nil
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if !info.IsDir() || kfs.IsReparsePoint(dir) {
+		return nil, nil
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	var out []string
 	for _, entry := range entries {
@@ -317,7 +326,7 @@ func findLegacyTerminals(root string) []string {
 		}
 	}
 	slices.Sort(out)
-	return out
+	return out, nil
 }
 
 func safeMainWorktree(dir string) (string, error) {

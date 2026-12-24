@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/config"
 	kfs "github.com/dualface/kander/v2/internal/fs"
@@ -307,7 +308,7 @@ func migrateOneProject(
 			return result, err
 		}
 		if mode == "local" {
-			if hasV1WorkingCards(cand.BoardDir) {
+			if hasV1ActiveCards(cand.BoardDir) {
 				resolve, rerr := ui.Select(
 					config.Text("migrate.local_working_conflict_title", name),
 					config.Text("migrate.local_working_conflict_body", cand.RemoteURL),
@@ -332,7 +333,7 @@ func migrateOneProject(
 			gitRemote = cand.RemoteURL
 		}
 	} else if cand.UnsafeOrigin {
-		if hasV1WorkingCards(cand.BoardDir) {
+		if hasV1ActiveCards(cand.BoardDir) {
 			fmt.Fprintln(errOut, config.Text("migrate.unsafe_origin_working_blocked", name, cand.Root))
 			result.Skipped = true
 			return result, nil
@@ -361,7 +362,11 @@ func migrateOneProject(
 			return result, err
 		}
 	}
-	if len(cand.LegacyTerminals) > 0 {
+	if cand.LegacyTerminalsErr != nil {
+		terminalsDir := filepath.Join(cand.Root, config.LegacyProjectInstallDirname, "share", "terminals")
+		retryCmd := "kander migrate --from " + shellQuote(cand.Root)
+		fmt.Fprintln(errOut, config.Text("migrate.legacy_terminals_dir_read_failed", terminalsDir, cand.LegacyTerminalsErr.Error(), retryCmd))
+	} else if len(cand.LegacyTerminals) > 0 {
 		if err := handleLegacyTerminals(ui, cand.LegacyTerminals, out, errOut); err != nil {
 			return result, err
 		}
@@ -861,31 +866,45 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-func hasV1WorkingCards(boardDir string) bool {
-	workingDir := filepath.Join(boardDir, "working")
-	if !rawPathSafe(workingDir) {
-		return false
-	}
-	info, err := os.Lstat(workingDir)
-	if err != nil || !info.IsDir() || kfs.IsReparsePoint(workingDir) {
-		return false
-	}
-	entries, err := os.ReadDir(workingDir)
-	if err != nil {
-		return false
-	}
-	for _, entry := range entries {
-		if !entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+func hasV1ActiveCards(boardDir string) bool {
+	for _, state := range []string{"working", "review"} {
+		stateDir := filepath.Join(boardDir, state)
+		if !rawPathSafe(stateDir) {
 			continue
 		}
-		cardDir := filepath.Join(workingDir, entry.Name())
-		if kfs.IsReparsePoint(cardDir) {
+		info, err := os.Lstat(stateDir)
+		if err != nil || !info.IsDir() || kfs.IsReparsePoint(stateDir) {
 			continue
 		}
-		specPath := filepath.Join(cardDir, "spec.md")
-		sinfo, serr := os.Lstat(specPath)
-		if serr == nil && sinfo.Mode().IsRegular() && !kfs.IsReparsePoint(specPath) {
-			return true
+		entries, err := os.ReadDir(stateDir)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			if entry.Type()&os.ModeSymlink != 0 {
+				continue
+			}
+			entryPath := filepath.Join(stateDir, entry.Name())
+			einfo, eerr := os.Lstat(entryPath)
+			if eerr != nil || einfo.Mode()&os.ModeSymlink != 0 || kfs.IsReparsePoint(entryPath) {
+				continue
+			}
+			if einfo.IsDir() {
+				if !board.ValidTaskID(entry.Name()) {
+					continue
+				}
+				specPath := filepath.Join(entryPath, "spec.md")
+				sinfo, serr := os.Lstat(specPath)
+				if serr == nil && sinfo.Mode().IsRegular() && !kfs.IsReparsePoint(specPath) {
+					return true
+				}
+				continue
+			}
+			if einfo.Mode().IsRegular() {
+				if id, ok := strings.CutSuffix(entry.Name(), ".md"); ok && board.ValidTaskID(id) {
+					return true
+				}
+			}
 		}
 	}
 	return false

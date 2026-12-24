@@ -142,8 +142,8 @@ For a full walkthrough of daily v2 workflows, see [Getting Started (CN)](getting
 - **Target local server unreachable or fails to start**:
   - When targeting the host's configured local server without a service manager (and not disabled by `HostInstallPolicy`), `kander migrate` attempts to start `kander server` automatically on the chosen listen address before importing. If starting fails, it prints the reason and the `kander migrate --from <project-dir>` retry command without blocking remaining projects.
   - When a checkout overlay points to a separate unreachable local loopback server (or local server startup is disabled by `HostInstallPolicy`), `kander migrate` refuses to silently write into the default data directory. Start your server (`kander server start` or `kander service status`) and re-run `kander migrate --from <project-dir>`.
-- **`binding_busy` when choosing `--local` with active `working/` cards**:
-  - Kander server refuses `--local` binding while tasks are in `working/`. Either bind to `origin`, or skip the project until the cards leave `working/` and re-run `kander migrate --from <project-dir>`.
+- **`binding_busy` when choosing `--local` with active `working/` or `review/` cards**:
+  - Kander server refuses `--local` binding while tasks are in `working/` or `review/` (directory or single-file form). Either bind to `origin`, or skip the project until the cards leave `working/` and `review/` and re-run `kander migrate --from <project-dir>`.
 - **Same project name already bound to another repository**:
   - `kander migrate` checks the target server before importing and refuses cross-repository collisions. Choose a distinct project name or inspect the existing project with `kander project show <name>`.
 - **Two `kander` binaries on `PATH` (e.g. Homebrew + `~/.local/bin/kander`)**:

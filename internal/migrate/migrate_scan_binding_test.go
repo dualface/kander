@@ -1,0 +1,407 @@
+package migrate
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/dualface/kander/v2/internal/client"
+	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/install"
+	"github.com/dualface/kander/v2/internal/server"
+	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
+)
+
+type recordingUI struct {
+	fakeUI
+	selectPrompts  []struct{ title, body string }
+	multiOptValues [][]string
+}
+
+func (u *recordingUI) Select(title, body string, options []install.WizardOption, value string) (string, error) {
+	u.selectPrompts = append(u.selectPrompts, struct{ title, body string }{title: title, body: body})
+	return u.fakeUI.Select(title, body, options, value)
+}
+
+func (u *recordingUI) MultiSelect(title, body string, options []install.WizardOption, defaults []string) ([]string, error) {
+	vals := make([]string, 0, len(options))
+	for _, opt := range options {
+		vals = append(vals, opt.Value)
+	}
+	u.multiOptValues = append(u.multiOptValues, vals)
+	return u.fakeUI.MultiSelect(title, body, options, defaults)
+}
+
+func writeSingleFileV1Card(t *testing.T, boardDir, state, taskID, goal string) {
+	t.Helper()
+	for _, s := range []string{"backlog", "todo", "working", "review", "done", "archived", "trash"} {
+		testassert.NoErr(t, os.MkdirAll(filepath.Join(boardDir, s), 0o755))
+	}
+	owner := ""
+	started := ""
+	if state == "working" || state == "review" {
+		owner = "claude"
+		started = "2026-01-01 10:05"
+	}
+	spec := strings.Join([]string{
+		"# " + taskID,
+		"",
+		"- TYPE: Feature",
+		"- SIZE: small",
+		"- LANGUAGE: en",
+		"- CREATED_AT: 2026-01-01 10:00",
+		"- OWNER: " + owner,
+		"- SESSION:",
+		"- WINDOW:",
+		"- STARTED_AT: " + started,
+		"- FINISHED_AT:",
+		"- TASK_BRANCH:",
+		"- RESULT:",
+		"",
+		"## GOAL",
+		"",
+		goal,
+		"",
+		"## EXPECTED_OUTCOME",
+		"",
+		"Imported cleanly into v2.",
+		"",
+		"## ACCEPTANCE_CRITERIA",
+		"",
+		"- [ ] Imported into v2",
+		"",
+		"## OUT_OF_SCOPE",
+		"",
+		"None",
+		"",
+		"## DISCUSSION",
+		"",
+		"None",
+		"",
+		"## IMPLEMENTATION",
+		"",
+		"None",
+		"",
+		"## SUMMARY",
+		"",
+		"",
+	}, "\n")
+	testkit.WriteFile(t, filepath.Join(boardDir, state, taskID+".md"), spec)
+}
+
+func startMigrateTestServer(t *testing.T, home, cfgPath string) (*httptest.Server, *client.Client) {
+	t.Helper()
+	serverDataDir := filepath.Join(home, ".local", "share", "kander-server")
+	store, err := server.Open(server.Options{
+		DataDir: serverDataDir,
+		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	testassert.NoErr(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+	httpServer := httptest.NewServer(store.Handler())
+	t.Cleanup(httpServer.Close)
+
+	baseCfg := config.DefaultConfig()
+	baseCfg.WelcomeComplete = true
+	baseCfg.Server.URL = httpServer.URL
+	rawCfg, err := json.Marshal(baseCfg)
+	testassert.NoErr(t, err)
+	testkit.WriteFile(t, cfgPath, string(rawCfg)+"\n")
+
+	cli, err := client.New(httpServer.URL, "migrate-test-client")
+	testassert.NoErr(t, err)
+	return httpServer, cli
+}
+
+func TestScanWorkspaceWithStateNamedSubdirsFindsChildProjectOnly(t *testing.T) {
+	stateDirs := []string{"backlog", "todo", "working", "review", "done", "archived", "trash"}
+	for _, stateDir := range stateDirs {
+		t.Run(stateDir, func(t *testing.T) {
+			isolateMigrateEnv(t)
+			ws := filepath.Join(t.TempDir(), "ws")
+			testassert.NoErr(t, os.MkdirAll(filepath.Join(ws, stateDir), 0o755))
+			demo := filepath.Join(ws, "demo")
+			writeV1Board(t, demo)
+			if resolved, err := filepath.EvalSymlinks(ws); err == nil {
+				ws = resolved
+				demo = filepath.Join(ws, "demo")
+			}
+
+			cands, issues, err := ScanParentDirWithIssues(t.Context(), ws)
+			testassert.NoErr(t, err)
+			testassert.Len(t, issues, 0)
+			testassert.Len(t, cands, 1, "expected only %s, got %+v", demo, cands)
+			testassert.Eq(t, cands[0].Root, demo)
+
+			ui := &recordingUI{
+				fakeUI: fakeUI{
+					t:            t,
+					multiSelects: [][]string{{}},
+				},
+			}
+			_, err = Run(t.Context(), RunOptions{
+				UI:         ui,
+				ScanDir:    ws,
+				CWD:        ws,
+				Out:        io.Discard,
+				Err:        io.Discard,
+				MarkGuided: func(time.Time) error { return nil },
+			})
+			testassert.NoErr(t, err)
+			testassert.Len(t, ui.multiOptValues, 1)
+			testassert.True(t, slices.Equal(ui.multiOptValues[0], []string{demo}), "expected only [%s], got %v", demo, ui.multiOptValues[0])
+		})
+	}
+}
+
+func TestScanDirectKanbanDirAndFromDirectBoardDir(t *testing.T) {
+	isolateMigrateEnv(t)
+	ws := filepath.Join(t.TempDir(), "ws")
+	demo := filepath.Join(ws, "demo")
+	writeV1Board(t, demo)
+	if resolved, err := filepath.EvalSymlinks(ws); err == nil {
+		ws = resolved
+		demo = filepath.Join(ws, "demo")
+	}
+	kanbanDir := filepath.Join(demo, "kanban")
+
+	cands, err := ScanParentDir(t.Context(), kanbanDir)
+	testassert.NoErr(t, err)
+	testassert.Len(t, cands, 1)
+	testassert.Eq(t, cands[0].Root, demo)
+	testassert.Eq(t, cands[0].BoardDir, kanbanDir)
+
+	directCustomBoard := filepath.Join(ws, "custom-board-dir")
+	testassert.NoErr(t, os.MkdirAll(filepath.Join(directCustomBoard, "todo"), 0o755))
+	candFrom, ok, err := InspectExplicitProjectDir(t.Context(), directCustomBoard)
+	testassert.NoErr(t, err)
+	testassert.True(t, ok, "--from must still accept a direct v1 board directory")
+	testassert.Eq(t, candFrom.BoardDir, directCustomBoard)
+	testassert.Eq(t, candFrom.Root, ws)
+
+	candFromKanban, ok, err := InspectExplicitProjectDir(t.Context(), kanbanDir)
+	testassert.NoErr(t, err)
+	testassert.True(t, ok)
+	testassert.Eq(t, candFromKanban.BoardDir, kanbanDir)
+	testassert.Eq(t, candFromKanban.Root, demo)
+}
+
+func TestActiveCardsBlockLocalBindingAcrossStatesAndForms(t *testing.T) {
+	cases := []struct {
+		name       string
+		state      string
+		singleFile bool
+	}{
+		{name: "working_dir", state: "working", singleFile: false},
+		{name: "working_file", state: "working", singleFile: true},
+		{name: "review_dir", state: "review", singleFile: false},
+		{name: "review_file", state: "review", singleFile: true},
+	}
+
+	for _, tc := range cases {
+		t.Run("safe_origin_skip_"+tc.name, func(t *testing.T) {
+			home, cfgPath, _ := isolateMigrateEnv(t)
+			_, cli := startMigrateTestServer(t, home, cfgPath)
+
+			repo := filepath.Join(home, "works", "proj-"+tc.name)
+			initGitRepoWithOrigin(t, repo, "https://github.com/example/proj.git")
+			boardDir := filepath.Join(repo, "kanban")
+			if tc.singleFile {
+				writeSingleFileV1Card(t, boardDir, tc.state, "20261224-active-task", "Active single-file card.")
+			} else {
+				writeV1Card(t, boardDir, tc.state, "20261224-active-task", "Active directory card.")
+			}
+
+			ui := &recordingUI{
+				fakeUI: fakeUI{
+					t:       t,
+					inputs:  []string{"proj"},
+					selects: []string{"local", "skip"},
+				},
+			}
+			var outBuf, errBuf bytes.Buffer
+			res, err := Run(t.Context(), RunOptions{
+				UI:         ui,
+				FromDir:    repo,
+				CWD:        repo,
+				Out:        &outBuf,
+				Err:        &errBuf,
+				MarkGuided: func(time.Time) error { return nil },
+			})
+			testassert.NoErr(t, err)
+			testassert.Len(t, res.Imported, 1)
+			testassert.True(t, res.Imported[0].Skipped, "expected project to be skipped")
+			testassert.Len(t, ui.selectPrompts, 2, "expected binding mode prompt + active-card conflict prompt")
+			testassert.Contains(t, ui.selectPrompts[1].title, "working/")
+			testassert.Contains(t, ui.selectPrompts[1].title, "review/")
+			testassert.Contains(t, ui.selectPrompts[1].body, "working/")
+			testassert.Contains(t, ui.selectPrompts[1].body, "review/")
+
+			projs, err := cli.Projects(t.Context())
+			testassert.NoErr(t, err)
+			testassert.Len(t, projs.Projects, 0, "server must not create project when skipped")
+		})
+
+		t.Run("unsafe_origin_skip_"+tc.name, func(t *testing.T) {
+			home, cfgPath, _ := isolateMigrateEnv(t)
+			_, cli := startMigrateTestServer(t, home, cfgPath)
+
+			repo := filepath.Join(home, "works", "unsafe-"+tc.name)
+			initGitRepoWithOrigin(t, repo, "https://user:secret@github.com/example/unsafe.git")
+			boardDir := filepath.Join(repo, "kanban")
+			if tc.singleFile {
+				writeSingleFileV1Card(t, boardDir, tc.state, "20261224-active-task", "Active single-file card.")
+			} else {
+				writeV1Card(t, boardDir, tc.state, "20261224-active-task", "Active directory card.")
+			}
+
+			ui := &recordingUI{
+				fakeUI: fakeUI{
+					t:      t,
+					inputs: []string{"unsafeproj"},
+				},
+			}
+			var outBuf, errBuf bytes.Buffer
+			res, err := Run(t.Context(), RunOptions{
+				UI:         ui,
+				FromDir:    repo,
+				CWD:        repo,
+				Out:        &outBuf,
+				Err:        &errBuf,
+				MarkGuided: func(time.Time) error { return nil },
+			})
+			testassert.NoErr(t, err)
+			testassert.Len(t, res.Imported, 1)
+			testassert.True(t, res.Imported[0].Skipped, "expected project with unsafe origin and active card to be skipped")
+			testassert.Contains(t, errBuf.String(), "working/")
+			testassert.Contains(t, errBuf.String(), "review/")
+
+			projs, err := cli.Projects(t.Context())
+			testassert.NoErr(t, err)
+			testassert.Len(t, projs.Projects, 0, "server must not create project when skipped")
+		})
+	}
+}
+
+func TestHasV1ActiveCardsIgnoresNonTaskEntries(t *testing.T) {
+	boardDir := filepath.Join(t.TempDir(), "kanban")
+	for _, s := range []string{"working", "review"} {
+		testassert.NoErr(t, os.MkdirAll(filepath.Join(boardDir, s), 0o755))
+		testkit.WriteFile(t, filepath.Join(boardDir, s, "README.md"), "# notes\n")
+		testkit.WriteFile(t, filepath.Join(boardDir, s, "not-a-task", "spec.md"), "# ignored\n")
+	}
+	testassert.False(t, hasV1ActiveCards(boardDir), "non-task entries must not be treated as active cards")
+}
+
+func TestActiveCardConflictMessagesCoverWorkingAndReviewInAllLocales(t *testing.T) {
+	isolateMigrateEnv(t)
+	for _, lang := range []string{"en", "cn", "ja"} {
+		config.ApplyLanguageArgument([]string{"kander", "--lang", lang})
+		title := config.Text("migrate.local_working_conflict_title", "demo")
+		body := config.Text("migrate.local_working_conflict_body", "https://github.com/example/demo.git")
+		unsafe := config.Text("migrate.unsafe_origin_working_blocked", "demo", "/tmp/demo")
+		for _, text := range []string{title, body, unsafe} {
+			testassert.Contains(t, text, "working/", "lang=%s text=%q", lang, text)
+			testassert.Contains(t, text, "review/", "lang=%s text=%q", lang, text)
+		}
+	}
+}
+
+func TestUnreadableLegacyTerminalsDirReportsAndContinues(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX directory permission test")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores chmod 000 directory read restrictions")
+	}
+
+	home, cfgPath, _ := isolateMigrateEnv(t)
+	_, cli := startMigrateTestServer(t, home, cfgPath)
+
+	ws := filepath.Join(home, "works")
+	alpha := filepath.Join(ws, "alpha")
+	beta := filepath.Join(ws, "beta")
+	initGitRepoWithOrigin(t, alpha, "https://github.com/example/alpha.git")
+	initGitRepoWithOrigin(t, beta, "https://github.com/example/beta.git")
+	writeV1Card(t, filepath.Join(alpha, "kanban"), "todo", "20261224-alpha-task", "Alpha task.")
+	writeV1Card(t, filepath.Join(beta, "kanban"), "todo", "20261224-beta-task", "Beta task.")
+
+	terminalsDir := filepath.Join(alpha, ".kander", "share", "terminals")
+	testassert.NoErr(t, os.MkdirAll(terminalsDir, 0o755))
+	testassert.NoErr(t, os.Chmod(terminalsDir, 0o000))
+	t.Cleanup(func() { _ = os.Chmod(terminalsDir, 0o755) })
+
+	ui := &recordingUI{
+		fakeUI: fakeUI{
+			t:            t,
+			multiSelects: [][]string{{alpha, beta}},
+			inputs:       []string{"alpha", "beta"},
+			selects:      []string{"origin", "skip", "origin", "skip"},
+		},
+	}
+	var outBuf, errBuf bytes.Buffer
+	res, err := Run(t.Context(), RunOptions{
+		UI:         ui,
+		ScanDir:    ws,
+		CWD:        ws,
+		Out:        &outBuf,
+		Err:        &errBuf,
+		MarkGuided: func(time.Time) error { return nil },
+	})
+	testassert.NoErr(t, err)
+	testassert.Len(t, res.Imported, 2)
+	testassert.NoErr(t, res.Imported[0].Err)
+	testassert.False(t, res.Imported[0].Skipped)
+	testassert.NoErr(t, res.Imported[1].Err)
+	testassert.False(t, res.Imported[1].Skipped)
+
+	errText := errBuf.String()
+	testassert.Contains(t, errText, terminalsDir)
+	testassert.Contains(t, errText, "permission denied")
+	testassert.Contains(t, errText, "kander migrate --from "+shellQuote(alpha))
+
+	projs, err := cli.Projects(t.Context())
+	testassert.NoErr(t, err)
+	testassert.Len(t, projs.Projects, 2, "both alpha and beta must be imported")
+}
+
+func TestMissingLegacyTerminalsDirProducesNoExtraOutput(t *testing.T) {
+	home, cfgPath, _ := isolateMigrateEnv(t)
+	startMigrateTestServer(t, home, cfgPath)
+
+	repo := filepath.Join(home, "works", "clean-proj")
+	initGitRepoWithOrigin(t, repo, "https://github.com/example/clean-proj.git")
+	writeV1Card(t, filepath.Join(repo, "kanban"), "todo", "20261224-clean-task", "Clean task.")
+
+	ui := &recordingUI{
+		fakeUI: fakeUI{
+			t:       t,
+			inputs:  []string{"clean-proj"},
+			selects: []string{"origin", "skip"},
+		},
+	}
+	var outBuf, errBuf bytes.Buffer
+	res, err := Run(t.Context(), RunOptions{
+		UI:         ui,
+		FromDir:    repo,
+		CWD:        repo,
+		Out:        &outBuf,
+		Err:        &errBuf,
+		MarkGuided: func(time.Time) error { return nil },
+	})
+	testassert.NoErr(t, err)
+	testassert.Len(t, res.Imported, 1)
+	testassert.NoErr(t, res.Imported[0].Err)
+	testassert.False(t, strings.Contains(errBuf.String(), "terminals"), "no terminals error output expected: %s", errBuf.String())
+	testassert.False(t, strings.Contains(outBuf.String(), "terminals"), "no terminals output expected: %s", outBuf.String())
+}
