@@ -202,8 +202,10 @@ func TestVersionRefreshInterruptionRightAfterConfigReplacePreservesOriginalBacku
 	testassert.NoErr(t, err)
 	testkit.WriteFile(t, cfgPath, sampleV1Config)
 
+	exe, err := os.Executable()
+	testassert.NoErr(t, err)
 	crashOut := filepath.Join(t.TempDir(), "crashed-backup.txt")
-	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestVersionRefreshInterruptionRightAfterConfigReplacePreservesOriginalBackup$", "-test.count=1")
+	cmd := exec.CommandContext(t.Context(), exe, "-test.run=^TestVersionRefreshInterruptionRightAfterConfigReplacePreservesOriginalBackup$", "-test.count=1")
 	cmd.Env = append(os.Environ(), refreshCrashChildEnv+"="+crashOut)
 	out, err := cmd.CombinedOutput()
 	var exitErr *exec.ExitError
