@@ -226,7 +226,7 @@ func ScanParentDirWithIssues(ctx context.Context, parent string) ([]Candidate, [
 		directBoard := filepath.Join(dir, "kanban")
 		if install.IsV1BoardDir(directBoard) {
 			addCand(buildCandidate(ctx, dir, directBoard))
-		} else if depth == 0 && filepath.Base(dir) == "kanban" && install.IsV1BoardDir(dir) {
+		} else if depth == 0 && isKanbanDirName(dir) && install.IsV1BoardDir(dir) {
 			addCand(buildCandidate(ctx, filepath.Dir(dir), dir))
 			return
 		}
@@ -296,20 +296,43 @@ func boundProjectNameAt(overlayPath string) string {
 	return name
 }
 
+func isKanbanDirName(dir string) bool {
+	base := filepath.Base(dir)
+	if base == "kanban" {
+		return true
+	}
+	if !strings.EqualFold(base, "kanban") {
+		return false
+	}
+	dirInfo, err := os.Lstat(dir)
+	if err != nil || !dirInfo.IsDir() || dirInfo.Mode()&os.ModeSymlink != 0 || kfs.IsReparsePoint(dir) {
+		return false
+	}
+	canonPath := filepath.Join(filepath.Dir(dir), "kanban")
+	canonInfo, err := os.Lstat(canonPath)
+	if err != nil {
+		return false
+	}
+	return os.SameFile(dirInfo, canonInfo)
+}
+
 func findLegacyTerminals(root string) ([]string, error) {
-	dir := filepath.Join(root, config.LegacyProjectInstallDirname, "share", "terminals")
-	if !rawPathSafe(dir) {
+	if !rawPathSafe(root) {
 		return nil, nil
 	}
-	info, err := os.Lstat(dir)
-	if err != nil {
-		if os.IsNotExist(err) {
+	dir := root
+	for _, part := range []string{config.LegacyProjectInstallDirname, "share", "terminals"} {
+		dir = filepath.Join(dir, part)
+		info, err := os.Lstat(dir)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil, nil
+			}
+			return nil, err
+		}
+		if info.Mode()&os.ModeSymlink != 0 || kfs.IsReparsePoint(dir) || !info.IsDir() {
 			return nil, nil
 		}
-		return nil, err
-	}
-	if !info.IsDir() || kfs.IsReparsePoint(dir) {
-		return nil, nil
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {

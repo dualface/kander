@@ -364,7 +364,7 @@ func migrateOneProject(
 	}
 	if cand.LegacyTerminalsErr != nil {
 		terminalsDir := filepath.Join(cand.Root, config.LegacyProjectInstallDirname, "share", "terminals")
-		retryCmd := "kander migrate --from " + shellQuote(cand.Root)
+		retryCmd := "kander migrate --from " + shellQuote(candidateFromArg(cand))
 		fmt.Fprintln(errOut, config.Text("migrate.legacy_terminals_dir_read_failed", terminalsDir, cand.LegacyTerminalsErr.Error(), retryCmd))
 	} else if len(cand.LegacyTerminals) > 0 {
 		if err := handleLegacyTerminals(ui, cand.LegacyTerminals, out, errOut); err != nil {
@@ -411,7 +411,7 @@ func migrateOneProject(
 					info, startErr = defaultStartLocalServer(ctx, startOpts, errOut, opts.ErrTTY)
 				}
 				if startErr != nil {
-					retryCmd := "kander migrate --from " + shellQuote(cand.Root)
+					retryCmd := "kander migrate --from " + shellQuote(candidateFromArg(cand))
 					fmt.Fprintln(errOut, config.Text("migrate.import_server_start_failed", name, listen, startErr.Error(), retryCmd))
 					result.Err = startErr
 					return result, nil
@@ -427,7 +427,7 @@ func migrateOneProject(
 				}
 			}
 			if probeErr != nil {
-				retryCmd := "kander migrate --from " + shellQuote(cand.Root)
+				retryCmd := "kander migrate --from " + shellQuote(candidateFromArg(cand))
 				fmt.Fprintln(errOut, config.Text("migrate.import_server_unreachable", name, targetURL, probeErr.Error(), retryCmd))
 				result.Err = probeErr
 				return result, nil
@@ -812,6 +812,13 @@ func checkExistingProjectBinding(ctx context.Context, targetURL, name, root, git
 		return errors.New(config.Text("migrate.import_binding_conflict", name, existing.Remote))
 	}
 	return nil
+}
+
+func candidateFromArg(cand Candidate) string {
+	if cand.BoardDir != "" && !sameDir(cand.BoardDir, filepath.Join(cand.Root, "kanban")) {
+		return cand.BoardDir
+	}
+	return cand.Root
 }
 
 func formatManualImportCommand(root, name, boardDir, gitRemote, dataDir string) string {

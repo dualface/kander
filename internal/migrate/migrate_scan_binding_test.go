@@ -402,6 +402,141 @@ func TestMissingLegacyTerminalsDirProducesNoExtraOutput(t *testing.T) {
 	testassert.NoErr(t, err)
 	testassert.Len(t, res.Imported, 1)
 	testassert.NoErr(t, res.Imported[0].Err)
+	testassert.Eq(t, strings.TrimSpace(res.Imported[0].ProjectName), "clean-proj")
 	testassert.False(t, strings.Contains(errBuf.String(), "terminals"), "no terminals error output expected: %s", errBuf.String())
 	testassert.False(t, strings.Contains(outBuf.String(), "terminals"), "no terminals output expected: %s", outBuf.String())
+}
+
+func TestScanDirectKanbanDirCaseVariant(t *testing.T) {
+	isolateMigrateEnv(t)
+	ws := filepath.Join(t.TempDir(), "ws")
+	demo := filepath.Join(ws, "demo")
+	writeV1Board(t, demo)
+	if resolved, err := filepath.EvalSymlinks(ws); err == nil {
+		ws = resolved
+		demo = filepath.Join(ws, "demo")
+	}
+	lowerKanban := filepath.Join(demo, "kanban")
+	upperKanban := filepath.Join(demo, "KANBAN")
+	lowerInfo, err := os.Lstat(lowerKanban)
+	testassert.NoErr(t, err)
+	if upperInfo, uerr := os.Lstat(upperKanban); uerr == nil && os.SameFile(lowerInfo, upperInfo) {
+		cands, err := ScanParentDir(t.Context(), upperKanban)
+		testassert.NoErr(t, err)
+		testassert.Len(t, cands, 1)
+		testassert.Eq(t, cands[0].Root, demo)
+		return
+	}
+	other := filepath.Join(ws, "other")
+	testassert.NoErr(t, os.MkdirAll(filepath.Join(other, "KANBAN", "todo"), 0o755))
+	testassert.False(t, isKanbanDirName(filepath.Join(other, "KANBAN")))
+}
+
+func TestUnreadableLegacyTerminalsShareDirReportsAndContinues(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX directory permission test")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores chmod 0600 directory traversal restrictions")
+	}
+
+	home, cfgPath, _ := isolateMigrateEnv(t)
+	_, cli := startMigrateTestServer(t, home, cfgPath)
+
+	ws := filepath.Join(home, "works")
+	alpha := filepath.Join(ws, "alpha")
+	beta := filepath.Join(ws, "beta")
+	initGitRepoWithOrigin(t, alpha, "https://github.com/example/alpha.git")
+	initGitRepoWithOrigin(t, beta, "https://github.com/example/beta.git")
+	writeV1Card(t, filepath.Join(alpha, "kanban"), "todo", "20261224-alpha-task", "Alpha task.")
+	writeV1Card(t, filepath.Join(beta, "kanban"), "todo", "20261224-beta-task", "Beta task.")
+
+	shareDir := filepath.Join(alpha, ".kander", "share")
+	terminalsDir := filepath.Join(shareDir, "terminals")
+	testassert.NoErr(t, os.MkdirAll(terminalsDir, 0o755))
+	testassert.NoErr(t, os.Chmod(shareDir, 0o600))
+	t.Cleanup(func() { _ = os.Chmod(shareDir, 0o755) })
+
+	ui := &recordingUI{
+		fakeUI: fakeUI{
+			t:            t,
+			multiSelects: [][]string{{alpha, beta}},
+			inputs:       []string{"alpha", "beta"},
+			selects:      []string{"origin", "skip", "origin", "skip"},
+		},
+	}
+	var outBuf, errBuf bytes.Buffer
+	res, err := Run(t.Context(), RunOptions{
+		UI:         ui,
+		ScanDir:    ws,
+		CWD:        ws,
+		Out:        &outBuf,
+		Err:        &errBuf,
+		MarkGuided: func(time.Time) error { return nil },
+	})
+	testassert.NoErr(t, err)
+	testassert.Len(t, res.Imported, 2)
+	testassert.NoErr(t, res.Imported[0].Err)
+	testassert.NoErr(t, res.Imported[1].Err)
+
+	errText := errBuf.String()
+	testassert.Contains(t, errText, terminalsDir)
+	testassert.Contains(t, errText, "permission denied")
+	testassert.Contains(t, errText, "kander migrate --from "+shellQuote(alpha))
+	testassert.False(t, strings.Contains(errText, filepath.Join(beta, ".kander")))
+
+	projs, err := cli.Projects(t.Context())
+	testassert.NoErr(t, err)
+	testassert.Len(t, projs.Projects, 2)
+}
+
+func TestUnreadableLegacyTerminalsCustomBoardRetryUsesBoardPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX directory permission test")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores chmod 000 directory read restrictions")
+	}
+
+	home, cfgPath, _ := isolateMigrateEnv(t)
+	startMigrateTestServer(t, home, cfgPath)
+
+	demo := filepath.Join(home, "works", "demo")
+	initGitRepoWithOrigin(t, demo, "https://github.com/example/demo.git")
+	customBoard := filepath.Join(demo, "custom-board")
+	writeV1Card(t, customBoard, "todo", "20261224-custom-task", "Custom board task.")
+
+	terminalsDir := filepath.Join(demo, ".kander", "share", "terminals")
+	testkit.WriteFile(t, filepath.Join(terminalsDir, "myterm.json"), `{"name":"myterm"}`)
+	testassert.NoErr(t, os.Chmod(terminalsDir, 0o000))
+	t.Cleanup(func() { _ = os.Chmod(terminalsDir, 0o755) })
+
+	ui := &recordingUI{
+		fakeUI: fakeUI{
+			t:       t,
+			inputs:  []string{"demo"},
+			selects: []string{"origin", "skip"},
+		},
+	}
+	var outBuf, errBuf bytes.Buffer
+	res, err := Run(t.Context(), RunOptions{
+		UI:         ui,
+		FromDir:    customBoard,
+		CWD:        demo,
+		Out:        &outBuf,
+		Err:        &errBuf,
+		MarkGuided: func(time.Time) error { return nil },
+	})
+	testassert.NoErr(t, err)
+	testassert.Len(t, res.Imported, 1)
+	testassert.NoErr(t, res.Imported[0].Err)
+	testassert.Contains(t, errBuf.String(), "kander migrate --from "+shellQuote(customBoard))
+
+	testassert.NoErr(t, os.Chmod(terminalsDir, 0o755))
+	candRetry, ok, err := InspectExplicitProjectDir(t.Context(), customBoard)
+	testassert.NoErr(t, err)
+	testassert.True(t, ok)
+	testassert.Eq(t, candRetry.BoardDir, customBoard)
+	testassert.NoErr(t, candRetry.LegacyTerminalsErr)
+	testassert.Len(t, candRetry.LegacyTerminals, 1)
 }
