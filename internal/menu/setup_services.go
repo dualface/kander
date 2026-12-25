@@ -71,6 +71,41 @@ var (
 
 var serviceStepTimeout = 2 * time.Minute
 
+func ServiceManagerAvailable(ctx context.Context) error {
+	return serviceManagerAvailable(ctx)
+}
+
+func HasManagedV2Service(ctx context.Context) bool {
+	for _, kind := range svcinstall.Kinds {
+		if inst, found, err := lookupService(ctx, kind); err == nil && found && inst.Managed {
+			return true
+		}
+	}
+	return false
+}
+
+func UseServiceHooksForTest(
+	available func(context.Context) error,
+	lookup func(context.Context, svcinstall.Kind) (svcinstall.Installed, bool, error),
+	installFn func(context.Context, svcinstall.Kind, servicecmd.ServerOptions) (servicecmd.InstallResult, error),
+) func() {
+	oldAvail, oldLookup, oldInstall := serviceManagerAvailable, lookupService, installService
+	if available != nil {
+		serviceManagerAvailable = available
+	}
+	if lookup != nil {
+		lookupService = lookup
+	}
+	if installFn != nil {
+		installService = installFn
+	}
+	return func() {
+		serviceManagerAvailable = oldAvail
+		lookupService = oldLookup
+		installService = oldInstall
+	}
+}
+
 func setupServices(choice ServerChoice, r *SetupResult) []ServiceOutcome {
 	return setupServicesWith(choice, false, r)
 }

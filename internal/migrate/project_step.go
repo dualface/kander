@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/api"
-	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/config"
 	kfs "github.com/dualface/kander/v2/internal/fs"
@@ -52,7 +51,7 @@ func runProjectStep(ctx context.Context, ui install.WizardUI, opts RunOptions, o
 		if !ok {
 			return results, errors.New(config.Text("migrate.manual_path_not_v1", opts.FromDir, "kanban/"))
 		}
-		res, err := migrateOneProject(ctx, ui, cand, opts, boundOverlays, out, errOut)
+		res, err := migrateOneProject(ctx, ui, cand, opts, boundOverlays, false, out, errOut)
 		if err != nil {
 			return results, err
 		}
@@ -110,7 +109,7 @@ func runProjectStep(ctx context.Context, ui install.WizardUI, opts RunOptions, o
 		case "done":
 			return results, nil
 		case "cwd":
-			res, err := migrateOneProject(ctx, ui, cwdCand, opts, boundOverlays, out, errOut)
+			res, err := migrateOneProject(ctx, ui, cwdCand, opts, boundOverlays, true, out, errOut)
 			if err != nil {
 				return results, err
 			}
@@ -160,7 +159,7 @@ func runProjectStep(ctx context.Context, ui install.WizardUI, opts RunOptions, o
 				fmt.Fprintln(errOut, config.Text("migrate.manual_path_not_v1", dir, reason))
 				continue
 			}
-			res, err := migrateOneProject(ctx, ui, cand, opts, boundOverlays, out, errOut)
+			res, err := migrateOneProject(ctx, ui, cand, opts, boundOverlays, false, out, errOut)
 			if err != nil {
 				return results, err
 			}
@@ -220,7 +219,7 @@ func scanAndMigrate(
 		if !ok {
 			continue
 		}
-		res, err := migrateOneProject(ctx, ui, cand, opts, boundOverlays, out, errOut)
+		res, err := migrateOneProject(ctx, ui, cand, opts, boundOverlays, false, out, errOut)
 		if err != nil {
 			return err
 		}
@@ -249,6 +248,7 @@ func migrateOneProject(
 	cand Candidate,
 	opts RunOptions,
 	boundOverlays map[string]string,
+	isCWD bool,
 	out, errOut io.Writer,
 ) (ProjectImportResult, error) {
 	result := ProjectImportResult{Root: cand.Root}
@@ -275,118 +275,156 @@ func migrateOneProject(
 		}
 	}
 
-	name, err := ui.Input(
-		config.Text("migrate.project_name_title", cand.Root),
-		config.Text("migrate.project_name_desc"),
-		cand.SuggestedName,
-		func(v string) error {
-			if !api.ValidProjectName(strings.TrimSpace(v)) {
-				return errors.New(config.Text("migrate.project_name_invalid"))
-			}
-			return nil
-		},
-	)
-	if err != nil {
-		return result, err
-	}
-	name = strings.TrimSpace(name)
-	result.ProjectName = name
-
-	explicitLocal := false
-	gitRemote := ""
-	if cand.SafeOrigin {
-		mode, err := ui.Select(
-			config.Text("migrate.binding_mode_title", name),
-			"",
-			[]install.WizardOption{
-				{Label: config.Text("migrate.binding_mode_origin", cand.RemoteURL), Value: "origin"},
-				{Label: config.Text("migrate.binding_mode_local"), Value: "local"},
-			},
-			"origin",
-		)
-		if err != nil {
-			return result, err
-		}
-		if mode == "local" {
-			if hasV1ActiveCards(cand.BoardDir) {
-				resolve, rerr := ui.Select(
-					config.Text("migrate.local_working_conflict_title", name),
-					config.Text("migrate.local_working_conflict_body", cand.RemoteURL),
-					[]install.WizardOption{
-						{Label: config.Text("migrate.binding_mode_origin", cand.RemoteURL), Value: "origin"},
-						{Label: config.Text("migrate.local_working_skip"), Value: "skip"},
-					},
-					"origin",
-				)
-				if rerr != nil {
-					return result, rerr
-				}
-				if resolve == "skip" {
-					result.Skipped = true
-					return result, nil
-				}
-				gitRemote = cand.RemoteURL
-			} else {
-				explicitLocal = true
-			}
-		} else {
-			gitRemote = cand.RemoteURL
-		}
-	} else if cand.UnsafeOrigin {
-		if hasV1ActiveCards(cand.BoardDir) {
-			fmt.Fprintln(errOut, config.Text("migrate.unsafe_origin_working_blocked", name, cand.Root))
-			result.Skipped = true
-			return result, nil
-		}
-		mode, err := ui.Select(
-			config.Text("migrate.unsafe_origin_title", name),
-			config.Text("migrate.unsafe_origin_body"),
-			[]install.WizardOption{
-				{Label: config.Text("migrate.binding_mode_local"), Value: "local"},
-				{Label: config.Text("migrate.local_working_skip"), Value: "skip"},
-			},
-			"local",
-		)
-		if err != nil {
-			return result, err
-		}
-		if mode == "skip" {
-			result.Skipped = true
-			return result, nil
-		}
-		explicitLocal = true
-	}
-
-	if cand.HasLegacyInstall {
-		if err := handleLegacyProjectInstall(ui, cand, out, errOut); err != nil {
-			return result, err
-		}
-	}
-	if cand.LegacyTerminalsErr != nil {
-		terminalsDir := filepath.Join(cand.Root, config.LegacyProjectInstallDirname, "share", "terminals")
-		retryCmd := "kander migrate --from " + shellQuote(candidateFromArg(cand))
-		fmt.Fprintln(errOut, config.Text("migrate.legacy_terminals_dir_read_failed", terminalsDir, cand.LegacyTerminalsErr.Error(), retryCmd))
-	} else if len(cand.LegacyTerminals) > 0 {
-		if err := handleLegacyTerminals(ui, cand.LegacyTerminals, out, errOut); err != nil {
-			return result, err
-		}
-	}
-
-	policyChoice, err := ui.Select(
-		config.Text("migrate.policy_init_title", name),
-		config.Text("migrate.policy_init_desc"),
-		[]install.WizardOption{
-			{Label: config.Text("migrate.policy_init_yes"), Value: "auto"},
-			{Label: config.Text("migrate.policy_init_skip"), Value: "skip"},
-		},
-		"auto",
-	)
-	if err != nil {
-		return result, err
-	}
+	var name string
+	var explicitLocal bool
+	var gitRemote string
 	policyMode := remote.InitPolicyAuto
-	if policyChoice == "skip" {
-		policyMode = remote.InitPolicySkip
+	confirmedAuto := false
+	tentativeName := false
+
+	if isCWD {
+		if decision, derr := InspectAuto(ctx, AutoInspectOptions{Dir: cand.Root}); derr == nil && decision.Status == AutoImportNeeded && decision.Plan != nil {
+			choice, serr := ui.Select(
+				config.Text("migrate.cwd_confirm_title", decision.Plan.ProjectName),
+				decision.Plan.Summary,
+				[]install.WizardOption{
+					{Label: config.Text("migrate.cwd_confirm_import"), Value: "import"},
+					{Label: config.Text("migrate.cwd_confirm_customize"), Value: "customize"},
+					{Label: config.Text("migrate.cwd_confirm_skip"), Value: "skip"},
+				},
+				"import",
+			)
+			if serr != nil {
+				return result, serr
+			}
+			switch choice {
+			case "skip":
+				result.Skipped = true
+				return result, nil
+			case "import":
+				confirmedAuto = true
+				name = decision.Plan.ProjectName
+				result.ProjectName = name
+				gitRemote = decision.Plan.GitRemote
+				explicitLocal = decision.Plan.ExplicitLocal
+				tentativeName = decision.Plan.ProjectNameTentative
+				policyMode = remote.InitPolicyAuto
+			}
+		}
+	}
+
+	if !confirmedAuto {
+		var err error
+		name, err = ui.Input(
+			config.Text("migrate.project_name_title", cand.Root),
+			config.Text("migrate.project_name_desc"),
+			cand.SuggestedName,
+			func(v string) error {
+				if !api.ValidProjectName(strings.TrimSpace(v)) {
+					return errors.New(config.Text("migrate.project_name_invalid"))
+				}
+				return nil
+			},
+		)
+		if err != nil {
+			return result, err
+		}
+		name = strings.TrimSpace(name)
+		result.ProjectName = name
+
+		if cand.SafeOrigin {
+			mode, err := ui.Select(
+				config.Text("migrate.binding_mode_title", name),
+				"",
+				[]install.WizardOption{
+					{Label: config.Text("migrate.binding_mode_origin", cand.RemoteURL), Value: "origin"},
+					{Label: config.Text("migrate.binding_mode_local"), Value: "local"},
+				},
+				"origin",
+			)
+			if err != nil {
+				return result, err
+			}
+			if mode == "local" {
+				if hasV1ActiveCards(cand.BoardDir) {
+					resolve, rerr := ui.Select(
+						config.Text("migrate.local_working_conflict_title", name),
+						config.Text("migrate.local_working_conflict_body", cand.RemoteURL),
+						[]install.WizardOption{
+							{Label: config.Text("migrate.binding_mode_origin", cand.RemoteURL), Value: "origin"},
+							{Label: config.Text("migrate.local_working_skip"), Value: "skip"},
+						},
+						"origin",
+					)
+					if rerr != nil {
+						return result, rerr
+					}
+					if resolve == "skip" {
+						result.Skipped = true
+						return result, nil
+					}
+					gitRemote = cand.RemoteURL
+				} else {
+					explicitLocal = true
+				}
+			} else {
+				gitRemote = cand.RemoteURL
+			}
+		} else if cand.UnsafeOrigin {
+			if hasV1ActiveCards(cand.BoardDir) {
+				fmt.Fprintln(errOut, config.Text("migrate.unsafe_origin_working_blocked", name, cand.Root))
+				result.Skipped = true
+				return result, nil
+			}
+			mode, err := ui.Select(
+				config.Text("migrate.unsafe_origin_title", name),
+				config.Text("migrate.unsafe_origin_body"),
+				[]install.WizardOption{
+					{Label: config.Text("migrate.binding_mode_local"), Value: "local"},
+					{Label: config.Text("migrate.local_working_skip"), Value: "skip"},
+				},
+				"local",
+			)
+			if err != nil {
+				return result, err
+			}
+			if mode == "skip" {
+				result.Skipped = true
+				return result, nil
+			}
+			explicitLocal = true
+		}
+
+		if cand.HasLegacyInstall {
+			if err := handleLegacyProjectInstall(ui, cand, out, errOut); err != nil {
+				return result, err
+			}
+		}
+		if cand.LegacyTerminalsErr != nil {
+			terminalsDir := filepath.Join(cand.Root, config.LegacyProjectInstallDirname, "share", "terminals")
+			retryCmd := "kander migrate --from " + shellQuote(candidateFromArg(cand))
+			fmt.Fprintln(errOut, config.Text("migrate.legacy_terminals_dir_read_failed", terminalsDir, cand.LegacyTerminalsErr.Error(), retryCmd))
+		} else if len(cand.LegacyTerminals) > 0 {
+			if err := handleLegacyTerminals(ui, cand.LegacyTerminals, out, errOut); err != nil {
+				return result, err
+			}
+		}
+
+		policyChoice, err := ui.Select(
+			config.Text("migrate.policy_init_title", name),
+			config.Text("migrate.policy_init_desc"),
+			[]install.WizardOption{
+				{Label: config.Text("migrate.policy_init_yes"), Value: "auto"},
+				{Label: config.Text("migrate.policy_init_skip"), Value: "skip"},
+			},
+			"auto",
+		)
+		if err != nil {
+			return result, err
+		}
+		if policyChoice == "skip" {
+			policyMode = remote.InitPolicySkip
+		}
 	}
 
 	targetURL, overlayServerOverride, targetErr := resolveCandidateServerTarget(cand.Root)
@@ -434,6 +472,33 @@ func migrateOneProject(
 			}
 		}
 	}
+	if confirmedAuto && tentativeName && !cand.AlreadyBound && targetErr == nil && opts.RunImport == nil {
+		resolveCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		if cli, cerr := newReadOnlyProbeClient(resolveCtx, targetURL); cerr == nil {
+			var localBinding string
+			if home, herr := remote.Home(); herr == nil && home != "" {
+				if repo, rerr := remote.ResolveRepositoryBinding(resolveCtx, home, cand.Root, false); rerr == nil || errors.Is(rerr, remote.ErrUnsafeOrigin) {
+					localBinding = repo.Local
+				}
+			}
+			cardIDs, _ := collectV1BoardCards(cand.BoardDir)
+			if resolvedName, matched, nerr := inferAvailableProjectName(resolveCtx, cli, cand, cardIDs, localBinding); nerr == nil {
+				name = resolvedName
+				result.ProjectName = name
+				if matched != nil && matched.Remote != "" {
+					if api.IsLocalRemote(matched.Remote) {
+						gitRemote = ""
+						explicitLocal = true
+					} else {
+						gitRemote = matched.Remote
+						explicitLocal = false
+					}
+				}
+			}
+		}
+		cancel()
+	}
+
 	manualImportCmd := formatManualImportCommand(cand.Root, name, cand.BoardDir, gitRemote, targetDataDir)
 	manualInitCmd := formatManualInitCommand(cand.Root, name, explicitLocal)
 
@@ -452,26 +517,27 @@ func migrateOneProject(
 		result.Err = targetErr
 		return result, nil
 	}
-	importFn := opts.RunImport
-	if importFn == nil {
-		importFn = server.RunImport
-	}
-	importOpts := server.ImportOptions{
-		Target:  targetURL,
-		DataDir: targetDataDir,
-		Project: name,
-		Remote:  gitRemote,
-		From:    cand.BoardDir,
-		Stderr:  errOut,
-		TTY:     opts.ErrTTY,
-	}
-	impOutcome, impErr := importFn(ctx, importOpts)
-	if impOutcome.Cancelled {
-		return result, install.ErrWizardCancelled
-	}
-	if impErr != nil {
-		fmt.Fprintln(errOut, config.Text("migrate.import_failed", name, impErr.Error()))
-		if api.IsCode(impErr, api.CodeBoardRejected) {
+	var remarks []string
+	var hasFailureRemark bool
+	var wizardErr error
+	execRes, execErr := executeProjectImportAndBind(ctx, projectImportBindRequest{
+		Root:          cand.Root,
+		BoardDir:      cand.BoardDir,
+		ProjectName:   name,
+		GitRemote:     gitRemote,
+		ExplicitLocal: explicitLocal,
+		TargetURL:     targetURL,
+		TargetDataDir: targetDataDir,
+		PolicyMode:    policyMode,
+		Stderr:        errOut,
+		TTY:           opts.ErrTTY,
+		RunImport:     opts.RunImport,
+		RunInit:       opts.RunInit,
+		OnImportError: func(impErr error, importOpts server.ImportOptions) (server.ImportOutcome, error, bool) {
+			fmt.Fprintln(errOut, config.Text("migrate.import_failed", name, impErr.Error()))
+			if !api.IsCode(impErr, api.CodeBoardRejected) {
+				return server.ImportOutcome{}, impErr, false
+			}
 			retry, selErr := ui.Select(
 				config.Text("migrate.import_retry_title", name),
 				impErr.Error(),
@@ -482,59 +548,46 @@ func migrateOneProject(
 				"skip",
 			)
 			if selErr != nil {
-				return result, selErr
+				wizardErr = selErr
+				return server.ImportOutcome{}, selErr, true
 			}
-			if retry == "retry" {
-				importOpts.SkipConflicts = true
-				impOutcome, impErr = importFn(ctx, importOpts)
-				if impOutcome.Cancelled {
-					return result, install.ErrWizardCancelled
+			if retry != "retry" {
+				return server.ImportOutcome{}, impErr, true
+			}
+			importOpts.SkipConflicts = true
+			importFn := opts.RunImport
+			if importFn == nil {
+				importFn = server.RunImport
+			}
+			retryOutcome, retryErr := importFn(ctx, importOpts)
+			return retryOutcome, retryErr, true
+		},
+		OnImportDone: func(impOutcome server.ImportOutcome) {
+			result.Tasks = impOutcome.Result.Tasks
+			result.Existing = impOutcome.Result.Existing
+			if len(impOutcome.Result.SkippedConflicts) > 0 {
+				var skippedIDs []string
+				for _, c := range impOutcome.Result.SkippedConflicts {
+					if c.ID != "" {
+						skippedIDs = append(skippedIDs, c.ID)
+					}
 				}
+				result.Tasks = impOutcome.Result.AddedTasks
+				result.SkippedConflicts = skippedIDs
+				fmt.Fprintln(out, config.Text("migrate.import_success_with_skips", name, impOutcome.Result.AddedTasks, strings.Join(skippedIDs, ", ")))
+			} else if impOutcome.Result.Existing {
+				fmt.Fprintln(out, config.Text("migrate.import_existing", name, impOutcome.Result.Tasks))
+			} else {
+				fmt.Fprintln(out, config.Text("migrate.import_success", name, impOutcome.Result.Tasks))
 			}
-		}
-		if impErr != nil {
-			fmt.Fprintln(errOut, config.Text("migrate.import_manual_hint", manualImportCmd))
-			result.Err = impErr
-			return result, nil
-		}
-	}
-	result.Tasks = impOutcome.Result.Tasks
-	result.Existing = impOutcome.Result.Existing
-	if len(impOutcome.Result.SkippedConflicts) > 0 {
-		var skippedIDs []string
-		for _, c := range impOutcome.Result.SkippedConflicts {
-			if c.ID != "" {
-				skippedIDs = append(skippedIDs, c.ID)
+			if len(impOutcome.Result.Warnings) > 0 {
+				fmt.Fprintln(out, config.Text("migrate.import_warnings", len(impOutcome.Result.Warnings)))
 			}
-		}
-		result.Tasks = impOutcome.Result.AddedTasks
-		result.SkippedConflicts = skippedIDs
-		fmt.Fprintln(out, config.Text("migrate.import_success_with_skips", name, impOutcome.Result.AddedTasks, strings.Join(skippedIDs, ", ")))
-	} else if impOutcome.Result.Existing {
-		fmt.Fprintln(out, config.Text("migrate.import_existing", name, impOutcome.Result.Tasks))
-	} else {
-		fmt.Fprintln(out, config.Text("migrate.import_success", name, impOutcome.Result.Tasks))
-	}
-	if len(impOutcome.Result.Warnings) > 0 {
-		fmt.Fprintln(out, config.Text("migrate.import_warnings", len(impOutcome.Result.Warnings)))
-	}
-	if len(impOutcome.Result.UnfinishedTaskGroups) > 0 {
-		projectName := cmp.Or(impOutcome.Result.Project.Name, name)
-		fmt.Fprintln(out, config.LegacyGroupImportNotice("", projectName, server.ImportUnfinishedGroupIDs(impOutcome.Result.UnfinishedTaskGroups)))
-	}
-
-	initFn := opts.RunInit
-	if initFn == nil {
-		initFn = remote.RunInit
-	}
-	var remarks []string
-	var hasFailureRemark bool
-	initOutcome, initErr := initFn(ctx, remote.InitOptions{
-		Dir:         cand.Root,
-		ProjectName: name,
-		ProjectSet:  true,
-		Local:       explicitLocal,
-		PolicyMode:  policyMode,
+			if len(impOutcome.Result.UnfinishedTaskGroups) > 0 {
+				projectName := cmp.Or(impOutcome.Result.Project.Name, name)
+				fmt.Fprintln(out, config.LegacyGroupImportNotice("", projectName, server.ImportUnfinishedGroupIDs(impOutcome.Result.UnfinishedTaskGroups)))
+			}
+		},
 		OnRemark: func(code, text string) {
 			remarks = append(remarks, text)
 			switch code {
@@ -548,11 +601,22 @@ func migrateOneProject(
 			}
 		},
 	})
-	if initErr != nil {
-		fmt.Fprintln(errOut, config.Text("migrate.init_failed", name, initErr.Error(), manualInitCmd))
-		result.Err = initErr
+	if errors.Is(execErr, install.ErrWizardCancelled) || wizardErr != nil {
+		if wizardErr != nil {
+			return result, wizardErr
+		}
+		return result, execErr
+	}
+	if execErr != nil {
+		if execRes.ImportFailed {
+			fmt.Fprintln(errOut, config.Text("migrate.import_manual_hint", manualImportCmd))
+		} else {
+			fmt.Fprintln(errOut, config.Text("migrate.init_failed", name, execErr.Error(), manualInitCmd))
+		}
+		result.Err = execErr
 		return result, nil
 	}
+	initOutcome := execRes.InitOutcome
 	if overlayErr == nil && overlayLoc.Path != "" {
 		boundOverlays[normalizePathKey(overlayLoc.Path)] = initOutcome.ProjectName
 	}
@@ -562,21 +626,8 @@ func migrateOneProject(
 	result.Remarks = remarks
 	result.HadInitWarning = hasFailureRemark
 	fmt.Fprintln(out, config.Text("migrate.project_done_summary", initOutcome.ProjectName, initOutcome.ServerURL))
-	if len(initOutcome.RulesWritten) > 0 {
-		var quotedRels []string
-		for _, p := range initOutcome.RulesWritten {
-			if rel, rerr := filepath.Rel(cand.Root, p); rerr == nil && !strings.HasPrefix(rel, "..") {
-				quotedRels = append(quotedRels, shellQuote(filepath.ToSlash(rel)))
-			} else {
-				quotedRels = append(quotedRels, shellQuote(p))
-			}
-		}
-		quotedRoot := shellQuote(cand.Root)
-		if initOutcome.Binding == "origin" {
-			fmt.Fprintln(out, config.Text("migrate.project_git_commit_origin", cand.Root, quotedRoot, strings.Join(quotedRels, " ")))
-		} else {
-			fmt.Fprintln(out, config.Text("migrate.project_git_commit_local", cand.Root, quotedRoot, strings.Join(quotedRels, " ")))
-		}
+	if hint := formatRulesGitHints(cand.Root, initOutcome, execRes.StartBranch); hint != "" {
+		fmt.Fprintln(out, hint)
 	}
 	fmt.Fprintln(out, config.Text("migrate.project_backup_note", cand.BoardDir))
 	return result, nil
@@ -884,45 +935,6 @@ func shellQuote(s string) string {
 }
 
 func hasV1ActiveCards(boardDir string) bool {
-	for _, state := range []string{"working", "review"} {
-		stateDir := filepath.Join(boardDir, state)
-		if !rawPathSafe(stateDir) {
-			continue
-		}
-		info, err := os.Lstat(stateDir)
-		if err != nil || !info.IsDir() || kfs.IsReparsePoint(stateDir) {
-			continue
-		}
-		entries, err := os.ReadDir(stateDir)
-		if err != nil {
-			continue
-		}
-		for _, entry := range entries {
-			if entry.Type()&os.ModeSymlink != 0 {
-				continue
-			}
-			entryPath := filepath.Join(stateDir, entry.Name())
-			einfo, eerr := os.Lstat(entryPath)
-			if eerr != nil || einfo.Mode()&os.ModeSymlink != 0 || kfs.IsReparsePoint(entryPath) {
-				continue
-			}
-			if einfo.IsDir() {
-				if !board.ValidTaskID(entry.Name()) {
-					continue
-				}
-				specPath := filepath.Join(entryPath, "spec.md")
-				sinfo, serr := os.Lstat(specPath)
-				if serr == nil && sinfo.Mode().IsRegular() && !kfs.IsReparsePoint(specPath) {
-					return true
-				}
-				continue
-			}
-			if einfo.Mode().IsRegular() {
-				if id, ok := strings.CutSuffix(entry.Name(), ".md"); ok && board.ValidTaskID(id) {
-					return true
-				}
-			}
-		}
-	}
-	return false
+	_, active := collectV1BoardCards(boardDir)
+	return len(active) > 0
 }

@@ -39,7 +39,7 @@ var ErrNotConfigured error = bindingError{}
 
 type bindingError struct{}
 
-func (bindingError) Error() string { return config.Text("remote.not_configured") }
+func (bindingError) Error() string { return notConfiguredMessage() }
 
 var ErrUnsafeOrigin error = unsafeOriginError{}
 

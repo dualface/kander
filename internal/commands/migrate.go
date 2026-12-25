@@ -16,6 +16,16 @@ import (
 
 func init() {
 	cli.Register(migrate.NewCommand)
+	menu.InspectAutoImport = func(ctx context.Context, opts menu.AutoImportInspectOptions) (menu.AutoImportDecision, error) {
+		return migrate.InspectAuto(ctx, migrate.AutoInspectOptions{Dir: opts.Dir})
+	}
+	menu.RunAutoImport = func(ctx context.Context, plan menu.AutoImportPlan, opts menu.AutoImportRunOptions) (menu.AutoImportResult, error) {
+		return migrate.RunAuto(ctx, plan, migrate.AutoRunOptions{
+			OnProgress: opts.OnProgress,
+			OnRemark:   opts.OnRemark,
+		})
+	}
+	menu.RecordAutoImport = migrate.RecordAuto
 	menu.PostV1InstallGuide = func(ui install.WizardUI, in menu.PostV1GuideInput) menu.PostV1GuideResult {
 		res, err := migrate.Run(context.Background(), migrate.RunOptions{
 			UI:                ui,

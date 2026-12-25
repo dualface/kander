@@ -296,8 +296,22 @@ func TestInspectProjectDirAndScanParentDir(t *testing.T) {
 		scanned, err := ScanParentDir(t.Context(), root)
 		testassert.NoErr(t, err)
 		testassert.Len(t, scanned, 2, "symlinked directory must be skipped during scan")
-		_, _, err = InspectProjectDir(t.Context(), linkDir)
-		testassert.Err(t, err, "symlinked target must be rejected")
+		candLink, okLink, err := InspectProjectDir(t.Context(), linkDir)
+		testassert.NoErr(t, err, "symlinked target must resolve to real path")
+		testassert.True(t, okLink)
+		testassert.Eq(t, candLink.Root, projA)
+
+		symBoardProj := filepath.Join(t.TempDir(), "symboard")
+		if resolved, rerr := filepath.EvalSymlinks(symBoardProj); rerr == nil {
+			symBoardProj = resolved
+		}
+		testassert.NoErr(t, os.MkdirAll(symBoardProj, 0o755))
+		testassert.NoErr(t, os.Symlink(filepath.Join(projA, "kanban"), filepath.Join(symBoardProj, "kanban")))
+		_, okSymBoard, err := InspectProjectDir(t.Context(), symBoardProj)
+		testassert.NoErr(t, err)
+		testassert.False(t, okSymBoard, "symlinked kanban directory must not be imported")
+		_, _, err = InspectExplicitProjectDir(t.Context(), filepath.Join(symBoardProj, "kanban"))
+		testassert.Err(t, err, "direct symlinked kanban directory must be rejected")
 
 		symGitProj := filepath.Join(t.TempDir(), "symgit")
 		if resolved, rerr := filepath.EvalSymlinks(symGitProj); rerr == nil {
@@ -376,6 +390,7 @@ func TestRunWizardEndToEnd(t *testing.T) {
 		selects: []string{
 			"clean",
 			"cwd",
+			"customize",
 			"origin",
 			"clean",
 			"copy",

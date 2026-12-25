@@ -70,7 +70,7 @@ kander migrate --from ~/works/demo-app
 
 在 `kander migrate` 第 2 步（或直接执行 `kander migrate --scan <目录>` / `kander migrate --from <目录>`）：
 
-1. 选择要迁移的项目（当前目录、父目录深度 2 扫描多选或手动输入路径）。
+1. 选择要迁移的项目（当前目录、父目录深度 2 扫描多选或手动输入路径；含符号链接的路径会先解析为真实路径，`kanban/` 自身为符号链接时拒绝导入）。导入当前目录时，向导会先用推断出的计划展示一个确认页（「导入」「修改选项」「跳过」）。
 2. 确认项目名称（`^[A-Za-z][A-Za-z0-9_-]{0,127}$`）与绑定方式：
    - **绑定到 `origin` 远程仓库**（有安全 `origin` 时推荐）：支持多主机协同。
    - **仅本机绑定（`--local`）**：适用于单机仓库，或 `origin` 含多 URL / 凭据的场景。
@@ -78,7 +78,7 @@ kander migrate --from ~/works/demo-app
 4. 选择是否自动将本地有效审核配置初始化为服务端 **Project Policy**。
 5. 向导会自动探测本机运行中服务端的实际数据目录（兼容自定义 `--data` 端口）或上传至远端服务端完成导入，随后执行绑定（写入 `.kander-config.json`、登记 `host.json`、写入 `AGENTS.md`/`CLAUDE.md` 规则引用）。在本机服务器模式且没有可用服务管理器（或本机服务端尚未启动）且未被 `HostInstallPolicy` 禁用时，向导会在导入前沿用所选监听地址自动启动本机 `kander server`。
 6. **处理未完成的旧版任务组**：若导入的 v1 看板包含未完成任务组（`unfinished_task_groups`），`kander migrate` 会输出与 `kander server import` 相同的提示与可复制给 Agent 的转换提示词（指向 `rules/snippets/legacy-group-conversion.md`），不阻塞导入或其他非任务组卡片（即使后续绑定失败也会输出）。
-7. **按提示手动提交规则文件**（命令限定了 `--only`，不会把你此前暂存的其他代码一并提交）：
+7. **按提示将规则文件提交到启动分支**（任务按 `git.branch_mode` 从 `develop` 或 `main` 启动，规则文件须提交到该分支；命令限定了 `--only`，不会把你此前暂存的其他代码一并提交）：
 
 ```text
 cd /path/to/your-repo
@@ -100,7 +100,7 @@ kander server import --project demo-app --from /path/to/your-repo/kanban --git-r
 kander init --project demo-app
 kander project policy init
 
-# 3. 提交规则文件，确保新开任务 worktree 加载 Kander v2 规则
+# 3. 将规则文件提交到启动分支（main-develop 模式为 develop，main-only 模式为 main），确保新开任务 worktree 加载 Kander v2 规则
 git add -- AGENTS.md && git commit --only -m "chore: add Kander v2 project rules reference" -- AGENTS.md && git push
 ```
 
@@ -111,10 +111,10 @@ git add -- AGENTS.md && git commit --only -m "chore: add Kander v2 project rules
 - **客户端-服务端 + Worker 架构**：看板持久化在 `kander server`（每项目独立 SQLite WAL 数据库），不再读写本地 `kanban/`；后台 `kander worker` 负责租约续期、主机心跳与多机派发。
 - **项目级显式启用**：Kander 不再修改 `~/.claude`、`~/.codex` 等全局目录。每个仓库只需执行 `kander init --project <name>` 并提交 `AGENTS.md`/`CLAUDE.md`。
 - **跨项目总览与 Web 看板**：在 TUI 中按 `p` 打开跨项目总览并切换项目，运行 `kander web` 打开浏览器看板，运行 `kander host list` 查看在线主机。
-- **旧版进行中卡片（`working/` / `review/`）**：以 generation `0` 导入。如需使用新的 v2 Agent 会话接管，请运行：
+- **旧版进行中卡片（`working/` / `review/`）**：以 generation `0` 导入。如需使用新的 v2 Agent 会话接管，请指定 `--base <SHA>`（公共远端上可用的完整提交 SHA）并运行：
 
 ```text
-kander resume --agent <agent> --decision "user: take over v1 card" --message "Continue work" <task-id>
+kander resume --agent <agent> --base <SHA> --decision "user: take over v1 card" --message "Continue work" <task-id>
 ```
 
 ### 日常高频命令

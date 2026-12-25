@@ -70,7 +70,7 @@ kander migrate --from ~/works/demo-app
 
 In Step 2 of `kander migrate` (or via `kander migrate --scan <dir>` / `kander migrate --from <dir>`):
 
-1. Pick projects to migrate (current directory, depth-2 workspace scan multi-select, or manual path).
+1. Pick projects to migrate (current directory, depth-2 workspace scan multi-select, or manual path; symlinked paths are resolved to their real paths while symlinked `kanban/` directories are refused). When importing the current directory, the wizard first displays a single confirmation page with the inferred plan (`Import`, `Customize options`, `Skip`).
 2. Confirm the project name (`^[A-Za-z][A-Za-z0-9_-]{0,127}$`) and binding mode:
    - **Origin binding** (recommended for Git repos with a safe `origin` remote): enables multi-host collaboration.
    - **Local-only binding (`--local`)**: for single-host repos without a shared remote or with multi-URL/credentialed `origin`.
@@ -78,7 +78,7 @@ In Step 2 of `kander migrate` (or via `kander migrate --scan <dir>` / `kander mi
 4. Choose whether to initialize server **Project Policy** automatically.
 5. Kander imports the v1 `kanban/` board into the target server (works for local running servers with default or custom `--data` directories as well as remote servers via upload) and binds the checkout (`.kander-config.json`, host registration in `host.json`, and `AGENTS.md`/`CLAUDE.md` rules references). When targeting the local server on a host without a service manager (or with the local server stopped) and server management is not disabled by `HostInstallPolicy`, the wizard automatically starts the local `kander server` on your chosen listen address before importing.
 6. **Convert any unfinished legacy task groups**: If the imported v1 board contains unfinished task groups (`unfinished_task_groups`), `kander migrate` prints the same localized notice and copy-pasteable Agent conversion prompt (`rules/snippets/legacy-group-conversion.md`) as `kander server import` without blocking the import or ordinary cards (even if binding fails).
-7. **Commit the rules files yourself** using the printed rules-only Git command (so pre-staged changes are not swept in):
+7. **Commit the rules files yourself to the start branch** (`develop` in `main-develop` mode, `main` in `main-only` mode; new tasks start from that branch so the rules files must be committed there) using the printed rules-only Git command (so pre-staged changes are not swept in):
 
 ```text
 cd /path/to/your-repo
@@ -102,7 +102,7 @@ kander server import --project demo-app --from /path/to/your-repo/kanban --git-r
 kander init --project demo-app
 kander project policy init
 
-# 3. Commit the project rules files so task worktrees load Kander v2 rules
+# 3. Commit the project rules files to the start branch (develop in main-develop mode, main in main-only mode) so task worktrees load Kander v2 rules
 git add -- AGENTS.md && git commit --only -m "chore: add Kander v2 project rules reference" -- AGENTS.md && git push
 ```
 
@@ -113,10 +113,10 @@ See [Distributed server](distributed-server.md) for offline import, `--data`, `-
 - **Client-server + Worker architecture**: Board state lives in `kander server` (per-project SQLite WAL databases), not local `kanban/` folders. The background `kander worker` handles lease renewal, host heartbeats, and remote start orders.
 - **Explicit per-project opt-in**: Kander no longer writes into `~/.claude` or `~/.codex`. Enable each repo with `kander init --project <name>` and commit `AGENTS.md`/`CLAUDE.md`.
 - **Cross-project Overview & Web UI**: Press `p` in the TUI to switch projects in Cross-Project Overview, run `kander web` for the browser kanban board, and inspect connected hosts with `kander host list`.
-- **In-flight v1 cards (`working/` / `review/`)**: Imported at generation `0`. To take over an imported in-flight card with a new v2 agent session, run:
+- **In-flight v1 cards (`working/` / `review/`)**: Imported at generation `0`. To take over an imported in-flight card with a new v2 agent session, provide `--base <SHA>` (a full commit SHA available from the common remote) and run:
 
 ```text
-kander resume --agent <agent> --decision "user: take over v1 card" --message "Continue work" <task-id>
+kander resume --agent <agent> --base <SHA> --decision "user: take over v1 card" --message "Continue work" <task-id>
 ```
 
 ### Everyday Command Quick Reference

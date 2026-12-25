@@ -36,6 +36,8 @@
   "remote.error_internal": "サーバーエラー",
   "remote.unreachable": "kander server に接続できません: {{.V0}}",
   "remote.not_configured": "kander init --project <name> で project.name を設定してください。",
+  "remote.not_configured_v1_board": "このリポジトリに未インポートの 1.x ボードが見つかりました。先に kander migrate --from {{.V0}} を実行してインポートとバインドを行ってください。",
+  "remote.not_configured_imported": "kander init --project {{.V0}} で project.name を設定してください。",
   "remote.claim_line": "クレーム: {{.V1}} の {{.V0}}、世代 {{.V2}}、{{.V3}}、リース期限 {{.V4}}",
   "remote.claimed": "{{.V0}} を世代 {{.V1}}、実行 {{.V2}} でクレームしました",
   "remote.worker_start_failed": "バックグラウンド worker を起動できませんでした。このホストのリースは更新されません: {{.V0}}",

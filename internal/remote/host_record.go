@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"text/tabwriter"
@@ -38,10 +39,25 @@ type HostRecord struct {
 	V1MigrationSummary    *config.V1ConfigSummary `json:"v1_migration_summary,omitempty"`
 	V1MigrationGuidedAt   string                  `json:"v1_migration_guided_at,omitempty"`
 	Projects              []ProjectRegistration   `json:"projects"`
+	V1Imports             []V1ImportRecord        `json:"v1_imports,omitempty"`
 	Scan                  *HostScan               `json:"scan,omitempty"`
 	Renames               []ProjectRename         `json:"renames,omitempty"`
 
 	extra map[string]json.RawMessage
+}
+
+const (
+	V1ImportStatusImported  = "imported"
+	V1ImportStatusDismissed = "dismissed"
+)
+
+type V1ImportRecord struct {
+	BoardPath  string    `json:"board_path"`
+	Status     string    `json:"status"`
+	ServerURL  string    `json:"server_url,omitempty"`
+	ProjectID  string    `json:"project_id,omitempty"`
+	Project    string    `json:"project,omitempty"`
+	RecordedAt time.Time `json:"recorded_at,omitzero"`
 }
 
 type ProjectRegistration struct {
@@ -116,6 +132,26 @@ func (r HostRecord) ScanOf(serverURL, projectID string) (ProjectScan, bool) {
 	return ProjectScan{}, false
 }
 
+func (r HostRecord) V1ImportOf(boardPath string) (V1ImportRecord, bool) {
+	if boardPath == "" {
+		return V1ImportRecord{}, false
+	}
+	if i := slices.IndexFunc(r.V1Imports, func(p V1ImportRecord) bool {
+		return sameHostPath(p.BoardPath, boardPath)
+	}); i >= 0 {
+		return r.V1Imports[i], true
+	}
+	return V1ImportRecord{}, false
+}
+
+func sameHostPath(a, b string) bool {
+	a, b = filepath.Clean(a), filepath.Clean(b)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
 func (r HostRecord) ServerURLs() []string {
 	var urls []string
 	for _, p := range r.Projects {
@@ -153,7 +189,7 @@ func (r *HostRecord) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &all); err != nil {
 		return err
 	}
-	for _, key := range []string{"schema", "version", "installed_version", "v1_migration_pending", "v1_migration_backup_path", "v1_migration_summary", "v1_migration_guided_at", "projects", "scan", "renames"} {
+	for _, key := range []string{"schema", "version", "installed_version", "v1_migration_pending", "v1_migration_backup_path", "v1_migration_summary", "v1_migration_guided_at", "projects", "v1_imports", "scan", "renames"} {
 		delete(all, key)
 	}
 	*r = HostRecord(p)
@@ -283,6 +319,12 @@ func (r *HostRecord) renameProject(serverURL, projectID, project string) (update
 			updated = true
 		}
 	}
+	for i, p := range r.V1Imports {
+		if p.Status == V1ImportStatusImported && p.ServerURL != "" && sameServer(p.ServerURL, serverURL) && p.ProjectID != "" && p.ProjectID == projectID && p.Project != project {
+			r.V1Imports[i].Project = project
+			updated = true
+		}
+	}
 	if r.Scan == nil {
 		return updated
 	}
@@ -302,6 +344,31 @@ func StoreHostScan(home string, scan HostScan) error {
 			return !registered
 		})
 		r.Scan = &scan
+		return nil
+	})
+}
+
+func RecordV1Import(home string, entry V1ImportRecord) error {
+	if strings.TrimSpace(entry.BoardPath) == "" {
+		return errors.New("board_path is required")
+	}
+	entry.BoardPath = filepath.Clean(entry.BoardPath)
+	if entry.RecordedAt.IsZero() {
+		entry.RecordedAt = time.Now().UTC()
+	} else {
+		entry.RecordedAt = entry.RecordedAt.UTC()
+	}
+	return UpdateHostRecord(home, func(r *HostRecord) error {
+		if i := slices.IndexFunc(r.V1Imports, func(existing V1ImportRecord) bool {
+			return sameHostPath(existing.BoardPath, entry.BoardPath)
+		}); i >= 0 {
+			r.V1Imports[i] = entry
+		} else {
+			r.V1Imports = append(r.V1Imports, entry)
+		}
+		slices.SortFunc(r.V1Imports, func(a, b V1ImportRecord) int {
+			return cmp.Compare(a.BoardPath, b.BoardPath)
+		})
 		return nil
 	})
 }
@@ -378,6 +445,11 @@ func ForgetHostServer(home, serverURL string) error {
 		before = len(r.Renames)
 		r.Renames = slices.DeleteFunc(r.Renames, func(p ProjectRename) bool { return match(p.ServerURL) })
 		changed = changed || len(r.Renames) != before
+		before = len(r.V1Imports)
+		r.V1Imports = slices.DeleteFunc(r.V1Imports, func(p V1ImportRecord) bool {
+			return p.Status == V1ImportStatusImported && p.ServerURL != "" && match(p.ServerURL)
+		})
+		changed = changed || len(r.V1Imports) != before
 		if r.Scan != nil {
 			scanBefore := len(r.Scan.Projects)
 			r.Scan.Projects = slices.DeleteFunc(r.Scan.Projects, func(p ProjectScan) bool { return match(p.ServerURL) })

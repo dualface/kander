@@ -270,7 +270,7 @@ func TestSkippedWorkingLocalProjectDoesNotCountAsBoundCWD(t *testing.T) {
 
 	ui := &fakeUI{
 		t:       t,
-		selects: []string{"cwd", "local", "skip", "done"},
+		selects: []string{"cwd", "customize", "local", "skip", "done"},
 		inputs:  []string{"skip-cwd-working"},
 	}
 	res, err := Run(t.Context(), RunOptions{

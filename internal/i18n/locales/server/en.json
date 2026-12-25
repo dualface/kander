@@ -36,6 +36,8 @@
   "remote.error_internal": "server error",
   "remote.unreachable": "cannot reach kander server: {{.V0}}",
   "remote.not_configured": "Configure project.name with kander init --project <name>.",
+  "remote.not_configured_v1_board": "A v1 kanban/ board was found in this repository. Import and bind it first with: kander migrate --from {{.V0}}",
+  "remote.not_configured_imported": "Configure project.name with kander init --project {{.V0}}.",
   "remote.claim_line": "Claim: {{.V0}} on {{.V1}}, generation {{.V2}}, {{.V3}}, lease until {{.V4}}",
   "remote.claimed": "claimed {{.V0}} with generation {{.V1}} for execution {{.V2}}",
   "remote.worker_start_failed": "the background worker did not start; leases of this host are not renewed: {{.V0}}",

@@ -110,18 +110,10 @@ func runInstallFlowOutcome(ui install.WizardUI, handoff bool) (int, StartupInsta
 		fmt.Fprintln(os.Stderr, err)
 		return 1, StartupInstallOutcome{Confirmed: true}
 	}
-	pending, savedSummary, savedBackup := readPendingV1Migration()
-	var preSummary *config.V1ConfigSummary
-	if savedSummary != nil {
-		preSummary = savedSummary
-	} else if in.V1Upgrade || pending {
-		if inspected, ierr := config.InspectV1ConfigMigration(); ierr == nil {
-			preSummary = &inspected
-		}
-	}
-	if (in.V1Upgrade || pending) && !v1MigrationGuided() {
-		savePendingV1Migration(preSummary, savedBackup)
-	}
+	prepared, onConfigBackup := PreparePendingV1Migration(in.V1Upgrade)
+	pending := prepared.Pending
+	preSummary := prepared.PreSummary
+	savedBackup := prepared.SavedBackup
 	server := ServerChoice{Mode: ServerModeRemote, URL: choice.URL}
 	if choice.Local {
 		server = ServerChoice{Mode: ServerModeLocal, Listen: choice.Listen, URL: install.LocalServerURL(choice.Listen)}
@@ -129,18 +121,12 @@ func runInstallFlowOutcome(ui install.WizardUI, handoff bool) (int, StartupInsta
 	if install.CurrentHostInstallPolicy().NoServer {
 		server = ServerChoice{Mode: ServerModeNone}
 	}
-	var onConfigBackup func(string)
-	if (in.V1Upgrade || pending) && !v1MigrationGuided() {
-		onConfigBackup = func(backupPath string) {
-			savePendingV1Migration(preSummary, backupPath)
-		}
-	}
 	docOutcome := installDoctor(doctorRun{Source: SetupInstall, Language: choice.Language, Server: server,
 		Interactive: true, Tools: installTools(), Binaries: pathKanderBinaries(),
 		DeferLegacyProjectRepair: in.V1Upgrade || pending, OnConfigBackup: onConfigBackup}, installReport)
 	backupPath := cmp.Or(savedBackup, docOutcome.Steps.ConfigBackupPath)
-	if (in.V1Upgrade || pending) && !v1MigrationGuided() {
-		savePendingV1Migration(preSummary, backupPath)
+	if in.V1Upgrade || pending {
+		SavePendingV1Migration(preSummary, backupPath)
 	}
 	printBinaryResult(result, in.Upgrade)
 	outcome := StartupInstallOutcome{Confirmed: true}
@@ -294,6 +280,42 @@ func v1MigrationGuided() bool {
 	}
 	record, err := remote.ReadHostRecord(home)
 	return err == nil && record.V1MigrationGuidedAt != ""
+}
+
+type PendingV1Migration struct {
+	Pending     bool
+	PreSummary  *config.V1ConfigSummary
+	SavedBackup string
+}
+
+func PreparePendingV1Migration(v1Upgrade bool) (PendingV1Migration, func(string)) {
+	pending, savedSummary, savedBackup := readPendingV1Migration()
+	var preSummary *config.V1ConfigSummary
+	if savedSummary != nil {
+		preSummary = savedSummary
+	} else if v1Upgrade || pending {
+		if inspected, ierr := config.InspectV1ConfigMigration(); ierr == nil {
+			preSummary = &inspected
+		}
+	}
+	var onConfigBackup func(string)
+	if (v1Upgrade || pending) && !v1MigrationGuided() {
+		savePendingV1Migration(preSummary, savedBackup)
+		onConfigBackup = func(backupPath string) {
+			savePendingV1Migration(preSummary, backupPath)
+		}
+	}
+	return PendingV1Migration{
+		Pending:     pending,
+		PreSummary:  preSummary,
+		SavedBackup: savedBackup,
+	}, onConfigBackup
+}
+
+func SavePendingV1Migration(summary *config.V1ConfigSummary, backupPath string) {
+	if !v1MigrationGuided() {
+		savePendingV1Migration(summary, backupPath)
+	}
 }
 
 func readPendingV1Migration() (pending bool, summary *config.V1ConfigSummary, backupPath string) {

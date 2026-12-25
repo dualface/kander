@@ -81,7 +81,7 @@ func classify(err error) (code, message string, ok bool) {
 	case client.IsUnreachable(err):
 		return CodeUnreachable, config.Text("remote.unreachable", err.Error()), true
 	case errors.Is(err, ErrNotConfigured):
-		return CodeNotConfigured, config.Text("remote.not_configured"), true
+		return CodeNotConfigured, notConfiguredMessage(), true
 	}
 	return "", "", false
 }

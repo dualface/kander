@@ -284,6 +284,7 @@ type ServerForgetPlan struct {
 	Errors             []string          `json:"errors"`
 	home               string
 	namespaces         map[string]bool
+	v1Imports          int
 }
 
 func (p *ServerForgetPlan) categories() []*ForgetCategory {
@@ -291,7 +292,7 @@ func (p *ServerForgetPlan) categories() []*ForgetCategory {
 }
 
 func (p *ServerForgetPlan) empty() bool {
-	if p.HostRegistrations.Count != 0 {
+	if p.HostRegistrations.Count != 0 || p.v1Imports != 0 {
 		return false
 	}
 	return !slices.ContainsFunc(p.categories(), func(c *ForgetCategory) bool { return c.Count > 0 })
@@ -368,6 +369,12 @@ func PlanServerForget(home, serverURL string) (*ServerForgetPlan, error) {
 		if p.owns(r.ServerURL) {
 			p.identify(r.ServerURL, r.ProjectID)
 			p.HostRenames.add(ForgetEntry{Path: filepath.Join(home, HostRecordName), TaskID: r.NewName})
+		}
+	}
+	for _, imp := range host.V1Imports {
+		if imp.Status == V1ImportStatusImported && p.owns(imp.ServerURL) {
+			p.identify(imp.ServerURL, imp.ProjectID)
+			p.v1Imports++
 		}
 	}
 	var files []forgetFile
@@ -648,7 +655,7 @@ func (p *ServerForgetPlan) Execute(ctx context.Context) {
 			}
 		}
 	}
-	if p.HostRegistrations.Count+p.HostScans.Count+p.HostRenames.Count > 0 {
+	if p.HostRegistrations.Count+p.HostScans.Count+p.HostRenames.Count+p.v1Imports > 0 {
 		if err := ForgetHostServer(p.home, p.ServerURL); err != nil {
 			p.Kept = append(p.Kept, ForgetEntry{Path: filepath.Join(p.home, HostRecordName), Reason: err.Error(), NextStep: config.Text("host.forget_inspect")})
 			p.Errors = append(p.Errors, err.Error())

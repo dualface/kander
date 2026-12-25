@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/config"
 	kfs "github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/install"
@@ -94,21 +95,37 @@ func expandDir(raw string) (string, error) {
 			trimmed = filepath.Join(home, trimmed[2:])
 		}
 	}
-	if !rawPathSafe(trimmed) {
-		return "", errors.New("path contains a symlink or reparse point")
-	}
 	abs, err := filepath.Abs(trimmed)
 	if err != nil {
 		return "", err
 	}
-	info, err := os.Lstat(abs)
+	if strings.EqualFold(filepath.Base(abs), "kanban") {
+		if realParent, perr := filepath.EvalSymlinks(filepath.Dir(abs)); perr == nil {
+			cand := filepath.Join(realParent, filepath.Base(abs))
+			if linfo, lerr := os.Lstat(cand); lerr == nil && (linfo.Mode()&os.ModeSymlink != 0 || kfs.IsReparsePoint(cand)) {
+				return "", errors.New("kanban directory is a symlink or reparse point")
+			}
+		}
+	}
+	realAbs, err := filepath.EvalSymlinks(abs)
 	if err != nil {
 		return "", err
 	}
-	if !info.IsDir() || kfs.IsReparsePoint(abs) {
+	realAbs, err = filepath.Abs(realAbs)
+	if err != nil {
+		return "", err
+	}
+	if !rawPathSafe(realAbs) {
+		return "", errors.New("path contains a symlink or reparse point")
+	}
+	info, err := os.Lstat(realAbs)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() || kfs.IsReparsePoint(realAbs) {
 		return "", errors.New("not a regular directory")
 	}
-	return abs, nil
+	return realAbs, nil
 }
 
 func InspectExplicitProjectDir(ctx context.Context, dir string) (Candidate, bool, error) {
@@ -276,7 +293,15 @@ func boundProjectName(root string) string {
 	return boundProjectNameAt(filepath.Join(root, config.OverlayFilename))
 }
 
+func boundProjectID(root string) string {
+	return boundOverlayStringAt(filepath.Join(root, config.OverlayFilename), "project", "id")
+}
+
 func boundProjectNameAt(overlayPath string) string {
+	return boundOverlayStringAt(overlayPath, "project", "name")
+}
+
+func boundOverlayStringAt(overlayPath string, keys ...string) string {
 	if !rawPathSafe(overlayPath) {
 		return ""
 	}
@@ -288,12 +313,67 @@ func boundProjectNameAt(overlayPath string) string {
 	if err != nil {
 		return ""
 	}
-	raw, ok := config.OverlayGet(overlay, "project", "name")
+	raw, ok := config.OverlayGet(overlay, keys...)
 	if !ok {
 		return ""
 	}
-	name, _ := raw.(string)
-	return name
+	val, _ := raw.(string)
+	return val
+}
+
+func collectV1BoardCards(boardDir string) (allIDs, activeIDs []string) {
+	for _, state := range board.States {
+		stateDir := filepath.Join(boardDir, state)
+		if !rawPathSafe(stateDir) {
+			continue
+		}
+		info, err := os.Lstat(stateDir)
+		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || kfs.IsReparsePoint(stateDir) {
+			continue
+		}
+		entries, err := os.ReadDir(stateDir)
+		if err != nil {
+			continue
+		}
+		isActive := state == "working" || state == "review"
+		for _, entry := range entries {
+			if entry.Type()&os.ModeSymlink != 0 {
+				continue
+			}
+			entryPath := filepath.Join(stateDir, entry.Name())
+			einfo, eerr := os.Lstat(entryPath)
+			if eerr != nil || einfo.Mode()&os.ModeSymlink != 0 || kfs.IsReparsePoint(entryPath) {
+				continue
+			}
+			var cardID string
+			if einfo.IsDir() {
+				if !board.ValidTaskID(entry.Name()) {
+					continue
+				}
+				specPath := filepath.Join(entryPath, "spec.md")
+				sinfo, serr := os.Lstat(specPath)
+				if serr == nil && sinfo.Mode().IsRegular() && sinfo.Mode()&os.ModeSymlink == 0 && !kfs.IsReparsePoint(specPath) {
+					cardID = entry.Name()
+				}
+			} else if einfo.Mode().IsRegular() {
+				if id, ok := strings.CutSuffix(entry.Name(), ".md"); ok && board.ValidTaskID(id) {
+					cardID = id
+				}
+			}
+			if cardID == "" {
+				continue
+			}
+			allIDs = append(allIDs, cardID)
+			if isActive {
+				activeIDs = append(activeIDs, cardID)
+			}
+		}
+	}
+	slices.Sort(allIDs)
+	allIDs = slices.Compact(allIDs)
+	slices.Sort(activeIDs)
+	activeIDs = slices.Compact(activeIDs)
+	return allIDs, activeIDs
 }
 
 func isKanbanDirName(dir string) bool {
@@ -357,8 +437,14 @@ func safeMainWorktree(dir string) (string, error) {
 		return "", nil
 	}
 	mainRoot, err := config.MainWorktree(dir)
-	if err != nil || mainRoot == "" || !rawPathSafe(mainRoot) {
+	if err != nil || mainRoot == "" {
 		return "", err
+	}
+	if resolved, rerr := filepath.EvalSymlinks(mainRoot); rerr == nil {
+		mainRoot = resolved
+	}
+	if !rawPathSafe(mainRoot) {
+		return "", nil
 	}
 	return mainRoot, nil
 }

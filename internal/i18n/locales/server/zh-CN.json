@@ -36,6 +36,8 @@
   "remote.error_internal": "服务端错误",
   "remote.unreachable": "无法连接 kander server: {{.V0}}",
   "remote.not_configured": "请运行 kander init --project <name> 配置 project.name。",
+  "remote.not_configured_v1_board": "检测到该仓库存在未导入的 1.x 看板，请先运行 kander migrate --from {{.V0}} 导入并绑定项目。",
+  "remote.not_configured_imported": "请运行 kander init --project {{.V0}} 配置 project.name。",
   "remote.claim_line": "领取: {{.V0}} 位于 {{.V1}}, 代次 {{.V2}}, {{.V3}}, 租约至 {{.V4}}",
   "remote.claimed": "已领取 {{.V0}}, 代次 {{.V1}}, 执行 {{.V2}}",
   "remote.worker_start_failed": "后台 worker 未能启动, 本机领取不会续租: {{.V0}}",

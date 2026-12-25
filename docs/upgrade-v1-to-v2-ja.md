@@ -68,7 +68,7 @@ kander migrate --from ~/works/demo-app
 
 ### 方法 A：`kander migrate` による対話型インポート（推奨）
 
-1. 移行対象プロジェクトを選択（カレントディレクトリ、親ディレクトリ 2 階層スキャン複数選択、またはパス手動入力）。
+1. 移行対象プロジェクトを選択（カレントディレクトリ、親ディレクトリ 2 階層スキャン複数選択、またはパス手動入力。シンボリックリンクを含むパスは実パスへ解決し、`kanban/` 自体がシンボリックリンクの場合は拒否します）。カレントディレクトリをインポートする際は、推論されたプランの確認ページ（「この内容でインポート」「オプションを変更」「スキップ」）が最初に表示されます。
 2. プロジェクト名（`^[A-Za-z][A-Za-z0-9_-]{0,127}$`）とバインド方式を確認：
    - **`origin` バインド**（安全な `origin` を持つ Git リポジトリで推奨）：マルチホスト運用に対応。
    - **ローカル専用バインド（`--local`）**：単一ホスト運用や複数 URL／認証情報付き `origin` のリポジトリ向け。
@@ -76,7 +76,7 @@ kander migrate --from ~/works/demo-app
 4. サーバーの **Project Policy** を自動初期化するかどうかを選択。
 5. 対象サーバー（カスタム `--data` を含むローカル稼働サーバーまたはリモートサーバー）へボードを取り込み、チェックアウトをバインド（`.kander-config.json` 書き込み、`host.json` 登録、`AGENTS.md`/`CLAUDE.md` 参照追記）します。ローカルサーバーモードでサービスマネージャーが利用できない（またはローカルサーバーが未起動）かつ `HostInstallPolicy` でサーバーが無効化されていない場合、ウィザードは選択済みのリッスンアドレスで `kander server` を自動起動してからインポートします。
 6. **未完了の旧タスクグループの変換**：取り込んだ v1 ボードに未完了タスクグループ（`unfinished_task_groups`）が含まれる場合、`kander migrate` は `kander server import` と同じ案内および Agent に貼り付け可能な変換プロンプト（`rules/snippets/legacy-group-conversion.md`）を出力します（インポートや通常カードはブロックせず、バインド失敗時にも出力されます）。
-7. **表示されたルール限定 Git コマンドでルールファイルをコミット**（事前にステージ済みだった他の変更は巻き込みません）：
+7. **表示されたルール限定 Git コマンドでルールファイルを開始ブランチへコミット**（タスクは `git.branch_mode` に従い `develop` または `main` から開始されるため、そのブランチにコミットする必要があります。事前にステージ済みだった他の変更は巻き込みません）：
 
 ```text
 cd /path/to/your-repo
@@ -98,7 +98,7 @@ kander server import --project demo-app --from /path/to/your-repo/kanban --git-r
 kander init --project demo-app
 kander project policy init
 
-# 3. ルールファイルをコミット（タスク worktree が v2 ルールを読み込むために必須）
+# 3. ルールファイルを開始ブランチ（main-develop では develop、main-only では main）へコミット（タスク worktree が v2 ルールを読み込むために必須）
 git add -- AGENTS.md && git commit --only -m "chore: add Kander v2 project rules reference" -- AGENTS.md && git push
 ```
 
@@ -109,10 +109,10 @@ git add -- AGENTS.md && git commit --only -m "chore: add Kander v2 project rules
 - **クライアント-サーバー + Worker 構成**：ボードはローカルの `kanban/` ではなく `kander server`（プロジェクト別 SQLite WAL DB）に保存され、常駐 `kander worker` がリース更新・ホストハートビート・リモート開始指示を処理します。
 - **プロジェクトごとの明示的有効化**：`~/.claude` や `~/.codex` を自動変更せず、各リポジトリで `kander init --project <name>` を実行し `AGENTS.md`/`CLAUDE.md` をコミットします。
 - **全プロジェクト概要 & Web UI**：TUI の `p` キーで複数プロジェクトを横断確認でき、`kander web` でブラウザボード、`kander host list` で接続ホスト一覧を確認できます。
-- **v1 で進行中だったカード（`working/` / `review/`）**：generation `0` として取り込まれます。新しい v2 セッションで引き継ぐには次を実行してください：
+- **v1 で進行中だったカード（`working/` / `review/`）**：generation `0` として取り込まれます。新しい v2 セッションで引き継ぐには、共通リモート上で利用可能な完全なコミット SHA を `--base <SHA>` に指定して次を実行してください：
 
 ```text
-kander resume --agent <agent> --decision "user: take over v1 card" --message "Continue work" <task-id>
+kander resume --agent <agent> --base <SHA> --decision "user: take over v1 card" --message "Continue work" <task-id>
 ```
 
 ### 日常コマンド一覧
