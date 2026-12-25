@@ -20,7 +20,7 @@ The obsolete `orchestrator_agent` and `models.orchestrator` keys follow unknown-
 ## What Stays Strict
 
 - The embedded and global standalone agent definitions (`~/.local/share/kander/agents/<name>.json`), the user terminal definitions, the board and card data, and review results reject unknown fields strictly.
-- An invalid value of a known field (wrong type, bad format, out of range) fails the load as before. This includes every enumerated value: `launcher`, `tui.theme*`, `git.branch_mode`, `issue.result_on_done`, `review_stages` values, `language`, and `agent_language`.
+- An invalid value of a known field (wrong type, bad format, out of range) fails the load as before. This includes every enumerated value: `launcher`, `tui.theme*`, `git.branch_mode`, `issue.result_on_done`, `review_stages` values, `language`, and `agent_language`. A value that a later version adds to such a field is therefore refused by the versions before it; the `review_stages` value `self` is refused by v2.0.0-rc.2 and earlier ([Project policy](project-policy.md#scope)).
 - A misspelled key is now ignored instead of rejected. It shows up only in the warnings below. This is the accepted cost of forward compatibility.
 
 ## Where It Is Reported

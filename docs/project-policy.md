@@ -11,11 +11,17 @@ The policy holds exactly four values, in the shapes of the configuration file:
 | Key | Values |
 | --- | --- |
 | `git.branch_mode` | `main-develop` or `main-only` |
-| `review_stages` | `large` and `small`, each with `PMQA` and `Security`: `auto`, `skip`, or `required` |
+| `review_stages` | `large` and `small`, each with `PMQA` and `Security`: `auto`, `self`, `skip`, or `required` |
 | `agent_language` | the language agents use with the user |
 | `issue.result_on_done` | `auto`, `ask`, or `off` |
 
 Policies before protocol 5 also held `rules`, the rule module switches. Every rule module now applies to every project, so the key is retired: a write that still carries it is accepted with any value and stored without it, a policy file stored with it is read, answered, and recorded as the old values of the next write without it, and a client reading a policy or its cache drops it without a remark. `kander project policy set rules.<module>` is refused like any other unknown key.
+
+`self` came after v2.0.0-rc.2. Upgrade the server and every client before a project policy, a `config.json`, or a project overlay uses it:
+
+- An older server refuses a policy write with `self`, and a server downgraded afterwards cannot read the stored policy, so first claims and new review batches fail with `internal` until the server is upgraded again.
+- An older client that reads a policy with `self` ignores the whole policy with a remark and uses its local values for all four keys.
+- An older `kander` that loads a configuration file with `self` stops with `review_stages.<scale>.<role> must be one of: auto, skip, required`.
 
 Everything else is *host configuration* and stays per host: execution and review agents, models and reasoning efforts, the launcher, the TUI, the server URL, and the project binding. Hosts differ in installed agents and environment, so the user decided not to share them.
 
@@ -109,7 +115,7 @@ A *new batch* is one that `kander review --requirements-file`, `kander review pl
 
 1. The request carries `policy_revision`, which the client fills in from its policy. When the policy revision is above 0 and differs, the server answers `policy_revision_stale` (HTTP 409) and writes nothing: no batch, run, staging file, or idempotency receipt.
 2. When the revision is 0, no role is checked.
-3. Otherwise the scale comes from the members' `SIZE`: `large` when any member is large; a card without `SIZE` counts as small in the file form and large in the directory form. For `PMQA` and `Security`, when `review_stages.<scale>.<role>` is `required` and the requirement is `N/A: <reason>`, the request must name for that role the ID of a decision record (`kander decision record`, human or leader kind) that exists on one of the members; otherwise `policy_requirement_unmet` (HTTP 400), with a message that lists each failing role and why (no decision, or an ID on no member). A `skip` role written `required`, and an `auto` role with any valid value, pass without a decision. Extra roles in the decisions pass and are not recorded.
+3. Otherwise the scale comes from the members' `SIZE`: `large` when any member is large; a card without `SIZE` counts as small in the file form and large in the directory form. For `PMQA` and `Security`, when `review_stages.<scale>.<role>` is `required` and the requirement is `N/A: <reason>`, the request must name for that role the ID of a decision record (`kander decision record`, human or leader kind) that exists on one of the members; otherwise `policy_requirement_unmet` (HTTP 400), with a message that lists each failing role and why (no decision, or an ID on no member). A `skip` role written `required`, and an `auto` or `self` role with any valid value, pass without a decision. A `self` role is normally written `N/A` with a reason that names the self-review (`rules/snippets/self-review.md`); the server does not check that a self-review was recorded. Set `required` when the project needs a reviewer run that the server enforces. Extra roles in the decisions pass and are not recorded.
 4. On success the batch record stores `policy_revision` (omitted when 0) and `requirement_decisions` (only the decisions the check used; omitted when none).
 
 The decisions come from `--requirement-decision <ROLE>=<decision-id>` (repeatable, only with `--requirements-file`) or from `requirement_decisions` of a batch of `review plan` and of the `batch` of `review extend-plan`. Existing batches, historical four- and six-role batches included, are never checked again: reads, retries, incremental runs, and closing behave as before, and those batches have neither field. The policy revision is not part of the run identity (the `ReviewPrepare` identity digest), the plan and extend-plan idempotency receipts, or the joint publication material, so a retry of a run ID after a policy change returns the first result and never `idempotency_mismatch`. `kander review aggregate` shows the two fields in `batch`, and `kander review progress` lists them per planned batch in `batch_policies`.
