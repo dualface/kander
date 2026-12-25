@@ -92,6 +92,7 @@ func newHTTPGitFixture(t *testing.T, requireFor map[string]struct{ user, pass st
 				"REMOTE_USER=" + remoteUser,
 			},
 			InheritEnv: []string{"PATH", "HOME", "TMPDIR", "TEMP", "TMP", "SYSTEMROOT", "WINDIR"},
+			Stderr:     io.Discard,
 		}
 		h.ServeHTTP(w, r)
 	}))

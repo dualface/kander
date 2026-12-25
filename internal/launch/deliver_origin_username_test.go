@@ -105,6 +105,7 @@ func TestDeliverUsernameOriginEndToEndAnd401(t *testing.T) {
 				"REMOTE_USER=" + user,
 			},
 			InheritEnv: []string{"PATH", "HOME", "TMPDIR", "TEMP", "TMP", "SYSTEMROOT", "WINDIR"},
+			Stderr:     io.Discard,
 		}
 		h.ServeHTTP(w, r)
 	}))
