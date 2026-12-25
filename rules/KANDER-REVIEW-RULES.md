@@ -79,7 +79,7 @@ Once triggered, `review_stages.<large|small>` (`kander config`; legacy flat `{ro
 4. "Review Profiles" and security trigger conditions (only when tier 3 is `auto` or `self`).
 
 - `auto`: per "Review Profiles" and security triggers; N/A when untriggered.
-- `self`: applies like `auto`, but the executing agent reviews its own delivery instead of running a reviewer. Read `snippets/self-review.md` and do it before the review plan is opened or skipped; the plan records the role N/A.
+- `self`: applies like `auto`, but the executing agent reviews its own delivery instead of running a reviewer. Read `snippets/self-review.md` before the plan is opened or skipped; the self-review keeps the stage order, and the plan records the role N/A.
 - `skip`: N/A unless a higher tier explicitly requires it.
 - `required`: runs once triggered unless a higher tier explicitly skips it.
 

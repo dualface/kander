@@ -2,7 +2,7 @@
 
 ## Standalone Cards
 
-Read this section when no role runs a reviewer for a standalone card: no role applies, or each role that applies is `self` and `snippets/self-review.md` is done. It replaces `snippets/commands/review.md` and the other review snippets. When `review skip` refuses, read `## Manual Path` below and "Rejections" in `snippets/commands/review.md`.
+Read this section when no role runs a reviewer for a standalone card: no role applies, or each role that applies is `self` and `snippets/self-review.md` is done. It replaces `snippets/commands/review.md` and the other review snippets. Before you close the plan with `review skip` or on the Manual Path, complete `KANDER-CODE-RULES.md` "Delivery Self-Check"; without a delivery commit, record the items about changed files as N/A. When `review skip` refuses, read `## Manual Path` below and "Rejections" in `snippets/commands/review.md`.
 
 Run one command while the card is in `working/`:
 
@@ -19,7 +19,7 @@ kander review skip <absolute-CWD> <task-id> --reason "<reason and rule basis>" [
 
 For the requests below this section replaces `snippets/commands/review.md` and the other review snippets. When one of them refuses, read "Rejections" in that contract and `snippets/review-recovery.md`.
 
-The minimal sequence is: `review plan` with one sealed batch from the review base to the final delivery commit naming every role `N/A: <reason and rule basis>`, then `review aggregate` for that batch, then `review close` binding its view hash, then `move done`. In a project bound to a repository (a common remote or a local binding), a plan whose target is a delivery commit different from its base first follows `snippets/execute-single.md` "Distributed Mode": after `review close`, move the card into `review/` and integrate before `move done`.
+The minimal sequence is: `review plan` with one sealed batch from the review base to the final delivery commit naming every role `N/A: <reason and rule basis>`, then `review aggregate` for that batch, then the completed Delivery Self-Check in `IMPLEMENTATION`, then `review close` binding its view hash, then `move done`. In a project bound to a repository (a common remote or a local binding), a plan whose target is a delivery commit different from its base first follows `snippets/execute-single.md` "Distributed Mode": after `review close`, move the card into `review/` and integrate before `move done`.
 
 **Requests**
 
