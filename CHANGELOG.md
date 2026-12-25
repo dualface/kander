@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v2.0.0-rc.3 — 2026-12-25
 
 - Review settings — Added the review stage mode `self` (Self-review) next to `auto`, `skip`, and `required`, per task scale and per role. The executing agent then reviews its own delivery for that role instead of running a reviewer: it applies under the same conditions as `auto`, fixes every must-fix PMQA finding, and records the result under `IMPLEMENTATION`. The TUI and Web UI options, the workflow chart, `config.json`, the project overlay, and the project policy accept it; the default stays `auto`. A `self` role is never part of a combined review, and Kander does not check that the self-review was recorded; use `required` when a reviewer must run.
 - Compatibility — v2.0.0-rc.2 and earlier refuse a configuration file or a policy write with `self`, and older clients ignore a whole project policy that contains it. Upgrade the server and every client before you use the value.
