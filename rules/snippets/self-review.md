@@ -14,14 +14,22 @@ A self-review takes the place of the reviewer in the stage of its role: `PMQA` f
 
 | `PMQA` | `Security` | Order |
 | --- | --- | --- |
-| self-review | self-review | `PMQA` self-review, `Security` self-review, `kander review skip` |
-| self-review | N/A | `PMQA` self-review, `kander review skip` |
-| N/A | self-review | `Security` self-review, `kander review skip` |
-| self-review | reviewer | `PMQA` self-review, `kander review open`, `Security` runs, `kander review finish` |
-| reviewer | self-review | `kander review open`, `PMQA` runs until it passes, `Security` self-review, `kander review finish` |
+| self-review | self-review | `PMQA` self-review, `Security` self-review, close without a reviewer |
+| self-review | N/A | `PMQA` self-review, close without a reviewer |
+| N/A | self-review | `Security` self-review, close without a reviewer |
+| self-review | reviewer | `PMQA` self-review, create the plan, `Security` runs, close the batch |
+| reviewer | self-review | create the plan, `PMQA` runs until it passes, `Security` self-review, close the batch |
 
-- In the last row, the plan names `Security` N/A before its self-review is done. Never run `kander review finish` before the self-review is complete.
-- In the last row, a fix of the `Security` self-review does not reopen `PMQA`. Commit it, move the batch target to `HEAD` with `kander review advance` (`snippets/review-batches.md` "advance") and the reason `Security self-review fix`, then finish the batch. This is the one use of `review advance` for a fix that is not mechanical.
+The table fixes the order only. The commands are those of the same review without a self-review:
+
+- **Create the plan:** `kander review open` for a standalone card; `kander review plan` for a supervised tail and wherever `review open` refuses (`snippets/review-batches.md` "plan").
+- **Close the batch:** `kander review finish`; `kander review close` when a must-fix finding of the reviewer was closed on mechanical evidence (`snippets/review-mechanical.md`) and wherever `review finish` refuses (`snippets/review-batches.md` "close").
+- **Close without a reviewer:** `kander review skip`; the Manual Path of `snippets/review-not-applicable.md` when it refuses.
+
+In the last row of the table:
+
+- The plan names `Security` N/A before its self-review is done. Never close the batch before the self-review is complete.
+- A fix of the `Security` self-review does not reopen `PMQA`. Commit it, move the batch target to `HEAD` with `kander review advance` (`snippets/review-batches.md` "advance") and the reason `Security self-review fix`, then close the batch. This is the one use of `review advance` for a fix that is not mechanical.
 
 ## Procedure
 
@@ -48,6 +56,6 @@ Do these steps for each `self` role when its turn comes.
 - Record one entry per role under `IMPLEMENTATION`, next to the Delivery Self-Check results; add the section when the card has none. Work without a card records it in the final report. The entry holds the role, the source of `self`, the full base and `HEAD` SHAs, what was checked, and each finding with its tier, its closing check, its disposition, and its fix commit with the result of the closing check, or its basis.
 - Put each finding that stays open, each rejected must-fix finding, and each retained risk on the unresolved items list and into `kander residual record`. No review run exists, so the ledger takes nothing from a review snapshot.
 - In the review plan the role is `N/A`, with this reason: `self-review by the executing agent; record in IMPLEMENTATION`. Kander does not check the record.
-  - No role runs a reviewer: `kander review skip` (`snippets/review-not-applicable.md#Standalone Cards`). Its one `--reason` names each role: `PMQA self-review by the executing agent, record in IMPLEMENTATION; Security <reason and rule basis>`.
-  - Another role runs a reviewer: `kander review open` with `--role <ROLE>="N/A: self-review by the executing agent; record in IMPLEMENTATION"` and the other role `required`.
+  - No role runs a reviewer: the one `--reason` of `kander review skip` names each role: `PMQA self-review by the executing agent, record in IMPLEMENTATION; Security <reason and rule basis>`.
+  - Another role runs a reviewer: that role is `required`, and the `self` role takes `N/A: self-review by the executing agent; record in IMPLEMENTATION` in `--role` of `review open` or in `requirements` of `review plan`.
 - In the completion report write "self-review" for the role, with the number of findings by tier and the fixes. Never report a self-review as `PASS`, "review passed", or an independent review.
