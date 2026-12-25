@@ -431,6 +431,7 @@ export function makeFullOptionsCatalog(scope: OptionScope = "project", overrides
             value: "required",
             choices: [
               { value: "auto", label: "auto" },
+              { value: "self", label: "self" },
               { value: "required", label: "required" },
               { value: "skip", label: "skip" },
             ],
@@ -446,6 +447,7 @@ export function makeFullOptionsCatalog(scope: OptionScope = "project", overrides
             value: "skip",
             choices: [
               { value: "auto", label: "auto" },
+              { value: "self", label: "self" },
               { value: "required", label: "required" },
               { value: "skip", label: "skip" },
             ],
@@ -461,6 +463,7 @@ export function makeFullOptionsCatalog(scope: OptionScope = "project", overrides
             value: "auto",
             choices: [
               { value: "auto", label: "auto" },
+              { value: "self", label: "self" },
               { value: "required", label: "required" },
               { value: "skip", label: "skip" },
             ],
@@ -476,6 +479,7 @@ export function makeFullOptionsCatalog(scope: OptionScope = "project", overrides
             value: "skip",
             choices: [
               { value: "auto", label: "auto" },
+              { value: "self", label: "self" },
               { value: "required", label: "required" },
               { value: "skip", label: "skip" },
             ],

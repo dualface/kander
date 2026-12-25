@@ -719,6 +719,7 @@
   "tui.key_bindings": "按键说明",
   "tui.labels.auto": "由 Agent 自行决定",
   "tui.labels.required": "必须执行",
+  "tui.labels.self": "由执行 Agent 自审",
   "tui.labels.skip": "跳过",
   "tui.large": "大任务",
   "tui.light": "浅色",

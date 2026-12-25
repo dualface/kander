@@ -1,22 +1,15 @@
-// Package flow describes configured execution and review assignments without performing actions.
 package flow
 
 import "github.com/dualface/kander/v2/internal/config"
 
-// Review stage names, in the order the review rules run them.
 const (
-	StagePrimary  = "primary"  // PMQA
-	StageSecurity = "security" // Security, after stage one
-	// StageCombined replaces both stages when one review runs PMQA and Security together.
+	StagePrimary  = "primary"
+	StageSecurity = "security"
 	StageCombined = "combined"
 )
 
-// CombinedRole is the role of the node of a combined review stage.
 const CombinedRole = config.CombinedReviewRole
 
-// Node is one process block. Role and Mode are empty for an execution node;
-// Tier is set for execution nodes and empty for review nodes.
-// Mode is the review stage policy ("required" or "auto") for review roles.
 type Node struct {
 	Tier   string
 	Role   string
@@ -25,23 +18,17 @@ type Node struct {
 	Effort string
 }
 
-// Stage is one review stage and its non-skipped roles, which run in parallel.
-// An empty Nodes slice means every role of the stage is skipped (N/A).
 type Stage struct {
 	Name  string
 	Nodes []Node
 }
 
-// Chart is the flowchart for one review SIZE scale (large or small).
 type Chart struct {
 	Scale      string
 	Executions []Node
-	// Stages holds both review stages in order (primary, then security), or the one
-	// combined stage when the scale runs PMQA and Security as one review.
-	Stages []Stage
+	Stages     []Stage
 }
 
-// BuildChart reads the options-session configuration for one review SIZE scale.
 func BuildChart(cfg *config.Config, scale string) Chart {
 	chart := Chart{
 		Scale:      scale,
@@ -61,7 +48,10 @@ func BuildChart(cfg *config.Config, scale string) Chart {
 			if err != nil || mode == "skip" {
 				continue
 			}
-			node := reviewNode(cfg, scale, role)
+			node := Node{Role: role}
+			if mode != config.ReviewStageSelf {
+				node = reviewNode(cfg, scale, role)
+			}
 			node.Mode = mode
 			built.Nodes = append(built.Nodes, node)
 		}
@@ -70,7 +60,6 @@ func BuildChart(cfg *config.Config, scale string) Chart {
 	return chart
 }
 
-// BuildCharts returns large then small charts.
 func BuildCharts(cfg *config.Config) []Chart {
 	out := make([]Chart, 0, len(config.TaskScales))
 	for _, scale := range config.TaskScales {
@@ -111,8 +100,6 @@ func reviewNode(cfg *config.Config, scale, role string) Node {
 	return Node{Role: role, Model: model, Effort: effort}
 }
 
-// combinedNode shows the prospective first-round combination when both stages
-// can run. Without combined settings, both legacy roles must select one reviewer.
 func combinedNode(cfg *config.Config, scale string) (Node, bool) {
 	if config.ReviewModeFor(cfg, scale) != config.ReviewModeCombined {
 		return Node{}, false
@@ -120,7 +107,7 @@ func combinedNode(cfg *config.Config, scale string) (Node, bool) {
 	required := true
 	for _, role := range config.ReviewRoles {
 		mode, err := config.ReviewStageFor(cfg, scale, role)
-		if err != nil || mode == "skip" {
+		if err != nil || mode == "skip" || mode == config.ReviewStageSelf {
 			return Node{}, false
 		}
 		required = required && mode == "required"

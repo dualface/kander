@@ -25,7 +25,7 @@ export interface ResolvedFieldText {
 const KNOWN_TIERS = new Set(["frontier", "hard", "standard", "routine"]);
 const KNOWN_SCALES = new Set(["large", "small"]);
 const KNOWN_REVIEW_MODES = new Set(["separate", "combined"]);
-const KNOWN_STAGE_MODES = new Set(["auto", "required", "skip"]);
+const KNOWN_STAGE_MODES = new Set(["auto", "required", "self", "skip"]);
 const KNOWN_GIT_MODES = new Set(["main-develop", "main-only"]);
 const KNOWN_ISSUE_MODES = new Set(["auto", "ask", "off"]);
 const KNOWN_LAUNCHERS = new Set(["auto", "foreground", "console"]);

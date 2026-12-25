@@ -182,6 +182,7 @@ func TestNewBatchRoleCombinationsThatNeedNoDecision(t *testing.T) {
 	}{
 		{"skip role required", &enforcedPolicy{mode: "main-develop", smallPMQA: "skip", largePM: "skip"}, "required"},
 		{"auto role required", &enforcedPolicy{mode: "main-develop", smallPMQA: "auto", largePM: "auto"}, "required"},
+		{"self role N/A", &enforcedPolicy{mode: "main-develop", smallPMQA: "self", largePM: "self"}, "N/A: self-review by the executing agent"},
 		{"auto role N/A", &enforcedPolicy{mode: "main-develop", smallPMQA: "auto", largePM: "auto"}, naPMQA},
 		{"required role required", &enforcedPolicy{mode: "main-develop", smallPMQA: "required", largePM: "required"}, "required"},
 		{"no policy", nil, naPMQA},

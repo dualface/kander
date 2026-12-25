@@ -719,6 +719,7 @@
   "tui.key_bindings": "Key bindings",
   "tui.labels.auto": "decided by the Agent",
   "tui.labels.required": "must run",
+  "tui.labels.self": "self-review by the executing agent",
   "tui.labels.skip": "skip",
   "tui.large": "large",
   "tui.light": "light",

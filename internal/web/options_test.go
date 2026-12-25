@@ -402,7 +402,7 @@ func TestOptionsPutPolicyWriteAndConflict(t *testing.T) {
 		"changes": [
 			{"id": "git.branch_mode", "value": "main-develop"},
 			{"id": "agent_language", "value": "en"},
-			{"id": "review_stages.large.Security", "value": "auto"},
+			{"id": "review_stages.large.Security", "value": "self"},
 			{"id": "issue.result_on_done", "value": "off"}
 		]
 	}`)
@@ -422,6 +422,9 @@ func TestOptionsPutPolicyWriteAndConflict(t *testing.T) {
 	}
 	if field, ok := findField(t, written.optionsCatalog, "git.branch_mode"); !ok || field.Value != "main-develop" {
 		t.Fatalf("updated git.branch_mode = %+v", field)
+	}
+	if field, ok := findField(t, written.optionsCatalog, "review_stages.large.Security"); !ok || field.Value != "self" {
+		t.Fatalf("updated review_stages.large.Security = %+v", field)
 	}
 
 	env.opts.writeErr = &api.Error{Status: http.StatusConflict, Code: api.CodePolicyRevisionConflict, Message: "concurrent update"}

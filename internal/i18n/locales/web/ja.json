@@ -206,6 +206,7 @@
   "web.opt_val_review_combined": "統合レビュー",
   "web.opt_val_stage_auto": "自動",
   "web.opt_val_stage_required": "必須",
+  "web.opt_val_stage_self": "セルフレビュー",
   "web.opt_val_stage_skip": "スキップ",
   "web.opt_val_git_main_develop": "main + develop (main-develop)",
   "web.opt_val_git_main_only": "main のみ (main-only)",

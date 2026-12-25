@@ -719,6 +719,7 @@
   "tui.key_bindings": "キーバインド",
   "tui.labels.auto": "Agent が決定",
   "tui.labels.required": "必須実行",
+  "tui.labels.self": "実行 Agent がセルフレビュー",
   "tui.labels.skip": "スキップ",
   "tui.large": "大規模タスク",
   "tui.light": "ライト",

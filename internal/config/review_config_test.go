@@ -66,7 +66,6 @@ func TestReviewModeSchema(t *testing.T) {
 	for _, value := range []any{"combined", map[string]any{"large": "merged"}, map[string]any{"small": true}} {
 		testassert.ErrContains(t, testassert.ErrOf(Validate(minimalPayload(map[string]any{"review_mode": value}))), "review_mode", "accepted %v", value)
 	}
-	// A scale this version does not know is ignored and reported, never refused.
 	cfg = mustValidate(t, minimalPayload(map[string]any{"review_mode": map[string]any{"large": "combined", "huge": "combined"}}))
 	testassert.Eq(t, ReviewModeFor(cfg, "large"), ReviewModeCombined)
 	testassert.True(t, slices.ContainsFunc(cfg.Ignored, func(item Ignored) bool { return item.PathString() == "review_mode.huge" }), "ignored=%v", cfg.Ignored)
@@ -365,6 +364,7 @@ func TestReviewStageFor(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.ReviewStages["large"]["PMQA"] = "required"
 	cfg.ReviewStages["small"]["PMQA"] = "skip"
+	cfg.ReviewStages["large"]["Security"] = "self"
 	for _, tc := range []struct {
 		cfg         *Config
 		scale, role string
@@ -373,6 +373,7 @@ func TestReviewStageFor(t *testing.T) {
 	}{
 		{cfg, "large", "PMQA", "required", false},
 		{cfg, "small", "PMQA", "skip", false},
+		{cfg, "large", "Security", "self", false},
 		{cfg, "small", "Security", "auto", false},
 		{cfg, "medium", "PMQA", "", true},
 		{cfg, "large", "Owner", "", true},
@@ -386,6 +387,24 @@ func TestReviewStageFor(t *testing.T) {
 		testassert.NoErr(t, err, "%s.%s", tc.scale, tc.role)
 		testassert.Eq(t, got, tc.want, "%s.%s", tc.scale, tc.role)
 	}
+}
+
+func TestSelfStageLoadsFromScopeAndOverlay(t *testing.T) {
+	setupHome(t)
+	raw := minimalPayload(map[string]any{
+		"review_stages": map[string]any{"large": map[string]any{"PMQA": "self"}, "small": map[string]any{"Security": "self"}},
+	})
+	cfg := mustValidate(t, raw)
+	testassert.Eq(t, cfg.ReviewStages["large"]["PMQA"], "self")
+	testassert.Eq(t, cfg.ReviewStages["large"]["Security"], "auto")
+	testassert.Eq(t, cfg.ReviewStages["small"]["Security"], "self")
+	merged := mustMergeOverlayOnRaw(t, raw, map[string]any{
+		"review_stages": map[string]any{"large": map[string]any{"PMQA": "required", "Security": "self"}},
+	})
+	testassert.Eq(t, merged.ReviewStages["large"]["PMQA"], "required")
+	testassert.Eq(t, merged.ReviewStages["large"]["Security"], "self")
+	_, err := Validate(minimalPayload(map[string]any{"review_stages": map[string]any{"large": map[string]any{"PMQA": "selfish"}}}))
+	testassert.True(t, IsError(err), "unknown mode: %v", err)
 }
 
 func TestSaveRewritesFlatReviewStages(t *testing.T) {

@@ -206,6 +206,7 @@
   "web.opt_val_review_combined": "Combined (single review)",
   "web.opt_val_stage_auto": "Auto",
   "web.opt_val_stage_required": "Required",
+  "web.opt_val_stage_self": "Self-review",
   "web.opt_val_stage_skip": "Skip",
   "web.opt_val_git_main_develop": "main + develop (main-develop)",
   "web.opt_val_git_main_only": "main only (main-only)",

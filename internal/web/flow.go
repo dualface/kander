@@ -96,6 +96,9 @@ func flowExecutionJSON(cfg *config.Config, node flow.Node) flowNodeJSON {
 }
 
 func flowReviewJSON(cfg *config.Config, scale string, node flow.Node) flowNodeJSON {
+	if node.Mode == config.ReviewStageSelf {
+		return flowNodeJSON{Role: node.Role, Mode: node.Mode}
+	}
 	return flowNodeJSON{Role: node.Role, Mode: node.Mode, Agent: config.ReviewerFor(cfg, scale, node.Role), Model: node.Model, Effort: node.Effort}
 }
 

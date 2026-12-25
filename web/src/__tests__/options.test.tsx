@@ -84,6 +84,7 @@ describe("field labels, enum labels, and field groups", () => {
       expect(formatChoiceLabel("review.mode.large", { value: "combined", label: "combined" }, t)).not.toBe("combined");
       expect(formatChoiceLabel("review_stages.large.PMQA", { value: "auto", label: "auto" }, t)).not.toBe("auto");
       expect(formatChoiceLabel("review_stages.large.PMQA", { value: "required", label: "required" }, t)).not.toBe("required");
+      expect(formatChoiceLabel("review_stages.large.PMQA", { value: "self", label: "self" }, t)).not.toBe("self");
       expect(formatChoiceLabel("review_stages.large.PMQA", { value: "skip", label: "skip" }, t)).not.toBe("skip");
       expect(formatChoiceLabel("launcher", { value: "auto", label: "auto" }, t)).not.toBe("auto");
       expect(formatChoiceLabel("issue.result_on_done", { value: "off", label: "off" }, t)).not.toBe("off");

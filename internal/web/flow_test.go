@@ -90,6 +90,32 @@ func TestFlowDefaultReturnsBothScales(t *testing.T) {
 	}
 }
 
+func TestFlowSelfReviewHasNoReviewer(t *testing.T) {
+	cfg := sampleFlowConfig()
+	cfg.ReviewMode["large"] = config.ReviewModeCombined
+	cfg.CombinedReview = map[string]map[string]string{"large": {"agent": "codex", "model": "gpt-5.4", "effort": "high"}}
+	cfg.ReviewStages["large"] = map[string]string{"PMQA": "self", "Security": "required"}
+	h := newFlowHarness(t, cfg)
+
+	var body flowResponse
+	if resp := getJSON(t, h, "/api/workflow/flow?scale=large", &body); resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET scale=large status = %d", resp.StatusCode)
+	}
+	chart := body.Charts[0]
+	if len(chart.Stages) != 2 || len(chart.Stages[0].Nodes) != 1 || len(chart.Stages[1].Nodes) != 1 {
+		t.Fatalf("stages = %+v", chart.Stages)
+	}
+	if chart.Stages[0].Nodes[0] != (flowNodeJSON{Role: "PMQA", Mode: "self"}) {
+		t.Fatalf("self node = %+v", chart.Stages[0].Nodes[0])
+	}
+	if step := chart.Steps[2]; step.Role != "PMQA" || step.Mode != "self" || step.Agent != "" || step.Model != "" || step.Effort != "" || step.Loop == nil {
+		t.Fatalf("self step = %+v", step)
+	}
+	if chart.Stages[1].Nodes[0].Agent != "claude" {
+		t.Fatalf("security node = %+v", chart.Stages[1].Nodes[0])
+	}
+}
+
 func TestFlowSpecificScaleAndCombinedReview(t *testing.T) {
 	cfg := sampleFlowConfig()
 	cfg.ReviewMode["large"] = config.ReviewModeCombined

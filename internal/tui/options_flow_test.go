@@ -156,6 +156,12 @@ func TestRenderFlowChartReviewLoops(t *testing.T) {
 		{"primary skipped", chartFor("skip", "required"), 120,
 			[]string{"Security", text.decideFix, text.integrate},
 			[]string{"PMQA", text.needsFix}, 1},
+		{"self", chartFor("self", "required"), 120,
+			[]string{"PMQA · " + text.self, text.selfReviewer, "Security · " + text.required, text.needsFix, text.decideFix},
+			nil, 2},
+		{"both self", chartFor("self", "self"), 120,
+			[]string{"PMQA · " + text.self, "Security · " + text.self, text.selfReviewer, text.needsFix, text.decideFix},
+			[]string{text.required, text.auto}, 2},
 		{"both skipped", chartFor("skip", "skip"), 120,
 			[]string{text.plan, text.execute, text.integrate, text.done},
 			[]string{"PMQA", "Security", text.needsFix, text.decideFix, text.rereview}, 0},
@@ -205,7 +211,7 @@ func TestFlowWidthsAndLocales(t *testing.T) {
 			agent := cfg.KanbanAgents["hard"]
 			cfg.Models.Kanban[agent]["hard_model"] = strings.Repeat("model-長い-", 12)
 			text := newFlowText()
-			for _, modes := range [][2]string{{"required", "required"}, {"skip", "required"}, {"required", "skip"}, {"skip", "skip"}} {
+			for _, modes := range [][2]string{{"required", "required"}, {"skip", "required"}, {"required", "skip"}, {"skip", "skip"}, {"self", "self"}} {
 				cfg.ReviewStages["large"] = map[string]string{"PMQA": modes[0], "Security": modes[1]}
 				for _, width := range []int{24, 40, 72, 120} {
 					lines := renderFlowChart(flow.BuildChart(cfg, "large"), width, text)

@@ -40,6 +40,23 @@ func TestSavedSixKeyConfigFoldsIntegratedSkipToAuto(t *testing.T) {
 	}
 }
 
+func TestSelfStageFoldsBetweenSkipAndAuto(t *testing.T) {
+	setupHome(t)
+	for _, tc := range []struct{ first, second, want string }{
+		{"skip", "self", "self"},
+		{"self", "auto", "auto"},
+		{"self", "required", "required"},
+	} {
+		cfg := mustValidate(t, minimalPayload(map[string]any{
+			"review_stages": map[string]any{"PM": tc.first, "QA": tc.second, "CSA": tc.second, "Hacker": tc.first},
+		}))
+		for _, scale := range TaskScales {
+			testassert.Eq(t, cfg.ReviewStages[scale]["PMQA"], tc.want, "%s %s+%s", scale, tc.first, tc.second)
+			testassert.Eq(t, cfg.ReviewStages[scale]["Security"], tc.want, "%s %s+%s", scale, tc.second, tc.first)
+		}
+	}
+}
+
 func TestLegacyRoleKeysFoldByFixedRulesAndSaveWritesTwoRoles(t *testing.T) {
 	root := setupHome(t)
 	path := filepath.Join(root, "config.json")
@@ -91,7 +108,6 @@ func TestConflictingConstituentReviewersAndModelsUseSourceOrder(t *testing.T) {
 			"Hacker": map[string]any{"effort": "low"},
 		}},
 	}))
-	// First non-default wins. defaultAgentName is codex, so PM:codex is skipped and QA:claude wins.
 	testassert.Eq(t, ReviewerFor(cfg, "large", "PMQA"), "claude")
 	testassert.Eq(t, ReviewerFor(cfg, "large", "Security"), "cursor")
 	testassert.Eq(t, cfg.Models.ReviewRoles["PMQA"]["model"], "pm-model")

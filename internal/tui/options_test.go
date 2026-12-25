@@ -689,6 +689,22 @@ func TestReviewStagePerScaleSaves(t *testing.T) {
 	testassert.False(t, err != nil || got != after, "disk large PMQA=%s want %s (%v)", got, after, err)
 }
 
+func TestReviewStageSelfIsSelectableAndSaved(t *testing.T) {
+	_, panel := openPanel(t)
+	pumpPanel(panel, panel.dispatch(sectionReviewStages))
+	for range config.ReviewStageModes {
+		if stage, _ := config.ReviewStageFor(panel.session.Config, "large", "PMQA"); stage == "self" {
+			break
+		}
+		driveKeys(panel, "right")
+	}
+	testassert.Contains(t, panelText(panel), uiText("tui.labels.self"))
+	driveKeys(panel, "enter")
+	got, err := config.ReviewStageFor(mustLoadScope(t, true), "large", "PMQA")
+	testassert.NoErr(t, err)
+	testassert.Eq(t, got, "self")
+}
+
 func TestReviewerAgentPerScaleIndependent(t *testing.T) {
 	_, panel := openPanel(t)
 	pumpPanel(panel, panel.dispatch(sectionReview))

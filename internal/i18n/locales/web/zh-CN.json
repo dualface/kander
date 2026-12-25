@@ -206,6 +206,7 @@
   "web.opt_val_review_combined": "合并审核",
   "web.opt_val_stage_auto": "自动",
   "web.opt_val_stage_required": "必审",
+  "web.opt_val_stage_self": "自审",
   "web.opt_val_stage_skip": "跳过",
   "web.opt_val_git_main_develop": "主干与开发分支（main-develop）",
   "web.opt_val_git_main_only": "仅主干分支（main-only）",

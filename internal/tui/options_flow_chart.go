@@ -3,30 +3,32 @@ package tui
 import (
 	"strings"
 
+	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/flow"
 )
 
-// flowText keeps rendering independent of the active locale.
 type flowText struct {
 	plan, execute, integrate, done                  string
-	cliDefault, required, auto                      string
+	cliDefault, required, auto, self, selfReviewer  string
 	fix, securityFix, needsFix, decideFix, rereview string
 }
 
 func newFlowText() flowText {
 	return flowText{
-		plan:        t("flow.stage_plan"),
-		execute:     t("flow.stage_execute"),
-		integrate:   t("flow.stage_integrate"),
-		done:        t("flow.stage_done"),
-		cliDefault:  t("flow.cli_default"),
-		required:    t("flow.mode_required"),
-		auto:        t("flow.mode_auto"),
-		fix:         t("flow.stage_fix"),
-		securityFix: t("flow.stage_security_fix"),
-		needsFix:    t("flow.needs_fix"),
-		decideFix:   t("flow.decide_fix"),
-		rereview:    t("flow.stage_rereview"),
+		plan:         t("flow.stage_plan"),
+		execute:      t("flow.stage_execute"),
+		integrate:    t("flow.stage_integrate"),
+		done:         t("flow.stage_done"),
+		cliDefault:   t("flow.cli_default"),
+		required:     t("flow.mode_required"),
+		auto:         t("flow.mode_auto"),
+		self:         t("flow.mode_self"),
+		selfReviewer: t("flow.self_reviewer"),
+		fix:          t("flow.stage_fix"),
+		securityFix:  t("flow.stage_security_fix"),
+		needsFix:     t("flow.needs_fix"),
+		decideFix:    t("flow.decide_fix"),
+		rereview:     t("flow.stage_rereview"),
 	}
 }
 
@@ -35,9 +37,6 @@ type flowStep struct {
 	role, fix, condition string
 }
 
-// renderFlowChart shows the main path and an independent repair loop for each
-// review role that is not skipped. Detailed gates remain in the rules, outside
-// this view.
 func renderFlowChart(chart flow.Chart, width int, text flowText) []string {
 	width = max(width, 24)
 	lines, ok := layoutFlowChart(chart, width, text, false)
@@ -54,12 +53,15 @@ func layoutFlowChart(chart flow.Chart, width int, text flowText, compact bool) (
 	}
 	for _, stage := range chart.Stages {
 		for _, node := range stage.Nodes {
-			mode := text.auto
-			if node.Mode == "required" {
+			mode, reviewer := text.auto, nodeLabel(node, text.cliDefault)
+			switch node.Mode {
+			case "required":
 				mode = text.required
+			case config.ReviewStageSelf:
+				mode, reviewer = text.self, text.selfReviewer
 			}
 			step := flowStep{
-				box:       titledBox(node.Role+" · "+mode, nodeLabel(node, text.cliDefault), width),
+				box:       titledBox(node.Role+" · "+mode, reviewer, width),
 				role:      node.Role,
 				fix:       text.fix,
 				condition: text.needsFix,
@@ -105,7 +107,6 @@ func layoutFlowChart(chart flow.Chart, width int, text flowText, compact bool) (
 	return canvas.finish(width)
 }
 
-// flowLoop returns only to its own review node. The main path continues below it.
 type flowLoop struct {
 	spine, entryY, entryRight      int
 	condition, fix, rereview, role string
@@ -133,8 +134,6 @@ func (l flowLoop) drawRail(c *flowCanvas, y, width int) int {
 	return y + 1
 }
 
-// Compact branches wrap their labels and keep the return role explicit, so a
-// narrow viewport never loses the destination or clips a wide character.
 func (l flowLoop) drawCompact(c *flowCanvas, y, width int) int {
 	first := true
 	for _, label := range []string{l.condition, l.fix, l.rereview, "↺ " + l.role} {
@@ -180,8 +179,6 @@ func labelBox(label string, width int) []string {
 	return flowFrame("", []string{clipText(label, width-4)})
 }
 
-// flowFrame draws a border around lines, centering each one, with an optional title
-// in the top border.
 func flowFrame(title string, lines []string) []string {
 	inner := linesWidth(lines)
 	if title != "" {
@@ -219,8 +216,6 @@ func nodeLabel(node flow.Node, cliDefault string) string {
 	return model + " (" + node.Effort + ")"
 }
 
-// flowCanvas is a sparse character grid; a wide rune occupies its cell and an
-// empty continuation cell.
 type flowCanvas struct {
 	rows [][]string
 }
@@ -253,7 +248,6 @@ func (c *flowCanvas) put(x, y int, text string) {
 	c.rows[y] = row
 }
 
-// center draws a block centered on column x starting at row y and returns the next free row.
 func (c *flowCanvas) center(x, y int, block []string) int {
 	left := x - linesWidth(block)/2
 	for i, line := range block {
@@ -268,7 +262,6 @@ func (c *flowCanvas) arrow(x, y int) int {
 	return y + 2
 }
 
-// finish centers the drawing in width and reports whether it fits.
 func (c *flowCanvas) finish(width int) ([]string, bool) {
 	used := 0
 	for _, row := range c.rows {

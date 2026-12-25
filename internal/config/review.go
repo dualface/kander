@@ -11,6 +11,8 @@ const (
 	ReviewModeCombined = "combined"
 
 	CombinedReviewRole = "PMQA+Security"
+
+	ReviewStageSelf = "self"
 )
 
 var ReviewModes = []string{ReviewModeSeparate, ReviewModeCombined}
@@ -556,10 +558,12 @@ func stageRank(mode string) int {
 	switch mode {
 	case "skip":
 		return 0
-	case "auto":
+	case ReviewStageSelf:
 		return 1
-	case "required":
+	case "auto":
 		return 2
+	case "required":
+		return 3
 	default:
 		return -1
 	}

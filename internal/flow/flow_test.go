@@ -88,6 +88,7 @@ func TestBuildChartReviewModes(t *testing.T) {
 	}{
 		{"all skipped", same(map[string]string{"PMQA": "skip", "Security": "skip"}), [2][]string{nil, nil}},
 		{"both stages", same(map[string]string{"PMQA": "auto", "Security": "required"}), [2][]string{{"PMQA"}, {"Security"}}},
+		{"self", same(map[string]string{"PMQA": "self", "Security": "self"}), [2][]string{{"PMQA"}, {"Security"}}},
 		{"second only", same(map[string]string{"PMQA": "skip", "Security": "required"}), [2][]string{nil, {"Security"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -107,6 +108,19 @@ func TestBuildChartReviewModes(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestBuildChartSelfReviewCarriesNoReviewerModel(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Models.ReviewRoles["PMQA"] = map[string]string{"large_model": "pm-large", "large_effort": "high"}
+	cfg.ReviewStages["large"] = map[string]string{"PMQA": "self", "Security": "auto"}
+	got := BuildChart(cfg, "large")
+	if len(got.Stages[0].Nodes) != 1 || got.Stages[0].Nodes[0] != (Node{Role: "PMQA", Mode: "self"}) {
+		t.Fatalf("self node=%+v", got.Stages[0].Nodes)
+	}
+	if len(got.Stages[1].Nodes) != 1 || got.Stages[1].Nodes[0].Mode != "auto" {
+		t.Fatalf("security node=%+v", got.Stages[1].Nodes)
 	}
 }
 
@@ -215,6 +229,8 @@ func TestBuildChartCombinedReview(t *testing.T) {
 	for name, change := range map[string]func(*config.Config){
 		"separate":          func(cfg *config.Config) { cfg.ReviewMode["large"] = config.ReviewModeSeparate },
 		"security skipped":  func(cfg *config.Config) { cfg.ReviewStages["large"]["Security"] = "skip" },
+		"security self":     func(cfg *config.Config) { cfg.ReviewStages["large"]["Security"] = "self" },
+		"pmqa self":         func(cfg *config.Config) { cfg.ReviewStages["large"]["PMQA"] = "self" },
 		"pmqa skipped":      func(cfg *config.Config) { cfg.ReviewStages["large"]["PMQA"] = "skip" },
 		"different reviews": func(cfg *config.Config) { cfg.Reviewers["large"]["Security"] = "codex" },
 	} {

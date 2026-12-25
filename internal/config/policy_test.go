@@ -33,6 +33,19 @@ func TestValidatePolicyValuesAcceptsTheFourValues(t *testing.T) {
 	testassert.False(t, values.Git.BranchMode != "main-only" || values.ReviewStages["large"]["PMQA"] != "required" || values.AgentLanguage != "zh-CN" || values.Issue.ResultOnDone != "ask", "values = %+v", values)
 }
 
+func TestPolicyAcceptsTheSelfStage(t *testing.T) {
+	doc := validPolicyDocument()
+	doc["review_stages"].(map[string]any)["small"].(map[string]any)["PMQA"] = "self"
+	data := testkit.MarshalJSON(t, doc)
+	values, err := ValidatePolicyValues(data)
+	testassert.NoErr(t, err)
+	testassert.Eq(t, values.ReviewStages["small"]["PMQA"], "self")
+	values, ignored, err := ReadPolicyValues(data)
+	testassert.NoErr(t, err)
+	testassert.Len(t, ignored, 0)
+	testassert.Eq(t, values.ReviewStages["small"]["PMQA"], "self")
+}
+
 func TestValidatePolicyValuesListsEveryMissingValue(t *testing.T) {
 	for _, key := range PolicyKeys {
 		doc := validPolicyDocument()
@@ -95,8 +108,6 @@ func TestValidatePolicyValuesNormalizesStages(t *testing.T) {
 	}
 }
 
-// A policy that an earlier version wrote carries the retired rule module
-// switches; every policy path accepts it with any value and drops the key.
 func TestPolicyValuesDropTheRetiredRulesKey(t *testing.T) {
 	for name, value := range retiredRulesValues {
 		doc := validPolicyDocument()
@@ -134,8 +145,6 @@ func TestReadPolicyValuesIgnoresUnknownKeysButNotMissingValues(t *testing.T) {
 	testassert.Err(t, testassert.ErrOf3(ReadPolicyValues(testkit.MarshalJSON(t, doc))), "a missing value was accepted")
 }
 
-// isolatePolicyClient gives a test its own scope config, client home and working directory, and
-// returns the client home.
 func isolatePolicyClient(t *testing.T, scope map[string]any) (home, scopePath string) {
 	t.Helper()
 	root := t.TempDir()
@@ -235,7 +244,6 @@ func TestLoadKeepsLocalValuesWithoutAUsablePolicy(t *testing.T) {
 			testassert.Eq(t, cfg.Git.BranchMode, "main-develop")
 			testassert.Eq(t, cfg.Policy.Status().Source, PolicySourceLocal)
 			testassert.True(t, hasPolicyNotice(cfg, c.notice), "policy %+v", cfg.Policy)
-			// The next refresh replaces whatever the cache held.
 			testassert.True(t, storePolicy(t, home, policySnapshot(t, "e9", 1, validPolicyDocument())), "the refresh did not replace the cache")
 			refreshed := mustLoad(t, false)
 			testassert.Eq(t, refreshed.Git.BranchMode, "main-only")
@@ -334,7 +342,6 @@ func TestPolicyCacheKeysByCanonicalOriginAndProjectID(t *testing.T) {
 
 	home, _ := isolatePolicyClient(t, nil)
 	storePolicy(t, home, policySnapshot(t, "e1", 1, validPolicyDocument()))
-	// A cache file copied under the name of another project is never applied.
 	source := PolicyCachePath(home, "http://example.test:7878", ProjectIDForName("golf"))
 	other := PolicyCachePath(home, "http://example.test:7878", ProjectIDForName("chess"))
 	testkit.WriteFile(t, other, testkit.ReadFile(t, source))
@@ -348,8 +355,6 @@ func TestConfigWritesNeverStoreCachedPolicyValues(t *testing.T) {
 	storePolicy(t, home, policySnapshot(t, "e1", 1, validPolicyDocument()))
 	testassert.Eq(t, mustLoad(t, false).Git.BranchMode, "main-only", "policy not applied")
 
-	// Update, Save of a scope read, the sparse overlay write and the doctor repair start from
-	// the files themselves.
 	testassert.NoErr(t, testassert.ErrOf(Update(func(cfg *Config) error { cfg.Launcher = "auto"; return nil })))
 	testassert.NoErr(t, testassert.ErrOf(Save(mustLoadScope(t, false))))
 	overlay := mustReadOverlay(t, overlayPath)
@@ -365,9 +370,6 @@ func TestConfigWritesNeverStoreCachedPolicyValues(t *testing.T) {
 	}
 }
 
-// Save refuses a configuration that holds more than the scope file: a Load result with an
-// overlay or a policy, and the display of kander config. The scope file stays as it was, and
-// Update still changes a host setting.
 func TestSaveRefusesLoadedAndDisplayedConfigurations(t *testing.T) {
 	home, scopePath := isolatePolicyClient(t, map[string]any{"git": map[string]any{"branch_mode": "main-develop"}})
 	before := testkit.ReadFile(t, scopePath)
@@ -379,21 +381,17 @@ func TestSaveRefusesLoadedAndDisplayedConfigurations(t *testing.T) {
 		testassert.Eq(t, err.Error(), Text("config.save_layered_config"), name)
 		testassert.Eq(t, testkit.ReadFile(t, scopePath), before, "%s: scope file changed", name)
 	}
-	// A project overlay, no policy.
 	writeJSONFile(t, filepath.Join(mustGetwd(t), OverlayFilename), map[string]any{"agent_language": "ja"})
 	refused("overlay", mustLoad(t, false))
-	// A cached policy.
 	storePolicy(t, home, policySnapshot(t, "e1", 1, validPolicyDocument()))
 	refused("policy", mustLoad(t, false))
 	layered, err := LoadWithDisplay(false)
 	testassert.NoErr(t, err)
 	refused("display", layered.Display)
 	refused("loaded", layered.Loaded)
-	// A configuration a server policy was applied to.
 	scope := mustLoadScope(t, false)
 	ApplyServerPolicy(scope, policySnapshot(t, "e1", 2, validPolicyDocument()))
 	refused("server policy", scope)
-	// The scope read and Update still save.
 	testassert.NoErr(t, testassert.ErrOf(Update(func(cfg *Config) error { cfg.TUI.Columns = 4; return nil })))
 	plain := mustLoadScope(t, false)
 	testassert.Eq(t, plain.TUI.Columns, 4)
@@ -402,7 +400,6 @@ func TestSaveRefusesLoadedAndDisplayedConfigurations(t *testing.T) {
 	testassert.NoErr(t, testassert.ErrOf(Save(plain)), "a scope read could not be saved")
 }
 
-// A review_stages section with both scale and role keys is refused and still names its unknown keys.
 func TestValidatePolicyValuesNamesUnknownStageKeysOfAMixedSection(t *testing.T) {
 	doc := validPolicyDocument()
 	doc["review_stages"] = map[string]any{"large": map[string]any{"PMQA": "auto", "Security": "auto", "future": "auto"}, "PMQA": "auto", "future": "x"}
@@ -411,10 +408,6 @@ func TestValidatePolicyValuesNamesUnknownStageKeysOfAMixedSection(t *testing.T) 
 	testassert.NotEq(t, len(problems.Invalid), 0)
 }
 
-// TestPolicyCacheKernelRefinement verifies that PolicyCache.Behind and
-// PolicyRefresh.Store match the formally proved projectpolicy CacheBehind and
-// CacheStore transitions across all four PolicyCacheStatus values, including
-// the Missing/Invalid rev=0 contrast and uint64 boundary revisions.
 func TestPolicyCacheKernelRefinement(t *testing.T) {
 	t.Run("Behind matches CacheBehind across all statuses and boundaries", func(t *testing.T) {
 		for _, c := range []struct {
@@ -479,19 +472,15 @@ func TestPolicyCacheKernelRefinement(t *testing.T) {
 			testassert.Eq(t, wrote, kernelOK)
 		}
 
-		// Missing + rev=0: CacheStore writes the unset record (unlike CacheBehind which returns false).
 		checkStore(t, PolicySnapshot{Revision: 0}, true)
 		testassert.Eq(t, ReadPolicyCache(home, serverURL, projectID).Status, PolicyCacheUnset)
-		// Unset + rev=0 again: skipped.
 		checkStore(t, PolicySnapshot{Revision: 0}, false)
 
-		// Corrupt cache -> Invalid + rev=0: CacheStore replaces invalid cache.
 		cachePath := PolicyCachePath(home, serverURL, projectID)
 		testkit.WriteFile(t, cachePath, "{corrupt")
 		testassert.Eq(t, ReadPolicyCache(home, serverURL, projectID).Status, PolicyCacheInvalid)
 		checkStore(t, PolicySnapshot{Revision: 0}, true)
 
-		// Advance to high uint64 revision and verify monotonicity.
 		const highRev uint64 = (uint64(1) << 33) + 10
 		checkStore(t, PolicySnapshot{Epoch: "e1", Revision: highRev, Values: validValues}, true)
 		checkStore(t, PolicySnapshot{Epoch: "e1", Revision: highRev, Values: validValues}, false)
@@ -499,7 +488,6 @@ func TestPolicyCacheKernelRefinement(t *testing.T) {
 		checkStore(t, PolicySnapshot{Epoch: "e1", Revision: math.MaxUint64, Values: validValues}, true)
 		checkStore(t, PolicySnapshot{Epoch: "e1", Revision: math.MaxUint64, Values: validValues}, false)
 
-		// Different epoch (even smaller rev) replaces; rev=0 replaces set with unset.
 		checkStore(t, PolicySnapshot{Epoch: "e2", Revision: 1, Values: validValues}, true)
 		checkStore(t, PolicySnapshot{Revision: 0}, true)
 		testassert.Eq(t, ReadPolicyCache(home, serverURL, projectID).Status, PolicyCacheUnset)
@@ -552,7 +540,6 @@ func TestRemovePolicyCacheLockAndOwnership(t *testing.T) {
 	assertNotExist(t, path, "cache remains")
 	testassert.NoErr(t, testassert.ErrOf(os.Stat(path+".lock")), "lock deleted")
 
-	// A record with a mismatched owner under this key is retained.
 	testkit.WriteFile(t, path, `{"schema":1,"origin":"http://other.invalid","project_id":"p-forget","revision":0}`)
 	testassert.Err(t, RemovePolicyCache(t.Context(), home, server, project), "foreign cache removed")
 }

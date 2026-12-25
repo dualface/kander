@@ -11,7 +11,7 @@ interface WorkflowFlowPanelProps {
 }
 
 const KNOWN_STEP_KINDS = new Set(["plan", "execute", "integrate", "done"]);
-const KNOWN_STAGE_MODES = new Set(["auto", "required", "skip"]);
+const KNOWN_STAGE_MODES = new Set(["auto", "required", "self", "skip"]);
 
 function formatStepKind(kind: string, t: Translate): string {
   if (KNOWN_STEP_KINDS.has(kind)) {
