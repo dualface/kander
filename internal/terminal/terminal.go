@@ -89,10 +89,11 @@ type Topology struct {
 }
 
 type Identity struct {
-	Agent       string
-	Reference   string
-	ProcessName func() (string, error)
-	Lookup      config.AgentLookup
+	Agent        string
+	Reference    string
+	ProcessName  func() (string, error)
+	ProcessMatch func(string) bool
+	Lookup       config.AgentLookup
 }
 
 type SessionReport struct {

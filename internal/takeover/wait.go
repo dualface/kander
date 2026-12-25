@@ -12,9 +12,6 @@ import (
 	"github.com/dualface/kander/v2/internal/terminal"
 )
 
-// waitProbeError renders a failed pane probe while waiting for the agent to
-// exit: a run failure keeps its original error, a response failure keeps the
-// diagnostics of the wait loop.
 func waitProbeError(err error) error {
 	commandErr, ok := terminal.AsCommandError(err)
 	if !ok {
@@ -34,7 +31,6 @@ func waitProbeError(err error) error {
 	}
 }
 
-// waitRunner runs one pane probe of the exit wait, bounded by budget, with process.Environ.
 func waitRunner(budget time.Duration) terminal.Runner {
 	return func(_ context.Context, name string, args []string) (probe.Result, error) {
 		ctx, cancel := probe.TimeoutContext(budget)
@@ -43,9 +39,6 @@ func waitRunner(budget time.Duration) terminal.Runner {
 	}
 }
 
-// agentWaitExit waits for the agent of session to leave its pane, with the
-// agent definition read through lookup; a nil lookup reads it with
-// config.LoadAgent.
 func agentWaitExit(backend terminal.Backend, program string, address terminal.Address, session launch.AgentSession, timeout float64, lookup config.AgentLookup) (paneExists bool, err error) {
 	tabID, paneID := address.Container, address.Pane
 	deadline := nowFn().Add(time.Duration(timeout * float64(time.Second)))
@@ -54,9 +47,6 @@ func agentWaitExit(backend terminal.Backend, program string, address terminal.Ad
 		if remaining <= 0 {
 			return false, takeoverError("takeover.timed_out_waiting_for_the_agent_to_exit", paneID)
 		}
-		// Only the pane get command is bounded by the remaining budget: a
-		// response that arrived in time is classified even if the budget
-		// expires while it is parsed.
 		conn := terminal.Conn{Program: program, Run: waitRunner(remaining)}
 		pane, probeErr := backend.PaneFacts(context.Background(), conn, paneID)
 		if probeErr != nil {
@@ -92,16 +82,12 @@ func agentWaitExit(backend terminal.Backend, program string, address terminal.Ad
 			)
 		}
 		if match == terminal.AgentUnreported && pane.AgentSession == "" {
-			// The session marker is the whole identity of an agent that does
-			// not report; with the marker cleared the agent left its pane.
 			if err := validateAgentContainer(backend, program, address, pane); err != nil {
 				return false, err
 			}
 			return true, nil
 		}
 		if match == terminal.AgentUndecided {
-			// The pane reports no program status at the moment; the agent
-			// has not exited, so keep waiting.
 			if remaining := deadline.Sub(nowFn()); remaining > 0 {
 				sleepFn(min(pollInterval, remaining))
 			}
@@ -137,13 +123,10 @@ func agentWaitExit(backend terminal.Backend, program string, address terminal.Ad
 	}
 }
 
-// processWaitExit waits for the agent process of session to leave its pane,
-// with the agent definition read through lookup; a nil lookup reads it with
-// config.LoadAgent.
 func processWaitExit(backend terminal.Backend, program string, address terminal.Address, session launch.AgentSession, timeout float64, lookup config.AgentLookup) (windowExists bool, err error) {
 	paneID, windowID := address.Pane, address.Container
 	deadline := nowFn().Add(time.Duration(timeout * float64(time.Second)))
-	expected, err := agentCommandName(lookup, session.Agent)
+	definition, err := lookup.Agent(session.Agent)
 	if err != nil {
 		return false, err
 	}
@@ -179,9 +162,9 @@ func processWaitExit(backend terminal.Backend, program string, address terminal.
 				"takeover.tmux_pane_returned_an_invalid_dead_state", orNA(facts.Dead),
 			)
 		}
-		if facts.Command != expected {
+		if !definition.MatchesProcessName(facts.Command) {
 			return false, takeoverError(
-				"takeover.the_tmux_foreground_process_changed_while_waiting_for_exit", expected, orNA(facts.Command),
+				"takeover.the_tmux_foreground_process_changed_while_waiting_for_exit", definition.ProcessName, orNA(facts.Command),
 			)
 		}
 		if session.Reference == "" || facts.SessionMarker != session.Reference {

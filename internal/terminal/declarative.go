@@ -551,12 +551,15 @@ func (b *DeclarativeBackend) ReverseLookup(ctx context.Context, conn Conn, ident
 	if err := e.runSteps(op.Steps); err != nil {
 		return Address{}, err
 	}
-	if identity.ProcessName != nil && rowsReference(op.Rows, "process_name") {
-		name, err := identity.ProcessName()
-		if err != nil {
-			return Address{}, err
+	if rowsReference(op.Rows, "process_name") {
+		if identity.ProcessName != nil {
+			name, err := identity.ProcessName()
+			if err != nil {
+				return Address{}, err
+			}
+			e.values["process_name"] = name
 		}
-		e.values["process_name"] = name
+		e.processMatch = identity.ProcessMatch
 	}
 	if op.Rows.Session != nil {
 		return b.sessionRow(e, op.Rows, identity)

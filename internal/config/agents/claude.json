@@ -4,6 +4,7 @@
   "display_name": "Claude",
   "path": "claude",
   "process_name": "claude",
+  "process_name_pattern": "[0-9]+\\.[0-9]+\\.[0-9]+",
   "args": {
     "start": [
       "--model",

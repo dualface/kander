@@ -28,6 +28,7 @@ An agent definition is a standalone Schema v2 JSON file that declares how Kander
 | `display_name` | no | Human-readable label shown in TUI, `doctor`, and `kander agent list` (defaults to `name`) |
 | `path` | yes | Executable name on `PATH`, absolute path, or `{def_dir}/...` relative path inside the agents directory |
 | `process_name` | no | Foreground process name used for pane liveness checks (defaults to `filepath.Base(path)`) |
+| `process_name_pattern` | no | Regular expression matching the entire foreground process name (anchored automatically by Kander; authors do not need `^` and `$`). A foreground process matches the agent when it equals `process_name` or matches `process_name_pattern`. An invalid pattern fails definition loading |
 | `env` | no | Extra environment variables passed to the launched agent; values support single-pass placeholders (`{model}`, `{effort}`, `{session}`, `{session=}`, `{session_settings}`, `{cwd}`, `{task_id}`, `{def_dir}`, `{path}`). `KANDER_EXECUTION_ID` and `KANDER_COORDINATOR_EXECUTION_ID` are reserved and rejected |
 | `args` | yes | `start` (required argv template), optional `resume`, optional `review` |
 | `session` | yes | Session identity policy (`mode`, optional `allocate`, `discovery`, `file`) |
@@ -55,6 +56,8 @@ The Options panel preserves the order of `models.choices`. The [built-in Codex d
 
 - `path`, `review.path`, `session.allocate.command[0]`, and `session.discovery.command[0]` accept a bare command on `PATH`, an absolute path, or `{def_dir}/<relative-path>` (forward slashes only, staying strictly inside the definition's directory, verified as a regular non-symlink file via `internal/fs`). `{def_dir}` is disallowed in embedded definitions.
 - `session.allocate.command[0]` and `session.discovery.command[0]` also accept `"{path}"` to reuse the agent's own resolved `path`.
+- When matching a pane's foreground process (liveness, `notify`, `dismiss`, reverse lookup, startup-directory confirmation, and worker stop), Kander treats a non-empty foreground process name as matching the agent if it equals `process_name` or matches `process_name_pattern` in full (`\A(?:<pattern>)\z`). Definitions without `process_name_pattern` keep exact `process_name` matching.
+- The built-in `claude` definition sets `"process_name_pattern": "[0-9]+\\.[0-9]+\\.[0-9]+"` because the official macOS Claude Code installer stores the binary under a version-numbered filename (for example `2.1.358`), which `tmux` reports in `#{pane_current_command}`. Because global files replace built-in definitions as a whole, a user-maintained `~/.local/share/kander/agents/claude.json` is not updated automatically—add `process_name_pattern` manually if needed. Older Kander versions that do not know `process_name_pattern` reject definition files containing it as an unknown field.
 - Host-local `agents.<name>` in `config.json` accepts only `config_dir` (built-in legacy cleanup relocation) and `executor_code_mode` (for built-in `claude`, scope `config.json` only).
 
 ### Argv Templates and `{prompt_file}`

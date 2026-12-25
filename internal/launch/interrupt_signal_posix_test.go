@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/terminal"
 	"github.com/dualface/kander/v2/internal/testassert"
@@ -24,10 +25,6 @@ import (
 
 const launchSignalChild = "KANDER_LAUNCH_SIGNAL_CHILD"
 
-// TestLaunchSignalChild is the child process of TestLaunchSignalsEndTheStarter: it installs the
-// production registration and forwarding goroutine and runs a stand-in for a launch with one
-// checkpoint. It writes "ready" before the checkpoint, and in the "second" scenario "cleaning"
-// in a cleanup that never ends. Without the variable it does nothing.
 func TestLaunchSignalChild(t *testing.T) {
 	scenario := os.Getenv(launchSignalChild)
 	if scenario == "" {
@@ -47,8 +44,6 @@ func TestLaunchSignalChild(t *testing.T) {
 	os.Exit(exitLaunch(err))
 }
 
-// launchSignalRun runs the child for scenario, sends sig when the child wrote each of the lines in
-// signalAt, and returns how the child ended. One deadline bounds the whole run.
 func launchSignalRun(t *testing.T, scenario string, sig syscall.Signal, signalAt ...string) (*os.ProcessState, string) {
 	t.Helper()
 	cmd := exec.Command(os.Args[0], "-test.run=^TestLaunchSignalChild$")
@@ -91,9 +86,6 @@ func launchSignalRun(t *testing.T, scenario string, sig syscall.Signal, signalAt
 	return cmd.ProcessState, stderr.String()
 }
 
-// A real signal reaches the starter through the production registration: the first one stops
-// the launch at its checkpoint with 128 plus the signal number, and a second one during the
-// cleanup ends the process by that signal.
 func TestLaunchSignalsEndTheStarter(t *testing.T) {
 	if ossignals.Ignored(syscall.SIGINT) {
 		t.Skip("SIGINT is ignored in this environment")
@@ -108,30 +100,23 @@ func TestLaunchSignalsEndTheStarter(t *testing.T) {
 	testassert.False(t, !ok || !status.Signaled() || status.Signal() != syscall.SIGINT, "second signal: %v; stderr=%s", state, stderr)
 }
 
-// realTmux is one tmux server on a private socket. Every Kander call goes
-// through wrapper, so nothing reaches a server this test did not start.
 type realTmux struct {
 	t       *testing.T
 	binary  string
 	socket  string
 	wrapper string
 	session string
-	// before runs in the wrapper ahead of respawn-pane, after the launch
-	// validated the startup directory and created the container.
-	before string
+	before  string
 }
 
 const realTmuxSession = "kander-startup"
 
-// startRealTmux starts the server in serverDir with the given environment.
 func startRealTmux(t *testing.T, serverDir string, env ...string) *realTmux {
 	t.Helper()
 	binary, err := exec.LookPath("tmux")
 	if err != nil {
 		t.Skip("tmux is not installed; real tmux regression not run")
 	}
-	// A test temp directory embeds the test name, and a socket path has a limit
-	// of about 100 bytes, which a long TMPDIR would pass.
 	root, err := os.MkdirTemp("", "ktmux")
 	testassert.NoErr(t, err)
 	t.Cleanup(func() { _ = os.RemoveAll(root) })
@@ -162,7 +147,6 @@ func (s *realTmux) writeWrapper() {
 	testassert.NoErr(s.t, os.WriteFile(s.wrapper, []byte(script), 0o700))
 }
 
-// removeBeforeRespawn deletes dir between the validation and the cd.
 func (s *realTmux) removeBeforeRespawn(dir string) {
 	s.before = "rm -rf -- " + posixQuote(dir)
 	s.writeWrapper()
@@ -178,7 +162,7 @@ func (s *realTmux) run(args ...string) string {
 }
 
 func (s *realTmux) plan() LaunchPlan {
-	return LaunchPlan{Launcher: "tmux", processName: "sleep", Target: terminal.Target{Program: s.wrapper, Session: s.session}}
+	return LaunchPlan{Launcher: "tmux", agentDef: config.AgentDefinition{ProcessName: "sleep"}, Target: terminal.Target{Program: s.wrapper, Session: s.session}}
 }
 
 func (s *realTmux) windowNames() []string {
@@ -186,8 +170,6 @@ func (s *realTmux) windowNames() []string {
 	return strings.Fields(s.run("list-windows", "-t", s.session, "-F", "#{window_name}"))
 }
 
-// cwdAgent records its working directory, its PWD, and then stays alive so the
-// launch sees a running process.
 func cwdAgent(t *testing.T) (process.ProcessInvocation, string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -222,12 +204,10 @@ func wantAgentCwd(t *testing.T, report, startupDir string) {
 func TestRealTmuxAgentRunsInStartupDirectory(t *testing.T) {
 	resetLang(t)
 	for _, tc := range []struct {
-		name       string
-		subdir     string
-		env        []string
-		deleteHome bool
-		// directoryOnly drops the process name, so only pane_directory can
-		// prove the entry.
+		name          string
+		subdir        string
+		env           []string
+		deleteHome    bool
 		directoryOnly bool
 	}{
 		{name: "server directory deleted", subdir: "project", deleteHome: true},
@@ -250,7 +230,7 @@ func TestRealTmuxAgentRunsInStartupDirectory(t *testing.T) {
 			invocation, report := cwdAgent(t)
 			plan := server.plan()
 			if tc.directoryOnly {
-				plan.processName = ""
+				plan.agentDef = config.AgentDefinition{}
 			}
 			testassert.NoErr(t, testassert.ErrOf(launchAgent(plan, filepath.Join(startupDir, "kanban"), "task", invocation, nil, nil, nil)))
 			wantAgentCwd(t, report, startupDir)
@@ -289,8 +269,6 @@ func TestRealTmuxDirectoryRemovedAfterValidationFailsTheLaunch(t *testing.T) {
 	}
 }
 
-// A shell that needs longer than the first polls to reach cd is still decided by
-// the cd: an open pane alone never counts as started.
 func TestRealTmuxSlowShellThatCannotEnterFailsTheLaunch(t *testing.T) {
 	resetLang(t)
 	server := startRealTmux(t, t.TempDir())
@@ -306,8 +284,6 @@ func TestRealTmuxSlowShellThatCannotEnterFailsTheLaunch(t *testing.T) {
 	testassert.Eq(t, strings.Join(server.windowNames(), " "), "keep", "windows after the failed launch")
 }
 
-// The fork of a respawned pane reports the server's directory for a moment, so
-// a server started in the project must not read as an entered pane.
 func TestRealTmuxServerInTheStartupDirectoryIsNotEntry(t *testing.T) {
 	resetLang(t)
 	startupDir := filepath.Join(t.TempDir(), "project")
@@ -323,11 +299,8 @@ func TestRealTmuxServerInTheStartupDirectoryIsNotEntry(t *testing.T) {
 	}
 }
 
-// StartChat passes no paneSession, so nothing after run_command would notice
-// the missing agent without the pane watch.
 func TestRealTmuxChatFailsWhenTheDirectoryIsRemovedAfterValidation(t *testing.T) {
 	resetLang(t)
-	// setupBoard puts a fake tmux on PATH, so the real one is resolved first.
 	server := startRealTmux(t, t.TempDir())
 	_, _, bin := setupBoard(t)
 	useChatConfig(t, "claude", "tmux")

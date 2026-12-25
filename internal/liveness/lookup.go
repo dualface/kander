@@ -32,17 +32,31 @@ func ParseSessionValue(value string) *TaskSession {
 	return &TaskSession{Agent: agent, Reference: reference}
 }
 
-func agentCommandName(session TaskSession) (string, error) {
-	definition, err := session.definition()
-	return definition.ProcessName, err
-}
-
 func lookupIdentity(session TaskSession) terminal.Identity {
+	var (
+		loaded  bool
+		def     config.AgentDefinition
+		loadErr error
+	)
+	load := func() (config.AgentDefinition, error) {
+		if !loaded {
+			def, loadErr = session.definition()
+			loaded = true
+		}
+		return def, loadErr
+	}
 	return terminal.Identity{
-		Agent:       session.Agent,
-		Reference:   session.Reference,
-		ProcessName: func() (string, error) { return agentCommandName(session) },
-		Lookup:      session.Lookup,
+		Agent:     session.Agent,
+		Reference: session.Reference,
+		ProcessName: func() (string, error) {
+			d, err := load()
+			return d.ProcessName, err
+		},
+		ProcessMatch: func(actual string) bool {
+			d, err := load()
+			return err == nil && d.MatchesProcessName(actual)
+		},
+		Lookup: session.Lookup,
 	}
 }
 

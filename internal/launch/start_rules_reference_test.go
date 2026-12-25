@@ -404,7 +404,7 @@ func TestWatchPaneEntry(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			paneEntryScript.directories, paneEntryScript.facts, paneEntryScript.factsErr = tc.directories, tc.facts, tc.factsErr
 			paneEntryScript.polls, paneEntryScript.blocked = 0, false
-			got, _ := watchPaneEntry(LaunchPlan{Launcher: "pane-entry-test", processName: "agent"}, "%1", dir)
+			got, _ := watchPaneEntry(LaunchPlan{Launcher: "pane-entry-test", agentDef: config.AgentDefinition{ProcessName: "agent"}}, "%1", dir)
 			testassert.False(t, got != tc.want || (tc.wantPolls != 0 && paneEntryScript.polls != tc.wantPolls), "entry=%d polls=%d", got, paneEntryScript.polls)
 		})
 	}
@@ -431,7 +431,7 @@ func TestUnconfirmedPaneKeepsADurableDelivery(t *testing.T) {
 	t.Setenv("KANBAN_TMUX_PANE_CWD", "/")
 	t.Setenv("KANBAN_TMUX_CURRENT_COMMAND", "sh")
 	kill := filepath.Join(root, "tmux.log.kill")
-	plan := LaunchPlan{Launcher: "tmux", processName: "agent", Target: terminal.Target{Program: filepath.Join(bin, "tmux"), Session: "test"}}
+	plan := LaunchPlan{Launcher: "tmux", agentDef: config.AgentDefinition{ProcessName: "agent"}, Target: terminal.Target{Program: filepath.Join(bin, "tmux"), Session: "test"}}
 	invocation := process.ProcessInvocation{Argv: []string{"agent"}}
 	projectRoot := filepath.Join(t.TempDir(), "kanban")
 
@@ -462,7 +462,7 @@ func TestDeliveryUnknownOnlyAcceptsSupersededJudge(t *testing.T) {
 			t.Setenv("KANBAN_TMUX_PANE_CWD", "/")
 			t.Setenv("KANBAN_TMUX_CURRENT_COMMAND", "sh")
 			calls := 0
-			plan := LaunchPlan{Launcher: "tmux", processName: "agent", Target: terminal.Target{Program: filepath.Join(bin, "tmux"), Session: "test"}}
+			plan := LaunchPlan{Launcher: "tmux", agentDef: config.AgentDefinition{ProcessName: "agent"}, Target: terminal.Target{Program: filepath.Join(bin, "tmux"), Session: "test"}}
 			if tc.judge != nil {
 				plan.judge = func() launchVerdict { calls++; return tc.judge() }
 			}

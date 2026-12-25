@@ -10,10 +10,6 @@ import (
 	"github.com/dualface/kander/v2/internal/terminal"
 )
 
-// TargetProbe is the probe of a direct-delivery target: ready / busy / stale / fallback.
-// Session marks a probe that failed on the pane's session identity: a
-// reported session that differs or cannot be verified, or a session marker
-// that is missing or differs.
 type TargetProbe struct {
 	State   string
 	Detail  string
@@ -43,10 +39,6 @@ func agentPane(backend terminal.Backend, program, paneID string) (terminal.PaneF
 	return facts, nil
 }
 
-// AgentNotifyTarget validates that an existing pane of an agent-aware backend
-// accepts direct delivery (idle/done + matching identity). An agent that does
-// not report on a program status terminal has no status to check: its
-// matching session marker alone accepts the delivery.
 func AgentNotifyTarget(backend terminal.Backend, program, paneID string, session liveness.TaskSession) (terminal.PaneFacts, error) {
 	pane, err := agentPane(backend, program, paneID)
 	if err != nil {
@@ -80,10 +72,6 @@ func AgentNotifyTarget(backend terminal.Backend, program, paneID string, session
 	return pane, nil
 }
 
-// matchSession resolves the reported pane session identity against the card
-// reference within the default probe budget. The marker is the only identity
-// of an agent that does not report, so without a card reference such a pane
-// stays uncertain instead of differing.
 func matchSession(session liveness.TaskSession, pane terminal.PaneFacts, match terminal.AgentMatch) (terminal.SessionMatch, string) {
 	if match == terminal.AgentUnreported && session.Reference == "" {
 		return terminal.SessionUncertain, t("program_status.unreported_without_session")
@@ -93,10 +81,6 @@ func matchSession(session liveness.TaskSession, pane terminal.PaneFacts, match t
 	return terminal.MatchAgentSessionWith(ctx, session.Lookup, session.Agent, pane.AgentSessionKind, pane.AgentSession, session.Reference)
 }
 
-// AgentNotifyProbe classifies an agent-aware target: stale / busy / ready. A
-// mismatched identity is stale; only a status refused by acceptsDelivery is
-// busy and retried. An agent that does not report is ready once its session
-// marker matches.
 func AgentNotifyProbe(backend terminal.Backend, program, paneID string, session liveness.TaskSession, timeout time.Duration) TargetProbe {
 	pane, err := paneFactsWithin(backend, program, paneID, timeout)
 	if err != nil {
@@ -117,8 +101,6 @@ func AgentNotifyProbe(backend terminal.Backend, program, paneID string, session 
 			"notify.agent_mismatch_task_pane", session.Agent, orNA(pane.ReportedAgent()),
 		)}
 	case terminal.AgentUndecided:
-		// Nothing is delivered before the pane reports its program status;
-		// the wait loop retries until it does or the timeout ends.
 		return TargetProbe{State: "busy", Detail: t("program_status.pane_unreported", paneID)}
 	}
 	verdict, detail := matchSession(session, pane, match)
@@ -132,8 +114,6 @@ func AgentNotifyProbe(backend terminal.Backend, program, paneID string, session 
 			"notify.session_uncertain_task_pane", detail,
 		)}
 	}
-	// An agent that does not report has no status; the marker proved it, and
-	// the delivery does not wait for idle, as on a process pane.
 	if match != terminal.AgentUnreported && !acceptsDelivery(pane.AgentStatus) {
 		return TargetProbe{State: "busy", Detail: t(
 			"notify.pane_status_does_not_accept_delivery", paneID, orNA(pane.AgentStatus),
@@ -142,15 +122,10 @@ func AgentNotifyProbe(backend terminal.Backend, program, paneID string, session 
 	return TargetProbe{State: "ready"}
 }
 
-// acceptsDelivery reports whether an agent status takes a direct delivery. A
-// working agent queues the prompt and handles it later; blocked (possibly a
-// permission or confirmation dialog) and unknown states are still refused.
 func acceptsDelivery(status string) bool {
 	return status == "idle" || status == "done" || status == "working"
 }
 
-// ExplicitPaneTarget resolves the container of a --pane override, without
-// stale-address reverse lookup.
 func ExplicitPaneTarget(backend terminal.Backend, program, paneID string) (container, resolvedPane string, err error) {
 	pane, err := agentPane(backend, program, paneID)
 	if err != nil {
@@ -164,13 +139,6 @@ func ExplicitPaneTarget(backend terminal.Backend, program, paneID string) (conta
 	return pane.Container, paneID, nil
 }
 
-func agentCommandName(session liveness.TaskSession) (string, error) {
-	definition, err := session.Lookup.Agent(session.Agent)
-	return definition.ProcessName, err
-}
-
-// ProcessNotifyTarget validates that an existing pane identified by its
-// foreground process and session marker accepts direct delivery.
 func ProcessNotifyTarget(backend terminal.Backend, program, paneID string, session liveness.TaskSession) error {
 	facts, err := paneFactsWithin(backend, program, paneID, 0)
 	if err != nil {
@@ -187,13 +155,13 @@ func ProcessNotifyTarget(backend terminal.Backend, program, paneID string, sessi
 	if facts.InMode != "0" {
 		return notifyError("launch.tmux_pane_is_in_copy_mode", paneID)
 	}
-	expected, err := agentCommandName(session)
+	definition, err := session.Lookup.Agent(session.Agent)
 	if err != nil {
 		return err
 	}
-	if facts.Command != expected {
+	if !definition.MatchesProcessName(facts.Command) {
 		return notifyError(
-			"launch.tmux_foreground_process_mismatch_expected_actual", expected, orNA(facts.Command),
+			"launch.tmux_foreground_process_mismatch_expected_actual", definition.ProcessName, orNA(facts.Command),
 		)
 	}
 	if facts.SessionMarker == "" {
@@ -207,8 +175,6 @@ func ProcessNotifyTarget(backend terminal.Backend, program, paneID string, sessi
 	return nil
 }
 
-// ProcessNotifyProbe classifies a process-identified target. A missing marker
-// is fallback (no direct-delivery channel), a mismatched one is stale.
 func ProcessNotifyProbe(backend terminal.Backend, program, paneID string, session liveness.TaskSession, timeout time.Duration) TargetProbe {
 	facts, err := paneFactsWithin(backend, program, paneID, timeout)
 	if err != nil {
@@ -225,13 +191,13 @@ func ProcessNotifyProbe(backend terminal.Backend, program, paneID string, sessio
 	if facts.Dead != "0" {
 		return TargetProbe{State: "stale", Detail: t("launch.tmux_pane_is_dead", paneID)}
 	}
-	expected, err := agentCommandName(session)
+	definition, err := session.Lookup.Agent(session.Agent)
 	if err != nil {
 		return TargetProbe{State: "fallback", Detail: err.Error()}
 	}
-	if facts.Command != expected {
+	if !definition.MatchesProcessName(facts.Command) {
 		return TargetProbe{State: "stale", Detail: t(
-			"launch.tmux_foreground_process_mismatch_expected_actual", expected, orNA(facts.Command),
+			"launch.tmux_foreground_process_mismatch_expected_actual", definition.ProcessName, orNA(facts.Command),
 		)}
 	}
 	if facts.SessionMarker == "" {
@@ -252,7 +218,6 @@ func ProcessNotifyProbe(backend terminal.Backend, program, paneID string, sessio
 	return TargetProbe{State: "ready"}
 }
 
-// notifyProbe dispatches to the probe matching the backend capabilities.
 func notifyProbe(backend terminal.Backend, program, paneID string, session liveness.TaskSession, timeout time.Duration) TargetProbe {
 	if backend.Capabilities().AgentIdentity {
 		return AgentNotifyProbe(backend, program, paneID, session, timeout)

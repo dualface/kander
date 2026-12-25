@@ -19,8 +19,6 @@ func init() {
 	worker.StopAgentReady = stopWorkerAgentReady
 }
 
-// stopWorkerAgentReady looks up the terminal program stopWorkerAgent would run, and nothing
-// else. An address stopWorkerAgent refuses is ready: its refusal is the stop's result.
 func stopWorkerAgentReady(target worker.AgentAddress) error {
 	backend, _, ok := terminal.ParseWindow(target.Window)
 	if !ok || !backend.Capabilities().Container {
@@ -30,10 +28,6 @@ func stopWorkerAgentReady(target worker.AgentAddress) error {
 	return err
 }
 
-// stopWorkerAgent uses only the immutable host-local address and session. It
-// never reverse looks up another pane and never closes a terminal container.
-// Every agent definition it reads, the exit command included, comes from the
-// project overlay of the address's configuration directory.
 func stopWorkerAgent(ctx context.Context, target worker.AgentAddress) error {
 	backend, address, ok := terminal.ParseWindow(target.Window)
 	if !ok || !backend.Capabilities().Container {
@@ -55,8 +49,6 @@ func stopWorkerAgent(ctx context.Context, target worker.AgentAddress) error {
 }
 func sameWorkerPane(ctx context.Context, backend terminal.Backend, pane terminal.PaneFacts, session launch.AgentSession, lookup config.AgentLookup) error {
 	if backend.Capabilities().AgentIdentity {
-		// An agent that does not report names no agent; the session marker
-		// checked below is then its whole identity.
 		if match := pane.MatchAgentWith(session.Agent, lookup); match != terminal.AgentMatches && match != terminal.AgentUnreported {
 			return errors.New("pane no longer proves the lost execution agent")
 		}
@@ -66,18 +58,16 @@ func sameWorkerPane(ctx context.Context, backend terminal.Backend, pane terminal
 		}
 		return nil
 	}
-	expected, err := agentCommandName(lookup, session.Agent)
+	definition, err := lookup.Agent(session.Agent)
 	if err != nil {
 		return err
 	}
-	if pane.Dead != "0" || pane.InMode != "0" || pane.Command != expected || pane.SessionMarker != session.Reference {
+	if pane.Dead != "0" || pane.InMode != "0" || !definition.MatchesProcessName(pane.Command) || pane.SessionMarker != session.Reference {
 		return errors.New("pane process or session differs from the lost execution")
 	}
 	return nil
 }
 
-// Keep all host process operations together so a synthetic pane can be
-// exercised without observing or signalling any real process.
 type workerProcessOps struct {
 	observe   func(context.Context, int) (process.ProcessFacts, error)
 	boot      func() (string, error)
@@ -103,17 +93,17 @@ func stopWorkerPane(ctx context.Context, backend terminal.Backend, program strin
 	if inspector, ok := backend.(terminal.ProcessInspector); ok {
 		observed, inspectErr := inspector.ProcessFacts(ctx, conn, address.Pane)
 		if inspectErr == nil {
-			expected, err := agentCommandName(lookup, session.Agent)
+			definition, err := lookup.Agent(session.Agent)
 			if err != nil {
 				return err
 			}
 			var target *process.ProcessFacts
 			for _, candidate := range observed {
-				if candidate.Name != expected {
+				if !definition.MatchesProcessName(candidate.Name) {
 					continue
 				}
 				facts, err := ops.observe(ctx, candidate.PID)
-				if err != nil || facts.Executable != expected {
+				if err != nil || !definition.MatchesProcessName(facts.Executable) {
 					continue
 				}
 				if target != nil {
@@ -122,8 +112,6 @@ func stopWorkerPane(ctx context.Context, backend terminal.Backend, program strin
 				target = &facts
 			}
 			if target != nil {
-				// Recheck the pane after process collection. The signal itself uses a
-				// pinned process handle, so PID reuse cannot redirect it.
 				boot, err := ops.boot()
 				if err != nil {
 					return err
@@ -158,7 +146,6 @@ func stopWorkerPane(ctx context.Context, backend terminal.Backend, program strin
 			return err
 		}
 	}
-	// The wait only observes the exit; the worker keeps the container.
 	if backend.Capabilities().AgentIdentity {
 		_, err = agentWaitExit(backend, program, address, session, 10, lookup)
 	} else {
@@ -167,7 +154,6 @@ func stopWorkerPane(ctx context.Context, backend terminal.Backend, program strin
 	return err
 }
 
-// workerPaneStillOwned checks the second observation taken after process collection.
 func workerPaneStillOwned(current terminal.PaneFacts, address terminal.Address) bool {
 	p := clientlocalguards.Params{}
 	_, ok := clientlocalguards.Step(clientlocalguards.Initial(p), clientlocalguards.DismissRecheck{

@@ -32,26 +32,53 @@ func (l AgentLookup) Agent(name string) (AgentDefinition, error) {
 }
 
 type AgentDefinition struct {
-	SchemaVersion   int                    `json:"schema_version"`
-	Name            string                 `json:"name"`
-	DisplayName     string                 `json:"display_name,omitempty"`
-	Path            string                 `json:"path"`
-	ProcessName     string                 `json:"process_name,omitempty"`
-	Env             map[string]string      `json:"env,omitempty"`
-	Args            AgentArgs              `json:"args"`
-	Session         AgentSessionDefinition `json:"session"`
-	PromptDelivery  *PromptDelivery        `json:"prompt_delivery,omitempty"`
-	Review          *AgentReview           `json:"review,omitempty"`
-	ExitCommand     string                 `json:"exit_command,omitempty"`
-	RenameCommand   string                 `json:"rename_command,omitempty"`
-	RenameDelivery  *RenameDelivery        `json:"rename_delivery,omitempty"`
-	ProgramStatus   *ProgramStatus         `json:"program_status,omitempty"`
-	SessionSettings map[string]any         `json:"session_settings,omitempty"`
-	Models          *AgentModels           `json:"models,omitempty"`
-	Rules           *AgentRules            `json:"rules,omitempty"`
-	ConfigHome      *AgentConfigHome       `json:"config_home,omitempty"`
+	SchemaVersion      int                    `json:"schema_version"`
+	Name               string                 `json:"name"`
+	DisplayName        string                 `json:"display_name,omitempty"`
+	Path               string                 `json:"path"`
+	ProcessName        string                 `json:"process_name,omitempty"`
+	ProcessNamePattern string                 `json:"process_name_pattern,omitempty"`
+	Env                map[string]string      `json:"env,omitempty"`
+	Args               AgentArgs              `json:"args"`
+	Session            AgentSessionDefinition `json:"session"`
+	PromptDelivery     *PromptDelivery        `json:"prompt_delivery,omitempty"`
+	Review             *AgentReview           `json:"review,omitempty"`
+	ExitCommand        string                 `json:"exit_command,omitempty"`
+	RenameCommand      string                 `json:"rename_command,omitempty"`
+	RenameDelivery     *RenameDelivery        `json:"rename_delivery,omitempty"`
+	ProgramStatus      *ProgramStatus         `json:"program_status,omitempty"`
+	SessionSettings    map[string]any         `json:"session_settings,omitempty"`
+	Models             *AgentModels           `json:"models,omitempty"`
+	Rules              *AgentRules            `json:"rules,omitempty"`
+	ConfigHome         *AgentConfigHome       `json:"config_home,omitempty"`
 
 	DefinitionDir string `json:"-"`
+
+	processNameRe *regexp.Regexp
+}
+
+func compileProcessNamePattern(pattern string) (*regexp.Regexp, error) {
+	if _, err := regexp.Compile(pattern); err != nil {
+		return nil, err
+	}
+	return regexp.Compile(`\A(?:` + pattern + `)\z`)
+}
+
+func (d AgentDefinition) MatchesProcessName(actual string) bool {
+	if actual == "" {
+		return false
+	}
+	if d.ProcessName != "" && actual == d.ProcessName {
+		return true
+	}
+	if d.processNameRe != nil {
+		return d.processNameRe.MatchString(actual)
+	}
+	if d.ProcessNamePattern == "" {
+		return false
+	}
+	re, err := compileProcessNamePattern(d.ProcessNamePattern)
+	return err == nil && re.MatchString(actual)
 }
 
 type AgentModels struct {
@@ -371,6 +398,16 @@ func parseAgentDefinitionFileWithDir(filePath, expectedName, defDir string, data
 	}
 	if def.ProcessName != "" && !validAgentText(def.ProcessName) {
 		return AgentDefinition{}, embedAgentError(filePath, "process_name")
+	}
+	if def.ProcessNamePattern != "" {
+		if !validAgentText(def.ProcessNamePattern) {
+			return AgentDefinition{}, embedAgentError(filePath, "process_name_pattern")
+		}
+		re, err := compileProcessNamePattern(def.ProcessNamePattern)
+		if err != nil {
+			return AgentDefinition{}, embedAgentError(filePath, "process_name_pattern")
+		}
+		def.processNameRe = re
 	}
 	if def.DisplayName != "" && !validAgentText(def.DisplayName) {
 		return AgentDefinition{}, embedAgentError(filePath, "display_name")

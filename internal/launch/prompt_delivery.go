@@ -92,7 +92,7 @@ func pollLaunchLoop(plan LaunchPlan, deadline time.Time, outerCtx context.Contex
 func applyAgentDelivery(plan *LaunchPlan, cfg *config.Config, agent string) error {
 	definition := config.AgentFor(agent)
 	plan.sessionFileDeclared = definition.Session.File != nil
-	plan.processName = definition.ProcessName
+	plan.agentDef = definition
 	plan.agent = agent
 	plan.extendedTimeouts = cfg.ExtendedLaunchTimeouts
 	if definition.PromptDelivery != nil {

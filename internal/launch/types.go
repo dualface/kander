@@ -48,7 +48,7 @@ type LaunchPlan struct {
 	judge               func() launchVerdict
 	processRecord       func(pid int, running func() bool) <-chan struct{}
 	sessionFileDeclared bool
-	processName         string
+	agentDef            config.AgentDefinition
 	agent               string
 	programStatusApp    string
 	Launcher            string

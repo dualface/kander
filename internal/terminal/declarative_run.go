@@ -116,17 +116,18 @@ type goneSignal struct{ detail string }
 func (g *goneSignal) Error() string { return "terminal: pane is gone: " + g.detail }
 
 type execution struct {
-	backend   *DeclarativeBackend
-	ctx       context.Context
-	conn      Conn
-	getenv    func(string) string
-	values    map[string]string
-	goneAware bool
-	executed  int
-	prevRan   bool
-	prevOK    bool
-	focus     bool
-	continued []string
+	backend      *DeclarativeBackend
+	ctx          context.Context
+	conn         Conn
+	getenv       func(string) string
+	values       map[string]string
+	processMatch func(string) bool
+	goneAware    bool
+	executed     int
+	prevRan      bool
+	prevOK       bool
+	focus        bool
+	continued    []string
 }
 
 func (b *DeclarativeBackend) newExecution(ctx context.Context, conn Conn, getenv func(string) string, inputs map[string]string) *execution {
@@ -217,7 +218,11 @@ func (e *execution) condition(condition string) bool {
 		result = e.value(strings.TrimPrefix(body, "field_missing:")) == ""
 	default:
 		name, template, _ := strings.Cut(strings.TrimPrefix(body, "field:"), "=")
-		result = e.value(name) == e.expand(template, nil)
+		if template == "{process_name}" && e.processMatch != nil {
+			result = e.processMatch(e.value(name))
+		} else {
+			result = e.value(name) == e.expand(template, nil)
+		}
 	}
 	return result != negated
 }

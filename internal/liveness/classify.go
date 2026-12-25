@@ -32,16 +32,11 @@ func report(entry board.Entry, session *TaskSession, status, channel, container,
 	}
 }
 
-// staleSearch says what a classification may do once the recorded address is stale.
 type staleSearch struct {
 	reverse bool
-	// resolve runs only then, because a resolved session may be newer than the
-	// executor a live recorded address names.
 	resolve ReferenceResolver
 }
 
-// sawExecutor marks an unknown report whose probe saw an executor at window. A
-// deadline that ended the probe leaves it a probe failure.
 func sawExecutor(ctx context.Context, out Report, window string) Report {
 	if ctx.Err() == nil {
 		out.Evidence = &ExecutorEvidence{Window: window}
@@ -93,7 +88,6 @@ func staleReport(ctx context.Context, entry board.Entry, session TaskSession, ch
 	newWindow := terminal.FormatAddress(backend, address)
 	runtimeState := Unknown
 	if backend.Capabilities().AgentIdentity {
-		// An agent-aware backend revalidates the found pane before reporting drift.
 		pane, err := backend.PaneFacts(ctx, terminal.Conn{Program: program, Run: terminal.ProbeRunner}, address.Pane)
 		if err != nil {
 			return lookupFailure(&probe.Error{Message: t(
@@ -110,9 +104,6 @@ func staleReport(ctx context.Context, entry board.Entry, session TaskSession, ch
 			return sawExecutor(ctx, lookupFailure(&probe.Error{Message: t("program_status.unreported")}), newWindow)
 		}
 		if session.Reference != "" {
-			// A pane found by session must keep a decidable identity: an
-			// empty or unresolvable report means the identity changed or is
-			// unverifiable, so drift is never attached on that evidence.
 			verdict, detail := terminal.MatchAgentSessionWith(ctx, session.Lookup, session.Agent, pane.AgentSessionKind, pane.AgentSession, session.Reference)
 			switch verdict {
 			case terminal.SessionDiffers:
@@ -122,8 +113,6 @@ func staleReport(ctx context.Context, entry board.Entry, session TaskSession, ch
 					"liveness.session_identity_uncertain_reverse", detail)}), newWindow)
 			}
 		}
-		// The session marker above is the whole identity of an agent that
-		// does not report; it has no status to classify.
 		status := pane.AgentStatus
 		runtimeState = status
 		if match == terminal.AgentUnreported {
@@ -163,13 +152,10 @@ func probeTaskLiveness(ctx context.Context, entry board.Entry, text string, sear
 	case caps.ForegroundProcess:
 		return classifyProcessPane(ctx, entry, *session, backend, address, search)
 	default:
-		// A container whose panes report neither identity has nothing to classify.
 		return report(entry, session, Unknown, window, window, t("liveness.this_launcher_has_no_probeable_address"), "")
 	}
 }
 
-// classifyAgentPane classifies a pane whose backend reports the agent, its
-// status and session identity (herdr, luvus).
 func classifyAgentPane(ctx context.Context, entry board.Entry, session TaskSession, backend terminal.Backend, address terminal.Address, search staleSearch) Report {
 	channel, container, paneID := backend.Name(), address.Container, address.Pane
 	program, err := lookPath(backend.Executable())
@@ -183,8 +169,6 @@ func classifyAgentPane(ctx context.Context, entry board.Entry, session TaskSessi
 	return classifyAgentFacts(ctx, entry, session, backend, address, program, pane, search)
 }
 
-// classifyAgentFacts classifies the facts already collected for the recorded
-// pane, whether from PaneFacts or from an agent list row.
 func classifyAgentFacts(ctx context.Context, entry board.Entry, session TaskSession, backend terminal.Backend, address terminal.Address, program string, pane terminal.PaneFacts, search staleSearch) Report {
 	channel, container, paneID := backend.Name(), address.Container, address.Pane
 	if pane.Gone {
@@ -200,8 +184,6 @@ func classifyAgentFacts(ctx context.Context, entry board.Entry, session TaskSess
 			"liveness.agent_mismatch_expected_actual", session.Agent, actual,
 		), program, backend, search)
 	case terminal.AgentUndecided:
-		// A program status pane that has not reported names no agent yet:
-		// neither the expected agent nor proof of another one.
 		return sawExecutor(ctx, report(entry, &session, Unknown, channel, container, t("program_status.unreported"), ""), "")
 	case terminal.AgentUnreported:
 		return classifyUnreportedAgent(ctx, entry, session, backend, address, program, pane, search)
@@ -243,12 +225,6 @@ func classifyAgentFacts(ctx context.Context, entry board.Entry, session TaskSess
 	return out
 }
 
-// classifyUnreportedAgent classifies a program status pane of an agent that
-// never reports OSC 7501. The pane names no agent and no status, so the
-// session marker alone proves it: a matching marker is an alive agent in the
-// unreported runtime state, another marker is a stale address, and a card
-// without a session reference or a pane without a marker stays unknown,
-// because the pane's mere existence proves no agent.
 func classifyUnreportedAgent(ctx context.Context, entry board.Entry, session TaskSession, backend terminal.Backend, address terminal.Address, program string, pane terminal.PaneFacts, search staleSearch) Report {
 	channel, container := backend.Name(), address.Container
 	if session.Reference == "" {
@@ -268,8 +244,6 @@ func classifyUnreportedAgent(ctx context.Context, entry board.Entry, session Tas
 	return out
 }
 
-// classifyProcessPane classifies a pane whose backend reports the foreground
-// process and a session marker (tmux).
 func classifyProcessPane(ctx context.Context, entry board.Entry, session TaskSession, backend terminal.Backend, address terminal.Address, search staleSearch) Report {
 	launcher, paneID := backend.Name(), address.Pane
 	container := address.Session + ":" + address.Container
@@ -284,17 +258,17 @@ func classifyProcessPane(ctx context.Context, entry board.Entry, session TaskSes
 	if facts.Gone {
 		return staleReport(ctx, entry, session, launcher, container, t("launch.pane_does_not_exist_2", paneID), program, backend, search)
 	}
-	expected, err := agentCommandName(session)
+	definition, err := session.definition()
 	if err != nil {
 		return report(entry, &session, Unknown, backend.Executable(), address.Session, err.Error(), "")
 	}
-	if facts.Dead != "0" || facts.Command != expected {
+	if facts.Dead != "0" || !definition.MatchesProcessName(facts.Command) {
 		actual := facts.Command
 		if actual == "" {
 			actual = "N/A"
 		}
 		detail := t(
-			"liveness.pane_is_dead_or_foreground_process_mismatches_expected_actual", expected, actual,
+			"liveness.pane_is_dead_or_foreground_process_mismatches_expected_actual", definition.ProcessName, actual,
 		)
 		return staleReport(ctx, entry, session, launcher, container, detail, program, backend, search)
 	}
@@ -321,23 +295,18 @@ func unknownFrom(entry board.Entry, text, detail string) Report {
 	return report(entry, ParseTaskSession(text), Unknown, "unknown", board.MetadataFrom(text, board.FieldWindow), detail, "")
 }
 
-// ClassifyTask classifies one card; a failed probe collapses to unknown, and reverse lookup is allowed by default.
 func ClassifyTask(entry board.Entry, text string) Report {
 	return ClassifyTaskLookup(entry, text, true)
 }
 
-// ClassifyTaskLookup allows reverse lookup to be disabled. It never writes to the card.
 func ClassifyTaskLookup(entry board.Entry, text string, allowReverseLookup bool) Report {
 	return ClassifyTaskLookupContext(context.Background(), entry, text, allowReverseLookup)
 }
 
-// ClassifyTaskContext shares one deadline across forward lookup, reverse lookup,
-// revalidation and process cleanup. It never writes to the card.
 func ClassifyTaskContext(ctx context.Context, entry board.Entry, text string) Report {
 	return ClassifyTaskLookupContext(ctx, entry, text, true)
 }
 
-// ClassifyTaskLookupContext additionally controls whether stale addresses are searched.
 func ClassifyTaskLookupContext(ctx context.Context, entry board.Entry, text string, allowReverseLookup bool) Report {
 	return classifyTask(ctx, entry, text, staleSearch{reverse: allowReverseLookup})
 }
