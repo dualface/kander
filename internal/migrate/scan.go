@@ -564,6 +564,7 @@ func rawPathSafe(raw string) bool {
 	if raw == "" {
 		return false
 	}
+	raw = filepath.FromSlash(raw)
 	var current string
 	var rest string
 	if filepath.IsAbs(raw) {
