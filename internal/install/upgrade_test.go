@@ -1,0 +1,596 @@
+package install
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/dualface/kander/v2/internal/i18n"
+	"github.com/dualface/kander/v2/internal/version"
+)
+
+func TestSelectUpgradeTarget(t *testing.T) {
+	cases := []struct {
+		name             string
+		current          string
+		latestStable     string
+		latestPrerelease string
+		wantTarget       string
+		wantPrerelease   bool
+	}{
+		{
+			name:             "stable_updates_to_newer_stable",
+			current:          "2.0.0",
+			latestStable:     "2.0.1",
+			latestPrerelease: "2.1.0-alpha.1",
+			wantTarget:       "2.0.1",
+			wantPrerelease:   false,
+		},
+		{
+			name:             "stable_ignores_newer_prerelease",
+			current:          "2.0.0",
+			latestStable:     "2.0.0",
+			latestPrerelease: "2.1.0-rc.1",
+			wantTarget:       "",
+			wantPrerelease:   false,
+		},
+		{
+			name:             "prerelease_prefers_newer_stable_over_newer_prerelease",
+			current:          "2.0.0-rc.4",
+			latestStable:     "2.0.0",
+			latestPrerelease: "2.1.0-alpha.1",
+			wantTarget:       "2.0.0",
+			wantPrerelease:   false,
+		},
+		{
+			name:             "prerelease_updates_to_newer_prerelease_when_no_newer_stable",
+			current:          "2.0.0-rc.4",
+			latestStable:     "1.6.6",
+			latestPrerelease: "2.0.0-rc.5",
+			wantTarget:       "2.0.0-rc.5",
+			wantPrerelease:   true,
+		},
+		{
+			name:             "alpha_to_beta_to_rc",
+			current:          "2.0.0-alpha.1",
+			latestStable:     "1.6.6",
+			latestPrerelease: "2.0.0-beta.2",
+			wantTarget:       "2.0.0-beta.2",
+			wantPrerelease:   true,
+		},
+		{
+			name:             "prerelease_up_to_date",
+			current:          "2.0.0-rc.4",
+			latestStable:     "1.6.6",
+			latestPrerelease: "2.0.0-rc.4",
+			wantTarget:       "",
+			wantPrerelease:   false,
+		},
+		{
+			name:             "dev_excluded",
+			current:          "dev",
+			latestStable:     "2.0.0",
+			latestPrerelease: "2.0.0-rc.5",
+			wantTarget:       "",
+		},
+		{
+			name:             "dev_suffix_excluded",
+			current:          "2.0.0-dev+abc",
+			latestStable:     "2.0.1",
+			latestPrerelease: "2.1.0-alpha.1",
+			wantTarget:       "",
+		},
+		{
+			name:             "commits_ahead_stable_excluded",
+			current:          "2.0.0-5-g1234abc",
+			latestStable:     "2.0.1",
+			latestPrerelease: "2.1.0-alpha.1",
+			wantTarget:       "",
+		},
+		{
+			name:             "commits_ahead_prerelease_excluded",
+			current:          "2.0.0-rc.4-3-g1234abc",
+			latestStable:     "2.0.0",
+			latestPrerelease: "2.0.0-rc.5",
+			wantTarget:       "",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, pre := SelectUpgradeTarget(tc.current, tc.latestStable, tc.latestPrerelease)
+			if got != tc.wantTarget || pre != tc.wantPrerelease {
+				t.Fatalf("SelectUpgradeTarget(%q, %q, %q) = (%q, %v), want (%q, %v)",
+					tc.current, tc.latestStable, tc.latestPrerelease, got, pre, tc.wantTarget, tc.wantPrerelease)
+			}
+		})
+	}
+}
+
+func TestParseUpgradeReleases(t *testing.T) {
+	body := `[
+		{"tag_name": "v2.0.0-rc.5", "draft": true, "prerelease": true},
+		{"tag_name": "v2.0.0", "draft": true, "prerelease": false},
+		{"tag_name": "v2.0.0-rc.4", "draft": false, "prerelease": true},
+		{"tag_name": "v2.0.0-beta.33", "draft": false, "prerelease": true},
+		{"tag_name": "v1.6.6", "draft": false, "prerelease": false},
+		{"tag_name": "2.9.9", "draft": false, "prerelease": false},
+		{"tag_name": "v2.5.0-rc.1", "draft": false, "prerelease": false}
+	]`
+	stable, pre, err := parseUpgradeReleases([]byte(body))
+	if err != nil {
+		t.Fatalf("parseUpgradeReleases error: %v", err)
+	}
+	if stable != "1.6.6" || pre != "2.0.0-rc.4" {
+		t.Fatalf("got (%q, %q), want (1.6.6, 2.0.0-rc.4)", stable, pre)
+	}
+
+	for _, bad := range []string{
+		`null`,
+		`{}`,
+		`not-json`,
+		`[{"tag_name": "v2.0.0", "draft": false}]`,
+		`[{"tag_name": "", "draft": false, "prerelease": false}]`,
+	} {
+		if _, _, err := parseUpgradeReleases([]byte(bad)); err == nil {
+			t.Errorf("expected error for %s", bad)
+		}
+	}
+}
+
+func setupUpgradeCheckTest(t *testing.T, handler http.HandlerFunc) (clientHome string, hits *atomic.Int32, nowPtr *time.Time) {
+	t.Helper()
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+
+	home := filepath.Join(t.TempDir(), "client")
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+
+	origURL := upgradeReleaseListURL
+	origClient := upgradeHTTPClient
+	origAllowed := upgradeHostAllowed
+	origHome := upgradeClientHome
+	origNow := upgradeNow
+	origDetect := upgradeDetectMethod
+	origGOOS := upgradeGOOS
+	origGOARCH := upgradeGOARCH
+	origVersion := version.Version
+	origPackaged := packaged
+
+	upgradeReleaseListURL = srv.URL
+	upgradeHTTPClient = srv.Client()
+	upgradeHostAllowed = func(*url.URL) bool { return true }
+	upgradeClientHome = func() (string, error) { return home, nil }
+	upgradeNow = func() time.Time { return now }
+	upgradeDetectMethod = func() (InstallMethod, string) { return InstallMethodHomebrew, BrewFormulaBeta }
+	upgradeGOOS = func() string { return "linux" }
+	upgradeGOARCH = func() string { return "amd64" }
+	version.Version = "2.0.0-rc.3"
+	packaged = func() bool { return false }
+
+	t.Cleanup(func() {
+		upgradeReleaseListURL = origURL
+		upgradeHTTPClient = origClient
+		upgradeHostAllowed = origAllowed
+		upgradeClientHome = origHome
+		upgradeNow = origNow
+		upgradeDetectMethod = origDetect
+		upgradeGOOS = origGOOS
+		upgradeGOARCH = origGOARCH
+		version.Version = origVersion
+		packaged = origPackaged
+	})
+
+	return home, new(atomic.Int32), &now
+}
+
+func TestCheckUpgradeReminderSkips(t *testing.T) {
+	var hits atomic.Int32
+	_, _, _ = setupUpgradeCheckTest(t, func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`[{"tag_name":"v2.0.0","draft":false,"prerelease":false}]`))
+	})
+
+	t.Run("dev_and_commits_ahead", func(t *testing.T) {
+		for _, v := range []string{"dev", "2.0.0-5-gabc123", "2.0.0-rc.4-2-gabc123"} {
+			version.Version = v
+			rem, err := CheckUpgradeReminder(t.Context())
+			if err != nil || rem != nil {
+				t.Fatalf("version %s: got (%v, %v), want (nil, nil)", v, rem, err)
+			}
+		}
+		if hits.Load() != 0 {
+			t.Fatalf("expected 0 requests, got %d", hits.Load())
+		}
+	})
+
+	t.Run("store_install", func(t *testing.T) {
+		version.Version = "2.0.0-rc.3"
+		upgradeDetectMethod = func() (InstallMethod, string) { return InstallMethodStore, "" }
+		rem, err := CheckUpgradeReminder(t.Context())
+		if err != nil || rem != nil || hits.Load() != 0 {
+			t.Fatalf("store: got (%v, %v, hits=%d), want (nil, nil, 0)", rem, err, hits.Load())
+		}
+	})
+
+	t.Run("winget_install", func(t *testing.T) {
+		version.Version = "2.0.0-rc.3"
+		upgradeDetectMethod = func() (InstallMethod, string) { return InstallMethodWinget, "" }
+		rem, err := CheckUpgradeReminder(t.Context())
+		if err != nil || rem != nil || hits.Load() != 0 {
+			t.Fatalf("winget: got (%v, %v, hits=%d), want (nil, nil, 0)", rem, err, hits.Load())
+		}
+	})
+
+	t.Run("host_install_policy", func(t *testing.T) {
+		version.Version = "2.0.0-rc.3"
+		upgradeDetectMethod = func() (InstallMethod, string) { return InstallMethodHomebrew, BrewFormulaBeta }
+		for _, pol := range []HostInstallPolicy{
+			{IgnoreHomebrewKander: true},
+			{NoServer: true},
+			{NoWorkerService: true},
+		} {
+			RestoreHostInstallPolicyForTest(t)
+			hostInstallPolicy.Store(&pol)
+			rem, err := CheckUpgradeReminder(t.Context())
+			if err != nil || rem != nil || hits.Load() != 0 {
+				t.Fatalf("policy %+v: got (%v, %v, hits=%d), want (nil, nil, 0)", pol, rem, err, hits.Load())
+			}
+		}
+	})
+}
+
+func TestCheckUpgradeReminderCacheAndRecompare(t *testing.T) {
+	var hits atomic.Int32
+	var gotUA string
+	home, _, nowPtr := setupUpgradeCheckTest(t, func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		gotUA = r.Header.Get("User-Agent")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`[
+			{"tag_name":"v2.0.0-rc.4","draft":false,"prerelease":true},
+			{"tag_name":"v1.6.6","draft":false,"prerelease":false}
+		]`))
+	})
+
+	rem, err := CheckUpgradeReminder(t.Context())
+	if err != nil || rem == nil {
+		t.Fatalf("first check got (%v, %v), want reminder", rem, err)
+	}
+	if rem.Target != "2.0.0-rc.4" || !rem.TargetPrerelease {
+		t.Fatalf("unexpected target: %+v", rem)
+	}
+	if gotUA != "kander/2.0.0-rc.3" {
+		t.Fatalf("User-Agent = %q, want kander/2.0.0-rc.3", gotUA)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("hits = %d, want 1", hits.Load())
+	}
+	if _, err := os.Stat(upgradeCachePath(home)); err != nil {
+		t.Fatalf("cache file missing: %v", err)
+	}
+
+	*nowPtr = nowPtr.Add(12 * time.Hour)
+	rem2, err := CheckUpgradeReminder(t.Context())
+	if err != nil || rem2 == nil || rem2.Target != "2.0.0-rc.4" {
+		t.Fatalf("cached check got (%v, %v)", rem2, err)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("expected cached check to skip HTTP, hits = %d", hits.Load())
+	}
+
+	version.Version = "2.0.0-rc.4"
+	rem3, err := CheckUpgradeReminder(t.Context())
+	if err != nil || rem3 != nil {
+		t.Fatalf("upgraded check got (%v, %v), want (nil, nil)", rem3, err)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("expected re-compare from cache, hits = %d", hits.Load())
+	}
+
+	*nowPtr = nowPtr.Add(13 * time.Hour)
+	version.Version = "2.0.0-rc.3"
+	rem4, err := CheckUpgradeReminder(t.Context())
+	if err != nil || rem4 == nil || hits.Load() != 2 {
+		t.Fatalf("expired cache check got (%v, %v, hits=%d), want hits=2", rem4, err, hits.Load())
+	}
+}
+
+func TestCheckUpgradeReminderIOFailureAndInvalidCache(t *testing.T) {
+	var mode atomic.Int32
+	var hits atomic.Int32
+	home, _, _ := setupUpgradeCheckTest(t, func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		switch mode.Load() {
+		case 0:
+			w.WriteHeader(http.StatusInternalServerError)
+		case 1:
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{broken json`))
+		default:
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`[{"tag_name":"v2.0.0","draft":false,"prerelease":false}]`))
+		}
+	})
+
+	if rem, err := CheckUpgradeReminder(t.Context()); err == nil || rem != nil {
+		t.Fatalf("HTTP 500: got (%v, %v), want (nil, err)", rem, err)
+	}
+	if _, err := os.Stat(upgradeCachePath(home)); !os.IsNotExist(err) {
+		t.Fatalf("cache must not be written on HTTP failure")
+	}
+
+	mode.Store(1)
+	if rem, err := CheckUpgradeReminder(t.Context()); err == nil || rem != nil {
+		t.Fatalf("bad JSON: got (%v, %v), want (nil, err)", rem, err)
+	}
+	if _, err := os.Stat(upgradeCachePath(home)); !os.IsNotExist(err) {
+		t.Fatalf("cache must not be written on decode failure")
+	}
+
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(upgradeCachePath(home), []byte("{corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mode.Store(2)
+	rem, err := CheckUpgradeReminder(t.Context())
+	if err != nil || rem == nil || rem.Target != "2.0.0" {
+		t.Fatalf("invalid cache recovery got (%v, %v), want target 2.0.0", rem, err)
+	}
+	if hits.Load() != 3 {
+		t.Fatalf("hits = %d, want 3", hits.Load())
+	}
+	data, err := os.ReadFile(upgradeCachePath(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved upgradeCheckCache
+	if err := json.Unmarshal(data, &saved); err != nil || saved.LatestStable != "2.0.0" {
+		t.Fatalf("expected valid cache rewrite, got %s (%v)", string(data), err)
+	}
+}
+
+func TestIsAllowedUpgradeHost(t *testing.T) {
+	allowed := []string{
+		"https://api.github.com/repos/dualface/kander/releases?per_page=100",
+		"https://github.com/dualface/kander",
+		"https://objects.githubusercontent.com/foo",
+	}
+	for _, raw := range allowed {
+		u, _ := url.Parse(raw)
+		if !isAllowedUpgradeHost(u) {
+			t.Errorf("expected allowed: %s", raw)
+		}
+	}
+	denied := []string{
+		"http://api.github.com/repos/dualface/kander/releases",
+		"https://evil.example.com/releases",
+		"file:///etc/passwd",
+	}
+	for _, raw := range denied {
+		u, _ := url.Parse(raw)
+		if isAllowedUpgradeHost(u) {
+			t.Errorf("expected denied: %s", raw)
+		}
+	}
+}
+
+func TestDetectInstallMethod(t *testing.T) {
+	origPackaged := packaged
+	origExe := lookupExecutable
+	t.Cleanup(func() {
+		packaged = origPackaged
+		lookupExecutable = origExe
+	})
+
+	packaged = func() bool { return true }
+	if m, f := DetectInstallMethod(); m != InstallMethodStore || f != "" {
+		t.Fatalf("store: got (%q, %q)", m, f)
+	}
+
+	packaged = func() bool { return false }
+	tmp := t.TempDir()
+
+	if runtime.GOOS != "windows" {
+		cellarBin := filepath.Join(tmp, "homebrew", "Cellar", "kander-beta", "2.0.0-rc.4", "Kander.app", "Contents", "MacOS", binaryName())
+		if err := os.MkdirAll(filepath.Dir(cellarBin), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(cellarBin, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		lookupExecutable = func() (string, error) { return cellarBin, nil }
+		if m, f := DetectInstallMethod(); m != InstallMethodHomebrew || f != BrewFormulaBeta {
+			t.Fatalf("homebrew beta: got (%q, %q)", m, f)
+		}
+	}
+
+	wgRoot := filepath.Join(tmp, "WinGet", "Packages")
+	wgExe := filepath.Join(wgRoot, "Dualface.Kander_abc", binaryName())
+	if err := os.MkdirAll(filepath.Dir(wgExe), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(wgExe, []byte("bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	SetWingetPackageRootsForTest(t, wgRoot)
+	lookupExecutable = func() (string, error) { return wgExe, nil }
+	if m, f := DetectInstallMethod(); m != InstallMethodWinget || f != "" {
+		t.Fatalf("winget: got (%q, %q)", m, f)
+	}
+
+	directExe := filepath.Join(tmp, "bin", binaryName())
+	if err := os.MkdirAll(filepath.Dir(directExe), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(directExe, []byte("bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lookupExecutable = func() (string, error) { return directExe, nil }
+	if m, f := DetectInstallMethod(); m != InstallMethodDirect || f != "" {
+		t.Fatalf("direct: got (%q, %q)", m, f)
+	}
+}
+
+func TestBuildUpgradeReminderAllRows(t *testing.T) {
+	cases := []struct {
+		name             string
+		goos, goarch     string
+		method           InstallMethod
+		installedFormula string
+		current, target  string
+		targetPrerelease bool
+		wantContains     []string
+		wantNoteKeys     []string
+	}{
+		{
+			name:             "brew_same_stable",
+			goos:             "darwin",
+			goarch:           "arm64",
+			method:           InstallMethodHomebrew,
+			installedFormula: BrewFormulaStable,
+			current:          "2.0.0",
+			target:           "2.0.1",
+			targetPrerelease: false,
+			wantContains:     []string{"brew update", "brew trust dualface/tap", "brew upgrade dualface/tap/kander", "hash -r"},
+			wantNoteKeys:     []string{"upgrade.note_exit_first", "upgrade.note_data_preserved"},
+		},
+		{
+			name:             "brew_same_beta",
+			goos:             "linux",
+			goarch:           "amd64",
+			method:           InstallMethodHomebrew,
+			installedFormula: BrewFormulaBeta,
+			current:          "2.0.0-rc.4",
+			target:           "2.0.0-rc.5",
+			targetPrerelease: true,
+			wantContains:     []string{"brew update", "brew trust dualface/tap", "brew upgrade dualface/tap/kander-beta", "hash -r"},
+			wantNoteKeys:     []string{"upgrade.note_exit_first", "upgrade.note_data_preserved"},
+		},
+		{
+			name:             "brew_beta_to_stable",
+			goos:             "darwin",
+			goarch:           "arm64",
+			method:           InstallMethodHomebrew,
+			installedFormula: BrewFormulaBeta,
+			current:          "2.0.0-rc.4",
+			target:           "2.0.0",
+			targetPrerelease: false,
+			wantContains:     []string{"brew update", "brew trust dualface/tap", "brew uninstall kander-beta", "hash -r", "brew install dualface/tap/kander"},
+			wantNoteKeys:     []string{"upgrade.note_exit_first", "upgrade.note_data_preserved", "upgrade.note_brew_switch"},
+		},
+		{
+			name:             "direct_linux_prerelease",
+			goos:             "linux",
+			goarch:           "amd64",
+			method:           InstallMethodDirect,
+			current:          "2.0.0-rc.4",
+			target:           "2.0.0-rc.5",
+			targetPrerelease: true,
+			wantContains:     []string{"kander uninstall --yes", "hash -r", "brew trust dualface/tap", "brew install dualface/tap/kander-beta"},
+			wantNoteKeys:     []string{"upgrade.note_exit_first", "upgrade.note_data_preserved", "upgrade.note_recommend_brew", "upgrade.note_manual_docs"},
+		},
+		{
+			name:             "direct_darwin_stable",
+			goos:             "darwin",
+			goarch:           "arm64",
+			method:           InstallMethodDirect,
+			current:          "2.0.0",
+			target:           "2.0.1",
+			targetPrerelease: false,
+			wantContains:     []string{"kander uninstall --yes", "hash -r", "brew trust dualface/tap", "brew install dualface/tap/kander"},
+			wantNoteKeys:     []string{"upgrade.note_exit_first", "upgrade.note_data_preserved", "upgrade.note_recommend_brew", "upgrade.note_manual_docs"},
+		},
+		{
+			name:             "direct_windows_amd64",
+			goos:             "windows",
+			goarch:           "amd64",
+			method:           InstallMethodDirect,
+			current:          "2.0.0-rc.4",
+			target:           "2.0.0",
+			targetPrerelease: false,
+			wantContains:     []string{"$env:TEMP", "kander-windows-amd64.zip", "checksums.txt", "Get-FileHash -Algorithm SHA256", "throw", "Expand-Archive", "kander.exe", "install"},
+			wantNoteKeys:     []string{"upgrade.note_exit_first", "upgrade.note_data_preserved", "upgrade.note_windows_powershell"},
+		},
+		{
+			name:             "direct_windows_arm64",
+			goos:             "windows",
+			goarch:           "arm64",
+			method:           InstallMethodDirect,
+			current:          "2.0.0-rc.4",
+			target:           "2.0.0-rc.5",
+			targetPrerelease: true,
+			wantContains:     []string{"kander-windows-arm64.zip", "v2.0.0-rc.5", "checksums.txt", "SHA256", "kander.exe"},
+			wantNoteKeys:     []string{"upgrade.note_exit_first", "upgrade.note_data_preserved", "upgrade.note_windows_powershell"},
+		},
+	}
+
+	forbidden := []string{"winget", "microsoft store", "msstore"}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rem, ok := BuildUpgradeReminder(tc.goos, tc.goarch, tc.method, tc.installedFormula, tc.current, tc.target, tc.targetPrerelease)
+			if !ok || rem == nil {
+				t.Fatalf("expected reminder for %s", tc.name)
+			}
+			for _, sub := range tc.wantContains {
+				if !strings.Contains(rem.Command, sub) {
+					t.Errorf("command %q missing %q", rem.Command, sub)
+				}
+			}
+			if tc.goos == "windows" {
+				for _, r := range rem.Command {
+					if r > 127 {
+						t.Errorf("windows command contains non-ASCII rune %q", r)
+					}
+				}
+			}
+			if len(rem.Notes) != len(tc.wantNoteKeys) {
+				t.Fatalf("notes len = %d, want %d", len(rem.Notes), len(tc.wantNoteKeys))
+			}
+			lowerCmd := strings.ToLower(rem.Command)
+			for _, bad := range forbidden {
+				if strings.Contains(lowerCmd, bad) {
+					t.Errorf("command mentions forbidden %q: %s", bad, rem.Command)
+				}
+			}
+			for i, note := range rem.Notes {
+				if note.Key != tc.wantNoteKeys[i] {
+					t.Errorf("note[%d] = %q, want %q", i, note.Key, tc.wantNoteKeys[i])
+				}
+				for _, lang := range []string{"en", "cn", "ja"} {
+					rendered := i18n.Text(lang, note.Key, note.Args...)
+					if rendered == note.Key || rendered == "" {
+						t.Errorf("untranslated note %s in %s", note.Key, lang)
+					}
+					lowerRendered := strings.ToLower(rendered)
+					for _, bad := range forbidden {
+						if strings.Contains(lowerRendered, bad) {
+							t.Errorf("note %s in %s mentions forbidden %q: %s", note.Key, lang, bad, rendered)
+						}
+					}
+				}
+			}
+		})
+	}
+
+	if rem, ok := BuildUpgradeReminder("windows", "386", InstallMethodDirect, "", "2.0.0", "2.0.1", false); ok || rem != nil {
+		t.Fatalf("unsupported windows arch should fail")
+	}
+	if rem, ok := BuildUpgradeReminder("windows", "amd64", InstallMethodStore, "", "2.0.0", "2.0.1", false); ok || rem != nil {
+		t.Fatalf("store install should fail")
+	}
+	if rem, ok := BuildUpgradeReminder("windows", "amd64", InstallMethodWinget, "", "2.0.0", "2.0.1", false); ok || rem != nil {
+		t.Fatalf("winget install should fail")
+	}
+}

@@ -44,7 +44,8 @@ func (a *App) showJournalWarnings(warnings []string) {
 type statusAction int
 
 const (
-	statusActionChat statusAction = iota
+	statusActionUpgrade statusAction = iota
+	statusActionChat
 	statusActionOptions
 	statusActionHelp
 )
@@ -70,6 +71,8 @@ func (a *App) handleStatusMouse(x, y, bstate int) bool {
 		for _, hit := range a.statusHits {
 			if x >= hit.x && x < hit.x+hit.width {
 				switch hit.action {
+				case statusActionUpgrade:
+					a.openUpgradeDialog()
 				case statusActionChat:
 					a.openChat()
 				case statusActionOptions:

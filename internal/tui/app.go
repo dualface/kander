@@ -12,6 +12,7 @@ import (
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/focus"
+	"github.com/dualface/kander/v2/internal/install"
 	"github.com/dualface/kander/v2/internal/issue"
 	"github.com/dualface/kander/v2/internal/launch"
 	"github.com/dualface/kander/v2/internal/liveness"
@@ -101,6 +102,13 @@ type App struct {
 	importFeed          *importFeed
 	importExitMessage   string
 	importLaunchWizard  bool
+
+	CheckUpgrade       func(context.Context) (*install.UpgradeReminder, error)
+	UpgradeReminder    *install.UpgradeReminder
+	UpgradeDialog      *upgradeDialog
+	upgradeCheckQueued bool
+	upgradeCheckSeq    uint64
+	upgradeCheckCancel context.CancelFunc
 
 	Searching        bool
 	Detail           *Task
@@ -303,6 +311,10 @@ func (a *App) View() string {
 			helpBox, helpPopup := a.renderHelp()
 			base = overlay(base, helpPopup, helpBox.X, helpBox.Y, p)
 		}
+	case a.UpgradeDialog != nil:
+		a.ShowCursor = false
+		box, popup := a.renderUpgradeDialog()
+		base = overlay(base, popup, box.X, box.Y, p)
 	case a.Help:
 		box, popup := a.renderHelp()
 		base = overlay(base, popup, box.X, box.Y, p)
@@ -310,7 +322,7 @@ func (a *App) View() string {
 		box, popup := a.renderWelcome()
 		base = overlay(base, popup, box.X, box.Y, p)
 	}
-	if a.ImportPrompt == nil && a.TaskActions == nil && a.Chat == nil && a.Options == nil && a.Overview == nil && !a.Help && a.StartConfirmation == nil && !a.shouldShowWelcome() && a.startNoticeOverflows(w) {
+	if a.ImportPrompt == nil && a.TaskActions == nil && a.Chat == nil && a.Options == nil && a.Overview == nil && a.UpgradeDialog == nil && !a.Help && a.StartConfirmation == nil && !a.shouldShowWelcome() && a.startNoticeOverflows(w) {
 		box, popup := a.renderStartPopup([]string{a.startNotice.full})
 		base = overlay(base, popup, box.X, box.Y, p)
 	}
@@ -781,6 +793,8 @@ func (a *App) handleBoardKey(key string) {
 		a.openOverview()
 	case "c":
 		a.openChat()
+	case "u":
+		a.openUpgradeDialog()
 	}
 }
 
@@ -857,6 +871,8 @@ func (a *App) HandleKey(key string) {
 		a.handleTakeoverKey(key)
 	case key == "ctrl-c":
 		a.requestQuit()
+	case a.UpgradeDialog != nil:
+		a.handleUpgradeDialogKey(key)
 	case a.Help:
 		a.Help = false
 	case a.Overview != nil:

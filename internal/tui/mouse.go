@@ -275,6 +275,8 @@ func (a *App) HandleMouse(x, y, bstate int) {
 		a.handleImportPromptMouse(x, y, bstate)
 	case a.StartConfirmation != nil:
 		a.handleStartMouse(x, y, bstate)
+	case a.UpgradeDialog != nil:
+		a.handleUpgradeDialogMouse(x, y, bstate)
 	case a.Help:
 		if delta := mouseWheelDelta(bstate); delta != 0 {
 			a.helpView.SetYOffset(a.helpView.YOffset + delta*mouseScrollStep)

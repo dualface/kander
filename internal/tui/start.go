@@ -182,6 +182,7 @@ func (a *App) requestQuit() {
 	a.cancelAgentStatus()
 	a.cancelImportInspect()
 	a.cancelImportRun()
+	a.cancelUpgradeCheck()
 	a.Running = false
 }
 

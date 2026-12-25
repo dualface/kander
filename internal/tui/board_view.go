@@ -135,19 +135,43 @@ func (a *App) renderStatusBar(p palette, w, visible int) string {
 		itoa(a.visibleTaskCount()) + " " + a.Context.CardUnit,
 	}
 	left := " " + strings.Join(segments, "  "+a.Glyphs["vbar"]+"  ")
-	entries := []struct {
+	type statusEntry struct {
 		label  string
 		action statusAction
-	}{
+	}
+	baseEntries := []statusEntry{
 		{a.Context.StatusChat, statusActionChat},
 		{a.Context.StatusOptions, statusActionOptions},
 		{a.Context.StatusHelp, statusActionHelp},
 	}
-	labels := make([]string, len(entries))
-	for index, entry := range entries {
-		labels[index] = entry.label
+	entries := baseEntries
+	if a.UpgradeReminder != nil {
+		entries = append([]statusEntry{{t("upgrade.status_entry", "v"+a.UpgradeReminder.Target), statusActionUpgrade}}, baseEntries...)
 	}
-	right := strings.Join(labels, " | ") + " "
+	formatRight := func(items []statusEntry) string {
+		labels := make([]string, len(items))
+		for index, entry := range items {
+			labels[index] = entry.label
+		}
+		return strings.Join(labels, " | ") + " "
+	}
+	right := formatRight(entries)
+	if displayWidth(right) > w && a.UpgradeReminder != nil {
+		shortLabel := "u v" + a.UpgradeReminder.Target
+		entries[0].label = shortLabel
+		right = formatRight(entries)
+		if displayWidth(right) > w {
+			baseRight := formatRight(baseEntries)
+			budget := w - displayWidth(baseRight) - 3
+			if budget >= 3 {
+				entries[0].label = clipText(shortLabel, budget)
+				right = formatRight(entries)
+			} else {
+				entries = baseEntries
+				right = baseRight
+			}
+		}
+	}
 	gap := w - displayWidth(left) - displayWidth(right)
 	if gap < 1 {
 		left = clipText(left, max(0, w-displayWidth(right)-1))

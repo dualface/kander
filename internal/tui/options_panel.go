@@ -236,6 +236,8 @@ func (a *App) applyWork(payload any) tea.Cmd {
 		return a.applyImportProgress(result)
 	case importRunResult:
 		a.applyImportRunResult(result)
+	case upgradeCheckResult:
+		a.applyUpgradeCheck(result)
 	default:
 		if panel := a.Options; panel != nil {
 			return panel.applyOptionsWork(payload)

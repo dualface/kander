@@ -7,10 +7,9 @@ This guide walks Kander 1.x users through upgrading to Kander 2.0: upgrading the
 ## Before You Upgrade
 
 1. **Stop active v1 execution agents** in repositories you plan to import so no in-flight process writes to `kanban/` while importing.
-2. **One global `kander` binary per machine:** Installing v2 replaces the 1.x binary at the global path.
-   - **Homebrew**: If 1.x was installed via Homebrew (`dualface/tap/kander`), upgrade with `brew update && brew upgrade dualface/tap/kander` (or uninstall the old formula before installing `kander-beta` so `PATH` does not contain two `kander` binaries).
-   - **WinGet**: Stop running `kander` processes, run `winget upgrade --id Dualface.Kander`, and then run `kander` or `kander doctor`.
-   - **Direct release archive**: Download the v2 archive and run its `./kander install`.
+2. **One global `kander` binary per machine:** Installing v2 replaces the 1.x binary at the global path. Kander only reminds you of new releases (press `u` in the v2 TUI when a reminder appears in the status bar) and never replaces its own binary.
+   - **Homebrew**: If 1.x was installed via Homebrew (`dualface/tap/kander`), upgrade with `brew update && brew trust dualface/tap && brew upgrade dualface/tap/kander && hash -r` (or uninstall the old formula before installing `dualface/tap/kander-beta` so `PATH` does not contain two `kander` binaries).
+   - **Direct release archive**: On macOS and Linux, switching to Homebrew (`kander uninstall --yes && hash -r && brew update && brew trust dualface/tap && brew install dualface/tap/kander`) is strongly recommended; otherwise download the v2 archive, verify `checksums.txt`, and run its `./kander install`. On Windows, download the matching `kander-windows-<arch>.zip` and `checksums.txt`, verify SHA-256, extract, and run `kander.exe install`.
    - See [Installation and permission boundaries](install-and-permissions.md#upgrades) for full platform details.
 3. **Your old `kanban/` folders are never deleted automatically.** Kander v2 imports a snapshot into `kander server` (`project.sqlite`) and leaves every original `kanban/` folder untouched as a local backup until you choose to archive or remove it yourself.
 

@@ -7,10 +7,9 @@
 ## アップグレード前の準備
 
 1. **実行中の v1 エージェントを停止**：インポート中にローカルの `kanban/` へ書き込みが発生しないよう、移行対象リポジトリの v1 エージェントを先に停止してください。
-2. **1 台につきグローバル `kander` は 1 つ**：v2 をインストールするとグローバルパスの 1.x バイナリが置き換わります。
-   - **Homebrew**：1.x を Homebrew で入れた場合は `brew update && brew upgrade dualface/tap/kander` を実行します（プレリリース版 `kander-beta` を入れる場合は `PATH` 重複を避けるため先に `brew uninstall kander` を実行してください）。
-   - **WinGet**：実行中の `kander` を終了してから `winget upgrade --id Dualface.Kander` を実行し、その後 `kander` または `kander doctor` を実行します。
-   - **リリースアーカイブから直接導入**：v2 アーカイブを展開し `./kander install` を実行します。
+2. **1 台につきグローバル `kander` は 1 つ**：v2 をインストールするとグローバルパスの 1.x バイナリが置き換わります。Kander は新バージョンの通知のみを行い（v2 TUI のステータスバーに通知が出たら `u` キーで手順を表示・コピー）、自身のバイナリを自動置換しません。
+   - **Homebrew**：1.x を Homebrew で入れた場合は `brew update && brew trust dualface/tap && brew upgrade dualface/tap/kander && hash -r` を実行します（プレリリース版 `kander-beta` を入れる場合は `PATH` 重複を避けるため先に旧 Formula をアンインストールしてください）。
+   - **リリースアーカイブから直接導入**：macOS / Linux では Homebrew への移行（`kander uninstall --yes && hash -r && brew update && brew trust dualface/tap && brew install dualface/tap/kander`）を強く推奨します。手動導入する場合はアーカイブと `checksums.txt` を検証して `./kander install` を実行します。Windows では対象アーキテクチャの `kander-windows-<arch>.zip` と `checksums.txt` を取得し、SHA-256 を検証・展開してから `kander.exe install` を実行します。
    - プラットフォーム別の詳細は [インストールと権限境界](install-and-permissions.md#upgrades) を参照してください。
 3. **元の `kanban/` ディレクトリは自動削除されません**：Kander v2 はスナップショットを `kander server`（`project.sqlite`）へ取り込み、元の `kanban/` はローカルバックアップとしてそのまま残します。
 

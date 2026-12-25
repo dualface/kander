@@ -150,9 +150,11 @@ Transport configuration is process-local. Kander can start the same executable a
 
 `Options.Install` lets the host disable installation behavior independently:
 
-- `IgnoreHomebrewKander` makes every Homebrew kander lookup report none, including a prefix from `HOMEBREW_PREFIX`. Install, doctor, bare startup and uninstall then use the behavior of a host without a Homebrew kander: no other-binary warning or refusal, and the copied global entry is used for service definitions. Detached workers run `os.Executable()`. This does not change detection of the running binary's own Cellar location or its update channel.
+- `IgnoreHomebrewKander` makes every Homebrew kander lookup report none, including a prefix from `HOMEBREW_PREFIX`. Install, doctor, bare startup and uninstall then use the behavior of a host without a Homebrew kander: no other-binary warning or refusal, and the copied global entry is used for service definitions. Detached workers run `os.Executable()`. This does not change detection of the running binary's own Cellar location.
 - `NoServer` leaves the server to the host. The install steps neither install, start, stop nor probe a server, and do not write scope `server.url`. The install wizard skips server mode, listen scope, address and connection tests. Startup and pending-upgrade checks do not probe the local server. The host registration step can still query servers of projects already registered on this host.
 - `NoWorkerService` makes the install steps leave the worker service alone, reports the background worker once in doctor, and omits that worker from pending-upgrade detection.
+
+Enabling any of the three `Options.Install` controls also disables the TUI background upgrade reminder check so embedded hosts never request public GitHub releases or show public Kander upgrade instructions.
 
 The controls apply to the entire process when `NewRoot` returns a nil error. A true field stays enabled for the rest of that process; a false field leaves the current state unchanged. Build the command tree with the same controls at every process entry, including the `kander worker` and `kander server` paths Kander starts with this executable. These are Go options, with no configuration key, environment variable or CLI flag. `cli.Run` does not accept them; hosts that need them use `cli.NewRoot` and `cli.Execute`. Leaving all fields false preserves standard Kander behavior.
 

@@ -6,12 +6,20 @@ How the binary installs itself and which filesystem boundaries the configuration
 
 ### Upgrades
 
-Kander never looks for or installs a newer release of itself: neither bare `kander` nor any subcommand asks GitHub for a newer Kander release, and no kander replaces its own executable. The package manager that installed it upgrades it:
+Kander only reminds the user when a newer release is available and never downloads or replaces its own executable:
 
-- Homebrew: `brew update && brew upgrade dualface/tap/kander` for releases (`Formula/kander.rb`), `dualface/tap/kander-beta` for 2.x prereleases (`Formula/kander-beta.rb`).
-- WinGet: `winget upgrade --id Dualface.Kander` for releases, `Dualface.Kander.Beta` for 2.x prereleases, in the order "WinGet kander" below gives.
-- Microsoft Store: the Store; see [Windows Microsoft Store (MSIX)](windows-msix-store.md).
-- A direct install from a release archive: download the newer archive and run its `kander install`.
+- **TUI background check**: When bare `kander` opens the terminal board, it fetches `https://api.github.com/repos/dualface/kander/releases?per_page=100` in the background (5-second timeout, 8 MiB response cap, trusted-host redirect checks, `User-Agent: kander/<version>` only) without delaying the first screen or blocking input. Subcommands (`list`, `show`, `doctor`, `web`, …) never check.
+- **24-hour cache**: A successful check atomically saves the timestamp and the highest published stable and prerelease versions in `<client_home>/upgrade-check.json`. Launches within 24 hours reuse the cached catalog without sending a request and re-compare against the running binary's version so an upgrade clears the reminder immediately. Request failures, timeouts, or unparseable responses stay silent without modifying the cache; a corrupt cache file is treated as a cache miss.
+- **Exclusions**: The check is skipped (no request, no reminder) for development or commits-ahead builds, Microsoft Store installs (`install.Packaged`), WinGet installs, and embedded hosts with any `HostInstallPolicy` control enabled (`IgnoreHomebrewKander`, `NoServer`, or `NoWorkerService`).
+- **Target selection**: A stable release targets only the highest newer stable release (ignoring prereleases). A prerelease (`alpha`, `beta`, `rc`) prefers the highest newer stable release when one exists, and otherwise targets the highest newer prerelease. Draft releases are ignored.
+- **Status bar reminder and instructions overlay**: When a target exists, the board status bar shows the target version and key `u` without popping up a dialog (keeping chat, options, and help visible and clickable). Pressing `u` or clicking the reminder opens a scrollable overlay showing the current version, target version, install method, the single applicable copyable upgrade command, and notes (exit running Kander first; kanban data and configuration are preserved). Pressing `y` copies only the command (unwrapped, without notes) to the clipboard and reports the result inside the overlay; `Esc` closes it.
+- **Platform upgrade commands**:
+  - **Homebrew** (same formula `kander` or `kander-beta`): `brew update && brew trust dualface/tap && brew upgrade dualface/tap/<formula> && hash -r`.
+  - **Homebrew** (`kander-beta` moving to stable `kander`): `brew update && brew trust dualface/tap && brew uninstall kander-beta && hash -r && brew install dualface/tap/kander`.
+  - **Direct download on macOS and Linux**: `kander uninstall --yes && hash -r && brew update && brew trust dualface/tap && brew install dualface/tap/<formula>` (strongly recommending switching to Homebrew, with `https://brew.sh` and a link to this Upgrades section for manual archive upgrades).
+  - **Direct download on Windows**: a PowerShell script block (compatible with Windows PowerShell 5.1 and PowerShell 7) that downloads the architecture-matching zip and `checksums.txt` into `$env:TEMP`, verifies SHA-256 (stopping without running `kander.exe` on mismatch), extracts the archive, and runs `kander.exe install`.
+  - **WinGet / Microsoft Store**: WinGet packages (`Dualface.Kander` / `Dualface.Kander.Beta`) and Microsoft Store MSIX packages are upgraded by their package manager or Store (see [Windows Microsoft Store (MSIX)](windows-msix-store.md) and "WinGet kander" below) and do not show TUI upgrade reminders.
+  - **Manual archive upgrade**: download the newer release archive from GitHub Releases, verify its SHA-256 against `checksums.txt`, extract it, and run its `kander install`.
 
 After an upgrade the new binary finds that the install steps of its version have not completed, and bare `kander` enters the install flow (below), which speaks of an upgrade when the host already has an install.
 

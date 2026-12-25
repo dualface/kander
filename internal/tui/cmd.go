@@ -50,6 +50,7 @@ func requireTerminal() error {
 }
 
 var checkStartupCopy = install.CheckStartupCopy
+var checkUpgradeReminder = install.CheckUpgradeReminder
 
 var runStartupDoctor = firstLaunchDoctor
 var confirmDoctorContinue = waitDoctorAck
@@ -239,6 +240,8 @@ func launchBoardSession(
 	app.OpenProjectSession = defaultOverviewProjectOpener
 	app.ChangeWorkDir = os.Chdir
 	app.MinColumnWidth = clampMinColumnWidth(prefs.MinColumnWidth)
+	app.CheckUpgrade = checkUpgradeReminder
+	app.startUpgradeCheck()
 
 	if serverSession != nil {
 		attachRemoteBoard(app, serverSession)
