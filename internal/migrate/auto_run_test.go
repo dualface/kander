@@ -7,9 +7,13 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -534,4 +538,213 @@ func TestWizardCWDConfirmationHintsSymlinksAndServerImportRecordSeparation(t *te
 	testassert.NoErr(t, err)
 	_, recordedRaw := hostAfterServerImport.V1ImportOf(rawBoard)
 	testassert.False(t, recordedRaw, "kander server import must not write v1_imports record")
+}
+
+func TestRunAutoTentativeNameFailClosedAndRetry(t *testing.T) {
+	t.Run("connect failure stops before import and bind and retry completes", func(t *testing.T) {
+		home, cfgPath, clientHome := isolateMigrateEnv(t)
+		store, directSrv := startTestServer(t, filepath.Join(home, ".local", "share", "kander-server"))
+
+		otherBoard := filepath.Join(t.TempDir(), "other-connect")
+		bdirOther := makeEmptyV1BoardDirs(t, otherBoard)
+		writeV1Card(t, bdirOther, "todo", "20261225-unrelated-connect-task", "Unrelated card.")
+		_, err := store.ImportContext(t.Context(), "fail-connect", "", bdirOther)
+		testassert.NoErr(t, err)
+
+		var failVersion atomic.Bool
+		failVersion.Store(true)
+		proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if failVersion.Load() && r.URL.Path == "/api/v1/version" {
+				http.Error(w, "version probe failed", http.StatusServiceUnavailable)
+				return
+			}
+			store.Handler().ServeHTTP(w, r)
+		}))
+		t.Cleanup(proxySrv.Close)
+
+		writeTestScopeConfig(t, cfgPath, proxySrv.URL, "")
+		repo := filepath.Join(home, "works", "fail-connect")
+		testkit.InitGitRepo(t, testkit.WithDir(repo), testkit.WithInitialCommit())
+		boardDir := makeEmptyV1BoardDirs(t, repo)
+		writeV1Card(t, boardDir, "todo", "20261225-local-connect-task", "Local card.")
+
+		dec1, err := InspectAuto(t.Context(), AutoInspectOptions{Dir: repo})
+		testassert.NoErr(t, err)
+		testassert.Eq(t, dec1.Status, AutoImportNeeded)
+		testassert.True(t, dec1.Plan.ProjectNameTentative)
+		testassert.Eq(t, dec1.Plan.ProjectName, "fail-connect")
+
+		_, runErr := RunAuto(t.Context(), *dec1.Plan, AutoRunOptions{})
+		var stepErr *AutoStepError
+		testassert.True(t, errors.As(runErr, &stepErr), "expected AutoStepError, got %v", runErr)
+		testassert.Eq(t, stepErr.Step, "resolve")
+		testassert.Contains(t, stepErr.Reason, proxySrv.URL)
+		testassert.True(t, errors.Unwrap(stepErr) != nil)
+		testassert.Contains(t, stepErr.Reason, errors.Unwrap(stepErr).Error())
+		testassert.Eq(t, stepErr.RetryCommand, "kander migrate --from "+shellQuote(repo))
+
+		_, overlayErr := os.Stat(filepath.Join(repo, ".kander-config.json"))
+		testassert.True(t, os.IsNotExist(overlayErr), "failed resolve must not bind repository")
+
+		directCli, err := client.New(directSrv.URL, "verify-connect-fail")
+		testassert.NoErr(t, err)
+		projList, err := directCli.Projects(t.Context())
+		testassert.NoErr(t, err)
+		testassert.Len(t, projList.Projects, 1)
+		testassert.Eq(t, projList.Projects[0].Name, "fail-connect")
+		origTasks, err := directCli.Project(projList.Projects[0].ID).List(t.Context(), "")
+		testassert.NoErr(t, err)
+		testassert.Len(t, origTasks.Tasks, 1)
+		testassert.Eq(t, origTasks.Tasks[0].TaskID, "20261225-unrelated-connect-task")
+
+		hostRec, err := remote.ReadHostRecord(clientHome)
+		testassert.NoErr(t, err)
+		_, recorded := hostRec.V1ImportOf(boardDir)
+		testassert.False(t, recorded)
+		testassert.Eq(t, hostRec.V1MigrationGuidedAt, "")
+
+		failVersion.Store(false)
+		dec2, err := InspectAuto(t.Context(), AutoInspectOptions{Dir: repo})
+		testassert.NoErr(t, err)
+		testassert.Eq(t, dec2.Status, AutoImportNeeded)
+		testassert.Eq(t, dec2.Plan.ProjectName, "fail-connect-2")
+
+		res, err := RunAuto(t.Context(), *dec2.Plan, AutoRunOptions{})
+		testassert.NoErr(t, err)
+		testassert.Eq(t, res.ProjectName, "fail-connect-2")
+		testassert.Eq(t, res.Tasks, 1)
+
+		origTasksAfter, err := directCli.Project(projList.Projects[0].ID).List(t.Context(), "")
+		testassert.NoErr(t, err)
+		testassert.Len(t, origTasksAfter.Tasks, 1)
+		testassert.Eq(t, origTasksAfter.Tasks[0].TaskID, "20261225-unrelated-connect-task")
+	})
+
+	t.Run("query failure stops before import and bind and retry completes", func(t *testing.T) {
+		home, cfgPath, clientHome := isolateMigrateEnv(t)
+		store, directSrv := startTestServer(t, filepath.Join(home, ".local", "share", "kander-server"))
+
+		otherBoard := filepath.Join(t.TempDir(), "other-query")
+		bdirOther := makeEmptyV1BoardDirs(t, otherBoard)
+		writeV1Card(t, bdirOther, "todo", "20261225-unrelated-query-task", "Unrelated card.")
+		_, err := store.ImportContext(t.Context(), "fail-query", "", bdirOther)
+		testassert.NoErr(t, err)
+
+		var failVersion atomic.Bool
+		var failQuery atomic.Bool
+		failVersion.Store(true)
+		proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if failVersion.Load() && r.URL.Path == "/api/v1/version" {
+				http.Error(w, "version probe failed", http.StatusServiceUnavailable)
+				return
+			}
+			if failQuery.Load() && strings.HasPrefix(r.URL.Path, "/api/v1/projects/") {
+				http.Error(w, "project lookup failed", http.StatusInternalServerError)
+				return
+			}
+			store.Handler().ServeHTTP(w, r)
+		}))
+		t.Cleanup(proxySrv.Close)
+
+		writeTestScopeConfig(t, cfgPath, proxySrv.URL, "")
+		repo := filepath.Join(home, "works", "fail-query")
+		testkit.InitGitRepo(t, testkit.WithDir(repo), testkit.WithInitialCommit())
+		boardDir := makeEmptyV1BoardDirs(t, repo)
+		writeV1Card(t, boardDir, "todo", "20261225-local-query-task", "Local card.")
+
+		dec1, err := InspectAuto(t.Context(), AutoInspectOptions{Dir: repo})
+		testassert.NoErr(t, err)
+		testassert.Eq(t, dec1.Status, AutoImportNeeded)
+		testassert.True(t, dec1.Plan.ProjectNameTentative)
+
+		failVersion.Store(false)
+		failQuery.Store(true)
+
+		_, runErr := RunAuto(t.Context(), *dec1.Plan, AutoRunOptions{})
+		var stepErr *AutoStepError
+		testassert.True(t, errors.As(runErr, &stepErr), "expected AutoStepError, got %v", runErr)
+		testassert.Eq(t, stepErr.Step, "resolve")
+		testassert.Contains(t, stepErr.Reason, proxySrv.URL)
+		testassert.True(t, errors.Unwrap(stepErr) != nil)
+		testassert.Contains(t, stepErr.Reason, errors.Unwrap(stepErr).Error())
+		testassert.Eq(t, stepErr.RetryCommand, "kander migrate --from "+shellQuote(repo))
+
+		_, overlayErr := os.Stat(filepath.Join(repo, ".kander-config.json"))
+		testassert.True(t, os.IsNotExist(overlayErr), "failed query must not bind repository")
+
+		directCli, err := client.New(directSrv.URL, "verify-query-fail")
+		testassert.NoErr(t, err)
+		projList, err := directCli.Projects(t.Context())
+		testassert.NoErr(t, err)
+		testassert.Len(t, projList.Projects, 1)
+		testassert.Eq(t, projList.Projects[0].Name, "fail-query")
+		origTasks, err := directCli.Project(projList.Projects[0].ID).List(t.Context(), "")
+		testassert.NoErr(t, err)
+		testassert.Len(t, origTasks.Tasks, 1)
+		testassert.Eq(t, origTasks.Tasks[0].TaskID, "20261225-unrelated-query-task")
+
+		hostRec, err := remote.ReadHostRecord(clientHome)
+		testassert.NoErr(t, err)
+		_, recorded := hostRec.V1ImportOf(boardDir)
+		testassert.False(t, recorded)
+		testassert.Eq(t, hostRec.V1MigrationGuidedAt, "")
+
+		failQuery.Store(false)
+		dec2, err := InspectAuto(t.Context(), AutoInspectOptions{Dir: repo})
+		testassert.NoErr(t, err)
+		testassert.Eq(t, dec2.Status, AutoImportNeeded)
+		testassert.Eq(t, dec2.Plan.ProjectName, "fail-query-2")
+
+		res, err := RunAuto(t.Context(), *dec2.Plan, AutoRunOptions{})
+		testassert.NoErr(t, err)
+		testassert.Eq(t, res.ProjectName, "fail-query-2")
+		testassert.Eq(t, res.Tasks, 1)
+
+		origTasksAfter, err := directCli.Project(projList.Projects[0].ID).List(t.Context(), "")
+		testassert.NoErr(t, err)
+		testassert.Len(t, origTasksAfter.Tasks, 1)
+		testassert.Eq(t, origTasksAfter.Tasks[0].TaskID, "20261225-unrelated-query-task")
+	})
+
+	t.Run("tentative resolution avoids unbound same-name project with unrelated tasks", func(t *testing.T) {
+		home, cfgPath, _ := isolateMigrateEnv(t)
+		store, httpSrv := startTestServer(t, filepath.Join(home, ".local", "share", "kander-server"))
+		writeTestScopeConfig(t, cfgPath, httpSrv.URL, "")
+
+		otherBoard := filepath.Join(t.TempDir(), "other-unbound")
+		bdirOther := makeEmptyV1BoardDirs(t, otherBoard)
+		writeV1Card(t, bdirOther, "todo", "20261225-unrelated-unbound-task", "Unrelated card.")
+		_, err := store.ImportContext(t.Context(), "same-unbound", "", bdirOther)
+		testassert.NoErr(t, err)
+
+		repo := filepath.Join(home, "works", "same-unbound")
+		testkit.InitGitRepo(t, testkit.WithDir(repo), testkit.WithInitialCommit())
+		boardDir := makeEmptyV1BoardDirs(t, repo)
+		writeV1Card(t, boardDir, "todo", "20261225-my-unbound-task", "My card.")
+
+		plan := AutoPlan{
+			ProjectRoot:          repo,
+			BoardDir:             boardDir,
+			TotalCards:           1,
+			CardIDs:              []string{"20261225-my-unbound-task"},
+			ProjectName:          "same-unbound",
+			ProjectNameTentative: true,
+			Binding:              "local",
+			ServerURL:            httpSrv.URL,
+		}
+
+		res, err := RunAuto(t.Context(), plan, AutoRunOptions{})
+		testassert.NoErr(t, err)
+		testassert.Eq(t, res.ProjectName, "same-unbound-2")
+		testassert.Eq(t, res.Tasks, 1)
+
+		cli, err := client.New(httpSrv.URL, "verify-unbound-resolve")
+		testassert.NoErr(t, err)
+		origProj, err := cli.ProjectByName(t.Context(), "same-unbound")
+		testassert.NoErr(t, err)
+		origTasks, err := cli.Project(origProj.ID).List(t.Context(), "")
+		testassert.NoErr(t, err)
+		testassert.Len(t, origTasks.Tasks, 1)
+		testassert.Eq(t, origTasks.Tasks[0].TaskID, "20261225-unrelated-unbound-task")
+	})
 }

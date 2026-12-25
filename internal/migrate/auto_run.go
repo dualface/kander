@@ -374,37 +374,50 @@ func RunAuto(ctx context.Context, plan AutoPlan, opts AutoRunOptions) (AutoResul
 		emitProgress("resolve", config.Text("migrate.auto_progress_resolve"), 0, 0)
 		resolveCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		cli, cliErr := newReadOnlyProbeClient(resolveCtx, targetURL)
-		if cliErr == nil {
-			cand := buildCandidate(resolveCtx, plan.ProjectRoot, plan.BoardDir)
-			var localBinding string
-			if homeErr == nil && home != "" {
-				if repo, rerr := remote.ResolveRepositoryBinding(resolveCtx, home, plan.ProjectRoot, false); rerr == nil || errors.Is(rerr, remote.ErrUnsafeOrigin) {
-					localBinding = repo.Local
-				}
-			}
-			cardIDs := plan.CardIDs
-			if len(cardIDs) == 0 {
-				cardIDs, _ = collectV1BoardCards(plan.BoardDir)
-			}
-			resolvedName, matched, nerr := inferAvailableProjectName(resolveCtx, cli, cand, cardIDs, localBinding)
-			if nerr == nil {
-				finalName = resolvedName
-				if matched != nil && matched.Remote != "" {
-					if api.IsLocalRemote(matched.Remote) {
-						finalBinding = "local"
-						finalGitRemote = ""
-						finalExplicitLocal = true
-						finalDeferred = false
-					} else {
-						finalBinding = "origin"
-						finalGitRemote = matched.Remote
-						finalExplicitLocal = false
-						finalDeferred = false
-					}
-				}
+		if cliErr != nil {
+			cancel()
+			return AutoResult{}, &AutoStepError{
+				Step:         "resolve",
+				Reason:       config.Text("migrate.auto_resolve_failed", targetURL, cliErr.Error()),
+				RetryCommand: "kander migrate --from " + shellQuote(plan.ProjectRoot),
+				Err:          cliErr,
 			}
 		}
+		cand := buildCandidate(resolveCtx, plan.ProjectRoot, plan.BoardDir)
+		var localBinding string
+		if homeErr == nil && home != "" {
+			if repo, rerr := remote.ResolveRepositoryBinding(resolveCtx, home, plan.ProjectRoot, false); rerr == nil || errors.Is(rerr, remote.ErrUnsafeOrigin) {
+				localBinding = repo.Local
+			}
+		}
+		cardIDs := plan.CardIDs
+		if len(cardIDs) == 0 {
+			cardIDs, _ = collectV1BoardCards(plan.BoardDir)
+		}
+		resolvedName, matched, nerr := inferAvailableProjectName(resolveCtx, cli, cand, cardIDs, localBinding)
 		cancel()
+		if nerr != nil {
+			return AutoResult{}, &AutoStepError{
+				Step:         "resolve",
+				Reason:       config.Text("migrate.auto_resolve_failed", targetURL, nerr.Error()),
+				RetryCommand: "kander migrate --from " + shellQuote(plan.ProjectRoot),
+				Err:          nerr,
+			}
+		}
+		finalName = resolvedName
+		if matched != nil && matched.Remote != "" {
+			if api.IsLocalRemote(matched.Remote) {
+				finalBinding = "local"
+				finalGitRemote = ""
+				finalExplicitLocal = true
+				finalDeferred = false
+			} else {
+				finalBinding = "origin"
+				finalGitRemote = matched.Remote
+				finalExplicitLocal = false
+				finalDeferred = false
+			}
+		}
 	}
 
 	if opts.RunImport == nil {

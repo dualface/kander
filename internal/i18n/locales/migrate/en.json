@@ -142,5 +142,6 @@
   "migrate.auto_progress_probe": "Checking server at {{.V0}}...",
   "migrate.auto_progress_install": "Preparing Kander v2 installation...",
   "migrate.auto_progress_resolve": "Confirming project name on server...",
+  "migrate.auto_resolve_failed": "Cannot confirm project name on server {{.V0}}: {{.V1}}",
   "migrate.auto_progress_init": "Binding project {{.V0}}..."
 }

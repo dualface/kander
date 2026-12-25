@@ -142,5 +142,6 @@
   "migrate.auto_progress_probe": "正在探测服务端 {{.V0}}...",
   "migrate.auto_progress_install": "正在准备 Kander v2 安装环境...",
   "migrate.auto_progress_resolve": "正在与服务端确认项目名称...",
+  "migrate.auto_resolve_failed": "无法在服务端 {{.V0}} 上确认项目名称：{{.V1}}",
   "migrate.auto_progress_init": "正在绑定项目 {{.V0}}..."
 }

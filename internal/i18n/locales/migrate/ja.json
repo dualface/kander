@@ -142,5 +142,6 @@
   "migrate.auto_progress_probe": "サーバー {{.V0}} を確認中...",
   "migrate.auto_progress_install": "Kander v2 環境を準備中...",
   "migrate.auto_progress_resolve": "サーバー上でプロジェクト名を確定中...",
+  "migrate.auto_resolve_failed": "サーバー {{.V0}} 上でプロジェクト名を確認できません：{{.V1}}",
   "migrate.auto_progress_init": "プロジェクト {{.V0}} をバインド中..."
 }
