@@ -135,8 +135,39 @@ func compactStamp(value string) string {
 	return value
 }
 
-// renderStatusBar is the bottom status bar: segmented information on the left, the most used keys on the right.
-// The full key table belongs to the ? help overlay, so the status bar no longer carries a long truncated hint.
+type statusEntry struct {
+	label  string
+	action statusAction
+}
+
+func joinStatusEntries(entries []statusEntry) string {
+	labels := make([]string, len(entries))
+	for index, entry := range entries {
+		labels[index] = entry.label
+	}
+	return strings.Join(labels, " | ") + " "
+}
+
+func (a *App) statusBarEntries(w int) ([]statusEntry, string) {
+	base := []statusEntry{
+		{a.Context.StatusChat, statusActionChat},
+		{a.Context.StatusOptions, statusActionOptions},
+		{a.Context.StatusHelp, statusActionHelp},
+	}
+	if a.AvailableUpdate == nil {
+		return base, joinStatusEntries(base)
+	}
+	full := append([]statusEntry{{t("update.status_reminder", a.AvailableUpdate.Version), statusActionUpdate}}, base...)
+	if right := joinStatusEntries(full); displayWidth(right) <= w {
+		return full, right
+	}
+	compact := append([]statusEntry{{"u v" + a.AvailableUpdate.Version, statusActionUpdate}}, base...)
+	if right := joinStatusEntries(compact); displayWidth(right) <= w {
+		return compact, right
+	}
+	return base, joinStatusEntries(base)
+}
+
 func (a *App) renderStatusBar(p palette, w, visible int) string {
 	a.statusHits = nil
 	if notice := a.transientNotice(); notice != "" {
@@ -148,26 +179,20 @@ func (a *App) renderStatusBar(p palette, w, visible int) string {
 		itoa(a.visibleTaskCount()) + " " + a.Context.CardUnit,
 	}
 	left := " " + strings.Join(segments, "  "+a.Glyphs["vbar"]+"  ")
-	entries := []struct {
-		label  string
-		action statusAction
-	}{
-		{a.Context.StatusChat, statusActionChat},
-		{a.Context.StatusOptions, statusActionOptions},
-		{a.Context.StatusHelp, statusActionHelp},
-	}
-	labels := make([]string, len(entries))
-	for index, entry := range entries {
-		labels[index] = entry.label
-	}
-	right := strings.Join(labels, " | ") + " "
-	gap := w - displayWidth(left) - displayWidth(right)
-	if gap < 1 {
-		left = clipText(left, max(0, w-displayWidth(right)-1))
-		gap = max(0, w-displayWidth(left)-displayWidth(right))
-	}
-	if displayWidth(right) > w {
+	entries, right := a.statusBarEntries(w)
+	rightWidth := displayWidth(right)
+	if rightWidth > w {
 		return styleFor("footer", p).Render(padLine(clipText(left, w), w))
+	}
+	gap := w - displayWidth(left) - rightWidth
+	if gap < 1 {
+		leftLimit := max(0, w-rightWidth-1)
+		if leftLimit == 0 {
+			left = ""
+		} else {
+			left = clipText(left, leftLimit)
+		}
+		gap = max(0, w-displayWidth(left)-rightWidth)
 	}
 	x := displayWidth(left) + gap
 	for _, entry := range entries {

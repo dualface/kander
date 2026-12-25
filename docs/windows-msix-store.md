@@ -24,9 +24,9 @@ The approach follows the QuickTUI server Store package: an MSIX bundle for x64 a
 
 All of this applies only while `install.Packaged()` is true; every other install behaves as before.
 
-- Updates belong to the Store. The bare-TUI startup check (`install.CheckUpdate`) returns no update without any network request, so no update dialog appears. `install.ApplyUpdate` refuses before any download or file write with `install.update_store_managed` ("kander was installed from Microsoft Store; updates are managed by Microsoft Store").
+- Updates belong to the Store. The bare-TUI startup check (`install.CheckUpdate`) returns no update without any network request, so no upgrade reminder appears.
 - No PATH copy. The bare-TUI startup copy question (`install.CheckStartupCopy`) is skipped, and `kander install` in global scope does not copy the binary and prints no PATH hint: the execution alias is already on PATH, and a copy outside the package would leave the Store's update channel.
-- A project install still copies the binary into `<main worktree>/.kander/bin`. That copy has no package identity and behaves like any direct install, including self-updates.
+- A project install still copies the binary into `<main worktree>/.kander/bin`. That copy has no package identity and behaves like any direct install.
 
 ## Build
 
@@ -95,7 +95,7 @@ Record each result:
 
 1. `kander version` through the alias prints the build version; `(Get-Process kander).Path` is under `WindowsApps`.
 2. The Start menu entry opens the board in a terminal window.
-3. Bare `kander` shows no PATH copy question and no update dialog, even when a newer GitHub release exists.
+3. Bare `kander` shows no PATH copy question and no upgrade reminder, even when a newer GitHub release exists.
 4. `kander install` (global) copies no binary and prints no PATH hint.
 5. `kander start` on a test card: the agent outside the package reads the task file under `%TEMP%`.
 6. `kander review` on a test card: the reviewer starts, finishes, and its processes are collected.

@@ -1,13 +1,7 @@
 package install
 
 import (
-	"archive/tar"
-	"archive/zip"
-	"bytes"
-	"compress/gzip"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,59 +9,70 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
-	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
-	"sync"
 	"time"
 
+	"github.com/dualface/kander/internal/config"
+	"github.com/dualface/kander/internal/fs"
 	"github.com/dualface/kander/internal/version"
 )
 
+type InstallMethod string
+
 const (
-	latestReleaseURL = "https://api.github.com/repos/dualface/kander/releases/latest"
-	maxReleaseJSON   = 1 << 20
-	maxChecksums     = 1 << 20
-	maxArchive       = 128 << 20
-	maxUpdateBinary  = 128 << 20
-	maxDiagnostic    = 64 << 10
+	InstallMethodHomebrew InstallMethod = "homebrew"
+	InstallMethodDirect   InstallMethod = "direct"
 )
 
-// UpdateInfo describes one newer stable release compatible with this binary.
+const (
+	UpdateNoteExitFirst  = "update.note_exit_first"
+	UpdateNoteDataKept   = "update.note_data_kept"
+	UpdateNoteImportV2   = "update.note_import_v2"
+	UpdateNotePreferBrew = "update.note_prefer_brew"
+	UpdateNoteManualDoc  = "update.note_manual_doc"
+)
+
+const (
+	brewTap             = "dualface/tap"
+	brewFormula         = "dualface/tap/kander"
+	defaultReleasesURL  = "https://api.github.com/repos/dualface/kander/releases?per_page=100"
+	maxReleaseJSON      = 8 << 20
+	updateCheckTimeout  = 5 * time.Second
+	updateCacheTTL      = 24 * time.Hour
+	updateCacheFileName = "update-check.json"
+)
+
 type UpdateInfo struct {
-	Current   string
-	Version   string
-	AssetName string
-	Brew      bool
+	Current       string
+	Version       string
+	InstallMethod InstallMethod
+	ExecPath      string
+	Command       string
+	NoteKeys      []string
 }
 
-// UpdateResult records the verified binary to restart and bounded command output.
-type UpdateResult struct {
-	Path       string
-	Version    string
-	Diagnostic string
+type updateCacheRecord struct {
+	CheckedAt     time.Time `json:"checked_at"`
+	LatestVersion string    `json:"latest_version"`
 }
-
-// brewFormula pins the upgrade target to this tap so a conflicting
-// short-name formula can never be selected instead.
-const brewFormula = "dualface/tap/kander"
 
 var (
-	updateCheckHTTPClient    = newUpdateHTTPClient(5 * time.Second)
-	updateDownloadHTTPClient = newUpdateHTTPClient(10 * time.Minute)
-	updateLookPath           = exec.LookPath
-	runBrew                  = runBrewCommand
-	probeBinary              = validateUpdateBinary
+	updateReleasesURL     = defaultReleasesURL
+	updateAllowedHost     = allowedUpdateHost
+	updateCheckHTTPClient = newUpdateHTTPClient(updateCheckTimeout)
+	updateNow             = time.Now
+	updateExecutable      = os.Executable
+	updateCachePath       = defaultUpdateCachePath
 )
 
 func newUpdateHTTPClient(timeout time.Duration) *http.Client {
 	return &http.Client{
 		Timeout: timeout,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 5 || !allowedUpdateHost(req.URL) {
-				return errors.New("update download redirected to an untrusted host")
+			if len(via) >= 5 || !updateAllowedHost(req.URL) {
+				return errors.New("update check redirected to an untrusted host")
 			}
 			return nil
 		},
@@ -86,50 +91,166 @@ func allowedUpdateHost(u *url.URL) bool {
 	}
 }
 
-func updateAssetName(goos, goarch string) (string, bool) {
-	if (goos != "linux" && goos != "darwin" && goos != "windows") || (goarch != "amd64" && goarch != "arm64") {
-		return "", false
-	}
-	ext := ".tar.gz"
-	if goos == "windows" {
-		ext = ".zip"
-	}
-	return "kander-" + goos + "-" + goarch + ext, true
+func supportedUpdatePlatform(goos, goarch string) bool {
+	return (goos == "linux" || goos == "darwin" || goos == "windows") &&
+		(goarch == "amd64" || goarch == "arm64")
 }
 
-// CheckUpdate queries the latest stable GitHub release. No update is (nil, nil).
-// A Microsoft Store install never checks: the Store delivers its updates.
-func CheckUpdate(ctx context.Context) (*UpdateInfo, error) {
-	if Packaged() {
-		return nil, nil
+func isStableReleaseVersion(value string) bool {
+	trimmed := strings.TrimPrefix(strings.TrimSpace(value), "v")
+	return trimmed != "" && version.Valid(trimmed) && !strings.Contains(trimmed, "-")
+}
+
+func posixSingleQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
+}
+
+func windowsUpgradeCommand(goarch, target string) string {
+	asset := "kander-windows-" + goarch + ".zip"
+	base := "https://github.com/dualface/kander/releases/download/v" + target
+	lines := []string{
+		"& {",
+		"  $ErrorActionPreference = 'Stop'",
+		"  $ProgressPreference = 'SilentlyContinue'",
+		"  if ($PSVersionTable.PSVersion.Major -lt 6) { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 }",
+		"  $asset = '" + asset + "'",
+		"  $base = '" + base + "'",
+		"  $dir = Join-Path $env:TEMP ('kander-upgrade-' + [guid]::NewGuid().ToString('N'))",
+		"  try {",
+		"    New-Item -ItemType Directory -Path $dir -Force | Out-Null",
+		"    $zip = Join-Path $dir $asset",
+		"    $sum = Join-Path $dir 'checksums.txt'",
+		"    Invoke-WebRequest -UseBasicParsing -Uri \"$base/$asset\" -OutFile $zip",
+		"    Invoke-WebRequest -UseBasicParsing -Uri \"$base/checksums.txt\" -OutFile $sum",
+		"    $m = @(Get-Content $sum | Where-Object { $_ -match ('^([0-9a-fA-F]{64})\\s+\\*?' + [regex]::Escape($asset) + '$') })",
+		"    if ($m.Count -ne 1) { throw \"checksum not found for $asset\" }",
+		"    $want = ($m[0] -split '\\s+')[0].ToLowerInvariant()",
+		"    $got = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()",
+		"    if ($got -ne $want) { throw \"SHA-256 mismatch: got $got, want $want\" }",
+		"    $out = Join-Path $dir 'out'",
+		"    Expand-Archive -Path $zip -DestinationPath $out -Force",
+		"    & (Join-Path $out 'kander.exe') install",
+		"  } finally {",
+		"    Remove-Item -Path $dir -Recurse -Force -ErrorAction SilentlyContinue",
+		"  }",
+		"}",
 	}
-	current := version.String()
-	if !version.Valid(current) || strings.Contains(strings.TrimPrefix(current, "v"), "-") {
-		return nil, nil
+	return strings.Join(lines, "\n")
+}
+
+func UpgradeInstructions(goos, goarch string, method InstallMethod, execPath, target string) (string, []string, bool) {
+	if !supportedUpdatePlatform(goos, goarch) || !isStableReleaseVersion(target) {
+		return "", nil, false
 	}
-	asset, ok := updateAssetName(runtime.GOOS, runtime.GOARCH)
-	if !ok {
-		return nil, nil
+	normalizedTarget := strings.TrimPrefix(strings.TrimSpace(target), "v")
+	noteKeys := []string{UpdateNoteExitFirst, UpdateNoteDataKept}
+	if version.Compare(normalizedTarget, "2.0.0") >= 0 {
+		noteKeys = append(noteKeys, UpdateNoteImportV2)
 	}
-	checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	body, err := updateGet(checkCtx, updateCheckHTTPClient, latestReleaseURL, maxReleaseJSON)
+	switch {
+	case method == InstallMethodHomebrew && (goos == "darwin" || goos == "linux"):
+		return "brew update && brew trust " + brewTap + " && brew upgrade " + brewFormula + " && hash -r", noteKeys, true
+	case method == InstallMethodDirect && (goos == "darwin" || goos == "linux"):
+		if strings.TrimSpace(execPath) == "" {
+			return "", nil, false
+		}
+		command := "brew update && brew trust " + brewTap + " && kander uninstall --yes && rm -- " + posixSingleQuote(execPath) + " && hash -r && brew install " + brewFormula
+		noteKeys = append(noteKeys, UpdateNotePreferBrew, UpdateNoteManualDoc)
+		return command, noteKeys, true
+	case method == InstallMethodDirect && goos == "windows":
+		return windowsUpgradeCommand(goarch, normalizedTarget), noteKeys, true
+	default:
+		return "", nil, false
+	}
+}
+
+func defaultUpdateCachePath() (string, error) {
+	paths, err := config.GlobalInstallPaths()
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	var release struct {
+	return filepath.Join(paths.ShareDir, updateCacheFileName), nil
+}
+
+func readUpdateCache() (updateCacheRecord, bool) {
+	path, err := updateCachePath()
+	if err != nil {
+		return updateCacheRecord{}, false
+	}
+	anchor, err := fileAnchor(path)
+	if err != nil {
+		return updateCacheRecord{}, false
+	}
+	data, ok, err := fs.ReadRegularFileIfExists(anchor, path)
+	if err != nil || !ok {
+		return updateCacheRecord{}, false
+	}
+	var record updateCacheRecord
+	if err := json.Unmarshal(data, &record); err != nil {
+		return updateCacheRecord{}, false
+	}
+	if record.CheckedAt.IsZero() {
+		return updateCacheRecord{}, false
+	}
+	record.LatestVersion = strings.TrimPrefix(strings.TrimSpace(record.LatestVersion), "v")
+	if record.LatestVersion != "" && !isStableReleaseVersion(record.LatestVersion) {
+		return updateCacheRecord{}, false
+	}
+	return record, true
+}
+
+func writeUpdateCache(record updateCacheRecord) error {
+	path, err := updateCachePath()
+	if err != nil {
+		return err
+	}
+	if err := fs.EnsureInheritedDirectoryPath(filepath.Dir(path)); err != nil {
+		return err
+	}
+	anchor, err := fileAnchor(path)
+	if err != nil {
+		return err
+	}
+	payload, err := json.Marshal(record)
+	if err != nil {
+		return err
+	}
+	return fs.WriteBytesAtomicInherited(anchor, path, append(payload, '\n'), true)
+}
+
+func selectHighestStableRelease(body []byte) (string, error) {
+	var releases []struct {
 		TagName    string `json:"tag_name"`
 		Draft      bool   `json:"draft"`
 		Prerelease bool   `json:"prerelease"`
 	}
-	if err := json.Unmarshal(body, &release); err != nil {
-		return nil, fmt.Errorf("decode latest release: %w", err)
+	if err := json.Unmarshal(body, &releases); err != nil {
+		return "", fmt.Errorf("decode releases: %w", err)
 	}
-	target := strings.TrimPrefix(strings.TrimSpace(release.TagName), "v")
-	if release.Draft || release.Prerelease || !version.Valid(target) || strings.Contains(target, "-") || version.Compare(target, current) <= 0 {
+	if releases == nil {
+		return "", errors.New("decode releases: empty payload")
+	}
+	best := ""
+	for _, release := range releases {
+		if release.Draft || release.Prerelease {
+			continue
+		}
+		candidate := strings.TrimPrefix(strings.TrimSpace(release.TagName), "v")
+		if !isStableReleaseVersion(candidate) {
+			continue
+		}
+		if best == "" || version.Compare(candidate, best) > 0 {
+			best = candidate
+		}
+	}
+	return best, nil
+}
+
+func buildUpdateInfo(current, target string) (*UpdateInfo, error) {
+	if target == "" || !isStableReleaseVersion(target) || version.Compare(target, current) <= 0 {
 		return nil, nil
 	}
-	exe, err := os.Executable()
+	exe, err := updateExecutable()
 	if err != nil {
 		return nil, fmt.Errorf("resolve current executable: %w", err)
 	}
@@ -137,7 +258,58 @@ func CheckUpdate(ctx context.Context) (*UpdateInfo, error) {
 	if err != nil {
 		resolved = exe
 	}
-	return &UpdateInfo{Current: current, Version: target, AssetName: asset, Brew: isBrewManaged(resolved)}, nil
+	if abs, err := filepath.Abs(resolved); err == nil {
+		resolved = abs
+	}
+	method := InstallMethodDirect
+	if isBrewManaged(resolved) {
+		method = InstallMethodHomebrew
+	}
+	command, noteKeys, ok := UpgradeInstructions(runtime.GOOS, runtime.GOARCH, method, resolved, target)
+	if !ok {
+		return nil, nil
+	}
+	return &UpdateInfo{
+		Current:       current,
+		Version:       target,
+		InstallMethod: method,
+		ExecPath:      resolved,
+		Command:       command,
+		NoteKeys:      noteKeys,
+	}, nil
+}
+
+func CheckUpdate(ctx context.Context) (*UpdateInfo, error) {
+	if Packaged() {
+		return nil, nil
+	}
+	currentRaw := version.String()
+	if !isStableReleaseVersion(currentRaw) {
+		return nil, nil
+	}
+	current := strings.TrimPrefix(strings.TrimSpace(currentRaw), "v")
+	if !supportedUpdatePlatform(runtime.GOOS, runtime.GOARCH) {
+		return nil, nil
+	}
+	now := updateNow().UTC()
+	if cached, ok := readUpdateCache(); ok {
+		elapsed := now.Sub(cached.CheckedAt)
+		if elapsed >= 0 && elapsed < updateCacheTTL {
+			return buildUpdateInfo(current, cached.LatestVersion)
+		}
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, updateCheckTimeout)
+	defer cancel()
+	body, err := updateGet(checkCtx, updateCheckHTTPClient, updateReleasesURL, maxReleaseJSON)
+	if err != nil {
+		return nil, err
+	}
+	highest, err := selectHighestStableRelease(body)
+	if err != nil {
+		return nil, err
+	}
+	_ = writeUpdateCache(updateCacheRecord{CheckedAt: now, LatestVersion: highest})
+	return buildUpdateInfo(current, highest)
 }
 
 func updateGet(ctx context.Context, client *http.Client, rawURL string, limit int64) ([]byte, error) {
@@ -152,7 +324,7 @@ func updateGet(ctx context.Context, client *http.Client, rawURL string, limit in
 		return nil, fmt.Errorf("request update: %w", err)
 	}
 	defer response.Body.Close()
-	if response.Request == nil || !allowedUpdateHost(response.Request.URL) {
+	if response.Request == nil || !updateAllowedHost(response.Request.URL) {
 		return nil, errors.New("update response came from an untrusted host")
 	}
 	if response.StatusCode != http.StatusOK {
@@ -167,260 +339,4 @@ func updateGet(ctx context.Context, client *http.Client, rawURL string, limit in
 		return nil, errors.New("update response exceeds size limit")
 	}
 	return data, nil
-}
-
-// ApplyUpdate installs info and returns the verified executable path.
-// A Microsoft Store install refuses before any download or file write.
-func ApplyUpdate(ctx context.Context, info UpdateInfo) (UpdateResult, error) {
-	if Packaged() {
-		return UpdateResult{}, errStoreManaged()
-	}
-	if !version.Valid(info.Version) || strings.Contains(info.Version, "-") {
-		return UpdateResult{}, errors.New("invalid update version")
-	}
-	expectedAsset, ok := updateAssetName(runtime.GOOS, runtime.GOARCH)
-	if !ok || info.AssetName != expectedAsset {
-		return UpdateResult{}, errors.New("update asset does not match this platform")
-	}
-	exe, err := os.Executable()
-	if err != nil {
-		return UpdateResult{}, fmt.Errorf("resolve current executable: %w", err)
-	}
-	resolved, err := filepath.EvalSymlinks(exe)
-	if err != nil {
-		resolved = exe
-	}
-	info.Brew = isBrewManaged(resolved)
-	if info.Brew {
-		return applyBrewUpdate(ctx, info)
-	}
-	return applyDirectUpdate(ctx, info, resolved)
-}
-
-func applyBrewUpdate(ctx context.Context, info UpdateInfo) (UpdateResult, error) {
-	brew, err := updateLookPath("brew")
-	if err != nil {
-		return UpdateResult{}, errors.New("Homebrew executable not found")
-	}
-	var output limitedBuffer
-	// A stale local tap makes `brew upgrade` succeed without installing
-	// anything, so refresh the tap metadata before upgrading.
-	if err := runBrew(ctx, brew, &output, "update"); err != nil {
-		return UpdateResult{Diagnostic: output.String()}, fmt.Errorf("brew update: %w", err)
-	}
-	if err := runBrew(ctx, brew, &output, "upgrade", brewFormula); err != nil {
-		return UpdateResult{Diagnostic: output.String()}, fmt.Errorf("brew upgrade %s: %w", brewFormula, err)
-	}
-	installed, err := updateLookPath(binaryName())
-	if err != nil {
-		return UpdateResult{Diagnostic: output.String()}, errors.New("updated kander not found on PATH")
-	}
-	got, err := probeBinary(ctx, installed)
-	if err != nil || version.Compare(got, info.Version) < 0 {
-		if err == nil {
-			err = fmt.Errorf("updated kander reports %s, expected at least %s", got, info.Version)
-		}
-		return UpdateResult{Diagnostic: output.String()}, err
-	}
-	return UpdateResult{Path: installed, Version: got, Diagnostic: output.String()}, nil
-}
-
-func runBrewCommand(ctx context.Context, brew string, output io.Writer, args ...string) error {
-	cmd := exec.CommandContext(ctx, brew, args...)
-	cmd.Stdout, cmd.Stderr = output, output
-	return cmd.Run()
-}
-
-func applyDirectUpdate(ctx context.Context, info UpdateInfo, dest string) (UpdateResult, error) {
-	tag := "v" + strings.TrimPrefix(info.Version, "v")
-	base := "https://github.com/dualface/kander/releases/download/" + tag + "/"
-	checksums, err := updateGet(ctx, updateDownloadHTTPClient, base+"checksums.txt", maxChecksums)
-	if err != nil {
-		return UpdateResult{}, err
-	}
-	want, err := checksumFor(checksums, info.AssetName)
-	if err != nil {
-		return UpdateResult{}, err
-	}
-	archive, err := updateGet(ctx, updateDownloadHTTPClient, base+info.AssetName, maxArchive)
-	if err != nil {
-		return UpdateResult{}, err
-	}
-	got := sha256.Sum256(archive)
-	if !bytes.Equal(got[:], want) {
-		return UpdateResult{}, errors.New("update archive checksum mismatch")
-	}
-	binary, err := extractUpdateBinary(info.AssetName, archive)
-	if err != nil {
-		return UpdateResult{}, err
-	}
-	tempDir, err := os.MkdirTemp("", "kander-update-*")
-	if err != nil {
-		return UpdateResult{}, err
-	}
-	defer os.RemoveAll(tempDir)
-	staged := filepath.Join(tempDir, binaryName())
-	if err := os.WriteFile(staged, binary, 0o700); err != nil {
-		return UpdateResult{}, err
-	}
-	gotVersion, err := probeBinary(ctx, staged)
-	if err != nil {
-		return UpdateResult{}, err
-	}
-	if version.Compare(gotVersion, info.Version) != 0 {
-		return UpdateResult{}, fmt.Errorf("update binary reports %s, expected %s", gotVersion, info.Version)
-	}
-	if err := writeBinary(dest, binary); err != nil {
-		return UpdateResult{}, fmt.Errorf("replace current executable: %w", err)
-	}
-	return UpdateResult{Path: dest, Version: gotVersion}, nil
-}
-
-func checksumFor(data []byte, name string) ([]byte, error) {
-	var match []byte
-	for line := range strings.SplitSeq(string(data), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) != 2 || strings.TrimPrefix(fields[1], "*") != name {
-			continue
-		}
-		decoded, err := hex.DecodeString(fields[0])
-		if err != nil || len(decoded) != sha256.Size || match != nil {
-			return nil, fmt.Errorf("expected exactly one valid checksum for %s", name)
-		}
-		match = decoded
-	}
-	if match == nil {
-		return nil, fmt.Errorf("expected exactly one valid checksum for %s", name)
-	}
-	return match, nil
-}
-
-func extractUpdateBinary(asset string, data []byte) ([]byte, error) {
-	if strings.HasSuffix(asset, ".zip") {
-		return extractUpdateZip(data)
-	}
-	return extractUpdateTar(data)
-}
-
-func extractUpdateTar(data []byte) ([]byte, error) {
-	gz, err := gzip.NewReader(bytes.NewReader(data))
-	if err != nil {
-		return nil, fmt.Errorf("open update archive: %w", err)
-	}
-	defer gz.Close()
-	reader := tar.NewReader(gz)
-	var binary []byte
-	for {
-		header, err := reader.Next()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return nil, fmt.Errorf("read update archive: %w", err)
-		}
-		if !safeArchiveName(header.Name) || header.Typeflag != tar.TypeReg || path.Base(header.Name) != binaryName() || binary != nil {
-			return nil, errors.New("update archive has an unsafe or unexpected entry")
-		}
-		binary, err = readLimited(reader, maxUpdateBinary)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if len(binary) == 0 {
-		return nil, errors.New("update archive does not contain kander")
-	}
-	return binary, nil
-}
-
-func extractUpdateZip(data []byte) ([]byte, error) {
-	reader, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
-	if err != nil {
-		return nil, fmt.Errorf("open update archive: %w", err)
-	}
-	var binary []byte
-	for _, file := range reader.File {
-		if !safeArchiveName(file.Name) || !file.Mode().IsRegular() || path.Base(file.Name) != binaryName() || binary != nil {
-			return nil, errors.New("update archive has an unsafe or unexpected entry")
-		}
-		stream, err := file.Open()
-		if err != nil {
-			return nil, err
-		}
-		binary, err = readLimited(stream, maxUpdateBinary)
-		stream.Close()
-		if err != nil {
-			return nil, err
-		}
-	}
-	if len(binary) == 0 {
-		return nil, errors.New("update archive does not contain kander")
-	}
-	return binary, nil
-}
-
-func safeArchiveName(name string) bool {
-	return name != "" && !strings.Contains(name, "\\") && !path.IsAbs(name) && path.Clean(name) == name && name != "." && !strings.HasPrefix(name, "../")
-}
-
-func readLimited(reader io.Reader, limit int64) ([]byte, error) {
-	data, err := io.ReadAll(io.LimitReader(reader, limit+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(data)) > limit {
-		return nil, errors.New("update binary exceeds size limit")
-	}
-	return data, nil
-}
-
-func validateUpdateBinary(ctx context.Context, binary string) (string, error) {
-	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	output, err := exec.CommandContext(probeCtx, binary, "version").Output()
-	if err != nil {
-		return "", fmt.Errorf("validate update binary: %w", err)
-	}
-	line, _, _ := strings.Cut(string(output), "\n")
-	reported := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "kander"))
-	if !version.Valid(reported) {
-		return "", errors.New("update binary reported an invalid version")
-	}
-	return reported, nil
-}
-
-type limitedBuffer struct {
-	mu        sync.Mutex
-	data      []byte
-	truncated bool
-}
-
-func (b *limitedBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	remaining := maxDiagnostic - len(b.data)
-	if remaining > 0 {
-		b.data = append(b.data, p[:min(len(p), remaining)]...)
-	}
-	if len(p) > remaining {
-		b.truncated = true
-	}
-	return len(p), nil
-}
-
-func (b *limitedBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	text := strings.TrimSpace(string(b.data))
-	if b.truncated {
-		text += "\n[output truncated]"
-	}
-	return text
-}
-
-// RestartUpdatedBinary replaces this process on Unix and waits for it on Windows.
-func RestartUpdatedBinary(binary string) error {
-	if strings.TrimSpace(binary) == "" {
-		return errors.New("updated binary path is empty")
-	}
-	return handoff(binary, append([]string{binary}, os.Args[1:]...), os.Environ())
 }

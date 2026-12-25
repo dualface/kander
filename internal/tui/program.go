@@ -108,11 +108,6 @@ type updateCheckMsg struct {
 	err  error
 }
 
-type updateApplyMsg struct {
-	result install.UpdateResult
-	err    error
-}
-
 // program is the Bubble Tea shell of App: it only translates events and holds no UI logic.
 type program struct {
 	app *App
@@ -140,19 +135,11 @@ func (p program) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		p.app.issuesTick()
 		p.app.agentStatusTick()
-		p.app.activatePendingUpdate()
 		p.app.probeTick()
 		return p, tea.Batch(tickCmd(), p.app.takePending())
 	case updateCheckMsg:
 		p.app.updateCheckCancel = nil
 		p.app.receiveUpdateCheck(event.info, event.err)
-		return p, nil
-	case updateApplyMsg:
-		p.app.updateApplyCancel = nil
-		p.app.receiveUpdateApply(event.result, event.err)
-		if !p.app.Running {
-			return p, tea.Quit
-		}
 		return p, nil
 	case shellDoneMsg:
 		return p, p.app.takePending()

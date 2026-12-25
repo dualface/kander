@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Removed automatic self-updates from Kander 1.x: Kander no longer downloads or replaces its own binary, runs `brew` automatically, or restarts after an update.
+- Replaced the automatic update confirmation dialog with a non-intrusive upgrade reminder and copyable instructions:
+  - Bare `kander` checks the GitHub `dualface/kander` releases list in the background (with a 24-hour local cache in `~/.local/share/kander/update-check.json`, re-compared against the current binary version) and picks the highest newer stable release, including 2.x, without relying on GitHub's Latest tag. Dev builds, commits-ahead builds, and Microsoft Store installs skip the check; network or parse failures stay silent and leave the cache untouched.
+  - When a newer stable release is found, the board status bar shows a clickable reminder with the target version and key `u` while keeping chat, options, and help visible and clickable. Pressing `u` or clicking the reminder opens a scrollable upgrade-instructions overlay showing the current version, target version, install method, the command for the current platform, and upgrade notes (including the 2.x board-import step when upgrading to 2.x). Press `y` to copy only the unwrapped command to the clipboard and `Esc` to close.
+  - Platform commands: Homebrew installs on macOS/Linux run `brew update && brew trust dualface/tap && brew upgrade dualface/tap/kander && hash -r`; direct downloads on macOS/Linux first verify Homebrew availability and trust (`brew update && brew trust dualface/tap`), then run `kander uninstall --yes`, remove the running executable, run `hash -r`, and install via `brew install dualface/tap/kander` (with links to `https://brew.sh` and the upgrade guide); direct downloads on Windows run a PowerShell command (compatible with PowerShell 5.1 and 7) that downloads the matching zip and `checksums.txt`, verifies SHA-256 before extracting, and runs `kander.exe install`.
+
 ## v1.6.6 — 2026-12-23
 
 - The built-in `agy` agent definition now declares OSC 7501 program status reports with app `antigravity` (observed with agy 1.5.19 in herdr-core). When `launcher: auto` selects `herdr-core`, `agy` now starts without being refused, reports its status on the TUI board, and uses the normal reporting-agent state checks for `notify` and `kander doctor`.

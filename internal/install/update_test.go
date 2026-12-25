@@ -1,236 +1,452 @@
 package install
 
 import (
-	"archive/tar"
-	"bytes"
-	"compress/gzip"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
+	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dualface/kander/internal/version"
 )
-
-func TestUpdateAssetName(t *testing.T) {
-	for _, tc := range []struct {
-		goos, goarch, want string
-		ok                 bool
-	}{
-		{"linux", "amd64", "kander-linux-amd64.tar.gz", true},
-		{"darwin", "arm64", "kander-darwin-arm64.tar.gz", true},
-		{"windows", "amd64", "kander-windows-amd64.zip", true},
-		{"freebsd", "amd64", "", false},
-		{"linux", "386", "", false},
-	} {
-		got, ok := updateAssetName(tc.goos, tc.goarch)
-		if got != tc.want || ok != tc.ok {
-			t.Errorf("updateAssetName(%q, %q) = %q, %v", tc.goos, tc.goarch, got, ok)
-		}
-	}
-}
-
-func TestChecksumForRequiresOneExactValidEntry(t *testing.T) {
-	digest := sha256.Sum256([]byte("archive"))
-	line := hex.EncodeToString(digest[:]) + "  kander-linux-amd64.tar.gz\n"
-	got, err := checksumFor([]byte(line), "kander-linux-amd64.tar.gz")
-	if err != nil || !bytes.Equal(got, digest[:]) {
-		t.Fatalf("checksum=%x err=%v", got, err)
-	}
-	for _, bad := range []string{
-		"bad  kander-linux-amd64.tar.gz\n",
-		line + line,
-		hex.EncodeToString(digest[:]) + "  other.tar.gz\n",
-	} {
-		if _, err := checksumFor([]byte(bad), "kander-linux-amd64.tar.gz"); err == nil {
-			t.Fatalf("accepted checksum file %q", bad)
-		}
-	}
-}
-
-func TestExtractUpdateTarRejectsUnsafeEntries(t *testing.T) {
-	archive := func(entries ...tar.Header) []byte {
-		var out bytes.Buffer
-		gz := gzip.NewWriter(&out)
-		tw := tar.NewWriter(gz)
-		for _, entry := range entries {
-			if err := tw.WriteHeader(&entry); err != nil {
-				t.Fatal(err)
-			}
-			if entry.Size > 0 {
-				if _, err := io.CopyN(tw, strings.NewReader(strings.Repeat("x", int(entry.Size))), entry.Size); err != nil {
-					t.Fatal(err)
-				}
-			}
-		}
-		if err := tw.Close(); err != nil {
-			t.Fatal(err)
-		}
-		if err := gz.Close(); err != nil {
-			t.Fatal(err)
-		}
-		return out.Bytes()
-	}
-	regular := tar.Header{Name: binaryName(), Mode: 0o755, Size: 3, Typeflag: tar.TypeReg}
-	got, err := extractUpdateTar(archive(regular))
-	if err != nil || string(got) != "xxx" {
-		t.Fatalf("binary=%q err=%v", got, err)
-	}
-	for _, entries := range [][]tar.Header{
-		{{Name: "../" + binaryName(), Size: 1, Typeflag: tar.TypeReg}},
-		{{Name: binaryName(), Typeflag: tar.TypeSymlink, Linkname: "target"}},
-		{regular, regular},
-		{{Name: "other", Size: 1, Typeflag: tar.TypeReg}},
-	} {
-		if _, err := extractUpdateTar(archive(entries...)); err == nil {
-			t.Fatalf("accepted unsafe entries: %#v", entries)
-		}
-	}
-}
 
 type updateRoundTrip func(*http.Request) (*http.Response, error)
 
 func (f updateRoundTrip) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
 
-func TestCheckUpdateStableRelease(t *testing.T) {
-	oldVersion, oldClient := version.Version, updateCheckHTTPClient
-	t.Cleanup(func() { version.Version, updateCheckHTTPClient = oldVersion, oldClient })
-	version.Version = "1.2.3"
-	updateCheckHTTPClient = &http.Client{Transport: updateRoundTrip(func(request *http.Request) (*http.Response, error) {
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Body:       io.NopCloser(strings.NewReader(`{"tag_name":"v1.3.0","draft":false,"prerelease":false}`)),
-			Request:    request,
-		}, nil
-	})}
-	info, err := CheckUpdate(t.Context())
-	if err != nil || info == nil || info.Version != "1.3.0" {
-		t.Fatalf("info=%+v err=%v", info, err)
-	}
-	version.Version = "dev"
-	updateCheckHTTPClient = &http.Client{Transport: updateRoundTrip(func(*http.Request) (*http.Response, error) {
-		return nil, errors.New("must not request")
-	})}
-	if info, err := CheckUpdate(t.Context()); err != nil || info != nil {
-		t.Fatalf("dev info=%+v err=%v", info, err)
-	}
-}
-
-// stubBrew swaps the Homebrew seams of applyBrewUpdate and records the
-// command sequence. failOn names the brew argument that returns an error.
-func stubBrew(t *testing.T, failOn string, installedVersion string, probeErr error) *[][]string {
+func setupLocalUpdateServer(t *testing.T, handler http.HandlerFunc) (*httptest.Server, *time.Time) {
 	t.Helper()
-	origLook, origRun, origProbe := updateLookPath, runBrew, probeBinary
-	t.Cleanup(func() { updateLookPath, runBrew, probeBinary = origLook, origRun, origProbe })
-	var calls [][]string
-	updateLookPath = func(name string) (string, error) { return "/fake/bin/" + name, nil }
-	runBrew = func(_ context.Context, brew string, output io.Writer, args ...string) error {
-		calls = append(calls, append([]string{brew}, args...))
-		if _, err := fmt.Fprintln(output, "brew "+strings.Join(args, " ")); err != nil {
-			return err
-		}
-		if len(args) > 0 && args[0] == failOn {
-			return errors.New("brew " + failOn + " failed")
-		}
-		return nil
-	}
-	probeBinary = func(context.Context, string) (string, error) { return installedVersion, probeErr }
-	return &calls
+	setupInstallHome(t)
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	origURL := updateReleasesURL
+	origAllowed := updateAllowedHost
+	origClient := updateCheckHTTPClient
+	origNow := updateNow
+	origVersion := version.Version
+	origExe := updateExecutable
+	t.Cleanup(func() {
+		updateReleasesURL = origURL
+		updateAllowedHost = origAllowed
+		updateCheckHTTPClient = origClient
+		updateNow = origNow
+		version.Version = origVersion
+		updateExecutable = origExe
+	})
+
+	updateReleasesURL = server.URL + "/releases?per_page=100"
+	updateAllowedHost = func(*url.URL) bool { return true }
+	updateCheckHTTPClient = newUpdateHTTPClient(2 * time.Second)
+	updateNow = func() time.Time { return now }
+	return server, &now
 }
 
-func TestApplyBrewUpdateRefreshesTapThenUpgradesFormula(t *testing.T) {
-	calls := stubBrew(t, "", "0.7.12", nil)
-	result, err := applyBrewUpdate(t.Context(), UpdateInfo{Version: "0.7.12"})
+func TestAllowedUpdateHost(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want bool
+	}{
+		{"https://api.github.com/repos/dualface/kander/releases?per_page=100", true},
+		{"https://github.com/dualface/kander", true},
+		{"https://objects.githubusercontent.com/file", true},
+		{"https://release-assets.githubusercontent.com/file", true},
+		{"http://api.github.com/repos/dualface/kander/releases", false},
+		{"https://evil.example/releases", false},
+		{"", false},
+	} {
+		var parsed *url.URL
+		if tc.raw != "" {
+			var err error
+			parsed, err = url.Parse(tc.raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := allowedUpdateHost(parsed); got != tc.want {
+			t.Errorf("allowedUpdateHost(%q) = %v, want %v", tc.raw, got, tc.want)
+		}
+	}
+}
+
+func TestCheckUpdateSelectsHighestStableAndIgnoresLatestOrder(t *testing.T) {
+	var userAgent, accept string
+	requests := 0
+	_, _ = setupLocalUpdateServer(t, func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		userAgent = r.Header.Get("User-Agent")
+		accept = r.Header.Get("Accept")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[
+			{"tag_name":"v1.6.8","draft":false,"prerelease":false},
+			{"tag_name":"v2.1.0-rc.1","draft":false,"prerelease":true},
+			{"tag_name":"v2.2.0","draft":true,"prerelease":false},
+			{"tag_name":"v2.0.1-beta.2","draft":false,"prerelease":false},
+			{"tag_name":"v2.0.0","draft":false,"prerelease":false},
+			{"tag_name":"v1.6.7","draft":false,"prerelease":false}
+		]`))
+	})
+	version.Version = "1.6.7"
+
+	info, err := CheckUpdate(t.Context())
 	if err != nil {
-		t.Fatalf("applyBrewUpdate: %v", err)
+		t.Fatalf("CheckUpdate: %v", err)
 	}
-	want := [][]string{
-		{"/fake/bin/brew", "update"},
-		{"/fake/bin/brew", "upgrade", "dualface/tap/kander"},
+	if info == nil || info.Current != "1.6.7" || info.Version != "2.0.0" {
+		t.Fatalf("info=%+v", info)
 	}
-	if len(*calls) != len(want) {
-		t.Fatalf("calls=%v want %v", *calls, want)
+	if requests != 1 || userAgent != "kander/1.6.7" || accept != "application/vnd.github+json" {
+		t.Fatalf("requests=%d ua=%q accept=%q", requests, userAgent, accept)
 	}
-	for i := range want {
-		if strings.Join((*calls)[i], " ") != strings.Join(want[i], " ") {
-			t.Fatalf("calls=%v want %v", *calls, want)
+	if info.Command == "" || len(info.NoteKeys) == 0 {
+		t.Fatalf("empty instructions in info=%+v", info)
+	}
+}
+
+func TestCheckUpdateCache24hAndUpgradeRecompare(t *testing.T) {
+	requests := 0
+	payload := `[{"tag_name":"v2.0.0","draft":false,"prerelease":false}]`
+	_, now := setupLocalUpdateServer(t, func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(payload))
+	})
+	version.Version = "1.6.7"
+
+	info, err := CheckUpdate(t.Context())
+	if err != nil || info == nil || info.Version != "2.0.0" || requests != 1 {
+		t.Fatalf("first check: info=%+v err=%v requests=%d", info, err, requests)
+	}
+
+	*now = now.Add(23*time.Hour + 59*time.Minute)
+	info, err = CheckUpdate(t.Context())
+	if err != nil || info == nil || info.Version != "2.0.0" || requests != 1 {
+		t.Fatalf("cached check: info=%+v err=%v requests=%d", info, err, requests)
+	}
+
+	version.Version = "2.0.0"
+	info, err = CheckUpdate(t.Context())
+	if err != nil || info != nil || requests != 1 {
+		t.Fatalf("upgraded cached check: info=%+v err=%v requests=%d", info, err, requests)
+	}
+
+	version.Version = "1.6.7"
+	*now = now.Add(2 * time.Minute)
+	payload = `[{"tag_name":"v2.0.1","draft":false,"prerelease":false}]`
+	info, err = CheckUpdate(t.Context())
+	if err != nil || info == nil || info.Version != "2.0.1" || requests != 2 {
+		t.Fatalf("expired cache check: info=%+v err=%v requests=%d", info, err, requests)
+	}
+}
+
+func TestCheckUpdateNoTargetCachesResult(t *testing.T) {
+	requests := 0
+	_, now := setupLocalUpdateServer(t, func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[
+			{"tag_name":"v2.0.0-rc.4","draft":false,"prerelease":true},
+			{"tag_name":"v1.6.7","draft":false,"prerelease":false}
+		]`))
+	})
+	version.Version = "1.6.7"
+
+	info, err := CheckUpdate(t.Context())
+	if err != nil || info != nil || requests != 1 {
+		t.Fatalf("first: info=%+v err=%v requests=%d", info, err, requests)
+	}
+	*now = now.Add(time.Hour)
+	info, err = CheckUpdate(t.Context())
+	if err != nil || info != nil || requests != 1 {
+		t.Fatalf("second: info=%+v err=%v requests=%d", info, err, requests)
+	}
+}
+
+func TestCheckUpdateSkipsDevCommitsAheadAndStore(t *testing.T) {
+	requests := 0
+	_, _ = setupLocalUpdateServer(t, func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		_, _ = w.Write([]byte(`[{"tag_name":"v2.0.0","draft":false,"prerelease":false}]`))
+	})
+	for _, ver := range []string{"dev", "", "1.6.6-3-gabcdef0", "v1.6.6-1-g1234567", "2.0.0-rc.1"} {
+		version.Version = ver
+		info, err := CheckUpdate(t.Context())
+		if err != nil || info != nil || requests != 0 {
+			t.Fatalf("version=%q: info=%+v err=%v requests=%d", ver, info, err, requests)
 		}
 	}
-	if result.Path != "/fake/bin/kander" && result.Path != "/fake/bin/kander.exe" {
-		t.Fatalf("result.Path=%q", result.Path)
-	}
-	if result.Version != "0.7.12" || !strings.Contains(result.Diagnostic, "brew update") {
-		t.Fatalf("result=%+v", result)
-	}
-}
-
-func TestApplyBrewUpdateStopsWhenRefreshFails(t *testing.T) {
-	calls := stubBrew(t, "update", "0.7.12", nil)
-	_, err := applyBrewUpdate(t.Context(), UpdateInfo{Version: "0.7.12"})
-	if err == nil || !strings.Contains(err.Error(), "brew update") {
-		t.Fatalf("err=%v", err)
-	}
-	if len(*calls) != 1 {
-		t.Fatalf("upgrade ran after failed refresh: %v", *calls)
-	}
-}
-
-func TestApplyBrewUpdateReportsUpgradeFailure(t *testing.T) {
-	calls := stubBrew(t, "upgrade", "0.7.12", nil)
-	result, err := applyBrewUpdate(t.Context(), UpdateInfo{Version: "0.7.12"})
-	if err == nil || !strings.Contains(err.Error(), "brew upgrade dualface/tap/kander") {
-		t.Fatalf("err=%v", err)
-	}
-	if len(*calls) != 2 || !strings.Contains(result.Diagnostic, "brew upgrade") {
-		t.Fatalf("calls=%v diagnostic=%q", *calls, result.Diagnostic)
-	}
-}
-
-func TestApplyBrewUpdateRejectsStaleInstalledVersion(t *testing.T) {
-	stubBrew(t, "", "0.7.11", nil)
-	_, err := applyBrewUpdate(t.Context(), UpdateInfo{Version: "0.7.12"})
-	if err == nil || !strings.Contains(err.Error(), "0.7.11") || !strings.Contains(err.Error(), "0.7.12") {
-		t.Fatalf("err=%v", err)
-	}
-}
-
-func TestApplyBrewUpdateReportsProbeFailure(t *testing.T) {
-	stubBrew(t, "", "", errors.New("probe failed"))
-	_, err := applyBrewUpdate(t.Context(), UpdateInfo{Version: "0.7.12"})
-	if err == nil || !strings.Contains(err.Error(), "probe failed") {
-		t.Fatalf("err=%v", err)
-	}
-}
-
-func TestWriteBinaryRestoresBusyOriginalAfterReplacementFailure(t *testing.T) {
-	home := setupInstallHome(t)
-	dest := home + "/kander"
-	if err := os.WriteFile(dest, []byte("old"), 0o755); err != nil {
+	stubPackaged(t, true)
+	version.Version = "1.6.7"
+	if err := writeUpdateCache(updateCacheRecord{CheckedAt: updateNow().UTC(), LatestVersion: "2.0.0"}); err != nil {
 		t.Fatal(err)
 	}
-	origAside, origBusy, origWrite := asideOnBusy, fileIsBusy, writeExec
-	t.Cleanup(func() { asideOnBusy, fileIsBusy, writeExec = origAside, origBusy, origWrite })
-	calls := 0
-	asideOnBusy = func() bool { return true }
-	fileIsBusy = func(error) bool { return true }
-	writeExec = func(string, string, []byte, bool) error {
-		calls++
-		if calls == 1 {
-			return errors.New("busy")
+	info, err := CheckUpdate(t.Context())
+	if err != nil || info != nil || requests != 0 {
+		t.Fatalf("store install: info=%+v err=%v requests=%d", info, err, requests)
+	}
+}
+
+func TestCheckUpdateIOFailureDoesNotUpdateCacheAndRetries(t *testing.T) {
+	failMode := "status"
+	requests := 0
+	_, _ = setupLocalUpdateServer(t, func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		switch failMode {
+		case "status":
+			w.WriteHeader(http.StatusInternalServerError)
+		case "json":
+			_, _ = w.Write([]byte(`{not-an-array`))
+		case "null":
+			_, _ = w.Write([]byte(`null`))
+		case "ok":
+			_, _ = w.Write([]byte(`[{"tag_name":"v2.0.0","draft":false,"prerelease":false}]`))
 		}
-		return errors.New("write failed")
+	})
+	version.Version = "1.6.7"
+	cachePath, err := updateCachePath()
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := writeBinary(dest, []byte("new")); err == nil {
-		t.Fatal("expected replacement failure")
+
+	for _, mode := range []string{"status", "json", "null"} {
+		failMode = mode
+		info, err := CheckUpdate(t.Context())
+		if err == nil || info != nil {
+			t.Fatalf("mode=%s: info=%+v err=%v", mode, info, err)
+		}
+		if _, statErr := os.Stat(cachePath); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("mode=%s wrote cache: %v", mode, statErr)
+		}
 	}
-	got, err := os.ReadFile(dest)
-	if err != nil || string(got) != "old" {
-		t.Fatalf("restored=%q err=%v", got, err)
+
+	failMode = "ok"
+	info, err := CheckUpdate(t.Context())
+	if err != nil || info == nil || info.Version != "2.0.0" || requests != 4 {
+		t.Fatalf("retry: info=%+v err=%v requests=%d", info, err, requests)
+	}
+}
+
+func TestCheckUpdateTimeoutDoesNotUpdateCache(t *testing.T) {
+	_, _ = setupLocalUpdateServer(t, func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(2 * time.Second):
+		}
+	})
+	version.Version = "1.6.7"
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+
+	info, err := CheckUpdate(ctx)
+	if err == nil || info != nil {
+		t.Fatalf("timeout: info=%+v err=%v", info, err)
+	}
+	cachePath, err := updateCachePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, statErr := os.Stat(cachePath); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("timeout wrote cache: %v", statErr)
+	}
+}
+
+func TestCheckUpdateInvalidCacheTreatedAsMissing(t *testing.T) {
+	requests := 0
+	_, _ = setupLocalUpdateServer(t, func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		_, _ = w.Write([]byte(`[{"tag_name":"v2.0.0","draft":false,"prerelease":false}]`))
+	})
+	version.Version = "1.6.7"
+	cachePath, err := updateCachePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(cachePath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, bad := range []string{
+		`{corrupt`,
+		`{"latest_version":"2.0.0"}`,
+		`{"checked_at":"2026-12-25T11:00:00Z","latest_version":"2.0.0-rc.1"}`,
+		`{"checked_at":"2026-12-25T11:00:00Z","latest_version":"not-a-version"}`,
+	} {
+		before := requests
+		if err := os.WriteFile(cachePath, []byte(bad), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		info, err := CheckUpdate(t.Context())
+		if err != nil || info == nil || info.Version != "2.0.0" || requests != before+1 {
+			t.Fatalf("bad=%q: info=%+v err=%v requests=%d before=%d", bad, info, err, requests, before)
+		}
+		data, err := os.ReadFile(cachePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var saved updateCacheRecord
+		if err := json.Unmarshal(data, &saved); err != nil || saved.LatestVersion != "2.0.0" {
+			t.Fatalf("cache not repaired: %s err=%v", data, err)
+		}
+	}
+}
+
+func TestCheckUpdateRejectsUntrustedRedirect(t *testing.T) {
+	setupInstallHome(t)
+	origURL, origClient, origVersion := updateReleasesURL, updateCheckHTTPClient, version.Version
+	t.Cleanup(func() {
+		updateReleasesURL, updateCheckHTTPClient, version.Version = origURL, origClient, origVersion
+	})
+	version.Version = "1.6.7"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "https://evil.example/releases", http.StatusFound)
+	}))
+	t.Cleanup(server.Close)
+	updateReleasesURL = server.URL
+	updateCheckHTTPClient = newUpdateHTTPClient(2 * time.Second)
+	if info, err := CheckUpdate(t.Context()); err == nil || info != nil {
+		t.Fatalf("untrusted redirect succeeded: info=%+v err=%v", info, err)
+	}
+}
+
+func TestUpgradeInstructionsTable(t *testing.T) {
+	for _, goos := range []string{"darwin", "linux"} {
+		for _, goarch := range []string{"amd64", "arm64"} {
+			cmd, notes, ok := UpgradeInstructions(goos, goarch, InstallMethodHomebrew, "/opt/homebrew/Cellar/kander/1.6.7/bin/kander", "2.0.0")
+			if !ok {
+				t.Fatalf("homebrew %s/%s not ok", goos, goarch)
+			}
+			wantBrew := "brew update && brew trust dualface/tap && brew upgrade dualface/tap/kander && hash -r"
+			if cmd != wantBrew {
+				t.Fatalf("homebrew %s/%s cmd=%q want %q", goos, goarch, cmd, wantBrew)
+			}
+			wantNotes := []string{UpdateNoteExitFirst, UpdateNoteDataKept, UpdateNoteImportV2}
+			if !slices.Equal(notes, wantNotes) {
+				t.Fatalf("homebrew notes=%v want %v", notes, wantNotes)
+			}
+
+			cmd1, notes1, ok := UpgradeInstructions(goos, goarch, InstallMethodHomebrew, "/opt/homebrew/Cellar/kander/1.6.7/bin/kander", "1.6.8")
+			if !ok || cmd1 != wantBrew {
+				t.Fatalf("homebrew 1.6.8: ok=%v cmd=%q", ok, cmd1)
+			}
+			if slices.Contains(notes1, UpdateNoteImportV2) {
+				t.Fatalf("1.6.8 should not carry 2.x import note: %v", notes1)
+			}
+
+			execPath := `/Users/alice/my dir/bob's "bin"/kander`
+			cmd, notes, ok = UpgradeInstructions(goos, goarch, InstallMethodDirect, execPath, "2.0.0")
+			if !ok {
+				t.Fatalf("direct %s/%s not ok", goos, goarch)
+			}
+			wantDirect := `brew update && brew trust dualface/tap && kander uninstall --yes && rm -- '/Users/alice/my dir/bob'\''s "bin"/kander' && hash -r && brew install dualface/tap/kander`
+			if cmd != wantDirect {
+				t.Fatalf("direct %s/%s cmd=%q want %q", goos, goarch, cmd, wantDirect)
+			}
+			wantDirectNotes := []string{UpdateNoteExitFirst, UpdateNoteDataKept, UpdateNoteImportV2, UpdateNotePreferBrew, UpdateNoteManualDoc}
+			if !slices.Equal(notes, wantDirectNotes) {
+				t.Fatalf("direct notes=%v want %v", notes, wantDirectNotes)
+			}
+		}
+	}
+
+	for _, goarch := range []string{"amd64", "arm64"} {
+		cmd, notes, ok := UpgradeInstructions("windows", goarch, InstallMethodDirect, `C:\Users\alice\.local\bin\kander.exe`, "2.0.0")
+		if !ok {
+			t.Fatalf("windows/%s not ok", goarch)
+		}
+		for i := range len(cmd) {
+			if cmd[i] > 127 {
+				t.Fatalf("windows/%s command contains non-ASCII byte %x", goarch, cmd[i])
+			}
+		}
+		for _, want := range []string{
+			"kander-windows-" + goarch + ".zip",
+			"https://github.com/dualface/kander/releases/download/v2.0.0",
+			"checksums.txt",
+			"Get-FileHash",
+			"SHA256",
+			"Expand-Archive",
+			"kander.exe",
+			"install",
+			"$env:TEMP",
+			"Tls12",
+		} {
+			if !strings.Contains(cmd, want) {
+				t.Fatalf("windows/%s command missing %q:\n%s", goarch, want, cmd)
+			}
+		}
+		lower := strings.ToLower(cmd)
+		for _, forbidden := range []string{"winget", "msstore", "microsoft store"} {
+			if strings.Contains(lower, forbidden) {
+				t.Fatalf("windows/%s command mentions forbidden %q", goarch, forbidden)
+			}
+		}
+		wantWinNotes := []string{UpdateNoteExitFirst, UpdateNoteDataKept, UpdateNoteImportV2}
+		if !slices.Equal(notes, wantWinNotes) {
+			t.Fatalf("windows notes=%v want %v", notes, wantWinNotes)
+		}
+	}
+
+	for _, tc := range []struct {
+		goos, goarch string
+		method       InstallMethod
+		execPath     string
+		target       string
+	}{
+		{"freebsd", "amd64", InstallMethodDirect, "/bin/kander", "2.0.0"},
+		{"linux", "386", InstallMethodDirect, "/bin/kander", "2.0.0"},
+		{"linux", "amd64", InstallMethodDirect, "", "2.0.0"},
+		{"windows", "amd64", InstallMethodHomebrew, `C:\kander.exe`, "2.0.0"},
+		{"linux", "amd64", InstallMethodDirect, "/bin/kander", "2.0.0-rc.1"},
+	} {
+		if _, _, ok := UpgradeInstructions(tc.goos, tc.goarch, tc.method, tc.execPath, tc.target); ok {
+			t.Fatalf("expected not ok for %+v", tc)
+		}
+	}
+}
+
+func TestPosixRemoveCommandDeletesOnlyTargetWithSpacesAndQuotes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell test")
+	}
+	dir := filepath.Join(t.TempDir(), `dir with spaces 'single' "double" $HOME`)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dir, "kander")
+	keep := filepath.Join(dir, "keep-me")
+	if err := os.WriteFile(target, []byte("old"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keep, []byte("stay"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd, _, ok := UpgradeInstructions("linux", "amd64", InstallMethodDirect, target, "2.0.0")
+	if !ok {
+		t.Fatal("expected instructions")
+	}
+	parts := strings.Split(cmd, " && ")
+	if len(parts) != 6 {
+		t.Fatalf("unexpected command parts: %#v", parts)
+	}
+	rmLine := parts[3]
+	out, err := exec.Command("sh", "-c", rmLine).CombinedOutput()
+	if err != nil {
+		t.Fatalf("sh -c %q failed: %v (%s)", rmLine, err, out)
+	}
+	if _, err := os.Stat(target); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("target still exists: %v", err)
+	}
+	if data, err := os.ReadFile(keep); err != nil || string(data) != "stay" {
+		t.Fatalf("sibling file damaged: data=%q err=%v", data, err)
 	}
 }

@@ -39,13 +39,10 @@ type boardHit struct {
 }
 
 type App struct {
-	UpdateDialog      *updateDialog
-	pendingUpdate     *install.UpdateInfo
+	AvailableUpdate   *install.UpdateInfo
+	UpdateOverlay     *updateOverlay
 	updateCheck       func(context.Context) (*install.UpdateInfo, error)
-	updateApply       func(context.Context, install.UpdateInfo) (install.UpdateResult, error)
 	updateCheckCancel context.CancelFunc
-	updateApplyCancel context.CancelFunc
-	RestartPath       string
 	TaskActions       *taskActions
 	LoadTaskActions   func(string) (taskActionSource, error)
 	actionSequence    uint64
@@ -213,10 +210,10 @@ func (a *App) Update(msg tea.Msg) tea.Cmd {
 		a.requestQuit()
 		return nil
 	}
-	if a.UpdateDialog != nil {
+	if a.UpdateOverlay != nil {
 		switch event := msg.(type) {
 		case tea.KeyMsg:
-			return a.handleUpdateKey(mapKey(event))
+			a.handleUpdateKey(mapKey(event))
 		case tea.MouseMsg:
 			a.HandleMouse(event.X, event.Y, a.mouse.mapButtons(event.X, event.Y, neutralButtons(event), time.Now()))
 		}
@@ -269,7 +266,7 @@ func (a *App) View() string {
 	h, w := a.size()
 	p := themePalette(a.themeName())
 	switch {
-	case a.UpdateDialog != nil:
+	case a.UpdateOverlay != nil:
 		a.ShowCursor = false
 		box, popup := a.renderUpdate()
 		base = overlay(base, popup, box.X, box.Y, p)
@@ -778,6 +775,8 @@ func (a *App) handleBoardKey(key string) {
 		a.openIssues()
 	case "c":
 		a.openChat()
+	case "u":
+		a.openUpdateOverlay()
 	}
 }
 
@@ -872,7 +871,7 @@ func (a *App) handleSearchKey(key string) {
 }
 
 func (a *App) HandleKey(key string) {
-	if a.UpdateDialog != nil {
+	if a.UpdateOverlay != nil {
 		a.handleUpdateKey(key)
 		return
 	}
@@ -902,7 +901,7 @@ func (a *App) HandleKey(key string) {
 		case "esc":
 			a.dismissWelcome()
 			return
-		case "q", "Q", "c", "g", "?", "o", "O", "r", "R":
+		case "q", "Q", "c", "g", "?", "o", "O", "r", "R", "u":
 		default:
 			return
 		}

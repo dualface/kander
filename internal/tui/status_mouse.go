@@ -1,10 +1,10 @@
 package tui
 
-// statusAction names the board action a status bar entry opens.
 type statusAction int
 
 const (
-	statusActionChat statusAction = iota
+	statusActionUpdate statusAction = iota
+	statusActionChat
 	statusActionOptions
 	statusActionHelp
 )
@@ -14,7 +14,6 @@ type statusActionHit struct {
 	action   statusAction
 }
 
-// popupClick activates once on release, at the position where the press began.
 func (a *App) popupClick(x, y, bstate int) bool {
 	if mouseLeftClicked(bstate) {
 		return true
@@ -31,6 +30,8 @@ func (a *App) handleStatusMouse(x, y, bstate int) bool {
 		for _, hit := range a.statusHits {
 			if x >= hit.x && x < hit.x+hit.width {
 				switch hit.action {
+				case statusActionUpdate:
+					a.openUpdateOverlay()
 				case statusActionChat:
 					a.openChat()
 				case statusActionOptions:

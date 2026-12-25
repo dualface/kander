@@ -1,8 +1,3 @@
-// Package install initializes rules and agent integrations and runs the
-// first-run wizard. kander install copies the global binary and deletes
-// legacy entries when PATH identity does not match. Bare kander asks a
-// stderr Y/N question (default no) for the same copy before the board opens.
-// A Microsoft Store install (see Packaged) skips both copies and self-updates.
 package install
 
 import (
@@ -15,9 +10,6 @@ import (
 	"github.com/dualface/kander/internal/fs"
 )
 
-// EnvSkipInstall skips the optional PATH binary-copy prompt when a scope
-// config already exists. Missing-config bare launches never offer that prompt;
-// the interactive wizard is reached only through `kander install`.
 const EnvSkipInstall = "KANDER_SKIP_INSTALL"
 
 var lookupExecutable = os.Executable

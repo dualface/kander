@@ -40,6 +40,7 @@ func (a *App) boardHelpGroups() []helpGroup {
 				{"a", t("tui.archived_columns")},
 				{"t", t("tui.cycle_theme")},
 				{"o", t("tui.options")},
+				{"u", t("update.help_entry")},
 				{"r", t("tui.refresh_now")},
 				{"? q", t("tui.help_quit")},
 			},
