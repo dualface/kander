@@ -368,15 +368,16 @@ func (t originTransport) FetchTarget(ctx context.Context, dir, target string) (s
 }
 
 func verifiedRemote(ctx context.Context, dir, expected string) error {
-	actual, err := gitCommand(ctx, dir, "remote", "get-url", "origin")
+	actual, err := gitCommand(ctx, dir, "remote", "get-url", "--all", "origin")
 	if err != nil {
 		return err
 	}
-	if !api.SafeGitRemote(actual) || actual != expected {
+	normalized := NormalizeGitRemote(actual)
+	if !api.SafeGitRemote(normalized) || normalized != expected {
 		return errors.New(config.Text("remote.git_remote_mismatch"))
 	}
 
-	push, err := gitCommand(ctx, dir, "remote", "get-url", "--push", "origin")
+	push, err := gitCommand(ctx, dir, "remote", "get-url", "--push", "--all", "origin")
 	if err != nil {
 		return err
 	}
@@ -419,8 +420,19 @@ func remoteServes(ctx context.Context, dir, remote, commit string) error {
 	return nil
 }
 
+func originFetchURL(ctx context.Context, run gitRunner, dir, expected string) string {
+	actual, err := run(ctx, dir, "remote", "get-url", "--all", "origin")
+	if err != nil || !api.SafeGitRemote(expected) {
+		return expected
+	}
+	if NormalizeGitRemote(actual) == expected {
+		return actual
+	}
+	return expected
+}
+
 func scratchServes(ctx context.Context, dir, remote, commit string) error {
-	url, err := absoluteRemote(ctx, dir, remote)
+	url, err := absoluteRemote(ctx, dir, originFetchURL(ctx, gitCommand, dir, remote))
 	if err != nil {
 		return err
 	}
@@ -455,7 +467,8 @@ func singlePushRemote(ctx context.Context, dir, expected string) error {
 	if err != nil {
 		return err
 	}
-	if urls != expected {
+	normalized := NormalizeGitRemote(urls)
+	if !api.SafeGitRemote(normalized) || normalized != expected {
 		return errors.New(config.Text("remote.git_push_remote_mismatch"))
 	}
 	return nil
@@ -465,7 +478,7 @@ func (t originTransport) ReadRef(ctx context.Context, dir, ref string) (string, 
 	if !api.SafeGitRemote(t.expected) {
 		return "", errors.New(config.Text("remote.git_unsafe_origin"))
 	}
-	target, err := absoluteRemote(ctx, dir, t.expected)
+	target, err := absoluteRemote(ctx, dir, originFetchURL(ctx, t.git, dir, t.expected))
 	if err != nil {
 		return "", err
 	}

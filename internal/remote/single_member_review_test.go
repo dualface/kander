@@ -187,7 +187,6 @@ type originCase struct {
 func unsafeOriginCases() []originCase {
 	return []originCase{
 		{name: "password", urls: []string{"https://kander-secret-user:kander-secret-token@example.invalid/x.git"}},
-		{name: "username", urls: []string{"https://kander-secret-token@example.invalid/x.git"}},
 		{name: "query", urls: []string{"https://example.invalid/x.git?token=kander-secret-token"}},
 		{name: "multiple", urls: []string{"https://example.invalid/x.git", "https://example.invalid/y.git"}},
 		{name: "insteadOf", urls: []string{"https://example.invalid/x.git"}, rewrite: true},

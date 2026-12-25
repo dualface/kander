@@ -293,6 +293,50 @@ func TestActiveCardsBlockLocalBindingAcrossStatesAndForms(t *testing.T) {
 	}
 }
 
+func TestMigrateUsernameOriginWithActiveCardDoesNotSkip(t *testing.T) {
+	home, cfgPath, _ := isolateMigrateEnv(t)
+	_, cli := startMigrateTestServer(t, home, cfgPath)
+
+	const secretUser = "ghp_exampletoken"
+	repo := filepath.Join(home, "works", "username-origin")
+	initGitRepoWithOrigin(t, repo, "https://"+secretUser+"@github.com/example/demo.git")
+	boardDir := filepath.Join(repo, "kanban")
+	writeV1Card(t, boardDir, "working", "20261225-active-card-task", "Active directory card.")
+
+	cand, found, err := InspectExplicitProjectDir(t.Context(), repo)
+	testassert.NoErr(t, err)
+	testassert.True(t, found)
+	testassert.True(t, cand.SafeOrigin)
+	testassert.False(t, cand.UnsafeOrigin)
+	testassert.Eq(t, cand.RemoteURL, "https://github.com/example/demo.git")
+
+	ui := &recordingUI{
+		fakeUI: fakeUI{
+			t:       t,
+			inputs:  []string{"userdemo"},
+			selects: []string{"origin", "skip"},
+		},
+	}
+	var outBuf, errBuf bytes.Buffer
+	res, err := Run(t.Context(), RunOptions{
+		UI:         ui,
+		FromDir:    repo,
+		CWD:        repo,
+		Out:        &outBuf,
+		Err:        &errBuf,
+		MarkGuided: func(time.Time) error { return nil },
+	})
+	testassert.NoErr(t, err)
+	testassert.Len(t, res.Imported, 1)
+	testassert.False(t, res.Imported[0].Skipped, "username origin with active card should not be skipped: out=%s err=%s", outBuf.String(), errBuf.String())
+	testassert.Eq(t, res.Imported[0].Err, nil)
+	testassert.NotContains(t, outBuf.String()+errBuf.String(), secretUser)
+
+	proj, err := cli.ProjectByName(t.Context(), "userdemo")
+	testassert.NoErr(t, err)
+	testassert.Eq(t, proj.Remote, "https://github.com/example/demo.git")
+}
+
 func TestHasV1ActiveCardsIgnoresNonTaskEntries(t *testing.T) {
 	boardDir := filepath.Join(t.TempDir(), "kanban")
 	for _, s := range []string{"working", "review"} {

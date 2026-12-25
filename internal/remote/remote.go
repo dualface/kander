@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -133,6 +134,43 @@ func sanitize(value string) string {
 	return strings.Trim(b.String(), "-")
 }
 
+func NormalizeGitRemote(raw string) string {
+	if raw == "" || strings.TrimSpace(raw) != raw || strings.ContainsAny(raw, "\x00\r\n") || strings.HasPrefix(raw, "-") || strings.Contains(raw, "::") {
+		return raw
+	}
+	scheme, rest, ok := strings.Cut(raw, "://")
+	if !ok {
+		return raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.User == nil || u.Host == "" || u.RawQuery != "" || u.Fragment != "" {
+		return raw
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return raw
+	}
+	if _, hasPassword := u.User.Password(); hasPassword || u.User.Username() == "" {
+		return raw
+	}
+	authority := rest
+	if slash := strings.IndexByte(authority, '/'); slash >= 0 {
+		authority = authority[:slash]
+	}
+	if strings.Count(authority, "@") != 1 {
+		return raw
+	}
+	rawUserinfo, afterAt, found := strings.Cut(rest, "@")
+	if !found || rawUserinfo == "" || strings.ContainsAny(rawUserinfo, " \t\\:") {
+		return raw
+	}
+	candidate := scheme + "://" + afterAt
+	check, err := url.Parse(candidate)
+	if err != nil || check.User != nil || check.Scheme != u.Scheme || check.Host != u.Host || check.Path != u.Path || check.RawPath != u.RawPath || check.RawQuery != "" || check.Fragment != "" {
+		return raw
+	}
+	return candidate
+}
+
 func ResolveGitRemote(ctx context.Context, dir string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -143,7 +181,7 @@ func ResolveGitRemote(ctx context.Context, dir string) (string, error) {
 		}
 		return "", nil
 	}
-	value := strings.TrimSpace(string(out))
+	value := NormalizeGitRemote(strings.TrimSpace(string(out)))
 	if !api.SafeGitRemote(value) {
 		return "", ErrUnsafeOrigin
 	}

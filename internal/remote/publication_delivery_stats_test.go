@@ -603,8 +603,6 @@ func TestLocalRepositoryOriginValidation(t *testing.T) {
 func TestRepositoryBindingUnsafeOrigin(t *testing.T) {
 	for _, origin := range []string{
 		"https://kander-secret-user:kander-secret-token@example.invalid/x.git",
-		"https://kander-secret-token@example.invalid/x.git",
-		"http://kander-secret-user@example.invalid/x.git",
 		"git://kander-secret-user@example.invalid/x.git",
 		"file://kander-secret-user@example.invalid/x.git",
 		"ssh://kander-secret-user:kander-secret-token@example.invalid/x.git",

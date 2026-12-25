@@ -233,6 +233,10 @@ func (e *gitError) Error() string {
 
 func (e *gitError) Unwrap() error { return e.cause }
 
+func GitDiagnostic(stderr string) string {
+	return gitDiagnostic(stderr)
+}
+
 func gitDiagnostic(stderr string) string {
 	if len(stderr) > gitDiagnosticInput {
 		stderr = stderr[len(stderr)-gitDiagnosticInput:]

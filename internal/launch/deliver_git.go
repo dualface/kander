@@ -13,6 +13,7 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/probe"
 	"github.com/dualface/kander/v2/internal/process"
+	"github.com/dualface/kander/v2/internal/remote"
 )
 
 const deliverGitTimeout = 60 * time.Second
@@ -39,7 +40,7 @@ func deliverGit(ctx context.Context, dir string, args ...string) (string, error)
 		return "", errors.New("git output limit exceeded")
 	}
 	if res.Code != 0 {
-		detail := strings.TrimSpace(res.Stderr)
+		detail := remote.GitDiagnostic(res.Stderr)
 		if detail == "" {
 			detail = fmt.Sprintf("exit status %d", res.Code)
 		}
@@ -62,7 +63,7 @@ func deliverGitAncestor(ctx context.Context, dir, ancestor, descendant string) (
 	case 1:
 		return false, nil
 	default:
-		detail := strings.TrimSpace(res.Stderr)
+		detail := remote.GitDiagnostic(res.Stderr)
 		if detail == "" {
 			detail = fmt.Sprintf("exit status %d", res.Code)
 		}
@@ -71,11 +72,12 @@ func deliverGitAncestor(ctx context.Context, dir, ancestor, descendant string) (
 }
 
 func verifyDeliverOrigin(ctx context.Context, dir, expectedRemote string, checkPush bool) error {
-	actual, err := deliverGit(ctx, dir, "remote", "get-url", "origin")
+	actual, err := deliverGit(ctx, dir, "remote", "get-url", "--all", "origin")
 	if err != nil {
 		return err
 	}
-	if !api.SafeGitRemote(actual) || actual != expectedRemote {
+	normalized := remote.NormalizeGitRemote(actual)
+	if !api.SafeGitRemote(normalized) || normalized != expectedRemote {
 		return deliverError("deliver.origin_mismatch", dir)
 	}
 	if checkPush {
@@ -83,7 +85,7 @@ func verifyDeliverOrigin(ctx context.Context, dir, expectedRemote string, checkP
 		if err != nil {
 			return err
 		}
-		if pushURLs != expectedRemote {
+		if pushURLs != actual {
 			return deliverError("deliver.origin_mismatch", dir)
 		}
 	}
@@ -189,7 +191,11 @@ func findBranchWorktrees(ctx context.Context, dir, fullRef string) ([]string, er
 		return nil, err
 	}
 	if res.Code != 0 {
-		return nil, fmt.Errorf("git worktree list: %s", strings.TrimSpace(res.Stderr))
+		detail := remote.GitDiagnostic(res.Stderr)
+		if detail == "" {
+			detail = fmt.Sprintf("exit status %d", res.Code)
+		}
+		return nil, fmt.Errorf("git worktree list: %s", detail)
 	}
 	var holders []string
 	var worktree string
@@ -244,9 +250,9 @@ func syncCheckedOutDeliverTarget(ctx context.Context, holder, target, localTip, 
 		return deliverLocalSync{}, false, err
 	}
 	if mergeRes.Code != 0 {
-		detail := strings.TrimSpace(mergeRes.Stderr)
+		detail := remote.GitDiagnostic(mergeRes.Stderr)
 		if detail == "" {
-			detail = strings.TrimSpace(mergeRes.Stdout)
+			detail = remote.GitDiagnostic(mergeRes.Stdout)
 		}
 		return deliverLocalSync{Status: deliverSyncNotSynced, Worktree: holder, Reason: t("deliver.sync_ff_failed", target, detail)}, false, nil
 	}
@@ -364,7 +370,7 @@ func cleanupDeliverRemoteBranches(ctx context.Context, dir, expectedRemote, proj
 				continue
 			}
 		}
-		detail := strings.TrimSpace(pushRes.Stderr)
+		detail := remote.GitDiagnostic(pushRes.Stderr)
 		if detail == "" {
 			detail = fmt.Sprintf("exit status %d", pushRes.Code)
 		}
